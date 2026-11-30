@@ -3,7 +3,7 @@ import {
   controlAction, controlItem, controlSection, unknownControlSection,
   type ControlAction, type ControlCenterBuildContext, type ControlCenterDefinition, type ControlCenterParts, type ControlItem, type ControlSection, type ControlStatus
 } from "@jarvis/executive";
-import { CANONICAL_GITHUB_REPO, LEGACY_GITHUB_REPOS, deviceKindHoldsStepUpChannel, githubRepoAliasKey, parseGithubRepoSlug } from "@jarvis/contracts";
+import { CANONICAL_GITHUB_REPO, LEGACY_GITHUB_REPOS, deviceKindHoldsStepUpChannel, githubRepoAliasKey, isUnreviewedStepUpDevice, parseGithubRepoSlug } from "@jarvis/contracts";
 import type { PolicyAuditSinkStats } from "@jarvis/core";
 import { budgetConfigFromEnv } from "@jarvis/model-gateway";
 import { resolveAuthorityMode, type AuthorityConfig, type InfraExecutionGate, type KillSwitch, type OwnerControls, type PolicyAuditStats } from "@jarvis/policy";
@@ -273,9 +273,18 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
         items.sort(bySeverityThenLabel);
         const active = devicesR.value.filter((d) => d.revoked_at === null);
         const grants = active.reduce((a, d) => a + d.active_grants, 0);
+        // WP-S1 fiks-runde 1 (A-L3): aktive enheter med en step-up-type utledet KUN av en gammel, klient-oppgitt etikett (`legacy_label`, ikke bekreftet av deg) skal gjennomgås FØR `enforce` (runbook WPS1 §7 trinn 3 og 5).
+        // Samme predikat som tellingen i `/infra/status` (`isUnreviewedStepUpDevice`). Antallet vises når enhetene rapporterer type (eldre rader/fixturer uten type gir uendret sammendrag); WARN kun når det er minst én.
+        const kindsReported = devicesR.value.some((d) => d.device_kind !== undefined);
+        const unreviewed = devicesR.value.filter((d) => isUnreviewedStepUpDevice({ device_kind: d.device_kind, device_kind_source: d.device_kind_source, revoked: d.revoked_at !== null })).length;
+        const listTruncated = devicesR.value.length >= MAX_DEVICES;
+        const unreviewedNo = !kindsReported ? "" : unreviewed > 0
+          ? ` Step-up-enheter med type utledet av en gammel etikett (legacy_label): ${listTruncated ? "minst " : ""}${unreviewed} - gjennomgå dem FØR du setter JARVIS_STEPUP_CHANNEL_BINDING=enforce (rull inn på nytt med riktig type, eller bekreft typen; runbook WPS1 §7 trinn 3 og 5).`
+          : " Step-up-enheter med type utledet av en gammel etikett (legacy_label): 0.";
         sections.push(controlSection({
           id: "devices", title_no: "Enheter og tilgang", source: "devices + session_grants (tenant-RLS; nøkler og token vises aldri)", observed_at: nowIso,
-          summary_no: `${active.length} aktive og ${devicesR.value.length - active.length} tilbakekalte enheter; ${grants} aktive grants. Tilbakekall er permanent.`, items
+          summary_no: `${active.length} aktive og ${devicesR.value.length - active.length} tilbakekalte enheter; ${grants} aktive grants. Tilbakekall er permanent.${unreviewedNo}`, items,
+          ...(unreviewed > 0 ? { status: "WARN" as const } : {})
         }));
       } else {
         sections.push(unknownControlSection("devices", "Enheter og tilgang", "devices + session_grants (tenant-RLS)", `kunne ikke leses (${devicesR.category})`));

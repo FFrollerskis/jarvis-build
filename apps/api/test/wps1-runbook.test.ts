@@ -7,6 +7,7 @@ import {
   STEPUP_BINDING_NOT_ENFORCED,
   STEPUP_BOUND_FLAG_GROUPS,
   STEPUP_CHANNEL_BINDING_ENV,
+  STEP_UP_DEVICE_KINDS,
   allowedChannelsForDeviceKind,
   deviceKindHoldsStepUpChannel
 } from "@jarvis/contracts";
@@ -98,8 +99,12 @@ describe("C: SQL-snippene i utrullingen kjører mot en ekte, migrert database", 
       `INSERT INTO devices (device_id, tenant_id, person_id, kind, device_kind, device_kind_source, public_key_pem) VALUES
         ('dev-r-1', $1, $2, 'web', 'web_browser', 'legacy_label', 'k1'),
         ('dev-r-2', $1, $2, 'phone', 'legacy_unknown', 'unclassified', 'k2'),
-        ('dev-r-3', $1, $2, 'x', 'iphone', 'enrollment_ticket', 'k3')`, [T, P]
+        ('dev-r-3', $1, $2, 'x', 'iphone', 'enrollment_ticket', 'k3'),
+        ('dev-r-4', $1, $2, 'mac', 'mac', 'legacy_label', 'k4'),
+        ('dev-r-5', $1, $2, 'iphone', 'iphone', 'legacy_label', 'k5'),
+        ('dev-r-6', $1, $2, 'watch', 'watch', 'legacy_label', 'k6')`, [T, P]
     );
+    await db.adminPool.query("UPDATE devices SET revoked_at = now(), revoked_reason = 'test' WHERE device_id = 'dev-r-5'");
     for (const [device, channel, kind] of [["dev-r-2", "web", "legacy_unknown"], ["dev-r-2", "web", "legacy_unknown"], ["dev-r-2", "mobile", "legacy_unknown"], ["dev-r-1", "mobile", "web_browser"]] as const) {
       await db.adminPool.query(
         `INSERT INTO audit_events (tenant_id, person_id, device_id, type, decision, reason, payload, actor_kind) VALUES ($1, $2, $3, 'identity.channel_binding_would_deny', 'ALLOW', 'channel_not_allowed_for_device_kind', $4::jsonb, 'system')`,
@@ -112,10 +117,21 @@ describe("C: SQL-snippene i utrullingen kjører mot en ekte, migrert database", 
   const sec = (): string => section(/^## 7\. /m, /^## 8\. /m);
   const snippets = (): string[] => [...sec().matchAll(/psql -U postgres -d jarvis -c \\\n\s+"([^"]+)"/g)].map((m) => m[1] as string);
 
-  it("det finnes to leseforespørsler (enhetsliste og would-deny-oppsummering), og de bruker kun lesing", () => {
+  it("det finnes tre leseforespørsler (enhetsliste, would-deny-oppsummering og listen over uvurderte step-up-enheter), og de bruker kun lesing", () => {
     const found = snippets();
-    expect(found).toHaveLength(2);
+    expect(found).toHaveLength(3);
     for (const q of found) expect(q.trimStart().toUpperCase().startsWith("SELECT")).toBe(true);
+  });
+
+  it("A-L3: listen over uvurderte step-up-enheter (trinn 5) gir AKTIVE enheter med step-up-type og kilden legacy_label, og typelisten i SQL-en er STEP_UP_DEVICE_KINDS", async () => {
+    const q = (snippets()[2] as string).replace(/;\s*$/, "");
+    const inList = [...(q.match(/device_kind IN \(([^)]*)\)/)?.[1] ?? "").matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+    expect(inList.sort()).toEqual([...STEP_UP_DEVICE_KINDS].sort());
+    const result = await db.adminPool.query(q);
+    expect(result.fields.map((f) => f.name)).toEqual(["tenant_id", "person_id", "device_id", "type", "gammel_etikett", "created_at"]);
+    // dev-r-1 (web_browser/legacy_label) og dev-r-4 (mac/legacy_label): ja. dev-r-2 (legacy_unknown), dev-r-3 (bekreftet), dev-r-5 (tilbakekalt) og dev-r-6 (watch): nei
+    expect(result.rows.map((r) => r.device_id as string).sort()).toEqual(["dev-r-1", "dev-r-4"]);
+    expect(result.rows.find((r) => r.device_id === "dev-r-4")).toMatchObject({ type: "mac", gammel_etikett: "mac" });
   });
 
   it("enhetslisten gir (tenant, person, enhet, gammel etikett, type, kilde, tilbakekalt, opprettet) for ALLE rader", async () => {
@@ -222,6 +238,9 @@ describe("F: utrullingsrekkefølgen i §7 er bindende (B-M2), step-up-listene er
     const [, , , , typecheck, enforce, acceptance, flags] = steps() as Array<{ text: string }>;
     expect(typecheck?.text).toMatch(/FØR `enforce`/);
     expect(typecheck?.text).toContain("minst én enhet med riktig type");
+    // A-L3: trinnet krever 0 uvurderte step-up-enheter (eller en eksplisitt akseptert liste) og peker på tallet i status og kontrollsenteret
+    expect(typecheck?.text).toContain("stepup_binding.legacy_label_step_up_devices");
+    expect(typecheck?.text).toMatch(/skal være \*\*0\*\*, eller du skal ha en eksplisitt akseptert liste/);
     expect(enforce?.text).toContain("JARVIS_STEPUP_CHANNEL_BINDING=enforce");
     expect(enforce?.text).toContain("trinn 5");
     expect(acceptance?.text).toContain("FØR høyrisiko-flaggene");

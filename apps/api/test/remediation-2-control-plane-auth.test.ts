@@ -621,10 +621,75 @@ describe("H3: WP-S1 (JARVIS-111) - /infra/status viser modusen for kanalbinding 
   afterEach(() => { delete apiDeps.ownerGate; delete apiDeps.stepUpBinding; });
   const statusAs = async (subject: typeof SUBJECT_A | typeof SUBJECT_M, device: string) => post("/infra/status", { grant_token: await mintGrant(baseUrl, subject, keys[device]!) });
 
-  it("eieren ser `stepup_binding` med modus, ugyldig verdi og blokkerte flaggnavn (kun navn og årsak, aldri verdier)", async () => {
+  it("eieren ser `stepup_binding` med modus, ugyldig verdi og blokkerte flaggnavn (kun navn og årsak, aldri verdier) og antall uvurderte step-up-enheter (her 0: ingen `legacy_label`-enheter)", async () => {
     const r = await statusAs(SUBJECT_A, "cp-dev-a");
     expect(r.status).toBe(200);
-    expect(r.body["stepup_binding"]).toEqual(STATUS);
+    expect(r.body["stepup_binding"]).toEqual({ ...STATUS, legacy_label_step_up_devices: 0 });
+  });
+
+  it("A-L3 (fiks-runde 1): `legacy_label_step_up_devices` teller AKTIVE step-up-enheter med type utledet av en gammel etikett i eierens tenant, og verken tilbakekalte, bekreftede, lavtillits-typer eller en annen tenant", async () => {
+    const insert = (id: string, tenant: string, kind: string, source: string, revoked = false): Promise<unknown> =>
+      adminPool.query(
+        `INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem, device_kind, device_kind_source, revoked_at, revoked_reason) VALUES ($1, $2, $3, 'x', 'pem', $4, $5, $6, $7)`,
+        [id, tenant, tenant === TENANT_A ? "person-cp-a" : "person-cp-b", kind, source, revoked ? new Date() : null, revoked ? "test" : null]
+      );
+    try {
+      await insert("cp-lg-1", TENANT_A, "web_browser", "legacy_label");
+      await insert("cp-lg-2", TENANT_A, "iphone", "legacy_label");
+      await insert("cp-lg-3", TENANT_A, "iphone", "enrollment_ticket"); // bekreftet av eieren: telles ikke
+      await insert("cp-lg-4", TENANT_A, "mac", "legacy_label", true); // tilbakekalt: telles ikke
+      await insert("cp-lg-5", TENANT_A, "watch", "legacy_label"); // ingen step-up-type: telles ikke
+      await insert("cp-lg-b", TENANT_B, "iphone", "legacy_label"); // en annen tenant: telles aldri hos A
+      expect((await statusAs(SUBJECT_A, "cp-dev-a")).body["stepup_binding"]).toEqual({ ...STATUS, legacy_label_step_up_devices: 2 });
+    } finally {
+      await adminPool.query("DELETE FROM devices WHERE device_id LIKE 'cp-lg-%'");
+    }
+    expect((await statusAs(SUBJECT_A, "cp-dev-a")).body["stepup_binding"]).toEqual({ ...STATUS, legacy_label_step_up_devices: 0 });
+  });
+
+  it("A-L3: tellingen gjøres KUN for eieren og KUN når modusen vises (ingen databaselesing for en annen grant-innehaver, uten eier-port eller uten `stepUpBinding`), og den bruker eierens tenant", async () => {
+    const original = devices.countUnreviewedStepUpDevices.bind(devices);
+    const calls: string[] = [];
+    devices.countUnreviewedStepUpDevices = async (tenantId: string) => { calls.push(tenantId); return original(tenantId); };
+    try {
+      await statusAs(SUBJECT_M, "cp-dev-m");
+      delete apiDeps.stepUpBinding;
+      await statusAs(SUBJECT_A, "cp-dev-a");
+      apiDeps.stepUpBinding = STATUS;
+      delete apiDeps.ownerGate;
+      await statusAs(SUBJECT_A, "cp-dev-a");
+      expect(calls).toEqual([]);
+      apiDeps.ownerGate = OWNER_GATE;
+      await statusAs(SUBJECT_A, "cp-dev-a");
+      expect(calls).toEqual([TENANT_A]);
+    } finally {
+      devices.countUnreviewedStepUpDevices = original;
+      apiDeps.ownerGate = OWNER_GATE;
+      apiDeps.stepUpBinding = STATUS;
+    }
+  });
+
+  it("A-L3: kan antallet ikke telles (lesing feiler, eller ingen enhetstjeneste i deps), er verdien `null` - aldri et stille 0 - og feilteksten lekker ikke", async () => {
+    const token = await mintGrant(baseUrl, SUBJECT_A, keys["cp-dev-a"]!);
+    const original = devices.countUnreviewedStepUpDevices.bind(devices);
+    try {
+      devices.countUnreviewedStepUpDevices = async () => { throw new Error("secret-db-host:5432 exploded"); };
+      const failed = await post("/infra/status", { grant_token: token });
+      expect(failed.status).toBe(200);
+      expect(failed.body["stepup_binding"]).toEqual({ ...STATUS, legacy_label_step_up_devices: null });
+      expect(JSON.stringify(failed.body)).not.toMatch(/exploded|secret-db-host/);
+    } finally {
+      devices.countUnreviewedStepUpDevices = original;
+    }
+    const savedDevices = apiDeps.devices;
+    try {
+      delete apiDeps.devices; // uten enhetstjeneste kan ikke tellingen gjøres (og grantet er allerede utstedt)
+      const noService = await post("/infra/status", { grant_token: token });
+      expect(noService.status).toBe(200);
+      expect(noService.body["stepup_binding"]).toEqual({ ...STATUS, legacy_label_step_up_devices: null });
+    } finally {
+      if (savedDevices !== undefined) apiDeps.devices = savedDevices;
+    }
   });
 
   it("en annen grant-innehaver i eierens tenant ser IKKE nøkkelen, og resten av svaret er IDENTISK med eierens (bortsett fra det eier-skopede)", async () => {

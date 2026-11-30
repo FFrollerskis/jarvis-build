@@ -1,6 +1,6 @@
 import { createHash, createPublicKey, randomUUID, verify, type KeyObject } from "node:crypto";
 import type pg from "pg";
-import { DeviceKindSchema, deviceKindFromLegacyLabel, type DeviceKind, type DeviceKindSource, type IdentityContext } from "@jarvis/contracts";
+import { DeviceKindSchema, STEP_UP_DEVICE_KINDS, deviceKindFromLegacyLabel, type DeviceKind, type DeviceKindSource, type IdentityContext } from "@jarvis/contracts";
 import type { ApproverDevice, DeviceRegistry } from "@jarvis/policy";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
@@ -393,6 +393,26 @@ export class DeviceService {
       `SELECT device_id FROM devices WHERE tenant_id = $1 AND person_id = $2 AND device_id = ANY($3::text[]) ORDER BY device_id FOR UPDATE`,
       [principal.tenant_id, principal.person_id, ids]
     );
+  }
+
+  /**
+   * Fiks-runde 1 (A-L3): antall AKTIVE enheter i tenanten med en step-up-type som kun er utledet av en gammel, klient-oppgitt etikett (`device_kind_source = 'legacy_label'`). Vises i `stepup_binding` i `/infra/status`
+   * (kun for eieren), og runbooken krever 0 (eller en eksplisitt akseptert liste) FØR `enforce`. Predikatet er `isUnreviewedStepUpDevice` i kontraktene (typelisten kommer derfra, aldri en kopi her); en databasetest
+   * låser at SQL-en og funksjonen gir samme svar for alle kombinasjoner av type, kilde og tilbakekalling. Tenant-RLS gjelder (`withTenantTransaction`).
+   */
+  async countUnreviewedStepUpDevices(tenantId: string): Promise<number> {
+    const result = await withTenantTransaction(this.pool, tenantId, (client) =>
+      client.query(
+        `SELECT (count(*))::int AS n FROM devices
+          WHERE tenant_id = $1 AND revoked_at IS NULL AND device_kind_source = 'legacy_label' AND device_kind = ANY($2::text[])`,
+        [tenantId, [...STEP_UP_DEVICE_KINDS]]
+      )
+    );
+    // Kun et heltall (eller en streng med bare sifre, som pg kan levere) godtas: `Number(null)` er 0, og et uleselig svar skal aldri se ut som «0 uvurderte».
+    const raw = (result.rows[0] as { n: unknown } | undefined)?.n;
+    const n = typeof raw === "number" ? raw : typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+    if (!Number.isSafeInteger(n) || n < 0) throw new Error("unreviewed_step_up_count_unreadable");
+    return n;
   }
 
   private async publicKeyFromDb(

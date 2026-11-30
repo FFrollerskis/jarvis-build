@@ -123,6 +123,14 @@ export interface StepUpBindingStatus {
   readonly blocked: ReadonlyArray<{ readonly flag: string; readonly group: string; readonly reason: string }>;
 }
 
+/**
+ * `/infra/status` for den suverene eieren (fiks-runde 1, A-L3): oppstartsstatusen PLUSS antall AKTIVE enheter i eierens tenant som har en step-up-type utledet KUN av en gammel, klient-oppgitt etikett
+ * (`device_kind_source = 'legacy_label'`, `isUnreviewedStepUpDevice`). Eieren skal ha 0 her (eller en eksplisitt akseptert liste) FØR `enforce` (runbook §7 trinn 5). `null` = kunne ikke telles (aldri et stille 0).
+ */
+export interface StepUpBindingLiveStatus extends StepUpBindingStatus {
+  readonly legacy_label_step_up_devices: number | null;
+}
+
 export function describeStepUpBinding(gate: Pick<StepUpBindingGate, "setting" | "blocked">): StepUpBindingStatus {
   return {
     mode: gate.setting.mode, enforced: gate.setting.enforced, invalid_value: gate.setting.invalid_value,

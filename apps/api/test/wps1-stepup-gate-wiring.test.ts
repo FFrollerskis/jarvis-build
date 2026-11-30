@@ -348,7 +348,8 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
   });
 
   // ---------- reviewerens omgåelses-mutanter (mutants-b.json: MG01-MG08), nå mot den ekte koden i minnet ----------
-  const SERVER_ANCHOR = 'import type { IdentityContext, JsonValue, StepUpBindingStatus } from "@jarvis/contracts";';
+  // En STABIL ankerlinje i server.ts (en av de første importene): ankeret skal ikke avhenge av hvilke typer som importeres fra kontraktene, for da feiler testen når en uskyldig import endres.
+  const SERVER_ANCHOR = 'import { fileURLToPath } from "node:url";';
   const GATE_LINE = "const stepUpGate = applyStepUpBindingGate(process.env);";
   const REVIEWER_MUTANTS: ReadonlyArray<{ id: string; file: string; anchor: string; extra: string; note: string }> = [
     { id: "MG01", file: MAIN, anchor: GATE_LINE, extra: "\n  const __bypassGrowth = growthWriteConfigFromEnv({ ...process.env }).platforms.size;", note: "spredning av rått miljø i vekstparseren" },

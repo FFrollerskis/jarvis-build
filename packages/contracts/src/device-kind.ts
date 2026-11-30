@@ -98,6 +98,18 @@ export function deviceKindHoldsStepUpChannel(kind: unknown): boolean {
   return k.success && allowedChannelsForDeviceKind(k.data).some((c) => OWNER_STEP_UP_CHANNELS.has(c));
 }
 
+/** Typene som kan gi en økt som oppfyller step-up (har minst én step-up-kanal). Utledet fra tabellen over, aldri en egen liste (SQL-tellingen under og kontrollsenteret bruker DENNE). */
+export const STEP_UP_DEVICE_KINDS: readonly DeviceKind[] = Object.freeze(DEVICE_KINDS.filter((k) => deviceKindHoldsStepUpChannel(k)));
+
+/**
+ * Fiks-runde 1, A-L3: en AKTIV enhet med en step-up-type som kun er UTLEDET av en gammel, klient-oppgitt etikett (`legacy_label`). Typen er IKKE bekreftet av en eier-handling (billett eller admin-SQL med
+ * `trusted_provisioning`) og skal gjennomgås FØR `enforce`: en enhet plantet før WP-S1 kan ha fått en step-up-type av en klient-påstand. Én definisjon: SQL-tellingen (`DeviceService.countUnreviewedStepUpDevices`)
+ * er lik denne funksjonen over alle kombinasjoner (låst av en databasetest). En ukjent type eller kilde kan ikke stå i databasen (CHECK-ene) og telles ikke.
+ */
+export function isUnreviewedStepUpDevice(device: { device_kind: unknown; device_kind_source: unknown; revoked?: boolean }): boolean {
+  return device.revoked !== true && device.device_kind_source === "legacy_label" && deviceKindHoldsStepUpChannel(device.device_kind);
+}
+
 /**
  * Eldre klient-oppgitte fritekstverdier (`devices.kind`, lagret FØR WP-S1) -> lukket type. KUN verdiene førstepartsklientene faktisk skriver (`web` fra nettsidene, `iphone`/`watch` fra appene, `service`/`voice` fra seed)
  * og de lukkede navnene selv; alt annet (`phone`, `pc`, `mobile`, `desktop-agent`, `api`, ...) er tvetydig og blir `legacy_unknown`. Gir samme type som CASE-uttrykket i migrasjon 149 for hver etikett

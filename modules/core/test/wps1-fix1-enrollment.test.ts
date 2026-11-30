@@ -12,8 +12,8 @@ import { DeviceEnrollmentService, DeviceService, SessionGrantService, createEnro
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 
 /**
- * WP-S1 fiks-runde 1 (innrulling): A-M1 (DoS: en lang `device.kind` kan ikke lenger koste tid), A-L2 (regel R-B er smalere enn trusselen: en enhet uten step-up-kanal kan kun re-nøkle seg selv eller opprette nye
- * enheter; å vitne for et step-up-mål krever en eier-verifisert kilde) og A-L2c/C6/C7/C8 fra reviewer A. Ekte embedded Postgres, ekte RLS (app-rolle), ekte Ed25519-bevis.
+ * WP-S1 fiks-runde 1 (innrulling): A-M1 (DoS: en lang `device.kind` kan ikke lenger koste tid). A-L2 (regel R-B er smalere enn trusselen: reviewer A sine C6/C7/C8) er dekket i `wps1-enrollment-kind.test.ts`
+ * (gruppe C: matrise over alle (type, kilde) x måltype, observe/enforce) og over HTTP i `apps/api/test/wps1-session-authorize-e2e.test.ts`. Ekte embedded Postgres, ekte RLS (app-rolle), ekte Ed25519-bevis.
  */
 const TENANT = "tenant-s1f";
 const PERSON = "person-s1f";

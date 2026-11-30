@@ -7,12 +7,14 @@ import {
   DeviceKindSchema,
   ENROLLABLE_DEVICE_KINDS,
   OWNER_STEP_UP_CHANNELS,
+  STEP_UP_DEVICE_KINDS,
   VERIFIED_DEVICE_KIND_SOURCES,
   allowedChannelsForDeviceKind,
   channelAllowedForDeviceKind,
   deviceKindFromLegacyLabel,
   deviceKindHoldsStepUpChannel,
   deviceKindSourceIsVerified,
+  isUnreviewedStepUpDevice,
   type Channel,
   type DeviceKind
 } from "../src/index.ts";
@@ -129,6 +131,36 @@ describe("WP-S1 A-L2 (fiks-runde 1): hvilke kilder som regnes som VERIFISERTE (r
   it("fail-closed: en ukjent eller ugyldig verdi er ALDRI verifisert", () => {
     for (const bad of [undefined, null, 1, "", "magic", "Enrollment_Ticket", "enrollment_ticket ", "trusted-provisioning", {}, ["enrollment_ticket"], "__proto__"]) {
       expect(deviceKindSourceIsVerified(bad), String(bad)).toBe(false);
+    }
+  });
+});
+
+describe("WP-S1 A-L3 (fiks-runde 1): uvurderte step-up-enheter (step-up-type utledet kun av en gammel etikett)", () => {
+  it("STEP_UP_DEVICE_KINDS er nøyaktig typene med en step-up-kanal (utledet fra tabellen, skrevet for hånd her)", () => {
+    expect([...STEP_UP_DEVICE_KINDS]).toEqual(["iphone", "mac", "windows", "web_browser", "api_client"]);
+    for (const kind of DEVICE_KINDS) expect(STEP_UP_DEVICE_KINDS.includes(kind), kind).toBe(deviceKindHoldsStepUpChannel(kind));
+  });
+
+  it("sannhetstabell over ALLE (type, kilde, tilbakekalt): uvurdert kun for en AKTIV enhet med step-up-type og kilden legacy_label", () => {
+    let unreviewed = 0;
+    for (const kind of DEVICE_KINDS) {
+      for (const source of DEVICE_KIND_SOURCES) {
+        for (const revoked of [false, true]) {
+          const expected = !revoked && source === "legacy_label" && ["iphone", "mac", "windows", "web_browser", "api_client"].includes(kind);
+          expect(isUnreviewedStepUpDevice({ device_kind: kind, device_kind_source: source, revoked }), `${kind}/${source}/${revoked ? "tilbakekalt" : "aktiv"}`).toBe(expected);
+          if (expected) unreviewed += 1;
+        }
+      }
+    }
+    expect(unreviewed).toBe(5); // en per step-up-type, aktiv, legacy_label
+    // `revoked` utelatt = aktiv
+    expect(isUnreviewedStepUpDevice({ device_kind: "iphone", device_kind_source: "legacy_label" })).toBe(true);
+  });
+
+  it("ukjente eller ugyldige verdier telles aldri som uvurdert step-up-enhet", () => {
+    for (const bad of [undefined, null, 1, "", "IPHONE", "iphone ", {}, ["iphone"], "__proto__"]) {
+      expect(isUnreviewedStepUpDevice({ device_kind: bad, device_kind_source: "legacy_label" }), `type ${String(bad)}`).toBe(false);
+      expect(isUnreviewedStepUpDevice({ device_kind: "iphone", device_kind_source: bad }), `kilde ${String(bad)}`).toBe(false);
     }
   });
 });

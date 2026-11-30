@@ -70,11 +70,11 @@ Fail-closed: en type eller kanal som ikke står i de lukkede listene (f.eks. en 
 Uten `enforce` fjernes disse fra den EFFEKTIVE miljø-kopien (`applyStepUpBindingGate`) FØR de fire flaggfamiliene leser den (`apps/api/src/main.ts` gir aldri `process.env` til dem; en kildevakt låser det). Hvert flagg eieren faktisk hadde slått på meldes med årsaken **`stepup_binding_not_enforced`**:
 
 * i oppstartsloggen (`{"msg":"stepup_channel_binding", mode, enforced, invalid_value, blocked:[{flag, group, reason}]}`; skrives når modus er `enforce`, ved blokkerte flagg eller ugyldig verdi), og
-* i `POST /infra/status` (grant-autentisert; KUN for den suverene eieren) som feltet `stepup_binding`.
+* i `POST /infra/status` (grant-autentisert; KUN for den suverene eieren) som feltet `stepup_binding` (`mode`, `enforced`, `invalid_value`, `blocked` og `legacy_label_step_up_devices`: antall aktive enheter i din tenant med en step-up-type som kun er utledet av en gammel, klient-oppgitt etikett; `null` = tellingen feilet; se §7 trinn 5).
 
 Ingen krasj og ingen stille suksess: flagget står på, men kapabiliteten finnes ikke, og status sier hvorfor. **VIKTIG ved oppdatering:** har du ALLEREDE slått på noen av flaggene over, slutter de å ha effekt til du har satt `enforce` (de vises som blokkerte). De er AV som standard og anbefalingen (Q-71) har vært å ikke slå dem på før denne pakken, så dette er forventet.
 
-Modusen vises ikke som eget element i et kontrollsenter (kun i `/infra/status`-svaret og loggen; `PARTIAL`). Enhetstype og kilde vises per enhet i kontrollsenteret «Autoritet» (enhetslisten).
+Modusen vises ikke som eget element i et kontrollsenter (kun i `/infra/status`-svaret og loggen; `PARTIAL`). Enhetstype og kilde vises per enhet i kontrollsenteret «Autoritet» (enhetslisten), og sammendraget i seksjonen «Enheter og tilgang» sier hvor mange aktive step-up-enheter som har en type utledet av en gammel etikett (`legacy_label`; seksjonen er `WARN` når tallet er over 0).
 
 ## 4. Slik håndheves det (K2)
 
@@ -167,6 +167,16 @@ Alle trinn er eierens og `NOT_VERIFIED` til de er kjørt. Test-/akseptanseløp s
    Krever step-up: `deactivate_kill_switch`, `disable_finance_kill_switch`, `resume_domain`, `unfreeze_connector`, `revoke_credential`, `restore_credential`, `revoke_device`.
    Unntatt fra step-up (virker uansett enhetstype): `activate_kill_switch`, `enable_finance_kill_switch`, `pause_domain`, `freeze_connector`, `test_connector`, `resolve_situation`, `cancel_task`.
    Du kan altså alltid STOPPE (aktivere kill switch, fryse, pause), men uten en enhet med riktig type kan du ikke OPPHEVE etter at `enforce` er på. Mister du den: vertsmaskinens break-glass (`docs/runbooks/EV0_BREAK_GLASS.md`) og en ny billett (§5) er veien tilbake; `observe` (§9) gjenoppretter dagens atferd umiddelbart.
+   **Ingen uvurderte step-up-enheter (fiks-runde 1, A-L3):** `stepup_binding.legacy_label_step_up_devices` i `POST /infra/status` (eier) og sammendraget i «Enheter og tilgang» i Autoritet-senteret teller AKTIVE enheter i din tenant med en step-up-type som kun er utledet av en gammel, klient-oppgitt etikett (`legacy_label`; ikke bekreftet av deg). Tallet skal være **0**, eller du skal ha en eksplisitt akseptert liste. En enhet plantet før denne pakken kan ha fått en step-up-type av en klient-påstand, og `enforce` stoler på typen. `null` betyr at tellingen feilet (ikke «0»). Hele listen over alle tenanter (admin-SQL):
+
+   ```
+   docker compose -f infra/local/docker-compose.yml exec -T postgres psql -U postgres -d jarvis -c \
+     "SELECT tenant_id, person_id, device_id, device_kind AS type, kind AS gammel_etikett, created_at
+        FROM devices WHERE revoked_at IS NULL AND device_kind_source = 'legacy_label' AND device_kind IN ('iphone', 'mac', 'windows', 'web_browser', 'api_client')
+       ORDER BY tenant_id, created_at;"
+   ```
+
+   Hver rad: rull enheten inn på nytt med `--kind` (§5; kilden blir `enrollment_ticket`), eller bekreft typen med admin-SQL under (kilden blir `trusted_provisioning`; det er den eksplisitte aksepten, og raden forsvinner fra listen), eller tilbakekall enheten hvis du ikke kjenner den igjen. En rad du lar stå er en bevisst risiko du tar med `enforce`.
 6. **Slå på håndhevelse (først når trinn 5 er oppfylt):** sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` i `.env` og start `api` på nytt. Kontroller i `POST /infra/status` (eier) at `stepup_binding.mode` er `enforce` og `blocked` er tom; sjekk oppstartsloggen (`stepup_channel_binding`).
 7. **Aksepttest (sandbox), FØR høyrisiko-flaggene:** bruk en sandbox-tenant og testenheter, aldri produksjonsenheter. Det finnes ikke noe skript for en signert `authorize`-forespørsel; det enkleste er et privat nettleservindu (nettleseren lagrer enhetsnøkkelen per profil, så et privat vindu er en ren, ny enhet; dashbordet ber alltid om kanalen `web` og `voice.html` om `voice`). (a) Utsted en billett med `--kind watch` (§5), rull inn det private vinduet og åpne dashbordet: forventet `403 channel_not_allowed_for_device_kind` (en lavtillits-type kan ikke påstå `web`); `voice.html` gir også `403` (`watch` har kun kanalen `watch`). (b) Gjenta i et nytt privat vindu med `--kind web_browser`: dashbordet (`web`) og `voice.html` (`voice`) gir `200`. `watch`- og `mobile`-kanalen kan ikke prøves fra en nettleser (klokke- og iPhone-appen er `NOT_VERIFIED`). (c) Kontroller i revisjonen at avslaget står som `identity.denied` med `reason=channel_not_allowed_for_device_kind` (§8). Er noe av dette feil: sett `observe` (§9) og rett typen før du går videre.
 8. **Slå på høyrisiko-flaggene (først når aksepttesten i trinn 7 er bestått):** slå på de du vil ha (§3), ett om gangen, og kontroller at `blocked` er tom. De følger egne runbooks (`WPG2_PERSONAL.md`, `WPD3_GROWTH_WRITES.md`, `WPG1_COMMS.md`, `WPG4_SITUATION_BRIDGES.md`), som alle krever `JARVIS_STEPUP_CHANNEL_BINDING=enforce` som forutsetning.
