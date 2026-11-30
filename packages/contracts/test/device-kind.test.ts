@@ -94,7 +94,7 @@ describe("WP-S1 K5: lukket enhetstype og tabellen type -> tillatte kanaler", () 
   });
 });
 
-describe("WP-S1 K1: avbildningen fra eldre fritekst-kind til lukket type (samme som migrasjon 149)", () => {
+describe("WP-S1 K1: avbildningen fra eldre fritekst-kind til lukket type (samme backfill som migrasjon 149; differensialen mot ekte Postgres står i modules/core/test/wps1-migration-149.test.ts)", () => {
   const CASES: Array<[string, DeviceKind, boolean]> = [
     // verdiene førstepartsklientene faktisk skriver
     ["web", "web_browser", true], ["iphone", "iphone", true], ["watch", "watch", true], ["service", "service", true], ["voice", "voice_gateway", true],

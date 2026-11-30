@@ -8,7 +8,9 @@
 -- type -> tillatte kanaler (packages/contracts/src/device-kind.ts, EN kilde) som autorisasjonskjernen haandhever (`observe`/`enforce`).
 --
 -- EXPAND/CONTRACT, append-only: den eksisterende fritekst-kolonnen `kind` BEHOLDES uendret (informativ etikett; ingen eksisterende rad eller kode brytes), og typen kommer i EN NY kolonne. Alle eksisterende rader
--- faar `legacy_unknown` med mindre fritekstverdien er en KJENT foerstepartsverdi (se CASE under; samme avbildning som `deviceKindFromLegacyLabel` i contracts, laast av en test). En raw INSERT uten
+-- faar `legacy_unknown` med mindre fritekstverdien er en KJENT foerstepartsverdi (se CASE under). Avbildningen gir samme type og samme kilde som `deviceKindFromLegacyLabel` i contracts for HVER etikett testen
+-- `wps1-migration-149` proever, inkludert Unicode-lookalikes (U+0130, U+017F, Kelvin-tegnet U+212A): begge trimmer KUN vanlig mellomrom (U+0020) og folder KUN ASCII A-Z til a-z (fiks-runde 1, A-L1: uten
+-- `COLLATE "C"` fulgte `lower()` databasens locale, og `U+0130 + PHONE` ble `iphone` i SQL mens koden ga `legacy_unknown`). En raw INSERT uten
 -- `device_kind` blir `legacy_unknown` (minste tillit som standard). `legacy_unknown` beholder dagens oppfoersel for kanaler som IKKE er step-up-kanaler, men kan aldri gi en oekt som oppfyller step-up.
 --
 -- `device_kind_source` sier HVEM som bestemte typen, saa eieren kan skille det han selv har valgt (`enrollment_ticket`) fra det som kun er utledet av en gammel, klient-oppgitt etikett (`legacy_label`, IKKE
@@ -25,13 +27,13 @@ ALTER TABLE devices
   ADD CONSTRAINT devices_device_kind_source_consistent_ck CHECK ((device_kind = 'legacy_unknown') = (device_kind_source = 'unclassified'));
 
 -- Backfill: kjente foerstepartsverdier -> lukket type (`web` fra nettsidene, `iphone`/`watch` fra appene, `service`/`voice` fra seed) og de lukkede navnene selv; alt annet (`phone`, `pc`, `mobile`,
--- `desktop-agent`, `api`, ...) er tvetydig og blir `legacy_unknown`/`unclassified`. EN setning, saa CHECK-invarianten gjelder hele veien. `btrim` fjerner kun vanlige mellomrom i endene (samme som TS).
+-- `desktop-agent`, `api`, ...) er tvetydig og blir `legacy_unknown`/`unclassified`. EN setning, saa CHECK-invarianten gjelder hele veien. `btrim` fjerner kun vanlige mellomrom i endene, og `lower(... COLLATE "C")` folder kun ASCII (som TS).
 UPDATE devices d
    SET device_kind = m.k,
        device_kind_source = CASE WHEN m.k = 'legacy_unknown' THEN 'unclassified' ELSE 'legacy_label' END
   FROM (
     SELECT device_id,
-           CASE lower(btrim(kind))
+           CASE lower(btrim(kind) COLLATE "C")
              WHEN 'web' THEN 'web_browser'
              WHEN 'voice' THEN 'voice_gateway'
              WHEN 'iphone' THEN 'iphone'

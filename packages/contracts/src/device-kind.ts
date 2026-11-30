@@ -88,8 +88,10 @@ export function deviceKindHoldsStepUpChannel(kind: unknown): boolean {
 
 /**
  * Eldre klient-oppgitte fritekstverdier (`devices.kind`, lagret FØR WP-S1) -> lukket type. KUN verdiene førstepartsklientene faktisk skriver (`web` fra nettsidene, `iphone`/`watch` fra appene, `service`/`voice` fra seed)
- * og de lukkede navnene selv; alt annet (`phone`, `pc`, `mobile`, `desktop-agent`, `api`, ...) er tvetydig og blir `legacy_unknown`. SAMME avbildning som CASE-uttrykket i migrasjon 149 (en test kjører begge mot samme
- * verdier). Brukes også til å sammenligne den klient-PÅSTÅTTE verdien i en innrullingsforespørsel med typen serveren faktisk bestemte (kun revisjon, aldri autoritet).
+ * og de lukkede navnene selv; alt annet (`phone`, `pc`, `mobile`, `desktop-agent`, `api`, ...) er tvetydig og blir `legacy_unknown`. Gir samme type som CASE-uttrykket i migrasjon 149 for hver etikett
+ * `modules/core/test/wps1-migration-149.test.ts` prøver (differensial mot ekte Postgres, inkludert Unicode-lookalikes): begge trimmer KUN vanlig mellomrom (U+0020) og folder KUN ASCII A-Z (SQL:
+ * `lower(btrim(kind) COLLATE "C")`; uten `COLLATE "C"` fulgte `lower()` databasens locale, og `U+0130` + `PHONE` ble `iphone` i SQL mens koden ga `legacy_unknown`: fiks-runde 1, A-L1). Det er en differensialtest over et
+ * utvalg, ikke et bevis for alle tenkelige strenger. Brukes også til å sammenligne den klient-PÅSTÅTTE verdien i en innrullingsforespørsel med typen serveren faktisk bestemte (kun revisjon, aldri autoritet).
  */
 const LEGACY_LABELS: Readonly<Record<string, DeviceKind>> = Object.freeze({
   web: "web_browser", voice: "voice_gateway", iphone: "iphone", mac: "mac", windows: "windows", web_browser: "web_browser", watch: "watch",
@@ -97,7 +99,7 @@ const LEGACY_LABELS: Readonly<Record<string, DeviceKind>> = Object.freeze({
 });
 export function deviceKindFromLegacyLabel(label: unknown): { device_kind: DeviceKind; mapped: boolean } {
   if (typeof label !== "string") return { device_kind: "legacy_unknown", mapped: false };
-  // Kun ASCII-bokstaver/understrek etter at vanlige mellomrom (U+0020) i endene er fjernet: samme avgrensning som `lower(btrim(kind COLLATE "C"))` i migrasjon 149 (ingen Unicode-/blank-tegn-forskjeller mellom SQL og kode).
+  // Kun ASCII-bokstaver/understrek etter at vanlige mellomrom (U+0020) i endene er fjernet: samme avgrensning som `lower(btrim(kind) COLLATE "C")` i migrasjon 149 (ingen Unicode-/blank-tegn-forskjeller mellom SQL og kode).
   // A-M1 (fiks-runde 1): trimmingen er en LINEÆR løkke, aldri en regex over rå klienttekst (`/^ +| +$/g` er kvadratisk for `x` + mange mellomrom + `y`: 80 000 tegn tok 2,6 sekunder). Regex-en under er forankret og
   // har en øvre grense på 32 tegn, så den kan ikke backtracke utover 33 skritt uansett hvor lang etiketten er.
   let start = 0;
