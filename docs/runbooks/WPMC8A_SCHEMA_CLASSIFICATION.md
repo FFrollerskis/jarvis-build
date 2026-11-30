@@ -10,12 +10,12 @@ Statusord: LUKKET HER / PARTIAL / DEFERRED / NOT VERIFIED / BLOCKED_EXTERNAL.
 
 | Krav | Status | Kode | Test |
 |---|---|---|---|
-| K1 klassifiseringsmodell (frosset baseline + annotasjon i nye migrasjoner) | LUKKET HER | `modules/core/src/db/schema-classes.baseline.json`, `modules/core/src/testing/schema-classes/{directives,manifest,analysis}.ts` | `mc8a-schema-classes-static.test.ts` (62), `mc8a-schema-classes-db.test.ts` (4) |
+| K1 klassifiseringsmodell (frosset baseline + annotasjon i nye migrasjoner) | LUKKET HER | `modules/core/src/db/schema-classes.baseline.json`, `modules/core/src/testing/schema-classes/{directives,manifest,analysis}.ts` | `mc8a-schema-classes-static.test.ts` (94), `mc8a-schema-classes-db.test.ts` (4), `mc8a-baseline-ratchet.test.ts` (13) |
 | K2 lint-regler per klasse (ORG_OWNED/USER_OWNED/GLOBAL/PLATFORM, DEFINER-allowlist) | LUKKET HER | `schema-classes/{catalog,rules,run}.ts` | samme + mutantene |
-| K3 utvid, ikke dupliser; `pnpm check:schema-classes` | LUKKET HER | rotens `package.json`, `modules/core/scripts/check-schema-classes.ts`; `remediation-2-schema-invariants.test.ts` A og B leser nå manifestet | `remediation-2-schema-invariants.test.ts` (22), CLI-tester i static-filen |
-| K4 negativ org-A/B-fixture | LUKKET HER (173 av 173 ORG_OWNED atferdsbevist, 0 kun katalogbevist; se §7) | `schema-classes/isolation.ts`, `test/fixtures/isolation-factories/` | `mc8a-tenant-isolation-matrix.test.ts` (7) |
+| K3 utvid, ikke dupliser; `pnpm check:schema-classes` | LUKKET HER | rotens `package.json`, `modules/core/scripts/check-schema-classes.ts`; `remediation-2-schema-invariants.test.ts` A og B leser nå manifestet | `remediation-2-schema-invariants.test.ts` (23), `mc8a-schema-classes-cli.test.ts` (17: exit-kontrakten som ekte barneprosesser, L1, L8) |
+| K4 negativ org-A/B-fixture | LUKKET HER (173 av 173 ORG_OWNED atferdsbevist i begge retninger = 115 FULLT + 58 DELVIS bevist, 0 kun katalogbevist, lesing bevist for alle; nye USER_OWNED-tabeller dekkes automatisk; se §7) | `schema-classes/isolation.ts`, `test/fixtures/isolation-factories/` | `mc8a-tenant-isolation-matrix.test.ts` (9), `mc8a-isolation-harness-units.test.ts` (14) |
 | K5 funn uten stille fiks | LUKKET HER (5 funn i baseline; ingen skjemaendring, §8) | manifestets `exceptions` | `mc8a-schema-classes-db.test.ts` |
-| K6 mutanter (minst 25) | LUKKET HER (54 skjema-mutanter: 54 drept av linten, 13 også av atferdsharnisken, 0 overlevende; i tillegg 36 kodemutanter av biblioteket selv, §9b) | - | `mc8a-schema-class-mutants.test.ts` (56 tester inkl. 2 kontroller) |
+| K6 mutanter (minst 25) | LUKKET HER (103 skjema-mutanter: 103 drept av linten, 29 også av atferdsharnisken, 0 overlevende; i tillegg kodemutanter av biblioteket selv: 36 + reviewerens 27 testhull + 76 egne i fiks-runde 1, §9b) | - | `mc8a-schema-class-mutants.test.ts` (116 tester inkl. kontroller) |
 | K7 runbook + forslag til byggeregler | LUKKET HER (dette dokumentet, §10) | `docs/runbooks/WPMC8A_SCHEMA_CLASSIFICATION.md` | `mc8a-schema-classes-doc.test.ts` |
 
 ## 2. Klassene og reglene
@@ -192,6 +192,8 @@ Observasjon (ikke et funn mot en regel): append-only-triggerne (`audit_events`, 
 
 Utover de 54 skjema-mutantene (K6) er selve lint-/harnisk-koden mutasjonstestet manuelt: 36 enlinjes kodemutanter (f.eks. `OR` som `some` i `isTenantScoped`, DELETE ut av kommandokravet, FORCE ignorert, runtime-medlemmer ikke sjekket, partiell indeks godtatt, transitiv forankring fjernet, `<` i stedet for `<=` ved frosset grense, sjekksum ikke sammenlignet, direktivgrammatikk, nestede kommentarer, E-strenger, dollar-sitater, manifesttak/sortering, og alle seks bevis i A/B-harnisken). Første kjøring: 24 drept, 12 overlevende. Overlevende pekte på ni REELLE testhull (DELETE-dekning, skrivbar GLOBAL ved DELETE/UPDATE, `pg_temp` sist, kolonne-REFERENCES, kolonne-SELECT på PLATFORM, grensen ved 148, frossen tabell uten klasse, nestede kommentarer, asymmetrisk policy som kun lekker B->A) og et svakt utsagn (angreps-insert skulle melde LEKKASJE, ikke bare «avvist av noe annet»), som er lukket med nye tester (M38-M43, N11 og to statiske tester; `behaviorLeak` krever at harnisken melder LEKKASJE). Etter fiksen: **34 av 36 drept, 2 overlevende som er REDUNDANTE sjekker**: filtrert telling av B-rader og ufiltrert telling (`C28`, `C36`) oppdager nøyaktig de samme lekkasjene, så hver for seg er hver av dem unødvendig for alle skjema-mutantene; de er beholdt som forsvar i dybden. Skriptet ligger utenfor repoet (kjørt manuelt); mutantlisten og resultatet står i rapporten til bygger.
 
+**Fiks-runde 1 (2026-11-30):** den uavhengige reviewerens 68 kodemutanter hadde 38 overlevende, hvorav 27 var ekte testhull (runtime-rolle CREATEDB/CREATEROLE/REPLICATION, DEFINER-eier med BYPASSRLS, `search_path`, medlem av tabelleier, GLOBAL med kolonne-INSERT/`person_id`/FK til `people`, `policy_true` med blandede roller, ugyldig indeks, UPDATE uten WITH CHECK, PROCEDURE-DEFINER, transitive medlemmer, DEFINER-signatur med argumenter, E-strenger, dynamisk UNLOGGED/TEMP, `SECURITY  DEFINER`, harnisk-årsaker og fingeravtrykk-sensitivitet). Alle er skrevet inn som tester, og mutantene er KJØRT PÅ NYTT mot dagens kode med en mutasjonsdriver (en tekstendring om gangen i en committet gren, relevante tester som postgres-bruker, originalen gjenopprettet og verifisert): **27 av 27 drept** (RL21 «enhver `jarvis.`-innstilling godtatt» er omskrevet mot `isPersonScoped`/`settingValue`). I tillegg **76 egne mutanter mot fiks-rundens endringer** (`isPersonScoped`/`scoped`/medlemskapsform/initplan, foreldre-CTE-ene, `definer_access`, `runtime_create_in_database`, harniskens runnere/retninger/NULL-kontekst/strip-vern/oppsummering, statisk analyse: escapes, `||`, `;` i navn, RENAME, ikke-ASCII, PROCEDURE/ALTER DEFINER, signaturnormalisering, CLI-exit/READ ONLY/passord, ratchet-funksjonen): **75 drept, 1 overlevende som er EKVIVALENT** (`EX04`: `seq`-verdiene til B-retningens kontroll-/angrepsrader kan ikke kollidere fordi hvert forsøk er en egen, tilbakerullet transaksjon; seed-radene bruker `seq` 1 og 2). Totalt 103 mutanter: 102 drept, 1 ekvivalent.
+
 ## 10. Forslag til tilføyelse i BUILD-RULES.md (§1, migrasjoner)
 
 > **Ny tabell => klasseannotasjon.** Hver `CREATE TABLE` i en NY migrasjon (> 148) får `-- jarvis-class: <tabell> <ORG_OWNED|USER_OWNED|GLOBAL|PLATFORM>` i samme fil; hver ny `SECURITY DEFINER`-funksjon får `-- jarvis-definer: <signatur> reason="..."`. ORG_OWNED krever `tenant_id` NOT NULL + FK til `tenants` + indeks, ENABLE + FORCE RLS, strengt tenant-avgrensede policyer for SELECT/INSERT/UPDATE/DELETE med eksplisitt WITH CHECK og GRANT uten TRUNCATE/REFERENCES/TRIGGER (mal: `docs/runbooks/WPMC8A_SCHEMA_CLASSIFICATION.md` §3). USER_OWNED krever en strengt person-avgrenset policy (`person_id = current_setting('jarvis.person_id', ...)`, USING og WITH CHECK). Kjør `pnpm check:schema-classes --static` og de fire `mc8a-*`-DB-filene (`-db`, `-matrix`, `-mutants`, `-cli`; som postgres-bruker) før «ferdig»; baseline-unntak SKAL bare krympe: nye brudd rettes i migrasjonen, og en utvidelse av unntak, tak, `definer_access`, `runtime_parent_allowlist` eller `isolation_read_exceptions` krever en endring av de PINNEDE verdiene i `mc8a-baseline-ratchet.test.ts` som lead/arkitekten må godkjenne (synlig i diffen); policyer som slår opp foreldrerader trenger en fabrikk i `modules/core/test/fixtures/isolation-factories/<pakke>.ts`.
@@ -208,3 +210,27 @@ Utover de 54 skjema-mutantene (K6) er selve lint-/harnisk-koden mutasjonstestet 
 ## 12. Tilbakerulling
 
 Ingen migrasjon, ingen flagg, ingen runtime-endring: `git revert` av commitene i grenen. Eneste endring i eksisterende filer er `remediation-2-schema-invariants.test.ts` (A og B leser manifestet; B har eksakt likhet), barrel-eksporten i `modules/core/src/testing/index.ts` og ett script i rotens `package.json`. Baseline-manifestet fikk tre nye nøkler i fiks-runde 1 (`runtime_parent_allowlist`, `isolation_read_exceptions`, `definer_access`) og egne `class_notes` per RLS-fritatt tabell; en revert av nøklene krever også revert av reglene som leser dem.
+
+## 13. Fiks-runde 1 (2026-11-30): status per punkt fra den uavhengige reviewen
+
+Alt under er `LUKKET HER` (kode og test i samme commit, rød-først der det går: testen feilet mot dagens kode før fiksen) unntatt det som er merket `DEFERRED`. Ingenting er `VERIFIED` mot NAS-en.
+
+| Punkt | Hva | Kode | Test |
+|---|---|---|---|
+| HIGH-1 | full modus ga ALLTID exit 0 (`async-exit-hook`); nå `process.exit(code)` etter flush | `scripts/check-schema-classes.ts`, `cli.ts` | `mc8a-schema-classes-cli.test.ts` (exit 0/1/2 som ekte prosess) |
+| M1 | runtime-rollens FORELDRE (rekursivt, også NOINHERIT) + `runtime_parent_allowlist` (tom) | `catalog.ts`, `rules.ts` | M44-M59, `C:`-gruppen, Y08 (ekte `SET ROLE`-omgåelse) |
+| M2 | USER_OWNED: `isPersonScoped` (USING og WITH CHECK), harnisk for nye USER_OWNED-tabeller | `rules.ts`, `isolation.ts` | U00-U10, matrisen C2, static D2 |
+| M3 | `jarvis_definer` sin tilgang frosset i `definer_access` | `catalog.ts`, `rules.ts`, `manifest.ts` | M64-M69, ratchet |
+| M4 | ratchet pinnet i testkode; runbook §5/§10 omformulert | `mc8a-baseline-ratchet.test.ts` | Z01-Z04 og flere, 13 tester |
+| M5 | de 27 overlevende mutantene låst med tester | se §9b | 27 av 27 drept ved ny kjøring |
+| L1 | CLI-polering | `cli.ts` | CLI-testen |
+| L2 | statiske hull (se §9) | `sql-scan.ts`, `analysis.ts` | static `I:` |
+| L3 | skalaroppslag-formen godtas | `rules.ts` | static D2, mutantfilen (L3) |
+| L4 | fullt (115) og delvis (58) bevist skilt; `read === proven` kreves; `isolation_read_exceptions` | `isolation.ts`, `manifest.ts` | matrisen, harnisk-enhetstestene |
+| L5 | per-tabell-begrunnelser og eksakt likhet i remediation-2 B | `schema-classes.baseline.json`, `remediation-2-schema-invariants.test.ts` | samme + ratchet (L5) |
+| L6 | `stripForIsolation` nekter uten fixture-markør | `isolation.ts` | enhet + `L6:` i mutantfilen |
+| L7 | NULL-kontekst, begge retninger, UPDATE/DELETE uten kontekst; lint og harnisk er komplementære (§7) | `isolation.ts` | M70-M72, M80-M82, matrisen |
+| L8 | `--database-url` (kun lesing) | `live.ts`, `cli.ts` | CLI-testen (L8) |
+| L9 | extension-eide relasjoner, `CREATE` på databasen og predefinerte roller er DEKKET (M50-M53); delte sekvenser og PK-/unik-eksistensorakel er `DEFERRED` (§9) | `catalog.ts`, `rules.ts` | M50-M53 |
+
+Ikke gjort (bevisst, ikke stille utelatt): delte sekvenser og eksistensorakel via globale PK-kollisjoner (`DEFERRED`, §9); CI-kobling (eierhandling); kjøring mot NAS-databasen (`NOT VERIFIED`, eierhandling med `--database-url`).

@@ -825,7 +825,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON usr_u10 TO jarvis_app;
       return (await runSchemaClassChecks({ files: [...FILES, file(sql)], manifest: MANIFEST, db: c })).failures;
     });
     expect(formatFailures(out)).toBe("(ingen)");
-    results.push({ id: "U07", lint: true, behavior: false });
   });
 
   it("U08 drept: medlemskapsform uten korrelasjon til raden (EXISTS ... WHERE tenant_id = innstilling): ser alle personer i tenanten", async () => {
