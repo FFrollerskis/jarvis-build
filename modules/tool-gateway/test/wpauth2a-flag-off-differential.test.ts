@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -101,6 +101,16 @@ describe.skipIf(WRITING)("kontrolltest: sammenligningen er ikke tom (den oppdage
       const got = await runScenarios(db, () => ({ classCPipeline: createClassCPipeline({ mode, adapters: allAdapters() }) }), ["prod.vercel.rollback_deployment"]);
       expect(JSON.stringify(got[0]), mode).toBe(JSON.stringify(byId.get("prod.vercel.rollback_deployment")));
     }
+  });
+});
+
+// A-I8 (fiks-runde 1): generatormodusen hopper over ALLE sammenligninger over. Uten en vakt kunne en feilsatt `AUTH2A_WRITE_BASELINE` i CI (eller en regenerering fra grenen) stille oversett paritet. Denne testen kjører ALLTID og
+// feiler HØYT: generering er kun lov utenfor CI og i et tre uten klasse C-pipelinen (en ren origin/main-kopi), ellers ville fixturen kodet den nye atferden som «main».
+describe("A-I8: generatormodusen kan aldri stille hoppe over pariteten", () => {
+  it("AUTH2A_WRITE_BASELINE feiler HØYT i CI og i et tre som inneholder klasse C-pipelinen", () => {
+    if (!WRITING) return;
+    expect(process.env["CI"], "generatormodus er ikke tillatt i CI").toBeUndefined();
+    expect(existsSync(fileURLToPath(new URL("../src/class-c-pipeline.ts", import.meta.url))), "generatormodus i et tre med klasse C-pipelinen ville kodet den nye atferden som «main»").toBe(false);
   });
 });
 

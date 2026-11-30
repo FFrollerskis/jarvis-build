@@ -105,6 +105,11 @@ function rig(mode: ClassCMode | "absent", options: { def?: Partial<ToolDefinitio
     credentialBinding: { owner_person_id: "person-owner", owner_tenants: ["tenant-a"], internalRefs: new Set<string>() },
     ...(mode === "absent" ? {} : { classCPipeline: createClassCPipeline({ mode, adapters: options.adapters ?? [stateAdapter()], ...(options.readTimeoutMs !== undefined ? { readTimeoutMs: options.readTimeoutMs } : {}) }) })
   } as never);
+  // A-L6 (fiks-runde 1): pipelinens lesinger må være klasse A i samme verktøy (eller handlingens preflight_action) - slik er alle produksjonslesinger registrert.
+  gw.register({
+    tool_id: "gen-c", action: "read_state", description: "syntetisk lesing (klasse A)", input_schema: z.object({}).passthrough() as unknown as z.ZodType<Record<string, JsonValue>>, capability_class: "A", scopes: ["gen:read"], reversible: true,
+    rollback_procedure: "ingen (lesing)", idempotent_external: true, timeout_ms: 2_000, rate_limit_per_minute: 1_000, credential_ref: "GEN_C_TOKEN", output_trust: "internal", transport: store
+  } as ToolDefinition);
   gw.register({
     tool_id: "gen-c", action: "mutate", description: "syntetisk", input_schema: strictParams, capability_class: options.defClass ?? "C", scopes: ["gen:write"], reversible: true,
     rollback_procedure: "sett forrige verdi tilbake", idempotent_external: true, timeout_ms: 2_000, rate_limit_per_minute: 1_000, credential_ref: "GEN_C_TOKEN", output_trust: "internal",

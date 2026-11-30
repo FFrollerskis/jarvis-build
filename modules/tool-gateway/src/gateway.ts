@@ -1067,11 +1067,20 @@ export class ToolGateway {
     // WP-AUTH2a (JARVIS-014): klasse C-pipelinen (kun for klasse C med adapter og modus observe/enforce; ellers `null` = alt under er som før). Pipelinen ERSTATTER den gamle klasse C-preflight-lesingen for handlingen.
     // Replay: har ledgeren allerede en rad for nøkkelen (ikke `failed`), hoppes preflight over - tilstanden har flyttet seg ved handlingen selv, og ledger-porten svarer med det lagrede utfallet.
     const classCRun = this.classCPipeline?.begin(definition, { requestDigest: requestDigestOf(request), isRegistered: (toolId, action) => this.get(toolId, action) !== undefined }) ?? null;
-    const classCRead = (action: string, parameters: Record<string, JsonValue>): Promise<{ external_id?: string; data?: JsonValue }> => invokeRead(definition, action, parameters, credential, invocationContext, this.classCPipeline?.readTimeoutMs ?? CLASS_C_READ_TIMEOUT_MS);
+    // A-L6 (fiks-runde 1): pipelinens lesinger går direkte til transporten (forbi registeret og policyen), så de kan KUN være lese-handlinger: en handling registrert som klasse A i samme verktøy, eller handlingens egen
+    // `preflight_action` (en skjult leseaksjon som `business.inspect_lead`). Alt annet (f.eks. en adapter som ved en feil nevner `merge_pr`) avvises FØR transporten kalles og blir en vanlig, fail-lukket lesefeil.
+    const classCReadAllowed = (action: string): boolean => action === definition.preflight_action || this.get(definition.tool_id, action)?.capability_class === "A";
+    const classCRead = (action: string, parameters: Record<string, JsonValue>): Promise<{ external_id?: string; data?: JsonValue }> =>
+      classCReadAllowed(action)
+        ? invokeRead(definition, action, parameters, credential, invocationContext, this.classCPipeline?.readTimeoutMs ?? CLASS_C_READ_TIMEOUT_MS)
+        : Promise.reject(new Error(`class_c_read_not_class_a:${action}`));
     const classCAudit = (): Record<string, unknown> => (classCRun === null ? {} : { class_c: classCRun.auditBlock() });
+    // A-F1: sann når replay-peeken så en rad som ikke er `failed` og preflight derfor ble hoppet over. Den raden kan bli `failed` hos et samtidig kall og re-armes av OSS ved porten under - da MÅ preflight kjøres før noe utføres.
+    let classCReplaySkipped = false;
     if (classCRun !== null) {
       const replay = ledgerKey !== undefined ? await this.peekLedgerStatus(tenantId, ledgerKey).catch(() => null) : null;
-      const pre = await classCRun.preflight(request.parameters, classCRead, { replay: replay !== null && replay !== "failed" });
+      classCReplaySkipped = replay !== null && replay !== "failed";
+      const pre = await classCRun.preflight(request.parameters, classCRead, { replay: classCReplaySkipped });
       if (pre.block !== null) return deny(pre.block, classCAudit());
       beforeState = pre.beforeState;
     }
@@ -1183,7 +1192,8 @@ export class ToolGateway {
             [ledgerKey, JSON.stringify(beforeState)]
           );
           // Review F6: validatoren ble hoppet over ved replay-peeken (raden var da `reserved` hos et samtidig kall som siden feilet) - signaliser at den må kjøres nå.
-          if (rearmed.rowCount === 1) return validatorSkipped ? "rearmed_unvalidated" as const : null;
+          // A-F1 (fiks-runde 1): det samme gjelder klasse C-pipelinens preflight (hoppet over ved replay-peeken).
+          if (rearmed.rowCount === 1) return validatorSkipped || classCReplaySkipped ? "rearmed_unvalidated" as const : null;
         }
         await writeAudit(client, request.identity, { ...corr,
           type: "tool.execution_in_flight", decision: "DENY", reason: "execution_in_flight_or_outcome_unknown",
@@ -1192,7 +1202,18 @@ export class ToolGateway {
         });
         return { ok: false, reason: "execution_in_flight_or_outcome_unknown" } as const;
       });
-      if (gate === "rearmed_unvalidated") {
+      if (classCRun !== null && classCReplaySkipped && (gate === null || gate === "rearmed_unvalidated")) {
+        // A-F1 (fiks-runde 1, samme mønster som klasse D sin F6): replay-peeken så en rad som ikke var `failed` (preflight hoppet over), men porten slapp oss gjennom (raden ble `failed` hos et samtidig kall og re-armet av OSS,
+        // eller var borte). Da er INGEN preflight kjørt av DENNE kallen: kjør den nå på FERSK tilstand (utenfor transaksjonen) FØR noe utføres. Blokkerer den (enforce), frigis reservasjonen uten leverandørkall
+        // (raden tilbake til `failed`). Aldri en utført mutasjon etter en hoppet-over preflight (det ga tidligere `unverified class_c_no_baseline` MED en endret leverandør).
+        const fresh = await classCRun.preflight(request.parameters, classCRead, { replay: false });
+        if (fresh.block !== null) {
+          await this.releaseLedgerReservation(tenantId, ledgerKey, `rearm_${fresh.block}`);
+          return deny(fresh.block, classCAudit());
+        }
+        beforeState = fresh.beforeState;
+        await this.updateLedgerBeforeState(tenantId, ledgerKey, beforeState);
+      } else if (gate === "rearmed_unvalidated") {
         // WP-F1 (review F6): re-arm av en feilet rad uten at validatoren har kjørt. Kjør den på FERSK tilstand (utenfor transaksjonen) før noe utføres; feiler den,
         // frigis reservasjonen uten leverandørkall (raden tilbake til `failed`, ikke ukjent utfall).
         const revalidated = await this.revalidateAfterRearm(definition, request, credential, invocationContext);
@@ -1223,6 +1244,12 @@ export class ToolGateway {
       if (denial !== null) {
         if (ledgerKey !== undefined) await this.releaseLedgerReservation(tenantId, ledgerKey, `recheck_${denial}`);
         return deny(denial, classCAudit());
+      }
+      // A-F1 (forsvar i dybden): i `enforce` utføres ALDRI en mutasjon uten en preflight som har lest før-tilstanden. Alle veier hit har en baseline (bestått preflight, eller den ferske etter replay-hopp over); skulle en fremtidig vei mangle den,
+      // avslås kallet her (reservasjonen frigis) i stedet for å utføre en mutasjon som deretter ender som `unverified class_c_no_baseline`.
+      if (classCRun.mode === "enforce" && !classCRun.hasBaseline) {
+        if (ledgerKey !== undefined) await this.releaseLedgerReservation(tenantId, ledgerKey, "class_c_preflight_missing");
+        return deny("class_c_preflight_missing", classCAudit());
       }
     }
 

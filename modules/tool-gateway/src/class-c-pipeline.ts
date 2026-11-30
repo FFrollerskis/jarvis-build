@@ -460,6 +460,8 @@ export class ClassCRun {
 
   get adapterKey(): string { return this.adapter.key; }
   get currentVerdict(): ClassCVerdict { return this.verdict; }
+  /** Har en preflight lest før-tilstanden (en bestått preflight, eller en observe-kjøring der den lyktes)? `false` etter en hoppet-over (replay) eller blokkert preflight. */
+  get hasBaseline(): boolean { return this.beforeRaw !== null; }
 
   /** Åpner en lesefase: fristen løper fra nå og gjelder ALLE lesinger i fasen (sekvensielle trege lesinger kan ikke holde en mutasjon for alltid). */
   private openPhase(): ReadPhase {
