@@ -6,6 +6,7 @@ import {
   EnrollableDeviceKindSchema,
   deviceKindFromLegacyLabel,
   deviceKindHoldsStepUpChannel,
+  deviceKindSourceIsVerified,
   displayKindLabel,
   type DeviceEnrollmentDenialReason,
   type DeviceEnrollmentRequest,
@@ -44,9 +45,12 @@ import type { SessionGrantService } from "./session-grant-service.ts";
  *      PÅSTÅTT etikett: den er valgfri, aldri autoritet, og en avvikende verdi revideres kun. En billett uten type («ikke angitt») beholder en eksisterende enhets type, ellers `legacy_unknown`.
  *   2. `device_proof` endrer ALDRI typen: en eksisterende enhet beholder sin type, en NY enhet blir `legacy_unknown` (ingen step-up-evne). Å endre typen på en eksisterende enhet krever en billett (en eier-handling på
  *      vertsmaskinen med admin-databasetilgang = break-glass-veien; databasevakten `devices_kind_guard` avviser alle andre veier).
- *   3. En enhet uten step-up-kanal i typen (Watch, tale, Telegram, tjeneste, `legacy_unknown`) kan ikke vitne for å re-nøkle en ANNEN enhet som har en step-up-kanal: ellers kunne en kompromittert Watch overta
- *      eierens iPhone/Mac/nettleser og dermed omgå bindingen. Re-nøkling av seg selv er alltid tillatt. I `observe` (standard) tillates det og revideres som `device.enrollment_would_deny`; i `enforce` nektes det
- *      (`authorizing_device_kind_not_allowed`).
+ *   3. REGEL R-B (utvidet i fiks-runde 1, A-L2). Å vitne for en ANNEN EKSISTERENDE enhet via `device_proof` krever (a) at den autoriserende enheten selv har en step-up-kanal i typen: en enhet uten (Watch, tale,
+ *      Telegram, tjeneste, `legacy_unknown`) kan KUN re-nøkle seg selv eller opprette nye enheter (som blir `legacy_unknown`), aldri re-nøkle noen eksisterende enhet, heller ikke de nøkkelløse seed-radene
+ *      (`jarvis-core`/talegateway: ellers kunne en kompromittert Watch få en `signed`-økt på `system`/`voice`), og (b) når MÅLET har en step-up-kanal: at den autoriserende enhetens type er VERIFISERT
+ *      (`device_kind_source` = `enrollment_ticket`/`trusted_provisioning`, ikke `legacy_label`/`unclassified`: ellers kunne en enhet plantet via hullet før WP-S1, med en klient-oppgitt etikett som ga den en
+ *      step-up-type, overta eierens verifiserte iPhone). Re-nøkling av seg selv er alltid tillatt. I `observe` (standard) tillates det og revideres som `device.enrollment_would_deny`; i `enforce` nektes det
+ *      (`authorizing_device_kind_not_allowed`); nyttelasten sier hvilken regel (`rule`) og kildene.
  */
 
 /**
@@ -144,14 +148,35 @@ export function decideEnrollmentKind(input: {
     : { device_kind: input.target.device_kind, device_kind_source: input.target.device_kind_source };
 }
 
+/** Hvilken del av regel R-B som avslo: den autoriserende enheten mangler step-up-kanal (a), eller dens type er ikke verifisert og målet har en step-up-kanal (b). */
+export type EnrollmentVouchDenialRule = "authorizer_without_step_up_channel" | "authorizer_source_unverified";
+
+export interface EnrollmentVouchInput {
+  authorizing_device_id: string;
+  authorizing_kind: DeviceKind;
+  /** Hvem som bestemte den autoriserende enhetens type (`devices.device_kind_source`). */
+  authorizing_source: DeviceKindSource;
+  target_device_id: string;
+  /** `null` = målet finnes ikke (en NY enhet). */
+  target_kind: DeviceKind | null;
+}
+
 /**
- * WP-S1: kan en enhet med typen `authorizing` vitne for en `device_proof`-innrulling av enheten `target`? Re-nøkling av seg selv er alltid tillatt. En ny enhet (`target === null`) blir `legacy_unknown` og gir
- * ingen step-up-evne, så den er tillatt. En EKSISTERENDE annen enhet som har en step-up-kanal kan kun re-nøkles av en enhet som selv har en step-up-kanal.
+ * WP-S1 regel R-B (utvidet i fiks-runde 1, A-L2): kan den autoriserende enheten vitne for en `device_proof`-innrulling av enheten `target`? `null` = tillatt, ellers hvilken del av regelen som avslo.
+ *  - Re-nøkling av seg selv er alltid tillatt, og en ny enhet (`target_kind === null`) blir `legacy_unknown` og gir ingen step-up-evne, så den er tillatt.
+ *  - (a) En enhet UTEN step-up-kanal kan ikke re-nøkle NOEN eksisterende annen enhet (heller ikke en nøkkelløs seed-rad eller en annen lavtillits-enhet).
+ *  - (b) For et mål MED step-up-kanal kreves i tillegg en verifisert kilde hos den autoriserende (`deviceKindSourceIsVerified`; ukjent kilde = uverifisert, fail-closed).
  */
-export function authorizingKindMayVouch(input: { authorizing_device_id: string; authorizing_kind: DeviceKind; target_device_id: string; target_kind: DeviceKind | null }): boolean {
-  if (input.authorizing_device_id === input.target_device_id) return true;
-  if (input.target_kind === null) return true;
-  return !deviceKindHoldsStepUpChannel(input.target_kind) || deviceKindHoldsStepUpChannel(input.authorizing_kind);
+export function enrollmentVouchDenialRule(input: EnrollmentVouchInput): EnrollmentVouchDenialRule | null {
+  if (input.authorizing_device_id === input.target_device_id) return null;
+  if (input.target_kind === null) return null;
+  if (!deviceKindHoldsStepUpChannel(input.authorizing_kind)) return "authorizer_without_step_up_channel";
+  if (deviceKindHoldsStepUpChannel(input.target_kind) && !deviceKindSourceIsVerified(input.authorizing_source)) return "authorizer_source_unverified";
+  return null;
+}
+
+export function authorizingKindMayVouch(input: EnrollmentVouchInput): boolean {
+  return enrollmentVouchDenialRule(input) === null;
 }
 
 export class DeviceEnrollmentService {
@@ -223,6 +248,7 @@ export class DeviceEnrollmentService {
         // i vinduet siden beviset gir her samme avslag som om beviset aldri
         // hadde holdt.
         let authorizingKind: DeviceKind | null = null;
+        let authorizingSource: DeviceKindSource | null = null;
         if (request.enrollment.kind === "device_proof") {
           // WP-G2c (D-483, JARVIS-113 j): FELLES LÅSREKKEFØLGE. Innrulleringen rører to enhetsrader (den autoriserende og den som skrives/roteres): lås BEGGE i stigende `device_id` FØR noe annet, med samme sortering som
           // fjerningen fra en familiesirkel bruker (`FamilyService.endMembership`), så de aldri kan vente på hverandres rader (40P01). `lockDeviceKeyOn` under låser den autoriserende raden på nytt (allerede holdt) og leser nøkkelen.
@@ -235,8 +261,9 @@ export class DeviceEnrollmentService {
           if (!lockedKey || lockedKey.fingerprint !== provenAuthorizingFingerprint) {
             throw new EnrollmentDenial("authorizing_device_proof_invalid");
           }
-          // WP-S1: den autoriserende enhetens type leses under SAMME lås som nøkkelen (ingen TOCTOU mot en samtidig typeendring).
+          // WP-S1: den autoriserende enhetens type OG kilde leses under SAMME lås som nøkkelen (ingen TOCTOU mot en samtidig typeendring).
           authorizingKind = lockedKey.device_kind;
+          authorizingSource = lockedKey.device_kind_source;
         }
 
         // (b) Billetten konsumeres ATOMISK (test-and-set i én UPDATE), aldri
@@ -300,14 +327,21 @@ export class DeviceEnrollmentService {
         const claimed = request.device.kind;
         const bindingMode: ChannelBindingMode = this.deps.channelBindingMode === "enforce" ? "enforce" : "observe";
 
-        // WP-S1: en enhet uten step-up-kanal kan ikke vitne for å re-nøkle en ANNEN enhet som har en (se filhodet). Re-nøkling av seg selv er alltid tillatt; en NY enhet blir `legacy_unknown` og er ufarlig.
+        // WP-S1 regel R-B (se filhodet, utvidet i fiks-runde 1, A-L2): en enhet uten step-up-kanal kan kun re-nøkle seg selv eller opprette nye enheter, og å vitne for et step-up-mål krever en verifisert kilde.
+        // Re-nøkling av seg selv er alltid tillatt; en NY enhet blir `legacy_unknown` og er ufarlig.
         let wouldDeny: Record<string, unknown> | null = null;
-        if (request.enrollment.kind === "device_proof" && authorizingKind !== null
-          && !authorizingKindMayVouch({
-            authorizing_device_id: request.enrollment.authorizing_device_id, authorizing_kind: authorizingKind,
+        const vouchRule = request.enrollment.kind === "device_proof" && authorizingKind !== null && authorizingSource !== null
+          ? enrollmentVouchDenialRule({
+            authorizing_device_id: request.enrollment.authorizing_device_id, authorizing_kind: authorizingKind, authorizing_source: authorizingSource,
             target_device_id: request.device.device_id, target_kind: target?.device_kind ?? null
-          })) {
-          const fact = { mode: bindingMode, authorizing_device_kind: displayKindLabel(authorizingKind), target_device_kind: displayKindLabel(target?.device_kind ?? null) };
+          })
+          : null;
+        if (vouchRule !== null) {
+          const fact = {
+            mode: bindingMode, rule: vouchRule,
+            authorizing_device_kind: displayKindLabel(authorizingKind), authorizing_device_kind_source: displayKindLabel(authorizingSource),
+            target_device_kind: displayKindLabel(target?.device_kind ?? null), target_device_kind_source: displayKindLabel(target?.device_kind_source ?? null)
+          };
           if (bindingMode === "enforce") throw new EnrollmentDenial("authorizing_device_kind_not_allowed", fact);
           wouldDeny = fact;
         }

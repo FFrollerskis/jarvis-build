@@ -233,4 +233,39 @@ describe("C: innrulling over HTTP - billetten bærer typen, klienten kan ikke ve
     expect(denied).toEqual({ status: 403, body: { ok: false, reason: "authorizing_device_kind_not_allowed" } });
     expect((await adminPool.query("SELECT public_key_pem FROM devices WHERE device_id = 'x-iphone'")).rows[0].public_key_pem.trim()).toBe(pem(keys.get("x-iphone") as ReturnType<typeof generateKeyPairSync>).trim());
   });
+
+  it("A-L2 (fiks-runde 1) over HTTP: en Watch kan ikke re-nøkle en nøkkelløs seed-rad (C6), og en `legacy_label`-nettleser kan ikke re-nøkle en VERIFISERT iPhone (C8): enforce gir 403, observe tillater og reviderer", async () => {
+    const proof = async (hh: Harness, authorizing: string) => {
+      const { challenge } = (await postJson(hh, "/devices/challenge", { device_id: authorizing })).body as { challenge: string };
+      const k = keys.get(authorizing) as ReturnType<typeof generateKeyPairSync>;
+      return { kind: "device_proof", authorizing_device_id: authorizing, challenge, signature: sign(null, Buffer.from(challenge, "utf8"), k.privateKey).toString("base64") };
+    };
+    const insert = (deviceId: string, kind: DeviceKind, source: string, keyless: boolean): Promise<unknown> => {
+      const k = generateKeyPairSync("ed25519");
+      keys.set(deviceId, k);
+      return adminPool.query("INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem, device_kind, device_kind_source) VALUES ($1, $2, $3, 'x', $4, $5, $6)", [deviceId, TENANT, PERSON, keyless ? null : pem(k), kind, source]);
+    };
+    const keyOf = async (deviceId: string): Promise<string | null> => ((await adminPool.query("SELECT public_key_pem FROM devices WHERE device_id = $1", [deviceId])).rows[0]?.public_key_pem as string | null)?.trim() ?? null;
+    const wouldDeny = async (deviceId: string): Promise<Array<Record<string, unknown>>> =>
+      (await adminPool.query("SELECT payload FROM audit_events WHERE device_id = $1 AND type = 'device.enrollment_would_deny' ORDER BY audit_id", [deviceId])).rows.map((r) => r.payload as Record<string, unknown>);
+    const forbidden = { status: 403, body: { ok: false, reason: "authorizing_device_kind_not_allowed" } };
+
+    await insert("x-seed-core", "service", "trusted_provisioning", true);
+    await insert("x-legacyweb", "web_browser", "legacy_label", false);
+    await insert("x-phone-verified", "iphone", "enrollment_ticket", false);
+    const attackerKey = generateKeyPairSync("ed25519");
+    const enforce = harness.enforce;
+    expect(await register(enforce, "x-seed-core", attackerKey, await proof(enforce, "x-watch"))).toEqual(forbidden);
+    expect(await keyOf("x-seed-core")).toBeNull();
+    const phoneKey = await keyOf("x-phone-verified");
+    expect(await register(enforce, "x-phone-verified", attackerKey, await proof(enforce, "x-legacyweb"))).toEqual(forbidden);
+    expect(await keyOf("x-phone-verified")).toBe(phoneKey);
+
+    // observe (= main-atferd): begge tillates, og revisjonen sier hvilken regel enforce ville nektet etter
+    const observe = harness.observe;
+    expect((await register(observe, "x-seed-core", attackerKey, await proof(observe, "x-watch"))).status).toBe(200);
+    expect((await register(observe, "x-phone-verified", attackerKey, await proof(observe, "x-legacyweb"))).status).toBe(200);
+    expect((await wouldDeny("x-seed-core"))[0]).toMatchObject({ mode: "observe", rule: "authorizer_without_step_up_channel", authorizing_device_kind: "watch", target_device_kind: "service" });
+    expect((await wouldDeny("x-phone-verified"))[0]).toMatchObject({ mode: "observe", rule: "authorizer_source_unverified", authorizing_device_kind_source: "legacy_label", target_device_kind: "iphone" });
+  });
 });

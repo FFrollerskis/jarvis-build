@@ -5,7 +5,7 @@ import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEVICE_KINDS, ENROLLABLE_DEVICE_KINDS, type DeviceKind, type EnrollableDeviceKind } from "@jarvis/contracts";
+import { DEVICE_KINDS, DEVICE_KIND_SOURCES, ENROLLABLE_DEVICE_KINDS, type DeviceKind, type DeviceKindSource, type EnrollableDeviceKind } from "@jarvis/contracts";
 import {
   DeviceEnrollmentService,
   DeviceService,
@@ -14,14 +14,16 @@ import {
   createEnrollmentTicket,
   createPool,
   decideEnrollmentKind,
+  enrollmentVouchDenialRule,
   runMigrations,
   type DeviceEnrollmentResult
 } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 
 /**
- * WP-S1 K3/K5: ENHETSTYPEN SETTES KUN AV SERVEREN ved innrulling. Billetten bærer typen; klienten kan ikke velge eller endre den; `device_proof` endrer aldri typen; en enhet uten step-up-kanal kan ikke re-nøkle en
- * enhet som har en (ellers kunne en kompromittert Watch overta eierens iPhone og omgå kanalbindingen). Ekte embedded Postgres, ekte RLS (app-rolle), ekte Ed25519-bevis.
+ * WP-S1 K3/K5: ENHETSTYPEN SETTES KUN AV SERVEREN ved innrulling. Billetten bærer typen; klienten kan ikke velge eller endre den; `device_proof` endrer aldri typen. Regel R-B (utvidet i fiks-runde 1, A-L2): en
+ * enhet uten step-up-kanal kan kun re-nøkle seg selv eller opprette nye enheter (ikke en eksisterende enhet, heller ikke en nøkkelløs seed-rad), og å vitne for et step-up-mål krever en verifisert kilde (ellers kunne en
+ * kompromittert Watch overta eierens iPhone eller få en `signed`-økt på `system`/`voice`, og kanalbindingen var omgått). Ekte embedded Postgres, ekte RLS (app-rolle), ekte Ed25519-bevis.
  */
 const TENANT = "tenant-s1e";
 const PERSON = "person-s1e";
@@ -41,12 +43,13 @@ let counter = 0;
 const pem = (k: { publicKey: KeyObject }): string => k.publicKey.export({ type: "spki", format: "pem" }).toString();
 const fresh = (prefix: string): string => `${prefix}-${++counter}`;
 
-async function addDevice(deviceId: string, kind: DeviceKind): Promise<ReturnType<typeof generateKeyPairSync>> {
+/** `source` er standard `trusted_provisioning` (verifisert); `keyless` lager en rad uten nøkkel (som seed-radene `jarvis-core`/talegateway). `legacy_unknown` har alltid kilden `unclassified` (CHECK). */
+async function addDevice(deviceId: string, kind: DeviceKind, opts: { source?: DeviceKindSource; keyless?: boolean } = {}): Promise<ReturnType<typeof generateKeyPairSync>> {
   const k = generateKeyPairSync("ed25519");
   keys.set(deviceId, k);
   await adminPool.query(
     `INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem, device_kind, device_kind_source) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [deviceId, TENANT, PERSON, `label-${kind}`, pem(k), kind, kind === "legacy_unknown" ? "unclassified" : "trusted_provisioning"]
+    [deviceId, TENANT, PERSON, `label-${kind}`, opts.keyless === true ? null : pem(k), kind, kind === "legacy_unknown" ? "unclassified" : (opts.source ?? "trusted_provisioning")]
   );
   return k;
 }
@@ -125,13 +128,17 @@ describe("WP-S1 K3 A: billetten BÆRER typen - klienten kan ikke velge den", () 
     expect((await audits(b, "device.enrolled"))[0]?.payload).toMatchObject({ claimed_kind: null, claimed_kind_matches: null });
   });
 
-  it("den påståtte etiketten som havner i revisjonen er avkortet og uten kontrolltegn (ubetrodd tekst)", async () => {
+  it("den påståtte etiketten som havner i revisjonen er avkortet og uten kontrolltegn (ubetrodd tekst); en etikett over 256 tegn avvises som malformed_request før noe røres (A-M1)", async () => {
     const id = fresh("dev-a-longclaim");
-    const result = await enforce.enroll(request(id, generateKeyPairSync("ed25519"), await ticketFor("watch"), "x\n\u0007" + "y".repeat(500)));
+    const result = await enforce.enroll(request(id, generateKeyPairSync("ed25519"), await ticketFor("watch"), "x\n\u0007" + "y".repeat(250)));
     expect(result.ok).toBe(true);
     const claimed = (await audits(id, "device.enrolled"))[0]?.payload["claimed_kind"] as string;
     expect(claimed.length).toBeLessThanOrEqual(40);
     expect(claimed).toMatch(/^[\x21-\x7e]+$/);
+    // A-M1: kontrakten har en øvre grense på 256 tegn; 257 avvises før billetten eller databasen røres
+    const tooLong = fresh("dev-a-toolong");
+    expect(await enforce.enroll(request(tooLong, generateKeyPairSync("ed25519"), await ticketFor("watch"), "y".repeat(257)))).toEqual({ ok: false, reason: "malformed_request" });
+    expect(await row(tooLong)).toBeUndefined();
   });
 
   it("klienten kan ikke smugle inn typen: `device_kind`/`kind_source` i device eller på toppnivå gir malformed_request (strict), og ingenting skrives", async () => {
@@ -260,7 +267,7 @@ describe("WP-S1 K3 C: device_proof endrer ALDRI typen, og lavtillits-enheter kan
     expect((await row(phone))?.public_key_pem?.trim()).toBe(pem(phoneKey).trim());
     const [denial] = await audits(phone, "device.enrollment_denied");
     expect(denial).toMatchObject({ decision: "DENY", reason: "authorizing_device_kind_not_allowed" });
-    expect(denial?.payload).toMatchObject({ mode: "enforce", authorizing_device_kind: "watch", target_device_kind: "iphone" });
+    expect(denial?.payload).toMatchObject({ mode: "enforce", authorizing_device_kind: "watch", target_device_kind: "iphone", authorizing_device_kind_source: "trusted_provisioning", target_device_kind_source: "trusted_provisioning", rule: "authorizer_without_step_up_channel" });
 
     // observe = main-atferd: tillatt, men «ville nektet» står i revisjonssporet
     const allowed = await observe.enroll(request(phone, attackerKey, proofFrom(watch)));
@@ -268,9 +275,82 @@ describe("WP-S1 K3 C: device_proof endrer ALDRI typen, og lavtillits-enheter kan
     expect((await row(phone))?.public_key_pem?.trim()).toBe(pem(attackerKey).trim());
     const [would] = await audits(phone, "device.enrollment_would_deny");
     expect(would).toMatchObject({ decision: "ALLOW", reason: "authorizing_device_kind_not_allowed" });
-    expect(would?.payload).toMatchObject({ mode: "observe", authorizing_device_kind: "watch", target_device_kind: "iphone" });
+    expect(would?.payload).toMatchObject({ mode: "observe", authorizing_device_kind: "watch", target_device_kind: "iphone", rule: "authorizer_without_step_up_channel" });
     // typen er uansett uendret: også etter en overtakelse i observe er enheten en iphone i serverens øyne (eieren ser det i revisjonen)
     expect(await row(phone)).toMatchObject({ device_kind: "iphone" });
+  });
+
+  // ---- A-L2 (fiks-runde 1): regel R-B er smalere enn trusselen. C6/C7: en enhet UTEN step-up-kanal kan ikke re-nøkle NOEN eksisterende annen enhet, heller ikke nøkkelløse seed-rader; C8: å vitne for et
+  // step-up-mål krever en VERIFISERT kilde (`enrollment_ticket`/`trusted_provisioning`), ikke `legacy_label`/`unclassified`.
+  for (const [id, seedKind, label] of [["c6", "service", "C6: en Watch kan ikke re-nøkle den nøkkelløse `service`-seed-raden (jarvis-core-lignende) og dermed få en `signed`-økt på `system`"],
+    ["c7", "voice_gateway", "C7: en Watch kan ikke re-nøkle den nøkkelløse `voice_gateway`-seed-raden og dermed få en `signed`-økt på `voice`"]] as const) {
+    it(`${label}: enforce nekter (raden forblir nøkkelløs), observe tillater og revideres som «ville nektet»`, async () => {
+      const watch = fresh(`dev-${id}-watch`);
+      const seed = fresh(`dev-${id}-seed`);
+      await addDevice(watch, "watch");
+      await addDevice(seed, seedKind, { keyless: true });
+      const attackerKey = generateKeyPairSync("ed25519");
+
+      expect(await enforce.enroll(request(seed, attackerKey, proofFrom(watch)))).toEqual({ ok: false, reason: "authorizing_device_kind_not_allowed" });
+      expect((await row(seed))?.public_key_pem).toBeNull(); // ingen nøkkel skrevet
+      const [denial] = await audits(seed, "device.enrollment_denied");
+      expect(denial).toMatchObject({ decision: "DENY", reason: "authorizing_device_kind_not_allowed" });
+      expect(denial?.payload).toMatchObject({ mode: "enforce", rule: "authorizer_without_step_up_channel", authorizing_device_kind: "watch", target_device_kind: seedKind });
+
+      // observe = main-atferd (tillatt), men revisjonssporet sier at enforce ville nektet
+      expect(await observe.enroll(request(seed, attackerKey, proofFrom(watch)))).toEqual({ ok: true, device_id: seed, rotated: false, revoked_grants: 0 });
+      expect((await row(seed))?.public_key_pem?.trim()).toBe(pem(attackerKey).trim());
+      const [would] = await audits(seed, "device.enrollment_would_deny");
+      expect(would).toMatchObject({ decision: "ALLOW", reason: "authorizing_device_kind_not_allowed" });
+      expect(would?.payload).toMatchObject({ mode: "observe", rule: "authorizer_without_step_up_channel", authorizing_device_kind: "watch", target_device_kind: seedKind });
+      expect(await row(seed)).toMatchObject({ device_kind: seedKind }); // typen er uansett uendret
+    });
+  }
+
+  it("C8: en `legacy_label`-enhet med step-up-type (utledet av en klient-oppgitt etikett) kan ikke re-nøkle en VERIFISERT iPhone: enforce nekter (nøkkelen uendret), observe tillater og revideres; en verifisert nettleser kan", async () => {
+    const legacyWeb = fresh("dev-c8-legacy");
+    const verifiedWeb = fresh("dev-c8-verified");
+    const phone = fresh("dev-c8-phone");
+    await addDevice(legacyWeb, "web_browser", { source: "legacy_label" });
+    await addDevice(verifiedWeb, "web_browser", { source: "enrollment_ticket" });
+    const phoneKey = await addDevice(phone, "iphone", { source: "enrollment_ticket" });
+    const attackerKey = generateKeyPairSync("ed25519");
+
+    expect(await enforce.enroll(request(phone, attackerKey, proofFrom(legacyWeb)))).toEqual({ ok: false, reason: "authorizing_device_kind_not_allowed" });
+    expect((await row(phone))?.public_key_pem?.trim()).toBe(pem(phoneKey).trim());
+    const [denial] = await audits(phone, "device.enrollment_denied");
+    expect(denial?.payload).toMatchObject({ mode: "enforce", rule: "authorizer_source_unverified", authorizing_device_kind: "web_browser", authorizing_device_kind_source: "legacy_label", target_device_kind: "iphone", target_device_kind_source: "enrollment_ticket" });
+
+    // observe: tillatt (main-atferd) med «ville nektet»-rad; typen er uansett uendret
+    expect((await observe.enroll(request(phone, attackerKey, proofFrom(legacyWeb)))).ok).toBe(true);
+    const [would] = await audits(phone, "device.enrollment_would_deny");
+    expect(would?.payload).toMatchObject({ mode: "observe", rule: "authorizer_source_unverified", authorizing_device_kind_source: "legacy_label" });
+    expect(await row(phone)).toMatchObject({ device_kind: "iphone", device_kind_source: "enrollment_ticket" });
+
+    // kontroll: den VERIFISERTE nettleseren (kilde enrollment_ticket) kan vitne for samme mål
+    const phone2 = fresh("dev-c8-phone2");
+    await addDevice(phone2, "iphone", { source: "enrollment_ticket" });
+    const goodKey = generateKeyPairSync("ed25519");
+    expect(await enforce.enroll(request(phone2, goodKey, proofFrom(verifiedWeb)))).toEqual({ ok: true, device_id: phone2, rotated: true, revoked_grants: 0 });
+    expect((await row(phone2))?.public_key_pem?.trim()).toBe(pem(goodKey).trim());
+  });
+
+  it("det som fortsatt er tillatt for en uverifisert/lavtillits-enhet: å re-nøkle seg selv, å opprette en ny enhet (blir legacy_unknown), og (kun step-up-typer med uverifisert kilde) å re-nøkle en annen enhet UTEN step-up-kanal", async () => {
+    const watch = fresh("dev-c8b-watch");
+    await addDevice(watch, "watch");
+    const watchKey = generateKeyPairSync("ed25519");
+    expect(await enforce.enroll(request(watch, watchKey, proofFrom(watch)))).toEqual({ ok: true, device_id: watch, rotated: true, revoked_grants: 0 });
+    keys.set(watch, watchKey);
+    const created = fresh("dev-c8b-new");
+    expect(await enforce.enroll(request(created, generateKeyPairSync("ed25519"), proofFrom(watch)))).toEqual({ ok: true, device_id: created, rotated: false, revoked_grants: 0 });
+    expect(await row(created)).toMatchObject({ device_kind: "legacy_unknown", device_kind_source: "unclassified" });
+
+    const legacyWeb = fresh("dev-c8b-legacy");
+    const target = fresh("dev-c8b-target");
+    await addDevice(legacyWeb, "web_browser", { source: "legacy_label" });
+    await addDevice(target, "voice_gateway");
+    expect((await enforce.enroll(request(target, generateKeyPairSync("ed25519"), proofFrom(legacyWeb)))).ok).toBe(true);
+    expect(await audits(target, "device.enrollment_would_deny")).toHaveLength(0);
   });
 
   it("uten channelBindingMode (standard) oppfører device_proof seg som observe (identisk med main)", async () => {
@@ -282,42 +362,72 @@ describe("WP-S1 K3 C: device_proof endrer ALDRI typen, og lavtillits-enheter kan
     expect(await audits(phone, "device.enrollment_would_deny")).toHaveLength(1);
   });
 
-  it("MATRISE (enforce): alle 10x10 kombinasjoner av autoriserende type og måltype - tillatt nøyaktig når den autoriserende har en step-up-kanal ELLER målet ikke har det (re-nøkling av seg selv alltid tillatt)", async () => {
+  // A-L2: den UAVHENGIGE fasiten (ikke koden): en enhet kan vitne for en ANNEN eksisterende enhet kun når den selv har en step-up-kanal, og for et step-up-MÅL i tillegg kun når kilden er verifisert
+  // (`enrollment_ticket`/`trusted_provisioning`, ikke `legacy_label`/`unclassified`). Re-nøkling av seg selv og opprettelse av en ny enhet er alltid tillatt.
+  const VERIFIED_SOURCES: readonly DeviceKindSource[] = ["enrollment_ticket", "trusted_provisioning"];
+  type Expected = "allowed" | "authorizer_without_step_up_channel" | "authorizer_source_unverified";
+  const expectedVouch = (authorizing: DeviceKind, source: DeviceKindSource, target: DeviceKind): Expected => {
+    if (!STEP_UP_KINDS.includes(authorizing)) return "authorizer_without_step_up_channel";
+    if (STEP_UP_KINDS.includes(target) && !VERIFIED_SOURCES.includes(source)) return "authorizer_source_unverified";
+    return "allowed";
+  };
+  const sourcesOf = (kind: DeviceKind): DeviceKindSource[] => (kind === "legacy_unknown" ? ["unclassified"] : ["trusted_provisioning", "legacy_label"]);
+
+  it("MATRISE (enforce, ekte database): alle 19 autoriserende (type x kilde) x 10 måltyper - tillatt nøyaktig etter fasiten over; avslag nekter uten å røre nøkkelen og begrunner regelen; observe tillater og revideres med samme regel", async () => {
+    let combos = 0;
     for (const authorizing of DEVICE_KINDS) {
-      for (const target of DEVICE_KINDS) {
+      for (const source of sourcesOf(authorizing)) {
         const a = fresh(`dev-m-a-${authorizing}`);
-        const t = fresh(`dev-m-t-${target}`);
-        await addDevice(a, authorizing);
-        const targetKey = await addDevice(t, target);
-        const newKey = generateKeyPairSync("ed25519");
-        const expectedAllowed = STEP_UP_KINDS.includes(authorizing) || !STEP_UP_KINDS.includes(target);
-        const result = await enforce.enroll(request(t, newKey, proofFrom(a)));
-        const label = `${authorizing} re-nøkler ${target}`;
-        if (expectedAllowed) {
-          expect(result, label).toEqual({ ok: true, device_id: t, rotated: true, revoked_grants: 0 });
-          expect((await row(t))?.public_key_pem?.trim(), label).toBe(pem(newKey).trim());
-        } else {
-          expect(result, label).toEqual({ ok: false, reason: "authorizing_device_kind_not_allowed" });
-          expect((await row(t))?.public_key_pem?.trim(), label).toBe(pem(targetKey).trim());
+        await addDevice(a, authorizing, { source });
+        for (const target of DEVICE_KINDS) {
+          const t = fresh(`dev-m-t-${target}`);
+          const targetKey = await addDevice(t, target);
+          const newKey = generateKeyPairSync("ed25519");
+          const expected = expectedVouch(authorizing, source, target);
+          const result = await enforce.enroll(request(t, newKey, proofFrom(a)));
+          const label = `${authorizing}/${source} re-nøkler ${target}`;
+          if (expected === "allowed") {
+            expect(result, label).toEqual({ ok: true, device_id: t, rotated: true, revoked_grants: 0 });
+            expect((await row(t))?.public_key_pem?.trim(), label).toBe(pem(newKey).trim());
+            expect(await audits(t, "device.enrollment_would_deny"), label).toHaveLength(0);
+          } else {
+            expect(result, label).toEqual({ ok: false, reason: "authorizing_device_kind_not_allowed" });
+            expect((await row(t))?.public_key_pem?.trim(), label).toBe(pem(targetKey).trim());
+            expect((await audits(t, "device.enrollment_denied"))[0]?.payload, label).toMatchObject({ mode: "enforce", rule: expected, authorizing_device_kind_source: source });
+            // observe = main-atferd: tillatt, med en «ville nektet»-rad som bærer samme regel
+            expect((await observe.enroll(request(t, generateKeyPairSync("ed25519"), proofFrom(a)))).ok, `${label} (observe)`).toBe(true);
+            expect((await audits(t, "device.enrollment_would_deny"))[0]?.payload, `${label} (observe)`).toMatchObject({ mode: "observe", rule: expected });
+          }
+          expect(await row(t), label).toMatchObject({ device_kind: target }); // typen er uansett uendret
+          combos += 1;
         }
-        expect(await row(t), label).toMatchObject({ device_kind: target }); // typen er uansett uendret
-        // selv-rotasjon er alltid tillatt, for alle typer
+        // selv-rotasjon er alltid tillatt, for alle typer og kilder
         const selfKey = generateKeyPairSync("ed25519");
-        expect((await enforce.enroll(request(a, selfKey, proofFrom(a)))).ok, `${authorizing} re-nøkler seg selv`).toBe(true);
+        expect((await enforce.enroll(request(a, selfKey, proofFrom(a)))).ok, `${authorizing}/${source} re-nøkler seg selv`).toBe(true);
         keys.set(a, selfKey);
       }
     }
-  }, 180_000);
+    expect(combos).toBe(19 * DEVICE_KINDS.length);
+  }, 300_000);
 
-  it("den rene regelen authorizingKindMayVouch gir samme svar som databasetestene (inkl. ny enhet = tillatt og selv-rotasjon = tillatt)", () => {
+  it("den rene regelen enrollmentVouchDenialRule/authorizingKindMayVouch gir samme svar som databasetestene for ALLE (type, kilde)-par (selv-rotasjon og ny enhet alltid tillatt; ukjent kilde = uverifisert, fail-closed)", () => {
     for (const authorizing of DEVICE_KINDS) {
-      expect(authorizingKindMayVouch({ authorizing_device_id: "a", authorizing_kind: authorizing, target_device_id: "a", target_kind: "iphone" }), `${authorizing} selv`).toBe(true);
-      expect(authorizingKindMayVouch({ authorizing_device_id: "a", authorizing_kind: authorizing, target_device_id: "b", target_kind: null }), `${authorizing} ny`).toBe(true);
-      for (const target of DEVICE_KINDS) {
-        expect(authorizingKindMayVouch({ authorizing_device_id: "a", authorizing_kind: authorizing, target_device_id: "b", target_kind: target }), `${authorizing}->${target}`)
-          .toBe(STEP_UP_KINDS.includes(authorizing) || !STEP_UP_KINDS.includes(target));
+      for (const source of DEVICE_KIND_SOURCES) {
+        const base = { authorizing_device_id: "a", authorizing_kind: authorizing, authorizing_source: source };
+        expect(enrollmentVouchDenialRule({ ...base, target_device_id: "a", target_kind: "iphone" }), `${authorizing}/${source} selv`).toBeNull();
+        expect(authorizingKindMayVouch({ ...base, target_device_id: "a", target_kind: "iphone" }), `${authorizing}/${source} selv`).toBe(true);
+        expect(enrollmentVouchDenialRule({ ...base, target_device_id: "b", target_kind: null }), `${authorizing}/${source} ny`).toBeNull();
+        expect(authorizingKindMayVouch({ ...base, target_device_id: "b", target_kind: null }), `${authorizing}/${source} ny`).toBe(true);
+        for (const target of DEVICE_KINDS) {
+          const expected = expectedVouch(authorizing, source, target);
+          expect(enrollmentVouchDenialRule({ ...base, target_device_id: "b", target_kind: target }), `${authorizing}/${source}->${target}`).toBe(expected === "allowed" ? null : expected);
+          expect(authorizingKindMayVouch({ ...base, target_device_id: "b", target_kind: target }), `${authorizing}/${source}->${target}`).toBe(expected === "allowed");
+        }
       }
     }
+    // fail-closed: en kilde som ikke står i den lukkede listen er uverifisert (kan ikke komme fra databasen, men en feil skal aldri gi en åpen dør)
+    expect(enrollmentVouchDenialRule({ authorizing_device_id: "a", authorizing_kind: "iphone", authorizing_source: "magic" as DeviceKindSource, target_device_id: "b", target_kind: "mac" })).toBe("authorizer_source_unverified");
+    expect(enrollmentVouchDenialRule({ authorizing_device_id: "a", authorizing_kind: "not_a_kind" as DeviceKind, authorizing_source: "trusted_provisioning", target_device_id: "b", target_kind: "watch" })).toBe("authorizer_without_step_up_channel");
   });
 
   it("decideEnrollmentKind (ren): billett med type vinner; ellers beholdes målets type; ny enhet uten billettype er legacy_unknown", () => {

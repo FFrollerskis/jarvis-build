@@ -35,6 +35,18 @@ export const DeviceKindSourceSchema = z.enum(DEVICE_KIND_SOURCES);
 export type DeviceKindSource = z.infer<typeof DeviceKindSourceSchema>;
 
 /**
+ * Kildene der typen er BEKREFTET av en eier-handling (billetten) eller av server-kode (seed): kun disse tillitsverdiene kan en enhet bruke til å vitne for å re-nøkle en annen enhet som har en step-up-kanal
+ * (regel R-B, fiks-runde 1, A-L2). `legacy_label` (utledet av en gammel, klient-oppgitt etikett) og `unclassified` er IKKE verifisert.
+ */
+export const VERIFIED_DEVICE_KIND_SOURCES: ReadonlySet<DeviceKindSource> = new Set<DeviceKindSource>(["enrollment_ticket", "trusted_provisioning"]);
+
+/** Fail-closed: en verdi som ikke står i den lukkede listen (f.eks. lest fra databasen ved en feil) er ALDRI verifisert. */
+export function deviceKindSourceIsVerified(source: unknown): boolean {
+  const s = DeviceKindSourceSchema.safeParse(source);
+  return s.success && VERIFIED_DEVICE_KIND_SOURCES.has(s.data);
+}
+
+/**
  * Kanalene eieren selv sitter foran en innrullert enhet i (WP-F1, D-462). ALDRI tale, Telegram, meldingsplattformer, klokke eller system. Felles kilde for API-rutenes step-up og gatewayens egen håndhevelse
  * (`@jarvis/tool-gateway` re-eksporterer denne uendret, så eksisterende importører og tester ser samme navn og samme mengde).
  */

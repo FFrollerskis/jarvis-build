@@ -3,13 +3,16 @@ import {
   ChannelSchema,
   DEVICE_KINDS,
   DEVICE_KIND_CHANNELS,
+  DEVICE_KIND_SOURCES,
   DeviceKindSchema,
   ENROLLABLE_DEVICE_KINDS,
   OWNER_STEP_UP_CHANNELS,
+  VERIFIED_DEVICE_KIND_SOURCES,
   allowedChannelsForDeviceKind,
   channelAllowedForDeviceKind,
   deviceKindFromLegacyLabel,
   deviceKindHoldsStepUpChannel,
+  deviceKindSourceIsVerified,
   type Channel,
   type DeviceKind
 } from "../src/index.ts";
@@ -112,5 +115,20 @@ describe("WP-S1 K1: avbildningen fra eldre fritekst-kind til lukket type (samme 
   });
   it("ikke-streng gir legacy_unknown", () => {
     for (const bad of [undefined, null, 1, {}, ["web"]]) expect(deviceKindFromLegacyLabel(bad)).toEqual({ device_kind: "legacy_unknown", mapped: false });
+  });
+});
+
+describe("WP-S1 A-L2 (fiks-runde 1): hvilke kilder som regnes som VERIFISERTE (regel R-B)", () => {
+  it("kun billett og server-kode er verifisert; en klient-oppgitt etikett (legacy_label) og ingen informasjon (unclassified) er det ikke", () => {
+    expect([...DEVICE_KIND_SOURCES].filter((s) => deviceKindSourceIsVerified(s)).sort()).toEqual(["enrollment_ticket", "trusted_provisioning"]);
+    expect([...VERIFIED_DEVICE_KIND_SOURCES].sort()).toEqual(["enrollment_ticket", "trusted_provisioning"]);
+    expect(deviceKindSourceIsVerified("legacy_label")).toBe(false);
+    expect(deviceKindSourceIsVerified("unclassified")).toBe(false);
+  });
+
+  it("fail-closed: en ukjent eller ugyldig verdi er ALDRI verifisert", () => {
+    for (const bad of [undefined, null, 1, "", "magic", "Enrollment_Ticket", "enrollment_ticket ", "trusted-provisioning", {}, ["enrollment_ticket"], "__proto__"]) {
+      expect(deviceKindSourceIsVerified(bad), String(bad)).toBe(false);
+    }
   });
 });
