@@ -271,8 +271,11 @@ describe("G: tilstanden selv må være konsistent - ellers blokkeres ALT (fail-c
 });
 
 describe("H: tilstanden utledes av endringsregisteret (aldri av forslaget)", () => {
+  // WP-EV0 fix1: et fullført trinn er en eier-godkjent E2-rad (godkjenning bundet til commiten); se ev0-migration-gate-hardening.test.ts for forfalskede rader.
+  const HEAD = "a".repeat(40);
   const row = (seq: number, change_id: string, decision: string, evidence: unknown, at = "2026-12-01T10:00:00.123456Z") => ({
-    seq: String(seq), change_id, decision, evidence: typeof evidence === "string" ? evidence : JSON.stringify(evidence), at_text: at
+    seq: String(seq), change_id, change_class: "E2", decision, head_sha: HEAD,
+    evidence: typeof evidence === "string" ? evidence : JSON.stringify({ approved_by: "platform-operator", approved_head_sha: HEAD, ...(evidence as Record<string, unknown>) }), at_text: at
   });
   const m = (phase: string, deploy: string | null = "d-1", id = "mig-1") => ({ migration: { migration_id: id, phase, deploy_id: deploy } });
 

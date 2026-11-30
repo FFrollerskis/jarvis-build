@@ -22,8 +22,8 @@ export const EvidenceItemSchema = z
   .strict();
 
 /**
- * WP-EV0 (H2-0.9): hvilket trinn i migrasjonsgaten (`migration-gate.ts`) forslaget er. Faktaene er PÅSTANDER fra forslagsstilleren (verifiseres på nytt av eier/utfører med
- * målte data); tilstanden (hvilke trinn som er gjort) hentes ALLTID fra endringsregisteret, aldri herfra.
+ * WP-EV0 (H2-0.9): hvilket trinn i migrasjonsgaten (`migration-gate.ts`) forslaget er. Faktaene, `deploy_id`, `paths` og `data_impact` er PÅSTANDER fra forslagsstilleren (verifiseres på nytt av
+ * eier/utfører med målte data); porten må KJØRES PÅ NYTT mot den faktiske diffen og deployen ved utførelse. Tilstanden (hvilke trinn som er gjort) hentes ALLTID fra endringsregisteret, aldri herfra.
  */
 export const MigrationStepProposalSchema = z
   .object({
@@ -83,7 +83,7 @@ export interface ProposalVerdict {
 /** Kontekst som Authority Plane (ikke forslagsstilleren) leverer. Uten `migration` kan et skjemaforslag aldri verifiseres og avvises (fail-closed). */
 export interface ProposalContext {
   migration?: {
-    /** Migrasjonens tilstand utledet av endringsregisteret (`migrationStateFromLedger`); tom `steps` = ny migrasjon. Kan kaste (= utilgjengelig). */
+    /** Migrasjonens tilstand utledet av endringsregisteret (`migrationStateFromLedger(ChangeLedger.all(), id)`: gi HELE kjeden så den verifiseres); tom `steps` = ny migrasjon. Kan kaste (= utilgjengelig). */
     stateOf: (migrationId: string) => MigrationGateState;
     now: () => Date;
   };
