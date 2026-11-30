@@ -26,6 +26,7 @@
 import { createHash } from "node:crypto";
 import type { JsonValue } from "@jarvis/contracts";
 import { isSelfRecoveryAction } from "@jarvis/policy";
+import { abortableSleep } from "./call-signal.ts";
 import { isClassDExempt, isNotFoundError } from "./class-d-pipeline.ts";
 import type { ToolDefinition } from "./gateway.ts";
 import { redactVendorText } from "./vendor-text.ts";
@@ -425,7 +426,8 @@ export interface ClassCRunExtras {
   sleep?: (ms: number) => Promise<void>;
 }
 
-const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+/** Ventetiden før readback-retryen er AVBRYTBAR (WP-K, JARVIS-018: ingen sovende retry som våkner etter at kallet er avbrutt eller utfallet meldt ukjent): `abortableSleep` avviser når det ambiente kallsignalet avbrytes. */
+const defaultSleep = (ms: number): Promise<void> => abortableSleep(ms);
 
 /** En lesefase (preflight eller etterkontroll) med et felles tidsbudsjett: er det brukt opp, startes ingen flere lesinger i fasen. */
 interface ReadPhase { exhausted(): boolean }
@@ -619,15 +621,18 @@ export class ClassCRun {
     const toRetry = specs.filter(retryable);
     const hardFailure = specs.some((spec) => { const res = reads[spec.id]; return res !== undefined && !res.ok && spec.optional !== true && !retryable(spec); });
     if (toRetry.length > 0 && !hardFailure && this.failedRequiredRead(specs, reads) !== null && !phase.exhausted()) {
-      await this.sleep(this.readbackRetryDelayMs);
-      const second = await this.runReads(toRetry, read, phase);
-      for (const spec of toRetry) {
-        const again = second.reads[spec.id];
-        const entry = second.log.find((e) => e.id === spec.id);
-        if (again === undefined || entry === undefined) continue;
-        reads[spec.id] = again;
-        const index = log.findIndex((e) => e.id === spec.id);
-        if (index >= 0) log[index] = { ...entry, retried: true };
+      // Avbrytes kallet under ventetiden (sleep avviser), gjøres INGEN retry: det første svaret gjelder (`unverified`), og ingen lesing startes for et kall som allerede er avbrutt.
+      const waited = await this.sleep(this.readbackRetryDelayMs).then(() => true, () => false);
+      if (waited) {
+        const second = await this.runReads(toRetry, read, phase);
+        for (const spec of toRetry) {
+          const again = second.reads[spec.id];
+          const entry = second.log.find((e) => e.id === spec.id);
+          if (again === undefined || entry === undefined) continue;
+          reads[spec.id] = again;
+          const index = log.findIndex((e) => e.id === spec.id);
+          if (index >= 0) log[index] = { ...entry, retried: true };
+        }
       }
     }
     const failed = this.failedRequiredRead(specs, reads);

@@ -1544,7 +1544,7 @@ export class GithubApiError extends Error {
     readonly rateLimitClassification?: "PRIMARY_RATE_LIMIT" | "SECONDARY_RATE_LIMIT" | "PERMISSION_403",
     /**
      * WP-AUTH2a (B-L3): `errors[].message` fra GitHubs valideringssvar (`{message: "Validation Failed", errors: [{resource, code, message}]}` - den dokumenterte formen for bl.a. duplikat-PR). KUN til å gjenkjenne
-     * duplikater i `create_pr`/`create_branch`; teksten er ubetrodd og vises aldri (feilmeldingen `message` er uendret). Tom når svaret ikke har en slik liste.
+     * duplikater i `create_pr` (`create_branch` bruker fortsatt kun `message`, uendret); teksten er ubetrodd og vises aldri (feilmeldingen `message` er uendret). Tom når svaret ikke har en slik liste.
      */
     readonly errorMessages: readonly string[] = []
   ) {

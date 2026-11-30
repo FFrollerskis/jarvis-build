@@ -12,6 +12,7 @@ import {
   type ClassCReadFn,
   type ClassCRun
 } from "../src/class-c-pipeline.ts";
+import { runWithCallSignal } from "../src/call-signal.ts";
 import { ScriptedTransport } from "./support/class-c-baseline-harness.ts";
 
 /**
@@ -473,6 +474,30 @@ describe("B-L7: ETT avgrenset retry kun for readback ved ikke funnet eller tidsa
       expect(transport.calls, thrown).toHaveLength(2);
       expect(s.delays, thrown).toEqual([]);
     }
+  });
+
+  it("avbrytes kallet under ventetiden (sleep avviser), gjøres INGEN retry: det første svaret gjelder, og ingen lesing startes for et avbrutt kall", async () => {
+    const { r, read, transport } = await preflighted("enforce", itemAdapter(), { get_item: [item(), { throw: "drive_not_found_x" }, item({ name: "nytt" })] }, {}, { sleep: async () => { throw new Error("call_aborted"); } });
+    expect((await r.verify(PARAMS, MUTATION, read)).postconditionReason).toBe("postcondition_unverified:target_missing");
+    expect(transport.calls).toHaveLength(2); // preflight + den ene readbacken, ingen retry
+    expect(r.auditBlock()["readback"]).toEqual([{ id: "item", action: "get_item", ok: false, error: "drive_not_found_x" }]);
+  });
+
+  it("STANDARD-ventetiden er avbrytbar via det ambiente kallsignalet (abortableSleep, WP-K): et avbrutt kall venter ikke ut forsinkelsen på 10 s og gjør ingen retry", async () => {
+    const controller = new AbortController();
+    const { read, transport } = readFrom({ get_item: [item(), { throw: "drive_not_found_x" }, item({ name: "nytt" })] });
+    const r = run("enforce", itemAdapter(), {}, { readbackRetryDelayMs: 10_000 }); // ingen injisert sleep: den ekte, avbrytbare standarden
+    await r.preflight(PARAMS, read, { replay: false });
+    const timer = setTimeout(() => controller.abort(new Error("tool_timeout")), 20);
+    const startedAt = Date.now();
+    try {
+      const out = await runWithCallSignal(controller.signal, () => r.verify(PARAMS, MUTATION, read));
+      expect(out.postconditionReason).toBe("postcondition_unverified:target_missing");
+    } finally {
+      clearTimeout(timer);
+    }
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    expect(transport.calls).toHaveLength(2);
   });
 
   it("en vellykket readback gir ingen retry og ingen forsinkelse", async () => {
