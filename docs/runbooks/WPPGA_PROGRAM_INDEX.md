@@ -142,7 +142,8 @@ komponent eier må kvitteres av eieren i `state_store.migrations` (som en ALTER)
   mønster; ni eksisterende migrasjoner står i allowlisten (`DYNAMIC_DDL_ALLOWLIST`: 078, 086, 090, 102, 117, 128, 135, 137, 142) med begrunnelse. Allowlisten er frosset i kode og testen krever at hver oppføring faktisk har
   dynamisk DDL. Kjent blindsone: `102_governance_provenance.sql` legger kolonner på tabeller hos flere eiere uten at eierne har kvittert.
 - **DEFERRED (SQL):** UPDATE/DELETE/TRUNCATE mot en annen eiers tabell teller ikke som endring (kun INSERT, indeks, policy og trigger); funksjonskropper (dollar-sitert) leses som kode, så en INSERT eller CREATE TABLE
-  i en funksjon som aldri kjøres teller likevel; `RENAME COLUMN`, `CREATE DOMAIN` og sammensatte literaler (`'ACT' || 'IVE'`) ses ikke av ACTIVE-vakten; skjemaprefiks ignoreres.
+  i en funksjon som aldri kjøres teller likevel; `SELECT ... INTO ny_tabell`, `CREATE FOREIGN TABLE` og `CREATE MATERIALIZED VIEW` ses ikke som tabeller (ingen migrasjon i repoet bruker dem til å lage tabeller: `SELECT ... INTO` er der PL/pgSQL-variabeltilordning, og de 182 tabellene stemmer med en ekte Postgres); `RENAME COLUMN`,
+  `CREATE DOMAIN` og sammensatte literaler (`'ACT' || 'IVE'`) ses ikke av ACTIVE-vakten; skjemaprefiks ignoreres.
 - **DEFERRED (dekning):** `contract_roots` leser `.ts/.mts/.cts/.tsx` rett under roten, ikke undermapper (`packages/contracts/src/program/` er implementasjon, ikke flate kontraktfiler; en rekursiv lesing ville krevd at hele
   modulen ble ført som kontraktfiler). Ikke modellert: eierskap til ruter og flagg, hendelsestyper som ikke er deklarert i en skjerv (28 er deklarert), og `ops/remediation/phantom-cost/02-apply.sql` (to tabeller utenfor
   migrasjonene).
