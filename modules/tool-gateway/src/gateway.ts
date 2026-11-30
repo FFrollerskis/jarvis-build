@@ -6,7 +6,7 @@ import { UnsafeVendorUrlError, guardedFetch } from "./url-safety.ts";
 import { currentCallSignal, detachFromCallSignal, invokeWithCallSignal, toolCallAbortEnabled } from "./call-signal.ts";
 import { currentModelScope, runWithModelScope } from "./model-scope.ts";
 import { assessClassDPipeline, isClassDExempt, isNotFoundError, ownerStepUpDenial, type ClassDNotifier, type ClassDPipelineOptions } from "./class-d-pipeline.ts";
-import { CLASS_C_READ_TIMEOUT_MS, requestDigestOf, type ClassCMode, type ClassCPipeline } from "./class-c-pipeline.ts";
+import { CLASS_C_READ_TIMEOUT_MS, isClassCReadAllowed, requestDigestOf, type ClassCMode, type ClassCPipeline } from "./class-c-pipeline.ts";
 import { isIndeterminateTransportError, transportErrorKind } from "./transport-errors.ts";
 import { isPolicyDenied } from "./policy-denied.ts";
 import { isFinancialNamespace } from "./tool-manifest.ts";
@@ -1069,7 +1069,7 @@ export class ToolGateway {
     const classCRun = this.classCPipeline?.begin(definition, { requestDigest: requestDigestOf(request), isRegistered: (toolId, action) => this.get(toolId, action) !== undefined }) ?? null;
     // A-L6 (fiks-runde 1): pipelinens lesinger går direkte til transporten (forbi registeret og policyen), så de kan KUN være lese-handlinger: en handling registrert som klasse A i samme verktøy, eller handlingens egen
     // `preflight_action` (en skjult leseaksjon som `business.inspect_lead`). Alt annet (f.eks. en adapter som ved en feil nevner `merge_pr`) avvises FØR transporten kalles og blir en vanlig, fail-lukket lesefeil.
-    const classCReadAllowed = (action: string): boolean => action === definition.preflight_action || this.get(definition.tool_id, action)?.capability_class === "A";
+    const classCReadAllowed = (action: string): boolean => isClassCReadAllowed(definition, action, (toolId, name) => this.get(toolId, name));
     const classCRead = (action: string, parameters: Record<string, JsonValue>): Promise<{ external_id?: string; data?: JsonValue }> =>
       classCReadAllowed(action)
         ? invokeRead(definition, action, parameters, credential, invocationContext, this.classCPipeline?.readTimeoutMs ?? CLASS_C_READ_TIMEOUT_MS)

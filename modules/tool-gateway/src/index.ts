@@ -25,6 +25,7 @@ export {
   ClassCRun,
   createClassCPipeline,
   isClassCOwnerOverride,
+  isClassCReadAllowed,
   parseClassCMode,
   requestDigestOf,
   textFingerprint as classCTextFingerprint

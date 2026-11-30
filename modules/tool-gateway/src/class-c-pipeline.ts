@@ -802,8 +802,10 @@ const ADAPTER_KEY = /^[a-z0-9][a-z0-9_-]*\.[a-z0-9_]+$/;
 
 /**
  * Eierens egne stopp-/kontrollhandlinger (frys, tilbakekall, pause, kill switch, enhetstilbakekall) skal ALDRI kunne blokkeres av en preflight eller en uverifisert etterkontroll: de MÅ virke når noe er galt.
- * Settet speiler kontrollhandlingene i produksjonsregisteret (klasse C, effekt «control»/pause) og er pinnet av test; i tillegg er alle `owner_controls`-handlinger, kill switch-handlingene (`isClassDExempt`)
- * og selvgjenopprettingshandlingene (`isSelfRecoveryAction`) utelukket.
+ * Settet er en HÅNDVALGT liste over eierens egne stopp-/innstrammingshandlinger (pinnet av test mot dekningstabellen), IKKE en uttømmende speiling av alle klasse C-handlinger med effekt «control» (A-I2): flere kontrolleffekt-handlinger
+ * står utenfor (`finance_neonomics.revoke_consent`, `finance_wallester.unfreeze_card`, `executive.record_evolution_decision`, `situations.reset_rule_tuning`, de ni `growth_*.pause_*`); de er `deferred`/`existing_chain`
+ * og har ingen adapter, så de rammes ikke nå. WP-AUTH2b MÅ ta stilling per handling (overstyringsliste eller vanlig adapter) FØR noen av dem får en adapter. I tillegg er alle `owner_controls`-handlinger, kill switch-handlingene
+ * (`isClassDExempt`) og selvgjenopprettingshandlingene (`isSelfRecoveryAction`) utelukket.
  */
 export const CLASS_C_OWNER_OVERRIDE_ACTIONS: ReadonlySet<string> = new Set([
   "executive.pause_domain", "executive.resume_domain", "executive.freeze_connector", "executive.unfreeze_connector", "executive.revoke_credential", "executive.restore_credential", "executive.revoke_device",
@@ -814,6 +816,19 @@ export const CLASS_C_OWNER_OVERRIDE_ACTIONS: ReadonlySet<string> = new Set([
 
 export function isClassCOwnerOverride(def: Pick<ToolDefinition, "tool_id" | "action">): boolean {
   return def.tool_id === "owner_controls" || isClassDExempt(def) || isSelfRecoveryAction(def.tool_id, def.action) || CLASS_C_OWNER_OVERRIDE_ACTIONS.has(`${def.tool_id}.${def.action}`);
+}
+
+/**
+ * A-L6: pipelinens lesinger går DIREKTE til transporten (forbi registeret, policyen, step-up og klasse D-kjeden), så en lesing kan KUN være en lese-handling: en handling registrert som klasse A i SAMME verktøy, eller handlingens
+ * egen `preflight_action` (en skjult leseaksjon, f.eks. `business.inspect_lead`). ÉN definisjon, brukt både av gatewayens kjøretidskontroll (en adapter som ved en feil nevner `merge_pr` avvises FØR transporten kalles) og
+ * av den statiske vakten over alle adapterlesinger (`assessClassCAdapterReads`).
+ */
+export function isClassCReadAllowed(
+  definition: Pick<ToolDefinition, "tool_id" | "preflight_action">,
+  action: string,
+  lookup: (toolId: string, action: string) => Pick<ToolDefinition, "capability_class"> | undefined
+): boolean {
+  return action === definition.preflight_action || lookup(definition.tool_id, action)?.capability_class === "A";
 }
 
 export interface ClassCPipelineOptions {

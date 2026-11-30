@@ -19,8 +19,9 @@
  *   finance_owner_gated     - pengehandling bak eier-/step-up-port; leverandørsemantikk uverifisert mot dokumentasjon
  *   internal_registration   - Jarvis' egen tilstand/journal (JARVIS_CANONICAL) uten ekstern effekt å lese tilbake
  */
+import type { JsonValue } from "@jarvis/contracts";
 import type { ToolDefinition } from "./gateway.ts";
-import { isClassCOwnerOverride } from "./class-c-pipeline.ts";
+import { isClassCOwnerOverride, isClassCReadAllowed, type ClassCAdapter, type ClassCMutation, type ClassCRead } from "./class-c-pipeline.ts";
 
 export type ClassCCoverageStatus = "covered" | "existing_chain" | "owner_override" | "deferred";
 export type ClassCDeferredCategory =
@@ -185,4 +186,57 @@ export function assessClassCCoverage(
   for (const key of Object.keys(coverage)) if (!known.has(key)) violations.push(`${key}: står i CLASS_C_COVERAGE, men finnes ikke som klasse C-handling i produksjonsregisteret (foreldet oppføring)`);
   for (const key of adapterKeys) if (!known.has(key)) violations.push(`${key}: adapter for en handling som ikke er klasse C i produksjonsregisteret`);
   return violations;
+}
+
+/** Et representativt kall for en adapter: gyldige parametre og (valgfritt) et mutasjonsresultat som etter-lesingene kan bruke (f.eks. ID-en til det opprettede). */
+export interface ClassCAdapterReadSample {
+  parameters: Record<string, JsonValue>;
+  mutation?: ClassCMutation;
+}
+
+/**
+ * A-L6 (fiks-runde 1): STATISK vakt over ALLE lesinger en adapter kan foreta. Pipelinens lesinger går direkte til transporten (forbi registeret og policyen), så hver lesing MÅ være en klasse A-handling i samme verktøy
+ * eller handlingens egen `preflight_action` (`isClassCReadAllowed`, samme definisjon som gatewayens kjøretidskontroll). For hver adapter kjøres `before.reads` og `after.reads` på de oppgitte eksemplene; en adapter uten gyldig
+ * eksempel, uten lesinger eller som kaster feller vakten (ellers ville en ny adapter gå ukontrollert forbi). Tom liste = ok.
+ */
+export function assessClassCAdapterReads(
+  definitions: ReadonlyArray<ToolDefinition>,
+  adapters: ReadonlyArray<ClassCAdapter>,
+  samples: Readonly<Record<string, ReadonlyArray<ClassCAdapterReadSample>>>
+): string[] {
+  const violations = new Set<string>();
+  const byKey = new Map(definitions.map((d) => [`${d.tool_id}.${d.action}`, d]));
+  for (const adapter of adapters) {
+    const definition = byKey.get(adapter.key);
+    if (definition === undefined) {
+      violations.add(`${adapter.key}: adapter uten definisjon i produksjonsregisteret`);
+      continue;
+    }
+    const own = samples[adapter.key] ?? [];
+    if (own.length === 0) {
+      violations.add(`${adapter.key}: ingen eksempelparametre i vakten (en ny adapter MÅ gi minst ett gyldig eksempel, ellers er lesingene ukontrollert)`);
+      continue;
+    }
+    own.forEach((sample, index) => {
+      const invalid = adapter.validate(sample.parameters);
+      if (invalid !== null) {
+        violations.add(`${adapter.key}: eksempel ${index} er ugyldig (${invalid}); vakten ville ikke kontrollert noe`);
+        return;
+      }
+      let reads: ClassCRead[];
+      try {
+        reads = [...adapter.before.reads(sample.parameters), ...(adapter.after.reads(sample.parameters, sample.mutation ?? { external_id: "1", data: null }, { state: {}, context: {} }) ?? [])];
+      } catch (error) {
+        violations.add(`${adapter.key}: eksempel ${index} fikk adapteren til å kaste ved lesing (${error instanceof Error ? error.message.slice(0, 80) : "ukjent"})`);
+        return;
+      }
+      if (reads.length === 0) violations.add(`${adapter.key}: eksempel ${index} gir ingen lesinger (en adapter uten lesing kan ikke verifisere noe)`);
+      for (const read of reads) {
+        if (isClassCReadAllowed(definition, read.action, (toolId, action) => byKey.get(`${toolId}.${action}`))) continue;
+        const actual = byKey.get(`${definition.tool_id}.${read.action}`);
+        violations.add(`${adapter.key}: leser «${read.action}» (${actual === undefined ? "ikke registrert i verktøyet" : `klasse ${actual.capability_class}`}); en adapterlesing må være en klasse A-handling i samme verktøy eller handlingens egen preflight_action`);
+      }
+    });
+  }
+  return [...violations];
 }
