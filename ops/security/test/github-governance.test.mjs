@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { OWNER_PLACEHOLDER, codeownersPattern, renderCodeowners } from "../github-governance/codeowners.mjs";
+import { OWNER_PLACEHOLDER, codeownersPattern, isDirectRun, renderCodeowners } from "../github-governance/codeowners.mjs";
 import { REQUIRED_PROTECTED_PROBES } from "../../../modules/self-modification/src/index.ts";
 
 /** WP-EV0 (K7): CODEOWNERS- og regelsett-UTKAST (ikke aktive; eieren aktiverer) holdes i synk med det signerte manifestet og CI-jobbene. */
@@ -114,5 +116,30 @@ describe("B: regelsett-utkastet (ikke aktivt)", () => {
     for (const word of ["UTKAST", "NOT VERIFIED", "BLOCKED_EXTERNAL", "låse seg ute", "Actions", "to-forelder", "unverified"]) expect(readme, word).toContain(word);
     const forbiddenName = String.fromCharCode(84, 111, 98, 105, 97, 115);
     expect(readme.toLowerCase()).not.toContain(forbiddenName.toLowerCase());
+  });
+});
+
+describe("C: generatoren er ikke en stille no-op (symlink/sti med mellomrom) - WP-EV0 fix1, I6", () => {
+  const script = join(DIR, "codeowners.mjs");
+
+  it("C1: kjørt via en symlink (med mellomrom i stien) skriver generatoren utkastet til stdout - identisk med den innsjekkede draften", () => {
+    const link = join(mkdtempSync(join(tmpdir(), "codeowners link ")), "co link.mjs");
+    symlinkSync(script, link);
+    const r = spawnSync(process.execPath, [link], { encoding: "utf8" });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe(draft());
+    const direct = spawnSync(process.execPath, [script], { encoding: "utf8" });
+    expect(direct.stdout).toBe(draft());
+  });
+
+  it("C2: isDirectRun: samme fil og symlink er sann; en annen fil, ingen sti og en sti som ikke finnes er usann", () => {
+    const url = new URL(`file://${script}`).href;
+    const link = join(mkdtempSync(join(tmpdir(), "codeowners link2 ")), "l.mjs");
+    symlinkSync(script, link);
+    expect(isDirectRun(script, url)).toBe(true);
+    expect(isDirectRun(link, url)).toBe(true);
+    expect(isDirectRun(join(DIR, "README.md"), url)).toBe(false);
+    expect(isDirectRun(undefined, url)).toBe(false);
+    expect(isDirectRun(join(tmpdir(), "finnes-ikke.mjs"), url)).toBe(false);
   });
 });

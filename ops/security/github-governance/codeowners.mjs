@@ -4,7 +4,7 @@
 // `.github/CODEOWNERS` i en egen eier-PR når han/hun vil slå det på (se README.md i denne mappen). Avhengighetsfritt (kun node: innebygde moduler).
 //   node ops/security/github-governance/codeowners.mjs            # skriv utkastet til stdout
 //   node ops/security/github-governance/codeowners.mjs --write    # oppdater CODEOWNERS.draft ved siden av skriptet
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,7 +37,18 @@ export function renderCodeowners(manifest, owner = OWNER_PLACEHOLDER) {
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+
+/** Kjøres filen direkte? Sammenligner FYSISKE stier (`realpathSync`): en symlink eller en sti med mellomrom ga før en stille no-op (WP-EV0 fix1, I6). */
+export function isDirectRun(argv1, metaUrl) {
+  if (argv1 === undefined) return false;
+  try {
+    return realpathSync(argv1) === realpathSync(fileURLToPath(metaUrl));
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectRun(process.argv[1], import.meta.url)) {
   const manifest = JSON.parse(readFileSync(resolve(HERE, "../../../config/evolution/constitution.v1.json"), "utf8"));
   const text = renderCodeowners(manifest);
   if (process.argv.includes("--write")) {
