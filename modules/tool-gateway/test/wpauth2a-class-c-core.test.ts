@@ -5,19 +5,17 @@ import {
   CLASS_C_READ_TIMEOUT_MS,
   CLASS_C_OWNER_OVERRIDE_ACTIONS,
   ClassCPipeline,
-  canonicalJson,
   createClassCPipeline,
-  diffStates,
-  evaluateExpectation,
   isClassCOwnerOverride,
   parseClassCMode,
   requestDigestOf,
-  sanitizeEvidence,
   type ClassCAdapter,
   type ClassCMutation,
   type ClassCReadFn,
   type ClassCRun
 } from "@jarvis/tool-gateway";
+// A-I6: de generiske hjelperne er ikke lenger offentlig API fra pakken (kun interne); testen importerer dem direkte.
+import { canonicalJson, diffStates, evaluateExpectation, sanitizeEvidence } from "../src/class-c-pipeline.ts";
 import { ScriptedTransport } from "./support/class-c-baseline-harness.ts";
 
 /**

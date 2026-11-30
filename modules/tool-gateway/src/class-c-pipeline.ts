@@ -11,7 +11,8 @@
  *   7. rollback-plan (kompenserende handling eller manuell prosedyre) registrert med en stabil referanse (`rollback_ref`) - planen UTFØRES aldri av pipelinen;
  *   8. forsterket audit: ett `class_c`-objekt i revisjonsraden (modus, preflight, før/etter, diff, forventning, verdikt, rollback, `request_digest`-feltet).
  *
- * MODUS (`JARVIS_CLASS_C_PIPELINE`): `off` (standard) = pipelinen finnes ikke og gatewayen er byte-lik main. `observe` = alt kjøres og registreres, men INGENTING blokkeres og ingen status endres («ville blokkert» står i audit).
+ * MODUS (`JARVIS_CLASS_C_PIPELINE`): `off` (standard) = pipelinen finnes ikke og gatewayen er byte-lik main. `observe` = alt kjøres og registreres, men pipelinen selv blokkerer ingenting og endrer ingen status («ville blokkert» står i audit).
+ * UNNTAK (også i `observe`): eierens LEVENDE kontroller (global pause, frys, tilbakekalt credential) sjekkes på nytt rett før leverandørkallet og kan avslå kallet - det er eierens overstyring, ikke pipelinens (se `ToolGateway` og runbook §3/§4).
  * `enforce` = et preflight-avslag blokkerer FØR noe reserveres/utføres, og en etterkontroll som ikke bekrefter forventet diff gir `unverified` (aldri suksess; ledger-raden kan ikke retry-es med samme nøkkel).
  *
  * FAIL-LUKKET: en lesing som feiler, tidsavbrytes eller mangler, en adapter som kaster og et uleselig svar er aldri «greit». Under `enforce` blokkerer de (preflight) eller gir `unverified` (etterkontroll); under `observe` registreres de.
@@ -33,8 +34,19 @@ export type ClassCMode = "off" | "observe" | "enforce";
 export const CLASS_C_PIPELINE_FLAG = "JARVIS_CLASS_C_PIPELINE";
 /** Øvre frist for én lesing i pipelinen (gatewayen bruker `min(timeout_ms, dette)`); en hengende lesing skal aldri holde en mutasjon for alltid. */
 export const CLASS_C_READ_TIMEOUT_MS = 10_000;
+/** A-I7: totalfrist for ALLE lesinger i én fase (preflight eller etterkontroll). Er den brukt opp, startes ingen flere lesinger i fasen (de regnes som tidsavbrutt). */
+export const CLASS_C_TOTAL_READ_BUDGET_MS = 30_000;
+/** B-L7: ventetid før det ene readback-forsøket på nytt (lesinger rett etter en skriving kan gi «ikke funnet» ved forsinket replikering). */
+export const CLASS_C_READBACK_RETRY_DELAY_MS = 500;
+/** A-L1: øvre grense (tegn JSON) for ett før-/etter-snapshot i ledgeren; over den kuttes det (`truncated: true`). */
+export const CLASS_C_SNAPSHOT_MAX_CHARS = 65_536;
+const READ_BUDGET_EXCEEDED = "read_budget_exceeded";
 
-/** `off` ved manglende/tom/ukjent verdi (flagg AV er standard); `invalid` er sann for en ikke-tom verdi som ikke er off/observe/enforce, slik at oppstarten kan logge en skrivefeil høyt. */
+/**
+ * `off` ved manglende/tom verdi (flagg AV er standard). Konvensjonen for flerverdige modus-flagg på main er trim + små bokstaver (`JARVIS_MODEL_ADVISOR`, `JARVIS_KNOWLEDGE_ENTITY_LLM`, `JARVIS_POLICY_AUDIT_SINK`,
+ * `JARVIS_TOOL_CALL_ABORT`); streng `===` gjelder kun boolske `on`-flagg. `invalid` er sann for en ikke-tom verdi som ikke er off/observe/enforce, og tolkes da som `off` (aldri en gjetning mot enforce):
+ * oppstarten melder en slik skrivefeil høyt (`class_c_pipeline_mode_invalid`).
+ */
 export function parseClassCMode(raw: string | undefined | null): { mode: ClassCMode; invalid: boolean } {
   if (raw === undefined || raw === null) return { mode: "off", invalid: false };
   const value = raw.trim().toLowerCase();
@@ -128,16 +140,31 @@ const MAX_STRING = 200;
 const MAX_DEPTH = 5;
 const MAX_ENTRIES = 40;
 const STATE_KEY = /^[A-Za-z0-9_-]{1,64}$/;
+/** Nøkkelen som aldri kan være en datanøkkel: `obj["__proto__"] = ...` setter prototypen i stedet for å lage en egenskap (forurensning/stille tap). */
+const PROTO_KEY = "__proto__";
+
+// A-L4: kontrolltegn (utenom tab/linjeskift/CR, som kollapses som blanke) og løse surrogater fjernes FØR skanning og lagring. En NUL (U+0000) eller et løst surrogat i en JSONB-streng avvises av Postgres, og en slik avvisning
+// ved reservasjons-INSERT ville gitt et unntak uten ledger- og audit-rad. `\x`-former brukes bevisst (skrivekanalen dekoder `\u`-former i kildefiler).
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\x00-\x08\x0e-\x1f\x7f]/g;
+const HIGH = `${String.fromCharCode(0xd800)}-${String.fromCharCode(0xdbff)}`;
+const LOW = `${String.fromCharCode(0xdc00)}-${String.fromCharCode(0xdfff)}`;
+const LONE_SURROGATE = new RegExp(`[${HIGH}](?![${LOW}])|(?<![${HIGH}])[${LOW}]`, "g");
+
+/** Lagringsklar tekst: kontrolltegn og løse surrogater fjernet, hemmeligheter sladdet (felles skanner), blanke kollapset, kuttet til `max`. */
+function storableText(text: string, max: number): string {
+  return redactVendorText(text.replace(CONTROL_CHARS, "").replace(LONE_SURROGATE, ""), max);
+}
 
 /**
  * Sladder bevis FØR det lagres (ledger, audit): strenger går gjennom den felles hemmelighetsskanneren (`redactVendorText`: skann, kollaps blanke, kutt), nøkler som ser ut som hemmelighetsnavn får verdien
- * erstattet, og dybde/bredde/lengde er begrenset. `lossless` er sann KUN hvis ingenting ble endret (sladdet, kuttet, kollapset) - brukes til å avgjøre om en rollback-plan kan gjenskapes ordrett fra den lagrede kopien.
- * Sammenligninger (diff/forventninger) gjøres ALLTID på de rå verdiene; kun det som lagres er sladdet.
+ * erstattet, og dybde/bredde/lengde er begrenset. `lossless` er sann KUN hvis ingenting ble endret (sladdet, kuttet, kollapset, kontrolltegn fjernet) - brukes til å avgjøre om en rollback-plan kan gjenskapes
+ * ordrett fra den lagrede kopien. Sammenligninger (diff/forventninger) gjøres ALLTID på de rå verdiene; kun det som lagres er sladdet.
  */
 export function sanitizeEvidence(value: JsonValue | undefined, depth = 0): { value: JsonValue; lossless: boolean } {
   if (value === undefined || value === null) return { value: null, lossless: true };
   if (typeof value === "string") {
-    const clean = redactVendorText(value, MAX_STRING);
+    const clean = storableText(value, MAX_STRING);
     return { value: clean, lossless: clean === value };
   }
   if (typeof value !== "object") return { value, lossless: true };
@@ -156,7 +183,8 @@ export function sanitizeEvidence(value: JsonValue | undefined, depth = 0): { val
   const entries = Object.entries(value);
   if (entries.length > MAX_ENTRIES) lossless = false;
   for (const [rawKey, inner] of entries.slice(0, MAX_ENTRIES)) {
-    const key = redactVendorText(rawKey, 80);
+    // `__proto__` byttes ut (aldri satt som egenskap: det ville satt prototypen og latt nøkkelen forsvinne stille); beviset er da tapsmerket.
+    const key = rawKey === PROTO_KEY ? "[proto_key]" : storableText(rawKey, 80);
     if (key !== rawKey) lossless = false;
     if (SECRET_KEY_NAME.test(rawKey)) {
       out[key] = "[REDACTED:secret_key_name]";
@@ -170,11 +198,15 @@ export function sanitizeEvidence(value: JsonValue | undefined, depth = 0): { val
   return { value: out, lossless };
 }
 
-/** Verdien på en punktum-skilt sti i et `state`-objekt (`undefined` hvis stien ikke finnes). */
+/**
+ * Verdien på en punktum-skilt sti i et `state`-objekt (`undefined` hvis stien ikke finnes). KUN egne egenskaper følges (`Object.hasOwn`: ikke `constructor`, `toString` eller `__proto__` fra prototypen), og matriser
+ * traverseres ALDRI (en sti inn i en matrise, også `length`, finnes ikke: matriser er blader som sammenlignes som helhet).
+ */
 function getAt(state: JsonObject, path: string): JsonValue | undefined {
   let current: JsonValue | undefined = state;
   for (const part of path.split(".")) {
     if (current === null || typeof current !== "object" || Array.isArray(current)) return undefined;
+    if (!Object.hasOwn(current, part)) return undefined;
     current = (current as JsonObject)[part];
   }
   return current;
@@ -183,13 +215,13 @@ function getAt(state: JsonObject, path: string): JsonValue | undefined {
 function assertStateKeys(value: JsonValue, path = ""): void {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return;
   for (const [key, inner] of Object.entries(value)) {
-    if (!STATE_KEY.test(key)) throw new Error(`class_c_state_key_invalid:${path}${key}`.slice(0, 80));
+    if (!STATE_KEY.test(key) || key === PROTO_KEY) throw new Error(`class_c_state_key_invalid:${path}${key}`.slice(0, 80));
     assertStateKeys(inner, `${path}${key}.`);
   }
 }
 
 function assertPath(path: string): void {
-  if (path.length === 0 || !path.split(".").every((part) => STATE_KEY.test(part))) throw new Error(`class_c_path_invalid:${path}`.slice(0, 80));
+  if (path.length === 0 || !path.split(".").every((part) => STATE_KEY.test(part) && part !== PROTO_KEY)) throw new Error(`class_c_path_invalid:${path}`.slice(0, 80));
 }
 
 /** Flater et `state`-objekt til blad-stier (objekter går i dybden, matriser og primitiver er blader). */
@@ -253,8 +285,89 @@ function reasonCode(raw: string, max = 60): string {
   return raw.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, max);
 }
 
+/**
+ * Feilkode fra en leverandør- eller adapterfeil. Teksten SKANNES FØR tegnsettfilteret (`redactVendorText`): `reasonCode` gjør blanke til «_», og «_» er et ordtegn som knuser `\b`-forankringen i hemmelighetsmønstrene
+ * (`token ghp_...` -> `token_ghp_...` slapp gjennom usladdet). Uten dette kunne en leverandørfeil som siterer et token havne i leseloggen, i `reason` til kalleren og i audit.
+ */
 function errorCode(err: unknown): string {
-  return reasonCode(err instanceof Error ? err.message : String(err));
+  return reasonCode(redactVendorText(err instanceof Error ? err.message : String(err), 160));
+}
+
+/**
+ * B-L5: avtrykk (SHA-256, 12 hex) og lengde av en fritekst (PR-tittel, filnavn) til append-only bevis i stedet for selve teksten. Tekster sammenlignes i minnet FØR avtrykket lages (aldri på avtrykket alene
+ * for noe annet enn likhet); revisjonsraden kan ikke slettes, så fritekst som kan være personopplysninger hører ikke hjemme der (prosjektprinsipp: hash/ingen fritekst i audit).
+ */
+export function textFingerprint(text: string): { sha256_12: string; length: number } {
+  return { sha256_12: createHash("sha256").update(text, "utf8").digest("hex").slice(0, 12), length: text.length };
+}
+
+const MAX_JSON_DEPTH = 12;
+const MAX_JSON_NODES = 20_000;
+
+/** Er `value` ren JSON med endelig dybde (sykler og for dype/brede strukturer er ikke JSON), kun endelige tall, og vanlige objekter? Uten kast; begrenser både dybde og antall noder. */
+function isBoundedJson(value: unknown, depth = 0, budget: { nodes: number } = { nodes: 0 }): boolean {
+  budget.nodes += 1;
+  if (budget.nodes > MAX_JSON_NODES || depth > MAX_JSON_DEPTH) return false;
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every((item) => isBoundedJson(item, depth + 1, budget));
+  if (typeof value === "object") {
+    const proto = Object.getPrototypeOf(value) as unknown;
+    if (proto !== Object.prototype && proto !== null) return false;
+    return Object.values(value as Record<string, unknown>).every((item) => isBoundedJson(item, depth + 1, budget));
+  }
+  return false;
+}
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+
+class RollbackInvalid extends Error {
+  constructor(readonly code: string) {
+    super(`rollback_invalid:${code}`);
+  }
+}
+
+/**
+ * A-F2: en adapters `rollback()` er UTVIDELSESKODE og kan returnere hva som helst (uten `steps`, `null`, en syklisk struktur). Planen valideres STRUKTURELT før den brukes; en ugyldig plan kaster `RollbackInvalid` med en
+ * stabil kode, og kalleren (`buildRollback`) gjør det til en manuell plan + `unverified:rollback_invalid` - aldri et kast ut av `verify()`.
+ */
+function validateRollbackDraft(value: unknown): ClassCRollbackDraft {
+  if (!isPlainObject(value)) throw new RollbackInvalid("not_object");
+  if (value["kind"] !== "compensating_action" && value["kind"] !== "manual" && value["kind"] !== "none") throw new RollbackInvalid("kind_invalid");
+  const steps = value["steps"];
+  if (!Array.isArray(steps)) throw new RollbackInvalid("steps_invalid");
+  for (const step of steps) {
+    if (!isPlainObject(step) || typeof step["tool_id"] !== "string" || step["tool_id"] === "" || typeof step["action"] !== "string" || step["action"] === "" || !isPlainObject(step["parameters"])) throw new RollbackInvalid("step_invalid");
+  }
+  if (typeof value["note"] !== "string") throw new RollbackInvalid("note_invalid");
+  if (!isBoundedJson(steps)) throw new RollbackInvalid("not_json");
+  return value as unknown as ClassCRollbackDraft;
+}
+
+/** Fast manuell plan når selve planen ikke kunne beregnes eller var ugyldig (uten verdier fra adapteren). */
+const UNCOMPUTABLE_PLAN: ClassCRollbackDraft = { kind: "manual", steps: [], note: "Rollback-planen kunne ikke beregnes; undersøk leverandørens historikk." };
+
+function jsonSize(value: unknown): number {
+  return JSON.stringify(value).length;
+}
+
+/** Flate blad-stier (til kuttede snapshots): begrenset antall og lengde; stiene er alltid `[A-Za-z0-9_.-]` (state-nøklene er validert). */
+function leafPaths(state: JsonObject, limit = 200): string[] {
+  const map = new Map<string, JsonValue>();
+  flatten(state, "", map);
+  return [...map.keys()].slice(0, limit).map((path) => path.slice(0, 200));
+}
+
+/**
+ * A-L1: ledger-snapshotet (`{state, context}`, sladdet) har et tak (`CLASS_C_SNAPSHOT_MAX_CHARS`). Over taket: kontekst fjernes (`truncated: true`), og er selv tilstanden for stor, beholdes kun blad-stiene.
+ * Selve rollback-planen og diffen beregnes alltid fra de rå verdiene, så kuttet påvirker aldri verdiktet.
+ */
+function snapshotJson(raw: ClassCSnapshot): JsonValue {
+  const full = sanitizeEvidence({ state: raw.state, context: raw.context }).value;
+  if (jsonSize(full) <= CLASS_C_SNAPSHOT_MAX_CHARS) return full;
+  const stateOnly: JsonValue = { ...(sanitizeEvidence({ state: raw.state }).value as JsonObject), truncated: true };
+  if (jsonSize(stateOnly) <= CLASS_C_SNAPSHOT_MAX_CHARS) return stateOnly;
+  return { truncated: true, paths: leafPaths(raw.state) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -270,6 +383,8 @@ export interface ClassCRollbackPlan extends ClassCRollbackDraft {
   complete: boolean;
   /** Per trinn: finnes verktøyet i denne gatewayens register (dvs. kan trinnet utføres her)? */
   registered: boolean[];
+  /** `null` = en gyldig plan fra adapteren (eller bevisst manuell uten før-tilstand). Ellers den stabile koden for hvorfor planen var ugyldig (`rollback_invalid`): da er planen en fast manuell prosedyre og etterkontrollen `unverified`. */
+  invalid: string | null;
 }
 
 export interface ClassCPreflightResult {
@@ -286,11 +401,14 @@ export interface ClassCVerifyResult {
   afterState: JsonValue | null;
 }
 
+/** Én lesing i leseloggen (audit): `retried` er satt når dette er svaret på det ene readback-forsøket på nytt (B-L7). */
+interface ReadLogEntry { id: string; action: string; ok: boolean; error?: string; retried?: true }
+
 interface PreflightRecord {
   outcome: "passed" | "blocked" | "would_block" | "skipped";
   reason: string | null;
   warnings: string[];
-  reads: Array<{ id: string; action: string; ok: boolean; error?: string }>;
+  reads: ReadLogEntry[];
 }
 
 export interface ClassCRunExtras {
@@ -298,7 +416,19 @@ export interface ClassCRunExtras {
   requestDigest?: string | null;
   /** Finnes `tool_id.action` i gatewayens register? Brukes til å merke rollback-trinn som utførbare. */
   isRegistered?: (toolId: string, action: string) => boolean;
+  /** A-I7: totalfrist (ms) for alle lesinger i én fase. Settes av `ClassCPipeline.begin` fra pipelinens valgmuligheter. */
+  totalReadBudgetMs?: number;
+  /** B-L7: ventetid (ms) før det ene readback-forsøket på nytt. Settes av `ClassCPipeline.begin`. */
+  readbackRetryDelayMs?: number;
+  /** Injiserbar klokke og søvn (tester). Standard: `Date.now` og `setTimeout`. */
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/** En lesefase (preflight eller etterkontroll) med et felles tidsbudsjett: er det brukt opp, startes ingen flere lesinger i fasen. */
+interface ReadPhase { exhausted(): boolean }
 
 const DIGEST = /^[0-9a-f]{64}$/;
 /** Øvre grense for `class_c`-objektet i en revisjonsrad; over den fjernes kontekst og deretter verdier (stier og verdikt beholdes). */
@@ -313,27 +443,49 @@ export class ClassCRun {
   private expected: ClassCExpectation[] = [];
   private verdict: ClassCVerdict = "not_run";
   private verdictDetail: string | null = null;
-  private verifyReads: PreflightRecord["reads"] = [];
+  private verifyReads: ReadLogEntry[] = [];
   private rollbackPlan: ClassCRollbackPlan | null = null;
   private readonly wouldBlock: string[] = [];
+  private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly totalReadBudgetMs: number;
+  private readonly readbackRetryDelayMs: number;
 
-  constructor(private readonly adapter: ClassCAdapter, readonly mode: "observe" | "enforce", private readonly extras: ClassCRunExtras = {}) {}
+  constructor(private readonly adapter: ClassCAdapter, readonly mode: "observe" | "enforce", private readonly extras: ClassCRunExtras = {}) {
+    this.now = extras.now ?? Date.now;
+    this.sleep = extras.sleep ?? defaultSleep;
+    this.totalReadBudgetMs = extras.totalReadBudgetMs ?? CLASS_C_TOTAL_READ_BUDGET_MS;
+    this.readbackRetryDelayMs = extras.readbackRetryDelayMs ?? CLASS_C_READBACK_RETRY_DELAY_MS;
+  }
 
   get adapterKey(): string { return this.adapter.key; }
   get currentVerdict(): ClassCVerdict { return this.verdict; }
 
-  private async runReads(specs: ClassCRead[], read: ClassCReadFn): Promise<{ reads: Record<string, ClassCReadResult>; log: PreflightRecord["reads"] }> {
+  /** Åpner en lesefase: fristen løper fra nå og gjelder ALLE lesinger i fasen (sekvensielle trege lesinger kan ikke holde en mutasjon for alltid). */
+  private openPhase(): ReadPhase {
+    const startedAt = this.now();
+    return { exhausted: () => this.now() - startedAt >= this.totalReadBudgetMs };
+  }
+
+  private async runReads(specs: ClassCRead[], read: ClassCReadFn, phase: ReadPhase): Promise<{ reads: Record<string, ClassCReadResult>; log: ReadLogEntry[] }> {
     const reads: Record<string, ClassCReadResult> = {};
-    const log: PreflightRecord["reads"] = [];
+    const log: ReadLogEntry[] = [];
     for (const spec of specs) {
+      if (phase.exhausted()) {
+        // Totalfristen er brukt opp: lesingen startes ikke (regnes som tidsavbrutt - fail-lukket i preflight, unverified i etterkontrollen).
+        reads[spec.id] = { ok: false, error: READ_BUDGET_EXCEEDED, timed_out: true, not_found: false };
+        log.push({ id: spec.id, action: spec.action, ok: false, error: READ_BUDGET_EXCEEDED });
+        continue;
+      }
       try {
         const res = await read(spec.action, spec.parameters);
         reads[spec.id] = { ok: true, data: res.data ?? null, external_id: res.external_id ?? null };
         log.push({ id: spec.id, action: spec.action, ok: true });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        reads[spec.id] = { ok: false, error: errorCode(err), timed_out: message === "tool_timeout", not_found: isNotFoundError(message) };
-        log.push({ id: spec.id, action: spec.action, ok: false, error: errorCode(err) });
+        const code = errorCode(err);
+        reads[spec.id] = { ok: false, error: code, timed_out: message === "tool_timeout", not_found: isNotFoundError(message) };
+        log.push({ id: spec.id, action: spec.action, ok: false, error: code });
       }
     }
     return { reads, log };
@@ -366,7 +518,7 @@ export class ClassCRun {
         reason = `target_invalid:${reasonCode(invalid)}`;
       } else {
         const specs = this.adapter.before.reads(parameters);
-        const { reads, log } = await this.runReads(specs, read);
+        const { reads, log } = await this.runReads(specs, read, this.openPhase());
         record.reads = log;
         const failed = this.failedRequiredRead(specs, reads);
         if (failed !== null) {
@@ -397,12 +549,21 @@ export class ClassCRun {
     return { block: `class_c_${reason}`.slice(0, 120), beforeState: null };
   }
 
+  /** Sladdet og størrelsesbegrenset før-snapshot til ledgeren (`snapshotJson`). Kaster aldri. */
   private beforeStateJson(): JsonValue | null {
-    return this.beforeRaw === null ? null : sanitizeEvidence({ state: this.beforeRaw.state, context: this.beforeRaw.context }).value;
+    try {
+      return this.beforeRaw === null ? null : snapshotJson(this.beforeRaw);
+    } catch {
+      return { truncated: true };
+    }
   }
 
   private afterStateJson(): JsonValue | null {
-    return this.afterRaw === null ? null : sanitizeEvidence({ state: this.afterRaw.state, context: this.afterRaw.context }).value;
+    try {
+      return this.afterRaw === null ? null : snapshotJson(this.afterRaw);
+    } catch {
+      return { truncated: true };
+    }
   }
 
   /**
@@ -418,7 +579,14 @@ export class ClassCRun {
       this.verdictDetail = `adapter_error:${errorCode(err).slice(0, 30)}`;
       reason = "postcondition_unverified:predicate_error";
     }
-    this.buildRollback(parameters, mutation);
+    // A-F2: rollback-planen er KLASSE C-kontraktens bevis for at handlingen kan rettes. En ugyldig plan (adapter-bug: uten `steps`, `null`, syklisk, kast) kaster ALDRI ut av `verify()` - mutasjonen er allerede utført, og
+    // et kast ville latt ledger-raden stå som `reserved` uten audit-rad. I stedet registreres en fast manuell prosedyre, og en ellers bekreftet handling blir `unverified:rollback_invalid` (et reelt avvik går foran).
+    const invalidPlan = this.buildRollback(parameters, mutation);
+    if (invalidPlan !== null && reason === null) {
+      this.verdict = "unverified";
+      this.verdictDetail = `rollback_invalid:${invalidPlan}`;
+      reason = "postcondition_unverified:rollback_invalid";
+    }
     if (reason !== null && this.mode === "observe") this.wouldBlock.push(`verify:${reason}`);
     return { postconditionReason: this.mode === "enforce" ? reason : null, afterState: this.afterStateJson() };
   }
@@ -435,8 +603,31 @@ export class ClassCRun {
       this.verdictDetail = "no_readback";
       return "postcondition_unverified:class_c_no_readback";
     }
-    const { reads, log } = await this.runReads(specs, read);
+    const phase = this.openPhase();
+    const first = await this.runReads(specs, read, phase);
+    const reads = first.reads;
+    const log = first.log;
     this.verifyReads = log;
+    // B-L7: ETT avgrenset retry KUN for readback og KUN for «ikke funnet»/tidsavbrudd (forsinket replikering hos leverandøren). Lesinger er idempotente; mutasjonen er aldri involvert og gjentas ALDRI. Retryen gjelder bare
+    // lesingene som feilet slik (de som lyktes leses ikke på nytt), kun når ingen nødvendig lesing feilet med en ANNEN feil (da hjelper ikke et nytt forsøk), og aldri etter at fasens totalfrist er brukt opp.
+    const retryable = (spec: ClassCRead): boolean => {
+      const res = reads[spec.id];
+      return res !== undefined && !res.ok && (res.not_found || (res.timed_out && res.error !== READ_BUDGET_EXCEEDED));
+    };
+    const toRetry = specs.filter(retryable);
+    const hardFailure = specs.some((spec) => { const res = reads[spec.id]; return res !== undefined && !res.ok && spec.optional !== true && !retryable(spec); });
+    if (toRetry.length > 0 && !hardFailure && this.failedRequiredRead(specs, reads) !== null && !phase.exhausted()) {
+      await this.sleep(this.readbackRetryDelayMs);
+      const second = await this.runReads(toRetry, read, phase);
+      for (const spec of toRetry) {
+        const again = second.reads[spec.id];
+        const entry = second.log.find((e) => e.id === spec.id);
+        if (again === undefined || entry === undefined) continue;
+        reads[spec.id] = again;
+        const index = log.findIndex((e) => e.id === spec.id);
+        if (index >= 0) log[index] = { ...entry, retried: true };
+      }
+    }
     const failed = this.failedRequiredRead(specs, reads);
     if (failed !== null) {
       this.verdict = "unverified";
@@ -461,6 +652,12 @@ export class ClassCRun {
     }
     this.violations = violations;
     if (violations.length === 0) {
+      // A-L3: «verifisert» er en PÅSTAND om at noe ble sjekket. En adapter uten en eneste forventning har ikke sjekket noe (uendret tilstand ville også gitt «ingen brudd»), så verdiktet er `unverified`, aldri `verified`.
+      if (this.expected.length === 0) {
+        this.verdict = "unverified";
+        this.verdictDetail = "no_expectation";
+        return "postcondition_unverified:class_c_no_expectation";
+      }
       this.verdict = "verified";
       return null;
     }
@@ -476,26 +673,44 @@ export class ClassCRun {
     return "postcondition_mismatch";
   }
 
-  private buildRollback(parameters: Record<string, JsonValue>, mutation: ClassCMutation): void {
+  /**
+   * Bygger rollback-planen og registrerer den. KASTER ALDRI: returnerer `null` for en gyldig plan, ellers den stabile koden for hvorfor planen var ugyldig (planen er da en fast manuell prosedyre, `complete: false`).
+   * Uten før-tilstand er planen en bevisst manuell prosedyre (gyldig; årsaken til `unverified` er da `class_c_no_baseline`).
+   */
+  private buildRollback(parameters: Record<string, JsonValue>, mutation: ClassCMutation): string | null {
     let draft: ClassCRollbackDraft;
+    let invalid: string | null = null;
     try {
       draft = this.beforeRaw === null
         ? { kind: "manual", steps: [], note: "Ingen før-tilstand ble lest; undersøk leverandørens historikk før noe rettes." }
-        : this.adapter.rollback(parameters, mutation, this.beforeRaw, this.afterRaw);
-    } catch {
-      draft = { kind: "manual", steps: [], note: "Rollback-planen kunne ikke beregnes; undersøk leverandørens historikk." };
+        : validateRollbackDraft(this.adapter.rollback(parameters, mutation, this.beforeRaw, this.afterRaw));
+    } catch (err) {
+      invalid = err instanceof RollbackInvalid ? err.code : "threw";
+      draft = UNCOMPUTABLE_PLAN;
     }
-    const cleaned = sanitizeEvidence({ kind: draft.kind, steps: draft.steps as unknown as JsonValue, note: draft.note });
-    const canonical = canonicalJson({ kind: draft.kind, steps: draft.steps as unknown as JsonValue, note: draft.note });
-    const isRegistered = this.extras.isRegistered;
-    this.rollbackPlan = {
-      kind: draft.kind,
-      steps: (cleaned.value as unknown as { steps: ClassCRollbackStep[] }).steps,
-      note: (cleaned.value as unknown as { note: string }).note,
-      ref: `crb-${createHash("sha256").update(canonical).digest("hex").slice(0, 16)}`,
-      complete: cleaned.lossless,
-      registered: draft.steps.map((step) => (isRegistered === undefined ? false : isRegistered(step.tool_id, step.action)))
-    };
+    try {
+      const cleaned = sanitizeEvidence({ kind: draft.kind, steps: draft.steps as unknown as JsonValue, note: draft.note });
+      const canonical = canonicalJson({ kind: draft.kind, steps: draft.steps as unknown as JsonValue, note: draft.note });
+      const isRegistered = this.extras.isRegistered;
+      this.rollbackPlan = {
+        kind: draft.kind,
+        steps: (cleaned.value as unknown as { steps: ClassCRollbackStep[] }).steps,
+        note: (cleaned.value as unknown as { note: string }).note,
+        ref: `crb-${createHash("sha256").update(canonical).digest("hex").slice(0, 16)}`,
+        complete: invalid === null && cleaned.lossless,
+        registered: invalid === null ? draft.steps.map((step) => (isRegistered === undefined ? false : isRegistered(step.tool_id, step.action))) : [],
+        invalid
+      };
+    } catch {
+      // Forsvar i dybden (validert JSON kan ikke gi kast her): planen kan i alle fall ikke serialiseres, så den er ugyldig.
+      invalid = "not_json";
+      this.rollbackPlan = {
+        kind: UNCOMPUTABLE_PLAN.kind, steps: [], note: UNCOMPUTABLE_PLAN.note,
+        ref: `crb-${createHash("sha256").update(canonicalJson({ kind: UNCOMPUTABLE_PLAN.kind, steps: [], note: UNCOMPUTABLE_PLAN.note })).digest("hex").slice(0, 16)}`,
+        complete: false, registered: [], invalid
+      };
+    }
+    return invalid;
   }
 
   /** Sladdet, størrelsesbegrenset `class_c`-objekt til revisjonsraden. Kaster aldri. */
@@ -507,14 +722,25 @@ export class ClassCRun {
     }
   }
 
+  /**
+   * B-L8: hva `verified` faktisk dekker. `checked` = stiene det finnes en observerbar forventning for; `unobservable` = det adapteren erklærer ikke lesbart (innhold, body) og det forventningene selv markerer `unobservable`;
+   * `complete` er sann KUN når etter-tilstanden ble lest og ingenting står utenfor. En audit-leser skal lese `coverage`, ikke bare `verdict`. `null` før etterkontrollen har kjørt.
+   */
+  private coverageBlock(): JsonValue {
+    const checked = [...new Set(this.expected.filter((e) => e.op !== "unobservable").map((e) => e.path))];
+    const unobservable = [...new Set([...(this.adapter.unobservable ?? []), ...this.expected.filter((e) => e.op === "unobservable").map((e) => e.path)])];
+    return { checked, unobservable, complete: this.afterRaw !== null && unobservable.length === 0 };
+  }
+
   private buildAuditBlock(): Record<string, JsonValue> {
     const digest = this.extras.requestDigest;
     const clean = (value: unknown): JsonValue => sanitizeEvidence(value as JsonValue).value;
+    const requestDigest = typeof digest === "string" && DIGEST.test(digest) ? digest : null;
     const block: Record<string, JsonValue> = {
       schema: 1,
       mode: this.mode,
       adapter: this.adapter.key,
-      request_digest: typeof digest === "string" && DIGEST.test(digest) ? digest : null,
+      request_digest: requestDigest,
       preflight: this.pre === null ? null : clean({ outcome: this.pre.outcome, reason: this.pre.reason, warnings: this.pre.warnings, reads: this.pre.reads }),
       before: this.beforeRaw === null ? null : clean({ state: this.beforeRaw.state, context: this.beforeRaw.context }),
       after: this.afterRaw === null ? null : clean({ state: this.afterRaw.state, context: this.afterRaw.context }),
@@ -525,10 +751,11 @@ export class ClassCRun {
       verdict: this.verdict,
       verdict_detail: this.verdictDetail,
       unobservable: clean([...(this.adapter.unobservable ?? [])]),
+      coverage: this.verdict === "not_run" ? null : clean(this.coverageBlock()),
       would_block: clean(this.wouldBlock),
       rollback: this.rollbackPlan === null ? null : clean(this.rollbackPlan)
     };
-    if (JSON.stringify(block).length <= CLASS_C_AUDIT_MAX_CHARS) return block;
+    if (jsonSize(block) <= CLASS_C_AUDIT_MAX_CHARS) return block;
     // Trinn 1: kontekst fjernes. Trinn 2: også verdiene i før/etter og diff (stier, verdikt og rollback beholdes).
     const slim: Record<string, JsonValue> = {
       ...block,
@@ -536,8 +763,32 @@ export class ClassCRun {
       before: this.beforeRaw === null ? null : clean({ state: this.beforeRaw.state }),
       after: this.afterRaw === null ? null : clean({ state: this.afterRaw.state })
     };
-    if (JSON.stringify(slim).length <= CLASS_C_AUDIT_MAX_CHARS) return slim;
-    return { ...slim, before: null, after: null, diff: clean(this.diff.map((d) => d.path)), expected: clean(this.expected.map((e) => e.path)), violations: clean(this.violations.map((v) => `${v.rule}:${v.path}`)) };
+    if (jsonSize(slim) <= CLASS_C_AUDIT_MAX_CHARS) return slim;
+    const pathsOnly: Record<string, JsonValue> = { ...slim, before: null, after: null, diff: clean(this.diff.map((d) => d.path)), expected: clean(this.expected.map((e) => e.path)), violations: clean(this.violations.map((v) => `${v.rule}:${v.path}`)) };
+    if (jsonSize(pathsOnly) <= CLASS_C_AUDIT_MAX_CHARS) return pathsOnly;
+    // Trinn 3 (A-L1): selv uten verdier kan rollback-trinn (parametre), lesinger og «ville blokkert» være for store. Trinnene beholder kun verktøy og handling; lesingene kun id og utfall; «ville blokkert» de ti første.
+    const plan = this.rollbackPlan;
+    const compactRollback: JsonValue = plan === null ? null : clean({ kind: plan.kind, ref: plan.ref, complete: plan.complete, invalid: plan.invalid, step_count: plan.steps.length, registered: plan.registered.slice(0, 40), steps: plan.steps.slice(0, 10).map((s) => ({ tool_id: s.tool_id, action: s.action })) });
+    const compact: Record<string, JsonValue> = {
+      ...pathsOnly,
+      preflight: this.pre === null ? null : clean({ outcome: this.pre.outcome, reason: this.pre.reason, warnings: this.pre.warnings.slice(0, 10), reads: this.pre.reads.slice(0, 20).map((r) => ({ id: r.id, ok: r.ok })) }),
+      readback: clean(this.verifyReads.slice(0, 20).map((r) => ({ id: r.id, ok: r.ok }))),
+      would_block: clean(this.wouldBlock.slice(0, 10)),
+      rollback: compactRollback
+    };
+    if (jsonSize(compact) <= CLASS_C_AUDIT_MAX_CHARS) return compact;
+    // Trinn 4 (siste): en fast, liten blokk - taket holder uansett hva adapteren leverer. Verdikt, grunn og rollback-referanse er det som alltid overlever.
+    return {
+      schema: 1,
+      mode: this.mode,
+      adapter: this.adapter.key.slice(0, 120),
+      request_digest: requestDigest,
+      verdict: this.verdict,
+      verdict_detail: this.verdictDetail === null ? null : this.verdictDetail.slice(0, 60),
+      truncated: true,
+      rollback: plan === null ? null : { kind: plan.kind, ref: plan.ref, complete: plan.complete, invalid: plan.invalid, step_count: plan.steps.length },
+      error: "audit_block_truncated"
+    };
   }
 }
 
@@ -568,11 +819,22 @@ export interface ClassCPipelineOptions {
   adapters: readonly ClassCAdapter[];
   /** Øvre frist (ms) for ÉN lesing i pipelinen; gatewayen bruker `min(timeout_ms, dette)`. Heltall 1..60000, standard `CLASS_C_READ_TIMEOUT_MS`. */
   readTimeoutMs?: number;
+  /** A-I7: totalfrist (ms) for ALLE lesinger i én fase (preflight / etterkontroll). Heltall 1..300000, standard `CLASS_C_TOTAL_READ_BUDGET_MS`. */
+  totalReadBudgetMs?: number;
+  /** B-L7: ventetid (ms) før det ene readback-forsøket på nytt. Heltall 0..10000, standard `CLASS_C_READBACK_RETRY_DELAY_MS`. */
+  readbackRetryDelayMs?: number;
+  /** Injiserbar klokke og søvn (tester); standard `Date.now` og `setTimeout`. */
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export class ClassCPipeline {
   readonly mode: ClassCMode;
   readonly readTimeoutMs: number;
+  readonly totalReadBudgetMs: number;
+  readonly readbackRetryDelayMs: number;
+  private readonly now: (() => number) | undefined;
+  private readonly sleep: ((ms: number) => Promise<void>) | undefined;
   private readonly adapters = new Map<string, ClassCAdapter>();
 
   constructor(options: ClassCPipelineOptions) {
@@ -580,6 +842,14 @@ export class ClassCPipeline {
     const readTimeoutMs = options.readTimeoutMs ?? CLASS_C_READ_TIMEOUT_MS;
     if (!Number.isInteger(readTimeoutMs) || readTimeoutMs < 1 || readTimeoutMs > 60_000) throw new Error("class_c_read_timeout_invalid");
     this.readTimeoutMs = readTimeoutMs;
+    const totalReadBudgetMs = options.totalReadBudgetMs ?? CLASS_C_TOTAL_READ_BUDGET_MS;
+    if (!Number.isInteger(totalReadBudgetMs) || totalReadBudgetMs < 1 || totalReadBudgetMs > 300_000) throw new Error("class_c_read_budget_invalid");
+    this.totalReadBudgetMs = totalReadBudgetMs;
+    const readbackRetryDelayMs = options.readbackRetryDelayMs ?? CLASS_C_READBACK_RETRY_DELAY_MS;
+    if (!Number.isInteger(readbackRetryDelayMs) || readbackRetryDelayMs < 0 || readbackRetryDelayMs > 10_000) throw new Error("class_c_retry_delay_invalid");
+    this.readbackRetryDelayMs = readbackRetryDelayMs;
+    this.now = options.now;
+    this.sleep = options.sleep;
     for (const adapter of options.adapters) {
       if (!ADAPTER_KEY.test(adapter.key)) throw new Error(`class_c_adapter_key_invalid:${adapter.key}`);
       const [toolId, ...rest] = adapter.key.split(".");
@@ -605,7 +875,13 @@ export class ClassCPipeline {
     if (isClassCOwnerOverride(definition)) return null;
     const adapter = this.adapters.get(`${definition.tool_id}.${definition.action}`);
     if (adapter === undefined) return null;
-    return new ClassCRun(adapter, this.mode, extras);
+    return new ClassCRun(adapter, this.mode, {
+      totalReadBudgetMs: this.totalReadBudgetMs,
+      readbackRetryDelayMs: this.readbackRetryDelayMs,
+      ...(this.now !== undefined ? { now: this.now } : {}),
+      ...(this.sleep !== undefined ? { sleep: this.sleep } : {}),
+      ...extras
+    });
   }
 }
 

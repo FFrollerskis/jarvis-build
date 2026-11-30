@@ -306,9 +306,11 @@ describe("D: enforce - etterkontrollen er sannhetsvakt (aldri suksess uten bevis
     const k1 = "auth2a-d-2";
     expect(await failing.run(undefined, k1)).toEqual({ ok: false, reason: "postcondition_unverified:readback_failed" });
     expect((await ledgerRow(k1))?.status).toBe("unverified");
+    // B-L7 (fiks-runde 1): «ikke funnet» i readback leses ÉN gang på nytt (forsinket replikering); det er først når også retryen gir «ikke funnet» (lesing nr. 2 OG 3) at verdiktet er target_missing.
     const missing = rig("enforce");
-    missing.store.hooks.failRead = (n) => (n === 2 ? "drive_not_found_x" : undefined);
+    missing.store.hooks.failRead = (n) => (n >= 2 ? "drive_not_found_x" : undefined);
     expect(await missing.run(undefined, "auth2a-d-3")).toEqual({ ok: false, reason: "postcondition_unverified:target_missing" });
+    expect(missing.store.calls).toEqual(["read_state", "mutate", "read_state", "read_state"]); // preflight, mutasjon (ÉN gang), readback + ÉN retry - aldri en ny mutasjon
   });
 
   it("replay etter bekreftet suksess: deduplicated, ingen nye lesinger (preflight hoppes over, ikke blokkert av at tilstanden har flyttet seg)", async () => {
