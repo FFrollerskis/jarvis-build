@@ -662,6 +662,24 @@ describe("I: L2/M5 - statiske hull som tidligere kun katalogsjekken (full modus)
     expect(analyse(withNew(NEW('-- jarvis-definer: some_fn(text) reason="Gjort DEFINER fordi funksjonen må lese på tvers, gjennomgått"\nALTER FUNCTION some_fn(text) SECURITY DEFINER;')))).toEqual([]);
   });
 
+  it("L2 signaturnormalisering: argumentnavn, modus, DEFAULT, aliaser og typemodifikatorer fjernes (Postgres' kanoniske regprocedure-tekst); OUT-argumenter er ikke en del av identiteten", () => {
+    const sig = (args: string): string | null => analyseSql(`CREATE FUNCTION f(${args}) RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$`).definerFunctions[0]?.signature ?? null;
+    expect(sig("")).toBe("f()");
+    expect(sig("a text, b int")).toBe("f(text,integer)");
+    expect(sig("IN a text, OUT b int")).toBe("f(text)");
+    expect(sig("INOUT a text, OUT b text, OUT c int")).toBe("f(text)");
+    expect(sig("VARIADIC a int[]")).toBe("f(integer[])");
+    expect(sig("a double precision, b timestamp with time zone, c character varying(10), d varchar, e timestamptz")).toBe("f(double precision,timestamp with time zone,character varying,character varying,timestamp with time zone)");
+    expect(sig("double precision, text")).toBe("f(double precision,text)");
+    expect(sig("a numeric(10,2), b text[] DEFAULT ARRAY['x','y'], c int = 5")).toBe("f(numeric,text[],integer)");
+    expect(sig("a public.my_type, b pg_catalog.text")).toBe("f(my_type,text)");
+    expect(sig("a text [], b int4[3]")).toBe("f(text[],integer[])");
+    expect(sig("a bool, b float8, c float4, d int2, e int8, f decimal, g char, h timestamp, i time, j bpchar")).toBe(
+      "f(boolean,double precision,real,smallint,bigint,numeric,character,timestamp without time zone,time without time zone,character)"
+    );
+    expect(sig("a text DEFAULT 'x'")).toBe("f(text)");
+  });
+
   it("L2 overload av et allowlistet navn: en NY signatur med samme navn krever eget direktiv (sjekker signaturen, ikke bare navnet); aliaser og argumentnavn normaliseres", () => {
     const overload = "CREATE FUNCTION claim_next_task(a integer) RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;";
     expect(rules(overload)).toEqual(["definer_directive_missing"]);

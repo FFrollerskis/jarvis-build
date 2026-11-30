@@ -32,6 +32,39 @@ describe("runbook-vakt", () => {
     for (const id of new Set(MANIFEST.exceptions.map((e) => e.finding))) expect(RUNBOOK, String(id)).toContain(`\`${String(id)}\``);
   });
 
+  it("fiks-runde 1: runbooken dokumenterer manifestnøklene, ratchet i testkode, exit-kontrakten, --database-url, NULL-kontekst, USER_OWNED-malen og hva som er DEFERRED (ikke stille utelatt)", () => {
+    for (const needle of [
+      "`runtime_parent_allowlist`",
+      "`definer_access`",
+      "`isolation_read_exceptions`",
+      "mc8a-baseline-ratchet.test.ts",
+      "KUN DIFF-SYNLIG",
+      "process.exit(code)",
+      "--database-url",
+      "JARVIS_SCHEMA_CLASSES_DATABASE_URL",
+      "`markIsolationFixtureDatabase`",
+      "BEGGE RETNINGER",
+      "FERSK tilkobling",
+      "115 FULLT bevist",
+      "58 DELVIS bevist",
+      "KOMPLEMENTÆRE",
+      "HAND_TESTED_USER_TABLES",
+      "-- jarvis-class: usr_example USER_OWNED",
+      "DEFERRED, begrunnet",
+      "delte SEKVENSER",
+      "EKSISTENSORAKEL",
+      "BOKSTAVELIG `CREATE"
+    ]) {
+      expect(RUNBOOK, needle).toContain(needle);
+    }
+    // Det som ble overdrevet før: ingen påstand om at baseline «aldri» kan utvides uten at det står hvor det fanges.
+    expect(RUNBOOK).not.toContain("baseline-unntak kan aldri utvides");
+    expect(RUNBOOK).not.toMatch(/kan ikke overskrides \(`manifest_invalid`\), tabeller/);
+    expect(MANIFEST.runtime_parent_allowlist).toEqual([]);
+    expect(MANIFEST.isolation_read_exceptions).toEqual([]);
+    expect(Object.keys(MANIFEST.definer_access)).toHaveLength(8);
+  });
+
   it("er ærlig om status: NOT VERIFIED, CI-kobling som eierhandling, ingen migrasjon/flagg, forslag til byggeregel", () => {
     for (const needle of ["IKKE KJØRT MOT NAS-en", "INGENTING ER `VERIFIED`", "NOT VERIFIED", "CI-kobling gjenstår (eierhandling)", "**Migrasjon: ingen. Flagg: ingen. Runtime-kode: uendret**", "Ny tabell => klasseannotasjon"]) {
       expect(RUNBOOK, needle).toContain(needle);
