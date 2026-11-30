@@ -45,6 +45,12 @@ export interface DefinerAccessEntry {
   readonly policies: readonly string[];
 }
 
+/** En ORG_OWNED-tabell der A/B-harnisken IKKE kan bevise LESING (runtime-rollen har ikke SELECT). Tom i dag; kan bare krympe. Uten oppføring krever matrisen `read === "proven"`. */
+export interface IsolationReadException {
+  readonly table: string;
+  readonly reason: string;
+}
+
 export interface Manifest {
   readonly version: 1;
   readonly frozen_through_migration: number;
@@ -56,6 +62,8 @@ export interface Manifest {
   readonly definer_allowlist: readonly DefinerAllowEntry[];
   /** Foreldre (roller runtime er medlem av) som er godkjent. TOM i dag; kan bare krympe (utvidelse krever endring av pinned verdi i testkoden). */
   readonly runtime_parent_allowlist: readonly RuntimeParentEntry[];
+  /** ORG_OWNED-tabeller uten lesebevis i A/B-matrisen (L4). TOM i dag; kan bare krympe (utvidelse krever endring av pinned verdi i testkoden). */
+  readonly isolation_read_exceptions: readonly IsolationReadException[];
   /** `jarvis_definer` sin tilgang per FROSSEN tabell (privilegier og policyer `TO jarvis_definer`), frosset fra skjemaet etter migrasjon 148. Kan bare krympe. */
   readonly definer_access: Readonly<Record<string, DefinerAccessEntry>>;
   readonly exceptions: readonly BaselineException[];
@@ -99,6 +107,11 @@ export function manifestShapeProblems(raw: unknown): string[] {
     Array.isArray(raw["runtime_parent_allowlist"]) && raw["runtime_parent_allowlist"].every((e) => isRecord(e) && typeof e["role"] === "string" && typeof e["reason"] === "string"),
     "runtime_parent_allowlist",
     "en liste av {role, reason}"
+  );
+  need(
+    Array.isArray(raw["isolation_read_exceptions"]) && raw["isolation_read_exceptions"].every((e) => isRecord(e) && typeof e["table"] === "string" && typeof e["reason"] === "string"),
+    "isolation_read_exceptions",
+    "en liste av {table, reason}"
   );
   need(
     isRecord(raw["definer_access"]) &&
@@ -223,6 +236,13 @@ export function validateManifest(manifest: Manifest, knownRules: ReadonlySet<str
     if (entry.reason.trim().length < 10) problems.push(`manifest_runtime_parent_reason_missing:${entry.role}`);
     if (parents.has(entry.role)) problems.push(`manifest_runtime_parent_duplicate:${entry.role}`);
     parents.add(entry.role);
+  }
+  const readExceptions = new Set<string>();
+  for (const entry of manifest.isolation_read_exceptions) {
+    if (!manifest.classes.ORG_OWNED?.includes(entry.table)) problems.push(`manifest_read_exception_not_org_owned:${entry.table}`);
+    if (entry.reason.trim().length < 10) problems.push(`manifest_read_exception_reason_missing:${entry.table}`);
+    if (readExceptions.has(entry.table)) problems.push(`manifest_read_exception_duplicate:${entry.table}`);
+    readExceptions.add(entry.table);
   }
   return problems;
 }

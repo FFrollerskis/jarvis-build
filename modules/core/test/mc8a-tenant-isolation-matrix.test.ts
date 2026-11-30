@@ -15,6 +15,8 @@ import {
   fingerprintRls,
   formatReport,
   loadManifest,
+  markIsolationFixtureDatabase,
+  personSettings,
   poolRunner,
   readMigrationFiles,
   runSchemaClassChecks,
@@ -46,6 +48,13 @@ const MANIFEST = loadManifest();
 const LOGIN = "jarvis_iso_app";
 const LOGIN_PASSWORD = "iso-pw-2";
 const CTX = DEFAULT_ISOLATION_CONTEXT;
+/** USER_OWNED: to personer i stedet for to tenants (`jarvis.person_id`; kolonnen `person_id`). */
+const PERSON_CTX = { tenantA: "iso-person-a", tenantB: "iso-person-b", space: CTX.space };
+/**
+ * USER_OWNED-tabeller som er bevist av en HÅNDSKREVET test i stedet for person-harnisken (policyen avgrenses ikke av `jarvis.person_id` alene). I dag kun `people` (test C under:
+ * medlemskap via `person_tenants` med `jarvis.tenant_id`). Å legge til en tabell her er en synlig, bevisst endring: den MÅ da ha sin egen negative A/B-test.
+ */
+const HAND_TESTED_USER_TABLES: ReadonlySet<string> = new Set(["people"]);
 
 interface FactoryModule {
   readonly iso?: Record<string, RowFactory>;
@@ -60,8 +69,11 @@ let appIso: pg.Pool;
 let appStrict: pg.Pool;
 let isoEnv: IsolationEnv;
 let strictEnv: IsolationEnv;
+let personIsoEnv: IsolationEnv;
+let personStrictEnv: IsolationEnv;
 let strip: StripSummary;
 let orgTables: string[] = [];
+let userTables: string[] = [];
 const isoFactories: Record<string, RowFactory> = {};
 const strictFactories: Record<string, RowFactory> = {};
 const reports = new Map<string, TableIsolationReport>();
@@ -90,14 +102,18 @@ beforeAll(async () => {
   adminIso = open("jarvis_iso", "postgres", "pw");
   adminStrict = open("jarvis_strict", "postgres", "pw");
   await createRuntimeLogin(adminIso, LOGIN, LOGIN_PASSWORD);
+  await markIsolationFixtureDatabase(adminIso);
   strip = await stripForIsolation(adminIso);
   appIso = open("jarvis_iso", LOGIN, LOGIN_PASSWORD);
   appStrict = open("jarvis_strict", LOGIN, LOGIN_PASSWORD);
   isoEnv = { admin: adminIso, asRuntime: poolRunner(appIso, CTX.space), catalog: await extractCatalog(adminIso), ctx: CTX };
   strictEnv = { admin: adminStrict, asRuntime: poolRunner(appStrict, CTX.space), catalog: await extractCatalog(adminStrict), ctx: CTX };
+  personIsoEnv = { admin: adminIso, asRuntime: poolRunner(appIso, CTX.space, { settings: personSettings }), catalog: isoEnv.catalog, ctx: PERSON_CTX, ownerColumn: "person_id" };
+  personStrictEnv = { admin: adminStrict, asRuntime: poolRunner(appStrict, CTX.space, { settings: personSettings }), catalog: strictEnv.catalog, ctx: PERSON_CTX, ownerColumn: "person_id" };
   const classes = (await runSchemaClassChecks({ files: FILES, manifest: MANIFEST, db: adminIso })).classes;
   classMap = classes;
   orgTables = [...classes].filter(([, info]) => info.class === "ORG_OWNED").map(([table]) => table).sort();
+  userTables = [...classes].filter(([table, info]) => info.class === "USER_OWNED" && !HAND_TESTED_USER_TABLES.has(table)).map(([table]) => table).sort();
   for (const file of (await readdir(FACTORY_DIR)).filter((f) => f.endsWith(".ts")).sort()) {
     const mod = (await import(pathToFileURL(join(FACTORY_DIR, file)).href)) as FactoryModule;
     for (const [table, factory] of Object.entries(mod.iso ?? {})) {
@@ -141,8 +157,8 @@ describe("A: fixture-databasen er en tro kopi av isolasjonsflaten", () => {
 });
 
 describe("B: matrise - alle ORG_OWNED-tabeller", () => {
-  it("fabrikkene gjelder kun ORG_OWNED-tabeller som finnes (ingen foreldede fabrikker), og hver tabell har høyst én fabrikk", () => {
-    for (const table of [...Object.keys(isoFactories), ...Object.keys(strictFactories)]) expect(orgTables, `fabrikk for ${table}`).toContain(table);
+  it("fabrikkene gjelder kun ORG_OWNED-/USER_OWNED-tabeller som finnes (ingen foreldede fabrikker), og hver tabell har høyst én fabrikk", () => {
+    for (const table of [...Object.keys(isoFactories), ...Object.keys(strictFactories)]) expect([...orgTables, ...userTables], `fabrikk for ${table}`).toContain(table);
     expect(Object.keys(strictFactories).length).toBeGreaterThanOrEqual(10);
   });
 
@@ -166,14 +182,18 @@ describe("B: matrise - alle ORG_OWNED-tabeller", () => {
     const summary = summarizeIsolation(all);
     const count = (t: string): number => [...tier.values()].filter((v) => v === t).length;
     console.info(
-      `[mc8a-iso] ORG_OWNED-tabeller: ${orgTables.length} | atferdsbevist med runtime-rollen: ${summary.behavioral} (auto-syntetisert rad i fixture-DB: ${count("auto")}; fabrikk i fixture-DB: ${count("factory-iso")}; ` +
-        `fabrikk mot STRENG DB med ekte constraints: ${count("strict")}) | kun katalogbevist (policy/WITH CHECK i lint, ingen atferd): ${orgTables.length - summary.behavioral} | ` +
-        `alle seks bevis PROVEN: ${summary.fullyProven} | tabeller med minst én operasjon avvist av GRANT (ingen RLS-bevis for akkurat den delen): ${summary.withGrantDenials}`
+      `[mc8a-iso] ORG_OWNED-tabeller: ${orgTables.length} | uten feil i begge retninger (A->B og B->A): ${summary.behavioral} = FULLT bevist (alle seks operasjoner PROVEN): ${summary.fullyProven} + DELVIS bevist ` +
+        `(minst én operasjon avvist av GRANT: ingen RLS-bevis for akkurat den delen): ${summary.partiallyProven} (auto-syntetisert rad i fixture-DB: ${count("auto")}; fabrikk i fixture-DB: ${count("factory-iso")}; ` +
+        `fabrikk mot STRENG DB med ekte constraints: ${count("strict")}) | kun katalogbevist (policy/WITH CHECK i lint, ingen atferd): ${orgTables.length - summary.behavioral} | lesing ikke bevist: ${summary.readNotProven.length}`
     );
     if (summary.grantDenials.length > 0) console.info(`[mc8a-iso] avvist av GRANT: ${summary.grantDenials.map((d) => `${d.table}[${d.ops.join(",")}]`).join(" ")}`);
     expect(failures).toEqual([]);
     expect(all.length).toBe(orgTables.length);
     expect(summary.failed).toEqual([]);
+    expect(summary.fullyProven + summary.partiallyProven).toBe(orgTables.length);
+    // L4: LESING må være bevist for hver ORG_OWNED-tabell. En tabell der runtime-rollen ikke har SELECT (alle operasjoner avvist av GRANT) er ellers «grønn» uten noe RLS-bevis. Unntak kun
+    // som begrunnet oppføring i manifestets `isolation_read_exceptions` (tom i dag), og en oppføring som ikke lenger trengs er foreldet (kan bare krympe).
+    expect([...summary.readNotProven].sort(), "tabeller uten lesebevis må stå i manifestets isolation_read_exceptions (og omvendt)").toEqual(MANIFEST.isolation_read_exceptions.map((e) => e.table).sort());
   }, 600_000);
 
   it("den strenge databasen (ekte constraints) gir samme utfall som fixture-databasen for de samme tabellene", async () => {
@@ -218,6 +238,33 @@ describe("C: USER_OWNED (people) - isolasjon via medlemskap", () => {
       return (await c.query("SELECT count(*)::int AS n FROM people WHERE person_id = 'iso-pnew'")).rows[0]?.["n"];
     });
     expect(created).toBe(0);
+  });
+});
+
+describe("C2: NYE USER_OWNED-tabeller (fiks-runde 1, M2) - atferdsbevist i begge retninger med person-kontekst (jarvis.person_id)", () => {
+  it("hver USER_OWNED-tabell utenom de håndtestede (people, test C) er bevist: lesing, uten kontekst, insert, update, flytting og delete mellom to personer", async () => {
+    const failures: string[] = [];
+    const reports: TableIsolationReport[] = [];
+    for (const table of userTables) {
+      const strictFactory = strictFactories[table];
+      const env = strictFactory === undefined ? personIsoEnv : personStrictEnv;
+      const factory = strictFactory ?? isoFactories[table];
+      try {
+        await seedIsolationRows(env, table, factory);
+        const report = await checkTableIsolation(env, table, factory);
+        reports.push(report);
+        if (!report.ok) failures.push(`${table}:\n${formatReport(report)}`);
+      } catch (err) {
+        failures.push(`${table}: ${(err as Error).message}`);
+      }
+    }
+    console.info(`[mc8a-iso] USER_OWNED utenom ${[...HAND_TESTED_USER_TABLES].join("/")}: ${userTables.length} tabell(er) bevist med person-harnisken${userTables.length === 0 ? " (ingen i dag: nye USER_OWNED-tabeller dekkes automatisk her)" : `: ${userTables.join(", ")}`}`);
+    expect(failures).toEqual([]);
+    expect(reports.length).toBe(userTables.length);
+  }, 300_000);
+
+  it("de håndtestede tabellene er faktisk USER_OWNED og finnes (ingen foreldet unntaksliste)", () => {
+    for (const table of HAND_TESTED_USER_TABLES) expect(classMap.get(table)?.class, table).toBe("USER_OWNED");
   });
 });
 

@@ -13,6 +13,8 @@ import {
   extractCatalog,
   formatFailures,
   loadManifest,
+  markIsolationFixtureDatabase,
+  personSettings,
   readMigrationFiles,
   runSchemaClassChecks,
   savepointRunner,
@@ -77,6 +79,20 @@ async function inTx<T>(pool: pg.Pool, fn: (c: pg.PoolClient) => Promise<T>): Pro
   }
 }
 
+/** Som `inTx`, men på en NY tilkobling: GUC-en `jarvis.tenant_id` er da aldri satt (NULL, ikke ''), som på en fersk produksjonstilkobling (fiks-runde 1, L7). */
+async function inFreshTx<T>(database: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+  const c = new pg.Client({ host: "127.0.0.1", port, database, user: "postgres", password: "pw" });
+  c.on("error", () => undefined);
+  await c.connect();
+  try {
+    await c.query("BEGIN");
+    return await fn(c);
+  } finally {
+    await c.query("ROLLBACK").catch(() => undefined);
+    await c.end();
+  }
+}
+
 const has = (failures: readonly Violation[], rule: string, table?: string | null): boolean => failures.some((f) => f.rule === rule && (table === undefined || f.table === table));
 
 function choose(catalog: Catalog): Picks {
@@ -122,6 +138,7 @@ beforeAll(async () => {
   adminStrict = open("jarvis_strict");
   adminIso = open("jarvis_iso");
   await createRuntimeLogin(adminIso, LOGIN, "mut-pw-3");
+  await markIsolationFixtureDatabase(adminIso);
   await stripForIsolation(adminIso);
   catalogStrict = await extractCatalog(adminStrict);
   catalogIso = await extractCatalog(adminIso);
@@ -152,6 +169,8 @@ interface Mutant {
   readonly behaviorLeak?: ReadonlyArray<Op>;
   /** Atferdsmessig ekvivalent (kun lint kan drepe): harnisken skal fortsatt være grønn, og det dokumenteres. */
   readonly behaviorEquivalent?: boolean;
+  /** Operasjoner der harnisken MÅ feile med akkurat denne årsaken (f.eks. «avvist av noe annet enn RLS»: et angrep stoppet av en constraint/trigger er IKKE et RLS-bevis). */
+  readonly behaviorMsg?: Partial<Record<Op, RegExp>>;
 }
 
 const T = (): string => pick.table;
@@ -257,14 +276,35 @@ const MUTANTS: Mutant[] = [
   { id: "M66", desc: "kolonne-GRANT utvidet for en allerede listet tabell (UPDATE (contract) ON tasks): den frosne kolonnelisten stemmer ikke lenger", sql: () => "GRANT UPDATE (contract) ON tasks TO jarvis_definer", lint: [{ rule: "definer_access_unlisted", table: () => "tasks", detailIncludes: "priv:UPDATE(" }, { rule: "definer_access_stale", table: () => "tasks", detailIncludes: "priv:UPDATE(" }] },
   { id: "M67", desc: "en listet definer-policy svekkes (USING true på approvals_definer_prune): ny tekst er ikke i manifestet, den frosne er foreldet", sql: () => "ALTER POLICY approvals_definer_prune ON approvals USING (true)", lint: [{ rule: "definer_access_unlisted", table: () => "approvals", detailIncludes: "policy:approvals_definer_prune|" }, { rule: "definer_access_stale", table: () => "approvals", detailIncludes: "policy:approvals_definer_prune|" }] },
   { id: "M68", desc: "en listet rettighet fjernes (REVOKE DELETE ON approvals): oppføringen i manifestet er foreldet (kan bare krympe)", sql: () => "REVOKE DELETE ON approvals FROM jarvis_definer", lint: [{ rule: "definer_access_stale", table: () => "approvals", detail: "priv:DELETE" }] },
-  { id: "M69", desc: "DEFINER-funksjon eid av en annen rolle enn jarvis_definer (definer_access dekker kun jarvis_definer)", sql: () => `CREATE ROLE mut_other_owner NOLOGIN; ALTER FUNCTION ${DEFINER_FN} OWNER TO mut_other_owner`, lint: [{ rule: "definer_owner_unexpected", table: () => null, detail: DEFINER_FN }] }
+  { id: "M69", desc: "DEFINER-funksjon eid av en annen rolle enn jarvis_definer (definer_access dekker kun jarvis_definer)", sql: () => `CREATE ROLE mut_other_owner NOLOGIN; ALTER FUNCTION ${DEFINER_FN} OWNER TO mut_other_owner`, lint: [{ rule: "definer_owner_unexpected", table: () => null, detail: DEFINER_FN }] },
+  // --- fiks-runde 1, L7 + M5: harnisk-blindsoner (NULL-kontekst, angrep fra begge retninger, årsaken til at et angrep feiler) ---
+  { id: "M70", desc: "uten kontekst ser ALT når GUC-en er NULL (`... OR current_setting(..) IS NULL`): kun en FERSK tilkobling viser NULL (ikke '')", sql: () => `ALTER POLICY ${q(P())} ON ${q(T())} USING (${TENANT} OR current_setting('jarvis.tenant_id', true) IS NULL) WITH CHECK (${TENANT})`, lint: [{ rule: "policy_scope", table: T }], behavior: ["noContext"], behaviorLeak: ["noContext"] },
+  { id: "M71", desc: "asymmetrisk WRITE-policy: tenanten 'iso-tenant-b' kan skrive rader for andre (B->A lekker for insert og flytting; A->B er tett)", sql: () => `ALTER POLICY ${q(P())} ON ${q(T())} USING (${TENANT}) WITH CHECK (${TENANT} OR current_setting('jarvis.tenant_id', true) = '${CTX.tenantB}')`, lint: [{ rule: "policy_scope", table: T }], behavior: ["insert", "updateMove"], behaviorLeak: ["insert", "updateMove"] },
+  { id: "M72", desc: "insert uten kontekst godtas når kontekst er TOM streng (WITH CHECK ... OR setting = '')", sql: () => `ALTER POLICY ${q(P())} ON ${q(T())} USING (${TENANT}) WITH CHECK (${TENANT} OR current_setting('jarvis.tenant_id', true) = '')`, lint: [{ rule: "policy_scope", table: T }], behavior: ["insert"], behaviorLeak: ["insert"] },
+  {
+    id: "M73",
+    desc: "lekk WITH CHECK (true) skjult av en CHECK-constraint: angrepet stoppes av constrainten, ikke av RLS - harnisken må IKKE kalle det et RLS-bevis (insert og flytting)",
+    sql: () => `ALTER POLICY ${q(P())} ON ${q(T())} WITH CHECK (true); ALTER TABLE ${q(T())} ADD CONSTRAINT mut_not_b CHECK (tenant_id <> '${CTX.tenantB}') NOT VALID`,
+    lint: [{ rule: "policy_true", table: T }],
+    behavior: ["insert", "updateMove"],
+    behaviorMsg: { insert: /^failed:angreps-insert avvist av noe annet enn RLS/, updateMove: /^failed:flytting avvist av noe annet enn RLS/ }
+  },
+  {
+    id: "M74",
+    desc: "lekk USING (true) der UPDATE/DELETE av andres rader stoppes av en trigger (ikke RLS): angrepet «feiler uventet» og er ikke et RLS-bevis",
+    sql: () =>
+      `ALTER POLICY ${q(P())} ON ${q(T())} USING (true) WITH CHECK (true); CREATE FUNCTION mut_boom() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.tenant_id = '${CTX.tenantB}' THEN RAISE EXCEPTION 'mut_boom'; END IF; RETURN COALESCE(NEW, OLD); END $$; CREATE TRIGGER mut_boom_upd BEFORE UPDATE ON ${q(T())} FOR EACH ROW EXECUTE FUNCTION mut_boom(); CREATE TRIGGER mut_boom_del BEFORE DELETE ON ${q(T())} FOR EACH ROW EXECUTE FUNCTION mut_boom()`,
+    lint: [{ rule: "policy_true", table: T }],
+    behavior: ["update", "delete"],
+    behaviorMsg: { update: /^failed:angreps-update feilet uventet/, delete: /^failed:angreps-delete feilet uventet/ }
+  }
 ];
 
 describe("A: mutanter mot det eksisterende skjemaet (DDL i en transaksjon som rulles tilbake)", () => {
   it("kontroll: umutert skjema er grønt (lint mot streng DB, atferd mot fixture-DB)", async () => {
     const lint = await inTx(adminStrict, (c) => runSchemaClassChecks({ files: FILES, manifest: MANIFEST, db: c }));
     expect(formatFailures(lint.failures)).toBe("(ingen)");
-    const behavior = await inTx(adminIso, async (c) => checkTableIsolation({ admin: c, asRuntime: savepointRunner(c, LOGIN, CTX.space), catalog: await extractCatalog(c), ctx: CTX }, pick.table));
+    const behavior = await inFreshTx("jarvis_iso", async (c) => checkTableIsolation({ admin: c, asRuntime: savepointRunner(c, LOGIN, CTX.space), catalog: await extractCatalog(c), ctx: CTX }, pick.table));
     expect(behavior.ok, JSON.stringify(behavior)).toBe(true);
   });
 
@@ -283,13 +323,14 @@ describe("A: mutanter mot det eksisterende skjemaet (DDL i en transaksjon som ru
       }
       let behaviorKilled = false;
       if (m.behavior !== undefined || m.behaviorEquivalent === true) {
-        const report: TableIsolationReport = await inTx(adminIso, async (c) => {
+        const report: TableIsolationReport = await inFreshTx("jarvis_iso", async (c) => {
           await c.query(m.sql());
           return checkTableIsolation({ admin: c, asRuntime: savepointRunner(c, LOGIN, CTX.space), catalog: await extractCatalog(c), ctx: CTX }, pick.table);
         });
         if (m.behavior !== undefined) {
           for (const op of m.behavior) expect(report[op].startsWith("failed:"), `${m.id}: atferdsharnisken skal feile på ${op}, fikk ${report[op]}`).toBe(true);
           for (const op of m.behaviorLeak ?? []) expect(report[op], `${m.id}: ${op} skal melde en LEKKASJE (angrepet lyktes), ikke bare en feilet kontroll`).toMatch(/^failed:LEKKASJE/);
+          for (const [op, re] of Object.entries(m.behaviorMsg ?? {}) as Array<[Op, RegExp]>) expect(report[op], `${m.id}: ${op} skal feile med en bestemt årsak`).toMatch(re);
           behaviorKilled = true;
         } else {
           expect(report.ok, `${m.id} er ment atferdsmessig ekvivalent (kun lint kan drepe den), men harnisken feilet: ${JSON.stringify(report)}`).toBe(true);
@@ -298,6 +339,31 @@ describe("A: mutanter mot det eksisterende skjemaet (DDL i en transaksjon som ru
       results.push({ id: m.id, lint: m.lint.length > 0, behavior: behaviorKilled });
     }, 120_000);
   }
+
+  it("L3 kontroll: initplan-formen `tenant_id = (SELECT current_setting(..))` er GODTATT av linten og atferdsmessig lik den vanlige (var en falsk positiv, hostile C02)", async () => {
+    const initplan = "tenant_id = (SELECT current_setting('jarvis.tenant_id', true))";
+    const sql = `ALTER POLICY ${q(P())} ON ${q(T())} USING (${initplan}) WITH CHECK (${initplan})`;
+    const lint = await inTx(adminStrict, async (c) => {
+      await c.query(sql);
+      return runSchemaClassChecks({ files: FILES, manifest: MANIFEST, db: c });
+    });
+    expect(formatFailures(lint.failures)).toBe("(ingen)");
+    const behavior = await inFreshTx("jarvis_iso", async (c) => {
+      await c.query(sql);
+      return checkTableIsolation({ admin: c, asRuntime: savepointRunner(c, LOGIN, CTX.space), catalog: await extractCatalog(c), ctx: CTX }, pick.table);
+    });
+    expect(behavior.ok, JSON.stringify(behavior)).toBe(true);
+  }, 120_000);
+
+  it("L3 negativ: en delspørring som IKKE er et rent skalaroppslag (FROM/UNION) åpner ikke for tautologier - linten avviser den", async () => {
+    for (const expr of ["tenant_id = (SELECT current_setting('jarvis.tenant_id', true) FROM tenants LIMIT 1)", "tenant_id = (SELECT current_setting('jarvis.tenant_id', true) UNION SELECT tenant_id FROM tenants)", "tenant_id IN (SELECT tenant_id FROM tenants)"]) {
+      const lint = await inTx(adminStrict, async (c) => {
+        await c.query(`ALTER POLICY ${q(P())} ON ${q(T())} USING (${expr}) WITH CHECK (${TENANT})`);
+        return runSchemaClassChecks({ files: FILES, manifest: MANIFEST, db: c });
+      });
+      expect(has(lint.failures, "policy_scope", T()), `${expr}\n${formatFailures(lint.failures)}`).toBe(true);
+    }
+  }, 120_000);
 });
 
 describe("B: mutanter som NYE migrasjoner (annotasjon + DDL kjørt i transaksjonen)", () => {
@@ -325,7 +391,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ${name} TO jarvis_app;
 
   it("N00 kontroll: en korrekt ny ORG_OWNED-tabell er grønn for linten OG bevist av A/B-harnisken (uten manuelt oppsett)", async () => {
     const sql = OK_TABLE("mut_ok", "ORG_OWNED");
-    const out = await inTx(adminStrict, async (c) => {
+    const out = await inFreshTx("jarvis_strict", async (c) => {
       await c.query(sql);
       const checked = await runSchemaClassChecks({ files: [...FILES, file(sql)], manifest: MANIFEST, db: c });
       await c.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'A', 'business'), ($2, 'B', 'business')", [CTX.tenantA, CTX.tenantB]);
@@ -403,7 +469,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ${name} TO jarvis_app;
 
   it("N08 drept: ny ORG_OWNED-tabell der policyen lekker (USING true) fanges av BÅDE linten og A/B-harnisken", async () => {
     const leaky = OK_TABLE("mut_leaky", "ORG_OWNED").replace(`USING (${TENANT}) WITH CHECK (${TENANT})`, "USING (true) WITH CHECK (true)");
-    const out = await inTx(adminStrict, async (c) => {
+    const out = await inFreshTx("jarvis_strict", async (c) => {
       await c.query(leaky);
       const checked = await runSchemaClassChecks({ files: [...FILES, file(leaky)], manifest: MANIFEST, db: c });
       await c.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'A', 'business'), ($2, 'B', 'business')", [CTX.tenantA, CTX.tenantB]);
@@ -504,7 +570,130 @@ describe("Y08: forelder-rollen er en ÆRLIG RLS-omgåelse (bevist som en ekte in
       expect(lint.failures.map((f) => `${f.rule}:${f.detail}`).sort()).toEqual(["runtime_parent_not_allowlisted:esc_bypass", "runtime_role_unsafe:parent:esc_bypass:BYPASSRLS"]);
     } finally {
       await appPool?.end();
+      // Roller og medlemskap er KLYNGE-globale (ikke per database): rydd opp slik at senere tester i denne filen ikke ser forelderen.
+      await escAdmin.query("REVOKE esc_bypass FROM jarvis_app").catch(() => undefined);
+      await escAdmin.query("DROP OWNED BY esc_bypass").catch(() => undefined);
+      await escAdmin.query("DROP ROLE IF EXISTS esc_bypass").catch(() => undefined);
       await escAdmin.end();
     }
   }, 120_000);
+});
+
+describe("L6: stripForIsolation nekter å kjøre mot en database uten fixture-markør (vern mot en ekte database)", () => {
+  it("uten markør: kaster `isolation_strip_refused` og FJERNER INGENTING; markøren i en annen database (jarvis_iso er markert) gjelder ikke; med markør virker den", async () => {
+    const maintenance = open("postgres");
+    await maintenance.query("CREATE DATABASE jarvis_guard TEMPLATE jarvis_base");
+    await maintenance.end();
+    const guard = open("jarvis_guard");
+    try {
+      const countConstraints = async (): Promise<number> =>
+        Number((await guard.query("SELECT count(*)::int AS n FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid WHERE c.relnamespace = 'public'::regnamespace AND k.contype IN ('c','f','x')")).rows[0]?.["n"]);
+      const triggersOn = async (): Promise<number> =>
+        Number((await guard.query("SELECT count(*)::int AS n FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal AND t.tgenabled <> 'D'")).rows[0]?.["n"]);
+      const before = { constraints: await countConstraints(), triggers: await triggersOn() };
+      expect(before.constraints).toBeGreaterThan(1000);
+      expect(before.triggers).toBeGreaterThan(10);
+      await expect(stripForIsolation(guard)).rejects.toThrow(/isolation_strip_refused:jarvis_guard/);
+      expect({ constraints: await countConstraints(), triggers: await triggersOn() }, "ingenting fjernet ved avvisning").toEqual(before);
+      await markIsolationFixtureDatabase(guard);
+      const summary = await stripForIsolation(guard);
+      expect(summary.checksDropped).toBeGreaterThan(500);
+      expect(await countConstraints()).toBe(0);
+      expect(await triggersOn()).toBeLessThan(before.triggers);
+    } finally {
+      await guard.end();
+    }
+  }, 120_000);
+});
+
+describe("B2: NYE USER_OWNED-tabeller (fiks-runde 1, M2): person-avgrenset policy i linten OG atferdsbevis med jarvis.person_id", () => {
+  const file = (sql: string): MigrationFile => ({ name: "149_mutant_user.sql", sql });
+  const PERSON = "person_id = current_setting('jarvis.person_id', true)";
+  const USR = (name: string, using: string, check: string = using): string => `-- jarvis-class: ${name} USER_OWNED
+CREATE TABLE ${name} (id text PRIMARY KEY, person_id text NOT NULL, payload text NOT NULL DEFAULT '');
+ALTER TABLE ${name} ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ${name} FORCE ROW LEVEL SECURITY;
+CREATE POLICY ${name}_p ON ${name} USING (${using}) WITH CHECK (${check});
+GRANT SELECT, INSERT, UPDATE, DELETE ON ${name} TO jarvis_app;
+`;
+  const PERSONS = { tenantA: "iso-person-a", tenantB: "iso-person-b", space: CTX.space };
+
+  async function runUser(name: string, sql: string): Promise<{ failures: readonly Violation[]; report: TableIsolationReport }> {
+    // FERSK tilkobling: NULL-konteksten (innstillingen aldri satt) finnes kun der (se `savepointRunner`).
+    return inFreshTx("jarvis_strict", async (c) => {
+      await c.query(sql);
+      const checked = await runSchemaClassChecks({ files: [...FILES, file(sql)], manifest: MANIFEST, db: c });
+      await c.query("CREATE ROLE jarvis_app_probe NOLOGIN NOSUPERUSER NOBYPASSRLS; GRANT jarvis_app TO jarvis_app_probe");
+      const env: IsolationEnv = { admin: c, asRuntime: savepointRunner(c, "jarvis_app_probe", CTX.space, { settings: personSettings }), catalog: await extractCatalog(c), ctx: PERSONS, ownerColumn: "person_id" };
+      await seedIsolationRows(env, name);
+      return { failures: checked.failures, report: await checkTableIsolation(env, name) };
+    });
+  }
+  const ruleDetails = (v: readonly Violation[], rule: string): string[] => v.filter((f) => f.rule === rule).map((f) => f.detail);
+
+  it("U00 kontroll: korrekt person-avgrenset USER_OWNED-tabell er grønn for linten OG bevist av person-harnisken (alle seks bevis)", async () => {
+    const out = await runUser("usr_ok", USR("usr_ok", PERSON));
+    expect(formatFailures(out.failures)).toBe("(ingen)");
+    expect(out.report, JSON.stringify(out.report)).toMatchObject({ ok: true, read: "proven", noContext: "proven", insert: "proven", update: "proven", updateMove: "proven", delete: "proven" });
+  });
+
+  it("U01 drept: USING (current_setting('jarvis.person_id') IS NOT NULL) - refererer innstillingen, men avgrenser ingenting", async () => {
+    const out = await runUser("usr_u01", USR("usr_u01", "current_setting('jarvis.person_id', true) IS NOT NULL"));
+    expect(ruleDetails(out.failures, "user_policy_context")).toContain("usr_u01_p:using");
+    expect(out.report.read).toMatch(/^failed:LEKKASJE/);
+    expect(out.report.ok).toBe(false);
+    results.push({ id: "U01", lint: true, behavior: true });
+  });
+
+  it("U02 drept: person-avgrenset OR true", async () => {
+    const out = await runUser("usr_u02", USR("usr_u02", `${PERSON} OR true`));
+    expect(ruleDetails(out.failures, "user_policy_context")).toContain("usr_u02_p:using");
+    expect(out.report.read).toMatch(/^failed:LEKKASJE/);
+    results.push({ id: "U02", lint: true, behavior: true });
+  });
+
+  it("U04 drept: tautologi uten kolonne (x = x på tenant-innstillingen): variabelfri, så Postgres feiler eller gir ingen rader - kontrollen (egne rader synlige) kan aldri bli grønn i harnisken", async () => {
+    const out = await runUser("usr_u04", USR("usr_u04", "current_setting('jarvis.tenant_id', true) = current_setting('jarvis.tenant_id', true)"));
+    expect(ruleDetails(out.failures, "user_policy_context")).toContain("usr_u04_p:using");
+    expect(out.report.ok).toBe(false);
+    expect(out.report.read).toMatch(/^failed:(kontroll|egen lesing feilet)/);
+    results.push({ id: "U04", lint: true, behavior: true });
+  });
+
+  it("U05 drept: feil innstilling (jarvis.other) selv om kolonnen er person_id", async () => {
+    const out = await runUser("usr_u05", USR("usr_u05", "person_id = current_setting('jarvis.other', true)"));
+    expect(ruleDetails(out.failures, "user_policy_context")).toContain("usr_u05_p:using");
+    expect(out.report.ok).toBe(false);
+    results.push({ id: "U05", lint: true, behavior: true });
+  });
+
+  it("U06 drept: USING er person-avgrenset, men WITH CHECK er svakt (IS NOT NULL): en annen persons rad kan settes inn", async () => {
+    const out = await runUser("usr_u06", USR("usr_u06", PERSON, "current_setting('jarvis.person_id', true) IS NOT NULL"));
+    expect(ruleDetails(out.failures, "user_policy_context")).toEqual(["usr_u06_p:check"]);
+    expect(out.report.insert).toMatch(/^failed:LEKKASJE/);
+    expect(out.report.updateMove).toMatch(/^failed:LEKKASJE/);
+    results.push({ id: "U06", lint: true, behavior: true });
+  });
+
+  it("U07 kontroll: medlemskapsformen (EXISTS mot person_tenants med jarvis.tenant_id, som people) godtas av linten for en ny USER_OWNED-tabell", async () => {
+    const member = "EXISTS (SELECT 1 FROM person_tenants pt WHERE pt.person_id = usr_u07.person_id AND pt.tenant_id = current_setting('jarvis.tenant_id', true))";
+    const out = await inTx(adminStrict, async (c) => {
+      const sql = USR("usr_u07", member);
+      await c.query(sql);
+      return (await runSchemaClassChecks({ files: [...FILES, file(sql)], manifest: MANIFEST, db: c })).failures;
+    });
+    expect(formatFailures(out)).toBe("(ingen)");
+    results.push({ id: "U07", lint: true, behavior: false });
+  });
+
+  it("U08 drept: medlemskapsform uten korrelasjon til raden (EXISTS ... WHERE tenant_id = innstilling): ser alle personer i tenanten", async () => {
+    const uncorrelated = "EXISTS (SELECT 1 FROM person_tenants pt WHERE pt.tenant_id = current_setting('jarvis.tenant_id', true))";
+    const out = await inTx(adminStrict, async (c) => {
+      const sql = USR("usr_u08", uncorrelated);
+      await c.query(sql);
+      return (await runSchemaClassChecks({ files: [...FILES, file(sql)], manifest: MANIFEST, db: c })).failures;
+    });
+    expect(ruleDetails(out, "user_policy_context")).toContain("usr_u08_p:using");
+    results.push({ id: "U08", lint: true, behavior: false });
+  });
 });

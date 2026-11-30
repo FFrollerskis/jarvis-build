@@ -169,9 +169,20 @@ describe("B/C: RLS-dekning og policyer (JARVIS-076)", () => {
              EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped) AS has_tenant
         FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' ORDER BY 1`);
     const unprotected = (r.rows as Array<{ relname: string; forced: boolean; has_tenant: boolean }>).filter((x) => !x.forced);
-    // Hver tabell uten FORCE RLS er klassifisert GLOBAL/PLATFORM (aldri ORG_OWNED/USER_OWNED). En GLOBAL/PLATFORM-tabell MED RLS er lov (ekstra vern).
-    expect(unprotected.map((x) => x.relname).filter((t) => RLS_EXEMPT[t] === undefined)).toEqual([]);
+    // EKSAKT likhet (som før WP-MC8a; fiks-runde 1, L5): mengden tabeller uten FORCE RLS er NØYAKTIG mengden GLOBAL/PLATFORM-tabeller. En tabell uten RLS som ikke er klassifisert
+    // slik er rødt, og et FORELDET unntak (en GLOBAL/PLATFORM-tabell som har fått FORCE RLS) er også rødt: da skal unntaket fjernes/omklassifiseres bevisst.
+    expect(unprotected.map((x) => x.relname).sort()).toEqual(Object.keys(RLS_EXEMPT).sort());
     for (const row of unprotected) expect(row.has_tenant, `${row.relname} har tenant_id uten RLS`).toBe(false);
+  });
+
+  it("hvert unntak har en EGEN skriftlig begrunnelse for akkurat den tabellen (frosne tabeller: class_notes i manifestet; nye: annotasjonen)", () => {
+    const frozenExempt = Object.entries(RLS_EXEMPT).filter(([table]) => MANIFEST.class_notes[table] !== undefined);
+    expect(frozenExempt.length).toBe(9);
+    for (const [table, reason] of frozenExempt) {
+      expect(reason.length, table).toBeGreaterThan(40);
+      expect(reason, table).toMatch(/^(GLOBAL|PLATFORM):/);
+    }
+    expect(new Set(frozenExempt.map(([, reason]) => reason)).size, "ingen delt, identisk begrunnelse").toBe(frozenExempt.length);
   });
 
   it("unntakene er minst mulig eksponert for jarvis_app (ingen TRUNCATE/REFERENCES/TRIGGER; schema_migrations/capabilities kun SELECT)", async () => {

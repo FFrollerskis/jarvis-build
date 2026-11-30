@@ -14,6 +14,7 @@ import {
   analyzeMigrations,
   baselineTables,
   checksumOf,
+  isPersonScoped,
   isTenantScoped,
   loadManifest,
   normalizeSignature,
@@ -47,6 +48,7 @@ interface Draft {
   class_notes: Record<string, string>;
   definer_allowlist: Array<{ signature: string; reason: string }>;
   runtime_parent_allowlist: Array<{ role: string; reason: string }>;
+  isolation_read_exceptions: Array<{ table: string; reason: string }>;
   definer_access: Record<string, { reason: string; privileges: string[]; policies: string[] }>;
   exceptions: Array<{ rule: string; table: string; detail?: string; reason: string; finding?: string }>;
   exception_ceiling: { total: number; per_rule: Record<string, number> };
@@ -233,6 +235,93 @@ describe("D: tenant-avgrenset uttrykk (isTenantScoped)", () => {
   });
 });
 
+describe("D2: person-avgrenset uttrykk (isPersonScoped, USER_OWNED) og skalaroppslag-formen (L3)", () => {
+  const P = "(person_id = current_setting('jarvis.person_id'::text, true))";
+  const TEN = "current_setting('jarvis.tenant_id'::text, true)";
+  const member = (where: string, from = "person_tenants pt"): string => `(EXISTS ( SELECT 1\n   FROM ${from}\n  WHERE ${where}))`;
+  const MEMBER_PEOPLE = member(`((pt.person_id = people.person_id) AND (pt.tenant_id = ${TEN}))`);
+
+  it("godtar det ankrede atomet (begge retninger), konjunksjoner med ekstra ledd og skalaroppslag-formen", () => {
+    expect(isPersonScoped(P, "usr")).toBe(true);
+    expect(isPersonScoped("(current_setting('jarvis.person_id'::text, true) = person_id)", "usr")).toBe(true);
+    expect(isPersonScoped("(person_id = current_setting('jarvis.person_id'::text))", "usr")).toBe(true);
+    expect(isPersonScoped(`(${P} AND (kind = 'x'::text))`, "usr")).toBe(true);
+    expect(isPersonScoped(`(${P} OR ${P})`, "usr")).toBe(true);
+    expect(isPersonScoped("(person_id = ( SELECT current_setting('jarvis.person_id'::text, true) AS current_setting))", "usr")).toBe(true);
+    expect(isPersonScoped("((kind = 'x'::text) AND (person_id = ( SELECT current_setting('jarvis.person_id'::text, true))))", "usr")).toBe(true);
+  });
+
+  it("godtar medlemskapsformen til people (korrelert + tenant-innstilling, i begge rekkefølger, med og uten alias)", () => {
+    expect(isPersonScoped(MEMBER_PEOPLE, "people")).toBe(true);
+    expect(isPersonScoped(member(`((pt.tenant_id = ${TEN}) AND (people.person_id = pt.person_id))`), "people")).toBe(true);
+    expect(isPersonScoped(member(`((person_tenants.person_id = people.person_id) AND (person_tenants.tenant_id = ${TEN}))`, "person_tenants"), "people")).toBe(true);
+    expect(isPersonScoped(member(`((pt.person_id = people.person_id) AND (pt.tenant_id = ${TEN}) AND (pt.active))`), "people")).toBe(true);
+    expect(isPersonScoped(`(${MEMBER_PEOPLE} OR ${P})`, "people")).toBe(true);
+  });
+
+  it("avviser alt som bare REFERERER innstillingen (IS NOT NULL, x = x, OR true, feil innstilling/kolonne, NOT) - reviewerens U01/U02/U04/U05", () => {
+    for (const bad of [
+      "true",
+      "(current_setting('jarvis.person_id'::text, true) IS NOT NULL)",
+      "(current_setting('jarvis.tenant_id'::text, true) = current_setting('jarvis.tenant_id'::text, true))",
+      "(current_setting('jarvis.person_id'::text, true) = current_setting('jarvis.person_id'::text, true))",
+      `(${P} OR true)`,
+      `(true OR ${P})`,
+      `(NOT ${P})`,
+      "(person_id = current_setting('jarvis.other'::text, true))",
+      "(owner_id = current_setting('jarvis.person_id'::text, true))",
+      "(tenant_id = current_setting('jarvis.tenant_id'::text, true))",
+      "(person_id IS NOT NULL)",
+      "(person_id = ( SELECT current_setting('jarvis.person_id'::text, true) FROM people))",
+      "(person_id = ( SELECT current_setting('jarvis.person_id'::text, true) UNION SELECT person_id FROM people))",
+      "(person_id = ANY (ARRAY[current_setting('jarvis.person_id'::text, true), 'x'::text]))"
+    ]) {
+      expect(isPersonScoped(bad, "usr"), bad).toBe(false);
+    }
+    expect(isPersonScoped(null, "usr")).toBe(false);
+    expect(isPersonScoped("", "usr")).toBe(false);
+  });
+
+  it("medlemskapsformen krever BÅDE korrelasjon til raden OG tenant-innstillingen (reviewerens U08: ukorrelert ser alle personer i tenanten)", () => {
+    for (const bad of [
+      member(`(pt.tenant_id = ${TEN})`), // ingen korrelasjon
+      member("(pt.person_id = people.person_id)"), // ingen tenant-innstilling
+      member(`((pt.person_id = people.person_id) AND (pt.tenant_id = current_setting('jarvis.other'::text, true)))`),
+      member(`((pt.person_id = other.person_id) AND (pt.tenant_id = ${TEN}))`), // korrelerer mot en annen tabell
+      member(`((pt.person_id = people.person_id) AND (pt.tenant_id = pt.tenant_id))`),
+      member(`(((pt.person_id = people.person_id) AND (pt.tenant_id = ${TEN})) OR true)`), // OR true inni
+      member(`((pt.person_id = people.person_id) AND (pt.tenant_id = ${TEN}))`, "other_tenants pt"), // feil oppslagstabell
+      `(NOT ${MEMBER_PEOPLE})`
+    ]) {
+      expect(isPersonScoped(bad, "people"), bad).toBe(false);
+    }
+    // Korrelasjonen er mot DENNE tabellen: people-formen er ikke gyldig for en tabell som heter noe annet.
+    expect(isPersonScoped(MEMBER_PEOPLE, "usr")).toBe(false);
+  });
+
+  it("skalaroppslag-formen `tenant_id = (SELECT current_setting(..))` godtas av isTenantScoped (L3), men ikke hvis den er mer enn et rent oppslag", () => {
+    expect(isTenantScoped("(tenant_id = ( SELECT current_setting('jarvis.tenant_id'::text, true) AS current_setting))")).toBe(true);
+    expect(isTenantScoped("(tenant_id = ( SELECT current_setting('jarvis.tenant_id'::text, true)))")).toBe(true);
+    expect(isTenantScoped("(( SELECT current_setting('jarvis.tenant_id'::text, true) AS x) = tenant_id)")).toBe(true);
+    expect(isTenantScoped("((tenant_id = ( SELECT current_setting('jarvis.tenant_id'::text, true) AS x)) AND (a = b))")).toBe(true);
+    expect(isTenantScoped("((tenant_id = ( SELECT current_setting('jarvis.tenant_id'::text, true) AS x)) OR true)")).toBe(false);
+    expect(isTenantScoped("(tenant_id = ( SELECT current_setting('jarvis.tenant_id'::text, true) FROM tenants))")).toBe(false);
+    expect(isTenantScoped("(tenant_id = ( SELECT current_setting('jarvis.tenant_id'::text, true) UNION SELECT tenant_id FROM tenants))")).toBe(false);
+    expect(isTenantScoped("(tenant_id = ( SELECT tenant_id FROM tenants))")).toBe(false);
+    expect(isTenantScoped("(tenant_id = ( SELECT current_setting('jarvis.other'::text, true) AS x))")).toBe(false);
+    expect(isTenantScoped("(tenant_id IN ( SELECT tenant_id FROM tenants))")).toBe(false);
+  });
+
+  it("nøstede AND/OR følger samme regler (en AND-gren med en uavgrenset OR gjør ikke uttrykket avgrenset, men en avgrenset gren gjør det)", () => {
+    const T = "(tenant_id = current_setting('jarvis.tenant_id'::text, true))";
+    expect(isTenantScoped(`((${T} OR true) AND (a = b))`)).toBe(false);
+    expect(isTenantScoped(`((${T} OR true) AND ${T})`)).toBe(true);
+    expect(isTenantScoped(`((a = b) AND ((c = d) AND ${T}))`)).toBe(true);
+    expect(isTenantScoped(`(${T} OR ((c = d) AND ${T}))`)).toBe(true);
+    expect(isTenantScoped(`(${T} OR ((c = d) AND (e = f)))`)).toBe(false);
+  });
+});
+
 describe("E: manifestet (frosset baseline) er gyldig, og hver manifest-mutant avvises", () => {
   it("det ekte manifestet er gyldig; klassene dekker nøyaktig de frosne tabellene (183), og reglene er registrert", () => {
     expect(validateManifest(MANIFEST, EXCEPTION_ELIGIBLE_RULES)).toEqual([]);
@@ -276,7 +365,11 @@ describe("E: manifestet (frosset baseline) er gyldig, og hver manifest-mutant av
     ["definer_access med duplikat", (m) => m.definer_access["approvals"]?.privileges.push("DELETE"), /definer_access_not_sorted_unique:approvals.privileges/],
     ["runtime_parent_allowlist: ugyldig rollenavn", (m) => m.runtime_parent_allowlist.push({ role: "Bad Role", reason: "En gyldig lang begrunnelse" }), /runtime_parent_role_invalid:Bad Role/],
     ["runtime_parent_allowlist: uten begrunnelse", (m) => m.runtime_parent_allowlist.push({ role: "some_role", reason: "kort" }), /runtime_parent_reason_missing:some_role/],
-    ["runtime_parent_allowlist: duplikat", (m) => m.runtime_parent_allowlist.push({ role: "some_role", reason: "En gyldig lang begrunnelse" }, { role: "some_role", reason: "En gyldig lang begrunnelse" }), /runtime_parent_duplicate:some_role/]
+    ["runtime_parent_allowlist: duplikat", (m) => m.runtime_parent_allowlist.push({ role: "some_role", reason: "En gyldig lang begrunnelse" }, { role: "some_role", reason: "En gyldig lang begrunnelse" }), /runtime_parent_duplicate:some_role/],
+    ["isolation_read_exceptions: tabell som ikke er ORG_OWNED", (m) => m.isolation_read_exceptions.push({ table: "people", reason: "En gyldig lang begrunnelse" }), /read_exception_not_org_owned:people/],
+    ["isolation_read_exceptions: ukjent tabell", (m) => m.isolation_read_exceptions.push({ table: "ghost", reason: "En gyldig lang begrunnelse" }), /read_exception_not_org_owned:ghost/],
+    ["isolation_read_exceptions: uten begrunnelse", (m) => m.isolation_read_exceptions.push({ table: "tenants", reason: "kort" }), /read_exception_reason_missing:tenants/],
+    ["isolation_read_exceptions: duplikat", (m) => m.isolation_read_exceptions.push({ table: "tenants", reason: "En gyldig lang begrunnelse" }, { table: "tenants", reason: "En gyldig lang begrunnelse" }), /read_exception_duplicate:tenants/]
   ];
   for (const [name, change, expected] of mutants) {
     it(`manifest-mutant avvises: ${name}`, () => {

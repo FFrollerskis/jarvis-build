@@ -325,13 +325,13 @@
     "tenants": "ORG_OWNED: selve organisasjonsregisteret (org = tenant, D-21); tenant_id er primærnøkkelen, så regelen tenant_fk_missing gjelder ikke tabellen selv.",
     "capabilities": "GLOBAL: kapabilitetsregisteret (tool_id/action til klasse) uten tenant-data; runtime-rollen har kun SELECT.",
     "schema_migrations": "GLOBAL: migratorens egen bokføring (opprettes av runMigrations, ikke av en .sql-fil); ingen tenant-data; runtime-rollen har kun SELECT.",
-    "evolution_change_ledger": "PLATFORM: global plattform-/eier-/infrastrukturtilstand uten tenant-data. Kjent unntak: runtime-rollen har tilgang i dag (se exceptions).",
-    "github_rate_limit_state": "PLATFORM: global plattform-/eier-/infrastrukturtilstand uten tenant-data. Kjent unntak: runtime-rollen har tilgang i dag (se exceptions).",
-    "owner_control_state": "PLATFORM: global plattform-/eier-/infrastrukturtilstand uten tenant-data. Kjent unntak: runtime-rollen har tilgang i dag (se exceptions).",
-    "scheduler_state": "PLATFORM: global plattform-/eier-/infrastrukturtilstand uten tenant-data. Kjent unntak: runtime-rollen har tilgang i dag (se exceptions).",
-    "self_modification_requests": "PLATFORM: global plattform-/eier-/infrastrukturtilstand uten tenant-data. Kjent unntak: runtime-rollen har tilgang i dag (se exceptions).",
-    "situation_domain_pauses": "PLATFORM: global plattform-/eier-/infrastrukturtilstand uten tenant-data. Kjent unntak: runtime-rollen har tilgang i dag (se exceptions).",
-    "telegram_poll_state": "PLATFORM: global plattform-/eier-/infrastrukturtilstand uten tenant-data. Kjent unntak: runtime-rollen har tilgang i dag (se exceptions)."
+    "evolution_change_ledger": "PLATFORM: globalt append-only endringsregister for selvendring (EV-0, D-408); hash-kjede + trigger, ingen tenant-data. Kjent unntak: runtime-rollen har SELECT/INSERT i dag (MC8a-F1, se exceptions).",
+    "github_rate_limit_state": "PLATFORM: global state per GitHub-credential_ref (infrastruktur), ikke tenant-data. Kjent unntak: runtime-rollen har tilgang i dag (MC8a-F1, se exceptions).",
+    "owner_control_state": "PLATFORM: global eier-kontroll (kill switch/frys/tilbakekalling, D-164): eierens egen autoritetstilstand, ikke tenant-data. Kjent unntak: runtime-rollen har tilgang i dag (MC8a-F1, se exceptions).",
+    "scheduler_state": "PLATFORM: global jobb-claim per (job_name, run_date) for flere instanser (infrastruktur), ikke tenant-data. Kjent unntak: runtime-rollen har tilgang i dag (MC8a-F1, se exceptions).",
+    "self_modification_requests": "PLATFORM: globale selvendringsforespørsler (eier-autorisert PR-flyt); coding_tenant_id er en peker, ikke tenant-eierskap. Kjent unntak: runtime-rollen har tilgang i dag (MC8a-F1, se exceptions).",
+    "situation_domain_pauses": "PLATFORM: global domene-pause satt av eier (D-163), ikke tenant-data. Kjent unntak: runtime-rollen har tilgang i dag (MC8a-F1, se exceptions).",
+    "telegram_poll_state": "PLATFORM: global holdbar getUpdates-offset per bot (infrastruktur, D-374), ikke tenant-data. Kjent unntak: runtime-rollen har tilgang i dag (MC8a-F1, se exceptions)."
   },
   "definer_allowlist": [
     {
@@ -360,6 +360,7 @@
     }
   ],
   "runtime_parent_allowlist": [],
+  "isolation_read_exceptions": [],
   "definer_access": {
     "approvals": {
       "reason": "Retensjon (073, D-395 JARVIS-074): prune_operational_data leser nonce/expires_at og sletter utløpte godkjenninger (policyene begrenser til rader eldre enn 7 dager).",

@@ -55,7 +55,7 @@ export const RULES: readonly RuleInfo[] = [
   R("policy_scope", "catalog", true, "ORG_OWNED: en PERMISSIVE policy for runtime-rollen er ikke strengt tenant-avgrenset (`tenant_id = current_setting('jarvis.tenant_id', ...)`)."),
   R("policy_with_check_missing", "catalog", true, "ORG_OWNED: en INSERT/UPDATE/ALL-policy for runtime-rollen mangler eksplisitt WITH CHECK."),
   R("user_has_tenant_id", "catalog", true, "USER_OWNED-tabellen har en `tenant_id`-kolonne (da er den ORG_OWNED)."),
-  R("user_policy_context", "catalog", true, "USER_OWNED: en PERMISSIVE policy for runtime-rollen refererer ikke `jarvis.tenant_id`/`jarvis.person_id`."),
+  R("user_policy_context", "catalog", true, "USER_OWNED: en PERMISSIVE policy for runtime-rollen (USING eller WITH CHECK) er ikke strengt person-avgrenset (`person_id = current_setting('jarvis.person_id', ...)` eller medlemskapsformen mot `person_tenants`); å bare referere innstillingen (`IS NOT NULL`, `x = x`, `OR true`) avgrenser ingenting."),
   R("global_tenant_payload", "catalog", true, "GLOBAL-tabellen bærer tenant-nyttelast (tenant_id/person_id/FK til tenants/people) uten `tenant-payload`-flagg."),
   R("global_app_write", "catalog", true, "GLOBAL-tabellen kan skrives av runtime-rollen (en skrivbar global tabell er en kryss-tenant-kanal)."),
   R("platform_app_access", "catalog", true, "PLATFORM-tabellen er tilgjengelig for runtime-rollen (skal ha ingen GRANT)."),
@@ -103,13 +103,16 @@ export interface LintConfig {
   /** Roller en `true`-policy kan være rettet mot (SECURITY DEFINER-eieren; ikke runtime). */
   readonly trustedPolicyRoles: ReadonlySet<string>;
   readonly tenantSetting: string;
+  /** Innstillingen en USER_OWNED-policy avgrenses mot (`person_id = current_setting(..)`). */
+  readonly personSetting: string;
 }
 
 export const DEFAULT_LINT_CONFIG: LintConfig = {
   runtimeRole: "jarvis_app",
   definerRole: "jarvis_definer",
   trustedPolicyRoles: new Set(["jarvis_definer"]),
-  tenantSetting: "jarvis.tenant_id"
+  tenantSetting: "jarvis.tenant_id",
+  personSetting: "jarvis.person_id"
 };
 
 export interface LintInput {
@@ -175,35 +178,84 @@ function splitTopLevel(expr: string, keyword: "AND" | "OR"): string[] {
   return parts;
 }
 
-function settingAtom(setting: string): RegExp[] {
-  const s = setting.replace(/\./g, "\\.");
-  const call = String.raw`current_setting\('${s}'(?:::text)?(?:, (?:true|false))?\)`;
-  return [new RegExp(String.raw`^tenant_id = ${call}$`), new RegExp(String.raw`^${call} = tenant_id$`)];
+const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** `current_setting('<innstilling>'[::text][, true|false])` slik Postgres rendrer den, og samme kall som enkelt skalaroppslag (`( SELECT current_setting(...) AS x)`, en initplan). */
+function settingValue(setting: string): string {
+  const call = String.raw`current_setting\('${escapeRegex(setting)}'(?:::text)?(?:, (?:true|false))?\)`;
+  // Kun et RENT skalaroppslag uten FROM/WHERE/UNION: `( SELECT <kall> [AS alias])`. Alt annet i en delspørring er ikke et ankret atom.
+  return String.raw`(?:${call}|\(\s*SELECT\s+${call}(?:\s+AS\s+[A-Za-z_][A-Za-z0-9_]*)?\s*\))`;
+}
+
+/** Atomene `<kolonne> = <innstilling>` og `<innstilling> = <kolonne>` (kolonnen ukvalifisert) for en gitt innstilling. */
+function settingAtoms(column: string, setting: string): RegExp[] {
+  const value = settingValue(setting);
+  return [new RegExp(String.raw`^${escapeRegex(column)} = ${value}$`), new RegExp(String.raw`^${value} = ${escapeRegex(column)}$`)];
 }
 
 /**
- * Er uttrykket STRENGT tenant-avgrenset? En konjunksjon (AND) er avgrenset hvis minst ett ledd er `tenant_id = current_setting('jarvis.tenant_id', ...)`;
- * en disjunksjon (OR) er kun avgrenset hvis ALLE grenene er det (`tenant_id = ... OR true` er derfor aldri avgrenset). Parenteser pakkes ut først.
+ * Avgrenser uttrykket hver rad? En konjunksjon (AND) er avgrenset hvis MINST ETT ledd er det; en disjunksjon (OR) er kun avgrenset hvis ALLE grenene er det
+ * (`<atom> OR true` er derfor aldri avgrenset). Parenteser pakkes ut først, og nøstede AND/OR følger samme regler. `atom` avgjør enkeltledd.
+ */
+function scoped(expr: string, atom: (term: string) => boolean): boolean {
+  const s = stripOuterParens(expr);
+  if (s === "") return false;
+  const ors = splitTopLevel(s, "OR");
+  if (ors.length > 1) return ors.every((e) => scoped(e, atom));
+  const ands = splitTopLevel(s, "AND");
+  if (ands.length > 1) return ands.some((e) => scoped(e, atom));
+  return atom(s);
+}
+
+/** Alle blader i en (nøstet) konjunksjon, med parenteser pakket ut. En disjunksjon er ett blad. */
+function conjuncts(expr: string): string[] {
+  const s = stripOuterParens(expr);
+  const ands = splitTopLevel(s, "AND");
+  return ands.length > 1 ? ands.flatMap(conjuncts) : [s];
+}
+
+/**
+ * Er uttrykket STRENGT tenant-avgrenset? En konjunksjon (AND) er avgrenset hvis minst ett ledd er `tenant_id = current_setting('jarvis.tenant_id', ...)`
+ * (også som skalaroppslag `tenant_id = (SELECT current_setting(...))`); en disjunksjon (OR) er kun avgrenset hvis ALLE grenene er det (`tenant_id = ... OR true` er derfor aldri avgrenset).
  */
 export function isTenantScoped(expr: string | null, setting: string = DEFAULT_LINT_CONFIG.tenantSetting): boolean {
   if (expr === null) return false;
-  const atoms = settingAtom(setting);
-  const check = (e: string): boolean => {
-    const s = stripOuterParens(e);
-    if (s === "") return false;
-    const ors = splitTopLevel(s, "OR");
-    if (ors.length > 1) return ors.every(check);
-    const ands = splitTopLevel(s, "AND");
-    return ands.some((term) => {
-      const t = stripOuterParens(term);
-      return atoms.some((a) => a.test(t));
-    });
-  };
-  return check(expr);
+  const atoms = settingAtoms("tenant_id", setting);
+  return scoped(expr, (term) => atoms.some((a) => a.test(term)));
 }
 
-export function referencesSetting(expr: string | null, settings: readonly string[]): boolean {
-  return expr !== null && settings.some((s) => expr.includes(`current_setting('${s}'`));
+/**
+ * Medlemskapsformen til `people` (`EXISTS (SELECT 1 FROM person_tenants pt WHERE pt.person_id = <tabell>.person_id AND pt.tenant_id = current_setting('jarvis.tenant_id', ...))`):
+ * raden er synlig kun hvis personen er medlem av gjeldende tenant. BÅDE korrelasjonen til raden og tenant-innstillingen kreves (uten korrelasjon ser alle personer i tenanten).
+ */
+function isMembershipExists(term: string, table: string, tenantSetting: string): boolean {
+  const m = /^EXISTS \( SELECT (?:1|true) FROM person_tenants(?: (?:AS )?([a-z_][a-z0-9_]*))? WHERE ([\s\S]+)\)$/.exec(term);
+  if (m === null) return false;
+  const alias = escapeRegex(m[1] ?? "person_tenants");
+  const me = escapeRegex(table);
+  const correlation = [new RegExp(String.raw`^${alias}\.person_id = ${me}\.person_id$`), new RegExp(String.raw`^${me}\.person_id = ${alias}\.person_id$`)];
+  const value = settingValue(tenantSetting);
+  const tenant = [new RegExp(String.raw`^${alias}\.tenant_id = ${value}$`), new RegExp(String.raw`^${value} = ${alias}\.tenant_id$`)];
+  // Hele WHERE-uttrykket må være avgrenset av begge atomene (en OR-gren uten dem åpner for alle).
+  const everyBranch = (e: string): boolean => {
+    const s = stripOuterParens(e);
+    const ors = splitTopLevel(s, "OR");
+    if (ors.length > 1) return ors.every(everyBranch);
+    const leaves = conjuncts(s);
+    return correlation.some((c) => leaves.some((l) => c.test(l))) && tenant.some((t) => leaves.some((l) => t.test(l)));
+  };
+  return everyBranch(m[2] as string);
+}
+
+/**
+ * Er uttrykket STRENGT person-avgrenset (USER_OWNED)? Samme regler som `isTenantScoped` (OR: alle grener, AND: minst ett ledd), men det ankrede atomet er
+ * `person_id = current_setting('jarvis.person_id', ...)` eller medlemskapsformen mot `person_tenants` (se `isMembershipExists`). Å bare REFERERE innstillingen
+ * (`current_setting('jarvis.person_id') IS NOT NULL`, `x = x`) avgrenser ingenting og avvises.
+ */
+export function isPersonScoped(expr: string | null, table: string, personSetting: string = DEFAULT_LINT_CONFIG.personSetting, tenantSetting: string = DEFAULT_LINT_CONFIG.tenantSetting): boolean {
+  if (expr === null) return false;
+  const atoms = settingAtoms("person_id", personSetting);
+  return scoped(expr, (term) => atoms.some((a) => a.test(term)) || isMembershipExists(term, table, tenantSetting));
 }
 
 export function isLiteralTrue(expr: string | null): boolean {
@@ -352,7 +404,15 @@ export function lintCatalog(input: LintInput): Violation[] {
         if (hasTenantColumn) add("user_has_tenant_id", table, "", `USER_OWNED-tabellen ${table} har en tenant_id-kolonne: en tenant-eid tabell er ORG_OWNED.`);
         checkCommon();
         for (const p of runtimePermissive) {
-          if (p.command !== "INSERT" && !referencesSetting(p.using, [cfg.tenantSetting, "jarvis.person_id"])) add("user_policy_context", table, p.name, `Policy ${table}.${p.name}: USING refererer verken ${cfg.tenantSetting} eller jarvis.person_id.`);
+          if (p.command !== "INSERT" && !isPersonScoped(p.using, table, cfg.personSetting, cfg.tenantSetting)) {
+            add("user_policy_context", table, `${p.name}:using`, `Policy ${table}.${p.name} (${p.command}): USING er ikke strengt person_id = current_setting('${cfg.personSetting}', ...) (eller medlemskapsformen mot person_tenants med '${cfg.tenantSetting}'): ${p.using ?? "(mangler)"}`);
+          }
+          if (p.command === "ALL" || p.command === "INSERT" || p.command === "UPDATE") {
+            // `WITH CHECK (true)` meldes av `policy_true` (people har et begrunnet baseline-unntak); en INSERT-policy uten WITH CHECK tillater alt, mens ALL/UPDATE bruker USING som sjekk.
+            if (p.withCheck === null ? p.command === "INSERT" : !isLiteralTrue(p.withCheck) && !isPersonScoped(p.withCheck, table, cfg.personSetting, cfg.tenantSetting)) {
+              add("user_policy_context", table, `${p.name}:check`, `Policy ${table}.${p.name} (${p.command}): WITH CHECK er ikke strengt person-avgrenset (som USING): ${p.withCheck ?? "(mangler)"}`);
+            }
+          }
         }
         break;
       }
