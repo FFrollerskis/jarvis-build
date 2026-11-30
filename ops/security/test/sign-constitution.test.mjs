@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -510,6 +510,20 @@ describe("C4: keygen - aldri overskriv, aldri inne i en git-arbeidskopi, privatn
     // enclosingGitWorktree: nærmeste forfedre-katalog med .git (eller null)
     expect(enclosingGitWorktree(join(repo, "a/b/k.key"))).toBe(repo);
     expect(enclosingGitWorktree(join(dirOf(), "k.key"))).toBeNull();
+  });
+
+  it("C18b: en SYMLINK-katalog utenfor repoet som peker inn i en git-arbeidskopi følges til den fysiske plasseringen: privatnøkkelen nektes og ingenting skrives i repoet", () => {
+    const repo = dirOf();
+    mkdirSync(join(repo, ".git"));
+    mkdirSync(join(repo, "inne"), { recursive: true });
+    const outside = dirOf();
+    const link = join(outside, "lenke");
+    symlinkSync(join(repo, "inne"), link);
+    const r = cli("keygen", join(link, "k.key"), join(dirOf(), "k.pub.pem"));
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("git-arbeidskopi");
+    expect(existsSync(join(repo, "inne", "k.key"))).toBe(false);
+    expect(enclosingGitWorktree(join(link, "k.key"))).toBe(realpathSync(repo));
   });
 
   it("C19: en symlink (også en hengende) på nøkkelstien følges aldri: keygen nekter, og målet opprettes ikke", () => {

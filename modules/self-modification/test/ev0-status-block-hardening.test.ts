@@ -373,3 +373,40 @@ describe("F: eksempelfixturen er merket EKSEMPEL (fiktive tall må ikke forveksl
     expect(JSON.parse(json)).toMatchObject({ _merknad: expect.stringContaining("EKSEMPEL") });
   });
 });
+
+describe("G: prognose- og markørkanter (SB02, SB03, SB08)", () => {
+  const cell = (md: string, label: string, i: number): string => (md.split("\n").find((l) => l.startsWith(`| ${label} |`)) ?? "").split("|").slice(1, -1).map((c) => c.trim())[i] ?? "";
+  const radar = (caps: Partial<BudgetCaps>, usage: Partial<UsageSnapshot> & { radar?: number }): string => {
+    const { radar: spend, ...rest } = usage;
+    return render({ caps: { ...CAPS, ...caps }, usage: { ...USAGE, ...rest, spend_ore: { ...USAGE.spend_ore, radar: spend ?? USAGE.spend_ore.radar } } });
+  };
+
+  it("G1: prognosen NØYAKTIG på taket er «innenfor»; ett øre over er «prognose over taket»; faktisk nøyaktig på taket er «innenfor» og ett over er «OVER TAKET» (SB02)", () => {
+    const at = radar({ max_radar_cost_ore_per_month: 3100 }, { radar: 1000 }); // 1000 × 31/10 = 3100
+    expect(cell(at, "Radar", 4)).toBe("31,00");
+    expect(cell(at, "Radar", 5)).toBe("innenfor");
+    const over = radar({ max_radar_cost_ore_per_month: 3100 }, { radar: 1001 }); // 3103,1 -> 3103
+    expect(cell(over, "Radar", 4)).toBe("31,03");
+    expect(cell(over, "Radar", 5)).toBe("prognose over taket");
+    const exact = radar({ max_radar_cost_ore_per_month: 2000 }, { radar: 2000, days_elapsed: 31 });
+    expect(cell(exact, "Radar", 5)).toBe("innenfor");
+    expect(cell(exact, "Radar", 3)).toBe("100,0 %");
+    expect(cell(radar({ max_radar_cost_ore_per_month: 2000 }, { radar: 2001, days_elapsed: 31 }), "Radar", 5)).toBe("OVER TAKET");
+  });
+
+  it("G2: run-raten rundes til nærmeste øre (ikke ned og ikke opp): 5 øre på dag 10 av 31 er 15,5 -> 16 øre, 1 øre er 3,1 -> 3 øre, 2 øre er 6,2 -> 6 øre (SB03)", () => {
+    expect(cell(radar({}, { radar: 5 }), "Radar", 4)).toBe("0,16");
+    expect(cell(radar({}, { radar: 1 }), "Radar", 4)).toBe("0,03");
+    expect(cell(radar({}, { radar: 2 }), "Radar", 4)).toBe("0,06");
+    expect(cell(radar({}, { radar: 4 }), "Radar", 4)).toBe("0,12"); // 12,4 -> 12
+  });
+
+  it("G3: markører i feil rekkefølge (END før BEGIN, én av hver) er malformed for sjekk, null for utdrag og splice (SB08)", () => {
+    const swapped = `# x\n${STATUS_BLOCK_END}\nmidt imellom\n${STATUS_BLOCK_BEGIN}\nslutt\n`;
+    expect(check(swapped)).toEqual(["status_block_malformed"]);
+    expect(extractStatusBlock(swapped)).toBeNull();
+    expect(spliceStatusBlock(swapped, render())).toBeNull();
+    // rett rekkefølge men uten kontrollinje: marker_missing (ikke malformed)
+    expect(check(`${STATUS_BLOCK_BEGIN}\nx\n${STATUS_BLOCK_END}\n`)).toEqual(["status_block_marker_missing"]);
+  });
+});

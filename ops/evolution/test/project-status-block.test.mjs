@@ -252,18 +252,20 @@ const written = async (dir, name = "STATUS.md", args = {}) => {
 };
 
 describe("F: --write er atomisk, bevarer rettigheter og linjeskift, følger en symlink og er idempotent", () => {
-  it("F1: skriving via midlertidig fil + rename (ny inode), ingen rester i katalogen, og filrettighetene (0640) beholdes", async () => {
-    const { dir } = workdir();
-    const file = join(dir, "STATUS.md");
-    writeFileSync(file, docWith());
-    chmodSync(file, 0o640);
-    const inodeBefore = statSync(file).ino;
-    const w = await run(dir, { write: "STATUS.md" });
-    expect(w.exit).toBe(0);
-    expect(statSync(file).ino).not.toBe(inodeBefore);
-    expect(statSync(file).mode & 0o777).toBe(0o640);
-    expect(readdirSync(dir).filter((n) => n.includes(".tmp"))).toEqual([]);
-    expect(readFileSync(file, "utf8")).toContain("| Totalt Evolution |");
+  it("F1: skriving via midlertidig fil + rename (ny inode), ingen rester i katalogen, og filrettighetene beholdes (også biter umask ville fjernet: 0664 og 0600)", async () => {
+    for (const mode of [0o664, 0o640, 0o600]) {
+      const { dir } = workdir();
+      const file = join(dir, "STATUS.md");
+      writeFileSync(file, docWith());
+      chmodSync(file, mode);
+      const inodeBefore = statSync(file).ino;
+      const w = await run(dir, { write: "STATUS.md" });
+      expect(w.exit).toBe(0);
+      expect(statSync(file).ino).not.toBe(inodeBefore);
+      expect(statSync(file).mode & 0o777, mode.toString(8)).toBe(mode);
+      expect(readdirSync(dir).filter((n) => n.includes(".tmp"))).toEqual([]);
+      expect(readFileSync(file, "utf8")).toContain("| Totalt Evolution |");
+    }
   });
 
   it("F2: et CRLF-dokument får en CRLF-blokk (ingen blandede linjeskift), og --check godtar resultatet (probe P4)", async () => {
