@@ -82,20 +82,21 @@ async function preflighted(mode: "observe" | "enforce", adapter: ClassCAdapter =
 describe("A-F2: verify() kaster aldri - en ugyldig rollback-plan gir unverified:rollback_invalid (aldri et kast, aldri en ubevoktet mutasjon)", () => {
   const cyc: Record<string, JsonValue> = {};
   cyc["self"] = cyc as unknown as JsonValue;
-  const invalidPlans: Array<[string, () => unknown]> = [
-    ["uten steps", () => ({ kind: "manual", note: "x" })],
-    ["null", () => null],
-    ["undefined", () => undefined],
-    ["syklisk struktur", () => ({ kind: "compensating_action", steps: [{ tool_id: "items", action: "rename", parameters: cyc }], note: "x" })],
-    ["steps er ikke en matrise", () => ({ kind: "manual", steps: "ingen", note: "x" })],
-    ["ukjent kind", () => ({ kind: "vet_ikke", steps: [], note: "x" })],
-    ["trinn uten tool_id", () => ({ kind: "compensating_action", steps: [{ action: "rename", parameters: {} }], note: "x" })],
-    ["note er ikke en streng", () => ({ kind: "manual", steps: [], note: 5 })],
-    ["parametre som ikke er JSON (funksjon)", () => ({ kind: "compensating_action", steps: [{ tool_id: "items", action: "rename", parameters: { f: () => 1 } }], note: "x" })],
-    ["adapteren kaster", () => { throw new Error("rollback_bug"); }]
+  // [beskrivelse, plan, stabil kode i `rollback.invalid`]: koden er en del av kontrakten (en leser av audit skiller en adapter-bug fra en annen), så hver gren er pinnet
+  const invalidPlans: Array<[string, () => unknown, string]> = [
+    ["uten steps", () => ({ kind: "manual", note: "x" }), "steps_invalid"],
+    ["null", () => null, "not_object"],
+    ["undefined", () => undefined, "not_object"],
+    ["syklisk struktur", () => ({ kind: "compensating_action", steps: [{ tool_id: "items", action: "rename", parameters: cyc }], note: "x" }), "not_json"],
+    ["steps er ikke en matrise", () => ({ kind: "manual", steps: "ingen", note: "x" }), "steps_invalid"],
+    ["ukjent kind", () => ({ kind: "vet_ikke", steps: [], note: "x" }), "kind_invalid"],
+    ["trinn uten tool_id", () => ({ kind: "compensating_action", steps: [{ action: "rename", parameters: {} }], note: "x" }), "step_invalid"],
+    ["note er ikke en streng", () => ({ kind: "manual", steps: [], note: 5 }), "note_invalid"],
+    ["parametre som ikke er JSON (funksjon)", () => ({ kind: "compensating_action", steps: [{ tool_id: "items", action: "rename", parameters: { f: () => 1 } }], note: "x" }), "not_json"],
+    ["adapteren kaster", () => { throw new Error("rollback_bug"); }, "threw"]
   ];
 
-  for (const [label, plan] of invalidPlans) {
+  for (const [label, plan, code] of invalidPlans) {
     it(`enforce: ${label}`, async () => {
       const { r, read } = await preflighted("enforce", itemAdapter({ rollback: plan as never }));
       let thrown: unknown = null;
@@ -106,9 +107,8 @@ describe("A-F2: verify() kaster aldri - en ugyldig rollback-plan gir unverified:
       expect(out?.afterState).not.toBeNull(); // etter-tilstanden ble lest og er bevis
       const block = r.auditBlock();
       expect(block["verdict"]).toBe("unverified");
-      expect(String(block["verdict_detail"])).toMatch(/^rollback_invalid(:[a-z_]+)?$/);
-      expect(block["rollback"]).toMatchObject({ kind: "manual", steps: [], complete: false, registered: [] });
-      expect(String((block["rollback"] as { invalid: string }).invalid)).toMatch(/^[a-z_]+$/);
+      expect(block["verdict_detail"]).toBe(`rollback_invalid:${code}`);
+      expect(block["rollback"]).toMatchObject({ kind: "manual", steps: [], complete: false, registered: [], invalid: code });
       expect((block["rollback"] as { ref: string }).ref).toMatch(/^crb-[0-9a-f]{16}$/);
     });
     it(`observe: ${label} - utfallet er uendret (reason null), men «ville gjort uverifisert» står i audit`, async () => {
@@ -291,6 +291,27 @@ describe("A-L1: ledger-snapshots og forventninger er sladdet (M70/M71/M74) og ha
     expect(block["verdict"]).toBe("mismatch"); // verdikt og rollback-referanse overlever alle kuttrinn
     expect((block["rollback"] as { ref: string }).ref).toMatch(/^crb-[0-9a-f]{16}$/);
   });
+
+  it("selv den KOMPAKTE blokken kan være for stor (lange stier, mange forventninger og brudd): da kuttes til en fast, liten blokk med verdikt, årsak og rollback-referanse (U2c: siste kuttrinn)", async () => {
+    const longKey = (i: number): string => `${"a".repeat(58)}${String(i).padStart(2, "0")}`; // 60 tegn: gyldig state-nøkkel
+    const nested = (i: number, leaf: string): Record<string, JsonValue> => ({ [longKey(i)]: { [longKey(i)]: { [longKey(i)]: leaf } } });
+    const stateWith = (leaf: string): Record<string, JsonValue> => Object.assign({}, ...Array.from({ length: 40 }, (_, i) => nested(i, leaf))) as Record<string, JsonValue>;
+    const paths = Array.from({ length: 40 }, (_, i) => `${longKey(i)}.${longKey(i)}.${longKey(i)}`); // ca. 182 tegn hver
+    const adapter = itemAdapter({
+      unobservable: Array.from({ length: 40 }, (_, i) => `u${i}_${"x".repeat(190)}`),
+      before: { ...itemAdapter().before, snapshot: () => ({ state: stateWith("z"), context: {} }) },
+      after: { ...itemAdapter().after, snapshot: () => ({ state: stateWith("q"), context: {} }) },
+      expect: () => paths.map((path) => ({ path, op: "equals" as const, value: "z" }))
+    });
+    const { r, read } = await preflighted("enforce", adapter);
+    await r.verify(PARAMS, MUTATION, read);
+    const block = r.auditBlock();
+    expect(JSON.stringify(block).length).toBeLessThanOrEqual(CLASS_C_AUDIT_MAX_CHARS);
+    expect(block["error"]).toBe("audit_block_truncated"); // det SISTE kuttrinnet (de tre første var ikke nok)
+    expect(block).toMatchObject({ schema: 1, mode: "enforce", adapter: "items.rename", verdict: "mismatch", truncated: true });
+    expect(block["rollback"]).toMatchObject({ kind: "compensating_action", complete: true, step_count: 1 });
+    expect((block["rollback"] as { ref: string }).ref).toMatch(/^crb-[0-9a-f]{16}$/);
+  });
 });
 
 describe("A-L3: sammenligningsprimitivene bruker kun egne egenskaper og kan ikke gi verified uten en forventning", () => {
@@ -412,6 +433,16 @@ describe("A-I7: totalbudsjett for pipelinens lesinger (per fase) - sekvensielle 
     expect(calls).toHaveLength(2); // 0 ms og 4 000 ms: starter; 8 000 ms >= 6 000: tredje lesing startes ikke
     expect(out.block).toBe("class_c_preflight_failed:third:timeout");
     expect((r.auditBlock()["preflight"] as { reads: Array<{ id: string; ok: boolean; error?: string }> }).reads.at(-1)).toEqual({ id: "third", action: "get_item", ok: false, error: "read_budget_exceeded" });
+  });
+
+  it("grensen er INKLUSIV: er nøyaktig hele totalbudsjettet brukt opp når neste lesing skulle startet, startes den ikke", async () => {
+    let clock = 0;
+    const calls: string[] = [];
+    const read: ClassCReadFn = async (action) => { calls.push(action); clock += 6_000; return item(); };
+    const r = run("enforce", threeReads, {}, { totalReadBudgetMs: 6_000, now: () => clock });
+    const out = await r.preflight(PARAMS, read, { replay: false });
+    expect(calls).toHaveLength(1); // første lesing starter ved 0 ms; etter den er nøyaktig 6 000 ms brukt (= budsjettet)
+    expect(out.block).toBe("class_c_preflight_failed:second:timeout");
   });
 
   it("innenfor budsjettet er alt som før", async () => {
