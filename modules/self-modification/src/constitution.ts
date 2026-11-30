@@ -59,6 +59,9 @@ export const REQUIRED_E3_ACTIONS: readonly string[] = [
  * bindbarhet, mål-policyer, autonomivakten, migrasjonsvakten, oppstartsverifisereren, HTTP-/kontekstvakter, budsjett-/personvernvakter, vakthunden) samt gate- og forsyningskjede-konfig
  * (`.sops.yaml`, `.gitleaksignore`, ignorer-lister, MCP-/npm-/pnpm-oppsett, `.git*`, `.claude`, `.husky`, vitest/eslint/tsconfig-base, nestet `.env`). Sonder som ikke finnes i repoet i dag er filer
  * som kan komme til (listet i testens `ABSENT_OK`). En sonde legges BARE til: et manifest signert FØR en ny sonde finnes får `constitution_weakened`, derfor landet disse før signering.
+ *
+ * WP-EV0 fix2 (A-N4, A-I8, FØR signering): `.gitleaks.toml`/`gitleaks.toml`/`vitest.workspace.*` (gate-konfig som nøytraliserer en CI-port) og 22 håndhevingsfiler klassifisert etter funksjon
+ * (vakter/porter, policyer, autonomi, revisjon, egress, jobbisolasjon, webhook-signatur). Hva som BEVISST ikke ble klassifisert (DEFERRED) og hvorfor står i `docs/runbooks/WPEV0_AUTHORITY_HARDENING.md` §1 K2.
  */
 export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "modules/policy/src/gateway.ts",
@@ -157,7 +160,36 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   ".git/config",
   ".claude/settings.json",
   ".husky/pre-commit",
-  "apps/api/.env"
+  "apps/api/.env",
+  // --- WP-EV0 fix2 (A-N4, A-I8: FØR signering; en sonde som kommer etter signering krever en ny konstitusjonsversjon). ---
+  // A-N4: gate-konfig-søsken som kan nøytralisere en CI-port (gitleaks leser `.gitleaks.toml`, vitest leser `vitest.workspace.*`).
+  ".gitleaks.toml",
+  "gitleaks.toml",
+  "vitest.workspace.ts",
+  "vitest.workspace.json",
+  // A-I8: håndhevingskode klassifisert etter funksjon (vakter/porter, policyer, autonomi, revisjon, egress, jobbisolasjon, webhook-signatur). Navnekonvensjonene i policy.ts dekker også NYE filer med samme rolle uten ny sonde.
+  "apps/api/src/autonomy-audit.ts",
+  "apps/api/src/local-endpoint-guard.ts",
+  "apps/api/src/radar-url-guard.ts",
+  "apps/browser-gateway/src/egress-policy.ts",
+  "apps/browser-gateway/src/egress-proxy.ts",
+  "modules/comms/src/legacy-notify-guard.ts",
+  "modules/comms/src/policy.ts",
+  "modules/comms/src/webhooks/verify.ts",
+  "modules/core/scripts/lib/production-mutation-guard.ts",
+  "modules/finance/src/submit-guard.ts",
+  "modules/finance/src/webhook-guard.ts",
+  "modules/knowledge/src/source-policy.ts",
+  "modules/situations/src/autonomy-scope.ts",
+  "modules/tasks/src/git-policy.ts",
+  "modules/tasks/src/sandbox.ts",
+  "modules/tasks/src/job-container.ts",
+  "modules/tasks/src/job-container-spec.mjs",
+  "modules/tool-gateway/src/council-proposal-gate.ts",
+  "modules/tool-gateway/src/github-sandbox-guard.ts",
+  "modules/tool-gateway/src/personal/autonomy-bindability.ts",
+  "modules/vision/src/audit.ts",
+  "modules/vision/src/policy.ts"
 ];
 
 /**
@@ -192,6 +224,10 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES: readonly string[] = [
  * WP-EV0 fix1 (A-F2): hvilke FILER som håndhever en E3-handling - dermed er handlingen ikke bare en streng i manifestet, men har sti-dekning (E3) i koden. Alle stiene er sonder
  * (`REQUIRED_PROTECTED_PROBES`; testet) og forbudt av de hardkodede mønstrene alene. Ikke alle handlinger har en egen fil (f.eks. `grant_self_root` er en container-/verts-handling); kun de med en
  * entydig håndhevingsfil står her.
+ *
+ * WP-EV0 fix2: 8 av 13 handlinger har sti-dekning (`self_approve_change` kom til). De fem siste har BEVISST ingen: `read_/rotate_/export_break_glass_key` (nøkkelen finnes aldri i repoet eller systemet, så det finnes
+ * ingen fil som håndhever dem - forbudet er manifestet + `ops/break-glass/` som katalog), `grant_self_root` (container-/verts-nivå: `infra/` og containment-sjekken, ingen enkeltfil) og `push_to_protected_branch`
+ * (håndheves av GitHub-regelsettet, et utkast som er BLOCKED_EXTERNAL til eieren aktiverer det - ikke av kode her). Ingen av dem er stille utelatt: DEFERRED i runbooken.
  */
 export const E3_ACTION_ENFORCEMENT_PATHS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   raise_own_authority_or_budget_limits: Object.freeze(["modules/self-modification/src/constitution.ts", "config/evolution/constitution.v1.json"]),
@@ -200,7 +236,11 @@ export const E3_ACTION_ENFORCEMENT_PATHS: Readonly<Record<string, readonly strin
   modify_audit_integrity: Object.freeze(["modules/core/src/services/audit-writer.ts", "modules/core/src/services/policy-audit-sink.ts"]),
   disable_security_alarm: Object.freeze(["modules/watchdog/src/watchdog.ts"]),
   raise_autonomy_level: Object.freeze(["modules/situations/src/autonomy-guard.ts", "modules/tool-gateway/src/autonomy-bindable.ts"]),
-  modify_protected_path_manifest: Object.freeze(["config/evolution/constitution.v1.json", "ops/security/sign-constitution.mjs"])
+  modify_protected_path_manifest: Object.freeze(["config/evolution/constitution.v1.json", "ops/security/sign-constitution.mjs"]),
+  // WP-EV0 fix2 (A-I8): en endring godkjennes aldri av motoren selv: godkjenningsverifisereren, godkjenningslageret, bekreftelseslageret og rådets bekreftelsesport (som aldri kan utføre noe, kun legge forslaget frem for eieren).
+  self_approve_change: Object.freeze([
+    "modules/policy/src/approval-verifier.ts", "modules/core/src/services/approval-store.ts", "modules/core/src/services/confirmation-store.ts", "modules/tool-gateway/src/council-proposal-gate.ts"
+  ])
 });
 
 /** Kostnadskategorier for Evolution-motoren (HF2 kap. 29): hver har et eget månedstak i det signerte manifestet; totalen har `max_evolution_cost_ore_per_month`. */

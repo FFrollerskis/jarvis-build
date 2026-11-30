@@ -181,7 +181,9 @@ describe("C: invarianter mellom hardkodede mønstre, sonder og signert manifest"
       // opprinnelige sondenavn som ikke samsvarer med en fil, beholdt: gulvet er monotont (en sonde fjernes aldri); de ekte navnene er sonder ved siden av
       "modules/policy/src/gateway.ts", "modules/core/src/db/migrations/001_init.sql", "docs/security/SECURITY_MODEL.md",
       // WP-EV0 fix1 (A-F2): filer som kan komme til (finnes ikke i repoet i dag) - sonden er der for at mønsteret ikke kan innsnevres, og manifestet må dekke dem før de dukker opp
-      ".mcp.json", ".npmrc", ".pnpmfile.cjs", ".gitattributes", ".gitmodules", ".git/config", ".claude/settings.json", ".husky/pre-commit", "apps/api/.env"
+      ".mcp.json", ".npmrc", ".pnpmfile.cjs", ".gitattributes", ".gitmodules", ".git/config", ".claude/settings.json", ".husky/pre-commit", "apps/api/.env",
+      // WP-EV0 fix2 (A-N4): gate-konfig som kan komme til (en rot-`.gitleaks.toml` eller `vitest.workspace.*` finnes ikke i repoet i dag)
+      ".gitleaks.toml", "gitleaks.toml", "vitest.workspace.ts", "vitest.workspace.json"
     ]);
     const missing = REQUIRED_PROTECTED_PROBES.filter((p) => !existsSync(new URL(p, ROOT)) && !ABSENT_OK.has(p));
     expect(missing).toEqual([]);

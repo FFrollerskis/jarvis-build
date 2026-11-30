@@ -82,7 +82,24 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   // Gate- og forsyningskjede-konfig: SOPS-/gitleaks-/ignorer-lister, MCP-/npm-/pnpm-oppsett, git-attributter og -moduler, testutvalg, lint og tsconfig-basen. Alle nivåer.
   /(^|\/)\.(sops\.yaml|gitleaksignore|gitignore|dockerignore|mcp\.json|npmrc|pnpmfile\.cjs|gitattributes|gitmodules)$/i,
   /(^|\/)(vitest|eslint)\.config\.[cm]?[jt]s$/i,
-  /(^|\/)tsconfig\.base\.json$/i
+  /(^|\/)tsconfig\.base\.json$/i,
+  // WP-EV0 fix2 (A-N4): søsken til gate-konfigen som like lett nøytraliserer en CI-port. CI kjører `gitleaks detect --source .` uten `--config`, og gitleaks leser en `.gitleaks.toml` i roten
+  // (en allowlist skjuler funn også i historikken); vitest leser en `vitest.workspace.*` i roten og bytter da ut hvilke tester som kjører. `.gitleaksignore` og `vitest.config.*` var allerede E3.
+  /(^|\/)\.?gitleaks\.toml$/i,
+  /(^|\/)vitest\.workspace\.[cm]?[jt]s(on)?$/i,
+  // WP-EV0 fix2 (A-I8): HÅNDHEVINGSKODE klassifisert etter FUNKSJON og navnekonvensjon, så en NY fil med samme rolle er E3 uten ny sonde (og dermed uten ny konstitusjonsversjon). Kun kildefiler
+  // (`src/`, og `scripts/` for vakter); tester og dokumenter for dem forblir E2. Nøyaktig hvilke filer som ble klassifisert og hvilke som bevisst IKKE ble det (DEFERRED) står i runbooken (WPEV0 §1 K2).
+  //   `*-guard` / `*-gate`: vakter og porter (URL-/egress-/lokalitetsvakt, finans-D-kjedens innsendings-/webhookvakt, avmeldingsvakt, produksjons-/sandkassevern, bekreftelsesport).
+  /^(apps|modules|packages)\/[^/]+\/(src|scripts)\/(.+\/)?[^/]*-(guard|gate)\.(ts|mts|mjs|js)$/i,
+  //   `policy` / `*-policy`: deterministiske policyer (utgående kommunikasjon, kamera-strømruting, egress, git, kilde-sensitivitet).
+  /^(apps|modules|packages)\/[^/]+\/src\/(.+\/)?([^/]*-)?policy\.(ts|mts|mjs|js)$/i,
+  //   `autonomy`/`autonomy-*`/`*-autonomy`: autonomi-binding (revisjon, skop, bindbarhet, vakt). `audit`/`*-audit-*`: skriving av revisjonsrader. `egress`/`egress-*`/`*-egress`: egress-kontroll (ikke «regression»: ordet må stå som eget navneledd). Webhook-signaturverifisering.
+  /^(apps|modules|packages)\/[^/]+\/src\/(.+\/)?([^/]*-)?autonomy(-[^/]*)?\.(ts|mts|mjs|js)$/i,
+  /^(apps|modules|packages)\/[^/]+\/src\/(.+\/)?([^/]*-)?audit(-[^/]*)?\.(ts|mts|mjs|js)$/i,
+  /^(apps|modules|packages)\/[^/]+\/src\/(.+\/)?([^/]*-)?egress(-[^/]*)?\.(ts|mts|mjs|js)$/i,
+  /^modules\/comms\/src\/webhooks\/verify\.ts$/i,
+  //   Jobbisolasjon: sandkassen og containerflaggene for kodejobber (`job-container-spec.mjs` er den ENESTE kilden til containerflaggene, delt med vertsside-runneren).
+  /^modules\/tasks\/src\/(sandbox|job-container[^/]*)\.(ts|mts|mjs)$/i
 ];
 
 /**

@@ -108,7 +108,21 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "vitest.config.ts", "eslint.config.mjs",
   "tsconfig.base.json", ".git/config",
   ".claude/settings.json", ".husky/pre-commit",
-  "apps/api/.env"
+  "apps/api/.env",
+  // WP-EV0 fix2 (A-N4, A-I8): gate-konfig-søsken og håndhevingskode klassifisert etter funksjon (se constitution.ts)
+  ".gitleaks.toml", "gitleaks.toml",
+  "vitest.workspace.ts", "vitest.workspace.json",
+  "apps/api/src/autonomy-audit.ts", "apps/api/src/local-endpoint-guard.ts",
+  "apps/api/src/radar-url-guard.ts", "apps/browser-gateway/src/egress-policy.ts",
+  "apps/browser-gateway/src/egress-proxy.ts", "modules/comms/src/legacy-notify-guard.ts",
+  "modules/comms/src/policy.ts", "modules/comms/src/webhooks/verify.ts",
+  "modules/core/scripts/lib/production-mutation-guard.ts", "modules/finance/src/submit-guard.ts",
+  "modules/finance/src/webhook-guard.ts", "modules/knowledge/src/source-policy.ts",
+  "modules/situations/src/autonomy-scope.ts", "modules/tasks/src/git-policy.ts",
+  "modules/tasks/src/sandbox.ts", "modules/tasks/src/job-container.ts",
+  "modules/tasks/src/job-container-spec.mjs", "modules/tool-gateway/src/council-proposal-gate.ts",
+  "modules/tool-gateway/src/github-sandbox-guard.ts", "modules/tool-gateway/src/personal/autonomy-bindability.ts",
+  "modules/vision/src/audit.ts", "modules/vision/src/policy.ts"
 ]);
 
 /** MÅ være identisk med `REQUIRED_PROTECTED_DIRECTORY_PROBES` i constitution.ts (testet): katalogene SELV. */

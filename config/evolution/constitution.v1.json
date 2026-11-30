@@ -343,6 +343,70 @@
     {
       "kind": "prefix",
       "value": ".husky/"
+    },
+    {
+      "kind": "basename",
+      "value": ".gitleaks.toml"
+    },
+    {
+      "kind": "basename",
+      "value": "gitleaks.toml"
+    },
+    {
+      "kind": "basename",
+      "value": "vitest.workspace.ts"
+    },
+    {
+      "kind": "basename",
+      "value": "vitest.workspace.json"
+    },
+    {
+      "kind": "suffix",
+      "value": "-guard.ts"
+    },
+    {
+      "kind": "suffix",
+      "value": "-gate.ts"
+    },
+    {
+      "kind": "suffix",
+      "value": "-policy.ts"
+    },
+    {
+      "kind": "basename",
+      "value": "policy.ts"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/autonomy-"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/situations/src/autonomy-"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/tool-gateway/src/personal/autonomy-"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/vision/src/audit.ts"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/browser-gateway/src/egress-"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/webhooks/verify.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tasks/src/sandbox.ts"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/tasks/src/job-container"
     }
   ],
   "budget_caps": {
