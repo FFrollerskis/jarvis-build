@@ -53,10 +53,11 @@ function def(overrides: Partial<ToolDefinition>, transport: ToolTransport): Tool
 
 class FakeNotifier implements ClassDNotifier {
   sent: ClassDNotification[] = [];
-  constructor(private readonly fail = false) {}
+  /** `fail`: `true` = standardfeil med tokenet, en streng = nøyaktig den feilteksten (f.eks. et token som krysser en kuttgrense). */
+  constructor(private readonly fail: boolean | string = false) {}
   ready() { return true; }
   async notify(n: ClassDNotification) {
-    if (this.fail) throw new Error(`telegram 502 ${TOKEN}`);
+    if (this.fail) throw new Error(typeof this.fail === "string" ? this.fail : `telegram 502 ${TOKEN}`);
     this.sent.push(n);
   }
 }
@@ -278,6 +279,40 @@ describe("GW10/GW11: klasse D-varsling som feiler (leverandørfeil med token) - 
     clean(health, "notifier-health");
     expect(health).toMatchObject({ state: "degraded" });
     expect(health?.detail).toContain(MARK);
+  });
+});
+
+describe("GW3/GW10 (audit-`reason` kuttes til 120 tegn): et token som KRYSSER kuttgrensen er skannet FØR kuttet", () => {
+  // `writeAudit` skanner `reason` selv, men et kutt FØR skanningen kan la 19 token-tegn stå igjen (under skannerens minstelengde på 20): halvtokenet slipper da gjennom audit-skanningen. Teksten under har tokenet fra tegn 102,
+  // så tegn 102-119 (19 tegn, inkl. de 12 første) ville stått igjen i `audit_events.reason` hvis `clipRedacted(…, 120)` var `….slice(0, 120)`.
+  const crossing = `${"x".repeat(100)} ${TOKEN}`;
+  it("tool.failed: en leverandørfeil `x…x <token>` gir en audit-`reason` uten token-rest (GW3)", async () => {
+    const t = new ScriptTransport();
+    const original = t.invoke.bind(t);
+    t.invoke = async (action: string) => { if (action === "mutate") throw new Error(crossing); return original(action); };
+    const g = gw(new FakeNotifier());
+    g.register(def({ tool_id: "fix1-cut-failed" }, t));
+    const r = await run(g, nextKey("f3x"), "fix1-cut-failed");
+    expect(r.ok).toBe(false);
+    clean(r, "result");
+    const rows = (await auditRows("fix1-cut-failed")).filter((a) => a.type === "tool.failed");
+    expect(rows.length).toBeGreaterThan(0);
+    clean(rows, "audit tool.failed (krysser 120)");
+    expect(String(rows[0]?.reason).length).toBeLessThanOrEqual(120);
+    expect(String(rows[0]?.reason).startsWith("x".repeat(100))).toBe(true); // resten av feilteksten er bevart
+  });
+  it("tool.class_d_notification_failed: en varselfeil `x…x <token>` gir en audit-`reason` uten token-rest (GW10)", async () => {
+    const t = new ScriptTransport();
+    const g = gw(new FakeNotifier(crossing));
+    g.register(def({ tool_id: "fix1-cut-notify" }, t));
+    const r = await run(g, nextKey("f10x"), "fix1-cut-notify");
+    expect(r.ok).toBe(true);
+    expect((r as { notified?: boolean }).notified).toBe(false);
+    const rows = (await auditRows("fix1-cut-notify")).filter((a) => a.type === "tool.class_d_notification_failed");
+    expect(rows.length).toBeGreaterThan(0);
+    clean(rows, "audit notify (krysser 120)");
+    expect(String(rows[0]?.reason).length).toBeLessThanOrEqual(120);
+    expect(String(rows[0]?.reason).startsWith("x".repeat(100))).toBe(true);
   });
 });
 
