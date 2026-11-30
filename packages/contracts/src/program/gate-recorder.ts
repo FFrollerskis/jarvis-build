@@ -167,7 +167,7 @@ function recordGateCore(input: RecordGateInput, reason: string, tookOverStaleLoc
     try {
       const st = lstatSync(abs);
       if (!st.isFile()) return fail("evidence_not_regular_file", "evidensen er ikke en vanlig fil (symlenker avvises)");
-      if (!isInsideRoot(input.root, abs)) return fail("evidence_not_regular_file", "evidensen ligger utenfor repoet (en symlenket mellomkatalog peker ut av det)");
+      if (!isInsideRoot(input.root, abs)) return fail("evidence_not_regular_file", "evidensstien inneholder en symlenke (en mellomkatalog peker et annet sted enn stien sier, utenfor eller innenfor repoet): symlenker avvises i hele stien");
       size = st.size;
     } catch {
       return fail("evidence_missing", `${path} finnes ikke`);

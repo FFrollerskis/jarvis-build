@@ -428,8 +428,8 @@ describe("M3: kontrakt-staleness uten `fingerprint --write` (reviewerens R14)", 
   });
 });
 
-describe("realpath-inneholdelse: en symlenket MELLOMKATALOG kan ikke peke evidensen ut av repoet (R06b)", () => {
-  it("isInsideRoot følger symlenker: innenfor, utenfor og ukjent sti", () => {
+describe("realpath-inneholdelse: en symlenket MELLOMKATALOG kan ikke peke evidensen et annet sted enn stien sier (R06b)", () => {
+  it("isInsideRoot følger symlenker: filen må ligge NØYAKTIG der stien sier (en symlenket mellomkatalog avvises, enten den peker ut av eller inn i repoet), og ukjent sti er utenfor", () => {
     const { root } = miniRepo();
     const outside = tmp();
     put(outside, "x.md", "x");
@@ -437,10 +437,26 @@ describe("realpath-inneholdelse: en symlenket MELLOMKATALOG kan ikke peke eviden
     symlinkSync(outside, join(root, "docs/ut"));
     symlinkSync(join(root, "contracts"), join(root, "docs/inn"));
     expect(isInsideRoot(root, join(root, "contracts/a.ts"))).toBe(true);
-    expect(isInsideRoot(root, join(root, "docs/inn/a.ts"))).toBe(true);
+    expect(isInsideRoot(root, join(root, "docs/inn/a.ts"))).toBe(false);
     expect(isInsideRoot(root, join(root, "docs/ut/x.md"))).toBe(false);
     expect(isInsideRoot(root, join(root, "finnes-ikke"))).toBe(false);
     expect(isInsideRoot(root, root)).toBe(true);
+  });
+
+  it("selve roten kan ligge bak en symlenke (den løses først), men en sti som går opp ut av roten er aldri innenfor", () => {
+    const base = tmp();
+    mkdirSync(join(base, "ekte", "under"), { recursive: true });
+    writeFileSync(join(base, "ekte", "y.md"), "y");
+    symlinkSync(join(base, "ekte"), join(base, "lenke"));
+    expect(isInsideRoot(join(base, "lenke"), join(base, "lenke", "y.md"))).toBe(true);
+    // stien må ligge under roten slik den er GITT (leksikalsk): en sti ved siden av en symlenket rot er utenfor, selv om den er den samme filen
+    expect(isInsideRoot(join(base, "lenke"), join(base, "ekte", "y.md"))).toBe(false);
+    expect(isInsideRoot(join(base, "ekte"), join(base, "ekte", "..", "ekte", "y.md"))).toBe(true);
+    expect(isInsideRoot(join(base, "ekte", "under"), join(base, "ekte", "y.md"))).toBe(false);
+    // selve overkatalogen til roten er utenfor (`..`), mens et filnavn som BARE starter med to punktum er en vanlig fil under roten
+    expect(isInsideRoot(join(base, "ekte", "under"), join(base, "ekte"))).toBe(false);
+    writeFileSync(join(base, "ekte", "..skjult.md"), "z");
+    expect(isInsideRoot(join(base, "ekte"), join(base, "ekte", "..skjult.md"))).toBe(true);
   });
 
   it("et søskenkatalog som deler PREFIKS med rota (repo-evil ved siden av repo) er utenfor", () => {
@@ -453,7 +469,7 @@ describe("realpath-inneholdelse: en symlenket MELLOMKATALOG kan ikke peke eviden
     expect(isInsideRoot(join(base, "repo"), join(base, "repo", "y.md"))).toBe(true);
   });
 
-  it("registreringen nekter evidens i en symlenket katalog som peker utenfor repoet, men godtar en som peker innenfor", () => {
+  it("registreringen nekter evidens i en symlenket katalog, enten den peker UTENFOR repoet eller (R06b, som reviewerens probe) til en annen katalog INNE i repoet", () => {
     const { root } = miniRepo();
     const outside = tmp();
     put(outside, "real.md", realEvidence());
@@ -461,16 +477,18 @@ describe("realpath-inneholdelse: en symlenket MELLOMKATALOG kan ikke peke eviden
     symlinkSync(outside, join(root, "docs/evidence"));
     const r = rec(root, { evidence_path: "docs/evidence/real.md" });
     expect(problem(r)).toBe("evidence_not_regular_file");
-    expect(!r.ok && r.detail).toContain("utenfor repoet");
+    expect(!r.ok && r.detail).toContain("symlenke");
 
     const m2 = miniRepo();
     put(m2.root, "lager/real.md", realEvidence());
     mkdirSync(join(m2.root, "docs"), { recursive: true });
     symlinkSync(join(m2.root, "lager"), join(m2.root, "docs/evidence"));
-    expect(problem(rec(m2.root, { evidence_path: "docs/evidence/real.md" }))).toBe("ok");
+    const inside = rec(m2.root, { evidence_path: "docs/evidence/real.md" });
+    expect(problem(inside)).toBe("evidence_not_regular_file");
+    expect(!inside.ok && inside.detail).toContain("symlenke");
   });
 
-  it("filleseren (hash og topptekst) gir null for filer utenfor repoet via symlenket katalog", () => {
+  it("filleseren (hash og topptekst) gir null for filer bak en symlenket katalog, utenfor eller innenfor repoet", () => {
     const { root } = miniRepo();
     const outside = tmp();
     put(outside, "real.md", realEvidence());
@@ -479,6 +497,13 @@ describe("realpath-inneholdelse: en symlenket MELLOMKATALOG kan ikke peke eviden
     const reader = makeFileReader(root);
     expect(reader.file_sha256("docs/evidence/real.md")).toBeNull();
     expect(reader.evidence_facts("docs/evidence/real.md")).toBeNull();
+    const m2 = miniRepo();
+    put(m2.root, "lager/real.md", realEvidence());
+    mkdirSync(join(m2.root, "docs"), { recursive: true });
+    symlinkSync(join(m2.root, "lager"), join(m2.root, "docs/evidence"));
+    expect(makeFileReader(m2.root).file_sha256("docs/evidence/real.md")).toBeNull();
+    expect(makeFileReader(m2.root).evidence_facts("docs/evidence/real.md")).toBeNull();
+    expect(makeFileReader(m2.root).file_sha256("lager/real.md")).not.toBeNull();
     const ok = makeFileReader(withEvidence().root);
     expect(ok.evidence_facts("docs/evidence/e1.md")).toMatchObject({ exit_kind: "code", exit_code: 0 });
     expect(ok.evidence_facts("docs/evidence/finnes-ikke.md")).toBeNull();

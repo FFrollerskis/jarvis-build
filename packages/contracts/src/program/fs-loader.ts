@@ -1,5 +1,5 @@
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync } from "node:fs";
-import { join, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ZodType } from "zod";
 import { parseEvidenceFacts, type EvidenceFacts } from "./evidence-header.ts";
 import type { Finding } from "./findings.ts";
@@ -244,14 +244,15 @@ export function collectRepoFacts(root: string, manifest: Manifest): RepoFacts {
 const HEADER_READ_BYTES = 65_536;
 
 /**
- * Ligger `abs` (etter at ALLE symlenker er fulgt, også mellomkataloger) innenfor repo-roten? `lstat` avviser bare at SELVE filen er en symlenke; en symlenket MELLOMKATALOG (`docs/evidence -> et annet sted`)
- * ville ellers latt oss lese og hashe filer utenfor repoet. En sti som ikke kan løses er utenfor.
+ * Ligger `abs` NØYAKTIG der den leksikalske stien sier, under repo-roten? `lstat` avviser bare at SELVE filen er en symlenke; en symlenket MELLOMKATALOG (`docs/evidence -> et annet sted`) ville ellers latt oss
+ * lese og hashe en fil fra et annet sted enn stien påstår, enten den peker ut av repoet eller til en annen katalog inni det (R06b). Derfor må realpath av `abs` være lik realpath av roten pluss den
+ * repo-relative stien: ingen symlenke i noen del av stien (selve roten kan ligge bak symlenker, den løses først). En sti som går opp ut av roten eller ikke kan løses er utenfor.
  */
 export function isInsideRoot(root: string, abs: string): boolean {
   try {
-    const r = realpathSync(root);
-    const a = realpathSync(abs);
-    return a === r || a.startsWith(r.endsWith(sep) ? r : `${r}${sep}`);
+    const rel = relative(resolve(root), resolve(abs));
+    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+    return realpathSync(abs) === join(realpathSync(root), rel);
   } catch {
     return false;
   }

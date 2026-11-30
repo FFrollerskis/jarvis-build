@@ -25,7 +25,7 @@ frosne minimumsregler og flertallsmønstre i manifestet (§5), feilkodenes gjent
 | `config/program/components/<id>.json` | **Én fil per komponent** (sharding: parallelle pakker berører ulike filer, ingen delt JSON å konflikte i). |
 | `config/program/gates/G01.json ... G17.json`, `config/program/orl/ORL0.json ... ORL5.json` | Portene og nivåene (tittel, eget bestå-kriterium, bundne komponenter, status, evidens, historikk). |
 | `config/program/baseline.json` | Kjente brudd. Kan bare krympe (§5). Tom i dag. |
-| `config/program/.<ID>.lock` | Midlertidig, eksklusiv lås mens en port eller en komponentskjerv skrives (`wx`; foreldet etter 60 s). Ligger utenfor `gates/`, `orl/` og `components/`, så lasteren aldri ser den. Ikke committet. |
+| `config/program/.<ID>.lock` | Midlertidig, eksklusiv lås mens en port eller en komponentskjerv skrives (`wx`; foreldet etter 60 s). Ligger utenfor `gates/`, `orl/` og `components/`, så lasteren aldri ser den. Ryddes når registreringen er ferdig, også ved feil; en drept prosess kan etterlate den (overtas da etter 60 s). Står **ikke** i `.gitignore` (delt fil, ikke endret her; se §11): en etterlatt låsfil skal aldri legges i en commit. |
 | `packages/contracts/src/program/*` | Skjema (Zod), SQL-lesing, skanner, baseline, porter, lasting, verktøy. **Ikke** eksportert fra `@jarvis/contracts`. |
 | `packages/contracts/scripts/program-index.ts` | Kommandolinjen (§3). |
 | `ops/acceptance/record-gate-evidence.mjs` | Inngang for porteregistrering (§6), samme mønster som `record-evidence.mjs`. |
@@ -83,6 +83,8 @@ komponent eier må kvitteres av eieren i `state_store.migrations` (som en ALTER)
   ACTIVE-regelen i læringstabeller og dekningsrotene. `manifestWeakenings` (kjørt av repo-testen) gir en melding for alt som svekker gulvet (regel fjernet eller mønster endret, flere tillatte eiere, et nytt unntak,
   krympet rot); å stramme inn er fritt. `ACTIVE` på en plan krever en `D-nnn` som finnes som rad i `docs/DECISIONS_AND_ASSUMPTIONS.md` (skjemaet nekter et dokument eller en plan-intern id).
   Det ene eksisterende unntaket er `commitments` hos `core.memory` (se §9).
+- **Eierskapsgulv (fiks 1, M5/D8):** `program-index-repo.test.ts` har gulv for EIDE tabeller (182), krevde migrasjoner (121), eide compose-tjenester (10) og dekkede kataloger (37) fra første fyll. En eier som fjernes fra en
+  skjerv feller testen også i report-modus (ellers ville `table_orphan` bare vært et nytt funn som ikke feiler), mens nye, uføre tabeller fra parallelle pakker ikke gjør det (de øker bare totalen). Øker tallene bevisst, løftes gulvene i samme commit.
 - **CI-kobling er en eierhandling** (ingen `.github/`-endring i denne pakken): legg `node --experimental-transform-types packages/contracts/scripts/program-index.ts report` til som steg, og
   `PROGRAM_INDEX_MODE=enforce` når eieren har besluttet håndhevelse. Testene `program-index-*.test.ts` kjører allerede med den vanlige vitest-kjøringen.
 
@@ -104,7 +106,7 @@ komponent eier må kvitteres av eieren i `state_store.migrations` (som en ALTER)
   Skanneren melder `gate_stale` / `gate_evidence_invalid`; tellingene i rapporten bruker den effektive statusen. Staleness er blind for bygde komponenter uten `contract.files`: derfor er en port bundet til en slik
   komponent et funn (`gate_bound_untracked_component`), og de fem gate-bundne uten (`core.identity`, `core.ledgers`, `ev.evolution-gates`, `ev.eval-lab`, `ev.self-model`) har nå kontraktfiler.
 - **Registrering:** `record-gate-evidence.mjs ... --write` legger til én `OperationalGateChanged`-nyttelast i `history` (append-only, ubrutt kjede) og setter `status`/`evidence_ref` i den ene filen
-  (atomisk skriving). Den nekter blant annet: uendret status, evidens utenfor `docs/evidence/` (også via en symlenket mellomkatalog som peker ut av repoet), symlenke, fil over 1 MB, evidens **eldre enn en bundet
+  (atomisk skriving). Den nekter blant annet: uendret status, evidens utenfor `docs/evidence/`, en symlenke i noen del av evidensstien (også en symlenket mellomkatalog, enten den peker ut av repoet eller til en annen katalog inni det: R06b), symlenke, fil over 1 MB, evidens **eldre enn en bundet
   komponents siste kontraktendring**, kontraktfiler som er endret uten oppdatert fingeravtrykk, og ORL-PASS der en forutsetning ikke står som PASS nå. Evidensfilens innhold er ubetrodd: kun den faste toppteksten leses.
 - **Samtidige registreringer (fiks 1, M1):** registreringen tar en eksklusiv lås per port (`config/program/.G01.lock`, `wx`) og leser port-filen på nytt rett før rename. En samtidig registrering av samme port nektes
   (`concurrent_registration`: lås tatt, midlertidig fil finnes, eller filen ble endret av en annen), aldri en stille tapt oppdatering. En lås eldre enn 60 s regnes som en avbrutt registrering og kan overtas (med en
@@ -129,7 +131,7 @@ komponent eier må kvitteres av eieren i `state_store.migrations` (som en ALTER)
 
 - **Lesing:** `fs-loader.ts` er den eneste modulen som leser filsystemet (kun vanlige filer, ingen symlenker, 1 MB-tak for JSON og 8 MB for hashede filer, kun repo-relative stier).
 - **Skriving:** kun `fingerprint-tool.ts` (komponentskjerver) og `gate-recorder.ts` (port-/nivåfiler): én fil per endring, validert mot skjemaet først, atomisk (midlertidig fil med `wx` + rename), under en eksklusiv lås
-  og med en re-lesing rett før rename (`file-lock.ts`). Port-id-en valideres mot `G01-G17`/`ORL0-ORL5` før den brukes i en sti. Evidens og kontraktfiler leses bare når `realpath` ligger innenfor repoet.
+  og med en re-lesing rett før rename (`file-lock.ts`). Port-id-en valideres mot `G01-G17`/`ORL0-ORL5` før den brukes i en sti. Evidens og kontraktfiler leses og hashes bare når hele stien er uten symlenker (`realpath` av filen er lik `realpath` av roten pluss den repo-relative stien; selve roten kan ligge bak en symlenke). Repoet har ingen sporede symlenker.
 - Ingen nettverk, ingen databasetilgang, ingen hemmeligheter, ingen runtime-flagg. Ingen personnavn eller selskapsnavn i dataene (offentlig repo); eier er en rolle.
 
 ## 9. Kjente grenser og DEFERRED
@@ -171,3 +173,4 @@ node --experimental-transform-types packages/contracts/scripts/program-index.ts 
 2. Forslag til tillegg i `docs/remediation/ADR-001-dokumenthierarki.md` og en D-tekst: programindeksen som eget, ikke-styrende dokument inntil HF6 §24 er adoptert.
 3. Forslag (ikke utført): legg `config/program/` til i selvmodifikasjonens forbudte stier, slik at selvendring ikke kan skrive til indeksen.
 4. Avklare de tre «commitment»-tabellene (§9) før den planlagte forpliktelseskomponenten bygges.
+5. Forslag (ikke utført, `.gitignore` er en delt fil): legg `config/program/.*.lock` i `.gitignore`, så en låsfil etter en drept registrering aldri kan havne i en commit.
