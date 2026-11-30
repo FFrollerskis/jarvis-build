@@ -215,12 +215,14 @@ describe("B: kjedeverifisering kjøres FØRST når hele kjeden er gitt (ChangeLe
     }
   });
 
-  it("B3: delvise rader (uten hash-feltene, f.eks. en filtrert liste) kan ikke kjedeverifiseres: chain_verified er false, og ingenting påstås - kalleren må gi hele kjeden for å stole på tilstanden", () => {
+  it("B3: delvise rader (uten hash-feltene, f.eks. en filtrert liste) kan ikke kjedeverifiseres: chain_verified er false, og tilstanden er ikke til å stole på - state_inconsistent:chain_unverified blokkerer alle trinn (WP-EV0 fix2, B-N8; tidligere: allowed uten markering)", () => {
     const partial: MigrationLedgerRow[] = chain(goodSpecs(2)).map(({ seq, change_id, change_class, decision, head_sha, evidence, at_text }) => ({ seq, change_id, change_class, decision, head_sha, evidence, at_text }));
     const state = migrationStateFromLedger(partial, "mig-1");
     expect(state.chain_verified).toBe(false);
     expect(state.steps).toHaveLength(2);
-    expect(validateMigrationState(state)).toEqual([]);
+    expect(validateMigrationState(state)).toEqual(["state_inconsistent:chain_unverified"]);
+    for (const phase of MIGRATION_PHASES) expect(evaluateMigrationStep(state, req(phase)).allowed, phase).toBe(false);
+    expect(reasonsOf(state, "backfill")).toEqual(["state_inconsistent:chain_unverified"]);
     // én rad uten hash blant hele rader gjør hele verifiseringen «ikke gjort» (aldri en delvis påstand)
     const mixed = chain(goodSpecs(2));
     const stripped = Object.fromEntries(Object.entries(mixed[1]!).filter(([key]) => key !== "prev_hash" && key !== "entry_hash")) as MigrationLedgerRow;
@@ -377,14 +379,15 @@ describe("D: aldri et kast - en misdannet tilstand eller forespørsel gir avvisn
       const request = { migration_id, phase: "expand", change_id, deploy_id, now, facts: GOOD } as unknown as MigrationStepRequest;
       let v: ReturnType<typeof evaluateMigrationStep> | undefined;
       expect(() => { v = evaluateMigrationStep(stateAt(0), request); }).not.toThrow();
-      const valid = migration_id === "mig-1" && canonical(change_id) && now === NOW_OK && (deploy_id === null || deploy_id === undefined || canonical(deploy_id));
+      // WP-EV0 fix2 (B-N9): ALLE faser krever en kanonisk deploy-id (null/undefined avvises også ved innføring av expand: et ført trinn uten deploy-id er en permanent `state_inconsistent`)
+      const valid = migration_id === "mig-1" && canonical(change_id) && now === NOW_OK && canonical(deploy_id);
       expect(v!.allowed, JSON.stringify({ migration_id, change_id, now, deploy_id })).toBe(valid);
       if (v!.allowed) allowedCount++;
       else rejectedCount++;
     }
-    // gyldige: migration_id «mig-1» (2 forekomster) × change_id (chg-new, x, mig-1) × nå (1) × deploy_id (null, undefined, dep-new, x, mig-1) = 30
-    expect(allowedCount).toBe(30);
-    expect(rejectedCount).toBe(13 ** 4 - 30);
+    // gyldige: migration_id «mig-1» (2 forekomster) × change_id (chg-new, x, mig-1) × nå (1) × deploy_id (dep-new, x, mig-1) = 18
+    expect(allowedCount).toBe(18);
+    expect(rejectedCount).toBe(13 ** 4 - 18);
   });
 });
 
@@ -435,5 +438,80 @@ describe("F: dokumentert kontrakt - forslagets paths/data_impact/deploy_id er P�
     expect(gate).toContain("`deploy_id`");
     expect(gate).toContain("ChangeLedger.all()");
     expect(proposal).toContain("KJØRES PÅ NYTT");
+  });
+});
+
+describe("G: WP-EV0 fix2 (B-N8) - en tilstand uten verifisert hash-kjede er ikke til å stole på: state_inconsistent:chain_unverified", () => {
+  const partialRows = (n: number): MigrationLedgerRow[] => chain(goodSpecs(n)).map(({ seq, change_id, change_class, decision, head_sha, evidence, at_text }) => ({ seq, change_id, change_class, decision, head_sha, evidence, at_text }));
+
+  it("G1: delvise rader (filtrert liste, rad uten hash-felt) gir chain_unverified for HVER fase - også for en ellers helt gyldig tilstand - og et eksplisitt `chain_verified: false` på en håndbygd tilstand likeså", () => {
+    for (const n of [1, 3, 5]) {
+      const state = migrationStateFromLedger(partialRows(n), "mig-1");
+      expect(state.chain_verified, `n=${n}`).toBe(false);
+      for (const phase of MIGRATION_PHASES) expect(reasonsOf(state, phase), `n=${n} ${phase}`).toContain("state_inconsistent:chain_unverified");
+    }
+    // tom, delvis liste: ingen rader å kjedeverifisere = tom hel kjede (verifisert); en liste uten hash-felt er ikke det
+    expect(migrationStateFromLedger([], "mig-1").chain_verified).toBe(true);
+    const mixed = chain(goodSpecs(2));
+    const stripped = Object.fromEntries(Object.entries(mixed[1]!).filter(([key]) => key !== "entry_hash")) as MigrationLedgerRow;
+    expect(validateMigrationState(migrationStateFromLedger([mixed[0]!, stripped], "mig-1"))).toEqual(["state_inconsistent:chain_unverified"]);
+    expect(validateMigrationState({ ...stateAt(2), chain_verified: false })).toEqual(["state_inconsistent:chain_unverified"]);
+  });
+
+  it("G2: kun nøyaktig `true` (eller et fravær av feltet, for en tilstand som ikke kommer fra registeret) er verifisert: false/null/tekst/tall/objekt er alle chain_unverified", () => {
+    for (const bad of [false, null, "true", "yes", 1, 0, {}, []]) {
+      expect(validateMigrationState({ ...stateAt(2), chain_verified: bad as never }), JSON.stringify(bad)).toEqual(["state_inconsistent:chain_unverified"]);
+      expect(evaluateMigrationStep({ ...stateAt(2), chain_verified: bad as never }, req("backfill")).allowed, JSON.stringify(bad)).toBe(false);
+    }
+    expect(validateMigrationState({ ...stateAt(2), chain_verified: true })).toEqual([]);
+    expect(validateMigrationState(stateAt(2))).toEqual([]); // håndbygd tilstand uten feltet: uendret (ren tilstandsmaskin)
+    expect(evaluateMigrationStep({ ...stateAt(2), chain_verified: true }, req("backfill")).allowed).toBe(true);
+  });
+
+  it("G3: en HEL, verifisert kjede er fortsatt `allowed`; en brutt kjede og ugyldige rader gir kun sin egen, mer presise årsak (ikke i tillegg chain_unverified)", () => {
+    const full = migrationStateFromLedger(chain(goodSpecs(2)), "mig-1");
+    expect(full.chain_verified).toBe(true);
+    expect(validateMigrationState(full)).toEqual([]);
+    expect(evaluateMigrationStep(full, req("backfill")).allowed).toBe(true);
+    const broken = migrationStateFromLedger(chain(goodSpecs(3)).map((r, i) => (i === 1 ? { ...r, subject: "endret" } : r)), "mig-1");
+    expect(validateMigrationState(broken)).toEqual(["state_inconsistent:ledger_chain_broken:2"]);
+    expect(validateMigrationState(migrationStateFromLedger([{ seq: "x" } as unknown as MigrationLedgerRow], "mig-1"))).toEqual(["state_inconsistent:ledger_row_invalid"]);
+  });
+});
+
+describe("H: WP-EV0 fix2 (B-N9) - hvert trinn MÅ ha en deploy-id ved innføring (ikke bare ved contract): det en forespørsel slipper gjennom gir alltid en konsistent tilstand", () => {
+  const NON_CONTRACT = MIGRATION_PHASES.filter((p) => p !== "contract");
+
+  it("H1: deploy_id null/undefined/tom/blank avvises for hver fase før contract med deploy_id_missing (tidligere: allowed, og tilstanden ble permanent state_inconsistent:deploy_id_missing)", () => {
+    NON_CONTRACT.forEach((phase) => {
+      const k = MIGRATION_PHASES.indexOf(phase);
+      for (const missing of [null, undefined, "", " ", "   "]) {
+        const v = evaluateMigrationStep(stateAt(k), req(phase, { deploy_id: missing as never }));
+        expect(v.allowed, `${phase}:${JSON.stringify(missing)}`).toBe(false);
+        expect(v.reasons, `${phase}:${JSON.stringify(missing)}`).toEqual(["deploy_id_missing"]);
+      }
+      expect(evaluateMigrationStep(stateAt(k), req(phase, { deploy_id: "dep-ny" })).allowed, phase).toBe(true);
+    });
+    // contract beholder sin egen årsak; ikke-kanoniske id-er likeså
+    expect(reasonsOf(stateAt(5), "contract", { deploy_id: null })).toEqual(["contract_deploy_missing"]);
+    expect(reasonsOf(stateAt(0), "expand", { deploy_id: "dep-x " })).toEqual(["deploy_id_not_canonical"]);
+  });
+
+  it("H2: konsistensegenskap: for hver fase og hver deploy-id-verdi gjelder `allowed` => tilstanden med trinnet lagt til er konsistent (validateMigrationState gir ingen funn)", () => {
+    const zeroWidthSpace = String.fromCodePoint(0x200b);
+    const fullwidthD = String.fromCodePoint(0xff44);
+    const deploys: unknown[] = [null, undefined, "", " ", "d", "D ", " d", "dep-ny", "dep-0", `${fullwidthD}ep-ny`, `x${zeroWidthSpace}`];
+    let allowed = 0;
+    for (let k = 0; k <= 5; k++) {
+      for (const deploy_id of deploys) {
+        const request = req(MIGRATION_PHASES[k]!, { deploy_id: deploy_id as never });
+        const verdict = evaluateMigrationStep(stateAt(k), request);
+        if (!verdict.allowed) continue;
+        allowed++;
+        const next: MigrationGateState = { ...stateAt(k), steps: [...stateAt(k).steps, { phase: request.phase, change_id: request.change_id, deploy_id: request.deploy_id, completed_at: request.now }] };
+        expect(validateMigrationState(next), `fase ${request.phase} deploy ${JSON.stringify(deploy_id)}`).toEqual([]);
+      }
+    }
+    expect(allowed).toBeGreaterThan(20);
   });
 });

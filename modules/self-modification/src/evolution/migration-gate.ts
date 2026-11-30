@@ -12,6 +12,7 @@ import { verifyChain, type ChangeLedgerRow } from "../change-ledger.ts";
  *   5. switch: kontrollert bytte av lesing/skriving (gammel vei beholdes);
  *   6. contract: destruktiv fjerning, SEPARAT E2-endring, i en ANNEN deploy enn kodebyttet, tidligst etter observasjonsvinduet (fra switch), med ferskt backup.
  * Kode-tilbakerulling er ikke data-tilbakerulling: derfor er destruktive trinn kun lov i contract, og aldri i samme deploy som et tidligere trinn.
+ * Hvert trinn er sin egen ENDRING (egen `change_id`) og har en deploy-id (påkrevd fra innføring av trinnet, fix2 B-N9); kun contract krever en EGEN deploy - de andre fasene kan gå ut i samme deploy.
  *
  * REN logikk: ingenting utføres, ingen I/O. Porten avgjør kun om et trinn FÅR gå videre til eier. Tilstanden utledes av det append-only endringsregisteret
  * (`migrationStateFromLedger`), ALDRI av forslaget. Faktaene (`MigrationFacts`) må komme fra deterministisk måling (SQL-skanning, testkjøring, metrikker) - ikke fra
@@ -85,6 +86,7 @@ export interface MigrationGateState {
   /**
    * Kun for tilstand bygget av `migrationStateFromLedger`: true = hele hash-kjeden ble verifisert først; false = radene var ikke hele rader (f.eks. en filtrert liste), så kjeden ble IKKE
    * verifisert. Utelatt = tilstanden er ikke bygget fra registeret. Den som skal STOLE på tilstanden må gi `ChangeLedger.all()`.
+   * FAIL-CLOSED (fix2, B-N8): alt annet enn nøyaktig `true` (eller et fravær av feltet) gir `state_inconsistent:chain_unverified` og blokkerer ALLE trinn.
    */
   chain_verified?: boolean;
 }
@@ -94,7 +96,10 @@ export interface MigrationStepRequest {
   phase: MigrationPhase;
   /** Den NYE endringen som skal utføre trinnet (ikke en tidligere trinns id). */
   change_id: string;
-  /** Deployen trinnet går inn i. contract krever en egen, ny deploy. En PÅSTAND fra forslaget: verifiser mot den faktiske utrullingen ved utførelse. */
+  /**
+   * Deployen trinnet går inn i. PÅKREVD (kanonisk, ikke-tom) for ALLE faser (`deploy_id_missing`; fix2, B-N9): `null` avvises (typen tillater det kun så avvisningen kan skje med en årsak). contract krever i tillegg
+   * en egen, ny deploy (de andre fasene kan dele deploy). En PÅSTAND fra forslaget: verifiser mot den faktiske utrullingen ved utførelse.
+   */
   deploy_id: string | null;
   /** Nå, ISO-8601 UTC. */
   now: string;
@@ -163,6 +168,12 @@ export function validateMigrationState(state: MigrationGateState): string[] {
   if (integrity !== undefined) {
     if (!Array.isArray(integrity)) issues.push("state_inconsistent:integrity_malformed");
     else for (const entry of integrity as unknown[]) issues.push(typeof entry === "string" && entry.startsWith("state_inconsistent:") ? entry : "state_inconsistent:integrity_entry_invalid");
+  }
+  // WP-EV0 fix2 (B-N8): en tilstand bygget av registeret der hash-kjeden IKKE ble verifisert (delvise/filtrerte rader: `chain_verified !== true`) er ikke til å stole på - kun et fravær av feltet
+  // (en håndbygd tilstand som ikke kommer fra registeret) og nøyaktig `true` er verifisert. En brutt kjede og ugyldige rader har allerede en mer presis årsak (`ledger_chain_broken`/`ledger_row_invalid`).
+  const chainVerified = st["chain_verified"];
+  if (chainVerified !== undefined && chainVerified !== true && !issues.some((i) => i.startsWith("state_inconsistent:ledger_chain_broken:") || i === "state_inconsistent:ledger_row_invalid")) {
+    issues.push("state_inconsistent:chain_unverified");
   }
   const steps = st["steps"];
   if (!Array.isArray(steps)) {
@@ -279,7 +290,12 @@ function evaluate(state: MigrationGateState, request: MigrationStepRequest): Mig
   else if (facts.destructive === true && phase !== "contract") reasons.push("destructive_before_contract");
 
   const deployId: unknown = request.deploy_id;
-  if (phase !== "contract" && deployId !== null && deployId !== undefined && !isCanonicalMigrationId(deployId)) reasons.push("deploy_id_not_canonical");
+  // WP-EV0 fix2 (B-N9): ALLE faser krever en kanonisk deploy-id ved innføring (contract har sin egen kontroll under: egen deploy). Tidligere ble `null` godtatt før contract, mens et FØRT trinn uten deploy-id gir en
+  // permanent `state_inconsistent:deploy_id_missing:<i>` - det porten slipper gjennom skal alltid gi en konsistent tilstand (testet som egenskap).
+  if (phase !== "contract") {
+    if (typeof deployId !== "string" || deployId.trim() === "") reasons.push("deploy_id_missing");
+    else if (!isCanonicalMigrationId(deployId)) reasons.push("deploy_id_not_canonical");
+  }
 
   switch (phase) {
     case "expand":

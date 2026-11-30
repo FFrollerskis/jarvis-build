@@ -148,4 +148,25 @@ describe("C: telling fra ekte endringsregister", () => {
     const tomorrow = new BudgetLock(CAPS, ledger, fixed(new Date(Date.now() + 36 * 3600_000).toISOString()));
     expect(await tomorrow.checkAutoMerge()).toMatchObject({ allowed: true, used: 0 });
   });
+
+  it("C4: (WP-EV0 fix2, B-N6) en FREMTIDSDATERT rad (rå INSERT med `at` = år 2999, slik app-rollen kan skrive den, migrasjon 075) forgifter ikke tellingen: den teller verken i dag, i morgen eller om 400 dager", async () => {
+    const ledger = new ChangeLedger(appPool);
+    const dayStart = startOfUtcDay(new Date());
+    const before = await ledger.countSince(dayStart, ["merged"], ["E0", "E1"]);
+    for (let i = 0; i < 3; i++) {
+      await appPool.query(
+        `INSERT INTO evolution_change_ledger (change_id, change_class, decision, constitution_digest, subject, paths, branch, head_sha, evidence, recorded_by, at)
+         VALUES ($1, 'E1', 'merged', $2, 's', ARRAY['x'], 'b', $3, $4, 'forger', '2999-01-01T00:00:00Z'::timestamptz)`, [`fut-${i}`, DIGEST, SHA, JSON.stringify({ ci_green: true })]
+      );
+    }
+    expect(await ledger.countSince(dayStart, ["merged"], ["E0", "E1"])).toBe(before);
+    expect(await ledger.countSince("1970-01-01T00:00:00Z", ["merged"], ["E0", "E1"])).toBe(before);
+    for (const days of [1.5, 400]) {
+      const lock = new BudgetLock(CAPS, ledger, fixed(new Date(Date.now() + days * 86_400_000).toISOString()));
+      expect(await lock.checkAutoMerge(), `+${days} døgn`).toMatchObject({ allowed: true, used: 0 });
+    }
+    // og kontrollen: en vanlig rad (at = nå) teller fortsatt, også rett etter at den ble skrevet
+    await ledger.append(entry("c4-normal", "E1", "merged"));
+    expect(await ledger.countSince(dayStart, ["merged"], ["E0", "E1"])).toBe(before + 1);
+  });
 });

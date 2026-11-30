@@ -11,6 +11,10 @@ import type { LedgerDecision } from "./change-ledger.ts";
  * `allowed: true`, selv om de til sammen overskrider taket (TOCTOU). Kalleren (målekoden/utføreren som skriver forbruket) MÅ derfor serialisere «sjekk -> utfør -> registrer» pr. grense (f.eks. én
  * kø eller en lås rundt hele sekvensen) - eller bruke en atomisk «legg til hvis under taket» når den finnes (`appendWithinCap`, DEFERRED til WP-EV0b). Testet: se `ev0-budget-lock-usage.test.ts` (F).
  *
+ * REGISTERETS `at` (WP-EV0 fix2, B-N6): tellerne for auto-merge, deploy og eier-forslag bygger på `at` i endringsregisteret, og `at` kan i dag settes av app-rollen (migrasjon 075; egen pakke SEC3). `ChangeLedger.countSince` teller
+ * derfor høyst til NÅ (`at <= clock_timestamp()`): en fremtidsdatert rad forgifter ikke vinduene (ellers permanent `budget_exhausted`, og registeret er append-only). En BAKDATERT rad telles ikke i dagens vindu (undertelling;
+ * fail-open, krever en skriver med app-rollen): kun SEC3/EV0b (`at` satt av databasen) lukker det. Låsen er derfor et vern mot en feilkonfigurert eller feilende motor, ikke en grense mot en som kan skrive direkte i registeret.
+ *
  * HARDE TAK: effektiv grense = `min(manifestets tak, BUDGET_HARD_CEILINGS)`. Selv en håndbygd lås (konstruktøren tar hvilke `BudgetCaps` som helst) kan aldri tillate mer enn det harde taket i koden.
  *
  * FAIL-CLOSED (WP-EV0): alt som ikke kan måles trygt er «ikke tillatt» (`budget_check_failed`): databasefeil, ugyldig klokke, manglende forbruksregister, ugyldige tak

@@ -305,7 +305,8 @@ describe("H: tilstanden utledes av endringsregisteret (aldri av forslaget)", () 
     ];
     const state = migrationStateFromLedger(rows, "mig-1");
     expect(state.steps.map((s) => s.phase)).toEqual(["compatible_code"]);
-    expect(validateMigrationState(state)[0]).toBe("state_inconsistent:phase_order:0:compatible_code");
+    // (radene her er delvise, så kjeden er heller ikke verifisert: `chain_unverified` kommer i tillegg, fix2 B-N8)
+    expect(validateMigrationState(state)).toContain("state_inconsistent:phase_order:0:compatible_code");
   });
 
   it("H3: ingen rader gir en tom (ny) migrasjon der expand er eneste lovlige første trinn", () => {
@@ -385,6 +386,15 @@ describe("I: forslagsvalideringen kjører porten for ALLE skjemaendringer (fail-
     const v = validateProposal(proposal({ migration: { migration_id: "mig-1", phase: "expand", deploy_id: null, facts: { destructive: false } } }), constitution, ctx(fresh));
     expect(v.decision).toBe("rejected");
     expect(v.reasons).toContain("migration_gate:expand_not_compatible_with_old_code");
+  });
+
+  it("I5b: et forslag uten deploy-id (null) avvises med migration_gate:deploy_id_missing også for expand (WP-EV0 fix2, B-N9: et ført trinn uten deploy-id er en permanent state_inconsistent); med deploy-id og gyldige fakta går det til eier", () => {
+    const without = validateProposal(proposal({ migration: { migration_id: "mig-1", phase: "expand", deploy_id: null, facts: { ...GOOD } } }), constitution, ctx(fresh));
+    expect(without.decision).toBe("rejected");
+    expect(without.reasons).toContain("migration_gate:deploy_id_missing");
+    const withDeploy = validateProposal(proposal({ migration: { migration_id: "mig-1", phase: "expand", deploy_id: "dep-1", facts: { ...GOOD } } }), constitution, ctx(fresh));
+    expect(withDeploy.reasons.filter((r) => r.startsWith("migration"))).toEqual([]);
+    expect(withDeploy.decision).toBe("needs_owner");
   });
 
   it("I6: en destruktiv påstand i ikke-contract-fase avvises; migrasjonstrinn ugyldig skjema (ukjent fase) avvises som E3", () => {

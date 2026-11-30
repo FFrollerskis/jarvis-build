@@ -1032,4 +1032,21 @@ describe("L: budsjettlås for automatiske merger (EV-0, D-409)", () => {
     const row = await appPool.query("SELECT status FROM self_modification_requests WHERE request_id=$1", [requestId]);
     expect(row.rows[0].status).toBe("pending_ci");
   });
+
+  it("L6: (WP-EV0 fix2, B-N10) feilet telling varsles som en FEILET sjekk, ikke som «døgngrensen er nådd (null/5)»; revisjonen sier budget_check_failed med used null - og en nådd grense har fortsatt den gamle teksten", async () => {
+    const requestId = await insertRequest();
+    const broken = { countSince: async () => { throw new Error("db nede"); } };
+    const ledger = new ChangeLedger(appPool);
+    const { service, notified } = buildService({ changeLedger: { ledger, constitutionDigest: DIGEST }, budgetLock: new BudgetLock(caps(5), broken) });
+    await service.sweepPendingRequests();
+    await service.sweepPendingRequests();
+    const texts = notified.filter((t) => t.includes(requestId));
+    expect(texts).toHaveLength(1); // fortsatt ÉN gang
+    expect(texts[0]).toContain("budsjettsjekken");
+    expect(texts[0]).toContain("feilet");
+    expect(texts[0]).not.toMatch(/null|nådd|døgngrensen|\d\/\d/);
+    const audit = await adminPool.query(
+      "SELECT decision, reason, payload->'used' AS used, payload->>'limit' AS lim FROM audit_events WHERE type = 'self_modification.merge_blocked' AND payload->>'request_id' = $1", [requestId]);
+    expect(audit.rows).toEqual([{ decision: "DENY", reason: "budget_check_failed", used: null, lim: "5" }]);
+  });
 });
