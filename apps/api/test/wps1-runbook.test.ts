@@ -298,9 +298,32 @@ describe("E: statusord og personvern", () => {
     expect(RUNBOOK).toContain("`DEFERRED`");
   });
 
+  // A-L4 (fiks-runde 1): repoet er OFFENTLIG. Navnene som aldri skal stå i en runbook eller en S1-fil (eierens fornavn, firmanavn og GitHub-konto) bygges SAMMENSATT ved kjøring av fragmenter, så selve testkilden ikke
+  // inneholder dem som bokstaver (en regex-literal med navnet var selv et personvernbrudd).
+  const FORBIDDEN_NAMES: readonly RegExp[] = [["to", "bias"], ["ts", "work", "flow"], ["ffr", "oller", "skis"]].map((parts) => new RegExp(parts.join(""), "i"));
+
   it("ingen e-postadresser, personnavn eller kontoer (repoet er offentlig)", () => {
     expect(RUNBOOK).not.toMatch(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
-    for (const forbidden of [/tobias/i, /tsworkflow/i, /ffrollerskis/i]) expect(RUNBOOK).not.toMatch(forbidden);
+    expect(FORBIDDEN_NAMES).toHaveLength(3);
+    for (const forbidden of FORBIDDEN_NAMES) expect(RUNBOOK).not.toMatch(forbidden);
     expect(RUNBOOK).not.toMatch(/\bhttps?:\/\/(?!<)[^\s`)]*\.ts\.net/);
+  });
+
+  it("A-L4: ingen WP-S1-testfil eller -kildefil (og heller ikke denne testen) har navnene som bokstaver: de er bygget sammensatt, aldri skrevet ut", () => {
+    const dirs = ["apps/api/test", "modules/core/test", "modules/tool-gateway/test", "packages/contracts/test"];
+    const files: string[] = [];
+    for (const dir of dirs) {
+      for (const f of readdirSync(fileURLToPath(new URL(`../../../${dir}`, import.meta.url)))) {
+        if (/^wps1-.*\.ts$/.test(f) || f === "stepup-binding.test.ts" || f === "device-kind.test.ts") files.push(`${dir}/${f}`);
+      }
+    }
+    // Kun filer som WP-S1 har LAGT TIL (eldre filer fra main kan ha omtaler som ikke er denne pakkens og er ikke dette testens sak).
+    files.push(
+      "apps/api/test/support/stepup-gate-ast.ts", "packages/contracts/src/device-kind.ts", "packages/contracts/src/stepup-binding.ts",
+      "modules/core/src/db/migrations/149_device_kind_channel_binding.sql", "docs/runbooks/WPS1_STEPUP_CHANNEL_BINDING.md"
+    );
+    expect(files.length).toBeGreaterThan(20); // fant faktisk testfilene (ikke en tom liste)
+    expect(files).toContain("apps/api/test/wps1-runbook.test.ts");
+    for (const file of files) for (const forbidden of FORBIDDEN_NAMES) expect(source(file), `${file} må ikke inneholde et personnavn, firmanavn eller en konto`).not.toMatch(forbidden);
   });
 });
