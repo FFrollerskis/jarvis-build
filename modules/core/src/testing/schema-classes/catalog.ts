@@ -18,7 +18,7 @@ export interface CatalogRelation {
   readonly owner: string;
   readonly ownerIsSuperuser: boolean;
   readonly ownerBypassRls: boolean;
-  /** Runtime-rollen er eieren eller medlem av eierrollen (arver eierskapets rettigheter). */
+  /** Runtime-rollen ELLER et medlem av den er eieren eller medlem av eierrollen (arver eierskapets rettigheter). */
   readonly runtimeIsOwnerMember: boolean;
   readonly rlsEnabled: boolean;
   readonly rlsForced: boolean;
@@ -33,7 +33,7 @@ export interface CatalogColumn {
   readonly hasDefault: boolean;
   readonly generated: boolean;
   readonly identity: boolean;
-  /** Effektiv kolonnerettighet for runtime-rollen (tabell- eller kolonne-GRANT, inkl. PUBLIC/arvede). */
+  /** Effektiv kolonnerettighet for runtime-rollen ELLER et medlem av den (tabell- eller kolonne-GRANT, inkl. PUBLIC/arvede og direkte GRANT til et medlem). */
   readonly runtime: { readonly select: boolean; readonly insert: boolean; readonly update: boolean; readonly references: boolean };
 }
 
@@ -54,7 +54,7 @@ export interface CatalogPolicy {
   readonly permissive: boolean;
   readonly command: PolicyCommand;
   readonly roles: readonly string[];
-  /** Policyen gjelder for runtime-rollen (PUBLIC, rollen selv eller en rolle den er medlem av). */
+  /** Policyen gjelder for runtime-rollen ELLER et medlem av den (PUBLIC, rollen selv, et medlem, eller en rolle noen av dem er medlem av). */
   readonly appliesToRuntime: boolean;
   readonly using: string | null;
   readonly withCheck: string | null;
@@ -131,8 +131,9 @@ export interface Catalog {
    * en sesjon som er medlem av en BYPASSRLS-rolle kan `SET ROLE` til den og omgå RLS. Selve runtime-rollen og dens medlemmer er ikke med (de sjekkes for seg).
    */
   readonly runtimeParents: readonly CatalogRole[];
+  /** Runtime-rollen eller et medlem av den kan opprette objekter i `public`. */
   readonly runtimeCanCreateInPublic: boolean;
-  /** Runtime-rollen har CREATE på databasen (kan opprette egne skjemaer/objekter). */
+  /** Runtime-rollen eller et medlem av den har CREATE på databasen (kan opprette egne skjemaer/objekter). */
   readonly runtimeCanCreateInDatabase: boolean;
   /** DEFINER-rollens (`jarvis_definer`) faktiske tilgang per tabell (kun tabeller der den har minst ett privilegium eller en policy). Blast radius for SECURITY DEFINER-funksjonene. */
   readonly definerRole: string;
@@ -157,19 +158,51 @@ const squash = (expr: string | null): string => (expr === null ? "-" : expr.repl
 /**
  * Leser katalogen. Utenfor `pg_catalog`/`information_schema`/toast/temp. Kun SELECT.
  * Utvidelses-eide RELASJONER er med (en utvidelse kan legge en visning/tabell i `public` som runtime-rollen får lese; reviewer T20): de lintes som alt annet.
- * Utvidelses-eide FUNKSJONER utelates (utvidelsens egen kode er ikke migrasjonenes SECURITY DEFINER-flate).
+ * Utvidelses-eide RUTINER er også med (en SECURITY DEFINER-funksjon levert av eller gjort til medlem av en extension må stå på allowlisten som alle andre; M83).
  */
 export async function extractCatalog(db: Queryable, options: ExtractOptions = {}): Promise<Catalog> {
   const runtime = options.runtimeRole ?? "jarvis_app";
   const sysSchemas = `n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp%'`;
   const roleExists = (await db.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [runtime])).rows.length > 0;
-  // Uten runtime-rolle kan has_*_privilege($1, ...) ikke kalles (feiler på ukjent rolle): bruk en rolle som aldri har rettigheter.
-  const params: unknown[] = roleExists ? [runtime] : [];
+
+  const roleCols = "r.rolname::text AS name, r.rolcanlogin AS can_login, r.rolsuper AS super, r.rolbypassrls AS bypass, r.rolcreatedb AS create_db, r.rolcreaterole AS create_role, r.rolreplication AS repl";
+  const toRole = (r: Record<string, unknown>): CatalogRole => ({
+    name: str(r["name"]),
+    canLogin: bool(r["can_login"]),
+    superuser: bool(r["super"]),
+    bypassRls: bool(r["bypass"]),
+    createDb: bool(r["create_db"]),
+    createRole: bool(r["create_role"]),
+    replication: bool(r["repl"])
+  });
+  // MEDLEMMER av runtime-rollen (rekursivt over pg_auth_members; `pg_has_role(superbruker, ...)` er alltid sant og ville gitt falske treff for `postgres`).
+  // Produksjonsrollen (`jarvis_runtime`, `ensureRuntimeRole`) er et LOGIN-medlem av gruppe-rollen `jarvis_app`: det er den som faktisk kobler til. Privilegier, eierskap og policyer må derfor
+  // evalueres for gruppe-rollen OG ALLE medlemmene (union): en direkte GRANT/eierskap/policy/CREATE til et medlem (f.eks. en manuell `GRANT ... TO jarvis_runtime`) er ellers usynlig.
+  let runtimeMembers: CatalogRole[] = [];
+  if (roleExists) {
+    const memberRows = (
+      await db.query(
+        `WITH RECURSIVE m(member) AS (
+           SELECT am.member FROM pg_auth_members am WHERE am.roleid = (SELECT oid FROM pg_roles WHERE rolname = $1)
+           UNION
+           SELECT am.member FROM pg_auth_members am JOIN m ON am.roleid = m.member
+         )
+         SELECT ${roleCols} FROM pg_roles r WHERE r.oid IN (SELECT member FROM m) ORDER BY 1`,
+        [runtime]
+      )
+    ).rows;
+    runtimeMembers = memberRows.map(toRole);
+  }
+  const runtimeNames: string[] = roleExists ? [runtime, ...runtimeMembers.map((m) => m.name)] : [];
+  // Uten runtime-rolle kan has_*_privilege(rolle, ...) ikke kalles (feiler på ukjent rolle): bruk en rolle som aldri har rettigheter.
+  const params: unknown[] = roleExists ? [runtimeNames] : [];
+  /** Sant hvis predikatet holder for MINST EN runtime-identitet (gruppe-rollen eller et medlem); `rt.role` er rollenavnet. Alltid usant uten runtime-rolle. */
+  const anyRuntime = (predicate: string): string => (roleExists ? `EXISTS (SELECT 1 FROM unnest($1::name[]) AS rt(role) WHERE ${predicate})` : "false");
 
   const relationRows = (
     await db.query(
       `SELECT n.nspname AS schema, c.relname AS name, c.relkind::text AS kind, o.rolname::text AS owner, o.rolsuper AS owner_super, o.rolbypassrls AS owner_bypass,
-              ${roleExists ? "pg_has_role($1::name, c.relowner, 'MEMBER')" : "false"} AS runtime_is_owner_member, c.relrowsecurity AS rls, c.relforcerowsecurity AS forced
+              ${anyRuntime("pg_has_role(rt.role, c.relowner, 'MEMBER')")} AS runtime_is_owner_member, c.relrowsecurity AS rls, c.relforcerowsecurity AS forced
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_roles o ON o.oid = c.relowner
         WHERE c.relkind IN ('r','p','v','m','f') AND ${sysSchemas}
         ORDER BY 1, 2`,
@@ -188,7 +221,7 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
     rlsForced: bool(r["forced"])
   }));
 
-  const priv = (fn: string, priv: string, col = false): string => (roleExists ? `${fn}($1::name, ${col ? "c.oid, a.attnum" : "c.oid"}, '${priv}')` : "false");
+  const priv = (fn: string, priv: string, col = false): string => anyRuntime(`${fn}(rt.role, ${col ? "c.oid, a.attnum" : "c.oid"}, '${priv}')`);
   const columnRows = (
     await db.query(
       `SELECT c.relname AS tbl, a.attnum AS position, a.attname::text AS name, format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull AS not_null, a.atthasdef AS has_default,
@@ -238,7 +271,7 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
     await db.query(
       `SELECT c.relname AS tbl, p.polname::text AS name, p.polpermissive AS permissive, p.polcmd::text AS cmd,
               ARRAY(SELECT CASE WHEN r = 0 THEN 'public' ELSE (SELECT rolname::text FROM pg_roles WHERE oid = r) END FROM unnest(p.polroles) r ORDER BY 1)::text[] AS roles,
-              ${roleExists ? "(0 = ANY (p.polroles) OR EXISTS (SELECT 1 FROM unnest(p.polroles) r WHERE r <> 0 AND pg_has_role($1::name, r, 'MEMBER')))" : "(0 = ANY (p.polroles))"} AS applies,
+              ${roleExists ? `(0 = ANY (p.polroles) OR EXISTS (SELECT 1 FROM unnest(p.polroles) r WHERE r <> 0 AND ${anyRuntime("pg_has_role(rt.role, r, 'MEMBER')")}))` : "(0 = ANY (p.polroles))"} AS applies,
               pg_get_expr(p.polqual, p.polrelid) AS using_expr, pg_get_expr(p.polwithcheck, p.polrelid) AS check_expr
          FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE ${sysSchemas} ORDER BY 1, 2`,
@@ -348,7 +381,7 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
     await db.query(
       `SELECT p.oid::regprocedure::text AS signature, n.nspname::text AS schema, o.rolname::text AS owner, o.rolsuper AS owner_super, o.rolbypassrls AS owner_bypass, p.prosecdef AS secdef,
               COALESCE(p.proconfig, '{}'::text[]) AS config, has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec,
-              ${roleExists ? "has_function_privilege($1::name, p.oid, 'EXECUTE')" : "false"} AS runtime_exec
+              ${anyRuntime("has_function_privilege(rt.role, p.oid, 'EXECUTE')")} AS runtime_exec
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles o ON o.oid = p.proowner
         WHERE ${sysSchemas} AND p.prokind IN ('f','p')
         ORDER BY 1`,
@@ -367,37 +400,13 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
     runtimeExecute: bool(r["runtime_exec"])
   }));
 
-  const roleCols = "r.rolname::text AS name, r.rolcanlogin AS can_login, r.rolsuper AS super, r.rolbypassrls AS bypass, r.rolcreatedb AS create_db, r.rolcreaterole AS create_role, r.rolreplication AS repl";
-  const toRole = (r: Record<string, unknown>): CatalogRole => ({
-    name: str(r["name"]),
-    canLogin: bool(r["can_login"]),
-    superuser: bool(r["super"]),
-    bypassRls: bool(r["bypass"]),
-    createDb: bool(r["create_db"]),
-    createRole: bool(r["create_role"]),
-    replication: bool(r["repl"])
-  });
   let runtimeRoleRecord: CatalogRole | null = null;
-  let runtimeMembers: CatalogRole[] = [];
   let runtimeParents: CatalogRole[] = [];
   let runtimeCanCreateInPublic = false;
   let runtimeCanCreateInDatabase = false;
   if (roleExists) {
     const roleRows = (await db.query(`SELECT ${roleCols} FROM pg_roles r WHERE r.rolname = $1`, [runtime])).rows;
     runtimeRoleRecord = roleRows[0] === undefined ? null : toRole(roleRows[0]);
-    // Rekursiv medlemsliste over pg_auth_members: `pg_has_role(superbruker, ...)` er alltid sant og ville gitt falske treff for `postgres`.
-    const memberRows = (
-      await db.query(
-        `WITH RECURSIVE m(member) AS (
-           SELECT am.member FROM pg_auth_members am WHERE am.roleid = (SELECT oid FROM pg_roles WHERE rolname = $1)
-           UNION
-           SELECT am.member FROM pg_auth_members am JOIN m ON am.roleid = m.member
-         )
-         SELECT ${roleCols} FROM pg_roles r WHERE r.oid IN (SELECT member FROM m) ORDER BY 1`,
-        [runtime]
-      )
-    ).rows;
-    runtimeMembers = memberRows.map(toRole);
     // Foreldre: oppover fra runtime-rollen OG fra alle medlemmene (innloggingsrollen er et medlem; den kan være medlem av en BYPASSRLS-rolle i tillegg).
     // Leser kun `member`/`roleid` (finnes i alle PG-versjoner): `inherit_option`/`set_option` (PG 16+) ignoreres med vilje - NOINHERIT og SET-only medlemskap teller også.
     const parentRows = (
@@ -416,9 +425,10 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
       )
     ).rows;
     runtimeParents = parentRows.map(toRole);
-    const schemaRows = (await db.query("SELECT has_schema_privilege($1::name, 'public', 'CREATE') AS can_create", [runtime])).rows;
+    // CREATE på `public`/databasen for gruppe-rollen ELLER et medlem (en direkte GRANT til innloggingsrollen er like farlig).
+    const schemaRows = (await db.query(`SELECT ${anyRuntime("has_schema_privilege(rt.role, 'public', 'CREATE')")} AS can_create`, [runtimeNames])).rows;
     runtimeCanCreateInPublic = bool(schemaRows[0]?.["can_create"]);
-    const databaseRows = (await db.query("SELECT has_database_privilege($1::name, current_database(), 'CREATE') AS can_create", [runtime])).rows;
+    const databaseRows = (await db.query(`SELECT ${anyRuntime("has_database_privilege(rt.role, current_database(), 'CREATE')")} AS can_create`, [runtimeNames])).rows;
     runtimeCanCreateInDatabase = bool(databaseRows[0]?.["can_create"]);
   }
 

@@ -255,6 +255,16 @@ const MUTANTS: Mutant[] = [
   { id: "M52", desc: "runtime-rollen kan opprette objekter/skjemaer i databasen (GRANT CREATE ON DATABASE)", sql: () => "GRANT CREATE ON DATABASE jarvis_strict TO jarvis_app", lint: [{ rule: "runtime_create_in_database", table: () => null, detail: "jarvis_app" }] },
   { id: "M53", desc: "utvidelses-eid visning (pg_buffercache) gitt til runtime-rollen: extension-eide relasjoner er IKKE unntatt", sql: () => "CREATE EXTENSION pg_buffercache; GRANT SELECT ON pg_buffercache TO jarvis_app", lint: [{ rule: "unmanaged_relation", table: () => "pg_buffercache" }] },
   { id: "M83", desc: "SECURITY DEFINER-funksjon som er MEDLEM av en extension (ALTER EXTENSION ... ADD FUNCTION): funksjonsskanningen unntar ikke extension-eide rutiner (default deny gjelder dem også)", sql: () => "CREATE EXTENSION pg_buffercache; CREATE FUNCTION mut_ext_definer() RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$ SELECT 1 $$; ALTER EXTENSION pg_buffercache ADD FUNCTION mut_ext_definer()", lint: [{ rule: "definer_not_allowlisted", table: () => null, detail: "mut_ext_definer()" }, { rule: "definer_owner_unexpected", table: () => null, detail: "mut_ext_definer()" }] },
+  // --- finisher, fiks-runde 1: privilegier, eierskap og policyer evalueres for runtime-rollen OG ALLE dens MEDLEMMER (union). Produksjonsrollen (`jarvis_runtime`) er et MEDLEM av `jarvis_app`:
+  // en direkte GRANT/eierskap/policy/CREATE til den (f.eks. en manuell `GRANT ... TO jarvis_runtime` på NAS-en) var usynlig for linten, som kun evaluerte gruppe-rollen `jarvis_app`. ---
+  { id: "M84", desc: "et MEDLEM av runtime-rollen får en DIREKTE TRUNCATE-rettighet (usynlig når kun gruppe-rollen evalueres)", sql: () => `CREATE ROLE mut_member NOLOGIN; GRANT jarvis_app TO mut_member; GRANT TRUNCATE ON ${q(T())} TO mut_member`, lint: [{ rule: "app_dangerous_privilege", table: T, detail: "TRUNCATE" }] },
+  { id: "M85", desc: "et MEDLEM får en DIREKTE DELETE-rettighet på en PLATFORM-tabell (utover baseline-unntaket)", sql: () => "CREATE ROLE mut_member NOLOGIN; GRANT jarvis_app TO mut_member; GRANT DELETE ON evolution_change_ledger TO mut_member", lint: [{ rule: "platform_app_access", table: () => "evolution_change_ledger", detail: "SELECT,INSERT,DELETE" }, { rule: "exception_stale", table: () => "evolution_change_ledger" }] },
+  { id: "M86", desc: "et MEDLEM av runtime-rollen EIER en tabell (eieren kan endre tabellen og slå av RLS)", sql: () => `CREATE ROLE mut_member NOLOGIN; GRANT jarvis_app TO mut_member; ALTER TABLE ${q(T())} OWNER TO mut_member`, lint: [{ rule: "owner_is_runtime", table: T, detail: "mut_member" }] },
+  { id: "M87", desc: "en policy rettet KUN mot et MEDLEM (TO mut_member) med svak USING (tenant_id IS NOT NULL): gjelder runtime og må være strengt tenant-avgrenset", sql: () => `CREATE ROLE mut_member NOLOGIN; GRANT jarvis_app TO mut_member; CREATE POLICY mut_md_weak ON ${q(T())} FOR SELECT TO mut_member USING (tenant_id IS NOT NULL)`, lint: [{ rule: "policy_scope", table: T, detail: "mut_md_weak:using" }] },
+  { id: "M88", desc: "et MEDLEM får CREATE på skjemaet public", sql: () => "CREATE ROLE mut_member NOLOGIN; GRANT jarvis_app TO mut_member; GRANT CREATE ON SCHEMA public TO mut_member", lint: [{ rule: "runtime_create_in_public", table: () => null, detail: "jarvis_app" }] },
+  { id: "M89", desc: "et MEDLEM får CREATE på databasen", sql: () => "CREATE ROLE mut_member NOLOGIN; GRANT jarvis_app TO mut_member; GRANT CREATE ON DATABASE jarvis_strict TO mut_member", lint: [{ rule: "runtime_create_in_database", table: () => null, detail: "jarvis_app" }] },
+  { id: "M90", desc: "et MEDLEM får et DIREKTE KOLONNE-GRANT (UPDATE på én kolonne) på en PLATFORM-tabell", sql: () => `CREATE ROLE mut_member NOLOGIN; GRANT jarvis_app TO mut_member; GRANT UPDATE (${q((catalogStrict.columns.find((c) => c.table === "evolution_change_ledger") as { name: string }).name)}) ON evolution_change_ledger TO mut_member`, lint: [{ rule: "platform_app_access", table: () => "evolution_change_ledger", detail: "SELECT,INSERT,UPDATE" }] },
+  { id: "M91", desc: "TRANSITIVT medlem (mut_m2 -> mut_m1 -> jarvis_app) med en DIREKTE TRUNCATE-rettighet", sql: () => `CREATE ROLE mut_m1 NOLOGIN; GRANT jarvis_app TO mut_m1; CREATE ROLE mut_m2 NOLOGIN; GRANT mut_m1 TO mut_m2; GRANT TRUNCATE ON ${q(T())} TO mut_m2`, lint: [{ rule: "app_dangerous_privilege", table: T, detail: "TRUNCATE" }] },
   { id: "M54", desc: "runtime-rollen får CREATEDB", sql: () => "ALTER ROLE jarvis_app CREATEDB", lint: [{ rule: "runtime_role_unsafe", table: () => null, detail: "jarvis_app:CREATEDB" }] },
   { id: "M55", desc: "runtime-rollen får CREATEROLE", sql: () => "ALTER ROLE jarvis_app CREATEROLE", lint: [{ rule: "runtime_role_unsafe", table: () => null, detail: "jarvis_app:CREATEROLE" }] },
   { id: "M56", desc: "runtime-rollen får REPLICATION", sql: () => "ALTER ROLE jarvis_app REPLICATION", lint: [{ rule: "runtime_role_unsafe", table: () => null, detail: "jarvis_app:REPLICATION" }] },
@@ -393,6 +403,17 @@ describe("A: mutanter mot det eksisterende skjemaet (DDL i en transaksjon som ru
       return checkTableIsolation({ admin: c, asRuntime: savepointRunner(c, LOGIN, CTX.space), catalog: await extractCatalog(c), ctx: CTX }, pick.table);
     });
     expect(behavior.ok, JSON.stringify(behavior)).toBe(true);
+  }, 120_000);
+
+  it("M84-M91 kontroll: produksjonsmønsteret (`ensureRuntimeRole`: LOGIN, NOSUPERUSER, NOBYPASSRLS, medlem av jarvis_app, INGEN direkte GRANT/eierskap/policy) er grønt: ingen falsk positiv av at medlemmer evalueres", async () => {
+    const out = await inTx(adminStrict, async (c) => {
+      await c.query("CREATE ROLE mut_prod_login LOGIN PASSWORD 'mut-prod-1' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; GRANT jarvis_app TO mut_prod_login");
+      const catalog = await extractCatalog(c);
+      // Roller er KLYNGE-globale: harniskens egen innloggingsrolle (jarvis_mut_app) er også et medlem. Begge evalueres, og ingen av dem har noe utover det jarvis_app gir.
+      expect(catalog.runtimeMembers.map((m) => m.name)).toContain("mut_prod_login");
+      return (await runSchemaClassChecks({ files: FILES, manifest: MANIFEST, db: c })).failures;
+    });
+    expect(formatFailures(out)).toBe("(ingen)");
   }, 120_000);
 
   it("L3 negativ: en delspørring som IKKE er et rent skalaroppslag (FROM/UNION) åpner ikke for tautologier - linten avviser den", async () => {

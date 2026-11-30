@@ -43,8 +43,8 @@ export const RULES: readonly RuleInfo[] = [
   R("exception_stale", "structure", false, "Et baseline-unntak som ikke lenger brytes (baseline kan bare krympe: fjern det)."),
   // --- katalog: regler per relasjon/klasse ---
   R("unmanaged_relation", "catalog", true, "Relasjon som ikke er en ordinær tabell i `public` (visning, partisjon, fremmed tabell, annet skjema)."),
-  R("app_dangerous_privilege", "catalog", true, "Runtime-rollen har TRUNCATE/REFERENCES/TRIGGER (TRUNCATE omgår RLS; REFERENCES er et eksistensorakel)."),
-  R("owner_is_runtime", "catalog", true, "Runtime-rollen er eier av tabellen eller medlem av eierrollen."),
+  R("app_dangerous_privilege", "catalog", true, "Runtime-rollen (eller et medlem av den, også ved direkte GRANT) har TRUNCATE/REFERENCES/TRIGGER (TRUNCATE omgår RLS; REFERENCES er et eksistensorakel)."),
+  R("owner_is_runtime", "catalog", true, "Runtime-rollen eller et medlem av den er eier av tabellen eller medlem av eierrollen."),
   R("policy_true", "catalog", true, "En policy for en ikke-betrodd rolle har USING/WITH CHECK `true`."),
   R("org_no_tenant_id", "catalog", true, "ORG_OWNED-tabellen har ingen `tenant_id`-kolonne."),
   R("tenant_id_nullable", "catalog", true, "ORG_OWNED: `tenant_id` er ikke NOT NULL."),
@@ -62,8 +62,8 @@ export const RULES: readonly RuleInfo[] = [
   R("runtime_role_unsafe", "catalog", false, "Runtime-rollen, et medlem av den eller en FORELDER (rolle den er medlem av) er superuser/BYPASSRLS/CREATEDB/CREATEROLE/REPLICATION, eller runtime-rollen finnes ikke."),
   R("runtime_parent_not_allowlisted", "catalog", false, "Runtime-rollen (eller et medlem) er medlem av en rolle som ikke står i manifestets `runtime_parent_allowlist` (default deny; en forelder kan gi SET ROLE/arvede rettigheter)."),
   R("runtime_parent_allowlist_stale", "catalog", false, "Manifestets `runtime_parent_allowlist` har en rolle runtime-rollen ikke lenger er medlem av (allowlisten kan bare krympe: fjern oppføringen)."),
-  R("runtime_create_in_public", "catalog", false, "Runtime-rollen kan opprette objekter i skjemaet `public` (ville eie dem og omgå FORCE RLS)."),
-  R("runtime_create_in_database", "catalog", false, "Runtime-rollen har CREATE på databasen (kan opprette egne skjemaer og objekter utenfor migrasjonenes kontroll)."),
+  R("runtime_create_in_public", "catalog", false, "Runtime-rollen (eller et medlem av den) kan opprette objekter i skjemaet `public` (ville eie dem og omgå FORCE RLS)."),
+  R("runtime_create_in_database", "catalog", false, "Runtime-rollen (eller et medlem av den) har CREATE på databasen (kan opprette egne skjemaer og objekter utenfor migrasjonenes kontroll)."),
   R("definer_not_allowlisted", "catalog", false, "SECURITY DEFINER-funksjon utenfor allowlisten (default deny)."),
   R("definer_allowlist_stale", "catalog", false, "Allowlisten har en funksjon som ikke finnes som SECURITY DEFINER (allowlisten kan bare krympe)."),
   R("definer_owner_privileged", "catalog", false, "SECURITY DEFINER-funksjon eid av en superuser/BYPASSRLS-rolle."),
@@ -356,7 +356,7 @@ export function lintCatalog(input: LintInput): Violation[] {
     const hasTenantColumn = cols.some((c) => c.name === "tenant_id");
 
     if (rel.runtimeIsOwnerMember || rel.owner === cfg.runtimeRole) {
-      add("owner_is_runtime", table, rel.owner, `${table} eies av ${rel.owner}, som runtime-rollen ${cfg.runtimeRole} er (medlem av): eieren omgår RLS uten FORCE og kan endre tabellen.`);
+      add("owner_is_runtime", table, rel.owner, `${table} eies av ${rel.owner}, som runtime-rollen ${cfg.runtimeRole} (eller et medlem av den) er eller er medlem av: eieren omgår RLS uten FORCE og kan endre tabellen.`);
     }
     if (priv !== undefined) {
       const dangerous = [priv.truncate ? "TRUNCATE" : "", priv.trigger ? "TRIGGER" : "", priv.references || cols.some((c) => c.runtime.references) ? "REFERENCES" : ""].filter((p) => p !== "");
