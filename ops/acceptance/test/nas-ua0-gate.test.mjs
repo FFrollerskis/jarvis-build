@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * D-422: NAS-akseptansescriptet. Testes uten ekte docker: en falsk `docker` på PATH svarer med innlagte utdata, så parse-/statuslogikken, exit-koden og
@@ -94,6 +94,15 @@ function run(env = {}, overrides = {}) {
   const res = spawnSync("bash", [SCRIPT], { env: { ...process.env, JARVIS_ACCEPTANCE_OUT_DIR: outDir, PATH: `${fake}:${process.env.PATH}`, ...env }, encoding: "utf8", timeout: 60_000 });
   return { ...res, out: res.stdout + res.stderr };
 }
+
+// Hvilepunkt mellom testene (WP-OPS2a fiks 1): vitest sender testoppdateringer til hovedprosessen over RPC med en frist på 60 s. Denne filen kjører synkrone `spawnSync`-kall back-til-back i 75-170 s uten at event-loopen
+// noensinne får svaret; da utløper fristen og vitest melder «Timeout calling "onTaskUpdate"» som uhåndtert feil (exit 1 selv om alle testene består). Ett løkke-tikk før hver test bryter kjeden. Ingen påstand er endret.
+beforeEach(async () => {
+  await new Promise((resolve) => setImmediate(resolve));
+});
+// Én test starter gate-skriptet mange ganger (synkront, hver gang med falsk docker); under maskinlast brukte den lengste 20-39 s mot standardfristen på 30 s («Test timed out in 30000ms»). Hver kjøring har sin egen
+// frist (60-90 s), så en hengt kommando fanges uansett. Ingen påstand er endret.
+vi.setConfig({ testTimeout: 120_000 });
 
 describe("nas-ua0-gate.sh", () => {
   it("er gyldig bash og tørrkjøringen lister alle 14 sjekker uten å kjøre docker", () => {

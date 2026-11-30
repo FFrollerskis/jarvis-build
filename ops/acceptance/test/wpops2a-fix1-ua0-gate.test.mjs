@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * WP-OPS2a FIKS-RUNDE 1 (review B: M1, M2, L6-L9, L11): C13 i UA-0-gaten. Samme testteknikk som `nas-ua0-gate.test.mjs`: en falsk `docker` på PATH og en falsk `nas-schedule.sh`, så klassifiseringen, exit-koden og evidensfilen
@@ -108,6 +108,15 @@ function run(env = {}, overrides = {}, spawnOptions = {}) {
 }
 const c13 = (r) => (r.out.match(/^C13_backup_status\s+(\S+)\s+(.*)$/m) ?? []).slice(1);
 const c14 = (r) => (r.out.match(/^C14_watchdog_alive\s+(\S+)\s+(.*)$/m) ?? []).slice(1);
+
+// Hvilepunkt mellom testene: vitest sender testoppdateringer til hovedprosessen over RPC med en frist på 60 s. Denne filen kjører synkrone `spawnSync`-kall back-til-back i 80-170 s uten at event-loopen noensinne får svaret;
+// da utløper fristen og vitest melder «Timeout calling "onTaskUpdate"» som uhåndtert feil (exit 1 selv om alle testene består). Ett løkke-tikk før hver test bryter kjeden (lengste enkelttest er under 30 s).
+beforeEach(async () => {
+  await new Promise((resolve) => setImmediate(resolve));
+});
+// Én test starter gate-skriptet mange ganger (synkront, hver gang med falsk docker); under maskinlast brukte den lengste 24-39 s mot standardfristen på 30 s. Hver kjøring har sin egen frist (90 s), så en hengt kommando
+// fanges uansett. Ingen påstand er endret.
+vi.setConfig({ testTimeout: 120_000 });
 
 describe("B-M1: C13 gir aldri PASS fra en status-JSON uten gyldig exit_code eller med ukjente tilstander", () => {
   const cases = [
