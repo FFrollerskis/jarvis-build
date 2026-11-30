@@ -7,7 +7,7 @@ import { parseCouncilProposals } from "./council-proposals.ts";
 import { fileURLToPath } from "node:url";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
-import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, systemIdentity } from "@jarvis/contracts";
+import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
@@ -1711,6 +1711,7 @@ Critic     ${mesh.critic}`;
     return `JARVIS STATUS
 miljø: ${process.env["JARVIS_ENV"] ?? "dev"}
 connectors: ${gates || "ingen kall enda"}
+${stepUpBindingStatusLine(describeStepUpBinding(stepUpGate))}
 ${await aiMeshText()}
 ${await voiceText()}
 porter: se docs/RUNTIME_GATES.md`;

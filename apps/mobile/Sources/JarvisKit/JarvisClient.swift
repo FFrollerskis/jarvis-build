@@ -195,7 +195,7 @@ public actor JarvisClient {
     ///     som allerede er innrullert på samme person (også veien for
     ///     nøkkelrotasjon på denne enheten selv), eller
     ///   - `enrollWithTicket(...)` - en engangs-billett fra en lokal
-    ///     eier-handling (`pnpm --filter @jarvis/api enroll-ticket`), som er
+    ///     eier-handling (`pnpm --filter @jarvis/api enroll-ticket --kind iphone`, eller `--kind watch` for klokken), som er
     ///     den eneste veien inn for aller FØRSTE enhet.
     ///
     /// WP-S1 (JARVIS-111): `kind` er kun en PÅSTÅTT etikett (revideres, aldri autoritet). Enhetstypen (`iphone`, `watch`, ...) settes av SERVEREN fra billetten, som eieren utstedte med `--kind` (`docs/runbooks/WPS1_STEPUP_CHANNEL_BINDING.md`);

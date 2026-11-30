@@ -86,6 +86,12 @@ describe("B: flaggtabellen (§3) er registeret over de fail-closed koblede flagg
     expect(sec).toContain("`enforce`");
     expect(sec).toContain("invalid_value");
   });
+
+  it("B-L6: runbooken sier at eierens Telegram-/status har en `stepup:`-linje (og at den også finnes med alle flagg AV)", () => {
+    expect(sec).toContain("Telegram-`/status`");
+    expect(sec).toContain("`stepup: ...`");
+    expect(sec).toContain("stepup: observe; kun revisjon, ingen blokkerte flagg");
+  });
 });
 
 describe("C: SQL-snippene i utrullingen kjører mot en ekte, migrert database", () => {

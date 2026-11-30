@@ -5,7 +5,8 @@ import {
   STEPUP_CHANNEL_BINDING_ENV,
   applyStepUpBindingGate,
   describeStepUpBinding,
-  parseStepUpBindingMode
+  parseStepUpBindingMode,
+  stepUpBindingStatusLine
 } from "../src/index.ts";
 
 /**
@@ -141,5 +142,40 @@ describe("WP-S1 K4: den fail-closed porten", () => {
       ]
     });
     expect(JSON.stringify(d)).not.toContain("1234567890");
+  });
+});
+
+describe("WP-S1 fiks-runde 1 (B-L6): stepup:-linjen i eierens Telegram-/status", () => {
+  const line = (env: Record<string, string | undefined>): string => stepUpBindingStatusLine(describeStepUpBinding(applyStepUpBindingGate(env)));
+
+  it("observe uten blokkerte flagg: kun revisjon; enforce: kanalbinding på", () => {
+    expect(line({})).toBe("stepup: observe; kun revisjon, ingen blokkerte flagg");
+    expect(line({ [STEPUP_CHANNEL_BINDING_ENV]: "observe" })).toBe("stepup: observe; kun revisjon, ingen blokkerte flagg");
+    expect(line({ [STEPUP_CHANNEL_BINDING_ENV]: "enforce" })).toBe("stepup: enforce; kanalbinding på");
+  });
+
+  it("blokkerte flagg vises med antall og NAVN (aldri verdier), i registerets rekkefølge", () => {
+    const text = line({ JARVIS_PERSONAL_CAR: "on", JARVIS_GROWTH_WRITE_PLATFORMS: "google_ads", JARVIS_GROWTH_WRITE_TARGETS: "google_ads:1234567890" });
+    expect(text).toBe("stepup: observe; 2 flagg uten effekt fordi enforce mangler: JARVIS_PERSONAL_CAR, JARVIS_GROWTH_WRITE_PLATFORMS");
+    expect(text).not.toContain("1234567890");
+    expect(text).not.toContain("google_ads");
+    // med enforce er ingenting blokkert, selv om flaggene står på
+    expect(line({ [STEPUP_CHANNEL_BINDING_ENV]: "enforce", JARVIS_PERSONAL_CAR: "on" })).toBe("stepup: enforce; kanalbinding på");
+  });
+
+  it("ugyldig modusverdi: sier det uten å gjenta verdien, og blokkerte flagg vises fortsatt", () => {
+    const text = line({ [STEPUP_CHANNEL_BINDING_ENV]: "Enforce-hemmelig-skrivefeil", JARVIS_COMMS_OUTBOUND: "on" });
+    expect(text).toBe("stepup: observe; ugyldig modusverdi (behandlet som observe); 1 flagg uten effekt fordi enforce mangler: JARVIS_COMMS_OUTBOUND");
+    expect(text).not.toContain("hemmelig");
+  });
+
+  it("alltid én linje som begynner med `stepup:` (ingen linjeskift, ingen kommentarmarkører)", () => {
+    for (const env of [{}, { [STEPUP_CHANNEL_BINDING_ENV]: "enforce" }, { JARVIS_PERSONAL_CAR: "on", JARVIS_COMMS_OUTBOUND: "on" }, { [STEPUP_CHANNEL_BINDING_ENV]: "x\ny" }]) {
+      const text = line(env);
+      expect(text.startsWith("stepup: ")).toBe(true);
+      expect(text).not.toMatch(/[\r\n]/);
+      expect(text).not.toContain("/" + "*");
+      expect(text).not.toContain("*" + "/");
+    }
   });
 });

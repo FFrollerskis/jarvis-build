@@ -573,7 +573,7 @@
 
   /**
    * D-131 (arkitektkontroll av PR #79, funn 2): innrullering krever EKSPLISITT eier-/bootstrap-autoritet - en engangs-
-   * billett fra en lokal eier-handling (`pnpm --filter @jarvis/api enroll-ticket`). Ingen anonym innrullering.
+   * billett fra en lokal eier-handling (`pnpm --filter @jarvis/api enroll-ticket --kind web_browser`). Ingen anonym innrullering.
    */
   async function enrollDevice(privateKey, publicKey, ticket) {
     const pem = pemFromSpki(await crypto.subtle.exportKey("spki", publicKey));

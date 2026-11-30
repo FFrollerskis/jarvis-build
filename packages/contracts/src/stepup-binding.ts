@@ -139,6 +139,20 @@ export function describeStepUpBinding(gate: Pick<StepUpBindingGate, "setting" | 
 }
 
 /**
+ * Én linje til eierens Telegram-`/status` (fiks-runde 1, B-L6): modus, om verdien var ugyldig, og de blokkerte flaggene (kun NAVN, aldri verdier; verdien som var feil gjentas aldri). Telegram-statusen er eierens
+ * eneste daglige innsyn i modusen uten å åpne dashbordet, og en eier som har slått på et høyrisiko-flagg uten `enforce` skal se det der (flagget har ingen effekt, og årsaken stod ellers bare i logg og `/infra/status`).
+ * Ren funksjon: innholdet er testet uten Telegram. Linjen begynner alltid med `stepup:` og har ingen linjeskift.
+ */
+export function stepUpBindingStatusLine(status: Pick<StepUpBindingStatus, "mode" | "enforced" | "invalid_value" | "blocked">): string {
+  const parts = [`stepup: ${status.mode}`];
+  if (status.invalid_value !== null) parts.push("ugyldig modusverdi (behandlet som observe)");
+  if (status.blocked.length > 0) parts.push(`${status.blocked.length} flagg uten effekt fordi enforce mangler: ${status.blocked.map((b) => b.flag).join(", ")}`);
+  else if (status.enforced) parts.push("kanalbinding på");
+  else parts.push("kun revisjon, ingen blokkerte flagg");
+  return parts.join("; ");
+}
+
+/**
  * Oppstartsloggen (`apps/api/src/main.ts`): `null` når det ikke er noe å melde (modus `observe`, ingen blokkerte flagg, ingen ugyldig verdi) = ingen ekstra loggline (identisk med main); ellers hendelsen som skrives. Ren funksjon, så
  * betingelsen og innholdet er testet uten å starte api-prosessen: en eier som har slått på et høyrisiko-flagg uten `enforce` SKAL se det i loggen (ingen stille suksess).
  */

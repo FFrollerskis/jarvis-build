@@ -70,7 +70,8 @@ Fail-closed: en type eller kanal som ikke står i de lukkede listene (f.eks. en 
 Uten `enforce` fjernes disse fra den EFFEKTIVE miljø-kopien (`applyStepUpBindingGate`) FØR de fire flaggfamiliene leser den (`apps/api/src/main.ts` gir aldri `process.env` til dem; en kildevakt låser det). Hvert flagg eieren faktisk hadde slått på meldes med årsaken **`stepup_binding_not_enforced`**:
 
 * i oppstartsloggen (`{"msg":"stepup_channel_binding", mode, enforced, invalid_value, blocked:[{flag, group, reason}]}`; skrives når modus er `enforce`, ved blokkerte flagg eller ugyldig verdi), og
-* i `POST /infra/status` (grant-autentisert; KUN for den suverene eieren) som feltet `stepup_binding` (`mode`, `enforced`, `invalid_value`, `blocked` og `legacy_label_step_up_devices`: antall aktive enheter i din tenant med en step-up-type som kun er utledet av en gammel, klient-oppgitt etikett; `null` = tellingen feilet; se §7 trinn 5).
+* i `POST /infra/status` (grant-autentisert; KUN for den suverene eieren) som feltet `stepup_binding` (`mode`, `enforced`, `invalid_value`, `blocked` og `legacy_label_step_up_devices`: antall aktive enheter i din tenant med en step-up-type som kun er utledet av en gammel, klient-oppgitt etikett; `null` = tellingen feilet; se §7 trinn 5), og
+* i eierens Telegram-`/status` som linjen `stepup: ...` (modus, om modusverdien var ugyldig, og antall og NAVN på blokkerte flagg; aldri verdier; også med alle flagg AV: `stepup: observe; kun revisjon, ingen blokkerte flagg`, så `/status` er en additiv forskjell mot main).
 
 Ingen krasj og ingen stille suksess: flagget står på, men kapabiliteten finnes ikke, og status sier hvorfor. **VIKTIG ved oppdatering:** har du ALLEREDE slått på noen av flaggene over, slutter de å ha effekt til du har satt `enforce` (de vises som blokkerte). De er AV som standard og anbefalingen (Q-71) har vært å ikke slå dem på før denne pakken, så dette er forventet.
 

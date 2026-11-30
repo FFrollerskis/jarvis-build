@@ -191,6 +191,17 @@ describe("D: main.ts gir ALDRI rå process.env til de fire flaggfamiliene, og mo
     expect(main).not.toContain('msg: "stepup_channel_binding"'); // meldingsnavnet bor kun i contracts (én kilde)
   });
 
+  it("B-L6 (fiks-runde 1): eierens Telegram-/status har en `stepup:`-linje fra den felles funksjonen, bygget fra porten (ikke fra process.env), og uten kommentarmarkører i main.ts", () => {
+    expect(count("${stepUpBindingStatusLine(describeStepUpBinding(stepUpGate))}")).toBe(1);
+    // linjen står i statusText-malen, mellom connectors-linjen og AI-mesh-linjen (ikke et annet sted)
+    expect(/connectors: \$\{gates \|\| "ingen kall enda"\}\n\$\{stepUpBindingStatusLine\(describeStepUpBinding\(stepUpGate\)\)\}\n\$\{await aiMeshText\(\)\}/.test(main)).toBe(true);
+    expect(main).not.toMatch(/stepUpBindingStatusLine\(\s*process\.env/);
+    expect(count('import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";')).toBe(1);
+    // kildevaktene i apps/api/test bruker naive kommentarfjernere: ingen kommentarmarkører i strenger (kun i `//`-kommentarer som allerede var der)
+    const added = main.split("\n").filter((l) => l.includes("stepUpBindingStatusLine"));
+    for (const l of added) { expect(l).not.toContain("/" + "*"); expect(l).not.toContain("*" + "/"); }
+  });
+
   it("worker-main kobler aldri inn noen av de fire flaggfamiliene (kun api-prosessen har dem, så porten i main.ts dekker alle)", () => {
     const worker = read("apps/api/src/worker-main.ts");
     for (const needle of ["createPersonalWiring", "buildCommsRuntime", "createSituationSignalsWiring", "growthWriteConfigFromEnv"]) expect(worker, needle).not.toContain(needle);
