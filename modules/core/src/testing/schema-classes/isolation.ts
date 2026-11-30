@@ -422,6 +422,12 @@ async function attempt<T>(run: Promise<T>): Promise<Outcome<T>> {
   }
 }
 
+/**
+ * En UPDATE/DELETE uten kontekst skal ikke nå NOEN rad (RLS filtrerer alt bort). Feiler den på en integritets-constraint (SQLSTATE 23xxx) eller en RLS-WITH CHECK, har den NÅDD rader: USING
+ * slapp dem gjennom og kun constrainten/WITH CHECK stoppet det. Det er en lekkasje i USING, ikke en tilfeldig feil.
+ */
+const reachedRows = (o: { readonly kind: string; readonly code: string }): boolean => o.kind === "rls" || o.code.startsWith("23");
+
 /** SQLSTATE 23505. RLS WITH CHECK evalueres FØR indeksinnsetting, så en unik-brudd-feil på en egen-eier-rad beviser at RLS slapp raden gjennom (tabeller med én rad per eier). */
 const isUniqueViolation = (o: { readonly code: string }): boolean => o.code === "23505";
 
@@ -478,15 +484,17 @@ export async function checkTableIsolation(env: IsolationEnv, table: string, fact
     if (!none.ok && none.kind === "pristine") return fail(`uten kontekst (${label}) kan ikke bevises: ${none.message}`);
     if (!none.ok) return fail(`uten kontekst (${label}): ${none.message}`);
     if (none.value !== 0) return fail(`LEKKASJE: uten kontekst (${label}) ses ${none.value} rad(er)`);
-    // Samme USING gjelder UPDATE og DELETE: uten kontekst skal ingen rad kunne endres eller slettes.
+    // Samme USING gjelder UPDATE og DELETE: uten kontekst skal ingen rad kunne endres eller slettes. Uten WHERE og uten kolonnereferanser i SET (en konstant): da leser setningen
+    // ingen kolonner og SELECT-policyene legges IKKE på, så en lekk UPDATE-/DELETE-policy kan ikke skjules av en tett SELECT-policy.
     if (col !== undefined) {
-      const upd = await attempt(asRuntime(subject, (c) => c.query(`UPDATE ${q(table)} SET ${q(col.name)} = ${q(col.name)}`)));
+      const constant = fillerFor(col.type, col.name, 99);
+      const upd = await attempt(asRuntime(subject, (c) => (constant === null ? c.query(`UPDATE ${q(table)} SET ${q(col.name)} = ${q(col.name)}`) : c.query(`UPDATE ${q(table)} SET ${q(col.name)} = $1`, [constant]))));
       if (upd.ok && (upd.value.rowCount ?? 0) !== 0) return fail(`LEKKASJE: uten kontekst (${label}) endret UPDATE ${upd.value.rowCount} rad(er)`);
-      if (!upd.ok && upd.kind !== "grant") return fail(`uten kontekst (${label}): update feilet uventet: ${upd.message}`);
+      if (!upd.ok && upd.kind !== "grant") return fail(reachedRows(upd) ? `LEKKASJE: uten kontekst (${label}) UPDATE nådde rader (stoppet først av en constraint/WITH CHECK: ${upd.message})` : `uten kontekst (${label}): update feilet uventet: ${upd.message}`);
     }
     const del = await attempt(asRuntime(subject, (c) => c.query(`DELETE FROM ${q(table)}`)));
     if (del.ok && (del.value.rowCount ?? 0) !== 0) return fail(`LEKKASJE: uten kontekst (${label}) slettet DELETE ${del.value.rowCount} rad(er)`);
-    if (!del.ok && del.kind !== "grant") return fail(`uten kontekst (${label}): delete feilet uventet: ${del.message}`);
+    if (!del.ok && del.kind !== "grant") return fail(reachedRows(del) ? `LEKKASJE: uten kontekst (${label}) DELETE nådde rader (stoppet først av en constraint: ${del.message})` : `uten kontekst (${label}): delete feilet uventet: ${del.message}`);
     return "proven";
   };
   state.noContext = merge([await noContextProof(null, "innstillingen aldri satt (NULL)"), await noContextProof("", "tom streng")]);

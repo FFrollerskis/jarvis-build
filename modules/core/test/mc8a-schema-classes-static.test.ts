@@ -17,6 +17,7 @@ import {
   isPersonScoped,
   isTenantScoped,
   loadManifest,
+  manifestShapeProblems,
   normalizeSignature,
   parseDirectives,
   readMigrationFiles,
@@ -377,6 +378,47 @@ describe("E: manifestet (frosset baseline) er gyldig, og hver manifest-mutant av
       expect(problems.join("\n")).toMatch(expected);
     });
   }
+
+  it("manifestShapeProblems: hver påkrevde nøkkel som mangler gir `manifest_shape:<nøkkel>` (klar melding i stedet for en TypeError langt inne i analysen); også fra validateManifest", () => {
+    const keys = [
+      "version",
+      "frozen_through_migration",
+      "frozen_migrations",
+      "bootstrap_tables",
+      "classes",
+      "class_notes",
+      "definer_allowlist",
+      "runtime_parent_allowlist",
+      "isolation_read_exceptions",
+      "definer_access",
+      "exceptions",
+      "exception_ceiling"
+    ];
+    expect(manifestShapeProblems(MANIFEST)).toEqual([]);
+    for (const key of keys) {
+      const broken = JSON.parse(JSON.stringify(MANIFEST)) as Record<string, unknown>;
+      delete broken[key];
+      expect(manifestShapeProblems(broken), key).toEqual([expect.stringContaining(`manifest_shape:${key}:`)]);
+      expect(validateManifest(broken as unknown as Manifest, EXCEPTION_ELIGIBLE_RULES), key).toEqual([expect.stringContaining(`manifest_shape:${key}:`)]);
+    }
+    expect(manifestShapeProblems(null)).toEqual(["manifest_shape:rot: forventet et JSON-objekt"]);
+    expect(manifestShapeProblems([])).toEqual(["manifest_shape:rot: forventet et JSON-objekt"]);
+  });
+
+  it("manifestShapeProblems: feil ELEMENTTYPE inni en nøkkel avvises (ikke bare manglende nøkler)", () => {
+    const bad = (change: (m: Record<string, unknown>) => void): string[] => {
+      const copy = JSON.parse(JSON.stringify(MANIFEST)) as Record<string, unknown>;
+      change(copy);
+      return manifestShapeProblems(copy);
+    };
+    expect(bad((m) => (m["isolation_read_exceptions"] = [{ table: 1, reason: "x" }]))).toEqual([expect.stringContaining("manifest_shape:isolation_read_exceptions:")]);
+    expect(bad((m) => (m["runtime_parent_allowlist"] = [{ role: "r" }]))).toEqual([expect.stringContaining("manifest_shape:runtime_parent_allowlist:")]);
+    expect(bad((m) => (m["definer_access"] = { tasks: { reason: "x", privileges: "DELETE", policies: [] } }))).toEqual([expect.stringContaining("manifest_shape:definer_access:")]);
+    expect(bad((m) => (m["exceptions"] = [{ rule: "r", table: "t" }]))).toEqual([expect.stringContaining("manifest_shape:exceptions:")]);
+    expect(bad((m) => (m["exception_ceiling"] = { total: "29", per_rule: {} }))).toEqual([expect.stringContaining("manifest_shape:exception_ceiling:")]);
+    expect(bad((m) => (m["classes"] = { ORG_OWNED: "tenants" }))).toEqual([expect.stringContaining("manifest_shape:classes:")]);
+    expect(bad((m) => (m["frozen_migrations"] = { "001_a.sql": 1 }))).toEqual([expect.stringContaining("manifest_shape:frozen_migrations:")]);
+  });
 });
 
 describe("F: statisk analyse av de EKTE migrasjonsfilene", () => {

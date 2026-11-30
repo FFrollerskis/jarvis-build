@@ -7,10 +7,11 @@ import { SCHEMA_CLASSES, isSchemaClass, type SchemaClass } from "./directives.ts
  * `frozen_through_migration` (148). Eksisterende migrasjoner er append-only og sjekksum-låst, så de kan ikke annoteres: klassene deres står her.
  * Tabeller fra NYE migrasjoner (> 148) annoteres i selve migrasjonsfilen (`directives.ts`) og kan ALDRI stå i denne filen.
  *
- * Mønsteret er «baseline kan bare krympe» (som `d395-erasure-coverage` og `scope-fk-baseline`):
+ * Mønsteret er «baseline skal bare krympe» (som `d395-erasure-coverage` og `scope-fk-baseline`). Hva som er MEKANISK og hva som er KUN DIFF-SYNLIG:
  *  - `exceptions`: kjente brudd mot lint-reglene, hver med begrunnelse. Hvert unntak må matche et FAKTISK brudd nøyaktig (regel + tabell + detalj),
- *    og et unntak som ikke lenger brytes SKAL fjernes. `exception_ceiling` er et tak per regel som ikke kan overskrides: nye brudd kan ikke
- *    skjules ved å legge til et unntak uten å heve taket (en synlig, bevisst endring i diffen).
+ *    og et unntak som ikke lenger brytes SKAL fjernes (mekanisk: `exception_stale`). `exception_ceiling` er et tak per regel: manifestet avviser flere unntak enn taket,
+ *    men taket står i SAMME fil som unntakene, så den som hever taket og legger til et unntak for et nytt brudd passerer `validateManifest`. Utvidelse er derfor kun
+ *    fanget av de PINNEDE verdiene i `mc8a-baseline-ratchet.test.ts` (testkoden): å endre dem er en synlig endring i diffen som lead/arkitekten må godkjenne.
  *  - `frozen_migrations`: sjekksum per frosne migrasjonsfil, slik at CI også ser en redigert gammel fil (migratoren ser det kun på en database
  *    som allerede har anvendt filen).
  */
@@ -38,14 +39,14 @@ export interface RuntimeParentEntry {
   readonly reason: string;
 }
 
-/** Frosset tilgang for `jarvis_definer` til én tabell (se `CatalogDefinerAccess` for tekstformatet). Kan bare krympe. */
+/** Frosset tilgang for `jarvis_definer` til én tabell (se `CatalogDefinerAccess` for tekstformatet). Skal bare krympe (utvidelse krever endring av pinnede verdier i testkoden). */
 export interface DefinerAccessEntry {
   readonly reason: string;
   readonly privileges: readonly string[];
   readonly policies: readonly string[];
 }
 
-/** En ORG_OWNED-tabell der A/B-harnisken IKKE kan bevise LESING (runtime-rollen har ikke SELECT). Tom i dag; kan bare krympe. Uten oppføring krever matrisen `read === "proven"`. */
+/** En ORG_OWNED-tabell der A/B-harnisken IKKE kan bevise LESING (runtime-rollen har ikke SELECT). Tom i dag; skal bare krympe. Uten oppføring krever matrisen `read === "proven"`. */
 export interface IsolationReadException {
   readonly table: string;
   readonly reason: string;
@@ -60,11 +61,11 @@ export interface Manifest {
   readonly classes: Readonly<Record<SchemaClass, readonly string[]>>;
   readonly class_notes: Readonly<Record<string, string>>;
   readonly definer_allowlist: readonly DefinerAllowEntry[];
-  /** Foreldre (roller runtime er medlem av) som er godkjent. TOM i dag; kan bare krympe (utvidelse krever endring av pinned verdi i testkoden). */
+  /** Foreldre (roller runtime er medlem av) som er godkjent. TOM i dag; skal bare krympe (utvidelse krever endring av pinnet verdi i testkoden, synlig i diffen). */
   readonly runtime_parent_allowlist: readonly RuntimeParentEntry[];
-  /** ORG_OWNED-tabeller uten lesebevis i A/B-matrisen (L4). TOM i dag; kan bare krympe (utvidelse krever endring av pinned verdi i testkoden). */
+  /** ORG_OWNED-tabeller uten lesebevis i A/B-matrisen (L4). TOM i dag; skal bare krympe (utvidelse krever endring av pinnet verdi i testkoden, synlig i diffen). */
   readonly isolation_read_exceptions: readonly IsolationReadException[];
-  /** `jarvis_definer` sin tilgang per FROSSEN tabell (privilegier og policyer `TO jarvis_definer`), frosset fra skjemaet etter migrasjon 148. Kan bare krympe. */
+  /** `jarvis_definer` sin tilgang per FROSSEN tabell (privilegier og policyer `TO jarvis_definer`), frosset fra skjemaet etter migrasjon 148. Skal bare krympe (utvidelse krever endring av pinnet verdi i testkoden). */
   readonly definer_access: Readonly<Record<string, DefinerAccessEntry>>;
   readonly exceptions: readonly BaselineException[];
   readonly exception_ceiling: { readonly total: number; readonly per_rule: Readonly<Record<string, number>> };

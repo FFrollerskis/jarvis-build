@@ -11,7 +11,7 @@ import { SqlScanError, analyseSql, type DefinerFunction, type SqlAnalysis } from
  *  - frosne filer (≤ `frozen_through_migration`) er uendret, ingen manglende og ingen innsatte (sjekksum per fil),
  *  - hver `CREATE TABLE` i en NY fil (> cut) har nøyaktig ett `-- jarvis-class:`-direktiv i SAMME fil, og omvendt,
  *  - hver ny `SECURITY DEFINER`-funksjon har et `-- jarvis-definer:`-direktiv,
- *  - baseline-tabellene er nøyaktig de frosne filene oppretter (baseline kan bare krympe, aldri vokse),
+ *  - baseline-tabellene er nøyaktig de frosne filene oppretter (en tabell fra en NY migrasjon i baseline er `baseline_grew`; en droppet tabell må fjernes: `baseline_stale_table`),
  *  - ustøttet DDL (RENAME, VIEW, annet skjema, partisjoner) og dynamisk `CREATE TABLE` avvises i nye filer.
  * Hva RLS/policyer/GRANT faktisk ble til avgjøres KUN av katalogsjekken mot en migrert database (RLS settes i gamle filer via EXECUTE-løkker).
  */

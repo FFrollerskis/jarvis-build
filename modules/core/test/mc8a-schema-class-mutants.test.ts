@@ -279,7 +279,7 @@ const MUTANTS: Mutant[] = [
   { id: "M68", desc: "en listet rettighet fjernes (REVOKE DELETE ON approvals): oppføringen i manifestet er foreldet (kan bare krympe)", sql: () => "REVOKE DELETE ON approvals FROM jarvis_definer", lint: [{ rule: "definer_access_stale", table: () => "approvals", detail: "priv:DELETE" }] },
   { id: "M69", desc: "DEFINER-funksjon eid av en annen rolle enn jarvis_definer (definer_access dekker kun jarvis_definer)", sql: () => `CREATE ROLE mut_other_owner NOLOGIN; ALTER FUNCTION ${DEFINER_FN} OWNER TO mut_other_owner`, lint: [{ rule: "definer_owner_unexpected", table: () => null, detail: DEFINER_FN }] },
   // --- fiks-runde 1, L7 + M5: harnisk-blindsoner (NULL-kontekst, angrep fra begge retninger, årsaken til at et angrep feiler) ---
-  { id: "M70", desc: "uten kontekst ser ALT når GUC-en er NULL (`... OR current_setting(..) IS NULL`): kun en FERSK tilkobling viser NULL (ikke '')", sql: () => `ALTER POLICY ${q(P())} ON ${q(T())} USING (${TENANT} OR current_setting('jarvis.tenant_id', true) IS NULL) WITH CHECK (${TENANT})`, lint: [{ rule: "policy_scope", table: T }], behavior: ["noContext"], behaviorLeak: ["noContext"] },
+  { id: "M70", desc: "uten kontekst ser ALT når GUC-en er NULL (`... OR current_setting(..) IS NULL`): kun en FERSK tilkobling viser NULL (ikke '')", sql: () => `ALTER POLICY ${q(P())} ON ${q(T())} USING (${TENANT} OR current_setting('jarvis.tenant_id', true) IS NULL) WITH CHECK (${TENANT})`, lint: [{ rule: "policy_scope", table: T }], behavior: ["noContext"], behaviorLeak: ["noContext"], behaviorMsg: { noContext: /^failed:LEKKASJE: uten kontekst \(innstillingen aldri satt \(NULL\)\)/ } },
   { id: "M71", desc: "asymmetrisk WRITE-policy: tenanten 'iso-tenant-b' kan skrive rader for andre (B->A lekker for insert og flytting; A->B er tett)", sql: () => `ALTER POLICY ${q(P())} ON ${q(T())} USING (${TENANT}) WITH CHECK (${TENANT} OR current_setting('jarvis.tenant_id', true) = '${CTX.tenantB}')`, lint: [{ rule: "policy_scope", table: T }], behavior: ["insert", "updateMove"], behaviorLeak: ["insert", "updateMove"] },
   { id: "M72", desc: "insert uten kontekst godtas når kontekst er TOM streng (WITH CHECK ... OR setting = '')", sql: () => `ALTER POLICY ${q(P())} ON ${q(T())} USING (${TENANT}) WITH CHECK (${TENANT} OR current_setting('jarvis.tenant_id', true) = '')`, lint: [{ rule: "policy_scope", table: T }], behavior: ["insert"], behaviorLeak: ["insert"] },
   {
@@ -298,6 +298,38 @@ const MUTANTS: Mutant[] = [
     lint: [{ rule: "policy_true", table: T }],
     behavior: ["update", "delete"],
     behaviorMsg: { update: /^failed:angreps-update feilet uventet/, delete: /^failed:angreps-delete feilet uventet/ }
+  },
+  {
+    id: "M80",
+    desc: "uten kontekst ser ALT når eier-innstillingen er TOM STRENG (`... OR setting = ''`), men ikke når den er aldri satt (NULL = '' er NULL): kun tom-streng-varianten av noContext ser det",
+    sql: () => `ALTER POLICY ${q(P())} ON ${q(T())} USING (${TENANT} OR current_setting('jarvis.tenant_id', true) = '') WITH CHECK (${TENANT})`,
+    lint: [{ rule: "policy_scope", table: T }],
+    behavior: ["noContext"],
+    behaviorLeak: ["noContext"],
+    behaviorMsg: { noContext: /^failed:LEKKASJE: uten kontekst \(tom streng\)/ }
+  },
+  {
+    id: "M81",
+    desc: "lekk UPDATE-/DELETE-policy uten kontekst (separate per-kommando-policyer; SELECT/INSERT er tette): kun noContext-bevisets UPDATE/DELETE uten WHERE og uten kolonnereferanser ser det",
+    sql: () =>
+      `DROP POLICY ${q(P())} ON ${q(T())}; CREATE POLICY p_sel ON ${q(T())} FOR SELECT USING (${TENANT}); CREATE POLICY p_ins ON ${q(T())} FOR INSERT WITH CHECK (${TENANT}); ` +
+      `CREATE POLICY p_upd ON ${q(T())} FOR UPDATE USING (${TENANT} OR current_setting('jarvis.tenant_id', true) IS NULL) WITH CHECK (${TENANT} OR current_setting('jarvis.tenant_id', true) IS NULL); ` +
+      `CREATE POLICY p_del ON ${q(T())} FOR DELETE USING (${TENANT} OR current_setting('jarvis.tenant_id', true) IS NULL)`,
+    lint: [{ rule: "policy_scope", table: T, detail: "p_upd:using" }, { rule: "policy_scope", table: T, detail: "p_upd:check" }, { rule: "policy_scope", table: T, detail: "p_del:using" }],
+    behavior: ["noContext"],
+    behaviorLeak: ["noContext"],
+    behaviorMsg: { noContext: /^failed:LEKKASJE: uten kontekst \(innstillingen aldri satt \(NULL\)\) (endret UPDATE|UPDATE nådde rader)/ }
+  },
+  {
+    id: "M82",
+    desc: "lekk DELETE-policy uten kontekst alene (UPDATE tett): noContext må se DELETE uten WHERE",
+    sql: () =>
+      `DROP POLICY ${q(P())} ON ${q(T())}; CREATE POLICY p_sel ON ${q(T())} FOR SELECT USING (${TENANT}); CREATE POLICY p_ins ON ${q(T())} FOR INSERT WITH CHECK (${TENANT}); ` +
+      `CREATE POLICY p_upd ON ${q(T())} FOR UPDATE USING (${TENANT}) WITH CHECK (${TENANT}); CREATE POLICY p_del ON ${q(T())} FOR DELETE USING (${TENANT} OR current_setting('jarvis.tenant_id', true) IS NULL)`,
+    lint: [{ rule: "policy_scope", table: T, detail: "p_del:using" }],
+    behavior: ["noContext"],
+    behaviorLeak: ["noContext"],
+    behaviorMsg: { noContext: /^failed:LEKKASJE: uten kontekst \(innstillingen aldri satt \(NULL\)\) slettet DELETE/ }
   },
   // --- fiks-runde 1, M5: GLOBAL-regler som ingen test låste (reviewerens RL18/RL19/RL20) ---
   { id: "M75", desc: "GLOBAL-tabell skrivbar KUN via et kolonne-GRANT (INSERT (action)): kolonne-INSERT teller som skriving", sql: () => "GRANT INSERT (action) ON capabilities TO jarvis_app", lint: [{ rule: "global_app_write", table: () => "capabilities", detail: "INSERT" }] },
@@ -748,6 +780,41 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ${name} TO jarvis_app;
     expect(out.report.insert).toMatch(/^failed:LEKKASJE/);
     expect(out.report.updateMove).toMatch(/^failed:LEKKASJE/);
     results.push({ id: "U06", lint: true, behavior: true });
+  });
+
+  it("U09 drept: separate per-kommando-policyer der INSERT-policyen mangler WITH CHECK: ufullstendig (Postgres avviser da ALLE inserts: ingen lekkasje, men tabellen er ubrukelig for appen); linten melder :check, og harniskens egen-insert-kontroll feiler", async () => {
+    const sql = `-- jarvis-class: usr_u09 USER_OWNED
+CREATE TABLE usr_u09 (id text PRIMARY KEY, person_id text NOT NULL, payload text NOT NULL DEFAULT '');
+ALTER TABLE usr_u09 ENABLE ROW LEVEL SECURITY;
+ALTER TABLE usr_u09 FORCE ROW LEVEL SECURITY;
+CREATE POLICY usr_u09_sel ON usr_u09 FOR SELECT USING (${PERSON});
+CREATE POLICY usr_u09_ins ON usr_u09 FOR INSERT;
+CREATE POLICY usr_u09_upd ON usr_u09 FOR UPDATE USING (${PERSON}) WITH CHECK (${PERSON});
+CREATE POLICY usr_u09_del ON usr_u09 FOR DELETE USING (${PERSON});
+GRANT SELECT, INSERT, UPDATE, DELETE ON usr_u09 TO jarvis_app;
+`;
+    const out = await runUser("usr_u09", sql);
+    expect(ruleDetails(out.failures, "user_policy_context")).toEqual(["usr_u09_ins:check"]);
+    expect(out.report.insert).toMatch(/^failed:kontroll-insert \(egen eier A\) feilet: new row violates row-level security/);
+    results.push({ id: "U09", lint: true, behavior: true });
+  });
+
+  it("U10 drept: UPDATE-policy med person-avgrenset USING men svak WITH CHECK (flytting til en annen person) og en SELECT-policy som er person-avgrenset: kun :check er feil", async () => {
+    const sql = `-- jarvis-class: usr_u10 USER_OWNED
+CREATE TABLE usr_u10 (id text PRIMARY KEY, person_id text NOT NULL, payload text NOT NULL DEFAULT '');
+ALTER TABLE usr_u10 ENABLE ROW LEVEL SECURITY;
+ALTER TABLE usr_u10 FORCE ROW LEVEL SECURITY;
+CREATE POLICY usr_u10_sel ON usr_u10 FOR SELECT USING (${PERSON});
+CREATE POLICY usr_u10_ins ON usr_u10 FOR INSERT WITH CHECK (${PERSON});
+CREATE POLICY usr_u10_upd ON usr_u10 FOR UPDATE USING (${PERSON}) WITH CHECK (current_setting('jarvis.person_id', true) IS NOT NULL);
+CREATE POLICY usr_u10_del ON usr_u10 FOR DELETE USING (${PERSON});
+GRANT SELECT, INSERT, UPDATE, DELETE ON usr_u10 TO jarvis_app;
+`;
+    const out = await runUser("usr_u10", sql);
+    expect(ruleDetails(out.failures, "user_policy_context")).toEqual(["usr_u10_upd:check"]);
+    expect(out.report.updateMove).toMatch(/^failed:LEKKASJE/);
+    expect(out.report.insert).toBe("proven");
+    results.push({ id: "U10", lint: true, behavior: true });
   });
 
   it("U07 kontroll: medlemskapsformen (EXISTS mot person_tenants med jarvis.tenant_id, som people) godtas av linten for en ny USER_OWNED-tabell", async () => {
