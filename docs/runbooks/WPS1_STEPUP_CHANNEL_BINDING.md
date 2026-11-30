@@ -245,7 +245,11 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home npm_config_manage_package_
 | `apps/api/test/wps1-session-authorize-e2e.test.ts` | `/session/authorize` og `/voice/session/authorize` ende-til-ende (HTTP + embedded Postgres) i begge moduser, angrepet fra JARVIS-111, innrulling over HTTP |
 | `apps/api/test/wps1-stepup-gate-wiring.test.ts` | registeret dekker NØYAKTIG flaggene koden leser, `enforce`/`observe`-effekt, flagg AV ≡ main (differensial mot de rå parserne), `main.ts` gir aldri rå `process.env`, miljø-/compose-vakter, kun innrullingsstien skriver typen |
 | `apps/api/test/wps1-enroll-ticket-cli.test.ts`, `wps1-authority-center-device-kind.test.ts` | CLI krever `--kind`; kontrollsenteret viser type/kilde |
-| `apps/api/test/remediation-2-control-plane-auth.test.ts` (H3) | `stepup_binding` i `/infra/status` er kun for den suverene eieren |
+| `apps/api/test/remediation-2-control-plane-auth.test.ts` (H3) | `stepup_binding` i `/infra/status` er kun for den suverene eieren, og `legacy_label_step_up_devices` (A-L3) er telt for eierens tenant, `null` ved feil |
+| `apps/api/test/wps1-family-docs.test.ts` (B-L3) | familie-runbookene og `.env.example`: forutsetningen `enforce`, `enforce` FØR flagget i trinnene, ingen «klient-påstått»-linje uten at WP-S1 har lukket den |
+| `apps/api/test/wps1-client-texts.test.ts` (B-L4) | klienttekstene: riktig `--kind` per klient, kanalen klienten ber om hører til typen, en nektet kanal vises |
+| `apps/api/test/wps1-authority-center-db.test.ts` (B-L5) | Autoritet-senteret mot ekte Postgres (app-rolle): type, kilde og step-up-evne per enhet, A-L3-tellingen, tenant-isolasjon |
+| `modules/core/test/wps1-fix1-enrollment.test.ts`, `wps1-fix1-unreviewed-count.test.ts`, `packages/contracts/test/wps1-fix1-dos.test.ts` | A-M1 (en lang `device.kind` koster ingenting), A-L3 (SQL-telleren = kontraktfunksjonen over alle (type, kilde, tilbakekalt)) |
 
 **Mutanter (120 unike, hver mutant er en enkelt kodeendring som skal felle minst ett test-trinn):** 119 drepte, 1 overlevende som er **ekvivalent**. Mutantene er laget for hånd mot selve sikkerhetsreglene (ikke tilfeldige operatorer), kjørt som egen harness som muterer filen på plass, kjører de relevante testfilene (`--bail=1`) og skriver originalinnholdet tilbake (aldri `git checkout`/`stash`).
 
@@ -262,6 +266,21 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home npm_config_manage_package_
 | `RB01`-`RB05` | 5 | selve runbooken (mappingtabell, flaggtabell, SQL-kolonne, billettliste, `legacy_unknown`-påstand) | 5 |
 
 Første kjøring (102 mutanter) etterlot 9 overlevende; 8 var testhull og er lukket med nye tester (visningsetikettens avkorting, `describeStepUpBinding`, validering i koden, `device.enrolled`-revisjonen per vei, CHECK-ene og SQL/TS-listene, billett-CLI mot ekte database, oppstartsloggens betingelse) og kontrollert med en ny kjøring.
+
+**Fiks-runde 1 (etter review A og B): 169 nye mutanter på disk, 167 drepte og 2 ekvivalente.** Samme harness (mutér filen på plass, kjør de relevante testfilene med `--bail=1`, skriv originalen tilbake; aldri `git checkout`/`stash`). I tillegg kjørte AST-vakten (B-M1) 30 omgåelsesformer mot den ekte koden i minnet (reviewerens MG01-MG08 og 22 egne).
+
+| Funn | Mutanter | Hva som muteres | Drept |
+|---|---|---|---|
+| A-M1 (DoS) | 10 | lineær trim, `.max(256)`, `claimedMatches` etter regel R-B, regex-grensen | 9 (+1 ekvivalent: grensen 32 mot 33, ingen nøkkel er over 16 tegn) |
+| B-M1 (K4-vakten) | 17 | omgåelsesformer mot de fire familiene (spredning, alias, mal-literal, `process["env"]`, nytt kallested, standardparameter) | 17 |
+| A-L1 | 8 | `COLLATE "C"` fjernet/byttet, `btrim` med flere tegn, casefolding, trimming, ny etikett kun i SQL | 8 |
+| B-M2, B-L1, B-L2 | 16 | rekkefølgen i §7, forutsetningene mellom trinnene, step-up-listene mot koden, `.env.example`-henvisningen | 16 |
+| A-L2 (regel R-B) | 22 | (a) lavtillits-enhet, (b) verifisert kilde, selv-unntak, ny enhet, kilden under låsen, nyttelast, observe/enforce, kontraktfunksjonen | 21 (+1 ekvivalent: bare en TS-typeforskjell) |
+| A-L3 | 22 | `isUnreviewedStepUpDevice`, SQL-telleren, `/infra/status` (eier, tenant, `null` ved feil), Autoritet-senteret | 22 |
+| A-L4 | 8 | personnavn i runbook, testfiler, kontrakt-/migrasjonskilder | 8 |
+| B-L3 | 24 | familie-runbookene, trinnrekkefølge, stale forbehold, `.env.example` | 24 |
+| B-L4, B-L5, B-L6 | 30 | klienttekster, kanal/type-tabellen, statuslinjen i `main.ts`, SQL og rad-mapper i Autoritet-senteret | 30 |
+| INFO (A-I1..I4, B-I2, B-I6..I8) | 12 | NOT COVERED-tabellen, avvik fra main, de festede kodehullene | 12 |
 
 **Ekvivalent overlevende (`DK16`):** regex-en `^[A-Za-z_]{1,32}$` i `deviceKindFromLegacyLabel` er ren forsvarsdybde. Etter regex-en slås etiketten opp i en LUKKET tabell med rene ASCII-nøkler (maks 16 tegn), så en etikett som slipper gjennom en mer tolerant regex (`^\S{1,32}$`) kan aldri treffe en nøkkel og gir `legacy_unknown` uansett: utfallet er identisk for alle innganger (det finnes ingen Unicode-tegn som blir en ASCII-nøkkel av `toLowerCase()` for de nøklene som finnes). Regex-en beholdes (nå forankret og begrenset til 32 tegn, og trimmingen foran den er en lineær løkke: A-M1) fordi den holder TS-avbildningen lik SQL-avbildningen (`lower(... COLLATE "C")`: kun ASCII) også om en fremtidig nøkkel skulle inneholde en bokstav med en Unicode-lookalike (f.eks. `desktop` med Kelvin-tegnet; (b4) i `modules/core/test/wps1-migration-149.test.ts` prøver nettopp slike etiketter mot ekte Postgres); `packages/contracts/test/wps1-labels-status.test.ts` låser dagens oppførsel for lookalike-tegn.
 
