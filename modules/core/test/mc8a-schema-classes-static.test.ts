@@ -515,6 +515,127 @@ describe("G: statiske mutanter - en NY migrasjon (eller manifestendring) som MÅ
   });
 });
 
+describe("I: L2/M5 - statiske hull som tidligere kun katalogsjekken (full modus) fanget (fiks-runde 1)", () => {
+  /** Baksnarvei bygd dynamisk: Write-verktøyet dekoder escape-sekvenser, så tegnet bygges her. */
+  const BS = String.fromCharCode(92);
+  const events = (sql: string): string[] => analyseSql(sql).events.map((e) => `${e.op}:${e.table.schema ?? ""}.${e.table.name}${e.table.quoted ? "(q)" : ""}`);
+  const dynamic = (body: string): number[] => analyseSql(`DO $$\nBEGIN\n${body}\nEND\n$$;`).dynamicCreates;
+  const rules = (sql: string, name = "149_mc8a_probe.sql"): string[] => ruleSet(analyse(withNew(NEW(sql, name))));
+  const definerNames = (sql: string): string[] => analyseSql(sql).definerFunctions.map((f) => f.name);
+
+  it("SS01 E-streng med liten e: backslash-escape (\\') holder strengen åpen, så ; og -- inni deler/kommenterer ikke", () => {
+    const sql = `SELECT e'it${BS}'s; -- x'; SELECT 2;`;
+    expect(splitStatements(scanSql(sql))).toHaveLength(2);
+    expect(scanSql(sql).comments).toEqual([]);
+    expect(splitStatements(scanSql(`SELECT E'it${BS}'s; -- x'; SELECT 2;`))).toHaveLength(2);
+  });
+
+  it("SS02 typet literal (date'..') er IKKE en E-streng: en ende-escape i den skal ikke holde strengen åpen", () => {
+    expect(events(`SELECT date'a${BS}'; CREATE TABLE after_t (x int);`)).toEqual(["create:.after_t"]);
+    // ... mens en ekte E-streng (e/E alene foran anførselstegnet) tolkes med backslash-escape
+    expect(events(`SELECT e'a${BS}'; CREATE TABLE hidden_t (x int)'; CREATE TABLE after_e (y int);`)).toEqual(["create:.after_e"]);
+  });
+
+  it("SS07 dynamisk CREATE UNLOGGED/TEMP/GLOBAL TEMPORARY TABLE i EXECUTE oppdages (ikke bare vanlig CREATE TABLE)", () => {
+    expect(dynamic(`EXECUTE format('CREATE UNLOGGED TABLE %I (id int)', 'x');`)).toHaveLength(1);
+    expect(dynamic(`EXECUTE format('CREATE TEMP TABLE %I (id int)', 'x');`)).toHaveLength(1);
+    expect(dynamic(`EXECUTE format('CREATE GLOBAL TEMPORARY TABLE %I (id int)', 'x');`)).toHaveLength(1);
+    expect(dynamic(`EXECUTE format('CREATE TABLE %I (id int)', 'x');`)).toHaveLength(1);
+    // ingen falsk positiv for DDL som ikke lager tabeller, eller for tekst i en kommentar
+    expect(dynamic(`EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', 'x');\n-- CREATE TABLE in_comment (x int)`)).toEqual([]);
+    expect(dynamic(`EXECUTE format('CREATE INDEX %I ON t (a)', 'x');`)).toEqual([]);
+  });
+
+  it("L2 E'CREATE\\nTABLE': escape-sekvenser (\\n, \\t, \\x20, \\040, \\u0020) og || mellom bokstaver skjuler ikke en dynamisk CREATE TABLE", () => {
+    expect(dynamic(`EXECUTE E'CREATE${BS}nTABLE foo (id int)';`)).toHaveLength(1);
+    expect(dynamic(`EXECUTE E'CREATE${BS}tTABLE foo (id int)';`)).toHaveLength(1);
+    expect(dynamic(`EXECUTE E'CREATE${BS}x20TABLE foo (id int)';`)).toHaveLength(1);
+    expect(dynamic(`EXECUTE E'CREATE${BS}040TABLE foo (id int)';`)).toHaveLength(1);
+    expect(dynamic(`EXECUTE E'CREATE${BS}u0020TABLE foo (id int)';`)).toHaveLength(1);
+    expect(dynamic(`EXECUTE 'CREATE ' || 'TABLE foo (id int)';`)).toHaveLength(1);
+    expect(dynamic(`EXECUTE E'CREATE ' || E'UNLOGGED ' || 'TABLE foo (id int)';`)).toHaveLength(1);
+    expect(rules(`DO $$\nBEGIN\n  EXECUTE E'CREATE${BS}nTABLE foo (id int)';\nEND\n$$;`)).toEqual(["dynamic_create_table"]);
+    // en backslash-n i en tekst uten CREATE TABLE er ufarlig
+    expect(dynamic(`RAISE NOTICE E'hei${BS}nverden';`)).toEqual([]);
+  });
+
+  it("SS09 SECURITY DEFINER med flere mellomrom, tab eller linjeskift mellom ordene gjenkjennes", () => {
+    for (const between of ["  ", "\t", "\n", " \n  "]) {
+      const sql = `CREATE FUNCTION spaced() RETURNS int LANGUAGE sql SECURITY${between}DEFINER AS $$ SELECT 1 $$`;
+      expect(definerNames(sql), JSON.stringify(between)).toEqual(["spaced"]);
+    }
+    expect(definerNames("CREATE FUNCTION inv() RETURNS int LANGUAGE sql SECURITY  INVOKER AS $$ SELECT 1 $$")).toEqual([]);
+  });
+
+  it('L2 "a;b": ; i et sitert navn deler ikke setningen; tabellen er sitert og avvises (unsupported_ddl), og neste tabell uten klasse oppdages', () => {
+    expect(splitStatements(scanSql('CREATE TABLE "a;b" (x int); CREATE TABLE c (y int)'))).toHaveLength(2);
+    const found = events('CREATE TABLE "a;b" (x int); CREATE TABLE c (y int)');
+    expect(found).toHaveLength(2);
+    expect(found[0]).toMatch(/^create:\.a.b\(q\)$/);
+    expect(found[1]).toBe("create:.c");
+    const v = analyse(withNew(NEW('CREATE TABLE "a;b" (x int);\nCREATE TABLE after_q (y int);')));
+    expect(ruleSet(v)).toEqual(["unclassified_table", "unsupported_ddl"]);
+    expect(v.find((x) => x.rule === "unclassified_table")?.table).toBe("after_q");
+  });
+
+  it("L2 `public . x RENAME`: mellomrom rundt punktum, ONLY/*, sitert skjema og SET SCHEMA hindrer ikke at RENAME/SET SCHEMA flagges", () => {
+    for (const sql of [
+      "ALTER TABLE public . x RENAME TO y",
+      "ALTER TABLE ONLY public . x RENAME TO y",
+      'ALTER TABLE "public" . "x" RENAME TO y',
+      "ALTER TABLE IF EXISTS public\n  .\n  x RENAME TO y",
+      "ALTER TABLE x * RENAME TO y",
+      "ALTER TABLE public . x SET SCHEMA other",
+      "ALTER TABLE ONLY public . x SET SCHEMA other"
+    ]) {
+      expect(analyseSql(sql).unsupported, sql).toHaveLength(1);
+    }
+    expect(analyseSql("ALTER TABLE public . x RENAME COLUMN a TO b").unsupported).toEqual([]);
+    expect(analyseSql("ALTER TABLE public . x RENAME CONSTRAINT a TO b").unsupported).toEqual([]);
+  });
+
+  it("L2 ikke-ASCII tabellnavn: navnet kuttes ikke ved første ikke-ASCII-tegn, og tabellen avvises som ikke-snake_case (unsupported_ddl)", () => {
+    const created = analyseSql("CREATE TABLE tåble (id int)").events;
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ op: "create", table: { name: "tåble", quoted: true } });
+    expect(rules("-- jarvis-class: tåble ORG_OWNED\nCREATE TABLE tåble (id int, tenant_id text);")).toContain("unsupported_ddl");
+    expect(events("CREATE TABLE ordinær_t (id int)")[0]).toContain("ordinær_t");
+  });
+
+  it("L2 CREATE PROCEDURE ... SECURITY DEFINER gjenkjennes som en DEFINER-rutine, og direktivet kan skrives for den", () => {
+    const proc = "CREATE PROCEDURE mut_proc(a text) LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$ SELECT 1 $$;";
+    expect(definerNames(proc)).toEqual(["mut_proc"]);
+    expect(rules(proc)).toEqual(["definer_directive_missing"]);
+    expect(analyse(withNew(NEW(`-- jarvis-definer: mut_proc(text) reason="Smal prosedyre uten tenant-kontekst, gjennomgått"\n${proc}`)))).toEqual([]);
+    expect(definerNames("CREATE OR REPLACE PROCEDURE plain_proc() LANGUAGE sql AS $$ SELECT 1 $$;")).toEqual([]);
+  });
+
+  it("L2 ALTER FUNCTION/PROCEDURE/ROUTINE ... SECURITY DEFINER gjør en eksisterende rutine til DEFINER uten CREATE: krever direktiv", () => {
+    expect(definerNames("ALTER FUNCTION some_fn(text) SECURITY DEFINER")).toEqual(["some_fn"]);
+    expect(definerNames("ALTER PROCEDURE some_proc() SECURITY DEFINER")).toEqual(["some_proc"]);
+    expect(definerNames("ALTER ROUTINE public.some_r(integer) EXTERNAL SECURITY DEFINER")).toEqual(["some_r"]);
+    expect(definerNames("ALTER FUNCTION some_fn(text) SECURITY INVOKER")).toEqual([]);
+    expect(definerNames("ALTER FUNCTION some_fn(text) OWNER TO jarvis_definer")).toEqual([]);
+    expect(rules("ALTER FUNCTION some_fn(text) SECURITY DEFINER;")).toEqual(["definer_directive_missing"]);
+    expect(analyse(withNew(NEW('-- jarvis-definer: some_fn(text) reason="Gjort DEFINER fordi funksjonen må lese på tvers, gjennomgått"\nALTER FUNCTION some_fn(text) SECURITY DEFINER;')))).toEqual([]);
+  });
+
+  it("L2 overload av et allowlistet navn: en NY signatur med samme navn krever eget direktiv (sjekker signaturen, ikke bare navnet); aliaser og argumentnavn normaliseres", () => {
+    const overload = "CREATE FUNCTION claim_next_task(a integer) RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;";
+    expect(rules(overload)).toEqual(["definer_directive_missing"]);
+    const sameArity = "CREATE FUNCTION claim_next_task(a text, b integer, c text) RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;";
+    expect(rules(sameArity)).toEqual(["definer_directive_missing"]);
+    // den EKSAKTE allowlistede signaturen (med argumentnavn og aliaser int/varchar-stil) trenger ikke nytt direktiv
+    expect(analyse(withNew(NEW("CREATE OR REPLACE FUNCTION claim_next_task(w text, ttl int, profiles text[]) RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;")))).toEqual([]);
+    expect(analyse(withNew(NEW("CREATE OR REPLACE FUNCTION claim_next_task(IN w text, ttl int4 DEFAULT 30, profiles text[] DEFAULT '{}') RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;")))).toEqual([]);
+    // et direktiv for en annen signatur enn funksjonen har: direktivet er «ukjent» (peker på en funksjon filen ikke lager) og funksjonen står uten direktiv
+    const mismatch = `-- jarvis-definer: mut_two(text) reason="Gyldig lang begrunnelse for testen"\nCREATE FUNCTION mut_two(a text, b integer) RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;`;
+    expect(rules(mismatch)).toEqual(["definer_directive_missing", "definer_directive_unknown"]);
+    const exact = `-- jarvis-definer: mut_two(text,integer) reason="Gyldig lang begrunnelse for testen"\nCREATE FUNCTION mut_two(a text, b int) RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;`;
+    expect(analyse(withNew(NEW(exact)))).toEqual([]);
+  });
+});
+
 describe("H: CLI (statisk modus) - `pnpm check:schema-classes --static`", () => {
   const run = (...args: string[]) => spawnSync(process.execPath, ["--experimental-transform-types", "--no-warnings", SCRIPT, ...args], { cwd: REPO_ROOT, encoding: "utf8", timeout: 120_000 });
 

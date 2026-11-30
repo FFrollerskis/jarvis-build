@@ -11,6 +11,7 @@ import {
   checkTableIsolation,
   createRuntimeLogin,
   extractCatalog,
+  fingerprintRls,
   formatFailures,
   loadManifest,
   markIsolationFixtureDatabase,
@@ -297,7 +298,13 @@ const MUTANTS: Mutant[] = [
     lint: [{ rule: "policy_true", table: T }],
     behavior: ["update", "delete"],
     behaviorMsg: { update: /^failed:angreps-update feilet uventet/, delete: /^failed:angreps-delete feilet uventet/ }
-  }
+  },
+  // --- fiks-runde 1, M5: GLOBAL-regler som ingen test låste (reviewerens RL18/RL19/RL20) ---
+  { id: "M75", desc: "GLOBAL-tabell skrivbar KUN via et kolonne-GRANT (INSERT (action)): kolonne-INSERT teller som skriving", sql: () => "GRANT INSERT (action) ON capabilities TO jarvis_app", lint: [{ rule: "global_app_write", table: () => "capabilities", detail: "INSERT" }] },
+  { id: "M76", desc: "GLOBAL-tabell får person_id (tenant-nyttelast via person-kolonne)", sql: () => "ALTER TABLE capabilities ADD COLUMN person_id text", lint: [{ rule: "global_tenant_payload", table: () => "capabilities", detail: "column:person_id" }] },
+  { id: "M77", desc: "GLOBAL-tabell får en FK til people (tenant-nyttelast via fremmednøkkel, ikke via kolonnenavn)", sql: () => "ALTER TABLE capabilities ADD COLUMN owner_ref text REFERENCES people (person_id)", lint: [{ rule: "global_tenant_payload", table: () => "capabilities", detail: "fk:people" }] },
+  { id: "M78", desc: "GLOBAL-tabell får en FK til tenants (tenant-nyttelast via fremmednøkkel)", sql: () => "ALTER TABLE capabilities ADD COLUMN tenant_ref text REFERENCES tenants (tenant_id)", lint: [{ rule: "global_tenant_payload", table: () => "capabilities", detail: "fk:tenants" }] },
+  { id: "M79", desc: "GLOBAL-tabell skrivbar via kolonne-UPDATE (UPDATE (action)): kolonne-UPDATE teller som skriving", sql: () => "GRANT UPDATE (action) ON capabilities TO jarvis_app", lint: [{ rule: "global_app_write", table: () => "capabilities", detail: "UPDATE" }] }
 ];
 
 describe("A: mutanter mot det eksisterende skjemaet (DDL i en transaksjon som rulles tilbake)", () => {
@@ -507,6 +514,74 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ${name} TO jarvis_app;
     expect(out.failures.filter((f) => f.rule === "manifest_invalid").map((f) => f.detail)).toEqual(["manifest_exception_unknown_table:mut_naked"]);
     results.push({ id: "N10", lint: true, behavior: false });
   });
+
+  it("N12 drept (RN02): DEFINER-funksjon MED argumenter - direktivet må ha den EKSAKTE kanoniske signaturen (både statisk og mot katalogen); feil argumenter gir not_allowlisted + allowlist_stale", async () => {
+    const fn = `CREATE FUNCTION mut_fn2(a text, b int) RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$ SELECT 1 $$;
+ALTER FUNCTION mut_fn2(text, int) OWNER TO jarvis_definer;
+REVOKE ALL ON FUNCTION mut_fn2(text, int) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION mut_fn2(text, int) TO jarvis_app;
+`;
+    const ok = `-- jarvis-definer: mut_fn2(text,integer) reason="Smal katalogfunksjon uten tenant-kontekst, gjennomgått"\n${fn}`;
+    expect(formatFailures((await runNew(ok)).failures)).toBe("(ingen)");
+    const wrong = `-- jarvis-definer: mut_fn2(text) reason="Smal katalogfunksjon uten tenant-kontekst, gjennomgått"\n${fn}`;
+    const { failures } = await runNew(wrong);
+    const pairs = failures.map((f) => `${f.rule}:${f.detail}`).sort();
+    expect(pairs, formatFailures(failures)).toEqual(["definer_allowlist_stale:mut_fn2(text)", "definer_directive_missing:mut_fn2", "definer_directive_unknown:mut_fn2(text)", "definer_not_allowlisted:mut_fn2(text,integer)"]);
+    results.push({ id: "N12", lint: true, behavior: false });
+  });
+
+  it("N13 drept (L2): PROSEDYRE med SECURITY DEFINER og ALTER FUNCTION ... SECURITY DEFINER krever direktiv (statisk) og står ellers utenfor allowlisten (katalog); med direktiv er prosedyren grønn", async () => {
+    const proc = `CREATE PROCEDURE mut_proc3(a text) LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$ SELECT 1 $$;
+ALTER PROCEDURE mut_proc3(text) OWNER TO jarvis_definer;
+REVOKE ALL ON PROCEDURE mut_proc3(text) FROM PUBLIC;
+GRANT EXECUTE ON PROCEDURE mut_proc3(text) TO jarvis_app;
+`;
+    const bare = (await runNew(proc)).failures;
+    expect(has(bare, "definer_directive_missing"), formatFailures(bare)).toBe(true);
+    expect(bare.some((f) => f.rule === "definer_not_allowlisted" && f.detail === "mut_proc3(text)"), formatFailures(bare)).toBe(true);
+    const annotated = `-- jarvis-definer: mut_proc3(text) reason="Smal prosedyre uten tenant-kontekst, gjennomgått"\n${proc}`;
+    expect(formatFailures((await runNew(annotated)).failures)).toBe("(ingen)");
+    const altered = (await runNew("CREATE FUNCTION mut_plain() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;\nALTER FUNCTION mut_plain() SECURITY DEFINER;\n")).failures;
+    expect(has(altered, "definer_directive_missing"), formatFailures(altered)).toBe(true);
+    expect(altered.some((f) => f.rule === "definer_not_allowlisted" && f.detail === "mut_plain()"), formatFailures(altered)).toBe(true);
+    results.push({ id: "N13", lint: true, behavior: false });
+  });
+});
+
+describe("IS09/IS10: fingerprintRls er følsomt for ALT som avgjør isolasjon (policy, kolonne-GRANT, tabell-GRANT, eier, FORCE, DEFINER) - ellers beviser den ikke at fixture-DB = streng DB", () => {
+  /** Fingeravtrykket FØR og ETTER `change` i samme transaksjon (etter `setup`): kun endringen kan forklare en forskjell. */
+  const digestChange = (setup: string, change: string): Promise<[string, string]> =>
+    inTx(adminStrict, async (c) => {
+      if (setup !== "") await c.query(setup);
+      const before = fingerprintRls(await extractCatalog(c)).digest;
+      await c.query(change);
+      return [before, fingerprintRls(await extractCatalog(c)).digest];
+    });
+
+  it("deterministisk uten endring, og hver endring i en isolasjonsrelevant egenskap gir et ANNERLEDES fingeravtrykk (hver for seg)", async () => {
+    const [a, b] = await digestChange("", "SELECT 1");
+    expect(b).toBe(a);
+    const changes: Array<[string, string, string]> = [
+      ["policy: USING-tekst", "", `ALTER POLICY ${q(P())} ON ${q(T())} USING (${TENANT} OR true)`],
+      ["policy: WITH CHECK-tekst", "", `ALTER POLICY ${q(P())} ON ${q(T())} WITH CHECK (true)`],
+      ["policy: rolle", "", `ALTER POLICY ${q(P())} ON ${q(T())} TO jarvis_definer`],
+      ["policy: ekstra RESTRICTIVE", "", `CREATE POLICY fp_extra ON ${q(T())} AS RESTRICTIVE USING (true)`],
+      ["KUN kolonne-GRANT SELECT (tabellen har ingen tabell-GRANT: kun kolonne-linjene endres)", "CREATE TABLE fp_t (a text, b text)", "GRANT SELECT (a) ON fp_t TO jarvis_app"],
+      ["KUN kolonne-GRANT UPDATE", "CREATE TABLE fp_t (a text, b text)", "GRANT UPDATE (a) ON fp_t TO jarvis_app"],
+      ["KUN kolonne-GRANT INSERT", "CREATE TABLE fp_t (a text, b text)", "GRANT INSERT (a) ON fp_t TO jarvis_app"],
+      ["tabell-GRANT (TRUNCATE)", "", `GRANT TRUNCATE ON ${q(T())} TO jarvis_app`],
+      ["FORCE RLS", "", `ALTER TABLE ${q(T())} NO FORCE ROW LEVEL SECURITY`],
+      ["RLS av", "", `ALTER TABLE ${q(T())} DISABLE ROW LEVEL SECURITY`],
+      ["tabelleier", "CREATE ROLE fp_owner NOLOGIN", `ALTER TABLE ${q(T())} OWNER TO fp_owner`],
+      ["DEFINER-funksjon: search_path", "", `ALTER FUNCTION ${DEFINER_FN} SET search_path = pg_catalog, public`],
+      ["DEFINER-funksjon: PUBLIC-EXECUTE", "", `GRANT EXECUTE ON FUNCTION ${DEFINER_FN} TO PUBLIC`],
+      ["DEFINER-funksjon: eier", "", `ALTER FUNCTION ${DEFINER_FN} OWNER TO postgres`]
+    ];
+    for (const [what, setup, change] of changes) {
+      const [before, after] = await digestChange(setup, change);
+      expect(after, `fingeravtrykket endres ikke ved: ${what}`).not.toBe(before);
+    }
+  }, 120_000);
 });
 
 describe("C: runtime-rollens forelder-allowlist i manifestet (M1: tom i dag, kan bare krympe)", () => {

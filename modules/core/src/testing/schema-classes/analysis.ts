@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseDirectives, type ClassDirective, type DefinerDirective, type MalformedDirective } from "./directives.ts";
 import { baselineClassMap, type Manifest } from "./manifest.ts";
 import type { ClassInfo, Violation } from "./rules.ts";
-import { SqlScanError, analyseSql, type SqlAnalysis } from "./sql-scan.ts";
+import { SqlScanError, analyseSql, type DefinerFunction, type SqlAnalysis } from "./sql-scan.ts";
 
 /**
  * WP-MC8a: STATISK analyse av migrasjonsfilene (ingen database). Gjør det som kan avgjøres av teksten alene:
@@ -117,7 +117,7 @@ export function analyzeMigrations(files: readonly MigrationFile[], manifest: Man
         continue;
       }
       if (t.quoted) {
-        if (!frozen) violations.push(structure("unsupported_ddl", t.name, file.name, `${file.name}:${e.line}: sitert tabellnavn "${t.name}" - bruk snake_case uten anførselstegn.`));
+        if (!frozen) violations.push(structure("unsupported_ddl", t.name, file.name, `${file.name}:${e.line}: sitert eller ikke-ASCII tabellnavn "${t.name}" - bruk snake_case i ASCII uten anførselstegn.`));
         continue;
       }
       if (e.op === "create") {
@@ -164,14 +164,21 @@ export function analyzeMigrations(files: readonly MigrationFile[], manifest: Man
         violations.push(structure("unclassified_table", name, f.name, `${f.name}:${created.line}: CREATE TABLE ${name} uten klasse. Legg til \`-- jarvis-class: ${name} <ORG_OWNED|USER_OWNED|GLOBAL|PLATFORM>\` i samme fil.`));
       }
     }
+    // Samme rutine = samme NAVN og samme SIGNATUR (argumenttypene): en overload av et allowlistet navn (`claim_next_task(integer)`) er en ANNEN rutine og trenger eget direktiv.
+    // `signature` er null kun for `ALTER FUNCTION f SECURITY DEFINER` uten argumentliste: da sammenlignes bare navnet.
+    const sameRoutine = (fn: DefinerFunction, name: string, signature: string): boolean => fn.name === name && (fn.signature === null || fn.signature === signature);
     for (const d of f.definerDirectives) {
-      const fnCreatedHere = (f.sql?.definerFunctions ?? []).some((fn) => fn.name === d.name);
-      if (!fnCreatedHere) violations.push(structure("definer_directive_unknown", null, d.signature, `${f.name}:${d.line}: direktivet gjelder ${d.signature}, men filen lager ingen SECURITY DEFINER-funksjon ${d.name}.`));
+      const fnCreatedHere = (f.sql?.definerFunctions ?? []).some((fn) => sameRoutine(fn, d.name, d.signature));
+      if (!fnCreatedHere) violations.push(structure("definer_directive_unknown", null, d.signature, `${f.name}:${d.line}: direktivet gjelder ${d.signature}, men filen lager (eller gjør til DEFINER) ingen rutine med akkurat det navnet og de argumenttypene.`));
     }
+    const baselineSignatures = new Set(manifest.definer_allowlist.map((e) => e.signature));
     const baselineNames = new Set(manifest.definer_allowlist.map((e) => e.signature.slice(0, e.signature.indexOf("("))));
     for (const fn of f.sql?.definerFunctions ?? []) {
-      const covered = f.definerDirectives.some((d) => d.name === fn.name) || baselineNames.has(fn.name);
-      if (!covered) violations.push(structure("definer_directive_missing", null, fn.name, `${f.name}:${fn.line}: SECURITY DEFINER-funksjonen ${fn.name} mangler \`-- jarvis-definer: ${fn.name}(<typer>) reason="..."\` (default deny).`));
+      const covered = f.definerDirectives.some((d) => sameRoutine(fn, d.name, d.signature)) || (fn.signature === null ? baselineNames.has(fn.name) : baselineSignatures.has(fn.signature));
+      if (!covered) {
+        const what = fn.signature ?? `${fn.name}(<typer>)`;
+        violations.push(structure("definer_directive_missing", null, fn.name, `${f.name}:${fn.line}: SECURITY DEFINER-rutinen ${what}${fn.viaAlter ? " (via ALTER)" : ""} mangler \`-- jarvis-definer: ${what} reason="..."\` (default deny; signaturen er Postgres' kanoniske tekst).`));
+      }
     }
   }
 

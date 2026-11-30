@@ -43,6 +43,9 @@ export class SqlScanError extends Error {
 const IDENT_CHAR = /[A-Za-z0-9_$\u0080-￿]/;
 const DOLLAR_TAG = /^\$([A-Za-z_\u0080-￿][A-Za-z0-9_\u0080-￿]*)?\$/;
 
+/** Erstatter `;` inni et sitert navn i den blankede koden (samme lengde): navnet er uansett ikke støttet (sitert), men setningen skal ikke deles der. */
+const SEMICOLON_IN_IDENTIFIER = String.fromCharCode(31);
+
 function blank(segment: string): string {
   return segment.replace(/[^\n]/g, " ");
 }
@@ -123,7 +126,8 @@ export function scanSql(sql: string): SqlScan {
       continue;
     }
     if (ch === '"') {
-      // Sitert identifikator: beholdes synlig (navnet kan være en tabell), men kommentartegn inni den tolkes ikke.
+      // Sitert identifikator: beholdes synlig (navnet kan være en tabell), men kommentartegn inni den tolkes ikke, og `;` inni den er IKKE en setningsavslutning
+      // (byttes mot et lengdebevarende tegn så `splitStatements` ikke deler `CREATE TABLE "a;b" (...)`).
       let j = i + 1;
       let closed = false;
       while (j < n) {
@@ -138,7 +142,7 @@ export function scanSql(sql: string): SqlScan {
         j += 1;
       }
       if (!closed) throw new SqlScanError("unterminated_identifier", line);
-      out.push(sql.slice(i, j + 1));
+      out.push(sql.slice(i, j + 1).replace(/;/g, SEMICOLON_IN_IDENTIFIER));
       line += newlines(sql.slice(i, j + 1));
       i = j + 1;
       continue;
@@ -207,16 +211,20 @@ export interface TableName {
   readonly quoted: boolean;
 }
 
-const IDENT = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)`;
+// Ikke-ASCII-bokstaver er lovlige i et ukvotert navn i Postgres (`CREATE TABLE tåble`): uten dem kuttes navnet ved første ikke-ASCII-tegn og feil tabell føres opp.
+const IDENT = String.raw`(?:"(?:[^"]|"")+"|(?:[A-Za-z_]|[^\x00-\x7f])(?:[A-Za-z0-9_$]|[^\x00-\x7f])*)`;
 const QUALIFIED = String.raw`${IDENT}(?:\s*\.\s*${IDENT})?`;
+const NON_ASCII = /[^\x00-\x7f]/;
 
+/** Et ukvotert navn med ikke-ASCII-tegn regnes som `quoted`: Postgres' foldingregler for slike tegn avhenger av kodingen, og klassifiseringen støtter kun snake_case i ASCII. */
 export function parseTableName(raw: string): TableName {
   const parts: Array<{ text: string; quoted: boolean }> = [];
   const re = new RegExp(IDENT, "g");
   let m: RegExpExecArray | null;
   while ((m = re.exec(raw)) !== null) {
     const token = m[0];
-    parts.push(token.startsWith('"') ? { text: token.slice(1, -1).replace(/""/g, '"'), quoted: true } : { text: token.toLowerCase(), quoted: false });
+    if (token.startsWith('"')) parts.push({ text: token.slice(1, -1).replace(/""/g, '"'), quoted: true });
+    else parts.push({ text: NON_ASCII.test(token) ? token : token.toLowerCase(), quoted: NON_ASCII.test(token) });
   }
   const last = parts[parts.length - 1];
   const first = parts.length > 1 ? parts[0] : undefined;
@@ -234,9 +242,16 @@ export interface UnsupportedDdl {
 }
 
 export interface DefinerFunction {
-  /** Funksjonsnavn uten argumenter (små bokstaver). */
+  /** Rutinenavn uten argumenter (små bokstaver). */
   readonly name: string;
   readonly line: number;
+  /**
+   * Kanonisk signatur (`navn(type,type)`, små bokstaver, uten argumentnavn/modus/default, vanlige aliaser normalisert: `int` -> `integer`), eller null hvis setningen ikke har en
+   * argumentliste (`ALTER FUNCTION f SECURITY DEFINER`): da sammenlignes kun navnet.
+   */
+  readonly signature: string | null;
+  /** Rutinen er gjort DEFINER av en `ALTER FUNCTION/PROCEDURE/ROUTINE ... SECURITY DEFINER` (ikke opprettet i denne setningen). */
+  readonly viaAlter: boolean;
 }
 
 export interface SqlAnalysis {
@@ -250,8 +265,115 @@ export interface SqlAnalysis {
 
 const CREATE_TABLE = new RegExp(String.raw`^create\s+(?:(?:global\s+|local\s+)?(temp|temporary)\s+|unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?(${QUALIFIED})`, "i");
 const DROP_TABLE = /^drop\s+table\s+(?:if\s+exists\s+)?([\s\S]+?)(?:\s+(?:cascade|restrict))?$/i;
-const CREATE_FUNCTION = new RegExp(String.raw`^create\s+(?:or\s+replace\s+)?function\s+(${QUALIFIED})\s*\(`, "i");
+const CREATE_FUNCTION = new RegExp(String.raw`^create\s+(?:or\s+replace\s+)?(?:function|procedure)\s+(${QUALIFIED})\s*\(`, "i");
+const ALTER_ROUTINE = new RegExp(String.raw`^alter\s+(?:function|procedure|routine)\s+(${QUALIFIED})\s*(\()?`, "i");
+const SECURITY_DEFINER = /\bsecurity\s+definer\b/i;
+const RENAME_TABLE = new RegExp(String.raw`^alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?${QUALIFIED}\s*\*?\s+rename\s+to\s+`, "i");
+const SET_SCHEMA = new RegExp(String.raw`^alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?${QUALIFIED}\s*\*?\s+set\s+schema\s+`, "i");
 const DYNAMIC_CREATE = /create\s+(?:(?:unlogged|temp|temporary|global|local)\s+)*table/gi;
+
+/**
+ * Gjør en DO-kropp lesbar for den dynamiske CREATE TABLE-sjekken: escape-sekvenser i en E-streng (`\n`, `\t`, `\x20`, `\040`, ` `) blir tegnet de står for, og bokstaver som
+ * limes med `||` (`'CREATE ' || 'TABLE x'`) blir én tekst. Dette fanger de vanlige formene; bygd/obfuskert SQL (`chr()`, format-argumenter) kan bare katalogsjekken finne.
+ */
+export function decodeDynamicSql(raw: string): string {
+  return raw
+    .replace(/\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([0-7]{1,3})|([nrtfbv]))/g, (_m, hex?: string, u4?: string, u8?: string, oct?: string, named?: string) => {
+      if (named !== undefined) return " ";
+      const code = hex !== undefined ? parseInt(hex, 16) : u4 !== undefined ? parseInt(u4, 16) : u8 !== undefined ? parseInt(u8, 16) : parseInt(oct ?? "0", 8);
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : " ";
+    })
+    .replace(/'\s*\|\|\s*[Ee]?'/g, "");
+}
+
+const TYPE_ALIASES: Readonly<Record<string, string>> = {
+  int: "integer",
+  int4: "integer",
+  serial: "integer",
+  serial4: "integer",
+  int2: "smallint",
+  smallserial: "smallint",
+  serial2: "smallint",
+  int8: "bigint",
+  bigserial: "bigint",
+  serial8: "bigint",
+  bool: "boolean",
+  float8: "double precision",
+  float4: "real",
+  float: "double precision",
+  decimal: "numeric",
+  varchar: "character varying",
+  char: "character",
+  bpchar: "character",
+  timestamp: "timestamp without time zone",
+  timestamptz: "timestamp with time zone",
+  time: "time without time zone",
+  timetz: "time with time zone"
+};
+/** Typer som består av flere ord (et argument som starter slik har INGEN argumentnavn foran typen). */
+const MULTI_WORD_TYPE = /^(?:double precision|character varying|character|timestamp|time|bit varying|interval|national character)\b/;
+
+/** `a text DEFAULT 'x'` -> `text`; `IN b int4` -> `integer`; `c varchar(10)[]` -> `character varying[]`; `OUT`-argumenter er ikke en del av identiteten. */
+function argumentType(arg: string): string | null {
+  let a = arg.trim();
+  let depth = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const ch = a[i];
+    if (ch === "(" || ch === "[") depth += 1;
+    else if (ch === ")" || ch === "]") depth -= 1;
+    else if (depth === 0 && (ch === "=" || /^\s+default\s/i.test(a.slice(i)))) {
+      a = a.slice(0, i).trim();
+      break;
+    }
+  }
+  const mode = /^(in|out|inout|variadic)\s+/i.exec(a);
+  if (mode !== null) a = a.slice(mode[0].length);
+  if ((mode?.[1] ?? "").toLowerCase() === "out") return null;
+  a = a.replace(/\([^()]*\)/g, "").replace(/\s+/g, " ").trim();
+  const tokens = a.split(" ");
+  let type = tokens.length === 1 || MULTI_WORD_TYPE.test(a.toLowerCase()) ? a : tokens.slice(1).join(" ");
+  type = type.toLowerCase().replace(/^(?:public|pg_catalog)\./, "").replace(/\s*\[\s*\d*\s*\]/g, "[]");
+  const dims = /(?:\[\])*$/.exec(type)?.[0] ?? "";
+  let base = type.slice(0, type.length - dims.length).trim();
+  base = TYPE_ALIASES[base] ?? base;
+  if ((mode?.[1] ?? "").toLowerCase() === "variadic" && dims === "") return `${base}[]`;
+  return `${base}${dims}`;
+}
+
+/** Skiller en argumentliste (teksten etter åpnende parentes, opp til den matchende lukkende) i toppnivå-argumenter, og normaliserer hver til en type. */
+function parseRoutineArguments(afterOpenParen: string): string[] | null {
+  let depth = 1;
+  let end = -1;
+  for (let i = 0; i < afterOpenParen.length; i += 1) {
+    const ch = afterOpenParen[i];
+    if (ch === "(" || ch === "[") depth += 1;
+    else if (ch === ")" || ch === "]") {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  if (end === -1) return null;
+  const list = afterOpenParen.slice(0, end);
+  const parts: string[] = [];
+  let level = 0;
+  let last = 0;
+  for (let i = 0; i < list.length; i += 1) {
+    const ch = list[i];
+    if (ch === "(" || ch === "[") level += 1;
+    else if (ch === ")" || ch === "]") level -= 1;
+    else if (ch === "," && level === 0) {
+      parts.push(list.slice(last, i));
+      last = i + 1;
+    }
+  }
+  parts.push(list.slice(last));
+  return parts.filter((p) => p.trim() !== "").map(argumentType).filter((t): t is string => t !== null);
+}
+
+const signatureOf = (name: string, types: readonly string[] | null): string | null => (types === null ? null : `${name}(${types.join(",")})`);
 
 function analyseStatement(stmt: SqlStatement, viaDo: boolean, into: SqlAnalysis, lineOffset: number): void {
   const text = stmt.text;
@@ -273,11 +395,11 @@ function analyseStatement(stmt: SqlStatement, viaDo: boolean, into: SqlAnalysis,
     }
     return;
   }
-  if (/^alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?\S+\s+rename\s+to\s+/i.test(text)) {
+  if (RENAME_TABLE.test(text)) {
     into.unsupported.push({ line, what: "ALTER TABLE ... RENAME TO (gi ny tabell + kopi + DROP i stedet; klassifiseringen sporer ikke omdøping)" });
     return;
   }
-  if (/^alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?\S+\s+set\s+schema\s+/i.test(text)) {
+  if (SET_SCHEMA.test(text)) {
     into.unsupported.push({ line, what: "ALTER TABLE ... SET SCHEMA (kun skjemaet `public` støttes)" });
     return;
   }
@@ -293,9 +415,17 @@ function analyseStatement(stmt: SqlStatement, viaDo: boolean, into: SqlAnalysis,
     into.unsupported.push({ line, what: "CREATE SCHEMA (kun skjemaet `public` støttes av klassifiseringen)" });
     return;
   }
+  // SECURITY DEFINER-rutiner: `CREATE [OR REPLACE] FUNCTION|PROCEDURE ... SECURITY DEFINER` og `ALTER FUNCTION|PROCEDURE|ROUTINE ... SECURITY DEFINER` (gjør en eksisterende rutine DEFINER).
   const fn = CREATE_FUNCTION.exec(text);
-  if (fn !== null && /\bsecurity\s+definer\b/i.test(text)) {
-    into.definerFunctions.push({ name: parseTableName(fn[1] as string).name, line });
+  if (fn !== null && SECURITY_DEFINER.test(text)) {
+    const name = parseTableName(fn[1] as string).name;
+    into.definerFunctions.push({ name, line, signature: signatureOf(name, parseRoutineArguments(text.slice(fn[0].length))), viaAlter: false });
+    return;
+  }
+  const alter = ALTER_ROUTINE.exec(text);
+  if (alter !== null && SECURITY_DEFINER.test(text)) {
+    const name = parseTableName(alter[1] as string).name;
+    into.definerFunctions.push({ name, line, signature: alter[2] === undefined ? null : signatureOf(name, parseRoutineArguments(text.slice(alter[0].length))), viaAlter: true });
   }
 }
 
@@ -319,7 +449,7 @@ export function analyseSql(sql: string): SqlAnalysis {
           if (result.events.length > before && result.events[result.events.length - 1]?.op === "create") staticCreates += 1;
         }
         const rawWithoutComments = block.body.split("\n").map((l) => l.replace(/--.*$/, "")).join("\n");
-        const rawCount = (rawWithoutComments.match(DYNAMIC_CREATE) ?? []).length;
+        const rawCount = (decodeDynamicSql(rawWithoutComments).match(DYNAMIC_CREATE) ?? []).length;
         if (rawCount > staticCreates) result.dynamicCreates.push(block.line);
       }
     }
