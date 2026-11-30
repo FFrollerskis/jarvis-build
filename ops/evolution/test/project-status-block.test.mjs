@@ -145,6 +145,23 @@ describe("C: forbruksbilde", () => {
     expect((await run(dir, { usage: "junk.json" })).exit).toBe(2);
     expect((await run(dir, { usage: "finnes-ikke.json" })).exit).toBe(2);
   });
+
+  it("C3: (B-N2) eksempelfilen er HELE render-inputen og kan ikke gis til --usage (exit 2, `ugyldig forbruksbilde`) - kun dens `usage`-objekt er et forbruksbilde, og det gir exit 0 med fiktive tall (EKSEMPEL)", async () => {
+    const { dir } = workdir();
+    const example = JSON.parse(readFileSync(join(FIXTURES, "status-block.example.input.json"), "utf8"));
+    expect(example._merknad).toContain("EKSEMPEL");
+    writeFileSync(join(dir, "whole-input.json"), JSON.stringify(example));
+    const whole = await run(dir, { usage: "whole-input.json" });
+    expect(whole.exit).toBe(2);
+    expect(whole.stderr).toContain("ugyldig forbruksbilde");
+    writeFileSync(join(dir, "only-usage.json"), JSON.stringify(example.usage));
+    const only = await run(dir, { usage: "only-usage.json" });
+    expect(only.exit).toBe(0);
+    expect(only.stdout).toContain("| Totalt Evolution | 100,00 |");
+    // og runbooken sier nøyaktig dette (så dokumentet ikke igjen peker på feil fil)
+    const runbook = readFileSync(join(ROOT, "docs/runbooks/WPEV0_AUTHORITY_HARDENING.md"), "utf8");
+    expect(runbook).toContain("kan IKKE gis til `--usage`");
+  });
 });
 
 describe("D: --write og --check mot et dokument med markørblokk", () => {
