@@ -3,6 +3,7 @@ import type pg from "pg";
 import { FinanceService } from "../src/service.ts";
 import { ProviderOutcomeUnknownError } from "../src/types.ts";
 import { StripeTransport } from "../src/stripe-transport.ts";
+import { parseStripeEventEnvelope } from "../src/stripe-webhook.ts";
 import { VippsTransport } from "../src/vipps-transport.ts";
 import { fikenAccessToken, resetFikenAccessTokenCache } from "../src/fiken-transport.ts";
 
@@ -99,5 +100,20 @@ describe("B-L3: `ProviderOutcomeUnknownError` skanner detaljen før den kuttes (
     const crossing = new ProviderOutcomeUnknownError("s-1", `${"x".repeat(135)} ${TOKEN}`);
     clean(crossing.message, "outcome_unknown (kryss)");
     expect(crossing.message.length).toBeLessThanOrEqual(160);
+  });
+});
+
+describe("B-L2: Stripe-webhooken lagrer `last_payment_error.message` (payment_intents.failure_reason) redigert og skann-først", () => {
+  const envelope = (message: string) => parseStripeEventEnvelope(Buffer.from(JSON.stringify({
+    id: "evt_1", type: "payment_intent.payment_failed", created: 1_700_000_000,
+    data: { object: { id: "pi_1", object: "payment_intent", amount: 5000, currency: "nok", status: "requires_payment_method", last_payment_error: { message } } }
+  })));
+  it("token innenfor og over 500 tegn er redigert (ikke et halvt token)", () => {
+    const inside = envelope(`Your card was declined ${TOKEN} please retry`).last_payment_error_message;
+    clean(inside, "failure_reason");
+    expect(inside).toBe(`Your card was declined ${MARK} please retry`);
+    const crossing = envelope(`${"x".repeat(485)} ${TOKEN}`).last_payment_error_message;
+    clean(crossing, "failure_reason (kryss)");
+    expect(String(crossing).length).toBeLessThanOrEqual(500);
   });
 });
