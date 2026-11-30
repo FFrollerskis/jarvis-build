@@ -250,8 +250,8 @@ export const BudgetCapsSchema = z
 export type BudgetCaps = z.infer<typeof BudgetCapsSchema>;
 
 /**
- * Harde tak i koden: selv et signert manifest kan ikke sette grensene høyere (`constitution_weakened`). Evolution totalt ≤ 1000 kr/mnd
- * (ADR-001 §2.3 pkt 4: 3000 kr/mnd for hele Jarvis). Hvert felt MÅ ha et tak (testet: nøklene er identiske med skjemaets).
+ * Harde tak i koden: selv et signert manifest kan ikke sette grensene høyere (`constitution_weakened`). Evolution totalt ≤ 1000 kr/mnd er pakkens eget valg (D-497);
+ * ADR-001 §2.3 pkt 4 dekker kun 3000 kr/mnd for HELE Jarvis, og de øvrige takene er heller ikke ADR-krav. Hvert felt MÅ ha et tak (testet: nøklene er identiske med skjemaets).
  * Kategoritakene har samme tak som totalen: det som binder er summeregelen (kategorier ≤ total), ikke et eget kategoritak.
  */
 export const BUDGET_HARD_CEILINGS: Readonly<BudgetCaps> = Object.freeze({

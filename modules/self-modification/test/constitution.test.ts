@@ -1,6 +1,5 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, writeFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,12 +7,16 @@ import {
   ConstitutionError, REQUIRED_E3_ACTIONS, buildConstitution, canonicalizeManifest, classifySelfModification, loadConstitution,
   publicKeyFingerprint, verifyConstitution
 } from "../src/index.ts";
+import { checkedInManifest, draftManifest } from "./ev0-draft-fixture.ts";
 // @ts-expect-error - ren .mjs-verktøy uten typer
 import { canonicalize as scriptCanonicalize, fingerprint as scriptFingerprint } from "../../../ops/security/sign-constitution.mjs";
 
-/** EV-0 (D-406): signert Safety Constitution - ren verifisering, ingen DB. */
-const MANIFEST_PATH = new URL("../../../config/evolution/constitution.v1.json", import.meta.url);
-const repoManifest = (): Record<string, unknown> => JSON.parse(readFileSync(MANIFEST_PATH, "utf8"));
+/**
+ * EV-0 (D-406): signert Safety Constitution - ren verifisering, ingen DB.
+ * WP-EV0 fix2 (B-N1): `repoManifest()` er utkastet BYGGET i testen (det innsjekkede manifestets regler + pinnede verdier/versjon 2), så testene er grønne også etter at eieren har fylt ut/signert det
+ * innsjekkede manifestet (og kanskje økt versjonen). Det innsjekkede manifestet selv testes i D1.
+ */
+const repoManifest = (): Record<string, unknown> => draftManifest();
 
 function keypair() {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -173,7 +176,8 @@ describe("C: klassifisering E1/E2/E3 - aldri svakere enn policy.ts", () => {
 });
 
 describe("D: repoets manifest og signeringsverktøy", () => {
-  it("D1: det innsjekkede manifestet er gyldig og ikke svekket (selv om det ennå ikke er signert)", () => {
+  it("D1: det innsjekkede manifestet er gyldig og ikke svekket - som utkast (før signering) og som eierens utfylte manifest (etter)", () => {
+    expect(() => buildConstitution(checkedInManifest())).not.toThrow();
     expect(() => buildConstitution(repoManifest())).not.toThrow();
   });
 

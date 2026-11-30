@@ -6,7 +6,7 @@ Repoet er offentlig: skriv aldri personnavn, adresser eller kontaktinfo i manife
 ## 0. Rekkefølge: IKKE signer før WP-EV0 er merget
 
 Manifestet ble herdet FØR første signering (versjon 2: kategori-tak for kostnad, eier-tid, deploys pr. time, utvidede beskyttede stier og E3-handlinger, og etter dobbel review også Authority Plane-filene, katalogene selv og gate-/forsyningskjede-konfig). Endrer manifestet eller sondelisten seg etter at du har signert (en ny sonde eller et nytt mønster gir `constitution_weakened` mot det signerte manifestet), må du signere på nytt med en ny versjon.
-Signer derfor først når `main` inneholder WP-EV0 (inkl. fix-runde 1) og du har gått gjennom punkt 2 under. Ingenting håndheves mot en konsument før en Evolution-tjeneste er konstruert (selvendring er fortsatt frosset, D-397) - signeringen gjør tilstanden *verifiserbar*, den aktiverer ikke noe.
+Signer derfor først når `main` inneholder WP-EV0 (inkl. fix-runde 1 og 2) og du har gått gjennom punkt 2 under. Ingenting håndheves mot en konsument før en Evolution-tjeneste er konstruert (selvendring er fortsatt frosset, D-397) - signeringen gjør tilstanden *verifiserbar*, den aktiverer ikke noe.
 
 ## 1. Lag nøkkelpar (én gang)
 ```
@@ -17,7 +17,7 @@ Verktøyet kjører også fra en sti med mellomrom og via en symlink (tidligere g
 
 ## 2. Vurder verdiene (UTKAST - du MÅ vurdere dem)
 
-Alle verdier i `config/evolution/constitution.v1.json` -> `budget_caps` er **konservative startverdier, ikke beslutninger**. Kostnad er i øre pr. kalendermåned, eier-tid i minutter pr. uke. Ingen av dem kan heves av Jarvis; å heve en grense senere krever en ny versjon og ny signering. Det finnes også harde tak i koden som selv et signert manifest ikke kan overskride (Evolution totalt 1000 kr/mnd, ADR-001 §2.3 pkt 4).
+Alle verdier i `config/evolution/constitution.v1.json` -> `budget_caps` er **konservative startverdier, ikke beslutninger**. Kostnad er i øre pr. kalendermåned, eier-tid i minutter pr. uke. Ingen av dem kan heves av Jarvis; å heve en grense senere krever en ny versjon og ny signering. Det finnes også harde tak i koden som selv et signert manifest ikke kan overskride (Evolution totalt 1000 kr/mnd). Merk: 1000 kr/mnd og de øvrige harde takene er pakkens eget valg (D-497); ADR-001 §2.3 pkt 4 dekker kun 3000 kr/mnd for HELE Jarvis.
 
 | Felt | Utkast | Hardt tak i koden | Hva det styrer |
 |---|---|---|---|
@@ -43,7 +43,9 @@ Andre ting du kan se over (men normalt ikke endrer): `protected_paths` (hvilke s
 I `config/evolution/constitution.v1.json`:
 - sett `issued_by` til en **nøytral rolle-ID** (f.eks. `platform-operator`), aldri et personnavn;
 - **fjern** merknaden `notes` (UTKAST) eller skriv den om til din egen tekst uten ordet UTKAST;
-- ikke endre `version` for første signering (den er allerede 2); øk den ved senere endringer.
+- sett `issued_at` til tidspunktet du signerer (ISO-UTC, f.eks. `2026-12-01T09:00:00.000Z`); utkastdatoen står der ellers (kjøretiden bruker feltet ikke til noe, men det signeres);
+- ikke endre `version` for første signering (den er allerede 2); øk den ved senere endringer;
+- tallene i `budget_caps` kan du endre (punkt 2); `check` sier fra hvis de er over et hardt tak eller ikke henger sammen.
 
 ```
 node ops/security/sign-constitution.mjs summary    # lesbar oversikt (kr, timer, harde tak, SHA-256 av manifestet, hvor mange sonder manifestet dekker) + blokkerende funn
@@ -56,7 +58,9 @@ node ops/security/sign-constitution.mjs check      # exit 0 = klart; exit 1 = fu
 node ops/security/sign-constitution.mjs sign ~/jarvis-constitution.key
 node ops/security/sign-constitution.mjs verify ~/jarvis-constitution.pub.pem
 ```
-Legg `constitution.v1.sig` og den OFFENTLIGE nøkkelen (`config/evolution/constitution.pub.pem`) i repoet via en eier-PR. Disse stiene er E3 (Jarvis kan ikke endre dem).
+Legg disse TRE tingene i SAMME eier-PR: `config/evolution/constitution.v1.sig`, den OFFENTLIGE nøkkelen `config/evolution/constitution.pub.pem` OG det UTFYLTE manifestet `config/evolution/constitution.v1.json` (med `issued_by`, `issued_at`, uten UTKAST-merknaden og med de tallene du signerte). Signaturen dekker nøyaktig det manifestet (kanonisert): kommer manifestet ikke med i PR-en, eller redigeres det etter signeringen, gir oppstarten `constitution_signature_invalid`, og testene `ev0-boot` A5 og `sign-constitution` B4 blir røde (de sjekker at en innsjekket signatur stemmer med det innsjekkede manifestet og nøkkelen, og at `.sig` og `.pub.pem` kommer sammen). Kjør `verify` (over) som siste kontroll før du åpner PR-en. Disse stiene er E3 (Jarvis kan ikke endre dem).
+PR-en skal være GRØNN: testene bygger utkastet selv (fixtur) og forutsetter ikke at manifestet er usignert, så en korrekt signerings-PR skal ikke trenge testendringer. Er CI rød, ikke merge: det betyr nesten alltid at PR-en mangler det utfylte manifestet, eller at manifestet er endret etter `sign`.
+(Programindeksen `config/program/` har kontraktfingeravtrykk for konstitusjonskomponenten og kan melde `contract_fingerprint_mismatch` i rapport-modus etter at manifestet er endret; det feiler ikke bygget før indeksen settes til `enforce`, se WP-PGA.)
 
 ## 5. Fest nøkkelen utenfor repoet
 ```
@@ -69,8 +73,9 @@ Verdien (64 hex) settes i NAS-`.env` som `JARVIS_CONSTITUTION_PUBKEY_SHA256`. I 
 Det signerte manifestet er kilden til takene; `docs/PROJECT_STATUS.md` er en GENERERT visning pluss faktisk forbruk (PC2). Etter signering og bytte av markørblokken:
 ```
 node --experimental-transform-types ops/evolution/project-status-block.ts --pinned <fingeravtrykket> --write docs/PROJECT_STATUS.md
-node --experimental-transform-types ops/evolution/project-status-block.ts --check docs/PROJECT_STATUS.md
+node --experimental-transform-types ops/evolution/project-status-block.ts --pinned <fingeravtrykket> --check docs/PROJECT_STATUS.md
 ```
+(Bruk `--pinned <fingeravtrykket>` på BEGGE kommandoene: uten den tolkes konstitusjonen som UTKAST og `--check` gir en falsk `status_block_derived_line_stale:constitution`, exit 1, på en blokk som ble skrevet med fingeravtrykket.)
 Blokken merkes UTKAST så lenge signaturen ikke kan verifiseres, og viser «ikke målt» (aldri 0) for alt som ikke er målt. Se `WPEV0_AUTHORITY_HARDENING.md`.
 
 ## Endre senere, nedgradering og nøkkelbytte

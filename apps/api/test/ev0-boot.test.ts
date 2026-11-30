@@ -1,6 +1,6 @@
-import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import { copyFile, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,9 +14,21 @@ const emptyLedgerPool = {
   query: async (sql: string) => (sql.includes("evolution_ledger_verify") ? { rows: [{ broken: null }] } : { rows: [] })
 };
 
-async function signedDir() {
+/**
+ * WP-EV0 fix2 (B-N1): testene under bygger SELV den tilstanden de trenger (usignert katalog, signert katalog) fra en kopi av manifestet, og leser aldri `config/evolution/` som «usignert».
+ * Eierens signerings-PR (utfylt manifest + `.sig` + `.pub.pem` i `config/evolution/`) skal gi grønn CI: ingenting her forutsetter at det innsjekkede manifestet er et UTKAST.
+ * Det innsjekkede `config/evolution/` testes kun mot en invariant som gjelder FØR og ETTER signering (`A5`).
+ */
+async function unsignedDir() {
+  const dir = await mkdtemp(join(tmpdir(), "ev0-boot-unsigned-"));
+  await copyFile(join(REPO_CONFIG, "constitution.v1.json"), join(dir, "constitution.v1.json"));
+  return dir;
+}
+
+/** Signert katalog (kastbar nøkkel) av en kopi av det innsjekkede manifestet med FAST versjon (eieren kan øke versjonen ved signering; testene under pinner `version: 2`). */
+async function signedDir(version = 2) {
   const dir = await mkdtemp(join(tmpdir(), "ev0-boot-"));
-  const manifest = await readFile(join(REPO_CONFIG, "constitution.v1.json"), "utf8");
+  const manifest = JSON.stringify({ ...(JSON.parse(await readFile(join(REPO_CONFIG, "constitution.v1.json"), "utf8")) as Record<string, unknown>), version });
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   await writeFile(join(dir, "constitution.v1.json"), manifest);
   await writeFile(join(dir, "constitution.pub.pem"), publicKey.export({ type: "spki", format: "pem" }).toString());
@@ -25,8 +37,8 @@ async function signedDir() {
 }
 
 describe("checkEv0Boot", () => {
-  it("A1: repoets innsjekkede (usignerte) konstitusjon gir not_verified/constitution_unsigned - og kaster ikke", async () => {
-    const r = await checkEv0Boot({ pool: emptyLedgerPool as never, pinnedPublicKeySha256: null, configDir: REPO_CONFIG });
+  it("A1: et usignert manifest (kopi uten .sig og .pub.pem) gir not_verified/constitution_unsigned - og kaster ikke", async () => {
+    const r = await checkEv0Boot({ pool: emptyLedgerPool as never, pinnedPublicKeySha256: null, configDir: await unsignedDir() });
     expect(r.constitution).toEqual({ status: "not_verified", code: "constitution_unsigned" });
     expect(r.ledger).toMatchObject({ status: "ok", count: 0 });
   });
@@ -34,9 +46,29 @@ describe("checkEv0Boot", () => {
   it("A2: signert + festet nøkkel -> verified med versjon og digest", async () => {
     const { dir, fp } = await signedDir();
     const r = await checkEv0Boot({ pool: emptyLedgerPool as never, pinnedPublicKeySha256: fp, configDir: dir });
-    // K8 (WP-EV0): versjonen følger repoets manifest (v2 etter herdingen) - oppstartssjekken er uendret, bare kjent med den nye versjonen.
     expect(r.constitution).toMatchObject({ status: "verified", version: 2 });
     expect((r.constitution as { digest: string }).digest).toMatch(/^[0-9a-f]{64}$/);
+    // versjonen i loggen er den signerte versjonen (ikke en konstant i oppstartssjekken)
+    const v7 = await signedDir(7);
+    expect((await checkEv0Boot({ pool: emptyLedgerPool as never, pinnedPublicKeySha256: v7.fp, configDir: v7.dir })).constitution).toMatchObject({ status: "verified", version: 7 });
+  });
+
+  it("A5: det innsjekkede config/evolution/ er i ÉN av to konsistente tilstander (gjelder FØR og ETTER eierens signering): utkast uten signatur/nøkkel, eller signert der signaturen verifiserer mot det innsjekkede manifestet og nøkkelen", async () => {
+    const hasSig = existsSync(join(REPO_CONFIG, "constitution.v1.sig"));
+    const hasPem = existsSync(join(REPO_CONFIG, "constitution.pub.pem"));
+    expect(hasSig, "constitution.v1.sig og constitution.pub.pem må følges ad (samme eier-PR)").toBe(hasPem);
+    if (!hasSig) {
+      const r = await checkEv0Boot({ pool: emptyLedgerPool as never, pinnedPublicKeySha256: null, configDir: REPO_CONFIG });
+      expect(r.constitution).toEqual({ status: "not_verified", code: "constitution_unsigned" });
+      return;
+    }
+    // Signert: uten festet nøkkel avvises den (festingen ligger i miljøet, ikke i repoet) ...
+    expect((await checkEv0Boot({ pool: emptyLedgerPool as never, pinnedPublicKeySha256: null, configDir: REPO_CONFIG })).constitution)
+      .toEqual({ status: "not_verified", code: "constitution_key_not_pinned" });
+    // ... og med nøkkelens EGET fingeravtrykk må signaturen stemme med det innsjekkede manifestet: ellers glemte eier-PR-en det utfylte manifestet (`constitution_signature_invalid`).
+    const fingerprint = publicKeyFingerprint(createPublicKey(readFileSync(join(REPO_CONFIG, "constitution.pub.pem"), "utf8")));
+    const r = await checkEv0Boot({ pool: emptyLedgerPool as never, pinnedPublicKeySha256: fingerprint, configDir: REPO_CONFIG });
+    expect(r.constitution).toMatchObject({ status: "verified" });
   });
 
   it("A3: signert men ingen festet nøkkel i miljøet -> constitution_key_not_pinned; feil festet nøkkel -> constitution_key_mismatch", async () => {
@@ -129,11 +161,12 @@ describe("F: rollback-vern - JARVIS_CONSTITUTION_MIN_VERSION -> minVersion (WP-E
   });
 
   it("F4: en ugyldig terskel skjules ikke av et usignert manifest (konfigurasjonsfeilen meldes først), og ledger-sjekken kjører uavhengig", async () => {
-    const r = await checkEv0Boot({ pool: emptyLedgerPool as never, pinnedPublicKeySha256: null, configDir: REPO_CONFIG, minVersion: "abc" });
+    const unsigned = await unsignedDir();
+    const r = await checkEv0Boot({ pool: emptyLedgerPool as never, pinnedPublicKeySha256: null, configDir: unsigned, minVersion: "abc" });
     expect(r.constitution).toEqual({ status: "not_verified", code: "constitution_min_version_invalid" });
     expect(r.ledger).toMatchObject({ status: "ok" });
     // uten terskel er det fortsatt det vanlige usignerte utfallet
-    expect((await checkEv0Boot({ pool: emptyLedgerPool as never, pinnedPublicKeySha256: null, configDir: REPO_CONFIG })).constitution).toEqual({ status: "not_verified", code: "constitution_unsigned" });
+    expect((await checkEv0Boot({ pool: emptyLedgerPool as never, pinnedPublicKeySha256: null, configDir: unsigned })).constitution).toEqual({ status: "not_verified", code: "constitution_unsigned" });
   });
 
   it("F5: parseMinVersion: tolkningen i én tabell (ok/ingen terskel/ugyldig)", () => {

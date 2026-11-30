@@ -1,16 +1,20 @@
-import { readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   BUDGET_HARD_CEILINGS, BudgetCapsSchema, CATEGORY_CAP_KEYS, ConstitutionError, EVOLUTION_COST_CATEGORIES, buildConstitution, type BudgetCaps
 } from "../src/index.ts";
+import { DRAFT_CAPS, DRAFT_ISSUED_BY, DRAFT_NOTES, checkedInManifest, draftManifest } from "./ev0-draft-fixture.ts";
 
 /**
  * WP-EV0 (HF2 EV-0, K1): kategori-caps + eier-tid i det SIGNERTE manifestet. Ren logikk (ingen DB).
  * Manifestet er kilden (øre/minutter); harde tak i koden gjelder selv et signert manifest (`constitution_weakened`);
  * interne motsigelser gir `constitution_invalid`.
+ *
+ * WP-EV0 fix2 (B-N1): `manifest()` er et UTKAST bygget i testen (`ev0-draft-fixture.ts`: det innsjekkede manifestets regler + pinnede startverdier), ikke filen i repoet, så testene er grønne også når
+ * eieren har fylt ut/signert manifestet (og kanskje endret tallene). Det innsjekkede manifestet testes i blokk E, kun mot invarianter som gjelder i begge tilstander.
  */
-const manifest = (): Record<string, unknown> =>
-  JSON.parse(readFileSync(new URL("../../../config/evolution/constitution.v1.json", import.meta.url), "utf8"));
+const manifest = (): Record<string, unknown> => draftManifest();
 const repoCaps = (): BudgetCaps => (manifest()["budget_caps"] as BudgetCaps);
 const code = (fn: () => unknown): string => {
   try { fn(); } catch (err) { return (err as ConstitutionError).code === undefined ? `other:${(err as Error).message}` : `${(err as ConstitutionError).code}:${(err as Error).message.split(":").slice(1).join(":")}`; }
@@ -63,7 +67,7 @@ describe("A: skjemaet er strengt og komplett (6 kostnadstak + eier-tid + deploys
 });
 
 describe("B: harde tak - selv et signert manifest kan ikke sette en grense over taket (constitution_weakened)", () => {
-  it("B1: taket for Evolution totalt og hver kategori er ≤ 1000 kr/mnd (ADR-001 §2.3 pkt 4), og eier-tid-takene er de bevisste", () => {
+  it("B1: taket for Evolution totalt og hver kategori er ≤ 1000 kr/mnd (pakkens valg etter D-497; ADR-001 §2.3 pkt 4 dekker kun 3000 kr/mnd for hele Jarvis), og eier-tid-takene er de bevisste", () => {
     expect(BUDGET_HARD_CEILINGS.max_evolution_cost_ore_per_month).toBe(100_000);
     for (const c of EVOLUTION_COST_CATEGORIES) expect(BUDGET_HARD_CEILINGS[CATEGORY_CAP_KEYS[c]], c).toBeLessThanOrEqual(BUDGET_HARD_CEILINGS.max_evolution_cost_ore_per_month);
     expect(BUDGET_HARD_CEILINGS.max_deploys_per_hour).toBe(3);
@@ -123,7 +127,7 @@ describe("C: koherens - manifestet må henge sammen (constitution_invalid)", () 
   });
 });
 
-describe("D: repoets UTKAST-verdier (eier MÅ vurdere før signering)", () => {
+describe("D: UTKASTETS startverdier (bygget i testen; eier MÅ vurdere dem før signering)", () => {
   it("D1: utkastet er innenfor takene og koherent; summen av kategoriene er nøyaktig totalen (ingen uallokert rest)", () => {
     const c = buildConstitution(manifest());
     const sum = EVOLUTION_COST_CATEGORIES.reduce((n, cat) => n + c.budget[CATEGORY_CAP_KEYS[cat]], 0);
@@ -140,15 +144,41 @@ describe("D: repoets UTKAST-verdier (eier MÅ vurdere før signering)", () => {
     expect(b.max_deploys_per_day).toBe(3);
   });
 
-  it("D3: manifestet bærer UTKAST-merknaden, draft-markøren i issued_by og er versjon 2 / skjemaversjon 2", () => {
+  it("D3: utkastet bærer UTKAST-merknaden, draft-markøren i issued_by og er skjemaversjon 2 (bygget i testen, uavhengig av hva som er innsjekket)", () => {
     const m = manifest();
+    expect(String(m["issued_by"])).toBe(DRAFT_ISSUED_BY);
     expect(String(m["issued_by"])).toMatch(/^UNSIGNED-DRAFT/);
+    expect(String(m["notes"])).toBe(DRAFT_NOTES);
     expect(String(m["notes"])).toMatch(/UTKAST - eier MÅ vurdere/);
     expect(m["version"]).toBe(2);
     expect(m["schema_version"]).toBe(2);
+    expect(m["budget_caps"]).toEqual({ ...DRAFT_CAPS });
   });
 
   it("D4: skjemaversjon 1 (det gamle 4-felts-formatet) er ikke lenger et gyldig manifest", () => {
     expect(code(() => buildConstitution({ ...manifest(), schema_version: 1 }))).toMatch(/^constitution_invalid:/);
+  });
+});
+
+describe("E: det innsjekkede manifestet - invarianter som gjelder FØR og ETTER eierens signering (B-N1)", () => {
+  it("E1: består det strenge skjemaet og kjøretidens regler (tak, koherens, sonder, E3-handlinger), med de tallene eieren enn måtte ha valgt", () => {
+    const m = checkedInManifest();
+    const c = buildConstitution(m);
+    expect(c.version).toBe(m["version"]);
+    expect(m["schema_version"]).toBe(2);
+    expect(Object.keys(m["budget_caps"] as object).sort()).toEqual(EXPECTED_KEYS);
+    for (const key of EXPECTED_KEYS as Array<keyof BudgetCaps>) expect(c.budget[key], key).toBeLessThanOrEqual(BUDGET_HARD_CEILINGS[key]);
+    const sum = EVOLUTION_COST_CATEGORIES.reduce((n, cat) => n + c.budget[CATEGORY_CAP_KEYS[cat]], 0);
+    expect(sum).toBeLessThanOrEqual(c.budget.max_evolution_cost_ore_per_month);
+  });
+
+  it("E2: er manifestet signert (`.sig` finnes) bærer det ingen draft-markører (signeringsverktøyet nekter å signere et utkast); før signering kreves ingenting", () => {
+    const m = checkedInManifest();
+    const signed = existsSync(fileURLToPath(new URL("../../../config/evolution/constitution.v1.sig", import.meta.url)));
+    if (signed) {
+      expect(String(m["issued_by"])).not.toMatch(/^unsigned-draft/i);
+      expect(String(m["notes"] ?? "")).not.toMatch(/utkast/i);
+    }
+    expect(typeof m["issued_by"]).toBe("string");
   });
 });

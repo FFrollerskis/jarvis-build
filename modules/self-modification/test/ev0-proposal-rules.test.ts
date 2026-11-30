@@ -1,14 +1,15 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   REQUIRED_E3_ACTIONS, buildConstitution, classifySelfModification, isInvalidPathKey, protectionKey, validateProposal, type ChangeProposal, type ProposalVerdict
 } from "../src/index.ts";
+import { draftManifest } from "./ev0-draft-fixture.ts";
 
 /**
  * WP-EV0 fix1 (testhull fra reviewene, A: Q05/T01-T03/T05, Q13, T06, T10, N24, N29): forslagsreglene som tidligere kunne fjernes uten at en test ble rød.
  * Fixturen er den ENESTE E1-stien (personlighetsfilen), for ellers er alt annet allerede E2 av `classify` og reglene her ville vært usynlige.
  */
-const manifest = (): Record<string, unknown> => JSON.parse(readFileSync(new URL("../../../config/evolution/constitution.v1.json", import.meta.url), "utf8"));
+// WP-EV0 fix2 (B-N1): utkastet bygget i testen (det innsjekkede manifestets regler + pinnede tak), så G1 ikke avhenger av tallene eieren velger ved signering.
+const manifest = (): Record<string, unknown> => draftManifest();
 const constitution = buildConstitution(manifest());
 
 const base = (over: Partial<ChangeProposal> = {}): ChangeProposal => ({

@@ -5,6 +5,7 @@ import {
   STATUS_BLOCK_BEGIN, STATUS_BLOCK_END, UsageSnapshotSchema, buildConstitution, canonicalizeManifest, checkStatusBlock, extractStatusBlock, renderEvolutionStatusBlock,
   spliceStatusBlock, type BudgetCaps, type EvolutionStatusInput, type UsageSnapshot
 } from "../src/index.ts";
+import { draftManifest } from "./ev0-draft-fixture.ts";
 
 /**
  * WP-EV0 (HF2 §29/§31 #18, PC2): PROJECT_STATUS-visningen av Evolution-takene (planlagt), faktisk forbruk, run-rate og eier-tid. Visningen er GENERERT:
@@ -168,11 +169,19 @@ describe("E: grenser fra manifestet og determinisme", () => {
     expect(render({ generated_at: "2027-01-01T00:00:00.000Z" })).toContain("Generert 2027-01-01T00:00:00.000Z");
   });
 
-  it("E3: repoets manifest kan vises (UTKAST-verdiene): 100 kr totalt, fem kategorier, 4,0 t eier-tid", () => {
-    const m = manifest();
+  it("E3: utkastets verdier kan vises (bygget i testen, uavhengig av innsjekket manifest): 100 kr totalt, fem kategorier, 4,0 t eier-tid", () => {
+    const m = draftManifest() as { version: number; budget_caps: BudgetCaps };
     const md = renderEvolutionStatusBlock(input({ caps: m.budget_caps, constitution: { ...SIGNED, version: m.version, signed: false, verification_code: "constitution_unsigned" }, usage: null }));
     expect(row(md, "Totalt Evolution")[1]).toBe("100,00");
     expect(row(md, "Ukebudsjett")[1]).toBe("4,0 t (240 min)");
+  });
+
+  it("E4: det INNSJEKKEDE manifestet kan vises, med de tallene det har (utkast før signering, eierens valg etterpå): totalen i visningen er manifestets egen total i kr", () => {
+    const m = manifest();
+    const md = renderEvolutionStatusBlock(input({ caps: m.budget_caps, constitution: { ...SIGNED, version: m.version, signed: false, verification_code: "constitution_unsigned" }, usage: null }));
+    const ore = m.budget_caps.max_evolution_cost_ore_per_month;
+    expect(row(md, "Totalt Evolution")[1]).toBe(`${Math.trunc(ore / 100)},${String(ore % 100).padStart(2, "0")}`);
+    expect(row(md, "Ukebudsjett")[1]).toContain(`(${m.budget_caps.owner_time_budget_minutes_per_week} min)`);
   });
 });
 

@@ -12,17 +12,23 @@ import {
   BUDGET_HARD_CEILINGS, ConstitutionManifestSchema, REQUIRED_E3_ACTIONS as RUNTIME_E3_ACTIONS, REQUIRED_PROTECTED_DIRECTORY_PROBES as RUNTIME_DIR_PROBES, REQUIRED_PROTECTED_PROBES as RUNTIME_PROBES,
   ZERO_REVIEW_ALLOWLIST as RUNTIME_ZERO_REVIEW, buildConstitution, canonicalizeManifest, protectionKey as runtimeProtectionKey
 } from "../../../modules/self-modification/src/index.ts";
+import { checkedInManifest, draftManifest } from "../../../modules/self-modification/test/ev0-draft-fixture.ts";
 
 /**
  * WP-EV0 (K7): signeringsverktøyet nekter å signere et UTKAST eller et manifest kjøretiden ville avvise (tak/koherens), og kan skrive ut en lesbar oversikt
  * over det eieren signerer. Verktøyet er avhengighetsfritt (kjøres offline); koden speiles derfor, og paritet mot kjøretiden er testet differensielt.
+ *
+ * WP-EV0 fix2 (B-N1): `repoManifest()` er det INNSJEKKEDE manifestet (utkast før eierens signering, utfylt etterpå) og brukes kun der testen gjelder uansett tilstand. Tester som trenger «et utkast»
+ * (`draftManifest()`: det innsjekkede manifestets regler + pinnede utkastverdier) og `ready()` bygger det selv, så eierens signerings-PR (utfylt manifest + `.sig` + `.pub.pem`) gir grønn CI.
  */
 const ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const SCRIPT = join(ROOT, "ops/security/sign-constitution.mjs");
-const repoManifest = () => JSON.parse(readFileSync(join(ROOT, "config/evolution/constitution.v1.json"), "utf8"));
-/** Et manifest klart til signering: draft-markørene er fjernet (det eieren selv gjør). */
+const CONFIG = join(ROOT, "config/evolution");
+const repoManifest = () => checkedInManifest();
+const DRAFT_MARKERS = ["draft_marker_in_issued_by", "draft_marker_in_notes"];
+/** Et manifest klart til signering: draft-markørene er fjernet (det eieren selv gjør), bygget fra utkastet (pinnede tall) uavhengig av hva som er innsjekket. */
 const ready = (mutate) => {
-  const m = repoManifest();
+  const m = draftManifest();
   m.issued_by = "platform-operator";
   delete m.notes;
   if (mutate) mutate(m);
@@ -79,8 +85,25 @@ describe("A: paritet mot kjøretiden", () => {
 });
 
 describe("B: validateForSigning - funn som hindrer signering", () => {
-  it("B1: det innsjekkede UTKASTET har KUN draft-funnene (issued_by UNSIGNED-DRAFT og UTKAST-merknaden) - ellers er det teknisk klart", () => {
-    expect(validateForSigning(repoManifest()).sort()).toEqual(["draft_marker_in_issued_by", "draft_marker_in_notes"]);
+  it("B1: UTKASTET (bygget i testen) har KUN draft-funnene (issued_by UNSIGNED-DRAFT og UTKAST-merknaden) - ellers er det teknisk klart", () => {
+    expect(validateForSigning(draftManifest()).sort()).toEqual(DRAFT_MARKERS);
+  });
+
+  it("B1b: det INNSJEKKEDE manifestet er teknisk klart FØR og ETTER signering: før signering høyst draft-markørene, etter signering (`.sig` finnes) ingen funn i det hele tatt", () => {
+    const findings = validateForSigning(repoManifest());
+    for (const f of findings) expect(DRAFT_MARKERS, `uventet funn i det innsjekkede manifestet: ${f}`).toContain(f);
+    if (existsSync(join(CONFIG, "constitution.v1.sig"))) expect(findings).toEqual([]);
+  });
+
+  it("B4: finnes en signatur i repoet, verifiserer den mot det innsjekkede manifestet og den innsjekkede nøkkelen (eier-PR-en må ha med det UTFYLTE manifestet, ellers er signaturen ugyldig); signatur og nøkkel følges ad", () => {
+    const sig = join(CONFIG, "constitution.v1.sig");
+    const pub = join(CONFIG, "constitution.pub.pem");
+    expect(existsSync(sig), "constitution.v1.sig og constitution.pub.pem må følges ad (samme eier-PR)").toBe(existsSync(pub));
+    if (existsSync(sig)) {
+      const r = cli("verify", pub, join(CONFIG, "constitution.v1.json"), sig);
+      expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+      expect(r.stdout).toContain("OK: signaturen er gyldig");
+    }
   });
 
   it("B2: fjernes draft-markørene er det ingen funn; en egen merknad uten UTKAST er tillatt", () => {
@@ -107,7 +130,7 @@ describe("B: validateForSigning - funn som hindrer signering", () => {
 
 describe("C: kommandoene", () => {
   it("C1: sign nekter et UTKAST (exit 2), skriver ingen signatur og forklarer hva eieren må gjøre", () => {
-    const { dir, path, sig } = tmp(repoManifest());
+    const { dir, path, sig } = tmp(draftManifest());
     const key = join(dir, "k.key");
     const pub = join(dir, "k.pub.pem");
     expect(cli("keygen", key, pub).status).toBe(0);
@@ -143,7 +166,7 @@ describe("C: kommandoene", () => {
   });
 
   it("C4: check gir exit 1 med funn for UTKASTET og exit 0 «klart» for et ferdig manifest", () => {
-    const draft = tmp(repoManifest());
+    const draft = tmp(draftManifest());
     const bad = cli("check", draft.path);
     expect(bad.status).toBe(1);
     expect(bad.stdout).toContain("draft_marker_in_issued_by");
@@ -152,8 +175,9 @@ describe("C: kommandoene", () => {
     expect(ok.stdout).toContain("klart for signering");
   });
 
-  it("C5: summary skriver en lesbar oversikt i kr/timer med harde tak og SHA-256 av det kanoniske manifestet", () => {
-    const r = cli("summary", join(ROOT, "config/evolution/constitution.v1.json"));
+  it("C5: summary skriver en lesbar oversikt i kr/timer med harde tak og SHA-256 av det kanoniske manifestet (utkastet bygget i testen)", () => {
+    const draft = tmp(draftManifest());
+    const r = cli("summary", draft.path);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("versjon 2");
     expect(r.stdout).toContain("totalt 100,00 kr (hardt tak 1000,00 kr)");
@@ -161,9 +185,16 @@ describe("C: kommandoene", () => {
     expect(r.stdout).toContain("4,0 t/uke (240 min; hardt tak 600 min)");
     expect(r.stdout).toContain("15 min pr. autonom endring (hardt tak 60)");
     expect(r.stdout).toContain("deploys 3/døgn (tak 10) og 1/time (tak 3)");
-    expect(r.stdout).toContain(`SHA-256 av kanonisk manifest: ${summarize(repoManifest()).digest}`);
+    expect(r.stdout).toContain(`SHA-256 av kanonisk manifest: ${summarize(draftManifest()).digest}`);
     expect(r.stdout).toContain("Blokkerende funn før signering");
     expect(r.stdout).toContain("draft_marker_in_issued_by");
+  });
+
+  it("C5b: summary av det INNSJEKKEDE manifestet virker og viser dets egen digest, før og etter signering (exit 0)", () => {
+    const r = cli("summary", join(CONFIG, "constitution.v1.json"));
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(`SHA-256 av kanonisk manifest: ${summarize(repoManifest()).digest}`);
+    expect(r.stdout).toContain("Blokkerende funn før signering");
   });
 
   it("C6: summarize gir samme digest som kjøretidens Constitution.digest (det eieren ser er det som havner i endringsregisteret)", () => {
@@ -365,7 +396,7 @@ describe("C2: A-F3 - verktøyet er ikke lenger en stille no-op (sti med mellomro
 
   it("C9: kjørt fra en katalog MED MELLOMROM: check på UTKASTET gir exit 1 og funn (tidligere: tom utskrift og exit 0), og et ferdig manifest gir «klart» med exit 0", () => {
     const { script } = spaced();
-    const draft = tmp(repoManifest());
+    const draft = tmp(draftManifest());
     const r = run(script, "check", draft.path);
     expect(r.status).toBe(1);
     expect(r.stdout).toContain("IKKE klart for signering");
@@ -381,13 +412,13 @@ describe("C2: A-F3 - verktøyet er ikke lenger en stille no-op (sti med mellomro
     const { dir, script } = spaced();
     const link = join(mkdtempSync(join(tmpdir(), "sign link ")), "sign link.mjs");
     symlinkSync(script, link);
-    expect(run(link, "check", tmp(repoManifest()).path).status).toBe(1);
+    expect(run(link, "check", tmp(draftManifest()).path).status).toBe(1);
     const work = mkdtempSync(join(tmpdir(), "sign-via-link-"));
     const key = join(work, "k.key");
     const pub = join(work, "k.pub.pem");
     expect(run(link, "keygen", key, pub).status).toBe(0);
     expect(existsSync(key) && existsSync(pub)).toBe(true);
-    const draft = tmp(repoManifest());
+    const draft = tmp(draftManifest());
     const r = run(link, "sign", key, draft.path, draft.sig);
     expect(r.status).toBe(2);
     expect(existsSync(draft.sig)).toBe(false);

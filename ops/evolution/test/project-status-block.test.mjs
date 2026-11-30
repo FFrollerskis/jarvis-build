@@ -8,11 +8,15 @@ import { describe, expect, it } from "vitest";
 import { isDirectRun, parseArgs, runStatusBlock } from "../project-status-block.ts";
 import { renderEvolutionStatusBlock, STATUS_BLOCK_BEGIN, STATUS_BLOCK_END } from "../../../modules/self-modification/src/evolution/status-block.ts";
 import { canonicalize, fingerprint } from "../../security/sign-constitution.mjs";
+import { draftManifest } from "../../../modules/self-modification/test/ev0-draft-fixture.ts";
 
-/** WP-EV0 (K6): PROJECT_STATUS-generatoren som skript. Eksempelutskriften er en golden-fil (oppdateres med JARVIS_UPDATE_GOLDEN=1). */
+/**
+ * WP-EV0 (K6): PROJECT_STATUS-generatoren som skript. Eksempelutskriften er en golden-fil (oppdateres med JARVIS_UPDATE_GOLDEN=1).
+ * WP-EV0 fix2 (B-N1): `workdir()` bygger manifestet fra UTKASTET i testen (`draftManifest()`: det innsjekkede manifestets regler + pinnede utkastverdier), ikke fra tallene i `config/evolution/`,
+ * så testene er grønne også når eieren har fylt ut/signert/endret det innsjekkede manifestet.
+ */
 const ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const SCRIPT = join(ROOT, "ops/evolution/project-status-block.ts");
-const REPO_MANIFEST = join(ROOT, "config/evolution/constitution.v1.json");
 const FIXTURES = join(ROOT, "ops/evolution/fixtures");
 
 const USAGE = {
@@ -21,12 +25,12 @@ const USAGE = {
 };
 const NOW = "2026-12-10T12:00:00.000Z";
 
-/** Et midlertidig «repo» med manifestet (kopi av det innsjekkede) og eventuelt signatur + offentlig nøkkel fra et NYTT kastbart nøkkelpar. */
+/** Et midlertidig «repo» med manifestet (utkastet bygget i testen) og eventuelt signatur + offentlig nøkkel fra et NYTT kastbart nøkkelpar. */
 function workdir({ signed = false, mutate } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "status-block-"));
   const cfg = join(dir, "config/evolution");
   mkdirSync(cfg, { recursive: true });
-  const manifest = JSON.parse(readFileSync(REPO_MANIFEST, "utf8"));
+  const manifest = draftManifest();
   if (mutate) mutate(manifest);
   writeFileSync(join(cfg, "constitution.v1.json"), JSON.stringify(manifest, null, 2));
   let fp = null;
@@ -206,7 +210,7 @@ describe("E: argumenter og prosess", () => {
 
   const node = (...args) => spawnSync(process.execPath, ["--experimental-transform-types", "--no-warnings", SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, JARVIS_CONSTITUTION_PUBKEY_SHA256: "" } });
 
-  it("E2: som prosess mot repoets manifest: exit 0 og blokken på stdout (UTKAST fordi manifestet ikke er signert)", () => {
+  it("E2: som prosess mot repoets manifest: exit 0 og blokken på stdout (UTKAST: manifestet er usignert, eller signert uten festet nøkkel - begge tilstander før/etter eierens signering)", () => {
     const r = node("--now", NOW);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("### Evolution: planlagt forbruk");
