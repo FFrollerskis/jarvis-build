@@ -223,7 +223,7 @@ Etiketter fra klienten er ubetrodd tekst: de vises avkortet (maks 40 tegn) og ku
 2. **Kode:** en eldre api-versjon (uten denne pakken) kjører mot skjema 149 uten problemer (§6). Migrasjonen rulles ikke tilbake.
 3. **Data:** typene/kildene står urørt og er revisjonsført; en feil type rettes via billett (§5) eller admin-SQL (§7).
 
-Hva bindingen IKKE dekker (rollback endrer ikke det): se «NOT COVERED» i §11.
+Hva bindingen IKKE dekker (rollback endrer ikke det): se «NOT COVERED» i §11 (åtte rader). De to viktigste (A-I3, forslag til S2): `PgDeviceRegistry.approverFor` ignorerer enhetstypen (en `watch`- eller `legacy_unknown`-nøkkel er en gyldig signatør for en klasse D-godkjenning), og `ControlCenterRegistry.authorizeRead` krever kun eier og `signed`, ikke en eier-kanal (en `watch`-økt for eieren kan lese kontrollsentrene også i `enforce`). Begge er festet av `apps/api/test/wps1-runbook.test.ts` (gruppe G): rettes de i koden, feiler testen og tabellen i §11 må oppdateres.
 
 ## 10. Tester og mutanter (K5)
 
@@ -281,6 +281,8 @@ Første kjøring (102 mutanter) etterlot 9 overlevende; 8 var testhull og er luk
 | B-L3 | 24 | familie-runbookene, trinnrekkefølge, stale forbehold, `.env.example` | 24 |
 | B-L4, B-L5, B-L6 | 30 | klienttekster, kanal/type-tabellen, statuslinjen i `main.ts`, SQL og rad-mapper i Autoritet-senteret | 30 |
 | INFO (A-I1..I4, B-I2, B-I6..I8) | 12 | NOT COVERED-tabellen, avvik fra main, de festede kodehullene | 12 |
+
+**Uavhengig kontrollkjøring på endelig kode (finisher, 2026-11-30): 16 nye mutanter, 16 drepte** (`device-kind.ts` trim, `session-grant.ts` `.max(256)`, regel R-B (a) og (b), uvurdert-telleren, `stepup:`-linjen i kontrakten og i `main.ts`, tre omgåelsesformer mot K4-vakten, Autoritet-senteret, `/infra/status`, `COLLATE "C"` i 149, tittelen på §7 trinn 7, to klienttekster). Reviewer A sin egen DoS-repro (`zz-review-a-redos`) mot endelig kode: 62 000 mellomrom i etiketten tar under 1 ms (var ca. 1,9 s), og `enroll()` med 65 000 mellomrom avvises som `malformed_request` på 1 ms uten event-loop-gap (før: 1 906 ms, og innrullingen lyktes).
 
 **Ekvivalent overlevende (`DK16`):** regex-en `^[A-Za-z_]{1,32}$` i `deviceKindFromLegacyLabel` er ren forsvarsdybde. Etter regex-en slås etiketten opp i en LUKKET tabell med rene ASCII-nøkler (maks 16 tegn), så en etikett som slipper gjennom en mer tolerant regex (`^\S{1,32}$`) kan aldri treffe en nøkkel og gir `legacy_unknown` uansett: utfallet er identisk for alle innganger (det finnes ingen Unicode-tegn som blir en ASCII-nøkkel av `toLowerCase()` for de nøklene som finnes). Regex-en beholdes (nå forankret og begrenset til 32 tegn, og trimmingen foran den er en lineær løkke: A-M1) fordi den holder TS-avbildningen lik SQL-avbildningen (`lower(... COLLATE "C")`: kun ASCII) også om en fremtidig nøkkel skulle inneholde en bokstav med en Unicode-lookalike (f.eks. `desktop` med Kelvin-tegnet; (b4) i `modules/core/test/wps1-migration-149.test.ts` prøver nettopp slike etiketter mot ekte Postgres); `packages/contracts/test/wps1-labels-status.test.ts` låser dagens oppførsel for lookalike-tegn.
 
