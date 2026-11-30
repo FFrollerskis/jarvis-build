@@ -35,7 +35,8 @@ describe("A: planlagt tak, faktisk forbruk, brukt % og run-rate pr. kategori (kr
     expect(md.startsWith(`${STATUS_BLOCK_BEGIN}\n`)).toBe(true);
     expect(md.trimEnd().endsWith(STATUS_BLOCK_END)).toBe(true);
     const caps = canonicalizeManifest(CAPS);
-    expect(md).toContain(`<!-- evolution-status: constitution_version=2 caps_sha256=${sha256(caps)} -->`);
+    expect(md).toContain(`<!-- evolution-status: constitution_version=2 caps_sha256=${sha256(caps)} body_sha256=`);
+    expect(md.split("\n")[1]).toMatch(/^<!-- evolution-status: constitution_version=2 caps_sha256=[0-9a-f]{64} body_sha256=[0-9a-f]{64} -->$/);
   });
 
   it("A2: radar: tak 20,00 kr, faktisk 4,50 kr = 22,5 %, run-rate 4,50 × 31/10 = 13,95 kr -> innenfor", () => {

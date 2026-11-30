@@ -1,5 +1,6 @@
+<!-- EKSEMPEL: fiktive tall som viser formatet - IKKE faktisk forbruk. Ikke lim denne filen inn i PROJECT_STATUS (bruk generatoren). -->
 <!-- EVOLUTION_STATUS_BEGIN -->
-<!-- evolution-status: constitution_version=2 caps_sha256=199ba5483aec8ca0aeb71d5f645f6fa5dcff1b94538242059477084502058351 -->
+<!-- evolution-status: constitution_version=2 caps_sha256=199ba5483aec8ca0aeb71d5f645f6fa5dcff1b94538242059477084502058351 body_sha256=32c262242a7a80d111e976642ea4ca51dc2352d32426cefca325e260d5938406 -->
 ### Evolution: planlagt forbruk, faktisk forbruk, run-rate og eier-tid
 
 > GENERERT visning - rediger ikke for hånd. Kilden til takene er den signerte konstitusjonen (øre og minutter); faktisk forbruk kommer fra et innsendt forbruksbilde (ingen varig forbrukskilde ennå). Det som ikke er målt står som «ikke målt», aldri som 0.

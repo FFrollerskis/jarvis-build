@@ -1,5 +1,5 @@
 import { generateKeyPairSync, sign as cryptoSign } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -41,13 +41,19 @@ function workdir({ signed = false, mutate } = {}) {
 }
 const run = (dir, args = {}, env = {}) => runStatusBlock({ cwd: dir, now: NOW, ...args }, env);
 
+/** Golden-filen er MERKET som eksempel (fiktive tall må ikke forveksles med faktisk forbruk): advarselen står FORAN blokken, utenfor markørene. */
+const EXAMPLE_BANNER = "<!-- EKSEMPEL: fiktive tall som viser formatet - IKKE faktisk forbruk. Ikke lim denne filen inn i PROJECT_STATUS (bruk generatoren). -->\n";
+
 describe("A: eksempelutskriften (golden) og skjemaet", () => {
-  it("A1: eksempel-input gir nøyaktig golden-filen (oppdater med JARVIS_UPDATE_GOLDEN=1)", () => {
+  it("A1: eksempel-input gir nøyaktig golden-filen (oppdater med JARVIS_UPDATE_GOLDEN=1), og begge fixturene er merket EKSEMPEL", () => {
     const input = JSON.parse(readFileSync(join(FIXTURES, "status-block.example.input.json"), "utf8"));
+    expect(input._merknad).toContain("EKSEMPEL");
     const out = renderEvolutionStatusBlock(input);
     const golden = join(FIXTURES, "status-block.example.md");
-    if (process.env.JARVIS_UPDATE_GOLDEN === "1") writeFileSync(golden, out);
-    expect(out).toBe(readFileSync(golden, "utf8"));
+    if (process.env.JARVIS_UPDATE_GOLDEN === "1") writeFileSync(golden, EXAMPLE_BANNER + out);
+    const text = readFileSync(golden, "utf8");
+    expect(text).toBe(EXAMPLE_BANNER + out);
+    expect(text.startsWith("<!-- EKSEMPEL")).toBe(true);
     expect(out).toContain("| Uavhengig review | 20,00 | ikke målt |"); // en ikke-målt kategori vises ærlig i eksempelet
   });
 });
@@ -233,5 +239,177 @@ describe("E: argumenter og prosess", () => {
     const src = readFileSync(SCRIPT, "utf8");
     expect(src).not.toMatch(/createPrivateKey|generateKeyPair|createSign\b|PRIVATE KEY|\.key["'`]/);
     expect(src).not.toMatch(/import\s*\{[^}]*\bsign\b[^}]*\}\s*from\s*"node:crypto"/);
+  });
+});
+
+/* ===================== WP-EV0 fix1 (B-M5 + B-LOW): --check re-renderer, --write er atomisk og bevarer EOL/rettigheter, ekte kalender ===================== */
+const docWith = (inner = "gammelt innhold", eol = "\n") => ["# STATUS", "", "før", "", STATUS_BLOCK_BEGIN, inner, STATUS_BLOCK_END, "", "etter", ""].join(eol);
+const written = async (dir, name = "STATUS.md", args = {}) => {
+  writeFileSync(join(dir, name), docWith());
+  const w = await run(dir, { write: name, ...args });
+  expect(w.exit, w.stderr).toBe(0);
+  return readFileSync(join(dir, name), "utf8");
+};
+
+describe("F: --write er atomisk, bevarer rettigheter og linjeskift, følger en symlink og er idempotent", () => {
+  it("F1: skriving via midlertidig fil + rename (ny inode), ingen rester i katalogen, og filrettighetene (0640) beholdes", async () => {
+    const { dir } = workdir();
+    const file = join(dir, "STATUS.md");
+    writeFileSync(file, docWith());
+    chmodSync(file, 0o640);
+    const inodeBefore = statSync(file).ino;
+    const w = await run(dir, { write: "STATUS.md" });
+    expect(w.exit).toBe(0);
+    expect(statSync(file).ino).not.toBe(inodeBefore);
+    expect(statSync(file).mode & 0o777).toBe(0o640);
+    expect(readdirSync(dir).filter((n) => n.includes(".tmp"))).toEqual([]);
+    expect(readFileSync(file, "utf8")).toContain("| Totalt Evolution |");
+  });
+
+  it("F2: et CRLF-dokument får en CRLF-blokk (ingen blandede linjeskift), og --check godtar resultatet (probe P4)", async () => {
+    const { dir } = workdir();
+    writeFileSync(join(dir, "WIN.md"), docWith("gammelt innhold", "\r\n"));
+    const w = await run(dir, { write: "WIN.md" });
+    expect(w.exit).toBe(0);
+    const after = readFileSync(join(dir, "WIN.md"), "utf8");
+    expect(after.replace(/\r\n/g, "")).not.toMatch(/[\r\n]/);
+    expect(after.startsWith("# STATUS\r\n\r\nfør\r\n\r\n")).toBe(true);
+    expect(after.endsWith("\r\n\r\netter\r\n")).toBe(true);
+    expect((await run(dir, { check: "WIN.md" })).exit).toBe(0);
+    // og et LF-dokument forblir LF
+    const lf = await written(dir, "UNIX.md");
+    expect(lf).not.toContain("\r");
+  });
+
+  it("F3: en symlink følges: den ekte filen oppdateres og lenken forblir en lenke", async () => {
+    const { dir } = workdir();
+    mkdirSync(join(dir, "ekte"));
+    const real = join(dir, "ekte", "REAL.md");
+    writeFileSync(real, docWith());
+    symlinkSync(real, join(dir, "LINK.md"));
+    const w = await run(dir, { write: "LINK.md" });
+    expect(w.exit).toBe(0);
+    expect(lstatSync(join(dir, "LINK.md")).isSymbolicLink()).toBe(true);
+    expect(readFileSync(real, "utf8")).toContain("| Totalt Evolution |");
+    expect(readdirSync(join(dir, "ekte")).filter((n) => n.includes(".tmp"))).toEqual([]);
+    expect((await run(dir, { check: "LINK.md" })).exit).toBe(0);
+  });
+
+  it("F4: idempotent: to skrivinger med samme manifest og tidspunkt gir nøyaktig samme bytes (ingen blanke linjer samler seg opp)", async () => {
+    const { dir } = workdir();
+    const first = await written(dir);
+    expect((await run(dir, { write: "STATUS.md" })).exit).toBe(0);
+    const second = readFileSync(join(dir, "STATUS.md"), "utf8");
+    expect(second).toBe(first);
+    expect((await run(dir, { write: "STATUS.md" })).exit).toBe(0);
+    expect(readFileSync(join(dir, "STATUS.md"), "utf8")).toBe(first);
+  });
+
+  it("F5: en feil skriver ingenting: manglende markører og ugyldig manifest lar dokumentet stå urørt og gir ingen midlertidige filer", async () => {
+    const { dir } = workdir();
+    writeFileSync(join(dir, "PLAIN.md"), "# ingen markører\n");
+    expect((await run(dir, { write: "PLAIN.md" })).exit).toBe(2);
+    expect(readFileSync(join(dir, "PLAIN.md"), "utf8")).toBe("# ingen markører\n");
+    const bad = workdir({ mutate: (m) => { m.budget_caps.max_evolution_cost_ore_per_month = 999_999; } });
+    writeFileSync(join(bad.dir, "S.md"), docWith());
+    expect((await run(bad.dir, { write: "S.md" })).exit).toBe(2);
+    expect(readFileSync(join(bad.dir, "S.md"), "utf8")).toBe(docWith());
+    expect(readdirSync(bad.dir).filter((n) => n.includes(".tmp"))).toEqual([]);
+  });
+});
+
+describe("G: --check re-renderer de manifestavledede linjene og sjekker resten av blokken (probe P1)", () => {
+  const replaceOnce = (text, find, replacement) => {
+    const next = text.replace(find, replacement);
+    expect(next, String(find)).not.toBe(text);
+    return next;
+  };
+
+  it("G1: et redigert tak i tabellen gir exit 1 med body_modified OG det avledede taket - kontrollinjen er urørt", async () => {
+    const { dir } = workdir();
+    const md = await written(dir);
+    writeFileSync(join(dir, "STATUS.md"), replaceOnce(md, /\| Radar \| [0-9,]+ \|/, "| Radar | 999,00 |"));
+    const r = await run(dir, { check: "STATUS.md" });
+    expect(r.exit).toBe(1);
+    expect(r.stdout).toContain("status_block_body_modified");
+    expect(r.stdout).toContain("status_block_derived_line_stale:cap:radar");
+  });
+
+  it("G2: fjernet tabell, feil digest og UTKAST byttet til SIGNERT gir hver exit 1 (CLI-en kjenner konstitusjonens faktiske status)", async () => {
+    const { dir } = workdir();
+    const md = await written(dir);
+    const lines = md.split("\n");
+    const first = lines.findIndex((l) => l.startsWith("| Kategori |"));
+    const last = lines.findIndex((l) => l.startsWith("| Totalt Evolution |"));
+    writeFileSync(join(dir, "NOTABLE.md"), [...lines.slice(0, first), "(tabell fjernet)", ...lines.slice(last + 1)].join("\n"));
+    const a = await run(dir, { check: "NOTABLE.md" });
+    expect(a.exit).toBe(1);
+    expect(a.stdout).toContain("status_block_derived_line_stale:cap:total");
+    writeFileSync(join(dir, "DIGEST.md"), replaceOnce(md, /`[0-9a-f]{12}`/, "`ffffffffffff`"));
+    const b = await run(dir, { check: "DIGEST.md" });
+    expect(b.exit).toBe(1);
+    expect(b.stdout).toContain("status_block_derived_line_stale:digest");
+    writeFileSync(join(dir, "FLIP.md"), replaceOnce(md, /UTKAST - IKKE signert\/verifisert \(constitution_unsigned\): takene er IKKE autoritative ennå/, "SIGNERT og verifisert (festet nøkkel)"));
+    const c = await run(dir, { check: "FLIP.md" });
+    expect(c.exit).toBe(1);
+    expect(c.stdout).toContain("status_block_derived_line_stale:constitution");
+    expect(c.stdout).toContain("status_block_body_modified");
+  });
+
+  it("G3: en blokk skrevet mens manifestet var USIGNERT er foreldet etter signering: --check mot det nå verifiserte manifestet gir constitution-funn (generer på nytt)", async () => {
+    const unsigned = workdir();
+    const md = await written(unsigned.dir);
+    const signed = workdir({ signed: true });
+    writeFileSync(join(signed.dir, "STATUS.md"), md);
+    const r = await run(signed.dir, { check: "STATUS.md", pinned: signed.fp });
+    expect(r.exit).toBe(1);
+    expect(r.stdout).toContain("status_block_derived_line_stale:constitution");
+    expect(r.stdout).not.toContain("status_block_body_modified");
+    // regenerert mot det signerte manifestet er den i orden igjen
+    expect((await run(signed.dir, { write: "STATUS.md", pinned: signed.fp })).exit).toBe(0);
+    expect((await run(signed.dir, { check: "STATUS.md", pinned: signed.fp })).exit).toBe(0);
+    expect(readFileSync(join(signed.dir, "STATUS.md"), "utf8")).toContain("SIGNERT og verifisert");
+  });
+
+  it("G4: en hånd-redigert forbruksrad gir exit 1 (body_modified alene); uendret blokk gir exit 0; CRLF-kopi av en frisk blokk gir exit 0", async () => {
+    const { dir } = workdir();
+    writeFileSync(join(dir, "usage.json"), JSON.stringify(USAGE));
+    const md = await written(dir, "STATUS.md", { usage: "usage.json" });
+    expect((await run(dir, { check: "STATUS.md" })).exit).toBe(0);
+    writeFileSync(join(dir, "EDIT.md"), replaceOnce(md, /\| Radar \| 20,00 \| 4,50 \|/, "| Radar | 20,00 | 0,00 |"));
+    const r = await run(dir, { check: "EDIT.md" });
+    expect(r.exit).toBe(1);
+    expect(r.stdout).toContain("status_block_body_modified");
+    expect(r.stdout).not.toContain("derived_line_stale");
+    writeFileSync(join(dir, "CRLF.md"), md.replace(/\n/g, "\r\n"));
+    expect((await run(dir, { check: "CRLF.md" })).exit).toBe(0);
+  });
+});
+
+describe("H: ekte kalender i --now og forbruksbildet", () => {
+  it("H1: --now med umulig dato/klokkeslett (31. februar, 24:00, 60 sekunder) gir exit 2 (V8 godtar dem i Date.parse)", async () => {
+    const { dir } = workdir();
+    for (const now of ["2026-02-31T00:00:00Z", "2026-12-10T24:00:00Z", "2026-12-10T12:00:60Z", "2026-04-31T00:00:00Z", "2026-12-10T12:60:00Z"]) {
+      const r = await run(dir, { now });
+      expect(r.exit, now).toBe(2);
+      expect(r.stdout, now).toBe("");
+    }
+    expect((await run(dir, { now: "2024-02-29T12:00:00Z" })).exit).toBe(0);
+  });
+
+  it("H2: forbruksbilde med 31. februar, 1e300, en ikke-mandag som ukestart eller en umulig dato gir exit 2 med ugyldig forbruksbilde", async () => {
+    const { dir } = workdir();
+    const bad = {
+      feb31: { ...USAGE, month: "2026-02" }, huge: { ...USAGE, spend_ore: { ...USAGE.spend_ore, radar: 1e300 } }, tuesday: { ...USAGE, week_start: "2026-12-08" },
+      impossible: { ...USAGE, week_start: "2026-13-45" }, minutes: { ...USAGE, owner_minutes_week: 20_000 }
+    };
+    for (const [name, usage] of Object.entries(bad)) {
+      writeFileSync(join(dir, `${name}.json`), JSON.stringify(usage));
+      const r = await run(dir, { usage: `${name}.json` });
+      expect(r.exit, name).toBe(2);
+      expect(r.stderr, name).toContain("ugyldig forbruksbilde");
+    }
+    writeFileSync(join(dir, "ok.json"), JSON.stringify(USAGE));
+    expect((await run(dir, { usage: "ok.json" })).exit).toBe(0);
   });
 });
