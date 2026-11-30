@@ -53,7 +53,9 @@ describe("runbook-vakt", () => {
       "DEFERRED, begrunnet",
       "delte SEKVENSER",
       "EKSISTENSORAKEL",
-      "BOKSTAVELIG `CREATE"
+      "BOKSTAVELIG `CREATE",
+      "Extension-eide RUTINER",
+      "M83"
     ]) {
       expect(RUNBOOK, needle).toContain(needle);
     }

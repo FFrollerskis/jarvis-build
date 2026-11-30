@@ -343,6 +343,7 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
     columns: strArray(r["cols"])
   }));
 
+  // Rutiner som er MEDLEM av en extension er IKKE unntatt (som relasjoner fra extensions, M53): en SECURITY DEFINER-funksjon levert av en extension må stå på allowlisten som alle andre (M83).
   const functionRows = (
     await db.query(
       `SELECT p.oid::regprocedure::text AS signature, n.nspname::text AS schema, o.rolname::text AS owner, o.rolsuper AS owner_super, o.rolbypassrls AS owner_bypass, p.prosecdef AS secdef,
@@ -350,7 +351,6 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
               ${roleExists ? "has_function_privilege($1::name, p.oid, 'EXECUTE')" : "false"} AS runtime_exec
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles o ON o.oid = p.proowner
         WHERE ${sysSchemas} AND p.prokind IN ('f','p')
-          AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
         ORDER BY 1`,
       params
     )
