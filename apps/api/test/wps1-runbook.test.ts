@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -10,6 +10,7 @@ import {
   allowedChannelsForDeviceKind,
   deviceKindHoldsStepUpChannel
 } from "@jarvis/contracts";
+import { STEP_UP_EXEMPT_ACTIONS, actionRequiresStepUp } from "../src/step-up.ts";
 import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
 
 /**
@@ -18,7 +19,9 @@ import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
  *  B. flaggtabellen (§3) er NØYAKTIG registeret over de fail-closed koblede flaggene;
  *  C. HVER SQL-snippet i utrullingen (§7) kjøres mot en ekte, migrert database med realistiske rader (kolonnenavn, uttrykk og resultat), inkludert admin-retting av en type;
  *  D. billett-kommandoen lister NØYAKTIG de lukkede billettypene, og revisjonstypene/årsakene runbooken nevner finnes i koden;
- *  E. statusord og personvern (ingen «VERIFIED» uten NOT_, ingen e-postadresser/personnavn i en offentlig repo).
+ *  E. statusord og personvern (ingen «VERIFIED» uten NOT_, ingen e-postadresser/personnavn i en offentlig repo);
+ *  F. utrullingsrekkefølgen (§7) er BINDENDE og låst: migrer -> rull inn på nytt -> observer -> typesjekk -> enforce -> aksepttest -> høyrisiko-flagg (fiks-runde 1, B-M2), listene over hvilke kontrollhandlinger som
+ *     krever step-up er LIK koden (B-L2), og `.env.example` peker til §7 (B-L1).
  */
 const RUNBOOK = readFileSync(fileURLToPath(new URL("../../../docs/runbooks/WPS1_STEPUP_CHANNEL_BINDING.md", import.meta.url)), "utf8");
 const source = (path: string): string => readFileSync(fileURLToPath(new URL(`../../../${path}`, import.meta.url)), "utf8");
@@ -181,6 +184,89 @@ describe("D: billett-kommandoen og revisjonstypene i runbooken er de i koden", (
     const compose = source("infra/local/docker-compose.yml");
     expect(compose).toContain(`${STEPUP_CHANNEL_BINDING_ENV}: "\${${STEPUP_CHANNEL_BINDING_ENV}:-}"`);
     expect([...compose.matchAll(new RegExp(`^\\s+${STEPUP_CHANNEL_BINDING_ENV}:`, "gm"))], "kun api-tjenesten leser modusen").toHaveLength(1);
+  });
+});
+
+describe("F: utrullingsrekkefølgen i §7 er bindende (B-M2), step-up-listene er lik koden (B-L2), og .env.example peker til §7 (B-L1)", () => {
+  // De nummererte toppnivå-trinnene i §7. Hvert trinn slutter ved første blanke linje etterfulgt av et fet avsnitt (`**Rette en type ...`), så et avsnitt etter trinn 8 aldri regnes som del av det.
+  const steps = (): Array<{ n: number; title: string; text: string }> => {
+    const sec = section(/^## 7\. /m, /^## 8\. /m);
+    const starts = [...sec.matchAll(/^(\d+)\. \*\*([^*]+)\*\*/gm)];
+    return starts.map((m, i) => {
+      const from = m.index as number;
+      const next = i + 1 < starts.length ? (starts[i + 1] as RegExpMatchArray).index : undefined;
+      const raw = sec.slice(from, next);
+      const cut = raw.search(/\n\n\*\*/);
+      return { n: Number(m[1]), title: (m[2] as string).trim(), text: cut < 0 ? raw : raw.slice(0, cut) };
+    });
+  };
+  const ORDER: ReadonlyArray<readonly [string, RegExp]> = [
+    ["migrer", /^Sikkerhetskopi og migrering/],
+    ["list enhetene", /^List enhetene/],
+    ["rull inn på nytt", /^Gjennomgå hver enhet og rull inn på nytt/],
+    ["observer", /^Observer/],
+    ["typesjekk (ikke lås deg ute)", /^Ikke lås deg ute/],
+    ["enforce", /^Slå på håndhevelse/],
+    ["aksepttest", /^Aksepttest/],
+    ["høyrisiko-flagg", /^Slå på høyrisiko-flaggene/]
+  ];
+
+  it("trinnene er nummerert 1..8 uten hull og står i rekkefølgen migrer -> list -> rull inn på nytt -> observer -> typesjekk -> enforce -> aksepttest -> høyrisiko-flagg", () => {
+    expect(section(/^## 7\. /m, /^## 8\. /m), "§7 sier selv at rekkefølgen er bindende").toContain("Rekkefølgen er bindende");
+    const found = steps();
+    expect(found.map((s) => s.n)).toEqual(ORDER.map((_, i) => i + 1));
+    for (const [i, [name, title]] of ORDER.entries()) expect((found[i] as { title: string }).title, `trinn ${i + 1} skal være «${name}»`).toMatch(title);
+  });
+
+  it("typesjekken (5) står FØR enforce (6), og aksepttesten (7) FØR høyrisiko-flaggene (8): hvert trinn sier det selv og peker på forutsetningen", () => {
+    const [, , , , typecheck, enforce, acceptance, flags] = steps() as Array<{ text: string }>;
+    expect(typecheck?.text).toMatch(/FØR `enforce`/);
+    expect(typecheck?.text).toContain("minst én enhet med riktig type");
+    expect(enforce?.text).toContain("JARVIS_STEPUP_CHANNEL_BINDING=enforce");
+    expect(enforce?.text).toContain("trinn 5");
+    expect(acceptance?.text).toContain("FØR høyrisiko-flaggene");
+    expect(acceptance?.text).toContain("--kind watch");
+    expect(acceptance?.text).toContain("--kind web_browser");
+    expect(acceptance?.text).toContain("privat nettleservindu");
+    expect(flags?.text).toContain("trinn 7");
+    expect(flags?.text).toContain("krever `JARVIS_STEPUP_CHANNEL_BINDING=enforce`");
+    // ingen av de to «frem-flyttede» forutsetningene dukker opp igjen som et senere trinn («Ikke lås deg ute» står kun i trinn 5)
+    expect(steps().filter((s) => /Ikke lås deg ute/.test(s.title))).toHaveLength(1);
+  });
+
+  it("listene over handlinger som krever step-up / er unntatt er LIK koden: å STOPPE (kill switch, frys, pause) krever ikke step-up, bare å oppheve (B-L2)", () => {
+    const text = (steps()[4] as { text: string }).text;
+    const at = (needle: string): number => {
+      const i = text.indexOf(needle);
+      expect(i, `fant «${needle}» i typesjekk-trinnet`).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    const requires = ticks(text.slice(at("Krever step-up:"), at("Unntatt fra step-up")));
+    const exempt = ticks(text.slice(at("Unntatt fra step-up"), at("Du kan altså")));
+    expect(new Set(exempt), "den unntatte listen er NØYAKTIG STEP_UP_EXEMPT_ACTIONS").toEqual(new Set(STEP_UP_EXEMPT_ACTIONS));
+    expect(exempt.length).toBe(new Set(exempt).size);
+    expect(requires.length).toBeGreaterThanOrEqual(5);
+    // hver nevnt handling finnes faktisk som en kontrollsenter-handling i koden, og kravet stemmer
+    const controlCenter = readdirSync(fileURLToPath(new URL("../src/control-center", import.meta.url))).filter((f) => f.endsWith(".ts"))
+      .map((f) => source(`apps/api/src/control-center/${f}`)).join("\n");
+    for (const action of requires) {
+      expect(actionRequiresStepUp(action), `${action} krever step-up`).toBe(true);
+      expect(controlCenter, `${action} finnes som kontrollsenter-handling`).toContain(`"${action}"`);
+    }
+    // den gamle, FEIL påstanden (kill switch/frys/tilbakekall krever step-up uten forbehold) er borte
+    expect(text).not.toMatch(/kontrollhandlinger \(kill switch, tilbakekall, frys\) krever step-up/);
+  });
+
+  it(".env.example peker til utrullingsrekkefølgen (§7) og ikke til en annen seksjon (B-L1)", () => {
+    const env = source(".env.example");
+    const start = env.indexOf("# WP-S1 (JARVIS-111");
+    const end = env.indexOf("# JARVIS_STEPUP_CHANNEL_BINDING=observe");
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const refs = [...env.slice(start, end).matchAll(/runbook §(\d+)/g)].map((m) => Number(m[1]));
+    expect(refs.length).toBeGreaterThan(0);
+    expect(RUNBOOK.match(/^## 7\. (.+)$/m)?.[1] ?? "").toContain("Utrullingsrekkefølge");
+    for (const ref of refs) expect(ref, ".env.example viser til §7 i WPS1-runbooken").toBe(7);
   });
 });
 
