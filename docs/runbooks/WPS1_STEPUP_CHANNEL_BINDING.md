@@ -58,6 +58,14 @@ Fail-closed: en type eller kanal som ikke står i de lukkede listene (f.eks. en 
 | `enforce` | En kanal som ikke hører til typen nektes (`403 {ok:false, reason:"channel_not_allowed_for_device_kind"}`), revidert som `identity.denied`. Høyrisiko-flaggene virker som før |
 | alt annet (`enforced`, `ENFORCE`, ` enforce`, `on`, `true`, ...) | Behandles som `observe` OG meldes som `invalid_value` i status. Aldri `enforce` ved en feiltolkning; oppstarten krasjer ikke. Dette er trygt fordi flaggene under bare får effekt i `enforce`: en skrivefeil kan aldri skru noe PÅ |
 
+**Avvik fra main selv i `observe` (ærlig: `observe` er «atferdslik main for autorisasjon, pluss revisjon», ikke byte-lik i alt; alle avvik er additive og dokumentert; fiks-runde 1, A-I1 og B-I1):**
+
+1. **Innrulling:** den eldre fritekst-etiketten `devices.kind` settes nå av SERVEREN (billettinnrulling: typenavnet, f.eks. `watch`; ny enhet via `device_proof`: `legacy_unknown`). Main lagret klientens påstand. Etiketten leses kun for visning og for backfill-kartleggingen i migrasjon 149; ingen kode tar en beslutning av den.
+2. **`device.kind` i `POST /devices/register` er valgfri** (main svarte 400 uten den): den er en påstått etikett som kun revideres. Den er begrenset til 256 tegn (fiks-runde 1, A-M1).
+3. **Revisjon:** `device.enrolled` og `device.registered` har nye felt, og det finnes nye hendelser (`identity.channel_binding_would_deny`, `device.enrollment_would_deny`, `device.kind_classified`, `device.kind_changed`; §8).
+4. **Status:** `POST /infra/status` har nøkkelen `stepup_binding` for eieren også med alle flagg AV (`main.ts` gir den alltid), og Telegram-`/status` har linjen `stepup:`. Autoritet-senteret viser type, kilde og step-up-evne per enhet og et sammendrag av uvurderte step-up-enheter.
+5. **Autorisasjon:** utfallet er likt main (grant gis for enhver kanal), pluss revisjonen `identity.channel_binding_would_deny` der `enforce` ville nektet.
+
 **Flaggene som er koblet (verifisert mot koden; en vakttest feller en ny/utelatt flagg):**
 
 | Gruppe | Flagg | Kilde i koden |
@@ -101,7 +109,7 @@ Ingen TOCTOU: en samtidig typeendring eller nøkkelrotasjon for samme enhet seri
 5. En billett uten type (kun billetter utstedt før migrasjon 149 eller via API uten type) BEVARER en eksisterende enhets type; en ny enhet blir `legacy_unknown`.
 6. Å endre typen på en EKSISTERENDE enhet skjer KUN ved å utstede en ny billett med riktig `--kind` og `--device <id>` og rulle enheten inn på nytt. Billett-utstedelsen krever databaseadmin på vertsmaskinen (`migrate`-tjenesten), altså det samme som en break-glass-handling; det finnes ingen HTTP-rute som endrer en type (D-497 pkt 2: «eksisterende step-up eller break-glass» er dermed oppfylt ved den strengere veien).
 7. Målraden låses (`FOR UPDATE`) FØR typen bestemmes (lås-rekkefølge billett -> enhetsrad, samme som `FamilyService.endMembership`), en ny enhet skrives som ren innsetting (`insert_only`), og en enhet som ble tilbakekalt i vinduet avslås (`device_revoked`). Ingen vranglås, ingen tapt typeendring.
-8. **Databasevakt:** triggeren `devices_kind_guard` avviser enhver UPDATE som endrer `device_kind`/`device_kind_source` uten den transaksjons-lokale variabelen `jarvis.device_kind_change = 'on'`, som kun `DeviceService.registerDeviceOn` setter (og nullstiller rett etter skrivingen), og revideres alltid (`device.kind_changed`). Det er en vakt mot FEIL kodeveier, ikke mot en kompromittert api-prosess (den har allerede skrivetilgang).
+8. **Databasevakt:** triggeren `devices_kind_guard` avviser enhver UPDATE som endrer `device_kind`/`device_kind_source` uten den transaksjons-lokale variabelen `jarvis.device_kind_change = 'on'`, som kun `DeviceService.registerDeviceOn` setter (og nullstiller rett etter skrivingen), og revideres alltid (`device.kind_changed`). Det er en vakt mot FEIL kodeveier, ikke mot en kompromittert api-prosess (den har allerede skrivetilgang). **Vakten dekker kun UPDATE (fiks-runde 1, A-I2):** app-rollen kan også `INSERT` en NY enhet med fri type og kilde, og `INSERT`/`UPDATE` billetter, og `set_config('jarvis.device_kind_change', 'on', true)` virker for app-rollen. «Kan kun endres av `registerDeviceOn`» gjelder altså ENDRING av eksisterende enheter, ikke opprettelse; en kildevakt (`wps1-stepup-gate-wiring` gruppe F) låser at kun innrullingstjenesten, seed og én vertsskript-fixture skriver `devices`, og at `registerDeviceOn` alltid får en eksplisitt type fra innrullingstjenesten.
 
 **Alle innrullingsveier er dekket** (en kildevakt i `apps/api/test/wps1-stepup-gate-wiring.test.ts` låser at KUN disse skriver `devices`/lager billetter):
 
@@ -215,6 +223,8 @@ Etiketter fra klienten er ubetrodd tekst: de vises avkortet (maks 40 tegn) og ku
 2. **Kode:** en eldre api-versjon (uten denne pakken) kjører mot skjema 149 uten problemer (§6). Migrasjonen rulles ikke tilbake.
 3. **Data:** typene/kildene står urørt og er revisjonsført; en feil type rettes via billett (§5) eller admin-SQL (§7).
 
+Hva bindingen IKKE dekker (rollback endrer ikke det): se «NOT COVERED» i §11.
+
 ## 10. Tester og mutanter (K5)
 
 Alle DB-tester kjører mot ekte embedded Postgres med RLS-app-rolle og MÅ kjøres som OS-bruker `postgres` (maks 2 arbeidere, `timeout -k 5`):
@@ -266,3 +276,18 @@ Første kjøring (102 mutanter) etterlot 9 overlevende; 8 var testhull og er luk
 * **Typeendring via HTTP:** finnes ikke (`DEFERRED`; den strengere host-veien er valgt bevisst, §5 pkt 6).
 * **Modusvisning i UI:** `PARTIAL` (kun `/infra/status` og logg; typen vises per enhet i kontrollsenteret).
 * **Eksisterende dokumenter som beskrev «klient-påstått kanal» som åpent forbehold.** RETTET i fiks-runde 1 (B-L3), og låst av `apps/api/test/wps1-family-docs.test.ts`: de fire familie-runbookene (`WPG1_COMMS.md`, `WPG2_PERSONAL.md`, `WPD3_GROWTH_WRITES.md`, `WPG4_SITUATION_BRIDGES.md`: forutsetningen «krever `JARVIS_STEPUP_CHANNEL_BINDING=enforce`», og at forbeholdet er lukket av WP-S1), `WPG3_VISION.md`, `WPN1_RESTRICTED_HISTORY.md`, `FINANCE_D_CHAIN.md`, `UA7_COMMUNICATIONS_DPIA.md`, `UA8_PERSONAL_TWIN_DPIA.md` og flaggkommentarene i `.env.example`. Skal føres av den som eier de DELTE dokumentene (forslag til tekst står i WP-S1-rapporten): `OWNER_ACTIONS` (N3, N7, N8, N13, N21), `OPEN_QUESTIONS` (Q-49, Q-71, Q-84), `FINDINGS_LEDGER` (JARVIS-111, 113, 114, 115), `CLOSURE_MATRIX_HF1_HF2.md` og `PROJECT_STATUS.md`.
+
+### NOT COVERED (ikke dekket av WP-S1; forslag til oppfølgeren S2)
+
+WP-S1 binder kanalen i `POST /session/authorize` og `POST /voice/session/authorize`, og kobler de fire flaggfamiliene fail-closed. Følgende er IKKE dekket (reviewer-funn, fiks-runde 1). Punkt 1 og 2 er «festet» av tester (`wps1-runbook.test.ts` gruppe G): rettes de i koden, feiler testene og tvinger denne tabellen til å oppdateres.
+
+| # | NOT COVERED | Hva skjer i dag | Forslag |
+|---|---|---|---|
+| 1 | **Godkjenningssignatør (A-I3):** `PgDeviceRegistry.approverFor` (`modules/core/src/services/device-service.ts`) | Ignorerer `device_kind`: en nøkkel av typen `watch` eller `legacy_unknown` er en gyldig signatør for en klasse D-godkjenning (godkjenningen er bundet til enhetsnøkkel og eier-person, ikke til type/kanal) | S2: `approverFor` krever en type med step-up-kanal (`deviceKindHoldsStepUpChannel`) og en verifisert kilde |
+| 2 | **Lesing av kontrollsentrene (A-I3):** `ControlCenterRegistry.authorizeRead` (`modules/executive/src/control-center/registry.ts`) | Krever eier OG `auth_strength === "signed"`, ikke en eier-kanal: en `watch`-økt for eieren kan LESE kontrollsentrene også i `enforce` (lesing; mutasjoner går gjennom step-up) | S2: krev en eier-kanal (`OWNER_STEP_UP_CHANNELS`) for lesing |
+| 3 | **Flagg som bruker samme step-up-kanal, men ikke er koblet (B-I2):** `JARVIS_VISION_ENABLED` (`/vision/retention/set`), `JARVIS_CONTROL_AUTONOMY_REVOKE`, `JARVIS_CONTROL_EVOLUTION_APPROVAL`, `JARVIS_GROWTH_EXPERIMENTS` | Ingen fail-closed kobling til modusen: uten `enforce` gjelder det gamle forbeholdet for disse rutene (med `enforce` er selve step-up-sjekken bundet) | S2/D-forslag: en ny gruppe i `STEPUP_BOUND_FLAG_GROUPS` (en vakttest feller en ny/utelatt flagg) |
+| 4 | **Typeoverskriving (A-I4):** `registerDeviceOn`/`registerDeviceTrusted` | Overskriver type og kilde ved konflikt også uten eksplisitt `device_kind` (da utledet fra etiketten). Ingen produksjonskaller i dag: innrullingstjenesten oppgir alltid type (låst av `wps1-stepup-gate-wiring` F), og `registerDeviceTrusted` har ingen produksjonskaller | En fremtidig kaller MÅ oppgi `device_kind`; S2: gjør typen obligatorisk i `RegisterDeviceInput` |
+| 5 | **Databasevakten dekker UPDATE, ikke INSERT (A-I2)** | App-rollen kan sette inn en ny enhet med fri type og kilde (se §5 pkt 8) | Aksepteres (modell: vakt mot FEIL kodeveier); S2: en INSERT-trigger som krever samme transaksjonsvariabel |
+| 6 | **Rest av regel R-B** | En enhet med step-up-type men uverifisert kilde (`legacy_label`) kan re-nøkle en annen eksisterende enhet UTEN step-up-kanal (og får da kun lavtillits-kanaler) | Lukkes av å rulle alle `legacy_label`-enheter inn på nytt før `enforce` (§7 trinn 3 og 5) |
+| 7 | **Latente konfigurasjonsfeil (B-I8)** | Flagg som står på men er blokkert i `observe` valideres ikke: en ugyldig kombinasjon (f.eks. `JARVIS_COMMS_CALLS=on` uten `JARVIS_COMMS_OUTBOUND=on`) viser seg først når `enforce` slipper flagget gjennom, og stopper da oppstarten av api (fail-closed) | Rollback = `observe` (§9); sjekk konfigurasjonen før trinn 6 |
+| 8 | **Skrivefeil i modusen (A-I5, B-I3)** | `Enforce` eller `enforce ` gir `observe` med `invalid_value` i status og blokkerte flagg: aldri en stille `enforce`, men bindingen er da AV | Kontroller `stepup_binding.mode` i `/infra/status` (eller `stepup:` i Telegram-`/status`) etter hver endring av `.env` |

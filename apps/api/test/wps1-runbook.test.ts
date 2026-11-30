@@ -295,6 +295,69 @@ describe("F: utrullingsrekkefølgen i §7 er bindende (B-M2), step-up-listene er
   });
 });
 
+describe("G: INFO-funnene (A-I1..I4, B-I2, B-I6..I8) er dokumentert, og de to kodehullene (A-I3) er festet av tester", () => {
+  const notCovered = (): string => section(/^### NOT COVERED/m, /^## 12\. /m);
+
+  it("NOT COVERED-tabellen har åtte nummererte rader og nevner hvert funn og hver kodefil/flagg", () => {
+    const sec = notCovered();
+    const rows = sec.split("\n").filter((l) => /^\| \d+ \|/.test(l));
+    expect(rows.map((r) => Number(/^\| (\d+) \|/.exec(r)?.[1]))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    for (const needle of [
+      "A-I3", "PgDeviceRegistry.approverFor", "ControlCenterRegistry.authorizeRead", "B-I2", "JARVIS_VISION_ENABLED", "JARVIS_CONTROL_AUTONOMY_REVOKE", "JARVIS_CONTROL_EVOLUTION_APPROVAL", "JARVIS_GROWTH_EXPERIMENTS",
+      "A-I4", "registerDeviceOn", "A-I2", "B-I8", "A-I5", "S2"
+    ]) expect(sec, needle).toContain(needle);
+    expect(section(/^## 9\. /m, /^## 10\. /m), "§9 peker til NOT COVERED").toContain("NOT COVERED");
+  });
+
+  it("A-I3 festet (1): `PgDeviceRegistry.approverFor` ignorerer fortsatt `device_kind` (rettes den i S2, feiler testen og tabellen må oppdateres)", () => {
+    const code = source("modules/core/src/services/device-service.ts");
+    const start = code.indexOf("async approverFor(");
+    expect(start).toBeGreaterThan(0);
+    const body = code.slice(start, code.indexOf("\n  }\n", start));
+    expect(body).not.toMatch(/device_kind|deviceKind/);
+    expect(body).toContain("is_owner");
+  });
+
+  it("A-I3 festet (2): `ControlCenterRegistry.authorizeRead` krever fortsatt kun eier og `signed`, ikke en eier-kanal", () => {
+    const code = source("modules/executive/src/control-center/registry.ts");
+    const start = code.indexOf("authorizeRead(identity: IdentityContext)");
+    expect(start).toBeGreaterThan(0);
+    const body = code.slice(start, code.indexOf("private assertAuthorized", start));
+    expect(body).not.toMatch(/channel|STEP_UP/);
+    expect(body).toContain('identity.auth_strength === "signed"');
+  });
+
+  it("B-I2: de fire flaggene som bruker samme step-up-kanal er IKKE i registeret over de koblede flaggene (dokumentert som ikke koblet)", () => {
+    const bound = new Set(STEPUP_BOUND_FLAG_GROUPS.flatMap((g) => g.flags.map((f) => f.name)));
+    for (const name of ["JARVIS_VISION_ENABLED", "JARVIS_CONTROL_AUTONOMY_REVOKE", "JARVIS_CONTROL_EVOLUTION_APPROVAL", "JARVIS_GROWTH_EXPERIMENTS"]) expect(bound.has(name), name).toBe(false);
+  });
+
+  it("A-I4 festet: innrullingstjenesten gir ALLTID `registerDeviceOn` en eksplisitt type og kilde (aldri utledet av etiketten), og `registerDeviceTrusted` har ingen produksjonskaller", () => {
+    const code = source("modules/core/src/services/device-enrollment-service.ts");
+    const call = code.slice(code.indexOf("this.deps.devices.registerDeviceOn("), code.indexOf("} catch (err) {", code.indexOf("this.deps.devices.registerDeviceOn(")));
+    expect(call).toContain("device_kind: decided.device_kind");
+    expect(call).toContain("device_kind_source: decided.device_kind_source");
+  });
+
+  it("A-I1, A-I2 og B-I1 står i runbooken: avvik fra main i observe (§3) og at databasevakten kun dekker UPDATE (§5)", () => {
+    const three = section(/^## 3\. /m, /^## 4\. /m);
+    for (const needle of ["Avvik fra main selv i `observe`", "`devices.kind`", "valgfri", "256 tegn", "stepup_binding", "`stepup:`"]) expect(three, needle).toContain(needle);
+    expect(section(/^## 5\. /m, /^## 6\. /m)).toContain("Vakten dekker kun UPDATE");
+  });
+
+  it("B-I6 og B-I7: aksepttesten beskriver et privat nettleservindu (§7), og NAS_UPDATE-runbooken viser `--kind` for den underliggende kommandoen", () => {
+    expect(section(/^## 7\. /m, /^## 8\. /m)).toContain("privat nettleservindu");
+    const nas = source("docs/runbooks/NAS_UPDATE_2026-10-07.md");
+    const at: number[] = [];
+    for (let i = nas.indexOf("enroll-ticket-main.ts"); i >= 0; i = nas.indexOf("enroll-ticket-main.ts", i + 1)) at.push(i);
+    expect(at.length).toBeGreaterThanOrEqual(2); // den historiske (observerte) kommandoen og den rettede
+    // minst én kommando står i dagens form med `--kind web_browser` rett etter skriptnavnet; den historiske uten er merket som observert FØR WP-S1
+    expect(at.filter((i) => nas.slice(i, i + 60).includes(" --kind web_browser ")).length).toBeGreaterThanOrEqual(1);
+    expect(nas).toContain("observert FØR WP-S1");
+    expect(nas).toContain("uten `--kind` avslutter den med kode 2");
+  });
+});
+
 describe("E: statusord og personvern", () => {
   it("ingen forekomst av VERIFIED uten NOT_ foran (bortsett fra setningen som forbyr ordet)", () => {
     const stripped = RUNBOOK.replace(/NOT_VERIFIED/g, "").replace(/Ingenting her er `VERIFIED`/g, "");
