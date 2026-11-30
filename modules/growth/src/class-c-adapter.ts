@@ -31,6 +31,20 @@ function readParams(p: Record<string, JsonValue>): Record<string, JsonValue> {
 
 const stringOrNull = (value: JsonValue | undefined): string | null => (typeof value === "string" ? value : null);
 
+/**
+ * B-L4: kampanjeradene kommer rett fra Postgres (`pg`) og tidsstemplene (`started_at`/`ended_at`) er `Date`-objekter, ikke strenger - `stringOrNull` ga alltid `null` og beviset mistet dem. Et gyldig `Date` blir ISO-streng
+ * (en ugyldig dato og alt annet gir `null`). Kun bevis (`context`), aldri sammenlignet.
+ */
+function timestampOrNull(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  return value instanceof Date && !Number.isNaN(value.getTime()) ? value.toISOString() : null;
+}
+
+/** Bevisfeltene (`context`) til en kampanje: alltid de samme, i samme form før og etter. */
+function contextOf(campaign: Obj): Obj {
+  return { started_at: timestampOrNull(campaign["started_at"]), ended_at: timestampOrNull(campaign["ended_at"]), budget_amount_ore: stringOrNull(campaign["budget_amount_ore"]) };
+}
+
 export const growthSetCampaignStatusAdapter: ClassCAdapter = {
   key: "growth.set_campaign_status",
 
@@ -49,10 +63,7 @@ export const growthSetCampaignStatusAdapter: ClassCAdapter = {
     },
     snapshot(_p, reads) {
       const campaign = campaignOf(reads) ?? {};
-      return {
-        state: { status: stringOrNull(campaign["status"]) },
-        context: { started_at: stringOrNull(campaign["started_at"]), ended_at: stringOrNull(campaign["ended_at"]), budget_amount_ore: stringOrNull(campaign["budget_amount_ore"]) }
-      };
+      return { state: { status: stringOrNull(campaign["status"]) }, context: contextOf(campaign) };
     }
   },
 
@@ -61,7 +72,7 @@ export const growthSetCampaignStatusAdapter: ClassCAdapter = {
     snapshot(_p, _m, reads) {
       const campaign = campaignOf(reads);
       if (campaign === null) throw new Error("class_c_growth_campaign_unreadable");
-      return { state: { status: stringOrNull(campaign["status"]) }, context: { started_at: stringOrNull(campaign["started_at"]), ended_at: stringOrNull(campaign["ended_at"]), budget_amount_ore: stringOrNull(campaign["budget_amount_ore"]) } };
+      return { state: { status: stringOrNull(campaign["status"]) }, context: contextOf(campaign) };
     }
   },
 
@@ -77,7 +88,8 @@ export const growthSetCampaignStatusAdapter: ClassCAdapter = {
     }
     return {
       kind: "compensating_action",
-      steps: [{ tool_id: "growth", action: "set_campaign_status", parameters: { ...readParams(p), status: was } }],
+      // B-I3: tilbakeføringen er en vanlig `set_campaign_status` og skal tilskrives samme aktør som det opprinnelige kallet (`actor_person_id` er et valgfritt felt i verktøyets skjema; ikke en del av lesingene).
+      steps: [{ tool_id: "growth", action: "set_campaign_status", parameters: { ...readParams(p), ...(p["actor_person_id"] !== undefined ? { actor_person_id: p["actor_person_id"] } : {}), status: was } }],
       note: "Sett kampanjen tilbake til forrige status."
     };
   }

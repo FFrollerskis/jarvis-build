@@ -3,14 +3,18 @@
  * (`toPullRequestSummary`: number, state, head_ref, base_ref, title, draft, merged, html_url). Ingen nye leverandør-API-antakelser.
  *
  * `github.create_pr` (klasse C, idempotent: GitHub svarer 422 «already exists» og transporten finner den eksisterende åpne PR-en for samme head/base):
- *   - mål-/kapabilitetsbevis: gyldig `eier/repo`, head og base uten blanke/kontrolltegn, head ≠ base, ikke-tom tittel;
+ *   - mål-/kapabilitetsbevis: gyldig `eier/repo` (NORMALISERT likt som transporten: omsluttende blanke trimmes, `resolveGithubRepo`), head og base uten blanke/kontrolltegn, head ≠ base, ikke-tom tittel;
+ *   - head kan ha KRYSS-FORK-formen `eier:gren` (transporten sender den uendret til GitHub): head-grenen ligger da i en annen repo som preflight ikke kan lese med eksisterende lesehandlinger, så head-lesingen hoppes over
+ *     (advarsel `head_cross_fork_unchecked`) og PR-oppslaget matcher på grennavnet; samme-repo-formen (`gren`, eller `eier:gren` der eier er repoets eier) leses som før;
  *   - preflight: head- og base-branchen finnes (en manglende gir `target_not_found` fra lesingen), begge kan leses; en åpen PR for samme head/base og lik sha er kun opplysninger (advarsler), aldri blokk;
- *   - etterkontroll: `get_pull_request` på det returnerte PR-nummeret - nummer, åpen, head, base, ikke merget og (kun når PR-en faktisk ble opprettet) tittel;
+ *   - etterkontroll: `get_pull_request` på det returnerte PR-nummeret - nummer, åpen, head, base, ikke merget og EKSPLISITTE forventninger til hver felt (ingen dekkende rot): tittel (kun når PR-en faktisk ble opprettet) og draft;
  *   - rollback: lukk PR-en med `github.update_pr` (kun når den ble opprettet nå; et idempotent treff endret ingenting).
+ * Tittelen lagres IKKE som fritekst i append-only bevis (B-L5): `{sha256_12, length}` i `state`; sammenligningen er mellom avtrykkene (samme tekst gir samme avtrykk).
  * `body` leses ikke tilbake av noen eksisterende lese-handling og står derfor i `unobservable`.
  */
 import type { JsonValue } from "@jarvis/contracts";
-import type { ClassCAdapter, ClassCReads, ClassCSnapshot } from "./class-c-pipeline.ts";
+import { textFingerprint, type ClassCAdapter, type ClassCExpectation, type ClassCReads, type ClassCSnapshot } from "./class-c-pipeline.ts";
+import { resolveGithubRepo } from "./live-transports.ts";
 import { assertGithubRepoSlug } from "./url-safety.ts";
 
 type Obj = Record<string, JsonValue>;
@@ -37,25 +41,57 @@ function isPlainToken(value: unknown, max = 255): value is string {
 const normaliseTitle = (title: string): string => title.replace(/\s+/g, " ").trim();
 const baseOf = (p: Record<string, JsonValue>): string => (typeof p["base"] === "string" && p["base"] !== "" ? p["base"] : "main");
 
-/** Det som sammenlignes av en PR (kun felt `toPullRequestSummary` returnerer). */
+/** Repoet NØYAKTIG slik transporten løser det (`resolveGithubRepo`: omsluttende blanke trimmes); `null` hvis det ikke er en gyldig `eier/repo`. Brukes også i lesingene (de får det normaliserte slugget). */
+function repoOf(p: Record<string, JsonValue>): string | null {
+  try {
+    return assertGithubRepoSlug(resolveGithubRepo("create_pr", p["repo"]));
+  } catch {
+    return null;
+  }
+}
+
+interface HeadRef {
+  /** Grennavnet (`head.ref` i PR-oppsummeringen): alltid uten eier-prefiks. */
+  ref: string;
+  /** Eieren fra kryss-fork-formen `eier:gren`; `null` for den enkle formen. */
+  owner: string | null;
+}
+
+/** `gren` eller `eier:gren` (GitHubs dokumenterte `head`-form for PR-er fra en fork). Begge delene må være ikke-tomme. */
+function headOf(p: Record<string, JsonValue>): HeadRef | null {
+  const raw = p["branch"];
+  if (!isPlainToken(raw)) return null;
+  const colon = raw.indexOf(":");
+  if (colon < 0) return { ref: raw, owner: null };
+  const owner = raw.slice(0, colon);
+  const ref = raw.slice(colon + 1);
+  return owner === "" || ref === "" ? null : { owner, ref };
+}
+
+/** Ligger head-grenen i BASE-repoet (og kan leses med `get_branch` der)? Enkel form, eller `eier:gren` der eier er repoets egen eier. */
+function headInBaseRepo(head: HeadRef, repo: string): boolean {
+  return head.owner === null || head.owner.toLowerCase() === (repo.split("/")[0] ?? "").toLowerCase();
+}
+
+/** Det som sammenlignes av en PR (kun felt `toPullRequestSummary` returnerer). Tittelen er et avtrykk, aldri fritekst (B-L5). */
 function prState(pr: Obj): Obj {
   return {
     number: typeof pr["number"] === "number" ? pr["number"] : null,
     state: typeof pr["state"] === "string" ? pr["state"] : null,
     head_ref: typeof pr["head_ref"] === "string" ? pr["head_ref"] : null,
     base_ref: typeof pr["base_ref"] === "string" ? pr["base_ref"] : null,
-    title: typeof pr["title"] === "string" ? normaliseTitle(pr["title"]) : null,
+    title: typeof pr["title"] === "string" ? textFingerprint(normaliseTitle(pr["title"])) : null,
     draft: pr["draft"] === true,
     merged: pr["merged"] === true
   };
 }
 
-function openPrFor(reads: ClassCReads, branch: string, base: string): Obj | null {
+function openPrFor(reads: ClassCReads, headRef: string, base: string): Obj | null {
   const list = asObject(dataOf(reads, "open_prs"))?.["pull_requests"];
   if (!Array.isArray(list)) return null;
   for (const entry of list) {
     const pr = asObject(entry);
-    if (pr !== null && pr["head_ref"] === branch && pr["base_ref"] === base && pr["state"] === "open") return pr;
+    if (pr !== null && pr["head_ref"] === headRef && pr["base_ref"] === base && pr["state"] === "open") return pr;
   }
   return null;
 }
@@ -65,43 +101,54 @@ export const githubCreatePrAdapter: ClassCAdapter = {
   unobservable: ["body"],
 
   validate(p) {
-    try {
-      assertGithubRepoSlug(p["repo"]);
-    } catch {
-      return "repo_invalid";
-    }
-    if (!isPlainToken(p["branch"])) return "branch_invalid";
+    const repo = repoOf(p);
+    if (repo === null) return "repo_invalid";
+    const head = headOf(p);
+    if (head === null) return "branch_invalid";
     const base = baseOf(p);
     if (!isPlainToken(base)) return "base_invalid";
-    if (p["branch"] === base) return "head_equals_base";
+    if (headInBaseRepo(head, repo) && head.ref === base) return "head_equals_base";
     if (typeof p["title"] !== "string" || p["title"].trim() === "") return "title_missing";
     return null;
   },
 
   before: {
-    reads: (p) => [
-      { id: "head", action: "get_branch", parameters: { repo: p["repo"] ?? null, branch: p["branch"] ?? null } },
-      { id: "base", action: "get_branch", parameters: { repo: p["repo"] ?? null, branch: baseOf(p) } },
-      { id: "open_prs", action: "list_pull_requests", parameters: { repo: p["repo"] ?? null, state: "open" }, optional: true }
-    ],
+    reads(p) {
+      const repo = repoOf(p);
+      const head = headOf(p);
+      return [
+        // Kryss-fork-head ligger i en annen repo: kan ikke leses her (se toppkommentaren).
+        ...(repo !== null && head !== null && headInBaseRepo(head, repo) ? [{ id: "head", action: "get_branch", parameters: { repo, branch: head.ref } }] : []),
+        { id: "base", action: "get_branch", parameters: { repo: repo ?? null, branch: baseOf(p) } },
+        { id: "open_prs", action: "list_pull_requests", parameters: { repo: repo ?? null, state: "open" }, optional: true }
+      ];
+    },
     judge(p, reads) {
-      const head = asObject(dataOf(reads, "head"));
+      const repo = repoOf(p);
+      const head = headOf(p);
       const base = asObject(dataOf(reads, "base"));
-      if (head === null || typeof head["sha"] !== "string") return { block: "head_branch_unreadable" };
+      if (repo === null || head === null) return { block: "head_branch_unreadable" };
+      const crossFork = !headInBaseRepo(head, repo);
+      const headBranch = crossFork ? null : asObject(dataOf(reads, "head"));
+      if (!crossFork && (headBranch === null || typeof headBranch["sha"] !== "string")) return { block: "head_branch_unreadable" };
       if (base === null || typeof base["sha"] !== "string") return { block: "base_branch_unreadable" };
       const warnings: string[] = [];
-      if (head["sha"] === base["sha"]) warnings.push("head_equals_base_sha");
-      const existing = openPrFor(reads, String(p["branch"]), baseOf(p));
-      if (existing !== null) warnings.push("open_pr_exists");
+      if (crossFork) warnings.push("head_cross_fork_unchecked");
+      else if (headBranch?.["sha"] === base["sha"]) warnings.push("head_equals_base_sha");
+      if (!crossFork && openPrFor(reads, head.ref, baseOf(p)) !== null) warnings.push("open_pr_exists");
       return { block: null, warnings };
     },
     snapshot(p, reads): ClassCSnapshot {
-      const existing = openPrFor(reads, String(p["branch"]), baseOf(p));
-      const head = asObject(dataOf(reads, "head"));
+      const repo = repoOf(p);
+      const head = headOf(p);
+      const crossFork = repo === null || head === null ? true : !headInBaseRepo(head, repo);
+      // PR-oppsummeringen har kun grennavnet (ikke head-eieren), så et oppslag på navn alene kunne gitt en annen forks PR: for kryss-fork-head matches det ikke.
+      const existing = crossFork || head === null ? null : openPrFor(reads, head.ref, baseOf(p));
+      const headBranch = asObject(dataOf(reads, "head"));
       const base = asObject(dataOf(reads, "base"));
       return {
         state: { pr: existing === null ? null : prState(existing) },
-        context: { head_sha: typeof head?.["sha"] === "string" ? head["sha"] : null, base_sha: typeof base?.["sha"] === "string" ? base["sha"] : null, existing_open_pr: typeof existing?.["number"] === "number" ? existing["number"] : null }
+        context: { head_sha: typeof headBranch?.["sha"] === "string" ? headBranch["sha"] : null, base_sha: typeof base?.["sha"] === "string" ? base["sha"] : null, existing_open_pr: typeof existing?.["number"] === "number" ? existing["number"] : null }
       };
     }
   },
@@ -109,7 +156,7 @@ export const githubCreatePrAdapter: ClassCAdapter = {
   after: {
     reads(p, mutation) {
       if (mutation.external_id === null || !/^[0-9]{1,10}$/.test(mutation.external_id)) return null;
-      return [{ id: "pr", action: "get_pull_request", parameters: { repo: p["repo"] ?? null, pr_number: mutation.external_id } }];
+      return [{ id: "pr", action: "get_pull_request", parameters: { repo: repoOf(p) ?? null, pr_number: mutation.external_id } }];
     },
     snapshot(_p, _mutation, reads): ClassCSnapshot {
       const pr = asObject(dataOf(reads, "pr"));
@@ -120,16 +167,22 @@ export const githubCreatePrAdapter: ClassCAdapter = {
 
   expect(p, mutation) {
     const created = asObject(mutation.data)?.["created"] === true;
-    return [
-      { path: "pr", op: "present" },
+    const head = headOf(p);
+    // B-L10: EKSPLISITTE forventninger til hvert felt i PR-en (ingen dekkende rot `pr` som lot `unexpected_change` aldri slå inn på `pr.*`). Et idempotent treff er en eksisterende PR med sin egen tittel og draft-status:
+    // kun at feltene finnes kreves (`present`), ikke bestemte verdier.
+    const expectations: ClassCExpectation[] = [
       { path: "pr.number", op: "equals", value: Number(mutation.external_id) },
       { path: "pr.state", op: "equals", value: "open" },
-      { path: "pr.head_ref", op: "equals", value: String(p["branch"]) },
+      { path: "pr.head_ref", op: "equals", value: head === null ? String(p["branch"]) : head.ref },
       { path: "pr.base_ref", op: "equals", value: baseOf(p) },
-      { path: "pr.merged", op: "equals", value: false },
-      // Tittelen sammenlignes kun for en PR vi faktisk opprettet (et idempotent treff er en eksisterende PR med sin egen tittel).
-      ...(created ? [{ path: "pr.title", op: "equals" as const, value: normaliseTitle(String(p["title"])) }] : [])
+      { path: "pr.merged", op: "equals", value: false }
     ];
+    if (created) {
+      expectations.push({ path: "pr.draft", op: "equals", value: false }, { path: "pr.title", op: "equals", value: textFingerprint(normaliseTitle(String(p["title"]))) as unknown as JsonValue });
+    } else {
+      expectations.push({ path: "pr.draft", op: "present" }, { path: "pr.title", op: "present" });
+    }
+    return expectations;
   },
 
   rollback(p, mutation) {
@@ -138,7 +191,7 @@ export const githubCreatePrAdapter: ClassCAdapter = {
     if (created !== true || mutation.external_id === null) return { kind: "manual", steps: [], note: "Det er uklart om PR-en ble opprettet nå; undersøk i GitHub før noe lukkes." };
     return {
       kind: "compensating_action",
-      steps: [{ tool_id: "github", action: "update_pr", parameters: { repo: p["repo"] ?? null, pr_number: mutation.external_id, state: "closed" } }],
+      steps: [{ tool_id: "github", action: "update_pr", parameters: { repo: repoOf(p) ?? null, pr_number: mutation.external_id, state: "closed" } }],
       note: "Lukk den opprettede PR-en (en lukket PR kan gjenåpnes)."
     };
   }

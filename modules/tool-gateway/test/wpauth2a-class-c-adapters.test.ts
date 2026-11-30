@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { JsonValue } from "@jarvis/contracts";
 import { KillSwitch, OwnerControls, PolicyGateway } from "@jarvis/policy";
@@ -23,6 +24,8 @@ import { startClassCTestDb, type ClassCTestDb } from "./support/class-c-test-db.
  */
 
 const SECRET = ["tok", "en-", "A1B2C3D4E5F6G7"].join("");
+/** Avtrykket (SHA-256, 12 hex, lengde) som erstatter fritekst i append-only bevis (B-L5) - beregnet uavhengig av produksjonskoden. */
+const fp = (text: string): { sha256_12: string; length: number } => ({ sha256_12: createHash("sha256").update(text, "utf8").digest("hex").slice(0, 12), length: text.length });
 let db: ClassCTestDb;
 let github: FakeGithub;
 let drive: FakeDrive;
@@ -88,10 +91,12 @@ describe("A: github.create_pr mot den ekte GithubTransport", () => {
       mode: "enforce", adapter: "github.create_pr", verdict: "verified", violations: [], unobservable: ["body"],
       preflight: { outcome: "passed", reason: null, warnings: [], reads: [{ id: "head", ok: true }, { id: "base", ok: true }, { id: "open_prs", ok: true }] },
       before: { state: { pr: null }, context: { head_sha: "sha-feature", base_sha: "sha-main", existing_open_pr: null } },
-      after: { state: { pr: { number: 1, state: "open", head_ref: "feature/x", base_ref: "main", title: "Endring av rapport", merged: false, draft: false } } },
+      // B-L5: tittelen er et avtrykk (digest + lengde), aldri fritekst, i append-only bevis
+      after: { state: { pr: { number: 1, state: "open", head_ref: "feature/x", base_ref: "main", title: fp("Endring av rapport"), merged: false, draft: false } } },
       rollback: { kind: "compensating_action", complete: true, registered: [true], steps: [{ tool_id: "github", action: "update_pr", parameters: { repo: "owner/repo", pr_number: "1", state: "closed" } }] }
     });
     expect((block["diff"] as Array<{ path: string }>).map((d) => d.path)).toContain("pr.number");
+    expect(JSON.stringify(block)).not.toContain("Endring av rapport");
   });
 
   it("rollback-planen kan faktisk utføres: samme gateway lukker PR-en (kompenserende handling virker mot den ekte transporten)", async () => {
@@ -195,7 +200,7 @@ describe("A: github.create_pr mot den ekte GithubTransport", () => {
 });
 
 describe("B: Drive-handlingene mot den ekte GoogleDriveTransport", () => {
-  it("rename: navnet endres, papirkurv/foreldre er uendret; rollback = gi tilbake forrige navn (registrert)", async () => {
+  it("rename: navnet endres, papirkurv/foreldre er uendret; filnavn er avtrykk (aldri fritekst) i bevis, og rollback er en MANUELL prosedyre med avtrykket av forrige navn (B-L5)", async () => {
     const r = rig("enforce");
     const w = await mark();
     const key = "auth2a-dr-1";
@@ -203,10 +208,18 @@ describe("B: Drive-handlingene mot den ekte GoogleDriveTransport", () => {
     expect(drive.files.get("file-1")?.name).toBe("nytt-navn.txt");
     expect(await ledger(key)).toMatchObject({ status: "succeeded" });
     const block = await lastClassC(w);
+    const before = fp("rapport.txt");
+    const after = fp("nytt-navn.txt");
     expect(block).toMatchObject({
-      verdict: "verified", adapter: "drive.rename", diff: [{ path: "name", before: "rapport.txt", after: "nytt-navn.txt" }],
-      rollback: { kind: "compensating_action", registered: [true], steps: [{ tool_id: "drive", action: "rename", parameters: { file_id: "file-1", new_name: "rapport.txt" } }] }
+      verdict: "verified", adapter: "drive.rename",
+      diff: [{ path: "name.length", before: before.length, after: after.length }, { path: "name.sha256_12", before: before.sha256_12, after: after.sha256_12 }],
+      rollback: { kind: "manual", registered: [], steps: [], complete: true }
     });
+    expect(block["rollback"]["note"]).toContain(before.sha256_12);
+    // ingen av filnavnene står som fritekst noe sted i beviset (audit eller ledger)
+    const everything = JSON.stringify(block) + JSON.stringify((await db.adminPool.query("SELECT before_state, after_state FROM tool_executions WHERE idempotency_key = $1", [key])).rows);
+    expect(everything).not.toContain("rapport.txt");
+    expect(everything).not.toContain("nytt-navn.txt");
     expect(drive.requests.filter((q) => q.startsWith("GET")).length).toBe(2); // én forhåndslesing og én readback - ikke fire (den gamle preflight_action er erstattet)
   });
 
@@ -315,7 +328,7 @@ describe("B: Drive-handlingene mot den ekte GoogleDriveTransport", () => {
     const block = await lastClassC(w);
     expect(block).toMatchObject({
       verdict: "verified", adapter: "drive.create_file", before: { state: { file: null } },
-      after: { state: { file: { id, name: "ny.txt", trashed: false, parents: ["folder-b"] } } },
+      after: { state: { file: { id, name: fp("ny.txt"), trashed: false, parents: ["folder-b"] } } },
       rollback: { kind: "compensating_action", registered: [true], steps: [{ tool_id: "drive", action: "trash", parameters: { file_id: id } }] }
     });
     const undo = block["rollback"].steps[0] as { tool_id: string; action: string; parameters: Record<string, JsonValue> };
