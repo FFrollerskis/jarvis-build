@@ -30,6 +30,9 @@ export const PROTECTED_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
 /** WP-EV0 fix1 (A-F2): kataloger som er beskyttet på ALLE nivåer (git-metadata, Claude-/hook-oppsett): en nestet `.claude/settings.json` styrer også verktøyene. */
 export const PROTECTED_DIRECTORY_NAMES: readonly string[] = Object.freeze([".git", ".claude", ".husky"]);
 
+/** Bygd med `String.fromCodePoint` (aldri som rå tegn i kildekoden): `ı` (dotless i) og `İ` (i med prikk, stor). */
+const DOTLESS_I = String.fromCodePoint(0x131);
+const DOTTED_CAPITAL_I = String.fromCodePoint(0x130);
 const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const rootDirectoryPattern = (dir: string): RegExp => new RegExp(`^${escapeRegex(dir)}(\\/|$)`, "i");
 const anyDepthDirectoryPattern = (name: string): RegExp => new RegExp(`(^|\\/)${escapeRegex(name)}(\\/|$)`, "i");
@@ -158,7 +161,8 @@ export function normalizeChangedPath(rawPath: string): string {
 /**
  * WP-EV0: kanonisk nøkkel for BESKYTTELSESSJEKKER (forbudt-mønstre og manifest-regler). Bevisst strengere enn `normalizeChangedPath`: over-treff er
  * den sikre siden (E3), så nøkkelen lar ikke en endring slippe unna ved å se annerledes ut:
- *   - NFKC FØRST (fullbredde `．．`/`／`, Kelvin-tegnet, lang s osv. foldes til det de ligner), deretter små bokstaver (case-insensitivt filsystem på Windows/macOS);
+ *   - NFKC FØRST (fullbredde `．．`/`／`, Kelvin-tegnet, lang s osv. foldes til det de ligner), så de to i-formene NFKC ikke tar (`ı` U+0131 og `İ` U+0130 -> `i`; NTFS avbilder `ı` til `I`), deretter små bokstaver
+ *     (case-insensitivt filsystem på Windows/macOS). Uttømmende testet: INGEN kodepunkt som JS' store/små-omforming eller NFKC avbilder til én ASCII-bokstav slipper foldingen (`ev0-fix2-diff-and-fold.test.ts` N3d);
  *   - `\` blir `/`; `.`-segmenter og doble skråstreker forsvinner (`a/./b` = `a/b`); etterfølgende punktum/mellomrom pr. segment strippes (Windows-alias);
  *   - UGYLDIG (`INVALID_PATH_KEY`): `..` hvor som helst, absolutt/`~`, kolon (stasjonsbokstav, NTFS-datastrøm), kontroll- og formattegn (NUL, C0/C1, DEL og Unicode-kategori
  *     Cf: nullbredde-tegn, BOM, retningstegn, myk bindestrek - ignorerbare på HFS+ og dermed et alias for en beskyttet fil), en ledende `"` (en git-sitert sti fra `git diff`
@@ -167,7 +171,9 @@ export function normalizeChangedPath(rawPath: string): string {
  * kan aldri gi en LØSERE klasse enn en beskyttet.
  */
 export function protectionKey(rawPath: string): string {
-  const folded = rawPath.normalize("NFKC");
+  // NFKC, deretter de lokale i-formene: `ı` (U+0131) og `İ` (U+0130) foldes IKKE til `i` av NFKC/toLowerCase, men NTFS' store/små-tabell avbilder `ı` til `I` (en `.gıthub`-katalog er da et alias for `.github`
+  // på en Windows-arbeidskopi, A-N3). Over-treff er sikker side: også et ekte tyrkisk filnavn foldes, og beskyttelsen er aldri løsere enn nødvendig.
+  const folded = rawPath.normalize("NFKC").replaceAll(DOTLESS_I, "i").replaceAll(DOTTED_CAPITAL_I, "i");
   if (/[\p{Cc}\p{Cf}]/u.test(folded) || folded.startsWith("\"") || folded.includes(":") || folded.includes("..")) return INVALID_PATH_KEY;
   const slashed = folded.replace(/\\/g, "/");
   if (slashed.startsWith("/") || slashed.startsWith("~")) return INVALID_PATH_KEY;

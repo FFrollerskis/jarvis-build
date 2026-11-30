@@ -138,10 +138,13 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES = Object.freeze([
 export const ZERO_REVIEW_ALLOWLIST = Object.freeze(["config/charlie-personality.json"]);
 
 const INVALID_PATH_KEY = "\0invalid-path";
+/** `ı` (dotless i, U+0131) og `İ` (U+0130): foldes ikke av NFKC/toLowerCase, men NTFS avbilder `ı` til `I` (A-N3). Bygd med fromCodePoint, som i policy.ts. */
+const DOTLESS_I = String.fromCodePoint(0x131);
+const DOTTED_CAPITAL_I = String.fromCodePoint(0x130);
 
 /** MÅ gi samme resultat som `protectionKey` i policy.ts (testet differensielt): kanonisk, kun-for-beskyttelse sti-nøkkel; `INVALID_PATH_KEY` = kan ikke normaliseres trygt. */
 export function protectionKey(rawPath) {
-  const folded = String(rawPath).normalize("NFKC");
+  const folded = String(rawPath).normalize("NFKC").replaceAll(DOTLESS_I, "i").replaceAll(DOTTED_CAPITAL_I, "i");
   if (/[\p{Cc}\p{Cf}]/u.test(folded) || folded.startsWith("\"") || folded.includes(":") || folded.includes("..")) return INVALID_PATH_KEY;
   const slashed = folded.replace(/\\/g, "/");
   if (slashed.startsWith("/") || slashed.startsWith("~")) return INVALID_PATH_KEY;

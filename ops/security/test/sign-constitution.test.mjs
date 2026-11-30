@@ -252,7 +252,10 @@ describe("A2: speilet i verktøyet er identisk med kjøretiden (lister, stinøkk
     corpus.push("", " ", ".", "./", "//", "../x", "a/../b", "/abs", "~x", "a:b", "C:\\x", "modules/POLIC~1/x", "a\u0000b", "a\tb", "a\nb", "\"q\"", "a\"b", cp(0xff02) + "x",
       `a${cp(0x200b)}b`, `a${cp(0x200c)}b`, `a${cp(0xfeff)}b`, `a${cp(0x202e)}b`, `a${cp(0xad)}b`, `a${cp(0x85)}b`, `a${cp(0x9f)}b`, `a${cp(0x7f)}b`, `a${cp(0x2060)}b`, `a${cp(0x180e)}b`,
       "docs/Notat-ÆØÅ.md", `docs/caf${cp(0xe9)}.md`, `docs/cafe${cp(0x301)}.md`, "docs/漢字.md", `docs/${cp(0x1f600)}.md`, `apps/api/pac${cp(0x212a)}age.json`, `ops/${cp(0x17f)}ecurity/x`,
-      `a${cp(0xff0e)}${cp(0xff0e)}/b`, "a/b/..", "a/..b", "a/b...", "a/.../b", "...", "..a");
+      `a${cp(0xff0e)}${cp(0xff0e)}/b`, "a/b/..", "a/..b", "a/b...", "a/.../b", "...", "..a",
+      // WP-EV0 fix2 (A-N3): `ı` (U+0131) og `İ` (U+0130) foldes til `i` i begge (kjøretid og verktøy), også dekomponert (`I` + U+0307) og i alle sondene
+      `.g${cp(0x131)}thub/workflows/ci.yml`, `modules/pol${cp(0x131)}cy/src/x.ts`, `.g${cp(0x130)}thub/x`, `${cp(0x130)}nfra/x`, `I${cp(0x307)}nfra/x`, `docs/${cp(0x131)}stanbul.md`, `i${cp(0x307)}`, `${cp(0x131)}`, `${cp(0x130)}`);
+    for (const p of [...RUNTIME_PROBES, ...RUNTIME_DIR_PROBES]) corpus.push(p.replace(/i/g, cp(0x131)), p.replace(/i/g, cp(0x130)));
     expect(corpus.length).toBeGreaterThan(1200);
     for (const p of corpus) expect(protectionKey(p), JSON.stringify(p)).toBe(runtimeProtectionKey(p));
   });

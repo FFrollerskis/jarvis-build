@@ -4,14 +4,20 @@ import type { Constitution, EvChangeClass } from "../constitution.ts";
  * WP-EV0 fix1 (A-F1): hvordan en FREMTIDIG Evolution-motor skal hente endrede stier fra git. Standard `git diff --name-only` har rename-deteksjon på og viser da kun det NYE navnet:
  * `git mv modules/policy modules/policy-x && ln -s policy-x modules/policy` gir listen [`modules/policy`, `modules/policy-x/src/...`] og skjuler at policy-kildene forsvant. Derfor:
  *
- *   git diff --no-renames --raw -z <base> <head>
+ *   git diff --no-renames --no-ext-diff --ignore-submodules=none --no-relative --raw -z <base> <head>      (= `RAW_DIFF_GIT_ARGS` + `<base> <head>`; kjør fra repo-roten)
  *
  * `--no-renames`: en omdøping er en sletting av kilden + en ny fil, så BEGGE stier er med. `--raw`: filmodusene (gammel/ny) er med. `-z`: NUL-skilte, usitert og ukodede stier (uten `-z` siterer
  * git en sti med uvanlige tegn som `"modules/caf\303\251.ts"`, som `protectionKey` avviser). Modusene `120000` (symlink) og `160000` (gitlink/submodul) er ALDRI vanlig innhold - de kan peke
  * en beskyttet sti til et ubeskyttet tre eller trekke inn ukontrollert kode - og regnes derfor som E3 uansett sti, på begge sider av endringen.
  *
+ * `--ignore-submodules=none` (WP-EV0 fix2, A-N2): uten det skjuler git gitlink-endringer når `diff.ignoreSubmodules=all` står i git-konfig, eller `ignore = all` i en `.gitmodules` som allerede står i
+ * basen (verifisert i test mot ekte git); `none` overstyrer begge. `--no-relative` stenger `diff.relative` (da viser git kun endringer under arbeidskatalogen), `--no-ext-diff` en ekstern diff-driver.
+ * Kjør også med et rent git-miljø (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`) der konsumenten kan.
+ *
  * Ren logikk (ingen I/O, kjører ikke git): parseren og klassifiseringen under er det en konsument bruker på utdataen. Alt som ikke kan tolkes entydig er E3 (fail-closed).
  */
+export const RAW_DIFF_GIT_ARGS: readonly string[] = Object.freeze(["diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--no-relative", "--raw", "-z"]);
+
 export const SPECIAL_GIT_MODES: ReadonlySet<string> = new Set(["120000", "160000"]);
 
 export interface RawDiffEntry {
@@ -32,9 +38,14 @@ export interface RawDiffParse {
 
 const HEADER = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]{4,64} [0-9a-f]{4,64} ([ACDMRTUXB])(\d{0,3})$/;
 
-/** Tolker utdata fra `git diff --no-renames --raw -z`. `null` = kan ikke tolkes (ikke-git-utdata, avkortet, ukjent form): kalleren MÅ da regne endringen som E3. Tom utdata gir en tom liste (ingen endring). */
+/**
+ * Tolker utdata fra `git diff --no-renames --raw -z` (se `RAW_DIFF_GIT_ARGS`). `null` = kan ikke tolkes (ikke-git-utdata, avkortet, ukjent form): kalleren MÅ da regne endringen som E3. Tom utdata gir en tom liste (ingen endring).
+ * Med `-z` ender HVER post med NUL, også den siste stien: utdata som ikke gjør det er avkortet (avbrutt pipe, avkortet buffer) og avvises. Ellers ville `...M\0modules/polic` blitt tolket som en ekte, ubeskyttet sti (E2)
+ * i stedet for `modules/policy/src/gateway.ts` (WP-EV0 fix2, A-N1).
+ */
 export function parseRawDiffZ(raw: string): RawDiffParse | null {
   if (typeof raw !== "string") return null;
+  if (raw !== "" && !raw.endsWith("\0")) return null;
   const tokens = raw.split("\0");
   if (tokens[tokens.length - 1] === "") tokens.pop();
   const entries: RawDiffEntry[] = [];
