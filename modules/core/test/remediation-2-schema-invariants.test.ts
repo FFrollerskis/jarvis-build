@@ -19,8 +19,8 @@ import { analyzeMigrations, definerAllowlist, loadManifest, readMigrationFiles, 
  */
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BASELINE = join(HERE, "fixtures", "scope-fk-baseline.json");
-// WP-MC8a (K3): DEFINER-allowlisten og listen over tabeller uten RLS-plikt kommer fra ÉN kilde - baseline-manifestet (`src/db/schema-classes.baseline.json`) pluss
-// `-- jarvis-class:`/`-- jarvis-definer:`-annotasjonene i nye migrasjoner - i stedet for to håndholdte lister.
+// WP-MC8a (K3): DEFINER-allowlisten kommer fra ÉN kilde - baseline-manifestet (`src/db/schema-classes.baseline.json`) pluss `-- jarvis-definer:`-annotasjonene i nye migrasjoner - i stedet for en
+// håndholdt liste. Listen over tabeller uten RLS-plikt (RLS_EXEMPT, B) er fortsatt en LITERAL blokk (NAS-gate-skriptet leser den fra kildeteksten), men sjekkes mot klassifiseringen (GLOBAL/PLATFORM).
 const MANIFEST = loadManifest();
 const ANALYSIS = analyzeMigrations(readMigrationFiles(fileURLToPath(new URL("../src/db/migrations", import.meta.url))), MANIFEST);
 const CLASSES = resolveClasses(MANIFEST, ANALYSIS, null).classes;
@@ -160,8 +160,29 @@ describe("A: SECURITY DEFINER med minste privilegium (JARVIS-073)", () => {
 });
 
 describe("B/C: RLS-dekning og policyer (JARVIS-076)", () => {
-  /** Tabeller uten RLS-plikt - hver med begrunnelse: GLOBAL/PLATFORM i klassifiseringen (WP-MC8a). Ingen bærer en `tenant_id`-kolonne (tenant-eide rader MÅ ha RLS). */
-  const RLS_EXEMPT: Record<string, string> = rlsExemptTables(MANIFEST, CLASSES);
+  /**
+   * Tabeller uten RLS - hver med begrunnelse. Ingen bærer en `tenant_id`-kolonne (tenant-eide rader MÅ ha RLS).
+   * KONTRAKT (WP-MC8a fiks-runde 1, funnet av finisher): blokken under er en LITERAL, håndholdt liste (nøklene har 4 mellomrom innrykk, og blokken avsluttes av en linje med 2 mellomrom
+   * og `};`), fordi NAS-akseptansen (`ops/acceptance/nas-hf1-hf2-gate.sh`, sjekk H03, og `ops/acceptance/test/nas-hf1-hf2-gate.test.mjs`) leser listen fra DENNE kildeteksten. Gjør den
+   * aldri om til et beregnet uttrykk. Den må være IDENTISK med GLOBAL/PLATFORM i klassifiseringen (testet under): en ny GLOBAL/PLATFORM-tabell i en migrasjon > 148 må også føres her.
+   */
+  const RLS_EXEMPT: Record<string, string> = {
+    capabilities: "global kapabilitetsregister (tool_id/action -> klasse), ingen tenant-data; jarvis_app har kun SELECT",
+    evolution_change_ledger: "globalt append-only endringsregister for selvendring (EV-0, D-408); hash-kjede + trigger, jarvis_app har kun SELECT/INSERT",
+    github_rate_limit_state: "global state per GitHub-credential_ref (infrastruktur), ikke tenant-data",
+    owner_control_state: "global eier-kontroll (kill switch/frys/tilbakekalling, D-164) - eierens egen autoritetstilstand, ikke tenant-data",
+    scheduler_state: "global jobb-claim per (job_name, run_date) for flere instanser",
+    schema_migrations: "migrasjonsregister; jarvis_app har kun SELECT",
+    self_modification_requests: "globale selvendringsforespørsler (eier-autorisert PR-flyt); `coding_tenant_id` er en peker, ikke tenant-eierskap",
+    situation_domain_pauses: "global domene-pause satt av eier (D-163)",
+    telegram_poll_state: "global holdbar getUpdates-offset per bot (infrastruktur, D-374), ikke tenant-data"
+  };
+  /** Klassifiseringens syn (baseline + `-- jarvis-class:`-annotasjoner): GLOBAL/PLATFORM-tabellene med begrunnelse fra manifestets `class_notes`. */
+  const CLASSIFIED_EXEMPT: Record<string, string> = rlsExemptTables(MANIFEST, CLASSES);
+
+  it("den håndholdte RLS_EXEMPT-listen (leses av NAS-gate-skriptet) er IDENTISK med GLOBAL/PLATFORM i klassifiseringen: ingen drift i noen retning", () => {
+    expect(Object.keys(RLS_EXEMPT).sort()).toEqual(Object.keys(CLASSIFIED_EXEMPT).sort());
+  });
 
   it("hver tabell i public har FORCE RLS eller står i den begrunnede unntakslisten - og unntakene bærer ingen tenant_id", async () => {
     const r = await admin.query(`
@@ -176,7 +197,7 @@ describe("B/C: RLS-dekning og policyer (JARVIS-076)", () => {
   });
 
   it("hvert unntak har en EGEN skriftlig begrunnelse for akkurat den tabellen (frosne tabeller: class_notes i manifestet; nye: annotasjonen)", () => {
-    const frozenExempt = Object.entries(RLS_EXEMPT).filter(([table]) => MANIFEST.class_notes[table] !== undefined);
+    const frozenExempt = Object.entries(CLASSIFIED_EXEMPT).filter(([table]) => MANIFEST.class_notes[table] !== undefined);
     expect(frozenExempt.length).toBe(9);
     for (const [table, reason] of frozenExempt) {
       expect(reason.length, table).toBeGreaterThan(40);

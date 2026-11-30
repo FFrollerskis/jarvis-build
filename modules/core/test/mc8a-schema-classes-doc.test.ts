@@ -57,7 +57,8 @@ describe("runbook-vakt", () => {
       "Extension-eide RUTINER",
       "M83",
       "ALLE dens MEDLEMMER",
-      "M84-M91"
+      "M84-M91",
+      "ops/acceptance/nas-hf1-hf2-gate.sh"
     ]) {
       expect(RUNBOOK, needle).toContain(needle);
     }
