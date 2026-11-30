@@ -82,7 +82,7 @@ describe("A: inputen til renderingen valideres - ingen tekst kan sette inn en ma
   it("A3: takene må være det strenge 12-felts-skjemaet (heltall >= 0): manglende/ekstra felt, negative, brøk, tekst, NaN og null avvises", () => {
     const bad: unknown[] = [null, undefined, {}, "x", { ...CAPS, extra: 1 }, { ...CAPS, max_deploys_per_day: -1 }, { ...CAPS, max_deploys_per_day: 1.5 }, { ...CAPS, max_deploys_per_day: "3" }, { ...CAPS, max_deploys_per_day: Number.NaN }, { ...CAPS, max_deploys_per_day: null }];
     for (const caps of bad) expect(field({ caps }), JSON.stringify(caps)).toBe("caps");
-    const { max_review_cost_ore_per_month: _omit, ...missing } = CAPS;
+    const missing = Object.fromEntries(Object.entries(CAPS).filter(([key]) => key !== "max_review_cost_ore_per_month"));
     expect(field({ caps: missing })).toBe("caps");
   });
 

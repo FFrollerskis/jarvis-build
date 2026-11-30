@@ -5,14 +5,15 @@ Repoet er offentlig: skriv aldri personnavn, adresser eller kontaktinfo i manife
 
 ## 0. Rekkefølge: IKKE signer før WP-EV0 er merget
 
-Manifestet ble herdet FØR første signering (versjon 2: kategori-tak for kostnad, eier-tid, deploys pr. time, utvidede beskyttede stier og E3-handlinger). Endrer manifestet seg etter at du har signert, må du signere på nytt med en ny versjon.
-Signer derfor først når `main` inneholder WP-EV0 og du har gått gjennom punkt 2 under. Ingenting håndheves mot en konsument før en Evolution-tjeneste er konstruert (selvendring er fortsatt frosset, D-397) - signeringen gjør tilstanden *verifiserbar*, den aktiverer ikke noe.
+Manifestet ble herdet FØR første signering (versjon 2: kategori-tak for kostnad, eier-tid, deploys pr. time, utvidede beskyttede stier og E3-handlinger, og etter dobbel review også Authority Plane-filene, katalogene selv og gate-/forsyningskjede-konfig). Endrer manifestet eller sondelisten seg etter at du har signert (en ny sonde eller et nytt mønster gir `constitution_weakened` mot det signerte manifestet), må du signere på nytt med en ny versjon.
+Signer derfor først når `main` inneholder WP-EV0 (inkl. fix-runde 1) og du har gått gjennom punkt 2 under. Ingenting håndheves mot en konsument før en Evolution-tjeneste er konstruert (selvendring er fortsatt frosset, D-397) - signeringen gjør tilstanden *verifiserbar*, den aktiverer ikke noe.
 
 ## 1. Lag nøkkelpar (én gang)
 ```
 node ops/security/sign-constitution.mjs keygen ~/jarvis-constitution.key ~/jarvis-constitution.pub.pem
 ```
-Oppbevar `.key` offline (krypert USB / passordmanager). Verktøyet nekter å overskrive eksisterende filer og skriver ut fingeravtrykket. Se `EV0_BREAK_GLASS.md` for to kopier og gjenoppretting.
+Oppbevar `.key` offline (krypert USB / passordmanager). Verktøyet nekter å overskrive en eksisterende fil (heller ikke når kun én av de to finnes, og aldri gjennom en symlink), nekter å skrive privatnøkkelen inne i en git-arbeidskopi (også via en symlink-katalog), skriver privatnøkkelen med modus 0600 og skriver ut fingeravtrykket. Se `EV0_BREAK_GLASS.md` for to kopier og gjenoppretting.
+Verktøyet kjører også fra en sti med mellomrom og via en symlink (tidligere ga begge tom utskrift og exit 0, uten å gjøre noe). Exit-koder: 0 = ok, 1 = `check`/`verify` fant avvik, 2 = bruksfeil eller nektet handling. Du skal aldri få «tom utskrift og exit 0»; skjer det, ikke signer, og meld fra.
 
 ## 2. Vurder verdiene (UTKAST - du MÅ vurdere dem)
 
@@ -45,10 +46,10 @@ I `config/evolution/constitution.v1.json`:
 - ikke endre `version` for første signering (den er allerede 2); øk den ved senere endringer.
 
 ```
-node ops/security/sign-constitution.mjs summary    # lesbar oversikt (kr, timer, harde tak, SHA-256 av manifestet) + blokkerende funn
-node ops/security/sign-constitution.mjs check      # exit 0 = klart; exit 1 = funn (UTKAST-markører, tak over hardt tak, koherensbrudd)
+node ops/security/sign-constitution.mjs summary    # lesbar oversikt (kr, timer, harde tak, SHA-256 av manifestet, hvor mange sonder manifestet dekker) + blokkerende funn
+node ops/security/sign-constitution.mjs check      # exit 0 = klart; exit 1 = funn
 ```
-`sign` nekter å signere så lenge det er funn (UTKAST-markører eller verdier kjøretiden ville avvise), så du kan ikke signere et utkast ved en feil.
+`check` finner både UTKAST-markørene og ALT kjøretiden ville avvist: manglende beskyttelse av en sonde (fil eller katalog), manglende E3-handling, en E1-sti utenfor den hardkodede listen eller som er beskyttet, ugyldig regeltype eller `issued_at`, tak over hardt tak og koherensbrudd. `sign` nekter å signere så lenge det er funn, så du kan ikke signere et utkast (eller et manifest oppstarten ville avvise) ved en feil.
 
 ## 4. Signer
 ```
@@ -61,7 +62,7 @@ Legg `constitution.v1.sig` og den OFFENTLIGE nøkkelen (`config/evolution/consti
 ```
 node ops/security/sign-constitution.mjs fingerprint ~/jarvis-constitution.pub.pem
 ```
-Verdien (64 hex) settes i NAS-`.env` som `JARVIS_CONSTITUTION_PUBKEY_SHA256`. API-et leser den ved oppstart (D-411) og logger `ev0_constitution_boot` (`verified` med versjon, eller `not_verified` med feilkode) - kun observasjon, ingenting blokkeres, og selvendring er fortsatt frosset. Uten festet nøkkel avviser kjøretiden konstitusjonen (`constitution_key_not_pinned`) - et manifest, en signatur og en nøkkel i repoet er ikke nok alene. Sjekk etter bygg: `docker compose ... logs api | grep ev0_`.
+Verdien (64 hex) settes i NAS-`.env` som `JARVIS_CONSTITUTION_PUBKEY_SHA256`. I samme slengen: **`JARVIS_CONSTITUTION_MIN_VERSION=<versjonen du signerte>`** (f.eks. `2`; heltall >= 1). API-et leser begge ved oppstart (D-411) og logger `ev0_constitution_boot` (`verified` med versjon, eller `not_verified` med feilkode) - kun observasjon, ingenting blokkeres, og selvendring er fortsatt frosset. Uten festet nøkkel avviser kjøretiden konstitusjonen (`constitution_key_not_pinned`) - et manifest, en signatur og en nøkkel i repoet er ikke nok alene. Med terskelen satt gir et eldre, gyldig signert manifest `constitution_rollback`, og en ugyldig terskel gir `constitution_min_version_invalid` (aldri stille ignorert). Hev terskelen hver gang du signerer en ny versjon. Terskelen stopper bare nedgradering: sammenlign `digest` i loggen med `digest` fra `summary` (samme versjon kan re-signeres med annet innhold). Sjekk etter bygg: `docker compose ... logs api | grep ev0_`.
 
 ## 6. PROJECT_STATUS viser takene (generert visning)
 
@@ -73,8 +74,8 @@ node --experimental-transform-types ops/evolution/project-status-block.ts --chec
 Blokken merkes UTKAST så lenge signaturen ikke kan verifiseres, og viser «ikke målt» (aldri 0) for alt som ikke er målt. Se `WPEV0_AUTHORITY_HARDENING.md`.
 
 ## Endre senere, nedgradering og nøkkelbytte
-- Heve en grense, endre beskyttede stier m.m.: øk `version`, kjør `check`/`summary`, signer på nytt, eier-PR. Kjøretiden avviser et manifest med lavere versjon enn den den er satt til å kjenne (`constitution_rollback`) - **men oppstartssjekken sender ikke en minimumsversjon ennå** (kjent hull, foreslått tillegg `JARVIS_CONSTITUTION_MIN_VERSION`): regn ikke med vern mot at et eldre, gyldig signert manifest legges tilbake før det er koblet.
+- Heve en grense, endre beskyttede stier m.m.: øk `version`, kjør `check`/`summary`, signer på nytt, eier-PR, og hev `JARVIS_CONSTITUTION_MIN_VERSION` i NAS-`.env`. Kjøretiden avviser et manifest med lavere versjon enn terskelen (`constitution_rollback`); terskelen er koblet i oppstartssjekken (fix-runde 1), men den virker først når du har satt den (tom = ingen terskel).
 - Mistet/kompromittert nøkkel: se `EV0_BREAK_GLASS.md` punkt C.
 
 ## Feilkoder
-`constitution_missing` · `_unsigned` · `_key_not_pinned` · `_key_mismatch` · `_signature_invalid` · `_invalid` (skjema eller koherens, f.eks. kategoriene summerer over totalen) · `_weakened` (signert, men fjerner en påkrevd beskyttelse eller overskrider et hardt tak) · `_rollback` (lavere versjon enn kjent).
+`constitution_missing` · `_unsigned` · `_key_not_pinned` · `_key_mismatch` · `_signature_invalid` · `_invalid` (skjema eller koherens, f.eks. kategoriene summerer over totalen) · `_weakened` (signert, men fjerner en påkrevd beskyttelse eller overskrider et hardt tak) · `_rollback` (lavere versjon enn `JARVIS_CONSTITUTION_MIN_VERSION`) · `_min_version_invalid` (terskelen er ikke et heltall >= 1).

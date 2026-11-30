@@ -399,6 +399,20 @@ describe("H: ekte kalender i --now og forbruksbildet", () => {
     expect((await run(dir, { now: "2024-02-29T12:00:00Z" })).exit).toBe(0);
   });
 
+  it("H1b: en ugyldig --now er en bruksfeil (exit 2) også sammen med --check og --write, der tidspunktet ikke brukes: vakten ligger i CLI-en, ikke bare i renderingen", async () => {
+    const { dir } = workdir();
+    writeFileSync(join(dir, "STATUS.md"), docWith());
+    expect((await run(dir, { write: "STATUS.md", now: "2026-12-10T12:00:00Z" })).exit).toBe(0);
+    for (const now of ["i går", "2026-02-31T00:00:00Z", "2026-12-10T12:00:00+01:00"]) {
+      const check = await run(dir, { check: "STATUS.md", now });
+      expect(check.exit, `--check ${now}`).toBe(2);
+      expect(check.stderr, now).toContain("--now");
+      const before = readFileSync(join(dir, "STATUS.md"), "utf8");
+      expect((await run(dir, { write: "STATUS.md", now })).exit, `--write ${now}`).toBe(2);
+      expect(readFileSync(join(dir, "STATUS.md"), "utf8")).toBe(before);
+    }
+  });
+
   it("H2: forbruksbilde med 31. februar, 1e300, en ikke-mandag som ukestart eller en umulig dato gir exit 2 med ugyldig forbruksbilde", async () => {
     const { dir } = workdir();
     const bad = {

@@ -447,7 +447,7 @@ describe("C3: check/sign speiler kjøretiden (L4) - funn for det kjøretiden avv
     expect(runtimeOk(m)).toBe(false);
   });
 
-  it("C15: summary viser dekningen: alle 97 filsonder og 19 katalogsonder dekket (og ett færre når en regel mangler), samt antall E3-handlinger", () => {
+  it("C15: summary viser dekningen: alle fil- og katalogsonder dekket (og ett færre når en regel mangler), samt antall E3-handlinger", () => {
     const text = (m) => { const { lines } = summarize(m); return lines.join("\n"); };
     expect(text(repoManifest())).toContain(`sonder dekket: ${RUNTIME_PROBES.length + RUNTIME_DIR_PROBES.length} av ${RUNTIME_PROBES.length + RUNTIME_DIR_PROBES.length} (${RUNTIME_PROBES.length} filer + ${RUNTIME_DIR_PROBES.length} kataloger)`);
     expect(text(ready((m) => { m.protected_paths = m.protected_paths.filter((r) => r.value !== "modules/core/src/db/pool.ts"); }))).toContain(`sonder dekket: ${RUNTIME_PROBES.length + RUNTIME_DIR_PROBES.length - 1} av`);

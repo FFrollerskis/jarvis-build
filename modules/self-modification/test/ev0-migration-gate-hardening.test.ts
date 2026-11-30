@@ -223,8 +223,8 @@ describe("B: kjedeverifisering kjøres FØRST når hele kjeden er gitt (ChangeLe
     expect(validateMigrationState(state)).toEqual([]);
     // én rad uten hash blant hele rader gjør hele verifiseringen «ikke gjort» (aldri en delvis påstand)
     const mixed = chain(goodSpecs(2));
-    const { prev_hash: _p, entry_hash: _e, ...stripped } = mixed[1]!;
-    expect(migrationStateFromLedger([mixed[0]!, stripped as MigrationLedgerRow], "mig-1").chain_verified).toBe(false);
+    const stripped = Object.fromEntries(Object.entries(mixed[1]!).filter(([key]) => key !== "prev_hash" && key !== "entry_hash")) as MigrationLedgerRow;
+    expect(migrationStateFromLedger([mixed[0]!, stripped], "mig-1").chain_verified).toBe(false);
   });
 
   it("B4: tom registerliste gir en tom, verifisert tilstand (første trinn er expand)", () => {
