@@ -62,6 +62,15 @@ describe(`programindeksen mot repoet (modus: ${run.mode.mode})`, () => {
     expect(run.counts.event_types).toBeGreaterThanOrEqual(28);
   });
 
+  it("eierskapet kan ikke krympe stille, heller ikke i report-modus (fiks 1, M5/D8): gulv for EIDE tabeller, krevde migrasjoner, eide tjenester og dekkede kataloger fra første fyll", () => {
+    // `table_orphan` og `migration_unclaimed` er nye funn og feiler ikke i report-modus (report først: parallelle pakker skal få legge til tabeller før eieren er ført). Men en eier som FJERNES fra en skjerv
+    // er en regresjon mot første fyll: gulvene under teller bare det som allerede var eid, så nye, uføre tabeller aldri feller dem. Øker tallene bevisst, løftes gulvene i samme commit.
+    expect(run.counts.tables_owned).toBeGreaterThanOrEqual(182);
+    expect(run.counts.migrations_claimed).toBeGreaterThanOrEqual(121);
+    expect(run.counts.services_owned).toBeGreaterThanOrEqual(10);
+    expect(run.counts.workspace_dirs_covered).toBeGreaterThanOrEqual(37);
+  });
+
   it("indeksen er deterministisk: samme digest uansett lesrekkefølge", () => {
     const data = loadProgramData(ROOT);
     const a = buildProgramIndex(data.manifest, data.components, data.gates, data.orls);

@@ -380,9 +380,9 @@ function raceTrial(): Promise<{ results: Array<{ ok: boolean; problem?: string }
 }
 
 describe("M1: løpstest med to ekte prosesser (reviewerens `race.ts`: 15 av 30 tapte en oppdatering uten låsen)", () => {
-  it("12 samtidige PASS/FAIL-par: aldri to `ok` med bare én overgang i historikken; nøyaktig én ok + concurrent_registration, eller to ok med BEGGE overgangene", { timeout: 180_000 }, async () => {
+  it("30 samtidige PASS/FAIL-par (som reviewerens race.ts): aldri to `ok` med bare én overgang i historikken; nøyaktig én ok + concurrent_registration, eller to ok med BEGGE overgangene", { timeout: 240_000 }, async () => {
     let conflicts = 0;
-    for (let i = 0; i < 12; i += 1) {
+    for (let i = 0; i < 30; i += 1) {
       const t = await raceTrial();
       const oks = t.results.filter((r) => r.ok).length;
       const refused = t.results.filter((r) => !r.ok);
@@ -398,7 +398,7 @@ describe("M1: løpstest med to ekte prosesser (reviewerens `race.ts`: 15 av 30 t
       }
       expect(["PASS", "FAIL"]).toContain(t.status);
     }
-    // Uten ekte samtidighet ville testen vært tom: startsignalet er felles, så minst én av 12 runder må ha kollidert.
+    // Uten ekte samtidighet ville testen vært tom: startsignalet er felles, så minst én av 30 runder må ha kollidert.
     expect(conflicts).toBeGreaterThanOrEqual(1);
   });
 });
