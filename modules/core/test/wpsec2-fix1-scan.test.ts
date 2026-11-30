@@ -211,8 +211,12 @@ describe("A-L9: nye falske positiver er lukket uten å miste ekte hemmeligheter"
     for (const text of [`key: ${sha}`, `API key: ${sha}`, `secret: ${sha}`, `my key is ${sha}`]) expect(scanForSecrets(text).text, text).not.toContain(sha.slice(4, 30));
   });
   it("feillinjer med et variabelnavn (`authentication_error: ANTHROPIC_API_KEY not set`, `auth_failed=…`) er ikke `NAVN: verdi` - men `AUTH_TOKEN=…` og `api_key: …` redigeres fortsatt", () => {
-    for (const text of ["claude_code_cli_failed:authentication_error: ANTHROPIC_API_KEY not set", "auth_failed: PASSWORD_NOT_SET", "token_error=EXPIRED_SESSION_TOKEN", "credential.warning: CREDENTIAL_MISSING_FROM_VAULT"]) unchanged(text);
+    for (const text of ["claude_code_cli_failed:authentication_error: ANTHROPIC_API_KEY not set", "auth_failed: PASSWORD_NOT_SET", "token_error=EXPIRED_SESSION_TOKEN", "credential.warning: CREDENTIAL_MISSING_FROM_VAULT", "auth_errors: PASSWORD_NOT_SET", "secret-exception: SECRET_STORE_UNREACHABLE", "password.msg=PASSWORD_TOO_SHORT"]) unchanged(text);
     for (const text of [`AUTH_TOKEN=${body(20)}`, `api_key: ${body(20)}`, `authentication_secret: ${body(20)}`]) expect(scanForSecrets(text).text, text).toContain("[REDACTED:named_secret]");
+    // feilordet må være et EGET ord i navnet (begynnelse eller `_`/`.`/`-` foran): `tokenmsg` og `passwordfailed` er ikke feillinjer
+    for (const text of [`tokenmsg=${body(20)}`, `passwordfailed: ${body(20)}`, `authtermessage=${body(20)}`]) expect(scanForSecrets(text).text, text).toContain("[REDACTED:named_secret]");
+    // feilnavn-unntaket gjelder bare `NAVN: verdi`-regelen: et token-FORMAT rett etter et feilnavn redigeres fortsatt
+    expect(scanForSecrets(`auth_error: ${tok.github()}`).text).toContain("[REDACTED:github_token]");
   });
   it("ternær: `c ? \"api_key\" : \"short_lived_token\"` er kode, ikke et JSON-par - men ekte JSON med samme nøkkel redigeres", () => {
     unchanged('const v = ok ? "api_key" : "short_lived_token";');
