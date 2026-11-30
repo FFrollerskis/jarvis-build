@@ -55,7 +55,9 @@ describe("runbook-vakt", () => {
       "EKSISTENSORAKEL",
       "BOKSTAVELIG `CREATE",
       "Extension-eide RUTINER",
-      "M83"
+      "M83",
+      "ALLE dens MEDLEMMER",
+      "M84-M91"
     ]) {
       expect(RUNBOOK, needle).toContain(needle);
     }
