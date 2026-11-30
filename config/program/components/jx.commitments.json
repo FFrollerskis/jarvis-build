@@ -67,6 +67,6 @@
   "pending_work": [],
   "notes": [
     "Tre eksisterende tabeller har ordet commitment i navnet og eies av andre: commitments (core.memory), comms_meeting_commitments (ua.comms, kandidater fra møter) og finance_recurring_commitments (ua.finance, gjentakende betalinger).",
-    "Eksklusivitetsregelen flagger bare NYE tabeller med prefiks; forholdet til de tre må avklares med en navngitt beslutning før denne komponenten bygges."
+    "Eksklusivitetsregelen (entall og flertall) flagger tabeller som heter commitment(s) eller har prefikset commitment(s)_ hos andre enn jx.*; den ene eksisterende, commitments hos core.memory, er et eksplisitt, eierbundet unntak i manifestet, og de to andre matcher ikke mønsteret (ikke prefiks). Forholdet til de tre må avklares med en navngitt beslutning før denne komponenten bygges."
   ]
 }
