@@ -212,9 +212,11 @@ export interface TableName {
 }
 
 // Ikke-ASCII-bokstaver er lovlige i et ukvotert navn i Postgres (`CREATE TABLE tåble`): uten dem kuttes navnet ved første ikke-ASCII-tegn og feil tabell føres opp.
-const IDENT = String.raw`(?:"(?:[^"]|"")+"|(?:[A-Za-z_]|[^\x00-\x7f])(?:[A-Za-z0-9_$]|[^\x00-\x7f])*)`;
+/** Tegn over ASCII (U+0080 til U+FFFF) som innhold i en regex-klasse; bygd i kode (en bokstavelig u-escape i kildefilen er skjør å skrive/lese). */
+const HIGH_CHARS = String.raw`\x80-` + String.fromCharCode(0xffff);
+const IDENT = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_${HIGH_CHARS}][A-Za-z0-9_$${HIGH_CHARS}]*)`;
 const QUALIFIED = String.raw`${IDENT}(?:\s*\.\s*${IDENT})?`;
-const NON_ASCII = /[^\x00-\x7f]/;
+const NON_ASCII = new RegExp(`[${HIGH_CHARS}]`);
 
 /** Et ukvotert navn med ikke-ASCII-tegn regnes som `quoted`: Postgres' foldingregler for slike tegn avhenger av kodingen, og klassifiseringen støtter kun snake_case i ASCII. */
 export function parseTableName(raw: string): TableName {
