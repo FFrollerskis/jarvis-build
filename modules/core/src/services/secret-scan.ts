@@ -62,6 +62,8 @@ const PLACEHOLDER = /^(?:true|false|null|none|undefined|n\/a|\*+|x+|\.{3,}|<[^>]
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const startsWithMarker = (text: string): boolean => text.startsWith("[REDACTED");
 /** `auth.js:41:11` i en stakksporing er en kildeplassering, ikke `NAVN: verdi` (WP-SEC2 K5: stakksporinger i en auth-modul ble tidligere redigert). */
+/** `authentication_error: ANTHROPIC_API_KEY not set` er en feillinje, ikke `NAVN: verdi`: et navn som SLUTTER på error/failed/failure/exception/warning/message har aldri en hemmelighet som verdi (fiks-runde 1: `tasks.last_error` skannes nå, og en CLI-feil med et miljøvariabelnavn ble redigert). */
+const ERROR_LABEL = /(?:^|[_.-])(?:error|errors|failed|failure|exception|warning|msg|message)\s*[:=]\s*["']?$/i;
 const FILE_LOCATION = /\.(?:[cm]?[jt]sx?|py|java|go|rs|cs|rb|php|kt|swift|cc?|cpp|hh?|hpp|scala|sh)\s*:\s*\d+(?::\d+)*\)?[,;]?$/i;
 
 /** A-L9: `cond ? "api_key" : "short_lived_token"` er kode, ikke JSON: et JSON-nøkkelnavn følger aldri rett etter «?». */
@@ -169,7 +171,7 @@ const PATTERNS: ReadonlyArray<PatternDef> = [
   { kind: "named_secret", re: /\\"([^"\\\r\n]{1,80})\\"[ \t\r\n]*:[ \t\r\n]*\\"((?:[^"\\]|\\(?!"))*)\\"/gd, group: 2, skip: jsonPairSkip, resumeAfterSkip: resumeAtValueQuote(2) },
   // `NAVN=verdi` / `NAVN: verdi` der NAVN ser ut som en hemmelighet - kun verdien fjernes.
   // Gjennomgang av WP-A (D-451): prefikset/suffikset er BEGRENSET (`{0,64}`). Uten tak er `[A-Za-z0-9_.-]*` + `\b` kvadratisk på lange tekster uten nøkkelord: 64 KB «a.b.…» tok 5 s og 500 KB «lege-…» 143 s per klassifisering.
-  { kind: "named_secret", re: /\b([A-Za-z0-9_.-]{0,64}(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|AUTH)[A-Za-z0-9_.-]{0,64}\s*[:=]\s*["']?)([^\s"']{6,})/gid, group: 2, skip: (m) => FILE_LOCATION.test(m[0]) },
+  { kind: "named_secret", re: /\b([A-Za-z0-9_.-]{0,64}(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|AUTH)[A-Za-z0-9_.-]{0,64}\s*[:=]\s*["']?)([^\s"']{6,})/gid, group: 2, skip: (m) => FILE_LOCATION.test(m[0]) || ERROR_LABEL.test(m[1] as string) },
   // Miljøvariabel-stil med KEY i navnet (STORE BOKSTAVER, så «monkey=...» ikke treffer): INFISICAL_ENCRYPTION_KEY=..., AWS_KEY_ID=...
   { kind: "named_secret", re: /\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*(?:_KEY|KEY_[A-Z0-9_]+)\s*[:=]\s*["']?)([^\s"']{6,})/gd, group: 2 },
   // Naturlig språk (norsk/engelsk): «passordet mitt er X», «password: X», «kodeord er X». Vanlige statusord etter «er» («passordet er sendt til deg», «password is required») er ikke hemmeligheter (D-451).

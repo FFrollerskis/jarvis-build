@@ -199,7 +199,7 @@ describe("A-L9: nye falske positiver er lukket uten å miste ekte hemmeligheter"
     ]) unchanged(text);
   });
   it("men ekte verdier under de samme nøklene redigeres fortsatt - også når de ligner (men ikke ER) en statusverdi", () => {
-    for (const [key, value] of [["password", "required123!"], ["api_key", "YOUR_API_KEY_" + body(20)], ["cookie", "accepted-" + body(16)], ["password", "Sommer2026!x"], ["token", `a${body(20)}`], ["password", "hidden horse battery"], ["auth", body(30)]] as const) {
+    for (const [key, value] of [["password", "required123!"], ["api_key", "YOUR_API_KEY_" + body(20)], ["cookie", "accepted-" + body(16)], ["password", "Sommer2026!x"], ["token", `a${body(20)}`], ["password", "hidden horse battery"], ["auth", body(30)], ["cookie", `sid=${body(16)}; Path=/`], ["set-cookie", `sid=${body(16)}; Path=/; HttpOnly`]] as const) {
       const out = scanForSecrets(JSON.stringify({ [key]: value }));
       expect(out.text, `${key}=${value}`).toContain("[REDACTED:");
       expect(out.text, `${key}=${value}`).not.toContain(value);
@@ -209,6 +209,10 @@ describe("A-L9: nye falske positiver er lukket uten å miste ekte hemmeligheter"
     const sha = "3f2a9c1b7d5e4f6a8b0c2d4e6f8a1b3c5d7e9f01";
     for (const text of [`commit key: ${sha}`, `cache key: ${sha}`, `git key ${sha}`, `sha key = ${sha}`]) unchanged(text);
     for (const text of [`key: ${sha}`, `API key: ${sha}`, `secret: ${sha}`, `my key is ${sha}`]) expect(scanForSecrets(text).text, text).not.toContain(sha.slice(4, 30));
+  });
+  it("feillinjer med et variabelnavn (`authentication_error: ANTHROPIC_API_KEY not set`, `auth_failed=…`) er ikke `NAVN: verdi` - men `AUTH_TOKEN=…` og `api_key: …` redigeres fortsatt", () => {
+    for (const text of ["claude_code_cli_failed:authentication_error: ANTHROPIC_API_KEY not set", "auth_failed: PASSWORD_NOT_SET", "token_error=EXPIRED_SESSION_TOKEN", "credential.warning: CREDENTIAL_MISSING_FROM_VAULT"]) unchanged(text);
+    for (const text of [`AUTH_TOKEN=${body(20)}`, `api_key: ${body(20)}`, `authentication_secret: ${body(20)}`]) expect(scanForSecrets(text).text, text).toContain("[REDACTED:named_secret]");
   });
   it("ternær: `c ? \"api_key\" : \"short_lived_token\"` er kode, ikke et JSON-par - men ekte JSON med samme nøkkel redigeres", () => {
     unchanged('const v = ok ? "api_key" : "short_lived_token";');
