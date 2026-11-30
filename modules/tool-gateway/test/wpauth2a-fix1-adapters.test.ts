@@ -304,11 +304,11 @@ describe("B-L7: ett avgrenset retry for readback ved forsinket replikering (ikke
 
   it("vedvarende 404 (også ved retry): target_missing/unverified etter nøyaktig ÉN retry (to lesinger), og mutasjonen gjentas ikke", async () => {
     github.failures.set("GET /pulls/1", 404);
-    const key = "fix1-l7-persistent";
-    expect(await rig("enforce").run("github", "create_pr", PR, key)).toEqual({ ok: false, reason: "postcondition_unverified:target_missing" });
+    const callId = "fix1-l7-vedvarende";
+    expect(await rig("enforce").run("github", "create_pr", PR, callId)).toEqual({ ok: false, reason: "postcondition_unverified:target_missing" });
     expect(github.requests.filter((q) => q === "GET /pulls/1")).toHaveLength(2);
     expect(github.requests.filter((q) => q.startsWith("POST"))).toHaveLength(1);
-    expect((await ledger(key))?.status).toBe("unverified");
+    expect((await ledger(callId))?.status).toBe("unverified");
   });
 
   it("403 i readback gir INGEN retry (ikke en replikeringsfeil)", async () => {
