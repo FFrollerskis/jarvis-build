@@ -106,7 +106,7 @@ komponent eier må kvitteres av eieren i `state_store.migrations` (som en ALTER)
   Skanneren melder `gate_stale` / `gate_evidence_invalid`; tellingene i rapporten bruker den effektive statusen. Staleness er blind for bygde komponenter uten `contract.files`: derfor er en port bundet til en slik
   komponent et funn (`gate_bound_untracked_component`), og de fem gate-bundne uten (`core.identity`, `core.ledgers`, `ev.evolution-gates`, `ev.eval-lab`, `ev.self-model`) har nå kontraktfiler.
 - **Registrering:** `record-gate-evidence.mjs ... --write` legger til én `OperationalGateChanged`-nyttelast i `history` (append-only, ubrutt kjede) og setter `status`/`evidence_ref` i den ene filen
-  (atomisk skriving). Den nekter blant annet: uendret status, evidens utenfor `docs/evidence/`, en symlenke i noen del av evidensstien (også en symlenket mellomkatalog, enten den peker ut av repoet eller til en annen katalog inni det: R06b), symlenke, fil over 1 MB, evidens **eldre enn en bundet
+  (atomisk skriving). Den nekter blant annet: uendret status, evidens utenfor `docs/evidence/`, en symlenke i noen del av evidensstien (også en symlenket mellomkatalog, enten den peker ut av repoet eller til en annen katalog inni det: R06b), fil over 1 MB, evidens **eldre enn en bundet
   komponents siste kontraktendring**, kontraktfiler som er endret uten oppdatert fingeravtrykk, og ORL-PASS der en forutsetning ikke står som PASS nå. Evidensfilens innhold er ubetrodd: kun den faste toppteksten leses.
 - **Samtidige registreringer (fiks 1, M1):** registreringen tar en eksklusiv lås per port (`config/program/.G01.lock`, `wx`) og leser port-filen på nytt rett før rename. En samtidig registrering av samme port nektes
   (`concurrent_registration`: lås tatt, midlertidig fil finnes, eller filen ble endret av en annen), aldri en stille tapt oppdatering. En lås eldre enn 60 s regnes som en avbrutt registrering og kan overtas (med en
@@ -175,3 +175,4 @@ node --experimental-transform-types packages/contracts/scripts/program-index.ts 
 3. Forslag (ikke utført): legg `config/program/` til i selvmodifikasjonens forbudte stier, slik at selvendring ikke kan skrive til indeksen.
 4. Avklare de tre «commitment»-tabellene (§9) før den planlagte forpliktelseskomponenten bygges.
 5. Forslag (ikke utført, `.gitignore` er en delt fil): legg `config/program/.*.lock` i `.gitignore`, så en låsfil etter en drept registrering aldri kan havne i en commit.
+6. Avgjøre om en PASS på en `external`-port skal kreve en signert eierbekreftelse (i dag: en markør i evidensens merknad og en uautentisert `--by`-etikett; sporbarheten er git-historikken og `gate_weak_evidence`, se §6).
