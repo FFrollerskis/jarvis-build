@@ -1,3 +1,4 @@
+import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -5,6 +6,9 @@ import type { IdentityContext } from "@jarvis/contracts";
 import { requestDigest } from "@jarvis/contracts";
 import { telegramClassDNotifier } from "@jarvis/tool-gateway";
 import { createTelegramNotifier } from "../src/follow-up-push.ts";
+
+/** Velformet UTF-16 (ingen ensomme surrogater); `String.prototype.isWellFormed` finnes ikke i prosjektets TS-lib. */
+const isWellFormed = (text: string): boolean => !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(text);
 
 /**
  * WP-HARD1 (T1b DA-1): UTF-16-kutt som kan lage et ensomt surrogat FØR teksten blir en `telegram.notify`/`tasks.delegate_background_task`-parameter (som digesten avviser med `request_digest_invalid:lone_surrogate` i `enforce`).
@@ -26,7 +30,7 @@ describe("(1) oppfølgingspush og klasse D-varsling kutter aldri midt i et surro
       const notifier = createTelegramNotifier({ gateway: { execute: async (req) => { sent.push(String((req.parameters as { message?: string }).message)); return { ok: true, external_id: "e" } as never; } }, identity });
       await notifier.notify("x".repeat(k) + EMOJI + "y".repeat(50), { idempotency_key: `k-${k}` });
       const msg = sent[0]!;
-      expect(msg.isWellFormed(), `k=${k}`).toBe(true);
+      expect(isWellFormed(msg), `k=${k}`).toBe(true);
       expect(msg.length).toBeLessThanOrEqual(3900);
       expect(digestOk(msg), `k=${k}`).toBe(true);
       if (msg.length === 3899) boundaryHits += 1; // paret ville blitt delt: det tas ikke med
@@ -42,14 +46,14 @@ describe("(1) oppfølgingspush og klasse D-varsling kutter aldri midt i et surro
       const sent: string[] = [];
       const notifier = telegramClassDNotifier({
         execute: async (req) => { sent.push(String((req.parameters as { message?: string }).message)); return { ok: true, external_id: "e" } as never; },
-        secrets: { name: "t", get: async () => "v" }, identity
+        secrets: { get: async () => "v" }, identity
       });
       await notifier.notify({
         tenant_id: "tenant-x", person_id: "person-x", tool_id: "gen", action: "mutate", outcome: "executed", external_id: "ext", idempotency_key: "key-1",
         recovery: "x".repeat(k) + EMOJI + "y".repeat(80), at: "2026-12-01T00:00:00Z"
       });
       const msg = sent[0]!;
-      expect(msg.isWellFormed(), `k=${k}`).toBe(true);
+      expect(isWellFormed(msg), `k=${k}`).toBe(true);
       expect(msg.length).toBeLessThanOrEqual(3900);
       expect(digestOk(msg), `k=${k}`).toBe(true);
       if (msg.length === 3899) boundaryHits += 1;
@@ -74,7 +78,6 @@ describe("(2) kildevakt: tekst som blir verktøyparameter kuttes aldri med rå .
   });
 
   it("hele repoet: ingen `parameters: { … .slice(` på tekst i produktkode (apps/modules/packages src)", () => {
-    const { execSync } = require("node:child_process") as typeof import("node:child_process");
     const hits = execSync(String.raw`git grep -nE "parameters: \{[^}]*\.(slice|substring|substr)\(" -- 'apps/*/src/*.ts' 'modules/*/src/*.ts' 'modules/*/src/**/*.ts' 'packages/*/src/*.ts' || true`, { cwd: root, encoding: "utf8" }).trim();
     expect(hits, `rå kutt i en verktøyparameter:\n${hits}`).toBe("");
   });
