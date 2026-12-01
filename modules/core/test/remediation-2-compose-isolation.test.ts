@@ -14,7 +14,7 @@ import { checkCompose, parseComposeServices } from "../../../ops/security/check-
 // @ts-expect-error - .mjs uten typer
 import { renderEnvironment } from "../../../ops/security/generate-compose-env.mjs";
 // @ts-expect-error - .mjs uten typer
-import { CONNECTOR_ENV, MODEL_ENV, NEVER_IN_RUNTIME, SERVICE_ENV, WEBHOOK_ENV } from "../../../infra/local/service-env.mjs";
+import { CONNECTOR_ENV, MODEL_ENV, NEVER_IN_RUNTIME, PLATFORM_ENV, SERVICE_ENV, WEBHOOK_ENV } from "../../../infra/local/service-env.mjs";
 
 /**
  * Remediering del 2 (JARVIS-009/010/011) - isolasjonsbevis uten Docker-daemon:
@@ -95,6 +95,19 @@ describe("B: hemmelighetsisolasjon per tjeneste (JARVIS-010)", () => {
     const migrate = new Set<string>(SERVICE_ENV.migrate);
     expect(migrate.has("JARVIS_DB_ADMIN_PASSWORD")).toBe(true);
     for (const n of [...CONNECTOR_ENV, ...MODEL_ENV]) expect(migrate.has(n), n).toBe(false);
+  });
+  it("WP-MC5a (K6, D-MC-33): plattformnøklene (PLATFORM_ENV) når KUN migrate - ikke en eneste runtime-tjeneste, verken i manifestet eller i den genererte compose-filen; bryteren er ikke en hemmelighet", () => {
+    for (const key of PLATFORM_ENV) {
+      expect(NEVER_IN_RUNTIME, key).toContain(key);
+      expect(SERVICE_ENV.migrate, key).toContain(key);
+      for (const runtime of ["api", "worker", "voice", "browser"] as const) {
+        expect(SERVICE_ENV[runtime], `${runtime}:${key}`).not.toContain(key);
+        expect(envKeys(services[COMPOSE_SERVICE[runtime] as string] ?? []), `${runtime}:${key}`).not.toContain(key);
+      }
+    }
+    expect(NEVER_IN_RUNTIME).not.toContain("JARVIS_PLATFORM_VAULT");
+    expect(envKeys(services["voice-gateway"] ?? [])).not.toContain("JARVIS_PLATFORM_VAULT");
+    expect(envKeys(services["browser-gateway"] ?? [])).not.toContain("JARVIS_PLATFORM_VAULT");
   });
   it("api/worker kobler til som runtime-rolle (jarvis_runtime), aldri som admin", () => {
     for (const key of ["api", "worker"]) {

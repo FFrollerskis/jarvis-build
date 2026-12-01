@@ -156,6 +156,7 @@ import { buildValueRuntimeFacts } from "./value-facts.ts";
 import { createValueMeasurementSource } from "./value-source.ts";
 import { ChatJobs, MAX_ACTIVE_JOBS, TasksDelegateTransport, tasksDelegateToolDefinitions } from "./chat-jobs.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
+import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { RunRateService, RunRateTransport, runRateToolDefinitions } from "./run-rate.ts";
 import { createControlCenterRegistry, ownerPredicate, registerControlCenters } from "./control-center/register.ts";
 import { CONTROL_FEATURE_FLAGS, controlCentersWithTools, flagOn } from "./control-center/shared.ts";
@@ -202,6 +203,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // Q-21: appen skal ALDRI starte normalt med en superuser/BYPASSRLS-tilkobling - RLS
   // er strukturelt umulig å håndheve for en slik rolle, uansett hvor korrekte policyene er.
   await assertRuntimeRoleSafe(pool);
+  // WP-MC5a (K8, D-MC-33): bak plattformbryteren (se platform-vault-wiring.ts) - bevis at tenant-runtime ingen plattformnøkler har og ingen vei til plattformtabellene (fail closed). AV = ingenting skjer.
+  await guardTenantRuntimeFromPlatform(pool, process.env);
   // BO-09: Langfuse-sink når konfigurert (D-27), ellers JSONL - samme mesh-observability overalt.
   const trace = traceSinkFromEnv(process.env["JARVIS_TRACE_FILE"] ?? "var/traces.jsonl");
   // K1 (Sovereign graduation, D-164): FØR denne sliceen var `killSwitch`/

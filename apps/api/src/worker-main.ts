@@ -38,6 +38,7 @@ import { ConsentEnforcementService, ConsentService, ConsentTransport } from "@ja
 import { GoogleAdsTransport, GrowthService, GrowthTransport, MetaAdsTransport, marketingMemoryBriefSource } from "@jarvis/growth";
 import { executiveHandler } from "./executive.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
+import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { ClaudeBudgetAlerter, startClaudeBudgetAlerts } from "./claude-budget-surfaces.ts";
 import { parseDailyCapOre, parseToolTurnRoute, resolveJobToolTurnRoute } from "./tool-turn-route.ts";
 import {
@@ -90,6 +91,8 @@ process.env["JARVIS_PROCESS"] ??= "worker"; // D-394 (JARVIS-054): audit-rader m
 const pool = createPool(configFromEnv());
 try {
   await assertRuntimeRoleSafe(pool);
+  // WP-MC5a (K8, D-MC-33): samme oppstartsvakt som i api - bak plattformbryteren (se platform-vault-wiring.ts) bevises det at workeren ingen plattformnøkler har og ingen vei til plattformtabellene. AV = ingenting skjer.
+  await guardTenantRuntimeFromPlatform(pool, process.env);
 } catch (err) {
   failStartup(err);
 }
