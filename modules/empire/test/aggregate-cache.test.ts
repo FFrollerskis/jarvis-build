@@ -536,6 +536,43 @@ describe("K6: kort TTL og ugyldiggjøring (pull: utløp og epokestempel)", () =>
     }
   });
 
+  it.each([
+    ["tier_changed", { type: "tier_changed", entity_id: ENTITY_A }, "tier_epoch"],
+    ["company_lock_changed", { type: "company_lock_changed", entity_id: ENTITY_B }, "policy_epoch"],
+    ["security_policy_changed", { type: "security_policy_changed" }, "policy_epoch"],
+    ["empire_composition_changed", { type: "empire_composition_changed", empire_id: "empire-1" }, "empire_epoch"]
+  ] as const)("B-L3/P10: en oppføring skrevet ETTER en epoke-bump (%s) bærer de bumpede epokene og leses som hit av et ferskt bevis (ikke en evig stale miss)", async (_label, event, epoch) => {
+    const cw = makeCacheWorld();
+    cw.world.book.apply(event);
+    const writer = await proofFor(cw.world);
+    expect(writer.epochs[epoch]).toBeGreaterThan(0);
+    const written = stored(await cw.cache.write({ proof: writer, metric_id: "open_tasks", metric_version: 1, now_ms: CACHE_NOW_MS, contributions: [contribution(ENTITY_A, count(3)), contribution(ENTITY_B, count(4))] }));
+    const entry = cw.store.get(written.key, CACHE_NOW_MS) as CachedAggregate;
+    expect(entry.stamp[epoch]).toBe(writer.epochs[epoch]);
+    const reader = await proofFor(cw.world);
+    expect(hit(await cw.cache.read({ proof: reader, metric_id: "open_tasks", metric_version: 1, now_ms: CACHE_NOW_MS })).rollup).toEqual(count(7));
+  });
+
+  it("B-L3/P10: stempelet bærer hver av de tre epokene fra RIKTIG felt i beviset (ulike verdier, ingen forveksling)", async () => {
+    const cw = makeCacheWorld();
+    cw.world.book.apply({ type: "tier_changed", entity_id: ENTITY_A });
+    cw.world.book.apply({ type: "company_lock_changed", entity_id: ENTITY_A });
+    cw.world.book.apply({ type: "company_lock_changed", entity_id: ENTITY_A });
+    for (let i = 0; i < 3; i += 1) cw.world.book.apply({ type: "empire_composition_changed", empire_id: "empire-1" });
+    const proof = await proofFor(cw.world);
+    expect(proof.epochs).toMatchObject({ policy_epoch: 2, tier_epoch: 1, empire_epoch: 3 });
+    const written = stored(await cw.cache.write({ proof, metric_id: "open_tasks", metric_version: 1, now_ms: CACHE_NOW_MS, contributions: [contribution(ENTITY_A, count(1))] }));
+    expect((cw.store.get(written.key, CACHE_NOW_MS) as CachedAggregate).stamp).toEqual({ policy_epoch: 2, tier_epoch: 1, empire_epoch: 3 });
+  });
+
+  it("B-L3/P11: sammenslåingen beholder metrikkens valuta (ikke-NOK): revenue_30d versjon 2 (EUR) summerer til EUR", async () => {
+    const cw = makeCacheWorld();
+    const proof = await proofFor(cw.world);
+    const eur = (value: number): { kind: "amount_minor"; value: number; currency: "EUR" } => ({ kind: "amount_minor", value, currency: "EUR" });
+    stored(await cw.cache.write({ proof, metric_id: "revenue_30d", metric_version: 2, now_ms: CACHE_NOW_MS, contributions: [contribution(ENTITY_A, eur(100)), contribution(ENTITY_B, eur(50))] }));
+    expect(hit(await cw.cache.read({ proof, metric_id: "revenue_30d", metric_version: 2, now_ms: CACHE_NOW_MS })).rollup).toEqual({ kind: "amount_minor", value: 150, currency: "EUR" });
+  });
+
   it("medlemskapsendring påvirker ikke stempelet (medlemskap avgjøres per lesing av tilgangsbeviset)", async () => {
     const cw = makeCacheWorld();
     await seed(cw);

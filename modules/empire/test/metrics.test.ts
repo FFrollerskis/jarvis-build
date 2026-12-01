@@ -4,12 +4,14 @@ import {
   KpiValueError,
   KpiValueSchema,
   MetricDefinitionError,
+  MetricVersionSchema,
   createMetricRegistry,
   rollupKpi,
   validateKpiValue,
   type KpiValue,
   type MetricDefinition
 } from "../src/index.ts";
+import { isFinanceMetric } from "../src/metrics.ts";
 import { METRICS, count, nok } from "./support/cache-fixtures.ts";
 
 const def = (id: string, version = 1): MetricDefinition => {
@@ -56,6 +58,59 @@ describe("K6: metrikkregisteret (kun registrerte, typede metrikker kan caches)",
 
   it.each(invalid.map((i) => [i[0], i[1]] as const))("ugyldig definisjon avvises: %s", (_label, definition) => {
     expect(() => createMetricRegistry([definition as never])).toThrow(MetricDefinitionError);
+  });
+
+  describe("grenser i definisjoner og verdier (B-L3: MT03/MT04/MT05/MT12/MT15)", () => {
+    const base = { metric_id: "m", version: 1, kind: "count", rollup: "sum" } as const;
+    const status = (labels: readonly string[]): unknown => ({ metric_id: "m", version: 1, kind: "status", labels, rollup: "max" });
+
+    it("metrikkversjon: 1 og 1 000 000 er gyldige; 0 og 1 000 001 er ikke (MT03)", () => {
+      expect(createMetricRegistry([{ ...base, version: 1_000_000 }]).get("m", 1_000_000)?.kind).toBe("count");
+      expect(() => createMetricRegistry([{ ...base, version: 1_000_001 }])).toThrow(MetricDefinitionError);
+      expect(() => createMetricRegistry([{ ...base, version: 0 }])).toThrow(MetricDefinitionError);
+      expect(MetricVersionSchema.safeParse(1_000_000).success).toBe(true);
+      expect(MetricVersionSchema.safeParse(1_000_001).success).toBe(false);
+    });
+
+    it("statusetikett: 32 tegn er gyldig, 33 er ikke (MT04); må starte med liten bokstav, ikke stor bokstav, siffer eller understrek (MT05)", () => {
+      const thirtyTwo = `a${"b".repeat(31)}`;
+      const thirtyThree = `a${"b".repeat(32)}`;
+      expect(createMetricRegistry([status([thirtyTwo, "ok"]) as never]).list()).toHaveLength(1);
+      expect(() => createMetricRegistry([status([thirtyThree, "ok"]) as never])).toThrow(MetricDefinitionError);
+      for (const bad of ["Ok", "OK", "1ok", "_ok", "o k", "ok-1", "øk"]) {
+        expect(() => createMetricRegistry([status([bad, "fine"]) as never]), bad).toThrow(MetricDefinitionError);
+      }
+      const registry = createMetricRegistry([status([thirtyTwo, "ok"]) as never]);
+      const definition = registry.get("m", 1) as MetricDefinition;
+      expect(validateKpiValue(definition, { kind: "status", label: thirtyTwo })).toEqual({ kind: "status", label: thirtyTwo });
+      for (const bad of [thirtyThree, "Ok", "1ok", "_ok"]) {
+        expect(() => validateKpiValue(definition, { kind: "status", label: bad }), bad).toThrow(KpiValueError);
+        expect(KpiValueSchema.safeParse({ kind: "status", label: bad }).success, bad).toBe(false);
+      }
+    });
+
+    it("antall statusetiketter: 2 og 8 er gyldig; 1 og 9 er ikke (MT15)", () => {
+      const labels = (n: number): string[] => Array.from({ length: n }, (_, i) => `l${i}`);
+      expect(createMetricRegistry([status(labels(2)) as never]).list()).toHaveLength(1);
+      expect(createMetricRegistry([status(labels(8)) as never]).list()).toHaveLength(1);
+      expect(() => createMetricRegistry([status(labels(9)) as never])).toThrow(MetricDefinitionError);
+      expect(() => createMetricRegistry([status(labels(1)) as never])).toThrow(MetricDefinitionError);
+    });
+
+    it("hver KPI-type avviser ukjente nøkler (MT12): .strict() på alle fem verdityper, også status", () => {
+      const withExtra: ReadonlyArray<readonly [string, unknown]> = [
+        ["count", { kind: "count", value: 1, extra: 1 }],
+        ["amount_minor", { kind: "amount_minor", value: 1, currency: "NOK", extra: 1 }],
+        ["duration_ms", { kind: "duration_ms", value: 1, extra: 1 }],
+        ["ratio", { kind: "ratio", value: 0.5, extra: 1 }],
+        ["status", { kind: "status", label: "ok", extra: 1 }]
+      ];
+      for (const [kind, value] of withExtra) {
+        expect(KpiValueSchema.safeParse(value).success, kind).toBe(false);
+      }
+      expect(withExtra.map(([kind]) => kind).sort()).toEqual([...KPI_KINDS].sort());
+      expect(() => validateKpiValue(def("health"), { kind: "status", label: "ok", note: "fritekst" })).toThrow(KpiValueError);
+    });
   });
 
   it("duplikat (metrikk, versjon) avvises, men samme metrikk i en ny versjon er lov", () => {
@@ -127,6 +182,19 @@ describe("K6: sammenslåing (rollup) over bidragene", () => {
     expect(rollupKpi(def("uptime"), [{ kind: "ratio", value: 0.99 }, { kind: "ratio", value: 0.5 }, { kind: "ratio", value: 1 }])).toEqual({ kind: "ratio", value: 0.5 });
     expect(rollupKpi(def("response_time"), [{ kind: "duration_ms", value: 10 }, { kind: "duration_ms", value: 90 }])).toEqual({ kind: "duration_ms", value: 90 });
     expect(rollupKpi(def("open_tasks"), [])).toBeNull();
+  });
+
+  it("sammenslåingen beholder metrikkens VALUTA (ikke hardkodet): EUR gir EUR, NOK gir NOK (B-L3/MT26)", () => {
+    const eur = (value: number): KpiValue => ({ kind: "amount_minor", value, currency: "EUR" });
+    expect(rollupKpi(def("revenue_30d", 2), [eur(100), eur(50)])).toEqual({ kind: "amount_minor", value: 150, currency: "EUR" });
+    expect(rollupKpi(def("revenue_30d", 1), [nok(1), nok(2)])).toEqual({ kind: "amount_minor", value: 3, currency: "NOK" });
+    const usd = createMetricRegistry([{ metric_id: "fx", version: 1, kind: "amount_minor", currency: "USD", rollup: "max" }]).get("fx", 1) as MetricDefinition;
+    expect(rollupKpi(usd, [{ kind: "amount_minor", value: 7, currency: "USD" }, { kind: "amount_minor", value: 9, currency: "USD" }])).toEqual({ kind: "amount_minor", value: 9, currency: "USD" });
+  });
+
+  it("isFinanceMetric: kun pengebeløp (amount_minor) regnes som finans i dag (avgrensningen er dokumentert, full dataklasse er DEFERRED til MCE3)", () => {
+    for (const definition of METRICS.list()) expect(isFinanceMetric(definition), `${definition.metric_id}@${definition.version}`).toBe(definition.kind === "amount_minor");
+    expect(METRICS.list().filter(isFinanceMetric).map((definition) => `${definition.metric_id}@${definition.version}`)).toEqual(["revenue_30d@1", "revenue_30d@2"]);
   });
 
   it("status slås sammen etter etikettenes rekkefølge (siste = verst), uavhengig av inndatarekkefølge", () => {
