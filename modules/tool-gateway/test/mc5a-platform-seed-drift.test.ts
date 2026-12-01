@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PLATFORM_SEED_SPECS, SEED_EXCLUSIONS } from "@jarvis/core";
 // @ts-expect-error - .mjs uten typer (delt med ops/security)
-import { CORE_ENV, NEVER_IN_RUNTIME, SERVICE_ENV } from "../../../infra/local/service-env.mjs";
+import { CORE_ENV, NEVER_IN_RUNTIME, PLATFORM_ENV, SERVICE_ENV } from "../../../infra/local/service-env.mjs";
 import { INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, firstWaveTools } from "../src/index.ts";
 
 /**
@@ -12,13 +12,35 @@ import { INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, firstWaveTools } fro
 const ORDER: Record<string, number> = { A: 0, B: 1, C: 2, D: 3 };
 const legacyNames = new Set(PLATFORM_SEED_SPECS.map((s) => s.legacy_ref).filter((n): n is string => n !== null));
 const excluded = new Map(SEED_EXCLUSIONS.map((e) => [e.name, e]));
+/**
+ * Plattformens EGNE nøkler (`PLATFORM_ENV`, innført av denne pakken): de to hemmelige er egne seed-oppføringer UTEN gammel kopi (`legacy_ref` er null; navnet står i `source`), resten er identifikatorer/adresser.
+ * Hvert navn i `PLATFORM_ENV` MÅ klassifiseres her: en ny nøkkel feller testen under til noen har tatt stilling til om den er hemmelig.
+ */
+const OWN_SECRET = ["INFISICAL_PLATFORM_CLIENT_SECRET", "JARVIS_PLATFORM_DB_PASSWORD"];
+const OWN_IDENTIFIER = ["INFISICAL_PLATFORM_CLIENT_ID", "INFISICAL_PLATFORM_ENV", "INFISICAL_PLATFORM_PROJECT_ID", "INFISICAL_PLATFORM_URL", "JARVIS_PLATFORM_DB_USER"];
+const own = new Set<string>([...OWN_SECRET, ...OWN_IDENTIFIER]);
 
 describe("A: NEVER_IN_RUNTIME er dekket (med eller uten seed)", () => {
-  it("hvert navn i NEVER_IN_RUNTIME er enten et legacy_ref i seed-listen ELLER en navngitt utelatelse - aldri begge, aldri verken eller", () => {
-    const uncovered = NEVER_IN_RUNTIME.filter((name: string) => !legacyNames.has(name) && !excluded.has(name));
+  it("hvert navn i NEVER_IN_RUNTIME er enten et av plattformens egne navn (neste test), et legacy_ref i seed-listen ELLER en navngitt utelatelse - aldri begge, aldri verken eller", () => {
+    const uncovered = NEVER_IN_RUNTIME.filter((name: string) => !own.has(name) && !legacyNames.has(name) && !excluded.has(name));
     expect(uncovered).toEqual([]);
     const both = NEVER_IN_RUNTIME.filter((name: string) => legacyNames.has(name) && excluded.has(name));
     expect(both).toEqual([]);
+  });
+
+  it("plattformens EGNE nøkler (PLATFORM_ENV): alle er klassifisert her og står i NEVER_IN_RUNTIME; hver hemmelig er NØYAKTIG én seed-oppføring i host_env uten gammel kopi; ingen er et legacy_ref eller en utelatelse", () => {
+    expect([...own].sort()).toEqual([...PLATFORM_ENV].sort());
+    for (const name of PLATFORM_ENV) expect(NEVER_IN_RUNTIME, name).toContain(name);
+    for (const name of OWN_SECRET) {
+      const specs = PLATFORM_SEED_SPECS.filter((s) => s.source.includes(`(${name})`));
+      expect(specs.length, name).toBe(1);
+      expect(specs[0]?.legacy_ref, name).toBeNull();
+      expect(specs[0]?.storage, name).toBe("host_env");
+    }
+    for (const name of own) {
+      expect(legacyNames.has(name), name).toBe(false);
+      expect(excluded.has(name), name).toBe(false);
+    }
   });
 
   it("hver `non_secret`-utelatelse står faktisk i NEVER_IN_RUNTIME (ingen foreldede utelatelser), og hver `tenant_plane`-utelatelse står i CORE_ENV (api/worker leser den)", () => {
