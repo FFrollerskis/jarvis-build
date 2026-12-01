@@ -25,3 +25,10 @@ export * from "./services/operational-retention.ts";
 export * from "./services/policy-audit-sink.ts";
 export * from "./services/tenant-catalog.ts";
 export * from "./services/business-tenant-provisioning.ts";
+// WP-MC1a (HF3 MC-1a): IdP-koblinger, OIDC-forsøk og innloggingsorkestrering (DORMANT bak JARVIS_OIDC).
+export * from "./services/idp-link-service.ts";
+export * from "./services/oidc-attempt-store.ts";
+export * from "./services/oidc-login-service.ts";
+// `sealVerifiedLogin` eksporteres bevisst IKKE fra pakken: kun `OidcLoginService` (relativ import) kan lage en `VerifiedLogin` (kildevakt: wpmc1a-verified-login.test.ts).
+export { VERIFIED_LOGIN_TTL_MS, VerifiedLoginError, consumeVerifiedLogin } from "./services/verified-login.ts";
+export type { VerifiedLogin, VerifiedLoginData, VerifiedLoginFailure } from "./services/verified-login.ts";
