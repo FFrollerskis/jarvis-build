@@ -31,7 +31,10 @@ const HIDDEN_PLACEHOLDER = "<hidden-by-infisical>";
 /** Et token havner i en Authorization-header: lukket tegnsett (aldri CR/LF/mellomrom). Infisicals tokens er JWT-er (base64url + punktum). */
 const TOKEN_SHAPE = /^[A-Za-z0-9._~+/=-]{10,4096}$/;
 const PROJECT_ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/;
+// Ingen blanke og ingen kontrolltegn i en identitet/hemmelighet fra miljøet (innlimt fra en terminal/.env): kontrolltegnene er selve poenget med mønsteret.
+// eslint-disable-next-line no-control-regex
 const CLIENT_ID_SHAPE = /^[^\s\u0000-\u001f\u007f]{1,128}$/;
+// eslint-disable-next-line no-control-regex
 const CLIENT_SECRET_SHAPE = /^[^\s\u0000-\u001f\u007f]{1,512}$/;
 /** Nøkkelnavn i et svar vi skal GJENGI (ikke bare slå opp): løsere enn registerets mønster, slik at en fremmed nøkkel i en registrert mappe vises som orphan i stedet for å bli skjult. */
 const LISTED_NAME = /^[A-Za-z0-9_.-]{1,200}$/;

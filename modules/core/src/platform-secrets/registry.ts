@@ -303,7 +303,7 @@ export class PlatformSecretRegistry {
       const current = await this.lock(client, id);
       if (current.status === "retired") throw new PlatformRegistryError("entry_retired");
       if (expectedVersion !== undefined && expectedVersion !== current.version) throw new PlatformRegistryError("version_conflict");
-      const merged = { ...entryToRegistration(current), ...clean };
+      const merged = { ...registrationFromEntry(current), ...clean };
       const v = validateRegistration(merged, { now: this.now() });
       if (!v.ok) throw new PlatformRegistryError("validation_failed", { problems: v.problems });
       const set: Record<string, unknown> = {};
@@ -474,7 +474,7 @@ export class PlatformSecretRegistry {
 }
 
 /** Raden som en registrering (brukes til aa validere en sammenslaatt endring). `rotation_due`/`retired` vises som `not_migrated` (validatoren godtar kun de to ved registrering). */
-function entryToRegistration(e: PlatformSecretEntry): Record<string, unknown> {
+export function registrationFromEntry(e: PlatformSecretEntry): Record<string, unknown> {
   return {
     platform_secret_id: e.platform_secret_id, environment: e.environment, category: e.category, display_name: e.display_name, purpose: e.purpose, owner_role: e.owner_role, storage: e.storage,
     vault_path: e.vault_path, vault_key: e.vault_key, legacy_ref: e.legacy_ref, allowed_services: e.allowed_services, risk_class: e.risk_class, rotation_policy: e.rotation_policy,
