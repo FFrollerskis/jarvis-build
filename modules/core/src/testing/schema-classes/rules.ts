@@ -59,7 +59,7 @@ export const RULES: readonly RuleInfo[] = [
   R("global_tenant_payload", "catalog", true, "GLOBAL-tabellen bærer tenant-nyttelast (tenant_id/person_id/FK til tenants/people) uten `tenant-payload`-flagg."),
   R("global_app_write", "catalog", true, "GLOBAL-tabellen kan skrives av runtime-rollen (en skrivbar global tabell er en kryss-tenant-kanal)."),
   R("platform_app_access", "catalog", true, "PLATFORM-tabellen er tilgjengelig for runtime-rollen (skal ha ingen GRANT)."),
-  R("runtime_role_unsafe", "catalog", false, "Runtime-rollen, et medlem av den eller en FORELDER (rolle den er medlem av) er superuser/BYPASSRLS/CREATEDB/CREATEROLE/REPLICATION, eller runtime-rollen finnes ikke."),
+  R("runtime_role_unsafe", "catalog", false, "Runtime-rollen, et brukbart medlem av den (med arv eller SET; en ren admin-delegering uten begge ignoreres) eller en FORELDER (rolle den er medlem av) er superuser/BYPASSRLS/CREATEDB/CREATEROLE/REPLICATION, eller runtime-rollen finnes ikke."),
   R("runtime_parent_not_allowlisted", "catalog", false, "Runtime-rollen (eller et medlem) er medlem av en rolle som ikke står i manifestets `runtime_parent_allowlist` (default deny; en forelder kan gi SET ROLE/arvede rettigheter)."),
   R("runtime_parent_allowlist_stale", "catalog", false, "Manifestets `runtime_parent_allowlist` har en rolle runtime-rollen ikke lenger er medlem av (allowlisten kan bare krympe: fjern oppføringen)."),
   R("runtime_create_in_public", "catalog", false, "Runtime-rollen (eller et medlem av den) kan opprette objekter i skjemaet `public` (ville eie dem og omgå FORCE RLS)."),
@@ -310,7 +310,11 @@ export function lintCatalog(input: LintInput): Violation[] {
   } else {
     for (const r of [role, ...catalog.runtimeMembers]) {
       const flags = flagsOf(r);
-      if (flags.length > 0) add("runtime_role_unsafe", null, `${r.name}:${flags.join(",")}`, `Runtime-rollen ${r.name} har ${flags.join("/")} - RLS omgås eller rollen kan utvide egne rettigheter.`);
+      if (flags.length === 0) continue;
+      const isMember = r.name !== role.name;
+      // En SUPERUSER-medlem meldes KUN her (katalogen evaluerer ikke privilegier/eierskap/policyer for den: en superbruker har trivielt alt og omgår RLS), så meldingen må forklare det (N1).
+      const superNote = isMember && r.superuser ? ` En SUPERUSER-medlem omgår RLS uansett og er den eneste meldingen for rollen (privilegier, eierskap og policyer evalueres ikke for den): ikke GRANT ${cfg.runtimeRole} til en admin-/superuser-rolle, bruk SET ROLE fra en vanlig innlogging eller en egen NOLOGIN testrolle.` : "";
+      add("runtime_role_unsafe", null, `${r.name}:${flags.join(",")}`, `${isMember ? `Medlemmet ${r.name} av runtime-rollen ${cfg.runtimeRole}` : `Runtime-rollen ${r.name}`} har ${flags.join("/")} - RLS omgås eller rollen kan utvide egne rettigheter.${superNote}`);
     }
     // FORELDRE (K2 «ingen BYPASSRLS som runtime»): en sesjon som er medlem av en BYPASSRLS-/superuser-rolle kan `SET ROLE` til den (også ved NOINHERIT) og omgå RLS.
     // I tillegg default deny: hver forelder må stå i manifestets allowlist (tom i dag) - predefinerte roller (pg_read_all_data, pg_execute_server_program, ...) er også foreldre.

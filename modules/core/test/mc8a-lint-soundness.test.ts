@@ -15,6 +15,7 @@ import {
   readMigrationFiles,
   runSchemaClassChecks,
   startLeasedEmbeddedPostgres,
+  summarize,
   type Catalog,
   type MigrationFile,
   type Violation
@@ -251,5 +252,120 @@ describe("N2: en policy rettet mot en ROLLE jarvis_definer arver gjennom (en for
     expect(formatFailures(withEntry)).toBe("(ingen)");
     const without = await lintAfter(Q19);
     expect(without.failures.map((f) => f.rule)).toEqual(["definer_access_unlisted"]);
+  });
+});
+
+describe("N1: medlemmer av jarvis_app som ikke er runtime-identiteter (ren admin-delegering, SUPERUSER) gir ingen falske positiver; et ekte medlem med arve-/bytte-rett slippes aldri gjennom", () => {
+  const PLAIN = "LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE";
+  const member = (role: string, options = ""): string => `GRANT jarvis_app TO ${role}${options === "" ? "" : ` WITH ${options}`};`;
+  const names = (roles: readonly { name: string }[]): string[] => roles.map((r) => r.name).sort();
+  const lint = (sql: string): Promise<{ failures: readonly Violation[]; catalog: Catalog }> => lintAfter(sql);
+
+  it("kontroll (Q00/Q21): produksjonsmønsteret (`ensureRuntimeRole`: LOGIN-medlem, NOSUPERUSER/NOBYPASSRLS, ingen direkte GRANT) er grønt, og medlemmet evalueres", async () => {
+    const { failures, catalog } = await lint(`CREATE ROLE q_prod ${PLAIN} PASSWORD 'q-prod-1'; ${member("q_prod")}`);
+    expect(formatFailures(failures)).toBe("(ingen)");
+    expect(names(catalog.runtimeMembers)).toEqual(["q_prod"]);
+  });
+
+  it("kontroll (Q05/Q06): harmløse direkte rettigheter på et medlem (CONNECT, USAGE public, search_path) er grønne, og en rolle med pg_monitor som IKKE er medlem av jarvis_app er usynlig", async () => {
+    const harmless = await lint(`CREATE ROLE q_ok ${PLAIN}; ${member("q_ok")} GRANT CONNECT ON DATABASE jarvis_sound TO q_ok; GRANT USAGE ON SCHEMA public TO q_ok; ALTER ROLE q_ok SET search_path = public;`);
+    expect(formatFailures(harmless.failures)).toBe("(ingen)");
+    const monitor = await lint(`CREATE ROLE q_mon LOGIN NOSUPERUSER; GRANT pg_monitor TO q_mon; CREATE ROLE q_ok2 ${PLAIN}; ${member("q_ok2")}`);
+    expect(formatFailures(monitor.failures)).toBe("(ingen)");
+  });
+
+  it("Q01: en SUPERUSER-rolle med GRANT jarvis_app (SET ROLE-testmønsteret) gir ÉN melding (`runtime_role_unsafe`), ikke hundrevis av privilegie-/eierskapsbrudd på hver tabell", async () => {
+    const { failures, catalog } = await lint(`CREATE ROLE q_su LOGIN SUPERUSER; ${member("q_su")}`);
+    expect(pairs(failures)).toEqual(["runtime_role_unsafe::q_su:SUPERUSER"]);
+    expect(failures[0]?.message).toContain("SUPERUSER-medlem");
+    expect(names(catalog.runtimeMembers)).toEqual(["q_su"]);
+  });
+
+  it("Q01 variasjoner: en SUPERUSER-medlem som også er medlem av en annen rolle (forelder), og en SUPERUSER-medlem NEDERST i en kjede (medlem av et vanlig medlem), gir fortsatt kun den ene meldingen", async () => {
+    const withParent = await lint(`CREATE ROLE q_grp NOLOGIN; CREATE ROLE q_su LOGIN SUPERUSER IN ROLE q_grp; ${member("q_su")}`);
+    expect(pairs(withParent.failures)).toEqual(["runtime_role_unsafe::q_su:SUPERUSER"]);
+    const transitive = await lint(`CREATE ROLE q_m1 ${PLAIN}; ${member("q_m1")} CREATE ROLE q_su LOGIN SUPERUSER; GRANT q_m1 TO q_su;`);
+    expect(pairs(transitive.failures)).toEqual(["runtime_role_unsafe::q_su:SUPERUSER"]);
+    expect(names(transitive.catalog.runtimeMembers)).toEqual(["q_m1", "q_su"]);
+  });
+
+  it("hull-kontroll: kun SUPERUSER utelates fra evalueringen. Et BYPASSRLS-medlem (ikke superuser) med en direkte TRUNCATE gir fortsatt BÅDE `runtime_role_unsafe` og `app_dangerous_privilege`", async () => {
+    const { failures } = await lint(`CREATE ROLE q_bp LOGIN NOSUPERUSER BYPASSRLS; ${member("q_bp")} GRANT TRUNCATE ON tasks TO q_bp;`);
+    expect(pairs(failures)).toEqual(["app_dangerous_privilege:tasks:TRUNCATE", "runtime_role_unsafe::q_bp:BYPASSRLS"]);
+  });
+
+  it("Q02 (kjent atferd, dokumentert): en CREATEROLE-admin som er ekte medlem (arv og SET, standardvalgene) flagges fortsatt: den kan ikke skilles fra en kompromittert runtime-innlogging; ikke GRANT jarvis_app til admin-roller", async () => {
+    const { failures } = await lint(`CREATE ROLE q_cr LOGIN CREATEROLE; ${member("q_cr")}`);
+    expect(pairs(failures)).toEqual(["runtime_role_unsafe::q_cr:CREATEROLE"]);
+  });
+
+  it("Q03: en delegert admin med KUN ADMIN OPTION (INHERIT FALSE, SET FALSE) er ingen runtime-identitet: grønt, men synlig som ignorert medlem", async () => {
+    const { failures, catalog } = await lint(`CREATE ROLE q_adm LOGIN CREATEROLE; ${member("q_adm", "ADMIN OPTION, INHERIT FALSE, SET FALSE")}`);
+    expect(formatFailures(failures)).toBe("(ingen)");
+    expect(names(catalog.runtimeMembers)).toEqual([]);
+    expect(names(catalog.runtimeIgnoredMembers)).toEqual(["q_adm"]);
+  });
+
+  it("Q03 variasjoner: den ignorerte admin-en kan ha direkte rettigheter og være medlem av andre roller uten at det telles som runtime-risiko (den er ikke runtime)", async () => {
+    const { failures } = await lint(`CREATE ROLE q_adm2 LOGIN CREATEROLE; ${member("q_adm2", "ADMIN OPTION, INHERIT FALSE, SET FALSE")} GRANT pg_monitor TO q_adm2; GRANT TRUNCATE ON tasks TO q_adm2;`);
+    expect(formatFailures(failures)).toBe("(ingen)");
+  });
+
+  it("Q04: PG16 skaper-medlemskap (en CREATEROLE-bruker oppretter runtime-innloggingen `IN ROLE jarvis_app` og får selv kun ADMIN OPTION på den) er grønt; innloggingen er et ekte medlem", async () => {
+    const { failures, catalog } = await lint(
+      `CREATE ROLE q_cr4 LOGIN CREATEROLE; ${member("q_cr4", "ADMIN OPTION, INHERIT FALSE, SET FALSE")} SET ROLE q_cr4; CREATE ROLE q_rt4 ${PLAIN} IN ROLE jarvis_app; RESET ROLE;`
+    );
+    expect(formatFailures(failures)).toBe("(ingen)");
+    expect(names(catalog.runtimeMembers)).toEqual(["q_rt4"]);
+    expect(names(catalog.runtimeIgnoredMembers)).toEqual(["q_cr4"]);
+  });
+
+  it("Q20: CREATEROLE-brukeren oppretter runtime-innloggingen uten IN ROLE, en superbruker gir GRANT jarvis_app: skaperen har kun ADMIN OPTION på innloggingen (forutsetningen er asserter) og er ikke medlem av jarvis_app: grønt", async () => {
+    const { failures, catalog } = await inTx(async (c) => {
+      await c.query(`CREATE ROLE q_cr20 LOGIN CREATEROLE; SET ROLE q_cr20; CREATE ROLE q_rt20 ${PLAIN}; RESET ROLE; ${member("q_rt20")}`);
+      // Forutsetningen (PG 16): skaperen er medlem av den NYE rollen med admin_option, men uten arv og uten SET (createrole_self_grant er tom som standard).
+      const edge = (await c.query("SELECT admin_option, inherit_option, set_option FROM pg_auth_members WHERE roleid = 'q_rt20'::regrole AND member = 'q_cr20'::regrole")).rows[0];
+      expect(edge, "PG skaper-medlemskap").toEqual({ admin_option: true, inherit_option: false, set_option: false });
+      const result = await runSchemaClassChecks({ files: FILES, manifest: MANIFEST, db: c });
+      return { failures: result.failures, catalog: result.catalog as Catalog };
+    });
+    expect(formatFailures(failures)).toBe("(ingen)");
+    expect(names(catalog.runtimeMembers)).toEqual(["q_rt20"]);
+    expect(names(catalog.runtimeIgnoredMembers)).toEqual(["q_cr20"]);
+  });
+
+  it("sikkerhetsregelen: et medlem med KUN arv (SET FALSE), KUN SET (INHERIT FALSE) eller begge (standard) slippes aldri gjennom: BYPASSRLS-medlemmer flagges i alle tre, og kun (FALSE, FALSE) ignoreres", async () => {
+    for (const [options, flagged] of [["INHERIT TRUE, SET FALSE", true], ["INHERIT FALSE, SET TRUE", true], ["INHERIT TRUE, SET TRUE", true], ["ADMIN OPTION, INHERIT TRUE, SET FALSE", true], ["ADMIN OPTION, INHERIT FALSE, SET TRUE", true], ["INHERIT FALSE, SET FALSE", false], ["ADMIN OPTION, INHERIT FALSE, SET FALSE", false]] as const) {
+      const { failures } = await lint(`CREATE ROLE q_h LOGIN BYPASSRLS; ${member("q_h", options)}`);
+      expect(pairs(failures), options).toEqual(flagged ? ["runtime_role_unsafe::q_h:BYPASSRLS"] : []);
+    }
+  });
+
+  it("sikkerhetsregelen, transitivt: et medlem NEDERST i en kjede ignoreres kun når en kant på veien til jarvis_app er (FALSE, FALSE); ellers flagges det", async () => {
+    const chain = (edge: string): string => `CREATE ROLE q_m1 NOLOGIN; ${member("q_m1", edge)} CREATE ROLE q_m2 LOGIN BYPASSRLS; GRANT q_m1 TO q_m2;`;
+    expect(pairs((await lint(chain("INHERIT FALSE, SET FALSE"))).failures)).toEqual([]);
+    expect(pairs((await lint(chain("INHERIT TRUE, SET FALSE"))).failures)).toEqual(["runtime_role_unsafe::q_m2:BYPASSRLS"]);
+    expect(pairs((await lint(chain("INHERIT FALSE, SET TRUE"))).failures)).toEqual(["runtime_role_unsafe::q_m2:BYPASSRLS"]);
+    // kanten NEDERST er (FALSE, FALSE) mens kanten opp til jarvis_app er vanlig: q_m2 når ikke jarvis_app
+    const lower = await lint(`CREATE ROLE q_m1 NOLOGIN; ${member("q_m1")} CREATE ROLE q_m2 LOGIN BYPASSRLS; GRANT q_m1 TO q_m2 WITH INHERIT FALSE, SET FALSE;`);
+    expect(pairs(lower.failures)).toEqual([]);
+    // to veier: en ignorert og en brukbar: medlemmet er et ekte medlem (og q_m1, som medlemmet også er medlem av, er en FORELDER til en ekte runtime-identitet: default deny)
+    const twoPaths = await lint(`CREATE ROLE q_m1 NOLOGIN; ${member("q_m1", "INHERIT FALSE, SET FALSE")} CREATE ROLE q_m3 NOLOGIN; ${member("q_m3")} CREATE ROLE q_m2 LOGIN BYPASSRLS; GRANT q_m1 TO q_m2; GRANT q_m3 TO q_m2;`);
+    expect(pairs(twoPaths.failures)).toEqual(["runtime_parent_not_allowlisted::q_m1", "runtime_role_unsafe::q_m2:BYPASSRLS"]);
+  });
+
+  it("FORELDRE er uendret: en kant OPPOVER fra runtime-rollen teller uansett valg (en ADMIN OPTION-kant kan gi seg selv SET): (FALSE, FALSE) mot en BYPASSRLS-forelder flagges fortsatt", async () => {
+    const { failures } = await lint("CREATE ROLE q_bpp NOLOGIN BYPASSRLS; GRANT q_bpp TO jarvis_app WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;");
+    expect(pairs(failures)).toEqual(["runtime_parent_not_allowlisted::q_bpp", "runtime_role_unsafe::parent:q_bpp:BYPASSRLS"]);
+  });
+
+  it("de ignorerte medlemmene står i oppsummeringen (aldri stille ignorert), og ikke når det ikke finnes noen", async () => {
+    const lines = await inTx(async (c) => {
+      await c.query(`CREATE ROLE q_adm LOGIN CREATEROLE; ${member("q_adm", "ADMIN OPTION, INHERIT FALSE, SET FALSE")}`);
+      return summarize(await runSchemaClassChecks({ files: FILES, manifest: MANIFEST, db: c }));
+    });
+    expect(lines.filter((l) => l.includes("ignorerte"))).toEqual(["ignorerte medlemskap av jarvis_app uten arv og uten SET (ren admin-delegering, ikke runtime): q_adm"]);
+    const none = await inTx(async (c) => summarize(await runSchemaClassChecks({ files: FILES, manifest: MANIFEST, db: c })));
+    expect(none.some((l) => l.includes("ignorerte"))).toBe(false);
   });
 });
