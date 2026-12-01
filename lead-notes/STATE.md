@@ -574,3 +574,16 @@ D-470 byggepause opphevet; rekkefølge K+H1/H2 -> I+B3 -> D3+G1 -> G2+G3 -> G4. 
 - GitHub-hendelsene verifisert direkte med gh api (billig): ingen åpne PR-er, INGEN kommentarer/review-kommentarer fra noen siden 2026-11-28, repo-hendelsene er kun egne pushes/merges (#34-#41, aktør = eierkontoen som token tilhører). Ingenting å gjøre.
 - Regel videre: sjekk GitHub med gh api (pulls, issues/comments, pulls/comments, events), ikke ReadNotifications. Les køen kun hvis en agent/eier eksplisitt varsler om en melding derfra. Rutinene beholdes (auto-gjenopptak ved limit er eierens ordre).
 - Haiku-underagent kan ikke lese køen (verktøyet finnes ikke for underagenter).
+
+## 2026-12-01 20:59:33Z - lead
+## 2026-12-01 21:02Z lead: HARD1 sluttverifisert på 9420059c (dirty=0): gitleaks 10 commits rent, typecheck/lint/containment exit 0, tester 569 filer (567 grønne), 10 428 grønne/4 røde = kun kjente sandkassefeil (wpc3-review1-hardening F10a/b/c, wpg1c-webhook-body-read).
+- Reviewere spawnet ca. 21:00Z: A = a3b9a599e3b62fc20 (worktree hard1-rev-a), B = a8cc821c2869a493c (hard1-rev-b); rapporter /tmp/lead/HARD1-review-{A,B}.md. Neste: konsolidert fiks-runde -> delta -> PR (template /tmp/lead/prs/hard1.md, REVIEW_TEKST gjenstår) -> merge D-497 med sha-vakt.
+- Mine fiks-grener er scratch (worktree hard1b, gren claude/scratch-hard1b -> pushet til claude/wp-hard1-hardening): fiks-runden gjør JEG (ingen byggeragent for HARD1).
+
+## 2026-12-01 21:05:17Z - lead
+## 2026-12-01 21:08Z lead: rapporter inn og reviewere spawnet
+- MC1a-BYGGER FERDIG (a45ec280b2e9690dd; rapport /tmp/lead/MC1a-report.md; gren claude/wp-mc1a-oidc-adapter tipp fb28e7a8112a8f101f24c71388fcaec1d5030955; 63 filer +8464/-16; migrasjon 170/171; 134 mutanter drept; ikke kjørt mot ekte IdP). Reviewere spawnet 21:05Z: A=afb3d054babd2d056 (worktree mc1a-rev-a), B=abe9b7abf8271081e (mc1a-rev-b); rapporter /tmp/lead/MC1a-review-{A,B}.md.
+- DOCS-BØLGE 2 FERDIG (a346232c038233cd7; rapport /tmp/lead/DOCW2-report.md; gren claude/docs-w2-2026-12 tipp e3e53b502dc2c7e5bb83fe688d75bf8749be0d83; kun docs/**, 7 filer +184/-46; D-487..D-502 uten D-492..494, Q-87..97, JARVIS-122..131). Én bred reviewer a61cb3da31765103b (worktree docw2-rev, ingen install) -> /tmp/lead/DOCW2-review.md. Lead kjører dokumentvaktene selv i worktree docw2 før merge.
+- HARD1 reviewere kjører (A=a3b9a599e3b62fc20, B=a8cc821c2869a493c).
+- MC5a-FORHÅNDSVERIFISERING (scr-mc5a, tipp be5f985f, 21:02Z): 543 filer, 4 røde: wph2-control-gateway-db (1) + wph2-privacy-center-db (2) = behandlingsoversikten (D-420, PROCESSING_INVENTORY) dekker ikke MC5as nye tabell(er), og mc5a-platform-seed-drift A (7 PLATFORM-navn uten dekning); sistnevnte er trolig rettet av agentens 5676d866 (20:58Z). Rettelse: scr-mc5a fremovert-flettet til 5676d866 (e44d2bb4); de tre filene kjøres nå (/tmp/lead/logs/mc5a-target.log).
+- Kjørende byggere: EX0ac-fikser a93927e038eae254b, MC5a a21025f898e994b56, MC2 a7871f594e1b78adf, DX1 a055c90a689192dff. EV0-E3 (a9066c17c20ee7763) starter når load < ca. 8 (nå ~14). Load 14 på 4 kjerner: ingen flere tunge starter.
