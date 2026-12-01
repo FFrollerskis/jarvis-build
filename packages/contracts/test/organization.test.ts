@@ -223,9 +223,9 @@ describe("B: org-livssyklus - tilstander, lovlige overganger, kapabiliteter", ()
 
 describe("C: medlemskap - status, overganger og bruksdyktighet", () => {
   const STATUSES = ["invited", "active", "suspended", "revoked"];
-  const LEGAL = new Set(["invited>active", "invited>revoked", "active>suspended", "active>revoked", "suspended>active", "suspended>revoked"]);
+  const LEGAL = new Set(["invited>active", "invited>revoked", "active>suspended", "active>revoked", "suspended>active", "suspended>revoked", "revoked>invited"]);
 
-  it("statusene og de lovlige parene (revoked er terminal, ingen selv-overgang)", () => {
+  it("statusene og de lovlige parene (revoked går kun tilbake via ny invitasjon, ingen selv-overgang)", () => {
     expect([...MEMBERSHIP_STATUSES]).toEqual(STATUSES);
     let n = 0;
     for (const from of STATUSES) {
@@ -235,8 +235,11 @@ describe("C: medlemskap - status, overganger og bruksdyktighet", () => {
         if (expected) n += 1;
       }
     }
-    expect(n).toBe(6);
+    expect(n).toBe(7);
     expect([...MEMBERSHIP_STATUS_PAIRS].sort()).toEqual([...LEGAL].sort());
+    // revoked kan ALDRI gå direkte til active/suspended (alltid via ny invitasjon)
+    expect(membershipTransitionAllowed("revoked", "active")).toBe(false);
+    expect(membershipTransitionAllowed("revoked", "suspended")).toBe(false);
     expect(membershipTransitionAllowed("nope", "active")).toBe(false);
     expect(membershipTransitionAllowed("active", "__proto__")).toBe(false);
   });

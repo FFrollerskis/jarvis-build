@@ -190,11 +190,15 @@ export const MEMBERSHIP_STATUSES = ["invited", "active", "suspended", "revoked"]
 export type MembershipStatus = (typeof MEMBERSHIP_STATUSES)[number];
 export const MembershipStatusSchema = z.enum(MEMBERSHIP_STATUSES);
 
+/**
+ * `revoked` beholder raden (historikk, FK-ene fra tjue andre tabeller, og epoken): en person som kommer tilbake inviteres PÅ NYTT (`revoked -> invited`) og må akseptere (`invited -> active`). Raden slettes aldri, så epoken
+ * fortsetter å telle og et gammelt grant kan aldri bli gyldig igjen.
+ */
 const MEMBERSHIP_TRANSITIONS: Readonly<Record<MembershipStatus, readonly MembershipStatus[]>> = {
   invited: ["active", "revoked"],
   active: ["suspended", "revoked"],
   suspended: ["active", "revoked"],
-  revoked: []
+  revoked: ["invited"]
 };
 
 export const MEMBERSHIP_STATUS_PAIRS: readonly string[] = Object.freeze(MEMBERSHIP_STATUSES.flatMap((from) => MEMBERSHIP_TRANSITIONS[from].map((to) => `${from}>${to}`)));

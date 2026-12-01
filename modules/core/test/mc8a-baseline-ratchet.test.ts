@@ -24,7 +24,8 @@ const PINNED = {
   baselineClassesDigest: "ffb9b027642b4373c8a1a9b4efc93d1a544e78df30ae8ab208bca474d867eb5d",
   bootstrapTables: ["schema_migrations"],
   /** Øvre grense for manifestets EGET tak (`exception_ceiling`): å heve taket i manifestet er ikke nok. */
-  exceptionCeiling: { total: 29, perRule: { platform_app_access: 7, policy_true: 1, tenant_fk_missing: 1, tenant_id_nullable: 1, tenant_index_missing: 19 } as Record<string, number> },
+  // WP-MC2 (migrasjon 160) RETTET `organizations` og `person_tenants` (MC8a-F4, tenant-først-indeks): taket og listen under er SENKET fra 29/19 til 27/17 (kun krymping; ingenting er utvidet).
+  exceptionCeiling: { total: 27, perRule: { platform_app_access: 7, policy_true: 1, tenant_fk_missing: 1, tenant_id_nullable: 1, tenant_index_missing: 17 } as Record<string, number> },
   /** Hvert unntak i manifestet må stå her (`regel|tabell|detalj`): et nytt unntak, eller et byttet unntak med samme antall, er rødt. */
   exceptions: [
     "platform_app_access|evolution_change_ledger|SELECT,INSERT",
@@ -51,8 +52,6 @@ const PINNED = {
     "tenant_index_missing|knowledge_embeddings|",
     "tenant_index_missing|memory_item_entities|",
     "tenant_index_missing|memory_versions|",
-    "tenant_index_missing|organizations|",
-    "tenant_index_missing|person_tenants|",
     "tenant_index_missing|projects|",
     "tenant_index_missing|relations|",
     "tenant_index_missing|rooms|"
@@ -188,12 +187,12 @@ describe("M4: baseline-ratchet pinnet i TESTKODE (utvidelse krever endring av de
     expect(ratchetProblems(MANIFEST)).toEqual([]);
   });
 
-  it("de pinnede verdiene stemmer med faktiske tall i dag (183 tabeller [2,1,173,7], 148-grensen, 121 frosne filer, 29 unntak, 6 DEFINER-funksjoner, tomme foreldre-/lese-lister)", () => {
+  it("de pinnede verdiene stemmer med faktiske tall i dag (183 tabeller [2,1,173,7], 148-grensen, 121 frosne filer, 27 unntak (29 ved fryseskillet), 6 DEFINER-funksjoner, tomme foreldre-/lese-lister)", () => {
     expect(PINNED.frozenThroughMigration).toBe(148);
     expect(Object.keys(MANIFEST.frozen_migrations)).toHaveLength(121);
-    expect(MANIFEST.exceptions.length).toBeLessThanOrEqual(29);
+    expect(MANIFEST.exceptions.length).toBeLessThanOrEqual(27);
     expect(MANIFEST.exceptions.length).toBe(PINNED.exceptions.length);
-    expect(MANIFEST.exception_ceiling).toEqual({ total: 29, per_rule: PINNED.exceptionCeiling.perRule });
+    expect(MANIFEST.exception_ceiling).toEqual({ total: 27, per_rule: PINNED.exceptionCeiling.perRule });
     expect(PINNED.baselineTableCount).toBe(Object.values(PINNED.baselineClassCounts).reduce((a, b) => a + b, 0));
     expect(MANIFEST.definer_allowlist).toHaveLength(6);
     expect(Object.keys(MANIFEST.definer_access).sort()).toEqual(Object.keys(PINNED.definerAccess).sort());
@@ -209,13 +208,13 @@ describe("M4: baseline-ratchet pinnet i TESTKODE (utvidelse krever endring av de
     });
     expect(passesManifestValidation(z01), "manifestet alene fanger det IKKE (poenget med ratchet)").toBe(true);
     const problems = ratchetProblems(z01);
-    expect(problems).toEqual(expect.arrayContaining(["exception_ceiling_total:30", "exception_ceiling_rule:tenant_index_missing:20", "exceptions_count:30", "exception_not_pinned:tenant_index_missing|tenants|", "exception_rule_count:tenant_index_missing:20"]));
+    expect(problems).toEqual(expect.arrayContaining(["exception_ceiling_total:28", "exception_ceiling_rule:tenant_index_missing:18", "exceptions_count:28", "exception_not_pinned:tenant_index_missing|tenants|", "exception_rule_count:tenant_index_missing:18"]));
   });
 
   it("Z02: et nytt unntak uten å heve taket er allerede ugyldig for manifestet, og rødt mot ratchet", () => {
     const z02 = mutated((m) => m.exceptions.push({ rule: "tenant_index_missing", table: "tenants", reason: REASON }));
     expect(passesManifestValidation(z02)).toBe(false);
-    expect(ratchetProblems(z02)).toContain("exceptions_count:30");
+    expect(ratchetProblems(z02)).toContain("exceptions_count:28");
   });
 
   it("Z03 (reviewer): en redigert FROSSEN migrasjon med oppdatert sjekksum er et gyldig manifest, men RØDT mot ratchet (digest av alle frosne sjekksummer)", () => {
@@ -248,7 +247,7 @@ describe("M4: baseline-ratchet pinnet i TESTKODE (utvidelse krever endring av de
       d.exceptions = d.exceptions.filter((e) => e.table !== "rooms");
       d.exceptions.push({ rule: "tenant_index_missing", table: "tenants", reason: REASON, finding: "MC8a-F4" });
     });
-    expect(m.exceptions.length).toBe(29);
+    expect(m.exceptions.length).toBe(27);
     expect(ratchetProblems(m)).toEqual(["exception_not_pinned:tenant_index_missing|tenants|"]);
   });
 
@@ -284,7 +283,7 @@ describe("M4: baseline-ratchet pinnet i TESTKODE (utvidelse krever endring av de
       d.exception_ceiling.total -= 1;
       d.exception_ceiling.per_rule["tenant_index_missing"] = (d.exception_ceiling.per_rule["tenant_index_missing"] ?? 0) - 1;
     });
-    expect(shrunk.exceptions).toHaveLength(28);
+    expect(shrunk.exceptions).toHaveLength(26);
     expect(passesManifestValidation(shrunk)).toBe(true);
     expect(ratchetProblems(shrunk)).toEqual([]);
   });
