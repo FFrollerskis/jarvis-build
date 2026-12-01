@@ -291,8 +291,13 @@ describe("differensial mot de ekte migrasjonene: tekstrekkefølge og nye regler 
   const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort().map((name) => ({ name, sql: readFileSync(join(MIGRATIONS, name), "utf8") }));
   const result = parseMigrationSet(files);
 
-  it("fortsatt nøyaktig 182 tabeller, ingen duplikat, ingen droppet eller omdøpt (samme som d420-regelen og en uavhengig telling mot embedded Postgres)", () => {
-    expect(result.tables.size).toBe(182);
+  it("fortsatt nøyaktig 182 tabeller fra migrasjonene til og med fryseskillet (148), ingen duplikat, ingen droppet eller omdøpt (samme som d420-regelen og en uavhengig telling mot embedded Postgres); nye pakker kan legge til tabeller etter fryseskillet uten å røre dette tallet", () => {
+    // Pinnet FØR fryseskillet (samme skille som `schema-classes.baseline.json`: `frozen_through_migration`): tabeller lagt til av senere pakker (MC1a, MC2, MC5a, DX1 ...) endrer ikke tallet, men en tabell som forsvinner fra parseren
+    // (eller en droppet/omdøpt) feller testen. Tabeller etter fryseskillet kontrolleres av `check:schema-classes` (klassifisering) og av vaktene over (ingen duplikat/drop).
+    const FROZEN_THROUGH_MIGRATION = 148;
+    const preFreeze = [...result.tables.values()].filter((t) => Number.parseInt(t.created_in.slice(0, 3), 10) <= FROZEN_THROUGH_MIGRATION);
+    expect(preFreeze.length).toBe(182);
+    expect(result.tables.size).toBeGreaterThanOrEqual(182);
     expect(result.duplicates).toEqual([]);
     expect(result.created.every((c) => c.dropped_in === undefined)).toBe(true);
   });

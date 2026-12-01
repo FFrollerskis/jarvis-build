@@ -27,6 +27,7 @@ import {
   NEONOMICS_STATUS_TO_JARVIS_STATE
 } from "./banking-types.ts";
 import type { BankAccount, BankConsent } from "./banking-types.ts";
+import { clipRedacted, redactForLog } from "@jarvis/core";
 import {
   createVendor, getVendor, listVendors, bindVendorProvider, revokeVendorProviderBinding, listVendorBindings, assertValidVendorBinding,
   VendorNotFoundError,
@@ -290,7 +291,7 @@ async function readForUpdate(client: pg.PoolClient, tenantId: string, paymentInt
 
 /** WP-FIN2 (K7): detaljen i en `ProviderOutcomeUnknownError` uten et ledende `outcome_unknown:` (en transport kan allerede ha kastet `outcome_unknown:...`) - aldri dobbelt prefiks. */
 function unknownDetail(err: unknown): string {
-  return (err instanceof Error ? err.message : String(err)).replace(/^outcome_unknown:/, "").slice(0, 110);
+  return clipRedacted((err instanceof Error ? err.message : String(err)).replace(/^outcome_unknown:/, ""), 110); // skann FØRST, kutt etterpå (fiks-runde 1, review B L3)
 }
 
 /**
@@ -892,7 +893,7 @@ export class FinanceService {
       if (steps.onCallError) {
         const failureClass = classifyProviderFailure(err);
         await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => steps.onCallError!(client, prepared.plan, failureClass, err)).catch((cleanupErr) => {
-          console.error(JSON.stringify({ msg: "finance_submit_cleanup_failed", subject_id: steps.subjectId ?? null, error: (cleanupErr as Error).message.slice(0, 120) }));
+          console.error(JSON.stringify({ msg: "finance_submit_cleanup_failed", subject_id: steps.subjectId ?? null, error: redactForLog((cleanupErr as Error).message, 120) }));
         });
         if (failureClass === "unknown") throw new ProviderOutcomeUnknownError(steps.subjectId ?? "unknown", unknownDetail(err), err);
       }
@@ -907,9 +908,9 @@ export class FinanceService {
       // Handlinger uten reservasjonsfase (`onCallError` mangler, f.eks. Vipps-kansellering, klasse C) beholder gammel oppførsel.
       if (!steps.onCallError) throw applyErr;
       await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => steps.onCallError!(client, prepared.plan, "unknown", applyErr)).catch((cleanupErr) => {
-        console.error(JSON.stringify({ msg: "finance_submit_cleanup_failed", subject_id: steps.subjectId ?? null, phase: "after_provider_call", error: (cleanupErr as Error).message.slice(0, 120) }));
+        console.error(JSON.stringify({ msg: "finance_submit_cleanup_failed", subject_id: steps.subjectId ?? null, phase: "after_provider_call", error: redactForLog((cleanupErr as Error).message, 120) }));
       });
-      throw new ProviderOutcomeUnknownError(steps.subjectId ?? "unknown", `provider_call_completed_local_write_failed:${applyErr instanceof Error ? applyErr.message : String(applyErr)}`.slice(0, 110), applyErr);
+      throw new ProviderOutcomeUnknownError(steps.subjectId ?? "unknown", clipRedacted(`provider_call_completed_local_write_failed:${applyErr instanceof Error ? applyErr.message : String(applyErr)}`, 110), applyErr);
     }
   }
 
@@ -952,14 +953,14 @@ export class FinanceService {
       await client.query(
         `UPDATE ${table} SET state = 'draft', submitted_at = NULL, first_submit_attempt_at = NULL, failure_reason = $3, updated_at = now()
          WHERE tenant_id = $1 AND ${idColumn} = $2 AND state = 'submitted'${refGuard}`,
-        [tenantId, id, reason.slice(0, 200)]
+        [tenantId, id, clipRedacted(reason, 200)]
       );
       return;
     }
     const reverted = await client.query(
       `UPDATE ${table} SET state = 'draft', submitted_at = NULL, failure_reason = $3, updated_at = now()
        WHERE tenant_id = $1 AND ${idColumn} = $2 AND state = 'submitted'${refGuard}`,
-      [tenantId, id, `outcome_unknown:${reason}`.slice(0, 200)]
+      [tenantId, id, clipRedacted(`outcome_unknown:${reason}`, 200)]
     );
     // Flagges kun når raden FAKTISK var uferdig: er leverandørsvaret allerede lagret (samtidig gjenopptakelse) finnes det intet ukjent utfall å varsle om.
     if ((reverted.rowCount ?? 0) === 1) await this.appendChainAnomalyFlags(client, tenantId, table, idColumn, id, ["SUBMIT_OUTCOME_UNKNOWN"]);
@@ -1008,7 +1009,7 @@ export class FinanceService {
             [tenantId, paymentIntentId]
           );
         }).catch((cleanupErr) => {
-          console.error(JSON.stringify({ msg: "finance_submit_revert_failed", payment_intent_id: paymentIntentId, error: (cleanupErr as Error).message.slice(0, 120) }));
+          console.error(JSON.stringify({ msg: "finance_submit_revert_failed", payment_intent_id: paymentIntentId, error: redactForLog((cleanupErr as Error).message, 120) }));
         });
         throw err;
       }
@@ -1033,7 +1034,7 @@ export class FinanceService {
       // opprinnelige feilen skjules aldri, den er `cause`). Stripe/Vipps gjenopptas senere med samme Idempotency-Key; Fiken/Neonomics krever avstemming (Fiken-markøren finner bilaget).
       await this.recordUnknownSubmitOutcome(tenantId, memorySpace, paymentIntentId, plan.idempotentAtProvider, "local_write");
       throw new ProviderOutcomeUnknownError(
-        paymentIntentId, `provider_call_completed_local_write_failed:${finalizeErr instanceof Error ? finalizeErr.message : String(finalizeErr)}`.slice(0, 110), finalizeErr
+        paymentIntentId, clipRedacted(`provider_call_completed_local_write_failed:${finalizeErr instanceof Error ? finalizeErr.message : String(finalizeErr)}`, 110), finalizeErr
       );
     }
   }
@@ -1071,7 +1072,7 @@ export class FinanceService {
         actor_person_id: null, metadata: { anomaly_flags: ["SUBMIT_OUTCOME_UNKNOWN"], resubmittable_with_same_key: idempotentAtProvider, cause }
       });
     }).catch((cleanupErr) => {
-      console.error(JSON.stringify({ msg: "finance_submit_revert_failed", payment_intent_id: paymentIntentId, cause, error: (cleanupErr as Error).message.slice(0, 120) }));
+      console.error(JSON.stringify({ msg: "finance_submit_revert_failed", payment_intent_id: paymentIntentId, cause, error: redactForLog((cleanupErr as Error).message, 120) }));
     });
   }
 
@@ -1422,7 +1423,7 @@ export class FinanceService {
           // sitt eget historiske `created`-tidsstempel) pr. definisjon skal
           // vinne over hva som helst lagret tidligere (se JSDoc over).
           sourceEventEpochSeconds: Math.ceil(observedAtMs / 1000),
-          lastPaymentErrorMessage: stripePaymentIntent.last_payment_error?.message?.slice(0, 500) ?? null
+          lastPaymentErrorMessage: typeof stripePaymentIntent.last_payment_error?.message === "string" ? clipRedacted(stripePaymentIntent.last_payment_error.message, 500) : null
         },
         actorPersonId ?? null
       );
@@ -1576,7 +1577,7 @@ export class FinanceService {
         return { status: "processed" as const, eventId: envelope.id };
       } catch (err) {
         await client.query("ROLLBACK TO SAVEPOINT webhook_apply");
-        await client.query(`UPDATE stripe_webhook_events SET status = 'failed_retryable', error_message = $2, processed_at = now() WHERE stripe_event_id = $1`, [envelope.id, (err as Error).message.slice(0, 500)]);
+        await client.query(`UPDATE stripe_webhook_events SET status = 'failed_retryable', error_message = $2, processed_at = now() WHERE stripe_event_id = $1`, [envelope.id, clipRedacted((err as Error).message, 500)]);
         return { status: "failed_retryable" as const, eventId: envelope.id };
       }
     });
@@ -1942,7 +1943,7 @@ export class FinanceService {
         // kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).
         console.error(JSON.stringify({
           msg: "stripe_payment_sync_failed", tenant_id: tenantId, payment_intent_id: paymentIntentId,
-          error: err instanceof Error ? err.message : String(err)
+          error: redactForLog(err instanceof Error ? err.message : String(err), 300)
         }));
         failed++;
       }
@@ -1962,7 +1963,7 @@ export class FinanceService {
       } catch (err) {
         console.error(JSON.stringify({
           msg: "stripe_refund_sync_failed", tenant_id: tenantId, refund_id: refundId,
-          error: err instanceof Error ? err.message : String(err)
+          error: redactForLog(err instanceof Error ? err.message : String(err), 300)
         }));
         failed++;
       }
@@ -2255,7 +2256,7 @@ export class FinanceService {
         return { status: "processed" as const, eventId: envelope.dedupeKey };
       } catch (err) {
         await client.query("ROLLBACK TO SAVEPOINT webhook_apply");
-        await client.query(`UPDATE vipps_webhook_events SET status = 'failed_retryable', error_message = $2, processed_at = now() WHERE dedupe_key = $1`, [envelope.dedupeKey, (err as Error).message.slice(0, 500)]);
+        await client.query(`UPDATE vipps_webhook_events SET status = 'failed_retryable', error_message = $2, processed_at = now() WHERE dedupe_key = $1`, [envelope.dedupeKey, clipRedacted((err as Error).message, 500)]);
         return { status: "failed_retryable" as const, eventId: envelope.dedupeKey };
       }
     });
@@ -2804,7 +2805,7 @@ export class FinanceService {
         // kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).
         console.error(JSON.stringify({
           msg: "vipps_payment_sync_failed", tenant_id: tenantId, payment_intent_id: paymentIntentId,
-          error: err instanceof Error ? err.message : String(err)
+          error: redactForLog(err instanceof Error ? err.message : String(err), 300)
         }));
         failed++;
       }
@@ -3019,7 +3020,7 @@ export class FinanceService {
         return { status: "processed" as const, eventId: envelope.dedupeKey };
       } catch (err) {
         await client.query("ROLLBACK TO SAVEPOINT webhook_apply");
-        await client.query(`UPDATE neonomics_webhook_events SET status = 'failed_retryable', error_message = $2, processed_at = now() WHERE dedupe_key = $1`, [envelope.dedupeKey, (err as Error).message.slice(0, 500)]);
+        await client.query(`UPDATE neonomics_webhook_events SET status = 'failed_retryable', error_message = $2, processed_at = now() WHERE dedupe_key = $1`, [envelope.dedupeKey, clipRedacted((err as Error).message, 500)]);
         return { status: "failed_retryable" as const, eventId: envelope.dedupeKey };
       }
     });
@@ -3119,7 +3120,7 @@ export class FinanceService {
         // kun stillheten var feilen (D-227, samme anti-mønster-klasse som D-218-222).
         console.error(JSON.stringify({
           msg: "neonomics_payment_sync_failed", tenant_id: tenantId, payment_intent_id: paymentIntentId,
-          error: err instanceof Error ? err.message : String(err)
+          error: redactForLog(err instanceof Error ? err.message : String(err), 300)
         }));
         failed++;
       }
