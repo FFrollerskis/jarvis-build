@@ -13,7 +13,6 @@ import {
   empireGrantSigningBytes,
   empirePossessionSigningBytes,
   isCanonicalEntityList,
-  type EmpireGrantPayload,
   type EntityGrantEntry
 } from "./grant.ts";
 import { Ed25519SignatureSchema, IdentifierSchema, compareStrings } from "./identifiers.ts";
