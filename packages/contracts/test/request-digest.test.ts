@@ -212,6 +212,68 @@ describe("avvisning (fail-closed): ingenting som ikke er ren JSON får en digest
     }
   });
 
+  it("DYBDEGRENSEN er presis (fiks-1, K11): nøyaktig REQUEST_DIGEST_MAX_DEPTH nivåer er akseptert og ett nivå til avvises, både for objekter og lister", () => {
+    // `deep(n)`: det innerste objektet ligger på dybde n (parameters selv er dybde 0). `listDeep(n)` under `a`: den innerste listen ligger på dybde n (`a` er dybde 1).
+    const listDeep = (n: number): unknown => { let v: unknown = 1; for (let i = 0; i < n; i += 1) v = [v]; return v; };
+    expect(() => requestDigest({ ...base, parameters: deep(REQUEST_DIGEST_MAX_DEPTH) as Record<string, JsonValue> })).not.toThrow();
+    expect(() => requestDigest({ ...base, parameters: { a: listDeep(REQUEST_DIGEST_MAX_DEPTH) } as Record<string, JsonValue> })).not.toThrow();
+    for (const over of [deep(REQUEST_DIGEST_MAX_DEPTH + 1), { a: listDeep(REQUEST_DIGEST_MAX_DEPTH + 1) }]) {
+      let thrown: unknown;
+      try { requestDigest({ ...base, parameters: over as Record<string, JsonValue> }); } catch (err) { thrown = err; }
+      expect(thrown).toBeInstanceOf(RequestDigestError);
+      expect((thrown as RequestDigestError).code).toBe("too_deep");
+    }
+  });
+
+  it("et DELT, ikke-sykliske barn er lovlig (fiks-1, K13): samme objekt/liste flere steder er ikke en syklus, og digesten er lik den av en kopi uten deling; en ekte syklus er fortsatt `cycle`", () => {
+    const shared = { x: [1, 2], y: { z: "w" } };
+    const sharing = { a: shared, b: shared, c: [shared, shared, [shared]] };
+    const copies = JSON.parse(JSON.stringify(sharing)) as Record<string, JsonValue>;
+    expect(requestDigest({ ...base, parameters: sharing as Record<string, JsonValue> })).toBe(requestDigest({ ...base, parameters: copies }));
+    // Forfedre, ikke «sett før»: samme barn under to søsken er ikke en syklus, men et barn som peker tilbake på en forfader er det.
+    const loop: Record<string, unknown> = { v: 1 };
+    loop["me"] = { back: loop };
+    let thrown: unknown;
+    try { requestDigest({ ...base, parameters: loop as Record<string, JsonValue> }); } catch (err) { thrown = err; }
+    expect((thrown as RequestDigestError).code).toBe("cycle");
+    expect((thrown as RequestDigestError).path).toBe("$.parameters.me.back");
+  });
+
+  it("accessor-ELEMENT i en liste avvises som accessor-egenskap i et objekt (fiks-1, A-L5): getteren leses aldri (heller ikke nøstet); hull, `undefined` og ikke-tellbare elementer/egenskaper er som JSON.stringify", () => {
+    let calls = 0;
+    const getter = (): number => { calls += 1; return 2; };
+    const list: unknown[] = [1, 2, 3];
+    Object.defineProperty(list, 1, { enumerable: true, get: getter });
+    const inner: unknown[] = [0];
+    Object.defineProperty(inner, 0, { enumerable: true, get: getter });
+    const attempts: Array<[Record<string, unknown>, string]> = [[{ a: list }, "$.parameters.a[1]"], [{ a: { b: [inner] } }, "$.parameters.a.b[0][0]"]];
+    for (const [parameters, path] of attempts) {
+      let thrown: unknown;
+      try { requestDigest({ ...base, parameters: parameters as Record<string, JsonValue> }); } catch (err) { thrown = err; }
+      expect(thrown, path).toBeInstanceOf(RequestDigestError);
+      expect((thrown as RequestDigestError).code, path).toBe("unsupported_type");
+      expect((thrown as RequestDigestError).path).toBe(path);
+    }
+    expect(calls).toBe(0);
+    // `toStrictJson`/`canonicalizeStrict` har samme regel (de deler `walk`).
+    expect(() => toStrictJson({ a: list })).toThrow(RequestDigestError);
+    expect(calls).toBe(0);
+    // Et hull har egen kode (ikke en getter-feil), og `undefined` i en liste likeså.
+    for (const bad of [[1, , 3], [1, undefined]]) { // eslint-disable-line no-sparse-arrays
+      let thrown: unknown;
+      try { requestDigest({ ...base, parameters: { a: bad } as Record<string, JsonValue> }); } catch (err) { thrown = err; }
+      expect((thrown as RequestDigestError).code).toBe("undefined_in_array");
+    }
+    // Ikke-tellbare elementer leses (en listeindeks er alltid med i JSON.stringify), og ikke-tellbare objektegenskaper utelates (som JSON.stringify).
+    const hiddenElement: unknown[] = [1];
+    Object.defineProperty(hiddenElement, 0, { value: 7, enumerable: false });
+    const hiddenProperty: Record<string, unknown> = { v: 2 };
+    Object.defineProperty(hiddenProperty, "h", { value: 1, enumerable: false });
+    expect(canonicalizeStrict({ a: hiddenElement })).toBe(canonicalStringify(JSON.parse(JSON.stringify({ a: hiddenElement })) as JsonValue));
+    expect(canonicalizeStrict({ a: hiddenElement })).toBe('{"a":[7]}');
+    expect(canonicalizeStrict(hiddenProperty)).toBe('{"v":2}');
+  });
+
   it("parameters må være et rent objekt (ikke liste, null, tekst, tall, Map, Date, klasseinstans): kode `not_plain_object` med sti `$.parameters` (nøstede ikke-rene verdier har `unsupported_type`)", () => {
     class Holder { a = 1; }
     for (const bad of [[1], null, "x", 5, new Map(), new Date(0), new Holder(), undefined]) {

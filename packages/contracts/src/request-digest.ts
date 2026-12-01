@@ -23,7 +23,7 @@ import { canonicalStringify } from "./canonical.ts";
  * Samme valg som RFC 8785 (JCS). Konsekvens: en gjentakelse med de SAMME bytene gir alltid samme digest; en omkodet gjentakelse (annen normaliseringsform) avvises som ulik nyttelast (fail-closed).
  *
  * AVVISNING (fail-closed, `RequestDigestError`): NaN/±Infinity, sykliske strukturer, dybde over `REQUEST_DIGEST_MAX_DEPTH`, bigint/symbol/funksjon, ikke-rene objekter (Date, Map, Set, klasseinstanser),
- * accessor-egenskaper (en getter kunne gitt ulike svar ved digest og ved utførelse), symbolnøkler, `undefined`/hull i lister og ensomme surrogater (kan ikke representeres i UTF-8 og dermed ikke
+ * accessor-egenskaper og accessor-elementer i lister (en getter kunne gitt ulike svar ved digest og ved utførelse), symbolnøkler, `undefined`/hull i lister og ensomme surrogater (kan ikke representeres i UTF-8 og dermed ikke
  * hos en annen implementasjon). En `undefined`-EGENSKAP utelates (som `JSON.stringify` gjør). Feilen bærer en kode og en sti, aldri verdien.
  */
 
@@ -87,8 +87,12 @@ function walk(value: unknown, path: string, depth: number, ancestors: Set<object
       const out: JsonValue[] = [];
       for (let i = 0; i < node.length; i += 1) {
         const at = `${path}[${i}]`;
-        if (!(i in node)) return fail("undefined_in_array", at);
-        const element: unknown = (node as unknown[])[i];
+        // Samme regel som for objekter (fiks-1, A-L5): ALDRI les en getter (den kunne gitt ulike svar ved digest og ved utførelse). `getOwnPropertyDescriptor` ser også hull (ingen egen egenskap),
+        // og leser verdien uten å kjøre kode. Et ikke-tellbart element leses som `JSON.stringify` gjør (en listeindeks er alltid med).
+        const descriptor = Object.getOwnPropertyDescriptor(node, i);
+        if (descriptor === undefined) return fail("undefined_in_array", at);
+        if (!("value" in descriptor)) return fail("unsupported_type", at);
+        const element: unknown = descriptor.value;
         if (element === undefined) return fail("undefined_in_array", at);
         out.push(walk(element, at, depth + 1, ancestors));
       }
