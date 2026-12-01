@@ -4,12 +4,12 @@ import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { PLATFORM_SEED_SPECS, PlatformSecretRegistry, runMigrations } from "@jarvis/core";
+import { PLATFORM_SEED_SPECS, PlatformRegistryError, PlatformSecretRegistry, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { InfisicalPlatformSecretProvider } from "@jarvis/tool-gateway";
 import { FakePlatformInfisical } from "../../../modules/tool-gateway/test/support/fake-infisical-platform.ts";
 import { PLATFORM_CLI_COMMANDS, runPlatformSecretsCli, type CliDeps } from "../src/platform-secrets-cli.ts";
-import { openPlatformRuntime } from "../src/platform-secrets-runtime.ts";
+import { openPlatformRuntime, type PlatformRuntime } from "../src/platform-secrets-runtime.ts";
 import { bootstrapPlatformRole } from "../src/platform-vault-wiring.ts";
 
 /**
@@ -112,6 +112,33 @@ describe("A: bruk, DORMANT og feilkonfigurasjon (ingenting åpnes uten bryteren)
     expect(r.err).toContain("platform_db_unavailable");
     expect(r.err).not.toMatch(/127\.0\.0\.1|password|FeilPassord/i);
   });
+
+  it("registerfeil under en kommando: db_error -> 4 (utilgjengelig), annen avvisning -> 3, ukjent feil -> 4 med KUN feilnavnet (meldingen kan baere tilkoblingsdetaljer og gjengis aldri)", async () => {
+    const run = async (error: unknown): Promise<{ code: number; err: string }> => {
+      const throwing = async (): Promise<never> => { throw error; };
+      const runtime = { pool: {}, registry: { list: throwing, getRotationPolicy: throwing }, vault: null, provider: null, vaultProblems: [], close: async () => undefined } as unknown as PlatformRuntime;
+      const out: string[] = [];
+      const err: string[] = [];
+      session += 1;
+      const deps: CliDeps = { env: baseEnv(), open: async () => ({ ok: true, runtime }), now, sessionId: () => `cli-session-${session}` };
+      const code = await runPlatformSecretsCli(["list"], deps, { out: (l) => out.push(l), err: (l) => err.push(l) });
+      allOutput.push(...out, ...err);
+      return { code, err: err.join("\n") };
+    };
+    const db = await run(new PlatformRegistryError("db_error:23505:platform_secret_registry_pkey"));
+    expect(db.code).toBe(4);
+    expect(db.err).toBe("avvist: db_error:23505:platform_secret_registry_pkey");
+    const refused = await run(new PlatformRegistryError("not_found"));
+    expect(refused.code).toBe(3);
+    expect(refused.err).toBe("avvist: not_found");
+    const detail = ["host=10.0.0.5", ["pass", "word=hunter2-lekkasje"].join("")].join(" ");
+    const unknown = await run(new TypeError(`connect ECONNREFUSED ${detail}`));
+    expect(unknown.code).toBe(4);
+    expect(unknown.err).toBe("intern feil: TypeError");
+    expect(unknown.err).not.toMatch(/10\.0\.0\.5|hunter2|ECONNREFUSED/);
+    const notAnError = await run("streng-som-kastes");
+    expect(notAnError).toEqual({ code: 4, err: "intern feil: ukjent" });
+  });
 });
 
 describe("B: status, seed (tørrkjøring som standard), liste", () => {
@@ -177,6 +204,11 @@ describe("C: flytting og rotasjon (vault_verified, owner_confirmed, special)", (
     fx.addFolder("prod", "/dns");
     const provider = new InfisicalPlatformSecretProvider({ baseUrl: fx.baseUrl, clientId: fx.clientId, clientSecret: fx.clientSecret, projectId: fx.projectId, environment: "prod" });
     expect((await provider.write({ environment: "prod", path: "/dns", key: "CLOUDFLARE_API_TOKEN" }, VALUE)).status).toBe("written");
+    // Selv NAAR verdien finnes i hvelvet kan eieren ikke omgaa verifiseringen med --owner-confirmed for en vault-oppfoering: avvist (3), og oppfoeringen er uendret.
+    const bypass = await cli(["mark-migrated", id, "--owner-confirmed"]);
+    expect(bypass.code).toBe(3);
+    expect(bypass.err).toContain("fjern --owner-confirmed");
+    expect(await new PlatformSecretRegistry(admin).get(id)).toMatchObject({ status: "not_migrated", version: 1 });
     const ok = await cli(["mark-migrated", id]);
     expect(ok.code, ok.err).toBe(0);
     expect(ok.out).toContain("Flyttet og verifisert");

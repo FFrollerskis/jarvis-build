@@ -336,6 +336,27 @@ describe("syncRotationStatus + rotasjonspolicy (konfigurerbar, kun stramming)", 
     expect((await registry.get(ok.platform_secret_id))?.status).toBe("active");
   });
 
+  it("kalendersvepet roerer KUN aktive oppforinger: en hendelsesforfalt (rotation_due) beholder aarsak og versjon, og not_migrated/retired roeres ikke (ingen ny revisjon, ikke i listen over endrede)", async () => {
+    const ev = await registerActive({ platform_secret_id: "prod.syn-event", vault_key: "SYN_EVENT", risk_class: "D" }, 5);
+    await registry.requireRotation(ev.platform_secret_id, "leak_suspected", OWNER);
+    const eventBefore = await registry.get(ev.platform_secret_id);
+    expect(eventBefore).toMatchObject({ status: "rotation_due", rotation_due_reason: "leak_suspected", version: 2 });
+    const pending = (await registry.register(input({ platform_secret_id: "prod.syn-pending", vault_key: "SYN_PENDING" }), OWNER)).entry;
+    const retired = await registerActive({ platform_secret_id: "prod.syn-retired", vault_key: "SYN_RETIRED", risk_class: "D" }, 400);
+    await registry.retire(retired.platform_secret_id, OWNER, "decommissioned");
+    const before = { pending: await registry.get(pending.platform_secret_id), retired: await registry.get(retired.platform_secret_id) };
+    const auditCount = async (): Promise<number> => Number(((await admin.query("SELECT count(*) AS n FROM platform_secret_audit")).rows[0] as { n: string }).n);
+    const auditBefore = await auditCount();
+    const changed = await registry.syncRotationStatus(SYSTEM);
+    for (const id of [ev.platform_secret_id, pending.platform_secret_id, retired.platform_secret_id]) expect(changed, id).not.toContain(id);
+    expect(await registry.get(ev.platform_secret_id)).toEqual(eventBefore);
+    expect(await registry.get(pending.platform_secret_id)).toEqual(before.pending);
+    expect(await registry.get(retired.platform_secret_id)).toEqual(before.retired);
+    // revisjonen vokste kun med det svepet faktisk endret (andre aktive oppforinger fra tidligere tester kan ha forfalt): ingen rad for disse tre
+    expect(await auditCount()).toBe(auditBefore + changed.length);
+    expect((await auditRows(ev.platform_secret_id)).filter((r) => r.reason_code === "max_age")).toEqual([]);
+  });
+
   it("policytabellen kan stramme (A til 100: en 120 dager gammel A-hemmelighet forfaller), ikke lempe over planen, og endringen revideres; get gir planens verdier som standard", async () => {
     expect(await registry.getRotationPolicy()).toEqual({ A: 365, B: 180, C: 90, D: 30 });
     const e = await registerActive({ platform_secret_id: "prod.pol-a", vault_key: "POL_A", risk_class: "A" }, 120);
