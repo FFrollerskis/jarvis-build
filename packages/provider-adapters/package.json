@@ -3,11 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Modell-leverandoerer bak felles adapter: Anthropic, OpenAI, Ollama (lokal) og skriptet testadapter",
+  "description": "Modell-leverandoerer bak felles adapter: Anthropic, OpenAI, Ollama (lokal) og skriptet testadapter, pluss den generiske OIDC-identitetsleverandoeren (IdentityProviderAdapter)",
   "exports": {
     ".": "./src/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@jarvis/contracts": "workspace:*"
   }
 }

@@ -1123,7 +1123,11 @@ importers:
         specifier: ^3.25.76
         version: 3.25.76
 
-  packages/provider-adapters: {}
+  packages/provider-adapters:
+    dependencies:
+      '@jarvis/contracts':
+        specifier: workspace:*
+        version: link:../contracts
 
 packages:
 
