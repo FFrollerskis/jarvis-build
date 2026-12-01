@@ -350,6 +350,12 @@ export interface ToolInvocationContext {
    * (en leverandør-side dobbeltkommando hindres da også utenfor Jarvis' ledger). Settes KUN av gatewayen fra `request.idempotency_key`, aldri fra `parameters`. Mangler for kall uten nøkkel (klasse A).
    */
   idempotency_key?: string;
+  /**
+   * WP-AUTH2a (N-2): modusen til klasse C-pipelinen når DETTE mutasjonskallet kjøres av den (en klasse C-handling med adapter, modus `observe`/`enforce`). Settes KUN av gatewayen, KUN på mutasjonskallet og KUN når pipelinen er i bruk,
+   * aldri fra `parameters`; mangler helt med flagget AV (og for alle kall utenfor pipelinen: konteksten er da nøyaktig som på main). En transport som har en egen, pipeline-avhengig oppførsel (i dag: `GithubTransport.create_pr`, 422-oppslaget fra B-L3)
+   * kjører den KUN når feltet er satt, så flagg AV er atferdslikt main også i transporten.
+   */
+  classCPipeline?: "observe" | "enforce";
 }
 
 /**
@@ -1257,10 +1263,12 @@ export class ToolGateway {
     // `execute()`-kall (eksekutiv/komposisjoner) kan ikke tømme poolen og deadlocke.
     let external: { external_id?: string; data?: JsonValue } = {};
     let failure: { message: string; timedOut: boolean } | undefined;
+    // WP-AUTH2a (N-2): KUN mutasjonskallet fra klasse C-pipelinen bærer modusen (`classCPipeline`) til transporten; med flagget AV (og for alle kall utenfor pipelinen) er det SAMME kontekstobjekt som før (atferdslikt main).
+    const mutationContext: ToolInvocationContext = classCRun === null ? invocationContext : { ...invocationContext, classCPipeline: classCRun.mode };
     try {
       // WP-K (D-471, JARVIS-018): tidsavbruddet AVBRYTER nå selve forespørselen (signal til transporten + ambient kontekst) - ikke bare løftet.
       external = await withTimeout(
-        (signal) => invokeWithCallSignal(definition.transport, request.action, request.parameters, credential, invocationContext, signal),
+        (signal) => invokeWithCallSignal(definition.transport, request.action, request.parameters, credential, mutationContext, signal),
         definition.timeout_ms
       );
     } catch (err) {

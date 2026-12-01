@@ -183,14 +183,21 @@ describe("B-L2: GitHub-former transporten godtar blokkeres ikke av adapteren", (
   });
 });
 
-describe("B-L3: idempotent PR-treff avhenger IKKE av ordlyden i 422-meldingen (dokumentert form, gammel form og ugjenkjennelig form)", () => {
+describe("B-L3: idempotent PR-treff avhenger IKKE av ordlyden i 422-meldingen (dokumentert form, gammel form og ugjenkjennelig form) - MED klasse C-pipelinen; flagg AV er main (N-2)", () => {
   for (const style of ["documented", "legacy", "opaque"] as const) {
     for (const mode of ["off", "observe", "enforce"] as const) {
-      it(`${style} / ${mode}: en åpen PR for samme head/base gir et idempotent treff (created:false), ingen duplikat-PR`, async () => {
+      it(`${style} / ${mode}: ${mode === "off" && style !== "legacy" ? "flagg AV er main: kun den gamle formen gjenkjennes, ellers en uendret 422 uten oppslag" : "en åpen PR for samme head/base gir et idempotent treff (created:false), ingen duplikat-PR"}`, async () => {
         github.duplicateStyle = style;
         github.prs.push({ number: 5, title: "Annen tittel", state: "open", draft: false, head: "feature/x", base: "main", merged: false, body: null });
         const w = await mark();
         const res = await rig(mode).run("github", "create_pr", PR);
+        if (mode === "off" && style !== "legacy") {
+          // N-2: uten pipelinen kjører main sin kode ordrett (regex mot `message`, ingen oppslag): den dokumenterte og den ugjenkjennelige formen er en vanlig 422
+          expect(res).toEqual({ ok: false, reason: "tool_failed:github_api_error_422:Validation Failed" });
+          expect(github.requests.some((q) => q.startsWith("GET /pulls?state=open"))).toBe(false);
+          expect(github.prs).toHaveLength(1);
+          return;
+        }
         expect(res).toMatchObject({ ok: true, external_id: "5" });
         expect(github.prs).toHaveLength(1);
         if (mode === "enforce") expect(await lastClassC(w)).toMatchObject({ verdict: "verified", rollback: { kind: "none" } });
@@ -198,22 +205,27 @@ describe("B-L3: idempotent PR-treff avhenger IKKE av ordlyden i 422-meldingen (d
     }
   }
 
-  it("en 422 som IKKE er et duplikat (head finnes ikke): den opprinnelige feilen rekastes uendret, også når oppslaget selv feiler - og ingenting opprettes", async () => {
+  it("en 422 som IKKE er et duplikat (head finnes ikke): den opprinnelige feilen rekastes uendret, også når oppslaget selv feiler - og ingenting opprettes (flagg AV og enforce)", async () => {
     github.forkBranches.clear();
     const off = await rig("off").run("github", "create_pr", { ...PR, branch: "forkeier:finnes-ikke" });
     expect(off).toEqual({ ok: false, reason: "tool_failed:github_api_error_422:Validation Failed" });
+    expect(github.requests.some((q) => q.startsWith("GET /pulls?state=open"))).toBe(false); // flagg AV: main slår ikke opp
+    const lookupsBefore = github.requests.filter((q) => q.startsWith("GET /pulls?state=open&head=")).length;
     github.failures.set("GET /pulls?state=open&head=", 403); // oppslaget feiler også: den opprinnelige 422 er fortsatt svaret
-    const failingLookup = await rig("off").run("github", "create_pr", { ...PR, branch: "forkeier:finnes-ikke" });
+    const failingLookup = await rig("enforce").run("github", "create_pr", { ...PR, branch: "forkeier:finnes-ikke" });
     expect(failingLookup).toEqual({ ok: false, reason: "tool_failed:github_api_error_422:Validation Failed" });
+    expect(github.requests.filter((q) => q.startsWith("GET /pulls?state=open&head=")).length).toBeGreaterThan(lookupsBefore); // enforce slo opp (og oppslaget feilet)
     expect(github.prs).toHaveLength(0);
   });
 
-  it("duplikat der oppslaget feiler: feilen fra oppslaget (ikke en stille suksess) - samme oppførsel som før for gjenkjente duplikater", async () => {
+  it("duplikat der oppslaget feiler: feilen fra oppslaget (ikke en stille suksess) - samme oppførsel som før for gjenkjente duplikater (pipelinen; flagg AV gir main sin 422 uten oppslag)", async () => {
     github.prs.push({ number: 5, title: "x", state: "open", draft: false, head: "feature/x", base: "main", merged: false, body: null });
     github.failures.set("GET /pulls?state=open&head=", 403);
-    const res = await rig("off").run("github", "create_pr", PR);
+    const res = await rig("enforce").run("github", "create_pr", PR);
     expect(res.ok).toBe(false);
     expect((res as { reason: string }).reason).toContain("github_api_error_403");
+    const off = await rig("off").run("github", "create_pr", PR);
+    expect(off).toEqual({ ok: false, reason: "tool_failed:github_api_error_422:Validation Failed" });
   });
 
   it("en LUKKET PR for samme head/base er ikke et duplikat og ikke et idempotent treff: en ny PR opprettes", async () => {

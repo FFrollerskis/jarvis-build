@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { ClassCAdapter, ToolResult } from "@jarvis/tool-gateway";
+import type { JsonValue } from "@jarvis/contracts";
+import type { ClassCAdapter, ToolInvocationContext, ToolResult } from "@jarvis/tool-gateway";
+import { HARNESS_IDENTITY } from "./support/class-c-baseline-harness.ts";
 import { startClassCTestDb, type ClassCTestDb } from "./support/class-c-test-db.ts";
 import { auditSince, classC, ledgerRow, makeRig, mark, stateAdapter, type Rig } from "./support/class-c-state-rig.ts";
 import { EXOTIC_SHAPES, INNER_MARKER, describeThrown, thrower, type ExoticShape } from "./support/class-c-exotic-throws.ts";
@@ -121,4 +123,64 @@ describe("N-1 (gateway): samme nøkkel på nytt etter en uverifisert handling gi
       expect(mutateCalls(r)).toBe(1);
     });
   }
+});
+
+/** Fanger konteksten (4. argument) hvert transportkall fikk fra gatewayen. */
+function captureContexts(r: Rig): Array<{ action: string; context: Record<string, unknown> | undefined }> {
+  const seen: Array<{ action: string; context: Record<string, unknown> | undefined }> = [];
+  const original = r.store.invoke.bind(r.store);
+  r.store.invoke = async (action: string, parameters: Record<string, JsonValue>, _credential?: string, context?: ToolInvocationContext) => {
+    seen.push({ action, context: context === undefined ? undefined : { ...context } });
+    return original(action, parameters);
+  };
+  return seen;
+}
+
+describe("N-2 (gateway): `classCPipeline` i konteksten bæres KUN av mutasjonskallet fra klasse C-pipelinen (flagg AV: nøyaktig main sin kontekst)", () => {
+  it("flagg AV (ingen option og modus off): mutasjonens kontekst har INGEN `classCPipeline`-nøkkel og de samme nøklene som uten pipeline-kode", async () => {
+    const keysOf = async (mode: "absent" | "off"): Promise<string[]> => {
+      const r = makeRig(db, mode);
+      const seen = captureContexts(r);
+      expect((await r.run(undefined, nextKey(`ctx-${mode}`))).ok).toBe(true);
+      const mutate = seen.find((s) => s.action === "mutate")!;
+      expect("classCPipeline" in (mutate.context ?? {})).toBe(false);
+      return Object.keys(mutate.context ?? {}).sort();
+    };
+    const absent = await keysOf("absent");
+    expect(absent).toEqual(["idempotency_key", "identity"]);
+    expect(await keysOf("off")).toEqual(absent);
+  });
+
+  for (const mode of ["observe", "enforce"] as const) {
+    it(`${mode}: mutasjonen bærer classCPipeline=${mode} (og ellers samme nøkler); lesingene (preflight og readback) bærer den IKKE`, async () => {
+      const r = makeRig(db, mode);
+      const seen = captureContexts(r);
+      expect((await r.run(undefined, nextKey(`ctx-${mode}`))).ok).toBe(true);
+      expect(seen.map((s) => s.action)).toEqual(["read_state", "mutate", "read_state"]);
+      const [pre, mutate, post] = seen;
+      expect(mutate?.context?.["classCPipeline"]).toBe(mode);
+      expect(Object.keys(mutate?.context ?? {}).sort()).toEqual(["classCPipeline", "idempotency_key", "identity"]);
+      expect("classCPipeline" in (pre?.context ?? {})).toBe(false);
+      expect("classCPipeline" in (post?.context ?? {})).toBe(false);
+    });
+
+    it(`${mode}: en handling pipelinen ikke engasjerer (klasse B, eller ingen adapter) bærer ikke feltet`, async () => {
+      for (const options of [{ defClass: "B" as const }, { adapters: [] as ClassCAdapter[] }]) {
+        const r = makeRig(db, mode, options);
+        const seen = captureContexts(r);
+        expect((await r.run(undefined, nextKey(`ctx-none-${mode}`))).ok, JSON.stringify(Object.keys(options))).toBe(true);
+        const mutate = seen.find((s) => s.action === "mutate")!;
+        expect("classCPipeline" in (mutate.context ?? {})).toBe(false);
+      }
+    });
+  }
+
+  it("feltet kan ikke settes fra parameterne: en parameter med samme navn når transporten som PARAMETER, men aldri i konteksten (også i enforce)", async () => {
+    const r = makeRig(db, "enforce");
+    const seen = captureContexts(r);
+    const res = await r.gw.execute({ identity: HARNESS_IDENTITY, tool_id: "gen-c", action: "read_state", parameters: { classCPipeline: "enforce" } });
+    expect(res.ok).toBe(true);
+    expect(seen).toHaveLength(1);
+    expect("classCPipeline" in (seen[0]?.context ?? {})).toBe(false);
+  });
 });
