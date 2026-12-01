@@ -286,12 +286,37 @@ function reasonCode(raw: string, max = 60): string {
   return raw.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, max);
 }
 
+/** N-1: den faste koden for en kastet verdi som ikke lar seg lese (kast under lesing eller koersjon). Ren kode, aldri tekst fra selve verdien. */
+const UNREADABLE_ERROR = "unreadable_error";
+
+/**
+ * N-1: TEKSTEN i en kastet verdi. TOTAL: kaster aldri, uansett hva som ble kastet (`Object.create(null)`, en `Error` med ikke-streng `message`, en getter, `toString` eller Proxy-felle som kaster, symbol, BigInt, `null`, `undefined`).
+ * En `Error` med streng-`message` gir meldingen (uendret fra før); alt annet går gjennom `String()`. Lar verdien seg ikke lese, er svaret den faste koden `UNREADABLE_ERROR`: teksten i feilen som selve lesingen kaster
+ * brukes ALDRI (den kommer fra en verdi vi ikke kan stole på og kan inneholde hva som helst). Både `errorCode` og lesefeilene i `runReads` bruker denne, så ingen `catch`-gren kan kaste ut av `preflight()`/`verify()`.
+ */
+function thrownText(err: unknown): string {
+  try {
+    if (err instanceof Error) {
+      const message: unknown = err.message;
+      if (typeof message === "string") return message;
+    }
+    return String(err);
+  } catch {
+    return UNREADABLE_ERROR;
+  }
+}
+
 /**
  * Feilkode fra en leverandør- eller adapterfeil. Teksten SKANNES FØR tegnsettfilteret (`redactVendorText`): `reasonCode` gjør blanke til «_», og «_» er et ordtegn som knuser `\b`-forankringen i hemmelighetsmønstrene
  * (`token ghp_...` -> `token_ghp_...` slapp gjennom usladdet). Uten dette kunne en leverandørfeil som siterer et token havne i leseloggen, i `reason` til kalleren og i audit.
+ * N-1: TOTAL (se `thrownText`): en kastet verdi gir alltid en kodet streng (`[A-Za-z0-9_:.-]`), aldri et kast. Et kast her etter en utført mutasjon ville latt ledger-raden stå som `reserved` uten audit-rad (samme skadeklasse som A-F2).
  */
 function errorCode(err: unknown): string {
-  return reasonCode(redactVendorText(err instanceof Error ? err.message : String(err), 160));
+  try {
+    return reasonCode(redactVendorText(thrownText(err), 160));
+  } catch {
+    return UNREADABLE_ERROR;
+  }
 }
 
 /**
@@ -325,6 +350,15 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => valu
 class RollbackInvalid extends Error {
   constructor(readonly code: string) {
     super(`rollback_invalid:${code}`);
+  }
+}
+
+/** N-1: stabil kode for en kastet verdi fra `rollback()`. TOTAL: `instanceof` på en Proxy med `getPrototypeOf`-felle kaster, og et kast i `catch`-grenen til `buildRollback` ville kastet ut av `verify()` etter en utført mutasjon. */
+function rollbackInvalidCode(err: unknown): string {
+  try {
+    return err instanceof RollbackInvalid ? err.code : "threw";
+  } catch {
+    return "threw";
   }
 }
 
@@ -486,7 +520,8 @@ export class ClassCRun {
         reads[spec.id] = { ok: true, data: res.data ?? null, external_id: res.external_id ?? null };
         log.push({ id: spec.id, action: spec.action, ok: true });
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        // N-1: `thrownText`/`errorCode` er totale - en lesefunksjon som kaster en eksotisk verdi er en vanlig lesefeil (`read_failed`), aldri et kast ut av pipelinen.
+        const message = thrownText(err);
         const code = errorCode(err);
         reads[spec.id] = { ok: false, error: code, timed_out: message === "tool_timeout", not_found: isNotFoundError(message) };
         log.push({ id: spec.id, action: spec.action, ok: false, error: code });
@@ -692,7 +727,7 @@ export class ClassCRun {
         ? { kind: "manual", steps: [], note: "Ingen før-tilstand ble lest; undersøk leverandørens historikk før noe rettes." }
         : validateRollbackDraft(this.adapter.rollback(parameters, mutation, this.beforeRaw, this.afterRaw));
     } catch (err) {
-      invalid = err instanceof RollbackInvalid ? err.code : "threw";
+      invalid = rollbackInvalidCode(err);
       draft = UNCOMPUTABLE_PLAN;
     }
     try {
