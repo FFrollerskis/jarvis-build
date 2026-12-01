@@ -11,6 +11,7 @@ import {
   EventTypeRegistry,
   EventTypeRegistryError,
   JSON_MAX_DEPTH,
+  JSON_MAX_NODES,
   LEGACY_PAYLOAD_MAX_BYTES,
   LEGACY_PAYLOAD_MAX_KEYS,
   RETENTION_CLASSES,
@@ -306,6 +307,12 @@ describe("legacy- og external-nyttelaster: begrenset JSON-objekt", () => {
     delete sparse[1];
     expect(isBoundedJsonObject({ a: sparse })).toBe(false); // hull i matrise
     expect(isBoundedJsonObject({ a: [1, "x", null, true, { b: [] }] })).toBe(true);
+  });
+
+  it("nodegrensen er EKSAKT: akkurat JSON_MAX_NODES noder godtas og én til avvises (mutant E08: en grense som er for høy slipper gjennom)", () => {
+    // rot (1) + matrise (1) + elementer: JSON_MAX_NODES - 2 elementer gir akkurat JSON_MAX_NODES noder
+    expect(isBoundedJsonObject({ a: new Array<number>(JSON_MAX_NODES - 2).fill(0) })).toBe(true);
+    expect(isBoundedJsonObject({ a: new Array<number>(JSON_MAX_NODES - 1).fill(0) })).toBe(false);
   });
 
   it("lagringsbar tekst: NUL og enslige surrogathalvdeler avvises i verdier OG nøkler (Postgres jsonb ville gitt en rå databasefeil som forgifter kallerens transaksjon); gyldige surrogatpar og vanlig Unicode godtas", () => {

@@ -852,6 +852,8 @@ describe("K8 (e): gift: blokkert, aldri auto-hopp; eneste vei forbi er en ekspli
     for (const reason of ["", "   ", "x".repeat(501), 5 as unknown as string, `ny${String.fromCharCode(0)}linje`]) expect((await failure(skipBlockedEvent(db.appPool, t.tenant, "alpha", { ...input, reason }))).reason, JSON.stringify(reason)).toBe("invalid_argument");
     for (const event_id of ["", "ikke-uuid", 5 as unknown as string]) expect((await failure(skipBlockedEvent(db.appPool, t.tenant, "alpha", { ...input, event_id }))).reason, JSON.stringify(event_id)).toBe("invalid_argument");
     expect((await failure(skipBlockedEvent(db.appPool, t.tenant, "alpha", { ...input, actor: { tenant_id: t.tenant, person_id: "" } }))).reason).toBe("invalid_argument");
+    // et skip skal ha en ANSVARLIG aktør: «system» (som revisjonen merker som en systemhandling) er ikke en person (mutant K33)
+    expect((await failure(skipBlockedEvent(db.appPool, t.tenant, "alpha", { ...input, actor: { tenant_id: t.tenant, person_id: "system" } }))).reason).toBe("invalid_argument");
     // en aktør fra en ANNEN tenant kan ikke skippe (CROSS_TENANT_ESCAPE)
     expect(await failure(skipBlockedEvent(db.appPool, t.tenant, "alpha", { ...input, actor: actorOf(other) }))).toMatchObject({ reason: "actor_tenant_mismatch", code: "SECURITY.CROSS_TENANT_ESCAPE" });
     // ingenting av dette flyttet noe
@@ -873,6 +875,25 @@ describe("K8 (e): gift: blokkert, aldri auto-hopp; eneste vei forbi er en ekspli
     expect(seen).toEqual([ids[0], ids[1], ids[3], ids[4]]);
     const beta = await drain(t, "beta");
     expect(idsOf(beta)).toEqual(ids);
+  });
+
+  it("skip er bundet til BÅDE den blokkerte og den NESTE hendelsen: en manipulert markør (blokkert på en annen hendelse enn den neste) gir blocked_event_not_next uansett hvilken av dem som navngis, og markøren står (mutantene K11/K12b)", async () => {
+    const t = await freshTenant();
+    const ids = await appendMany(t, 4);
+    const failFirst: OutboxHandler = async (e) => {
+      if (e.envelope.event_id === ids[0]) throw new Error("x");
+    };
+    expect(await consume(t, "alpha", failFirst)).toMatchObject({ outcome: "blocked", blocked: { event_id: ids[0] } });
+    // manipuler markøren: den sier blokkert på hendelse 3, men neste hendelse er fortsatt hendelse 1
+    await db.adminPool.query("UPDATE event_consumer_cursors SET blocked_event_id = $3::uuid WHERE tenant_id = $1 AND consumer_id = $2", [t.tenant, "alpha", ids[2]]);
+    const before = await adminCursor(t, "alpha");
+    const input = { reason: "manipulert markør", actor: actorOf(t) };
+    // (1) navngi den NESTE hendelsen: markøren sier at noe annet er blokkert
+    expect(await failure(skipBlockedEvent(db.appPool, t.tenant, "alpha", { ...input, event_id: ids[0] as string }))).toMatchObject({ reason: "blocked_event_not_next", code: "DB_DATA.STALE_DATA" });
+    // (2) navngi hendelsen markøren sier er blokkert: den er ikke den neste
+    expect(await failure(skipBlockedEvent(db.appPool, t.tenant, "alpha", { ...input, event_id: ids[2] as string }))).toMatchObject({ reason: "blocked_event_not_next", code: "DB_DATA.STALE_DATA" });
+    expect(await adminCursor(t, "alpha")).toEqual(before);
+    expect(await audits(t, "event.consumer_skipped")).toHaveLength(0);
   });
 
   it("feilklassen er et BEGRENSET token: feilmeldingen (som kan bære hemmeligheter) lagres aldri; kode/navn brukes, et hemmelighetsformet token erstattes, ikke-feil gir unknown_error", async () => {
@@ -1109,6 +1130,36 @@ describe("restore-fare: xid-tellerne nullstilles av en logisk restore (pg_dump/p
     expect(await failure(consume(t, "alpha", handler))).toMatchObject({ reason: "xid_horizon_regression", code: "DB_DATA.CORRUPT_DATA" });
     expect(seen).toEqual([]);
     expect(idsOf(await drain(healthy, "alpha"))).toEqual(healthyIds);
+
+    // OPPSKRIFTEN (runbook §6): normaliser radene som superbruker i én transaksjon (append-only-utløseren slås av midlertidig), og konsumenten leverer alt, også raden som var «fra fremtiden»
+    const fix = await db.connect("admin");
+    try {
+      await fix.query("BEGIN");
+      await fix.query("ALTER TABLE events DISABLE TRIGGER events_append_only");
+      await fix.query("UPDATE events SET tx_id = pg_current_xact_id() WHERE tx_id >= pg_snapshot_xmax(pg_current_snapshot())");
+      await fix.query("ALTER TABLE events ENABLE TRIGGER events_append_only");
+      await fix.query("COMMIT");
+    } finally {
+      await fix.end();
+    }
+    const recovered = collect();
+    expect(await consume(t, "alpha", recovered.handler)).toMatchObject({ outcome: "drained", delivered: 3 });
+    expect(recovered.seen.map((e) => e.envelope.dedupe_key)).toContain("future-row");
+    // append-only er aktiv igjen etter oppskriften
+    await expect(db.appPool.query("UPDATE events SET type = 'x'")).rejects.toThrow();
+  });
+
+  it("OPPSKRIFTEN «rebase» (runbook §6): en markør fra fremtiden settes til posisjonen til siste leverte hendelse i den nye nummereringen, og levering fortsetter etter den (ingenting gjentas, ingenting hoppes over)", async () => {
+    const t = await freshTenant();
+    const ids = await appendMany(t, 5);
+    const first = collect();
+    await consume(t, "alpha", first.handler, { limit: 2 });
+    await db.adminPool.query("UPDATE event_consumer_cursors SET last_tx = '999999999999'::xid8, last_seq = 777 WHERE tenant_id = $1 AND consumer_id = 'alpha'", [t.tenant]);
+    expect((await failure(consume(t, "alpha", first.handler))).reason).toBe("xid_horizon_regression");
+    await db.adminPool.query("UPDATE event_consumer_cursors c SET last_tx = e.tx_id, last_seq = e.seq FROM events e WHERE e.event_id = $3 AND e.tenant_id = c.tenant_id AND c.tenant_id = $1 AND c.consumer_id = $2", [t.tenant, "alpha", ids[1]]);
+    const rest = collect();
+    expect(await consume(t, "alpha", rest.handler)).toMatchObject({ outcome: "drained", delivered: 3 });
+    expect(idsOf(rest.seen)).toEqual(ids.slice(2));
   });
 
   it("en normal markør er aldri «fra fremtiden»: last_tx er alltid under xmax (xid-teller vokser monotont), også etter mange leveringer", async () => {
