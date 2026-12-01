@@ -80,6 +80,33 @@ export function assertValidNow(now: Date): number {
   return ms;
 }
 
+/** Hoeyeste antall tegn av en bygger-/kilde-styrt tekst som ekkoes i en feilmelding eller et funn. */
+export const MAX_ECHO_CHARS = 40;
+
+/**
+ * Gjoer en bygger- eller kilde-styrt tekst (en noekkel i en ubetrodd JSON-pakke) trygg aa ekkoe i et funn, en feilmelding eller en logg (A-L8): kun bokstaver, tall og `_ . : / @ + -` beholdes
+ * (alt annet blir `?`: ingen linjeskift, kontrolltegn, usynlige tegn eller setninger), og teksten kuttes til 40 tegn med `...` (en feilmelding kan ikke baere en lang instruks eller en hemmelighet
+ * fra ubetrodd innhold). Kuttet skjer paa den allerede avgrensede teksten; funnets sti og kode forteller hvor feilen er.
+ */
+export function sanitizeEcho(text: string): string {
+  const over = text.length > MAX_ECHO_CHARS;
+  const head = over ? text.slice(0, MAX_ECHO_CHARS) : text;
+  return `${head.replace(/[^A-Za-z0-9_.:/@+-]/gu, "?")}${over ? "..." : ""}`;
+}
+
+/**
+ * Feilmelding for en zod-feil uten aa ekkoe bygger-styrt tekst (A-L8): ukjente noekler sanitiseres og begrenses (maks tre vist, resten telles), og en mottatt enum-verdi utelates. Alle andre
+ * meldinger er skjemaets egne faste tekster eller type-/lengdebeskrivelser uten den mottatte verdien.
+ */
+export function safeIssueMessage(issue: z.ZodIssue): string {
+  if (issue.code === "unrecognized_keys") {
+    const shown = issue.keys.slice(0, 3).map(sanitizeEcho).join(",");
+    return `unrecognized_keys:${shown}${issue.keys.length > 3 ? `,+${issue.keys.length - 3}` : ""}`;
+  }
+  if (issue.code === "invalid_enum_value") return "invalid_enum_value";
+  return issue.message;
+}
+
 /**
  * Fryser en verdi DYPT (alle nestede vanlige objekter og lister; funksjoner, Map/Set og zod-skjema beroeres ikke). Brukes paa ALLE eksporterte tabeller/lister/regelsett (A-M5/B-M6): en
  * saerskilt «sikkerhetskonstant» som `INTERNAL_EVIDENCE_CLASSES` eller `REJECTION_PRIORITY` kan ellers tommes av en importoer i samme prosess og dermed slaa av en regel i en port.

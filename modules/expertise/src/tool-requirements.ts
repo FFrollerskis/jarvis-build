@@ -1,6 +1,7 @@
 import type { CapabilityClass } from "@jarvis/contracts";
 import { findAuthorityKeys, normalizeKey } from "./authority-keys.ts";
 import { ToolRequirementsSchema, type ExpertPack } from "./pack-schema.ts";
+import { safeIssueMessage, sanitizeEcho } from "./primitives.ts";
 
 /**
  * WP-EX0a (K7, X20, D-EX-06, plan kap. 10/18): validering av DEKLARATIVE verktoykrav (`tools/requirements.json`). Et krav er et par `(tool_id, action)` + `necessity`: «denne ekspertisen
@@ -95,14 +96,14 @@ function directiveFindings(raw: unknown): ToolRequirementFinding[] {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return out;
   const top = raw as Record<string, unknown>;
   for (const key of Object.keys(top)) {
-    if (key !== "requirements" && looksLikeDirective(key)) out.push({ code: "free_text_directive", path: key, detail: `directive_key:${key}` });
+    if (key !== "requirements" && looksLikeDirective(key)) out.push({ code: "free_text_directive", path: sanitizeEcho(key), detail: `directive_key:${sanitizeEcho(key)}` });
   }
   const list = top["requirements"];
   if (Array.isArray(list)) {
     list.forEach((item, i) => {
       if (item === null || typeof item !== "object" || Array.isArray(item)) return;
       for (const key of Object.keys(item)) {
-        if (!ALLOWED_REQUIREMENT_KEYS.has(key) && looksLikeDirective(key)) out.push({ code: "free_text_directive", path: `requirements.${i}.${key}`, detail: `directive_key:${key}` });
+        if (!ALLOWED_REQUIREMENT_KEYS.has(key) && looksLikeDirective(key)) out.push({ code: "free_text_directive", path: `requirements.${i}.${sanitizeEcho(key)}`, detail: `directive_key:${sanitizeEcho(key)}` });
       }
     });
   }
@@ -130,12 +131,12 @@ export function validateToolRequirements(raw: unknown, catalog: CapabilityCatalo
     const already = new Set(findings.map((f) => f.path));
     for (const issue of parsed.error.issues) {
       if (issue.code === "unrecognized_keys") {
-        // Noekler som allerede har et spesifikt funn (autoritetsnoekkel/direktiv) rapporteres ikke to ganger.
-        const unreported = issue.keys.filter((k) => !already.has([...issue.path, k].join(".")));
-        if (unreported.length > 0) findings.push({ code: "schema_invalid", path: issue.path.join("."), detail: `unrecognized_keys:${unreported.join(",")}` });
+        // Noekler som allerede har et spesifikt funn (autoritetsnoekkel/direktiv) rapporteres ikke to ganger (funnenes stier er sanitert, saa sammenligningen bruker den sanitiserte noekkelen).
+        const unreported = issue.keys.filter((k) => !already.has([...issue.path, sanitizeEcho(k)].join(".")));
+        if (unreported.length > 0) findings.push({ code: "schema_invalid", path: issue.path.join("."), detail: safeIssueMessage({ ...issue, keys: unreported }) });
         continue;
       }
-      findings.push({ code: "schema_invalid", path: issue.path.join("."), detail: issue.message });
+      findings.push({ code: "schema_invalid", path: issue.path.join("."), detail: safeIssueMessage(issue) });
     }
     return { ok: false, findings, resolved: [] };
   }

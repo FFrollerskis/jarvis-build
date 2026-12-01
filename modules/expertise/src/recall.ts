@@ -2,7 +2,7 @@ import { z } from "zod";
 import { canonicalJson, sha256Hex } from "./canonical.ts";
 import type { CacheEntry } from "./cache-key.ts";
 import { RISK_CLASSES, type ExpertRisk } from "./pack-schema.ts";
-import { IdSchema, IsoDateTimeSchema, RefSchema, VersionIdSchema, assertValidNow, deepFreeze, isoToMs } from "./primitives.ts";
+import { IdSchema, IsoDateTimeSchema, RefSchema, VersionIdSchema, assertValidNow, deepFreeze, isoToMs, safeIssueMessage } from "./primitives.ts";
 
 /**
  * WP-EX0c (K13, X51, D-EX-12, plan kap. 17): RECALL-PLANLEGGER. `planRecall(...)` er en REN funksjon som gir en liste handlinger som data - selve utfoerelsen (merke recalled i registeret,
@@ -176,7 +176,7 @@ export function planRecall(target: RecallTarget, reason: RecallReason, usageLedg
   usageLedger.forEach((raw, index) => {
     const parsed = UsageEventSchema.safeParse(raw);
     if (!parsed.success) {
-      invalid.push({ index, issues: parsed.error.issues.map((i) => `${i.path.join(".")}:${i.message}`) });
+      invalid.push({ index, issues: parsed.error.issues.map((i) => `${i.path.join(".")}:${safeIssueMessage(i)}`) });
       return;
     }
     valid.push({ index, e: parsed.data });

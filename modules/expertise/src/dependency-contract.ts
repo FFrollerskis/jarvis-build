@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { IdSchema, IsoDateTimeSchema, assertValidNow, isoToMs, stringSet } from "./primitives.ts";
+import { IdSchema, IsoDateTimeSchema, assertValidNow, isoToMs, safeIssueMessage, stringSet } from "./primitives.ts";
 
 /**
  * WP-EX0c (K17, X02, D-EX-11, plan kap. 2): DEPENDENCY-KONTRAKT. EX-fasenes estimater er BETINGEDE: hver MC/UA/EV-avhengighet registrerer `contract_version`, `verified_at` og en evidens-referanse.
@@ -148,7 +148,7 @@ export function evaluatePhaseGate(contracts: readonly unknown[], required: reado
     const parsed = DependencyContractSchema.safeParse(raw);
     if (!parsed.success) {
       const id = typeof raw === "object" && raw !== null && typeof (raw as { dependency_id?: unknown }).dependency_id === "string" ? (raw as { dependency_id: string }).dependency_id : `#${index}`;
-      blockers.push({ dependency_id: id, code: "invalid_record", detail: parsed.error.issues.map((i) => `${i.path.join(".")}:${i.message}`).join(";") });
+      blockers.push({ dependency_id: id, code: "invalid_record", detail: parsed.error.issues.map((i) => `${i.path.join(".")}:${safeIssueMessage(i)}`).join(";") });
       return;
     }
     byId.set(parsed.data.dependency_id, [...(byId.get(parsed.data.dependency_id) ?? []), parsed.data]);
@@ -259,7 +259,7 @@ export function evaluatePhaseGate(contracts: readonly unknown[], required: reado
   required.forEach((raw, index) => {
     const parsed = PhaseRequirementSchema.safeParse(raw);
     if (!parsed.success) {
-      blockers.push({ dependency_id: `#${index}`, code: "invalid_requirement", detail: parsed.error.issues.map((i) => `${i.path.join(".")}:${i.message}`).join(";") });
+      blockers.push({ dependency_id: `#${index}`, code: "invalid_requirement", detail: parsed.error.issues.map((i) => `${i.path.join(".")}:${safeIssueMessage(i)}`).join(";") });
       return;
     }
     const req = parsed.data;

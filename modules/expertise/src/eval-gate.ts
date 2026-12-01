@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { PACK_HASH_DOMAIN, canonicalJson, sha256Hex, versionIdOfPack } from "./canonical.ts";
 import { EVAL_SUITE_KINDS, type EvalSuiteKind, type ExpertPack, type ExpertRisk } from "./pack-schema.ts";
-import { IdSchema, IsoDateTimeSchema, RefSchema, Sha256HexSchema, VersionIdSchema, assertValidNow, deepFreeze, isoToMs, stringSet } from "./primitives.ts";
+import { IdSchema, IsoDateTimeSchema, RefSchema, Sha256HexSchema, VersionIdSchema, assertValidNow, deepFreeze, isoToMs, safeIssueMessage, stringSet } from "./primitives.ts";
 
 /**
  * WP-EX0c (K14, X41/X43, T11/T12, D-EX-06, D-EX-08, plan kap. 15): EVAL-PUBLISERINGSPORT (ren). Porten sier om en pakkeversjon har den EVAL-EVIDENSEN planen krever for sin risikoklasse; den publiserer
@@ -385,7 +385,7 @@ export function evaluateEvalPublication(pack: ExpertPack, rawDossier: unknown, o
 
   const parsed = EvalDossierSchema.safeParse(rawDossier);
   if (!parsed.success) {
-    for (const i of parsed.error.issues) add("dossier_invalid", i.path.join(".") === "" ? "dossier" : i.path.join("."), i.message);
+    for (const i of parsed.error.issues) add("dossier_invalid", i.path.join(".") === "" ? "dossier" : i.path.join("."), safeIssueMessage(i));
     return decision();
   }
   const dossier = parsed.data;

@@ -2,7 +2,7 @@ import { DataSensitivitySchema } from "@jarvis/contracts";
 import { z } from "zod";
 import { canonicalJson, sha256Hex } from "./canonical.ts";
 import { PackScopeRefSchema } from "./pack-schema.ts";
-import { RefSchema, VersionIdSchema, assertValidNow, isoToMs } from "./primitives.ts";
+import { RefSchema, VersionIdSchema, assertValidNow, isoToMs, safeIssueMessage } from "./primitives.ts";
 
 /**
  * WP-EX0c (K15, X31, D-EX-04, plan kap. 13): CACHE-NOEKKELREGLER. Noekkelen er identiteten til en cachet ekspertskive: ekspertversjon + sensitivitet + scope + org/legal_entity (+ skive-id og om skiven er
@@ -66,7 +66,7 @@ function orgProblem(parts: ExpertCacheKeyParts): { code: CacheKeyErrorCode; deta
 /** Bygger noekkelen. Ugyldige deler, manglende org og org som ikke eier scopet gir en strukturert feil - aldri en noekkel. */
 export function buildExpertCacheKey(input: unknown): CacheKeyResult {
   const parsed = ExpertCacheKeyPartsSchema.safeParse(input);
-  if (!parsed.success) return { ok: false, code: "invalid_parts", detail: parsed.error.issues.map((i) => `${i.path.join(".")}:${i.message}`).join(";") };
+  if (!parsed.success) return { ok: false, code: "invalid_parts", detail: parsed.error.issues.map((i) => `${i.path.join(".")}:${safeIssueMessage(i)}`).join(";") };
   const problem = orgProblem(parsed.data);
   if (problem !== null) return { ok: false, ...problem };
   const key = `${CACHE_KEY_PREFIX}${sha256Hex(CACHE_KEY_DOMAIN + canonicalJson(parsed.data))}`;

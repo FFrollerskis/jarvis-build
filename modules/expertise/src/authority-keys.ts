@@ -1,3 +1,5 @@
+import { sanitizeEcho } from "./primitives.ts";
+
 /**
  * WP-EX0a (K1, X57, N08, plan kap. 18): en ekspertpakke gir aldri verktoey, budsjett, legitimasjon eller autoritet; Policy Gateway og Authority Plane er alene autoritative.
  * `.strict()` avviser allerede enhver ukjent noekkel; denne skanneren gir i tillegg en SPESIFIKK, strukturert feil (`authority_key_forbidden`, med sti) for noekler som
@@ -33,7 +35,9 @@ export function isAuthorityKey(key: string): boolean {
 export type AuthorityKeyFindingReason = "authority_key" | "depth_exceeded" | "cycle";
 
 export interface AuthorityKeyFinding {
+  /** Sti i punktnotasjon. Hvert ledd er sanitert og kuttet (`sanitizeEcho`): en noekkel fra ubetrodd JSON ekkoes aldri rått i et funn (A-L8). */
   path: string;
+  /** Den forbudte noekkelen, sanitert og kuttet (samme regel). */
   key: string;
   reason: AuthorityKeyFindingReason;
 }
@@ -61,8 +65,9 @@ export function findAuthorityKeys(raw: unknown): AuthorityKeyFinding[] {
       return;
     }
     for (const key of Object.keys(value)) {
-      const here = path === "" ? key : `${path}.${key}`;
-      if (isAuthorityKey(key)) out.push({ path: here, key, reason: "authority_key" });
+      const shown = sanitizeEcho(key);
+      const here = path === "" ? shown : `${path}.${shown}`;
+      if (isAuthorityKey(key)) out.push({ path: here, key: shown, reason: "authority_key" });
       walk((value as Record<string, unknown>)[key], here, depth + 1);
     }
     stack.delete(value);

@@ -28,6 +28,7 @@ import {
   type FreshnessState
 } from "../src/freshness.ts";
 import { assertFundingMatches, evaluateJobFunding, isValidatedFunding, requireValidatedFunding } from "../src/funding.ts";
+import { safeIssueMessage } from "../src/primitives.ts";
 import { evaluateRecallClosure, planRecall, CLOSURE_REQUIREMENTS, type RecallPlan, type UsageEvent } from "../src/recall.ts";
 import { REJECTION_PRIORITY, routeExperts, type CatalogEntry, type RejectionCode, type RouteContext, type RouteDecision, type RouteTask, type RouterCaller } from "../src/router.ts";
 import { NOW, prng } from "./fixtures.ts";
@@ -691,7 +692,7 @@ describe("B-L4 K17: dependency-kontrakt - ugyldig valg, strengeste reserve og dy
       const parsed = DependencyContractSchema.safeParse(raw);
       if (!parsed.success) {
         const id = typeof raw === "object" && raw !== null && typeof (raw as { dependency_id?: unknown }).dependency_id === "string" ? (raw as { dependency_id: string }).dependency_id : `#${index}`;
-        blockers.push({ dependency_id: id, code: "invalid_record", detail: parsed.error.issues.map((i) => `${i.path.join(".")}:${i.message}`).join(";") });
+        blockers.push({ dependency_id: id, code: "invalid_record", detail: parsed.error.issues.map((i) => `${i.path.join(".")}:${safeIssueMessage(i)}`).join(";") });
         return;
       }
       byId.set(parsed.data.dependency_id, [...(byId.get(parsed.data.dependency_id) ?? []), parsed.data]);
@@ -745,7 +746,7 @@ describe("B-L4 K17: dependency-kontrakt - ugyldig valg, strengeste reserve og dy
     required.forEach((raw, index) => {
       const parsed = PhaseRequirementSchema.safeParse(raw);
       if (!parsed.success) {
-        blockers.push({ dependency_id: `#${index}`, code: "invalid_requirement", detail: parsed.error.issues.map((i) => `${i.path.join(".")}:${i.message}`).join(";") });
+        blockers.push({ dependency_id: `#${index}`, code: "invalid_requirement", detail: parsed.error.issues.map((i) => `${i.path.join(".")}:${safeIssueMessage(i)}`).join(";") });
         return;
       }
       const r = parsed.data;

@@ -1,7 +1,7 @@
 import { findAuthorityKeys } from "./authority-keys.ts";
 import { CLEAN_TAINT, classCeiling, isInternalClass } from "./evidence.ts";
 import { ExpertPackSchema, type ExpertPack } from "./pack-schema.ts";
-import { assertValidNow, deepFreeze } from "./primitives.ts";
+import { assertValidNow, deepFreeze, safeIssueMessage } from "./primitives.ts";
 import { analyzeProvenance, audienceFor, audienceViolations, itemScopeBelowAudience, type AudienceRef, type AudienceRefsInput, type ItemKind } from "./provenance.ts";
 import { evaluateSourceRights } from "./rights.ts";
 import { PACK_SCOPES, fitsCeiling, isPackScope, type PackScope } from "./scope.ts";
@@ -88,7 +88,7 @@ export function parseExpertPack(raw: unknown): { ok: true; pack: ExpertPack } | 
   if (parsed.success) return { ok: true, pack: parsed.data };
   return {
     ok: false,
-    violations: parsed.error.issues.map((i) => violation({ rule: "schema_invalid", item_kind: "pack", item_id: null, path: i.path.join("."), detail: i.message }))
+    violations: parsed.error.issues.map((i) => violation({ rule: "schema_invalid", item_kind: "pack", item_id: null, path: i.path.join("."), detail: safeIssueMessage(i) }))
   };
 }
 

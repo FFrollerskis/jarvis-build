@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { PackScopeRefSchema, type PackScopeRef } from "./pack-schema.ts";
-import { IdSchema, RefSchema, deepFreeze, refKind } from "./primitives.ts";
+import { IdSchema, RefSchema, deepFreeze, refKind, safeIssueMessage } from "./primitives.ts";
 
 /**
  * WP-EX0c (K16, X27, T15, D-EX-10, plan kap. 12): FINANSIERINGSVALIDATOR (ren). «Ingen anonym delt kostnad»: hver anskaffelses-/refresh-jobb har en regnskapseier og en finansieringskilde FOER
@@ -134,7 +134,7 @@ export function evaluateJobFunding(input: unknown, rawPackScope: PackScopeRef): 
   const packScope = scopeParsed.data;
   if (input === null || input === undefined) return { allowed: false, issues: [issue("funding_missing", "", "no_billing_scope_and_funding_owner")], funding: null };
   const parsed = FundingInputSchema.safeParse(input);
-  if (!parsed.success) return { allowed: false, issues: parsed.error.issues.map((i) => issue("schema_invalid", i.path.join("."), i.message)), funding: null };
+  if (!parsed.success) return { allowed: false, issues: parsed.error.issues.map((i) => issue("schema_invalid", i.path.join("."), safeIssueMessage(i))), funding: null };
   const f = parsed.data;
   const issues: FundingIssue[] = [];
   const idKind = refKind(f.billing_scope_id);

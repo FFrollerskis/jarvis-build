@@ -1,7 +1,7 @@
 import { findAuthorityKeys } from "./authority-keys.ts";
 import { findVerbatimSourceText, neutralizeText, type QuarantinedText } from "./injection-port.ts";
 import type { ExpertPack } from "./pack-schema.ts";
-import { assertValidNow } from "./primitives.ts";
+import { assertValidNow, sanitizeEcho } from "./primitives.ts";
 import { parseExpertPack } from "./publication-gate.ts";
 
 /**
@@ -97,7 +97,8 @@ export function compileDraftPack(draft: unknown, options: CompileOptions): Compi
     if (Array.isArray(value)) return value.map((v, i) => clean(v, path === "" ? String(i) : `${path}.${i}`, depth + 1));
     if (value !== null && typeof value === "object") {
       // `fromEntries` oppretter ALLE nøkler som egne egenskaper: en egen `__proto__`-nøkkel (fra `JSON.parse`) blir ikke svelget av prototype-setteren, men avvist av det strenge skjemaet under.
-      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clean(v, path === "" ? k : `${path}.${k}`, depth + 1)]));
+      // Stien (i rapport og funn) baerer aldri en raa noekkel fra ubetrodd innhold: hvert ledd sanitiseres og kuttes (A-L8).
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clean(v, path === "" ? sanitizeEcho(k) : `${path}.${sanitizeEcho(k)}`, depth + 1)]));
     }
     return value;
   };
