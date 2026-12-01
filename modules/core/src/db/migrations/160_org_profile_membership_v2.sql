@@ -5,7 +5,7 @@
 -- Hva som LESES av kode er flagget (`JARVIS_MC_MEMBERSHIP_V2`, eksakt true): `IdentityService.checkAuthorizationOn` leser status/gyldighet/livssyklus kun når flagget er PÅ. Kolonnene her har standarder som gjør at
 -- alle eksisterende INSERT-er (uten de nye kolonnene) og alle eksisterende rader er gyldige og atferdslike main.
 --
--- Klassifisering (MC8a): de to NYE tabellene under er annotert ORG_OWNED. `organizations` og `person_tenants` er FROSNE (≤ 148) og står allerede i baseline-manifestet som ORG_OWNED; en annotasjon for dem avvises av linten
+-- Klassifisering (MC8a): de to NYE tabellene under er annotert ORG_OWNED. `organizations` og `person_tenants` er FROSNE (migrasjon 148 eller eldre) og står allerede i baseline-manifestet som ORG_OWNED; en annotasjon for dem avvises av linten
 -- (`annotation_for_frozen_table`). Begge får her en tenant-først-indeks (MC8a-F4), så de to `tenant_index_missing`-unntakene i baseline er rettet og fjernet (baseline krymper).
 --
 -- Rettigheter (minste privilegium): INGEN ny GRANT på `organizations`/`person_tenants` (runtime-rollen har fortsatt kun SELECT, INSERT: endring av medlemskap og livssyklus er en admin-/CLI-handling i MC-2; UPDATE-grants kommer med
