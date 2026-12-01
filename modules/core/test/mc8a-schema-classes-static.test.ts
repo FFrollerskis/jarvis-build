@@ -379,6 +379,10 @@ describe("D3: sitert identifikator (N3, fiks-runde 2): tokenizeren kjenner ikke 
     expect(isPersonScoped(member.replace(` AND ("Active" IS TRUE)`, ""), "people")).toBe(true);
     expect(isTenantScoped(`(tenant_id = ( SELECT current_setting('jarvis.tenant_id'::text, true) AS "Current"))`)).toBe(false);
     expect(isTenantScoped(`(tenant_id = ( SELECT current_setting('jarvis.tenant_id'::text, true) AS current_setting))`)).toBe(true);
+    // pg_get_expr siterer også typenavn som `"char"` og `"bit"` (målt mot Postgres 16): en cast til dem er en sitert identifikator og avvises likt
+    expect(isTenantScoped(`((c = 'a'::"char") AND (${S}))`)).toBe(false);
+    expect(isTenantScoped(`((b = '101'::"bit") AND (${S}))`)).toBe(false);
+    expect(isTenantScoped(`((b = '101'::bit) AND (${S}))`)).toBe(true);
   });
 
   it("et `\"` INNI en streng-literal er ikke en identifikator: uttrykk med slike strenger godtas fortsatt (ingen falsk avvisning), også med `''`-escape og blandede tegn", () => {
