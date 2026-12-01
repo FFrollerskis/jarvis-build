@@ -272,13 +272,39 @@ describe("C: modus observe - kjører som før, men loggfører «ville avvist»",
     await seedRow(key, "succeeded", null);
     expect(await run(g, key, { a: 1 })).toMatchObject({ ok: true, deduplicated: true });
     expect(t.mutations).toBe(0);
-    expect(await auditForKey("tool.idempotency_legacy_row", key)).toHaveLength(1);
+    const legacy = await auditForKey("tool.idempotency_legacy_row", key);
+    expect(legacy).toHaveLength(1);
+    // W14 (fiks-1): en legacy-rad ville IKKE blitt avvist (verktøy og handling er like): `would_reject` er false, ikke bare «noe».
+    expect(legacy[0]?.payload).toMatchObject({ mode: "observe", would_reject: false, stored_digest_fp: null, stored_tool_id: "t1c", stored_action: "mutate", stored_status: "succeeded" });
+    expect(legacy[0]).toMatchObject({ decision: "ALLOW", reason: "idempotency_legacy_row_unverifiable" });
     const key2 = newKey();
     await seedRow(key2, "succeeded", null);
     expect(await run(g, key2, { a: 1 }, identity, "t1c", "mutate2")).toMatchObject({ ok: true, deduplicated: true });
     const observed = await auditForKey("tool.idempotency_key_reuse_observed", key2);
     expect(observed).toHaveLength(1);
     expect(observed[0]?.payload).toMatchObject({ would_reject: true, stored_digest_fp: null });
+    expect(await auditForKey("tool.idempotency_legacy_row", key2)).toEqual([]);
+  });
+
+  it("W10 (fiks-1): en forespørsel UTEN beregnet digest (Infinity) mot en eksisterende rad gir ingen dom: verken `reuse_observed` eller `legacy_row`, men kjører som main (deduplicated) og logger kun at digesten ikke kunne beregnes", async () => {
+    const t = new Counter();
+    const g = gateway("observe", [def({}, t), def({ action: "mutate2" }, t)]);
+    const key = newKey();
+    await run(g, key, { a: 1 });
+    expect(await run(g, key, { amount: Number.POSITIVE_INFINITY })).toMatchObject({ ok: true, deduplicated: true });
+    expect(t.mutations).toBe(1);
+    expect(await auditForKey("tool.idempotency_key_reuse_observed", key)).toEqual([]);
+    expect(await auditForKey("tool.idempotency_legacy_row", key)).toEqual([]);
+    expect((await auditForKey("tool.request_digest_invalid_observed", key)).map((r) => r.reason)).toEqual(["request_digest_invalid:non_finite_number"]);
+    // Samme for en legacy-rad (NULL-digest) og for en rad med ANNEN handling: uten egen digest er det ingenting å dømme på.
+    const legacyKey = newKey();
+    await seedRow(legacyKey, "succeeded", null);
+    expect(await run(g, legacyKey, { amount: Number.POSITIVE_INFINITY })).toMatchObject({ ok: true, deduplicated: true });
+    expect(await auditForKey("tool.idempotency_legacy_row", legacyKey)).toEqual([]);
+    expect(await auditForKey("tool.idempotency_key_reuse_observed", legacyKey)).toEqual([]);
+    expect(await run(g, key, { amount: Number.POSITIVE_INFINITY }, identity, "t1c", "mutate2")).toMatchObject({ ok: true, deduplicated: true });
+    expect(await auditForKey("tool.idempotency_key_reuse_observed", key)).toEqual([]);
+    expect(t.mutations).toBe(1);
   });
 
   it("en forespørsel som ikke kan få digest (Infinity): kjører, raden får NULL, og en `tool.request_digest_invalid_observed`-rad skrives", async () => {

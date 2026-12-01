@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { scanForSecrets } from "@jarvis/core";
 import { sanitizeLedgerNote } from "../src/index.ts";
 
 /**
@@ -87,6 +88,19 @@ describe("B-F5: tokens delt av usynlige tegn lagres aldri sammensatt", () => {
         expect(sanitizeLedgerNote(out), `${tname}+${iname}`).toBe(out === "" ? null : out);
         expect([...out].some((c) => Object.values(INVISIBLE).includes(c)), `${tname}+${iname} usynlig tegn i utdata`).toBe(false);
       }
+    }
+  });
+
+  it("FIKSPUNKT også der ÉN skanning ikke er nok: en kortnummer-verdi blir først ETTER redigeringen lang nok til å være en `NAVN=verdi`-hemmelighet, så teksten skannes en gang til", () => {
+    for (const label of [j("API_", "KEY="), j("SECR", "ET: "), j("TOK", "EN=")]) {
+      const text = `${label}-${j("4111 1111 ", "1111 1111")}`;
+      const once = scanForSecrets(text).text;
+      // Bevis for at én skanning IKKE er et fikspunkt her (`-[REDACTED:card_number]` er lang nok til å matche `NAVN=verdi` i neste omgang).
+      expect(scanForSecrets(once).text, `${label}: én skanning er ikke nok`).not.toBe(once);
+      const stored = sanitizeLedgerNote(text) ?? "";
+      expect(stored, label).not.toContain("4111");
+      expect(scanForSecrets(stored).text, `${label}: det som lagres er et fikspunkt`).toBe(stored);
+      expect(scanForSecrets(stored).findings, label).toEqual([]);
     }
   });
 

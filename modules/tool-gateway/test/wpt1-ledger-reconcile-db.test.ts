@@ -225,6 +225,24 @@ describe("B: utløpssveipet", () => {
     expect((await sweepLedgerTenant(app, tenant, CFG, 2, 2)).reserved_to_unknown).toBe(1);
   });
 
+  it("ELDST FØRST (fiks-1, R30): når en batch ikke rekker alt, flyttes de ELDSTE radene først (begge statuser), og de yngre venter til neste kjøring", async () => {
+    const tenant = "tenant-t1r-order";
+    await admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${tenant}','O','person')`);
+    // Blandet innsettingsrekkefølge: ingenting kan stole på at den eldste ble satt inn først.
+    const reservedKeys = new Map<number, string>();
+    for (const age of [800, 1100, 700, 1000, 900]) { const key = newKey(); reservedKeys.set(age, key); await seed(key, "reserved", age, { tenant }); }
+    const unverifiedKeys = new Map<number, string>();
+    for (const age of [1700, 1500, 1900, 1600, 1800]) { const key = newKey(); unverifiedKeys.set(age, key); await seed(key, "unverified", age, { tenant, reason: "postcondition_unverified:readback_failed" }); }
+    const statusByAge = async (keys: Map<number, string>): Promise<Record<string, string | undefined>> =>
+      Object.fromEntries(await Promise.all([...keys].map(async ([age, key]) => [String(age), (await rowOf(key, tenant))?.status] as const)));
+    expect(await sweepLedgerTenant(app, tenant, CFG, 2, 1)).toEqual({ reserved_to_unknown: 2, unverified_to_needs_resolution: 2 });
+    expect(await statusByAge(reservedKeys)).toEqual({ 700: "reserved", 800: "reserved", 900: "reserved", 1000: "unknown_outcome", 1100: "unknown_outcome" });
+    expect(await statusByAge(unverifiedKeys)).toEqual({ 1500: "unverified", 1600: "unverified", 1700: "unverified", 1800: "needs_resolution", 1900: "needs_resolution" });
+    await sweepLedgerTenant(app, tenant, CFG, 2, 1);
+    expect(await statusByAge(reservedKeys)).toEqual({ 700: "reserved", 800: "unknown_outcome", 900: "unknown_outcome", 1000: "unknown_outcome", 1100: "unknown_outcome" });
+    expect(await statusByAge(unverifiedKeys)).toEqual({ 1500: "unverified", 1600: "needs_resolution", 1700: "needs_resolution", 1800: "needs_resolution", 1900: "needs_resolution" });
+  });
+
   it("alle tenants: én tenant sin feil velter ikke de andre og samles i feilsamleren (for `failOnSweepFailures`/nytt forsøk); en logglinje med KUN tall", async () => {
     const mine = newKey();
     await seed(mine, "reserved", 900);

@@ -58,6 +58,20 @@ describe("server.ts: kroken", () => {
 });
 
 describe("worker og manifest", () => {
+  it("worker-prosessen validerer digest-modusen ved oppstart som api (en typo stopper den): try/failStartup rett etter runtime-rollevakten og FØR gatewayen bygges (fiks-1, I02)", () => {
+    const roleGuard = WORKER.indexOf("await assertRuntimeRoleSafe(pool);");
+    const guard = "try {\n  assertRequestDigestModeValid(process.env);\n} catch (err) {\n  failStartup(err);\n}";
+    const at = WORKER.indexOf(guard);
+    expect(roleGuard).toBeGreaterThan(0);
+    expect(at, "vakten skal stå i en try/catch som kaller failStartup").toBeGreaterThan(roleGuard);
+    expect(at - roleGuard).toBeLessThan(600);
+    expect(WORKER.indexOf("assertRequestDigestModeValid(process.env)")).toBe(at + "try {\n  ".length);
+    expect([...WORKER.matchAll(/assertRequestDigestModeValid\(process\.env\)/g)]).toHaveLength(1);
+    const gateway = WORKER.indexOf("new ToolGateway(");
+    expect(gateway).toBeGreaterThan(0);
+    expect(at).toBeLessThan(gateway);
+  });
+
   it("worker-prosessen leser ingen av flaggene og registrerer ingen ledger-jobb eller -rute", () => {
     for (const flag of FLAGS) expect(WORKER, flag).not.toContain(flag);
     expect(WORKER).not.toContain("runLedgerReconcileForAllTenants");

@@ -52,6 +52,15 @@ describe("splitTextForMessages", () => {
     }
   });
 
+  it("grensene for surrogatområdet er presise: det første (U+10000 = D800 DC00) og det siste (U+10FFFF = DBFF DFFF) kodepunktet utenfor BMP deles aldri", () => {
+    for (const point of [0x10000, 0x10ffff, 0x1f600]) {
+      const astral = String.fromCodePoint(point);
+      const parts = splitTextForMessages(`ab${astral}cd`, 3);
+      expect(parts.map((p) => p.text), `U+${point.toString(16)}`).toEqual(["ab", `${astral}c`, "d"]);
+      expect(parts.map((p) => p.offset)).toEqual([0, 2, 5]);
+    }
+  });
+
   it("en for liten delstørrelse (0, 1, negativ, NaN-lignende) kan aldri gi en uendelig løkke: minimum to enheter", () => {
     for (const max of [0, 1, -5, 1.9]) {
       const parts = splitTextForMessages(`${EMOJI}${EMOJI}ab`, max);
