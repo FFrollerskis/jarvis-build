@@ -86,9 +86,14 @@ export function digestForRequest(input: {
   }
 }
 
-/** Kort merke (16 hex av SHA-256) av en nøkkel eller digest til revisjonsraden: nok til å koble rader, og lekker aldri selve nøkkelen (en nøkkel kan inneholde ticket-/hendelses-id-er). */
-export function shortFingerprint(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex").slice(0, 16);
+/**
+ * Kort merke (16 hex av SHA-256) av en nøkkel eller digest til revisjonsraden: nok til å koble rader, og lekker aldri selve nøkkelen (en nøkkel kan inneholde ticket-/hendelses-id-er).
+ * WP-HARD1 (DA-8): TOTAL. Typen sier `string`, men en JS-kaller kan sende et tall/objekt som nøkkel: før kastet `update()` et `TypeError` INNE I revisjonsskrivingen, så observasjonsraden `tool.idempotency_key_invalid_observed`
+ * (nettopp for `not_string`) ble aldri skrevet i `observe`. En ikke-streng hashes ALDRI selv (et objekt kunne bære en hemmelighet): merket er av en fast, typet plassholder (`non_string:<typeof>`).
+ */
+export function shortFingerprint(value: unknown): string {
+  const text = typeof value === "string" ? value : `non_string:${typeof value}`;
+  return createHash("sha256").update(text, "utf8").digest("hex").slice(0, 16);
 }
 
 export type ReuseVerdict = "match" | "mismatch" | "legacy";
