@@ -1,17 +1,21 @@
 import {
   CLEAN_TAINT,
   ceilingOfTaint,
+  classCeiling,
   combineAllTaints,
   combineTaint,
   evidenceClassRank,
+  isInternalClass,
   makeTaint,
   strictestClass,
   taintOfLabel,
-  type Taint
+  type Taint,
+  type TaintLabel
 } from "./evidence.ts";
-import type { ExpertPack, Source } from "./pack-schema.ts";
+import type { Claim, ExpertPack, PackScopeRef, Source } from "./pack-schema.ts";
+import { refKind, sortedUnique } from "./primitives.ts";
 import { exportDenied, shareCeilingOfRights } from "./rights.ts";
-import { ceilingMeet, fitsCeiling, type PackScope, type ScopeCeiling } from "./scope.ts";
+import { ceilingMeet, fitsCeiling, scopeMeet, type PackScope, type ScopeCeiling } from "./scope.ts";
 
 /**
  * WP-EX0a (K4, X34, D-EX-07): proveniensgrafen for en pakke. Taint beregnes fra DREIE KILDER og kan bare stramme inn:
@@ -170,4 +174,104 @@ export function deriveMaxPackScope(pack: ExpertPack, now: Date): ScopeCeiling {
 /** Hjelper: er en deklarert pakke-scope innenfor det provenansen tillater? */
 export function packScopeAllowed(pack: ExpertPack, scope: PackScope, now: Date): boolean {
   return fitsCeiling(scope, deriveMaxPackScope(pack, now));
+}
+
+/**
+ * Hvem innholdet vises/lagres/deles med: et scope pluss opake MC-referanser for organisasjonene det gjelder. Referansene brukes KUN til aa sammenligne opphav (org-isolasjon);
+ * hvem som faktisk tilhoerer en Empire/et selskap avgjoeres av MC, aldri her (ingen parallell ACL).
+ */
+export interface AudienceRef {
+  scope: PackScope;
+  company_ref: string | null;
+  empire_ref: string | null;
+  user_ref: string | null;
+}
+
+/** Publikum slik pakkens eget scope definerer det (standard for deling, eksport og porten). */
+export function audienceOfScope(scope: PackScopeRef): AudienceRef {
+  return {
+    scope: scope.kind,
+    company_ref: scope.company_ref,
+    empire_ref: scope.kind === "empire" ? scope.owner_ref : null,
+    user_ref: scope.kind === "private" ? scope.owner_ref : null
+  };
+}
+
+export type AudienceViolationCode = "class_exceeds_audience" | "foreign_company" | "foreign_empire" | "foreign_user";
+
+export interface AudienceViolation {
+  code: AudienceViolationCode;
+  detail: string;
+}
+
+/**
+ * Er et innhold med denne taint-en tillatt for dette publikummet? EN implementasjon for porten (K5) og eksportfilteret (K6), saa de to aldri driver fra hverandre:
+ *  - intern klasse som ikke kan ligge i publikumsscopet (`class_exceeds_audience`),
+ *  - selskapsopphav som ikke er publikumsselskapet (`foreign_company`; manglende publikumsselskap = fail-closed),
+ *  - Empire-opphav som ikke er publikums-Empire naar publikumsscopet er `empire` (`foreign_empire`; for smalere scope avgjoer MC medlemskap, men er en Empire oppgitt, maa den vaere lik),
+ *  - privat opphav som ikke er publikumsbrukeren naar publikumsscopet er `private` (`foreign_user`).
+ */
+export function audienceViolations(taint: Taint, audience: AudienceRef): AudienceViolation[] {
+  const out: AudienceViolation[] = [];
+  const internal = taint.classes.filter((c) => isInternalClass(c) && !fitsCeiling(audience.scope, classCeiling(c)));
+  if (internal.length > 0) out.push({ code: "class_exceeds_audience", detail: `classes=${internal.join(",")};audience=${audience.scope}` });
+  for (const origin of taint.origins) {
+    const kind = refKind(origin);
+    if (kind === "company" && taint.classes.includes("internal_company")) {
+      if (audience.company_ref === null || origin !== audience.company_ref) out.push({ code: "foreign_company", detail: origin });
+    } else if (kind === "empire" && taint.classes.includes("internal_empire_shared")) {
+      if (audience.scope === "empire" ? origin !== audience.empire_ref : audience.empire_ref !== null && origin !== audience.empire_ref) out.push({ code: "foreign_empire", detail: origin });
+    } else if (kind === "user" && taint.classes.includes("private") && audience.scope === "private") {
+      if (origin !== audience.user_ref) out.push({ code: "foreign_user", detail: origin });
+    }
+  }
+  return out;
+}
+
+/** Strengeste deklarerte etikett blant foreldre-claims (klasse + opphav). Likt strenghet: leksikalsk minste opphav (deterministisk). */
+function strictestLabel(parents: readonly Claim[]): TaintLabel {
+  let best: TaintLabel | null = null;
+  for (const p of parents) {
+    const cand = p.taint;
+    if (best === null) best = cand;
+    else {
+      const a = evidenceClassRank(cand.evidence_class);
+      const b = evidenceClassRank(best.evidence_class);
+      if (a > b || (a === b && (cand.origin_ref ?? "") < (best.origin_ref ?? ""))) best = cand;
+    }
+  }
+  return best ?? { evidence_class: "public_shareable", origin_ref: null };
+}
+
+export interface DeriveClaimInput {
+  claim_id: string;
+  kind: Claim["kind"];
+  statement: string;
+  as_of: string;
+  parents: readonly Claim[];
+  tags?: readonly string[];
+}
+
+/**
+ * Bygger en SYNTETISERT/OMSKREVET claim fra foreldre-claims slik at taint foelger med (K4, plan kap. 14: taint slettes aldri av omskriving). Den nye claimen siterer ingen kilder selv:
+ * den peker paa foreldrene (`derived_from`), faar den strengeste deklarerte etiketten og det SMALESTE evidensscopet blant foreldrene, og unionen av jurisdiksjonene. Effektiv taint
+ * beregnes uansett fra grafen (`analyzeProvenance`); denne hjelperen gjoer bare at den deklarerte etiketten er konsistent, saa en ærlig bygger ikke trigger `taint_understated`.
+ */
+export function deriveClaim(input: DeriveClaimInput): Claim {
+  if (input.parents.length === 0) throw new Error("derive_claim_requires_parents");
+  const scope = input.parents.map((p) => p.evidence_scope).reduce<PackScope>((acc, s) => scopeMeet(acc, s), "global");
+  return {
+    claim_id: input.claim_id,
+    kind: input.kind,
+    statement: input.statement,
+    jurisdictions: sortedUnique(input.parents.flatMap((p) => [...p.jurisdictions])),
+    as_of: input.as_of,
+    valid_from: null,
+    valid_until: null,
+    evidence_refs: [],
+    derived_from: sortedUnique(input.parents.map((p) => p.claim_id)),
+    taint: strictestLabel(input.parents),
+    evidence_scope: scope,
+    tags: sortedUnique([...(input.tags ?? [])])
+  };
 }

@@ -6,6 +6,8 @@
  * (`assertLayer`/`composeContext` avviser en verdi fra feil lag, ogsaa naar typene er omgaatt med en cast). Det finnes bevisst INGEN funksjon som flytter en
  * verdi fra ett lag til et annet: `crossLayer` svarer alltid `layer_crossing_forbidden`. En pakke kan bare KOMPONERES ved siden av de andre lagene i en kontekst.
  */
+import { PACK_SCHEMA_VERSION, type Claim, type ExpertPack } from "./pack-schema.ts";
+
 export const KNOWLEDGE_LAYERS = ["memory", "company_knowledge", "expertise", "current_context"] as const;
 export type KnowledgeLayer = (typeof KNOWLEDGE_LAYERS)[number];
 
@@ -21,7 +23,7 @@ export type AnyLayerItem = LayerItem<KnowledgeLayer, unknown>;
 
 export class LayerViolationError extends Error {
   constructor(
-    readonly code: "layer_mismatch" | "layer_crossing_forbidden" | "not_a_layer_item",
+    readonly code: "layer_mismatch" | "layer_crossing_forbidden" | "not_a_layer_item" | "pack_content_not_allowed",
     readonly expected: KnowledgeLayer | null,
     readonly actual: string | null
   ) {
@@ -34,15 +36,39 @@ export function isKnowledgeLayer(value: unknown): value is KnowledgeLayer {
   return typeof value === "string" && (KNOWLEDGE_LAYERS as readonly string[]).includes(value);
 }
 
-/** Merker en verdi med et lag. Eneste vei til en `LayerItem`. */
+const PACK_PROBE_MAX_DEPTH = 4;
+
+/**
+ * Ser verdien ut som ekspertpakke-innhold (en hel pakke, eller en claim med proveniens/taint/scope)? Begrenset dybdesoek (sykel- og dybdesikker). Brukes til aa NEKTE at pakkeinnhold
+ * merkes som minne/selskapskunnskap/aktuell kontekst: en pakke er gjenbrukbar domenekunnskap og blir aldri selskapsminne, ogsaa ikke ved at noen merker den slik med vilje.
+ */
+export function containsPackContent(value: unknown): boolean {
+  const seen = new Set<object>();
+  const walk = (v: unknown, depth: number): boolean => {
+    if (v === null || typeof v !== "object" || depth > PACK_PROBE_MAX_DEPTH || seen.has(v)) return false;
+    seen.add(v);
+    if (Array.isArray(v)) return v.some((x) => walk(x, depth + 1));
+    const rec = v as Record<string, unknown>;
+    if (rec["schema_version"] === PACK_SCHEMA_VERSION) return true;
+    if (typeof rec["claim_id"] === "string" && typeof rec["evidence_scope"] === "string" && typeof rec["taint"] === "object" && rec["taint"] !== null) return true;
+    return Object.values(rec).some((x) => walk(x, depth + 1));
+  };
+  return walk(value, 0);
+}
+
+/** Typenivaa: en verdi som er (eller inneholder) en ekspertpakke kan ikke gis til et ikke-ekspertise-lag. */
+type NotAPack<T> = T extends ExpertPack ? never : T extends Claim ? never : T;
+
+/** Merker en verdi med et lag. Eneste vei til en `LayerItem`. Pakkeinnhold kan kun merkes `expertise` (de andre lagene nekter det, ogsaa ved en cast). */
 export function tagLayer<L extends KnowledgeLayer, T>(layer: L, value: T): LayerItem<L, T> {
+  if (layer !== "expertise" && containsPackContent(value)) throw new LayerViolationError("pack_content_not_allowed", layer, "expertise");
   return Object.freeze({ layer, value }) as unknown as LayerItem<L, T>;
 }
 
-export const asMemory = <T>(value: T): LayerItem<"memory", T> => tagLayer("memory", value);
-export const asCompanyKnowledge = <T>(value: T): LayerItem<"company_knowledge", T> => tagLayer("company_knowledge", value);
+export const asMemory = <T>(value: NotAPack<T>): LayerItem<"memory", T> => tagLayer("memory", value as T);
+export const asCompanyKnowledge = <T>(value: NotAPack<T>): LayerItem<"company_knowledge", T> => tagLayer("company_knowledge", value as T);
 export const asExpertise = <T>(value: T): LayerItem<"expertise", T> => tagLayer("expertise", value);
-export const asCurrentContext = <T>(value: T): LayerItem<"current_context", T> => tagLayer("current_context", value);
+export const asCurrentContext = <T>(value: NotAPack<T>): LayerItem<"current_context", T> => tagLayer("current_context", value as T);
 
 export function isLayerItem(value: unknown): value is AnyLayerItem {
   if (value === null || typeof value !== "object") return false;

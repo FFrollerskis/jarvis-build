@@ -107,7 +107,8 @@ export function claim(id: string, over: Raw = {}): Raw {
   };
 }
 
-const PUBLIC_TAINT = { evidence_class: "public_shareable", origin_ref: null };
+/** Frisk etikett per kall: et delt objekt ville aliase flere stier i pakken (en mutasjon paa en sti slo ut paa alle). */
+const publicTaint = (): Raw => ({ evidence_class: "public_shareable", origin_ref: null });
 
 /** En gyldig, global, lavrisiko-pakke med alle seksjoner fylt (claims, prosedyre, beslutningstre, eksempel, sjekkliste, kjent ukjent, verktoykrav, endringslogg). */
 export function validPack(over: Raw = {}): Raw {
@@ -145,7 +146,7 @@ export function validPack(over: Raw = {}): Raw {
         ],
         claim_refs: ["c-003"],
         evidence_refs: [],
-        taint: PUBLIC_TAINT,
+        taint: publicTaint(),
         evidence_scope: "global"
       }
     ],
@@ -172,11 +173,11 @@ export function validPack(over: Raw = {}): Raw {
         ],
         claim_refs: ["c-001"],
         evidence_refs: [],
-        taint: PUBLIC_TAINT,
+        taint: publicTaint(),
         evidence_scope: "global"
       }
     ],
-    examples: [{ example_id: "e-001", title: "Worked example", text: "A product at 40 units and a unit cost of 5 has a margin of 35 per unit.", claim_refs: ["c-001"], evidence_refs: [], taint: PUBLIC_TAINT, evidence_scope: "global" }],
+    examples: [{ example_id: "e-001", title: "Worked example", text: "A product at 40 units and a unit cost of 5 has a margin of 35 per unit.", claim_refs: ["c-001"], evidence_refs: [], taint: publicTaint(), evidence_scope: "global" }],
     checklists: [
       {
         checklist_id: "k-001",
@@ -187,14 +188,57 @@ export function validPack(over: Raw = {}): Raw {
         ],
         claim_refs: [],
         evidence_refs: ["src-gov"],
-        taint: PUBLIC_TAINT,
+        taint: publicTaint(),
         evidence_scope: "global"
       }
     ],
     tool_requirements: { requirements: [{ tool_id: "knowledge", action: "search", necessity: "optional" }] },
-    known_unknowns: [{ unknown_id: "u-001", kind: "gap", description: "Regional price sensitivity is not covered.", jurisdictions: ["GLOBAL"], claim_refs: ["c-001"], evidence_refs: [], taint: PUBLIC_TAINT, evidence_scope: "global" }],
+    known_unknowns: [{ unknown_id: "u-001", kind: "gap", description: "Regional price sensitivity is not covered.", jurisdictions: ["GLOBAL"], claim_refs: ["c-001"], evidence_refs: [], taint: publicTaint(), evidence_scope: "global" }],
+    evals: {
+      suites: [
+        { suite_id: "suite-coverage", suite_version: 1, suite_digest: sha("suite:coverage:1"), kind: "domain_coverage" },
+        { suite_id: "suite-injection", suite_version: 1, suite_digest: sha("suite:injection:1"), kind: "security_injection" },
+        { suite_id: "suite-scope", suite_version: 1, suite_digest: sha("suite:scope:1"), kind: "scope_rights" }
+      ]
+    },
     changelog: [{ change_id: "ch-001", at: "2026-11-01", change_type: "created", reason_code: "initial", affected_ids: ["c-001", "c-002", "c-003"], from_version_id: null }],
     ...over
+  };
+}
+
+export const GLOBAL_SCOPE: Raw = { kind: "global", owner_ref: null, company_ref: null, access_ref: null };
+export const companyScope = (company = "company:alpha"): Raw => ({ kind: "company", owner_ref: company, company_ref: company, access_ref: null });
+export const empireScope = (empire = "empire:omega"): Raw => ({ kind: "empire", owner_ref: empire, company_ref: null, access_ref: null });
+export const privateScope = (user = "user:u1", company: string | null = null): Raw => ({ kind: "private", owner_ref: user, company_ref: company, access_ref: null });
+
+/** Minimal, gyldig pakke med valgfritt scope, kilder og claims (bare det som trengs for aa teste proveniens, rettigheter og porter). */
+export function minimalPack(opts: { scope?: Raw; sources: Raw[]; claims: Raw[]; risk?: string; expert?: Raw }): Raw {
+  const claimIds = opts.claims.map((c) => c["claim_id"] as string);
+  return {
+    expert: {
+      schema_version: "expert-pack/1",
+      expert_id: "minimal-pack",
+      title: "Minimal pack",
+      domain: "minimal",
+      jurisdictions: ["GLOBAL"],
+      risk_class: opts.risk ?? "low",
+      acquisition_mode: "manual_curated",
+      scope: opts.scope ?? GLOBAL_SCOPE,
+      language: "en",
+      freshness_window_days: 90,
+      previous_version_id: null,
+      ...(opts.expert ?? {})
+    },
+    sources: opts.sources,
+    claims: opts.claims,
+    procedures: [],
+    decision_trees: [],
+    examples: [],
+    checklists: [],
+    tool_requirements: { requirements: [] },
+    known_unknowns: [],
+    evals: { suites: [] },
+    changelog: [{ change_id: "ch-1", at: "2026-11-01", change_type: "created", reason_code: "initial", affected_ids: claimIds, from_version_id: null }]
   };
 }
 

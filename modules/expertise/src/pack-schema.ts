@@ -344,6 +344,32 @@ export const ToolRequirementsSchema = z
   .transform((t) => ({ requirements: [...t.requirements].sort((a, b) => cmp(`${a.tool_id}.${a.action}`, `${b.tool_id}.${b.action}`)) }));
 export type ToolRequirements = z.infer<typeof ToolRequirementsSchema>;
 
+/**
+ * evals/: DEKLARASJON av hvilke eval-suiter pakken staar til ansvar for (suite-id, versjon, digest, art) - aldri resultater og aldri holdout-innhold. Resultater peker paa versjons-ID-en og
+ * lagres utenfor innholdshashen (ellers ville ID-en vaere sirkulaer og kunne endres etter publisering); holdouts holdes utenfor pakkebygging (plan kap. 15). `suite_digest` binder deklarasjonen
+ * til en bestemt suite-definisjon, saa en lettere suite ikke kan byttes inn i etterkant (se `eval-gate.ts`).
+ */
+export const EVAL_SUITE_KINDS = ["domain_coverage", "factual", "security_injection", "scope_rights", "holdout_anchored"] as const;
+export type EvalSuiteKind = (typeof EVAL_SUITE_KINDS)[number];
+export const EvalSuiteRefSchema = z
+  .object({
+    suite_id: IdSchema,
+    suite_version: z.number().int().min(1).max(1_000_000),
+    suite_digest: Sha256HexSchema,
+    kind: z.enum(EVAL_SUITE_KINDS)
+  })
+  .strict();
+export type EvalSuiteRef = z.infer<typeof EvalSuiteRefSchema>;
+export const EvalDeclarationSchema = z
+  .object({ suites: z.array(EvalSuiteRefSchema).max(50) })
+  .strict()
+  .superRefine((e, ctx) => {
+    const ids = e.suites.map((s) => s.suite_id);
+    if (new Set(ids).size !== ids.length) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["suites"], message: "duplicate_suite_id" });
+  })
+  .transform((e) => ({ suites: [...e.suites].sort((a, b) => cmp(a.suite_id, b.suite_id)) }));
+export type EvalDeclaration = z.infer<typeof EvalDeclarationSchema>;
+
 /** changelog/: STRUKTURERT versjonshistorikk (ingen fritekst: ingenting som kan lekke skjult kildemateriale eller baere instruksjoner). */
 export const CHANGE_TYPES = ["created", "claims_added", "claims_changed", "claims_removed", "sources_changed", "procedures_changed", "rights_changed", "scope_changed", "correction", "recall_replacement"] as const;
 export const CHANGE_REASONS = ["initial", "source_update", "error_correction", "scope_change", "rights_change", "freshness_refresh", "recall_replacement"] as const;
@@ -440,6 +466,7 @@ const packObject = z
     checklists: z.array(ChecklistSchema).max(500),
     tool_requirements: ToolRequirementsSchema,
     known_unknowns: z.array(KnownUnknownSchema).max(500),
+    evals: EvalDeclarationSchema,
     changelog: z.array(ChangelogEntrySchema).min(1).max(1000)
   })
   .strict();

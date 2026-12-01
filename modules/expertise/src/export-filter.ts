@@ -1,12 +1,13 @@
 import { ExpertPackSchema, type ExpertPack, type Source } from "./pack-schema.ts";
-import type { ItemKind } from "./provenance.ts";
+import { analyzeProvenance, audienceOfScope, audienceViolations, itemKeyString, taintOfSource, type AudienceRef, type ItemKind } from "./provenance.ts";
 import { evaluateSourceRights, type RightsPurpose } from "./rights.ts";
 import type { PackScope } from "./scope.ts";
 
 /**
  * WP-EX0a (K6, X23, X37, T10, D-EX-09): rettighetsfiltrert eksport/deling/varig lagring. Prinsippet er FRAVAER, ikke maskering: det som ikke kan eksporteres er IKKE med i resultatet
  * (ingen `[redacted]`, ingen hull som avslorer at noe finnes), og ingenting i resultatet peker paa det som er fjernet. Et element utelukkes naar NOEN av kildene det hviler paa (transitivt
- * gjennom avledede claims) ikke har rett til formaalet; ukjent rett, utloept lisens og forfalt gjennomgang utelukker (fail-closed).
+ * gjennom avledede claims) ikke har rett til formaalet, naar kilden/innholdet ikke kan ligge i publikumsscopet (intern klasse), eller naar opphavet ikke er publikums organisasjon
+ * (org-isolasjon, samme regel som publiseringsporten). Ukjent rett, utloept lisens og forfalt gjennomgang utelukker (fail-closed).
  * `excluded` er revisjonsutdata til INTERN logg og skal aldri serialiseres inn i en eksportert pakke.
  */
 export type FilterPurpose = "durable" | "share" | "export";
@@ -18,6 +19,8 @@ export interface FilterContext {
   purpose: FilterPurpose;
   /** Hvem innholdet gaar til. Standard: pakkens eget scope. */
   audience_scope?: PackScope;
+  /** Opake organisasjonsreferanser for publikum naar de avviker fra pakkens egne (org-isolasjon). Manglende selskapsreferanse for et internt selskapsopphav = utelukket (fail-closed). */
+  audience_refs?: { company_ref?: string | null; empire_ref?: string | null; user_ref?: string | null };
 }
 
 export interface ExcludedItem {
@@ -32,18 +35,30 @@ export interface FilterResult {
   excluded: ExcludedItem[];
 }
 
+export function audienceOfContext(pack: ExpertPack, ctx: Pick<FilterContext, "audience_scope" | "audience_refs">): AudienceRef {
+  return { ...audienceOfScope(pack.expert.scope), scope: ctx.audience_scope ?? pack.expert.scope.kind, ...(ctx.audience_refs ?? {}) };
+}
+
 export function filterPackByRights(pack: ExpertPack, ctx: FilterContext): FilterResult {
-  const audience = ctx.audience_scope ?? pack.expert.scope.kind;
+  const audience = audienceOfContext(pack, ctx);
+  const report = analyzeProvenance(pack, ctx.now);
   const excluded: ExcludedItem[] = [];
 
   const badSources = new Map<string, string[]>();
   for (const s of pack.sources) {
-    const d = evaluateSourceRights(s.rights, { purpose: PURPOSE[ctx.purpose], now: ctx.now, target_scope: audience });
-    if (!d.allowed) {
-      badSources.set(s.source_id, d.reasons);
-      excluded.push({ kind: "source", id: s.source_id, reasons: d.reasons });
+    const rights = evaluateSourceRights(s.rights, { purpose: PURPOSE[ctx.purpose], now: ctx.now, target_scope: audience.scope });
+    const reasons: string[] = [...rights.reasons, ...audienceViolations(taintOfSource(s, ctx.now), audience).map((v) => v.code)];
+    if (reasons.length > 0) {
+      badSources.set(s.source_id, reasons);
+      excluded.push({ kind: "source", id: s.source_id, reasons });
     }
   }
+
+  // Et innholdselement utelukkes ogsaa naar DETS effektive taint (deklarert etikett + kilder + avledning) ikke kan vises for publikum.
+  const audienceReasons = (kind: ItemKind, id: string): string[] => {
+    const item = report.byKey.get(itemKeyString({ kind, id }));
+    return item === undefined ? [] : audienceViolations(item.effective, audience).map((v) => `audience:${v.code}`);
+  };
 
   const claimById = new Map(pack.claims.map((c) => [c.claim_id, c]));
   const claimReasons = new Map<string, string[]>();
@@ -57,6 +72,7 @@ export function filterPackByRights(pack: ExpertPack, ctx: FilterContext): Filter
     const reasons: string[] = [];
     for (const s of claim.evidence_refs) if (badSources.has(s)) reasons.push(`source_excluded:${s}`);
     for (const p of claim.derived_from) if (claimExcluded(p).length > 0) reasons.push(`derived_from_excluded:${p}`);
+    reasons.push(...audienceReasons("claim", id));
     visiting.delete(id);
     resolved.add(id);
     if (reasons.length > 0) claimReasons.set(id, reasons);
@@ -67,16 +83,17 @@ export function filterPackByRights(pack: ExpertPack, ctx: FilterContext): Filter
     if (r.length > 0) excluded.push({ kind: "claim", id: c.claim_id, reasons: r });
   }
 
-  const refReasons = (claimRefs: readonly string[], evidenceRefs: readonly string[]): string[] => {
+  const refReasons = (kind: ItemKind, id: string, claimRefs: readonly string[], evidenceRefs: readonly string[]): string[] => {
     const reasons: string[] = [];
     for (const c of claimRefs) if (claimReasons.has(c)) reasons.push(`claim_excluded:${c}`);
     for (const s of evidenceRefs) if (badSources.has(s)) reasons.push(`source_excluded:${s}`);
+    reasons.push(...audienceReasons(kind, id));
     return reasons;
   };
   const keep = <T>(list: readonly T[], kind: ItemKind, idOf: (v: T) => string, refsOf: (v: T) => [readonly string[], readonly string[]]): T[] =>
     list.filter((v) => {
       const [claimRefs, evidenceRefs] = refsOf(v);
-      const reasons = refReasons(claimRefs, evidenceRefs);
+      const reasons = refReasons(kind, idOf(v), claimRefs, evidenceRefs);
       if (reasons.length > 0) excluded.push({ kind, id: idOf(v), reasons });
       return reasons.length === 0;
     });
@@ -116,7 +133,7 @@ export function filterPackByRights(pack: ExpertPack, ctx: FilterContext): Filter
 }
 
 /** Rettighetsfiltrert eksport (menneskelesbar bunt). */
-export function exportPack(pack: ExpertPack, ctx: { now: Date; audience_scope?: PackScope }): FilterResult {
+export function exportPack(pack: ExpertPack, ctx: Omit<FilterContext, "purpose">): FilterResult {
   return filterPackByRights(pack, { ...ctx, purpose: "export" });
 }
 

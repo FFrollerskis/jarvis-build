@@ -1,8 +1,7 @@
 import { findAuthorityKeys } from "./authority-keys.ts";
-import { classCeiling, isInternalClass, type EvidenceClass } from "./evidence.ts";
-import { ExpertPackSchema, type ExpertPack, type PackScopeRef } from "./pack-schema.ts";
-import { refKind } from "./primitives.ts";
-import { analyzeProvenance, type ItemKind } from "./provenance.ts";
+import { CLEAN_TAINT, classCeiling, isInternalClass } from "./evidence.ts";
+import { ExpertPackSchema, type ExpertPack } from "./pack-schema.ts";
+import { analyzeProvenance, audienceOfScope, audienceViolations, type AudienceRef, type ItemKind } from "./provenance.ts";
 import { evaluateSourceRights } from "./rights.ts";
 import { PACK_SCOPES, fitsCeiling, scopeLeq, type PackScope } from "./scope.ts";
 
@@ -52,6 +51,11 @@ export interface PublicationContext {
   now: Date;
   /** Scopet det vurderes mot. Standard: pakkens deklarerte scope. Settes bredere for en scope-utvidelse (f.eks. company -> global). */
   target_scope?: PackScope;
+  /**
+   * Opake organisasjonsreferanser for MAL-publikummet naar det avviker fra pakkens eget (f.eks. Empire-referansen ved en utvidelse company -> empire). Uten dem er referansene pakkens egne,
+   * og en utvidelse feiler lukket (`foreign_origin`) fordi opphavet ikke kan bekreftes.
+   */
+  audience_refs?: { company_ref?: string | null; empire_ref?: string | null; user_ref?: string | null };
 }
 
 export interface PublicationDecision {
@@ -72,7 +76,11 @@ export function parseExpertPack(raw: unknown): { ok: true; pack: ExpertPack } | 
   if (keys.length > 0) {
     return {
       ok: false,
-      violations: keys.map((k) => violation({ rule: "authority_key_forbidden", item_kind: "pack", item_id: null, path: k.path, detail: `forbidden_key:${k.key}` }))
+      violations: keys.map((k) =>
+        k.reason === "authority_key"
+          ? violation({ rule: "authority_key_forbidden", item_kind: "pack", item_id: null, path: k.path, detail: `forbidden_key:${k.key}` })
+          : violation({ rule: "schema_invalid", item_kind: "pack", item_id: null, path: k.path, detail: `structure_${k.reason}` })
+      )
     };
   }
   const parsed = ExpertPackSchema.safeParse(raw);
@@ -84,22 +92,13 @@ export function parseExpertPack(raw: unknown): { ok: true; pack: ExpertPack } | 
 }
 
 /**
- * Org-isolasjon: intern evidens maa tilhoere den samme eieren som pakken. Gjelder kun naar pakkens eget scope er smalt nok til at opphavet er bestemt
- * (company-nivaa og smalere). Medlemskap (hvem som hoerer til en Empire) avgjoeres av MC, ikke her.
+ * Org-isolasjon: intern evidens maa tilhoere den samme eieren som pakken (publikum = pakkens eget scope, men med MAL-scopet som scope naar det er bredere/smalere).
+ * Medlemskap (hvem som hoerer til en Empire) avgjoeres av MC, ikke her. Samme funksjon som eksportfilteret bruker (`audienceViolations`).
  */
-function foreignOrigins(origins: readonly string[], classes: readonly EvidenceClass[], scope: PackScopeRef): string[] {
-  const bad: string[] = [];
-  for (const o of origins) {
-    const kind = refKind(o);
-    if (kind === "company" && classes.includes("internal_company")) {
-      if (scope.company_ref === null || o !== scope.company_ref) bad.push(o);
-    } else if (kind === "empire" && classes.includes("internal_empire_shared") && scope.kind === "empire") {
-      if (o !== scope.owner_ref) bad.push(o);
-    } else if (kind === "user" && classes.includes("private") && scope.kind === "private") {
-      if (o !== scope.owner_ref) bad.push(o);
-    }
-  }
-  return bad;
+function foreignOrigins(taint: Parameters<typeof audienceViolations>[0], audience: AudienceRef): string[] {
+  return audienceViolations(taint, audience)
+    .filter((v) => v.code !== "class_exceeds_audience")
+    .map((v) => v.detail);
 }
 
 /**
@@ -110,6 +109,7 @@ export function evaluatePublication(input: unknown, ctx: PublicationContext): Pu
   if (!parsed.ok) return { ok: false, target_scope: ctx.target_scope ?? null, violations: parsed.violations };
   const pack = parsed.pack;
   const target = ctx.target_scope ?? pack.expert.scope.kind;
+  const audience: AudienceRef = { ...audienceOfScope(pack.expert.scope), scope: target, ...(ctx.audience_refs ?? {}) };
   const violations: GateViolation[] = [];
 
   const report = analyzeProvenance(pack, ctx.now);
@@ -119,7 +119,7 @@ export function evaluatePublication(input: unknown, ctx: PublicationContext): Pu
     if (isInternalClass(s.evidence_class) && !fitsCeiling(target, classCeiling(s.evidence_class))) {
       violations.push(violation({ rule: "internal_provenance", item_kind: "source", item_id: s.source_id, path: `sources.${i}`, detail: `classes=${s.evidence_class};target=${target}`, source_ids: [s.source_id] }));
     }
-    const foreign = foreignOrigins(report.sources.get(s.source_id)?.origins ?? [], [s.evidence_class], pack.expert.scope);
+    const foreign = foreignOrigins(report.sources.get(s.source_id) ?? CLEAN_TAINT, audience);
     if (foreign.length > 0) {
       violations.push(violation({ rule: "foreign_origin", item_kind: "source", item_id: s.source_id, path: `sources.${i}`, detail: `origins=${foreign.join(",")}`, source_ids: [s.source_id] }));
     }
@@ -154,7 +154,7 @@ export function evaluatePublication(input: unknown, ctx: PublicationContext): Pu
     if (internal.length === 0 && rightsBelow.length === 0 && !item.effective.ceilings.includes("none") && !fitsCeiling(target, item.ceiling)) {
       violations.push(violation({ ...base, rule: "scope_exceeds_ceiling", detail: `ceiling=${item.ceiling};target=${target}` }));
     }
-    const foreign = foreignOrigins(item.effective.origins, item.effective.classes, pack.expert.scope);
+    const foreign = foreignOrigins(item.effective, audience);
     if (foreign.length > 0) {
       violations.push(violation({ ...base, rule: "foreign_origin", detail: `origins=${foreign.join(",")}` }));
     }

@@ -11,7 +11,8 @@ const EXACT_FORBIDDEN: ReadonlySet<string> = new Set([
 
 /** Delstrenger (i normalisert noekkel) som alltid er forbudt. */
 const FORBIDDEN_FRAGMENTS: readonly string[] = [
-  "credential", "secret", "password", "apikey", "privatekey", "policyoverride", "toolsgranted", "grantedtools", "toolgrant", "budget", "permission", "stepupexempt",
+  "credential", "secret", "password", "passphrase", "apikey", "accesskey", "privatekey", "signingkey", "token", "bearer", "oauth", "jwt", "cookie",
+  "policyoverride", "toolsgranted", "grantedtools", "toolgrant", "budget", "permission", "stepupexempt",
   "classoverride", "approvaloverride", "capabilityoverride", "tieroverride", "constitutionoverride", "grantsaccess", "bypass"
 ];
 
@@ -25,32 +26,46 @@ export function isAuthorityKey(key: string): boolean {
   return EXACT_FORBIDDEN.has(n) || FORBIDDEN_FRAGMENTS.some((f) => n.includes(f));
 }
 
+/**
+ * `authority_key`: en forbudt noekkel. `depth_exceeded`/`cycle`: strukturen kan ikke skannes fullstendig (for dyp eller syklisk), og feiler da lukket i stedet for aa la en dypt nestet
+ * noekkel gli forbi skanningen (JSON fra en parser kan ikke vaere syklisk, men et programmatisk objekt kan).
+ */
+export type AuthorityKeyFindingReason = "authority_key" | "depth_exceeded" | "cycle";
+
 export interface AuthorityKeyFinding {
   path: string;
   key: string;
+  reason: AuthorityKeyFindingReason;
 }
 
 const MAX_DEPTH = 64;
 
-/** Dyp skanning av vilkaarlig JSON etter autoritetsnoekler. Sti i punktnotasjon (`claims.3.budget`). Sykel-/dybdesikker; ikke-objekter hoppes over. */
+/** Dyp skanning av vilkaarlig JSON etter autoritetsnoekler. Sti i punktnotasjon (`claims.3.budget`). Sykel-/dybdesikker (fail-closed); ikke-objekter hoppes over. */
 export function findAuthorityKeys(raw: unknown): AuthorityKeyFinding[] {
   const out: AuthorityKeyFinding[] = [];
-  const seen = new Set<object>();
+  const stack = new Set<object>();
   const walk = (value: unknown, path: string, depth: number): void => {
     if (value === null || typeof value !== "object") return;
-    if (depth > MAX_DEPTH || seen.has(value)) return;
-    seen.add(value);
+    if (depth > MAX_DEPTH) {
+      out.push({ path, key: "", reason: "depth_exceeded" });
+      return;
+    }
+    if (stack.has(value)) {
+      out.push({ path, key: "", reason: "cycle" });
+      return;
+    }
+    stack.add(value);
     if (Array.isArray(value)) {
       value.forEach((v, i) => walk(v, path === "" ? String(i) : `${path}.${i}`, depth + 1));
-      seen.delete(value);
+      stack.delete(value);
       return;
     }
     for (const key of Object.keys(value)) {
       const here = path === "" ? key : `${path}.${key}`;
-      if (isAuthorityKey(key)) out.push({ path: here, key });
+      if (isAuthorityKey(key)) out.push({ path: here, key, reason: "authority_key" });
       walk((value as Record<string, unknown>)[key], here, depth + 1);
     }
-    seen.delete(value);
+    stack.delete(value);
   };
   walk(raw, "", 0);
   return out;

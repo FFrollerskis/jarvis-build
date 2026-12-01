@@ -98,14 +98,23 @@ export function sha256Hex(text: string): string {
 }
 
 /**
- * Versjons-ID for et allerede validert pakkeinnhold. Tar KUN `ExpertPack` (utdata fra skjemaet): innholdet er da validert og normalisert til kanonisk rekkefoelge.
- * Bruk `versionIdOf` for ukjent input.
+ * Versjons-ID for en pakke. ALLTID via skjemaet: en pakke som ikke er validert og i kanonisk rekkefoelge faar aldri en ID (en ID er en ren funksjon av det
+ * semantiske innholdet, ikke av hvordan kalleren tilfeldigvis sorterte listene). Skjemaets utdata er idempotent, saa en allerede parset pakke gir samme ID.
+ * Kaster `ZodError` ved ugyldig pakke.
  */
 export function versionIdOfPack(pack: ExpertPack): string {
-  return `exv1_${sha256Hex(PACK_HASH_DOMAIN + canonicalJson(pack))}`;
+  return versionIdOf(pack);
 }
 
 /** Validerer (kaster `ZodError` ved ugyldig pakke) og beregner versjons-ID. En ugyldig pakke har aldri en ID. */
 export function versionIdOf(input: unknown): string {
-  return versionIdOfPack(ExpertPackSchema.parse(input));
+  return `exv1_${sha256Hex(PACK_HASH_DOMAIN + canonicalPackJson(input))}`;
+}
+
+/**
+ * Den kanoniske tekstformen av en pakke (validert, kanonisk rekkefoelge, NFC, sorterte noekler): det SOM HASHES, og det registeret boer lagre, saa lagret innhold og ID aldri kan
+ * komme fra hverandre (to byte-ulike men likeverdige pakker lagres som samme bytes). Kaster `ZodError` ved ugyldig pakke.
+ */
+export function canonicalPackJson(input: unknown): string {
+  return canonicalJson(ExpertPackSchema.parse(input));
 }
