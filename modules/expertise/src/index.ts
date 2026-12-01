@@ -19,3 +19,5 @@ export * from "./tool-requirements.ts";
 export * from "./injection-port.ts";
 export * from "./compile-gate.ts";
 export * from "./scope-rights-suite.ts";
+export * from "./freshness.ts";
+export * from "./router.ts";
