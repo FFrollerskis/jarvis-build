@@ -5,7 +5,7 @@ import { SCOPE_BREADTH, fitsCeiling, type PackScope, type ScopeCeiling } from ".
 
 /**
  * WP-EX0c (K11, X10/X33, plan kap. 13): EXPERT ROUTER som ren funksjon. `routeExperts(task, catalog, ctx)` velger en kombinasjon av pakker ut fra domene, jurisdiksjon, risiko, scope og
- * freshness - og NEKTER recalled, rettighets-inkompatible og hoeyrisiko som er stale/unknown. «Routing chooses knowledge; it does not loosen scope, freshness, rights or tool permissions»:
+ * freshness - og NEKTER recalled, rettighets-inkompatible og hoeyrisiko som er stale/unknown. Ruting velger kun kunnskap og lemper aldri paa scope, freshness, rettigheter eller verktoytillatelser:
  *  - ruteren gir ALDRI en rettighet (resultatet har ingen verktoey-, budsjett- eller tilgangsfelt),
  *  - hvem som er medlem/har roller avgjoeres av MC (opake referanser inn); ruteren sammenligner kun referanser (ingen parallell ACL),
  *  - hver avvisning har en eller flere AARSAKSKODER (forklarbart), og rekkefoelgen er deterministisk (ingen klokke, ingen tilfeldighet).
