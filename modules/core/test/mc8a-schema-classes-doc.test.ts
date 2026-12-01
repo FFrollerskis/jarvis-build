@@ -93,8 +93,9 @@ describe("runbook-vakt", () => {
       expect(RUNBOOK, needle).toContain(needle);
     }
     // Manifestet er uendret av fiks-runde 2: de frosne tallene og listene er de samme.
+    // WP-MC2 (migrasjon 160) har SIDEN krympet baselinen med to unntak (tenant-først-indeks lagt til på `organizations` og `person_tenants`: 29 -> 27, ratchet-taket er senket tilsvarende i `mc8a-baseline-ratchet.test.ts`).
     expect(Object.keys(MANIFEST.definer_access)).toHaveLength(8);
-    expect(MANIFEST.exceptions).toHaveLength(29);
+    expect(MANIFEST.exceptions).toHaveLength(27);
     expect(MANIFEST.runtime_parent_allowlist).toEqual([]);
   });
 
