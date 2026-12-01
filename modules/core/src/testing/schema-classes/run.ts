@@ -115,6 +115,9 @@ export function summarize(result: CheckResult): string[] {
     const byRule = new Map<string, number>();
     for (const k of result.known) byRule.set(k.violation.rule, (byRule.get(k.violation.rule) ?? 0) + 1);
     lines.push(`kjente baseline-unntak: ${result.known.length} (${[...byRule].sort().map(([r, n]) => `${r}=${n}`).join(", ") || "ingen"})`);
+    // N1: medlemmer uten arv og uten SET (ren admin-delegering) er ikke runtime-identiteter, men skal aldri være stille ignorert.
+    const ignored = result.catalog?.runtimeIgnoredMembers ?? [];
+    if (result.catalog !== null && ignored.length > 0) lines.push(`ignorerte medlemskap av ${result.catalog.runtimeRole} uten arv og uten SET (ren admin-delegering, ikke runtime): ${ignored.map((m) => m.name).join(", ")}`);
   }
   lines.push(`brudd (feiler): ${result.failures.length}`);
   return lines;
