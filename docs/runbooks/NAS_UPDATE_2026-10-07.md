@@ -31,7 +31,7 @@ cd /volume1/jarvisbuild-data/jarvisbuild
 
 ## Innrullere en ny nettleser eller enhet
 
-Hver nettleser må innrulleres én gang per adresse med en engangsbillett fra NAS-en; siden viser «Denne enheten er ikke innrullert ennå». Hintet `pnpm --filter @jarvis/api enroll-ticket` virker **ikke** på NAS-en: CLI-en trenger admin-databasetilgang, og den finnes bevisst bare i `migrate`-tjenesten (Remediering del 2), ikke i `api`/`worker`. Kjør i stedet fra `/volume1/jarvisbuild-data/jarvisbuild`:
+Hver nettleser må innrulleres én gang per adresse med en engangsbillett fra NAS-en; siden viser «Denne enheten er ikke innrullert ennå». Hintet `pnpm --filter @jarvis/api enroll-ticket --kind web_browser` (siden WP-S1 krever CLI-en `--kind`) virker **ikke** på NAS-en: CLI-en trenger admin-databasetilgang, og den finnes bevisst bare i `migrate`-tjenesten (Remediering del 2), ikke i `api`/`worker`. Kjør i stedet fra `/volume1/jarvisbuild-data/jarvisbuild`:
 
 ```
 ops/nas/enroll-device.sh https://jarvis-nas.tail1234.ts.net
@@ -43,7 +43,7 @@ Adressen må være **den samme HTTPS-adressen nettleseren bruker**: enhetsnøkke
 2. Virker ikke lenken, lim den korte billett-strengen inn i feltet «Innrullerings-billett» på siden.
 3. Lim **aldri** billetten eller lenken inn i chat. `enrollment_ticket_invalid` betyr utløpt, allerede brukt eller feilkopiert: kjør skriptet på nytt.
 
-**Observert 2026-10-08:** den underliggende kommandoen (`docker compose … run --rm --no-deps -e JARVIS_PUBLIC_VOICE_BASE_URL=… migrate node --experimental-transform-types apps/api/src/enroll-ticket-main.ts --path dashboard`) ble kjørt av eieren, og siden viste «Enheten er innrullert.» **Ikke observert:** selve skriptet `ops/nas/enroll-device.sh` (testet mot en falsk `docker`, ikke på NAS-en), og at innrulleringstekstene på sidene (som nevner skriptet) først vises etter neste bygg.
+**Observert 2026-10-08:** den underliggende kommandoen (`docker compose … run --rm --no-deps -e JARVIS_PUBLIC_VOICE_BASE_URL=… migrate node --experimental-transform-types apps/api/src/enroll-ticket-main.ts --path dashboard`; observert FØR WP-S1, som nå krever `--kind`: kommandoen er i dag `... enroll-ticket-main.ts --kind web_browser --path dashboard`, og uten `--kind` avslutter den med kode 2 før noe kobles til databasen; skriptet `ops/nas/enroll-device.sh` setter `--kind web_browser` selv) ble kjørt av eieren, og siden viste «Enheten er innrullert.» **Ikke observert:** selve skriptet `ops/nas/enroll-device.sh` (testet mot en falsk `docker`, ikke på NAS-en), og at innrulleringstekstene på sidene (som nevner skriptet) først vises etter neste bygg.
 
 ## Hva som er nytt siden NAS sist kjørte `85b69c5`
 

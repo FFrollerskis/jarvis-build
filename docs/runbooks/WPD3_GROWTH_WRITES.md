@@ -4,6 +4,8 @@
 
 Personvern: `docs/UA4_GROWTH_DPIA.md` (UTKAST, ikke juridisk gjennomgått) og `docs/security/PROCESSING_INVENTORY.md` (avsnittet «Vekst: eksperimentregister og plattform-skrivejournal»).
 
+**Forutsetning (WP-S1, JARVIS-111/Q-71): `JARVIS_GROWTH_WRITE_PLATFORMS` krever `JARVIS_STEPUP_CHANNEL_BINDING=enforce`.** Uten den har flagget INGEN effekt (fail-closed kobling: det fjernes fra den effektive miljø-kopien og vises som `stepup_binding_not_enforced` i `POST /infra/status` og i oppstartsloggen), så «slå på en plattform» under gjør ingenting før `enforce` er satt. Det gamle ÅPNE forbeholdet om at step-up-kanalen er klient-påstått er **lukket av WP-S1** (server-side kanalbinding til enhetens innrullerte type; `observe` er standard, `enforce` er `DORMANT` og `NOT VERIFIED` på NAS). Rekkefølge: `docs/runbooks/WPS1_STEPUP_CHANNEL_BINDING.md` §7 (typesjekk, `enforce`, aksepttest, og først DERETTER plattformflagget). `JARVIS_GROWTH_EXPERIMENTS` er ikke koblet (eksperimentverktøyene har ingen eksterne kall), men bruker samme step-up-kanal for eier-rutene.
+
 ## 1. Hva er bygget (statusord)
 
 | Kapabilitet | Status | Merknad |
@@ -33,7 +35,7 @@ Alle flagg er AV som standard. Med alle flagg av er verktøylister, intents, rat
 
 | Variabel | Standard | Virkning |
 |---|---|---|
-| `JARVIS_GROWTH_WRITE_PLATFORMS` | tom | Kommaseparert: `google_ads, meta_ads, ga4, search_console, google_business_profile, linkedin, youtube, tiktok`. Kun listede plattformer får verktøy. |
+| `JARVIS_GROWTH_WRITE_PLATFORMS` | tom | Kommaseparert: `google_ads, meta_ads, ga4, search_console, google_business_profile, linkedin, youtube, tiktok`. Kun listede plattformer får verktøy. **Krever `JARVIS_STEPUP_CHANNEL_BINDING=enforce`** (WP-S1; ellers ingen effekt, `stepup_binding_not_enforced`). |
 | `JARVIS_GROWTH_WRITE_TARGETS` | tom | EKSAKT liste over eierens EGNE konto-/eiendoms-id-er: `<plattform>:<id>`, kommaseparert (`google_ads:123-456-7890,meta_ads:act_123...`). Ingen jokertegn; ugyldige oppføringer hoppes over. Tom = ingen skriving og ingen lesing. **Akseptanse/test: legg KUN inn sandkasse-/testkontoer** (blast radius). |
 | `JARVIS_GROWTH_CREATIVE_URL_HOSTS` | tom | EKSAKTE vertsnavn en annonse-/profil-/innleggslenke kan peke til. Uten treff avvises kreativen (forsvar mot at ubetrodd tekst omdirigerer trafikk). |
 | `JARVIS_GROWTH_EXPERIMENTS` | tom | `on` registrerer eksperiment-/kreativ-verktøyene (`growth.set_experiment_plan` m.fl.) og `/growth/experiments` - og KUN den ruten (skrive-/lese-/journalrutene krever en plattform). Oppstartsloggen `growth_writes` skrives kun når et av flaggene er satt. |
@@ -142,7 +144,7 @@ Frys er nøklet på `tool_id` (og connector-id via `connector_ids_for`); gateway
 Forutsetninger: testkonto/testeiendom per plattform du vil prøve (se §6 «Test-sandbox»), credentials lagt i hvelvet, `JARVIS_GROWTH_WRITE_TARGETS` inneholder KUN testkontoene.
 
 1. **Flagg av = main:** med alle `JARVIS_GROWTH_*` tomme: `POST /growth/mutate` svarer 404 og `executive.get_capability_status` viser ingen `growth_*`-verktøy. `NOT VERIFIED`.
-2. **Slå på ÉN plattform:** sett `JARVIS_GROWTH_WRITE_PLATFORMS=google_ads`, `JARVIS_GROWTH_WRITE_TARGETS=google_ads:<testkonto>`, `JARVIS_GROWTH_CREATIVE_URL_HOSTS=<testvert>`; `docker compose up -d api`. Loggen skal vise `growth_writes` med plattform og antall mål (aldri id-er/hemmeligheter). `NOT VERIFIED`.
+2. **Slå på ÉN plattform:** sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST (WPS1-runbook §7: typesjekk og aksepttest; uten den har plattformflagget ingen effekt), deretter `JARVIS_GROWTH_WRITE_PLATFORMS=google_ads`, `JARVIS_GROWTH_WRITE_TARGETS=google_ads:<testkonto>`, `JARVIS_GROWTH_CREATIVE_URL_HOSTS=<testvert>`; `docker compose up -d api`. Loggen skal vise `growth_writes` med plattform og antall mål (aldri id-er/hemmeligheter). `NOT VERIFIED`.
 3. **Les:** `/growth/read` `google_ads.get_campaign_state` på en testkampanje - bekreft felt og at utdata er merket `untrusted`. `NOT VERIFIED`.
 4. **Budsjett NED (klasse D):** fra dashbordets enhetssignerte økt `/growth/mutate` `set_campaign_budget` (+ `idempotency_key`). Forvent Telegram-varsel «utført», journalrad `applied` med før/etter, og at beløpet stemmer i leverandørens grensesnitt (`updateMask`-formen verifiseres her). `NOT VERIFIED`.
 5. **Replay:** samme nøkkel igjen: `replayed: true`, ingen ny endring hos leverandøren. `NOT VERIFIED`.
