@@ -27,7 +27,8 @@ export function looksLikeSecretValue(text: string): boolean {
   if (scanForSecrets(text).findings.length > 0) return true;
   for (const word of text.split(/\s+/)) {
     const core = word.replace(/[^A-Za-z0-9]/g, "");
-    if (core.length >= 32) return true;
+    // Et langt ord med SIFFER er en token (tilfeldig base64/hex har nesten alltid siffer); en lang slug av rene bokstaver er et beskrivende navn (`prod.cloudflare-dns-api-token-for-production-zones`).
+    if (core.length >= 32 && /[0-9]/.test(core)) return true;
     if (core.length >= 24 && /^[0-9a-fA-F]+$/.test(core)) return true;
     if (core.length >= 16) {
       const digits = (core.match(/[0-9]/g) ?? []).length;

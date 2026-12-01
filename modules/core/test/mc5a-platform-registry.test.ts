@@ -1,0 +1,485 @@
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import EmbeddedPostgres from "embedded-postgres";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { runMigrations } from "@jarvis/core";
+import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { ensurePlatformRole } from "../src/services/platform-role.ts";
+import {
+  PLATFORM_AUDIT_EVENTS, PLATFORM_AUDIT_FIELDS, PLATFORM_BREAK_GLASS_POLICIES, PLATFORM_CATEGORIES, PLATFORM_ENVIRONMENTS, PLATFORM_OWNER_ROLES, PLATFORM_RISK_CLASSES, PLATFORM_ROTATION_POLICIES,
+  PLATFORM_ROTATION_REASONS, PLATFORM_STATUSES, PLATFORM_STORAGES, PlatformRegistryError, PlatformSecretRegistry, validateRegistration, type PlatformSecretEntry
+} from "../src/platform-secrets/index.ts";
+
+/**
+ * WP-MC5a (K3): PlatformSecretRegistry mot EKTE Postgres, som den EGNE platform-rollen (aldri jarvis_app, aldri en global pool). CRUD paa metadata med revisjon i SAMME transaksjon (hvem/hva/naar,
+ * aldri verdier), idempotent registrering, rotasjonsmerking (kalender + hendelse), to-person-review for special, avvikling, bruksregistrering med coalescing, og drift-vakter mot skjemaet.
+ */
+const DAY = 86_400_000;
+let stop: (() => Promise<void>) | undefined;
+let admin: pg.Pool;
+let platformPool: pg.Pool;
+let port = 0;
+
+const clock = { current: new Date("2026-12-01T12:00:00.000Z") };
+const now = (): Date => new Date(clock.current.getTime());
+const daysAgo = (n: number): Date => new Date(clock.current.getTime() - n * DAY);
+const OWNER = { kind: "person" as const, id: "owner-1", source: "owner_cli", task_id: "task-1", session_id: "session-1" };
+const SECOND = { kind: "person" as const, id: "reviewer-1", source: "owner_cli" };
+const SYSTEM = { kind: "system" as const, id: "sweep", source: "sweep" };
+
+let registry: PlatformSecretRegistry;
+let seq = 0;
+
+/** Syntetisk, gyldig registrering med unik id/noekkel. */
+function input(over: Record<string, unknown> = {}): Record<string, unknown> {
+  seq += 1;
+  return {
+    platform_secret_id: `prod.t${seq}-token`, environment: "prod", category: "dns", display_name: `Test token ${seq}`, purpose: "Syntetisk testoppforing", owner_role: "platform_owner",
+    storage: "platform_vault", vault_path: "/dns", vault_key: `T${seq}_TOKEN`, legacy_ref: `JARVIS_T${seq}_TOKEN`, allowed_services: ["platform-plane"], risk_class: "D", rotation_policy: "max_age",
+    break_glass_policy: "none", ...over
+  };
+}
+
+async function registerActive(over: Record<string, unknown> = {}, rotatedDaysAgo = 1): Promise<PlatformSecretEntry> {
+  const r = await registry.register(input({ status: "active", last_rotated_at: daysAgo(rotatedDaysAgo), ...over }), OWNER);
+  return r.entry;
+}
+
+const auditRows = async (id: string) => (await admin.query("SELECT event_type, from_status, to_status, reason_code, changed_fields, registry_version, actor_kind, actor_id, source, service, task_id, session_id FROM platform_secret_audit WHERE platform_secret_id = $1 ORDER BY at, registry_version NULLS LAST, (event_type IN ('rotation_event_noted', 'use_denied')), event_type", [id])).rows as Array<Record<string, unknown>>;
+
+const code = async (p: Promise<unknown>): Promise<string> => {
+  try {
+    await p;
+    return "NO_ERROR";
+  } catch (e) {
+    return e instanceof PlatformRegistryError ? e.code : `OTHER:${(e as Error).message}`;
+  }
+};
+
+beforeAll(async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-mc5a-reg-"));
+  const leased = await startLeasedEmbeddedPostgres((p) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port: p, persistent: false }));
+  stop = leased.stop;
+  port = leased.port;
+  await leased.postgres.createDatabase("jarvis_test");
+  admin = new pg.Pool({ host: "127.0.0.1", port, database: "jarvis_test", user: "postgres", password: "pw", max: 3 });
+  admin.on("error", () => undefined);
+  await runMigrations(admin);
+  await ensurePlatformRole(admin, { user: "jarvis_platform_reg", password: "RegistryPassw0rd-AAAAAAAAAAAAAA" });
+  platformPool = new pg.Pool({ host: "127.0.0.1", port, database: "jarvis_test", user: "jarvis_platform_reg", password: "RegistryPassw0rd-AAAAAAAAAAAAAA", max: 4 });
+  platformPool.on("error", () => undefined);
+  registry = new PlatformSecretRegistry(platformPool, { now });
+}, 240_000);
+
+afterAll(async () => {
+  await platformPool?.end();
+  await admin?.end();
+  await stop?.();
+}, 120_000);
+
+describe("register: idempotent, revidert, verdi-fri", () => {
+  it("oppretter (created=true) med revisjonsrad v1 merket med aktoer/kilde/task/session; ingen verdi finnes noe sted", async () => {
+    const { created, entry } = await registry.register(input({ platform_secret_id: "prod.reg-a", vault_key: "REG_A" }), OWNER);
+    expect(created).toBe(true);
+    expect(entry).toMatchObject({ platform_secret_id: "prod.reg-a", status: "not_migrated", version: 1, created_by: "person:owner-1", updated_by: "person:owner-1", last_rotated_at: null });
+    expect(await auditRows("prod.reg-a")).toEqual([{
+      event_type: "registered", from_status: null, to_status: "not_migrated", reason_code: null, changed_fields: [], registry_version: 1, actor_kind: "person", actor_id: "owner-1", source: "owner_cli", service: null,
+      task_id: "task-1", session_id: "session-1"
+    }]);
+  });
+
+  it("idempotent: samme registrering igjen gir created=false, ingen ny versjon og ingen ny revisjonsrad", async () => {
+    const same = input({ platform_secret_id: "prod.reg-idem", vault_key: "REG_IDEM" });
+    const first = await registry.register(same, OWNER);
+    const second = await registry.register({ ...same, allowed_services: ["platform-plane"] }, SYSTEM);
+    expect(second.created).toBe(false);
+    expect(second.entry).toEqual(first.entry);
+    expect((await auditRows("prod.reg-idem")).length).toBe(1);
+  });
+
+  it("samme id med ANNEN metadata er en konflikt (rekkefoelgen i allowed_services spiller ingen rolle): feltnavn, aldri verdier; ingenting endres", async () => {
+    const base = input({ platform_secret_id: "prod.reg-conflict", vault_key: "REG_CONFLICT", allowed_services: ["migrate", "platform-plane"] });
+    await registry.register(base, OWNER);
+    await expect(registry.register({ ...base, allowed_services: ["platform-plane", "migrate"] }, OWNER)).resolves.toMatchObject({ created: false });
+    const err = await registry.register({ ...base, display_name: "Annet navn", risk_class: "C" }, OWNER).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlatformRegistryError);
+    expect((err as PlatformRegistryError).code).toBe("registration_conflict");
+    expect((err as PlatformRegistryError).fields).toEqual(["display_name", "risk_class"]);
+    expect((err as Error).message).not.toContain("Annet navn");
+    expect((await registry.get("prod.reg-conflict"))?.display_name).toBe(base["display_name"]);
+    expect((await auditRows("prod.reg-conflict")).length).toBe(1);
+  });
+
+  it("ugyldig input/aktoer kaster validation_failed/invalid_actor uten aa skrive noe og uten aa gjengi verdien", async () => {
+    const secretLike = ["gh", "p_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
+    const e1 = await registry.register(input({ platform_secret_id: "prod.reg-bad", vault_key: "REG_BAD", display_name: secretLike }), OWNER).catch((e: unknown) => e);
+    expect((e1 as PlatformRegistryError).code).toBe("validation_failed");
+    expect((e1 as PlatformRegistryError).problems).toEqual([{ field: "display_name", code: "invalid_pattern" }]);
+    expect(JSON.stringify(e1) + String((e1 as Error).message)).not.toContain(secretLike);
+    expect(await registry.get("prod.reg-bad")).toBeNull();
+    expect(await code(registry.register(input({ platform_secret_id: "prod.reg-bad2", vault_key: "REG_BAD2" }), { kind: "robot", id: "x", source: "s" } as never))).toBe("invalid_actor");
+    expect(await registry.get("prod.reg-bad2")).toBeNull();
+  });
+
+  it("samme vault-referanse for en ANNEN id avvises (vault_ref_in_use); andre miljoe med samme sti/noekkel er lov", async () => {
+    await registry.register(input({ platform_secret_id: "prod.reg-ref1", vault_key: "REG_REF", vault_path: "/refs" }), OWNER);
+    expect(await code(registry.register(input({ platform_secret_id: "prod.reg-ref2", vault_key: "REG_REF", vault_path: "/refs" }), OWNER))).toBe("vault_ref_in_use");
+    expect(await code(registry.register(input({ platform_secret_id: "staging.reg-ref1", environment: "staging", vault_key: "REG_REF", vault_path: "/refs" }), OWNER))).toBe("NO_ERROR");
+  });
+
+  it("registrering kan aldri tillate en tenant-runtime-tjeneste (kode og skjema): validation_failed, ingen rad", async () => {
+    expect(await code(registry.register(input({ platform_secret_id: "prod.reg-svc", vault_key: "REG_SVC", allowed_services: ["platform-plane", "worker"] }), OWNER))).toBe("validation_failed");
+    expect(await registry.get("prod.reg-svc")).toBeNull();
+  });
+});
+
+describe("get/list", () => {
+  it("get gir null for ukjent/ugyldig id (aldri en feil som gjengir id-en), list filtrerer paa miljoe/status/kategori og er deterministisk sortert", async () => {
+    expect(await registry.get("prod.does-not-exist")).toBeNull();
+    expect(await registry.get("not a valid id")).toBeNull();
+    const all = await registry.list();
+    expect(all.map((e) => e.platform_secret_id)).toEqual([...all.map((e) => e.platform_secret_id)].sort());
+    expect((await registry.list({ environment: "staging" })).map((e) => e.platform_secret_id)).toEqual(["staging.reg-ref1"]);
+    expect((await registry.list({ status: "active" })).every((e) => e.status === "active")).toBe(true);
+    expect((await registry.list({ category: "dns", status: "not_migrated", environment: "prod" })).length).toBeGreaterThan(0);
+  });
+});
+
+describe("updateMetadata: kun metadata, revidert, optimistisk laas", () => {
+  it("endrer etikett/formaal: ny versjon, revisjon med kun FELTNAVN; ingen endring er en no-op (ingen versjon/revisjon)", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.upd-a", vault_key: "UPD_A" });
+    const u = await registry.updateMetadata(e.platform_secret_id, { display_name: "Nytt navn", purpose: "Nytt formaal" }, OWNER);
+    expect(u).toMatchObject({ version: 2, display_name: "Nytt navn", updated_by: "person:owner-1" });
+    const rows = await auditRows("prod.upd-a");
+    expect(rows[rows.length - 1]).toMatchObject({ event_type: "updated", registry_version: 2, changed_fields: ["display_name", "purpose"] });
+    const same = await registry.updateMetadata(e.platform_secret_id, { display_name: "Nytt navn" }, OWNER);
+    expect(same.version).toBe(2);
+    expect((await auditRows("prod.upd-a")).length).toBe(2);
+  });
+
+  it("allowed_services sorteres/dedupes, og et forsoek paa aa tillate en tenant-tjeneste avvises uten endring", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.upd-svc", vault_key: "UPD_SVC" });
+    const u = await registry.updateMetadata(e.platform_secret_id, { allowed_services: ["platform-plane", "migrate", "migrate"] }, OWNER);
+    expect(u.allowed_services).toEqual(["migrate", "platform-plane"]);
+    expect(await code(registry.updateMetadata(e.platform_secret_id, { allowed_services: ["platform-plane", "api"] }, OWNER))).toBe("validation_failed");
+    expect((await registry.get(e.platform_secret_id))?.allowed_services).toEqual(["migrate", "platform-plane"]);
+  });
+
+  it("verdi-lignende innhold avvises (felt:kode) og raden er uendret; ukjente/uforanderlige felt (id, miljoe, status, last_rotated_at ...) avvises som unknown_field", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.upd-bad", vault_key: "UPD_BAD" });
+    const token = ["sk", "-ant-", "api03-abcdefghij1234567890"].join("");
+    const err = await registry.updateMetadata(e.platform_secret_id, { purpose: `bruk ${token}` }, OWNER).catch((x: unknown) => x);
+    expect((err as PlatformRegistryError).code).toBe("validation_failed");
+    expect(String((err as Error).message) + JSON.stringify(err)).not.toContain(token);
+    for (const field of ["platform_secret_id", "environment", "status", "last_rotated_at", "version", "created_by", "rotation_due_reason", "retired_at", "last_used_at"]) {
+      expect(await code(registry.updateMetadata(e.platform_secret_id, { [field]: "x" } as never, OWNER)), field).toBe("unknown_field");
+    }
+    expect((await registry.get(e.platform_secret_id))?.version).toBe(1);
+  });
+
+  it("optimistisk laas: feil expectedVersion gir version_conflict; riktig virker; ukjent id gir not_found; retired kan ikke endres", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.upd-lock", vault_key: "UPD_LOCK" });
+    expect(await code(registry.updateMetadata(e.platform_secret_id, { purpose: "Ett" }, OWNER, 5))).toBe("version_conflict");
+    expect(await code(registry.updateMetadata(e.platform_secret_id, { purpose: "Ett" }, OWNER, 1))).toBe("NO_ERROR");
+    expect(await code(registry.updateMetadata("prod.nope-nope", { purpose: "Ett" }, OWNER))).toBe("not_found");
+    await registry.retire(e.platform_secret_id, OWNER, "decommissioned");
+    expect(await code(registry.updateMetadata(e.platform_secret_id, { purpose: "To" }, OWNER))).toBe("entry_retired");
+  });
+
+  it("risikoklasse/rotasjonspolicy kan endres (revidert) men special krever fortsatt en ikke-kalenderpolicy, og override kan bare stramme", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.upd-class", vault_key: "UPD_CLASS", risk_class: "B" });
+    expect(await code(registry.updateMetadata(e.platform_secret_id, { risk_class: "special" }, OWNER))).toBe("validation_failed");
+    const u = await registry.updateMetadata(e.platform_secret_id, { risk_class: "special", rotation_policy: "runbook_only", break_glass_policy: "two_person" }, OWNER);
+    expect(u).toMatchObject({ risk_class: "special", rotation_policy: "runbook_only" });
+    const d = await registerActive({ platform_secret_id: "prod.upd-ovr", vault_key: "UPD_OVR", risk_class: "D" });
+    expect(await code(registry.updateMetadata(d.platform_secret_id, { max_age_days_override: 31 }, OWNER))).toBe("validation_failed");
+    expect((await registry.updateMetadata(d.platform_secret_id, { max_age_days_override: 7 }, OWNER)).max_age_days_override).toBe(7);
+  });
+});
+
+describe("markMigrated / confirmLegacyRemoved", () => {
+  it("platform_vault krever vault-verifisering; host_env tar eierbekreftelse; setter aktiv + rotasjonsgrunnlag; revisjon `migrated` med bevistype", async () => {
+    const v = (await registry.register(input({ platform_secret_id: "prod.mig-vault", vault_key: "MIG_VAULT" }), OWNER)).entry;
+    expect(await code(registry.markMigrated(v.platform_secret_id, OWNER, { rotated_at: daysAgo(2), evidence: "owner_confirmed" }))).toBe("vault_verification_required");
+    const m = await registry.markMigrated(v.platform_secret_id, OWNER, { rotated_at: daysAgo(2), evidence: "vault_verified" });
+    expect(m).toMatchObject({ status: "active", version: 2 });
+    expect(m.last_rotated_at?.toISOString()).toBe(daysAgo(2).toISOString());
+    expect((await auditRows(v.platform_secret_id)).at(-1)).toMatchObject({ event_type: "migrated", from_status: "not_migrated", to_status: "active", reason_code: "vault_verified", changed_fields: ["status", "last_rotated_at"] });
+    const h = (await registry.register(input({ platform_secret_id: "prod.mig-host", storage: "host_env", vault_path: null, vault_key: null }), OWNER)).entry;
+    expect((await registry.markMigrated(h.platform_secret_id, OWNER, { rotated_at: daysAgo(10), evidence: "owner_confirmed" })).status).toBe("active");
+  });
+
+  it("avvises: fremtidig dato, ugyldig dato, feil status, ukjent bevistype, ukjent id", async () => {
+    const e = (await registry.register(input({ platform_secret_id: "prod.mig-bad", vault_key: "MIG_BAD" }), OWNER)).entry;
+    expect(await code(registry.markMigrated(e.platform_secret_id, OWNER, { rotated_at: new Date(clock.current.getTime() + DAY), evidence: "vault_verified" }))).toBe("rotated_at_in_future");
+    expect(await code(registry.markMigrated(e.platform_secret_id, OWNER, { rotated_at: new Date("x"), evidence: "vault_verified" }))).toBe("rotated_at_invalid");
+    expect(await code(registry.markMigrated(e.platform_secret_id, OWNER, { rotated_at: daysAgo(1), evidence: "trust_me" as never }))).toBe("invalid_evidence");
+    await registry.markMigrated(e.platform_secret_id, OWNER, { rotated_at: daysAgo(1), evidence: "vault_verified" });
+    expect(await code(registry.markMigrated(e.platform_secret_id, OWNER, { rotated_at: daysAgo(1), evidence: "vault_verified" }))).toBe("invalid_transition");
+    expect(await code(registry.markMigrated("prod.nope-nope", OWNER, { rotated_at: daysAgo(1), evidence: "vault_verified" }))).toBe("not_found");
+  });
+
+  it("confirmLegacyRemoved: kun aktive platform_vault-oppforinger med legacy_ref; idempotent; revidert", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.leg-a", vault_key: "LEG_A" });
+    const c = await registry.confirmLegacyRemoved(e.platform_secret_id, OWNER);
+    expect(c.legacy_removed_at?.toISOString()).toBe(clock.current.toISOString());
+    expect((await auditRows(e.platform_secret_id)).at(-1)).toMatchObject({ event_type: "legacy_removed", changed_fields: ["legacy_removed_at"] });
+    expect((await registry.confirmLegacyRemoved(e.platform_secret_id, OWNER)).version).toBe(c.version);
+    const noRef = await registerActive({ platform_secret_id: "prod.leg-b", vault_key: "LEG_B", legacy_ref: null });
+    expect(await code(registry.confirmLegacyRemoved(noRef.platform_secret_id, OWNER))).toBe("no_legacy_ref");
+    const pending = (await registry.register(input({ platform_secret_id: "prod.leg-c", vault_key: "LEG_C" }), OWNER)).entry;
+    expect(await code(registry.confirmLegacyRemoved(pending.platform_secret_id, OWNER))).toBe("invalid_transition");
+  });
+});
+
+describe("markRotated: rotasjonsmerking", () => {
+  it("aktiv -> nytt rotasjonsgrunnlag (standard naa); rotation_due -> aktiv med aarsak fjernet; revisjon `rotated`", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.rot-a", vault_key: "ROT_A" }, 20);
+    const r = await registry.markRotated(e.platform_secret_id, OWNER);
+    expect(r.last_rotated_at?.toISOString()).toBe(clock.current.toISOString());
+    expect((await auditRows(e.platform_secret_id)).at(-1)).toMatchObject({ event_type: "rotated", from_status: "active", to_status: "active", changed_fields: ["last_rotated_at"] });
+    await registry.requireRotation(e.platform_secret_id, "leak_suspected", OWNER);
+    expect((await registry.get(e.platform_secret_id))?.status).toBe("rotation_due");
+    const after = await registry.markRotated(e.platform_secret_id, OWNER, { rotated_at: daysAgo(0) });
+    expect(after).toMatchObject({ status: "active", rotation_due_reason: null });
+    expect((await auditRows(e.platform_secret_id)).at(-1)).toMatchObject({ event_type: "rotated", from_status: "rotation_due", to_status: "active", changed_fields: ["status", "rotation_due_reason"] });
+  });
+
+  it("avvises: ikke etter fremtiden, ikke foer forrige rotasjon, ikke for not_migrated/retired", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.rot-b", vault_key: "ROT_B" }, 5);
+    expect(await code(registry.markRotated(e.platform_secret_id, OWNER, { rotated_at: new Date(clock.current.getTime() + 1000) }))).toBe("rotated_at_in_future");
+    expect(await code(registry.markRotated(e.platform_secret_id, OWNER, { rotated_at: daysAgo(6) }))).toBe("rotated_at_not_after_previous");
+    const pending = (await registry.register(input({ platform_secret_id: "prod.rot-c", vault_key: "ROT_C" }), OWNER)).entry;
+    expect(await code(registry.markRotated(pending.platform_secret_id, OWNER))).toBe("invalid_transition");
+    await registry.retire(e.platform_secret_id, OWNER, "replaced");
+    expect(await code(registry.markRotated(e.platform_secret_id, OWNER))).toBe("entry_retired");
+  });
+
+  it("special (og break_glass two_person) krever en ANNEN person som reviewer (to-person-review): to revisjonsrader (utfoerer + reviewer); samme person avvises", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.rot-sp", vault_key: "ROT_SP", risk_class: "special", rotation_policy: "runbook_only", break_glass_policy: "two_person", category: "backup" }, 100);
+    expect(await code(registry.markRotated(e.platform_secret_id, OWNER))).toBe("two_person_review_required");
+    expect(await code(registry.markRotated(e.platform_secret_id, OWNER, { reviewer: OWNER }))).toBe("two_person_review_required");
+    expect(await code(registry.markRotated(e.platform_secret_id, OWNER, { reviewer: { kind: "robot" } as never }))).toBe("invalid_actor");
+    const r = await registry.markRotated(e.platform_secret_id, OWNER, { reviewer: SECOND });
+    expect(r.version).toBe(2);
+    const rows = (await auditRows(e.platform_secret_id)).filter((x) => x["registry_version"] === 2);
+    expect(rows.map((x) => `${x["event_type"]}:${x["actor_id"]}:${x["reason_code"]}`).sort()).toEqual(["rotated:owner-1:null", "rotated:reviewer-1:second_review"]);
+    const d = await registerActive({ platform_secret_id: "prod.rot-2p", vault_key: "ROT_2P", break_glass_policy: "two_person" }, 3);
+    expect(await code(registry.markRotated(d.platform_secret_id, OWNER))).toBe("two_person_review_required");
+    expect(await code(registry.markRotated(d.platform_secret_id, OWNER, { reviewer: SECOND }))).toBe("NO_ERROR");
+  });
+});
+
+describe("requireRotation: hendelsesstyrt rotasjon (D-MC-36)", () => {
+  it("D + incident og A + owner_change krever rotasjon; A + offboarding er kun notert; max_age er ikke en hendelse", async () => {
+    const d = await registerActive({ platform_secret_id: "prod.ev-d", vault_key: "EV_D", risk_class: "D" });
+    const r = await registry.requireRotation(d.platform_secret_id, "incident", OWNER);
+    expect(r).toMatchObject({ required: true, applied: true, entry: { status: "rotation_due", rotation_due_reason: "incident", version: 2 } });
+    expect((await auditRows(d.platform_secret_id)).at(-1)).toMatchObject({ event_type: "rotation_required", from_status: "active", to_status: "rotation_due", reason_code: "incident", changed_fields: ["status", "rotation_due_reason"] });
+    const a = await registerActive({ platform_secret_id: "prod.ev-a", vault_key: "EV_A", risk_class: "A" });
+    expect(await registry.requireRotation(a.platform_secret_id, "offboarding", OWNER)).toMatchObject({ required: false, applied: false, entry: { status: "active", version: 1 } });
+    expect((await auditRows(a.platform_secret_id)).at(-1)).toMatchObject({ event_type: "rotation_event_noted", reason_code: "offboarding", registry_version: 1 });
+    expect(await registry.requireRotation(a.platform_secret_id, "owner_change", OWNER)).toMatchObject({ required: true, applied: true });
+    expect(await code(registry.requireRotation(a.platform_secret_id, "max_age" as never, OWNER))).toBe("invalid_reason");
+    expect(await code(registry.requireRotation(a.platform_secret_id, "bogus" as never, OWNER))).toBe("invalid_reason");
+  });
+
+  it("en hendelse overstyrer kalender-forfall; en senere hendelse paa en allerede hendelsesforfalt oppfoering noteres uten aa endre aarsaken; retired/not_migrated noteres bare", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.ev-over", vault_key: "EV_OVER", risk_class: "D" }, 40);
+    await registry.syncRotationStatus(SYSTEM);
+    expect((await registry.get(e.platform_secret_id))).toMatchObject({ status: "rotation_due", rotation_due_reason: "max_age" });
+    const first = await registry.requireRotation(e.platform_secret_id, "compromise_suspected", OWNER);
+    expect(first).toMatchObject({ required: true, applied: true, entry: { rotation_due_reason: "compromise_suspected" } });
+    const second = await registry.requireRotation(e.platform_secret_id, "leak_suspected", OWNER);
+    expect(second).toMatchObject({ required: true, applied: false, entry: { rotation_due_reason: "compromise_suspected" } });
+    expect((await auditRows(e.platform_secret_id)).at(-1)).toMatchObject({ event_type: "rotation_event_noted", reason_code: "leak_suspected" });
+    const pending = (await registry.register(input({ platform_secret_id: "prod.ev-pend", vault_key: "EV_PEND" }), OWNER)).entry;
+    expect(await registry.requireRotation(pending.platform_secret_id, "leak_suspected", OWNER)).toMatchObject({ required: true, applied: false, entry: { status: "not_migrated" } });
+    await registry.retire(pending.platform_secret_id, OWNER, "decommissioned");
+    expect(await code(registry.requireRotation(pending.platform_secret_id, "leak_suspected", OWNER))).toBe("entry_retired");
+  });
+});
+
+describe("syncRotationStatus + rotasjonspolicy (konfigurerbar, kun stramming)", () => {
+  it("aktive oppforinger forbi fristen blir rotation_due(max_age); idempotent; foer fristen og special/event_driven roeres ikke", async () => {
+    const late = await registerActive({ platform_secret_id: "prod.syn-late", vault_key: "SYN_LATE", risk_class: "C" }, 91);
+    const ok = await registerActive({ platform_secret_id: "prod.syn-ok", vault_key: "SYN_OK", risk_class: "C" }, 89);
+    const root = await registerActive({ platform_secret_id: "prod.syn-root", vault_key: "SYN_ROOT", risk_class: "special", rotation_policy: "runbook_only" }, 2000);
+    const ev = await registerActive({ platform_secret_id: "prod.syn-ev", vault_key: "SYN_EV", rotation_policy: "event_driven" }, 2000);
+    const changed = await registry.syncRotationStatus(SYSTEM);
+    expect(changed).toContain(late.platform_secret_id);
+    for (const id of [ok.platform_secret_id, root.platform_secret_id, ev.platform_secret_id]) expect(changed, id).not.toContain(id);
+    expect(await registry.get(late.platform_secret_id)).toMatchObject({ status: "rotation_due", rotation_due_reason: "max_age", version: 2 });
+    expect((await auditRows(late.platform_secret_id)).at(-1)).toMatchObject({ event_type: "rotation_required", reason_code: "max_age", actor_kind: "system", actor_id: "sweep", source: "sweep" });
+    expect(await registry.syncRotationStatus(SYSTEM)).not.toContain(late.platform_secret_id);
+    expect((await registry.get(ok.platform_secret_id))?.status).toBe("active");
+  });
+
+  it("policytabellen kan stramme (A til 100: en 120 dager gammel A-hemmelighet forfaller), ikke lempe over planen, og endringen revideres; get gir planens verdier som standard", async () => {
+    expect(await registry.getRotationPolicy()).toEqual({ A: 365, B: 180, C: 90, D: 30 });
+    const e = await registerActive({ platform_secret_id: "prod.pol-a", vault_key: "POL_A", risk_class: "A" }, 120);
+    expect(await registry.syncRotationStatus(SYSTEM)).not.toContain(e.platform_secret_id);
+    await registry.setRotationPolicy("A", 100, OWNER);
+    expect(await registry.getRotationPolicy()).toMatchObject({ A: 100 });
+    expect(await registry.syncRotationStatus(SYSTEM)).toContain(e.platform_secret_id);
+    const rows = (await admin.query("SELECT event_type, platform_secret_id, reason_code, changed_fields, actor_id FROM platform_secret_audit WHERE event_type = 'rotation_policy_changed'")).rows;
+    expect(rows).toEqual([{ event_type: "rotation_policy_changed", platform_secret_id: null, reason_code: "class_a", changed_fields: ["max_age_days"], actor_id: "owner-1" }]);
+    expect(await code(registry.setRotationPolicy("A", 366, OWNER))).toBe("policy_above_plan_ceiling");
+    expect(await code(registry.setRotationPolicy("D", 31, OWNER))).toBe("policy_above_plan_ceiling");
+    expect(await code(registry.setRotationPolicy("A", 0, OWNER))).toBe("invalid_policy");
+    expect(await code(registry.setRotationPolicy("special" as never, 10, OWNER))).toBe("invalid_policy");
+    expect(await code(registry.setRotationPolicy("A", 1.5, OWNER))).toBe("invalid_policy");
+    await registry.setRotationPolicy("A", 100, OWNER); // uendret: ingen ny revisjon
+    expect((await admin.query("SELECT count(*)::int AS n FROM platform_secret_audit WHERE event_type = 'rotation_policy_changed'")).rows[0]).toEqual({ n: 1 });
+    await registry.setRotationPolicy("A", 365, OWNER);
+  });
+});
+
+describe("recordUse / recordDenied: bruk er revidert, men coalesced", () => {
+  it("registrerer siste bruk + tjeneste; samme tjeneste innen intervallet coalesces; en annen tjeneste eller etter intervallet registreres; kun tillatte tjenester", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.use-a", vault_key: "USE_A", allowed_services: ["migrate", "platform-plane"] });
+    const first = await registry.recordUse(e.platform_secret_id, "platform-plane", SYSTEM);
+    expect(first).toMatchObject({ recorded: true, entry: { last_used_by_service: "platform-plane", version: 2 } });
+    expect(first.entry.last_used_at?.toISOString()).toBe(clock.current.toISOString());
+    clock.current = new Date(clock.current.getTime() + 30 * 60_000);
+    expect(await registry.recordUse(e.platform_secret_id, "platform-plane", SYSTEM)).toMatchObject({ recorded: false, entry: { version: 2 } });
+    expect(await registry.recordUse(e.platform_secret_id, "migrate", SYSTEM)).toMatchObject({ recorded: true, entry: { last_used_by_service: "migrate", version: 3 } });
+    clock.current = new Date(clock.current.getTime() + 61 * 60_000);
+    expect(await registry.recordUse(e.platform_secret_id, "migrate", SYSTEM)).toMatchObject({ recorded: true, entry: { version: 4 } });
+    expect(await code(registry.recordUse(e.platform_secret_id, "worker", SYSTEM))).toBe("service_not_allowed");
+    expect(await code(registry.recordUse(e.platform_secret_id, "not-listed", SYSTEM))).toBe("service_not_allowed");
+    const uses = (await auditRows(e.platform_secret_id)).filter((x) => x["event_type"] === "used");
+    expect(uses.map((x) => [x["service"], x["registry_version"]])).toEqual([["platform-plane", 2], ["migrate", 3], ["migrate", 4]]);
+  });
+
+  it("not_migrated/retired kan ikke brukes (not_available); recordDenied revideres uten aa roere registeret (ukjent id lagres som NULL)", async () => {
+    const p = (await registry.register(input({ platform_secret_id: "prod.use-b", vault_key: "USE_B" }), OWNER)).entry;
+    expect(await code(registry.recordUse(p.platform_secret_id, "platform-plane", SYSTEM))).toBe("not_available");
+    expect(await code(registry.recordUse("prod.nope-nope", "platform-plane", SYSTEM))).toBe("not_found");
+    await registry.recordDenied(p.platform_secret_id, "platform-plane", "not_available", SYSTEM);
+    await registry.recordDenied("prod.never-registered", "worker", "unknown_secret", SYSTEM);
+    expect((await registry.get(p.platform_secret_id))?.version).toBe(1);
+    expect((await auditRows(p.platform_secret_id)).at(-1)).toMatchObject({ event_type: "use_denied", reason_code: "not_available", service: "platform-plane", registry_version: null });
+    const orphan = (await admin.query("SELECT platform_secret_id, reason_code, service FROM platform_secret_audit WHERE event_type = 'use_denied' AND reason_code = 'unknown_secret'")).rows;
+    expect(orphan).toEqual([{ platform_secret_id: null, reason_code: "unknown_secret", service: "worker" }]);
+    expect(await code(registry.recordDenied(p.platform_secret_id, "Bad Service", "x", SYSTEM))).toBe("validation_failed");
+  });
+});
+
+describe("retire", () => {
+  it("avvikler en oppfoering (irreversibelt): retired_at settes, aarsak fra lukket liste, revidert; videre handlinger avvises; dobbel avvikling er en feil", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.ret-a", vault_key: "RET_A" });
+    await registry.requireRotation(e.platform_secret_id, "leak_suspected", OWNER);
+    const r = await registry.retire(e.platform_secret_id, OWNER, "compromised");
+    expect(r).toMatchObject({ status: "retired", rotation_due_reason: null, version: 3 });
+    expect(r.retired_at?.toISOString()).toBe(clock.current.toISOString());
+    expect((await auditRows(e.platform_secret_id)).at(-1)).toMatchObject({ event_type: "retired", from_status: "rotation_due", to_status: "retired", reason_code: "compromised", changed_fields: ["status", "rotation_due_reason", "retired_at"] });
+    expect(await code(registry.retire(e.platform_secret_id, OWNER, "decommissioned"))).toBe("entry_retired");
+    expect(await code(registry.retire((await registerActive({ platform_secret_id: "prod.ret-b", vault_key: "RET_B" })).platform_secret_id, OWNER, "because" as never))).toBe("invalid_reason");
+    expect(await code(registry.retire("prod.nope-nope", OWNER, "decommissioned"))).toBe("not_found");
+  });
+});
+
+describe("listStale / staleReport mot databasen", () => {
+  it("bruker policytabellen og gir en sanert rapport uten pekere", async () => {
+    const stale = await registerActive({ platform_secret_id: "prod.stl-a", vault_key: "STL_A_KEY", vault_path: "/stale-path", risk_class: "B" }, 400);
+    const findings = await registry.listStale();
+    expect(findings.find((f) => f.platform_secret_id === stale.platform_secret_id && f.kind === "rotation_overdue")).toMatchObject({ risk_class: "B", severity: "medium", days: 220 });
+    const report = await registry.staleReport();
+    const text = JSON.stringify(report);
+    expect(report.schema).toBe("platform-stale-report/v1");
+    expect(report.counts.total).toBeGreaterThan(10);
+    for (const forbidden of ["STL_A_KEY", "/stale-path", "JARVIS_T", "Test token", "Syntetisk testoppforing", "platform-plane"]) expect(text, forbidden).not.toContain(forbidden);
+  });
+});
+
+describe("samtidighet", () => {
+  it("to samtidige markRotated paa samme rad serialiseres (FOR UPDATE): versjon +2, to revisjonsrader, ingen tapt oppdatering", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.con-a", vault_key: "CON_A" }, 10);
+    const [a, b] = await Promise.all([registry.markRotated(e.platform_secret_id, OWNER, { rotated_at: daysAgo(3) }), registry.markRotated(e.platform_secret_id, OWNER, { rotated_at: daysAgo(2) })]).catch(async (err) => {
+      // den ene kan tape paa «ikke foer forrige rotasjon» hvis den kjoerer sist: da er raden fortsatt konsistent
+      expect((err as PlatformRegistryError).code).toBe("rotated_at_not_after_previous");
+      return [null, null];
+    });
+    const row = (await registry.get(e.platform_secret_id)) as PlatformSecretEntry;
+    expect(row.version).toBe(a === null || b === null ? 2 : 3);
+    expect((await auditRows(e.platform_secret_id)).filter((x) => x["event_type"] === "rotated").length).toBe(row.version - 1);
+  });
+});
+
+describe("drift-vakter: kode-vokabularer og monstre mot skjemaet", () => {
+  /** Leser `= ANY (ARRAY['a'::text, ...])`-listen fra en CHECK-definisjon (pg_get_constraintdef normaliserer IN-lister slik). */
+  async function enumOf(table: string, constraint: string): Promise<string[]> {
+    const r = await admin.query("SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = $1::regclass AND conname = $2", [`public.${table}`, constraint]);
+    const def = (r.rows[0] as { def: string } | undefined)?.def ?? "";
+    return [...def.matchAll(/'([^']*)'::text/g)].map((m) => m[1] as string).sort();
+  }
+
+  it("alle lukkede vokabularer i koden er NOYAKTIG CHECK-listene i skjemaet", async () => {
+    const reg = (c: string) => enumOf("platform_secret_registry", c);
+    expect(await reg("platform_secret_registry_environment_ck")).toEqual([...PLATFORM_ENVIRONMENTS].sort());
+    expect(await reg("platform_secret_registry_category_ck")).toEqual([...PLATFORM_CATEGORIES].sort());
+    expect(await reg("platform_secret_registry_owner_role_ck")).toEqual([...PLATFORM_OWNER_ROLES].sort());
+    expect(await reg("platform_secret_registry_storage_ck")).toEqual([...PLATFORM_STORAGES].sort());
+    expect(await reg("platform_secret_registry_risk_class_ck")).toEqual([...PLATFORM_RISK_CLASSES].sort());
+    expect(await reg("platform_secret_registry_rotation_policy_ck")).toEqual([...PLATFORM_ROTATION_POLICIES].sort());
+    expect(await reg("platform_secret_registry_break_glass_ck")).toEqual([...PLATFORM_BREAK_GLASS_POLICIES].sort());
+    expect(await reg("platform_secret_registry_status_ck")).toEqual([...PLATFORM_STATUSES].sort());
+    expect(await reg("platform_secret_registry_due_reason_enum_ck")).toEqual([...PLATFORM_ROTATION_REASONS].sort());
+    const aud = (c: string) => enumOf("platform_secret_audit", c);
+    expect(await aud("platform_secret_audit_event_type_ck")).toEqual([...PLATFORM_AUDIT_EVENTS].sort());
+    expect(await aud("platform_secret_audit_changed_fields_ck")).toEqual([...PLATFORM_AUDIT_FIELDS].sort());
+    expect(await aud("platform_secret_audit_actor_kind_ck")).toEqual(["person", "service", "system"]);
+    expect(await aud("platform_secret_audit_from_status_ck")).toEqual([...PLATFORM_STATUSES].sort());
+  });
+
+  it("TS-validatoren avviser ALT SQL avviser (aldri en DB-feil i stedet for en tydelig feil), og er lik for rene moenster-tilfeller; kun skanner/entropi-regler er strengere i TS", async () => {
+    const base = (id: number, over: Record<string, unknown>): Record<string, unknown> => ({
+      platform_secret_id: `prod.diff${id}-token`, environment: "prod", category: "dns", display_name: "Diff test", purpose: "Syntetisk", owner_role: "platform_owner", storage: "platform_vault", vault_path: "/diff",
+      vault_key: `DIFF_${id}_KEY`, legacy_ref: null, allowed_services: ["platform-plane"], risk_class: "D", rotation_policy: "max_age", break_glass_policy: "none", status: "not_migrated", ...over
+    });
+    // [feltoverstyring, forventet TS-ok, forventet SQL-ok]. SQL-ok=true og TS-ok=false er LOV kun for skanner/entropi (TS strengere); TS-ok=true og SQL-ok=false er ALDRI lov.
+    const corpus: Array<[Record<string, unknown>, boolean, boolean]> = [
+      [{}, true, true],
+      [{ display_name: "ÆØÅ test (nøkkel)" }, true, true],
+      [{ display_name: "a" }, false, false], [{ display_name: " lead" }, false, false], [{ display_name: "trail " }, false, false], [{ display_name: "a=b" }, false, false],
+      [{ display_name: `x${"y".repeat(25)} z` }, false, false], [{ display_name: `x${"y".repeat(23)} z` }, true, true],
+      [{ purpose: "Slutter med punktum." }, true, true], [{ purpose: "Slutter med komma," }, false, false],
+      [{ vault_path: "/" }, true, true], [{ vault_path: "/a/b-c/d_e.f" }, true, true], [{ vault_path: "/a/.b" }, false, false], [{ vault_path: "/a//b" }, false, false], [{ vault_path: "//" }, false, false],
+      [{ vault_key: "ABC" }, true, true], [{ vault_key: "AB" }, false, false], [{ vault_key: "B".repeat(16) }, true, true], [{ vault_key: "B".repeat(17) }, false, false], [{ vault_key: "A_1_" + "9".repeat(17) }, false, false],
+      [{ legacy_ref: "JARVIS_X_Y" }, true, true], [{ legacy_ref: "jarvis_x" }, false, false],
+      [{ allowed_services: ["ab"] }, true, true], [{ allowed_services: ["a"] }, false, false], [{ allowed_services: ["a-b-c", "d-e"] }, true, true], [{ allowed_services: ["voice-gateway"] }, false, false],
+      [{ allowed_services: ["platform-plane", "tenant-runtime"] }, false, false], [{ allowed_services: ["x".repeat(42)] }, false, false], [{ allowed_services: ["x".repeat(41)] }, true, true],
+      [{ platform_secret_id: "prod.ab" }, true, true], [{ platform_secret_id: "prod.a" }, false, false], [{ platform_secret_id: `prod.${"a".repeat(21)}` }, false, false], [{ platform_secret_id: `prod.${"a".repeat(20)}` }, true, true],
+      [{ platform_secret_id: `prod.${"a".repeat(10)}-${"b".repeat(10)}-${"c".repeat(10)}` }, true, true],
+      // kun TS strengere (skanner/entropi): disse er SQL-gyldige mønstre men verdi-lignende
+      [{ display_name: "Zk3q9Xv2LmN8bT5rY7uW" }, false, true],
+      [{ purpose: "password is Hunter2Hunter2" }, false, true]
+    ];
+    let i = 0;
+    for (const [over, tsOk, sqlOk] of corpus) {
+      i += 1;
+      const values = base(i, over);
+      const r = validateRegistration(values);
+      expect(r.ok, `TS ${JSON.stringify(over).slice(0, 80)}`).toBe(tsOk);
+      const keys = Object.keys(values);
+      const client = await admin.connect();
+      let sqlAccepted = true;
+      try {
+        await client.query("BEGIN");
+        await client.query(`INSERT INTO platform_secret_registry (${keys.join(", ")}, created_by, updated_by) VALUES (${keys.map((_, k) => `$${k + 1}`).join(", ")}, 'system:diff', 'system:diff')`, keys.map((k) => values[k]));
+        await client.query("INSERT INTO platform_secret_audit (event_type, platform_secret_id, registry_version, actor_kind, actor_id, source) VALUES ('registered', $1, 1, 'system', 'diff', 'diff')", [values["platform_secret_id"]]);
+        await client.query("COMMIT");
+      } catch {
+        sqlAccepted = false;
+        await client.query("ROLLBACK").catch(() => undefined);
+      } finally {
+        client.release();
+      }
+      expect(sqlAccepted, `SQL ${JSON.stringify(over).slice(0, 80)}`).toBe(sqlOk);
+      expect(!(tsOk && !sqlOk), "TS godtar aldri det SQL avviser").toBe(true);
+    }
+  });
+});

@@ -63,6 +63,14 @@ describe("validateRegistration: gyldig input og normalisering", () => {
     expect(r.value).not.toHaveProperty("legacy_removed_at"); // bekreftelsen av fjernet kopi er en egen, revidert handling - aldri en del av registreringen
   });
 
+  it("en lang beskrivende slug av rene ord er IKKE verdi-lignende (bare ord med siffer/hex er det); 62 tegn er grensen", () => {
+    expect(validateRegistration({ ...valid, platform_secret_id: "prod.cloudflare-dns-api-token-for-production-zones-primary" }).ok).toBe(true);
+    expect(validateRegistration({ ...valid, platform_secret_id: `prod.${"ab-".repeat(20)}ab` }).ok).toBe(true);
+    expect(validateRegistration({ ...valid, platform_secret_id: `prod.${"ab-".repeat(21)}ab` }).ok).toBe(false); // 65 tegn: over moensterets grense
+    expect(looksLikeSecretValue("cloudflare-dns-api-token-for-production-zones")).toBe(false);
+    expect(looksLikeSecretValue(`${"abcd1234".repeat(4)}`)).toBe(true); // 32 tegn med siffer
+  });
+
   it("aktiv registrering krever last_rotated_at (rotasjonsgrunnlag), ikke i fremtiden; kun status not_migrated/active kan registreres", () => {
     const at = { now: NOW };
     expect(fields(validateRegistration({ ...valid, status: "active" }, at))).toEqual(["last_rotated_at:required_for_active"]);
