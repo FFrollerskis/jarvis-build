@@ -143,6 +143,22 @@ describe("kompakt JWS: format", () => {
     expect(verifySignature(rsToken, keyOf(other))).toBe(false);
   });
 
+  it("ALGORITMEFORVIRRING: en gyldig ES256-signatur under en RS256-header (og omvendt) avvises mot nøkkelen, direkte og gjennom verifyIdToken selv om nøkkelkilden ikke binder alg", async () => {
+    type Parsed = Exclude<ReturnType<typeof parseCompactJws>, { code: string }>;
+    const rsLabelledEc = parseCompactJws(signJws(ec, claims(), { alg: "RS256" })) as Parsed;
+    const esLabelledRsa = parseCompactJws(signJws(rsa, claims(), { alg: "ES256" })) as Parsed;
+    expect(rsLabelledEc.alg).toBe("RS256");
+    expect(esLabelledRsa.alg).toBe("ES256");
+    expect(verifySignature(rsLabelledEc, keyOf(ec))).toBe(false);
+    expect(verifySignature(esLabelledRsa, keyOf(rsa))).toBe(false);
+    // en nøkkelkilde som (feilaktig) gir samme nøkkel uansett alg skal ikke åpne døren: sjekken finnes også i verifySignature
+    const sloppyKeys = (key: VerificationKey) => async () => key;
+    expect(await codeOf(verifyIdToken(signJws(ec, claims(), { alg: "RS256" }), ctx({ keys: sloppyKeys(keyOf(ec)) })))).toBe("id_token_signature_invalid");
+    expect(await codeOf(verifyIdToken(signJws(rsa, claims(), { alg: "ES256" }), ctx({ keys: sloppyKeys(keyOf(rsa)) })))).toBe("id_token_signature_invalid");
+    // kontroll: riktig merking med samme nøkkelkilde er gyldig
+    expect((await verifyIdToken(signJws(ec, claims()), ctx({ keys: sloppyKeys(keyOf(ec)) }))).subject).toBe("user-1");
+  });
+
   it("ES256-signaturen må være nøyaktig 64 byte (rå r||s); en DER-kodet signatur avvises", () => {
     const ok = parseCompactJws(signJws(ec, claims())) as { signature: Buffer; signingInput: string; alg: string; header: object; payload: object };
     expect(ok.signature.length).toBe(64);
@@ -281,7 +297,9 @@ describe("verifyIdToken: claims (OIDC Core §3.1.3.7)", () => {
     ["amr: liste med ikke-streng", claims({ amr: ["pwd", 1] }), "id_token_claims_invalid"],
     ["amr: for mange", claims({ amr: Array.from({ length: 17 }, (_, i) => `m${i}`) }), "id_token_claims_invalid"],
     ["auth_time: ikke tall", claims({ auth_time: "x" }), "id_token_claims_invalid"],
-    ["auth_time: i fremtiden", claims({ auth_time: NOW_S + 31 }), "id_token_claims_invalid"]
+    ["auth_time: i fremtiden", claims({ auth_time: NOW_S + 31 }), "id_token_claims_invalid"],
+    // iat kan ligge innenfor toleransen i fremtiden; auth_time skal likevel aldri være senere enn «nå + toleranse» (ikke bare «iat + toleranse»)
+    ["auth_time: i fremtiden selv om iat også er det", claims({ iat: NOW_S + 29, exp: NOW_S + 400, auth_time: NOW_S + 50 }), "id_token_claims_invalid"]
   ];
   for (const [name, payload, code] of cases) {
     it(`${name} -> ${code}`, async () => {
@@ -296,6 +314,25 @@ describe("verifyIdToken: claims (OIDC Core §3.1.3.7)", () => {
     expect((await verifyIdToken(signJws(rsa, claims({ iat: NOW_S + 29, exp: NOW_S + 400 })), ctx())).subject).toBe("user-1");
     expect(await codeOf(verifyIdToken(signJws(rsa, lateButWithinSkew), ctx({ clockSkewSeconds: 0 })))).toBe("id_token_expired");
     expect((await verifyIdToken(signJws(rsa, claims({ exp: NOW_S + 1 })), ctx({ clockSkewSeconds: 0 }))).subject).toBe("user-1");
+  });
+
+  it("maks alder på iat er en EGEN grense: den avvises også når forsøket er gammelt nok til at «utstedt før forsøket»-regelen ikke slår inn (og grensen er eksakt)", async () => {
+    const oldAttempt = ctx({ attemptCreatedAtMs: NOW_MS - 900_000 });
+    expect(await codeOf(verifyIdToken(signJws(rsa, claims({ iat: NOW_S - 331, exp: NOW_S + 100 })), oldAttempt))).toBe("id_token_too_old");
+    expect((await verifyIdToken(signJws(rsa, claims({ iat: NOW_S - 329, exp: NOW_S + 100 })), oldAttempt)).subject).toBe("user-1");
+    // og maks alder følger konfigurasjonen
+    expect(await codeOf(verifyIdToken(signJws(rsa, claims({ iat: NOW_S - 100, exp: NOW_S + 100 })), ctx({ attemptCreatedAtMs: NOW_MS - 900_000, maxIssuedAgeSeconds: 30 })))).toBe("id_token_too_old");
+  });
+
+  it("en gyldig signert token over 16 KiB avvises som malformed (størrelsesgrensen er en egen regel, ikke et biprodukt av ugyldig format); like under grensen aksepteres", async () => {
+    const padded = (size: number): string => signJws(rsa, claims({ padding: "x".repeat(size) }));
+    const tooLarge = padded(MAX_ID_TOKEN_BYTES);
+    expect(tooLarge.length).toBeGreaterThan(MAX_ID_TOKEN_BYTES);
+    expect(await codeOf(verifyIdToken(tooLarge, ctx()))).toBe("id_token_malformed");
+    // ett kjent gyldig nyttelast under grensen: samme token uten polstring er gyldig, og en moderat polstring også
+    const moderate = padded(4096);
+    expect(moderate.length).toBeLessThan(MAX_ID_TOKEN_BYTES);
+    expect((await verifyIdToken(moderate, ctx())).subject).toBe("user-1");
   });
 
   it("at_hash: stemmer = gyldig; feil = avvist; mangler = hoppet over; finnes uten access_token = avvist", async () => {
@@ -337,6 +374,15 @@ describe("acr/amr-tabellen (mapAuthStrength)", () => {
     expect(mapAuthStrength({ acr: "URN:STRONG" }, policy)).toBe("passive");
     expect(mapAuthStrength({}, policy)).toBe("passive");
     expect(mapAuthStrength({ acr: "urn:strong" }, { active: [] })).toBe("passive");
+  });
+
+  it("en regel uten betingelser treffer ALDRI (siste forsvar selv om skjemaet skulle omgås): hverken tom regel alene eller sammen med gyldige regler gir active uten treff", () => {
+    const empty = { active: [{}] } as unknown as AuthStrengthPolicy;
+    expect(mapAuthStrength({ acr: "phr", amr: ["hwk", "mfa"] }, empty)).toBe("passive");
+    expect(mapAuthStrength({}, empty)).toBe("passive");
+    const mixed = { active: [{}, { acr: ["urn:strong"] }] } as unknown as AuthStrengthPolicy;
+    expect(mapAuthStrength({ acr: "other" }, mixed)).toBe("passive");
+    expect(mapAuthStrength({ acr: "urn:strong" }, mixed)).toBe("active");
   });
 
   it("returnerer aldri signed, uansett input (egenskapstest over en rekke verdier)", () => {

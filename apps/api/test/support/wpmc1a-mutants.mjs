@@ -20,7 +20,7 @@ const BACKUP_DIR = process.env.MC1A_BACKUP_DIR;
 const STOP_FILE = process.env.MC1A_STOP_FILE;
 
 const PA = "packages/provider-adapters/test/";
-const AD = [`${PA}wpmc1a-oidc-id-token.test.ts`, `${PA}wpmc1a-oidc-client.test.ts`, `${PA}wpmc1a-oidc-jwks-cache.test.ts`, `${PA}wpmc1a-oidc-conformance.test.ts`];
+const AD = [`${PA}wpmc1a-oidc-id-token.test.ts`, `${PA}wpmc1a-oidc-client.test.ts`, `${PA}wpmc1a-oidc-jwks-cache.test.ts`, `${PA}wpmc1a-oidc-conformance.test.ts`, `${PA}wpmc1a-oidc-http.test.ts`];
 const CT = ["packages/contracts/test/wpmc1a-identity-provider.test.ts"];
 const CORE = "modules/core/test/";
 const LINK = [`${CORE}wpmc1a-link-service.test.ts`];
@@ -204,7 +204,9 @@ export const MUTANTS = [
   ["M130", "ingen komposit-FK mot medlemskap", M170, ["  CONSTRAINT identity_provider_links_membership_fkey FOREIGN KEY (person_id, tenant_id) REFERENCES person_tenants (person_id, tenant_id) ON DELETE CASCADE,\n", ""], MIGRATION],
   ["M131", "forsøk-TTL har ikke øvre grense i skjemaet", M171, ["CONSTRAINT oidc_login_attempts_ttl_ck CHECK (expires_at > created_at AND expires_at <= created_at + interval '15 minutes')", "CONSTRAINT oidc_login_attempts_ttl_ck CHECK (expires_at > created_at)"], MIGRATION],
   ["M132", "state er ikke unik per tenant", M171, ["  CONSTRAINT oidc_login_attempts_state_key UNIQUE (tenant_id, state_hash),\n", ""], MIGRATION],
-  ["M133", "RLS er ikke FORCE på koblingstabellen", M170, ["ALTER TABLE identity_provider_links FORCE ROW LEVEL SECURITY;", ""], MIGRATION]
+  ["M133", "RLS er ikke FORCE på koblingstabellen", M170, ["ALTER TABLE identity_provider_links FORCE ROW LEVEL SECURITY;", ""], MIGRATION],
+  // --- SEC2 K7e (rettet av lead): revokeringsbegrunnelsen er fritekst og skal skannes før den lagres
+  ["M134", "revoke_reason lagres uskannet (SEC2 K7e: skann først, kutt etterpå)", LNK, ["[input.link_id, actor.person_id, clipRedacted(reason, 200)]", "[input.link_id, actor.person_id, reason]"], LINK]
 ];
 
 const edits = (m) => (Array.isArray(m[3][0]) ? m[3] : [m[3]]);

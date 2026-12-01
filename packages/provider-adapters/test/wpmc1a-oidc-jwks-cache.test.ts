@@ -152,6 +152,35 @@ describe("JwksCache: ukjent kid og refresh-rate", () => {
   });
 });
 
+describe("JwksCache: grenser som kan skygge for hverandre (egne tester per sti)", () => {
+  it("stale-grensen gjelder også når en NY henting ikke er tillatt ennå (nylig forsøk): utover stale-grensen feiler alt lukket med forrige feil, aldri det gamle settet", async () => {
+    // maxAge 10 s, maxStale 100 s, minRefresh 50 s: forsøket ved 60 s feiler (innenfor stale) og stenger henting til 110 s; ved 105 s er settet eldre enn stale-grensen
+    const r = rig({ json: jwks(keyA) }, { maxAgeMs: 10_000, maxStaleMs: 100_000, minRefreshIntervalMs: 50_000 });
+    await r.cache.getKey("key-a", "RS256");
+    r.state.behavior = { throws: true };
+    r.advance(60_000);
+    expect((await r.cache.getKey("key-a", "RS256")).kid).toBe("key-a"); // stale, innenfor 100 s
+    expect(r.state.fetches).toBe(2);
+    r.advance(30_000); // 90 s: fortsatt innenfor stale, ingen ny henting tillatt
+    expect((await r.cache.getKey("key-a", "RS256")).kid).toBe("key-a");
+    expect(r.state.fetches).toBe(2);
+    r.advance(15_000); // 105 s: utenfor stale, og ny henting er ikke tillatt (45 s siden forrige forsøk)
+    expect(await codeOf(r.cache.getKey("key-a", "RS256"))).toBe("idp_unavailable");
+    expect(r.state.fetches).toBe(2);
+  });
+
+  it("single-flight gjelder også med VARM cache: samtidige oppslag av samme nye kid (rotasjon) gir nøyaktig én ekstra henting", async () => {
+    const r = rig({ json: jwks(keyA) });
+    await r.cache.getKey("key-a", "RS256");
+    expect(r.state.fetches).toBe(1);
+    r.state.behavior = { json: jwks(keyA, keyB), delayMs: 40 };
+    r.advance(31_000); // intervallet har gått, men cachen er fortsatt fersk (60 s)
+    const keys = await Promise.all([r.cache.getKey("key-b", "RS256"), r.cache.getKey("key-b", "RS256"), r.cache.getKey("key-b", "RS256")]);
+    expect(keys.map((k) => k.kid)).toEqual(["key-b", "key-b", "key-b"]);
+    expect(r.state.fetches).toBe(2);
+  });
+});
+
 describe("JwksCache: single-flight", () => {
   it("samtidige oppslag (også for ulike kid) slår sammen til én henting", async () => {
     const r = rig({ json: jwks(keyA, keyB), delayMs: 100 });
