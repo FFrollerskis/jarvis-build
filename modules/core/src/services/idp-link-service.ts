@@ -3,6 +3,7 @@ import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
+import { clipRedacted } from "./secret-scan.ts";
 import { listAllTenantIds } from "./tenant-catalog.ts";
 
 /**
@@ -199,9 +200,10 @@ export class IdentityProviderLinkService {
       const personId = row["person_id"] as string;
       if (!(await this.authorized(actor, personId))) return deny("not_authorized", { target_person_id: personId });
       if (row["status"] !== "active") return deny("not_found", { target_person_id: personId });
+      // WP-SEC2 K7e: `reason` er eierens FRITEKST og lagres i `revoke_reason`: skann FØRST og kutt etterpå (aldri en rå hemmelighet i raden; revisjonen bærer ikke begrunnelsen).
       const done = await client.query(
         `UPDATE identity_provider_links SET status = 'revoked', revoked_at = now(), revoked_by = $2, revoke_reason = $3 WHERE link_id = $1 AND status = 'active' RETURNING ${COLUMNS}`,
-        [input.link_id, actor.person_id, reason]
+        [input.link_id, actor.person_id, clipRedacted(reason, 200)]
       );
       const link = rowToLink(done.rows[0] as Record<string, unknown>);
       await writeAudit(client, actor, {

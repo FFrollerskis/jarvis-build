@@ -125,6 +125,25 @@ describe("revokering og reaktivering (tombstones)", () => {
     expect(JSON.stringify(audit.at(-1)!.payload)).not.toContain("sub-revoke");
   });
 
+  it("begrunnelsen er eierens FRITEKST og skannes før den lagres (WP-SEC2 K7e): en hemmelighetslignende verdi ligger aldri rå i `revoke_reason`, ellers er teksten uendret", async () => {
+    const created = await service.createLink(actor(), { person_id: P_MEMBER, issuer: ISSUER, subject: "sub-revoke-secret" });
+    if (!created.ok) throw new Error("create failed");
+    const token = ["gh", "p_", "Q".repeat(36)].join("");
+    const revoked = await service.revokeLink(actor(), { link_id: created.link.link_id, reason: `lost device, token ${token} was pasted` });
+    if (!revoked.ok) throw new Error("revoke failed");
+    const row = (await db.admin.query("SELECT revoke_reason FROM identity_provider_links WHERE link_id = $1", [created.link.link_id])).rows[0] as { revoke_reason: string };
+    expect(row.revoke_reason).not.toContain(token);
+    expect(row.revoke_reason).toContain("lost device");
+    expect(row.revoke_reason).toMatch(/REDACTED/);
+    expect(revoked.link.revoke_reason).toBe(row.revoke_reason);
+    expect(row.revoke_reason.length).toBeLessThanOrEqual(200);
+    // ordinær tekst går uendret gjennom (ingen over-redigering)
+    const plain = await service.createLink(actor(), { person_id: P_MEMBER, issuer: ISSUER, subject: "sub-revoke-plain" });
+    if (!plain.ok) throw new Error("create failed");
+    const done = await service.revokeLink(actor(), { link_id: plain.link.link_id, reason: "  device lost on the train, replaced  " });
+    expect(done).toMatchObject({ ok: true, link: { revoke_reason: "device lost on the train, replaced" } });
+  });
+
   it("samme person kan reaktivere (ny signert økt i approval_ref); en ANNEN person kan aldri overta en revokert (issuer, subject)", async () => {
     const created = await service.createLink(actor(), { person_id: P_MEMBER, issuer: ISSUER, subject: "sub-recycle" });
     if (!created.ok) throw new Error("create failed");
