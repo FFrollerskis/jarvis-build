@@ -410,3 +410,56 @@ describe("G: prognose- og markørkanter (SB02, SB03, SB08)", () => {
     expect(check(`${STATUS_BLOCK_BEGIN}\nx\n${STATUS_BLOCK_END}\n`)).toEqual(["status_block_marker_missing"]);
   });
 });
+
+describe("H: WP-EV0 fix2 (B-N11: SB04, SB40, SB46) - en avledet linje må BEGYNNE linjen, eier-tid på nøyaktig ukebudsjettet er ikke «over», og kontrollinjen må være en HEL linje", () => {
+  const block = render();
+  const doc = wrap(block);
+
+  it("H1 (SB04): en kostnadsrad der den avledede teksten står MIDT i linjen (ikke først) er ikke raden: derived_line_stale selv når hashen er regnet ut på nytt; en ekstra linje med teksten midt i er ikke en duplikat", () => {
+    const line = doc.split("\n").find((l) => l.startsWith("| Radar | 20,00 | "))!;
+    expect(line).toBeDefined();
+    for (const prefixed of [`x${line}`, `> ${line}`, ` ${line}`, `- ${line}`, `\t${line}`]) {
+      const mutated = doc.replace(line, prefixed);
+      expect(mutated).not.toBe(doc);
+      expect(mutated).toContain(prefixed);
+      expect(check(rehash(mutated)), JSON.stringify(prefixed.slice(0, 3))).toEqual(["status_block_derived_line_stale:cap:radar"]);
+    }
+    // den ekte raden står der, og en ekstra linje har teksten KUN som delstreng: kun linjer som BEGYNNER med teksten teller (kontrakten i `DerivedLine.match`)
+    const withNote = doc.replace(line, `${line}\nmerknad: ${line}`);
+    expect(check(rehash(withNote))).toEqual([]);
+    // de andre kostnadsradene og totalen har samme egenskap
+    const ids: Array<[string, string]> = [["Evaluering", "eval"], ["Red team", "redteam"], ["Shadow/canary", "shadow"], ["Uavhengig review", "review"], ["Totalt Evolution", "total"]];
+    for (const [label, id] of ids) {
+      const row = doc.split("\n").find((l) => l.startsWith(`| ${label} |`))!;
+      expect(row, label).toBeDefined();
+      expect(check(rehash(doc.replace(row, `x${row}`))), label).toEqual([`status_block_derived_line_stale:cap:${id}`]);
+    }
+  });
+
+  it("H2 (SB40): eier-tid NØYAKTIG på ukebudsjettet er ikke «OVER BUDSJETTET» (100,0 %); ett minutt over er det; tak 0: 0 min gir ingen flagg og 1 min gir «over budsjettet (tak 0)»", () => {
+    const week = (caps: Partial<BudgetCaps>, minutes: number): string =>
+      render({ caps: { ...CAPS, ...caps }, usage: { ...USAGE, owner_minutes_week: minutes } }).split("\n").find((l) => l.startsWith("| Brukt denne uken")) ?? "";
+    expect(week({}, 239)).toBe("| Brukt denne uken (fra 2026-12-07) | 4,0 t (239 min) · 99,6 % |");
+    expect(week({}, 240)).toBe("| Brukt denne uken (fra 2026-12-07) | 4,0 t (240 min) · 100,0 % |");
+    expect(week({}, 241)).toBe("| Brukt denne uken (fra 2026-12-07) | 4,0 t (241 min) · 100,4 % · OVER BUDSJETTET |");
+    const closed = { owner_time_budget_minutes_per_week: 0, max_owner_minutes_per_autonomous_change: 0 };
+    expect(week(closed, 0)).toBe("| Brukt denne uken (fra 2026-12-07) | 0,0 t (0 min) |");
+    expect(week(closed, 1)).toBe("| Brukt denne uken (fra 2026-12-07) | 0,0 t (1 min) · over budsjettet (tak 0) |");
+    // en annen uke-grense gir samme kantoppførsel (ikke bare 240)
+    const small = { owner_time_budget_minutes_per_week: 30, max_owner_minutes_per_autonomous_change: 10 };
+    expect(week(small, 30)).not.toContain("OVER");
+    expect(week(small, 31)).toContain("· OVER BUDSJETTET");
+  });
+
+  it("H3 (SB46): kontrollinjen må være en HEL linje: tekst bak eller foran den gir marker_missing (check) og null (splice) - ikke en «gyldig» kontrollinje inne i en lengre linje", () => {
+    const control = block.split("\n")[1]!;
+    expect(control.startsWith("<!-- evolution-status: ")).toBe(true);
+    for (const bad of [`${control} x`, `${control}x`, `x${control}`, `> ${control}`, ` ${control}`]) {
+      expect(check(doc.replace(control, bad)), JSON.stringify(bad.slice(0, 3))).toEqual(["status_block_marker_missing"]);
+    }
+    for (const bad of [`${control} x`, `${control}x`]) expect(spliceStatusBlock(doc, block.replace(control, bad)), JSON.stringify(bad.slice(-2))).toBeNull();
+    // en HEL, riktig kontrollinje godtas både ved sjekk og splicing (idempotent)
+    expect(check(doc)).toEqual([]);
+    expect(spliceStatusBlock(doc, block)).toBe(doc);
+  });
+});

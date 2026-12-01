@@ -515,3 +515,82 @@ describe("H: WP-EV0 fix2 (B-N9) - hvert trinn MÅ ha en deploy-id ved innføring
     expect(allowed).toBeGreaterThan(20);
   });
 });
+
+describe("I: WP-EV0 fix2 (B-N11: MG47, MG48, MG58) - usynlige tegn MIDT i en id, skuddårsregelen for hele Gregorianske kalender og en ugyldig `at_text` fra registeret", () => {
+  const cp = (...codes: number[]): string => String.fromCodePoint(...codes);
+  /** Kontroll-, format-, linje- og avsnittsskilletegn (det `ID_INVISIBLE` dekker): ingen av dem kan gjøre en id «ulik» en annen. */
+  const INVISIBLE = [cp(0x0000), cp(0x0007), cp(0x001f), cp(0x007f), cp(0x0085), cp(0x00ad), cp(0x200b), cp(0x200c), cp(0x200d), cp(0x2028), cp(0x2029), cp(0x2060), cp(0x202e), cp(0xfeff)];
+
+  it("I1 (MG47): et usynlig tegn MIDT i en id gir fortsatt samme nøkkel: change_id_reused (i tillegg til change_id_not_canonical) - ikke et «nytt» trinn", () => {
+    for (const ch of INVISIBLE) {
+      const sneaky = `chg-ex${ch}pand`; // «chg-expand» med et usynlig tegn midt i
+      const v = evaluateMigrationStep(stateAt(1), req("compatible_code", { change_id: sneaky }));
+      const label = `U+${(ch.codePointAt(0) as number).toString(16).padStart(4, "0")}`;
+      expect(v.allowed, label).toBe(false);
+      expect(v.reasons, label).toEqual(expect.arrayContaining(["change_id_not_canonical", "change_id_reused"]));
+    }
+    // ...og motsatt: uten det usynlige tegnet er et ellers likt, nytt navn et nytt trinn (ingen falsk gjenbruk)
+    expect(reasonsOf(stateAt(1), "compatible_code", { change_id: "chg-expand-2" })).toEqual([]);
+  });
+
+  it("I2 (MG47): samme for deploy-id: contract i samme deploy som et tidligere trinn med et usynlig tegn midt i id-en avvises som contract_same_deploy_as_earlier_step", () => {
+    for (const ch of INVISIBLE) {
+      const label = `U+${(ch.codePointAt(0) as number).toString(16).padStart(4, "0")}`;
+      expect(reasonsOf(stateAt(5), "contract", { deploy_id: `dep-${ch}2` }), label).toEqual(expect.arrayContaining(["deploy_id_not_canonical", "contract_same_deploy_as_earlier_step"]));
+    }
+  });
+
+  it("I3 (MG47): tilstanden selv: et senere trinn med en usynlig-tegn-variant av en tidligere change_id er change_id_reused, og en contract-deploy-id med en slik variant deler deploy (contract_shares_deploy)", () => {
+    const s = stateAt(6).steps;
+    for (const ch of INVISIBLE) {
+      const label = `U+${(ch.codePointAt(0) as number).toString(16).padStart(4, "0")}`;
+      const later = `chg-ex${ch}pand`;
+      expect(validateMigrationState({ migration_id: "mig-1", steps: [s[0]!, { ...s[1]!, change_id: later }] }), label).toEqual(
+        expect.arrayContaining([`state_inconsistent:change_id_reused:${later}`, "state_inconsistent:change_id_not_canonical:1"])
+      );
+      expect(validateMigrationState({ migration_id: "mig-1", steps: [...s.slice(0, 5), { ...s[5]!, deploy_id: `dep-${ch}3` }] }), label).toEqual(
+        expect.arrayContaining(["state_inconsistent:contract_shares_deploy", "state_inconsistent:deploy_id_not_canonical:5"])
+      );
+    }
+  });
+
+  it("I4 (MG47): en tilbakerulling (`rolled_back`) med et usynlig tegn midt i change_id-en fjerner trinnet (samme nøkkel), men ikke funnene", () => {
+    const rows = chain([goodSpec(0), goodSpec(1), { change_id: `chg-ex${cp(0x200b)}pand`, decision: "rolled_back", evidence: evidenceOf("expand", "dep-0") }]);
+    const state = migrationStateFromLedger(rows, "mig-1");
+    expect(state.steps.map((x) => x.phase)).toEqual(["compatible_code"]); // trinn 0 (expand) er fjernet: nøklene er like
+  });
+
+  it("I5 (MG48): skuddårsregelen er den Gregorianske: delelig med 4, men ikke med 100 - med mindre delelig med 400. 29. februar i 1900/2100/2200/2300 er ugyldig, i 2000/2400/2096/2104 gyldig", () => {
+    for (const year of [1900, 2100, 2200, 2300, 2026, 2027, 2025]) {
+      const bad = `${year}-02-29T00:00:00Z`;
+      expect(reasonsOf(stateAt(0), "expand", { now: bad }), bad).toContain("time_invalid");
+      const s = stateAt(2);
+      expect(validateMigrationState({ ...s, steps: s.steps.map((r, i) => (i === 1 ? { ...r, completed_at: bad } : r)) }), bad).toContain("state_inconsistent:time_invalid:1");
+      expect(reasonsOf(stateAt(0), "expand", { now: `${year}-02-28T00:00:00Z` }), `${year}-02-28`).toEqual([]); // 28. februar er alltid gyldig
+    }
+    for (const year of [2000, 2400, 2096, 2104, 2024, 2028]) {
+      const ok = `${year}-02-29T00:00:00Z`;
+      expect(reasonsOf(stateAt(0), "expand", { now: ok }), ok).toEqual([]);
+      expect(reasonsOf(stateAt(0), "expand", { now: `${year}-02-30T00:00:00Z` }), `${year}-02-30`).toContain("time_invalid"); // aldri 30. februar
+    }
+  });
+
+  it("I6 (MG58): en rad med ugyldig `at_text` beholder den UGYLDIGE teksten som completed_at (aldri en oppdiktet epoke-dato): state_inconsistent:time_invalid og trinnet blokkerer alt", () => {
+    for (const bad of ["ikke-en-dato", "", "2026-12-01 00:00:00", "2026-02-31T00:00:00.000000Z", "2026-12-01T00:00:00+00:00", "0"]) {
+      const state = migrationStateFromLedger(chain([goodSpec(0, { at: bad })]), "mig-1");
+      expect(state.chain_verified, JSON.stringify(bad)).toBe(true); // raden er en ekte, hash-kjedet rad: det er tidsteksten som er ugyldig
+      expect(state.steps[0]!.completed_at, JSON.stringify(bad)).toBe(bad);
+      expect(validateMigrationState(state), JSON.stringify(bad)).toContain("state_inconsistent:time_invalid:0");
+      const v = evaluateMigrationStep(state, req("compatible_code"));
+      expect(v.allowed, JSON.stringify(bad)).toBe(false);
+      expect(v.reasons, JSON.stringify(bad)).toContain("state_inconsistent:time_invalid:0");
+    }
+    // en gyldig tekst (mikrosekunder fra Postgres) normaliseres til millisekunder og gir ingen funn
+    const good = migrationStateFromLedger(chain([goodSpec(0, { at: "2026-12-01T00:00:00.123456Z" })]), "mig-1");
+    expect(good.steps[0]!.completed_at).toBe("2026-12-01T00:00:00.123Z");
+    expect(validateMigrationState(good)).toEqual([]);
+    // og et trinn med ugyldig tid midt i kjeden kan ikke «skjules» av at neste trinn har en gyldig tid
+    const mixed = migrationStateFromLedger(chain([goodSpec(0), goodSpec(1, { at: "ikke-en-dato" }), goodSpec(2)]), "mig-1");
+    expect(validateMigrationState(mixed)).toEqual(["state_inconsistent:time_invalid:1"]);
+  });
+});

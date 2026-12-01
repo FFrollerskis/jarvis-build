@@ -450,3 +450,53 @@ describe("H: ekte kalender i --now og forbruksbildet", () => {
     expect((await run(dir, { usage: "ok.json" })).exit).toBe(0);
   });
 });
+
+describe("I: WP-EV0 fix2 (B-N11: CL16, CL17) - standard-tidspunktet er NÅ, og --write sier ærlig UTKAST eller signert", () => {
+  it("I1 (CL16): uten --now er tidspunktet i blokken klokken NÅ (ikke en fast dato): mellom to avlesninger av klokken, og et ekte ISO-UTC-tidspunkt", async () => {
+    const { dir } = workdir();
+    const before = Date.now();
+    const r = await runStatusBlock({ cwd: dir }, {});
+    const after = Date.now();
+    expect(r.exit).toBe(0);
+    const stamp = /> Generert (\S+)\.\n/.exec(r.stdout)?.[1];
+    expect(stamp, r.stdout.slice(0, 400)).toBeDefined();
+    expect(stamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    const ms = Date.parse(stamp);
+    expect(ms).toBeGreaterThanOrEqual(before);
+    expect(ms).toBeLessThanOrEqual(after);
+    // og et gitt --now vinner over klokken
+    expect((await run(dir)).stdout).toContain(`> Generert ${NOW}.`);
+    // samme for --write: tidspunktet i den skrevne blokken er nå (ikke en fast dato)
+    writeFileSync(join(dir, "STATUS.md"), docWith());
+    const b2 = Date.now();
+    expect((await runStatusBlock({ cwd: dir, write: "STATUS.md" }, {})).exit).toBe(0);
+    const a2 = Date.now();
+    const written = /> Generert (\S+)\.\n/.exec(readFileSync(join(dir, "STATUS.md"), "utf8"))?.[1];
+    expect(Date.parse(written)).toBeGreaterThanOrEqual(b2);
+    expect(Date.parse(written)).toBeLessThanOrEqual(a2);
+  });
+
+  it("I2 (CL17): --write sier «UTKAST» for et usignert/ikke-verifisert manifest og «signert» kun for et verifisert (festet nøkkel) - meldingen kan ikke love mer enn blokken viser", async () => {
+    const draft = workdir();
+    writeFileSync(join(draft.dir, "STATUS.md"), docWith());
+    const d = await run(draft.dir, { write: "STATUS.md" });
+    expect(d.exit).toBe(0);
+    expect(d.stdout).toContain("(manifestversjon 2, UTKAST)");
+    expect(d.stdout).not.toContain("signert");
+    expect(readFileSync(join(draft.dir, "STATUS.md"), "utf8")).toContain("UTKAST - IKKE signert/verifisert (constitution_unsigned)");
+
+    const signed = workdir({ signed: true });
+    writeFileSync(join(signed.dir, "STATUS.md"), docWith());
+    // signert men uten festet nøkkel: fortsatt UTKAST (en nøkkel i repoet er ikke nok)
+    const unpinned = await run(signed.dir, { write: "STATUS.md" });
+    expect(unpinned.exit).toBe(0);
+    expect(unpinned.stdout).toContain("(manifestversjon 2, UTKAST)");
+    expect(readFileSync(join(signed.dir, "STATUS.md"), "utf8")).toContain("(constitution_key_not_pinned)");
+    // signert og festet: signert
+    const pinned = await run(signed.dir, { write: "STATUS.md", pinned: signed.fp });
+    expect(pinned.exit).toBe(0);
+    expect(pinned.stdout).toContain("(manifestversjon 2, signert)");
+    expect(pinned.stdout).not.toContain("UTKAST");
+    expect(readFileSync(join(signed.dir, "STATUS.md"), "utf8")).toContain("SIGNERT og verifisert");
+  });
+});

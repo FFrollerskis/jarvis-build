@@ -165,6 +165,64 @@ describe("C: kommandoene", () => {
     expect(c.version).toBe(2);
   });
 
+  it("C3b (H30): signaturfilen er en tekstfil: nøyaktig én base64-linje (64 byte Ed25519) avsluttet med ÉN linjeskift-tegn; verify godtar den med og uten avsluttende linjeskift/blanke", () => {
+    const { dir, path, sig } = tmp(ready());
+    const key = join(dir, "k.key");
+    const pub = join(dir, "k.pub.pem");
+    expect(cli("keygen", key, pub).status).toBe(0);
+    expect(cli("sign", key, path, sig).status).toBe(0);
+    const text = readFileSync(sig, "utf8");
+    expect(text).toMatch(/^[A-Za-z0-9+/]{86}==\n$/); // 64 byte = 88 tegn base64 (86 + «==»), og kun ett avsluttende linjeskift
+    expect(text.endsWith("\n")).toBe(true);
+    expect(text.endsWith("\n\n")).toBe(false);
+    expect(Buffer.from(text.trim(), "base64")).toHaveLength(64);
+    // kjøretidens verifisering og verktøyets verify tåler både med og uten avsluttende linjeskift (og blanke)
+    for (const variant of [text, text.trimEnd(), `${text}\n`, `  ${text.trimEnd()}  \r\n`]) {
+      const alt = join(dir, "alt.sig");
+      writeFileSync(alt, variant);
+      expect(cli("verify", pub, path, alt).status, JSON.stringify(variant.slice(-6))).toBe(0);
+    }
+  });
+
+  it("C3c (H24): verify gir exit 1 og «FEIL» for en ugyldig signatur (endret manifest, tilfeldig signatur, annen nøkkel, avkortet signatur) og exit 0 «OK» kun for den riktige - aldri exit 0 ved feil", () => {
+    const { dir, path, sig } = tmp(ready());
+    const key = join(dir, "k.key");
+    const pub = join(dir, "k.pub.pem");
+    expect(cli("keygen", key, pub).status).toBe(0);
+    expect(cli("sign", key, path, sig).status).toBe(0);
+    const ok = cli("verify", pub, path, sig);
+    expect(ok.status).toBe(0);
+    expect(ok.stdout).toContain("OK: signaturen er gyldig");
+
+    const expectInvalid = (r, label) => {
+      expect(r.status, `${label}: ${r.stdout}${r.stderr}`).toBe(1);
+      expect(r.stdout, label).toContain("FEIL: signaturen er ugyldig");
+      expect(r.stdout, label).not.toContain("OK:");
+    };
+    // 1. manifestet er endret etter signering (ett tak økt med 1)
+    const tampered = JSON.parse(readFileSync(path, "utf8"));
+    tampered.budget_caps.max_review_cost_ore_per_month += 1;
+    const tamperedPath = join(dir, "tampered.json");
+    writeFileSync(tamperedPath, JSON.stringify(tampered));
+    expectInvalid(cli("verify", pub, tamperedPath, sig), "endret manifest");
+    // 2. gyldig base64 av riktig lengde, men ikke en signatur over dette manifestet
+    const garbage = join(dir, "garbage.sig");
+    writeFileSync(garbage, `${Buffer.alloc(64, 7).toString("base64")}\n`);
+    expectInvalid(cli("verify", pub, path, garbage), "søppelsignatur");
+    // 3. en gyldig signatur fra en ANNEN nøkkel
+    const key2 = join(dir, "k2.key");
+    const pub2 = join(dir, "k2.pub.pem");
+    expect(cli("keygen", key2, pub2).status).toBe(0);
+    expectInvalid(cli("verify", pub2, path, sig), "annen nøkkel");
+    // 4. avkortet / tom signatur
+    const short = join(dir, "short.sig");
+    writeFileSync(short, `${readFileSync(sig, "utf8").slice(0, 40)}\n`);
+    expectInvalid(cli("verify", pub, path, short), "avkortet signatur");
+    const empty = join(dir, "empty.sig");
+    writeFileSync(empty, "");
+    expectInvalid(cli("verify", pub, path, empty), "tom signatur");
+  });
+
   it("C4: check gir exit 1 med funn for UTKASTET og exit 0 «klart» for et ferdig manifest", () => {
     const draft = tmp(draftManifest());
     const bad = cli("check", draft.path);
