@@ -8,15 +8,46 @@ import { stripComments } from "./support/sink-guard.ts";
  * WP-SEC2 fiks-runde 1 (review B, M3): STATISK VAKT mot «kutt FØR skann» i `modules/{tool-gateway,finance}/src`. En feiltekst fra en leverandør/transport/DB som kuttes med `.slice(0, n)` før den skannes kan la et halvt token stå igjen
  * (under skannerens minstelengde), så alle slike steder skal bruke `clipRedacted(tekst, n)` (skann først, kutt etterpå) eller `redactForLog`. Reviewerens mutanter (`clipRedacted(x, 80)` -> `x.slice(0, 80)`) overlevde fordi bare vaktens
  * tekst-regex så dem; nå felles vakten dem OG atferdstestene (`wpsec2-fix1-*-sinks.test.ts`) dem. Mønstrene: `.message.slice(`, `.message?.slice(`, `raw.slice(`, `rawBody.slice(` (reviewerens) og `reason.slice(`, `String(err)).slice(` (GW8/GW9/F1-mutantene).
- * Unntak står i `ALLOWED` med begrunnelse; en ny forekomst feller testen. Kjent, DEFERRED utenfor denne vakten (kutt på transportnivå før gatewayens skann): `stderr.slice(0, 160)` i docker-transport og `(x.message ?? "").slice(` i gce/live-transports.
+ * Unntak står i `ALLOWED` med begrunnelse; en ny forekomst feller testen.
+ *
+ * Fiks-runde 2 (delta-review N6: vakten var en smal tekst-regex): den ser nå også (1) sammensatt tekst kuttet i én operasjon, `` `outcome_unknown:${reason}`.slice(0, 200) `` (F16-skjemaet: mutanten overlevde både finance-testene og vakten),
+ * (2) `(x.message ?? "").slice(`, (3) `stderr.slice(`/`stdout.slice(` (underprosess-utdata), og (4) `.substring(`/`.substr(` i stedet for `.slice(`. De ca. 25 forekomstene dette avdekket i dagens kode står i `ALLOWED` med begrunnelse: enten en kontrollert
+ * identifikator (ikke leverandørtekst), eller DEFERRED (kutt på transportnivå FØR gatewayens skann: et token som krysser kuttgrensen kan etterlate et fragment i feilteksten; LOW, runbook §7). Vakten fryser dermed gjelden: en NY forekomst feller testen.
+ * Kommentarer fjernes strengbevisst (`support/sink-guard.ts`).
  */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const PATTERN = /\.message\.slice\(|\.message\?\.slice\(|\braw\.slice\(|\brawBody\.slice\(|\breason\.slice\(|String\(err\)\)\.slice\(/g;
+const CUT = "(?:slice|substring|substr)\\(";
+const PATTERN = new RegExp(
+  [
+    `\\.message\\??\\.${CUT}`, // err.message.slice( / err.message?.slice(
+    `\\braw\\.${CUT}`,
+    `\\brawBody\\.${CUT}`,
+    `\\breason\\.${CUT}`,
+    `String\\(err\\)\\)\\.${CUT}`,
+    `\\b(?:stderr|stdout)\\.${CUT}`, // underprosess-utdata
+    `\\?\\?\\s*""\\s*\\)\\.${CUT}`, // (x.message ?? "").slice(
+    `\`[^\`\\n]*\\$\\{[^}\\n]*\\}[^\`\\n]*\`\\.${CUT}` // `prefiks:${tekst}`.slice(  (F16-skjemaet: sammensatt tekst kuttet før skann)
+  ].join("|"),
+  "g"
+);
 
-/** (fil, utdrag som må inneholde forekomsten) -> begrunnelse. Kun forekomster som IKKE er tekst fra en leverandør/feil. */
+const TRANSPORT_CUT = "DEFERRED (N6, fiks-runde 2): kutt på transportnivå FØR gatewayens skann; et token som krysser kuttgrensen kan etterlate et fragment i feilteksten (LOW, runbook §7). Vakten fryser antallet.";
+/** (fil, utdrag som må inneholde forekomsten) -> begrunnelse. Kun forekomster som IKKE er tekst fra en leverandør/feil, eller bevisst DEFERRED transportkutt. */
 const ALLOWED: ReadonlyArray<{ file: string; contains: string; why: string }> = [
   { file: "modules/tool-gateway/src/github-app-auth.ts", contains: "raw.slice(0, MAX_REPOSITORIES + 1)", why: "`raw` er en liste med repositorier (array-slice for å begrense antall), ikke tekst" },
-  { file: "modules/tool-gateway/src/personal/apple-dav.ts", contains: "raw.slice(1)", why: "iCalendar-linjefolding: fjerner ett ledende blankt tegn fra en fortsettelseslinje, ikke en kutt av feiltekst" }
+  { file: "modules/tool-gateway/src/github-app-auth.ts", contains: 'String(item?.["id"] ?? "").slice(0, 20)', why: "en GitHub-objekt-id (kort identifikator) til en visningsliste, ikke feiltekst" },
+  { file: "modules/tool-gateway/src/personal/apple-dav.ts", contains: "raw.slice(1)", why: "iCalendar-linjefolding: fjerner ett ledende blankt tegn fra en fortsettelseslinje, ikke en kutt av feiltekst" },
+  { file: "modules/tool-gateway/src/personal/action-executor.ts", contains: 'String(input.parameters[entry.op.targetParam] ?? "").slice(0, 200)', why: "målparameteren (`target_ref`) til en personlig handling (kalender-/kontakt-id), ikke feiltekst" },
+  { file: "modules/tool-gateway/src/personal/action-reconcile.ts", contains: 'String(params[entry.op.targetParam] ?? "").slice(0, 200)', why: "samme målparameter som action-executor (sammenligning med lagret `target_ref`), ikke feiltekst" },
+  { file: "modules/tool-gateway/src/finance-class-d.ts", contains: "`debtor_account_${check.checks.debtor_account}`.slice(0, 60)", why: "kontrollert enum (`valid`/`invalid`/…) i en avslagsgrunn, ikke leverandørtekst" },
+  { file: "modules/tool-gateway/src/finance-class-d.ts", contains: "`vendor_binding_${check.checks.vendor_binding}`.slice(0, 60)", why: "kontrollert enum i en avslagsgrunn, ikke leverandørtekst" },
+  { file: "modules/finance/src/reconciliation.ts", contains: "`${r.provider}:${r.key}`.slice(0, 280)", why: "leverandørnavn + trygg id-nøkkel (`safeProviderId`/hash) til et avstemmingsavvik, ikke feiltekst" },
+  { file: "modules/tool-gateway/src/docker-transport.ts", contains: "stderr.slice(0, 160)", why: TRANSPORT_CUT },
+  { file: "modules/tool-gateway/src/gce-transport.ts", contains: '(parsed.error?.message ?? "").slice(0, 200)', why: TRANSPORT_CUT },
+  { file: "modules/tool-gateway/src/gce-transport.ts", contains: '(firstError.message ?? "").slice(0, 160)', why: TRANSPORT_CUT },
+  { file: "modules/tool-gateway/src/live-transports.ts", contains: '(parsed.message ?? "").slice(0, 200)', why: TRANSPORT_CUT },
+  { file: "modules/tool-gateway/src/mcp-zapier-transport.ts", contains: '(body.error.message ?? "").slice(0, 200)', why: TRANSPORT_CUT },
+  { file: "modules/tool-gateway/src/postgres-ops-transport.ts", contains: 'String(n.message ?? "").slice(0, 120)', why: "Postgres NOTICE-tekster (serverens egne meldinger, ikke leverandørsvar) til et driftsresultat; DEFERRED: kutt før skann (runbook §7)" }
 ];
 
 function walk(dir: string, out: string[]): void {
@@ -60,6 +91,16 @@ describe("K7f: ingen rå `.slice(` av feiltekst i tool-gateway og finance (skann
       "(err instanceof Error ? err.message : String(err)).slice(0, 80)", "parsed.error.message.slice(0, 200)", "stripePaymentIntent.last_payment_error?.message?.slice(0, 500) ?? null", "const x = String(err)).slice(0, 5)"
     ]) expect(rawSliceHits(mutant), mutant).toHaveLength(1);
     for (const fine of ["const m = clipRedacted((err as Error).message, 80);", "// (err as Error).message.slice(0, 80) står i en kommentar", "const first = items.slice(0, 10);", "const id = token.slice(0, 8);"]) expect(rawSliceHits(fine), fine).toHaveLength(0);
+  });
+
+  it("N6: vakten fanger også F16-skjemaet (sammensatt tekst kuttet i én operasjon), `?? \"\"`-fallback, `.substring(`/`.substr(` og underprosess-utdata - og lar clipRedacted-formene stå", () => {
+    for (const mutant of [
+      "[tenantId, id, `outcome_unknown:${reason}`.slice(0, 200)]", "const m = `prefiks:${text}`.substring(0, 80);", 'const s = (body.error.message ?? "").slice(0, 200);', "throw new Error(`docker_ps_failed:${stderr.slice(0, 160)}`);",
+      "const t = err.message.substring(0, 80);", "const u = err.message?.substr(0, 20);", "const v = started.stderr.slice(0, 160);", "const w = proc.stdout.substring(0, 50);", 'const x = String(e.message ?? "").slice(0, 100);'
+    ]) expect(rawSliceHits(mutant), mutant).toHaveLength(1);
+    for (const fine of [
+      "[tenantId, id, clipRedacted(`outcome_unknown:${reason}`, 200)]", "const key = `${a}:${b}`;", "const rep = `x`.repeat(3);", "// `outcome_unknown:${reason}`.slice(0, 200) står i en kommentar", "const label = `a:${b}`.toUpperCase();", 'const s = clipRedacted(body.error.message ?? "", 200);'
+    ]) expect(rawSliceHits(fine), fine).toHaveLength(0);
   });
 });
 

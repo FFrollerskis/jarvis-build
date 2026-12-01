@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { GENERAL_EVIDENCE, evidenceCount, stripComments, writesIn } from "./support/sink-guard.ts";
+import { GENERAL_EVIDENCE, codeOnly, evidenceCount, lexTs, stripComments, writesIn } from "./support/sink-guard.ts";
 
 /**
  * WP-SEC2 K7e: STRUKTURVAKT for lagringssteder. Hver `INSERT INTO <tabell>`/`UPDATE <tabell> SET` i produktkoden (apps/modules/packages `src`) er klassifisert i `fixtures/secret-sink-baseline.json`:
@@ -15,6 +15,11 @@ import { GENERAL_EVIDENCE, evidenceCount, stripComments, writesIn } from "./supp
  * Fiks-runde 1 (review B, M4) lukket seks omgåelser: (1) `unreviewed` kunne vokse uten brems -> tak; (2) `INSERT INTO ${tabell}`, sitert eller skjemakvalifisert tabell var usynlig -> `dynamic`-liste med eksakt antall;
  * (3) en NY uskannet skriving i et kjent par -> `writes`-pinning; (4) beviset kunne stå i en KOMMENTAR -> kommentarer fjernes før beviset telles; (5) ett av flere like bevis kunne fjernes -> `min_evidence`;
  * (6) `neutralizeUntrustedText`/`sanitizeDisplayText` talte som skanner-bevis -> de er fjernet fra beviset (de fjerner styretegn, de redigerer ikke hemmeligheter). Selve vaktfunksjonene er testet mot syntetiske omgåelser nederst.
+ *
+ * Fiks-runde 2 (delta-review N6: vaktene var snubletråd, ikke kontroll): (7) taket `UNREVIEWED_PAIR_CEILING` var en bar konstant som kunne heves til 500 uten at noe feilet -> taket må være LIKT det faktiske antallet (strammer inn ved krymping, og
+ * en heving er en synlig endring av testfilen som uansett må forklares); (8) kommentarstripperen var en regex og så ikke forskjellen på en kommentar og en streng med `"/*"` (skjulte en ekstra INSERT) -> strengbevisst lexer (`support/sink-guard.ts`),
+ * som også gjør at et skannebevis inne i en STRENG ikke teller; (9) `COPY … FROM` og `MERGE INTO` ses nå som skrivinger; (10) minstegrensene («over 60 filer», «minst 15 verified») er erstattet av nøyaktige konsistenssjekker (hver klassifisert
+ * (fil, tabell) finnes fortsatt i koden, og antall oppdagede par = antall klassifiserte par), så en lav terskel ikke kan senkes uten at noe feiler; (11) hver produktfil lekses rent av lexeren (en lexer-feil gir ikke stille underrapportering).
  */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const baseline = JSON.parse(readFileSync(join(ROOT, "modules/core/test/fixtures/secret-sink-baseline.json"), "utf8")) as {
@@ -24,7 +29,10 @@ const baseline = JSON.parse(readFileSync(join(ROOT, "modules/core/test/fixtures/
   unreviewed: Array<{ file: string; tables: string[] }>;
   dynamic: Array<{ file: string; count: number; why: string }>;
 };
-/** Taket på antall `unreviewed` (fil, tabell)-par. KAN BARE KRYMPE: en ny sink skal bli `verified`/`safe`, ikke `unreviewed`. Å øke tallet er en bevisst, synlig endring som krever godkjenning (se runbooken). */
+/**
+ * Taket på antall `unreviewed` (fil, tabell)-par. KAN BARE KRYMPE: en ny sink skal bli `verified`/`safe`, ikke `unreviewed`. Fiks-runde 2 (N6): taket er LIKT det faktiske antallet (ikke «høyst»): krymper listen, feiler testen til taket senkes
+ * (rakett-mekanismen), og en heving av tallet (G07-mutanten 158 -> 500 overlevde da testen bare sjekket «høyst») feller testen like fullt, fordi tallet ikke lenger stemmer med baseline. Å øke tallet er en bevisst, synlig endring (se runbooken).
+ */
 const UNREVIEWED_PAIR_CEILING = 158;
 function walk(dir: string, out: string[]): void {
   for (const name of readdirSync(dir)) {
@@ -36,8 +44,8 @@ function walk(dir: string, out: string[]): void {
   }
 }
 
-/** (fil -> tabell -> antall skrivinger) og (fil -> antall dynamiske) for all produktkode: kun under `src/` (ikke test/scripts). */
-function discover(): { found: Map<string, Map<string, number>>; dynamic: Map<string, number> } {
+/** (fil -> tabell -> antall skrivinger) og (fil -> antall dynamiske) for all produktkode: kun under `src/` (ikke test/scripts). `files` = alle produktfiler som ble lest (til lexer-sjekken). */
+function discover(): { found: Map<string, Map<string, number>>; dynamic: Map<string, number>; files: string[] } {
   const files: string[] = [];
   for (const top of ["apps", "modules", "packages"]) {
     const base = join(ROOT, top);
@@ -55,11 +63,11 @@ function discover(): { found: Map<string, Map<string, number>>; dynamic: Map<str
     if (tables.size > 0) found.set(rel, tables);
     if (dyn > 0) dynamic.set(rel, dyn);
   }
-  return { found, dynamic };
+  return { found, dynamic, files };
 }
 
 describe("K7e: ingen ny lagringssted-skriving uten klassifisering", () => {
-  const { found, dynamic } = discover();
+  const { found, dynamic, files } = discover();
   const classes = new Map<string, string[]>();
   const add = (cls: string, file: string, table: string): void => {
     const key = `${file} -> ${table}`;
@@ -74,7 +82,28 @@ describe("K7e: ingen ny lagringssted-skriving uten klassifisering", () => {
     const unclassified: string[] = [];
     for (const [file, tables] of found) for (const table of tables.keys()) if (!classes.has(`${file} -> ${table}`)) unclassified.push(`${file} -> ${table}`);
     expect(unclassified, `nye lagringssteder uten klassifisering - skann teksten og legg dem til under «verified» i modules/core/test/fixtures/secret-sink-baseline.json (eller bevisst «unreviewed» + begrunnelse i runbooken):\n${unclassified.join("\n")}`).toEqual([]);
-    expect(found.size).toBeGreaterThan(60);
+  });
+
+  it("N6: hvert klassifisert par finnes fortsatt i koden (ingen foreldede baseline-rader), og antall oppdagede par = antall klassifiserte par (en oppdagelse som stille finner ingenting feller testen)", () => {
+    const discovered = new Set<string>();
+    for (const [file, tables] of found) for (const table of tables.keys()) discovered.add(`${file} -> ${table}`);
+    const stale = [...classes.keys()].filter((key) => !discovered.has(key));
+    expect(stale, `foreldede baseline-rader (filen skriver ikke lenger til tabellen): fjern dem fra secret-sink-baseline.json\n${stale.join("\n")}`).toEqual([]);
+    expect(discovered.size).toBe(classes.size);
+  });
+
+  it("N6: hver produktfil lekses RENT av lexeren (ikke avsluttet midt i en streng/kommentar/mal), og lexeren bevarer lengde og linjer - en lexer-feil gir aldri stille underrapportering", () => {
+    const unclean: string[] = [];
+    const lengthChanged: string[] = [];
+    for (const file of files) {
+      const text = readFileSync(file, "utf8");
+      const lexed = lexTs(text);
+      if (!lexed.clean) unclean.push(relative(ROOT, file));
+      if (lexed.noComments.length !== text.length || lexed.codeOnly.length !== text.length || lexed.noComments.split("\n").length !== text.split("\n").length) lengthChanged.push(relative(ROOT, file));
+    }
+    expect(unclean, `lexeren ender midt i en streng/kommentar/mal i:\n${unclean.join("\n")}`).toEqual([]);
+    expect(lengthChanged, `lexeren endret lengde/linjetall i:\n${lengthChanged.join("\n")}`).toEqual([]);
+    expect(files.length).toBeGreaterThan(300);
   });
 
   it("hvert par står i NØYAKTIG én klasse (verified, safe, file_level ELLER unreviewed) - ingen tvetydig klassifisering", () => {
@@ -82,13 +111,12 @@ describe("K7e: ingen ny lagringssted-skriving uten klassifisering", () => {
     expect(ambiguous).toEqual([]);
   });
 
-  it("antall `unreviewed`-par er under taket og kan bare krympe (en ny sink skal bli `verified`/`safe`)", () => {
+  it("antall `unreviewed`-par er LIKT taket (rakett: krymper listen må taket senkes, vokser den feiler testen; en heving av bare tallet feiler også) - en ny sink skal bli `verified`/`safe`", () => {
     const pairs = baseline.unreviewed.reduce((n, e) => n + e.tables.length, 0);
-    expect(pairs, `unreviewed-parene vokste til ${pairs} (tak ${UNREVIEWED_PAIR_CEILING}): skann og klassifiser den nye sinken i stedet`).toBeLessThanOrEqual(UNREVIEWED_PAIR_CEILING);
+    expect(pairs, pairs > UNREVIEWED_PAIR_CEILING ? `unreviewed-parene vokste til ${pairs} (tak ${UNREVIEWED_PAIR_CEILING}): skann og klassifiser den nye sinken i stedet` : `unreviewed-parene er ${pairs}: senk UNREVIEWED_PAIR_CEILING til ${pairs} (rakett: taket kan bare krympe)`).toBe(UNREVIEWED_PAIR_CEILING);
   });
 
-  it("hver `verified`-sink skriver fortsatt til tabellen, har ikke fått FLERE skrivinger (en ny skriving i et kjent par må bevises og pinnes bevisst) og har fortsatt skannebeviset sitt (utenfor kommentarer, minst `min_evidence` ganger)", () => {
-    expect(baseline.verified.length).toBeGreaterThanOrEqual(15);
+  it("hver `verified`-sink skriver fortsatt til tabellen, har ikke fått FLERE skrivinger (en ny skriving i et kjent par må bevises og pinnes bevisst) og har fortsatt skannebeviset sitt (utenfor kommentarer og strenger, minst `min_evidence` ganger)", () => {
     for (const v of baseline.verified) {
       const text = readFileSync(join(ROOT, v.file), "utf8");
       const writes = found.get(v.file)?.get(v.table) ?? 0;
@@ -102,7 +130,7 @@ describe("K7e: ingen ny lagringssted-skriving uten klassifisering", () => {
   it("`file_level`-filer kaller fortsatt skanneren et sted (utenfor kommentarer; sanitering av styretegn teller ikke)", () => {
     for (const e of baseline.file_level) {
       if (!existsSync(join(ROOT, e.file))) continue;
-      expect(GENERAL_EVIDENCE.test(stripComments(readFileSync(join(ROOT, e.file), "utf8"))), `${e.file} kaller ikke lenger skanneren - flytt den til «unreviewed» bevisst`).toBe(true);
+      expect(GENERAL_EVIDENCE.test(codeOnly(readFileSync(join(ROOT, e.file), "utf8"))), `${e.file} kaller ikke lenger skanneren (utenfor kommentarer og strenger) - flytt den til «unreviewed» bevisst`).toBe(true);
     }
   });
 
@@ -159,5 +187,65 @@ describe("K7e: vaktfunksjonene fanger de syntetiske omgåelsene fra review B (gu
     expect(GENERAL_EVIDENCE.test("const t = neutralizeUntrustedText(x); const u = sanitizeDisplayText(y);")).toBe(false);
     expect(GENERAL_EVIDENCE.test("const t = scanForSecrets(x);")).toBe(true);
     expect(GENERAL_EVIDENCE.test("const t = clipRedacted(x, 10);")).toBe(true);
+  });
+});
+
+describe("N6 (fiks-runde 2): strengbevisst lexer og flere skrivingsformer (delta-reviewens omgåelser)", () => {
+  const evidence = /scanForSecrets\(content\)/;
+  const insert = "await c.query(`INSERT INTO messages (a) VALUES ($1)`, [content]);";
+
+  it("`\"/*\"` i en streng (eller `'/*'`, en mal, en regex-literal) skjuler IKKE en ekstra INSERT - den gamle regex-stripperen fjernet alt mellom `/*` og `*/`", () => {
+    for (const hidden of [
+      `const a = "/*";\n${insert}\nconst b = "*/";`,
+      `const a = '/*';\n${insert}\nconst b = '*/';`,
+      `const a = \`/*\`;\n${insert}\nconst b = \`*/\`;`,
+      `const re = /[/*]/;\n${insert}\nconst re2 = /[*/]/;`,
+      `const re = /a\\/*b/;\n${insert}\nconst c = x /* ekte kommentar */ + 1;`
+    ]) expect(writesIn(hidden).tables.get("messages"), hidden).toBe(1);
+    // en EKTE kommentar skjuler fortsatt koden den omslutter (kommentert ut INSERT er ingen skriving)
+    expect(writesIn(`/* ${insert} */\nconst x = 1;`).tables.size).toBe(0);
+    expect(writesIn(`// ${insert}\nconst x = 1;`).tables.size).toBe(0);
+  });
+
+  it("et skannebevis inne i en STRENG, en malstreng (utenfor `${…}`) eller en regex-literal er ikke et bevis, men kode inne i `${…}` er det", () => {
+    expect(evidenceCount('const doc = "scanForSecrets(content)";', evidence)).toBe(0);
+    expect(evidenceCount("const doc = 'scanForSecrets(content)';", evidence)).toBe(0);
+    expect(evidenceCount("const doc = `scanForSecrets(content)`;", evidence)).toBe(0);
+    expect(evidenceCount("const re = /scanForSecrets\\(content\\)/;", evidence)).toBe(0);
+    expect(evidenceCount("const q = `tekst ${scanForSecrets(content)} mer`;", evidence)).toBe(1);
+    expect(evidenceCount("const q = `a ${`b ${scanForSecrets(content)} c`} d`;", evidence)).toBe(1);
+    expect(evidenceCount(`const a = "scanForSecrets(content)"; ${insert} const s = scanForSecrets(content);`, evidence)).toBe(1);
+  });
+
+  it("`//` og `/*` i strenger/maler/regex er ingen kommentar, og divisjon er ikke en regex: koden etter dem leses som kode", () => {
+    const src = [
+      'const u = "http://example.com/a"; const v = `http://y/${scanForSecrets(content)}`;',
+      "const w = /https?:\\/\\//; const half = total / 2; const r = a / b / c; const s = scanForSecrets(content);",
+      "const x = (a + b) / 2; const y = items.length / 3; const z = scanForSecrets(content);"
+    ].join("\n");
+    expect(evidenceCount(src, evidence)).toBe(3);
+    expect(lexTs(src).clean).toBe(true);
+  });
+
+  it("lexeren bevarer lengde og linjer, og melder `clean: false` for en streng/kommentar/mal som aldri avsluttes", () => {
+    const src = "const a = 'x'; // k\n/* b\nc */ const d = `e ${f} g`;\n";
+    const lexed = lexTs(src);
+    expect(lexed.noComments.length).toBe(src.length);
+    expect(lexed.codeOnly.length).toBe(src.length);
+    expect(lexed.noComments.split("\n")).toHaveLength(src.split("\n").length);
+    expect(lexed.clean).toBe(true);
+    for (const broken of ['const a = "abc', "/* aldri avsluttet", "const t = `aldri avsluttet", "const t = `x ${y"]) expect(lexTs(broken).clean, broken).toBe(false);
+  });
+
+  it("`COPY <tabell> FROM` og `MERGE INTO <tabell>` ses som skrivinger (`COPY … TO` og prosa er det ikke)", () => {
+    expect(writesIn("await c.query(`COPY messages (a, b) FROM STDIN`)").tables.get("messages")).toBe(1);
+    expect(writesIn("await c.query(`COPY messages FROM '/tmp/x'`)").tables.get("messages")).toBe(1);
+    expect(writesIn("await c.query(`MERGE INTO messages m USING src s ON m.id = s.id WHEN MATCHED THEN UPDATE SET a = 1`)").tables.get("messages")).toBe(1);
+    expect(writesIn("await c.query(`COPY messages TO STDOUT`)").tables.size).toBe(0);
+    expect(writesIn('const s = "COPY the file"; const t = "MERGE the branches";').tables.size).toBe(0);
+  });
+
+  it("stripComments er strengbevisst og lengdebevarende (kommentarer blir blanke, strenger er urørt)", () => {
+    expect(stripComments('const s = "/* ikke */"; /* ekte */ const t = 1; // slutt')).toBe('const s = "/* ikke */";            const t = 1;         ');
   });
 });
