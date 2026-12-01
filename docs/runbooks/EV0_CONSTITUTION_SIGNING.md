@@ -6,7 +6,8 @@ Repoet er offentlig: skriv aldri personnavn, adresser eller kontaktinfo i manife
 ## 0. Rekkefølge: IKKE signer før WP-EV0 er merget
 
 Manifestet ble herdet FØR første signering (versjon 2: kategori-tak for kostnad, eier-tid, deploys pr. time, utvidede beskyttede stier og E3-handlinger, og etter dobbel review også Authority Plane-filene, katalogene selv og gate-/forsyningskjede-konfig). Endrer manifestet eller sondelisten seg etter at du har signert (en ny sonde eller et nytt mønster gir `constitution_weakened` mot det signerte manifestet), må du signere på nytt med en ny versjon.
-Signer derfor først når `main` inneholder WP-EV0 (inkl. fix-runde 1 og 2) og du har gått gjennom punkt 2 under. Ingenting håndheves mot en konsument før en Evolution-tjeneste er konstruert (selvendring er fortsatt frosset, D-397) - signeringen gjør tilstanden *verifiserbar*, den aktiverer ikke noe.
+Fix-runde 3 la til de seks siste håndhevingsfilene: **sondelisten er nå ENDELIG for versjon 1** (se §1b for det som bevisst ikke er med).
+Signer derfor først når `main` inneholder WP-EV0 (inkl. fix-runde 1, 2 og 3) og du har gått gjennom punkt 1b og 2 under. Ingenting håndheves mot en konsument før en Evolution-tjeneste er konstruert (selvendring er fortsatt frosset, D-397) - signeringen gjør tilstanden *verifiserbar*, den aktiverer ikke noe.
 
 ## 1. Lag nøkkelpar (én gang)
 ```
@@ -14,6 +15,17 @@ node ops/security/sign-constitution.mjs keygen ~/jarvis-constitution.key ~/jarvi
 ```
 Oppbevar `.key` offline (krypert USB / passordmanager). Verktøyet nekter å overskrive en eksisterende fil (heller ikke når kun én av de to finnes, og aldri gjennom en symlink), nekter å skrive privatnøkkelen inne i en git-arbeidskopi (også via en symlink-katalog), skriver privatnøkkelen med modus 0600 og skriver ut fingeravtrykket. Se `EV0_BREAK_GLASS.md` for to kopier og gjenoppretting.
 Verktøyet kjører også fra en sti med mellomrom og via en symlink (tidligere ga begge tom utskrift og exit 0, uten å gjøre noe). Exit-koder: 0 = ok, 1 = `check`/`verify` fant avvik, 2 = bruksfeil eller nektet handling. Du skal aldri få «tom utskrift og exit 0»; skjer det, ikke signer, og meld fra.
+
+## 1b. Sondelisten er ENDELIG for versjon 1 - og det som BEVISST ikke er E3 (DEFERRED): les dette FØR du signerer
+
+Manifestet dekker 127 fil-sonder og 19 katalog-sonder (102 regler; `summary` viser dekningen). En NY sonde etter at du har signert krever en NY konstitusjonsversjon og ny signering, så alt som er kjent som håndhevingskode er tatt med nå. Det som BEVISST fortsatt er E2 (en endring krever din godkjenning, men Evolution-motoren er ikke utestengt), med kort begrunnelse (fullstendig i `WPEV0_AUTHORITY_HARDENING.md` §1b og §1c; festet i tester):
+- `device-enrollment-service`, `device-service`, `session-service` (modules/core) og `family/permissions` (modules/context): identitets-/sesjons-/tillatelsestjenester som endres kontinuerlig av andre pakker og ikke er selve håndhevingsporten (autoritetene og policy gateway/godkjenning er E3);
+- de 35 per-pakke `tsconfig.json` (31 er E2; de under beskyttede kataloger er E3 via katalogen): bevisst E2, mens `tsconfig.base.json` og CI-konfig er E3;
+- `CODEOWNERS` og `docs/CODEOWNERS`: finnes ikke i dag; `.github/CODEOWNERS` er E3 og har forrang når du aktiverer den (`ops/security/github-governance/README.md`);
+- `ops/evolution/project-status-block.ts` (kun visning), `modules/connector-sdk/src/guard.ts` (CI-vakt for connector-manifester) og annen kode som bare ligner håndheving (listen i `WPEV0_AUTHORITY_HARDENING.md` §1b);
+- nye leverandør-webhooks i `modules/finance/src/` (mønsteret navngir de fire leverandørene som finnes);
+- `ß`/`ẞ` foldes ikke til `ss` av stinøkkelen (gjelder kun et filsystem som folder dem, ikke verifisert; en kodefiks krever ikke ny versjon).
+Vil du løfte noe av dette til E3, må det skje FØR du signerer (en ny sonde + manifestregel i en egen PR); ellers må du signere en ny versjon senere.
 
 ## 2. Vurder verdiene (UTKAST - du MÅ vurdere dem)
 
