@@ -1549,6 +1549,35 @@ export class GithubApiError extends Error {
   }
 }
 
+/**
+ * WP-AUTH2a (B-L3, N-2): `errors[].message` fra GitHubs valideringssvar (`{message: "Validation Failed", errors: [{resource, code, message}]}` - den dokumenterte formen for bl.a. duplikat-PR). KUN til å gjenkjenne duplikater
+ * i `create_pr` når kallet kommer fra klasse C-pipelinen i `enforce` (`create_branch` bruker fortsatt kun `message`, uendret); teksten er ubetrodd og vises aldri (feilmeldingen `message` er uendret).
+ * Lagres i et `WeakMap` ved siden av feilen, IKKE som et felt på `GithubApiError`: feilobjektet har da nøyaktig de samme egenskapene som på main (flagg AV og observe er atferdslikt main, N-2), og uten enforce-konteksten leses ikke
+ * engang kroppen for detaljer (se `githubFetchRaw`).
+ */
+const githubErrorDetails = new WeakMap<GithubApiError, readonly string[]>();
+
+/** `errors[].message` (inntil 5, 200 tegn hver) fra et GitHub-feilsvar; ellers tom liste. Aldri kast. */
+function githubErrorMessages(rawBody: string): string[] {
+  try {
+    const parsed = JSON.parse(rawBody) as { errors?: unknown };
+    if (!Array.isArray(parsed.errors)) return [];
+    const out: string[] = [];
+    for (const entry of parsed.errors) {
+      const text = typeof entry === "string" ? entry : entry !== null && typeof entry === "object" && typeof (entry as { message?: unknown }).message === "string" ? (entry as { message: string }).message : null;
+      if (text !== null && out.length < 5) out.push(text.slice(0, 200));
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** Er dette GitHubs «finnes allerede»-valideringsfeil (422)? Både den gamle formen (i `message`) og den dokumenterte (`errors[].message`) gjenkjennes. */
+function isGithubAlreadyExists(err: unknown): boolean {
+  return err instanceof GithubApiError && err.httpStatus === 422 && (/already exists/i.test(err.message) || (githubErrorDetails.get(err) ?? []).some((m) => /already exists/i.test(m)));
+}
+
 /** WP-K (D-471, JARVIS-018): venting mellom forsøk slutter når kallet avbrytes (gatewayens tidsavbrudd) - ingen sovende retry som våkner ETTER at utfallet er meldt ukjent. */
 function githubSleep(ms: number): Promise<void> {
   return abortableSleep(ms);
@@ -1583,7 +1612,7 @@ function classifyGithubErrorBody(rawBody: string): string {
  * stedet av eligibilitetssjekken over). Ekte forbigående 5xx beholder
  * UENDRET kort inline-retry - det er ikke et rate-limit-anliggende.
  */
-async function githubFetchRaw(url: string, init: RequestInit, controller?: GithubRateLimitController): Promise<Response> {
+async function githubFetchRaw(url: string, init: RequestInit, controller?: GithubRateLimitController, captureErrorDetails = false): Promise<Response> {
   const mutation = (init.method ?? "GET") !== "GET";
   if (controller) {
     const eligibility = await controller.checkEligible(mutation);
@@ -1634,6 +1663,8 @@ async function githubFetchRaw(url: string, init: RequestInit, controller?: Githu
         `github_api_error_${response.status}:${classifyGithubErrorBody(rawBody)}`, response.status, retryable,
         outcome && outcome.kind !== "OK" && outcome.kind !== "OTHER" ? outcome.kind : undefined
       );
+      // N-2: detaljene (`errors[].message`) leses KUN når kallet kommer fra klasse C-pipelinen i `enforce`; ellers (flagg AV, observe) er denne funksjonen og feilobjektet nøyaktig som på main.
+      if (captureErrorDetails) githubErrorDetails.set(lastError, githubErrorMessages(rawBody));
       if (!retryable || attempt === GITHUB_MAX_ATTEMPTS) break;
       const retryAfterHeader = response.headers.get("retry-after");
       const retryAfterMs = retryAfterHeader ? Number(retryAfterHeader) * 1000 : Number.NaN;
@@ -1726,12 +1757,14 @@ export class GithubTransport implements ToolTransport {
   /** D-97: `rateLimitController` er valgfri - UDEFINERT bevarer 100% av tidligere oppførsel (alle eksisterende kallesteder/tester som konstruerer `new GithubTransport()` uendret). Wired med en ekte kontroller kun i produksjon (`apps/api/src/main.ts`/`worker-main.ts`). */
   constructor(private readonly rateLimitController?: GithubRateLimitController) {}
 
-  async invoke(action: string, parameters: Record<string, JsonValue>, credential: string, _context?: ToolInvocationContext) {
+  async invoke(action: string, parameters: Record<string, JsonValue>, credential: string, context?: ToolInvocationContext) {
     const repo = assertGithubRepoSlug(resolveGithubRepo(action, parameters["repo"]));
     const base = `https://api.github.com/repos/${repo}`;
     const headers = githubHeaders(credential);
     const writeHeaders = githubHeaders(credential, { "content-type": "application/json" });
-    const githubFetch = (url: string, init: RequestInit = {}) => githubFetchRaw(url, init, this.rateLimitController);
+    // WP-AUTH2a (N-2): sann KUN når `ToolGateway` kjører klasse C-pipelinen i `enforce` for DETTE mutasjonskallet (betrodd kontekst, aldri fra `parameters`). Uten den (flagg AV og `observe`: utfallsnøytral) er `create_pr` atferdslik main.
+    const pipeline = context?.classCPipeline === "enforce";
+    const githubFetch = (url: string, init: RequestInit = {}) => githubFetchRaw(url, init, this.rateLimitController, pipeline);
 
     switch (action) {
       // --- LES (klasse A) -------------------------------------------------
@@ -1935,6 +1968,28 @@ export class GithubTransport implements ToolTransport {
           // SAMME repo/head/base - `base` filtreres server-side (GitHub sitt
           // eget `base`-spørreparameter), IKKE bare det første treffet for
           // riktig head. En generisk 422 (annen valideringsfeil) rekastes uendret.
+          //
+          // WP-AUTH2a (B-L3, N-2): KUN når kallet kommer fra klasse C-pipelinen i `enforce` (`context.classCPipeline`) avhenger treffet IKKE av ordlyden i feilmeldingen. GitHubs dokumenterte duplikatsvar er
+          // `message: "Validation Failed"` med detaljen i `errors[].message` («A pull request already exists for ...»), så et regex mot `message` alene traff aldri (IKKE VERIFISERT mot ekte GitHub uten nett).
+          // Ved HVER 422 på opprettelsen slås en åpen PR for samme head/base opp via liste-API-et: finnes den, er opprettelsen idempotent; ellers rekastes den opprinnelige feilen uendret (et mislykket oppslag
+          // på en 422 som IKKE gjenkjennes som «finnes allerede» skjuler aldri den opprinnelige feilen). head kan være kryss-fork-formen `eier:gren` (sendes uendret til GitHub), da brukes den som oppslagsform
+          // i stedet for `repoeier:gren`. UTEN enforce-konteksten (flagg AV, `observe` og alle kall utenfor pipelinen) gjelder grenen under, ORDRETT som på main (N-2: flagg AV og observe er atferdslikt main).
+          if (pipeline && err instanceof GithubApiError && err.httpStatus === 422) {
+            const lookup = async (): Promise<{ number: number; html_url: string } | undefined> => {
+              const owner = repo.split("/")[0];
+              const headParam = branch.includes(":") ? branch : `${owner}:${branch}`;
+              const existing = await githubFetch(`${base}/pulls?state=open&head=${encodeURIComponent(headParam)}&base=${encodeURIComponent(prBase)}`, { headers });
+              return ((await existing.json()) as Array<{ number: number; html_url: string }>)[0];
+            };
+            let match: { number: number; html_url: string } | undefined;
+            if (isGithubAlreadyExists(err)) {
+              match = await lookup();
+            } else {
+              try { match = await lookup(); } catch { match = undefined; }
+            }
+            if (match) return { external_id: String(match.number), data: { number: String(match.number), html_url: match.html_url, created: false } };
+            throw err;
+          }
           if (err instanceof GithubApiError && err.httpStatus === 422 && /already exists/i.test(err.message)) {
             const owner = repo.split("/")[0];
             const existing = await githubFetch(`${base}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}&base=${encodeURIComponent(prBase)}`, { headers });
