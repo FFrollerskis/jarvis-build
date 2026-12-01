@@ -11,7 +11,7 @@ import {
   ToolRequirementsSchema,
   decisionTreeGraphIssues
 } from "../src/pack-schema.ts";
-import { locatorIssue } from "../src/primitives.ts";
+import { isValidIsoDate, isValidIsoDateTime, locatorIssue } from "../src/primitives.ts";
 import { clone, claim, companyPack, empireSharedSource, getAt, internalSource, licensedSource, objectPaths, publicSource, rights, setAt, validPack, type Raw } from "./fixtures.ts";
 
 const messages = (raw: unknown): string[] => {
@@ -266,6 +266,9 @@ describe("K1: kilder", () => {
   it("locatorIssue gir en spesifikk feilkode per regel", () => {
     expect(locatorIssue("javascript:alert(1)")).toBe("locator_scheme_not_allowed");
     expect(locatorIssue("https://u:p@example.org/")).toBe("locator_has_credentials");
+    // Kun brukernavn og kun passord er hver for seg legitimasjon (verdien settes sammen ved kjoering).
+    expect(locatorIssue(["https://", "u", "@example.org/"].join(""))).toBe("locator_has_credentials");
+    expect(locatorIssue(["https://", ":", "pw", "@example.org/"].join(""))).toBe("locator_has_credentials");
     expect(locatorIssue("https://")).toBe("locator_invalid_url");
     expect(locatorIssue("https:example.org")).toBe("locator_invalid_url");
     expect(locatorIssue("a\u0000b")).toBe("locator_control_chars");
@@ -283,6 +286,39 @@ describe("K1: kilder", () => {
     expect(parse(publicSource("s", { retrieved_at: "2026-02-30T00:00:00.000Z" })).success).toBe(false);
     expect(parse(publicSource("s", { published_at: "2026-02-30" })).success).toBe(false);
     expect(parse(publicSource("s", { published_at: null })).success).toBe(true);
+  });
+
+  it("kalenderregler: skuddaar (aarhundrer kun naar delbare med 400), maanedslengder og klokkeslett-grenser", () => {
+    for (const [d, valid] of [
+      ["2024-02-29", true],
+      ["2000-02-29", true],
+      ["2400-02-29", true],
+      ["2023-02-29", false],
+      ["1900-02-29", false],
+      ["2100-02-29", false],
+      ["2026-04-30", true],
+      ["2026-04-31", false],
+      ["2026-12-31", true],
+      ["2026-13-01", false],
+      ["2026-00-10", false],
+      ["2026-05-00", false]
+    ] as const) {
+      expect(isValidIsoDate(d), d).toBe(valid);
+      expect(isValidIsoDateTime(`${d}T12:00:00.000Z`), d).toBe(valid);
+    }
+    for (const [t, valid] of [
+      ["2026-11-01T23:59:59Z", true],
+      ["2026-11-01T00:00:00.000000001Z", true],
+      ["2026-11-01T24:00:00Z", false],
+      ["2026-11-01T23:60:00Z", false],
+      ["2026-11-01T23:59:60Z", false],
+      ["2026-11-01T23:59:59+01:00", false],
+      ["2026-11-01 23:59:59Z", false],
+      ["2026-11-01", false]
+    ] as const) {
+      expect(isValidIsoDateTime(t), t).toBe(valid);
+    }
+    expect(isValidIsoDate("2026-11-01T00:00:00Z")).toBe(false);
   });
 
   it("raatekst har ingen plass: kun sjekksum og karantene-referanse (en `raw_text`-noekkel avvises)", () => {

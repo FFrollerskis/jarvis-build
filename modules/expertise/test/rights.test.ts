@@ -99,6 +99,11 @@ describe("K6: evaluateSourceRights er fail-closed", () => {
     const overdue = R({ review_due_at: "2026-11-25" });
     expect(isReviewOverdue(overdue, NOW)).toBe(true);
     expect(isReviewOverdue(R({ review_due_at: "2026-11-27" }), NOW)).toBe(false);
+    // Grensen er inklusiv (som for lisensutloep): forfallsdatoen regnes fra midnatt UTC, og eksakt det oeyeblikket er forfalt.
+    const midnight = new Date("2026-11-26T00:00:00.000Z");
+    expect(isReviewOverdue(R({ review_due_at: "2026-11-26" }), midnight)).toBe(true);
+    expect(isReviewOverdue(R({ review_due_at: "2026-11-26" }), new Date(midnight.getTime() - 1))).toBe(false);
+    expect(isReviewOverdue(R(), NOW)).toBe(false);
     expect(evaluateSourceRights(overdue, ctx("access")).allowed).toBe(true);
     for (const p of ["durable_storage", "share", "export"] as const) expect(evaluateSourceRights(overdue, ctx(p)).reasons, p).toContain("license_review_overdue");
     expect(evaluateSourceRights(overdue, { purpose: "raw_retention", now: NOW }).reasons).toContain("license_review_overdue");

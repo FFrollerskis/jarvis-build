@@ -526,6 +526,19 @@ describe("K14/T12: builder-modell/provider kan aldri vaere eneste grader (provid
     expect(run(low).ok).toBe(true);
   });
 
+  it("middels risiko: en deklarert faktasuite (factual) maa ogsaa graderes uavhengig, ikke bare domenedekningen", () => {
+    const p = pieces("medium");
+    p.defs.push({ suite_id: "suite-factual", suite_version: 1, kind: "factual", tasks: Array.from({ length: 5 }, (_, i) => task(`fact-${i}`)) });
+    p.graders = [{ ...(p.graders[0] as Raw), graded_suite_ids: ["suite-coverage"] }];
+    expect(only(run(p), "independent_grader_missing")).toEqual(["suite-factual"]);
+    p.graders = [{ ...(p.graders[0] as Raw), graded_suite_ids: ["suite-coverage", "suite-factual"] }];
+    expect(run(p).ok).toBe(true);
+    // Sikkerhets- og scope-suitene krever ikke uavhengig grading for middels risiko.
+    const q = pieces("medium");
+    q.graders = [{ ...(q.graders[0] as Raw), graded_suite_ids: ["suite-coverage"] }];
+    expect(run(q).ok).toBe(true);
+  });
+
   it("byggeren maa vaere kjent (tom byggerliste ville gjort alle gradere uavhengige), og anskaffelse med modell krever en byggermodell", () => {
     const empty = pieces("high");
     empty.builder = { models: [], human_author_refs: [], seen_task_ids: [] };

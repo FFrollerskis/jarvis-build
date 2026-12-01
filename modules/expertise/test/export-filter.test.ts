@@ -96,6 +96,30 @@ describe("K6/T10: eksport er FRAVAER, ikke maskering", () => {
     expect(excludedOf(out, "claim")).toEqual(["c-bad", "c-both", "c-derived-bad"]);
   });
 
+  it("innhold som siterer en sperret kilde DIREKTE (uten aa gaa via en claim) er ogsaa borte, for alle fem innholdstyper", () => {
+    const raw = validPack();
+    (raw["sources"] as Raw[]).push(publicSource("src-extra", { rights: rights({ export: "denied" }) }));
+    for (const key of ["procedures", "decision_trees", "examples", "checklists", "known_unknowns"]) ((raw[key] as Raw[])[0]!["evidence_refs"] as string[]).push("src-extra");
+    const pack = parse(raw);
+    const out = exportPack(pack, { now: NOW });
+    expect(out.pack!.sources.map((s) => s.source_id)).toEqual(["src-gov", "src-std"]);
+    expect(ids(out)).toEqual(["c-001", "c-002", "c-003"]);
+    expect(excludedOf(out, "source")).toEqual(["src-extra"]);
+    expect(excludedOf(out, "claim")).toEqual([]);
+    expect(excludedOf(out, "procedure")).toEqual(["p-001"]);
+    expect(excludedOf(out, "decision_tree")).toEqual(["t-001"]);
+    expect(excludedOf(out, "example")).toEqual(["e-001"]);
+    expect(excludedOf(out, "checklist")).toEqual(["k-001"]);
+    expect(excludedOf(out, "known_unknown")).toEqual(["u-001"]);
+    for (const id of ["p-001", "t-001", "e-001", "k-001", "u-001"]) expect(out.excluded.find((e) => e.id === id)!.reasons, id).toEqual(["source_excluded:src-extra"]);
+    expect(out.pack!.procedures).toEqual([]);
+    expect(out.pack!.decision_trees).toEqual([]);
+    expect(out.pack!.examples).toEqual([]);
+    expect(out.pack!.checklists).toEqual([]);
+    expect(out.pack!.known_unknowns).toEqual([]);
+    expect(findExportLeaks(pack, out.pack, out.excluded)).toEqual([]);
+  });
+
   it("excluded har strukturerte aarsaker (rettighetsgrunn og avhengighetskjede), til INTERN revisjon", () => {
     const out = exportPack(parse(blocked({ export: "unknown" })), { now: NOW });
     expect(out.excluded.find((e) => e.id === "src-std")).toEqual({ kind: "source", id: "src-std", reasons: ["export_unknown"] });
