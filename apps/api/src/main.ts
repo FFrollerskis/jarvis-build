@@ -155,6 +155,7 @@ import { createPushSendGuard, startFollowUpPush } from "./follow-up-push.ts";
 import { buildValueRuntimeFacts } from "./value-facts.ts";
 import { createValueMeasurementSource } from "./value-source.ts";
 import { ChatJobs, MAX_ACTIVE_JOBS, TasksDelegateTransport, tasksDelegateToolDefinitions } from "./chat-jobs.ts";
+import { createClassCWiring } from "./class-c-wiring.ts";
 import { RunRateService, RunRateTransport, runRateToolDefinitions } from "./run-rate.ts";
 import { createControlCenterRegistry, ownerPredicate, registerControlCenters } from "./control-center/register.ts";
 import { CONTROL_FEATURE_FLAGS, controlCentersWithTools, flagOn } from "./control-center/shared.ts";
@@ -446,6 +447,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // `ToolGateway.setSecret()` skriver via. ALDRI to uavhengige Infisical-
   // tilkoblinger.
   const infisicalSecretProvider = new InfisicalSecretProvider();
+  // WP-AUTH2a (JARVIS-014): deterministisk klasse C-behandling. Modus AV (standard) sender ingen option = gatewayen er identisk med main; samme kobling som i worker-main.ts.
+  const classCWiring = createClassCWiring(process.env);
   // Task #121 (D-214): hevet ut til en navngitt konstant (tidligere anonym
   // inline i ToolGateway-konstruktøren) - `SelfModificationService` sin
   // `resolveGitToken` gjenbruker DENNE SAMME kjeden (Infisical PRIMÆR,
@@ -467,8 +470,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     credentialBinding: { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants, internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) },
     // WP-N1 (K6): utførelseslås for finance/finance_* mot skymodeller. Lokalitet fra leverandørregisteret (SAMME `servedByCloudModel` som chattens verktøyskjerm og Finans-senteret); ukjent leverandør regnes som sky (fail-closed).
     // Prediktatet bor i `restricted-context-guard.ts` (F-A1/F-B2) og er testet mot de ekte profilene.
-    ...(restrictedContextGuard.enabled ? { financeExecutionLock: FINANCE_EXECUTION_LOCK } : {})
+    ...(restrictedContextGuard.enabled ? { financeExecutionLock: FINANCE_EXECUTION_LOCK } : {}),
+    ...classCWiring.options
   });
+  if (classCWiring.log) (classCWiring.invalid ? console.error : console.log)(JSON.stringify(classCWiring.log));
   // WP-K (D-471, JARVIS-056): Google-klientens id/secret leses hvelv-først (dashbord-lagret/Infisical) med miljøet som LOGGET-DEPRECATED fallback (dagens NAS-oppsett virker uendret);
   // Drive-registreringssjekken (`driveTransportsIfConfigured()` under) måles hvelv-bevisst ÉN gang her, FØR `firstWaveTools()`. API/worker-parity: samme to linjer i worker-main.ts.
   configureGoogleOAuthClientSource(createVaultFirstConfigReader({ vault: infisicalSecretProvider }));
