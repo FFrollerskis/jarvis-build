@@ -9,6 +9,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
 import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
+import { mcMembershipV2OrExit } from "./mc-membership.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
@@ -201,6 +202,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // Q-21: appen skal ALDRI starte normalt med en superuser/BYPASSRLS-tilkobling - RLS
   // er strukturelt umulig å håndheve for en slik rolle, uansett hvor korrekte policyene er.
   await assertRuntimeRoleSafe(pool);
+  // WP-MC2 (HF3 MC-2): organisasjonsmodellen (medlemskap v2, org-livssyklus som skriveport, vakten mot en ekstern tenant i owner_tenants) - KUN med JARVIS_MC_MEMBERSHIP_V2=true. AV: ingen databaselesing og tre tomme objekter (identisk med main).
+  // PÅ: en ekstern tenant i owner_tenants (eller en databasefeil under kontrollen) stopper oppstarten (fail closed).
+  const mcMembership = await mcMembershipV2OrExit(pool, ownerTenants);
   // BO-09: Langfuse-sink når konfigurert (D-27), ellers JSONL - samme mesh-observability overalt.
   const trace = traceSinkFromEnv(process.env["JARVIS_TRACE_FILE"] ?? "var/traces.jsonl");
   // K1 (Sovereign graduation, D-164): FØR denne sliceen var `killSwitch`/
@@ -467,7 +471,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     credentialBinding: { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants, internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) },
     // WP-N1 (K6): utførelseslås for finance/finance_* mot skymodeller. Lokalitet fra leverandørregisteret (SAMME `servedByCloudModel` som chattens verktøyskjerm og Finans-senteret); ukjent leverandør regnes som sky (fail-closed).
     // Prediktatet bor i `restricted-context-guard.ts` (F-A1/F-B2) og er testet mot de ekte profilene.
-    ...(restrictedContextGuard.enabled ? { financeExecutionLock: FINANCE_EXECUTION_LOCK } : {})
+    ...(restrictedContextGuard.enabled ? { financeExecutionLock: FINANCE_EXECUTION_LOCK } : {}),
+    // WP-MC2: skriveporten (suspendert/under avvikling organisasjon har ikke skrivetilgang) - tom uten JARVIS_MC_MEMBERSHIP_V2.
+    ...mcMembership.gateway
   });
   // WP-K (D-471, JARVIS-056): Google-klientens id/secret leses hvelv-først (dashbord-lagret/Infisical) med miljøet som LOGGET-DEPRECATED fallback (dagens NAS-oppsett virker uendret);
   // Drive-registreringssjekken (`driveTransportsIfConfigured()` under) måles hvelv-bevisst ÉN gang her, FØR `firstWaveTools()`. API/worker-parity: samme to linjer i worker-main.ts.
@@ -1379,7 +1385,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // til voice-autoriteten ville aldri gjenkjent en nonce utstedt av
   // `/devices/challenge` - to instanser er her en STILLE funksjonsfeil, ikke
   // bare uryddig. Samme delings-disiplin som D-102 sin `taskService`.
-  const identityService = new IdentityService(pool);
+  // WP-MC2: medlemskap v2 (status/gyldighet/livssyklus i autorisasjonssjekken) kun med flagget; `{}` = nøyaktig dagens IdentityService.
+  const identityService = new IdentityService(pool, mcMembership.identity);
   const deviceService = new DeviceService(pool);
   const sessionService = new SessionService(pool);
   // D-131 (uavhengig arkitektkontroll av PR #79): SAMME delings-disiplin som
@@ -1619,6 +1626,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     chatJobs,
     // WP-D2 (JARVIS-044/Q-48): eier-ruten for å opprette en bedrifts-tenant er AV som standard - kun eksakt `true` åpner den (ellers 404). Ingenting provisjoneres automatisk.
     ...(process.env["JARVIS_BUSINESS_TENANT_PROVISIONING"] === "true" ? { businessTenants: { pool } } : {}),
+    // WP-MC2 (HF3 MC-2): provisjoneringsrutens to ekstra felt (tenant_owner, legal) og vakten mot en ekstern tenant i owner_tenants - tom uten JARVIS_MC_MEMBERSHIP_V2.
+    ...mcMembership.api,
     // WP-G3 (D-465): `/vision/*` finnes KUN med JARVIS_VISION_ENABLED=on (ellers 404, identisk med main).
     ...(visionRuntime !== null ? { vision: visionRuntime.api } : {}),
     // WP-G4 fiks-runde (D-466, B-MEDIUM-5): `/situations/signals/*` finnes KUN med JARVIS_SITUATION_SIGNALS=on (ellers 404, identisk med main).

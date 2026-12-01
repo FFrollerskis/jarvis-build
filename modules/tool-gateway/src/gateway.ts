@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { z } from "zod";
 import type { CapabilityClass, IdentityContext, JobContract, JsonValue, TrustLevel } from "@jarvis/contracts";
-import { withTenantTransaction, writeAudit } from "@jarvis/core";
+import { withTenantTransaction, writeAudit, type OrgWriteGate } from "@jarvis/core";
 import { UnsafeVendorUrlError, guardedFetch } from "./url-safety.ts";
 import { currentCallSignal, detachFromCallSignal, invokeWithCallSignal, toolCallAbortEnabled } from "./call-signal.ts";
 import { currentModelScope, runWithModelScope } from "./model-scope.ts";
@@ -617,6 +617,12 @@ export interface ToolGatewayOptions {
   credentialBinding?: CredentialBinding;
   /** WP-N1 (K6): utførelseslås for finansverktøyene mot skymodeller. Utelatt = av (identisk med main). */
   financeExecutionLock?: FinanceExecutionLock;
+  /**
+   * WP-MC2 (HF3 MC-2, OS6; KUN med JARVIS_MC_MEMBERSHIP_V2): organisasjonens livssyklus som skriveport. Porten kalles med tenant-id-en kallet gjelder; en nektelse stopper ethvert kall som ikke er klasse A (ren lesing) FØR policy, godkjenning og
+   * transport - en suspendert organisasjon (eller en under avvikling) har ikke skrivetilgang, mens lesing fortsatt virker. Sikkerhetsbryterne (`isClassDExempt`) og selvgjenopprettings-handlingene (`isSelfRecoveryAction`) er unntatt: eieren må alltid
+   * kunne stoppe og gjenopprette. FAIL-CLOSED: et kast fra porten er en nektelse (`org_write_gate_unavailable`). Utelatt = ingen sjekk og ingen ekstra spørring (identisk med main).
+   */
+  orgWriteGate?: OrgWriteGate;
 }
 
 /**
@@ -875,6 +881,18 @@ export class ToolGateway {
     // WP-F1 (review F9): eier-eksklusive handlinger (finans-lesinger) også for klasse A.
     if (definition.owner_only === true && binding && !isOwner) {
       return deny("owner_only");
+    }
+    // WP-MC2 (HF3 MC-2, OS6): en organisasjon som ikke har skrivetilgang (suspendert/under avvikling) nektes ALT unntatt ren lesing (klasse A), sikkerhetsbryterne og selvgjenopprettingen - FØR policy-avgjørelsen, så en nektet skriving verken
+    // bruker en godkjenning, en nonce eller en transport. Uten porten (flagg AV) kjører ingenting herfra.
+    const orgWriteGate = this.options?.orgWriteGate;
+    if (orgWriteGate !== undefined && definition.capability_class !== "A" && !isClassDExempt(definition) && !isSelfRecoveryAction(request.tool_id, request.action)) {
+      let gate: Awaited<ReturnType<OrgWriteGate>>;
+      try {
+        gate = await orgWriteGate(request.identity.tenant_id);
+      } catch {
+        gate = { denied: true, reason: "org_write_gate_unavailable" };
+      }
+      if (gate.denied) return deny(gate.reason);
     }
     const decision = await this.policy.authorize({
       identity: request.identity,
