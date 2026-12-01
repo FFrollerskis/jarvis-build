@@ -134,8 +134,12 @@ pnpm exec vitest run packages/contracts/test/dx1-*.test.ts
 pnpm exec vitest run modules/core/test/dx1-migration-250.test.ts modules/core/test/dx1-outbox-append.test.ts modules/core/test/dx1-outbox-consume.test.ts modules/core/test/dx1-v1-parity.test.ts
 ```
 
-Mutasjonstesting er kjørt i en KOPI av worktreen (aldri i repoet) med et driverskript som erstatter eksakte tekststykker og kjører testgruppen (96 mutanter over trace/span-format, avvisningsgrenser, `childSpan`, legacy-mapping, v1<->v2, envelope-valideringer, registerets én-eier-regel,
-dedupe/conflict, hemmelighetsvakt, xmin-horisonten (inkl. den klassiske ren-seq-markøren), markør-atomisitet, rad-lås, gift/skip, RLS/tenant og migrasjonen). Antall drepte og overlevende, og forklaringen på hver overlevende, står i sluttrapporten til lead.
+Resultat (sandkassen, 2026-12-01): 197 rene kontrakttester og 93 DB-tester (migrasjon 21, skriving 29, levering 38, v1-paritet 5) er grønne. Mutasjonstesting er kjørt i en KOPI av worktreen (aldri i repoet) med et driverskript som erstatter eksakte tekststykker og kjører testgruppen:
+**100 mutanter, 99 drept, 1 overlevende.** Områdene: trace/span-format og avvisningsgrenser, `traceparent`, `childSpan`, legacy-mapping, v1<->v2, envelope-valideringer, registerets én-eier-regel, JSON-grenser, dedupe/conflict, hemmelighetsvakt, xmin-horisonten (inkl. den klassiske
+ren-seq-markøren uten horisont, og rekkefølge etter seq i stedet for `(tx_id, seq)`), markør-atomisitet (markør committet FØR handleren, handler uten savepoint, handler uten await), rad-lås (ingen lås; lås uten `SKIP LOCKED`), gift/skip (auto-hopp, forsøk som ikke økes, skip uten aktør-tenant, uten
+hendelsesbinding, uten audit, med «system» som aktør), feilklasse, restore-vakten, uleselige rader, RLS/tenant, migrasjonen (CHECK uten `COALESCE`, utløser som ikke stempler, `seq` uten unik indeks, `GRANT DELETE`, `FORCE RLS` borte, `BY DEFAULT`) og v1-paritet. **Overlevende: K26**
+(`ADVANCE_CURSOR_SQL` uten monotoniklausulen `(last_tx, last_seq) < ny posisjon`) er EKVIVALENT: leveringsspørringen gir kun rader STRENGT etter markøren mens raden er låst, så ingen vei kan regressere markøren (klausulen er et siste sikkerhetsnett i selve setningen). Tre mutanter var først testhull og er
+lukket med nye tester (E08: nodegrensen var ikke testet eksakt; K33: «system» som skip-aktør; K11: skip bundet til både blokkert og neste hendelse, testet med en manipulert markør). Testene mot restore-oppskriftene (§6) og mot xmin-horisonten kjører mot ekte Postgres.
 
 ## 9. Kjente begrensninger
 
