@@ -83,7 +83,7 @@
   "owner": {
     "role": "owner",
     "escalation": "eier",
-    "runbook": null
+    "runbook": "docs/runbooks/WPDX1_EVENT_ENVELOPE_OUTBOX.md"
   },
   "pending_work": [
     {
