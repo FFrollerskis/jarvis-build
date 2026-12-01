@@ -42,6 +42,8 @@ export const CORE_ENV = [
   "JARVIS_BRIEF_HOUR",
   "JARVIS_BROWSER_GATEWAY_BASE_URL",
   "JARVIS_BROWSER_GATEWAY_TOKEN_SECRET",
+  // WP-AUTH2a (JARVIS-014): modus for deterministisk klasse C-behandling i ToolGateway (`off` standard, `observe`, `enforce`; alt annet = off). api OG worker bruker samme gateway-kode og leser samme bryter. Ingen hemmeligheter.
+  "JARVIS_CLASS_C_PIPELINE",
   // WP-G2c (D-483, JARVIS-113 d): tidsavbrudd (ms) for å få en forbindelse fra den delte DB-poolen (`createPool`, 0 = ingen grense, standard 30000). Ikke-hemmelig; api, worker og migrate lager hver sin pool.
   "JARVIS_DB_CONNECT_TIMEOUT_MS",
   "JARVIS_DB_PASSWORD",
@@ -473,7 +475,11 @@ export const SERVICE_ENV = {
     "JARVIS_RESTRICTED_CONTEXT_GUARD",
     // WP-T1 K5 (JARVIS-103, Q-63 pkt 7): avstemming/utløp av verktøy-ledgeren (TTL-er og klokkeslett for sveipet; selve flagget `JARVIS_TOOL_LEDGER_RECONCILE` står i CORE_ENV: worker leser det for å binde ferdigstillingen) og eierens kø/avgjørelse
     // (`/tool-ledger/`). AV som standard (kun eksakt «on»), TTL-ene og klokkeslettet er api-only (sveipet og rutene kjører i api-prosessen). Ingen hemmeligheter - kun flagg og tall.
-    "JARVIS_TOOL_LEDGER_RESERVED_TTL_MINUTES", "JARVIS_TOOL_LEDGER_UNVERIFIED_TTL_HOURS", "JARVIS_TOOL_LEDGER_RECONCILE_HOUR"],
+    "JARVIS_TOOL_LEDGER_RESERVED_TTL_MINUTES", "JARVIS_TOOL_LEDGER_UNVERIFIED_TTL_HOURS", "JARVIS_TOOL_LEDGER_RECONCILE_HOUR",
+    // WP-S1 (JARVIS-111, Q-71): server-side kanalbinding for step-up. `observe` (standard, også uten verdi) = dagens atferd + revisjon av «ville nektet»; `enforce` = en kanal som ikke hører til enhetstypen nektes. Kun den eksakte
+    // verdien `enforce` håndhever (en skrivefeil blir observe og meldes i /infra/status). Høyrisiko-flaggene som venter på bindingen (JARVIS_PERSONAL_*, JARVIS_GROWTH_WRITE_PLATFORMS, JARVIS_COMMS_OUTBOUND, JARVIS_SITUATION_SIGNALS) har
+    // INGEN effekt uten `enforce`. Api-only (autorisasjonskjernen og innrullingen kjører i api-prosessen), ingen hemmeligheter. Uten denne linjen når en verdi i `.env` aldri containeren og modusen ville vært stille virkningsløs.
+    "JARVIS_STEPUP_CHANNEL_BINDING"],
   worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER", "JARVIS_JOB_IMAGE", "JARVIS_JOB_NETWORK", "JARVIS_JOB_EGRESS_PROXY",
     // WP-C1 (D-32 / Q-45a): vertsside job-runner (JARVIS_JOB_RUNNER=host). Socket-katalogen og tokenfilen monteres inn via infra/job-runner/docker-compose.job-runner.yml
     // (valgfri override) - uten den, og med tomme verdier her, feiler hver kodejobb lukket som før.

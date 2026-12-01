@@ -15,6 +15,49 @@ export * from "./transport-errors.ts";
 export * from "./policy-denied.ts";
 export * from "./after-accepted-mutation.ts";
 export * from "./class-d-pipeline.ts";
+// WP-AUTH2a (JARVIS-014): deterministisk klasse C-behandling (preflight, før/etter-diff, rollback-plan, forsterket audit); modus AV = identisk med main.
+// A-I6 (fiks-runde 1): KUN det kobling og adapterforfattere trenger er offentlig API. De generiske hjelperne (`canonicalJson`, `sanitizeEvidence`, `diffStates`, `evaluateExpectation`) er interne (andre pakker har egne
+// `canonicalJson`, og `export *` ville gitt TS2308-kollisjoner); tester importerer dem direkte fra `./class-c-pipeline.ts`.
+export {
+  CLASS_C_AUDIT_MAX_CHARS,
+  CLASS_C_OWNER_OVERRIDE_ACTIONS,
+  CLASS_C_PIPELINE_FLAG,
+  CLASS_C_READBACK_RETRY_DELAY_MS,
+  CLASS_C_READ_TIMEOUT_MS,
+  CLASS_C_SNAPSHOT_MAX_CHARS,
+  CLASS_C_TOTAL_READ_BUDGET_MS,
+  ClassCPipeline,
+  ClassCRun,
+  createClassCPipeline,
+  isClassCOwnerOverride,
+  isClassCReadAllowed,
+  parseClassCMode,
+  requestDigestOf,
+  textFingerprint as classCTextFingerprint
+} from "./class-c-pipeline.ts";
+export type {
+  ClassCAdapter,
+  ClassCDiffEntry,
+  ClassCExpectation,
+  ClassCMode,
+  ClassCMutation,
+  ClassCPipelineOptions,
+  ClassCPreflightResult,
+  ClassCRead,
+  ClassCReadFn,
+  ClassCReadResult,
+  ClassCReads,
+  ClassCRollbackDraft,
+  ClassCRollbackPlan,
+  ClassCRollbackStep,
+  ClassCRunExtras,
+  ClassCSnapshot,
+  ClassCVerdict,
+  ClassCVerifyResult,
+  ClassCViolation
+} from "./class-c-pipeline.ts";
+export * from "./class-c-adapters.ts";
+export * from "./class-c-coverage.ts";
 export * from "./finance-class-d.ts";
 export * from "./integrations.ts";
 export * from "./home-assistant.ts";
