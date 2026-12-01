@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
-import { BusinessTenantProvisioningError, ChallengeLimitError, previewBusinessTenant, provisionBusinessTenant, withTenantTransaction, writeAudit, type ConfirmationStore } from "@jarvis/core";
+import { BusinessTenantProvisioningError, ChallengeLimitError, clipRedacted, previewBusinessTenant, provisionBusinessTenant, withTenantTransaction, writeAudit, type ConfirmationStore } from "@jarvis/core";
 import type {
   ChannelSessionAuthority, DeviceEnrollmentService, DeviceService, IdentityService,
   SessionGrantService, SessionService, VoiceSessionAuthority
@@ -33,6 +33,7 @@ import {
 } from "@jarvis/comms";
 import type { ConversationEngine } from "./conversation.ts";
 import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts";
+import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-routes.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
 import { handleSituationSignalRoute, type SituationSignalApiDeps } from "./situation-signal-routes.ts";
 import { FINANCE_ACTION_ROUTE_ACTIONS, moneyActionParameters, parseFinanceActionRequest, previewFinanceAction, readReconciliationStatus } from "./finance-actions.ts";
@@ -178,6 +179,11 @@ export interface ApiDeps {
    */
   situationSignals?: SituationSignalApiDeps;
   /**
+   * WP-T1 K5 (JARVIS-103, Q-63 pkt 7): eierens kø over verktøy-ledger-rader som venter på en avgjørelse, og avgjørelsen selv (`/tool-ledger/queue` og `/tool-ledger/resolve`, se `tool-ledger-routes.ts`).
+   * DORMANT: uten verdien finnes ingen av rutene (404, identisk med main); `main.ts` setter den KUN med `JARVIS_TOOL_LEDGER_RECONCILE=on`. Aldri et modellverktøy.
+   */
+  toolLedger?: ToolLedgerApiDeps;
+  /**
    * WP-D2 (UA-3 «churn/product usage»): innkommende webhook for produktbruk-hendelser fra eierens egne produkter (`POST /webhooks/product-usage`). DORMANT: uten verdien
    * svarer ruten 404; `main.ts` setter den KUN når `JARVIS_PRODUCT_USAGE_TENANT_ID` er satt. Det finnes ingen identitet å oppløse her: autentiseringen ER HMAC-signaturen
    * (`X-Jarvis-Signature: t=<unix>,v1=<hex>` over `<t>.<rå kropp>`, ±300 s replay-vindu, konstant-tid-sammenligning) som `ProductUsageService.ingestWebhook()` håndhever FØR
@@ -269,7 +275,7 @@ export function makeReadiness(
         ]);
         checks[name] = "ok";
       } catch (err) {
-        checks[name] = `unavailable:${(err as Error).message.slice(0, 60)}`;
+        checks[name] = `unavailable:${clipRedacted((err as Error).message, 60)}`; // skann FØRST, kutt etterpå: /ready er HTTP-synlig (fiks-runde 1, review B L2)
       } finally {
         if (timer) clearTimeout(timer);
       }
@@ -1357,6 +1363,17 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
   // WP-G4 fiks-runde (B-MEDIUM-5): `/situations/signals/*` finnes KUN når `deps.situationSignals` er satt (JARVIS_SITUATION_SIGNALS=on); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up.
   if (deps.situationSignals && url.pathname.startsWith("/situations/signals/")) {
     const handled = await handleSituationSignalRoute(req, url.pathname, deps.situationSignals, {
+      authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
+      requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      json: (status, body) => json(res, status, body),
+      requestId: () => requestIdOf(res)
+    });
+    if (handled) return;
+  }
+
+  // WP-T1 K5 (JARVIS-103): rutene under `/tool-ledger/` finnes KUN når `deps.toolLedger` er satt (JARVIS_TOOL_LEDGER_RECONCILE=on); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up (tool-ledger-routes.ts).
+  if (deps.toolLedger && url.pathname.startsWith("/tool-ledger/")) {
+    const handled = await handleToolLedgerRoute(req, url.pathname, { ...deps.toolLedger, ownerGate: deps.ownerGate }, {
       authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
       requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
       json: (status, body) => json(res, status, body),
