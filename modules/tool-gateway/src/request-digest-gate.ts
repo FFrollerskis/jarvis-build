@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { RequestDigestError, requestDigest, type JsonValue } from "@jarvis/contracts";
+import { clipRedacted } from "@jarvis/core";
 
 /**
  * WP-T1 K3/K4 (JARVIS-102, Q-65 pkt 1): modusen og hjelperne for ledgerens forespørselsavtrykk (`tool_executions.request_digest`) og nøkkelkravet per handling (`ToolDefinition.idempotency`).
@@ -27,7 +28,7 @@ export function requestDigestMode(env: Record<string, string | undefined> = proc
 export function assertRequestDigestModeValid(env: Record<string, string | undefined> = process.env): void {
   const raw = (env["JARVIS_TOOL_REQUEST_DIGEST"] ?? "").trim().toLowerCase();
   if (raw !== "" && !(REQUEST_DIGEST_MODES as readonly string[]).includes(raw)) {
-    throw new Error(`jarvis_tool_request_digest_invalid:${raw.slice(0, 20)} (forventet off, observe eller enforce)`);
+    throw new Error(`jarvis_tool_request_digest_invalid:${clipRedacted(raw, 20)} (forventet off, observe eller enforce)`);
   }
 }
 

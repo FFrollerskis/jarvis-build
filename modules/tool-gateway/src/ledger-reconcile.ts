@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { SweepFailureCollector, correlationFields, type IdentityContext, type RunCorrelation } from "@jarvis/contracts";
-import { listAllTenantIds, scanForSecrets, withTenantTransaction, writeAudit } from "@jarvis/core";
+import { clipRedacted, listAllTenantIds, scanForSecrets, withTenantTransaction, writeAudit } from "@jarvis/core";
 import { ownerStepUpDenial } from "./class-d-pipeline.ts";
 import type { ToolGateway } from "./gateway.ts";
 import { idempotencyKeyProblem, shortFingerprint } from "./request-digest-gate.ts";
@@ -54,7 +54,7 @@ function integerInRange(raw: string | undefined, fallback: number, min: number, 
  */
 export function parseLedgerReconcileConfig(env: Record<string, string | undefined> = process.env): LedgerReconcileConfig {
   const raw = (env["JARVIS_TOOL_LEDGER_RECONCILE"] ?? "").trim().toLowerCase();
-  if (raw !== "" && raw !== "off" && raw !== "on") throw new Error(`jarvis_tool_ledger_reconcile_invalid:${raw.slice(0, 20)} (forventet on eller off)`);
+  if (raw !== "" && raw !== "off" && raw !== "on") throw new Error(`jarvis_tool_ledger_reconcile_invalid:${clipRedacted(raw, 20)} (forventet on eller off)`);
   if (raw !== "on") return { enabled: false, reservedTtlMinutes: LEDGER_RESERVED_TTL_DEFAULT_MINUTES, unverifiedTtlHours: LEDGER_UNVERIFIED_TTL_DEFAULT_HOURS };
   return {
     enabled: true,
@@ -150,7 +150,7 @@ export async function runLedgerReconcileForAllTenants(
     } catch (err) {
       summary.failed_tenants += 1;
       failures?.record(tenantId, err);
-      console.error(JSON.stringify({ msg: "tool_ledger_reconcile_failed", error: err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120) }));
+      console.error(JSON.stringify({ msg: "tool_ledger_reconcile_failed", error: clipRedacted(err instanceof Error ? err.message : String(err), 120) }));
     }
   }
   console.log(JSON.stringify({ msg: "tool_ledger_reconcile_done", ...summary }));
