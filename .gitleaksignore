@@ -233,3 +233,7 @@ f462820901be0433b243204c39f9a03f11a37ffc:modules/core/test/fixtures/secret-scan-
 95e80af24cf3a18e630282191e1b447bff693872:modules/core/test/wpsec2-fix2-scan.test.ts:generic-api-key:168
 # Samme verdi stod ordrett i kommentaren over i commit 714899a2 (kommentaren er omskrevet uten verdien i en senere commit).
 714899a260d64c48781caeac4461644479a5c0b4:.gitleaksignore:generic-api-key:231
+
+# WP-MCE0 (2026-12-01): domenekonstanten for aggregat-cache-nøkkelen i modules/empire/src/aggregate-cache.ts er en offentlig
+# domeneseparator (en versjonert etikett), ikke en hemmelighet. Verifisert manuelt: ingen nøkkelmateriale i filen. Historikken kan ikke skrives om.
+c826fa48af460d80c66b600a64f04c05b08e0576:modules/empire/src/aggregate-cache.ts:generic-api-key:59
