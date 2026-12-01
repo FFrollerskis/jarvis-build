@@ -52,10 +52,10 @@ export const RULES: readonly RuleInfo[] = [
   R("tenant_index_missing", "catalog", true, "ORG_OWNED: ingen gyldig, ikke-partiell btree-indeks med `tenant_id` som første kolonne."),
   R("rls_not_forced", "catalog", true, "ORG_OWNED/USER_OWNED: RLS er ikke både ENABLE og FORCE."),
   R("policy_coverage_missing", "catalog", true, "ORG_OWNED/USER_OWNED: en kommando (SELECT/INSERT/UPDATE/DELETE) har ingen PERMISSIVE policy for runtime-rollen."),
-  R("policy_scope", "catalog", true, "ORG_OWNED: en PERMISSIVE policy for runtime-rollen er ikke strengt tenant-avgrenset (`tenant_id = current_setting('jarvis.tenant_id', ...)`)."),
+  R("policy_scope", "catalog", true, "ORG_OWNED: en PERMISSIVE policy for runtime-rollen er ikke strengt tenant-avgrenset (`tenant_id = current_setting('jarvis.tenant_id', ...)`; et uttrykk med sitert identifikator kan ikke bevises og avvises, feil lukket)."),
   R("policy_with_check_missing", "catalog", true, "ORG_OWNED: en INSERT/UPDATE/ALL-policy for runtime-rollen mangler eksplisitt WITH CHECK."),
   R("user_has_tenant_id", "catalog", true, "USER_OWNED-tabellen har en `tenant_id`-kolonne (da er den ORG_OWNED)."),
-  R("user_policy_context", "catalog", true, "USER_OWNED: en PERMISSIVE policy for runtime-rollen (USING eller WITH CHECK) er ikke strengt person-avgrenset (`person_id = current_setting('jarvis.person_id', ...)` eller medlemskapsformen mot `person_tenants`); å bare referere innstillingen (`IS NOT NULL`, `x = x`, `OR true`) avgrenser ingenting."),
+  R("user_policy_context", "catalog", true, "USER_OWNED: en PERMISSIVE policy for runtime-rollen (USING eller WITH CHECK) er ikke strengt person-avgrenset (`person_id = current_setting('jarvis.person_id', ...)` eller medlemskapsformen mot `person_tenants`); å bare referere innstillingen (`IS NOT NULL`, `x = x`, `OR true`) avgrenser ingenting, og et uttrykk med sitert identifikator kan ikke bevises (feil lukket)."),
   R("global_tenant_payload", "catalog", true, "GLOBAL-tabellen bærer tenant-nyttelast (tenant_id/person_id/FK til tenants/people) uten `tenant-payload`-flagg."),
   R("global_app_write", "catalog", true, "GLOBAL-tabellen kan skrives av runtime-rollen (en skrivbar global tabell er en kryss-tenant-kanal)."),
   R("platform_app_access", "catalog", true, "PLATFORM-tabellen er tilgjengelig for runtime-rollen (skal ha ingen GRANT)."),
@@ -131,6 +131,28 @@ export interface LintInput {
 
 function normalizeExpr(expr: string): string {
   return expr.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Inneholder uttrykket en dobbeltsitert identifikator (`"..."`) UTENFOR en streng-literal? (N3, fiks-runde 2)
+ *
+ * Tokenizeren under (`outerParensWrapAll`, `splitTopLevel`) kjenner kun strenger (`'...'`, `''` som escape): den veksler `inString` på hver `'` og vet ikke at et navn som
+ * `"a'"` (slik `pg_get_expr` siterer kolonner med store bokstaver, spesialtegn eller reserverte ord) er en identifikator. En `'` inni et sitert navn åpner da en «streng» som skjuler
+ * resten av uttrykket (eller lukker en ekte en tidlig), så parenteser, `OR` og `AND` leses feil: `(("a'" IS NULL) OR (("a'" IS NULL) AND <avgrenset> AND ("b(" = 2)))` ble godkjent
+ * som tenant-avgrenset, men er `true` for alle rader der kolonnen er NULL. Valg (lead): FEIL LUKKET i stedet for å lære tokenizeren sitert-identifikator-grammatikken.
+ * Kanoniske tenant-/person-policyer bruker aldri sitert identifikator, så vakten avviser ingen ekte policy; en policy som likevel trenger det må skrives om uten.
+ *
+ * Skanningen er EKSAKT for formålet: alt FØR den første `"` utenfor en streng er vanlige tegn og velformede streng-literaler (`''` teller to veksler), så strengtilstanden er
+ * riktig akkurat der den første `"` leses, og den avgjør. Et `"` INNI en streng (`'say "hi"'`) er ikke en identifikator og utløser ikke vakten. `pg_get_expr` skriver aldri
+ * `E'..'`- eller dollar-siterte konstanter (apostrof dobles, og med `standard_conforming_strings = off` dobles også `\`), så `'`-vekslingen er pålitelig for alt utenom sitert identifikator.
+ */
+export function hasQuotedIdentifier(expr: string): boolean {
+  let inString = false;
+  for (const ch of expr) {
+    if (ch === "'") inString = !inString;
+    else if (ch === '"' && !inString) return true;
+  }
+  return false;
 }
 
 function outerParensWrapAll(s: string): boolean {
@@ -217,9 +239,10 @@ function conjuncts(expr: string): string[] {
 /**
  * Er uttrykket STRENGT tenant-avgrenset? En konjunksjon (AND) er avgrenset hvis minst ett ledd er `tenant_id = current_setting('jarvis.tenant_id', ...)`
  * (også som skalaroppslag `tenant_id = (SELECT current_setting(...))`); en disjunksjon (OR) er kun avgrenset hvis ALLE grenene er det (`tenant_id = ... OR true` er derfor aldri avgrenset).
+ * Et uttrykk med sitert identifikator (`"..."` utenfor en streng) avvises alltid (feil lukket, N3: se `hasQuotedIdentifier`).
  */
 export function isTenantScoped(expr: string | null, setting: string = DEFAULT_LINT_CONFIG.tenantSetting): boolean {
-  if (expr === null) return false;
+  if (expr === null || hasQuotedIdentifier(expr)) return false;
   const atoms = settingAtoms("tenant_id", setting);
   return scoped(expr, (term) => atoms.some((a) => a.test(term)));
 }
@@ -250,10 +273,10 @@ function isMembershipExists(term: string, table: string, tenantSetting: string):
 /**
  * Er uttrykket STRENGT person-avgrenset (USER_OWNED)? Samme regler som `isTenantScoped` (OR: alle grener, AND: minst ett ledd), men det ankrede atomet er
  * `person_id = current_setting('jarvis.person_id', ...)` eller medlemskapsformen mot `person_tenants` (se `isMembershipExists`). Å bare REFERERE innstillingen
- * (`current_setting('jarvis.person_id') IS NOT NULL`, `x = x`) avgrenser ingenting og avvises.
+ * (`current_setting('jarvis.person_id') IS NOT NULL`, `x = x`) avgrenser ingenting og avvises. Et uttrykk med sitert identifikator avvises alltid (feil lukket, N3: se `hasQuotedIdentifier`).
  */
 export function isPersonScoped(expr: string | null, table: string, personSetting: string = DEFAULT_LINT_CONFIG.personSetting, tenantSetting: string = DEFAULT_LINT_CONFIG.tenantSetting): boolean {
-  if (expr === null) return false;
+  if (expr === null || hasQuotedIdentifier(expr)) return false;
   const atoms = settingAtoms("person_id", personSetting);
   return scoped(expr, (term) => atoms.some((a) => a.test(term)) || isMembershipExists(term, table, tenantSetting));
 }
