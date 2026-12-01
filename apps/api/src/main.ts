@@ -156,6 +156,7 @@ import { createPushSendGuard, startFollowUpPush } from "./follow-up-push.ts";
 import { buildValueRuntimeFacts } from "./value-facts.ts";
 import { createValueMeasurementSource } from "./value-source.ts";
 import { ChatJobs, MAX_ACTIVE_JOBS, TasksDelegateTransport, tasksDelegateToolDefinitions } from "./chat-jobs.ts";
+import { createClassCWiring } from "./class-c-wiring.ts";
 import { RunRateService, RunRateTransport, runRateToolDefinitions } from "./run-rate.ts";
 import { createControlCenterRegistry, ownerPredicate, registerControlCenters } from "./control-center/register.ts";
 import { CONTROL_FEATURE_FLAGS, controlCentersWithTools, flagOn } from "./control-center/shared.ts";
@@ -450,6 +451,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // `ToolGateway.setSecret()` skriver via. ALDRI to uavhengige Infisical-
   // tilkoblinger.
   const infisicalSecretProvider = new InfisicalSecretProvider();
+  // WP-AUTH2a (JARVIS-014): deterministisk klasse C-behandling. Modus AV (standard) sender ingen option = gatewayen er identisk med main; samme kobling som i worker-main.ts.
+  const classCWiring = createClassCWiring(process.env);
   // Task #121 (D-214): hevet ut til en navngitt konstant (tidligere anonym
   // inline i ToolGateway-konstruktøren) - `SelfModificationService` sin
   // `resolveGitToken` gjenbruker DENNE SAMME kjeden (Infisical PRIMÆR,
@@ -473,8 +476,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // Prediktatet bor i `restricted-context-guard.ts` (F-A1/F-B2) og er testet mot de ekte profilene.
     ...(restrictedContextGuard.enabled ? { financeExecutionLock: FINANCE_EXECUTION_LOCK } : {}),
     // WP-MC2: skriveporten (suspendert/under avvikling organisasjon har ikke skrivetilgang) - tom uten JARVIS_MC_MEMBERSHIP_V2.
-    ...mcMembership.gateway
+    ...mcMembership.gateway,
+    ...classCWiring.options
   });
+  if (classCWiring.log) (classCWiring.invalid ? console.error : console.log)(JSON.stringify(classCWiring.log));
   // WP-K (D-471, JARVIS-056): Google-klientens id/secret leses hvelv-først (dashbord-lagret/Infisical) med miljøet som LOGGET-DEPRECATED fallback (dagens NAS-oppsett virker uendret);
   // Drive-registreringssjekken (`driveTransportsIfConfigured()` under) måles hvelv-bevisst ÉN gang her, FØR `firstWaveTools()`. API/worker-parity: samme to linjer i worker-main.ts.
   configureGoogleOAuthClientSource(createVaultFirstConfigReader({ vault: infisicalSecretProvider }));
