@@ -65,6 +65,11 @@ export const CORE_ENV = [
   "JARVIS_TENANT_ID",
   // WP-K (D-471, JARVIS-018, review M2): nødutgang for avbruddsmekanismen i ToolGateway (kun eksakt `off` slår den av; standard PÅ). api OG worker bruker samme gateway-kode. Ingen hemmeligheter.
   "JARVIS_TOOL_CALL_ABORT",
+  // WP-T1 (JARVIS-102, K3/K4): modus for forespørselsavtrykk og nøkkelkrav i ToolGateway-ledgeren (`off`/`observe`/`enforce`, standard `off` = som før). api OG worker bruker samme gateway-kode. Ingen hemmeligheter.
+  "JARVIS_TOOL_REQUEST_DIGEST",
+  // WP-T1 fiks-1 (B-F2/B-F3): avstemmingsflagget (`on`/`off`) leses også av gatewayen i worker-prosessen, som binder ferdigstillingen av en ledger-rad til kallets egen reservasjon når avstemmingen er på (api-prosessens sveip kan flytte rader worker har reservert).
+  // Sveipet, rutene og TTL-ene (se SERVICE_ENV.api) kjører kun i api. Ingen hemmeligheter.
+  "JARVIS_TOOL_LEDGER_RECONCILE",
   "JARVIS_WATCHDOG_INTERVAL_MS",
   "LANGFUSE_PUBLIC_KEY",
   "LANGFUSE_SECRET_KEY"
@@ -471,6 +476,9 @@ export const SERVICE_ENV = {
     // WP-N1 (Q-66, JARVIS-101): «begrenset»-merking av samtalehistorikken (messages.restricted) og utførelseslås for finance/finance_* mot skymodeller (Q-64 pkt 3). AV som standard (kun eksakt «on»), api-only,
     // ingen hemmeligheter. Uten denne linjen når en verdi i `.env` aldri containeren og flagget ville vært stille virkningsløst (vakt: `wpn1-guard-env.test.ts`).
     "JARVIS_RESTRICTED_CONTEXT_GUARD",
+    // WP-T1 K5 (JARVIS-103, Q-63 pkt 7): avstemming/utløp av verktøy-ledgeren (TTL-er og klokkeslett for sveipet; selve flagget `JARVIS_TOOL_LEDGER_RECONCILE` står i CORE_ENV: worker leser det for å binde ferdigstillingen) og eierens kø/avgjørelse
+    // (`/tool-ledger/`). AV som standard (kun eksakt «on»), TTL-ene og klokkeslettet er api-only (sveipet og rutene kjører i api-prosessen). Ingen hemmeligheter - kun flagg og tall.
+    "JARVIS_TOOL_LEDGER_RESERVED_TTL_MINUTES", "JARVIS_TOOL_LEDGER_UNVERIFIED_TTL_HOURS", "JARVIS_TOOL_LEDGER_RECONCILE_HOUR",
     // WP-S1 (JARVIS-111, Q-71): server-side kanalbinding for step-up. `observe` (standard, også uten verdi) = dagens atferd + revisjon av «ville nektet»; `enforce` = en kanal som ikke hører til enhetstypen nektes. Kun den eksakte
     // verdien `enforce` håndhever (en skrivefeil blir observe og meldes i /infra/status). Høyrisiko-flaggene som venter på bindingen (JARVIS_PERSONAL_*, JARVIS_GROWTH_WRITE_PLATFORMS, JARVIS_COMMS_OUTBOUND, JARVIS_SITUATION_SIGNALS) har
     // INGEN effekt uten `enforce`. Api-only (autorisasjonskjernen og innrullingen kjører i api-prosessen), ingen hemmeligheter. Uten denne linjen når en verdi i `.env` aldri containeren og modusen ville vært stille virkningsløs.

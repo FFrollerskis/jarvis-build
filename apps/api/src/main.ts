@@ -5,6 +5,7 @@ import { parseDailyCapOre, parseToolTurnRoute, resolveJobToolTurnRoute } from ".
 import { parseChatCandidates, unknownChainMembers } from "./chat-candidates.ts";
 import { parseCouncilProposals } from "./council-proposals.ts";
 import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
 import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
@@ -90,7 +91,7 @@ import {
   KnowledgeSearchTransport, knowledgeToolDefinitions,
   MODEL_SURFACE_ALLOWLIST, MODEL_SURFACE_QUARANTINE_WRITES, resolveModelToolSurface, PgGithubRateLimitStore,
   PgTelegramOffsetStore, TelegramCommandPoller, createTurnContext, jobIdentityFor, telegramClassDNotifier, TelegramTransport, SlackTransport, DiscordTransport, TwilioTransport, BraveSearchTransport, SentryTransport, GoogleMapsTransport, GoogleSheetsTransport, TavilyTransport, ExaTransport, GooglePlacesTransport, GoogleRoutesTransport, GrafanaTransport, PrometheusTransport, DropboxTransport, NotionTransport, OneDriveTransport, MicrosoftOutlookTransport, N8nTransport, SpotifyTransport, WhatsAppTransport, MakeTransport, OpenAIImagesTransport, TelnyxTransport, RunwayTransport, KlingTransport, GoogleVeoTransport, HiggsfieldTransport, TodoistTransport, TrelloTransport, JiraTransport, LinearTransport, HubSpotTransport, PipedriveTransport, ToolGateway, VercelTransport, HomeAssistantTransport, MicrosoftGraphAuth, homeAssistantTools, buildStatusSource, calendarSource, driveTransportsIfConfigured,
-  emailSource, firstWaveTools, parseDockerMutationTargets, parseGceMutationTargets, tasksSource, schedulerSource, DailyScheduler, runConnectorHealthSweep,
+  assertRequestDigestModeValid, emailSource, firstWaveTools, parseDockerMutationTargets, parseGceMutationTargets, parseLedgerReconcileConfig, runLedgerReconcileForAllTenants, splitTextForMessages, tasksSource, schedulerSource, DailyScheduler, runConnectorHealthSweep,
   CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus,
   CloudflareTransport, INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, parseCloudflareMutationZones,
   InfisicalTransport, LangfuseTransport, PostgresOpsTransport, parseInfisicalRotationIds, parsePostgresOpsConfig,
@@ -206,6 +207,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-MC2 (HF3 MC-2): organisasjonsmodellen (medlemskap v2, org-livssyklus som skriveport, vakten mot en ekstern tenant i owner_tenants) - KUN med JARVIS_MC_MEMBERSHIP_V2=true. AV: ingen databaselesing og tre tomme objekter (identisk med main).
   // PÅ: en ekstern tenant i owner_tenants (eller en databasefeil under kontrollen) stopper oppstarten (fail closed).
   const mcMembership = await mcMembershipV2OrExit(pool, ownerTenants);
+  // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
+  assertRequestDigestModeValid(process.env);
+  // WP-T1 K5 (JARVIS-103): avstemming av verktøy-ledgeren er AV som standard; kun eksakt `on` slår den på, og en ukjent verdi eller en ugyldig TTL stopper oppstarten (aldri en stille standard).
+  const toolLedgerConfig = parseLedgerReconcileConfig(process.env);
   // BO-09: Langfuse-sink når konfigurert (D-27), ellers JSONL - samme mesh-observability overalt.
   const trace = traceSinkFromEnv(process.env["JARVIS_TRACE_FILE"] ?? "var/traces.jsonl");
   // K1 (Sovereign graduation, D-164): FØR denne sliceen var `killSwitch`/
@@ -793,10 +798,14 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     secrets: readSecretProvider,
     identity: ownerIdentity as never
   }));
+  // WP-T1 fiks-1 (A-M1, A-L6): `telegram.notify` er `required` (R4): med JARVIS_TOOL_REQUEST_DIGEST=enforce faller et kall UTEN idempotensnøkkel bort (`idempotency_key_required`), og alle kommandosvar og varsler fra bakgrunnsjobber til eieren
+  // forsvant da uten spor, fordi resultatet aldri ble lest. Hver del får derfor en egen, unik nøkkel (generiske svar skal ikke dedupes mot hverandre: samme tekst to ganger er to svar), og en feil logges (kun en fast kode, aldri innholdet).
+  // Delingen kutter aldri midt i et surrogatpar (en kuttet emoji er et ensomt surrogat = `request_digest_invalid:lone_surrogate` i enforce).
   const sendTelegram = async (text: string) => {
-    for (let i = 0; i < text.length; i += 3900) {
-      await toolGateway.execute({ identity: ownerIdentity as never, tool_id: "telegram", action: "notify",
-        parameters: { message: text.slice(i, i + 3900) } });
+    for (const part of splitTextForMessages(text, 3900)) {
+      const result = await toolGateway.execute({ identity: ownerIdentity as never, tool_id: "telegram", action: "notify",
+        parameters: { message: part.text }, idempotency_key: `tg-send-${randomUUID()}` });
+      if (!result.ok) console.error(JSON.stringify({ msg: "telegram_send_failed", reason: result.reason.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 80) }));
     }
   };
   // D-416: chat og agenter er to løp - delegerte bakgrunnsjobber (kø), levering av resultat tilbake til samtalen (melding + Telegram).
@@ -1637,6 +1646,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(visionRuntime !== null ? { vision: visionRuntime.api } : {}),
     // WP-G4 fiks-runde (D-466, B-MEDIUM-5): `/situations/signals/*` finnes KUN med JARVIS_SITUATION_SIGNALS=on (ellers 404, identisk med main).
     ...(situationSignals.api !== null ? { situationSignals: situationSignals.api } : {}),
+    // WP-T1 K5 (JARVIS-103): eierens ledger-kø og -avgjørelse (`/tool-ledger/queue|resolve`) finnes KUN med JARVIS_TOOL_LEDGER_RECONCILE=on (ellers 404, identisk med main). Eier-porten er `ownerGate` over (bygget én gang); serveren gir den videre til rutene.
+    ...(toolLedgerConfig.enabled ? { toolLedger: { pool, gateway: toolGateway } } : {}),
     // WP-D2 (UA-3 «churn/product usage»): produktbruk-webhooken er AV som standard - ruten finnes først når eieren har satt JARVIS_PRODUCT_USAGE_TENANT_ID (en bedrifts-tenant;
     // tjenesten avviser alt annet). Hemmeligheten leses ved HVERT kall via den delte kjeden (Infisical-primær, .env-fallback), slik at rotasjon gjelder umiddelbart; er den
     // borte eller kortere enn 32 tegn svarer ruten 503 (fail closed).
@@ -1812,8 +1823,9 @@ porter: se docs/RUNTIME_GATES.md`;
     // closuren over) FORDI den idempotency-nøkler hver chunk på
     // brief.generated_at+indeks - en re-kjørt/gjentatt levering (f.eks. etter
     // en prosessrestart midt i en flerdelt brief) kan derfor aldri duplisere
-    // en allerede sendt del. sendTelegram selv har ingen idempotency-nøkkel og
-    // sjekker heller ikke gateway-resultatet - fin for generiske
+    // en allerede sendt del. sendTelegram selv bruker en UNIK nøkkel per del
+    // (kun for å nå gatewayen når nøkkelkravet er på: ingen dedupe) og logger
+    // en feil, men gir ingen retur til kalleren - fin for generiske
     // kommandosvar (TelegramCommandPoller over), men FEIL for den daglige
     // morgenleveringen, der en stille tapt levering ville sett ut som
     // "jobb fullført" for DailyScheduler.
@@ -2080,6 +2092,13 @@ porter: se docs/RUNTIME_GATES.md`;
     const result = await runOperationalRetentionSweep(pool);
     console.log(JSON.stringify({ msg: "operational_retention_sweep_completed", ...result }));
   });
+  // WP-T1 K5 (JARVIS-103, Q-63 pkt 7): utløp/avstemming av `reserved`/`unverified` i verktøy-ledgeren (`reserved` eldre enn TTL -> `unknown_outcome`, `unverified` eldre enn TTL -> `needs_resolution`; kun statusflytting og revisjon, aldri en
+  // automatisk retry eller et leverandørkall). Idempotent per tenant, så et nytt forsøk (D-442) er trygt. KUN registrert med JARVIS_TOOL_LEDGER_RECONCILE=on (AV = ingenting nytt kjører og ingen rad får de nye statusene).
+  if (toolLedgerConfig.enabled) {
+    new DailyScheduler(
+      pool, "tool-ledger-reconcile", envHour("JARVIS_TOOL_LEDGER_RECONCILE_HOUR", 5)
+    ).start((run) => failOnSweepFailures("tool-ledger-reconcile", (failures) => runLedgerReconcileForAllTenants(pool, toolLedgerConfig, failures, run)));
+  }
   // WP-K (D-471, JARVIS-053): oppbevaring for den varige policy-journalen (`policy_decisions`, migrasjon 108) - SAMME mønster og klokkeslett som sveipet over, men egen jobb (egen claim/retry/helse i
   // `scheduler_state`, så en feil her aldri skjuler resultatet av det eksisterende sveipet). Kun registrert når journalen er PÅ (AV = ingenting nytt kjører); `prune_policy_decisions()` har et fast gulv på 30 dager.
   if (policyAuditSink) {
