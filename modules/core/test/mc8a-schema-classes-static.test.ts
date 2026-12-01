@@ -37,8 +37,15 @@ import { migrationChecksum } from "../src/db/migrator.ts";
 const MIGRATIONS_DIR = fileURLToPath(new URL("../src/db/migrations", import.meta.url));
 const SCRIPT = fileURLToPath(new URL("../scripts/check-schema-classes.ts", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
-const REAL = readMigrationFiles(MIGRATIONS_DIR);
+/** ALLE ekte migrasjonsfiler: også de som kom etter fryseskillet (f.eks. 149 fra WP-S1 og senere pakker). */
+const ALL_REAL = readMigrationFiles(MIGRATIONS_DIR);
 const MANIFEST = loadManifest();
+/**
+ * Det FROSSE settet: filene til og med `frozen_through_migration`. Filer etter fryseskillet er «nye» migrasjoner: linten sjekker dem, men de står ikke i manifestet.
+ * Testene som bruker `REAL` som baseline (og legger syntetiske nye filer oppå) skal ikke endre utfall når en ekte ny migrasjon lander, og de syntetiske filene
+ * bruker prefikset 900, som aldri kolliderer med en ekte migrasjon (HF-områdene ender på 319).
+ */
+const REAL = ALL_REAL.filter((f) => Number.parseInt(f.name, 10) <= MANIFEST.frozen_through_migration);
 
 interface Draft {
   version: number;
@@ -62,7 +69,7 @@ function mutated(change: (m: Draft) => void): Manifest {
 const withNew = (...extra: MigrationFile[]): MigrationFile[] => [...REAL, ...extra];
 const ruleSet = (v: readonly Violation[]): string[] => [...new Set(v.map((x) => x.rule))].sort();
 const analyse = (files: readonly MigrationFile[], manifest: Manifest = MANIFEST): readonly Violation[] => analyzeMigrations(files, manifest).violations;
-const NEW = (sql: string, name = "149_mc8a_probe.sql"): MigrationFile => ({ name, sql });
+const NEW = (sql: string, name = "900_mc8a_probe.sql"): MigrationFile => ({ name, sql });
 
 describe("A: SQL-skanneren", () => {
   it("samler kommentarer med linjenummer og blanker dem ut (samme lengde, samme linjeskift)", () => {
@@ -430,6 +437,13 @@ describe("F: statisk analyse av de EKTE migrasjonsfilene", () => {
     expect(REAL.length).toBe(121);
   });
 
+  it("ALLE ekte migrasjonsfiler, også de etter fryseskillet (f.eks. 149 fra WP-S1), består linten: en ny ekte migrasjon uten klasse/direktiv feiler HER", () => {
+    expect(ALL_REAL.length).toBeGreaterThanOrEqual(REAL.length);
+    expect(analyzeMigrations(ALL_REAL, MANIFEST).violations).toEqual([]);
+    const names = ALL_REAL.map((f) => f.name);
+    expect(new Set(names.map((n) => n.slice(0, 3))).size, "unike migrasjonsprefikser").toBe(names.length);
+  });
+
   it("sjekksummen er den samme som migratorens (migrationChecksum), også med CRLF", () => {
     for (const f of REAL) expect(checksumOf(f.sql), f.name).toBe(migrationChecksum(f.sql));
     expect(checksumOf("a\r\nb")).toBe(migrationChecksum("a\nb"));
@@ -451,7 +465,7 @@ describe("G: statiske mutanter - en NY migrasjon (eller manifestendring) som MÅ
   it("ny tabell uten klasse => unclassified_table med fil:linje og forslag", () => {
     const v = analyse(withNew(NEW("CREATE TABLE probe_one (id text PRIMARY KEY);")));
     expect(ruleSet(v)).toEqual(["unclassified_table"]);
-    expect(v[0]?.message).toContain("149_mc8a_probe.sql:1");
+    expect(v[0]?.message).toContain("900_mc8a_probe.sql:1");
     expect(v[0]?.message).toContain("jarvis-class: probe_one");
   });
 
@@ -485,10 +499,10 @@ describe("G: statiske mutanter - en NY migrasjon (eller manifestendring) som MÅ
     expect(analyse(REAL.map((f) => (f.name === "005_rls.sql" ? { ...f, sql: f.sql.replace(/\n/g, "\r\n") } : f)))).toEqual([]);
   });
 
-  it("grensen går ved 148: filen 148 er frossen (endring avvises), en NY fil 149 trenger ikke stå i manifestet", () => {
+  it("grensen går ved 148: filen 148 er frossen (endring avvises), en NY fil over grensen trenger ikke stå i manifestet", () => {
     const edited = REAL.map((f) => (f.name === "148_situation_autonomy_scope.sql" ? { ...f, sql: `${f.sql}\n-- sniket inn` } : f));
     expect(analyse(edited).map((x) => `${x.rule}:${x.detail}`)).toEqual(["frozen_migration_changed:148_situation_autonomy_scope.sql"]);
-    expect(analyse(withNew(NEW("SELECT 1;", "149_boundary.sql")))).toEqual([]);
+    expect(analyse(withNew(NEW("SELECT 1;", "900_boundary.sql")))).toEqual([]);
   });
 
   it("baseline som mangler en frossen tabell => unclassified_table (klassen kan ikke bare fjernes fra manifestet)", () => {
@@ -562,7 +576,7 @@ describe("I: L2/M5 - statiske hull som tidligere kun katalogsjekken (full modus)
   const BS = String.fromCharCode(92);
   const events = (sql: string): string[] => analyseSql(sql).events.map((e) => `${e.op}:${e.table.schema ?? ""}.${e.table.name}${e.table.quoted ? "(q)" : ""}`);
   const dynamic = (body: string): number[] => analyseSql(`DO $$\nBEGIN\n${body}\nEND\n$$;`).dynamicCreates;
-  const rules = (sql: string, name = "149_mc8a_probe.sql"): string[] => ruleSet(analyse(withNew(NEW(sql, name))));
+  const rules = (sql: string, name = "900_mc8a_probe.sql"): string[] => ruleSet(analyse(withNew(NEW(sql, name))));
   const definerNames = (sql: string): string[] => analyseSql(sql).definerFunctions.map((f) => f.name);
 
   it("SS01 E-streng med liten e: backslash-escape (\\') holder strengen åpen, så ; og -- inni deler/kommenterer ikke", () => {
@@ -710,11 +724,11 @@ describe("H: CLI (statisk modus) - `pnpm check:schema-classes --static`", () => 
   it("exit 1 med regel-ID og fil:linje når en ny migrasjon mangler klasse (kopi av mappen + én ny fil)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "jarvis-mc8a-cli-"));
     for (const f of REAL) await writeFile(join(dir, f.name), f.sql);
-    await writeFile(join(dir, "149_cli_probe.sql"), "CREATE TABLE cli_probe (id text PRIMARY KEY);\n");
+    await writeFile(join(dir, "900_cli_probe.sql"), "CREATE TABLE cli_probe (id text PRIMARY KEY);\n");
     const r = run("--static", "--migrations-dir", dir);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("[unclassified_table] cli_probe");
-    expect(r.stderr).toContain("149_cli_probe.sql:1");
+    expect(r.stderr).toContain("900_cli_probe.sql:1");
     const json = run("--static", "--json", "--migrations-dir", dir);
     expect(json.status).toBe(1);
     expect((JSON.parse(json.stdout) as { failures: Array<{ rule: string }> }).failures.map((f) => f.rule)).toEqual(["unclassified_table"]);

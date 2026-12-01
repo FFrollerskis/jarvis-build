@@ -428,7 +428,7 @@ describe("A: mutanter mot det eksisterende skjemaet (DDL i en transaksjon som ru
 });
 
 describe("B: mutanter som NYE migrasjoner (annotasjon + DDL kjørt i transaksjonen)", () => {
-  const file = (sql: string): MigrationFile => ({ name: "149_mutant.sql", sql });
+  const file = (sql: string): MigrationFile => ({ name: "900_mutant.sql", sql });
   const OK_TABLE = (name: string, klass: string, extra = ""): string => `-- jarvis-class: ${name} ${klass}${extra}
 CREATE TABLE ${name} (
   id text PRIMARY KEY,
@@ -736,7 +736,7 @@ describe("L6: stripForIsolation nekter å kjøre mot en database uten fixture-ma
 });
 
 describe("B2: NYE USER_OWNED-tabeller (fiks-runde 1, M2): person-avgrenset policy i linten OG atferdsbevis med jarvis.person_id", () => {
-  const file = (sql: string): MigrationFile => ({ name: "149_mutant_user.sql", sql });
+  const file = (sql: string): MigrationFile => ({ name: "900_mutant_user.sql", sql });
   const PERSON = "person_id = current_setting('jarvis.person_id', true)";
   const USR = (name: string, using: string, check: string = using): string => `-- jarvis-class: ${name} USER_OWNED
 CREATE TABLE ${name} (id text PRIMARY KEY, person_id text NOT NULL, payload text NOT NULL DEFAULT '');

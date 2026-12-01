@@ -51,13 +51,13 @@ describe("HIGH-1: full modus (embedded Postgres) gir riktig exit-kode som en ekt
     expect(real.status, `${real.stdout}\n${real.stderr}`).toBe(0);
     expect(real.stdout).toContain("modus: static+catalog");
     expect(real.stdout).toContain("schemaklassifisering OK");
-    const ok = run("--migrations-dir", await migrationsDirWith([{ name: "149_cli_ok.sql", sql: GOOD_TABLE }]));
+    const ok = run("--migrations-dir", await migrationsDirWith([{ name: "900_cli_ok.sql", sql: GOOD_TABLE }]));
     expect(ok.status, `${ok.stdout}\n${ok.stderr}`).toBe(0);
     expect(ok.stdout).toContain("brudd (feiler): 0");
   }, 300_000);
 
   it("exit 1 (ikke 0) når en ny migrasjon lager en lekk policy (USING true), med regel-ID i stderr", async () => {
-    const r = run("--migrations-dir", await migrationsDirWith([{ name: "149_cli_leaky.sql", sql: LEAKY_TABLE }]));
+    const r = run("--migrations-dir", await migrationsDirWith([{ name: "900_cli_leaky.sql", sql: LEAKY_TABLE }]));
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(1);
     expect(r.stderr).toContain("schemaklassifisering BRUTT");
     expect(r.stderr).toContain("[policy_true] cli_ok");
@@ -65,10 +65,10 @@ describe("HIGH-1: full modus (embedded Postgres) gir riktig exit-kode som en ekt
   }, 300_000);
 
   it("exit 2 (ikke 0) når en migrasjon ikke lar seg anvende (syntaksfeil): «kunne ikke kjøre»", async () => {
-    const r = run("--migrations-dir", await migrationsDirWith([{ name: "149_cli_broken.sql", sql: "CREATE TABLE oops (;\n" }]));
+    const r = run("--migrations-dir", await migrationsDirWith([{ name: "900_cli_broken.sql", sql: "CREATE TABLE oops (;\n" }]));
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(2);
     expect(r.stderr).toContain("check-schema-classes feilet");
-    expect(r.stderr).toContain("149_cli_broken.sql");
+    expect(r.stderr).toContain("900_cli_broken.sql");
   }, 300_000);
 });
 
@@ -132,11 +132,11 @@ describe("L1: CLI-polering (argumenter, meldinger, ren JSON, ødelagt manifest)"
   });
 
   it("duplisert migrasjonsprefiks flagges også av --static (exit 1), og full modus rapporterer det UTEN å starte Postgres (exit 1)", async () => {
-    const dir = await migrationsDirWith([{ name: "149_dup_a.sql", sql: "SELECT 1;\n" }, { name: "149_dup_b.sql", sql: "SELECT 2;\n" }]);
+    const dir = await migrationsDirWith([{ name: "900_dup_a.sql", sql: "SELECT 1;\n" }, { name: "900_dup_b.sql", sql: "SELECT 2;\n" }]);
     const stat = await inProcess(["--static", "--migrations-dir", dir]);
     expect(stat.code, stat.out).toBe(1);
     expect(stat.err).toContain("[migration_prefix_duplicate]");
-    expect(stat.err).toContain("149_dup_a.sql");
+    expect(stat.err).toContain("900_dup_a.sql");
     const full = await inProcess(["--migrations-dir", dir]);
     expect(full.code, `${full.out}\n${full.err}`).toBe(1);
     expect(full.err).toContain("[migration_prefix_duplicate]");
@@ -179,7 +179,7 @@ describe("L1: CLI-polering (argumenter, meldinger, ren JSON, ødelagt manifest)"
 
   it("--static gir riktige exit-koder som prosess: 0 ren, 1 brudd, 2 ukjent argument", async () => {
     expect(run("--static").status).toBe(0);
-    const dirty = run("--static", "--migrations-dir", await migrationsDirWith([{ name: "149_cli_unclassified.sql", sql: "CREATE TABLE cli_unclassified (id text PRIMARY KEY);\n" }]));
+    const dirty = run("--static", "--migrations-dir", await migrationsDirWith([{ name: "900_cli_unclassified.sql", sql: "CREATE TABLE cli_unclassified (id text PRIMARY KEY);\n" }]));
     expect(dirty.status).toBe(1);
     expect(dirty.stderr).toContain("[unclassified_table] cli_unclassified");
     expect(run("--no-such-flag").status).toBe(2);
