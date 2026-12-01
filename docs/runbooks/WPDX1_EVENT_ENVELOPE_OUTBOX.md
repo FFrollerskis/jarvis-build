@@ -34,7 +34,8 @@ flaggene bevares. `childSpan` gir samme trace, nytt span og `parent_span_id` = f
 
 **EventEnvelope v2 (`event-v2.ts`).** `.strict()`, `envelope_version: 2`. Nyttelasten er enten en TYPET nyttelast for en REGISTRERT type (maks 8192 UTF-8-byte ved skriving) eller en scoped ref `{kind, id}` (lukket liste over Jarvis' egne lagre): aldri begge,
 aldri ingen, og det finnes ingen felt for rått innhold. `observed_at` kan ikke ligge mer enn 5 s før `occurred_at`. Aktør er `user:|service:|device:` + id. `dedupe_key` lagres i den eksisterende `idempotency_key`-kolonnen.
-`eventContentDigest` (sha256 over kanonisk JSON av innholdsfeltene, uten `event_id`, `observed_at`, sporing og `dedupe_key`) er innholdets identitet: samme nøkkel med SAMME digest er en retry, ANNET digest er en konflikt.
+`eventContentDigest` (sha256 over kanonisk JSON av innholdsfeltene, uten `event_id`, `observed_at`, sporing og `dedupe_key`) er innholdets identitet: samme nøkkel med SAMME digest er en retry, ANNET digest er en konflikt. Kanoniseringen sorterer nøkler (kodeenhetsrekkefølge), dropper `undefined` og bruker `JSON.stringify` for tall og tekst;
+Unicode-normalisering gjøres IKKE (NFC og NFD er ulikt innhold, digesten identifiserer bytene), og `-0` skrives som `0` (JSON har ingen negativ null). Digesten sjekkes også ved lesing (en rad som ikke stemmer med sin egen digest blokkerer konsumenten).
 `upgradeEventEnvelope` gir en v2-VISNING av en v1-rad (kun de registrerte legacy-typene; syntetisk, deterministisk sporing `hash("dx1:v1:" + event_id)`); `downgradeEventEnvelope` er tapsfri eller avviser med en sortert liste over det v1 ikke kan bære.
 Strenger og nøkler med NUL eller enslige surrogathalvdeler avvises FØR databasen (`isStorableText`): Postgres `jsonb` avviser dem, og i en kallers transaksjon ville feilen også forgiftet den.
 
@@ -55,6 +56,10 @@ Hver type har NØYAKTIG én eier; ukjent type (også en som bare er planlagt i p
   `jarvis.tenant_id`; `jarvis_app` har kun SELECT/INSERT/UPDATE (aldri DELETE/TRUNCATE).
 - **Bevist mot ekte Postgres 16 med runtime-rollen** (`dx1-migration-250.test.ts`): ALTER av den append-only `events`-tabellen (FORCE RLS, trigger `forbid_mutation`) virker; eksisterende rader er byte-identiske etter migrasjonen; v2-kolonnene er NULL på dem;
   `seq`/`tx_id` er fylt og leverbare; append-only og RLS er uendret; en forfalsket `tx_id` overstyres; en rullet tilbake transaksjon brenner et `seq`-nummer (hull er harmløse).
+
+**Låsing, omskriving og rekkefølge for gamle rader.** `ADD COLUMN ... GENERATED ALWAYS AS IDENTITY` SKRIVER OM hele `events` under ACCESS EXCLUSIVE-lås (testet: `relfilenode` endres): ingen lesing eller skriving av `events` er mulig mens migrasjonen kjører, og varigheten er proporsjonal med tabellstørrelsen
+(en personlig assistent har en liten tabell, sekunder; migratoren kjører før appen tar trafikk). `tx_id` får `pg_current_xact_id()` (STABLE, ikke volatil): alle eksisterende rader får DEN ENE verdien (migrasjonens transaksjon), uten at kolonnen gir en egen omskriving utover identitetens. Eldre rader får `seq` i
+FYSISK rekkefølge ved omskrivingen, som for en append-only tabell uten gjenbruk av ledig plass er innsettingsrekkefølgen (testet), men ikke garantert lik `recorded_at`-rekkefølgen; den er deterministisk og uforanderlig etterpå, og kun rekkefølgen av gamle v1-rader blant seg selv berøres.
 
 **Rollback-vurdering.** Migratoren har ingen ned-migrasjoner. Rollback = ignorer: ingenting leser kolonnene eller tabellen uten `appendEventV2`/`consumeEvents`, som ikke er koblet til noen kjøretid. Kolonnene og tabellen kan stå urørt ved tilbakerulling av koden.
 Ingen data i `events` er endret, ingenting slettes, og det finnes ingen retensjon eller opprydding her (egen eierbeslutning). Migrasjonsfilen er ASCII (WIN1252-sikker).
@@ -83,7 +88,10 @@ Bevist i `dx1-outbox-consume.test.ts` (K8 a) inkludert at rekkefølgen er `(tx_i
 **Kjent begrensning (forsinkelse, aldri tap).** En langvarig åpen transaksjon (også en glemt `idle in transaction`, en forlatt `PREPARE TRANSACTION` eller en replikasjonsslot som holder xmin) holder horisonten tilbake for ALLE konsumenter i databasen: levering forsinkes til den er ferdig, men ingenting tapes.
 Overvåk eldste åpne transaksjon (`pg_stat_activity.xact_start`, `pg_prepared_xacts`) når utboksen kobles til (DX1b).
 
-**Eksklusivitet.** Markørraden låses `FOR UPDATE SKIP LOCKED`: en samtidig konsument med samme id får `busy` umiddelbart og kjører aldri parallelt (en hengende handler holder låsen; håndhev tidsavbrudd på tilkoblingen når den kobles til). Ulike konsument-id-er er uavhengige og får hver sin komplette strøm.
+**`tenantId` er kallerens tillit** (som `withTenantTransaction`): `consumeEvents(pool, tenantId, ...)` setter `jarvis.tenant_id` til argumentet, og RLS isolerer deretter. En konsument som får en annen tenants id, opererer på den tenantens rader: tenant-bindingen er konfigurasjonen til planleggeren (DX1b), ikke noe funksjonen kan avgjøre.
+`skipBlockedEvent` krever derimot at `actor.tenant_id` er konsumentens tenant. `xid8` er 64 bit (epoke inkludert): ingen wraparound i praksis; sammenligningene gjøres i SQL, aldri som JavaScript-tall.
+
+**Eksklusivitet og dødlås.** Markørraden låses `FOR UPDATE SKIP LOCKED` (aldri ventende lås: ingen konsument venter på en annen, og `ensureCursor`/skip bruker `ON CONFLICT DO NOTHING`/`SKIP LOCKED`, så markørlåser gir ingen dødlås mellom konsumenter; handlerens egne skrivinger er handlerens ansvar): en samtidig konsument med samme id får `busy` umiddelbart og kjører aldri parallelt (en hengende handler holder låsen; håndhev tidsavbrudd på tilkoblingen når den kobles til). Ulike konsument-id-er er uavhengige og får hver sin komplette strøm.
 
 **Gift (poison): blokkert, aldri auto-hopp.** Feiler handleren, rulles den hendelsens virkning tilbake (savepoint), markøren STÅR, og `blocked_event_id`/`attempts`/`blocked_at`/`last_error_class` settes; `event.consumer_blocked` auditeres én gang pr hendelse.
 Feilklassen er et BEGRENSET token (`[A-Za-z][A-Za-z0-9_.:-]{0,79}`: en `code` eller et `name`, `pg_<SQLSTATE>`, ellers `unknown_error`; et token som ser ut som en hemmelighet erstattes), aldri feilmeldingen. Neste kall prøver samme hendelse på nytt
@@ -134,7 +142,7 @@ pnpm exec vitest run packages/contracts/test/dx1-*.test.ts
 pnpm exec vitest run modules/core/test/dx1-migration-250.test.ts modules/core/test/dx1-outbox-append.test.ts modules/core/test/dx1-outbox-consume.test.ts modules/core/test/dx1-v1-parity.test.ts
 ```
 
-Resultat (sandkassen, 2026-12-01): 197 rene kontrakttester og 93 DB-tester (migrasjon 21, skriving 29, levering 38, v1-paritet 5) er grønne. Mutasjonstesting er kjørt i en KOPI av worktreen (aldri i repoet) med et driverskript som erstatter eksakte tekststykker og kjører testgruppen:
+Resultat (sandkassen, 2026-12-01): 197 rene kontrakttester og 94 DB-tester (migrasjon 22, skriving 29, levering 38, v1-paritet 5) er grønne; hele `packages/contracts/test` (1088 tester) og hele `modules/core/test` (91 filer, 1924 tester) er grønne på det flettede treet. Mutasjonstesting er kjørt i en KOPI av worktreen (aldri i repoet) med et driverskript som erstatter eksakte tekststykker og kjører testgruppen:
 **100 mutanter, 99 drept, 1 overlevende.** Områdene: trace/span-format og avvisningsgrenser, `traceparent`, `childSpan`, legacy-mapping, v1<->v2, envelope-valideringer, registerets én-eier-regel, JSON-grenser, dedupe/conflict, hemmelighetsvakt, xmin-horisonten (inkl. den klassiske
 ren-seq-markøren uten horisont, og rekkefølge etter seq i stedet for `(tx_id, seq)`), markør-atomisitet (markør committet FØR handleren, handler uten savepoint, handler uten await), rad-lås (ingen lås; lås uten `SKIP LOCKED`), gift/skip (auto-hopp, forsøk som ikke økes, skip uten aktør-tenant, uten
 hendelsesbinding, uten audit, med «system» som aktør), feilklasse, restore-vakten, uleselige rader, RLS/tenant, migrasjonen (CHECK uten `COALESCE`, utløser som ikke stempler, `seq` uten unik indeks, `GRANT DELETE`, `FORCE RLS` borte, `BY DEFAULT`) og v1-paritet. **Overlevende: K26**

@@ -28,6 +28,7 @@ let db: Dx1Db;
 let applied: string[] = [];
 let before: Record<string, unknown>[] = [];
 let beforeCatalog: Record<string, unknown> = {};
+let relfilenodeBefore = "";
 
 const SNAPSHOT_SQL = `SELECT event_id::text AS event_id, idempotency_key, tenant_id, person_id, session_id, task_id, source, type, trust_level, payload::text AS payload,
                              occurred_at::text AS occurred_at, recorded_at::text AS recorded_at FROM events ORDER BY event_id`;
@@ -58,6 +59,7 @@ beforeAll(async () => {
   }
   before = (await db.adminPool.query(SNAPSHOT_SQL)).rows as Record<string, unknown>[];
   beforeCatalog = (await db.adminPool.query(CATALOG_SQL)).rows[0] as Record<string, unknown>;
+  relfilenodeBefore = ((await db.adminPool.query("SELECT relfilenode::text AS f FROM pg_class WHERE oid = 'events'::regclass")).rows[0] as { f: string }).f;
   applied = await db.migrateRemaining();
 }, 300_000);
 
@@ -131,6 +133,14 @@ describe("(a) eksisterende rader er uendret", () => {
 });
 
 describe("(b) leveringskolonnene er fylt for gamle rader", () => {
+  it("ALTER med en identitetskolonne SKRIVER OM tabellen (nytt relfilenode; ACCESS EXCLUSIVE-lås mens den pågår, varighet proporsjonal med tabellstørrelsen: dokumentert i runbooken), og gamle rader får seq i fysisk rekkefølge (her lik innsettingsrekkefølgen)", async () => {
+    const relfilenodeAfter = ((await db.adminPool.query("SELECT relfilenode::text AS f FROM pg_class WHERE oid = 'events'::regclass")).rows[0] as { f: string }).f;
+    expect(relfilenodeBefore).not.toBe("");
+    expect(relfilenodeAfter).not.toBe(relfilenodeBefore);
+    const bySeq = (await db.adminPool.query("SELECT event_id::text AS event_id FROM events ORDER BY seq")).rows.map((r) => (r as { event_id: string }).event_id);
+    expect(bySeq).toEqual(Array.from({ length: N_OLD }, (_, i) => uuid(i + 1)));
+  });
+
   it("seq er unik og ikke-null, tx_id er én felles verdi (migrasjonens transaksjon) og ligger under horisonten: gamle rader er leverbare", async () => {
     const r = (
       await db.adminPool.query(
@@ -420,6 +430,8 @@ describe("(g) xid8-primitivene og logisk restore", () => {
       )
     ).rows[0] as Record<string, unknown>;
     expect(r).toMatchObject({ lt_tx: true, gt_seq: true, epoch_order: true, horizon_ok: true, zero_below: true });
+    // `pg_current_xact_id()` er STABLE (ikke volatil): DEFAULT-en gir alle eksisterende rader den ene verdien til migrasjonens transaksjon (runbook §3)
+    expect(r["volatility"]).toBe("s");
   });
 
   const hasPgTools = spawnSync("pg_dump", ["--version"]).status === 0 && spawnSync("pg_restore", ["--version"]).status === 0;
