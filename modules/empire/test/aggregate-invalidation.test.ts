@@ -8,12 +8,12 @@ import {
   GRANT_INVALIDATION_TABLE,
   ProcessLocalAggregateCache,
   aggregateCacheKey,
-  instantFromMs,
   type AggregateCacheStore,
   type CacheInvalidationEvent,
   type CachedAggregate,
   type PurgeSelector
 } from "../src/index.ts";
+import { instantFromMs } from "../src/instant.ts";
 import { METRICS, count, makeCacheWorld, nok } from "./support/cache-fixtures.ts";
 import { ENTITY_A, ENTITY_B, ENTITY_C, NOW_MS } from "./support/grant-fixtures.ts";
 

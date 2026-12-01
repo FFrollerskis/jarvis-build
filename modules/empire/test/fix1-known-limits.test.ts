@@ -3,13 +3,13 @@ import {
   EMPIRE_GRANT_MAX_TTL_MS,
   EpochBook,
   ProcessLocalReplayGuard,
-  instantFromMs,
   isNavigationProofUnexpired,
   isVerifiedNavigationProof,
   revalidateNavigationProof,
   type EmpireGrantVerification,
   type NavigationProof
 } from "../src/index.ts";
+import { instantFromMs } from "../src/instant.ts";
 import { ENTITY_A, ENTITY_B, NOW_MS, issueGrant, makeWorld, presenterFor, verifyWith, type World } from "./support/grant-fixtures.ts";
 
 /**

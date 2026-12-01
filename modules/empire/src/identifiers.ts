@@ -9,14 +9,17 @@ import { z } from "zod";
 
 export const IDENTIFIER_MAX_LENGTH = 128;
 
-/** Bruker-, sesjons-, enhetsnøkkel-, empire- og entitets-ID: 1-128 tegn, starter med bokstav/siffer (aldri symbol), ellers bokstav/siffer og `._:-`. */
-export const IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+/**
+ * Bruker-, sesjons-, enhetsnøkkel-, empire- og entitets-ID: 1-128 tegn, starter med bokstav/siffer (aldri symbol), ellers bokstav/siffer og `._:-`. Mønsteret bygges av lengdekonstanten
+ * (fiks-runde 1, A-I7: konstantene var ubrukte og kunne drive fra mønsteret).
+ */
+export const IDENTIFIER_PATTERN = new RegExp(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,${IDENTIFIER_MAX_LENGTH - 1}}$`);
 export const IdentifierSchema = z.string().regex(IDENTIFIER_PATTERN);
 
 export const JTI_MIN_LENGTH = 16;
 export const JTI_MAX_LENGTH = 128;
-/** jti (grant-ID) er engangs-ID for replay-vernet: minst 16 tegn (høy entropi forventes av utsteder), samme tegnsett som en ID pluss understrek først. */
-export const JTI_PATTERN = /^[A-Za-z0-9_.:-]{16,128}$/;
+/** jti (grant-ID) er engangs-ID for replay-vernet: minst 16 tegn (høy entropi forventes av utsteder), samme tegnsett som en ID pluss understrek først. Bygges av lengdekonstantene. */
+export const JTI_PATTERN = new RegExp(`^[A-Za-z0-9_.:-]{${JTI_MIN_LENGTH},${JTI_MAX_LENGTH}}$`);
 export const JtiSchema = z.string().regex(JTI_PATTERN);
 
 /** Rolle i et entitetssett: liten bokstav først, deretter små bokstaver/siffer/understrek (maks 32). */

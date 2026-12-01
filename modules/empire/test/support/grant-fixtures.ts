@@ -6,7 +6,6 @@ import {
   computeEntitySetHash,
   empireGrantSigningBytes,
   empirePossessionSigningBytes,
-  instantFromMs,
   verifyEmpireGrant,
   type EmpireGrant,
   type EmpireGrantPayload,
@@ -18,6 +17,7 @@ import {
   type TierInputs,
   type VerifyEmpireGrantContext
 } from "../../src/index.ts";
+import { instantFromMs } from "../../src/instant.ts";
 import { emptyInputs, inputs } from "./tier-fixtures.ts";
 
 /** Fast «nå» for alle tester (ingen systemklokke i koden: tid injiseres). */

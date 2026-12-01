@@ -15,12 +15,11 @@ import {
   computeEntitySetHash,
   empireGrantSigningBytes,
   empirePossessionSigningBytes,
-  instantFromMs,
   isCanonicalEntityList,
-  parseInstantMs,
   type EmpireGrant,
   type EmpireGrantPayload
 } from "../src/index.ts";
+import { instantFromMs, parseInstantMs } from "../src/instant.ts";
 import { ENTITY_A, ENTITY_B, NOW_MS, issueGrant, makeWorld, payloadOf } from "./support/grant-fixtures.ts";
 
 const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);

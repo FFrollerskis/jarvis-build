@@ -6,7 +6,6 @@ import {
   ProcessLocalAggregateCache,
   aggregateCacheKey,
   createMetricRegistry,
-  instantFromMs,
   type AggregateCacheStore,
   type AggregateReadResult,
   type AggregateWriteResult,
@@ -15,6 +14,7 @@ import {
   type KpiValue,
   type PurgeSelector
 } from "../src/index.ts";
+import { instantFromMs } from "../src/instant.ts";
 import { CACHE_NOW_MS, ENTITY_A, ENTITY_B, ENTITY_C, METRICS, contribution, count, makeCacheWorld, nok, proofFor, type CacheWorld } from "./support/cache-fixtures.ts";
 import { NOW_MS } from "./support/grant-fixtures.ts";
 

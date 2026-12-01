@@ -2,7 +2,6 @@ import {
   AggregateCache,
   ProcessLocalAggregateCache,
   createMetricRegistry,
-  instantFromMs,
   type AggregateCachePorts,
   type ContributionInput,
   type EntityAccessRequest,
@@ -10,6 +9,7 @@ import {
   type KpiValue,
   type NavigationProof
 } from "../../src/index.ts";
+import { instantFromMs } from "../../src/instant.ts";
 import { ENTITY_A, ENTITY_B, ENTITY_C, NOW_MS, issueGrant, makeWorld, verifyWith, type GrantOverrides, type World } from "./grant-fixtures.ts";
 
 /** Tidspunktet cache-testene leser/skriver ved: etter at beviset er verifisert (ved `NOW_MS`), men godt innenfor grantets levetid. */

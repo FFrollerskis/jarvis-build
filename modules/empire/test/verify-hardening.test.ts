@@ -8,13 +8,13 @@ import {
   REPLAY_GUARD_DEFAULT_SWEEP_INTERVAL_MS,
   empireGrantSigningBytes,
   empirePossessionSigningBytes,
-  instantFromMs,
   type EmpireGrantVerification,
   type EpochEvent,
   type EpochReading,
   type EpochSource,
   type GrantVerifier
 } from "../src/index.ts";
+import { instantFromMs } from "../src/instant.ts";
 import { Rng } from "./support/prng.ts";
 import {
   DEVICE,

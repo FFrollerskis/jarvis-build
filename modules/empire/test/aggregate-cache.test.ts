@@ -12,12 +12,12 @@ import {
   CachedAggregateSchema,
   ProcessLocalAggregateCache,
   aggregateCacheKey,
-  instantFromMs,
   type AggregateCacheStore,
   type AggregateReadResult,
   type AggregateWriteResult,
   type CachedAggregate
 } from "../src/index.ts";
+import { instantFromMs } from "../src/instant.ts";
 import {
   CACHE_NOW_MS,
   ENTITY_A,

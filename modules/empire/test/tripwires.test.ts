@@ -40,6 +40,14 @@ const ALLOWED_REFERENCES: Readonly<Record<string, string>> = {
   "vitest.config.ts": "alias @jarvis/empire for testkjøring (stioppslag, ingen import i produksjonskode)"
 };
 
+/**
+ * Testfiler utenfor `modules/empire` som NEVNER en empire-sti som ren DATA, uten å importere pakken (fiks-runde 1, B-L6): D-396-vakten teller referanseimplementasjoner som
+ * `fil#klasse`-nøkler, og nøklene for `ProcessLocal*` og `EpochBook` er stier inn i pakken. Hver oppføring må være en testfil, og `importSpecifiers` beviser under at den ikke importerer pakken.
+ */
+const DATA_ONLY_MENTIONS: Readonly<Record<string, string>> = {
+  "modules/core/test/d396-fake-export-guard.test.ts": "D-396-baseline: fil#klasse-nøkler for ProcessLocalAggregateCache, ProcessLocalReplayGuard og EpochBook (ingen import)"
+};
+
 /** Pakker som ALDRI skal kunne bruke empire-laget: minne, kunnskap, ekspertise og kontekst (retrieval-flatene), og portvokterne (policy, tool-gateway, core, contracts). */
 const FORBIDDEN_IMPORTER_PREFIXES = [
   "modules/memory/",
@@ -105,15 +113,15 @@ describe("K7(a)/(d): importgrafen - ingen modul utenfor empire bruker pakken (ca
     expect([...SCANNED_ROOT_FILES]).toEqual(["vitest.config.ts", "package.json", "tsconfig.base.json", "eslint.config.mjs"]);
   });
 
-  it("ingen fil utenfor modules/empire refererer til pakken, unntatt den navngitte listen (i dag kun testoppsettet)", () => {
-    const offenders = findEmpireReferences(repoFiles).filter((path) => !(path in ALLOWED_REFERENCES));
+  it("ingen fil utenfor modules/empire refererer til pakken, unntatt de navngitte listene (testoppsettet, og rene data-nevnelser i en vakt-test)", () => {
+    const offenders = findEmpireReferences(repoFiles).filter((path) => !(path in ALLOWED_REFERENCES) && !(path in DATA_ONLY_MENTIONS));
     expect(offenders).toEqual([]);
-    expect(findEmpireReferences(repoFiles).sort()).toEqual(Object.keys(ALLOWED_REFERENCES).sort());
+    expect(findEmpireReferences(repoFiles).sort()).toEqual([...Object.keys(ALLOWED_REFERENCES), ...Object.keys(DATA_ONLY_MENTIONS)].sort());
   });
 
-  it("minne, kunnskap, ekspertise, kontekst, tool-gateway, policy, core og contracts importerer aldri @jarvis/empire (hver for seg)", () => {
+  it("minne, kunnskap, ekspertise, kontekst, tool-gateway, policy, core og contracts importerer aldri @jarvis/empire (hver for seg; kun de navngitte data-nevnelsene er unntatt)", () => {
     for (const prefix of FORBIDDEN_IMPORTER_PREFIXES) {
-      const refs = findEmpireReferences(repoFiles).filter((path) => path.startsWith(prefix));
+      const refs = findEmpireReferences(repoFiles).filter((path) => path.startsWith(prefix) && !(path in DATA_ONLY_MENTIONS));
       expect(refs, prefix).toEqual([]);
     }
   });
@@ -121,6 +129,18 @@ describe("K7(a)/(d): importgrafen - ingen modul utenfor empire bruker pakken (ca
   it("den tillatte listen kan aldri inneholde en forbudt importør", () => {
     for (const allowed of Object.keys(ALLOWED_REFERENCES)) {
       for (const prefix of FORBIDDEN_IMPORTER_PREFIXES) expect(allowed.startsWith(prefix), `${allowed} mot ${prefix}`).toBe(false);
+    }
+  });
+
+  it("data-nevnelsene er testfiler uten noen import av pakken (ingen @jarvis/empire, ingen sti inn i den, ingen dynamisk bygd navn), og er nøyaktig de som nevner en empire-sti", () => {
+    for (const path of Object.keys(DATA_ONLY_MENTIONS)) {
+      expect(path, path).toMatch(/\/test\/[^/]+\.test\.ts$/);
+      const file = repoFiles.find((candidate) => candidate.path === path);
+      expect(file, `${path} finnes og er skannet`).toBeDefined();
+      const specs = importSpecifiers(stripComments((file as SourceFile).text));
+      expect(specs.filter((spec) => /empire/i.test(spec)), path).toEqual([]);
+      expect(findDynamicPackageSpecifiers([file as SourceFile]), path).toEqual([]);
+      expect(findEmpireReferences([file as SourceFile]), `${path} nevner faktisk en empire-sti (ellers skal den ut av listen)`).toEqual([path]);
     }
   });
 

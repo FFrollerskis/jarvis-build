@@ -8,7 +8,6 @@ import {
   VERIFY_DENY_REASONS,
   computeEntitySetHash,
   empireGrantSigningBytes,
-  instantFromMs,
   isNavigationProofUnexpired,
   isVerifiedNavigationProof,
   revalidateNavigationProof,
@@ -23,6 +22,7 @@ import {
   type NavigationProof,
   type ReplayGuard
 } from "../src/index.ts";
+import { instantFromMs } from "../src/instant.ts";
 import {
   DEVICE,
   EMPIRE,
