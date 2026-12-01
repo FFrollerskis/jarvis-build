@@ -33,12 +33,13 @@ const grant = (over: Partial<Grant> = {}): Grant => ({ person_id: OWNER, tenant_
 /** Samme form som kontrollsentrenes predikat: den suverene eieren i en av sine tenants, aldri en delegat. */
 const OWNER_GATE = (identity: IdentityContext): boolean => identity.person_id === OWNER && [T, T2].includes(identity.tenant_id) && identity.delegation_id === undefined;
 
-/** Registeret (kun oppslag): en klasse C-handling med kjent recovery og en klasse B-handling. Alt annet er ukjent. */
+/** Registeret (kun oppslag): en klasse C-, en klasse D- og en klasse B-handling med kjent recovery. Alt annet er ukjent. (Klasse D: WP-T1 fiks-1 B-F1, step-up-porten for D skal være låst av en test.) */
 const registry = {
   get: (toolId: string, action: string) =>
     toolId === "rt_c" && action === "mutate" ? ({ capability_class: "C", rollback_procedure: "sjekk hos leverandøren (klasse C)" } as never)
-      : toolId === "rt_b" && action === "mutate" ? ({ capability_class: "B", rollback_procedure: "sjekk hos leverandøren (klasse B)" } as never)
-        : undefined
+      : toolId === "rt_d" && action === "mutate" ? ({ capability_class: "D", rollback_procedure: "sjekk hos leverandøren (klasse D)" } as never)
+        : toolId === "rt_b" && action === "mutate" ? ({ capability_class: "B", rollback_procedure: "sjekk hos leverandøren (klasse B)" } as never)
+          : undefined
 };
 
 function makeDeps(withFeature: boolean): ApiDeps {
@@ -250,6 +251,16 @@ describe("/tool-ledger/resolve", () => {
     const telegram = await call("/tool-ledger/resolve", "owner-telegram", resolveBody(k));
     expect(telegram).toMatchObject({ status: 403, body: { error: "step_up_required", reason: "step_up_required:channel_telegram_not_allowed" } });
     expect((await rowOf(k))?.status).toBe("unverified");
+  });
+
+  it("KLASSE D (B-F1): en vanlig økt og en ikke-eier-kanal avvises med 403 `step_up_required` og raden er uendret; en signert eier-økt går gjennom (200, `capability_class: D`)", async () => {
+    const k = newKey("d");
+    await seed(k, "unverified", 100, { tool: "rt_d" });
+    expect(await call("/tool-ledger/resolve", "owner-active", resolveBody(k))).toMatchObject({ status: 403, body: { error: "step_up_required", reason: "step_up_required:signed_device_session" } });
+    expect(await call("/tool-ledger/resolve", "owner-telegram", resolveBody(k))).toMatchObject({ status: 403, body: { error: "step_up_required", reason: "step_up_required:channel_telegram_not_allowed" } });
+    expect((await rowOf(k))?.status).toBe("unverified");
+    expect(await call("/tool-ledger/resolve", "owner-signed", resolveBody(k))).toMatchObject({ status: 200, body: { data: { capability_class: "D", to_status: "failed" } } });
+    expect(await rowOf(k)).toMatchObject({ status: "failed", resolution: "not_executed", resolved_by: OWNER });
   });
 
   it("KLASSE C med step-up: `not_executed` gir failed (nøkkelen frigitt) og `executed` gir succeeded; svaret har kun faste felt, og revisjonen bærer merknaden men ikke nøkkelen i klartekst", async () => {

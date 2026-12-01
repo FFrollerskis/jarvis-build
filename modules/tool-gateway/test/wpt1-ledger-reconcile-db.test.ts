@@ -380,7 +380,11 @@ describe("D2: køens `limit` er begrenset i selve funksjonen (uavhengig av ruten
 });
 
 describe("E: eierens avgjørelse (klasse-bevisst)", () => {
-  const classC = (): { g: ToolGateway; t: Counter } => { const t = new Counter(); return { g: gateway([def({}, t), def({ tool_id: "t1b", capability_class: "B" }, t)]), t }; };
+  const classC = (): { g: ToolGateway; t: Counter } => {
+    const t = new Counter();
+    // WP-T1 fiks-1 (B-F1): en klasse D-handling i registeret, slik at step-up-kravet for D er låst av en test (mutanten som fjerner `=== "D"` i `needsStepUp` overlevde før).
+    return { g: gateway([def({}, t), def({ tool_id: "t1b", capability_class: "B" }, t), def({ tool_id: "t1d", capability_class: "D" }, t)]), t };
+  };
 
   it("kun den suverene eieren: ingen port, en port som kaster, eller en annen person gir `owner_required` - og ingenting endres", async () => {
     const { g } = classC();
@@ -435,6 +439,23 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     expect(await resolveLedgerEntry(deps(g), identity, input(b))).toMatchObject({ ok: true, to_status: "failed", capability_class: "B" });
     expect(await resolveLedgerEntry(deps(g), stepped, input(c))).toMatchObject({ ok: true, to_status: "failed", capability_class: "C" });
     expect(await resolveLedgerEntry(deps(g), stepped, input(unknown))).toMatchObject({ ok: true, capability_class: null });
+  });
+
+  it("KLASSE D (B-F1): uten enhetssignert eier-økt avvises avgjørelsen med årsakskode og raden er uendret; med signert økt går den gjennom - `not_executed` frigir nøkkelen, så dette er pakkens viktigste port", async () => {
+    const { g } = classC();
+    const d = newKey(); const dTelegram = newKey();
+    await seed(d, "unverified", 100, { tool: "t1d" });
+    await seed(dTelegram, "reserved", 700, { tool: "t1d" });
+    expect(await resolveLedgerEntry(deps(g), identity, input(d))).toEqual({ ok: false, reason: "step_up_required:signed_device_session" });
+    expect(await resolveLedgerEntry(deps(g), { ...stepped, channel: "telegram" }, input(d))).toEqual({ ok: false, reason: "step_up_required:channel_telegram_not_allowed" });
+    expect(await resolveLedgerEntry(deps(g), { ...stepped, channel: "voice" }, input(dTelegram))).toEqual({ ok: false, reason: "step_up_required:channel_voice_not_allowed" });
+    expect(await resolveLedgerEntry(deps(g), identity, input(dTelegram, { resolution: "executed" }))).toEqual({ ok: false, reason: "step_up_required:signed_device_session" });
+    expect((await rowOf(d))?.status).toBe("unverified");
+    expect((await rowOf(dTelegram))?.status).toBe("reserved");
+    expect(await audit("tool.ledger_resolved", d)).toEqual([]);
+    expect(await resolveLedgerEntry(deps(g), stepped, input(d))).toMatchObject({ ok: true, to_status: "failed", capability_class: "D" });
+    expect(await resolveLedgerEntry(deps(g), stepped, input(dTelegram, { resolution: "executed" }))).toMatchObject({ ok: true, to_status: "succeeded", capability_class: "D" });
+    expect((await audit("tool.ledger_resolved", d))[0]).toMatchObject({ capability_class: "D", payload: { step_up: true } });
   });
 
   it("`executed`: raden blir `succeeded` med avgjørelsen lagret, og en retry med samme nøkkel gir det lagrede resultatet (`deduplicated`) uten ny utførelse; revisjon uten nøkkelen i klartekst", async () => {
