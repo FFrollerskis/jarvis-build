@@ -104,6 +104,9 @@ Uten flagget er provisjoneringen uendret (eieren er alltid den som oppretter). M
 - Idempotent: samme forespørsel igjen endrer ingenting; en annen eier/relasjon mot en eksisterende profil gir `org_profile_mismatch` (409), en ikke-aktiv organisasjon `org_not_active` (409). En eksisterende tenant kan aldri gjøres ekstern
   ved provisjonering.
 - Rute-kropp: nøklene heter `tenant_owner`/`legal` (aldri `person_id`/`owner_person_id` på toppnivå: identitet kommer aldri fra kroppen). `null` er ikke «utelatt» - det avvises.
+- **Fritekst skannes (WP-SEC2 K7e) - atferdsendring KUN i MC-grenen (flagg PÅ):** navn, visningsnavn, juridisk navn og registreringsnummer er eierens fritekst som lagres (`organizations`, `people`). Ser en av dem ut som en hemmelighet
+  (plattformens ene skanner, `scanForSecrets`), AVVISES forespørselen FØR noe skrives: `name_invalid` (navn), `tenant_owner_invalid` (visningsnavn) eller `legal_identity_invalid` (juridisk navn/registreringsnummer). Feilmeldingen nevner feltet,
+  aldri teksten. Verdien lagres aldri delvis eller stille redigert. Gir skanneren et falskt positivt (et navn som ligner en nøkkel), oppgi en annen skrivemåte. Med flagget AV er forhåndsvisningen og skrivingene nøyaktig main sine (ingen skanning).
 
 ## 7. Utrulling AV -> PÅ (steg for steg)
 
@@ -176,11 +179,14 @@ Alt er **forover-only og expand-only** (ingen `DROP`-, `RENAME`-, `TRUNCATE`- el
 - **Fail closed:** ukjent status/tilstand/rolle gir aldri mer tilgang; skriveporten og oppstartsvakten feiler lukket; en ukjent tilstand har ingen kapabiliteter.
 - **Backup/restore (to feil funnet og rettet av denne pakken):** (1) `BackupService.restore` sendte `text[]`-kolonner som JSON-tekst («[]») og stoppet hele restoren med `malformed array literal` så snart `person_tenants.org_roles` fantes
   (gjelder også flagg AV, siden migrasjonen alltid anvendes); (2) `SET session_replication_role = replica` lekket til pool-forbindelsen etter restoren (alle triggere, også vaktene, var avslått for senere spørringer) - nå `SET LOCAL`.
+- **Fritekst lagres aldri rå (WP-SEC2 K7e):** `status_reason` (medlemskap) og hendelsens `reason`/`evidence_ref` (livssyklus) er eierens fritekst og lagres via `clipRedacted` (skann FØRST, kutt etterpå; maks 500 tegn for årsak og 200 for `evidence_ref`),
+  så en hemmelighetslignende verdi ligger aldri rå i databasen. Revisjonsradene bærer ingen årsakstekst (kun tilstandspar og id-er). Navn og juridisk identitet avvises i stedet for å redigeres (§6). De seks (fil, tabell)-parene som skriver fritekst er
+  klassifisert i `modules/core/test/fixtures/secret-sink-baseline.json` (fire `verified`, to `safe`), og `wpsec2-sink-guard` feller en ny, uklassifisert skriving.
 - **Ingen personnavn, selskapsnavn eller kontaktdata** i kode, tester, fixtures eller dokumenter (generiske betegnelser og oppdiktede id-er).
 
 ## 12. Mutanter
 
-**91 mutanter, 91 drepet, 0 overlevende** (krav: minst 40). Hver mutant er én endring av produksjonskode eller migrasjons-SQL (feil rolle/grense/vindu, fail-open, fjernet vakt, byttet operator, fjernet bekreftelse ...) som anvendes alene i arbeidstreet,
+**101 mutanter, 101 drepet, 0 overlevende** (krav: minst 40; hele katalogen kjørt på nytt mot det sammenflettede treet etter WP-SEC2, WP-T1 og WP-MCE0). Hver mutant er én endring av produksjonskode eller migrasjons-SQL (feil rolle/grense/vindu, fail-open, fjernet vakt, byttet operator, fjernet bekreftelse ...) som anvendes alene i arbeidstreet,
 kjøres mot de målrettede testene (`--bail=1`) og rulles tilbake uansett utfall; «drept» = minst én test feiler. Basislinjen (uendret kode) er grønn for alle testfilene som brukes. Driveren og katalogen (`mutate.mjs`, `mutants.mjs`) ligger i byggerens notater
 (`/tmp/pg-home/mc2-notes/`), ikke i repoet: den skriver til kildefiler og skal aldri kunne kjøres ved en feil.
 
@@ -192,13 +198,14 @@ kjøres mot de målrettede testene (`--bail=1`) og rulles tilbake uansett utfall
 | medlemskapstjeneste M01-M06 | 6 | siste eier kan fjernes (to varianter), suspendert eier teller, samme roller = endring, samme status, aktør ikke kontrollert | `wpmc2-membership-service` |
 | org-profil P01-P02 | 2 | feil relasjon i oppstartsvakten, bakfylling uten admin-krav | `wpmc2-org-profile` |
 | provisjonering V01-V10 | 10 | vakten fjernet, flagg default PÅ, MC-input uten flagg, initiator medlem av ekstern, relasjon alltid eier-kontrollert, replay-logikk, `ON CONFLICT` med mål (RLS), gjentakelse mot suspendert org, eksisterende tenant gjort ekstern, eierhandlinger byttet | `wpmc2-provisioning` |
+| fritekst (WP-SEC2 K7e) K01-K10 | 10 | navn, visningsnavn, juridisk navn og registreringsnummer skannes ikke (fire varianter), skanneren feller aldri, feilen ekkoer teksten, `status_reason` / hendelsens `reason` / `evidence_ref` lagres rå (bare kuttet, ikke skannet), hendelsesårsak uten kutt og redigering | `wpmc2-provisioning`, `wpmc2-membership-service`, `wpmc2-org-lifecycle` |
 | skriveport i ToolGateway G01-G05 | 5 | kun klasse D nektes, unntak fjernet, kastet port tillater, nektelse ignorert, lesing nektes i stedet for skriving | `wpmc2-org-write-gate` |
 | api A01-A13 | 13 | MC-felt alltid tillatt, `null` som utelatt, vaktfeil ikke 409, owner_tenants ikke gitt til vakten, oppstartsvakt fjernet, flagg invertert, identitet uten membershipV2, karens attesterbar i CLI, feil `--confirm` (to), duplikate flagg, MC-flagg uten flagget, backfill uten typet bekreftelse | `wpmc2-provision-route-cli`, `wpmc2-startup-wiring`, `wpmc2-org-admin-cli` |
 | backup/restore B01-B02 | 2 | `SET` i stedet for `SET LOCAL`, arrays som JSON-tekst | `wpmc2-backup-restore` |
 | migrasjon 160/161 S01-S14 | 14 | ulovlig par i events-CHECK og org-vakt, epoke ikke økt / direkte skrivbar, events kan oppdateres, uten FORCE RLS, UPDATE-grant, INSERT-grant, relasjon uforanderlighet av, policy `USING (true)`, bakfylling gjetter eier / personlige tenants / ekstern / overskriver eier | `wpmc2-schema`, `wpmc2-migration` |
 
 Første kjøring drepte 89 av 91; de to overlevende var **testhull** (ikke ekvivalente) og er rettet med nye tester, deretter drept: **V06** (en ny profil på en tenant fra eldre kode skal revideres som `tenant.business_provisioned`, ikke `_replayed`)
-og **S01** (hendelsestabellens CHECK mot ALLE 36 par - `archived>active` slapp inn fordi bare tre ulovlige par var testet). Ingen mutant er ekvivalent.
+og **S01** (hendelsestabellens CHECK mot ALLE 36 par - `archived>active` slapp inn fordi bare tre ulovlige par var testet). Ingen mutant er ekvivalent. K01-K10 (fritekst) ble alle drept ved første kjøring av de tre testene som WP-SEC2 K7e la til.
 
 ## 13. Kjente begrensninger, gjeld og NOT VERIFIED
 
@@ -212,8 +219,8 @@ og **S01** (hendelsestabellens CHECK mot ALLE 36 par - `archived>active` slapp i
 - **Roller og grenser har ingen atferd** (WP-MC7: `authority_policies`); `security_tier` har ingen verdier; `business_units` er tom og ubrukt; `budgets` er DEFERRED til MC10.
 - **Eierskapsoverdragelse** (`external` <-> `owner_controlled`) er ikke bygget som funksjon, kun beskyttet (trigger + revisjon).
 - **Bakfyllingens eier-gjetting:** tenants uten nøyaktig én aktiv `owner` får uavklart eier og må avklares av eieren (§7 trinn 3).
-- **Program-indeksen** (`config/program`) er ikke oppdatert med de nye filene/tabellene (eies av program-governance-pakken; forslag i sluttrapporten). `program-index-fix1-sql.test.ts` pinner nå 184 tabeller (182 + 2).
-- **Samtidige pakker:** pinnede tall som MC8a-baselinen (tak 27) og tabelltellingen (184) endres av hver pakke som legger til tabeller; slå dem sammen ved merge.
+- **Program-indeksen** (`config/program`) er ikke oppdatert med de nye filene/tabellene (eies av program-governance-pakken; forslag i sluttrapporten). `program-index-fix1-sql.test.ts` pinner IKKE lenger et eksakt tabelltall (kun 182 tabeller til og med migrasjon 148, og minst 182 totalt), så de to nye tabellene (`org_lifecycle_events`, `business_units`) krever ingen endring der.
+- **Samtidige pakker:** pinnede tall som MC8a-baselinen (tak 27) endres av hver pakke som legger til tabeller eller tenant-først-indekser; slå dem sammen ved merge. Pin aldri eksakte tabelltall.
 
 ## 14. Referanser
 

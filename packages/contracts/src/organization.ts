@@ -264,7 +264,7 @@ export function membershipUsabilityFromWindow(status: string, started: boolean, 
 
 /**
  * Lukket rollevokabular (HF3 §10.1/D-MC-21). Alle står i datamodellen (CHECK i databasen), men KUN `ORG_ROLES_DAY1_ACTIVE` kan tildeles nå: Owner, Viewer/Auditor og systemrollen. De seks øvrige er modellert og aktiveres
- * (kode, ikke migrasjon) når det er reelt behov. INGEN rolle har atferd i MC-2: autoritetsreglene (hva en rolle får lov til) er WP-MC7.
+ * (kode, ikke migrasjon) i en senere pakke, når behovet oppstår. INGEN rolle har atferd i MC-2: autoritetsreglene (hva en rolle får lov til) er WP-MC7.
  */
 export const ORG_ROLES = ["owner", "viewer_auditor", "system", "admin", "finance", "marketing", "developer", "support", "operator"] as const;
 export type OrgRole = (typeof ORG_ROLES)[number];
