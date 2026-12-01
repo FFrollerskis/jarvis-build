@@ -120,3 +120,47 @@ describe("B-M6: delte kopier og standardverdier (RB-E1, RB-Q3)", () => {
     expect(a.closure_requirements).not.toBe(api.CLOSURE_REQUIREMENTS);
   });
 });
+
+describe("mutant-triage: deepFreeze fryser vanlige objekter og lister dypt, og beroerer ikke Map/Set/RegExp/Date, funksjoner eller tilgangsmetoder", () => {
+  it("nestede objekter, lister og symbolnoekler fryses; samme referanse returneres; primitiver og null er uendret", () => {
+    const sym = Symbol("s");
+    const input = { a: { b: [{ c: 1 }, [2]] }, [sym]: { d: 1 } };
+    const out = api.deepFreeze(input);
+    expect(out).toBe(input);
+    for (const part of [input, input.a, input.a.b, input.a.b[0], input.a.b[1], input[sym]]) expect(Object.isFrozen(part)).toBe(true);
+    expect(api.deepFreeze(5)).toBe(5);
+    expect(api.deepFreeze(null)).toBeNull();
+    expect(api.deepFreeze("x")).toBe("x");
+    expect(api.deepFreeze(undefined)).toBeUndefined();
+  });
+
+  it("Map, Set, RegExp og Date beroeres ikke (de kan ikke fryses i praksis), heller ikke naar de ligger inni et frosset objekt", () => {
+    for (const special of [new Map([["k", { v: 1 }]]), new Set([{ v: 1 }]), /x/u, new Date(0)]) {
+      const holder = api.deepFreeze({ special });
+      expect(Object.isFrozen(holder)).toBe(true);
+      expect(Object.isFrozen(special), special.constructor.name).toBe(false);
+      expect(api.deepFreeze(special)).toBe(special);
+      expect(Object.isFrozen(special), special.constructor.name).toBe(false);
+    }
+    const map = new Map<string, number>();
+    api.deepFreeze(map);
+    map.set("ok", 1);
+    expect(map.get("ok")).toBe(1);
+  });
+
+  it("sykler gir ingen uendelig rekursjon, funksjoner fryses ikke, og en tilgangsmetode kalles aldri", () => {
+    const cyclic: { self?: unknown; list: unknown[] } = { list: [] };
+    cyclic.self = cyclic;
+    cyclic.list.push(cyclic);
+    expect(() => api.deepFreeze(cyclic)).not.toThrow();
+    expect(Object.isFrozen(cyclic)).toBe(true);
+    const fn = (): number => 1;
+    const holder = api.deepFreeze({ fn });
+    expect(Object.isFrozen(holder)).toBe(true);
+    expect(Object.isFrozen(fn)).toBe(false);
+    let calls = 0;
+    const withGetter = Object.defineProperty({}, "lazy", { get: () => ((calls += 1), { inner: 1 }), enumerable: true });
+    api.deepFreeze(withGetter);
+    expect(calls).toBe(0);
+  });
+});

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { evaluatePublication, eligibleScopes, parseExpertPack } from "../src/publication-gate.ts";
+import { evaluatePublication, eligibleScopes } from "../src/publication-gate.ts";
 import { audienceFor, itemScopeBelowAudience, analyzeProvenance, deriveMaxPackScope, packScopeAllowed, taintOfSource } from "../src/provenance.ts";
 import { audienceOfContext, exportPack, filterPackByRights } from "../src/export-filter.ts";
 import { ExpertPackSchema, SourceSchema, type ExpertPack } from "../src/pack-schema.ts";
 import { LanguageSchema, assertValidNow, isoToMs, locatorIssue } from "../src/primitives.ts";
-import { RIGHTS_PURPOSES, SourceRightsSchema, evaluateSourceRights, exportDenied, isLicenseExpired, isReviewOverdue, retentionPolicyOf, shareCeilingOfRights, type RightsPurpose } from "../src/rights.ts";
+import { RIGHTS_PURPOSES, SourceRightsSchema, evaluateSourceRights, exportDenied, isLicenseExpired, isReviewOverdue, retentionPolicyOf, shareCeilingOfRights } from "../src/rights.ts";
 import { PACK_SCOPES, type PackScope } from "../src/scope.ts";
 import { catalogFromEntries, validateToolRequirements, type CapabilityCatalog } from "../src/tool-requirements.ts";
 import { GLOBAL_SCOPE, NOW, claim, companyScope, empireScope, empireSharedSource, internalSource, licensedSource, minimalPack, prng, privateScope, publicSource, rights, validPack, type Raw } from "./fixtures.ts";

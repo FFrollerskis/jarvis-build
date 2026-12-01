@@ -18,6 +18,7 @@ import {
   FRESHNESS_EVENTS,
   FRESHNESS_STATES,
   FRESHNESS_TRANSITIONS,
+  FreshnessSnapshotSchema,
   MAX_FRESHNESS_WINDOW_DAYS,
   assessFreshness,
   evaluateFreshness,
@@ -157,6 +158,16 @@ describe("B-M3 freshness: ugyldig input er aldri fersk/tillatt", () => {
     expect(evaluateFreshness(fr({ last_verified_at: iso(NOW.getTime() - day), window_days: 1 }), NOW)).toBe("fresh");
     expect(evaluateFreshness(fr({ last_verified_at: iso(NOW.getTime() - day - 1), window_days: 1 }), NOW)).toBe("stale");
     expect(MAX_FRESHNESS_WINDOW_DAYS).toBe(3650);
+  });
+
+  it("mutant-triage: skjemaet avgrenser last_verified_at til 64 tegn (64 gyldig, 65 avvist) og window_days til 1..3650 (0, 3651, NaN avvist)", () => {
+    const base = { recalled: false, last_verified_at: iso(NOW.getTime() - day), window_days: 30, monitor_failed: false, source_changed_since_verified: false };
+    expect(FreshnessSnapshotSchema.safeParse({ ...base, last_verified_at: "x".repeat(64) }).success).toBe(true);
+    expect(FreshnessSnapshotSchema.safeParse({ ...base, last_verified_at: "x".repeat(65) }).success).toBe(false);
+    expect(FreshnessSnapshotSchema.safeParse({ ...base, last_verified_at: null }).success).toBe(true);
+    for (const [days, ok] of [[1, true], [3650, true], [0, false], [0.5, false], [3651, false], [Number.NaN, false], [Number.POSITIVE_INFINITY, false]] as const) {
+      expect(FreshnessSnapshotSchema.safeParse({ ...base, window_days: days }).success, String(days)).toBe(ok);
+    }
   });
 });
 
@@ -620,6 +631,25 @@ describe("B-M5 recall: planleggeren feiler lukket", () => {
     expect([...CLOSURE_REQUIREMENTS]).toEqual(saved);
     expect(Object.isFrozen(CLOSURE_REQUIREMENTS)).toBe(true);
     expect(() => (CLOSURE_REQUIREMENTS as unknown as string[]).push("x")).toThrow(TypeError);
+  });
+
+  it("mutant-triage: prioritetsrekkefoelgen er kritisk foer hoey foer normal UAVHENGIG av score (en kritisk rad med lav score staar foran en hoey rad med hoey score)", () => {
+    const t = target({ recalled_at: iso(NOW.getTime() - 3600_000) });
+    const crit = event("e-crit", { risk_class: "low", kind: "output", at: iso(NOW.getTime() - 1800_000) }); // etter recall: kritisk, lav score
+    const high = event("e-high", { risk_class: "high", kind: "decision", at: iso(NOW.getTime() - 7200_000) }); // foer recall: hoey, hoeyere score
+    const normal = event("e-normal", { risk_class: "low", kind: "output", at: iso(NOW.getTime() - 7200_000) });
+    const p = plan([normal, high, crit], t);
+    expect(p.impacted.map((r) => [r.event_id, r.priority])).toEqual([
+      ["e-crit", "critical"],
+      ["e-high", "high"],
+      ["e-normal", "normal"]
+    ]);
+    expect(p.impacted[0]!.impact_score).toBeLessThan(p.impacted[1]!.impact_score);
+    // Selskapsvarselet bruker samme rangering: kritisk selskap foer hoeyt selskap, uavhengig av selskapsreferansen.
+    const a = event("a1", { company_ref: "company:aaa", risk_class: "high", kind: "decision", at: iso(NOW.getTime() - 7200_000) });
+    const z = event("z1", { company_ref: "company:zzz", risk_class: "low", kind: "output", at: iso(NOW.getTime() - 1800_000) });
+    const notify = plan([a, z], t).actions.filter((x) => x.kind === "notify_owner").map((x) => (x as { company_ref: string | null; max_priority: string }).company_ref);
+    expect(notify).toEqual(["company:zzz", "company:aaa"]);
   });
 });
 

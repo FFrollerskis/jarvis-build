@@ -233,3 +233,17 @@ describe("A-M4(d): typenivaaet - merkelappen og plassene (tsc verifiserer @ts-ex
     expect([bundle, wrongSlot, wrongParts, wrongContext, wrongExpertise]).toHaveLength(5);
   });
 });
+
+describe("mutant-triage: en pakke pakket inn i en JSON-STRENG avsloeres ogsaa naar noeklene er escapet (unicode-escape) og strengen er nestet flere ganger", () => {
+  // `c` skrevet som tegnene backslash-u-0063 (ikke som escape i kilden): byggeren velger kodingen, saa dekoding maa skje foer noekkelen leses.
+  const escapedKeyObject = `{"${"\\"}u0063laim_id":"x"}`;
+  it("JSON-streng som inneholder et objekt med unicode-escapet pakkenoekkel gir treff, ogsaa tre lag dypt; en vanlig JSON-streng og tall/bool gir ikke treff", () => {
+    expect(containsPackContent(JSON.stringify(escapedKeyObject))).toBe(true);
+    expect(containsPackContent(JSON.stringify(JSON.stringify(JSON.stringify(escapedKeyObject))))).toBe(true);
+    expect(containsPackContent([JSON.stringify(escapedKeyObject)])).toBe(true);
+    expect(containsPackContent({ wrapper: JSON.stringify(escapedKeyObject) })).toBe(true);
+    // Uten dekoding er den escapede noekkelen ikke et treff, og vanlig tekst er det ikke heller.
+    expect(containsPackContent(escapedKeyObject)).toBe(true); // et JSON-objekt: dekodes som objekt
+    for (const benign of ['"hello world"', "123", "true", "null", '"claim"', '"{}"', '"[]"', "\"\"", '"', "{", "[x", '"{\\"a\\":1}"']) expect(containsPackContent(benign), benign).toBe(false);
+  });
+});

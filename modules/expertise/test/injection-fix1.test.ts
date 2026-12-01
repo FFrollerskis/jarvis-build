@@ -349,3 +349,29 @@ describe("A-M2 (injeksjonsporten): ugyldig `now` kaster RangeError(invalid_now) 
     expect(() => compileDraftPack(validPack(), { now: "2026-01-01" as never })).toThrow(new RangeError("invalid_now"));
   });
 });
+
+describe("mutant-triage: tabellene over usynlige tegn, mellomrom og linjeskille er fullstendige (hver kodepunkt-oppfoering er festet)", () => {
+  it("hvert C0/C1-kontrolltegn i omraadene (inkludert NUL, kantene 0x08/0x0e/0x1f/0x7f/0x9f) fjernes og telles; tab og linjeskift beholdes", () => {
+    for (const code of [0x0000, 0x0001, 0x0008, 0x000e, 0x001f, 0x007f, 0x0080, 0x0084, 0x0086, 0x009f]) {
+      expect(stripInvisible(`a${cp(code)}b`), `remove U+${code.toString(16)}`).toEqual({ text: "ab", removed: 1 });
+      expect(stripInvisible(`a${cp(code)}b`, "space"), `space U+${code.toString(16)}`).toEqual({ text: "a b", removed: 1 });
+    }
+    // Rett utenfor omraadene og de tillatte styretegnene fjernes ikke.
+    expect(stripInvisible(`a${cp(0x0009)}b`)).toEqual({ text: `a${cp(0x0009)}b`, removed: 0 });
+    expect(stripInvisible("a\nb")).toEqual({ text: "a\nb", removed: 0 });
+    expect(stripInvisible(`a${cp(0x0020)}b${cp(0x00a1)}`)).toEqual({ text: `a b${cp(0x00a1)}`, removed: 0 });
+    expect(stripInvisible(`a${cp(0x0021)}b`)).toEqual({ text: "a!b", removed: 0 });
+  });
+
+  it("hvert mellomrom-lignende kodepunkt blir ETT vanlig mellomrom (aldri fjernet, aldri talt), i begge modi", () => {
+    const spaceLike = [0x000b, 0x000c, 0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x202f, 0x205f, 0x3000];
+    for (const code of spaceLike) {
+      for (const mode of ["remove", "space"] as const) expect(stripInvisible(`a${cp(code)}b`, mode), `U+${code.toString(16)} ${mode}`).toEqual({ text: "a b", removed: 0 });
+    }
+  });
+
+  it("linjeskille (NEL, LS, PS) blir linjeskift, og CRLF/CR blir ett linjeskift", () => {
+    for (const code of [0x0085, 0x2028, 0x2029]) expect(stripInvisible(`a${cp(code)}b`), `U+${code.toString(16)}`).toEqual({ text: "a\nb", removed: 0 });
+    expect(stripInvisible("a\r\nb\rc")).toEqual({ text: "a\nb\nc", removed: 0 });
+  });
+});

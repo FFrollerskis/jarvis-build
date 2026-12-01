@@ -71,7 +71,8 @@ export function containsPackContent(value: unknown): boolean {
   const visitText = (text: string): boolean => {
     if (textLooksLikePack(text)) return true;
     const trimmed = text.trim();
-    if (trimmed.length > 1 && (trimmed[0] === "{" || trimmed[0] === "[")) {
+    // Objekt, liste ELLER en JSON-streng (en pakke pakket inn i en streng: escapede noekler som `claim_id` leses foerst naar strengen er dekodet).
+    if (trimmed.length > 1 && (trimmed[0] === "{" || trimmed[0] === "[" || trimmed[0] === '"')) {
       try {
         stack.push(JSON.parse(trimmed) as unknown);
       } catch {
