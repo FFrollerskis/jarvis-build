@@ -11,7 +11,7 @@ import { GithubTransport, type ToolInvocationContext } from "@jarvis/tool-gatewa
  * Fiks-runde 1 (B-L3) la oppslaget inn for ALLE kall, også med flagget AV; reviewer fant at 5 av 9 scenarier avvek fra main (N-2).
  *
  * Fixturen (`fixtures/wpauth2a-github-create-pr-main-baseline.json`) er generert fra den EKTE transporten i en REN kopi av `origin/main` (samme scenariokode, kjørt der). Regenerering (kun ved bevisst ny main; scenariosettet i
- * denne filen er KILDEN): (1) `git archive origin/main | tar -x -C <ny katalog>` og lenk `node_modules` (rot og `modules/tool-gateway`) til dette treets; (2) kopier DENNE filen UENDRET til
+ * denne filen er KILDEN): (1) `git archive origin/main | tar -x -C <ny katalog>`, lenk rot-`node_modules` til dette treets og kopier hver pakkes `node_modules` med `cp -a` (relative lenker, så `@jarvis/*` peker på kopiens egne kilder; en lenke til hele `modules/tool-gateway/node_modules` er ikke nok, `modules/core` trenger sin `pg`); (2) kopier DENNE filen UENDRET til
  * `modules/tool-gateway/test/` i kopien (den bruker kun API som finnes på main; typen `ToolInvocationContext` er kun en type); (3) kjør den der med `AUTH2A_WRITE_BASELINE=1 AUTH2A_BASE_SHA=<sha>` (generatortesten nederst skriver
  * fixturen, og sammenligningstestene hoppes da over). ALDRI generer fra et tre som inneholder klasse C-pipelinen: det ville kodet den nye atferden som «main» (generatormodusen feiler HØYT i CI og i et slikt tre, A-I8).
  */
