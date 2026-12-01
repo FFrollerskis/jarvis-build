@@ -126,6 +126,8 @@ Alle hendelser går til eksisterende `audit_events` (append-only). Typene er lå
 
 `subject_ref` er de første 32 heksadesimale tegnene av SHA-256 over `issuer`, linjeskift og `subject`: nok til å korrelere rader, ikke til å gjenfinne subject. Revisjonen inneholder aldri tokens, `code`, `code_verifier`, `state`, binding-cookie, svarkropper fra IdP-en, rå subject eller e-post. Personvern: tabellene og retensjonen står i `docs/security/PROCESSING_INVENTORY.md`; IdP-leverandørens region, databehandleravtale og retensjon er IKKE VERIFISERT og er en eierhandling (§11).
 
+Innloggingsforsøk (`oidc_login_attempts`): `state` og binding-hemmeligheten lagres KUN som SHA-256; `nonce` og `code_verifier` lagres derimot rått, fordi de trengs ved callback (nonce sammenlignes med id_token, verifieren sendes til tokenendepunktet). De hører til ETT forsøk, har TTL på høyst 15 minutter (`JARVIS_OIDC_ATTEMPT_TTL_SECONDS`, standard 300 s), brukes én gang og ryddes etter en time. En rad er verdiløs uten `code` fra IdP-en og riktig binding-cookie i samme nettleser. Tabellen inneholder ingen persondata og ingen tokens.
+
 Spørringer til drift (kjøres som databaseadministrator; tabellen er låst av en test som kjører dem mot en ekte, migrert database):
 
 ```sql
@@ -252,6 +254,34 @@ Avvisninger fra koblingsruten (`audit_events.type = 'idp_link_denied'`, `reason`
 - `NOT_VERIFIED` mot en ekte IdP: konformitetssuiten kan kjøres mot en ekte utsteder (miljøvariablene `JARVIS_OIDC_CONFORMANCE_ISSUER`, `JARVIS_OIDC_CONFORMANCE_CLIENT_ID` og `JARVIS_OIDC_CONFORMANCE_REDIRECT_URI`), men er ikke kjørt. Standardtabellen for `acr`/`amr` er ikke verifisert mot noen konkret IdP.
 - `DEFERRED`: sesjonsutstedelse og org-bytte (MC3), passkey/WebAuthn (MC1b), hendelsesplanen (MC13a), `end_session`/utlogging mot IdP-en, en egen IdP som compose-profil, innlogging-via-kobling (kobling skjer kun fra en signert eier-økt).
 - Oppslag av kobling uten tenant-kontekst går via tenant-katalogen (en RLS-skopet spørring per tenant i én transaksjon, tak 1000 tenanter), fordi skjemaklassifiseringen (MC8a) fryser listen over SECURITY DEFINER-tilgang. En plattform-rolle (MC-5a) kan erstatte den.
-- En kobling slettes ikke ved personsletting; revokert = tombstone. Hvordan sletting av en person skal behandle IdP-koblinger er et åpent spørsmål.
+- En revokert kobling beholdes som tombstone så lenge medlemskapet finnes; fjernes medlemskapet (eller tenanten), fjernes koblingen med det (`ON DELETE CASCADE`). Hvordan en personsletting (erasure) skal behandle IdP-koblinger utover dette er et åpent spørsmål.
 - Eierhandlinger (ingen kan gjøres av koden): registrer klienten hos IdP-en (§8 pkt 1), bestem mappingen (§4), sett variablene og slå på flagget, koble første person (§5), avklar IdP-leverandørens region, databehandleravtale og retensjon, og kjør konformitetssuiten mot den ekte utstederen.
 - Testen av hele flyten er lokal: fake IdP på loopback, ekte embedded Postgres, ekte HTTP-ruter. Ingenting er kjørt på NAS.
+
+## 12. Administrert eller selvhostet IdP, selvhosting-gate og IdP-exit (K11)
+
+Adapteren er leverandørnøytral: den snakker standard OIDC mot en utsteder (`JARVIS_OIDC_ISSUER`) og vet ikke om IdP-en er en administrert tjeneste eller selvhostet. Ingen leverandør er valgt og ingen IdP-tjeneste ligger i compose (`NOT_BUILT`). Leverandørvalget er en driftsbeslutning, ikke en kjerneavhengighet (`CORE_DEPENDENCY_DECISION_REQUIRED=false`): koblingene og authority er Jarvis-eide, så en IdP kan byttes uten tap av identitet.
+
+| Alternativ | Passer når | Eierens ansvar |
+|---|---|---|
+| Administrert IdP | du vil slippe å drifte en identitetstjeneste | databehandleravtale, region, tilgjengelighet og kostnad; et IdP-avbrudd rammer kun NYE innlogginger (§7) |
+| Selvhostet IdP | du krever full kontroll og dataplassering | hele selvhosting-gaten under: IdP-en er da en kritisk driftsavhengighet |
+
+Selvhosting-gate (alle punkter MÅ være oppfylt og dokumentert FØR en selvhostet IdP tas i bruk; `NOT_VERIFIED`):
+
+1. Backup og restore: daglig sikkerhetskopi av IdP-ens database og konfigurasjon, og en restore som er PRØVD på et tomt miljø (ikke bare antatt).
+2. Masternøkkel: IdP-ens hovednøkkel er sikkerhetskopiert atskilt fra databasen og kan gjenopprettes uten IdP-en selv (en tapt nøkkel gir tapte legitimasjoner).
+3. Monitorering: tilgjengelighet (helsesjekk mot discovery-adressen), sertifikatutløp, diskplass og feilrate, med varsling til eieren.
+4. Patching: kjent oppdateringsrytme for IdP-en og avhengighetene, med testet tilbakerulling; imaget festes til en digest (aldri `latest`).
+5. Kapasitet: dimensjonert for innloggingstoppen; Jarvis henter høyst én JWKS per 30 sekunder (§3) og discovery høyst én gang i timen.
+6. Isolasjon: IdP-en når kun de nødvendige portene mot Jarvis' kontrollplan (brannmurregler), og kontrollplanen når IdP-en kun over https mot den konfigurerte verten.
+
+`ID4` (image-digest for en IdP-tjeneste i compose) er `DEFERRED`: det finnes ingen verifiserbar digest uten nettverk og uten et valgt produkt, og adapteren er leverandørnøytral. Digest-festing og compose-profil hører til en egen byggeordre etter at eieren har valgt produkt.
+
+IdP-exit (bytte IdP; ingen data tapt fordi koblingene er Jarvis-eide):
+
+1. Registrer en ny klient hos den nye IdP-en (§8 pkt 1) og avgjør ny `acr`/`amr`-mapping (§4).
+2. Bytt `JARVIS_OIDC_ISSUER` og `JARVIS_OIDC_CLIENT_ID` (og eventuelt redirect-URI-er) i `.env` og start api på nytt. De gamle koblingene ligger fortsatt i databasen, men gir aldri innlogging mot den nye utstederen: en kobling gjelder kun sin egen `issuer`.
+3. Koble hver person på nytt mot den nye utstederen (§5): `preview` (sammenlign `subject_ref`), deretter `link`. Samme person kan ha koblinger mot flere utstedere samtidig.
+4. Verifiser innloggingen per person (§8 pkt 6), og revoker de gamle koblingene (`revoke`) når overgangen er ferdig.
+5. Rollback: sett tilbake de gamle verdiene i `.env` og start api på nytt; ingenting er slettet.

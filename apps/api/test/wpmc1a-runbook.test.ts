@@ -40,9 +40,9 @@ const linkService = read("modules/core/src/services/idp-link-service.ts");
 const attemptStore = read("modules/core/src/services/oidc-attempt-store.ts");
 const clientSrc = read("packages/provider-adapters/src/oidc/client.ts");
 
-describe("struktur: seksjonene 0-11 finnes i rekkefølge", () => {
-  it("overskriftene `## 0.` til `## 11.` står i stigende rekkefølge", () => {
-    const positions = Array.from({ length: 12 }, (_, i) => RUNBOOK.search(new RegExp(`^## ${i}\\. `, "m")));
+describe("struktur: seksjonene 0-12 finnes i rekkefølge", () => {
+  it("overskriftene `## 0.` til `## 12.` står i stigende rekkefølge", () => {
+    const positions = Array.from({ length: 13 }, (_, i) => RUNBOOK.search(new RegExp(`^## ${i}\\. `, "m")));
     for (const [i, position] of positions.entries()) expect(position, `seksjon ${i}`).toBeGreaterThanOrEqual(0);
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
   });
@@ -291,6 +291,59 @@ describe("F: utrullingsrekkefølgen er bindende, og dokumentene peker på runboo
     expect(read(".env.example")).toContain(RUNBOOK_PATH);
     expect(read("docs/security/PROCESSING_INVENTORY.md")).toContain(RUNBOOK_PATH);
     expect(wiring).toContain(RUNBOOK_PATH);
+  });
+});
+
+describe("H: selvhosting-gate, IdP-exit og dataminimering i forsøkstabellen (K11)", () => {
+  const sec = section(/^## 12\. /m, undefined);
+  const ordered = (text: string, markers: string[]): void => {
+    const at = markers.map((m) => text.indexOf(m));
+    for (const [i, position] of at.entries()) expect(position, markers[i]).toBeGreaterThanOrEqual(0);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+  };
+
+  it("selvhosting-gaten har seks punkter i fast rekkefølge (backup/restore, masternøkkel, monitorering, patching, kapasitet, isolasjon), og en restore må være PRØVD", () => {
+    ordered(sec, ["1. Backup og restore:", "2. Masternøkkel:", "3. Monitorering:", "4. Patching:", "5. Kapasitet:", "6. Isolasjon:"]);
+    expect(sec).toContain("en restore som er PRØVD på et tomt miljø");
+    expect(sec).toContain("imaget festes til en digest (aldri `latest`)");
+    expect(sec).toContain("`NOT_VERIFIED`");
+  });
+
+  it("ID4 (image-digest for en IdP-tjeneste i compose) er DEFERRED, og ingen IdP-tjeneste finnes i compose eller i adapteren", () => {
+    expect(sec).toContain("`ID4` (image-digest for en IdP-tjeneste i compose) er `DEFERRED`");
+    expect(sec).toContain("ingen IdP-tjeneste ligger i compose (`NOT_BUILT`)");
+    const compose = read("infra/local/docker-compose.yml");
+    for (const vendor of ["zitadel", "keycloak", "authentik", "authelia", "dex"]) expect(compose.toLowerCase(), vendor).not.toMatch(new RegExp(`\\b${vendor}\\b`));
+    const adapterSources = ["client.ts", "discovery.ts", "jwks.ts", "http.ts", "id-token.ts"].map((f) => read(`packages/provider-adapters/src/oidc/${f}`).toLowerCase()).join("\n");
+    for (const vendor of ["zitadel", "keycloak", "authentik", "auth0", "okta"]) expect(adapterSources, vendor).not.toContain(vendor);
+  });
+
+  it("IdP-exit: fem steg i fast rekkefølge, og påstandene stemmer med koden (kobling gjelder kun sin issuer; samme person kan ha flere utstedere; JWKS maks hvert 30. sekund)", () => {
+    ordered(sec, ["1. Registrer en ny klient", "2. Bytt `JARVIS_OIDC_ISSUER`", "3. Koble hver person på nytt", "4. Verifiser innloggingen per person", "5. Rollback:"]);
+    expect(clientSrc).toContain("jwksMinRefreshIntervalMs: 30_000");
+    expect(sec).toContain("høyst én JWKS per 30 sekunder");
+    const migration = read("modules/core/src/db/migrations/170_identity_provider_links.sql");
+    expect(migration).toContain("UNIQUE (issuer, subject)");
+    expect(migration).not.toMatch(/UNIQUE \(person_id|UNIQUE \(tenant_id, person_id/);
+    expect(sec).toContain("en kobling gjelder kun sin egen `issuer`");
+  });
+
+  it("forsøkstabellen: state og binding lagres kun som SHA-256, nonce og code_verifier rått (og det står i runbooken), og koblinger fjernes med medlemskapet (ON DELETE CASCADE)", () => {
+    const migration = read("modules/core/src/db/migrations/171_oidc_login_attempts.sql");
+    expect(migration).toMatch(/state_hash\s+text NOT NULL CHECK \(state_hash ~ '\^\[0-9a-f\]\{64\}\$'\)/);
+    expect(migration).toMatch(/binding_hash\s+text NOT NULL CHECK \(binding_hash ~ '\^\[0-9a-f\]\{64\}\$'\)/);
+    expect(migration).not.toMatch(/^\s+state\s+text/m);
+    expect(migration).toMatch(/nonce\s+text NOT NULL/);
+    expect(migration).toMatch(/code_verifier\s+text NOT NULL/);
+    expect(attemptStore).toContain("sha256(attempt.state), sha256(bindingSecret)");
+    expect(attemptStore).toContain("attempt.nonce, attempt.codeVerifier");
+    const text = RUNBOOK;
+    expect(text).toContain("`state` og binding-hemmeligheten lagres KUN som SHA-256; `nonce` og `code_verifier` lagres derimot rått");
+    expect(text).toContain("TTL på høyst 15 minutter");
+    // begge FK-ene (tenant og komposit mot medlemskap) er kaskade; kommentarlinjene telles ikke
+    const sqlOnly = read("modules/core/src/db/migrations/170_identity_provider_links.sql").split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+    expect(sqlOnly.match(/ON DELETE CASCADE/g)).toHaveLength(2);
+    expect(text).toContain("fjernes koblingen med det (`ON DELETE CASCADE`)");
   });
 });
 
