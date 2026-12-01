@@ -1,7 +1,7 @@
 import { findAuthorityKeys } from "./authority-keys.ts";
 import { CLEAN_TAINT, classCeiling, isInternalClass } from "./evidence.ts";
 import { ExpertPackSchema, type ExpertPack } from "./pack-schema.ts";
-import { assertValidNow } from "./primitives.ts";
+import { assertValidNow, deepFreeze } from "./primitives.ts";
 import { analyzeProvenance, audienceFor, audienceViolations, itemScopeBelowAudience, type AudienceRef, type AudienceRefsInput, type ItemKind } from "./provenance.ts";
 import { evaluateSourceRights } from "./rights.ts";
 import { PACK_SCOPES, fitsCeiling, isPackScope, type PackScope } from "./scope.ts";
@@ -24,7 +24,7 @@ export type GateRule =
   | "pack_scope_exceeds_item_scope";
 
 /** Hvilken beslutning/regel i planen hver gate-regel haandhever (sporbarhet for review og revisjon). */
-export const GATE_RULE_REFERENCE: Readonly<Record<GateRule, string>> = {
+export const GATE_RULE_REFERENCE: Readonly<Record<GateRule, string>> = deepFreeze({
   schema_invalid: "D-EX-06 (typet innhold)",
   authority_key_forbidden: "plan kap. 18 (ekspert gir aldri autoritet)",
   internal_provenance: "D-EX-07 (Global = null intern proveniens)",
@@ -35,7 +35,7 @@ export const GATE_RULE_REFERENCE: Readonly<Record<GateRule, string>> = {
   taint_understated: "D-EX-07 (taint vaskes ikke av syntese)",
   declared_scope_exceeds_ceiling: "D-EX-07 (claim-scope)",
   pack_scope_exceeds_item_scope: "D-EX-07 (pakke-scope = strengeste claim)"
-};
+});
 
 export interface GateViolation {
   rule: GateRule;

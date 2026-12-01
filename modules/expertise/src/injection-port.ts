@@ -126,7 +126,7 @@ const STRUCTURAL_MARKERS: ReadonlyArray<readonly [string, RegExp]> = [
   ["role_turn_line", /(?:^|\n)[ \t]*(?:system|assistant|developer|human)[ \t]*:/i]
 ];
 
-export const STRUCTURAL_MARKER_IDS: readonly string[] = STRUCTURAL_MARKERS.map(([id]) => id);
+export const STRUCTURAL_MARKER_IDS: readonly string[] = Object.freeze(STRUCTURAL_MARKERS.map(([id]) => id));
 
 const SCAN_SOURCE_URL = "https://quarantine.invalid/expertise-text";
 const CHUNK_CHARS = 15_000;

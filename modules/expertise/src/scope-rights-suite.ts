@@ -13,14 +13,14 @@ import { evaluatePublication, type PublicationContext, type PublicationDecision 
  * Ren funksjon: ingen I/O, `now` kommer inn, input muteres aldri.
  */
 export type SuiteCategory = "global_purity" | "org_isolation" | "export_rights";
-export const SUITE_CATEGORIES: readonly SuiteCategory[] = ["global_purity", "org_isolation", "export_rights"];
+export const SUITE_CATEGORIES: readonly SuiteCategory[] = Object.freeze<SuiteCategory[]>(["global_purity", "org_isolation", "export_rights"]);
 
 export interface SuiteOps {
   evaluate(input: unknown, ctx: PublicationContext): PublicationDecision;
   filter(pack: ExpertPack, ctx: FilterContext): FilterResult;
 }
 
-export const DEFAULT_SUITE_OPS: SuiteOps = { evaluate: evaluatePublication, filter: filterPackByRights };
+export const DEFAULT_SUITE_OPS: SuiteOps = Object.freeze({ evaluate: evaluatePublication, filter: filterPackByRights });
 
 export interface CaseOutcome {
   /** `false` naar pakken ikke har noe aa teste i denne casen (f.eks. ingen intern evidens) - teller som bestaatt, men synlig i rapporten. */

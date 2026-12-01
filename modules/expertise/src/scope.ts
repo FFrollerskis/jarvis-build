@@ -15,7 +15,9 @@
  * Meet (strengeste felles) av de to er `private`. En grense (`ScopeCeiling`) kan i tillegg vaere `none`: ingen pakke-scope er tillatt (kilden kan ikke lagres varig).
  * Scopene er kun navn: hvem som faktisk tilhoerer scopet avgjoeres av MC (tenancy/Policy Gateway), aldri her (ingen parallell ACL-modell).
  */
-export const PACK_SCOPES = ["global", "empire", "company", "business_unit", "restricted", "private"] as const;
+import { deepFreeze } from "./primitives.ts";
+
+export const PACK_SCOPES = Object.freeze(["global", "empire", "company", "business_unit", "restricted", "private"] as const);
 export type PackScope = (typeof PACK_SCOPES)[number];
 export type ScopeCeiling = PackScope | "none";
 
@@ -62,4 +64,4 @@ export function fitsCeiling(scope: PackScope, ceiling: ScopeCeiling): boolean {
 }
 
 /** Bredde-rang kun til sortering (smalest foerst = mest spesifikk). Dette er IKKE gitterordenen. */
-export const SCOPE_BREADTH: Readonly<Record<PackScope, number>> = { private: 0, restricted: 1, business_unit: 2, company: 3, empire: 4, global: 5 };
+export const SCOPE_BREADTH: Readonly<Record<PackScope, number>> = deepFreeze({ private: 0, restricted: 1, business_unit: 2, company: 3, empire: 4, global: 5 });

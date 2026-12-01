@@ -7,11 +7,11 @@ import { fitsCeiling, type PackScope, type ScopeCeiling } from "./scope.ts";
  * Fem separate rettigheter (access/retention/derivative/redistribution/export) + lisens-id + utloep. UKJENT betyr aldri «ja»: alt som ikke er eksplisitt `granted` feiler lukket.
  * Alt her er rent: tid kommer inn som `now`, aldri fra en klokke.
  */
-export const RIGHT_STATES = ["granted", "denied", "unknown"] as const;
+export const RIGHT_STATES = Object.freeze(["granted", "denied", "unknown"] as const);
 export type RightState = (typeof RIGHT_STATES)[number];
 
 /** Bredeste scope avledet innhold kan deles i. `none` = ingen videre deling enn det smaleste (privat bruk); `unknown` = kan ikke lagres varig. */
-export const REDISTRIBUTION_LEVELS = ["unrestricted", "empire", "company", "business_unit", "none", "unknown"] as const;
+export const REDISTRIBUTION_LEVELS = Object.freeze(["unrestricted", "empire", "company", "business_unit", "none", "unknown"] as const);
 export type RedistributionLevel = (typeof REDISTRIBUTION_LEVELS)[number];
 
 export const SourceRightsSchema = z
@@ -35,7 +35,7 @@ export const SourceRightsSchema = z
   });
 export type SourceRights = z.infer<typeof SourceRightsSchema>;
 
-export const RIGHTS_PURPOSES = ["access", "raw_retention", "durable_storage", "share", "export"] as const;
+export const RIGHTS_PURPOSES = Object.freeze(["access", "raw_retention", "durable_storage", "share", "export"] as const);
 export type RightsPurpose = (typeof RIGHTS_PURPOSES)[number];
 
 export type RightsReason =
@@ -71,14 +71,14 @@ export interface RightsContext {
   retrieved_at?: string;
 }
 
-const REDISTRIBUTION_CEILING: Readonly<Record<RedistributionLevel, ScopeCeiling>> = {
+const REDISTRIBUTION_CEILING: Readonly<Record<RedistributionLevel, ScopeCeiling>> = Object.freeze({
   unrestricted: "global",
   empire: "empire",
   company: "company",
   business_unit: "business_unit",
   none: "private",
   unknown: "none"
-};
+} as const);
 
 export function redistributionCeiling(level: RedistributionLevel): ScopeCeiling {
   return REDISTRIBUTION_CEILING[level];

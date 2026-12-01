@@ -28,9 +28,9 @@ import { PACK_SCOPES } from "./scope.ts";
  */
 export const PACK_SCHEMA_VERSION = "expert-pack/1" as const;
 
-export const RISK_CLASSES = ["low", "medium", "high"] as const;
+export const RISK_CLASSES = Object.freeze(["low", "medium", "high"] as const);
 export type ExpertRisk = (typeof RISK_CLASSES)[number];
-export const ACQUISITION_MODES = ["manual_curated", "assisted_research", "swarm_acquisition"] as const;
+export const ACQUISITION_MODES = Object.freeze(["manual_curated", "assisted_research", "swarm_acquisition"] as const);
 export type AcquisitionMode = (typeof ACQUISITION_MODES)[number];
 
 export const PackScopeSchema = z.enum(PACK_SCOPES);
@@ -103,8 +103,8 @@ export const ExpertManifestSchema = z
   .strict();
 export type ExpertManifest = z.infer<typeof ExpertManifestSchema>;
 
-export const SOURCE_KINDS = ["official_primary", "standard_body", "licensed_database", "secondary_publication", "company_internal", "user_provided", "web_other"] as const;
-export const SOURCE_PRIMACY = ["primary", "secondary", "tertiary"] as const;
+export const SOURCE_KINDS = Object.freeze(["official_primary", "standard_body", "licensed_database", "secondary_publication", "company_internal", "user_provided", "web_other"] as const);
+export const SOURCE_PRIMACY = Object.freeze(["primary", "secondary", "tertiary"] as const);
 
 /**
  * sources/: proveniens, primaerhet, rettigheter og datoer. Raatekst er ALDRI med (kun sjekksum og en ugjennomsiktig karantene-referanse): raa kildetekst forblir i karantene (X17).
@@ -154,7 +154,7 @@ const provenanceShape = {
   evidence_scope: PackScopeSchema
 };
 
-export const CLAIM_KINDS = ["fact", "rule", "definition", "heuristic", "summary", "metric"] as const;
+export const CLAIM_KINDS = Object.freeze(["fact", "rule", "definition", "heuristic", "summary", "metric"] as const);
 
 /** knowledge/: typede claims. Ingen selvrapportert konfidens (konfidens er metrikk-utledet, plan kap. 15). */
 export const ClaimSchema = z
@@ -205,7 +205,7 @@ export const ProcedureSchema = z
   });
 export type Procedure = z.infer<typeof ProcedureSchema>;
 
-export const CONDITION_OPS = ["eq", "neq", "lt", "lte", "gt", "gte", "in", "exists"] as const;
+export const CONDITION_OPS = Object.freeze(["eq", "neq", "lt", "lte", "gt", "gte", "in", "exists"] as const);
 const ScalarSchema = z.union([z.string().max(100), z.number().finite(), z.boolean()]);
 
 /** Typet betingelse - ingen uttrykksstreng og ingen kode. Kjoeretiden avgjoer fortsatt tillatelser/handlinger. */
@@ -223,7 +223,7 @@ export const ConditionSchema = z
     if (c.op !== "in" && c.op !== "exists" && (isArray || c.value === null)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["value"], message: "scalar_required" });
   });
 
-export const ESCALATIONS = ["none", "professional_verification", "owner_confirmation"] as const;
+export const ESCALATIONS = Object.freeze(["none", "professional_verification", "owner_confirmation"] as const);
 export const DecisionNodeSchema = z
   .object({
     node_id: IdSchema,
@@ -305,7 +305,7 @@ export const ChecklistSchema = z
 export type Checklist = z.infer<typeof ChecklistSchema>;
 
 /** known_unknowns/: hull, omstridte tolkninger og usikkerhet. Har egen proveniens slik at et hull avledet av en begrenset kilde ikke lekker via eksport. */
-export const KNOWN_UNKNOWN_KINDS = ["gap", "disputed", "uncertain"] as const;
+export const KNOWN_UNKNOWN_KINDS = Object.freeze(["gap", "disputed", "uncertain"] as const);
 export const KnownUnknownSchema = z
   .object({
     unknown_id: IdSchema,
@@ -326,7 +326,7 @@ export type KnownUnknown = z.infer<typeof KnownUnknownSchema>;
  */
 export const TOOL_ID_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 export const TOOL_ACTION_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
-export const TOOL_NECESSITY = ["required", "optional"] as const;
+export const TOOL_NECESSITY = Object.freeze(["required", "optional"] as const);
 export const ToolRequirementSchema = z
   .object({
     tool_id: z.string().regex(TOOL_ID_PATTERN, "invalid_tool_id"),
@@ -349,7 +349,7 @@ export type ToolRequirements = z.infer<typeof ToolRequirementsSchema>;
  * lagres utenfor innholdshashen (ellers ville ID-en vaere sirkulaer og kunne endres etter publisering); holdouts holdes utenfor pakkebygging (plan kap. 15). `suite_digest` binder deklarasjonen
  * til en bestemt suite-definisjon, saa en lettere suite ikke kan byttes inn i etterkant (se `eval-gate.ts`).
  */
-export const EVAL_SUITE_KINDS = ["domain_coverage", "factual", "security_injection", "scope_rights", "holdout_anchored"] as const;
+export const EVAL_SUITE_KINDS = Object.freeze(["domain_coverage", "factual", "security_injection", "scope_rights", "holdout_anchored"] as const);
 export type EvalSuiteKind = (typeof EVAL_SUITE_KINDS)[number];
 export const EvalSuiteRefSchema = z
   .object({
@@ -371,8 +371,8 @@ export const EvalDeclarationSchema = z
 export type EvalDeclaration = z.infer<typeof EvalDeclarationSchema>;
 
 /** changelog/: STRUKTURERT versjonshistorikk (ingen fritekst: ingenting som kan lekke skjult kildemateriale eller baere instruksjoner). */
-export const CHANGE_TYPES = ["created", "claims_added", "claims_changed", "claims_removed", "sources_changed", "procedures_changed", "rights_changed", "scope_changed", "correction", "recall_replacement"] as const;
-export const CHANGE_REASONS = ["initial", "source_update", "error_correction", "scope_change", "rights_change", "freshness_refresh", "recall_replacement"] as const;
+export const CHANGE_TYPES = Object.freeze(["created", "claims_added", "claims_changed", "claims_removed", "sources_changed", "procedures_changed", "rights_changed", "scope_changed", "correction", "recall_replacement"] as const);
+export const CHANGE_REASONS = Object.freeze(["initial", "source_update", "error_correction", "scope_change", "rights_change", "freshness_refresh", "recall_replacement"] as const);
 export const ChangelogEntrySchema = z
   .object({
     change_id: IdSchema,

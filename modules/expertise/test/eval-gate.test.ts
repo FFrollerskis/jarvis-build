@@ -668,7 +668,9 @@ describe("K14: policy kan kun STRAMMES (strengeste vinner)", () => {
     expect(strong.min_pass_rate.factual).toBe(1);
     expect(strong.required_kinds.low).toEqual(["domain_coverage", "security_injection", "scope_rights", "factual"]);
     expect(strong.required_kinds.high).toEqual(["domain_coverage", "security_injection", "scope_rights", "holdout_anchored"]);
-    expect(strengthenPolicy(undefined)).toBe(DEFAULT_EVAL_POLICY);
+    // Fiks-runde 1 (B-M6): en KOPI, aldri standardobjektet selv (en kaller som endrer resultatet kan ikke endre standarden).
+    expect(strengthenPolicy(undefined)).toEqual(DEFAULT_EVAL_POLICY);
+    expect(strengthenPolicy(undefined)).not.toBe(DEFAULT_EVAL_POLICY);
     expect(strengthenPolicy({ min_holdouts: Number.NaN }).min_holdouts).toBe(5);
     expect(strengthenPolicy({ human_review_max_age_days: Number.NEGATIVE_INFINITY }).human_review_max_age_days).toBe(180);
     expect(strengthenPolicy({ min_pass_rate: { ...DEFAULT_EVAL_POLICY.min_pass_rate, factual: 7 } }).min_pass_rate.factual).toBe(1);
@@ -719,6 +721,11 @@ describe("K14: policy kan kun STRAMMES (strengeste vinner)", () => {
     expect(DEFAULT_EVAL_POLICY.min_pass_rate.security_injection).toBe(1);
     expect(DEFAULT_EVAL_POLICY.min_pass_rate.scope_rights).toBe(1);
     expect(Object.isFrozen(DEFAULT_EVAL_POLICY)).toBe(true);
+    // Fiks-runde 1 (B-M6): DYPT frosset (hver liste og hvert delobjekt), og ingen delt referanse mellom risikoklassene.
+    expect(Object.isFrozen(DEFAULT_EVAL_POLICY.min_pass_rate)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_EVAL_POLICY.required_kinds)).toBe(true);
+    for (const risk of ["low", "medium", "high"] as const) expect(Object.isFrozen(DEFAULT_EVAL_POLICY.required_kinds[risk]), risk).toBe(true);
+    expect(DEFAULT_EVAL_POLICY.required_kinds.low).not.toBe(DEFAULT_EVAL_POLICY.required_kinds.medium);
   });
 });
 

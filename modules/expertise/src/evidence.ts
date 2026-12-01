@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { RefSchema, refKind, sortedUnique } from "./primitives.ts";
+import { RefSchema, deepFreeze, refKind, sortedUnique } from "./primitives.ts";
 import { ceilingMeet, type ScopeCeiling } from "./scope.ts";
 
 /**
@@ -9,18 +9,18 @@ import { ceilingMeet, type ScopeCeiling } from "./scope.ts";
  * kildebegrensningene, og taint slettes aldri av sammenfatning (plan kap. 14). Taint er derfor en MENGDE-etikett der kombinasjon er union: kommutativ, assosiativ,
  * idempotent og monoton (kombinasjonen er aldri mindre restriktiv enn noen av delene). Pakkens scope utledes av taint-grensen (`ceilingOfTaint`), aldri av hva forfatteren kaller den.
  */
-export const EVIDENCE_CLASSES = ["public_shareable", "licensed_restricted", "internal_empire_shared", "internal_company", "private"] as const;
+export const EVIDENCE_CLASSES = Object.freeze(["public_shareable", "licensed_restricted", "internal_empire_shared", "internal_company", "private"] as const);
 export type EvidenceClass = (typeof EVIDENCE_CLASSES)[number];
 export const EvidenceClassSchema = z.enum(EVIDENCE_CLASSES);
 
 /** Strenghetsrang (hoeyere = strengere). Samme rekkefoelge som `EVIDENCE_CLASSES`. */
-const CLASS_RANK: Readonly<Record<EvidenceClass, number>> = {
+const CLASS_RANK: Readonly<Record<EvidenceClass, number>> = deepFreeze({
   public_shareable: 0,
   licensed_restricted: 1,
   internal_empire_shared: 2,
   internal_company: 3,
   private: 4
-};
+});
 
 export function evidenceClassRank(c: EvidenceClass): number {
   return CLASS_RANK[c];
@@ -34,25 +34,25 @@ export function strictestClass(classes: readonly EvidenceClass[]): EvidenceClass
 }
 
 /** Intern proveniens = alt unntatt offentlig delbart og lisensiert (som styres av rettigheter). Global betyr NULL intern proveniens (D-EX-07). */
-export const INTERNAL_EVIDENCE_CLASSES: readonly EvidenceClass[] = ["internal_empire_shared", "internal_company", "private"];
+export const INTERNAL_EVIDENCE_CLASSES: readonly EvidenceClass[] = Object.freeze<EvidenceClass[]>(["internal_empire_shared", "internal_company", "private"]);
 export function isInternalClass(c: EvidenceClass): boolean {
   return INTERNAL_EVIDENCE_CLASSES.includes(c);
 }
 
 /** Bredeste scope en klasse kan ligge i, UAVHENGIG av rettigheter (rettighetene legges til som egne grenser i `Taint.ceilings`). */
-const CLASS_CEILING: Readonly<Record<EvidenceClass, ScopeCeiling>> = {
+const CLASS_CEILING: Readonly<Record<EvidenceClass, ScopeCeiling>> = deepFreeze({
   public_shareable: "global",
   licensed_restricted: "global",
   internal_empire_shared: "empire",
   internal_company: "company",
   private: "restricted"
-};
+} as const);
 export function classCeiling(c: EvidenceClass): ScopeCeiling {
   return CLASS_CEILING[c];
 }
 
 /** Begrensninger som ikke er scope-grenser. `export_denied`: en kilde forbyr menneskelesbar eksport; arves av alt som er utledet fra den. */
-export const TAINT_RESTRICTIONS = ["export_denied"] as const;
+export const TAINT_RESTRICTIONS = Object.freeze(["export_denied"] as const);
 export type TaintRestriction = (typeof TAINT_RESTRICTIONS)[number];
 
 /**
@@ -113,7 +113,8 @@ export function taintEquals(a: Taint, b: Taint): boolean {
 
 /**
  * Bredeste scope en pakke med denne taint-en kan ha: meet over klassenes grenser og rettighetsgrensene. Monoton: mer taint gir aldri bredere scope.
- * (Fravaer av rettighetsgrense for `licensed_restricted` haandheves som egen regel i publiseringsporten, ikke her, ellers ville ikke funksjonen vaere monoton.)
+ * `licensed_restricted` har klassegrense `global`: det er rettighetsgrensene i `Taint.ceilings` (utledet av kildens redistribusjonsrett) som innskrenker den. En claim som kun er MERKET
+ * `licensed_restricted` uten en kilde med rettighetsgrense er konservativ feilmerking, ikke en omgaaelse, og porten har ingen egen regel for den (A-L6).
  */
 export function ceilingOfTaint(t: Taint): ScopeCeiling {
   let ceiling: ScopeCeiling = "global";
@@ -123,13 +124,13 @@ export function ceilingOfTaint(t: Taint): ScopeCeiling {
 }
 
 /** Hvilken referanse-kind en klasse krever som opphav (`null` = ingen opphav; offentlig/lisensiert bærer ingen intern eier). */
-export const EXPECTED_ORIGIN_KIND: Readonly<Record<EvidenceClass, "company" | "empire" | "user" | null>> = {
+export const EXPECTED_ORIGIN_KIND: Readonly<Record<EvidenceClass, "company" | "empire" | "user" | null>> = deepFreeze({
   public_shareable: null,
   licensed_restricted: null,
   internal_empire_shared: "empire",
   internal_company: "company",
   private: "user"
-};
+} as const);
 
 /** Deklarert proveniensetikett paa en claim/prosedyre: strengeste klasse + opphav. Kilde-/avledningsgrafen kan bare STRAMME den inn (se `provenance.ts`). */
 export const TaintLabelSchema = z
