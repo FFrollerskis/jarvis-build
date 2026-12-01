@@ -7,7 +7,7 @@ import {
   PLATFORM_AUDIT_FIELDS, PLATFORM_ROTATION_REASONS,
   type CalendarRiskClass, type PlatformActor, type PlatformAuditEvent, type PlatformAuditField, type PlatformRotationReason, type PlatformSecretEntry, type PlatformStatus
 } from "./types.ts";
-import { validateActor, validateRegistration, type ValidationProblem } from "./validate.ts";
+import { validateActor, validateRegistration, type NormalizedRegistration, type ValidationProblem } from "./validate.ts";
 
 /**
  * WP-MC5a (K3, VT2): PlatformSecretRegistry - CRUD paa METADATA om plattformens egne hemmeligheter, med revisjon i SAMME transaksjon (hvem/hva/naar, aldri verdier), idempotent registrering,
@@ -55,8 +55,10 @@ export type RetireReason = (typeof RETIRE_REASONS)[number];
 
 export interface MarkRotatedOptions {
   rotated_at?: Date;
-  /** Paakrevd (og ulik utfoereren) for `special` og break_glass `two_person`: to-person-review (HF3 ss 5.4). */
+  /** Paakrevd (og ulik utfoereren) KUN naar oppfoeringen har break_glass `two_person` (HF3 ss 5.4: «to-person review der mulig» - en eneeier kan ikke tvinges til en person som ikke finnes). Valgfri ellers, men maa da vaere en ANNEN person. */
   reviewer?: PlatformActorInput;
+  /** Paakrevd for `special` (root/master/recovery): eieren attesterer at rotasjonen fulgte en TESTET prosedyre (HF3 ss 5.4). Revideres som `tested_procedure`. */
+  procedure_tested?: boolean;
 }
 
 export interface MarkMigratedOptions {
@@ -103,6 +105,19 @@ function same(a: unknown, b: unknown): boolean {
   if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => x === b[i]);
   return a === b;
+}
+
+const REGISTRATION_FIELDS = [
+  "category", "display_name", "purpose", "owner_role", "storage", "vault_path", "vault_key", "legacy_ref", "allowed_services", "risk_class", "rotation_policy", "max_age_days_override", "break_glass_policy"
+] as const;
+
+/** Feltene (kun NAVN) der en eksisterende oppfoering avviker fra en validert registrering; `environment` forst hvis den er ulik. Ren funksjon: brukes av `register` (konflikt) og av seed-planen (dry-run uten skriving). */
+export function registrationDifferences(existing: PlatformSecretEntry, desired: NormalizedRegistration): string[] {
+  // `allowed_services` er en MENGDE: en rad satt direkte i SQL kan ha en annen rekkefoelge enn validatorens sorterte liste, og det er ingen konflikt.
+  const normalize = (field: string, value: unknown): unknown => (field === "allowed_services" && Array.isArray(value) ? [...(value as string[])].sort() : value);
+  const differing: string[] = REGISTRATION_FIELDS.filter((f) => !same(normalize(f, (existing as unknown as Record<string, unknown>)[f]), normalize(f, (desired as unknown as Record<string, unknown>)[f])));
+  if (existing.environment !== desired.environment) differing.unshift("environment");
+  return differing;
 }
 
 function sqlState(err: unknown): { code: string; constraint: string | null } | null {
@@ -271,9 +286,7 @@ export class PlatformSecretRegistry {
         return { created: true, entry };
       }
       const existing = await this.lock(client, n.platform_secret_id);
-      const differing = ["category", "display_name", "purpose", "owner_role", "storage", "vault_path", "vault_key", "legacy_ref", "allowed_services", "risk_class", "rotation_policy", "max_age_days_override", "break_glass_policy"]
-        .filter((f) => !same((existing as unknown as Record<string, unknown>)[f], (n as unknown as Record<string, unknown>)[f]));
-      if (existing.environment !== n.environment) differing.unshift("environment");
+      const differing = registrationDifferences(existing, n);
       if (differing.length > 0) throw new PlatformRegistryError("registration_conflict", { fields: differing });
       return { created: false, entry: existing };
     });
@@ -334,8 +347,10 @@ export class PlatformSecretRegistry {
   }
 
   /**
-   * En rotasjon er UTFOERT (utenfor registeret: leverandoer/eier/EV-17): nytt rotasjonsgrunnlag (standard naa), `rotation_due` -> `active`. `special` og break_glass `two_person` krever en ANNEN person som reviewer
-   * (to-person-review, HF3 ss 5.4): to revisjonsrader for samme versjon. Aldri frem i tid, aldri foer forrige rotasjon.
+   * En rotasjon er UTFOERT (utenfor registeret: leverandoer/eier/EV-17): nytt rotasjonsgrunnlag (standard naa), `rotation_due` -> `active`. HF3 ss 5.4 («testet prosedyre og to-person review der mulig»):
+   *   - `special` krever `procedure_tested: true` (eierens attestasjon, revidert som `tested_procedure`),
+   *   - break_glass `two_person` krever en ANNEN person som reviewer: to revisjonsrader for samme versjon. En reviewer er ellers valgfri, men maa da vaere en annen person enn utfoereren.
+   * Aldri frem i tid, aldri foer forrige rotasjon.
    */
   async markRotated(id: string, actorInput: PlatformActorInput, options: MarkRotatedOptions = {}): Promise<PlatformSecretEntry> {
     const actor = this.actor(actorInput);
@@ -348,10 +363,13 @@ export class PlatformSecretRegistry {
       if (current.status === "retired") throw new PlatformRegistryError("entry_retired");
       if (current.status !== "active" && current.status !== "rotation_due") throw new PlatformRegistryError("invalid_transition");
       if (current.last_rotated_at !== null && rotatedAt.getTime() < current.last_rotated_at.getTime()) throw new PlatformRegistryError("rotated_at_not_after_previous");
-      const twoPerson = current.risk_class === "special" || current.break_glass_policy === "two_person";
-      if (twoPerson && (reviewer === null || reviewer.label === actor.label)) throw new PlatformRegistryError("two_person_review_required");
-      const next = (await this.change(client, current, { status: "active", rotation_due_reason: null, last_rotated_at: rotatedAt }, actor, "rotated")) ?? current;
-      if (twoPerson && reviewer !== null && next.version !== current.version) {
+      const special = current.risk_class === "special";
+      const twoPerson = current.break_glass_policy === "two_person";
+      if (special && options.procedure_tested !== true) throw new PlatformRegistryError("tested_procedure_required");
+      if (reviewer !== null && reviewer.label === actor.label) throw new PlatformRegistryError(twoPerson ? "two_person_review_required" : "reviewer_must_differ");
+      if (twoPerson && reviewer === null) throw new PlatformRegistryError("two_person_review_required");
+      const next = (await this.change(client, current, { status: "active", rotation_due_reason: null, last_rotated_at: rotatedAt }, actor, "rotated", special ? { reason: "tested_procedure" } : {})) ?? current;
+      if (reviewer !== null && next.version !== current.version) {
         await this.audit(client, { event: "rotated", id: next.platform_secret_id, actor: reviewer, at: this.now(), from: current.status, to: next.status, reason: "second_review", changed: [], version: next.version });
       }
       return next;

@@ -257,18 +257,37 @@ describe("markRotated: rotasjonsmerking", () => {
     expect(await code(registry.markRotated(e.platform_secret_id, OWNER))).toBe("entry_retired");
   });
 
-  it("special (og break_glass two_person) krever en ANNEN person som reviewer (to-person-review): to revisjonsrader (utfoerer + reviewer); samme person avvises", async () => {
+  it("special + break_glass two_person krever BÅDE attestert testet prosedyre og en ANNEN person som reviewer: to revisjonsrader (utfoerer + reviewer); samme person avvises", async () => {
     const e = await registerActive({ platform_secret_id: "prod.rot-sp", vault_key: "ROT_SP", risk_class: "special", rotation_policy: "runbook_only", break_glass_policy: "two_person", category: "backup" }, 100);
-    expect(await code(registry.markRotated(e.platform_secret_id, OWNER))).toBe("two_person_review_required");
-    expect(await code(registry.markRotated(e.platform_secret_id, OWNER, { reviewer: OWNER }))).toBe("two_person_review_required");
-    expect(await code(registry.markRotated(e.platform_secret_id, OWNER, { reviewer: { kind: "robot" } as never }))).toBe("invalid_actor");
+    expect(await code(registry.markRotated(e.platform_secret_id, OWNER))).toBe("tested_procedure_required");
+    expect(await code(registry.markRotated(e.platform_secret_id, OWNER, { procedure_tested: true }))).toBe("two_person_review_required");
+    expect(await code(registry.markRotated(e.platform_secret_id, OWNER, { procedure_tested: true, reviewer: OWNER }))).toBe("two_person_review_required");
+    expect(await code(registry.markRotated(e.platform_secret_id, OWNER, { procedure_tested: true, reviewer: { kind: "robot" } as never }))).toBe("invalid_actor");
+    const r = await registry.markRotated(e.platform_secret_id, OWNER, { procedure_tested: true, reviewer: SECOND });
+    expect(r.version).toBe(2);
+    const rows = (await auditRows(e.platform_secret_id)).filter((x) => x["registry_version"] === 2);
+    expect(rows.map((x) => `${x["event_type"]}:${x["actor_id"]}:${x["reason_code"]}`).sort()).toEqual(["rotated:owner-1:tested_procedure", "rotated:reviewer-1:second_review"]);
+  });
+
+  it("HF3 ss 5.4 «der mulig»: en ENEEIER kan rotere special uten reviewer (kun testet-prosedyre-attestasjon), og to_person krever reviewer ogsaa for en vanlig klasse", async () => {
+    const solo = await registerActive({ platform_secret_id: "prod.rot-solo", vault_key: "ROT_SOLO", risk_class: "special", rotation_policy: "runbook_only", break_glass_policy: "offline_escrow", category: "backup" }, 100);
+    expect(await code(registry.markRotated(solo.platform_secret_id, OWNER))).toBe("tested_procedure_required");
+    expect(await code(registry.markRotated(solo.platform_secret_id, OWNER, { procedure_tested: false }))).toBe("tested_procedure_required");
+    expect(await code(registry.markRotated(solo.platform_secret_id, OWNER, { procedure_tested: true }))).toBe("NO_ERROR");
+    const rows = (await auditRows(solo.platform_secret_id)).filter((x) => x["registry_version"] === 2);
+    expect(rows.map((x) => `${x["event_type"]}:${x["actor_id"]}:${x["reason_code"]}`)).toEqual(["rotated:owner-1:tested_procedure"]);
+    const d = await registerActive({ platform_secret_id: "prod.rot-2p", vault_key: "ROT_2P", break_glass_policy: "two_person" }, 3);
+    expect(await code(registry.markRotated(d.platform_secret_id, OWNER))).toBe("two_person_review_required");
+    expect(await code(registry.markRotated(d.platform_secret_id, OWNER, { reviewer: SECOND }))).toBe("NO_ERROR");
+  });
+
+  it("en valgfri reviewer (ikke two_person) maa vaere en ANNEN person, og registreres som andre revisjonsrad; en vanlig klasse krever ikke testet prosedyre", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.rot-opt", vault_key: "ROT_OPT" }, 10);
+    expect(await code(registry.markRotated(e.platform_secret_id, OWNER, { reviewer: OWNER }))).toBe("reviewer_must_differ");
     const r = await registry.markRotated(e.platform_secret_id, OWNER, { reviewer: SECOND });
     expect(r.version).toBe(2);
     const rows = (await auditRows(e.platform_secret_id)).filter((x) => x["registry_version"] === 2);
     expect(rows.map((x) => `${x["event_type"]}:${x["actor_id"]}:${x["reason_code"]}`).sort()).toEqual(["rotated:owner-1:null", "rotated:reviewer-1:second_review"]);
-    const d = await registerActive({ platform_secret_id: "prod.rot-2p", vault_key: "ROT_2P", break_glass_policy: "two_person" }, 3);
-    expect(await code(registry.markRotated(d.platform_secret_id, OWNER))).toBe("two_person_review_required");
-    expect(await code(registry.markRotated(d.platform_secret_id, OWNER, { reviewer: SECOND }))).toBe("NO_ERROR");
   });
 });
 
