@@ -717,7 +717,8 @@ describe("H: CLI (statisk modus) - `pnpm check:schema-classes --static`", () => 
     const r = run("--static");
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain("modus: static");
-    expect(r.stdout).toContain("GLOBAL=2 USER_OWNED=1 ORG_OWNED=173 PLATFORM=7 (sum 183)");
+    // 7 frosne PLATFORM-tabeller (baseline) + 3 annoterte i WP-MC5a (172: platform_rotation_policy + platform_secret_registry, 173: platform_secret_audit).
+    expect(r.stdout).toContain("GLOBAL=2 USER_OWNED=1 ORG_OWNED=173 PLATFORM=10 (sum 186)");
     expect(r.stdout).toContain("schemaklassifisering OK");
   });
 

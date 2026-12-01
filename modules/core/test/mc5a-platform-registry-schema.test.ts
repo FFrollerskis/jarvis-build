@@ -1,0 +1,544 @@
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import EmbeddedPostgres from "embedded-postgres";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ensureRuntimeRole, runMigrations } from "@jarvis/core";
+import { analyzeMigrations, loadManifest, readMigrationFiles, resolveClasses, startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+
+/**
+ * WP-MC5a (HF3 MC-5 del a, D-MC-33, D-MC-36): PLATFORM SECRET REGISTRY - skjema, DB-rolle og isolasjon mot EKTE Postgres.
+ *  A. rollen `jarvis_platform` (NOLOGIN gruppe) er minste privilegium og uten foreldre/medlemmer i appens rolle-grafer,
+ *  B. de tre tabellene er klassifisert PLATFORM (MC8a) og har INGEN RLS (privilegier er isolasjonen),
+ *  C. K2: runtime-rollen (`jarvis_app`/`jarvis_runtime`) har INGEN tilgang (ikke SELECT, ikke via kolonne, ikke via DEFINER, ikke via SET ROLE),
+ *  D. platform-rollen kan KUN det den skal (og ingenting i tenant-skjemaet),
+ *  E. K1: skjemaet kan ikke holde en hemmelighetsverdi (ingen bytea/json, hver tekstkolonne er monster-/enum-begrenset, kjent kolonnesett),
+ *  F. invarianter (CHECK) avviser ugyldige og farlige rader.
+ */
+const MIGRATIONS = fileURLToPath(new URL("../src/db/migrations", import.meta.url));
+const TABLES = ["platform_rotation_policy", "platform_secret_registry", "platform_secret_audit"] as const;
+
+let stop: (() => Promise<void>) | undefined;
+let admin: pg.Pool;
+let runtimePool: pg.Pool;
+let platformPool: pg.Pool;
+let port = 0;
+
+const RUNTIME_USER = "jarvis_runtime_mc5a";
+const PLATFORM_USER = "jarvis_platform_mc5a";
+
+function connectAs(user: string, password: string): pg.Pool {
+  const pool = new pg.Pool({ host: "127.0.0.1", port, database: "jarvis_test", user, password, max: 2 });
+  pool.on("error", () => undefined);
+  return pool;
+}
+
+/** Gyldig rad (bygget ved kjoering): verdiene er syntetiske identifikatorer, aldri hemmeligheter. */
+function row(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    platform_secret_id: "prod.example-token",
+    environment: "prod",
+    category: "dns",
+    display_name: "Example token",
+    purpose: "Syntetisk testoppforing",
+    owner_role: "platform_owner",
+    storage: "platform_vault",
+    vault_path: "/dns",
+    vault_key: "EXAMPLE_TOKEN",
+    legacy_ref: "JARVIS_EXAMPLE_TOKEN",
+    allowed_services: ["platform-plane"],
+    risk_class: "D",
+    rotation_policy: "max_age",
+    break_glass_policy: "none",
+    status: "not_migrated",
+    created_by: "system:test",
+    updated_by: "system:test",
+    ...over
+  };
+}
+
+/** Setter inn en registerrad MED revisjonsraden for versjon 1 i samme transaksjon (revisjon er paakrevd ved konstruksjon, se 173). */
+async function insertRow(pool: pg.Pool, values: Record<string, unknown>, withAudit = true): Promise<void> {
+  const keys = Object.keys(values);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `INSERT INTO platform_secret_registry (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")})`,
+      keys.map((k) => values[k])
+    );
+    if (withAudit) {
+      await client.query(
+        "INSERT INTO platform_secret_audit (event_type, platform_secret_id, registry_version, actor_kind, actor_id, source) VALUES ('registered', $1, 1, 'system', 'test', 'test')",
+        [values["platform_secret_id"]]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** UPDATE av en registerrad med versjonsoekning og revisjonsrad i samme transaksjon. */
+async function updateRow(pool: pg.Pool, id: string, set: string, nextVersion: number, audit = true): Promise<void> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(`UPDATE platform_secret_registry SET ${set}, updated_by = 'system:test', version = ${nextVersion}, updated_at = now() WHERE platform_secret_id = $1`, [id]);
+    if (audit) {
+      await client.query(
+        "INSERT INTO platform_secret_audit (event_type, platform_secret_id, registry_version, actor_kind, actor_id, source) VALUES ('updated', $1, $2, 'system', 'test', 'test')", [id, nextVersion]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+beforeAll(async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-mc5a-"));
+  const leased = await startLeasedEmbeddedPostgres((p) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port: p, persistent: false }));
+  stop = leased.stop;
+  port = leased.port;
+  await leased.postgres.createDatabase("jarvis_test");
+  admin = connectAs("postgres", "pw");
+  await runMigrations(admin);
+  await ensureRuntimeRole(admin, { user: RUNTIME_USER, password: "pw-runtime-mc5a" });
+  await admin.query(`CREATE ROLE ${PLATFORM_USER} LOGIN PASSWORD 'pw-platform-mc5a' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`);
+  await admin.query(`GRANT jarvis_platform TO ${PLATFORM_USER}`);
+  runtimePool = connectAs(RUNTIME_USER, "pw-runtime-mc5a");
+  platformPool = connectAs(PLATFORM_USER, "pw-platform-mc5a");
+}, 240_000);
+
+afterAll(async () => {
+  await runtimePool?.end();
+  await platformPool?.end();
+  await admin?.end();
+  await stop?.();
+}, 120_000);
+
+describe("A: rollen jarvis_platform er minste privilegium", () => {
+  it("NOLOGIN, NOSUPERUSER, NOBYPASSRLS, uten CREATEDB/CREATEROLE/REPLICATION", async () => {
+    const r = await admin.query("SELECT rolcanlogin, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolreplication FROM pg_roles WHERE rolname = 'jarvis_platform'");
+    expect(r.rows[0]).toEqual({ rolcanlogin: false, rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false, rolreplication: false });
+  });
+
+  it("rolle-grafen er adskilt: ingen foreldre, ikke medlem av jarvis_app/jarvis_definer, og ingen av dem er medlem av jarvis_platform", async () => {
+    const parents = await admin.query(
+      `SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles mm ON mm.oid = m.member WHERE mm.rolname = 'jarvis_platform'`
+    );
+    expect(parents.rows).toEqual([]);
+    const members = await admin.query(
+      `SELECT mm.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles mm ON mm.oid = m.member WHERE r.rolname = 'jarvis_platform' ORDER BY 1`
+    );
+    expect(members.rows.map((x: { rolname: string }) => x.rolname)).toEqual([PLATFORM_USER]);
+    const platformLoginParents = await admin.query(
+      `SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles mm ON mm.oid = m.member WHERE mm.rolname = $1 ORDER BY 1`, [PLATFORM_USER]
+    );
+    expect(platformLoginParents.rows.map((x: { rolname: string }) => x.rolname)).toEqual(["jarvis_platform"]);
+    for (const [member, role] of [[RUNTIME_USER, "jarvis_platform"], ["jarvis_app", "jarvis_platform"], ["jarvis_definer", "jarvis_platform"], [PLATFORM_USER, "jarvis_app"], [PLATFORM_USER, "jarvis_definer"], ["jarvis_platform", "jarvis_app"]] as const) {
+      const r = await admin.query("SELECT pg_has_role($1, $2, 'MEMBER') AS m", [member, role]);
+      expect((r.rows[0] as { m: boolean }).m, `${member} -> ${role}`).toBe(false);
+    }
+  });
+
+  it("kan ikke opprette objekter i public eller databasen, og eier ingen tabell", async () => {
+    for (const role of ["jarvis_platform", PLATFORM_USER]) {
+      const r = await admin.query("SELECT has_schema_privilege($1, 'public', 'CREATE') AS c, has_database_privilege($1, current_database(), 'CREATE') AS d", [role]);
+      expect(r.rows[0], role).toEqual({ c: false, d: false });
+    }
+    const owned = await admin.query("SELECT count(*)::int AS n FROM pg_class c JOIN pg_roles o ON o.oid = c.relowner WHERE o.rolname IN ('jarvis_platform', $1)", [PLATFORM_USER]);
+    expect((owned.rows[0] as { n: number }).n).toBe(0);
+    await expect(platformPool.query("CREATE TABLE platform_probe_table (id int)")).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe("B: klassifisering (MC8a) og ingen RLS", () => {
+  it("alle tre tabellene er annotert PLATFORM i migrasjonene (statisk analyse)", () => {
+    const manifest = loadManifest();
+    const analysis = analyzeMigrations(readMigrationFiles(MIGRATIONS), manifest);
+    const classes = resolveClasses(manifest, analysis, null).classes;
+    for (const t of TABLES) expect(classes.get(t)?.class, t).toBe("PLATFORM");
+    expect(analysis.violations.filter((v) => v.table !== null && (TABLES as readonly string[]).includes(v.table))).toEqual([]);
+  });
+
+  it("tabellene har ingen RLS og ingen tenant_id-kolonne (isolasjonen er privilegier, ikke policyer)", async () => {
+    const r = await admin.query(
+      `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+              EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped) AS has_tenant,
+              (SELECT count(*)::int FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = c.relname) AS policies
+         FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY($1) ORDER BY 1`, [TABLES as unknown as string[]]
+    );
+    expect(r.rows).toHaveLength(3);
+    for (const x of r.rows as Array<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean; has_tenant: boolean; policies: number }>) {
+      expect(x, x.relname).toMatchObject({ relrowsecurity: false, relforcerowsecurity: false, has_tenant: false, policies: 0 });
+    }
+  });
+});
+
+describe("C: K2 - runtime-rollen har INGEN tilgang (verken direkte, via kolonne, via DEFINER eller via rolle)", () => {
+  const PRIVS = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"];
+
+  it("has_table_privilege er false for ALLE rettigheter, for jarvis_app, runtime-medlemmet, PUBLIC og jarvis_definer", async () => {
+    for (const grantee of ["jarvis_app", RUNTIME_USER, "public", "jarvis_definer"]) {
+      for (const t of TABLES) {
+        for (const p of PRIVS) {
+          const r = await admin.query("SELECT has_table_privilege($1, $2, $3) AS ok", [grantee, t, p]);
+          expect((r.rows[0] as { ok: boolean }).ok, `${grantee} ${p} ${t}`).toBe(false);
+        }
+        const col = await admin.query("SELECT has_any_column_privilege($1, $2, 'SELECT,INSERT,UPDATE,REFERENCES') AS ok", [grantee, t]);
+        expect((col.rows[0] as { ok: boolean }).ok, `${grantee} kolonne ${t}`).toBe(false);
+      }
+    }
+  });
+
+  it("katalogen har ingen ACL-oppforing for jarvis_app/PUBLIC/definer/runtime paa tabellene eller kolonnene", async () => {
+    const r = await admin.query(
+      `SELECT c.relname, a.grantee::regrole::text AS grantee
+         FROM pg_class c, LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a
+        WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY($1) AND (a.grantee = 0 OR a.grantee::regrole::text IN ('jarvis_app', 'jarvis_definer', $2))`,
+      [TABLES as unknown as string[], RUNTIME_USER]
+    );
+    expect(r.rows).toEqual([]);
+    const cols = await admin.query(
+      `SELECT c.relname, at.attname FROM pg_attribute at JOIN pg_class c ON c.oid = at.attrelid
+        WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY($1) AND at.attacl IS NOT NULL AND EXISTS (
+          SELECT 1 FROM aclexplode(at.attacl) a WHERE a.grantee = 0 OR a.grantee::regrole::text IN ('jarvis_app', 'jarvis_definer', $2))`,
+      [TABLES as unknown as string[], RUNTIME_USER]
+    );
+    expect(cols.rows).toEqual([]);
+  });
+
+  it("ekte setninger som runtime-rollen: SELECT/INSERT/UPDATE/DELETE/TRUNCATE gir permission denied paa alle tre", async () => {
+    for (const t of TABLES) {
+      const column = t === "platform_secret_audit" ? "source" : "updated_by";
+      for (const sql of [`SELECT 1 FROM ${t}`, `SELECT count(*) FROM ${t}`, `INSERT INTO ${t} DEFAULT VALUES`, `UPDATE ${t} SET ${column} = 'x'`, `DELETE FROM ${t}`, `TRUNCATE ${t}`]) {
+        await expect(runtimePool.query(sql), sql).rejects.toThrow(/permission denied/);
+      }
+    }
+  });
+
+  it("med tenant-kontekst satt hjelper det heller ikke (ingen RLS-vei), og SET ROLE jarvis_platform feiler", async () => {
+    const client = await runtimePool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('jarvis.tenant_id', 'tenant-x', true)");
+      await expect(client.query("SELECT * FROM platform_secret_registry")).rejects.toThrow(/permission denied/);
+      await client.query("ROLLBACK");
+      await expect(client.query("SET ROLE jarvis_platform")).rejects.toThrow(/permission denied to set role/);
+    } finally {
+      client.release();
+    }
+  });
+
+  it("ingen SECURITY DEFINER-funksjon kan nå tabellene: jarvis_definer har ingen rettighet, og DEFINER-listen er uendret (6)", async () => {
+    const fns = await admin.query(
+      `SELECT p.oid::regprocedure::text AS fn, pg_get_functiondef(p.oid) AS def FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef ORDER BY 1`
+    );
+    expect(fns.rows).toHaveLength(6);
+    for (const f of fns.rows as Array<{ fn: string; def: string }>) {
+      for (const t of TABLES) expect(f.def, `${f.fn} nevner ${t}`).not.toContain(t);
+    }
+  });
+
+  it("ingen annen funksjon/sekvens i public gir runtime-rollen en vei: ingen funksjon mot tabellene, ingen sekvens eid av dem", async () => {
+    const seq = await admin.query(
+      `SELECT c.relname FROM pg_class c JOIN pg_depend d ON d.objid = c.oid AND d.deptype IN ('a', 'i') JOIN pg_class t ON t.oid = d.refobjid
+        WHERE c.relkind = 'S' AND t.relname = ANY($1)`, [TABLES as unknown as string[]]
+    );
+    expect(seq.rows).toEqual([]);
+    const fns = await admin.query(
+      `SELECT p.oid::regprocedure::text AS fn FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosrc ~* 'platform_(secret|rotation)' ORDER BY 1`
+    );
+    // kun de to triggerfunksjonene (append-only revisjon og paakrevd revisjon) refererer navnene; ingen er DEFINER og ingen kan kalles av tenant-runtime med virkning (trigger-funksjoner kan kun kjoeres som trigger)
+    expect((fns.rows as Array<{ fn: string }>).map((f) => f.fn)).toEqual(["platform_secret_audit_forbid_mutation()", "platform_secret_registry_require_audit()"]);
+  });
+});
+
+describe("D: platform-rollen kan KUN det den skal", () => {
+  it("INSERT/SELECT/UPDATE (tillatte kolonner) paa registeret; revisjon kun INSERT/SELECT; policy kun SELECT + UPDATE av max_age_days", async () => {
+    await insertRow(platformPool, row({ platform_secret_id: "prod.d-token", vault_key: "D_TOKEN", legacy_ref: "JARVIS_D_TOKEN" }));
+    const sel = await platformPool.query("SELECT platform_secret_id, status FROM platform_secret_registry WHERE platform_secret_id = 'prod.d-token'");
+    expect(sel.rows).toEqual([{ platform_secret_id: "prod.d-token", status: "not_migrated" }]);
+    await updateRow(platformPool, "prod.d-token", "display_name = 'Endret navn'", 2);
+    const audit = await platformPool.query("SELECT event_type, registry_version FROM platform_secret_audit WHERE platform_secret_id = 'prod.d-token' ORDER BY registry_version");
+    expect(audit.rows).toEqual([{ event_type: "registered", registry_version: 1 }, { event_type: "updated", registry_version: 2 }]);
+    const policy = await platformPool.query("SELECT risk_class, max_age_days FROM platform_rotation_policy ORDER BY risk_class");
+    expect(policy.rows).toEqual([
+      { risk_class: "A", max_age_days: 365 }, { risk_class: "B", max_age_days: 180 }, { risk_class: "C", max_age_days: 90 }, { risk_class: "D", max_age_days: 30 }
+    ]);
+    await platformPool.query("UPDATE platform_rotation_policy SET max_age_days = 300, updated_by = 'system:test', updated_at = now() WHERE risk_class = 'A'");
+    await platformPool.query("UPDATE platform_rotation_policy SET max_age_days = 365, updated_by = 'system:test', updated_at = now() WHERE risk_class = 'A'");
+  });
+
+  it("nektes: DELETE/TRUNCATE paa alle, UPDATE/DELETE paa revisjon, UPDATE av uforanderlige kolonner, INSERT i policy", async () => {
+    const denied = [
+      "DELETE FROM platform_secret_registry", "TRUNCATE platform_secret_registry", "UPDATE platform_secret_registry SET platform_secret_id = 'prod.other' WHERE platform_secret_id = 'prod.d-token'",
+      "UPDATE platform_secret_registry SET environment = 'dev'", "UPDATE platform_secret_registry SET created_by = 'system:x'", "UPDATE platform_secret_registry SET created_at = now()",
+      "UPDATE platform_secret_audit SET source = 'x'", "DELETE FROM platform_secret_audit", "TRUNCATE platform_secret_audit",
+      "INSERT INTO platform_rotation_policy (risk_class, max_age_days, updated_by) VALUES ('A', 1, 'system:x')", "DELETE FROM platform_rotation_policy", "TRUNCATE platform_rotation_policy",
+      "UPDATE platform_rotation_policy SET risk_class = 'B' WHERE risk_class = 'A'"
+    ];
+    for (const sql of denied) await expect(platformPool.query(sql), sql).rejects.toThrow(/permission denied/);
+  });
+
+  it("revisjonen er append-only ogsaa for en administrator (trigger): UPDATE/DELETE/TRUNCATE avvises", async () => {
+    for (const sql of ["UPDATE platform_secret_audit SET source = 'x'", "DELETE FROM platform_secret_audit", "TRUNCATE platform_secret_audit"]) {
+      await expect(admin.query(sql), sql).rejects.toThrow(/append_only_table/);
+    }
+  });
+
+  it("policy-taket er strukturelt: kan stramme (A til 300), men aldri lempe over planens verdier (365/180/90/30)", async () => {
+    for (const [cls, over] of [["A", 366], ["B", 181], ["C", 91], ["D", 31]] as const) {
+      // A=366 treffer ogsaa den generelle grensen (days_ck, 1..365) som evalueres foer taket (alfabetisk); B/C/D treffer taket.
+      await expect(platformPool.query("UPDATE platform_rotation_policy SET max_age_days = $2, updated_by = 'system:test' WHERE risk_class = $1", [cls, over]), `${cls}=${over}`).rejects.toThrow(/platform_rotation_policy_(days_ck|plan_ceiling)/);
+    }
+    await expect(platformPool.query("UPDATE platform_rotation_policy SET max_age_days = 181, updated_by = 'system:test' WHERE risk_class = 'B'")).rejects.toThrow(/platform_rotation_policy_plan_ceiling/);
+    await expect(platformPool.query("UPDATE platform_rotation_policy SET max_age_days = 0, updated_by = 'system:test' WHERE risk_class = 'A'")).rejects.toThrow(/check constraint/);
+  });
+
+  it("ingen tilgang til noe annet: alle ikke-platform-tabeller i public er uleselige/uskrivbare for platform-rollen og dens medlem", async () => {
+    const tables = await admin.query(
+      `SELECT c.relname, c.relkind FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND c.relname <> ALL($1) ORDER BY 1`, [TABLES as unknown as string[]]
+    );
+    expect(tables.rows.length).toBeGreaterThan(150);
+    const offenders: string[] = [];
+    for (const { relname, relkind } of tables.rows as Array<{ relname: string; relkind: string }>) {
+      for (const grantee of ["jarvis_platform", PLATFORM_USER]) {
+        const sql = relkind === "S"
+          ? `SELECT has_sequence_privilege($1, $2::regclass, 'USAGE,SELECT,UPDATE') AS t, false AS c`
+          : `SELECT has_table_privilege($1, $2::regclass, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS t, has_any_column_privilege($1, $2::regclass, 'SELECT,INSERT,UPDATE,REFERENCES') AS c`;
+        const r = await admin.query(sql, [grantee, `public.${relname}`]);
+        const x = r.rows[0] as { t: boolean; c: boolean };
+        if (x.t || x.c) offenders.push(`${grantee}:${relname}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+    await expect(platformPool.query("SELECT 1 FROM tenants")).rejects.toThrow(/permission denied/);
+    await expect(platformPool.query("SELECT 1 FROM audit_events")).rejects.toThrow(/permission denied/);
+    await expect(platformPool.query("SELECT 1 FROM owner_control_state")).rejects.toThrow(/permission denied/);
+  });
+
+  it("ingen EXECUTE paa noen SECURITY DEFINER-funksjon og ingen skjema-CREATE for platform-rollen", async () => {
+    const fns = await admin.query("SELECT p.oid::regprocedure::text AS fn FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef ORDER BY 1");
+    for (const { fn } of fns.rows as Array<{ fn: string }>) {
+      for (const grantee of ["jarvis_platform", PLATFORM_USER]) {
+        const r = await admin.query("SELECT has_function_privilege($1, $2::regprocedure, 'EXECUTE') AS ok", [grantee, fn]);
+        expect((r.rows[0] as { ok: boolean }).ok, `${grantee} ${fn}`).toBe(false);
+      }
+    }
+    await expect(platformPool.query("SELECT claim_next_task('w', 30, ARRAY['executive'])")).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe("E: K1 - skjemaet kan ikke holde en hemmelighetsverdi", () => {
+  /** Det KJENTE kolonnesettet: en ny kolonne feiler testen til den er vurdert (og eventuelt monster-begrenset). */
+  const KNOWN: Record<string, Record<string, string>> = {
+    platform_rotation_policy: { risk_class: "text", max_age_days: "integer", updated_at: "timestamp with time zone", updated_by: "text" },
+    platform_secret_registry: {
+      platform_secret_id: "text", environment: "text", category: "text", display_name: "text", purpose: "text", owner_role: "text", storage: "text", vault_path: "text", vault_key: "text",
+      legacy_ref: "text", legacy_removed_at: "timestamp with time zone", allowed_services: "ARRAY", risk_class: "text", rotation_policy: "text", max_age_days_override: "integer",
+      break_glass_policy: "text", status: "text", rotation_due_reason: "text", last_rotated_at: "timestamp with time zone", last_used_at: "timestamp with time zone", last_used_by_service: "text",
+      retired_at: "timestamp with time zone", version: "integer", created_at: "timestamp with time zone", updated_at: "timestamp with time zone", created_by: "text", updated_by: "text"
+    },
+    platform_secret_audit: {
+      audit_id: "text", at: "timestamp with time zone", event_type: "text", platform_secret_id: "text", from_status: "text", to_status: "text", reason_code: "text", changed_fields: "ARRAY",
+      registry_version: "integer", actor_kind: "text", actor_id: "text", source: "text", service: "text", task_id: "text", session_id: "text"
+    }
+  };
+
+  it("kolonnesettet og typene er NOYAKTIG de kjente (ingen bytea/json/jsonb/xml/fritekst-blob)", async () => {
+    const r = await admin.query(
+      `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ANY($1) ORDER BY 1, ordinal_position`, [TABLES as unknown as string[]]
+    );
+    const actual: Record<string, Record<string, string>> = {};
+    for (const x of r.rows as Array<{ table_name: string; column_name: string; data_type: string }>) (actual[x.table_name] ??= {})[x.column_name] = x.data_type;
+    expect(actual).toEqual(KNOWN);
+    const forbidden = new Set(["bytea", "json", "jsonb", "xml", "bit", "bit varying", "oid", "money", "tsvector", "hstore"]);
+    for (const [t, cols] of Object.entries(actual)) for (const [c, type] of Object.entries(cols)) expect(forbidden.has(type), `${t}.${c}: ${type}`).toBe(false);
+  });
+
+  it("HVER tekstkolonne (og tekst[]) er dekket av en CHECK som begrenser innholdet (monster, lukket mengde eller lengde)", async () => {
+    const checks = await admin.query(
+      `SELECT c.conrelid::regclass::text AS tbl, pg_get_constraintdef(c.oid) AS def FROM pg_constraint c WHERE c.contype = 'c' AND c.conrelid = ANY($1::regclass[])`, [TABLES.map((t) => `public.${t}`)]
+    );
+    const byTable = new Map<string, string[]>();
+    for (const x of checks.rows as Array<{ tbl: string; def: string }>) byTable.set(x.tbl, [...(byTable.get(x.tbl) ?? []), x.def]);
+    const unconstrained: string[] = [];
+    for (const [table, cols] of Object.entries(KNOWN)) {
+      for (const [col, type] of Object.entries(cols)) {
+        if (type !== "text" && type !== "ARRAY") continue;
+        // pg_get_constraintdef normaliserer `IN (...)` til `= ANY (ARRAY[...])`. Begrensningen maa gjelde KOLONNEN selv (ikke en annen kolonne i samme CHECK).
+        const restrictsColumn = new RegExp(`(?:\\(|\\b)${col}\\)?(?:::text)? (?:~ |= ANY \\(ARRAY\\[|<@ )|(?:length|char_length|cardinality|array_to_string)\\(${col}\\b`);
+        const restricts = (byTable.get(table) ?? []).some((d) => restrictsColumn.test(d));
+        if (!restricts) unconstrained.push(`${table}.${col}`);
+      }
+    }
+    expect(unconstrained).toEqual([]);
+  });
+
+  it("de frie etikettene (display_name/purpose) har en lengde- og tegnsettbegrensning; nordiske bokstaver virker (UTF8)", async () => {
+    const defs = await admin.query(
+      `SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'platform_secret_registry'::regclass AND contype = 'c' AND conname IN ('platform_secret_registry_display_name_ck', 'platform_secret_registry_purpose_ck')`
+    );
+    expect(defs.rowCount).toBe(2);
+    for (const d of defs.rows as Array<{ def: string }>) expect(d.def).toMatch(/\{\d+,\d+\}/);
+    const enc = await admin.query("SHOW server_encoding");
+    expect((enc.rows[0] as { server_encoding: string }).server_encoding).toBe("UTF8");
+    await insertRow(platformPool, row({ platform_secret_id: "prod.e-nordic", vault_key: "E_NORDIC", display_name: "Sikkerhetskopinøkkel", purpose: "Brukes av årlig vedlikehold (æøå)" }));
+    const back = await admin.query("SELECT display_name FROM platform_secret_registry WHERE platform_secret_id = 'prod.e-nordic'");
+    expect((back.rows[0] as { display_name: string }).display_name).toBe("Sikkerhetskopinøkkel");
+  });
+});
+
+describe("F: invarianter avviser ugyldige og farlige rader", () => {
+  const rejects = async (over: Record<string, unknown>, why: RegExp, label: string): Promise<void> => {
+    await expect(insertRow(platformPool, row({ platform_secret_id: `prod.f-${label}`, vault_key: `F_${label.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`, ...over })), label).rejects.toThrow(why);
+  };
+
+  it("id/miljoe: id-prefiks maa vaere miljoeet, kun lukkede miljoer, slug-monster", async () => {
+    await rejects({ environment: "dev" }, /platform_secret_registry_id_env_ck/, "env-mismatch");
+    await rejects({ platform_secret_id: "test.x-token", environment: "test" }, /check constraint/, "bad-env");
+    await rejects({ platform_secret_id: "prod.Upper" }, /platform_secret_registry_id_ck/, "upper");
+    await rejects({ platform_secret_id: "prod.a" }, /platform_secret_registry_id_ck/, "short");
+    await rejects({ platform_secret_id: "prod." }, /platform_secret_registry_id_ck/, "empty");
+  });
+
+  it("lukkede mengder: kategori, eier-rolle, risikoklasse, rotasjonspolicy, break-glass, status, lagring", async () => {
+    await rejects({ category: "tenant" }, /platform_secret_registry_category_ck/, "category");
+    await rejects({ owner_role: "root" }, /platform_secret_registry_owner_role_ck/, "owner");
+    await rejects({ risk_class: "E" }, /platform_secret_registry_risk_class_ck/, "risk");
+    await rejects({ rotation_policy: "never" }, /platform_secret_registry_rotation_policy_ck/, "rotation");
+    await rejects({ break_glass_policy: "superadmin" }, /platform_secret_registry_break_glass_ck/, "bg");
+    await rejects({ status: "migrated" }, /platform_secret_registry_status_ck/, "status");
+    await rejects({ storage: "tenant_vault" }, /platform_secret_registry_storage_ck/, "storage");
+  });
+
+  it("special => ingen kalenderrotasjon; max_age => A-D; override kun med max_age og aldri over planens verdi", async () => {
+    await rejects({ risk_class: "special", rotation_policy: "max_age" }, /platform_secret_registry_special_no_calendar_ck/, "special-cal");
+    await insertRow(platformPool, row({ platform_secret_id: "prod.f-special-ok", vault_key: "F_SPECIAL_OK", risk_class: "special", rotation_policy: "runbook_only" }));
+    await rejects({ rotation_policy: "event_driven", max_age_days_override: 10 }, /platform_secret_registry_override_ck/, "override-policy");
+    await rejects({ risk_class: "D", max_age_days_override: 31 }, /platform_secret_registry_override_ck/, "override-d");
+    await rejects({ risk_class: "A", max_age_days_override: 366 }, /platform_secret_registry_override_ck/, "override-a");
+    await rejects({ max_age_days_override: 0 }, /platform_secret_registry_override_ck/, "override-zero");
+    await insertRow(platformPool, row({ platform_secret_id: "prod.f-override-ok", vault_key: "F_OVERRIDE_OK", risk_class: "A", max_age_days_override: 120 }));
+  });
+
+  it("status-konsistens: active krever last_rotated_at, rotation_due krever aarsak (og omvendt), retired krever retired_at (og omvendt)", async () => {
+    await rejects({ status: "active" }, /platform_secret_registry_active_baseline_ck/, "active-no-rotated");
+    await insertRow(platformPool, row({ platform_secret_id: "prod.f-active-ok", vault_key: "F_ACTIVE_OK", status: "active", last_rotated_at: new Date() }));
+    await rejects({ status: "rotation_due" }, /platform_secret_registry_due_reason_ck/, "due-no-reason");
+    await rejects({ status: "not_migrated", rotation_due_reason: "max_age" }, /platform_secret_registry_due_reason_ck/, "reason-no-due");
+    await rejects({ status: "rotation_due", rotation_due_reason: "something" }, /check constraint/, "bad-reason");
+    await rejects({ status: "retired" }, /platform_secret_registry_retired_ck/, "retired-no-ts");
+    await rejects({ status: "not_migrated", retired_at: new Date() }, /platform_secret_registry_retired_ck/, "ts-no-retired");
+    await rejects({ legacy_ref: null, legacy_removed_at: new Date() }, /platform_secret_registry_legacy_removed_ck/, "legacy-removed-no-ref");
+  });
+
+  it("lagring: platform_vault krever sti+noekkel; host_env/offline_escrow forbyr dem; unik (miljoe, sti, noekkel)", async () => {
+    await rejects({ storage: "platform_vault", vault_path: null, vault_key: null }, /platform_secret_registry_storage_refs_ck/, "vault-no-refs");
+    await rejects({ storage: "host_env", vault_path: "/dns", vault_key: "F_HOST_ENV" }, /platform_secret_registry_storage_refs_ck/, "host-with-refs");
+    await insertRow(platformPool, row({ platform_secret_id: "prod.f-host-ok", storage: "host_env", vault_path: null, vault_key: null }));
+    await rejects({ vault_path: "/dns", vault_key: "D_TOKEN" }, /platform_secret_registry_vault_ref_uq|duplicate key/, "dup-vault-ref");
+  });
+
+  it("vault-referanser: ingen ../, ingen dobbel skraastrek, kun STORE_SNAKE-noekler; legacy_ref er et navn, ikke en verdi", async () => {
+    for (const [i, path] of ["/a/../b", "//a", "/a//b", "a/b", "/a/", "/.hidden", "/with space", "/dns?x=1"].entries()) await rejects({ vault_path: path, vault_key: `F_PATH_${i}` }, /platform_secret_registry_vault_path_ck/, `path-${i}`);
+    for (const [i, key] of ["lower_case", "A", "WITH SPACE", "A=B", "TOKEN-", "1TOKEN"].entries()) await rejects({ vault_key: key, vault_path: `/k${i}` }, /platform_secret_registry_vault_key_ck/, `key-${i}`);
+    for (const [i, ref] of ["lower", "NAME=VALUE", "A B", "x".repeat(10)].entries()) await rejects({ legacy_ref: ref, vault_key: `F_LEGACY_${i}` }, /platform_secret_registry_legacy_ref_ck/, `legacy-${i}`);
+  });
+
+  it("allowed_services: ikke tom, ingen tenant-runtime-tjenester (api/worker/voice*/browser*), ingen ||-injeksjon, ingen NULL, maks 12, kun lukket tegnsett", async () => {
+    await rejects({ allowed_services: [] }, /platform_secret_registry_services_ck/, "svc-empty");
+    for (const [i, svc] of [["api"], ["worker"], ["voice"], ["voice-gateway"], ["browser"], ["browser-gateway"], ["tenant-worker"], ["platform-plane", "api"], ["xx|api"], ["API"], ["a b"], ["a,b"], ["-x"]].entries()) {
+      await rejects({ allowed_services: svc, vault_key: `F_SVC_${i}` }, /platform_secret_registry_services_ck/, `svc-${i}`);
+    }
+    await rejects({ allowed_services: ["platform-plane", null as unknown as string] }, /platform_secret_registry_services_ck/, "svc-null");
+    await rejects({ allowed_services: Array.from({ length: 13 }, (_, i) => `svc-${i}`) }, /platform_secret_registry_services_ck/, "svc-many");
+    await insertRow(platformPool, row({ platform_secret_id: "prod.f-svc-ok", vault_key: "F_SVC_OK", allowed_services: ["platform-plane", "migrate", "deploy-pipeline"] }));
+  });
+
+  it("etiketter og aktoer: verdi-lignende innhold avvises av monsteret (=, :, @, URL, lange ord) og aktoer maa vaere kind:id", async () => {
+    for (const [i, label] of ["token=abc", "pw: hunter", "a@b.c", "https://x/y", "line\nbreak", "<b>x</b>", " leading", "trailing ", "x".repeat(81)].entries()) {
+      await rejects({ display_name: label, vault_key: `F_NAME_${i}` }, /platform_secret_registry_display_name_ck/, `name-${i}`);
+    }
+    for (const [i, label] of ["key=value", "se: dokument", "a@b.c", "x".repeat(161)].entries()) await rejects({ purpose: label, vault_key: `F_PURP_${i}` }, /platform_secret_registry_purpose_ck/, `purpose-${i}`);
+    await insertRow(platformPool, row({ platform_secret_id: "prod.f-nordic-ok", vault_key: "F_NORDIC_OK", display_name: "Sikkerhetskopi nokkel", purpose: "Brukes av vedlikeholdsjobb (kvartalsvis)" }));
+    await rejects({ created_by: "owner" }, /platform_secret_registry_created_by_ck/, "actor-1");
+    await rejects({ updated_by: "person:" }, /platform_secret_registry_updated_by_ck/, "actor-2");
+    await rejects({ last_used_by_service: "API" }, /platform_secret_registry_last_used_by_ck/, "last-used-by");
+  });
+
+  it("revisjon: lukket vokabular for hendelse/status/aarsak/felt, aktoer-kind, og FK mot registeret", async () => {
+    const ins = (over: Record<string, unknown>) => {
+      const v = { event_type: "registered", platform_secret_id: "prod.d-token", actor_kind: "system", actor_id: "test", source: "test", ...over };
+      const keys = Object.keys(v);
+      return platformPool.query(`INSERT INTO platform_secret_audit (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")})`, keys.map((k) => v[k as keyof typeof v]));
+    };
+    await expect(ins({ event_type: "deleted" })).rejects.toThrow(/platform_secret_audit_event_type_ck/);
+    await expect(ins({ actor_kind: "robot" })).rejects.toThrow(/platform_secret_audit_actor_kind_ck/);
+    await expect(ins({ from_status: "gone" })).rejects.toThrow(/platform_secret_audit_from_status_ck/);
+    await expect(ins({ reason_code: "Free text reason" })).rejects.toThrow(/platform_secret_audit_reason_code_ck/);
+    await expect(ins({ changed_fields: ["display_name", "secret_value"] })).rejects.toThrow(/platform_secret_audit_changed_fields_ck/);
+    await expect(ins({ actor_id: "a b" })).rejects.toThrow(/platform_secret_audit_actor_id_ck/);
+    await expect(ins({ source: "Free Text" })).rejects.toThrow(/platform_secret_audit_source_ck/);
+    await expect(ins({ platform_secret_id: "prod.does-not-exist" })).rejects.toThrow(/foreign key/);
+    await expect(ins({ changed_fields: ["display_name", "purpose"], task_id: "task-1", session_id: "session-1", reason_code: "manual" })).resolves.toBeDefined();
+  });
+});
+
+describe("G: revisjon er paakrevd ved konstruksjon (utsatt constraint-trigger, 173)", () => {
+  it("INSERT uten revisjonsrad committer ikke (ogsaa ikke for en administrator)", async () => {
+    await expect(insertRow(platformPool, row({ platform_secret_id: "prod.g-unaudited", vault_key: "G_UNAUDITED" }), false)).rejects.toThrow(/platform_secret_registry_unaudited/);
+    await expect(insertRow(admin, row({ platform_secret_id: "prod.g-unaudited-admin", vault_key: "G_UNAUDITED_ADMIN" }), false)).rejects.toThrow(/platform_secret_registry_unaudited/);
+    const gone = await admin.query("SELECT 1 FROM platform_secret_registry WHERE platform_secret_id IN ('prod.g-unaudited', 'prod.g-unaudited-admin')");
+    expect(gone.rowCount).toBe(0);
+  });
+
+  it("revisjon for FEIL versjon (eller annen oppfoering) holder ikke: raden committer ikke", async () => {
+    const client = await platformPool.connect();
+    try {
+      await client.query("BEGIN");
+      const v = row({ platform_secret_id: "prod.g-wrong-version", vault_key: "G_WRONG_VERSION" });
+      const keys = Object.keys(v);
+      await client.query(`INSERT INTO platform_secret_registry (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")})`, keys.map((k) => v[k]));
+      await client.query("INSERT INTO platform_secret_audit (event_type, platform_secret_id, registry_version, actor_kind, actor_id, source) VALUES ('registered', 'prod.d-token', 1, 'system', 'test', 'test')");
+      await expect(client.query("COMMIT")).rejects.toThrow(/platform_secret_registry_unaudited/);
+    } finally {
+      await client.query("ROLLBACK").catch(() => undefined);
+      client.release();
+    }
+  });
+
+  it("UPDATE uten ny revisjonsrad, uten versjonsoekning eller med hopp i versjonen committer ikke; med riktig versjon + revisjon gaar det", async () => {
+    await expect(updateRow(platformPool, "prod.d-token", "purpose = 'Uten revisjon'", 3, false)).rejects.toThrow(/platform_secret_registry_unaudited/);
+    await expect(updateRow(platformPool, "prod.d-token", "purpose = 'Hopper over versjon'", 5)).rejects.toThrow(/versjonen maa oeke med 1/);
+    await expect(updateRow(platformPool, "prod.d-token", "purpose = 'Samme versjon'", 2)).rejects.toThrow(/versjonen maa oeke med 1/);
+    await updateRow(platformPool, "prod.d-token", "purpose = 'Med revisjon'", 3);
+    const r = await admin.query("SELECT purpose, version FROM platform_secret_registry WHERE platform_secret_id = 'prod.d-token'");
+    expect(r.rows[0]).toEqual({ purpose: "Med revisjon", version: 3 });
+  });
+
+  it("flere endringer av samme rad i en transaksjon trenger en revisjonsrad per versjon", async () => {
+    const client = await platformPool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("UPDATE platform_secret_registry SET purpose = 'En', updated_by = 'system:test', version = 4, updated_at = now() WHERE platform_secret_id = 'prod.d-token'");
+      await client.query("UPDATE platform_secret_registry SET purpose = 'To', updated_by = 'system:test', version = 5, updated_at = now() WHERE platform_secret_id = 'prod.d-token'");
+      await client.query("INSERT INTO platform_secret_audit (event_type, platform_secret_id, registry_version, actor_kind, actor_id, source) VALUES ('updated', 'prod.d-token', 5, 'system', 'test', 'test')");
+      await expect(client.query("COMMIT")).rejects.toThrow(/platform_secret_registry_unaudited/);
+    } finally {
+      await client.query("ROLLBACK").catch(() => undefined);
+      client.release();
+    }
+  });
+});
