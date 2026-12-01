@@ -306,9 +306,12 @@ describe("N1: medlemmer av jarvis_app som ikke er runtime-identiteter (ren admin
     expect(names(catalog.runtimeIgnoredMembers)).toEqual(["q_adm"]);
   });
 
-  it("Q03 variasjoner: den ignorerte admin-en kan ha direkte rettigheter og være medlem av andre roller uten at det telles som runtime-risiko (den er ikke runtime)", async () => {
+  it("Q03 variasjoner: den ignorerte admin-en kan ha direkte rettigheter og være medlem av andre roller uten at det telles som runtime-risiko (den er ikke runtime), også når den er SUPERUSER", async () => {
     const { failures } = await lint(`CREATE ROLE q_adm2 LOGIN CREATEROLE; ${member("q_adm2", "ADMIN OPTION, INHERIT FALSE, SET FALSE")} GRANT pg_monitor TO q_adm2; GRANT TRUNCATE ON tasks TO q_adm2;`);
     expect(formatFailures(failures)).toBe("(ingen)");
+    const superAdmin = await lint(`CREATE ROLE q_adm3 LOGIN SUPERUSER; ${member("q_adm3", "ADMIN OPTION, INHERIT FALSE, SET FALSE")}`);
+    expect(formatFailures(superAdmin.failures)).toBe("(ingen)");
+    expect(names(superAdmin.catalog.runtimeIgnoredMembers)).toEqual(["q_adm3"]);
   });
 
   it("Q04: PG16 skaper-medlemskap (en CREATEROLE-bruker oppretter runtime-innloggingen `IN ROLE jarvis_app` og får selv kun ADMIN OPTION på den) er grønt; innloggingen er et ekte medlem", async () => {
@@ -357,6 +360,28 @@ describe("N1: medlemmer av jarvis_app som ikke er runtime-identiteter (ren admin
   it("FORELDRE er uendret: en kant OPPOVER fra runtime-rollen teller uansett valg (en ADMIN OPTION-kant kan gi seg selv SET): (FALSE, FALSE) mot en BYPASSRLS-forelder flagges fortsatt", async () => {
     const { failures } = await lint("CREATE ROLE q_bpp NOLOGIN BYPASSRLS; GRANT q_bpp TO jarvis_app WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;");
     expect(pairs(failures)).toEqual(["runtime_parent_not_allowlisted::q_bpp", "runtime_role_unsafe::parent:q_bpp:BYPASSRLS"]);
+    // to ledd opp: også den ØVRE kanten kan være (FALSE, FALSE) og teller
+    const twoLevels = await lint("CREATE ROLE q_gp NOLOGIN BYPASSRLS; CREATE ROLE q_p NOLOGIN; GRANT q_gp TO q_p WITH ADMIN OPTION, INHERIT FALSE, SET FALSE; GRANT q_p TO jarvis_app;");
+    expect(pairs(twoLevels.failures)).toEqual(["runtime_parent_not_allowlisted::q_gp", "runtime_parent_not_allowlisted::q_p", "runtime_role_unsafe::parent:q_gp:BYPASSRLS"]);
+  });
+
+  it("roller som mangler: uten runtime-rolle og/eller uten DEFINER-rolle kaster katalogutdraget ikke (parameterindeksene for definer-policyene), og det som finnes leses fortsatt", async () => {
+    const both = await extractCatalog(admin);
+    expect(both.runtimeRoleRecord?.name).toBe("jarvis_app");
+    expect(both.definerAccess.length).toBe(8);
+    const noRuntime = await extractCatalog(admin, { runtimeRole: "no_such_runtime_role" });
+    expect(noRuntime.runtimeRoleRecord).toBeNull();
+    expect(noRuntime.runtimeMembers).toEqual([]);
+    expect(noRuntime.runtimeIgnoredMembers).toEqual([]);
+    expect(noRuntime.definerAccess, "definer-policyene leses uten runtime-rolle").toEqual(both.definerAccess);
+    expect(noRuntime.policies.filter((p) => p.appliesToDefiner).map((p) => p.name)).toEqual(both.policies.filter((p) => p.appliesToDefiner).map((p) => p.name));
+    const noDefiner = await extractCatalog(admin, { definerRole: "no_such_definer_role" });
+    expect(noDefiner.definerAccess).toEqual([]);
+    expect(noDefiner.policies.some((p) => p.appliesToDefiner)).toBe(false);
+    expect(noDefiner.runtimeRoleRecord?.name).toBe("jarvis_app");
+    const neither = await extractCatalog(admin, { runtimeRole: "no_such_runtime_role", definerRole: "no_such_definer_role" });
+    expect(neither.definerAccess).toEqual([]);
+    expect(neither.policies.length).toBe(both.policies.length);
   });
 
   it("de ignorerte medlemmene står i oppsummeringen (aldri stille ignorert), og ikke når det ikke finnes noen", async () => {
