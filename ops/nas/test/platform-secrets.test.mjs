@@ -53,7 +53,7 @@ describe("ops/nas/platform-secrets.sh", () => {
   });
 
   it("hver kommando på listen slipper gjennom; alt annet (ukjent, tom, flagg først, verdi-kommandoer) avvises med kode 2 FØR docker", () => {
-    for (const cmd of ["status", "verify-vault", "reconcile", "seed", "list", "show", "audit", "stale", "sync-rotation", "register", "update", "mark-migrated", "confirm-legacy-removed", "mark-rotated", "require-rotation", "retire"]) {
+    for (const cmd of ["status", "verify-vault", "reconcile", "seed", "list", "show", "audit", "stale", "ev17", "sync-rotation", "register", "update", "mark-migrated", "confirm-legacy-removed", "mark-rotated", "require-rotation", "retire"]) {
       const r = run([cmd]);
       expect(r.status, cmd).toBe(0);
       expect(r.dockerArgs?.at(-1), cmd).toBe(cmd);

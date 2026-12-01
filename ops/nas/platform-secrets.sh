@@ -3,7 +3,7 @@
 #   ops/nas/platform-secrets.sh status                                         # bryter, rolle, tellinger (ingenting skrives)
 #   ops/nas/platform-secrets.sh seed --environment prod                        # tørrkjøring: viser hva som ville registreres
 #   ops/nas/platform-secrets.sh seed --environment prod --confirm prod         # registrerer metadata (idempotent; aldri verdier)
-#   ops/nas/platform-secrets.sh list | show <id> | audit <id> | stale [--json] | reconcile | verify-vault
+#   ops/nas/platform-secrets.sh list | show <id> | audit <id> | stale [--json] | ev17 | reconcile | verify-vault
 #   ops/nas/platform-secrets.sh mark-migrated <id> [--owner-confirmed]         # etter at DU har flyttet/rotert verdien (vault-oppføringer verifiseres i hvelvet, aldri lest)
 #   ops/nas/platform-secrets.sh mark-rotated <id> [--procedure-tested] | require-rotation <id> --reason <årsak> | confirm-legacy-removed <id> | sync-rotation
 #   ops/nas/platform-secrets.sh register ... | update <id> ... | retire <id> --reason <årsak> --confirm <id>   # tørrkjøring uten --confirm
@@ -17,7 +17,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 COMPOSE_FILE="${JARVIS_COMPOSE_FILE:-$ROOT/infra/local/docker-compose.yml}"
 ENV_FILE="${JARVIS_ENV_FILE:-$ROOT/.env}"
-COMMANDS=" status verify-vault reconcile seed list show audit stale sync-rotation register update mark-migrated confirm-legacy-removed mark-rotated require-rotation retire "
+COMMANDS=" status verify-vault reconcile seed list show audit stale ev17 sync-rotation register update mark-migrated confirm-legacy-removed mark-rotated require-rotation retire "
 
 usage() {
   echo 'bruk: ops/nas/platform-secrets.sh <kommando> [argumenter]' >&2

@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { REASON_CODE_RE, PLATFORM_ID_RE, SERVICE_RE } from "./patterns.ts";
 import { PLAN_MAX_AGE_DAYS, assessRotation, eventRequiresRotation, type RotationPolicyTable } from "./rotation.ts";
-import { buildStaleReport, type PlatformStaleReport } from "./ev17.ts";
+import { buildEv17Export, buildStaleReport, type PlatformEv17Export, type PlatformStaleReport } from "./ev17.ts";
 import { listStaleEntries, type StaleFinding, type StaleOptions } from "./stale.ts";
 import {
   PLATFORM_AUDIT_FIELDS, PLATFORM_ROTATION_REASONS,
@@ -254,6 +254,12 @@ export class PlatformSecretRegistry {
   async staleReport(options: StaleOptions = {}, now: Date = this.now()): Promise<PlatformStaleReport> {
     const [entries, policy] = await Promise.all([this.list(), this.getRotationPolicy()]);
     return buildStaleReport(entries, now, { policy, ...options });
+  }
+
+  /** Filkontrakten mot EV-17 (`platform-ev17-states/v1`): levende oppføringer som `CredentialState`-er med rotasjonsfrist som utløp. Aldri pekere/verdier. */
+  async ev17Export(now: Date = this.now()): Promise<PlatformEv17Export> {
+    const [entries, policy] = await Promise.all([this.list(), this.getRotationPolicy()]);
+    return buildEv17Export(entries, now, policy);
   }
 
   // ------------------------------------------------------------------------------------------------------------------------------ registrering og metadata

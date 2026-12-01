@@ -313,6 +313,20 @@ describe("E: stale-rapport (kontrakten mot EV-17), avstemming og hvelvhelse", ()
     expect(human.out).toMatch(/\[(high|medium|low)\] prod\./);
   });
 
+  it("ev17: filkontrakten (platform-ev17-states/v1) har KUN levende oppføringer (aktive/forfalt), med referanse og utløp - ingen pekere, navn eller tjenester", async () => {
+    clock.current = new Date("2026-12-01T12:00:00.000Z");
+    const exported = JSON.parse((await cli(["ev17"])).out) as { schema: string; generated_at: string; states: Array<Record<string, unknown>> };
+    expect(exported.schema).toBe("platform-ev17-states/v1");
+    expect(exported.generated_at).toBe("2026-12-01T12:00:00.000Z");
+    const refs = exported.states.map((s) => s["ref"]);
+    expect(refs).toEqual(expect.arrayContaining(["prod.cloudflare-api-token", "prod.infisical-encryption-key", "prod.db-admin-password"]));
+    expect(refs).not.toContain("prod.vercel-token"); // ikke flyttet = ikke levende
+    for (const s of exported.states) expect(Object.keys(s).sort()).toEqual(["expires_at", "kind", "last_refresh_ok", "ref", "revoked", "scopes_granted", "scopes_required"]);
+    const text = JSON.stringify(exported);
+    for (const forbidden of ["vault_path", "legacy_ref", "display_name", "purpose", "allowed_services", "CLOUDFLARE_API_TOKEN", "JARVIS_CLOUDFLARE"]) expect(text, forbidden).not.toContain(forbidden);
+    expect(exported.states.find((s) => s["ref"] === "prod.infisical-encryption-key")).toMatchObject({ kind: "root", expires_at: null });
+  });
+
   it("verify-vault: ok mot fake-hvelvet (ingen verdi lest); feil identitet -> 4 med fast kode; hvelv ikke konfigurert -> 5", async () => {
     fx.requests.length = 0;
     const ok = await cli(["verify-vault"]);
@@ -348,7 +362,7 @@ describe("E: stale-rapport (kontrakten mot EV-17), avstemming og hvelvhelse", ()
 describe("F: INGEN verdi, ingen hemmelighet og ingen skrivekommando", () => {
   it("kommandolisten er fast og har ingen kommando som leser/skriver/sletter en verdi", () => {
     expect([...PLATFORM_CLI_COMMANDS].sort()).toEqual([
-      "audit", "confirm-legacy-removed", "list", "mark-migrated", "mark-rotated", "reconcile", "register", "require-rotation", "retire", "seed", "show", "stale", "status", "sync-rotation", "update", "verify-vault"
+      "audit", "confirm-legacy-removed", "ev17", "list", "mark-migrated", "mark-rotated", "reconcile", "register", "require-rotation", "retire", "seed", "show", "stale", "status", "sync-rotation", "update", "verify-vault"
     ]);
     for (const cmd of PLATFORM_CLI_COMMANDS) expect(cmd).not.toMatch(/write|put|read|get|delete|secret|value|set-/);
   });

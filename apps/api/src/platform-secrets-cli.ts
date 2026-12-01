@@ -311,6 +311,15 @@ const COMMANDS: Record<string, CommandSpec> = {
     }
   },
 
+  ev17: {
+    positional: 0, flags: {},
+    async run(c) {
+      // Filkontrakten mot EV-17 (platform-ev17-states/v1): alltid JSON, kun referanse + utløp per levende oppføring. Selve koblingen i api er DEFERRED (se runbooken).
+      c.io.out(JSON.stringify(await c.rt.registry.ev17Export(), null, 2));
+      return EXIT.ok;
+    }
+  },
+
   "sync-rotation": {
     positional: 0, flags: {},
     async run(c) {

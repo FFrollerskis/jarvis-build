@@ -42,6 +42,20 @@ export function toEv17CredentialStates(entries: readonly PlatformSecretEntry[], 
   return out;
 }
 
+/**
+ * FILKONTRAKTEN mot EV-17 (versjonert): det en plattform-prosess (CLI/MC9-sveip) skriver og en FREMTIDIG EV-17-kilde i api leser (samme mønster som backup-statusfilen: skrivebeskyttet fil, aldri DB-tilgang for
+ * `jarvis_app`). Kun `Ev17CredentialState`-er: referanse (= platform_secret_id, en stabil identitet uten verdi) og utløp; ingen pekere, navn, formål eller tjenester.
+ */
+export interface PlatformEv17Export {
+  schema: "platform-ev17-states/v1";
+  generated_at: string;
+  states: Ev17CredentialState[];
+}
+
+export function buildEv17Export(entries: readonly PlatformSecretEntry[], now: Date, policy: RotationPolicyTable = PLAN_MAX_AGE_DAYS): PlatformEv17Export {
+  return { schema: "platform-ev17-states/v1", generated_at: now.toISOString(), states: toEv17CredentialStates(entries, now, policy) };
+}
+
 export interface PlatformStaleReport {
   schema: "platform-stale-report/v1";
   generated_at: string;
