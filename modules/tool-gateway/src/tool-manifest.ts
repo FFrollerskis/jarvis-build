@@ -70,6 +70,14 @@ const JARVIS_CORE_NAMESPACES = new Set([
 const FINANCIAL_NAMESPACES = /^(finance|finance_[a-z]+)$/;
 
 /**
+ * WP-T1 (K4): eies handlingens tilstand av Jarvis selv (DB-baserte domenenavnerom), i motsetning til en ekstern leverandør? ÉN kilde til sannhet (samme sett som `owner` i manifestet);
+ * brukes av den deterministiske nøkkelkrav-listen (`idempotency-requirements.ts`).
+ */
+export function isJarvisCoreNamespace(tool_id: string): boolean {
+  return JARVIS_CORE_NAMESPACES.has(tool_id);
+}
+
+/**
  * WP-N1 (Q-64 pkt 3): er verktøy-id-en et finansnavnerom (`finance`, `finance_*`)? ÉN kilde til sannhet: samme mønster som `inferDataZone`/`inferSensitivity` under. Utførelseslåsen i `ToolGateway.execute()`
  * bruker denne i stedet for en egen liste, så et nytt `finance_*`-navnerom automatisk er låst også ved utførelse.
  */
@@ -155,6 +163,10 @@ const EFFECT_OVERRIDES: Record<string, Effect> = {
   [k("executive", "get_infra_status")]: "read",
   // WP-D2: «resolve» står i READ_VERB (DNS-/oppslagsbetydning), men å lukke en open loop er en SKRIVING (klasse C).
   [k("business", "resolve_open_loop")]: "write",
+  // WP-T1 fiks-1 (A-L3): samme feilklassifisering som over - `resolve` er lese-verbet, men å løse en situasjon/anbefaling endrer tilstand (klasse B, skriving). Med effekt «read» falt de utenfor nøkkelkrav-listen (R1 = `none`) og ut av fixturen.
+  [k("executive", "resolve_situation")]: "write",
+  [k("situations", "resolve")]: "write",
+  [k("growth", "resolve_action_recommendation")]: "write",
   // D-416: delegeringsnivået - oppretter en intern, lesende bakgrunnsjobb (write, klasse B) / leser jobbstatus.
   [k("tasks", "delegate_background_task")]: "write",
   [k("tasks", "get_task_status")]: "read",
