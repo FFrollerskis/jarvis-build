@@ -294,9 +294,9 @@ Beviset for avgjørelsen står i `audit_events` (append-only).
 
 ### 6.5 Slå på og av
 
-1. Sett `JARVIS_TOOL_LEDGER_RECONCILE=on` (valgfritt TTL-ene) i `.env`, start api på nytt. En ugyldig verdi stopper oppstarten med en tydelig melding i `docker compose logs api`.
+1. Sett `JARVIS_TOOL_LEDGER_RECONCILE=on` (valgfritt TTL-ene) i `.env`, start api OG worker på nytt (worker leser kun flagget, for å binde ferdigstillingen til reservasjonen, §6.2). En ugyldig verdi stopper api-oppstarten med en tydelig melding i `docker compose logs api`.
 2. Første kjøring tar etterslepet (alle `reserved`/`unverified` eldre enn TTL). Kontroller: logglinjen `tool_ledger_reconcile_done` (tall), `SELECT * FROM scheduler_state WHERE job_name = 'tool-ledger-reconcile' ORDER BY run_date DESC LIMIT 3;`, og køen via `/tool-ledger/queue`.
-3. Rollback: `JARVIS_TOOL_LEDGER_RECONCILE=off` + omstart av api stopper jobben og fjerner rutene. Rader som allerede er `unknown_outcome`/`needs_resolution` blir stående (de blokkerer fortsatt nøkkelen: fail-closed; synlige i databasen) til eieren avgjør dem etter at flagget er på igjen. NB: med flagget AV har eieren ikke ruten, så en rad som allerede står blokkert kan ikke avgjøres før flagget er på igjen (B-I8); slå derfor av flagget først når køen er tom, eller godta at de blokkerte nøklene står til neste gang.
+3. Rollback: `JARVIS_TOOL_LEDGER_RECONCILE=off` + omstart av api OG worker stopper jobben, fjerner rutene og slår av bindingen. Rader som allerede er `unknown_outcome`/`needs_resolution` blir stående (de blokkerer fortsatt nøkkelen: fail-closed; synlige i databasen) til eieren avgjør dem etter at flagget er på igjen. NB: med flagget AV har eieren ikke ruten, så en rad som allerede står blokkert kan ikke avgjøres før flagget er på igjen (B-I8); slå derfor av flagget først når køen er tom, eller godta at de blokkerte nøklene står til neste gang.
 
 ## 7. Infra-journal (K6, JARVIS-105)
 
@@ -352,8 +352,12 @@ DB-tester kan ikke kjøre som root. Maks to arbeidere, alltid `timeout`:
 su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home npm_config_manage_package_manager_versions=false PATH=/opt/node22/bin:$PATH NODE_OPTIONS=--max-old-space-size=2048; cd <worktree> && timeout -k 5 900 pnpm exec vitest run --maxWorkers=2 \
   packages/contracts/test/request-digest.test.ts modules/core/test/wpt1-ledger-migrations.test.ts modules/core/test/wpt1-ledger-reconcile-migration.test.ts \
   modules/tool-gateway/test/wpt1-request-digest-db.test.ts modules/tool-gateway/test/wpt1-idempotency-rules.test.ts modules/tool-gateway/test/wpt1-ledger-reconcile-db.test.ts modules/tool-gateway/test/wpt1-runbook.test.ts \
-  modules/incidents/test/wpt1-infra-unknown-outcome.test.ts apps/api/test/wpt1-idempotency-decisions.test.ts apps/api/test/wpt1-tool-ledger-routes.test.ts apps/api/test/wpt1-ledger-wiring.test.ts'
+  modules/incidents/test/wpt1-infra-unknown-outcome.test.ts apps/api/test/wpt1-idempotency-decisions.test.ts apps/api/test/wpt1-tool-ledger-routes.test.ts apps/api/test/wpt1-ledger-wiring.test.ts \
+  modules/tool-gateway/test/wpt1-fix1-gateway-db.test.ts modules/tool-gateway/test/wpt1-fix1-resolve-db.test.ts modules/tool-gateway/test/wpt1-fix1-note.test.ts modules/tool-gateway/test/wpt1-fix1-text-chunks.test.ts \
+  apps/api/test/wpt1-fix1-required-callers.test.ts'
 ```
+
+Fiks-runde 1 la til de fem `wpt1-fix1-*`-filene i kommandoen over. `apps/api/test` OG `modules/tool-gateway/test` skal kjøres HELE etter en endring i `main.ts` eller `gateway.ts` (kildevakter leser disse filene).
 
 | Test | Bevis |
 |---|---|
@@ -366,15 +370,44 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home npm_config_manage_package_
 | `apps/api/test/wpt1-tool-ledger-routes.test.ts`, `wpt1-ledger-wiring.test.ts` | rutene over HTTP (dormant, grant/eier/step-up, validering, statuskoder) og kildevakt for innkoblingen |
 | `modules/incidents/test/wpt1-infra-unknown-outcome.test.ts` | K6 |
 | `modules/tool-gateway/test/wpt1-runbook.test.ts` | dette dokumentet: vektorer, regeltall, flagg, migrasjoner og revisjonstyper er i samsvar med koden |
+| `modules/tool-gateway/test/wpt1-fix1-gateway-db.test.ts` | fiks-1 mot ekte `ToolGateway`: SQL-spion (bindingen er flaggstyrt, flagg AV = main-SQL), re-arm binder digesten (A-L1), mismatch avgjøres før noncen brennes (A-L2), sen ferdigstilling (B-F2), ABA mellom to kall (B-F3) |
+| `modules/tool-gateway/test/wpt1-fix1-resolve-db.test.ts` | `resolve`: nøkkelregelen (B-F4) og retensjonsklokken som starter ved avgjørelsen (B-F6) |
+| `modules/tool-gateway/test/wpt1-fix1-note.test.ts` | merknaden normaliseres FØR hemmelighetsskanneren (B-F5) |
+| `modules/tool-gateway/test/wpt1-fix1-text-chunks.test.ts` | meldingsdeling uten kuttet surrogatpar (A-L6) |
+| `apps/api/test/wpt1-fix1-required-callers.test.ts` | kaller-vakten (A-M1): skann av produksjonskoden etter kall av en `required`-handling uten nøkkel |
 
 Rød-først: testene for K1, K2, K3, K5 og K6 er kjørt mot dagens (gamle) kode eller uten migrasjonen og feilet (tall i leveranserapporten). Mutanter: se leveranserapporten.
 
 ## 11. `NOT VERIFIED`, eierhandlinger og blokkeringer
 
 **NOT VERIFIED (ingenting av dette er observert på NAS-en):** migrasjon 153/154 mot produksjonsdatabasen; `observe`-periodens utfall; `enforce` mot ekte kallere; sveipet mot ekte etterslep i `tool_executions`; rutene mot en ekte eier-økt (grant/step-up fra eierens enhet); `scheduler_state`-raden for `tool-ledger-reconcile`;
-K6 mot ekte Docker-mutasjoner. Alle flagg er AV til eieren har kjørt trinnene i §4.2 og §6.5.
+K6 mot ekte Docker-mutasjoner; (fiks-1) bindingen av ferdigstillingen mot samtidige kall i en ekte api- og worker-prosess med flagget på, og at worker faktisk får `JARVIS_TOOL_LEDGER_RECONCILE` fra `.env` (kun kontrollert i manifestet og compose-filen, ikke i et kjørende kontainer-miljø). Alle flagg er AV til eieren har kjørt trinnene i §4.2 og §6.5.
 
-**Eierhandlinger (NAS), kort:** (1) deploy og kontroller at 153 og 154 er anvendt; (2) `JARVIS_TOOL_REQUEST_DIGEST=observe`, restart api og worker; (3) les revisjonen (§4.2 punkt 3) etter en uke; (4) `enforce` først når `tool.idempotency_key_reuse_observed` og `tool.idempotency_key_missing_observed` er forklart; (5) `JARVIS_TOOL_LEDGER_RECONCILE=on`, restart api;
+**Eierhandlinger (NAS), kort:** (1) deploy og kontroller at 153 og 154 er anvendt; (2) `JARVIS_TOOL_REQUEST_DIGEST=observe`, restart api og worker; (3) les revisjonen (§4.2 punkt 3) etter en uke; (4) `enforce` først når `tool.idempotency_key_reuse_observed` og `tool.idempotency_key_missing_observed` er forklart; (5) `JARVIS_TOOL_LEDGER_RECONCILE=on`, restart api OG worker (worker binder ferdigstillingen til reservasjonen, §6.2);
 (6) les køen og avgjør radene etter en manuell sjekk hos leverandøren (klasse C/D krever signert enhetsøkt).
 
 **`BLOCKED_EXTERNAL`:** ingen (ingen credential, konto, maskinvare eller juss trengs for å bygge dette). `HARD_EXTERNAL_BLOCKER`: ingen.
+
+## 12. Fiks-runde 1 (2026-12-01): funn fra den doble reviewen
+
+Review A (digest, gateway, nøkkelkrav) og review B (ledger, avstemming, ruter) fant 0 HIGH, 2 MEDIUM, 12 LOW og 14 INFO. Alle MEDIUM og LOW er lukket (eller eksplisitt `DEFERRED`, se under); `INFO` er dokumentert der det er billig. Hver rettelse har en test som feiler uten den (rød-først) og mutanter som er drept (tall i leveranserapporten).
+
+| Funn | Alvor | Status | Rettelse (kode) | Låst av |
+|---|---|---|---|---|
+| A-M1 `sendTelegram` kalte en `required`-handling uten nøkkel (alle svar til eieren falt bort i `enforce`) | MEDIUM | lukket | `apps/api/src/main.ts`: nøkkel `tg-send-<uuid>` per del og logg av `!result.ok` (kun fast kode); meldingsdeling i `text-chunks.ts` | `wpt1-fix1-required-callers.test.ts` (AST-vakt over ALL produksjonskode, bokstavelige og dynamiske kall) |
+| B-F1 klasse D-step-up i `resolve` var ikke testet | MEDIUM | lukket | ingen kodeendring (koden var riktig) | `wpt1-ledger-reconcile-db.test.ts` og `wpt1-tool-ledger-routes.test.ts`: klasse D gir 403 uten signert økt, 200 med |
+| A-L1 en legacy-rad uten digest fikk aldri digest ved re-arm | LOW | lukket | 154: kolonnevis UPDATE-rett og trigger-regel (kun ved re-arm, aldri til NULL); `gateway.ts`: re-arm skriver digesten (§4.4) | `wpt1-fix1-gateway-db.test.ts`, `wpt1-ledger-reconcile-migration.test.ts` |
+| A-L2 en avvist mismatch brente godkjenningens engangsnonce | LOW | lukket | `gateway.ts`: tidlig avgjørelse i `enforce` før preflight og nonce (§4.1) | `wpt1-fix1-gateway-db.test.ts` (nonce-teller) |
+| A-L3 18 Jarvis-eide ikke-idempotente skrivinger var `optional`; 5 klasse B-handlinger falt utenfor fixturen | LOW | lukket | R6b, effekt `write` for `resolve`-handlingene, fixturen pinner alle ikke-A (§5) | `wpt1-idempotency-rules.test.ts`, `wpt1-idempotency-decisions.test.ts` |
+| A-L4 tilstandsflippende handlinger var `optional` | LOW | lukket (3 av 5 `required`; `upsert_env` og `set_connector_credential` er bevisst `optional`, §4.3) | R6c | samme |
+| A-L5 accessor-elementer i lister ble lest | LOW | lukket (node-teller `DEFERRED`, §9) | `packages/contracts/src/request-digest.ts` | `request-digest.test.ts` |
+| A-L6 kuttet surrogatpar i meldingsdelingen | LOW | lukket | `text-chunks.ts` (brukt av `sendTelegram` og `daily-brief.ts`) | `wpt1-fix1-text-chunks.test.ts` |
+| A-L7 testhull (K11, K13, W10, W14, I02) | LOW | lukket | kun tester | `request-digest.test.ts`, `wpt1-request-digest-db.test.ts`, `wpt1-ledger-wiring.test.ts` |
+| B-F2 sen suksess ga `ok:true` mens ledgeren sto ukjent | LOW | lukket | `gateway.ts`: les antall rader, `tool.ledger_finalize_lost` og ærlig status (§6.2) | `wpt1-fix1-gateway-db.test.ts` |
+| B-F3 ABA: et gammelt kalls ferdigstilling i en ny reservasjon | LOW | lukket (bindingen krever avstemmingsflagget i api og worker, §6.2) | `ledger-reservation.ts`, `gateway.ts` | `wpt1-fix1-gateway-db.test.ts` |
+| B-F4 `resolve` avviste nøkler gatewayen kunne lagre | LOW | lukket | `idempotencyKeyProblem` (felles regel, §4.1/§6.3) | `wpt1-fix1-resolve-db.test.ts`, `wpt1-ledger-reconcile-db.test.ts`, rutetesten |
+| B-F5 merknaden skannet før usynlige tegn ble fjernet | LOW | lukket | `sanitizeLedgerNote`: normaliser, skann, kutt (§6.3) | `wpt1-fix1-note.test.ts` |
+| B-F6 en avgjort gammel rad ble ryddet av første retensjonssveip | LOW | lukket | `resolve` setter `executed_at = now()` (§6.3/§6.4) | `wpt1-fix1-resolve-db.test.ts` |
+| Flagg AV = main | krav | bevist | (ingen kodeendring ved AV) | `wpt1-fix1-flag-off-differential.test.ts`: 23 scenarier mot et opptak av main |
+
+Migrasjonene 153 og 154 er rettet i filen (de er tildelt T1 og ikke anvendt noe sted ennå). `DEFERRED` fra denne runden: node-teller i digest-modulen (A-L5, §9), `external_id`-rensing i køen og kontrollsenter-flate (B-I5/B-I6), `policyFlags()`-felt for digest-modus (A-I3), og manuelle vertsskript uten nøkkel (§9). Forslag til beslutningslogg står i §8 (A-12 til A-17); forslag til åpne spørsmål: skal `not_executed` kreve NY nøkkel i stedet for å frigi samme (i dag frigis den, §6.3), og skal eieren varsles når en rad går til `needs_resolution`.
