@@ -567,3 +567,10 @@ D-470 byggepause opphevet; rekkefølge K+H1/H2 -> I+B3 -> D3+G1 -> G2+G3 -> G4. 
 - Resumet 20:23Z via SendMessage (tekster fra /tmp/lead/resume/RESUME-2026-12-01.md, oppdatert): EX0ac-fikseren a93927e038eae254b, MC5a a21025f898e994b56, MC1a a45ec280b2e9690dd, MC2 a7871f594e1b78adf, DX1 a055c90a689192dff, docs-bølge 2 a346232c038233cd7. IKKE startet ennå (CPU/last 7 på 4 kjerner): EV0 E3-fullføring a9066c17c20ee7763 (start når en plass frigjøres; siste kandidatpass skal gjentas etter at MC1a/MC2/MC5a/DX1/HARD1 er merget), HARD1-reviewere (worktrees hard1-rev-a/-b opprettet på 9420059c).
 - Forhåndsverifisering: MC1a 342 filer (2 røde, rettet), MC2 398 filer/6954 tester GRØNN (TESTS exit=0 20:22:50), MC5a kjører, DX1 i kø. HARD1 endelig verifisering: statisk grønn, tester kjører (apps/api HELE + tool-gateway m.fl.).
 - Eier orientert i chat (kort): agentene er i gang; HARD1 ferdig bygget; husk privat repo + ikke signer konstitusjonen ennå. Eierens spørsmål «hvor langt unna er vi» besvart (ca. 10 av ca. 100 pakker merget, ca. 17 % ferdig/i review, kode 4-8 uker, drift 3-5 mnd).
+
+## 2026-12-01 20:43:15Z - lead
+## 2026-12-01 20:45Z lead: VARSELKØEN (ReadNotifications) ER STØY - IKKE DREN DEN IGJEN
+- 90 av 208 lest (alle planlagte trigger-prompter fra rutinene trig_01Mu…/trig_0182…, ordrett like unntatt klokkeslett; ingen nye instrukser). Hver batch på 18 koster ca. 30k tokens kontekst: de resterende 118 (ca. 78 trigger-duplikater + 40 GitHub-hendelser) er IKKE verdt det.
+- GitHub-hendelsene verifisert direkte med gh api (billig): ingen åpne PR-er, INGEN kommentarer/review-kommentarer fra noen siden 2026-11-28, repo-hendelsene er kun egne pushes/merges (#34-#41, aktør = eierkontoen som token tilhører). Ingenting å gjøre.
+- Regel videre: sjekk GitHub med gh api (pulls, issues/comments, pulls/comments, events), ikke ReadNotifications. Les køen kun hvis en agent/eier eksplisitt varsler om en melding derfra. Rutinene beholdes (auto-gjenopptak ved limit er eierens ordre).
+- Haiku-underagent kan ikke lese køen (verktøyet finnes ikke for underagenter).
