@@ -203,3 +203,13 @@ e498cdf5790872e61e91b658b30b31e45a5f42d8:apps/api/test/wpn1-job-status.test.ts:g
 # token or password. Verified manually by the independent reviewer and by lead.
 # NB: the commit hash is stable (the V2 branch is merged, never rebased).
 97b8b75803c19aa1bc37932ede5fbbfa5ba40f01:apps/voice-gateway/test/wpv2-k1-crash-protection.test.ts:generic-api-key:118
+
+# WP-SEC2 (2026-11-30): godartet testkorpus. Linje 120 er prosa («commit key: <40 hex>», en syntetisk commit-hash) og linje 121 er et
+# sidenummer-felt («nextPageToken» med syntetisk verdi). Verifisert manuelt: ingen hemmelighet. Linjene kan ikke endres uten å svekke
+# korpuset (det skal etterligne ekte, godartet logg- og API-tekst), og historikken kan ikke skrives om.
+f462820901be0433b243204c39f9a03f11a37ffc:modules/core/test/fixtures/secret-scan-benign.txt:generic-api-key:120
+f462820901be0433b243204c39f9a03f11a37ffc:modules/core/test/fixtures/secret-scan-benign.txt:generic-api-key:121
+
+# WP-AUTH2a (2026-11-30): testvariabelen «key» (en syntetisk idempotensnøkkel «fix1-l7-persistent») i en adaptertest. Verifisert manuelt:
+# ingen hemmelighet. Variabelen er omdøpt i en senere commit, men historikken kan ikke skrives om.
+5d24766adf3be30221463b5bb73639ddc843f1c0:modules/tool-gateway/test/wpauth2a-fix1-adapters.test.ts:generic-api-key:307
