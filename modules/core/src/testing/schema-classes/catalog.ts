@@ -56,6 +56,11 @@ export interface CatalogPolicy {
   readonly roles: readonly string[];
   /** Policyen gjelder for runtime-rollen ELLER et medlem av den (PUBLIC, rollen selv, et medlem, eller en rolle noen av dem er medlem av). */
   readonly appliesToRuntime: boolean;
+  /**
+   * Policyen er rettet mot DEFINER-rollen (`jarvis_definer`) selv ELLER en rolle den er medlem av (en FORELDER, også transitivt og uten arv: `pg_has_role(.., 'MEMBER')`).
+   * PUBLIC regnes ikke med (en PUBLIC-policy gjelder alle og lintes som runtime-policy). Grunnlaget for `definer_access.policies` (N2, fiks-runde 2: en policy `TO <forelder>` var usynlig).
+   */
+  readonly appliesToDefiner: boolean;
   readonly using: string | null;
   readonly withCheck: string | null;
 }
@@ -94,12 +99,15 @@ export interface CatalogFunction {
   readonly runtimeExecute: boolean;
 }
 
-/** Tilgangen DEFINER-rollen (`jarvis_definer`) har til en tabell: kanonisk tekst per privilegium og per policy som lister rollen eksplisitt (se `extractCatalog`). */
+/** Tilgangen DEFINER-rollen (`jarvis_definer`) har til en tabell: kanonisk tekst per privilegium og per policy som gjelder rollen (se `extractCatalog`). */
 export interface CatalogDefinerAccess {
   readonly table: string;
   /** Tabellprivilegier (`SELECT`, `DELETE`, ...) og kolonneprivilegier som ikke er dekket av tabellnivå (`UPDATE(kol1,kol2)`), sortert. */
   readonly privileges: readonly string[];
-  /** Policyer med DEFINER-rollen i `TO`-listen: `navn|P|DELETE|using=<uttrykk eller ->|check=<uttrykk eller ->` (P = PERMISSIVE, R = RESTRICTIVE), sortert. */
+  /**
+   * Policyer som gjelder DEFINER-rollen: med rollen selv ELLER en rolle den er medlem av (en forelder, N2) i `TO`-listen (se `CatalogPolicy.appliesToDefiner`):
+   * `navn|P|DELETE|using=<uttrykk eller ->|check=<uttrykk eller ->` (P = PERMISSIVE, R = RESTRICTIVE), sortert.
+   */
   readonly policies: readonly string[];
 }
 
@@ -123,9 +131,17 @@ export interface Catalog {
   readonly foreignKeys: readonly CatalogForeignKey[];
   readonly indexes: readonly CatalogIndex[];
   readonly functions: readonly CatalogFunction[];
-  /** Runtime-rollen (null hvis den ikke finnes) og alle roller som er medlem av den (transitivt). */
+  /**
+   * Runtime-rollen (null hvis den ikke finnes) og alle roller som er BRUKBARE medlemmer av den (transitivt): en kant (medlemskap) er brukbar når medlemmet kan arve rettighetene (`inherit_option`)
+   * ELLER bytte rolle (`set_option`); på Postgres < 16, der medlemskap ikke har disse valgene, er alle kanter brukbare. Alle brukbare medlemmer er runtime-identiteter (rollen appen kan koble til som).
+   */
   readonly runtimeRoleRecord: CatalogRole | null;
   readonly runtimeMembers: readonly CatalogRole[];
+  /**
+   * Roller som er medlem av runtime-rollen KUN via kanter uten arv og uten SET (`INHERIT FALSE, SET FALSE`, typisk `ADMIN OPTION`-delegering eller PG16-skapermedlemskap): de kan ikke bruke
+   * runtime-rollens rettigheter og er ikke runtime-identiteter (N1). Ikke et sikkerhetsunntak: de listes i oppsummeringen, aldri stille ignorert.
+   */
+  readonly runtimeIgnoredMembers: readonly CatalogRole[];
   /**
    * FORELDRE: roller en runtime-sesjon kan nå OPPOVER (`pg_auth_members.member = runtime` eller et medlem av runtime, rekursivt, uavhengig av INHERIT/SET-valg):
    * en sesjon som er medlem av en BYPASSRLS-rolle kan `SET ROLE` til den og omgå RLS. Selve runtime-rollen og dens medlemmer er ikke med (de sjekkes for seg).
@@ -178,22 +194,37 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
   // MEDLEMMER av runtime-rollen (rekursivt over pg_auth_members; `pg_has_role(superbruker, ...)` er alltid sant og ville gitt falske treff for `postgres`).
   // Produksjonsrollen (`jarvis_runtime`, `ensureRuntimeRole`) er et LOGIN-medlem av gruppe-rollen `jarvis_app`: det er den som faktisk kobler til. Privilegier, eierskap og policyer må derfor
   // evalueres for gruppe-rollen OG ALLE medlemmene (union): en direkte GRANT/eierskap/policy/CREATE til et medlem (f.eks. en manuell `GRANT ... TO jarvis_runtime`) er ellers usynlig.
+  //
+  // N1 (fiks-runde 2): ikke ALLE medlemskap gjør rollen til en runtime-identitet. Postgres 16 har `inherit_option` og `set_option` på hvert medlemskap: en kant med verken arv eller SET
+  // (`GRANT jarvis_app TO admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE`, og skaperens kant når en CREATEROLE-bruker oppretter innloggingen) kan ikke bruke rettighetene og gir ren
+  // admin-delegering. Slike medlemmer (og alt som kun nås gjennom dem) er IGNORERT (`runtimeIgnoredMembers`). Et medlem med arv ELLER SET (også kun én av dem) er ekte og evalueres som før.
+  // Kanter OPPOVER (foreldre) filtreres IKKE: et medlemskap med ADMIN OPTION kan gi seg selv SET, og en forelder-kant er en reell opptrappingsvei. På Postgres < 16 finnes ikke kolonnene
+  // (arv er en rolleegenskap og SET ROLE er alltid lov): alle kanter er brukbare, som før. Funksjonsdeteksjon (ikke versjonsnummer) så aldri en SQL-feil mot en manglende kolonne.
+  const optionColumns = Number((await db.query("SELECT count(*)::int AS n FROM pg_attribute WHERE attrelid = 'pg_catalog.pg_auth_members'::regclass AND attname IN ('inherit_option', 'set_option') AND NOT attisdropped")).rows[0]?.["n"]);
+  const usableEdge = optionColumns === 2 ? "(am.inherit_option OR am.set_option)" : "true";
   let runtimeMembers: CatalogRole[] = [];
+  let runtimeIgnoredMembers: CatalogRole[] = [];
   if (roleExists) {
+    // `usable` er sann når MINST EN vei fra rollen til runtime-rollen kun består av brukbare kanter.
     const memberRows = (
       await db.query(
-        `WITH RECURSIVE m(member) AS (
-           SELECT am.member FROM pg_auth_members am WHERE am.roleid = (SELECT oid FROM pg_roles WHERE rolname = $1)
+        `WITH RECURSIVE m(member, usable) AS (
+           SELECT am.member, ${usableEdge} FROM pg_auth_members am WHERE am.roleid = (SELECT oid FROM pg_roles WHERE rolname = $1)
            UNION
-           SELECT am.member FROM pg_auth_members am JOIN m ON am.roleid = m.member
+           SELECT am.member, m.usable AND ${usableEdge} FROM pg_auth_members am JOIN m ON am.roleid = m.member
          )
-         SELECT ${roleCols} FROM pg_roles r WHERE r.oid IN (SELECT member FROM m) ORDER BY 1`,
+         SELECT ${roleCols}, EXISTS (SELECT 1 FROM m WHERE m.member = r.oid AND m.usable) AS usable
+           FROM pg_roles r WHERE r.oid IN (SELECT member FROM m) ORDER BY 1`,
         [runtime]
       )
     ).rows;
-    runtimeMembers = memberRows.map(toRole);
+    runtimeMembers = memberRows.filter((r) => bool(r["usable"])).map(toRole);
+    runtimeIgnoredMembers = memberRows.filter((r) => !bool(r["usable"])).map(toRole);
   }
-  const runtimeNames: string[] = roleExists ? [runtime, ...runtimeMembers.map((m) => m.name)] : [];
+  // Evalueringsidentitetene (privilegier, eierskap, policyer, CREATE): runtime-rollen og de brukbare medlemmene, UTEN SUPERUSER-medlemmer. En superbruker har alle rettigheter og eierskap i `has_*_privilege`/
+  // `pg_has_role` og omgår RLS uansett: å evaluere den ga hundrevis av støybrudd (386 for én admin) i tillegg til det ene som teller. Den meldes fortsatt, nøyaktig én gang, som `runtime_role_unsafe`
+  // (`<rolle>:SUPERUSER`, aldri unntak) fordi `runtimeMembers` inneholder den: rapporten blir like rød, bare uten støyen. Kun SUPERUSER utelates (BYPASSRLS m.fl. har ikke trivielle ACL-svar).
+  const runtimeNames: string[] = roleExists ? [runtime, ...runtimeMembers.filter((m) => !m.superuser).map((m) => m.name)] : [];
   // Uten runtime-rolle kan has_*_privilege(rolle, ...) ikke kalles (feiler på ukjent rolle): bruk en rolle som aldri har rettigheter.
   const params: unknown[] = roleExists ? [runtimeNames] : [];
   /** Sant hvis predikatet holder for MINST EN runtime-identitet (gruppe-rollen eller et medlem); `rt.role` er rollenavnet. Alltid usant uten runtime-rolle. */
@@ -267,15 +298,23 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
     trigger: bool(r["trig"])
   }));
 
+  // DEFINER-rollen (SECURITY DEFINER-funksjonenes eier). En policy gjelder den når den er rettet mot rollen selv ELLER en rolle den er medlem av (en FORELDER, transitivt, også uten arv: `MEMBER`, som for runtime-siden):
+  // `roles.includes(definer)` så kun policyer som listet `jarvis_definer` selv, så `GRANT q TO jarvis_definer` + `CREATE POLICY .. TO q USING (tenant_id IS NOT NULL)` utvidet radsynet uten manifestendring (N2).
+  // `pg_has_role` kalles kun når rollen finnes (ukjent rolle feiler). PUBLIC (`0`) er ikke en definer-policy: den gjelder alle og lintes som runtime-policy.
+  const definer = options.definerRole ?? "jarvis_definer";
+  const definerExists = (await db.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [definer])).rows.length > 0;
+  const appliesToDefinerSql = definerExists ? `EXISTS (SELECT 1 FROM unnest(p.polroles) r WHERE r <> 0 AND pg_has_role($${roleExists ? 2 : 1}::name, r, 'MEMBER'))` : "false";
+  const policyParams: unknown[] = [...(roleExists ? [runtimeNames] : []), ...(definerExists ? [definer] : [])];
   const policyRows = (
     await db.query(
       `SELECT c.relname AS tbl, p.polname::text AS name, p.polpermissive AS permissive, p.polcmd::text AS cmd,
               ARRAY(SELECT CASE WHEN r = 0 THEN 'public' ELSE (SELECT rolname::text FROM pg_roles WHERE oid = r) END FROM unnest(p.polroles) r ORDER BY 1)::text[] AS roles,
               ${roleExists ? `(0 = ANY (p.polroles) OR EXISTS (SELECT 1 FROM unnest(p.polroles) r WHERE r <> 0 AND ${anyRuntime("pg_has_role(rt.role, r, 'MEMBER')")}))` : "(0 = ANY (p.polroles))"} AS applies,
+              ${appliesToDefinerSql} AS applies_definer,
               pg_get_expr(p.polqual, p.polrelid) AS using_expr, pg_get_expr(p.polwithcheck, p.polrelid) AS check_expr
          FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE ${sysSchemas} ORDER BY 1, 2`,
-      params
+      policyParams
     )
   ).rows;
   const policies: CatalogPolicy[] = policyRows.map((r) => ({
@@ -285,13 +324,12 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
     command: POLICY_COMMANDS[str(r["cmd"])] ?? "ALL",
     roles: strArray(r["roles"]),
     appliesToRuntime: bool(r["applies"]),
+    appliesToDefiner: bool(r["applies_definer"]),
     using: r["using_expr"] === null ? null : str(r["using_expr"]),
     withCheck: r["check_expr"] === null ? null : str(r["check_expr"])
   }));
 
-  // DEFINER-rollens tilgang (blast radius for SECURITY DEFINER-funksjonene): tabell- og kolonneprivilegier og policyer som lister rollen. Tomt hvis rollen ikke finnes.
-  const definer = options.definerRole ?? "jarvis_definer";
-  const definerExists = (await db.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [definer])).rows.length > 0;
+  // DEFINER-rollens tilgang (blast radius for SECURITY DEFINER-funksjonene): tabell- og kolonneprivilegier (inkl. arvede) og policyer som gjelder rollen. Tomt hvis rollen ikke finnes.
   const access = new Map<string, { privileges: Set<string>; policies: Set<string> }>();
   const accessOf = (table: string): { privileges: Set<string>; policies: Set<string> } => {
     const have = access.get(table) ?? { privileges: new Set<string>(), policies: new Set<string>() };
@@ -331,7 +369,7 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
     }
   }
   for (const p of policies) {
-    if (p.roles.includes(definer)) accessOf(p.table).policies.add(`${p.name}|${p.permissive ? "P" : "R"}|${p.command}|using=${squash(p.using)}|check=${squash(p.withCheck)}`);
+    if (p.appliesToDefiner) accessOf(p.table).policies.add(`${p.name}|${p.permissive ? "P" : "R"}|${p.command}|using=${squash(p.using)}|check=${squash(p.withCheck)}`);
   }
   const definerAccess: CatalogDefinerAccess[] = [...access]
     .sort(([a], [b]) => (a < b ? -1 : 1))
@@ -407,16 +445,17 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
   if (roleExists) {
     const roleRows = (await db.query(`SELECT ${roleCols} FROM pg_roles r WHERE r.rolname = $1`, [runtime])).rows;
     runtimeRoleRecord = roleRows[0] === undefined ? null : toRole(roleRows[0]);
-    // Foreldre: oppover fra runtime-rollen OG fra alle medlemmene (innloggingsrollen er et medlem; den kan være medlem av en BYPASSRLS-rolle i tillegg).
-    // Leser kun `member`/`roleid` (finnes i alle PG-versjoner): `inherit_option`/`set_option` (PG 16+) ignoreres med vilje - NOINHERIT og SET-only medlemskap teller også.
+    // Foreldre: oppover fra runtime-rollen OG fra alle (brukbare) medlemmer (innloggingsrollen er et medlem; den kan være medlem av en BYPASSRLS-rolle i tillegg).
+    // Kanter OPPOVER leses uten valg (`inherit_option`/`set_option` ignoreres med vilje): NOINHERIT, SET-only og til og med ADMIN-only-medlemskap i en forelder teller (ADMIN OPTION kan gi seg selv SET).
+    // Nedover (`down`) følges kun brukbare kanter (se over), og en SUPERUSER-medlem starter ikke en oppover-vandring: dens egne foreldre er støy (den er allerede meldt, én gang, som `runtime_role_unsafe`).
     const parentRows = (
       await db.query(
         `WITH RECURSIVE down(oid) AS (
            SELECT oid FROM pg_roles WHERE rolname = $1
            UNION
-           SELECT am.member FROM pg_auth_members am JOIN down ON am.roleid = down.oid
+           SELECT am.member FROM pg_auth_members am JOIN down ON am.roleid = down.oid WHERE ${usableEdge}
          ), up(oid) AS (
-           SELECT am.roleid FROM pg_auth_members am WHERE am.member IN (SELECT oid FROM down)
+           SELECT am.roleid FROM pg_auth_members am WHERE am.member IN (SELECT d.oid FROM down d JOIN pg_roles dr ON dr.oid = d.oid WHERE NOT dr.rolsuper)
            UNION
            SELECT am.roleid FROM pg_auth_members am JOIN up ON am.member = up.oid
          )
@@ -432,5 +471,5 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
     runtimeCanCreateInDatabase = bool(databaseRows[0]?.["can_create"]);
   }
 
-  return { runtimeRole: runtime, relations, columns, tablePrivileges, policies, foreignKeys, indexes, functions, runtimeRoleRecord, runtimeMembers, runtimeParents, runtimeCanCreateInPublic, runtimeCanCreateInDatabase, definerRole: definer, definerAccess };
+  return { runtimeRole: runtime, relations, columns, tablePrivileges, policies, foreignKeys, indexes, functions, runtimeRoleRecord, runtimeMembers, runtimeIgnoredMembers, runtimeParents, runtimeCanCreateInPublic, runtimeCanCreateInDatabase, definerRole: definer, definerAccess };
 }
