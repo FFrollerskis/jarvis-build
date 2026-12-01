@@ -56,7 +56,8 @@ export class AggregateCacheError extends Error {
   }
 }
 
-const KEY_DOMAIN = "jarvis.empire.aggregate-key.v1";
+/** Domeneseparator (ingen hemmelighet): hindrer at samme kanoniske JSON gir samme hash i en annen bruk. */
+const AGGREGATE_HASH_DOMAIN = "jarvis.empire.aggregate-key.v1";
 
 const KeyPartsSchema = z
   .object({ empire_id: IdentifierSchema, entity_set_hash: Sha256HexSchema, metric_id: MetricIdSchema, metric_version: MetricVersionSchema })
@@ -70,7 +71,7 @@ export type AggregateKeyParts = z.infer<typeof KeyPartsSchema>;
 export function aggregateCacheKey(parts: AggregateKeyParts): string {
   const parsed = KeyPartsSchema.safeParse(parts);
   if (!parsed.success) throw new AggregateCacheError("invalid_aggregate_key_parts");
-  return createHash("sha256").update(`${KEY_DOMAIN}\n${canonicalStringify(parsed.data as unknown as JsonValue)}`, "utf8").digest("hex");
+  return createHash("sha256").update(`${AGGREGATE_HASH_DOMAIN}\n${canonicalStringify(parsed.data as unknown as JsonValue)}`, "utf8").digest("hex");
 }
 
 const SourceVersionSchema = EpochNumberSchema;
