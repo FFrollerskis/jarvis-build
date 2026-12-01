@@ -152,6 +152,15 @@ describe("L1: CLI-polering (argumenter, meldinger, ren JSON, ødelagt manifest)"
     expect(r.out).toBe("");
   });
 
+  it("full modus uten injisert embedded-Postgres-fabrikk: exit 2 med en klar melding, aldri en stille grønn (`src/` importerer ikke `embedded-postgres`, D-423)", async () => {
+    const r = await inProcess([]);
+    expect(r.code, `${r.out}\n${r.err}`).toBe(2);
+    expect(r.err).toContain("ingen fabrikk er injisert");
+    expect(r.err).toContain("--database-url");
+    expect(r.err).toContain("--static");
+    expect(r.out).toBe("");
+  });
+
   it("--static kan ikke kombineres med --database-url (flagg eller miljøvariabel)", async () => {
     expect((await inProcess(["--static", "--database-url", "postgres://x/y"])).err).toContain("bruk ett av dem");
     const viaEnv = await inProcess(["--static"], { env: { [DATABASE_URL_ENV]: "postgres://x/y" } });

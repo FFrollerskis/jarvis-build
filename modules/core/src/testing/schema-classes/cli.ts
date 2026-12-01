@@ -7,6 +7,7 @@ import { describeDatabaseUrl, withReadOnlyCatalogSession, type ReadOnlyPool } fr
 import { loadManifest, type Manifest } from "./manifest.ts";
 import { formatFailures, runSchemaClassChecks, summarize, type CheckResult } from "./run.ts";
 import type { Queryable } from "./catalog.ts";
+import type { EmbeddedPostgresLike } from "../embedded-postgres.ts";
 
 /**
  * WP-MC8a: logikken bak `pnpm check:schema-classes` (`modules/core/scripts/check-schema-classes.ts` er kun en tynn inngang som kaller `runCli` og avslutter prosessen).
@@ -37,6 +38,32 @@ export interface CliArgs {
   readonly migrationsDir: string;
   readonly manifestPath: string | undefined;
   readonly databaseUrl: string | undefined;
+}
+
+/**
+ * Det minimum av `embedded-postgres` full modus trenger (strukturelt, samme prinsipp som `EmbeddedPostgresLike`).
+ * `@jarvis/core` importerer ALDRI pakken `embedded-postgres` fra `src/`: den er en devDependency, og D-423-vakten
+ * (`packages/contracts/test/d423-runtime-deps-guard.test.ts`) feiler på enhver `src/`-import av en pakke som ikke er en runtime-avhengighet.
+ * Inngangsskriptet (`scripts/check-schema-classes.ts`, utenfor `src/`) importerer pakken og injiserer fabrikken.
+ */
+export interface CliEmbeddedPostgres extends EmbeddedPostgresLike {
+  createDatabase(name: string): Promise<unknown>;
+}
+
+/** Innstillingene full modus ber fabrikken starte en kortlevd, ikke-persistent embedded Postgres med (samme feltnavn som `embedded-postgres` selv bruker). */
+export interface CliEmbeddedPostgresSettings {
+  readonly databaseDir: string;
+  readonly user: string;
+  readonly password: string;
+  readonly port: number;
+  readonly persistent: false;
+  readonly onLog: (message: unknown) => void;
+  readonly onError: (message: unknown) => void;
+}
+
+export interface CliDeps {
+  /** Opprett en embedded Postgres-instans (ikke start den). Mangler fabrikken, kan full modus ikke kjøres: exit 2 med en klar melding (aldri en stille grønn). */
+  readonly createEmbeddedPostgres?: (settings: CliEmbeddedPostgresSettings) => CliEmbeddedPostgres | Promise<CliEmbeddedPostgres>;
 }
 
 export class CliUsageError extends Error {
@@ -79,15 +106,20 @@ export function parseCliArgs(argv: readonly string[], env: Readonly<Record<strin
   return { staticOnly, json, verbose, migrationsDir, manifestPath, databaseUrl };
 }
 
-async function withMigratedDatabase<T>(migrationsDir: string, verbose: boolean, io: CliIo, fn: (db: Queryable) => Promise<T>): Promise<T> {
-  const { default: EmbeddedPostgres } = await import("embedded-postgres");
+async function withMigratedDatabase<T>(
+  migrationsDir: string,
+  verbose: boolean,
+  io: CliIo,
+  createEmbeddedPostgres: NonNullable<CliDeps["createEmbeddedPostgres"]>,
+  fn: (db: Queryable) => Promise<T>
+): Promise<T> {
   const { default: pg } = await import("pg");
   const { startLeasedEmbeddedPostgres } = await import("../index.ts");
   const { runMigrations } = await import("../../db/migrator.ts");
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-schema-classes-"));
   // Postgres-loggen går ALDRI til stdout (ville ødelagt `--json`); uten --verbose forkastes den, med --verbose går den til stderr.
   const log = verbose ? (m: unknown): void => io.err(String(m)) : (): void => undefined;
-  const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port, persistent: false, onLog: log, onError: log }));
+  const leased = await startLeasedEmbeddedPostgres((port) => createEmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port, persistent: false, onLog: log, onError: log }));
   const admin = new pg.Pool({ host: "127.0.0.1", port: leased.port, database: "check_schema_classes", user: "postgres", password: "pw" });
   admin.on("error", () => undefined);
   try {
@@ -151,7 +183,7 @@ const STATIC_NOTE = "MERK: kun statisk analyse (filer, manifest, annotasjoner). 
 /** Regler der migratoren selv ville nektet å anvende mappen: da finnes ingen database å lese katalogen fra. */
 const MIGRATOR_FATAL_RULES = new Set(["migration_file_name_invalid", "migration_prefix_duplicate"]);
 
-export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
+export async function runCli(argv: readonly string[], io: CliIo, deps: CliDeps = {}): Promise<number> {
   try {
     let args: CliArgs;
     try {
@@ -184,7 +216,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       io.err("katalogsjekken starter en embedded Postgres, som nekter å kjøre som root. Kjør som en vanlig bruker, bruk --database-url mot en eksisterende database, eller --static for kun den statiske sjekken (da er katalogreglene IKKE kjørt).");
       return 2;
     }
-    const result = await withMigratedDatabase(args.migrationsDir, args.verbose, io, (db) => runSchemaClassChecks({ files, manifest, db }));
+    if (deps.createEmbeddedPostgres === undefined) {
+      io.err("full modus trenger en embedded Postgres, men ingen fabrikk er injisert (kjør `pnpm check:schema-classes`, som gjør det). Bruk ellers --database-url mot en eksisterende database, eller --static for kun den statiske sjekken (da er katalogreglene IKKE kjørt).");
+      return 2;
+    }
+    const result = await withMigratedDatabase(args.migrationsDir, args.verbose, io, deps.createEmbeddedPostgres, (db) => runSchemaClassChecks({ files, manifest, db }));
     report(result, { args, notes: [], catalogRulesRun: true }, io);
     return exitCodeOf(result);
   } catch (err) {

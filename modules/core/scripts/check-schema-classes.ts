@@ -13,18 +13,30 @@
 // Prosessen avsluttes med `process.exit(code)` ETTER at stdout/stderr er tømt: `process.exitCode = code` ble overstyrt av `async-exit-hook` i embedded-postgres
 // (som kaller `process.exit(0)` ved `beforeExit`), så full modus ga alltid exit 0 (HIGH-1, fiks-runde 1).
 // Kjøres med Node >= 22 (`node --experimental-transform-types`: samme mønster som resten av repoet). CI-kobling er en senere eierhandling (.github/ er ikke berørt).
-import { runCli } from "../src/testing/schema-classes/cli.ts";
+// `embedded-postgres` er en devDependency og importeres derfor HER (utenfor `src/`, som D-423-vakten dekker), aldri fra `src/testing/schema-classes/cli.ts`: fabrikken injiseres.
+import { runCli, type CliDeps } from "../src/testing/schema-classes/cli.ts";
 
 const flush = (stream: NodeJS.WriteStream): Promise<void> => new Promise((resolve) => stream.write("", () => resolve()));
 
+const deps: CliDeps = {
+  createEmbeddedPostgres: async (settings) => {
+    const { default: EmbeddedPostgres } = await import("embedded-postgres");
+    return new EmbeddedPostgres(settings);
+  }
+};
+
 let code: number;
 try {
-  code = await runCli(process.argv.slice(2), {
-    out: (text) => void process.stdout.write(`${text}\n`),
-    err: (text) => void process.stderr.write(`${text}\n`),
-    uid: typeof process.getuid === "function" ? process.getuid() : undefined,
-    env: process.env
-  });
+  code = await runCli(
+    process.argv.slice(2),
+    {
+      out: (text) => void process.stdout.write(`${text}\n`),
+      err: (text) => void process.stderr.write(`${text}\n`),
+      uid: typeof process.getuid === "function" ? process.getuid() : undefined,
+      env: process.env
+    },
+    deps
+  );
 } catch (err) {
   process.stderr.write(`check-schema-classes feilet: ${err instanceof Error ? err.message : String(err)}\n`);
   code = 2;
