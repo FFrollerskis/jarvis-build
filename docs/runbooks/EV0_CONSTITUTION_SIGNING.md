@@ -48,9 +48,10 @@ I `config/evolution/constitution.v1.json`:
 - tallene i `budget_caps` kan du endre (punkt 2); `check` sier fra hvis de er over et hardt tak eller ikke henger sammen.
 
 ```
-node ops/security/sign-constitution.mjs summary    # lesbar oversikt (kr, timer, harde tak, SHA-256 av manifestet, hvor mange sonder manifestet dekker) + blokkerende funn
+node ops/security/sign-constitution.mjs summary    # lesbar oversikt (kr, timer, harde tak, SHA-256 av manifestet, hvor mange sonder manifestet dekker) + blokkerende funn; exit 0 selv med funn
 node ops/security/sign-constitution.mjs check      # exit 0 = klart; exit 1 = funn
 ```
+`summary` er til å LESE og gir exit 0 også når det er blokkerende funn (bevisst); porten er `check` (og `sign`, som nekter ved funn).
 `check` finner både UTKAST-markørene og ALT kjøretiden ville avvist: manglende beskyttelse av en sonde (fil eller katalog), manglende E3-handling, en E1-sti utenfor den hardkodede listen eller som er beskyttet, ugyldig regeltype eller `issued_at`, tak over hardt tak og koherensbrudd. `sign` nekter å signere så lenge det er funn, så du kan ikke signere et utkast (eller et manifest oppstarten ville avvise) ved en feil.
 
 ## 4. Signer

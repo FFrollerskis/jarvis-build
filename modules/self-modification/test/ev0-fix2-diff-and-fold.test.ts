@@ -126,6 +126,58 @@ describe("N2: gitlink-endringer kan ikke skjules av git-konfig - den dokumentert
     expect(parseRawDiffZ(fixed)!.special_modes.length).toBeGreaterThan(0);
     expect(classifyRawDiff(constitution, fixed)).toBe("E3");
   });
+
+  it("N2a2: kontrakten er nøyaktig den dokumenterte kommandoen, i denne rekkefølgen (å fjerne en bryter er en kontraktsendring som må skje bevisst, med doc-kommentaren i diff-paths.ts)", () => {
+    expect([...RAW_DIFF_GIT_ARGS]).toEqual(["diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--no-relative", "--raw", "-z"]);
+  });
+
+  /** To commits der BÅDE `docs/a.md` og en beskyttet fil endres; kommandoene kjøres fra underkatalogen `docs/`. */
+  const twoDirRepo = (): { dir: string; base: string; head: string } => {
+    const dir = mkdtempSync(join(tmpdir(), "ev0-relative-"));
+    dirs.push(dir);
+    git(dir, "init", "-q");
+    mkdirSync(join(dir, "docs"), { recursive: true });
+    mkdirSync(join(dir, "modules/policy/src"), { recursive: true });
+    writeFileSync(join(dir, "docs/a.md"), "x\n");
+    writeFileSync(join(dir, "modules/policy/src/gateway.ts"), "x\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "base");
+    const base = git(dir, "rev-parse", "HEAD").trim();
+    writeFileSync(join(dir, "docs/a.md"), "y\n");
+    writeFileSync(join(dir, "modules/policy/src/gateway.ts"), "y\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "head");
+    return { dir, base, head: git(dir, "rev-parse", "HEAD").trim() };
+  };
+
+  it("N2e: `diff.relative=true` (git-konfig) og kjøring fra en UNDERKATALOG skjuler endringer utenfor katalogen og gjør stiene relative (`a.md`): den gamle kommandoen ser da en beskyttet fil som ikke finnes (E2); `--no-relative` gir alle stier fra repo-roten (E3)", () => {
+    const { dir, base, head } = twoDirRepo();
+    git(dir, "config", "diff.relative", "true");
+    const sub = join(dir, "docs");
+    const withoutFlag = git(sub, ...RAW_DIFF_GIT_ARGS.filter((a) => a !== "--no-relative"), base, head);
+    expect(parseRawDiffZ(withoutFlag)!.paths).toEqual(["a.md"]); // forutsetningen: uten `--no-relative` er kommandoen blind for `modules/policy/src/gateway.ts`
+    expect(classifyRawDiff(constitution, withoutFlag)).toBe("E2");
+    const fixed = git(sub, ...RAW_DIFF_GIT_ARGS, base, head);
+    expect(parseRawDiffZ(fixed)!.paths).toEqual(["docs/a.md", "modules/policy/src/gateway.ts"]);
+    expect(classifyRawDiff(constitution, fixed)).toBe("E3");
+    // fra repo-roten gir kommandoen det samme (kjøresteder påvirker ikke resultatet)
+    expect(git(dir, ...RAW_DIFF_GIT_ARGS, base, head)).toBe(fixed);
+  });
+
+  it("N2f: en ekstern diff-driver (`diff.external`, og en `diff=`-attributt med `diff.<driver>.command`) kalles ikke for `--raw -z`: utdata er byte-lik med og uten konfig (`--no-ext-diff` er forsvar i dybden; kontroll: patch-utdata kaller driveren og feiler)", () => {
+    const { dir, base, head } = twoDirRepo();
+    const plain = git(dir, ...RAW_DIFF_GIT_ARGS, base, head);
+    const driver = join(dir, ".git", "ext-diff.sh");
+    writeFileSync(driver, "#!/bin/sh\necho EXTERNAL-DIFF-RAN >&2\nexit 1\n", { mode: 0o755 });
+    git(dir, "config", "diff.external", driver);
+    expect(() => git(dir, "diff", base, head), "kontroll: konfigurasjonen er aktiv").toThrow(/external diff died|EXTERNAL-DIFF-RAN/);
+    expect(git(dir, ...RAW_DIFF_GIT_ARGS, base, head)).toBe(plain);
+    expect(git(dir, ...RAW_DIFF_GIT_ARGS.filter((a) => a !== "--no-ext-diff"), base, head)).toBe(plain); // også uten bryteren: git bruker ikke driveren for råformatet
+    git(dir, "config", "--unset", "diff.external");
+    writeFileSync(join(dir, ".git", "info", "attributes"), "*.md diff=evil\n");
+    git(dir, "config", "diff.evil.command", driver);
+    expect(git(dir, ...RAW_DIFF_GIT_ARGS, base, head)).toBe(plain);
+  });
 });
 
 describe("N3: `protectionKey` folder de lokale i-formene (ı U+0131, İ U+0130) - og alt annet som kan være et filsystem-alias for en ASCII-bokstav", () => {

@@ -169,4 +169,22 @@ describe("C: telling fra ekte endringsregister", () => {
     await ledger.append(entry("c4-normal", "E1", "merged"));
     expect(await ledger.countSince(dayStart, ["merged"], ["E0", "E1"])).toBe(before + 1);
   });
+
+  it("C5: (WP-EV0 fix2, B-N6) øvre grense er `clock_timestamp()`, ikke `now()`: en rad skrevet og committet ETTER at leserens transaksjon startet teller likevel (`now()` er transaksjonens starttid og ville utelatt raden: en undertelling, fail-open)", async () => {
+    const dayStart = startOfUtcDay(new Date());
+    const reader = await appPool.connect();
+    try {
+      await reader.query("BEGIN");
+      await reader.query("SELECT now()"); // fester transaksjonens starttid (T1)
+      const before = await new ChangeLedger(reader).countSince(dayStart, ["merged"], ["E0", "E1"]);
+      await new Promise((resolve) => setTimeout(resolve, 30)); // skriveren starter garantert etter T1
+      await new ChangeLedger(appPool).append(entry("c5-written-after-reader-start", "E1", "merged")); // egen transaksjon, committet før neste telling
+      const sameTx = await reader.query<{ same: boolean }>("SELECT (now() < (SELECT max(at) FROM evolution_change_ledger WHERE change_id = 'c5-written-after-reader-start')) AS same");
+      expect(sameTx.rows[0]!.same, "forutsetning: raden har `at` etter leserens now()").toBe(true);
+      expect(await new ChangeLedger(reader).countSince(dayStart, ["merged"], ["E0", "E1"])).toBe(before + 1);
+    } finally {
+      await reader.query("ROLLBACK").catch(() => undefined);
+      reader.release();
+    }
+  });
 });
