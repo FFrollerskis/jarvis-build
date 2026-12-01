@@ -56,6 +56,22 @@ const events = async (tenant: string): Promise<Array<Record<string, unknown>>> =
 const audits = async (tenant: string, type: string): Promise<Array<Record<string, unknown>>> => (await admin.query("SELECT type, decision, reason, person_id, session_id, device_id, payload FROM audit_events WHERE tenant_id = $1 AND type = $2 ORDER BY audit_id", [tenant, type])).rows;
 const go = (tenant: string, to: string, extra: Record<string, unknown> = {}) => svc.transition({ tenant_id: tenant, to, reason: "begrunnelse", actor_person_id: ACTOR, ...extra });
 
+describe("A0: fritekst skannes før den lagres (WP-SEC2 K7e)", () => {
+  it("en hemmelighetslignende verdi i `reason` og `evidence_ref` ligger aldri rå i hendelsesraden; ordinær tekst er uendret", async () => {
+    const t = await org();
+    const token = ["gh", "p_", "T".repeat(36)].join("");
+    const r = await go(t, "suspended", { reason: `mistenkelig, token ${token} limt inn`, evidence_ref: `ticket/${token}` });
+    expect(r).toMatchObject({ ok: true, to: "suspended" });
+    const [ev] = await events(t);
+    expect(String(ev?.["reason"])).not.toContain(token);
+    expect(String(ev?.["reason"])).toContain("mistenkelig");
+    expect(String(ev?.["reason"])).toMatch(/REDACTED/);
+    expect(String(ev?.["evidence_ref"])).not.toContain(token);
+    expect(String(ev?.["reason"]).length).toBeLessThanOrEqual(500);
+    expect(String(ev?.["evidence_ref"]).length).toBeLessThanOrEqual(200);
+  });
+});
+
 describe("A: den lovlige kjeden", () => {
   it("active -> suspended -> active: tilstand, hendelser (eier som aktør) og audit-rader stemmer; lifecycle_changed_at flyttes", async () => {
     const t = await org();

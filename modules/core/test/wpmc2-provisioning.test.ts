@@ -306,6 +306,20 @@ describe("C: flagg PÅ - EKSTERN eier", () => {
     }
   });
 
+  it("fritekst som ser ut som en hemmelighet avvises (WP-SEC2 K7e) i navn, visningsnavn, juridisk navn og registreringsnummer; feilen ekkoer aldri teksten; ordinære navn passerer; uten MC-input er forhåndsvisningen main sin", () => {
+    const token = ["gh", "p_", "R".repeat(36)].join("");
+    expect(() => previewBusinessTenant({ name: `Firma ${token}`, slug: "abc", tenant_owner: { person_id: EXT } }, OWNER_PERSON)).toThrow(/name_invalid/);
+    expect(() => previewBusinessTenant({ name: "Eksempel AS", slug: "abc", tenant_owner: { person_id: EXT, display_name: `E ${token}` } }, OWNER_PERSON)).toThrow(/tenant_owner_invalid/);
+    expect(() => previewBusinessTenant({ name: "Eksempel AS", slug: "abc", legal: { legal_name: `Juridisk ${token}` } }, OWNER_PERSON)).toThrow(/legal_identity_invalid/);
+    expect(() => previewBusinessTenant({ name: "Eksempel AS", slug: "abc", legal: { registration_id: token, jurisdiction: "NO" } }, OWNER_PERSON)).toThrow(/legal_identity_invalid/);
+    let message = "";
+    try { previewBusinessTenant({ name: `Firma ${token}`, slug: "abc", tenant_owner: { person_id: EXT } }, OWNER_PERSON); } catch (error) { message = (error as Error).message; }
+    expect(message).toContain("name_invalid");
+    expect(message).not.toContain(token);
+    expect(() => previewBusinessTenant({ name: "Eksempel AS", slug: "abc", tenant_owner: { person_id: EXT, display_name: "Eksempel Eier" }, legal: { legal_name: "Eksempel Holding AS", registration_id: "999999999", jurisdiction: "NO" } }, OWNER_PERSON)).not.toThrow();
+    expect(previewBusinessTenant({ name: "Eksempel AS", slug: "abc" })).not.toHaveProperty("org");
+  });
+
   it("planen (preview) viser relasjon, eier og juridisk identitet FØR noe skrives, og relasjonen utledes av initiatoren", () => {
     const external = previewBusinessTenant({ name: "Eksempel AS", slug: "abc", tenant_owner: { person_id: EXT, display_name: "E" }, legal: { jurisdiction: "NO" } }, OWNER_PERSON);
     expect(external).toMatchObject({ tenant_id: "tenant-abc", org: { relation: "external", tenant_owner_person_id: EXT, tenant_owner_display_name: "E", legal: { jurisdiction: "NO" } } });

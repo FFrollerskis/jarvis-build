@@ -79,6 +79,19 @@ describe("A: status", () => {
     expect(JSON.stringify(log)).not.toContain("-grunn"); // årsakstekst ligger på raden, ikke i audit-payload
   });
 
+  it("årsaken er eierens FRITEKST og skannes før den lagres (WP-SEC2 K7e): en hemmelighetslignende verdi ligger aldri rå i `status_reason`; ordinær tekst er uendret og revisjonen bærer ingen årsakstekst", async () => {
+    const o = await org();
+    const token = ["gh", "p_", "S".repeat(36)].join("");
+    const r = await svc.setStatus({ ...base(o, o.member), to: "suspended", reason: `mistenkelig, token ${token} limt inn` });
+    expect(r).toMatchObject({ ok: true, changed: true });
+    const stored = (await row(o.tenant, o.member))["status_reason"] as string;
+    expect(stored).not.toContain(token);
+    expect(stored).toContain("mistenkelig");
+    expect(stored).toMatch(/REDACTED/);
+    expect(stored.length).toBeLessThanOrEqual(500);
+    expect(JSON.stringify(await audits(o.tenant, "membership.status_changed"))).not.toContain(token);
+  });
+
   it("avslag: ukjent person, ukjent status, samme status, ulovlig overgang, manglende/ugyldig årsak - ingen endring, epoken står, og en DENY-rad revideres", async () => {
     const o = await org();
     const out = await Promise.all([

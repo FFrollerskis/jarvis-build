@@ -3,6 +3,7 @@ import type pg from "pg";
 import { assertNoExternalTenantInOwnerTenants, deriveOrgOwnershipRelation, parseOrgLegalIdentity, type OrgLegalIdentity, type OrgOwnershipRelation } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
+import { scanForSecrets } from "./secret-scan.ts";
 import { listBusinessTenantIds } from "./tenant-catalog.ts";
 
 /**
@@ -133,6 +134,15 @@ const COMBINING_MARKS = /[̀-ͯ]/g;
 // eslint-disable-next-line no-control-regex
 const FORBIDDEN_NAME_CHARS = /[\u0000-\u001f\u007f<>]/;
 
+/**
+ * WP-SEC2 K7e: navn, visningsnavn og juridisk identitet er FRITEKST som lagres (`organizations`, `people`). En hemmelighetslignende verdi AVVISES (aldri stille redigert inn i et navn, og aldri lagret). Feilen nevner feltet, aldri teksten.
+ * Kalles kun i MC-grenen av `previewBusinessTenant` (uten MC-input er forhåndsvisningen og skrivingene nøyaktig main sine).
+ */
+function rejectSecretLikeText(code: "name_invalid" | "tenant_owner_invalid" | "legal_identity_invalid", field: string, text: string | undefined | null): void {
+  if (text === undefined || text === null) return;
+  if (scanForSecrets(text).findings.length > 0) throw new BusinessTenantProvisioningError(code, `${field} ser ut til å inneholde en hemmelighet`);
+}
+
 /** Normaliserer visningsnavnet (NFC, trim, enkle mellomrom) og avviser kontrolltegn/`<>`/for kort/for langt. */
 export function normalizeBusinessTenantName(raw: unknown): string {
   if (typeof raw !== "string") throw new BusinessTenantProvisioningError("name_invalid", "navn må være tekst");
@@ -190,6 +200,10 @@ export function previewBusinessTenant(input: ProvisionBusinessTenantInput, initi
     if (!parsed.ok) throw new BusinessTenantProvisioningError("legal_identity_invalid", "juridisk identitet er ugyldig (navn 1-200 tegn uten kontrolltegn; registreringsnummer krever jurisdiksjon; jurisdiksjon = to store bokstaver)");
     legal = parsed.identity;
   }
+  rejectSecretLikeText("name_invalid", "navn", plan.name);
+  rejectSecretLikeText("tenant_owner_invalid", "visningsnavn", owner?.display_name);
+  rejectSecretLikeText("legal_identity_invalid", "juridisk navn", legal.legal_name);
+  rejectSecretLikeText("legal_identity_invalid", "registreringsnummer", legal.registration_id);
   const relation = deriveOrgOwnershipRelation(initiatorPersonId, owner?.person_id);
   return {
     ...plan,

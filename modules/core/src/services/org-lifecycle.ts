@@ -4,12 +4,15 @@ import {
   evaluateOrgLifecycleTransition,
   orgCoolingOffElapsed,
   orgLifecycleCapabilities,
+  ORG_EVIDENCE_REF_MAX,
+  ORG_REASON_MAX,
   type OrgLifecycleCapabilities,
   type OrgLifecycleDenialCode,
   type OrgLifecycleFact,
   type OrgLifecycleState
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
+import { clipRedacted } from "./secret-scan.ts";
 import { writeAudit } from "./audit-writer.ts";
 
 /**
@@ -105,10 +108,13 @@ export class OrgLifecycleService {
         const eventId = `orgev-${randomUUID()}`;
         await client.query("UPDATE organizations SET lifecycle_state = $2 WHERE tenant_id = $1", [input.tenant_id, decision.to]);
         const attested = Object.fromEntries(decision.required_facts.map((fact) => [fact, true]));
+        // WP-SEC2 K7e: `reason` er eierens FRITEKST (og `evidence_ref` en fri referanse): skann FØRST og kutt etterpå; de bekreftede faktaene er en lukket liste av `fakta: true`.
+        const storedReason = clipRedacted(decision.reason, ORG_REASON_MAX);
+        const storedEvidenceRef = decision.evidence_ref === undefined ? null : clipRedacted(decision.evidence_ref, ORG_EVIDENCE_REF_MAX);
         await client.query(
           `INSERT INTO org_lifecycle_events (event_id, tenant_id, from_state, to_state, actor_kind, actor_person_id, reason, evidence_ref, facts)
            VALUES ($1, $2, $3, $4, 'owner', $5, $6, $7, $8::jsonb)`,
-          [eventId, input.tenant_id, decision.from, decision.to, input.actor_person_id, decision.reason, decision.evidence_ref ?? null, JSON.stringify(attested)]
+          [eventId, input.tenant_id, decision.from, decision.to, input.actor_person_id, storedReason, storedEvidenceRef, JSON.stringify(attested)]
         );
         await writeAudit(client, subject, { type: "org.lifecycle_changed", decision: "ALLOW", reason: `${decision.from}>${decision.to}`, payload: { from: decision.from, to: decision.to, event_id: eventId } });
         return { ok: true, from: decision.from, to: decision.to, event_id: eventId, capabilities_after: decision.capabilities_after };

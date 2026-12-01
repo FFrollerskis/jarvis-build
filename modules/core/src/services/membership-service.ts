@@ -3,12 +3,14 @@ import {
   isMembershipStatus,
   membershipTransitionAllowed,
   normalizeOrgReason,
+  ORG_REASON_MAX,
   parseMembershipLimits,
   validateOrgRoleAssignment,
   type OrgRoleAssignmentDenialCode
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit, type AuditSubject } from "./audit-writer.ts";
+import { clipRedacted } from "./secret-scan.ts";
 
 /**
  * WP-MC2 (HF3 §3.1/§17.1, D-497): ENDRING av medlemskap v2 (`person_tenants`): status, typede roller, grenser og gyldighetsvindu. All validering er REN logikk i `@jarvis/contracts` (status-maskinen, rollevokabularet, grense-skjemaet);
@@ -93,7 +95,7 @@ export class MembershipService {
       if (!membershipTransitionAllowed(row.status, input.to)) return { deny: "illegal_transition" };
       const reason = normalizeOrgReason(input.reason);
       if (!reason.ok) return { deny: reason.code };
-      return { set: "status = $3, status_reason = $4", params: [input.to, reason.reason], audit: { type: "membership.status_changed", reason: `${row.status}>${input.to}`, payload: { from: row.status, to: input.to } } };
+      return { set: "status = $3, status_reason = $4", params: [input.to, clipRedacted(reason.reason, ORG_REASON_MAX)], audit: { type: "membership.status_changed", reason: `${row.status}>${input.to}`, payload: { from: row.status, to: input.to } } };
     });
   }
 
