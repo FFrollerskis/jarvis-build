@@ -89,7 +89,10 @@ export function aggregateCacheKey(parts: AggregateKeyParts): string {
 
 const SourceVersionSchema = EpochNumberSchema;
 
-/** Ett bidrag: den NORMALISERTE KPI-en for ÉN kildeentitet, med kildeversjon og `as_of` (når kildedataene gjaldt). */
+/**
+ * Ett bidrag: den NORMALISERTE KPI-en for ÉN kildeentitet, med kildeversjon og `as_of` (når kildedataene gjaldt). `as_of` valideres kun for form og at den ikke ligger i fremtiden (nå + 5 s);
+ * det finnes INGEN alderstak (1970 godtas, fiks-runde 1, B-I1): ferskhet er kildeversjon og kort TTL, og en alderstak per metrikk hører til MCE3.
+ */
 export const ContributionSchema = z
   .object({ entity_id: IdentifierSchema, value: KpiValueSchema, source_version: SourceVersionSchema, as_of: InstantSchema })
   .strict();
@@ -216,6 +219,8 @@ function matches(selector: PurgeSelector, entry: CachedAggregate): boolean {
  * bygges på nytt), utløpte oppføringer returneres aldri, en nyere eller mer fullstendig oppføring overskrives ikke av en eldre eller smalere (`entryReplaces`, atomisk i `put`), og lagrede
  * oppføringer er dypfrosne kopier (kalleren kan ikke mutere dem). Erstatter for MCE3 med en varig implementasjon av samme port (D-396: referanseimplementasjon, ikke en prod-lagring).
  */
+// Utkastingen er etter ANTALL oppføringer (høyst 10 000 x 64 bidrag), ikke etter byte, og en autorisert skriver kan presse ut andres (regenererbare) oppføringer (B-I2): byte- og per-skriver-kvoter
+// hører til den varige lagringen i MCE3.
 export class ProcessLocalAggregateCache implements AggregateCacheStore {
   private readonly entries = new Map<string, CachedAggregate>();
   private readonly maxEntries: number;

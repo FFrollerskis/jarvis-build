@@ -44,6 +44,12 @@ export const NAVIGATION_PROOF_EXCLUSIONS = Object.freeze([
 ] as const);
 export type NavigationProofExclusion = (typeof NAVIGATION_PROOF_EXCLUSIONS)[number];
 
+/**
+ * Avvisningsgrunner. `reason` er for REVISJON og intern bruk (fiks-runde 1, A-I9): uten gyldig utstedersignatur kan en uautentisert part kun få `malformed_grant`, `invalid_signature` eller
+ * `invalid_context`, men dypere årsaker (stale, tier, tilbakekall) når en innehaver av et signert grant. MCE2 bør ikke eksponere `reason` utad (generisk avvisning mot klienten).
+ * `verifyEmpireGrant` verifiserer heller ikke at brukeren HAR medlemskap/rolle i hver entitet nå, kun at ingen hendelse har skjedd siden utstederens snapshot (A-I4): annen navigasjon enn
+ * aggregat-lesing (som sjekker `EntityAccessSource` per lesing) må ha en egen per-entitet-sjekk.
+ */
 export const VERIFY_DENY_REASONS = Object.freeze([
   "invalid_context",
   "malformed_grant",
@@ -110,7 +116,11 @@ export const EntityStateSchema = z
   .strict();
 export type EntityState = z.infer<typeof EntityStateSchema>;
 
-/** PORT: levende entitetstilstand for en liste av entitets-ID-er. Må svare med et `Map`; alt annet, et kast eller et avvist løfte er `entity_source_unavailable` (fail-closed). */
+/**
+ * PORT: levende entitetstilstand for en liste av entitets-ID-er. Må svare med et `Map`; alt annet, et kast eller et avvist løfte er `entity_source_unavailable` (fail-closed).
+ * KILDEN MÅ GARANTERE FULLSTENDIGHET (fiks-runde 1, A-I3): «tomt inventar» og «ukjent inventar» gir begge gulvet T1 (en ukjent entitet gir derimot `entity_unresolved`), så et ufullstendig
+ * inventar kan SENKE den effektive tieren. MCE2 bør kreve `held_tier` fra den autoritative tabellen (lagret tier teller som MAKS mot gulvet og kan aldri senke det).
+ */
 export interface EntityStateSource {
   statesOf(entityIds: readonly string[]): ReadonlyMap<string, EntityState> | Promise<ReadonlyMap<string, EntityState>>;
 }
