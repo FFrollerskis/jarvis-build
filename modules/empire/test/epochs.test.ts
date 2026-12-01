@@ -328,6 +328,26 @@ describe("K5: atomisitet, overflyt og tilstandsrunde", () => {
     expect(book.apply({ type: "tier_changed", entity_id: B }).seq).toBe(1);
   });
 
+  const MAX = Number.MAX_SAFE_INTEGER;
+  const OVERFLOW_CASES: ReadonlyArray<readonly [string, EpochEvent, Record<string, unknown>]> = [
+    ["membership_changed (par bruker/entitet)", EVENTS.membership_changed, { membership: [{ user_id: U1, entity_id: A, epoch: MAX }] }],
+    ["entity_suspended (livssyklus)", EVENTS.entity_suspended, { entity_lifecycle: [{ entity_id: A, epoch: MAX }] }],
+    ["entity_removed (livssyklus)", EVENTS.entity_removed, { entity_lifecycle: [{ entity_id: A, epoch: MAX }] }],
+    ["entity_removed_from_empire (par empire/entitet)", EVENTS.entity_removed_from_empire, { empire_entity_removal: [{ empire_id: E1, entity_id: A, epoch: MAX }] }],
+    ["empire_composition_changed", EVENTS.empire_composition_changed, { empire_composition: [{ empire_id: E1, epoch: MAX }] }],
+    ["tier_changed", EVENTS.tier_changed, { tier: [{ entity_id: A, epoch: MAX }] }],
+    ["company_lock_changed", EVENTS.company_lock_changed, { company_lock: [{ entity_id: A, epoch: MAX }] }],
+    ["security_policy_changed (global)", EVENTS.security_policy_changed, { policy_global: MAX }]
+  ];
+
+  it.each(OVERFLOW_CASES.map((c) => [c[0], c[1], c[2]] as const))("overflyt for hver teller: %s kan ikke bumpes forbi MAX_SAFE_INTEGER (kaster, tilstand og sekvens uendret)", (_label, event, patch) => {
+    const book = new EpochBook({ initial: { ...new EpochBook().exportState(), ...patch } as never });
+    const snapshot = JSON.stringify(book.exportState());
+    expect(() => book.apply(event)).toThrow(EpochOverflowError);
+    expect(JSON.stringify(book.exportState())).toBe(snapshot);
+    expect(book.sequence).toBe(0);
+  });
+
   it("overflyt i summen avvises ved lesing (aldri en upresis epoke som kunne se uendret ut)", () => {
     const book = new EpochBook({
       initial: {

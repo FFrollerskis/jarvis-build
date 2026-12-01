@@ -214,11 +214,13 @@ describe("K4: kildesvar valideres strengt", () => {
     }
   });
 
-  it("gyldig finansmerking i settet går gjennom til beviset (sortert, uten å bumpe noe)", async () => {
-    const world = makeWorld();
-    const source: EpochSource = { read: () => ({ ...baseReading(), restricted_finance_entity_ids: [ENTITY_A, ENTITY_B] }) };
-    const result = await verifyWith(world, issueGrant(world), { ctx: { epochs: source } });
-    expect(result.ok && result.proof.restricted_finance_entity_ids).toEqual([ENTITY_A, ENTITY_B]);
+  it("gyldig finansmerking i settet går gjennom til beviset, SORTERT uansett kildens rekkefølge (uten å bumpe noe)", async () => {
+    for (const ids of [[ENTITY_A, ENTITY_B], [ENTITY_B, ENTITY_A]]) {
+      const world = makeWorld();
+      const source: EpochSource = { read: () => ({ ...baseReading(), restricted_finance_entity_ids: ids }) };
+      const result = await verifyWith(world, issueGrant(world), { ctx: { epochs: source } });
+      expect(result.ok && result.proof.restricted_finance_entity_ids, ids.join(",")).toEqual([ENTITY_A, ENTITY_B]);
+    }
   });
 
   it("entitetstilstand med ukjente felt, manglende inventar eller feil typer er entity_unresolved; ekstra oppføringer i svaret ignoreres", async () => {
@@ -284,6 +286,15 @@ describe("K4: grenser mot ressursbruk og søppel", () => {
     }
     expect(instantFromMs(0)).toBe("1970-01-01T00:00:00.000Z");
     expect(instantFromMs(Date.UTC(9999, 11, 31, 23, 59, 59, 999))).toBe("9999-12-31T23:59:59.999Z");
+  });
+});
+
+describe("K4: klokken i konteksten", () => {
+  it("now_ms = 0 er en gyldig klokke (ikke invalid_context): et grant utstedt senere avvises som issued_in_future", async () => {
+    const world = makeWorld();
+    const result = denied(await verifyWith(world, issueGrant(world), { now_ms: 0 }));
+    expect(result.reason).toBe("issued_in_future");
+    expect(world.replay.size).toBe(0);
   });
 });
 

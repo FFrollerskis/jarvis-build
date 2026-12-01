@@ -128,9 +128,45 @@ describe("K3: EmpireGrant-kontrakten er egen og .strict()", () => {
   it("tidspunkter har kanonisk form og kan kun konverteres tur-retur", () => {
     expect(parseInstantMs("2026-11-26T12:00:00.000Z")).toBe(NOW_MS);
     expect(instantFromMs(NOW_MS)).toBe("2026-11-26T12:00:00.000Z");
-    for (const bad of ["2026-11-26T12:00:00Z", "2026-11-26 12:00:00.000Z", "2026-11-26T12:00:00.000+00:00", "2026-02-30T00:00:00.000Z", "2026-12-31T24:00:00.000Z", "", "not-a-date", "2026-11-26T12:00:00.0000Z"]) {
+    for (const bad of [
+      "2026-11-26T12:00:00Z",
+      "2026-11-26 12:00:00.000Z",
+      "2026-11-26T12:00:00.000+00:00",
+      "2026-02-30T00:00:00.000Z",
+      "2026-12-31T24:00:00.000Z",
+      "",
+      "not-a-date",
+      "2026-11-26T12:00:00.0000Z",
+      // Mønsteret er riktig, men datoen finnes ikke: parseren skal returnere undefined, aldri kaste.
+      "2026-13-01T00:00:00.000Z",
+      "2026-00-10T00:00:00.000Z",
+      "2026-01-32T00:00:00.000Z",
+      "2026-01-01T25:00:00.000Z",
+      "2026-01-01T00:60:00.000Z",
+      "2026-01-01T00:00:60.000Z"
+    ]) {
+      expect(() => parseInstantMs(bad), bad).not.toThrow();
       expect(parseInstantMs(bad), bad).toBeUndefined();
     }
+    expect(parseInstantMs(5)).toBeUndefined();
+    expect(parseInstantMs(null)).toBeUndefined();
+    expect(parseInstantMs("2024-02-29T23:59:59.999Z")).toBe(Date.UTC(2024, 1, 29, 23, 59, 59, 999));
+  });
+
+  it("lengdegrenser: ID 128 tegn er gyldig og 129 ikke; jti 16-128 tegn; rolle 1-32 tegn", () => {
+    const g = validGrant();
+    const ok = (patch: Record<string, unknown>): boolean => EmpireGrantSchema.safeParse({ ...g, ...patch }).success;
+    expect(ok({ user_id: "u".repeat(128) })).toBe(true);
+    expect(ok({ user_id: "u".repeat(129) })).toBe(false);
+    expect(ok({ jti: "j".repeat(16) })).toBe(true);
+    expect(ok({ jti: "j".repeat(15) })).toBe(false);
+    expect(ok({ jti: "j".repeat(128) })).toBe(true);
+    expect(ok({ jti: "j".repeat(129) })).toBe(false);
+    const withRole = (role: string): boolean => ok({ entities: [{ entity_id: "ent-a", role }] });
+    expect(withRole("r".repeat(32))).toBe(true);
+    expect(withRole("r".repeat(33))).toBe(false);
+    expect(withRole("r")).toBe(true);
+    expect(withRole("")).toBe(false);
   });
 });
 

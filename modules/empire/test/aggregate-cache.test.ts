@@ -167,11 +167,14 @@ describe("K6: ProcessLocalAggregateCache (lagringsporten, kun nøkkeloppslag)", 
     expect([2, 3, 4].every((i) => store.get(keyFor(i), NOW_MS) !== undefined)).toBe(true);
     // Utløpt oppføring ryddes før en levende kastes ut.
     const second = new ProcessLocalAggregateCache({ maxEntries: 2 });
-    second.put(entryOf({ key: keyFor(1), metric_version: 1, expires_at_ms: NOW_MS + 1_000 }));
     second.put(entryOf({ key: keyFor(2), metric_version: 2 }));
+    second.put(entryOf({ key: keyFor(1), metric_version: 1, expires_at_ms: NOW_MS + 1_000 }));
     second.put(entryOf({ key: keyFor(3), metric_version: 3, stored_at_ms: NOW_MS + 2_000, expires_at_ms: NOW_MS + 62_000 }));
     expect(second.size).toBe(2);
+    // Den utløpte (nr. 1, satt inn sist) ryddes; den levende eldste (nr. 2) kastes IKKE ut.
     expect(second.get(keyFor(2), NOW_MS + 2_000)).toBeDefined();
+    expect(second.get(keyFor(3), NOW_MS + 2_000)).toBeDefined();
+    expect(second.get(keyFor(1), NOW_MS + 2_000)).toBeUndefined();
     expect(AGGREGATE_CACHE_DEFAULT_MAX_ENTRIES).toBe(10_000);
   });
 
@@ -585,6 +588,18 @@ describe("K6: en lagring er ikke betrodd (ugyldige oppføringer fra porten gir m
     const result = await cw.cache.read({ proof, metric_id: "open_tasks", metric_version: 1, now_ms: CACHE_NOW_MS });
     expect(result).toEqual({ status: "miss", reason: "invalid_entry" });
     expect(purged).toEqual([key]);
+  });
+
+  it("lagringstid akkurat på klokkegrensen (nå + 5 s) godtas; 1 ms senere er en ugyldig oppføring", async () => {
+    const { entry } = await entryFromStore();
+    for (const [offset, status] of [[AGGREGATE_CACHE_CLOCK_SKEW_MS, "hit"], [AGGREGATE_CACHE_CLOCK_SKEW_MS + 1, "miss"]] as const) {
+      const shifted = { ...entry, stored_at_ms: CACHE_NOW_MS + offset, expires_at_ms: CACHE_NOW_MS + offset + 60_000 };
+      const store: AggregateCacheStore = { get: () => shifted, put: () => undefined, purge: () => 1 };
+      const cw = makeCacheWorld({ store });
+      const proof = await proofFor(cw.world);
+      const result = await cw.cache.read({ proof, metric_id: "open_tasks", metric_version: 1, now_ms: CACHE_NOW_MS });
+      expect(result.status, String(offset)).toBe(status);
+    }
   });
 
   it("purge som feiler ved opprydding endrer ikke utfallet (miss)", async () => {
