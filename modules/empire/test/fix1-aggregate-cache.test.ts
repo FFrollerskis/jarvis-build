@@ -190,6 +190,13 @@ describe("B-M1: en skriving erstatter aldri en oppføring som dekker STRENGT FLE
       expect(store.size).toBe(1);
     });
 
+    it("dekningen telles i DISTINKTE entiteter: dupliserte bidrag kan ikke blåse opp en smal oppføring", () => {
+      const store = new ProcessLocalAggregateCache();
+      store.put(entry([ENTITY_A, ENTITY_B]));
+      expect(store.put(entry([ENTITY_A, ENTITY_A, ENTITY_A], { stored_at_ms: NOW_MS + 1 }))).toBe("kept_existing");
+      expect(store.get(key, NOW_MS + 2)?.contributions.map((c) => c.entity_id)).toEqual([ENTITY_A, ENTITY_B]);
+    });
+
     it("den eksisterende er UTLØPT: den smalere erstatter (utløp <= lagringstiden til den nye)", () => {
       const store = new ProcessLocalAggregateCache();
       store.put(entry([ENTITY_A, ENTITY_B]));
@@ -262,6 +269,22 @@ describe("B-M1: en skriving erstatter aldri en oppføring som dekker STRENGT FLE
     const keeping = makeCacheWorld({ store: { get: () => undefined, put: () => "kept_existing", purge: () => 0 } });
     const proof3 = await proofFor(keeping.world);
     expect(await keeping.cache.write({ proof: proof3, ...OPEN, now_ms: CACHE_NOW_MS, contributions: [contribution(ENTITY_A, count(1))] })).toEqual({ status: "not_stored", reason: "existing_entry_kept" });
+  });
+
+  it("tjenesten forhåndssjekker regelen selv: en naiv lagring uten entryReplaces nedgraderer likevel aldri en komplett oppføring i sekvens", async () => {
+    const map = new Map<string, CachedAggregate>();
+    const naive: AggregateCacheStore = {
+      get: (key) => map.get(key),
+      put: (entry) => {
+        map.set(entry.key, entry);
+      },
+      purge: () => 0
+    };
+    const cw = makeCacheWorld({ store: naive });
+    const proof = await proofFor(cw.world);
+    stored(await cw.cache.write({ proof, ...OPEN, now_ms: CACHE_NOW_MS, contributions: [contribution(ENTITY_A, count(3)), contribution(ENTITY_B, count(4))] }));
+    expect(await cw.cache.write({ proof, ...OPEN, now_ms: CACHE_NOW_MS + 10, contributions: [contribution(ENTITY_A, count(1))] })).toEqual({ status: "not_stored", reason: "existing_entry_kept" });
+    expect([...map.values()].map((entry) => entry.contributions.length)).toEqual([2]);
   });
 
   it("en lagring som feiler ved oppslag av eksisterende oppføring gir not_stored(store_unavailable) (fail-closed: vi vet ikke om vi nedgraderer)", async () => {
@@ -354,6 +377,24 @@ describe("B-L2: kildeversjon-høyvannsmerke (push-ugyldiggjøring alene har en r
     }
     expect(() => new AggregateCache(METRICS, cw.ports, { maxSourceVersionMarks: 1 })).not.toThrow();
     expect(() => new AggregateCache(METRICS, cw.ports, {})).not.toThrow();
+  });
+
+  it("høyvannsmerket settes FØR fjerningen: også når purge kaster (invalidate melder feilen, men en foreldet skriving avvises likevel)", async () => {
+    const cw = makeCacheWorld({
+      store: {
+        get: () => undefined,
+        put: () => undefined,
+        purge: () => {
+          throw new Error("db down");
+        }
+      }
+    });
+    const proof = await proofFor(cw.world);
+    await expect(cw.cache.invalidate({ type: "source_version_changed", entity_id: ENTITY_A, source_version: 3 })).rejects.toThrow(AggregateCacheError);
+    expect(await cw.cache.write({ proof, ...OPEN, now_ms: CACHE_NOW_MS, contributions: [contribution(ENTITY_A, count(1), { source_version: 2 })] })).toEqual({
+      status: "not_stored",
+      reason: "stale_source_version"
+    });
   });
 
   it("en ugyldig hendelse setter ikke et høyvannsmerke", async () => {

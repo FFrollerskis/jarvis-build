@@ -177,6 +177,14 @@ describe("K4: ReplayGuard (jti-gjenbruk avvises) - semantikk", () => {
       expect(guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0)).toBe("fresh");
     });
 
+    it("høyvannsmerket løftes også av et godkjent kall UTEN rydding (rydding har ikke kjørt): en senere, lavere klokke avviser det som utløp før merket", () => {
+      const guard = new ProcessLocalReplayGuard({ sweepIntervalMs: 10_000_000 });
+      expect(guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0)).toBe("fresh");
+      expect(guard.consume({ jti: jti(2), expires_at_ms: T0 + 200_000 }, T0 + 100_000)).toBe("fresh");
+      expect(guard.size).toBe(2);
+      expect(() => guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0 + 101)).toThrow(ReplayGuardInputError);
+    });
+
     it("kapasitetsrydding bruker det justerte tidspunktet: oppføringer som er utløpt etter høyvannsmerket ryddes selv med en klokke som står tilbake", () => {
       const guard = new ProcessLocalReplayGuard({ maxEntries: 2, sweepIntervalMs: 10_000_000 });
       guard.consume({ jti: jti(1), expires_at_ms: T0 + 1_000 }, T0);
