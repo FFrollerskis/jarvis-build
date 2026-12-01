@@ -50,6 +50,16 @@ describe("K1: tier-taksonomi og tabelldrevet gulv (data, ikke if-kjeder)", () =>
     expect(maxTier("T3")).toBe("T3");
   });
 
+  it("tierRank og maxTier avviser prototypenavn og ukjente verdier: de kaster, og gir aldri en objekt-/NaN-rangering (A-M1/T10)", () => {
+    for (const bad of ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf", "T0", "T5", "t1", ""]) {
+      expect(() => tierRank(bad as never), bad).toThrow(TierInputError);
+      expect(() => maxTier("T1", bad as never), bad).toThrow(TierInputError);
+      expect(() => maxTier(bad as never, "T1"), bad).toThrow(TierInputError);
+    }
+    expect(() => tierRank(undefined as never)).toThrow(TierInputError);
+    expect(() => tierRank(null as never)).toThrow(TierInputError);
+  });
+
   it("gulvtabellen er total: hvert signal i hver kategori har et gulv, og tabellen har ingen løse nøkler", () => {
     expect(Object.keys(TIER_FLOOR_TABLE.resources).sort()).toEqual([...RESOURCE_KINDS].sort());
     expect(Object.keys(TIER_FLOOR_TABLE.data_classes).sort()).toEqual([...DATA_CLASSES].sort());
@@ -206,6 +216,14 @@ describe("K1: ren, deterministisk, monoton", () => {
     const second = computeEffectiveTier(frozen);
     expect(second).toEqual(first);
     expect(frozen.resources).toEqual(["production_system"]);
+  });
+
+  it("gulv med lik tier og lik kilde sorteres deterministisk på signalnavn, stigende (A-M1/T15)", () => {
+    const result = computeEffectiveTier(inputs({ resources: ["security_admin", "payroll_system", "payment_write"] }));
+    expect(result.floors.map((floor) => floor.signal)).toEqual(["payment_write", "payroll_system", "security_admin"]);
+    expect(result.binding_floors.map((floor) => floor.signal)).toEqual(["payment_write", "payroll_system", "security_admin"]);
+    const reversed = computeEffectiveTier(inputs({ resources: ["payment_write", "payroll_system", "security_admin"] }));
+    expect(reversed.floors).toEqual(result.floors);
   });
 
   it("resultatet er frosset (kan ikke endres av kalleren)", () => {

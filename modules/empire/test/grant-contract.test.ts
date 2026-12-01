@@ -260,6 +260,73 @@ describe("K3: signeringsbytes (hva signaturen binder)", () => {
     for (const [label, patch] of changes) expect(text(empireGrantSigningBytes({ ...payload, ...patch })), label).not.toBe(base);
   });
 
+  /**
+   * KNOWN-ANSWER-test (A-M1/G13): wire-formatet er kontrakten mot utstederen (MCE2). Vektorene er FASTE (heksverdier av de eksakte bytene) og er regnet ut en gang, uavhengig av
+   * koden som testes: håndskrevet tekst med alfabetisk sorterte nøkler, aldri `JSON.stringify`/`canonicalStringify` av et objekt. En endring av nøkkelrekkefølge, domenestreng,
+   * feltsett eller kodingen gjør denne testen rød (og krever da en bevisst versjonsendring av formatet, `...v2`).
+   */
+  const KAT_ENTITIES = [
+    { entity_id: "ent-a", role: "owner" },
+    { entity_id: "ent-b", role: "viewer" }
+  ];
+  const KAT_SET_HASH = "f14b99577227eec35d90762059c8ff6fbcf82585a9e7babce2f667ee16740054";
+  const KAT_GRANT_BYTES_HEX = [
+    "6a61727669732e656d706972652e6772616e742e76310a7b22617574685f737472656e677468223a227369676e656422",
+    "2c226465766963655f6b65795f6964223a226465762d6b6174222c22656d706972655f65706f6368223a342c22656d70",
+    "6972655f6964223a22656d706972652d6b6174222c22656e746974696573223a5b7b22656e746974795f6964223a2265",
+    "6e742d61222c22726f6c65223a226f776e6572227d2c7b22656e746974795f6964223a22656e742d62222c22726f6c65",
+    "223a22766965776572227d5d2c22656e746974795f7365745f68617368223a2266313462393935373732323765656333",
+    "356439303736323035396338666636666263663832353835613965376261626365326636363765653136373430303534",
+    "222c22657870697265735f6174223a22323032362d31312d32365431323a30353a30302e3030305a222c226973737565",
+    "645f6174223a22323032362d31312d32365431323a30303a30302e3030305a222c226a7469223a226a74692d6b61742d",
+    "30313233343536373839222c226d656d626572736869705f65706f6368223a312c22706f6c6963795f65706f6368223a",
+    "322c22736368656d615f76657273696f6e223a312c2273657373696f6e5f6964223a22736573732d6b6174222c227469",
+    "6572223a225432222c22746965725f65706f6368223a332c22757365725f6964223a22757365722d6b6174227d"
+  ].join("");
+  const KAT_POP_BYTES_HEX = [
+    "6a61727669732e656d706972652e706f702e76310a7b226465766963655f6b65795f6964223a226465762d6b6174222c",
+    "22656e746974795f7365745f68617368223a226631346239393537373232376565633335643930373632303539633866",
+    "6636666263663832353835613965376261626365326636363765653136373430303534222c226a7469223a226a74692d",
+    "6b61742d30313233343536373839222c2270726573656e7465645f6174223a22323032362d31312d32365431323a3030",
+    "3a30312e3030305a222c2273657373696f6e5f6964223a22736573732d6b6174227d"
+  ].join("");
+  const hexOf = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+
+  it("known-answer: entity_set_hash, grantets signeringsbytes og besittelsesbytes er NØYAKTIG de faste vektorene (kanonisk nøkkelrekkefølge, domenestreng, koding) (A-M1/G13)", () => {
+    expect(computeEntitySetHash(KAT_ENTITIES)).toBe(KAT_SET_HASH);
+    const grantBytes = empireGrantSigningBytes({
+      schema_version: 1,
+      jti: "jti-kat-0123456789",
+      user_id: "user-kat",
+      session_id: "sess-kat",
+      device_key_id: "dev-kat",
+      empire_id: "empire-kat",
+      entities: KAT_ENTITIES,
+      tier: "T2",
+      membership_epoch: 1,
+      policy_epoch: 2,
+      tier_epoch: 3,
+      empire_epoch: 4,
+      auth_strength: "signed",
+      issued_at: "2026-11-26T12:00:00.000Z",
+      expires_at: "2026-11-26T12:05:00.000Z",
+      entity_set_hash: KAT_SET_HASH
+    });
+    expect(hexOf(grantBytes)).toBe(KAT_GRANT_BYTES_HEX);
+    const possessionBytes = empirePossessionSigningBytes({
+      jti: "jti-kat-0123456789",
+      device_key_id: "dev-kat",
+      session_id: "sess-kat",
+      entity_set_hash: KAT_SET_HASH,
+      presented_at: "2026-11-26T12:00:01.000Z"
+    });
+    expect(hexOf(possessionBytes)).toBe(KAT_POP_BYTES_HEX);
+    // Lesbar form av samme vektor (alfabetisk sorterte nøkler, ingen mellomrom, domenestreng + linjeskift først).
+    expect(text(grantBytes)).toBe(
+      `jarvis.empire.grant.v1\n{"auth_strength":"signed","device_key_id":"dev-kat","empire_epoch":4,"empire_id":"empire-kat","entities":[{"entity_id":"ent-a","role":"owner"},{"entity_id":"ent-b","role":"viewer"}],"entity_set_hash":"${KAT_SET_HASH}","expires_at":"2026-11-26T12:05:00.000Z","issued_at":"2026-11-26T12:00:00.000Z","jti":"jti-kat-0123456789","membership_epoch":1,"policy_epoch":2,"schema_version":1,"session_id":"sess-kat","tier":"T2","tier_epoch":3,"user_id":"user-kat"}`
+    );
+  });
+
   it("ugyldig nyttelast kan ikke signeres (avvises før bytes lages)", () => {
     const payload = payloadOf(validGrant());
     expect(() => empireGrantSigningBytes({ ...payload, tier: "T9" } as never)).toThrow();

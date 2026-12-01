@@ -381,6 +381,66 @@ describe("K5: atomisitet, overflyt og tilstandsrunde", () => {
     expect(restored.exportState()).toEqual(book.exportState());
   });
 
+  it("exportState er deterministisk uavhengig av rekkefølgen hendelsene ble anvendt i, og HVER liste er sortert (A-M1/B17/S08/S09)", () => {
+    const events: EpochEvent[] = [
+      { type: "tier_changed", entity_id: "ent-b" },
+      { type: "tier_changed", entity_id: "ent-a" },
+      { type: "company_lock_changed", entity_id: "ent-c" },
+      { type: "company_lock_changed", entity_id: "ent-a" },
+      { type: "entity_suspended", entity_id: "ent-z" },
+      { type: "entity_removed", entity_id: "ent-y" },
+      { type: "empire_composition_changed", empire_id: "emp-2" },
+      { type: "empire_composition_changed", empire_id: "emp-1" },
+      { type: "membership_changed", user_id: "user-2", entity_id: "ent-a" },
+      { type: "membership_changed", user_id: "user-1", entity_id: "ent-b" },
+      { type: "entity_removed_from_empire", empire_id: "emp-2", entity_id: "ent-a" },
+      { type: "entity_removed_from_empire", empire_id: "emp-1", entity_id: "ent-b" },
+      { type: "device_revoked", device_key_id: "dev-2" },
+      { type: "device_revoked", device_key_id: "dev-1" },
+      { type: "session_revoked", session_id: "sess-2" },
+      { type: "session_revoked", session_id: "sess-1" },
+      { type: "risk_escalated", user_id: "user-2", at_ms: 5 },
+      { type: "risk_escalated", user_id: "user-1", at_ms: 7 },
+      { type: "finance_restricted", entity_id: "ent-b" },
+      { type: "finance_restricted", entity_id: "ent-a" }
+    ];
+    const forward = new EpochBook();
+    const backward = new EpochBook();
+    for (const event of events) forward.apply(event);
+    for (const event of [...events].reverse()) backward.apply(event);
+    expect(JSON.stringify(backward.exportState())).toBe(JSON.stringify(forward.exportState()));
+
+    const state = forward.exportState();
+    const keyed = (rows: ReadonlyArray<Record<string, unknown>>, ...fields: string[]): string[] => rows.map((row) => fields.map((field) => String(row[field])).join("|"));
+    const lists: Array<[string, string[]]> = [
+      ["tier", keyed(state.tier, "entity_id")],
+      ["company_lock", keyed(state.company_lock, "entity_id")],
+      ["entity_lifecycle", keyed(state.entity_lifecycle, "entity_id")],
+      ["empire_composition", keyed(state.empire_composition, "empire_id")],
+      ["empire_entity_removal", keyed(state.empire_entity_removal, "empire_id", "entity_id")],
+      ["membership", keyed(state.membership, "user_id", "entity_id")],
+      ["revoked_devices", [...state.revoked_devices]],
+      ["revoked_sessions", [...state.revoked_sessions]],
+      ["risk_void_before", keyed(state.risk_void_before, "user_id")],
+      ["finance_restricted", [...state.finance_restricted]]
+    ];
+    for (const [name, list] of lists) {
+      expect(list.length, name).toBeGreaterThanOrEqual(2);
+      expect(list, name).toEqual([...list].sort());
+    }
+  });
+
+  it("alle tolv hendelsestyper er .strict(): en ukjent nøkkel avvises og endrer ingenting (A-M1/S01)", () => {
+    const book = new EpochBook();
+    const snapshot = JSON.stringify(book.exportState());
+    for (const type of EPOCH_EVENT_TYPES) {
+      expect(() => book.apply({ ...EVENTS[type], extra: 1 } as never), type).toThrow(EpochEventError);
+      expect(() => invalidatesGrant({ ...EVENTS[type], extra: 1 } as never), type).toThrow(EpochEventError);
+    }
+    expect(JSON.stringify(book.exportState())).toBe(snapshot);
+    expect(book.sequence).toBe(0);
+  });
+
   it("ugyldig initial tilstand avvises (negative, ikke-heltall, duplikater, ukjente felt)", () => {
     const base = new EpochBook().exportState();
     const bad: unknown[] = [

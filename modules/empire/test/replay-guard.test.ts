@@ -94,6 +94,22 @@ describe("K4: ReplayGuard (jti-gjenbruk avvises) - semantikk", () => {
     expect(guard.size).toBe(2);
   });
 
+  it("full tabell av UTLØPTE oppføringer: en ny jti slipper inn selv når den periodiske ryddingen ikke har kjørt ennå (ingen unødig kapasitetsfeil) (A-M1/K07)", () => {
+    const guard = new ProcessLocalReplayGuard({ maxEntries: 2, sweepIntervalMs: 1_000_000, maxRetentionMs: 100_000 });
+    expect(guard.consume({ jti: "jti-capacity-aaaa0001", expires_at_ms: 10_000 }, 1)).toBe("fresh");
+    expect(guard.consume({ jti: "jti-capacity-bbbb0002", expires_at_ms: 10_000 }, 2)).toBe("fresh");
+    expect(guard.size).toBe(2);
+    expect(guard.consume({ jti: "jti-capacity-cccc0003", expires_at_ms: 60_000 }, 50_000)).toBe("fresh");
+    expect(guard.size).toBe(1);
+  });
+
+  it("negativ klokke avvises både i consume og i sweep (A-M1/R12)", () => {
+    const guard = new ProcessLocalReplayGuard();
+    expect(() => guard.consume({ jti: "jti-negative-now-0001", expires_at_ms: 10 }, -5)).toThrow(ReplayGuardInputError);
+    expect(() => guard.sweep(-1)).toThrow(ReplayGuardInputError);
+    expect(guard.size).toBe(0);
+  });
+
   it("avviser ugyldige oppføringer (fail-closed): utløpt, for langt frem, ugyldig jti, ikke-heltall", () => {
     const guard = new ProcessLocalReplayGuard();
     expect(() => guard.consume({ jti: jti(1), expires_at_ms: T0 }, T0)).toThrow(ReplayGuardInputError);

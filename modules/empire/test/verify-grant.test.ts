@@ -11,11 +11,13 @@ import {
   instantFromMs,
   isNavigationProofLive,
   isVerifiedNavigationProof,
+  revalidateNavigationProof,
   verifyEmpireGrant,
   type EmpireGrant,
   type EmpireGrantVerification,
   type EntityStateSource,
   type EpochEvent,
+  type EpochReading,
   type EpochSource,
   type GrantVerifier,
   type NavigationProof,
@@ -39,7 +41,8 @@ import {
   makeWorld,
   payloadOf,
   presenterFor,
-  verifyWith
+  verifyWith,
+  type World
 } from "./support/grant-fixtures.ts";
 
 function expectOk(result: EmpireGrantVerification): NavigationProof {
@@ -232,7 +235,7 @@ describe("K4: kanonisk entitetssett og entity_set_hash", () => {
     const world = makeWorld();
     const base = issueGrant(world);
     const payload = payloadOf(base);
-    const dup ={ ...payload, entities: [base.entities[0], base.entities[0]] as never };
+    const dup = { ...payload, entities: [base.entities[0], base.entities[0]] as never };
     const signed = { ...dup, signature: world.keys.signGrantBytes(empireGrantSigningBytes(dup)) };
     expectDenied(await verifyWith(world, signed), "entities_not_canonical");
   });
@@ -241,7 +244,7 @@ describe("K4: kanonisk entitetssett og entity_set_hash", () => {
     const world = makeWorld();
     const base = issueGrant(world);
     const payload = payloadOf(base);
-    const widened ={ ...payload, entities: [...base.entities, { entity_id: ENTITY_C, role: "owner" }] };
+    const widened = { ...payload, entities: [...base.entities, { entity_id: ENTITY_C, role: "owner" }] };
     // Hashen er fra det opprinnelige settet - en utsteder som «utvider» uten ny hash avvises.
     const signedWidened = { ...widened, signature: world.keys.signGrantBytes(empireGrantSigningBytes(widened)) };
     expectDenied(await verifyWith(world, signedWidened), "entity_set_hash_mismatch");
@@ -620,6 +623,40 @@ describe("K4/K5: epoker - enhver eldre epoke gir avvisning (stale), umiddelbart"
       expect(world.replay.size).toBe(0);
     }
   });
+
+  /** En gyldig avlesning for grantets scope, som testene så forvrenger felt for felt. */
+  function readingFor(world: World, grant: EmpireGrant): EpochReading {
+    return world.book.read({
+      user_id: grant.user_id,
+      session_id: grant.session_id,
+      device_key_id: grant.device_key_id,
+      empire_id: grant.empire_id,
+      entity_ids: grant.entities.map((entity) => entity.entity_id)
+    });
+  }
+
+  it("risikovannmerket i avlesningen valideres strengt (NaN, negativt, ikke-heltall, tekst, uendelig, utenfor trygt heltall): aldri en stille ok (A-M1/S03)", async () => {
+    for (const bad of [Number.NaN, -1, 1.5, "5", Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 2]) {
+      const world = makeWorld();
+      const grant = issueGrant(world);
+      const reading = readingFor(world, grant);
+      const source: EpochSource = { read: () => ({ ...reading, risk_void_before_ms: bad }) as never };
+      const result = await verifyWith(world, grant, { ctx: { epochs: source } });
+      expectDenied(result, "epoch_source_invalid");
+      expect(world.replay.size, String(bad)).toBe(0);
+    }
+  });
+
+  it("avlesningen er .strict() også for epokene: en ekstra epokenavn avvises (A-M1/S04)", async () => {
+    const world = makeWorld();
+    const grant = issueGrant(world);
+    const reading = readingFor(world, grant);
+    const withExtraEpoch: EpochSource = { read: () => ({ ...reading, epochs: { ...reading.epochs, extra_epoch: 1 } }) as never };
+    expectDenied(await verifyWith(world, grant, { ctx: { epochs: withExtraEpoch } }), "epoch_source_invalid");
+    const withMissingEpoch: EpochSource = { read: () => ({ ...reading, epochs: { membership_epoch: 0, policy_epoch: 0, tier_epoch: 0 } }) as never };
+    expectDenied(await verifyWith(world, grant, { ctx: { epochs: withMissingEpoch } }), "epoch_source_invalid");
+    expect(world.replay.size).toBe(0);
+  });
 });
 
 describe("K8: tier x grant - entitetssettets effektive tier (K1) mot grantets tier-påstand", () => {
@@ -672,6 +709,23 @@ describe("K8: tier x grant - entitetssettets effektive tier (K1) mot grantets ti
     world.entities.set(ENTITY_B, activeEntity(T1_INPUTS, "T2"));
     expectOk(await verifyWith(world, issueGrant(world, { tier: "T2" })));
     expectDenied(await verifyWith(world, issueGrant(world, { tier: "T1" })), "tier_exceeds_grant");
+  });
+
+  it("lagret tier LAVERE enn det levende gulvet senker aldri effektiv tier (maks, ikke erstatning): held T1 + gulv T3 avviser et T1-grant, godtar et T3-grant, også ved revalidering (A-M1/V32)", async () => {
+    const world = makeWorld();
+    world.entities.set(ENTITY_A, activeEntity(T3_INPUTS, "T1"));
+    world.entities.set(ENTITY_B, activeEntity(T3_INPUTS, "T1"));
+    expectDenied(await verifyWith(world, issueGrant(world, { tier: "T1" })), "tier_exceeds_grant");
+    const proof = expectOk(await verifyWith(world, issueGrant(world, { tier: "T3" })));
+    expect((await revalidateNavigationProof(proof, { now_ms: NOW_MS + 1, epochs: world.book, entities: world.entities })).ok).toBe(true);
+  });
+
+  it("lagret tier HØYERE enn gulvet teller (held T3 over gulv T1): T1-grant avvises, T3-grant godtas (A-M1/V32b)", async () => {
+    const world = makeWorld();
+    world.entities.set(ENTITY_A, activeEntity(T1_INPUTS, "T3"));
+    world.entities.set(ENTITY_B, activeEntity(T1_INPUTS, "T3"));
+    expectDenied(await verifyWith(world, issueGrant(world, { tier: "T1" })), "tier_exceeds_grant");
+    expectOk(await verifyWith(world, issueGrant(world, { tier: "T3" })));
   });
 
   it("forespurt tier i inventaret (requested_tier) kan ikke senke den effektive tieren i verifikasjonen", async () => {
