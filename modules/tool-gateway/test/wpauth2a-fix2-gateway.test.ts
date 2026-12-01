@@ -136,7 +136,7 @@ function captureContexts(r: Rig): Array<{ action: string; context: Record<string
   return seen;
 }
 
-describe("N-2 (gateway): `classCPipeline` i konteksten bæres KUN av mutasjonskallet fra klasse C-pipelinen (flagg AV: nøyaktig main sin kontekst)", () => {
+describe("N-2 (gateway): `classCPipeline` i konteksten bæres KUN av mutasjonskallet fra klasse C-pipelinen i ENFORCE (flagg AV og observe: nøyaktig main sin kontekst)", () => {
   it("flagg AV (ingen option og modus off): mutasjonens kontekst har INGEN `classCPipeline`-nøkkel og de samme nøklene som uten pipeline-kode", async () => {
     const keysOf = async (mode: "absent" | "off"): Promise<string[]> => {
       const r = makeRig(db, mode);
@@ -151,15 +151,35 @@ describe("N-2 (gateway): `classCPipeline` i konteksten bæres KUN av mutasjonska
     expect(await keysOf("off")).toEqual(absent);
   });
 
+  it("observe er UTFALLSNØYTRAL: kontekstene til mutasjonen og begge lesingene er nøyaktig de samme som uten pipeline (ingen `classCPipeline`, samme nøkler og verdier)", async () => {
+    const contextsOf = async (mode: "absent" | "observe"): Promise<Array<{ action: string; context: Record<string, unknown> | undefined }>> => {
+      const r = makeRig(db, mode);
+      const seen = captureContexts(r);
+      expect((await r.run(undefined, nextKey(`ctx-same-${mode}`))).ok).toBe(true);
+      // `idempotency_key` er en tilfeldig nøkkel per kall: sammenlign alt UNNTATT selve verdien
+      return seen.map((s) => ({ action: s.action, context: s.context === undefined ? undefined : { ...s.context, idempotency_key: "k" } }));
+    };
+    const withoutPipeline = (await contextsOf("absent")).filter((s) => s.action === "mutate");
+    const observing = await contextsOf("observe");
+    expect(observing.map((s) => s.action)).toEqual(["read_state", "mutate", "read_state"]); // pipelinen leser, men mutasjonen er den samme
+    expect(observing.filter((s) => s.action === "mutate")).toEqual(withoutPipeline);
+    for (const s of observing) expect("classCPipeline" in (s.context ?? {}), s.action).toBe(false);
+  });
+
   for (const mode of ["observe", "enforce"] as const) {
-    it(`${mode}: mutasjonen bærer classCPipeline=${mode} (og ellers samme nøkler); lesingene (preflight og readback) bærer den IKKE`, async () => {
+    it(`${mode}: ${mode === "enforce" ? "mutasjonen bærer classCPipeline=enforce (og ellers samme nøkler)" : "mutasjonen bærer INGEN classCPipeline (utfallsnøytral: samme nøkler som uten pipeline)"}; lesingene (preflight og readback) bærer den IKKE`, async () => {
       const r = makeRig(db, mode);
       const seen = captureContexts(r);
       expect((await r.run(undefined, nextKey(`ctx-${mode}`))).ok).toBe(true);
       expect(seen.map((s) => s.action)).toEqual(["read_state", "mutate", "read_state"]);
       const [pre, mutate, post] = seen;
-      expect(mutate?.context?.["classCPipeline"]).toBe(mode);
-      expect(Object.keys(mutate?.context ?? {}).sort()).toEqual(["classCPipeline", "idempotency_key", "identity"]);
+      if (mode === "enforce") {
+        expect(mutate?.context?.["classCPipeline"]).toBe("enforce");
+        expect(Object.keys(mutate?.context ?? {}).sort()).toEqual(["classCPipeline", "idempotency_key", "identity"]);
+      } else {
+        expect("classCPipeline" in (mutate?.context ?? {})).toBe(false);
+        expect(Object.keys(mutate?.context ?? {}).sort()).toEqual(["idempotency_key", "identity"]);
+      }
       expect("classCPipeline" in (pre?.context ?? {})).toBe(false);
       expect("classCPipeline" in (post?.context ?? {})).toBe(false);
     });

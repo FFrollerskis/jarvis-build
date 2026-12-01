@@ -55,10 +55,10 @@ describe("N-2: `classCPipeline` i kontekstverdien leses av nøyaktig én transpo
     expect(mentioning).toEqual(["apps/api/src/class-c-wiring.ts", "modules/tool-gateway/src/gateway.ts", "modules/tool-gateway/src/live-transports.ts"]);
   });
 
-  it("i live-transports.ts finnes identifikatoren i NØYAKTIG én kodelinje, inne i `GithubTransport`: `context?.classCPipeline !== undefined`", () => {
+  it("i live-transports.ts finnes identifikatoren i NØYAKTIG én kodelinje, inne i `GithubTransport`, og den leser KUN enforce: `context?.classCPipeline === \"enforce\"`", () => {
     const file = join(ROOT, "modules/tool-gateway/src/live-transports.ts");
     const text = readFileSync(file, "utf8");
-    expect(codeLinesMentioning(text, "classCPipeline")).toEqual(["const pipeline = context?.classCPipeline !== undefined;"]);
+    expect(codeLinesMentioning(text, "classCPipeline")).toEqual(["const pipeline = context?.classCPipeline === \"enforce\";"]);
     const at = text.indexOf("context?.classCPipeline");
     const start = text.indexOf("export class GithubTransport");
     expect(start).toBeGreaterThan(-1);
@@ -66,10 +66,12 @@ describe("N-2: `classCPipeline` i kontekstverdien leses av nøyaktig én transpo
     expect(text.slice(start, at)).not.toMatch(/export class (?!GithubTransport)\w+/); // ingen annen klasse mellom starten av GithubTransport og lesingen
   });
 
-  it("gatewayen setter feltet på nøyaktig ett sted, og bare fra pipelinens modus: `{ ...invocationContext, classCPipeline: classCRun.mode }` bak `classCRun === null ? invocationContext : ...`", () => {
+  it("gatewayen setter feltet på nøyaktig ett sted, og KUN for pipelinens modus enforce (observe er utfallsnøytral: der er konteksten den samme som uten pipeline)", () => {
     const text = readFileSync(join(ROOT, "modules/tool-gateway/src/gateway.ts"), "utf8");
-    const setters = codeLinesMentioning(text, "classCPipeline: ").filter((line) => line.includes("classCPipeline: classCRun.mode"));
-    expect(setters).toEqual(["const mutationContext: ToolInvocationContext = classCRun === null ? invocationContext : { ...invocationContext, classCPipeline: classCRun.mode };"]);
+    // alle kodelinjer som gir `classCPipeline` en VERDI (gateway-feltet og -optionen `classCPipeline: ClassCPipeline` er typer, ikke verdier)
+    const setters = codeLinesMentioning(text, "classCPipeline: ").filter((line) => !/classCPipeline\??: ClassCPipeline\b/.test(line));
+    expect(setters).toEqual(["const mutationContext: ToolInvocationContext = classCRun !== null && classCRun.mode === \"enforce\" ? { ...invocationContext, classCPipeline: \"enforce\" } : invocationContext;"]);
+    expect(codeLinesMentioning(text, "classCPipeline?: \"")).toEqual(["classCPipeline?: \"enforce\";"]); // feltets type (ikke gateway-optionen `classCPipeline?: ClassCPipeline`) tillater ikke engang observe
     // mutasjonskallet bruker `mutationContext`; lesingene (`invokeRead`/`classCRead`) bruker den vanlige konteksten
     expect(text).toContain("invokeWithCallSignal(definition.transport, request.action, request.parameters, credential, mutationContext, signal)");
     const readCalls = text.split("\n").filter((line) => line.includes("invokeRead(definition"));

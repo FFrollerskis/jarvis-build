@@ -1550,8 +1550,8 @@ export class GithubApiError extends Error {
 
 /**
  * WP-AUTH2a (B-L3, N-2): `errors[].message` fra GitHubs valideringssvar (`{message: "Validation Failed", errors: [{resource, code, message}]}` - den dokumenterte formen for bl.a. duplikat-PR). KUN til å gjenkjenne duplikater
- * i `create_pr` når kallet kommer fra klasse C-pipelinen (`create_branch` bruker fortsatt kun `message`, uendret); teksten er ubetrodd og vises aldri (feilmeldingen `message` er uendret).
- * Lagres i et `WeakMap` ved siden av feilen, IKKE som et felt på `GithubApiError`: feilobjektet har da nøyaktig de samme egenskapene som på main (flagg AV er atferdslikt main, N-2), og uten pipeline-konteksten leses ikke
+ * i `create_pr` når kallet kommer fra klasse C-pipelinen i `enforce` (`create_branch` bruker fortsatt kun `message`, uendret); teksten er ubetrodd og vises aldri (feilmeldingen `message` er uendret).
+ * Lagres i et `WeakMap` ved siden av feilen, IKKE som et felt på `GithubApiError`: feilobjektet har da nøyaktig de samme egenskapene som på main (flagg AV og observe er atferdslikt main, N-2), og uten enforce-konteksten leses ikke
  * engang kroppen for detaljer (se `githubFetchRaw`).
  */
 const githubErrorDetails = new WeakMap<GithubApiError, readonly string[]>();
@@ -1662,7 +1662,7 @@ async function githubFetchRaw(url: string, init: RequestInit, controller?: Githu
         `github_api_error_${response.status}:${classifyGithubErrorBody(rawBody)}`, response.status, retryable,
         outcome && outcome.kind !== "OK" && outcome.kind !== "OTHER" ? outcome.kind : undefined
       );
-      // N-2: detaljene (`errors[].message`) leses KUN når kallet kommer fra klasse C-pipelinen; ellers er denne funksjonen og feilobjektet nøyaktig som på main.
+      // N-2: detaljene (`errors[].message`) leses KUN når kallet kommer fra klasse C-pipelinen i `enforce`; ellers (flagg AV, observe) er denne funksjonen og feilobjektet nøyaktig som på main.
       if (captureErrorDetails) githubErrorDetails.set(lastError, githubErrorMessages(rawBody));
       if (!retryable || attempt === GITHUB_MAX_ATTEMPTS) break;
       const retryAfterHeader = response.headers.get("retry-after");
@@ -1761,8 +1761,8 @@ export class GithubTransport implements ToolTransport {
     const base = `https://api.github.com/repos/${repo}`;
     const headers = githubHeaders(credential);
     const writeHeaders = githubHeaders(credential, { "content-type": "application/json" });
-    // WP-AUTH2a (N-2): sann KUN når `ToolGateway` kjører klasse C-pipelinen (observe/enforce) for DETTE mutasjonskallet (betrodd kontekst, aldri fra `parameters`). Uten den er `create_pr` atferdslik main (flagg AV er main).
-    const pipeline = context?.classCPipeline !== undefined;
+    // WP-AUTH2a (N-2): sann KUN når `ToolGateway` kjører klasse C-pipelinen i `enforce` for DETTE mutasjonskallet (betrodd kontekst, aldri fra `parameters`). Uten den (flagg AV og `observe`: utfallsnøytral) er `create_pr` atferdslik main.
+    const pipeline = context?.classCPipeline === "enforce";
     const githubFetch = (url: string, init: RequestInit = {}) => githubFetchRaw(url, init, this.rateLimitController, pipeline);
 
     switch (action) {
@@ -1968,11 +1968,11 @@ export class GithubTransport implements ToolTransport {
           // eget `base`-spørreparameter), IKKE bare det første treffet for
           // riktig head. En generisk 422 (annen valideringsfeil) rekastes uendret.
           //
-          // WP-AUTH2a (B-L3, N-2): KUN når kallet kommer fra klasse C-pipelinen (`context.classCPipeline`: observe/enforce) avhenger treffet IKKE av ordlyden i feilmeldingen. GitHubs dokumenterte duplikatsvar er
+          // WP-AUTH2a (B-L3, N-2): KUN når kallet kommer fra klasse C-pipelinen i `enforce` (`context.classCPipeline`) avhenger treffet IKKE av ordlyden i feilmeldingen. GitHubs dokumenterte duplikatsvar er
           // `message: "Validation Failed"` med detaljen i `errors[].message` («A pull request already exists for ...»), så et regex mot `message` alene traff aldri (IKKE VERIFISERT mot ekte GitHub uten nett).
           // Ved HVER 422 på opprettelsen slås en åpen PR for samme head/base opp via liste-API-et: finnes den, er opprettelsen idempotent; ellers rekastes den opprinnelige feilen uendret (et mislykket oppslag
           // på en 422 som IKKE gjenkjennes som «finnes allerede» skjuler aldri den opprinnelige feilen). head kan være kryss-fork-formen `eier:gren` (sendes uendret til GitHub), da brukes den som oppslagsform
-          // i stedet for `repoeier:gren`. UTEN pipeline-konteksten (flagg AV og alle kall utenfor pipelinen) gjelder grenen under, ORDRETT som på main (N-2: flagg AV er atferdslikt main).
+          // i stedet for `repoeier:gren`. UTEN enforce-konteksten (flagg AV, `observe` og alle kall utenfor pipelinen) gjelder grenen under, ORDRETT som på main (N-2: flagg AV og observe er atferdslikt main).
           if (pipeline && err instanceof GithubApiError && err.httpStatus === 422) {
             const lookup = async (): Promise<{ number: number; html_url: string } | undefined> => {
               const owner = repo.split("/")[0];
