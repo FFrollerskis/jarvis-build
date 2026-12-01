@@ -166,7 +166,13 @@ describe("C: utførelsesvern - helsedata kan strukturelt ikke nå en modell", ()
   });
 
   it("kun helsemodulen og slettekjeden refererer helsetabellen; ingen annen modul leser eller skriver `health_metric_observations`", () => {
-    const refs = files.filter((f) => f.text.includes("health_metric_observations")).map((f) => f.path).sort();
+    // Programindeksen (WP-PGA, `packages/contracts/src/program/`) navngir tabeller som METADATA (eierskap, allowlist for dynamisk DDL) og
+    // leser/skriver aldri en tabell: den er ikke en modul i vaktens forstand. Alt annet utenfor helsemodulen og slettekjeden feller vakten.
+    const refs = files
+      .filter((f) => !f.path.startsWith("packages/contracts/src/program/"))
+      .filter((f) => f.text.includes("health_metric_observations"))
+      .map((f) => f.path)
+      .sort();
     expect(refs).toEqual(["modules/erasure/src/plan.ts", "modules/health/src/intake.ts", "modules/health/src/service.ts", "modules/health/src/types.ts"]);
   });
 
