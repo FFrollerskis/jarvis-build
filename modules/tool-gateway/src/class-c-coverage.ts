@@ -19,6 +19,7 @@
  *   finance_owner_gated     - pengehandling bak eier-/step-up-port; leverandørsemantikk uverifisert mot dokumentasjon
  *   internal_registration   - Jarvis' egen tilstand/journal (JARVIS_CANONICAL) uten ekstern effekt å lese tilbake
  */
+import { clipRedacted } from "@jarvis/core";
 import type { JsonValue } from "@jarvis/contracts";
 import type { ToolDefinition } from "./gateway.ts";
 import { isClassCOwnerOverride, isClassCReadAllowed, type ClassCAdapter, type ClassCMutation, type ClassCRead } from "./class-c-pipeline.ts";
@@ -227,7 +228,7 @@ export function assessClassCAdapterReads(
       try {
         reads = [...adapter.before.reads(sample.parameters), ...(adapter.after.reads(sample.parameters, sample.mutation ?? { external_id: "1", data: null }, { state: {}, context: {} }) ?? [])];
       } catch (error) {
-        violations.add(`${adapter.key}: eksempel ${index} fikk adapteren til å kaste ved lesing (${error instanceof Error ? error.message.slice(0, 80) : "ukjent"})`);
+        violations.add(`${adapter.key}: eksempel ${index} fikk adapteren til å kaste ved lesing (${error instanceof Error ? clipRedacted(error.message, 80) : "ukjent"})`);
         return;
       }
       if (reads.length === 0) violations.add(`${adapter.key}: eksempel ${index} gir ingen lesinger (en adapter uten lesing kan ikke verifisere noe)`);

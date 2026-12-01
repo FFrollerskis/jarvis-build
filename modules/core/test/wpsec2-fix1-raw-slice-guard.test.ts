@@ -47,7 +47,13 @@ const ALLOWED: ReadonlyArray<{ file: string; contains: string; why: string }> = 
   { file: "modules/tool-gateway/src/gce-transport.ts", contains: '(firstError.message ?? "").slice(0, 160)', why: TRANSPORT_CUT },
   { file: "modules/tool-gateway/src/live-transports.ts", contains: '(parsed.message ?? "").slice(0, 200)', why: TRANSPORT_CUT },
   { file: "modules/tool-gateway/src/mcp-zapier-transport.ts", contains: '(body.error.message ?? "").slice(0, 200)', why: TRANSPORT_CUT },
-  { file: "modules/tool-gateway/src/postgres-ops-transport.ts", contains: 'String(n.message ?? "").slice(0, 120)', why: "Postgres NOTICE-tekster (serverens egne meldinger, ikke leverandørsvar) til et driftsresultat; DEFERRED: kutt før skann (runbook §7)" }
+  { file: "modules/tool-gateway/src/postgres-ops-transport.ts", contains: 'String(n.message ?? "").slice(0, 120)', why: "Postgres NOTICE-tekster (serverens egne meldinger, ikke leverandørsvar) til et driftsresultat; DEFERRED: kutt før skann (runbook §7)" },
+  // WP-AUTH2a (kom på main etter SEC2s forrige verifisering; kryssvirkning ført av lead ved flett): klasse C-pipelinen og GitHub-adapteren. Ingen av radene kutter leverandør-/feiltekst; feiltekst i `class-c-coverage.ts` går via `clipRedacted`.
+  { file: "modules/tool-gateway/src/class-c-adapter-github.ts", contains: "raw.slice(0, colon)", why: "`raw` er head-argumentet `eier:gren` (kryss-fork-formen) som deles ved første kolon: eier-delen er en identifikator, ikke leverandørtekst eller feil" },
+  { file: "modules/tool-gateway/src/class-c-adapter-github.ts", contains: "raw.slice(colon + 1)", why: "samme `eier:gren`-deling: gren-delen er en identifikator, ikke leverandørtekst eller feil" },
+  { file: "modules/tool-gateway/src/class-c-pipeline.ts", contains: "`class_c_state_key_invalid:${path}${key}`.slice(0, 80)", why: "pipelinens EGEN kontrollfeil for en ugyldig tilstandsnøkkel (adapterens kodedefinerte identifikator, aldri leverandørtekst); feilen fanges i `preflight` og lagres kun via `errorCode`/`reasonCode` (tegn utenfor [A-Za-z0-9_:.-] byttes, maks 30 tegn)" },
+  { file: "modules/tool-gateway/src/class-c-pipeline.ts", contains: "`class_c_path_invalid:${path}`.slice(0, 80)", why: "samme for en ugyldig forventningssti (adapterens kodedefinerte sti, aldri leverandørtekst); lagres kun via `errorCode`/`reasonCode`" },
+  { file: "modules/tool-gateway/src/class-c-pipeline.ts", contains: "`class_c_${reason}`.slice(0, 120)", why: "avslagsgrunnen er bygget av faste prefiks og `reasonCode` (kun [A-Za-z0-9_:.-], avkortet), aldri fritekst fra leverandør eller feil" }
 ];
 
 function walk(dir: string, out: string[]): void {
