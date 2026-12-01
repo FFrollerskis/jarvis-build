@@ -2,25 +2,31 @@
   "schema_version": "1.0.0",
   "component_id": "dx.correlation",
   "title": "Korrelasjonskontrakt",
-  "summary": "Planlagt ende-til-ende korrelasjon (spenn, årsakskjede, komponent, bygg, versjoner) over eksisterende logger.",
-  "kind": "planned",
+  "summary": "Korrelasjonskontrakt (HF6 §25.2) og sporings-ID i W3C Trace Context-format uten SDK: trace-/span-ID, traceparent, kobling av eldre ID-er og serveravledet scope. Bygd, ikke koblet til noen kjøretid.",
+  "kind": "module",
   "canonical_owner": {
     "plan": "HF6",
     "subsystem": "Diagnostikk DX1",
     "d_refs": []
   },
-  "runtime_state": "planned",
+  "runtime_state": "built_unwired",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": null,
+    "version": "0.1.0",
     "schema_version": null,
-    "files": [],
-    "fingerprint": null,
-    "changed_at": null
+    "files": [
+      "packages/contracts/src/correlation.ts",
+      "packages/contracts/src/trace-context.ts"
+    ],
+    "fingerprint": "sha256:d12cbf096661647cb4164c313bec04fac3610e0e06d27b2f8783f431186be11b",
+    "changed_at": "2026-12-01T16:47:49.537Z"
   },
-  "code_paths": [],
+  "code_paths": [
+    "packages/contracts/src/correlation.ts",
+    "packages/contracts/src/trace-context.ts"
+  ],
   "state_store": {
     "tables": [],
     "planned_tables": [],
@@ -54,6 +60,14 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
-  "notes": []
+  "pending_work": [
+    {
+      "wp": "WP-DX1b",
+      "note": "Stempling av trace/span i kallstedene, kolonner på revisjons- og ledgertabeller, ALS-bærer og flagg er neste del; ingenting her er koblet.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "Scope (tenant, person, minneområde, økt, miljø) utledes kun på serveren fra IdentityContext; klientfelt for scope avvises."
+  ]
 }

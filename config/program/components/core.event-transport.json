@@ -2,47 +2,58 @@
   "schema_version": "1.0.0",
   "component_id": "core.event-transport",
   "title": "Felles hendelsestransport",
-  "summary": "Planlagt eier av felles hendelsestransport og utvidet konvolutt (korrelasjon, sporing); i dag finnes bare hendelseslogg og konvolutt, brukt av to skrivere.",
-  "kind": "planned",
+  "summary": "Hendelsestransport på ren Postgres: EventEnvelope v2, hendelsestype-register og utboks på events med tenant-RLS og levering som aldri hopper over rader (pull med markør per konsument). Bygd, ikke koblet til noen kjøretid.",
+  "kind": "module",
   "canonical_owner": {
     "plan": "HF1",
     "subsystem": "Core hendelser",
     "d_refs": []
   },
-  "runtime_state": "planned",
+  "runtime_state": "built_unwired",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": null,
-    "schema_version": null,
-    "files": [],
-    "fingerprint": null,
-    "changed_at": null
+    "version": "0.1.0",
+    "schema_version": "2.0.0",
+    "files": [
+      "packages/contracts/src/event-types.ts",
+      "packages/contracts/src/event-v2.ts"
+    ],
+    "fingerprint": "sha256:767398c5fc69db6114f2b474bab73aaf3afbef36c5792a30c8023af59218d6d4",
+    "changed_at": "2026-12-01T16:47:49.537Z"
   },
-  "code_paths": [],
+  "code_paths": [
+    "modules/core/src/services/event-outbox.ts",
+    "packages/contracts/src/event-types.ts",
+    "packages/contracts/src/event-v2.ts"
+  ],
   "state_store": {
-    "tables": [],
+    "tables": [
+      "event_consumer_cursors"
+    ],
     "planned_tables": [],
     "runtime_tables": [],
-    "migrations": [],
+    "migrations": [
+      "250_event_envelope_outbox.sql"
+    ],
     "services": [],
     "files": []
   },
   "events_out": [
     {
       "type": "CorrectionReceived",
-      "schema_version": null,
-      "status": "planned",
-      "idempotency": null,
-      "contract_ref": null
+      "schema_version": "1.0.0",
+      "status": "contract_only",
+      "idempotency": "(tenant_id, dedupe_key): samme nøkkel og samme innholds-digest gir én rad, annet innhold er en konflikt",
+      "contract_ref": "packages/contracts/src/event-types.ts"
     },
     {
       "type": "TaskCompleted",
-      "schema_version": null,
-      "status": "planned",
-      "idempotency": null,
-      "contract_ref": null
+      "schema_version": "1.0.0",
+      "status": "contract_only",
+      "idempotency": "(tenant_id, dedupe_key): samme nøkkel og samme innholds-digest gir én rad, annet innhold er en konflikt",
+      "contract_ref": "packages/contracts/src/event-types.ts"
     }
   ],
   "events_in": [],
@@ -54,6 +65,11 @@
     },
     {
       "component_id": "core.ledgers",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "dx.correlation",
       "min": "0.1.0",
       "max": "0.x"
     }
@@ -69,8 +85,15 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
+  "pending_work": [
+    {
+      "wp": "WP-DX1b",
+      "note": "Stempling i kallstedene og produsentkobling av TaskCompleted/CorrectionReceived er neste del; ingenting her er koblet.",
+      "reserved_migrations": []
+    }
+  ],
   "notes": [
-    "Eierskapet til felles transport er ikke avklart i noen pakke ennå; til da poller prosjektorene kildetabellene."
+    "events eies fortsatt av core.ledgers; migrasjon 250 utvider den additivt (v2-kolonner, seq, tx_id) og er kvittert der.",
+    "Utboksen leverer kun rader under xmin-horisonten i (tx_id, seq)-rekkefølge; en langvarig åpen transaksjon forsinker levering, aldri taper den noe."
   ]
 }
