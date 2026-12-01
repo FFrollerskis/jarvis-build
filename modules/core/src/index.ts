@@ -25,3 +25,6 @@ export * from "./services/operational-retention.ts";
 export * from "./services/policy-audit-sink.ts";
 export * from "./services/tenant-catalog.ts";
 export * from "./services/business-tenant-provisioning.ts";
+export * from "./services/org-lifecycle.ts";
+export * from "./services/membership-service.ts";
+export * from "./services/org-profile.ts";

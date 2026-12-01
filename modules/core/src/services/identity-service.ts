@@ -1,6 +1,8 @@
 import type pg from "pg";
 import {
   IdentityContextSchema,
+  membershipUsabilityFromWindow,
+  orgLifecycleCapabilities,
   type AuthStrength,
   type Channel,
   type IdentityContext,
@@ -43,7 +45,16 @@ export interface AuthorizationCheckInput {
   device_id: string;
 }
 
-export type AuthorizationCheckResult = { ok: true } | { ok: false; reason: IdentityDenialReason };
+/**
+ * WP-MC2: `detail` finnes KUN når `JARVIS_MC_MEMBERSHIP_V2` er på og et medlemskap/en organisasjon nektet adgang (`membership_suspended`, `membership_expired`, `org_archived`, ...). Det er et revisjonsfelt, aldri en del av
+ * kontrakten mot klienten: `reason` er fortsatt den grove `unknown_membership` (ingen ny verdi i noen kontrakt-enum, og ingen lekkasje av hvorfor).
+ */
+export type AuthorizationCheckResult = { ok: true } | { ok: false; reason: IdentityDenialReason; detail?: string };
+
+export interface IdentityServiceOptions {
+  /** WP-MC2 (HF3 MC-2): `true` = leser medlemskapets status/gyldighet og organisasjonens livssyklus i `checkAuthorizationOn`. Kun eksakt `true`; alt annet = dagens atferd. `main.ts` gir `membershipV2Enabled(process.env)`. */
+  membershipV2?: boolean | undefined;
+}
 
 /**
  * Identity Service (fase 2): slår opp og VALIDERER identitetskontekst mot
@@ -51,7 +62,37 @@ export type AuthorizationCheckResult = { ok: true } | { ok: false; reason: Ident
  * tenant. Returnerer en kontraktvalidert IdentityContext.
  */
 export class IdentityService {
-  constructor(private readonly pool: pg.Pool) {}
+  private readonly membershipV2: boolean;
+
+  constructor(private readonly pool: pg.Pool, options: IdentityServiceOptions = {}) {
+    this.membershipV2 = options.membershipV2 === true;
+  }
+
+  /**
+   * WP-MC2: medlemskap v2. EN setning leser medlemskapet og organisasjonens livssyklus (profilen finnes kun for org-styrte tenants: ingen rad = ikke org-styrt = ingen sperre). Databasen er klokken (`now()` er transaksjonstid, samme
+   * kilde som resten av autorisasjonen), så klokkeavvik mellom prosesser kan aldri gi et annet svar. Avgjørelsen er den rene `membershipUsabilityFromWindow` + `orgLifecycleCapabilities` (contracts), som testene kjører mot samme matrise.
+   * `null` = medlemskapet er i orden. Avslaget har ALLTID reason `unknown_membership` (som i dag); hvorfor står bare i `detail` (revisjon).
+   */
+  private async membershipV2Denial(client: pg.PoolClient, input: AuthorizationCheckInput): Promise<AuthorizationCheckResult | null> {
+    const result = await client.query(
+      `SELECT pt.status,
+              (pt.valid_from IS NULL OR pt.valid_from <= now()) AS started,
+              (pt.valid_to IS NULL OR pt.valid_to > now()) AS not_expired,
+              o.lifecycle_state
+         FROM person_tenants pt
+         LEFT JOIN organizations o ON o.tenant_id = pt.tenant_id
+        WHERE pt.person_id = $1 AND pt.tenant_id = $2`,
+      [input.person_id, input.tenant_id]
+    );
+    const row = result.rows[0] as { status: string; started: boolean; not_expired: boolean; lifecycle_state: string | null } | undefined;
+    if (row === undefined) return { ok: false, reason: "unknown_membership" };
+    const usability = membershipUsabilityFromWindow(row.status, row.started === true, row.not_expired === true);
+    if (!usability.usable) return { ok: false, reason: "unknown_membership", detail: usability.detail };
+    if (row.lifecycle_state !== null && !orgLifecycleCapabilities(row.lifecycle_state).sessions_allowed) {
+      return { ok: false, reason: "unknown_membership", detail: `org_${String(row.lifecycle_state).slice(0, 40)}` };
+    }
+    return null;
+  }
 
   /**
    * DEN kanoniske person↔tenant↔enhet↔space-konjunksjonen, kjørt på en
@@ -63,12 +104,17 @@ export class IdentityService {
    * fortsatt kun ÉN implementasjon av selve autorisasjonsregelen.
    */
   async checkAuthorizationOn(client: pg.PoolClient, input: AuthorizationCheckInput): Promise<AuthorizationCheckResult> {
-    const membership = await client.query("SELECT 1 FROM person_tenants WHERE person_id = $1 AND tenant_id = $2", [
-      input.person_id,
-      input.tenant_id
-    ]);
-    if (!membership.rowCount) {
-      return { ok: false, reason: "unknown_membership" };
+    if (this.membershipV2) {
+      const denied = await this.membershipV2Denial(client, input);
+      if (denied !== null) return denied;
+    } else {
+      const membership = await client.query("SELECT 1 FROM person_tenants WHERE person_id = $1 AND tenant_id = $2", [
+        input.person_id,
+        input.tenant_id
+      ]);
+      if (!membership.rowCount) {
+        return { ok: false, reason: "unknown_membership" };
+      }
     }
 
     const device = await client.query(
@@ -144,7 +190,9 @@ export class IdentityService {
         await writeAudit(client, auditIdentity, {
           type: "identity.denied",
           decision: "DENY",
-          reason: check.reason
+          reason: check.reason,
+          // WP-MC2: kun med flagget PÅ finnes en detalj (hvorfor medlemskapet/organisasjonen nektet); AV = nøyaktig main-raden.
+          ...(check.detail !== undefined ? { payload: { detail: check.detail } } : {})
         });
         return { ok: false, reason: check.reason } as const;
       }

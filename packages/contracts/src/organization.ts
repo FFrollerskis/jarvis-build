@@ -233,19 +233,32 @@ const STATUS_DETAIL: Readonly<Record<string, MembershipUnusableDetail>> = { invi
 export function evaluateMembershipUsability(row: { status: string; valid_from: Date | null; valid_to: Date | null }, now: Date): MembershipUsability {
   const current = now.getTime();
   if (!Number.isFinite(current)) return { usable: false, detail: "membership_time_invalid" };
-  if (row.status !== "active") {
-    return { usable: false, detail: (typeof row.status === "string" && Object.hasOwn(STATUS_DETAIL, row.status) ? STATUS_DETAIL[row.status] : undefined) ?? "membership_unknown_status" };
-  }
+  if (row.status !== "active") return membershipUsabilityFromWindow(row.status, true, true);
+  let started = true;
+  let notExpired = true;
   if (row.valid_from !== null) {
     const from = row.valid_from.getTime();
     if (!Number.isFinite(from)) return { usable: false, detail: "membership_window_invalid" };
-    if (from > current) return { usable: false, detail: "membership_not_started" };
+    started = from <= current;
   }
   if (row.valid_to !== null) {
     const to = row.valid_to.getTime();
     if (!Number.isFinite(to)) return { usable: false, detail: "membership_window_invalid" };
-    if (to <= current) return { usable: false, detail: "membership_expired" };
+    notExpired = to > current;
   }
+  return membershipUsabilityFromWindow("active", started, notExpired);
+}
+
+/**
+ * Selve avgjørelsen når vinduet allerede er vurdert (av databasen, som er klokken i `IdentityService`: `valid_from <= now()` og `valid_to > now()` på transaksjonstid): kun status `active` som både har startet og ikke er utløpt er brukbart.
+ * Status vurderes FØRST (en suspendert person får alltid `membership_suspended`, uansett vindu), deretter `not_started`, deretter `expired`.
+ */
+export function membershipUsabilityFromWindow(status: string, started: boolean, notExpired: boolean): MembershipUsability {
+  if (status !== "active") {
+    return { usable: false, detail: (typeof status === "string" && Object.hasOwn(STATUS_DETAIL, status) ? STATUS_DETAIL[status] : undefined) ?? "membership_unknown_status" };
+  }
+  if (!started) return { usable: false, detail: "membership_not_started" };
+  if (!notExpired) return { usable: false, detail: "membership_expired" };
   return { usable: true };
 }
 

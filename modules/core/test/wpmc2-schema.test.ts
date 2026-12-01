@@ -305,6 +305,8 @@ describe("C: epoke-vakten på person_tenants", () => {
       await c1.query("COMMIT");
       await second;
     } finally {
+      await c1.query("ROLLBACK").catch(() => undefined);
+      await c2.query("ROLLBACK").catch(() => undefined);
       c1.release();
       c2.release();
     }
@@ -394,6 +396,7 @@ describe("D: livssyklus-vakten på organizations", () => {
       await c.query("INSERT INTO org_lifecycle_events (event_id, tenant_id, from_state, to_state, actor_kind, reason) VALUES ($1, $2, 'suspended', 'active', 'system', 'b')", [next("ev"), t.tenant]);
       await c.query("COMMIT");
     } finally {
+      await c.query("ROLLBACK").catch(() => undefined);
       c.release();
     }
     const after = (await admin.query("SELECT lifecycle_state, lifecycle_changed_at, updated_at FROM organizations WHERE tenant_id = $1", [t.tenant])).rows[0] as { lifecycle_state: string; lifecycle_changed_at: Date; updated_at: Date };
