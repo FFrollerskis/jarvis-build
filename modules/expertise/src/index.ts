@@ -21,3 +21,7 @@ export * from "./compile-gate.ts";
 export * from "./scope-rights-suite.ts";
 export * from "./freshness.ts";
 export * from "./router.ts";
+export * from "./cache-key.ts";
+export * from "./recall.ts";
+export * from "./funding.ts";
+export * from "./dependency-contract.ts";

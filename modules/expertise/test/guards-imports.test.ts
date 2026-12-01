@@ -73,11 +73,11 @@ describe("K10(a/c): de to eneste utenforimportene er smale og navngitte", () => 
     for (const i of crypto) expect(i.names, rel(i.file)).toEqual(["createHash"]);
   });
 
-  it("@jarvis/contracts importeres kun for rene typer/hjelpere (canonicalStringify, JsonValue, CapabilityClass)", () => {
+  it("@jarvis/contracts importeres kun for rene typer/skjema/hjelpere (canonicalStringify, JsonValue, CapabilityClass, DataSensitivitySchema)", () => {
     const contracts = allImports.filter((i) => i.specifier === "@jarvis/contracts");
     expect(contracts.length).toBeGreaterThan(0);
     const names = new Set(contracts.flatMap((i) => i.names));
-    expect([...names].sort()).toEqual(["CapabilityClass", "JsonValue", "canonicalStringify"]);
+    expect([...names].sort()).toEqual(["CapabilityClass", "DataSensitivitySchema", "JsonValue", "canonicalStringify"]);
   });
 });
 
