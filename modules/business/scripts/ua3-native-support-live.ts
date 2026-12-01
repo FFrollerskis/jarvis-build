@@ -381,7 +381,8 @@ async function main(): Promise<void> {
     const identity = ownerIdentityFor(TENANT_A);
     const sensitiveBody = "UA3-SUP-LIVE-HEMMELIG-SVARTEKST";
     const replyResult = await toolGateway.execute({
-      identity, tool_id: "support", action: "reply",
+      // WP-HARD1 (DA-2): gateway-nøkkelen (`idempotency_key` på forespørselen) er en ANNEN enn domene-nøkkelen i `parameters` under; `support.reply` er `required`.
+      identity, tool_id: "support", action: "reply", idempotency_key: `ua3-gw-reply-${runId}-1`,
       parameters: {
         tenant_id: TENANT_A, memory_space: "business", ticket_id: ticket.ticket_id,
         to: `kari-${runId}@acme.no`, subject: "Re: Reply ticket", body: sensitiveBody, idempotency_key: `reply-${runId}-1`

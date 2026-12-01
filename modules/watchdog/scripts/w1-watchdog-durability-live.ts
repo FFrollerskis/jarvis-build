@@ -300,7 +300,8 @@ async function main(): Promise<void> {
         const sentBefore = scriptedTelegram.sent.length;
         // (a) ordinær vei: ToolGateway.execute() -> PolicyGateway.authorize() -> NEKTET.
         const ordinary = await primary.gateway.execute({
-          identity: ownerIdentity, tool_id: "telegram", action: "notify", parameters: { message: "ordinary-call-should-be-denied" }
+          // WP-HARD1 (DA-2): `telegram.notify` er `required`; uten nøkkel ville enforce avvist kallet med `idempotency_key_required` i stedet for `kill_switch_active` som beviset under forventer.
+          identity: ownerIdentity, tool_id: "telegram", action: "notify", parameters: { message: "ordinary-call-should-be-denied" }, idempotency_key: `w1-b1-ordinary-${Date.now()}`
         });
         const ordinaryBlocked = !ordinary.ok && (ordinary as { reason?: string }).reason === "kill_switch_active";
         results.w1_ordinary_telegram_notify_remains_blocked_under_kill_switch = ordinaryBlocked ? "PASS" : "FAIL";
