@@ -2134,6 +2134,7 @@ porter: se docs/RUNTIME_GATES.md`;
   void checkEv0Boot({
     pool,
     pinnedPublicKeySha256: process.env["JARVIS_CONSTITUTION_PUBKEY_SHA256"]?.trim() || null,
+    minVersion: process.env["JARVIS_CONSTITUTION_MIN_VERSION"],
     configDir: fileURLToPath(new URL("../../../config/evolution/", import.meta.url))
   }).then((status) => logEv0Boot(status)).catch((err: unknown) => {
     console.error(JSON.stringify({ msg: "ev0_boot_check_failed", error: (err as Error).message.slice(0, 200) }));

@@ -14,6 +14,7 @@ import {
   analyzeMigrations,
   baselineTables,
   checksumOf,
+  hasQuotedIdentifier,
   isPersonScoped,
   isTenantScoped,
   loadManifest,
@@ -327,6 +328,92 @@ describe("D2: person-avgrenset uttrykk (isPersonScoped, USER_OWNED) og skalaropp
     expect(isTenantScoped(`((a = b) AND ((c = d) AND ${T}))`)).toBe(true);
     expect(isTenantScoped(`(${T} OR ((c = d) AND ${T}))`)).toBe(true);
     expect(isTenantScoped(`(${T} OR ((c = d) AND (e = f)))`)).toBe(false);
+  });
+});
+
+describe("D3: sitert identifikator (N3, fiks-runde 2): tokenizeren kjenner ikke `\"...\"`, så et uttrykk med sitert identifikator kan ikke bevises avgrenset (feil lukket)", () => {
+  const S = "tenant_id = current_setting('jarvis.tenant_id'::text, true)";
+  const PS = "person_id = current_setting('jarvis.person_id'::text, true)";
+  // pg_get_expr siterer et navn som `"a'"`; tegnene under er de som lurte den naive `'`-vekslingen (en streng som aldri lukkes, eller en parentes/OR/AND som skjules eller dukker opp).
+  const QUOTED = ["\"a'\"", "\"b(\"", "\"c)\"", "\"x--y\"", "\"a\"\"b\"", "\"a\"\"b'\"", "\"it's (here\"", "\"x OR true\"", "\"p AND q\"", "\"semi;colon\"", "\"Order\"", "\"user\""];
+
+  it("reviewerens N3-uttrykk er IKKE tenant-/person-avgrenset (var `true`: `(\"a'\" IS NULL) OR ((\"a'\" IS NULL) AND <avgrenset> AND ...)` er `true` når kolonnen er NULL)", () => {
+    const tenant = `(("a'" IS NULL) OR (("a'" IS NULL) AND (${S}) AND ("b(" = 2)))`;
+    expect(isTenantScoped(tenant), tenant).toBe(false);
+    const person = `(("a'" IS NULL) OR (("a'" IS NULL) AND (${PS}) AND ("b(" = 2)))`;
+    expect(isPersonScoped(person, "usr"), person).toBe(false);
+    // escape-sitat `""` i navnet (samme feil: en `'` inni et sitert navn åpner en «streng» som skjuler resten)
+    const escaped = `(("a""b'" IS NULL) OR (("a""b'" IS NULL) AND (${S}) AND ("z(" = 1)))`;
+    expect(isTenantScoped(escaped), escaped).toBe(false);
+  });
+
+  it("ingen kombinasjon av sitert identifikator (', (, ), --, \"\", mellomrom, OR/AND, ;) i en OR-gren, et AND-ledd eller en NOT gir et godkjent uttrykk (tenant og person)", () => {
+    for (const q of QUOTED) {
+      const shapes = [
+        `((${q} IS NULL) OR ((${q} IS NULL) AND (${S}) AND ("b(" = 2)))`,
+        `((${q} IS NOT NULL) OR (${S}))`,
+        `((${S}) OR (${q} = 1))`,
+        `(((${q} = 1) AND (${S})) OR (true))`,
+        `((${q} = 1) OR true)`,
+        `(NOT (${q} = 1))`,
+        `(NOT ((${q} = 1) AND (${S})))`,
+        `((${q} = 1) OR ((${q} = 2) AND (${S})))`
+      ];
+      for (const shape of shapes) {
+        expect(isTenantScoped(shape), shape).toBe(false);
+        const person = shape.replaceAll("tenant_id", "person_id"); // også `jarvis.tenant_id` -> `jarvis.person_id`
+        expect(isPersonScoped(person, "usr"), person).toBe(false);
+      }
+    }
+  });
+
+  it("FEIL LUKKET (bevisst): selv en konjunksjon som ER avgrenset avvises når et ledd bruker sitert identifikator - kanoniske policyer bruker aldri sitert identifikator; skriv om uttrykket", () => {
+    for (const q of QUOTED) {
+      expect(isTenantScoped(`((${S}) AND (${q} > 1))`), q).toBe(false);
+      expect(isTenantScoped(`((${q} > 1) AND (${S}))`), q).toBe(false);
+      expect(isPersonScoped(`((${PS}) AND (${q} > 1))`, "usr"), q).toBe(false);
+    }
+    // også medlemskapsformen (people) og skalaroppslag-formen
+    const member = `(EXISTS ( SELECT 1\n   FROM person_tenants pt\n  WHERE ((pt.person_id = people.person_id) AND (pt.tenant_id = current_setting('jarvis.tenant_id'::text, true)) AND ("Active" IS TRUE))))`;
+    expect(isPersonScoped(member, "people")).toBe(false);
+    expect(isPersonScoped(member.replace(` AND ("Active" IS TRUE)`, ""), "people")).toBe(true);
+    expect(isTenantScoped(`(tenant_id = ( SELECT current_setting('jarvis.tenant_id'::text, true) AS "Current"))`)).toBe(false);
+    expect(isTenantScoped(`(tenant_id = ( SELECT current_setting('jarvis.tenant_id'::text, true) AS current_setting))`)).toBe(true);
+    // pg_get_expr siterer også typenavn som `"char"` og `"bit"` (målt mot Postgres 16): en cast til dem er en sitert identifikator og avvises likt
+    expect(isTenantScoped(`((c = 'a'::"char") AND (${S}))`)).toBe(false);
+    expect(isTenantScoped(`((b = '101'::"bit") AND (${S}))`)).toBe(false);
+    expect(isTenantScoped(`((b = '101'::bit) AND (${S}))`)).toBe(true);
+  });
+
+  it("et `\"` INNI en streng-literal er ikke en identifikator: uttrykk med slike strenger godtas fortsatt (ingen falsk avvisning), også med `''`-escape og blandede tegn", () => {
+    expect(isTenantScoped(`((${S}) AND (note = 'say "hi"'::text))`)).toBe(true);
+    expect(isTenantScoped(`((${S}) AND (note = 'a''"b'::text))`)).toBe(true);
+    expect(isTenantScoped(`((${S}) AND (note = '"'::text))`)).toBe(true);
+    expect(isTenantScoped(`((${S}) AND (note = ''''::text))`)).toBe(true);
+    expect(isTenantScoped(`((${S}) AND (note = ' OR "x" AND ('::text))`)).toBe(true);
+    expect(isPersonScoped(`((${PS}) AND (note = 'say "hi"'::text))`, "usr")).toBe(true);
+    // men et `"` UTENFOR strengen rett etter en slik streng avvises (strengtilstanden er riktig også etter `''`)
+    expect(isTenantScoped(`((${S}) AND (note = ''''::text) AND ("q" = 1))`)).toBe(false);
+    expect(isTenantScoped(`((${S}) AND (note = 'a''b'::text) AND ("q" = 1))`)).toBe(false);
+  });
+
+  it("hasQuotedIdentifier: `\"` UTENFOR en streng er en identifikator; inni en streng (`''` som escape) er det ikke", () => {
+    for (const yes of [`"a"`, `("a'" IS NULL)`, `x."Col" = 1`, `"a""b" = 1`, `(note = 'x') AND "q" = 1`, `(note = ''''::text) AND "q" = 1`, `note = 'a''b' AND "q"`, `'abc' = "d'e"`]) {
+      expect(hasQuotedIdentifier(yes), yes).toBe(true);
+    }
+    for (const no of ["", "tenant_id = 1", `note = 'say "hi"'`, `note = 'a''"b'`, `note = '"'`, `note = ''''`, `note = ' OR "x" AND ('`, `(a = 'x"y') AND (b = 'p"q')`]) {
+      expect(hasQuotedIdentifier(no), no).toBe(false);
+    }
+  });
+
+  it("uttrykk UTEN sitert identifikator klassifiseres som før (kanoniske former, skalaroppslag, OR/AND-regler)", () => {
+    expect(isTenantScoped(`(${S})`)).toBe(true);
+    expect(isTenantScoped(`((${S}) OR true)`)).toBe(false);
+    expect(isTenantScoped(`((a = b) AND ((c = d) AND (${S})))`)).toBe(true);
+    expect(isPersonScoped(`(${PS})`, "usr")).toBe(true);
+    expect(isPersonScoped(`((${PS}) OR true)`, "usr")).toBe(false);
+    expect(isTenantScoped(null)).toBe(false);
+    expect(isPersonScoped(null, "usr")).toBe(false);
   });
 });
 
