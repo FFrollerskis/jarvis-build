@@ -60,9 +60,24 @@ const isPlainObject = (value: object): boolean => {
   return proto === Object.prototype || proto === null;
 };
 
+// Mønsteret bygges av kodeenheter ved kjøring (ikke som escape-sekvenser i kilden): en enslig surrogathalvdel er ugyldig Unicode og lar seg ikke lagre som UTF-8.
+const HIGH_SURROGATE = `[${String.fromCharCode(0xd800)}-${String.fromCharCode(0xdbff)}]`;
+const LOW_SURROGATE = `[${String.fromCharCode(0xdc00)}-${String.fromCharCode(0xdfff)}]`;
+const LONE_SURROGATE = new RegExp(`${HIGH_SURROGATE}(?!${LOW_SURROGATE})|(?<!${HIGH_SURROGATE})${LOW_SURROGATE}`);
+const NUL_CHARACTER = String.fromCharCode(0);
+
+/**
+ * Kan teksten lagres i Postgres (`text`/`jsonb`)? Nei ved NUL (U+0000: `jsonb` avviser den, og `JSON.stringify` skriver den som en escape-sekvens) og ved enslige surrogathalvdeler (ugyldig Unicode). En slik tekst ville
+ * ellers gi en rå databasefeil (22P05/22P02) som i en kallers transaksjon også forgifter den; den avvises derfor FØR databasen. Gjelder både verdier og nøkler. Kaster aldri.
+ */
+export function isStorableText(text: string): boolean {
+  return !text.includes(NUL_CHARACTER) && !LONE_SURROGATE.test(text);
+}
+
 /**
  * Er verdien et rent JSON-objekt innenfor grensene (ikke matrise, ikke primitiv; kun strenger, endelige tall, boolske verdier, null, matriser og rene objekter; dybde <= `JSON_MAX_DEPTH`, <= `JSON_MAX_NODES` noder, høyst
- * `LEGACY_PAYLOAD_MAX_KEYS` nøkler øverst og `LEGACY_PAYLOAD_MAX_BYTES` byte serialisert)? ITERATIV (ingen rekursjon, så en dypt nøstet eller syklisk verdi gir `false` i stedet for en `RangeError`), og kaster aldri.
+ * `LEGACY_PAYLOAD_MAX_KEYS` nøkler øverst og `LEGACY_PAYLOAD_MAX_BYTES` byte serialisert; alle strenger og nøkler lagringsbare, se `isStorableText`)? ITERATIV (ingen rekursjon, så en dypt nøstet eller syklisk verdi gir `false`
+ * i stedet for en `RangeError`), og kaster aldri.
  */
 export function isBoundedJsonObject(value: unknown): value is Record<string, JsonValue> {
   try {
@@ -74,7 +89,11 @@ export function isBoundedJsonObject(value: unknown): value is Record<string, Jso
       const { node, depth } = stack.pop() as { node: unknown; depth: number };
       nodes += 1;
       if (nodes > JSON_MAX_NODES) return false;
-      if (node === null || typeof node === "string" || typeof node === "boolean") continue;
+      if (node === null || typeof node === "boolean") continue;
+      if (typeof node === "string") {
+        if (!isStorableText(node)) return false;
+        continue;
+      }
       if (typeof node === "number") {
         if (!Number.isFinite(node)) return false;
         continue;
@@ -86,7 +105,10 @@ export function isBoundedJsonObject(value: unknown): value is Record<string, Jso
         for (const child of node as unknown[]) stack.push({ node: child, depth: depth + 1 });
       } else {
         if (!isPlainObject(node)) return false;
-        for (const child of Object.values(node as Record<string, unknown>)) stack.push({ node: child, depth: depth + 1 });
+        for (const [key, child] of Object.entries(node as Record<string, unknown>)) {
+          if (!isStorableText(key)) return false;
+          stack.push({ node: child, depth: depth + 1 });
+        }
       }
     }
     return Buffer.byteLength(JSON.stringify(value), "utf8") <= LEGACY_PAYLOAD_MAX_BYTES;

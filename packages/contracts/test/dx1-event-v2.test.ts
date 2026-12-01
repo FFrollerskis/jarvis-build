@@ -202,6 +202,21 @@ describe("parseEventEnvelopeV2 (skrivevei): registeret er porten", () => {
     expect(issuesOf({ ...legacy, payload: { t: "æ".repeat(4093) } })).toContain("payload:payload_too_large");
   });
 
+  it("en nyttelast som ikke kan lagres (NUL, enslig surrogathalvdel, i verdi eller nøkkel) avvises FØR databasen med en kode; et gyldig surrogatpar godtas", () => {
+    const legacy = { ...V2, event_type: "council_result", source_system: "core.model-gateway" };
+    const nul = String.fromCharCode(0);
+    const lone = String.fromCharCode(0xd800);
+    const pair = lone + String.fromCharCode(0xdc00);
+    for (const payload of [{ t: `x${nul}y` }, { [`k${nul}`]: 1 }, { t: `x${lone}y` }, { n: { a: [`${lone}`] } }]) {
+      const issues = issuesOf({ ...legacy, payload });
+      expect(issues.length, JSON.stringify(Object.keys(payload))).toBeGreaterThan(0);
+      expect(issues.every((i) => i.startsWith("payload:")), issues.join(",")).toBe(true);
+    }
+    expect(parseEventEnvelopeV2({ ...legacy, payload: { t: `x${pair}y` } }).ok).toBe(true);
+    // en typet nyttelast kan heller ikke omgå regelen (basisskjemaet avviser før typeskjemaet)
+    expect(parseEventEnvelopeV2({ ...V2, payload: { ...TASK_PAYLOAD, task_family: `a${nul}` } }).ok).toBe(false);
+  });
+
   it("registeret er injiserbart: en annen register bestemmer hvilke typer som godtas", () => {
     const def: EventTypeDefInput = { type: "OnlyHere", owner: "core.event-transport", payload_schema_version: "3.1.4", kind: "external", retention_class: "standard", payload_schema: EVENT_TYPE_REGISTRY.get("OperationalGateChanged")!.payload_schema };
     const custom = new EventTypeRegistry([def]);

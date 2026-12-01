@@ -15,6 +15,7 @@ import {
   LEGACY_PAYLOAD_MAX_KEYS,
   RETENTION_CLASSES,
   isBoundedJsonObject,
+  isStorableText,
   type EventTypeDefInput
 } from "../src/event-types.ts";
 
@@ -305,6 +306,29 @@ describe("legacy- og external-nyttelaster: begrenset JSON-objekt", () => {
     delete sparse[1];
     expect(isBoundedJsonObject({ a: sparse })).toBe(false); // hull i matrise
     expect(isBoundedJsonObject({ a: [1, "x", null, true, { b: [] }] })).toBe(true);
+  });
+
+  it("lagringsbar tekst: NUL og enslige surrogathalvdeler avvises i verdier OG nøkler (Postgres jsonb ville gitt en rå databasefeil som forgifter kallerens transaksjon); gyldige surrogatpar og vanlig Unicode godtas", () => {
+    const nul = String.fromCharCode(0);
+    const hi = String.fromCharCode(0xd800);
+    const lo = String.fromCharCode(0xdc00);
+    const pair = hi + lo; // et gyldig surrogatpar (U+10000)
+    // Rød-først (ekte Postgres 16): før denne regelen gav `appendEventV2` en rå 22P05/22P02-feil for slike nyttelaster.
+    for (const [name, value] of Object.entries({ "NUL i verdi": `x${nul}y`, "NUL alene": nul, "enslig høy halvdel": `x${hi}y`, "enslig lav halvdel": `x${lo}y`, "høy halvdel sist": `x${hi}`, "lav halvdel først": `${lo}x`, "to høye og en lav": hi + hi + lo })) {
+      expect(isStorableText(value), name).toBe(false);
+      expect(isBoundedJsonObject({ a: value }), `verdi: ${name}`).toBe(false);
+      expect(isBoundedJsonObject({ a: { b: [1, value] } }), `nøstet matrise: ${name}`).toBe(false);
+      expect(isBoundedJsonObject({ [value]: 1 }), `nøkkel: ${name}`).toBe(false);
+      expect(isBoundedJsonObject({ a: { [value]: 1 } }), `nøstet nøkkel: ${name}`).toBe(false);
+    }
+    for (const ok of ["", "plain", "æøå ÅØÆ", "日本語", pair, `a${pair}b`, pair + pair, "\u{1F600}", "￾￿", "tab\tnewline\n", "back\\slash", "quote\"", "\\u0000 som tekst"]) {
+      expect(isStorableText(ok), JSON.stringify(ok)).toBe(true);
+      expect(isBoundedJsonObject({ a: ok, [ok]: 1 }), JSON.stringify(ok)).toBe(true);
+    }
+    // Registeret avviser det samme for en legacy-nyttelast (skrivevei og lesevei deler regelen).
+    const legacy = EVENT_TYPE_REGISTRY.get("council_result")!.payload_schema;
+    expect(legacy.safeParse({ t: `x${nul}y` }).success).toBe(false);
+    expect(legacy.safeParse({ t: `x${pair}y` }).success).toBe(true);
   });
 
   it("OperationalGateChanged (external): et ekte nyttelastskjema fra PG3 godtas av registeret, og ikke-objekter avvises", () => {

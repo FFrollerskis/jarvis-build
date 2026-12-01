@@ -185,6 +185,39 @@ describe("appendEventV2: validering FØR databasen (feil bærer stabile DX0-kode
     expect(Number(((await db.adminPool.query("SELECT count(*)::int AS n FROM events")).rows[0] as { n: number }).n)).toBe(before);
   });
 
+  it("RØD-FØRST (funnet med en probe mot ekte Postgres 16): en nyttelast med NUL eller enslig surrogathalvdel ga en RÅ 22P05/22P02-feil og forgiftet kallerens transaksjon (25P02). Nå avvises den FØR databasen, og kallerens transaksjon er brukbar", async () => {
+    const nul = String.fromCharCode(0);
+    const lone = String.fromCharCode(0xd800);
+    const hostile: Array<[string, Record<string, unknown>]> = [
+      ["NUL i verdi", { a: `x${nul}y` }],
+      ["NUL i nøkkel", { [`k${nul}`]: 1 }],
+      ["enslig surrogat i verdi", { a: `x${lone}y` }],
+      ["enslig surrogat i nøstet matrise", { a: { b: [`${lone}`] } }]
+    ];
+    const before = Number(((await db.adminPool.query("SELECT count(*)::int AS n FROM events")).rows[0] as { n: number }).n);
+    for (const [name, payload] of hostile) {
+      const e = await failure(appendEventV2(db.appPool, council(payload), { now: clock }));
+      expect(e, name).toMatchObject({ reason: "envelope_invalid", code: "DB_DATA.CONSTRAINT_VIOLATION" });
+    }
+    const c = await db.connect("app");
+    try {
+      await c.query("BEGIN");
+      await c.query("SELECT set_config('jarvis.tenant_id', $1, true)", [TENANT_A]);
+      for (const [name, payload] of hostile) expect((await failure(appendEventV2(c, council(payload), { now: clock }))).reason, name).toBe("envelope_invalid");
+      expect((await c.query("SELECT 1 AS ok")).rows[0], "klient-modus: transaksjonen er ikke forgiftet").toEqual({ ok: 1 });
+      await c.query("ROLLBACK");
+    } finally {
+      await c.end();
+    }
+    expect(Number(((await db.adminPool.query("SELECT count(*)::int AS n FROM events")).rows[0] as { n: number }).n)).toBe(before);
+    // et gyldig surrogatpar og vanlig Unicode lagres og leses uendret
+    const pair = lone + String.fromCharCode(0xdc00);
+    const ok = council({ a: `x${pair}y`, b: "æøå日本語" });
+    const r = await appendEventV2(db.appPool, ok, { now: clock });
+    expect(r.status).toBe("inserted");
+    expect((await row(r.event_id))?.["payload"]).toEqual({ a: `x${pair}y`, b: "æøå日本語" });
+  });
+
   it("feilen gjengir aldri en avvist verdi (verken i melding eller i issues)", async () => {
     const secretish = ["tok", "en=", "ZYXW".repeat(10)].join("");
     const e = await failure(appendEventV2(db.appPool, task({ payload: { ...TASK, outcome: secretish } }), { now: clock }));
