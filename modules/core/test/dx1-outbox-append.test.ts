@@ -408,8 +408,8 @@ describe("appendEventV2: nyttelastvakten AVVISER hemmeligheter (aldri redigering
       ["token", { note: secretValues.token() }],
       ["privat nøkkel", { note: secretValues.privateKey() }],
       ["passordfrase", { note: secretValues.named() }],
-      ["kortnummer som tekst", { note: secretValues.card() }],
-      ["kortnummer som tall", { amount: Number(secretValues.card()) }]
+      ["kortnummer som tekst", { note: secretValues.card() }]
+      // (Et kortnummer lagret som et JSON-TALL skannes ikke: SEC2 skanner tall kun under sterke nøkkelnavn, fordi 13-sifrede epoch-ms-tall ellers ga ca. 11 % falske kortnummertreff. Kjent grense, se runbooken.)
     ] as const) {
       const input = council({ ...payload });
       const e = await failure(appendEventV2(db.appPool, input, { now: clock }));

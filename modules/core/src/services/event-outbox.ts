@@ -14,6 +14,7 @@ import {
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
 import { scanForSecrets } from "./secret-scan.ts";
+import { scanStructuredForSecrets } from "./secret-scan-structured.ts";
 
 /**
  * WP-DX1a (HF6 §15, D-CI-02, H6-CI27): POSTGRES-UTBOKS for EventEnvelope v2 på den EKSISTERENDE `events`-tabellen (migrasjon 250): én lagring, ingen kopi, ingen ny meldingsmotor, ingen LISTEN/NOTIFY (CANONICAL §1.2).
@@ -23,7 +24,7 @@ import { scanForSecrets } from "./secret-scan.ts";
  *  - gis en POOL, skrives raden i en egen tenant-transaksjon; gis en KLIENT, skrives den i KALLERENS transaksjon (transaksjonell utboks: hendelsen committer eller ruller tilbake sammen med forretningsskrivingen).
  *    Klienten MÅ allerede ha tenant-kontekst: uten den feiler skrivingen LUKKET (`DB_DATA.RLS_DENY`), og en kontekst for en annen tenant er `SECURITY.CROSS_TENANT_ESCAPE`. Forhåndssjekken er hjelp og diagnose; RLS (WITH CHECK) er bakstopperen.
  *  - validering FØR databasen (`parseEventEnvelopeV2`: strukturen, registrert type, skjemaversjon, 8 KB-tak, typet nyttelast): en forventet feil når aldri databasen og forgifter ikke kallerens transaksjon.
- *  - NYTTELASTVAKT (port `PayloadGuard`; standard = hemmelighetsskanneren `scanForSecrets` over HVER streng i nyttelasten, også nøkler og «nøkkel: verdi»-par, pluss ID-lignende felt): et funn AVVISER hendelsen (aldri redigering) med
+ *  - NYTTELASTVAKT (port `PayloadGuard`; standard = SEC2s strukturerte skanner `scanStructuredForSecrets` over nyttelasten (nøkler og verdier) og ID-lignende felt): et funn AVVISER hendelsen (aldri redigering) med
  *    `SECURITY.EXFILTRATION_ATTEMPT`; en vakt som kaster avviser også (lukket, `WORKER_INFRA.STATE_UNKNOWN`). Feil og revisjon bærer kun funntyper, aldri verdier.
  *  - IDEMPOTENT på (tenant, `dedupe_key` -> `idempotency_key`): samme nøkkel og samme innholds-digest = `duplicate` (den eksisterende radens id), ANNET innhold = eksplisitt `conflict` (`DB_DATA.DUPLICATE_DATA`), aldri et stille duplikat.
  *    En eksisterende v1-rad med samme nøkkel kan ikke sammenlignes på innhold og er også en konflikt. Konflikter og avvisninger revideres (`audit_events`), uten nyttelast.
@@ -97,43 +98,32 @@ export interface PayloadGuardVerdict {
   readonly kinds: readonly string[];
 }
 
-/** Porten: avgjør om en tekst (alle strengene i nyttelasten) er fri for hemmeligheter. En implementasjon som kaster behandles som en avvisning (lukket). */
+/**
+ * Porten: avgjør om det som skal lagres (en struktur: ID-lignende felt og hele nyttelasten, se `guardSubject`) er fritt for hemmeligheter. En implementasjon som kaster behandles som en avvisning (lukket). Inndata er `unknown` så
+ * en streng også kan sjekkes direkte.
+ */
 export interface PayloadGuard {
-  check(text: string): PayloadGuardVerdict;
+  check(subject: unknown): PayloadGuardVerdict;
 }
 
-/** Standardvakten: den deterministiske hemmelighetsskanneren (`secret-scan.ts`). Et funn er en AVVISNING, ikke en redigering. (SEC2s strukturerte skanner kan settes inn bak samme port.) */
+/**
+ * Standardvakten: SEC2s STRUKTURERTE skanner (`scanStructuredForSecrets`): hver streng skannes, søsken-strenger skannes sammen (et token delt over to felt fanges), verdier under hemmelige NØKKELNAVN (`password`, `api_key`, ...) er
+ * hemmeligheter uansett format, og dybde/størrelse/sykluser er begrenset fail-closed. Skanneren REDIGERER; her er et funn en AVVISNING: hendelsen skrives ikke (en redigert nyttelast ville vært en annen hendelse enn produsenten sendte).
+ * Kjente grenser arves fra skanneren (se `docs/runbooks/WPSEC2_SECRET_SCAN.md` §5: en frittstående hex/base64 uten nøkkelord flagges aldri; Luhn-regelen kan treffe en 13-sifret tekst som er et epoch-ms-tidsstempel).
+ */
 export const secretScanPayloadGuard: PayloadGuard = {
-  check(text) {
-    const kinds = scanForSecrets(text).findings.map((f) => f.kind);
+  check(subject) {
+    const kinds = [...new Set(scanStructuredForSecrets(subject).findings.map((f) => f.kind))];
     return kinds.length === 0 ? { ok: true, kinds: [] } : { ok: false, kinds };
   }
 };
 
-const MAX_SCAN_LINES = 20_000;
-
 /**
- * Alt vakten skal se: ID-lignende felt (dedupe_key, aktør, ref-ID) og HVER streng/tall i nyttelasten, også NØKLER og «nøkkel: verdi»-par (en skanning av JSON-teksten ville gått glipp av `"api_key":"…"`, siden anførselstegn
- * står mellom navnet og kolonet). Iterativ (ingen rekursjon). Sporings-ID-ene (heksadesimale) og tidsstemplene er bevisst IKKE med: tilfeldige heksadesimale tegn gir falske kortnummer-treff.
+ * Alt vakten skal se: ID-lignende felt (dedupe_key, aktør, ref-ID) og hele nyttelasten (nøkler og verdier). Sporings-ID-ene (heksadesimale) og tidsstemplene er bevisst IKKE med: tilfeldige heksadesimale tegn gir falske kortnummer-treff,
+ * og de er ikke fritekst. Nøkkelnavnene her (`ids`, `payload`) er ikke hemmelighetsord, så de utløser ikke nøkkelnavn-regelen selv.
  */
-function scannableText(e: EventEnvelopeV2): string {
-  const lines: string[] = [e.dedupe_key, e.actor_ref];
-  if (e.payload_ref !== undefined) lines.push(e.payload_ref.id);
-  const stack: unknown[] = e.payload !== undefined ? [e.payload] : [];
-  while (stack.length > 0 && lines.length < MAX_SCAN_LINES) {
-    const node = stack.pop();
-    if (typeof node === "string") lines.push(node);
-    else if (typeof node === "number") lines.push(String(node));
-    else if (Array.isArray(node)) for (const child of node as unknown[]) stack.push(child);
-    else if (typeof node === "object" && node !== null) {
-      for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
-        lines.push(key);
-        if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") lines.push(`${key}: ${String(value)}`);
-        stack.push(value);
-      }
-    }
-  }
-  return lines.join("\n");
+function guardSubject(e: EventEnvelopeV2): Record<string, unknown> {
+  return { ids: [e.dedupe_key, e.actor_ref, ...(e.payload_ref !== undefined ? [e.payload_ref.id] : [])], ...(e.payload !== undefined ? { payload: e.payload } : {}) };
 }
 
 const SAFE_KIND = /^[a-z][a-z0-9_]{0,39}$/;
@@ -306,7 +296,7 @@ export async function appendEventV2(target: OutboxTarget, input: unknown, option
 
   let verdict: PayloadGuardVerdict | null = null;
   try {
-    verdict = guard.check(scannableText(envelope));
+    verdict = guard.check(guardSubject(envelope));
   } catch {
     verdict = null;
   }
