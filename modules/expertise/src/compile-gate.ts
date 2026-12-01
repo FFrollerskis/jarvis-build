@@ -1,6 +1,7 @@
 import { findAuthorityKeys } from "./authority-keys.ts";
 import { findVerbatimSourceText, neutralizeText, type QuarantinedText } from "./injection-port.ts";
 import type { ExpertPack } from "./pack-schema.ts";
+import { assertValidNow } from "./primitives.ts";
 import { parseExpertPack } from "./publication-gate.ts";
 
 /**
@@ -9,8 +10,11 @@ import { parseExpertPack } from "./publication-gate.ts";
  *   1. autoritetsnoekler/uskannbar struktur  ->  stage `authority_keys`,
  *   2. hvert tekstfelt (alle strengblader, ogsaa i lister): usynlige tegn fjernes, instruksjonslignende setninger FJERNES; et felt som ikke lar seg redde avviser kompileringen (`injection`),
  *   3. strengt skjema + kryssreferanser paa den RENSEDE pakken (`schema`),
- *   4. ingen ordrett kopiering av raa kildetekst fra karantenen (`raw_source_text`).
- * Porten er ren (ingen I/O, `now` kommer inn) og muterer aldri input. Rapporten er til intern revisjon/hendelsesproduksjon: `security_event` er sann naar et injeksjonsmoenster ble funnet.
+ *   4. ingen ordrett kopiering av raa kildetekst fra karantenen (`raw_source_text`; et ukjent/forfalsket karantenehaandtak avviser kompileringen i stedet for aa bli hoppet over).
+ * Porten er ren (ingen I/O, `now` kommer inn og maa vaere gyldig) og muterer aldri input. Rapporten er til intern revisjon/hendelsesproduksjon: `security_event` er sann naar et injeksjonsmoenster ble funnet,
+ * og `verbatim_checked` sier om kontrollen mot raa kildetekst faktisk ble kjoert (den kjoeres kun naar karantenekilder er oppgitt og alle foregaaende steg bestod).
+ * Hvert tekstfelt er begrenset til `MAX_COMPILE_FIELD_CHARS` tegn FOER skanning (kostnaden ved skanning er proporsjonal med lengden; ingen schemagrense er stoerre enn dette). Kravet om at et utkast ALLTID kompileres
+ * foer publisering haandheves av registeret/publiseringsstien (EX0b), ikke her: porten kan ikke vite om en pakke den ikke har sett er kompilert (DEFERRED, D-forslag).
  */
 export type CompileStage = "authority_keys" | "injection" | "schema" | "raw_source_text";
 
@@ -40,6 +44,8 @@ export interface CompileReport {
   rejected: RejectedField[];
   /** Et injeksjonsmoenster (`injection:*`) ble funnet i minst ett felt: gir sikkerhetshendelse i kallerens hendelsespipeline. */
   security_event: boolean;
+  /** Kontrollen mot ordrett kopiering av raa kildetekst ble KJOERT (karantenekilder oppgitt og alle foregaaende steg bestod). `false` betyr IKKE «ingen kopi funnet», men «ikke sjekket». */
+  verbatim_checked: boolean;
 }
 
 export type CompileResult = { ok: true; pack: ExpertPack; report: CompileReport } | { ok: false; violations: CompileViolation[]; report: CompileReport };
@@ -52,11 +58,15 @@ export interface CompileOptions {
 
 const MAX_DEPTH = 64;
 
+/** Lengste tekstfelt (UTF-16-kodeenheter) som skannes. Lengre felt avvises FOER skanning (`field_too_long`): ingen pakketekst er lengre enn 2000 tegn, saa grensen aapner ikke for noe legitimt. */
+export const MAX_COMPILE_FIELD_CHARS = 20_000;
+
 function emptyReport(): CompileReport {
-  return { fields_scanned: 0, invisible_stripped: 0, neutralized: [], rejected: [], security_event: false };
+  return { fields_scanned: 0, invisible_stripped: 0, neutralized: [], rejected: [], security_event: false, verbatim_checked: false };
 }
 
 export function compileDraftPack(draft: unknown, options: CompileOptions): CompileResult {
+  assertValidNow(options.now);
   const report = emptyReport();
 
   const structural = findAuthorityKeys(draft);
@@ -71,6 +81,11 @@ export function compileDraftPack(draft: unknown, options: CompileOptions): Compi
   const clean = (value: unknown, path: string, depth: number): unknown => {
     if (typeof value === "string") {
       report.fields_scanned += 1;
+      // Lengdegrensen gjelder FOER skanning: en 3 MB-streng skal ikke koste sekunder CPU for aa bli avvist av skjemaet etterpaa.
+      if (value.length > MAX_COMPILE_FIELD_CHARS) {
+        report.rejected.push({ path, findings: ["field_too_long"] });
+        return value;
+      }
       const r = neutralizeText(value, options.now);
       report.invisible_stripped += r.invisible_stripped;
       if (r.findings.some((f) => f.startsWith("injection:") || f.startsWith("structural:"))) report.security_event = true;
@@ -81,9 +96,8 @@ export function compileDraftPack(draft: unknown, options: CompileOptions): Compi
     if (depth > MAX_DEPTH) return value;
     if (Array.isArray(value)) return value.map((v, i) => clean(v, path === "" ? String(i) : `${path}.${i}`, depth + 1));
     if (value !== null && typeof value === "object") {
-      const out: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(value)) out[k] = clean(v, path === "" ? k : `${path}.${k}`, depth + 1);
-      return out;
+      // `fromEntries` oppretter ALLE nøkler som egne egenskaper: en egen `__proto__`-nøkkel (fra `JSON.parse`) blir ikke svelget av prototype-setteren, men avvist av det strenge skjemaet under.
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clean(v, path === "" ? k : `${path}.${k}`, depth + 1)]));
     }
     return value;
   };
@@ -98,7 +112,15 @@ export function compileDraftPack(draft: unknown, options: CompileOptions): Compi
 
   if (options.quarantined !== undefined && options.quarantined.length > 0) {
     const copied = findVerbatimSourceText(parsed.pack, options.quarantined);
-    if (copied.length > 0) return { ok: false, report, violations: copied.map((c) => ({ stage: "raw_source_text", path: c.path, detail: `verbatim_from:${c.source_id}` })) };
+    // «Kjoert» betyr at HVERT oppgitt haandtak ble sjekket: et ukjent/forfalsket haandtak avviser kompileringen i stedet for aa vaere en kontroll som stille ikke ble utfoert.
+    report.verbatim_checked = !copied.some((c) => c.reason === "unknown_handle");
+    if (copied.length > 0) {
+      return {
+        ok: false,
+        report,
+        violations: copied.map((c) => ({ stage: "raw_source_text", path: c.path, detail: c.reason === "unknown_handle" ? `unknown_quarantine_handle:${c.source_id}` : `verbatim_from:${c.source_id}` }))
+      };
+    }
   }
   return { ok: true, pack: parsed.pack, report };
 }

@@ -311,7 +311,7 @@ describe("K8: raatekst kan ikke kopieres ordrett inn i en aktiv pakke", () => {
     const handle = quarantineRawText("raw-1", rawText);
     expect(rawText.length).toBeGreaterThan(VERBATIM_WINDOW_CHARS + 23);
     const copied = findVerbatimSourceText(pack(rawText), [handle]);
-    expect(copied).toEqual([{ path: "claims.0.statement", source_id: "raw-1" }]);
+    expect(copied).toEqual([{ path: "claims.0.statement", source_id: "raw-1", reason: "verbatim_copy" }]);
     expect(findVerbatimSourceText(pack(`Quoted: "${rawText.slice(0, 90)}"`), [handle])).toEqual([]);
     expect(findVerbatimSourceText(pack("Providers must meet agreed service levels and credit customers when availability is below target, except for listed exclusions."), [handle])).toEqual([]);
   });
@@ -328,11 +328,11 @@ describe("K8: raatekst kan ikke kopieres ordrett inn i en aktiv pakke", () => {
     }
   });
 
-  it("flere kilder sjekkes hver for seg, og en kilde som ikke er et ekte haandtak hoppes over", () => {
+  it("flere kilder sjekkes hver for seg, og en kilde som ikke er et ekte haandtak gir et `unknown_handle`-funn (hoppes IKKE over: fiks-runde 1, A-L4)", () => {
     const a = quarantineRawText("raw-a", rawText);
     const b = quarantineRawText("raw-b", "Something unrelated entirely. ".repeat(30));
     expect(findVerbatimSourceText(pack(rawText), [b, a]).map((f) => f.source_id)).toEqual(["raw-a"]);
-    expect(findVerbatimSourceText(pack(rawText), [{ source_id: "x", checksum_sha256: "y", char_length: 1 } as never])).toEqual([]);
+    expect(findVerbatimSourceText(pack(rawText), [{ source_id: "x", checksum_sha256: "y", char_length: 1 } as never])).toEqual([{ path: "", source_id: "x", reason: "unknown_handle" }]);
     expect(findVerbatimSourceText(validPack() as never, [a]).length).toBe(0);
   });
 

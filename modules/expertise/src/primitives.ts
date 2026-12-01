@@ -57,11 +57,27 @@ export function isValidIsoDateTime(value: string): boolean {
 export const IsoDateSchema = z.string().refine(isValidIsoDate, "invalid_iso_date");
 export const IsoDateTimeSchema = z.string().refine(isValidIsoDateTime, "invalid_iso_datetime");
 
-/** Millisekunder siden epoch for en gyldig ISO-dato/-tid (UTC); `null` ved ugyldig verdi. Ingen klokke: kalleren gir `now` eksplisitt. */
+/**
+ * Millisekunder siden epoch for en gyldig ISO-dato/-tid (UTC); `null` ved ugyldig verdi. Ingen klokke: kalleren gir `now` eksplisitt.
+ * Resultatet er ALLTID et endelig tall eller `null`: en streng som er regex-gyldig men som `Date.parse` ikke kan tolke gir `null` (aldri `NaN`, som er false i hver sammenligning og dermed fail-open).
+ */
 export function isoToMs(value: string): number | null {
-  if (isValidIsoDateTime(value)) return Date.parse(value);
-  if (isValidIsoDate(value)) return Date.parse(`${value}T00:00:00.000Z`);
-  return null;
+  let ms: number | null = null;
+  if (isValidIsoDateTime(value)) ms = Date.parse(value);
+  else if (isValidIsoDate(value)) ms = Date.parse(`${value}T00:00:00.000Z`);
+  return ms !== null && Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Felles klokkevakt for ALLE porter (A-M2/B-M3): `now` kommer alltid fra kalleren, og en ugyldig verdi (`Invalid Date`, ikke-Date) er en programmeringsfeil som aldri skal gi en beslutning:
+ * `NaN` er false i hver sammenligning, saa en utloept lisens, en gammel verifisering eller en utloept cache-oppfoering ville ellers sett gyldig ut (fail-open). Kaster `RangeError("invalid_now")`
+ * (samme feil som injeksjonsporten alltid har gitt) og returnerer ellers millisekunder siden epoch.
+ */
+export function assertValidNow(now: Date): number {
+  if (!(now instanceof Date)) throw new RangeError("invalid_now");
+  const ms = now.getTime();
+  if (!Number.isFinite(ms)) throw new RangeError("invalid_now");
+  return ms;
 }
 
 /** Sorterer og fjerner duplikater (UTF-16-kodeenhetsrekkefoelge, samme som kanonisk JSON). Brukes for mengde-felt slik at to likeverdige pakker gir samme ID. */

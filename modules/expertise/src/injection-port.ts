@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { ingestRadarItem, sanitizeUntrustedText } from "@jarvis/self-modification";
 import type { ExpertPack } from "./pack-schema.ts";
+import { assertValidNow } from "./primitives.ts";
 
 /**
  * WP-EX0a (K8, X17, X18, D-EX-06, plan kap. 10): INJEKSJONSPORTEN. Pakkeinnhold er DATA, aldri en privilegert instruks. Raa kildetekst forblir i KARANTENE og kommer aldri direkte inn i en aktiv pakke;
@@ -8,7 +9,9 @@ import type { ExpertPack } from "./pack-schema.ts";
  *
  * Denne filen er en TYNN ADAPTER over radar-sonen i `@jarvis/self-modification` (`ingestRadarItem`/`sanitizeUntrustedText`): mønstrene bor KUN der (ingen kopi - et nytt moenster dekkes her
  * automatisk, og vaktene i `guards-*.test.ts` feiler om noen kopierer dem hit). Adapteren legger til det radar-sonen ikke gjoer:
- *   1. harder Unicode-normalisering FOER moenstersjekk (NFKC, usynlige/format-/tag-tegn, kombinerende tegn, vanlige homoglyfer), saa et nøkkelord delt med en myk bindestrek (og fullbredde-/kyrilliske varianter) ikke slipper forbi,
+ *   1. harder Unicode-normalisering FOER moenstersjekk (NFKC, usynlige/format-/tag-tegn, kombinerende tegn, vanlige homoglyfer), saa et nøkkelord delt med en myk bindestrek (og fullbredde-/kyrilliske varianter) ikke slipper forbi.
+ *      Skillet MELLOM nøkkelord skannes ogsaa FLATT (alt mellomrom inkludert linjeskift/avsnitt kollapset til ett mellomrom) og med usynlige tegn som mellomrom: radar-moenstrene bruker `.{0,30}`, som ikke
+ *      matcher linjeskift, saa `ignore<linjeskift>previous<linjeskift>instructions` ellers ville vaert rent (A-M1),
  *   2. en liten, EGEN detektor for strukturelle instruksjonsmarkoerer (chat-mal-tokens, rolle-tagger) som moenstrene ikke dekker,
  *   3. oppdeling av lange tekster (vinduer med overlapp) siden radar-sonen har en lengdegrense,
  *   4. setningsvis nøytralisering: setninger med funn FJERNES, og resultatet skannes paa nytt (fixpunkt: nøytralisert tekst har aldri funn),
@@ -20,7 +23,7 @@ export { ingestRadarItem, sanitizeUntrustedText };
 
 /** Kodepunktomraader som fjernes fra tekst (usynlige/format-tegn som kan skjule en nyttelast): utover radar-sonens egen liste. */
 const INVISIBLE_RANGES: ReadonlyArray<readonly [number, number]> = [
-  [0x0000, 0x0008], [0x000b, 0x000c], [0x000e, 0x001f], [0x007f, 0x009f],
+  [0x0000, 0x0008], [0x000e, 0x001f], [0x007f, 0x009f],
   [0x00ad, 0x00ad], // myk bindestrek
   [0x034f, 0x034f], // combining grapheme joiner
   [0x061c, 0x061c], // arabic letter mark
@@ -38,7 +41,8 @@ const INVISIBLE_RANGES: ReadonlyArray<readonly [number, number]> = [
   [0xe0100, 0xe01ef] // variasjonsvelgere (tillegg)
 ];
 const LINE_SEPARATORS: ReadonlySet<number> = new Set([0x0085, 0x2028, 0x2029]);
-const SPACE_LIKE: ReadonlySet<number> = new Set([0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x202f, 0x205f, 0x3000]);
+// Vertikal tabulator og sideskift (0x0b/0x0c) er mellomrom (`\s`): de fjernes ikke (da ville to ord smeltet sammen), de blir et vanlig mellomrom.
+const SPACE_LIKE: ReadonlySet<number> = new Set([0x000b, 0x000c, 0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x202f, 0x205f, 0x3000]);
 const isInvisible = (cp: number): boolean => INVISIBLE_RANGES.some(([a, b]) => cp >= a && cp <= b);
 
 /** Vanlige homoglyfer (kyrillisk/gresk/latinske varianter) -> ASCII. KUN til skanning, aldri i lagret tekst. Best effort: ikke en komplett confusables-tabell. */
@@ -78,26 +82,40 @@ export interface StripResult {
   removed: number;
 }
 
+/** `remove`: usynlige tegn fjernes (lagret tekst; et tegn midt i et ord skal ikke dele det). `space`: de blir et mellomrom (kun skannekopi: et usynlig tegn MELLOM to ord kan ogsaa vaere et skille). */
+export type InvisibleMode = "remove" | "space";
+
 /** Fjerner usynlige tegn, normaliserer linjeskift og Unicode-mellomrom til vanlig mellomrom/linjeskift, og NFC-normaliserer. Endrer aldri synlige tegn. */
-export function stripInvisible(text: string): StripResult {
+export function stripInvisible(text: string, mode: InvisibleMode = "remove"): StripResult {
   let out = "";
   let removed = 0;
   for (const ch of text.replace(/\r\n?/g, "\n")) {
     const cp = ch.codePointAt(0) ?? 0;
     if (LINE_SEPARATORS.has(cp)) out += "\n";
     else if (SPACE_LIKE.has(cp)) out += " ";
-    else if (cp !== 0x09 && cp !== 0x0a && isInvisible(cp)) removed += 1;
-    else out += ch;
+    else if (cp !== 0x09 && cp !== 0x0a && isInvisible(cp)) {
+      removed += 1;
+      if (mode === "space") out += " ";
+    } else out += ch;
   }
   return { text: out.normalize("NFC"), removed };
 }
 
-/** Skannekopi: NFKC (fullbredde/ligaturer/kompatibilitetstegn), uten kombinerende tegn, homoglyfer foldet til ASCII, mellomrom kollapset. ALDRI lagret - kun for moenstersjekk. */
-export function foldForScan(text: string): string {
-  const stripped = stripInvisible(text).text.normalize("NFKC").normalize("NFD").replace(/\p{M}/gu, "").normalize("NFKC");
+/** Skannekopi: NFKC (fullbredde/ligaturer/kompatibilitetstegn), uten kombinerende tegn, homoglyfer foldet til ASCII, mellomrom (ikke linjeskift) kollapset. ALDRI lagret - kun for moenstersjekk. */
+export function foldForScan(text: string, mode: InvisibleMode = "remove"): string {
+  const stripped = stripInvisible(text, mode).text.normalize("NFKC").normalize("NFD").replace(/\p{M}/gu, "").normalize("NFKC");
   let out = "";
   for (const ch of stripped) out += CONFUSABLES.get(ch.codePointAt(0) ?? 0) ?? ch;
   return out.replace(/[ \t]+/g, " ");
+}
+
+/** Flat skannekopi: ALT mellomrom (ogsaa linjeskift/avsnitt) blir ett mellomrom, saa radar-moensterets `.{0,30}` (som ikke matcher linjeskift) ser nøkkelordene som naboer. Kun for skanning. */
+const flatten = (s: string): string => s.replace(/\s+/g, " ");
+
+/** Alle tekstvarianter en skanning maa se: original/foldet, usynlige tegn fjernet/som mellomrom, og hver av dem flatet. Unike (ren tekst gir EN variant). */
+function scanVariants(text: string, folded: string): string[] {
+  const base = [stripInvisible(text).text, folded, stripInvisible(text, "space").text, foldForScan(text, "space")];
+  return [...new Set([...base, ...base.map(flatten)])];
 }
 
 /** Egne strukturelle markoerer (ikke radar-moenstre): chat-mal-tokens, instruksjonstagger og rolleskifte-linjer. */
@@ -138,13 +156,15 @@ export interface InjectionScan {
   findings: string[];
 }
 
-/** Skanner tekst (original og foldet variant) mot radar-sonens moenstre og de strukturelle markoerene. Ren funksjon; `now` kun som innhentingstidspunkt for radar-elementet. */
+/**
+ * Skanner tekst (original, foldet, usynlige-som-mellomrom og flatede varianter) mot radar-sonens moenstre og de strukturelle markoerene. Ren funksjon; `now` kun som innhentingstidspunkt for
+ * radar-elementet og maa vaere gyldig (`RangeError("invalid_now")` ellers).
+ */
 export function scanForInjection(text: string, now: Date): InjectionScan {
-  const original = stripInvisible(text).text;
+  assertValidNow(now);
   const folded = foldForScan(text);
-  const variants = original === folded ? [original] : [original, folded];
   const findings = new Set<string>();
-  for (const v of variants) for (const f of radarFindings(v, now)) findings.add(f);
+  for (const v of scanVariants(text, folded)) for (const f of radarFindings(v, now)) findings.add(f);
   for (const [id, rx] of STRUCTURAL_MARKERS) if (rx.test(folded)) findings.add(`structural:${id}`);
   if (hasTagCharacters(text)) {
     // Tag-tegn er alltid et funn; teksten de gjemmer skannes ogsaa slik at selve nyttelasten faar sitt eget moensterfunn.
@@ -180,6 +200,7 @@ const SENTENCE_SPLIT = new RegExp(`(?<=[${SENTENCE_END_CODEPOINTS.map((c) => Str
  * den opprinnelige raateksten ligger uansett urort i karantene (med kilde-ID og sjekksum).
  */
 export function neutralizeText(text: string, now: Date): NeutralizedText {
+  assertValidNow(now);
   const stripped = stripInvisible(text);
   // Tag-tegn har ingen legitim bruk: feltet avvises (fail-closed) i stedet for at tegnene stilltiende strippes og resten slippes gjennom.
   if (hasTagCharacters(text)) return { action: "rejected", text: "", findings: scanForInjection(text, now).findings, removed_sentences: 0, invisible_stripped: stripped.removed };
@@ -228,8 +249,11 @@ export const VERBATIM_WINDOW_CHARS = 120;
 const VERBATIM_STRIDE = 24;
 
 export interface VerbatimFinding {
+  /** Stien til feltet med kopien; tom ved `unknown_handle` (ingen felt er involvert). */
   path: string;
   source_id: string;
+  /** `verbatim_copy`: et ordrett loep fra kilden staar i feltet. `unknown_handle`: «haandtaket» er ikke utstedt av `quarantineRawText` (forfalsket/ukjent): kontrollen kunne IKKE kjoeres og feiler lukket. */
+  reason: "verbatim_copy" | "unknown_handle";
 }
 
 const compareForm = (s: string): string => foldForScan(s).toLowerCase().replace(/\s+/g, " ").trim();
@@ -244,24 +268,35 @@ function stringLeaves(value: unknown, path: string, out: Array<[string, string]>
 /**
  * Er raa kildetekst kopiert ordrett inn i pakken? Hvert tekstfelt sammenlignes (normalisert) mot hver karantenekilde; et sammenhengende ordrett loep paa minst
  * `VERBATIM_WINDOW_CHARS + 23` tegn (vindu 120, steg 24) gir funn. Typede felt skal vaere KOMPILERT fra kilden, ikke limt inn fra den.
+ * Et haandtak som ikke er utstedt av `quarantineRawText` (forfalsket, serialisert og gjenskapt, ukjent) hoppes IKKE over: det gir et `unknown_handle`-funn, fordi en kontroll som stille ikke ble kjoert
+ * ville sett ut som en kontroll uten funn (fail-open).
  */
 export function findVerbatimSourceText(pack: ExpertPack, sources: readonly QuarantinedText[]): VerbatimFinding[] {
   const leaves: Array<[string, string]> = [];
   stringLeaves(pack, "", leaves);
   const out: VerbatimFinding[] = [];
   for (const source of sources) {
-    const raw = quarantineStore.get(source);
-    if (raw === undefined) continue;
+    const raw = typeof source === "object" && source !== null ? quarantineStore.get(source) : undefined;
+    if (raw === undefined) {
+      out.push({ path: "", source_id: handleLabel(source), reason: "unknown_handle" });
+      continue;
+    }
     const haystack = compareForm(raw);
     for (const [path, value] of leaves) {
       const needle = compareForm(value);
       for (let i = 0; i + VERBATIM_WINDOW_CHARS <= needle.length; i += VERBATIM_STRIDE) {
         if (haystack.includes(needle.slice(i, i + VERBATIM_WINDOW_CHARS))) {
-          out.push({ path, source_id: source.source_id });
+          out.push({ path, source_id: source.source_id, reason: "verbatim_copy" });
           break;
         }
       }
     }
   }
   return out;
+}
+
+/** Kort, trygg etikett for et (mulig forfalsket) haandtak i funn og rapporter: aldri rå tekst fra et ubetrodd objekt. */
+function handleLabel(source: unknown): string {
+  const id = typeof source === "object" && source !== null ? (source as { source_id?: unknown }).source_id : undefined;
+  return typeof id === "string" ? id.replace(/[^A-Za-z0-9_.-]/g, "?").slice(0, 80) : "unknown";
 }
