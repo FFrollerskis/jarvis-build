@@ -23,7 +23,7 @@ import {
  *  - Nåværende tier som ligger OVER gulvet (kapabilitet er fjernet) senkes aldri av seg selv: kun en klasse D-nedgradering gjør det.
  */
 
-export const TIER_CHANGE_OUTCOMES = ["no_change", "forced_reclassification", "requires_class_d", "denied_below_floor"] as const;
+export const TIER_CHANGE_OUTCOMES = Object.freeze(["no_change", "forced_reclassification", "requires_class_d", "denied_below_floor"] as const);
 export type TierChangeOutcome = (typeof TIER_CHANGE_OUTCOMES)[number];
 
 export type TierChangeReason =

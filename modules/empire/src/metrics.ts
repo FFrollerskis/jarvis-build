@@ -33,7 +33,7 @@ const StatusLabelSchema = z.string().regex(STATUS_LABEL_PATTERN);
 const CurrencySchema = z.string().regex(/^[A-Z]{3}$/);
 const NonNegativeSafeInt = z.number().int().nonnegative().safe();
 
-export const KPI_KINDS = ["count", "amount_minor", "duration_ms", "ratio", "status"] as const;
+export const KPI_KINDS = Object.freeze(["count", "amount_minor", "duration_ms", "ratio", "status"] as const);
 export type KpiKind = (typeof KPI_KINDS)[number];
 
 /** En normalisert KPI-verdi. Penger er alltid i minste enhet (heltall) med valuta; forhold er 0-1; status er en etikett fra definisjonens lukkede liste. */
@@ -46,8 +46,8 @@ export const KpiValueSchema = z.discriminatedUnion("kind", [
 ]);
 export type KpiValue = z.infer<typeof KpiValueSchema>;
 
-const SUMMABLE_ROLLUPS = ["sum", "min", "max"] as const;
-const ORDERED_ROLLUPS = ["min", "max"] as const;
+const SUMMABLE_ROLLUPS = Object.freeze(["sum", "min", "max"] as const);
+const ORDERED_ROLLUPS = Object.freeze(["min", "max"] as const);
 export type MetricRollup = (typeof SUMMABLE_ROLLUPS)[number];
 
 const definitionBase = { metric_id: MetricIdSchema, version: MetricVersionSchema };

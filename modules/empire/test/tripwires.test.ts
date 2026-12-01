@@ -158,7 +158,9 @@ describe("K7(c): strukturell vakt - ren pakke uten DB/fil/nettverk, uten nøkkel
     ["nøkkelhåndtering og kryptoprimitiver", /\b(createSign|createVerify|sign|verify|generateKeyPair(?:Sync)?|createPrivateKey|createPublicKey|createSecretKey|createHmac|createCipheriv|createDecipheriv|scrypt|pbkdf2)\s*\(/],
     ["fil og lagring", /\b(readFile|writeFile|appendFile|createReadStream|createWriteStream|localStorage|sessionStorage|indexedDB)\b/],
     ["modulnivå muterbar tilstand (let/var)", /^(?:export\s+)?(?:let|var)\s/m],
-    ["modulnivå samling som kan samle data (Map/Set/tom liste/tomt objekt)", /^(?:export\s+)?const\s+\w+(?:\s*:[^=]+)?\s*=\s*(?:new\s+(?:Map|Set)\b|\[\s*\]|\{\s*\})/m]
+    ["modulnivå samling som kan samle data (Map/Set/tom liste/tomt objekt)", /^(?:export\s+)?const\s+\w+(?:\s*:[^=]+)?\s*=\s*(?:new\s+(?:Map|Set)\b|\[\s*\]|\{\s*\})/m],
+    // Fiks-runde 1 (A-M2/B-L1): `as const` er kun typenivå. En eksportert liste/et eksportert objekt som ikke går gjennom Object.freeze/deepFreeze er delt, muterbar sikkerhetstilstand.
+    ["eksportert array/objekt uten Object.freeze (delt, muterbar tilstand)", /^export\s+const\s+\w+(?:\s*:[^=]+)?\s*=\s*[[{]/m]
   ];
 
   it.each(FORBIDDEN_CODE.map((f) => [f[0], f[1]] as const))("pakkekoden bruker ikke: %s", (_label, pattern) => {
@@ -184,7 +186,13 @@ describe("K7(c): strukturell vakt - ren pakke uten DB/fil/nettverk, uten nøkkel
       ["fil og lagring", "await readFile(path);"],
       ["modulnivå muterbar tilstand (let/var)", "let counter = 0;"],
       ["modulnivå samling som kan samle data (Map/Set/tom liste/tomt objekt)", "const seen = new Map<string, string>();"],
-      ["modulnivå samling som kan samle data (Map/Set/tom liste/tomt objekt)", "export const log = [];"]
+      ["modulnivå samling som kan samle data (Map/Set/tom liste/tomt objekt)", "export const log = [];"],
+      ["eksportert array/objekt uten Object.freeze (delt, muterbar tilstand)", 'export const NAMES = ["a", "b"] as const;'],
+      ["eksportert array/objekt uten Object.freeze (delt, muterbar tilstand)", 'export const NAMES: readonly string[] = ["a", "b"];'],
+      ["eksportert array/objekt uten Object.freeze (delt, muterbar tilstand)", 'export const MORE = [...NAMES, "c"] as const;'],
+      ["eksportert array/objekt uten Object.freeze (delt, muterbar tilstand)", "export const TABLE = { a: 1 };"],
+      ["eksportert array/objekt uten Object.freeze (delt, muterbar tilstand)", 'export const TABLE: Readonly<Record<string, number>> = {\n  a: 1\n};'],
+      ["eksportert array/objekt uten Object.freeze (delt, muterbar tilstand)", 'export const SPLIT =\n  ["a", "b"] as const;']
     ];
     for (const [label, code] of bad) {
       const pattern = FORBIDDEN_CODE.find(([name]) => name === label)?.[1] as RegExp;
@@ -199,7 +207,12 @@ describe("K7(c): strukturell vakt - ren pakke uten DB/fil/nettverk, uten nøkkel
       "const proofs = new WeakSet<object>();",
       "function f() { const local = new Map<string, number>(); return local; }",
       "const d = new Date(ms).toISOString();",
-      "const p = Date.parse(value);"
+      "const p = Date.parse(value);",
+      'export const FROZEN = Object.freeze(["a", "b"] as const);',
+      'export const MORE_FROZEN = Object.freeze([...FROZEN, "c"] as const);',
+      "export const TABLE_FROZEN: Readonly<Record<string, number>> = deepFreeze({ a: 1 });",
+      "export const SCHEMA = z.object({ a: z.string() }).strict();",
+      'const internalList = ["a", "b"] as const;'
     ];
     for (const code of harmless) {
       for (const [label, pattern] of FORBIDDEN_CODE) {

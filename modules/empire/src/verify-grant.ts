@@ -31,17 +31,20 @@ import { TierInputsSchema, TierSchema, computeEffectiveTier, maxTier, tierRank, 
  * (uansett grunn) brenner aldri et grant. Alle porter feiler lukket. Funksjonen kaster aldri: enhver feil er en avvisning (`ok: false`).
  */
 
-/** Hva et navigasjonsbevis IKKE dekker (maskinlesbart, så en bruker av beviset ikke kan «glemme» det). */
-export const NAVIGATION_PROOF_EXCLUSIONS = [
+/**
+ * Hva et navigasjonsbevis IKKE dekker (maskinlesbart, så en bruker av beviset ikke kan «glemme» det). FROSSET (fiks-runde 1, A-M2): beviset deler denne listen
+ * (`proof.does_not_cover`), så en ufrosset liste ville latt en mottaker av ett bevis endre feltet for ALLE bevis.
+ */
+export const NAVIGATION_PROOF_EXCLUSIONS = Object.freeze([
   "tool_or_db_authorization",
   "class_d_action",
   "finance_restricted_capability",
   "higher_tier_entity",
   "cross_empire"
-] as const;
+] as const);
 export type NavigationProofExclusion = (typeof NAVIGATION_PROOF_EXCLUSIONS)[number];
 
-export const VERIFY_DENY_REASONS = [
+export const VERIFY_DENY_REASONS = Object.freeze([
   "invalid_context",
   "malformed_grant",
   "invalid_signature",
@@ -76,7 +79,7 @@ export const VERIFY_DENY_REASONS = [
   "grant_replayed",
   "invalid_proof",
   "internal_error"
-] as const;
+] as const);
 export type VerifyDenyReason = (typeof VERIFY_DENY_REASONS)[number];
 
 /**
@@ -91,7 +94,7 @@ export interface GrantVerifier {
   verifyPossession(input: { readonly device_key_id: string; readonly signing_bytes: Uint8Array; readonly signature: string }): boolean | Promise<boolean>;
 }
 
-export const ENTITY_LIFECYCLES = ["active", "suspended", "removed"] as const;
+export const ENTITY_LIFECYCLES = Object.freeze(["active", "suspended", "removed"] as const);
 export type EntityLifecycle = (typeof ENTITY_LIFECYCLES)[number];
 
 /**

@@ -40,13 +40,14 @@ export const AGGREGATE_CACHE_DEFAULT_MAX_ENTRIES = 10_000;
 /** Hvor langt frem i tid en `as_of` (og en lagringstid fra en annen prosess) kan ligge mot klokken. */
 export const AGGREGATE_CACHE_CLOCK_SKEW_MS = 5_000;
 
-export const AGGREGATE_VIEW_EXCLUSIONS = [
+/** FROSSET (fiks-runde 1, A-M2/B-L1): visningen deler denne listen (`view.does_not_serve`), så den må være uforanderlig fra første stund. */
+export const AGGREGATE_VIEW_EXCLUSIONS = Object.freeze([
   "memory_recall",
   "retrieval_source",
   "expert_acquisition",
   "authority_or_source_of_truth",
   "tool_or_db_authorization"
-] as const;
+] as const);
 export type AggregateViewExclusion = (typeof AGGREGATE_VIEW_EXCLUSIONS)[number];
 
 export class AggregateCacheError extends Error {
@@ -235,7 +236,7 @@ const InvalidationEventSchema = z.union([
 ]);
 export type CacheInvalidationEvent = z.infer<typeof InvalidationEventSchema>;
 
-export const CACHE_INVALIDATION_TRIGGERS = [...EPOCH_EVENT_TYPES, "source_version_changed", "grant_scope_changed"] as const;
+export const CACHE_INVALIDATION_TRIGGERS = Object.freeze([...EPOCH_EVENT_TYPES, "source_version_changed", "grant_scope_changed"] as const);
 export type CacheInvalidationTrigger = (typeof CACHE_INVALIDATION_TRIGGERS)[number];
 
 export type CachePurgeScope = PurgeSelector["kind"] | "none";
@@ -298,7 +299,7 @@ function selectorFor(event: CacheInvalidationEvent): PurgeSelector | undefined {
   }
 }
 
-export const AGGREGATE_DENY_REASONS = [
+export const AGGREGATE_DENY_REASONS = Object.freeze([
   "invalid_request",
   "unknown_metric",
   "invalid_contribution",
@@ -308,7 +309,7 @@ export const AGGREGATE_DENY_REASONS = [
   "access_source_unavailable",
   "access_source_invalid",
   "internal_error"
-] as const;
+] as const);
 export type AggregateDenyReason = VerifyDenyReason | (typeof AGGREGATE_DENY_REASONS)[number];
 
 export type AggregateDenied = {

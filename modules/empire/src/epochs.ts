@@ -19,7 +19,8 @@ import { EpochNumberSchema, IdentifierSchema } from "./identifiers.ts";
  * rapporterer, og restricted finans er kun en merking (navigasjon kan fortsette, restricted kapabilitet krever step-up).
  */
 
-export const EPOCH_NAMES = ["membership_epoch", "policy_epoch", "tier_epoch", "empire_epoch"] as const;
+/** Frosset (fiks-runde 1, A-M2): `as const` er kun typenivå, og verifikasjonen itererer denne listen kjøretid, så en muterbar eksport ville vært delt, muterbar sikkerhetstilstand. */
+export const EPOCH_NAMES = Object.freeze(["membership_epoch", "policy_epoch", "tier_epoch", "empire_epoch"] as const);
 export type EpochName = (typeof EPOCH_NAMES)[number];
 export type Epochs = { readonly [Name in EpochName]: number };
 
@@ -57,7 +58,7 @@ export class EpochStateError extends Error {
   }
 }
 
-export const EPOCH_EVENT_TYPES = [
+export const EPOCH_EVENT_TYPES = Object.freeze([
   "membership_changed",
   "entity_suspended",
   "entity_removed",
@@ -70,7 +71,7 @@ export const EPOCH_EVENT_TYPES = [
   "session_revoked",
   "risk_escalated",
   "finance_restricted"
-] as const;
+] as const);
 export type EpochEventType = (typeof EPOCH_EVENT_TYPES)[number];
 
 export const EpochEventSchema = z.discriminatedUnion("type", [

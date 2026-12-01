@@ -17,7 +17,7 @@ import { z } from "zod";
  * FORESLÅTT standard (se D-forslaget i runbooken) som MC-laget (HF3) kan utvide gjennom en bevisst, revidert endring - aldri ved kjøring.
  */
 
-export const TIERS = ["T1", "T2", "T3", "T4"] as const;
+export const TIERS = Object.freeze(["T1", "T2", "T3", "T4"] as const);
 export type Tier = (typeof TIERS)[number];
 export const TierSchema = z.enum(TIERS);
 
@@ -48,7 +48,7 @@ export function maxTier(first: Tier, ...rest: readonly Tier[]): Tier {
 }
 
 /** Ressurser entiteten har tilkoblet/aktivert. Navn etter RISIKOKARAKTER, ikke leverandør (en postkasse eller et repo er `business_app`). */
-export const RESOURCE_KINDS = [
+export const RESOURCE_KINDS = Object.freeze([
   "business_app",
   "production_system",
   "financial_read",
@@ -60,11 +60,11 @@ export const RESOURCE_KINDS = [
   "root_cloud_ownership",
   "recovery_root",
   "ownership_control"
-] as const;
+] as const);
 export type ResourceKind = (typeof RESOURCE_KINDS)[number];
 export const ResourceKindSchema = z.enum(RESOURCE_KINDS);
 
-export const DATA_CLASSES = [
+export const DATA_CLASSES = Object.freeze([
   "public",
   "internal",
   "customer_data",
@@ -76,23 +76,23 @@ export const DATA_CLASSES = [
   "high_sensitivity",
   "payroll_data",
   "security_critical"
-] as const;
+] as const);
 export type DataClass = (typeof DATA_CLASSES)[number];
 export const DataClassSchema = z.enum(DATA_CLASSES);
 
-export const REGULATORY_FLAGS = [
+export const REGULATORY_FLAGS = Object.freeze([
   "financial_regulated",
   "health_regulated",
   "special_category_personal_data",
   "classified_or_public_sector",
   "critical_infrastructure",
   "regulated_other"
-] as const;
+] as const);
 export type RegulatoryFlag = (typeof REGULATORY_FLAGS)[number];
 export const RegulatoryFlagSchema = z.enum(REGULATORY_FLAGS);
 
 /** Høyeste capability-klasse (A-D, SECURITY_MODEL §3) entiteten har aktivert, eller `none` uten kapabiliteter. */
-export const AUTHORITY_CLASSES = ["none", "A", "B", "C", "D"] as const;
+export const AUTHORITY_CLASSES = Object.freeze(["none", "A", "B", "C", "D"] as const);
 export type AuthorityClass = (typeof AUTHORITY_CLASSES)[number];
 export const AuthorityClassSchema = z.union([z.literal("none"), CapabilityClassSchema]);
 
