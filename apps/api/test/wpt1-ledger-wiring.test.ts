@@ -26,11 +26,13 @@ describe("main.ts: konfigurasjon, rute og jobb", () => {
     expect(parse - digestGuard).toBeLessThan(900);
   });
 
-  it("rute-deps settes KUN når flagget er på (betinget spread, ellers er `toolLedger` helt fraværende), og main.ts bygger ALDRI en egen eier-port for dem (`ownerGate` finnes fortsatt kun én gang)", () => {
+  it("rute-deps settes KUN når flagget er på (betinget spread, ellers er `toolLedger` helt fraværende), og main.ts bygger ALDRI en egen eier-port for dem (`ownerGate` er alltid `ownerPredicate(ownerAuthority)`: server-rutene + OIDC-koblingene fra WP-MC1a, ingen tredje)", () => {
     expect(MAIN).toMatch(/\.\.\.\(toolLedgerConfig\.enabled \? \{ toolLedger: \{ pool, gateway: toolGateway \} \} : \{\}\),/);
     expect([...MAIN.matchAll(/toolLedger:/g)]).toHaveLength(1);
-    expect(MAIN.match(/\bownerGate\s*:/g)).toHaveLength(1);
-    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(1);
+    // WP-MC1a: to forbrukere av det SAMME predikatet (se `e1-review-m3-owner-gate`); ledger-rutene bruker server-portens `ownerGate`, aldri en egen.
+    expect(MAIN.match(/\bownerGate\s*:/g)).toHaveLength(2);
+    expect([...MAIN.matchAll(/\bownerGate\s*:\s*([^,\n]+)/g)].map((m) => m[1]!.trim())).toEqual(["ownerPredicate(ownerAuthority)", "ownerPredicate(ownerAuthority)"]);
+    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(2);
   });
 
   it("den daglige jobben er registrert KUN inne i `if (toolLedgerConfig.enabled)`, via failOnSweepFailures med samleren sendt inn, og med eget jobbnavn", () => {
