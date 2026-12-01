@@ -190,6 +190,25 @@ describe("B: status, seed (tørrkjøring som standard), liste", () => {
     const audit = await cli(["audit", "prod.cloudflare-api-token", "--limit", "5"]);
     expect(audit.out).toMatch(/registered .* person:person-owner-1 \(platform_cli\) \| task platform_cli:seed/);
   });
+
+  it("en ukjent id i feilmeldingen gjengis REDIGERT og kuttet (skann foerst, en linje, kutt sist) for show/update/mark-migrated: aldri et token (heller ikke en kuttet rest), aldri kontrolltegn, aldri over 80 tegn", async () => {
+    const token = ["gh", "p_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
+    const hostile = `prod.${"x".repeat(50)} ${token} ${"y".repeat(40)}`;
+    for (const args of [["show", hostile], ["mark-migrated", hostile], ["update", hostile, "--purpose", "Ny beskrivelse"]]) {
+      const r = await cli(args);
+      const label = args[0] as string;
+      expect(r.code, label).toBe(3);
+      expect(r.err, label).toMatch(/^finnes ikke: prod\.x+/);
+      expect(r.err, label).not.toContain(token.slice(0, 20)); // en rå .slice(0, 80) ville latt de første ~24 tegnene av tokenet stå igjen
+      expect(r.err, label).not.toContain("\n");
+      expect(r.err.length, label).toBeLessThanOrEqual("finnes ikke: ".length + 80);
+    }
+    const control = await cli(["show", "prod.a\u0007b\u001b[31mc"]);
+    expect(control.code).toBe(3);
+    // eslint-disable-next-line no-control-regex -- testen beviser nettopp at kontrolltegn er borte
+    expect(control.err).not.toMatch(/[\u0000-\u001f\u007f]/);
+    expect(control.err).toContain("finnes ikke: prod.a");
+  });
 });
 
 describe("C: flytting og rotasjon (vault_verified, owner_confirmed, special)", () => {

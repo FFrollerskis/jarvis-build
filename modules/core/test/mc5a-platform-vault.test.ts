@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  PlatformRegistryError, PlatformVault, reconcileRegistryWithVault, type PlatformActorInput, type PlatformEnvironment, type PlatformSecretEntry, type PlatformSecretListResult, type PlatformSecretLocator,
+  PLATFORM_DENIAL_REASONS, PlatformRegistryError, PlatformVault, reconcileRegistryWithVault, type PlatformActorInput, type PlatformEnvironment, type PlatformSecretEntry, type PlatformSecretListResult, type PlatformSecretLocator,
   type PlatformSecretInspectResult, type PlatformSecretProvider, type PlatformSecretReadResult, type PlatformVaultRegistry, type VaultPresence
 } from "../src/platform-secrets/index.ts";
 
@@ -101,6 +101,10 @@ describe("B: hver nektelse skjer FOER vaulten spoerres, og revideres med en fast
       expect(calls.denials).toEqual([["prod.dns-token", extra.service ?? "platform-plane", reason]]);
     });
   }
+
+  it("fasadens nektelsesgrunner er NOYAKTIG registerets lukkede revisjonsliste (grunnene over + not_available fra bruksregistreringen): ingen fritekst, ingen ubrukt grunn", () => {
+    expect([...new Set([...cases.map(([, , reason]) => reason), "not_available"])].sort()).toEqual([...PLATFORM_DENIAL_REASONS].sort());
+  });
 
   it("ugyldig tjenestenavn og ugyldig aktoer nektes uten aa spoerre registeret eller vaulten (ingenting kan revideres uten gyldig merking)", async () => {
     const { vault, calls } = rig({});

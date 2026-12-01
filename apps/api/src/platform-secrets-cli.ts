@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import {
   PLATFORM_CATEGORIES, PLATFORM_ENVIRONMENTS, PLATFORM_ROTATION_REASONS, PLATFORM_SEED_OWNER_CHECKLIST, PLATFORM_STATUSES, PlatformRegistryError, RETIRE_REASONS, applyPlatformSeed, assessRotation, planPlatformSeed,
-  registrationDifferences, registrationFromEntry, validateRegistration,
+  redactForLog, registrationDifferences, registrationFromEntry, validateRegistration,
   type MetadataField, type MetadataPatch, type PlatformActorInput, type PlatformEnvironment, type PlatformSecretEntry, type RegistryFilter, type RetireReason
 } from "@jarvis/core";
 import type { EnvLike } from "./platform-vault-wiring.ts";
@@ -268,7 +268,7 @@ const COMMANDS: Record<string, CommandSpec> = {
       const id = c.parsed.positional[0] as string;
       const entry = await c.rt.registry.get(id);
       if (entry === null) {
-        c.io.err(`finnes ikke: ${id.length > 80 ? id.slice(0, 80) : id}`);
+        c.io.err(`finnes ikke: ${redactForLog(id, 80)}`);
         return EXIT.refused;
       }
       const [policy, trail] = await Promise.all([c.rt.registry.getRotationPolicy(), c.rt.registry.auditTrail(id, 10)]);
@@ -382,7 +382,7 @@ const COMMANDS: Record<string, CommandSpec> = {
       const expected = flag(c, "expected-version") === undefined ? undefined : parseInteger("expected-version", flag(c, "expected-version") as string, 1, 1_000_000);
       const entry = await c.rt.registry.get(id);
       if (entry === null) {
-        c.io.err(`finnes ikke: ${id.length > 80 ? id.slice(0, 80) : id}`);
+        c.io.err(`finnes ikke: ${redactForLog(id, 80)}`);
         return EXIT.refused;
       }
       const v = validateRegistration({ ...registrationFromEntry(entry), ...patch }, { now: c.deps.now() });
@@ -409,7 +409,7 @@ const COMMANDS: Record<string, CommandSpec> = {
       const id = c.parsed.positional[0] as string;
       const entry = await c.rt.registry.get(id);
       if (entry === null) {
-        c.io.err(`finnes ikke: ${id.length > 80 ? id.slice(0, 80) : id}`);
+        c.io.err(`finnes ikke: ${redactForLog(id, 80)}`);
         return EXIT.refused;
       }
       const rotatedAt = flag(c, "rotated-at") === undefined ? c.deps.now() : parseDate("rotated-at", flag(c, "rotated-at") as string);

@@ -9,7 +9,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { ensurePlatformRole } from "../src/services/platform-role.ts";
 import {
   PLATFORM_AUDIT_EVENTS, PLATFORM_AUDIT_FIELDS, PLATFORM_BREAK_GLASS_POLICIES, PLATFORM_CATEGORIES, PLATFORM_ENVIRONMENTS, PLATFORM_OWNER_ROLES, PLATFORM_RISK_CLASSES, PLATFORM_ROTATION_POLICIES,
-  PLATFORM_ROTATION_REASONS, PLATFORM_STATUSES, PLATFORM_STORAGES, PlatformRegistryError, PlatformSecretRegistry, validateRegistration, type PlatformSecretEntry
+  PLATFORM_DENIAL_REASONS, PLATFORM_ROTATION_REASONS, PLATFORM_STATUSES, PLATFORM_STORAGES, PlatformRegistryError, PlatformSecretRegistry, REASON_CODE_RE, validateRegistration, type PlatformSecretEntry
 } from "../src/platform-secrets/index.ts";
 
 /**
@@ -405,6 +405,28 @@ describe("recordUse / recordDenied: bruk er revidert, men coalesced", () => {
     const orphan = (await admin.query("SELECT platform_secret_id, reason_code, service FROM platform_secret_audit WHERE event_type = 'use_denied' AND reason_code = 'unknown_secret'")).rows;
     expect(orphan).toEqual([{ platform_secret_id: null, reason_code: "unknown_secret", service: "worker" }]);
     expect(await code(registry.recordDenied(p.platform_secret_id, "Bad Service", "x", SYSTEM))).toBe("validation_failed");
+  });
+
+  it("nektelsesgrunnen er en LUKKET liste (ingen fritekst i revisjonen): alle listede grunner revideres, alt annet - ogsaa et velformet kodenavn - er validation_failed og skriver ingenting", async () => {
+    const p = (await registry.register(input({ platform_secret_id: "prod.use-c", vault_key: "USE_C" }), OWNER)).entry;
+    expect([...PLATFORM_DENIAL_REASONS].sort()).toEqual(["environment_mismatch", "not_available", "not_in_vault", "not_migrated", "no_vault_reference", "retired", "service_not_allowed", "unknown_secret"].sort());
+    for (const reason of PLATFORM_DENIAL_REASONS) {
+      expect(REASON_CODE_RE.test(reason), `${reason} er et gyldig revisjonsmoenster (SQL-CHECK)`).toBe(true);
+      await registry.recordDenied(p.platform_secret_id, "platform-plane", reason, SYSTEM);
+    }
+    expect((await auditRows(p.platform_secret_id)).filter((r) => r.event_type === "use_denied").map((r) => r.reason_code).sort()).toEqual([...PLATFORM_DENIAL_REASONS].sort());
+    const before = Number(((await admin.query("SELECT count(*) AS n FROM platform_secret_audit")).rows[0] as { n: string }).n);
+    for (const bad of ["some_other_reason", "invalid_service", "invalid_actor", "x", "UNKNOWN_SECRET", "unknown_secret ", "", "see: dokument", "hunter2=abc"]) {
+      let problems: unknown;
+      try {
+        await registry.recordDenied(p.platform_secret_id, "platform-plane", bad, SYSTEM);
+      } catch (e) {
+        problems = e instanceof PlatformRegistryError ? { code: e.code, problems: e.problems } : "OTHER";
+      }
+      expect(problems, `«${bad}»`).toEqual({ code: "validation_failed", problems: [{ field: "reason_code", code: "invalid_enum" }] });
+    }
+    expect(Number(((await admin.query("SELECT count(*) AS n FROM platform_secret_audit")).rows[0] as { n: string }).n)).toBe(before);
+    expect(await code(registry.recordDenied(p.platform_secret_id, "platform-plane", undefined as never, SYSTEM))).toBe("validation_failed");
   });
 });
 
