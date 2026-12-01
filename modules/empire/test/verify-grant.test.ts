@@ -37,9 +37,9 @@ import {
   activeEntity,
   issueGrant,
   makeWorld,
+  payloadOf,
   presenterFor,
-  verifyWith,
-  type World
+  verifyWith
 } from "./support/grant-fixtures.ts";
 
 function expectOk(result: EmpireGrantVerification): NavigationProof {
@@ -157,8 +157,17 @@ describe("K4: struktur og kontekst (avvises før noen port brukes)", () => {
     const world = makeWorld();
     const grant = issueGrant(world);
     expectDenied(await verifyWith(world, { ...grant, tenant_id: "t1" }), "malformed_grant");
-    const { jti: _jti, ...withoutJti } = grant;
+    const withoutJti: Record<string, unknown> = { ...grant };
+    delete withoutJti["jti"];
     expectDenied(await verifyWith(world, withoutJti), "malformed_grant");
+  });
+
+  it("direkte kall uten kontekst eller med en kontekst som ikke er et objekt gir invalid_context (aldri et kast)", async () => {
+    const grant = issueGrant(makeWorld());
+    for (const ctx of [undefined, null, 7, "ctx", [], {}]) {
+      const result = await verifyEmpireGrant(grant, ctx as never);
+      expectDenied(result, "invalid_context");
+    }
   });
 
   it("verifikasjonen kaster aldri: fiendtlige innganger (kastende getter/proxy) gir en avvisning", async () => {
@@ -213,7 +222,7 @@ describe("K4: kanonisk entitetssett og entity_set_hash", () => {
     const world = makeWorld();
     const base = issueGrant(world);
     const reversed = [...base.entities].reverse();
-    const { signature: _s, ...payload } = base;
+    const payload = payloadOf(base);
     const unsorted = { ...payload, entities: reversed };
     const signed = { ...unsorted, signature: world.keys.signGrantBytes(empireGrantSigningBytes(unsorted)) };
     expectDenied(await verifyWith(world, signed), "entities_not_canonical");
@@ -222,8 +231,8 @@ describe("K4: kanonisk entitetssett og entity_set_hash", () => {
   it("duplikat i entitetslisten avvises", async () => {
     const world = makeWorld();
     const base = issueGrant(world);
-    const { signature: _s, ...payload } = base;
-    const dup = { ...payload, entities: [base.entities[0], base.entities[0]] as never };
+    const payload = payloadOf(base);
+    const dup ={ ...payload, entities: [base.entities[0], base.entities[0]] as never };
     const signed = { ...dup, signature: world.keys.signGrantBytes(empireGrantSigningBytes(dup)) };
     expectDenied(await verifyWith(world, signed), "entities_not_canonical");
   });
@@ -231,8 +240,8 @@ describe("K4: kanonisk entitetssett og entity_set_hash", () => {
   it("entity_set_hash må stemme med det oppgitte settet (stille utvidelse/forvirring avvises), selv med gyldig signatur", async () => {
     const world = makeWorld();
     const base = issueGrant(world);
-    const { signature: _s, ...payload } = base;
-    const widened = { ...payload, entities: [...base.entities, { entity_id: ENTITY_C, role: "owner" }] };
+    const payload = payloadOf(base);
+    const widened ={ ...payload, entities: [...base.entities, { entity_id: ENTITY_C, role: "owner" }] };
     // Hashen er fra det opprinnelige settet - en utsteder som «utvider» uten ny hash avvises.
     const signedWidened = { ...widened, signature: world.keys.signGrantBytes(empireGrantSigningBytes(widened)) };
     expectDenied(await verifyWith(world, signedWidened), "entity_set_hash_mismatch");
@@ -802,7 +811,8 @@ describe("K4: Navigasjonsbevis er aldri verktøyautorisasjon alene (dokumentert 
   it("TTL-taket er uavhengig av hva utsteder sier: alle grants som godtas har levetid <= 5 min (egenskap over tilfeldige TTL-er)", async () => {
     const world = makeWorld();
     for (const ttl of [1, 1_000, 60_000, 299_999, 300_000, 300_001, 600_000, 900_000]) {
-      const issued = NOW_MS - 500;
+      // Utstedt NÅ: også en TTL på 1 ms er da ikke utløpt ved verifikasjon (ellers ville `expired` maskert det som testes).
+      const issued = NOW_MS;
       const grant = issueGrant(world, { issued_at: instantFromMs(issued), expires_at: instantFromMs(issued + ttl) });
       const result = await verifyWith(world, grant);
       if (ttl <= EMPIRE_GRANT_MAX_TTL_MS) {

@@ -21,7 +21,7 @@ import {
   type EmpireGrant,
   type EmpireGrantPayload
 } from "../src/index.ts";
-import { ENTITY_A, ENTITY_B, NOW_MS, issueGrant, makeWorld } from "./support/grant-fixtures.ts";
+import { ENTITY_A, ENTITY_B, NOW_MS, issueGrant, makeWorld, payloadOf } from "./support/grant-fixtures.ts";
 
 const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 
@@ -68,7 +68,7 @@ describe("K3: EmpireGrant-kontrakten er egen og .strict()", () => {
     const grant = validGrant();
     expect(EmpireGrantSchema.safeParse({ ...grant, tenant_id: "t" }).success).toBe(false);
     expect(EmpireGrantSchema.safeParse({ ...grant, entities: [{ ...grant.entities[0], extra: 1 }] }).success).toBe(false);
-    const { signature: _signature, ...payload } = grant;
+    const payload = payloadOf(grant);
     expect(EmpireGrantPayloadSchema.safeParse(payload).success).toBe(true);
     expect(EmpireGrantPayloadSchema.safeParse({ ...payload, signature: grant.signature }).success).toBe(false);
   });
@@ -186,11 +186,6 @@ describe("K3: entity_set_hash (kanonisk hash over sortert entitetssett + roller)
 });
 
 describe("K3: signeringsbytes (hva signaturen binder)", () => {
-  function payloadOf(grant: EmpireGrant): EmpireGrantPayload {
-    const { signature: _signature, ...payload } = grant;
-    return payload;
-  }
-
   it("er deterministiske, domeneseparerte og uavhengige av nøkkelrekkefølge og av signaturfeltet", () => {
     const grant = validGrant();
     const payload = payloadOf(grant);

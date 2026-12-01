@@ -141,6 +141,13 @@ export interface GrantOverrides extends Partial<Omit<EmpireGrantPayload, "entiti
   entities?: readonly EntityGrantEntry[];
 }
 
+/** Nyttelasten uten signaturfeltet (uten en ubrukt destrukturering, som lint avviser). */
+export function payloadOf(grant: EmpireGrant): EmpireGrantPayload {
+  const copy: Record<string, unknown> = { ...grant };
+  delete copy["signature"];
+  return copy as unknown as EmpireGrantPayload;
+}
+
 /** Bygger og SIGNERER et gyldig grant mot dagens epoker i `world.book` (overstyringer etter signering lages ved å spre over resultatet). */
 export function issueGrant(world: World, overrides: GrantOverrides = {}): EmpireGrant {
   const entities = (overrides.entities ?? [
@@ -217,13 +224,28 @@ export interface VerifyOptions {
   ctx?: Partial<VerifyEmpireGrantContext>;
 }
 
+/**
+ * `presenterFor` leser felt av grantet og signerer bytes over dem. For søppel- og fiendtlige innganger (ikke et grant: `undefined`, en proxy som kaster, en sirkulær struktur)
+ * kaster det i fixturen, ikke i koden som testes: da bygges en GYLDIG presenter med et bevis som ikke binder noe, slik at det er `verifyEmpireGrant` som avviser grantet.
+ */
+function presenterForUnknown(world: World, grant: unknown, overrides: PresenterOverrides): VerifyEmpireGrantContext["presenter"] {
+  try {
+    return presenterFor(world, (grant ?? {}) as EmpireGrant, overrides);
+  } catch {
+    return {
+      session_id: overrides.session_id ?? SESSION,
+      device_key_id: overrides.device_key_id ?? DEVICE,
+      proof: { signature: `${"A".repeat(85)}A==`, presented_at: instantFromMs(overrides.presented_at_ms ?? NOW_MS) }
+    };
+  }
+}
+
 export function verifyWith(world: World, grant: unknown, options: VerifyOptions = {}): Promise<EmpireGrantVerification> {
-  const presenterSource = (grant ?? {}) as EmpireGrant;
   const ctx: VerifyEmpireGrantContext = {
     now_ms: options.now_ms ?? NOW_MS,
     ...(options.clock_skew_ms !== undefined ? { clock_skew_ms: options.clock_skew_ms } : {}),
     ...(options.min_auth_strength !== undefined ? { min_auth_strength: options.min_auth_strength } : {}),
-    presenter: presenterFor(world, presenterSource, options.presenter),
+    presenter: presenterForUnknown(world, grant, options.presenter ?? {}),
     verifier: world.verifier,
     epochs: world.book,
     entities: world.entities,
