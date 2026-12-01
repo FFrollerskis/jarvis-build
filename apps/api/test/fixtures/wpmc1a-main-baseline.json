@@ -1,0 +1,293 @@
+{
+  "recorded_from": "origin/main",
+  "main_commit": "033f877886cc08d547ccc4d4c0ab80f06e92f5c6",
+  "note": "Opptak av apps/api/src/server.ts fra main (uten deps.oidc: main har ingen OIDC-ruter). Gjenskapes med differensialtestens fremgangsmåte; se wpmc1a-flag-off-differential.test.ts.",
+  "single": {
+    "get /auth/oidc/start": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    },
+    "get /auth/oidc/start med redirect_uri": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    },
+    "head /auth/oidc/start": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": ""
+    },
+    "post /auth/oidc/start": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    },
+    "get /auth/oidc/callback uten parametre": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    },
+    "get /auth/oidc/callback med code og state": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    },
+    "get /auth/oidc/": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    },
+    "get /auth/oidc/annet/dypt": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    },
+    "get /auth/oidc (uten skråstrek)": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    },
+    "post /owner/identity-links med eier-grant": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    },
+    "post /owner/identity-links uten kropp": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    },
+    "get /owner/identity-links": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    },
+    "post /owner/business-tenants (dormant i main)": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    },
+    "post /devices/challenge uten enhetstjeneste": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    },
+    "get /ukjent": {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+    }
+  },
+  "limits": {
+    "6 x get /auth/oidc/start": [
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      }
+    ],
+    "6 x get /auth/oidc/callback": [
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      }
+    ],
+    "6 x post /devices/challenge (eksisterende streng rute)": [
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 429,
+        "headers": {
+          "content-type": "application/json",
+          "retry-after": "<n>"
+        },
+        "body": "{\"error\":\"rate_limited\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 429,
+        "headers": {
+          "content-type": "application/json",
+          "retry-after": "<n>"
+        },
+        "body": "{\"error\":\"rate_limited\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 429,
+        "headers": {
+          "content-type": "application/json",
+          "retry-after": "<n>"
+        },
+        "body": "{\"error\":\"rate_limited\",\"request_id\":\"<rid>\"}"
+      }
+    ],
+    "6 x get /ukjent": [
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      },
+      {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"not_found\",\"request_id\":\"<rid>\"}"
+      }
+    ]
+  }
+}
