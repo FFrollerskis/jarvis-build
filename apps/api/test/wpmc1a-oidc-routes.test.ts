@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
+import { subjectRef } from "@jarvis/core";
 import { FakeIdp } from "../../../packages/provider-adapters/test/support/fake-idp.ts";
 import { signJws, unsignedNoneToken } from "../../../packages/provider-adapters/test/support/jose-test.ts";
 import { P_BIZ, P_MEMBER, P_OUTSIDER, P_OWNER, T_BIZ, T_LOGIN, T_OWNER, startMc1aDb, type Mc1aDb } from "../../../modules/core/test/support/mc1a-db.ts";
@@ -487,8 +488,22 @@ describe("POST /owner/identity-links: grant + eier + signert økt + typet bekref
     const links = await count("identity_provider_links");
     const res = await postLinks(base({ grant_token: "owner-active" }));
     expect(res.status).toBe(200);
-    expect(res.body["data"]).toEqual({ issuer: idp.issuer, target_person: P_OWNER, subject: T, tenant_id: T_OWNER, confirm_phrase: `LINK ${P_OWNER}`, requires_step_up: true });
+    expect(res.body["data"]).toEqual({ issuer: idp.issuer, target_person: P_OWNER, subject: T, subject_ref: subjectRef(idp.issuer, T), tenant_id: T_OWNER, confirm_phrase: `LINK ${P_OWNER}`, requires_step_up: true });
     expect(await count("identity_provider_links")).toBe(links);
+  });
+
+  it("preview-svarets subject_ref er NØYAKTIG den hashen et faktisk, ukoblet innloggingsforsøk legger i revisjonen: eieren kan bekrefte at riktig IdP-identitet kobles", async () => {
+    resetIdp();
+    const stranger = "idp-sub-to-be-linked";
+    const mark = await auditMark();
+    expect((await login({ sub: stranger, acr: "phr", amr: ["hwk"] })).reply.status).toBe(403);
+    const unlinked = (await auditSince(mark, "oidc_login_unlinked"))[0]!;
+    const preview = await postLinks(base({ subject: stranger }));
+    expect(preview.status).toBe(200);
+    expect((preview.body["data"] as { subject_ref: string }).subject_ref).toBe((unlinked.payload as { subject_ref: string }).subject_ref);
+    // en annen subject gir en annen referanse (ingen kollisjon mellom forskjellige identiteter)
+    const other = await postLinks(base({ subject: `${stranger}-2` }));
+    expect((other.body["data"] as { subject_ref: string }).subject_ref).not.toBe((unlinked.payload as { subject_ref: string }).subject_ref);
   });
 
   it("STEP-UP: link fra active/passive/tale/Telegram -> 403 step_up_required (også med riktig bekreftelse); ingenting skrives", async () => {

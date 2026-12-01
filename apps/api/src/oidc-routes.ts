@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { IdentityContext } from "@jarvis/contracts";
-import type { IdentityProviderLinkService, OidcCallbackResult, OidcLoginService, OidcStartResult } from "@jarvis/core";
+import { subjectRef, type IdentityProviderLinkService, type OidcCallbackResult, type OidcLoginService, type OidcStartResult } from "@jarvis/core";
 import { ownerStepUpDenial } from "@jarvis/tool-gateway";
 
 /**
@@ -175,7 +175,8 @@ async function handleLinks(deps: OidcApiDeps, h: OidcRouteHelpers): Promise<void
     if (targetPerson === undefined || subject === undefined) return h.json(400, { error: "malformed_request", reason: "target_person_and_subject_required", request_id: requestId });
     const phrase = `LINK ${targetPerson}`;
     if (action === "preview") {
-      return h.json(200, { ok: true, data: { issuer: deps.issuer, target_person: targetPerson, subject, tenant_id: identity.tenant_id, confirm_phrase: phrase, requires_step_up: true } }, NO_STORE);
+      // `subject_ref` er samme hash som revisjonsradene `oidc_login_unlinked` bærer: eieren kan sammenligne den med et faktisk, ukoblet innloggingsforsøk FØR koblingen bekreftes (feil subject = feil person får tilgang).
+      return h.json(200, { ok: true, data: { issuer: deps.issuer, target_person: targetPerson, subject, subject_ref: subjectRef(deps.issuer, subject), tenant_id: identity.tenant_id, confirm_phrase: phrase, requires_step_up: true } }, NO_STORE);
     }
     const denial = ownerStepUpDenial(identity);
     if (denial !== undefined) return h.json(403, { error: "step_up_required", reason: denial, request_id: requestId });
