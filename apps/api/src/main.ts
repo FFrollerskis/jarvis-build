@@ -156,6 +156,7 @@ import { buildValueRuntimeFacts } from "./value-facts.ts";
 import { createValueMeasurementSource } from "./value-source.ts";
 import { ChatJobs, MAX_ACTIVE_JOBS, TasksDelegateTransport, tasksDelegateToolDefinitions } from "./chat-jobs.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
+import { buildOidcWiring } from "./oidc-wiring.ts";
 import { RunRateService, RunRateTransport, runRateToolDefinitions } from "./run-rate.ts";
 import { createControlCenterRegistry, ownerPredicate, registerControlCenters } from "./control-center/register.ts";
 import { CONTROL_FEATURE_FLAGS, controlCentersWithTools, flagOn } from "./control-center/shared.ts";
@@ -1576,6 +1577,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(situationSignals.visionSituationWindowDays !== null ? { signalSituationWindowDays: situationSignals.visionSituationWindowDays } : {})
   });
   visionControlRef.runtime = visionRuntime; // WP-G3b: fyller den late kilden til Syn-kortet (null uten JARVIS_VISION_ENABLED=on; da er kortet heller ikke koblet inn)
+  // WP-MC1a (HF3 MC-1a): OIDC-innlogging, api-only og DORMANT. Uten `JARVIS_OIDC=on` bygges ingenting (identisk med main); med ugyldig konfigurasjon stopper oppstarten (ingen halvferdig identitetskonfigurasjon). IdP kontaktes ikke ved oppstart, og ingen sesjoner utstedes (MC3).
+  const oidcWiring = buildOidcWiring({ env: process.env, pool, defaultAuditTenantId: owner.tenant_id, ownerGate: ownerPredicate(ownerAuthority), secrets: readSecretProvider });
+  if (oidcWiring.log) (oidcWiring.state === "on" ? console.log : console.error)(JSON.stringify(oidcWiring.log));
+  if (oidcWiring.state === "invalid_config") process.exit(1);
   const deps: ApiDeps = {
     // D-393 (JARVIS-026): `/health` svarer 503 når databasen ikke svarer (tidligere konstant «ok»).
     readiness: makeReadiness({ database: () => pool.query("SELECT 1") }),
@@ -1657,7 +1662,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         }
       : {}),
     // WP-G1 (D-463, UA-7): webhook-rutene finnes KUN med JARVIS_COMMS_WEBHOOKS og eier-rutene /comms/* KUN med JARVIS_COMMS_OUTBOUND=on (uten flaggene er `comms` ikke satt = 404, identisk med main).
-    ...(commsApiDeps ? { comms: commsApiDeps } : {})
+    ...(commsApiDeps ? { comms: commsApiDeps } : {}),
+    // WP-MC1a: OIDC-rutene finnes KUN med JARVIS_OIDC=on og gyldig konfigurasjon (ellers 404, identisk med main).
+    ...(oidcWiring.api !== null ? { oidc: oidcWiring.api } : {})
   };
   // D-416: lever ferdige bakgrunnsjobber tilbake til samtalen (nøyaktig én gang). Feil logges, stopper aldri prosessen.
   setInterval(
