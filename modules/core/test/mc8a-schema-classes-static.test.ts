@@ -717,7 +717,8 @@ describe("H: CLI (statisk modus) - `pnpm check:schema-classes --static`", () => 
     const r = run("--static");
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain("modus: static");
-    expect(r.stdout).toContain("GLOBAL=2 USER_OWNED=1 ORG_OWNED=173 PLATFORM=7 (sum 183)");
+    // 183 frosne tabeller + `event_consumer_cursors` (WP-DX1a, migrasjon 250, ORG_OWNED) = 184. Hver ny annotert tabell øker dette tallet bevisst (en pakke som legger til en tabell endrer også denne linjen).
+    expect(r.stdout).toContain("GLOBAL=2 USER_OWNED=1 ORG_OWNED=174 PLATFORM=7 (sum 184)");
     expect(r.stdout).toContain("schemaklassifisering OK");
   });
 

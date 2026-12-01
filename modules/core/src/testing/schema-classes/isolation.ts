@@ -328,6 +328,8 @@ export function fillerFor(type: string, name: string, seq: number): string | nul
   if (t === "uuid") return randomUUID();
   if (t === "tsvector") return "";
   if (t === "bytea") return "\\x00";
+  // WP-DX1a (migrasjon 250): `xid8` (transaksjons-ID, 64 bit) finnes på `events.tx_id` og `event_consumer_cursors.last_tx`. «0» er en gyldig verdi (ingen transaksjon har den); radsyntesen har ingen semantikk for den.
+  if (t === "xid8") return "0";
   return null;
 }
 
