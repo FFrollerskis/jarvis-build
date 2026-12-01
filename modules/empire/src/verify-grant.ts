@@ -17,6 +17,7 @@ import {
 } from "./grant.ts";
 import { Ed25519SignatureSchema, IdentifierSchema, compareStrings } from "./identifiers.ts";
 import { parseInstantMs } from "./instant.ts";
+import { callPort } from "./ports.ts";
 import type { ReplayGuard } from "./replay-guard.ts";
 import { TierInputsSchema, TierSchema, computeEffectiveTier, maxTier, tierRank, type Tier } from "./tiers.ts";
 
@@ -271,17 +272,6 @@ function normalizeContext(ctx: unknown): NormalizedContext | undefined {
     };
   } catch {
     return undefined;
-  }
-}
-
-type PortResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false };
-
-/** Kaller en port (synkron eller asynkron) og gjør kast OG avvist løfte til `ok: false`. */
-async function callPort<T>(call: () => T | Promise<T>): Promise<PortResult<T>> {
-  try {
-    return { ok: true, value: await call() };
-  } catch {
-    return { ok: false };
   }
 }
 

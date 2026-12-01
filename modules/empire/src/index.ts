@@ -12,3 +12,5 @@ export * from "./epochs.ts";
 export * from "./epoch-book.ts";
 export * from "./replay-guard.ts";
 export * from "./verify-grant.ts";
+export * from "./metrics.ts";
+export * from "./aggregate-cache.ts";
