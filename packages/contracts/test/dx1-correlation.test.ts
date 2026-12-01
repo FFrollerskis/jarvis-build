@@ -70,14 +70,12 @@ const FULL: CorrelationContext = {
 const identity: IdentityContext = { person_id: "person-1", tenant_id: "tenant-a", memory_space_id: "personal", session_id: "sess-1", device_id: "dev-1", channel: "web", auth_strength: "signed" };
 
 const ok = (v: unknown): boolean => CorrelationContextSchema.safeParse(v).success;
+const omit = (o: object, ...keys: string[]): Record<string, unknown> => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)));
 
 describe("CorrelationContextSchema: minimum og komplett", () => {
   it("minimum er trace_id + span_id + component_id + operation (og ingenting annet kreves)", () => {
     expect(ok(MIN)).toBe(true);
-    for (const key of Object.keys(MIN)) {
-      const { [key as keyof typeof MIN]: _drop, ...rest } = MIN;
-      expect(ok(rest), `uten ${key}`).toBe(false);
-    }
+    for (const key of Object.keys(MIN)) expect(ok(omit(MIN, key)), `uten ${key}`).toBe(false);
   });
 
   it("alle §25.2-feltene godtas samtidig", () => {
@@ -259,10 +257,7 @@ describe("buildCorrelationContext: scope fra serveren, aldri fra klienten", () =
   });
 
   it("manglende minimum i input gir en feil (trace_id, span_id, component_id, operation er påkrevd)", () => {
-    for (const key of Object.keys(MIN)) {
-      const { [key as keyof typeof MIN]: _drop, ...rest } = MIN;
-      expect(() => buildCorrelationContext(identity, rest), key).toThrow(CorrelationError);
-    }
+    for (const key of Object.keys(MIN)) expect(() => buildCorrelationContext(identity, omit(MIN, key)), key).toThrow(CorrelationError);
   });
 
   it("endrer ikke input eller identitet", () => {
