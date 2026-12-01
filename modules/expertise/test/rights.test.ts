@@ -144,8 +144,10 @@ describe("K6: evaluateSourceRights er fail-closed", () => {
     expect(evaluateSourceRights(limited, { purpose: "raw_retention", now: NOW, retrieved_at: "ikke-en-dato" }).reasons).toEqual(["retrieved_at_required"]);
     // Ubegrenset retensjon trenger ikke retrieved_at.
     expect(evaluateSourceRights(R({ retention: "granted", retention_days: null }), { purpose: "raw_retention", now: NOW }).allowed).toBe(true);
-    // Grensen: akkurat paa fristen er fortsatt innenfor.
-    expect(evaluateSourceRights(limited, { purpose: "raw_retention", now: NOW, retrieved_at: iso(NOW.getTime() - 30 * day) }).allowed).toBe(true);
+    // Grensen (fiks-runde 1, A-L3: samme semantikk som lisensen, `>=`): ett ms FOER fristen er innenfor; akkurat paa fristen og etter er raateksten ikke lenger tillatt.
+    expect(evaluateSourceRights(limited, { purpose: "raw_retention", now: new Date(NOW.getTime() - 1), retrieved_at: iso(NOW.getTime() - 30 * day) }).allowed).toBe(true);
+    expect(evaluateSourceRights(limited, { purpose: "raw_retention", now: NOW, retrieved_at: iso(NOW.getTime() - 30 * day) }).reasons).toEqual(["retention_window_elapsed"]);
+    expect(evaluateSourceRights(limited, { purpose: "raw_retention", now: new Date(NOW.getTime() + 1), retrieved_at: iso(NOW.getTime() - 30 * day) }).reasons).toEqual(["retention_window_elapsed"]);
   });
 });
 

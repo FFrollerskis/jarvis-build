@@ -208,7 +208,8 @@ describe("K6/T10/K9: publikum - intern klasse og org-isolasjon i eksport", () =>
     const raw = minimalPack({ scope: companyScope(), sources: [publicSource("s-pub")], claims: [claim("c-1", { evidence_refs: ["s-pub"] }), claim("c-label", { evidence_refs: ["s-pub"], taint: { evidence_class: "internal_company", origin_ref: "company:alpha" }, evidence_scope: "company" })] });
     const out = exportPack(parse(raw), { now: NOW, audience_scope: "global" });
     expect(ids(out)).toEqual(["c-1"]);
-    expect(out.excluded.find((e) => e.id === "c-label")!.reasons).toEqual(["audience:class_exceeds_audience"]);
+    // Fiks-runde 1 (A-M3): claimen deklarerer ogsaa `evidence_scope: company`, som er smalere enn publikumsscopet (global): begge grunnene oppgis.
+    expect(out.excluded.find((e) => e.id === "c-label")!.reasons).toEqual(["audience:class_exceeds_audience", "audience:item_scope_below_audience"]);
   });
 
   it("alt eksportert er global-rent: publiseringsporten godtar eksportresultatet for et bredere publikum", async () => {

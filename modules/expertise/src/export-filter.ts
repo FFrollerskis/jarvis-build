@@ -1,5 +1,6 @@
 import { ExpertPackSchema, type ExpertPack, type Source } from "./pack-schema.ts";
-import { analyzeProvenance, audienceOfScope, audienceViolations, itemKeyString, taintOfSource, type AudienceRef, type ItemKind } from "./provenance.ts";
+import { assertValidNow } from "./primitives.ts";
+import { analyzeProvenance, audienceFor, audienceViolations, itemKeyString, itemScopeBelowAudience, taintOfSource, type AudienceRef, type AudienceRefsInput, type ItemKind } from "./provenance.ts";
 import { evaluateSourceRights, type RightsPurpose } from "./rights.ts";
 import type { PackScope } from "./scope.ts";
 
@@ -7,7 +8,8 @@ import type { PackScope } from "./scope.ts";
  * WP-EX0a (K6, X23, X37, T10, D-EX-09): rettighetsfiltrert eksport/deling/varig lagring. Prinsippet er FRAVAER, ikke maskering: det som ikke kan eksporteres er IKKE med i resultatet
  * (ingen `[redacted]`, ingen hull som avslorer at noe finnes), og ingenting i resultatet peker paa det som er fjernet. Et element utelukkes naar NOEN av kildene det hviler paa (transitivt
  * gjennom avledede claims) ikke har rett til formaalet, naar kilden/innholdet ikke kan ligge i publikumsscopet (intern klasse), eller naar opphavet ikke er publikums organisasjon
- * (org-isolasjon, samme regel som publiseringsporten). Ukjent rett, utloept lisens og forfalt gjennomgang utelukker (fail-closed).
+ * (org-isolasjon, samme regel som publiseringsporten), eller naar innholdets DEKLARERTE scope er smalere enn publikumsscopet (`audience:item_scope_below_audience`, samme regel som portens
+ * `pack_scope_exceeds_item_scope`). Ukjent rett, utloept lisens og forfalt gjennomgang utelukker (fail-closed). Ugyldig `now` kaster `RangeError("invalid_now")`.
  * `excluded` er revisjonsutdata til INTERN logg og skal aldri serialiseres inn i en eksportert pakke.
  */
 export type FilterPurpose = "durable" | "share" | "export";
@@ -20,7 +22,7 @@ export interface FilterContext {
   /** Hvem innholdet gaar til. Standard: pakkens eget scope. */
   audience_scope?: PackScope;
   /** Opake organisasjonsreferanser for publikum naar de avviker fra pakkens egne (org-isolasjon). Manglende selskapsreferanse for et internt selskapsopphav = utelukket (fail-closed). */
-  audience_refs?: { company_ref?: string | null; empire_ref?: string | null; user_ref?: string | null };
+  audience_refs?: AudienceRefsInput;
 }
 
 export interface ExcludedItem {
@@ -36,10 +38,11 @@ export interface FilterResult {
 }
 
 export function audienceOfContext(pack: ExpertPack, ctx: Pick<FilterContext, "audience_scope" | "audience_refs">): AudienceRef {
-  return { ...audienceOfScope(pack.expert.scope), scope: ctx.audience_scope ?? pack.expert.scope.kind, ...(ctx.audience_refs ?? {}) };
+  return audienceFor(pack.expert.scope, ctx.audience_scope ?? pack.expert.scope.kind, ctx.audience_refs);
 }
 
 export function filterPackByRights(pack: ExpertPack, ctx: FilterContext): FilterResult {
+  assertValidNow(ctx.now);
   const audience = audienceOfContext(pack, ctx);
   const report = analyzeProvenance(pack, ctx.now);
   const excluded: ExcludedItem[] = [];
@@ -54,10 +57,13 @@ export function filterPackByRights(pack: ExpertPack, ctx: FilterContext): Filter
     }
   }
 
-  // Et innholdselement utelukkes ogsaa naar DETS effektive taint (deklarert etikett + kilder + avledning) ikke kan vises for publikum.
+  // Et innholdselement utelukkes ogsaa naar DETS effektive taint (deklarert etikett + kilder + avledning) ikke kan vises for publikum, eller naar det deklarerte scopet er smalere enn publikumsscopet.
   const audienceReasons = (kind: ItemKind, id: string): string[] => {
     const item = report.byKey.get(itemKeyString({ kind, id }));
-    return item === undefined ? [] : audienceViolations(item.effective, audience).map((v) => `audience:${v.code}`);
+    if (item === undefined) return [];
+    const reasons = audienceViolations(item.effective, audience).map((v) => `audience:${v.code}`);
+    if (itemScopeBelowAudience(item.evidence_scope, audience)) reasons.push("audience:item_scope_below_audience");
+    return reasons;
   };
 
   const claimById = new Map(pack.claims.map((c) => [c.claim_id, c]));

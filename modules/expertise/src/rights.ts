@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { IdSchema, IsoDateSchema, IsoDateTimeSchema, isoToMs } from "./primitives.ts";
+import { IdSchema, IsoDateSchema, IsoDateTimeSchema, assertValidNow, isoToMs } from "./primitives.ts";
 import { fitsCeiling, type PackScope, type ScopeCeiling } from "./scope.ts";
 
 /**
@@ -53,7 +53,8 @@ export type RightsReason =
   | "license_expired"
   | "license_review_overdue"
   | "target_scope_required"
-  | "retrieved_at_required";
+  | "retrieved_at_required"
+  | "retrieved_at_in_future";
 
 export interface RightsDecision {
   allowed: boolean;
@@ -83,17 +84,20 @@ export function redistributionCeiling(level: RedistributionLevel): ScopeCeiling 
   return REDISTRIBUTION_CEILING[level];
 }
 
+/** Utloept fra og med utloepstidspunktet (`<=`). Ugyldig `now` kaster `RangeError("invalid_now")`: NaN er false i hver sammenligning og ville gjort en utloept lisens «gyldig». */
 export function isLicenseExpired(rights: SourceRights, now: Date): boolean {
+  const nowMs = assertValidNow(now);
   if (rights.license_expires_at === null) return false;
   const at = isoToMs(rights.license_expires_at);
   // Ugyldig dato kan ikke forekomme etter skjemavalidering; dersom den gjoer det er rettigheten ikke bekreftet => regn som utloept (fail-closed).
-  return at === null || at <= now.getTime();
+  return at === null || at <= nowMs;
 }
 
 export function isReviewOverdue(rights: SourceRights, now: Date): boolean {
+  const nowMs = assertValidNow(now);
   if (rights.review_due_at === null) return false;
   const at = isoToMs(rights.review_due_at);
-  return at === null || at <= now.getTime();
+  return at === null || at <= nowMs;
 }
 
 function stateReason(field: "access" | "retention" | "derivative" | "export", state: RightState): RightsReason | null {
@@ -102,10 +106,10 @@ function stateReason(field: "access" | "retention" | "derivative" | "export", st
 }
 
 /** Rekkefoelge paa grunnene (stabil utdata for audit/tester). */
-const REASON_ORDER: readonly RightsReason[] = [
-  "target_scope_required", "retrieved_at_required", "license_expired", "license_review_overdue", "access_denied", "access_unknown", "retention_denied", "retention_unknown",
+const REASON_ORDER: readonly RightsReason[] = Object.freeze([
+  "target_scope_required", "retrieved_at_required", "retrieved_at_in_future", "license_expired", "license_review_overdue", "access_denied", "access_unknown", "retention_denied", "retention_unknown",
   "retention_window_elapsed", "derivative_denied", "derivative_unknown", "redistribution_unknown", "redistribution_below_target", "export_denied", "export_unknown"
-];
+] as const);
 
 /**
  * Er en bruk av kilden tillatt? Fail-closed: kun eksplisitt `granted` slipper gjennom, og en utloept lisens stenger ALT.
@@ -114,8 +118,11 @@ const REASON_ORDER: readonly RightsReason[] = [
  *  - `durable_storage`: lagre avledede claims varig (krever `derivative`; ukjent redistribusjon er ikke nok).
  *  - `share`: som `durable_storage`, og i tillegg maa redistribusjonsgrensen daekke mal-scopet.
  *  - `export`: som `share`, og i tillegg maa `export` vaere `granted`.
+ * Ugyldig `now` kaster `RangeError("invalid_now")`. Retensjonsvinduet har SAMME grensesemantikk som lisensen: fra og med `retrieved_at + retention_days` er raateksten ikke lenger tillatt (`>=`),
+ * og en `retrieved_at` etter `now` er ugyldig (`retrieved_at_in_future`; ellers ville en fremtidsdatert innhenting forlenget retensjonen ubegrenset).
  */
 export function evaluateSourceRights(rights: SourceRights, ctx: RightsContext): RightsDecision {
+  const nowMs = assertValidNow(ctx.now);
   const reasons = new Set<RightsReason>();
   const add = (r: RightsReason | null): void => {
     if (r !== null) reasons.add(r);
@@ -130,7 +137,8 @@ export function evaluateSourceRights(rights: SourceRights, ctx: RightsContext): 
     if (rights.retention === "granted" && rights.retention_days !== null) {
       const retrieved = ctx.retrieved_at === undefined ? null : isoToMs(ctx.retrieved_at);
       if (retrieved === null) add("retrieved_at_required");
-      else if (ctx.now.getTime() > retrieved + rights.retention_days * 86_400_000) add("retention_window_elapsed");
+      else if (retrieved > nowMs) add("retrieved_at_in_future");
+      else if (nowMs >= retrieved + rights.retention_days * 86_400_000) add("retention_window_elapsed");
     }
   }
 
@@ -161,8 +169,9 @@ export function shareCeilingOfRights(rights: SourceRights, now: Date): ScopeCeil
   return redistributionCeiling(rights.redistribution);
 }
 
-/** Forbyr kilden menneskelesbar eksport (nektet, ukjent eller utloept)? Fail-closed: kun `granted` og gyldig lisens tillater eksport. */
+/** Forbyr kilden menneskelesbar eksport (nektet, ukjent eller utloept)? Fail-closed: kun `granted` og gyldig lisens tillater eksport. Ugyldig `now` kaster alltid (ogsaa naar eksport allerede er nektet). */
 export function exportDenied(rights: SourceRights, now: Date): boolean {
+  assertValidNow(now);
   return rights.export !== "granted" || isLicenseExpired(rights, now);
 }
 

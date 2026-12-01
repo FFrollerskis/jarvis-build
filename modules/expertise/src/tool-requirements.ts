@@ -42,6 +42,7 @@ export type ToolRequirementFindingCode =
   | "authority_key_forbidden"
   | "free_text_directive"
   | "unknown_capability"
+  | "risk_unknown"
   | "risk_above_limit"
   | "structure_unscannable";
 
@@ -74,7 +75,10 @@ export interface ToolRequirementsOptions {
   max_risk?: CapabilityClass;
 }
 
-const RISK_RANK: Readonly<Record<CapabilityClass, number>> = { A: 0, B: 1, C: 2, D: 3 };
+const RISK_RANK: Readonly<Record<CapabilityClass, number>> = Object.freeze({ A: 0, B: 1, C: 2, D: 3 });
+
+/** Rang for en risikoklasse, eller `null` naar verdien ikke er A-D (en ukjent klasse er aldri «lav»: `RISK_RANK[x]` ville gitt `undefined`, og `undefined > n` er false = fail-open). */
+const riskRank = (risk: unknown): number | null => (typeof risk === "string" && Object.hasOwn(RISK_RANK, risk) ? RISK_RANK[risk as CapabilityClass] : null);
 
 /** Noekler som signaliserer fritekst-verktoyveiledning/-direktiver (spesifikk feil i tillegg til `.strict()`). Normalisert (a-z0-9). */
 const DIRECTIVE_KEY_FRAGMENTS: readonly string[] = ["directive", "instruction", "guidance", "hint", "prompt", "howto", "usage", "note", "comment", "toolcall", "invoke", "command", "script", "payload"];
@@ -139,21 +143,25 @@ export function validateToolRequirements(raw: unknown, catalog: CapabilityCatalo
   // Skjemaet sorterer kravene; funn peker likevel paa posisjonen i INPUT (duplikater er avvist, saa (tool_id, action) er entydig).
   const rawList = (raw as { requirements: Array<{ tool_id: string; action: string }> }).requirements;
   const resolved: ResolvedToolRequirement[] = [];
+  // En katalog som slaar opp i et JS-`Map` svarer `undefined` (ikke `null`) for ukjent: begge betyr ukjent verktoey (aldri `known: true`).
+  const limit = options.max_risk === undefined ? undefined : (riskRank(options.max_risk) ?? -1);
   parsed.data.requirements.forEach((r) => {
     const i = rawList.findIndex((x) => x.tool_id === r.tool_id && x.action === r.action);
-    const entry = catalog.lookup(r.tool_id, r.action);
+    const entry = catalog.lookup(r.tool_id, r.action) ?? null;
+    const rank = entry === null ? null : riskRank(entry.risk);
     resolved.push({
       tool_id: r.tool_id,
       action: r.action,
       necessity: r.necessity,
       known: entry !== null,
-      risk: entry?.risk ?? null,
+      risk: rank === null ? null : (entry?.risk ?? null),
       effect: entry?.effect ?? null,
       step_up_required: entry?.step_up_required ?? null
     });
     if (entry === null) findings.push({ code: "unknown_capability", path: `requirements.${i}`, detail: `${r.tool_id}.${r.action}` });
-    else if (options.max_risk !== undefined && RISK_RANK[entry.risk] > RISK_RANK[options.max_risk]) {
-      findings.push({ code: "risk_above_limit", path: `requirements.${i}`, detail: `${r.tool_id}.${r.action}:${entry.risk}>${options.max_risk}` });
+    else if (rank === null) findings.push({ code: "risk_unknown", path: `requirements.${i}`, detail: `${r.tool_id}.${r.action}` });
+    else if (limit !== undefined && rank > limit) {
+      findings.push({ code: "risk_above_limit", path: `requirements.${i}`, detail: `${r.tool_id}.${r.action}:${entry.risk}>${String(options.max_risk)}` });
     }
   });
   return { ok: findings.length === 0, findings, resolved };

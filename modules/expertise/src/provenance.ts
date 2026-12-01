@@ -13,9 +13,9 @@ import {
   type TaintLabel
 } from "./evidence.ts";
 import type { Claim, ExpertPack, PackScopeRef, Source } from "./pack-schema.ts";
-import { refKind, sortedUnique } from "./primitives.ts";
+import { assertValidNow, refKind, sortedUnique } from "./primitives.ts";
 import { exportDenied, shareCeilingOfRights } from "./rights.ts";
-import { ceilingMeet, fitsCeiling, scopeMeet, type PackScope, type ScopeCeiling } from "./scope.ts";
+import { ceilingMeet, fitsCeiling, scopeLeq, scopeMeet, type PackScope, type ScopeCeiling } from "./scope.ts";
 
 /**
  * WP-EX0a (K4, X34, D-EX-07): proveniensgrafen for en pakke. Taint beregnes fra DREIE KILDER og kan bare stramme inn:
@@ -56,8 +56,9 @@ export interface ProvenanceReport {
   byKey: ReadonlyMap<string, ItemProvenance>;
 }
 
-/** Taint en kilde bidrar med: klasse, opphav, rettighetsgrensen (paa `now`) og eventuell eksportnekt. Utloept/ukjent lisens gir grense `none`. */
+/** Taint en kilde bidrar med: klasse, opphav, rettighetsgrensen (paa `now`) og eventuell eksportnekt. Utloept/ukjent lisens gir grense `none`. Ugyldig `now` kaster `RangeError("invalid_now")`. */
 export function taintOfSource(source: Source, now: Date): Taint {
+  assertValidNow(now);
   return makeTaint({
     classes: [source.evidence_class],
     origins: source.origin_ref === null ? [] : [source.origin_ref],
@@ -67,6 +68,7 @@ export function taintOfSource(source: Source, now: Date): Taint {
 }
 
 export function analyzeProvenance(pack: ExpertPack, now: Date): ProvenanceReport {
+  assertValidNow(now);
   const sourceTaint = new Map<string, Taint>(pack.sources.map((s) => [s.source_id, taintOfSource(s, now)]));
   const claimById = new Map(pack.claims.map((c) => [c.claim_id, c]));
 
@@ -164,6 +166,7 @@ export function analyzeProvenance(pack: ExpertPack, now: Date): ProvenanceReport
  * Sources bidrar ogsaa: en kilde som ikke kan lagres varig (`none`) gjoer at ingen scope er tillatt for pakken som lister den.
  */
 export function deriveMaxPackScope(pack: ExpertPack, now: Date): ScopeCeiling {
+  assertValidNow(now);
   const report = analyzeProvenance(pack, now);
   let ceiling: ScopeCeiling = "global";
   for (const item of report.items) ceiling = ceilingMeet(ceiling, ceilingMeet(item.ceiling, item.evidence_scope));
@@ -195,6 +198,40 @@ export function audienceOfScope(scope: PackScopeRef): AudienceRef {
     empire_ref: scope.kind === "empire" ? scope.owner_ref : null,
     user_ref: scope.kind === "private" ? scope.owner_ref : null
   };
+}
+
+/** Organisasjonsreferansene en kaller kan oppgi for et publikum som avviker fra pakkens eget. ALDRI `scope` (det kommer fra `target_scope`/`audience_scope`, ikke fra et referanseobjekt). */
+export interface AudienceRefsInput {
+  company_ref?: string | null;
+  empire_ref?: string | null;
+  user_ref?: string | null;
+}
+
+const AUDIENCE_REF_KEYS = Object.freeze(["company_ref", "empire_ref", "user_ref"] as const);
+
+/**
+ * Publikum for et gitt scope: pakkens egne referanser, overstyrt KUN av de tre navngitte referansene i `refs` (ukjente noekler som `scope` eller `taint` plukkes aldri inn: et uvalidert objekt kan ikke
+ * endre publikumsscopet eller maalingen). `undefined` betyr «ikke oppgitt» (pakkens egen referanse beholdes); alt annet enn tekst eller `null` regnes som `null` (ingen referanse = fail-closed). A-L7.
+ * EN implementasjon for porten og eksportfilteret.
+ */
+export function audienceFor(scopeRef: PackScopeRef, scope: PackScope, refs: AudienceRefsInput | undefined): AudienceRef {
+  const out: AudienceRef = { ...audienceOfScope(scopeRef), scope };
+  if (refs === undefined || refs === null || typeof refs !== "object") return out;
+  for (const key of AUDIENCE_REF_KEYS) {
+    if (!Object.hasOwn(refs, key)) continue;
+    const value = (refs as Record<string, unknown>)[key];
+    if (value === undefined) continue;
+    out[key] = typeof value === "string" ? value : null;
+  }
+  return out;
+}
+
+/**
+ * Er innholdets DEKLARERTE scope smalere enn publikumsscopet (`audience > evidence_scope`)? Da kan det ikke vises for publikummet. EN regel for porten (`pack_scope_exceeds_item_scope`) og eksportfilteret
+ * (`audience:item_scope_below_audience`), saa de to aldri driver fra hverandre (A-M3).
+ */
+export function itemScopeBelowAudience(evidenceScope: PackScope, audience: AudienceRef): boolean {
+  return !scopeLeq(audience.scope, evidenceScope);
 }
 
 export type AudienceViolationCode = "class_exceeds_audience" | "foreign_company" | "foreign_empire" | "foreign_user";

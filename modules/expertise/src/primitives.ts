@@ -97,6 +97,10 @@ const SCHEME_PREFIX = /^([a-z][a-z0-9+.-]*):/i;
 const OPAQUE_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9_./~-]{0,200}$/;
 const URN_BODY = /^[a-z0-9][a-z0-9-]{0,31}:\S+$/i;
 const HAS_WHITESPACE = /\s/;
+/** Mellomrom eller usynlig formattegn (Unicode `Cf`) FORAN/BAK lokatoren: WHATWG-URL-parseren dropper ledende mellomrom stille, saa ` javascript:...` ville sluppet forbi skjemasjekken som fritekst. */
+const SURROUNDING_BLANK = /^[\s\p{Cf}]|[\s\p{Cf}]$/u;
+/** `//host/sti` (og `\\host`): en skjemarelativ URL arver skjemaet fra siden den vises paa, og er aldri et fritekstsitat. */
+const SCHEME_RELATIVE = /^[\\/]{2}/;
 
 /** Kontrolltegn (C0, DEL, C1) og linje-/avsnittsskille. Kodepunktloekke i stedet for regex med kontrolltegn (lint: no-control-regex). */
 export function hasControlCharacters(text: string): boolean {
@@ -110,10 +114,13 @@ export function hasControlCharacters(text: string): boolean {
 /**
  * Kildelokator: enten et fritekstsitat UTEN skjemaprefiks («Statute 12, section 3»), eller en av fire eksplisitte former: `https://` (uten legitimasjon), `urn:`, `doi:` og `internal:`
  * (ugjennomsiktig intern referanse, ikke en URL). ALT annet med et skjema (`http`, `ftp`, `file`, `javascript`, `data` ...) avvises: en lokator kan vises som lenke i et grensesnitt, og
- * WHATWG-URL-parseren dropper tab/linjeskift stille, saa ogsaa kontrolltegn og mellomrom i en skjema-lokator avvises. Returnerer feilkoden eller `null`.
+ * WHATWG-URL-parseren dropper tab/linjeskift stille, saa ogsaa kontrolltegn og mellomrom i en skjema-lokator avvises. Ledende/etterfoelgende mellomrom og skjemarelative former (`//host`) avvises ogsaa:
+ * de ville ellers vaert fritekst som en URL-parser likevel tolker som et skjema (A-L1). Returnerer feilkoden eller `null`.
  */
 export function locatorIssue(locator: string): string | null {
   if (hasControlCharacters(locator)) return "locator_control_chars";
+  if (SURROUNDING_BLANK.test(locator)) return "locator_surrounding_whitespace";
+  if (SCHEME_RELATIVE.test(locator)) return "locator_scheme_relative";
   const m = SCHEME_PREFIX.exec(locator);
   if (m === null) return null;
   if (HAS_WHITESPACE.test(locator)) return "locator_whitespace_in_reference";

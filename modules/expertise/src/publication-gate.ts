@@ -1,9 +1,10 @@
 import { findAuthorityKeys } from "./authority-keys.ts";
 import { CLEAN_TAINT, classCeiling, isInternalClass } from "./evidence.ts";
 import { ExpertPackSchema, type ExpertPack } from "./pack-schema.ts";
-import { analyzeProvenance, audienceOfScope, audienceViolations, type AudienceRef, type ItemKind } from "./provenance.ts";
+import { assertValidNow } from "./primitives.ts";
+import { analyzeProvenance, audienceFor, audienceViolations, itemScopeBelowAudience, type AudienceRef, type AudienceRefsInput, type ItemKind } from "./provenance.ts";
 import { evaluateSourceRights } from "./rights.ts";
-import { PACK_SCOPES, fitsCeiling, scopeLeq, type PackScope } from "./scope.ts";
+import { PACK_SCOPES, fitsCeiling, isPackScope, type PackScope } from "./scope.ts";
 
 /**
  * WP-EX0a (K5, X35, T09, D-EX-07): den globale publiseringsporten - og samme regler for alle andre scope. Global betyr null intern selskapsproveniens i evidensgrafen.
@@ -55,7 +56,7 @@ export interface PublicationContext {
    * Opake organisasjonsreferanser for MAL-publikummet naar det avviker fra pakkens eget (f.eks. Empire-referansen ved en utvidelse company -> empire). Uten dem er referansene pakkens egne,
    * og en utvidelse feiler lukket (`foreign_origin`) fordi opphavet ikke kan bekreftes.
    */
-  audience_refs?: { company_ref?: string | null; empire_ref?: string | null; user_ref?: string | null };
+  audience_refs?: AudienceRefsInput;
 }
 
 export interface PublicationDecision {
@@ -103,13 +104,18 @@ function foreignOrigins(taint: Parameters<typeof audienceViolations>[0], audienc
 
 /**
  * Vurderer en (ukjent) pakke mot et mal-scope. `ok` krever NULL feil. Rekkefoelgen paa feilene er stabil (kilder, deretter claims, prosedyrer ...).
+ * Ugyldig `now` kaster `RangeError("invalid_now")` (en utloept lisens ville ellers sett gyldig ut). Et ukjent `target_scope` er `schema_invalid` (aldri en stille beslutning mot et scope som ikke finnes).
  */
 export function evaluatePublication(input: unknown, ctx: PublicationContext): PublicationDecision {
+  assertValidNow(ctx.now);
   const parsed = parseExpertPack(input);
   if (!parsed.ok) return { ok: false, target_scope: ctx.target_scope ?? null, violations: parsed.violations };
   const pack = parsed.pack;
+  if (ctx.target_scope !== undefined && !isPackScope(ctx.target_scope)) {
+    return { ok: false, target_scope: null, violations: [violation({ rule: "schema_invalid", item_kind: "pack", item_id: null, path: "target_scope", detail: "invalid_target_scope" })] };
+  }
   const target = ctx.target_scope ?? pack.expert.scope.kind;
-  const audience: AudienceRef = { ...audienceOfScope(pack.expert.scope), scope: target, ...(ctx.audience_refs ?? {}) };
+  const audience: AudienceRef = audienceFor(pack.expert.scope, target, ctx.audience_refs);
   const violations: GateViolation[] = [];
 
   const report = analyzeProvenance(pack, ctx.now);
@@ -164,7 +170,7 @@ export function evaluatePublication(input: unknown, ctx: PublicationContext): Pu
     if (!fitsCeiling(item.evidence_scope, item.ceiling)) {
       violations.push(violation({ ...base, rule: "declared_scope_exceeds_ceiling", detail: `evidence_scope=${item.evidence_scope};ceiling=${item.ceiling}` }));
     }
-    if (!scopeLeq(target, item.evidence_scope)) {
+    if (itemScopeBelowAudience(item.evidence_scope, audience)) {
       violations.push(violation({ ...base, rule: "pack_scope_exceeds_item_scope", detail: `evidence_scope=${item.evidence_scope};target=${target}` }));
     }
   }
@@ -178,6 +184,7 @@ export function evaluateGlobalPublication(input: unknown, ctx: { now: Date }): P
 
 /** Alle scope en pakke er berettiget til (nyttig for visning og for K9-suiten). Smalest mulig scope (private) er aldri blokkert av proveniens alene. */
 export function eligibleScopes(input: unknown, now: Date): PackScope[] {
+  assertValidNow(now);
   return PACK_SCOPES.filter((scope) => evaluatePublication(input, { now, target_scope: scope }).ok);
 }
 
