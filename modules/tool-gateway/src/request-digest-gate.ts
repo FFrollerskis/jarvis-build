@@ -51,10 +51,12 @@ export const IDEMPOTENCY_KEY_INVALID_PREFIX = "idempotency_key_invalid";
  * (pglz gjør at den likevel får plass i indeksen), og en lagret rad skal alltid kunne avgjøres. En nøkkel som ikke finnes gir bare `not_found`. Tegnreglene (ikke tom, ingen NUL, ingen ensomme surrogater) er de samme overalt.
  */
 export const IDEMPOTENCY_KEY_MAX_BYTES = 2_500;
-export type IdempotencyKeyProblem = "empty" | "nul" | "lone_surrogate" | "too_long";
+export type IdempotencyKeyProblem = "not_string" | "empty" | "nul" | "lone_surrogate" | "too_long";
 
 /** `null` = nøkkelen er lagrbar og kan avgjøres; ellers en fast kode (aldri nøkkelen selv). `maxBytes: null` = ingen lengdegrense (oppslag av en rad som allerede finnes, se over). */
-export function idempotencyKeyProblem(key: string, maxBytes: number | null = IDEMPOTENCY_KEY_MAX_BYTES): IdempotencyKeyProblem | null {
+export function idempotencyKeyProblem(key: unknown, maxBytes: number | null = IDEMPOTENCY_KEY_MAX_BYTES): IdempotencyKeyProblem | null {
+  // WP-HARD1 (T1b DA-8/N3): TOTAL. En JS-kaller kan sende et tall/objekt/null som nøkkel (typen sier `string`, men kjøretiden håndhever den ikke): før kastet `key.includes` et `TypeError` og `execute()` ble avvist; nå en fast kode (`not_string`).
+  if (typeof key !== "string") return "not_string";
   if (key.length === 0) return "empty";
   if (key.includes("\u0000")) return "nul";
   if (/\p{Cs}/u.test(key)) return "lone_surrogate";

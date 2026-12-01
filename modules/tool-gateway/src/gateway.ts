@@ -9,6 +9,7 @@ import { assessClassDPipeline, isClassDExempt, isNotFoundError, ownerStepUpDenia
 import { CLASS_C_READ_TIMEOUT_MS, isClassCReadAllowed, requestDigestOf, type ClassCMode, type ClassCPipeline } from "./class-c-pipeline.ts";
 import { isIndeterminateTransportError, transportErrorKind } from "./transport-errors.ts";
 import { isPolicyDenied } from "./policy-denied.ts";
+import { errorText, settle, thrownMessage } from "./thrown-text.ts";
 import { isFinancialNamespace } from "./tool-manifest.ts";
 import type { AutonomyBindability } from "./autonomy-bindable.ts";
 import {
@@ -1219,7 +1220,7 @@ export class ToolGateway {
         }
       } catch (err) {
         if (definition.capability_class === "D") {
-          return deny(`preflight_failed:${clipRedacted((err as Error).message, 60)}`);
+          return deny(`preflight_failed:${errorText(err, 60)}`);
         }
       }
     }
@@ -1411,14 +1412,15 @@ export class ToolGateway {
         definition.timeout_ms
       );
     } catch (err) {
-      const raw = (err as Error).message;
+      // WP-HARD1 (GWERR): `thrownMessage` er TOTAL (en kastet streng/null/undefined/objekt uten melding/kastende getter gir koden `non_error_thrown`, aldri et nytt kast inne i catch-grenen: `execute()` avvises ikke, ledgeren ferdigstilles). For en `Error` er den identisk med `err.message`.
+      const raw = thrownMessage(err);
       // WP-F1: «utfall ukjent» = gateway-tidsavbrudd ELLER en transport som selv vet at leverandørkallet kan ha gått gjennom (`outcome_unknown:...`).
       // Review M1: OG en uavklart transportfeil på en ikke-idempotent klasse C/D-mutasjon (feilformen avgjøres av `isIndeterminateTransportError`; DNS/tilkobling nektet/TLS beviser at ingenting ble sendt og forblir `failed`).
-      const transportUnknown = !isOutcomeUnknownMessage(raw) && mayDuplicateOnRetry(definition) && isIndeterminateTransportError(err);
-      const message = transportUnknown ? `${OUTCOME_UNKNOWN_PREFIX}:transport_${transportErrorKind(err)}` : raw;
+      const transportUnknown = !isOutcomeUnknownMessage(raw) && mayDuplicateOnRetry(definition) && settle(() => isIndeterminateTransportError(err), false);
+      const message = transportUnknown ? `${OUTCOME_UNKNOWN_PREFIX}:transport_${settle(() => transportErrorKind(err), "network" as const)}` : raw;
       failure = { message, timedOut: isOutcomeUnknownMessage(message) };
       // WP-G1c (JARVIS-112 g4): et typet policy-avslag (`PolicyDeniedError`) er Jarvis' egen beslutning, ikke en leverandørfeil: connector-helsen røres ikke. ALT annet er klassifisert som før.
-      if (!isPolicyDenied(err)) {
+      if (!settle(() => isPolicyDenied(err), false)) {
         this.setHealth(request.tool_id,
           /401|403|auth/.test(raw) ? "auth_failed" : /429|rate/.test(raw) ? "rate_limited" : "unavailable",
           clipRedacted(raw, 60)); // (review B, M1: rå leverandørfeil kuttet FØR skann lå igjen i `health[tool].detail`, som vises av /infra/status og executive-status)
@@ -1440,7 +1442,7 @@ export class ToolGateway {
         } catch (err) {
           afterState = null; // readback-feil skjuler aldri at handlingen skjedde - audit under
           // Del 3: for et slette-verktøy ER «finnes ikke» etterbetingelsen - ikke en uleselig readback.
-          if (definition.postcondition_target_absent && isNotFoundError((err as Error).message)) readbackAbsent = true;
+          if (definition.postcondition_target_absent && isNotFoundError(thrownMessage(err))) readbackAbsent = true;
           else readbackFailed = true;
         }
       }
@@ -1552,7 +1554,7 @@ export class ToolGateway {
         finalizeLost = await finalize();
         finalized = true;
       } catch (err) {
-        finalizeError = clipRedacted((err as Error).message, 80);
+        finalizeError = errorText(err, 80);
       }
     }
     if (!finalized || finalizeLost) {
@@ -1616,7 +1618,7 @@ export class ToolGateway {
         })
       );
     } catch (err) {
-      console.error(JSON.stringify({ msg: "tool_observation_audit_failed", type, error: clipRedacted(err instanceof Error ? err.message : String(err), 80) }));
+      console.error(JSON.stringify({ msg: "tool_observation_audit_failed", type, error: errorText(err, 80) }));
     }
   }
 
@@ -1672,7 +1674,7 @@ export class ToolGateway {
       }
       return invalid === null ? { reason: null, beforeState: state } : { reason: `preflight_invalid:${sanitizeReasonCode(invalid)}`, beforeState: null };
     } catch (err) {
-      return { reason: `preflight_failed:${clipRedacted((err as Error).message, 60)}`, beforeState: null };
+      return { reason: `preflight_failed:${errorText(err, 60)}`, beforeState: null };
     }
   }
 
@@ -1686,7 +1688,7 @@ export class ToolGateway {
         );
       });
     } catch (err) {
-      console.error(JSON.stringify({ msg: "tool_ledger_release_failed", error: clipRedacted(err instanceof Error ? err.message : String(err), 80) }));
+      console.error(JSON.stringify({ msg: "tool_ledger_release_failed", error: errorText(err, 80) }));
     }
   }
 
@@ -1756,16 +1758,16 @@ export class ToolGateway {
       notified = true;
     } catch (err) {
       // Kun en FAST kode (aldri feilteksten: den kan sitere URL-er/tokens fra varsel-leverandøren).
-      notifyError = isIndeterminateTransportError(err) ? `notification_failed:${transportErrorKind(err)}` : "notification_failed";
+      notifyError = settle(() => isIndeterminateTransportError(err), false) ? `notification_failed:${settle(() => transportErrorKind(err), "network" as const)}` : "notification_failed";
       await withTenantTransaction(this.pool, request.identity.tenant_id, (client) =>
         writeAudit(client, request.identity, {
           ...(audit.task_id !== undefined ? { task_id: audit.task_id } : {}), ...(audit.trace_id !== undefined ? { trace_id: audit.trace_id } : {}),
-          type: "tool.class_d_notification_failed", decision: "ALLOW", reason: clipRedacted((err as Error).message, 120),
+          type: "tool.class_d_notification_failed", decision: "ALLOW", reason: errorText(err, 120),
           tool_id: request.tool_id, action: request.action, capability_class: "D",
           payload: { external_id: outcome.external_id, ...(audit.policy_decision_id !== undefined ? { policy_decision_id: audit.policy_decision_id } : {}) }
         })
       ).catch(() => undefined);
-      this.setHealth("class_d_notifier", "degraded", clipRedacted((err as Error).message, 60));
+      this.setHealth("class_d_notifier", "degraded", errorText(err, 60));
     }
     try { request.onClassDNotification?.({ notified, error: notifyError }); } catch { /* en observatør kan aldri bryte kjeden */ }
     return result.ok ? { ...result, notified } : result;
@@ -1846,7 +1848,7 @@ export class ToolGateway {
         tool_id: request.tool_id,
         action: request.action,
         reason,
-        error: redactForLog(err instanceof Error ? err.message : String(err), 300)
+        error: redactForLog(thrownMessage(err), 300)
       }));
     });
     return { ok: false, reason };
