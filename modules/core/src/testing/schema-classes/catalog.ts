@@ -56,6 +56,11 @@ export interface CatalogPolicy {
   readonly roles: readonly string[];
   /** Policyen gjelder for runtime-rollen ELLER et medlem av den (PUBLIC, rollen selv, et medlem, eller en rolle noen av dem er medlem av). */
   readonly appliesToRuntime: boolean;
+  /**
+   * Policyen er rettet mot DEFINER-rollen (`jarvis_definer`) selv ELLER en rolle den er medlem av (en FORELDER, også transitivt og uten arv: `pg_has_role(.., 'MEMBER')`).
+   * PUBLIC regnes ikke med (en PUBLIC-policy gjelder alle og lintes som runtime-policy). Grunnlaget for `definer_access.policies` (N2, fiks-runde 2: en policy `TO <forelder>` var usynlig).
+   */
+  readonly appliesToDefiner: boolean;
   readonly using: string | null;
   readonly withCheck: string | null;
 }
@@ -94,12 +99,15 @@ export interface CatalogFunction {
   readonly runtimeExecute: boolean;
 }
 
-/** Tilgangen DEFINER-rollen (`jarvis_definer`) har til en tabell: kanonisk tekst per privilegium og per policy som lister rollen eksplisitt (se `extractCatalog`). */
+/** Tilgangen DEFINER-rollen (`jarvis_definer`) har til en tabell: kanonisk tekst per privilegium og per policy som gjelder rollen (se `extractCatalog`). */
 export interface CatalogDefinerAccess {
   readonly table: string;
   /** Tabellprivilegier (`SELECT`, `DELETE`, ...) og kolonneprivilegier som ikke er dekket av tabellnivå (`UPDATE(kol1,kol2)`), sortert. */
   readonly privileges: readonly string[];
-  /** Policyer med DEFINER-rollen i `TO`-listen: `navn|P|DELETE|using=<uttrykk eller ->|check=<uttrykk eller ->` (P = PERMISSIVE, R = RESTRICTIVE), sortert. */
+  /**
+   * Policyer som gjelder DEFINER-rollen: med rollen selv ELLER en rolle den er medlem av (en forelder, N2) i `TO`-listen (se `CatalogPolicy.appliesToDefiner`):
+   * `navn|P|DELETE|using=<uttrykk eller ->|check=<uttrykk eller ->` (P = PERMISSIVE, R = RESTRICTIVE), sortert.
+   */
   readonly policies: readonly string[];
 }
 
@@ -267,15 +275,23 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
     trigger: bool(r["trig"])
   }));
 
+  // DEFINER-rollen (SECURITY DEFINER-funksjonenes eier). En policy gjelder den når den er rettet mot rollen selv ELLER en rolle den er medlem av (en FORELDER, transitivt, også uten arv: `MEMBER`, som for runtime-siden):
+  // `roles.includes(definer)` så kun policyer som listet `jarvis_definer` selv, så `GRANT q TO jarvis_definer` + `CREATE POLICY .. TO q USING (tenant_id IS NOT NULL)` utvidet radsynet uten manifestendring (N2).
+  // `pg_has_role` kalles kun når rollen finnes (ukjent rolle feiler). PUBLIC (`0`) er ikke en definer-policy: den gjelder alle og lintes som runtime-policy.
+  const definer = options.definerRole ?? "jarvis_definer";
+  const definerExists = (await db.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [definer])).rows.length > 0;
+  const appliesToDefinerSql = definerExists ? `EXISTS (SELECT 1 FROM unnest(p.polroles) r WHERE r <> 0 AND pg_has_role($${roleExists ? 2 : 1}::name, r, 'MEMBER'))` : "false";
+  const policyParams: unknown[] = [...(roleExists ? [runtimeNames] : []), ...(definerExists ? [definer] : [])];
   const policyRows = (
     await db.query(
       `SELECT c.relname AS tbl, p.polname::text AS name, p.polpermissive AS permissive, p.polcmd::text AS cmd,
               ARRAY(SELECT CASE WHEN r = 0 THEN 'public' ELSE (SELECT rolname::text FROM pg_roles WHERE oid = r) END FROM unnest(p.polroles) r ORDER BY 1)::text[] AS roles,
               ${roleExists ? `(0 = ANY (p.polroles) OR EXISTS (SELECT 1 FROM unnest(p.polroles) r WHERE r <> 0 AND ${anyRuntime("pg_has_role(rt.role, r, 'MEMBER')")}))` : "(0 = ANY (p.polroles))"} AS applies,
+              ${appliesToDefinerSql} AS applies_definer,
               pg_get_expr(p.polqual, p.polrelid) AS using_expr, pg_get_expr(p.polwithcheck, p.polrelid) AS check_expr
          FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE ${sysSchemas} ORDER BY 1, 2`,
-      params
+      policyParams
     )
   ).rows;
   const policies: CatalogPolicy[] = policyRows.map((r) => ({
@@ -285,13 +301,12 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
     command: POLICY_COMMANDS[str(r["cmd"])] ?? "ALL",
     roles: strArray(r["roles"]),
     appliesToRuntime: bool(r["applies"]),
+    appliesToDefiner: bool(r["applies_definer"]),
     using: r["using_expr"] === null ? null : str(r["using_expr"]),
     withCheck: r["check_expr"] === null ? null : str(r["check_expr"])
   }));
 
-  // DEFINER-rollens tilgang (blast radius for SECURITY DEFINER-funksjonene): tabell- og kolonneprivilegier og policyer som lister rollen. Tomt hvis rollen ikke finnes.
-  const definer = options.definerRole ?? "jarvis_definer";
-  const definerExists = (await db.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [definer])).rows.length > 0;
+  // DEFINER-rollens tilgang (blast radius for SECURITY DEFINER-funksjonene): tabell- og kolonneprivilegier (inkl. arvede) og policyer som gjelder rollen. Tomt hvis rollen ikke finnes.
   const access = new Map<string, { privileges: Set<string>; policies: Set<string> }>();
   const accessOf = (table: string): { privileges: Set<string>; policies: Set<string> } => {
     const have = access.get(table) ?? { privileges: new Set<string>(), policies: new Set<string>() };
@@ -331,7 +346,7 @@ export async function extractCatalog(db: Queryable, options: ExtractOptions = {}
     }
   }
   for (const p of policies) {
-    if (p.roles.includes(definer)) accessOf(p.table).policies.add(`${p.name}|${p.permissive ? "P" : "R"}|${p.command}|using=${squash(p.using)}|check=${squash(p.withCheck)}`);
+    if (p.appliesToDefiner) accessOf(p.table).policies.add(`${p.name}|${p.permissive ? "P" : "R"}|${p.command}|using=${squash(p.using)}|check=${squash(p.withCheck)}`);
   }
   const definerAccess: CatalogDefinerAccess[] = [...access]
     .sort(([a], [b]) => (a < b ? -1 : 1))

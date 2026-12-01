@@ -185,3 +185,71 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ${name} TO jarvis_app;
     }
   });
 });
+
+describe("N2: en policy rettet mot en ROLLE jarvis_definer arver gjennom (en forelder) er en definer-policy: `definer_access` frosset", () => {
+  /** `definer_access`-teksten for en policy (se `CatalogDefinerAccess.policies`): navn|P/R|kommando|using=..|check=.. */
+  const text = (name: string, kind: "P" | "R", cmd: string, using: string, check = "-"): string => `policy:${name}|${kind}|${cmd}|using=${using}|check=${check}`;
+  const WEAK = "(tenant_id IS NOT NULL)";
+  const policy = (name: string, to: string, table = "tasks", using = "tenant_id IS NOT NULL", kind = "PERMISSIVE", cmd = "SELECT"): string => `CREATE POLICY ${name} ON ${table} AS ${kind} FOR ${cmd} TO ${to} USING (${using});`;
+  const Q19 = `CREATE ROLE q_dpar NOLOGIN; GRANT q_dpar TO jarvis_definer; ${policy("q19", "q_dpar")}`;
+
+  it("kontroll: `definer_access` i manifestet (8 tabeller) er NØYAKTIG det katalogen leser: ingen manifestendring følger av fiksen", async () => {
+    const { catalog } = await lintAfter("");
+    expect(catalog.definerAccess.map((a) => a.table)).toEqual(Object.keys(MANIFEST.definer_access).sort());
+    expect(Object.keys(MANIFEST.definer_access)).toHaveLength(8);
+    for (const a of catalog.definerAccess) {
+      expect(a.privileges, a.table).toEqual(MANIFEST.definer_access[a.table]?.privileges);
+      expect(a.policies, a.table).toEqual(MANIFEST.definer_access[a.table]?.policies);
+    }
+  });
+
+  it("Q19 (reviewerens MISS): `GRANT q TO jarvis_definer` + policy `TO q USING (tenant_id IS NOT NULL)` på tasks gir `definer_access_unlisted` (var grønn: policyen listet ikke jarvis_definer selv)", async () => {
+    const { failures, catalog } = await lintAfter(Q19);
+    expect(pairs(failures)).toEqual([`definer_access_unlisted:tasks:${text("q19", "P", "SELECT", WEAK)}`]);
+    expect(catalog.definerAccess.find((a) => a.table === "tasks")?.policies).toContain(`q19|P|SELECT|using=${WEAK}|check=-`);
+  });
+
+  it("transitivt: definer er medlem av p som er medlem av gp, og policyen er rettet mot gp - også på en tabell definer ikke har noen GRANT på (policyen alene utvider radsynet)", async () => {
+    const { failures } = await lintAfter(`CREATE ROLE gp NOLOGIN; CREATE ROLE p NOLOGIN; GRANT gp TO p; GRANT p TO jarvis_definer; ${policy("q19b", "gp", "sites")}`);
+    expect(pairs(failures)).toEqual([`definer_access_unlisted:sites:${text("q19b", "P", "SELECT", WEAK)}`]);
+  });
+
+  it("konservativt: også et medlemskap uten arv (`INHERIT FALSE`, `SET FALSE`: `pg_has_role(.., 'MEMBER')`) teller; en SECURITY DEFINER-kropp kan ikke SET ROLE, men listen skal ikke avhenge av en senere ALTER/GRANT", async () => {
+    const { failures } = await lintAfter(`CREATE ROLE q_noinh NOLOGIN; GRANT q_noinh TO jarvis_definer WITH INHERIT FALSE, SET FALSE; ${policy("q19c", "q_noinh")}`);
+    expect(pairs(failures)).toEqual([`definer_access_unlisted:tasks:${text("q19c", "P", "SELECT", WEAK)}`]);
+  });
+
+  it("RESTRICTIVE og flere kommandoer: markøren (P/R) og kommandoen står i teksten; en FOR ALL-policy med WITH CHECK listes med begge uttrykk", async () => {
+    const restrictive = await lintAfter(`CREATE ROLE q_dpar NOLOGIN; GRANT q_dpar TO jarvis_definer; ${policy("q19r", "q_dpar", "tasks", "tenant_id IS NOT NULL", "RESTRICTIVE")}`);
+    expect(pairs(restrictive.failures)).toEqual([`definer_access_unlisted:tasks:${text("q19r", "R", "SELECT", WEAK)}`]);
+    const all = await lintAfter("CREATE ROLE q_dpar NOLOGIN; GRANT q_dpar TO jarvis_definer; CREATE POLICY q19a ON sites FOR ALL TO q_dpar USING (tenant_id IS NOT NULL) WITH CHECK (tenant_id IS NOT NULL);");
+    expect(pairs(all.failures)).toEqual([`definer_access_unlisted:sites:${text("q19a", "P", "ALL", WEAK, WEAK)}`]);
+  });
+
+  it("en policy for BÅDE en forelder og runtime-rollen gir både `policy_scope` (runtime) og `definer_access_unlisted` (definer); `policy_true` på forelderen gir i tillegg `policy_true`", async () => {
+    const both = await lintAfter("CREATE ROLE q_dpar NOLOGIN; GRANT q_dpar TO jarvis_definer; CREATE POLICY q19m ON tasks FOR SELECT TO q_dpar, jarvis_app USING (tenant_id IS NOT NULL);");
+    expect(pairs(both.failures)).toEqual([`definer_access_unlisted:tasks:${text("q19m", "P", "SELECT", WEAK)}`, "policy_scope:tasks:q19m:using"]);
+    const tautology = await lintAfter(`CREATE ROLE q_dpar NOLOGIN; GRANT q_dpar TO jarvis_definer; ${policy("q19t", "q_dpar", "sites", "true")}`);
+    expect(pairs(tautology.failures)).toEqual([`definer_access_unlisted:sites:${text("q19t", "P", "SELECT", "true")}`, "policy_true:sites:q19t:using"]);
+  });
+
+  it("grensen er uendret: en policy for PUBLIC er ikke en definer-policy (den gjelder alle og lintes som runtime-policy), og en policy for et MEDLEM av jarvis_definer (feil retning) gjelder ikke definer", async () => {
+    const pub = await lintAfter("CREATE POLICY q19p ON tasks FOR SELECT USING (tenant_id IS NOT NULL);");
+    expect(pairs(pub.failures)).toEqual(["policy_scope:tasks:q19p:using"]);
+    const child = await lintAfter(`CREATE ROLE q_child NOLOGIN; GRANT jarvis_definer TO q_child; ${policy("q19child", "q_child")}`);
+    expect(formatFailures(child.failures)).toBe("(ingen)");
+  });
+
+  it("utvei: en bevisst policy for en definer-forelder FRYSES i manifestets `definer_access` (en synlig, pinnet endring: ratchet-testen); da er den grønn, og uten oppføringen feiler den", async () => {
+    const tasks = MANIFEST.definer_access["tasks"];
+    expect(tasks).toBeDefined();
+    const frozen = { ...MANIFEST, definer_access: { ...MANIFEST.definer_access, tasks: { ...tasks, policies: [...(tasks?.policies ?? []), `q19|P|SELECT|using=${WEAK}|check=-`].sort() } } } as unknown as typeof MANIFEST;
+    const withEntry = await inTx(async (c) => {
+      await c.query(Q19);
+      return (await runSchemaClassChecks({ files: FILES, manifest: frozen, db: c })).failures;
+    });
+    expect(formatFailures(withEntry)).toBe("(ingen)");
+    const without = await lintAfter(Q19);
+    expect(without.failures.map((f) => f.rule)).toEqual(["definer_access_unlisted"]);
+  });
+});
