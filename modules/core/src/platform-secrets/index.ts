@@ -5,3 +5,6 @@ export * from "./rotation.ts";
 export * from "./stale.ts";
 export * from "./ev17.ts";
 export * from "./registry.ts";
+export * from "./provider-port.ts";
+export * from "./reconcile.ts";
+export * from "./access.ts";
