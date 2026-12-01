@@ -228,7 +228,8 @@ describe("D: modellens forklaring", () => {
       expect(e.retry, reason).toBe("never");
       expect(e.message, reason).toContain(reason);
       expect(e.message, reason).toMatch(/Lesing virker fortsatt/);
-      expect(e.message, reason).not.toMatch(/Tobias/);
+      // forklaringen er generisk («eieren»), aldri et personnavn (navnet bygges ved kjøring: testen skriver det ikke ut i et offentlig repo)
+      expect(e.message, reason).not.toContain(["Tob", "ias"].join(""));
     }
   });
 });

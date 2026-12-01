@@ -291,8 +291,9 @@ describe("differensial mot de ekte migrasjonene: tekstrekkefølge og nye regler 
   const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort().map((name) => ({ name, sql: readFileSync(join(MIGRATIONS, name), "utf8") }));
   const result = parseMigrationSet(files);
 
-  it("fortsatt nøyaktig 182 tabeller, ingen duplikat, ingen droppet eller omdøpt (samme som d420-regelen og en uavhengig telling mot embedded Postgres)", () => {
-    expect(result.tables.size).toBe(182);
+  // WP-MC2 (migrasjon 160): 182 + `org_lifecycle_events` + `business_units` = 184. Hver pakke som legger til en tabell løfter tallet (en bevisst, gjennomgått endring - ikke en vilkårlig toleranse).
+  it("fortsatt nøyaktig 184 tabeller, ingen duplikat, ingen droppet eller omdøpt (samme som d420-regelen og en uavhengig telling mot embedded Postgres)", () => {
+    expect(result.tables.size).toBe(184);
     expect(result.duplicates).toEqual([]);
     expect(result.created.every((c) => c.dropped_in === undefined)).toBe(true);
   });

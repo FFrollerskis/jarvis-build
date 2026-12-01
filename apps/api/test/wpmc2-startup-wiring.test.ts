@@ -53,10 +53,10 @@ describe("A: kildevakter", () => {
     expect(flagReaders[0]).toContain("membershipV2Enabled(");
     expect(flagReaders[1]).toContain("membershipV2Enabled(process.env)");
     for (const src of flagReaders) expect(src).not.toMatch(/process\.env\["JARVIS_MC_MEMBERSHIP_V2"\]/);
-    // ingen annen kildefil i apps/api/src nevner flagget i kode (fanger en ny, rå lesing)
+    // ingen annen kildefil i apps/api/src nevner flagget i kode (fanger en ny, rå lesing). `org-admin-cli.ts` nevner navnet kun i en melding til eieren (aldri en lesing; `org-admin-main.ts` gir verdien via membershipV2Enabled).
     const offenders = readdirSync(resolve(REPO, "apps/api/src"), { recursive: true, encoding: "utf8" })
       .filter((f) => f.endsWith(".ts"))
-      .filter((f) => !["mc-membership.ts", "provision-business-tenant-main.ts", "provision-business-tenant-cli.ts"].includes(f))
+      .filter((f) => !["mc-membership.ts", "provision-business-tenant-main.ts", "provision-business-tenant-cli.ts", "org-admin-cli.ts"].includes(f))
       .filter((f) => /JARVIS_MC_MEMBERSHIP_V2/.test(codeOf(readFileSync(resolve(REPO, "apps/api/src", f), "utf8"))));
     expect(offenders).toEqual([]);
   });

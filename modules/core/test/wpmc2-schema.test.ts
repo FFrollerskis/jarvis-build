@@ -480,6 +480,26 @@ describe("E: org_lifecycle_events", () => {
     await expect(insertEvent({ tenant: t.tenant, actor_kind: "robot" })).rejects.toMatchObject(pgError("23514"));
   });
 
+  it("CHECK mot ALLE 36 (fra, til)-par (håndskrevet fasit, uavhengig av TS-listen): kun de 10 lovlige tas imot av hendelsestabellen - en lovlig-ser-ut-par som archived>active slipper aldri inn", async () => {
+    const states = ["active", "suspended", "offboarding", "archived", "delete_pending", "deleted"];
+    const legal = new Set(["active>suspended", "active>offboarding", "suspended>active", "suspended>offboarding", "offboarding>suspended", "offboarding>archived", "archived>suspended", "archived>delete_pending", "delete_pending>archived", "delete_pending>deleted"]);
+    const t = await freshOrg();
+    let accepted = 0;
+    for (const from of states) {
+      for (const to of states) {
+        const attempt = insertEvent({ tenant: t.tenant, from_state: from, to_state: to });
+        if (legal.has(`${from}>${to}`)) {
+          await attempt;
+          accepted += 1;
+        } else {
+          await expect(attempt, `${from}>${to}`).rejects.toMatchObject(pgError("23514"));
+        }
+      }
+    }
+    expect(accepted).toBe(10);
+    expect(((await admin.query("SELECT count(*)::int AS n FROM org_lifecycle_events WHERE tenant_id = $1 AND from_state IS NOT NULL", [t.tenant])).rows[0] as { n: number }).n).toBe(10);
+  });
+
   it("første rad (fra-tilstand NULL): `active` av enhver aktør, en annen til-tilstand kun for migration/system (bakfylling), aldri for en eier", async () => {
     const t = await freshOrg();
     await insertEvent({ tenant: t.tenant, event_id: "ev-first-a", from_state: null, to_state: "active", actor_kind: "owner", actor_person_id: t.person });

@@ -171,6 +171,8 @@ describe("B: flagg PÅ - standard (plattformeieren er eier)", () => {
     const before = JSON.stringify(await rows("SELECT * FROM organizations WHERE tenant_id = $1", [t]));
     const again = await provisionBusinessTenant(app, owner, { name: "Eksempel AS", slug: s }, ON);
     expect(again).toMatchObject({ idempotent_replay: true, org: { profile_created: false, relation: "owner_controlled" } });
+    // en ren gjentakelse revideres som gjentakelse (to rader), opprettelsen som opprettelse (to rader)
+    expect(await rows("SELECT type, count(*)::int AS n FROM audit_events WHERE type LIKE 'tenant.business_provision%' AND payload->>'tenant_id' = $1 GROUP BY type ORDER BY type", [t])).toEqual([{ type: "tenant.business_provision_replayed", n: 2 }, { type: "tenant.business_provisioned", n: 2 }]);
     expect(JSON.stringify(await rows("SELECT * FROM organizations WHERE tenant_id = $1", [t]))).toBe(before);
     expect(await rows("SELECT count(*)::int AS n FROM org_lifecycle_events WHERE tenant_id = $1", [t])).toEqual([{ n: 1 }]);
     expect(await rows("SELECT count(*)::int AS n, max(membership_epoch)::text AS e FROM person_tenants WHERE tenant_id = $1", [t])).toEqual([{ n: 1, e: "1" }]);
@@ -182,7 +184,9 @@ describe("B: flagg PÅ - standard (plattformeieren er eier)", () => {
     const t = tenantOf(s);
     expect(await rows("SELECT 1 FROM organizations WHERE tenant_id = $1", [t])).toEqual([]);
     const report = await provisionBusinessTenant(app, owner, { name: "Eksempel AS", slug: s }, ON);
-    expect(report).toMatchObject({ org: { profile_created: true, relation: "owner_controlled" }, created: { tenant: false, membership: false } });
+    expect(report).toMatchObject({ idempotent_replay: false, org: { profile_created: true, relation: "owner_controlled" }, created: { tenant: false, membership: false } });
+    // en NY profil er en endring, ikke en gjentakelse: begge kjøringene er `tenant.business_provisioned` (to rader hver, ny tenant + eierens tenant), ingen `_replayed`
+    expect(await rows("SELECT type, count(*)::int AS n FROM audit_events WHERE type LIKE 'tenant.business_provision%' AND payload->>'tenant_id' = $1 GROUP BY type", [t])).toEqual([{ type: "tenant.business_provisioned", n: 4 }]);
     expect(await rows("SELECT owner_person_id FROM organizations WHERE tenant_id = $1", [t])).toEqual([{ owner_person_id: OWNER_PERSON }]);
     expect(await rows("SELECT org_roles, membership_epoch FROM person_tenants WHERE tenant_id = $1", [t])).toEqual([{ org_roles: [], membership_epoch: "1" }]);
   });

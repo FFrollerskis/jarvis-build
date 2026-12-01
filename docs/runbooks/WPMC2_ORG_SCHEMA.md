@@ -1,0 +1,221 @@
+# WP-MC2: org-skjema (expand), medlemskap v2 og org-livssyklus (HF3 MC-2)
+
+**Status (2026-12-01): BYGGET OG TESTET MOT EKTE (EMBEDDED) POSTGRES - IKKE KJØRT MOT NAS-en, INGENTING ER `VERIFIED`.**
+Branch `claude/wp-mc2-org-schema` (base `origin/main` = `257b06c0`). Migrasjon **160** (skjema) og **161** (bakfylling); øvrige 162-169 er ubrukt. Alt med bivirkninger er `DORMANT` bak flagget `JARVIS_MC_MEMBERSHIP_V2`
+(eksakt `true`); **flagg AV = main** (bevist av differensialtester som låser de eksakte SQL-setningene). `CORE_DEPENDENCY_DECISION_REQUIRED=false`: ingen leverandør, ingen connector, ingen ny pakke (D-64 uberørt).
+Beslutninger: org ≡ tenant (D-21/PC-3) og lead-beslutningene D-497; forslag til nye D-/Q-/ledger-oppføringer står i sluttrapporten (denne grenen rører ikke de delte dokumentene).
+Statusord: LUKKET HER / PARTIAL / DEFERRED / NOT VERIFIED.
+
+## 1. Oversikt
+
+| Krav | Status | Kode | Test |
+|---|---|---|---|
+| K1 skjema (expand): organisasjonsprofil 1:1, medlemskap v2, livssyklushistorikk, forretningsenheter | LUKKET HER | `modules/core/src/db/migrations/160_org_profile_membership_v2.sql` | `wpmc2-migration`, `wpmc2-schema` (core) |
+| K2 MC8a-klassifisering + lint grønn | LUKKET HER (to nye tabeller annotert `ORG_OWNED`; baseline KRYMPET 29 -> 27) | annotasjon i 160, `schema-classes.baseline.json` | `mc8a-*` (core), `pnpm check:schema-classes` (statisk + full) |
+| K3 RLS FORCE + policyer + WITH CHECK, minste privilegium | LUKKET HER | 160 | `wpmc2-schema` D (runtime-rollens eksakte rettigheter), MC8a A/B-matrisen |
+| K4 idempotent bakfylling | LUKKET HER | `161_org_profile_backfill.sql`, `modules/core/src/services/org-profile.ts` | `wpmc2-migration` B, `wpmc2-org-profile` |
+| K5 `checkAuthorizationOn` bak flagget + differensialtest | LUKKET HER | `modules/core/src/services/identity-service.ts` | `wpmc2-identity-v2` |
+| K6 provisjonering med eksplisitt eier + vakt mot ekstern tenant i `owner_tenants` | LUKKET HER | `business-tenant-provisioning.ts`, `apps/api/src/server.ts`, `provision-business-tenant-{cli,main}.ts`, `apps/api/src/mc-membership.ts`, `ops/nas/provision-business-tenant.sh` | `wpmc2-provisioning`, `wpmc2-provision-route-cli`, `wpmc2-startup-wiring`, `wpmc2-provision-flags` (ops) |
+| K7 livssyklus-tilstandsmaskin + skriveport | LUKKET HER (INGEN sletteutførelse) | `packages/contracts/src/organization.ts`, `org-lifecycle.ts`, `modules/tool-gateway/src/gateway.ts` | `organization` (contracts), `wpmc2-org-lifecycle`, `wpmc2-org-write-gate` |
+| K8 medlemskapstjeneste (status, roller, grenser, vindu, siste-eier-vern) | LUKKET HER | `membership-service.ts` | `wpmc2-membership-service` |
+| K9 erasure (`d395`) og `PROCESSING_INVENTORY` | LUKKET HER (ærlig: erasure dekker IKKE historikken, se §13) | `d395-erasure-coverage.test.ts`, `docs/security/PROCESSING_INVENTORY.md` | `d395`, `d420` |
+| K10 eier-CLI + NAS-skript | LUKKET HER | `apps/api/src/org-admin-{cli,main}.ts`, `ops/nas/org-admin.sh` | `wpmc2-org-admin-cli`, `wpmc2-org-admin` (ops) |
+| K11 backup/restore av modellen | LUKKET HER (to feil i restoren funnet og rettet, §11) | `modules/watchdog/src/backup.ts` | `wpmc2-backup-restore` |
+| K12 mutanter (minst 40) | se §12 | - | `mutanter` (§12) |
+| K13 runbook (dette dokumentet) | LUKKET HER | `docs/runbooks/WPMC2_ORG_SCHEMA.md` | `wpmc2-runbook` (core) |
+
+## 2. Modellen: organisasjon = tenant
+
+I Jarvis er en organisasjon en **tenant** (D-21/PC-3). Det er derfor INGEN ny `org_id`-kolonne på de rundt 180 tabellene; i stedet:
+
+- **`organizations`** (fantes fra før, ubrukt i kode) er nå en **1:1-profil** mot `tenants` (`UNIQUE (tenant_id)`): juridisk identitet (`legal_name`, `registration_id` - krever `jurisdiction` -, `jurisdiction` som to store bokstaver),
+  `ownership_relation` (`owner_controlled` | `external`), `lifecycle_state`, `lifecycle_changed_at`, `owner_person_id` og `security_tier` (nullable; ingen verdier er definert ennå). Eieren er alltid MEDLEM: sammensatt FK
+  `(owner_person_id, tenant_id)` mot `person_tenants`. `owner_person_id` er `NULL` når eieren er uavklart (bakfyllingen gjetter aldri).
+- **`person_tenants`** er utvidet til **medlemskap v2** (ingen parallell `organization_memberships`-tabell): `status`, `status_reason`, `status_changed_at`, `org_roles text[]`, `limits jsonb`, `valid_from`, `valid_to` og
+  `membership_epoch`. Den eldre fritekst-kolonnen `role` er urørt (eldre kode og tester skriver `member`/`delegate`/`owner` som før).
+- **`org_lifecycle_events`** (NY, `ORG_OWNED`): varig, append-only historikk over livssyklus-overganger (fra/til, aktør, årsak, evidensreferanse, attesterte fakta, transaksjons-id). Runtime-rollen har kun `SELECT, INSERT`.
+- **`business_units`** (NY, `ORG_OWNED`): tom, DORMANT struktur (forretningsenheter) som senere pakker (MC10 finans) kan bygge på. Runtime-rollen har kun `SELECT`; ingen kode skriver til den. `budgets` er `DEFERRED` til MC10.
+- Backfill (§8) gir én profil per eksisterende `kind = 'business'`-tenant. Eierens egne personlige tenants får **ingen** juridisk organisasjon (en personlig tenant er ikke et selskap, HF3 §2) og behandles som «ikke org-styrt».
+
+**Eierskapsrelasjon.** `owner_controlled` = en juridisk enhet eieren selv kontrollerer; `external` = en uavhengig juridisk enhet der eieren IKKE er suveren og som aldri kan stå i `owner_tenants`.
+Relasjonen **utledes** av hvem som er tenantens eier (annen person enn den som oppretter = `external`) og er **uforanderlig** i databasen (trigger) med mindre en admin-sesjon bevisst setter `jarvis.org_relation_change = 'on'` i samme
+transaksjon; hver endring revideres uansett kodevei (`org.relation_changed`). Eierskapsoverdragelse er en bevisst runbook-handling (HF3 §13.6), ikke en rute.
+
+## 3. Medlemskap v2
+
+- **Status** (`invited`, `active`, `suspended`, `revoked`): lovlige overganger `invited>active`, `invited>revoked`, `active>suspended`, `active>revoked`, `suspended>active`, `suspended>revoked`, `revoked>invited`. `revoked`
+  beholder raden (historikk, FK-er og epoke) og er uforanderlig; en person som kommer tilbake inviteres på nytt. Databasen håndhever parene (trigger) og tjenesten gjør det samme før den skriver.
+- **Roller** (`org_roles`, lukket vokabular i en CHECK): `owner`, `viewer_auditor`, `system` er **Day-1 aktive**; `admin`, `finance`, `marketing`, `developer`, `support`, `operator` er modellert men **ikke aktiverbare** (ingen
+  atferd). INGEN rolle har atferd i MC-2: autoritetsreglene (hva en rolle får lov til) er WP-MC7. Effektiv rolle: typede roller vinner; er listen tom gjelder kun den eldre `role = 'owner'` som `[owner]`.
+- **Grenser** (`limits`): `approval_limit_minor` (heltall, minste valutaenhet) og `approval_currency` (tre store bokstaver) kommer alltid sammen. **Modellert, IKKE håndhevet** (godkjenningsgrensene bruker MC7/MC10).
+- **Gyldighetsvindu**: `valid_from <= nå < valid_to` (`valid_to` er eksklusiv; `NULL` = ubegrenset), regnet på databasens tid.
+- **`membership_epoch`**: server-eid teller som databasevakten øker med 1 ved HVER reell endring av status, roller, grenser eller vindu (og aldri ellers). Kan aldri skrives direkte (avvises). Brukes senere til umiddelbar
+  grant-invalidering (HF3/HF4); i MC-2 leses den kun.
+- **Siste-eier-vernet** (`MembershipService`): en endring som ville fjernet den siste BRUKBARE eieren (aktiv, innenfor vinduet, med eierrolle) avvises (`last_active_owner`) og rulles tilbake; radene låses i fast rekkefølge.
+
+## 4. Org-livssyklus og skriveport
+
+Tilstander og lovlige overganger (10 par; databasen og `packages/contracts/src/organization.ts` holdes i takt av en test):
+
+| Fra | Til | Krav (attesterte fakta / evidens) |
+|---|---|---|
+| `active` | `suspended` | årsak |
+| `active`, `suspended` | `offboarding` | `owner_confirmed` |
+| `suspended` | `active` | årsak |
+| `offboarding` | `suspended` | årsak |
+| `offboarding` | `archived` | `connections_revoked`, `export_handled`, `retention_evaluated` |
+| `archived` | `suspended` | årsak |
+| `archived` | `delete_pending` | `owner_confirmed`, `legal_hold_clear`, `retention_evaluated` |
+| `delete_pending` | `archived` | årsak (avbryter karensen) |
+| `delete_pending` | `deleted` | `owner_confirmed`, `legal_hold_clear`, `retention_evaluated`, **karens (30 dager, beregnet av databasen - aldri attestert)** (faktum `cooling_off_elapsed`) og evidensreferanse |
+
+Kapabiliteter: `active` = sesjoner og skriving; `suspended` og `offboarding` = sesjoner (lesing) men **ikke skriving**; `archived`, `delete_pending`, `deleted` = ingen runtime. En ukjent tilstand har ingen kapabiliteter (fail closed).
+**INGEN sletteutførelse:** `deleted` er kun en registrert tilstand (med evidensreferanse), ikke en handling. Kobling til `ErasureService` er en senere pakke.
+
+- **Hver overgang** skriver (i samme transaksjon) tilstandsendringen, en rad i `org_lifecycle_events` (en utsatt databasevakt krever hendelsen) og en audit-rad (`org.lifecycle_changed`; avslag `org.lifecycle_denied`). Tjenesten låser raden
+  (`FOR UPDATE`) så to samtidige overganger vurderes etter hverandre.
+- **Skriveporten** (`ToolGatewayOptions.orgWriteGate`, kun med flagget PÅ, satt i api OG worker): et verktøykall som ikke er klasse A (ren lesing) nektes `org_write_denied:<tilstand>` FØR policy og transport når organisasjonen ikke har
+  skrivetilgang. Sikkerhetsbryterne (`CLASS_D_EXEMPT_ACTIONS`) og selvgjenopprettings-handlingene er unntatt (eieren må alltid kunne stoppe og gjenopprette). Porten leser LIVE (ingen cache) og feiler LUKKET
+  (`org_write_gate_unavailable`) ved databasefeil. En tenant uten profil er upåvirket. Modellen får en presis forklaring (ingen «prøv igjen»).
+- **Identitetssjekken** (`IdentityService.checkAuthorizationOn`, flagg PÅ): ett SQL-oppslag leser medlemskapets status og vindu og organisasjonens tilstand. Et avslag bruker FORTSATT grunnen `unknown_membership` (ingen ny verdi i noen
+  kontrakt-enum, ingen lekkasje til klienten); hvorfor står kun i audit-radens `payload.detail` (`membership_suspended`, `membership_expired`, `org_archived`, ...).
+
+## 5. Flagget `JARVIS_MC_MEMBERSHIP_V2`
+
+Kun den **eksakte** verdien `true` slår det på (ingen trim, ingen store bokstaver; `TRUE`, ` true`, `1`, `on` er AV). Det leses ett sted per prosess via `membershipV2Enabled(process.env)`: `apps/api/src/mc-membership.ts` (api og worker) og
+de to eier-CLI-ene. Compose videresender det til api, worker og migrate (`infra/local/service-env.mjs`, generert compose). **AV betyr:**
+
+- ingen databaselesing ved oppstart, tre tomme objekter spredt inn i `IdentityService`/`ToolGateway`/`ApiDeps` - prosessen er identisk med main;
+- `checkAuthorizationOn` kjører NØYAKTIG de tre gamle setningene (differensialtest mot ordrett SQL); provisjoneringen kjører nøyaktig main sine setninger og rapport; ruten og CLI-en avviser MC-feltene som ukjente;
+- migrasjonene er likevel anvendt (kolonnene og tabellene finnes, med standarder som gjør alle eksisterende INSERT-er og rader main-lik). Eier-CLI-en kan forberede data (roller, bakfylling) også med flagget AV; endringene lagres, men håndheves ikke.
+
+**PÅ betyr:** medlemskap og livssyklus håndheves i identitetssjekken, skriveporten er aktiv, provisjoneringen skriver profil og hendelse, og api og worker **nekter å starte** hvis en ekstern tenant står i `JARVIS_TENANT_ID`/`JARVIS_OWNER_EXTRA_TENANTS`.
+
+## 6. Provisjonering med eksplisitt eier og ekstern organisasjon (OS10/PC-2)
+
+Uten flagget er provisjoneringen uendret (eieren er alltid den som oppretter). Med flagget tar `POST /owner/business-tenants` og `ops/nas/provision-business-tenant.sh` valgfrie felt:
+`tenant_owner` (`{ person_id, display_name? }`) og `legal` (`{ legal_name?, registration_id?, jurisdiction? }`) i ruten; `--tenant-owner`, `--tenant-owner-name`, `--legal-name`, `--registration-id`, `--jurisdiction` i CLI-en/skriptet.
+
+- Utelatt eier = den innloggede eieren (som før; relasjon `owner_controlled`, eieren blir medlem med typet `owner`-rolle) + organisasjonsprofil og opprettelseshendelse.
+- En ANNEN eier = **`external`**: kun den eksterne eieren blir medlem; plattformeieren blir **aldri** medlem og er ikke suveren der. `display_name` oppretter personen i `people` ved behov; en ukjent person uten navn gir
+  `owner_person_not_found` og HELE transaksjonen rulles tilbake. Planen (preview/dry-run) viser relasjonen FØR noe skrives; en ekstern organisasjon gir en tydelig advarsel og egne eierhandlinger (ingen `JARVIS_OWNER_EXTRA_TENANTS`).
+- **Vakten (PC-2):** en ekstern tenant kan aldri havne i `owner_tenants`. Ved provisjonering (hvis `ownerTenants` er kjent) avvises den FØR noe skrives (rute: `409 external_tenant_in_owner_tenants`; CLI: exit 3), og ved oppstart av api og worker
+  (flagg PÅ) stopper en ekstern tenant i listen prosessen med en tydelig melding (`external_tenant_in_owner_tenants_refusing_to_start`). En databasefeil under kontrollen stopper også oppstarten (aldri tolket som «ingen eksterne»).
+- Idempotent: samme forespørsel igjen endrer ingenting; en annen eier/relasjon mot en eksisterende profil gir `org_profile_mismatch` (409), en ikke-aktiv organisasjon `org_not_active` (409). En eksisterende tenant kan aldri gjøres ekstern
+  ved provisjonering.
+- Rute-kropp: nøklene heter `tenant_owner`/`legal` (aldri `person_id`/`owner_person_id` på toppnivå: identitet kommer aldri fra kroppen). `null` er ikke «utelatt» - det avvises.
+
+## 7. Utrulling AV -> PÅ (steg for steg)
+
+Rekkefølgen er bevisst: først er alt AV og identisk med main; flagget slås på først når bakfyllingen er kontrollert.
+
+1. **Oppdater** (som alltid, `NAS_UPDATE_HF1_HF2.md`): `git pull`, `sudo docker compose --env-file .env -f infra/local/docker-compose.yml up -d --build`. `migrate` anvender 160 og 161 (navnebasert, hull i nummerrekken er ikke et problem) og avsluttes med kode 0.
+   Migrasjon 160 stopper med `organizations_not_one_to_one` hvis noen har lagt inn flere profiler per tenant - rydd da manuelt (behold én per tenant) og kjør `migrate` på nytt. Flagget er fortsatt AV: **atferden er uendret**.
+2. **Kontroller bakfyllingen** (§8): `ops/nas/org-admin.sh backfill` (dry-run) skal si 0 business-tenants uten profil rett etter 161; `ops/nas/org-admin.sh status --tenant <tenant-id>` for hver business-tenant.
+3. **Avklar uavklarte eiere:** en profil med `eier: uavklart` betyr at tenanten ikke har nøyaktig én aktiv `owner`. Sett typede roller og eier med `member-roles` (og vurder hvem som er eier) FØR flagget slås på.
+4. **Forbered roller** for medlemmer som skal ha typede roller (`member-roles ... --roles owner` eller `viewer_auditor`); en eier uten typet rolle regnes fortsatt som eier via den eldre `role = 'owner'`.
+5. **Sett `JARVIS_MC_MEMBERSHIP_V2=true`** i `.env` og start api og worker på nytt (`up -d api worker`). Forventet i loggen: `mc_membership_v2_enabled`. En ekstern tenant i `JARVIS_OWNER_EXTRA_TENANTS` stopper oppstarten - fjern den fra listen.
+   Loggen kan i tillegg si `mc_membership_v2_business_tenants_without_org_profile` (tenants opprettet av eldre kode etter 161): kjør bakfyllingen (§8).
+6. **Verifiser** på en TEST-tenant (ikke produksjon): suspender den (`lifecycle ... --to suspended`), bekreft at lesing virker og at skriving nektes `org_write_denied:suspended` i en chat/verktøykjøring, åpne den igjen (`--to active`).
+7. **Observer**: `audit_events` med `type = 'identity.denied'` og `payload->>'detail'` viser hvorfor en sesjon ble nektet; `tool.denied` med `reason LIKE 'org_write_%'` viser nektet skriving.
+
+## 8. Bakfylling og kontroll
+
+`161_org_profile_backfill.sql` er ren data (ingen DDL) og **idempotent**: en kjøring nummer to og tre endrer ingenting (testet med full øyeblikksbilde-likhet). Regler: én profil per `kind = 'business'`-tenant uten profil; alle er `owner_controlled`
+(før MC-2 kunne kun eieren opprette tenants); eier settes KUN når nøyaktig én aktiv `owner` finnes (to eller ingen gir uavklart; en satt eier overskrives aldri); én «historikk starter her»-hendelse per profil (en bakfylling, ikke en
+rekonstruksjon). Medlemskap får `status = 'active'` og epoke 1 av kolonnestandardene, og eksisterende `owner`-rader får typet rolle `owner` (migrasjon 160). Den samme SQL-en kjøres av `ops/nas/org-admin.sh backfill --confirm backfill` for
+tenants som eldre kode (flagg AV) oppretter senere.
+
+Kontrollspørringer (read-only; `sudo docker compose --env-file .env -f infra/local/docker-compose.yml exec -T postgres sh -c 'psql -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-jarvis}" -c "<SQL>"'`):
+
+```
+SELECT count(*) FROM tenants t WHERE t.kind = 'business' AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.tenant_id = t.tenant_id);   -- forventet 0
+SELECT tenant_id, ownership_relation, lifecycle_state, owner_person_id FROM organizations ORDER BY tenant_id;                              -- eier NULL = uavklart
+SELECT tenant_id, count(*) FROM org_lifecycle_events GROUP BY tenant_id HAVING count(*) = 0;                                              -- forventet tomt
+SELECT person_id, tenant_id, status, org_roles, membership_epoch FROM person_tenants ORDER BY tenant_id, person_id;
+```
+
+## 9. Eier-CLI i drift og NAS-trinn
+
+Alle kommandoer kjører i `migrate`-tjenesten (kun den har admin-databasetilgang; api og worker har den bevisst ikke), er **dry-run uten `--confirm`** og krever typet bekreftelse (`--confirm <tenant-id>`, for bakfylling ordet `backfill`):
+
+```
+ops/nas/org-admin.sh status --tenant tenant-<slug>
+ops/nas/org-admin.sh backfill [--confirm backfill]
+ops/nas/org-admin.sh lifecycle --tenant tenant-<slug> --to suspended --reason "begrunnelse" [--evidence-ref <id>] [--fact owner_confirmed]... [--confirm tenant-<slug>]
+ops/nas/org-admin.sh member-status   --tenant tenant-<slug> --person <person_id> --to suspended --reason "begrunnelse" [--confirm tenant-<slug>]
+ops/nas/org-admin.sh member-roles    --tenant tenant-<slug> --person <person_id> --roles owner,viewer_auditor [--confirm tenant-<slug>]
+ops/nas/org-admin.sh member-limits   --tenant tenant-<slug> --person <person_id> --limit 100000:NOK|none [--confirm tenant-<slug>]
+ops/nas/org-admin.sh member-validity --tenant tenant-<slug> --person <person_id> --valid-from 2027-01-01|none --valid-to none [--confirm tenant-<slug>]
+ops/nas/provision-business-tenant.sh "Navn AS" [slug] [--tenant-owner <person_id> [--tenant-owner-name "Navn"]] [--legal-name "..."] [--registration-id <nr> --jurisdiction NO] [--confirm tenant-<slug>]
+```
+
+Formatfeil (id-mønster, ISO-dato, `<beløp>:<VALUTA>`, tomme rolleledd, ikke-attesterbar karens) er bruksfeil (exit 2) FØR databasen røres; regelfeil (ulovlig overgang, manglende fakta, ikke-aktivert rolle, siste eier) avgjøres av tjenestene
+(exit 3, med audit-rad). Utskriften er alltid på norsk og inneholder aldri hemmeligheter. Med flagget AV sier kommandoen at endringen lagres men ikke håndheves. Karensen i `delete_pending -> deleted` kan ikke attesteres og er alltid
+beregnet av databasen.
+
+## 10. Rollback
+
+Alt er **forover-only og expand-only** (ingen `DROP`-, `RENAME`-, `TRUNCATE`- eller `DELETE`-setninger i 160/161; en test låser det).
+
+- **Umiddelbar tilbakerulling = flagget AV:** sett `JARVIS_MC_MEMBERSHIP_V2` til tomt/usatt (eller fjern linjen), `up -d api worker`. Ingen data endres, ingen migrasjon rulles tilbake; prosessene er tilbake til main-atferd. Eldre kode ignorerer de nye kolonnene og tabellene.
+  **ADVARSEL:** med flagget AV håndheves verken medlemskapsstatus, vindu eller livssyklus. En suspendert eller under-avvikling organisasjon kan da skrive igjen, og et suspendert medlem får tilgang igjen. Vil du fortsatt stoppe en
+  organisasjon mens flagget er AV, bruk de eksisterende kontrollene (frys connectorer, kill switch, tilbakekall enheter).
+- **Ingen down-migrasjon:** kolonnene og tabellene blir stående (uten effekt). En senere «contract»-fase (fjerne ubrukte kolonner) er en egen, bevisst pakke - ikke en del av denne.
+- **Feil data:** medlemskap og profiler rettes med eier-CLI-en (alt revideres). En feilaktig `external`/`owner_controlled` rettes kun av en bevisst admin-handling med `jarvis.org_relation_change = 'on'` (revideres).
+- **Backup/restore:** Tier-1-backupen tar med `org_lifecycle_events` og `business_units` og restoren er tapsfri (rad-for-rad-likhet testet), inkludert epoker og roller.
+- **Sviktet oppstart:** `mc_membership_v2_startup_failed_refusing_to_start` betyr oftest at 160/161 ikke er kjørt (`SELECT name FROM schema_migrations ORDER BY name DESC LIMIT 5`); kjør `migrate`, eller sett flagget AV.
+
+## 11. Sikkerhetsegenskaper (hva som er bevist)
+
+- **Minste privilegium:** INGEN ny `UPDATE`/`DELETE`/`TRUNCATE`-grant til `jarvis_app` (kun `SELECT, INSERT` på `org_lifecycle_events`, `SELECT` på `business_units`; `organizations`/`person_tenants` uendret). Endring av medlemskap og livssyklus er en
+  admin-/CLI-handling i MC-2; runtime-rollen feiler med `permission denied`. INGEN ny `SECURITY DEFINER` (DEFINER-listen, `RLS_EXEMPT` og scope-FK-baselinen er uendret og tom).
+- **RLS:** begge nye tabeller har `ENABLE` + `FORCE ROW LEVEL SECURITY`, streng `tenant_id = current_setting('jarvis.tenant_id', true)` i `USING` og `WITH CHECK`, tenant-først-indeks og `tenant_id` NOT NULL med FK. MC8a A/B-matrisen
+  (en tenant ser aldri en annens rader, i begge retninger) kjører automatisk for dem.
+- **Append-only:** `org_lifecycle_events` avviser `UPDATE`, `DELETE` og `TRUNCATE` (triggere), og hver endring av `lifecycle_state` krever en hendelse i samme transaksjon (utsatt vakt).
+- **Fail closed:** ukjent status/tilstand/rolle gir aldri mer tilgang; skriveporten og oppstartsvakten feiler lukket; en ukjent tilstand har ingen kapabiliteter.
+- **Backup/restore (to feil funnet og rettet av denne pakken):** (1) `BackupService.restore` sendte `text[]`-kolonner som JSON-tekst («[]») og stoppet hele restoren med `malformed array literal` så snart `person_tenants.org_roles` fantes
+  (gjelder også flagg AV, siden migrasjonen alltid anvendes); (2) `SET session_replication_role = replica` lekket til pool-forbindelsen etter restoren (alle triggere, også vaktene, var avslått for senere spørringer) - nå `SET LOCAL`.
+- **Ingen personnavn, selskapsnavn eller kontaktdata** i kode, tester, fixtures eller dokumenter (generiske betegnelser og oppdiktede id-er).
+
+## 12. Mutanter
+
+**91 mutanter, 91 drepet, 0 overlevende** (krav: minst 40). Hver mutant er én endring av produksjonskode eller migrasjons-SQL (feil rolle/grense/vindu, fail-open, fjernet vakt, byttet operator, fjernet bekreftelse ...) som anvendes alene i arbeidstreet,
+kjøres mot de målrettede testene (`--bail=1`) og rulles tilbake uansett utfall; «drept» = minst én test feiler. Basislinjen (uendret kode) er grønn for alle testfilene som brukes. Driveren og katalogen (`mutate.mjs`, `mutants.mjs`) ligger i byggerens notater
+(`/tmp/pg-home/mc2-notes/`), ikke i repoet: den skriver til kildefiler og skal aldri kunne kjøres ved en feil.
+
+| Område | Mutanter | Hva de angriper | Drept av |
+|---|---|---|---|
+| contracts (`organization.ts`) C01-C26 | 26 | ulovlig overgang, kapabiliteter, fail-open for ukjent tilstand, fakta/evidens-krav, selv-overgang, tom årsak, karens (dager og grense), revoked-overgang, vindusgrenser, Day-1-liste, duplikate roller, legacy-rolle, relasjon invertert, vakt-filter, jurisdiksjon/registreringsnr, `.strict()`, flagg med trim | `organization.test.ts` (håndskrevne matriser) |
+| identitet I01-I06 | 6 | `LEFT JOIN` -> `JOIN`, `sessions_allowed` -> `writes_allowed`, avslagsgrunn, `membershipV2:false` = PÅ, detalj i audit, utløpt medlemskap | `wpmc2-identity-v2` |
+| livssyklus og skriveport (tjeneste) L01-L07 | 7 | tenant uten profil nektes, port feiler åpent, karens kan attesteres, uten radlås, audit-type, ukjent aktør, porten leser feil kapabilitet | `wpmc2-org-lifecycle` |
+| medlemskapstjeneste M01-M06 | 6 | siste eier kan fjernes (to varianter), suspendert eier teller, samme roller = endring, samme status, aktør ikke kontrollert | `wpmc2-membership-service` |
+| org-profil P01-P02 | 2 | feil relasjon i oppstartsvakten, bakfylling uten admin-krav | `wpmc2-org-profile` |
+| provisjonering V01-V10 | 10 | vakten fjernet, flagg default PÅ, MC-input uten flagg, initiator medlem av ekstern, relasjon alltid eier-kontrollert, replay-logikk, `ON CONFLICT` med mål (RLS), gjentakelse mot suspendert org, eksisterende tenant gjort ekstern, eierhandlinger byttet | `wpmc2-provisioning` |
+| skriveport i ToolGateway G01-G05 | 5 | kun klasse D nektes, unntak fjernet, kastet port tillater, nektelse ignorert, lesing nektes i stedet for skriving | `wpmc2-org-write-gate` |
+| api A01-A13 | 13 | MC-felt alltid tillatt, `null` som utelatt, vaktfeil ikke 409, owner_tenants ikke gitt til vakten, oppstartsvakt fjernet, flagg invertert, identitet uten membershipV2, karens attesterbar i CLI, feil `--confirm` (to), duplikate flagg, MC-flagg uten flagget, backfill uten typet bekreftelse | `wpmc2-provision-route-cli`, `wpmc2-startup-wiring`, `wpmc2-org-admin-cli` |
+| backup/restore B01-B02 | 2 | `SET` i stedet for `SET LOCAL`, arrays som JSON-tekst | `wpmc2-backup-restore` |
+| migrasjon 160/161 S01-S14 | 14 | ulovlig par i events-CHECK og org-vakt, epoke ikke økt / direkte skrivbar, events kan oppdateres, uten FORCE RLS, UPDATE-grant, INSERT-grant, relasjon uforanderlighet av, policy `USING (true)`, bakfylling gjetter eier / personlige tenants / ekstern / overskriver eier | `wpmc2-schema`, `wpmc2-migration` |
+
+Første kjøring drepte 89 av 91; de to overlevende var **testhull** (ikke ekvivalente) og er rettet med nye tester, deretter drept: **V06** (en ny profil på en tenant fra eldre kode skal revideres som `tenant.business_provisioned`, ikke `_replayed`)
+og **S01** (hendelsestabellens CHECK mot ALLE 36 par - `archived>active` slapp inn fordi bare tre ulovlige par var testet). Ingen mutant er ekvivalent.
+
+## 13. Kjente begrensninger, gjeld og NOT VERIFIED
+
+- **NOT VERIFIED:** ikke kjørt mot NAS-ens ekte Postgres/Docker; ingen ende-til-ende-kjøring av api- og worker-prosessene med flagget PÅ mot ekte NAS (oppstartsløpet er dekket av kildevakter og av `startMcMembershipV2`-testene mot embedded Postgres);
+  ingen lasttest av skriveportens ekstra spørring per skrivende verktøykall (én enkel indeksert lesing per kall, kun med flagget PÅ); ingen uavhengig review ennå.
+- **Sveipene er ikke per organisasjon (MC-9):** en `external` tenant har `kind = 'business'` og står derfor i `jarvis_list_business_tenant_ids()` som alle business-sveipene (åpne løkker, scoring, brief, finans, vekst) går gjennom med DELT credentials.
+  Ikke koble connectorer eller persondata for en ekstern organisasjon før per-org-sveip finnes; eierhandlingene for en ekstern tenant sier det. Før persondata kobles inn kreves databehandleravtale (HF3 §1.2).
+- **Erasure dekker IKKE `org_lifecycle_events`:** gjeldsregister (`APPEND_ONLY_EVIDENCE`) i `d395-erasure-coverage.test.ts`, ikke en løsning. Tabellen har FK mot `tenants` uten `ON DELETE CASCADE` og aktør-person-id i klartekst. Sletting av en
+  organisasjon (og dermed koblingen til `ErasureService`) er en senere pakke.
+- **Ingen rute:** livssyklus og medlemskap endres kun via eier-CLI-en (admin-DB). En rute (med step-up og typet bekreftelse) og de nødvendige `UPDATE`-grantene hører til pakken som trenger dem.
+- **Roller og grenser har ingen atferd** (WP-MC7: `authority_policies`); `security_tier` har ingen verdier; `business_units` er tom og ubrukt; `budgets` er DEFERRED til MC10.
+- **Eierskapsoverdragelse** (`external` <-> `owner_controlled`) er ikke bygget som funksjon, kun beskyttet (trigger + revisjon).
+- **Bakfyllingens eier-gjetting:** tenants uten nøyaktig én aktiv `owner` får uavklart eier og må avklares av eieren (§7 trinn 3).
+- **Program-indeksen** (`config/program`) er ikke oppdatert med de nye filene/tabellene (eies av program-governance-pakken; forslag i sluttrapporten). `program-index-fix1-sql.test.ts` pinner nå 184 tabeller (182 + 2).
+- **Samtidige pakker:** pinnede tall som MC8a-baselinen (tak 27) og tabelltellingen (184) endres av hver pakke som legger til tabeller; slå dem sammen ved merge.
+
+## 14. Referanser
+
+`docs/runbooks/WPMC8A_SCHEMA_CLASSIFICATION.md` (klassifisering og lint), `docs/runbooks/WPD2_BUSINESS_OS.md` (provisjonering), `docs/runbooks/NAS_UPDATE_HF1_HF2.md` (oppdatering), `docs/security/PROCESSING_INVENTORY.md`, `docs/DATA_ERASURE.md`,
+D-21 (org = tenant), D-41/D-64 (connector-/kjernegrense; ingen ny leverandør her), D-496/D-497 (byggekrav og lead-beslutninger).
