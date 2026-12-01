@@ -9,7 +9,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { ensurePlatformRole } from "../src/services/platform-role.ts";
 import {
   PLATFORM_AUDIT_EVENTS, PLATFORM_AUDIT_FIELDS, PLATFORM_BREAK_GLASS_POLICIES, PLATFORM_CATEGORIES, PLATFORM_ENVIRONMENTS, PLATFORM_OWNER_ROLES, PLATFORM_RISK_CLASSES, PLATFORM_ROTATION_POLICIES,
-  PLATFORM_ROTATION_REASONS, PLATFORM_STATUSES, PLATFORM_STORAGES, PlatformRegistryError, PlatformSecretRegistry, validateRegistration, type PlatformSecretEntry
+  PLATFORM_DENIAL_REASONS, PLATFORM_ROTATION_REASONS, PLATFORM_STATUSES, PLATFORM_STORAGES, PlatformRegistryError, PlatformSecretRegistry, REASON_CODE_RE, validateRegistration, type PlatformSecretEntry
 } from "../src/platform-secrets/index.ts";
 
 /**
@@ -336,6 +336,27 @@ describe("syncRotationStatus + rotasjonspolicy (konfigurerbar, kun stramming)", 
     expect((await registry.get(ok.platform_secret_id))?.status).toBe("active");
   });
 
+  it("kalendersvepet roerer KUN aktive oppforinger: en hendelsesforfalt (rotation_due) beholder aarsak og versjon, og not_migrated/retired roeres ikke (ingen ny revisjon, ikke i listen over endrede)", async () => {
+    const ev = await registerActive({ platform_secret_id: "prod.syn-event", vault_key: "SYN_EVENT", risk_class: "D" }, 5);
+    await registry.requireRotation(ev.platform_secret_id, "leak_suspected", OWNER);
+    const eventBefore = await registry.get(ev.platform_secret_id);
+    expect(eventBefore).toMatchObject({ status: "rotation_due", rotation_due_reason: "leak_suspected", version: 2 });
+    const pending = (await registry.register(input({ platform_secret_id: "prod.syn-pending", vault_key: "SYN_PENDING" }), OWNER)).entry;
+    const retired = await registerActive({ platform_secret_id: "prod.syn-retired", vault_key: "SYN_RETIRED", risk_class: "D" }, 400);
+    await registry.retire(retired.platform_secret_id, OWNER, "decommissioned");
+    const before = { pending: await registry.get(pending.platform_secret_id), retired: await registry.get(retired.platform_secret_id) };
+    const auditCount = async (): Promise<number> => Number(((await admin.query("SELECT count(*) AS n FROM platform_secret_audit")).rows[0] as { n: string }).n);
+    const auditBefore = await auditCount();
+    const changed = await registry.syncRotationStatus(SYSTEM);
+    for (const id of [ev.platform_secret_id, pending.platform_secret_id, retired.platform_secret_id]) expect(changed, id).not.toContain(id);
+    expect(await registry.get(ev.platform_secret_id)).toEqual(eventBefore);
+    expect(await registry.get(pending.platform_secret_id)).toEqual(before.pending);
+    expect(await registry.get(retired.platform_secret_id)).toEqual(before.retired);
+    // revisjonen vokste kun med det svepet faktisk endret (andre aktive oppforinger fra tidligere tester kan ha forfalt): ingen rad for disse tre
+    expect(await auditCount()).toBe(auditBefore + changed.length);
+    expect((await auditRows(ev.platform_secret_id)).filter((r) => r.reason_code === "max_age")).toEqual([]);
+  });
+
   it("policytabellen kan stramme (A til 100: en 120 dager gammel A-hemmelighet forfaller), ikke lempe over planen, og endringen revideres; get gir planens verdier som standard", async () => {
     expect(await registry.getRotationPolicy()).toEqual({ A: 365, B: 180, C: 90, D: 30 });
     const e = await registerActive({ platform_secret_id: "prod.pol-a", vault_key: "POL_A", risk_class: "A" }, 120);
@@ -384,6 +405,28 @@ describe("recordUse / recordDenied: bruk er revidert, men coalesced", () => {
     const orphan = (await admin.query("SELECT platform_secret_id, reason_code, service FROM platform_secret_audit WHERE event_type = 'use_denied' AND reason_code = 'unknown_secret'")).rows;
     expect(orphan).toEqual([{ platform_secret_id: null, reason_code: "unknown_secret", service: "worker" }]);
     expect(await code(registry.recordDenied(p.platform_secret_id, "Bad Service", "x", SYSTEM))).toBe("validation_failed");
+  });
+
+  it("nektelsesgrunnen er en LUKKET liste (ingen fritekst i revisjonen): alle listede grunner revideres, alt annet - ogsaa et velformet kodenavn - er validation_failed og skriver ingenting", async () => {
+    const p = (await registry.register(input({ platform_secret_id: "prod.use-c", vault_key: "USE_C" }), OWNER)).entry;
+    expect([...PLATFORM_DENIAL_REASONS].sort()).toEqual(["environment_mismatch", "not_available", "not_in_vault", "not_migrated", "no_vault_reference", "retired", "service_not_allowed", "unknown_secret"].sort());
+    for (const reason of PLATFORM_DENIAL_REASONS) {
+      expect(REASON_CODE_RE.test(reason), `${reason} er et gyldig revisjonsmoenster (SQL-CHECK)`).toBe(true);
+      await registry.recordDenied(p.platform_secret_id, "platform-plane", reason, SYSTEM);
+    }
+    expect((await auditRows(p.platform_secret_id)).filter((r) => r.event_type === "use_denied").map((r) => r.reason_code).sort()).toEqual([...PLATFORM_DENIAL_REASONS].sort());
+    const before = Number(((await admin.query("SELECT count(*) AS n FROM platform_secret_audit")).rows[0] as { n: string }).n);
+    for (const bad of ["some_other_reason", "invalid_service", "invalid_actor", "x", "UNKNOWN_SECRET", "unknown_secret ", "", "see: dokument", "hunter2=abc"]) {
+      let problems: unknown;
+      try {
+        await registry.recordDenied(p.platform_secret_id, "platform-plane", bad, SYSTEM);
+      } catch (e) {
+        problems = e instanceof PlatformRegistryError ? { code: e.code, problems: e.problems } : "OTHER";
+      }
+      expect(problems, `«${bad}»`).toEqual({ code: "validation_failed", problems: [{ field: "reason_code", code: "invalid_enum" }] });
+    }
+    expect(Number(((await admin.query("SELECT count(*) AS n FROM platform_secret_audit")).rows[0] as { n: string }).n)).toBe(before);
+    expect(await code(registry.recordDenied(p.platform_secret_id, "platform-plane", undefined as never, SYSTEM))).toBe("validation_failed");
   });
 });
 

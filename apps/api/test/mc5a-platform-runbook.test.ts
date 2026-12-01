@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { PLATFORM_ENV_KEYS, PLATFORM_SEED_OWNER_CHECKLIST, PLATFORM_SEED_SPECS, PLATFORM_VAULT_FLAG, scanForSecrets } from "@jarvis/core";
+import { PLATFORM_DENIAL_REASONS, PLATFORM_ENV_KEYS, PLATFORM_SEED_OWNER_CHECKLIST, PLATFORM_SEED_SPECS, PLATFORM_VAULT_FLAG, scanForSecrets } from "@jarvis/core";
 import { INFISICAL_PLATFORM_CAPABILITIES } from "@jarvis/tool-gateway";
 import { PLATFORM_CLI_COMMANDS } from "../src/platform-secrets-cli.ts";
 
@@ -112,6 +112,12 @@ describe("seed-tabellen (§9) og kapabilitetsmatrisen (§8) er låst mot koden",
       expect(row, cap.capability).toBeDefined();
       expect(row?.slice(1), cap.capability).toEqual([cap.status, cap.risk, cap.verification]);
     }
+  });
+
+  it("nektelsesgrunnene dokumentet nevner (§2, `use_denied`) er NØYAKTIG den lukkede listen i koden", () => {
+    const sentence = section("En NEKTET bruk (`use_denied`)", "; `recordDenied` avviser");
+    const documented = [...sentence.matchAll(/`([a-z_]+)`/g)].map((m) => m[1] as string).filter((n) => n !== "use_denied");
+    expect(documented.sort()).toEqual([...PLATFORM_DENIAL_REASONS].sort());
   });
 
   it("kun innloggingen er markert VERIFIED_OFFICIAL_SEARCH_SNIPPET i dokumentet (samme som koden)", () => {

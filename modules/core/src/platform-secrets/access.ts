@@ -1,7 +1,7 @@
 import { SERVICE_RE } from "./patterns.ts";
 import type { PlatformSecretLocator, PlatformSecretProvider, PlatformVaultFailure } from "./provider-port.ts";
 import { reconcileRegistryWithVault, type ReconcileReport, type VaultInventoryItem, type VaultPresence } from "./reconcile.ts";
-import { PlatformRegistryError, type PlatformActorInput, type PlatformSecretRegistry } from "./registry.ts";
+import { PlatformRegistryError, type PlatformActorInput, type PlatformDenialReason, type PlatformSecretRegistry } from "./registry.ts";
 import type { PlatformEnvironment, PlatformSecretEntry } from "./types.ts";
 import { validateActor } from "./validate.ts";
 
@@ -15,8 +15,8 @@ import { validateActor } from "./validate.ts";
  */
 export type PlatformVaultRegistry = Pick<PlatformSecretRegistry, "get" | "list" | "recordUse" | "recordDenied">;
 
-export type PlatformResolveDenial =
-  | "invalid_service" | "invalid_actor" | "unknown_secret" | "environment_mismatch" | "retired" | "not_migrated" | "not_in_vault" | "no_vault_reference" | "service_not_allowed" | "not_available";
+/** Utledet fra den lukkede revisjonslisten (`PLATFORM_DENIAL_REASONS`): fasaden kan ikke nekte med en aarsak registeret ikke ville revidert. `invalid_service`/`invalid_actor` revideres aldri (intet gyldig merke). */
+export type PlatformResolveDenial = "invalid_service" | "invalid_actor" | PlatformDenialReason;
 
 export type PlatformResolveResult =
   | { status: "found"; value: string }
@@ -53,7 +53,7 @@ export class PlatformVault {
   }
 
   /** Nektelsesgrunn for en levende/ikke levende oppfoering, i fast rekkefoelge. `null` = tillatt. Ren funksjon av oppfoeringen, miljoeet og tjenesten. */
-  private denialFor(entry: PlatformSecretEntry | null, service: string): PlatformResolveDenial | null {
+  private denialFor(entry: PlatformSecretEntry | null, service: string): PlatformDenialReason | null {
     if (entry === null) return "unknown_secret";
     if (entry.environment !== this.provider.environment) return "environment_mismatch";
     if (entry.status === "retired") return "retired";
@@ -64,7 +64,7 @@ export class PlatformVault {
     return null;
   }
 
-  private async deny(id: string, caller: PlatformCaller, reason: PlatformResolveDenial): Promise<PlatformResolveResult> {
+  private async deny(id: string, caller: PlatformCaller, reason: PlatformDenialReason): Promise<PlatformResolveResult> {
     let audited = false;
     try {
       await this.registry.recordDenied(id, caller.service, reason, caller.actor);

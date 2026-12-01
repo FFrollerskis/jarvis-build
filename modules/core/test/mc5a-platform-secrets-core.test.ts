@@ -180,6 +180,23 @@ describe("looksLikeSecretValue", () => {
     const clean = ["Cloudflare API token", "Sikkerhetskopinokkel", "Databaseadministrator (root)", "Brukes av vedlikeholdsjobb kvartalsvis", "S3 backup bucket", "OAuth2 client", "Ny rotasjon hver 90 dag"];
     for (const c of clean) expect(looksLikeSecretValue(c), c).toBe(false);
   });
+
+  it("lengdegrensene: et ord paa 32+ tegn med et siffer er en token selv med lav entropi og uten hex; 24+ hex-tegn er en token selv uten siffer; ett tegn kortere er et vanlig ord", () => {
+    const word = (n: number): string => "zebra".repeat(Math.ceil(n / 5)).slice(0, n);
+    // (siffer, ikke hex, lav entropi: ingen annen regel faar tak i dem)
+    expect(looksLikeSecretValue(`${word(35)}9`), "36 tegn + ett siffer").toBe(true);
+    expect(looksLikeSecretValue(`${word(31)}9`), "32 tegn (grensen) + ett siffer").toBe(true);
+    expect(looksLikeSecretValue(`${word(30)}9`), "31 tegn + ett siffer").toBe(false);
+    expect(looksLikeSecretValue(word(45)), "45 tegn uten siffer er et beskrivende ord").toBe(false);
+    // rene hex-tegn uten siffer (en repeterende, lav-entropi streng): kun hex-regelen
+    const hex = (n: number): string => "abc".repeat(Math.ceil(n / 3)).slice(0, n);
+    expect(looksLikeSecretValue(hex(30)), "30 hex-tegn").toBe(true);
+    expect(looksLikeSecretValue(hex(24)), "24 hex-tegn (grensen)").toBe(true);
+    expect(looksLikeSecretValue(hex(23)), "23 hex-tegn").toBe(false);
+    expect(looksLikeSecretValue(`${hex(24)}g`), "25 tegn, ikke lenger ren hex").toBe(false);
+    // ordene vurderes enkeltvis (mellomrom deler): mange korte ord er aldri en token
+    expect(looksLikeSecretValue("abc ".repeat(20)), "mange korte hex-ord").toBe(false);
+  });
 });
 
 describe("validateActor: alt merket med aktoer (regel 4)", () => {
@@ -235,6 +252,14 @@ describe("rotasjon (D-MC-36): planens maksimum A 365 / B 180 / C 90 / D 30 dager
     expect(effectiveMaxAgeDays(entry({ risk_class: "special", rotation_policy: "runbook_only" }), PLAN_MAX_AGE_DAYS)).toBeNull();
     expect(effectiveMaxAgeDays(entry({ rotation_policy: "event_driven" }), PLAN_MAX_AGE_DAYS)).toBeNull();
     expect(effectiveMaxAgeDays(entry({ rotation_policy: "provider_specific" }), PLAN_MAX_AGE_DAYS)).toBeNull();
+  });
+
+  it("special har ALDRI en kalenderfrist, heller ikke i en (ugyldig) kombinasjon special + max_age (skjemaet avviser den, men den rene funksjonen stoler ikke paa det): ingen frist, ikke forfalt etter 10 aar, ingen uendelig grense", () => {
+    const hostile = entry({ risk_class: "special", rotation_policy: "max_age", max_age_days_override: 10, last_rotated_at: daysAgo(3650) });
+    expect(effectiveMaxAgeDays(hostile, PLAN_MAX_AGE_DAYS)).toBeNull();
+    expect(effectiveMaxAgeDays({ ...hostile, max_age_days_override: null }, PLAN_MAX_AGE_DAYS)).toBeNull();
+    expect(assessRotation(hostile, NOW)).toMatchObject({ due: false, basis: "none", max_age_days: null, due_at: null, overdue_days: 0 });
+    expect(isRotationDue(hostile, NOW)).toBe(false);
   });
 
   it("ingen blind kalenderrotasjon: special og ikke-max_age forfaller aldri av alder (selv etter 10 aar); retired/not_migrated vurderes ikke", () => {
@@ -302,6 +327,53 @@ describe("listStaleEntries: forfalt rotasjon, ubrukt og gammel kopi", () => {
     const unused = listStaleEntries(entries, NOW).filter((f) => f.kind === "unused");
     expect(unused.map((f) => f.platform_secret_id).sort()).toEqual(["prod.u-never", "prod.u-old"]);
     expect(listStaleEntries(entries, NOW, { unusedAfterDays: 365 }).filter((f) => f.kind === "unused")).toEqual([]);
+  });
+
+  it("alvor: forfalt kalender A lav / B og C medium / D hoey; special (kun hendelse) er ALLTID hoey; lekkasje, kompromittering og incident er hoeye i alle klasser; en manuell hendelse foelger klassen", () => {
+    type Risk = PlatformSecretEntry["risk_class"];
+    const severity = (e: PlatformSecretEntry): string | undefined => listStaleEntries([e], NOW).find((f) => f.kind === "rotation_overdue")?.severity;
+    const calendar = (risk_class: Risk, age: number): PlatformSecretEntry => entry({ risk_class, last_rotated_at: daysAgo(age), last_used_at: daysAgo(1) });
+    expect(severity(calendar("A", 400))).toBe("low");
+    expect(severity(calendar("B", 200))).toBe("medium");
+    expect(severity(calendar("C", 100))).toBe("medium");
+    expect(severity(calendar("D", 40))).toBe("high");
+    const event = (risk_class: Risk, reason: NonNullable<PlatformSecretEntry["rotation_due_reason"]>): PlatformSecretEntry =>
+      entry({ risk_class, status: "rotation_due", rotation_due_reason: reason, rotation_policy: risk_class === "special" ? "runbook_only" : "max_age", last_rotated_at: daysAgo(1), last_used_at: daysAgo(1) });
+    expect(severity(event("special", "manual"))).toBe("high");
+    expect(severity(event("special", "provider_notice"))).toBe("high");
+    expect(severity(event("special", "owner_change"))).toBe("high");
+    expect(severity(event("A", "manual"))).toBe("low");
+    expect(severity(event("B", "provider_notice"))).toBe("medium");
+    expect(severity(event("C", "manual"))).toBe("medium");
+    expect(severity(event("D", "manual"))).toBe("high");
+    for (const cls of ["A", "B", "C", "D", "special"] as const) {
+      for (const reason of ["leak_suspected", "compromise_suspected", "incident"] as const) expect(severity(event(cls, reason)), `${cls} ${reason}`).toBe("high");
+    }
+  });
+
+  it("not_migrated og retired er ALDRI stale (en annen tilstand, ikke forfall), uansett alder, bruk eller gammel kopi - mens den samme gamle oppfoeringen er stale naar den er levende", () => {
+    const ancient = { created_at: daysAgo(900), updated_at: daysAgo(900), last_rotated_at: daysAgo(900), last_used_at: null, last_used_by_service: null };
+    const dormant = [
+      entry({ platform_secret_id: "prod.n-pending", vault_key: "N_PENDING", status: "not_migrated", ...ancient }),
+      entry({ platform_secret_id: "prod.n-pending-bare", vault_key: "N_PENDING_BARE", status: "not_migrated", ...ancient, last_rotated_at: null }),
+      entry({ platform_secret_id: "prod.n-retired", vault_key: "N_RETIRED", status: "retired", retired_at: daysAgo(1), ...ancient })
+    ];
+    expect(listStaleEntries(dormant, NOW)).toEqual([]);
+    const live = listStaleEntries([entry({ platform_secret_id: "prod.n-live", vault_key: "N_LIVE", status: "active", ...ancient })], NOW);
+    expect(live.map((f) => f.kind).sort()).toEqual(["legacy_copy_remaining", "rotation_overdue", "unused"]);
+  });
+
+  it("alvor for ubrukt (D medium, ellers lav) og gammel kopi (D og special hoey, ellers medium): special er en hoey klasse ogsaa her", () => {
+    type Risk = PlatformSecretEntry["risk_class"];
+    const kindSeverity = (e: PlatformSecretEntry, kind: string): string | undefined => listStaleEntries([e], NOW).find((f) => f.kind === kind)?.severity;
+    const idle = (risk_class: Risk): PlatformSecretEntry => entry({ risk_class, last_rotated_at: daysAgo(30), last_used_at: daysAgo(200), legacy_ref: null });
+    expect(kindSeverity(idle("D"), "unused")).toBe("medium");
+    for (const cls of ["A", "B", "C"] as const) expect(kindSeverity(idle(cls), "unused"), cls).toBe("low");
+    expect(kindSeverity(idle("special"), "unused")).toBeUndefined();
+    const copy = (risk_class: Risk): PlatformSecretEntry => entry({ risk_class, rotation_policy: risk_class === "special" ? "runbook_only" : "max_age", last_rotated_at: daysAgo(31), last_used_at: daysAgo(1) });
+    expect(kindSeverity(copy("special"), "legacy_copy_remaining")).toBe("high");
+    expect(kindSeverity(copy("D"), "legacy_copy_remaining")).toBe("high");
+    for (const cls of ["A", "B", "C"] as const) expect(kindSeverity(copy(cls), "legacy_copy_remaining"), cls).toBe("medium");
   });
 
   it("gammel kopi: migrert (platform_vault, aktiv) men legacy_ref ikke bekreftet fjernet etter 30 dager gir en finding; fjernet/innen frist/host_env gir ingen", () => {

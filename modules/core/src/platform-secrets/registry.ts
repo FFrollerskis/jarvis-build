@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { REASON_CODE_RE, PLATFORM_ID_RE, SERVICE_RE } from "./patterns.ts";
+import { PLATFORM_ID_RE, SERVICE_RE } from "./patterns.ts";
 import { PLAN_MAX_AGE_DAYS, assessRotation, eventRequiresRotation, type RotationPolicyTable } from "./rotation.ts";
 import { buildEv17Export, buildStaleReport, type PlatformEv17Export, type PlatformStaleReport } from "./ev17.ts";
 import { listStaleEntries, type StaleFinding, type StaleOptions } from "./stale.ts";
@@ -52,6 +52,13 @@ export type MetadataPatch = Partial<Pick<PlatformSecretEntry, MetadataField>>;
 
 export const RETIRE_REASONS = ["decommissioned", "replaced", "compromised", "no_longer_needed"] as const;
 export type RetireReason = (typeof RETIRE_REASONS)[number];
+
+/**
+ * Nektelsesgrunnene som kan revideres (`use_denied`): en LUKKET liste, aldri fritekst i revisjonen. Fasaden (`access.ts`) utleder sin nektelsestype fra den (kompileringssikkert), og `recordDenied` avviser alt annet.
+ * `invalid_service`/`invalid_actor` er bevisst IKKE med: uten gyldig tjeneste/aktoer finnes det intet gyldig merke aa revidere under.
+ */
+export const PLATFORM_DENIAL_REASONS = ["unknown_secret", "environment_mismatch", "retired", "not_migrated", "not_in_vault", "no_vault_reference", "service_not_allowed", "not_available"] as const;
+export type PlatformDenialReason = (typeof PLATFORM_DENIAL_REASONS)[number];
 
 export interface MarkRotatedOptions {
   rotated_at?: Date;
@@ -465,12 +472,12 @@ export class PlatformSecretRegistry {
     });
   }
 
-  /** Revisjon av en NEKTET bruk (aldri en endring av registeret). En ukjent id lagres som NULL (ingen avvist id-tekst havner i en FK-kolonne). */
+  /** Revisjon av en NEKTET bruk (aldri en endring av registeret). Aarsaken er fra den lukkede listen `PLATFORM_DENIAL_REASONS` (alt annet er `validation_failed`). En ukjent id lagres som NULL (ingen avvist id-tekst havner i en FK-kolonne). */
   async recordDenied(id: string, service: string, reasonCode: string, actorInput: PlatformActorInput): Promise<void> {
     const actor = this.actor(actorInput);
     const problems: ValidationProblem[] = [];
     if (typeof service !== "string" || !SERVICE_RE.test(service)) problems.push({ field: "service", code: "invalid_pattern" });
-    if (typeof reasonCode !== "string" || !REASON_CODE_RE.test(reasonCode)) problems.push({ field: "reason_code", code: "invalid_pattern" });
+    if (typeof reasonCode !== "string" || !(PLATFORM_DENIAL_REASONS as readonly string[]).includes(reasonCode)) problems.push({ field: "reason_code", code: "invalid_enum" });
     if (problems.length > 0) throw new PlatformRegistryError("validation_failed", { problems });
     await this.tx(async (client) => {
       const known = typeof id === "string" && PLATFORM_ID_RE.test(id) ? (await client.query("SELECT 1 FROM platform_secret_registry WHERE platform_secret_id = $1", [id])).rowCount !== 0 : false;

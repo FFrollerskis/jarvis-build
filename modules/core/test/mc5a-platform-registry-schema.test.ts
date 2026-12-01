@@ -454,6 +454,10 @@ describe("F: invarianter avviser ugyldige og farlige rader", () => {
   it("vault-referanser: ingen ../, ingen dobbel skraastrek, kun STORE_SNAKE-noekler; legacy_ref er et navn, ikke en verdi", async () => {
     for (const [i, path] of ["/a/../b", "//a", "/a//b", "a/b", "/a/", "/.hidden", "/with space", "/dns?x=1"].entries()) await rejects({ vault_path: path, vault_key: `F_PATH_${i}` }, /platform_secret_registry_vault_path_ck/, `path-${i}`);
     for (const [i, key] of ["lower_case", "A", "WITH SPACE", "A=B", "TOKEN-", "1TOKEN"].entries()) await rejects({ vault_key: key, vault_path: `/k${i}` }, /platform_secret_registry_vault_key_ck/, `key-${i}`);
+    // Noeklene er NAVN: 17 eller flere A-Z0-9 paa rad ligner en verdi (grensen er 16 tillatt / 17 avvist); understrek bryter raden.
+    for (const [i, key] of ["ABCDEFGHIJKLMNOPQ", "X_ABCDEFGHIJKLMNOPQRSTUVWXYZ", `K${"9".repeat(40)}`].entries()) await rejects({ vault_key: key, vault_path: `/long${i}` }, /platform_secret_registry_vault_key_ck/, `key-long-${i}`);
+    await insertRow(platformPool, row({ platform_secret_id: "prod.f-key-16", vault_key: "ABCDEFGHIJKLMNOP", vault_path: "/key16" }));
+    await insertRow(platformPool, row({ platform_secret_id: "prod.f-key-seg", vault_key: "ABCDEFGHIJKLMNOP_QRSTUVWXYZ", vault_path: "/keyseg" }));
     for (const [i, ref] of ["lower", "NAME=VALUE", "A B", "x".repeat(10)].entries()) await rejects({ legacy_ref: ref, vault_key: `F_LEGACY_${i}` }, /platform_secret_registry_legacy_ref_ck/, `legacy-${i}`);
   });
 
