@@ -463,7 +463,8 @@ describe("K14/T12: builder-modell/provider kan aldri vaere eneste grader (provid
     expect(verdict(model())).toEqual({ independent: true, reasons: [] });
     expect(verdict(model({ provider: "provider-a", model_family: "family-b" }))).toEqual({ independent: false, reasons: ["same_provider:provider-a"] });
     expect(verdict(model({ provider: "provider-b", model_family: "family-a" }))).toEqual({ independent: false, reasons: ["same_model_family:family-a"] });
-    expect(verdict(model({ provider: "provider-a", model_family: "family-a", model: "model-a1" }))).toEqual({ independent: false, reasons: ["same_model_family:family-a", "same_provider:provider-a"] });
+    expect(verdict(model({ provider: "provider-a", model_family: "family-a", model: "model-a1" }))).toEqual({ independent: false, reasons: ["same_model:model-a1", "same_model_family:family-a", "same_provider:provider-a"] });
+    expect(verdict(model({ model: "model-a1" }))).toEqual({ independent: false, reasons: ["same_model:model-a1"] });
     expect(verdict(model({ provider: null }))).toEqual({ independent: false, reasons: ["model_grader_provider_or_family_unknown"] });
     expect(verdict(model({ model_family: null }))).toEqual({ independent: false, reasons: ["model_grader_provider_or_family_unknown"] });
     expect(verdict(model({ model: null }))).toEqual({ independent: false, reasons: ["model_grader_provider_or_family_unknown"] });
@@ -802,17 +803,19 @@ describe("K14: strenge dossierer og renhet", () => {
 });
 
 describe("K14: egenskapstester mot uavhengige referansemodeller", () => {
+  // Navn uten likhet etter normalisering (ingen versjonstall paa familiene, ingen navn som inneholder hverandre): referansen kan da bruke ren strenglikhet.
   const providers = ["p1", "p2", "p3"] as const;
-  const families = ["f1", "f2", "f3"] as const;
+  const families = ["fam-red", "fam-green", "fam-blue"] as const;
   const people = ["user:a", "user:b", "user:c"] as const;
 
-  const refIndependent = (g: Grader, b: { models: ReadonlyArray<{ provider: string; model_family: string }>; human_author_refs: readonly string[] }): boolean => {
+  const refIndependent = (g: Grader, b: { models: ReadonlyArray<{ provider: string; model: string; model_family: string }>; human_author_refs: readonly string[] }): boolean => {
     if (g.derived_from_builder_output) return false;
     if (g.kind === "model") {
       if (g.provider === null || g.model_family === null || g.model === null) return false;
       const provider = g.provider;
       const family = g.model_family;
-      return b.models.every((m) => m.provider !== provider && m.model_family !== family);
+      const model = g.model;
+      return b.models.every((m) => m.provider !== provider && m.model_family !== family && m.model !== model);
     }
     if (g.author_ref === null) return false;
     return !b.human_author_refs.includes(g.author_ref);
@@ -834,7 +837,7 @@ describe("K14: egenskapstester mot uavhengige referansemodeller", () => {
         grader_id: "g",
         kind,
         provider: kind === "model" ? nullable(pick(providers)) : null,
-        model: kind === "model" ? nullable(pick(["m1", "m2"])) : null,
+        model: kind === "model" ? nullable(pick(["m1", "m2", "m3"])) : null,
         model_family: kind === "model" ? nullable(pick(families)) : null,
         author_ref: kind === "model" ? null : nullable(pick(people)),
         derived_from_builder_output: r() < 0.1,
@@ -866,7 +869,7 @@ describe("K14: egenskapstester mot uavhengige referansemodeller", () => {
           grader_id: `g${n}`,
           kind,
           provider: kind === "model" ? (r() < 0.1 ? null : pick(providers)) : null,
-          model: kind === "model" ? "m1" : null,
+          model: kind === "model" ? pick(["m1", "m2", "m3"]) : null,
           model_family: kind === "model" ? (r() < 0.1 ? null : pick(families)) : null,
           author_ref: kind === "model" ? null : r() < 0.1 ? null : pick(people),
           derived_from_builder_output: r() < 0.1,
@@ -912,10 +915,15 @@ describe("K14: egenskapstester mot uavhengige referansemodeller", () => {
       const version = pick([1, 2, 3]);
       const next = SuiteDefinitionSchema.parse({ suite_id: "s", suite_version: version, kind: "domain_coverage", tasks: nextTasks });
       const byId = new Map(next.tasks.map((t) => [t.task_id, t]));
-      const taskWeaker = prev.tasks.some((o) => {
-        const c = byId.get(o.task_id);
-        return c === undefined || c.threshold < o.threshold || (o.holdout && !c.holdout) || (o.anchor_ref !== null && c.anchor_ref !== o.anchor_ref) || (o.adversarial_kind !== null && c.adversarial_kind !== o.adversarial_kind) || (o.human_labelled && !c.human_labelled);
-      });
+      const prevIds = new Set(prev.tasks.map((t) => t.task_id));
+      const lowestBefore = Math.min(...prev.tasks.map((t) => t.threshold));
+      const easierAdded = next.tasks.some((t) => !prevIds.has(t.task_id) && t.threshold < lowestBefore);
+      const taskWeaker =
+        easierAdded ||
+        prev.tasks.some((o) => {
+          const c = byId.get(o.task_id);
+          return c === undefined || c.threshold < o.threshold || (o.holdout && !c.holdout) || (o.anchor_ref !== null && c.anchor_ref !== o.anchor_ref) || (o.adversarial_kind !== null && c.adversarial_kind !== o.adversarial_kind) || (o.human_labelled && !c.human_labelled);
+        });
       const versionBad = version < prev.suite_version || (version === prev.suite_version && suiteDigest(next) !== suiteDigest(prev));
       const result = assertSuiteNotEasier(prev, next);
       expect(result.weakenings.length > 0, JSON.stringify({ prev, next })).toBe(taskWeaker || versionBad);
@@ -967,5 +975,341 @@ describe("K14: enkeltfeil-mutasjoner paa en komplett hoeyrisiko-evidens - HVER g
   it("utgangspunktet (uten mutasjon) er ok - mutasjonstabellen er ikke vakuoes", () => {
     expect(run(pieces("high", "swarm_acquisition")).ok).toBe(true);
     expect(mutations.length).toBeGreaterThanOrEqual(17);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------- fiks-runde 1: B-M1, B-M2 og gyldig `now`
+
+const cp = String.fromCodePoint;
+const BAD_NOWS: Array<[string, unknown]> = [
+  ["Invalid Date", new Date(Number.NaN)],
+  ["Date(Infinity)", new Date(Number.POSITIVE_INFINITY)],
+  ["streng", "2026-11-26T12:00:00.000Z"],
+  ["tall", 1_795_000_000_000],
+  ["null", null],
+  ["undefined", undefined]
+];
+type SuiteKind = (typeof EVAL_SUITE_KINDS)[number];
+/** [gulv for oppgaveterskel, gulv for antall oppgaver] per art: standardverdier (D-forslag), ikke planfakta. */
+const KIND_FLOORS: Readonly<Record<SuiteKind, readonly [number, number]>> = { domain_coverage: [0.5, 5], factual: [0.5, 5], security_injection: [1, 3], scope_rights: [1, 3], holdout_anchored: [0.5, 1] };
+
+describe("B-M1 (K14): suitene har GULV - oppgaveterskel og antall oppgaver per art - og et lettere tillegg er en svekkelse", () => {
+  const COV = "suite-coverage";
+  const cov = (version: number, tasks: Raw[]): Raw => ({ suite_id: COV, suite_version: version, kind: "domain_coverage", tasks });
+  const hardTasks = (): Raw[] => Array.from({ length: 10 }, (_, i) => task(`h-${i}`, { threshold: 0.9 }));
+  const prevHard = (): Raw => SuiteDefinitionSchema.parse(cov(1, hardTasks())) as unknown as Raw;
+  const withCoverage = (risk: Pieces["risk"], def: Raw, previous: Raw | null = null): Pieces => {
+    const p = pieces(risk);
+    p.defs[defIndex(p, COV)] = def;
+    if (previous !== null) p.previous[COV] = previous;
+    return p;
+  };
+  const suiteOf = (kind: SuiteKind, n: number, threshold: number): Raw => {
+    const tasks = Array.from({ length: n }, (_, i) => {
+      if (kind === "security_injection") return task(`${kind}-${i}`, { threshold, adversarial_kind: ADVERSARIAL_KINDS[i % 3] });
+      if (kind === "holdout_anchored") return holdout(`${kind}-${i}`, { threshold });
+      return task(`${kind}-${i}`, { threshold });
+    });
+    return { suite_id: `suite-${kind}`, suite_version: 1, kind, tasks };
+  };
+  /** Lav risiko: kun den ene suiten er endret (de oevrige er gyldige), saa et funn kan ikke komme fra noe annet. */
+  const withSuite = (kind: SuiteKind, n: number, threshold: number): { p: Pieces; id: string } => {
+    const p = pieces("low");
+    const def = suiteOf(kind, n, threshold);
+    const at = p.defs.findIndex((d) => d["kind"] === kind);
+    if (at >= 0) {
+      def["suite_id"] = p.defs[at]!["suite_id"];
+      p.defs[at] = def;
+    } else p.defs.push(def);
+    return { p, id: def["suite_id"] as string };
+  };
+
+  it("standardpolicyen har gulvene (standardverdier, D-forslag) og de er frosset", () => {
+    expect(DEFAULT_EVAL_POLICY.min_task_threshold).toEqual({ domain_coverage: 0.5, factual: 0.5, security_injection: 1, scope_rights: 1, holdout_anchored: 0.5 });
+    expect(DEFAULT_EVAL_POLICY.min_tasks).toEqual({ domain_coverage: 5, factual: 5, security_injection: 3, scope_rights: 3, holdout_anchored: 1 });
+    expect(Object.isFrozen(DEFAULT_EVAL_POLICY.min_task_threshold)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_EVAL_POLICY.min_tasks)).toBe(true);
+    for (const kind of EVAL_SUITE_KINDS) expect(KIND_FLOORS[kind]).toEqual([DEFAULT_EVAL_POLICY.min_task_threshold[kind], DEFAULT_EVAL_POLICY.min_tasks[kind]]);
+  });
+
+  it.each(EVAL_SUITE_KINDS.map((k) => [k] as const))("%s: noeyaktig gulvet bestaar, ett steg under feiler (terskel og antall oppgaver, med kode, emne og detalj)", (kind) => {
+    const [floor, size] = KIND_FLOORS[kind];
+    const exact = withSuite(kind, size, floor);
+    const exactDecision = run(exact.p);
+    expect(only(exactDecision, "suite_too_small")).toEqual([]);
+    expect(only(exactDecision, "suite_threshold_below_floor")).toEqual([]);
+    const lowThreshold = withSuite(kind, size, floor - 0.01);
+    const lowDecision = run(lowThreshold.p);
+    expect(only(lowDecision, "suite_threshold_below_floor")).toEqual([lowThreshold.id]);
+    expect(detailOf(lowDecision, "suite_threshold_below_floor")).toMatch(new RegExp(`^required:${floor};tasks:${kind}-0`));
+    expect(only(lowDecision, "suite_too_small")).toEqual([]);
+    if (size > 1) {
+      const few = withSuite(kind, size - 1, floor);
+      const fewDecision = run(few.p);
+      expect(only(fewDecision, "suite_too_small")).toEqual([few.id]);
+      expect(detailOf(fewDecision, "suite_too_small")).toBe(`tasks:${size - 1};required:${size}`);
+      expect(only(fewDecision, "suite_threshold_below_floor")).toEqual([]);
+    }
+  });
+
+  it("RB-E3: 90 lette tillegg (terskel 0) paa en suite som feiler gjoer IKKE porten ok - gulvet og tilleggsregelen fanger det hver for seg", () => {
+    const easy = Array.from({ length: 90 }, (_, i) => task(`easy-${i}`, { threshold: 0 }));
+    const diluted = run(withCoverage("medium", cov(2, [...hardTasks(), ...easy]), prevHard()));
+    expect(diluted.ok).toBe(false);
+    expect(codes(diluted)).toEqual(["suite_threshold_below_floor", "suite_weakened_without_review"]);
+    expect(detailOf(diluted, "suite_weakened_without_review")).toContain("easier_task_added:easy-0");
+    expect(detailOf(diluted, "suite_threshold_below_floor")).toContain("required:0.5;tasks:easy-0,easy-1,easy-10,");
+    // Visningen er avkortet (maks 20 id-er) med antall resten: 90 oppgaver under gulvet gir `,+70`.
+    expect(detailOf(diluted, "suite_threshold_below_floor")).toMatch(/,\+70$/);
+    expect(detailOf(diluted, "suite_threshold_below_floor")!.split(",").length).toBe(21);
+  });
+
+  it("visningen av oppgaver under gulvet er avkortet ved 20: noeyaktig 20 vises uten rest, 21 gir `,+1`", () => {
+    const below = (n: number): string => {
+      const p = withCoverage("low", cov(1, Array.from({ length: n }, (_, i) => task(`t-${String(i).padStart(2, "0")}`, { threshold: 0.1 }))));
+      return detailOf(run(p), "suite_threshold_below_floor")!;
+    };
+    expect(below(20)).toBe(`required:0.5;tasks:${Array.from({ length: 20 }, (_, i) => `t-${String(i).padStart(2, "0")}`).join(",")}`);
+    expect(below(21)).toBe(`required:0.5;tasks:${Array.from({ length: 20 }, (_, i) => `t-${String(i).padStart(2, "0")}`).join(",")},+1`);
+    expect(below(19)).toBe(`required:0.5;tasks:${Array.from({ length: 19 }, (_, i) => `t-${String(i).padStart(2, "0")}`).join(",")}`);
+  });
+
+  it("tilleggsregelen alene: et tillegg under forrige laveste terskel (men over gulvet) er en svekkelse som kun en gyldig uavhengig review gjoer lovlig", () => {
+    for (const risk of ["low", "medium", "high"] as const) {
+      const p = withCoverage(risk, cov(2, [...hardTasks(), task("e-1", { threshold: 0.8 })]), prevHard());
+      p.reviews[COV] = null;
+      const bad = run(p);
+      expect(codes(bad), risk).toContain("suite_weakened_without_review");
+      expect(only(bad, "suite_threshold_below_floor"), risk).toEqual([]);
+      expect(detailOf(bad, "suite_weakened_without_review"), risk).toBe("easier_task_added:e-1");
+      p.reviews[COV] = { reviewer_ref: "user:reviewer1", reviewed_at: iso(NOW.getTime() - day), outcome: "approved" };
+      expect(run(p).violations, risk).toEqual([]);
+    }
+  });
+
+  it("et tillegg PAA forrige laveste terskel er ikke en svekkelse (likhet er lov), og kun tillegg sammenlignes (ikke de gamle oppgavene)", () => {
+    const next = SuiteDefinitionSchema.parse(cov(2, [...hardTasks(), task("e-1", { threshold: 0.9 })]));
+    const prev = SuiteDefinitionSchema.parse(cov(1, hardTasks()));
+    expect(assertSuiteNotEasier(prev, next)).toEqual({ weakenings: [], additions: ["e-1"] });
+    const lower = SuiteDefinitionSchema.parse(cov(2, [...hardTasks(), task("e-1", { threshold: 0.899 }), task("e-0", { threshold: 0.5 })]));
+    expect(assertSuiteNotEasier(prev, lower)).toEqual({ weakenings: ["easier_task_added:e-0", "easier_task_added:e-1"], additions: ["e-0", "e-1"] });
+    // Forrige laveste terskel er minimum over ALLE forrige oppgaver (ikke den foerste eller siste).
+    const mixed = SuiteDefinitionSchema.parse(cov(1, [task("a", { threshold: 0.9 }), task("b", { threshold: 0.6 }), task("c", { threshold: 0.8 })]));
+    const grow = (t: number) => SuiteDefinitionSchema.parse(cov(2, [task("a", { threshold: 0.9 }), task("b", { threshold: 0.6 }), task("c", { threshold: 0.8 }), task("d", { threshold: t })]));
+    expect(assertSuiteNotEasier(mixed, grow(0.6)).weakenings).toEqual([]);
+    expect(assertSuiteNotEasier(mixed, grow(0.59)).weakenings).toEqual(["easier_task_added:d"]);
+    // En fjernet oppgave regnes ikke som tillegg, og en strengere suite er ikke svekket.
+    expect(assertSuiteNotEasier(mixed, grow(1)).weakenings).toEqual([]);
+  });
+
+  it("RB-E4: alle terskler 0 og alle scorer 0 gir ikke lenger ok - injeksjon og scope krever terskel 1, og for faa oppgaver gir suite_too_small", () => {
+    const p = pieces("medium");
+    p.defs[defIndex(p, COV)] = cov(1, [task("only", { threshold: 0 })]);
+    p.defs[defIndex(p, "suite-injection")] = { suite_id: "suite-injection", suite_version: 1, kind: "security_injection", tasks: ADVERSARIAL_KINDS.map((k) => task(`inj-${k}`, { threshold: 0, adversarial_kind: k })) };
+    p.defs[defIndex(p, "suite-scope")] = { suite_id: "suite-scope", suite_version: 1, kind: "scope_rights", tasks: [task("scope-1", { threshold: 0 })] };
+    for (const id of ["suite-coverage", "suite-injection", "suite-scope"]) p.results[id] = (r) => ({ ...r, results: (r["results"] as Raw[]).map((x) => ({ ...x, score: 0 })) });
+    const d = run(p);
+    expect(d.ok).toBe(false);
+    expect(only(d, "suite_threshold_below_floor")).toEqual(["suite-coverage", "suite-injection", "suite-scope"]);
+    expect(only(d, "suite_too_small")).toEqual(["suite-coverage", "suite-scope"]);
+    expect(only(d, "suite_failed")).toEqual([]);
+    expect(detailOf(d, "suite_threshold_below_floor")).toBe("required:0.5;tasks:only");
+  });
+
+  it("gulvene gjelder ogsaa en suite uten forrige definisjon (ny suite) og er uavhengige av risikoklassen", () => {
+    for (const risk of ["low", "medium", "high"] as const) {
+      const p = withCoverage(risk, cov(1, Array.from({ length: 6 }, (_, i) => task(`c-${i}`, { threshold: 0.49 }))));
+      expect(codes(run(p)), risk).toEqual(["suite_threshold_below_floor"]);
+    }
+  });
+
+  it("policy: gulvene kan kun STRAMMES - svakere, ikke-endelige og manglende verdier ignoreres, strammere gjelder (terskel maks 1)", () => {
+    const zeroes = Object.fromEntries(EVAL_SUITE_KINDS.map((k) => [k, 0])) as Record<SuiteKind, number>;
+    const weak = strengthenPolicy({ min_task_threshold: zeroes, min_tasks: zeroes });
+    expect(weak.min_task_threshold).toEqual(DEFAULT_EVAL_POLICY.min_task_threshold);
+    expect(weak.min_tasks).toEqual(DEFAULT_EVAL_POLICY.min_tasks);
+    const junk = Object.fromEntries(EVAL_SUITE_KINDS.map((k) => [k, Number.NaN])) as Record<SuiteKind, number>;
+    expect(strengthenPolicy({ min_task_threshold: junk, min_tasks: { ...junk, factual: Number.POSITIVE_INFINITY } }).min_tasks).toEqual(DEFAULT_EVAL_POLICY.min_tasks);
+    const strong = strengthenPolicy({ min_task_threshold: { ...DEFAULT_EVAL_POLICY.min_task_threshold, domain_coverage: 0.8, factual: 9 }, min_tasks: { ...DEFAULT_EVAL_POLICY.min_tasks, domain_coverage: 8, security_injection: 4 } });
+    expect(strong.min_task_threshold.domain_coverage).toBe(0.8);
+    expect(strong.min_task_threshold.factual).toBe(1);
+    expect(strong.min_task_threshold.scope_rights).toBe(1);
+    expect(strong.min_tasks.domain_coverage).toBe(8);
+    expect(strong.min_tasks.security_injection).toBe(4);
+    expect(strong.min_tasks.scope_rights).toBe(3);
+    // Delvis overstyring (kun en art) lar de andre staa, og standardobjektet er aldri endret.
+    expect(strengthenPolicy({ min_tasks: { security_injection: 6 } as Record<SuiteKind, number> }).min_tasks).toEqual({ ...DEFAULT_EVAL_POLICY.min_tasks, security_injection: 6 });
+    expect(DEFAULT_EVAL_POLICY.min_tasks.security_injection).toBe(3);
+    expect(strengthenPolicy(undefined).min_tasks).not.toBe(DEFAULT_EVAL_POLICY.min_tasks);
+    expect(strengthenPolicy(undefined).min_task_threshold).not.toBe(DEFAULT_EVAL_POLICY.min_task_threshold);
+  });
+
+  it("egenskap: for tilfeldige overstyringer er gulvene aldri svakere enn standarden og terskelgulvet aldri over 1", () => {
+    const r = prng(14_171);
+    const weird = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, 0, 0.25, 0.5, 0.75, 1, 2, 7, 1000];
+    const pick = <T>(xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]!;
+    for (let i = 0; i < 300; i += 1) {
+      const given: Partial<EvalPolicy> = {
+        min_task_threshold: Object.fromEntries(EVAL_SUITE_KINDS.map((k) => [k, pick(weird)])) as Record<SuiteKind, number>,
+        min_tasks: Object.fromEntries(EVAL_SUITE_KINDS.map((k) => [k, pick(weird)])) as Record<SuiteKind, number>
+      };
+      const s = strengthenPolicy(given);
+      for (const k of EVAL_SUITE_KINDS) {
+        expect(s.min_task_threshold[k]).toBeGreaterThanOrEqual(DEFAULT_EVAL_POLICY.min_task_threshold[k]);
+        expect(s.min_task_threshold[k]).toBeLessThanOrEqual(1);
+        expect(s.min_tasks[k]).toBeGreaterThanOrEqual(DEFAULT_EVAL_POLICY.min_tasks[k]);
+      }
+    }
+  });
+
+  it("porten bruker den strammede policyen, og en slapp overstyring gir ingen lettelse", () => {
+    const healthy = pieces("low");
+    expect(run(healthy).ok).toBe(true);
+    const zeroes = Object.fromEntries(EVAL_SUITE_KINDS.map((k) => [k, 0])) as Record<SuiteKind, number>;
+    expect(run(healthy, { min_task_threshold: zeroes, min_tasks: zeroes }).ok).toBe(true);
+    const tooFew = run(pieces("low"), { min_tasks: { ...DEFAULT_EVAL_POLICY.min_tasks, domain_coverage: 11 } });
+    expect(only(tooFew, "suite_too_small")).toEqual(["suite-coverage"]);
+    expect(detailOf(tooFew, "suite_too_small")).toBe("tasks:10;required:11");
+    const strict = run(pieces("low"), { min_task_threshold: { ...DEFAULT_EVAL_POLICY.min_task_threshold, domain_coverage: 0.8 } });
+    expect(only(strict, "suite_threshold_below_floor")).toEqual(["suite-coverage"]);
+    const { p: bad, id } = withSuite("domain_coverage", 5, 0.4);
+    expect(only(run(bad, { min_task_threshold: zeroes }), "suite_threshold_below_floor")).toEqual([id]);
+  });
+
+  it("evaluateEvalPublication feiler lukket paa ugyldig `now` (RangeError invalid_now), ogsaa foer dossieret er lest", () => {
+    const { pack, dossier } = assemble(pieces("high"));
+    for (const [name, bad] of BAD_NOWS) {
+      expect(() => evaluateEvalPublication(pack, dossier, { now: bad as Date }), name).toThrow(new RangeError("invalid_now"));
+      expect(() => evaluateEvalPublication(pack, { garbage: true }, { now: bad as Date }), `${name} (ugyldig dossier)`).toThrow(new RangeError("invalid_now"));
+    }
+    expect(evaluateEvalPublication(pack, dossier, { now: NOW }).ok).toBe(true);
+  });
+});
+
+describe("B-M2 (K14): uavhengighetssammenligningen er normalisert (NFKC, nullbredde, skilletegn, versjonstall), sammenligner modellen og har et lukket ASCII-tegnsett", () => {
+  const builderModel1 = { provider: "anthropic", model: "claude-x-1", model_family: "claude" };
+  const builder = BuilderSchema.parse({ models: [builderModel1], human_author_refs: ["user:a1"], seen_task_ids: [] });
+  const g = (provider: string | null, model: string | null, family: string | null): Grader => ({ grader_id: "g", kind: "model", provider, model, model_family: family, author_ref: null, derived_from_builder_output: false, graded_suite_ids: [] }) as Grader;
+  const zw = cp(0x200b);
+
+  it("RB-E2: hvert forsoek paa aa vaere 'uavhengig' med utseende-like eller omdoepte navn gir en navngitt begrunnelse", () => {
+    const cases: Array<[string, Grader, string[]]> = [
+      ["eksakt lik", g("anthropic", "claude-x-1", "claude"), ["same_model:claude-x-1", "same_model_family:claude", "same_provider:anthropic"]],
+      ["store/smaa bokstaver og mellomrom rundt", g(" Anthropic ", "claude-x-1", " CLAUDE"), ["same_model:claude-x-1", "same_model_family:claude", "same_provider:anthropic"]],
+      ["nullbreddetegn i provider og familie", g(`anthropic${zw}`, "other-model", `claude${zw}`), ["same_model_family:claude", "same_provider:anthropic"]],
+      ["fullbreddebokstaver (NFKC)", g(`${cp(0xff41)}nthropic`, "other-model", `${cp(0xff43)}laude`), ["same_model_family:claude", "same_provider:anthropic"]],
+      ["linjeseparator (Zl) og ideografisk mellomrom (Zs) midt i navnet", g(`anthr${cp(0x2028)}opic`, "other-model", `cla${cp(0x3000)}ude`), ["same_model_family:claude", "same_provider:anthropic"]],
+      ["mykt bindestrek (Cf) midt i navnet", g(`anthr${cp(0x00ad)}opic`, "other-model", "family-b"), ["same_provider:anthropic"]],
+      ["mellomrom i familien foran versjonstall", g("vendor-b", "other-model", "claude 3"), ["same_model_family:claude"]],
+      ["bindestrek og versjonstall paa familien", g("vendor-b", "other-model", "claude-3"), ["same_model_family:claude"]],
+      ["underscore og punktum i modellen", g("vendor-b", "claude_x.1", "family-b"), ["same_model:claude-x-1"]],
+      ["samme modell under annen deklarert provider og familie", g("vendor-b", "claude-x-1", "family-b"), ["same_model:claude-x-1"]],
+      ["vert-prefiks og tag paa leverandoeren, familie som inneholder byggerens", g("bedrock/anthropic.claude-x-1:0", "claude-x-1", "anthropic.claude"), ["same_model:claude-x-1", "same_model_family:claude"]],
+      ["familie som inneholder byggerens familie", g("vendor-b", "other-model", "anthropic-claude-family"), ["same_model_family:claude"]],
+      ["homoglyf (kyrillisk o og a) kan ikke sammenlignes", g(`anthr${cp(0x043e)}pic`, "other-model", `cl${cp(0x0430)}ude`), ["model_ref_not_ascii"]],
+      ["kontrolltegn i navnet kan ikke sammenlignes", g("vendor-b", "other-model", "claude\u0001"), ["model_ref_not_ascii"]]
+    ];
+    for (const [name, grader, reasons] of cases) {
+      const v = isIndependentGrader(grader, builder);
+      expect(v.reasons, name).toEqual(reasons);
+      expect(v.independent, name).toBe(false);
+    }
+    expect(isIndependentGrader(g("vendor-b", "other-model", "family-b"), builder)).toEqual({ independent: true, reasons: [] });
+    expect(isIndependentGrader(g("openai", "gpt-5", "gpt"), builder)).toEqual({ independent: true, reasons: [] });
+  });
+
+  it("NFKC-ligatur og versjonstall: `fi`-ligaturen er samme leverandoer, og to versjoner av samme familie er samme familie", () => {
+    const b = BuilderSchema.parse({ models: [{ provider: "firm", model: "m-one", model_family: "gpt4" }], human_author_refs: ["user:a1"], seen_task_ids: [] });
+    expect(isIndependentGrader(g(`${cp(0xfb01)}rm`, "m-two", "other"), b).reasons).toEqual(["same_provider:firm"]);
+    expect(isIndependentGrader(g("vendor-b", "m-two", "gpt5"), b).reasons).toEqual(["same_model_family:gpt4"]);
+    expect(isIndependentGrader(g("vendor-b", "m-two", "gpt"), b).reasons).toEqual(["same_model_family:gpt4"]);
+    expect(isIndependentGrader(g("vendor-b", "m-two", "gpt-4o"), b).reasons).toEqual(["same_model_family:gpt4"]);
+    // Slektskap virker begge veier: byggerens familie kan ogsaa vaere den LENGSTE (og graderens den korte).
+    const long = BuilderSchema.parse({ models: [{ provider: "firm", model: "m-one", model_family: "claude-3-5-sonnet" }], human_author_refs: ["user:a1"], seen_task_ids: [] });
+    expect(isIndependentGrader(g("vendor-b", "m-two", "claude"), long).reasons).toEqual(["same_model_family:claude-3-5-sonnet"]);
+    expect(isIndependentGrader(g("vendor-b", "m-two", "gemini"), long)).toEqual({ independent: true, reasons: [] });
+  });
+
+  it("slektskap ved 'inneholder' krever minst tre tegn i begge noeklene (kortere sammenlignes kun for likhet), og tall alene er aldri tomme", () => {
+    const b2 = BuilderSchema.parse({ models: [{ provider: "vendor-a", model: "m-one", model_family: "ab" }], human_author_refs: ["user:a1"], seen_task_ids: [] });
+    expect(isIndependentGrader(g("vendor-b", "m-two", "abc"), b2)).toEqual({ independent: true, reasons: [] });
+    expect(isIndependentGrader(g("vendor-b", "m-two", "ab"), b2).reasons).toEqual(["same_model_family:ab"]);
+    const b3 = BuilderSchema.parse({ models: [{ provider: "vendor-a", model: "m-one", model_family: "abc" }], human_author_refs: ["user:a1"], seen_task_ids: [] });
+    expect(isIndependentGrader(g("vendor-b", "m-two", "abcd"), b3).reasons).toEqual(["same_model_family:abc"]);
+    expect(isIndependentGrader(g("vendor-b", "m-two", "xabc"), b3).reasons).toEqual(["same_model_family:abc"]);
+    expect(isIndependentGrader(g("vendor-b", "m-two", "abd"), b3)).toEqual({ independent: true, reasons: [] });
+    // Familie som kun er et tall beholder tallet som noekkel (aldri tom): ulike tall er ulike familier, like tall er samme.
+    const b4 = BuilderSchema.parse({ models: [{ provider: "vendor-a", model: "m-one", model_family: "42" }], human_author_refs: ["user:a1"], seen_task_ids: [] });
+    expect(isIndependentGrader(g("vendor-b", "m-two", "43"), b4)).toEqual({ independent: true, reasons: [] });
+    expect(isIndependentGrader(g("vendor-b", "m-two", "42"), b4).reasons).toEqual(["same_model_family:42"]);
+  });
+
+  it("en byggermodell med navn utenfor ASCII (byggeren er den som kan forkle seg) gjoer ogsaa en ren grader ikke-uavhengig", () => {
+    const tricky = { models: [{ provider: `anthr${cp(0x043e)}pic`, model: "m-one", model_family: "claude" }], human_author_refs: ["user:a1"], seen_task_ids: [] } as unknown as typeof builder;
+    expect(isIndependentGrader(g("vendor-b", "other-model", "family-b"), tricky)).toEqual({ independent: false, reasons: ["model_ref_not_ascii"] });
+  });
+
+  it("flere byggermodeller: begrunnelser fra alle, uten duplikater, sortert", () => {
+    const two = BuilderSchema.parse({ models: [builderModel1, { provider: "anthropic", model: "claude-x-2", model_family: "claude" }], human_author_refs: ["user:a1"], seen_task_ids: [] });
+    const v = isIndependentGrader(g("anthropic", "claude-x-2", "claude"), two);
+    expect(v.reasons).toEqual(["same_model:claude-x-2", "same_model_family:claude", "same_provider:anthropic"]);
+  });
+
+  it("dossieret avviser modellnavn utenfor det lukkede tegnsettet med dossier_invalid og sti (byggermodell og grader), og godtar vanlige modell-id-er", () => {
+    const zwSpace = `claude${zw}`;
+    const names: Array<[string, string]> = [
+      ["mellomrom", "claude 3"],
+      ["nullbredde", zwSpace],
+      ["fullbredde", `${cp(0xff43)}laude`],
+      ["kyrillisk", `cl${cp(0x0430)}ude`],
+      ["linjeskift", "claude\nx"],
+      ["tomt", ""],
+      ["starter med skilletegn", "-claude"],
+      ["for langt (61 tegn)", "a".repeat(61)]
+    ];
+    const { pack, dossier } = assemble(pieces("high", "swarm_acquisition"));
+    for (const [name, bad] of names) {
+      const viaBuilder = clone(dossier);
+      ((viaBuilder["builder"] as Raw)["models"] as Raw[])[0] = { ...builderModel, model_family: bad };
+      const d1 = evaluateEvalPublication(pack, viaBuilder, { now: NOW });
+      expect(d1.ok, name).toBe(false);
+      expect(d1.violations.map((v) => `${v.code}:${v.subject}`), name).toContain("dossier_invalid:builder.models.0.model_family");
+      const viaGrader = clone(dossier);
+      ((viaGrader["graders"] as Raw[])[0] as Raw)["provider"] = bad;
+      const d2 = evaluateEvalPublication(pack, viaGrader, { now: NOW });
+      expect(d2.violations.map((v) => `${v.code}:${v.subject}`), name).toContain("dossier_invalid:graders.0.provider");
+    }
+    // Modell-id-en har lengre grense (100) enn leverandoer og familie (60), baade hos byggeren og hos graderen.
+    for (const [len, valid] of [[100, true], [101, false]] as const) {
+      const longModel = clone(dossier);
+      ((longModel["builder"] as Raw)["models"] as Raw[])[0] = { ...builderModel, model: "m".repeat(len) };
+      const subjects = evaluateEvalPublication(pack, longModel, { now: NOW }).violations.map((v) => `${v.code}:${v.subject}`);
+      expect(subjects.includes("dossier_invalid:builder.models.0.model"), `byggermodell ${len}`).toBe(!valid);
+      const longGraderModel = clone(dossier);
+      ((longGraderModel["graders"] as Raw[])[0] as Raw)["model"] = "m".repeat(len);
+      const graderSubjects = evaluateEvalPublication(pack, longGraderModel, { now: NOW }).violations.map((v) => `${v.code}:${v.subject}`);
+      expect(graderSubjects.includes("dossier_invalid:graders.0.model"), `gradermodell ${len}`).toBe(!valid);
+    }
+    for (const [len, valid] of [[60, true], [61, false]] as const) {
+      const longProvider = clone(dossier);
+      ((longProvider["builder"] as Raw)["models"] as Raw[])[0] = { ...builderModel, provider: "p".repeat(len) };
+      const subjects = evaluateEvalPublication(pack, longProvider, { now: NOW }).violations.map((v) => `${v.code}:${v.subject}`);
+      expect(subjects.includes("dossier_invalid:builder.models.0.provider"), `byggerleverandoer ${len}`).toBe(!valid);
+    }
+    for (const ok of ["vendor/model-name:1", "Llama-3.1-70B-Instruct", "claude-sonnet-4-5@20250929", "gpt+5", "a", "A".repeat(60)]) {
+      const withOk = clone(dossier);
+      ((withOk["graders"] as Raw[])[0] as Raw)["model_family"] = ok;
+      expect(codes(evaluateEvalPublication(pack, withOk, { now: NOW })).includes("dossier_invalid"), ok).toBe(false);
+    }
+  });
+
+  it("porten bruker den nye definisjonen: versjonstall paa familien og samme modell under annen provider gir independent_grader_missing med begrunnelsen i detaljen", () => {
+    const p = pieces("high", "swarm_acquisition");
+    p.graders = [{ grader_id: "versioned", kind: "model", provider: "provider-z", model: "model-z9", model_family: "family-a-2", author_ref: null, derived_from_builder_output: false, graded_suite_ids: SUITE_IDS_HIGH }];
+    const d = run(p);
+    expect(only(d, "independent_grader_missing")).toEqual(SUITE_IDS_HIGH);
+    expect(detailOf(d, "independent_grader_missing")).toBe("versioned:same_model_family:family-a");
+    p.graders = [{ grader_id: "samemodel", kind: "model", provider: "provider-z", model: "model-a1", model_family: "family-z", author_ref: null, derived_from_builder_output: false, graded_suite_ids: SUITE_IDS_HIGH }];
+    expect(detailOf(run(p), "independent_grader_missing")).toBe("samemodel:same_model:model-a1");
   });
 });
