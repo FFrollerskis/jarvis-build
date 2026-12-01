@@ -47,7 +47,11 @@ const issued = new WeakSet<object>();
 const PACK_ID_KEYS: readonly string[] = Object.freeze(["claim_id", "procedure_id", "tree_id", "example_id", "checklist_id", "unknown_id", "source_id"]);
 /** I tekst (raa JSON): en pakkenoekkel eller schema-versjonen som egenskap. Vanlig prosa som nevner `expert-pack/1` er ikke et treff. */
 const TEXT_PACK_MARKERS: readonly RegExp[] = Object.freeze([new RegExp(`"schema_version"\\s*:\\s*"${PACK_SCHEMA_VERSION}"`), new RegExp(`"(?:${PACK_ID_KEYS.join("|")})"\\s*:`)]);
-const PROTOTYPES_TO_SKIP: ReadonlySet<unknown> = new Set([Object.prototype, Array.prototype, Function.prototype, Map.prototype, Set.prototype, Date.prototype, RegExp.prototype, null]);
+/** `Function`/`Date` hentes via instanser: renhetsvakten forbyr de to navnene som identifikator uten unntak (kodeevaluering og klokke), ogsaa som `.prototype`. */
+const FUNCTION_PROTOTYPE = Object.getPrototypeOf(() => undefined) as object;
+const DATE_PROTOTYPE = Object.getPrototypeOf(new Date(0)) as object;
+/** Innebygde prototyper som ikke vandres (alle egenskapene er funksjoner eller fellesverktoey). */
+const PROTOTYPES_TO_SKIP: ReadonlySet<unknown> = new Set([Object.prototype, Array.prototype, FUNCTION_PROTOTYPE, Map.prototype, Set.prototype, DATE_PROTOTYPE, RegExp.prototype, null]);
 
 /** Er teksten (eller en JSON-kodet tekst inni den) pakkeinnhold? Fjerner backslash foerst, saa dobbeltkodet JSON (`{\"claim_id\":...}`) ogsaa treffer. */
 function textLooksLikePack(text: string): boolean {

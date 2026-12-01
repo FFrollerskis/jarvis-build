@@ -1,81 +1,86 @@
-import { join } from "node:path";
-import ts from "typescript";
+import { basename } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isAuthorityKey } from "../src/authority-keys.ts";
 import { ExpertPackSchema } from "../src/pack-schema.ts";
-import { PKG, parse, rel } from "./ast-helpers.ts";
+import { rel, srcFiles } from "./ast-helpers.ts";
+import { analyzeSchemas, read } from "./guard-lib.ts";
 import { clone, getAt, leafPaths, objectPaths, setAt, validPack } from "./fixtures.ts";
 
 /**
- * K10 / X57 / N08 (kildevakt): pakkeskjemaet kan ikke vokse en autoritets-, budsjett-, legitimasjons- eller policynoekkel, og kan ikke miste `.strict()` eller sine grenser. Dette er en
- * STATISK vakt over kildekoden til skjemaene (i tillegg til de dynamiske negative testene i `authority-keys.test.ts`): en senere endring som aapner for en slik noekkel feiler CI selv om
- * ingen kjoeretidstest ble oppdatert.
+ * K10 / X57 / N08 (kildevakt): pakkeskjemaene kan ikke vokse en autoritets-, budsjett-, legitimasjons- eller policynoekkel, og kan ikke miste `.strict()` eller sine grenser. Dette er en STATISK vakt over
+ * ALLE kildefiler som definerer zod-skjema (ikke en fast liste: fiks-runde 1, A-M6/B-M7 viste at EX0c-skjemaene i eval-gate/funding/recall/cache-key/dependency-contract laa utenfor den gamle listen),
+ * i tillegg til de dynamiske negative testene i `authority-keys.test.ts`: en senere endring som aapner for en slik noekkel feiler CI selv om ingen kjoeretidstest ble oppdatert.
  */
-const SCHEMA_FILES = ["pack-schema.ts", "evidence.ts", "rights.ts", "primitives.ts"].map((f) => join(PKG, "src", f));
+const files = srcFiles();
+const sources = new Map(files.map((f) => [f, read(f)]));
+const analyses = files.map((f) => ({ file: f, ...analyzeSchemas(sources.get(f)!) }));
 
-function visitAll(sf: ts.SourceFile, fn: (node: ts.Node) => void): void {
-  const visit = (node: ts.Node): void => {
-    fn(node);
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-}
+const wrap = (body: string): string => `import { z } from "zod";\n${body}\n`;
 
-const lineOf = (sf: ts.SourceFile, node: ts.Node): number => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-
-describe("K10 / X57 / N08: kildevakt for pakkeskjemaet", () => {
-  it("ingen egenskapsnavn i noe skjema-objekt er en autoritetsnoekkel (tools_granted, budget, credentials, authority, policy_override ...)", () => {
-    const flagged: string[] = [];
-    let names = 0;
-    for (const file of SCHEMA_FILES) {
-      const sf = parse(file);
-      visitAll(sf, (node) => {
-        if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
-          const n = node.name;
-          const text = ts.isIdentifier(n) || ts.isStringLiteralLike(n) ? n.text : null;
-          if (text !== null) {
-            names += 1;
-            if (isAuthorityKey(text)) flagged.push(`${rel(file)}:${lineOf(sf, node)} ${text}`);
-          }
-        }
-      });
-    }
-    expect(names).toBeGreaterThan(150);
-    expect(flagged).toEqual([]);
+describe("K10 / X57 / N08: kildevakt for ALLE skjemaer i pakken", () => {
+  it("vakten ser alle skjemafilene (ogsaa EX0c-filene) og mange z.object og egenskapsnavn", () => {
+    const withSchemas = analyses.filter((a) => a.schemas > 0).map((a) => basename(a.file));
+    for (const must of ["pack-schema.ts", "evidence.ts", "rights.ts", "eval-gate.ts", "funding.ts", "recall.ts", "cache-key.ts", "dependency-contract.ts", "router.ts", "freshness.ts"]) expect(withSchemas, must).toContain(must);
+    expect(analyses.reduce((n, a) => n + a.schemas, 0)).toBeGreaterThan(40);
+    expect(analyses.reduce((n, a) => n + a.names, 0)).toBeGreaterThan(400);
   });
 
-  it("hvert `z.object(...)` er `.strict()` (ukjente noekler avvises overalt)", () => {
-    const loose: string[] = [];
-    let objects = 0;
-    for (const file of SCHEMA_FILES) {
-      const sf = parse(file);
-      visitAll(sf, (node) => {
-        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === "z" && node.expression.name.text === "object") {
-          objects += 1;
-          const access = node.parent;
-          const strictCall = ts.isPropertyAccessExpression(access) && access.name.text === "strict" && ts.isCallExpression(access.parent);
-          if (!strictCall) loose.push(`${rel(file)}:${lineOf(sf, node)}`);
-        }
-      });
-    }
-    expect(objects).toBeGreaterThan(20);
-    expect(loose).toEqual([]);
+  it("ingen skjemafil har funn: hvert z.object er .strict(), ingen hullstoppere/svekkende metoder, ingen autoritetsnoekkel (tools_granted, budget, credentials, authority, policy_override ...)", () => {
+    expect(analyses.flatMap((a) => a.findings.map((f) => `${rel(a.file)}:${f}`))).toEqual([]);
   });
 
-  it("ingen hullstoppere i skjemaene: passthrough/strip/catchall/any/unknown/record/map/set/custom/function", () => {
-    const FORBIDDEN_Z = new Set(["any", "unknown", "record", "map", "set", "function", "custom", "lazy", "promise", "instanceof", "nan"]);
-    const FORBIDDEN_METHOD = new Set(["passthrough", "strip", "catchall", "nonstrict", "deepPartial", "partial"]);
-    const found: string[] = [];
-    for (const file of SCHEMA_FILES) {
-      const sf = parse(file);
-      visitAll(sf, (node) => {
-        if (ts.isPropertyAccessExpression(node)) {
-          if (ts.isIdentifier(node.expression) && node.expression.text === "z" && FORBIDDEN_Z.has(node.name.text)) found.push(`${rel(file)}:${lineOf(sf, node)} z.${node.name.text}`);
-          if (FORBIDDEN_METHOD.has(node.name.text)) found.push(`${rel(file)}:${lineOf(sf, node)} .${node.name.text}`);
-        }
-      });
-    }
-    expect(found).toEqual([]);
+  it("positiv kontroll: HVER forbudt form felles (uten strict, alias, namespace-import, .passthrough/.strip/.catchall/.extend/.merge/.partial, z.record/any/unknown/custom, autoritetsnoekler i objekt/interface/type/beregnet noekkel)", () => {
+    const forbidden: Array<[string, string]> = [
+      ["z.object uten strict", wrap("export const A = z.object({ a: z.string() });")],
+      ["z.object med superRefine men uten strict", wrap("export const A = z.object({ a: z.string() }).superRefine(() => undefined);")],
+      ["alias zod", 'import { z as zod } from "zod";\nexport const A = zod.object({ a: zod.string() });'],
+      ["namespace-import", 'import * as zz from "zod";\nexport const A = zz.object({ a: zz.string() });'],
+      ["default-import", 'import zd from "zod";\nexport const A = zd.object({ a: zd.string() });'],
+      ["importert object-funksjon", 'import { object, string } from "zod";\nexport const A = object({ a: string() });'],
+      ["importert object under alias", 'import { object as obj } from "zod";\nexport const A = obj({});'],
+      [".passthrough()", wrap("export const A = z.object({ a: z.string() }).passthrough();")],
+      [".strip()", wrap("export const A = z.object({ a: z.string() }).strip();")],
+      [".catchall()", wrap("export const A = z.object({ a: z.string() }).strict().catchall(z.string());")],
+      [".extend()", wrap("export const B = z.object({ a: z.string() }).strict();\nexport const A = B.extend({ b: z.string() });")],
+      [".merge()", wrap("export const B = z.object({ a: z.string() }).strict();\nexport const A = B.merge(B);")],
+      [".partial()", wrap("export const B = z.object({ a: z.string() }).strict();\nexport const A = B.partial();")],
+      ["z.record", wrap("export const A = z.record(z.string());")],
+      ["z.any", wrap("export const A = z.any();")],
+      ["z.unknown", wrap("export const A = z.unknown();")],
+      ["z.custom", wrap("export const A = z.custom(() => true);")],
+      ["z.lazy", wrap("export const A = z.lazy(() => z.string().max(5));")],
+      ["z.array uten .max()", wrap("export const A = z.array(z.string().max(5));")],
+      ["z.array med kun .min()", wrap("export const A = z.array(z.string().max(5)).min(1);")],
+      ["z.string helt uten grense", wrap("export const A = z.object({ a: z.string() }).strict();")],
+      ["z.string med kun .min()", wrap("export const A = z.object({ a: z.string().min(1) }).strict();")],
+      ['z["record"]', wrap('export const A = z["record"](z.string());')],
+      ["tools_granted", wrap("export const A = z.object({ tools_granted: z.array(z.string()) }).strict();")],
+      ["budget", wrap("export const A = z.object({ budget: z.number() }).strict();")],
+      ["credentials", wrap("export const A = z.object({ credentials: z.string() }).strict();")],
+      ["authority", wrap("export const A = z.object({ authority: z.string() }).strict();")],
+      ["policy_override", wrap("export const A = z.object({ policy_override: z.string() }).strict();")],
+      ["camelCase toolsGranted", wrap("export const A = z.object({ toolsGranted: z.string() }).strict();")],
+      ["kebab-case som streng", wrap('export const A = z.object({ "tools-granted": z.string() }).strict();')],
+      ['beregnet noekkel ["tools_granted"]', wrap('export const A = z.object({ ["tools_granted"]: z.string() }).strict();')],
+      ["autoritetsnoekkel i typeliteral", wrap("export type T = { budget: number };")],
+      ["autoritetsnoekkel i interface", wrap("export interface I { tools_granted: string[]; ok: number }")],
+      ["autoritetsnoekkel som klassefelt", wrap("export class C { budget = 1; }")],
+      ["autoritetsnoekkel som metode", wrap("export interface M { grants(): void }")],
+      ["autoritetsnoekkel shorthand", wrap("const budget = 1;\nexport const o = { budget };")],
+      ["autoritetsnoekkel destrukturert", wrap("export const f = ({ credentials: c }: { credentials: string }): string => c;")]
+    ];
+    for (const [name, code] of forbidden) expect(analyzeSchemas(code).findings, name).not.toEqual([]);
+    const clean: Array<[string, string]> = [
+      ["strict objekt", wrap("export const A = z.object({ a: z.string().max(5), policy_ref: z.string().max(5) }).strict();")],
+      ["strict med superRefine", wrap("export const A = z.object({ a: z.string().max(5) }).strict().superRefine(() => undefined);")],
+      ["strictObject", wrap("export const A = z.strictObject({ a: z.string().max(5) });")],
+      ["alias med strict", 'import { z as zod } from "zod";\nexport const A = zod.object({ a: zod.string().max(5) }).strict();'],
+      ["begrenset liste og tekst", wrap("export const A = z.object({ a: z.array(z.string().regex(/^a$/)).max(3), b: z.array(z.string().max(2)).length(2), c: z.string().min(1).max(5) }).strict();")],
+      ["policy_ref og approved_by_ref er ikke autoritet", wrap("export const A = z.object({ policy_ref: z.string().max(5), approved_by_ref: z.string().max(5) }).strict();")],
+      ["fil uten zod: egenskapsnavn skannes ikke", "export interface Anything { budget: number }"],
+      ["allowlistet benignt navn (policy = freshness-policyens resultat)", wrap("export interface R { policy: { allowed: boolean } }")]
+    ];
+    for (const [name, code] of clean) expect(analyzeSchemas(code).findings, name).toEqual([]);
+    expect(analyzeSchemas(wrap("export const A = z.object({ a: z.string().max(5) }).strict();\nexport const B = z.object({ b: z.string().max(5) }).strict();")).schemas).toBe(2);
   });
 
   it("de ti seksjonene i pakken er NOEYAKTIG de planen definerer (en ny seksjon krever en bevisst endring her)", () => {

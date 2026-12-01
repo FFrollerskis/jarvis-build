@@ -22,8 +22,10 @@ export function walkFiles(dir: string, pattern: RegExp, skip: ReadonlySet<string
   return out.sort();
 }
 
-export const srcFiles = (): string[] => walkFiles(join(PKG, "src"), /\.ts$/);
-export const testFiles = (): string[] => walkFiles(join(PKG, "test"), /\.ts$/);
+/** ALLE kildefiler under `src/` (`.ts/.mts/.cts/.js/.mjs/.cjs`), ikke en fast liste og ikke bare `.ts`: en `.mjs` i `src/` ville ellers ligget utenfor alle vakter. */
+export const CODE_FILE = /\.(?:c|m)?[jt]s$/;
+export const srcFiles = (): string[] => walkFiles(join(PKG, "src"), CODE_FILE);
+export const testFiles = (): string[] => walkFiles(join(PKG, "test"), CODE_FILE);
 export const rel = (file: string): string => relative(ROOT, file).split("\\").join("/");
 
 export function parse(file: string): ts.SourceFile {
@@ -76,7 +78,8 @@ export function importsOf(file: string): ImportRef[] {
   return out;
 }
 
-export const isRelative = (specifier: string): boolean => specifier.startsWith(".") || specifier.startsWith("/");
+/** Relativ = `./` eller `../`. En absolutt sti (`/x`) er IKKE relativ (den ville ellers sluppet gjennom «relativ eller paa listen»-kontrollen). */
+export const isRelative = (specifier: string): boolean => specifier.startsWith("./") || specifier.startsWith("../");
 
 /** Navn paa alt en fil eksporterer paa toppnivaa (funksjoner, klasser, variabler, typer, `export { a as b }`). */
 export function exportedNames(file: string): Array<{ name: string; kind: "function" | "class" | "variable" | "type" | "other" }> {
