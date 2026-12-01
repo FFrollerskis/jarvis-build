@@ -93,6 +93,9 @@ const BASELINE_REASON: Record<string, string> = {
   // IDENTITY_SCAFFOLD: identitets-/strukturrader som følger tenant-/person-slettingen på høyere nivå (tenants/people), ikke en datainnholds-sletting per scope
   device_enrollment_tickets: "IDENTITY_SCAFFOLD",
   devices: "IDENTITY_SCAFFOLD",
+  // WP-MC1a (migrasjon 170, HF3 MC-1a): koblingen (issuer, subject) -> person er identitetsstruktur (en pseudonym ekstern identifikator, ikke innhold). ON DELETE CASCADE mot `person_tenants` og `tenants` fjerner den når
+  // medlemskapet/tenanten fjernes; en REVOKERT kobling er en tombstone (appen har ikke DELETE) som hindrer at en subject koples om til en annen person. Sletting per person er en eierbeslutning sammen med `people`/`person_tenants` (Q-forslag i runbooken).
+  identity_provider_links: "IDENTITY_SCAFFOLD",
   memory_spaces: "IDENTITY_SCAFFOLD",
   organizations: "IDENTITY_SCAFFOLD",
   person_tenants: "IDENTITY_SCAFFOLD",
@@ -121,6 +124,8 @@ const BASELINE_REASON: Record<string, string> = {
   infra_executions: "OPERATIONAL",
   infra_recovery_actions: "OPERATIONAL",
   memory_sources: "OPERATIONAL",
+  // WP-MC1a (migrasjon 171): kortlivet innloggingsforsøk (state/nonce/PKCE-verifier som hashes/engangsverdier, TTL 15 minutter, utløpte rader ryddes av `OidcAttemptStore`); inneholder ingen persondata eller innhold.
+  oidc_login_attempts: "OPERATIONAL",
   situation_autonomy_policies: "OPERATIONAL",
   situation_notification_policies: "OPERATIONAL",
   // WP-G3 (D-465, migrasjon 134): ARBEIDSKØ for sletting av bildeobjekter (kun lagringsnøkler - ingen person-, bilde- eller hendelsesdata). BEVISST ikke i erasure-planen: å slette en gravstein

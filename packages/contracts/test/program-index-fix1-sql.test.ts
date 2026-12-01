@@ -291,8 +291,8 @@ describe("differensial mot de ekte migrasjonene: tekstrekkefølge og nye regler 
   const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort().map((name) => ({ name, sql: readFileSync(join(MIGRATIONS, name), "utf8") }));
   const result = parseMigrationSet(files);
 
-  it("fortsatt nøyaktig 182 tabeller, ingen duplikat, ingen droppet eller omdøpt (samme som d420-regelen og en uavhengig telling mot embedded Postgres)", () => {
-    expect(result.tables.size).toBe(182);
+  it("nøyaktig 184 tabeller (182 + `identity_provider_links` og `oidc_login_attempts` fra WP-MC1a, migrasjon 170/171), ingen duplikat, ingen droppet eller omdøpt (samme som d420-regelen og en uavhengig telling mot embedded Postgres)", () => {
+    expect(result.tables.size).toBe(184);
     expect(result.duplicates).toEqual([]);
     expect(result.created.every((c) => c.dropped_in === undefined)).toBe(true);
   });

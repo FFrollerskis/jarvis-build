@@ -18,10 +18,10 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 
 - **Formål:** Hvem eieren er og hvilke enheter/sesjoner som har tilgang
 - **Memory space/tenant:** personal/system (alle tabeller tenant-skopet med FORCE RLS unntatt dokumenterte globale: `scheduler_state`, `capabilities`, `evolution_change_ledger`, `self_modification_requests`, `github_rate_limit_state`, `telegram_poll_state`)
-- **Datakategori:** Personopplysninger (navn, enhets-ID, offentlige nøkler)
-- **Retensjon:** Utløpte/revokerte sesjoner, godkjenninger og påmeldingsbilletter slettes automatisk etter karens (≥ 7 dager, standard 30; migrasjon 073). Resten: så lenge kontoen finnes.
-- **Eksterne mottakere:** Ingen (kun eget system)
-- **Tabeller:** `action_confirmations`, `approvals`, `device_enrollment_tickets`, `devices`, `finance_kill_switch`, `organizations`, `owner_control_state`, `people`, `person_tenants`, `revoked_device_keys`, `session_grants`, `sessions`, `tenants`
+- **Datakategori:** Personopplysninger (navn, enhets-ID, offentlige nøkler; eksterne IdP-identifikatorer (`issuer` + `subject`, pseudonyme) i `identity_provider_links` når `JARVIS_OIDC` er på - aldri e-post, roller eller organisasjons-claims fra IdP-en)
+- **Retensjon:** Utløpte/revokerte sesjoner, godkjenninger og påmeldingsbilletter slettes automatisk etter karens (≥ 7 dager, standard 30; migrasjon 073). OIDC-innloggingsforsøk (`oidc_login_attempts`) utløper etter 15 minutter og ryddes av `OidcAttemptStore` etter en time (ingen persondata). En IdP-kobling beholdes (revokert = tombstone) så lenge medlemskapet/tenanten finnes. Resten: så lenge kontoen finnes.
+- **Eksterne mottakere:** Ingen (kun eget system), unntatt den eksterne identitetsleverandøren (IdP) eieren selv velger når `JARVIS_OIDC` slås på: den ser selve innloggingen (autentisering), ikke Jarvis-data. IdP-leverandørens region, databehandleravtale og retensjon er IKKE VERIFISERT (eierhandling, se runbooken for WP-MC1a).
+- **Tabeller:** `action_confirmations`, `approvals`, `device_enrollment_tickets`, `devices`, `finance_kill_switch`, `identity_provider_links`, `oidc_login_attempts`, `organizations`, `owner_control_state`, `people`, `person_tenants`, `revoked_device_keys`, `session_grants`, `sessions`, `tenants`
 
 ### Samtaler og minne
 
