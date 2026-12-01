@@ -52,16 +52,16 @@
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "business.create_contact",
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "business.create_followup",
@@ -84,8 +84,8 @@
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "business.defer_open_loop",
@@ -220,8 +220,8 @@
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "consent.set_enforcement_policy",
@@ -236,16 +236,16 @@
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "contract.add_version",
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "contract.complete_obligation",
@@ -260,8 +260,8 @@
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "contract.link_counterparty",
@@ -512,6 +512,14 @@
   "rule": "R7b_internal_state"
  },
  {
+  "key": "executive.resolve_situation",
+  "class": "B",
+  "effect": "write",
+  "external": false,
+  "mode": "optional",
+  "rule": "R7b_internal_state"
+ },
+ {
   "key": "executive.restore_credential",
   "class": "C",
   "effect": "control",
@@ -580,8 +588,8 @@
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "finance.disable_kill_switch",
@@ -646,6 +654,22 @@
   "external": true,
   "mode": "required",
   "rule": "R6_external_not_idempotent"
+ },
+ {
+  "key": "finance_neonomics.get_consent_authorization_url",
+  "class": "B",
+  "effect": "read",
+  "external": true,
+  "mode": "none",
+  "rule": "R1_read"
+ },
+ {
+  "key": "finance_neonomics.get_payment_authorization_url",
+  "class": "B",
+  "effect": "read",
+  "external": true,
+  "mode": "none",
+  "rule": "R1_read"
  },
  {
   "key": "finance_neonomics.reconcile_bank_transactions",
@@ -972,8 +996,8 @@
   "class": "C",
   "effect": "write",
   "external": true,
-  "mode": "optional",
-  "rule": "R7a_external_idempotent"
+  "mode": "required",
+  "rule": "R6c_state_flip"
  },
  {
   "key": "gce.reset_instance",
@@ -1260,16 +1284,16 @@
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "growth.create_experiment",
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "growth.generate_execution_command",
@@ -1297,6 +1321,14 @@
  },
  {
   "key": "growth.register_campaign_tracking_tag",
+  "class": "B",
+  "effect": "write",
+  "external": false,
+  "mode": "optional",
+  "rule": "R7b_internal_state"
+ },
+ {
+  "key": "growth.resolve_action_recommendation",
   "class": "B",
   "effect": "write",
   "external": false,
@@ -1540,32 +1572,32 @@
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "operations.create_task",
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "operations.create_vendor",
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "operations.escalate_task",
   "class": "C",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "operations.link_runbook",
@@ -1724,8 +1756,8 @@
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "product.link_reporter",
@@ -1816,6 +1848,14 @@
   "rule": "R7b_internal_state"
  },
  {
+  "key": "situations.resolve",
+  "class": "B",
+  "effect": "write",
+  "external": false,
+  "mode": "optional",
+  "rule": "R7b_internal_state"
+ },
+ {
   "key": "situations.set_autonomy_policy",
   "class": "C",
   "effect": "write",
@@ -1868,8 +1908,8 @@
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "support.assign_ticket",
@@ -1884,8 +1924,8 @@
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "support.ingest_message",
@@ -1932,8 +1972,8 @@
   "class": "B",
   "effect": "write",
   "external": false,
-  "mode": "optional",
-  "rule": "R7b_internal_state"
+  "mode": "required",
+  "rule": "R6b_internal_not_idempotent"
  },
  {
   "key": "telegram.notify",
@@ -2036,16 +2076,16 @@
   "class": "C",
   "effect": "write",
   "external": true,
-  "mode": "optional",
-  "rule": "R7a_external_idempotent"
+  "mode": "required",
+  "rule": "R6c_state_flip"
  },
  {
   "key": "vercel.rollback_deployment",
   "class": "C",
   "effect": "write",
   "external": true,
-  "mode": "optional",
-  "rule": "R7a_external_idempotent"
+  "mode": "required",
+  "rule": "R6c_state_flip"
  },
  {
   "key": "vercel.upsert_env",

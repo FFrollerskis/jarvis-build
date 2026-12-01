@@ -15,14 +15,16 @@ import { inferEffect, isJarvisCoreNamespace } from "./tool-manifest.ts";
  *   R4  utsendelse (effekt send)           -> required  (en dobbel melding/e-post/SMS/varsel kan ikke trekkes tilbake)
  *   R5  sletting (effekt delete)           -> required  (en gjentatt sletting kan ramme noe annet enn det som var ment, og beviset for hva som skjedde må være entydig)
  *   R6  ekstern skriving/styring som IKKE er idempotent hos leverandøren (`idempotent_external: false`) -> required  (en retry gir duplikat: ny hendelse, nytt issue, ny fil)
- *   R7  alt annet skrivende                -> optional  (a: leverandøren er selv idempotent for handlingen; b: Jarvis-eid intern tilstand der domenetjenesten har egen idempotens/avstemming)
+ *   R6b Jarvis-eid skriving som definisjonen SELV erklærer ikke-idempotent (`idempotent_external: false`) -> required  (fiks-1, A-L3: en retry gir en ny rad/teller/notat; R7b sin begrunnelse «egen idempotens» stemmer ikke når definisjonen sier det motsatte)
+ *   R6c ekstern handling som setter en tilstand der en FORSINKET replay kan flippe den tilbake (`STATE_FLIP_ACTIONS`) -> required  (fiks-1, A-L4: promote/rollback av produksjon, kortets grenser)
+ *   R7  alt annet skrivende                -> optional  (a: leverandøren er selv idempotent for handlingen; b: Jarvis-eid intern tilstand der definisjonen erklærer handlingen idempotent: samme kall gir samme tilstand)
  * `none` brukes kun for lesing. En definisjon som selv setter `idempotency` beholder sin verdi (eksplisitt stilling slår listen).
  *
  * Listen er festet av en fixture (`apps/api/test/fixtures/wpt1-idempotency-decisions.json`) og en vakttest: en NY skrivehandling (eller en endret regel/definisjon) endrer den utledede listen og feller testen
  * til fixturen er regenerert og endringen er forklart. Enforcement (`JARVIS_TOOL_REQUEST_DIGEST=enforce`) og observasjon (`observe`) skjer i `ToolGateway.execute()`; med modus `off` er feltet uten virkning.
  */
 export type IdempotencyRuleId =
-  | "R0_safety_switch" | "R1_read" | "R2_class_d" | "R3_money" | "R4_outbound" | "R5_delete" | "R6_external_not_idempotent" | "R7a_external_idempotent" | "R7b_internal_state";
+  | "R0_safety_switch" | "R1_read" | "R2_class_d" | "R3_money" | "R4_outbound" | "R5_delete" | "R6_external_not_idempotent" | "R6b_internal_not_idempotent" | "R6c_state_flip" | "R7a_external_idempotent" | "R7b_internal_state";
 
 export interface IdempotencyDecision {
   mode: IdempotencyMode;
@@ -40,7 +42,9 @@ export const IDEMPOTENCY_RULE_REASONS: Readonly<Record<IdempotencyRuleId, string
   R5_delete: "sletting: en gjentatt sletting kan ramme noe annet enn det som var ment, og beviset for hva som skjedde må være entydig",
   R6_external_not_idempotent: "skriving/styring mot en ekstern leverandør som ikke er idempotent av natur: en retry gir et duplikat (ny hendelse, nytt issue, ny fil)",
   R7a_external_idempotent: "ekstern handling der leverandøren selv er idempotent (samme kall gir samme tilstand): nøkkel brukes når den oppgis, kreves ikke",
-  R7b_internal_state: "Jarvis-eid intern tilstand: domenetjenesten har egen idempotens og avstemming; nøkkel brukes når den oppgis, kreves ikke"
+  R6b_internal_not_idempotent: "Jarvis-eid skriving som definisjonen selv erklærer ikke-idempotent: en retry gir en ny rad, teller eller notat (opprett/legg til/eskaler), så nøkkel kreves",
+  R6c_state_flip: "ekstern handling som setter en tilstand der en forsinket replay kan flippe den tilbake (promote/rollback, grenser): en gammel forespørsel kan ikke få gjelde på nytt uten nøkkel",
+  R7b_internal_state: "Jarvis-eid intern tilstand som definisjonen erklærer idempotent (samme kall gir samme tilstand): nøkkel brukes når den oppgis, kreves ikke"
 };
 
 const decision = (mode: IdempotencyMode, rule: IdempotencyRuleId): IdempotencyDecision => ({ mode, rule, reason: IDEMPOTENCY_RULE_REASONS[rule] });
@@ -55,9 +59,22 @@ export function decideIdempotency(def: Pick<ToolDefinition, "tool_id" | "action"
   if (effect === "send") return decision("required", "R4_outbound");
   if (effect === "delete") return decision("required", "R5_delete");
   const external = !isJarvisCoreNamespace(def.tool_id);
-  if (external && !def.idempotent_external) return decision("required", "R6_external_not_idempotent");
+  if (STATE_FLIP_ACTIONS[`${def.tool_id}.${def.action}`] !== undefined) return decision("required", "R6c_state_flip");
+  // Fiks-1 (A-L3): definisjonens EGEN erklæring gjelder også for Jarvis-eid tilstand (18 handlinger erklærte `idempotent_external: false` men fikk `optional` fordi regelen bare så på eksterne).
+  if (!def.idempotent_external) return external ? decision("required", "R6_external_not_idempotent") : decision("required", "R6b_internal_not_idempotent");
   return external ? decision("optional", "R7a_external_idempotent") : decision("optional", "R7b_internal_state");
 }
+
+/**
+ * Fiks-1 (A-L4): eksterne handlinger som er idempotente for SAMME kall (derfor R7a), men som setter en tilstand der en FORSINKET replay av en GAMMEL forespørsel kan flippe tilstanden tilbake etter at en nyere er satt: produksjon (promote/rollback) og kortets
+ * grenser (`update_spend_policy` kan heve grenser). Alle kallere kan oppgi nøkkel (modellveien setter alltid en innholdsavledet nøkkel; eierens bekreftelsesvei bruker `confirmation:<id>`), så `required` er trygt. `vercel.upsert_env` og
+ * `owner_controls.set_connector_credential` er BEVISST IKKE med: eierruten sender ingen nøkkel (en ny `required` ville stoppet den i `enforce`), og hemmelighetsverdien er utelatt fra digesten (A-4); replay-risikoen står i runbooken §4.3.
+ */
+export const STATE_FLIP_ACTIONS: Readonly<Record<string, string>> = {
+  "vercel.promote_deployment": "flytter produksjonstrafikk: en forsinket replay kan promotere en eldre deployment over en nyere",
+  "vercel.rollback_deployment": "ruller produksjon tilbake: en forsinket replay kan rulle tilbake en nyere produksjon",
+  "finance_wallester.update_spend_policy": "setter kortets grenser: en forsinket replay kan gjeninnsette (eller heve) en gammel grense"
+};
 
 /**
  * Toppnivåfelt (per `tool_id.action`) som bærer en hemmelighet og derfor ikke skal avtrykkes i `request_digest` (usaltet hash: en lav-entropi-verdi kunne gjettes). Konsekvens (dokumentert i runbooken): en

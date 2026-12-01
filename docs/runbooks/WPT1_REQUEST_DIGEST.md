@@ -3,6 +3,7 @@
 **Status (2026-11-26): BYGGET OG TESTET MOT EKTE (embedded) POSTGRES, EKTE LOKALE HTTP-SERVERE OG FAKES - IKKE KJØRT MOT NAS-en, IKKE DEPLOYET, INGENTING ER `VERIFIED`. Alt som kan slås av/på er `DORMANT` (flagg AV).**
 Gren `claude/wp-t1-request-digest`. Migrasjoner: **153** (`153_tool_executions_request_digest.sql`) og **154** (`154_tool_executions_reconcile.sql`). `CORE_DEPENDENCY_DECISION_REQUIRED=false` (ingen ny leverandør; D-64 uberørt).
 Grunnlag: Q-65 pkt 1 og Q-63 pkt 7 er besvart «ja» (D-496/D-497). Funn: JARVIS-102, JARVIS-103, JARVIS-105 i [FINDINGS_LEDGER.md](../remediation/FINDINGS_LEDGER.md) (denne grenen rører ikke de delte dokumentene; foreslått ny status står i leveranserapporten).
+**Fiks-runde 1 (2026-12-01):** alle MEDIUM og LOW fra den doble reviewen (A: digest/gateway/nøkkelkrav, B: ledger/avstemming/ruter) er lukket; hva som er endret og hvor står i §12. Migrasjonene 153 og 154 er rettet i filen (de er tildelt T1 og ikke anvendt noe sted ennå; en allerede anvendt migrasjon ville feilet med `migration_checksum_mismatch`).
 
 ## 1. Oversikt
 
@@ -22,13 +23,13 @@ Ikke bygget (avgrenset av byggeordren): `real_transport`-bro i connector-SDK, en
 | Variabel | Prosess | Standard | Gyldige verdier | Virkning |
 |---|---|---|---|---|
 | `JARVIS_TOOL_REQUEST_DIGEST` | api, worker | tom = `off` | `off` / `observe` / `enforce` (store/små bokstaver og mellomrom ignoreres). En ukjent verdi STOPPER oppstarten av api og worker | §4. Leses per kall (gatewayen), og valideres ved oppstart |
-| `JARVIS_TOOL_LEDGER_RECONCILE` | api | tom = `off` | `off` / `on`. En ukjent verdi (typo) STOPPER oppstarten av api | slår på det daglige sveipet og rutene `/tool-ledger/queue` og `/tool-ledger/resolve` (§6) |
+| `JARVIS_TOOL_LEDGER_RECONCILE` | api, worker | tom = `off` | `off` / `on`. En ukjent verdi (typo) STOPPER oppstarten av api | slår på det daglige sveipet og rutene `/tool-ledger/queue` og `/tool-ledger/resolve` (§6, api); i worker og api binder gatewayen i tillegg ferdigstillingen av en ledger-rad til kallets egen reservasjon (§6.2) |
 | `JARVIS_TOOL_LEDGER_RESERVED_TTL_MINUTES` | api | 60 | heltall 15-10080 | alder før en `reserved`-rad regnes som ukjent utfall. Leses/valideres KUN med `on`; ugyldig verdi stopper oppstarten |
 | `JARVIS_TOOL_LEDGER_UNVERIFIED_TTL_HOURS` | api | 24 | heltall 2-2160 | alder før en `unverified`-rad krever eierens avgjørelse. Samme valideringsregel |
 | `JARVIS_TOOL_LEDGER_RECONCILE_HOUR` | api | 5 | 0-23 | klokkeslett for det daglige sveipet (`DailyScheduler`-jobben `tool-ledger-reconcile`) |
 
-Variablene står i `.env.example` (kommentert, AV), `infra/local/service-env.mjs` og er generert inn i `infra/local/docker-compose.yml`. `JARVIS_TOOL_REQUEST_DIGEST` går til api og worker (begge kjører gatewayen);
-de fire ledger-variablene går KUN til api (sveipet og rutene kjører der; worker leser dem ikke). Ingen hemmeligheter.
+Variablene står i `.env.example` (kommentert, AV), `infra/local/service-env.mjs` og er generert inn i `infra/local/docker-compose.yml`. `JARVIS_TOOL_REQUEST_DIGEST` og `JARVIS_TOOL_LEDGER_RECONCILE` går til api og worker (begge kjører gatewayen; worker leser avstemmingsflagget
+kun for å binde ferdigstillingen til reservasjonen, siden api-prosessens sveip kan flytte rader worker har reservert); TTL-ene og klokkeslettet går KUN til api (sveipet og rutene kjører der). Ingen hemmeligheter.
 
 ## 3. Digest-spesifikasjon (versjon 1)
 
@@ -112,6 +113,8 @@ definition_excluded_field {"action":"set_connector_credential","parameters":{"co
 
 Modus leses PER KALL fra `JARVIS_TOOL_REQUEST_DIGEST` (eller `ToolGatewayOptions.requestDigestMode`). Mismatch avgjøres i selve reserve-transaksjonen mot ledger-raden (atomisk mot samtidige kall), FØR noen statusgren, uavhengig av radens status
 (`reserved`, `succeeded`, `failed`, `unverified`, og de nye statusene i §6): en avvist gjenbruk utfører aldri noe, kaller aldri en leverandør og rører ikke raden.
+I `enforce` gjøres det i tillegg en tidlig, ikke-bindende lesing av raden FØR preflight og FØR godkjenningens engangsnonce brennes (fiks-1, A-L2): en avvist `idempotency_key_reuse_mismatch` koster da ikke en ny godkjenning, på lik linje med `idempotency_key_required` og `request_digest_invalid`.
+Den atomiske avgjørelsen i reserve-transaksjonen er fortsatt den som gjelder mot samtidige kall (et kall som taper et kappløp kan ha brent noncen), og skriver samme revisjonsrad.
 
 | Situasjon | `off` (standard) | `observe` | `enforce` |
 |---|---|---|---|
@@ -121,6 +124,8 @@ Modus leses PER KALL fra `JARVIS_TOOL_REQUEST_DIGEST` (eller `ToolGatewayOptions
 | Nøkkel gjenbrukt, lagret rad uten digest, ANNET verktøy eller handling | som før | `tool.idempotency_key_reuse_observed` | AVVIST (verktøy/handling er sikkert en annen forespørsel) |
 | Handling merket `required` kalt uten nøkkel | som før | `tool.idempotency_key_missing_observed` | AVVIST `idempotency_key_required` |
 | Parametre som ikke kan digestes (§3.2) | som før | `tool.request_digest_invalid_observed`; kjøres uten digest | AVVIST `request_digest_invalid:<kode>` |
+| Nøkkel gatewayen ikke kan lagre eller eieren ikke kan avgjøre: tom, NUL, ensomt surrogat, over `IDEMPOTENCY_KEY_MAX_BYTES` (2500 UTF-8-byte) (fiks-1, B-F4) | som før (ingen sjekk) | `tool.idempotency_key_invalid_observed` (fast kode, avtrykk av nøkkelen) | AVVIST `idempotency_key_invalid:<empty/nul/lone_surrogate/too_long>` FØR noe leses eller noncen brennes |
+| Re-arm av en `failed`-rad (retry etter at leverandøren avviste, eller etter eierens `not_executed`) (fiks-1, A-L1) | som før (digesten røres ikke) | raden får den NYE forespørselens digest | raden får den nye digesten (en mismatch er allerede avvist over); en legacy-rad uten digest blir bundet |
 
 Revisjonsradene bærer kun korte avtrykk (16 hex av SHA-256) av nøkkelen og digesten, lagret/innkommende verktøy og handling, lagret status og modus - aldri nøkkelen, parametrene eller verdier. Klasse D: et avvist duplikat sender ingen eier-varsling.
 Nødbrytere (kill switch, selvgjenopprettings-handlinger) er unntatt nøkkelkravet uansett modus og definisjon.
@@ -137,13 +142,16 @@ Rekkefølgen er bindende: `enforce` skal aldri slås på før en `observe`-perio
    ```sql
    SELECT type, tool_id, action, count(*) AS antall, max(at) AS sist
      FROM audit_events
-    WHERE type IN ('tool.idempotency_key_reuse_observed', 'tool.idempotency_key_missing_observed', 'tool.request_digest_invalid_observed', 'tool.idempotency_legacy_row')
+    WHERE type IN ('tool.idempotency_key_reuse_observed', 'tool.idempotency_key_missing_observed', 'tool.request_digest_invalid_observed', 'tool.idempotency_key_invalid_observed', 'tool.idempotency_legacy_row')
       AND at > now() - interval '14 days'
     GROUP BY type, tool_id, action ORDER BY antall DESC;
    ```
    - `tool.idempotency_key_reuse_observed` skal være **0** før `enforce`: en verdi over 0 betyr at en ekte kaller gjenbruker en nøkkel til en annen forespørsel (feil i kaller, eller nøkkel som ikke er unik). Undersøk hver rad (`payload->>'stored_tool_id'`, `payload->>'stored_action'`, `payload->>'stored_status'`) FØR `enforce`.
    - `tool.idempotency_key_missing_observed`: hvert verktøy/handling her vil bli AVVIST i `enforce` (kalleren sender ingen nøkkel). Rett kalleren (send en nøkkel) eller la handlingen stå som `optional` (endre regelen bevisst, §5). Skal være 0 for handlingene eieren faktisk bruker.
    - `tool.request_digest_invalid_observed` skal være 0 (ellers sender en kaller parametre som ikke er ren JSON).
+   - `tool.idempotency_key_invalid_observed` skal være 0 (ellers sender en kaller en nøkkel som ikke kan lagres: NUL, ensomt surrogat eller over 2500 byte; `reason` bærer den faste koden).
+   - Observe -> enforce og re-arm (fiks-1): en `failed`-rad som ble re-armet mens modusen var `observe` får den nye forespørselens digest. En rad som ble re-armet mens modusen var `off` beholder derimot en eventuell gammel digest (`off` skriver aldri digesten):
+     rekkefølgen off -> observe -> enforce gir derfor et smalt overgangsvindu der en slik rad kan bære en digest fra en tidligere utførelse (fail-closed: den sist utførte nyttelasten avvises da som ulik; en rad uten digest er `legacy`, se A-5).
    - `tool.idempotency_legacy_row` er forventet i starten (rader fra før 153) og forsvinner av seg selv etter hvert som nøklene fornyes; det er ikke en feil.
 4. **Enforce**: sett `JARVIS_TOOL_REQUEST_DIGEST=enforce`, start api OG worker på nytt. Følg `tool.denied`-rader med `reason` `idempotency_key_reuse_mismatch` / `idempotency_key_required` / `request_digest_invalid:%` de første dagene.
 5. **Hvis noe uventet avvises**: sett tilbake til `observe` (eller `off`) og start på nytt - ingen data- eller skjemaendring er nødvendig (§4.4).
@@ -154,10 +162,16 @@ Digesten er et usaltet avtrykk og skal ikke kunne brukes til å gjette en hemmel
 `owner_controls.set_connector_credential` og `vercel.upsert_env`. **Konsekvens:** å sende samme nøkkel med en ENDRET `value` gir IKKE `idempotency_key_reuse_mismatch` (resten av forespørselen er lik) - ledgeren svarer da med det lagrede resultatet, og den nye verdien settes ikke.
 Bruk en ny nøkkel når verdien skal endres. En vakttest (`wpt1-idempotency-decisions`) sikrer at ingen registrert handling har et hemmelighetsliknende parameternavn uten å være utelatt (eller eksplisitt begrunnet).
 
+**Replay-risiko for de to handlingene (fiks-1, A-L4):** `vercel.upsert_env` og `owner_controls.set_connector_credential` er BEVISST `optional` (ikke `required`): eierruten `/owner-controls/connector-credentials` sender ingen nøkkel (ingen ledger-rad), og et nøkkelkrav ville stoppet den i `enforce`.
+Konsekvensen er at en FORSINKET replay (samme nøkkel brukt av en ekstern kaller, eller et nytt kall uten nøkkel) kan sette en eldre miljøvariabel/credential-referanse tilbake etter at en nyere er satt; for kallere som oppgir nøkkel dedupes replayet mot ledgeren (men verdien er utelatt fra digesten, se over).
+Modellveien og eierens bekreftelsesvei sender alltid nøkkel (innholdsavledet / `confirmation:<id>`). Avgjøres det senere at eierruten skal sende nøkkel, flyttes de to til `required` (endre regelen bevisst, §5).
+De tre handlingene som setter en tilstand uten denne begrensningen (`vercel.promote_deployment`, `vercel.rollback_deployment`, `finance_wallester.update_spend_policy`) er `required` (regel R6c, §5): alle kallere kan oppgi nøkkel.
+
 ### 4.4 Rollback og data
 
 Tilbakerulling er å sette flagget til `off` og starte api og worker på nytt. Migrasjon 153 er additiv og nullbar: en eldre kodeversjon ignorerer kolonnen, og radene med digest skader ingenting (`off` leser og skriver den ikke).
-Det finnes ingen down-migrasjon (migrasjoner er append-only); kolonnen kan stå. Kolonnen kan ikke endres av runtime-rollen etter INSERT (kolonnevise UPDATE-rettigheter); `DELETE` er fortsatt ikke gitt app-rollen.
+Det finnes ingen down-migrasjon (migrasjoner er append-only); kolonnen kan stå. Kolonnen settes ved INSERT og kan etterpå KUN endres i et re-arm (`failed` -> `reserved`) og aldri til NULL: migrasjon 154 gir `jarvis_app` en kolonnevis UPDATE-rett og triggeren `tool_executions_guard` avviser enhver annen endring
+(`tool_executions_request_digest_immutable`, også for administrator); `DELETE` er fortsatt ikke gitt app-rollen. Eldre kode (uten 154-logikken) skriver aldri digesten ved re-arm: radene beholder da den gamle verdien, uten skade.
 
 ## 5. Nøkkelkrav per handling (K4)
 
@@ -165,7 +179,7 @@ Det finnes ingen down-migrasjon (migrasjoner er append-only); kolonnen kan stå.
 `class_d_idempotency_key_required`). Produksjonsregisteret får verdien ved komposisjonsroten (`firstWaveTools` -> `applyIdempotencyDecisions`, som returnerer KOPIER) fra den deterministiske regelen `decideIdempotency` (`modules/tool-gateway/src/idempotency-requirements.ts`, første treff gjelder).
 En definisjon som selv har tatt stilling beholder sin verdi. `buildToolManifest` er uendret (manifestets `idempotency` er fortsatt utledet som før; vakten sikrer at alt manifestet krever også er `required` her).
 
-Skrivehandlinger i produksjonsregisteret (258 av ca. 512 definisjoner; resten er lesinger = `none`), fordelt etter regel (festet i `apps/api/test/fixtures/wpt1-idempotency-decisions.json`):
+Skrivehandlinger i produksjonsregisteret (261 av ca. 512 definisjoner; resten er lesinger = `none`; fixturen pinner i tillegg 2 klasse B-handlinger med effekt «read», se under), fordelt etter regel (festet i `apps/api/test/fixtures/wpt1-idempotency-decisions.json`):
 
 | Regel | Nøkkelkrav | Antall | Begrunnelse |
 |---|---|---|---|
@@ -175,17 +189,30 @@ Skrivehandlinger i produksjonsregisteret (258 av ca. 512 definisjoner; resten er
 | `R4_outbound` | `required` | 13 | utsendelse: en dobbel melding, e-post, SMS eller varsel kan ikke trekkes tilbake |
 | `R5_delete` | `required` | 3 | sletting: en gjentatt sletting kan ramme noe annet enn det som var ment, og beviset må være entydig |
 | `R6_external_not_idempotent` | `required` | 24 | skriving/styring mot en ekstern leverandør som ikke er idempotent av natur: en retry gir et duplikat |
-| `R7a_external_idempotent` | `optional` | 54 | ekstern handling der leverandøren selv er idempotent: nøkkel brukes når den oppgis, kreves ikke |
-| `R7b_internal_state` | `optional` | 127 | Jarvis-eid intern tilstand: domenetjenesten har egen idempotens og avstemming |
+| `R6b_internal_not_idempotent` | `required` | 18 | Jarvis-eid skriving som definisjonen selv erklærer ikke-idempotent (`idempotent_external: false`): en retry gir en ny rad, teller eller notat (opprett/legg til/eskaler) (fiks-1, A-L3) |
+| `R6c_state_flip` | `required` | 3 | ekstern handling som setter en tilstand der en forsinket replay kan flippe den tilbake: `vercel.promote_deployment`, `vercel.rollback_deployment`, `finance_wallester.update_spend_policy` (fiks-1, A-L4) |
+| `R7a_external_idempotent` | `optional` | 51 | ekstern handling der leverandøren selv er idempotent: nøkkel brukes når den oppgis, kreves ikke |
+| `R7b_internal_state` | `optional` | 112 | Jarvis-eid intern tilstand som definisjonen erklærer idempotent (samme kall gir samme tilstand): nøkkel brukes når den oppgis, kreves ikke |
 
-`R1_read` (`none`) gjelder klasse A og handlinger med effekt «les». Totalt 67 handlinger er `required` og 191 `optional` blant skrivehandlingene. Den fulle listen (verktøy.handling, klasse, effekt, regel) står i fixturen; `required` er: R2: docker (start/stop/redeploy), drive (rettigheter, permanent sletting), `email.send`,
+`R1_read` (`none`) gjelder klasse A og handlinger med effekt «les». Totalt 88 handlinger er `required` og 173 `optional` blant skrivehandlingene. Den fulle listen (verktøy.handling, klasse, effekt, regel) står i fixturen; `required` er: R2: docker (start/stop/redeploy), drive (rettigheter, permanent sletting), `email.send`,
 finance (betalingsintensjon, Stripe-refusjon, Vipps-capture/refusjon), gce (start/stop/reset), github (`delete_branch`, `merge_pr`), home-assistant (`alarm_set`, `lock_set`), `mcp_zapier.call_tool`, `microsoft_outlook.send_mail`; R3: `finance_wallester.submit_card` og de fem mediagenererings-handlingene;
-R4: `discord`/`slack`/`telegram`/`telnyx`/`twilio`/`whatsapp.notify`, `support.reply`, GitHub-kommentar/workflow-handlinger, `make.run_scenario`, `n8n.activate_workflow`; R5: `business.delete_lead`, `business.delete_opportunity`, `drive.trash`; R6: opprett/oppdater mot kalender, drive, dropbox, onedrive, notion, jira, linear, hubspot, pipedrive, todoist, trello, spotify, google_sheets, `github.create_issue` og `finance_neonomics.create_consent`.
+R4: `discord`/`slack`/`telegram`/`telnyx`/`twilio`/`whatsapp.notify`, `support.reply`, GitHub-kommentar/workflow-handlinger, `make.run_scenario`, `n8n.activate_workflow`; R5: `business.delete_lead`, `business.delete_opportunity`, `drive.trash`; R6: opprett/oppdater mot kalender, drive, dropbox, onedrive, notion, jira, linear, hubspot, pipedrive, todoist, trello, spotify, google_sheets, `github.create_issue` og `finance_neonomics.create_consent`; R6b: `operations.escalate_task`, `*.create_*` (business, contract, finance, growth, operations, product, support), `contract.add_obligation`/`add_version`, `consent.record_decision`, `support.add_internal_note`, `tasks.delegate_background_task`;
+R6c: `vercel.promote_deployment`, `vercel.rollback_deployment`, `finance_wallester.update_spend_policy`.
+
+**Klassifisering etter faktisk virkning (fiks-1, A-L3/A-L4).** Før hadde 18 Jarvis-eide skrivehandlinger som SELV erklærte `idempotent_external: false` fått `optional` (R7b: «domenetjenesten har egen idempotens»), fordi regelen bare så på eksterne handlinger; `operations.escalate_task` er en ren `+1`, og en
+retry av en `create_*` gir en ny rad. Nå gjelder definisjonens egen erklæring også for Jarvis-eid tilstand (R6b). De 18 kalles kun av modellveien (som alltid sender en innholdsavledet nøkkel) og av eierens bekreftelsesvei (`confirmation:<id>`), så `required` stopper ingen kjent kaller; kaller-vakten under feller en ny.
+`resolve`-handlingene (`executive.resolve_situation`, `situations.resolve`, `growth.resolve_action_recommendation`) hadde effekt `read` fordi `resolve` står i lese-verbene; de er skriving (klasse B) og idempotente, så effekten er overstyrt til `write` (som `business.resolve_open_loop`) og de er `optional` (R7b).
+De to Neonomics-handlingene som henter en SCA-autorisasjons-URL (`finance_neonomics.get_consent_authorization_url`/`get_payment_authorization_url`, klasse B) beholder effekt `read` og er `none` (en retry gir kun en ny CSRF-state i Jarvis og en ny lenke, ingen ekstern effekt å duplisere); fixturen pinner NÅ alle handlinger som ikke er klasse A
+(ikke bare skriveeffekt), og en test fastholder at disse to er de eneste klasse B/C/D-handlingene med effekt `read`: en ny feilklassifisert handling feller testen.
 
 **Vakt (K4):** en NY skrivehandling, en endret regel eller en endret definisjon endrer listen og feller `apps/api/test/wpt1-idempotency-decisions.test.ts` til fixturen er regenerert BEVISST
 (`UPDATE_IDEMPOTENCY_FIXTURE=1 pnpm exec vitest run apps/api/test/wpt1-idempotency-decisions.test.ts`) og diffen er forklart i PR-en: hver endring er en beslutning om at en handling skal/ikke skal kreve nøkkel. Hver regel er i tillegg testet isolert med syntetiske definisjoner (`modules/tool-gateway/test/wpt1-idempotency-rules.test.ts`).
 
 **Utrullingsmerknad:** `required` slår først inn i `enforce`. Kallere som aldri har sendt nøkkel (for eksempel enkelte transporter og bakgrunnsjobber) vil da bli avvist. Derfor er `observe`-trinnet i §4.2 obligatorisk, og punkt 3 skal gi en tom liste for `tool.idempotency_key_missing_observed` for det eieren bruker.
+
+**Kaller-vakt (fiks-1, A-M1):** `apps/api/test/wpt1-fix1-required-callers.test.ts` skanner ALL produksjonskode med TypeScript-parseren etter hvert `.execute({ tool_id, action, ... })`-kall (og hjelperne `requireData`/`read`/`call`): et bokstavelig kall av en `required`-handling uten `idempotency_key` feller testen, og hvert dynamisk kall uten nøkkel
+må stå i en gjennomgått liste med garanti (`read_only`, `caller_checked` eller `no_required_in_namespace`, som kontrolleres mot registeret). Før fiks-1 var `sendTelegram` (Telegram-kommandosvar og bakgrunnsjobb-varsler til eieren) den eneste kalleren av en `required`-handling uten nøkkel: i `enforce` falt alle slike svar bort uten feil hos kalleren.
+Manuelle vertsskript (`scripts/`) skannes ikke (ikke produksjonskjøring); de kjører med en egen gateway og følger modusen i `.env`.
 
 ## 6. Ledger-avstemming og eierens avgjørelse (K5)
 
@@ -201,15 +228,22 @@ Med `JARVIS_TOOL_LEDGER_RECONCILE=on`:
 | `unverified` / `reserved` (eldre enn 10 min) / `unknown_outcome` / `needs_resolution` | `succeeded` | eieren avgjør `executed` | lagret suksess: en retry med samme nøkkel gir det lagrede resultatet (`deduplicated`), uten ny utførelse |
 | samme | `failed` | eieren avgjør `not_executed` | nøkkelen er FRIGITT: en retry med samme nøkkel utføres på nytt (eierens ansvar etter sjekken) |
 
-`needs_resolution` svarer ved replay som `unverified` (den lagrede årsaken, aldri en ny mutasjon); `unknown_outcome` svarer `execution_in_flight_or_outcome_unknown`. `ToolGateway.reconcile()` lister også de nye statusene. En eldre kodeversjon (uten 154) behandler dem som en rad under utførelse: blokkerer retry, aldri en ny mutasjon.
+`needs_resolution` svarer ved replay som `unverified` (den lagrede årsaken, aldri en ny mutasjon); `unknown_outcome` svarer `execution_in_flight_or_outcome_unknown`. `ToolGateway.reconcile()` lister også de nye statusene (men har ingen produksjonsforbruker; kun tester kaller den, så eieren ser radene i køen under, ikke der: fiks-1, B-I6). En eldre kodeversjon (uten 154) behandler dem som en rad under utførelse: blokkerer retry, aldri en ny mutasjon (men radene er usynlige i den gamle `reconcile()`, B-I8).
 
 ### 6.2 Utløpssveipet (`tool-ledger-reconcile`)
 
 Daglig `DailyScheduler`-jobb (api-prosessen; `JARVIS_TOOL_LEDGER_RECONCILE_HOUR`, standard 05), registrert KUN med flagget på. Den flytter kun status og skriver ÉN revisjonsrad per rad (`tool.ledger_reconciled`, `person_id: system`, årsak `reserved_ttl_exceeded`/`unverified_ttl_exceeded`, kort avtrykk av nøkkelen, alder i minutter, og kjøringens `task_id`/`trace_id` fra `DailyScheduler` slik at raden kan knyttes til jobben og forsøket som skrev den, JARVIS-054).
-**Aldri** en automatisk retry og **aldri** et leverandørkall. Idempotent (en ny kjøring finner ingenting), tenant-skopet (RLS; `withTenantTransaction` per tenant), `FOR UPDATE SKIP LOCKED` (to prosesser tar aldri samme rad), eldst først i batcher à 500 (opptil 20 batcher per status og tenant per kjøring = 10 000 rader; resten tas neste kjøring).
+**Aldri** en automatisk retry og **aldri** et leverandørkall. Idempotent (en ny kjøring finner ingenting), tenant-skopet (RLS; `withTenantTransaction` per tenant), `FOR UPDATE SKIP LOCKED` (to prosesser tar aldri samme rad), eldst først i batcher à 500 (opptil 20 batcher per status og tenant per kjøring = 10 000 rader; resten tas neste kjøring; «eldst først» er låst av en test, fiks-1 R30).
+Sveipet tar de 200 første tenantene alfabetisk (`listAllTenantIds(pool, 200)`, samme delte mønster som de øvrige sveipene; en enkelt-eier-installasjon har én eller få tenants). Over 200 tenants forblir de siste usveipet (`DEFERRED`, §9).
 En tenant som feiler velter ikke de andre; feilene samles og kastes etterpå (`failOnSweepFailures`, D-442): nytt forsøk etter 1/5/15 minutter, `last_error` i `scheduler_state`, og jobben vises i scheduler-helsen/morgenbriefen om den gir opp (en kritisk jobb, D-445). Logglinjen `tool_ledger_reconcile_done` har kun tall.
 DATABASEGULV (trigger `tool_executions_guard`): en `reserved`-rad kan ikke merkes ukjent før den er 10 minutter gammel, en `unverified`-rad ikke før 1 time, uansett konfigurasjon (en feilkonfigurasjon eller TTL=0 kan aldri merke et kall som kan være under utførelse).
-Teoretisk grense: et leverandørkall som varer lenger enn TTL (minst 15 min; verktøyenes tidsavbrudd er langt kortere) kan avstemmes mens det går; ferdigstillingen (`UPDATE ... WHERE status = 'reserved'`) treffer da ingen rad og raden blir stående ukjent (fail-closed).
+**Sen fullføring og ABA (fiks-1, B-F2/B-F3).** Et leverandørkall som varer lenger enn TTL (minst 15 min; verktøyenes tidsavbrudd er maks 5 min, så dette krever en prosess-/DB-stall) kan avstemmes mens det går. Gatewayen leser nå ALLTID antall rader ferdigstillingen traff (`UPDATE ... WHERE status = 'reserved'`):
+0 rader betyr at reservasjonen ikke lenger er kallets (flyttet av sveipet, avgjort av eieren, eller re-armert til en NY reservasjon). Kalleren får da en ærlig status (`postcondition_unverified:ledger_finalize_failed` ved en vellykket leverandørhandling, `tool_failed:...` ved en feil: samme resultat som når ferdigstillingen feiler i databasen),
+revisjonsraden `tool.ledger_finalize_lost` bærer leverandørens referanse (`external_id`), hva ledgeren ville fått (`final_status`) og radens nåværende status (`stored_status`), den ordinære revisjonsraden blir `tool.postcondition_unverified` (aldri `tool.executed` for et utfall ledgeren ikke kunne bokføre), og klasse D-eieren varsles `unverified` med referansen.
+Raden blir stående som eieren/sveipet har den (`unknown_outcome` til eieren avgjør); `executed` etter en sen suksess kan nå avgjøres med referansen fra revisjonen.
+Med avstemmingen PÅ (`JARVIS_TOOL_LEDGER_RECONCILE=on`, api og worker) er ferdigstillingen i tillegg BUNDET til kallets egen reservasjon: INSERT og re-arm gir tilbake reservasjonens `executed_at` (tekstform, mikrosekund-presisjon: en `Date` ville blitt rundet til millisekund), og ferdigstilling, frigivelse og før-tilstand-oppdatering krever `executed_at = <det tidsstempelet>`.
+Et re-arm setter alltid en ny `executed_at`, så et GAMMELT kall (sveip -> eierens `not_executed` -> retry re-armerer) kan ikke lenger skrive resultatet sitt inn i den nye reservasjonen (to leverandørmutasjoner, én ledger-rad). Det gamle kallet får `tool.ledger_finalize_lost` med `stored_status: reserved`, og det nye kallet ferdigstiller sin egen rad.
+Bindingen endrer SQL-en og er derfor KUN på med avstemmingen på: uten den kan ingen annen enn kallet selv flytte en `reserved`-rad (ingen sveip, ingen avgjørelsesrute), SQL-en er byte-lik main, og antallet leses bare. Slås avstemmingen på i api men ikke i worker (feil `.env`), er worker-kall uten binding (men får fortsatt den ærlige statusen ved tapt reservasjon).
 
 ### 6.3 Eierens kø og avgjørelse (rutene)
 
@@ -226,24 +260,43 @@ Svar `200 { ok: true, data: { idempotency_key, tool_id, action, from_status, to_
 - `provider_checked: true` kreves ALLTID (eieren bekrefter at hen har sjekket hos leverandøren; `false`/manglende gir `400 provider_check_not_confirmed`).
 - KLASSE-BEVISST: for klasse C/D og for et verktøy som ikke er registrert (fail-closed, som D) kreves i tillegg step-up (enhetssignert økt fra en eier-kanal: `403 step_up_required` med årsakskode); klasse A/B holder med eierporten.
 - En `reserved`-rad yngre enn 10 minutter kan ikke avgjøres (`409 ledger_resolve_too_early`: kallet kan fortsatt pågå). Endelige rader (`succeeded`/`failed`) og allerede avgjorte rader gir `409 ledger_not_resolvable` (med `ledger_status`); to samtidige avgjørelser: nøyaktig én lykkes, den andre får `409`. Ukjent nøkkel (eller annen tenant): `404 ledger_entry_not_found`.
-- Merknaden (maks 200 tegn etter rensing) går først gjennom den sentrale hemmelighetsskanneren, deretter fjernes kontrolltegn/usynlige tegn, og den lagres KUN i revisjonsraden `tool.ledger_resolved` (aldri i ledger-raden og aldri i svaret). Revisjonsraden bærer hvem (`person_id`), avgjørelsen, `provider_checked`, `step_up`, forrige årsak og kort avtrykk av nøkkelen.
-- Nøkkelen er valgt av kalleren og kan inneholde mellomrom og ikke-ASCII (1-300 tegn, ingen kontrolltegn); oppslaget er eksakt.
+- Merknaden (maks 200 tegn etter rensing) NORMALISERES først (usynlige tegn - `Cf` og `Default_Ignorable`: nullbredde mellomrom/bindere, myk bindestrek, BOM, retningstegn, tag-tegn, utfyllingstegn - fjernes uten erstatning, kontrolltegn og linjeskift blir mellomrom, ensomme surrogater blir «?»), DERETTER kjører den sentrale hemmelighetsskanneren på akkurat den teksten som lagres,
+  og lengden kuttes sist; til slutt skannes den ferdige teksten en gang til (fikspunkt). (Før fiks-1 ble tegnene fjernet ETTER skanningen: en token delt av et nullbredde-tegn ble lagret sammensatt i den append-only revisjonen, 31 av 80 kombinasjoner i reviewer B sin probe.) Merknaden lagres KUN i revisjonsraden `tool.ledger_resolved` (aldri i ledger-raden og aldri i svaret).
+  Revisjonsraden bærer hvem (`person_id`), avgjørelsen, `provider_checked`, `step_up`, forrige årsak og kort avtrykk av nøkkelen.
+- Nøkkelen er valgt av kalleren og følger SAMME regel som gatewayen (`idempotencyKeyProblem`, fiks-1 B-F4): ikke tom, uten NUL, uten ensomme surrogater og høyst 2500 UTF-8-byte; alt annet er lovlig (mellomrom, ikke-ASCII, kontrolltegn og linjeskift, mer enn 300 tegn), siden nøkkelen alltid er en bundet spørringsparameter og revisjonen kun bærer et kort avtrykk.
+  Før kunne gatewayen lagre en nøkkel (opptil ca. 2600 byte, og eier-rutene tar opptil 4000 tegn) som `resolve` avviste (over 300 tegn, eller med kontrolltegn): raden sto i køen, men kunne aldri avgjøres. Grensen 2500 byte er målt mot primærnøkkelindeksen (en B-tre-oppføring tåler ca. 2700 byte, og en lengre nøkkel ga en databasefeil ved INSERT) og ligger over alt en reell kaller sender.
+  I `enforce` avviser gatewayen en nøkkel utenfor regelen (`idempotency_key_invalid:<kode>`, §4.1); i `off` er det ingen sjekk (som main), så en rad skrevet under `off` kan ha en nøkkel ingen reell kaller sender, men alt som kan lagres (opptil indeksgrensen) kan avgjøres. Oppslaget er eksakt.
+- Avgjørelsen setter `executed_at = now()` (lik `resolved_at`): `executed_at` er tidspunktet for radens SISTE utfallsskriving (som ved ferdigstilling, frigivelse og re-arm) og er klokken oppbevaringen regner fra (§6.4). Før ble en 200 dager gammel rad som eieren bekreftet `executed` ryddet av første retensjonssveip, og samme nøkkel kunne utføres på nytt.
 
-**Slik avgjør eieren:** sjekk hos leverandøren (bruk `external_id` og `recovery` fra køen). Er handlingen utført: `executed`. Er det sikkert at ingenting skjedde: `not_executed` (da kan samme nøkkel utføres på nytt; med `JARVIS_TOOL_REQUEST_DIGEST=enforce` avvises en retry med ANNEN nyttelast fortsatt som `idempotency_key_reuse_mismatch`, fordi digesten blir stående på raden).
+- En dobbel `resolve` (samme nøkkel to ganger) gir `409 ledger_not_resolvable`, ikke et idempotent 200: les køen på nytt og se at raden er borte (B-I6). Revisjonsraden `tool.ledger_resolved` bærer person, tenant, økt og enhet fra grantet, men ikke forespørsels-id eller `task_id` (B-I7): sporet går via nøkkelavtrykket og tidspunktet.
+- Køen gir `external_id` (leverandørtekst, kuttet til 200 tegn) uten tegnrensing: trygt som JSON, men ikke en fast kode. Rens den før en flate (kontrollsenter) bygges (B-I5, `DEFERRED`).
+
+**Slik avgjør eieren:** sjekk hos leverandøren (bruk `external_id` og `recovery` fra køen). Er handlingen utført: `executed`. Er det sikkert at ingenting skjedde: `not_executed` (da kan samme nøkkel utføres på nytt; med `JARVIS_TOOL_REQUEST_DIGEST=enforce` avvises en retry med ANNEN nyttelast fortsatt som `idempotency_key_reuse_mismatch`, fordi digesten blir stående på raden; en retry med ny nyttelast krever derfor en ny nøkkel).
 Er det uklart: avgjør IKKE - raden blir stående i køen og nøkkelen forblir blokkert (fail-closed).
+
+Eksempel (fra en maskin som når api-en; `$API` er api-ets basisadresse, `$GRANT` eierens grant; ingenting her er kjørt mot NAS-en):
+
+```
+curl -sS -X POST "$API/tool-ledger/queue" -H 'content-type: application/json' \
+  -d "{\"grant_token\":\"$GRANT\",\"limit\":50}"
+curl -sS -X POST "$API/tool-ledger/resolve" -H 'content-type: application/json' \
+  -d "{\"grant_token\":\"$GRANT\",\"idempotency_key\":\"<fra køen>\",\"resolution\":\"not_executed\",\"provider_checked\":true,\"note\":\"sjekket hos leverandøren\"}"
+```
 
 ### 6.4 Migrasjon 154
 
 `ALTER TABLE tool_executions`: statussjekken utvides til `reserved`, `succeeded`, `failed`, `unverified`, `unknown_outcome`, `needs_resolution`; seks nullbare kolonner (`status_before_reconcile`, `reconciled_at`, `reconcile_basis`, `resolved_at`, `resolved_by`, `resolution`) med kolonnevise UPDATE-rettigheter til `jarvis_app`; delvis indeks `tool_executions_open_idx` over åpne statuser;
 CHECK-er: avstemmingsfeltene hører sammen (alle tomme eller alle satt), det samme for avgjørelsen, `unknown_outcome` kommer alltid fra `reserved` og `needs_resolution` fra `unverified` (`IS NOT DISTINCT FROM`, fordi en CHECK som evaluerer til NULL ellers slipper gjennom), `executed` hører til `succeeded` og `not_executed` til `failed`.
 Triggeren `tool_executions_guard` (BEFORE UPDATE) håndhever tilstandsmaskinen uavhengig av applikasjonen: gulvene i §6.2, riktig utgangsstatus, en fullstendig avgjørelse ved utgang fra de nye statusene, og at et re-arm (`failed` -> `reserved`, retry) NULLSTILLER avstemmings- og avgjørelsesfeltene. Alle ØVRIGE overganger er uendret.
-Trigger og kolonnerettigheter rører ikke identitetskolonnene eller `request_digest` (de er fortsatt ikke skrivbare for runtime-rollen). Retensjonen (`prune_operational_data`, med RLS-policy som bare tillater `succeeded`/`failed`) sletter aldri de nye statusene; en avgjort rad blir `succeeded`/`failed` og ryddes som andre; beviset for avgjørelsen står i `audit_events` (append-only).
+Identitetskolonnene (tenant, nøkkel, verktøy, handling) er fortsatt ikke skrivbare for runtime-rollen. `request_digest` har (fiks-1, A-L1) en kolonnevis UPDATE-rett OG en trigger-regel: den kan kun endres i et re-arm (`failed` -> `reserved`) og aldri til NULL (`tool_executions_request_digest_immutable`, også for administrator).
+Retensjonen (`prune_operational_data`, med RLS-policy som bare tillater `succeeded`/`failed`) sletter aldri de nye statusene; en avgjort rad blir `succeeded`/`failed` og ryddes som andre, men klokken er `executed_at`, som avgjørelsen setter til avgjørelsestidspunktet (fiks-1, B-F6): en nylig avgjort rad ryddes ikke før 30 dager (minst; standard 180) etter avgjørelsen.
+Beviset for avgjørelsen står i `audit_events` (append-only).
 
 ### 6.5 Slå på og av
 
 1. Sett `JARVIS_TOOL_LEDGER_RECONCILE=on` (valgfritt TTL-ene) i `.env`, start api på nytt. En ugyldig verdi stopper oppstarten med en tydelig melding i `docker compose logs api`.
 2. Første kjøring tar etterslepet (alle `reserved`/`unverified` eldre enn TTL). Kontroller: logglinjen `tool_ledger_reconcile_done` (tall), `SELECT * FROM scheduler_state WHERE job_name = 'tool-ledger-reconcile' ORDER BY run_date DESC LIMIT 3;`, og køen via `/tool-ledger/queue`.
-3. Rollback: `JARVIS_TOOL_LEDGER_RECONCILE=off` + omstart av api stopper jobben og fjerner rutene. Rader som allerede er `unknown_outcome`/`needs_resolution` blir stående (de blokkerer fortsatt nøkkelen: fail-closed; synlige i `ToolGateway.reconcile()` og i databasen) til eieren avgjør dem etter at flagget er på igjen.
+3. Rollback: `JARVIS_TOOL_LEDGER_RECONCILE=off` + omstart av api stopper jobben og fjerner rutene. Rader som allerede er `unknown_outcome`/`needs_resolution` blir stående (de blokkerer fortsatt nøkkelen: fail-closed; synlige i databasen) til eieren avgjør dem etter at flagget er på igjen. NB: med flagget AV har eieren ikke ruten, så en rad som allerede står blokkert kan ikke avgjøres før flagget er på igjen (B-I8); slå derfor av flagget først når køen er tom, eller godta at de blokkerte nøklene står til neste gang.
 
 ## 7. Infra-journal (K6, JARVIS-105)
 
@@ -258,13 +311,19 @@ Trigger og kolonnerettigheter rører ikke identitetskolonnene eller `request_dig
 - **A-2** ÉN kanonisering (`canonicalStringify`, uendret), to hash-domener; digesten er versjonsmerket (`v: 1`), en senere endring er en NY versjon (aldri en stille endring av digestene som ligger i ledgeren).
 - **A-3** Digesten dekker verktøy, handling, parametre (uten nøkkel og utelatte felt), tenant og person; ikke økt/enhet/kanal/space.
 - **A-4** Hemmelighetsbærende felt utelates fra digesten for to handlinger (§4.3); konsekvensen er dokumentert og testet.
-- **A-5** Mismatch avgjøres atomisk i reserve-transaksjonen og er uavhengig av radens status; en rad uten digest (legacy) kjører som før (loggført), men et annet verktøy/handling er alltid et sikkert avvik.
+- **A-5** Mismatch avgjøres atomisk i reserve-transaksjonen og er uavhengig av radens status; en rad uten digest (legacy) kjører som før (loggført), men et annet verktøy/handling er alltid et sikkert avvik. Fiks-1: i `enforce` avgjøres den i tillegg TIDLIG (før preflight og før godkjenningens nonce brennes, A-L2), og et re-arm binder den nye digesten, så en legacy-rad er legacy kun til første re-arm (A-L1).
 - **A-6** Standard `off` er byte-/atferdslikt main (differensialtest: SQL-spion viser ingen ny kolonne og ingen ekstra spørring).
 - **A-7** Nøkkelkravet er en egenskap på definisjonen, satt sentralt ved komposisjonsroten fra en deterministisk liste (§5); manifestet er uendret.
 - **A-8** `reserved` blir `unknown_outcome` og `unverified` blir `needs_resolution` etter TTL (standard 60 min / 24 t); DB-gulv 10 min / 1 t; aldri automatisk retry eller leverandørkall.
 - **A-9** Eierens avgjørelse er en registrering i Jarvis' ledger etter en manuell sjekk; `not_executed` frigir nøkkelen og er eierens ansvar. Klasse C/D og ukjent verktøy krever step-up.
-- **A-10** Triggeren legger bevisst IKKE til uforanderlighet for identitetskolonnene/digesten (eksisterende administratortester og reparasjoner endrer dem; runtime-rollen er allerede stengt ute av kolonnevise rettigheter).
+- **A-10** Triggeren legger bevisst IKKE til uforanderlighet for identitetskolonnene (eksisterende administratortester og reparasjoner endrer dem; runtime-rollen er allerede stengt ute av kolonnevise rettigheter). `request_digest` er unntaket (fiks-1): den kan kun endres ved re-arm og aldri til NULL, også for administrator (A-13).
 - **A-11** K6 er alltid på (ingen flagg): det er en rettelse av feil klassifisering, ikke en ny funksjon.
+- **A-12** (fiks-1, B-F2/B-F3) Ferdigstillingen leser ALLTID antall rader den traff (0 = tapt reservasjon: ærlig status og `tool.ledger_finalize_lost`). BINDINGEN til kallets egen reservasjon (`executed_at`-vakt i ferdigstilling, frigivelse og før-tilstand) er en SQL-endring og er derfor flaggstyrt med `JARVIS_TOOL_LEDGER_RECONCILE=on` (api og worker), slik at flagg AV forblir byte-lik main. Konsekvens: worker må ha flagget i miljøet (derfor er det i `service-env.mjs` for begge).
+- **A-13** (fiks-1, A-L1) `request_digest` skrives ved INSERT og ved re-arm (`failed` -> `reserved`), aldri ellers og aldri til NULL (kolonnevis UPDATE-rett + trigger). Valgt fremfor «legacy-rad = mismatch» fordi sistnevnte ville avvist legitime replays av rader fra før 153.
+- **A-14** (fiks-1, B-F6) `executed_at` er tidspunktet for radens SISTE utfallsskriving; eierens avgjørelse setter den til avgjørelsestidspunktet (= `resolved_at`), så retensjonsklokken (som alle andre lesere av `executed_at`) er konsistent uten å endre `prune_operational_data`.
+- **A-15** (fiks-1, B-F4) ÉN nøkkelregel (`idempotencyKeyProblem`) for gateway og eierrute: ikke tom, uten NUL og ensomme surrogater, høyst 2500 UTF-8-byte (målt mot B-tre-grensen ca. 2700 byte for primærnøkkelen). Det er ingen tegngrense (300) eller kontrolltegnforbud lenger: alt gatewayen kan lagre kan eieren avgjøre.
+- **A-16** (fiks-1, A-L3/A-L4) Klassifisering etter virkning: en Jarvis-eid skriving som SELV erklærer `idempotent_external: false` er `required` (R6b), tre tilstandsflippende handlinger er `required` (R6c), og `resolve`-handlingene har effekt `write`. `upsert_env` og `set_connector_credential` forblir `optional` med dokumentert replay-risiko (§4.3).
+- **A-17** (fiks-1, B-F5) Merknaden normaliseres (usynlige tegn, kontrolltegn, surrogater) FØR den sentrale hemmelighetsskanneren og kuttes sist; ingen egen skanner (gjenbruker `scanForSecrets`).
 
 ## 9. Kjente begrensninger, `PARTIAL` og `DEFERRED`
 
@@ -276,6 +335,14 @@ Trigger og kolonnerettigheter rører ikke identitetskolonnene eller `request_dig
 - Ingen kontrollsenter-/dashbord-flate for køen (kun rutene). `DEFERRED`.
 - Sveipet tar inntil 10 000 rader per status og tenant per kjøring; et større etterslep tas over flere døgn.
 - Approval v2 (WP-MC7) som bruker `request_digest` er ikke bygget; `real_transport`-broen i connector-SDK er ikke bygget (WP-I2).
+- Digesten er versjon 1 uten domenetagg: `request_digest` og `parameters_hash` (godkjenning) hasher kanonisk JSON med ulik innramming og kan ikke forveksles i dag (godkjenningen verifiserer verktøy og handling separat), men Approval v2 bør få en domenetagg. Raden har ingen digest-versjon: en v2 krever at gatewayen beregner begge versjonene ved sammenligning (A-I2).
+- `policyFlags()` (helse-/statusvisningen) viser ikke digest-modusen, så eieren kan ikke MÅLE at `enforce` er aktiv annet enn via revisjonsradene i §4.2 (A-I3). Å legge til feltet endrer flagg-AV-utdata, så det er ikke gjort her. `DEFERRED`.
+- Programindeksens (PGA) kontraktfil `core.tool-gateway.json` lister ikke 153/154 og kontraktfingeravtrykket er ikke oppdatert (PGA er ikke håndhevet ennå; A-I4). Vaktene `program-index-*` er grønne.
+- Sveipet tar de 200 første tenantene alfabetisk (§6.2, B-I4). Køen gir `external_id` uten tegnrensing (§6.3, B-I5). En dobbel `resolve` gir 409 (B-I6). Ingen forespørsels-id eller `task_id` i `tool.ledger_resolved` (B-I7). Alle `DEFERRED` til en kontrollsenter-flate bygges.
+- Digest-modulen har ingen node-teller (kun dybde 64): en DAG der samme barn deles mange ganger (ikke syklisk) gir tid eksponentielt i delingsdybden (reviewer A målte 2^18 noder = 730 ms). Det krever en kaller i samme prosess (JSON fra nettverket kan ikke dele noder), og et delt, ikke-syklisk barn er lovlig og låst av en test. `DEFERRED` (A-L5, utover kravet om accessor-elementer i lister, som er lukket).
+- Observe -> enforce: se §4.2 om en `failed`-rad som ble re-armet mens modusen var `off` (A-I1).
+- `reconcile()`-spørringen er endret uavhengig av flagg (den lister også de nye statusene); resultatet er identisk når ingen rad har dem (A-I5).
+- Manuelle vertsskript (`scripts/`) kaller `telegram.notify`, `support.reply`, `business.create_contact` og `contract.set_status` uten nøkkel; i `enforce` avvises de (`DEFERRED`: rettes når skriptene brukes igjen; ikke skannet av kaller-vakten, §5).
 
 ## 10. Tester og kommandoer
 

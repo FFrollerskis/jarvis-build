@@ -163,6 +163,10 @@ const EFFECT_OVERRIDES: Record<string, Effect> = {
   [k("executive", "get_infra_status")]: "read",
   // WP-D2: «resolve» står i READ_VERB (DNS-/oppslagsbetydning), men å lukke en open loop er en SKRIVING (klasse C).
   [k("business", "resolve_open_loop")]: "write",
+  // WP-T1 fiks-1 (A-L3): samme feilklassifisering som over - `resolve` er lese-verbet, men å løse en situasjon/anbefaling endrer tilstand (klasse B, skriving). Med effekt «read» falt de utenfor nøkkelkrav-listen (R1 = `none`) og ut av fixturen.
+  [k("executive", "resolve_situation")]: "write",
+  [k("situations", "resolve")]: "write",
+  [k("growth", "resolve_action_recommendation")]: "write",
   // D-416: delegeringsnivået - oppretter en intern, lesende bakgrunnsjobb (write, klasse B) / leser jobbstatus.
   [k("tasks", "delegate_background_task")]: "write",
   [k("tasks", "get_task_status")]: "read",

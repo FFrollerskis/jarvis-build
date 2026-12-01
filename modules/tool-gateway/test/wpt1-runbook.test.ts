@@ -87,7 +87,8 @@ describe("K2/K5: flagg, grenser og migrasjoner", () => {
     const sources = [read("modules/tool-gateway/src/gateway.ts"), read("modules/tool-gateway/src/ledger-reconcile.ts")].join("\n");
     const types = new Set([...sources.matchAll(/"(tool\.(?:idempotency_[a-z_]+|ledger_[a-z_]+|request_digest_[a-z_]+))"/g)].map((m) => m[1]!));
     expect([...types].sort()).toEqual([
-      "tool.idempotency_key_missing_observed", "tool.idempotency_key_reuse_mismatch", "tool.idempotency_key_reuse_observed", "tool.idempotency_legacy_row", "tool.ledger_reconciled", "tool.ledger_resolved", "tool.request_digest_invalid_observed"
+      "tool.idempotency_key_invalid_observed", "tool.idempotency_key_missing_observed", "tool.idempotency_key_reuse_mismatch", "tool.idempotency_key_reuse_observed", "tool.idempotency_legacy_row",
+      "tool.ledger_finalize_lost", "tool.ledger_reconciled", "tool.ledger_resolved", "tool.request_digest_invalid_observed"
     ]);
     for (const type of types) expect(DOC, type).toContain(`\`${type}\``);
   });
@@ -98,7 +99,7 @@ describe("K4: regeltallene i runbooken er fixturens", () => {
 
   it("hver regel (unntatt lesing) har en tabellrad med nøkkelkrav og antall som i fixturen", () => {
     const rules = Object.keys(IDEMPOTENCY_RULE_REASONS).filter((r) => r !== "R1_read");
-    expect(rules).toHaveLength(8);
+    expect(rules).toHaveLength(10);
     for (const rule of rules) {
       const own = rows.filter((r) => r.rule === rule);
       expect(own.length, rule).toBeGreaterThan(0);
@@ -108,12 +109,16 @@ describe("K4: regeltallene i runbooken er fixturens", () => {
     }
   });
 
-  it("totalene stemmer: antall skrivehandlinger, `required` og `optional`", () => {
+  it("totalene stemmer: antall skrivehandlinger, `required` og `optional` (fixturen pinner i tillegg de klasse B-handlingene som har effekt `read`: `none`)", () => {
     const required = rows.filter((r) => r.mode === "required").length;
     const optional = rows.filter((r) => r.mode === "optional").length;
-    expect(required + optional).toBe(rows.length);
-    expect(DOC).toContain(`(${rows.length} av ca.`);
+    const none = rows.filter((r) => r.mode === "none");
+    expect(required + optional + none.length).toBe(rows.length);
+    // Kun klasse B/C/D-handlinger med effekt `read` er `none` i fixturen (klasse A pinnes ikke).
+    for (const row of none) expect(row.rule, row.key).toBe("R1_read");
+    expect(DOC).toContain(`(${required + optional} av ca.`);
     expect(DOC).toContain(`Totalt ${required} handlinger er \`required\` og ${optional} \`optional\``);
+    expect(DOC).toContain(`pinner i tillegg ${none.length} klasse B-handlinger med effekt «read»`);
   });
 
   it("de utelatte hemmelighetsfeltene og handlingene de gjelder er omtalt", () => {
