@@ -25,3 +25,4 @@ export * from "./cache-key.ts";
 export * from "./recall.ts";
 export * from "./funding.ts";
 export * from "./dependency-contract.ts";
+export * from "./eval-gate.ts";
