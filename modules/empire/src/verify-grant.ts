@@ -16,7 +16,7 @@ import {
   type EmpireGrantPayload,
   type EntityGrantEntry
 } from "./grant.ts";
-import { Ed25519SignatureSchema, IdentifierSchema } from "./identifiers.ts";
+import { Ed25519SignatureSchema, IdentifierSchema, compareStrings } from "./identifiers.ts";
 import { parseInstantMs } from "./instant.ts";
 import type { ReplayGuard } from "./replay-guard.ts";
 import { TierInputsSchema, TierSchema, computeEffectiveTier, maxTier, tierRank, type Tier } from "./tiers.ts";
@@ -74,6 +74,7 @@ export const VERIFY_DENY_REASONS = [
   "tier_mismatch",
   "replay_guard_unavailable",
   "grant_replayed",
+  "invalid_proof",
   "internal_error"
 ] as const;
 export type VerifyDenyReason = (typeof VERIFY_DENY_REASONS)[number];
@@ -190,9 +191,9 @@ export interface NavigationProof {
   readonly does_not_cover: readonly NavigationProofExclusion[];
 }
 
-export type EmpireGrantVerification =
-  | { readonly ok: true; readonly proof: NavigationProof }
-  | { readonly ok: false; readonly reason: VerifyDenyReason; readonly security_event?: EmpireSecurityEvent };
+export type Denial = { readonly ok: false; readonly reason: VerifyDenyReason; readonly security_event?: EmpireSecurityEvent };
+
+export type EmpireGrantVerification = { readonly ok: true; readonly proof: NavigationProof } | Denial;
 
 const verifiedProofs = new WeakSet<object>();
 
@@ -285,7 +286,7 @@ async function callPort<T>(call: () => T | Promise<T>): Promise<PortResult<T>> {
   }
 }
 
-function deny(reason: VerifyDenyReason, security_event?: EmpireSecurityEvent): EmpireGrantVerification {
+function deny(reason: VerifyDenyReason, security_event?: EmpireSecurityEvent): Denial {
   return security_event === undefined ? { ok: false, reason } : { ok: false, reason, security_event };
 }
 
@@ -303,23 +304,31 @@ function parseGrant(grant: unknown): z.infer<typeof EmpireGrantSchema> | undefin
   }
 }
 
+/** Det en hendelse tilskriver (kun etter at signaturen er bekreftet): grantets egne, verifiserte identifikatorer. */
+interface EventSubject {
+  readonly jti: string;
+  readonly user_id: string;
+  readonly empire_id: string;
+  readonly session_id: string;
+  readonly device_key_id: string;
+}
+
 function verifiedEvent(
   kind: SecurityEventKind,
   reason: VerifyDenyReason,
-  payload: EmpireGrantPayload,
-  presenter: NormalizedContext["presenter"]
+  subject: EventSubject,
+  presenter?: NormalizedContext["presenter"]
 ): EmpireSecurityEvent {
   return {
     kind,
     reason,
     claims_verified: true,
-    jti: payload.jti,
-    user_id: payload.user_id,
-    empire_id: payload.empire_id,
-    grant_session_id: payload.session_id,
-    grant_device_key_id: payload.device_key_id,
-    presenter_session_id: presenter.session_id,
-    presenter_device_key_id: presenter.device_key_id
+    jti: subject.jti,
+    user_id: subject.user_id,
+    empire_id: subject.empire_id,
+    grant_session_id: subject.session_id,
+    grant_device_key_id: subject.device_key_id,
+    ...(presenter === undefined ? {} : { presenter_session_id: presenter.session_id, presenter_device_key_id: presenter.device_key_id })
   };
 }
 
@@ -405,42 +414,28 @@ async function verifyInner(grant: unknown, ctx: unknown): Promise<EmpireGrantVer
   if (!possessionResult.ok) return deny("verifier_unavailable");
   if (possessionResult.value !== true) return popDenied;
 
-  // 7. Epoker og tilbakekall (autoritativ, gjeldende tilstand): alt eldre = avvist umiddelbart.
-  const scope: EpochScope = {
-    user_id: payload.user_id,
-    session_id: payload.session_id,
-    device_key_id: payload.device_key_id,
-    empire_id: payload.empire_id,
-    entity_ids: payload.entities.map((entity) => entity.entity_id)
-  };
-  const readResult = await callPort(() => context.epochs.read(scope));
-  if (!readResult.ok) return deny("epoch_source_unavailable");
-  const reading = parseReading(readResult.value, scope.entity_ids);
-  if (reading === undefined) return deny("epoch_source_invalid");
-  const revoked = revocationReason(reading, issuedAt);
-  if (revoked !== undefined) return deny(revoked, verifiedEvent("revoked_credential_used", revoked, payload, presenter));
-  if (EPOCH_NAMES.some((name) => payload[name] > reading.epochs[name])) {
-    // Et grant kan ikke ha en epoke FORAN den autoritative tilstanden: epokekilden er satt tilbake, eller grantet er utstedt mot en annen tilstand.
-    return deny("epoch_ahead", verifiedEvent("grant_epoch_inconsistent", "epoch_ahead", payload, presenter));
-  }
-  for (const name of EPOCH_NAMES) {
-    if (payload[name] < reading.epochs[name]) return deny(STALE_REASON[name]);
-  }
-
-  // 8. Levende entitetstilstand og tier (K8): hver entitet må være aktiv, og effektiv tier (K1) må være nøyaktig grantets (same-tier).
-  const entityResult = await callPort(() => context.entities.statesOf(scope.entity_ids));
-  if (!entityResult.ok || !(entityResult.value instanceof Map)) return deny("entity_source_unavailable");
-  const states: EntityState[] = [];
-  for (const entityId of scope.entity_ids) {
-    const raw: unknown = entityResult.value.get(entityId);
-    const state = raw === undefined ? undefined : EntityStateSchema.safeParse(raw);
-    if (state === undefined || !state.success) return deny("entity_unresolved");
-    states.push(state.data);
-  }
-  if (states.some((state) => state.lifecycle !== "active")) return deny("entity_not_active");
-  const entityTiers = states.map(entityEffectiveTier);
-  if (entityTiers.some((tier) => tierRank(tier) > tierRank(payload.tier))) return deny("tier_exceeds_grant");
-  if (entityTiers.some((tier) => tierRank(tier) < tierRank(payload.tier))) return deny("tier_mismatch");
+  // 7-8. Gjeldende autoritativ tilstand: epoker, tilbakekall, entitetenes livssyklus og tier (K8). Samme sjekk gjøres igjen av `revalidateNavigationProof`.
+  const authoritative = await checkAuthoritativeState(
+    {
+      jti: payload.jti,
+      user_id: payload.user_id,
+      session_id: payload.session_id,
+      device_key_id: payload.device_key_id,
+      empire_id: payload.empire_id,
+      tier: payload.tier,
+      entity_ids: payload.entities.map((entity) => entity.entity_id),
+      epochs: {
+        membership_epoch: payload.membership_epoch,
+        policy_epoch: payload.policy_epoch,
+        tier_epoch: payload.tier_epoch,
+        empire_epoch: payload.empire_epoch
+      },
+      issued_at_ms: issuedAt
+    },
+    context,
+    presenter
+  );
+  if (!authoritative.ok) return authoritative.denial;
 
   // 9. Replay: jti forbrukes SIST, atomisk, og først når alt annet er bestått.
   const replayResult = await callPort(() => context.replay.consume({ jti: payload.jti, expires_at_ms: expiresAt }, context.now));
@@ -469,7 +464,7 @@ async function verifyInner(grant: unknown, ctx: unknown): Promise<EmpireGrantVer
     issued_at_ms: issuedAt,
     expires_at_ms: expiresAt,
     verified_at_ms: context.now,
-    restricted_finance_entity_ids: Object.freeze([...reading.restricted_finance_entity_ids]),
+    restricted_finance_entity_ids: authoritative.restricted_finance_entity_ids,
     does_not_cover: NAVIGATION_PROOF_EXCLUSIONS
     // Typemerket (`navigationProofBrand`) finnes ikke på kjøretid: den eneste måten å få et verdi `isVerifiedNavigationProof` godtar er å lage det her.
   }) as unknown as NavigationProof;
@@ -503,4 +498,109 @@ function revocationReason(reading: EpochReading, issuedAtMs: number): "device_re
   if (reading.session_revoked) return "session_revoked";
   if (reading.risk_void_before_ms !== null && issuedAtMs <= reading.risk_void_before_ms) return "risk_revoked";
   return undefined;
+}
+
+/** Det som avgjøres mot gjeldende autoritativ tilstand: hvem/hva grantet (eller beviset) dekker, hvilke epoker det bærer og når det ble utstedt. */
+interface AuthoritativeSubject extends EventSubject {
+  readonly tier: Tier;
+  readonly entity_ids: readonly string[];
+  readonly epochs: Epochs;
+  readonly issued_at_ms: number;
+}
+
+type AuthoritativeOutcome =
+  | { readonly ok: true; readonly restricted_finance_entity_ids: readonly string[] }
+  | { readonly ok: false; readonly denial: Denial };
+
+/**
+ * Steg 7-8 (samme logikk for et nytt grant og for en revalidering av et eksisterende bevis): epoker og tilbakekall fra `EpochSource`, deretter levende entitetstilstand fra
+ * `EntityStateSource`. Rekkefølgen er fastlagt: tilbakekall (enhet, sesjon, risiko) -> epoke foran -> stale epoke (medlemskap, policy, tier, empire) -> kildefeil/ugyldig
+ * entitet -> ikke aktiv -> tier høyere -> tier lavere. Begge kilder feiler lukket.
+ */
+async function checkAuthoritativeState(
+  subject: AuthoritativeSubject,
+  ports: { readonly epochs: EpochSource; readonly entities: EntityStateSource },
+  presenter?: NormalizedContext["presenter"]
+): Promise<AuthoritativeOutcome> {
+  const scope: EpochScope = {
+    user_id: subject.user_id,
+    session_id: subject.session_id,
+    device_key_id: subject.device_key_id,
+    empire_id: subject.empire_id,
+    entity_ids: subject.entity_ids
+  };
+  const readResult = await callPort(() => ports.epochs.read(scope));
+  if (!readResult.ok) return { ok: false, denial: deny("epoch_source_unavailable") };
+  const reading = parseReading(readResult.value, subject.entity_ids);
+  if (reading === undefined) return { ok: false, denial: deny("epoch_source_invalid") };
+  const revoked = revocationReason(reading, subject.issued_at_ms);
+  if (revoked !== undefined) return { ok: false, denial: deny(revoked, verifiedEvent("revoked_credential_used", revoked, subject, presenter)) };
+  if (EPOCH_NAMES.some((name) => subject.epochs[name] > reading.epochs[name])) {
+    // Et grant kan ikke ha en epoke FORAN den autoritative tilstanden: epokekilden er satt tilbake, eller grantet er utstedt mot en annen tilstand.
+    return { ok: false, denial: deny("epoch_ahead", verifiedEvent("grant_epoch_inconsistent", "epoch_ahead", subject, presenter)) };
+  }
+  for (const name of EPOCH_NAMES) {
+    if (subject.epochs[name] < reading.epochs[name]) return { ok: false, denial: deny(STALE_REASON[name]) };
+  }
+
+  // Levende entitetstilstand og tier (K8): hver entitet må være aktiv, og effektiv tier (K1) må være nøyaktig grantets (same-tier).
+  const entityResult = await callPort(() => ports.entities.statesOf(subject.entity_ids));
+  if (!entityResult.ok || !(entityResult.value instanceof Map)) return { ok: false, denial: deny("entity_source_unavailable") };
+  const states: EntityState[] = [];
+  for (const entityId of subject.entity_ids) {
+    const raw: unknown = entityResult.value.get(entityId);
+    const state = raw === undefined ? undefined : EntityStateSchema.safeParse(raw);
+    if (state === undefined || !state.success) return { ok: false, denial: deny("entity_unresolved") };
+    states.push(state.data);
+  }
+  if (states.some((state) => state.lifecycle !== "active")) return { ok: false, denial: deny("entity_not_active") };
+  const entityTiers = states.map(entityEffectiveTier);
+  if (entityTiers.some((tier) => tierRank(tier) > tierRank(subject.tier))) return { ok: false, denial: deny("tier_exceeds_grant") };
+  if (entityTiers.some((tier) => tierRank(tier) < tierRank(subject.tier))) return { ok: false, denial: deny("tier_mismatch") };
+
+  return { ok: true, restricted_finance_entity_ids: Object.freeze([...reading.restricted_finance_entity_ids].sort(compareStrings)) };
+}
+
+export interface RevalidateNavigationProofContext {
+  readonly now_ms: number;
+  readonly epochs: EpochSource;
+  readonly entities: EntityStateSource;
+}
+
+export type NavigationProofRevalidation = { readonly ok: true; readonly restricted_finance_entity_ids: readonly string[] } | Denial;
+
+/**
+ * Et navigasjonsbevis er en CACHE av autoritet: før en sensitiv navigasjon (eller en handling som bygger på beviset) skal innehaveren avgjøre mot GJELDENDE tilstand på nytt, ikke
+ * stole på at beviset var gyldig da det ble laget. Revalideringen gjør nøyaktig de samme epoke-, tilbakekalls-, entitets- og tier-sjekkene som verifikasjonen (en tier-bump eller et
+ * tilbakekall gjør et allerede verifisert bevis ugyldig umiddelbart), men forbruker ikke jti og krever ikke signatur/besittelse på nytt (beviset er allerede verifisert og er tidsbegrenset).
+ * Kun bevis laget av `verifyEmpireGrant` godtas (`invalid_proof` ellers). Kaster aldri.
+ */
+export async function revalidateNavigationProof(proof: NavigationProof, ctx: RevalidateNavigationProofContext): Promise<NavigationProofRevalidation> {
+  try {
+    const c = ctx as unknown as Record<string, unknown> | null | undefined;
+    const now = typeof c === "object" && c !== null ? c["now_ms"] : undefined;
+    if (typeof now !== "number" || !Number.isSafeInteger(now) || now < 0 || !hasMethods(c?.["epochs"], "read") || !hasMethods(c?.["entities"], "statesOf")) {
+      return deny("invalid_context");
+    }
+    if (!isVerifiedNavigationProof(proof)) return deny("invalid_proof");
+    if (proof.expires_at_ms <= now) return deny("expired");
+    const outcome = await checkAuthoritativeState(
+      {
+        jti: proof.jti,
+        user_id: proof.user_id,
+        session_id: proof.session_id,
+        device_key_id: proof.device_key_id,
+        empire_id: proof.empire_id,
+        tier: proof.tier,
+        entity_ids: proof.entities.map((entity) => entity.entity_id),
+        epochs: proof.epochs,
+        issued_at_ms: proof.issued_at_ms
+      },
+      ctx,
+      undefined
+    );
+    return outcome.ok ? { ok: true, restricted_finance_entity_ids: outcome.restricted_finance_entity_ids } : outcome.denial;
+  } catch {
+    return deny("internal_error");
+  }
 }
