@@ -44,18 +44,20 @@ export const IDEMPOTENCY_KEY_INVALID_PREFIX = "idempotency_key_invalid";
  *  - ikke tom;
  *  - ingen NUL (Postgres kan ikke lagre U+0000 i tekst: INSERT kastet en databasefeil midt i kallet, ETTER at godkjenningens nonce var brent);
  *  - ingen ensomme surrogater (kan ikke representeres i UTF-8: pg-driveren erstatter dem med U+FFFD, så to ulike nøkler kunne falt sammen til samme lagrede nøkkel);
- *  - høyst `IDEMPOTENCY_KEY_MAX_BYTES` UTF-8-byte. Grensen er målt mot primærnøkkelindeksen (`tool_executions_pkey` på tenant + nøkkel): en B-tre-oppføring tåler ca. 2700 byte, og en lengre nøkkel ga en databasefeil ved INSERT.
- *    Den er satt under det (med plass til en lang tenant-id) og over alt en reell kaller sender (innholdsavledede nøkler er hasher, øvrige nøkler er korte sammensatte tekster), så ingen lagret rad kan falle utenfor det eieren kan avgjøre.
+ *  - høyst `IDEMPOTENCY_KEY_MAX_BYTES` UTF-8-byte (kun for NYE rader, dvs. gatewayens innlesing i `enforce`/`observe`). Grensen er målt mot primærnøkkelindeksen (`tool_executions_pkey` på tenant + nøkkel): en B-tre-oppføring tåler ca. 2700 byte, og en lengre nøkkel ga en databasefeil ved INSERT.
+ *    Den er satt under det (med plass til en lang tenant-id) og over alt en reell kaller sender (innholdsavledede nøkler er hasher, øvrige nøkler er korte sammensatte tekster).
+ * Eierens avgjørelse (`resolve`) er et EKSAKT OPPSLAG av en rad som allerede finnes, og bruker derfor reglene over UTEN lengdegrensen (`maxBytes: null`): i `off` (= main, ingen sjekk) og `observe` kan en komprimerbar nøkkel på flere tusen byte ha blitt lagret
+ * (pglz gjør at den likevel får plass i indeksen), og en lagret rad skal alltid kunne avgjøres. En nøkkel som ikke finnes gir bare `not_found`. Tegnreglene (ikke tom, ingen NUL, ingen ensomme surrogater) er de samme overalt.
  */
 export const IDEMPOTENCY_KEY_MAX_BYTES = 2_500;
 export type IdempotencyKeyProblem = "empty" | "nul" | "lone_surrogate" | "too_long";
 
-/** `null` = nøkkelen er lagrbar og kan avgjøres; ellers en fast kode (aldri nøkkelen selv). */
-export function idempotencyKeyProblem(key: string): IdempotencyKeyProblem | null {
+/** `null` = nøkkelen er lagrbar og kan avgjøres; ellers en fast kode (aldri nøkkelen selv). `maxBytes: null` = ingen lengdegrense (oppslag av en rad som allerede finnes, se over). */
+export function idempotencyKeyProblem(key: string, maxBytes: number | null = IDEMPOTENCY_KEY_MAX_BYTES): IdempotencyKeyProblem | null {
   if (key.length === 0) return "empty";
   if (key.includes("\u0000")) return "nul";
   if (/\p{Cs}/u.test(key)) return "lone_surrogate";
-  if (Buffer.byteLength(key, "utf8") > IDEMPOTENCY_KEY_MAX_BYTES) return "too_long";
+  if (maxBytes !== null && Buffer.byteLength(key, "utf8") > maxBytes) return "too_long";
   return null;
 }
 

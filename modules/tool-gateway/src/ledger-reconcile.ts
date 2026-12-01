@@ -287,8 +287,9 @@ export async function resolveLedgerEntry(deps: ResolveLedgerDeps, identity: Iden
     isOwner = false;
   }
   if (!isOwner) return { ok: false, reason: "owner_required" };
-  // Samme regel som gatewayen bruker (`idempotencyKeyProblem`): alt gatewayen kan lagre kan avgjøres (fiks-1, B-F4). Oppslaget er et eksakt, bundet spørringsparameter.
-  if (typeof input.idempotency_key !== "string" || idempotencyKeyProblem(input.idempotency_key) !== null) return { ok: false, reason: "invalid_idempotency_key" };
+  // Samme tegnregler som gatewayen bruker (`idempotencyKeyProblem`), men UTEN lengdegrensen (`null`): oppslaget er et eksakt, bundet spørringsparameter mot en rad som allerede finnes, og alt som ligger i ledgeren skal kunne avgjøres - også en lang,
+  // komprimerbar nøkkel som ble lagret i `off`/`observe` (fiks-1, B-F4). En nøkkel som ikke finnes gir `not_found`.
+  if (typeof input.idempotency_key !== "string" || idempotencyKeyProblem(input.idempotency_key, null) !== null) return { ok: false, reason: "invalid_idempotency_key" };
   if (input.resolution !== "executed" && input.resolution !== "not_executed") return { ok: false, reason: "invalid_resolution" };
   if (input.provider_checked !== true) return { ok: false, reason: "provider_check_not_confirmed" };
   const note = sanitizeLedgerNote(input.note);

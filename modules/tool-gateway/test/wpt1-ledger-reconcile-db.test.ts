@@ -423,11 +423,12 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     const key = newKey();
     await seed(key, "unverified", 100);
     expect(await resolveLedgerEntry(deps(g), stepped, input(""))).toEqual({ ok: false, reason: "invalid_idempotency_key" });
-    // Fiks-1 (B-F4): samme regel som gatewayen (`idempotencyKeyProblem`): kun det som IKKE kan lagres er ugyldig (NUL, ensomt surrogat, over grensen i byte). Kontrolltegn, linjeskift og lange nøkler er lovlige (bundet parameter).
-    for (const bad of [`nul${String.fromCharCode(0)}key`, `lone${String.fromCharCode(0xd800)}surrogate`, "x".repeat(IDEMPOTENCY_KEY_MAX_BYTES + 1), "ø".repeat(IDEMPOTENCY_KEY_MAX_BYTES / 2 + 1)]) {
+    // Fiks-1 (B-F4): samme TEGNREGLER som gatewayen (`idempotencyKeyProblem`): kun det som IKKE kan lagres er ugyldig (tom, NUL, ensomt surrogat). Kontrolltegn, linjeskift og lange nøkler er lovlige (bundet parameter); lengden er IKKE en grense for et
+    // oppslag av en eksisterende rad (en lang, komprimerbar nøkkel kan ha blitt lagret i `off`/`observe`), så en nøkkel over gatewayens byte-grense er bare ukjent (`not_found`).
+    for (const bad of [`nul${String.fromCharCode(0)}key`, `lone${String.fromCharCode(0xd800)}surrogate`]) {
       expect(await resolveLedgerEntry(deps(g), stepped, input(bad)), JSON.stringify(bad).slice(0, 40)).toEqual({ ok: false, reason: "invalid_idempotency_key" });
     }
-    for (const lawful of ["a\nb", "tab\tkey", "x".repeat(301), "x".repeat(IDEMPOTENCY_KEY_MAX_BYTES), `${String.fromCodePoint(0x2028)}sep`, `${String.fromCodePoint(0x7f)}del`]) {
+    for (const lawful of ["a\nb", "tab\tkey", "x".repeat(301), "x".repeat(IDEMPOTENCY_KEY_MAX_BYTES), "x".repeat(IDEMPOTENCY_KEY_MAX_BYTES + 1), "ø".repeat(IDEMPOTENCY_KEY_MAX_BYTES / 2 + 1), "y".repeat(100_000), `${String.fromCodePoint(0x2028)}sep`, `${String.fromCodePoint(0x7f)}del`]) {
       expect(await resolveLedgerEntry(deps(g), stepped, input(lawful)), JSON.stringify(lawful).slice(0, 40)).toEqual({ ok: false, reason: "not_found" });
     }
     // Nøkkelen er valgt av kalleren: mellomrom og ikke-ASCII er lovlig (eksakt, bundet oppslag), og en ukjent nøkkel av den typen er `not_found`.

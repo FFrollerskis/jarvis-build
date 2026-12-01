@@ -110,6 +110,17 @@ describe("A: `idempotencyKeyProblem` (ren regel)", () => {
     }
   });
 
+  it("OPPSLAG (`maxBytes: null`, brukt av eierens avgjørelse): samme tegnregler, men ingen lengdegrense - en lagret rad skal alltid kunne avgjøres", () => {
+    expect(idempotencyKeyProblem("x".repeat(IDEMPOTENCY_KEY_MAX_BYTES + 1), null)).toBeNull();
+    expect(idempotencyKeyProblem("ø".repeat(IDEMPOTENCY_KEY_MAX_BYTES), null)).toBeNull();
+    expect(idempotencyKeyProblem("x".repeat(1_000_000), null)).toBeNull();
+    expect(idempotencyKeyProblem("", null)).toBe("empty");
+    expect(idempotencyKeyProblem(`a${String.fromCharCode(0)}b`, null)).toBe("nul");
+    expect(idempotencyKeyProblem(`a${String.fromCharCode(0xd800)}b`, null)).toBe("lone_surrogate");
+    // Standard (gatewayens innlesing) er fortsatt byte-grensen.
+    expect(idempotencyKeyProblem("x".repeat(IDEMPOTENCY_KEY_MAX_BYTES + 1))).toBe("too_long");
+  });
+
   it("grensen er målt mot primærnøkkelindeksen: en nøkkel på grensen lagres også med en 64 tegns tenant-id og uten komprimering; langt over den feiler selve INSERT-en (det er derfor grensen finnes)", async () => {
     await admin.query(`INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status) VALUES ($1, $2, 'f1r', 'mutate', 'failed')`, [LONG_TENANT, incompressible(IDEMPOTENCY_KEY_MAX_BYTES)]);
     await admin.query(`INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status) VALUES ($1, $2, 'f1r', 'mutate', 'failed')`, [LONG_TENANT, "ø".repeat(IDEMPOTENCY_KEY_MAX_BYTES / 2)]);
@@ -129,6 +140,8 @@ describe("B: B-F4 - en lagret nøkkel kan ALLTID avgjøres (PROBE-KEY-1/2 snudd)
     ["linjeskift", () => `line\nbreak-${randomUUID()}`],
     ["tab og kontrolltegn", () => `tab\tkey${String.fromCharCode(0x1f)}-${randomUUID()}`],
     ["på byte-grensen (ASCII)", () => `${incompressible(IDEMPOTENCY_KEY_MAX_BYTES - 40)}${randomUUID()}`.slice(0, IDEMPOTENCY_KEY_MAX_BYTES)],
+    // `off` (standard) har ingen sjekk (som main): en komprimerbar nøkkel over byte-grensen lagres (pglz), og raden skal likevel kunne avgjøres.
+    ["komprimerbar nøkkel OVER byte-grensen (lagret fordi `off` har ingen sjekk)", () => `${"y".repeat(IDEMPOTENCY_KEY_MAX_BYTES + 500)}-${randomUUID()}`],
     ["ikke-ASCII med mellomrom", () => `nøkkel med mellomrom ${randomUUID()}`]
   ] as const) {
     it(`${label}: gatewayen lagrer nøkkelen (unverified), den står i køen, og eieren kan avgjøre den (200) - før fiks-1: invalid_idempotency_key`, async () => {

@@ -230,10 +230,9 @@ describe("/tool-ledger/resolve", () => {
       [{ ...resolveBody(k), provider_checked: undefined }, "provider_checked"],
       [{ ...resolveBody(k), note: 42 }, "note"],
       [{ ...resolveBody(k), note: "x".repeat(2_001) }, "note"],
-      // Fiks-1 (B-F4): samme nøkkelregel som gatewayen - kun det som ikke kan lagres er ugyldig (tom, NUL, ensomt surrogat, over byte-grensen).
+      // Fiks-1 (B-F4): samme tegnregler som gatewayen - kun det som ikke kan lagres er ugyldig (tom, NUL, ensomt surrogat). Lengden er ikke en grense for et oppslag (se under).
       [{ ...resolveBody(k), idempotency_key: `nul${String.fromCharCode(0)}key` }, "invalid_idempotency_key"],
       [{ ...resolveBody(k), idempotency_key: `lone${String.fromCharCode(0xd800)}surrogate` }, "invalid_idempotency_key"],
-      [{ ...resolveBody(k), idempotency_key: "x".repeat(IDEMPOTENCY_KEY_MAX_BYTES + 1) }, "invalid_idempotency_key"],
       [{ ...resolveBody(k), idempotency_key: "" }, "invalid_idempotency_key"],
       [{ ...resolveBody(k), resolution: "retry" }, "invalid_resolution"],
       [{ ...resolveBody(k), provider_checked: false }, "provider_check_not_confirmed"]
@@ -242,6 +241,9 @@ describe("/tool-ledger/resolve", () => {
       const res = await call("/tool-ledger/resolve", "owner-signed", body);
       expect(res, JSON.stringify(body).slice(0, 80)).toMatchObject({ status: 400, body: { error: "malformed_request", reason } });
     }
+    // Lengden er ikke en grense for et OPPSLAG av en rad som allerede finnes (en lang, komprimerbar nøkkel kan ha blitt lagret i `off`/`observe`): en ukjent lang nøkkel er 404, ikke 400.
+    const unknownLong = await call("/tool-ledger/resolve", "owner-signed", { ...resolveBody(k), idempotency_key: "x".repeat(IDEMPOTENCY_KEY_MAX_BYTES + 1) });
+    expect(unknownLong).toMatchObject({ status: 404, body: { error: "ledger_entry_not_found" } });
     expect((await rowOf(k))?.status).toBe("unverified");
   });
 
