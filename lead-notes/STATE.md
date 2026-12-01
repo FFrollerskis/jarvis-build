@@ -530,3 +530,25 @@ D-470 byggepause opphevet; rekkefølge K+H1/H2 -> I+B3 -> D3+G1 -> G2+G3 -> G4. 
 - PR #41 (draft -> ready, mergeable clean, 0 review-tråder, 0 check-runs), merge med sha-guard, to-forelder. Delta-review A (MERGE ETTER FIKSER: R05/S05 + L-2..L-4 lukket i fix2) + B (MERGE); DEFERRED/PARTIAL i PR-teksten (N1/N2 tripwire-heuristikk, N3/N5/N6 + N4 lagring/kildeversjon -> MCE3, restricted finans PARTIAL, L-1/I-2/S14/D13).
 - Gjenstår for MCE-linjen: MCE1 (skjema/tier-tabell), MCE2 (utsteder/PoP/varig replay), MCE3 (lagring/policy). D-491 reservert (docs-bølge 2/3). Docs-agent skal få PR-nummer #41.
 - Neste (20:31Z): gjenoppta agentene (resume-meldinger: /tmp/lead/resume/RESUME-2026-12-01.md; reviewer-briefer MC1a/MC5a/MC2/DX1-review.md skrevet). Baseline main-98a5901c leses når den er ferdig (b53owt0sc). Worktrees hard1 og ev0e3 opprettet (base 98a5901c).
+
+## 2026-12-01 19:10:10Z - lead
+## 2026-12-01 19:35Z lead: K7e (SEC2-vakten) rettet av lead i MC1a/MC5a/MC2 mens agentene er stengt ute; pushet
+- MC1a 9118b784: `revoke_reason` via clipRedacted(reason,200); `identity_provider_links` verified, `oidc_login_attempts` safe; +1 test; mutant drept (som postgres). MC5a 8c619158: `platform_secret_registry` verified (evidence `validateRegistration(`), `platform_secret_audit`/`platform_rotation_policy` safe (kun baseline-JSON). MC2 0ce92a55: rejectSecretLikeText (MC-grenen) i business-tenant-provisioning; membership `status_reason` + lifecycle `reason`/`evidence_ref` via clipRedacted; 6 par klassifisert; +3 tester; 6 mutanter drept som postgres. DX1 og EX0ac: K7e/K7f allerede grønne.
+- LÆRDOM: `/tmp/lead/scratch/mut1.py` kjører som ROOT: DB-tester (embedded Postgres) feiler da ved oppstart = FALSK «drept». For DB-tester bruk `/tmp/lead/scratch/mutpg.py` (kjører som postgres, krever baseline grønn og ekte assertion-feil som bevis). Tidligere mutantbevis for rene (ikke-DB) tester (MCE0/empire, EX0ac) er upåvirket.
+- Resume-meldingene (/tmp/lead/resume/RESUME-2026-12-01.md) oppdatert; origin/main nå 56823bc2 (MCE0): forward-merge i alle WP-grener ved verifisering (EX0ac forventer konflikt i vitest.config.ts alias/pnpm-lock/d396-baseline).
+
+## 2026-12-01 19:14:49Z - lead
+## 2026-12-01 19:25Z lead: BASELINE main-98a5901c (full suite, alle moduler/apper/pakker/ops) - resultat
+- Statisk: gitleaks, typecheck (alle pakker), lint, containment alle exit 0. Tester: 1111 filer / 20 428 tester: 1107 filer grønne; 4 filer (6 tester) røde = KUN de kjente sandkassefeilene: apps/api wpg1c-webhook-body-read, apps/voice-gateway wpv2-main-process, modules/self-modification break-glass-guard, modules/tool-gateway wpc3-review1-hardening F10a/b/c. 20 419 tester grønne, 3 hoppet over. Ingen nye røde på main (MCE0 kom etter baseline: PR #41 ble målrettet verifisert).
+- HARD1 SEC2b startet av lead (agentene stengt ute): ny langnavn-regel i secret-scan.ts (komplement til N1-lookbehind), 27 av 39 N12-former tapt på main -> 39/39 fanget; repo-differensial (2830 filer): 0 endret, 0 tapt.
+
+## 2026-12-01 19:33:54Z - lead
+## 2026-12-01 19:40Z lead: HARD1 delvis bygd av lead mens agentene er stengt ute (gren claude/wp-hard1-hardening, pushet 33dd17b1)
+- SEC2b (8b4eb95b): langnavn-regel for hex/base64 bak key|hmac|salt|seed|pepper (+secret/token/...): 39/39 N12-former, 0 endret på 2830 repo-filer, kostnad <= +70 %; 63 tester + 29 mutanter. GWERR + T1b (33dd17b1): total feiltekst-hjelper i alle gateway-catch-grener (168 tester, 9/10 mutanter drept + ny test for nr. 9), clipUtf16Safe på 7 kallesteder (kildevakt), idempotencyKeyProblem total, ISO-token uavhengig av DateStyle (red-først mot executed_at::text bevist), 30 d -> 180 d.
+- Gjenstår T1b: DA-2 (AST-vakt + 5 vertsskript), DA-3/B-N1 testhull, A-L5-rest node-teller, docs; brief oppdatert (/tmp/lead/briefs/HARD1-build.md STATUS-avsnitt). Bred verifisering kjører: verify-wp2.sh hard1 hard1-wip.
+
+## 2026-12-01 19:41:47Z - lead
+## 2026-12-01 19:48Z lead: HARD1 videre (gren claude/wp-hard1-hardening, pushet 627c6bcd; worktrees hard1 (verifisering) + hard1b (scratch))
+- + A-L5-rest (04c7e7a9): `REQUEST_DIGEST_MAX_NODES` = 200 000 + `too_many_nodes` i request-digest.ts (2^18/2^20/2^24/2^40-DAG avvises < 3 s; 5 mutanter drept; publiserte vektorer uendret). + WPT1-runbook §13 (627c6bcd): lukket / kun dokumentert (DA-6/7/9/10, N6/N8/N9) / gjenstår (DA-2, DA-3).
+- Full workspace typecheck på 04c7e7a9: rc 0, 0 TS-feil (hard1b). Første forsøk feilet fordi worktreen `hard1` manglet `pnpm install` etter flett av main (ny pakke modules/empire): kjør alltid `pnpm install --frozen-lockfile` i en worktree etter å ha flettet main med nye pakker.
+- Bred verifisering (`verify-wp2.sh hard1 hard1-wip2`, tip 7307c6bc) kjører testfasen: tool-gateway HELE + situations + core wpsec2/wphard1/d396/d398/d423 + apps/api wpt1/wphard1/wpsec2/follow-up + contracts.
