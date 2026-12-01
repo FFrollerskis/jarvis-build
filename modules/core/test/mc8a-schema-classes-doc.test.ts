@@ -70,6 +70,34 @@ describe("runbook-vakt", () => {
     expect(Object.keys(MANIFEST.definer_access)).toHaveLength(8);
   });
 
+  it("fiks-runde 2 (N1-N3): runbooken dokumenterer sitert identifikator som feil lukket, definer-policyer via foreldre, brukbare/ignorerte/SUPERUSER-medlemmer, den kjente atferden og at manifestet er uendret", () => {
+    for (const needle of [
+      "### 2b. Presiseringer fra fiks-runde 2",
+      "`hasQuotedIdentifier`",
+      "feil lukket",
+      "`pg_has_role(.., 'MEMBER')`",
+      "`inherit_option`",
+      "`set_option`",
+      "BRUKBAR når den har arv ELLER SET",
+      "ignorerte medlemskap av jarvis_app uten arv og uten SET",
+      "NØYAKTIG én gang som `runtime_role_unsafe`",
+      "Kjent og bevisst atferd",
+      "Ikke `GRANT jarvis_app` til admin-roller",
+      "`CatalogPolicy.appliesToDefiner`",
+      "## 14. Fiks-runde 2",
+      "mc8a-lint-soundness.test.ts",
+      "mc8a-lint-soundness-units.test.ts",
+      "37 drept, 0 overlevende",
+      "Ingen migrasjon, ingen flagg, ingen runtime-kode, manifestet er uendret"
+    ]) {
+      expect(RUNBOOK, needle).toContain(needle);
+    }
+    // Manifestet er uendret av fiks-runde 2: de frosne tallene og listene er de samme.
+    expect(Object.keys(MANIFEST.definer_access)).toHaveLength(8);
+    expect(MANIFEST.exceptions).toHaveLength(29);
+    expect(MANIFEST.runtime_parent_allowlist).toEqual([]);
+  });
+
   it("er ærlig om status: NOT VERIFIED, CI-kobling som eierhandling, ingen migrasjon/flagg, forslag til byggeregel", () => {
     for (const needle of ["IKKE KJØRT MOT NAS-en", "INGENTING ER `VERIFIED`", "NOT VERIFIED", "CI-kobling gjenstår (eierhandling)", "**Migrasjon: ingen. Flagg: ingen. Runtime-kode: uendret**", "Ny tabell => klasseannotasjon"]) {
       expect(RUNBOOK, needle).toContain(needle);
