@@ -220,6 +220,20 @@ describe("K6: lekkasjekontrollen virker (ikke vakuoes)", () => {
     expect(findExportLeaks(pack, withStatement, clean.excluded)).toContain("claim_text:c-002");
   });
 
+  it("en utelukket tittel som tilfeldigvis er prefiks av en BEHOLDT kildes tittel er ikke en lekkasje (men kopiert inn i claim-tekst er det)", () => {
+    const raw = minimalPack({
+      sources: [publicSource("s-pub"), publicSource("s-p", { rights: rights({ export: "denied" }) })],
+      claims: [claim("c-keep", { evidence_refs: ["s-pub"] }), claim("c-drop", { evidence_refs: ["s-p"] })]
+    });
+    const p = parse(raw);
+    expect(p.sources.find((s) => s.source_id === "s-pub")!.title.startsWith(p.sources.find((s) => s.source_id === "s-p")!.title)).toBe(true);
+    const out = exportPack(p, { now: NOW });
+    expect(out.pack!.sources.map((s) => s.source_id)).toEqual(["s-pub"]);
+    expect(findExportLeaks(p, out.pack, out.excluded)).toEqual([]);
+    const copied = { ...out.pack!, claims: out.pack!.claims.map((c) => ({ ...c, statement: `${c.statement} ${p.sources.find((s) => s.source_id === "s-p")!.title}` })) } as ExpertPack;
+    expect(findExportLeaks(p, copied, out.excluded)).toContain("source_text:s-p");
+  });
+
   it("null-pakke har ingen lekkasje, og en ren eksport har ingen", () => {
     expect(findExportLeaks(pack, null, clean.excluded)).toEqual([]);
     expect(findExportLeaks(pack, clean.pack, clean.excluded)).toEqual([]);

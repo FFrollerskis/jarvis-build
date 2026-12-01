@@ -148,12 +148,15 @@ export function findExportLeaks(original: ExpertPack, filtered: ExpertPack | nul
   const excludedIds = new Set(excluded.map((e) => e.id));
   const sourceById = new Map<string, Source>(original.sources.map((s) => [s.source_id, s]));
   const retainedTexts = new Set<string>(filtered.claims.map((c) => c.statement));
+  // Kildens beskrivende felt (tittel/lokator/sjekksum) soekes i haystack UTEN de beholdte kildenes EGNE felt: en utelukket tittel som tilfeldigvis er et prefiks av en beholdt tittel er ikke en lekkasje.
+  const retainedMeta = filtered.sources.flatMap((s) => [s.title, s.locator, s.checksum_sha256]).map((t) => JSON.stringify(t).slice(1, -1));
+  const sourceMetaHaystack = retainedMeta.reduce((text, meta) => (meta === "" ? text : text.split(meta).join("<retained-source-field>")), haystack);
   for (const e of excluded) {
     if (haystack.includes(JSON.stringify(e.id))) leaks.add(`id:${e.id}`);
     if (e.kind === "source") {
       const s = sourceById.get(e.id);
       if (s !== undefined) {
-        for (const text of [s.title, s.locator, s.checksum_sha256]) if (haystack.includes(JSON.stringify(text).slice(1, -1))) leaks.add(`source_text:${e.id}`);
+        for (const text of [s.title, s.locator, s.checksum_sha256]) if (sourceMetaHaystack.includes(JSON.stringify(text).slice(1, -1))) leaks.add(`source_text:${e.id}`);
       }
     }
     if (e.kind === "claim") {

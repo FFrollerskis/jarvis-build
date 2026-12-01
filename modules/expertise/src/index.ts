@@ -18,3 +18,4 @@ export * from "./export-filter.ts";
 export * from "./tool-requirements.ts";
 export * from "./injection-port.ts";
 export * from "./compile-gate.ts";
+export * from "./scope-rights-suite.ts";

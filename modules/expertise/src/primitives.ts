@@ -18,7 +18,8 @@ export const JURISDICTION_PATTERN = /^(GLOBAL|EU|[A-Z]{2}(-[A-Z0-9]{1,3})?)$/;
 export const JurisdictionSchema = z.string().regex(JURISDICTION_PATTERN, "invalid_jurisdiction");
 
 export const LANGUAGE_PATTERN = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
-export const LanguageSchema = z.string().regex(LANGUAGE_PATTERN, "invalid_language");
+/** Moensteret har en ubegrenset gjentakelse (`(-xx)*`): lengdegrensen (BCP 47 anbefaler maks 35 tegn) er en del av regelen. */
+export const LanguageSchema = z.string().max(35).regex(LANGUAGE_PATTERN, "invalid_language");
 
 export const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 export const Sha256HexSchema = z.string().regex(SHA256_HEX_PATTERN, "invalid_sha256");
