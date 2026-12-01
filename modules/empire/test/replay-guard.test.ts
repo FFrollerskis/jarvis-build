@@ -204,3 +204,72 @@ describe("K4: ReplayGuard (jti-gjenbruk avvises) - semantikk", () => {
     expect(() => new ProcessLocalReplayGuard({ maxRetentionMs: -1 })).toThrow(ReplayGuardInputError);
   });
 });
+
+const RETENTION = EMPIRE_GRANT_MAX_TTL_MS + EMPIRE_GRANT_MAX_CLOCK_SKEW_MS;
+
+describe("fiks-runde 2 (delta-review A): høyvannsmerket SENKES aldri av et godkjent kall, og `sweep` kan ikke låse guarden til omstart", () => {
+  it("R05: sweep løfter merket; en godkjent consume med en eldre klokke senker det ikke; en tidligere glemt jti kan fortsatt ikke godtas på nytt", () => {
+    const guard = new ProcessLocalReplayGuard();
+    expect(guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0)).toBe("fresh");
+    guard.sweep(T0 + 100_000); // merket = T0 + 100 000; jti 1 er utløpt og glemt
+    expect(guard.size).toBe(0);
+    // Klokken står tilbake (T0), men guarden bruker merket: utløpet T0 + 300 000 er godkjent (> merket).
+    expect(guard.consume({ jti: jti(2), expires_at_ms: T0 + 300_000 }, T0)).toBe("fresh");
+    // jti 1 (utløp T0 + 60 000) er utløpt fra guardens ståsted og må avvises, ikke godtas som fresh (replay).
+    expect(() => guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0)).toThrow(ReplayGuardInputError);
+  });
+
+  it("R05b: samme sekvens, men der jti 2 kun er en 'replayed' under tilbakestilt klokke (merket senkes heller ikke av en replay-avgjørelse)", () => {
+    const guard = new ProcessLocalReplayGuard();
+    expect(guard.consume({ jti: jti(2), expires_at_ms: T0 + 300_000 }, T0)).toBe("fresh");
+    expect(guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0)).toBe("fresh");
+    guard.sweep(T0 + 100_000);
+    expect(guard.consume({ jti: jti(2), expires_at_ms: T0 + 300_000 }, T0)).toBe("replayed");
+    expect(() => guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0)).toThrow(ReplayGuardInputError);
+  });
+
+  it("L-2: sweep(MAX_SAFE_INTEGER) løfter merket høyst til høyeste godkjente klokke + maks oppbevaring: guarden er ikke låst til omstart, bare nektet i et begrenset vindu", () => {
+    const guard = new ProcessLocalReplayGuard();
+    expect(guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0)).toBe("fresh");
+    expect(guard.sweep(Number.MAX_SAFE_INTEGER)).toBe(1); // jti 1 utløper før taket og ryddes
+    expect(guard.size).toBe(0);
+    // Merket står på taket (T0 + oppbevaring), ikke på MAX_SAFE_INTEGER: en oppføring som utløper ETTER taket godtas...
+    expect(guard.consume({ jti: jti(2), expires_at_ms: T0 + RETENTION + 10_000 }, T0)).toBe("fresh");
+    // ...mens en som utløper på eller før taket avvises (prisen er en tilgjengelighetsulempe på høyst maks oppbevaring, aldri en dobbel aksept).
+    expect(() => guard.consume({ jti: jti(3), expires_at_ms: T0 + RETENTION }, T0)).toThrow(ReplayGuardInputError);
+    expect(() => guard.consume({ jti: jti(3), expires_at_ms: T0 + RETENTION - 1 }, T0)).toThrow(ReplayGuardInputError);
+    // Klokken tar igjen merket: alt er som vanlig.
+    expect(guard.consume({ jti: jti(4), expires_at_ms: T0 + RETENTION + 60_000 }, T0 + RETENTION)).toBe("fresh");
+    // Den glemte jti 1 kan fortsatt aldri godtas på nytt (utløpet er under merket).
+    expect(() => guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0)).toThrow(ReplayGuardInputError);
+  });
+
+  it("L-2: ingen skralle - gjentatt (consume, sweep(MAX_SAFE_INTEGER)) skyver ikke merket lenger frem enn høyeste godkjente KALLERKLOKKE + maks oppbevaring", () => {
+    const guard = new ProcessLocalReplayGuard();
+    guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0);
+    guard.sweep(Number.MAX_SAFE_INTEGER); // merket = T0 + RETENTION
+    // Et godkjent kall med kallerens klokke T0 (effektivt T0 + RETENTION) skal ikke løfte kallerens egen godkjente klokke.
+    expect(guard.consume({ jti: jti(2), expires_at_ms: T0 + RETENTION + 5_000 }, T0)).toBe("fresh");
+    guard.sweep(Number.MAX_SAFE_INTEGER);
+    // Merket står fortsatt på T0 + RETENTION (ikke T0 + 2 * RETENTION): en oppføring som utløper like etter er godtatt.
+    expect(guard.consume({ jti: jti(3), expires_at_ms: T0 + RETENTION + 10_000 }, T0)).toBe("fresh");
+  });
+
+  it("L-2: en sweep med en fjern klokke på en fersk guard (ingen godkjente kall ennå) låser ikke senere bruk med vanlige klokker", () => {
+    const guard = new ProcessLocalReplayGuard();
+    expect(guard.sweep(Number.MAX_SAFE_INTEGER)).toBe(0);
+    expect(guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0)).toBe("fresh");
+    expect(guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0 + 1)).toBe("replayed");
+  });
+
+  it("L-2: taket hindrer ikke vanlig rydding med en klokke innenfor taket, og en egendefinert maks oppbevaring setter taket", () => {
+    const guard = new ProcessLocalReplayGuard({ maxRetentionMs: 10_000 });
+    guard.consume({ jti: jti(1), expires_at_ms: T0 + 5_000 }, T0);
+    expect(guard.sweep(T0 + 5_000)).toBe(1);
+    guard.consume({ jti: jti(2), expires_at_ms: T0 + 9_000 }, T0 + 5_000);
+    // Taket er T0 + 5 000 + 10 000: sweep(MAX_SAFE) løfter merket dit og ikke lenger.
+    guard.sweep(Number.MAX_SAFE_INTEGER);
+    expect(guard.consume({ jti: jti(3), expires_at_ms: T0 + 15_001 }, T0)).toBe("fresh");
+    expect(() => guard.consume({ jti: jti(4), expires_at_ms: T0 + 15_000 }, T0)).toThrow(ReplayGuardInputError);
+  });
+});

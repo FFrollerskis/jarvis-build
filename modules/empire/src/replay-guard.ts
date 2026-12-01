@@ -68,8 +68,12 @@ function checkedNow(value: unknown): number {
  * KLOKKE (fiks-runde 1, A-L2): den injiserte klokken er ikke nødvendigvis monoton. Guarden husker den HØYESTE klokken den har sett (høyvannsmerke) og bruker `max(nå, høyvannsmerke)` for
  * utløp og rydding: en klokke som hopper forbi utløpet (så oppføringen ryddes) og så tilbake gir aldri en dobbel aksept. Dette er ingen ny avvisningsgrunn: en oppføring som er utløpt fra
  * guardens ståsted kaster som før `entry_already_expired` (verifikasjonen gir `replay_guard_unavailable`). Prisen er tilgjengelighet, ikke sikkerhet: en klokke som hopper langt FREM gjør at
- * guarden avviser alt som utløper før merket, til prosessen startes på nytt. Kun godkjente kall løfter merket (en ugyldig oppføring med en fjern klokke gjør ikke guarden ubrukelig).
- * Merket er prosess-lokalt akkurat som tabellen: en varig, delt implementasjon (MCE2) må ha samme regel.
+ * guarden avviser alt som utløper før merket. Kun godkjente `consume`-kall løfter merket fritt (en ugyldig oppføring med en fjern klokke gjør ikke guarden ubrukelig).
+ * `sweep` (offentlig; kalles av en vedlikeholdsløkke med serverklokken) løfter merket HØYST til `høyeste godkjente consume-klokke + maxRetentionMs` (fiks-runde 2, delta-review A L-2): ingen oppføring
+ * kan utløpe senere enn det, så et høyere merke fjerner ikke noe mer, men en ENKELT feilavlesning av klokken (`sweep(Number.MAX_SAFE_INTEGER)`) ville ellers ha låst guarden til omstart. Med taket er
+ * skaden en tilgjengelighetsulempe på høyst `maxRetentionMs` (standard ca. 5,5 minutter) til klokken har tatt igjen merket. Den godkjente klokken er kallerens EGEN klokke (ikke den effektive), så en
+ * gjentatt (sweep, consume)-veksling kan ikke skru merket stadig lenger frem.
+ * Merket er prosess-lokalt akkurat som tabellen: en varig, delt implementasjon (MCE2) må ha samme regler.
  */
 export class ProcessLocalReplayGuard implements ReplayGuard {
   private readonly entries = new Map<string, number>();
@@ -78,6 +82,8 @@ export class ProcessLocalReplayGuard implements ReplayGuard {
   private readonly maxRetentionMs: number;
   private lastSweepMs: number | null = null;
   private highWaterMs = 0;
+  /** Høyeste klokke fra et GODKJENT `consume`-kall (kallerens egen klokke; setter taket for hva `sweep` kan løfte merket til). */
+  private approvedHighMs = 0;
 
   constructor(options: ProcessLocalReplayGuardOptions = {}) {
     this.maxEntries = options.maxEntries === undefined ? REPLAY_GUARD_DEFAULT_MAX_ENTRIES : positiveSafeInteger(options.maxEntries, "max_entries");
@@ -91,7 +97,9 @@ export class ProcessLocalReplayGuard implements ReplayGuard {
 
   /** Fjerner oppføringer med utløp <= nå (justert mot høyvannsmerket). Returnerer antallet. */
   sweep(nowMs: number): number {
-    const now = Math.max(checkedNow(nowMs), this.highWaterMs);
+    // Taket (L-2): aldri lenger frem enn det en godkjent oppføring kan utløpe på (høyeste godkjente klokke + maks oppbevaring).
+    const target = Math.min(checkedNow(nowMs), this.approvedHighMs + this.maxRetentionMs);
+    const now = Math.max(target, this.highWaterMs);
     this.highWaterMs = now;
     let removed = 0;
     for (const [jti, expiresAt] of this.entries) {
@@ -106,7 +114,8 @@ export class ProcessLocalReplayGuard implements ReplayGuard {
 
   consume(entry: ReplayEntry, nowMs: number): ReplayVerdict {
     // Aldri tidligere enn den høyeste klokken guarden har sett (A-L2). Merket løftes først etter at oppføringen er godkjent.
-    const now = Math.max(checkedNow(nowMs), this.highWaterMs);
+    const callerNowMs = checkedNow(nowMs);
+    const now = Math.max(callerNowMs, this.highWaterMs);
     if (typeof entry !== "object" || entry === null) throw new ReplayGuardInputError("invalid_entry");
     const { jti, expires_at_ms: expiresAt } = entry;
     if (!isJti(jti)) throw new ReplayGuardInputError("invalid_jti");
@@ -114,6 +123,7 @@ export class ProcessLocalReplayGuard implements ReplayGuard {
     if (expiresAt <= now) throw new ReplayGuardInputError("entry_already_expired");
     if (expiresAt - now > this.maxRetentionMs) throw new ReplayGuardInputError("entry_expires_too_far_ahead");
     this.highWaterMs = now;
+    this.approvedHighMs = Math.max(this.approvedHighMs, callerNowMs);
 
     if (this.lastSweepMs === null || now - this.lastSweepMs >= this.sweepIntervalMs) this.sweep(now);
 

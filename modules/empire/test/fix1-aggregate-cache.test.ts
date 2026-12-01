@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  AGGREGATE_CACHE_DEFAULT_MAX_SOURCE_VERSION_MARKS,
   AggregateCache,
   AggregateCacheError,
   CACHE_INVALIDATION_TABLE,
@@ -484,6 +485,30 @@ describe("B-L9: svaret fra tilgangsporten kopieres (aldri stol på et objekt ett
       expect(await cache.read({ proof, ...OPEN, now_ms: CACHE_NOW_MS })).toEqual({ status: "denied", reason: "access_source_invalid" });
       expect(await cache.write({ proof, ...OPEN, now_ms: CACHE_NOW_MS, contributions: [contribution(ENTITY_A, count(1))] })).toEqual({ status: "denied", reason: "access_source_invalid" });
     }
+  });
+
+  it("L-3 (delta-review A): iterasjonstaket er testet UTEN hang: en uendelig iterator trekkes høyst antall spurte entiteter + 1 ganger (mutant A07 feller en assertion, ikke en tidsavbrudd)", async () => {
+    const cw = await seeded();
+    const proof = await proofFor(cw.world);
+    let pulled = 0;
+    const endless = new Set<string>([ENTITY_A]);
+    Object.defineProperty(endless, Symbol.iterator, {
+      value: function* (): Generator<string> {
+        for (;;) {
+          pulled += 1;
+          // Uten taket ville dette vært en hang; med denne grensen blir det et rent testfall (pulled > forventet).
+          if (pulled > 1_000) throw new Error("iterator trukket for mange ganger: iterasjonstaket virker ikke");
+          yield ENTITY_A;
+        }
+      }
+    });
+    const cache = new AggregateCache(METRICS, { ...cw.ports, access: { authorized: () => endless } });
+    expect(await cache.read({ proof, ...OPEN, now_ms: CACHE_NOW_MS })).toEqual({ status: "denied", reason: "access_source_invalid" });
+    expect(pulled).toBeLessThanOrEqual(proof.entities.length + 1);
+  });
+
+  it("D47 (delta-review B): standard grense for kildeversjon-merker er pinnet til 10 000 (en for lav grense kaster ut vernet for flere entiteter)", () => {
+    expect(AGGREGATE_CACHE_DEFAULT_MAX_SOURCE_VERSION_MARKS).toBe(10_000);
   });
 
   it("P8b: en ReadonlySet som ikke er et ekte Set avvises fortsatt som access_source_invalid (fail-closed)", async () => {

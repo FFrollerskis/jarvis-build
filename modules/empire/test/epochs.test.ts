@@ -467,3 +467,23 @@ describe("K5: atomisitet, overflyt og tilstandsrunde", () => {
     expect(() => book.read({ ...scope(), extra: 1 } as never)).toThrow(EpochEventError);
   });
 });
+
+describe("fiks-runde 2 (delta-review A, S05): exportState er uavhengig av innsettingsrekkefølge også for par med SAMME første nøkkel", () => {
+  it("membership og empire_entity_removal sorteres på begge nøklene (første: bruker/imperium, andre: entitet)", () => {
+    const forward = new EpochBook();
+    const backward = new EpochBook();
+    const events = [
+      { type: "membership_changed", user_id: "user-1", entity_id: "ent-a" },
+      { type: "membership_changed", user_id: "user-1", entity_id: "ent-b" },
+      { type: "membership_changed", user_id: "user-1", entity_id: "ent-c" },
+      { type: "entity_removed_from_empire", empire_id: "empire-1", entity_id: "ent-a" },
+      { type: "entity_removed_from_empire", empire_id: "empire-1", entity_id: "ent-b" },
+      { type: "entity_removed_from_empire", empire_id: "empire-1", entity_id: "ent-c" }
+    ] as const;
+    for (const event of events) forward.apply(event);
+    for (const event of [...events].reverse()) backward.apply(event);
+    expect(JSON.stringify(backward.exportState())).toBe(JSON.stringify(forward.exportState()));
+    expect(forward.exportState().membership.map((row) => row.entity_id)).toEqual(["ent-a", "ent-b", "ent-c"]);
+    expect(forward.exportState().empire_entity_removal.map((row) => row.entity_id)).toEqual(["ent-a", "ent-b", "ent-c"]);
+  });
+});

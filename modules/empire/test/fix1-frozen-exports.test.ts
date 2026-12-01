@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
 import * as empire from "../src/index.ts";
+import * as aggregateCacheModule from "../src/aggregate-cache.ts";
+import * as epochBookModule from "../src/epoch-book.ts";
+import * as epochsModule from "../src/epochs.ts";
+import * as grantModule from "../src/grant.ts";
+import * as identifiersModule from "../src/identifiers.ts";
+import * as instantModule from "../src/instant.ts";
+import * as metricsModule from "../src/metrics.ts";
+import * as portsModule from "../src/ports.ts";
+import * as replayGuardModule from "../src/replay-guard.ts";
+import * as tierChangeModule from "../src/tier-change.ts";
+import * as tiersModule from "../src/tiers.ts";
+import * as verifyGrantModule from "../src/verify-grant.ts";
 import {
   AGGREGATE_VIEW_EXCLUSIONS,
   EPOCH_NAMES,
@@ -166,5 +178,56 @@ describe("A-M2: å tømme EPOCH_NAMES slår ikke av epokesjekkene (A-O2a, B-P12)
     expect(EPOCH_NAMES.length).toBe(4);
     expect(await verifyWith(world, grant)).toMatchObject({ ok: false, reason: "stale_tier_epoch" });
     expect(await revalidateNavigationProof(proof, { now_ms: NOW_MS + 1_000, epochs: world.book, entities: world.entities })).toMatchObject({ ok: false, reason: "stale_tier_epoch" });
+  });
+});
+
+describe("fiks-runde 2 (delta-review A, L-4): ALLE runtime-eksporter i ALLE src-moduler (ikke bare indeksen) er frosne når de er arrays/tabeller, og ingen eksportert Set/Map/WeakSet er delt muterbar tilstand", () => {
+  const MODULES: Record<string, Record<string, unknown>> = {
+    "aggregate-cache": aggregateCacheModule as never,
+    "epoch-book": epochBookModule as never,
+    epochs: epochsModule as never,
+    grant: grantModule as never,
+    identifiers: identifiersModule as never,
+    instant: instantModule as never,
+    metrics: metricsModule as never,
+    ports: portsModule as never,
+    "replay-guard": replayGuardModule as never,
+    "tier-change": tierChangeModule as never,
+    tiers: tiersModule as never,
+    "verify-grant": verifyGrantModule as never
+  };
+
+  /** `array:MUTABLE`/`object:MUTABLE`/`collection:MUTABLE` = delt muterbar tilstand. Regexer og zod-skjema er kjente unntak (zod/`lastIndex` kan ikke fryses; se runbook §2/§8: pakken forsvarer seg ikke mot kode i samme prosess). */
+  function classify(value: unknown): string {
+    if (Array.isArray(value)) return Object.isFrozen(value) ? "array:frozen" : "array:MUTABLE";
+    if (value instanceof RegExp) return "regexp:known-exception";
+    if (value instanceof Set || value instanceof Map || value instanceof WeakSet || value instanceof WeakMap) return "collection:MUTABLE";
+    if (typeof value === "object" && value !== null) {
+      if ("_def" in value && "safeParse" in value) return "zod-schema:known-exception";
+      return Object.isFrozen(value) ? "object:frozen" : "object:MUTABLE";
+    }
+    return typeof value;
+  }
+
+  it("ingen modul eksporterer en ufrosset array, et ufrosset tabellobjekt eller en delt Set/Map (positiv kontroll under)", () => {
+    const bad: string[] = [];
+    let inspected = 0;
+    for (const [file, mod] of Object.entries(MODULES)) {
+      for (const [name, value] of Object.entries(mod)) {
+        inspected += 1;
+        if (classify(value).includes("MUTABLE")) bad.push(`${file}.${name}: ${classify(value)}`);
+      }
+    }
+    expect(inspected, "oppdagelsen må faktisk se eksporter (en tom oppdagelse ville vært en vakuøs test)").toBeGreaterThan(100);
+    expect(bad).toEqual([]);
+  });
+
+  it("positiv kontroll: klassifikatoren fanger en ufrosset array, et ufrosset objekt og en delt Set/Map, og lar frosne verdier passere", () => {
+    expect(classify([1])).toBe("array:MUTABLE");
+    expect(classify(Object.freeze([1]))).toBe("array:frozen");
+    expect(classify({ a: 1 })).toBe("object:MUTABLE");
+    expect(classify(Object.freeze({ a: 1 }))).toBe("object:frozen");
+    expect(classify(new Set([1]))).toBe("collection:MUTABLE");
+    expect(classify(new Map())).toBe("collection:MUTABLE");
   });
 });

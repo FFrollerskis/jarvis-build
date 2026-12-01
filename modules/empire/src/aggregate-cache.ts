@@ -36,7 +36,8 @@ import { revalidateNavigationProof, type EmpireSecurityEvent, type EntityStateSo
  *  - EN SKRIVING NEDGRADERER ALDRI: en oppføring erstatter aldri en levende, gjeldende oppføring med strengt flere dekkede entiteter (`entryReplaces`), med mindre den gamle er utløpt eller
  *    foreldet (annen epoketilstand, eller eldre kildeversjon enn den nye for en felles entitet). Regelen håndheves både av tjenesten og atomisk av lagringen (`put`).
  *  - KILDEVERSJON-HØYVANNSMERKE (B-L2): `invalidate(source_version_changed)` setter et begrenset høyvannsmerke per entitet; en skriving med lavere kildeversjon enn merket lagres ikke
- *    (heller ikke når hendelsen kom mens skrivingen var underveis). Merket er prosess-lokalt og begrenset (eldste kastes ut); TTL (maks 5 min) er det aksepterte vinduet utenom.
+ *    (heller ikke når hendelsen kom mens skrivingen var underveis). Merket er prosess-lokalt og begrenset (eldste kastes ut; standard 10 000); TTL (maks 5 min) er det aksepterte vinduet utenom.
+ *    MERKET SJEKKES KUN FØR `put` (synkront, uten `await`): en asynkron lagring (MCE3) kan lagre en gammel versjon ETTER at purge har kjørt, så lagringen MÅ sjekke merket atomisk i selve `put` (delta-review B N4).
  *  - RESTRICTED FINANS (B-M2, minimal løsning): visningen oppgir hvilke VISTE entiteter som er restricted finans (`restricted_finance_entity_ids`, fra gjeldende epokekilde ved hver
  *    lesing), så MCE2/MCE3 kan kreve step-up; og hendelsen `finance_restricted` rydder allerede cachede pengebeløp-metrikker med entiteten. Full håndheving (dataklasse `finance` på
  *    metrikkdefinisjonen og utelatelse uten step-up) er DEFERRED til MCE3: cachen avgjør IKKE selv hvem som har step-up.
