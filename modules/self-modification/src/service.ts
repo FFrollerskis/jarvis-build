@@ -610,7 +610,10 @@ export class SelfModificationService {
           await this.audit("self_modification.merge_blocked", request, {
             decision: "DENY", reason: budget.reason, payload: { kind: budget.kind, used: budget.used, limit: budget.limit }
           });
-          await safeNotify(this.deps.notify, `Selvendring venter: døgngrensen for automatiske merger er nådd (${budget.used}/${budget.limit}) - ${request.request_id}.`);
+          // B-N10: en feilet sjekk (`budget_check_failed`, forbruket kunne ikke måles: used er null) er IKKE «nådd (null/5)»
+          await safeNotify(this.deps.notify, budget.reason === "budget_check_failed"
+            ? `Selvendring venter: budsjettsjekken for automatiske merger feilet (forbruket kunne ikke måles; stoppet for sikkerhets skyld) - ${request.request_id}.`
+            : `Selvendring venter: døgngrensen for automatiske merger er nådd (${budget.used}/${budget.limit}) - ${request.request_id}.`);
         }
         return "pending";
       }

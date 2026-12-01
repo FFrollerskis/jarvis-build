@@ -476,6 +476,26 @@ describe("C: programmerbare spend-kontroller (ønsket vs provider-anvendt)", () 
     expect(card?.anomaly_flags.filter((f) => f === "CARD_SPEND_POLICY_REJECTED")).toHaveLength(1);
   });
 
+  it("WP-SEC2 fiks-runde 2 (N7/F17): en avvisning der leverandørfeilen bærer et token lagres REDIGERT i card_events.limits_rejected - token innenfor og over 200 tegn (skann først, kutt etterpå)", async () => {
+    freshServices();
+    const { card_id } = await activeCard();
+    // SYNTETISK token bygget sammensatt ved kjøring (ingen ekte-lignende nøkkel i kilden)
+    const token = ["gh", "p_"].join("") + "Zx3Qk9Lm2Vb7Nc4Rt8Wy1Hd5Fs6Jg0Pa8TnX";
+    const messages = [`wallester_api_failed_422:limit rejected ${token} slutt`, `wallester_api_failed_422:${"x".repeat(160)} ${token} slutt`];
+    for (const message of messages) {
+      gateway.onUpdateLimits = async () => {
+        throw new WallesterApiError(message, 422, false);
+      };
+      await expect(cards.updateSpendPolicy(TENANT_A, "business", card_id, { requested_daily_limit_ore: 200_000 })).rejects.toThrow(WallesterApiError);
+    }
+    const { rows } = await adminPool.query(`SELECT detail FROM card_events WHERE card_id = $1 AND event_type = 'limits_rejected' ORDER BY created_at`, [card_id]);
+    expect(rows).toHaveLength(2);
+    const stored = rows.map((r) => String((r.detail as { error: string }).error));
+    for (const text of stored) for (const part of [token, token.slice(0, 12), "Zx3Qk9Lm2Vb7"]) expect(text, `limits_rejected lekker «${part}»`).not.toContain(part);
+    expect(stored[0]).toBe("wallester_api_failed_422:limit rejected [REDACTED:github_token] slutt");
+    expect(stored[1]?.length).toBeLessThanOrEqual(200);
+  });
+
   it("UA-6 closeout (D-115): en ETTERFØLGENDE vellykket anvendelse klarerer CARD_SPEND_POLICY_REJECTED (selv-korrigerende)", async () => {
     freshServices();
     const { card_id } = await activeCard();
