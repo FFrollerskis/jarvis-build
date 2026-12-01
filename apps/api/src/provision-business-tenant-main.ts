@@ -13,20 +13,26 @@
 //
 // Direkte (utvikling):
 //   node --experimental-transform-types src/provision-business-tenant-main.ts --name "Kundeoppfølging AS" [--slug kundeoppfolging] [--confirm <tenant_id>]
+//
+// WP-MC2: med JARVIS_MC_MEMBERSHIP_V2=true i miljøet (migrate-tjenesten) tas de valgfrie organisasjonsflaggene imot (--tenant-owner m.fl.) og vakten mot en ekstern tenant i owner_tenants kontrolleres mot prosessens
+// JARVIS_OWNER_EXTRA_TENANTS. Uten flagget er CLI-en nøyaktig som før.
 import "./normalize-env.ts";
+import { membershipV2Enabled } from "@jarvis/contracts";
 import { adminConfigFromEnv, createPool } from "@jarvis/core";
-import { ownerConfigOrExit } from "./owner.ts";
+import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { runProvisionBusinessTenantCli } from "./provision-business-tenant-cli.ts";
 
 // Eier fra validert konfig (fail closed uten) - samme kilde som seed og enroll-ticket.
 const ownerConfig = ownerConfigOrExit();
+const mc = membershipV2Enabled(process.env);
 const adminPool = createPool(adminConfigFromEnv());
 try {
   process.exitCode = await runProvisionBusinessTenantCli(
     process.argv.slice(2),
     { owner_person_id: ownerConfig.owner_person_id, owner_tenant_id: ownerConfig.tenant_id },
     adminPool,
-    { out: (line) => console.log(line), err: (line) => console.error(line) }
+    { out: (line) => console.log(line), err: (line) => console.error(line) },
+    mc ? { membershipV2: true, ownerTenants: ownerTenantsOrExit(ownerConfig) } : {}
   );
 } finally {
   await adminPool.end();
