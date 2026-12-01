@@ -485,6 +485,18 @@ importers:
         specifier: ^8.16.3
         version: 8.23.0
 
+  modules/expertise:
+    dependencies:
+      '@jarvis/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@jarvis/self-modification':
+        specifier: workspace:*
+        version: link:../self-modification
+      zod:
+        specifier: ^3.25.76
+        version: 3.25.76
+
   modules/finance:
     dependencies:
       '@jarvis/business':

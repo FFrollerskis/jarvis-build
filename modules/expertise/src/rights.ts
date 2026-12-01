@@ -1,0 +1,179 @@
+import { z } from "zod";
+import { IdSchema, IsoDateSchema, IsoDateTimeSchema, isoToMs } from "./primitives.ts";
+import { fitsCeiling, type PackScope, type ScopeCeiling } from "./scope.ts";
+
+/**
+ * WP-EX0a (K6, X23, D-EX-09, T10): per-kilde-rettigheter. Lovlig tilgang til en kilde gir ikke automatisk rett til aa lagre, eksportere eller viderefordele den.
+ * Fem separate rettigheter (access/retention/derivative/redistribution/export) + lisens-id + utloep. UKJENT betyr aldri «ja»: alt som ikke er eksplisitt `granted` feiler lukket.
+ * Alt her er rent: tid kommer inn som `now`, aldri fra en klokke.
+ */
+export const RIGHT_STATES = ["granted", "denied", "unknown"] as const;
+export type RightState = (typeof RIGHT_STATES)[number];
+
+/** Bredeste scope avledet innhold kan deles i. `none` = ingen videre deling enn det smaleste (privat bruk); `unknown` = kan ikke lagres varig. */
+export const REDISTRIBUTION_LEVELS = ["unrestricted", "empire", "company", "business_unit", "none", "unknown"] as const;
+export type RedistributionLevel = (typeof REDISTRIBUTION_LEVELS)[number];
+
+export const SourceRightsSchema = z
+  .object({
+    access: z.enum(RIGHT_STATES),
+    retention: z.enum(RIGHT_STATES),
+    /** Hvor mange dager raatekst kan beholdes etter innhenting (kun naar `retention` er `granted`; `null` = ubegrenset). */
+    retention_days: z.number().int().min(1).max(36500).nullable(),
+    derivative: z.enum(RIGHT_STATES),
+    redistribution: z.enum(REDISTRIBUTION_LEVELS),
+    export: z.enum(RIGHT_STATES),
+    license_id: IdSchema.nullable(),
+    /** Hard utloepsdato for lisensen/kontrakten. Fra og med dette tidspunktet er INGEN bruk tillatt. */
+    license_expires_at: IsoDateTimeSchema.nullable(),
+    /** Gjennomgangsfrist: etter denne datoen er rettighetene ikke lenger bekreftet; ny varig bruk, deling og eksport feiler lukket (tilgang er uberoert). */
+    review_due_at: IsoDateSchema.nullable()
+  })
+  .strict()
+  .superRefine((r, ctx) => {
+    if (r.retention !== "granted" && r.retention_days !== null) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["retention_days"], message: "retention_days_requires_granted_retention" });
+  });
+export type SourceRights = z.infer<typeof SourceRightsSchema>;
+
+export const RIGHTS_PURPOSES = ["access", "raw_retention", "durable_storage", "share", "export"] as const;
+export type RightsPurpose = (typeof RIGHTS_PURPOSES)[number];
+
+export type RightsReason =
+  | "access_denied"
+  | "access_unknown"
+  | "retention_denied"
+  | "retention_unknown"
+  | "retention_window_elapsed"
+  | "derivative_denied"
+  | "derivative_unknown"
+  | "redistribution_unknown"
+  | "redistribution_below_target"
+  | "export_denied"
+  | "export_unknown"
+  | "license_expired"
+  | "license_review_overdue"
+  | "target_scope_required"
+  | "retrieved_at_required";
+
+export interface RightsDecision {
+  allowed: boolean;
+  /** Alle grunner (sortert i fast rekkefoelge) - aldri stille. Tom naar `allowed`. */
+  reasons: RightsReason[];
+}
+
+export interface RightsContext {
+  purpose: RightsPurpose;
+  now: Date;
+  /** Scopet innholdet skal ligge i/deles med (paakrevd for `share` og `export`). */
+  target_scope?: PackScope;
+  /** ISO-tidspunktet kilden ble hentet (paakrevd for `raw_retention`). */
+  retrieved_at?: string;
+}
+
+const REDISTRIBUTION_CEILING: Readonly<Record<RedistributionLevel, ScopeCeiling>> = {
+  unrestricted: "global",
+  empire: "empire",
+  company: "company",
+  business_unit: "business_unit",
+  none: "private",
+  unknown: "none"
+};
+
+export function redistributionCeiling(level: RedistributionLevel): ScopeCeiling {
+  return REDISTRIBUTION_CEILING[level];
+}
+
+export function isLicenseExpired(rights: SourceRights, now: Date): boolean {
+  if (rights.license_expires_at === null) return false;
+  const at = isoToMs(rights.license_expires_at);
+  // Ugyldig dato kan ikke forekomme etter skjemavalidering; dersom den gjoer det er rettigheten ikke bekreftet => regn som utloept (fail-closed).
+  return at === null || at <= now.getTime();
+}
+
+export function isReviewOverdue(rights: SourceRights, now: Date): boolean {
+  if (rights.review_due_at === null) return false;
+  const at = isoToMs(rights.review_due_at);
+  return at === null || at <= now.getTime();
+}
+
+function stateReason(field: "access" | "retention" | "derivative" | "export", state: RightState): RightsReason | null {
+  if (state === "granted") return null;
+  return `${field}_${state}` as RightsReason;
+}
+
+/** Rekkefoelge paa grunnene (stabil utdata for audit/tester). */
+const REASON_ORDER: readonly RightsReason[] = [
+  "target_scope_required", "retrieved_at_required", "license_expired", "license_review_overdue", "access_denied", "access_unknown", "retention_denied", "retention_unknown",
+  "retention_window_elapsed", "derivative_denied", "derivative_unknown", "redistribution_unknown", "redistribution_below_target", "export_denied", "export_unknown"
+];
+
+/**
+ * Er en bruk av kilden tillatt? Fail-closed: kun eksplisitt `granted` slipper gjennom, og en utloept lisens stenger ALT.
+ *  - `access`: lese/hente kilden.
+ *  - `raw_retention`: beholde raatekst (innen `retention_days` fra innhenting).
+ *  - `durable_storage`: lagre avledede claims varig (krever `derivative`; ukjent redistribusjon er ikke nok).
+ *  - `share`: som `durable_storage`, og i tillegg maa redistribusjonsgrensen daekke mal-scopet.
+ *  - `export`: som `share`, og i tillegg maa `export` vaere `granted`.
+ */
+export function evaluateSourceRights(rights: SourceRights, ctx: RightsContext): RightsDecision {
+  const reasons = new Set<RightsReason>();
+  const add = (r: RightsReason | null): void => {
+    if (r !== null) reasons.add(r);
+  };
+  const { purpose } = ctx;
+
+  if (isLicenseExpired(rights, ctx.now)) add("license_expired");
+  add(stateReason("access", rights.access));
+
+  if (purpose === "raw_retention") {
+    add(stateReason("retention", rights.retention));
+    if (rights.retention === "granted" && rights.retention_days !== null) {
+      const retrieved = ctx.retrieved_at === undefined ? null : isoToMs(ctx.retrieved_at);
+      if (retrieved === null) add("retrieved_at_required");
+      else if (ctx.now.getTime() > retrieved + rights.retention_days * 86_400_000) add("retention_window_elapsed");
+    }
+  }
+
+  if (purpose === "durable_storage" || purpose === "share" || purpose === "export") {
+    add(stateReason("derivative", rights.derivative));
+    if (rights.redistribution === "unknown") add("redistribution_unknown");
+    if (isReviewOverdue(rights, ctx.now)) add("license_review_overdue");
+  }
+  if (purpose === "raw_retention" && isReviewOverdue(rights, ctx.now)) add("license_review_overdue");
+
+  if (purpose === "share" || purpose === "export") {
+    if (ctx.target_scope === undefined) add("target_scope_required");
+    else if (rights.redistribution !== "unknown" && !fitsCeiling(ctx.target_scope, redistributionCeiling(rights.redistribution))) add("redistribution_below_target");
+  }
+  if (purpose === "export") add(stateReason("export", rights.export));
+
+  const ordered = REASON_ORDER.filter((r) => reasons.has(r));
+  return { allowed: ordered.length === 0, reasons: ordered };
+}
+
+/**
+ * Bredeste scope avledet innhold fra kilden kan ligge i naa. `none` naar kilden ikke kan lagres varig (ukjent/nektet/utloept). Brukes som grense i taint (`Taint.ceilings`).
+ * Eksport er IKKE med her (eksport er en egen rettighet, se `exportDenied`).
+ */
+export function shareCeilingOfRights(rights: SourceRights, now: Date): ScopeCeiling {
+  const stored = evaluateSourceRights(rights, { purpose: "durable_storage", now });
+  if (!stored.allowed) return "none";
+  return redistributionCeiling(rights.redistribution);
+}
+
+/** Forbyr kilden menneskelesbar eksport (nektet, ukjent eller utloept)? Fail-closed: kun `granted` og gyldig lisens tillater eksport. */
+export function exportDenied(rights: SourceRights, now: Date): boolean {
+  return rights.export !== "granted" || isLicenseExpired(rights, now);
+}
+
+export type RetentionPolicy = { kind: "denied" } | { kind: "unknown" } | { kind: "unlimited" } | { kind: "until"; at_ms: number } | { kind: "invalid_retrieved_at" };
+
+/** Naar maa raateksten slettes? Ren funksjon av rettigheter og innhentingstidspunkt (selve slettingen er EX4/EX0b). */
+export function retentionPolicyOf(rights: SourceRights, retrievedAt: string): RetentionPolicy {
+  if (rights.retention === "denied") return { kind: "denied" };
+  if (rights.retention === "unknown") return { kind: "unknown" };
+  if (rights.retention_days === null) return { kind: "unlimited" };
+  const retrieved = isoToMs(retrievedAt);
+  if (retrieved === null) return { kind: "invalid_retrieved_at" };
+  return { kind: "until", at_ms: retrieved + rights.retention_days * 86_400_000 };
+}

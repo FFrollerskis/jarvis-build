@@ -1,0 +1,130 @@
+import { z } from "zod";
+
+/**
+ * WP-EX0a: felles primitiver for ekspertpakke-skjemaet. Alt her er rent (ingen I/O, ingen klokke) og brukes av `.strict()`-objektene i `pack-schema.ts`.
+ * Identifikatorer er bevisst smale (liten bokstav, tall, `_`, `.`, `-`): en identifikator kan aldri baere fritekst/instruks inn i en pakke.
+ */
+
+/** Stabil identifikator (claim_id, source_id, expert_id ...). Kun liten bokstav/tall/`_`/`.`/`-`, maks 80 tegn. */
+export const ID_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,79}$/;
+export const IdSchema = z.string().regex(ID_PATTERN, "invalid_id");
+
+/** Ugjennomsiktig referanse `kind:id` (f.eks. `company:abc`, `empire:abc`, `user:abc`). Bindes til MC-ID-er senere (opak `scope_ref`, ingen parallell ACL). */
+export const REF_PATTERN = /^[a-z][a-z_]{1,15}:[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/;
+export const RefSchema = z.string().regex(REF_PATTERN, "invalid_ref");
+
+/** Jurisdiksjon: `GLOBAL`, `EU` eller ISO-land med valgfri region (`NO`, `US-CA`). */
+export const JURISDICTION_PATTERN = /^(GLOBAL|EU|[A-Z]{2}(-[A-Z0-9]{1,3})?)$/;
+export const JurisdictionSchema = z.string().regex(JURISDICTION_PATTERN, "invalid_jurisdiction");
+
+export const LANGUAGE_PATTERN = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+export const LanguageSchema = z.string().regex(LANGUAGE_PATTERN, "invalid_language");
+
+export const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
+export const Sha256HexSchema = z.string().regex(SHA256_HEX_PATTERN, "invalid_sha256");
+
+/** Versjons-ID: `exv1_` + SHA-256 over kanonisk innhold (se `canonical.ts`). */
+export const VERSION_ID_PATTERN = /^exv1_[a-f0-9]{64}$/;
+export const VersionIdSchema = z.string().regex(VERSION_ID_PATTERN, "invalid_version_id");
+
+/** Fritekstfelt med lengdegrenser. Innholdet skannes av injeksjonsporten (`injection-port.ts`) - lengdegrensen er kun en ytre ramme. */
+export const textSchema = (max: number) => z.string().min(1).max(max);
+
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+const isLeap = (y: number): boolean => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+const daysIn = (y: number, m: number): number => (m === 2 && isLeap(y) ? 29 : (DAYS_IN_MONTH[m - 1] ?? 0));
+
+/** Streng kalendervalidering (`Date.parse` ruller 30. februar til mars; det er ikke akseptabelt for en dato som inngaar i innholds-ID-en). */
+export function isValidIsoDate(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= daysIn(y, mo);
+}
+
+export function isValidIsoDateTime(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?Z$/.exec(value);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= daysIn(y, mo) && Number(m[4]) <= 23 && Number(m[5]) <= 59 && Number(m[6]) <= 59;
+}
+
+export const IsoDateSchema = z.string().refine(isValidIsoDate, "invalid_iso_date");
+export const IsoDateTimeSchema = z.string().refine(isValidIsoDateTime, "invalid_iso_datetime");
+
+/** Millisekunder siden epoch for en gyldig ISO-dato/-tid (UTC); `null` ved ugyldig verdi. Ingen klokke: kalleren gir `now` eksplisitt. */
+export function isoToMs(value: string): number | null {
+  if (isValidIsoDateTime(value)) return Date.parse(value);
+  if (isValidIsoDate(value)) return Date.parse(`${value}T00:00:00.000Z`);
+  return null;
+}
+
+/** Sorterer og fjerner duplikater (UTF-16-kodeenhetsrekkefoelge, samme som kanonisk JSON). Brukes for mengde-felt slik at to likeverdige pakker gir samme ID. */
+export function sortedUnique<T extends string>(values: readonly T[]): T[] {
+  return [...new Set(values)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** Zod-felt for en mengde av strenger: normaliseres til sortert og unik. */
+export const stringSet = <S extends z.ZodType<string>>(item: S, opts: { min?: number; max?: number } = {}) =>
+  z
+    .array(item)
+    .min(opts.min ?? 0)
+    .max(opts.max ?? 200)
+    .transform((v) => sortedUnique(v as string[]));
+
+const SCHEME_PREFIX = /^([a-z][a-z0-9+.-]*):/i;
+const OPAQUE_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9_./~-]{0,200}$/;
+const URN_BODY = /^[a-z0-9][a-z0-9-]{0,31}:\S+$/i;
+const HAS_WHITESPACE = /\s/;
+
+/** Kontrolltegn (C0, DEL, C1) og linje-/avsnittsskille. Kodepunktloekke i stedet for regex med kontrolltegn (lint: no-control-regex). */
+export function hasControlCharacters(text: string): boolean {
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp === 0x2028 || cp === 0x2029) return true;
+  }
+  return false;
+}
+
+/**
+ * Kildelokator: enten et fritekstsitat UTEN skjemaprefiks («Statute 12, section 3»), eller en av fire eksplisitte former: `https://` (uten legitimasjon), `urn:`, `doi:` og `internal:`
+ * (ugjennomsiktig intern referanse, ikke en URL). ALT annet med et skjema (`http`, `ftp`, `file`, `javascript`, `data` ...) avvises: en lokator kan vises som lenke i et grensesnitt, og
+ * WHATWG-URL-parseren dropper tab/linjeskift stille, saa ogsaa kontrolltegn og mellomrom i en skjema-lokator avvises. Returnerer feilkoden eller `null`.
+ */
+export function locatorIssue(locator: string): string | null {
+  if (hasControlCharacters(locator)) return "locator_control_chars";
+  const m = SCHEME_PREFIX.exec(locator);
+  if (m === null) return null;
+  if (HAS_WHITESPACE.test(locator)) return "locator_whitespace_in_reference";
+  const scheme = (m[1] ?? "").toLowerCase();
+  const rest = locator.slice(m[0].length);
+  switch (scheme) {
+    case "https": {
+      if (!locator.slice(0, 8).toLowerCase().startsWith("https://")) return "locator_invalid_url";
+      let url: URL;
+      try {
+        url = new URL(locator);
+      } catch {
+        return "locator_invalid_url";
+      }
+      return url.username !== "" || url.password !== "" ? "locator_has_credentials" : null;
+    }
+    case "urn":
+      return URN_BODY.test(rest) ? null : "locator_invalid_urn";
+    case "doi":
+    case "internal":
+      return OPAQUE_REFERENCE.test(rest) ? null : "locator_invalid_reference";
+    default:
+      return "locator_scheme_not_allowed";
+  }
+}
+
+/** Referer til en `kind:id`-referanse sin kind (`company`, `empire`, `user`, `bu` ...), ellers `null`. */
+export function refKind(ref: string): string | null {
+  const i = ref.indexOf(":");
+  return i > 0 ? ref.slice(0, i) : null;
+}
