@@ -24,6 +24,7 @@ Manifestet dekker 127 fil-sonder og 19 katalog-sonder (102 regler; `summary` vis
 - `CODEOWNERS` og `docs/CODEOWNERS`: finnes ikke i dag; `.github/CODEOWNERS` er E3 og har forrang når du aktiverer den (`ops/security/github-governance/README.md`);
 - `ops/evolution/project-status-block.ts` (kun visning), `modules/connector-sdk/src/guard.ts` (CI-vakt for connector-manifester) og annen kode som bare ligner håndheving (listen i `WPEV0_AUTHORITY_HARDENING.md` §1b);
 - nye leverandør-webhooks i `modules/finance/src/` (mønsteret navngir de fire leverandørene som finnes);
+- filer som kom med `main` etter siste uavhengige review og derfor ikke er vurdert som E3-kandidater: `packages/contracts/src/{device-kind,stepup-binding}.ts` (WP-S1), `apps/api/src/{watchdog-heartbeat,heartbeat-sender,watchdog-status}.ts` (WP-OPS2a) og skjemaklasse-linten under `modules/core/` (WP-MC8a, ikke i CI ennå);
 - `ß`/`ẞ` foldes ikke til `ss` av stinøkkelen (gjelder kun et filsystem som folder dem, ikke verifisert; en kodefiks krever ikke ny versjon).
 Vil du løfte noe av dette til E3, må det skje FØR du signerer (en ny sonde + manifestregel i en egen PR); ellers må du signere en ny versjon senere.
 
