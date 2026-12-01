@@ -93,7 +93,8 @@ describe("K10(a): ingen leverandor-SDK og kun godkjente avhengigheter", () => {
       ["dynamisk import literal", 'export const x = (): Promise<unknown> => import("@jarvis/policy");'],
       ["dynamisk import uttrykksetning", 'import("@jarvis/policy");\nexport const x = 1;'],
       ["dynamisk import variabel", "export const x = (name: string): Promise<unknown> => import(name);"],
-      ["dynamisk import mal-streng", "export const x = async (): Promise<unknown> => import(`@jarvis/${'poli' + 'cy'}`);"],
+      // bygges sammensatt ved kjøring: kildeteksten til DENNE filen skal ikke selv inneholde et dynamisk bygget @jarvis/-pakkenavn (empire-tripwiren B-L5 skanner all tekst utenfor modules/empire)
+      ["dynamisk import mal-streng", ["export const x = async (): Promise<unknown> => import(`@jarvis", "/${'poli' + 'cy'}`);"].join("")],
       ["require literal", 'declare const require: (n: string) => unknown;\nexport const x = require("fs");'],
       ["require variabel", "declare const require: (n: string) => unknown;\nexport const x = (n: string): unknown => require(n);"],
       ["import = require", 'import fs = require("fs");\nexport const x = fs;']
@@ -232,7 +233,7 @@ describe("K10(e): ingen parallelle eiere (D-EX-01: EX legger kun til skjema, ada
       ["alias av require", "declare const require: (n: string) => unknown;\nconst r = require;\nexport const x = r('fs');"],
       ["dynamisk import literal", "export const x = import('@jarvis/policy');"],
       ["dynamisk import variabel", "export const x = (n: string) => import(n);"],
-      ["dynamisk import mal-streng", "export const x = async (n: string) => import(`@jarvis/${n}`);"],
+      ["dynamisk import mal-streng", ["export const x = async (n: string) => import(`@jarvis", "/${n}`);"].join("")],
       ["import.meta", "export const x = import.meta;"],
       ["console", "export const x = console.log(1);"],
       ["performance.now", "export const x = performance.now();"],
