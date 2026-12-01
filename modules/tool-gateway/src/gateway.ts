@@ -11,8 +11,9 @@ import { isPolicyDenied } from "./policy-denied.ts";
 import { isFinancialNamespace } from "./tool-manifest.ts";
 import type { AutonomyBindability } from "./autonomy-bindable.ts";
 import {
-  IDEMPOTENCY_KEY_REQUIRED, IDEMPOTENCY_KEY_REUSE_MISMATCH, REQUEST_DIGEST_INVALID_PREFIX, digestForRequest, judgeKeyReuse, requestDigestMode, shortFingerprint, type RequestDigestMode
+  IDEMPOTENCY_KEY_INVALID_PREFIX, IDEMPOTENCY_KEY_REQUIRED, IDEMPOTENCY_KEY_REUSE_MISMATCH, REQUEST_DIGEST_INVALID_PREFIX, digestForRequest, idempotencyKeyProblem, judgeKeyReuse, requestDigestMode, shortFingerprint, type RequestDigestMode
 } from "./request-digest-gate.ts";
+import { LEDGER_FINALIZE_LOST, RESERVED_AT_RETURNING, ledgerReconcileFlagOn, reservedAtGuard, reservedAtOf } from "./ledger-reservation.ts";
 import { isSelfRecoveryAction, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
 
 /**
@@ -597,6 +598,20 @@ function sanitizeReasonCode(reason: string): string {
 }
 
 /**
+ * WP-T1 (K3): revisjonsdetaljen for en gjenbrukt nøkkel (kun korte avtrykk og kodede felt, aldri nøkkelen, parametrene eller digesten i fulltekst). Delt av den atomiske avgjørelsen i reserve-transaksjonen og den tidlige avvisningen
+ * før godkjenningens nonce brennes (fiks-1, A-L2), slik at begge skriver nøyaktig samme rad.
+ */
+function keyReuseDetail(
+  mode: RequestDigestMode, ledgerKey: string, digest: string, stored: { tool_id: string; action: string; status: string; request_digest: string | null }
+): Record<string, unknown> {
+  return {
+    mode, key_fp: shortFingerprint(ledgerKey), request_digest_fp: shortFingerprint(digest),
+    stored_digest_fp: stored.request_digest === null ? null : shortFingerprint(stored.request_digest),
+    stored_tool_id: stored.tool_id.slice(0, 80), stored_action: stored.action.slice(0, 80), stored_status: stored.status
+  };
+}
+
+/**
  * Del 3: `allowed_tools`-oppføring = `tool_id` (alle handlinger i verktøyet) ELLER `tool_id.action` (kun den handlingen).
  * Tom liste tillater ingenting.
  */
@@ -649,6 +664,11 @@ export interface ToolGatewayOptions {
   financeExecutionLock?: FinanceExecutionLock;
   /** WP-T1 (K3/K4): modus for forespørselsavtrykk og nøkkelkrav. Utelatt = leses fra `JARVIS_TOOL_REQUEST_DIGEST` ved hvert kall (standard `off` = identisk med main). Tester kan sette den eksplisitt. */
   requestDigestMode?: RequestDigestMode;
+  /**
+   * WP-T1 fiks-1 (B-F2/B-F3): binder ferdigstillingen av en ledger-rad til kallets EGEN reservasjon (`ledger-reservation.ts`). Utelatt = følger `JARVIS_TOOL_LEDGER_RECONCILE` (leses ved hvert kall; kun `on` binder): uten avstemming kan ingen annen enn
+   * kallet selv flytte en `reserved`-rad, og SQL-en er da byte-lik main. Tester kan sette den eksplisitt.
+   */
+  ledgerReservationBinding?: boolean;
 }
 
 /**
@@ -1087,12 +1107,25 @@ export class ToolGateway {
         await this.auditObservation(request, definition, "tool.idempotency_key_missing_observed", IDEMPOTENCY_KEY_REQUIRED, {}, corr, policyDecisionId);
       }
       if (ledgerKey !== undefined) {
+        // WP-T1 fiks-1 (B-F4): en nøkkel gatewayen ikke kan lagre (NUL, ensomt surrogat, over grensen) eller eieren ikke kan avgjøre avvises i `enforce` FØR noe leses eller nonce brennes; `observe` loggfører «ville avvist». `off` = main (ingen sjekk).
+        const keyProblem = idempotencyKeyProblem(ledgerKey);
+        if (keyProblem !== null) {
+          if (digestMode === "enforce") return deny(`${IDEMPOTENCY_KEY_INVALID_PREFIX}:${keyProblem}`);
+          await this.auditObservation(request, definition, "tool.idempotency_key_invalid_observed", `${IDEMPOTENCY_KEY_INVALID_PREFIX}:${keyProblem}`, {}, corr, policyDecisionId);
+        }
         const outcome = digestForRequest({
           tool_id: request.tool_id, action: request.action, parameters: request.parameters, tenant_id: tenantId, person_id: request.identity.person_id,
           exclude_parameters: definition.digest_exclude_parameters
         });
-        if (outcome.ok) requestDigestValue = outcome.digest;
-        else if (digestMode === "enforce") return deny(`${REQUEST_DIGEST_INVALID_PREFIX}:${outcome.code}`);
+        if (outcome.ok) {
+          requestDigestValue = outcome.digest;
+          // WP-T1 fiks-1 (A-L2): en gjenbrukt nøkkel til en ANNEN forespørsel avvises FØR godkjenningens engangsnonce brennes (som `key_required`/`request_digest_invalid`): en avvist forespørsel som aldri kjørte skal ikke koste en ny godkjenning.
+          // Dette er en ikke-bindende peek; den atomiske avgjørelsen i reserve-transaksjonen under er fortsatt den som gjelder mot samtidige kall.
+          if (digestMode === "enforce") {
+            const early = await this.denyKeyReuseMismatchEarly(request, definition, tenantId, ledgerKey, outcome.digest, corr, policyDecisionId);
+            if (early !== null) return early;
+          }
+        } else if (digestMode === "enforce") return deny(`${REQUEST_DIGEST_INVALID_PREFIX}:${outcome.code}`);
         else await this.auditObservation(request, definition, "tool.request_digest_invalid_observed", `${REQUEST_DIGEST_INVALID_PREFIX}:${outcome.code}`, {}, corr, policyDecisionId);
       }
     }
@@ -1167,6 +1200,11 @@ export class ToolGateway {
 
     let classDOutcome: { outcome: "executed" | "unverified" | "unknown"; external_id: string | null } | undefined;
 
+    // WP-T1 fiks-1 (B-F2/B-F3): reservasjonens eget tidsstempel (kun med avstemmingen på: se `ledger-reservation.ts`). `undefined` = ingen binding (SQL-en er da akkurat som før).
+    // Holder-objekt (ikke en `let`): tilordningen skjer i transaksjons-closuren, og TypeScript sporer ikke slike tilordninger for en variabel.
+    const reservation: { at: string | undefined } = { at: undefined };
+    const returning = ledgerKey !== undefined && (this.options?.ledgerReservationBinding ?? ledgerReconcileFlagOn()) ? RESERVED_AT_RETURNING : "";
+
     // D-392 (JARVIS-004/022) fase 1 - RESERVER: raden committes FØR leverandørkallet, og ingen DB-forbindelse holdes åpen over nettverket.
     // Står raden igjen som 'reserved' (krasj/SIGKILL/audit-feil midt i kallet) er utfallet UKJENT og en retry utfører ALDRI en ny mutasjon.
     if (ledgerKey !== undefined) {
@@ -1175,15 +1213,18 @@ export class ToolGateway {
         const inserted = requestDigestValue === undefined
           ? await client.query(
             `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, before_state)
-           VALUES ($1, $2, $3, $4, 'reserved', $5) ON CONFLICT DO NOTHING`,
+           VALUES ($1, $2, $3, $4, 'reserved', $5) ON CONFLICT DO NOTHING${returning}`,
             [tenantId, ledgerKey, request.tool_id, request.action, JSON.stringify(beforeState)]
           )
           : await client.query(
             `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, before_state, request_digest)
-           VALUES ($1, $2, $3, $4, 'reserved', $5, $6) ON CONFLICT DO NOTHING`,
+           VALUES ($1, $2, $3, $4, 'reserved', $5, $6) ON CONFLICT DO NOTHING${returning}`,
             [tenantId, ledgerKey, request.tool_id, request.action, JSON.stringify(beforeState), requestDigestValue]
           );
-        if (inserted.rowCount === 1) return null;
+        if (inserted.rowCount === 1) {
+          reservation.at = reservedAtOf(inserted);
+          return null;
+        }
         const prior = digestMode === "off"
           ? await client.query(
             "SELECT external_id, status, postcondition_reason FROM tool_executions WHERE idempotency_key = $1",
@@ -1200,11 +1241,7 @@ export class ToolGateway {
         if (digestMode !== "off" && requestDigestValue !== undefined && row?.tool_id !== undefined && row.action !== undefined) {
           const verdict = judgeKeyReuse({ tool_id: row.tool_id, action: row.action, request_digest: row.request_digest ?? null }, { tool_id: request.tool_id, action: request.action, digest: requestDigestValue });
           if (verdict !== "match") {
-            const detail = {
-              mode: digestMode, key_fp: shortFingerprint(ledgerKey), request_digest_fp: shortFingerprint(requestDigestValue),
-              stored_digest_fp: row.request_digest === null || row.request_digest === undefined ? null : shortFingerprint(row.request_digest),
-              stored_tool_id: row.tool_id.slice(0, 80), stored_action: row.action.slice(0, 80), stored_status: row.status
-            };
+            const detail = keyReuseDetail(digestMode, ledgerKey, requestDigestValue, { tool_id: row.tool_id, action: row.action, status: row.status, request_digest: row.request_digest ?? null });
             if (verdict === "mismatch" && digestMode === "enforce") {
               await writeAudit(client, request.identity, { ...corr,
                 type: "tool.idempotency_key_reuse_mismatch", decision: "DENY", reason: IDEMPOTENCY_KEY_REUSE_MISMATCH,
@@ -1246,13 +1283,24 @@ export class ToolGateway {
         }
         if (row?.status === "failed") {
           // Leverandøren avviste forrige forsøk (ingen bekreftet bivirkning): re-arm raden atomisk; kun én samtidig retry vinner.
-          const rearmed = await client.query(
-            `UPDATE tool_executions SET status = 'reserved', executed_at = now(), before_state = $2, postcondition_reason = NULL
-              WHERE idempotency_key = $1 AND status = 'failed'`,
-            [ledgerKey, JSON.stringify(beforeState)]
-          );
+          // WP-T1 fiks-1 (A-L1): et re-arm er en NY utførelse under samme nøkkel, så raden får den nye forespørselens digest (en legacy-rad uten digest ble ellers aldri bundet, og en HELT annen nyttelast under samme nøkkel ga siden
+          // `deduplicated: true` selv i `enforce`). Kun når en digest er beregnet (modus `off` = SQL som før); databasetriggeren tillater en endring av digesten kun i akkurat denne overgangen.
+          const rearmed = requestDigestValue === undefined
+            ? await client.query(
+              `UPDATE tool_executions SET status = 'reserved', executed_at = now(), before_state = $2, postcondition_reason = NULL
+              WHERE idempotency_key = $1 AND status = 'failed'${returning}`,
+              [ledgerKey, JSON.stringify(beforeState)]
+            )
+            : await client.query(
+              `UPDATE tool_executions SET status = 'reserved', executed_at = now(), before_state = $2, postcondition_reason = NULL, request_digest = $3
+              WHERE idempotency_key = $1 AND status = 'failed'${returning}`,
+              [ledgerKey, JSON.stringify(beforeState), requestDigestValue]
+            );
           // Review F6: validatoren ble hoppet over ved replay-peeken (raden var da `reserved` hos et samtidig kall som siden feilet) - signaliser at den må kjøres nå.
-          if (rearmed.rowCount === 1) return validatorSkipped ? "rearmed_unvalidated" as const : null;
+          if (rearmed.rowCount === 1) {
+            reservation.at = reservedAtOf(rearmed);
+            return validatorSkipped ? "rearmed_unvalidated" as const : null;
+          }
         }
         await writeAudit(client, request.identity, { ...corr,
           type: "tool.execution_in_flight", decision: "DENY", reason: "execution_in_flight_or_outcome_unknown",
@@ -1266,11 +1314,11 @@ export class ToolGateway {
         // frigis reservasjonen uten leverandørkall (raden tilbake til `failed`, ikke ukjent utfall).
         const revalidated = await this.revalidateAfterRearm(definition, request, credential, invocationContext);
         if (revalidated.reason !== null) {
-          await this.releaseLedgerReservation(tenantId, ledgerKey, `rearm_${revalidated.reason}`);
+          await this.releaseLedgerReservation(tenantId, ledgerKey, `rearm_${revalidated.reason}`, reservation.at);
           return deny(revalidated.reason);
         }
         beforeState = revalidated.beforeState;
-        await this.updateLedgerBeforeState(tenantId, ledgerKey, beforeState);
+        await this.updateLedgerBeforeState(tenantId, ledgerKey, beforeState, reservation.at);
       } else if (gate !== null) {
         return gate;
       }
@@ -1282,7 +1330,7 @@ export class ToolGateway {
     if (classDGoverned && ledgerKey !== undefined) {
       const denial = await this.liveControlDenial(request.tool_id, definition, credentialRef, isCredentialRevocationSelfRecovery);
       if (denial !== null) {
-        await this.releaseLedgerReservation(tenantId, ledgerKey, `recheck_${denial}`);
+        await this.releaseLedgerReservation(tenantId, ledgerKey, `recheck_${denial}`, reservation.at);
         return deny(denial);
       }
     }
@@ -1366,14 +1414,32 @@ export class ToolGateway {
       : postconditionReason;
 
     // Fase 3 - FERDIGSTILL ledger + audit i én kort transaksjon (to forsøk; feiler begge står raden som 'reserved' = fail-closed).
-    const finalize = (): Promise<void> =>
-      withTenantTransaction<void>(this.pool, tenantId, async (client) => {
+    // WP-T1 fiks-1 (B-F2/B-F3): returnerer `true` når reservasjonen er TAPT (UPDATE traff 0 rader: raden er flyttet av avstemmingen, avgjort av eieren eller re-armert til en ny reservasjon). Kallet gir da en ærlig status og et revisjonsspor
+    // med leverandørens referanse i stedet for et stille `ok: true` uten ledger-rad (se `ledger-reservation.ts`). Med bindingen på er UPDATE-en i tillegg låst til kallets egen reservasjon (`executed_at`).
+    const finalize = (): Promise<boolean> =>
+      withTenantTransaction<boolean>(this.pool, tenantId, async (client) => {
+        let lost = false;
+        let storedStatus: string | null = null;
         if (ledgerKey !== undefined) {
-          await client.query(
+          const bound = reservation.at !== undefined;
+          const updated = await client.query(
             `UPDATE tool_executions SET status = $2, external_id = $3, after_state = $4, postcondition_reason = $5, executed_at = now()
-              WHERE idempotency_key = $1 AND status = 'reserved'`,
-            [ledgerKey, finalStatus, external.external_id ?? null, JSON.stringify(afterState), finalReason]
+              WHERE idempotency_key = $1 AND status = 'reserved'${bound ? reservedAtGuard(6) : ""}`,
+            bound
+              ? [ledgerKey, finalStatus, external.external_id ?? null, JSON.stringify(afterState), finalReason, reservation.at]
+              : [ledgerKey, finalStatus, external.external_id ?? null, JSON.stringify(afterState), finalReason]
           );
+          if (updated.rowCount === 0) {
+            lost = true;
+            storedStatus = ((await client.query("SELECT status FROM tool_executions WHERE idempotency_key = $1", [ledgerKey])).rows[0] as { status: string } | undefined)?.status ?? null;
+            await writeAudit(client, request.identity, { ...corr,
+              type: "tool.ledger_finalize_lost", decision: "ALLOW", reason: LEDGER_FINALIZE_LOST,
+              tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class,
+              payload: auditPayload({
+                key_fp: shortFingerprint(ledgerKey), external_id: external.external_id ?? null, final_status: finalStatus, stored_status: storedStatus, outcome_unknown: failure?.timedOut ?? false, reservation_bound: bound
+              })
+            });
+          }
         }
         if (failure) {
           // Kontrollert feil: revoked credential/timeout/providerfeil åpner ingenting.
@@ -1383,11 +1449,11 @@ export class ToolGateway {
             capability_class: definition.capability_class,
             payload: auditPayload({ credential_ref: credentialRef, outcome_unknown: failure.timedOut })
           });
-          return;
+          return lost;
         }
         await writeAudit(client, request.identity, { ...corr,
-          // Egen audit-type når verifiseringen feiler - ALDRI «tool.executed» for en ubekreftet handling.
-          type: postconditionVerified ? "tool.executed" : "tool.postcondition_unverified", decision: "ALLOW",
+          // Egen audit-type når verifiseringen feiler - ALDRI «tool.executed» for en ubekreftet handling (heller ikke når ledger-raden ikke lot seg ferdigstille).
+          type: postconditionVerified && !lost ? "tool.executed" : "tool.postcondition_unverified", decision: "ALLOW",
           tool_id: request.tool_id, action: request.action,
           capability_class: definition.capability_class,
           payload: auditPayload({
@@ -1398,20 +1464,27 @@ export class ToolGateway {
             ...(needsEvidence ? { before_state: beforeState, after_state: afterState, recovery: { snapshot: beforeState, procedure: definition.rollback_procedure } } : {})
           })
         });
+        return lost;
       });
     let finalized = false;
+    let finalizeLost = false;
     let finalizeError = "";
     for (let attempt = 0; attempt < 2 && !finalized; attempt += 1) {
       try {
-        await finalize();
+        finalizeLost = await finalize();
         finalized = true;
       } catch (err) {
         finalizeError = (err as Error).message.slice(0, 80);
       }
     }
-    if (!finalized) {
-      console.error(JSON.stringify({ msg: "tool_ledger_finalize_failed", tool_id: request.tool_id, action: request.action, error: finalizeError }));
-      this.setHealth(request.tool_id, "degraded", "ledger_finalize_failed");
+    if (!finalized || finalizeLost) {
+      if (!finalized) {
+        console.error(JSON.stringify({ msg: "tool_ledger_finalize_failed", tool_id: request.tool_id, action: request.action, error: finalizeError }));
+        this.setHealth(request.tool_id, "degraded", "ledger_finalize_failed");
+      } else {
+        console.error(JSON.stringify({ msg: "tool_ledger_finalize_lost", tool_id: request.tool_id, action: request.action }));
+        this.setHealth(request.tool_id, "degraded", LEDGER_FINALIZE_LOST);
+      }
       if (!failure) classDOutcome = { outcome: "unverified", external_id: external.external_id ?? null };
       else if (failure.timedOut) classDOutcome = { outcome: "unknown", external_id: null };
       const unfinalized: ToolResult = failure
@@ -1469,6 +1542,30 @@ export class ToolGateway {
     }
   }
 
+  /**
+   * WP-T1 fiks-1 (A-L2, kun `enforce`): finnes det allerede en ledger-rad for nøkkelen som tilhører en ANNEN forespørsel (annen digest, eller en legacy-rad med annet verktøy/handling), avvises kallet HER - før preflight og før godkjenningens
+   * engangsnonce brennes. Ellers brant en avvist `idempotency_key_reuse_mismatch` godkjenningen for en forespørsel som aldri kjørte. Ikke-bindende (en samtidig skriver kan ennå komme etter denne lesingen): den atomiske avgjørelsen i
+   * reserve-transaksjonen er fortsatt autoritativ, og skriver samme revisjonsrad. `null` = ingen avvisning, fortsett.
+   */
+  private async denyKeyReuseMismatchEarly(
+    request: { identity: IdentityContext; tool_id: string; action: string }, definition: ToolDefinition, tenantId: string, ledgerKey: string, digest: string,
+    corr: AuditCorrelation, policyDecisionId: string | undefined
+  ): Promise<ToolResult | null> {
+    return withTenantTransaction<ToolResult | null>(this.pool, tenantId, async (client) => {
+      const prior = await client.query("SELECT tool_id, action, status, request_digest FROM tool_executions WHERE idempotency_key = $1", [ledgerKey]);
+      const row = prior.rows[0] as { tool_id: string; action: string; status: string; request_digest: string | null } | undefined;
+      if (row === undefined) return null;
+      if (judgeKeyReuse({ tool_id: row.tool_id, action: row.action, request_digest: row.request_digest }, { tool_id: request.tool_id, action: request.action, digest }) !== "mismatch") return null;
+      const detail = keyReuseDetail("enforce", ledgerKey, digest, row);
+      await writeAudit(client, request.identity, { ...corr,
+        type: "tool.idempotency_key_reuse_mismatch", decision: "DENY", reason: IDEMPOTENCY_KEY_REUSE_MISMATCH,
+        tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class,
+        payload: policyDecisionId === undefined ? detail : { ...detail, policy_decision_id: policyDecisionId }
+      });
+      return { ok: false, reason: IDEMPOTENCY_KEY_REUSE_MISMATCH };
+    });
+  }
+
   /** WP-F1: status på ledger-raden for en nøkkel (`null` = ingen rad). Kort, selvstendig transaksjon - brukes av replay-vakten rundt preflight-validatoren. */
   private async peekLedgerStatus(tenantId: string, ledgerKey: string): Promise<string | null> {
     return withTenantTransaction<string | null>(this.pool, tenantId, async (client) => {
@@ -1502,12 +1599,12 @@ export class ToolGateway {
   }
 
   /** WP-F1 (review F6/F8): frigir en ledger-reservasjon FØR noe leverandørkall er gjort (`reserved -> failed`, retry med samme nøkkel tillatt). Best-effort: feiler skrivingen står raden som `reserved` (fail-closed). */
-  private async releaseLedgerReservation(tenantId: string, ledgerKey: string, reason: string): Promise<void> {
+  private async releaseLedgerReservation(tenantId: string, ledgerKey: string, reason: string, reservedAt?: string): Promise<void> {
     try {
       await withTenantTransaction<void>(this.pool, tenantId, async (client) => {
         await client.query(
-          `UPDATE tool_executions SET status = 'failed', postcondition_reason = $2, executed_at = now() WHERE idempotency_key = $1 AND status = 'reserved'`,
-          [ledgerKey, reason.slice(0, 200)]
+          `UPDATE tool_executions SET status = 'failed', postcondition_reason = $2, executed_at = now() WHERE idempotency_key = $1 AND status = 'reserved'${reservedAt !== undefined ? reservedAtGuard(3) : ""}`,
+          reservedAt !== undefined ? [ledgerKey, reason.slice(0, 200), reservedAt] : [ledgerKey, reason.slice(0, 200)]
         );
       });
     } catch (err) {
@@ -1516,10 +1613,13 @@ export class ToolGateway {
   }
 
   /** WP-F1 (review F6): oppdaterer før-tilstanden på en re-armet rad med den ferske lesingen (bevismateriale; best-effort). */
-  private async updateLedgerBeforeState(tenantId: string, ledgerKey: string, beforeState: JsonValue | null): Promise<void> {
+  private async updateLedgerBeforeState(tenantId: string, ledgerKey: string, beforeState: JsonValue | null, reservedAt?: string): Promise<void> {
     try {
       await withTenantTransaction<void>(this.pool, tenantId, async (client) => {
-        await client.query(`UPDATE tool_executions SET before_state = $2 WHERE idempotency_key = $1 AND status = 'reserved'`, [ledgerKey, JSON.stringify(beforeState)]);
+        await client.query(
+          `UPDATE tool_executions SET before_state = $2 WHERE idempotency_key = $1 AND status = 'reserved'${reservedAt !== undefined ? reservedAtGuard(3) : ""}`,
+          reservedAt !== undefined ? [ledgerKey, JSON.stringify(beforeState), reservedAt] : [ledgerKey, JSON.stringify(beforeState)]
+        );
       });
     } catch {
       /* bevismateriale - aldri en grunn til å stoppe en validert handling */

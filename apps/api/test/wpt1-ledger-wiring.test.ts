@@ -64,12 +64,17 @@ describe("worker og manifest", () => {
     expect(WORKER).not.toContain("parseLedgerReconcileConfig");
   });
 
-  it("alle fire flaggene er videresendt til api (og kun api), og dokumentert i .env.example som AV som standard", () => {
+  it("alle fire flaggene er videresendt til api, og dokumentert i .env.example som AV som standard; worker får KUN avstemmingsflagget (gatewayen binder ferdigstillingen til reservasjonen når det er på, fiks-1 B-F2/B-F3), aldri TTL-ene eller klokkeslettet", () => {
     for (const flag of FLAGS) {
       expect((SERVICE_ENV.api as string[]).includes(flag), `api ${flag}`).toBe(true);
-      expect((SERVICE_ENV.worker as string[]).includes(flag), `worker ${flag}`).toBe(false);
+      expect((SERVICE_ENV.worker as string[]).includes(flag), `worker ${flag}`).toBe(flag === "JARVIS_TOOL_LEDGER_RECONCILE");
       expect(EXAMPLE, flag).toMatch(new RegExp(`^# ${flag}=`, "m"));
     }
     expect(EXAMPLE).toMatch(/^# JARVIS_TOOL_LEDGER_RECONCILE=off$/m);
+    // Ingen duplikat i manifestet (en dobbel linje ville gitt en dobbel nøkkel i compose).
+    for (const service of ["api", "worker"] as const) {
+      const names = SERVICE_ENV[service] as string[];
+      expect(names.filter((n) => n === "JARVIS_TOOL_LEDGER_RECONCILE"), service).toHaveLength(1);
+    }
   });
 });

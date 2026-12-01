@@ -97,11 +97,11 @@ describe("WP-T1 K2: migrasjon 153 på en eksisterende database", () => {
     expect(rows).toEqual([{ idempotency_key: "ok-digest", request_digest: DIGEST }, { idempotency_key: "ok-null", request_digest: null }]);
   });
 
-  it("app-rollen kan SETTE digesten ved INSERT, men aldri endre den etterpå (kolonnevise UPDATE-rettigheter) - heller ikke fra NULL", async () => {
+  it("app-rollen kan SETTE digesten ved INSERT, men endre den etterpå KUN i et re-arm (fiks-1 A-L1: 154 gir kolonnerett OG en trigger-regel; før var den helt skrivebeskyttet) - ikke ved andre overganger, ikke fra NULL på en legacy-rad, aldri til NULL", async () => {
     await insertAsApp(A, "immutable-1", DIGEST);
-    await expect(withTenantTransaction(app, A, (c) => c.query(`UPDATE tool_executions SET request_digest = $2 WHERE idempotency_key = $1`, ["immutable-1", "b".repeat(64)]))).rejects.toThrow(/permission denied/i);
-    await expect(withTenantTransaction(app, A, (c) => c.query(`UPDATE tool_executions SET request_digest = $2 WHERE idempotency_key = $1`, ["legacy-succeeded", "b".repeat(64)]))).rejects.toThrow(/permission denied/i);
-    await expect(withTenantTransaction(app, A, (c) => c.query(`UPDATE tool_executions SET request_digest = NULL WHERE idempotency_key = $1`, ["immutable-1"]))).rejects.toThrow(/permission denied/i);
+    await expect(withTenantTransaction(app, A, (c) => c.query(`UPDATE tool_executions SET request_digest = $2 WHERE idempotency_key = $1`, ["immutable-1", "b".repeat(64)]))).rejects.toThrow(/tool_executions_request_digest_immutable/);
+    await expect(withTenantTransaction(app, A, (c) => c.query(`UPDATE tool_executions SET request_digest = $2 WHERE idempotency_key = $1`, ["legacy-succeeded", "b".repeat(64)]))).rejects.toThrow(/tool_executions_request_digest_immutable/);
+    await expect(withTenantTransaction(app, A, (c) => c.query(`UPDATE tool_executions SET request_digest = NULL WHERE idempotency_key = $1`, ["immutable-1"]))).rejects.toThrow(/tool_executions_request_digest_immutable/);
     // De eksisterende kolonnevise rettighetene (status m.fl.) er uendret.
     await expect(withTenantTransaction(app, A, (c) => c.query(`UPDATE tool_executions SET status = 'failed' WHERE idempotency_key = $1 AND status = 'reserved'`, ["legacy-reserved"]))).resolves.toBeDefined();
     expect(((await admin.query(`SELECT request_digest FROM tool_executions WHERE idempotency_key = 'immutable-1'`)).rows[0] as { request_digest: string }).request_digest).toBe(DIGEST);

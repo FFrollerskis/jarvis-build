@@ -62,6 +62,9 @@ export const CORE_ENV = [
   "JARVIS_TOOL_CALL_ABORT",
   // WP-T1 (JARVIS-102, K3/K4): modus for forespørselsavtrykk og nøkkelkrav i ToolGateway-ledgeren (`off`/`observe`/`enforce`, standard `off` = som før). api OG worker bruker samme gateway-kode. Ingen hemmeligheter.
   "JARVIS_TOOL_REQUEST_DIGEST",
+  // WP-T1 fiks-1 (B-F2/B-F3): avstemmingsflagget (`on`/`off`) leses også av gatewayen i worker-prosessen, som binder ferdigstillingen av en ledger-rad til kallets egen reservasjon når avstemmingen er på (api-prosessens sveip kan flytte rader worker har reservert).
+  // Sveipet, rutene og TTL-ene (se SERVICE_ENV.api) kjører kun i api. Ingen hemmeligheter.
+  "JARVIS_TOOL_LEDGER_RECONCILE",
   "JARVIS_WATCHDOG_INTERVAL_MS",
   "LANGFUSE_PUBLIC_KEY",
   "LANGFUSE_SECRET_KEY"
@@ -468,9 +471,9 @@ export const SERVICE_ENV = {
     // WP-N1 (Q-66, JARVIS-101): «begrenset»-merking av samtalehistorikken (messages.restricted) og utførelseslås for finance/finance_* mot skymodeller (Q-64 pkt 3). AV som standard (kun eksakt «on»), api-only,
     // ingen hemmeligheter. Uten denne linjen når en verdi i `.env` aldri containeren og flagget ville vært stille virkningsløst (vakt: `wpn1-guard-env.test.ts`).
     "JARVIS_RESTRICTED_CONTEXT_GUARD",
-    // WP-T1 K5 (JARVIS-103, Q-63 pkt 7): avstemming/utløp av verktøy-ledgeren (flagg, TTL-er og klokkeslett for sveipet) og eierens kø/avgjørelse (`/tool-ledger/`). AV som standard (kun eksakt «on»), api-only (sveipet og rutene kjører
-    // i api-prosessen; worker leser dem ikke). Ingen hemmeligheter - kun flagg og tall.
-    "JARVIS_TOOL_LEDGER_RECONCILE", "JARVIS_TOOL_LEDGER_RESERVED_TTL_MINUTES", "JARVIS_TOOL_LEDGER_UNVERIFIED_TTL_HOURS", "JARVIS_TOOL_LEDGER_RECONCILE_HOUR"],
+    // WP-T1 K5 (JARVIS-103, Q-63 pkt 7): avstemming/utløp av verktøy-ledgeren (TTL-er og klokkeslett for sveipet; selve flagget `JARVIS_TOOL_LEDGER_RECONCILE` står i CORE_ENV: worker leser det for å binde ferdigstillingen) og eierens kø/avgjørelse
+    // (`/tool-ledger/`). AV som standard (kun eksakt «on»), TTL-ene og klokkeslettet er api-only (sveipet og rutene kjører i api-prosessen). Ingen hemmeligheter - kun flagg og tall.
+    "JARVIS_TOOL_LEDGER_RESERVED_TTL_MINUTES", "JARVIS_TOOL_LEDGER_UNVERIFIED_TTL_HOURS", "JARVIS_TOOL_LEDGER_RECONCILE_HOUR"],
   worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER", "JARVIS_JOB_IMAGE", "JARVIS_JOB_NETWORK", "JARVIS_JOB_EGRESS_PROXY",
     // WP-C1 (D-32 / Q-45a): vertsside job-runner (JARVIS_JOB_RUNNER=host). Socket-katalogen og tokenfilen monteres inn via infra/job-runner/docker-compose.job-runner.yml
     // (valgfri override) - uten den, og med tomme verdier her, feiler hver kodejobb lukket som før.

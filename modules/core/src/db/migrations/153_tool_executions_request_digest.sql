@@ -8,8 +8,9 @@
 --     Kanoniseringen og testvektorene staar i packages/contracts/src/request-digest.ts og docs/runbooks/WPT1_REQUEST_DIGEST.md - ETT avtrykk som ogsaa en fremtidig Approval v2 binder.
 --   * NULL = raden ble skrevet FOER denne migrasjonen, eller mens flagget stod paa `off`. ALDRI backfill: parametrene lagres ikke i ledgeren, saa et avtrykk kan ikke utledes i ettertid
 --     (en gjetning ville vaert en falsk binding). Gatewayen behandler en NULL-rad som i dag (og logger det i `observe`/`enforce`).
---   * Skrives KUN ved INSERT (reservasjonen). Ingen UPDATE-rettighet paa kolonnen: UPDATE-rettighetene paa `tool_executions` er kolonnevise (011/070), og `jarvis_app` kan derfor aldri endre en digest
---     etter at den er satt. Tabellens FORCE-RLS og tenant-policy (010) er uendret.
+--   * Skrives ved INSERT (reservasjonen). Denne migrasjonen gir INGEN UPDATE-rettighet paa kolonnen (UPDATE-rettighetene paa `tool_executions` er kolonnevise, 011/070). Migrasjon 154 (fiks-runde 1, A-L1) gir `jarvis_app`
+--     en snever UPDATE-rett og legger en trigger-regel til: digesten kan KUN endres i et re-arm (`failed` -> `reserved`, en ny utfoerelse under samme noekkel) og aldri til NULL, slik at en legacy-rad faar en digest
+--     naar den kjoeres paa nytt. Tabellens FORCE-RLS og tenant-policy (010) er uendret.
 --   * Ingen indeks: ingen soek slaar opp paa avtrykket. Konfliktsjekken skjer paa primaernoekkelen (tenant_id, idempotency_key), som allerede er indeksert.
 --
 -- Expand/contract: kun EXPAND (additiv, nullbar kolonne). En eldre kodeversjon ignorerer kolonnen (INSERT og SELECT navngir kolonnene). Tilbakerulling: la kolonnen staa og sett flagget til `off`

@@ -341,10 +341,10 @@ describe("E: re-arm og uendrede overganger", () => {
 });
 
 describe("F: rettigheter, tenant-isolasjon og retensjon", () => {
-  it("app-rollen kan skrive KUN de nye kolonnene i tillegg til de gamle: identitet, digest, tenant og nøkkel er fortsatt ikke skrivbare, og DELETE er ikke gitt", async () => {
+  it("app-rollen kan skrive KUN de nye kolonnene i tillegg til de gamle (og digesten, kun ved re-arm: se G): identitet, tenant og nøkkel er fortsatt ikke skrivbare, og DELETE er ikke gitt", async () => {
     const k = key("grants");
     await insert(k, "reserved", 0, { request_digest: DIGEST });
-    for (const col of ["tool_id", "action", "request_digest", "tenant_id", "idempotency_key"]) {
+    for (const col of ["tool_id", "action", "tenant_id", "idempotency_key"]) {
       await expect(asApp(A, (c) => c.query(`UPDATE tool_executions SET ${col} = ${col} WHERE idempotency_key = $1`, [k])), col).rejects.toThrow(/permission denied/i);
     }
     await expect(asApp(A, (c) => c.query(`DELETE FROM tool_executions WHERE idempotency_key = $1`, [k]))).rejects.toThrow(/permission denied/i);
@@ -378,5 +378,74 @@ describe("F: rettigheter, tenant-isolasjon og retensjon", () => {
     expect(byKey.has(resolvedOk)).toBe(false); // en AVGJORT (failed) rad ryddes som andre avsluttede rader
     expect(byKey.has("legacy-succeeded")).toBe(false);
     expect(byKey.has("legacy-failed")).toBe(false);
+  });
+});
+
+describe("G: request_digest (fiks-1 A-L1): endres KUN i et re-arm (`failed` -> `reserved`), og aldri til NULL", () => {
+  const D1 = "1".repeat(64);
+  const D2 = "2".repeat(64);
+  const setDigest = (k: string, digest: string | null, status?: string, tenant = A) =>
+    asApp(tenant, (c) => c.query(`UPDATE tool_executions SET ${status === undefined ? "" : "status = $4, "}request_digest = $3 WHERE tenant_id = $1 AND idempotency_key = $2`, status === undefined ? [tenant, k, digest] : [tenant, k, digest, status]));
+
+  it("app-rollen har UPDATE-rett på kolonnen (kolonnevis), men fortsatt ikke på identitetskolonnene", async () => {
+    const privilege = async (col: string): Promise<boolean> =>
+      ((await admin.query(`SELECT has_column_privilege('jarvis_app', 'tool_executions', $1, 'UPDATE') AS ok`, [col])).rows[0] as { ok: boolean }).ok;
+    expect(await privilege("request_digest")).toBe(true);
+    for (const col of ["tenant_id", "idempotency_key", "tool_id", "action"]) expect(await privilege(col), col).toBe(false);
+  });
+
+  it("et re-arm binder digesten: NULL -> verdi (legacy-rad), og verdi -> annen verdi (digest satt i observe); en RE-ARM med samme digest er også lovlig", async () => {
+    const legacy = key("digest-legacy");
+    await insert(legacy, "failed", 5);
+    await setDigest(legacy, D1, "reserved");
+    expect((await rowOf(legacy))["request_digest"]).toBe(D1);
+    await setDigest(legacy, D1, "failed"); // reserved -> failed med SAMME digest er lovlig (ingen endring)
+    expect((await rowOf(legacy))["status"]).toBe("failed");
+    await setDigest(legacy, D1, "reserved");
+    expect((await rowOf(legacy))["request_digest"]).toBe(D1);
+    await setDigest(legacy, D1, "failed");
+    await setDigest(legacy, D2, "reserved");
+    expect((await rowOf(legacy))["request_digest"]).toBe(D2);
+  });
+
+  it("aldri til NULL, heller ikke i et re-arm: en lagret digest kan ikke fjernes", async () => {
+    const k = key("digest-null");
+    await insert(k, "failed", 5, { request_digest: D1 });
+    await expect(setDigest(k, null, "reserved")).rejects.toThrow(/tool_executions_request_digest_immutable/);
+    await expect(setDigest(k, null)).rejects.toThrow(/tool_executions_request_digest_immutable/);
+    expect((await rowOf(k))["request_digest"]).toBe(D1);
+    expect((await rowOf(k))["status"]).toBe("failed");
+  });
+
+  it("ikke ved noen annen overgang eller uten overgang: reserved -> succeeded/failed/unverified, unverified -> needs_resolution, uendret status og en `failed` rad uten re-arm avviser en endret digest", async () => {
+    const reserved = key("digest-reserved");
+    await insert(reserved, "reserved", 0, { request_digest: D1 });
+    for (const to of ["succeeded", "failed", "unverified"]) {
+      await expect(setDigest(reserved, D2, to), `reserved -> ${to}`).rejects.toThrow(/tool_executions_request_digest_immutable/);
+    }
+    await expect(setDigest(reserved, D2), "reserved uten overgang").rejects.toThrow(/tool_executions_request_digest_immutable/);
+    const legacyDone = key("digest-legacy-done");
+    await insert(legacyDone, "succeeded", 5);
+    await expect(setDigest(legacyDone, D1), "legacy succeeded: NULL -> verdi uten re-arm").rejects.toThrow(/tool_executions_request_digest_immutable/);
+    const failed = key("digest-failed");
+    await insert(failed, "failed", 5, { request_digest: D1 });
+    await expect(setDigest(failed, D2), "failed uten overgang").rejects.toThrow(/tool_executions_request_digest_immutable/);
+    const needs = await needsResolutionRow("digest-needs");
+    await expect(setDigest(needs, D2), "needs_resolution").rejects.toThrow(/tool_executions_request_digest_immutable/);
+    for (const k of [reserved, legacyDone, failed]) expect((await rowOf(k))["request_digest"] === D2).toBe(false);
+  });
+
+  it("databasetriggeren binder også administratoren (kun `session_replication_role = replica` omgår triggere, og det er ikke en vei runtime har)", async () => {
+    const k = key("digest-admin");
+    await insert(k, "reserved", 0, { request_digest: D1 });
+    await expect(admin.query(`UPDATE tool_executions SET request_digest = $2 WHERE tenant_id = $1 AND idempotency_key = $3`, [A, D2, k])).rejects.toThrow(/tool_executions_request_digest_immutable/);
+    expect((await rowOf(k))["request_digest"]).toBe(D1);
+  });
+
+  it("formatkravet (64 små hex-tegn) gjelder også ved en endring i et re-arm", async () => {
+    const k = key("digest-format");
+    await insert(k, "failed", 5);
+    await expect(setDigest(k, "NOT-HEX", "reserved")).rejects.toThrow(/tool_executions_request_digest_format/);
+    expect((await rowOf(k))["status"]).toBe("failed");
   });
 });

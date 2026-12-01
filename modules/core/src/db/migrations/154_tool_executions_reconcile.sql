@@ -19,8 +19,11 @@
 -- 1 time, uavhengig av konfigurasjon - en bug eller TTL=0 kan aldri merke et kall som kan vaere under utfoerelse); en rad forlater `unknown_outcome`/`needs_resolution` kun til `succeeded`/`failed` og kun med en
 -- fullstendig avgjoerelse som stemmer med statusen (`executed` <-> `succeeded`); avgjoerelsesfeltene settes aldri uten en slik overgang; en re-armert rad (`failed` -> `reserved`, retry etter frigjort noekkel) faar
 -- avstemmings- og avgjoerelsesfeltene nullstilt (en ny utfoerelse har ikke vaert avstemt). Alle andre overganger (reserved -> succeeded/failed/unverified, failed -> reserved) er UENDRET (ingen begrensning innfoert).
--- Identitetskolonnene og `request_digest` (153) beskyttes som foer av de kolonnevise UPDATE-rettighetene (011/070): runtime-rollen kan aldri endre dem. Triggeren legger bevisst IKKE til noe nytt for administrator-
--- vedlikehold (reparasjoner og tester som setter opp rader direkte).
+-- Identitetskolonnene (tenant, noekkel, verktoey, handling) beskyttes som foer av de kolonnevise UPDATE-rettighetene (011/070): runtime-rollen kan aldri endre dem. Triggeren legger bevisst IKKE til noe nytt for
+-- administrator-vedlikehold av dem (reparasjoner og tester som setter opp rader direkte).
+-- `request_digest` (153) er unntaket (fiks-runde 1, A-L1): runtime faar en UPDATE-rett paa kolonnen, men triggeren tillater en endring KUN i et re-arm (`failed` -> `reserved`: en NY utfoerelse under samme noekkel binder den nye
+-- foerespoerselen) og aldri til NULL. Uten dette fikk en legacy-rad (NULL-digest, skrevet foer 153 eller mens modusen var `off`) som ble re-armet aldri en digest, og en HELT annen nyttelast under samme noekkel ga siden
+-- `deduplicated: true` selv i `enforce`. Alle andre endringer av digesten (og enhver endring av en ikke-NULL digest utenfor et re-arm) avvises av triggeren, ogsaa for administrator.
 
 -- Retensjon (073): `prune_operational_data` sletter fortsatt kun avsluttede rader (`succeeded`/`failed`) eldre enn 30 dager og aldri `reserved`/`unverified`/`unknown_outcome`/`needs_resolution`. En avgjort rad
 -- blir `succeeded`/`failed` og kan senere ryddes som andre; beviset for avgjoerelsen staar i `audit_events` (append-only). Erasure: tabellen er APPEND_ONLY_EVIDENCE (d395); ingen ny tabell.
@@ -62,8 +65,9 @@ ALTER TABLE tool_executions
     resolution IS NULL OR (resolution = 'executed' AND status = 'succeeded') OR (resolution = 'not_executed' AND status = 'failed')
   );
 
--- Kolonnevise rettigheter (som 011/070): runtime kan skrive KUN disse nye kolonnene (aldri request_digest, aldri identitetskolonnene). Ingen ny DELETE-rettighet.
+-- Kolonnevise rettigheter (som 011/070): runtime kan skrive disse nye kolonnene og `request_digest` (kun ved re-arm: se triggeren under), aldri identitetskolonnene. Ingen ny DELETE-rettighet.
 GRANT UPDATE (status_before_reconcile, reconciled_at, reconcile_basis, resolved_at, resolved_by, resolution) ON tool_executions TO jarvis_app;
+GRANT UPDATE (request_digest) ON tool_executions TO jarvis_app;
 
 -- Koen over rader som ikke er avsluttet (sveip og eierens liste soeker paa tenant + alder blant disse): liten delvis indeks.
 CREATE INDEX tool_executions_open_idx ON tool_executions (tenant_id, executed_at)
@@ -79,6 +83,13 @@ BEGIN
     NEW.resolved_at := NULL;
     NEW.resolved_by := NULL;
     NEW.resolution := NULL;
+  END IF;
+
+  -- request_digest (153): satt ved INSERT; kan kun endres av et re-arm (en ny utfoerelse binder den nye foerespoerselen) og aldri til NULL.
+  IF NEW.request_digest IS DISTINCT FROM OLD.request_digest THEN
+    IF NOT (OLD.status = 'failed' AND NEW.status = 'reserved') OR NEW.request_digest IS NULL THEN
+      RAISE EXCEPTION 'tool_executions_request_digest_immutable' USING ERRCODE = '23514';
+    END IF;
   END IF;
 
   -- Inn i de nye statusene: kun reserved -> unknown_outcome og unverified -> needs_resolution, med gulv paa alder og med avstemmingsfeltene satt.

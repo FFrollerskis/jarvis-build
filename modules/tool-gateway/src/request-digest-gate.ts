@@ -35,6 +35,29 @@ export function assertRequestDigestModeValid(env: Record<string, string | undefi
 export const IDEMPOTENCY_KEY_REUSE_MISMATCH = "idempotency_key_reuse_mismatch";
 export const IDEMPOTENCY_KEY_REQUIRED = "idempotency_key_required";
 export const REQUEST_DIGEST_INVALID_PREFIX = "request_digest_invalid";
+export const IDEMPOTENCY_KEY_INVALID_PREFIX = "idempotency_key_invalid";
+
+/**
+ * WP-T1 fiks-1 (B-F4): ÉN definisjon av en idempotensnøkkel gatewayen kan lagre og eieren kan avgjøre - brukt av gatewayen (`enforce`: avvises; `observe`: revisjonsrad; `off`: ingen sjekk, som main), av eierens avgjørelse (`resolve`) og av ruten.
+ * Før: `resolve` godtok kun 1-300 tegn uten kontrolltegn, mens gatewayen lagret ALT (og eier-rutene tar opptil 4000 tegn): en rad med en 400 tegn lang nøkkel (eller en med linjeskift) sto i køen, men kunne aldri avgjøres.
+ * Regler (alt annet er lovlig - nøkkelen er alltid en BUNDET spørringsparameter, aldri en del av SQL-tekst, og revisjonen bærer kun et kort avtrykk, så kontrolltegn og linjeskift er trygge):
+ *  - ikke tom;
+ *  - ingen NUL (Postgres kan ikke lagre U+0000 i tekst: INSERT kastet en databasefeil midt i kallet, ETTER at godkjenningens nonce var brent);
+ *  - ingen ensomme surrogater (kan ikke representeres i UTF-8: pg-driveren erstatter dem med U+FFFD, så to ulike nøkler kunne falt sammen til samme lagrede nøkkel);
+ *  - høyst `IDEMPOTENCY_KEY_MAX_BYTES` UTF-8-byte. Grensen er målt mot primærnøkkelindeksen (`tool_executions_pkey` på tenant + nøkkel): en B-tre-oppføring tåler ca. 2700 byte, og en lengre nøkkel ga en databasefeil ved INSERT.
+ *    Den er satt under det (med plass til en lang tenant-id) og over alt en reell kaller sender (innholdsavledede nøkler er hasher, øvrige nøkler er korte sammensatte tekster), så ingen lagret rad kan falle utenfor det eieren kan avgjøre.
+ */
+export const IDEMPOTENCY_KEY_MAX_BYTES = 2_500;
+export type IdempotencyKeyProblem = "empty" | "nul" | "lone_surrogate" | "too_long";
+
+/** `null` = nøkkelen er lagrbar og kan avgjøres; ellers en fast kode (aldri nøkkelen selv). */
+export function idempotencyKeyProblem(key: string): IdempotencyKeyProblem | null {
+  if (key.length === 0) return "empty";
+  if (key.includes("\u0000")) return "nul";
+  if (/\p{Cs}/u.test(key)) return "lone_surrogate";
+  if (Buffer.byteLength(key, "utf8") > IDEMPOTENCY_KEY_MAX_BYTES) return "too_long";
+  return null;
+}
 
 export type DigestOutcome = { ok: true; digest: string } | { ok: false; code: string };
 
