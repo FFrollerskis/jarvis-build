@@ -1430,15 +1430,21 @@ export class ToolGateway {
               : [ledgerKey, finalStatus, external.external_id ?? null, JSON.stringify(afterState), finalReason]
           );
           if (updated.rowCount === 0) {
-            lost = true;
-            storedStatus = ((await client.query("SELECT status FROM tool_executions WHERE idempotency_key = $1", [ledgerKey])).rows[0] as { status: string } | undefined)?.status ?? null;
-            await writeAudit(client, request.identity, { ...corr,
-              type: "tool.ledger_finalize_lost", decision: "ALLOW", reason: LEDGER_FINALIZE_LOST,
-              tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class,
-              payload: auditPayload({
-                key_fp: shortFingerprint(ledgerKey), external_id: external.external_id ?? null, final_status: finalStatus, stored_status: storedStatus, outcome_unknown: failure?.timedOut ?? false, reservation_bound: bound
-              })
-            });
+            const stored = (await client.query("SELECT status, external_id FROM tool_executions WHERE idempotency_key = $1", [ledgerKey])).rows[0] as { status: string; external_id: string | null } | undefined;
+            storedStatus = stored?.status ?? null;
+            // Uten binding (avstemmingen AV) kan ingen annen enn kallet selv flytte en `reserved`-rad (ingen sveip, ingen avgjørelsesrute): 0 rader betyr da at FØRSTE forsøk av denne ferdigstillingen allerede ble forpliktet (svaret på COMMIT
+            // nådde oss aldri) og raden har vårt utfall. Det er ikke et tap, og atferden er akkurat main sin (ok-resultat; kun en ny revisjonsrad). Med bindingen på er sjekken streng: en identisk rad kan også være en annen reservasjons utfall.
+            const ownEarlierCommit = !bound && stored !== undefined && stored.status === finalStatus && (stored.external_id ?? null) === (external.external_id ?? null);
+            if (!ownEarlierCommit) {
+              lost = true;
+              await writeAudit(client, request.identity, { ...corr,
+                type: "tool.ledger_finalize_lost", decision: "ALLOW", reason: LEDGER_FINALIZE_LOST,
+                tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class,
+                payload: auditPayload({
+                  key_fp: shortFingerprint(ledgerKey), external_id: external.external_id ?? null, final_status: finalStatus, stored_status: storedStatus, outcome_unknown: failure?.timedOut ?? false, reservation_bound: bound
+                })
+              });
+            }
           }
         }
         if (failure) {

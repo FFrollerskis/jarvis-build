@@ -81,6 +81,8 @@ class Counter implements ToolTransport {
   preflights = 0;
   /** Kjøres ved hver `preflight` (1 = første lesing før reservasjonen, 2 = lesingen etter et re-arm uten validering). */
   preflightHook: ((n: number) => Promise<void>) | undefined;
+  /** Kjøres rett etter at leverandørkallet er gjort (før gatewayen ferdigstiller ledgeren). */
+  afterMutation: (() => void) | undefined;
   async invoke(action: string): Promise<{ external_id?: string; data?: JsonValue }> {
     if (action === "preflight") {
       this.preflights += 1;
@@ -89,6 +91,7 @@ class Counter implements ToolTransport {
     }
     this.mutations += 1;
     if (this.failNext > 0) { this.failNext -= 1; throw new Error("boom_provider"); }
+    this.afterMutation?.();
     return { external_id: `ext-${this.mutations}` };
   }
 }
@@ -452,6 +455,57 @@ describe("D: B-F2 - sen suksess: ærlig status og revisjonsspor (UPDATE traff 0 
     t.gates[0]!.open();
     expect(await pending).toMatchObject({ ok: false });
     expect(await rowOf(key)).toMatchObject({ status: "failed", resolution: "not_executed", external_id: null });
+  });
+
+  for (const binding of [false, true]) {
+    it(`TVETYDIG COMMIT (binding ${binding ? "på" : "av"}): første ferdigstilling forpliktes men svaret går tapt; ${binding ? "med bindingen er andre forsøk STRENGT (en identisk rad kan også være en annen reservasjons utfall): ærlig status og tool.ledger_finalize_lost" : "andre forsøk finner raden ferdigstilt med kallets EGET utfall: ikke et tap, akkurat som main (ok:true, ingen tool.ledger_finalize_lost)"}`, async () => {
+      const t = new Counter();
+      let armed = false;
+      t.afterMutation = () => { armed = true; };
+      // Det første COMMIT etter leverandørkallet (ferdigstillingen) forpliktes i databasen, men kalleren får en feil i stedet for svaret.
+      const ambiguous = {
+        connect: async () => {
+          const client = await app.connect();
+          const original = client.query.bind(client) as (...a: unknown[]) => Promise<unknown>;
+          (client as unknown as { query: unknown }).query = async (...a: unknown[]) => {
+            if (armed && a[0] === "COMMIT") { armed = false; await original("COMMIT"); throw new Error("commit_response_lost"); }
+            return original(...a);
+          };
+          return client;
+        }
+      } as unknown as pg.Pool;
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const g = gateway([def({}, t)], { binding, pool: ambiguous });
+      const key = newKey();
+      const result = await run(g, key, { a: 7 });
+      errors.mockRestore();
+      expect(t.mutations).toBe(1);
+      expect(await rowOf(key)).toMatchObject({ status: "succeeded", external_id: "ext-1" });
+      const lost = await auditOf("tool.ledger_finalize_lost", key);
+      if (binding) {
+        expect(result).toEqual({ ok: false, reason: "postcondition_unverified:ledger_finalize_failed" });
+        expect(lost).toHaveLength(1);
+        expect(lost[0]?.payload).toMatchObject({ final_status: "succeeded", stored_status: "succeeded", external_id: "ext-1", reservation_bound: true });
+      } else {
+        expect(result).toMatchObject({ ok: true, deduplicated: false, external_id: "ext-1" });
+        expect(lost).toEqual([]);
+      }
+    });
+  }
+
+  it("eierens `executed` mens kallet pågår (binding av): raden har samme status men IKKE kallets ekstern id, så en identisk status alene er ikke «eget utfall»: tapet flagges og referansen havner i revisjonen", async () => {
+    const t = new Gated();
+    const g = gateway([def({}, t)], { binding: false });
+    const key = newKey();
+    const pending = run(g, key, { a: 8 });
+    await waitFor(async () => (await rowOf(key))?.status === "reserved" && t.calls === 1);
+    await age(key);
+    await sweepLedgerTenant(app, TENANT, CFG);
+    expect(await resolveLedgerEntry(deps(g), stepped, resolution(key, "executed"))).toMatchObject({ ok: true, to_status: "succeeded" });
+    t.gates[0]!.open();
+    expect(await pending).toEqual({ ok: false, reason: "postcondition_unverified:ledger_finalize_failed" });
+    expect(await rowOf(key)).toMatchObject({ status: "succeeded", external_id: null });
+    expect((await auditOf("tool.ledger_finalize_lost", key))[0]?.payload).toMatchObject({ external_id: "ext-call-1", final_status: "succeeded", stored_status: "succeeded" });
   });
 });
 
