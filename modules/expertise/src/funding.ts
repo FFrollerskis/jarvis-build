@@ -1,6 +1,6 @@
 import { z } from "zod";
-import type { PackScopeRef } from "./pack-schema.ts";
-import { IdSchema, RefSchema, refKind } from "./primitives.ts";
+import { PackScopeRefSchema, type PackScopeRef } from "./pack-schema.ts";
+import { IdSchema, RefSchema, deepFreeze, refKind } from "./primitives.ts";
 
 /**
  * WP-EX0c (K16, X27, T15, D-EX-10, plan kap. 12): FINANSIERINGSVALIDATOR (ren). «Ingen anonym delt kostnad»: hver anskaffelses-/refresh-jobb har en regnskapseier og en finansieringskilde FOER
@@ -13,8 +13,11 @@ import { IdSchema, RefSchema, refKind } from "./primitives.ts";
  *  - Global pakke: billing_scope_type=platform og finansierende enhet = plattformoperatoeren; en Global pakke belastes ALDRI et tenant-selskap, hverken stille eller eksplisitt,
  *  - privat pakke: selskapet pakken er knyttet til betaler; en privat pakke uten selskap har ingen betaler og starter ikke,
  *  - cost_center er alltid paakrevd.
+ *
+ * «Validert» betyr KONSISTENT, ikke AUTORISERT: validatoren sjekker at eier, kilde og fordeling er navngitt og passer pakkens scope (`validated_for`), ikke at sponsoren/medlemmene faktisk har samtykket eller har dekning.
+ * Det verifiserer MC/Authority Plane (EX3 kaller `assertFundingMatches` foer kostnad autoriseres). Et ukjent/ugyldig pakke-scope er `schema_invalid` (aldri en stille godkjenning).
  */
-export const BILLING_SCOPE_TYPES = ["company", "empire", "platform"] as const;
+export const BILLING_SCOPE_TYPES = Object.freeze(["company", "empire", "platform"] as const);
 export type BillingScopeType = (typeof BILLING_SCOPE_TYPES)[number];
 
 export const AllocationSchema = z
@@ -74,6 +77,8 @@ export interface ValidatedFunding {
   readonly allocation: Allocation | null;
   /** De juridiske enhetene som faktisk betaler (sponsor, fordelingens enheter, eller plattformoperatoeren). Sortert og unike. */
   readonly payers: readonly string[];
+  /** Pakke-scopet finansieringen ble validert FOR (frosset kopi). En finansiering for selskap A sin pakke er ikke gyldig for en annen pakke: se `assertFundingMatches`. */
+  readonly validated_for: Readonly<PackScopeRef>;
 }
 
 export type FundingDecision = { allowed: true; issues: []; funding: ValidatedFunding } | { allowed: false; issues: FundingIssue[]; funding: null };
@@ -90,16 +95,29 @@ export function requireValidatedFunding(value: unknown): ValidatedFunding {
   return value;
 }
 
+/**
+ * Krever at finansieringen er utstedt av `evaluateJobFunding` OG at den ble validert for NETTOPP dette pakke-scopet (art + alle referanser). Kaster `Error("funding_not_validated")` /
+ * `Error("funding_scope_mismatch")`. Den som starter jobben (EX3) kaller denne med jobbens egen pakke foer Authority Plane faar kostnaden.
+ */
+export function assertFundingMatches(funding: unknown, packScope: PackScopeRef): ValidatedFunding {
+  const f = requireValidatedFunding(funding);
+  const want = PackScopeRefSchema.safeParse(packScope);
+  const have = f.validated_for;
+  if (!want.success || have.kind !== want.data.kind || have.owner_ref !== want.data.owner_ref || have.company_ref !== want.data.company_ref || have.access_ref !== want.data.access_ref) throw new Error("funding_scope_mismatch");
+  return f;
+}
+
 const issue = (code: FundingIssueCode, path: string, detail: string): FundingIssue => ({ code, path, detail });
 
-function seal(f: FundingInput, payers: string[]): ValidatedFunding {
-  const out = Object.freeze({
+function seal(f: FundingInput, payers: string[], scope: PackScopeRef): ValidatedFunding {
+  const out = deepFreeze({
     billing_scope_type: f.billing_scope_type,
     billing_scope_id: f.billing_scope_id,
     funding_legal_entity_id: f.funding_legal_entity_id,
     cost_center: f.cost_center,
-    allocation: f.allocation === null ? null : Object.freeze({ ...f.allocation, shares: Object.freeze([...f.allocation.shares].sort((a, b) => (a.legal_entity_ref < b.legal_entity_ref ? -1 : 1))) }),
-    payers: Object.freeze([...new Set(payers)].sort())
+    allocation: f.allocation === null ? null : { policy_ref: f.allocation.policy_ref, approved_by_ref: f.allocation.approved_by_ref, shares: [...f.allocation.shares].sort((a, b) => (a.legal_entity_ref < b.legal_entity_ref ? -1 : 1)).map((s) => ({ legal_entity_ref: s.legal_entity_ref, basis_points: s.basis_points })) },
+    payers: [...new Set(payers)].sort(),
+    validated_for: { kind: scope.kind, owner_ref: scope.owner_ref, company_ref: scope.company_ref, access_ref: scope.access_ref }
   }) as unknown as ValidatedFunding;
   issued.add(out);
   return out;
@@ -109,7 +127,11 @@ function seal(f: FundingInput, payers: string[]): ValidatedFunding {
  * Vurderer finansieringen for en jobb som skal produsere/oppdatere en pakke med `packScope`. Manglende finansiering (null/undefined) er `funding_missing`: jobben starter ikke. Alle funn rapporteres.
  * Kalles FOER Authority Plane: bare en `allowed`-beslutning gir en `ValidatedFunding`.
  */
-export function evaluateJobFunding(input: unknown, packScope: PackScopeRef): FundingDecision {
+export function evaluateJobFunding(input: unknown, rawPackScope: PackScopeRef): FundingDecision {
+  // Pakke-scopet er typet, men valideres likevel: en ukjent art (`tenant`) ville ellers ikke gitt noen scope-feil i switchen under (fail-open).
+  const scopeParsed = PackScopeRefSchema.safeParse(rawPackScope);
+  if (!scopeParsed.success) return { allowed: false, issues: [issue("schema_invalid", "pack_scope", "invalid_pack_scope")], funding: null };
+  const packScope = scopeParsed.data;
   if (input === null || input === undefined) return { allowed: false, issues: [issue("funding_missing", "", "no_billing_scope_and_funding_owner")], funding: null };
   const parsed = FundingInputSchema.safeParse(input);
   if (!parsed.success) return { allowed: false, issues: parsed.error.issues.map((i) => issue("schema_invalid", i.path.join("."), i.message)), funding: null };
@@ -179,7 +201,7 @@ export function evaluateJobFunding(input: unknown, packScope: PackScopeRef): Fun
   }
 
   if (issues.length > 0) return { allowed: false, issues, funding: null };
-  return { allowed: true, issues: [], funding: seal(f, payers) };
+  return { allowed: true, issues: [], funding: seal(f, payers, packScope) };
 }
 
 const refForeign = (ref: string): boolean => refKind(ref) !== "company";

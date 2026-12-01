@@ -2,7 +2,7 @@ import { DataSensitivitySchema } from "@jarvis/contracts";
 import { z } from "zod";
 import { canonicalJson, sha256Hex } from "./canonical.ts";
 import { PackScopeRefSchema } from "./pack-schema.ts";
-import { RefSchema, VersionIdSchema, isoToMs } from "./primitives.ts";
+import { RefSchema, VersionIdSchema, assertValidNow, isoToMs } from "./primitives.ts";
 
 /**
  * WP-EX0c (K15, X31, D-EX-04, plan kap. 13): CACHE-NOEKKELREGLER. Noekkelen er identiteten til en cachet ekspertskive: ekspertversjon + sensitivitet + scope + org/legal_entity (+ skive-id og om skiven er
@@ -18,6 +18,9 @@ export const CACHE_KEY_DOMAIN = `jarvis.expertise.cache-key/v1\n`;
 export const CACHE_KEY_PATTERN = /^exck1_[a-f0-9]{64}$/;
 
 export const SLICE_PATTERN = /^[a-z0-9][a-z0-9_.:-]{0,119}$/;
+
+/** Lengste levetid (sekunder) en cache-oppfoering kan ha: ett aar. En lengre/ubegrenset TTL ville gjort en oppfoering til et evig treff (B-L2). */
+export const MAX_CACHE_TTL_SECONDS = 365 * 86_400;
 
 export const OrgIdentitySchema = z.object({ company_ref: RefSchema.nullable(), empire_ref: RefSchema.nullable(), user_ref: RefSchema.nullable() }).strict();
 export type OrgIdentity = z.infer<typeof OrgIdentitySchema>;
@@ -85,18 +88,28 @@ export type CacheLookup<V> = { hit: true; entry: CacheEntry<V> } | { hit: false;
 
 /**
  * Oppslag med reglene: (1) ugyldige deler -> aldri treff, (2) RECALLED versjon -> aldri treff (foer noe oppslag), (3) ingen oppfoering -> miss, (4) oppfoeringens deler maa vaere
- * identiske med de forespurte, (5) TTL (`stored_at + ttl <= now` er utloept; ugyldig dato/TTL regnes som utloept = fail-closed).
+ * identiske med de forespurte, (5) TTL (`stored_at + ttl <= now` er utloept; ugyldig dato/TTL regnes som ugyldig oppfoering = fail-closed).
+ * Ugyldig `now` kaster `RangeError("invalid_now")` (en utloept oppfoering ville ellers gitt treff). En oppfoering lagret I FREMTIDEN (`stored_at > now`) eller med en TTL over
+ * `MAX_CACHE_TTL_SECONDS` er `invalid_entry` (aldri et evig treff).
  */
 export function resolveCacheHit<V>(store: ReadonlyMap<string, CacheEntry<V>>, input: unknown, ctx: { now: Date; recalled_version_ids: ReadonlySet<string> }): CacheLookup<V> {
+  const nowMs = assertValidNow(ctx.now);
   const built = buildExpertCacheKey(input);
   if (!built.ok) return { hit: false, reason: "invalid_key_parts" };
   if (ctx.recalled_version_ids.has(built.parts.version_id)) return { hit: false, reason: "version_recalled" };
   const entry = store.get(built.key);
   if (entry === undefined) return { hit: false, reason: "miss" };
-  if (entry.key !== built.key || canonicalJson(entry.parts) !== canonicalJson(built.parts)) return { hit: false, reason: "key_mismatch" };
-  const stored = isoToMs(entry.stored_at);
-  if (stored === null || !Number.isFinite(entry.ttl_seconds) || entry.ttl_seconds <= 0) return { hit: false, reason: "invalid_entry" };
-  if (stored + entry.ttl_seconds * 1000 <= ctx.now.getTime()) return { hit: false, reason: "expired" };
+  let sameParts = false;
+  try {
+    sameParts = entry.key === built.key && canonicalJson(entry.parts) === canonicalJson(built.parts);
+  } catch {
+    // En oppfoering hvis deler ikke lar seg gjoere kanonisk (sykel, ugyldig verdi) er en oedelagt oppfoering.
+    sameParts = false;
+  }
+  if (!sameParts) return { hit: false, reason: "key_mismatch" };
+  const stored = typeof entry.stored_at === "string" ? isoToMs(entry.stored_at) : null;
+  if (stored === null || stored > nowMs || !Number.isFinite(entry.ttl_seconds) || entry.ttl_seconds <= 0 || entry.ttl_seconds > MAX_CACHE_TTL_SECONDS) return { hit: false, reason: "invalid_entry" };
+  if (stored + entry.ttl_seconds * 1000 <= nowMs) return { hit: false, reason: "expired" };
   return { hit: true, entry };
 }
 

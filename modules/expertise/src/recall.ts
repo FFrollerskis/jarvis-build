@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { sha256Hex } from "./canonical.ts";
+import { canonicalJson, sha256Hex } from "./canonical.ts";
 import type { CacheEntry } from "./cache-key.ts";
 import { RISK_CLASSES, type ExpertRisk } from "./pack-schema.ts";
-import { IdSchema, IsoDateTimeSchema, RefSchema, VersionIdSchema, isoToMs } from "./primitives.ts";
+import { IdSchema, IsoDateTimeSchema, RefSchema, VersionIdSchema, assertValidNow, deepFreeze, isoToMs } from "./primitives.ts";
 
 /**
  * WP-EX0c (K13, X51, D-EX-12, plan kap. 17): RECALL-PLANLEGGER. `planRecall(...)` er en REN funksjon som gir en liste handlinger som data - selve utfoerelsen (merke recalled i registeret,
@@ -14,11 +14,15 @@ import { IdSchema, IsoDateTimeSchema, RefSchema, VersionIdSchema, isoToMs } from
  *   5. krev en KORRIGERT kandidatversjon (den recallede versjonen muteres aldri paa stedet),
  *   6. lukking krever evidens for impact-review, erstatning/tilbakerulling og varsler (`evaluateRecallClosure`).
  * IDEMPOTENT: samme input gir samme plan; hver handling har en stabil idempotensnoekkel, saa en gjentatt utfoerelse er uten virkning.
+ *
+ * Planleggeren feiler LUKKET paa daarlig input (fiks-runde 1, B-M5): ugyldig `now` kaster `RangeError("invalid_now")`; et `recalled_at` som ikke lar seg tolke (eller ligger etter `now`) gir advarselen
+ * `invalid_recalled_at` og ALLE hendelser regnes som etter recall (aldri en stille tilbakefalling til `now`, som ville skjult `used_after_recall`); to ULIKE hendelser med samme `event_id` er ugyldige innslag
+ * (aldri «foerste vinner»: en godartet `output` kan ikke skjule en bindende klasse D-hendelse); lukking med tom bruksliste krever eksplisitt bekreftelse (`ledger_confirmed_empty`).
  */
-export const RECALL_REASONS = ["security_incident", "factual_defect", "rights_breach", "scope_contamination", "invalid_anchor", "poisoned_source"] as const;
+export const RECALL_REASONS = Object.freeze(["security_incident", "factual_defect", "rights_breach", "scope_contamination", "invalid_anchor", "poisoned_source"] as const);
 export type RecallReason = (typeof RECALL_REASONS)[number];
 
-export const USAGE_KINDS = ["output", "recommendation", "decision", "tool_action"] as const;
+export const USAGE_KINDS = Object.freeze(["output", "recommendation", "decision", "tool_action"] as const);
 export type UsageKind = (typeof USAGE_KINDS)[number];
 
 /** Et innslag i bruksregisteret (`expert_usage_events`, hentet fra audit): hvilken versjon ble referert i hvilken beslutning/handling. */
@@ -103,18 +107,19 @@ export interface RecallPlan {
   impacted: ImpactRow[];
   /** Innslag i bruksregisteret som ikke var gyldige: maa vurderes manuelt (aldri stille). */
   invalid_events: Array<{ index: number; issues: string[] }>;
-  warnings: Array<"usage_ledger_empty" | "invalid_usage_events" | "no_caches_listed">;
+  warnings: Array<"usage_ledger_empty" | "invalid_usage_events" | "no_caches_listed" | "invalid_recalled_at">;
+  /** EN KOPI per plan (aldri den delte konstanten): en kaller som endrer den paavirker ingen annen plan. */
   closure_requirements: readonly ClosureRequirement[];
 }
 
-const RISK_WEIGHT: Readonly<Record<ExpertRisk, number>> = { low: 1, medium: 3, high: 9 };
-const KIND_WEIGHT: Readonly<Record<UsageKind, number>> = { output: 1, recommendation: 2, decision: 4, tool_action: 5 };
-const CLASS_WEIGHT: Readonly<Record<"A" | "B" | "C" | "D", number>> = { A: 1, B: 2, C: 4, D: 8 };
+const RISK_WEIGHT: Readonly<Record<ExpertRisk, number>> = deepFreeze({ low: 1, medium: 3, high: 9 });
+const KIND_WEIGHT: Readonly<Record<UsageKind, number>> = deepFreeze({ output: 1, recommendation: 2, decision: 4, tool_action: 5 });
+const CLASS_WEIGHT: Readonly<Record<"A" | "B" | "C" | "D", number>> = deepFreeze({ A: 1, B: 2, C: 4, D: 8 });
 const BINDING_FACTOR = 2;
 const AFTER_RECALL_FACTOR = 4;
-const PRIORITY_RANK: Readonly<Record<ImpactPriority, number>> = { critical: 0, high: 1, normal: 2 };
+const PRIORITY_RANK: Readonly<Record<ImpactPriority, number>> = deepFreeze({ critical: 0, high: 1, normal: 2 });
 
-export const CLOSURE_REQUIREMENTS: readonly ClosureRequirement[] = ["impact_review_evidenced", "replacement_or_rollback_evidenced", "notifications_evidenced"];
+export const CLOSURE_REQUIREMENTS: readonly ClosureRequirement[] = deepFreeze(["impact_review_evidenced", "replacement_or_rollback_evidenced", "notifications_evidenced"] as const);
 
 const key = (version_id: string, kind: string, target: string): string => sha256Hex(`jarvis.expertise.recall/v1\n${version_id}\n${kind}\n${target}`).slice(0, 32);
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -137,7 +142,18 @@ function classify(event: UsageEvent, usedAfterRecall: boolean): { priority: Impa
 }
 
 export function planRecall(target: RecallTarget, reason: RecallReason, usageLedger: readonly unknown[], caches: readonly CacheRefLike[], derived: readonly DerivedArtifactRef[], ctx: { now: Date }): RecallPlan {
-  const recalledAtMs = target.recalled_at === null ? ctx.now.getTime() : (isoToMs(target.recalled_at) ?? ctx.now.getTime());
+  const nowMs = assertValidNow(ctx.now);
+  // `recalled_at` er grensen mellom «foer» og «etter» recall. Null = recallen skjer naa. En verdi som ikke lar seg tolke eller ligger etter `now` er UGYLDIG: da regnes ALLE hendelser som etter recall
+  // (kritiske), og planen advarer. Aldri en stille tilbakefalling til `now`: den ville fjernet `used_after_recall` fra hver eneste hendelse.
+  let recalledAtMs = nowMs;
+  let invalidRecalledAt = false;
+  if (target.recalled_at !== null) {
+    const parsedAt = typeof target.recalled_at === "string" ? isoToMs(target.recalled_at) : null;
+    if (parsedAt === null || parsedAt > nowMs) {
+      invalidRecalledAt = true;
+      recalledAtMs = Number.NEGATIVE_INFINITY;
+    } else recalledAtMs = parsedAt;
+  }
   const actions: RecallAction[] = [];
 
   // 1. Merk og blokker foerst - ingenting annet skal vaere mulig foer ruting/lasting er stengt.
@@ -156,17 +172,30 @@ export function planRecall(target: RecallTarget, reason: RecallReason, usageLedg
 
   // 3. Konsekvenser fra bruksregisteret: kun hendelser som refererte NETTOPP denne versjonen; ugyldige innslag meldes (aldri stille).
   const invalid: RecallPlan["invalid_events"] = [];
-  const events = new Map<string, UsageEvent>();
+  const valid: Array<{ index: number; e: UsageEvent }> = [];
   usageLedger.forEach((raw, index) => {
     const parsed = UsageEventSchema.safeParse(raw);
     if (!parsed.success) {
       invalid.push({ index, issues: parsed.error.issues.map((i) => `${i.path.join(".")}:${i.message}`) });
       return;
     }
-    const e = parsed.data;
-    if (e.version_id !== target.version_id || e.expert_id !== target.expert_id) return;
-    if (!events.has(e.event_id)) events.set(e.event_id, e);
+    valid.push({ index, e: parsed.data });
   });
+  // Samme `event_id`: identiske kopier (en gjentatt rad) er en og samme hendelse. ULIKE hendelser med samme id er tvetydige og velges det aldri mellom (da kunne en godartet `output` skjule en bindende klasse D-hendelse):
+  // ALLE hendelsene i gruppen meldes som ugyldige innslag naar minst en av dem gjelder denne versjonen.
+  const isTargetEvent = (e: UsageEvent): boolean => e.version_id === target.version_id && e.expert_id === target.expert_id;
+  const groups = new Map<string, Array<{ index: number; e: UsageEvent }>>();
+  for (const v of valid) groups.set(v.e.event_id, [...(groups.get(v.e.event_id) ?? []), v]);
+  const events = new Map<string, UsageEvent>();
+  for (const [eventId, group] of groups) {
+    if (!group.some((g) => isTargetEvent(g.e))) continue;
+    if (new Set(group.map((g) => canonicalJson(g.e))).size > 1) {
+      for (const g of group) invalid.push({ index: g.index, issues: [`conflicting_duplicate_event_id:${eventId}`] });
+      continue;
+    }
+    events.set(eventId, group[0]!.e);
+  }
+  invalid.sort((a, b) => a.index - b.index);
   const rows = [...events.values()].map((e) => {
     const at = isoToMs(e.at);
     const usedAfter = at !== null && at > recalledAtMs;
@@ -200,7 +229,8 @@ export function planRecall(target: RecallTarget, reason: RecallReason, usageLedg
   if (usageLedger.length === 0) warnings.push("usage_ledger_empty");
   if (invalid.length > 0) warnings.push("invalid_usage_events");
   if (caches.length === 0) warnings.push("no_caches_listed");
-  return { expert_id: target.expert_id, version_id: target.version_id, reason, audit_query: { expert_id: target.expert_id, version_id: target.version_id }, actions, impacted, invalid_events: invalid, warnings, closure_requirements: CLOSURE_REQUIREMENTS };
+  if (invalidRecalledAt) warnings.push("invalid_recalled_at");
+  return { expert_id: target.expert_id, version_id: target.version_id, reason, audit_query: { expert_id: target.expert_id, version_id: target.version_id }, actions, impacted, invalid_events: invalid, warnings, closure_requirements: [...CLOSURE_REQUIREMENTS] };
 }
 
 export interface RecallEvidence {
@@ -210,6 +240,11 @@ export interface RecallEvidence {
   replacement_or_rollback_evidenced: boolean;
   /** company_ref-er (null = uten selskap) der varsel er levert og dokumentert. */
   notified_company_refs: ReadonlyArray<string | null>;
+  /**
+   * Er det BEKREFTET (av et menneske/en revisjon, ikke antatt) at bruksregisteret virkelig er tomt? Kreves naar planen advarer `usage_ledger_empty`: en tom liste kan like gjerne vaere en feilet
+   * henting som en versjon uten bruk, og en recall lukkes aldri paa en antakelse.
+   */
+  ledger_confirmed_empty?: boolean;
 }
 
 export interface ClosureEvaluation {
@@ -228,5 +263,7 @@ export function evaluateRecallClosure(plan: RecallPlan, evidence: RecallEvidence
   for (const a of plan.actions) if (a.kind === "notify_owner" && !notified.has(a.company_ref)) missing.push({ requirement: "notifications_evidenced", detail: a.company_ref ?? "unscoped" });
   // Ugyldige innslag i bruksregisteret maa vaere vurdert foer lukking.
   for (const i of plan.invalid_events) missing.push({ requirement: "impact_review_evidenced", detail: `invalid_event:${i.index}` });
+  // Et tomt bruksregister maa vaere BEKREFTET tomt (ikke en feilet henting) foer recallen kan lukkes.
+  if (plan.warnings.includes("usage_ledger_empty") && evidence.ledger_confirmed_empty !== true) missing.push({ requirement: "impact_review_evidenced", detail: "usage_ledger_empty_not_confirmed" });
   return { can_close: missing.length === 0, missing };
 }

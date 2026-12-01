@@ -80,6 +80,27 @@ export function assertValidNow(now: Date): number {
   return ms;
 }
 
+/**
+ * Fryser en verdi DYPT (alle nestede vanlige objekter og lister; funksjoner, Map/Set og zod-skjema beroeres ikke). Brukes paa ALLE eksporterte tabeller/lister/regelsett (A-M5/B-M6): en
+ * saerskilt «sikkerhetskonstant» som `INTERNAL_EVIDENCE_CLASSES` eller `REJECTION_PRIORITY` kan ellers tommes av en importoer i samme prosess og dermed slaa av en regel i en port.
+ * Sykel-sikker; returnerer samme verdi.
+ */
+export function deepFreeze<T>(value: T): T {
+  const seen = new Set<object>();
+  const walk = (v: unknown): void => {
+    if (v === null || typeof v !== "object" || seen.has(v)) return;
+    if (v instanceof Map || v instanceof Set || v instanceof RegExp || v instanceof Date) return;
+    seen.add(v);
+    Object.freeze(v);
+    for (const key of Reflect.ownKeys(v)) {
+      const d = Object.getOwnPropertyDescriptor(v, key);
+      if (d !== undefined && "value" in d) walk(d.value);
+    }
+  };
+  walk(value);
+  return value;
+}
+
 /** Sorterer og fjerner duplikater (UTF-16-kodeenhetsrekkefoelge, samme som kanonisk JSON). Brukes for mengde-felt slik at to likeverdige pakker gir samme ID. */
 export function sortedUnique<T extends string>(values: readonly T[]): T[] {
   return [...new Set(values)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));

@@ -1,5 +1,6 @@
+import { z } from "zod";
 import type { ExpertRisk } from "./pack-schema.ts";
-import { isoToMs } from "./primitives.ts";
+import { assertValidNow, deepFreeze, isoToMs } from "./primitives.ts";
 
 /**
  * WP-EX0c (K12, X45/X46, D-EX-14, plan kap. 16): freshness-TILSTANDSMASKIN og bruks-policy. Dette er KUN tilstand og policy (rene funksjoner) - IKKE en monitor: selve overvaakingen eies av
@@ -10,11 +11,14 @@ import { isoToMs } from "./primitives.ts";
  *   unknown         freshness er ikke verifisert: degradert, IKKE likestilt med fersk.
  *   monitor_failed  monitor/sjekk feilet: synlig degradert tilstand + hendelsessignal.
  *   recalled        versjonen er deaktivert: ingen ruting/bruk (kun revisjon/forensikk). Terminal.
+ *
+ * Alle porter her er LUKKEDE mot ugyldig input (fiks-runde 1, B-M3): ugyldig `now` kaster `RangeError("invalid_now")`, et snapshot som ikke har riktig form (manglende/feil `recalled`, `window_days`
+ * utenfor 1..3650 ...) er `unknown` (aldri «ikke recalled»/fersk), en ukjent hendelse/tilstand er en ugyldig overgang/blokkert, og en ukjent risikoklasse behandles som hoeyeste risiko.
  */
-export const FRESHNESS_STATES = ["fresh", "stale", "unknown", "monitor_failed", "recalled"] as const;
+export const FRESHNESS_STATES = Object.freeze(["fresh", "stale", "unknown", "monitor_failed", "recalled"] as const);
 export type FreshnessState = (typeof FRESHNESS_STATES)[number];
 
-export const FRESHNESS_EVENTS = ["verified", "window_exceeded", "source_changed", "monitor_failed", "monitor_recovered", "recall"] as const;
+export const FRESHNESS_EVENTS = Object.freeze(["verified", "window_exceeded", "source_changed", "monitor_failed", "monitor_recovered", "recall"] as const);
 export type FreshnessEvent = (typeof FRESHNESS_EVENTS)[number];
 
 /**
@@ -23,22 +27,32 @@ export type FreshnessEvent = (typeof FRESHNESS_EVENTS)[number];
  *  - `monitor_recovered` gjenoppretter IKKE freshness: fra monitor_failed gaar vi til `unknown` (freshness maa verifiseres paa nytt - D-EX-14), ellers er hendelsen uten virkning,
  *  - `window_exceeded`/`source_changed` fjerner aldri et monitor_failed-signal (hendelsen maa forbli synlig), og endrer ikke `unknown` med mindre en kilde er endret (da stale),
  *  - `recalled` er terminal: ingenting annet enn en idempotent ny `recall` er gyldig (en korrigert versjon er en NY versjon).
+ * Tabellen er dypt frosset (en importoer kan ikke gjenopplive en recalled versjon ved aa endre den).
  */
-export const FRESHNESS_TRANSITIONS: Readonly<Record<FreshnessState, Readonly<Record<FreshnessEvent, FreshnessState | null>>>> = {
+export const FRESHNESS_TRANSITIONS: Readonly<Record<FreshnessState, Readonly<Record<FreshnessEvent, FreshnessState | null>>>> = deepFreeze({
   fresh: { verified: "fresh", window_exceeded: "stale", source_changed: "stale", monitor_failed: "monitor_failed", monitor_recovered: "fresh", recall: "recalled" },
   stale: { verified: "fresh", window_exceeded: "stale", source_changed: "stale", monitor_failed: "monitor_failed", monitor_recovered: "stale", recall: "recalled" },
   unknown: { verified: "fresh", window_exceeded: "unknown", source_changed: "stale", monitor_failed: "monitor_failed", monitor_recovered: "unknown", recall: "recalled" },
   monitor_failed: { verified: "fresh", window_exceeded: "monitor_failed", source_changed: "monitor_failed", monitor_failed: "monitor_failed", monitor_recovered: "unknown", recall: "recalled" },
   recalled: { verified: null, window_exceeded: null, source_changed: null, monitor_failed: null, monitor_recovered: null, recall: "recalled" }
-};
+} as const);
 
 /** Startstate for en nyregistrert versjon: freshness er IKKE verifisert foer EV-10 har bekreftet den (aldri «fersk» ved opprettelse). */
 export const INITIAL_FRESHNESS_STATE: FreshnessState = "unknown";
 
 export type TransitionResult = { ok: true; state: FreshnessState } | { ok: false; code: "invalid_transition"; from: FreshnessState; event: FreshnessEvent };
 
+const isFreshnessState = (value: unknown): value is FreshnessState => typeof value === "string" && Object.hasOwn(FRESHNESS_TRANSITIONS, value);
+
+/**
+ * Overgang for en hendelse. En ukjent tilstand eller hendelse (ogsaa prototypenavn som `constructor`/`toString`, som en vanlig oppslagstabell ville svart paa) er en UGYLDIG overgang
+ * (`ok: false`): aldri en vellykket overgang til «noe», og aldri en vei ut av den terminale `recalled`.
+ */
 export function transitionFreshness(state: FreshnessState, event: FreshnessEvent): TransitionResult {
-  const next = FRESHNESS_TRANSITIONS[state][event];
+  if (!isFreshnessState(state)) return { ok: false, code: "invalid_transition", from: state, event };
+  const row = FRESHNESS_TRANSITIONS[state];
+  if (typeof event !== "string" || !Object.hasOwn(row, event)) return { ok: false, code: "invalid_transition", from: state, event };
+  const next = row[event];
   return next === null ? { ok: false, code: "invalid_transition", from: state, event } : { ok: true, state: next };
 }
 
@@ -47,7 +61,7 @@ export interface FreshnessSnapshot {
   recalled: boolean;
   /** Siste vellykkede verifisering (ISO dato-tid), eller null (aldri verifisert). */
   last_verified_at: string | null;
-  /** Domenets policyvindu i dager (fra pakkens manifest). */
+  /** Domenets policyvindu i dager (fra pakkens manifest). 1..3650: en ubegrenset verdi ville gjort enhver gammel verifisering «fersk». */
   window_days: number;
   /** Siste monitorkjoering feilet / avhengigheten var utilgjengelig. */
   monitor_failed: boolean;
@@ -55,31 +69,63 @@ export interface FreshnessSnapshot {
   source_changed_since_verified: boolean;
 }
 
-const DAY_MS = 86_400_000;
+/** Storste gyldige freshness-vindu (dager); samme tak som pakkens `freshness_window_days`. */
+export const MAX_FRESHNESS_WINDOW_DAYS = 3650;
 
 /**
- * Utleder tilstanden fra et grunnlag og `now` (ingen klokke). Fail-closed: manglende, ugyldig eller FRAM-I-TID-datert verifisering er `unknown` (en dato vi ikke kan stole paa beviser ikke at innholdet er fersk).
+ * Runtime-skjema for et snapshot (alle felt paakrevd, ingen ukjente). `last_verified_at` er bevisst en vilkaarlig tekst: en ugyldig/framtidsdatert dato er tilstanden `unknown`
+ * (K12), ikke en avvist rad. Manglende `recalled` betyr IKKE «ikke recalled»: snapshotet er da ugyldig og tolkes som `unknown`.
+ */
+export const FreshnessSnapshotSchema = z
+  .object({
+    recalled: z.boolean(),
+    last_verified_at: z.string().max(64).nullable(),
+    window_days: z.number().min(1).max(MAX_FRESHNESS_WINDOW_DAYS),
+    monitor_failed: z.boolean(),
+    source_changed_since_verified: z.boolean()
+  })
+  .strict();
+
+const DAY_MS = 86_400_000;
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Utleder tilstanden fra et grunnlag og `now` (ingen klokke). Fail-closed: manglende, ugyldig eller FRAM-I-TID-datert verifisering er `unknown` (en dato vi ikke kan stole paa beviser ikke at innholdet er fersk),
+ * og det samme gjelder et snapshot med feil form (manglende `recalled`, `window_days` utenfor 1..3650 ...). Et ugyldig snapshot som SELV sier `recalled`/`monitor_failed` beholder det signalet.
  * Rekkefoelge: recalled > monitor_failed > unknown > stale (endret kilde, vindu overskredet) > fresh. Vinduet er inklusivt: nøyaktig `window_days` etter verifisering er fortsatt fersk.
+ * Ugyldig `now` kaster `RangeError("invalid_now")` (NaN er false i hver sammenligning og ville gjort en ti aar gammel verifisering «fersk»).
  */
 export function evaluateFreshness(snapshot: FreshnessSnapshot, now: Date): FreshnessState {
-  if (snapshot.recalled) return "recalled";
-  if (snapshot.monitor_failed) return "monitor_failed";
-  if (snapshot.last_verified_at === null) return "unknown";
-  const verified = isoToMs(snapshot.last_verified_at);
-  if (verified === null || verified > now.getTime()) return "unknown";
-  if (!Number.isFinite(snapshot.window_days) || snapshot.window_days <= 0) return "unknown";
-  if (snapshot.source_changed_since_verified) return "stale";
-  return now.getTime() - verified > snapshot.window_days * DAY_MS ? "stale" : "fresh";
+  const nowMs = assertValidNow(now);
+  const parsed = FreshnessSnapshotSchema.safeParse(snapshot);
+  if (!parsed.success) {
+    const raw: unknown = snapshot;
+    if (isRecord(raw) && raw["recalled"] === true) return "recalled";
+    if (isRecord(raw) && raw["monitor_failed"] === true) return "monitor_failed";
+    return "unknown";
+  }
+  const s = parsed.data;
+  if (s.recalled) return "recalled";
+  if (s.monitor_failed) return "monitor_failed";
+  if (s.last_verified_at === null) return "unknown";
+  const verified = isoToMs(s.last_verified_at);
+  if (verified === null || verified > nowMs) return "unknown";
+  if (s.source_changed_since_verified) return "stale";
+  return nowMs - verified > s.window_days * DAY_MS ? "stale" : "fresh";
 }
 
 /** Konfidens-multiplikator per tilstand (metrikk-utledet konfidens ganges med denne; aldri modellens selvtillit). `fresh` = 1; alt annet er < 1; `recalled` = 0. */
-export const CONFIDENCE_MULTIPLIER: Readonly<Record<FreshnessState, number>> = { fresh: 1, stale: 0.75, unknown: 0.5, monitor_failed: 0.5, recalled: 0 };
+export const CONFIDENCE_MULTIPLIER: Readonly<Record<FreshnessState, number>> = deepFreeze({ fresh: 1, stale: 0.75, unknown: 0.5, monitor_failed: 0.5, recalled: 0 });
 
 export type FreshnessWarning = "stale" | "unknown" | "monitor_failed";
-export type FreshnessBlockReason = "recalled" | "high_risk_not_fresh";
+export type FreshnessBlockReason = "recalled" | "high_risk_not_fresh" | "invalid_state";
 
 export interface FreshnessUsePolicy {
-  /** Kan versjonen brukes i det hele tatt for denne risikoen? */
+  /**
+   * Kan versjonen brukes i det hele tatt for denne risikoen? Dette er IKKE en tillatelse til noe annet enn aa lese kunnskapen: scope, rettigheter og verktoytillatelser avgjoeres av MC/Policy Gateway
+   * hver gang (feltet heter `allowed` av historiske grunner; les det som «ikke blokkert av freshness»).
+   */
   allowed: boolean;
   /** Brukes med svekket konfidens (maa vises synlig). */
   degraded: boolean;
@@ -95,12 +141,13 @@ export interface FreshnessUsePolicy {
 
 /**
  * D-EX-14: stale/unknown/monitor_failed er svekket konfidens (synlig); HOEYRISIKO feiler lukket. Lavere risiko fortsetter kun med synlig svekket konfidens og dato/freshness-status.
- * `recalled` er blokkert for alle risikoklasser.
+ * `recalled` er blokkert for alle risikoklasser. En ukjent tilstand er blokkert (`invalid_state`), og en ukjent risikoklasse behandles som `high` (aldri som lav).
  */
 export function freshnessUsePolicy(state: FreshnessState, risk: ExpertRisk): FreshnessUsePolicy {
+  if (!isFreshnessState(state)) return { allowed: false, degraded: false, confidence_multiplier: 0, visible_warning: null, incident_signal: false, refresh_candidate: false, block_reason: "invalid_state" };
   if (state === "recalled") return { allowed: false, degraded: false, confidence_multiplier: 0, visible_warning: null, incident_signal: false, refresh_candidate: false, block_reason: "recalled" };
   if (state === "fresh") return { allowed: true, degraded: false, confidence_multiplier: 1, visible_warning: null, incident_signal: false, refresh_candidate: false, block_reason: null };
-  const blocked = risk === "high";
+  const blocked = risk !== "low" && risk !== "medium";
   return {
     allowed: !blocked,
     degraded: !blocked,
@@ -121,10 +168,14 @@ export interface FreshnessAssessment {
   policy: FreshnessUsePolicy;
 }
 
-/** Tilstand + policy + datoen som skal vises (for synlig degradert konfidens). */
+/** Tilstand + policy + datoen som skal vises (for synlig degradert konfidens). Et snapshot med feil form gir `unknown` med `window_days: 0` og ingen verifiseringsdato. */
 export function assessFreshness(snapshot: FreshnessSnapshot, now: Date, risk: ExpertRisk): FreshnessAssessment {
+  const nowMs = assertValidNow(now);
   const state = evaluateFreshness(snapshot, now);
-  const verified = snapshot.last_verified_at === null ? null : isoToMs(snapshot.last_verified_at);
-  const age = verified === null || verified > now.getTime() ? null : Math.floor((now.getTime() - verified) / DAY_MS);
-  return { state, last_verified_at: snapshot.last_verified_at, age_days: age, window_days: snapshot.window_days, policy: freshnessUsePolicy(state, risk) };
+  const parsed = FreshnessSnapshotSchema.safeParse(snapshot);
+  if (!parsed.success) return { state, last_verified_at: null, age_days: null, window_days: 0, policy: freshnessUsePolicy(state, risk) };
+  const s = parsed.data;
+  const verified = s.last_verified_at === null ? null : isoToMs(s.last_verified_at);
+  const age = verified === null || verified > nowMs ? null : Math.floor((nowMs - verified) / DAY_MS);
+  return { state, last_verified_at: s.last_verified_at, age_days: age, window_days: s.window_days, policy: freshnessUsePolicy(state, risk) };
 }

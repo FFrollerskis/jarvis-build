@@ -75,7 +75,10 @@ describe("K13: rekkefoelgen folger planens trinn - blokker FOERST", () => {
     const p = plan();
     expect(p.audit_query).toEqual({ expert_id: "exp-1", version_id: V });
     expect([...p.closure_requirements]).toEqual(["impact_review_evidenced", "replacement_or_rollback_evidenced", "notifications_evidenced"]);
-    expect(CLOSURE_REQUIREMENTS).toBe(p.closure_requirements);
+    // Fiks-runde 1 (B-M6): planen har sin EGEN kopi (ikke den delte, frosne konstanten): en kaller som endrer den paavirker ingen annen plan.
+    expect(p.closure_requirements).toEqual(CLOSURE_REQUIREMENTS);
+    expect(p.closure_requirements).not.toBe(CLOSURE_REQUIREMENTS);
+    expect(Object.isFrozen(CLOSURE_REQUIREMENTS)).toBe(true);
   });
 });
 
@@ -205,9 +208,11 @@ describe("K13: varsling og review-oppgaver", () => {
 });
 
 describe("K13: bruksregisteret - kun denne versjonen, uten duplikater, ugyldige innslag meldes", () => {
-  it("hendelser for andre versjoner/eksperter ignoreres, og samme event_id telles en gang", () => {
-    const p = plan([ev({ event_id: "mine" }), ev({ event_id: "mine" }), ev({ event_id: "other-version", version_id: vid("v2") }), ev({ event_id: "other-expert", expert_id: "exp-2" })]);
+  it("hendelser for andre versjoner/eksperter ignoreres, og en IDENTISK gjentatt rad (samme event_id og innhold) telles en gang", () => {
+    const mine = ev({ event_id: "mine" });
+    const p = plan([mine, { ...mine }, ev({ event_id: "other-version", version_id: vid("v2") }), ev({ event_id: "other-expert", expert_id: "exp-2" })]);
     expect(p.impacted.map((r) => r.event_id)).toEqual(["mine"]);
+    expect(p.invalid_events).toEqual([]);
   });
 
   it("ugyldige innslag kastes ikke og skjules ikke: de meldes med indeks og aarsak + advarsel, og blokkerer lukking", () => {
@@ -298,10 +303,12 @@ describe("K13: lukking krever evidens (plan kap. 17 trinn 8)", () => {
     expect(new Set(none.missing.map((m) => m.requirement))).toEqual(new Set(CLOSURE_REQUIREMENTS));
   });
 
-  it("en recall uten konsekvenser kan lukkes naar erstatning er evidensert (men tom bruksliste er fortsatt en advarsel i planen)", () => {
+  it("en recall uten konsekvenser kan lukkes naar erstatning er evidensert OG det er bekreftet at bruksregisteret er tomt (tom bruksliste er en advarsel i planen)", () => {
     const empty = plan();
-    expect(evaluateRecallClosure(empty, { reviewed_event_ids: [], replacement_or_rollback_evidenced: true, notified_company_refs: [] }).can_close).toBe(true);
     expect(empty.warnings).toContain("usage_ledger_empty");
+    // Fiks-runde 1 (B-M5): uten bekreftelse er en tom liste ikke nok (kan vaere en feilet henting).
+    expect(evaluateRecallClosure(empty, { reviewed_event_ids: [], replacement_or_rollback_evidenced: true, notified_company_refs: [] })).toEqual({ can_close: false, missing: [{ requirement: "impact_review_evidenced", detail: "usage_ledger_empty_not_confirmed" }] });
+    expect(evaluateRecallClosure(empty, { reviewed_event_ids: [], replacement_or_rollback_evidenced: true, notified_company_refs: [], ledger_confirmed_empty: true }).can_close).toBe(true);
   });
 
   it("varsel til selskap uten selskapsreferanse (null) krever null i evidensen", () => {

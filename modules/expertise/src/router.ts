@@ -1,7 +1,8 @@
-import { assessFreshness, type FreshnessAssessment, type FreshnessSnapshot, type FreshnessWarning } from "./freshness.ts";
-import type { ExpertRisk, PackScopeRef } from "./pack-schema.ts";
-import { isoToMs } from "./primitives.ts";
-import { SCOPE_BREADTH, fitsCeiling, type PackScope, type ScopeCeiling } from "./scope.ts";
+import { z } from "zod";
+import { FreshnessSnapshotSchema, assessFreshness, type FreshnessAssessment, type FreshnessSnapshot, type FreshnessWarning } from "./freshness.ts";
+import { PackScopeRefSchema, RISK_CLASSES, type ExpertRisk, type PackScopeRef } from "./pack-schema.ts";
+import { IdSchema, IsoDateTimeSchema, JurisdictionSchema, RefSchema, VersionIdSchema, assertValidNow, deepFreeze, isoToMs } from "./primitives.ts";
+import { PACK_SCOPES, SCOPE_BREADTH, fitsCeiling, isPackScope, type PackScope, type ScopeCeiling } from "./scope.ts";
 
 /**
  * WP-EX0c (K11, X10/X33, plan kap. 13): EXPERT ROUTER som ren funksjon. `routeExperts(task, catalog, ctx)` velger en kombinasjon av pakker ut fra domene, jurisdiksjon, risiko, scope og
@@ -9,9 +10,19 @@ import { SCOPE_BREADTH, fitsCeiling, type PackScope, type ScopeCeiling } from ".
  *  - ruteren gir ALDRI en rettighet (resultatet har ingen verktoey-, budsjett- eller tilgangsfelt),
  *  - hvem som er medlem/har roller avgjoeres av MC (opake referanser inn); ruteren sammenligner kun referanser (ingen parallell ACL),
  *  - hver avvisning har en eller flere AARSAKSKODER (forklarbart), og rekkefoelgen er deterministisk (ingen klokke, ingen tilfeldighet).
+ *
+ * Input er typet, men VALIDERES likevel i kjoeretiden (fiks-runde 1, B-M3): en ugyldig katalograd avvises (`invalid_entry`), en ugyldig oppgave/kaller/kontekst gir `refuse("invalid_input")`, to rader med samme
+ * (expert_id, version_id) avvises begge (`duplicate_catalog_row`, aldri «velg den egnede»), og ugyldig `now` kaster `RangeError("invalid_now")`. Ingenting feiler aapent: en ukjent scope-art, risikoklasse eller
+ * manglende `recalled` kan aldri gi en rutbar pakke.
+ *
+ * KATALOGEN MAA VAERE TENANT-FORHAANDSFILTRERT av kalleren (B-L7): `rejected` lister `expert_id`/`version_id` for ALLE rader som ble gitt inn, ogsaa pakker kallerens organisasjon ikke eier
+ * (`scope_not_entitled`). Gis ruteren en katalog med andre organisasjoners rader, kan avvisningslisten avsloere at de finnes. EX0b leverer en katalog begrenset til det kalleren kan vite om.
+ * `Selection.freshness.policy.allowed` betyr «ikke blokkert av freshness», aldri en tillatelse (se `freshness.ts`).
  */
 export type RejectionCode =
   | "recalled"
+  | "invalid_entry"
+  | "duplicate_catalog_row"
   | "not_published"
   | "domain_mismatch"
   | "jurisdiction_mismatch"
@@ -25,10 +36,15 @@ export type RejectionCode =
   | "over_limit"
   | "task_refused";
 
-/** Prioritet for den PRIMAERE aarsaken (foerst = viktigst): sikkerhet/tilgang foer relevans foer kapasitet. */
-export const REJECTION_PRIORITY: readonly RejectionCode[] = [
+/**
+ * Prioritet for den PRIMAERE aarsaken (foerst = viktigst): sikkerhet/tilgang foer relevans foer kapasitet. `recalled` staar foran `invalid_entry`/`duplicate_catalog_row` slik at en recalled versjon
+ * alltid forklares som recalled. Frosset (en tom liste ville gitt avvisninger uten aarsak).
+ */
+export const REJECTION_PRIORITY: readonly RejectionCode[] = deepFreeze([
   "task_refused",
   "recalled",
+  "invalid_entry",
+  "duplicate_catalog_row",
   "not_published",
   "scope_not_entitled",
   "step_up_required",
@@ -40,9 +56,9 @@ export const REJECTION_PRIORITY: readonly RejectionCode[] = [
   "domain_mismatch",
   "superseded_version",
   "over_limit"
-];
+] as const);
 
-export type TaskRefusal = "no_domains" | "high_risk_requires_jurisdiction";
+export type TaskRefusal = "no_domains" | "high_risk_requires_jurisdiction" | "invalid_input";
 
 export interface RouteTask {
   task_id: string;
@@ -67,7 +83,7 @@ export interface CatalogEntry {
   published_at: string;
   /** Bredeste scope innholdets rettigheter tillater (fra `deriveMaxPackScope` ved publisering). */
   rights_ceiling: ScopeCeiling;
-  /** Tidligste lisensutloep blant kildene (ISO), eller null. Fra og med dette tidspunktet er innholdet rettighets-ugyldig. */
+  /** Tidligste lisensutloep blant kildene (ISO), eller null. Fra og med dette tidspunktet er innholdet rettighets-ugyldig. En verdi som ikke lar seg tolke regnes som utloept (fail-closed). */
   rights_valid_until: string | null;
   freshness: FreshnessSnapshot;
 }
@@ -90,9 +106,48 @@ export interface RouteContext {
   caller: RouterCaller;
   /** Scopet svaret kan vises/lagres i. En pakke hvis rettigheter ikke daekker dette scopet er rettighets-inkompatibel. */
   output_scope: PackScope;
-  /** Maks antall pakker i resultatet. Standard 5. */
+  /** Maks antall pakker i resultatet (0..1000, avrundet ned). Standard 5. En ikke-endelig verdi er ugyldig input. */
   max_packs?: number;
 }
+
+/** Runtime-skjemaer (alle `.strict()`): typene over er den offentlige kontrakten, disse er grensen ruteren stoler paa. */
+export const RouteTaskSchema = z
+  .object({
+    task_id: IdSchema,
+    domains: z.array(IdSchema).max(100),
+    jurisdictions: z.array(JurisdictionSchema).max(100),
+    risk_class: z.enum(RISK_CLASSES)
+  })
+  .strict();
+
+export const ScopeCeilingSchema = z.union([z.enum(PACK_SCOPES), z.literal("none")]);
+
+export const CatalogEntrySchema = z
+  .object({
+    expert_id: IdSchema,
+    version_id: VersionIdSchema,
+    domain: IdSchema,
+    jurisdictions: z.array(JurisdictionSchema).max(100),
+    risk_class: z.enum(RISK_CLASSES),
+    scope: PackScopeRefSchema,
+    published: z.boolean(),
+    published_at: IsoDateTimeSchema,
+    rights_ceiling: ScopeCeilingSchema,
+    rights_valid_until: z.string().max(64).nullable(),
+    freshness: FreshnessSnapshotSchema
+  })
+  .strict();
+
+export const RouterCallerSchema = z
+  .object({
+    user_ref: RefSchema.nullable(),
+    company_ref: RefSchema.nullable(),
+    empire_ref: RefSchema.nullable(),
+    bu_refs: z.array(RefSchema).max(1000),
+    restricted_access_refs: z.array(RefSchema).max(1000),
+    step_up_satisfied: z.boolean()
+  })
+  .strict();
 
 export interface Selection {
   expert_id: string;
@@ -108,6 +163,7 @@ export interface Selection {
 }
 
 export interface Rejection {
+  /** Fra raden naar den har en gyldig tekst; ellers `#<posisjon>` (en rad uten gyldig id kan ikke navngis). */
   expert_id: string;
   version_id: string;
   /** Alle aarsaker som gjelder, i prioritetsrekkefoelge. */
@@ -127,10 +183,13 @@ export interface RouteDecision {
   uncovered_jurisdictions: string[];
 }
 
-const RISK_RANK: Readonly<Record<ExpertRisk, number>> = { low: 0, medium: 1, high: 2 };
-const FRESHNESS_ORDER: Readonly<Record<string, number>> = { fresh: 0, stale: 1, unknown: 2, monitor_failed: 3, recalled: 4 };
+const RISK_RANK: Readonly<Record<ExpertRisk, number>> = deepFreeze({ low: 0, medium: 1, high: 2 });
+const FRESHNESS_ORDER: Readonly<Record<string, number>> = deepFreeze({ fresh: 0, stale: 1, unknown: 2, monitor_failed: 3, recalled: 4 });
 /** Strengeste av to risikoklasser: freshness-policyen vurderes mot BAADE oppgavens og pakkens risiko (en hoeyrisiko-pakke bruker aldri svekket freshness, selv paa et lavrisiko-spoersmaal). */
 const maxRisk = (a: ExpertRisk, b: ExpertRisk): ExpertRisk => (RISK_RANK[a] >= RISK_RANK[b] ? a : b);
+
+const MAX_PACKS_DEFAULT = 5;
+const MAX_PACKS_LIMIT = 1000;
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -142,7 +201,7 @@ export function jurisdictionCovers(packJurisdictions: readonly string[], taskJur
   return packJurisdictions.some((j) => j === taskJurisdiction || taskJurisdiction.startsWith(`${j}-`) || (allowGlobalFallback && j === "GLOBAL"));
 }
 
-/** Er innholdet i bruk-konteksten tillatt for en pakke med scope? Sammenligner kun opake referanser. */
+/** Er innholdet i bruk-konteksten tillatt for en pakke med scope? Sammenligner kun opake referanser. En ukjent scope-art er ALDRI berettiget (`default`). */
 function scopeEligibility(scope: PackScopeRef, caller: RouterCaller): "ok" | "not_entitled" | "step_up_required" {
   switch (scope.kind) {
     case "global":
@@ -160,6 +219,8 @@ function scopeEligibility(scope: PackScopeRef, caller: RouterCaller): "ok" | "no
     }
     case "private":
       return scope.owner_ref !== null && caller.user_ref !== null && scope.owner_ref === caller.user_ref ? "ok" : "not_entitled";
+    default:
+      return "not_entitled";
   }
 }
 
@@ -168,43 +229,95 @@ const sortCodes = (codes: Iterable<RejectionCode>): RejectionCode[] => {
   return REJECTION_PRIORITY.filter((c) => set.has(c));
 };
 
-export function routeExperts(task: RouteTask, catalog: readonly CatalogEntry[], ctx: RouteContext): RouteDecision {
-  const maxPacks = ctx.max_packs ?? 5;
-  const nowMs = ctx.now.getTime();
-  const taskRisk = task.risk_class;
-  const domains = [...new Set(task.domains)];
-  const jurisdictions = [...new Set(task.jurisdictions)];
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-  const refuse = (refusal: TaskRefusal): RouteDecision => ({
-    task_id: task.task_id,
-    refusal,
-    selected: [],
-    rejected: [...catalog]
+/** Identiteten til en (mulig ugyldig) rad: tekst-id-ene om de finnes, ellers `#<posisjon>`. Brukes til navngivning og duplikatkontroll, aldri til noe som trenger en gyldig rad. */
+function identityOf(raw: unknown, index: number): { expert_id: string; version_id: string; keyed: boolean } {
+  const expert = isRecord(raw) && typeof raw["expert_id"] === "string" ? raw["expert_id"] : null;
+  const version = isRecord(raw) && typeof raw["version_id"] === "string" ? raw["version_id"] : null;
+  return { expert_id: expert ?? `#${index}`, version_id: version ?? `#${index}`, keyed: expert !== null && version !== null };
+}
+
+/** Sier raden (gyldig eller ikke) at versjonen er recalled? En ugyldig rad som selv sier `recalled: true` beholder det signalet. */
+const claimsRecalled = (raw: unknown): boolean => isRecord(raw) && isRecord(raw["freshness"]) && raw["freshness"]["recalled"] === true;
+
+export function routeExperts(task: RouteTask, catalog: readonly CatalogEntry[], ctx: RouteContext): RouteDecision {
+  const nowMs = assertValidNow(ctx.now);
+  type RowRef = { id: { expert_id: string; version_id: string; keyed: boolean }; index: number };
+  const rows = catalog.map((raw, index) => ({ raw: raw as unknown, index, id: identityOf(raw, index) }));
+  const rowKey = (r: RowRef): string => (r.id.keyed ? JSON.stringify([r.id.expert_id, r.id.version_id]) : `#${r.index}`);
+
+  const rejections = new Map<string, { expert_id: string; version_id: string; codes: Set<RejectionCode> }>();
+  const reject = (r: RowRef, code: RejectionCode): void => {
+    const k = rowKey(r);
+    const slot = rejections.get(k) ?? { expert_id: r.id.expert_id, version_id: r.id.version_id, codes: new Set<RejectionCode>() };
+    slot.codes.add(code);
+    rejections.set(k, slot);
+  };
+  const rejectedList = (): Rejection[] =>
+    [...rejections.values()]
       .sort((a, b) => cmp(a.expert_id, b.expert_id) || cmp(a.version_id, b.version_id))
-      .map((e) => ({ expert_id: e.expert_id, version_id: e.version_id, codes: ["task_refused" as RejectionCode], primary: "task_refused" as RejectionCode })),
-    uncovered_domains: domains,
-    uncovered_jurisdictions: jurisdictions
-  });
-  if (domains.length === 0) return refuse("no_domains");
+      .map((slot) => {
+        const codes = sortCodes(slot.codes);
+        return { expert_id: slot.expert_id, version_id: slot.version_id, codes, primary: codes[0]! };
+      });
+
+  const parsedTask = RouteTaskSchema.safeParse(task);
+  const parsedCaller = RouterCallerSchema.safeParse(ctx.caller);
+  const maxPacksGiven = ctx.max_packs;
+  const maxPacksValid = maxPacksGiven === undefined || (typeof maxPacksGiven === "number" && Number.isFinite(maxPacksGiven));
+  const contextValid = isPackScope(ctx.output_scope) && maxPacksValid;
+  const taskIdOf = (raw: unknown): string => (isRecord(raw) && typeof raw["task_id"] === "string" && IdSchema.safeParse(raw["task_id"]).success ? raw["task_id"] : "");
+
+  const refuse = (refusal: TaskRefusal, domains: string[], jurisdictions: string[]): RouteDecision => {
+    for (const r of rows) reject(r, "task_refused");
+    return { task_id: taskIdOf(task), refusal, selected: [], rejected: rejectedList(), uncovered_domains: domains, uncovered_jurisdictions: jurisdictions };
+  };
+
+  // Ugyldig oppgave, kaller eller kontekst: ingenting kan rutes (aldri en best-effort-tolkning av noe vi ikke forstaar).
+  if (!parsedTask.success || !parsedCaller.success || !contextValid) return refuse("invalid_input", [], []);
+  const taskData = parsedTask.data;
+  const caller = parsedCaller.data;
+  const maxPacks = maxPacksGiven === undefined ? MAX_PACKS_DEFAULT : Math.max(0, Math.min(MAX_PACKS_LIMIT, Math.floor(maxPacksGiven)));
+  const taskRisk = taskData.risk_class;
+  const domains = [...new Set(taskData.domains)];
+  const jurisdictions = [...new Set(taskData.jurisdictions)];
+
+  if (domains.length === 0) return refuse("no_domains", domains, jurisdictions);
   // En hoeyrisiko-oppgave uten jurisdiksjon kan aldri rutes: svaret maa angi jurisdiksjon (plan kap. 18).
-  if (taskRisk === "high" && jurisdictions.length === 0) return refuse("high_risk_requires_jurisdiction");
+  if (taskRisk === "high" && jurisdictions.length === 0) return refuse("high_risk_requires_jurisdiction", domains, jurisdictions);
+
+  // Duplikater: to rader med samme (expert_id, version_id) er tvetydige (aldri «velg den egnede»): ALLE rader for noekkelen avvises, og recalled paa NOEN rad gjelder alle.
+  const copies = new Map<string, number>();
+  const recalledKeys = new Set<string>();
+  for (const r of rows) {
+    if (!r.id.keyed) continue;
+    const k = rowKey(r);
+    copies.set(k, (copies.get(k) ?? 0) + 1);
+    if (claimsRecalled(r.raw)) recalledKeys.add(k);
+  }
 
   interface Eligible {
     entry: CatalogEntry;
+    row: (typeof rows)[number];
     assessment: FreshnessAssessment;
     domainIndex: number;
   }
   const eligible: Eligible[] = [];
-  const rejections = new Map<string, Set<RejectionCode>>();
-  const keyOf = (e: CatalogEntry): string => `${e.expert_id}\n${e.version_id}`;
-  const reject = (e: CatalogEntry, code: RejectionCode): void => {
-    const k = keyOf(e);
-    const set = rejections.get(k) ?? new Set<RejectionCode>();
-    set.add(code);
-    rejections.set(k, set);
-  };
 
-  for (const entry of catalog) {
+  for (const row of rows) {
+    const parsed = CatalogEntrySchema.safeParse(row.raw);
+    const duplicate = row.id.keyed && (copies.get(rowKey(row)) ?? 0) > 1;
+    if (duplicate) {
+      reject(row, "duplicate_catalog_row");
+      if (recalledKeys.has(rowKey(row))) reject(row, "recalled");
+    }
+    if (!parsed.success) {
+      reject(row, "invalid_entry");
+      if (claimsRecalled(row.raw)) reject(row, "recalled");
+    }
+    if (duplicate || !parsed.success) continue;
+    const entry: CatalogEntry = parsed.data;
     const assessment = assessFreshness(entry.freshness, ctx.now, maxRisk(taskRisk, entry.risk_class));
     const domainIndex = domains.indexOf(entry.domain);
     const codes = new Set<RejectionCode>();
@@ -215,7 +328,7 @@ export function routeExperts(task: RouteTask, catalog: readonly CatalogEntry[], 
     // Jurisdiksjon: minst en av oppgavens jurisdiksjoner maa dekkes. For hoeyrisiko kreves eksplisitt dekning (GLOBAL er ikke nok), ellers er GLOBAL en gyldig fallback.
     const high = taskRisk === "high";
     if (jurisdictions.length > 0 && !jurisdictions.some((j) => jurisdictionCovers(entry.jurisdictions, j, !high))) codes.add("jurisdiction_mismatch");
-    const eligibility = scopeEligibility(entry.scope, ctx.caller);
+    const eligibility = scopeEligibility(entry.scope, caller);
     if (eligibility === "not_entitled") codes.add("scope_not_entitled");
     if (eligibility === "step_up_required") codes.add("step_up_required");
     if (RISK_RANK[entry.risk_class] < RISK_RANK[taskRisk]) codes.add("risk_below_task");
@@ -228,10 +341,10 @@ export function routeExperts(task: RouteTask, catalog: readonly CatalogEntry[], 
     if (!assessment.policy.allowed && assessment.state !== "recalled") codes.add("freshness_blocked");
 
     if (codes.size > 0) {
-      for (const c of codes) reject(entry, c);
+      for (const c of codes) reject(row, c);
       continue;
     }
-    eligible.push({ entry, assessment, domainIndex });
+    eligible.push({ entry, row, assessment, domainIndex });
   }
 
   // Nyeste egnede versjon per ekspert; eldre egnede versjoner er `superseded_version` (aldri begge i samme resultat).
@@ -247,7 +360,7 @@ export function routeExperts(task: RouteTask, catalog: readonly CatalogEntry[], 
   }
   const newest = new Set<Eligible>(newestByExpert.values());
   const candidates = eligible.filter((e) => newest.has(e));
-  for (const e of eligible) if (!newest.has(e)) reject(e.entry, "superseded_version");
+  for (const e of eligible) if (!newest.has(e)) reject(e.row, "superseded_version");
 
   // Deterministisk rekkefoelge: oppgavens domeneprioritet, smalest scope foerst, ferskest foerst, nyeste, saa id-er.
   candidates.sort(
@@ -260,8 +373,8 @@ export function routeExperts(task: RouteTask, catalog: readonly CatalogEntry[], 
       cmp(a.entry.version_id, b.entry.version_id)
   );
 
-  const chosen = candidates.slice(0, Math.max(0, maxPacks));
-  for (const c of candidates.slice(Math.max(0, maxPacks))) reject(c.entry, "over_limit");
+  const chosen = candidates.slice(0, maxPacks);
+  for (const c of candidates.slice(maxPacks)) reject(c.row, "over_limit");
 
   const selected: Selection[] = chosen.map((c, rank) => ({
     expert_id: c.entry.expert_id,
@@ -277,19 +390,12 @@ export function routeExperts(task: RouteTask, catalog: readonly CatalogEntry[], 
   const chosenDomains = new Set(chosen.map((c) => c.entry.domain));
   const high = taskRisk === "high";
   const uncoveredJurisdictions = jurisdictions.filter((j) => !chosen.some((c) => jurisdictionCovers(c.entry.jurisdictions, j, !high)));
-  const rejected: Rejection[] = [...catalog]
-    .filter((e) => rejections.has(keyOf(e)))
-    .sort((a, b) => cmp(a.expert_id, b.expert_id) || cmp(a.version_id, b.version_id))
-    .map((e) => {
-      const codes = sortCodes(rejections.get(keyOf(e))!);
-      return { expert_id: e.expert_id, version_id: e.version_id, codes, primary: codes[0]! };
-    });
 
   return {
-    task_id: task.task_id,
+    task_id: taskData.task_id,
     refusal: null,
     selected,
-    rejected,
+    rejected: rejectedList(),
     uncovered_domains: domains.filter((d) => !chosenDomains.has(d)),
     uncovered_jurisdictions: uncoveredJurisdictions
   };
