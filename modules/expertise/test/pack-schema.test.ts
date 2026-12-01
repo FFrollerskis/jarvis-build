@@ -269,7 +269,7 @@ describe("K1: kilder", () => {
     expect(locatorIssue("https://")).toBe("locator_invalid_url");
     expect(locatorIssue("https:example.org")).toBe("locator_invalid_url");
     expect(locatorIssue("a\u0000b")).toBe("locator_control_chars");
-    expect(locatorIssue("a b")).toBe("locator_control_chars");
+    expect(locatorIssue(`a${String.fromCodePoint(0x2028)}b`)).toBe("locator_control_chars");
     expect(locatorIssue("urn:x")).toBe("locator_invalid_urn");
     expect(locatorIssue("internal:a b")).toBe("locator_whitespace_in_reference");
     expect(locatorIssue("internal://x")).toBe("locator_invalid_reference");

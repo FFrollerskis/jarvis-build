@@ -65,6 +65,9 @@ const goldenPack = (): Raw => ({
   changelog: [{ change_id: "ch-1", at: "2026-01-01", change_type: "created", reason_code: "initial", affected_ids: ["c-1"], from_version_id: null }]
 });
 
+/** Tegn bygges ALLTID fra kodepunkter: kilden skal aldri inneholde usynlige/tvetydige tegn (og verktoeyet som skriver filene kan dekode escapes). */
+const cp = (code: number): string => String.fromCodePoint(code);
+
 const codeOf = (fn: () => unknown): string => {
   try {
     fn();
@@ -86,14 +89,14 @@ describe("K2: kanonisk JSON", () => {
   });
 
   it("Unicode: sammensatt og oppløst tegn er samme innhold (NFC), baade i verdier og noekler", () => {
-    const composed = "café";
-    const decomposed = "café";
+    const composed = `caf${cp(0x00e9)}`;
+    const decomposed = `cafe${cp(0x0301)}`;
     expect(composed).not.toBe(decomposed);
     expect(canonicalJson({ t: composed })).toBe(canonicalJson({ t: decomposed }));
     expect(canonicalJson({ [composed]: 1 })).toBe(canonicalJson({ [decomposed]: 1 }));
     // Kompatibilitetstegn (NFKC) er IKKE det samme innholdet: ligatur og fullbredde beholdes (NFC, ikke NFKC).
-    expect(canonicalJson({ t: "ﬁ" })).not.toBe(canonicalJson({ t: "fi" }));
-    expect(canonicalJson({ t: "Ａ" })).not.toBe(canonicalJson({ t: "A" }));
+    expect(canonicalJson({ t: cp(0xfb01) })).not.toBe(canonicalJson({ t: "fi" }));
+    expect(canonicalJson({ t: cp(0xff21) })).not.toBe(canonicalJson({ t: "A" }));
   });
 
   it("tall: -0 blir 0, 1.0 og 1 er like, endelige desimaler bevares", () => {
@@ -132,11 +135,11 @@ describe("K2: kanonisk JSON", () => {
     expect(codeOf(() => canonicalJson({ t: "a\ud800b" }))).toBe("lone_surrogate");
     expect(codeOf(() => canonicalJson({ t: "a\udc00b" }))).toBe("lone_surrogate");
     expect(codeOf(() => canonicalJson({ ["k\ud800"]: 1 }))).toBe("lone_surrogate");
-    expect(codeOf(() => canonicalJson({ t: "😀" }))).toBe("no_error");
+    expect(codeOf(() => canonicalJson({ t: cp(0x1f600) }))).toBe("no_error");
   });
 
   it("to noekler som blir like etter normalisering er tvetydige og avvises", () => {
-    expect(codeOf(() => canonicalJson({ ["café"]: 1, ["café"]: 2 }))).toBe("key_collision");
+    expect(codeOf(() => canonicalJson({ [`caf${cp(0x00e9)}`]: 1, [`cafe${cp(0x0301)}`]: 2 }))).toBe("key_collision");
   });
 
   it("sykler og for stor dybde avvises", () => {
@@ -208,8 +211,8 @@ describe("K2: uforanderlig versjons-ID", () => {
   it("Unicode-normalisering paa pakkenivaa: sammensatt og oppløst tekst gir samme ID", () => {
     const a = base();
     const b = base();
-    setAt(a, ["claims", 0, "statement"], "Pricing in café menus.");
-    setAt(b, ["claims", 0, "statement"], "Pricing in café menus.");
+    setAt(a, ["claims", 0, "statement"], `Pricing in caf${cp(0x00e9)} menus.`);
+    setAt(b, ["claims", 0, "statement"], `Pricing in cafe${cp(0x0301)} menus.`);
     expect(id(a)).toBe(id(b));
   });
 

@@ -15,3 +15,6 @@ export * from "./layers.ts";
 export * from "./provenance.ts";
 export * from "./publication-gate.ts";
 export * from "./export-filter.ts";
+export * from "./tool-requirements.ts";
+export * from "./injection-port.ts";
+export * from "./compile-gate.ts";
