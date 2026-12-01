@@ -264,6 +264,7 @@ describe("verifyIdToken: claims (OIDC Core §3.1.3.7)", () => {
     ["iat: utstedt før forsøket startet", claims({ iat: NOW_S - 100, exp: NOW_S + 100 }), "id_token_too_old"],
     ["levetid: over maks", claims({ iat: NOW_S - 10, exp: NOW_S - 10 + 3601 }), "id_token_lifetime_too_long"],
     ["levetid: exp før iat", claims({ iat: NOW_S - 5, exp: NOW_S - 6 }), "id_token_claims_invalid"],
+    ["levetid: exp lik iat (null levetid)", claims({ iat: NOW_S - 5, exp: NOW_S - 5 }), "id_token_claims_invalid"],
     ["nonce: feil", claims({ nonce: "other-nonce" }), "id_token_nonce_mismatch"],
     ["nonce: mangler", (() => { const c = claims(); delete c["nonce"]; return c; })(), "id_token_nonce_mismatch"],
     ["nonce: ikke streng", claims({ nonce: 5 }), "id_token_nonce_mismatch"],
