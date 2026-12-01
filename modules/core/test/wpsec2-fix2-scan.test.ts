@@ -60,6 +60,15 @@ describe("N1: lookbehind/tak i de to reglene som var kvadratiske - bevarte treff
     expect(out.endsWith("\nslutt")).toBe(true);
   });
 
+  it("klemt visning (forhåndssjekk a): en blank-rekke NÆR `max`-grensen (`sk-` + 380 tegn + blank + 6 tegn, max er 400) gir et token redigert HELT, hale inkludert; en blank utenfor rekkevidde gir ingen utvidelse", () => {
+    const head = body(380, 3);
+    const tail = body(6, 5);
+    expect(scanForSecrets(`x ${J("sk", "-")}${head} ${tail} y`).text).toBe(`x ${marker("openai_key")} y`);
+    // blanken ligger utenfor rekkevidden (kropp 380, så en lang løper uten blanke igjen til neste blank): det ordinære mønsteret redigerer den sammenhengende delen, og hva som står etter blanken røres ikke
+    const far = `${J("sk", "-")}${body(420, 3)} ${tail}`;
+    expect(scanForSecrets(`x ${far} y`).text).toBe(`x ${marker("openai_key")} ${tail} y`);
+  });
+
   it("secret_blob: et nøkkelord etter 0-23 tegn av klassen fanges (`webhook_signing_hmac_secret <blob>`); 24 eller flere limte tegn foran er en KJENT GRENSE (regelen gir ikke treff)", () => {
     const blob = body(44, 5);
     for (const n of [0, 1, 10, 21, 23]) expect(scanForSecrets(`x ${"a".repeat(n)}token er ${blob} y`).findings, `${n} tegn foran`).toEqual([{ kind: "secret_blob", count: 1 }]);
@@ -120,10 +129,11 @@ describe("N4: git-SHA-unntaket er smalt - `build key`/`git key`/`tree seed`/`dig
 describe("N8: ternær-unntaket gjelder bare identifikator-lignende verdier", () => {
   const pw = "Hunter2Hunter2xyz";
   it("`ok? \"password\":\"<verdi>\"` og `x ? \"api_key\": \"…\"` (også etter linjeskift) er JSON-par og redigeres", () => {
-    for (const text of [`ok? "password":"${pw}"`, `x ? "password": "${pw}"`, `x ? "api_key": "${body(20)}"`, `cond\n  ? "password": "${pw}"`, `Hva er det? {"password":"${pw}"}`, `{"a":"b"} ? {"api_key":"${pw}"}`, `?{"client_secret":"${pw}"}`, `ok? "password":"correct-horse-9"`]) {
+    for (const text of [`ok? "password":"${pw}"`, `x ? "password": "${pw}"`, `x ? "api_key": "${body(20)}"`, `cond\n  ? "password": "${pw}"`, `Hva er det? {"password":"${pw}"}`, `{"a":"b"} ? {"api_key":"${pw}"}`, `?{"client_secret":"${pw}"}`, `ok? "password":"correct-horse-9"`, `ok? "password":"hunter22xyz"`]) {
       const out = scanForSecrets(text);
       expect(out.text, text).not.toContain(pw);
       expect(out.text, text).not.toContain("correct-horse");
+      expect(out.text, text).not.toContain("hunter22xyz");
       expect(out.findings.length, text).toBeGreaterThan(0);
     }
   });

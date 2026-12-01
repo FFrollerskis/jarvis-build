@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SECRET_KINDS, redactForLog, redactLogText, scanForSecrets } from "../src/services/secret-scan.ts";
 import { scanStructuredForSecrets } from "../src/services/secret-scan-structured.ts";
-import { doubling, isSuperLinear, repeatedTo, scalingFinding } from "./support/scaling.ts";
+import { bestCpuMs, doubling, isSuperLinear, repeatedTo, scalingFinding } from "./support/scaling.ts";
 import { pemBegin } from "./support/secret-fixtures.ts";
 
 /**
@@ -178,5 +178,42 @@ describe("N1: skaleringsfuzz - ingen regel er superlineær (forhold t(2N)/t(N) <
       if (found !== null) findings.push(found);
     }
     expect(findings, findings.join("\n")).toEqual([]);
+  }, 120_000);
+});
+
+describe("N2: KONSTANTEN - de verste klemt-visning-formene koster høyst 20x en prosa-baseline (CPU-forhold, ikke veggklokke)", () => {
+  /**
+   * Forholdet t(2N)/t(N) over fanger ikke en regel som er lineær men dyr: `e y J\n`xN var lineær, men 10-19 s/MB (290x prosa) fordi hvert av N/6 prefikser leste opptil 4096 tegn. Her måles CPU-tiden for formen mot CPU-tiden for engelsk
+   * prosa av samme størrelse i samme prosess (forholdet er stabilt mot en travel maskin; absolutte ms er det ikke). Etter fiks-runde 2 er verste kjente klemt-visning-form ca. 8x prosa; 20x er over støynivået og under alle former uten forhåndssjekkene (`a b sk-`: ca. 40x uten dem; `e y J\n`: ca. 290x).
+   */
+  const SIZE = 262_144;
+  const PROSE = "The quick brown fox jumps over the lazy dog while the committee reviews the quarterly report. ";
+  const shapes: Array<[string, (n: number) => string]> = [
+    ["e y J nylinje", (n) => repeatedTo("e y J\n", n)],
+    ["e y J blank", (n) => repeatedTo("e y J ", n)],
+    ["e y J . nylinje", (n) => repeatedTo("e y J .\n", n)],
+    ["a b eyJ.", (n) => `a b ${repeatedTo("eyJ.", n)}`],
+    ["a b sk-", (n) => `a b ${repeatedTo("sk-", n)}`],
+    ["a b sk-ant-", (n) => `a b ${repeatedTo("sk-ant-", n)}`],
+    ["s k - nylinje", (n) => repeatedTo("s k - \n", n)],
+    ["a b ya29.", (n) => `a b ${repeatedTo("ya29.", n)}`],
+    ["a b xapp-1-", (n) => `a b ${repeatedTo("xapp-1-", n)}`],
+    ["a b glpat-", (n) => `a b ${repeatedTo("glpat-", n)}`],
+    ["a b SG.", (n) => `a b ${repeatedTo("SG.", n)}`]
+  ];
+  it("hver av formene er under 20x prosa-baselinen (omåles opptil to ganger før den feller)", () => {
+    const scan = (text: string): unknown => scanForSecrets(text);
+    const prose = repeatedTo(PROSE, SIZE);
+    const tooSlow: string[] = [];
+    for (const [label, make] of shapes) {
+      const input = make(SIZE);
+      let ratio = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 3 && ratio >= 20; attempt += 1) {
+        const baseline = bestCpuMs(() => scan(prose), 3);
+        ratio = bestCpuMs(() => scan(input), 3) / Math.max(baseline, 1);
+      }
+      if (ratio >= 20) tooSlow.push(`${label}: ${ratio.toFixed(1)}x prosa`);
+    }
+    expect(tooSlow, tooSlow.join("\n")).toEqual([]);
   }, 120_000);
 });
