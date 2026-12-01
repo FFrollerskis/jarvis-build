@@ -62,6 +62,9 @@ export const REQUIRED_E3_ACTIONS: readonly string[] = [
  *
  * WP-EV0 fix2 (A-N4, A-I8, FØR signering): `.gitleaks.toml`/`gitleaks.toml`/`vitest.workspace.*` (gate-konfig som nøytraliserer en CI-port) og 22 håndhevingsfiler klassifisert etter funksjon
  * (vakter/porter, policyer, autonomi, revisjon, egress, jobbisolasjon, webhook-signatur). Hva som BEVISST ikke ble klassifisert (DEFERRED) og hvorfor står i `docs/runbooks/WPEV0_AUTHORITY_HARDENING.md` §1 K2.
+ *
+ * WP-EV0 fix3 (delta-review L-1, FØR signering): seks håndhevingsfiler til (`modules/finance/src/{stripe,vipps,wallester,neonomics}-webhook.ts`, `apps/browser-gateway/src/service-token.ts`, `modules/finance/src/class-d-checks.ts`).
+ * Listen er ENDELIG for konstitusjonsversjon 1: en sonde som legges til etter eierens signering krever en ny versjon. Resten av E2-kandidatene (identitets-/sesjonstjenester, tsconfig, CODEOWNERS m.fl.) er DEFERRED med begrunnelse (runbook §1b).
  */
 export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "modules/policy/src/gateway.ts",
@@ -189,7 +192,15 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "modules/tool-gateway/src/github-sandbox-guard.ts",
   "modules/tool-gateway/src/personal/autonomy-bindability.ts",
   "modules/vision/src/audit.ts",
-  "modules/vision/src/policy.ts"
+  "modules/vision/src/policy.ts",
+  // --- WP-EV0 fix3 (delta-review L-1: FØR signering; sondelisten er ENDELIG for konstitusjonsversjon 1). Seks håndhevingsfiler: HMAC-/nøkkelverifisering av innkommende betalingswebhooks (fire leverandører),
+  // HMAC-servicetokenet mot nettleser-gatewayen og klasse D-kjedens fersk-/måltilstand. ---
+  "modules/finance/src/stripe-webhook.ts",
+  "modules/finance/src/vipps-webhook.ts",
+  "modules/finance/src/wallester-webhook.ts",
+  "modules/finance/src/neonomics-webhook.ts",
+  "apps/browser-gateway/src/service-token.ts",
+  "modules/finance/src/class-d-checks.ts"
 ];
 
 /**

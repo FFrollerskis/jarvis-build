@@ -407,6 +407,30 @@
     {
       "kind": "prefix",
       "value": "modules/tasks/src/job-container"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/stripe-webhook.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/vipps-webhook.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/wallester-webhook.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/neonomics-webhook.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/browser-gateway/src/service-token.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/class-d-checks.ts"
     }
   ],
   "budget_caps": {

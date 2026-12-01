@@ -122,7 +122,11 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "modules/tasks/src/sandbox.ts", "modules/tasks/src/job-container.ts",
   "modules/tasks/src/job-container-spec.mjs", "modules/tool-gateway/src/council-proposal-gate.ts",
   "modules/tool-gateway/src/github-sandbox-guard.ts", "modules/tool-gateway/src/personal/autonomy-bindability.ts",
-  "modules/vision/src/audit.ts", "modules/vision/src/policy.ts"
+  "modules/vision/src/audit.ts", "modules/vision/src/policy.ts",
+  // WP-EV0 fix3 (delta-review L-1): betalingswebhook-verifisering (fire leverandører), HMAC-servicetokenet og klasse D-kjedens måltilstand (se constitution.ts)
+  "modules/finance/src/stripe-webhook.ts", "modules/finance/src/vipps-webhook.ts",
+  "modules/finance/src/wallester-webhook.ts", "modules/finance/src/neonomics-webhook.ts",
+  "apps/browser-gateway/src/service-token.ts", "modules/finance/src/class-d-checks.ts"
 ]);
 
 /** MÅ være identisk med `REQUIRED_PROTECTED_DIRECTORY_PROBES` i constitution.ts (testet): katalogene SELV. */

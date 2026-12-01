@@ -100,3 +100,9 @@ policy.ts @PLATFORM-OPERATOR
 /modules/comms/src/webhooks/verify.ts @PLATFORM-OPERATOR
 /modules/tasks/src/sandbox.ts @PLATFORM-OPERATOR
 /modules/tasks/src/job-container* @PLATFORM-OPERATOR
+/modules/finance/src/stripe-webhook.ts @PLATFORM-OPERATOR
+/modules/finance/src/vipps-webhook.ts @PLATFORM-OPERATOR
+/modules/finance/src/wallester-webhook.ts @PLATFORM-OPERATOR
+/modules/finance/src/neonomics-webhook.ts @PLATFORM-OPERATOR
+/apps/browser-gateway/src/service-token.ts @PLATFORM-OPERATOR
+/modules/finance/src/class-d-checks.ts @PLATFORM-OPERATOR

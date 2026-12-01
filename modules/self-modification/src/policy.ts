@@ -102,7 +102,15 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   /^(apps|modules|packages)\/[^/]+\/src\/(.+\/)?([^/]*-)?egress(-[^/]*)?\.(ts|mts|mjs|js)$/i,
   /^modules\/comms\/src\/webhooks\/verify\.ts$/i,
   //   Jobbisolasjon: sandkassen og containerflaggene for kodejobber (`job-container-spec.mjs` er den ENESTE kilden til containerflaggene, delt med vertsside-runneren).
-  /^modules\/tasks\/src\/(sandbox|job-container[^/]*)\.(ts|mts|mjs)$/i
+  /^modules\/tasks\/src\/(sandbox|job-container[^/]*)\.(ts|mts|mjs)$/i,
+  // WP-EV0 fix3 (delta-review L-1, FØR signering): seks håndhevingsfiler som matchet funksjonsregelen over, men var E2. Hvert mønster er FORANKRET i katalogen (`^`) og i hele filnavnet (`$`), så tester (`*.test.*`),
+  // dokumenter og samme filnavn i en annen katalog IKKE treffes. Mønstrene NAVNGIR filene (ikke en navnekonvensjon): en ny leverandør-webhook er E2 til mønsteret utvides og en sonde legges til (ny konstitusjonsversjon; DEFERRED i runbooken).
+  //   Innkommende betalingswebhooks: HMAC-/nøkkelverifisering (samme funksjon som `modules/comms/src/webhooks/verify.ts`).
+  /^modules\/finance\/src\/(stripe|vipps|wallester|neonomics)-webhook\.ts$/i,
+  //   HMAC-servicetoken mellom ToolGateway og nettleser-gatewayen (autentiserer `POST /invoke`).
+  /^apps\/browser-gateway\/src\/service-token\.ts$/i,
+  //   Klasse D-kjedens fersk-/måltilstand: før-sjekk (kan dette sendes?) og etter-sjekk (readback) av pengehandlinger.
+  /^modules\/finance\/src\/class-d-checks\.ts$/i
 ];
 
 /**

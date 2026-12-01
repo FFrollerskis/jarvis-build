@@ -116,9 +116,30 @@ describe("B: håndhevingskode klassifisert etter funksjon er E3 (A-I8)", () => {
     }
   });
 
-  it("B4: det SIGNERTE manifestet har en egen regel for hver av de nye familiene (hver regel treffer minst én sonde - ingen død regel), 16 regler lagt til etter fix1", () => {
+  it("B3b: forankring og ordgrenser (delta-review 2, L-2): `regress.ts` er ikke egress, `unaudit.ts` ikke audit, `policy.ts` utenfor src/ og `test/*-guard.ts` er ikke forbudt av de hardkodede mønstrene, og `autonomy-*.json/.md` er ikke autonomikode", () => {
+    // 1) `egress` må stå som eget navneledd (P16): `regress` og `megress` inneholder bokstavene, men er ikke egress-kontroll. (`regression.ts` står i B3: der følger det flere bokstaver etter `egress`.)
+    for (const p of ["modules/x/src/regress.ts", "modules/x/src/megress.ts", "modules/x/src/regress-checks.ts", "modules/x/src/sub/regress.mjs"]) asE2(p);
+    // 2) `audit` likeså (P17): `unaudit`/`reaudit` er ikke revisjonsskriving.
+    for (const p of ["modules/x/src/unaudit.ts", "modules/x/src/reaudit.ts", "modules/x/src/unaudit-log.ts", "modules/x/src/sub/unaudit.mjs"]) asE2(p);
+    // 3) `policy`/`*-policy` er forankret i `src/` (P19). Det SIGNERTE manifestet har i tillegg `basename policy.ts` og `suffix -policy.ts` (alle nivåer, strengere lag): kun det hardkodede laget testes her,
+    //    og at manifestet faktisk er strengere er festet under (`byManifest`), så ingen tror laget er løsere enn det er.
+    for (const p of ["modules/foo/test/policy.ts", "modules/foo/scripts/policy.ts", "modules/foo/lib/x-policy.ts", "modules/foo/test/helpers/sub-policy.ts", "tools/policy.ts"]) {
+      expect(classifySelfModification([p]), `legacy ${p}`).toBe("requires_approval");
+      expect(byManifest(p), `manifest ${p}`).toBe(true);
+      expect(constitution.classify([p]), `E ${p}`).toBe("E3");
+    }
+    // 4) `*-guard`/`*-gate` er forankret i `src/` og `scripts/`, ikke `test/` (P20): en testhjelper med vaktnavn er E2 (`.ts`: det signerte manifestet har `suffix -guard.ts`/`-gate.ts` og gir E3 der; `.mjs`/`.js` er E2 i begge lag).
+    for (const p of ["modules/foo/test/x-guard.ts", "modules/foo/test/x-gate.ts", "apps/bar/test/helpers/y-guard.ts", "apps/bar/test/helpers/y-guard.mjs", "packages/p/test/z-gate.js"]) {
+      expect(classifySelfModification([p]), `legacy ${p}`).toBe("requires_approval");
+      if (/\.(mjs|js)$/.test(p)) asE2(p);
+    }
+    // 5) `autonomy`-mønsteret gjelder kun kildefiler (`ts|mts|mjs|js`), ikke `.json`/`.md`/`.txt` (P21): data og dokumenter om autonomi er E2 (utenfor katalogene som har egne prefiksregler).
+    for (const p of ["modules/z/src/autonomy-notes.md", "modules/z/src/autonomy-settings.json", "modules/z/src/autonomy.json", "modules/z/src/situation-autonomy.md", "modules/z/src/autonomy-x.txt", "modules/z/src/sub/autonomy-levels.json"]) asE2(p);
+  });
+
+  it("B4: det SIGNERTE manifestet har en egen regel for hver av de nye familiene (hver regel treffer minst én sonde - ingen død regel), 16 regler lagt til etter fix1 (indeks 80-95; fix3 la til seks til, se ev0-fix3-enforcement.test.ts)", () => {
     const rules = manifest().protected_paths;
-    const added = rules.slice(80);
+    const added = rules.slice(80, 96);
     expect(added).toHaveLength(16);
     for (const r of added) expect(REQUIRED_PROTECTED_PROBES.some((p) => ruleCovers(r, p)), `${r.kind}:${r.value}`).toBe(true);
   });
@@ -161,13 +182,13 @@ describe("C: gulvet er monotont - fix1-sondene står uendret først, fix2-sonden
   ];
   const FIX2 = [".gitleaks.toml", "gitleaks.toml", "vitest.workspace.ts", "vitest.workspace.json", ...ENFORCEMENT_FILES];
 
-  it("C1: de 95 sondene fra fix1 står uendret og i samme rekkefølge først; de 26 fra fix2 følger (121 filsonder), uten duplikater", () => {
+  it("C1: de 95 sondene fra fix1 står uendret og i samme rekkefølge først; de 26 fra fix2 følger (121 filsonder etter fix2; fix3 la til seks SIST, se ev0-fix3-enforcement.test.ts), uten duplikater", () => {
     expect(FIX1).toHaveLength(95);
     expect(FIX2).toHaveLength(26);
     expect(REQUIRED_PROTECTED_PROBES.slice(0, 95)).toEqual(FIX1);
-    expect(REQUIRED_PROTECTED_PROBES.slice(95)).toEqual(FIX2);
-    expect(REQUIRED_PROTECTED_PROBES).toHaveLength(121);
-    expect(new Set(REQUIRED_PROTECTED_PROBES).size).toBe(121);
+    expect(REQUIRED_PROTECTED_PROBES.slice(95, 121)).toEqual(FIX2);
+    expect(REQUIRED_PROTECTED_PROBES.length).toBeGreaterThanOrEqual(121);
+    expect(new Set(REQUIRED_PROTECTED_PROBES).size).toBe(REQUIRED_PROTECTED_PROBES.length);
   });
 
   it("C2: HVERT hardkodet mønster dekkes fortsatt av minst én sonde (ingen mønster kan fjernes uten at en test feiler), også de ni nye", () => {
