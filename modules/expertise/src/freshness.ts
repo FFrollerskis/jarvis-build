@@ -123,10 +123,10 @@ export type FreshnessBlockReason = "recalled" | "high_risk_not_fresh" | "invalid
 
 export interface FreshnessUsePolicy {
   /**
-   * Kan versjonen brukes i det hele tatt for denne risikoen? Dette er IKKE en tillatelse til noe annet enn aa lese kunnskapen: scope, rettigheter og verktoytillatelser avgjoeres av MC/Policy Gateway
-   * hver gang (feltet heter `allowed` av historiske grunner; les det som «ikke blokkert av freshness»).
+   * Er versjonen IKKE blokkert av freshness for denne risikoen? Dette er aldri en tillatelse: scope, rettigheter og verktoytillatelser avgjoeres av MC/Policy Gateway hver gang. (Feltet het
+   * `allowed` frem til fiks-runde 1 (B-L7) og kunne misleses som en tillatelse; det heter `not_blocked`.)
    */
-  allowed: boolean;
+  not_blocked: boolean;
   /** Brukes med svekket konfidens (maa vises synlig). */
   degraded: boolean;
   confidence_multiplier: number;
@@ -144,12 +144,12 @@ export interface FreshnessUsePolicy {
  * `recalled` er blokkert for alle risikoklasser. En ukjent tilstand er blokkert (`invalid_state`), og en ukjent risikoklasse behandles som `high` (aldri som lav).
  */
 export function freshnessUsePolicy(state: FreshnessState, risk: ExpertRisk): FreshnessUsePolicy {
-  if (!isFreshnessState(state)) return { allowed: false, degraded: false, confidence_multiplier: 0, visible_warning: null, incident_signal: false, refresh_candidate: false, block_reason: "invalid_state" };
-  if (state === "recalled") return { allowed: false, degraded: false, confidence_multiplier: 0, visible_warning: null, incident_signal: false, refresh_candidate: false, block_reason: "recalled" };
-  if (state === "fresh") return { allowed: true, degraded: false, confidence_multiplier: 1, visible_warning: null, incident_signal: false, refresh_candidate: false, block_reason: null };
+  if (!isFreshnessState(state)) return { not_blocked: false, degraded: false, confidence_multiplier: 0, visible_warning: null, incident_signal: false, refresh_candidate: false, block_reason: "invalid_state" };
+  if (state === "recalled") return { not_blocked: false, degraded: false, confidence_multiplier: 0, visible_warning: null, incident_signal: false, refresh_candidate: false, block_reason: "recalled" };
+  if (state === "fresh") return { not_blocked: true, degraded: false, confidence_multiplier: 1, visible_warning: null, incident_signal: false, refresh_candidate: false, block_reason: null };
   const blocked = risk !== "low" && risk !== "medium";
   return {
-    allowed: !blocked,
+    not_blocked: !blocked,
     degraded: !blocked,
     confidence_multiplier: blocked ? 0 : CONFIDENCE_MULTIPLIER[state],
     visible_warning: state,

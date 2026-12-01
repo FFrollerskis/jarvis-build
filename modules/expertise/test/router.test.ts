@@ -177,7 +177,7 @@ describe("K11/X33: NEKTER recalled, rettighets-inkompatible og hoeyrisiko som er
     const d = routeExperts(task({ risk_class: "high", jurisdictions: ["NO"] }), [entry({ risk_class: "high", jurisdictions: ["NO"] })], ctx());
     expect(selectedIds(d)).toEqual(["pricing-pack"]);
     expect(d.selected[0]!.visible_warnings).toEqual([]);
-    expect(d.selected[0]!.freshness.policy).toMatchObject({ allowed: true, degraded: false, confidence_multiplier: 1 });
+    expect(d.selected[0]!.freshness.policy).toMatchObject({ not_blocked: true, degraded: false, confidence_multiplier: 1 });
   });
 
   it("ikke-publisert versjon rutes aldri", () => {

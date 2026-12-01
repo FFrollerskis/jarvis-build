@@ -17,7 +17,7 @@ import { PACK_SCOPES, SCOPE_BREADTH, fitsCeiling, isPackScope, type PackScope, t
  *
  * KATALOGEN MAA VAERE TENANT-FORHAANDSFILTRERT av kalleren (B-L7): `rejected` lister `expert_id`/`version_id` for ALLE rader som ble gitt inn, ogsaa pakker kallerens organisasjon ikke eier
  * (`scope_not_entitled`). Gis ruteren en katalog med andre organisasjoners rader, kan avvisningslisten avsloere at de finnes. EX0b leverer en katalog begrenset til det kalleren kan vite om.
- * `Selection.freshness.policy.allowed` betyr «ikke blokkert av freshness», aldri en tillatelse (se `freshness.ts`).
+ * `Selection.freshness.policy.not_blocked` betyr «ikke blokkert av freshness», aldri en tillatelse (se `freshness.ts`).
  */
 export type RejectionCode =
   | "recalled"
@@ -338,7 +338,7 @@ export function routeExperts(task: RouteTask, catalog: readonly CatalogEntry[], 
       if (until === null || until <= nowMs) codes.add("rights_expired");
     }
     if (!fitsCeiling(ctx.output_scope, entry.rights_ceiling)) codes.add("rights_incompatible");
-    if (!assessment.policy.allowed && assessment.state !== "recalled") codes.add("freshness_blocked");
+    if (!assessment.policy.not_blocked && assessment.state !== "recalled") codes.add("freshness_blocked");
 
     if (codes.size > 0) {
       for (const c of codes) reject(row, c);

@@ -77,7 +77,7 @@ describe("K10 / X57 / N08: kildevakt for ALLE skjemaer i pakken", () => {
       ["begrenset liste og tekst", wrap("export const A = z.object({ a: z.array(z.string().regex(/^a$/)).max(3), b: z.array(z.string().max(2)).length(2), c: z.string().min(1).max(5) }).strict();")],
       ["policy_ref og approved_by_ref er ikke autoritet", wrap("export const A = z.object({ policy_ref: z.string().max(5), approved_by_ref: z.string().max(5) }).strict();")],
       ["fil uten zod: egenskapsnavn skannes ikke", "export interface Anything { budget: number }"],
-      ["allowlistet benignt navn (policy = freshness-policyens resultat)", wrap("export interface R { policy: { allowed: boolean } }")]
+      ["allowlistet benignt navn (policy = freshness-policyens resultat)", wrap("export interface R { policy: { not_blocked: boolean } }")]
     ];
     for (const [name, code] of clean) expect(analyzeSchemas(code).findings, name).toEqual([]);
     expect(analyzeSchemas(wrap("export const A = z.object({ a: z.string().max(5) }).strict();\nexport const B = z.object({ b: z.string().max(5) }).strict();")).schemas).toBe(2);

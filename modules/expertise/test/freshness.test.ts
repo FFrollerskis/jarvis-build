@@ -179,8 +179,8 @@ describe("K12: bruks-policy (D-EX-14) - hoeyrisiko feiler lukket, lavere risiko 
 
   it("alle 15 celler (5 tilstander x 3 risikoklasser) stemmer", () => {
     expect(EXPECT).toHaveLength(FRESHNESS_STATES.length * RISK_CLASSES.length);
-    for (const [state, risk, allowed, degraded, mult, warning, incident, refresh, block] of EXPECT) {
-      expect(freshnessUsePolicy(state, risk), `${state}/${risk}`).toEqual({ allowed, degraded, confidence_multiplier: mult, visible_warning: warning, incident_signal: incident, refresh_candidate: refresh, block_reason: block });
+    for (const [state, risk, notBlocked, degraded, mult, warning, incident, refresh, block] of EXPECT) {
+      expect(freshnessUsePolicy(state, risk), `${state}/${risk}`).toEqual({ not_blocked: notBlocked, degraded, confidence_multiplier: mult, visible_warning: warning, incident_signal: incident, refresh_candidate: refresh, block_reason: block });
     }
   });
 
@@ -214,7 +214,7 @@ describe("K12: bruks-policy (D-EX-14) - hoeyrisiko feiler lukket, lavere risiko 
         expect(p.incident_signal, `${state}/${risk}`).toBe(state === "monitor_failed");
         if (p.degraded) expect(p.visible_warning, `${state}/${risk}`).not.toBeNull();
         if (state === "stale" || state === "unknown" || state === "monitor_failed") expect(p.refresh_candidate).toBe(true);
-        if (p.allowed) expect(p.block_reason).toBeNull();
+        if (p.not_blocked) expect(p.block_reason).toBeNull();
         else expect(p.block_reason).not.toBeNull();
       }
     }
@@ -227,9 +227,9 @@ describe("K12: assessFreshness (tilstand + policy + datoen som skal vises)", () 
   it("stale lavrisiko: tillatt, degradert, med dato og alder; samme grunnlag hoeyrisiko: blokkert", () => {
     const low = assessFreshness(snap(), NOW, "low");
     expect(low).toMatchObject({ state: "stale", age_days: 45, window_days: 30, last_verified_at: iso(NOW.getTime() - 45 * day) });
-    expect(low.policy).toMatchObject({ allowed: true, degraded: true, confidence_multiplier: 0.75 });
+    expect(low.policy).toMatchObject({ not_blocked: true, degraded: true, confidence_multiplier: 0.75 });
     const high = assessFreshness(snap(), NOW, "high");
-    expect(high.policy).toMatchObject({ allowed: false, block_reason: "high_risk_not_fresh" });
+    expect(high.policy).toMatchObject({ not_blocked: false, block_reason: "high_risk_not_fresh" });
   });
 
   it("ukjent verifisering har ingen alder; fram-i-tid-dato har ingen alder og er unknown", () => {
@@ -239,7 +239,7 @@ describe("K12: assessFreshness (tilstand + policy + datoen som skal vises)", () 
   });
 
   it("recalled er blokkert uansett risiko", () => {
-    for (const risk of RISK_CLASSES) expect(assessFreshness(snap({ recalled: true }), NOW, risk).policy.allowed).toBe(false);
+    for (const risk of RISK_CLASSES) expect(assessFreshness(snap({ recalled: true }), NOW, risk).policy.not_blocked).toBe(false);
   });
 
   it("er ren: samme input gir samme utdata og input muteres ikke", () => {

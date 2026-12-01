@@ -92,19 +92,21 @@ describe("B-M3 freshness: ugyldig input er aldri fersk/tillatt", () => {
 
   it("freshnessUsePolicy: ukjent tilstand er blokkert (invalid_state), og ukjent risikoklasse behandles som hoeyeste risiko", () => {
     for (const state of ["bogus", "constructor", "__proto__", "", undefined, null, 3]) {
-      expect(freshnessUsePolicy(state as never, "low"), String(state)).toEqual({ allowed: false, degraded: false, confidence_multiplier: 0, visible_warning: null, incident_signal: false, refresh_candidate: false, block_reason: "invalid_state" });
+      expect(freshnessUsePolicy(state as never, "low"), String(state)).toEqual({ not_blocked: false, degraded: false, confidence_multiplier: 0, visible_warning: null, incident_signal: false, refresh_candidate: false, block_reason: "invalid_state" });
     }
     for (const risk of ["HIGH", "critical", "", undefined, null, 7, "constructor"]) {
       for (const state of ["stale", "unknown", "monitor_failed"] as const) {
         const p = freshnessUsePolicy(state, risk as never);
-        expect(p.allowed, `${state}/${String(risk)}`).toBe(false);
+        expect(p.not_blocked, `${state}/${String(risk)}`).toBe(false);
         expect(p.block_reason, `${state}/${String(risk)}`).toBe("high_risk_not_fresh");
       }
-      expect(freshnessUsePolicy("fresh", risk as never).allowed).toBe(true);
+      expect(freshnessUsePolicy("fresh", risk as never).not_blocked).toBe(true);
     }
-    expect(freshnessUsePolicy("stale", "low").allowed).toBe(true);
-    expect(freshnessUsePolicy("stale", "medium").allowed).toBe(true);
-    expect(freshnessUsePolicy("stale", "high").allowed).toBe(false);
+    expect(freshnessUsePolicy("stale", "low").not_blocked).toBe(true);
+    expect(freshnessUsePolicy("stale", "medium").not_blocked).toBe(true);
+    expect(freshnessUsePolicy("stale", "high").not_blocked).toBe(false);
+    // B-L7: feltet kan ikke misleses som en tillatelse - det finnes ikke et `allowed` paa freshness-policyen.
+    expect("allowed" in freshnessUsePolicy("fresh", "low")).toBe(false);
   });
 
   it("evaluateFreshness: ugyldig now kaster; ingen verdi av `now` kan gjoere en gammel verifisering fersk", () => {
