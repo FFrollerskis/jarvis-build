@@ -4,6 +4,7 @@ import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { clipRedacted, withTenantTransaction } from "@jarvis/core";
 import type { ToolGateway } from "./gateway.ts";
 import { configuredGithubRepo } from "./github-repo-lock.ts";
+import { splitTextForMessages } from "./text-chunks.ts";
 
 /**
  * Daily Executive Brief (v4.0 første Daily Value Loop).
@@ -207,11 +208,12 @@ export async function deliverChunkedTextViaTelegramDetailed(
   idempotencyPrefix: string
 ): Promise<ChunkedDeliveryResult> {
   let chunksSent = 0;
-  for (let i = 0; i < text.length; i += 3900) {
+  // WP-T1 fiks-1 (A-L6): delingen kutter aldri midt i et surrogatpar (en kuttet emoji ga to ensomme surrogater = `request_digest_invalid:lone_surrogate` i `enforce`); `offset` er startposisjonen i teksten, som før.
+  for (const { offset, text: part } of splitTextForMessages(text, 3900)) {
     const result = await gateway.execute({
       identity, tool_id: "telegram", action: "notify",
-      parameters: { message: text.slice(i, i + 3900) },
-      idempotency_key: `${idempotencyPrefix}-${i}`
+      parameters: { message: part },
+      idempotency_key: `${idempotencyPrefix}-${offset}`
     });
     if (!result.ok) return { ok: false, chunks_sent: chunksSent };
     chunksSent += 1;
