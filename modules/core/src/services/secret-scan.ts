@@ -13,7 +13,7 @@ import { classifyKey, isAuthCredential, isAuthPlaceholder, isBenignSecretValue }
  *
  * KJØRETID (fiks-runde 2, N1/N2 - retter fiks-runde 1 sin påstand «alt lineært, ingen ReDoS», som ikke var målt): reglene er regulære uttrykk i V8s backtracking-motor, så «lineær» er EMPIRI, ikke bevis. Målt og lukket: to KVADRATISKE
  * regler (`secret_blob` og `jwt`: en ubegrenset tegnklasse som kan starte inne i en lang løper av samme klasse) og en klemt-visning-form med stor konstant (`e y J\n`xN: 10-19 s/MB). Skaleringsfuzzen `wpsec2-fix2-scaling.test.ts` måler CPU-tid ved N og
- * 2N for ca. 1 900 tilfeller (motiv x skille x hale) og feller forhold over 2,5. IKKE bevist: at ingen annen inngang er superlineær, og at konstanten er liten: «lineær» kan fortsatt bety sekunder per MiB på verste form (tall: docs/runbooks/WPSEC2_SECRET_SCAN.md §6).
+ * 2N for 2 480 tilfeller (124 motiver x 10 skille x 2 haler) og feller forhold over 2,5. IKKE bevist: at ingen annen inngang er superlineær, og at konstanten er liten: «lineær» kan fortsatt bety sekunder per MiB på verste form (tall: docs/runbooks/WPSEC2_SECRET_SCAN.md §6).
  *
  * Eksisterende API (`scanForSecrets`, `containsSecret`, `describeSecretFindings`) er uendret for kallere. Nye, additive: `scanSecretSpans`/`applySecretSpans` (spenn i originalkoordinater), `redactForLog`, og
  * `scanStructuredForSecrets` (secret-scan-structured.ts).

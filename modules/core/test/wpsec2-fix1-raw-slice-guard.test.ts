@@ -11,7 +11,7 @@ import { stripComments } from "./support/sink-guard.ts";
  * Unntak står i `ALLOWED` med begrunnelse; en ny forekomst feller testen.
  *
  * Fiks-runde 2 (delta-review N6: vakten var en smal tekst-regex): den ser nå også (1) sammensatt tekst kuttet i én operasjon, `` `outcome_unknown:${reason}`.slice(0, 200) `` (F16-skjemaet: mutanten overlevde både finance-testene og vakten),
- * (2) `(x.message ?? "").slice(`, (3) `stderr.slice(`/`stdout.slice(` (underprosess-utdata), og (4) `.substring(`/`.substr(` i stedet for `.slice(`. De ca. 25 forekomstene dette avdekket i dagens kode står i `ALLOWED` med begrunnelse: enten en kontrollert
+ * (2) `(x.message ?? "").slice(`, (3) `stderr.slice(`/`stdout.slice(` (underprosess-utdata), og (4) `.substring(`/`.substr(` i stedet for `.slice(`. De 22 forekomstene (14 unntaksrader) dette avdekket i dagens kode står i `ALLOWED` med begrunnelse: enten en kontrollert
  * identifikator (ikke leverandørtekst), eller DEFERRED (kutt på transportnivå FØR gatewayens skann: et token som krysser kuttgrensen kan etterlate et fragment i feilteksten; LOW, runbook §7). Vakten fryser dermed gjelden: en NY forekomst feller testen.
  * Kommentarer fjernes strengbevisst (`support/sink-guard.ts`).
  */

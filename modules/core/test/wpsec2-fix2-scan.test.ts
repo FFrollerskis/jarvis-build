@@ -44,9 +44,10 @@ describe("N1: lookbehind/tak i de to reglene som var kvadratiske - bevarte treff
       ["kontinuerlig", (s) => s], ["blank mellom hvert tegn", (s) => [...s].join(" ")], ["linjeskift mellom hvert tegn", (s) => [...s].join("\n")], ["delt i tre", (s) => `${s.slice(0, 10)} ${s.slice(10, 22)}\n${s.slice(22)}`],
       ["delt rett etter hver punktum", (s) => s.replaceAll(".", ". ")], ["delt rett før hver punktum", (s) => s.replaceAll(".", " .")]
     ];
+    // (teksten ender rett etter tokenet: et etterfølgende « z» ville i klemt visning henge seg på signaturen og skjult grensen på nøyaktig 8 signaturtegn)
     for (const [label, shape] of shapes) {
-      expect(scanForSecrets(`a ${shape(min)} z`).findings, `min ${label}`).toEqual([{ kind: "jwt", count: 1 }]);
-      expect(scanForSecrets(`a ${shape(short)} z`).findings, `7 tegn ${label}`).toEqual([]);
+      expect(scanForSecrets(`a ${shape(min)}`).findings, `min ${label}`).toEqual([{ kind: "jwt", count: 1 }]);
+      expect(scanForSecrets(`a ${shape(short)}`).findings, `7 tegn ${label}`).toEqual([]);
     }
   });
 

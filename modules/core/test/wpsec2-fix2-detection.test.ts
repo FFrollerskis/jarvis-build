@@ -94,6 +94,11 @@ describe("N7: connector-formatenes minstelengder (R37-R45) og øvre/nedre grense
       }
     });
   }
+  it("S24: klemt visning av whsec_ (variabel lengde, minimum 16 tegn i kroppen): 8 + 8 tegn over en blank fanges, 8 + 7 fanges ikke", () => {
+    const first = body(8, 4);
+    expect(scanForSecrets(`x ${J("wh", "sec_")}${first} ${body(8, 5)}`).findings).toEqual([{ kind: "stripe_key", count: 1 }]);
+    expect(scanForSecrets(`x ${J("wh", "sec_")}${first} ${body(7, 5)}`).findings).toEqual([]);
+  });
   it("Twilio SK/AC (nøyaktig 32 heks) og HubSpot (UUID-form) har eksakt lengde: 31 og 33 fanges ikke", () => {
     for (const prefix of [J("S", "K"), J("A", "C")]) {
       expect(scanForSecrets(`x ${prefix}${hexBody(32, 2)} y`).findings).toEqual([{ kind: "twilio_sid", count: 1 }]);
