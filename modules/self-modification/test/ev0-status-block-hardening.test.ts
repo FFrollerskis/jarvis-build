@@ -462,4 +462,23 @@ describe("H: WP-EV0 fix2 (B-N11: SB04, SB40, SB46) - en avledet linje må BEGYNN
     expect(check(doc)).toEqual([]);
     expect(spliceStatusBlock(doc, block)).toBe(doc);
   });
+
+  it("H4 (MG48-tvillingen): statusblokkens egen skuddårsregel er den Gregorianske: 29. februar 1900/2100/2200/2300 er ugyldig, 2000/2400/2096/2104 gyldig - for tidspunkt, forbruksmåned og ukestart", () => {
+    for (const year of [1900, 2100, 2200, 2300, 2026]) {
+      expect(isValidUtcTimestamp(`${year}-02-29T00:00:00Z`), `${year}-02-29`).toBe(false);
+      expect(isValidUtcTimestamp(`${year}-02-28T00:00:00Z`), `${year}-02-28`).toBe(true);
+      expect(UsageSnapshotSchema.safeParse({ ...USAGE, month: `${year}-02`, days_in_month: 29, days_elapsed: 10 }).success, `${year}-02 med 29 dager`).toBe(false);
+      expect(UsageSnapshotSchema.safeParse({ ...USAGE, month: `${year}-02`, days_in_month: 28, days_elapsed: 10 }).success, `${year}-02 med 28 dager`).toBe(true);
+    }
+    for (const year of [2000, 2400, 2096, 2104, 2024]) {
+      expect(isValidUtcTimestamp(`${year}-02-29T00:00:00Z`), `${year}-02-29`).toBe(true);
+      expect(isValidUtcTimestamp(`${year}-02-30T00:00:00Z`), `${year}-02-30`).toBe(false);
+      expect(UsageSnapshotSchema.safeParse({ ...USAGE, month: `${year}-02`, days_in_month: 29, days_elapsed: 10 }).success, `${year}-02 med 29 dager`).toBe(true);
+      expect(UsageSnapshotSchema.safeParse({ ...USAGE, month: `${year}-02`, days_in_month: 28, days_elapsed: 10 }).success, `${year}-02 med 28 dager`).toBe(false);
+    }
+    // ukestart (mandag) kan aldri være en umulig dato: 2100-02-29 finnes ikke (mandagen 2100-03-01 gjør det)
+    expect(UsageSnapshotSchema.safeParse({ ...USAGE, week_start: "2100-02-29" }).success).toBe(false);
+    expect(UsageSnapshotSchema.safeParse({ ...USAGE, week_start: "2100-03-01" }).success).toBe(true); // 2100-03-01 er en mandag
+    expect(UsageSnapshotSchema.safeParse({ ...USAGE, week_start: "2000-02-28" }).success).toBe(true); // 2000-02-28 er en mandag
+  });
 });
