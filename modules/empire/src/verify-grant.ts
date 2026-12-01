@@ -575,6 +575,9 @@ export async function revalidateNavigationProof(proof: NavigationProof, ctx: Rev
       return deny("invalid_context");
     }
     if (!isVerifiedNavigationProof(proof)) return deny("invalid_proof");
+    // Nedre grense (fiks-runde 1, B-L8): en klokke som står FØR verifikasjonstidspunktet (minus vanlig klokkeskjev) kan ikke forlenge bevisets levetid eller gi lesing/skriving mot en
+    // «tilbakestilt» klokke. Gjelder alle som revaliderer (aggregat-cachen leser og skriver gjennom denne funksjonen).
+    if (now < proof.verified_at_ms - EMPIRE_GRANT_DEFAULT_CLOCK_SKEW_MS) return deny("invalid_context");
     if (proof.expires_at_ms <= now) return deny("expired");
     const outcome = await checkAuthoritativeState(
       {

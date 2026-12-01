@@ -74,7 +74,9 @@ const GOLDEN: ReadonlyArray<readonly [string, CacheInvalidationEvent, readonly s
   ["device_revoked", { type: "device_revoked", device_key_id: "dev-key-1" }, []],
   ["session_revoked", { type: "session_revoked", session_id: "sess-1" }, []],
   ["risk_escalated", { type: "risk_escalated", user_id: "user-1", at_ms: NOW_MS }, []],
-  ["finance_restricted (A)", { type: "finance_restricted", entity_id: ENTITY_A }, []],
+  ["finance_restricted (A): ingen pengemetrikk med A", { type: "finance_restricted", entity_id: ENTITY_A }, []],
+  ["finance_restricted (B): kun pengemetrikken med B (E4), ikke antall-metrikken E1 med B", { type: "finance_restricted", entity_id: ENTITY_B }, ["E4"]],
+  ["finance_restricted (C): ingen pengemetrikk med C", { type: "finance_restricted", entity_id: ENTITY_C }, []],
   ["source_version_changed (B, 5): ingen eldre bidrag", { type: "source_version_changed", entity_id: ENTITY_B, source_version: 5 }, ["E1"]],
   ["source_version_changed (B, 1): ingen eldre bidrag", { type: "source_version_changed", entity_id: ENTITY_B, source_version: 1 }, []],
   ["source_version_changed (B, 6)", { type: "source_version_changed", entity_id: ENTITY_B, source_version: 6 }, ["E1", "E4"]],
@@ -117,11 +119,12 @@ describe("K6: ugyldiggjøring (push) - hendelse -> eksakt hvilke oppføringer so
     }
   });
 
-  it("kobling til grant-tabellen: hver hendelse som bumper en epoke (tier/policy/empire/medlemskap) fjerner noe fra cachen; tilbakekall og restricted finans gjør det ikke", () => {
+  it("kobling til grant-tabellen: hver hendelse som bumper en epoke (tier/policy/empire/medlemskap) fjerner noe fra cachen; tilbakekall gjør det ikke; restricted finans rydder kun pengemetrikkene (B-M2)", () => {
     for (const type of EPOCH_EVENT_TYPES) {
       const grantRule = GRANT_INVALIDATION_TABLE[type];
       const cacheRule = CACHE_INVALIDATION_TABLE[type];
       if (grantRule.mode === "epoch_bump") expect(cacheRule.purges, type).not.toBe("none");
+      else if (type === "finance_restricted") expect(cacheRule.purges, type).toBe("entity_metrics");
       else expect(cacheRule.purges, type).toBe("none");
     }
   });
@@ -155,8 +158,7 @@ describe("K6: ugyldiggjøring (push) - hendelse -> eksakt hvilke oppføringer so
     for (const event of [
       { type: "device_revoked", device_key_id: "dev-key-1" },
       { type: "session_revoked", session_id: "sess-1" },
-      { type: "risk_escalated", user_id: "user-1", at_ms: NOW_MS },
-      { type: "finance_restricted", entity_id: ENTITY_A }
+      { type: "risk_escalated", user_id: "user-1", at_ms: NOW_MS }
     ] as const) {
       expect(await cw.cache.invalidate(event)).toBe(0);
     }
@@ -192,8 +194,9 @@ describe("K6/E17/N06: cachen er aldri en retrieval-/minne-/ekspertkilde (ingen s
       { kind: "empire", empire_id: "empire-1" },
       { kind: "entity_set", empire_id: "empire-1", entity_set_hash: H1 },
       { kind: "entity_below_source_version", entity_id: ENTITY_A, source_version: 1 },
+      { kind: "entity_metrics", entity_id: ENTITY_A, metrics: [{ metric_id: "revenue_30d", metric_version: 1 }] },
       { kind: "all" }
     ];
-    expect(selectors.map((s) => store.purge(s))).toEqual([0, 0, 0, 0, 0, 0, 0]);
+    expect(selectors.map((s) => store.purge(s))).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
   });
 });

@@ -393,7 +393,7 @@ describe("K6: lesing beviser tilgang til HVER bidragende entitet (fraværende, i
     expect(serialized).not.toContain(ENTITY_B);
     expect(serialized).not.toContain('"value":4');
     expect(Object.keys(view).sort()).toEqual(
-      ["as_of", "contributions", "does_not_serve", "empire_id", "entity_set_hash", "expires_at_ms", "kind", "metric_id", "metric_version", "partial", "purpose", "rollup", "stored_at_ms"].sort()
+      ["as_of", "contributions", "does_not_serve", "empire_id", "entity_set_hash", "expires_at_ms", "kind", "metric_id", "metric_version", "partial", "purpose", "restricted_finance_entity_ids", "rollup", "stored_at_ms"].sort()
     );
   });
 

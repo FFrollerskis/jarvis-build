@@ -134,6 +134,19 @@ describe("revalidateNavigationProof: et verifisert bevis er en cache - gjeldende
     expectDenied(await revalidateNavigationProof(suspendedProof, ctxOf(suspended)), "entity_not_active");
   });
 
+  it("klokkens nedre grense (B-L8): now_ms før verifikasjonstidspunktet minus klokkeskjev (5 s) er invalid_context og rører ingen port; på grensen og senere er det ok", async () => {
+    const world = makeWorld();
+    const proof = await verified(world);
+    let touched = 0;
+    const epochs: EpochSource = { read: (scope) => { touched += 1; return world.book.read(scope); } };
+    for (const now of [0, 1, proof.verified_at_ms - 60_000, proof.verified_at_ms - 5_001]) {
+      expectDenied(await revalidateNavigationProof(proof, ctxOf(world, { now_ms: now, epochs })), "invalid_context");
+    }
+    expect(touched).toBe(0);
+    expect((await revalidateNavigationProof(proof, ctxOf(world, { now_ms: proof.verified_at_ms - 5_000 }))).ok).toBe(true);
+    expect((await revalidateNavigationProof(proof, ctxOf(world, { now_ms: proof.verified_at_ms }))).ok).toBe(true);
+  });
+
   it("utløp: levende til og med expires_at_ms - 1, dødt fra expires_at_ms", async () => {
     const world = makeWorld();
     const proof = await verified(world);

@@ -88,6 +88,16 @@ function deepFreezeDefinition(definition: MetricDefinition): MetricDefinition {
   return Object.freeze(definition);
 }
 
+/**
+ * Regner cachen en metrikk som FINANS (pengebeløp)? I dag: kun `amount_minor`, den ene KPI-typen som entydig er penger. Avgrensningen er bevisst smal og ærlig: andre KPI-typer kan
+ * være finansavledet (en margin som `ratio`, en forfalt-faktura-teller som `count`, en likviditetsstatus), men det kan ikke avgjøres av typen alene. Full løsning er en eksplisitt
+ * dataklasse `finance` på `MetricDefinition` (DEFERRED til MCE3, sammen med utelatelse uten step-up); inntil da rydder `finance_restricted` kun pengebeløp-metrikker, og alle visninger
+ * oppgir de restricted entitetene (`AggregateView.restricted_finance_entity_ids`) så den som viser dem kan håndheve step-up også for metrikker cachen ikke klassifiserer som finans.
+ */
+export function isFinanceMetric(definition: MetricDefinition): boolean {
+  return definition.kind === "amount_minor";
+}
+
 /** Bygger et uforanderlig register. Ugyldig definisjon eller duplikat (metrikk, versjon) kaster `MetricDefinitionError`. */
 export function createMetricRegistry(definitions: readonly MetricDefinition[]): MetricRegistry {
   const byKey = new Map<string, MetricDefinition>();
