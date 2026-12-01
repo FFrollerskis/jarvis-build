@@ -10,7 +10,7 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
-  LEDGER_RESERVED_FLOOR_MINUTES, ToolGateway, listLedgerQueue, parseLedgerReconcileConfig, resolveLedgerEntry, runLedgerReconcileForAllTenants, sanitizeLedgerNote, shortFingerprint, sweepLedgerTenant,
+  IDEMPOTENCY_KEY_MAX_BYTES, LEDGER_RESERVED_FLOOR_MINUTES, ToolGateway, listLedgerQueue, parseLedgerReconcileConfig, resolveLedgerEntry, runLedgerReconcileForAllTenants, sanitizeLedgerNote, shortFingerprint, sweepLedgerTenant,
   type RequestDigestMode, type ResolveLedgerInput, type ToolDefinition, type ToolTransport
 } from "../src/index.ts";
 
@@ -405,8 +405,12 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     const key = newKey();
     await seed(key, "unverified", 100);
     expect(await resolveLedgerEntry(deps(g), stepped, input(""))).toEqual({ ok: false, reason: "invalid_idempotency_key" });
-    for (const bad of ["a\nb", "tab\tkey", "x".repeat(301), `lone${String.fromCharCode(0xd800)}surrogate`, String.fromCodePoint(0x2028) + "sep", String.fromCodePoint(0x7f) + "del"]) {
+    // Fiks-1 (B-F4): samme regel som gatewayen (`idempotencyKeyProblem`): kun det som IKKE kan lagres er ugyldig (NUL, ensomt surrogat, over grensen i byte). Kontrolltegn, linjeskift og lange nøkler er lovlige (bundet parameter).
+    for (const bad of [`nul${String.fromCharCode(0)}key`, `lone${String.fromCharCode(0xd800)}surrogate`, "x".repeat(IDEMPOTENCY_KEY_MAX_BYTES + 1), "ø".repeat(IDEMPOTENCY_KEY_MAX_BYTES / 2 + 1)]) {
       expect(await resolveLedgerEntry(deps(g), stepped, input(bad)), JSON.stringify(bad).slice(0, 40)).toEqual({ ok: false, reason: "invalid_idempotency_key" });
+    }
+    for (const lawful of ["a\nb", "tab\tkey", "x".repeat(301), "x".repeat(IDEMPOTENCY_KEY_MAX_BYTES), `${String.fromCodePoint(0x2028)}sep`, `${String.fromCodePoint(0x7f)}del`]) {
+      expect(await resolveLedgerEntry(deps(g), stepped, input(lawful)), JSON.stringify(lawful).slice(0, 40)).toEqual({ ok: false, reason: "not_found" });
     }
     // Nøkkelen er valgt av kalleren: mellomrom og ikke-ASCII er lovlig (eksakt, bundet oppslag), og en ukjent nøkkel av den typen er `not_found`.
     expect(await resolveLedgerEntry(deps(g), stepped, input("n\u00f8kkel med mellomrom"))).toEqual({ ok: false, reason: "not_found" });

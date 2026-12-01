@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
-import { shortFingerprint, sweepLedgerTenant } from "@jarvis/tool-gateway";
+import { IDEMPOTENCY_KEY_MAX_BYTES, shortFingerprint, sweepLedgerTenant } from "@jarvis/tool-gateway";
 import { createApiServer, type ApiDeps } from "../src/server.ts";
 
 /**
@@ -230,8 +230,10 @@ describe("/tool-ledger/resolve", () => {
       [{ ...resolveBody(k), provider_checked: undefined }, "provider_checked"],
       [{ ...resolveBody(k), note: 42 }, "note"],
       [{ ...resolveBody(k), note: "x".repeat(2_001) }, "note"],
-      [{ ...resolveBody(k), idempotency_key: "has\nnewline" }, "invalid_idempotency_key"],
-      [{ ...resolveBody(k), idempotency_key: "x".repeat(301) }, "invalid_idempotency_key"],
+      // Fiks-1 (B-F4): samme nøkkelregel som gatewayen - kun det som ikke kan lagres er ugyldig (tom, NUL, ensomt surrogat, over byte-grensen).
+      [{ ...resolveBody(k), idempotency_key: `nul${String.fromCharCode(0)}key` }, "invalid_idempotency_key"],
+      [{ ...resolveBody(k), idempotency_key: `lone${String.fromCharCode(0xd800)}surrogate` }, "invalid_idempotency_key"],
+      [{ ...resolveBody(k), idempotency_key: "x".repeat(IDEMPOTENCY_KEY_MAX_BYTES + 1) }, "invalid_idempotency_key"],
       [{ ...resolveBody(k), idempotency_key: "" }, "invalid_idempotency_key"],
       [{ ...resolveBody(k), resolution: "retry" }, "invalid_resolution"],
       [{ ...resolveBody(k), provider_checked: false }, "provider_check_not_confirmed"]

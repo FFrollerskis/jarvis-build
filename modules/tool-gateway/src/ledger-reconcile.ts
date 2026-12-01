@@ -3,7 +3,7 @@ import { SweepFailureCollector, correlationFields, type IdentityContext, type Ru
 import { listAllTenantIds, scanForSecrets, withTenantTransaction, writeAudit } from "@jarvis/core";
 import { ownerStepUpDenial } from "./class-d-pipeline.ts";
 import type { ToolGateway } from "./gateway.ts";
-import { shortFingerprint } from "./request-digest-gate.ts";
+import { idempotencyKeyProblem, shortFingerprint } from "./request-digest-gate.ts";
 
 /**
  * WP-T1 K5 (JARVIS-103, Q-63 pkt 7, D-497): AVSTEMMING og UTLØP av `reserved`- og `unverified`-rader i ToolGateway-ledgeren (`tool_executions`, migrasjon 154).
@@ -256,22 +256,25 @@ const NOTE_MAX = 200;
 /** Skanneren får aldri mer enn dette (kuttet er langt over det som beholdes, så en hemmelighet som krysser grensen kastes uansett i det siste kuttet). */
 const NOTE_SCAN_MAX = 4_096;
 /**
- * Eierens merknad som én kort linje. REKKEFØLGE (som `redactVendorText`): den SENTRALE hemmelighetsskanneren FØRST (en token eieren limte inn lagres aldri i revisjonen), så kontrolltegn, linjeskift, usynlige
- * formateringstegn og ensomme surrogater fjernes/erstattes, og lengden kuttes SIST på kodepunkt-grense.
+ * Tegn som er USYNLIGE i en tekst: formateringstegn (`Cf`: nullbredde mellomrom/bindere, myk bindestrek, retningstegn, BOM, tag-tegn) og alle «Default_Ignorable»-tegn (også utfyllingstegn som Hangul-fyllere og variasjonsvelgere). De fjernes UTEN erstatning:
+ * et token som er delt av et usynlig tegn er likevel lesbart for et menneske (og kopierbart), men er ikke gjenkjennelig for skanneren.
+ */
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+/**
+ * Eierens merknad som én kort linje. REKKEFØLGE (fiks-1, B-F5): FØRST normaliseres teksten (usynlige tegn fjernes uten erstatning, kontrolltegn og linjeskift blir mellomrom, ensomme surrogater blir «?», mellomrom kollapses), DERETTER kjører den SENTRALE
+ * hemmelighetsskanneren på akkurat den teksten som lagres (en token eieren limte inn lagres aldri i revisjonen - før ble en token delt av et nullbredde-tegn, en myk bindestrek eller en BOM ikke gjenkjent, fordi tegnene først ble fjernet ETTER skanningen,
+ * og den append-only revisjonen kunne ikke renses), og lengden kuttes SIST på kodepunkt-grense. Til slutt skannes den ferdige teksten en gang til (fikspunkt: det som lagres inneholder ingenting skanneren kan se).
  */
 export function sanitizeLedgerNote(note: string | undefined): string | null {
   if (typeof note !== "string") return null;
-  const scanned = scanForSecrets(note.slice(0, NOTE_SCAN_MAX)).text;
   // eslint-disable-next-line no-control-regex
-  const flat = scanned.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\p{Cf}/gu, "").replace(/\p{Cs}/gu, "?").replace(/ {2,}/g, " ").trim();
+  const normalized = note.slice(0, NOTE_SCAN_MAX).replace(INVISIBLE, "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\p{Cs}/gu, "?").replace(/ {2,}/g, " ").trim();
+  const flat = scanForSecrets(scanForSecrets(normalized).text).text.trim();
   if (flat === "") return null;
   const points = Array.from(flat);
   return points.length > NOTE_MAX ? `${points.slice(0, NOTE_MAX - 1).join("")}\u2026` : flat;
 }
 
-/** Nøkkelen er valgt av kalleren (ikke alltid ASCII uten mellomrom): hvilken som helst tekst på 1-300 kodepunkter uten kontrolltegn og uten ensomme surrogater. Oppslaget er et eksakt, bundet spørringsparameter. */
-// eslint-disable-next-line no-control-regex
-const KEY_PATTERN = /^[^\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cs}]{1,300}$/u;
 const RESOLVABLE = new Set(["reserved", "unverified", "unknown_outcome", "needs_resolution"]);
 
 interface ResolveRow { tool_id: string; action: string; status: string; postcondition_reason: string | null; past_floor: boolean }
@@ -284,7 +287,8 @@ export async function resolveLedgerEntry(deps: ResolveLedgerDeps, identity: Iden
     isOwner = false;
   }
   if (!isOwner) return { ok: false, reason: "owner_required" };
-  if (typeof input.idempotency_key !== "string" || !KEY_PATTERN.test(input.idempotency_key)) return { ok: false, reason: "invalid_idempotency_key" };
+  // Samme regel som gatewayen bruker (`idempotencyKeyProblem`): alt gatewayen kan lagre kan avgjøres (fiks-1, B-F4). Oppslaget er et eksakt, bundet spørringsparameter.
+  if (typeof input.idempotency_key !== "string" || idempotencyKeyProblem(input.idempotency_key) !== null) return { ok: false, reason: "invalid_idempotency_key" };
   if (input.resolution !== "executed" && input.resolution !== "not_executed") return { ok: false, reason: "invalid_resolution" };
   if (input.provider_checked !== true) return { ok: false, reason: "provider_check_not_confirmed" };
   const note = sanitizeLedgerNote(input.note);
@@ -306,8 +310,10 @@ export async function resolveLedgerEntry(deps: ResolveLedgerDeps, identity: Iden
     if (stepUp !== undefined) return { ok: false, reason: `step_up_required:${stepUp.replace(/^step_up_required:/, "").slice(0, 60)}` as ResolveLedgerFailure };
 
     const toStatus = input.resolution === "executed" ? "succeeded" : "failed";
+    // WP-T1 fiks-1 (B-F6): `executed_at` er tidspunktet for radens SISTE utfallsskriving (som ved ferdigstilling, frigivelse og re-arm) og er klokken oppbevaringen (`prune_operational_data`, 30 dager) regner fra. Avgjørelsen er en slik skriving:
+    // uten denne ble en 200 dager gammel rad som eieren bekreftet `executed` ryddet av første sveip, og samme nøkkel utført på nytt. Nå starter klokken ved avgjørelsen (`executed_at = resolved_at`).
     const updated = await client.query(
-      `UPDATE tool_executions SET status = $3, resolved_at = now(), resolved_by = $4, resolution = $5
+      `UPDATE tool_executions SET status = $3, resolved_at = now(), resolved_by = $4, resolution = $5, executed_at = now()
         WHERE tenant_id = $1 AND idempotency_key = $2 AND status = $6`,
       [tenantId, input.idempotency_key, toStatus, identity.person_id, input.resolution, row.status]
     );
