@@ -6,7 +6,8 @@
  * kjent homoglyf (liten, eksplisitt tabell under). Visningen er KUN til deteksjon: teksten som lagres er alltid originalen (med treffene byttet ut), så tekst UTEN funn er BYTE-IDENTISK uendret.
  *
  * Visningen bygges per KODEPUNKT (NFKC per kodepunkt, ikke per streng): da er indekskartet entydig (hvert visningstegn vet hvilket kodepunkt i originalen det kom fra), og kombinerende merker kan fjernes uten å
- * måtte komponeres. Alt er LINEÆRT og BEGRENSET: ingen kvadratisk oppførsel i lengden, og én skanning leser høyst `SCAN_WINDOW_CHARS` tegn om gangen (se `windowStarts`).
+ * måtte komponeres. Selve visningsbyggingen (`buildView`, `squeezeView`, `windowStarts`) er rene JS-løkker som passerer teksten én gang per vindu: lineær og begrenset (høyst `SCAN_WINDOW_CHARS` tegn om gangen, se `windowStarts`). Dette gjelder IKKE
+ * regelmotoren: mønstrene i `secret-scan.ts` er regulære uttrykk (backtracking) og er målt for seg (skaleringsfuzz, `wpsec2-fix2-scaling.test.ts`; fiks-runde 1 påsto «alt lineært» uten å måle, og to regler var kvadratiske).
  *
  * KLEMT visning (`squeezeView`): visningen med mellomrom/linjeskift fjernet der begge naboene er token-tegn. Brukes kun av de prefiks-forankrede reglene (K2a) - se `secret-scan.ts`.
  *
@@ -44,7 +45,9 @@ export function origEnd(view: ScanView, i: number): number {
 const NEEDS_VIEW = /[^\x20-\x7e\n\t\r]/;
 // Tegn som ikke har noe i en visning å gjøre: format (Cf: nullbredde, bidi, myk bindestrek, tag-tegn), kontroll (Cc), kombinerende merker (Mn/Me: også variantvelgere og CGJ), løse surrogater (Cs), privat bruk (Co),
 // «default ignorable» (Hangul-fyllere osv.), brailleblankt og U+FFFC (objekt-erstatningstegn, kategori So: usynlig plassholder som ellers bryter et token).
-const DROPPED = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\p{Mn}\p{Me}\p{Cs}\p{Co}\u2800\uFFFC]/u;
+// N9 (fiks-runde 2): også ikke-tilordnede kodepunkter og ikke-tegn (`Cn`: U+FDD0, U+FFFE, U+0378, U+1FFFE - gjengis som ingenting eller som en tom boks), U+FFFD (erstatningstegnet) og spacing-merker (`Mc`: U+0903). Uten dem kunne et av dem
+// midt i `ghp_…`/`AKIA…` bryte tokenet i visningen. Visningen er kun til deteksjon: teksten som lagres er originalen. Avveining: `Cn` følger motorens Unicode-versjon (et nylig tilordnet tegn regnes som synlig frem til Node oppdateres).
+const DROPPED = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\p{Mn}\p{Mc}\p{Me}\p{Cn}\p{Cs}\p{Co}\u2800\uFFFC\uFFFD]/u;
 
 /** Håndvalgte homoglyfer (kyrillisk/gresk/latinsk utvidelse -> ASCII). `unverified`: ikke fra TR39. */
 const HOMOGLYPHS: ReadonlyMap<number, string> = new Map<number, string>([

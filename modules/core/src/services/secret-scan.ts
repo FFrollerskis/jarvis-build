@@ -9,7 +9,11 @@ import { classifyKey, isAuthCredential, isAuthPlaceholder, isBenignSecretValue }
  * WP-SEC2 (K1-K6): mønstrene kjøres mot en normalisert VISNING (`secret-scan-view.ts`: NFKC per kodepunkt, usynlige tegn/kombinerende merker borte, fullbredde -> ASCII, liten homoglyf-tabell) og treffene brukes på
  * ORIGINALTEKSTEN via et indekskart: hele det opprinnelige spennet (også skjulte tegn midt i en nøkkel) erstattes av `[REDACTED:<type>]`. Tekst UTEN funn er BYTE-IDENTISK uendret. De prefiks-forankrede reglene (ghp_, sk-,
  * AKIA, xox, eyJ, -----BEGIN ...) kjøres i tillegg mot en KLEMT visning (blanke mellom to token-tegn fjernet) så en hemmelighet delt over mellomrom/linjeskift fanges. Inndata over `SCAN_WINDOW_CHARS` skannes i overlappende
- * vinduer (overlapp `SCAN_OVERLAP_CHARS`, minst 8 KiB). Alt er lineært; ingen regel har uavgrenset tilbakesporing.
+ * vinduer (overlapp `SCAN_OVERLAP_CHARS`, minst 8 KiB).
+ *
+ * KJØRETID (fiks-runde 2, N1/N2 - retter fiks-runde 1 sin påstand «alt lineært, ingen ReDoS», som ikke var målt): reglene er regulære uttrykk i V8s backtracking-motor, så «lineær» er EMPIRI, ikke bevis. Målt og lukket: to KVADRATISKE
+ * regler (`secret_blob` og `jwt`: en ubegrenset tegnklasse som kan starte inne i en lang løper av samme klasse) og en klemt-visning-form med stor konstant (`e y J\n`xN: 10-19 s/MB). Skaleringsfuzzen `wpsec2-fix2-scaling.test.ts` måler CPU-tid ved N og
+ * 2N for ca. 1 900 tilfeller (motiv x skille x hale) og feller forhold over 2,5. IKKE bevist: at ingen annen inngang er superlineær, og at konstanten er liten: «lineær» kan fortsatt bety sekunder per MiB på verste form (tall: docs/runbooks/WPSEC2_SECRET_SCAN.md §6).
  *
  * Eksisterende API (`scanForSecrets`, `containsSecret`, `describeSecretFindings`) er uendret for kallere. Nye, additive: `scanSecretSpans`/`applySecretSpans` (spenn i originalkoordinater), `redactForLog`, og
  * `scanStructuredForSecrets` (secret-scan-structured.ts).
@@ -66,14 +70,19 @@ const startsWithMarker = (text: string): boolean => text.startsWith("[REDACTED")
 const ERROR_LABEL = /(?:^|[_.-])(?:error|errors|failed|failure|exception|warning|msg|message)\s*[:=]\s*["']?$/i;
 const FILE_LOCATION = /\.(?:[cm]?[jt]sx?|py|java|go|rs|cs|rb|php|kt|swift|cc?|cpp|hh?|hpp|scala|sh)\s*:\s*\d+(?::\d+)*\)?[,;]?$/i;
 
-/** A-L9: `cond ? "api_key" : "short_lived_token"` er kode, ikke JSON: et JSON-nøkkelnavn følger aldri rett etter «?». */
+/**
+ * A-L9: `cond ? "api_key" : "short_lived_token"` er kode, ikke JSON: et JSON-nøkkelnavn følger aldri rett etter «?». N8 (fiks-runde 2): unntaket gjelder BARE når verdien ser ut som en identifikator (små bokstaver og understrek: `short_lived_token`,
+ * `passphrase_required`): i en ternær er også den andre grenen en streng-literal med et navn. `ok? "password":"Hunter2Hunter2xyz"` (blandede bokstaver/sifre) og `x ? "api_key": "…"` med en tilfeldig verdi er ekte JSON-par og redigeres. Avveining: et passord av
+ * kun små bokstaver og understrek rett etter en «?» går fortsatt forbi (sjeldent; sifre, store bokstaver, bindestrek og blanke gjør verdien til en ekte verdi).
+ */
 const TERNARY_BEFORE = /\?\s*$/;
+const TERNARY_BRANCH_NAME = /^[a-z][a-z_]*[a-z]$/;
 /** `"navn": "verdi"` (JSON-tekst): verdien redigeres når NAVNET er en hemmelighet (K3). Korte verdier under ikke-sterke navn (`"auth":"none"`) røres ikke, og heller ikke status-/plassholderverdier (`"password":"required"`, A-L9). */
 function jsonPairSkip(m: RegExpExecArray): boolean {
   const key = m[1] as string;
   const value = m[2] as string;
   if (value.length === 0 || startsWithMarker(value) || PLACEHOLDER.test(value)) return true;
-  if (TERNARY_BEFORE.test(m.input.slice(Math.max(0, m.index - 16), m.index))) return true;
+  if (TERNARY_BRANCH_NAME.test(value) && TERNARY_BEFORE.test(m.input.slice(Math.max(0, m.index - 16), m.index))) return true;
   const cls = classifyKey(key);
   if (cls.authHeader) return !isAuthCredential(value); // `"authorization_header":"Basic …"` er en hemmelighet; `"auth_header":"X-Api-Key"` (et headernavn) er det ikke
   if (!cls.secret) return true;
@@ -84,12 +93,17 @@ function jsonPairSkip(m: RegExpExecArray): boolean {
 const resumeAtValueQuote = (openLen: number) => (m: RegExpExecArray): number => Math.max(m.index + 1, (m.indices?.[2]?.[0] ?? m.index + 1) - openLen);
 
 /** K4: hex/base64 KUN med hemmelighetsord rett foran (aldri frittstående: hasher, digester, trace-id-er og UUID-er er overalt). */
-/** A-L9: ord rett foran nøkkelordet som gjør en 40-/64-sifret heksverdi til en git-SHA/sjekksum (`commit key: <sha>`, `cache key: <digest>`), ikke en hemmelighet. */
-const GIT_CONTEXT = /(?:^|[^A-Za-z])(?:commit|sha|git|cache|object|tree|parent|revision|rev|build|etag|checksum|digest)[ \t_-]{0,3}$/i;
+/**
+ * A-L9: ord rett foran nøkkelordet `key` som gjør en 40-/64-sifret heksverdi til en git-SHA/sjekksum (`commit key: <sha>`, `cache key: <digest>`), ikke en hemmelighet. N4 (fiks-runde 2): listen er SMAL og gjelder KUN selve ordet `key`. Den
+ * første versjonen (`git|build|tree|parent|rev|sha|object|…` foran key/salt/hmac/seed/signature/token…) lot `build key: <64 hex>`, `git key: <40 hex>`, `digest hmac <64 hex>` og `tree seed <64 hex>` (reelle nøkler i CI-/byggkontekster) gå uredigert forbi.
+ * Avveining: `git key: <sha>`/`sha key: <sha>` (en SHA kalt «nøkkel») redigeres nå; en tilfeldig hemmelighet kalt «build key» er sannsynligere enn en SHA kalt «git key».
+ */
+const GIT_CONTEXT = /(?:^|[^A-Za-z])(?:commit|cache|etag|checksum|digest)[ \t_-]{0,3}$/i;
+const PLAIN_KEY_WORD = /^keys?\b/;
 function blobSkip(m: RegExpExecArray): boolean {
   const value = m[1] as string;
   if (startsWithMarker(value) || UUID.test(value)) return true;
-  if ((value.length === 40 || value.length === 64) && /^[0-9A-Fa-f]+$/.test(value) && GIT_CONTEXT.test(m.input.slice(Math.max(0, m.index - 16), m.index))) return true;
+  if ((value.length === 40 || value.length === 64) && /^[0-9A-Fa-f]+$/.test(value) && PLAIN_KEY_WORD.test(m[0]) && GIT_CONTEXT.test(m.input.slice(Math.max(0, m.index - 16), m.index))) return true;
   if (/^[0-9A-Fa-f]+$/.test(value)) return !(/\d/.test(value) && /[A-Fa-f]/.test(value));
   if (!(/\d/.test(value) && /[a-z]/.test(value) && /[A-Z]/.test(value))) return true;
   const slashes = (value.match(/\//g) ?? []).length;
@@ -102,7 +116,11 @@ const mixedRandom = (text: string): boolean => /\d/.test(text) && /[a-z]/.test(t
 
 const PATTERNS: ReadonlyArray<PatternDef> = [
   { kind: "private_key", special: "private_key" },
-  { kind: "jwt", re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g },
+  // N1 (fiks-runde 2): header-segmentet er BEGRENSET (`{8,1024}`). Uten tak kan `eyJ` STARTE hvor som helst i `eyJ-eyJ-eyJ-…`, og hver start leser (og baktracker over) resten av løperen: kvadratisk (32 KB 303 ms, x4 per dobling).
+  // Med taket koster hver start høyst ca. 1024 tegn (lineært; selve regexen 0,6 s/MB og hele skanningen ca. 1,4 s/MiB på verste kjente form `eyJ-`xN). Reviewerens variant (lookbehind `(?<![A-Za-z0-9_-]{24})` foran `eyJ`) er raskere (0,06 s/MB), men lot hvert JWT bak 24 eller flere tegn
+  // av klassen (`<24+ tegn>-eyJ…`) gå uredigert forbi: et billig omgåelsestriks. Avveining: et header-segment over 1024 tegn (x5c-sertifikatkjeder i JWS-hoder; ikke legitimasjon) fanges ikke av denne regelen; vanlige JWT-hoder er 36-600 tegn (DPoP med RSA-nøkkel ca. 600).
+  // Nyttelast og signatur er ubegrenset, men nås bare etter et gyldig `header.eyJ`, og hver løper (adskilt av punktum) leses høyst tre ganger.
+  { kind: "jwt", re: /\beyJ[A-Za-z0-9_-]{8,1024}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g },
   { kind: "github_token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g },
   { kind: "anthropic_key", re: /\bsk-ant-[A-Za-z0-9_-]{10,}\b/g },
   { kind: "openai_key", re: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/g },
@@ -144,7 +162,7 @@ const PATTERNS: ReadonlyArray<PatternDef> = [
   { kind: "azure_key", re: /\b(?:AccountKey|SharedAccessKey|PrimaryMasterKey|SecondaryMasterKey)\s*=\s*["']?([^\s;"']{16,})/gid, group: 1 },
   { kind: "azure_key", re: /\bsv=\d{4}-\d{2}-\d{2}[^\s"'<>]{0,600}?[?&;]sig=([A-Za-z0-9%+/=_-]{20,})/gd, group: 1 },
   // Gjennomgang av PR #316 (L-1): URL med passord i «bruker:passord@vert» (https://admin:…@…, postgres://u:…@db/…, redis://:pw@…, også tomt brukernavn). Kun PASSORDET fjernes (skjema, bruker og vert beholdes).
-  // LINEÆRT: skjemanavnet er begrenset (`{0,31}`), brukernavnet kan ikke inneholde «/», «:» eller «@», og passordet stopper ved «/», «@» eller mellomrom.
+  // Begrenset (målt lineær i skaleringsfuzzen): skjemanavnet er begrenset (`{0,31}`), brukernavnet kan ikke inneholde «/», «:» eller «@», og passordet stopper ved «/», «@» eller mellomrom.
   { kind: "url_credentials", re: /(\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/:@]*:)([^\s/@]+)(?=@)/gid, group: 2 },
   // WP-SEC2 (K3): `Authorization: <skjema> <credential>` for ALLE skjemaer - kun credential redigeres, ikke «Bearer»/«Basic». Skjemaer med flere parametre (Digest, AWS4-HMAC-SHA256, Hawk, OAuth) redigeres til linjeslutt.
   // «Eier» (claim) er hele skjema+credential, så navn=verdi-mønsteret under ikke tar ordet «Bearer» (den gamle feilen: «Authorization: Bearer abc123» ble «[REDACTED] abc123»).
@@ -181,7 +199,10 @@ const PATTERNS: ReadonlyArray<PatternDef> = [
   // WP-SEC2 (K4): hex (≥ 32) og base64 (≥ 32, blandet bruk av store/små bokstaver og sifre) KUN rett etter et hemmelighetsord («the signing secret is …», «key: …», «nøkkel …»). Frittstående hex/base64 røres ikke (hasher/digester/trace-id-er).
   // Fiks-runde 1 (A-M3): også norske BESTEMTE/SAMMENSATTE former («nøkkelen min er …», «tokenet er …», «hemmeligheten: …», «API-nøkkelen: …», «signeringsnøkkelen er …», «nøkler: …») - derfor uten venstre `\b` (sammensetninger) og med
   // valgfritt suffiks. UTEN lat venstre-prefiks: en variant med `{0,20}?` felte K6-ytelsestesten (3,6 s).
-  { kind: "secret_blob", re: /(?:secret|key|token|password|passwd|passord|credential|hmac|salt|pepper|signature|seed|nøkkel|nøkl(?:er|ene)|hemmelighet)(?:s|en|et|er|ene)?\b(?:[ \t]{1,3}(?:min|mi|mitt|di|ditt|din|vår|my|our))?[ \t]{0,8}(?:(?:is|er|=>|[:=-])[ \t]{0,8})?["'`]?([0-9A-Fa-f]{32,}|[A-Za-z0-9+/_-]{32,}={0,2})(?![A-Za-z0-9+/_=-])/gid, group: 1, skip: blobSkip }
+  // N1 (fiks-runde 2): `(?<![A-Za-z0-9+/_-]{24})` foran nøkkelordet = «ikke inne i en lang løper av blob-tegnklassen». Uten den kan `key` STARTE hvor som helst i `key-key-key-…===`: blob-delen `{32,}` leser hele resten av løperen, den avsluttende
+  // `(?!…)` feiler (tredje `=`), og hver start baktracker O(N): kvadratisk (40 KB 1,7 s, x4 per dobling; likt for token/secret/password/passord/hemmelighet/AGE-SECRET-KEY-1 med `-` og `/`). Nå gir en løper høyst noen få starter (nøkkelord
+  // innenfor de første 24 tegnene). Avveining: et nøkkelord rett etter 24 eller flere tegn av klassen (`<24+ tegn>_secret <blob>`) gir ikke treff her (`NAVN=verdi`-reglene dekker `…_secret: <blob>` fortsatt, og `i`-flagget der gjør dem skiftuavhengige).
+  { kind: "secret_blob", re: /(?<![A-Za-z0-9+/_-]{24})(?:secret|key|token|password|passwd|passord|credential|hmac|salt|pepper|signature|seed|nøkkel|nøkl(?:er|ene)|hemmelighet)(?:s|en|et|er|ene)?\b(?:[ \t]{1,3}(?:min|mi|mitt|di|ditt|din|vår|my|our))?[ \t]{0,8}(?:(?:is|er|=>|[:=-])[ \t]{0,8})?["'`]?([0-9A-Fa-f]{32,}|[A-Za-z0-9+/_-]{32,}={0,2})(?![A-Za-z0-9+/_=-])/gid, group: 1, skip: blobSkip }
 ];
 
 /** Dedikert kortnummerpass (Luhn) - kjøres sist. Regelen er IKKE utvidet i WP-SEC2 (kun innsnevret: en UUID er aldri et kortnummer, se `insideUuid`). */
@@ -227,6 +248,8 @@ const KIND_IDS: ReadonlyMap<string, number> = (() => {
   ids.set("card_number", ids.size + 1);
   return ids;
 })();
+/** Alle typer (`kind`) skanneren kan rapportere (regelenes typer pluss `card_number`). Skaleringsfuzzen (`wpsec2-fix2-scaling.test.ts`) krever minst ett adversarielt motiv per type, så en ny regel kan ikke komme uten å bli skalerings-testet. */
+export const SECRET_KINDS: readonly string[] = [...KIND_IDS.keys()];
 const KIND_ORDER: ReadonlyMap<string, number> = (() => {
   const order = new Map<string, number>();
   PATTERNS.forEach((p, i) => { if (!order.has(p.kind)) order.set(p.kind, i); });
@@ -425,6 +448,26 @@ function scanWindow(source: string, ws: number, we: number, isLast: boolean, sta
       return;
     }
   };
+  /**
+   * N2 (fiks-runde 2): `classEnd[i]` = første indeks >= i i den klemte teksten som IKKE er et JWT-segmenttegn (`[A-Za-z0-9_-]`; `n` hvis det ikke finnes noe). Bygges lat (én gang per vindu, O(n)) og brukes av `jwtShapeFits`.
+   */
+  let jwtClassEnd: Int32Array | undefined;
+  const jwtShapeFits = (t: string, ps: number, limit: number): boolean => {
+    const n = t.length;
+    if (jwtClassEnd === undefined) {
+      jwtClassEnd = new Int32Array(n + 1);
+      jwtClassEnd[n] = n;
+      for (let i = n - 1; i >= 0; i -= 1) jwtClassEnd[i] = isAlnumDashUnderscore(t.charCodeAt(i)) ? (jwtClassEnd[i + 1] as number) : i;
+    }
+    const end = jwtClassEnd;
+    if (ps + 3 > n) return false;
+    const d1 = end[ps + 3] as number; // slutten av header-segmentet (etter «eyJ»)
+    if (d1 - (ps + 3) < 8 || t.charCodeAt(d1) !== 0x2e || !t.startsWith("eyJ", d1 + 1) || d1 + 4 > n) return false;
+    const d2 = end[d1 + 4] as number; // slutten av nyttelast-segmentet (etter «eyJ»)
+    if (d2 - (d1 + 4) < 8 || t.charCodeAt(d2) !== 0x2e || d2 + 1 > n) return false;
+    return (end[d2 + 1] as number) - (d2 + 1) >= 8 && d2 + 1 + 8 - ps <= limit; // minst 8 signaturtegn, alt innenfor rekkevidden til én skanning
+  };
+
   const squeezeKind = (kind: string): void => {
     const sq = getSqueezed();
     if (sq === null) return;
@@ -432,11 +475,23 @@ function scanWindow(source: string, ws: number, we: number, isLast: boolean, sta
       if (rule.kind !== kind) continue;
       const t = sq.text;
       rule.prefix.lastIndex = 0;
+      // N2: stigende peker mot neste blank-rekke i den klemte teksten (hver indeks passeres høyst én gang per regel: O(n) totalt).
+      let gapAt = 0;
+      const nextGap = (from: number): number => {
+        if (gapAt < from) gapAt = from;
+        while (gapAt < t.length && sq.gap[gapAt] === 0) gapAt += 1;
+        return gapAt;
+      };
       for (let m = rule.prefix.exec(t); m !== null; m = rule.prefix.exec(t)) {
         const ps = m.index;
         const pe = ps + m[0].length;
         const vs = sq.map[ps] as number;
         if (vs > 0 && isWordChar(text.charCodeAt(vs - 1))) continue; // prefikset henger sammen med et ord foran det
+        // N2: to forhåndssjekker som BARE forkaster forsøk som uansett ville endt i `continue` under (samme utfall, uten å lese opptil `rule.max` tegn per prefiks):
+        //  (a) ingen blank-rekke innenfor rekkevidde -> `gaps === 0` (et sammenhengende token er det ordinære mønsterets sak);
+        //  (b) JWT: strukturen header.nyttelast.signatur (8+ tegn per segment, «eyJ» først i de to første) finnes ikke i den klemte teksten -> `validate` ville feilet. Uten disse leste hvert av N/4 prefikser opptil 4096 tegn (`e y J\n`xN: 10-19 s/MB).
+        if (nextGap(ps + 1) >= Math.min(t.length, pe + rule.max)) continue;
+        if (rule.jwt === true && !jwtShapeFits(t, ps, pe - ps + rule.max)) continue;
         let gaps = 0;
         for (let k = ps + 1; k < pe; k += 1) gaps += sq.gap[k] as number;
         // Et token skrevet med mellomrom mellom HVERT tegn («g h p _ x x x»): etter to enkelttegn-fragmenter i rad krysses enkelttegn-fragmenter så lenge kroppen får plass.
@@ -630,8 +685,8 @@ const LOG_LOCAL_PATTERNS: ReadonlyArray<{ re: RegExp; replacement: string; /** B
   { re: /Authorization:\s*.*/gi, replacement: "Authorization: [REDACTED]", guard: /authorization:/i },
   { re: /gh[pousr]_[A-Za-z0-9]{20,}/g, replacement: "[REDACTED_GITHUB_TOKEN]", guard: /gh[pousr]_/ },
   { re: /sk-ant-[A-Za-z0-9\-_]{10,}/g, replacement: "[REDACTED_ANTHROPIC_KEY]", guard: /sk-ant-/ },
-  // Fiks-runde 1 (review B, L7): dette mønsteret er super-lineært (`{0,64}` + nøkkelord + `{0,64}` per startposisjon: «KEY»×170 000 tok 1,9 s) og trenger et `:` eller `=`. Uten dem hoppes det over. KJENT REST (se runbooken):
-  // en lang løper av nøkkelord som ENDER i `:`/`=` er fortsatt super-lineær (ikke målt for docker-loggenes 8 MB-tak per linje).
+  // Fiks-runde 1 (review B, L7): forhåndssjekken (`guard`) hopper over dette mønsteret når teksten verken har `:` eller `=`. Fiks-runde 2 (målt, retter fiks-runde 1 som kalte det «super-lineært»): MED ett `:`/`=` er mønsteret LINEÆRT (forhold 2,0 ved dobling)
+  // men har STOR konstant (`{0,64}` + nøkkelord + `{0,64}` per startposisjon): «KEY»xN + `:` tar ca. 4-6 s/MiB CPU. 8 MB (docker-loggenes tak per linje) er ikke målt; ekstrapolert 30-50 s. KJENT, DEFERRED (se runbook §6).
   { re: /((?:[A-Z0-9_]{0,64}(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]{0,64})\s*[:=]\s*)(\S+)/gi, replacement: "$1[REDACTED]", guard: /[:=]/ }
 ];
 
@@ -645,7 +700,8 @@ export function redactLogText(text: string): string {
 const LOG_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
 /**
  * Øvre grense for hvor mye av en loggverdi som skannes. Fiks-runde 1 (review B, L3): 64 KB var for lavt - et token bak en stor skjult blokk (`[REDACTED:private_key] ghp_…`) ble kuttet midt i, og et halvt token sto igjen i utdata. 8 MiB er det
- * største en transport leverer (docker-logger: 8 MB per linje), så i praksis skannes ALT FØR kuttet; skanningen er lineær (vinduer), så arbeidet er likevel begrenset. Over taket gjelder kutt-før-skann fortsatt (kjent, dokumentert grense).
+ * største en transport leverer (docker-logger: 8 MB per linje), så i praksis skannes ALT FØR kuttet. Arbeidet vokser lineært med lengden (målt på 8 MiB: ca. 0,6-1,4 s CPU for ASCII-logg/norsk prosa; verste adversarielle former er flere sekunder PER MiB, se runbook §6),
+ * og alt kjører synkront på hendelsesløkken. Over taket gjelder kutt-før-skann fortsatt (kjent, dokumentert grense).
  */
 const LOG_SCAN_MAX_CHARS = 8 * 1024 * 1024;
 

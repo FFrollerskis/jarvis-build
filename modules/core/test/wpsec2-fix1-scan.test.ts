@@ -207,8 +207,9 @@ describe("A-L9: nye falske positiver er lukket uten å miste ekte hemmeligheter"
   });
   it("«commit key: <40-hex>» (git-SHA) er ikke en hemmelighet, men `key: <40-hex>` og `secret: <hex>` uten git-ord er det fortsatt", () => {
     const sha = "3f2a9c1b7d5e4f6a8b0c2d4e6f8a1b3c5d7e9f01";
-    for (const text of [`commit key: ${sha}`, `cache key: ${sha}`, `git key ${sha}`, `sha key = ${sha}`]) unchanged(text);
-    for (const text of [`key: ${sha}`, `API key: ${sha}`, `secret: ${sha}`, `my key is ${sha}`]) expect(scanForSecrets(text).text, text).not.toContain(sha.slice(4, 30));
+    // fiks-runde 2 (N4): unntaket er SMALT (commit/cache/etag/checksum/digest + KEY); `git key`/`sha key` (og `build key`) er ikke lenger unntatt - se wpsec2-fix2-scan.test.ts
+    for (const text of [`commit key: ${sha}`, `cache key: ${sha}`, `etag key ${sha}`, `checksum key = ${sha}`]) unchanged(text);
+    for (const text of [`key: ${sha}`, `API key: ${sha}`, `secret: ${sha}`, `my key is ${sha}`, `git key ${sha}`, `sha key = ${sha}`]) expect(scanForSecrets(text).text, text).not.toContain(sha.slice(4, 30));
   });
   it("feillinjer med et variabelnavn (`authentication_error: ANTHROPIC_API_KEY not set`, `auth_failed=…`) er ikke `NAVN: verdi` - men `AUTH_TOKEN=…` og `api_key: …` redigeres fortsatt", () => {
     for (const text of ["claude_code_cli_failed:authentication_error: ANTHROPIC_API_KEY not set", "auth_failed: PASSWORD_NOT_SET", "token_error=EXPIRED_SESSION_TOKEN", "credential.warning: CREDENTIAL_MISSING_FROM_VAULT", "auth_errors: PASSWORD_NOT_SET", "secret-exception: SECRET_STORE_UNREACHABLE", "password.msg=PASSWORD_TOO_SHORT"]) unchanged(text);

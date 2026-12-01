@@ -30,14 +30,15 @@ export interface KeyClass {
   readonly authHeader: boolean;
 }
 
+// N11 (fiks-runde 2): `pass` (`db_pass`, `dbPass`) er et hemmelighetsord, men IKKE sterkt (`STRONG_WORDS`): `{"pass": 3, "fail": 1}` (testtellere) skal ikke redigere tall, og verdier under 6 tegn (`"pass":"ok"`) røres ikke.
 const SECRET_WORDS: ReadonlySet<string> = new Set([
-  "password", "passwd", "pwd", "passord", "passphrase", "kodeord", "hemmelighet", "secret", "token", "credential", "credentials", "cookie", "authorization", "bearer", "jwt", "otp", "pin", "auth", "cvv", "cvc",
+  "password", "passwd", "pwd", "pass", "passord", "passphrase", "kodeord", "hemmelighet", "secret", "token", "credential", "credentials", "cookie", "authorization", "bearer", "jwt", "otp", "pin", "auth", "cvv", "cvc",
   "apikey", "privatekey", "secretkey", "accesskey", "signingkey", "encryptionkey", "masterkey"
 ]);
 const STRONG_WORDS: ReadonlySet<string> = new Set(["password", "passwd", "pwd", "passord", "passphrase", "kodeord", "hemmelighet", "secret", "pin", "otp", "cvv", "cvc", "apikey", "privatekey", "secretkey", "accesskey", "signingkey", "encryptionkey", "masterkey"]);
 /** `<x>_key` er en hemmelig nøkkel når `<x>` er et av disse (`id_key`, `cache_key`, `primary_key`, `sort_key` er det IKKE). Norsk `nøkkel` er også her (`api_nøkkel`, `privat_nøkkel`). */
 const KEY_QUALIFIERS: ReadonlySet<string> = new Set([
-  "api", "private", "secret", "access", "signing", "encryption", "master", "license", "auth", "service", "session", "hmac", "webhook", "client", "shared", "bearer", "ssh", "deploy", "gpg", "pgp",
+  "api", "private", "secret", "access", "signing", "encryption", "master", "license", "serial", "auth", "service", "session", "hmac", "webhook", "client", "shared", "bearer", "ssh", "deploy", "gpg", "pgp",
   "privat", "hemmelig", "signering", "signerings", "kryptering", "krypterings", "tilgang", "tilgangs", "lisens", "hoved", "klient", "delt", "tjeneste", "sesjon", "sesjons"
 ]);
 /** `<x>_nøkkel` er IKKE hemmelig for disse (databasenøkler, sorterings-/cache-nøkler), selv om bare `nøkkel` er det (norsk `nøkkel` ≈ legitimasjon i denne konteksten). */
@@ -95,7 +96,8 @@ export function classifyKey(rawKey: string): KeyClass {
   // hemmelige URL-er (`webhook_url`, `signed_url`): «url» er ellers et metadataord
   if ((lastWord === "url" || lastWord === "uri") && words.length >= 2 && SECRET_URL_QUALIFIERS.has(words[words.length - 2] as string)) return { secret: true, strong: false, safe: false, metadata: false, proseOk: false, authHeader: false };
   let end = words.length;
-  while (end > 1 && VALUE_WORDS.has(words[end - 1] as string)) end -= 1;
+  // N11: også et rent tallord bakerst (`password_12`, `api_key_2`, `secret_1`) er en nummerering av nøkkelen, ikke en del av navnet
+  while (end > 1 && (VALUE_WORDS.has(words[end - 1] as string) || /^\d{1,2}$/.test(words[end - 1] as string))) end -= 1;
   const last = baseWord(words[end - 1] as string);
   const prev = end >= 2 ? baseWord(words[end - 2] as string) : "";
   // paginerings-/synkroniseringsmarkører er ikke legitimasjon
@@ -153,8 +155,10 @@ export function isBenignSecretValue(value: string, cls: Pick<KeyClass, "strong" 
   const lower = value.toLowerCase();
   if (STATUS_WORDS.has(lower) || PLACEHOLDER_VALUE.test(value)) return true;
   if (cls.strong) return false;
-  // svak nøkkel (`token`, `auth`, `cookie`): skjemaord (også `oauth2|bearer`) er ikke legitimasjon; under `token` er tekst med blanke (`{"token":" world"}` fra en LLM-strøm) det heller ikke
-  if (cls.proseOk && /\s/.test(value)) return true;
+  // svak nøkkel (`token`, `auth`, `cookie`): skjemaord (også `oauth2|bearer`) er ikke legitimasjon; under `token` er tekst med blanke (`{"token":" world"}` fra en LLM-strøm) det heller ikke.
+  // N3 (fiks-runde 2): MEN en verdi som er en credential med skjema (`Basic <b64>`, `Bearer <opak>`) er en hemmelighet også under `token`/`access_token`: blanken i verdien var ellers nok til å regne den som prosa. Avveining: en strømbit som tilfeldigvis er
+  // «Basic <ord på 3+ tegn>» eller «Token <ord>» (en LLM-token er normalt ett ordfragment, aldri to ord) redigeres nå.
+  if (cls.proseOk && /\s/.test(value) && !isAuthCredential(value)) return true;
   const parts = lower.split("|");
   return parts.every((p) => SCHEME_WORDS.has(p) || STATUS_WORDS.has(p));
 }
