@@ -205,8 +205,12 @@ export function isVerifiedNavigationProof(value: unknown): value is NavigationPr
   return typeof value === "object" && value !== null && verifiedProofs.has(value);
 }
 
-/** Levende (verifisert og ikke utløpt) på tidspunktet `nowMs`. Utløpet er eksklusivt: ved `expires_at_ms` er beviset dødt. */
-export function isNavigationProofLive(proof: NavigationProof, nowMs: number): boolean {
+/**
+ * Verifisert og IKKE UTLØPT på tidspunktet `nowMs` - dette sier KUN noe om tid (fiks-runde 1, A-L3; tidligere `isNavigationProofLive`, omdøpt fordi «live» lovet mer enn det holder). Utløpet er
+ * eksklusivt: ved `expires_at_ms` er beviset dødt. Et ikke-utløpt bevis kan fortsatt være ugyldig: en tier-bump, et tilbakekall eller en fjernet entitet etter verifikasjonen sees IKKE her.
+ * REVALIDER (`revalidateNavigationProof`) mot gjeldende tilstand før en sensitiv navigasjon eller en handling som bygger på beviset.
+ */
+export function isNavigationProofUnexpired(proof: NavigationProof, nowMs: number): boolean {
   return isVerifiedNavigationProof(proof) && Number.isSafeInteger(nowMs) && nowMs < proof.expires_at_ms;
 }
 

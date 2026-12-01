@@ -133,6 +133,61 @@ describe("K4: ReplayGuard (jti-gjenbruk avvises) - semantikk", () => {
     for (const id of hostile) expect(guard.consume({ jti: id, expires_at_ms: T0 + 1_000 }, T0), id).toBe("replayed");
   });
 
+  describe("A-L2: klokken er ikke nødvendigvis monoton - guarden husker høyeste klokke den har sett (høyvannsmerke) og bruker max(nå, høyvannsmerke)", () => {
+    it("A-O1: klokken hopper forbi utløpet og tilbake innen PoP-vinduet: samme jti blir ALDRI fersk igjen (kaster entry_already_expired, ingen ny avvisningsgrunn)", () => {
+      const guard = new ProcessLocalReplayGuard();
+      const expires = T0 + EMPIRE_GRANT_MAX_TTL_MS;
+      expect(guard.consume({ jti: jti(1), expires_at_ms: expires }, T0)).toBe("fresh");
+      expect(guard.consume({ jti: jti(1), expires_at_ms: expires }, T0 + 1_000)).toBe("replayed");
+      // Klokken hopper forbi utløpet; en annen jti utløser rydding og jti 1 glemmes.
+      expect(guard.consume({ jti: jti(2), expires_at_ms: expires + 200_000 }, expires + 1)).toBe("fresh");
+      expect(guard.size).toBe(1);
+      // Klokken hopper tilbake (NTP-steg): jti 1 er fortsatt utløpt fra guardens ståsted og kan ikke godtas på nytt.
+      expect(() => guard.consume({ jti: jti(1), expires_at_ms: expires }, T0 + 2_000)).toThrow(ReplayGuardInputError);
+      expect(guard.size).toBe(1);
+    });
+
+    it("en klokke som går litt tilbake innen gyldigheten ser fortsatt oppføringene som levende (replay forblir replay)", () => {
+      const guard = new ProcessLocalReplayGuard();
+      expect(guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0 + 10_000)).toBe("fresh");
+      expect(guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0)).toBe("replayed");
+      expect(guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, 0)).toBe("replayed");
+      expect(guard.consume({ jti: jti(2), expires_at_ms: T0 + 60_000 }, T0)).toBe("fresh");
+    });
+
+    it("sweep() bruker også høyvannsmerket: en sweep med lavere klokke fjerner ikke mer, og en høyere sweep løfter merket for senere consume", () => {
+      const guard = new ProcessLocalReplayGuard();
+      guard.consume({ jti: jti(1), expires_at_ms: T0 + 1_000 }, T0);
+      guard.consume({ jti: jti(2), expires_at_ms: T0 + 5_000 }, T0);
+      expect(guard.sweep(T0 + 2_000)).toBe(1);
+      expect(guard.sweep(T0)).toBe(0);
+      expect(guard.size).toBe(1);
+      expect(() => guard.consume({ jti: jti(1), expires_at_ms: T0 + 1_000 }, T0)).toThrow(ReplayGuardInputError);
+      // En sweep langt fram løfter merket, så en gammel klokke etterpå avviser det som utløp før merket (fail-closed).
+      expect(guard.sweep(T0 + 10_000)).toBe(1);
+      expect(() => guard.consume({ jti: jti(3), expires_at_ms: T0 + 9_000 }, T0)).toThrow(ReplayGuardInputError);
+      expect(guard.consume({ jti: jti(3), expires_at_ms: T0 + 70_000 }, T0)).toBe("fresh");
+    });
+
+    it("kun godkjente kall løfter høyvannsmerket: en ugyldig oppføring med fjern klokke gjør ikke guarden ubrukelig", () => {
+      const guard = new ProcessLocalReplayGuard();
+      expect(() => guard.consume({ jti: "kort", expires_at_ms: T0 + 1_000 }, T0 + 9_000_000)).toThrow(ReplayGuardInputError);
+      expect(() => guard.consume({ jti: jti(1), expires_at_ms: T0 }, T0 + 9_000_000)).toThrow(ReplayGuardInputError);
+      expect(() => guard.consume({ jti: jti(1), expires_at_ms: T0 + 10_000_000_000 }, T0 + 9_000_000)).toThrow(ReplayGuardInputError);
+      expect(guard.consume({ jti: jti(1), expires_at_ms: T0 + 60_000 }, T0)).toBe("fresh");
+    });
+
+    it("kapasitetsrydding bruker det justerte tidspunktet: oppføringer som er utløpt etter høyvannsmerket ryddes selv med en klokke som står tilbake", () => {
+      const guard = new ProcessLocalReplayGuard({ maxEntries: 2, sweepIntervalMs: 10_000_000 });
+      guard.consume({ jti: jti(1), expires_at_ms: T0 + 1_000 }, T0);
+      guard.consume({ jti: jti(2), expires_at_ms: T0 + 1_000 }, T0);
+      expect(guard.consume({ jti: jti(3), expires_at_ms: T0 + 61_000 }, T0 + 2_000)).toBe("fresh");
+      expect(guard.size).toBe(1);
+      expect(guard.consume({ jti: jti(4), expires_at_ms: T0 + 61_000 }, T0)).toBe("fresh");
+      expect(guard.size).toBe(2);
+    });
+  });
+
   it("konstruktøren avviser ugyldige grenser", () => {
     expect(() => new ProcessLocalReplayGuard({ maxEntries: 0 })).toThrow(ReplayGuardInputError);
     expect(() => new ProcessLocalReplayGuard({ maxEntries: 1.5 })).toThrow(ReplayGuardInputError);

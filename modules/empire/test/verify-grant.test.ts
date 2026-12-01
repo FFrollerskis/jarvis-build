@@ -9,7 +9,7 @@ import {
   computeEntitySetHash,
   empireGrantSigningBytes,
   instantFromMs,
-  isNavigationProofLive,
+  isNavigationProofUnexpired,
   isVerifiedNavigationProof,
   revalidateNavigationProof,
   verifyEmpireGrant,
@@ -111,14 +111,16 @@ describe("K4: gyldig grant gir et NAVIGASJONSBEVIS (aldri en verktøy-/DB-autori
     expect(isVerifiedNavigationProof("empire_navigation_proof")).toBe(false);
   });
 
-  it("beviset er tidsbegrenset: levende kun til grantets utløp (aldri langlevd bærer)", async () => {
+  it("beviset er tidsbegrenset: ikke utløpt kun til grantets utløp (aldri langlevd bærer)", async () => {
     const world = makeWorld();
     const proof = expectOk(await verifyWith(world, issueGrant(world)));
-    expect(isNavigationProofLive(proof, NOW_MS)).toBe(true);
-    expect(isNavigationProofLive(proof, proof.expires_at_ms - 1)).toBe(true);
-    expect(isNavigationProofLive(proof, proof.expires_at_ms)).toBe(false);
-    expect(isNavigationProofLive(proof, proof.expires_at_ms + 1)).toBe(false);
-    expect(isNavigationProofLive({ ...proof }, NOW_MS)).toBe(false);
+    expect(isNavigationProofUnexpired(proof, NOW_MS)).toBe(true);
+    expect(isNavigationProofUnexpired(proof, proof.expires_at_ms - 1)).toBe(true);
+    expect(isNavigationProofUnexpired(proof, proof.expires_at_ms)).toBe(false);
+    expect(isNavigationProofUnexpired(proof, proof.expires_at_ms + 1)).toBe(false);
+    expect(isNavigationProofUnexpired({ ...proof }, NOW_MS)).toBe(false);
+    expect(isNavigationProofUnexpired(proof, Number.NaN)).toBe(false);
+    expect(isNavigationProofUnexpired(proof, NOW_MS + 0.5)).toBe(false);
     expect(proof.expires_at_ms - proof.issued_at_ms).toBeLessThanOrEqual(EMPIRE_GRANT_MAX_TTL_MS);
   });
 

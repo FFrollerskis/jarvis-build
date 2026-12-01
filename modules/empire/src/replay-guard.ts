@@ -64,6 +64,12 @@ function checkedNow(value: unknown): number {
 /**
  * Prosess-lokal implementasjon: ett `Map<jti, utløp>` (aldri et vanlig objekt: `__proto__`/`constructor` er helt vanlige nøkler). `consume` er synkron og dermed atomisk i en
  * entrådet runtime. Delt tilstand på tvers av prosesser (flere API-instanser) krever en annen implementasjon av porten - dette er referanseimplementasjonen for en prosess.
+ *
+ * KLOKKE (fiks-runde 1, A-L2): den injiserte klokken er ikke nødvendigvis monoton. Guarden husker den HØYESTE klokken den har sett (høyvannsmerke) og bruker `max(nå, høyvannsmerke)` for
+ * utløp og rydding: en klokke som hopper forbi utløpet (så oppføringen ryddes) og så tilbake gir aldri en dobbel aksept. Dette er ingen ny avvisningsgrunn: en oppføring som er utløpt fra
+ * guardens ståsted kaster som før `entry_already_expired` (verifikasjonen gir `replay_guard_unavailable`). Prisen er tilgjengelighet, ikke sikkerhet: en klokke som hopper langt FREM gjør at
+ * guarden avviser alt som utløper før merket, til prosessen startes på nytt. Kun godkjente kall løfter merket (en ugyldig oppføring med en fjern klokke gjør ikke guarden ubrukelig).
+ * Merket er prosess-lokalt akkurat som tabellen: en varig, delt implementasjon (MCE2) må ha samme regel.
  */
 export class ProcessLocalReplayGuard implements ReplayGuard {
   private readonly entries = new Map<string, number>();
@@ -71,6 +77,7 @@ export class ProcessLocalReplayGuard implements ReplayGuard {
   private readonly sweepIntervalMs: number;
   private readonly maxRetentionMs: number;
   private lastSweepMs: number | null = null;
+  private highWaterMs = 0;
 
   constructor(options: ProcessLocalReplayGuardOptions = {}) {
     this.maxEntries = options.maxEntries === undefined ? REPLAY_GUARD_DEFAULT_MAX_ENTRIES : positiveSafeInteger(options.maxEntries, "max_entries");
@@ -82,9 +89,10 @@ export class ProcessLocalReplayGuard implements ReplayGuard {
     return this.entries.size;
   }
 
-  /** Fjerner oppføringer med utløp <= nå. Returnerer antallet. */
+  /** Fjerner oppføringer med utløp <= nå (justert mot høyvannsmerket). Returnerer antallet. */
   sweep(nowMs: number): number {
-    const now = checkedNow(nowMs);
+    const now = Math.max(checkedNow(nowMs), this.highWaterMs);
+    this.highWaterMs = now;
     let removed = 0;
     for (const [jti, expiresAt] of this.entries) {
       if (expiresAt <= now) {
@@ -97,13 +105,15 @@ export class ProcessLocalReplayGuard implements ReplayGuard {
   }
 
   consume(entry: ReplayEntry, nowMs: number): ReplayVerdict {
-    const now = checkedNow(nowMs);
+    // Aldri tidligere enn den høyeste klokken guarden har sett (A-L2). Merket løftes først etter at oppføringen er godkjent.
+    const now = Math.max(checkedNow(nowMs), this.highWaterMs);
     if (typeof entry !== "object" || entry === null) throw new ReplayGuardInputError("invalid_entry");
     const { jti, expires_at_ms: expiresAt } = entry;
     if (!isJti(jti)) throw new ReplayGuardInputError("invalid_jti");
     if (typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt)) throw new ReplayGuardInputError("invalid_expires_at_ms");
     if (expiresAt <= now) throw new ReplayGuardInputError("entry_already_expired");
     if (expiresAt - now > this.maxRetentionMs) throw new ReplayGuardInputError("entry_expires_too_far_ahead");
+    this.highWaterMs = now;
 
     if (this.lastSweepMs === null || now - this.lastSweepMs >= this.sweepIntervalMs) this.sweep(now);
 
