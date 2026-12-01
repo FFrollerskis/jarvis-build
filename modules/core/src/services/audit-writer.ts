@@ -77,6 +77,11 @@ function safeAuditType(entry: AuditEntry): string {
   }
 }
 
+/** Nøkkelnavn i fail-closed-nyttelasten kuttes til dette (etter skanning). */
+const FAIL_CLOSED_KEY_MAX = 120;
+/** Et nøkkelnavn over denne lengden er ingen legitim nøkkel og skannes ikke her (kutt-før-skann er ikke trygt, og skanning av megabyte-nøkler er bortkastet arbeid i en feilsti): det erstattes av markøren. */
+const FAIL_CLOSED_KEY_SCAN_MAX = 65_536;
+
 /** Nyttelasten når skanningen sviktet: `redaction_failed: true` + toppnivånøklene (skannet som tekst) med tall/boolean/null beholdt og alt annet som markør. Kan ikke nøklene leses, står kun `redaction_failed`. */
 function failClosedPayload(entry: AuditEntry): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -90,9 +95,10 @@ function failClosedPayload(entry: AuditEntry): Record<string, unknown> {
       } catch {
         /* getter som kaster: markør */
       }
-      let name = key.slice(0, 120);
+      let name: string;
       try {
-        name = scanForSecrets(name).text;
+        // N5 (fiks-runde 2): skann FØRST, kutt ETTERPÅ («skann først, kutt etterpå», D-forslag a). Kutt-før-skann lot 10 tegn av et token som krysset grensen på 120 tegn stå igjen i nøkkelnavnet (ghp_Zm4Hge…).
+        name = key.length > FAIL_CLOSED_KEY_SCAN_MAX ? REDACTION_FAILED_MARKER : scanForSecrets(key).text.slice(0, FAIL_CLOSED_KEY_MAX);
       } catch {
         name = REDACTION_FAILED_MARKER;
       }
