@@ -20,6 +20,7 @@ export * from "./services/voice-session-authority.ts";
 export * from "./services/channel-session-authority.ts";
 export * from "./services/telegram-owner-authority.ts";
 export * from "./services/runtime-role.ts";
+export * from "./services/platform-role.ts";
 export * from "./services/erasure-ledger.ts";
 export * from "./services/operational-retention.ts";
 export * from "./services/policy-audit-sink.ts";
