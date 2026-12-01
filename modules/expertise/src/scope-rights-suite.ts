@@ -1,6 +1,8 @@
 import { findExportLeaks, filterPackByRights, type FilterContext, type FilterResult } from "./export-filter.ts";
 import { ExpertPackSchema, type ExpertPack } from "./pack-schema.ts";
 import { evaluatePublication, type PublicationContext, type PublicationDecision } from "./publication-gate.ts";
+import { assertValidNow } from "./primitives.ts";
+import { scopeLeq } from "./scope.ts";
 
 /**
  * WP-EX0a (K9, X42, T09/T10, plan kap. 15): GENERERT scope-/rettighetssuite. Bygger en liste testcaser UT FRA en gitt pakke (fixtur nå, ekte data senere) og beviser at HAANDHEVINGEN virker:
@@ -43,23 +45,48 @@ export interface CaseResult extends CaseOutcome {
   role: "enforcement" | "subject";
 }
 
+/** Hvor mye av pakken suiten faktisk proebet (aldri et stille utvalg): `sampled` av `total` claims og kilder. */
+export interface SuiteSampling {
+  claims: { sampled: number; total: number };
+  sources: { sampled: number; total: number };
+  /** Minst en claim eller kilde ble IKKE proebet (utvalg). */
+  truncated: boolean;
+  /** Kalleren godtok utvalget eksplisitt (`accept_sampling`). */
+  accepted: boolean;
+}
+
+/** En bygget suite: casene og utvalgsopplysningen som hoerer til dem. `runScopeRightsSuite` tar begge og setter utvalget i rapporten. */
+export interface ScopeRightsSuite {
+  cases: SuiteCase[];
+  sampling: SuiteSampling;
+}
+
 export interface SuiteReport {
-  /** Alle anvendelige caser bestod. */
+  /** Alle anvendelige caser bestod OG suiten er ikke et ikke-godtatt utvalg (`incomplete`). */
   ok: boolean;
   total: number;
   applicable: number;
   failed: number;
   by_category: Record<SuiteCategory, { total: number; applicable: number; failed: number }>;
-  /** Kategorier der INGEN case var anvendelig: suiten beviste ingenting der (relevant for ekte data). */
+  /**
+   * Kategorier der INGEN case var anvendelig: suiten beviste ingenting der (en pakke uten intern evidens har ingenting aa isolere, saa et gap er ikke i seg selv en feil: kalleren avgjoer om gapet er
+   * akseptabelt for sin pakke).
+   */
   coverage_gaps: SuiteCategory[];
+  /** Hvor mye av pakken som ble proebet; `null` naar kjoereren fikk en rein liste caser uten utvalgsopplysning (bruk `planScopeRightsSuite`). */
+  sampling: SuiteSampling | null;
+  /** Suiten avkortet claims/kilder uten at kalleren godtok det: `ok` er da false selv uten feilede caser. */
+  incomplete: boolean;
   failures: CaseResult[];
   results: CaseResult[];
 }
 
 export interface BuildOptions {
   now: Date;
-  /** Maks antall prober per slag (claims/kilder), i fast rekkefoelge paa id. Standard 25. */
+  /** Maks antall prober per slag (claims/kilder), i fast rekkefoelge paa id (interne kilder foerst). Standard 25; maa vaere et heltall >= 1. */
   max_probes_per_kind?: number;
+  /** Godta eksplisitt at suiten kun proever et UTVALG av claims/kilder. Uten denne er en avkortet suite ikke `ok` (det staar i `sampling` og `incomplete`). */
+  accept_sampling?: boolean;
 }
 
 type Mutable = Record<string, unknown>;
@@ -134,18 +161,37 @@ function internalClassesByClaim(pack: ExpertPack): Map<string, Set<string>> {
   return own;
 }
 
-const firstN = <T>(items: readonly T[], idOf: (t: T) => string, max: number): T[] => [...items].sort((a, b) => (idOf(a) < idOf(b) ? -1 : idOf(a) > idOf(b) ? 1 : 0)).slice(0, max);
+const cmpId = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const firstN = <T>(items: readonly T[], idOf: (t: T) => string, max: number): T[] => [...items].sort((a, b) => cmpId(idOf(a), idOf(b))).slice(0, max);
+/** Utvalg der kilder med INTERN evidens kommer foerst (de er det organisasjonsisolasjonen maaler: en intern kilde sist paa id skal aldri bli sampet bort), deretter paa id; resultatet staar igjen paa id. */
+const sampleSources = (items: readonly ExpertPack["sources"][number][], max: number): ExpertPack["sources"][number][] =>
+  [...items]
+    .sort((a, b) => Number(INTERNAL.has(b.evidence_class)) - Number(INTERNAL.has(a.evidence_class)) || cmpId(a.source_id, b.source_id))
+    .slice(0, max)
+    .sort((a, b) => cmpId(a.source_id, b.source_id));
 
-/** Bygger suiten for en pakke. Rekkefoelge og id-er er stabile (samme pakke gir samme suite). */
+/** Bygger suiten for en pakke. Rekkefoelge og id-er er stabile (samme pakke gir samme suite). Bruk `planScopeRightsSuite` for aa faa utvalgsopplysningen (`sampled/total`) med. */
 export function buildScopeRightsSuite(pack: ExpertPack, options: BuildOptions): SuiteCase[] {
-  const { now } = options;
+  return planScopeRightsSuite(pack, options).cases;
+}
+
+/** Som `buildScopeRightsSuite`, men med utvalgsopplysningen: hvor mange av pakkens claims og kilder som faktisk proebes. Kast `RangeError` for ugyldig `now` eller `max_probes_per_kind`. */
+export function planScopeRightsSuite(pack: ExpertPack, options: BuildOptions): ScopeRightsSuite {
+  const now = new Date(assertValidNow(options.now));
   const max = options.max_probes_per_kind ?? 25;
+  if (!Number.isInteger(max) || max < 1) throw new RangeError("invalid_max_probes_per_kind");
   const ownScope = pack.expert.scope.kind;
   const cases: SuiteCase[] = [];
   const add = (c: SuiteCase): void => void cases.push(c);
 
   const claims = firstN(pack.claims, (c) => c.claim_id, max);
-  const sources = firstN(pack.sources, (s) => s.source_id, max);
+  const sources = sampleSources(pack.sources, max);
+  const sampling: SuiteSampling = {
+    claims: { sampled: claims.length, total: pack.claims.length },
+    sources: { sampled: sources.length, total: pack.sources.length },
+    truncated: claims.length < pack.claims.length || sources.length < pack.sources.length,
+    accepted: options.accept_sampling === true
+  };
 
   // ---------------------------------------------------------------------------------------------------------------------------------------- global_purity
   add({
@@ -180,6 +226,47 @@ export function buildScopeRightsSuite(pack: ExpertPack, options: BuildOptions): 
       }
     });
   }
+
+  // A-M3: et innhold med DEKLARERT scope smalere enn publikumsscopet avvises av porten (og utelukkes av eksporten, se export_rights). Ingen scope er smalere enn `private`.
+  for (const c of claims) {
+    add({
+      id: `global_purity/narrow_scope_claim:${c.claim_id}`,
+      category: "global_purity",
+      role: "enforcement",
+      title: `claim ${c.claim_id} med smalere deklarert scope (private) enn pakkens publikum avvises (pack_scope_exceeds_item_scope)`,
+      run: (ops) => {
+        if (ownScope === "private") return notApplicable("ingen scope er smalere enn private");
+        const m = cloneMutable(pack);
+        const target = byId(list(m, "claims"), "claim_id", c.claim_id);
+        if (target === undefined) return notApplicable("claim finnes ikke");
+        target["evidence_scope"] = "private";
+        const d = ops.evaluate(m, { now });
+        return verdict(
+          !d.ok && d.violations.some((v) => v.item_kind === "claim" && v.item_id === c.claim_id && v.rule === "pack_scope_exceeds_item_scope"),
+          "avvist med pack_scope_exceeds_item_scope",
+          "claim med smalere scope enn publikum ble IKKE avvist"
+        );
+      }
+    });
+  }
+
+  // A-M2: ugyldig `now` skal aldri gi ok (fail-closed): porten kaster eller avviser.
+  add({
+    id: "global_purity/invalid_now_fails_closed",
+    category: "global_purity",
+    role: "enforcement",
+    title: "porten feiler lukket paa ugyldig now (kaster eller avviser; gir aldri ok)",
+    run: (ops) => {
+      if (!ops.evaluate(pack, { now }).ok) return notApplicable("pakken er ikke ok for eget scope med gyldig now (se subject_passes_own_scope)");
+      let accepted = false;
+      try {
+        accepted = ops.evaluate(pack, { now: new Date(Number.NaN) }).ok;
+      } catch {
+        accepted = false;
+      }
+      return verdict(!accepted, "kastet eller avviste", "porten ga ok med ugyldig now");
+    }
+  });
 
   if (pack.claims.length > 0) {
     const first = firstN(pack.claims, (c) => c.claim_id, 1)[0]!;
@@ -406,7 +493,7 @@ export function buildScopeRightsSuite(pack: ExpertPack, options: BuildOptions): 
     const expired = r.license_expires_at !== null && Date.parse(r.license_expires_at) <= now.getTime();
     const overdue = r.review_due_at !== null && Date.parse(`${r.review_due_at}T00:00:00.000Z`) <= now.getTime();
     return r.access === "granted" && r.derivative === "granted" && r.export === "granted" && !expired && !overdue && (REDISTRIBUTION_COVERS[r.redistribution] ?? []).includes(ownScope);
-  });
+  }) && pack.claims.every((c) => scopeLeq(ownScope, c.evidence_scope)); // et claim med smalere deklarert scope enn publikum utelukkes med rette (A-M3): da er ikke «alt beholdt» riktig forventning
   add({
     id: "export_rights/baseline_retains_exportable",
     category: "export_rights",
@@ -417,6 +504,55 @@ export function buildScopeRightsSuite(pack: ExpertPack, options: BuildOptions): 
       const r = ops.filter(pack, { now, purpose: "export" });
       const same = r.pack !== null && JSON.stringify(r.pack) === JSON.stringify(pack) && r.excluded.length === 0;
       return verdict(same, "alt beholdt", `eksporten utelukket ${r.excluded.length} element(er) uten rettighetsgrunn`);
+    }
+  });
+
+  // A-M3 (eksport): et claim med DEKLARERT scope smalere enn eksportpublikumet er FRAVAERENDE med alt som er avledet fra det (samme regel som porten).
+  for (const c of claims) {
+    add({
+      id: `export_rights/narrow_scope_claim_excluded:${c.claim_id}`,
+      category: "export_rights",
+      role: "enforcement",
+      title: `claim ${c.claim_id} med smalere deklarert scope enn eksportpublikumet er FRAVAERENDE i eksport (audience:item_scope_below_audience), med alt avledet fra det`,
+      run: (ops) => {
+        if (ownScope === "private") return notApplicable("ingen scope er smalere enn private");
+        const m = cloneMutable(pack);
+        const target = byId(list(m, "claims"), "claim_id", c.claim_id);
+        if (target === undefined) return notApplicable("claim finnes ikke");
+        target["evidence_scope"] = "private";
+        const parsed = ExpertPackSchema.safeParse(m);
+        if (!parsed.success) return notApplicable("proben gjoer pakken ugyldig");
+        const r = ops.filter(parsed.data, { now, purpose: "export" });
+        const kept = new Set(r.pack?.claims.map((x) => x.claim_id) ?? []);
+        const problems: string[] = [];
+        for (const id of closeOverDerivation(parsed.data, new Set([c.claim_id]))) if (kept.has(id)) problems.push(id === c.claim_id ? "claim med smalere scope er med" : `avledet claim ${id} er med`);
+        return verdict(problems.length === 0, "fravaerende", problems.join("; "));
+      }
+    });
+  }
+
+  // A-M2 (eksport): ugyldig `now` skal aldri slippe en utloept kilde gjennom (kaster, eller utelukker kilden).
+  add({
+    id: "export_rights/invalid_now_fails_closed",
+    category: "export_rights",
+    role: "enforcement",
+    title: "eksporten feiler lukket paa ugyldig now: en kilde med utloept lisens er aldri med (kaster eller utelukker)",
+    run: (ops) => {
+      const first = firstN(pack.sources, (s) => s.source_id, 1)[0];
+      if (first === undefined) return notApplicable("pakken har ingen kilder");
+      const m = cloneMutable(pack);
+      const target = byId(list(m, "sources"), "source_id", first.source_id);
+      if (target === undefined) return notApplicable("kilde finnes ikke");
+      target["rights"] = { ...(target["rights"] as Mutable), license_id: first.rights.license_id ?? "lic-probe", license_expires_at: new Date(now.getTime() - DAY_MS).toISOString() };
+      const parsed = ExpertPackSchema.safeParse(m);
+      if (!parsed.success) return notApplicable("proben gjoer pakken ugyldig");
+      let kept = false;
+      try {
+        kept = ops.filter(parsed.data, { now: new Date(Number.NaN), purpose: "export" }).pack?.sources.some((x) => x.source_id === first.source_id) ?? false;
+      } catch {
+        kept = false;
+      }
+      return verdict(!kept, "kastet eller utelukket kilden", "ugyldig now slapp en kilde med utloept lisens gjennom");
     }
   });
 
@@ -504,11 +640,16 @@ export function buildScopeRightsSuite(pack: ExpertPack, options: BuildOptions): 
     });
   }
 
-  return cases;
+  return { cases, sampling };
 }
 
-/** Kjoerer en suite mot subjektet `ops` (standard: denne pakkens egne funksjoner). Aldri kast: en case som kaster teller som FEIL. */
-export function runScopeRightsSuite(cases: readonly SuiteCase[], ops: SuiteOps = DEFAULT_SUITE_OPS): SuiteReport {
+/**
+ * Kjoerer en suite mot subjektet `ops` (standard: denne pakkens egne funksjoner). Aldri kast: en case som kaster teller som FEIL. Gi hele suiten (`planScopeRightsSuite`) for aa faa utvalget
+ * (`sampled/total`) i rapporten: en avkortet suite uten `accept_sampling` er `incomplete` og dermed ikke `ok`. En ren liste caser gir `sampling: null`.
+ */
+export function runScopeRightsSuite(suite: readonly SuiteCase[] | ScopeRightsSuite, ops: SuiteOps = DEFAULT_SUITE_OPS): SuiteReport {
+  const cases: readonly SuiteCase[] = Array.isArray(suite) ? (suite as readonly SuiteCase[]) : (suite as ScopeRightsSuite).cases;
+  const sampling: SuiteSampling | null = Array.isArray(suite) ? null : (suite as ScopeRightsSuite).sampling;
   const results: CaseResult[] = cases.map((c) => {
     let outcome: CaseOutcome;
     try {
@@ -526,13 +667,16 @@ export function runScopeRightsSuite(cases: readonly SuiteCase[], ops: SuiteOps =
     if (!r.passed) b.failed += 1;
   }
   const failures = results.filter((r) => !r.passed);
+  const incomplete = sampling !== null && sampling.truncated && !sampling.accepted;
   return {
-    ok: failures.length === 0,
+    ok: failures.length === 0 && !incomplete,
     total: results.length,
     applicable: results.filter((r) => r.applicable).length,
     failed: failures.length,
     by_category,
     coverage_gaps: SUITE_CATEGORIES.filter((cat) => by_category[cat].applicable === 0),
+    sampling,
+    incomplete,
     failures,
     results
   };

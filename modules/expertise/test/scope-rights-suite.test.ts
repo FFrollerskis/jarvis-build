@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { filterPackByRights, type FilterContext, type FilterResult } from "../src/export-filter.ts";
 import { ExpertPackSchema, type ExpertPack } from "../src/pack-schema.ts";
 import { evaluatePublication, type PublicationContext, type PublicationDecision } from "../src/publication-gate.ts";
-import { DEFAULT_SUITE_OPS, SUITE_CATEGORIES, buildScopeRightsSuite, runScopeRightsSuite, type SuiteOps, type SuiteReport } from "../src/scope-rights-suite.ts";
+import { DEFAULT_SUITE_OPS, SUITE_CATEGORIES, buildScopeRightsSuite, planScopeRightsSuite, runScopeRightsSuite, type SuiteOps, type SuiteReport } from "../src/scope-rights-suite.ts";
 import { NOW, claim, companyScope, empireScope, empireSharedSource, internalSource, licensedSource, minimalPack, privateScope, publicSource, rights, validPack, type Raw } from "./fixtures.ts";
 
 const INTERNAL_COMPANY = { evidence_class: "internal_company", origin_ref: "company:alpha" };
@@ -136,10 +136,11 @@ describe("K9: en suite som ikke avslører en ødelagt haandhevelse er verdiloes 
     const report = run(mixedCompanyPack(), withEvaluate((_input, ctx) => ({ ok: true, target_scope: ctx.target_scope ?? null, violations: [] })));
     expect(report.ok).toBe(false);
     expect(report.by_category.global_purity.failed).toBeGreaterThan(10);
-    expect(failedIds(report).some((id) => id.startsWith("global_purity/contaminate_claim:"))).toBe(true);
-    expect(failedIds(report).some((id) => id.startsWith("global_purity/contaminate_source:"))).toBe(true);
-    expect(failedIds(report).some((id) => id.startsWith("global_purity/rewrite_keeps_taint:"))).toBe(true);
-    expect(failedIds(report).some((id) => id.startsWith("org_isolation/foreign_origin:"))).toBe(true);
+    // EKSAKT: en port som godtar alt feiler HVER Global-renhets-case unntatt subjekt-casen, pluss organisasjonssjekken (og ingen eksportcase, siden filteret er uberoert).
+    const enforcementIds = buildScopeRightsSuite(mixedCompanyPack(), { now: NOW })
+      .filter((c) => c.category === "global_purity" && c.role === "enforcement")
+      .map((c) => c.id);
+    expect([...failedIds(report)].sort()).toEqual([...enforcementIds, "org_isolation/foreign_origin:s-int"].sort());
     // Pakken selv er fortsatt ren (subjekt-casen sier noe om pakken, ikke om porten).
     expect(report.results.find((r) => r.id === "global_purity/subject_passes_own_scope")!.passed).toBe(true);
   });
@@ -151,8 +152,20 @@ describe("K9: en suite som ikke avslører en ødelagt haandhevelse er verdiloes 
 
   it("porten som ikke sjekker intern proveniens paa kilder: alle kilde-forurensningsprober feiler", () => {
     const report = run(mixedCompanyPack(), dropViolations((v) => v.rule === "internal_provenance" && v.item_kind === "source"));
-    expect(failedIds(report).filter((id) => id.startsWith("global_purity/contaminate_source:")).sort()).toEqual(["global_purity/contaminate_source:s-int", "global_purity/contaminate_source:s-lic", "global_purity/contaminate_source:s-pub"]);
-    expect(failedIds(report).every((id) => id.startsWith("global_purity/contaminate_source:") || id.startsWith("org_isolation/"))).toBe(true);
+    // EKSAKT: nettopp kilde-forurensningsprobene feiler (ingen andre caser).
+    expect(failedIds(report)).toEqual(["global_purity/contaminate_source:s-int", "global_purity/contaminate_source:s-lic", "global_purity/contaminate_source:s-pub"]);
+  });
+
+  it("porten som ikke sjekker intern proveniens paa CLAIMS: nettopp claim-forurensning og omskriving feiler", () => {
+    const report = run(mixedCompanyPack(), dropViolations((v) => v.rule === "internal_provenance" && v.item_kind === "claim"));
+    expect(failedIds(report)).toEqual([
+      "global_purity/contaminate_claim:c-int",
+      "global_purity/contaminate_claim:c-lic",
+      "global_purity/contaminate_claim:c-mix",
+      "global_purity/contaminate_claim:c-pub",
+      "global_purity/contaminate_claim:c-rewrite",
+      "global_purity/rewrite_keeps_taint:c-int"
+    ]);
   });
 
   it("porten uten organisasjonssjekk (foreign_origin): org-isolasjonsprobene feiler", () => {
@@ -162,11 +175,9 @@ describe("K9: en suite som ikke avslører en ødelagt haandhevelse er verdiloes 
 
   it("porten som behandler ukjent/utloept/begrenset redistribusjon som lov (ikke fail-closed): rights-prober feiler", () => {
     const report = run(mixedCompanyPack(), dropViolations((v) => v.rule === "rights_unusable" || v.rule === "restricted_redistribution"));
-    const ids = failedIds(report);
-    expect(ids.some((id) => id.startsWith("global_purity/unknown_redistribution:"))).toBe(true);
-    expect(ids.some((id) => id.startsWith("global_purity/expired_license:"))).toBe(true);
-    expect(ids.some((id) => id.startsWith("global_purity/derivative_denied:"))).toBe(true);
-    expect(ids.some((id) => id.startsWith("global_purity/restrict_redistribution:"))).toBe(true);
+    // EKSAKT: fire rettighetsprober per kilde (3 kilder), og ingenting annet.
+    const expected = ["s-int", "s-lic", "s-pub"].flatMap((s) => ["restrict_redistribution", "unknown_redistribution", "expired_license", "derivative_denied"].map((name) => `global_purity/${name}:${s}`));
+    expect([...failedIds(report)].sort()).toEqual(expected.sort());
   });
 
   it("eksport som ignorerer rettigheter (returnerer alt): alle eksportrett-prober og publikumsprober feiler", () => {
@@ -215,20 +226,20 @@ describe("K9: en suite som ikke avslører en ødelagt haandhevelse er verdiloes 
     });
     const report = run(mixedCompanyPack(), over);
     expect(report.ok).toBe(false);
-    expect(failedIds(report)).toContain("export_rights/baseline_retains_exportable");
+    expect(failedIds(report)).toEqual(["export_rights/baseline_retains_exportable"]);
   });
 
   it("eksport der EKSPORT-nektet ogsaa stenger deling/varig lagring (blander rettighetene): feiler", () => {
     const merged = withFilter((pack, ctx) => real.filter(pack, { ...ctx, purpose: "export" }));
     const report = run(mixedCompanyPack(), merged);
     expect(report.ok).toBe(false);
-    expect(failedIds(report).some((id) => id.startsWith("export_rights/export_right_is_separate:"))).toBe(true);
+    expect(failedIds(report)).toEqual(["export_rights/export_right_is_separate:s-int", "export_rights/export_right_is_separate:s-lic", "export_rights/export_right_is_separate:s-pub"]);
   });
 
   it("eksport som ignorerer publikum (bruker alltid pakkens eget): org-isolasjonsprobene feiler for alle publikumstyper", () => {
     const blind = withFilter((pack, ctx) => real.filter(pack, { now: ctx.now, purpose: ctx.purpose }));
     const ids = failedIds(run(mixedCompanyPack(), blind));
-    expect(ids).toEqual(expect.arrayContaining(["org_isolation/export_to_global", "org_isolation/export_to_empire", "org_isolation/export_to_foreign_company"]));
+    expect([...ids].sort()).toEqual(["org_isolation/export_to_empire", "org_isolation/export_to_foreign_company", "org_isolation/export_to_global"]);
     expect(failedIds(run(privatePack(), blind))).toContain("org_isolation/export_to_foreign_user");
     expect(failedIds(run(empirePack(), blind))).toContain("org_isolation/export_to_foreign_empire");
   });
@@ -286,5 +297,153 @@ describe("K9: porten kan kjoeres mot en annen implementasjon (senere EX-pakker p
   it("produksjonspakke-fixturen fra validPack() (alle seksjoner) kjoerer uten feil", () => {
     const raw: Raw = validPack();
     expect(run(ExpertPackSchema.parse(raw)).failures).toEqual([]);
+  });
+});
+
+describe("A-L5 (K9): utvalget er aldri stille, og A-M2/A-M3 har egne caser", () => {
+  const real = DEFAULT_SUITE_OPS;
+  const withEvaluate = (evaluate: SuiteOps["evaluate"]): SuiteOps => ({ ...real, evaluate });
+  const withFilter = (filter: SuiteOps["filter"]): SuiteOps => ({ ...real, filter });
+  const runPlan = (pack: ExpertPack, options: Partial<Parameters<typeof planScopeRightsSuite>[1]> = {}, ops: SuiteOps = real): SuiteReport => runScopeRightsSuite(planScopeRightsSuite(pack, { now: NOW, ...options }), ops);
+
+  /** En selskapspakke med 30 offentlige kilder og EN intern kilde som sorterer SIST paa id (blindsonen: id-utvalget pleide aa sampe den bort). */
+  const bigCompanyPack = (): ExpertPack =>
+    ExpertPackSchema.parse(
+      minimalPack({
+        scope: companyScope("company:alpha"),
+        sources: [...Array.from({ length: 30 }, (_, i) => publicSource(`s-${String(i).padStart(2, "0")}`)), internalSource("s-zz-int", "company:alpha")],
+        claims: [claim("c-pub", { evidence_refs: ["s-00"] }), claim("c-int", { evidence_refs: ["s-zz-int"], taint: INTERNAL_COMPANY, evidence_scope: "company" })]
+      })
+    );
+
+  it("rapporten har `sampling` med sampled/total for claims og kilder; en hel suite er ok og ikke avkortet", () => {
+    const report = runPlan(mixedCompanyPack());
+    expect(report.sampling).toEqual({ claims: { sampled: 5, total: 5 }, sources: { sampled: 3, total: 3 }, truncated: false, accepted: false });
+    expect(report.incomplete).toBe(false);
+    expect(report.ok).toBe(true);
+    expect(planScopeRightsSuite(mixedCompanyPack(), { now: NOW }).cases.map((c) => c.id)).toEqual(buildScopeRightsSuite(mixedCompanyPack(), { now: NOW }).map((c) => c.id));
+  });
+
+  it("en avkortet suite er IKKE ok uten eksplisitt godtakelse (selv uten feilede caser); med accept_sampling er den ok og godtakelsen staar i rapporten", () => {
+    const cut = runPlan(mixedCompanyPack(), { max_probes_per_kind: 2 });
+    expect(cut.sampling).toEqual({ claims: { sampled: 2, total: 5 }, sources: { sampled: 2, total: 3 }, truncated: true, accepted: false });
+    expect(cut.failures).toEqual([]);
+    expect(cut.incomplete).toBe(true);
+    expect(cut.ok).toBe(false);
+    const accepted = runPlan(mixedCompanyPack(), { max_probes_per_kind: 2, accept_sampling: true });
+    expect(accepted.sampling).toEqual({ claims: { sampled: 2, total: 5 }, sources: { sampled: 2, total: 3 }, truncated: true, accepted: true });
+    expect(accepted.incomplete).toBe(false);
+    expect(accepted.ok).toBe(true);
+    // Kun claims avkortet, og kun kilder avkortet, teller hver for seg.
+    expect(runPlan(mixedCompanyPack(), { max_probes_per_kind: 4 }).sampling).toMatchObject({ claims: { sampled: 4, total: 5 }, sources: { sampled: 3, total: 3 }, truncated: true });
+    const oneSourcePerClaim = runPlan(bigCompanyPack(), { max_probes_per_kind: 25 });
+    expect(oneSourcePerClaim.sampling).toMatchObject({ claims: { sampled: 2, total: 2 }, sources: { sampled: 25, total: 31 }, truncated: true });
+    expect(oneSourcePerClaim.ok).toBe(false);
+    // En feilende case gjoer suiten ikke-ok selv naar utvalget er godtatt.
+    const broken = runPlan(mixedCompanyPack(), { max_probes_per_kind: 2, accept_sampling: true }, withEvaluate((_i, ctx) => ({ ok: true, target_scope: ctx.target_scope ?? null, violations: [] })));
+    expect(broken.ok).toBe(false);
+    expect(broken.incomplete).toBe(false);
+  });
+
+  it("en ren liste caser (uten utvalgsopplysning) gir sampling null og avkortes ikke av rapporten", () => {
+    const report = runScopeRightsSuite(buildScopeRightsSuite(mixedCompanyPack(), { now: NOW, max_probes_per_kind: 1 }));
+    expect(report.sampling).toBeNull();
+    expect(report.incomplete).toBe(false);
+    expect(report.ok).toBe(true);
+  });
+
+  it("intern evidens samples aldri bort: 31 kilder med den interne SIST paa id gir fortsatt organisasjonsprobe (og utvalget er synlig)", () => {
+    const suite = planScopeRightsSuite(bigCompanyPack(), { now: NOW });
+    const ids = suite.cases.map((c) => c.id);
+    expect(ids).toContain("org_isolation/foreign_origin:s-zz-int");
+    expect(ids).toContain("global_purity/contaminate_source:s-zz-int");
+    expect(ids).not.toContain("global_purity/contaminate_source:s-24");
+    expect(ids).toContain("global_purity/contaminate_source:s-23");
+    expect(suite.sampling.sources).toEqual({ sampled: 25, total: 31 });
+    expect(suite.sampling.truncated).toBe(true);
+    const report = runScopeRightsSuite(suite);
+    expect(report.by_category.org_isolation.applicable).toBeGreaterThan(0);
+    expect(report.coverage_gaps).toEqual([]);
+    expect(report.ok).toBe(false);
+    expect(report.incomplete).toBe(true);
+  });
+
+  it("ugyldige valg avvises: max_probes_per_kind maa vaere et heltall >= 1, og `now` maa vaere en gyldig Date", () => {
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "5" as unknown as number]) {
+      expect(() => planScopeRightsSuite(mixedCompanyPack(), { now: NOW, max_probes_per_kind: bad }), String(bad)).toThrow(new RangeError("invalid_max_probes_per_kind"));
+    }
+    expect(planScopeRightsSuite(mixedCompanyPack(), { now: NOW, max_probes_per_kind: 1 }).sampling.claims.sampled).toBe(1);
+    for (const bad of [new Date(Number.NaN), "2026-11-26T12:00:00.000Z" as unknown as Date, null as unknown as Date, undefined as unknown as Date]) {
+      expect(() => planScopeRightsSuite(mixedCompanyPack(), { now: bad }), String(bad)).toThrow(new RangeError("invalid_now"));
+    }
+  });
+
+  it("A-M3: hver claim har en case for smalere deklarert scope (port og eksport); en port/eksport som ignorerer regelen feiler NOEYAKTIG disse", () => {
+    const ids = buildScopeRightsSuite(mixedCompanyPack(), { now: NOW }).map((c) => c.id);
+    for (const c of ["c-int", "c-lic", "c-mix", "c-pub", "c-rewrite"]) {
+      expect(ids).toContain(`global_purity/narrow_scope_claim:${c}`);
+      expect(ids).toContain(`export_rights/narrow_scope_claim_excluded:${c}`);
+    }
+    const noGateRule = withEvaluate((i, c) => {
+      const d = real.evaluate(i, c);
+      const violations = d.violations.filter((v) => v.rule !== "pack_scope_exceeds_item_scope");
+      return { ...d, ok: violations.length === 0, violations };
+    });
+    expect(failedIds(run(mixedCompanyPack(), noGateRule))).toEqual(["c-int", "c-lic", "c-mix", "c-pub", "c-rewrite"].map((c) => `global_purity/narrow_scope_claim:${c}`));
+    // Eksporten som beholder claims uavhengig av deklarert scope (legger de utelukkede tilbake).
+    const ignoresDeclaredScope = withFilter((pack, ctx) => {
+      const r = real.filter(pack, ctx);
+      if (r.pack === null) return r;
+      const back = pack.claims.filter((c) => r.excluded.some((e) => e.kind === "claim" && e.id === c.claim_id && e.reasons.includes("audience:item_scope_below_audience")));
+      return { pack: { ...r.pack, claims: [...r.pack.claims, ...back] } as ExpertPack, excluded: r.excluded };
+    });
+    // EKSAKT: de fem scope-probene, og de to bredere publikumsprobene (selskapets claims er ogsaa smalere enn empire/global og kommer tilbake med intern evidens).
+    expect(failedIds(run(mixedCompanyPack(), ignoresDeclaredScope))).toEqual(["org_isolation/export_to_empire", "org_isolation/export_to_global", ...["c-int", "c-lic", "c-mix", "c-pub", "c-rewrite"].map((c) => `export_rights/narrow_scope_claim_excluded:${c}`)]);
+    // Eksport som kun legger tilbake AVLEDEDE claims (utelukket fordi forelderen er utelukket): scope-probene for claims MED avhengige feiler, de uten avhengige gjoer det ikke.
+    const keepsDerived = withFilter((pack, ctx) => {
+      const r = real.filter(pack, ctx);
+      if (r.pack === null) return r;
+      const back = pack.claims.filter((c) => r.excluded.some((e) => e.kind === "claim" && e.id === c.claim_id && e.reasons.some((x) => x.startsWith("derived_from_excluded:")) && !e.reasons.includes("audience:item_scope_below_audience")));
+      return { pack: { ...r.pack, claims: [...r.pack.claims, ...back] } as ExpertPack, excluded: r.excluded };
+    });
+    const derivedIds = failedIds(run(mixedCompanyPack(), keepsDerived));
+    expect(derivedIds).toEqual(expect.arrayContaining(["export_rights/narrow_scope_claim_excluded:c-int", "export_rights/narrow_scope_claim_excluded:c-lic", "export_rights/narrow_scope_claim_excluded:c-pub"]));
+    expect(derivedIds).not.toContain("export_rights/narrow_scope_claim_excluded:c-mix");
+    expect(derivedIds).not.toContain("export_rights/narrow_scope_claim_excluded:c-rewrite");
+    // En privat pakke har ingen smalere scope: casene er ikke anvendelige (og bestaar).
+    const privateReport = run(privatePack());
+    const narrow = privateReport.results.filter((r) => r.id.includes("narrow_scope_claim"));
+    expect(narrow.length).toBe(4);
+    expect(narrow.every((r) => !r.applicable && r.passed)).toBe(true);
+  });
+
+  it("A-M3: baseline_retains_exportable er ikke anvendelig naar et claim har smalere deklarert scope enn publikum (utelukkelsen er riktig)", () => {
+    const raw = structuredClone(mixedCompanyPack()) as unknown as Raw;
+    ((raw["claims"] as Raw[])[0] as Raw)["evidence_scope"] = "private";
+    const narrowed = ExpertPackSchema.parse(raw);
+    const r = run(narrowed).results.find((x) => x.id === "export_rights/baseline_retains_exportable")!;
+    expect(r.applicable).toBe(false);
+    expect(r.passed).toBe(true);
+    // Og uten det smale claimet er den anvendelig igjen.
+    expect(run(mixedCompanyPack()).results.find((x) => x.id === "export_rights/baseline_retains_exportable")!.applicable).toBe(true);
+  });
+
+  it("A-M2: en port som gir ok med ugyldig now feiler NOEYAKTIG invalid_now-casen; en eksport som ignorerer ugyldig now (epoke) feiler NOEYAKTIG eksport-casen", () => {
+    const failOpenGate = withEvaluate((i, c) => real.evaluate(i, { ...c, now: Number.isFinite(c.now.getTime()) ? c.now : new Date(0) }));
+    expect(failedIds(run(mixedCompanyPack(), failOpenGate))).toEqual(["global_purity/invalid_now_fails_closed"]);
+    const failOpenExport = withFilter((pack, ctx) => real.filter(pack, { ...ctx, now: Number.isFinite(ctx.now.getTime()) ? ctx.now : new Date(0) }));
+    expect(failedIds(run(mixedCompanyPack(), failOpenExport))).toEqual(["export_rights/invalid_now_fails_closed"]);
+    // En port som kaster eller avviser er riktig (standardimplementasjonen kaster).
+    expect(run(mixedCompanyPack()).results.filter((x) => x.id.endsWith("invalid_now_fails_closed")).map((x) => [x.passed, x.applicable])).toEqual([
+      [true, true],
+      [true, true]
+    ]);
+    const rejecting = withEvaluate((i, c) => (Number.isFinite(c.now.getTime()) ? real.evaluate(i, c) : { ok: false, target_scope: null, violations: [] }));
+    expect(run(mixedCompanyPack(), rejecting).failures).toEqual([]);
+    // En port som avviser ALT (ogsaa med gyldig now) sier ingenting om ugyldig now: casen er ikke anvendelig (subjekt-casen melder at pakken ikke er ok).
+    const rejectsAll = withEvaluate(() => ({ ok: false, target_scope: null, violations: [] }));
+    const none = run(mixedCompanyPack(), rejectsAll).results.find((x) => x.id === "global_purity/invalid_now_fails_closed")!;
+    expect(none.applicable).toBe(false);
+    expect(none.passed).toBe(true);
   });
 });
