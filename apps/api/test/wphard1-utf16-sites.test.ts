@@ -1,6 +1,7 @@
 import { execSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import { requestDigest } from "@jarvis/contracts";
@@ -80,5 +81,107 @@ describe("(2) kildevakt: tekst som blir verktøyparameter kuttes aldri med rå .
   it("hele repoet: ingen `parameters: { … .slice(` på tekst i produktkode (apps/modules/packages src)", () => {
     const hits = execSync(String.raw`git grep -nE "parameters: \{[^}]*\.(slice|substring|substr)\(" -- 'apps/*/src/*.ts' 'modules/*/src/*.ts' 'modules/*/src/**/*.ts' 'packages/*/src/*.ts' || true`, { cwd: root, encoding: "utf8" }).trim();
     expect(hits, `rå kutt i en verktøyparameter:\n${hits}`).toBe("");
+  });
+});
+
+/**
+ * (3) AST-vakt (WP-HARD1 punkt 6): `.slice(`/`.substring(`/`.substr(` i `parameters`-uttrykket til et `.execute({ … })`-kall, UANSETT linjeskift, og via en lokal variabel (ett hopp: `const msg = text.slice(0, 900); … parameters: { message: msg }`,
+ * også `parameters` som egen variabel). Linje-grep-vaktene over ser kun `parameters: { …slice(` på ÉN linje. Resten er PARTIAL (se runbook WPT1 §13): en tekst som kuttes i en ANNEN funksjon og sendes inn som argument
+ * (`notify(text.slice(0, 900))`), og et `parameters`-uttrykk som er et funksjonskall, er utenfor syntaksvakten (de kjente stedene i `main.ts`/`chat-jobs.ts`/`follow-up-push.ts` er pinnet i (2)).
+ * Matcher på kutt-NAVN (arrayer kuttes også med `.slice`): en treff som ikke er en tekstkutt må stå i `REVIEWED_CLIPS` med begrunnelse.
+ */
+const CLIP_NAMES = new Set(["slice", "substring", "substr"]);
+interface Clip { file: string; line: number; text: string }
+function clipsInExecuteParameters(file: string, source: string): Clip[] {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const found = new Map<string, Clip>();
+  const lineOf = (node: ts.Node): number => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+  const clipCalls = (node: ts.Node): ts.CallExpression[] => {
+    const acc: ts.CallExpression[] = [];
+    const visit = (n: ts.Node): void => {
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && CLIP_NAMES.has(n.expression.name.text)) acc.push(n);
+      ts.forEachChild(n, visit);
+    };
+    visit(node);
+    return acc;
+  };
+  const identifiers = (node: ts.Node): Set<string> => {
+    const acc = new Set<string>();
+    const visit = (n: ts.Node): void => { if (ts.isIdentifier(n)) acc.add(n.text); ts.forEachChild(n, visit); };
+    visit(node);
+    return acc;
+  };
+  const enclosingFunction = (node: ts.Node): ts.Node => {
+    let p: ts.Node | undefined = node.parent;
+    while (p !== undefined && !ts.isFunctionLike(p)) p = p.parent;
+    return p ?? sf;
+  };
+  const record = (call: ts.CallExpression): void => {
+    const clip: Clip = { file, line: lineOf(call), text: call.getText(sf).replace(/\s+/g, " ").slice(0, 80) };
+    found.set(`${clip.file}:${clip.line}:${clip.text}`, clip);
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "execute" && node.arguments[0] !== undefined && ts.isObjectLiteralExpression(node.arguments[0])) {
+      for (const p of node.arguments[0].properties) {
+        if (!ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p)) continue;
+        const name = ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) ? p.name.text : "";
+        if (name !== "parameters") continue;
+        const init: ts.Node = ts.isPropertyAssignment(p) ? p.initializer : p.name;
+        for (const call of clipCalls(init)) record(call);
+        const wanted = identifiers(init);
+        const declarations = (n: ts.Node): void => {
+          if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && wanted.has(n.name.text) && n.initializer !== undefined) for (const call of clipCalls(n.initializer)) record(call);
+          ts.forEachChild(n, declarations);
+        };
+        declarations(enclosingFunction(node));
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return [...found.values()];
+}
+
+/** Gjennomgåtte treff som IKKE er tekstkutt som kan dele et surrogatpar. Nøkkel = fil + kuttets tekst. */
+const REVIEWED_CLIPS: Array<{ file: string; text: string; why: string }> = [
+  { file: "modules/incidents/src/producers/sentry.ts", text: 'subject.slice("issue-".length)', why: "kuttpunktet ligger rett etter et FAST ASCII-prefiks (`issue-`): aldri midt i et surrogatpar, og resten er en leverandør-id" }
+];
+
+describe("(3) AST-vakt: ingen rå kutt i en verktøyparameter, heller ikke over flere linjer eller via en lokal variabel", () => {
+  const clips = (source: string): Clip[] => clipsInExecuteParameters("apps/api/src/zz-control.ts", source);
+
+  it("positive kontroller: flerlinjet kutt, variabel-mellomledd (ett hopp), `parameters` som egen variabel, substring/substr og kjedet kall FELLES; clipUtf16Safe og kutt utenfor parameters felles IKKE", () => {
+    expect(clips("await gw.execute({\n  identity, tool_id: \"telegram\", action: \"notify\",\n  parameters: {\n    message:\n      text.slice(0, 3900)\n  }\n});")).toHaveLength(1);
+    expect(clips("const msg = text.slice(0, 900);\nawait gw.execute({ identity, tool_id: \"telegram\", action: \"notify\", parameters: { message: msg } });")).toHaveLength(1);
+    expect(clips("function f(text: string) {\n  const parameters = { message: text.substring(0, 5) };\n  return gw.execute({ identity, tool_id: \"telegram\", action: \"notify\", parameters });\n}")).toHaveLength(1);
+    expect(clips("await gw.execute({ identity, tool_id: \"a\", action: \"b\", parameters: { x: text.trim().substr(0, 10), y: other.slice(1) } });")).toHaveLength(2);
+    expect(clips("await this.gateway?.execute({ identity, tool_id: \"a\", action: \"b\", parameters: { x: (await load()).slice(0, 3) } });")).toHaveLength(1);
+    expect(clips("await gw.execute({ identity, tool_id: \"telegram\", action: \"notify\", parameters: { message: clipUtf16Safe(text, 3900) } });")).toHaveLength(0);
+    expect(clips("const label = text.slice(0, 20); log(label);\nawait gw.execute({ identity, tool_id: \"a\", action: \"b\", parameters: { n: 1 } });")).toHaveLength(0);
+    expect(clips("const msg = text.slice(0, 900);\nawait gw.execute({ identity, tool_id: \"a\", action: \"b\", parameters: { message: other } });")).toHaveLength(0);
+    expect(clips("const msg = other.slice(0, 900);\nawait executor.execute(call, ctx);")).toHaveLength(0);
+  });
+
+  it("hele produktkoden (apps/modules/packages: src og scripts): kun de gjennomgåtte treffene finnes", () => {
+    const hits: string[] = [];
+    const walk = (dir: string): void => {
+      for (const name of readdirSync(dir)) {
+        if (["node_modules", "dist", "test", "coverage", ".turbo"].includes(name)) continue;
+        const path = join(dir, name);
+        if (statSync(path).isDirectory()) { walk(path); continue; }
+        if (!name.endsWith(".ts") || name.endsWith(".d.ts")) continue;
+        const text = readFileSync(path, "utf8");
+        if (!text.includes(".execute(")) continue;
+        for (const clip of clipsInExecuteParameters(relative(root, path).split("\\").join("/"), text)) hits.push(`${clip.file}|${clip.text}`);
+      }
+    };
+    for (const group of ["apps", "modules", "packages"]) {
+      for (const pkg of readdirSync(join(root, group))) {
+        for (const sub of ["src", "scripts"]) {
+          try { if (statSync(join(root, group, pkg, sub)).isDirectory()) walk(join(root, group, pkg, sub)); } catch { /* ingen slik mappe */ }
+        }
+      }
+    }
+    expect(hits.sort(), "rå kutt i en verktøyparameter (bruk clipUtf16Safe) - eller gjennomgå at det ikke er en tekstkutt og legg det i REVIEWED_CLIPS").toEqual(REVIEWED_CLIPS.map((r) => `${r.file}|${r.text}`).sort());
   });
 });
