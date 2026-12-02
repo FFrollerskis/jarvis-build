@@ -36,6 +36,15 @@ const PROJECT_ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/;
 const CLIENT_ID_SHAPE = /^[^\s\u0000-\u001f\u007f]{1,128}$/;
 // eslint-disable-next-line no-control-regex
 const CLIENT_SECRET_SHAPE = /^[^\s\u0000-\u001f\u007f]{1,512}$/;
+/**
+ * Klartekst-http KUN til loopback og enkelt-ords docker-navn (repoets mønster `http://infisical:8080`); alt annet krever https (fiks-runde 1, B-L9): klienthemmeligheten og verdiene gaar ellers i klartekst over et nett.
+ * Kontrollen ligger HER (ikke i den delte `normalizeBaseUrl`, som andre connectorer bruker med sin egen atferd). `normalizeBaseUrl` har allerede avvist brukerinfo, sti og query.
+ */
+function transportAllowed(baseUrl: string): boolean {
+  if (baseUrl.startsWith("https://")) return true;
+  const host = baseUrl.replace(/^http:\/\//, "").replace(/:\d{1,5}$/, "");
+  return host === "localhost" || /^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(host) || /^[A-Za-z][A-Za-z0-9-]*$/.test(host);
+}
 /** Nøkkelnavn i et svar vi skal GJENGI (ikke bare slå opp): løsere enn registerets mønster, slik at en fremmed nøkkel i en registrert mappe vises som orphan i stedet for å bli skjult. */
 const LISTED_NAME = /^[A-Za-z0-9_.-]{1,200}$/;
 
@@ -138,6 +147,7 @@ export function platformVaultConfigFromEnv(env: Record<string, string | undefine
   else {
     try {
       baseUrl = normalizeBaseUrl(url, SERVICE);
+      if (!transportAllowed(baseUrl)) problems.push("INFISICAL_PLATFORM_URL:insecure_http");
     } catch {
       problems.push("INFISICAL_PLATFORM_URL:invalid");
     }
@@ -194,11 +204,12 @@ export class InfisicalPlatformSecretProvider implements WritablePlatformSecretPr
   health: PlatformVaultHealth = "unknown";
   private readonly baseUrl: string;
   private readonly clientId: string;
-  private readonly clientSecret: string;
+  // Klienthemmelighet og token er ES-#private (fiks-runde 1, B-L10): de er ikke enumerable, ikke i JSON.stringify, ikke i util.inspect og ikke nåbare via refleksjon.
+  readonly #clientSecret: string;
   private readonly projectId: string;
   private readonly sleep: ((ms: number) => Promise<void>) | undefined;
   private readonly nowFn: () => number;
-  private token: { value: string; expiresAt: number } | null = null;
+  #token: { value: string; expiresAt: number } | null = null;
   private loginInflight: Promise<Outcome<string>> | null = null;
 
   constructor(config: InfisicalPlatformConfig, options: InfisicalPlatformOptions = {}) {
@@ -209,17 +220,27 @@ export class InfisicalPlatformSecretProvider implements WritablePlatformSecretPr
     } catch {
       throw new Error("infisical_platform_config_invalid");
     }
+    if (!transportAllowed(baseUrl)) throw new Error("infisical_platform_config_invalid");
     if (
       typeof config.clientId !== "string" || !CLIENT_ID_SHAPE.test(config.clientId) || typeof config.clientSecret !== "string" || !CLIENT_SECRET_SHAPE.test(config.clientSecret) ||
       typeof config.projectId !== "string" || !PROJECT_ID_SHAPE.test(config.projectId) || !(PLATFORM_ENVIRONMENTS as readonly string[]).includes(config.environment)
     ) throw new Error("infisical_platform_config_invalid");
     this.baseUrl = baseUrl;
     this.clientId = config.clientId;
-    this.clientSecret = config.clientSecret;
+    this.#clientSecret = config.clientSecret;
     this.projectId = config.projectId;
     this.environment = config.environment;
     this.sleep = options.sleep;
     this.nowFn = options.now ?? Date.now;
+  }
+
+  /** Serialisering/utskrift gir aldri hemmeligheter: kun navn, miljoe og helse (B-L10). */
+  toJSON(): { name: string; environment: PlatformEnvironment; health: PlatformVaultHealth } {
+    return { name: this.name, environment: this.environment, health: this.health };
+  }
+
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    return `InfisicalPlatformSecretProvider<${this.environment}, ${this.health}>`;
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------------------------- helse
@@ -239,8 +260,8 @@ export class InfisicalPlatformSecretProvider implements WritablePlatformSecretPr
   private async login(): Promise<Outcome<string>> {
     try {
       const res = await jsonRequest({
-        service: SERVICE, method: "POST", url: `${this.baseUrl}/api/v1/auth/universal-auth/login`, body: { clientId: this.clientId, clientSecret: this.clientSecret },
-        secrets: [this.clientSecret, this.clientId], acceptStatus: [400, 401, 403], ...(this.sleep ? { sleep: this.sleep } : {})
+        service: SERVICE, method: "POST", url: `${this.baseUrl}/api/v1/auth/universal-auth/login`, body: { clientId: this.clientId, clientSecret: this.#clientSecret },
+        secrets: [this.#clientSecret, this.clientId], acceptStatus: [400, 401, 403], ...(this.sleep ? { sleep: this.sleep } : {})
       });
       if (!res.ok) return { ok: false, reason: "auth_failed" };
       const body = isObj(res.json) ? res.json : {};
@@ -248,7 +269,7 @@ export class InfisicalPlatformSecretProvider implements WritablePlatformSecretPr
       if (typeof accessToken !== "string" || !TOKEN_SHAPE.test(accessToken)) return { ok: false, reason: "invalid_response" };
       const expiresIn = numOrNull(body["expiresIn"]) ?? 600;
       // Fornyes i god tid (60 s margin) og aldri lenger enn en time uansett hva serveren lover; ukjent levetid = 10 minutter (aldri et evig token).
-      this.token = { value: accessToken, expiresAt: this.nowFn() + Math.max(30, Math.min(expiresIn, 3600) - 60) * 1000 };
+      this.#token = { value: accessToken, expiresAt: this.nowFn() + Math.max(30, Math.min(expiresIn, 3600) - 60) * 1000 };
       return { ok: true, value: accessToken };
     } catch (err) {
       return { ok: false, reason: classifyPlatformVaultError(err) };
@@ -257,8 +278,8 @@ export class InfisicalPlatformSecretProvider implements WritablePlatformSecretPr
 
   /** Innlogging med single-flight: samtidige kall deler ÉN innlogging; en mislykket innlogging nullstilles slik at neste kall prøver på nytt. `failed` = tokenet som nettopp ga 401 (kastes kun hvis det fortsatt er det som er cachet). */
   private ensureToken(failed?: string): Promise<Outcome<string>> {
-    if (failed !== undefined && this.token?.value === failed) this.token = null;
-    if (this.token !== null && this.token.expiresAt > this.nowFn()) return Promise.resolve({ ok: true, value: this.token.value });
+    if (failed !== undefined && this.#token?.value === failed) this.#token = null;
+    if (this.#token !== null && this.#token.expiresAt > this.nowFn()) return Promise.resolve({ ok: true, value: this.#token.value });
     if (this.loginInflight === null) {
       const attempt = this.login();
       this.loginInflight = attempt;
@@ -280,7 +301,7 @@ export class InfisicalPlatformSecretProvider implements WritablePlatformSecretPr
       try {
         const res = await jsonRequest({
           service: SERVICE, method: req.method, url, headers: { authorization: `Bearer ${token.value}` }, ...(req.body !== undefined ? { body: req.body } : {}),
-          secrets: [this.clientSecret, token.value], acceptStatus: [401, ...req.accept], ...(this.sleep ? { sleep: this.sleep } : {})
+          secrets: [this.#clientSecret, token.value], acceptStatus: [401, ...req.accept], ...(this.sleep ? { sleep: this.sleep } : {})
         });
         if (res.status === 401) {
           if (attempt === 1) continue;
@@ -320,10 +341,19 @@ export class InfisicalPlatformSecretProvider implements WritablePlatformSecretPr
     return { path, key, version: numOrNull(o["version"]), created_at: vendorTimestamp(o["createdAt"]), updated_at: vendorTimestamp(o["updatedAt"]) };
   }
 
-  /** Utpakker `{secret: {...}}` for NØYAKTIG den forespurte nøkkelen (ellers `null`). */
-  private secretOf(res: JsonResponse, key: string): Record<string, unknown> | null {
+  /**
+   * Svarets omfang (fiks-runde 1, B-L8): finnes feltene `environment`/`workspace`/`workspaceId`/`projectId`/`secretPath` i svaret, MAA de vaere lik det som ble forespurt (en prod-bundet provider godtar aldri et svar for et annet
+   * miljoe/prosjekt/mappe: parameternavnene er `unverified`, og svaret er den eneste sperren mot at leverandoeren velger et annet omfang). Manglende felt er ikke et avvik (formen er ikke bekreftet).
+   */
+  private inScope(secret: Record<string, unknown>, path: string): boolean {
+    const same = (value: unknown, expected: string): boolean => value === undefined || value === null || value === expected;
+    return same(secret["environment"], this.environment) && same(secret["workspace"], this.projectId) && same(secret["workspaceId"], this.projectId) && same(secret["projectId"], this.projectId) && same(secret["secretPath"], path);
+  }
+
+  /** Utpakker `{secret: {...}}` for NØYAKTIG den forespurte nøkkelen OG det forespurte omfanget (ellers `null`). */
+  private secretOf(res: JsonResponse, key: string, path: string): Record<string, unknown> | null {
     const secret = isObj(res.json) && isObj(res.json["secret"]) ? res.json["secret"] : null;
-    return secret !== null && secret["secretKey"] === key ? secret : null;
+    return secret !== null && secret["secretKey"] === key && this.inScope(secret, path) ? secret : null;
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------------------------- port
@@ -331,12 +361,12 @@ export class InfisicalPlatformSecretProvider implements WritablePlatformSecretPr
   async read(locator: PlatformSecretLocator): Promise<PlatformSecretReadResult> {
     const rejected = this.rejectLocator(locator);
     if (rejected !== null) return unavailable(rejected);
-    const res = await this.authed({ method: "GET", path: `/api/v3/secrets/raw/${encodeURIComponent(locator.key)}`, query: this.scope(locator.path), accept: [403, 404] });
+    const res = await this.authed({ method: "GET", path: `/api/v3/secrets/raw/${encodeURIComponent(locator.key)}`, query: { ...this.scope(locator.path), expandSecretReferences: "false" }, accept: [403, 404] });
     if (!res.ok) return this.down(res.reason);
     if (res.value.status === 403) return this.down("forbidden");
     this.noteHealth(null);
     if (res.value.status === 404) return { status: "absent" };
-    const secret = this.secretOf(res.value, locator.key);
+    const secret = this.secretOf(res.value, locator.key, locator.path);
     if (secret === null) return this.down("invalid_response");
     // Identiteten kan se at hemmeligheten finnes men ikke lese VERDIEN: plassholderen er ALDRI en verdi.
     if (secret["secretValueHidden"] === true || secret["secretValue"] === HIDDEN_PLACEHOLDER) return this.down("forbidden");
@@ -356,7 +386,7 @@ export class InfisicalPlatformSecretProvider implements WritablePlatformSecretPr
     if (res.value.status === 403) return this.down("forbidden");
     this.noteHealth(null);
     if (res.value.status === 404) return { status: "absent" };
-    const secret = this.secretOf(res.value, locator.key);
+    const secret = this.secretOf(res.value, locator.key, locator.path);
     if (secret === null) return this.down("invalid_response");
     return { status: "present", metadata: this.metadataOf(secret, locator.path, locator.key) };
   }
@@ -379,7 +409,8 @@ export class InfisicalPlatformSecretProvider implements WritablePlatformSecretPr
     let skipped = 0;
     for (const row of rows) {
       const key = isObj(row) ? row["secretKey"] : null;
-      if (typeof key === "string" && LISTED_NAME.test(key)) valid.push(this.metadataOf(row, path, key));
+      // En rad for et annet omfang enn forespurt (miljoe/prosjekt/mappe) telles som hoppet over, aldri gjengitt som om den hoerte til mappen.
+      if (typeof key === "string" && LISTED_NAME.test(key) && isObj(row) && this.inScope(row, path)) valid.push(this.metadataOf(row, path, key));
       else skipped += 1;
     }
     valid.sort((a, b) => a.key.localeCompare(b.key));
@@ -414,6 +445,6 @@ export class InfisicalPlatformSecretProvider implements WritablePlatformSecretPr
     if (res.value.status === 404) return this.down("http_error");
     this.noteHealth(null);
     // 2xx er beviset på at leverandøren AKSEPTERTE mutasjonen; en uforståelig svarkropp gir ukjente metadata (null), ikke en feil som innbyr til gjentakelse.
-    return { status: "written", metadata: this.metadataOf(this.secretOf(res.value, locator.key), locator.path, locator.key) };
+    return { status: "written", metadata: this.metadataOf(this.secretOf(res.value, locator.key, locator.path), locator.path, locator.key) };
   }
 }

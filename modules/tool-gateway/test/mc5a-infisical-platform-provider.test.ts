@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { isWritablePlatformSecretProvider, type PlatformSecretLocator } from "@jarvis/core";
 import {
@@ -9,6 +10,8 @@ import {
 import { ControlTargetHttpError } from "../src/control-target-http.ts";
 import { UnsafeVendorUrlError } from "../src/url-safety.ts";
 import { FakePlatformInfisical } from "./support/fake-infisical-platform.ts";
+// @ts-expect-error - .mjs uten typer (delt med ops/security)
+import { SERVICE_ENV } from "../../../infra/local/service-env.mjs";
 
 /**
  * WP-MC5a (K4): `InfisicalPlatformSecretProvider` mot en LOKAL fake Infisical-server (ekte HTTP paa loopback). Bevist: miljoe-binding FOER noe nettverkskall, laast lokator, read/inspect/list/check/write med riktig
@@ -127,14 +130,14 @@ describe("B: miljoe-binding og laast lokator - avvist FOER noe nettverkskall (ik
 });
 
 describe("C: read", () => {
-  it("leser verdien med riktig request (v3 raw, miljoe-slug, mappe) og sender IKKE viewSecretValue; tokenet gjenbrukes", async () => {
+  it("leser verdien med riktig request (v3 raw, miljoe-slug, mappe, expandSecretReferences=false) og sender IKKE viewSecretValue; tokenet gjenbrukes", async () => {
     fx.seed("prod", "/dns", "DNS_TOKEN", VALUE);
     const p = make();
     expect(await p.read(LOC)).toEqual({ status: "found", value: VALUE });
     expect(await p.read(LOC)).toEqual({ status: "found", value: VALUE });
     const gets = fx.requestsMatching("GET", /^\/api\/v3\/secrets\/raw\/DNS_TOKEN$/);
     expect(gets.length).toBe(2);
-    expect(gets[0]!.query).toEqual({ workspaceId: fx.projectId, environment: "prod", secretPath: "/dns" });
+    expect(gets[0]!.query).toEqual({ workspaceId: fx.projectId, environment: "prod", secretPath: "/dns", expandSecretReferences: "false" });
     expect(gets[0]!.auth).toBe("ok");
     expect(fx.loginCount).toBe(1);
     expect(p.health).toBe("healthy");
@@ -538,5 +541,158 @@ describe("K: kapabilitetsmatrise (D-41/regel 11): bygget, delvis eller eksplisit
     const verified = INFISICAL_PLATFORM_CAPABILITIES.filter((c) => c.verification === "VERIFIED_OFFICIAL_SEARCH_SNIPPET").map((c) => c.capability.toLowerCase());
     expect(verified.length).toBe(1);
     expect(verified[0]).toContain("innlogging");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- fiks-runde 1
+
+describe("L: fiks-runde 1 (B-M1 separasjonsvakt i driftsveien, B-L8 svarets omfang, B-L9 transport, B-L10 serialisering)", () => {
+  // Syntetiske test-credentials bygges sammensatt ved kjoretid (ingen hardkodede credential-lignende literaler).
+  const PC_SECRET = ["pc", "secret", "0123456789"].join("-");
+  const TENANT_SECRET = ["tenant", "secret", "xyz"].join("-");
+  const platform = {
+    INFISICAL_PLATFORM_URL: "http://infisical-platform:8080", INFISICAL_PLATFORM_CLIENT_ID: "pc-id-1", INFISICAL_PLATFORM_CLIENT_SECRET: PC_SECRET, INFISICAL_PLATFORM_PROJECT_ID: "proj-platform-1",
+    INFISICAL_PLATFORM_ENV: "prod"
+  };
+  const migrateOnly = (all: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(all).filter(([name]) => (SERVICE_ENV.migrate as string[]).includes(name)));
+
+  it("B-M1 (probe P3c): med miljoet filtrert til det migrate FAKTISK faar avvises identisk prosjekt-id og klient-id fra tenant-hvelvet; tenant-hvelvets klienthemmelighet er ikke i migrate (og trengs ikke)", () => {
+    const tenant = { INFISICAL_PROJECT_ID: "proj-platform-1", INFISICAL_CLIENT_ID: "pc-id-1", INFISICAL_CLIENT_SECRET: PC_SECRET };
+    const seen = migrateOnly({ ...platform, ...tenant });
+    expect(Object.keys(seen)).toEqual(expect.arrayContaining(["INFISICAL_PROJECT_ID", "INFISICAL_CLIENT_ID"]));
+    expect(seen).not.toHaveProperty("INFISICAL_CLIENT_SECRET");
+    expect(platformVaultConfigFromEnv(seen)).toEqual({ ok: false, problems: ["INFISICAL_PLATFORM_PROJECT_ID:equals_tenant_vault", "INFISICAL_PLATFORM_CLIENT_ID:equals_tenant_vault"] });
+    expect(platformVaultConfigFromEnv(migrateOnly({ ...platform, INFISICAL_PROJECT_ID: "proj-tenant", INFISICAL_CLIENT_ID: "tenant-id", INFISICAL_CLIENT_SECRET: TENANT_SECRET })).ok).toBe(true);
+    // Hver av de to gir sin egen kode (en vakt som bare sjekket det ene ville ikke bestaatt).
+    expect(platformVaultConfigFromEnv(migrateOnly({ ...platform, INFISICAL_PROJECT_ID: "proj-platform-1", INFISICAL_CLIENT_ID: "tenant-id" }))).toEqual({ ok: false, problems: ["INFISICAL_PLATFORM_PROJECT_ID:equals_tenant_vault"] });
+    expect(platformVaultConfigFromEnv(migrateOnly({ ...platform, INFISICAL_PROJECT_ID: "proj-tenant", INFISICAL_CLIENT_ID: "pc-id-1" }))).toEqual({ ok: false, problems: ["INFISICAL_PLATFORM_CLIENT_ID:equals_tenant_vault"] });
+  });
+
+  describe("B-L8: svarets miljoe/prosjekt/mappe maa vaere det som ble forespurt naar feltene finnes", () => {
+    const GET = /GET \/api\/v3\/secrets\/raw\/DNS_TOKEN/;
+    const body = (over: Record<string, unknown>): string => JSON.stringify({ secret: { id: "sec-1", secretKey: "DNS_TOKEN", secretValue: VALUE, version: 1, secretPath: "/dns", environment: "prod", workspace: fx.projectId, ...over } });
+    const WRONG: Array<Record<string, unknown>> = [
+      { environment: "dev" }, { environment: "staging" }, { environment: "" }, { workspace: "annet-prosjekt" }, { workspaceId: "annet-prosjekt" }, { projectId: "annet-prosjekt" }, { secretPath: "/annen" }, { secretPath: "/" }, { secretPath: "" },
+      { workspace: 7 }, { environment: ["prod"] }
+    ];
+    // (en funksjon: fake-serveren finnes foerst naar beforeAll har kjoert)
+    const same = (): Array<Record<string, unknown>> => [
+      {}, { workspace: undefined }, { environment: undefined }, { secretPath: undefined }, { workspace: null }, { environment: null }, { secretPath: null }, { workspaceId: fx.projectId }, { projectId: fx.projectId }
+    ];
+
+    it("read: et svar for et annet miljoe/prosjekt/mappe er invalid_response (verdien aldri videre); riktig eller manglende felt gir found", async () => {
+      fx.seed("prod", "/dns", "DNS_TOKEN", VALUE);
+      const p = make();
+      for (const over of WRONG) {
+        fx.rawNext(GET, 200, body(over));
+        const r = await p.read(LOC);
+        expect(r, JSON.stringify(over)).toEqual({ status: "unavailable", reason: "invalid_response" });
+        expect(JSON.stringify(r)).not.toContain(VALUE);
+      }
+      for (const over of same()) {
+        fx.rawNext(GET, 200, body(over));
+        expect(await p.read(LOC), JSON.stringify(over)).toEqual({ status: "found", value: VALUE });
+      }
+    });
+
+    it("inspect: samme omfangssjekk", async () => {
+      fx.seed("prod", "/dns", "DNS_TOKEN", VALUE);
+      const p = make();
+      for (const over of WRONG) {
+        fx.rawNext(GET, 200, body(over));
+        expect(await p.inspect(LOC), JSON.stringify(over)).toEqual({ status: "unavailable", reason: "invalid_response" });
+      }
+      for (const over of same()) {
+        fx.rawNext(GET, 200, body(over));
+        expect((await p.inspect(LOC)).status, JSON.stringify(over)).toBe("present");
+      }
+    });
+
+    it("list: en rad for et annet omfang telles som skipped og gjengis aldri; rader uten omfangsfelt eller med riktig omfang listes", async () => {
+      const p = make();
+      const row = (key: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({ secretKey: key, version: 1, secretPath: "/dns", environment: "prod", workspace: fx.projectId, ...over });
+      fx.rawNext(/GET \/api\/v3\/secrets\/raw$/, 200, JSON.stringify({
+        secrets: [row("A_OK"), row("B_ANNET_MILJOE", { environment: "dev" }), row("C_ANNET_PROSJEKT", { workspace: "annet" }), row("D_ANNEN_MAPPE", { secretPath: "/annen" }), row("E_ANNET_PROSJEKT_ID", { projectId: "annet" }),
+          row("F_ANNEN_WORKSPACEID", { workspaceId: "annet" }), { secretKey: "G_UTEN_OMFANG", version: 2 }]
+      }));
+      const r = await p.list("prod", "/dns");
+      expect(r.status).toBe("ok");
+      if (r.status !== "ok") return;
+      expect(r.secrets.map((s) => s.key)).toEqual(["A_OK", "G_UTEN_OMFANG"]);
+      expect(r).toMatchObject({ skipped: 5, truncated: false });
+    });
+
+    it("write: et svar for et annet omfang gir ukjente metadata (null), aldri feil metadata og aldri verdien; 2xx beholdes som bevis paa at mutasjonen ble akseptert", async () => {
+      fx.seed("prod", "/dns", "DNS_TOKEN", VALUE);
+      const p = make();
+      fx.rawNext(/PATCH \/api\/v3\/secrets\/raw\/DNS_TOKEN/, 200, body({ environment: "dev", version: 99 }));
+      const r = await p.write(LOC, OTHER_VALUE);
+      expect(r).toEqual({ status: "written", metadata: { path: "/dns", key: "DNS_TOKEN", version: null, created_at: null, updated_at: null } });
+      expect(JSON.stringify(r)).not.toContain(OTHER_VALUE);
+    });
+  });
+
+  describe("B-L9: klartekst-http kun til loopback og enkelt-ords docker-navn; alt annet krever https", () => {
+    const withUrl = (INFISICAL_PLATFORM_URL: string) => platformVaultConfigFromEnv({ ...platform, INFISICAL_PLATFORM_URL });
+
+    it("miljoet: http til fremmede verter, IP-adresser og navn med punktum avvises med en fast kode; loopback, enkelt-ords navn og https godtas", () => {
+      for (const url of ["http://example.com", "http://203.0.113.5:8080", "http://10.0.0.5", "http://192.168.1.10:8080", "http://127.0.0.1.evil.example", "http://localhost.evil.example", "http://infisical.evil.example", "http://127.256.0.1", "http://127.0.0.1000", "http://127.0.0", "http://1host"]) {
+        expect(withUrl(url), url).toEqual({ ok: false, problems: ["INFISICAL_PLATFORM_URL:insecure_http"] });
+      }
+      for (const url of ["http://localhost:8080", "http://127.0.0.1:9", "http://127.255.255.255", "http://127.1.2.3", "http://infisical:8080", "http://infisical-platform", "https://vault.example.com", "https://203.0.113.5:8443", "https://infisical"]) {
+        expect(withUrl(url).ok, url).toBe(true);
+      }
+      // [::1] og brukerinfo avvises allerede av den delte normaliseringen (uendret): kodene forblir invalid, ikke insecure_http.
+      expect(withUrl("http://[::1]:8080")).toEqual({ ok: false, problems: ["INFISICAL_PLATFORM_URL:invalid"] });
+      expect(withUrl("http://user:pw@example.com")).toEqual({ ok: false, problems: ["INFISICAL_PLATFORM_URL:invalid"] });
+    });
+
+    it("konstruktoeren avviser det samme (en haandbygd konfig kan ikke omga regelen)", () => {
+      for (const baseUrl of ["http://example.com", "http://203.0.113.5:8080", "http://10.0.0.5", "http://127.0.0.1.evil.example"]) {
+        expect(() => new InfisicalPlatformSecretProvider({ ...cfg(), baseUrl }), baseUrl).toThrow("infisical_platform_config_invalid");
+      }
+      for (const baseUrl of ["https://vault.example.com", "http://localhost:8080", "http://infisical:8080", "http://127.0.0.1:1234"]) {
+        expect(() => new InfisicalPlatformSecretProvider({ ...cfg(), baseUrl }), baseUrl).not.toThrow();
+      }
+    });
+  });
+
+  describe("B-L10: klienthemmelighet og token er aldri i serialisering, utskrift eller refleksjon", () => {
+    it("JSON.stringify, util.inspect (ogsaa uten egen inspect), spredning, noekkellister og String() har verken klienthemmelighet eller token - heller ikke etter innlogging", async () => {
+      fx.seed("prod", "/dns", "DNS_TOKEN", VALUE);
+      const p = make();
+      expect(await p.read(LOC)).toEqual({ status: "found", value: VALUE });
+      const token = fx.issuedToken ?? "";
+      expect(token.length).toBeGreaterThan(8);
+      // Alt som beskriver INSTANSENS egne egenskaper: hverken verdiene eller egenskapsnavn som clientSecret/token finnes (metodenavn paa prototypen, f.eks. ensureToken, er ikke egenskaper med verdi).
+      const ownForms: string[] = [
+        inspect(p, { customInspect: false, showHidden: true, depth: 8 }), JSON.stringify({ ...p }), JSON.stringify(Object.entries(p)), JSON.stringify(Object.getOwnPropertyNames(p)), JSON.stringify(Reflect.ownKeys(p).map(String))
+      ];
+      const forms: string[] = [...ownForms, JSON.stringify(p), inspect(p), inspect(p, { showHidden: true, depth: 8 }), String(p), JSON.stringify(Object.getOwnPropertyNames(Object.getPrototypeOf(p) as object))];
+      for (const form of forms) {
+        expect(form).not.toContain(fx.clientSecret);
+        expect(form).not.toContain(token);
+      }
+      for (const form of ownForms) expect(form).not.toMatch(/clientSecret|token/i);
+    });
+
+    it("toJSON og inspect gir kun navn, miljoe og helse (ikke engang URL, klient-id eller prosjekt-id)", async () => {
+      const p = make();
+      expect(JSON.stringify(p)).toBe(JSON.stringify({ name: p.name, environment: "prod", health: "unknown" }));
+      expect(inspect(p)).toBe("InfisicalPlatformSecretProvider<prod, unknown>");
+      for (const form of [JSON.stringify(p), inspect(p)]) for (const id of [fx.clientId, fx.projectId, fx.baseUrl]) expect(form).not.toContain(id);
+      fx.seed("prod", "/dns", "DNS_TOKEN", VALUE);
+      await p.read(LOC);
+      expect(JSON.stringify(p)).toBe(JSON.stringify({ name: p.name, environment: "prod", health: "healthy" }));
+      expect(inspect(p)).toBe("InfisicalPlatformSecretProvider<prod, healthy>");
+    });
+
+    it("kilden: klienthemmelighet og token er ES #private (ikke TypeScript-private som overlever til kjoeretid som vanlige egenskaper)", () => {
+      const src = readFileSync(fileURLToPath(new URL("../src/infisical-platform-provider.ts", import.meta.url)), "utf8");
+      expect(src).toMatch(/readonly #clientSecret: string;/);
+      expect(src).toMatch(/^ {2}#token: /m);
+      expect(src).not.toMatch(/(?:private|public|protected)\s+(?:readonly\s+)?(?:clientSecret|token)\b/);
+      expect(src).not.toMatch(/this\.(?:clientSecret|token)\b/);
+    });
   });
 });

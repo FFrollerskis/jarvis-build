@@ -109,6 +109,21 @@ describe("B: hemmelighetsisolasjon per tjeneste (JARVIS-010)", () => {
     expect(envKeys(services["voice-gateway"] ?? [])).not.toContain("JARVIS_PLATFORM_VAULT");
     expect(envKeys(services["browser-gateway"] ?? [])).not.toContain("JARVIS_PLATFORM_VAULT");
   });
+  it("WP-MC5a fiks 1 (B-M1): migrate får tenant-hvelvets PROSJEKT- og KLIENT-ID (ikke hemmeligheter) slik at separasjonsvakten ikke er død i driftsveien, men ALDRI tenant-hvelvets klienthemmelighet eller andre hvelvnøkler; manifest og compose er enige", () => {
+    const migrate = new Set<string>(SERVICE_ENV.migrate);
+    expect(migrate.has("INFISICAL_PROJECT_ID")).toBe(true);
+    expect(migrate.has("INFISICAL_CLIENT_ID")).toBe(true);
+    for (const secret of ["INFISICAL_CLIENT_SECRET", "INFISICAL_ENCRYPTION_KEY", "INFISICAL_AUTH_SECRET", "INFISICAL_DB_PASSWORD"]) expect(migrate.has(secret), secret).toBe(false);
+    const composeKeys = envKeys(services["migrate"] ?? []);
+    expect(composeKeys).toContain("INFISICAL_PROJECT_ID");
+    expect(composeKeys).toContain("INFISICAL_CLIENT_ID");
+    expect(composeKeys).not.toContain("INFISICAL_CLIENT_SECRET");
+    // De to id-ene er IKKE hemmeligheter og hører til tenant-/runtime-kjernen; de skal fortsatt nå api/worker som før (ikke flyttet til NEVER_IN_RUNTIME).
+    for (const key of ["INFISICAL_PROJECT_ID", "INFISICAL_CLIENT_ID"]) {
+      expect(NEVER_IN_RUNTIME, key).not.toContain(key);
+      expect(SERVICE_ENV.api, key).toContain(key);
+    }
+  });
   it("api/worker kobler til som runtime-rolle (jarvis_runtime), aldri som admin", () => {
     for (const key of ["api", "worker"]) {
       const names = new Set<string>(SERVICE_ENV[key]);
