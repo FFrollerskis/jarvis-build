@@ -59,25 +59,39 @@ function textLooksLikePack(text: string): boolean {
   return TEXT_PACK_MARKERS.some((re) => re.test(plain));
 }
 
+/** Arbeidsgrense for `containsPackContent`: maks antall verdier som vurderes per kall (en vanlig minneverdi har svaert faa; en lat/uendelig graf naar grensen). */
+const MAX_SCAN_VALUES = 1_000_000;
+
 /**
  * Ser verdien ut som ekspertpakke-innhold (en hel pakke, manifest, claim, prosedyre, beslutningstre, eksempel, sjekkliste, kjent ukjent eller kilde - alene eller gjemt i en struktur)? Brukes til aa NEKTE
  * at pakkeinnhold merkes som minne/selskapskunnskap/aktuell kontekst: en pakke er gjenbrukbar domenekunnskap og blir aldri selskapsminne.
  * Uten dybdegrense (fail-closed; iterativ saa dype strukturer ikke gir stakkoverflyt), sykel-sikker, gaar gjennom lister, `Map`/`Set`, egne (ogsaa ikke-tellbare) egenskaper og prototypekjeden, og tolker JSON-tekst.
- * En verdi som ikke lar seg inspisere (tilbakekalt proxy, kastende getter) regnes som pakkeinnhold. Dette er en heuristikk: en forsvarslinje, ikke et bevis.
+ * En verdi som ikke lar seg inspisere (tilbakekalt proxy, kastende getter) regnes som pakkeinnhold. Arbeidsgrensen er `MAX_SCAN_VALUES` verdier per kall: en LAT graf (getter/Proxy som gir ferske objekter for hver
+ * tilgang, eller en iterator uten slutt) har ingen ende, og en verdi som ikke lar seg ferdigskanne innen budsjettet regnes som pakkeinnhold (A-D3). Dette er en heuristikk: en forsvarslinje, ikke et bevis.
  */
 export function containsPackContent(value: unknown): boolean {
   const seen = new Set<object>();
   const stack: unknown[] = [value];
+  // Arbeidsbudsjett: hver verdi som legges paa stakken teller (roten er den foerste). `push` gir false naar budsjettet er brukt opp; kallerne svarer da `true` (fail-closed) og stopper lokken.
+  let work = 1;
+  const push = (x: unknown): boolean => {
+    work += 1;
+    if (work > MAX_SCAN_VALUES) return false;
+    stack.push(x);
+    return true;
+  };
   const visitText = (text: string): boolean => {
     if (textLooksLikePack(text)) return true;
     const trimmed = text.trim();
     // Objekt, liste ELLER en JSON-streng (en pakke pakket inn i en streng: escapede noekler som `claim_id` leses foerst naar strengen er dekodet).
     if (trimmed.length > 1 && (trimmed[0] === "{" || trimmed[0] === "[" || trimmed[0] === '"')) {
+      let parsed: { value: unknown } | null = null;
       try {
-        stack.push(JSON.parse(trimmed) as unknown);
+        parsed = { value: JSON.parse(trimmed) as unknown };
       } catch {
         // Ikke gyldig JSON: markoerene over er den eneste sjekken for denne teksten.
       }
+      if (parsed !== null && !push(parsed.value)) return true;
     }
     return false;
   };
@@ -91,15 +105,15 @@ export function containsPackContent(value: unknown): boolean {
     seen.add(v);
     try {
       if (Array.isArray(v)) {
-        for (const x of v) stack.push(x);
+        for (const x of v) if (!push(x)) return true;
         continue;
       }
       if (v instanceof Map) {
-        for (const [k, x] of v) stack.push(k, x);
+        for (const [k, x] of v) if (!push(k) || !push(x)) return true;
         continue;
       }
       if (v instanceof Set) {
-        for (const x of v) stack.push(x);
+        for (const x of v) if (!push(x)) return true;
         continue;
       }
       let owner: object | null = v;
@@ -112,7 +126,7 @@ export function containsPackContent(value: unknown): boolean {
             if (key === "schema_version" && prop === PACK_SCHEMA_VERSION) return true;
             if (PACK_ID_KEYS.includes(key) && typeof prop === "string") return true;
           }
-          if (typeof prop !== "function") stack.push(prop);
+          if (typeof prop !== "function" && !push(prop)) return true;
         }
         owner = Object.getPrototypeOf(owner) as object | null;
       }
