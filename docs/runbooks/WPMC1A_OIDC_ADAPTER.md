@@ -23,12 +23,12 @@ Ikke bygget (bevisst, byggeordren): utstedelse av økt/grant/cookie etter innlog
 
 ## 1. Ansvarsdeling (D-64-porten)
 
-`CORE_DEPENDENCY_DECISION_REQUIRED=false`: IdP-en er en identitetsKILDE bak en adapter, ikke Jarvis' domenekjerne. System-of-record er `HYBRID_WITH_CLEAR_AUTHORITY`:
+`CORE_DEPENDENCY_DECISION_REQUIRED=false` for DENNE pakken (ingen leverandør er valgt; D-64-porten kjøres PÅ NYTT når eieren velger et konkret produkt, se §12): IdP-en er en identitetsKILDE bak en adapter, ikke Jarvis' domenekjerne. System-of-record er `HYBRID_WITH_CLEAR_AUTHORITY`:
 
 - **IdP-en beviser HVEM** som logget inn (`issuer` + `subject`, signert id_token).
 - **Jarvis' egen Postgres avgjør hva personen KAN**: medlemskap, eier/delegat, limits, klasse D og godkjenninger. Koblingen mellom en IdP-identitet og en person er en Jarvis-eid rad som kun den suverene eieren kan opprette.
 - Det IdP-en aldri får bestemme: roller, grupper og organisasjons-claims leses ikke (beviset er `.strict()` og avviser dem); e-post er kun visningstekst og brukes aldri til å finne eller koble en person; styrken kan aldri bli `signed`; ingenting kobles automatisk.
-- Å bytte IdP er en konfigurasjonsendring pluss nye koblinger per person. Ingenting går tapt: koblingene er Jarvis' egne.
+- Å bytte IdP er en konfigurasjonsendring pluss nye koblinger per person. Jarvis-eide data går ikke tapt (koblinger, medlemskap, authority og revisjon er Jarvis' egne), men IdP-ens EGEN legitimasjon (passord, passkey, MFA-enheter) kan ikke flyttes mellom IdP-er: hver bruker må registrere ny legitimasjon hos den nye IdP-en.
 
 ## 2. Konfigurasjon (api-containeren; alt ikke-hemmelig)
 
@@ -107,7 +107,7 @@ Regler (alle testet):
 
 - `link` krever en enhetssignert økt fra en eier-kanal (step-up: `signed`, kanal `web`/`desktop`/`api`/`mobile`) OG den typede bekreftelsen `LINK <person-id> <subject_ref>` (nøyaktig; `subject_ref` er hashen fra `preview`, så bekreftelsen binder både personen og subject: en bytte av subject mellom `preview` og `link` gir en annen frase og avvises med 400). `preview` skriver aldri og viser `subject_ref` og frasen; 400-svaret på en feilet `link`-bekreftelse ekkoer ALDRI frasen (den finnes kun i `preview`).
 - Aldri automatisk: en innlogging oppretter aldri en kobling, en person eller et medlemskap. Personen må ha medlemskap i eierens tenant fra før. Koblingen gir ingen rettigheter.
-- `(issuer, subject)` er globalt unikt. Samme person + aktiv = uendret (idempotent); samme person + revokert = reaktivert; en ANNEN person for samme subject avvises (`subject_linked_to_other_person`), også mot en revokert rad.
+- `(issuer, subject)` er globalt unikt. Samme person + aktiv = uendret (idempotent); samme person + revokert = reaktivert; en ANNEN person for samme subject avvises (`subject_linked_to_other_person`), også mot en revokert rad. Dette gjelder KUN så lenge koblingsraden finnes: den fjernes sammen med medlemskapet (eller tenanten) (`ON DELETE CASCADE`), og da forsvinner også tombstonen, så subject kan senere kobles til en annen person (B-I1; kun en administrator/sletting kan fjerne et medlemskap).
 - `revoke` er en tombstone (ingen sletting) og krever minst en `active`-økt og `REVOKE <link-id>`: risikoreduserende handlinger skal kunne gjøres raskt. Revokert kobling gir `identity_not_linked` ved neste innlogging.
 - Slik finner du riktig subject: be personen logge inn én gang (svaret er 403 `identity_not_linked`, og revisjonsraden `oidc_login_unlinked` bærer `subject_ref`); hent personens `sub` fra IdP-ens brukeradministrasjon; kjør `preview`; **`subject_ref` i svaret må være lik raden i revisjonen FØR du kobler.** Jarvis lagrer og viser aldri e-post eller rå subject i revisjonen.
 
@@ -126,7 +126,7 @@ Alle hendelser går til eksisterende `audit_events` (append-only). Typene er lå
 | `idp_link_revoked` | `ALLOW` | kobling revokert | eierens tenant |
 | `idp_link_denied` | `DENY` | avvist opprettelse/revokering/liste (årsak i `reason`); også en forespørsel (også forhåndsvisning) med kontrolltegn i fritekstfeltene (`invalid_input`, nyttelasten har kun handlingen, aldri teksten) | eierens tenant |
 
-`subject_ref` er de første 32 heksadesimale tegnene av SHA-256 over `issuer`, linjeskift og `subject`: nok til å korrelere rader, ikke til å gjenfinne subject. Revisjonen inneholder aldri tokens, `code`, `code_verifier`, `state`, binding-cookie, svarkropper fra IdP-en, rå subject eller e-post. Personvern: tabellene og retensjonen står i `docs/security/PROCESSING_INVENTORY.md`; IdP-leverandørens region, databehandleravtale og retensjon er IKKE VERIFISERT og er en eierhandling (§11).
+`subject_ref` er de første 32 heksadesimale tegnene av SHA-256 over `issuer`, linjeskift og `subject`: nok til å korrelere rader, ikke til å gjenfinne en høy-entropi subject. Hashen er USALTET (B-I2): en lav-entropi `sub` (løpenummer, brukernavn) kan gjettes av den som leser revisjonen (eieren, som uansett kjenner subject). Revisjonen inneholder aldri tokens, `code`, `code_verifier`, `state`, binding-cookie, svarkropper fra IdP-en, rå subject eller e-post. Personvern: tabellene og retensjonen står i `docs/security/PROCESSING_INVENTORY.md`; IdP-leverandørens region, databehandleravtale og retensjon er IKKE VERIFISERT og er en eierhandling (§11).
 
 Innloggingsforsøk (`oidc_login_attempts`): `state` og binding-hemmeligheten lagres KUN som SHA-256; `nonce` og `code_verifier` lagres derimot rått, fordi de trengs ved callback (nonce sammenlignes med id_token, verifieren sendes til tokenendepunktet). De hører til ETT forsøk, har TTL på høyst 15 minutter (`JARVIS_OIDC_ATTEMPT_TTL_SECONDS`, standard 300 s) og brukes én gang. **Retensjon (fiks-runde 1, A-LOW-2 og B-L6c; nøyaktig):** idet forsøket forbrukes overskrives `nonce` og `code_verifier` i raden med en fast plassholder (`repeat('x', n)`), så en forbrukt rad bærer aldri en ekte verdi. Et forsøk som aldri fullføres (uforbrukt, også utløpt) beholder de ekte verdiene i raden til den slettes, og sletting skjer KUN opportunistisk ved NESTE opprettelse av et forsøk (rader utløpt i mer enn en time, høyst 200 per kall): det finnes ingen tidsstyrt opprydding, så uten en ny innloggingsstart kan en rad bli liggende. En rad er verdiløs uten `code` fra IdP-en og riktig binding-cookie i samme nettleser. Tabellen inneholder ingen persondata og ingen tokens.
 
@@ -240,7 +240,7 @@ Avvisninger fra koblingsruten (`audit_events.type = 'idp_link_denied'`, `reason`
 | `invalid_input` | person-id, utsteder, subject, link-id eller begrunnelse er ugyldig (tegn, lengde, blanke i begge ender, og kontrolltegn som NUL, tab og linjeskift). Ruten svarer 400 `malformed_request` med `reason: "invalid_characters"` for kontrolltegn (aldri 500, og teksten ekkoes aldri) | rett inndataene |
 | `step_up_required` | opprettelse krever en enhetssignert økt; revokering krever minst `active` | bruk en signert økt fra en eier-kanal |
 | `not_authorized` | aktøren er ikke den suverene eieren, eller autorisasjonen feilet (fail closed) | bruk eierens egen økt |
-| `subject_linked_to_other_person` | (issuer, subject) er allerede koblet til en annen person, også en revokert rad | en subject kan aldri koples om; undersøk hvorfor |
+| `subject_linked_to_other_person` | (issuer, subject) er allerede koblet til en annen person, også en revokert rad | en subject koples ikke om så lenge koblingsraden finnes (også en revokert); undersøk hvorfor (raden forsvinner med medlemskapet, §11) |
 | `subject_linked_elsewhere` | (issuer, subject) er koblet i en annen tenant | undersøk; ingen overstyring finnes |
 | `not_found` | koblingen finnes ikke eller er allerede revokert | sjekk `link_id` med `list` |
 
@@ -267,10 +267,23 @@ Avvisninger fra koblingsruten (`audit_events.type = 'idp_link_denied'`, `reason`
 - En revokert kobling beholdes som tombstone så lenge medlemskapet finnes; fjernes medlemskapet (eller tenanten), fjernes koblingen med det (`ON DELETE CASCADE`). Hvordan en personsletting (erasure) skal behandle IdP-koblinger utover dette er et åpent spørsmål.
 - Eierhandlinger (ingen kan gjøres av koden): registrer klienten hos IdP-en (§8 pkt 1), bestem mappingen (§4), sett variablene og slå på flagget, koble første person (§5), avklar IdP-leverandørens region, databehandleravtale og retensjon, og kjør konformitetssuiten mot den ekte utstederen.
 - Testen av hele flyten er lokal: fake IdP på loopback, ekte embedded Postgres, ekte HTTP-ruter. Ingenting er kjørt på NAS.
+- D-41 (eier-tilkoblet kapabilitet, fiks-runde 1 B-L6f): bygget er innlogging (lese-bevis) og kobling `preview`/`link`/`revoke`/`list` (les, skriv og tilgangsstyring av koblingene, som er Jarvis-eide). `NOT_BUILT`/`DEFERRED`: leverandør-admin (opprette, endre eller slette brukere og klienter hos IdP-en), brukerprovisjonering (SCIM eller tilsvarende), `end_session`/utlogging mot IdP-en, og scope utover `openid`. Begrunnelse: IdP-en er kun BEVIS på hvem, Jarvis eier medlemskap og authority (D-64), og ingen leverandør er valgt, så en leverandørspesifikk admin-kapabilitet kan ikke kartlegges mot offisiell dokumentasjon ennå.
+
+Reviewer-funn som er dokumentert, ikke endret (fiks-runde 1, INFO; alle `PARTIAL`/`DEFERRED` eller aksepterte begrensninger):
+
+- Ferskhet (A-I7): `JARVIS_OIDC_MAX_AUTH_AGE_SECONDS` er tom som standard, så det finnes INGEN krav til hvor fersk IdP-autentiseringen er (`auth_time` er valgfri): en gammel IdP-SSO-økt kan gi `active`. Sett den (og vurder `JARVIS_OIDC_ACR_VALUES`) FØR MC3 utsteder sesjoner.
+- `azp` (A-I1): kravet er STRENGERE enn OIDC-spesifikasjonen: `azp` må være klient-id når det finnes, og er PÅKREVD når `aud` har flere verdier (spesifikasjonen sier SHOULD). Det kan avvise en ekte IdP (interoperabilitet; feiler lukket med `id_token_authorized_party_mismatch`).
+- Utsteder-vert (A-I4): en utsteder som er en IP-adresse, en privat adresse eller en metadata-adresse godtas av konfigurasjonen. Beskyttelsen er vertsallowlisten (kun utsteder-verten og `JARVIS_OIDC_ENDPOINT_HOSTS`, satt av eieren) og kravet om https, ikke en IP-klassesperre; DNS-rebinding av selve utsteder-verten forhindres ikke. Sett aldri en intern adresse uten å mene det.
+- Loopback-cookie (A-I8): i utviklingsmodus (alle redirect-URI-er er loopback-http) brukes en cookie uten `__Host-` og `Secure`; cookies er ikke port-isolert, så en annen lokal port kan overskrive den. Kun utvikling; i drift brukes `__Host-`-cookien over https, og MC1a utsteder ingen sesjon.
+- Avbrutt innlogging og revisjonsflom (A-I9, A-I10, B-I10): binding-cookien slettes ved ENHVER callback, så en tredjepart kan avbryte en pågående innlogging med en ugyldig callback-lenke (en plage, ikke en omgåelse), og hver mislykket start/callback skriver en `oidc_login_failed`-rad (kun den strenge per-IP-grensen på 30 per minutt per rute bremser; ingen global demping). Følg spørringen «mislykkede innlogginger» (§6).
+- Koblingsruten er ikke klasse D (B-I11): `link` er en bærer-grant (`grant_token`) + step-up + typet bekreftelse bundet til `subject_ref`, ikke en signert godkjenning per handling. Forsvarlig for en `DORMANT` pakke uten sesjonsutstedelse; MÅ vurderes på nytt (en per-handling signert godkjenning bundet til `subject_ref`) FØR MC3 utsteder sesjoner.
+- Oppstartskontroll av revisjonstenanten (B-I3, `DEFERRED`): `JARVIS_OIDC_AUDIT_TENANT_ID` valideres ikke mot `tenants` ved oppstart (oppstarten rører ikke databasen når flagget er AV, og en ny startfeil hører til MC3). En ukjent tenant gir 500 ved første `/auth/oidc/start` og en feilet revisjon: kontroller at tenanten finnes FØR du slår på flagget.
+- Tenanttaket i oppslaget (B-I9): `resolve` skanner høyst 1000 tenanter; en tenant nr. 1001 eller senere kan ikke logge inn via OIDC, og det vises kun som en logglinje (`idp_link_resolve_tenant_cap_reached`). En plattform-rolle (MC-5a) kan fjerne taket.
+- Tombstonen (B-I1) og `subject_ref` (B-I2): se §5 og §6 (tombstonen forsvinner med medlemskapet; hashen er usaltet).
 
 ## 12. Administrert eller selvhostet IdP, selvhosting-gate og IdP-exit (K11)
 
-Adapteren er leverandørnøytral: den snakker standard OIDC mot en utsteder (`JARVIS_OIDC_ISSUER`) og vet ikke om IdP-en er en administrert tjeneste eller selvhostet. Ingen leverandør er valgt og ingen IdP-tjeneste ligger i compose (`NOT_BUILT`). Leverandørvalget er en driftsbeslutning, ikke en kjerneavhengighet (`CORE_DEPENDENCY_DECISION_REQUIRED=false`): koblingene og authority er Jarvis-eide, så en IdP kan byttes uten tap av identitet.
+Adapteren er leverandørnøytral: den snakker standard OIDC mot en utsteder (`JARVIS_OIDC_ISSUER`) og vet ikke om IdP-en er en administrert tjeneste eller selvhostet. Ingen leverandør er valgt og ingen IdP-tjeneste ligger i compose (`NOT_BUILT`). For DENNE pakken er `CORE_DEPENDENCY_DECISION_REQUIRED=false`: IdP-en er en identitetskilde bak en adapter, og koblingene og authority er Jarvis-eide, så en IdP kan byttes uten tap av Jarvis-eide data. Dette forhåndsklarerer IKKE noe leverandørvalg: D-64-porten (Core-vs-Adapter, CLAUDE.md regel 12) kjøres PÅ NYTT når eieren velger et konkret produkt (administrert eller selvhostet). Gjør valget leverandøren til en kjerneavhengighet (f.eks. dens brukeradministrasjon eller rollemodell som autoritet over hvem som kan hva), skal `CORE_DEPENDENCY_DECISION_REQUIRED=true` meldes til Tobias FØR noe velges.
 
 | Alternativ | Passer når | Eierens ansvar |
 |---|---|---|
@@ -288,10 +301,10 @@ Selvhosting-gate (alle punkter MÅ være oppfylt og dokumentert FØR en selvhost
 
 `ID4` (image-digest for en IdP-tjeneste i compose) er `DEFERRED`: det finnes ingen verifiserbar digest uten nettverk og uten et valgt produkt, og adapteren er leverandørnøytral. Digest-festing og compose-profil hører til en egen byggeordre etter at eieren har valgt produkt.
 
-IdP-exit (bytte IdP; ingen data tapt fordi koblingene er Jarvis-eide):
+IdP-exit (bytte IdP; ingen Jarvis-eide data går tapt fordi koblingene er Jarvis-eide, men brukernes IdP-legitimasjon (passord, passkey, MFA-enheter) kan ikke flyttes og må registreres på nytt hos den nye IdP-en):
 
 1. Registrer en ny klient hos den nye IdP-en (§8 pkt 1) og avgjør ny `acr`/`amr`-mapping (§4).
 2. Bytt `JARVIS_OIDC_ISSUER` og `JARVIS_OIDC_CLIENT_ID` (og eventuelt redirect-URI-er) i `.env` og start api på nytt. De gamle koblingene ligger fortsatt i databasen, men gir aldri innlogging mot den nye utstederen: en kobling gjelder kun sin egen `issuer`.
 3. Koble hver person på nytt mot den nye utstederen (§5): `preview` (sammenlign `subject_ref`), deretter `link`. Samme person kan ha koblinger mot flere utstedere samtidig.
 4. Verifiser innloggingen per person (§8 pkt 6), og revoker de gamle koblingene (`revoke`) når overgangen er ferdig.
-5. Rollback: sett tilbake de gamle verdiene i `.env` og start api på nytt; ingenting er slettet.
+5. Rollback: sett tilbake de gamle verdiene i `.env` og start api på nytt; ingenting i Jarvis er slettet.

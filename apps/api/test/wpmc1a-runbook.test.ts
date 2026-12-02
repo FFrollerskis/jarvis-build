@@ -421,6 +421,67 @@ describe("H2: retensjonen er beskrevet NØYAKTIG (A-LOW-2, B-L6c)", () => {
   });
 });
 
+describe("J: ærlige påstander og dokumenterte begrensninger (fiks-runde 1: B-L6 a, b, d, f og INFO-punktene)", () => {
+  const sec1 = section(/^## 1\. /m, /^## 2\. /m);
+  const sec5 = section(/^## 5\. /m, /^## 6\. /m);
+  const sec11 = section(/^## 11\. /m, /^## 12\. /m);
+  const sec12 = section(/^## 12\. /m, undefined);
+
+  it("(a) IdP-exit lover ikke «ingenting går tapt»: Jarvis-eide data består, men IdP-ens EGEN legitimasjon (passord, passkey, MFA) kan ikke flyttes og må registreres på nytt", () => {
+    for (const stale of ["Ingenting går tapt", "ingen data tapt", "uten tap av identitet"]) expect(RUNBOOK, stale).not.toContain(stale);
+    expect(sec1).toContain("IdP-ens EGEN legitimasjon (passord, passkey, MFA-enheter) kan ikke flyttes mellom IdP-er");
+    expect(sec12).toContain("kan ikke flyttes og må registreres på nytt hos den nye IdP-en");
+    expect(sec12).toContain("ingenting i Jarvis er slettet");
+  });
+
+  it("(b) runbooken forhåndsklarerer ikke leverandørvalget: D-64-porten (CLAUDE.md regel 12) kjøres PÅ NYTT ved produktvalg, og en kjerneavhengighet skal meldes til Tobias FØR noe velges", () => {
+    expect(RUNBOOK).not.toContain("ikke en kjerneavhengighet (`CORE_DEPENDENCY_DECISION_REQUIRED=false`)");
+    expect(sec1).toContain("`CORE_DEPENDENCY_DECISION_REQUIRED=false` for DENNE pakken");
+    expect(sec1).toContain("D-64-porten kjøres PÅ NYTT når eieren velger et konkret produkt");
+    expect(sec12).toContain("Dette forhåndsklarerer IKKE noe leverandørvalg");
+    expect(sec12).toContain("kjøres PÅ NYTT når eieren velger et konkret produkt");
+    expect(sec12).toContain("`CORE_DEPENDENCY_DECISION_REQUIRED=true` meldes til Tobias FØR noe velges");
+  });
+
+  it("(d) «(issuer, subject) kan aldri koples om» gjelder bare så lenge koblingsraden finnes (ON DELETE CASCADE fjerner tombstonen): sagt i runbook, tabellen over avvisninger og tjenestens kildekommentar", () => {
+    expect(sec5).toContain("Dette gjelder KUN så lenge koblingsraden finnes");
+    expect(sec5).toContain("(`ON DELETE CASCADE`)");
+    expect(RUNBOOK).not.toContain("en subject kan aldri koples om");
+    expect(linkService).not.toContain("kan aldri koples om");
+    expect(linkService).toContain("kan ikke koples om til en annen person så lenge koblingsraden finnes");
+    expect(sec11).toContain("Tombstonen (B-I1)");
+  });
+
+  it("(f) D-41-linjen står i §11: bygget = innlogging og kobling preview/link/revoke/list; leverandør-admin, brukerprovisjonering, end_session og bredere scope er NOT_BUILT/DEFERRED", () => {
+    const line = sec11.split("\n").find((l) => l.includes("D-41")) ?? "";
+    expect(line).not.toBe("");
+    for (const needle of ["`NOT_BUILT`/`DEFERRED`", "leverandør-admin", "brukerprovisjonering", "`end_session`", "scope utover `openid`", "`preview`/`link`/`revoke`/`list`"]) expect(line, needle).toContain(needle);
+  });
+
+  it("INFO-punktene er dokumentert i §11 og stemmer med koden (ferskhet, azp, utsteder-vert, loopback-cookie, revisjonsflom, klasse D, revisjonstenant, tenanttak)", () => {
+    const idToken = read("packages/provider-adapters/src/oidc/id-token.ts");
+    const server = read("apps/api/src/server.ts");
+    expect(wiring).toContain('const maxAuthAgeSet = text("JARVIS_OIDC_MAX_AUTH_AGE_SECONDS") !== undefined;');
+    expect(sec11).toContain("INGEN krav til hvor fersk IdP-autentiseringen er");
+    expect(idToken).toContain('if (audiences.length > 1 && azp === undefined) throw new IdpError("id_token_authorized_party_mismatch");');
+    expect(sec11).toContain("STRENGERE enn OIDC-spesifikasjonen");
+    expect(sec11).toContain("DNS-rebinding av selve utsteder-verten forhindres ikke");
+    expect(wiring).toContain('name: "jarvis_oidc_bind", path: "/auth/oidc", secure: false');
+    expect(sec11).toContain("cookies er ikke port-isolert");
+    expect(server).toContain("authPerIpPerMinute: 30");
+    expect(sec11).toContain("30 per minutt per rute");
+    expect(sec11).toContain("binding-cookien slettes ved ENHVER callback");
+    expect(sec11).toContain("Koblingsruten er ikke klasse D (B-I11)");
+    expect(sec11).toContain("FØR MC3 utsteder sesjoner");
+    expect(sec11).toContain("B-I3, `DEFERRED`");
+    expect(linkService).toContain("const MAX_TENANTS_SCANNED = 1000;");
+    expect(sec11).toContain("`resolve` skanner høyst 1000 tenanter");
+    expect(sec11).toContain("`idp_link_resolve_tenant_cap_reached`");
+    expect(linkService).toContain('msg: "idp_link_resolve_tenant_cap_reached"');
+    expect(section(/^## 6\. /m, /^## 7\. /m)).toContain("Hashen er USALTET (B-I2)");
+  });
+});
+
 describe("H3: taket på åpne forsøk er hardt, og restrisikoen er sagt ærlig (A-LOW-4, B-L4)", () => {
   it("advisory lock tas FØR tellingen og innsettingen i `create`, og runbooken beskriver taket som hardt, restrisikoen (tilgjengelighet) og det som er DEFERRED", () => {
     const create = attemptStore.slice(attemptStore.indexOf("async create("), attemptStore.indexOf("async consume("));

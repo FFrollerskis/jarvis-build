@@ -14,7 +14,8 @@ import { listAllTenantIds } from "./tenant-catalog.ts";
  *     OG godkjent av den injiserte `authorize` (MC1a: den suverene eieren, samme predikat som kontrollsentrene). Begge kreves; svikter én, skjer ingenting utover en revidert avvisning.
  *  2. Personen må ha medlemskap i aktørens tenant (komposit-FK i databasen; kontrollert her først for en presis avvisning). Koblingen gir aldri medlemskap eller rettigheter.
  *  3. (issuer, subject) er globalt unikt. Samme person + aktiv = uendret (idempotent); samme person + revokert = REAKTIVERT; en ANNEN person (også mot en revokert rad) eller en rad i en annen tenant = avvist - en subject
- *     kan aldri koples om til en annen person (subject-resirkulering/kapring).
+ *     kan ikke koples om til en annen person så lenge koblingsraden finnes (subject-resirkulering/kapring). Raden fjernes sammen med medlemskapet (`ON DELETE CASCADE`), og tombstonen med den: da kan subject kobles til en
+ *     annen person (B-I1, runbook §5/§11).
  *  4. `approval_ref` utledes her fra den verifiserte aktøren (`session:<session_id>:<device_id>`), aldri fra kallerens input. Revisjon i SAMME transaksjon (en kobling uten revisjonsrad kan ikke committes); avvisninger revideres i en egen.
  *  5. Revisjon bærer ikke rå `subject`: `subject_ref` er en SHA-256-basert referanse (datasparsomhet).
  *  6. `resolve` (pre-auth) finner en AKTIV kobling fra (issuer, subject) uten tenant-kontekst: tenant-katalogen + én RLS-skopet spørring per tenant i ÉN transaksjon (ingen ny SECURITY DEFINER-flate; se migrasjon 170).
