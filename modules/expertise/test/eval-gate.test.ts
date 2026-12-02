@@ -1204,7 +1204,8 @@ describe("B-M2 (K14): uavhengighetssammenligningen er normalisert (NFKC, nullbre
       ["bindestrek og versjonstall paa familien", g("vendor-b", "other-model", "claude-3"), ["same_model_family:claude"]],
       ["underscore og punktum i modellen", g("vendor-b", "claude_x.1", "family-b"), ["same_model:claude-x-1"]],
       ["samme modell under annen deklarert provider og familie", g("vendor-b", "claude-x-1", "family-b"), ["same_model:claude-x-1"]],
-      ["vert-prefiks og tag paa leverandoeren, familie som inneholder byggerens", g("bedrock/anthropic.claude-x-1:0", "claude-x-1", "anthropic.claude"), ["same_model:claude-x-1", "same_model_family:claude"]],
+      // F-B6 (fiks-runde 2): slektskap gjelder ogsaa leverandoeren, saa «bedrock/anthropic...» er samme leverandoer som «anthropic» (tidligere kun modell og familie).
+      ["vert-prefiks og tag paa leverandoeren, familie som inneholder byggerens", g("bedrock/anthropic.claude-x-1:0", "claude-x-1", "anthropic.claude"), ["same_model:claude-x-1", "same_model_family:claude", "same_provider:anthropic"]],
       ["familie som inneholder byggerens familie", g("vendor-b", "other-model", "anthropic-claude-family"), ["same_model_family:claude"]],
       ["homoglyf (kyrillisk o og a) kan ikke sammenlignes", g(`anthr${cp(0x043e)}pic`, "other-model", `cl${cp(0x0430)}ude`), ["model_ref_not_ascii"]],
       ["kontrolltegn i navnet kan ikke sammenlignes", g("vendor-b", "other-model", "claude\u0001"), ["model_ref_not_ascii"]]
@@ -1311,5 +1312,144 @@ describe("B-M2 (K14): uavhengighetssammenligningen er normalisert (NFKC, nullbre
     expect(detailOf(d, "independent_grader_missing")).toBe("versioned:same_model_family:family-a");
     p.graders = [{ grader_id: "samemodel", kind: "model", provider: "provider-z", model: "model-a1", model_family: "family-z", author_ref: null, derived_from_builder_output: false, graded_suite_ids: SUITE_IDS_HIGH }];
     expect(detailOf(run(p), "independent_grader_missing")).toBe("samemodel:same_model:model-a1");
+  });
+});
+
+describe("F-B5 (fiks-runde 2): fortynning - nye oppgaver kan ikke dra andelen over grensen mens de FORRIGE oppgavene alene feiler", () => {
+  const COV = "suite-coverage";
+  const cov = (version: number, tasks: Raw[]): Raw => ({ suite_id: COV, suite_version: version, kind: "domain_coverage", tasks });
+  const oldTasks = (): Raw[] => Array.from({ length: 10 }, (_, i) => task(`h-${i}`, { threshold: 0.9 }));
+  const previous = (): Raw => SuiteDefinitionSchema.parse(cov(1, oldTasks())) as unknown as Raw;
+  const added = (n: number, threshold = 0.9): Raw[] => Array.from({ length: n }, (_, i) => task(`add-${i}`, { threshold }));
+  const APPROVED = { reviewer_ref: "user:reviewer1", reviewed_at: iso(NOW.getTime() - day), outcome: "approved" };
+  /** `failing` av de FORRIGE oppgavene (h-0, h-1, ...) faar score 0; alt annet (ogsaa alle tillegg) faar score 1. */
+  const scenario = (risk: Pieces["risk"], tasksAdded: Raw[], failing: number | readonly string[], reviewed: boolean, kept: Raw[] = oldTasks()): Pieces => {
+    const p = pieces(risk);
+    p.defs[defIndex(p, COV)] = cov(2, [...kept, ...tasksAdded]);
+    p.previous[COV] = previous();
+    const failingIds = new Set(typeof failing === "number" ? Array.from({ length: failing }, (_, i) => `h-${i}`) : failing);
+    p.results[COV] = (passing) => ({ ...passing, results: (passing["results"] as Raw[]).map((x) => ({ ...x, score: failingIds.has(x["task_id"] as string) ? 0 : 1 })) });
+    p.reviews[COV] = reviewed ? APPROVED : null;
+    return p;
+  };
+
+  it("RB-reviewer: forrige suite feilet (rate 0,6), +90 tillegg paa SAMME terskel med score 1 gir ikke lenger ok uten review", () => {
+    for (const risk of ["low", "medium"] as const) {
+      const d = run(scenario(risk, added(90), 4, false));
+      expect(d.ok, risk).toBe(false);
+      expect(codes(d), risk).toEqual(["suite_weakened_without_review"]);
+      expect(only(d, "suite_weakened_without_review"), risk).toEqual([COV]);
+      expect(detailOf(d, "suite_weakened_without_review"), risk).toBe("diluted:previous_pass_rate:0.6000<0.9");
+    }
+  });
+
+  it("med en gyldig uavhengig review for noeyaktig denne suiten er fortynningen akseptert (kun review gjoer den lovlig)", () => {
+    for (const risk of ["low", "medium", "high"] as const) {
+      const d = run(scenario(risk, added(90), 4, true));
+      expect(d.violations, risk).toEqual([]);
+      expect(d.ok, risk).toBe(true);
+    }
+    // Hoeyrisiko uten review: suiten maa uansett vaere reviewet, og fortynningen er ogsaa meldt.
+    const high = run(scenario("high", added(90), 4, false));
+    expect(codes(high)).toEqual(["suite_review_missing", "suite_weakened_without_review"]);
+  });
+
+  it("grensen er andelen paa de FORRIGE oppgavene alene mot min_pass_rate (0,9): 9 av 10 er ok, 8 av 10 er fortynning (alle 11 utfall)", () => {
+    for (let failing = 0; failing <= 10; failing++) {
+      const d = run(scenario("low", added(90), failing, false));
+      const rate = (10 - failing) / 10;
+      const diluted = rate < 0.9;
+      expect(codes(d).includes("suite_weakened_without_review"), `failing ${failing}`).toBe(diluted);
+      if (diluted) expect(detailOf(d, "suite_weakened_without_review"), `failing ${failing}`).toBe(`diluted:previous_pass_rate:${rate.toFixed(4)}<0.9`);
+    }
+  });
+
+  it("tillegg PAA forrige laveste terskel, og tillegg under den: begge faar fortynningen (sistnevnte ogsaa easier_task_added, sortert)", () => {
+    const equal = run(scenario("medium", added(5, 0.9), 4, false));
+    expect(detailOf(equal, "suite_weakened_without_review")).toBe("diluted:previous_pass_rate:0.6000<0.9");
+    const lower = run(scenario("medium", added(5, 0.8), 4, false));
+    expect(detailOf(lower, "suite_weakened_without_review")).toBe("diluted:previous_pass_rate:0.6000<0.9,easier_task_added:add-0,easier_task_added:add-1,easier_task_added:add-2,easier_task_added:add-3,easier_task_added:add-4");
+  });
+
+  it("uten tillegg er det den vanlige suite_failed (ikke fortynning): kun de forrige oppgavene, rate 0,6", () => {
+    const d = run(scenario("medium", [], 4, false));
+    expect(codes(d)).toEqual(["suite_failed"]);
+    expect(detailOf(d, "suite_failed")).toBe("pass_rate:0.6000;required:0.9");
+  });
+
+  it("forrige oppgaver som er FJERNET telles ikke med i andelen (de er allerede task_removed); kun de som staar igjen", () => {
+    // 8 av de 10 forrige oppgavene staar igjen (h-0 og h-1 er fjernet; de teller ikke med i andelen, de er allerede task_removed).
+    const kept = oldTasks().filter((t) => t["task_id"] !== "h-0" && t["task_id"] !== "h-1");
+    // Alle de 8 gjenvaerende bestaar: andel 1,0, ingen fortynning - kun task_removed er en svekkelse.
+    expect(detailOf(run(scenario("low", added(90), [], false, kept)), "suite_weakened_without_review")).toBe("task_removed:h-0,task_removed:h-1");
+    // 3 av de 8 gjenvaerende feiler (andel 5/8 = 0,625): fortynning, ogsaa naar det er den gjenvaerende delen som feiler (sortert foran task_removed).
+    const d = run(scenario("low", added(90), ["h-2", "h-3", "h-4"], false, kept));
+    expect(detailOf(d, "suite_weakened_without_review")).toBe("diluted:previous_pass_rate:0.6250<0.9,task_removed:h-0,task_removed:h-1");
+    // 1 av de 8 feiler (andel 7/8 = 0,875 < 0,9) er fortsatt fortynning; ingen feiler gir ingen.
+    expect(detailOf(run(scenario("low", added(90), ["h-2"], false, kept)), "suite_weakened_without_review")).toBe("diluted:previous_pass_rate:0.8750<0.9,task_removed:h-0,task_removed:h-1");
+  });
+
+  it("ufullstendig resultat gir ingen fortynningsmelding (det er suite_incomplete_results som gjelder), og uten forrige definisjon kontrolleres ikke fortynning", () => {
+    const p = scenario("low", added(90), 4, false);
+    p.results[COV] = (passing) => ({ ...passing, results: (passing["results"] as Raw[]).slice(0, 5) });
+    const d = run(p);
+    expect(codes(d)).toEqual(["suite_incomplete_results"]);
+    const fresh = pieces("low");
+    fresh.defs[defIndex(fresh, COV)] = cov(1, [...oldTasks(), ...added(90)]);
+    fresh.results[COV] = (passing) => ({ ...passing, results: (passing["results"] as Raw[]).map((x, i) => ({ ...x, score: i < 4 ? 0 : 1 })) });
+    expect(codes(run(fresh))).toEqual([]);
+  });
+
+  it("policy kan stramme grensen: min_pass_rate 0,95 gjoer 9 av 10 til fortynning", () => {
+    const p = scenario("low", added(90), 1, false);
+    expect(run(p).violations).toEqual([]);
+    const d = run(p, { min_pass_rate: { ...DEFAULT_EVAL_POLICY.min_pass_rate, domain_coverage: 0.95 } });
+    expect(detailOf(d, "suite_weakened_without_review")).toBe("diluted:previous_pass_rate:0.9000<0.95");
+  });
+});
+
+describe("F-B6 (fiks-runde 2): slektskap ('inneholder') gjelder ogsaa leverandoer og modell etter normalisering, ikke bare familie", () => {
+  const builder = BuilderSchema.parse({ models: [{ provider: "anthropic", model: "claude-3-opus", model_family: "claude" }], human_author_refs: ["user:a1"], seen_task_ids: [] });
+  const g = (provider: string, model: string, family: string): Grader => ({ grader_id: "g", kind: "model", provider, model, model_family: family, author_ref: null, derived_from_builder_output: false, graded_suite_ids: [] }) as Grader;
+
+  it.each([
+    ["leverandoer med regiontillegg", g("anthropic-eu", "acme-m", "acme"), ["same_provider:anthropic"]],
+    ["leverandoer med domene", g("anthropic.com", "acme-m", "acme"), ["same_provider:anthropic"]],
+    ["leverandoer med selskapsform", g("anthropic-pbc", "acme-m", "acme"), ["same_provider:anthropic"]],
+    ["modell med vert-prefiks og versjonstag (bedrock-stil)", g("acme-ai", "anthropic.claude-3-opus-20240229-v1:0", "acme"), ["same_model:claude-3-opus"]],
+    ["modell med @-datosnapshot", g("acme-ai", "claude-3-opus@20240229", "acme"), ["same_model:claude-3-opus"]],
+    ["modell med leverandoer foran og :tag bak", g("acme-ai", "anthropic/claude-3-opus:beta", "acme"), ["same_model:claude-3-opus"]],
+    ["modell med bindestrek-dato", g("acme-ai", "claude-3-opus-2024-02-29", "acme"), ["same_model:claude-3-opus"]]
+  ])("%s er IKKE uavhengig", (_name, grader, reasons) => {
+    expect(isIndependentGrader(grader, builder)).toEqual({ independent: false, reasons });
+  });
+
+  it("dato-snapshot av byggerens modell (gpt-4o-2024-08-06 mot gpt-4o) er ikke uavhengig, ogsaa naar de oevrige felt er urelaterte", () => {
+    const b = BuilderSchema.parse({ models: [{ provider: "openai", model: "gpt-4o", model_family: "gpt" }], human_author_refs: ["user:a1"], seen_task_ids: [] });
+    expect(isIndependentGrader(g("acme-ai", "gpt-4o-2024-08-06", "acme"), b)).toEqual({ independent: false, reasons: ["same_model:gpt-4o"] });
+  });
+
+  it("slektskap virker begge veier (byggerens modell kan vaere den LENGSTE), og begrunnelsen navngir byggerens verdi", () => {
+    const b = BuilderSchema.parse({ models: [{ provider: "anthropic-eu", model: "anthropic.claude-3-opus-20240229-v1:0", model_family: "claude" }], human_author_refs: ["user:a1"], seen_task_ids: [] });
+    expect(isIndependentGrader(g("anthropic", "claude-3-opus", "acme"), b)).toEqual({ independent: false, reasons: ["same_model:anthropic.claude-3-opus-20240229-v1:0", "same_provider:anthropic-eu"] });
+  });
+
+  it("kontroller: urelaterte navn er fortsatt uavhengige, og noekler under tre tegn sammenlignes kun for likhet (provider og modell)", () => {
+    expect(isIndependentGrader(g("mistral", "mixtral-8x7b", "mistral"), builder)).toEqual({ independent: true, reasons: [] });
+    expect(isIndependentGrader(g("acme-ai", "acme-m", "acme"), builder)).toEqual({ independent: true, reasons: [] });
+    const shortB = BuilderSchema.parse({ models: [{ provider: "ai", model: "m1", model_family: "fam-a" }], human_author_refs: ["user:a1"], seen_task_ids: [] });
+    expect(isIndependentGrader(g("xai", "m12", "fam-b"), shortB)).toEqual({ independent: true, reasons: [] });
+    expect(isIndependentGrader(g("ai", "m1", "fam-b"), shortB).reasons).toEqual(["same_model:m1", "same_provider:ai"]);
+    // Tre tegn er nok for slektskap.
+    const threeB = BuilderSchema.parse({ models: [{ provider: "abc", model: "xyz", model_family: "fam-a" }], human_author_refs: ["user:a1"], seen_task_ids: [] });
+    expect(isIndependentGrader(g("abcd", "xyzw", "fam-b"), threeB).reasons).toEqual(["same_model:xyz", "same_provider:abc"]);
+  });
+
+  it("porten bruker slektskapet: en grader med en dato-snapshot av byggerens modell gir independent_grader_missing med begrunnelsen", () => {
+    const p = pieces("high", "swarm_acquisition");
+    p.graders = [{ grader_id: "snapshot", kind: "model", provider: "provider-z", model: "model-a1-20250101", model_family: "family-z", author_ref: null, derived_from_builder_output: false, graded_suite_ids: SUITE_IDS_HIGH }];
+    const d = run(p);
+    expect(only(d, "independent_grader_missing")).toEqual(SUITE_IDS_HIGH);
+    expect(detailOf(d, "independent_grader_missing")).toBe("snapshot:same_model:model-a1");
   });
 });

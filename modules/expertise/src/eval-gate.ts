@@ -194,10 +194,15 @@ export function isIndependentGrader(grader: Grader, builder: Builder): Independe
       if (names.some((n) => NOT_PRINTABLE_ASCII.test(norm(n)))) reasons.push("model_ref_not_ascii");
       else {
         const graderFamily = familyKey(grader.model_family);
+        const graderProvider = squash(grader.provider);
+        const graderModel = squash(grader.model);
+        // Slektskap («inneholder», minst tre tegn i begge nokler) gjelder baade leverandoer, familie OG modell (F-B6): `anthropic-eu`, `anthropic.com`, `anthropic.claude-3-opus-20240229-v1:0` og
+        // `gpt-4o-2024-08-06` er samme leverandoer/modell som `anthropic`/`claude-3-opus`/`gpt-4o` selv om feltene ellers ser urelaterte ut. Deklarerte felt kan alltid lyves om: et LUKKET modellregister
+        // (EX0b) i stedet for fritekst er den ekte loesningen (Q-forslag), dette er det biblioteket kan gjoere med det det faar.
         for (const m of builder.models) {
-          if (squash(m.provider) === squash(grader.provider)) reasons.push(`same_provider:${norm(m.provider)}`);
+          if (related(squash(m.provider), graderProvider)) reasons.push(`same_provider:${norm(m.provider)}`);
           if (related(familyKey(m.model_family), graderFamily)) reasons.push(`same_model_family:${norm(m.model_family)}`);
-          if (squash(m.model) === squash(grader.model)) reasons.push(`same_model:${norm(m.model)}`);
+          if (related(squash(m.model), graderModel)) reasons.push(`same_model:${norm(m.model)}`);
         }
       }
     }
@@ -426,6 +431,8 @@ export function evaluateEvalPublication(pack: ExpertPack, rawDossier: unknown, o
     if (belowFloor.length > 0) add("suite_threshold_below_floor", d.suite_id, `required:${thresholdFloor};tasks:${belowFloor.slice(0, 20).join(",")}${belowFloor.length > 20 ? `,+${belowFloor.length - 20}` : ""}`);
 
     const result = entry.result;
+    // Andelen bestaatt paa de FORRIGE oppgavene alene (de som staar igjen), naar nye oppgaver er lagt til (F-B5); `null` ellers.
+    let previousOnlyRate: number | null = null;
     if (result === null) add("declared_suite_not_run", d.suite_id, "no_result");
     else {
       if (result.suite_id !== d.suite_id || result.suite_version !== d.suite_version || result.suite_digest !== d.suite_digest) add("result_for_other_suite", d.suite_id, `result:${result.suite_id}@${result.suite_version}`);
@@ -441,6 +448,11 @@ export function evaluateEvalPublication(pack: ExpertPack, rawDossier: unknown, o
         const passed = def.tasks.filter((t) => (scoreById.get(t.task_id) ?? -1) >= t.threshold).length;
         const rate = passed / def.tasks.length;
         if (rate < policy.min_pass_rate[def.kind]) add("suite_failed", d.suite_id, `pass_rate:${rate.toFixed(4)};required:${policy.min_pass_rate[def.kind]}`);
+        if (entry.previous_accepted !== null) {
+          const before = new Set(entry.previous_accepted.tasks.map((t) => t.task_id));
+          const kept = def.tasks.filter((t) => before.has(t.task_id));
+          if (kept.length > 0 && kept.length < def.tasks.length) previousOnlyRate = kept.filter((t) => (scoreById.get(t.task_id) ?? -1) >= t.threshold).length / kept.length;
+        }
       }
     }
 
@@ -457,7 +469,11 @@ export function evaluateEvalPublication(pack: ExpertPack, rawDossier: unknown, o
       if (def.suite_version > 1) add("previous_suite_missing", d.suite_id, `suite_version:${def.suite_version}_requires_previous_accepted_definition`);
     } else {
       const change = assertSuiteNotEasier(entry.previous_accepted, def);
-      if (change.weakenings.length > 0 && !reviewValid) add("suite_weakened_without_review", d.suite_id, change.weakenings.join(","));
+      const weakenings = [...change.weakenings];
+      // Fortynning (F-B5): nye oppgaver (ogsaa paa SAMME terskel) kan trekke den samlede andelen over grensen mens de FORRIGE oppgavene alene ville feilet. Det er en svekkelse som krever review.
+      const required = policy.min_pass_rate[def.kind];
+      if (previousOnlyRate !== null && previousOnlyRate < required) weakenings.push(`diluted:previous_pass_rate:${previousOnlyRate.toFixed(4)}<${required}`);
+      if (weakenings.length > 0 && !reviewValid) add("suite_weakened_without_review", d.suite_id, weakenings.sort().join(","));
     }
     // Hoeyrisiko: hver suite maa selv vaere reviewet av en annen enn byggeren.
     if (risk === "high") {
