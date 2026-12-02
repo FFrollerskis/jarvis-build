@@ -19,6 +19,7 @@ import {
   externalOwnerTenantViolations,
   membershipTransitionAllowed,
   membershipV2Enabled,
+  normalizeOrgReason,
   orgCoolingOffElapsed,
   orgLifecycleCapabilities,
   orgLifecycleTransitionAllowed,
@@ -350,6 +351,27 @@ describe("E: grenser (limits), juridisk identitet og eierskapsrelasjon", () => {
     }
     expect(parseOrgLegalIdentity({ legal_name: "x".repeat(200) })).toMatchObject({ ok: true });
     expect(parseOrgLegalIdentity({ registration_id: "x".repeat(40), jurisdiction: "NO" })).toMatchObject({ ok: true });
+  });
+
+  it("kontrolltegn (fiks-runde 1, F4): HELE C0 (U+0000-001F), DEL og C1 (U+007F-009F) avvises i juridisk navn og årsak - samme sett som databasens [[:cntrl:]] - mens grensene U+0020, U+007E og U+00A0 og norske bokstaver er lov", () => {
+    const controls: number[] = [];
+    for (let codePoint = 0; codePoint <= 0x9f; codePoint += 1) {
+      if (codePoint >= 0x20 && codePoint < 0x7f) continue;
+      controls.push(codePoint);
+    }
+    expect(controls).toHaveLength(32 + 33); // C0 (32) + DEL og C1 (1 + 32)
+    for (const codePoint of controls) {
+      const ch = String.fromCodePoint(codePoint);
+      const label = `U+${codePoint.toString(16).padStart(4, "0")}`;
+      expect(parseOrgLegalIdentity({ legal_name: `a${ch}b` }), `${label} i juridisk navn`).toMatchObject({ ok: false, code: "legal_identity_invalid" });
+      expect(normalizeOrgReason(`a${ch}b`), `${label} i årsak`).toMatchObject({ ok: false, code: "reason_invalid" });
+    }
+    // U+0085 (NEL) er nettopp tegnet TS tidligere slapp gjennom mens databasen avviste det (rå 23514)
+    expect(parseOrgLegalIdentity({ legal_name: "Eksempel\u0085AS" })).toEqual({ ok: false, code: "legal_identity_invalid" });
+    for (const fine of ["Eksempel & Sønner AS (avd. 1)", "ÆØÅ æøå", "a~b", "a b", "a b"]) {
+      expect(parseOrgLegalIdentity({ legal_name: fine }), `«${fine}» i juridisk navn`).toMatchObject({ ok: true });
+      expect(normalizeOrgReason(fine), `«${fine}» i årsak`).toMatchObject({ ok: true });
+    }
   });
 
   it("eierskapsrelasjon: lik eier (eller ingen oppgitt eier) = owner_controlled; en ANNEN person = external", () => {

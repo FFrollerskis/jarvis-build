@@ -134,7 +134,7 @@ Kontrollspørringer (read-only; `sudo docker compose --env-file .env -f infra/lo
 ```
 SELECT count(*) FROM tenants t WHERE t.kind = 'business' AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.tenant_id = t.tenant_id);   -- forventet 0
 SELECT tenant_id, ownership_relation, lifecycle_state, owner_person_id FROM organizations ORDER BY tenant_id;                              -- eier NULL = uavklart
-SELECT tenant_id, count(*) FROM org_lifecycle_events GROUP BY tenant_id HAVING count(*) = 0;                                              -- forventet tomt
+SELECT o.tenant_id FROM organizations o WHERE NOT EXISTS (SELECT 1 FROM org_lifecycle_events e WHERE e.tenant_id = o.tenant_id);           -- profil uten hendelse: forventet tomt
 SELECT person_id, tenant_id, status, org_roles, membership_epoch FROM person_tenants ORDER BY tenant_id, person_id;
 ```
 

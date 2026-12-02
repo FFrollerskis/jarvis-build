@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -91,6 +92,26 @@ describe("A: backfillOrgProfiles", () => {
     client.release();
     expect((await admin.query("SELECT count(*)::int AS n FROM organizations WHERE tenant_id = $1", [t])).rows[0]).toEqual({ n: 0 });
   });
+
+  it("eier-valget teller KUN aktive eiere (fiks-runde 1, M50/M57): én SUSPENDERT eier gir uavklart eier (NULL) for en ny profil, og {aktiv A, suspendert B} gir A for en eksisterende profil uten eier", async () => {
+    seq += 1;
+    const solo = `t-mc2-op-solo-${seq}`;
+    const soloPerson = `p-mc2-op-solo-${seq}`;
+    await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [solo]);
+    await admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1)", [soloPerson]);
+    await admin.query("INSERT INTO person_tenants (person_id, tenant_id, role, status, status_reason) VALUES ($1, $2, 'owner', 'suspended', 'x')", [soloPerson, solo]);
+    const mixed = `t-mc2-op-mixed-${seq}`;
+    const active = `p-mc2-op-act-${seq}`;
+    const suspended = `p-mc2-op-susp-${seq}`;
+    await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [mixed]);
+    await admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1), ($2, $2)", [active, suspended]);
+    await admin.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, 'owner')", [active, mixed]);
+    await admin.query("INSERT INTO person_tenants (person_id, tenant_id, role, status, status_reason) VALUES ($1, $2, 'owner', 'suspended', 'x')", [suspended, mixed]);
+    await admin.query("INSERT INTO organizations (org_id, tenant_id, name) VALUES ($1, $2, $2)", [`org-${mixed}`, mixed]);
+    await backfillOrgProfiles(admin);
+    expect((await admin.query("SELECT owner_person_id FROM organizations WHERE tenant_id = $1", [solo])).rows).toEqual([{ owner_person_id: null }]);
+    expect((await admin.query("SELECT owner_person_id FROM organizations WHERE tenant_id = $1", [mixed])).rows).toEqual([{ owner_person_id: active }]);
+  });
 });
 
 describe("B: findBusinessTenantsWithoutOrgProfile", () => {
@@ -133,5 +154,34 @@ describe("C: oppstartsvakten mot eksterne tenants i owner_tenants", () => {
     const broken = { connect: () => Promise.reject(new Error("db nede")) } as unknown as pg.Pool;
     await expect(findExternalOwnerTenants(broken, ["t-a"])).rejects.toThrow(/db nede/);
     await expect(assertOwnerTenantsNotExternal(broken, ["t-a"])).rejects.toThrow(/db nede/);
+  });
+});
+
+describe("D: runbookens kontrollspørringer (§8) virker mot ekte Postgres og er ikke vakuøse (fiks-runde 1, B-L7)", () => {
+  /** Spørringene leses ORDRETT fra runbooken (første kodeblokk etter «Kontrollspørringer»): en feil i dokumentet feller testen. */
+  const doc = readFileSync(resolve(import.meta.dirname, "../../../docs/runbooks/WPMC2_ORG_SCHEMA.md"), "utf8");
+  const block = /Kontrollspørringer[\s\S]*?```\n([\s\S]*?)```/.exec(doc)?.[1] ?? "";
+  const queries = block.split("\n").map((line) => line.replace(/\s+--.*$/, "").trim().replace(/;$/, "")).filter((line) => line.length > 0);
+
+  it("runbooken har nøyaktig fire kontrollspørringer, og alle er lesing (SELECT)", () => {
+    expect(queries).toHaveLength(4);
+    for (const query of queries) expect(query).toMatch(/^SELECT /);
+  });
+
+  it("spørring 1 teller business-tenants uten profil, og spørring 3 finner en profil UTEN hendelse (og ikke en med) - begge finner et ekte avvik", async () => {
+    const noProfile = await tenant("business");
+    const withoutEvent = await tenant("business", { profile: {} });
+    const withEvent = await tenant("business", { profile: {} });
+    await admin.query("INSERT INTO org_lifecycle_events (event_id, tenant_id, from_state, to_state, actor_kind, reason) VALUES ($1, $2, NULL, 'active', 'system', 'test')", [`ev-${withEvent}`, withEvent]);
+    const q1 = (await admin.query(queries[0] as string)).rows[0] as { count: string };
+    expect(Number(q1.count)).toBeGreaterThanOrEqual(1);
+    expect(Number(q1.count)).toBe(Number(((await admin.query("SELECT count(*) AS count FROM tenants t WHERE t.kind = 'business' AND t.tenant_id NOT IN (SELECT tenant_id FROM organizations)")).rows[0] as { count: string }).count));
+    const q3 = (await admin.query(queries[2] as string)).rows as Array<{ tenant_id: string }>;
+    expect(q3.map((r) => r.tenant_id)).toContain(withoutEvent);
+    expect(q3.map((r) => r.tenant_id)).not.toContain(withEvent);
+    expect(q3.map((r) => r.tenant_id)).not.toContain(noProfile);
+    // spørring 2 og 4 kjører og viser profilene og medlemskapene
+    expect(((await admin.query(queries[1] as string)).rows as Array<{ tenant_id: string }>).map((r) => r.tenant_id)).toContain(withEvent);
+    expect(((await admin.query(queries[3] as string)).rows as Array<{ tenant_id: string }>).map((r) => r.tenant_id)).toContain(withEvent);
   });
 });

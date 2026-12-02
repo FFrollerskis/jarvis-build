@@ -251,6 +251,20 @@ describe("C: revisjonen bærer detaljen, kontrakten gjør det ikke", () => {
   });
 });
 
+describe("F: manglende medlemskapsrad er fail-closed OGSÅ når enhet og minnerom finnes (fiks-runde 1, M60)", () => {
+  it("en person med registrert enhet og minnerom men UTEN medlemskapsrad nektes med unknown_membership, både med flagg PÅ og AV (medlemskapet leses først; ingen rad slipper aldri videre til enhets-/minnerom-sjekken)", async () => {
+    const w = await world();
+    expect(await check(on, w)).toEqual({ ok: true });
+    expect(await check(off, w)).toEqual({ ok: true });
+    // medlemskapet fjernes (erasure/admin-opprydding); enhet og minnerom blir stående
+    await admin.query("DELETE FROM person_tenants WHERE person_id = $1 AND tenant_id = $2", [w.person, w.tenant]);
+    expect((await admin.query("SELECT 1 FROM devices WHERE device_id = $1", [w.device])).rowCount).toBe(1);
+    expect((await admin.query("SELECT 1 FROM memory_spaces WHERE tenant_id = $1", [w.tenant])).rowCount).toBe(1);
+    expect(await check(on, w)).toEqual({ ok: false, reason: "unknown_membership" });
+    expect(await check(off, w)).toEqual({ ok: false, reason: "unknown_membership" });
+  });
+});
+
 describe("E: authorizeProvenDevice med flagg PÅ", () => {
   it("suspendert medlem: avslag FØR noen sesjon/grant skrives; revisjonen bærer detaljen; flagg AV (main) går videre til nøkkelkontrollen", async () => {
     const w = await world({ status: "suspended" });

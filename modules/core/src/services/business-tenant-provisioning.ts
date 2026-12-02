@@ -133,14 +133,23 @@ export interface BusinessTenantProvisioningReport extends Omit<BusinessTenantPla
 const COMBINING_MARKS = /[̀-ͯ]/g;
 // eslint-disable-next-line no-control-regex
 const FORBIDDEN_NAME_CHARS = /[\u0000-\u001f\u007f<>]/;
+// Fiks-runde 1 (F4): C1-kontrolltegn (U+0080-009F). `normalizeBusinessTenantName` er main sin og UROERT (flagg AV = main godtar dem); i MC-grenen (flagg PÅ) avvises de i navn og visningsnavn, i samme sett som kontraktens `FORBIDDEN_TEXT` og databasen.
+// eslint-disable-next-line no-control-regex
+const C1_CONTROL_CHARS = /[\u0080-\u009f]/;
 
 /**
  * WP-SEC2 K7e: navn, visningsnavn og juridisk identitet er FRITEKST som lagres (`organizations`, `people`). En hemmelighetslignende verdi AVVISES (aldri stille redigert inn i et navn, og aldri lagret). Feilen nevner feltet, aldri teksten.
- * Kalles kun i MC-grenen av `previewBusinessTenant` (uten MC-input er forhåndsvisningen og skrivingene nøyaktig main sine).
+ * Kalles kun i MC-grenen (flagg PÅ): av `previewBusinessTenant` ved MC-input og av `provisionBusinessTenant` også uten MC-input (fiks-runde 1, F5); uten flagget er forhåndsvisningen og skrivingene nøyaktig main sine.
  */
 function rejectSecretLikeText(code: "name_invalid" | "tenant_owner_invalid" | "legal_identity_invalid", field: string, text: string | undefined | null): void {
   if (text === undefined || text === null) return;
   if (scanForSecrets(text).findings.length > 0) throw new BusinessTenantProvisioningError(code, `${field} ser ut til å inneholde en hemmelighet`);
+}
+
+/** Kun MC-grenen (flagg PÅ): navnet (som lagres i `tenants.name` og `organizations.name`) har ingen C1-kontrolltegn og ser ikke ut som en hemmelighet. */
+function validateMcName(name: string): void {
+  if (C1_CONTROL_CHARS.test(name)) throw new BusinessTenantProvisioningError("name_invalid", "navn kan ikke inneholde kontrolltegn");
+  rejectSecretLikeText("name_invalid", "navn", name);
 }
 
 /** Normaliserer visningsnavnet (NFC, trim, enkle mellomrom) og avviser kontrolltegn/`<>`/for kort/for langt. */
@@ -179,7 +188,7 @@ function normalizeTenantOwner(raw: unknown): { person_id: string; display_name?:
   if (Object.keys(o).some((k) => k !== "person_id" && k !== "display_name")) return bad("ukjent felt i tenant_owner");
   if (typeof o["person_id"] !== "string" || !ID_PATTERN.test(o["person_id"])) return bad("person_id må være a-z, 0-9, bindestrek og understrek (2-64 tegn)");
   if (o["display_name"] === undefined) return { person_id: o["person_id"] };
-  if (typeof o["display_name"] !== "string" || FORBIDDEN_NAME_CHARS.test(o["display_name"])) return bad("visningsnavn kan ikke inneholde kontrolltegn, < eller >");
+  if (typeof o["display_name"] !== "string" || FORBIDDEN_NAME_CHARS.test(o["display_name"]) || C1_CONTROL_CHARS.test(o["display_name"])) return bad("visningsnavn kan ikke inneholde kontrolltegn, < eller >");
   const display_name = o["display_name"].normalize("NFC").replace(/\s+/g, " ").trim();
   if (display_name.length < 1 || display_name.length > MAX_NAME_LENGTH) return bad(`visningsnavn må være 1-${MAX_NAME_LENGTH} tegn`);
   return { person_id: o["person_id"], display_name };
@@ -200,7 +209,7 @@ export function previewBusinessTenant(input: ProvisionBusinessTenantInput, initi
     if (!parsed.ok) throw new BusinessTenantProvisioningError("legal_identity_invalid", "juridisk identitet er ugyldig (navn 1-200 tegn uten kontrolltegn; registreringsnummer krever jurisdiksjon; jurisdiksjon = to store bokstaver)");
     legal = parsed.identity;
   }
-  rejectSecretLikeText("name_invalid", "navn", plan.name);
+  validateMcName(plan.name);
   rejectSecretLikeText("tenant_owner_invalid", "visningsnavn", owner?.display_name);
   rejectSecretLikeText("legal_identity_invalid", "juridisk navn", legal.legal_name);
   rejectSecretLikeText("legal_identity_invalid", "registreringsnummer", legal.registration_id);
@@ -275,6 +284,8 @@ export async function provisionBusinessTenant(
   }
   if (!ID_PATTERN.test(owner.owner_person_id) || !ID_PATTERN.test(owner.owner_tenant_id)) throw new BusinessTenantProvisioningError("owner_invalid", "ugyldig eier-id");
   const plan = previewBusinessTenant(input, owner.owner_person_id);
+  // Fiks-runde 1 (F5): med flagget PÅ skannes navnet også når forhåndsvisningen returnerte tidlig (ingen MC-input): servicens standardsti lagrer navnet i `organizations.name`, så den må ha samme K7e-vern som MC-grenen.
+  if (mc && plan.org === undefined) validateMcName(plan.name);
   // Med flagget PÅ og uten eksplisitt MC-input er organisasjonen eier-kontrollert med initiatoren som eier (dagens atferd + profil).
   const orgPlan: BusinessTenantOrgPlan | undefined = !mc ? undefined : plan.org ?? { relation: "owner_controlled", tenant_owner_person_id: owner.owner_person_id, legal: {} };
   // VAKTEN (PC-2): en EKSTERN tenant kan aldri havne i owner_tenants. Feiler lukket FØR noe skrives.
@@ -378,6 +389,10 @@ export async function provisionBusinessTenant(
     // FK-brudd på person_tenants.person_id: eier-personen finnes ikke i `people`. Hele transaksjonen er rullet tilbake (ingen halv tenant).
     if ((err as { code?: string }).code === "23503" && /person_tenants/.test(String((err as { constraint?: string; table?: string }).constraint ?? (err as { table?: string }).table ?? ""))) {
       throw new BusinessTenantProvisioningError("owner_person_not_found", "eier-personen finnes ikke i people (kjør migrate/seed med riktig JARVIS_OWNER_PERSON_ID)");
+    }
+    // Fiks-runde 1 (F4): en CHECK på den juridiske identiteten som kontrakten ikke fanget (TS/DB-drift, f.eks. en annen locale i `[[:cntrl:]]`) er en brukerfeil (400), ikke en rå 500. Hele transaksjonen er rullet tilbake.
+    if ((err as { code?: string }).code === "23514" && /^organizations_(legal_name|registration_id|jurisdiction)_ck$/.test(String((err as { constraint?: string }).constraint ?? ""))) {
+      throw new BusinessTenantProvisioningError("legal_identity_invalid", "juridisk identitet ble avvist av databasen (kontrakten og databasen er ikke helt i takt)");
     }
     throw err;
   }

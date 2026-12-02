@@ -117,8 +117,9 @@ export type OrgLifecycleDecision =
 
 export const ORG_REASON_MAX = 500;
 export const ORG_EVIDENCE_REF_MAX = 200;
+// Fiks-runde 1 (F4): C0 (U+0000-001F), DEL og C1 (U+007F-009F) - samme sett som databasens `[[:cntrl:]]` i `organizations_legal_name_ck` (tidligere manglet C1, så U+0085 passerte her men ga en rå CHECK-feil i databasen).
 // eslint-disable-next-line no-control-regex
-const FORBIDDEN_TEXT = /[\u0000-\u001f\u007f<>]/;
+const FORBIDDEN_TEXT = /[\u0000-\u001f\u007f-\u009f<>]/;
 const EVIDENCE_REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 
 /** `ok` med den trimmede teksten, eller koden for hvorfor ikke. Felles for årsaker på livssyklus- og medlemskapsendringer. */

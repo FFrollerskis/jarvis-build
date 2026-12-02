@@ -353,3 +353,70 @@ describe("C: flagg PÅ - EKSTERN eier", () => {
     expect(report.rls_probe).toEqual({ enforced: true, foreign_context_rows: { tenants: 0, memory_spaces: 0, person_tenants: 0 }, own_context_rows: { tenants: 1, memory_spaces: 2, person_tenants: 1 } });
   });
 });
+
+describe("D: fiks-runde 1 - testhull (P09), K7e i standardstien (F5), C1-kontrolltegn og TS/DB-drift (F4)", () => {
+  const EXT_F1 = "person-mc2-f1-ext";
+  beforeAll(async () => {
+    await admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, 'Ekstern eier') ON CONFLICT DO NOTHING", [EXT_F1]);
+  });
+
+  it("P09: en eksisterende EKSTERN profil uten eier, eller med initiatoren som eier, gir org_profile_mismatch mot en standard (eier-kontrollert) provisjonering - initiatoren blir aldri eier-medlem av en ekstern organisasjon", async () => {
+    for (const variant of ["ekstern profil uten eier", "ekstern profil med initiatoren som eier"] as const) {
+      const s = slug();
+      const t = tenantOf(s);
+      await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'Eksempel AS', 'business')", [t]);
+      if (variant === "ekstern profil med initiatoren som eier") {
+        await admin.query("INSERT INTO person_tenants (person_id, tenant_id, role, org_roles) VALUES ($1, $2, 'owner', '{owner}')", [OWNER_PERSON, t]);
+        await admin.query("INSERT INTO organizations (org_id, tenant_id, name, ownership_relation, owner_person_id) VALUES ($1, $2, 'Eksempel AS', 'external', $3)", [`org-${t}`, t, OWNER_PERSON]);
+      } else {
+        await admin.query("INSERT INTO organizations (org_id, tenant_id, name, ownership_relation) VALUES ($1, $2, 'Eksempel AS', 'external')", [`org-${t}`, t]);
+      }
+      const membersBefore = await rows("SELECT person_id FROM person_tenants WHERE tenant_id = $1 ORDER BY person_id", [t]);
+      await expect(provisionBusinessTenant(app, owner, { name: "Eksempel AS", slug: s }, ON), variant).rejects.toMatchObject({ code: "org_profile_mismatch" });
+      expect(await rows("SELECT ownership_relation FROM organizations WHERE tenant_id = $1", [t]), `${variant}: relasjonen står`).toEqual([{ ownership_relation: "external" }]);
+      expect(await rows("SELECT person_id FROM person_tenants WHERE tenant_id = $1 ORDER BY person_id", [t]), `${variant}: ingen nye medlemmer`).toEqual(membersBefore);
+    }
+  });
+
+  it("F5: med flagg PÅ og UTEN MC-input avvises et hemmelighetslignende navn FØR databasen røres (servicens standardsti), og lagres aldri rått; meldingen ekkoer aldri teksten; flagg AV (main) skanner ikke navnet", async () => {
+    const token = ["gh", "p_", "R".repeat(36)].join("");
+    const s = slug();
+    const rec = recording(app);
+    await expect(provisionBusinessTenant(rec.pool, owner, { name: `Firma ${token}`, slug: s }, ON)).rejects.toMatchObject({ code: "name_invalid" });
+    expect(rec.connects()).toBe(0);
+    expect(await rows("SELECT 1 FROM tenants WHERE tenant_id = $1", [tenantOf(s)])).toEqual([]);
+    expect(await rows("SELECT 1 FROM organizations WHERE name LIKE $1", [`%${token}%`])).toEqual([]);
+    const message = await provisionBusinessTenant(app, owner, { name: `Firma ${token}`, slug: slug() }, ON).then(() => "", (e: Error) => e.message);
+    expect(message).toContain("name_invalid");
+    expect(message).not.toContain(token);
+    await expect(provisionBusinessTenant(app, owner, { name: "Eksempel AS", slug: slug() }, ON)).resolves.toMatchObject({ org: { profile_created: true, relation: "owner_controlled" } });
+    // flagg AV er main: navnet er uskannet (K7e-vernet gjelder MC-grenen)
+    await expect(provisionBusinessTenant(app, owner, { name: `Firma ${token}`, slug: slug() }, { via: "cli" })).resolves.toMatchObject({ created: { tenant: true } });
+  });
+
+  it("F4: C1-kontrolltegn (U+0085) avvises FØR databasen røres i juridisk navn, visningsnavn og navn (med og uten MC-input) med flagg PÅ; flagg AV (main) godtar navnet som før", async () => {
+    const rec = recording(app);
+    await expect(provisionBusinessTenant(rec.pool, owner, { name: "Eksempel AS", slug: slug(), legal: { legal_name: "Eksempel\u0085AS" } }, ON)).rejects.toMatchObject({ code: "legal_identity_invalid" });
+    await expect(provisionBusinessTenant(rec.pool, owner, { name: "Eksempel AS", slug: slug(), tenant_owner: { person_id: EXT_F1, display_name: "Eier\u0085X" } }, ON)).rejects.toMatchObject({ code: "tenant_owner_invalid" });
+    await expect(provisionBusinessTenant(rec.pool, owner, { name: "Eksempel\u0085AS", slug: slug() }, ON)).rejects.toMatchObject({ code: "name_invalid" });
+    await expect(provisionBusinessTenant(rec.pool, owner, { name: "Eksempel\u0085AS", slug: slug(), tenant_owner: { person_id: EXT_F1 } }, ON)).rejects.toMatchObject({ code: "name_invalid" });
+    expect(rec.connects()).toBe(0);
+    expect(() => previewBusinessTenant({ name: "Eksempel\u0085AS", slug: "abc", tenant_owner: { person_id: EXT_F1 } }, OWNER_PERSON)).toThrow(/name_invalid/);
+    await expect(provisionBusinessTenant(app, owner, { name: "Eksempel\u0085AS", slug: slug() }, { via: "cli" })).resolves.toMatchObject({ created: { tenant: true } });
+  });
+
+  it("F4: en CHECK på den juridiske identiteten som kontrakten ikke fanger (TS/DB-drift) gir legal_identity_invalid og en rullet-tilbake transaksjon - aldri en rå 23514", async () => {
+    const original = (await rows<{ def: string }>("SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'organizations_legal_name_ck'"))[0]?.def;
+    expect(original).toMatch(/^CHECK/);
+    await admin.query("ALTER TABLE organizations DROP CONSTRAINT organizations_legal_name_ck");
+    await admin.query("ALTER TABLE organizations ADD CONSTRAINT organizations_legal_name_ck CHECK (legal_name IS NULL OR legal_name !~ 'zzz')");
+    try {
+      const s = slug();
+      await expect(provisionBusinessTenant(app, owner, { name: "Eksempel AS", slug: s, legal: { legal_name: "Azzzb" } }, ON)).rejects.toMatchObject({ code: "legal_identity_invalid" });
+      expect(await rows("SELECT 1 FROM tenants WHERE tenant_id = $1", [tenantOf(s)])).toEqual([]);
+    } finally {
+      await admin.query("ALTER TABLE organizations DROP CONSTRAINT organizations_legal_name_ck");
+      await admin.query(`ALTER TABLE organizations ADD CONSTRAINT organizations_legal_name_ck ${original}`);
+    }
+  });
+});
