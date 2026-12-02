@@ -131,6 +131,10 @@ const BASELINE_REASON: Record<string, string> = {
   // WP-G3 (D-465, migrasjon 134): ARBEIDSKØ for sletting av bildeobjekter (kun lagringsnøkler - ingen person-, bilde- eller hendelsesdata). BEVISST ikke i erasure-planen: å slette en gravstein
   // før objektet er bekreftet borte ville etterlatt et foreldreløst bilde. Raden fjernes av reaperen (modules/vision/src/snapshots.ts) først når StorageAdapter har bekreftet slettingen.
   vision_snapshot_tombstones: "OPERATIONAL",
+  // WP-DX1a (migrasjon 250): konsumentmarkør for hendelsestransporten: posisjon (tx_id, seq) og feiltilstand per (tenant, konsument), ingen person- eller innholdsdata (feilklassen er et avgrenset navn, aldri en melding).
+  // BEVISST ikke i erasure-planen: å slette en markør ville fått konsumenten til å spille av hele historikken på nytt, og `jarvis_app` har ingen DELETE-grant. `events` (nye kolonner `actor_ref`/`person_id` i klartekst) er allerede
+  // APPEND_ONLY_EVIDENCE over: pseudonymisering ved sletting er en åpen eierbeslutning sammen med `audit_events`.
+  event_consumer_cursors: "OPERATIONAL",
   tasks: "OPERATIONAL",
 };
 

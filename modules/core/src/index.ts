@@ -29,3 +29,5 @@ export * from "./services/business-tenant-provisioning.ts";
 export * from "./services/org-lifecycle.ts";
 export * from "./services/membership-service.ts";
 export * from "./services/org-profile.ts";
+// WP-DX1a (HF6 §15): Postgres-utboks for EventEnvelope v2 (DORMANT, ingen kobling i apps/*).
+export * from "./services/event-outbox.ts";
