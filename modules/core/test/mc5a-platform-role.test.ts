@@ -92,14 +92,74 @@ describe("ensurePlatformRole: LOGIN-medlem av jarvis_platform, aldri av jarvis_a
     expect((count.rows[0] as { n: number }).n).toBe(1);
   }, 30_000);
 
-  it("fjerner et utilsiktet medlemskap i jarvis_app/jarvis_definer (separasjon haandheves ogsaa mot en eksisterende rolle)", async () => {
+  it("NEKTER (kaprer ikke) en eksisterende rolle som er medlem av jarvis_app/jarvis_definer: ingenting endres (A-L2, separasjon haandheves ogsaa mot en eksisterende rolle)", async () => {
     await admin.query("CREATE ROLE jarvis_platform_dirty LOGIN PASSWORD 'x' NOSUPERUSER NOBYPASSRLS");
     await admin.query("GRANT jarvis_app TO jarvis_platform_dirty");
     await admin.query("GRANT jarvis_definer TO jarvis_platform_dirty");
-    const result = await ensurePlatformRole(admin, { user: "jarvis_platform_dirty", password: "DirtyPassw0rd-EEEEEEEEEEEEEEEE" });
-    expect(result).toEqual({ role: "jarvis_platform_dirty", created: false, revoked: ["jarvis_app", "jarvis_definer"] });
+    await expect(ensurePlatformRole(admin, { user: "jarvis_platform_dirty", password: "DirtyPassw0rd-EEEEEEEEEEEEEEEE" })).rejects.toThrow(/platform_role_user_in_app_role/);
     const parents = await admin.query("SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles mm ON mm.oid = m.member WHERE mm.rolname = 'jarvis_platform_dirty' ORDER BY 1");
-    expect(parents.rows.map((x: { rolname: string }) => x.rolname)).toEqual(["jarvis_platform"]);
+    expect(parents.rows.map((x: { rolname: string }) => x.rolname)).toEqual(["jarvis_app", "jarvis_definer"]);
+    const old = connectAs("jarvis_platform_dirty", "x");
+    try {
+      await expect(old.query("SELECT 1")).resolves.toBeDefined(); // passordet er IKKE endret
+    } finally {
+      await old.end();
+    }
+  }, 30_000);
+
+  it("NEKTER en eksisterende rolle som ikke allerede er en plattformrolle (runtime-rollen, en superuser, en vanlig LOGIN-rolle): hverken passord, attributter eller medlemskap endres (A-L2, S3/S4)", async () => {
+    await ensureRuntimeRole(admin, { user: "jarvis_runtime_mc5a_victim", password: PW_RUNTIME });
+    await admin.query("CREATE ROLE jarvis_platform_plain LOGIN PASSWORD 'plain-pw-1' NOSUPERUSER");
+    await admin.query("CREATE ROLE jarvis_platform_super LOGIN PASSWORD 'super-pw-1' SUPERUSER");
+    for (const [user, code] of [["jarvis_runtime_mc5a_victim", /platform_role_user_in_app_role/], ["jarvis_platform_plain", /platform_role_user_exists_not_platform/], ["jarvis_platform_super", /platform_role_user_exists_not_platform/]] as const) {
+      await expect(ensurePlatformRole(admin, { user, password: PW_PLATFORM }), user).rejects.toThrow(code);
+    }
+    const attrs = await admin.query("SELECT rolname, rolsuper FROM pg_roles WHERE rolname IN ('jarvis_platform_super', 'jarvis_platform_plain') ORDER BY 1");
+    expect(attrs.rows).toEqual([{ rolname: "jarvis_platform_plain", rolsuper: false }, { rolname: "jarvis_platform_super", rolsuper: true }]);
+    const runtime = connectAs("jarvis_runtime_mc5a_victim", PW_RUNTIME);
+    try {
+      expect((await runtime.query("SELECT pg_has_role(current_user, 'jarvis_app', 'MEMBER') AS app, pg_has_role(current_user, 'jarvis_platform', 'MEMBER') AS platform")).rows[0]).toEqual({ app: true, platform: false });
+    } finally {
+      await runtime.end();
+    }
+  }, 30_000);
+
+  it("A-L1: ekstra medlemskap (pg_read_all_data, pg_write_all_data) paa en eksisterende PLATTFORMrolle fjernes av ensurePlatformRole og er oppdaget av vakten for det", async () => {
+    await ensurePlatformRole(admin, { user: "jarvis_platform_extra", password: "ExtraPassw0rd-GGGGGGGGGGGGGGGG" });
+    await admin.query("GRANT pg_read_all_data TO jarvis_platform_extra");
+    await admin.query("GRANT pg_write_all_data TO jarvis_platform_extra");
+    const dirty = connectAs("jarvis_platform_extra", "ExtraPassw0rd-GGGGGGGGGGGGGGGG");
+    try {
+      expect((await checkPlatformRoleStatus(dirty)).extraRoles).toEqual(["pg_read_all_data", "pg_write_all_data"]);
+      await expect(assertPlatformRoleSafe(dirty)).rejects.toThrow(/platform_db_role_unsafe.*extra_membership:pg_read_all_data\|pg_write_all_data/s);
+      await expect(dirty.query("SELECT 1 FROM tenants")).resolves.toBeDefined(); // det er nettopp farene: pg_read_all_data gir lesing av tenant-skjemaet
+    } finally {
+      await dirty.end();
+    }
+    const result = await ensurePlatformRole(admin, { user: "jarvis_platform_extra", password: "ExtraPassw0rd-GGGGGGGGGGGGGGGG" });
+    expect(result).toEqual({ role: "jarvis_platform_extra", created: false, revoked: ["pg_read_all_data", "pg_write_all_data"] });
+    const clean = connectAs("jarvis_platform_extra", "ExtraPassw0rd-GGGGGGGGGGGGGGGG");
+    try {
+      expect((await assertPlatformRoleSafe(clean)).extraRoles).toEqual([]);
+      await expect(clean.query("SELECT 1 FROM tenants")).rejects.toThrow(/permission denied/);
+    } finally {
+      await clean.end();
+    }
+  }, 60_000);
+
+  it("A-L1: et medlemskap ARVET via en annen rolle teller ogsaa (effektivt medlemskap)", async () => {
+    await admin.query("CREATE ROLE jarvis_platform_mid NOLOGIN");
+    await admin.query("GRANT pg_read_all_data TO jarvis_platform_mid");
+    await ensurePlatformRole(admin, { user: "jarvis_platform_inh", password: "InhPassw0rd-HHHHHHHHHHHHHHHHHHH" });
+    await admin.query("GRANT jarvis_platform_mid TO jarvis_platform_inh");
+    const pool = connectAs("jarvis_platform_inh", "InhPassw0rd-HHHHHHHHHHHHHHHHHHH");
+    try {
+      const status = await checkPlatformRoleStatus(pool);
+      expect(status.extraRoles).toEqual(["jarvis_platform_mid", "pg_read_all_data"]);
+      await expect(assertPlatformRoleSafe(pool)).rejects.toThrow(/extra_membership:jarvis_platform_mid\|pg_read_all_data/);
+    } finally {
+      await pool.end();
+    }
   }, 30_000);
 
   it("nekter reserverte navn og navn som er lik runtime-/admin-brukeren; ugyldige navn; for kort passord; passord lik runtime-/admin-passordet", async () => {
@@ -150,6 +210,55 @@ describe("assertPlatformRoleSafe: vakten foer en plattformprosess gjoer noe", ()
   it("kaster for en superbruker-tilkobling (admin)", async () => {
     await expect(assertPlatformRoleSafe(admin)).rejects.toThrow(/platform_db_role_unsafe/);
   });
+
+  it("A-L6: hver grunn har sin EGEN gren: superuser (for en rolle som ellers er en gyldig plattformrolle) og not_platform_member (for en rolle uten noen medlemskap) navngis", async () => {
+    await ensurePlatformRole(admin, { user: "jarvis_platform_su", password: "SuperPassw0rd-IIIIIIIIIIIIIIIIIII" });
+    await admin.query("ALTER ROLE jarvis_platform_su SUPERUSER");
+    const su = connectAs("jarvis_platform_su", "SuperPassw0rd-IIIIIIIIIIIIIIIIIII");
+    try {
+      const err = await assertPlatformRoleSafe(su).catch((e: Error) => e);
+      // en superuser er «medlem av alt» i katalogens øyne: superuser staar foerst, og de andre aarsakene foelger
+      expect((err as Error).message).toMatch(/platform_db_role_unsafe:jarvis_platform_su \(superuser[,)]/);
+    } finally {
+      await su.end();
+    }
+    await admin.query("CREATE ROLE jarvis_platform_nobody LOGIN PASSWORD 'nobody-pw-123456789012345' NOSUPERUSER");
+    const nobody = connectAs("jarvis_platform_nobody", "nobody-pw-123456789012345");
+    try {
+      const err = await assertPlatformRoleSafe(nobody).catch((e: Error) => e);
+      expect((err as Error).message).toMatch(/platform_db_role_unsafe:jarvis_platform_nobody \(not_platform_member\)/);
+    } finally {
+      await nobody.end();
+    }
+    await ensureRuntimeRole(admin, { user: "jarvis_runtime_mc5a_role", password: PW_RUNTIME });
+    const runtime = connectAs("jarvis_runtime_mc5a_role", PW_RUNTIME);
+    try {
+      const err = await assertPlatformRoleSafe(runtime).catch((e: Error) => e);
+      expect((err as Error).message).toMatch(/\(not_platform_member,app_member\)/);
+    } finally {
+      await runtime.end();
+    }
+  }, 60_000);
+
+  it("B-L11/A-L2: jarvis_runtime er reservert; ensureRuntimeRole nekter gruppe-rollen jarvis_platform og et eksisterende jarvis_platform-medlem (symmetri)", async () => {
+    expect(PLATFORM_DB_RESERVED_USERS).toEqual(expect.arrayContaining(["jarvis_app", "jarvis_platform", "jarvis_definer", "jarvis_runtime", "postgres", "infisical_app", "langfuse_app", "public"]));
+    await expect(ensurePlatformRole(admin, { user: "jarvis_runtime", password: PW_PLATFORM })).rejects.toThrow(/platform_role_user_reserved/);
+    expect(platformDbConfigFromEnv({ JARVIS_PLATFORM_DB_USER: "jarvis_runtime", JARVIS_PLATFORM_DB_PASSWORD: PW_PLATFORM })).toEqual({ ok: false, problems: ["JARVIS_PLATFORM_DB_USER:reserved"] });
+    await expect(ensureRuntimeRole(admin, { user: "jarvis_platform", password: PW_RUNTIME })).rejects.toThrow(/runtime_user_cannot_be_jarvis_platform_group_role/);
+    await ensurePlatformRole(admin, { user: "jarvis_platform_sym", password: "SymPassw0rd-JJJJJJJJJJJJJJJJJJJJ" });
+    await expect(ensureRuntimeRole(admin, { user: "jarvis_platform_sym", password: PW_RUNTIME })).rejects.toThrow(/runtime_role_is_platform_member/);
+    const after = await admin.query("SELECT pg_has_role('jarvis_platform_sym', 'jarvis_app', 'MEMBER') AS app");
+    expect(after.rows[0]).toEqual({ app: false });
+    // regresjon: en ny runtime-bruker virker som foer
+    await expect(ensureRuntimeRole(admin, { user: "jarvis_runtime_mc5a_new", password: PW_RUNTIME })).resolves.toMatchObject({ role: "jarvis_runtime_mc5a_new", created: true });
+  }, 60_000);
+
+  it("A-L6: passordgulvet er 24 tegn (23 avvises, 24 godtas) og kun skrivbar ASCII (ikke-ASCII og kontrolltegn avvises)", async () => {
+    await expect(ensurePlatformRole(admin, { user: "jarvis_platform_pw", password: "x".repeat(23) })).rejects.toThrow(/platform_role_password_too_short:min_24/);
+    await expect(ensurePlatformRole(admin, { user: "jarvis_platform_pw", password: `${"x".repeat(23)}æ` })).rejects.toThrow(/platform_role_password_invalid/);
+    await expect(ensurePlatformRole(admin, { user: "jarvis_platform_pw", password: `${"x".repeat(23)}\n` })).rejects.toThrow(/platform_role_password_invalid/);
+    await expect(ensurePlatformRole(admin, { user: "jarvis_platform_pw", password: "x".repeat(24) })).resolves.toMatchObject({ created: true });
+  }, 30_000);
 
   it("kaster for en runtime-tilkobling (medlem av jarvis_app, ikke av jarvis_platform): plattformprosessen kan aldri kjoere som tenant-runtime", async () => {
     await ensureRuntimeRole(admin, { user: "jarvis_runtime_mc5a_role", password: PW_RUNTIME });
@@ -218,7 +327,7 @@ describe("platformDbConfigFromEnv: egen konfig (aldri samme bruker/passord som r
     };
     expect(problems({})).toEqual(["JARVIS_PLATFORM_DB_USER:missing", "JARVIS_PLATFORM_DB_PASSWORD:missing"]);
     expect(problems({ JARVIS_PLATFORM_DB_USER: "  ", JARVIS_PLATFORM_DB_PASSWORD: PW_PLATFORM })).toEqual(["JARVIS_PLATFORM_DB_USER:missing"]);
-    expect(problems({ JARVIS_PLATFORM_DB_USER: "jarvis_runtime", JARVIS_PLATFORM_DB_PASSWORD: PW_PLATFORM })).toEqual(["JARVIS_PLATFORM_DB_USER:equals_runtime_user"]);
+    expect(problems({ JARVIS_PLATFORM_DB_USER: "jarvis_runtime", JARVIS_PLATFORM_DB_PASSWORD: PW_PLATFORM })).toEqual(["JARVIS_PLATFORM_DB_USER:equals_runtime_user", "JARVIS_PLATFORM_DB_USER:reserved"]);
     expect(problems({ JARVIS_PLATFORM_DB_USER: "postgres", JARVIS_PLATFORM_DB_PASSWORD: PW_PLATFORM })).toEqual(["JARVIS_PLATFORM_DB_USER:equals_admin_user", "JARVIS_PLATFORM_DB_USER:reserved"]);
     expect(problems({ JARVIS_PLATFORM_DB_USER: "jarvis_app", JARVIS_PLATFORM_DB_PASSWORD: PW_PLATFORM })).toEqual(["JARVIS_PLATFORM_DB_USER:reserved"]);
     expect(problems({ JARVIS_PLATFORM_DB_USER: "jarvis_platform_svc", JARVIS_PLATFORM_DB_PASSWORD: "short" })).toEqual(["JARVIS_PLATFORM_DB_PASSWORD:too_short"]);

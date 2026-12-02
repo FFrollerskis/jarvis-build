@@ -16,7 +16,7 @@ import { scramSha256Verifier } from "./runtime-role.ts";
 export const PLATFORM_GROUP_ROLE = "jarvis_platform";
 
 /** Navn en plattform-LOGIN-rolle aldri kan ha (eksisterende roller i klyngen/prosjektet). Runtime-/admin-brukeren sjekkes i tillegg mot det som faktisk er konfigurert. */
-export const PLATFORM_DB_RESERVED_USERS: readonly string[] = ["jarvis_app", "jarvis_platform", "jarvis_definer", "postgres", "infisical_app", "langfuse_app", "public"];
+export const PLATFORM_DB_RESERVED_USERS: readonly string[] = ["jarvis_app", "jarvis_platform", "jarvis_definer", "jarvis_runtime", "postgres", "infisical_app", "langfuse_app", "public"];
 
 const PLATFORM_USER = /^[a-z][a-z0-9_]{2,62}$/;
 /** Samme gulv som `bootstrap-databases.sql` setter for hjelpedatabasenes roller (24 tegn). */
@@ -38,7 +38,7 @@ export interface PlatformRoleConfig {
 export interface PlatformRoleResult {
   role: string;
   created: boolean;
-  /** Medlemskap i `jarvis_app`/`jarvis_definer` som ble FJERNET fra en eksisterende rolle (separasjonen haandheves ogsaa mot et utilsiktet medlemskap). */
+  /** Ekstra medlemskap (alt utenom `jarvis_platform`, f.eks. `pg_read_all_data`) som ble FJERNET fra en eksisterende PLATTFORMrolle (fiks-runde 1, A-L1: plattformrollen har kun gruppe-rollens rettigheter). */
   revoked: string[];
 }
 
@@ -72,7 +72,8 @@ export function validatePlatformRoleConfig(config: PlatformRoleConfig): void {
 
 /**
  * Idempotent bootstrap KUN kjoerbart via en admin-tilkobling. Krever at gruppe-rollen `jarvis_platform` finnes (migrasjon 172; ellers feiler den lukket og INGENTING opprettes).
- * Trygt aa kjoere om igjen: oppdaterer passord/attributter og fjerner et eventuelt medlemskap i `jarvis_app`/`jarvis_definer`. Skriver ALDRI passordet til logg/utskrift.
+ * Trygt aa kjoere om igjen for en rolle som ALLEREDE er en plattformrolle: oppdaterer passord/attributter og fjerner ekstra medlemskap. En eksisterende rolle som IKKE er medlem av `jarvis_platform` (f.eks. runtime-
+ * rollen eller en superuser), eller som er medlem av `jarvis_app`/`jarvis_definer`, NEKTES (fiks-runde 1, A-L2): bootstrapen skal aldri kapre eller degradere en annen rolle. Skriver ALDRI passordet til logg/utskrift.
  */
 export async function ensurePlatformRole(adminPool: pg.Pool, config: PlatformRoleConfig): Promise<PlatformRoleResult> {
   validatePlatformRoleConfig(config);
@@ -83,6 +84,19 @@ export async function ensurePlatformRole(adminPool: pg.Pool, config: PlatformRol
   const literal = quoteLiteral(scramSha256Verifier(config.password));
   const exists = await adminPool.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [config.user]);
   const created = exists.rowCount === 0;
+  if (!created) {
+    // Medlemskapsgrafen i katalogen (direkte og arvet), IKKE pg_has_role: den gir true for en superuser uansett, og en plattformrolle som har drevet til superuser skal fortsatt kunne repareres av ALTER ROLE under.
+    const facts = await adminPool.query(
+      `WITH RECURSIVE g(roleid) AS (
+         SELECT m.roleid FROM pg_auth_members m JOIN pg_roles mm ON mm.oid = m.member WHERE mm.rolname = $1
+         UNION SELECT a.roleid FROM pg_auth_members a JOIN g ON a.member = g.roleid)
+       SELECT coalesce(bool_or(r.rolname = 'jarvis_platform'), false) AS platform, coalesce(bool_or(r.rolname = 'jarvis_app'), false) AS app, coalesce(bool_or(r.rolname = 'jarvis_definer'), false) AS definer
+         FROM g JOIN pg_roles r ON r.oid = g.roleid`, [config.user]
+    );
+    const f = facts.rows[0] as { platform: boolean; app: boolean; definer: boolean };
+    if (f.app || f.definer) throw new Error("platform_role_user_in_app_role");
+    if (!f.platform) throw new Error("platform_role_user_exists_not_platform");
+  }
   if (created) {
     await adminPool.query(`CREATE ROLE ${ident} LOGIN PASSWORD ${literal} NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`);
   } else {
@@ -91,15 +105,15 @@ export async function ensurePlatformRole(adminPool: pg.Pool, config: PlatformRol
   // Idempotent: GRANT av en rolle til en rolle som allerede har den er en no-op.
   await adminPool.query(`GRANT ${PLATFORM_GROUP_ROLE} TO ${ident}`);
 
+  // Ekstra medlemskap (pg_read_all_data, pg_write_all_data, ... ) hoerer ikke hjemme paa plattformrollen: fjernes (A-L1). Navnet kommer fra katalogen og siteres.
   const stray = await adminPool.query(
     `SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles mm ON mm.oid = m.member
-      WHERE mm.rolname = $1 AND r.rolname IN ('jarvis_app', 'jarvis_definer') ORDER BY r.rolname`,
-    [config.user]
+      WHERE mm.rolname = $1 AND r.rolname <> $2 ORDER BY r.rolname`,
+    [config.user, PLATFORM_GROUP_ROLE]
   );
   const revoked: string[] = [];
   for (const row of stray.rows as Array<{ rolname: string }>) {
-    // Navnet kommer fra en fast IN-liste (ikke fra kallerens input), men siteres likevel.
-    await adminPool.query(`REVOKE ${quoteIdent(row.rolname)} FROM ${ident}`);
+    await adminPool.query(`REVOKE "${row.rolname.replace(/"/g, '""')}" FROM ${ident}`);
     revoked.push(row.rolname);
   }
   return { role: config.user, created, revoked };
@@ -116,6 +130,8 @@ export interface PlatformRoleStatus {
   isPlatformMember: boolean;
   isAppMember: boolean;
   isDefinerMember: boolean;
+  /** ALLE andre effektive medlemskap enn `jarvis_platform`, `jarvis_app` og `jarvis_definer` (A-L1: f.eks. `pg_read_all_data`, `pg_write_all_data`, en tenant-rolle via arv). Katalognavn, aldri verdier. */
+  extraRoles: string[];
 }
 
 /** Ren lesing - hva er DENNE tilkoblingens rolle? Endrer aldri noe. */
@@ -129,7 +145,11 @@ export async function checkPlatformRoleStatus(pool: pg.Pool): Promise<PlatformRo
   );
   const row = rows[0] as Record<string, unknown> | undefined;
   if (!row) throw new Error("platform_role_status_unavailable");
+  const extra = await pool.query(
+    `SELECT r.rolname FROM pg_roles r WHERE r.rolname NOT IN ('jarvis_platform', 'jarvis_app', 'jarvis_definer') AND r.rolname <> current_user AND pg_has_role(current_user, r.oid, 'MEMBER') ORDER BY r.rolname`
+  );
   return {
+    extraRoles: (extra.rows as Array<{ rolname: string }>).map((r) => r.rolname),
     role: String(row["role"]),
     superuser: row["rolsuper"] === true,
     bypassrls: row["rolbypassrls"] === true,
@@ -145,7 +165,8 @@ export async function checkPlatformRoleStatus(pool: pg.Pool): Promise<PlatformRo
 
 /**
  * Fail-closed vakt for en plattformprosess (CLI/fremtidig Platform Plane): kaster hvis DENNE tilkoblingens rolle er superuser/BYPASSRLS/CREATEDB/CREATEROLE/REPLICATION, ikke kan logge inn,
- * IKKE er medlem av `jarvis_platform`, eller ogsaa er medlem av `jarvis_app`/`jarvis_definer` (en tenant-runtime kan aldri kjoere som plattform, og plattform aldri som tenant).
+ * IKKE er medlem av `jarvis_platform`, eller ogsaa er medlem av `jarvis_app`/`jarvis_definer` eller ET HVILKET SOM HELST annet effektivt medlemskap (A-L1: `pg_read_all_data` ville gitt tilgang til tenant-skjemaet;
+ * en tenant-runtime kan aldri kjoere som plattform, og plattform aldri som tenant).
  */
 export async function assertPlatformRoleSafe(pool: pg.Pool): Promise<PlatformRoleStatus> {
   const status = await checkPlatformRoleStatus(pool);
@@ -159,6 +180,8 @@ export async function assertPlatformRoleSafe(pool: pg.Pool): Promise<PlatformRol
   if (!status.isPlatformMember) reasons.push("not_platform_member");
   if (status.isAppMember) reasons.push("app_member");
   if (status.isDefinerMember) reasons.push("definer_member");
+  // Katalognavn (ikke verdier); et uvanlig navn vises som `other` slik at meldingen holder seg til ett token per aarsak.
+  if (status.extraRoles.length > 0) reasons.push(`extra_membership:${status.extraRoles.map((r) => (/^[a-z0-9_]{1,63}$/.test(r) ? r : "other")).join("|")}`);
   if (reasons.length > 0) {
     throw new Error(
       `platform_db_role_unsafe:${status.role} (${reasons.join(",")}) - JARVIS_PLATFORM_DB_USER maa vaere en NOSUPERUSER NOBYPASSRLS-rolle som er medlem av ${PLATFORM_GROUP_ROLE} og IKKE av jarvis_app/jarvis_definer (WP-MC5a, docs/runbooks/WPMC5A_PLATFORM_SECRETS.md)`
