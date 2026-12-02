@@ -19,7 +19,7 @@ export function thrownMessage(err: unknown): string {
       const message = (err as { message?: unknown }).message;
       // NUL (U+0000) fjernes (ikke byttes mot et skilletegn): Postgres avviser NUL i tekst/JSONB, så en leverandørtekst med NUL felte både revisjonsraden og ledger-ferdigstillingen (review B, L4). Fjerning, ikke
       // erstatning, slik at et token med innsatt NUL blir sammenhengende igjen og gjenkjennes av skanneren i `errorText`/`clipRedacted`.
-      if (typeof message === "string") return message.includes("\u0000") ? message.replace(/\u0000/g, "") : message;
+      if (typeof message === "string") return message.includes("\u0000") ? message.split("\u0000").join("") : message;
     }
   } catch {
     // en kastende getter / en Proxy-felle: verdien har ingen lesbar melding
