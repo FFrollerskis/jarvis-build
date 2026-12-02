@@ -153,6 +153,7 @@ describe("A-D6 H06/H07: en relativ import som lander UTENFOR pakkens kilde felle
     ["relativ sti gjennom pakkens egen node_modules", 'import { x } from "./../node_modules/zod/index.js";\nexport const y = x;'],
     ["node_modules inni src", 'import { x } from "./node_modules/zod/index.js";\nexport const y = x;'],
     ["node_modules som siste ledd (mappeimport)", 'import { x } from "./node_modules";\nexport const y = x;'],
+    ["node_modules med store bokstaver (samme mappe paa et filsystem som ikke skiller paa store/smaa bokstaver)", 'import { x } from "./Node_Modules/zod/index.js";\nexport const y = x;'],
     ["export * ut av pakken", 'export * from "../../policy/src/index.ts";'],
     ["omveier som lander utenfor: ./a/../../x.ts", 'import { x } from "./a/../../x.ts";\nexport const y = x;'],
     ["side-effect-import", 'import "../../tool-gateway/src/index.ts";'],
