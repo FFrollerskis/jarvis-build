@@ -33,3 +33,5 @@ export * from "./services/oidc-login-service.ts";
 // `sealVerifiedLogin` eksporteres bevisst IKKE fra pakken: kun `OidcLoginService` (relativ import) kan lage en `VerifiedLogin` (kildevakt: wpmc1a-verified-login.test.ts).
 export { VERIFIED_LOGIN_TTL_MS, VerifiedLoginError, consumeVerifiedLogin } from "./services/verified-login.ts";
 export type { VerifiedLogin, VerifiedLoginData, VerifiedLoginFailure } from "./services/verified-login.ts";
+// WP-DX1a (HF6 §15): Postgres-utboks for EventEnvelope v2 (DORMANT, ingen kobling i apps/*).
+export * from "./services/event-outbox.ts";
