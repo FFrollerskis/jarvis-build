@@ -672,3 +672,15 @@ D-470 byggepause opphevet; rekkefølge K+H1/H2 -> I+B3 -> D3+G1 -> G2+G3 -> G4. 
 - EX0ac: A-E1 (retention_days fail-closed, 21 tester, 5 mutanter) + A-E2/E3 DEFERRED i runbook (612d7ed6, main cc025dc9 flettet to-forelder, ren). Verifisering ex0ac-final2 kjører -> PR -> merge.
 - MC1a: konflikter mot cc025dc9 løst (index.ts begge eksportblokker, secret-sink-baseline.json events + identity_provider_links, mc8a-static: MC1a sin eksakte flettesikre sum beholdt) -> ab1b8b2e pushet; verifisering mc1a-final2 kjører (apps/api HELE, contracts, provider-adapters, core HELE). Fornavn-D1 rettet, hasControlChar C1/U+2028.
 - MC2 (a7871f59) og MC5a (a21025f8) bygger fiks; MC2/MC5a må løse samme tre hotspot-konflikter ved flett.
+
+## 2026-12-02 19:29:55Z - lead
+## 2026-12-02 19:40Z - EX0ac MERGET (PR #45)
+- WP-EX0ac merget under D-497: PR #45 hode 612d7ed6 (main var cc025dc9). Reviews: A+B -> fiks1 -> delta A (MERGE ETTER FIKSER, 2 MEDIUM) + delta B (MERGE) -> fiks2 -> bekreftelse A = MERGE -> A-E1 rettet (612d7ed6). Verifisering: statisk grønn; 74 filer, 73 grønne, 2 110 tester (kun wpsec2-fix2-scaling lastflak). Body /tmp/lead/prs/ex0ac-final.md.
+- Gjenstår å merge: MC1a (verifisering mc1a-final2 på ab1b8b2e kjører), MC2 (fix pågår), MC5a (fix pågår). EV0 E3-fullføring ikke startet.
+
+## 2026-12-02 20:19:20Z - lead
+## 2026-12-02 20:35Z - MC2 fix1 levert, MC1a final3, delta-review MC2
+- MC2-byggeren leverte fix1 (tipp f936a4b0, main 71d731ed flettet inn): A-F1=B-M1 LUKKET (delt USABLE_MEMBERSHIP_SQL for approverFor/enroll, flaggbundet), B-M2 lukket der enkelt (katalogfilter + /tasks/submit-port), webhooks/chat-minne DEFERRED MC-9, referanselesere DEFERRED MC-7; DB-vakter INSERT/karens 720 t/lifecycle_changed_at/hendelseskjede; 155/155 mutanter, 287 tester. Eierhandling: ikke slå PÅ for EKSTERNE orger i produksjon før MC-9.
+- Delta-review MC2 A (a33749b0) + B (aac04e449) resumert 20:30Z med /tmp/lead/briefs/MC2-delta-review.md (fokus delt: A = DB-vakter/fragment, B = port/filter/docs/flagg AV).
+- MC1a: final2 grønn (450 filer, 8716 tester) men main flyttet (EX0ac #45) -> main flettet inn rent (b8ddabbb), full verifisering final3 startet 20:20Z (verify-wp2).
+- MC5a-bygger a21025f8 jobber fortsatt med fix1.
