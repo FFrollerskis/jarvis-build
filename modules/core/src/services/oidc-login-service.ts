@@ -137,7 +137,7 @@ export class OidcLoginService {
       person_id: link.person_id, tenant_id: link.tenant_id, link_id: link.link_id, issuer: assertion.issuer, subject_ref: ref, auth_strength: assertion.auth_strength,
       ...(assertion.acr !== undefined ? { acr: assertion.acr } : {}), ...(assertion.amr !== undefined ? { amr: assertion.amr } : {}), ...(assertion.auth_time !== undefined ? { auth_time: assertion.auth_time } : {}),
       attempt_id: attemptId, verified_at_ms: verifiedAtMs, expires_at_ms: verifiedAtMs + VERIFIED_LOGIN_TTL_MS
-    });
+    }, this.now);
     if (this.deps.onVerified) await this.deps.onVerified(login);
     return { ok: true, login };
   }

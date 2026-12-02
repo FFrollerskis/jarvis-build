@@ -242,7 +242,7 @@ describe("callback: beviset, styrke og kobling", () => {
     const result = await service.complete({ code: "good-code", state, bindingSecret: binding });
     if (!result.ok) throw new Error(`login failed: ${result.code}`);
     expect(JSON.stringify(result)).toBe('{"ok":true,"login":{"sealed":true}}');
-    const data = consumeVerifiedLogin(result.login, now + 1);
+    const data = consumeVerifiedLogin(result.login);
     const link = (await db.admin.query("SELECT link_id FROM identity_provider_links WHERE issuer = $1 AND subject = 'sub-member'", [ISSUER])).rows[0];
     expect(data).toEqual({
       person_id: P_MEMBER, tenant_id: T_OWNER, link_id: link.link_id, issuer: ISSUER, subject_ref: subjectRef(ISSUER, "sub-member"), auth_strength: "active", acr: "phr", amr: ["hwk"], auth_time: 1_700_000_000,
@@ -301,7 +301,7 @@ describe("callback: beviset, styrke og kobling", () => {
     const second = await begin(lenient, adapter);
     const done = await lenient.complete({ code: "c", state: second.state, bindingSecret: second.binding });
     expect(done.ok).toBe(true);
-    if (done.ok) expect(consumeVerifiedLogin(done.login, Date.now()).auth_strength).toBe("passive");
+    if (done.ok) expect(consumeVerifiedLogin(done.login).auth_strength).toBe("passive");
 
     adapter.completeOutcome = { ok: true, assertion: assertion({ auth_strength: "active" }) };
     const third = await begin(service, adapter);
@@ -407,15 +407,21 @@ describe("VerifiedLogin-kontrakten og hooken", () => {
   it("den utstedte verdien er kortlevd (60 s), enkeltbruk og bærer kun forhåndsdefinerte felt", async () => {
     const adapter = new TestAdapter();
     const t0 = 1_900_000_000_000;
-    const service = makeService(adapter, { now: () => t0 });
+    let clock = t0; // tjenestens EGEN, injiserte klokke: den er den eneste som avgjør utløpet (A-LOW-5: forbrukeren oppgir aldri tiden)
+    const service = makeService(adapter, { now: () => clock });
     const { state, binding } = await begin(service, adapter);
     const done = await service.complete({ code: "c", state, bindingSecret: binding });
     if (!done.ok) throw new Error("login failed");
     expect(done.login.expires_at_ms).toBe(t0 + 60_000);
-    expect(() => consumeVerifiedLogin(done.login, t0 + 60_000)).toThrow("verified_login_expired");
-    const data = consumeVerifiedLogin(done.login, t0 + 59_999);
+    clock = t0 + 60_000;
+    expect(() => consumeVerifiedLogin(done.login)).toThrow("verified_login_expired");
+    // en gammel tid fra kalleren omgår ikke utløpet (parameteren finnes ikke lenger)
+    expect(() => (consumeVerifiedLogin as unknown as (l: unknown, nowMs: number) => unknown)(done.login, t0)).toThrow("verified_login_expired");
+    clock = t0 + 59_999;
+    const data = consumeVerifiedLogin(done.login);
     expect(Object.keys(data).sort()).toEqual(["attempt_id", "auth_strength", "issuer", "link_id", "person_id", "subject_ref", "tenant_id", "expires_at_ms", "verified_at_ms"].sort());
-    expect(() => consumeVerifiedLogin(done.login, t0 + 1)).toThrow("verified_login_already_consumed");
+    clock = t0 + 1;
+    expect(() => consumeVerifiedLogin(done.login)).toThrow("verified_login_already_consumed");
   });
 });
 
