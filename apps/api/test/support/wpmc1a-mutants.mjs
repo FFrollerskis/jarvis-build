@@ -34,7 +34,8 @@ const WIRING = [`${API}wpmc1a-oidc-wiring.test.ts`];
 const DIFF = [`${API}wpmc1a-flag-off-differential.test.ts`, `${API}wpmc1a-oidc-wiring.test.ts`];
 const ROUTES_WIRING = [`${API}wpmc1a-oidc-routes.test.ts`, `${API}wpmc1a-oidc-wiring.test.ts`];
 /** Alt MC1a-testene: brukes i andre runde for overlevende («bredt sett»). */
-export const ALL_TESTS = [...AD, ...CT, ...LINK, ...ATTEMPT, ...LOGIN, ...MIGRATION, ...ROUTES, ...WIRING, `${API}wpmc1a-flag-off-differential.test.ts`, `${API}wpmc1a-oidc-degraded.test.ts`, `${API}wpmc1a-runbook.test.ts`];
+export const ALL_TESTS = [...AD, `${PA}wpmc1a-oidc-boundaries.test.ts`, ...CT, ...LINK, ...ATTEMPT, ...LOGIN, ...MIGRATION, ...ROUTES, ...WIRING, `${API}wpmc1a-flag-off-differential.test.ts`, `${API}wpmc1a-oidc-degraded.test.ts`, `${API}wpmc1a-runbook.test.ts`,
+  `${API}wps1-stepup-gate-wiring.test.ts`, `${API}wps1-family-docs.test.ts`, "packages/contracts/test/stepup-binding.test.ts"];
 
 const IDT = "packages/provider-adapters/src/oidc/id-token.ts";
 const JWS = "packages/provider-adapters/src/oidc/jws.ts";
@@ -56,6 +57,19 @@ const MAIN = "apps/api/src/main.ts";
 const SRV = "apps/api/src/server.ts";
 const M170 = "modules/core/src/db/migrations/170_identity_provider_links.sql";
 const M171 = "modules/core/src/db/migrations/171_oidc_login_attempts.sql";
+// fiks-runde 1
+const CT_SRC = "packages/provider-adapters/src/oidc/constant-time.ts";
+const STEPUP = "packages/contracts/src/stepup-binding.ts";
+const SC_RUN = "modules/core/src/testing/schema-classes/run.ts";
+const RUNBOOK = "docs/runbooks/WPMC1A_OIDC_ADAPTER.md";
+const ENVEX = ".env.example";
+const BND = [`${PA}wpmc1a-oidc-boundaries.test.ts`];
+const AD_JWK = [`${PA}wpmc1a-oidc-id-token.test.ts`];
+const AD_DISC = [`${PA}wpmc1a-oidc-http.test.ts`, `${PA}wpmc1a-oidc-client.test.ts`];
+const RB_TESTS = [`${API}wpmc1a-runbook.test.ts`, `${API}wps1-family-docs.test.ts`];
+const S1_TESTS = ["packages/contracts/test/stepup-binding.test.ts", `${API}wps1-stepup-gate-wiring.test.ts`, `${API}wpmc1a-oidc-wiring.test.ts`, `${API}wps1-runbook.test.ts`];
+const DEGRADED = [`${API}wpmc1a-oidc-degraded.test.ts`];
+const SC_STATIC = [`${CORE}mc8a-schema-classes-static.test.ts`];
 
 /** [id, beskrivelse, fil, endring | [endringer], testfiler, ekvivalent?] der en endring er [gammel tekst, ny tekst]. */
 export const MUTANTS = [
@@ -103,7 +117,7 @@ export const MUTANTS = [
   // --- discovery og HTTP (discovery.ts, http.ts)
   ["M39", "discovery-issuer sjekkes ikke", DISC, ['if (json["issuer"] !== this.deps.issuer) throw new IdpError("discovery_issuer_mismatch");', 'if (false) throw new IdpError("discovery_issuer_mismatch");'], AD],
   ["M40", "PKCE S256 kreves ikke i discovery", DISC, ['if (!includes("code_challenge_methods_supported", "S256")) throw new IdpError("pkce_s256_unsupported");', 'if (false) throw new IdpError("pkce_s256_unsupported");'], AD],
-  ["M41", "stale discovery også etter valideringsfeil", DISC, ['const transient = err instanceof IdpError && (err.code === "idp_unavailable" || err.code === "idp_timeout" || err.code === "idp_response_too_large");', "const transient = true;"], AD],
+  ["M41", "stale discovery også etter valideringsfeil", DISC, ["if (isTransient(err) && this.cached !== undefined && this.deps.now() - this.cached.fetchedAt < this.deps.maxStaleMs) return this.cached.doc;", "if (this.cached !== undefined && this.deps.now() - this.cached.fetchedAt < this.deps.maxStaleMs) return this.cached.doc;"], AD],
   ["M42", "endepunkt i discovery sjekkes ikke mot policy", DISC, ['const url = parseEndpointUrl(raw, this.deps.policy);\n      if (url === undefined) throw new IdpError("endpoint_not_allowed");', "const url = new URL(raw);"], AD],
   ["M43", "omdirigeringer følges", HTTP, ['redirect: "error",', 'redirect: "follow",'], AD],
   ["M44", "størrelsesgrensen for svar håndheves ikke under lesing", HTTP, ["if (total > maxBytes) {", "if (total > maxBytes * 1000000) {"], AD],
@@ -168,7 +182,7 @@ export const MUTANTS = [
   ["M97", "VerifiedLogin lever 100 ganger for lenge", LGN, ["expires_at_ms: verifiedAtMs + VERIFIED_LOGIN_TTL_MS", "expires_at_ms: verifiedAtMs + 100 * VERIFIED_LOGIN_TTL_MS"], LOGIN],
   ["M98", "ukoblet identitet revideres ikke", LGN, ['await this.auditFailure("oidc_login_unlinked", "callback", "identity_not_linked", "identity_not_linked", { attempt_id: attemptId, issuer: assertion.issuer, subject_ref: ref, auth_strength: assertion.auth_strength });', ""], LOGIN],
   ["M99", "VerifiedLogin kan forbrukes flere ganger", VLG, ['if (entry.consumed) throw new VerifiedLoginError("already_consumed");', ""], VLOGIN],
-  ["M100", "VerifiedLogin utløper først ETTER grensen (>= blir >)", VLG, ['if (nowMs >= entry.data.expires_at_ms) throw new VerifiedLoginError("expired");', 'if (nowMs > entry.data.expires_at_ms) throw new VerifiedLoginError("expired");'], VLOGIN],
+  ["M100", "VerifiedLogin utløper først ETTER grensen (>= blir >)", VLG, ['if (entry.now() >= entry.data.expires_at_ms) throw new VerifiedLoginError("expired");', 'if (entry.now() > entry.data.expires_at_ms) throw new VerifiedLoginError("expired");'], VLOGIN],
   ["M101", "VerifiedLogin lekker innholdet i JSON", VLG, ["toJSON: (): { sealed: true } => ({ sealed: true }),", "toJSON: () => ({ sealed: true, ...data }) as never,"], VLOGIN],
   ["M102", "VerifiedLogin er ikke frosset", VLG, ["const sealed = Object.freeze({", "const sealed = Object({"], VLOGIN],
   // --- rutene (oidc-routes.ts)
@@ -180,7 +194,7 @@ export const MUTANTS = [
   ["M108", "duplikat binding-cookie godtas (første vinner)", RTE, ["if (values.length !== 1) return undefined;", "if (values.length < 1) return undefined;"], ROUTES_WIRING],
   ["M109", "503 uten retry-after", RTE, ['...(mapped.status === 503 ? { "retry-after": "30" } : {}), ', ""], ROUTES],
   ["M110", "link uten step-up i ruten (kanal)", RTE, ['if (denial !== undefined) return h.json(403, { error: "step_up_required", reason: denial, request_id: requestId });', ""], ROUTES],
-  ["M111", "link uten typet bekreftelse", RTE, ['    if (body["confirm"] !== phrase) return h.json(400, { error: "confirmation_required", confirm_phrase: phrase, request_id: requestId });\n    const created', "    const created"], ROUTES],
+  ["M111", "link uten typet bekreftelse", RTE, ['    if (body["confirm"] !== phrase) return h.json(400, { error: "confirmation_required", request_id: requestId });\n    const created', "    const created"], ROUTES],
   ["M112", "revokering uten typet bekreftelse", RTE, ['    const phrase = `REVOKE ${linkId}`;\n    if (body["confirm"] !== phrase) return h.json(400, { error: "confirmation_required", confirm_phrase: phrase, request_id: requestId });\n', "    const phrase = `REVOKE ${linkId}`;\n"], ROUTES],
   ["M113", "issuer kan komme fra kroppen", RTE, [['"reason", "confirm"] as const;', '"reason", "confirm", "issuer"] as const;'], ["issuer: deps.issuer, subject })", 'issuer: (body["issuer"] as string | undefined) ?? deps.issuer, subject })']], ROUTES],
   ["M114", "koblingsruten uten eier-port", RTE, ['if (!(await h.requireOwner(identity, { tool_id: "idp_links", action }))) return;', ""], ROUTES],
@@ -206,7 +220,81 @@ export const MUTANTS = [
   ["M132", "state er ikke unik per tenant", M171, ["  CONSTRAINT oidc_login_attempts_state_key UNIQUE (tenant_id, state_hash),\n", ""], MIGRATION],
   ["M133", "RLS er ikke FORCE på koblingstabellen", M170, ["ALTER TABLE identity_provider_links FORCE ROW LEVEL SECURITY;", ""], MIGRATION],
   // --- SEC2 K7e (rettet av lead): revokeringsbegrunnelsen er fritekst og skal skannes før den lagres
-  ["M134", "revoke_reason lagres uskannet (SEC2 K7e: skann først, kutt etterpå)", LNK, ["[input.link_id, actor.person_id, clipRedacted(reason, 200)]", "[input.link_id, actor.person_id, reason]"], LINK]
+  ["M134", "revoke_reason lagres uskannet (SEC2 K7e: skann først, kutt etterpå)", LNK, ["[input.link_id, actor.person_id, clipRedacted(reason, 200)]", "[input.link_id, actor.person_id, reason]"], LINK],
+
+  // === FIKS-RUNDE 1 (konsolidert reviewer-oppfølging): reviewerens overlevende mutanter (R-*) og egne mutanter mot de nye rettelsene (N*) ===
+  // --- reviewer A (LOW-6): mutantene som overlevde byggerens suite; nå drept av `wpmc1a-oidc-boundaries.test.ts` (A-T1, A-E1..E5)
+  ["R-ID12", "A ID12: nbf-grensen `<` blir `<=` (nbf = nå+skew avvises)", IDT, ['if (nowS + skew < notBefore) throw new IdpError("id_token_not_yet_valid");', 'if (nowS + skew <= notBefore) throw new IdpError("id_token_not_yet_valid");'], BND],
+  ["R-ID14", "A ID14: iat-i-fremtiden-grensen `>` blir `>=`", IDT, ['if (iat > nowS + skew) throw new IdpError("id_token_issued_in_future");', 'if (iat >= nowS + skew) throw new IdpError("id_token_issued_in_future");'], BND],
+  ["R-ID17", "A ID17: maks levetid `>` blir `>=`", IDT, ['if (exp - iat > ctx.maxLifetimeSeconds) throw new IdpError("id_token_lifetime_too_long");', 'if (exp - iat >= ctx.maxLifetimeSeconds) throw new IdpError("id_token_lifetime_too_long");'], BND],
+  ["R-ID19", "A ID19: maks alder på iat `>` blir `>=`", IDT, ['if (nowS - iat > ctx.maxIssuedAgeSeconds + skew) throw new IdpError("id_token_too_old");', 'if (nowS - iat >= ctx.maxIssuedAgeSeconds + skew) throw new IdpError("id_token_too_old");'], BND],
+  ["R-ID29", "A ID29: auth_time <= iat + skew fjernet", IDT, [' || value > iat + skew) throw new IdpError("id_token_claims_invalid");', ') throw new IdpError("id_token_claims_invalid");'], BND],
+  ["R-ID32", "A ID32: max_age-grensen for auth_time `>` blir `>=`", IDT, ['if (nowS - authTime > ctx.maxAuthAgeSeconds + skew) throw new IdpError("id_token_auth_too_old");', 'if (nowS - authTime >= ctx.maxAuthAgeSeconds + skew) throw new IdpError("id_token_auth_too_old");'], BND],
+  ["R-JW02", "A JW02: en 4-delt token godtas (`!== 3` blir `< 3`)", JWS, ["if (parts.length !== 3) return malformed;", "if (parts.length < 3) return malformed;"], BND],
+  ["R-HT05", "A HT05: Content-Type sjekkes ikke", HTTP, ['    if (!isJsonContentType(response.headers.get("content-type"))) {', "    if (false) {"], BND],
+  ["R-CL19", "A CL19: klienthemmeligheten form-kodes ikke i Basic-headeren", CLIENT, ["return new URLSearchParams({ v: value }).toString().slice(2);", "return value;"], BND],
+  ["R-CT01", "A CT01: safeEqual sammenligner prefiks i stedet for lik lengde og innhold", CT_SRC, ["return left.length === right.length && timingSafeEqual(left, right);", "return a.startsWith(b) || b.startsWith(a);"], BND],
+  // --- reviewer B (L7): B55, B67, B89, B92
+  ["R-B55", "B B55: parameterlengde-taket i ruten fjernet", RTE, ["if (all.length > 1 || value.length > max) return null;", "if (all.length > 1) return null;"], ROUTES],
+  ["R-B67", "B B67: koblingstjenestens authorize er alltid sann", WIR, ["authorize: (actor) => options.ownerGate(actor)", "authorize: () => true"], ROUTES],
+  ["R-B89", "B B89: CHECK tillater revoke_reason på en aktiv kobling", M170, [" AND revoked_by IS NULL AND revoke_reason IS NULL)", " AND revoked_by IS NULL)"], MIGRATION],
+  ["R-B92", "B B92: runbooken sier at `link` ikke krever signert økt", RUNBOOK, ["`link` krever en enhetssignert økt fra en eier-kanal (step-up: `signed`, kanal `web`/`desktop`/`api`/`mobile`)", "`link` krever en vanlig økt"], RB_TESTS],
+
+  // --- B-M2: JARVIS_OIDC bundet til S1-kanalbindingen (pkt 1)
+  ["N01", "S1: JARVIS_OIDC er ikke lenger i registeret (gruppen er tom)", STEPUP, ['flags: [{ name: "JARVIS_OIDC", request: "on" }]', "flags: []"], S1_TESTS],
+  ["N02", "S1: main.ts gir buildOidcWiring rått process.env (porten omgås)", MAIN, ["buildOidcWiring({ env: stepUpGate.env, pool,", "buildOidcWiring({ env: process.env, pool,"], S1_TESTS],
+  ["N03", "S1: gruppen regner enhver ikke-tom verdi som «på» (request list): flagget AV blokkeres", STEPUP, ['flags: [{ name: "JARVIS_OIDC", request: "on" }]', 'flags: [{ name: "JARVIS_OIDC", request: "list" }]'], S1_TESTS],
+  ["N04", "S1: runbook-pkt 0 setter ikke lenger enforce FØRST", RUNBOOK, ["0. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST", "0. Sett `JARVIS_OIDC=on` FØRST"], RB_TESTS],
+  ["N05", "S1: .env.example sier ikke lenger at flagget mangler effekt uten enforce", ENVEX, ["Uten enforce har JARVIS_OIDC INGEN effekt", "Uten enforce har JARVIS_OIDC en effekt"], RB_TESTS],
+  ["N06", "S1: wiringen leser flagget fra rått miljø i main.ts (ny omgåelse)", MAIN, ['// Fiks-runde 1 (B-M2): `JARVIS_OIDC` er bundet', 'const __bypass = process.env["JARVIS_OIDC"] === "on";\n  // Fiks-runde 1 (B-M2): `JARVIS_OIDC` er bundet'], S1_TESTS],
+  // --- B-M1: link blokkeres IKKE på IdP-helse (pkt 2, PARTIAL pinnet)
+  ["N07", "link blokkeres på IdP-helse (discovery-sjekk før opprettelse)", RTE, ["    const created = await deps.links.createLink(identity, { person_id: targetPerson, issuer: deps.issuer, subject });", '    if (!(await deps.login.start({ redirectUri: deps.redirectUris[0] as string })).ok) return h.json(503, { error: "idp_unavailable", request_id: requestId });\n    const created = await deps.links.createLink(identity, { person_id: targetPerson, issuer: deps.issuer, subject });'], DEGRADED],
+  ["N08", "runbook §7 sier ikke lenger at atferden er pinnet av degraded-testen", RUNBOOK, ["Atferden er pinnet av `wpmc1a-oidc-degraded.test.ts` (hele koblingsflyten virker med IdP-en stoppet, og `/auth/oidc/start` gir 503)", "Atferden er ikke testet (hele koblingsflyten virker med IdP-en stoppet, og `/auth/oidc/start` gir 503)"], DEGRADED],
+  // --- A-LOW-1: RSA-eksponent (pkt 3)
+  ["N09", "RSA-eksponent: minimumsgrensen fjernet (e = 1 godtas)", JWK, ["if (exponent < MIN_RSA_EXPONENT || exponent % 2n === 0n) return undefined;", "if (exponent % 2n === 0n) return undefined;"], AD_JWK],
+  ["N10", "RSA-eksponent: partall godtas", JWK, ["if (exponent < MIN_RSA_EXPONENT || exponent % 2n === 0n) return undefined;", "if (exponent < MIN_RSA_EXPONENT) return undefined;"], AD_JWK],
+  ["N11", "RSA-eksponent: grensen er ikke-inklusiv (e = 65537 avvises)", JWK, ["if (exponent < MIN_RSA_EXPONENT || exponent % 2n === 0n) return undefined;", "if (exponent <= MIN_RSA_EXPONENT || exponent % 2n === 0n) return undefined;"], AD_JWK],
+  ["N12", "RSA-eksponent: minimum satt til 3 (65535 godtas)", JWK, ["const MIN_RSA_EXPONENT = 65_537n;", "const MIN_RSA_EXPONENT = 3n;"], AD_JWK],
+  // --- A-LOW-2: nonce/verifier overskrives ved forbruk (pkt 4)
+  ["N13", "forbruk overskriver ikke nonce", ATT, ["SET consumed_at = now(), nonce = repeat('x', 16), code_verifier = repeat('x', 43) WHERE", "SET consumed_at = now(), code_verifier = repeat('x', 43) WHERE"], ATTEMPT],
+  ["N14", "forbruk overskriver ikke code_verifier", ATT, ["SET consumed_at = now(), nonce = repeat('x', 16), code_verifier = repeat('x', 43) WHERE", "SET consumed_at = now(), nonce = repeat('x', 16) WHERE"], ATTEMPT],
+  ["N15", "forbruk returnerer plassholderen i stedet for den ekte nonce (lest etter overskriving)", ATT, ["attempt: { state, nonce: row.nonce, codeVerifier: row.code_verifier,", "attempt: { state, nonce: \"x\".repeat(16), codeVerifier: row.code_verifier,"], ATTEMPT],
+  ["N16", "runbook sier igjen at forsøk «ryddes etter en time» (retensjon feilbeskrevet)", RUNBOOK, ["KUN opportunistisk ved NESTE opprettelse av et forsøk", "ryddes etter en time"], RB_TESTS],
+  // --- A-LOW-3: discovery-demping (pkt 5)
+  ["N17", "discovery: dempingen er fjernet (hver utløpte get() henter)", DISC, ["if (sinceLastAttempt >= 0 && sinceLastAttempt < this.deps.minRefreshIntervalMs) return this.recentAttempt(now);", "if (false) return this.recentAttempt(now);"], AD_DISC],
+  ["N18", "discovery: klienten sender intervall 0 (ingen demping i drift)", CLIENT, ["minRefreshIntervalMs: config.discovery?.minRefreshIntervalMs ?? DEFAULTS.discoveryMinRefreshIntervalMs", "minRefreshIntervalMs: config.discovery?.minRefreshIntervalMs ?? 0"], AD_DISC],
+  ["N19", "discovery: standardintervallet er 1 s i stedet for 30 s", CLIENT, ["discoveryMinRefreshIntervalMs: 30_000,", "discoveryMinRefreshIntervalMs: 1_000,"], AD_DISC],
+  ["N20", "discovery: stale brukes også etter en valideringsfeil innenfor intervallet", DISC, ["(this.lastFailure === undefined || isTransient(this.lastFailure))) return cached.doc;", "true) return cached.doc;"], AD_DISC],
+  ["N21", "discovery: en klokke som går bakover demper for alltid", DISC, ["if (sinceLastAttempt >= 0 && sinceLastAttempt < this.deps.minRefreshIntervalMs)", "if (sinceLastAttempt < this.deps.minRefreshIntervalMs)"], AD_DISC],
+  ["N22", "discovery: intervallgrensen er inklusiv (`<` blir `<=`)", DISC, ["sinceLastAttempt < this.deps.minRefreshIntervalMs) return this.recentAttempt(now);", "sinceLastAttempt <= this.deps.minRefreshIntervalMs) return this.recentAttempt(now);"], AD_DISC],
+  ["N23", "discovery: parallelle kall slås ikke sammen (single-flight brytes av demping)", DISC, ["if (this.inflight === undefined && this.lastAttemptAt !== undefined) {", "if (this.lastAttemptAt !== undefined) {"], AD_DISC],
+  ["N24", "discovery: siste feil nullstilles aldri etter en vellykket henting", DISC, ["      this.lastFailure = undefined;\n      return doc;", "      return doc;"], AD_DISC],
+  ["N25", "runbook sier igjen «discovery høyst én gang i timen»", RUNBOOK, ["og discovery høyst én gang per 30 sekunder", "og discovery høyst én gang i timen"], RB_TESTS],
+  // --- A-LOW-4: hardt tak (pkt 6)
+  ["N26", "attempt-taket er ikke hardt: advisory lock fjernet", ATT, ['      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`oidc-login-attempts:${this.options.tenantId}`]);\n', ""], ATTEMPT],
+  // --- A-LOW-5: klokken bundet ved utstedelsen (pkt 7)
+  ["N28", "VerifiedLogin: utløpet sjekkes ikke", VLG, ['if (entry.now() >= entry.data.expires_at_ms) throw new VerifiedLoginError("expired");', 'if (false) throw new VerifiedLoginError("expired");'], VLOGIN],
+  ["N29", "VerifiedLogin: bruker systemklokken i stedet for den bundne (Date.now)", VLG, ['if (entry.now() >= entry.data.expires_at_ms) throw new VerifiedLoginError("expired");', 'if (Date.now() >= entry.data.expires_at_ms) throw new VerifiedLoginError("expired");'], VLOGIN],
+  ["N30", "OidcLoginService binder ikke sin egen klokke (Date.now)", LGN, ["expires_at_ms: verifiedAtMs + VERIFIED_LOGIN_TTL_MS\n    }, this.now);", "expires_at_ms: verifiedAtMs + VERIFIED_LOGIN_TTL_MS\n    }, Date.now);"], VLOGIN],
+  ["N31", "consumeVerifiedLogin tar igjen en tid fra kalleren (parameter som overstyrer)", VLG, ["export function consumeVerifiedLogin(login: VerifiedLogin): Readonly<VerifiedLoginData> {", "export function consumeVerifiedLogin(login: VerifiedLogin, nowMs?: number): Readonly<VerifiedLoginData> {"], VLOGIN],
+  // --- B-L1: kontrolltegn (pkt 8)
+  ["N32", "person_id/issuer: kontrolltegn avvises ikke i validInput", LNK, ["input.person_id.length <= 200 && !hasControlChar(input.person_id) &&", "input.person_id.length <= 200 &&"], LINK],
+  ["N33", "issuer: kontrolltegn avvises ikke i validInput", LNK, ["input.issuer.length <= 512 && !hasControlChar(input.issuer) &&", "input.issuer.length <= 512 &&"], LINK],
+  ["N34", "revoke: kontrolltegn i begrunnelsen avvises ikke", LNK, ["reason.length > 200 || hasControlChar(reason)) {", "reason.length > 200) {"], LINK],
+  ["N35", "revoke: kontrolltegn i link_id avvises ikke", LNK, ["input.link_id.length > 80 || hasControlChar(input.link_id) ||", "input.link_id.length > 80 ||"], LINK],
+  ["N36", "list: kontrolltegn i personen avvises ikke", LNK, ["personId.length > 200 || hasControlChar(personId)) {", "personId.length > 200) {"], LINK],
+  ["N37", "ruten avviser ikke kontrolltegn (400 invalid_characters) før noe røres", RTE, ["if (LINK_TEXT_KEYS.some((key) => typeof body[key] === \"string\" && hasControlChar(body[key] as string))) {", "if (false) {"], ROUTES],
+  ["N38", "ruten reviderer ikke avvisningen av kontrolltegn", RTE, ["    await deps.links.auditMalformedRequest(identity, LINK_AUDIT_ACTION[action] as LinkAuditAction);\n", ""], ROUTES],
+  ["N39", "ruten ekkoer kontrolltegn-avvisningen med feil handling (preview revideres som create)", RTE, ['const LINK_AUDIT_ACTION: Record<string, LinkAuditAction> = { preview: "preview", link: "create", revoke: "revoke", list: "list" };', 'const LINK_AUDIT_ACTION: Record<string, LinkAuditAction> = { preview: "create", link: "create", revoke: "revoke", list: "list" };'], ROUTES],
+  // --- B-L5: typet bekreftelse (pkt 9)
+  ["N40", "bekreftelsesfrasen binder ikke subject (bare LINK <person>)", RTE, ["const phrase = `LINK ${targetPerson} ${ref}`;", "const phrase = `LINK ${targetPerson}`;"], ROUTES],
+  ["N41", "400-svaret på feilet link-bekreftelse ekkoer frasen", RTE, ['if (body["confirm"] !== phrase) return h.json(400, { error: "confirmation_required", request_id: requestId });', 'if (body["confirm"] !== phrase) return h.json(400, { error: "confirmation_required", confirm_phrase: phrase, request_id: requestId });'], ROUTES],
+  // --- B-L3: statisk MC8a-oppsummering er EKSAKT igjen (pkt 10): en tabell flyttes til feil klasse i telleren (sum og nedre grenser uendret: `>=` slapp den gjennom)
+  ["N42", "MC8a-oppsummeringen teller én ORG_OWNED-tabell som PLATFORM (nedre grenser og sum uendret)", SC_RUN, ["  for (const info of resolved.classes.values()) counts[info.class] += 1;", '  let moved = false;\n  for (const info of resolved.classes.values()) {\n    const target = !moved && info.class === "ORG_OWNED" ? ((moved = true), "PLATFORM" as const) : info.class;\n    counts[target] += 1;\n  }'], SC_STATIC],
+  // --- B-L6 / INFO: dokumentpåstandene er pinnet (pkt 11)
+  ["N43", "runbook lover igjen at ingenting går tapt ved IdP-exit", RUNBOOK, ["IdP-ens EGEN legitimasjon (passord, passkey, MFA-enheter) kan ikke flyttes mellom IdP-er: hver bruker må registrere ny legitimasjon hos den nye IdP-en.", "Ingenting går tapt: koblingene er Jarvis' egne."], RB_TESTS],
+  ["N44", "runbook forhåndsklarerer leverandørvalget (ingen ny D-64-port ved produktvalg)", RUNBOOK, ["Dette forhåndsklarerer IKKE noe leverandørvalg", "Dette er en driftsbeslutning"], RB_TESTS],
+  ["N45", "tjenestens kildekommentar sier igjen «kan aldri koples om»", LNK, ["kan ikke koples om til en annen person så lenge koblingsraden finnes", "kan aldri koples om til en annen person"], RB_TESTS]
 ];
 
 const edits = (m) => (Array.isArray(m[3][0]) ? m[3] : [m[3]]);

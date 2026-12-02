@@ -363,6 +363,29 @@ describe("callback: feil gir nøytrale svar (kategori, aldri valideringsdetaljer
     expect(await auditSince(mark, "oidc_login_verified")).toEqual([]);
   });
 
+  it("B55 (B-L7): for lange parametre (code > 2048, state > 256, iss > 512, error > 128) avvises av RUTEN FØR tjenesten: ingen revisjon, forsøket er urørt; nøyaktig maks-lengde slipper gjennom til tjenesten (revideres)", async () => {
+    resetIdp();
+    const flow = await startFlow();
+    const search = await browse(flow);
+    const code = new URLSearchParams(search).get("code")!;
+    const mark = await auditMark();
+    for (const query of [`?code=${"c".repeat(2049)}&state=${flow.state}`, `?code=${code}&state=${"s".repeat(257)}`, `?code=${code}&state=${flow.state}&iss=${"i".repeat(513)}`, `?error=${"e".repeat(129)}&state=${flow.state}`]) {
+      const res = await callbackWith(query, flow.cookie);
+      expect(res.status, query.slice(0, 40)).toBe(400);
+      expect(res.body).toMatchObject({ error: "login_failed" });
+    }
+    expect(await auditSince(mark), "ruten avviser FØR tjenesten: ingen innloggingsrevisjon").toEqual([]);
+    const untouched = (await q<{ consumed_at: Date | null }>("SELECT consumed_at FROM oidc_login_attempts WHERE state_hash = $1", [createHash("sha256").update(flow.state).digest("hex")]))[0]!;
+    expect(untouched.consumed_at, "forsøket er urørt").toBeNull();
+    // kontroll (følsomhet): nøyaktig maks-lengde er lovlig, når tjenesten og revideres (her: en ukjent state med lengde 256, og en kode på 2048 tegn mot et ekte forsøk)
+    const known = await callbackWith(`?code=${code}&state=${"u".repeat(256)}`, flow.cookie);
+    expect(known.status).toBe(400);
+    const lawful = await startFlow();
+    const reply = await callbackWith(`?code=${"c".repeat(2048)}&state=${lawful.state}`, lawful.cookie);
+    expect(reply.status).not.toBe(200);
+    expect((await auditSince(mark)).length, "lovlig lengde når tjenesten, som reviderer").toBeGreaterThanOrEqual(2);
+  });
+
   it("IdP-feil (error=access_denied) gir 400 uten detaljer; forsøket er brukt", async () => {
     resetIdp();
     const flow = await startFlow();
@@ -515,6 +538,23 @@ describe("POST /owner/identity-links: grant + eier + signert økt + typet bekref
     }
     // en ren forespørsel samme sted virker fortsatt (kontrollen avviser ikke vanlig tekst)
     expect((await postLinks(base({ action: "list", target_person: P_OWNER }))).status).toBe(200);
+  });
+
+  it("B67 (B-L7): TJENESTEN alene (uten rutens requireOwner) avviser en signert aktør som ikke er eier: createLink, revokeLink og listForPerson gir not_authorized og ingenting skrives (forsvar i dybden mot en feilkoblet authorize)", async () => {
+    const member: IdentityContext = { ...ownerActor, person_id: P_MEMBER, session_id: "member-session", device_id: "member-device" };
+    const before = await count("identity_provider_links");
+    const mark = await auditMark();
+    expect(await wiring.links.createLink(member, { person_id: P_MEMBER, issuer: idp.issuer, subject: "idp-sub-b67" })).toEqual({ ok: false, reason: "not_authorized" });
+    expect(await wiring.links.createLink(member, { person_id: P_OWNER, issuer: idp.issuer, subject: "idp-sub-b67" })).toEqual({ ok: false, reason: "not_authorized" });
+    const existing = (await q<{ link_id: string; status: string }>("SELECT link_id, status FROM identity_provider_links WHERE subject = $1", [SUBJECT]))[0]!;
+    expect(await wiring.links.revokeLink(member, { link_id: existing.link_id, reason: "b67" })).toEqual({ ok: false, reason: "not_authorized" });
+    expect(await wiring.links.listForPerson(member, P_MEMBER)).toEqual({ ok: false, reason: "not_authorized" });
+    expect(await count("identity_provider_links")).toBe(before);
+    expect((await q<{ status: string }>("SELECT status FROM identity_provider_links WHERE link_id = $1", [existing.link_id]))[0]!.status, "ikke-eieren revokerte ingenting").toBe(existing.status);
+    const denials = await auditSince(mark, "idp_link_denied");
+    expect(denials.map((d) => d.reason)).toEqual(["not_authorized", "not_authorized", "not_authorized", "not_authorized"]);
+    // kontroll: den ekte eieren (samme tjeneste, samme kall) lykkes
+    expect((await wiring.links.listForPerson(ownerActor, P_MEMBER)).ok).toBe(true);
   });
 
   it("preview viser planen (utsteder FRA KONFIGURASJONEN, bekreftelsesfrase) og skriver ingenting - også for en svakere økt", async () => {

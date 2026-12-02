@@ -179,6 +179,10 @@ describe("DiscoveryClient: fersk, stale kun ved avbrudd, aldri stale for et doku
       r.advance(INTERVAL);
       expect((await r.client.get()).issuer).toBe(ISSUER);
       expect(r.state.fetches).toBe(3);
+      // den gamle valideringsfeilen er NULLSTILT av den vellykkede hentingen: når cachen (maxAge 10 s) er utløpt, men intervallet ikke, brukes det gode dokumentet (stale) uten nytt kall og uten den gamle feilen
+      r.advance(11_000);
+      expect((await r.client.get()).issuer).toBe(ISSUER);
+      expect(r.state.fetches).toBe(3);
     });
 
     it("stale-if-error består: siste gode dokument brukes (innenfor maxStale) UTEN nytt kall innenfor intervallet, og feiler lukket med siste feil utover stale-grensen", async () => {

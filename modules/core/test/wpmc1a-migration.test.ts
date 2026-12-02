@@ -151,6 +151,18 @@ describe("identity_provider_links: invarianter i databasen", () => {
     expect((await admin.query("SELECT status, approval_ref FROM identity_provider_links WHERE link_id = 'link-0005'")).rows[0]).toEqual({ status: "active", approval_ref: "session:s2:d1" });
   });
 
+  it("B89 (B-L7): en AKTIV kobling kan ikke bære en revokasjonsbegrunnelse (revoke_reason alene, uten revoked_at/revoked_by), og en revokert kobling kan ikke mangle revoked_by - hver gren i CHECK-en har sin egen test", async () => {
+    const run = (sql: string, params: unknown[] = []) => withTenantTransaction(app, "t-a", (c) => c.query(sql, params));
+    const status = async (): Promise<string> => (await admin.query("SELECT status FROM identity_provider_links WHERE link_id = 'link-0005'")).rows[0].status;
+    expect(await status()).toBe("active");
+    expect(await errorOf(run("UPDATE identity_provider_links SET revoke_reason = 'x' WHERE link_id = 'link-0005'"))).toMatch(/identity_provider_links_revocation_ck/);
+    expect(await errorOf(run("UPDATE identity_provider_links SET status = 'revoked', revoked_at = now(), revoke_reason = 'x' WHERE link_id = 'link-0005'"))).toMatch(/identity_provider_links_revocation_ck/);
+    expect(await errorOf(run("UPDATE identity_provider_links SET status = 'revoked', revoked_by = 'p-a' WHERE link_id = 'link-0005'"))).toMatch(/identity_provider_links_revocation_ck/);
+    // intet av forsøkene endret raden
+    expect(await status()).toBe("active");
+    expect((await admin.query("SELECT revoke_reason, revoked_at, revoked_by FROM identity_provider_links WHERE link_id = 'link-0005'")).rows[0]).toEqual({ revoke_reason: null, revoked_at: null, revoked_by: null });
+  });
+
   it("feltgrenser: tomme/for lange verdier avvises (link_id 8..80, subject 1..255, issuer 1..512)", async () => {
     expect(await errorOf(insertLink("t-a", { link_id: "short", subject: "s-len-1" }))).toMatch(/violates check constraint/);
     expect(await errorOf(insertLink("t-a", { link_id: "link-len-0002", subject: "x".repeat(256) }))).toMatch(/violates check constraint/);
