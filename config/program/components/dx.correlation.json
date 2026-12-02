@@ -14,14 +14,14 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/correlation.ts",
       "packages/contracts/src/trace-context.ts"
     ],
-    "fingerprint": "sha256:d12cbf096661647cb4164c313bec04fac3610e0e06d27b2f8783f431186be11b",
-    "changed_at": "2026-12-01T16:47:49.537Z"
+    "fingerprint": "sha256:7dde6e9010fe1eac66418844f6434a0fdff4e8e66b889b18fc919b203953018f",
+    "changed_at": "2026-12-02T14:01:18.362Z"
   },
   "code_paths": [
     "packages/contracts/src/correlation.ts",

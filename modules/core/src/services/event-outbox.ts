@@ -23,11 +23,17 @@ import { scanStructuredForSecrets } from "./secret-scan-structured.ts";
  * SKRIVING (`appendEventV2`):
  *  - gis en POOL, skrives raden i en egen tenant-transaksjon; gis en KLIENT, skrives den i KALLERENS transaksjon (transaksjonell utboks: hendelsen committer eller ruller tilbake sammen med forretningsskrivingen).
  *    Klienten MÅ allerede ha tenant-kontekst: uten den feiler skrivingen LUKKET (`DB_DATA.RLS_DENY`), og en kontekst for en annen tenant er `SECURITY.CROSS_TENANT_ESCAPE`. Forhåndssjekken er hjelp og diagnose; RLS (WITH CHECK) er bakstopperen.
- *  - validering FØR databasen (`parseEventEnvelopeV2`: strukturen, registrert type, skjemaversjon, 8 KB-tak, typet nyttelast): en forventet feil når aldri databasen og forgifter ikke kallerens transaksjon.
- *  - NYTTELASTVAKT (port `PayloadGuard`; standard = SEC2s strukturerte skanner `scanStructuredForSecrets` over nyttelasten (nøkler og verdier) og ID-lignende felt): et funn AVVISER hendelsen (aldri redigering) med
- *    `SECURITY.EXFILTRATION_ATTEMPT`; en vakt som kaster avviser også (lukket, `WORKER_INFRA.STATE_UNKNOWN`). Feil og revisjon bærer kun funntyper, aldri verdier.
+ *  - validering FØR databasen (`parseEventEnvelopeV2`: strukturen, registrert type, skjemaversjon, tidsstempler fra 0001-01-01 (Postgres kjenner ikke år 0000), 8 KB-tak, typet nyttelast): en forventet feil når aldri databasen og forgifter ikke kallerens
+ *    transaksjon. Den validerte konvolutten KOPIERES (`structuredClone`) rett etter valideringen, så vakt, digest og INSERT ser samme innhold selv om kalleren endrer sitt objekt etterpå.
+ *  - UVENTEDE DATABASEFEIL: hele INSERT-en går under et savepoint (klient-modus: i kallerens transaksjon; uten åpen transaksjon, 25P01, går den uten), så en databasefeil ruller tilbake til savepointet og kallerens transaksjon er brukbar etterpå.
+ *    SQLSTATE-klasse 22 (data exception) og andre unikhetsbrudd enn `events_pkey` kastes som `db_constraint_violation` (token `pg_<SQLSTATE>` / `unique:<navn>`), `events_pkey` er konflikten `event_id_taken` (et resultat), og alt annet (tilkobling,
+ *    serialisering ...) kastes uendret så kalleren kan prøve på nytt. Kostnad: én subtransaksjons-xid pr skriving (mer enn 64 skrivinger i én transaksjon flyter over subxid-bufferen i andres øyeblikksbilder: tregere, aldri feil).
+ *  - NYTTELASTVAKT (port `PayloadGuard`; standard = SEC2s strukturerte skanner `scanStructuredForSecrets` over nyttelasten (nøkler og verdier) og ID-lignende felt: dedupe_key, aktør, oppgave, økt, ref-ID): et funn AVVISER hendelsen (aldri redigering) med
+ *    `SECURITY.EXFILTRATION_ATTEMPT`; en vakt som kaster avviser også (lukket, `WORKER_INFRA.STATE_UNKNOWN`). Feil og revisjon bærer kun funntyper, aldri verdier: revisjonen av en avvisning kopierer kun ID-er som hver for seg består vakten.
+ *    `options.guard` ERSTATTER standardskanneren (legger ikke til): en injisert vakt må selv dekke det skanneren dekker.
  *  - IDEMPOTENT på (tenant, `dedupe_key` -> `idempotency_key`): samme nøkkel og samme innholds-digest = `duplicate` (den eksisterende radens id), ANNET innhold = eksplisitt `conflict` (`DB_DATA.DUPLICATE_DATA`), aldri et stille duplikat.
- *    En eksisterende v1-rad med samme nøkkel kan ikke sammenlignes på innhold og er også en konflikt. Konflikter og avvisninger revideres (`audit_events`), uten nyttelast.
+ *    En eksisterende v1-rad med samme nøkkel kan ikke sammenlignes på innhold og er også en konflikt. `event_id` er globalt primærnøkkel: en opptatt `event_id` er konflikten `event_id_taken` (også når raden tilhører en annen tenant, som RLS
+ *    skjuler: et kjent, dokumentert eksistensorakel). Konflikter og avvisninger revideres (`audit_events`), uten nyttelast.
  *
  * LEVERING (`consumeEvents`, `skipBlockedEvent`, `readConsumerCursor`): PULL med en markør per (tenant, konsument) i `event_consumer_cursors`; ingen LISTEN/NOTIFY.
  *  - HORISONT: kun rader med `tx_id < pg_snapshot_xmin(pg_current_snapshot())` leses, i (tx_id, seq)-rekkefølge. Alle transaksjoner under horisonten er ferdige (committet eller avbrutt), så ingen ny rad kan dukke opp bak en markør som er
@@ -37,7 +43,9 @@ import { scanStructuredForSecrets } from "./secret-scan-structured.ts";
  *  - GIFT: feiler handleren, ruller den hendelsens virkning tilbake (savepoint), markøren STÅR og `blocked_event_id`/`attempts` settes (feilklassen er et begrenset token, aldri feilmeldingen). Ingen auto-hopp: neste kall prøver samme hendelse på nytt,
  *    og eneste vei FORBI en hendelse som ikke lar seg behandle er en eksplisitt, auditert `skipBlockedEvent`. Rader som ikke kan leses (uregistrert v1-type, digest som ikke stemmer) blokkerer likt.
  *  - v1-rader (envelope_version NULL) leveres også, i v2-visning via `upgradeEventEnvelope` (syntetisk sporing; `stored_envelope_version` 1).
- *  - RESTORE-FARE: en logisk restore nullstiller xid-tellerne. En markør eller rad «fra fremtiden» (tx_id/last_tx >= xmax) er bevis på det, og levering feiler LUKKET (`xid_horizon_regression`) i stedet for å stå stille (se runbooken).
+ *  - RESTORE-FARE: xid-telleren hører til KLYNGEN. En full restore (`pg_dump -Fc` -> `pg_restore` inn i en tom database i en ny klynge) BEVARER `tx_id` og markørenes `last_tx` ordrett (utløseren opprettes etter dataene), og er kildens xid høyere
+ *    enn den nye klyngens teller, ligger radene og markørene «i fremtiden» (tx_id/last_tx >= xmax). Levering feiler da LUKKET (`xid_horizon_regression`) i stedet for å stå stille eller tape rader. Operatøren må normalisere RADENE (obligatorisk, før
+ *    produsentene startes) og sette om MARKØRENE (oppskriftene i runbooken §6; oppskrift 2 «rebase» mister hendelser hvis en produsent skriver mellom restore og normalisering).
  *
  * Feil bærer STABILE DX0-koder fra feilkode-registeret (ingen nye koder).
  */

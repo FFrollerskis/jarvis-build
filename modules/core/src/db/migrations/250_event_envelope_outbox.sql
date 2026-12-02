@@ -9,9 +9,11 @@
 --   * `tx_id xid8` er innsettende transaksjons-ID. En konsument leser KUN rader med `tx_id < pg_snapshot_xmin(pg_current_snapshot())` (alle lavere transaksjoner er ferdige: committet eller avbrutt, ingen nye rader kan dukke
 --     opp under horisonten) i (tx_id, seq)-rekkefoelge. Dermed tapes aldri en rad; en langvarig aapen transaksjon holder horisonten tilbake (forsinket levering, aldri tap).
 --   * `tx_id` STEMPLES av en BEFORE INSERT-utloeser (`events_stamp_tx_trg`): ingen skriver (heller ikke runtime-rollen) kan sette en egen `tx_id` og dermed skjule en hendelse for konsumentene eller omorganisere leveringen.
---     Utloeseren normaliserer ogsaa `tx_id` ved en logisk restore (pg_restore: COPY utloeser den): restaurerte rader faar restore-transaksjonens xid og beholder `seq`, saa xid-tellerens nullstilling (en ny klynge
---     starter paa lave xid) aldri gjoer gamle rader «fra fremtiden». `seq` er globalt unik (`events_seq_key`) saa normaliseringen aldri kan gi to rader samme noekkel. Markoerer (`event_consumer_cursors.last_tx`)
---     er derimot IKKE normalisert av en restore og maa settes om (se runbooken); `consume` feiler lukket naar en markoer eller rad er «fra fremtiden».
+--     RESTORE: utloeseren hjelper IKKE mot at xid-telleren nullstilles i en ny klynge. En FULL restore (`pg_dump -Fc` av hele databasen -> `pg_restore` inn i en TOM database, slik ops/backup gjoer det) oppretter utloeserne
+--     ETTER dataene (post-data), saa COPY utloeser den ikke: `tx_id` og markoerenes `last_tx` BEVARES ordrett fra kildeklyngen, og er de hoeyere enn den nye klyngens xid-teller, ligger de i fremtiden. Kun en `--data-only`-restore inn i et
+--     ferdig migrert skjema (utloeseren finnes under COPY) gir restaurerte rader restore-transaksjonens xid. `consume` oppdager begge tilfellene (en rad eller markoer med xid >= `pg_snapshot_xmax`) og feiler LUKKET (`xid_horizon_regression`):
+--     levering staar til operatoeren har normalisert RADENE (superbruker, FOER produsentene startes: obligatorisk) og satt om MARKOERENE (oppskriftene i runbooken; ingenting av dette skjer automatisk). `seq` er globalt unik
+--     (`events_seq_key`) saa en normalisering aldri kan gi to rader samme noekkel.
 --
 -- v2-KOLONNENE (alle NULL for en v1-rad; CHECK `events_envelope_v2_ck` binder dem sammen: enten ALLE v2-felt er NULL, eller `envelope_version = 2` og alle paakrevde v2-felt er gyldige): envelope_version, trace_id,
 -- span_id, parent_span_id (W3C-ID-er), observed_at, payload_schema_version, actor_ref, payload_ref (scoped ref; `payload` er da `{}`), causal_parent_event_id (svak peker: ingen FK, en forelder kan komme senere),
@@ -23,6 +25,10 @@
 -- Rollback: forover-only (migratoren har ingen ned-migrasjoner). Kolonnene og tabellen kan staa urort ved tilbakerulling av koden (ingenting leser dem uten `appendEventV2`/`consume`, som ikke er koblet til noen kjoeretid).
 
 -- jarvis-class: event_consumer_cursors ORG_OWNED
+
+-- Laasetimeout: ALTER TABLE paa `events` tar ACCESS EXCLUSIVE og skriver om tabellen (identitetskolonnen). Venter den paa en aapen transaksjon, staar ALLE skrivere bak den. `SET LOCAL` gjelder kun migratorens transaksjon
+-- (BEGIN ... COMMIT per fil): etter 10 s feiler migrasjonen i stedet for aa blokkere, og kan kjoeres paa nytt. (Utenfor en transaksjon, f.eks. `psql -f` uten `-1`, har setningen ingen effekt.)
+SET LOCAL lock_timeout = '10s';
 
 ALTER TABLE events
   ADD COLUMN envelope_version smallint,
