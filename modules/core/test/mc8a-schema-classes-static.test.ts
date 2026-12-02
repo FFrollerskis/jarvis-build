@@ -804,15 +804,27 @@ describe("H: CLI (statisk modus) - `pnpm check:schema-classes --static`", () => 
     const r = run("--static");
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain("modus: static");
-    // Baseline (frosset gjennom 148) er [2, 1, 173, 7] = 183 tabeller; NYE migrasjoner (> 148, annotert, f.eks. WP-MC2: 160) kan bare ØKE tallene. Oppsummeringen tåler derfor nye tabeller, men aldri færre enn baseline.
+    // Baseline (frosset gjennom 148) er [2, 1, 173, 7] = 183 tabeller (pinnet eksakt i test E over). NYE migrasjoner (> 148, annotert) kan bare ØKE tallene, og en eksakt tabelltall-pinning ville feile ved hver flett av en ny pakke
+    // (lederens chore PR #40: ikke pin eksakte tabelltall). B-L3 (MC1a fiks-runde 1): i stedet for en nedre grense (`>=`, som lot en tabell forsvinne eller en klasse bli feil uten å felle testen) er oppsummeringen EKSAKT lik
+    // baseline + det de nye, annoterte migrasjonene selv erklærer (en klasse-direktiv per ny tabell), utregnet uavhengig av CLI-en.
     const summary = /tabeller per klasse: GLOBAL=(\d+) USER_OWNED=(\d+) ORG_OWNED=(\d+) PLATFORM=(\d+) \(sum (\d+)\)/.exec(r.stdout);
     expect(summary, r.stdout).not.toBeNull();
     const [global, user, org, platform, sum] = (summary as RegExpExecArray).slice(1).map(Number) as [number, number, number, number, number];
-    expect(global).toBeGreaterThanOrEqual(2);
-    expect(user).toBeGreaterThanOrEqual(1);
-    expect(org).toBeGreaterThanOrEqual(173);
-    expect(platform).toBeGreaterThanOrEqual(7);
     expect(sum).toBe(global + user + org + platform);
+    const analysis = analyzeMigrations(ALL_REAL, MANIFEST);
+    const declaredByNewFiles: Record<string, number> = Object.fromEntries(SCHEMA_CLASSES.map((c) => [c, 0]));
+    let annotatedNewTables = 0;
+    for (const file of analysis.files.filter((f) => !f.frozen)) {
+      for (const directive of file.classDirectives) {
+        declaredByNewFiles[directive.class] = (declaredByNewFiles[directive.class] ?? 0) + 1;
+        annotatedNewTables += 1;
+      }
+    }
+    const expected = SCHEMA_CLASSES.map((c) => MANIFEST.classes[c].length + (declaredByNewFiles[c] ?? 0));
+    expect([global, user, org, platform], "oppsummeringen = baseline + nye annoterte tabeller, per klasse").toEqual(expected);
+    expect(sum).toBe(baselineTables(MANIFEST).size + annotatedNewTables);
+    // hver NY tabell (ikke i baseline) har nøyaktig én klasse-direktiv i en ny migrasjon: antall annoterte direktiver = antall nye tabeller i analysen
+    expect(annotatedNewTables).toBe([...analysis.tables.values()].filter((t) => !t.frozen).length);
     expect(r.stdout).toContain("schemaklassifisering OK");
   });
 

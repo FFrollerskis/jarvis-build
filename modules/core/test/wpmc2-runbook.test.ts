@@ -116,3 +116,37 @@ describe("dokumentet følger koden", () => {
     expect(doc).toContain("`unknown_membership`");
   });
 });
+
+describe("fiks-runde 1: dokumentet beskriver det koden faktisk gjør (og det den IKKE gjør)", () => {
+  const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
+
+  it("det delte medlemskapsfragmentet, tenant-katalogfilteret og /tasks/submit-porten står i dokumentet - og finnes i koden", () => {
+    expect(read("modules/core/src/services/identity-service.ts")).toContain("export const USABLE_MEMBERSHIP_SQL");
+    expect(read("modules/core/src/services/tenant-catalog.ts")).toContain("export function setBusinessTenantCatalogFilter");
+    expect(read("apps/api/src/server.ts")).toContain("orgWriteGate");
+    for (const text of ["USABLE_MEMBERSHIP_SQL", "PgDeviceRegistry.approverFor", "DeviceEnrollmentService", "/tasks/submit", "listBusinessTenantIds", "listAllTenantIds"]) expect(doc, text).toContain(text);
+  });
+
+  it("databasevaktene fra fiks-runde 1 (INSERT-vakter, karens, lifecycle_changed_at) står i dokumentet og finnes i migrasjon 160", () => {
+    const migration = read("modules/core/src/db/migrations/160_org_profile_membership_v2.sql");
+    for (const name of ["organizations_insert_guard", "org_lifecycle_events_insert_guard", "org_cooling_off_not_elapsed", "org_lifecycle_changed_at_not_writable"]) expect(migration, name).toContain(name);
+    for (const text of ["organizations_insert_guard", "org_lifecycle_events_insert_guard", "720 timer", "lifecycle_changed_at"]) expect(doc, text).toContain(text);
+  });
+
+  it("det livssyklusen IKKE stenger er nevnt eksplisitt (DEFERRED, ikke stille): webhooks, chat-/minnepersistens, referanselesere, og eierhandlingen om eksterne organisasjoner før MC-9", () => {
+    for (const text of ["IKKE stengt", "webhook", "chat- og minnepersistens", "MC-9", "EIERHANDLING", "EKSTERNE organisasjoner", "`assertMember`", "`isEnrolled`", "`membership_epoch` (MC-7 må vite)"]) expect(doc, text).toContain(text);
+    // advarselen om at tilbakerulling (flagg AV) fjerner vakten står både i runbooken og i .env.example
+    expect(doc).toContain("ADVARSEL 2 (vakten mot ekstern tenant forsvinner)");
+    expect(read(".env.example")).toMatch(/ADVARSEL \(tilbakerulling\)[\s\S]{0,400}JARVIS_OWNER_EXTRA_TENANTS/);
+    expect(read(".env.example")).toMatch(/ADVARSEL \(ekstern organisasjon\)[\s\S]{0,200}MC-9/);
+  });
+
+  it("kontrollspørringene i §8 har ingen vakuøs HAVING count(*) = 0 (en gruppe har alltid minst én rad)", () => {
+    expect(doc).not.toMatch(/HAVING count\(\*\) = 0/);
+    expect(doc).toContain("NOT EXISTS (SELECT 1 FROM org_lifecycle_events");
+  });
+
+  it("opplysningene om base-SHA er ikke foreldet (ingen hardkodet gammel base i status-linjene)", () => {
+    expect(doc).not.toContain("257b06c0");
+  });
+});
