@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { PLATFORM_ID_RE, SERVICE_RE } from "./patterns.ts";
+import { PLATFORM_ID_RE } from "./patterns.ts";
 import { PLAN_MAX_AGE_DAYS, assessRotation, eventRequiresRotation, type RotationPolicyTable } from "./rotation.ts";
 import { buildEv17Export, buildStaleReport, type PlatformEv17Export, type PlatformStaleReport } from "./ev17.ts";
 import { listStaleEntries, type StaleFinding, type StaleOptions } from "./stale.ts";
@@ -7,7 +7,7 @@ import {
   PLATFORM_AUDIT_FIELDS, PLATFORM_ROTATION_REASONS,
   type CalendarRiskClass, type PlatformActor, type PlatformAuditEvent, type PlatformAuditField, type PlatformRotationReason, type PlatformSecretEntry, type PlatformStatus
 } from "./types.ts";
-import { validateActor, validateRegistration, type NormalizedRegistration, type ValidationProblem } from "./validate.ts";
+import { isAuditableServiceName, validateActor, validateRegistration, type NormalizedRegistration, type ValidationProblem } from "./validate.ts";
 
 /**
  * WP-MC5a (K3, VT2): PlatformSecretRegistry - CRUD paa METADATA om plattformens egne hemmeligheter, med revisjon i SAMME transaksjon (hvem/hva/naar, aldri verdier), idempotent registrering,
@@ -460,7 +460,7 @@ export class PlatformSecretRegistry {
   /** Registrerer at `service` brukte hemmeligheten (stale-deteksjon). Kun levende oppfoeringer og kun tillatte tjenester. Samme (hemmelighet, tjeneste) innen intervallet coalesces (`recorded: false`). */
   async recordUse(id: string, service: string, actorInput: PlatformActorInput): Promise<{ recorded: boolean; entry: PlatformSecretEntry }> {
     const actor = this.actor(actorInput);
-    if (typeof service !== "string" || !SERVICE_RE.test(service)) throw new PlatformRegistryError("validation_failed", { problems: [{ field: "service", code: "invalid_pattern" }] });
+    if (!isAuditableServiceName(service)) throw new PlatformRegistryError("validation_failed", { problems: [{ field: "service", code: "invalid_pattern" }] });
     return this.tx(async (client) => {
       const current = await this.lock(client, id);
       if (current.status !== "active" && current.status !== "rotation_due") throw new PlatformRegistryError("not_available");
@@ -476,7 +476,7 @@ export class PlatformSecretRegistry {
   async recordDenied(id: string, service: string, reasonCode: string, actorInput: PlatformActorInput): Promise<void> {
     const actor = this.actor(actorInput);
     const problems: ValidationProblem[] = [];
-    if (typeof service !== "string" || !SERVICE_RE.test(service)) problems.push({ field: "service", code: "invalid_pattern" });
+    if (!isAuditableServiceName(service)) problems.push({ field: "service", code: "invalid_pattern" });
     if (typeof reasonCode !== "string" || !(PLATFORM_DENIAL_REASONS as readonly string[]).includes(reasonCode)) problems.push({ field: "reason_code", code: "invalid_enum" });
     if (problems.length > 0) throw new PlatformRegistryError("validation_failed", { problems });
     await this.tx(async (client) => {

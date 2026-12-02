@@ -1,10 +1,10 @@
 import { scanForSecrets } from "../services/secret-scan.ts";
 import {
-  ACTOR_ID_RE, ALLOWED_SERVICES_JOINED_RE, CORRELATION_ID_RE, DISPLAY_NAME_RE, IDENT_LONG_RUN_RE, LONG_WORD_RE, PLATFORM_ID_LONG_RUN_RE, PLATFORM_ID_RE, PURPOSE_RE, SERVICE_RE, SOURCE_RE,
-  TENANT_RUNTIME_SERVICE_RE, VAULT_KEY_RE, VAULT_PATH_RE
+  ACTOR_ID_RE, CORRELATION_ID_RE, DISPLAY_NAME_RE, ID_LONG_RUN_RE, IDENT_LONG_RUN_RE, LONG_WORD_RE, PLATFORM_ID_LONG_RUN_RE, PLATFORM_ID_RE, PURPOSE_RE, SERVICE_RE, SOURCE_RE,
+  TENANT_RUNTIME_SERVICE_RE, UUID_RE, VAULT_KEY_RE, VAULT_PATH_RE
 } from "./patterns.ts";
 import {
-  PLATFORM_BREAK_GLASS_POLICIES, PLATFORM_CATEGORIES, PLATFORM_ENVIRONMENTS, PLATFORM_OWNER_ROLES, PLATFORM_RISK_CLASSES, PLATFORM_ROTATION_POLICIES, PLATFORM_STORAGES,
+  PLATFORM_BREAK_GLASS_POLICIES, PLATFORM_CATEGORIES, PLATFORM_ENVIRONMENTS, PLATFORM_OWNER_ROLES, PLATFORM_RISK_CLASSES, PLATFORM_ROTATION_POLICIES, PLATFORM_SERVICES, PLATFORM_STORAGES,
   type PlatformActor, type PlatformBreakGlassPolicy, type PlatformCategory, type PlatformEnvironment, type PlatformOwnerRole, type PlatformRiskClass, type PlatformRotationPolicy, type PlatformStorage
 } from "./types.ts";
 import { PLAN_MAX_AGE_DAYS } from "./rotation.ts";
@@ -20,12 +20,15 @@ export interface ValidationProblem {
 
 /**
  * Best-effort-deteksjon av verdi-lignende tekst i et metadatafelt: (1) den FELLES hemmelighetsskanneren (kjente tokenformer, PEM, Bearer, `NAVN=verdi`, URL med passord ...), og (2) form: et ord med bokstaver
- * OG siffer og hoy entropi (tilfeldig token), en lang hex-streng, eller et veldig langt ord. Ikke en garanti (et kort tilfeldig ord kan passere), men ingen kjent kategori slipper gjennom, og moensterne i
- * kolonnene (kort ord, ingen tegn som `=`/`:`) er det egentlige forsvaret.
+ * OG siffer og hoy entropi (tilfeldig token), en lang hex-streng, en sammenhengende bokstav-/sifferrad paa 32 tegn eller mer (med eller uten siffer), eller et veldig langt ord. Ikke en garanti (et kort
+ * tilfeldig ord, eller en passfrase av korte ord, kan passere), men ingen kjent kategori slipper gjennom, og moensterne i kolonnene (kort ord, ingen tegn som `=`/`:`, begrenset total lengde) er det egentlige
+ * forsvaret: kapasiteten er begrenset, ikke null (fiks-runde 1, A-F2).
  */
 export function looksLikeSecretValue(text: string): boolean {
   if (scanForSecrets(text).findings.length > 0) return true;
   for (const word of text.split(/\s+/)) {
+    // En ubrutt rad paa 32+ bokstaver/siffer er aldri et beskrivende ord eller navn (rader i navn og slugs brytes av `_`, `-`, `.`), heller ikke uten siffer.
+    if ((word.match(/[A-Za-z0-9]+/g) ?? []).some((run) => run.length >= 32)) return true;
     const core = word.replace(/[^A-Za-z0-9]/g, "");
     // Et langt ord med SIFFER er en token (tilfeldig base64/hex har nesten alltid siffer); en lang slug av rene bokstaver er et beskrivende navn (`prod.cloudflare-dns-api-token-for-production-zones`).
     if (core.length >= 32 && /[0-9]/.test(core)) return true;
@@ -121,7 +124,7 @@ export function validateRegistration(input: unknown, options: { now?: Date } = {
   const storage = pick(raw["storage"], PLATFORM_STORAGES);
   if (storage === undefined) problems.push({ field: "storage", code: "invalid_enum" });
 
-  const path = optionalText(problems, "vault_path", raw["vault_path"], VAULT_PATH_RE, []);
+  const path = optionalText(problems, "vault_path", raw["vault_path"], VAULT_PATH_RE, [ID_LONG_RUN_RE]);
   const key = optionalText(problems, "vault_key", raw["vault_key"], VAULT_KEY_RE, [IDENT_LONG_RUN_RE]);
   if (storage !== undefined) {
     const vault = storage === "platform_vault";
@@ -182,24 +185,37 @@ export function validateRegistration(input: unknown, options: { now?: Date } = {
   };
 }
 
-/** `allowed_services`: 1-12 navn, hvert med tjenestemoenster, aldri en tenant-runtime-tjeneste; dedupet og sortert (deterministisk, idempotent sammenligning). */
+/**
+ * `allowed_services`: 1-12 navn fra det LUKKEDE vokabularet `PLATFORM_SERVICES` (fiks-runde 1, A-F2: erstatter denylisten, som slapp gjennom alt unntatt tolv navn); dedupet og sortert (deterministisk, idempotent
+ * sammenligning). En tenant-runtime-tjeneste gir den egne koden `tenant_runtime_service`, alle andre ukjente navn `unknown_service`; ingen kode gjengir navnet.
+ */
 export function validateServices(problems: ValidationProblem[], raw: unknown): string[] | undefined {
   const field = "allowed_services";
-  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 12 || raw.some((s) => typeof s !== "string" || !SERVICE_RE.test(s))) {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 12 || raw.some((s) => typeof s !== "string")) {
     problems.push({ field, code: "invalid" });
     return undefined;
   }
   const list = [...new Set(raw as string[])].sort();
-  const joined = list.join("|");
-  if (!ALLOWED_SERVICES_JOINED_RE.test(joined)) {
-    problems.push({ field, code: "invalid" });
-    return undefined;
-  }
-  if (TENANT_RUNTIME_SERVICE_RE.test(joined)) {
+  if (list.some((s) => TENANT_RUNTIME_SERVICE_RE.test(s))) {
     problems.push({ field, code: "tenant_runtime_service" });
     return undefined;
   }
+  if (list.some((s) => !(PLATFORM_SERVICES as readonly string[]).includes(s))) {
+    problems.push({ field, code: "unknown_service" });
+    return undefined;
+  }
   return list;
+}
+
+/** Tjenestenavn i en revisjonsrad (`used`/`use_denied`): tjenestemoenster + radtak (en nektet bruk kan komme fra en tjeneste utenfor vokabularet, f.eks. en tenant-tjeneste, og SKAL kunne revideres). */
+export function isAuditableServiceName(service: unknown): service is string {
+  return typeof service === "string" && SERVICE_RE.test(service) && !ID_LONG_RUN_RE.test(service) && !looksLikeSecretValue(service);
+}
+
+/** Id-lignende felt (aktoer-id, kilde, task-id, session-id): moenster, radtak, og verdi-skanning (en kanonisk UUID er en identifikator og unntatt). */
+function idLike(raw: unknown, positive: RegExp): string | undefined {
+  if (typeof raw !== "string" || !positive.test(raw) || ID_LONG_RUN_RE.test(raw)) return undefined;
+  return UUID_RE.test(raw) || !looksLikeSecretValue(raw) ? raw : undefined;
 }
 
 export type ActorResult = { ok: true; value: PlatformActor } | { ok: false; problems: ValidationProblem[] };
@@ -211,14 +227,15 @@ export function validateActor(input: unknown): ActorResult {
   const problems: ValidationProblem[] = [];
   const kind = pick(raw["kind"], ["person", "system", "service"] as const);
   if (kind === undefined) problems.push({ field: "actor.kind", code: "invalid_enum" });
-  const id = typeof raw["id"] === "string" && ACTOR_ID_RE.test(raw["id"]) ? raw["id"] : undefined;
+  const id = idLike(raw["id"], ACTOR_ID_RE);
   if (id === undefined) problems.push({ field: "actor.id", code: "invalid_pattern" });
-  const source = typeof raw["source"] === "string" && SOURCE_RE.test(raw["source"]) ? raw["source"] : undefined;
+  const source = idLike(raw["source"], SOURCE_RE);
   if (source === undefined) problems.push({ field: "actor.source", code: "invalid_pattern" });
   const correlation = (field: "task_id" | "session_id"): string | null => {
     const v = raw[field];
     if (v === undefined || v === null) return null;
-    if (typeof v === "string" && CORRELATION_ID_RE.test(v)) return v;
+    const ok = idLike(v, CORRELATION_ID_RE);
+    if (ok !== undefined) return ok;
     problems.push({ field: `actor.${field}`, code: "invalid_pattern" });
     return null;
   };

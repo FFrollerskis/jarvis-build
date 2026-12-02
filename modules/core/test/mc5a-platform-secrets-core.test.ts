@@ -2,20 +2,31 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
-  ALLOWED_SERVICES_JOINED_SOURCE,
+  ACTOR_ID_RE,
+  CORRELATION_ID_RE,
   DISPLAY_NAME_SOURCE,
   EVENT_ROTATION_REASONS,
+  ID_LONG_RUN_SOURCE,
+  IDENT_LONG_RUN_SOURCE,
+  LONG_WORD_SOURCE,
   PLAN_MAX_AGE_DAYS,
   PLATFORM_ACTOR_SOURCE,
+  PLATFORM_ID_LONG_RUN_SOURCE,
   PLATFORM_ID_SOURCE,
+  PLATFORM_SERVICES,
   PURPOSE_SOURCE,
+  REASON_CODE_RE,
+  SERVICE_SOURCE,
+  SOURCE_RE,
+  TENANT_RUNTIME_SERVICES,
+  UUID_RE,
   VAULT_KEY_SOURCE,
-  TENANT_RUNTIME_SERVICE_SOURCE,
   VAULT_PATH_SOURCE,
   assessRotation,
   buildStaleReport,
   effectiveMaxAgeDays,
   eventRequiresRotation,
+  isAuditableServiceName,
   isRotationDue,
   listStaleEntries,
   looksLikeSecretValue,
@@ -114,8 +125,16 @@ describe("validateRegistration: avvisning (feil rapporteres som felt:kode, ALDRI
     }
     expect(fields(validateRegistration({ ...valid, allowed_services: [] }))).toEqual(["allowed_services:invalid"]);
     expect(fields(validateRegistration({ ...valid, allowed_services: Array.from({ length: 13 }, (_, i) => `svc-${i}`) }))).toEqual(["allowed_services:invalid"]);
-    expect(fields(validateRegistration({ ...valid, allowed_services: ["Bad Name"] }))).toEqual(["allowed_services:invalid"]);
-    expect(fields(validateRegistration({ ...valid, allowed_services: ["xx|api"] }))).toEqual(["allowed_services:invalid"]);
+    // LUKKET vokabular (A-F2): alt utenfor PLATFORM_SERVICES avvises med en egen kode, aldri gjengitt (ogsaa en hex-40 og et 41-tegns navn)
+    for (const unknown of ["Bad Name", "xx|api", "svc-hemmelig", "abcdef0123456789abcdef0123456789abcdef01", "x".repeat(41), "ab", "PLATFORM-PLANE"]) {
+      const r = validateRegistration({ ...valid, allowed_services: ["platform-plane", unknown] });
+      expect(fields(r), unknown).toEqual(["allowed_services:unknown_service"]);
+      expect(JSON.stringify(r), unknown).not.toContain(unknown);
+    }
+    expect(fields(validateRegistration({ ...valid, allowed_services: [42 as unknown as string] }))).toEqual(["allowed_services:invalid"]);
+    const all = validateRegistration({ ...valid, allowed_services: [...PLATFORM_SERVICES].reverse() });
+    expect(all.ok && all.value.allowed_services).toEqual([...PLATFORM_SERVICES].sort());
+    expect(PLATFORM_SERVICES.every((s) => !(TENANT_RUNTIME_SERVICES as readonly string[]).includes(s))).toBe(true);
   });
 
   it("mangler/feil type: required, aldri en kastet unntak; ikke-objekt avvises", () => {
@@ -149,6 +168,16 @@ describe("validateRegistration: avvisning (feil rapporteres som felt:kode, ALDRI
     expect(fields(validateRegistration({ ...valid, platform_secret_id: `prod.${rnd.toLowerCase()}x` }))).toEqual(["platform_secret_id:invalid_pattern"]); // 21 tegn uten skille
     expect(validateRegistration({ ...valid, vault_key: "A".repeat(16) }).ok).toBe(true);
     expect(fields(validateRegistration({ ...valid, vault_key: "A".repeat(17) }))).toEqual(["vault_key:invalid_pattern"]);
+    // total lengde maks 64 (A-F2: 101 tegn gav 96 tegn fri kapasitet i rader paa 16): 64 er lov, 65 avvises - ogsaa for legacy_ref
+    const key = (n: number): string => Array.from({ length: Math.ceil((n + 1) / 17) }, (_, i) => String.fromCharCode(71 + i).repeat(16)).join("_").slice(0, n).replace(/_$/, "Z");
+    expect(validateRegistration({ ...valid, vault_key: key(64), legacy_ref: key(64) }).ok).toBe(true);
+    expect(fields(validateRegistration({ ...valid, vault_key: key(65) }))).toEqual(["vault_key:invalid_pattern"]);
+    expect(fields(validateRegistration({ ...valid, legacy_ref: key(65) }))).toEqual(["legacy_ref:invalid_pattern"]);
+    // vault_path: ingen sammenhengende rad paa 25+ tegn (A-F2); 24 og rader brutt av bindestrek er lov
+    expect(fields(validateRegistration({ ...valid, vault_path: `/${"a".repeat(25)}` }))).toEqual(["vault_path:invalid_pattern"]);
+    expect(fields(validateRegistration({ ...valid, vault_path: `/dns/${"Zk3q9".repeat(6)}` }))).toEqual(["vault_path:invalid_pattern"]);
+    expect(validateRegistration({ ...valid, vault_path: `/${"g".repeat(24)}` }).ok).toBe(true);
+    expect(validateRegistration({ ...valid, vault_path: `/${"ab-".repeat(20)}x` }).ok).toBe(true);
   });
 
   it("etikettene: nordiske bokstaver og tillatt tegnsett virker; = : @ # ' \" < > og linjeskift avvises; lengdegrensene er 80/160; ord over 24 tegn avvises", () => {
@@ -187,7 +216,11 @@ describe("looksLikeSecretValue", () => {
     expect(looksLikeSecretValue(`${word(35)}9`), "36 tegn + ett siffer").toBe(true);
     expect(looksLikeSecretValue(`${word(31)}9`), "32 tegn (grensen) + ett siffer").toBe(true);
     expect(looksLikeSecretValue(`${word(30)}9`), "31 tegn + ett siffer").toBe(false);
-    expect(looksLikeSecretValue(word(45)), "45 tegn uten siffer er et beskrivende ord").toBe(false);
+    // en ubrutt rad paa 32+ tegn er en token ogsaa uten siffer (A-F2, sifferuavhengig); 31 ubrutte bokstaver og lange slugs brutt av bindestrek er beskrivende navn
+    expect(looksLikeSecretValue(word(45)), "45 ubrutte bokstaver").toBe(true);
+    expect(looksLikeSecretValue(word(32)), "32 ubrutte bokstaver (grensen)").toBe(true);
+    expect(looksLikeSecretValue(word(31)), "31 ubrutte bokstaver").toBe(false);
+    expect(looksLikeSecretValue(Array.from({ length: 8 }, () => "zebra").join("-") + "-" + Array.from({ length: 8 }, () => "zebra").join("-")), "lang slug brutt av bindestrek").toBe(false);
     // rene hex-tegn uten siffer (en repeterende, lav-entropi streng): kun hex-regelen
     const hex = (n: number): string => "abc".repeat(Math.ceil(n / 3)).slice(0, n);
     expect(looksLikeSecretValue(hex(30)), "30 hex-tegn").toBe(true);
@@ -215,11 +248,43 @@ describe("validateActor: alt merket med aktoer (regel 4)", () => {
   it("monsterne er identiske med SQL-CHECKene i migrasjon 172/173 (ingen drift mellom kode og skjema)", () => {
     const sql172 = readFileSync(fileURLToPath(new URL("../src/db/migrations/172_platform_secret_registry.sql", import.meta.url)), "utf8");
     const sql173 = readFileSync(fileURLToPath(new URL("../src/db/migrations/173_platform_secret_audit.sql", import.meta.url)), "utf8");
-    for (const [name, source] of Object.entries({ PLATFORM_ID_SOURCE, DISPLAY_NAME_SOURCE, PURPOSE_SOURCE, VAULT_PATH_SOURCE, VAULT_KEY_SOURCE, ALLOWED_SERVICES_JOINED_SOURCE, TENANT_RUNTIME_SERVICE_SOURCE, PLATFORM_ACTOR_SOURCE })) {
+    for (const [name, source] of Object.entries({ PLATFORM_ID_SOURCE, DISPLAY_NAME_SOURCE, PURPOSE_SOURCE, VAULT_PATH_SOURCE, VAULT_KEY_SOURCE, PLATFORM_ACTOR_SOURCE, ID_LONG_RUN_SOURCE, IDENT_LONG_RUN_SOURCE, PLATFORM_ID_LONG_RUN_SOURCE, LONG_WORD_SOURCE })) {
       expect(source.length, name).toBeGreaterThan(8);
       expect(sql172.includes(`'${source}'`), `${name} staar ordrett i 172`).toBe(true);
     }
     expect(sql173.includes(`'${PLATFORM_ID_SOURCE}'`)).toBe(true);
+    // revisjonskolonnene (173): samme moenstre som kodens, inkl. radtaket
+    for (const [name, source] of Object.entries({ ACTOR_ID: ACTOR_ID_RE.source, SOURCE: SOURCE_RE.source, CORRELATION_ID: CORRELATION_ID_RE.source, REASON_CODE: REASON_CODE_RE.source, SERVICE: SERVICE_SOURCE })) {
+      expect(sql173.includes(`'${source}'`), `${name} staar ordrett i 173`).toBe(true);
+    }
+    expect(sql173.includes(`'${ID_LONG_RUN_SOURCE}'`)).toBe(true);
+    // det lukkede tjenestevokabularet staar ordrett (i samme rekkefoelge) i begge CHECKene
+    const quoted = PLATFORM_SERVICES.map((s) => `'${s}'`).join(", ");
+    expect(sql172.includes(`allowed_services <@ ARRAY[${quoted}]::text[]`), "allowed_services-vokabularet").toBe(true);
+    expect(sql172.includes(`last_used_by_service IN (${quoted})`), "last_used_by_service-vokabularet").toBe(true);
+    // ingen denylist igjen (det lukkede vokabularet erstatter den), og ingen tenant-tjeneste staar i vokabularet
+    for (const tenant of TENANT_RUNTIME_SERVICES) expect(PLATFORM_SERVICES as readonly string[], tenant).not.toContain(tenant);
+    expect(sql172.includes("tenant-runtime|")).toBe(false);
+  });
+
+  it("aktoerfeltene (A-F2): radtak og verdi-skanning paa aktoer-id, kilde, task-id, session-id og reviewer; en kanonisk UUID er unntatt; tjenestenavn i revisjon har moenster + radtak + skanning", () => {
+    const base = { kind: "person", id: "p-owner", source: "owner_cli" };
+    const hex40 = "9f86d081884c7d659a2f".concat("eaa0c55ad015a3bf4f1b");
+    const jwtPart = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0"].join(".");
+    for (const [field, value] of [["id", hex40], ["id", "a".repeat(25)], ["id", jwtPart], ["source", "a".repeat(25)], ["task_id", hex40], ["task_id", "t".repeat(25)], ["session_id", jwtPart], ["session_id", `${"b9".repeat(13)}`]] as const) {
+      const r = validateActor({ ...base, [field]: value });
+      expect(r.ok, `${field}`).toBe(false);
+      expect(JSON.stringify(r), `${field}: aldri verdien`).not.toContain(value);
+    }
+    // en UUID (med bindestreker) er en identifikator, ogsaa selv om den bestaar av hex; grensen er 24 sammenhengende tegn
+    const uuid = "123e4567-e89b-12d3-a456-426614174000";
+    expect(validateActor({ ...base, id: uuid, task_id: uuid, session_id: uuid }).ok).toBe(true);
+    expect(validateActor({ ...base, id: "g".repeat(24) }).ok).toBe(true);
+    expect(validateActor({ kind: "person", id: uuid.replace(/-/g, ""), source: "owner_cli" }).ok, "kompakt hex-32 er ikke en UUID-form").toBe(false);
+    expect(UUID_RE.test(uuid)).toBe(true);
+    // tjenestenavn i revisjon: mellom 2 og 41 tegn, radtak 24, ikke verdi-lignende
+    for (const ok of ["platform-plane", "api", "tenant-runtime", "g".repeat(24)]) expect(isAuditableServiceName(ok), ok).toBe(true);
+    for (const bad of ["a", "API", "x".repeat(25), hex40, "a b", "", 42, null, undefined]) expect(isAuditableServiceName(bad), String(bad)).toBe(false);
   });
 });
 

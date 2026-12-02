@@ -1,9 +1,8 @@
-import { SERVICE_RE } from "./patterns.ts";
 import type { PlatformSecretLocator, PlatformSecretProvider, PlatformVaultFailure } from "./provider-port.ts";
 import { reconcileRegistryWithVault, type ReconcileReport, type VaultInventoryItem, type VaultPresence } from "./reconcile.ts";
 import { PlatformRegistryError, type PlatformActorInput, type PlatformDenialReason, type PlatformSecretRegistry } from "./registry.ts";
 import type { PlatformEnvironment, PlatformSecretEntry } from "./types.ts";
-import { validateActor } from "./validate.ts";
+import { isAuditableServiceName, validateActor } from "./validate.ts";
 
 /**
  * WP-MC5a (K4/VT2/RT3): fasaden som binder REGISTERET (policy: hvem som har lov, hvilket miljoe, hvilken status) til PROVIDEREN (verdien). Den ENESTE veien en plattform-hemmelighet leveres paa:
@@ -77,7 +76,7 @@ export class PlatformVault {
 
   async resolve(id: string, caller: PlatformCaller): Promise<PlatformResolveResult> {
     const service = typeof caller?.service === "string" ? caller.service : "";
-    if (!SERVICE_RE.test(service)) return { status: "denied", reason: "invalid_service", audited: false };
+    if (!isAuditableServiceName(service)) return { status: "denied", reason: "invalid_service", audited: false };
     if (!validateActor(caller.actor).ok) return { status: "denied", reason: "invalid_actor", audited: false };
     let entry: PlatformSecretEntry | null;
     try {

@@ -15,13 +15,20 @@ export const PURPOSE_SOURCE = `^[${LETTERS}][${LETTERS} .,()/_+-]{0,158}[${LETTE
 /** Negativt moenster for etikettene: ingen «ord» (tegn uten mellomrom) over 24 tegn. */
 export const LONG_WORD_SOURCE = "[^ ]{25,}";
 export const VAULT_PATH_SOURCE = "^/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*)?$";
-export const VAULT_KEY_SOURCE = "^[A-Z][A-Z0-9_]{2,100}$";
+/** Navn (miljoevariabel-/noekkelnavn): maks 64 tegn totalt (fiks-runde 1, A-F2: 101 tegn gav 96 tegn fri kapasitet i segmenter paa 16). */
+export const VAULT_KEY_SOURCE = "^[A-Z][A-Z0-9_]{2,63}$";
 /** Negativt moenster for noekkel-/referansenavn: ingen segment (mellom `_`) over 16 tegn. */
 export const IDENT_LONG_RUN_SOURCE = "[A-Z0-9]{17,}";
+/**
+ * Negativt moenster for identifikatorer uten ordstruktur (vault-stisegmenter, aktoer-id, kilde, task-/session-id, tjenestenavn, `created_by`/`updated_by`): ingen sammenhengende bokstav-/sifferrad over 24 tegn
+ * (fiks-runde 1, A-F2). En UUID med bindestreker (rader paa maks 12) og vanlige korte id-er passerer; en kompakt hex-64, en JWT-del eller en lang bokstavrad gjoer ikke.
+ */
+export const ID_LONG_RUN_SOURCE = "[A-Za-z0-9]{25,}";
 export const SERVICE_SOURCE = "^[a-z][a-z0-9-]{1,40}$";
-export const ALLOWED_SERVICES_JOINED_SOURCE = "^[a-z][a-z0-9-]{1,40}(\\|[a-z][a-z0-9-]{1,40})*$";
-export const TENANT_RUNTIME_SERVICE_SOURCE = `(^|\\|)(${TENANT_RUNTIME_SERVICES.join("|")})(\\||$)`;
+export const TENANT_RUNTIME_SERVICE_SOURCE = `^(${TENANT_RUNTIME_SERVICES.join("|")})$`;
 export const PLATFORM_ACTOR_SOURCE = "^(person|system|service):[A-Za-z0-9_.-]{1,80}$";
+/** En kanonisk UUID er en identifikator, ikke en hemmelighet: unntatt verdi-skanningen i id-lignende felt (aktoer-id, task-id, session-id). */
+export const UUID_SOURCE = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
 
 export const PLATFORM_ID_RE = new RegExp(PLATFORM_ID_SOURCE);
 export const PLATFORM_ID_LONG_RUN_RE = new RegExp(PLATFORM_ID_LONG_RUN_SOURCE);
@@ -31,10 +38,11 @@ export const LONG_WORD_RE = new RegExp(LONG_WORD_SOURCE);
 export const VAULT_PATH_RE = new RegExp(VAULT_PATH_SOURCE);
 export const VAULT_KEY_RE = new RegExp(VAULT_KEY_SOURCE);
 export const IDENT_LONG_RUN_RE = new RegExp(IDENT_LONG_RUN_SOURCE);
+export const ID_LONG_RUN_RE = new RegExp(ID_LONG_RUN_SOURCE);
 export const SERVICE_RE = new RegExp(SERVICE_SOURCE);
-export const ALLOWED_SERVICES_JOINED_RE = new RegExp(ALLOWED_SERVICES_JOINED_SOURCE);
 export const TENANT_RUNTIME_SERVICE_RE = new RegExp(TENANT_RUNTIME_SERVICE_SOURCE);
 export const PLATFORM_ACTOR_RE = new RegExp(PLATFORM_ACTOR_SOURCE);
+export const UUID_RE = new RegExp(UUID_SOURCE);
 
 /** Revisjonskolonnene (173). */
 export const ACTOR_ID_RE = /^[A-Za-z0-9_.-]{1,80}$/;

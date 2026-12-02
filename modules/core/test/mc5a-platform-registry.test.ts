@@ -9,7 +9,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { ensurePlatformRole } from "../src/services/platform-role.ts";
 import {
   PLATFORM_AUDIT_EVENTS, PLATFORM_AUDIT_FIELDS, PLATFORM_BREAK_GLASS_POLICIES, PLATFORM_CATEGORIES, PLATFORM_ENVIRONMENTS, PLATFORM_OWNER_ROLES, PLATFORM_RISK_CLASSES, PLATFORM_ROTATION_POLICIES,
-  PLATFORM_DENIAL_REASONS, PLATFORM_ROTATION_REASONS, PLATFORM_STATUSES, PLATFORM_STORAGES, PlatformRegistryError, PlatformSecretRegistry, REASON_CODE_RE, validateRegistration, type PlatformSecretEntry
+  PLATFORM_DENIAL_REASONS, PLATFORM_ROTATION_REASONS, PLATFORM_SERVICES, PLATFORM_STATUSES, PLATFORM_STORAGES, PlatformRegistryError, PlatformSecretRegistry, REASON_CODE_RE, validateRegistration, type PlatformSecretEntry
 } from "../src/platform-secrets/index.ts";
 
 /**
@@ -490,6 +490,8 @@ describe("drift-vakter: kode-vokabularer og monstre mot skjemaet", () => {
     expect(await reg("platform_secret_registry_break_glass_ck")).toEqual([...PLATFORM_BREAK_GLASS_POLICIES].sort());
     expect(await reg("platform_secret_registry_status_ck")).toEqual([...PLATFORM_STATUSES].sort());
     expect(await reg("platform_secret_registry_due_reason_enum_ck")).toEqual([...PLATFORM_ROTATION_REASONS].sort());
+    expect(await reg("platform_secret_registry_services_ck")).toEqual([...PLATFORM_SERVICES].sort());
+    expect(await reg("platform_secret_registry_last_used_by_ck")).toEqual([...PLATFORM_SERVICES].sort());
     const aud = (c: string) => enumOf("platform_secret_audit", c);
     expect(await aud("platform_secret_audit_event_type_ck")).toEqual([...PLATFORM_AUDIT_EVENTS].sort());
     expect(await aud("platform_secret_audit_changed_fields_ck")).toEqual([...PLATFORM_AUDIT_FIELDS].sort());
@@ -512,8 +514,13 @@ describe("drift-vakter: kode-vokabularer og monstre mot skjemaet", () => {
       [{ vault_path: "/" }, true, true], [{ vault_path: "/a/b-c/d_e.f" }, true, true], [{ vault_path: "/a/.b" }, false, false], [{ vault_path: "/a//b" }, false, false], [{ vault_path: "//" }, false, false],
       [{ vault_key: "ABC" }, true, true], [{ vault_key: "AB" }, false, false], [{ vault_key: "B".repeat(16) }, true, true], [{ vault_key: "B".repeat(17) }, false, false], [{ vault_key: "A_1_" + "9".repeat(17) }, false, false],
       [{ legacy_ref: "JARVIS_X_Y" }, true, true], [{ legacy_ref: "jarvis_x" }, false, false],
-      [{ allowed_services: ["ab"] }, true, true], [{ allowed_services: ["a"] }, false, false], [{ allowed_services: ["a-b-c", "d-e"] }, true, true], [{ allowed_services: ["voice-gateway"] }, false, false],
-      [{ allowed_services: ["platform-plane", "tenant-runtime"] }, false, false], [{ allowed_services: ["x".repeat(42)] }, false, false], [{ allowed_services: ["x".repeat(41)] }, true, true],
+      // LUKKET tjenestevokabular (A-F2): kun PLATFORM_SERVICES er lov i begge lag; alt annet (ogsaa velformede navn) avvises i begge
+      [{ allowed_services: ["migrate"] }, true, true], [{ allowed_services: [...PLATFORM_SERVICES] }, true, true], [{ allowed_services: ["ab"] }, false, false], [{ allowed_services: ["a"] }, false, false],
+      [{ allowed_services: ["a-b-c", "d-e"] }, false, false], [{ allowed_services: ["voice-gateway"] }, false, false], [{ allowed_services: ["platform-plane", "tenant-runtime"] }, false, false],
+      [{ allowed_services: ["x".repeat(42)] }, false, false], [{ allowed_services: ["x".repeat(41)] }, false, false],
+      // radtak og navnelengde (A-F2)
+      [{ vault_path: `/${"g".repeat(25)}` }, false, false], [{ vault_path: `/${"g".repeat(24)}` }, true, true], [{ vault_path: `/${"a-".repeat(32)}b` }, false, false],
+      [{ vault_key: `${"G".repeat(16)}_${"H".repeat(16)}_${"I".repeat(16)}_${"J".repeat(13)}` }, true, true], [{ vault_key: `${"G".repeat(16)}_${"H".repeat(16)}_${"I".repeat(16)}_${"J".repeat(14)}` }, false, false],
       [{ platform_secret_id: "prod.ab" }, true, true], [{ platform_secret_id: "prod.a" }, false, false], [{ platform_secret_id: `prod.${"a".repeat(21)}` }, false, false], [{ platform_secret_id: `prod.${"a".repeat(20)}` }, true, true],
       [{ platform_secret_id: `prod.${"a".repeat(10)}-${"b".repeat(10)}-${"c".repeat(10)}` }, true, true],
       // kun TS strengere (skanner/entropi): disse er SQL-gyldige mønstre men verdi-lignende

@@ -50,7 +50,15 @@ export const PLATFORM_AUDIT_FIELDS = [
 ] as const;
 export type PlatformAuditField = (typeof PLATFORM_AUDIT_FIELDS)[number];
 
-/** Tjenester en plattform-hemmelighet ALDRI kan tillates for (D-MC-33: aldri naabar for normal tenant agent runtime). Speiles av CHECK `platform_secret_registry_services_ck`. */
+/**
+ * LUKKET tjenestevokabular (fiks-runde 1, A-F2): `allowed_services` og `last_used_by_service` kan KUN inneholde disse navnene. Speiles ordrett av CHECK `platform_secret_registry_services_ck` og
+ * `platform_secret_registry_last_used_by_ck` (en test sammenligner mot katalogen). Et nytt navn krever en ny migrasjon (bevisst: en tjeneste faar ikke tilgang til plattformhemmeligheter ved en skrivefeil).
+ * Ingen tenant-runtime-tjeneste er med (D-MC-33: plattformens hemmeligheter er aldri naabare for normal tenant agent runtime).
+ */
+export const PLATFORM_SERVICES = ["platform-plane", "migrate", "deploy-pipeline", "infisical", "postgres", "langfuse"] as const;
+export type PlatformService = (typeof PLATFORM_SERVICES)[number];
+
+/** Tenant-runtime-tjenester: gir en egen, tydelig feilkode (`tenant_runtime_service`) i stedet for den generelle `unknown_service` (de er allerede utelukket av det lukkede vokabularet over). */
 export const TENANT_RUNTIME_SERVICES = [
   "api", "worker", "voice", "voice-gateway", "browser", "browser-gateway", "tenant-worker", "tenant-runtime", "jarvis-app", "jarvis-api", "jarvis-worker", "jarvis-runtime"
 ] as const;
