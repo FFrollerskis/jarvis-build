@@ -178,8 +178,10 @@ async function main(): Promise<void> {
   for (const tool of firstWaveTools({ finance: new FinanceTransport(finance, fikenCredentialsProvider) })) toolGateway.register(tool);
   const identity = ownerIdentityFor(TENANT_A);
 
+  // WP-HARD1 (DA-2): hvert kall bærer en unik gateway-nøkkel (en `required`-handling avvises uten nøkkel under `JARVIS_TOOL_REQUEST_DIGEST=enforce`; klasse A ignorerer nøkkelen).
+  let gatewayCallSeq = 0;
   async function financeAction(action: string, parameters: Record<string, unknown>) {
-    return toolGateway.execute({ identity, tool_id: "finance", action, parameters: parameters as never });
+    return toolGateway.execute({ identity, tool_id: "finance", action, parameters: parameters as never, idempotency_key: `fiken-live-${runId}-${++gatewayCallSeq}` });
   }
 
   // ===== JARVIS_CANONICAL Payment/Spend Intent-domenet (D-107) - bevises HELT UAVHENGIG av Fiken =====

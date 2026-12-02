@@ -100,15 +100,33 @@ const resumeAtValueQuote = (openLen: number) => (m: RegExpExecArray): number => 
  */
 const GIT_CONTEXT = /(?:^|[^A-Za-z])(?:commit|cache|etag|checksum|digest)[ \t_-]{0,3}$/i;
 const PLAIN_KEY_WORD = /^keys?\b/;
-function blobSkip(m: RegExpExecArray): boolean {
-  const value = m[1] as string;
-  if (startsWithMarker(value) || UUID.test(value)) return true;
-  if ((value.length === 40 || value.length === 64) && /^[0-9A-Fa-f]+$/.test(value) && PLAIN_KEY_WORD.test(m[0]) && GIT_CONTEXT.test(m.input.slice(Math.max(0, m.index - 16), m.index))) return true;
+/** Verdiformen (felles for `secret_blob` og langnavn-regelen): hex må ha både sifre og A-F, base64 må være blandet bruk (sifre + små + store) uten for mange `/`/`-`/`_` og med minst 8 ulike tegn. `true` = ikke en hemmelighet. */
+function blobShapeSkip(value: string): boolean {
   if (/^[0-9A-Fa-f]+$/.test(value)) return !(/\d/.test(value) && /[A-Fa-f]/.test(value));
   if (!(/\d/.test(value) && /[a-z]/.test(value) && /[A-Z]/.test(value))) return true;
   const slashes = (value.match(/\//g) ?? []).length;
   const dashes = (value.match(/[-_]/g) ?? []).length;
   return slashes > value.length / 12 || dashes > value.length / 8 || new Set(value).size < 8;
+}
+function blobSkip(m: RegExpExecArray): boolean {
+  const value = m[1] as string;
+  if (startsWithMarker(value) || UUID.test(value)) return true;
+  if ((value.length === 40 || value.length === 64) && /^[0-9A-Fa-f]+$/.test(value) && PLAIN_KEY_WORD.test(m[0]) && GIT_CONTEXT.test(m.input.slice(Math.max(0, m.index - 16), m.index))) return true;
+  return blobShapeSkip(value);
+}
+/**
+ * WP-HARD1 (SEC2b, N12): skip for langnavn-regelen (`m[1]` = navn + forbindelse, `m[2]` = verdien). Samme verdiform som `secret_blob`; en 40-/64-sifret heksverdi under et navn som ENDER på `commit|cache|etag|checksum|digest` + `key`
+ * (`docker_build_layer_cache_key: <digest>`) er en sjekksum/git-SHA, ikke en hemmelighet (parallell til GIT_CONTEXT for det korte navnet). Forankret på navnets SLUTT (forbindelsen strippes først): et navn som bare INNEHOLDER `cache-key`
+ * (`cache-key-encryption-signing-key: <hex>`) er fortsatt en hemmelighet og hoppes IKKE over (review B, L2).
+ */
+const LONG_NAME_GIT_CONTEXT = /(?:^|[_.-])(?:commit|cache|etag|checksum|digest)[_.-]keys?$/i;
+/** Fjerner forbindelsen (`:`/`=`/`=>`/`is`/`er`), blanke og anførselstegn bak navnet, slik at skip-regelen forankres på SLUTTEN av selve navnet. */
+const LONG_NAME_TAIL = /[ \t]*(?:(?:is|er|=>|[:=])[ \t]*)?["'`]?$/i;
+function longNameBlobSkip(m: RegExpExecArray): boolean {
+  const value = m[2] as string;
+  if (startsWithMarker(value) || UUID.test(value)) return true;
+  if ((value.length === 40 || value.length === 64) && /^[0-9A-Fa-f]+$/.test(value) && LONG_NAME_GIT_CONTEXT.test((m[1] as string).replace(LONG_NAME_TAIL, ""))) return true;
+  return blobShapeSkip(value);
 }
 
 /** Tilfeldig kropp: både sifre, små og store bokstaver (base62). En vanlig identifikator/et ord har det aldri. */
@@ -202,7 +220,12 @@ const PATTERNS: ReadonlyArray<PatternDef> = [
   // N1 (fiks-runde 2): `(?<![A-Za-z0-9+/_-]{24})` foran nøkkelordet = «ikke inne i en lang løper av blob-tegnklassen». Uten den kan `key` STARTE hvor som helst i `key-key-key-…===`: blob-delen `{32,}` leser hele resten av løperen, den avsluttende
   // `(?!…)` feiler (tredje `=`), og hver start baktracker O(N): kvadratisk (40 KB 1,7 s, x4 per dobling; likt for token/secret/password/passord/hemmelighet/AGE-SECRET-KEY-1 med `-` og `/`). Nå gir en løper høyst noen få starter (nøkkelord
   // innenfor de første 24 tegnene). Avveining: et nøkkelord rett etter 24 eller flere tegn av klassen (`<24+ tegn>_secret <blob>`) gir ikke treff her (`NAVN=verdi`-reglene dekker `…_secret: <blob>` fortsatt, og `i`-flagget der gjør dem skiftuavhengige).
-  { kind: "secret_blob", re: /(?<![A-Za-z0-9+/_-]{24})(?:secret|key|token|password|passwd|passord|credential|hmac|salt|pepper|signature|seed|nøkkel|nøkl(?:er|ene)|hemmelighet)(?:s|en|et|er|ene)?\b(?:[ \t]{1,3}(?:min|mi|mitt|di|ditt|din|vår|my|our))?[ \t]{0,8}(?:(?:is|er|=>|[:=-])[ \t]{0,8})?["'`]?([0-9A-Fa-f]{32,}|[A-Za-z0-9+/_-]{32,}={0,2})(?![A-Za-z0-9+/_=-])/gid, group: 1, skip: blobSkip }
+  { kind: "secret_blob", re: /(?<![A-Za-z0-9+/_-]{24})(?:secret|key|token|password|passwd|passord|credential|hmac|salt|pepper|signature|seed|nøkkel|nøkl(?:er|ene)|hemmelighet)(?:s|en|et|er|ene)?\b(?:[ \t]{1,3}(?:min|mi|mitt|di|ditt|din|vår|my|our))?[ \t]{0,8}(?:(?:is|er|=>|[:=-])[ \t]{0,8})?["'`]?([0-9A-Fa-f]{32,}|[A-Za-z0-9+/_-]{32,}={0,2})(?![A-Za-z0-9+/_=-])/gid, group: 1, skip: blobSkip },
+  // WP-HARD1 (SEC2b, N12): komplement til lookbehind-en over. `secret_blob` hopper bevisst over et nøkkelord bak >= 24 tegn av løperklassen (N1-vernet mot kvadratisk tid), og tapte dermed lange konfig-navn som
+  // `database_encryption_master_key: <hex>`, `cloudflare_zone_signing_key = <base64>`, `…_hmac`/`…_salt`/`…_seed`/`…_pepper`. Denne regelen tar nøyaktig dem: NAVNET må starte der en løper starter (`(?<![A-Za-z0-9+/_.-])`: ÉN start pr løper, så
+  // `key-key-key-…===` gir ikke O(N) starter), er 24-127 tegn av løperklassen (`[A-Za-z0-9+/_.-]`, samme klasse som lookbehind-en, så også `secret/data/prod/master_key`) rett FØR nøkkelordet (dekker 24-127 av tegnene foran nøkkelordet; lookbehind-en over dekker 0-23, og over 127 er den pinnede grensen), og nøkkelordet må stå SIST i navnet rett før verdien
+  // (`:`/`=`/`=>`/`is`/`er` eller bare blank, som `secret_blob`). Prefikset er BEGRENSET (`{24,127}`): høyst ca. 100 baktrackingtrinn pr løper. Avveining (pinnet i `wphard1-sec2b-long-names.test.ts` (2)): et nøkkelord bak >= 128 tegn av løperklassen fanges IKKE av denne regelen, og heller ikke av `NAVN=verdi`-/nøkkelnavn-reglene (målt: `<130 tegn>_key: <hex>` lekker, også som JSON-nøkkel); kjente, praktisk talt ikke-forekommende navnelengder.
+  { kind: "secret_blob", re: /(?<![A-Za-z0-9+/_.-])([A-Za-z0-9+/_.-]{24,127}(?:secret|key|token|password|passwd|passord|credential|hmac|salt|pepper|signature|seed|nøkkel|nøkl(?:er|ene)|hemmelighet)(?:s|en|et|er|ene)?\b[ \t]{0,8}(?:(?:is|er|=>|[:=])[ \t]{0,8})?["'`]?)([0-9A-Fa-f]{32,}|[A-Za-z0-9+/_-]{32,}={0,2})(?![A-Za-z0-9+/_=-])/gid, group: 2, skip: longNameBlobSkip }
 ];
 
 /** Dedikert kortnummerpass (Luhn) - kjøres sist. Regelen er IKKE utvidet i WP-SEC2 (kun innsnevret: en UUID er aldri et kortnummer, se `insideUuid`). */

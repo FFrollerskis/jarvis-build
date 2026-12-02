@@ -269,7 +269,8 @@ async function main(): Promise<void> {
     for (const tool of firstWaveTools({ business: new BusinessTransport(service) })) toolGateway.register(tool);
     const identity = ownerIdentityFor(TENANT_A);
     const result = await toolGateway.execute({
-      identity, tool_id: "business", action: "create_contact",
+      // WP-HARD1 (DA-2): `create_contact` er `required`; et vertsskript uten nøkkel ville blitt avvist (`idempotency_key_required`) under `JARVIS_TOOL_REQUEST_DIGEST=enforce`.
+      identity, tool_id: "business", action: "create_contact", idempotency_key: `ua3-gw-contact-${runId}`,
       parameters: { tenant_id: TENANT_A, memory_space: "business", name: "Live ToolGateway-kontakt", email: "live-contact@example.invalid" }
     });
     results.ua3_toolgateway_wiring = result.ok ? "PASS" : "FAIL";

@@ -23,7 +23,9 @@ export function ledgerReconcileFlagOn(env: Record<string, string | undefined> = 
 }
 
 /** Tillegg til INSERT/re-arm som gir reservasjonens eget tidsstempel tilbake (tekstform, mikrosekund-presisjon). */
-export const RESERVED_AT_RETURNING = " RETURNING executed_at::text AS reserved_at";
+// WP-HARD1 (T1b N2): tokenet er ISO-8601 i UTC med mikrosekunder, formatert av `to_char` og dermed UAVHENGIG av sesjonens `DateStyle`/`TimeZone` (`executed_at::text` ga `Tue Dec 01 … IST` under `DateStyle='Postgres, MDY'`, som en annen tilkobling kunne tolke annerledes eller ikke i det hele tatt).
+// `YYYY-MM-DD"T"HH24:MI:SS.US"Z"` tolkes alltid som ISO av `::timestamptz`, og sammenligningen `executed_at = $n::timestamptz` er mikrosekund-presis.
+export const RESERVED_AT_RETURNING = " RETURNING to_char(executed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS reserved_at";
 
 /** Tillegg til UPDATE ... WHERE som binder en endring til reservasjonen (`$n` = tidsstempelet fra `RESERVED_AT_RETURNING`). */
 export function reservedAtGuard(paramIndex: number): string {

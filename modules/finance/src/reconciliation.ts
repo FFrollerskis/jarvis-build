@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { JsonValue, MemorySpace } from "@jarvis/contracts";
-import { clipRedacted } from "@jarvis/core";
+import { clipRedacted, clipUtf16Safe } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import { SUBMIT_INFLIGHT_LEASE_MS } from "./submit-guard.ts";
 
@@ -753,10 +753,11 @@ function renderAlert(tenantId: string, items: ReadonlyArray<{ draft: Reconciliat
   const sorted = [...items].sort((a, b) => SEVERITY_RANK[b.draft.severity] - SEVERITY_RANK[a.draft.severity]);
   const critical = sorted.filter((i) => i.draft.severity === "critical").length;
   const lines = sorted.slice(0, 10).map((i) => `- [${i.draft.severity === "critical" ? "KRITISK" : "advarsel"}${i.reopened ? ", gjenåpnet" : ""}] ${i.draft.summary}`);
-  return [
+  // WP-HARD1 (review A, L1): kuttet uten å dele et surrogatpar (en emoji over grense 3 800 ga et ensomt surrogat og `request_digest_invalid:lone_surrogate` i `enforce`).
+  return clipUtf16Safe([
     `Finansavstemming (${tenantId}): ${items.length} nye/gjenåpnede funn (${critical} kritiske)`,
     ...lines,
     ...(sorted.length > 10 ? [`- ...og ${sorted.length - 10} til`] : []),
     "Ingen automatisk korreksjon er gjort. Se finance.get_reconciliation_status."
-  ].join("\n").slice(0, 3800);
+  ].join("\n"), 3800);
 }
