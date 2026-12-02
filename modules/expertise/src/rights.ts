@@ -35,6 +35,9 @@ export const SourceRightsSchema = z
   });
 export type SourceRights = z.infer<typeof SourceRightsSchema>;
 
+/** `retention_days` er `null` (ubegrenset) eller et helt tall 1..36500 (som skjemaet); alt annet er ugyldig og behandles fail-closed (delta-review A-E1). */
+const validRetentionDays = (value: unknown): value is number | null => value === null || (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 36500);
+
 export const RIGHTS_PURPOSES = Object.freeze(["access", "raw_retention", "durable_storage", "share", "export"] as const);
 export type RightsPurpose = (typeof RIGHTS_PURPOSES)[number];
 
@@ -44,6 +47,7 @@ export type RightsReason =
   | "retention_denied"
   | "retention_unknown"
   | "retention_window_elapsed"
+  | "retention_days_invalid"
   | "derivative_denied"
   | "derivative_unknown"
   | "redistribution_unknown"
@@ -119,7 +123,7 @@ function stateReason(field: "access" | "retention" | "derivative" | "export", st
 /** Rekkefoelge paa grunnene (stabil utdata for audit/tester). */
 const REASON_ORDER: readonly RightsReason[] = Object.freeze([
   "target_scope_required", "retrieved_at_required", "retrieved_at_in_future", "license_expired", "license_review_overdue", "access_denied", "access_unknown", "retention_denied", "retention_unknown",
-  "retention_window_elapsed", "derivative_denied", "derivative_unknown", "redistribution_unknown", "redistribution_below_target", "export_denied", "export_unknown"
+  "retention_window_elapsed", "retention_days_invalid", "derivative_denied", "derivative_unknown", "redistribution_unknown", "redistribution_below_target", "export_denied", "export_unknown"
 ] as const);
 
 /**
@@ -150,7 +154,10 @@ export function evaluateSourceRights(rights: SourceRights, ctx: RightsContext): 
 
   if (purpose === "raw_retention") {
     add(stateReason("retention", rights.retention));
-    if (rights.retention === "granted" && rights.retention_days !== null) {
+    if (rights.retention === "granted" && !validRetentionDays(rights.retention_days)) {
+      // Delta-review A-E1: `undefined`, `NaN`, `Infinity` og andre ikke-heltall ga `NaN`/`Infinity` i vindusberegningen og dermed «ikke utløpt»: uparset input er fail-closed.
+      add("retention_days_invalid");
+    } else if (rights.retention === "granted" && rights.retention_days !== null) {
       const retrieved = ctx.retrieved_at === undefined ? null : isoToMs(ctx.retrieved_at);
       if (retrieved === null) add("retrieved_at_required");
       else if (retrieved > nowMs) add("retrieved_at_in_future");
@@ -198,6 +205,7 @@ export function retentionPolicyOf(rights: SourceRights, retrievedAt: string): Re
   if (rights.retention === "denied") return { kind: "denied" };
   // Kun eksplisitt `granted` gir ubegrenset/tidsbegrenset retensjon; en tilstand utenfor `RIGHT_STATES` er ukjent (A-D1).
   if (rights.retention !== "granted") return { kind: "unknown" };
+  if (!validRetentionDays(rights.retention_days)) return { kind: "unknown" }; // A-E1: ugyldig antall dager er aldri «ubegrenset» eller et NaN-vindu
   if (rights.retention_days === null) return { kind: "unlimited" };
   const retrieved = isoToMs(retrievedAt);
   if (retrieved === null) return { kind: "invalid_retrieved_at" };

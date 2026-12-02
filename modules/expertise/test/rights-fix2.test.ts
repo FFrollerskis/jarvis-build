@@ -266,3 +266,27 @@ describe("A-D5: uparsbar dato er fail-closed (utloept/forfalt), ikke `gyldig`", 
     }
   });
 });
+
+describe("Delta-review A-E1: ugyldig `retention_days` (uparset input) er fail-closed, aldri «ikke utloept»/ubegrenset", () => {
+  const BAD_DAYS: Array<[string, unknown]> = [["undefined", undefined], ["NaN", Number.NaN], ["Infinity", Number.POSITIVE_INFINITY], ["-Infinity", Number.NEGATIVE_INFINITY], ["0", 0], ["negativt", -5], ["brøk", 1.5], ["over taket", 36_501], ["streng", "30"], ["objekt", {}]];
+
+  it.each(BAD_DAYS)("evaluateSourceRights/raw_retention: retention_days = %s gir retention_days_invalid (ikke tillatt)", (_name, days) => {
+    const out = evaluateSourceRights(raw({ retention: "granted", retention_days: days }), { purpose: "raw_retention", now: NOW, retrieved_at: new Date(NOW.getTime() - 86_400_000).toISOString() });
+    expect(out.allowed).toBe(false);
+    expect(out.reasons).toContain("retention_days_invalid");
+  });
+
+  it.each(BAD_DAYS)("retentionPolicyOf: retention_days = %s er `unknown` (aldri unlimited eller et NaN-vindu)", (_name, days) => {
+    expect(retentionPolicyOf(raw({ retention: "granted", retention_days: days }), new Date(NOW.getTime() - 86_400_000).toISOString())).toEqual({ kind: "unknown" });
+  });
+
+  it("kontroll: null (ubegrenset), 1 og 36500 er gyldige og gir som før", () => {
+    const retrieved = new Date(NOW.getTime() - 86_400_000).toISOString();
+    expect(retentionPolicyOf(raw({ retention: "granted", retention_days: null }), retrieved)).toEqual({ kind: "unlimited" });
+    expect(retentionPolicyOf(raw({ retention: "granted", retention_days: 1 }), retrieved).kind).toBe("until");
+    expect(retentionPolicyOf(raw({ retention: "granted", retention_days: 36_500 }), retrieved).kind).toBe("until");
+    expect(evaluateSourceRights(raw({ retention: "granted", retention_days: 36_500 }), { purpose: "raw_retention", now: NOW, retrieved_at: retrieved }).reasons).not.toContain("retention_days_invalid");
+    expect(evaluateSourceRights(raw({ retention: "granted", retention_days: null }), { purpose: "raw_retention", now: NOW, retrieved_at: retrieved }).reasons).not.toContain("retention_days_invalid");
+  });
+});
+
