@@ -28,7 +28,7 @@ Branch `claude/wp-ex0ac-expertise-core`. `CORE_DEPENDENCY_DECISION_REQUIRED=fals
 | K16 Finansieringsvalidator (X27, T15, D-EX-10) | `PARTIAL` (ren validator; jobbstart og Authority Plane-kobling er EX3) | `funding.ts:130` (`evaluateJobFunding`), `:93` (`requireValidatedFunding`), `:102` (`assertFundingMatches`) | `funding`, `ex0c-fix1` |
 | K17 Avhengighetskontrakt (X02, D-EX-11) | `PARTIAL` (maskinlesbar kontrakt; ingen kobling til HF6-indeksen) | `dependency-contract.ts:131` (`evaluatePhaseGate`, iterativ) | `dependency-contract`, `ex0c-fix1` |
 
-Sum etter fiks-runde 1 (før runden: 24 testfiler og 735 tester): 31 testfiler, 940 tester (alle bestått), 23 filer i `src/` (5630 rader), 34 filer i `test/` (10930 rader, inkludert hjelpefilene `fixtures.ts`, `ast-helpers.ts` og `guard-lib.ts`). Antall tester per fil: `pnpm exec vitest run --maxWorkers=2 modules/expertise/test`.
+Sum etter fiks-runde 1 (før runden: 24 testfiler og 735 tester): 31 testfiler, 940 tester (alle bestått), 23 filer i `src/` (5630 rader), 34 filer i `test/` (10927 rader, inkludert hjelpefilene `fixtures.ts`, `ast-helpers.ts` og `guard-lib.ts`). Antall tester per fil: `pnpm exec vitest run --maxWorkers=2 modules/expertise/test`.
 
 ## 2. Flagg, miljø, migrasjoner og drift: ingen
 
