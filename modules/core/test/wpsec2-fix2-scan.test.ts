@@ -70,11 +70,13 @@ describe("N1: lookbehind/tak i de to reglene som var kvadratiske - bevarte treff
     expect(scanForSecrets(`x ${far} y`).text).toBe(`x ${marker("openai_key")} ${tail} y`);
   });
 
-  it("secret_blob: et nøkkelord etter 0-23 tegn av klassen fanges (`webhook_signing_hmac_secret <blob>`); 24 eller flere limte tegn foran er en KJENT GRENSE (regelen gir ikke treff)", () => {
+  it("secret_blob: et nøkkelord etter 0-23 tegn av klassen fanges (`webhook_signing_hmac_secret <blob>`); fra 24 tegn foran tar langnavn-regelen over (WP-HARD1 SEC2b/N12, tidligere en KJENT GRENSE), til ca. 127 tegn", () => {
     const blob = body(44, 5);
     for (const n of [0, 1, 10, 21, 23]) expect(scanForSecrets(`x ${"a".repeat(n)}token er ${blob} y`).findings, `${n} tegn foran`).toEqual([{ kind: "secret_blob", count: 1 }]);
     expect(scanForSecrets(`x webhook_signing_hmac_secret ${blob} y`).findings).toEqual([{ kind: "secret_blob", count: 1 }]);
-    for (const n of [24, 25, 60]) expect(scanForSecrets(`x ${"a".repeat(n)}token er ${blob} y`).findings, `${n} tegn foran (kjent grense)`).toEqual([]);
+    for (const n of [24, 25, 60, 127]) expect(scanForSecrets(`x ${"a".repeat(n)}token er ${blob} y`).findings, `${n} tegn foran (langnavn-regelen)`).toEqual([{ kind: "secret_blob", count: 1 }]);
+    // den ENE gjenværende grensen (dokumentert, pinnet i wphard1-sec2b-long-names.test.ts): et navn med 128 eller flere tegn foran nøkkelordet
+    expect(scanForSecrets(`x ${"a".repeat(128)}token er ${blob} y`).findings, "128 tegn foran (kjent grense)").toEqual([]);
     // `NAVN: verdi`-reglene dekker en lang navnekjede fortsatt (kolon/likhetstegn): grensen gjelder bare den kontekstfrie «nøkkelord + blob»-formen
     expect(scanForSecrets(`${"a".repeat(30)}_secret: ${blob}`).text).toContain(marker("named_secret"));
   });

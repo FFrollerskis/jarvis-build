@@ -302,8 +302,10 @@ async function main(): Promise<void> {
     for (const tool of firstWaveTools({ drive: new GoogleDriveTransport() })) toolGateway.register(tool);
     const identity = identityFor(TENANT_A);
 
+    // WP-HARD1 (DA-2): hvert kall bærer en unik gateway-nøkkel (`drive.create_file` m.fl. er `required`; klasse A ignorerer nøkkelen). Egne, navngitte nøkler (`idemKey`) brukes uendret der idempotens testes.
+    let gatewayCallSeq = 0;
     async function drive(action: string, parameters: Record<string, JsonValue>) {
-      return toolGateway.execute({ identity, tool_id: "drive", action, parameters });
+      return toolGateway.execute({ identity, tool_id: "drive", action, parameters, idempotency_key: `p1a-live-drive-${runId}-${++gatewayCallSeq}` });
     }
 
     // §2/§A i host-recovery-ordren: rent LESE-scope-probe FØRST - INGEN

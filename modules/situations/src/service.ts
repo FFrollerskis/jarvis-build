@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
-import { writeAudit } from "@jarvis/core";
+import { clipUtf16Safe, writeAudit } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { JsonValue, MemorySpace, IdentityContext } from "@jarvis/contracts";
 import { autonomyBindingBlocker, type ToolGateway, type ToolResult } from "@jarvis/tool-gateway";
@@ -345,7 +345,7 @@ export const MAX_TELEGRAM_MESSAGE_CHARS = 3500;
 function sanitizeAndCap(text: string, room: number): string {
   // eslint-disable-next-line no-control-regex
   const clean = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ");
-  return clean.length > room ? `${clean.slice(0, Math.max(0, room - 1))}…` : clean;
+  return clean.length > room ? `${clipUtf16Safe(clean, Math.max(0, room - 1))}…` : clean;
 }
 
 /**
