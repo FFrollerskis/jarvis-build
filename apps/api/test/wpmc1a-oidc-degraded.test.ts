@@ -40,8 +40,11 @@ function env(over: Record<string, string> = {}): Record<string, string> {
 
 const gate = ownerPredicate({ owner_person_id: P_OWNER, owner_tenants: [T_OWNER] });
 
-function build(): Extract<OidcWiring, { state: "on" }> {
-  const built = buildOidcWiring({ env: env(), pool: db.app, defaultAuditTenantId: T_LOGIN, ownerGate: gate, secrets: { get: async () => undefined }, allowInsecureLoopback: true });
+function build(over: { now?: () => number; fetchImpl?: typeof fetch } = {}): Extract<OidcWiring, { state: "on" }> {
+  const built = buildOidcWiring({
+    env: env(), pool: db.app, defaultAuditTenantId: T_LOGIN, ownerGate: gate, secrets: { get: async () => undefined }, allowInsecureLoopback: true,
+    ...(over.now !== undefined ? { now: over.now } : {}), ...(over.fetchImpl !== undefined ? { fetchImpl: over.fetchImpl } : {})
+  });
   if (built.state !== "on") throw new Error(`wiring not on: ${JSON.stringify(built)}`);
   return built;
 }
@@ -117,7 +120,11 @@ describe("K7: oppstart og eksisterende grants er uavhengige av IdP-en", () => {
   });
 
   it("ruter som ikke er OIDC er upåvirket av at OIDC-rutene feiler: 503 på /auth/oidc/start (fersk adapter, ingen discovery-cache) endrer ingenting for grant-ruter, og feilen er revidert uten detaljer", async () => {
-    const fresh = build(); // ingen discovery-cache: første bruk MÅ nå IdP-en
+    // A-LOW-3: et negativt utfall caches nå i høyst 30 s (klokken injiseres, så testen ikke venter): innenfor intervallet gir et nytt innloggingsforsøk fortsatt 503 UTEN utgående forespørsel, deretter er det normalt igjen uten omstart
+    let skewMs = 0;
+    let outbound = 0;
+    const counting = ((...args: Parameters<typeof fetch>) => { outbound += 1; return fetch(...args); }) as typeof fetch;
+    const fresh = build({ now: () => Date.now() + skewMs, fetchImpl: counting }); // ingen discovery-cache: første bruk MÅ nå IdP-en
     const origin = await serve(apiDeps(fresh));
     const grant = await mintGrant(origin, OWNER_SUBJECT, key);
     await idp.stop();
@@ -141,13 +148,41 @@ describe("K7: oppstart og eksisterende grants er uavhengige av IdP-en", () => {
         expect(["idp_unavailable", "idp_timeout"]).toContain(row.reason);
         expect(row.payload).toMatchObject({ stage: "start", category: "idp_unavailable" });
       }
+      // de tre mislykkede startene gav høyst ÉN utgående forespørsel (discovery); de to siste ble dempet uten å nå nettverket
+      expect(outbound).toBe(1);
     } finally {
       await idp.start();
     }
-    // tilbake til normalt UTEN omstart: negativt utfall caches ikke
+    // IdP-en er tilbake, men det negative utfallet gjelder i 30 s: fortsatt 503 og fortsatt ingen ny utgående forespørsel
+    const throttled = await get("/auth/oidc/start", origin);
+    expect(throttled.status).toBe(503);
+    expect(outbound).toBe(1);
+    // tilbake til normalt UTEN omstart når intervallet har gått
+    skewMs += 31_000;
     const recovered = await get("/auth/oidc/start", origin);
     expect(recovered.status).toBe(302);
     expect(recovered.headers.get("location")).toContain(`${idp.issuer}/authorize?`);
+    expect(outbound).toBeGreaterThan(1);
+  });
+
+  it("A-LOW-3 / B-L2 (rutenivå): 20 uautentiserte GET /auth/oidc/start mot en DØD IdP gir høyst ÉN utgående forespørsel, alle 503 med retry-after 30, ingen cookie og ingen forsøksrader", async () => {
+    let outbound = 0;
+    const counting = ((...args: Parameters<typeof fetch>) => { outbound += 1; return fetch(...args); }) as typeof fetch;
+    const origin = await serve(apiDeps(build({ fetchImpl: counting })));
+    const attempts = await count("oidc_login_attempts");
+    await idp.stop();
+    try {
+      for (let i = 0; i < 20; i += 1) {
+        const res = await get("/auth/oidc/start", origin);
+        expect(res.status, `start ${i}`).toBe(503);
+        expect(res.headers.get("retry-after")).toBe("30");
+        expect(res.headers.get("set-cookie")).toBeNull();
+      }
+      expect(outbound).toBe(1);
+      expect(await count("oidc_login_attempts")).toBe(attempts);
+    } finally {
+      await idp.start();
+    }
   });
 });
 

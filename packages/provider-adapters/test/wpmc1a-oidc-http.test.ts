@@ -67,7 +67,7 @@ describe("DiscoveryClient: fersk, stale kun ved avbrudd, aldri stale for et doku
   });
 
   type Behavior = { body?: unknown; status?: number; throws?: boolean; contentType?: string };
-  function rig(initial: Behavior, over: Partial<{ maxAgeMs: number; maxStaleMs: number }> = {}) {
+  function rig(initial: Behavior, over: Partial<{ maxAgeMs: number; maxStaleMs: number; minRefreshIntervalMs: number }> = {}) {
     let clock = 5_000_000;
     const state = { behavior: initial, fetches: 0 };
     const fetchImpl = (async () => {
@@ -78,7 +78,8 @@ describe("DiscoveryClient: fersk, stale kun ved avbrudd, aldri stale for et doku
     }) as typeof fetch;
     const client = new DiscoveryClient({
       issuer: ISSUER, policy: policy(), limits: { timeoutMs: 2000, maxBytes: 64 * 1024 }, fetchImpl, now: () => clock, allowedAlgs: ["RS256", "ES256"],
-      maxAgeMs: over.maxAgeMs ?? 10_000, maxStaleMs: over.maxStaleMs ?? 100_000
+      // 0 = ingen demping: de eldre testene her utløser en ny henting ved hver utløpte get() (demping testes i egen blokk under, med eksplisitt intervall)
+      maxAgeMs: over.maxAgeMs ?? 10_000, maxStaleMs: over.maxStaleMs ?? 100_000, minRefreshIntervalMs: over.minRefreshIntervalMs ?? 0
     });
     return { client, state, advance: (ms: number) => { clock += ms; } };
   }
@@ -136,5 +137,93 @@ describe("DiscoveryClient: fersk, stale kun ved avbrudd, aldri stale for et doku
     r.state.behavior = { body: document({ token_endpoint: `${ISSUER}/token2` }) };
     r.advance(20_000);
     expect((await r.client.get()).tokenEndpoint.href).toBe(`${ISSUER}/token2`);
+  });
+
+  describe("A-LOW-3 / B-L2: høyst ÉN utgående henting per minRefreshIntervalMs (en død IdP hamres ikke av hvert innloggingsforsøk)", () => {
+    const INTERVAL = 30_000;
+
+    it("20 get() mot en død IdP gir NØYAKTIG én utgående forespørsel, alle feiler med samme lukkede kode, og etter intervallet gjøres nøyaktig én til", async () => {
+      const r = rig({ throws: true }, { minRefreshIntervalMs: INTERVAL });
+      for (let i = 0; i < 20; i += 1) expect(await codeOf(r.client.get()), `get ${i}`).toBe("idp_unavailable");
+      expect(r.state.fetches).toBe(1);
+      r.advance(INTERVAL - 1);
+      for (let i = 0; i < 20; i += 1) expect(await codeOf(r.client.get()), `get ${i} like før intervallet`).toBe("idp_unavailable");
+      expect(r.state.fetches).toBe(1);
+      r.advance(1); // nøyaktig intervallet: nå er en ny henting tillatt
+      for (let i = 0; i < 20; i += 1) expect(await codeOf(r.client.get()), `get ${i} etter intervallet`).toBe("idp_unavailable");
+      expect(r.state.fetches).toBe(2);
+    });
+
+    it("samtidige get() slås sammen (single-flight): 20 parallelle gir én forespørsel, og en etterfølgende get() innenfor intervallet gir ingen ny", async () => {
+      const r = rig({}, { minRefreshIntervalMs: INTERVAL });
+      const docs = await Promise.all(Array.from({ length: 20 }, () => r.client.get()));
+      expect(new Set(docs.map((d) => d.issuer)).size).toBe(1);
+      expect(r.state.fetches).toBe(1);
+      expect((await r.client.get()).issuer).toBe(ISSUER);
+      expect(r.state.fetches).toBe(1);
+      const dead = rig({ throws: true }, { minRefreshIntervalMs: INTERVAL });
+      const settled = await Promise.all(Array.from({ length: 20 }, () => codeOf(dead.client.get())));
+      expect(settled.every((c) => c === "idp_unavailable")).toBe(true);
+      expect(dead.state.fetches).toBe(1);
+    });
+
+    it("en VALIDERINGSFEIL (ikke et avbrudd) dempes også, med SAMME lukkede kode og uten nytt kall, og gir aldri stille bruk av et gammelt dokument; etter intervallet hentes det på nytt", async () => {
+      const r = rig({}, { minRefreshIntervalMs: INTERVAL, maxAgeMs: 10_000, maxStaleMs: 600_000 });
+      await r.client.get(); // fetch 1: gyldig
+      r.state.behavior = { body: document({ issuer: "https://other.example.test" }) };
+      r.advance(INTERVAL); // cachen er utløpt og intervallet har gått
+      expect(await codeOf(r.client.get())).toBe("discovery_issuer_mismatch"); // fetch 2
+      for (let i = 0; i < 10; i += 1) expect(await codeOf(r.client.get()), `get ${i}`).toBe("discovery_issuer_mismatch");
+      expect(r.state.fetches).toBe(2);
+      r.state.behavior = {}; // IdP-en er rettet
+      r.advance(INTERVAL);
+      expect((await r.client.get()).issuer).toBe(ISSUER);
+      expect(r.state.fetches).toBe(3);
+    });
+
+    it("stale-if-error består: siste gode dokument brukes (innenfor maxStale) UTEN nytt kall innenfor intervallet, og feiler lukket med siste feil utover stale-grensen", async () => {
+      const r = rig({}, { minRefreshIntervalMs: INTERVAL, maxAgeMs: 10_000, maxStaleMs: 100_000 });
+      await r.client.get(); // t = 0
+      r.state.behavior = { throws: true };
+      r.advance(INTERVAL); // t = 30 s: cache utløpt, forsøk tillatt: feiler, stale brukes
+      expect((await r.client.get()).issuer).toBe(ISSUER);
+      expect(r.state.fetches).toBe(2);
+      r.advance(10_000); // t = 40 s: innenfor intervallet fra forrige forsøk: ingen kall, stale brukes
+      for (let i = 0; i < 5; i += 1) expect((await r.client.get()).issuer).toBe(ISSUER);
+      expect(r.state.fetches).toBe(2);
+      r.advance(70_000); // t = 110 s: forbi stale-grensen (100 s) OG intervallet: nytt forsøk feiler, ingenting er brukbart
+      expect(await codeOf(r.client.get())).toBe("idp_unavailable");
+      expect(r.state.fetches).toBe(3);
+      r.advance(5_000); // innenfor intervallet og forbi stale-grensen: siste feil returneres uten nytt kall
+      expect(await codeOf(r.client.get())).toBe("idp_unavailable");
+      expect(r.state.fetches).toBe(3);
+    });
+
+    it("IdP-en kommer tilbake: første henting etter intervallet lykkes, feiltilstanden nullstilles og dokumentet caches som vanlig", async () => {
+      const r = rig({ throws: true }, { minRefreshIntervalMs: INTERVAL });
+      expect(await codeOf(r.client.get())).toBe("idp_unavailable");
+      r.state.behavior = {};
+      expect(await codeOf(r.client.get()), "innenfor intervallet: fortsatt demping").toBe("idp_unavailable");
+      expect(r.state.fetches).toBe(1);
+      r.advance(INTERVAL);
+      expect((await r.client.get()).issuer).toBe(ISSUER);
+      expect(r.state.fetches).toBe(2);
+      await r.client.get();
+      expect(r.state.fetches, "cachet (maxAge 10 s)").toBe(2);
+    });
+
+    it("en klokke som har gått BAKOVER demper ikke for alltid: et forrige forsøk «i fremtiden» er ikke «nylig»", async () => {
+      const r = rig({ throws: true }, { minRefreshIntervalMs: INTERVAL });
+      await codeOf(r.client.get());
+      r.advance(-5_000);
+      expect(await codeOf(r.client.get())).toBe("idp_unavailable");
+      expect(r.state.fetches).toBe(2);
+    });
+
+    it("intervall 0 betyr ingen demping (hver utløpte get() henter): standarden i klienten er 30 s, ikke 0", async () => {
+      const r = rig({ throws: true }, { minRefreshIntervalMs: 0 });
+      for (let i = 0; i < 5; i += 1) await codeOf(r.client.get());
+      expect(r.state.fetches).toBe(5);
+    });
   });
 });

@@ -13,6 +13,8 @@ export function clientFor(idp: FakeIdp, over: Partial<OidcClientConfig> = {}): O
     allowInsecureLoopback: true,
     timeoutMs: 1500,
     jwks: { minRefreshIntervalMs: 0 },
+    // standardklienten i testene demper ikke discovery-hentingen (demping testes eksplisitt i wpmc1a-oidc-http/-client med `minRefreshIntervalMs: 30_000`)
+    discovery: { minRefreshIntervalMs: 0 },
     ...over
   });
 }

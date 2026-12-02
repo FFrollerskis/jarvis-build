@@ -161,7 +161,8 @@ SELECT tenant_id, count(*) FILTER (WHERE consumed_at IS NULL AND expires_at > no
 | `GET /auth/oidc/start` uten cache | 503 `idp_unavailable` med `retry-after: 30`, ingen cookie, revidert (`oidc_login_failed`) |
 | `GET /auth/oidc/callback` under tokenutvekslingen | 503 `idp_unavailable`; forsøket er brukt (brukeren starter på nytt) |
 | Discovery/JWKS i cache | brukes til `maxAge` (1 time); ved nettverksfeil brukes siste gode kopi til 24 timer (stale-if-error) - aldri for et dokument som feilet validering |
-| IdP tilbake | normal drift uten omstart (negative utfall caches ikke) |
+| Mange innloggingsforsøk mens IdP-en er nede (A-LOW-3 / B-L2) | høyst ÉN utgående discovery-forespørsel per 30 sekunder, uansett antall `/auth/oidc/start`-kall: de øvrige svares 503 `idp_unavailable` uten å nå nettverket (samme lukkede kode som feilen som utløste dempingen) |
+| IdP tilbake | normal drift uten omstart; et negativt utfall dempes i høyst 30 sekunder, så første innlogging etter at IdP-en er tilbake kan gi 503 i opptil 30 sekunder |
 
 **`PARTIAL` (fiks-runde 1, B-M1; lead-avgjørelse): «ingen nye koblinger ved IdP-brudd» er IKKE håndhevet.** Byggeordren K7 ba om at IdP-avbrudd ikke gir nye koblinger; det er bevisst ikke gjort: `link` blokkeres ikke på IdP-helse. Begrunnelse: en kobling er en Jarvis-intern, eier-autorisert handling (signert enhetsøkt + step-up + typet bekreftelse) som ikke bruker IdP-en, den er virkningsløs mens IdP-en er nede (ingen innlogging kan fullføres), og ingen sesjon utstedes før MC3; `revoke` (risikoreduserende), `list` og `preview` (lesing) MÅ uansett virke under et avbrudd, og en helse-sjekk i `link` ville gi en ny avhengighet og en ny feilvei for eieren. Det som gjelder i dag er derfor: ingen nye koblinger ved IdP-brudd er ikke en garanti, og en kobling opprettet under et avbrudd tar først effekt når IdP-en er tilbake. Atferden er pinnet av `wpmc1a-oidc-degraded.test.ts` (hele koblingsflyten virker med IdP-en stoppet, og `/auth/oidc/start` gir 503). MÅ vurderes på nytt når MC3 utsteder sesjoner (forslag til D-beslutning og ledger-rad `ID6`: `PARTIAL`, i rapporten).
 
@@ -280,7 +281,7 @@ Selvhosting-gate (alle punkter MÅ være oppfylt og dokumentert FØR en selvhost
 2. Masternøkkel: IdP-ens hovednøkkel er sikkerhetskopiert atskilt fra databasen og kan gjenopprettes uten IdP-en selv (en tapt nøkkel gir tapte legitimasjoner).
 3. Monitorering: tilgjengelighet (helsesjekk mot discovery-adressen), sertifikatutløp, diskplass og feilrate, med varsling til eieren.
 4. Patching: kjent oppdateringsrytme for IdP-en og avhengighetene, med testet tilbakerulling; imaget festes til en digest (aldri `latest`).
-5. Kapasitet: dimensjonert for innloggingstoppen; Jarvis henter høyst én JWKS per 30 sekunder (§3) og discovery høyst én gang i timen.
+5. Kapasitet: dimensjonert for innloggingstoppen; Jarvis henter høyst én JWKS per 30 sekunder (§3), og discovery høyst én gang per 30 sekunder (en frisk kopi gjelder i 1 time; etter en feil dempes nye forsøk i 30 sekunder uten nytt kall).
 6. Isolasjon: IdP-en når kun de nødvendige portene mot Jarvis' kontrollplan (brannmurregler), og kontrollplanen når IdP-en kun over https mot den konfigurerte verten.
 
 `ID4` (image-digest for en IdP-tjeneste i compose) er `DEFERRED`: det finnes ingen verifiserbar digest uten nettverk og uten et valgt produkt, og adapteren er leverandørnøytral. Digest-festing og compose-profil hører til en egen byggeordre etter at eieren har valgt produkt.

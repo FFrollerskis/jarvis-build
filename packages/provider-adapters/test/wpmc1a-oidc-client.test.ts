@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { OidcConfigError, resolveOidcConfig } from "../src/oidc/index.ts";
+import { OidcConfigError, OidcIdentityProvider, resolveOidcConfig } from "../src/oidc/index.ts";
 import { hs256WithPublicKeyAsSecret, signJws, unsignedNoneToken } from "./support/jose-test.ts";
 import { startFakeIdp, type FakeIdp } from "./support/fake-idp.ts";
 import { clientFor, failureOf, resetIdp, runLogin } from "./support/oidc-harness.ts";
@@ -424,6 +424,38 @@ describe("discovery-regler", () => {
     await client.beginLogin({ redirectUri: idp.redirectUris[0]! });
     expect(idp.requestsTo("/.well-known/openid-configuration")).toHaveLength(1);
   });
+
+  it("A-LOW-3 / B-L2 (standardverdiene, uten noen overstyring): 20 beginLogin mot en DØD IdP gir NØYAKTIG én utgående forespørsel per 30 s-intervall - uautentiserte /auth/oidc/start-kall kan ikke hamre IdP-en", async () => {
+    let clock = 5_000_000;
+    let outbound = 0;
+    const dead = (async () => { outbound += 1; throw new TypeError("connection refused"); }) as unknown as typeof fetch;
+    const provider = new OidcIdentityProvider({ issuer: "https://idp.example.test", clientId: "c", redirectUris: ["https://jarvis.example.test/auth/oidc/callback"], now: () => clock, fetch: dead });
+    const begin = (): Promise<unknown> => provider.beginLogin({ redirectUri: "https://jarvis.example.test/auth/oidc/callback" });
+    for (let i = 0; i < 20; i += 1) expect(await begin(), `begin ${i}`).toEqual({ ok: false, code: "idp_unavailable" });
+    expect(outbound).toBe(1);
+    clock += 29_999;
+    for (let i = 0; i < 20; i += 1) await begin();
+    expect(outbound).toBe(1);
+    clock += 1; // 30 s etter forrige forsøk
+    for (let i = 0; i < 20; i += 1) expect(await begin()).toEqual({ ok: false, code: "idp_unavailable" });
+    expect(outbound).toBe(2);
+  });
+
+  it("A-LOW-3: etter intervallet virker innloggingen igjen uten omstart når IdP-en er tilbake (og under intervallet er svaret fortsatt lukket, ikke en stille suksess)", async () => {
+    let clock = 1_000_000;
+    const flaky = await startFakeIdp();
+    try {
+      const provider = clientFor(flaky, { now: () => clock, discovery: { minRefreshIntervalMs: 30_000 } });
+      await flaky.stop();
+      expect(await provider.beginLogin({ redirectUri: flaky.redirectUris[0]! })).toEqual({ ok: false, code: "idp_unavailable" });
+      await flaky.start();
+      expect(await provider.beginLogin({ redirectUri: flaky.redirectUris[0]! }), "innenfor intervallet").toEqual({ ok: false, code: "idp_unavailable" });
+      clock += 30_000;
+      expect((await provider.beginLogin({ redirectUri: flaky.redirectUris[0]! })).ok).toBe(true);
+    } finally {
+      await flaky.stop();
+    }
+  });
 });
 
 describe("nettverksgrenser: tidsavbrudd, størrelse, omdirigering, innholdstype, status", () => {
@@ -500,7 +532,7 @@ describe("nettverksgrenser: tidsavbrudd, størrelse, omdirigering, innholdstype,
   it("IdP som er stoppet gir idp_unavailable (fail closed) og virker igjen når den kommer tilbake på samme adresse", async () => {
     const flaky = await startFakeIdp();
     try {
-      const client = clientFor(flaky, { discovery: { maxAgeMs: 1, maxStaleMs: 1 }, jwks: { maxAgeMs: 1, maxStaleMs: 1, minRefreshIntervalMs: 0 } });
+      const client = clientFor(flaky, { discovery: { maxAgeMs: 1, maxStaleMs: 1, minRefreshIntervalMs: 0 }, jwks: { maxAgeMs: 1, maxStaleMs: 1, minRefreshIntervalMs: 0 } });
       expect(failureOf(await runLogin(client, flaky))).toBe("NO_ERROR");
       await new Promise((resolve) => setTimeout(resolve, 20));
       await flaky.stop();
@@ -517,7 +549,7 @@ describe("nettverksgrenser: tidsavbrudd, størrelse, omdirigering, innholdstype,
     const stale = await startFakeIdp();
     try {
       let clock = 1_000_000;
-      const client = clientFor(stale, { now: () => clock, discovery: { maxAgeMs: 1_000, maxStaleMs: 10_000 }, jwks: { maxAgeMs: 1_000, maxStaleMs: 10_000, minRefreshIntervalMs: 0 } });
+      const client = clientFor(stale, { now: () => clock, discovery: { maxAgeMs: 1_000, maxStaleMs: 10_000, minRefreshIntervalMs: 0 }, jwks: { maxAgeMs: 1_000, maxStaleMs: 10_000, minRefreshIntervalMs: 0 } });
       // begin/complete bruker den injiserte klokken for iat-/exp-sjekken: lag tokens med samme klokke
       stale.claims = (c) => ({ ...c, iat: Math.floor(clock / 1000), exp: Math.floor(clock / 1000) + 300, auth_time: Math.floor(clock / 1000) - 5 });
       expect(failureOf(await runLogin(client, stale))).toBe("NO_ERROR");

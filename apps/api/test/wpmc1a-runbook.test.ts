@@ -278,6 +278,16 @@ describe("E: tall, stier og frasene i teksten er de i koden", () => {
     expect(RUNBOOK).toContain("til 24 timer (stale-if-error)");
   });
 
+  it("A-LOW-3 / B-L2: discovery dempes som JWKS (30 s), og runbooken sier det riktig: «høyst én gang i timen» er borte, 30 s-demping og tilbake-oppførselen er beskrevet", () => {
+    expect(clientSrc).toContain("discoveryMinRefreshIntervalMs: 30_000");
+    expect(clientSrc).toContain("minRefreshIntervalMs: config.discovery?.minRefreshIntervalMs ?? DEFAULTS.discoveryMinRefreshIntervalMs");
+    expect(RUNBOOK).not.toContain("discovery høyst én gang i timen");
+    expect(RUNBOOK).toContain("discovery høyst én gang per 30 sekunder");
+    expect(RUNBOOK).toContain("høyst ÉN utgående discovery-forespørsel per 30 sekunder");
+    expect(RUNBOOK).toContain("et negativt utfall dempes i høyst 30 sekunder");
+    expect(RUNBOOK).not.toContain("negative utfall caches ikke");
+  });
+
   it("cookienavnene og -omfanget i teksten er de wiringen velger", () => {
     expect(wiring).toContain('name: "__Host-jarvis_oidc_bind", path: "/", secure: true');
     expect(wiring).toContain('name: "jarvis_oidc_bind", path: "/auth/oidc", secure: false');

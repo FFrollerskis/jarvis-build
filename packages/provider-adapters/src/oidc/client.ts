@@ -46,7 +46,7 @@ export interface OidcClientConfig {
   allowInsecureLoopback?: boolean;
   timeoutMs?: number;
   maxResponseBytes?: number;
-  discovery?: { maxAgeMs?: number; maxStaleMs?: number };
+  discovery?: { maxAgeMs?: number; maxStaleMs?: number; minRefreshIntervalMs?: number };
   jwks?: { maxAgeMs?: number; maxStaleMs?: number; minRefreshIntervalMs?: number };
   fetch?: FetchLike;
   now?: () => number;
@@ -72,6 +72,7 @@ const DEFAULTS = {
   maxResponseBytes: 128 * 1024,
   discoveryMaxAgeMs: 60 * 60 * 1000,
   discoveryMaxStaleMs: 24 * 60 * 60 * 1000,
+  discoveryMinRefreshIntervalMs: 30_000,
   jwksMaxAgeMs: 60 * 60 * 1000,
   jwksMaxStaleMs: 24 * 60 * 60 * 1000,
   jwksMinRefreshIntervalMs: 30_000
@@ -204,7 +205,8 @@ export class OidcIdentityProvider implements IdentityProviderAdapter {
     const limits = { timeoutMs: this.config.timeoutMs, maxBytes: this.config.maxResponseBytes };
     this.discovery = new DiscoveryClient({
       issuer: this.config.issuer, policy: this.config.policy, limits, fetchImpl: this.fetchImpl, now: this.now, allowedAlgs: this.config.allowedAlgs,
-      maxAgeMs: config.discovery?.maxAgeMs ?? DEFAULTS.discoveryMaxAgeMs, maxStaleMs: config.discovery?.maxStaleMs ?? DEFAULTS.discoveryMaxStaleMs
+      maxAgeMs: config.discovery?.maxAgeMs ?? DEFAULTS.discoveryMaxAgeMs, maxStaleMs: config.discovery?.maxStaleMs ?? DEFAULTS.discoveryMaxStaleMs,
+      minRefreshIntervalMs: config.discovery?.minRefreshIntervalMs ?? DEFAULTS.discoveryMinRefreshIntervalMs
     });
     this.jwks = new JwksCache({
       discovery: () => this.discovery.get(), limits, fetchImpl: this.fetchImpl, now: this.now,
