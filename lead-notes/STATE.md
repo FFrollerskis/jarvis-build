@@ -690,3 +690,10 @@ D-470 byggepause opphevet; rekkefølge K+H1/H2 -> I+B3 -> D3+G1 -> G2+G3 -> G4. 
 - 5-timersgrensen traff ca. 20:32Z rett etter at MC2 delta-reviewerne A+B ble resumert (de rakk kun notater) og mens MC5a-byggeren jobbet; maskinen ble restartet (uptime 0 min kl. 23:02Z). MC1a final3-verifiseringen hang i en initdb ("syncing data to disk" 21:04) og ble drept av timeout 3000 s (exit 124, 326 av 450 filer ferdige, kun kjente wpc3-review1-hardening F10a/b/c røde) -> ugyldig, kjørt på nytt 23:03Z med VERIFY_TIMEOUT=5400 (static var grønn: gitleaks/typecheck/lint/containment 0).
 - Eierens melding «Jeg nådde bruksgrensen ... Fortsett der du slapp» mottatt 23:02Z. Resumert via SendMessage: MC2 A (a33749b0), MC2 B (aac04e449), MC5a-bygger (a21025f8; worktree mc5a ren på 2d2993ee).
 - Opprydding: ~120 000 gamle testmapper i /tmp slettet (disk 90 % -> 70 %).
+
+## 2026-12-02 23:27:39Z - lead
+## 2026-12-02 23:35Z - fremdrift mot alle masterplaner (svar på eierens spørsmål, størrelsesvektet)
+- Metode: gap-analysenes WP-lister (HF2-HF6) vektet S=1, S-M=1.5, M=2.5, M-L=3.25, L=4.5 «økter» (stemmer med programplanens HF3 ca. 70), pluss HF1-rest/kø ca. 41,5. Totalt ca. 341 økter (planens spenn 320-380). Nevneren inkluderer IKKE det som var bygget før programmet (HF1-fundamentet).
+- MERGET til main (kode, DORMANT/flagg-AV, testet i sandkasse): ca. 41 økter = ca. 12 %. HF1-rest/kø 52 %, HF2 EV 3 % (EV0), HF3 MC 4 % (MC8a + halve MC0), HF4 EX/MCE 18 % (MCE0, EX0a, EX0c), HF5 JX 0 %, HF6 PG/DX/CI 10 % (PG1, PG3, DX0, DX1a).
+- Under review/verifisering (ikke merget): MC1a, MC2, MC5a = ca. 7,5 økter = +2 % -> ca. 14 %. EV0 E3-fullføring gjenstår.
+- OPERATIVT (aktivert og verifisert på NAS/ekte IdP/leverandør): 0 %. Takt hittil ca. 6,5 økter/døgn (begrenset av bruksgrensen; tre 5-timersgrenser og en maskinrestart siden 11-26). Prognose: all kode ca. 6-8 uker til; operativt 3-5 mnd totalt (planens anslag; NAS-verifisering, burn-in 30 d, pilot, jus er eierhandlinger).
