@@ -33,6 +33,10 @@ describe("A: kildevakter", () => {
     expect(MAIN.indexOf("const mcMembership = await mcMembershipV2OrExit(pool, ownerTenants);")).toBeLessThan(MAIN.indexOf("new ToolGateway("));
     expect(count(MAIN, /\.\.\.mcMembership\.gateway\b/g)).toBe(1);
     expect(count(MAIN, /new IdentityService\(pool, mcMembership\.identity\)/g)).toBe(1);
+    // fiks-runde 1 (M1): klasse D-godkjenneren (registeret) og enhetsregistreringen får SAMME flagg-objekt (`{}` med AV = ordrett main-SQL)
+    expect(count(MAIN, /new PgDeviceRegistry\(pool, owner\.tenant_id, mcMembership\.identity\)/g)).toBe(1);
+    expect(count(MAIN, /new DeviceEnrollmentService\(\{[^}]*\.\.\.mcMembership\.identity,/g)).toBe(1);
+    expect(count(MAIN, /mcMembership\.identity/g)).toBe(3);
     expect(count(MAIN, /\.\.\.mcMembership\.api\b/g)).toBe(1);
     expect(MAIN).not.toMatch(/JARVIS_MC_MEMBERSHIP_V2/);
     // provisjoneringsflagget er uendret og står ikke i veien (wpd2-business-tenant-route vokter linjen ordrett)
@@ -44,6 +48,8 @@ describe("A: kildevakter", () => {
     expect(WORKER.indexOf("await assertRuntimeRoleSafe(pool);")).toBeLessThan(WORKER.indexOf("const mcMembership = await mcMembershipV2OrExit(pool, ownerTenants);"));
     expect(WORKER.indexOf("const mcMembership = await mcMembershipV2OrExit(pool, ownerTenants);")).toBeLessThan(WORKER.indexOf("new ToolGateway("));
     expect(count(WORKER, /\.\.\.mcMembership\.gateway\b/g)).toBe(1);
+    // fiks-runde 1 (M1): også workerens klasse D-register følger medlemskap v2 med flagget PÅ (parity med api)
+    expect(count(WORKER, /new PgDeviceRegistry\(pool, owner\.tenant_id, mcMembership\.identity\)/g)).toBe(1);
     expect(WORKER).not.toMatch(/new IdentityService\(/);
     expect(WORKER).not.toMatch(/JARVIS_MC_MEMBERSHIP_V2/);
   });

@@ -235,6 +235,29 @@ describe("C: det delte fragmentet har samme grenser som checkAuthorizationOn", (
     expect(sql.split(" AND ").length).toBeGreaterThanOrEqual(4);
   });
 
+  it("grensene er EKSAKTE: valid_from lik transaksjonstidspunktet er brukbart (<=), valid_to lik transaksjonstidspunktet er utløpt (øvre grense eksklusiv) - fragmentet og checkAuthorizationOn er enige", async () => {
+    const identity = new IdentityService(app, { membershipV2: true });
+    seq += 1;
+    const tenant = `t-f1x-${seq}`;
+    const starts = `p-f1x-from-${seq}`;
+    const ends = `p-f1x-to-${seq}`;
+    await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [tenant]);
+    await admin.query("INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ($1, $2, 'business')", [`ms-${tenant}`, tenant]);
+    for (const person of [starts, ends]) {
+      await admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1)", [person]);
+      await admin.query("INSERT INTO devices (device_id, tenant_id, person_id, kind) VALUES ($1, $2, $3, 'web')", [`d-${person}`, tenant, person]);
+    }
+    const out = await withTenantTransaction(app, tenant, async (c) => {
+      // runtime-rollen har INSERT på person_tenants; `now()` er det SAMME tidspunktet i hele transaksjonen, så likhet er den eksakte grensen
+      await c.query("INSERT INTO person_tenants (person_id, tenant_id, valid_from) VALUES ($1, $2, now())", [starts, tenant]);
+      await c.query("INSERT INTO person_tenants (person_id, tenant_id, valid_to) VALUES ($1, $2, now())", [ends, tenant]);
+      const viaFragment = async (person: string): Promise<boolean> => (await c.query(`SELECT 1 FROM person_tenants pt WHERE pt.person_id = $1 AND pt.tenant_id = $2 AND ${USABLE_MEMBERSHIP_SQL}`, [person, tenant])).rowCount === 1;
+      const viaIdentity = async (person: string): Promise<boolean> => ((await identity.checkAuthorizationOn(c, { person_id: person, tenant_id: tenant, memory_space: "business", device_id: `d-${person}` })) as { ok: boolean }).ok;
+      return { fromFragment: await viaFragment(starts), toFragment: await viaFragment(ends), fromIdentity: await viaIdentity(starts), toIdentity: await viaIdentity(ends) };
+    });
+    expect(out).toEqual({ fromFragment: true, toFragment: false, fromIdentity: true, toIdentity: false });
+  });
+
   it("hele matrisen status x vindu x livssyklus (4 x 4 x 7): fragmentet og checkAuthorizationOn (PÅ) avgjør likt, og begge samsvarer med de rene funksjonene", async () => {
     const identity = new IdentityService(app, { membershipV2: true });
     const windows: Array<[string, string, string]> = [

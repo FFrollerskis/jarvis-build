@@ -394,14 +394,20 @@ describe("D: fiks-runde 1 - testhull (P09), K7e i standardstien (F5), C1-kontrol
     await expect(provisionBusinessTenant(app, owner, { name: `Firma ${token}`, slug: slug() }, { via: "cli" })).resolves.toMatchObject({ created: { tenant: true } });
   });
 
-  it("F4: C1-kontrolltegn (U+0085) avvises FØR databasen røres i juridisk navn, visningsnavn og navn (med og uten MC-input) med flagg PÅ; flagg AV (main) godtar navnet som før", async () => {
+  it("F4: C1-kontrolltegn (U+0080, U+0085, U+009F) avvises FØR databasen røres i juridisk navn, visningsnavn og navn (med og uten MC-input) med flagg PÅ; U+00A0 (NBSP) er fortsatt lov; flagg AV (main) godtar navnet som før", async () => {
     const rec = recording(app);
-    await expect(provisionBusinessTenant(rec.pool, owner, { name: "Eksempel AS", slug: slug(), legal: { legal_name: "Eksempel\u0085AS" } }, ON)).rejects.toMatchObject({ code: "legal_identity_invalid" });
-    await expect(provisionBusinessTenant(rec.pool, owner, { name: "Eksempel AS", slug: slug(), tenant_owner: { person_id: EXT_F1, display_name: "Eier\u0085X" } }, ON)).rejects.toMatchObject({ code: "tenant_owner_invalid" });
-    await expect(provisionBusinessTenant(rec.pool, owner, { name: "Eksempel\u0085AS", slug: slug() }, ON)).rejects.toMatchObject({ code: "name_invalid" });
-    await expect(provisionBusinessTenant(rec.pool, owner, { name: "Eksempel\u0085AS", slug: slug(), tenant_owner: { person_id: EXT_F1 } }, ON)).rejects.toMatchObject({ code: "name_invalid" });
+    for (const ch of ["\u0080", "\u0085", "\u009f"]) {
+      const label = `U+${ch.charCodeAt(0).toString(16).padStart(4, "0")}`;
+      await expect(provisionBusinessTenant(rec.pool, owner, { name: "Eksempel AS", slug: slug(), legal: { legal_name: `Eksempel${ch}AS` } }, ON), label).rejects.toMatchObject({ code: "legal_identity_invalid" });
+      await expect(provisionBusinessTenant(rec.pool, owner, { name: "Eksempel AS", slug: slug(), tenant_owner: { person_id: EXT_F1, display_name: `Eier${ch}X` } }, ON), label).rejects.toMatchObject({ code: "tenant_owner_invalid" });
+      await expect(provisionBusinessTenant(rec.pool, owner, { name: `Eksempel${ch}AS`, slug: slug() }, ON), label).rejects.toMatchObject({ code: "name_invalid" });
+      await expect(provisionBusinessTenant(rec.pool, owner, { name: `Eksempel${ch}AS`, slug: slug(), tenant_owner: { person_id: EXT_F1 } }, ON), label).rejects.toMatchObject({ code: "name_invalid" });
+      expect(() => previewBusinessTenant({ name: `Eksempel${ch}AS`, slug: "abc", tenant_owner: { person_id: EXT_F1 } }, OWNER_PERSON), label).toThrow(/name_invalid/);
+    }
     expect(rec.connects()).toBe(0);
-    expect(() => previewBusinessTenant({ name: "Eksempel\u0085AS", slug: "abc", tenant_owner: { person_id: EXT_F1 } }, OWNER_PERSON)).toThrow(/name_invalid/);
+    // grensen over C1: U+00A0 er et vanlig mellomromstegn (normaliseres), ikke et kontrolltegn
+    expect(() => previewBusinessTenant({ name: "Eksempel AS", slug: "abc", tenant_owner: { person_id: EXT_F1, display_name: "Eier X" }, legal: { legal_name: "Eksempel AS" } }, OWNER_PERSON)).not.toThrow();
+    // flagg AV er main: `normalizeBusinessTenantName` er urørt og godtar C1-tegn som før
     await expect(provisionBusinessTenant(app, owner, { name: "Eksempel\u0085AS", slug: slug() }, { via: "cli" })).resolves.toMatchObject({ created: { tenant: true } });
   });
 
