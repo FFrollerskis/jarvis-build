@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { IdSchema, IsoDateTimeSchema, assertValidNow, isoToMs, safeIssueMessage, stringSet } from "./primitives.ts";
+import { ID_PATTERN, IdSchema, IsoDateTimeSchema, assertValidNow, isoToMs, safeIssueMessage, stringSet } from "./primitives.ts";
 
 /**
  * WP-EX0c (K17, X02, D-EX-11, plan kap. 2): DEPENDENCY-KONTRAKT. EX-fasenes estimater er BETINGEDE: hver MC/UA/EV-avhengighet registrerer `contract_version`, `verified_at` og en evidens-referanse.
@@ -147,7 +147,9 @@ export function evaluatePhaseGate(contracts: readonly unknown[], required: reado
   contracts.forEach((raw, index) => {
     const parsed = DependencyContractSchema.safeParse(raw);
     if (!parsed.success) {
-      const id = typeof raw === "object" && raw !== null && typeof (raw as { dependency_id?: unknown }).dependency_id === "string" ? (raw as { dependency_id: string }).dependency_id : `#${index}`;
+      // Navnet i rapporten er id-en KUN naar den er en gyldig id; ellers `#<indeks>` (F-B3: en ugyldig id kan vaere 200 000 tegn eller instruksjonslignende tekst og ekkoes aldri).
+      const rawId = typeof raw === "object" && raw !== null ? (raw as { dependency_id?: unknown }).dependency_id : undefined;
+      const id = typeof rawId === "string" && ID_PATTERN.test(rawId) ? rawId : `#${index}`;
       blockers.push({ dependency_id: id, code: "invalid_record", detail: parsed.error.issues.map((i) => `${i.path.join(".")}:${safeIssueMessage(i)}`).join(";") });
       return;
     }

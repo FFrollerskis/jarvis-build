@@ -125,7 +125,7 @@ describe("B-M3 freshness: ugyldig input er aldri fersk/tillatt", () => {
     delete missingRecalled["recalled"];
     for (const [name, snap] of [
       ["manglende recalled", missingRecalled],
-      ["recalled som streng", { ...base, recalled: "false" }],
+      // F-B2 (fiks-runde 2): `recalled` som streng/tall/objekt er IKKE lenger `unknown` men `recalled` (se ex0c-fix2.test.ts); `undefined` er fortsatt `unknown`.
       ["recalled undefined", { ...base, recalled: undefined }],
       ["manglende monitor_failed", { ...base, monitor_failed: undefined }],
       ["window_days 0", { ...base, window_days: 0 }],
@@ -291,7 +291,9 @@ describe("B-M3 ruter: ugyldig input fail-open er lukket (invalid_entry / invalid
       entry({ expert_id: "window-huge", freshness: fr({ window_days: 1e300 }) }),
       entry({ expert_id: "bad-scope-owner", scope: { kind: "company", owner_ref: null, company_ref: null, access_ref: null } })
     ];
-    const d = routeExperts(task(), [good, ...(rows as CatalogEntry[])], ctx());
+    // I-B1 (fiks-runde 2): samme version_id under ULIKE eksperter er en ulovlig katalog, saa hver rad faar sin egen versjon (som i en ekte katalog); `good` beholder standardversjonen.
+    const unique = rows.map((r, i) => (typeof r === "object" && r !== null && !Array.isArray(r) && (r as { version_id?: unknown }).version_id === vid("v1") ? { ...(r as object), version_id: vid(`row-${i}`) } : r));
+    const d = routeExperts(task(), [good, ...(unique as CatalogEntry[])], ctx());
     expect(selectedIds(d)).toEqual(["good"]);
     expect(d.rejected).toHaveLength(rows.length);
     for (const r of d.rejected) expect(r.codes, `${r.expert_id}/${r.version_id}`).toEqual(["invalid_entry"]);
@@ -393,13 +395,15 @@ describe("B-M4 ruter: duplikate (expert_id, version_id)-rader gjoer aldri en rec
     expect(triple.rejected.map((r) => r.codes)).toEqual([["duplicate_catalog_row"]]);
   });
 
-  it("samme ekspert med ULIKE versjoner er ikke duplikater; samme versjon under ULIK ekspert heller ikke", () => {
+  it("samme ekspert med ULIKE versjoner er ikke duplikater; samme versjon under ULIK ekspert ER et duplikat (I-B1, fiks-runde 2: versjons-ID-en er en innholdshash som inkluderer ekspert-ID-en)", () => {
     const v1 = entry({ expert_id: "x", version_id: vid("x1"), published_at: "2026-09-01T00:00:00.000Z" });
     const v2 = entry({ expert_id: "x", version_id: vid("x2"), published_at: "2026-10-01T00:00:00.000Z" });
     const y = entry({ expert_id: "y", version_id: vid("x1") });
     const d = routeExperts(task(), [v1, v2, y], ctx());
-    expect(selectedIds(d).sort()).toEqual(["x", "y"]);
-    expect(d.rejected.map((r) => [r.expert_id, r.version_id, r.primary])).toEqual([["x", vid("x1"), "superseded_version"]]);
+    // x@x2 er den eneste lovlige og nyeste; de to radene med versjonen x1 (under x og y) er begge avvist som duplikater (aldri «velg den egnede»).
+    expect(selectedIds(d)).toEqual(["x"]);
+    expect(d.selected[0]!.version_id).toBe(vid("x2"));
+    expect(d.rejected.map((r) => [r.expert_id, r.version_id, r.primary])).toEqual([["x", vid("x1"), "duplicate_catalog_row"], ["y", vid("x1"), "duplicate_catalog_row"]]);
   });
 
   it("en gyldig rad og en UGYLDIG rad med samme noekkel: begge meldes (duplicate_catalog_row + invalid_entry), ingen valgt", () => {
@@ -411,7 +415,8 @@ describe("B-M4 ruter: duplikate (expert_id, version_id)-rader gjoer aldri en rec
   });
 
   it("avvisning og forklaring er uavhengig av radrekkefoelgen (alle 24 permutasjoner av fire rader)", () => {
-    const rows = [entry({ expert_id: "a" }), entry({ expert_id: "a", freshness: fr({ recalled: true }) }), entry({ expert_id: "b" }), { ...entry({ expert_id: "c" }), risk_class: "HIGH" } as unknown as CatalogEntry];
+    // `b` og `c` har egen versjon (I-B1, fiks-runde 2: samme version_id under ulike eksperter er en ulovlig katalog); `a` er duplikatparet.
+    const rows = [entry({ expert_id: "a" }), entry({ expert_id: "a", freshness: fr({ recalled: true }) }), entry({ expert_id: "b", version_id: vid("b1") }), { ...entry({ expert_id: "c", version_id: vid("c1") }), risk_class: "HIGH" } as unknown as CatalogEntry];
     const perms = (xs: CatalogEntry[]): CatalogEntry[][] => (xs.length <= 1 ? [xs] : xs.flatMap((x, i) => perms([...xs.slice(0, i), ...xs.slice(i + 1)]).map((p) => [x, ...p])));
     const baseline = JSON.stringify(routeExperts(task(), rows, ctx()));
     const all = perms(rows);

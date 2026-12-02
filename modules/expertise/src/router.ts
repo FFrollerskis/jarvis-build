@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { FreshnessSnapshotSchema, assessFreshness, type FreshnessAssessment, type FreshnessSnapshot, type FreshnessWarning } from "./freshness.ts";
 import { PackScopeRefSchema, RISK_CLASSES, type ExpertRisk, type PackScopeRef } from "./pack-schema.ts";
-import { IdSchema, IsoDateTimeSchema, JurisdictionSchema, RefSchema, VersionIdSchema, assertValidNow, deepFreeze, isoToMs } from "./primitives.ts";
+import { ID_PATTERN, IdSchema, IsoDateTimeSchema, JurisdictionSchema, RefSchema, VERSION_ID_PATTERN, VersionIdSchema, assertValidNow, deepFreeze, isoToMs } from "./primitives.ts";
 import { PACK_SCOPES, SCOPE_BREADTH, fitsCeiling, isPackScope, type PackScope, type ScopeCeiling } from "./scope.ts";
 
 /**
@@ -12,8 +12,9 @@ import { PACK_SCOPES, SCOPE_BREADTH, fitsCeiling, isPackScope, type PackScope, t
  *  - hver avvisning har en eller flere AARSAKSKODER (forklarbart), og rekkefoelgen er deterministisk (ingen klokke, ingen tilfeldighet).
  *
  * Input er typet, men VALIDERES likevel i kjoeretiden (fiks-runde 1, B-M3): en ugyldig katalograd avvises (`invalid_entry`), en ugyldig oppgave/kaller/kontekst gir `refuse("invalid_input")`, to rader med samme
- * (expert_id, version_id) avvises begge (`duplicate_catalog_row`, aldri «velg den egnede»), og ugyldig `now` kaster `RangeError("invalid_now")`. Ingenting feiler aapent: en ukjent scope-art, risikoklasse eller
- * manglende `recalled` kan aldri gi en rutbar pakke.
+ * `version_id` avvises begge (`duplicate_catalog_row`, aldri «velg den egnede»; fiks-runde 2, I-B1: versjons-ID-en er en innholdshash som inkluderer ekspert-ID-en, saa samme versjon under to eksperter er en
+ * ulovlig katalog, og `recalled` paa en av radene gjelder alle), og ugyldig `now` kaster `RangeError("invalid_now")`. Ingenting feiler aapent: en ukjent scope-art, risikoklasse eller
+ * manglende `recalled` kan aldri gi en rutbar pakke. Rapporten ekkoer aldri raa id-tekst (F-B3): en rad uten GYLDIG id navngis `#<posisjon>`.
  *
  * KATALOGEN MAA VAERE TENANT-FORHAANDSFILTRERT av kalleren (B-L7): `rejected` lister `expert_id`/`version_id` for ALLE rader som ble gitt inn, ogsaa pakker kallerens organisasjon ikke eier
  * (`scope_not_entitled`). Gis ruteren en katalog med andre organisasjoners rader, kan avvisningslisten avsloere at de finnes. EX0b leverer en katalog begrenset til det kalleren kan vite om.
@@ -127,7 +128,7 @@ export const CatalogEntrySchema = z
     expert_id: IdSchema,
     version_id: VersionIdSchema,
     domain: IdSchema,
-    jurisdictions: z.array(JurisdictionSchema).max(100),
+    jurisdictions: z.array(JurisdictionSchema).min(1).max(100),
     risk_class: z.enum(RISK_CLASSES),
     scope: PackScopeRefSchema,
     published: z.boolean(),
@@ -163,7 +164,7 @@ export interface Selection {
 }
 
 export interface Rejection {
-  /** Fra raden naar den har en gyldig tekst; ellers `#<posisjon>` (en rad uten gyldig id kan ikke navngis). */
+  /** Fra raden naar den har en GYLDIG id (kort, lukket tegnsett); ellers `#<posisjon>` (en rad uten gyldig id kan ikke navngis, og en ugyldig id ekkoes aldri: den kan vaere 200 000 tegn eller instruksjonslignende tekst). */
   expert_id: string;
   version_id: string;
   /** Alle aarsaker som gjelder, i prioritetsrekkefoelge. */
@@ -231,11 +232,20 @@ const sortCodes = (codes: Iterable<RejectionCode>): RejectionCode[] => {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Identiteten til en (mulig ugyldig) rad: tekst-id-ene om de finnes, ellers `#<posisjon>`. Brukes til navngivning og duplikatkontroll, aldri til noe som trenger en gyldig rad. */
-function identityOf(raw: unknown, index: number): { expert_id: string; version_id: string; keyed: boolean } {
+/**
+ * Identiteten til en (mulig ugyldig) rad. `expert_id`/`version_id` er tekst-id-ene om de finnes, ellers `#<posisjon>`, og brukes KUN til duplikatkontroll (nokkel) - aldri i rapporten. `shown_*` er det rapporten
+ * viser: id-en kun naar den er en gyldig id/versjons-id, ellers `#<posisjon>` (F-B3: ingen raa, lang eller instruksjonslignende tekst i `rejected`).
+ */
+function identityOf(raw: unknown, index: number): { expert_id: string; version_id: string; keyed: boolean; shown_expert_id: string; shown_version_id: string } {
   const expert = isRecord(raw) && typeof raw["expert_id"] === "string" ? raw["expert_id"] : null;
   const version = isRecord(raw) && typeof raw["version_id"] === "string" ? raw["version_id"] : null;
-  return { expert_id: expert ?? `#${index}`, version_id: version ?? `#${index}`, keyed: expert !== null && version !== null };
+  return {
+    expert_id: expert ?? `#${index}`,
+    version_id: version ?? `#${index}`,
+    keyed: expert !== null && version !== null,
+    shown_expert_id: expert !== null && ID_PATTERN.test(expert) ? expert : `#${index}`,
+    shown_version_id: version !== null && VERSION_ID_PATTERN.test(version) ? version : `#${index}`
+  };
 }
 
 /** Sier raden (gyldig eller ikke) at versjonen er recalled? En ugyldig rad som selv sier `recalled: true` beholder det signalet. */
@@ -243,14 +253,14 @@ const claimsRecalled = (raw: unknown): boolean => isRecord(raw) && isRecord(raw[
 
 export function routeExperts(task: RouteTask, catalog: readonly CatalogEntry[], ctx: RouteContext): RouteDecision {
   const nowMs = assertValidNow(ctx.now);
-  type RowRef = { id: { expert_id: string; version_id: string; keyed: boolean }; index: number };
+  type RowRef = { id: ReturnType<typeof identityOf>; index: number };
   const rows = catalog.map((raw, index) => ({ raw: raw as unknown, index, id: identityOf(raw, index) }));
   const rowKey = (r: RowRef): string => (r.id.keyed ? JSON.stringify([r.id.expert_id, r.id.version_id]) : `#${r.index}`);
 
   const rejections = new Map<string, { expert_id: string; version_id: string; codes: Set<RejectionCode> }>();
   const reject = (r: RowRef, code: RejectionCode): void => {
     const k = rowKey(r);
-    const slot = rejections.get(k) ?? { expert_id: r.id.expert_id, version_id: r.id.version_id, codes: new Set<RejectionCode>() };
+    const slot = rejections.get(k) ?? { expert_id: r.id.shown_expert_id, version_id: r.id.shown_version_id, codes: new Set<RejectionCode>() };
     slot.codes.add(code);
     rejections.set(k, slot);
   };
@@ -287,14 +297,14 @@ export function routeExperts(task: RouteTask, catalog: readonly CatalogEntry[], 
   // En hoeyrisiko-oppgave uten jurisdiksjon kan aldri rutes: svaret maa angi jurisdiksjon (plan kap. 18).
   if (taskRisk === "high" && jurisdictions.length === 0) return refuse("high_risk_requires_jurisdiction", domains, jurisdictions);
 
-  // Duplikater: to rader med samme (expert_id, version_id) er tvetydige (aldri «velg den egnede»): ALLE rader for noekkelen avvises, og recalled paa NOEN rad gjelder alle.
+  // Duplikater: to rader med samme `version_id` er tvetydige (aldri «velg den egnede»): ALLE rader for versjonen avvises, og recalled paa NOEN rad gjelder alle. NOEKKELEN ER VERSJONS-ID-EN ALENE (I-B1): den er en
+  // innholdshash som inkluderer ekspert-ID-en, saa samme versjon under to eksperter er en ulovlig katalog, og en recalled versjon kan ellers rutes under den andre ekspertens navn.
   const copies = new Map<string, number>();
-  const recalledKeys = new Set<string>();
+  const recalledVersions = new Set<string>();
   for (const r of rows) {
     if (!r.id.keyed) continue;
-    const k = rowKey(r);
-    copies.set(k, (copies.get(k) ?? 0) + 1);
-    if (claimsRecalled(r.raw)) recalledKeys.add(k);
+    copies.set(r.id.version_id, (copies.get(r.id.version_id) ?? 0) + 1);
+    if (claimsRecalled(r.raw)) recalledVersions.add(r.id.version_id);
   }
 
   interface Eligible {
@@ -307,10 +317,10 @@ export function routeExperts(task: RouteTask, catalog: readonly CatalogEntry[], 
 
   for (const row of rows) {
     const parsed = CatalogEntrySchema.safeParse(row.raw);
-    const duplicate = row.id.keyed && (copies.get(rowKey(row)) ?? 0) > 1;
+    const duplicate = row.id.keyed && (copies.get(row.id.version_id) ?? 0) > 1;
     if (duplicate) {
       reject(row, "duplicate_catalog_row");
-      if (recalledKeys.has(rowKey(row))) reject(row, "recalled");
+      if (recalledVersions.has(row.id.version_id)) reject(row, "recalled");
     }
     if (!parsed.success) {
       reject(row, "invalid_entry");

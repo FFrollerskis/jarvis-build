@@ -92,7 +92,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 /**
  * Utleder tilstanden fra et grunnlag og `now` (ingen klokke). Fail-closed: manglende, ugyldig eller FRAM-I-TID-datert verifisering er `unknown` (en dato vi ikke kan stole paa beviser ikke at innholdet er fersk),
- * og det samme gjelder et snapshot med feil form (manglende `recalled`, `window_days` utenfor 1..3650 ...). Et ugyldig snapshot som SELV sier `recalled`/`monitor_failed` beholder det signalet.
+ * og det samme gjelder et snapshot med feil form (manglende `recalled`, `window_days` utenfor 1..3650 ...). Et ugyldig snapshot som SELV sier `monitor_failed` beholder det signalet, og et ugyldig snapshot der `recalled`
+ * er til stede og ikke strengt `false` (`true`, men ogsaa `"true"`, `1`, `{}`) er `recalled`.
  * Rekkefoelge: recalled > monitor_failed > unknown > stale (endret kilde, vindu overskredet) > fresh. Vinduet er inklusivt: nøyaktig `window_days` etter verifisering er fortsatt fersk.
  * Ugyldig `now` kaster `RangeError("invalid_now")` (NaN er false i hver sammenligning og ville gjort en ti aar gammel verifisering «fersk»).
  */
@@ -101,7 +102,9 @@ export function evaluateFreshness(snapshot: FreshnessSnapshot, now: Date): Fresh
   const parsed = FreshnessSnapshotSchema.safeParse(snapshot);
   if (!parsed.success) {
     const raw: unknown = snapshot;
-    if (isRecord(raw) && raw["recalled"] === true) return "recalled";
+    // `recalled` til stede og IKKE strengt `false` er `recalled` (F-B2): `"true"`, `1`, `{}` og `null` er signaler vi ikke kan tolke, og et tilbakekalt innhold regnes aldri som bare «ukjent».
+    // Manglende (eller `undefined`) `recalled` er fortsatt `unknown`.
+    if (isRecord(raw) && raw["recalled"] !== undefined && raw["recalled"] !== false) return "recalled";
     if (isRecord(raw) && raw["monitor_failed"] === true) return "monitor_failed";
     return "unknown";
   }
