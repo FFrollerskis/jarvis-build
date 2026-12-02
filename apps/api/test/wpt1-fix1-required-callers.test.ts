@@ -68,10 +68,14 @@ interface Scan { sites: Site[]; nonLiterals: NonLiteral[]; aliases: Alias[]; oth
 
 const literal = (node: ts.Node | undefined): string | undefined => (node !== undefined && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : undefined);
 
-/** Er uttrykket ALLTID en streng (aldri `undefined`/`null`) uten typesjekker? Tekstliteral, mal-streng, konkatenering med en slik side, og `??`/`||`/betinget der alle utfall er slike. */
+/**
+ * Er uttrykket ALLTID en nøkkelstreng (aldri `undefined`/`null`, aldri bare teksten «undefined») uten typesjekker? Ikke-tom tekstliteral, mal-streng MED litteral tekst, konkatenering med en slik side, og `??`/`||`/betinget der alle utfall er slike.
+ * Review A (L3): `${maybe}`, `${o?.key}`, `'' + maybe` og `maybe + ''` er strenger, men teksten «undefined» når verdien mangler (alle kall uten verdi deler dermed nøkkelen), så de regnes IKKE som garantert nøkkel (gjennomgang kreves).
+ */
 function alwaysString(node: ts.Expression): boolean {
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node)) return alwaysString(node.expression);
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) return true;
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text.length > 0;
+  if (ts.isTemplateExpression(node)) return node.head.text.length > 0 || node.templateSpans.some((span) => span.literal.text.length > 0);
   if (ts.isBinaryExpression(node)) {
     const op = node.operatorToken.kind;
     if (op === ts.SyntaxKind.PlusToken) return alwaysString(node.left) || alwaysString(node.right);
@@ -128,6 +132,9 @@ function scanSource(file: string, text: string): Scan {
             });
           }
         } else if (node.arguments.length === 1) {
+          out.nonLiterals.push({ file, line: lineOf(node), text: flat(node) });
+        } else if (node.arguments.slice(1).some(isAbsentValue)) {
+          // `(gw as any).execute(req, undefined)`: et tomt andreargument er ikke `ToolExecutor.execute(call, ctx)`/`CommsFunnel.execute(ctx, …)` (der er ctx alltid et objekt), men en måte å slippe unna ÉN-argument-regelen på (review A, L3)
           out.nonLiterals.push({ file, line: lineOf(node), text: flat(node) });
         } else {
           out.otherArity += 1; // `ToolExecutor.execute(call, ctx)` / `CommsFunnel.execute(ctx, …)`: ikke `ToolGateway.execute` (signaturen har ÉN parameter, festet i testen)
@@ -301,6 +308,22 @@ describe("A-M1: kaller-vakten mot `required`-handlinger uten nøkkel", () => {
     expect(scanned.otherArity).toBeGreaterThanOrEqual(10);
   });
 
+  it("(review A, L3) `execute` er deklarert med NØYAKTIG én vanlig parameter (ingen valgfri, standardverdi eller rest: `Function.length` ser ikke de to siste)", () => {
+    const sf = ts.createSourceFile("gateway.ts", readFileSync(join(ROOT, "modules/tool-gateway/src/gateway.ts"), "utf8"), ts.ScriptTarget.Latest, true);
+    const methods: ts.MethodDeclaration[] = [];
+    const walk = (node: ts.Node): void => {
+      if (ts.isClassDeclaration(node) && node.name?.text === "ToolGateway") for (const m of node.members) if (ts.isMethodDeclaration(m) && m.name.getText(sf) === "execute") methods.push(m);
+      ts.forEachChild(node, walk);
+    };
+    walk(sf);
+    expect(methods).toHaveLength(1);
+    const params = methods[0]!.parameters;
+    expect(params).toHaveLength(1);
+    expect(params[0]!.questionToken, "valgfri parameter").toBeUndefined();
+    expect(params[0]!.initializer, "standardverdi").toBeUndefined();
+    expect(params[0]!.dotDotDotToken, "rest-parameter").toBeUndefined();
+  });
+
   it("INGEN bokstavelig kall av en `required`-handling uten GARANTERT `idempotency_key` i produksjonskoden eller vertsskriptene (sendTelegram var det eneste før fiks-1; fem vertsskriptkall i HARD1)", () => {
     expect(problemsOf(scanned, REVIEWED).requiredWithoutKey, "et kall av en `required`-handling MÅ sende `idempotency_key` (ellers avvises det stille i enforce)").toEqual([]);
   });
@@ -395,6 +418,8 @@ describe("DA-2: positive kontroller (skanneren fanger evasjonsformene)", () => {
   // E1: variabel som argument (og funksjonskall, spread, await av hjelper = E5).
   check("E1: `gw.execute(request)` (variabel) felles som ugjennomgått", "await gw.execute(request);", { nonLiteral: "nonempty" });
   check("E5: `gw.execute(buildRequest(a, b))` (kall bygget av hjelpefunksjon) felles", "await gw.execute(buildRequest(a, b));", { nonLiteral: "nonempty" });
+  check("E1b (review A, L3): `(gw as any).execute(req, undefined)` / `gw.execute(req, null)` / `gw.execute(req, void 0)` (tomt andreargument for å slippe unna ÉN-argument-regelen) felles som ugjennomgått", "await (gw as any).execute(req, undefined); await gw.execute(req, null); await gw.execute(req, void 0);", { nonLiteral: "nonempty" });
+  check("E1c (kontroll): `executor.execute(call, ctx)` (to ekte argumenter, en annen tjeneste) er IKKE et gateway-kall og felles ikke", "await executor.execute(call, ctx); await funnel.execute(ctx, message);", {});
   check("E5b: `gw.execute(await makeRequest())` og `gw.execute(...args)` felles", "await gw.execute(await makeRequest()); await gw.execute(...args);", { nonLiteral: "nonempty" });
   // E2: alias.
   check("E2: `const run = gw.execute;` felles som alias", "const run = gw.execute; await run({ identity, tool_id: \"telegram\", action: \"notify\", parameters: {} });", { aliases: "nonempty" });
@@ -413,6 +438,13 @@ describe("DA-2: positive kontroller (skanneren fanger evasjonsformene)", () => {
   check("E3f: `idempotency_key: x ?? y` og `x || y` (ikke-streng høyreside) felles som `expr`", REQ(", idempotency_key: x ?? y") + REQ(", idempotency_key: x || y"), { keyExpressions: "nonempty" });
   check("E3g: betinget med en ikke-streng gren (`ok ? \"a\" : maybe`, `ok ? maybe : \"a\"`) felles som `expr`", REQ(", idempotency_key: ok ? \"a\" : maybe") + REQ(", idempotency_key: ok ? maybe : \"a\""), { keyExpressions: "nonempty" });
   check("E3h: konkatenering uten tekstsiden (`a + b`) felles som `expr`", REQ(", idempotency_key: a + b"), { keyExpressions: "nonempty" });
+  // (review A, L3) strenger som kan være teksten «undefined»: mal-streng uten litteral tekst, og konkatenering med KUN en tom streng
+  check("E3i: `idempotency_key: `${maybe}`` (mal-streng uten litteral tekst) felles som `expr`", REQ(", idempotency_key: `${maybe}`"), { keyExpressions: "nonempty" });
+  check("E3j: `idempotency_key: `${o?.key}`` felles som `expr`", REQ(", idempotency_key: `${o?.key}`"), { keyExpressions: "nonempty" });
+  check("E3k: `'' + maybe` og `maybe + ''` (bare en tom streng som tekstside) felles som `expr`", REQ(", idempotency_key: '' + maybe") + REQ(", idempotency_key: maybe + ''"), { keyExpressions: "nonempty" });
+  check("E3l: `x ?? `${y}`` (fallback uten litteral tekst) felles som `expr`", REQ(", idempotency_key: x ?? `${y}`"), { keyExpressions: "nonempty" });
+  check("E3m: `x ?? ''` (tom fallback) og en tom streng som nøkkel felles som `expr`", REQ(", idempotency_key: x ?? ''") + REQ(", idempotency_key: ''"), { keyExpressions: "nonempty" });
+  check("E3n (kontroll): mal-streng med litteral prefiks/skille, `'a' + x`, `x ?? \"fallback\"` og `${x}-${y}` er garantert streng (ingen funn)", REQ(", idempotency_key: `pre-${x}`") + REQ(", idempotency_key: 'a' + x") + REQ(", idempotency_key: x ?? \"fallback\"") + REQ(", idempotency_key: `${x}-${y}`"), {});
   // E4: valgfri nøkkel-spread.
   check("E4: `...(key ? { idempotency_key: key } : {})` felles som ugjennomgått valgfri spread", "await gw.execute({ identity, tool_id: \"telegram\", action: \"notify\", parameters: {}, ...(key ? { idempotency_key: key } : {}) });", { optionalSpreads: "nonempty" });
   check("E4b: `...(key !== undefined && { idempotency_key: key })` og `...{ idempotency_key: undefined }` felles", "await gw.execute({ identity, tool_id: \"telegram\", action: \"notify\", parameters: {}, ...(key !== undefined && { idempotency_key: key }) }); await gw.execute({ identity, tool_id: \"telegram\", action: \"notify\", parameters: {}, ...{ idempotency_key: undefined } });", { optionalSpreads: "nonempty" });
