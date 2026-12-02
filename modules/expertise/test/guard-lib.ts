@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import ts from "typescript";
 import { isAuthorityKey } from "../src/authority-keys.ts";
 
@@ -99,7 +99,9 @@ export function targetsExpertise(importerFile: string, specifier: string, pkgDir
 export const FORBIDDEN_IDENTIFIERS: ReadonlySet<string> = new Set([
   "process", "globalThis", "global", "self", "window", "document", "navigator", "fetch", "setTimeout", "setInterval", "setImmediate", "clearTimeout", "clearInterval", "clearImmediate",
   "queueMicrotask", "eval", "require", "module", "exports", "__dirname", "__filename", "XMLHttpRequest", "WebSocket", "EventSource", "Worker", "SharedWorker", "Atomics", "SharedArrayBuffer",
-  "Function", "performance", "console", "Buffer", "crypto"
+  "Function", "performance", "console", "Buffer", "crypto",
+  // `Intl.DateTimeFormat(...).format()` uten argument er klokken (A-D6/H02); resten av Intl gir ingen verdi i en ren pakke.
+  "Intl"
 ]);
 
 const isPropertyNamePosition = (n: ts.Identifier): boolean => {
@@ -114,8 +116,9 @@ const isPropertyNamePosition = (n: ts.Identifier): boolean => {
 
 /**
  * Funn mot «ren pakke»: forbudte globaler som identifikator (ogsaa som alias/destrukturering/element-tilgang: `globalThis.fetch`, `const {env} = process`, `process["env"]`), `import()` og `import.meta`,
- * `Date` kun som `new Date(x)` MED argument, `Date.parse/UTC`, `instanceof Date` og som type (aldri `Date()`, `new Date()`, `Date.now`, `Date["now"]`, alias eller destrukturering), `Math` kun som
- * `Math.<ikke random>` (aldri alias, destrukturering eller `Math["random"]`).
+ * `Date` kun som `new Date(x)` MED minst ett vanlig argument (ikke `new Date(...[])`), `Date.parse/UTC`, `instanceof Date` og som type (aldri `Date()`, `new Date()`, `Date.now`, `Date["now"]`, alias eller
+ * destrukturering), `Math` kun som `Math.<ikke random>` (aldri alias, destrukturering eller `Math["random"]`), `Intl` (klokke via `Intl.DateTimeFormat().format()`), og `.constructor`-tilgang
+ * (`(function () {}).constructor("kode")` er `Function(...)` uten at navnet forekommer). Dette er en snubletraad over kildeteksten, ikke en sandkasse: en noekkel bygget ved kjoering (`o[k]`) fanges ikke.
  */
 export function analyzePurity(code: string): string[] {
   const sf = parseText(code);
@@ -130,7 +133,8 @@ export function analyzePurity(code: string): string[] {
         const typeUse = ts.isTypeReferenceNode(p) || ts.isExpressionWithTypeArguments(p);
         const instanceOf = ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === node;
         const parsed = ts.isPropertyAccessExpression(p) && p.expression === node && (p.name.text === "parse" || p.name.text === "UTC");
-        const constructedWithArgs = ts.isNewExpression(p) && p.expression === node && (p.arguments?.length ?? 0) > 0;
+        // Minst ett VANLIG argument (A-D6/H03: `new Date(...[])` har ett «argument» i syntaksen, men null verdier og er `new Date()` = klokken).
+        const constructedWithArgs = ts.isNewExpression(p) && p.expression === node && (p.arguments ?? []).some((a) => !ts.isSpreadElement(a));
         if (!typeUse && !instanceOf && !parsed && !constructedWithArgs) add(node, "Date brukt som annet enn new Date(x)/Date.parse/Date.UTC/instanceof/type (klokke eller alias)");
       }
       if (name === "Math") {
@@ -141,6 +145,15 @@ export function analyzePurity(code: string): string[] {
     }
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) add(node, "dynamisk import()");
     if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) add(node, "import.meta");
+    // `(function () {}).constructor("kode")()` er `Function("kode")()` uten at navnet `Function` forekommer (A-D6/H01): hver tilgang til `.constructor` (punkt, hakeparentes med literal, valgfri kjede,
+    // destrukturering) er et funn. En klassekonstruktoer (`constructor(...) {}`) og en objektliteral med egenskapen er deklarasjoner, ikke tilgang.
+    if (ts.isPropertyAccessExpression(node) && node.name.text === "constructor") add(node, "tilgang til .constructor (naar Function/AsyncFunction: dynamisk kode)");
+    if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && node.argumentExpression.text === "constructor") add(node, 'tilgang til ["constructor"] (naar Function/AsyncFunction: dynamisk kode)');
+    if (ts.isBindingElement(node)) {
+      const key = node.propertyName ?? node.name;
+      const keyText = ts.isIdentifier(key) || ts.isStringLiteralLike(key) ? key.text : ts.isComputedPropertyName(key) && ts.isStringLiteralLike(key.expression) ? key.expression.text : null;
+      if (keyText === "constructor") add(node, "destrukturering av constructor (naar Function/AsyncFunction: dynamisk kode)");
+    }
   });
   return out;
 }
@@ -190,8 +203,16 @@ function declaredName(node: ts.Node): { name: string; at: ts.Node } | null {
   return null;
 }
 
-/** Benignt navn som ser ut som en autoritetsnoekkel men er det ikke (eksplisitt, med begrunnelse): `policy` er resultatet av freshness-policyen (`FreshnessAssessment.policy`), ikke en policy-overstyring. */
-export const AUTHORITY_NAME_ALLOWLIST: ReadonlySet<string> = new Set(["policy"]);
+/**
+ * Benigne navn som ser ut som en autoritetsnoekkel men ikke er det (eksplisitt, med begrunnelse, PER FIL): `policy` staar KUN i
+ *  - `freshness.ts`: resultatet av bruks-policyen (`FreshnessAssessment.policy`), og
+ *  - `eval-gate.ts`: `EvalGateOptions.policy`, en overstyring som kun kan STRAMME standardpolicyen (`strengthenPolicy`), aldri svekke den.
+ * En `policy`-noekkel i et annet skjema (manifest, katalograd, pakke, ...) er en policy-overstyring og felles (A-D6/H13: allowlisten gjaldt tidligere ALLE filer).
+ */
+export const AUTHORITY_NAME_ALLOWLIST: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["freshness.ts", new Set(["policy"])],
+  ["eval-gate.ts", new Set(["policy"])]
+]);
 
 /**
  * K1 / X57 / N08: i HVER kildefil som definerer zod-skjema skal (1) hvert `z.object(...)` vaere `.strict()` (ogsaa via alias: `import { z as zod }`, `import * as zz`, `import { object }`), (2) ingen
@@ -199,8 +220,10 @@ export const AUTHORITY_NAME_ALLOWLIST: ReadonlySet<string> = new Set(["policy"])
  * eller en typeliteral er en autoritetsnoekkel (`tools_granted`, `budget`, `credentials`, `authority`, `policy_override` ... normalisert: `toolsGranted`, `tools-granted` og beregnet `["tools_granted"]` er det samme).
  * `schemas` i resultatet er antall `z.object`-kall som ble vurdert (for positiv kontroll mot en tom vakt).
  */
-export function analyzeSchemas(code: string): { findings: string[]; schemas: number; names: number } {
+export function analyzeSchemas(code: string, file = ""): { findings: string[]; schemas: number; names: number } {
   const sf = parseText(code);
+  // Allowlisten gjelder kun fila med noyaktig dette filnavnet (ikke `not-freshness.ts`, `freshness.ts.bak` eller en undermappe med samme navn paa mappenivaa).
+  const allowedNames = AUTHORITY_NAME_ALLOWLIST.get(basename(file)) ?? new Set<string>();
   const { namespaces, functions } = zodNames(sf);
   const findings: string[] = [];
   let schemas = 0;
@@ -246,7 +269,7 @@ export function analyzeSchemas(code: string): { findings: string[]; schemas: num
     const d = declaredName(node);
     if (d !== null && definesSchemas) {
       names += 1;
-      if (isAuthorityKey(d.name) && !AUTHORITY_NAME_ALLOWLIST.has(d.name)) findings.push(`${lineOf(sf, d.at)}: autoritetsnoekkel ${d.name}`);
+      if (isAuthorityKey(d.name) && !allowedNames.has(d.name)) findings.push(`${lineOf(sf, d.at)}: autoritetsnoekkel ${d.name}`);
     }
   });
   return { findings, schemas, names };
@@ -271,6 +294,9 @@ export function exportedNamesOf(code: string): string[] {
       out.push(stmt.name.text);
     } else if (ts.isExportDeclaration(stmt) && stmt.exportClause !== undefined && ts.isNamedExports(stmt.exportClause)) {
       for (const el of stmt.exportClause.elements) out.push(el.name.text);
+    } else if (ts.isExportDeclaration(stmt) && stmt.exportClause !== undefined && ts.isNamespaceExport(stmt.exportClause)) {
+      // `export * as NS from "..."` (A-D6/H04): et navngitt eksport som ogsaa maa kunne felles mot testdobler (D-396).
+      out.push(stmt.exportClause.name.text);
     } else if (ts.isExportAssignment(stmt)) {
       out.push("default");
     }
@@ -294,12 +320,19 @@ const PARALLEL_MODEL_WORD = /(?:^|_)(?:acl|acls|credential|credentials|secret|se
 
 const stripSqlComments = (sql: string): string => sql.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
 
+/** Navnet `sqlRelations` gir naar tabell-/visningsnavnet ikke star som tekst i SQL-en (format-plassholder `%I`/`%s`/`%L` eller sammenkjedning): navnet kan ikke vurderes, og er alltid et funn (A-D6/H08). */
+export const DYNAMIC_RELATION = "<dynamisk>";
+
 /** Alle tabell-/visningsnavn en SQL-tekst oppretter eller gir nytt navn (ogsaa inne i dynamisk SQL: strenger og DO-blokker skannes som tekst). */
 export function sqlRelations(sql: string): string[] {
   const text = stripSqlComments(sql);
   const out: string[] = [];
-  const ident = `(?:"?[a-z_][a-z0-9_]*"?\\.)?"?([a-z_][a-z0-9_]*)"?`;
-  for (const m of text.matchAll(new RegExp(`\\bCREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:UNLOGGED\\s+|TEMP(?:ORARY)?\\s+|MATERIALIZED\\s+)?(?:TABLE|VIEW)\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?${ident}`, "gi"))) out.push(m[1]!.toLowerCase());
+  // Skjemaprefiks med valgfritt mellomrom rundt punktum (`public . expert_acl`; A-D6/H05).
+  const ident = `(?:"?[a-z_][a-z0-9_]*"?\\s*\\.\\s*)?"?([a-z_][a-z0-9_]*)"?`;
+  const create = "\\bCREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:UNLOGGED\\s+|TEMP(?:ORARY)?\\s+|MATERIALIZED\\s+)?(?:TABLE|VIEW)\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?";
+  for (const m of text.matchAll(new RegExp(`${create}${ident}`, "gi"))) out.push(m[1]!.toLowerCase());
+  // Navnet staar IKKE som tekst: `format('CREATE TABLE %I', ...)` (plassholder) eller `'CREATE TABLE ' || navn` (strengen slutter rett etter TABLE).
+  if (new RegExp(`${create}(?:"?[a-z_][a-z0-9_]*"?\\s*\\.\\s*)?(?:%(?:\\d+\\$)?[IsL]|')`, "i").test(text)) out.push(DYNAMIC_RELATION);
   for (const m of text.matchAll(new RegExp(`\\bALTER\\s+(?:TABLE|VIEW)\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?${ident}\\s+RENAME\\s+TO\\s+${ident}`, "gi"))) out.push(m[2]!.toLowerCase());
   for (const m of text.matchAll(new RegExp(`\\bALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?${ident}\\s+RENAME\\s+TO\\s+${ident}`, "gi"))) out.push(m[2]!.toLowerCase());
   return [...new Set(out)];
@@ -312,6 +345,7 @@ export function sqlRelations(sql: string): string[] {
  */
 export function analyzeTableName(name: string): string[] {
   const out: string[] = [];
+  if (name === DYNAMIC_RELATION) return ["dynamisk tabell-/visningsnavn (format-plassholder eller sammenkjedning) kan ikke vurderes"];
   const tokens = name.split("_").filter((t) => t !== "");
   if (/^expert/.test(name)) {
     if (!PLANNED_EXPERT_TABLES.has(name)) out.push(`expert-tabell som ikke er planlagt: ${name}`);
@@ -368,11 +402,26 @@ export const FORBIDDEN_JARVIS: readonly string[] = [
 /** Tillatte ikke-relative moduler i pakkens kilde: lukket liste. */
 export const ALLOWED_EXTERNAL: ReadonlySet<string> = new Set(["zod", "@jarvis/contracts", "@jarvis/self-modification", "node:crypto"]);
 
+/** Hvor en kildefil ligger og hvilken mappe en relativ import maa holde seg innenfor (for pakkens produksjonskode: `modules/expertise/src`). */
+export interface ImportLocation {
+  file: string;
+  root: string;
+}
+
+/** Lander den relative importen innenfor `at.root` (loest med `path.resolve`, uavhengig av store/smaa bokstaver) og uten aa gaa gjennom en `node_modules`-mappe? (A-D6/H06/H07) */
+function staysInside(at: ImportLocation, specifier: string): boolean {
+  if (/(?:^|[\\/])node_modules(?:[\\/]|$)/.test(specifier)) return false;
+  const target = resolve(dirname(at.file), specifier).toLowerCase();
+  const root = resolve(at.root).toLowerCase();
+  return !/[\\/]node_modules[\\/]/.test(target) && (target === root || target.startsWith(root + sep));
+}
+
 /**
  * Funn for importer i en kildefil i pakken: dynamisk `import()`/`require()` (ogsaa med literal; med uttrykk eller mal-streng gis det eget funn), ekstern modul utenfor den lukkede listen (en ABSOLUTT sti er ekstern),
- * kjent leverandor-SDK, og forbudt `@jarvis/*`-pakke (ogsaa `import type`/`export *`/`require`).
+ * kjent leverandor-SDK, og forbudt `@jarvis/*`-pakke (ogsaa `import type`/`export *`/`require`). Med `at` (filsti + rotmappe) maa hver RELATIV import ogsaa lande innenfor rotmappen (`../../tool-gateway/src/index.ts`
+ * eller `../../../node_modules/openai/...` er ellers «relative» og slapp gjennom; A-D6/H06/H07).
  */
-export function analyzeImports(code: string, allowed: ReadonlySet<string> = ALLOWED_EXTERNAL): string[] {
+export function analyzeImports(code: string, allowed: ReadonlySet<string> = ALLOWED_EXTERNAL, at?: ImportLocation): string[] {
   const out: string[] = [];
   for (const r of moduleRefs(code)) {
     const where = `${r.line}: ${r.kind} ${r.specifier ?? "<uttrykk>"}`;
@@ -382,6 +431,7 @@ export function analyzeImports(code: string, allowed: ReadonlySet<string> = ALLO
       continue;
     }
     if (!isRelativeSpecifier(r.specifier) && !allowed.has(r.specifier)) out.push(`${where} (utenfor den lukkede listen)`);
+    if (at !== undefined && isRelativeSpecifier(r.specifier) && !staysInside(at, r.specifier)) out.push(`${where} (relativ sti utenfor pakkens kilde eller gjennom node_modules)`);
     if (VENDOR_SDK.some((re) => re.test(r.specifier!))) out.push(`${where} (leverandor-SDK)`);
     if (FORBIDDEN_JARVIS.includes(r.specifier) || (r.specifier.startsWith("@jarvis/") && !["@jarvis/contracts", "@jarvis/self-modification"].includes(r.specifier))) out.push(`${where} (forbudt @jarvis-pakke)`);
   }

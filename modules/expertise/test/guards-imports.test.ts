@@ -73,7 +73,8 @@ describe("K10: filutvalget (en vakt over feil filer er stille tom)", () => {
 
 describe("K10(a): ingen leverandor-SDK og kun godkjente avhengigheter", () => {
   it("hver fil i src/ har ingen funn: ingen import utenfor den lukkede listen (zod, contracts, self-modification, node:crypto), ingen leverandor-SDK, ingen forbudt @jarvis-pakke, ingen dynamisk import()/require()", () => {
-    const findings = files.flatMap((f) => analyzeImports(sources.get(f)!).map((x) => `${rel(f)}:${x}`));
+    // Med filsti: ogsaa en RELATIV import som lander utenfor pakkens kilde (`../../<annen modul>/...`, `../../../node_modules/...`) er et funn (A-D6/H06/H07).
+    const findings = files.flatMap((f) => analyzeImports(sources.get(f)!, ALLOWED_EXTERNAL, { file: f, root: join(PKG, "src") }).map((x) => `${rel(f)}:${x}`));
     expect(findings).toEqual([]);
   });
 

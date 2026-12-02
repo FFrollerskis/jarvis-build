@@ -77,7 +77,13 @@ describe("A-D2: sveip over ALLE usynlige/format-/mellomromstegn (Cf, Default_Ign
   });
 
   it("vanlig innhold roeres ikke: bokstaver, tall, tegnsetting, CJK, arabisk, hangul og norske tegn er uendret", () => {
-    const samples = ["Hello, world 123 - OK.", "Blåbærsyltetøy på øya, ÆØÅ æøå", "日本語のテキスト", "مرحبا بالعالم", "한국어 텍스트", "Привет мир", "\ttab\nlinje\n"];
+    // Andre skrifter bygges fra kodepunkter (kildehygiene-vakten tillater kun norske bokstaver og noen typografiske tegn som literaler).
+    const text = (...codes: number[]): string => codes.map(cp).join("");
+    const cjk = text(0x65e5, 0x672c, 0x8a9e);
+    const arabic = text(0x645, 0x631, 0x62d, 0x628, 0x627, 0x20, 0x628, 0x627, 0x644, 0x639, 0x627, 0x644, 0x645);
+    const hangul = text(0xd55c, 0xad6d, 0xc5b4, 0x20, 0xd14d, 0xc2a4, 0xd2b8);
+    const cyrillic = text(0x41f, 0x440, 0x438, 0x432, 0x435, 0x442, 0x20, 0x43c, 0x438, 0x440);
+    const samples = ["Hello, world 123 - OK.", "Blåbærsyltetøy på øya, ÆØÅ æøå", cjk, arabic, hangul, cyrillic, "\ttab\nlinje\n"];
     for (const s of samples) {
       expect(stripInvisible(s).text, s).toBe(s.normalize("NFC"));
       expect(stripInvisible(s).removed, s).toBe(0);

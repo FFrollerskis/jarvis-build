@@ -12,7 +12,7 @@ import { clone, getAt, leafPaths, objectPaths, setAt, validPack } from "./fixtur
  */
 const files = srcFiles();
 const sources = new Map(files.map((f) => [f, read(f)]));
-const analyses = files.map((f) => ({ file: f, ...analyzeSchemas(sources.get(f)!) }));
+const analyses = files.map((f) => ({ file: f, ...analyzeSchemas(sources.get(f)!, f) }));
 
 const wrap = (body: string): string => `import { z } from "zod";\n${body}\n`;
 
@@ -69,7 +69,7 @@ describe("K10 / X57 / N08: kildevakt for ALLE skjemaer i pakken", () => {
       ["autoritetsnoekkel destrukturert", wrap("export const f = ({ credentials: c }: { credentials: string }): string => c;")]
     ];
     for (const [name, code] of forbidden) expect(analyzeSchemas(code).findings, name).not.toEqual([]);
-    const clean: Array<[string, string]> = [
+    const clean: Array<[string, string, string?]> = [
       ["strict objekt", wrap("export const A = z.object({ a: z.string().max(5), policy_ref: z.string().max(5) }).strict();")],
       ["strict med superRefine", wrap("export const A = z.object({ a: z.string().max(5) }).strict().superRefine(() => undefined);")],
       ["strictObject", wrap("export const A = z.strictObject({ a: z.string().max(5) });")],
@@ -77,9 +77,10 @@ describe("K10 / X57 / N08: kildevakt for ALLE skjemaer i pakken", () => {
       ["begrenset liste og tekst", wrap("export const A = z.object({ a: z.array(z.string().regex(/^a$/)).max(3), b: z.array(z.string().max(2)).length(2), c: z.string().min(1).max(5) }).strict();")],
       ["policy_ref og approved_by_ref er ikke autoritet", wrap("export const A = z.object({ policy_ref: z.string().max(5), approved_by_ref: z.string().max(5) }).strict();")],
       ["fil uten zod: egenskapsnavn skannes ikke", "export interface Anything { budget: number }"],
-      ["allowlistet benignt navn (policy = freshness-policyens resultat)", wrap("export interface R { policy: { not_blocked: boolean } }")]
+      // Allowlisten er per fil (A-D6/H13): `policy` er kun lov i freshness.ts; i alle andre filer felles den (se guards-fix2.test.ts).
+      ["allowlistet benignt navn i freshness.ts (policy = freshness-policyens resultat)", wrap("export interface R { policy: { not_blocked: boolean } }"), "freshness.ts"]
     ];
-    for (const [name, code] of clean) expect(analyzeSchemas(code).findings, name).toEqual([]);
+    for (const [name, code, file] of clean) expect(analyzeSchemas(code, file).findings, name).toEqual([]);
     expect(analyzeSchemas(wrap("export const A = z.object({ a: z.string().max(5) }).strict();\nexport const B = z.object({ b: z.string().max(5) }).strict();")).schemas).toBe(2);
   });
 
