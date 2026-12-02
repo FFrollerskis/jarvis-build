@@ -189,7 +189,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const incidentProducerConfig = parseIncidentProducerConfig(process.env);
   process.env["JARVIS_PROCESS"] ??= "api"; // D-394 (JARVIS-054): audit-rader merkes med hvilken prosess som skrev dem
   // WP-S1 (JARVIS-111, Q-71): server-side kanalbinding for step-up. Modusen (`JARVIS_STEPUP_CHANNEL_BINDING=observe|enforce`, standard observe) og den FAIL-CLOSED koblingen: høyrisiko-flaggene som venter på bindingen
-  // (JARVIS_PERSONAL_*, JARVIS_GROWTH_WRITE_PLATFORMS, JARVIS_COMMS_OUTBOUND med avhengige, JARVIS_SITUATION_SIGNALS) har INGEN effekt uten `enforce`. De fire flaggfamiliene under leser `stepUpGate.env` (en kopi uten de
+  // (JARVIS_PERSONAL_*, JARVIS_GROWTH_WRITE_PLATFORMS, JARVIS_COMMS_OUTBOUND med avhengige, JARVIS_SITUATION_SIGNALS, og siden MC1a fiks-runde 1 JARVIS_OIDC) har INGEN effekt uten `enforce`. De fire flaggfamiliene og OIDC-wiringen under leser `stepUpGate.env` (en kopi uten de
   // blokkerte flaggene), aldri `process.env`; hvert flagg som er slått på men blokkert meldes i oppstartsloggen og i `/infra/status`. Ingen krasj, ingen stille suksess.
   const stepUpGate = applyStepUpBindingGate(process.env);
   const stepUpLog = stepUpBindingLogEvent(stepUpGate);
@@ -1587,7 +1587,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   });
   visionControlRef.runtime = visionRuntime; // WP-G3b: fyller den late kilden til Syn-kortet (null uten JARVIS_VISION_ENABLED=on; da er kortet heller ikke koblet inn)
   // WP-MC1a (HF3 MC-1a): OIDC-innlogging, api-only og DORMANT. Uten `JARVIS_OIDC=on` bygges ingenting (identisk med main); med ugyldig konfigurasjon stopper oppstarten (ingen halvferdig identitetskonfigurasjon). IdP kontaktes ikke ved oppstart, og ingen sesjoner utstedes (MC3).
-  const oidcWiring = buildOidcWiring({ env: process.env, pool, defaultAuditTenantId: owner.tenant_id, ownerGate: ownerPredicate(ownerAuthority), secrets: readSecretProvider });
+  // Fiks-runde 1 (B-M2): `JARVIS_OIDC` er bundet til step-up-kanalbindingen (gruppen `oidc_identity_links`): wiringen leser `stepUpGate.env` (aldri `process.env`), så `JARVIS_OIDC=on` uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce` har INGEN effekt (årsak `stepup_binding_not_enforced`, som for de fire eldre familiene).
+  const oidcWiring = buildOidcWiring({ env: stepUpGate.env, pool, defaultAuditTenantId: owner.tenant_id, ownerGate: ownerPredicate(ownerAuthority), secrets: readSecretProvider });
   if (oidcWiring.log) (oidcWiring.state === "on" ? console.log : console.error)(JSON.stringify(oidcWiring.log));
   if (oidcWiring.state === "invalid_config") process.exit(1);
   const deps: ApiDeps = {

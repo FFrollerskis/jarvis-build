@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEFAULT_AUTH_STRENGTH_POLICY, IdpFailureCodeSchema } from "@jarvis/contracts";
+import { DEFAULT_AUTH_STRENGTH_POLICY, IdpFailureCodeSchema, OWNER_STEP_UP_CHANNELS, STEPUP_BOUND_FLAG_GROUPS } from "@jarvis/contracts";
 import { VERIFIED_LOGIN_TTL_MS } from "@jarvis/core";
 import { P_MEMBER, P_OWNER, T_LOGIN, T_OWNER, startMc1aDb, type Mc1aDb } from "../../../modules/core/test/support/mc1a-db.ts";
 import { OIDC_CALLBACK_PATH, OIDC_LINKS_PATH, OIDC_START_PATH } from "../src/oidc-routes.ts";
@@ -256,6 +256,17 @@ describe("E: tall, stier og frasene i teksten er de i koden", () => {
     expect(RUNBOOK).toContain('"confirm": "REVOKE <link-id>"');
   });
 
+  it("B92: step-up-setningen for `link` står i runbooken ordrett og er koden: signert økt fra en av OWNER_STEP_UP_CHANNELS (web/desktop/api/mobile), og ruten kaller ownerStepUpDenial FØR typet bekreftelse og skriving", () => {
+    expect(RUNBOOK).toContain("`link` krever en enhetssignert økt fra en eier-kanal (step-up: `signed`, kanal `web`/`desktop`/`api`/`mobile`)");
+    expect([...OWNER_STEP_UP_CHANNELS].sort()).toEqual(["api", "desktop", "mobile", "web"]);
+    const linkBranch = routes.slice(routes.indexOf('if (action === "preview" || action === "link")'), routes.indexOf('if (action === "revoke")'));
+    expect(linkBranch).toContain("ownerStepUpDenial(identity)");
+    expect(linkBranch.indexOf("ownerStepUpDenial(identity)")).toBeLessThan(linkBranch.indexOf("deps.links.createLink("));
+    // preview skriver aldri og krever ikke step-up; revoke krever kun `active` (i tjenesten), ikke signert økt
+    expect(linkBranch.slice(0, linkBranch.indexOf("ownerStepUpDenial(identity)"))).not.toContain("createLink");
+    expect(RUNBOOK).toContain("`revoke` er en tombstone (ingen sletting) og krever minst en `active`-økt");
+  });
+
   it("levetider og grenser: VerifiedLogin 60 s, tidsavbrudd 5 s, cache 1 time / 24 timer, id_token 16 KiB-grensen finnes", () => {
     expect(VERIFIED_LOGIN_TTL_MS).toBe(60_000);
     expect(RUNBOOK).toContain("forseglet, kortlevd (60 s)");
@@ -284,6 +295,33 @@ describe("F: utrullingsrekkefølgen er bindende, og dokumentene peker på runboo
     expect([...at].sort((a, b) => a - b)).toEqual(at);
     expect(sec).toContain("Sett `JARVIS_OIDC=on` SIST.");
     expect(sec).toContain("Ikke legg en klienthemmelighet i klartekst");
+  });
+
+  it("B-M2: pkt 0 krever `JARVIS_STEPUP_CHANNEL_BINDING=enforce` og gjennomgang av enhetslisten FØR `JARVIS_OIDC=on`, står FØR alle andre steg, og forutsetningen er den samme som i koden (gruppen oidc_identity_links)", () => {
+    const at0 = sec.indexOf("0. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST");
+    expect(at0, "pkt 0 finnes").toBeGreaterThanOrEqual(0);
+    expect(at0).toBeLessThan(sec.indexOf("1. Registrer en klient hos IdP-en"));
+    const line0 = sec.slice(at0, sec.indexOf("\n", at0));
+    expect(line0).toContain("gjennomgå enhetslisten");
+    expect(line0).toContain("FØR du setter `JARVIS_OIDC=on`");
+    expect(line0.indexOf("JARVIS_STEPUP_CHANNEL_BINDING=enforce")).toBeLessThan(line0.indexOf("JARVIS_OIDC=on"));
+    expect(sec).toContain("`JARVIS_OIDC=on` har INGEN effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`");
+    expect(sec).toContain("`stepup_binding_not_enforced`");
+    expect(sec).toContain("`oidc_identity_links`");
+    const group = STEPUP_BOUND_FLAG_GROUPS.find((g) => g.id === "oidc_identity_links");
+    expect(group?.flags).toEqual([{ name: "JARVIS_OIDC", request: "on" }]);
+    // koden: wiringen får den effektive kopien fra porten, ikke rått miljø
+    expect(read("apps/api/src/main.ts")).toContain("buildOidcWiring({ env: stepUpGate.env,");
+  });
+
+  it("B-M2: `.env.example` har forutsetningen i blokken over `JARVIS_OIDC` (enforce, gjennomgå enhetslisten, INGEN effekt, årsakskoden)", () => {
+    const lines = read(".env.example").split("\n");
+    const at = lines.findIndex((l) => /^# JARVIS_OIDC=off$/.test(l));
+    expect(at).toBeGreaterThan(0);
+    let from = at;
+    while (from > 0 && (lines[from - 1] as string).trim() !== "") from -= 1;
+    const block = lines.slice(from, at + 1).join("\n");
+    for (const needle of ["JARVIS_STEPUP_CHANNEL_BINDING=enforce", "gjennomgå enhetslisten FØR JARVIS_OIDC=on", "INGEN effekt", "stepup_binding_not_enforced"]) expect(block, needle).toContain(needle);
   });
 
   it(".env.example og personvernoversikten peker på en runbook som finnes", () => {
@@ -351,7 +389,9 @@ describe("G: statusord og personvern", () => {
   it("ingen «VERIFIED» uten NOT_ foran (kun de definerte statusordene brukes)", () => {
     // eneste tillatte forekomst: setningen som sier at INGENTING her er `VERIFIED`
     expect(RUNBOOK).toContain("Ingenting her er `VERIFIED`:");
-    expect(RUNBOOK.replace("Ingenting her er `VERIFIED`:", "").match(/(?<![A-Z_])VERIFIED/g)).toBeNull();
+    // WP-S1-dokumentvakten (`wps1-family-docs.test.ts`) krever den bokstavelige skrivemåten «NOT VERIFIED» (med mellomrom) i avsnittet om forutsetningen (§8); det er det ENESTE stedet, og den leses som `NOT_VERIFIED`
+    expect(RUNBOOK.match(/NOT VERIFIED/g)).toHaveLength(1);
+    expect(RUNBOOK.replace("Ingenting her er `VERIFIED`:", "").replace("NOT VERIFIED", "NOT_VERIFIED").match(/(?<![A-Z_])VERIFIED/g)).toBeNull();
     expect(RUNBOOK).toContain("Ordforråd (kun disse brukes): `WIRED`, `DORMANT`, `BUILT_UNWIRED`, `PARTIAL`, `DEFERRED`, `BLOCKED_EXTERNAL`, `NOT_BUILT`, `NOT_VERIFIED`.");
     expect(RUNBOOK.split("\n")[2]).toContain("`DORMANT`");
     expect(RUNBOOK.split("\n")[2]).toContain("`NOT_VERIFIED`");

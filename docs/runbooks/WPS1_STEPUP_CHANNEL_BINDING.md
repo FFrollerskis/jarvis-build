@@ -74,8 +74,9 @@ Fail-closed: en type eller kanal som ikke står i de lukkede listene (f.eks. en 
 | `growth_write` | `JARVIS_GROWTH_WRITE_PLATFORMS` (liste) | `modules/growth/src/write/config.ts` |
 | `comms_outbound` | `JARVIS_COMMS_OUTBOUND`, `JARVIS_COMMS_VENDOR_READS`, `JARVIS_COMMS_CALLS`, `JARVIS_COMMS_CONTACTS`, `JARVIS_COMMS_MEETINGS` (de fire siste krever den første, ellers stopper oppstarten) | `modules/comms/src/config.ts` |
 | `situation_signals` | `JARVIS_SITUATION_SIGNALS` (hovedbryteren; underflaggene gjelder kun under den) | `modules/situations/src/flags.ts` |
+| `oidc_identity_links` | `JARVIS_OIDC` (hovedbryteren for OIDC-innloggingen og eierens IdP-koblinger; den øvrige OIDC-konfigurasjonen er ren konfigurasjon; lagt til av WP-MC1a fiks-runde 1, B-M2) | `apps/api/src/oidc-wiring.ts` (`docs/runbooks/WPMC1A_OIDC_ADAPTER.md` §8 pkt 0) |
 
-Uten `enforce` fjernes disse fra den EFFEKTIVE miljø-kopien (`applyStepUpBindingGate`) FØR de fire flaggfamiliene leser den (`apps/api/src/main.ts` gir aldri `process.env` til dem; en kildevakt låser det). Hvert flagg eieren faktisk hadde slått på meldes med årsaken **`stepup_binding_not_enforced`**:
+Uten `enforce` fjernes disse fra den EFFEKTIVE miljø-kopien (`applyStepUpBindingGate`) FØR de fire flaggfamiliene og OIDC-wiringen (`buildOidcWiring`, lagt til av WP-MC1a fiks-runde 1) leser den (`apps/api/src/main.ts` gir aldri `process.env` til dem; en kildevakt låser det). Hvert flagg eieren faktisk hadde slått på meldes med årsaken **`stepup_binding_not_enforced`**:
 
 * i oppstartsloggen (`{"msg":"stepup_channel_binding", mode, enforced, invalid_value, blocked:[{flag, group, reason}]}`; skrives når modus er `enforce`, ved blokkerte flagg eller ugyldig verdi), og
 * i `POST /infra/status` (grant-autentisert; KUN for den suverene eieren) som feltet `stepup_binding` (`mode`, `enforced`, `invalid_value`, `blocked` og `legacy_label_step_up_devices`: antall aktive enheter i din tenant med en step-up-type som kun er utledet av en gammel, klient-oppgitt etikett; `null` = tellingen feilet; se §7 trinn 5), og

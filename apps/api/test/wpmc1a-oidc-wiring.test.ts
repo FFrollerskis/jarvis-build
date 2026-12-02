@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
 import { describe, expect, it } from "vitest";
+import { STEPUP_BOUND_FLAG_GROUPS, STEPUP_CHANNEL_BINDING_ENV, applyStepUpBindingGate } from "@jarvis/contracts";
 // @ts-expect-error - .mjs uten typer (delt med ops/security)
 import { SERVICE_ENV } from "../../../infra/local/service-env.mjs";
 import { OIDC_CALLBACK_PATH, OIDC_LINKS_PATH, OIDC_START_PATH, OIDC_STRICT_PATHS, readBindingCookie } from "../src/oidc-routes.ts";
@@ -95,6 +96,59 @@ describe("flagg: kun eksakt `on` slår OIDC på", () => {
     expect(touched).toEqual([]);
     expect(wiring.log).toMatchObject({ confidential_client: true });
     expect(JSON.stringify(wiring.log)).not.toContain("JARVIS_OIDC_TEST_SECRET");
+  });
+});
+
+describe("WP-S1 (fiks-runde 1, B-M2): JARVIS_OIDC er bundet til step-up-kanalbindingen (fail-closed som de fire eldre familiene)", () => {
+  it("observe (standard): `on` med gyldig konfigurasjon blokkeres av porten (årsak stepup_binding_not_enforced), og wiringen bygget av den effektive kopien er AV: ingen rute, ingen tjeneste, INGENTING røres", () => {
+    for (const mode of [undefined, "", "observe", "enforced", "ENFORCE"]) {
+      const gate = applyStepUpBindingGate({ ...BASE, ...(mode === undefined ? {} : { [STEPUP_CHANNEL_BINDING_ENV]: mode }) });
+      expect(gate.blocked.map((b) => ({ flag: b.flag, group: b.group, reason: b.reason })), String(mode)).toEqual([{ flag: "JARVIS_OIDC", group: "oidc_identity_links", reason: "stepup_binding_not_enforced" }]);
+      const { wiring, touched } = wire(gate.env);
+      expect(wiring.state, String(mode)).toBe("off");
+      expect(wiring.api, String(mode)).toBeNull();
+      expect(touched, String(mode)).toEqual([]);
+    }
+  });
+
+  it("observe: også en UGYLDIG OIDC-konfigurasjon gir AV (ikke oppstartsstopp): flagget har ingen effekt før enforce, og konfigurasjonen valideres først når bindingen er slått på", () => {
+    const gate = applyStepUpBindingGate({ JARVIS_OIDC: "on" });
+    const { wiring } = wire(gate.env);
+    expect(wiring.state).toBe("off");
+  });
+
+  it("enforce: `on` slippes gjennom, og wiringen bygges (api satt) uten å røre IdP, database eller vault ved oppstart", () => {
+    const gate = applyStepUpBindingGate({ ...BASE, [STEPUP_CHANNEL_BINDING_ENV]: "enforce" });
+    expect(gate.blocked).toEqual([]);
+    const { wiring, touched } = wire(gate.env);
+    expect(wiring.state).toBe("on");
+    expect(wiring.api).not.toBeNull();
+    expect(touched).toEqual([]);
+  });
+
+  it("enforce + ugyldig konfigurasjon = invalid_config (oppstartsstopp i main.ts), som før fiks-runden", () => {
+    const gate = applyStepUpBindingGate({ JARVIS_OIDC: "on", [STEPUP_CHANNEL_BINDING_ENV]: "enforce" });
+    const { wiring } = wire(gate.env);
+    expect(wiring.state).toBe("invalid_config");
+  });
+
+  it("flagget AV er uendret i alle moduser: `off`/usatt gir AV uten blokkering, og en ugyldig verdi som `true` gir AV (i enforce meldes den som ignorert; i observe fjerner porten den uten melding, AV uansett)", () => {
+    for (const mode of [undefined, "enforce"]) {
+      for (const value of [undefined, "off", ""]) {
+        const gate = applyStepUpBindingGate({ ...BASE, JARVIS_OIDC: value, ...(mode === undefined ? {} : { [STEPUP_CHANNEL_BINDING_ENV]: mode }) });
+        expect(gate.blocked, `${String(mode)}/${String(value)}`).toEqual([]);
+        expect(wire(gate.env).wiring.state, `${String(mode)}/${String(value)}`).toBe("off");
+      }
+    }
+    const enforced = wire(applyStepUpBindingGate({ ...BASE, JARVIS_OIDC: "true", [STEPUP_CHANNEL_BINDING_ENV]: "enforce" }).env).wiring;
+    expect(enforced.state).toBe("invalid_flag");
+    const observed = wire(applyStepUpBindingGate({ ...BASE, JARVIS_OIDC: "true" }).env).wiring;
+    expect(observed.state).toBe("off");
+  });
+
+  it("porten kjenner JARVIS_OIDC som sitt eget navn: wiringens flaggkonstant og registerets navn er identiske (en omdøping i bare ett av stedene feller testen)", () => {
+    const group = STEPUP_BOUND_FLAG_GROUPS.find((g) => g.id === "oidc_identity_links");
+    expect(group?.flags.map((f) => f.name)).toEqual([OIDC_FLAG]);
   });
 });
 
@@ -239,7 +293,9 @@ describe("kilde- og konfigurasjonsvakter", () => {
 
   it("main.ts: nøyaktig ÉN kobling, ugyldig konfigurasjon avslutter oppstarten, oidc settes kun når api er bygget, og produksjonskoblingen bærer aldri test-brytere", () => {
     expect(mainSrc.match(/buildOidcWiring\(/g)).toHaveLength(1);
-    expect(mainSrc).toContain("buildOidcWiring({ env: process.env, pool, defaultAuditTenantId: owner.tenant_id, ownerGate: ownerPredicate(ownerAuthority), secrets: readSecretProvider })");
+    // B-M2: wiringen får den EFFEKTIVE miljø-kopien fra step-up-porten (`stepUpGate.env`), aldri rått prosessmiljø
+    expect(mainSrc).toContain("buildOidcWiring({ env: stepUpGate.env, pool, defaultAuditTenantId: owner.tenant_id, ownerGate: ownerPredicate(ownerAuthority), secrets: readSecretProvider })");
+    expect(mainSrc).not.toMatch(/buildOidcWiring\(\{\s*env:\s*process\.env/);
     expect(mainSrc).toMatch(/if \(oidcWiring\.state === "invalid_config"\) process\.exit\(1\);/);
     expect(mainSrc).toContain("...(oidcWiring.api !== null ? { oidc: oidcWiring.api } : {})");
     for (const forbidden of ["allowInsecureLoopback", "fetchImpl"]) expect(mainSrc, forbidden).not.toContain(forbidden);
