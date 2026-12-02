@@ -629,3 +629,9 @@ D-470 byggepause opphevet; rekkefølge K+H1/H2 -> I+B3 -> D3+G1 -> G2+G3 -> G4. 
 - DX1: reviewer ferdig (MERGE ETTER FIKSER: 2 MEDIUM restore-påstand/år 0000, 6 LOW); byggeren a055c90a resumert med /tmp/lead/briefs/DX1-fix1.md.
 - EX0ac: fikser ferdig (tipp f7a2c442, 940 tester, 276 mutanter); delta-review A (a95a718e) + B (aec2e62c) startet mot f7a2c442 (worktrees ex0ac-rev-a/-b).
 - Kjører nå: MC1a-bygger a45ec280, DX1-fikser a055c90a, EX0ac Δ-A, Δ-B. Venter: MC2 A/B, MC5a A/B (bølge 2).
+
+## 2026-12-02 14:21:19Z - lead
+## 2026-12-02 14:25Z - EX0ac delta-review ferdig
+- EX0ac delta-review: A = MERGE ETTER FIKSER (2 nye MEDIUM: A-D1 rettighetsporten fail-open for ukjent purpose/tilstandsstreng, A-D2 usynlige tegn utenfor tabellen omgår injeksjonsporten; LOW A-D3 arbeidsgrense layers, A-D4 gammelt K9-API stille utvalg, A-D5 testhull dato, A-D6 K10-vakt-omgåelser), B = MERGE (7 LOW F-B1..F-B7, 7 INFO, 10 testhull). Alle tidligere MEDIUM lukket. Fiks-runde 2 bestilt: /tmp/lead/briefs/EX0ac-fix2.md, fikser a93927e0 resumert (rapport /tmp/lead/EX0ac-fix2-report.md). Deretter: lead-verifisering (ingen ny delta-review dersom fixene er små og probene snudd) -> PR -> merge.
+- Kjører: MC1a-bygger a45ec280, DX1-fikser a055c90a, HARD1 delta a64543a4, EX0ac-fikser a93927e0 (4 agenter; MC2/MC5a-reviewere venter). HARD1 verifisering hard1-r3 (050e05ea) kjører testfasen (last ~14).
+- Merk: harnessens «unread notifications» (138+, stale rutiner + gamle GitHub-hendelser) leses IKKE (en utilsiktet lesing kostet ~30k tokens; alt var gamle rutineprompter); GitHub sjekkes med gh api.
