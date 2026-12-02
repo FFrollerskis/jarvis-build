@@ -410,6 +410,47 @@ describe("E: stale-rapport (kontrakten mot EV-17), avstemming og hvelvhelse", ()
   });
 });
 
+describe("G: fiks-runde 1 (A-L8: kalenderfrist er synlig; B-M2: not_migrated er ikke usynlig for rotasjon)", () => {
+  const day = (d: Date): string => d.toISOString().slice(0, 10);
+
+  it("A-L8: show og list sier ingen kalenderfrist for en oppføring uten kalenderpolicy, og viser fristen for en kalenderoppføring", async () => {
+    clock.current = new Date("2026-12-10T12:00:00.000Z");
+    expect((await cli(["mark-migrated", "prod.docker-host-access", "--owner-confirmed"])).code).toBe(0);
+    expect((await cli(["mark-migrated", "prod.infisical-db-password", "--owner-confirmed"])).code).toBe(0);
+    const due = day(new Date(clock.current.getTime() + 180 * 86_400_000));
+    const noCalendar = await cli(["show", "prod.docker-host-access"]);
+    expect(noCalendar.out).toContain("sist rotert:      2026-12-10, ingen kalenderfrist");
+    const calendar = await cli(["show", "prod.infisical-db-password"]);
+    expect(calendar.out).toContain(`sist rotert:      2026-12-10, frist ${due}`);
+    expect(calendar.out).not.toContain("ingen kalenderfrist");
+    const list = await cli(["list", "--status", "active", "--environment", "prod"]);
+    expect(list.out).toContain("prod.docker-host-access | active | D | host_env | rotasjon event_driven | sist rotert 2026-12-10 | ingen kalenderfrist");
+    expect(list.out).toContain(`prod.infisical-db-password | active | B | host_env | rotasjon max_age | sist rotert 2026-12-10 | frist ${due}`);
+  });
+
+  it("B-M2: en lekkasje på en not_migrated oppføring sier PÅKREVD, vises som migration_pending (høy), et bakdatert grunnlag avvises, og en rotasjon etter hendelsen svarer den", async () => {
+    clock.current = new Date("2027-02-01T12:00:00.000Z");
+    const id = "prod.langfuse-db-password";
+    const registry = new PlatformSecretRegistry(admin);
+    const ev = await cli(["require-rotation", id, "--reason", "leak_suspected"]);
+    expect(ev.code, ev.err).toBe(0);
+    expect(ev.out).toContain("rotasjon er PÅKREVD (leak_suspected), men status er uendret (not_migrated)");
+    expect(ev.out).toContain("migration_pending");
+    expect(await registry.get(id)).toMatchObject({ status: "not_migrated" });
+    const report = JSON.parse((await cli(["stale", "--json"])).out) as { findings: Array<{ platform_secret_id: string; kind: string; severity: string }> };
+    expect(report.findings.find((f) => f.platform_secret_id === id)).toMatchObject({ kind: "migration_pending", severity: "high" });
+    const backdated = await cli(["mark-migrated", id, "--owner-confirmed", "--rotated-at", "2027-01-15T00:00:00Z"]);
+    expect(backdated.code).toBe(3);
+    expect(backdated.err).toContain("rotated_at_before_event");
+    expect(await registry.get(id)).toMatchObject({ status: "not_migrated" });
+    const answered = await cli(["mark-migrated", id, "--owner-confirmed"]);
+    expect(answered.code, answered.err).toBe(0);
+    expect(await registry.get(id)).toMatchObject({ status: "active" });
+    const after = JSON.parse((await cli(["stale", "--json"])).out) as { findings: Array<{ platform_secret_id: string; kind: string }> };
+    expect(after.findings.find((f) => f.platform_secret_id === id && f.kind === "migration_pending")).toBeUndefined();
+  });
+});
+
 describe("F: INGEN verdi, ingen hemmelighet og ingen skrivekommando", () => {
   it("kommandolisten er fast og har ingen kommando som leser/skriver/sletter en verdi", () => {
     expect([...PLATFORM_CLI_COMMANDS].sort()).toEqual([

@@ -61,6 +61,16 @@ describe("A: listen er gyldig og konsistent", () => {
     expect(PLATFORM_SEED_SPECS.find((s) => s.slug === "github-token")?.risk_class).toBe("D");
   });
 
+  it("A-L8 (designvalg, Q2): NØYAKTIG disse fem klasse A-D-oppføringene har ingen kalenderfrist (ikke-kalenderpolicy); alle andre A-D-oppføringer har en max_age-policy, og special aldri", () => {
+    const noCalendar = PLATFORM_SEED_SPECS.filter((s) => s.risk_class !== "special" && s.rotation_policy !== "max_age").map((s) => `${s.risk_class}:${s.slug}:${s.rotation_policy}`).sort();
+    expect(noCalendar).toEqual([
+      "C:langfuse-init-secret-key:event_driven", "C:langfuse-init-user-password:event_driven", "D:docker-host-access:event_driven", "D:gce-refresh-token:provider_specific", "D:github-app-private-key:provider_specific"
+    ]);
+    for (const s of PLATFORM_SEED_SPECS.filter((e) => e.risk_class !== "special" && e.rotation_policy === "max_age")) expect(["A", "B", "C", "D"], s.slug).toContain(s.risk_class);
+    // De fire special-oppføringene (root/master/recovery) har aldri kalenderrotasjon.
+    expect(PLATFORM_SEED_SPECS.filter((s) => s.risk_class === "special").every((s) => s.rotation_policy !== "max_age")).toBe(true);
+  });
+
   it("dekker kategoriene HF3 §5.2 kjenner fra repoet (identity, db, deploy, host, dns, monitoring); backup har ingen kjent credential i repoet (gap, ikke stille utelatt)", () => {
     const covered = new Set(PLATFORM_SEED_SPECS.map((s) => s.category));
     for (const c of ["identity", "db", "deploy", "host", "dns", "monitoring"] as const) expect(covered.has(c), c).toBe(true);
@@ -183,5 +193,13 @@ describe("D: eierens sjekkliste (BLOCKED_EXTERNAL) er eksakt og komplett", () =>
     expect(text).toContain("ALDRI i api- eller worker-miljøet");
     expect(text).toContain("roter, ikke kopier");
     expect(text).toMatch(/SEPARAT Infisical-prosjekt/);
+  });
+
+  it("B-L12: S1 nevner recovery-miljøet som INFISICAL_PLATFORM_ENV tillater, og S3 ber kun om describeSecret til MC9 kobler verdilesing (readValue først da)", () => {
+    const step = (id: string) => PLATFORM_SEED_OWNER_CHECKLIST.find((s) => s.id === id);
+    expect(step("S1")?.detail).toContain("recovery");
+    expect(step("S3")?.detail).toMatch(/bare describeSecret/);
+    expect(step("S3")?.detail).toMatch(/readValue gis først da/);
+    expect(step("S3")?.detail).not.toMatch(/describeSecret og readValue/);
   });
 });
