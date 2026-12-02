@@ -44,7 +44,7 @@ describe("kontrolltest: sondene oppdager en aktivering (testen er ikke vakuøs)"
     redirectUris: ["http://127.0.0.1:3010/auth/oidc/callback"],
     cookie: { name: "jarvis_oidc_bind", path: "/auth/oidc", secure: false },
     issuer: "https://idp.example.test",
-    links: { createLink: async () => ({ ok: false as const, reason: "not_authorized" as const }), revokeLink: async () => ({ ok: false as const, reason: "not_authorized" as const }), listForPerson: async () => ({ ok: false as const, reason: "not_authorized" as const }) }
+    links: { createLink: async () => ({ ok: false as const, reason: "not_authorized" as const }), revokeLink: async () => ({ ok: false as const, reason: "not_authorized" as const }), listForPerson: async () => ({ ok: false as const, reason: "not_authorized" as const }), auditMalformedRequest: async () => undefined }
   };
 
   it("med deps.oidc satt avviker minst start, callback, koblingsrute og den strenge grensen fra main-opptaket", async () => {
