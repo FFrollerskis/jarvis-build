@@ -80,6 +80,21 @@ async function member(tenant: string, status = "active"): Promise<string> {
 }
 const epochOf = async (person: string, tenant: string): Promise<number> => Number(((await admin.query("SELECT membership_epoch FROM person_tenants WHERE person_id = $1 AND tenant_id = $2", [person, tenant])).rows[0] as { membership_epoch: string }).membership_epoch);
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** Simulerer at karensen i `delete_pending` er utløpt: `lifecycle_changed_at` kan aldri endres uten tilstandsendring, så kun superbruker i `replica`-modus (triggerne av) kan flytte det (som en restore). */
+async function backdateLifecycle(tenant: string, interval: string): Promise<void> {
+  const c = await admin.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query("SET LOCAL session_replication_role = replica");
+    await c.query(`UPDATE organizations SET lifecycle_changed_at = now() - interval '${interval}' WHERE tenant_id = $1`, [tenant]);
+    await c.query("COMMIT");
+  } catch (err) {
+    await c.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    c.release();
+  }
+}
 
 describe("A: organisasjonsprofilen", () => {
   it("ÉN profil per tenant: en andre profilrad for samme tenant avvises (unik)", async () => {
@@ -344,6 +359,8 @@ describe("D: livssyklus-vakten på organizations", () => {
     for (const from of ORG_LIFECYCLE_STATES) {
       for (const to of ORG_LIFECYCLE_STATES) {
         const t = await freshOrg({ state: from });
+        // delete_pending -> deleted er lovlig KUN etter karensen (databasevakten, fiks-runde 1): parets lovlighet testes her med utløpt karens; avslaget FØR karensen testes i wpmc2-fix1-schema
+        if (from === "delete_pending" && to === "deleted") await backdateLifecycle(t.tenant, "31 days");
         const run = transition(t.tenant, to);
         if (orgLifecycleTransitionAllowed(from, to)) {
           await run;

@@ -55,6 +55,24 @@ const stateOf = async (tenant: string): Promise<string> => ((await admin.query("
 const events = async (tenant: string): Promise<Array<Record<string, unknown>>> => (await admin.query("SELECT from_state, to_state, actor_kind, actor_person_id, reason, evidence_ref, facts FROM org_lifecycle_events WHERE tenant_id = $1 ORDER BY occurred_at, event_id", [tenant])).rows;
 const audits = async (tenant: string, type: string): Promise<Array<Record<string, unknown>>> => (await admin.query("SELECT type, decision, reason, person_id, session_id, device_id, payload FROM audit_events WHERE tenant_id = $1 AND type = $2 ORDER BY audit_id", [tenant, type])).rows;
 const go = (tenant: string, to: string, extra: Record<string, unknown> = {}) => svc.transition({ tenant_id: tenant, to, reason: "begrunnelse", actor_person_id: ACTOR, ...extra });
+/**
+ * Flytter tidspunktet for innmeldingen i gjeldende tilstand bakover (simulerer at tid er gått). Databasevakten tillater aldri å endre `lifecycle_changed_at` uten tilstandsendring (karensen kan ikke forkortes), så testen bruker
+ * `replica`-modus (kun superbruker; alle triggere er av) - det samme en restore gjør.
+ */
+async function backdate(tenant: string, interval: string): Promise<void> {
+  const c = await admin.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query("SET LOCAL session_replication_role = replica");
+    await c.query(`UPDATE organizations SET lifecycle_changed_at = now() - interval '${interval}' WHERE tenant_id = $1`, [tenant]);
+    await c.query("COMMIT");
+  } catch (error) {
+    await c.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    c.release();
+  }
+}
 
 describe("A0: fritekst skannes før den lagres (WP-SEC2 K7e)", () => {
   it("en hemmelighetslignende verdi i `reason` og `evidence_ref` ligger aldri rå i hendelsesraden; ordinær tekst er uendret", async () => {
@@ -106,7 +124,8 @@ describe("A: den lovlige kjeden", () => {
     const early = await go(t, "deleted", { facts: { owner_confirmed: true, legal_hold_clear: true, retention_evaluated: true, cooling_off_elapsed: true }, evidence_ref: "erasure-receipt-1" });
     expect(early).toEqual({ ok: false, code: "facts_missing", missing_facts: ["cooling_off_elapsed"] });
     expect(await stateOf(t)).toBe("delete_pending");
-    await admin.query("UPDATE organizations SET lifecycle_changed_at = now() - interval '31 days' WHERE tenant_id = $1", [t]);
+    // databasevakten (fiks-runde 1) avviser også «deleted» før karensen: tjenesten og triggeren er enige (en test i wpmc2-fix1-schema holder grensen i takt med kontrakten)
+    await backdate(t, "31 days");
     const missingEvidence = await go(t, "deleted", { facts: { owner_confirmed: true, legal_hold_clear: true, retention_evaluated: true } });
     expect(missingEvidence).toEqual({ ok: false, code: "evidence_ref_required" });
     const done = await go(t, "deleted", { facts: { owner_confirmed: true, legal_hold_clear: true, retention_evaluated: true }, evidence_ref: "erasure-receipt-1" });
@@ -191,12 +210,14 @@ describe("C: serialisering", () => {
     const [a, b] = await Promise.all([go(t, "suspended"), go(t, "offboarding", { facts: { owner_confirmed: true } })]);
     expect([a, b].filter((r) => r.ok).length).toBeGreaterThanOrEqual(1);
     const ev = await events(t);
-    const chain = ev.map((e) => `${e["from_state"]}>${e["to_state"]}`);
-    expect(chain.length).toBe([a, b].filter((r) => r.ok).length);
+    expect(ev.length).toBe([a, b].filter((r) => r.ok).length);
+    // kjeden følges via fra/til-tilstandene (ikke via tidsstempel: `occurred_at` er transaksjonens START, som ikke trenger å følge rekkefølgen radlåsen ga)
     let cursor = "active";
-    for (const e of ev) {
-      expect(e["from_state"]).toBe(cursor);
-      cursor = e["to_state"] as string;
+    const remaining = [...ev];
+    while (remaining.length > 0) {
+      const index = remaining.findIndex((e) => e["from_state"] === cursor);
+      expect(index, `neste hendelse fra ${cursor}`).toBeGreaterThanOrEqual(0);
+      cursor = (remaining.splice(index, 1)[0] as Record<string, unknown>)["to_state"] as string;
     }
     expect(await stateOf(t)).toBe(cursor);
   });

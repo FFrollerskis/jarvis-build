@@ -179,7 +179,15 @@ BEGIN
     ])) THEN
       RAISE EXCEPTION 'org_lifecycle_transition_illegal: % -> %', OLD.lifecycle_state, NEW.lifecycle_state USING ERRCODE = '23514';
     END IF;
+    -- Karens (HF3 §13.4): delete_pending -> deleted krever at organisasjonen har stått i delete_pending i minst karensen. 720 timer = 30 døgn = `DEFAULT_ORG_COOLING_OFF_DAYS` i packages/contracts (en test holder de to i takt);
+    -- uttrykt i timer og ikke døgn, så sommertid ikke flytter grensen (tjenesten regner med faste 24 timer per døgn). Samme klokke som tjenesten: databasens `now()`.
+    IF OLD.lifecycle_state = 'delete_pending' AND NEW.lifecycle_state = 'deleted' AND OLD.lifecycle_changed_at > now() - interval '720 hours' THEN
+      RAISE EXCEPTION 'org_cooling_off_not_elapsed: %', OLD.tenant_id USING ERRCODE = '23514';
+    END IF;
     NEW.lifecycle_changed_at := now();
+  ELSIF NEW.lifecycle_changed_at IS DISTINCT FROM OLD.lifecycle_changed_at THEN
+    -- Tidsstempelet er karensens klokke: det flyttes kun av en tilstandsendring (over), aldri direkte (ellers kunne karensen nullstilles eller forkortes).
+    RAISE EXCEPTION 'org_lifecycle_changed_at_not_writable: %', OLD.tenant_id USING ERRCODE = '23514';
   END IF;
   IF NEW.ownership_relation IS DISTINCT FROM OLD.ownership_relation THEN
     IF current_setting('jarvis.org_relation_change', true) IS DISTINCT FROM 'on' THEN
@@ -196,6 +204,53 @@ $$;
 CREATE TRIGGER organizations_lifecycle_guard
   BEFORE UPDATE ON organizations
   FOR EACH ROW EXECUTE FUNCTION jarvis_org_lifecycle_guard();
+
+-- INSERT-vakter (fiks-runde 1, F2/F3): runtime-rollen (NOSUPERUSER, NOBYPASSRLS) har INSERT på `organizations` og `org_lifecycle_events` (provisjonering skriver profilen og opprettelseshendelsen). Uten disse vaktene kunne en kompromittert
+-- runtime opprette en profil direkte i `deleted`/`archived` (lås en tenant ute, eller stoppe oppstarten) eller forfalske historikk. Vaktene gjelder KUN roller uten SUPERUSER/BYPASSRLS: admin-banen (migrate-rollen: bakfylling 161, eier-CLI, restore, fixtures)
+-- er uberørt, og en superbruker kan uansett slå av alle triggere (`session_replication_role`). Dette er en vakt mot en kompromittert RUNTIME, ikke mot en kompromittert admin. `reason`, `facts` og aktør er fortsatt skrevet av kalleren (samme tillitsnivå som audit_events).
+CREATE FUNCTION jarvis_org_insert_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.lifecycle_state IS DISTINCT FROM 'active'
+     AND NOT COALESCE((SELECT r.rolsuper OR r.rolbypassrls FROM pg_roles r WHERE r.rolname = current_user), false) THEN
+    RAISE EXCEPTION 'org_insert_not_active: % (%)', NEW.tenant_id, NEW.lifecycle_state USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER organizations_insert_guard
+  BEFORE INSERT ON organizations
+  FOR EACH ROW EXECUTE FUNCTION jarvis_org_insert_guard();
+
+-- Hendelsesvakt (runtime): en hendelse må beskrive organisasjonens FAKTISKE tilstand (`to_state` = profilens `lifecycle_state`, så en hendelse uten tilstandsendring avvises) og kjede seg på forrige hendelse (`from_state` = forrige `to_state`;
+-- den første raden har `from_state` NULL). Da kan runtime kun skrive «historikk starter her» for en NY profil. `occurred_at` og `txid` settes av databasen (ingen baklengs tid, ingen falsk transaksjons-id).
+CREATE FUNCTION jarvis_org_lifecycle_events_insert_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  org_state text;
+  last_to   text;
+BEGIN
+  IF COALESCE((SELECT r.rolsuper OR r.rolbypassrls FROM pg_roles r WHERE r.rolname = current_user), false) THEN
+    RETURN NEW;
+  END IF;
+  -- En rad for en tenant sesjonen ikke ser (en annen tenant, ingen kontekst, en ukjent tenant: `tenants` har RLS) avvises av RLS (WITH CHECK) eller FK rett etter denne vakten, med deres egen feilmelding (ikke en villedende tilstandsfeil).
+  IF NOT EXISTS (SELECT 1 FROM tenants t WHERE t.tenant_id = NEW.tenant_id) THEN
+    RETURN NEW;
+  END IF;
+  SELECT o.lifecycle_state INTO org_state FROM organizations o WHERE o.tenant_id = NEW.tenant_id;
+  IF org_state IS DISTINCT FROM NEW.to_state THEN
+    RAISE EXCEPTION 'org_event_state_mismatch: %', NEW.tenant_id USING ERRCODE = '23514';
+  END IF;
+  SELECT e.to_state INTO last_to FROM org_lifecycle_events e WHERE e.tenant_id = NEW.tenant_id ORDER BY e.occurred_at DESC, e.event_id DESC LIMIT 1;
+  IF NEW.from_state IS DISTINCT FROM last_to THEN
+    RAISE EXCEPTION 'org_event_chain_broken: %', NEW.tenant_id USING ERRCODE = '23514';
+  END IF;
+  NEW.occurred_at := now();
+  NEW.txid := txid_current();
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER org_lifecycle_events_insert_guard
+  BEFORE INSERT ON org_lifecycle_events
+  FOR EACH ROW EXECUTE FUNCTION jarvis_org_lifecycle_events_insert_guard();
 
 -- Hver endring av `lifecycle_state` MÅ ha en hendelsesrad (fra -> til) skrevet i SAMME transaksjon. Utsatt til commit, så rekkefølgen UPDATE/INSERT er likegyldig (samme mønster som incidents, 096).
 CREATE FUNCTION jarvis_org_lifecycle_requires_event() RETURNS trigger LANGUAGE plpgsql AS $$
