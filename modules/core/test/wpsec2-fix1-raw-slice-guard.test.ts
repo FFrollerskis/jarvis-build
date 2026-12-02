@@ -26,6 +26,7 @@ const PATTERN = new RegExp(
     `String\\(err\\)\\)\\.${CUT}`,
     `\\b(?:stderr|stdout)\\.${CUT}`, // underprosess-utdata
     `\\?\\?\\s*""\\s*\\)\\.${CUT}`, // (x.message ?? "").slice(
+    `\\bthrownMessage\\((?:[^()\\n]|\\([^()\\n]*\\))*\\)\\.${CUT}`, // thrownMessage(err).slice( (WP-HARD1, review B L5: den RÅ meldingen fra thrown-text.ts kuttet før skann)
     `\`[^\`\\n]*\\$\\{[^}\\n]*\\}[^\`\\n]*\`\\.${CUT}` // `prefiks:${tekst}`.slice(  (F16-skjemaet: sammensatt tekst kuttet før skann)
   ].join("|"),
   "g"
@@ -103,10 +104,13 @@ describe("K7f: ingen rå `.slice(` av feiltekst i tool-gateway og finance (skann
   it("N6: vakten fanger også F16-skjemaet (sammensatt tekst kuttet i én operasjon), `?? \"\"`-fallback, `.substring(`/`.substr(` og underprosess-utdata - og lar clipRedacted-formene stå", () => {
     for (const mutant of [
       "[tenantId, id, `outcome_unknown:${reason}`.slice(0, 200)]", "const m = `prefiks:${text}`.substring(0, 80);", 'const s = (body.error.message ?? "").slice(0, 200);', "throw new Error(`docker_ps_failed:${stderr.slice(0, 160)}`);",
-      "const t = err.message.substring(0, 80);", "const u = err.message?.substr(0, 20);", "const v = started.stderr.slice(0, 160);", "const w = proc.stdout.substring(0, 50);", 'const x = String(e.message ?? "").slice(0, 100);'
+      "const t = err.message.substring(0, 80);", "const u = err.message?.substr(0, 20);", "const v = started.stderr.slice(0, 160);", "const w = proc.stdout.substring(0, 50);", 'const x = String(e.message ?? "").slice(0, 100);',
+      // WP-HARD1 (review B, L5): `thrownMessage(…)` er den RÅ (ukuttede, uskannede) meldingen; et kutt rett på den er kutt-før-skann
+      "const t = thrownMessage(err).slice(0, 80);", "const t = thrownMessage(err).substring(0, 80);", "const t = thrownMessage(err).substr(0, 80);", "const t = thrownMessage(unwrap(err)).slice(0, 80);"
     ]) expect(rawSliceHits(mutant), mutant).toHaveLength(1);
     for (const fine of [
-      "[tenantId, id, clipRedacted(`outcome_unknown:${reason}`, 200)]", "const key = `${a}:${b}`;", "const rep = `x`.repeat(3);", "// `outcome_unknown:${reason}`.slice(0, 200) står i en kommentar", "const label = `a:${b}`.toUpperCase();", 'const s = clipRedacted(body.error.message ?? "", 200);'
+      "[tenantId, id, clipRedacted(`outcome_unknown:${reason}`, 200)]", "const key = `${a}:${b}`;", "const rep = `x`.repeat(3);", "// `outcome_unknown:${reason}`.slice(0, 200) står i en kommentar", "const label = `a:${b}`.toUpperCase();", 'const s = clipRedacted(body.error.message ?? "", 200);',
+      "const t = clipRedacted(thrownMessage(err), 80);", "const t = errorText(err, 80);", "const raw = thrownMessage(err);", "if (isNotFoundError(thrownMessage(err))) readbackAbsent = true;", "error: redactForLog(thrownMessage(err), 300)"
     ]) expect(rawSliceHits(fine), fine).toHaveLength(0);
   });
 });

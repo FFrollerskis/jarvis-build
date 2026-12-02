@@ -4,6 +4,7 @@ import { clipRedacted, listAllTenantIds, scanForSecrets, withTenantTransaction, 
 import { ownerStepUpDenial } from "./class-d-pipeline.ts";
 import type { ToolGateway } from "./gateway.ts";
 import { idempotencyKeyProblem, shortFingerprint } from "./request-digest-gate.ts";
+import { errorText } from "./thrown-text.ts";
 
 /**
  * WP-T1 K5 (JARVIS-103, Q-63 pkt 7, D-497): AVSTEMMING og UTLØP av `reserved`- og `unverified`-rader i ToolGateway-ledgeren (`tool_executions`, migrasjon 154).
@@ -149,8 +150,10 @@ export async function runLedgerReconcileForAllTenants(
       summary.unverified_to_needs_resolution += result.unverified_to_needs_resolution;
     } catch (err) {
       summary.failed_tenants += 1;
-      failures?.record(tenantId, err);
-      console.error(JSON.stringify({ msg: "tool_ledger_reconcile_failed", error: clipRedacted(err instanceof Error ? err.message : String(err), 120) }));
+      // review B (L6): `SweepFailure.error` går videre til `scheduler_state.last_error`; `describeSweepError` kutter uten skann, så sinken får den SKANNEDE og kuttede teksten (samme som loggen under), aldri en rå feil.
+      const text = errorText(err, 120);
+      failures?.record(tenantId, new Error(text));
+      console.error(JSON.stringify({ msg: "tool_ledger_reconcile_failed", error: text }));
     }
   }
   console.log(JSON.stringify({ msg: "tool_ledger_reconcile_done", ...summary }));
@@ -311,7 +314,7 @@ export async function resolveLedgerEntry(deps: ResolveLedgerDeps, identity: Iden
     if (stepUp !== undefined) return { ok: false, reason: `step_up_required:${stepUp.replace(/^step_up_required:/, "").slice(0, 60)}` as ResolveLedgerFailure };
 
     const toStatus = input.resolution === "executed" ? "succeeded" : "failed";
-    // WP-T1 fiks-1 (B-F6): `executed_at` er tidspunktet for radens SISTE utfallsskriving (som ved ferdigstilling, frigivelse og re-arm) og er klokken oppbevaringen (`prune_operational_data`, 30 dager) regner fra. Avgjørelsen er en slik skriving:
+    // WP-T1 fiks-1 (B-F6): `executed_at` er tidspunktet for radens SISTE utfallsskriving (som ved ferdigstilling, frigivelse og re-arm) og er klokken oppbevaringen (`prune_operational_data`: standard 180 dager; 30 dager er DB-gulvet, aldri kortere) regner fra. Avgjørelsen er en slik skriving:
     // uten denne ble en 200 dager gammel rad som eieren bekreftet `executed` ryddet av første sveip, og samme nøkkel utført på nytt. Nå starter klokken ved avgjørelsen (`executed_at = resolved_at`).
     const updated = await client.query(
       `UPDATE tool_executions SET status = $3, resolved_at = now(), resolved_by = $4, resolution = $5, executed_at = now()

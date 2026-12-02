@@ -235,7 +235,7 @@ describe("D: B-F6 - retensjonsklokken for en avgjort rad starter ved avgjørelse
     expect(t.mutations).toBe(0);
   });
 
-  it("grensen følger avgjørelsen: 29 dager etter avgjørelsen er raden der, 31 dager etter er den ryddet (30-dagersgulvet i `prune_operational_data`)", async () => {
+  it("grensen følger avgjørelsen: 29 dager etter avgjørelsen er raden der, 31 dager etter er den ryddet (testet mot DB-gulvet på 30 dager i `prune_operational_data`; standard oppbevaring er 180 dager)", async () => {
     const g = gateway([def({}, new Counter())]);
     const fresh = newKey(); const old = newKey();
     for (const k of [fresh, old]) {
@@ -255,7 +255,7 @@ describe("D: B-F6 - retensjonsklokken for en avgjort rad starter ved avgjørelse
     expect(await rowOf(old)).toBeUndefined();
   });
 
-  it("`not_executed` setter også klokken (raden er `failed` og frigitt, men ryddes ikke før 30 dager etter avgjørelsen)", async () => {
+  it("`not_executed` setter også klokken (raden er `failed` og frigitt, men ryddes ikke før etter oppbevaringen, målt fra avgjørelsen; her testet mot DB-gulvet på 30 dager)", async () => {
     const g = gateway([def({}, new Counter())]);
     const key = newKey();
     await admin.query(`INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at, postcondition_reason) VALUES ($1, $2, 'f1r', 'mutate', 'unverified', now() - interval '250 days', 'postcondition_unverified:no_provider_id')`, [TENANT, key]);

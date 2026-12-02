@@ -1,10 +1,11 @@
 import { readFile } from "node:fs/promises";
 import type pg from "pg";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
-import { clipRedacted, withTenantTransaction } from "@jarvis/core";
+import { withTenantTransaction } from "@jarvis/core";
 import type { ToolGateway } from "./gateway.ts";
 import { configuredGithubRepo } from "./github-repo-lock.ts";
 import { splitTextForMessages } from "./text-chunks.ts";
+import { errorText } from "./thrown-text.ts";
 
 /**
  * Daily Executive Brief (v4.0 første Daily Value Loop).
@@ -237,7 +238,7 @@ export class DailyBrief {
         items.push(...(await source.collect(identity)));
       } catch (err) {
         // Én manglende connector velter aldri briefen - degrader pent.
-        errors.push({ source: source.name, error: clipRedacted((err as Error).message, 80) }); // (fiks-runde 1, review B L2: briefen går til eieren og modellen)
+        errors.push({ source: source.name, error: errorText(err, 80) }); // (fiks-runde 1, review B L2: briefen går til eieren og modellen)
       }
     }
     // Dedupe på (source, ref) - samme hendelse presenteres aldri dobbelt.

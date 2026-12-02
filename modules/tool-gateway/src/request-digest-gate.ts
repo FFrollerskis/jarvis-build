@@ -51,10 +51,12 @@ export const IDEMPOTENCY_KEY_INVALID_PREFIX = "idempotency_key_invalid";
  * (pglz gjør at den likevel får plass i indeksen), og en lagret rad skal alltid kunne avgjøres. En nøkkel som ikke finnes gir bare `not_found`. Tegnreglene (ikke tom, ingen NUL, ingen ensomme surrogater) er de samme overalt.
  */
 export const IDEMPOTENCY_KEY_MAX_BYTES = 2_500;
-export type IdempotencyKeyProblem = "empty" | "nul" | "lone_surrogate" | "too_long";
+export type IdempotencyKeyProblem = "not_string" | "empty" | "nul" | "lone_surrogate" | "too_long";
 
 /** `null` = nøkkelen er lagrbar og kan avgjøres; ellers en fast kode (aldri nøkkelen selv). `maxBytes: null` = ingen lengdegrense (oppslag av en rad som allerede finnes, se over). */
-export function idempotencyKeyProblem(key: string, maxBytes: number | null = IDEMPOTENCY_KEY_MAX_BYTES): IdempotencyKeyProblem | null {
+export function idempotencyKeyProblem(key: unknown, maxBytes: number | null = IDEMPOTENCY_KEY_MAX_BYTES): IdempotencyKeyProblem | null {
+  // WP-HARD1 (T1b DA-8/N3): TOTAL. En JS-kaller kan sende et tall/objekt/null som nøkkel (typen sier `string`, men kjøretiden håndhever den ikke): før kastet `key.includes` et `TypeError` og `execute()` ble avvist; nå en fast kode (`not_string`).
+  if (typeof key !== "string") return "not_string";
   if (key.length === 0) return "empty";
   if (key.includes("\u0000")) return "nul";
   if (/\p{Cs}/u.test(key)) return "lone_surrogate";
@@ -84,9 +86,14 @@ export function digestForRequest(input: {
   }
 }
 
-/** Kort merke (16 hex av SHA-256) av en nøkkel eller digest til revisjonsraden: nok til å koble rader, og lekker aldri selve nøkkelen (en nøkkel kan inneholde ticket-/hendelses-id-er). */
-export function shortFingerprint(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex").slice(0, 16);
+/**
+ * Kort merke (16 hex av SHA-256) av en nøkkel eller digest til revisjonsraden: nok til å koble rader, og lekker aldri selve nøkkelen (en nøkkel kan inneholde ticket-/hendelses-id-er).
+ * WP-HARD1 (DA-8): TOTAL. Typen sier `string`, men en JS-kaller kan sende et tall/objekt som nøkkel: før kastet `update()` et `TypeError` INNE I revisjonsskrivingen, så observasjonsraden `tool.idempotency_key_invalid_observed`
+ * (nettopp for `not_string`) ble aldri skrevet i `observe`. En ikke-streng hashes ALDRI selv (et objekt kunne bære en hemmelighet): merket er av en fast, typet plassholder (`non_string:<typeof>`).
+ */
+export function shortFingerprint(value: unknown): string {
+  const text = typeof value === "string" ? value : `non_string:${typeof value}`;
+  return createHash("sha256").update(text, "utf8").digest("hex").slice(0, 16);
 }
 
 export type ReuseVerdict = "match" | "mismatch" | "legacy";

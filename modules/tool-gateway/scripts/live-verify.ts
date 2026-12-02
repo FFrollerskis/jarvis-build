@@ -31,6 +31,8 @@ const { firstWaveTools } = await import("../src/integrations.ts");
 for (const t of firstWaveTools({ email: new GmailTransport(), calendar: new GoogleCalendarTransport(), github: new GithubTransport(), telegram: new TelegramTransport() })) gw.register(t);
 const owner = { person_id: "person-tobias", tenant_id: "tenant-personal", memory_space_id: "personal", session_id: "sess-bo4", device_id: "jarvis-core", channel: "api", auth_strength: "active" } as const;
 const out: Record<string, unknown> = {};
+// WP-HARD1 (DA-2): `telegram.notify` er `required`; hvert kall bærer en nøkkel (ellers avvises det under `JARVIS_TOOL_REQUEST_DIGEST=enforce`).
+const runId = Date.now().toString(36);
 const gmail = await gw.execute({ identity: owner as never, tool_id: "email", action: "read_inbox", parameters: { max: 10 } });
 out["gmail"] = gmail.ok ? { LIVE: true, messages: ((gmail.data as { messages: unknown[] }).messages).length, account: process.env["JARVIS_GOOGLE_ACCOUNT"] } : { LIVE: false, reason: (gmail as { reason: string }).reason };
 const now = new Date();
@@ -38,7 +40,7 @@ const cal = await gw.execute({ identity: owner as never, tool_id: "calendar", ac
 out["calendar"] = cal.ok ? { LIVE: true, events: ((cal.data as { events: unknown[] }).events).length } : { LIVE: false, reason: (cal as { reason: string }).reason };
 const gh = await gw.execute({ identity: owner as never, tool_id: "github", action: "read_issues", parameters: { repo: configuredGithubRepoFromEnv(process.env) } });
 out["github"] = gh.ok ? { LIVE: true, issues: ((gh.data as { issues: unknown[] }).issues).length } : { LIVE: false, reason: (gh as { reason: string }).reason };
-const tg = await gw.execute({ identity: owner as never, tool_id: "telegram", action: "notify", parameters: { message: "Jarvis live connection verified." } });
+const tg = await gw.execute({ identity: owner as never, tool_id: "telegram", action: "notify", parameters: { message: "Jarvis live connection verified." }, idempotency_key: `live-verify-connected-${runId}` });
 out["telegram"] = tg.ok ? { LIVE: true, message_id: (tg as { external_id?: string }).external_id } : { LIVE: false, reason: (tg as { reason: string }).reason };
 const brief = new DailyBrief([tasksSource(pool), buildStatusSource(gw, "docs/PROJECT_STATUS.md"), emailSource(gw), calendarSource(gw)], pool);
 const artifact = await brief.generate(owner as never);
@@ -50,7 +52,7 @@ const cost = await pool.query("SELECT kind, count(*)::int AS n FROM cost_events 
 out["seen_state"] = seen.rows[0]; out["cost_events"] = cost.rows;
 out["health"] = Object.fromEntries([...gw.health.entries()].map(([k, v]) => [k, v.state]));
 const statusText = `JARVIS STATUS\nconnectors: ${Object.entries(out["health"] as Record<string,string>).map(([k,v])=>`${k}:${v}`).join(" ")}\nfase: v4.0 BO-04\nneste: Docker-porter + Mac mini (D-36)`;
-const st = await gw.execute({ identity: owner as never, tool_id: "telegram", action: "notify", parameters: { message: statusText } });
+const st = await gw.execute({ identity: owner as never, tool_id: "telegram", action: "notify", parameters: { message: statusText }, idempotency_key: `live-verify-status-${runId}` });
 out["status_delivered"] = st.ok;
 console.log(JSON.stringify(out, null, 1));
 await pool.end(); await leasedPostgres.stop();

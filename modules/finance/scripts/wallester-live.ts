@@ -398,11 +398,13 @@ async function main(): Promise<void> {
   })) toolGateway.register(tool);
   const identity = ownerIdentityFor(TENANT_A);
 
+  // WP-HARD1 (DA-2): hvert kall bærer en unik gateway-nøkkel (en `required`-handling avvises uten nøkkel under `JARVIS_TOOL_REQUEST_DIGEST=enforce`; klasse A ignorerer nøkkelen).
+  let gatewayCallSeq = 0;
   async function wallesterAction(action: string, parameters: Record<string, unknown>) {
-    return toolGateway.execute({ identity, tool_id: "finance_wallester", action, parameters: parameters as never });
+    return toolGateway.execute({ identity, tool_id: "finance_wallester", action, parameters: parameters as never, idempotency_key: `wallester-live-${runId}-${++gatewayCallSeq}` });
   }
   async function financeAction(action: string, parameters: Record<string, unknown>) {
-    return toolGateway.execute({ identity, tool_id: "finance", action, parameters: parameters as never });
+    return toolGateway.execute({ identity, tool_id: "finance", action, parameters: parameters as never, idempotency_key: `wallester-live-${runId}-${++gatewayCallSeq}` });
   }
   async function newActiveCard(input: Record<string, unknown> = {}): Promise<{ card_id: string; provider_card_id: string }> {
     const draft = await cardService.createCard(TENANT_A, "business", {

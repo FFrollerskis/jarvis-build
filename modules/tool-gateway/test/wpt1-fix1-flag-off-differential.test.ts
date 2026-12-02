@@ -288,7 +288,8 @@ describe("kontroller: differensialen SER en forskjell når et flagg er på", () 
     const first = actual.scenarios.find((s) => s.name === "fresh_success")!;
     const mainFirst = golden.scenarios.find((s) => s.name === "fresh_success")!;
     expect(first.ledger_sql).not.toEqual(mainFirst.ledger_sql);
-    expect(first.ledger_sql!.map((q) => q.text).join("\n")).toContain("RETURNING executed_at::text AS reserved_at");
+    // WP-HARD1 (T1b N2): ISO-UTC-tokenet fra `to_char` (ikke `executed_at::text`, som fulgte sesjonens DateStyle). Pinnet som bokstavelig tekst.
+    expect(first.ledger_sql!.map((q) => q.text).join("\n")).toContain("RETURNING to_char(executed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS reserved_at");
     expect(first.ledger_sql!.map((q) => q.text).join("\n")).toContain("executed_at = $");
     for (const expected of golden.scenarios) {
       const got = actual.scenarios.find((s) => s.name === expected.name)!;

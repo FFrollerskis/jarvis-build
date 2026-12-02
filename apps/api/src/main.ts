@@ -30,6 +30,7 @@ import {
   VoiceSessionAuthority,
   assertRuntimeCredentialsConfigured,
   assertRuntimeRoleSafe,
+  clipUtf16Safe,
   configFromEnv,
   createPolicyAuditSinkFromEnv,
   createPool,
@@ -698,7 +699,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     notifier: {
       async notify({ run_id, text }) {
         const sent = await toolGateway.execute({
-          identity: ownerIdentity as never, tool_id: "telegram", action: "notify", parameters: { message: text.slice(0, 3900) }, idempotency_key: `finance-reconcile:${run_id}`
+          identity: ownerIdentity as never, tool_id: "telegram", action: "notify", parameters: { message: clipUtf16Safe(text, 3900) }, idempotency_key: `finance-reconcile:${run_id}`
         });
         if (!sent.ok) throw new Error(`notify_failed:${sent.reason}`);
       }
@@ -1496,9 +1497,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     },
     delegateBackground: {
       async run(identity, prompt, options) {
-        const title = (prompt.split("\n")[0] ?? prompt).replace(/\s+/g, " ").trim().slice(0, 70).padEnd(3, ".");
+        const title = clipUtf16Safe((prompt.split("\n")[0] ?? prompt).replace(/\s+/g, " ").trim(), 70).padEnd(3, ".");
         const result = await toolGateway.execute({
-          identity, tool_id: "tasks", action: "delegate_background_task", parameters: { title, prompt: prompt.slice(0, 2000), use_tools: true },
+          identity, tool_id: "tasks", action: "delegate_background_task", parameters: { title, prompt: clipUtf16Safe(prompt, 2000), use_tools: true },
           idempotency_key: `fast-delegate:${identity.session_id}:${Date.now()}`,
           // D-449 (Q-50): hurtigbanen bruker ingen modell - oppgaveteksten ER eierens egne ord (ordrett). Eneste sted `contentOrigin` settes, og KUN når samtalemotoren har avgjort at chatten ville latt en
           // verktøytur gå til sky (eierens ruteoverstyring, de siste meldingene, minnerom og innlimt tekst, se `delegationCloudDecision`). Uten merket (eller `servingModel`) kjører jobben lokalt.
