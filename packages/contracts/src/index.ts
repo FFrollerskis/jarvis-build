@@ -19,3 +19,8 @@ export * from "./run-correlation.ts";
 export * from "./git-credential.ts";
 export * from "./github-repo.ts";
 export * from "./error-codes.ts";
+// WP-DX1a (HF6 §15/§25.2): sporings-ID (W3C-format uten SDK), korrelasjonskontrakt, hendelsestype-register og EventEnvelope v2. Importerer aldri `src/program/*`.
+export * from "./trace-context.ts";
+export * from "./correlation.ts";
+export * from "./event-types.ts";
+export * from "./event-v2.ts";

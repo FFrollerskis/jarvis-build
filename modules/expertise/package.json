@@ -1,0 +1,14 @@
+{
+  "name": "@jarvis/expertise",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WP-EX0a/EX0c (HF4 EX-0): rent ekspertise-bibliotek - pakkeskjema, versjons-ID, fire kunnskapslag, taint-/rettighetsalgebra, publiseringsporter, ruter, freshness, recall, eval-port, cache-nokler, finansiering og avhengighetskontrakt. Ingen DB, ingen runtime-kobling, ingen modellkall.",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "dependencies": {
+    "@jarvis/contracts": "workspace:*",
+    "@jarvis/self-modification": "workspace:*",
+    "zod": "^3.25.76"
+  }
+}
