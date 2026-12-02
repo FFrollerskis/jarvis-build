@@ -285,7 +285,7 @@ describe("A-L4: karantenehaandtak og kompileringsgrenser", () => {
     const ok = compileDraftPack(validPack(), { now: NOW, quarantined: [real] });
     expect(ok.ok).toBe(true);
     expect(ok.report.verbatim_checked).toBe(true);
-    // Uten karantenekilder (utelatt eller tom liste) ble ingen kontroll kjoert: det er ikke det samme som «ingen kopi funnet».
+    // Uten karantenekilder (utelatt eller tom liste) ble ingen kontroll kjoert, og det betyr ikke «ingen kopi funnet».
     expect(compileDraftPack(validPack(), { now: NOW }).report.verbatim_checked).toBe(false);
     expect(compileDraftPack(validPack(), { now: NOW, quarantined: [] }).report.verbatim_checked).toBe(false);
     // Et funn gir ok=false og verbatim_checked=true (kontrollen ble kjoert og fant noe).
