@@ -170,9 +170,15 @@ const sampleSources = (items: readonly ExpertPack["sources"][number][], max: num
     .slice(0, max)
     .sort((a, b) => cmpId(a.source_id, b.source_id));
 
-/** Bygger suiten for en pakke. Rekkefoelge og id-er er stabile (samme pakke gir samme suite). Bruk `planScopeRightsSuite` for aa faa utvalgsopplysningen (`sampled/total`) med. */
+/**
+ * Bygger suiten for en pakke som en REN LISTE caser. Rekkefoelge og id-er er stabile (samme pakke gir samme suite). En liste kan ikke baere utvalgsopplysningen (`sampled/total`) videre til rapporten:
+ * er suiten avkortet uten `accept_sampling` kaster denne `RangeError("suite_truncated")` i stedet for aa gi et stille utvalg som en senere kjoering melder `ok: true` for (A-D4).
+ * Bruk `planScopeRightsSuite` for aa faa utvalget (`sampled/total`) med i rapporten.
+ */
 export function buildScopeRightsSuite(pack: ExpertPack, options: BuildOptions): SuiteCase[] {
-  return planScopeRightsSuite(pack, options).cases;
+  const suite = planScopeRightsSuite(pack, options);
+  if (suite.sampling.truncated && !suite.sampling.accepted) throw new RangeError("suite_truncated");
+  return suite.cases;
 }
 
 /** Som `buildScopeRightsSuite`, men med utvalgsopplysningen: hvor mange av pakkens claims og kilder som faktisk proebes. Kast `RangeError` for ugyldig `now` eller `max_probes_per_kind`. */
@@ -645,7 +651,8 @@ export function planScopeRightsSuite(pack: ExpertPack, options: BuildOptions): S
 
 /**
  * Kjoerer en suite mot subjektet `ops` (standard: denne pakkens egne funksjoner). Aldri kast: en case som kaster teller som FEIL. Gi hele suiten (`planScopeRightsSuite`) for aa faa utvalget
- * (`sampled/total`) i rapporten: en avkortet suite uten `accept_sampling` er `incomplete` og dermed ikke `ok`. En ren liste caser gir `sampling: null`.
+ * (`sampled/total`) i rapporten: en avkortet suite uten `accept_sampling` er `incomplete` og dermed ikke `ok`. En ren liste caser gir `sampling: null`: `buildScopeRightsSuite` leverer aldri en
+ * avkortet liste uten eksplisitt `accept_sampling`, men en liste kalleren selv har bygget eller filtrert er kallerens ansvar (runneren vet ikke hva som ble utelatt).
  */
 export function runScopeRightsSuite(suite: readonly SuiteCase[] | ScopeRightsSuite, ops: SuiteOps = DEFAULT_SUITE_OPS): SuiteReport {
   const cases: readonly SuiteCase[] = Array.isArray(suite) ? (suite as readonly SuiteCase[]) : (suite as ScopeRightsSuite).cases;

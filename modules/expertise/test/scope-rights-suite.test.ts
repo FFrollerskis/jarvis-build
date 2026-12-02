@@ -93,7 +93,7 @@ describe("K9: suiten kjoert mot fixturer og denne pakkens egen haandhevelse", ()
   });
 
   it("max_probes_per_kind begrenser antall prober deterministisk (foerste paa id)", () => {
-    const small = buildScopeRightsSuite(mixedCompanyPack(), { now: NOW, max_probes_per_kind: 2 }).map((c) => c.id);
+    const small = buildScopeRightsSuite(mixedCompanyPack(), { now: NOW, max_probes_per_kind: 2, accept_sampling: true }).map((c) => c.id);
     // Claims sortert paa id: c-int, c-lic, c-mix, c-pub, c-rewrite - kun de to foerste proebes.
     expect(small).toContain("global_purity/contaminate_claim:c-int");
     expect(small).toContain("global_purity/contaminate_claim:c-lic");
@@ -395,8 +395,9 @@ describe("A-L5 (K9): utvalget er aldri stille, og A-M2/A-M3 har egne caser", () 
     expect(broken.incomplete).toBe(false);
   });
 
-  it("en ren liste caser (uten utvalgsopplysning) gir sampling null og avkortes ikke av rapporten", () => {
-    const report = runScopeRightsSuite(buildScopeRightsSuite(mixedCompanyPack(), { now: NOW, max_probes_per_kind: 1 }));
+  it("en ren liste caser (uten utvalgsopplysning) gir sampling null og avkortes ikke av rapporten; en avkortet liste uten godtakelse bygges ikke (A-D4)", () => {
+    expect(() => buildScopeRightsSuite(mixedCompanyPack(), { now: NOW, max_probes_per_kind: 1 })).toThrow(new RangeError("suite_truncated"));
+    const report = runScopeRightsSuite(buildScopeRightsSuite(mixedCompanyPack(), { now: NOW, max_probes_per_kind: 1, accept_sampling: true }));
     expect(report.sampling).toBeNull();
     expect(report.incomplete).toBe(false);
     expect(report.ok).toBe(true);
