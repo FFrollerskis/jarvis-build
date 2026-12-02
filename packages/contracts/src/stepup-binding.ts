@@ -1,6 +1,6 @@
 /**
  * WP-S1 (JARVIS-111, Q-71): modusen for server-side kanalbinding og den FAIL-CLOSED koblingen til høyrisiko-flaggene som ventet på den. Ren og deterministisk (ingen I/O): parseren og porten kjøres én gang ved
- * oppstart i `apps/api/src/main.ts`, og hele den effektive miljø-kopien som går videre til de fire flaggfamiliene kommer herfra.
+ * oppstart i `apps/api/src/main.ts`, og hele den effektive miljø-kopien som går videre til de fire flaggfamiliene (og, siden WP-MC1a fiks-runde 1, OIDC-innloggingen `buildOidcWiring`) kommer herfra.
  *
  * MODUS (`JARVIS_STEPUP_CHANNEL_BINDING`):
  *  - `observe` (STANDARD, også når usatt): serveren beregner «ville nektet» og skriver en revisjonsrad, men nekter ingenting = atferden er identisk med main pluss revisjonsstøy. Eieren gjennomgår enhetslisten.
@@ -48,7 +48,8 @@ export interface StepUpBoundGroup {
 /**
  * ALLE flaggene som er koblet til modusen. Listen er verifisert mot koden (runbook §5): `PERSONAL_FLAG_NAMES` (`modules/tool-gateway/src/personal/flags.ts`), `parseGrowthWritePlatforms`
  * (`modules/growth/src/write/config.ts`), `parseCommsConfig` (`modules/comms/src/config.ts`: utgående + de fire flaggene som krever `JARVIS_COMMS_OUTBOUND`, ellers stopper oppstarten) og `situationFlagsFromEnv`
- * (`modules/situations/src/flags.ts`: hovedbryteren; underflaggene gjelder kun under den). En vakttest låser at hvert navn her finnes i koden og at ingen av familienes flagg mangler.
+ * (`modules/situations/src/flags.ts`: hovedbryteren; underflaggene gjelder kun under den), og `buildOidcWiring` (`apps/api/src/oidc-wiring.ts`: hovedbryteren `JARVIS_OIDC`; den øvrige OIDC-konfigurasjonen er ren
+ * konfigurasjon). En vakttest låser at hvert navn her finnes i koden og at ingen av familienes flagg mangler.
  */
 export const STEPUP_BOUND_FLAG_GROUPS: readonly StepUpBoundGroup[] = Object.freeze([
   {
@@ -77,6 +78,13 @@ export const STEPUP_BOUND_FLAG_GROUPS: readonly StepUpBoundGroup[] = Object.free
     id: "situation_signals",
     relies_on: "step-up for eierens kontrollhandlinger på hendelsesabonnementet (hovedbryteren; underflaggene gjelder kun under den)",
     flags: [{ name: "JARVIS_SITUATION_SIGNALS", request: "on" }]
+  },
+  {
+    // WP-MC1a fiks-runde 1 (B-M2): en IdP-kobling (`POST /owner/identity-links`) er stien til innlogging som en person, og koblingen autoriseres med step-up (signert enhetsøkt fra en eier-kanal). Uten kanalbindingen kan en
+    // enhet av en lavtillits-type PÅSTÅ kanalen `web` og opprette en kobling; flagget har derfor ingen effekt uten `enforce` (som de fire eldre familiene).
+    id: "oidc_identity_links",
+    relies_on: "step-up for eierens opprettelse av IdP-koblinger (`/owner/identity-links`; en kobling er stien til innlogging som personen); selve innloggingsrutene er uautentiserte og bundet av samme hovedbryter",
+    flags: [{ name: "JARVIS_OIDC", request: "on" }]
   }
 ]);
 
