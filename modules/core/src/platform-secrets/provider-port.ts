@@ -5,7 +5,7 @@ import type { PlatformEnvironment } from "./types.ts";
  * plattform-leser (andre typer, egen konfigurasjon, eget prosjekt/miljoe/maskinidentitet). Leverandoeren (Infisical, D-35) ligger bak denne porten (regel 3): ingen kjernekode importerer en leverandoer-SDK.
  *
  * KONTRAKT: metodene KASTER ALDRI (de returnerer en tilstand), og en verdi finnes KUN i `read`-resultatet `found` og i `write`-argumentet - aldri i `inspect`/`list`, aldri i en feilkode, aldri i en logg.
- * Hver instans er BUNDET til ETT miljoe (HF3 ss 6.1: «en dev worker eller CI-jobb skal teknisk ikke kunne resolve prod secret_ref»): en lokator for et annet miljoe avvises FOER noe nettverkskall (`environment_mismatch`).
+ * Hver instans er BUNDET til ETT miljoe (HF3 ss 6.1: miljoeskillet haandheves teknisk, ikke ved konvensjon, slik at en utviklings- eller CI-prosess aldri kan faa tak i en produksjonsreferanse): en lokator for et annet miljoe avvises FOER noe nettverkskall (`environment_mismatch`).
  */
 export interface PlatformSecretLocator {
   readonly environment: PlatformEnvironment;

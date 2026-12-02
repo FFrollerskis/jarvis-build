@@ -62,7 +62,7 @@ export type PlatformDenialReason = (typeof PLATFORM_DENIAL_REASONS)[number];
 
 export interface MarkRotatedOptions {
   rotated_at?: Date;
-  /** Paakrevd (og ulik utfoereren) KUN naar oppfoeringen har break_glass `two_person` (HF3 ss 5.4: «to-person review der mulig» - en eneeier kan ikke tvinges til en person som ikke finnes). Valgfri ellers, men maa da vaere en ANNEN person. */
+  /** Paakrevd (og ulik utfoereren) KUN naar oppfoeringen har break_glass `two_person` (HF3 ss 5.4 stiller kravet om to personer bare der det lar seg gjoere: en eneeier kan ikke tvinges til en person som ikke finnes). Valgfri ellers, men maa da vaere en ANNEN person. */
   reviewer?: PlatformActorInput;
   /** Paakrevd for `special` (root/master/recovery): eieren attesterer at rotasjonen fulgte en TESTET prosedyre (HF3 ss 5.4). Revideres som `tested_procedure`. */
   procedure_tested?: boolean;
@@ -426,7 +426,7 @@ export class PlatformSecretRegistry {
   }
 
   /**
-   * En rotasjon er UTFOERT (utenfor registeret: leverandoer/eier/EV-17): nytt rotasjonsgrunnlag (standard naa), `rotation_due` -> `active`. HF3 ss 5.4 («testet prosedyre og to-person review der mulig»):
+   * En rotasjon er UTFOERT (utenfor registeret: leverandoer/eier/EV-17): nytt rotasjonsgrunnlag (standard naa), `rotation_due` -> `active`. HF3 ss 5.4 (attestert testet prosedyre, og to personer bare der det lar seg gjoere):
    *   - `special` krever `procedure_tested: true` (eierens attestasjon, revidert som `tested_procedure`),
    *   - break_glass `two_person` krever en ANNEN person som reviewer: to revisjonsrader for samme versjon. En reviewer er ellers valgfri, men maa da vaere en annen person enn utfoereren.
    * Aldri frem i tid, aldri foer forrige rotasjon.
@@ -450,7 +450,7 @@ export class PlatformSecretRegistry {
       const special = current.risk_class === "special";
       const twoPerson = current.break_glass_policy === "two_person";
       if (special && options.procedure_tested !== true) throw new PlatformRegistryError("tested_procedure_required");
-      // «Annen person» sammenlignes paa id uavhengig av kind (system:eier og person:eier er samme identitet). Reviewer er en ATTESTASJON fra den som kjoerer kommandoen, ikke en bekreftet godkjenning (B-L7).
+      // At reviewer er en annen person sammenlignes paa id uavhengig av kind (system:eier og person:eier er samme identitet). Reviewer er en ATTESTASJON fra den som kjoerer kommandoen, ikke en bekreftet godkjenning (B-L7).
       if (reviewer !== null && reviewer.id === actor.id) throw new PlatformRegistryError(twoPerson ? "two_person_review_required" : "reviewer_must_differ");
       if (twoPerson && reviewer === null) throw new PlatformRegistryError("two_person_review_required");
       const next = (await this.change(client, current, { status: "active", rotation_due_reason: null, last_rotated_at: rotatedAt }, actor, "rotated", special ? { reason: "tested_procedure" } : {})) ?? current;
@@ -516,7 +516,7 @@ export class PlatformSecretRegistry {
     });
   }
 
-  /** Avvikler en oppfoering (irreversibelt: registrer en NY for aa gjeninnfoere). Aarsak fra en lukket liste. */
+  /** Avvikler en oppfoering (irreversibelt: samme id gir `entry_retired`; registrer en NY oppfoering med ny id for aa gjeninnfoere, den kan gjenbruke vault-referansen). Aarsak fra en lukket liste. */
   async retire(id: string, actorInput: PlatformActorInput, reason: RetireReason): Promise<PlatformSecretEntry> {
     const actor = this.actor(actorInput);
     if (!(RETIRE_REASONS as readonly string[]).includes(reason)) throw new PlatformRegistryError("invalid_reason");

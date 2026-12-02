@@ -27,7 +27,7 @@ export type CalendarRiskClass = Exclude<PlatformRiskClass, "special">;
 export const PLATFORM_ROTATION_POLICIES = ["max_age", "event_driven", "provider_specific", "runbook_only"] as const;
 export type PlatformRotationPolicy = (typeof PLATFORM_ROTATION_POLICIES)[number];
 
-/** HF3 ss 5.3 `break_glass_policy`: hvordan recovery skjer uten permanent superadmin. */
+/** HF3 ss 5.3 `break_glass_policy`: hvilken prosedyre som gjelder for noedtilgang, slik at ingen konto har varige superrettigheter. */
 export const PLATFORM_BREAK_GLASS_POLICIES = ["none", "two_person", "offline_escrow", "runbook"] as const;
 export type PlatformBreakGlassPolicy = (typeof PLATFORM_BREAK_GLASS_POLICIES)[number];
 

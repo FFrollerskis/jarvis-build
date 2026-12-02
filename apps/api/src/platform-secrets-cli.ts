@@ -118,7 +118,8 @@ function describeEntry(io: CliIo, e: PlatformSecretEntry, policy: Parameters<typ
   io.out(`  tillatte tjenester: ${e.allowed_services.join(", ")}`);
   io.out(`  risikoklasse:     ${e.risk_class}, rotasjon ${e.rotation_policy}${e.max_age_days_override === null ? "" : ` (maks ${e.max_age_days_override} d)`}, break-glass ${e.break_glass_policy}`);
   io.out(`  status:           ${e.status}${e.rotation_due_reason === null ? "" : ` (${e.rotation_due_reason})`}`);
-  io.out(`  sist rotert:      ${isoDay(e.last_rotated_at)}${a.due_at === null ? "" : `, frist ${isoDay(a.due_at)}`}${a.due ? `, FORFALT (${a.reason})` : ""}`);
+  // A-L8: en oppføring uten kalenderfrist (special og ikke-kalenderpolicy) sier det eksplisitt; en kalenderfri A-D-oppføring skal ikke se ut som om fristen bare mangler.
+  io.out(`  sist rotert:      ${isoDay(e.last_rotated_at)}${a.due_at === null ? (a.basis === "none" ? ", ingen kalenderfrist" : "") : `, frist ${isoDay(a.due_at)}`}${a.due ? `, FORFALT (${a.reason})` : ""}`);
   io.out(`  sist brukt:       ${isoDay(e.last_used_at)}${e.last_used_by_service === null ? "" : ` av ${e.last_used_by_service}`}`);
 }
 
@@ -487,7 +488,7 @@ const COMMANDS: Record<string, CommandSpec> = {
       const reason = pick("reason", need(c, "reason"), RETIRE_REASONS) as RetireReason;
       const confirm = flag(c, "confirm");
       if (confirm === undefined) {
-        c.io.out(`Tørrkjøring: ${id} ville blitt avviklet (${reason}). Det kan ikke angres (registrer en NY oppføring for å gjeninnføre). Kjør igjen med --confirm ${id}.`);
+        c.io.out(`Tørrkjøring: ${id} ville blitt avviklet (${reason}). Det kan ikke angres (samme id gir entry_retired; registrer en NY oppføring med en ny id, som kan gjenbruke vault-referansen). Kjør igjen med --confirm ${id}.`);
         return EXIT.ok;
       }
       if (confirm !== id) throw new PlatformCliUsageError("--confirm må være NØYAKTIG id-en som skal avvikles");

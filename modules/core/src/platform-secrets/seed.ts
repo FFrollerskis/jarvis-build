@@ -281,9 +281,9 @@ export interface OwnerChecklistStep {
 }
 
 export const PLATFORM_SEED_OWNER_CHECKLIST: readonly OwnerChecklistStep[] = [
-  { id: "S1", title: "Opprett et SEPARAT Infisical-prosjekt for plattformen", detail: "Ikke tenant-prosjektet. Miljøer med slug dev, staging og prod (slug = plattformmiljøets navn). Ett prosjekt per miljøgrense hvis du vil ha fysisk skille (HF3 §6.1)." },
+  { id: "S1", title: "Opprett et SEPARAT Infisical-prosjekt for plattformen", detail: "Ikke tenant-prosjektet. Miljøer med slug dev, staging og prod (slug = plattformmiljøets navn); recovery er et fjerde miljø som INFISICAL_PLATFORM_ENV også tillater, og opprettes bare hvis du registrerer recovery-oppføringer. Ett prosjekt per miljøgrense hvis du vil ha fysisk skille (HF3 §6.1)." },
   { id: "S2", title: "Opprett mappene registeret refererer til", detail: "/dns, /cloud, /deploy og /db i hvert miljø (en mappe må finnes før noe kan skrives dit)." },
-  { id: "S3", title: "Opprett en NY maskinidentitet (universal auth) for plattformen", detail: "Egen identitet, ikke tenant-leserens. Minste rettighet: describeSecret og readValue, begrenset til miljø og sti. Ingen tilgang til tenant-prosjektet. Sett IP-begrensning hvis mulig (plan-krav for betingelser er ikke verifisert)." },
+  { id: "S3", title: "Opprett en NY maskinidentitet (universal auth) for plattformen", detail: "Egen identitet, ikke tenant-leserens. Minste rettighet: bare describeSecret (metadata) frem til MC9 kobler verdilesing (resolve); readValue gis først da, begrenset til miljø og sti. Ingen tilgang til tenant-prosjektet. Sett IP-begrensning hvis mulig (plan-krav for betingelser er ikke verifisert)." },
   { id: "S4", title: "Legg plattformens nøkler kun i host-miljøet til migrate", detail: "INFISICAL_PLATFORM_URL, _CLIENT_ID, _CLIENT_SECRET, _PROJECT_ID, _ENV, JARVIS_PLATFORM_DB_USER, JARVIS_PLATFORM_DB_PASSWORD (minst 24 tegn, unikt) og JARVIS_PLATFORM_VAULT=on. ALDRI i api- eller worker-miljøet." },
   { id: "S5", title: "Kjør migrate og kontroller rollen og hvelvet", detail: "ops/nas/platform-secrets.sh status og verify-vault. Begge må være grønne før noe flyttes." },
   { id: "S6", title: "Kjør seed (tørrkjøring først)", detail: "ops/nas/platform-secrets.sh seed --environment prod, deretter --confirm <miljø>. Oppføringene starter som not_migrated; ingenting rører en verdi." },

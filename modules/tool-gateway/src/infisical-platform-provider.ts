@@ -10,15 +10,19 @@ import { vendorTimestamp } from "./vendor-text.ts";
 /**
  * WP-MC5a (K4, D-MC-33, HF3 §6.1): `PlatformSecretProvider` mot Infisical (selvhostet hvelv, D-35) - plattformens EGET hvelv, SEPARAT fra tenant-leseren (`InfisicalSecretProvider` i gateway.ts, som IKKE endres og
  * IKKE importeres her): egen konfigurasjon (`INFISICAL_PLATFORM_*`), eget Infisical-PROSJEKT, egen maskinidentitet, ett MILJØ per instans. Avvises i konfigurasjonen hvis prosjekt, klient-id eller klienthemmelighet er
- * den samme som tenant-hvelvets (en tenant-leser kan aldri bli en plattform-leser og omvendt).
+ * den samme som tenant-hvelvets (en tenant-leser kan aldri bli en plattform-leser og omvendt). Sammenligningen skjer mot det miljøet prosessen FAKTISK har: plattform-CLI-en kjører i `migrate`, som (fiks-runde 1, B-M1)
+ * får tenant-hvelvets prosjekt- og klient-ID (identifikatorer, ikke hemmeligheter) men aldri klienthemmeligheten; samme klient-id er samme identitet, så hemmelighets-sammenligningen er kun et ekstra nett der begge står i samme miljø.
  *
  * D-64 Core-vs-Adapter (CORE_DEPENDENCY_DECISION_REQUIRED=false): Infisical er valgt (D-35) og ligger bak porten `PlatformSecretProvider` i kjernen (regel 3). Jarvis eier registeret (hva som finnes, hvem som har lov,
  * rotasjon, revisjon); leverandøren eier kun lagringen av VERDIEN. Ingen domenemodell avhenger av Infisicals API-form.
  *
- * SIKKERHET: verdier, tokens og klienthemmeligheten finnes KUN i minnet og forlater aldri denne klassen utenom `read` -> `found` (verdien) og selve innloggingen. Hver feil er en av en lukket liste faste koder
+ * SIKKERHET: verdier, tokens og klienthemmeligheten finnes KUN i minnet (klienthemmelighet og token er ES-#private, ikke serialiserbare, B-L10) og forlater aldri denne klassen utenom `read` -> `found` (verdien) og selve innloggingen. Hver feil er en av en lukket liste faste koder
  * (`PlatformVaultFailure`) - ALDRI leverandørens tekst, en URL eller en verdi (leverandørens feilmelding kan sitere både klienthemmeligheten og tokenet; den kastes). Ingenting logges. Alle kall går via
  * `jsonRequest`/`guardedFetch` (ren http(s)-URL, ingen redirects følges, kroppen er begrenset til 1 MB, GET gjentas begrenset på 429/5xx, en MUTASJON gjentas aldri på 5xx - JARVIS-018). Miljø-bindingen
  * (en lokator for et annet miljø enn instansens avvises FØR noe nettverkskall, ikke engang innlogging) og lokatorens form (samme mønstre som registerets CHECK) er håndhevet i kode.
+ *
+ * Et SVAR for et annet miljø/prosjekt/en annen mappe enn forespurt avvises (B-L8: `invalid_response`; i lister telles raden som skipped), `read` ber leverandøren ikke utvide hemmelighetsreferanser
+ * (`expandSecretReferences=false`), og klartekst-http godtas kun til loopback og enkelt-ords docker-navn (B-L9: ellers https; kontrollen ligger her, ikke i den delte `normalizeBaseUrl`).
  *
  * ENDEPUNKTER - verifiseringsstatus (ærlighet): kun innloggingen er bekreftet i et søkesammendrag av offisiell dokumentasjon (`VERIFIED_OFFICIAL_SEARCH_SNIPPET`, jf. D-297/D-337). `/api/v3/secrets/raw*` er
  * markert deprecated i dokumentasjonen men er det repoet allerede bruker (WP-E1); `secretPath`, `viewSecretValue`, `recursive`, `include_imports`, skjult-plassholder og PATCH-then-POST-upsert er `unverified`
@@ -96,7 +100,7 @@ export const INFISICAL_PLATFORM_CAPABILITIES: readonly InfisicalPlatformCapabili
   },
   {
     capability: "Provisjonering (prosjekter, miljøer, maskinidentiteter, medlemskap, roller)", status: "DEFERRED", risk: "-", verification: "unverified",
-    note: "BLOCKED_EXTERNAL: eieren oppretter et SEPARAT plattform-prosjekt, miljøer og en maskinidentitet med minst mulig rettighet (describeSecret + readValue, secretPath-betingelser) - se runbook; automatisering krever en eierprivilegert identitet plattform-leseren bevisst ikke får"
+    note: "BLOCKED_EXTERNAL: eieren oppretter et SEPARAT plattform-prosjekt, miljøer og en maskinidentitet med minst mulig rettighet (kun describeSecret frem til MC9 kobler verdilesing, deretter readValue; secretPath-betingelser) - se runbook; automatisering krever en eierprivilegert identitet plattform-leseren bevisst ikke får"
   },
   {
     capability: "v4-endepunkter (GET /api/v4/secrets/{navn})", status: "DEFERRED", risk: "-", verification: "unverified",
