@@ -101,6 +101,40 @@ describe("opprettelse: signert økt + autorisasjon, aldri automatisk", () => {
     expect(await linkCount()).toBe(before);
   });
 
+  it("B-L1: kontrolltegn (NUL, tab, linjeskift, ESC, DEL) i person_id, issuer, link_id, reason og listens person avvises som invalid_input - revidert uten tekst - og gir aldri en databasefeil (tidligere 500: Postgres kan ikke lagre NUL)", async () => {
+    const CONTROL = [String.fromCodePoint(0), "\t", "\n", String.fromCodePoint(0x1b), String.fromCodePoint(0x7f)];
+    const before = await linkCount();
+    const mark = (await db.admin.query("SELECT COALESCE(max(audit_id), 0)::int AS m FROM audit_events")).rows[0].m as number;
+    let calls = 0;
+    for (const ch of CONTROL) {
+      const label = JSON.stringify(ch);
+      expect(await service.createLink(actor(), { person_id: `p${ch}x`, issuer: ISSUER, subject: "sub-ctrl" }), `person_id ${label}`).toEqual({ ok: false, reason: "invalid_input" });
+      expect(await service.createLink(actor(), { person_id: P_MEMBER, issuer: `${ISSUER}${ch}`, subject: "sub-ctrl" }), `issuer ${label}`).toEqual({ ok: false, reason: "invalid_input" });
+      expect(await service.revokeLink(actor(), { link_id: "idpl_00000000", reason: `lost${ch}device` }), `reason ${label}`).toEqual({ ok: false, reason: "invalid_input" });
+      expect(await service.revokeLink(actor(), { link_id: `idpl_0000${ch}0000`, reason: "lost device" }), `link_id ${label}`).toEqual({ ok: false, reason: "invalid_input" });
+      expect(await service.listForPerson(actor(), `p${ch}x`), `list ${label}`).toEqual({ ok: false, reason: "invalid_input" });
+      calls += 5;
+    }
+    // resolve (pre-auth, kalles med utstederen fra konfigurasjonen) kaster aldri en databasefeil for en ugyldig utsteder: den svarer «ingen kobling»
+    for (const ch of CONTROL) expect(await service.resolve(`${ISSUER}${ch}`, "sub-ctrl"), JSON.stringify(ch)).toBeNull();
+    expect(await linkCount()).toBe(before);
+    const denials = (await db.admin.query("SELECT decision, reason, tenant_id, payload FROM audit_events WHERE audit_id > $1 AND type = 'idp_link_denied' ORDER BY audit_id", [mark])).rows as Array<{ decision: string; reason: string; tenant_id: string; payload: Record<string, unknown> }>;
+    expect(denials).toHaveLength(calls);
+    for (const d of denials) {
+      expect(d).toMatchObject({ decision: "DENY", reason: "invalid_input", tenant_id: T_OWNER });
+      // lukket kode, ingen tekst: nyttelasten bærer kun handlingen (aldri feltverdien, linkId, begrunnelsen eller personen)
+      expect(Object.keys(d.payload)).toEqual(["action"]);
+    }
+  });
+
+  it("B-L1: kontrolltegn i begrunnelsen avvises, men en ren begrunnelse (også med omsluttende mellomrom) virker fortsatt, og lengdegrensene (1..200) er uendret", async () => {
+    expect(await service.revokeLink(actor(), { link_id: "idpl_00000000", reason: "   " })).toEqual({ ok: false, reason: "invalid_input" });
+    expect(await service.revokeLink(actor(), { link_id: "idpl_00000000", reason: "x".repeat(201) })).toEqual({ ok: false, reason: "invalid_input" });
+    // gyldig form, men ukjent id: når validering (not_found), ikke invalid_input
+    expect(await service.revokeLink(actor(), { link_id: "idpl_00000000", reason: "  lost device  " })).toEqual({ ok: false, reason: "not_found" });
+    expect(await service.revokeLink(actor(), { link_id: "idpl_00000000", reason: "x".repeat(200) })).toEqual({ ok: false, reason: "not_found" });
+  });
+
   it("e-post brukes aldri: en e-postlignende subject kobler kun nøyaktig det oppgitte paret - og ingen kode slår opp person via e-post/visningsnavn", async () => {
     const result = await service.createLink(actor(), { person_id: P_MEMBER, issuer: ISSUER, subject: "member@example.test" });
     expect(result).toMatchObject({ ok: true, link: { subject: "member@example.test", person_id: P_MEMBER } });

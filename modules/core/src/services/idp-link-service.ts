@@ -46,6 +46,9 @@ export type LinkDenialReason =
   | "subject_linked_elsewhere"
   | "not_found";
 
+/** Handlingen en revidert avvisning gjelder (`preview` finnes kun som avvisning av en forespørsel med ugyldige tegn: forhåndsvisningen skriver ellers aldri). */
+export type LinkAuditAction = "create" | "revoke" | "list" | "preview";
+
 export type CreateLinkOutcome = "created" | "reactivated" | "unchanged";
 export type CreateLinkResult = { ok: true; link: IdpLink; outcome: CreateLinkOutcome } | { ok: false; reason: LinkDenialReason };
 export type RevokeLinkResult = { ok: true; link: IdpLink } | { ok: false; reason: LinkDenialReason };
@@ -77,10 +80,22 @@ export function approvalRefOf(actor: Pick<IdentityContext, "session_id" | "devic
   return `session:${actor.session_id}:${actor.device_id}`.slice(0, 200);
 }
 
+/**
+ * B-L1: sant hvis teksten har et ASCII-kontrolltegn (U+0000..U+001F eller U+007F). Postgres kan ikke lagre NUL i tekst (22021), så en slik verdi ga tidligere 500 i stedet for en avvisning. En kodepunktsjekk i stedet for en
+ * regulær verdi (lint: no-control-regex).
+ */
+export function hasControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function validInput(input: { person_id: unknown; issuer: unknown; subject: unknown }): input is { person_id: string; issuer: string; subject: string } {
   return (
-    typeof input.person_id === "string" && input.person_id.length >= 1 && input.person_id.length <= 200 &&
-    typeof input.issuer === "string" && input.issuer.length >= 1 && input.issuer.length <= 512 &&
+    typeof input.person_id === "string" && input.person_id.length >= 1 && input.person_id.length <= 200 && !hasControlChar(input.person_id) &&
+    typeof input.issuer === "string" && input.issuer.length >= 1 && input.issuer.length <= 512 && !hasControlChar(input.issuer) &&
     typeof input.subject === "string" && SUBJECT_PATTERN.test(input.subject) && input.subject === input.subject.trim()
   );
 }
@@ -116,10 +131,18 @@ export class IdentityProviderLinkService {
   }
 
   /** Revisjon av en avvisning i en EGEN transaksjon (aktørens tenant). Skriver aldri rå subject og aldri input-tekst utover en lukket årsakskode. */
-  private async auditDenial(actor: IdentityContext, action: "create" | "revoke" | "list", reason: LinkDenialReason, payload: Record<string, unknown>): Promise<void> {
+  private async auditDenial(actor: IdentityContext, action: LinkAuditAction, reason: LinkDenialReason, payload: Record<string, unknown>): Promise<void> {
     await withTenantTransaction(this.pool, actor.tenant_id, (client) =>
       writeAudit(client, actor, { type: "idp_link_denied", decision: "DENY", reason, action: `${action}_idp_link`, payload: { action, ...payload } })
     );
+  }
+
+  /**
+   * B-L1: ruten avviser en forespørsel med kontrolltegn i fritekstfeltene FØR noe røres (400), og kaller denne for at avvisningen skal revideres: lukket kode `invalid_input`, nyttelasten har kun handlingen - aldri feltverdien.
+   * Kun for ruten etter at eier-porten er passert (en ikke-eier skriver aldri revisjonsrader her).
+   */
+  async auditMalformedRequest(actor: IdentityContext, action: LinkAuditAction): Promise<void> {
+    await this.auditDenial(actor, action, "invalid_input", {});
   }
 
   async createLink(actor: IdentityContext, input: { person_id: string; issuer: string; subject: string }): Promise<CreateLinkResult> {
@@ -181,7 +204,7 @@ export class IdentityProviderLinkService {
    */
   async revokeLink(actor: IdentityContext, input: { link_id: string; reason: string }): Promise<RevokeLinkResult> {
     const reason = typeof input.reason === "string" ? input.reason.trim() : "";
-    if (typeof input.link_id !== "string" || input.link_id.length < 8 || input.link_id.length > 80 || reason.length < 1 || reason.length > 200) {
+    if (typeof input.link_id !== "string" || input.link_id.length < 8 || input.link_id.length > 80 || hasControlChar(input.link_id) || reason.length < 1 || reason.length > 200 || hasControlChar(reason)) {
       await this.auditDenial(actor, "revoke", "invalid_input", {});
       return { ok: false, reason: "invalid_input" };
     }
@@ -216,7 +239,10 @@ export class IdentityProviderLinkService {
 
   /** Aktørens egen tenants koblinger for en person (kun eier-autorisert; ingen skriving). */
   async listForPerson(actor: IdentityContext, personId: string): Promise<{ ok: true; links: IdpLink[] } | { ok: false; reason: LinkDenialReason }> {
-    if (typeof personId !== "string" || personId.length < 1 || personId.length > 200) return { ok: false, reason: "invalid_input" };
+    if (typeof personId !== "string" || personId.length < 1 || personId.length > 200 || hasControlChar(personId)) {
+      await this.auditDenial(actor, "list", "invalid_input", {});
+      return { ok: false, reason: "invalid_input" };
+    }
     if (!(await this.authorized(actor, personId))) {
       await this.auditDenial(actor, "list", "not_authorized", { target_person_id: personId });
       return { ok: false, reason: "not_authorized" };

@@ -484,6 +484,37 @@ describe("POST /owner/identity-links: grant + eier + signert økt + typet bekref
     expect(await count("identity_provider_links")).toBe(links);
   });
 
+  it("B-L1: kontrolltegn (NUL, tab, linjeskift, ESC, DEL) i target_person, subject, link_id og reason gir 400 invalid_characters (aldri 500) for ALLE handlinger, med en revidert avvisning uten tekst, og ingenting skrives", async () => {
+    const CONTROL = [String.fromCodePoint(0), "\t", "\n", String.fromCodePoint(0x1b), String.fromCodePoint(0x7f)];
+    const cases: ReadonlyArray<[string, string, string]> = [
+      ["preview", "target_person", "preview"], ["preview", "subject", "preview"], ["link", "target_person", "create"], ["link", "subject", "create"],
+      ["revoke", "link_id", "revoke"], ["revoke", "reason", "revoke"], ["list", "target_person", "list"]
+    ];
+    const links = await count("identity_provider_links");
+    const mark = await auditMark();
+    const expectedActions: string[] = [];
+    for (const ch of CONTROL) {
+      for (const [action, field, audited] of cases) {
+        const res = await postLinks(base({ action, link_id: "idpl_00000000", reason: "lost device", confirm: "x", [field]: `ab${ch}cd` }));
+        expectedActions.push(audited);
+        expect(res.status, `${action}/${field}/${JSON.stringify(ch)}`).toBe(400);
+        expect(res.body, `${action}/${field}`).toMatchObject({ error: "malformed_request", reason: "invalid_characters" });
+        expect(res.text, "teksten ekkoes aldri").not.toContain("abcd");
+        expect(res.text.includes(ch), "kontrolltegnet ekkoes aldri").toBe(false);
+      }
+    }
+    expect(await count("identity_provider_links")).toBe(links);
+    const denials = await auditSince(mark, "idp_link_denied");
+    expect(denials).toHaveLength(expectedActions.length);
+    expect(denials.map((d) => d.payload["action"])).toEqual(expectedActions);
+    for (const d of denials) {
+      expect(d).toMatchObject({ decision: "DENY", reason: "invalid_input", tenant_id: T_OWNER, person_id: P_OWNER });
+      expect(Object.keys(d.payload)).toEqual(["action"]); // lukket kode: kun handlingen, aldri feltverdien
+    }
+    // en ren forespørsel samme sted virker fortsatt (kontrollen avviser ikke vanlig tekst)
+    expect((await postLinks(base({ action: "list", target_person: P_OWNER }))).status).toBe(200);
+  });
+
   it("preview viser planen (utsteder FRA KONFIGURASJONEN, bekreftelsesfrase) og skriver ingenting - også for en svakere økt", async () => {
     const links = await count("identity_provider_links");
     const res = await postLinks(base({ grant_token: "owner-active" }));
@@ -550,11 +581,15 @@ describe("POST /owner/identity-links: grant + eier + signert økt + typet bekref
       expect(res.status, person).toBe(409);
       expect(res.body).toMatchObject({ reason: "membership_missing" });
     }
-    for (const subject of [" leading-space", "trailing-space ", `wide${String.fromCodePoint(0xe6)}char`, "tab\there"]) {
+    for (const subject of [" leading-space", "trailing-space ", `wide${String.fromCodePoint(0xe6)}char`]) {
       const res = await postLinks(base({ action: "link", subject, confirm: `LINK ${P_OWNER}` }));
       expect(res.status, JSON.stringify(subject)).toBe(400);
       expect(res.body).toMatchObject({ error: "link_denied", reason: "invalid_input" });
     }
+    // et kontrolltegn (tab) avvises nå allerede ved ruten (B-L1: 400 invalid_characters + revidert avvisning), ikke av tjenesten
+    const tabbed = await postLinks(base({ action: "link", subject: "tab\there", confirm: `LINK ${P_OWNER}` }));
+    expect(tabbed.status).toBe(400);
+    expect(tabbed.body).toMatchObject({ error: "malformed_request", reason: "invalid_characters" });
   });
 
   it("ETTER kobling fullfører den samme IdP-brukeren en innlogging (200) - og kobling til person X gir aldri tilgang som person Y", async () => {

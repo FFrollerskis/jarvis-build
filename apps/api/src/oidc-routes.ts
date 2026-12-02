@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { IdentityContext } from "@jarvis/contracts";
-import { subjectRef, type IdentityProviderLinkService, type OidcCallbackResult, type OidcLoginService, type OidcStartResult } from "@jarvis/core";
+import { hasControlChar, subjectRef, type IdentityProviderLinkService, type LinkAuditAction, type OidcCallbackResult, type OidcLoginService, type OidcStartResult } from "@jarvis/core";
 import { ownerStepUpDenial } from "@jarvis/tool-gateway";
 
 /**
@@ -29,7 +29,7 @@ export interface OidcApiDeps {
   cookie: OidcCookieSpec;
   /** Den konfigurerte utstederen: koblinger opprettes alltid mot denne. */
   issuer: string;
-  links: Pick<IdentityProviderLinkService, "createLink" | "revokeLink" | "listForPerson">;
+  links: Pick<IdentityProviderLinkService, "createLink" | "revokeLink" | "listForPerson" | "auditMalformedRequest">;
 }
 
 export interface OidcRouteHelpers {
@@ -47,6 +47,9 @@ export const OIDC_LINKS_PATH = "/owner/identity-links";
 export const OIDC_STRICT_PATHS: readonly string[] = [OIDC_START_PATH, OIDC_CALLBACK_PATH];
 
 const LINK_BODY_KEYS = ["grant_token", "action", "target_person", "subject", "link_id", "reason", "confirm"] as const;
+/** Fritekstfeltene som lagres/slås opp (B-L1): kontrolltegn i dem avvises med 400 før noe røres. `confirm` regnes ikke med (en feil frase er bare en uriktig bekreftelse). */
+const LINK_TEXT_KEYS = ["target_person", "subject", "link_id", "reason"] as const;
+const LINK_AUDIT_ACTION: Record<string, LinkAuditAction> = { preview: "preview", link: "create", revoke: "revoke", list: "list" };
 const NO_STORE: Record<string, string> = {
   "cache-control": "no-store",
   pragma: "no-cache",
@@ -167,7 +170,13 @@ async function handleLinks(deps: OidcApiDeps, h: OidcRouteHelpers): Promise<void
   const action = body["action"];
   if (typeof action !== "string" || !["preview", "link", "revoke", "list"].includes(action)) return h.json(400, { error: "malformed_request", reason: "action_not_allowed", request_id: requestId });
   if (!(await h.requireOwner(identity, { tool_id: "idp_links", action }))) return;
-  const text = (key: string, max: number): string | undefined => (typeof body[key] === "string" && (body[key] as string).length > 0 && (body[key] as string).length <= max ? (body[key] as string) : undefined);
+  // B-L1: NUL og andre kontrolltegn i fritekstfeltene ga tidligere 500 (Postgres 22021). Nå 400 + en revidert avvisning (lukket kode, aldri teksten), FØR noe slås opp eller skrives.
+  if (LINK_TEXT_KEYS.some((key) => typeof body[key] === "string" && hasControlChar(body[key] as string))) {
+    await deps.links.auditMalformedRequest(identity, LINK_AUDIT_ACTION[action] as LinkAuditAction);
+    return h.json(400, { error: "malformed_request", reason: "invalid_characters", request_id: requestId }, NO_STORE);
+  }
+  const text = (key: string, max: number): string | undefined =>
+    (typeof body[key] === "string" && (body[key] as string).length > 0 && (body[key] as string).length <= max && !hasControlChar(body[key] as string) ? (body[key] as string) : undefined);
   const targetPerson = text("target_person", 200);
   const subject = text("subject", 255);
 

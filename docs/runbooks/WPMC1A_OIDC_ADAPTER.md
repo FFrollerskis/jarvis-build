@@ -124,7 +124,7 @@ Alle hendelser går til eksisterende `audit_events` (append-only). Typene er lå
 | `idp_link_reactivated` | `ALLOW` | revokert kobling koblet på nytt | eierens tenant |
 | `idp_link_unchanged` | `ALLOW` | samme kobling bekreftet på nytt | eierens tenant |
 | `idp_link_revoked` | `ALLOW` | kobling revokert | eierens tenant |
-| `idp_link_denied` | `DENY` | avvist opprettelse/revokering/liste (årsak i `reason`) | eierens tenant |
+| `idp_link_denied` | `DENY` | avvist opprettelse/revokering/liste (årsak i `reason`); også en forespørsel (også forhåndsvisning) med kontrolltegn i fritekstfeltene (`invalid_input`, nyttelasten har kun handlingen, aldri teksten) | eierens tenant |
 
 `subject_ref` er de første 32 heksadesimale tegnene av SHA-256 over `issuer`, linjeskift og `subject`: nok til å korrelere rader, ikke til å gjenfinne subject. Revisjonen inneholder aldri tokens, `code`, `code_verifier`, `state`, binding-cookie, svarkropper fra IdP-en, rå subject eller e-post. Personvern: tabellene og retensjonen står i `docs/security/PROCESSING_INVENTORY.md`; IdP-leverandørens region, databehandleravtale og retensjon er IKKE VERIFISERT og er en eierhandling (§11).
 
@@ -237,7 +237,7 @@ Avvisninger fra koblingsruten (`audit_events.type = 'idp_link_denied'`, `reason`
 
 | Kode | Betydning | Tiltak |
 |---|---|---|
-| `invalid_input` | person-id eller subject er ugyldig (tegn, lengde, blanke i begge ender) | rett inndataene |
+| `invalid_input` | person-id, utsteder, subject, link-id eller begrunnelse er ugyldig (tegn, lengde, blanke i begge ender, og kontrolltegn som NUL, tab og linjeskift). Ruten svarer 400 `malformed_request` med `reason: "invalid_characters"` for kontrolltegn (aldri 500, og teksten ekkoes aldri) | rett inndataene |
 | `step_up_required` | opprettelse krever en enhetssignert økt; revokering krever minst `active` | bruk en signert økt fra en eier-kanal |
 | `not_authorized` | aktøren er ikke den suverene eieren, eller autorisasjonen feilet (fail closed) | bruk eierens egen økt |
 | `subject_linked_to_other_person` | (issuer, subject) er allerede koblet til en annen person, også en revokert rad | en subject kan aldri koples om; undersøk hvorfor |
