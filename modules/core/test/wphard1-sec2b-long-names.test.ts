@@ -25,6 +25,9 @@ const LOST_ON_MAIN = [
   "totp_provisioning_shared_seed", "customer_data_encryption_pepper", "very_long_name_for_the_api_token", "password_reset_token_signing_secret", "DATABASE_ENCRYPTION_MASTER_KEY", "aaaaaaaaaaaaaaaaaaaaaaaakey"
 ];
 const SHORT = ["encryption_key", "master_key"];
+const NAME_A = LOST_ON_MAIN[0] as string; // database_encryption_master_key
+const NAME_B = LOST_ON_MAIN[1] as string; // cloudflare_zone_signing_key
+const NAME_C = LOST_ON_MAIN[2] as string; // django_session_cookie_signing_key
 
 describe("(1) alle 39 former fra delta-3-reviewen (13 navn x `: hex`, ` = base64`, ` hex`)", () => {
   for (const name of [...LOST_ON_MAIN, ...SHORT]) {
@@ -72,7 +75,7 @@ describe("(1) alle 39 former fra delta-3-reviewen (13 navn x `: hex`, ` = base64
 
   // ---- (review B, M2) deteksjonen er låst mot hver delregel: en mutant som fjerner én av dem må felle minst én av testene under ----
   it("(review B, M2) verdien i anførselstegn (`\"…\"`, `'…'`, ``` `…` ```): verdien redigeres, navnet og det avsluttende anførselstegnet står", () => {
-    const name = LOST_ON_MAIN[0];
+    const name = NAME_A;
     for (const q of ['"', "'", "`"]) {
       for (const value of [HEX64, B64]) {
         const text = `${name}: ${q}${value}${q}`;
@@ -86,7 +89,7 @@ describe("(1) alle 39 former fra delta-3-reviewen (13 navn x `: hex`, ` = base64
   });
 
   it("(review B, M2) base64 med utfylling (`=` og `==`) redigeres helt - ingen utfylling blir stående igjen", () => {
-    const name = LOST_ON_MAIN[1];
+    const name = NAME_B;
     for (const value of [`${B64}=`, `${B64.slice(0, 43)}==`]) {
       const out = scanForSecrets(`${name} = ${value}`).text;
       expect(out).not.toContain(value.slice(0, 40));
@@ -99,7 +102,7 @@ describe("(1) alle 39 former fra delta-3-reviewen (13 navn x `: hex`, ` = base64
     const mixed = HEX64.replace(/[a-f]/g, (c, i) => (i % 2 === 0 ? c.toUpperCase() : c));
     expect(/[0-9]/.test(upper) && /[A-F]/.test(upper) && /[0-9]/.test(mixed) && /[A-F]/.test(mixed) && /[a-f]/.test(mixed)).toBe(true);
     for (const value of [upper, mixed]) {
-      for (const name of [LOST_ON_MAIN[0], LOST_ON_MAIN[2]]) {
+      for (const name of [NAME_A, NAME_C]) {
         const out = scanForSecrets(`${name}: ${value}`).text;
         expect(out, `${name}: ${value}`).not.toContain(value);
         expect(out.startsWith(name)).toBe(true);
@@ -119,7 +122,7 @@ describe("(1) alle 39 former fra delta-3-reviewen (13 navn x `: hex`, ` = base64
   });
 
   it("(review B, M2) alle forbindelsene mellom navn og verdi: `:`, `=`, `=>`, `is`, `er`, blank (og med flere blanke)", () => {
-    const name = LOST_ON_MAIN[0];
+    const name = NAME_A;
     for (const sep of [": ", ":", "=", " = ", "=>", " => ", " is ", " er ", " ", "   ", ":\t"]) {
       for (const value of [HEX64, B64]) {
         const text = `${name}${sep}${value}`;
