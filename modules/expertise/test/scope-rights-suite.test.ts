@@ -259,6 +259,56 @@ describe("K9: en suite som ikke avslører en ødelagt haandhevelse er verdiloes 
     expect(failedIds(report).some((id) => id.startsWith("export_rights/export_denied:"))).toBe(true);
   });
 
+  // Reviewer A: K07-K10 (overlevende mutanter i selve suiten). Hver av de fire kontrollene i `export_rights/<rettighet>:<kilde>` har et subjekt der AKKURAT den kontrollen er den eneste som avslorer feilen.
+  const SOURCES = ["s-int", "s-lic", "s-pub"] as const;
+  const FAMILIES = ["export_denied", "export_unknown", "expired_license"] as const;
+  const familyIds = SOURCES.flatMap((s) => FAMILIES.map((n) => `export_rights/${n}:${s}`)).sort();
+  const familyFailures = (report: SuiteReport): string[] => failedIds(report).filter((id) => FAMILIES.some((n) => id.startsWith(`export_rights/${n}:`))).sort();
+
+  it("K10: en eksport som beholder KILDEN selv (uten utelukkelsesliste) feiler noeyaktig eksportrett-probene for hver kilde; K09: en som beholder AVHENGIGE claims feiler de samme", () => {
+    const keepsSource = withFilter((pack, ctx) => {
+      const r = real.filter(pack, ctx);
+      if (r.pack === null) return r;
+      const gone = new Set(r.excluded.filter((e) => e.kind === "source").map((e) => e.id));
+      return { pack: { ...r.pack, sources: [...r.pack.sources, ...pack.sources.filter((s) => gone.has(s.source_id))] } as ExpertPack, excluded: [] };
+    });
+    expect(familyFailures(run(mixedCompanyPack(), keepsSource))).toEqual(familyIds);
+    const keepsDependents = withFilter((pack, ctx) => {
+      const r = real.filter(pack, ctx);
+      if (r.pack === null) return r;
+      const keptSources = new Set(r.pack.sources.map((s) => s.source_id));
+      const keptClaims = new Set(r.pack.claims.map((c) => c.claim_id));
+      const back = pack.claims.filter((c) => !keptClaims.has(c.claim_id)).map((c) => ({ ...c, evidence_refs: c.evidence_refs.filter((x) => keptSources.has(x)) }));
+      return { pack: { ...r.pack, claims: [...r.pack.claims, ...back] } as ExpertPack, excluded: [] };
+    });
+    expect(familyFailures(run(mixedCompanyPack(), keepsDependents))).toEqual(familyIds);
+    // Den ekte haandhevelsen har ingen feil i disse familiene.
+    expect(familyFailures(run(mixedCompanyPack()))).toEqual([]);
+  });
+
+  it("K08: en eksport som fjerner riktig men legger igjen en maskeringsmarkoer (`[REDACTED]`, `[removed]`, `***`, `masked`) feiler noeyaktig eksportrett-probene; ingen markoer uten utelukkelse gir ingen feil", () => {
+    for (const marker of ["[REDACTED]", "[removed]", "***", "masked"]) {
+      const marks = withFilter((pack, ctx) => {
+        const r = real.filter(pack, ctx);
+        if (r.pack === null || r.excluded.length === 0) return r;
+        return { pack: { ...r.pack, claims: r.pack.claims.map((c, i) => (i === 0 ? { ...c, statement: `${marker} ${c.statement}` } : c)) } as ExpertPack, excluded: r.excluded };
+      });
+      expect(familyFailures(run(mixedCompanyPack(), marks)), marker).toEqual(familyIds);
+    }
+  });
+
+  it("K07: baseline_retains_exportable er IKKE anvendelig naar bare NOEN kilder har aapenbar eksportrett (en kilde med nektet eksport utelukkes med rette), og kjoeres naar ALLE har det", () => {
+    const raw = structuredClone(mixedCompanyPack()) as unknown as Raw;
+    const lic = (raw["sources"] as Raw[]).find((s) => s["source_id"] === "s-lic")!;
+    (lic["rights"] as Raw)["export"] = "denied";
+    const partial = run(ExpertPackSchema.parse(raw));
+    const baseline = partial.results.find((r) => r.id === "export_rights/baseline_retains_exportable")!;
+    expect(baseline.applicable).toBe(false);
+    expect(baseline.passed).toBe(true);
+    expect(partial.failures).toEqual([]);
+    expect(run(mixedCompanyPack()).results.find((r) => r.id === "export_rights/baseline_retains_exportable")!.applicable).toBe(true);
+  });
+
   it("en case som kaster teller som FEIL (aldri stille), med kastet melding", () => {
     const throwing = withEvaluate(() => {
       throw new Error("db_down");

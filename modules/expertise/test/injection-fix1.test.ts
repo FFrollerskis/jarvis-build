@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_COMPILE_FIELD_CHARS, compileDraftPack } from "../src/compile-gate.ts";
-import { VERBATIM_WINDOW_CHARS, findVerbatimSourceText, neutralizeText, quarantineRawText, scanForInjection, scanQuarantined, stripInvisible } from "../src/injection-port.ts";
+import { VERBATIM_WINDOW_CHARS, findVerbatimSourceText, foldForScan, neutralizeText, quarantineRawText, scanForInjection, scanQuarantined, stripInvisible } from "../src/injection-port.ts";
 import { ExpertPackSchema } from "../src/pack-schema.ts";
 import { parseExpertPack } from "../src/publication-gate.ts";
 import { NOW, clone, leafPaths, getAt, setAt, validPack, claim, minimalPack, publicSource, type Raw } from "./fixtures.ts";
@@ -368,6 +368,12 @@ describe("mutant-triage: tabellene over usynlige tegn, mellomrom og linjeskille 
     for (const code of spaceLike) {
       for (const mode of ["remove", "space"] as const) expect(stripInvisible(`a${cp(code)}b`, mode), `U+${code.toString(16)} ${mode}`).toEqual({ text: "a b", removed: 0 });
     }
+  });
+
+  it("I14: kombinerende tegn fjernes ogsaa naar de oppstaar av en kompatibilitetsdekomponering (halvbredde kana med lydmerke blir grunntegnet), foerst NFKC, saa NFD", () => {
+    expect(foldForScan(`${cp(0xff76)}${cp(0xff9e)}`)).toBe(cp(0x30ab));
+    expect(foldForScan(`${cp(0x1e9b)}`)).toBe("s");
+    expect(foldForScan(`e${cp(0x0301)}`)).toBe("e");
   });
 
   it("linjeskille (NEL, LS, PS) blir linjeskift, og CRLF/CR blir ett linjeskift", () => {

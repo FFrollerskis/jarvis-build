@@ -28,7 +28,7 @@ Branch `claude/wp-ex0ac-expertise-core`. `CORE_DEPENDENCY_DECISION_REQUIRED=fals
 | K16 Finansieringsvalidator (X27, T15, D-EX-10) | `PARTIAL` (ren validator; jobbstart og Authority Plane-kobling er EX3) | `funding.ts:130` (`evaluateJobFunding`), `:93` (`requireValidatedFunding`), `:102` (`assertFundingMatches`) | `funding`, `ex0c-fix1` |
 | K17 Avhengighetskontrakt (X02, D-EX-11) | `PARTIAL` (maskinlesbar kontrakt; ingen kobling til HF6-indeksen) | `dependency-contract.ts:131` (`evaluatePhaseGate`, iterativ) | `dependency-contract`, `ex0c-fix1` |
 
-Sum etter fiks-runde 1 (før runden: 24 testfiler og 735 tester): 31 testfiler, 936 tester (alle bestått), 23 filer i `src/` (5630 rader), 34 filer i `test/` (10871 rader, inkludert hjelpefilene `fixtures.ts`, `ast-helpers.ts` og `guard-lib.ts`). Antall tester per fil: `pnpm exec vitest run --maxWorkers=2 modules/expertise/test`.
+Sum etter fiks-runde 1 (før runden: 24 testfiler og 735 tester): 31 testfiler, 940 tester (alle bestått), 23 filer i `src/` (5630 rader), 34 filer i `test/` (10930 rader, inkludert hjelpefilene `fixtures.ts`, `ast-helpers.ts` og `guard-lib.ts`). Antall tester per fil: `pnpm exec vitest run --maxWorkers=2 modules/expertise/test`.
 
 ## 2. Flagg, miljø, migrasjoner og drift: ingen
 
@@ -68,7 +68,7 @@ Alle porter er rene funksjoner som tar `now` og ukjent input. Etter fiks-runde 1
 
 ```
 export HOME=/tmp/pg-home npm_config_manage_package_manager_versions=false PATH=/opt/node22/bin:$PATH NODE_OPTIONS=--max-old-space-size=2048
-pnpm exec vitest run --maxWorkers=2 modules/expertise/test     # 31 filer, 936 tester (ingen DB: kan kjøres som root)
+pnpm exec vitest run --maxWorkers=2 modules/expertise/test     # 31 filer, 940 tester (ingen DB: kan kjøres som root)
 pnpm exec tsc --noEmit -p modules/expertise
 pnpm exec eslint modules/expertise
 pnpm -r --workspace-concurrency=2 run typecheck && pnpm lint && pnpm check:containment
@@ -111,6 +111,7 @@ Første runde (før fiks-runden): 153 mutanter mot `src/`, 152 drept og 1 ekviva
 - Tallene (minst 5 holdouts, passrater, oppgavegulv, 180 dagers review, konfidensmultiplikatorer, impact-vekter, TTL-tak på ett år, `max_packs`-klamping, rekkefølgen på reservemodus) er foreslåtte standarder, ikke planfakta; kallere kan kun stramme dem inn. Tabell-mot-snapshot-avviket `unknown` + `source_changed` er bevisst konservativt.
 - `versionIdOf` kaster `CanonicalizationError` (ikke `ZodError`) for en pakke som ikke lar seg kanonisere. `PACK_HASH_DOMAIN` gjenbrukes for suite-digest, atskilt med et eget undermerke (`suite-definition`).
 - Lagskillet og de frosne tabellene beskytter mot feil og ved et uhell, ikke mot fiendtlig kode i samme prosess (se §4).
+- `findVerbatimSourceText` leser ikke tekst dypere enn 64 nivåer; `compileDraftPack` avviser slik struktur først (`structure_depth_exceeded`), så en direkte kaller av funksjonen må selv avvise dypere struktur. Tilsvarende er dybdegrensen i kompilerportens egen rensing et duplikat av forfatternøkkelskanningen (kan ikke nås).
 - Alt er kjørt mot fixturer. `NOT VERIFIED`: ekte data, ekte modeller, ekte registre, ytelse under last. Ingen NAS-trinn finnes for denne pakken.
 
 ## 9. Eierhandlinger
