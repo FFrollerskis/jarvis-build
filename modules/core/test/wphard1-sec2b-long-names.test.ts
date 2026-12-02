@@ -12,6 +12,8 @@ import { body } from "./support/secret-fixtures.ts";
  * Testen bevarer tre ting: (1) alle 39 reviewer-former er fanget (verdien redigert, navnet stående), (2) presisjonen (hasher under cache-/sjekksum-nøkler, UUID, ikke-tilfeldige og korte verdier, navn uten nøkkelord, ord i prosa)
  * og den ene gjenværende, pinnede grensen (>= 128 tegn foran nøkkelordet), og (3) skalering (CPU-tidsforhold t(2N)/t(N) < 2,5) for de adversarielle formene regelen kan ha åpnet. Ingen ferdige nøkkelformer står i kilden:
  * heksverdien utledes ved kjøring.
+ *
+ * Mutasjonsbevis (lead, 54 mutanter mot langnavn-regelen og skip-hjelperen, hver kjørt for seg): 52 drept av denne filen; de to som overlever er EKVIVALENTE (hex-alternativet `[0-9A-Fa-f]{32,}` er en delmengde av base64-alternativet, og `startsWithMarker` er død kode i regelen fordi verdiklassen ikke har `[`).
  */
 const HEX64 = createHash("sha256").update("wphard1-sec2b").digest("hex");
 const HEX40 = createHash("sha1").update("wphard1-sec2b").digest("hex");
@@ -67,6 +69,109 @@ describe("(1) alle 39 former fra delta-3-reviewen (13 navn x `: hex`, ` = base64
       expect(scanForSecrets(text).text, text).not.toContain(HEX64);
     }
   });
+
+  // ---- (review B, M2) deteksjonen er låst mot hver delregel: en mutant som fjerner én av dem må felle minst én av testene under ----
+  it("(review B, M2) verdien i anførselstegn (`\"…\"`, `'…'`, ``` `…` ```): verdien redigeres, navnet og det avsluttende anførselstegnet står", () => {
+    const name = LOST_ON_MAIN[0];
+    for (const q of ['"', "'", "`"]) {
+      for (const value of [HEX64, B64]) {
+        const text = `${name}: ${q}${value}${q}`;
+        const out = scanForSecrets(text).text;
+        expect(out, text).not.toContain(value);
+        expect(out.startsWith(`${name}: ${q}`), text).toBe(true);
+        expect(out.endsWith(q), text).toBe(true);
+        expect(out).toMatch(MARK);
+      }
+    }
+  });
+
+  it("(review B, M2) base64 med utfylling (`=` og `==`) redigeres helt - ingen utfylling blir stående igjen", () => {
+    const name = LOST_ON_MAIN[1];
+    for (const value of [`${B64}=`, `${B64.slice(0, 43)}==`]) {
+      const out = scanForSecrets(`${name} = ${value}`).text;
+      expect(out).not.toContain(value.slice(0, 40));
+      expect(out, value).toMatch(/\[REDACTED:[a-z_]+\]$/);
+    }
+  });
+
+  it("(review B, M2) STOR- og blandet-case hex (heksverdien er ikke bare små bokstaver)", () => {
+    const upper = HEX64.toUpperCase();
+    const mixed = HEX64.replace(/[a-f]/g, (c, i) => (i % 2 === 0 ? c.toUpperCase() : c));
+    expect(/[0-9]/.test(upper) && /[A-F]/.test(upper) && /[0-9]/.test(mixed) && /[A-F]/.test(mixed) && /[a-f]/.test(mixed)).toBe(true);
+    for (const value of [upper, mixed]) {
+      for (const name of [LOST_ON_MAIN[0], LOST_ON_MAIN[2]]) {
+        const out = scanForSecrets(`${name}: ${value}`).text;
+        expect(out, `${name}: ${value}`).not.toContain(value);
+        expect(out.startsWith(name)).toBe(true);
+      }
+    }
+  });
+
+  it("(review B, M2) navn med sifre (`sha256_…_key`, `v2_…_hmac`, `oauth2_…_seed`) fanges", () => {
+    for (const name of ["sha256_webhook_delivery_signing_key", "v2_application_session_cookie_hmac", "oauth2_client_credential_rotation_seed", "aes256_gcm_envelope_master_key"]) {
+      for (const sep of [": ", " = ", "="]) {
+        const text = `${name}${sep}${HEX64}`;
+        const out = scanForSecrets(text).text;
+        expect(out, text).not.toContain(HEX64);
+        expect(out.startsWith(name)).toBe(true);
+      }
+    }
+  });
+
+  it("(review B, M2) alle forbindelsene mellom navn og verdi: `:`, `=`, `=>`, `is`, `er`, blank (og med flere blanke)", () => {
+    const name = LOST_ON_MAIN[0];
+    for (const sep of [": ", ":", "=", " = ", "=>", " => ", " is ", " er ", " ", "   ", ":\t"]) {
+      for (const value of [HEX64, B64]) {
+        const text = `${name}${sep}${value}`;
+        const out = scanForSecrets(text).text;
+        expect(out, JSON.stringify(text)).not.toContain(value);
+        expect(out.startsWith(name), JSON.stringify(text)).toBe(true);
+      }
+    }
+  });
+
+  it("(review B, M2) hvert nøkkelord i langnavn-regelen fanges: secret, key, token, password, passwd, passord, credential, hmac, salt, pepper, signature, seed, nøkkel, nøkler, nøklene, hemmelighet", () => {
+    const names = [
+      "payment_service_provider_account_secret", "payment_service_provider_account_key", "payment_service_provider_account_token", "customer_portal_database_password",
+      "legacy_ldap_bind_service_passwd", "kundeportal_database_innlogging_passord", "payment_service_provider_account_credential", "webhook_payload_verification_hmac",
+      "application_server_side_salt", "customer_data_encryption_pepper", "payment_gateway_webhook_signature", "totp_provisioning_shared_seed",
+      "databasekryptering_hovedsignerings_nøkkel", "kundeportal_database_krypterings_nøkler", "kundeportal_database_krypterings_nøklene", "payment_service_provider_hemmelighet"
+    ];
+    expect(names).toHaveLength(16);
+    // tre skilletegn: `NAVN: verdi` fanges for flere av navnene også av `NAVN=verdi`-/nøkkelnavn-reglene (`named_secret`), så den blanke formen (`NAVN verdi`) er den som låser langnavn-regelens EGET nøkkelord
+    for (const name of names) {
+      for (const sep of [": ", " = ", " "]) {
+        for (const value of [HEX64, B64]) {
+          const text = `${name}${sep}${value}`;
+          const out = scanForSecrets(text).text;
+          expect(out, text).not.toContain(value);
+          expect(out.startsWith(name), text).toBe(true);
+        }
+      }
+    }
+  });
+
+  it("(review B, M2) alle suffiksene (`s`, `en`, `et`, `er`, `ene`): `…_keys`, `…_tokenen`, `…_secretet`, `…_hmacer`, `…_hemmelighetene`, `…_keyene`", () => {
+    for (const name of ["customer_data_encryption_keys", "application_session_signing_tokenen", "payment_service_provider_secretet", "webhook_payload_verification_hmacer", "payment_service_provider_hemmelighetene", "application_session_signing_keyene"]) {
+      for (const sep of [": ", " "]) {
+        const text = `${name}${sep}${HEX64}`;
+        const out = scanForSecrets(text).text;
+        expect(out, text).not.toContain(HEX64);
+        expect(out.startsWith(name), text).toBe(true);
+      }
+    }
+  });
+
+  it("(review B, L1) navn med `/` og `+` (vault-/kv-stier): `secret/data/prod/master_key: <hex>` og `kv/…/encryption/master_key = <base64>` fanges", () => {
+    for (const name of ["secret/data/prod/master_key", "kv/prod/platform/database/encryption/master_key", "team+prod/payment/signing/master_hmac"]) {
+      for (const [sep, value] of [[": ", HEX64], [" = ", B64]] as const) {
+        const text = `${name}${sep}${value}`;
+        const out = scanForSecrets(text).text;
+        expect(out, text).not.toContain(value);
+        expect(out.startsWith(name), text).toBe(true);
+      }
+    }
+  });
 });
 
 describe("(2) presisjon og den pinnede grensen", () => {
@@ -80,6 +185,26 @@ describe("(2) presisjon og den pinnede grensen", () => {
     // men en tilfeldig base64-verdi (ikke en sjekksum) under samme navn redigeres, og en hex under et ANNET langt nøkkelnavn også
     expect(scanForSecrets(`docker_build_layer_cache_key: ${B64}`).text).not.toContain(B64);
     expect(scanForSecrets(`customer_data_encryption_pepper: ${HEX64}`).text).not.toContain(HEX64);
+  });
+
+  it("(review B, L2) skip-regelen er forankret på navnets SLUTT og tåler forbindelse/anførselstegn: `…cache_key = \"<digest>\"`/`… is <digest>` hoppes over, men et navn som bare INNEHOLDER `cache-key` redigeres", () => {
+    for (const text of [
+      `docker_build_layer_cache_key = "${HEX64}"`, `docker_build_layer_cache_key = '${HEX64}'`, `docker_build_layer_cache_key is ${HEX64}`, `docker_build_layer_cache_key => ${HEX40}`, `docker_build_layer_cache_key:${HEX64}`
+    ]) expect(scanForSecrets(text).text, text).toBe(text);
+    // kun SHA-1-/SHA-256-lengdene (40/64) er sjekksummer/git-SHA: en hex av en annen lengde under samme navn er fortsatt en mulig nøkkel
+    for (const length of [32, 48, 63, 65, 96, 128]) {
+      const value = (HEX64 + HEX64).slice(0, length);
+      const text = `docker_build_layer_cache_key: ${value}`;
+      expect(scanForSecrets(text).text, text).not.toContain(value);
+    }
+    for (const name of ["cache-key-encryption-signing-key", "commit_key_rotation_master_signing_key", "digest-key-service-master-signing-key", "etag_key_derivation_service_master_hmac"]) {
+      for (const value of [HEX40, HEX64]) {
+        const text = `${name}: ${value}`;
+        const out = scanForSecrets(text).text;
+        expect(out, text).not.toContain(value);
+        expect(out.startsWith(name), text).toBe(true);
+      }
+    }
   });
 
   it("UUID, ikke-tilfeldig (bare små bokstaver), for kort verdi, og et langt navn uten nøkkelord er IKKE hemmeligheter", () => {
@@ -112,6 +237,19 @@ describe("(2) presisjon og den pinnede grensen", () => {
   it("DEN GJENVÆRENDE GRENSEN (pinnet): nøkkelordet bak 128 eller flere tegn av løperklassen fanges ikke av tekstmønsteret (127 gjør); et nøkkelord bak 24-127 tegn fanges", () => {
     for (const n of [24, 25, 60, 126, 127]) expect(scanForSecrets(`x ${"a".repeat(n)}key: ${HEX64} y`).text, `${n} tegn foran`).not.toContain(HEX64);
     for (const n of [128, 129, 200]) expect(scanForSecrets(`x ${"a".repeat(n)}key: ${HEX64} y`).text, `${n} tegn foran (kjent grense)`).toContain(HEX64);
+    // (review B, L3) ingen annen regel dekker disse: verken `NAVN=verdi` eller en JSON-nøkkel av samme lengde fanges (målt). Grensen er en dokumentert, pinnet rest - ikke «dekket av nøkkelnavn-klassifisereren».
+    expect(scanForSecrets(`${"a".repeat(130)}_key=${HEX64}`).text).toContain(HEX64);
+    expect(scanForSecrets(`{"${"a".repeat(130)}_key": "${HEX64}"}`).text).toContain(HEX64);
+  });
+
+  it("(review B, L8) verdien må avsluttes: tre `=` (`<b64>===`) og en hex-verdi etterfulgt av flere løpertegn er IKKE en blob (lik `secret_blob`), mens `==` redigeres helt", () => {
+    const name = LOST_ON_MAIN[0];
+    const three = `${name}: ${B64}===`;
+    expect(scanForSecrets(three).text).toBe(three);
+    const two = `${name}: ${B64.slice(0, 43)}==`;
+    expect(scanForSecrets(two).text).not.toContain(B64.slice(0, 40));
+    const tail = `${name}: ${HEX64}g`;
+    expect(scanForSecrets(tail).text).toBe(tail);
   });
 
   it("verdiens nedre grense er 32 tegn (hex og base64): 32 redigeres, 31 ikke; og en verdi LIMT på nøkkelordet (`…_key<verdi>`) er ett ord, ikke en nøkkel + verdi", () => {
