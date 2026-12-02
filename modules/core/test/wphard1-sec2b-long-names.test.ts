@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { redactForLog, redactLogText, scanForSecrets } from "../src/services/secret-scan.ts";
-import { doubling, isSuperLinear, repeatedTo } from "./support/scaling.ts";
+import { doubling, repeatedTo, scalingFinding } from "./support/scaling.ts";
 import { body } from "./support/secret-fixtures.ts";
 
 /**
@@ -289,6 +292,8 @@ describe("(3) skalering: ingen av formene langnavn-regelen kan ha åpnet er supe
     ["127 tegn + `token=`, gjentatt uten blank", (n) => repeatedTo(`${A127}token=`, n, "===")],
     ["N1-formen `key-`xN + `===` (secret_blob-lookbehind-vernet må holde)", (n) => repeatedTo("key-", n, "===")],
     ["N1-formen `key/`xN + `===`", (n) => repeatedTo("key/", n, "===")],
+    ["N1-formen `key+`xN + `===` (uten `+` i lookbehind-klassen er den kvadratisk: 16 KB tok 4,5 s i delta-reviewen)", (n) => repeatedTo("key+", n, "===")],
+    ["N1-formen `seed+`xN og `salt.`xN + `===`", (n) => repeatedTo("seed+salt.", n, "===")],
     ["én lang løper uten nøkkelord (snake_case, 1 MiB-form)", (n) => repeatedTo("segment_", n)],
     ["lange navn uten nøkkelord, adskilt av blank (mange løperstarter, hver med full baktracking)", (n) => repeatedTo(`${A127} `, n)],
     ["nøkkelord i hver løper rett etter 24 tegn, adskilt av blank", (n) => repeatedTo(`${A24}key `, n)],
@@ -297,9 +302,10 @@ describe("(3) skalering: ingen av formene langnavn-regelen kan ha åpnet er supe
   ];
   for (const [label, make] of SHAPES) {
     it(label, () => {
-      const d = doubling(scanForSecrets, make, 16_000, 5);
-      expect(isSuperLinear(d), `${label}: ${d.small.toFixed(1)} -> ${d.large.toFixed(1)} ms CPU (forhold ${d.ratio.toFixed(1)})`).toBe(false);
-    }, 60_000);
+      // `scalingFinding` måler på nytt (7 kjøringer) før et flagget tilfelle regnes som funn: en lastutløst enkeltutslag (GC/JIT på ca. 1 ms) er ikke et stabilt forhold over grensen (delta-review N3); en kvadratisk regel flagges i begge målinger.
+      const finding = scalingFinding(label, scanForSecrets, make, 32_000, 3);
+      expect(finding, finding ?? "").toBeNull();
+    }, 120_000);
   }
 
   it("konstanten: de verste formene koster høyst ca. 3 s pr MiB (CPU) - en grov avgrensning, ikke en veggklokkegrense", () => {
@@ -307,4 +313,21 @@ describe("(3) skalering: ingen av formene langnavn-regelen kan ha åpnet er supe
     // 256 KiB: lineær kostnad ved 3 s/MiB = 0,75 s; en sterk overskridelse (kvadratisk) ville gitt titalls sekunder
     expect(worst).toBeLessThan(4000);
   }, 180_000);
+});
+
+describe("(4) kildepinn: lookbehind-ene som holder N1/N12 lineære (delta-review N2)", () => {
+  const SRC = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "src", "services", "secret-scan.ts"), "utf8");
+  const ruleLines = SRC.split("\n").filter((l) => l.trimStart().startsWith("{ kind: \"secret_blob\", re: /"));
+
+  it("den korte regelen har lookbehind `(?<![A-Za-z0-9+/_-]{24})` og langnavn-regelen `(?<![A-Za-z0-9+/_.-])` som første ledd (fjernes `+` eller `/` blir `key+`xN og `key/`xN kvadratiske; tidsmåling alene låser det ikke deterministisk, og to av formene ligger bare i fuzzen)", () => {
+    expect(ruleLines).toHaveLength(2);
+    expect(ruleLines.filter((l) => l.includes("re: /(?<![A-Za-z0-9+/_-]{24})(?:secret|"))).toHaveLength(1);
+    expect(ruleLines.filter((l) => l.includes("re: /(?<![A-Za-z0-9+/_.-])([A-Za-z0-9+/_.-]{24,127}(?:secret|"))).toHaveLength(1);
+  });
+
+  it("begge reglene har avsluttende lookahead `(?![A-Za-z0-9+/_=-])` og gruppen ligger på verdien (1 for den korte, 2 for langnavn-regelen)", () => {
+    for (const line of ruleLines) expect(line).toContain("(?![A-Za-z0-9+/_=-])/gid");
+    expect(ruleLines.find((l) => l.includes("{24,127}"))).toContain("group: 2");
+    expect(ruleLines.find((l) => !l.includes("{24,127}"))).toContain("group: 1");
+  });
 });

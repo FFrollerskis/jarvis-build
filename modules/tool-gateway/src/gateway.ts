@@ -1417,8 +1417,9 @@ export class ToolGateway {
       // WP-F1: «utfall ukjent» = gateway-tidsavbrudd ELLER en transport som selv vet at leverandørkallet kan ha gått gjennom (`outcome_unknown:...`).
       // Review M1: OG en uavklart transportfeil på en ikke-idempotent klasse C/D-mutasjon (feilformen avgjøres av `isIndeterminateTransportError`; DNS/tilkobling nektet/TLS beviser at ingenting ble sendt og forblir `failed`).
       // WP-HARD1 fiks (review A, M1): en kastet verdi uten lesbar melding (streng, `null`, tall, objekt uten `message`, kastende getter/Proxy) kan ikke bevise «aldri sendt». På main avviste dette `execute()` og lot ledger-raden stå `reserved`
-      // (retry blokkert, mutasjonen aldri sendt to ganger); `failed` + retry-bar ville gjort GWERR til en dobbeltutførelse. For en ikke-idempotent klasse C/D-mutasjon er utfallet derfor UKJENT (`unverified`, blokkert retry, eier varslet);
+      // (retry blokkert, mutasjonen aldri sendt to ganger); `failed` + retry-bar ville gjort GWERR til en dobbeltutførelse. For en ikke-idempotent klasse C/D-mutasjon er utfallet derfor UKJENT (`unverified`, blokkert retry; klasse D-varselet får `unknown`, klasse C har ikke noe eget varsel, som for transport-ukjent på main);
       // en klassifiserer som selv kaster gir også «ukjent» (fail-closed). Idempotente definisjoner og klasse A/B er uendret (`failed`, `tool_failed:non_error_thrown`).
+      // Konservativt (delta-review I1): en vanlig `Error` hvis melding er bokstavelig `non_error_thrown` regnes også som «ikke-Error» her (samme kode, samme retning).
       const nonError = raw === NON_ERROR_THROWN;
       const transportUnknown = !isOutcomeUnknownMessage(raw) && mayDuplicateOnRetry(definition) && (nonError || settle(() => isIndeterminateTransportError(err), true));
       const message = transportUnknown

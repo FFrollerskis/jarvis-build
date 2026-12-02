@@ -38,6 +38,7 @@ const SHAPES: Array<[string, () => unknown]> = [
   ["objekt uten message", () => ({ code: "X" })],
   ["objekt der message er et tall", () => ({ message: 42 })],
   ["objekt der message er null", () => ({ message: null })],
+  ["objekt der message er en liste (valideringsfeil med message: string[])", () => ({ message: ["a", "b"] })],
   ["objekt med kastende message-getter", () => ({ get message(): string { throw new Error("getter"); } })],
   ["Proxy der alle feller kaster", () => new Proxy({}, { get() { throw new Error("trap"); }, has() { throw new Error("trap"); }, getPrototypeOf() { throw new Error("trap"); }, ownKeys() { throw new Error("trap"); } })],
   ["Object.create(null)", () => Object.create(null) as unknown],
@@ -45,6 +46,7 @@ const SHAPES: Array<[string, () => unknown]> = [
   ["funksjon", () => () => 1],
   ["Error med kastende message-getter", () => Object.defineProperty(new Error("x"), "message", { get(): string { throw new Error("getter"); } })],
   ["Error med message som ikke er en streng", () => Object.assign(new Error("x"), { message: 7 })],
+  ["Error med message som er en liste (en liste har .includes/.startsWith-lignende metoder og må aldri leses som tekst)", () => Object.assign(new Error("x"), { message: ["a"] })],
   ["Error med kastende cause-getter", () => Object.defineProperty(new Error("calendar_failed"), "cause", { get(): never { throw new Error("cause-getter"); } })]
 ];
 
