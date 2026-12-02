@@ -47,7 +47,8 @@ const CLIENT_SECRET_SHAPE = /^[^\s\u0000-\u001f\u007f]{1,512}$/;
 function transportAllowed(baseUrl: string): boolean {
   if (baseUrl.startsWith("https://")) return true;
   const host = baseUrl.replace(/^http:\/\//, "").replace(/:\d{1,5}$/, "");
-  return host === "localhost" || /^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(host) || /^[A-Za-z][A-Za-z0-9-]*$/.test(host);
+  // `localhost` er et enkelt-ords navn og dekkes av den siste regelen (en egen klausul ville vaert redundant).
+  return /^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(host) || /^[A-Za-z][A-Za-z0-9-]*$/.test(host);
 }
 /** Nøkkelnavn i et svar vi skal GJENGI (ikke bare slå opp): løsere enn registerets mønster, slik at en fremmed nøkkel i en registrert mappe vises som orphan i stedet for å bli skjult. */
 const LISTED_NAME = /^[A-Za-z0-9_.-]{1,200}$/;

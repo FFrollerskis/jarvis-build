@@ -449,6 +449,20 @@ describe("G: fiks-runde 1 (A-L8: kalenderfrist er synlig; B-M2: not_migrated er 
     const after = JSON.parse((await cli(["stale", "--json"])).out) as { findings: Array<{ platform_secret_id: string; kind: string }> };
     expect(after.findings.find((f) => f.platform_secret_id === id && f.kind === "migration_pending")).toBeUndefined();
   });
+
+  it("hjelpeteksten skiller toerrkjoering (register/update/retire/seed) fra de fem FAKTA-kommandoene (B-INFO); retire-toerrkjoeringen sier hva som gjelder for id og vault-referanse (B-L3)", async () => {
+    const help = await cli([]);
+    expect(help.code).toBe(2);
+    expect(help.err).toContain("register, update, retire og seed er tørrkjøring uten --confirm");
+    for (const command of ["mark-migrated", "mark-rotated", "confirm-legacy-removed", "require-rotation", "sync-rotation"]) expect(help.err, command).toContain(command);
+    expect(help.err).toContain("FAKTA");
+    expect(help.err).toContain("ingen kommando leser, skriver eller viser en hemmelighetsverdi");
+    const dry = await cli(["retire", "prod.langfuse-init-secret-key", "--reason", "no_longer_needed"]);
+    expect(dry.code, dry.err).toBe(0);
+    expect(dry.out).toContain("samme id gir entry_retired");
+    expect(dry.out).toContain("kan gjenbruke vault-referansen");
+    expect(dry.out).toContain("--confirm prod.langfuse-init-secret-key");
+  });
 });
 
 describe("F: INGEN verdi, ingen hemmelighet og ingen skrivekommando", () => {

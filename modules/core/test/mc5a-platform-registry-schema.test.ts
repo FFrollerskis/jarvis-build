@@ -550,6 +550,17 @@ describe("F: invarianter avviser ugyldige og farlige rader", () => {
     await rejects({ last_used_at: null, last_used_by_service: "migrate", vault_key: "F_CAP_LU2" }, /platform_secret_registry_last_used_pair_ck/, "cap-pair-2");
   });
 
+  it("lengdegrensene for de frie etikettene er NOYAKTIG 80 (display_name) og 160 (purpose) tegn; korte ord (ingen ordtak-treff) slik at det er lengden som avgjoer", async () => {
+    // "ab ab ab ...": korte ord, starter og slutter med en bokstav, NOYAKTIG n tegn.
+    const words = (n: number): string => "ab ".repeat(Math.ceil(n / 3)).slice(0, n).replace(/ $/, "b");
+    expect(words(80)).toHaveLength(80);
+    expect(words(160)).toHaveLength(160);
+    await rejects({ display_name: words(81), vault_key: "F_CAP_NAME81" }, /platform_secret_registry_display_name_ck/, "cap-name-81");
+    await insertRow(platformPool, row({ platform_secret_id: "prod.f-cap-name-80", vault_key: "F_CAP_NAME_80", vault_path: "/capname80", display_name: words(80) }));
+    await rejects({ purpose: words(161), vault_key: "F_CAP_PURP161" }, /platform_secret_registry_purpose_ck/, "cap-purp-161");
+    await insertRow(platformPool, row({ platform_secret_id: "prod.f-cap-purp-160", vault_key: "F_CAP_PURP_160", vault_path: "/cappurp160", purpose: words(160) }));
+  });
+
   it("etiketter og aktoer: verdi-lignende innhold avvises av monsteret (=, :, @, URL, lange ord) og aktoer maa vaere kind:id", async () => {
     for (const [i, label] of ["token=abc", "pw: hunter", "a@b.c", "https://x/y", "line\nbreak", "<b>x</b>", " leading", "trailing ", "x".repeat(81)].entries()) {
       await rejects({ display_name: label, vault_key: `F_NAME_${i}` }, /platform_secret_registry_display_name_ck/, `name-${i}`);
