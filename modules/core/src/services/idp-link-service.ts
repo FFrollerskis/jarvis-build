@@ -82,13 +82,13 @@ export function approvalRefOf(actor: Pick<IdentityContext, "session_id" | "devic
 }
 
 /**
- * B-L1: sant hvis teksten har et ASCII-kontrolltegn (U+0000..U+001F eller U+007F). Postgres kan ikke lagre NUL i tekst (22021), så en slik verdi ga tidligere 500 i stedet for en avvisning. En kodepunktsjekk i stedet for en
+ * B-L1 (+ delta-review D4): sant hvis teksten har et kontrolltegn: C0 (U+0000..U+001F), DEL og C1 (U+007F..U+009F), og linje-/avsnittsskilletegnene U+2028/U+2029. Postgres kan ikke lagre NUL i tekst (22021), så en slik verdi ga tidligere 500 i stedet for en avvisning. En kodepunktsjekk i stedet for en
  * regulær verdi (lint: no-control-regex).
  */
 export function hasControlChar(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) return true;
   }
   return false;
 }

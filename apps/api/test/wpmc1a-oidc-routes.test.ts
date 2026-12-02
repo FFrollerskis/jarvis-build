@@ -509,8 +509,8 @@ describe("POST /owner/identity-links: grant + eier + signert økt + typet bekref
     expect(await count("identity_provider_links")).toBe(links);
   });
 
-  it("B-L1: kontrolltegn (NUL, tab, linjeskift, ESC, DEL) i target_person, subject, link_id og reason gir 400 invalid_characters (aldri 500) for ALLE handlinger, med en revidert avvisning uten tekst, og ingenting skrives", async () => {
-    const CONTROL = [String.fromCodePoint(0), "\t", "\n", String.fromCodePoint(0x1b), String.fromCodePoint(0x7f)];
+  it("B-L1 (+ delta-review D2/D4): kontrolltegn (NUL, tab, linjeskift, U+001F, ESC, DEL, C1 U+0085/U+009F, U+2028/U+2029) i target_person, subject, link_id og reason gir 400 invalid_characters (aldri 500) for ALLE handlinger, med en revidert avvisning uten tekst, og ingenting skrives", async () => {
+    const CONTROL = [0x00, 0x09, 0x0a, 0x1b, 0x1f, 0x7f, 0x85, 0x9f, 0x2028, 0x2029].map((cp) => String.fromCodePoint(cp));
     const cases: ReadonlyArray<[string, string, string]> = [
       ["preview", "target_person", "preview"], ["preview", "subject", "preview"], ["link", "target_person", "create"], ["link", "subject", "create"],
       ["revoke", "link_id", "revoke"], ["revoke", "reason", "revoke"], ["list", "target_person", "list"]

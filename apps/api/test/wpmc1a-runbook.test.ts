@@ -434,13 +434,13 @@ describe("J: ærlige påstander og dokumenterte begrensninger (fiks-runde 1: B-L
     expect(sec12).toContain("ingenting i Jarvis er slettet");
   });
 
-  it("(b) runbooken forhåndsklarerer ikke leverandørvalget: D-64-porten (CLAUDE.md regel 12) kjøres PÅ NYTT ved produktvalg, og en kjerneavhengighet skal meldes til Tobias FØR noe velges", () => {
+  it("(b) runbooken forhåndsklarerer ikke leverandørvalget: D-64-porten (CLAUDE.md regel 12) kjøres PÅ NYTT ved produktvalg, og en kjerneavhengighet skal meldes til eieren FØR noe velges", () => {
     expect(RUNBOOK).not.toContain("ikke en kjerneavhengighet (`CORE_DEPENDENCY_DECISION_REQUIRED=false`)");
     expect(sec1).toContain("`CORE_DEPENDENCY_DECISION_REQUIRED=false` for DENNE pakken");
     expect(sec1).toContain("D-64-porten kjøres PÅ NYTT når eieren velger et konkret produkt");
     expect(sec12).toContain("Dette forhåndsklarerer IKKE noe leverandørvalg");
     expect(sec12).toContain("kjøres PÅ NYTT når eieren velger et konkret produkt");
-    expect(sec12).toContain("`CORE_DEPENDENCY_DECISION_REQUIRED=true` meldes til Tobias FØR noe velges");
+    expect(sec12).toContain("`CORE_DEPENDENCY_DECISION_REQUIRED=true` meldes til eieren FØR noe velges");
   });
 
   it("(d) «(issuer, subject) kan aldri koples om» gjelder bare så lenge koblingsraden finnes (ON DELETE CASCADE fjerner tombstonen): sagt i runbook, tabellen over avvisninger og tjenestens kildekommentar", () => {
