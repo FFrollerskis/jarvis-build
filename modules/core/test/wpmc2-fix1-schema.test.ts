@@ -167,6 +167,9 @@ describe("B: org_lifecycle_events BEFORE INSERT - runtime-rollen kan ikke forfal
     // org i suspended med hendelseskjede active -> suspended: en runtime-hendelse fra ET ANNET utgangspunkt avvises også
     await transition(t, "active", "suspended");
     expect(await errorOf(insertEvent(t.tenant, t.person, "offboarding", "suspended")), "feil fra-tilstand").toMatchObject({ code: "23514" });
+    // en DUPLIKAT av en tidligere overgang (tilstanden er allerede suspended; fra-tilstanden finnes i historikken, men er ikke SISTE hendelses til-tilstand) avvises også
+    expect(await errorOf(insertEvent(t.tenant, t.person, "active", "suspended")), "duplikat av active>suspended").toMatchObject({ code: "23514", message: expect.stringMatching(/org_event_chain_broken/) });
+    expect((await admin.query("SELECT count(*)::int AS n FROM org_lifecycle_events WHERE tenant_id = $1", [t.tenant])).rows[0]).toEqual({ n: 2 });
   });
 
   it("en hendelse for en tenant UTEN profil avvises", async () => {
