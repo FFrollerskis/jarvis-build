@@ -152,9 +152,11 @@ describe("A-D6 H06/H07: en relativ import som lander UTENFOR pakkens kilde felle
     ["en mappe opp fra src (pakkens egen test/ eller rot)", 'import { x } from "../package.json";\nexport const y = x;'],
     ["relativ sti gjennom pakkens egen node_modules", 'import { x } from "./../node_modules/zod/index.js";\nexport const y = x;'],
     ["node_modules inni src", 'import { x } from "./node_modules/zod/index.js";\nexport const y = x;'],
+    ["node_modules som siste ledd (mappeimport)", 'import { x } from "./node_modules";\nexport const y = x;'],
     ["export * ut av pakken", 'export * from "../../policy/src/index.ts";'],
     ["omveier som lander utenfor: ./a/../../x.ts", 'import { x } from "./a/../../x.ts";\nexport const y = x;'],
-    ["side-effect-import", 'import "../../tool-gateway/src/index.ts";']
+    ["side-effect-import", 'import "../../tool-gateway/src/index.ts";'],
+    ["soesken-mappe med felles prefiks (src-other ligger utenfor src, men starter likt)", 'import { x } from "../src-other/x.ts";\nexport const y = x;']
   ])("%s felles", (_name, code) => {
     expect(importsAt(code), code).not.toEqual([]);
   });
@@ -163,6 +165,7 @@ describe("A-D6 H06/H07: en relativ import som lander UTENFOR pakkens kilde felle
     ["undermappe", 'import { a } from "./sub/b.ts";\nexport const x = a;'],
     ["omvei som lander i src", 'import { a } from "./sub/../b.ts";\nexport const x = a;'],
     ["opp og ned igjen til src", 'import { a } from "../src/b.ts";\nexport const x = a;'],
+    ["opp og ned til src-mappen selv (roten er innenfor roten)", 'import { a } from "../src";\nexport const x = a;'],
     ["lukket ekstern liste", 'import { z } from "zod";\nexport const x = z;'],
     ["type-only relativ", 'import type { T } from "./b.ts";\nexport type X = T;']
   ])("%s felles IKKE", (_name, code) => {

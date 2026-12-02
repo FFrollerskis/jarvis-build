@@ -76,6 +76,20 @@ describe("A-D3: containsPackContent har en arbeidsgrense (fail-closed) mot uende
     expect(inVm<boolean>("containsPackContent(a)", { containsPackContent, a: endlessArray })).toBe(true);
   });
 
+  it("budsjettet teller HVER verdi: en Set over budsjettet, og et Map teller baade noekkel og verdi (600 000 par er over, 400 000 par er under)", () => {
+    expect(containsPackContent(new Set(Array.from({ length: 1_100_000 }, (_, i) => i)))).toBe(true);
+    const pairs = (n: number): Array<[number, number]> => Array.from({ length: n }, (_, i) => [i, i]);
+    expect(containsPackContent(new Map(pairs(600_000)))).toBe(true);
+    expect(containsPackContent(new Map(pairs(400_000)))).toBe(false);
+  });
+
+  it("grensen er noeyaktig: roten teller som ett, og verdien fra tolket JSON teller (999 998 tall + en JSON-streng er ett over, 999 997 er noeyaktig paa grensen)", () => {
+    const zeros = (n: number): unknown[] => new Array<unknown>(n).fill(0);
+    // Roten (1) + n tall + selve strengen (1) + den tolkede strengen (1) = n + 3 verdier; budsjettet er 1 000 000.
+    expect(containsPackContent([...zeros(999_998), '"x"'])).toBe(true);
+    expect(containsPackContent([...zeros(999_997), '"x"'])).toBe(false);
+  });
+
   it("JSON-tekst som pakker ut til en uendelig-nok (over budsjett) struktur teller ogsaa (budsjettet gjelder verdier fra tolket JSON)", () => {
     const wide = JSON.stringify(Array.from({ length: 600_000 }, (_, i) => i));
     expect(containsPackContent(wide)).toBe(false);

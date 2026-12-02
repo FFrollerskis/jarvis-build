@@ -1364,6 +1364,16 @@ describe("F-B5 (fiks-runde 2): fortynning - nye oppgaver kan ikke dra andelen ov
     }
   });
 
+  it("en score noeyaktig LIK terskelen teller som bestaatt ogsaa i andelen paa de forrige oppgavene (>=, som for hele suiten)", () => {
+    const p = scenario("low", added(90), 0, false);
+    p.results[COV] = (passing) => ({ ...passing, results: (passing["results"] as Raw[]).map((x) => ({ ...x, score: /^h-\d$/.test(x["task_id"] as string) ? 0.9 : 1 })) });
+    const d = run(p);
+    expect(d.violations).toEqual([]);
+    // Like under terskelen (0,8999) feiler alle ti forrige oppgaver: andel 0.
+    p.results[COV] = (passing) => ({ ...passing, results: (passing["results"] as Raw[]).map((x) => ({ ...x, score: /^h-\d$/.test(x["task_id"] as string) ? 0.8999 : 1 })) });
+    expect(detailOf(run(p), "suite_weakened_without_review")).toBe("diluted:previous_pass_rate:0.0000<0.9");
+  });
+
   it("tillegg PAA forrige laveste terskel, og tillegg under den: begge faar fortynningen (sistnevnte ogsaa easier_task_added, sortert)", () => {
     const equal = run(scenario("medium", added(5, 0.9), 4, false));
     expect(detailOf(equal, "suite_weakened_without_review")).toBe("diluted:previous_pass_rate:0.6000<0.9");
