@@ -119,11 +119,13 @@ export const secretScanPayloadGuard: PayloadGuard = {
 };
 
 /**
- * Alt vakten skal se: ID-lignende felt (dedupe_key, aktør, ref-ID) og hele nyttelasten (nøkler og verdier). Sporings-ID-ene (heksadesimale) og tidsstemplene er bevisst IKKE med: tilfeldige heksadesimale tegn gir falske kortnummer-treff,
- * og de er ikke fritekst. Nøkkelnavnene her (`ids`, `payload`) er ikke hemmelighetsord, så de utløser ikke nøkkelnavn-regelen selv.
+ * Alt vakten skal se: ALLE ID-lignende felt som kan bære fritekst (dedupe_key, aktør, oppgave, økt, ref-ID) og hele nyttelasten (nøkler og verdier). Sporings-ID-ene (heksadesimale), tidsstemplene og de formbundne feltene (type, versjon,
+ * kilde, tenant, rom, tillit) er bevisst IKKE med: tilfeldige heksadesimale tegn gir falske kortnummer-treff, og de andre kan ikke bære et token (regulært uttrykk/enum/registrert). `task_id` og `session_id` HAR alfabetet `[A-Za-z0-9._:-]` og kan
+ * dermed bære et token som ellers ville blitt lagret i den append-only tabellen (fiks-runde 1, L1). Nøkkelnavnene her (`ids`, `payload`) er ikke hemmelighetsord, så de utløser ikke nøkkelnavn-regelen selv.
  */
 function guardSubject(e: EventEnvelopeV2): Record<string, unknown> {
-  return { ids: [e.dedupe_key, e.actor_ref, ...(e.payload_ref !== undefined ? [e.payload_ref.id] : [])], ...(e.payload !== undefined ? { payload: e.payload } : {}) };
+  const ids = [e.dedupe_key, e.actor_ref, ...(e.task_id !== undefined ? [e.task_id] : []), ...(e.session_id !== undefined ? [e.session_id] : []), ...(e.payload_ref !== undefined ? [e.payload_ref.id] : [])];
+  return { ids, ...(e.payload !== undefined ? { payload: e.payload } : {}) };
 }
 
 const SAFE_KIND = /^[a-z][a-z0-9_]{0,39}$/;
@@ -177,10 +179,44 @@ interface AuditNote {
   payload: Record<string, unknown>;
 }
 
-function auditParts(envelope: EventEnvelopeV2, note: AuditNote): { subject: { tenant_id: string; person_id: string; session_id?: string }; entry: Parameters<typeof writeAudit>[2] } {
+/** ID-ene som kopieres inn i audit-kolonnene `person_id`, `session_id` og `task_id` (`writeAudit` skanner kun `reason` og nyttelasten, ikke disse kolonnene). */
+interface AuditIds {
+  person_id: string;
+  session_id?: string;
+  task_id?: string;
+}
+
+/** Hendelsens egne ID-er, for revisjon av en hendelse vakten HAR godkjent (konflikter). */
+const trustedAuditIds = (e: EventEnvelopeV2): AuditIds => ({
+  person_id: personOf(e.actor_ref),
+  ...(e.session_id !== undefined ? { session_id: e.session_id } : {}),
+  ...(e.task_id !== undefined ? { task_id: e.task_id } : {})
+});
+
+/**
+ * En AVVIST hendelse er mistenkt: ID-ene i den kopieres kun til audit-kolonnene når hver av dem for seg består vakten (den som ble brukt i kallet OG standardskanneren). Ellers ville revisjonen av en avvisning selv lagre det som ble avvist
+ * (fiks-runde 1, L1: et token i `task_id`/`session_id`/aktør-ID ble ekkoet til `audit_events`). En ID som ikke består (eller en vakt som kaster) utelates; personen faller da tilbake til `system`. Beregnes synkront, FØR første await.
+ */
+function rejectionAuditIds(e: EventEnvelopeV2, guard: PayloadGuard): AuditIds {
+  const clean = (value: string): boolean => {
+    try {
+      return guard.check({ ids: [value] }).ok && secretScanPayloadGuard.check({ ids: [value] }).ok;
+    } catch {
+      return false;
+    }
+  };
+  const ids = trustedAuditIds(e);
   return {
-    subject: { tenant_id: envelope.tenant_id, person_id: personOf(envelope.actor_ref), ...(envelope.session_id !== undefined ? { session_id: envelope.session_id } : {}) },
-    entry: { type: note.type, decision: "DENY", reason: note.reason, payload: note.payload, ...(envelope.task_id !== undefined ? { task_id: envelope.task_id } : {}), trace_id: envelope.trace_id }
+    person_id: ids.person_id === "system" || clean(ids.person_id) ? ids.person_id : "system",
+    ...(ids.session_id !== undefined && clean(ids.session_id) ? { session_id: ids.session_id } : {}),
+    ...(ids.task_id !== undefined && clean(ids.task_id) ? { task_id: ids.task_id } : {})
+  };
+}
+
+function auditParts(envelope: EventEnvelopeV2, note: AuditNote, ids: AuditIds): { subject: { tenant_id: string; person_id: string; session_id?: string }; entry: Parameters<typeof writeAudit>[2] } {
+  return {
+    subject: { tenant_id: envelope.tenant_id, person_id: ids.person_id, ...(ids.session_id !== undefined ? { session_id: ids.session_id } : {}) },
+    entry: { type: note.type, decision: "DENY", reason: note.reason, payload: note.payload, ...(ids.task_id !== undefined ? { task_id: ids.task_id } : {}), trace_id: envelope.trace_id }
   };
 }
 
@@ -188,10 +224,10 @@ function auditParts(envelope: EventEnvelopeV2, note: AuditNote): { subject: { te
  * Revisjon på en KLIENT som aldri kan velte eller forgifte kallerens transaksjon: bak et savepoint, og kun når tenant-konteksten faktisk er den hendelsen gjelder (ellers ville RLS avvist raden). Feil svelges: hendelsen er allerede
  * avvist/konfliktmerket, og den virkelige feilen skal ikke maskeres. Brukes kun på de sjeldne avvisnings- og konfliktbanene (et savepoint som skriver er en subtransaksjon).
  */
-async function auditOnClient(client: pg.ClientBase, envelope: EventEnvelopeV2, note: AuditNote): Promise<void> {
+async function auditOnClient(client: pg.ClientBase, envelope: EventEnvelopeV2, note: AuditNote, ids: AuditIds): Promise<void> {
   try {
     if ((await currentTenant(client)) !== envelope.tenant_id) return;
-    const { subject, entry } = auditParts(envelope, note);
+    const { subject, entry } = auditParts(envelope, note, ids);
     await client.query("SAVEPOINT dx1_outbox_audit");
     try {
       await writeAudit(auditClient(client), subject, entry);
@@ -205,13 +241,22 @@ async function auditOnClient(client: pg.ClientBase, envelope: EventEnvelopeV2, n
 }
 
 /** Revisjon av en avvisning FØR noen transaksjon er åpnet: pool = egen, kort tenant-transaksjon (committer selv om kalleren aldri skriver); klient = kallerens transaksjon (savepoint). */
-async function auditRejected(target: OutboxTarget, envelope: EventEnvelopeV2, note: AuditNote): Promise<void> {
-  if (!isPool(target)) return auditOnClient(target, envelope, note);
+async function auditRejected(target: OutboxTarget, envelope: EventEnvelopeV2, note: AuditNote, ids: AuditIds): Promise<void> {
+  if (!isPool(target)) return auditOnClient(target, envelope, note, ids);
   try {
-    const { subject, entry } = auditParts(envelope, note);
+    const { subject, entry } = auditParts(envelope, note, ids);
     await withTenantTransaction(target, envelope.tenant_id, (client) => writeAudit(client, subject, entry));
   } catch {
     // beste innsats (se over)
+  }
+}
+
+/** En uavhengig kopi av den validerte konvolutten (`structuredClone`). Det som ikke lar seg klone (en Proxy, en funksjon som har sluppet forbi) er ingen gyldig nyttelast: `envelope_invalid`, aldri et rått `DataCloneError`. */
+function detach(envelope: EventEnvelopeV2): EventEnvelopeV2 {
+  try {
+    return structuredClone(envelope);
+  } catch {
+    throw new EventOutboxError("envelope_invalid", [{ path: "payload", code: "payload_not_cloneable" }]);
   }
 }
 
@@ -221,16 +266,70 @@ function completeDraft(input: unknown, now: () => Date): unknown {
   return { ...o, envelope_version: o["envelope_version"] ?? 2, observed_at: o["observed_at"] ?? now().toISOString() };
 }
 
+/** SQLSTATE har fem tegn (store bokstaver og tall): en feilkode bærer aldri annen tekst inn i en melding. */
+const SQLSTATE_FORMAT = /^[0-9A-Z]{5}$/;
+/** Navn på en indeks/begrensning (identifikatorer, ikke data): gjengis i en feil kun hvis de har dette strenge formatet. */
+const SAFE_DB_NAME = /^[a-z][a-z0-9_]{0,62}$/;
+/** Primærnøkkelen på `events` (event_id): et brudd her betyr at event_id er opptatt. */
+const EVENTS_PKEY = "events_pkey";
+const INSERT_SAVEPOINT = "dx1_outbox_insert";
+
+type InsertFailure = { kind: "event_id_taken" } | { kind: "throw"; error: unknown };
+
+/**
+ * Hva en databasefeil på INSERT betyr (fiks-runde 1: MEDIUM-2 og L3). `events_pkey` = event_id er opptatt: en forventet konflikt, et RESULTAT. Alle andre unikhetsbrudd (`events_seq_key`: identitetssekvensen ligger bak dataene, f.eks. etter en
+ * restore uten setval) og SQLSTATE-klasse 22 (data exception: 22008 dato utenfor området, 22P05 uoversettelig tegn, 22P02 ugyldig tekstform ...: en VERDI kontrakten burde avvist) KASTES som den stabile DX0-koden `db_constraint_violation`, med
+ * SQLSTATE eller begrensningsnavn som token, aldri som en rå databasefeil og aldri som en konflikt. Alt annet (tilkobling, serialisering, tidsavbrudd ...) kastes URØRT: kalleren trenger den opprinnelige feilen for å prøve på nytt.
+ */
+function classifyInsertFailure(err: unknown): InsertFailure {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  const constraint = (err as { constraint?: unknown } | null | undefined)?.constraint;
+  if (code === "42501") return { kind: "throw", error: new EventOutboxError("rls_denied") };
+  if (code === "23514") return { kind: "throw", error: new EventOutboxError("db_constraint_violation") };
+  if (code === "23505") {
+    if (constraint === EVENTS_PKEY) return { kind: "event_id_taken" };
+    const name = typeof constraint === "string" && SAFE_DB_NAME.test(constraint) ? constraint : "unknown";
+    return { kind: "throw", error: new EventOutboxError("db_constraint_violation", [{ path: "db", code: `unique:${name}` }]) };
+  }
+  if (typeof code === "string" && SQLSTATE_FORMAT.test(code) && code.startsWith("22")) return { kind: "throw", error: new EventOutboxError("db_constraint_violation", [{ path: "db", code: `pg_${code}` }]) };
+  return { kind: "throw", error: err };
+}
+
+/**
+ * Åpner et savepoint rundt INSERT-en, så en databasefeil aldri avbryter KALLERENS transaksjon: feilen rulles tilbake til savepointet FØR den tolkes (se `classifyInsertFailure`), og kalleren kan fortsette i samme transaksjon. En klient UTEN åpen
+ * transaksjon (autocommit) kan ikke ha savepoint (25P01) og trenger det ikke: hver setning er sin egen transaksjon. Kostnad: én subtransaksjons-xid pr skriving; en transaksjon med mer enn 64 skrivinger flyter over subxid-bufferen i andres
+ * øyeblikksbilder (tregere oppslag så lenge den er åpen, aldri feil resultat).
+ */
+async function openInsertSavepoint(client: pg.ClientBase): Promise<boolean> {
+  try {
+    await client.query(`SAVEPOINT ${INSERT_SAVEPOINT}`);
+    return true;
+  } catch (err) {
+    if ((err as { code?: string }).code === "25P01") return false;
+    throw err;
+  }
+}
+
+/** `event_id` er opptatt (egen tenant, eller en annen tenants rad som RLS skjuler: et kjent eksistensorakel, I5): et RESULTAT, revidert i den skrivende tenanten. */
+async function resolveEventIdTaken(client: pg.ClientBase, envelope: EventEnvelopeV2): Promise<AppendEventResult> {
+  const holder = (await client.query("SELECT event_id::text AS event_id FROM events WHERE event_id = $1", [envelope.event_id])).rows[0] as { event_id: string } | undefined;
+  const result: AppendEventResult = { status: "conflict", event_id: holder?.event_id ?? envelope.event_id, reason: "event_id_taken", error_code: "DB_DATA.DUPLICATE_DATA" };
+  await auditOnClient(client, envelope, { type: "event.dedupe_conflict", reason: "event_id_taken", payload: { event_type: envelope.event_type, dedupe_key: envelope.dedupe_key, existing_event_id: result.event_id } }, trustedAuditIds(envelope));
+  return result;
+}
+
 async function insertAndResolve(client: pg.ClientBase, envelope: EventEnvelopeV2, digest: string): Promise<AppendEventResult> {
   const personId = envelope.actor_ref.startsWith("user:") ? envelope.actor_ref.slice("user:".length) : null;
+  const guarded = await openInsertSavepoint(client);
   let inserted: pg.QueryResult;
   try {
+    // `ON CONFLICT` har KUN den naturlige nøkkelen (tenant, idempotency_key) som mål: et DO NOTHING uten mål sluker også `events_seq_key`/`events_pkey`-brudd og ga en falsk `event_id_taken` uten at noe ble lagret (L3).
     inserted = await client.query(
       `INSERT INTO events
          (event_id, idempotency_key, tenant_id, person_id, session_id, task_id, source, type, trust_level, payload, occurred_at,
           envelope_version, trace_id, span_id, parent_span_id, observed_at, payload_schema_version, actor_ref, payload_ref, causal_parent_event_id, memory_space_id, component_id, content_digest)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, 2, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20, $21, $22)
-       ON CONFLICT DO NOTHING
+       ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
        RETURNING event_id::text AS event_id, seq::text AS seq, tx_id::text AS tx_id`,
       [
         envelope.event_id,
@@ -258,27 +357,25 @@ async function insertAndResolve(client: pg.ClientBase, envelope: EventEnvelopeV2
       ]
     );
   } catch (err) {
-    const code = (err as { code?: string }).code;
-    if (code === "42501") throw new EventOutboxError("rls_denied");
-    if (code === "23514") throw new EventOutboxError("db_constraint_violation");
-    throw err;
+    // Tilbake til savepointet FØR feilen tolkes. Kan det ikke rulles tilbake (tilkoblingen er død), er den opprinnelige feilen det som teller.
+    if (guarded && !(await client.query(`ROLLBACK TO SAVEPOINT ${INSERT_SAVEPOINT}`).then(() => true, () => false))) throw err;
+    const failure = classifyInsertFailure(err);
+    if (failure.kind === "throw") throw failure.error;
+    return resolveEventIdTaken(client, envelope);
   }
+  if (guarded) await client.query(`RELEASE SAVEPOINT ${INSERT_SAVEPOINT}`);
   const fresh = inserted.rows[0] as { event_id: string; seq: string; tx_id: string } | undefined;
   if (fresh !== undefined) return { status: "inserted", event_id: fresh.event_id, seq: fresh.seq, tx_id: fresh.tx_id, content_digest: digest };
 
-  // Ingen rad satt inn: enten finnes (tenant, nøkkel) fra før, eller event_id er opptatt. Begge er forventede utfall, ikke feil: avgjør uten å avbryte kallerens transaksjon.
+  // Ingen rad satt inn: ON CONFLICT har kun (tenant, nøkkel) som mål, så den finnes fra før. Et forventet utfall, ikke en feil: avgjør uten å avbryte kallerens transaksjon.
   const existing = (
     await client.query("SELECT event_id::text AS event_id, envelope_version, content_digest FROM events WHERE tenant_id = $1 AND idempotency_key = $2", [envelope.tenant_id, envelope.dedupe_key])
   ).rows[0] as { event_id: string; envelope_version: number | null; content_digest: string | null } | undefined;
-  if (existing === undefined) {
-    const holder = (await client.query("SELECT event_id::text AS event_id FROM events WHERE event_id = $1", [envelope.event_id])).rows[0] as { event_id: string } | undefined;
-    const result: AppendEventResult = { status: "conflict", event_id: holder?.event_id ?? envelope.event_id, reason: "event_id_taken", error_code: "DB_DATA.DUPLICATE_DATA" };
-    await auditOnClient(client, envelope, { type: "event.dedupe_conflict", reason: "event_id_taken", payload: { event_type: envelope.event_type, dedupe_key: envelope.dedupe_key, existing_event_id: result.event_id } });
-    return result;
-  }
+  // Uforklart: ingen rad satt inn og ingen rad å peke på. Aldri gjett (en falsk `conflict` var feilen i L3).
+  if (existing === undefined) throw new EventOutboxError("db_constraint_violation", [{ path: "db", code: "insert_not_applied" }]);
   if (existing.envelope_version === 2 && existing.content_digest === digest) return { status: "duplicate", event_id: existing.event_id, content_digest: digest };
   const reason: AppendConflictReason = existing.envelope_version === 2 ? "content_differs" : "existing_row_is_v1";
-  await auditOnClient(client, envelope, { type: "event.dedupe_conflict", reason, payload: { event_type: envelope.event_type, dedupe_key: envelope.dedupe_key, existing_event_id: existing.event_id } });
+  await auditOnClient(client, envelope, { type: "event.dedupe_conflict", reason, payload: { event_type: envelope.event_type, dedupe_key: envelope.dedupe_key, existing_event_id: existing.event_id } }, trustedAuditIds(envelope));
   return { status: "conflict", event_id: existing.event_id, reason, error_code: "DB_DATA.DUPLICATE_DATA" };
 }
 
@@ -292,7 +389,8 @@ export async function appendEventV2(target: OutboxTarget, input: unknown, option
   const now = options.now ?? ((): Date => new Date());
   const parsed = parseEventEnvelopeV2(completeDraft(input, now), registry);
   if (!parsed.ok) throw new EventOutboxError("envelope_invalid", parsed.issues);
-  const envelope = parsed.envelope;
+  // Fra nå av leser vakt, digest og INSERT KOPIEN: legacy-/external-nyttelasten er validert, men ikke kopiert av skjemaet, så kallerens egen referanse kunne endres mellom vakt/digest (før første await) og INSERT (etter) (L2).
+  const envelope = detach(parsed.envelope);
 
   let verdict: PayloadGuardVerdict | null = null;
   try {
@@ -301,12 +399,17 @@ export async function appendEventV2(target: OutboxTarget, input: unknown, option
     verdict = null;
   }
   if (verdict === null) {
-    await auditRejected(target, envelope, { type: "event.append_rejected", reason: "payload_guard_failed", payload: { event_type: envelope.event_type } });
+    await auditRejected(target, envelope, { type: "event.append_rejected", reason: "payload_guard_failed", payload: { event_type: envelope.event_type } }, rejectionAuditIds(envelope, guard));
     throw new EventOutboxError("payload_guard_failed");
   }
   if (!verdict.ok) {
     const issues = kindIssues(verdict.kinds);
-    await auditRejected(target, envelope, { type: "event.append_rejected", reason: "payload_secret_detected", payload: { event_type: envelope.event_type, kinds: issues.map((i) => i.code.slice("secret:".length)) } });
+    await auditRejected(
+      target,
+      envelope,
+      { type: "event.append_rejected", reason: "payload_secret_detected", payload: { event_type: envelope.event_type, kinds: issues.map((i) => i.code.slice("secret:".length)) } },
+      rejectionAuditIds(envelope, guard)
+    );
     throw new EventOutboxError("payload_secret_detected", issues);
   }
 
@@ -552,7 +655,6 @@ async function inOutboxTransaction<V>(pool: pg.Pool, tenantId: string, fn: (clie
 }
 
 const ERROR_CLASS_FORMAT = /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/;
-const SQLSTATE_FORMAT = /^[0-9A-Z]{5}$/;
 
 function usableClassToken(token: unknown): string | null {
   if (typeof token !== "string" || !ERROR_CLASS_FORMAT.test(token)) return null;

@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { runMigrations } from "@jarvis/core";
+import { EventOutboxError, appendEventV2, consumeEvents, createPool, runMigrations, type DeliveredEvent } from "@jarvis/core";
 import { seedDx1Tenants, startDx1Db, type Dx1Db } from "./support/dx1-db.ts";
 
 /**
@@ -15,7 +16,8 @@ import { seedDx1Tenants, startDx1Db, type Dx1Db } from "./support/dx1-db.ts";
  *  (d) runtime-rollen kan skrive uten å oppgi seq/tx_id, og kan IKKE sette en egen tx_id (utløseren stempler),
  *  (e) CHECK-en binder v2-feltene sammen (alt eller ingenting),
  *  (f) `event_consumer_cursors` er tenant-isolert, uten DELETE-grant og med konsistent blokkert-tilstand,
- *  (g) xid8-/horisont-primitivene finnes på denne serveren, og en logisk restore (pg_dump/pg_restore) normaliserer `tx_id` og bevarer `seq`.
+ *  (g) xid8-/horisont-primitivene finnes på denne serveren, og to restore-veier: `--data-only` inn i et ferdig migrert skjema normaliserer `tx_id` (utløseren finnes under COPY), mens repoets EKTE backup (pg_dump -Fc av hele databasen ->
+ *      pg_restore inn i en TOM database) BEVARER `tx_id` og markører ordrett (utløseren opprettes etter dataene): levering feiler da lukket til operatøren har normalisert radene (fiks-runde 1, MEDIUM-1).
  */
 const TENANT_A = "dx1-m-tenant-a";
 const TENANT_B = "dx1-m-tenant-b";
@@ -435,7 +437,7 @@ describe("(g) xid8-primitivene og logisk restore", () => {
   });
 
   const hasPgTools = spawnSync("pg_dump", ["--version"]).status === 0 && spawnSync("pg_restore", ["--version"]).status === 0;
-  it.skipIf(!hasPgTools)("logisk restore (pg_dump -> pg_restore, slik backupen gjøres): tx_id normaliseres av utløseren til restore-transaksjonen, seq og rekkefølgen bevares, og seq-telleren fortsetter over de restaurerte", async () => {
+  it.skipIf(!hasPgTools)("DATA-ONLY restore inn i et FERDIG MIGRERT skjema (utløseren finnes under COPY; IKKE slik repoets backup gjenoppretter, se testen under): tx_id normaliseres av utløseren til restore-transaksjonen, seq og rekkefølgen bevares, og seq-telleren fortsetter over de restaurerte", async () => {
     const dir = await mkdtemp(join(tmpdir(), "jarvis-dx1-dump-"));
     const file = join(dir, "events.dump");
     const env = { ...process.env, PGPASSWORD: "pw" };
@@ -479,4 +481,118 @@ describe("(g) xid8-primitivene og logisk restore", () => {
       await target.end();
     }
   }, 120_000);
+
+  it.skipIf(!hasPgTools)(
+    "FIKS-RUNDE 1 (MEDIUM-1): EKTE full restore, slik ops/backup gjør det (pg_dump -Fc av hele databasen -> TOM database i en ANNEN klynge -> pg_restore --exit-on-error): tx_id og markører bevares ORDRETT (utløseren opprettes ETTER dataene), levering feiler LUKKET til radene er normalisert, og markøren må settes om (oppskrift 1) før den leverer igjen",
+    async () => {
+      const dst = await startDx1Db("dx1mdst");
+      const tenant = "dx1-m-restore-t";
+      const person = "dx1-m-restore-p";
+      try {
+        // Kilden: løft xid-telleren (en eldre produksjonsklynge har høyere xid enn en ny), så kildens tx_id er «fra fremtiden» for den nye klyngen.
+        const burner = await db.connect("admin");
+        try {
+          await burner.query("SET synchronous_commit = off");
+          await burner.query("DO $$ BEGIN FOR i IN 1..12000 LOOP PERFORM pg_current_xact_id(); COMMIT; END LOOP; END $$");
+        } finally {
+          await burner.end();
+        }
+        await seedDx1Tenants(db.adminPool, [{ tenant_id: tenant, person_id: person }]);
+        const ids: string[] = [];
+        for (let i = 0; i < 4; i += 1) ids.push(((await appendEventV2(db.appPool, restoreEvent(tenant, person, i))) as { event_id: string }).event_id);
+        const delivered: string[] = [];
+        expect(await consumeEvents(db.appPool, tenant, "c1", (e) => void delivered.push(e.envelope.event_id), { limit: 3 })).toMatchObject({ outcome: "limit", delivered: 3 });
+        expect(delivered).toEqual(ids.slice(0, 3));
+        const src = (await db.adminPool.query("SELECT seq::text AS seq, tx_id::text AS tx, event_id::text AS id FROM events WHERE tenant_id = $1 ORDER BY events.seq", [tenant])).rows as Array<{ seq: string; tx: string; id: string }>;
+        const srcCursor = (await db.adminPool.query("SELECT last_tx::text AS tx, last_seq::text AS seq FROM event_consumer_cursors WHERE tenant_id = $1 AND consumer_id = 'c1'", [tenant])).rows[0] as { tx: string; seq: string };
+        expect(src.map((r) => r.id)).toEqual(ids);
+
+        // Repoets backup: pg_dump -Fc (hele databasen) og pg_restore --exit-on-error inn i en TOM database (ops/backup/lib/backup.mjs og restore-verify.mjs)
+        const dir = await mkdtemp(join(tmpdir(), "jarvis-dx1-full-"));
+        const file = join(dir, "full.dump");
+        const env = { ...process.env, PGPASSWORD: "pw" };
+        const dump = spawnSync("pg_dump", ["-h", "127.0.0.1", "-p", String(db.port), "-U", "postgres", "-d", "jarvis_test", "-Fc", "-f", file], { env, encoding: "utf8" });
+        expect(dump.status, dump.stderr).toBe(0);
+        await dst.adminPool.query("CREATE DATABASE jarvis_full");
+        const restore = spawnSync("pg_restore", ["-h", "127.0.0.1", "-p", String(dst.port), "-U", "postgres", "-d", "jarvis_full", "--exit-on-error", file], { env, encoding: "utf8" });
+        expect(restore.status, restore.stderr).toBe(0);
+        const admin = new pg.Pool({ host: "127.0.0.1", port: dst.port, database: "jarvis_full", user: "postgres", password: "pw" });
+        admin.on("error", () => undefined);
+        const app = createPool({ host: "127.0.0.1", port: dst.port, database: "jarvis_full", user: "jarvis_dx1", password: "pw2" });
+        app.on("error", () => undefined);
+        try {
+          // utløserne finnes i målet (de ble opprettet ETTER dataene), men utløste ikke under COPY: tx_id er bevart ordrett
+          const triggers = (await admin.query("SELECT tgname FROM pg_trigger WHERE tgrelid = 'events'::regclass AND NOT tgisinternal ORDER BY 1")).rows.map((r) => (r as { tgname: string }).tgname);
+          expect(triggers).toEqual(expect.arrayContaining(["events_append_only", "events_stamp_tx_trg"]));
+          const dstRows = (await admin.query("SELECT seq::text AS seq, tx_id::text AS tx, event_id::text AS id FROM events WHERE tenant_id = $1 ORDER BY events.seq", [tenant])).rows as Array<{ seq: string; tx: string; id: string }>;
+          expect(dstRows).toEqual(src); // seq, tx_id og rekkefølge: IDENTISK med kilden
+          expect((await admin.query("SELECT last_tx::text AS tx, last_seq::text AS seq FROM event_consumer_cursors WHERE tenant_id = $1 AND consumer_id = 'c1'", [tenant])).rows[0]).toEqual(srcCursor); // markøren likeså
+          const dstXmax = BigInt(((await admin.query("SELECT pg_snapshot_xmax(pg_current_snapshot())::text AS x")).rows[0] as { x: string }).x);
+          expect(BigInt(src[0]?.tx as string) >= dstXmax, "forutsetningen: kildens tx_id er >= målklyngens xmax (ellers beviser ikke testen noe)").toBe(true);
+
+          // levering feiler LUKKET, både for den gamle markøren og for en ny konsument; ingenting leveres og ingenting endres
+          const handler = (e: DeliveredEvent): void => void delivered.push(e.envelope.event_id);
+          const before = delivered.length;
+          for (const consumer of ["c1", "fresh"]) {
+            const err = await consumeEvents(app, tenant, consumer, handler).catch((e: unknown) => e);
+            expect(err, consumer).toBeInstanceOf(EventOutboxError);
+            expect(err, consumer).toMatchObject({ reason: "xid_horizon_regression", code: "DB_DATA.CORRUPT_DATA" });
+          }
+          expect(delivered.length).toBe(before);
+
+          // oppskrift 3 (OBLIGATORISK FØRST, mens produsentene er stoppet): normaliser radene som superbruker; en NY konsument leverer så alt, i kildens rekkefølge
+          const fix = await admin.connect();
+          try {
+            await fix.query("BEGIN");
+            await fix.query("ALTER TABLE events DISABLE TRIGGER events_append_only");
+            await fix.query("UPDATE events SET tx_id = pg_current_xact_id() WHERE tx_id >= pg_snapshot_xmax(pg_current_snapshot())");
+            await fix.query("ALTER TABLE events ENABLE TRIGGER events_append_only");
+            await fix.query("COMMIT");
+          } finally {
+            fix.release();
+          }
+          const freshSeen: string[] = [];
+          expect(await consumeEvents(app, tenant, "fresh", (e) => void freshSeen.push(e.envelope.event_id))).toMatchObject({ outcome: "drained", delivered: 4 });
+          expect(freshSeen).toEqual(ids);
+          // den GAMLE markøren står fortsatt i fremtiden (markører normaliseres ikke av radnormaliseringen): fortsatt lukket
+          expect(await consumeEvents(app, tenant, "c1", handler).catch((e: unknown) => e)).toMatchObject({ reason: "xid_horizon_regression" });
+          // oppskrift 1: nullstill markøren og la konsumenten gjenta (handlere er idempotente): alt leveres igjen, i samme rekkefølge
+          await admin.query("UPDATE event_consumer_cursors SET last_tx = '0'::xid8, last_seq = 0 WHERE tenant_id = $1 AND consumer_id = 'c1'", [tenant]);
+          const replay: string[] = [];
+          expect(await consumeEvents(app, tenant, "c1", (e) => void replay.push(e.envelope.event_id))).toMatchObject({ outcome: "drained", delivered: 4 });
+          expect(replay).toEqual(ids);
+          // og identitetssekvensen ble restaurert (pg_dump tar med setval): en ny hendelse får et seq over alle restaurerte
+          const added = (await appendEventV2(app, restoreEvent(tenant, person, 9))) as { event_id: string; seq: string };
+          expect(BigInt(added.seq)).toBeGreaterThan(BigInt(src[src.length - 1]?.seq as string));
+        } finally {
+          await app.end();
+          await admin.end();
+        }
+      } finally {
+        await dst.stop();
+      }
+    },
+    280_000
+  );
 });
+
+/** En gyldig TaskCompleted-hendelse for restore-testen (nye ID-er hver gang). */
+function restoreEvent(tenant: string, person: string, n: number): Record<string, unknown> {
+  const hex = (len: number): string => Array.from({ length: len }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("").replace(/^0+$/, "1".repeat(len));
+  return {
+    envelope_version: 2,
+    event_id: randomUUID(),
+    event_type: "TaskCompleted",
+    payload_schema_version: "1.0.0",
+    trace_id: hex(32),
+    span_id: hex(16),
+    tenant_id: tenant,
+    actor_ref: `user:${person}`,
+    source_system: "core.event-transport",
+    occurred_at: "2026-12-01T10:00:00.000Z",
+    observed_at: "2026-12-01T10:00:05.000Z",
+    payload: { task_family: "tool_execution_read", outcome: "SUCCESS", outcome_ref: { kind: "tool_execution", id: `exec-${n}` }, risk_class: "A", completed_at: "2026-12-01T10:00:00.000Z" },
+    dedupe_key: `dx1-m-restore-${n}-${randomUUID().slice(0, 8)}`,
+    trust_level: "internal"
+  };
+}

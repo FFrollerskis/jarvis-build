@@ -482,3 +482,360 @@ describe("appendEventV2: v1 røres ikke", () => {
     expect(["inserted", "duplicate", "conflict"]).toContain(r.status);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// FIKS-RUNDE 1 (uavhengig review: MEDIUM-2, L1, L2, L3, L4). Testene under er skrevet rød-først mot forrige tipp (cd6a75fb).
+// ---------------------------------------------------------------------------------------------------------------------
+
+const BACKSLASH = String.fromCharCode(92);
+const totalEvents = async (): Promise<number> => Number(((await db.adminPool.query("SELECT count(*)::int AS n FROM events")).rows[0] as { n: number }).n);
+
+interface AuditRow {
+  type: string;
+  reason: string | null;
+  person_id: string;
+  session_id: string | null;
+  task_id: string | null;
+  trace_id: string | null;
+  payload: Record<string, unknown>;
+  whole: string;
+}
+const AUDIT_COLUMNS = "a.type, a.reason, a.person_id, a.session_id, a.task_id, a.trace_id, a.payload, row_to_json(a)::text AS whole";
+const rejectionAudits = async (traceId: string): Promise<AuditRow[]> =>
+  (await db.adminPool.query(`SELECT ${AUDIT_COLUMNS} FROM audit_events a WHERE a.type = 'event.append_rejected' AND a.trace_id = $1 ORDER BY a.audit_id`, [traceId])).rows as AuditRow[];
+const conflictAudits = async (dedupeKey: string): Promise<AuditRow[]> =>
+  (await db.adminPool.query(`SELECT ${AUDIT_COLUMNS} FROM audit_events a WHERE a.type = 'event.dedupe_conflict' AND a.payload->>'dedupe_key' = $1 ORDER BY a.audit_id`, [dedupeKey])).rows as AuditRow[];
+
+/** Kallerens transaksjon: BEGIN + tenant-kontekst på en egen tilkobling; `fn` committer selv (en åpen transaksjon rulles tilbake når tilkoblingen lukkes). */
+async function clientTx<V>(tenant: string, fn: (c: pg.Client) => Promise<V>): Promise<V> {
+  const c = await db.connect("app");
+  try {
+    await c.query("BEGIN");
+    await c.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenant]);
+    return await fn(c);
+  } finally {
+    await c.end();
+  }
+}
+
+type InsertHook = (params: unknown[]) => { params: unknown[] } | { reject: Error };
+
+/**
+ * Omslag rundt en klient: ALT går videre til ekte Postgres, bortsett fra `INSERT INTO events`, som `hook` kan endre (bytte én parameter, slik at en verdi som databasen avviser når frem selv om kontrakten hadde avvist den: feilen kommer
+ * fra den EKTE databasen) eller avvise med en syntetisk feil.
+ */
+function interceptInsert(real: pg.ClientBase, hook: InsertHook): pg.ClientBase {
+  return new Proxy(real, {
+    get(target, prop) {
+      if (prop === "query") {
+        return (text: unknown, params?: unknown[]): unknown => {
+          const call = (args: unknown[]): unknown => (target.query as (...a: unknown[]) => unknown).apply(target, args);
+          if (typeof text === "string" && /^\s*INSERT INTO events\b/.test(text) && Array.isArray(params)) {
+            const r = hook(params);
+            return "reject" in r ? Promise.reject(r.reject) : call([text, r.params]);
+          }
+          return params === undefined ? call([text]) : call([text, params]);
+        };
+      }
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    }
+  });
+}
+
+function interceptInsertPool(real: pg.Pool, hook: InsertHook): pg.Pool {
+  return new Proxy(real, {
+    get(target, prop) {
+      if (prop === "connect") return async (): Promise<pg.ClientBase> => interceptInsert(await target.connect(), hook);
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    }
+  }) as pg.Pool;
+}
+
+/** Bytter parameter `index` i INSERT-en (rekkefølgen er `insertAndResolve`s: 0 event_id, 1 idempotency_key, 9 payload som JSON-tekst, 10 occurred_at). `expected` MÅ stå der, så en endret rekkefølge gir en tydelig feil. */
+const swapParam =
+  (index: number, expected: unknown, replacement: unknown): InsertHook =>
+  (params) => {
+    if (params[index] !== expected) throw new Error(`INSERT-parameterrekkefølgen er endret: [${index}] var ${JSON.stringify(params[index])}, forventet ${JSON.stringify(expected)}`);
+    const copy = [...params];
+    copy[index] = replacement;
+    return { params: copy };
+  };
+
+const ok1 = { ok: 1 };
+
+describe("FIKS-RUNDE 1 (MEDIUM-2): år 0000 og andre klasse 22-feil gir stabile DX0-feil, aldri en rå databasefeil", () => {
+  const ZERO = "0000-01-01T00:00:00Z";
+
+  it("år 0000 avvises av kontrakten FØR databasen i pool- og klient-modus (envelope_invalid, ingenting skrives, kallerens transaksjon er ikke avbrutt); 0001-01-01T00:00:00Z er grensen som virker og lagres", async () => {
+    const before = await totalEvents();
+    const e1 = await failure(appendEventV2(db.appPool, task({ occurred_at: ZERO, observed_at: ZERO }), { now: clock }));
+    expect(e1).toMatchObject({ reason: "envelope_invalid", code: "DB_DATA.CONSTRAINT_VIOLATION" });
+    expect(e1.issues).toEqual(expect.arrayContaining([{ path: "occurred_at", code: "instant_out_of_range" }, { path: "observed_at", code: "instant_out_of_range" }]));
+    const earliest = task({ occurred_at: "0001-01-01T00:00:00Z", observed_at: "0001-01-01T00:00:00Z" });
+    await clientTx(TENANT_A, async (c) => {
+      const e2 = await failure(appendEventV2(c, task({ occurred_at: ZERO, observed_at: ZERO }), { now: clock }));
+      expect(e2.reason).toBe("envelope_invalid");
+      expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1); // en forutsigbar kontraktfeil kommer FØR databasen: transaksjonen er ikke avbrutt
+      expect((await appendEventV2(c, earliest, { now: clock })).status).toBe("inserted");
+      await c.query("COMMIT");
+    });
+    expect(await totalEvents()).toBe(before + 1);
+    const stored = (await db.adminPool.query("SELECT to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS t FROM events WHERE event_id = $1", [earliest["event_id"]])).rows[0] as { t: string };
+    expect(stored.t).toBe("0001-01-01T00:00:00.000Z");
+  });
+
+  const CLASS22: Array<[string, string, (input: Record<string, unknown>) => InsertHook]> = [
+    ["22008: år 0000 slipper forbi kontrakten", "22008", () => swapParam(10, "2026-12-01T10:00:00.000Z", "0000-01-01T00:00:00.000Z")],
+    ["22P05: NUL-escape i jsonb-teksten", "22P05", () => swapParam(9, JSON.stringify({ n: 1 }), `{"a":"${BACKSLASH}u0000"}`)],
+    ["22P02: ugyldig uuid", "22P02", (input) => swapParam(0, input["event_id"], "not-a-uuid")]
+  ];
+
+  it.each(CLASS22)("%s: gir db_constraint_violation med SQLSTATE som token (aldri en rå databasefeil) i POOL-modus, og ingenting lagres", async (_name, sqlstate, hook) => {
+    const input = council({ n: 1 });
+    const e = await failure(appendEventV2(interceptInsertPool(db.appPool, hook(input)), input, { now: clock }));
+    expect(e).toMatchObject({ reason: "db_constraint_violation", code: "DB_DATA.CONSTRAINT_VIOLATION", issues: [{ path: "db", code: `pg_${sqlstate}` }] });
+    expect(isErrorCode(e.code)).toBe(true);
+    expect(await row(input["event_id"] as string)).toBeUndefined();
+    expect(await countByKey(TENANT_A, input["dedupe_key"] as string)).toBe(0);
+  });
+
+  it.each(CLASS22)("%s: mappes likedan i KLIENT-modus, og kallerens transaksjon er brukbar etterpå (savepointet rulles tilbake): en gyldig hendelse i SAMME transaksjon committes, den mislykkede finnes ikke", async (_name, sqlstate, hook) => {
+    const bad = council({ n: 1 });
+    const good = task();
+    await clientTx(TENANT_A, async (c) => {
+      const e = await failure(appendEventV2(interceptInsert(c, hook(bad)), bad, { now: clock }));
+      expect(e).toMatchObject({ reason: "db_constraint_violation", code: "DB_DATA.CONSTRAINT_VIOLATION", issues: [{ path: "db", code: `pg_${sqlstate}` }] });
+      expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1);
+      expect((await appendEventV2(c, good, { now: clock })).status).toBe("inserted");
+      await c.query("COMMIT");
+    });
+    expect(await row(bad["event_id"] as string)).toBeUndefined();
+    expect(await row(good["event_id"] as string)).toBeDefined();
+  });
+
+  it("andre feilkoder er IKKE klasse 22 og gjenmerkes ikke: en retrybar serialiseringsfeil (40001) og en EKTE not-null-feil (23502) kastes URØRT, og kallerens transaksjon er brukbar etterpå", async () => {
+    const synthetic = Object.assign(new Error("syntetisk"), { code: "40001" });
+    const input = task();
+    await clientTx(TENANT_A, async (c) => {
+      const serialization = await appendEventV2(interceptInsert(c, () => ({ reject: synthetic })), input, { now: clock }).catch((e: unknown) => e);
+      expect(serialization).toBe(synthetic);
+      expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1);
+      const notNull = await appendEventV2(interceptInsert(c, swapParam(1, input["dedupe_key"], null)), input, { now: clock }).catch((e: unknown) => e);
+      expect(notNull).not.toBeInstanceOf(EventOutboxError);
+      expect(notNull).toMatchObject({ code: "23502" });
+      expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1);
+    });
+    expect(await row(input["event_id"] as string)).toBeUndefined();
+  });
+
+  it("en klient UTEN åpen transaksjon (autocommit, tenant-kontekst på økten) virker som før: SAVEPOINT er ikke mulig (25P01), så skrivingen går uten savepoint, og resultater og feil er de samme", async () => {
+    const c = await db.connect("app");
+    try {
+      await c.query("SELECT set_config('jarvis.tenant_id', $1, false)", [TENANT_A]);
+      const first = task();
+      expect((await appendEventV2(c, first, { now: clock })).status).toBe("inserted");
+      expect(await row(first["event_id"] as string)).toBeDefined(); // autocommit: committet umiddelbart
+      expect((await appendEventV2(c, { ...first, event_id: uuid() }, { now: clock })).status).toBe("duplicate");
+      expect(await appendEventV2(c, task({ event_id: first["event_id"] }), { now: clock })).toMatchObject({ status: "conflict", reason: "event_id_taken" });
+      const bad = task();
+      const e = await failure(appendEventV2(interceptInsert(c, swapParam(10, "2026-12-01T10:00:00.000Z", "0000-01-01T00:00:00.000Z")), bad, { now: clock }));
+      expect(e).toMatchObject({ reason: "db_constraint_violation", issues: [{ path: "db", code: "pg_22008" }] });
+      expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1);
+    } finally {
+      await c.end();
+    }
+  });
+});
+
+describe("FIKS-RUNDE 1 (L3): ON CONFLICT har MÅL (tenant, nøkkel); andre unikhetsbrudd skjules ikke som `conflict`", () => {
+  it("PR4: identitetssekvensen bak max(seq) gir et unikhetsbrudd på events_seq_key som KASTES (db_constraint_violation, token unique:events_seq_key), ikke `conflict/event_id_taken`; ingenting lagres, ingen dedupe_conflict revideres, kallerens transaksjon står", async () => {
+    await appendEventV2(db.appPool, task(), { now: clock });
+    const maxSeq = BigInt(((await db.adminPool.query("SELECT max(seq)::text AS m FROM events")).rows[0] as { m: string }).m);
+    const setSequence = async (value: bigint): Promise<void> => {
+      await db.adminPool.query("SELECT setval('events_seq_seq', $1::bigint, true)", [value.toString()]);
+    };
+    try {
+      await setSequence(maxSeq - 1n); // neste nextval = maxSeq: kolliderer med den høyeste raden (slik en sekvens bak dataene ser ut, f.eks. etter en restore uten setval)
+      const viaPool = task();
+      const e1 = await failure(appendEventV2(db.appPool, viaPool, { now: clock }));
+      expect(e1).toMatchObject({ reason: "db_constraint_violation", code: "DB_DATA.CONSTRAINT_VIOLATION", issues: [{ path: "db", code: "unique:events_seq_key" }] });
+      expect(await row(viaPool["event_id"] as string)).toBeUndefined();
+      expect(await conflictAudits(viaPool["dedupe_key"] as string)).toHaveLength(0);
+
+      await setSequence(maxSeq - 1n);
+      const viaClient = task();
+      const after = task();
+      await clientTx(TENANT_A, async (c) => {
+        const e2 = await failure(appendEventV2(c, viaClient, { now: clock }));
+        expect(e2).toMatchObject({ reason: "db_constraint_violation", issues: [{ path: "db", code: "unique:events_seq_key" }] });
+        expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1);
+        // nextval rulles ikke tilbake: sekvensen er gått forbi kollisjonen, så neste skriving i SAMME transaksjon virker
+        expect((await appendEventV2(c, after, { now: clock })).status).toBe("inserted");
+        await c.query("COMMIT");
+      });
+      expect(await row(viaClient["event_id"] as string)).toBeUndefined();
+      expect(await row(after["event_id"] as string)).toBeDefined();
+      expect(await conflictAudits(viaClient["dedupe_key"] as string)).toHaveLength(0);
+    } finally {
+      await setSequence(maxSeq + 100n);
+    }
+  });
+
+  it("event_id er opptatt: `conflict/event_id_taken` som RESULTAT (aldri unntak) i pool- og klient-modus, både når raden er i EGEN tenant og når den tilhører en ANNEN tenant som RLS skjuler (kjent eksistensorakel, I5): kallerens transaksjon står, og konflikten revideres i den skrivende tenanten", async () => {
+    const owner = task();
+    await appendEventV2(db.appPool, owner, { now: clock });
+    const sameTenant = task({ event_id: owner["event_id"] });
+    expect(await appendEventV2(db.appPool, sameTenant, { now: clock })).toMatchObject({ status: "conflict", reason: "event_id_taken", event_id: owner["event_id"], error_code: "DB_DATA.DUPLICATE_DATA" });
+    expect(await conflictAudits(sameTenant["dedupe_key"] as string)).toMatchObject([{ reason: "event_id_taken" }]);
+
+    const foreignViaPool = task({ event_id: owner["event_id"], tenant_id: TENANT_B, actor_ref: `user:${PERSON_B}` });
+    expect(await appendEventV2(db.appPool, foreignViaPool, { now: clock })).toMatchObject({ status: "conflict", reason: "event_id_taken", event_id: owner["event_id"] });
+    expect(await conflictAudits(foreignViaPool["dedupe_key"] as string)).toHaveLength(1);
+
+    const foreignViaClient = task({ event_id: owner["event_id"], tenant_id: TENANT_B, actor_ref: `user:${PERSON_B}` });
+    await clientTx(TENANT_B, async (c) => {
+      expect(await appendEventV2(c, foreignViaClient, { now: clock })).toMatchObject({ status: "conflict", reason: "event_id_taken" });
+      expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1);
+      await c.query("COMMIT");
+    });
+    expect(await conflictAudits(foreignViaClient["dedupe_key"] as string)).toHaveLength(1);
+    expect(await countByKey(TENANT_B, foreignViaPool["dedupe_key"] as string)).toBe(0);
+    expect(await countByKey(TENANT_B, foreignViaClient["dedupe_key"] as string)).toBe(0);
+    expect(((await row(owner["event_id"] as string)) as Record<string, unknown>)["tenant_id"]).toBe(TENANT_A);
+  });
+});
+
+describe("FIKS-RUNDE 1 (L1): vakten ser også task_id og session_id; en avvisning ekkoer aldri det flaggede feltet i revisjonen", () => {
+  const CASES: Array<[string, (token: string) => Record<string, unknown>, Partial<AuditRow>]> = [
+    ["task_id", (t) => ({ task_id: t }), { task_id: null }],
+    ["session_id", (t) => ({ session_id: t }), { session_id: null }],
+    ["actor_ref (user:)", (t) => ({ actor_ref: `user:${t}` }), { person_id: "system" }]
+  ];
+
+  it.each(CASES)("%s med et token avvises (pool): payload_secret_detected, ingen rad, revidert avvisning UTEN tokenet i noen kolonne", async (_name, patchOf, expectedAudit) => {
+    const token = secretValues.token();
+    const input = task(patchOf(token));
+    const e = await failure(appendEventV2(db.appPool, input, { now: clock }));
+    expect(e).toMatchObject({ reason: "payload_secret_detected", code: "SECURITY.EXFILTRATION_ATTEMPT" });
+    expect(JSON.stringify({ m: e.message, i: e.issues })).not.toContain(token);
+    expect(await row(input["event_id"] as string)).toBeUndefined();
+    const audits = await rejectionAudits(input["trace_id"] as string);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ reason: "payload_secret_detected", ...expectedAudit });
+    expect(audits[0]?.whole).not.toContain(token);
+    expect(audits[0]?.payload).toMatchObject({ event_type: "TaskCompleted", kinds: ["github_token"] });
+  });
+
+  it.each(CASES)("%s med et token avvises også i KLIENT-modus: revisjonen skrives i kallerens transaksjon (uten tokenet), ingen rad, og transaksjonen er brukbar", async (_name, patchOf, expectedAudit) => {
+    const token = secretValues.token();
+    const input = task(patchOf(token));
+    await clientTx(TENANT_A, async (c) => {
+      expect((await failure(appendEventV2(c, input, { now: clock }))).reason).toBe("payload_secret_detected");
+      expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1);
+      await c.query("COMMIT");
+    });
+    expect(await row(input["event_id"] as string)).toBeUndefined();
+    const audits = await rejectionAudits(input["trace_id"] as string);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ reason: "payload_secret_detected", ...expectedAudit });
+    expect(audits[0]?.whole).not.toContain(token);
+  });
+
+  it("kontroll: RENE task_id/session_id beholdes i revisjonen av en avvisning (korrelasjonen er bevart), og en ren `user:`-aktør gir personen", async () => {
+    const input = task({ event_type: "council_result", source_system: "core.model-gateway", payload: { note: secretValues.token() }, task_id: "task-ok", session_id: "sess-ok" });
+    await failure(appendEventV2(db.appPool, input, { now: clock }));
+    expect((await rejectionAudits(input["trace_id"] as string))[0]).toMatchObject({ task_id: "task-ok", session_id: "sess-ok", person_id: PERSON_A });
+  });
+
+  it("en injisert vakt som avviser en ID får heller ikke ID-en kopiert til revisjonen (vakten brukes også på ID-ene som skal i audit-kolonnene); vakten som kaster gir `system`/ingen ID-er", async () => {
+    const flagged = "flagged-task-1";
+    const picky: PayloadGuard = {
+      check: (subject) => {
+        const text = JSON.stringify(subject);
+        return text.includes(flagged) ? { ok: false, kinds: ["custom_rule"] } : { ok: true, kinds: [] };
+      }
+    };
+    const input = task({ task_id: flagged, session_id: "sess-fine" });
+    await failure(appendEventV2(db.appPool, input, { now: clock, guard: picky }));
+    expect((await rejectionAudits(input["trace_id"] as string))[0]).toMatchObject({ task_id: null, session_id: "sess-fine", reason: "payload_secret_detected" });
+    const thrower: PayloadGuard = { check: () => { throw new Error("guard_down"); } };
+    const input2 = task({ task_id: "task-x", session_id: "sess-x" });
+    expect((await failure(appendEventV2(db.appPool, input2, { now: clock, guard: thrower }))).reason).toBe("payload_guard_failed");
+    expect((await rejectionAudits(input2["trace_id"] as string))[0]).toMatchObject({ task_id: null, session_id: null, person_id: "system", reason: "payload_guard_failed" });
+  });
+});
+
+describe("FIKS-RUNDE 1 (L2): nyttelasten klones rett etter parse, så vakt, digest og INSERT ser SAMME innhold", () => {
+  it("PR15: en legacy-nyttelast som endres SYNKRONT etter kallet (før første await) gir ikke lenger en lagret rad som avviker fra det vakten og digesten så: raden har det opprinnelige innholdet, digesten stemmer, intet token i databasen", async () => {
+    const payload: Record<string, unknown> = { a: "ren verdi", list: [1, 2] };
+    const input = council(payload);
+    const parsed = parseEventEnvelopeV2({ ...input, observed_at: NOW.toISOString() });
+    expect(parsed.ok).toBe(true);
+    const expectedDigest = eventContentDigest((parsed as { ok: true; envelope: EventEnvelopeV2 }).envelope);
+    const pending = appendEventV2(db.appPool, input, { now: clock });
+    payload["a"] = secretValues.token(); // synkron endring ETTER kallet: vakten og digesten er regnet, INSERT kommer etter første await
+    (payload["list"] as number[]).push(3);
+    payload["extra"] = "ny nøkkel";
+    const r = await pending;
+    expect(r.status).toBe("inserted");
+    const stored = (await row(r.event_id)) as Record<string, unknown>;
+    expect(stored["payload"]).toEqual({ a: "ren verdi", list: [1, 2] });
+    expect(stored["content_digest"]).toBe(expectedDigest);
+    expect(JSON.stringify(stored)).not.toContain("ghp_");
+  });
+
+  it("en nyttelast som ikke lar seg klone (en Proxy) gir envelope_invalid (payload_not_cloneable), aldri et rått DataCloneError; ingenting skrives", async () => {
+    const input = council({ a: 1 });
+    input["payload"] = new Proxy({ a: 1 }, {});
+    const e = await failure(appendEventV2(db.appPool, input, { now: clock }));
+    expect(e).toMatchObject({ reason: "envelope_invalid", code: "DB_DATA.CONSTRAINT_VIOLATION", issues: [{ path: "payload", code: "payload_not_cloneable" }] });
+    expect(await row(input["event_id"] as string)).toBeUndefined();
+  });
+});
+
+describe("FIKS-RUNDE 1 (L4): revisjon av en avvisning i KLIENT-modus (O39) og fiendtlige feltnavn (V19)", () => {
+  it("avvisningen revideres i KALLERENS transaksjon: den committes med den og forsvinner med ROLLBACK; uten riktig tenant-kontekst (feil tenant eller ingen) skrives ingen revisjon, og feilen er fortsatt avvisningen", async () => {
+    const committed = council({ note: secretValues.token() });
+    await clientTx(TENANT_A, async (c) => {
+      expect((await failure(appendEventV2(c, committed, { now: clock }))).reason).toBe("payload_secret_detected");
+      await c.query("COMMIT");
+    });
+    expect(await rejectionAudits(committed["trace_id"] as string)).toMatchObject([{ reason: "payload_secret_detected", payload: { event_type: "council_result", kinds: ["github_token"] } }]);
+
+    const rolledBack = council({ note: secretValues.token() });
+    await clientTx(TENANT_A, async (c) => {
+      await failure(appendEventV2(c, rolledBack, { now: clock }));
+      await c.query("ROLLBACK");
+    });
+    expect(await rejectionAudits(rolledBack["trace_id"] as string)).toHaveLength(0);
+
+    const wrongTenant = council({ note: secretValues.token() });
+    await clientTx(TENANT_B, async (c) => {
+      expect((await failure(appendEventV2(c, wrongTenant, { now: clock }))).reason).toBe("payload_secret_detected");
+      expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1);
+      await c.query("COMMIT");
+    });
+    expect(await rejectionAudits(wrongTenant["trace_id"] as string)).toHaveLength(0);
+
+    const noContext = council({ note: secretValues.token() });
+    const c = await db.connect("app");
+    try {
+      await c.query("BEGIN");
+      expect((await failure(appendEventV2(c, noContext, { now: clock }))).reason).toBe("payload_secret_detected");
+      expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1);
+      await c.query("COMMIT");
+    } finally {
+      await c.end();
+    }
+    expect(await rejectionAudits(noContext["trace_id"] as string)).toHaveLength(0);
+  });
+
+  it("et fiendtlig toppnivå-feltnavn ekkoes aldri i feilen (verken melding eller issues): kun `(ukjent felt)`", async () => {
+    const hostileKey = secretValues.token();
+    const e = await failure(appendEventV2(db.appPool, { ...task(), [hostileKey]: "x" }, { now: clock }));
+    expect(e).toMatchObject({ reason: "envelope_invalid", issues: [{ path: "(ukjent felt)", code: "unrecognized_key" }] });
+    expect(JSON.stringify({ m: e.message, i: e.issues })).not.toContain(hostileKey);
+  });
+});

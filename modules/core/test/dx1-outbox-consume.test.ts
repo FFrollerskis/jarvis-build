@@ -1170,3 +1170,120 @@ describe("restore-fare: xid-tellerne nullstilles av en logisk restore (pg_dump/p
     expect(r.rows[0]).toEqual({ ok: true });
   });
 });
+
+describe("FIKS-RUNDE 1 (MEDIUM-1, L4): restore-oppskriftene og xid-vakten i skipBlockedEvent", () => {
+  const FUTURE_BASE = 999_999_999_000n;
+
+  /** Som superbruker, i ÉN transaksjon: slå av append-only-utløseren, kjør `sql`, slå den på igjen (slik en operatør må gjøre det: runbook §6). */
+  async function asOperator(sql: string, params: unknown[] = []): Promise<void> {
+    const admin = await db.connect("admin");
+    try {
+      await admin.query("BEGIN");
+      await admin.query("ALTER TABLE events DISABLE TRIGGER events_append_only");
+      await admin.query(sql, params);
+      await admin.query("ALTER TABLE events ENABLE TRIGGER events_append_only");
+      await admin.query("COMMIT");
+    } finally {
+      await admin.end();
+    }
+  }
+
+  /** Oppskrift 3 (normaliser rader): alle rader fra fremtiden får den normaliserende transaksjonens xid (seq og rekkefølgen innen gruppen bevares). */
+  const normalizeFutureRows = (): Promise<void> => asOperator("UPDATE events SET tx_id = pg_current_xact_id() WHERE tx_id >= pg_snapshot_xmax(pg_current_snapshot())");
+
+  /** Simulerer en FULL restore fra en klynge med høyere xid-teller: radene og markøren beholder kildens (høyere) tx_id ordrett, i samme innbyrdes rekkefølge som før. */
+  async function simulateFullRestore(t: T, consumer: string, lastDelivered: string): Promise<void> {
+    await asOperator(
+      "UPDATE events e SET tx_id = ($2::bigint + s.rn)::text::xid8 FROM (SELECT event_id, row_number() OVER (ORDER BY seq) AS rn FROM events WHERE tenant_id = $1) s WHERE e.event_id = s.event_id",
+      [t.tenant, FUTURE_BASE.toString()]
+    );
+    await db.adminPool.query(
+      "UPDATE event_consumer_cursors c SET last_tx = e.tx_id, last_seq = e.seq FROM events e WHERE e.event_id = $3 AND e.tenant_id = c.tenant_id AND c.tenant_id = $1 AND c.consumer_id = $2",
+      [t.tenant, consumer, lastDelivered]
+    );
+  }
+
+  it("OPPSKRIFT 2 (normaliser rader + rebase markør, uten gjentakelse) gjelder KUN når alle produsenter er stoppet mellom restore og normalisering: hendelser skrevet i mellomtiden havner BAK den rebasede markøren og leveres aldri (tapet vises); OPPSKRIFT 1 (nullstill markør og gjenta) leverer alt", async () => {
+    const t = await freshTenant();
+    const old = await appendMany(t, 4);
+    const first = collect();
+    expect(await consume(t, "alpha", first.handler)).toMatchObject({ outcome: "drained", delivered: 4 });
+    await simulateFullRestore(t, "alpha", old[3] as string);
+    // produsentene kjører videre mens konsumentene feiler lukket: tre NYE hendelser (normale tx_id under xmax)
+    const fresh = await appendMany(t, 3);
+    expect((await failure(consume(t, "alpha", collect().handler))).reason).toBe("xid_horizon_regression");
+    expect((await failure(consume(t, "newcomer", collect().handler))).reason).toBe("xid_horizon_regression");
+
+    // operatøren normaliserer radene (obligatorisk) og REBASER markøren til siste leverte hendelse i den nye nummereringen (oppskrift 2)
+    await normalizeFutureRows();
+    expect(BigInt((await stored(old[3] as string)).tx_id)).toBeGreaterThan(BigInt((await stored(fresh[2] as string)).tx_id)); // de normaliserte gamle radene er NYERE enn de tre nye
+    await db.adminPool.query(
+      "UPDATE event_consumer_cursors c SET last_tx = e.tx_id, last_seq = e.seq FROM events e WHERE e.event_id = $3 AND e.tenant_id = c.tenant_id AND c.tenant_id = $1 AND c.consumer_id = $2",
+      [t.tenant, "alpha", old[3]]
+    );
+    const afterRebase = collect();
+    expect(await consume(t, "alpha", afterRebase.handler)).toMatchObject({ outcome: "drained", delivered: 0 });
+    expect(afterRebase.seen).toEqual([]); // TAPET: de tre nye ligger bak markøren for alltid
+
+    // oppskrift 1: nullstill markøren og la konsumenten gjenta (handlere er idempotente): ALT leveres, de tre nye først (lavere tx_id), så de fire gamle
+    await db.adminPool.query("UPDATE event_consumer_cursors SET last_tx = '0'::xid8, last_seq = 0 WHERE tenant_id = $1 AND consumer_id = 'alpha'", [t.tenant]);
+    const replay = collect();
+    expect(await consume(t, "alpha", replay.handler)).toMatchObject({ outcome: "drained", delivered: 7 });
+    expect(idsOf(replay.seen)).toEqual([...fresh, ...old]);
+    // en NY konsument (aldri levert noe) får også alt: normalisering av radene alene er nok for den
+    expect(idsOf(await drain(t, "newcomer"))).toEqual([...fresh, ...old]);
+  });
+
+  it("OPPSKRIFT 2 er trygg når ingen skriver mellom restore og normalisering (forutsetningen): alt etter rebasen leveres, ingenting gjentas, ingenting hoppes over", async () => {
+    const t = await freshTenant();
+    const old = await appendMany(t, 4);
+    expect(await consume(t, "alpha", collect().handler)).toMatchObject({ delivered: 4 });
+    await simulateFullRestore(t, "alpha", old[3] as string);
+    expect((await failure(consume(t, "alpha", collect().handler))).reason).toBe("xid_horizon_regression");
+    await normalizeFutureRows();
+    await db.adminPool.query(
+      "UPDATE event_consumer_cursors c SET last_tx = e.tx_id, last_seq = e.seq FROM events e WHERE e.event_id = $3 AND e.tenant_id = c.tenant_id AND c.tenant_id = $1 AND c.consumer_id = $2",
+      [t.tenant, "alpha", old[3]]
+    );
+    const after = await appendMany(t, 2); // produsentene startes FØRST nå (etter normalisering og rebase)
+    const rest = collect();
+    expect(await consume(t, "alpha", rest.handler)).toMatchObject({ outcome: "drained", delivered: 2 });
+    expect(idsOf(rest.seen)).toEqual(after);
+  });
+
+  it("L4/O16: skipBlockedEvent feiler LUKKET (xid_horizon_regression) også når raden eller markøren er «fra fremtiden», selv om den blokkerte hendelsen ellers er den neste: ingenting flyttes og ingenting auditeres; etter normalisering virker et riktig skip", async () => {
+    const t = await freshTenant();
+    const ids = await appendMany(t, 3);
+    const failSecond: OutboxHandler = async (e) => {
+      if (e.envelope.event_id === ids[1]) throw new Error("x");
+    };
+    expect(await consume(t, "alpha", failSecond)).toMatchObject({ outcome: "blocked", blocked: { event_id: ids[1] } });
+    const input = { event_id: ids[1] as string, reason: "avklart med eier", actor: { tenant_id: t.tenant, person_id: "operator-1" } };
+    const before = await adminCursor(t, "alpha");
+
+    // (1) en RAD fra fremtiden (den siste i tenantens rekkefølge), mens den blokkerte hendelsen fortsatt er neste og under horisonten: uten vakten ville skippen gått gjennom
+    await asOperator("UPDATE events SET tx_id = '999999999999'::xid8 WHERE event_id = $1", [ids[2]]);
+    expect(await failure(skipBlockedEvent(db.appPool, t.tenant, "alpha", input))).toMatchObject({ reason: "xid_horizon_regression", code: "DB_DATA.CORRUPT_DATA" });
+    expect(await adminCursor(t, "alpha")).toEqual(before);
+    expect(await audits(t, "event.consumer_skipped")).toHaveLength(0);
+
+    // (2) en MARKØR fra fremtiden mens den blokkerte hendelsen er blokkert: også lukket (uten vakten ville det blitt blocked_event_not_next)
+    await normalizeFutureRows();
+    await db.adminPool.query("UPDATE event_consumer_cursors SET last_tx = '999999999999'::xid8 WHERE tenant_id = $1 AND consumer_id = 'alpha'", [t.tenant]);
+    expect(await failure(skipBlockedEvent(db.appPool, t.tenant, "alpha", input))).toMatchObject({ reason: "xid_horizon_regression", code: "DB_DATA.CORRUPT_DATA" });
+    expect(await audits(t, "event.consumer_skipped")).toHaveLength(0);
+
+    // gjenopprett markøren til posisjonen før den blokkerte hendelsen: nå virker et riktig skip (vakten var det eneste som stoppet det)
+    await db.adminPool.query("UPDATE event_consumer_cursors SET last_tx = $3::xid8, last_seq = $4::bigint WHERE tenant_id = $1 AND consumer_id = $2", [t.tenant, "alpha", before?.last_tx, before?.last_seq]);
+    expect(await skipBlockedEvent(db.appPool, t.tenant, "alpha", input)).toMatchObject({ status: "skipped", event_id: ids[1] });
+    expect(await audits(t, "event.consumer_skipped")).toHaveLength(1);
+  });
+
+  it("L4: et vellykket år-0001-rundtur: den tidligste lagringsbare tiden leveres uendret (digesten stemmer), så grensen i kontrakten er også grensen i lagring og lesing", async () => {
+    const t = await freshTenant();
+    const id = await append(t, { occurred_at: "0001-01-01T00:00:00Z", observed_at: "0001-01-01T00:00:00Z" });
+    const { seen, handler } = collect();
+    expect(await consume(t, "alpha", handler)).toMatchObject({ outcome: "drained", delivered: 1, blocked: null });
+    expect(seen[0]?.envelope).toMatchObject({ event_id: id, occurred_at: "0001-01-01T00:00:00.000Z", observed_at: "0001-01-01T00:00:00.000Z" });
+  });
+});
