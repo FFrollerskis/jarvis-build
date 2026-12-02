@@ -690,6 +690,58 @@ describe("fiks-runde 1: tilstandsmaskin, bakdatering, ventende oppfoeringer og a
     }
   });
 
+  it("B-L2: et KALENDERforfall med en gammel, BESVART hendelse i revisjonen godtar en rotasjon datert etter forrige rotasjon (hendelsessjekken er ubetinget, men den gamle hendelsen blokkerer ikke)", async () => {
+    const t0 = new Date(clock.current.getTime());
+    try {
+      const e = await registerActive({ platform_secret_id: "prod.f1-cal-after-event", vault_key: "F1_CAL_EVENT", risk_class: "D" }, 10);
+      await registry.requireRotation(e.platform_secret_id, "leak_suspected", OWNER);
+      clock.current = new Date(t0.getTime() + 60_000);
+      await registry.markRotated(e.platform_secret_id, OWNER, { rotated_at: new Date(clock.current.getTime()) }); // besvarer hendelsen
+      clock.current = new Date(t0.getTime() + 40 * DAY);
+      await registry.syncRotationStatus(SYSTEM);
+      expect(await registry.get(e.platform_secret_id)).toMatchObject({ status: "rotation_due", rotation_due_reason: "max_age" });
+      expect(await code(registry.markRotated(e.platform_secret_id, OWNER, { rotated_at: new Date(t0.getTime() + 30_000) }))).toBe("rotated_at_not_after_previous");
+      expect(await registry.markRotated(e.platform_secret_id, OWNER, { rotated_at: new Date(clock.current.getTime() - DAY) })).toMatchObject({ status: "active", rotation_due_reason: null });
+      // en NY hendelse paa en kalenderforfalt oppfoering oppgraderer aarsaken (og blokkerer bakdatering)
+      const f = await registerActive({ platform_secret_id: "prod.f1-cal-upgrade", vault_key: "F1_CAL_UP", risk_class: "D" }, 40);
+      await registry.syncRotationStatus(SYSTEM);
+      expect(await registry.get(f.platform_secret_id)).toMatchObject({ status: "rotation_due", rotation_due_reason: "max_age" });
+      expect(await registry.requireRotation(f.platform_secret_id, "compromise_suspected", OWNER)).toMatchObject({ required: true, applied: true, entry: { rotation_due_reason: "compromise_suspected" } });
+      expect(await code(registry.markRotated(f.platform_secret_id, OWNER, { rotated_at: daysAgo(35) }))).toBe("rotated_at_before_event");
+    } finally {
+      clock.current = t0;
+    }
+  });
+
+  it("B-L6/B-M2: dager for en ventende hendelse regnes fra den SISTE notert hendelsen (ikke den eldste)", async () => {
+    const t0 = new Date(clock.current.getTime());
+    try {
+      const w = await waitingEntry({ platform_secret_id: "prod.f1-wait-two", vault_key: "F1_WAIT_TWO" });
+      await registry.requireRotation(w.platform_secret_id, "leak_suspected", OWNER);
+      clock.current = new Date(t0.getTime() + 3 * DAY);
+      await registry.requireRotation(w.platform_secret_id, "compromise_suspected", OWNER);
+      clock.current = new Date(t0.getTime() + 4 * DAY);
+      const finding = (await registry.listStale()).find((f) => f.platform_secret_id === w.platform_secret_id);
+      expect(finding).toMatchObject({ kind: "migration_pending", severity: "high", days: 1 });
+    } finally {
+      clock.current = t0;
+    }
+  });
+
+  it("A-F2: recordUse avviser et UGYLDIG tjenestenavn (validation_failed, ingen revisjon, ingen versjon) FOER tillatt-sjekken; et velformet men ikke tillatt navn gir service_not_allowed", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.f1-use-names", vault_key: "F1_USE_NAMES" });
+    const before = (await auditRows(e.platform_secret_id)).length;
+    const mixed20 = ["k3j9", "x2m7", "q1w8", "e4r6", "t5y0"].join("");
+    const hex24 = ["a1b2c3", "d4e5f6", "a1b2c3", "d4e5f6"].join("");
+    for (const bad of ["API", "a b", "x".repeat(41), "a".repeat(25), mixed20, hex24, ""]) {
+      expect(await code(registry.recordUse(e.platform_secret_id, bad, OWNER)), bad).toBe("validation_failed");
+    }
+    expect(await code(registry.recordUse(e.platform_secret_id, "migrate", OWNER))).toBe("service_not_allowed");
+    expect(await code(registry.recordUse(e.platform_secret_id, "api", OWNER))).toBe("service_not_allowed");
+    expect((await auditRows(e.platform_secret_id)).length).toBe(before);
+    expect(await registry.get(e.platform_secret_id)).toMatchObject({ version: e.version });
+  });
+
   it("B-L7: «en annen person» sammenlignes paa id uavhengig av kind (system:eier er ikke en annen enn person:eier)", async () => {
     const e = await registerActive({ platform_secret_id: "prod.f1-twoperson", vault_key: "F1_TWO", risk_class: "D", break_glass_policy: "two_person" });
     const sameId = { kind: "system" as const, id: OWNER.id, source: "owner_cli" };

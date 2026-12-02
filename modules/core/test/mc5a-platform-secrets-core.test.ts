@@ -578,3 +578,139 @@ describe("B-M2: not_migrated er ikke usynlig for rotasjonslogikken (funntype mig
     expect(withFacts).toMatchObject({ days: 10, severity: "high" });
   });
 });
+
+describe("A-F2: korte token-lignende id-er og tjenestenavn (under radtaket, fanget kun av skanneren)", () => {
+  // 20 tegn blandet bokstav/siffer: kortere enn radtaket (25) og uten skilletegn, men en typisk tilfeldig token. Bygget sammensatt ved kjoering.
+  const mixed20 = ["k3j9", "x2m7", "q1w8", "e4r6", "t5y0"].join("");
+  const hex24 = ["a1b2c3", "d4e5f6", "a1b2c3", "d4e5f6"].join("");
+  const actorWith = (over: Record<string, unknown>) => ({ kind: "person", id: "owner-1", source: "platform_cli", task_id: "platform_cli:seed", session_id: "cli-session-1", ...over });
+
+  it("validateActor skanner id, kilde, task_id og session_id: en kort token-lignende verdi avvises (feltet navngis, aldri verdien); vanlige id-er og en UUID godtas", () => {
+    for (const field of ["id", "source", "task_id", "session_id"] as const) {
+      for (const value of [mixed20, hex24]) {
+        const r = validateActor(actorWith({ [field]: value }));
+        expect(r.ok, `${field}: ${value.length}`).toBe(false);
+        if (!r.ok) {
+          expect(r.problems.map((p) => p.field)).toContain(`actor.${field}`);
+          expect(JSON.stringify(r.problems)).not.toContain(value);
+        }
+      }
+    }
+    for (const ok of [{ id: "owner-1" }, { id: "123e4567-e89b-12d3-a456-426614174000" }, { task_id: "platform_cli:mark-migrated" }, { session_id: "cli-session-1" }, { source: "platform_cli" }]) expect(validateActor(actorWith(ok)).ok, JSON.stringify(ok)).toBe(true);
+  });
+
+  it("isAuditableServiceName skanner navnet: 24 hex og 20 blandede tegn avvises selv om de er under radtaket; vanlige tjeneste- og tenant-navn godtas (en nektet bruk fra en tenant-tjeneste skal kunne revideres)", () => {
+    expect(isAuditableServiceName(hex24)).toBe(false);
+    expect(isAuditableServiceName(mixed20)).toBe(false);
+    expect(isAuditableServiceName("a".repeat(25))).toBe(false);
+    for (const ok of ["platform-plane", "migrate", "api", "voice-gateway", "tenant-service-1"]) expect(isAuditableServiceName(ok), ok).toBe(true);
+  });
+});
+
+describe("B-L1: klokkeskjevhetens grense er 5 minutter (klartall, ikke via konstanten)", () => {
+  const rotatedAt = (offsetMs: number) => entry({ status: "active", last_rotated_at: new Date(NOW.getTime() + offsetMs) });
+  it("et rotasjonstidspunkt inntil 5 minutter frem i tid er gyldig (nylig rotert); 6 minutter frem er et ugyldig grunnlag (baseline_missing)", () => {
+    expect(ROTATION_CLOCK_SKEW_MS).toBe(300_000);
+    expect(assessRotation(rotatedAt(4 * 60_000), NOW)).toMatchObject({ due: false, age_days: 0 });
+    expect(assessRotation(rotatedAt(300_000), NOW)).toMatchObject({ due: false, age_days: 0 });
+    expect(assessRotation(rotatedAt(300_001), NOW)).toMatchObject({ due: true, reason: "baseline_missing" });
+    expect(assessRotation(rotatedAt(6 * 60_000), NOW)).toMatchObject({ due: true, reason: "baseline_missing" });
+    expect(assessRotation(rotatedAt(60 * 60_000), NOW)).toMatchObject({ due: true, reason: "baseline_missing" });
+  });
+});
+
+describe("A-F2/A-L6: verdi-fuzz (deterministisk) - hver verdi-familie avvises i hvert felt, bortsett fra DOKUMENTERT kapasitet", () => {
+  /** Deterministisk PRNG (xorshift32): samme verdier hver kjoering. Verdiene bygges ved kjoering (aldri som literaler), og ingen er en ekte credential. */
+  const prng = (seed: number): (() => number) => {
+    let s = seed >>> 0;
+    return () => {
+      s ^= s << 13; s >>>= 0;
+      s ^= s >>> 17;
+      s ^= s << 5; s >>>= 0;
+      return s / 0x100000000;
+    };
+  };
+  const rnd = prng(0xc0ffee);
+  const draw = (alphabet: string, n: number): string => Array.from({ length: n }, () => alphabet[Math.floor(rnd() * alphabet.length)] as string).join("");
+  const LOW = "abcdefghijklmnopqrstuvwxyz";
+  const UP = LOW.toUpperCase();
+  const DIGITS = "0123456789";
+  const B64U = `${UP}${LOW}${DIGITS}-_`;
+  const B64 = `${UP}${LOW}${DIGITS}+/`;
+  const B62 = `${UP}${LOW}${DIGITS}`;
+  const HEX = "0123456789abcdef";
+  const families: Record<string, string> = {
+    pem_header_dashes: ["-----BEGIN", "PRIVATE KEY-----"].join(" "),
+    pem_header_words: `BEGIN PRIVATE KEY ${draw(B64, 20)}`,
+    jwt_contiguous: [draw(B64U, 30), draw(B64U, 60), draw(B64U, 40)].join("."),
+    jwt_split_on_dots_as_words: [draw(B64U, 30), draw(B64U, 60), draw(B64U, 40)].join(" "),
+    key_equals_value: `api_key=${draw(B64U, 24)}`,
+    password_colon: `password: ${draw(B64U, 20)}`,
+    url_userinfo: `https://user:${draw(B64U, 18)}@host.example/x`,
+    base64_contiguous_44: draw(B64, 44),
+    hex_contiguous_64: draw(HEX, 64),
+    hex_contiguous_40: draw(HEX, 40),
+    b62_chunks_15: Array.from({ length: 5 }, () => draw(B62, 15)).join(" "),
+    zero_width_split: `${draw(B64U, 12)}\u200b${draw(B64U, 12)}`,
+    fullwidth_digits: `１２３４５６${draw(LOW, 10)}`,
+    nul_inside: `${draw(B64U, 10)}\u0000${draw(B64U, 10)}`,
+    letters_only_20: draw(LOW, 20),
+    letters_only_32: draw(LOW, 32),
+    letters_only_64: draw(LOW, 64),
+    upper_chunks_16_underscore: Array.from({ length: 5 }, () => draw(UP, 16)).join("_"),
+    // Lagt til SIST (ingen PRNG-trekk): 20 tegn blandet bokstav/siffer er under radtaket og fanges kun av skanneren (entropi-regelen).
+    mixed_alnum_20: ["k3j9", "x2m7", "q1w8", "e4r6", "t5y0"].join("")
+  };
+  const base = (over: Record<string, unknown>): Record<string, unknown> => ({ ...valid, platform_secret_id: "prod.fuzz-entry", vault_path: "/fuzz", vault_key: "FUZZ_ENTRY", legacy_ref: "FUZZ_LEGACY", allowed_services: ["platform-plane"], ...over });
+  const registrationFields: Array<[string, (v: string) => Record<string, unknown>]> = [
+    ["display_name", (v) => base({ display_name: v })], ["purpose", (v) => base({ purpose: v })], ["vault_path", (v) => base({ vault_path: `/${v}` })], ["vault_path_as_is", (v) => base({ vault_path: v })],
+    ["vault_key", (v) => base({ vault_key: v })], ["legacy_ref", (v) => base({ legacy_ref: v })], ["platform_secret_id", (v) => base({ platform_secret_id: `prod.${v}` })],
+    ["allowed_services[0]", (v) => base({ allowed_services: [v] })]
+  ];
+  const actorFields = ["id", "source", "task_id", "session_id"] as const;
+  /**
+   * DOKUMENTERT kapasitet (runbook §12 punkt 1, begrenset kapasitet): korte ord og rader UNDER radgrensen kan passere de frie etikettene, navn og id-er. Alt annet (lange rader, hex, base64, JWT, PEM, URL med brukerinfo, nokkel=verdi, NUL, null-bredde,
+   * helbredde sifre, 32+ bokstaver) skal avvises i ALLE felt. En innstramming av et dokumentert par bryter ikke testen (kun de listede parene er unntatt); et nytt hull gjoer det.
+   */
+  const CAPACITY_REGISTRATION = new Set([
+    "b62_chunks_15:display_name", "b62_chunks_15:purpose", "letters_only_20:display_name", "letters_only_20:purpose", "letters_only_20:vault_path", "letters_only_20:platform_secret_id"
+  ]);
+  const CAPACITY_ACTOR = new Set(["letters_only_20:id", "letters_only_20:source", "letters_only_20:task_id", "letters_only_20:session_id", "upper_chunks_16_underscore:task_id", "upper_chunks_16_underscore:session_id"]);
+
+  it("matrisen er ikke vakuoes: grunnregistreringen og grunnaktoeren er gyldige, og minst 12 familier avvises i ALLE registreringsfelt", () => {
+    expect(validateRegistration(base({})).ok).toBe(true);
+    expect(validateActor({ kind: "person", id: "owner-1", source: "platform_cli", task_id: "platform_cli:seed", session_id: "cli-session-1" }).ok).toBe(true);
+    const rejectedEverywhere = Object.entries(families).filter(([, value]) => registrationFields.every(([, make]) => !validateRegistration(make(value)).ok));
+    expect(rejectedEverywhere.length).toBeGreaterThanOrEqual(12);
+  });
+
+  it("registreringsfelt: ingen verdi-familie aksepteres i noe felt utenfor den dokumenterte kapasiteten (hex-40/64, 32+ bokstaver, JWT, PEM, URL, base64, ... er avvist overalt)", () => {
+    const accepted: string[] = [];
+    for (const [family, value] of Object.entries(families)) {
+      for (const [field, make] of registrationFields) if (validateRegistration(make(value)).ok) accepted.push(`${family}:${field}`);
+    }
+    expect(accepted.filter((pair) => !CAPACITY_REGISTRATION.has(pair))).toEqual([]);
+  });
+
+  it("aktoerfelt (id, kilde, task_id, session_id): samme krav; kun korte rader og understrek-delte rader under radgrensen passerer (dokumentert kapasitet)", () => {
+    const accepted: string[] = [];
+    for (const [family, value] of Object.entries(families)) {
+      for (const field of actorFields) {
+        const actor = { kind: "person", id: "owner-1", source: "platform_cli", task_id: "platform_cli:seed", session_id: "cli-session-1", [field]: value };
+        if (validateActor(actor).ok) accepted.push(`${family}:${field}`);
+      }
+    }
+    expect(accepted.filter((pair) => !CAPACITY_ACTOR.has(pair))).toEqual([]);
+  });
+
+  it("hex-40 i en tjeneste og 64 bokstaver i en vault-sti er avvist (reviewer A: V-serien, stoppet av tjenestevokabularet og radtaket)", () => {
+    const hex40 = draw(HEX, 40);
+    const letters64 = draw(LOW, 64);
+    expect(validateRegistration(base({ allowed_services: [hex40] })).ok).toBe(false);
+    expect(validateRegistration(base({ allowed_services: ["platform-plane", hex40] })).ok).toBe(false);
+    expect(validateRegistration(base({ vault_path: `/${letters64}` })).ok).toBe(false);
+    expect(validateRegistration(base({ vault_path: `/${letters64.slice(0, 24)}/${letters64.slice(24, 48)}` })).ok).toBe(true);
+    expect(isAuditableServiceName(hex40)).toBe(false);
+    expect(isAuditableServiceName(letters64)).toBe(false);
+  });
+});

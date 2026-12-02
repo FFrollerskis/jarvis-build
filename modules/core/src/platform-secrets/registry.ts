@@ -442,8 +442,9 @@ export class PlatformSecretRegistry {
       if (current.status === "retired") throw new PlatformRegistryError("entry_retired");
       if (current.status !== "active" && current.status !== "rotation_due") throw new PlatformRegistryError("invalid_transition");
       if (current.last_rotated_at !== null && rotatedAt.getTime() < current.last_rotated_at.getTime()) throw new PlatformRegistryError("rotated_at_not_after_previous");
-      // For en hendelsesaarsak (lekkasje/kompromittering ...) maa rotasjonen vaere datert ETTER hendelsen (B-L2): et bakdatert tidspunkt nuller ikke en paakrevd rotasjon.
-      if (current.status === "rotation_due" && current.rotation_due_reason !== "max_age") {
+      // For en hendelsesaarsak (lekkasje/kompromittering ...) maa rotasjonen vaere datert ETTER hendelsen (B-L2): et bakdatert tidspunkt nuller ikke en paakrevd rotasjon. Sjekken er UBETINGET for rotation_due (ogsaa
+      // et kalenderforfall): `requireRotation` oppgraderer et kalenderforfall til hendelsesaarsaken, og `rotated_at_not_after_previous` dekker besvarte hendelser, men vakten skal ikke avhenge av den invarianten.
+      if (current.status === "rotation_due") {
         const eventAt = await this.latestRequiredEventAt(client, current);
         if (eventAt !== null && rotatedAt.getTime() < eventAt.getTime()) throw new PlatformRegistryError("rotated_at_before_event");
       }

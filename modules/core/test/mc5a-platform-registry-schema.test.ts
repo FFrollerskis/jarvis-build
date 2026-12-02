@@ -474,6 +474,17 @@ describe("F: invarianter avviser ugyldige og farlige rader", () => {
     await rejects({ vault_path: "/dns", vault_key: "D_TOKEN" }, /platform_secret_registry_vault_ref_uq|duplicate key/, "dup-vault-ref");
   });
 
+  it("B-L3: den unike vault-referansen er PARTIELL (WHERE status <> 'retired'): en avviklet oppfoering frigjoer (miljoe, sti, noekkel) for en NY id, en LEVENDE duplikat nektes fortsatt, og den avviklede id-en forblir opptatt", async () => {
+    const ref = { vault_path: "/retireidx", vault_key: "F_RETIRE_IDX" };
+    const duplicate = /platform_secret_registry_vault_ref_uq|duplicate key/;
+    await insertRow(platformPool, row({ platform_secret_id: "prod.f-retire-idx-a", ...ref }));
+    await expect(insertRow(platformPool, row({ platform_secret_id: "prod.f-retire-idx-b", ...ref }))).rejects.toThrow(duplicate);
+    await updateRow(platformPool, "prod.f-retire-idx-a", "status = 'retired', retired_at = now()", 2);
+    await insertRow(platformPool, row({ platform_secret_id: "prod.f-retire-idx-b", ...ref }));
+    await expect(insertRow(platformPool, row({ platform_secret_id: "prod.f-retire-idx-c", ...ref }))).rejects.toThrow(duplicate);
+    await expect(insertRow(platformPool, row({ platform_secret_id: "prod.f-retire-idx-a", vault_path: "/retireidx2", vault_key: "F_RETIRE_IDX2" }))).rejects.toThrow(/platform_secret_registry_pkey|duplicate key/);
+  });
+
   it("vault-referanser: ingen ../, ingen dobbel skraastrek, kun STORE_SNAKE-noekler; legacy_ref er et navn, ikke en verdi", async () => {
     for (const [i, path] of ["/a/../b", "//a", "/a//b", "a/b", "/a/", "/.hidden", "/with space", "/dns?x=1"].entries()) await rejects({ vault_path: path, vault_key: `F_PATH_${i}` }, /platform_secret_registry_vault_path_ck/, `path-${i}`);
     for (const [i, key] of ["lower_case", "A", "WITH SPACE", "A=B", "TOKEN-", "1TOKEN"].entries()) await rejects({ vault_key: key, vault_path: `/k${i}` }, /platform_secret_registry_vault_key_ck/, `key-${i}`);
@@ -548,6 +559,46 @@ describe("F: invarianter avviser ugyldige og farlige rader", () => {
     await rejects({ created_by: "owner" }, /platform_secret_registry_created_by_ck/, "actor-1");
     await rejects({ updated_by: "person:" }, /platform_secret_registry_updated_by_ck/, "actor-2");
     await rejects({ last_used_by_service: "API" }, /platform_secret_registry_last_used_by_ck/, "last-used-by");
+  });
+
+  it("run-tak i DB (A-F2): audit-kolonnene (actor_id, source, service, task_id, session_id, reason_code), policy.updated_by og display_name-ordtaket avviser 25+ sammenhengende tegn; 24 og en UUID med bindestreker er lov", async () => {
+    // Hver sondering kjoerer i en transaksjon som ALLTID rulles tilbake (en godtatt rad etterlater ingenting i den append-only revisjonen).
+    const probe = async (sql: string, params: unknown[]): Promise<void> => {
+      const client = await platformPool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(sql, params);
+      } finally {
+        await client.query("ROLLBACK").catch(() => undefined);
+        client.release();
+      }
+    };
+    const insertAudit = (over: Record<string, unknown>): Promise<void> => {
+      const v: Record<string, unknown> = { event_type: "rotation_policy_changed", actor_kind: "system", actor_id: "test", source: "test", ...over };
+      const keys = Object.keys(v);
+      return probe(`INSERT INTO platform_secret_audit (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")})`, keys.map((k) => v[k]));
+    };
+    const uuid = "123e4567-e89b-12d3-a456-426614174000";
+    const columns: Array<[string, RegExp]> = [
+      ["actor_id", /platform_secret_audit_actor_id_ck/], ["source", /platform_secret_audit_source_ck/], ["service", /platform_secret_audit_service_ck/], ["task_id", /platform_secret_audit_task_id_ck/],
+      ["session_id", /platform_secret_audit_session_id_ck/], ["reason_code", /platform_secret_audit_reason_code_ck/]
+    ];
+    for (const [column, constraint] of columns) {
+      await expect(insertAudit({ [column]: "a".repeat(25) }), `${column}: 25`).rejects.toThrow(constraint);
+      await expect(insertAudit({ [column]: "k".repeat(40) }), `${column}: 40`).rejects.toThrow(constraint);
+      await expect(insertAudit({ [column]: "a".repeat(24) }), `${column}: 24`).resolves.toBeUndefined();
+    }
+    await expect(insertAudit({ actor_id: uuid })).resolves.toBeUndefined();
+    await expect(insertAudit({ task_id: `seed:${uuid}`, session_id: uuid })).resolves.toBeUndefined();
+    // Policyens updated_by (kolonne-UPDATE) har samme tak; en UUID og en kort id er lov. max_age_days er uendret, saa ingen policy-revisjon kreves.
+    const setBy = (value: string): Promise<void> => probe("UPDATE platform_rotation_policy SET updated_by = $1 WHERE risk_class = 'A'", [value]);
+    await expect(setBy(`person:${"a".repeat(25)}`)).rejects.toThrow(/platform_rotation_policy_updated_by_ck/);
+    await expect(setBy(`person:${"7".repeat(40)}`)).rejects.toThrow(/platform_rotation_policy_updated_by_ck/);
+    await expect(setBy(`person:${"a".repeat(24)}`)).resolves.toBeUndefined();
+    await expect(setBy(`person:${uuid}`)).resolves.toBeUndefined();
+    // display_name: ordtaket (24 tegn per ord) gjelder ogsaa her, ikke bare for purpose.
+    await rejects({ display_name: `Key ${"x".repeat(25)} end`, vault_key: "F_CAP_NAMEW" }, /platform_secret_registry_display_name_ck/, "cap-name-word");
+    await insertRow(platformPool, row({ platform_secret_id: "prod.f-cap-name-ok", vault_key: "F_CAP_NAME_OK", vault_path: "/capname", display_name: `Key ${"x".repeat(24)} end` }));
   });
 
   it("revisjon: lukket vokabular for hendelse/status/aarsak/felt, aktoer-kind, og FK mot registeret", async () => {
