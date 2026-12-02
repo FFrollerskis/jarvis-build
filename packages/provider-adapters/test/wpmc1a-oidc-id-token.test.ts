@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_AUTH_STRENGTH_POLICY, type AuthStrengthPolicy } from "@jarvis/contracts";
 import { b64uDecode, b64uEncode } from "../src/oidc/base64url.ts";
@@ -116,6 +116,51 @@ describe("JWK-import (kun offentlige RS256/ES256-nøkler til signaturverifiserin
     expect(parseJwks({ keys: "no" })).toBeUndefined();
     expect(parseJwks(null)).toBeUndefined();
     expect(parseJwks({ keys: Array.from({ length: 65 }, (_, i) => ({ ...ec.publicJwk, kid: `k${i}` })) })).toBeUndefined();
+  });
+
+  // A-LOW-1 (fiks-runde 1): en svak RSA-eksponent (e = 1, 3, partall) lar noen FORFALSKE en signatur uten privatnøkkel; nøkkelen avvises derfor ved import (offentlig eksponent >= 65537 og odde).
+  const eBytes = (e: number): string => {
+    const hex = e.toString(16);
+    return b64uEncode(Buffer.from(hex.length % 2 === 0 ? hex : `0${hex}`, "hex"));
+  };
+  const withExponent = (e: string): Record<string, unknown> => ({ ...rsa.publicJwk, e, kid: "exp-test" });
+
+  it("A-LOW-1: RSA-eksponenten er grensetestet: e = 0, 1, 2, 3, 65535 (odde, under 65537), 65536 og 65538 (partall) avvises; 65537 og 65539 (odde, >= 65537) godtas", () => {
+    for (const e of [1, 2, 3, 5, 17, 255, 65_535, 65_536, 65_538, 65_540]) expect(importVerificationKey(withExponent(eBytes(e))), `e=${e}`).toBeUndefined();
+    expect(importVerificationKey(withExponent(b64uEncode(Buffer.from([0])))), "e=0").toBeUndefined();
+    for (const e of [65_537, 65_539, 1_000_003]) expect(importVerificationKey(withExponent(eBytes(e))), `e=${e}`).toMatchObject({ kid: "exp-test", alg: "RS256" });
+    // ledende nullbyte endrer ikke verdien: 0x00 0x01 0x00 0x01 er 65537 (godtas), og 0x00 0x00 0x01 er 1 (avvises)
+    expect(importVerificationKey(withExponent(b64uEncode(Buffer.from([0, 1, 0, 1]))))).toBeDefined();
+    expect(importVerificationKey(withExponent(b64uEncode(Buffer.from([0, 0, 1]))))).toBeUndefined();
+    expect(importVerificationKey(withExponent(b64uEncode(Buffer.from([1, 0, 0])))), "e=65536").toBeUndefined();
+    // den ekte testnøkkelen (e = 65537) er fortsatt godtatt
+    expect(importVerificationKey(rsa.publicJwk)).toMatchObject({ alg: "RS256" });
+  });
+
+  it("A-LOW-1 (reviewerens probe A-X2): en token FORFALSKET uten privatnøkkel mot en nøkkel med e = 1 verifiserer mot den rå nøkkelen (angrepet er ekte), men nøkkelen avvises ved import, så ingen forfalsket token aksepteres", async () => {
+    const weak = { ...rsa.publicJwk, e: "AQ", kid: "weak-e1" }; // e = 1
+    const forgedClaims = claims({ sub: "attacker-chosen-subject" });
+    // EMSA-PKCS1-v1_5(SHA-256) uten privatnøkkel: 0x00 01 FF..FF 00 || DigestInfo(sha256); med e = 1 er signaturen selve EM
+    const forged = assemble({ alg: "RS256", kid: "weak-e1" }, forgedClaims, (input) => {
+      const digest = createHash("sha256").update(input).digest();
+      const info = Buffer.concat([Buffer.from("3031300d060960864801650304020105000420", "hex"), digest]);
+      const modulusBytes = (b64uDecode(weak["n"] as string) as Buffer).length;
+      return Buffer.concat([Buffer.from([0x00, 0x01]), Buffer.alloc(modulusBytes - info.length - 3, 0xff), Buffer.from([0x00]), info]);
+    });
+    // kontroll: den RÅ nøkkelen (uten vår import) ville akseptert forfalskningen: testen er ikke tom
+    const rawKey: VerificationKey = { kid: "weak-e1", alg: "RS256", key: createPublicKey({ key: weak as never, format: "jwk" }) };
+    const parsed = parseCompactJws(forged);
+    expect("code" in parsed).toBe(false);
+    expect(verifySignature(parsed as never, rawKey)).toBe(true);
+    expect((await verifyIdToken(forged, ctx({ keys: async () => rawKey }))).subject).toBe("attacker-chosen-subject");
+    // vår import avviser nøkkelen, også inne i et JWKS (resten av settet beholdes)
+    expect(importVerificationKey(weak)).toBeUndefined();
+    const set = parseJwks({ keys: [weak, ec.publicJwk] }) as NonNullable<ReturnType<typeof parseJwks>>;
+    expect(set.keys.has("weak-e1")).toBe(false);
+    expect(set.keys.has("ec-1")).toBe(true);
+    expect(set.rejected).toBe(1);
+    const strict = ctx({ keys: async (kid, alg) => { const k = set.keys.get(kid); if (!k || k.alg !== alg) throw new IdpError("id_token_key_unknown"); return k; } });
+    expect(await codeOf(verifyIdToken(forged, strict))).toBe("id_token_key_unknown");
   });
 });
 

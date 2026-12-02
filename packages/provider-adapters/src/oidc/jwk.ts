@@ -4,7 +4,7 @@ import { b64uDecode } from "./base64url.ts";
 /**
  * WP-MC1a: import av OFFENTLIGE signaturnøkler fra et JWKS (RFC 7517) til `node:crypto`-nøkler. Ingen JOSE-avhengighet: kun det id_token-verifikasjonen trenger (RS256 og ES256), og alt annet avvises.
  *
- * En nøkkel er brukbar bare hvis: den er en RSA-nøkkel (>= 2048 bit) eller en EC P-256-nøkkel; den har en `kid`; den er ment for signaturverifisering (`use` er `sig` eller utelatt, `key_ops` inneholder `verify`
+ * En nøkkel er brukbar bare hvis: den er en RSA-nøkkel (>= 2048 bit, offentlig eksponent odde og >= 65537) eller en EC P-256-nøkkel; den har en `kid`; den er ment for signaturverifisering (`use` er `sig` eller utelatt, `key_ops` inneholder `verify`
  * hvis oppgitt); `alg` (hvis oppgitt) er nøyaktig algoritmen nøkkeltypen tilsier (RSA -> RS256, EC -> ES256); og den har INGEN private felt (en offentlig JWKS med `d`/`p`/`q`/`k` er en lekkasje hos IdP-en
  * og en nøkkel vi aldri vil bruke). Algoritmen bindes til nøkkeltypen (`VerificationKey.alg`), slik at en RS256-nøkkel aldri kan verifisere en HS256-/ES256-token og omvendt (algoritmeforvirring).
  */
@@ -18,6 +18,7 @@ export interface VerificationKey {
 
 const PRIVATE_PARAMS = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"] as const;
 const MIN_RSA_BITS = 2048;
+const MIN_RSA_EXPONENT = 65_537n;
 const MAX_KEYS_PER_SET = 64;
 const MAX_KID_LENGTH = 256;
 
@@ -47,6 +48,10 @@ export function importVerificationKey(jwk: unknown): VerificationKey | undefined
       const n = b64uDecode(jwk["n"]);
       const e = b64uDecode(jwk["e"]);
       if (n === null || e === null || n.length === 0 || e.length === 0 || bitLength(n) < MIN_RSA_BITS) return undefined;
+      // A-LOW-1: en svak offentlig eksponent (0, 1, 2, 3, ... partall) lar en angriper forfalske en signatur UTEN privatnøkkel (med e = 1 er signaturen bare EMSA-PKCS1-paddingen av innholdet). `createPublicKey` godtar dem, så
+      // grensen settes her: eksponenten må være odde og minst 65537 (F4, det alle IdP-er bruker).
+      const exponent = BigInt(`0x${e.toString("hex")}`);
+      if (exponent < MIN_RSA_EXPONENT || exponent % 2n === 0n) return undefined;
       const key = createPublicKey({ key: { kty: "RSA", n: jwk["n"] as string, e: jwk["e"] as string }, format: "jwk" });
       if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < MIN_RSA_BITS) return undefined;
       return { kid, alg: "RS256", key };
