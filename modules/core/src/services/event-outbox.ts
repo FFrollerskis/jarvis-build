@@ -206,19 +206,23 @@ const trustedAuditIds = (e: EventEnvelopeV2): AuditIds => ({
  * (fiks-runde 1, L1: et token i `task_id`/`session_id`/aktør-ID ble ekkoet til `audit_events`). En ID som ikke består (eller en vakt som kaster) utelates; personen faller da tilbake til `system`. Beregnes synkront, FØR første await.
  */
 function rejectionAuditIds(e: EventEnvelopeV2, guard: PayloadGuard): AuditIds {
-  const clean = (value: string): boolean => {
+  const cleanAll = (values: string[]): boolean => {
     try {
-      return guard.check({ ids: [value] }).ok && secretScanPayloadGuard.check({ ids: [value] }).ok;
+      return guard.check({ ids: values }).ok && secretScanPayloadGuard.check({ ids: values }).ok;
     } catch {
       return false;
     }
   };
+  const clean = (value: string): boolean => cleanAll([value]);
   const ids = trustedAuditIds(e);
-  return {
-    person_id: ids.person_id === "system" || clean(ids.person_id) ? ids.person_id : "system",
-    ...(ids.session_id !== undefined && clean(ids.session_id) ? { session_id: ids.session_id } : {}),
-    ...(ids.task_id !== undefined && clean(ids.task_id) ? { task_id: ids.task_id } : {})
-  };
+  const person = ids.person_id === "system" || clean(ids.person_id) ? ids.person_id : "system";
+  const session = ids.session_id !== undefined && clean(ids.session_id) ? ids.session_id : undefined;
+  const task = ids.task_id !== undefined && clean(ids.task_id) ? ids.task_id : undefined;
+  // Delta-review NF-1: et token delt over flere ID-er (task_id = første halvdel, session_id = resten) består hver for seg, men vakten skanner søsken SAMMEN (i rekkefølgen aktør, oppgave, økt, som `guardSubject`) og avviste hendelsen: revisjonen
+  // skal ikke lagre begge halvdelene. Består de gjenværende ID-ene ikke SAMMEN, utelates alle.
+  const together = [...(person !== "system" ? [e.actor_ref] : []), ...(task !== undefined ? [task] : []), ...(session !== undefined ? [session] : [])];
+  if (together.length > 1 && !cleanAll(together)) return { person_id: "system" };
+  return { person_id: person, ...(session !== undefined ? { session_id: session } : {}), ...(task !== undefined ? { task_id: task } : {}) };
 }
 
 function auditParts(envelope: EventEnvelopeV2, note: AuditNote, ids: AuditIds): { subject: { tenant_id: string; person_id: string; session_id?: string }; entry: Parameters<typeof writeAudit>[2] } {
@@ -366,7 +370,11 @@ async function insertAndResolve(client: pg.ClientBase, envelope: EventEnvelopeV2
     );
   } catch (err) {
     // Tilbake til savepointet FØR feilen tolkes. Kan det ikke rulles tilbake (tilkoblingen er død), er den opprinnelige feilen det som teller.
-    if (guarded && !(await client.query(`ROLLBACK TO SAVEPOINT ${INSERT_SAVEPOINT}`).then(() => true, () => false))) throw err;
+    if (guarded) {
+      if (!(await client.query(`ROLLBACK TO SAVEPOINT ${INSERT_SAVEPOINT}`).then(() => true, () => false))) throw err;
+      // `ROLLBACK TO` beholder savepointet: frigi det også her, så ingen henlagt `dx1_outbox_insert` blir stående i kallerens transaksjon (delta-review NF-2).
+      await client.query(`RELEASE SAVEPOINT ${INSERT_SAVEPOINT}`).catch(() => undefined);
+    }
     const failure = classifyInsertFailure(err);
     if (failure.kind === "throw") throw failure.error;
     return resolveEventIdTaken(client, envelope);

@@ -904,3 +904,83 @@ describe("FIKS-RUNDE 1 (L4): revisjon av en avvisning i KLIENT-modus (O39) og fi
     expect(JSON.stringify({ m: e.message, i: e.issues })).not.toContain(hostileKey);
   });
 });
+
+describe("FIKS-RUNDE 2 (delta-review NF-1, NF-2, NF-4): savepointet frigis alltid, revisjonen skanner ID-ene SAMMEN, og 23514 mappes", () => {
+  const SAVEPOINT_GONE = "3B001"; // invalid_savepoint_specification: savepointet finnes ikke lenger
+
+  const savepointState = async (c: pg.Client): Promise<string> => c.query("ROLLBACK TO SAVEPOINT dx1_outbox_insert").then(() => "exists", (e: unknown) => (e as { code?: string }).code ?? "error");
+
+  it("M02: etter en VELLYKKET skriving i kallerens transaksjon finnes ikke `dx1_outbox_insert` lenger (RELEASE på suksess-veien)", async () => {
+    const good = task();
+    await clientTx(TENANT_A, async (c) => {
+      expect((await appendEventV2(c, good, { now: clock })).status).toBe("inserted");
+      expect(await savepointState(c)).toBe(SAVEPOINT_GONE);
+    });
+  });
+
+  it("NF-2: etter en MISLYKKET skriving (klasse 22) og etter `event_id_taken` er heller ikke savepointet igjen: ROLLBACK TO + RELEASE, ingen henlagt `dx1_outbox_insert`", async () => {
+    const bad = council({ n: 1 });
+    await clientTx(TENANT_A, async (c) => {
+      const e = await failure(appendEventV2(interceptInsert(c, swapParam(10, "2026-12-01T10:00:00.000Z", "0000-01-01T00:00:00.000Z")), bad, { now: clock }));
+      expect(e.reason).toBe("db_constraint_violation");
+      expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1);
+      const first = task();
+      expect((await appendEventV2(c, first, { now: clock })).status).toBe("inserted");
+      const taken = await appendEventV2(c, task({ event_id: first["event_id"] }), { now: clock });
+      expect(taken).toMatchObject({ status: "conflict", reason: "event_id_taken" });
+      expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1);
+      expect(await savepointState(c)).toBe(SAVEPOINT_GONE);
+    });
+  });
+
+  it("NF-2: kallerens EGET savepoint med samme navn som vårt står alene igjen etter en mislykket skriving (vi legger ingen rest bak oss)", async () => {
+    await clientTx(TENANT_A, async (c) => {
+      await c.query("SAVEPOINT dx1_outbox_insert"); // kallerens eget (tilfeldigvis samme navn)
+      const e = await failure(appendEventV2(interceptInsert(c, swapParam(10, "2026-12-01T10:00:00.000Z", "0000-01-01T00:00:00.000Z")), council({ n: 1 }), { now: clock }));
+      expect(e.reason).toBe("db_constraint_violation");
+      // Vi frigav vårt (nestede) savepoint; kun kallerens eget med samme navn står igjen: ÉN RELEASE tar det, en NESTE finner ingenting (en henlagt rest fra oss ville gjort at også den lyktes).
+      await c.query("RELEASE SAVEPOINT dx1_outbox_insert");
+      expect(await c.query("RELEASE SAVEPOINT dx1_outbox_insert").then(() => "exists", (e: unknown) => (e as { code?: string }).code)).toBe(SAVEPOINT_GONE);
+    });
+  });
+
+  it("M08: 23514 (check constraint) fra databasen gir db_constraint_violation (uten rå databasefeil), og kallerens transaksjon er brukbar", async () => {
+    const check = Object.assign(new Error("check"), { code: "23514" });
+    const input = task();
+    await clientTx(TENANT_A, async (c) => {
+      const e = await failure(appendEventV2(interceptInsert(c, () => ({ reject: check })), input, { now: clock }));
+      expect(e).toMatchObject({ reason: "db_constraint_violation", code: "DB_DATA.CONSTRAINT_VIOLATION" });
+      expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1);
+    });
+    expect(await row(input["event_id"] as string)).toBeUndefined();
+  });
+
+  it("NF-1: et token DELT over task_id og session_id avvises, og revisjonen lagrer verken halvdel (ID-ene skannes SAMMEN; pool og klient)", async () => {
+    const token = secretValues.token();
+    const first = token.slice(0, 22);
+    const rest = token.slice(22);
+    const mk = (): Record<string, unknown> => task({ task_id: first, session_id: rest });
+    const input = mk();
+    expect((await failure(appendEventV2(db.appPool, input, { now: clock }))).reason).toBe("payload_secret_detected");
+    const audits = await rejectionAudits(input["trace_id"] as string);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ task_id: null, session_id: null, person_id: "system" });
+    expect(audits[0]?.whole).not.toContain(first);
+    expect(audits[0]?.whole).not.toContain(rest);
+    const input2 = mk();
+    await clientTx(TENANT_A, async (c) => {
+      expect((await failure(appendEventV2(c, input2, { now: clock }))).reason).toBe("payload_secret_detected");
+      await c.query("COMMIT");
+    });
+    const audits2 = await rejectionAudits(input2["trace_id"] as string);
+    expect(audits2[0]).toMatchObject({ task_id: null, session_id: null, person_id: "system" });
+    expect(audits2[0]?.whole).not.toContain(first);
+  });
+
+  it("kontroll: rene task_id/session_id som IKKE danner et token sammen beholdes i revisjonen av en avvisning (ID-ene tapes ikke unødvendig)", async () => {
+    const input = task({ event_type: "council_result", source_system: "core.model-gateway", payload: { note: secretValues.token() }, task_id: "task-a1", session_id: "sess-b2" });
+    await failure(appendEventV2(db.appPool, input, { now: clock }));
+    expect((await rejectionAudits(input["trace_id"] as string))[0]).toMatchObject({ task_id: "task-a1", session_id: "sess-b2" });
+  });
+});
+
