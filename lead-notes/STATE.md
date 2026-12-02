@@ -657,3 +657,11 @@ D-470 byggepause opphevet; rekkefølge K+H1/H2 -> I+B3 -> D3+G1 -> G2+G3 -> G4. 
 - DX1: delta-review = MERGE (0 HIGH/MEDIUM; 3 LOW + 2 INFO). Lead rettet NF-1/NF-2/NF-4 (10135847: savepoint frigis på feil-veien, revisjonen skanner ID-ene sammen, tester M02/M08; 5 mutanter drept), flettet main 130f6227 (54647628, pushet). Full verifisering `verify-wp2.sh dx1 dx1-final` kjører (core HELE uten ipv4-contention, contracts, apps/api HELE, erasure, model-gateway, empire). PR-body /tmp/lead/prs/dx1.md (HEAD_SHA/VERIFIKASJON_TALL fylles).
 - MC2: A+B = MERGE ETTER FIKSER (2 MEDIUM: approverFor/enroll ignorerer medlemskap v2; skriveporten kun ToolGateway B-D; 7 LOW). Builder a7871f59 resumert med /tmp/lead/briefs/MC2-fix1.md (rapport /tmp/lead/MC2-fix1-report.md).
 - MC5a: reviewer A (a7e215d8) + B (a0b27c55) resumert (tipp 2ad398a0). MC1a: delta-review B (abe9b7ab) kjører. EX0ac: fikser a93927e0 kjører fix2.
+
+## 2026-12-02 19:15:11Z - lead
+## 2026-12-02 19:25Z - status
+- EX0ac: fix2 (5636af8f) + bekreftelsesreview A = MERGE (3 nye LOW A-E1..E3); verifisering ex0ac-final: statisk grønn, tester 60/61 filer (kun wpsec2-fix2-scaling lastflak). Gjenstår: A-E1 (retention_days undefined/NaN/Infinity fail-closed) + doc A-E2/E3 -> commit -> PR -> merge.
+- MC1a: delta-review B = MERGE ETTER FIKSER (D1 LOW fornavn: rettet, 6ba18c63 pushet med main 130f6227; D4 hasControlChar C1/U+2028 + tester + 4 mutanter). Verifisering mc1a-final køet bak DX1 (lås fullsuite2).
+- DX1: verifisering dx1-final kjører (tester). PR-body /tmp/lead/prs/dx1.md.
+- MC2: bygger a7871f59 på MC2-fix1.md. MC5a: begge reviewere MERGE ETTER FIKSER (4 MEDIUM); bygger a21025f8 resumert med /tmp/lead/briefs/MC5a-fix1.md.
+- Disk: / var 98 % (950 MB ledig); slettet 283 gamle /tmp/jarvis-pg-* og ferdige scratch-kopier -> 4 GB ledig. Funn utenfor pakkene (MC5a review A I1): samme temp-tabell-skygging i eldre trigger-funksjoner (075 ledger m.fl.): egen herdings-PR (SHADOW1) etter bølgen.
