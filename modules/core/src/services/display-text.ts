@@ -41,6 +41,21 @@ function neutralizeEntities(text: string): string {
   return ENTITY_TEST.test(out) ? out.replace(/&/g, "") : out;
 }
 
+/**
+ * WP-HARD1 (T1b DA-1): kutter til høyst `maxUnits` UTF-16-ENHETER uten å dele et surrogatpar. `text.slice(0, n)` midt i et par (en emoji nøyaktig ved kuttgrensen) gir et ENSOMT surrogat: ugyldig UTF-8/JSON og `request_digest_invalid:lone_surrogate`
+ * når teksten når en forespørsels-digest (`telegram.notify` i `enforce`). Grensen er i UTF-16-enheter (ikke kodepunkter) fordi mottakerens skjema (`telegram.notify`: maks 4 000) teller enheter. Ingen `…`: kalleren avgjør markeringen.
+ * Et surrogat som allerede er ensomt i INNDATA røres ikke (kun det kuttet selv kan lage et nytt).
+ */
+export function clipUtf16Safe(text: string, maxUnits: number): string {
+  const max = Math.max(0, Math.trunc(maxUnits));
+  if (text.length <= max) return text;
+  let end = max;
+  if (end > 0 && isHighSurrogateUnit(text.charCodeAt(end - 1)) && isLowSurrogateUnit(text.charCodeAt(end))) end -= 1;
+  return text.slice(0, end);
+}
+const isHighSurrogateUnit = (unit: number): boolean => unit >= 0xd800 && unit <= 0xdbff;
+const isLowSurrogateUnit = (unit: number): boolean => unit >= 0xdc00 && unit <= 0xdfff;
+
 /** Kappet på KODEPUNKTER (ikke UTF-16-enheter), med `…` som siste tegn. Aldri en halv surrogat. */
 function cut(text: string, max: number): string {
   if (text.length <= max) return text;

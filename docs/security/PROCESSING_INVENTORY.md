@@ -142,7 +142,7 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Memory space/tenant:** system (alle tabeller tenant-skopet med FORCE RLS unntatt dokumenterte globale: `scheduler_state`, `capabilities`, `evolution_change_ledger`, `self_modification_requests`, `github_rate_limit_state`, `telegram_poll_state`)
 - **Datakategori:** Tekniske data (logger, diagnoser); kan inneholde stedsnavn/IP
 - **Retensjon:** Følger hendelsen; ingen automatisk sletting ennå. Overgangshistorikken (`incident_transitions`, WP-E1: hvem/når/hvorfor per statusendring, kun sanert kort årsak og pekere) er append-only og forsvinner kun sammen med hendelsen (erasure-kaskade). Produsent-helsen (`incident_producer_runs`) er driftsstatus per tenant uten innhold.
-- **Eksterne mottakere:** Sentry/Grafana m.fl. kun hvis koblet
+- **Eksterne mottakere:** Sentry/Grafana m.fl. kun hvis koblet; eierens EGEN overvåkingsmonitor via utgående heartbeat-ping (se 2c), kun når en heartbeat-URL er satt
 - **Tabeller:** `incident_diagnoses`, `incident_diagnosis_evidence`, `incident_evidence`, `incident_producer_runs`, `incident_repair_tasks`, `incident_transitions`, `incidents`, `infra_executions`, `infra_recovery_actions`
 
 ### Situasjonsmotor og kontroll
@@ -313,6 +313,23 @@ trening, retensjon) er **IKKE VERIFISERT** for alle skyleverandører under, med 
 | `apns` | Apple Push Notification service | backlog | IKKE I BRUK (backlog) |
 | `ios_shortcuts` | iOS Shortcuts | backlog | IKKE I BRUK (backlog) |
 | `apple_watch` | Apple Watch | backlog | IKKE I BRUK (backlog) |
+
+### 2c. Utgående overvåkingsping (heartbeat / dead man's switch; WP-C2 og WP-OPS2a K3; ført 2026-12-01)
+Tre valgfrie, utgående ping fra Jarvis til en monitor eieren selv velger. Alle er AV uten URL (ingen timer, ingen utgående kall, ingen loggrad). Ingen leverandør er bygget inn (ingen kjerneavhengighet, D-64: ren transport).
+
+| Sti (miljøvariabel) | Prosess | Sendes når | Standardintervall |
+|---|---|---|---|
+| `JARVIS_UPTIME_HEARTBEAT_URL` | api | databasen svarer og `/health` gir 200 (aldri et «feiler»-ping: stillhet = alarm) | 60 s (10-3600) |
+| `JARVIS_BACKUP_HEARTBEAT_URL` (+ `_START_URL`, `_FAIL_URL`) | backup-skriptet på verten (`ops/backup`) | ved start, suksess og feil av en planlagt backup (`<URL>/start`, `<URL>`, `<URL>/fail`) | per backup |
+| `JARVIS_WATCHDOG_HEARTBEAT_URL` | worker | vakthundens siste FULLFØRTE tikk er yngre enn maks(3 x `JARVIS_WATCHDOG_INTERVAL_MS`, 2 min) OG `SELECT 1` svarer innen 3 s (aldri et «feiler»-ping: stillhet = alarm) | 60 s (10-3600) |
+
+- **Innhold som sendes:** én HTTP `GET` uten kropp, uten cookies og uten autorisasjonshoder, med en fast `User-Agent` (API: `jarvis-api-uptime/1`, vakthund: `jarvis-watchdog-heartbeat/1`). Redirect følges aldri og svarkroppen leses aldri. Ingen personopplysninger, tenant-data, hendelses- eller jobbtekst, kostnader eller hemmeligheter i sti, kropp eller header; kun status.
+- **Hva mottakeren likevel kan se:** NAS-ens offentlige IP-adresse (kilde), tidspunkt og frekvens (at Jarvis kjører, og når den blir stille), `User-Agent`, og selve URL-en. URL-en er en kapabilitet (nøkkelen står ofte i stien): den behandles som en hemmelighet, ligger kun i `.env`, og logges aldri (kun opprinnelsen `https://vert`).
+- **Mottaker:** eierens eget valg av monitor. Region, databehandleravtale og retensjon hos monitoren er `IKKE VERIFISERT` og føres i `PROCESSOR_REGION_MATRIX.md` når eieren har valgt leverandør (ny rad «Ekstern overvåkingsmonitor (dead man's switch)», status `IKKE VALGT`). Ingen sensitive spaces er involvert.
+- **Lagring hos Jarvis:** ingen (ingen tabell, kolonne eller migrasjon). Pinghistorikk hos monitoren følger monitorens egen retensjon.
+- **Nettverk:** kun utgående HTTPS (port 443) mot monitorens vert; worker-containeren må kunne nå monitoren. Vakthund-pinget avviser ved oppstart `https` mot loopback, privat, link-local eller uspesifisert adresse og `localhost` (et vertsnavn som via DNS peker til en privat adresse fanges ikke).
+- **DPIA-trigger (§3):** ingen treffes (ingen særlige kategorier, ingen innhold, ingen automatisert beslutning); ingen DPIA-endring nødvendig.
+- **Vakt:** `d420-processing-inventory` dekker IKKE monitor-mottakere (kun tabeller, `CONNECTOR_REGISTRY`, modellleverandører og DPIA-lenker); WP-C2-pingene var heller ikke ført før denne seksjonen. Et valgfritt tillegg til vakten (hver `JARVIS_*_HEARTBEAT_URL` i `infra/local/service-env.mjs` må ha en rad her) er Q-89 pkt 6.
 
 ## 3. DPIA-trigger-matrise
 En ny funksjon/kilde som treffer minst én trigger MÅ ha (eller oppdatere) tilhørende DPIA FØR den får data i produksjon (fase-/porten gjelder).
