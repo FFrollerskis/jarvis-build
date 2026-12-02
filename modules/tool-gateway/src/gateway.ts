@@ -9,7 +9,7 @@ import { assessClassDPipeline, isClassDExempt, isNotFoundError, ownerStepUpDenia
 import { CLASS_C_READ_TIMEOUT_MS, isClassCReadAllowed, requestDigestOf, type ClassCMode, type ClassCPipeline } from "./class-c-pipeline.ts";
 import { isIndeterminateTransportError, transportErrorKind } from "./transport-errors.ts";
 import { isPolicyDenied } from "./policy-denied.ts";
-import { errorText, settle, thrownMessage } from "./thrown-text.ts";
+import { errorText, NON_ERROR_THROWN, settle, thrownMessage } from "./thrown-text.ts";
 import { isFinancialNamespace } from "./tool-manifest.ts";
 import type { AutonomyBindability } from "./autonomy-bindable.ts";
 import {
@@ -1354,11 +1354,11 @@ export class ToolGateway {
         // (raden tilbake til `failed`). Aldri en utført mutasjon etter en hoppet-over preflight (det ga tidligere `unverified class_c_no_baseline` MED en endret leverandør).
         const fresh = await classCRun.preflight(request.parameters, classCRead, { replay: false });
         if (fresh.block !== null) {
-          await this.releaseLedgerReservation(tenantId, ledgerKey, `rearm_${fresh.block}`);
+          await this.releaseLedgerReservation(tenantId, ledgerKey, `rearm_${fresh.block}`, reservation.at);
           return deny(fresh.block, classCAudit());
         }
         beforeState = fresh.beforeState;
-        await this.updateLedgerBeforeState(tenantId, ledgerKey, beforeState);
+        await this.updateLedgerBeforeState(tenantId, ledgerKey, beforeState, reservation.at);
       } else if (gate === "rearmed_unvalidated") {
         // WP-F1 (review F6): re-arm av en feilet rad uten at validatoren har kjørt. Kjør den på FERSK tilstand (utenfor transaksjonen) før noe utføres; feiler den,
         // frigis reservasjonen uten leverandørkall (raden tilbake til `failed`, ikke ukjent utfall).
@@ -1388,13 +1388,13 @@ export class ToolGateway {
     if (classCRun !== null) {
       const denial = await this.liveControlDenial(request.tool_id, definition, credentialRef, isCredentialRevocationSelfRecovery);
       if (denial !== null) {
-        if (ledgerKey !== undefined) await this.releaseLedgerReservation(tenantId, ledgerKey, `recheck_${denial}`);
+        if (ledgerKey !== undefined) await this.releaseLedgerReservation(tenantId, ledgerKey, `recheck_${denial}`, reservation.at);
         return deny(denial, classCAudit());
       }
       // A-F1 (forsvar i dybden): i `enforce` utføres ALDRI en mutasjon uten en preflight som har lest før-tilstanden. Alle veier hit har en baseline (bestått preflight, eller den ferske etter replay-hopp over); skulle en fremtidig vei mangle den,
       // avslås kallet her (reservasjonen frigis) i stedet for å utføre en mutasjon som deretter ender som `unverified class_c_no_baseline`.
       if (classCRun.mode === "enforce" && !classCRun.hasBaseline) {
-        if (ledgerKey !== undefined) await this.releaseLedgerReservation(tenantId, ledgerKey, "class_c_preflight_missing");
+        if (ledgerKey !== undefined) await this.releaseLedgerReservation(tenantId, ledgerKey, "class_c_preflight_missing", reservation.at);
         return deny("class_c_preflight_missing", classCAudit());
       }
     }
@@ -1416,8 +1416,14 @@ export class ToolGateway {
       const raw = thrownMessage(err);
       // WP-F1: «utfall ukjent» = gateway-tidsavbrudd ELLER en transport som selv vet at leverandørkallet kan ha gått gjennom (`outcome_unknown:...`).
       // Review M1: OG en uavklart transportfeil på en ikke-idempotent klasse C/D-mutasjon (feilformen avgjøres av `isIndeterminateTransportError`; DNS/tilkobling nektet/TLS beviser at ingenting ble sendt og forblir `failed`).
-      const transportUnknown = !isOutcomeUnknownMessage(raw) && mayDuplicateOnRetry(definition) && settle(() => isIndeterminateTransportError(err), false);
-      const message = transportUnknown ? `${OUTCOME_UNKNOWN_PREFIX}:transport_${settle(() => transportErrorKind(err), "network" as const)}` : raw;
+      // WP-HARD1 fiks (review A, M1): en kastet verdi uten lesbar melding (streng, `null`, tall, objekt uten `message`, kastende getter/Proxy) kan ikke bevise «aldri sendt». På main avviste dette `execute()` og lot ledger-raden stå `reserved`
+      // (retry blokkert, mutasjonen aldri sendt to ganger); `failed` + retry-bar ville gjort GWERR til en dobbeltutførelse. For en ikke-idempotent klasse C/D-mutasjon er utfallet derfor UKJENT (`unverified`, blokkert retry, eier varslet);
+      // en klassifiserer som selv kaster gir også «ukjent» (fail-closed). Idempotente definisjoner og klasse A/B er uendret (`failed`, `tool_failed:non_error_thrown`).
+      const nonError = raw === NON_ERROR_THROWN;
+      const transportUnknown = !isOutcomeUnknownMessage(raw) && mayDuplicateOnRetry(definition) && (nonError || settle(() => isIndeterminateTransportError(err), true));
+      const message = transportUnknown
+        ? (nonError ? `${OUTCOME_UNKNOWN_PREFIX}:${NON_ERROR_THROWN}` : `${OUTCOME_UNKNOWN_PREFIX}:transport_${settle(() => transportErrorKind(err), "network" as const)}`)
+        : raw;
       failure = { message, timedOut: isOutcomeUnknownMessage(message) };
       // WP-G1c (JARVIS-112 g4): et typet policy-avslag (`PolicyDeniedError`) er Jarvis' egen beslutning, ikke en leverandørfeil: connector-helsen røres ikke. ALT annet er klassifisert som før.
       if (!settle(() => isPolicyDenied(err), false)) {

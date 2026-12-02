@@ -16,7 +16,7 @@ import { RESERVED_AT_RETURNING, reservedAtGuard, reservedAtOf } from "../src/led
  * (eller samme rolle med en annen stil) kunne tolke tokenet annerledes, så `executed_at = $n::timestamptz` traff ikke raden og ferdigstillingen ble «tapt». Nå er tokenet ISO-8601 UTC med mikrosekunder fra `to_char`, uavhengig av sesjon.
  * Ekte embedded Postgres: (1) tokenet er ISO for ALLE stil-/tidssone-kombinasjoner, (2) en token tatt i én stil/sone treffer raden i en ANNEN, (3) hele gatewayen (binding PÅ) ferdigstiller under en rolle med `DateStyle='Postgres, MDY'` + `Asia/Kolkata`.
  */
-const identity: IdentityContext = { person_id: "person-tobias", tenant_id: "tenant-ds", memory_space_id: "personal", session_id: "sess-ds", device_id: "dev-pc", channel: "api", auth_strength: "active" };
+const identity: IdentityContext = { person_id: "person-owner", tenant_id: "tenant-ds", memory_space_id: "personal", session_id: "sess-ds", device_id: "dev-pc", channel: "api", auth_strength: "active" };
 const secrets = { name: "t", get: async () => "fake-token-for-test" };
 let stop: (() => Promise<void>) | undefined;
 let adminPool: pg.Pool;
@@ -38,13 +38,13 @@ beforeAll(async () => {
   await adminPool.query("ALTER ROLE jarvis_hard1_ds SET TimeZone = 'Asia/Kolkata'");
   await adminPool.query(`
     INSERT INTO tenants (tenant_id, name, kind) VALUES ('tenant-ds','DS','person');
-    INSERT INTO people (person_id, display_name) VALUES ('person-tobias','Tobias');
-    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-tobias','tenant-ds');
+    INSERT INTO people (person_id, display_name) VALUES ('person-owner','Owner');
+    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-owner','tenant-ds');
   `);
   appPool = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_hard1_ds", password: "pw2" });
   policy = new PolicyGateway({
     devices: { approverFor: async () => undefined }, nonces: { consume: async () => true }, killSwitch: new KillSwitch(),
-    authority: { owner_person_id: "person-tobias", owner_tenants: ["tenant-ds"] }
+    authority: { owner_person_id: "person-owner", owner_tenants: ["tenant-ds"] }
   });
 }, 240_000);
 

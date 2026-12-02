@@ -10,6 +10,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ToolGateway, type ToolDefinition, type ToolTransport } from "../src/index.ts";
 import type { ClassDNotifier } from "../src/class-d-pipeline.ts";
+import { AccessTokenCache } from "../src/oauth-refresh.ts";
 import { NON_ERROR_THROWN, errorText, settle, thrownMessage } from "../src/thrown-text.ts";
 
 /**
@@ -21,7 +22,7 @@ import { NON_ERROR_THROWN, errorText, settle, thrownMessage } from "../src/throw
  */
 const GH = ["gh", "p_", "Q".repeat(36)].join("");
 const identity: IdentityContext = {
-  person_id: "person-tobias", tenant_id: "tenant-gwerr", memory_space_id: "personal",
+  person_id: "person-owner", tenant_id: "tenant-gwerr", memory_space_id: "personal",
   session_id: "sess-gwerr", device_id: "dev-pc", channel: "api", auth_strength: "active"
 };
 const secrets = { name: "t", get: async () => "fake-token-for-test" };
@@ -72,6 +73,17 @@ describe("(1) thrown-text.ts er total (aldri et kast, aldri uskannet tekst fra e
     expect(errorText(new Error("ok"), 0)).toBe("");
   });
 
+  it("(review B, L4) NUL (U+0000) i meldingen fjernes (Postgres avviser NUL); et token med innsatt NUL blir sammenhengende og redigeres", () => {
+    expect(thrownMessage(new Error("a\u0000b\u0000"))).toBe("ab");
+    expect(thrownMessage({ message: "\u0000x" })).toBe("x");
+    expect(thrownMessage(new Error("\u0000"))).toBe("");
+    expect(errorText(new Error("tok\u0000en"), 20)).toBe("token");
+    const split = ["gh", "p_", "Q".repeat(18), "\u0000", "Q".repeat(18)].join("");
+    const text = errorText(new Error(`upstream said ${split}`), 200);
+    expect(text).not.toContain("Q".repeat(8));
+    expect(text).toMatch(/\[REDACTED:/);
+  });
+
   it("settle: en klassifiserer som kaster gir fallback; en som ikke kaster gir sitt eget svar", () => {
     expect(settle(() => { throw new Error("x"); }, "fallback")).toBe("fallback");
     expect(settle(() => 3, 0)).toBe(3);
@@ -96,13 +108,13 @@ beforeAll(async () => {
   await adminPool.query("GRANT jarvis_app TO jarvis_hard1_gwerr");
   await adminPool.query(`
     INSERT INTO tenants (tenant_id, name, kind) VALUES ('tenant-gwerr','GWERR','person');
-    INSERT INTO people (person_id, display_name) VALUES ('person-tobias','Tobias');
-    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-tobias','tenant-gwerr');
+    INSERT INTO people (person_id, display_name) VALUES ('person-owner','Owner');
+    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-owner','tenant-gwerr');
   `);
   appPool = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_hard1_gwerr", password: "pw2" });
   policy = new PolicyGateway({
     devices: { approverFor: async () => undefined }, nonces: { consume: async () => true }, killSwitch: new KillSwitch(),
-    authority: { owner_person_id: "person-tobias", owner_tenants: ["tenant-gwerr"] }
+    authority: { owner_person_id: "person-owner", owner_tenants: ["tenant-gwerr"] }
   });
 }, 240_000);
 
@@ -168,21 +180,48 @@ describe("(2) ToolGateway.execute() overlever enhver kastet verdi (klasse A, B, 
         const reason = String((result as { reason?: string }).reason);
         expect(reason).toMatch(/^tool_failed:/);
         expect(reason).not.toContain(GH);
+        // Review A (M1): en kastet verdi UTEN lesbar melding på en IKKE-idempotent klasse C/D-mutasjon kan ikke bevise «aldri sendt»: utfallet er UKJENT (som på main: raden ble stående ikke-retry-bar), ikke `failed`+retry-bar.
+        const nonIdempotent = classLabel.includes("ikke-idempotent");
+        const unreadable = shape !== "Error med kastende cause-getter" && keyed;
+        const outcomeUnknown = nonIdempotent && unreadable;
         if (shape === "Error med kastende cause-getter") expect(reason).toContain("calendar_failed");
         else expect(reason).toContain(NON_ERROR_THROWN);
+        if (outcomeUnknown) expect(reason).toBe(`tool_failed:outcome_unknown:${NON_ERROR_THROWN}`);
         expect(await failedAudits(toolId), "tool.failed-revisjonsraden").toBe(auditsBefore + 1);
         if (keyed) {
           const row = await ledger(key);
-          expect(row?.status, "ledger-raden er ferdigstilt som failed, aldri reserved").toBe("failed");
-          // en retry med SAMME nøkkel kan ta over (transporten lykkes nå): bevis på at ledgeren ikke sto fast
-          const retry = await gateway.execute({ identity, tool_id: toolId, action: "mutate", parameters: {}, idempotency_key: key });
-          expect(retry.ok, "retry etter failed").toBe(true);
-          expect((await ledger(key))?.status).toBe("succeeded");
-          expect(transport.mutations).toBe(2);
+          if (outcomeUnknown) {
+            expect(row?.status, "ukjent utfall: ledger-raden er unverified (aldri failed+retry-bar, aldri reserved)").toBe("unverified");
+            const retry = await gateway.execute({ identity, tool_id: toolId, action: "mutate", parameters: {}, idempotency_key: key });
+            expect(retry.ok, "retry etter unverified er blokkert").toBe(false);
+            expect(transport.mutations, "mutasjonen ble sendt NØYAKTIG én gang").toBe(1);
+          } else {
+            expect(row?.status, "ledger-raden er ferdigstilt som failed, aldri reserved").toBe("failed");
+            // en retry med SAMME nøkkel kan ta over (transporten lykkes nå): bevis på at ledgeren ikke sto fast
+            const retry = await gateway.execute({ identity, tool_id: toolId, action: "mutate", parameters: {}, idempotency_key: key });
+            expect(retry.ok, "retry etter failed").toBe(true);
+            expect((await ledger(key))?.status).toBe("succeeded");
+            expect(transport.mutations).toBe(2);
+          }
         }
       }, 60_000);
     }
   }
+
+  it("(review B, L4) en NUL i Error.message felte tidligere revisjonsraden og ledger-ferdigstillingen (Postgres avviser NUL): i ALLE klasser skrives nå revisjonsraden og ledgeren ferdigstilles", async () => {
+    for (const [classLabel, overrides] of CLASSES) {
+      seq += 1;
+      const toolId = `gen-${seq}`;
+      const gateway = new ToolGateway(appPool, policy, secrets);
+      gateway.register(def({ ...overrides, tool_id: toolId, credential_ref: `GEN_${seq}_TOKEN` }, new Throwing(() => new Error("boom\u0000tail"), 1)));
+      const keyed = overrides["capability_class"] !== "A";
+      const key = `k-gwerr-nul-${seq}`;
+      const result = await gateway.execute({ identity, tool_id: toolId, action: "mutate", parameters: {}, ...(keyed ? { idempotency_key: key } : {}) });
+      expect(result, classLabel).toMatchObject({ ok: false, reason: "tool_failed:boomtail" });
+      expect(await failedAudits(toolId), `${classLabel}: tool.failed-revisjonsraden finnes`).toBe(1);
+      if (keyed) expect((await ledger(key))?.status, `${classLabel}: ledger-raden er ferdigstilt (aldri reserved)`).toBe("failed");
+    }
+  }, 120_000);
 
   it("kontroll: en vanlig Error gir uendret tekst (`tool_failed:<melding>`), ikke `non_error_thrown`", async () => {
     seq += 1;
@@ -314,5 +353,127 @@ describe("(3) de øvrige catch-grenene i ToolGateway: preflight, readback, ledge
       await faulty.end();
     }
     expect(logs.some((l) => l.includes("tool_ledger_finalize_failed") && l.includes(NON_ERROR_THROWN))).toBe(true);
+  }, 60_000);
+});
+
+/**
+ * (4) Review A (L4): catch-grenene og fallback-verdiene som (1)-(3) ikke nådde. Hver av dem kaster en ikke-Error (`null`) fra en feilinjisert pool/utveksling og sjekker at (a) intet kast slipper ut av grenen og (b) det logges med den FASTE koden (aldri teksten).
+ */
+function makeFaultPool(match: RegExp, thrown: () => unknown): { pool: pg.Pool; arm: () => void; disarm: () => void } {
+  let armed = false;
+  class FaultPool extends pg.Pool {
+    override async connect(...args: unknown[]): Promise<never> {
+      const client = (await (super.connect as (...a: unknown[]) => Promise<pg.PoolClient>)(...args)) as pg.PoolClient;
+      const query = client.query.bind(client) as (...a: unknown[]) => Promise<unknown>;
+      (client as unknown as { query: (...a: unknown[]) => Promise<unknown> }).query = async (...a: unknown[]) => {
+        const sql = typeof a[0] === "string" ? a[0] : (a[0] as { text?: string } | undefined)?.text ?? "";
+        if (armed && match.test(sql)) throw thrown();
+        return query(...a);
+      };
+      return client as never;
+    }
+  }
+  const pool = new FaultPool({ host: "127.0.0.1", port: (appPool.options as { port?: number }).port!, database: "jarvis_test", user: "jarvis_hard1_gwerr", password: "pw2" });
+  pool.on("error", () => undefined);
+  return { pool, arm: () => { armed = true; }, disarm: () => { armed = false; } };
+}
+
+async function captureConsoleError<T>(fn: () => Promise<T>): Promise<{ value: T; logs: string[] }> {
+  const logs: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { logs.push(args.map(String).join(" ")); };
+  try {
+    return { value: await fn(), logs };
+  } finally {
+    console.error = original;
+  }
+}
+
+describe("(4) resterende catch-grener og fallback-verdier (review A, L4)", () => {
+  it("den faste koden er bokstavelig `non_error_thrown` (runbooken og eksterne forbrukere navngir den)", () => {
+    expect(NON_ERROR_THROWN).toBe("non_error_thrown");
+  });
+
+  it("releaseLedgerReservation: en kastet ikke-Error i UPDATE logges med den faste koden og kaster aldri", async () => {
+    const f = makeFaultPool(/UPDATE tool_executions SET status = 'failed'/, () => null);
+    try {
+      const gateway = new ToolGateway(f.pool, policy, secrets);
+      f.arm();
+      const { logs } = await captureConsoleError(() => (gateway as unknown as { releaseLedgerReservation: (t: string, k: string, r: string) => Promise<void> }).releaseLedgerReservation("tenant-gwerr", "k-gwerr-rel", "x"));
+      expect(logs.some((l) => l.includes("tool_ledger_release_failed") && l.includes(NON_ERROR_THROWN))).toBe(true);
+    } finally {
+      f.disarm();
+      await f.pool.end();
+    }
+  }, 60_000);
+
+  it("auditObservation (modus observe): en kastet ikke-Error i revisjonsskrivingen logges med den faste koden og bryter aldri kallet", async () => {
+    const f = makeFaultPool(/INSERT INTO audit_events/, () => null);
+    try {
+      const gateway = new ToolGateway(f.pool, policy, secrets);
+      const definition = def({ tool_id: "gen-obs" }, new Throwing(() => new Error("x"), 0));
+      f.arm();
+      const { logs } = await captureConsoleError(() => (gateway as unknown as { auditObservation: (...a: unknown[]) => Promise<void> }).auditObservation({ identity, tool_id: "gen-obs", action: "mutate", idempotency_key: "k-obs" }, definition, "tool.test_observation", "reason", {}, {}, undefined));
+      expect(logs.some((l) => l.includes("tool_observation_audit_failed") && l.includes(NON_ERROR_THROWN))).toBe(true);
+    } finally {
+      f.disarm();
+      await f.pool.end();
+    }
+  }, 60_000);
+
+  it("deny(): revisjonsskrivingen for et avslag kaster en ikke-Error: avslaget returneres uendret og feilen logges med den faste koden", async () => {
+    const f = makeFaultPool(/INSERT INTO audit_events/, () => null);
+    try {
+      const gateway = new ToolGateway(f.pool, policy, secrets);
+      f.arm();
+      const { value, logs } = await captureConsoleError(() => gateway.execute({ identity, tool_id: "no-such-tool", action: "mutate", parameters: {} }));
+      expect(value).toMatchObject({ ok: false, reason: "unknown_tool" });
+      expect(logs.some((l) => l.includes("tool_denied_audit_write_failed") && l.includes(NON_ERROR_THROWN))).toBe(true);
+    } finally {
+      f.disarm();
+      await f.pool.end();
+    }
+  }, 60_000);
+
+  it("OAuth-refresh: en persist som kaster en ikke-Error logges med den faste koden, og tokenet leveres likevel", async () => {
+    const cache = new AccessTokenCache(
+      { exchange: async () => ({ access_token: "access-1", expires_in: 3600, refresh_token: "rotated-refresh" }) },
+      { persist: async () => { throw null; }, label: "gwerr" }
+    );
+    const { value, logs } = await captureConsoleError(() => cache.get("old-refresh"));
+    expect(value).toBe("access-1");
+    expect(logs.some((l) => l.includes("oauth_refresh_token_persist_failed") && l.includes(NON_ERROR_THROWN))).toBe(true);
+  });
+
+  it("fallback-verdien til isPolicyDenied er `false`: en kastet verdi der klassifisereren selv kaster er IKKE et policy-avslag, så connector-helsen settes til unavailable", async () => {
+    seq += 1;
+    const toolId = `gen-${seq}`;
+    const trap = (): unknown => new Proxy({}, { get() { throw new Error("trap"); }, has() { throw new Error("trap"); }, getPrototypeOf() { throw new Error("trap"); } });
+    const gateway = new ToolGateway(appPool, policy, secrets);
+    gateway.register(def({ capability_class: "C", tool_id: toolId, credential_ref: `GEN_${seq}_TOKEN`, preflight_action: undefined, preflight_requires_target: undefined, postcondition_predicate: undefined }, new Throwing(trap, 1)));
+    const result = await gateway.execute({ identity, tool_id: toolId, action: "mutate", parameters: {}, idempotency_key: `k-gwerr-health-${seq}` });
+    expect(result.ok).toBe(false);
+    expect(gateway.health.get(toolId)?.state).toBe("unavailable");
+  }, 60_000);
+
+  it("fallback-verdien til isIndeterminateTransportError er `true` (fail-closed): en feil med lesbar melding der klassifisereren selv kaster er et UKJENT utfall på en ikke-idempotent klasse D-mutasjon (unverified, blokkert retry), aldri failed+retry-bar", async () => {
+    seq += 1;
+    const toolId = `gen-${seq}`;
+    // `message` er lesbar (så `thrownMessage` gir en vanlig tekst), men alle andre felt kaster: klassifisereren (`isIndeterminateTransportError`) kaster.
+    const readableButHostile = (): unknown => new Proxy({ message: "provider_said_no" }, {
+      get(target, key) { if (key === "message") return "provider_said_no"; throw new Error("trap"); },
+      has() { throw new Error("trap"); }, getPrototypeOf() { throw new Error("trap"); }, ownKeys() { throw new Error("trap"); }, getOwnPropertyDescriptor() { throw new Error("trap"); }
+    });
+    const transport = new Throwing(readableButHostile, 1);
+    const gateway = new ToolGateway(appPool, policy, secrets);
+    gateway.register(def({ idempotent_external: false, tool_id: toolId, credential_ref: `GEN_${seq}_TOKEN` }, transport));
+    const key = `k-gwerr-hostile-${seq}`;
+    const result = await gateway.execute({ identity, tool_id: toolId, action: "mutate", parameters: {}, idempotency_key: key });
+    expect(result.ok).toBe(false);
+    expect(String((result as { reason?: string }).reason)).toMatch(/^tool_failed:outcome_unknown:transport_/);
+    expect((await ledger(key))?.status).toBe("unverified");
+    const retry = await gateway.execute({ identity, tool_id: toolId, action: "mutate", parameters: {}, idempotency_key: key });
+    expect(retry.ok).toBe(false);
+    expect(transport.mutations).toBe(1);
   }, 60_000);
 });

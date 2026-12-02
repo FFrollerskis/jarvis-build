@@ -150,8 +150,10 @@ export async function runLedgerReconcileForAllTenants(
       summary.unverified_to_needs_resolution += result.unverified_to_needs_resolution;
     } catch (err) {
       summary.failed_tenants += 1;
-      failures?.record(tenantId, err);
-      console.error(JSON.stringify({ msg: "tool_ledger_reconcile_failed", error: errorText(err, 120) }));
+      // review B (L6): `SweepFailure.error` går videre til `scheduler_state.last_error`; `describeSweepError` kutter uten skann, så sinken får den SKANNEDE og kuttede teksten (samme som loggen under), aldri en rå feil.
+      const text = errorText(err, 120);
+      failures?.record(tenantId, new Error(text));
+      console.error(JSON.stringify({ msg: "tool_ledger_reconcile_failed", error: text }));
     }
   }
   console.log(JSON.stringify({ msg: "tool_ledger_reconcile_done", ...summary }));

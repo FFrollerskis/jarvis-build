@@ -82,6 +82,16 @@ describe("(2) kildevakt: tekst som blir verktøyparameter kuttes aldri med rå .
     const hits = execSync(String.raw`git grep -nE "parameters: \{[^}]*\.(slice|substring|substr)\(" -- 'apps/*/src/*.ts' 'modules/*/src/*.ts' 'modules/*/src/**/*.ts' 'packages/*/src/*.ts' || true`, { cwd: root, encoding: "utf8" }).trim();
     expect(hits, `rå kutt i en verktøyparameter:\n${hits}`).toBe("");
   });
+
+  it("(review A, L1) steder der tekst kuttes i en ANNEN funksjon enn kallet: finance `renderAlert` (-> `telegram.notify`) og self-modification `last_error` (-> `safeNotify`) kutter med clipUtf16Safe, aldri rå .slice", () => {
+    const fin = readFileSync(join(root, "modules/finance/src/reconciliation.ts"), "utf8");
+    expect(fin, "finance: renderAlert bruker clipUtf16Safe").toContain("clipUtf16Safe([");
+    expect(/\]\.join\("\\n"\)\.slice\(/.test(fin), "finance: rå kutt av renderAlert").toBe(false);
+    expect(fin).toContain('Se finance.get_reconciliation_status."\n  ].join("\\n"), 3800)');
+    const sm = readFileSync(join(root, "modules/self-modification/src/service.ts"), "utf8");
+    expect(sm, "self-modification: last_error bruker clipUtf16Safe").toContain("clipUtf16Safe(view.last_error, 300)");
+    expect(/last_error\.slice\(/.test(sm), "self-modification: rå kutt av last_error").toBe(false);
+  });
 });
 
 /**

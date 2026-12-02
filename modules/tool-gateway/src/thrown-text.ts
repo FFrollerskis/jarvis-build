@@ -9,7 +9,7 @@ import { clipRedacted } from "@jarvis/core";
  *    En kastet STRENG er ikke en melding fra en feil: teksten bæres ALDRI videre (den kunne sitere en hemmelighet uten at noen har skannet den); kun koden.
  *  - `errorText(err, max)`: `clipRedacted(thrownMessage(err), max)` (skann FØRST, kutt etterpå), også total. Brukes overalt der teksten går til logg, helse, revisjon eller årsakskode.
  *  - `settle(fn, fallback)`: kjører en klassifiserer (`isPolicyDenied`, `isIndeterminateTransportError`, `transportErrorKind` …) som også kan kaste på en eksotisk verdi (Proxy med kastende felle, `instanceof` mot en Proxy), og gir `fallback` i stedet.
- * Atferd for en `Error` er IDENTISK med før (`thrownMessage` = `err.message`); kun verdier som tidligere kastet inne i catch-grenen har fått en ny, definert oppførsel.
+ * Atferd for en `Error` er IDENTISK med før (`thrownMessage` = `err.message`) med ÉN presisering: NUL-tegn (U+0000) fjernes (Postgres avviser dem, og en NUL i leverandørens feiltekst felte tidligere revisjonsraden); kun verdier som tidligere kastet inne i catch-grenen har ellers fått en ny, definert oppførsel.
  */
 export const NON_ERROR_THROWN = "non_error_thrown";
 
@@ -17,7 +17,9 @@ export function thrownMessage(err: unknown): string {
   try {
     if (typeof err === "object" && err !== null) {
       const message = (err as { message?: unknown }).message;
-      if (typeof message === "string") return message;
+      // NUL (U+0000) fjernes (ikke byttes mot et skilletegn): Postgres avviser NUL i tekst/JSONB, så en leverandørtekst med NUL felte både revisjonsraden og ledger-ferdigstillingen (review B, L4). Fjerning, ikke
+      // erstatning, slik at et token med innsatt NUL blir sammenhengende igjen og gjenkjennes av skanneren i `errorText`/`clipRedacted`.
+      if (typeof message === "string") return message.includes("\u0000") ? message.replace(/\u0000/g, "") : message;
     }
   } catch {
     // en kastende getter / en Proxy-felle: verdien har ingen lesbar melding
