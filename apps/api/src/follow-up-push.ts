@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
 import { correlationFields, scheduledRunCorrelation, type IdentityContext, type MemorySpace, type RunCorrelation } from "@jarvis/contracts";
-import { scanForSecrets, withTenantTransaction, writeAudit } from "@jarvis/core";
+import { clipUtf16Safe, scanForSecrets, withTenantTransaction, writeAudit } from "@jarvis/core";
 import type { ConversationGraphService } from "@jarvis/conversation-graph";
 import {
   FOLLOW_UP_PUSH_TICK_MS, flattenText, reduceLedger, runFollowUpPushTick,
@@ -174,7 +174,7 @@ export function createTelegramNotifier(deps: { gateway: Pick<ToolGateway, "execu
       try {
         // Mottakeren er eierens konfigurerte chat (`JARVIS_TELEGRAM_CHAT_ID`); `message` er det eneste parameteret. Policy, kill switch, frys og revisjon håndheves av gatewayen.
         const result = await deps.gateway.execute({
-          identity: deps.identity, tool_id: "telegram", action: "notify", parameters: { message: text.slice(0, MAX_MESSAGE_CHARS) }, idempotency_key: opts.idempotency_key,
+          identity: deps.identity, tool_id: "telegram", action: "notify", parameters: { message: clipUtf16Safe(text, MAX_MESSAGE_CHARS) }, idempotency_key: opts.idempotency_key,
           // WP-P3 K5: tikkets task_id/trace_id (gatewayens rader og policy-avgjørelsen knyttes til samme tikk som ledger-radene)
           ...correlationFields(deps.correlation?.())
         });

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { z } from "zod";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
-import { scanForSecrets, withTenantTransaction } from "@jarvis/core";
+import { clipUtf16Safe, scanForSecrets, withTenantTransaction } from "@jarvis/core";
 import { DEFAULT_PROFILES, classifyContentSensitivity } from "@jarvis/model-gateway";
 import type { TaskService } from "@jarvis/tasks";
 import { financeToolIntent, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
@@ -281,7 +281,7 @@ export class ChatJobs {
         continue;
       }
       if (this.options.notify) {
-        await this.options.notify(text.slice(0, 900)).catch((error: unknown) =>
+        await this.options.notify(clipUtf16Safe(text, 900)).catch((error: unknown) =>
           this.options.log?.({ msg: "chat_job_notify_failed", task_id: row.task_id, error: error instanceof Error ? error.message : String(error) })
         );
       }
