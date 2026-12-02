@@ -235,7 +235,7 @@ describe("parseEventEnvelopeV2 (skrivevei): registeret er porten", () => {
     const over = { t: "x".repeat(8185) };
     expect(Buffer.byteLength(JSON.stringify(over))).toBe(8193);
     expect(issuesOf({ ...legacy, payload: over })).toContain("payload:payload_too_large");
-    // 4092 «æ» + 8 byte struktur = 8192 byte i UTF-8 (2 byte per «æ»): godtas; 4093 = 8194 byte: avvises, selv om begge har langt under 8192 tegn
+    // 4092 tegn "æ" + 8 byte struktur = 8192 byte i UTF-8 (2 byte per "æ"): godtas; 4093 = 8194 byte: avvises, selv om begge har langt under 8192 tegn
     expect(parseEventEnvelopeV2({ ...legacy, payload: { t: "æ".repeat(4092) } }).ok).toBe(true);
     expect(Buffer.byteLength(JSON.stringify({ t: "æ".repeat(4093) }))).toBeGreaterThan(8192);
     expect(issuesOf({ ...legacy, payload: { t: "æ".repeat(4093) } })).toContain("payload:payload_too_large");

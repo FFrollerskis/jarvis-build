@@ -145,7 +145,11 @@ Den korrekte regelen er bevist med to ekte klynger og repoets egen restore-form 
 | --- | --- | --- |
 | Tenant-isolasjon ved skriving | `event-outbox.ts`: `assertTenantContext`, `insertAndResolve` | forhåndssjekk + RLS WITH CHECK (`rls_denied` ved 42501); testet i klient- og pool-modus |
 | Tenant-isolasjon ved levering | `event-outbox.ts`: `inOutboxTransaction` (setter `jarvis.tenant_id`), `consumeStep` | RLS på `events` og `event_consumer_cursors`; markører kan ikke leses/skrives på tvers (testet A/B) |
-| Hemmeligheter i nyttelast | `event-outbox.ts`: `secretScanPayloadGuard`, `guardSubject` | SEC2-skanner, avvis ved funn, lukket ved feil; sink-baseline `events` = verified |
+| Hemmeligheter i nyttelast og ID-felt | `event-outbox.ts`: `secretScanPayloadGuard`, `guardSubject` (dedupe_key, aktør, `task_id`, `session_id`, ref-ID, nyttelast) | SEC2-skanner, avvis ved funn, lukket ved feil; sink-baseline `events` = verified |
+| Hemmeligheter i revisjonen av en avvisning | `event-outbox.ts`: `rejectionAuditIds` | person/økt/oppgave kopieres til audit-kolonnene kun når hver ID består vakten OG standardskanneren; ellers `system`/utelatt (L1) |
+| Vakt/digest og INSERT ser samme innhold | `event-outbox.ts`: `detach` (`structuredClone`) | kopi rett etter parse; Proxy = `envelope_invalid` (L2) |
+| Uventede databasefeil på INSERT | `event-outbox.ts`: `classifyInsertFailure`, `openInsertSavepoint`, `insertAndResolve` | savepoint + tolkning (klasse 22 og unikhetsbrudd = `db_constraint_violation`, `events_pkey` = konflikt, resten uendret); `ON CONFLICT (tenant_id, idempotency_key)` (MEDIUM-2, L3) |
+| Låsing ved migrasjon | `250_event_envelope_outbox.sql`: `SET LOCAL lock_timeout` | testet i `dx1-migration-250.test.ts` (h) |
 | Hemmeligheter i feilklasse og skip-begrunnelse | `errorClassOf`, `usableClassToken`, `validateSkipInput` | begrenset token + `scanForSecrets`; meldinger lagres aldri |
 | Leveringsintegritet (ingen tapte rader) | `NEXT_EVENT_SQL` (horisont, `(tx_id, seq)`), `consumeStep` (én transaksjon) | K8 a-g, mutanter K01-K03, K06 |
 | Ingen forfalsket `tx_id` | `events_stamp_tx()` | utløser; testet med forfalsket verdi |

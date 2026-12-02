@@ -576,6 +576,39 @@ describe("(g) xid8-primitivene og logisk restore", () => {
   );
 });
 
+describe("(h) lock_timeout: migrasjonen blokkerer ikke alle skrivere", () => {
+  it("FIKS-RUNDE 1 (I5): venter ALTER TABLE events på en åpen transaksjon, feiler migrasjonen etter lock_timeout (10 s) i stedet for å stå i kø foran alle skrivere; ingenting er endret og ingenting registrert, og samme migrasjon lykkes når låsen er borte", async () => {
+    const lockDb = await startDx1Db("dx1mlock", { stopBefore: 250 });
+    const holder = await lockDb.connect("admin");
+    // sikkerhetsnett: uten en låsetimeout i migrasjonen ville ALTER stått for evig; slipp låsen etter 45 s så testen feiler i stedet for å henge
+    const safety = setTimeout(() => void holder.query("ROLLBACK").catch(() => undefined), 45_000);
+    try {
+      await holder.query("BEGIN");
+      await holder.query("LOCK TABLE events IN ACCESS SHARE MODE"); // konflikter med ALTERs ACCESS EXCLUSIVE
+      const started = Date.now();
+      const outcome = await lockDb.migrateRemaining().then(() => null, (e: unknown) => e as Error);
+      const waited = Date.now() - started;
+      expect(outcome, "migrasjonen skulle feilet på låsetimeouten").toBeInstanceOf(Error);
+      expect((outcome as Error).message).toMatch(/250_event_envelope_outbox/);
+      expect((outcome as Error).message).toMatch(/lock timeout/i);
+      expect(waited).toBeGreaterThanOrEqual(9000);
+      expect(waited).toBeLessThan(40_000);
+      // transaksjonell DDL: ingenting er endret, og migrasjonen er ikke registrert som anvendt
+      expect((await lockDb.adminPool.query("SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'events' AND column_name IN ('seq', 'tx_id', 'trace_id')")).rows[0]).toEqual({ n: 0 });
+      expect((await lockDb.adminPool.query("SELECT count(*)::int AS n FROM schema_migrations WHERE name LIKE '250\\_%'")).rows[0]).toEqual({ n: 0 });
+      await holder.query("ROLLBACK");
+      expect((await lockDb.migrateRemaining()).some((f) => f.startsWith("250_"))).toBe(true);
+      expect((await lockDb.adminPool.query("SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'events' AND column_name IN ('seq', 'tx_id', 'trace_id')")).rows[0]).toEqual({ n: 3 });
+      // innstillingen lekker ikke ut av migratorens transaksjon (SET LOCAL, ikke SET): tilkoblingen migratoren brukte (den som nå står ledig i poolen) har standard timeout etter at migrasjonen COMMITTET
+      expect((await lockDb.adminPool.query("SHOW lock_timeout")).rows[0]).toEqual({ lock_timeout: "0" });
+    } finally {
+      clearTimeout(safety);
+      await holder.end();
+      await lockDb.stop();
+    }
+  }, 240_000);
+});
+
 /** En gyldig TaskCompleted-hendelse for restore-testen (nye ID-er hver gang). */
 function restoreEvent(tenant: string, person: string, n: number): Record<string, unknown> {
   const hex = (len: number): string => Array.from({ length: len }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("").replace(/^0+$/, "1".repeat(len));

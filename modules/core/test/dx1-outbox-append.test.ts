@@ -518,21 +518,25 @@ async function clientTx<V>(tenant: string, fn: (c: pg.Client) => Promise<V>): Pr
   }
 }
 
-type InsertHook = (params: unknown[]) => { params: unknown[] } | { reject: Error };
+type InsertHook = (params: unknown[]) => { params: unknown[] } | { reject: Error } | { result: { rows: unknown[]; rowCount: number } };
 
 /**
  * Omslag rundt en klient: ALT går videre til ekte Postgres, bortsett fra `INSERT INTO events`, som `hook` kan endre (bytte én parameter, slik at en verdi som databasen avviser når frem selv om kontrakten hadde avvist den: feilen kommer
  * fra den EKTE databasen) eller avvise med en syntetisk feil.
  */
-function interceptInsert(real: pg.ClientBase, hook: InsertHook): pg.ClientBase {
+function interceptInsert(real: pg.ClientBase, hook: InsertHook, rejectOther?: (text: string) => Error | undefined): pg.ClientBase {
   return new Proxy(real, {
     get(target, prop) {
       if (prop === "query") {
         return (text: unknown, params?: unknown[]): unknown => {
           const call = (args: unknown[]): unknown => (target.query as (...a: unknown[]) => unknown).apply(target, args);
+          const refused = typeof text === "string" ? rejectOther?.(text) : undefined;
+          if (refused !== undefined) return Promise.reject(refused); // en annen setning enn INSERT som skal feile (f.eks. en tilbakerulling som ikke lar seg gjøre)
           if (typeof text === "string" && /^\s*INSERT INTO events\b/.test(text) && Array.isArray(params)) {
             const r = hook(params);
-            return "reject" in r ? Promise.reject(r.reject) : call([text, r.params]);
+            if ("reject" in r) return Promise.reject(r.reject);
+            if ("result" in r) return Promise.resolve(r.result); // INSERT-en kjøres aldri: kun for å nå grenen «ingen rad satt inn og ingen rad å peke på»
+            return call([text, r.params]);
           }
           return params === undefined ? call([text]) : call([text, params]);
         };
@@ -630,6 +634,42 @@ describe("FIKS-RUNDE 1 (MEDIUM-2): år 0000 og andre klasse 22-feil gir stabile 
     expect(await row(input["event_id"] as string)).toBeUndefined();
   });
 
+  it("kan savepointet ikke rulles tilbake (tilkoblingen er død), kastes den OPPRINNELIGE feilen uendret: den tolkes ikke og mappes ikke", async () => {
+    const original = Object.assign(new Error("opprinnelig"), { code: "22008" });
+    const dead = Object.assign(new Error("tilkobling død"), { code: "08006" });
+    const input = task();
+    await clientTx(TENANT_A, async (c) => {
+      const wrapped = interceptInsert(c, () => ({ reject: original }), (text) => (/^ROLLBACK TO SAVEPOINT dx1_outbox_insert/.test(text) ? dead : undefined));
+      const thrown = await appendEventV2(wrapped, input, { now: clock }).catch((e: unknown) => e);
+      expect(thrown).toBe(original);
+      await c.query("ROLLBACK");
+    });
+    expect(await row(input["event_id"] as string)).toBeUndefined();
+  });
+
+  it("fiendtlige feilformer fra databasen: et begrensningsnavn som ikke ligner et identifikatornavn gjengis ALDRI (`unique:unknown`), og en SQLSTATE i feil format tolkes ikke som klasse 22 (kastes uendret)", async () => {
+    const token = secretValues.token();
+    const unique = (constraint?: unknown): Error => Object.assign(new Error("x"), { code: "23505", ...(constraint !== undefined ? { constraint } : {}) });
+    const cases: Array<[string, Error, string]> = [
+      ["fiendtlig begrensningsnavn", unique(`Hostile ${token}`), "unique:unknown"],
+      ["for langt begrensningsnavn", unique(`a${"b".repeat(63)}`), "unique:unknown"],
+      ["manglende begrensningsnavn", unique(), "unique:unknown"],
+      ["begrensningsnavn som ikke er tekst", unique(5), "unique:unknown"],
+      ["et vanlig navn gjengis", unique("some_other_key"), "unique:some_other_key"],
+      ["en annen klasse 22-kode i riktig format", Object.assign(new Error("x"), { code: "22000" }), "pg_22000"]
+    ];
+    for (const [name, error, code] of cases) {
+      const e = await failure(appendEventV2(interceptInsertPool(db.appPool, () => ({ reject: error })), task(), { now: clock }));
+      expect(e, name).toMatchObject({ reason: "db_constraint_violation", issues: [{ path: "db", code }] });
+      expect(JSON.stringify({ m: e.message, i: e.issues }), name).not.toContain(token);
+    }
+    for (const code of ["22abc", "220000000", "22", "2200A "]) {
+      const malformed = Object.assign(new Error("x"), { code });
+      const thrown = await appendEventV2(interceptInsertPool(db.appPool, () => ({ reject: malformed })), task(), { now: clock }).catch((e: unknown) => e);
+      expect(thrown, code).toBe(malformed);
+    }
+  });
+
   it("en klient UTEN åpen transaksjon (autocommit, tenant-kontekst på økten) virker som før: SAVEPOINT er ikke mulig (25P01), så skrivingen går uten savepoint, og resultater og feil er de samme", async () => {
     const c = await db.connect("app");
     try {
@@ -681,6 +721,21 @@ describe("FIKS-RUNDE 1 (L3): ON CONFLICT har MÅL (tenant, nøkkel); andre unikh
     } finally {
       await setSequence(maxSeq + 100n);
     }
+  });
+
+  it("en UFORKLART no-op (INSERT-en setter ikke inn noen rad, og det finnes ingen rad å peke på) KASTES som db_constraint_violation (token insert_not_applied), aldri gjettet som en konflikt eller et duplikat; i klient-modus står kallerens transaksjon", async () => {
+    const none: InsertHook = () => ({ result: { rows: [], rowCount: 0 } });
+    const viaPool = task();
+    expect(await failure(appendEventV2(interceptInsertPool(db.appPool, none), viaPool, { now: clock }))).toMatchObject({ reason: "db_constraint_violation", code: "DB_DATA.CONSTRAINT_VIOLATION", issues: [{ path: "db", code: "insert_not_applied" }] });
+    const viaClient = task();
+    await clientTx(TENANT_A, async (c) => {
+      expect(await failure(appendEventV2(interceptInsert(c, none), viaClient, { now: clock }))).toMatchObject({ reason: "db_constraint_violation", issues: [{ path: "db", code: "insert_not_applied" }] });
+      expect((await c.query("SELECT 1 AS ok")).rows[0]).toEqual(ok1);
+      await c.query("COMMIT");
+    });
+    expect(await row(viaPool["event_id"] as string)).toBeUndefined();
+    expect(await row(viaClient["event_id"] as string)).toBeUndefined();
+    expect(await conflictAudits(viaPool["dedupe_key"] as string)).toHaveLength(0);
   });
 
   it("event_id er opptatt: `conflict/event_id_taken` som RESULTAT (aldri unntak) i pool- og klient-modus, både når raden er i EGEN tenant og når den tilhører en ANNEN tenant som RLS skjuler (kjent eksistensorakel, I5): kallerens transaksjon står, og konflikten revideres i den skrivende tenanten", async () => {
@@ -747,6 +802,16 @@ describe("FIKS-RUNDE 1 (L1): vakten ser også task_id og session_id; en avvisnin
     const input = task({ event_type: "council_result", source_system: "core.model-gateway", payload: { note: secretValues.token() }, task_id: "task-ok", session_id: "sess-ok" });
     await failure(appendEventV2(db.appPool, input, { now: clock }));
     expect((await rejectionAudits(input["trace_id"] as string))[0]).toMatchObject({ task_id: "task-ok", session_id: "sess-ok", person_id: PERSON_A });
+  });
+
+  it("revisjonen av en avvisning bruker OGSÅ standardskanneren på ID-ene, ikke bare den injiserte vakten: en vakt som kun avviser nyttelasten slipper ikke et token-formet task_id inn i audit-kolonnene", async () => {
+    const payloadOnly: PayloadGuard = { check: (subject) => (typeof subject === "object" && subject !== null && "payload" in subject ? { ok: false, kinds: ["custom_rule"] } : { ok: true, kinds: [] }) };
+    const token = secretValues.token();
+    const input = task({ task_id: token, session_id: "sess-fine" });
+    expect((await failure(appendEventV2(db.appPool, input, { now: clock, guard: payloadOnly }))).reason).toBe("payload_secret_detected");
+    const audit = (await rejectionAudits(input["trace_id"] as string))[0];
+    expect(audit).toMatchObject({ task_id: null, session_id: "sess-fine" });
+    expect(audit?.whole).not.toContain(token);
   });
 
   it("en injisert vakt som avviser en ID får heller ikke ID-en kopiert til revisjonen (vakten brukes også på ID-ene som skal i audit-kolonnene); vakten som kaster gir `system`/ingen ID-er", async () => {

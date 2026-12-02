@@ -1279,6 +1279,31 @@ describe("FIKS-RUNDE 1 (MEDIUM-1, L4): restore-oppskriftene og xid-vakten i skip
     expect(await audits(t, "event.consumer_skipped")).toHaveLength(1);
   });
 
+  it("savepointet rundt hver skriving endrer ikke leveringen: 100 skrivinger i ÉN klienttransaksjon (langt over 64 subxid-er) får ÉN felles tx_id (den ytre transaksjonens, ikke et subtransaksjons-xid), committes sammen og leveres komplett i skrivingsrekkefølge", async () => {
+    const t = await freshTenant();
+    const c = await db.connect("app");
+    const ids: string[] = [];
+    let outerTx = "";
+    try {
+      await c.query("BEGIN");
+      await c.query("SELECT set_config('jarvis.tenant_id', $1, true)", [t.tenant]);
+      for (let i = 0; i < 100; i += 1) {
+        const r = await appendEventV2(c, taskEvent(t), { now: clock });
+        if (r.status !== "inserted") throw new Error(`forventet inserted, fikk ${r.status}`);
+        ids.push(r.event_id);
+      }
+      outerTx = ((await c.query("SELECT pg_current_xact_id()::text AS tx")).rows[0] as { tx: string }).tx;
+      await c.query("COMMIT");
+    } finally {
+      await c.end();
+    }
+    const txIds = new Set((await db.adminPool.query("SELECT tx_id::text AS tx FROM events WHERE tenant_id = $1", [t.tenant])).rows.map((r) => (r as { tx: string }).tx));
+    expect([...txIds]).toEqual([outerTx]);
+    const seen = await drain(t, "alpha");
+    expect(idsOf(seen)).toEqual(ids);
+    expect(new Set(seen.map((e) => e.position.tx_id))).toEqual(new Set([outerTx]));
+  });
+
   it("L4: et vellykket år-0001-rundtur: den tidligste lagringsbare tiden leveres uendret (digesten stemmer), så grensen i kontrakten er også grensen i lagring og lesing", async () => {
     const t = await freshTenant();
     const id = await append(t, { occurred_at: "0001-01-01T00:00:00Z", observed_at: "0001-01-01T00:00:00Z" });
