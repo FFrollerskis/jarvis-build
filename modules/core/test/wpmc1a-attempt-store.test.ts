@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { LoginAttemptSecrets } from "@jarvis/contracts";
 import { OIDC_ATTEMPT_MAX_TTL_SECONDS, OidcAttemptStore } from "@jarvis/core";
-import { T_BIZ, T_LOGIN, startMc1aDb, type Mc1aDb } from "./support/mc1a-db.ts";
+import { T_BIZ, T_LOGIN, T_OWNER, startMc1aDb, type Mc1aDb } from "./support/mc1a-db.ts";
 
 /**
  * WP-MC1a K5: `OidcAttemptStore` mot ekte Postgres: ENKELTBRUK (varig, atomisk, også under samtidighet), BINDING til nettleseren (feil/manglende cookie avvises uten å brenne forsøket), KORT TTL (databasens klokke),
@@ -177,6 +177,20 @@ describe("TTL (databasens klokke), tak og opprydding", () => {
     await db.admin.query("UPDATE oidc_login_attempts SET created_at = now() - interval '10 minutes', expires_at = now() - interval '5 minutes' WHERE attempt_id = $1", [made[1]!.created.attemptId]);
     expect((await capped.create(secrets(), ISSUER)).ok).toBe(true);
     expect(await capped.create(secrets(), ISSUER)).toEqual({ ok: false, reason: "too_many_pending" });
+  });
+
+  it("A-LOW-4 / B-L4: taket er HARDT under samtidighet: 60 parallelle create mot tak 5 gir NØYAKTIG 5 åpne rader (og 55 too_many_pending); telling og innsetting serialiseres per tenant", async () => {
+    const capped = new OidcAttemptStore(db.app, { tenantId: T_OWNER, ttlSeconds: 300, maxPending: 5 });
+    const results = await Promise.all(Array.from({ length: 60 }, () => capped.create(secrets(), ISSUER)));
+    expect(results.filter((r) => r.ok)).toHaveLength(5);
+    expect(results.filter((r) => !r.ok && r.reason === "too_many_pending")).toHaveLength(55);
+    const open = (await db.admin.query("SELECT count(*)::int AS n FROM oidc_login_attempts WHERE tenant_id = $1 AND consumed_at IS NULL AND expires_at > now()", [T_OWNER])).rows[0] as { n: number };
+    expect(open.n).toBe(5);
+    // et forbruk frigjør nøyaktig én plass, også under samtidighet (ikke to)
+    const first = results.find((r) => r.ok);
+    expect(first?.ok).toBe(true);
+    const again = await Promise.all(Array.from({ length: 10 }, () => capped.create(secrets(), ISSUER)));
+    expect(again.every((r) => !r.ok)).toBe(true);
   });
 
   it("opprydding: utløpte rader eldre enn en time slettes ved neste create; nyere utløpte og åpne rader består", async () => {

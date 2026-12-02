@@ -15,7 +15,7 @@ import { withTenantTransaction } from "../db/pool.ts";
  *  - Hemmelighetene lagres som SHA-256 (`state`, binding). `nonce` og `code_verifier` lagres rått (de trengs ved callback) men forlater aldri serveren utover `nonce`/`code_challenge` i autorisasjons-URL-en, og raden er
  *    verdiløs uten koden IdP-en gir nettleseren. Idet forsøket FORBRUKES overskrives begge med en fast plassholder (A-LOW-2): en forbrukt rad bærer aldri en ekte verdi. Et uforbrukt forsøk (også et utløpt) beholder verdiene til raden
  *    slettes. Klienten (nettleseren) holder kun `state` og binding-cookien.
- *  - BEGRENSET: en tak på åpne (ikke utløpte, ikke brukte) forsøk hindrer at uautentiserte `/auth/oidc/start`-kall fyller tabellen; utløpte rader slettes KUN opportunistisk ved NESTE `create` (eldre enn en time; ingen tidsstyrt jobb).
+ *  - BEGRENSET: en HARD tak på åpne (ikke utløpte, ikke brukte) forsøk (telling + innsetting serialisert per tenant av en advisory lock) hindrer at uautentiserte `/auth/oidc/start`-kall fyller tabellen; utløpte rader slettes KUN opportunistisk ved NESTE `create` (eldre enn en time; ingen tidsstyrt jobb).
  */
 export interface AttemptStoreOptions {
   /** Login-/revisjonstenanten (`JARVIS_OIDC_AUDIT_TENANT_ID`, standard eierens tenant). */
@@ -52,6 +52,8 @@ export class OidcAttemptStore {
     const attemptId = `oa_${randomUUID()}`;
     const bindingSecret = randomBytes(32).toString("base64url");
     return withTenantTransaction(this.pool, this.options.tenantId, async (client): Promise<AttemptCreateResult> => {
+      // A-LOW-4 / B-L4: taket er HARDT. Telling og innsetting serialiseres per tenant med en transaksjonsbundet advisory lock (frigis ved COMMIT/ROLLBACK); uten den kan samtidige kall alle se «under taket» og alle sette inn.
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`oidc-login-attempts:${this.options.tenantId}`]);
       // opportunistisk opprydding av utløpte rader (begrenset batch; indeksen (tenant_id, expires_at) gjør den billig)
       await client.query(
         `DELETE FROM oidc_login_attempts WHERE attempt_id IN (SELECT attempt_id FROM oidc_login_attempts WHERE tenant_id = $1 AND expires_at < now() - interval '1 hour' LIMIT 200)`,

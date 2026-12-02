@@ -415,6 +415,18 @@ describe("H2: retensjonen er beskrevet NØYAKTIG (A-LOW-2, B-L6c)", () => {
   });
 });
 
+describe("H3: taket på åpne forsøk er hardt, og restrisikoen er sagt ærlig (A-LOW-4, B-L4)", () => {
+  it("advisory lock tas FØR tellingen og innsettingen i `create`, og runbooken beskriver taket som hardt, restrisikoen (tilgjengelighet) og det som er DEFERRED", () => {
+    const create = attemptStore.slice(attemptStore.indexOf("async create("), attemptStore.indexOf("async consume("));
+    expect(create).toContain("pg_advisory_xact_lock(hashtext($1))");
+    expect(create.indexOf("pg_advisory_xact_lock")).toBeLessThan(create.indexOf("SELECT count(*)::int AS n FROM oidc_login_attempts"));
+    expect(create.indexOf("SELECT count(*)::int AS n FROM oidc_login_attempts")).toBeLessThan(create.indexOf("INSERT INTO oidc_login_attempts"));
+    expect(RUNBOOK).toContain("Taket på åpne forsøk (`JARVIS_OIDC_MAX_PENDING_ATTEMPTS`, standard 200) er HARDT");
+    expect(RUNBOOK).toContain("Restrisiko: tilgjengelighet for innloggingsstart");
+    expect(RUNBOOK).toContain("`DEFERRED`: en egen, lavere TTL for forsøk som ikke er fullført");
+  });
+});
+
 describe("G: statusord og personvern", () => {
   it("ingen «VERIFIED» uten NOT_ foran (kun de definerte statusordene brukes)", () => {
     // eneste tillatte forekomst: setningen som sier at INGENTING her er `VERIFIED`
