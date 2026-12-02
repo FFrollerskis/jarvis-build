@@ -12,9 +12,10 @@ import { withTenantTransaction } from "../db/pool.ts";
  *  - BUNDET TIL NETTLESEREN: `state` er det IdP-en ekkoer; i tillegg kreves en tilfeldig binding-hemmelighet (cookie) hvis SHA-256 er lagret. En callback uten riktig cookie (innloggings-CSRF: angriperen gir offeret sin
  *    callback-URL) avvises UTEN at forsøket forbrukes (offeret kan fullføre sitt eget). Sammenligningen er konstant-tid.
  *  - KORT TTL: `expires_at` settes av DATABASENS klokke (maks 15 minutter, CHECK i skjemaet); utløpt = avvist.
- *  - Hemmelighetene lagres som SHA-256 (`state`, binding). `nonce` og `code_verifier` lagres (de trengs ved callback) men forlater aldri serveren utover `nonce`/`code_challenge` i autorisasjons-URL-en, og raden er verdiløs uten
- *    koden IdP-en gir nettleseren. Klienten (nettleseren) holder kun `state` og binding-cookien.
- *  - BEGRENSET: en tak på åpne (ikke utløpte, ikke brukte) forsøk hindrer at uautentiserte `/auth/oidc/start`-kall fyller tabellen; utløpte rader ryddes opportunistisk (eldre enn en time).
+ *  - Hemmelighetene lagres som SHA-256 (`state`, binding). `nonce` og `code_verifier` lagres rått (de trengs ved callback) men forlater aldri serveren utover `nonce`/`code_challenge` i autorisasjons-URL-en, og raden er
+ *    verdiløs uten koden IdP-en gir nettleseren. Idet forsøket FORBRUKES overskrives begge med en fast plassholder (A-LOW-2): en forbrukt rad bærer aldri en ekte verdi. Et uforbrukt forsøk (også et utløpt) beholder verdiene til raden
+ *    slettes. Klienten (nettleseren) holder kun `state` og binding-cookien.
+ *  - BEGRENSET: en tak på åpne (ikke utløpte, ikke brukte) forsøk hindrer at uautentiserte `/auth/oidc/start`-kall fyller tabellen; utløpte rader slettes KUN opportunistisk ved NESTE `create` (eldre enn en time; ingen tidsstyrt jobb).
  */
 export interface AttemptStoreOptions {
   /** Login-/revisjonstenanten (`JARVIS_OIDC_AUDIT_TENANT_ID`, standard eierens tenant). */
@@ -81,7 +82,11 @@ export class OidcAttemptStore {
       if (typeof bindingSecret !== "string" || bindingSecret.length === 0 || bindingSecret.length > 256 || !hexEqual(row.binding_hash, sha256(bindingSecret))) return { ok: false, reason: "binding_mismatch" };
       if (row.used) return { ok: false, reason: "already_used" };
       if (row.expired) return { ok: false, reason: "expired" };
-      const consumed = await client.query("UPDATE oidc_login_attempts SET consumed_at = now() WHERE attempt_id = $1 AND consumed_at IS NULL", [row.attempt_id]);
+      // A-LOW-2: verdiene er lest ovenfor (samme transaksjon, radlås), og overskrives nå med en FAST plassholder (lengdene tilfredsstiller CHECK-grensene 16 og 43): en forbrukt rad bærer aldri en ekte nonce/code_verifier.
+      const consumed = await client.query(
+        "UPDATE oidc_login_attempts SET consumed_at = now(), nonce = repeat('x', 16), code_verifier = repeat('x', 43) WHERE attempt_id = $1 AND consumed_at IS NULL",
+        [row.attempt_id]
+      );
       if (consumed.rowCount !== 1) return { ok: false, reason: "already_used" };
       return {
         ok: true,

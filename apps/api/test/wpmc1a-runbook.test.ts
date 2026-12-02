@@ -385,6 +385,26 @@ describe("H: selvhosting-gate, IdP-exit og dataminimering i forsøkstabellen (K1
   });
 });
 
+describe("H2: retensjonen er beskrevet NØYAKTIG (A-LOW-2, B-L6c)", () => {
+  it("forbruk overskriver nonce/code_verifier, sletting er KUN opportunistisk ved NESTE create, og den gamle påstanden «ryddes etter en time» står ikke igjen i runbook, personvernoversikt eller K7e-begrunnelsen", () => {
+    expect(attemptStore).toContain("nonce = repeat('x', 16), code_verifier = repeat('x', 43)");
+    expect(RUNBOOK).toContain("idet forsøket forbrukes overskrives `nonce` og `code_verifier` i raden med en fast plassholder");
+    expect(RUNBOOK).toContain("KUN opportunistisk ved NESTE opprettelse av et forsøk");
+    expect(RUNBOOK).toContain("det finnes ingen tidsstyrt opprydding");
+    expect(RUNBOOK).not.toContain("ryddes etter en time");
+    const inventory = read("docs/security/PROCESSING_INVENTORY.md");
+    expect(inventory).toContain("overskrives med en fast plassholder idet forsøket forbrukes");
+    expect(inventory).toContain("NESTE opprettelse av et forsøk");
+    expect(inventory).not.toContain("ryddes av `OidcAttemptStore` etter en time");
+    const baseline = JSON.parse(read("modules/core/test/fixtures/secret-sink-baseline.json")) as { safe: Array<{ file: string; tables?: string[]; why?: string }> };
+    const entry = baseline.safe.find((e) => e.file === "modules/core/src/services/oidc-attempt-store.ts");
+    expect(entry?.tables).toEqual(["oidc_login_attempts"]);
+    expect(entry?.why).toContain("OVERSKRIVES de med en fast plassholder");
+    expect(entry?.why).toContain("opportunistisk sletting ved NESTE create");
+    expect(entry?.why).not.toContain("slettes/forbrukes ved bruk");
+  });
+});
+
 describe("G: statusord og personvern", () => {
   it("ingen «VERIFIED» uten NOT_ foran (kun de definerte statusordene brukes)", () => {
     // eneste tillatte forekomst: setningen som sier at INGENTING her er `VERIFIED`

@@ -45,6 +45,48 @@ describe("opprettelse og forbruk", () => {
     expect(row["tenant_id"]).toBe(T_LOGIN);
   });
 
+  it("A-LOW-2: ved forbruk OVERSKRIVES nonce og code_verifier i raden med en fast plassholder (forbruket returnerer likevel de ekte verdiene); et uforbrukt forsøk og et avvist forbruk beholder verdiene, og replay gir aldri plassholderen som hemmelighet", async () => {
+    const row = async (id: string): Promise<{ nonce: string; code_verifier: string; consumed_at: Date | null }> =>
+      (await db.admin.query("SELECT nonce, code_verifier, consumed_at FROM oidc_login_attempts WHERE attempt_id = $1", [id])).rows[0] as { nonce: string; code_verifier: string; consumed_at: Date | null };
+    const attempt = secrets();
+    const created = await store.create(attempt, ISSUER);
+    if (!created.ok) throw new Error("create failed");
+    // uforbrukt: verdiene ligger der (de trengs ved callback)
+    expect(await row(created.attemptId)).toMatchObject({ nonce: attempt.nonce, code_verifier: attempt.codeVerifier, consumed_at: null });
+    // feil binding forbruker ikke forsøket og rører ikke verdiene (offeret kan fullføre sitt eget)
+    expect(await store.consume(attempt.state, "x".repeat(43))).toEqual({ ok: false, reason: "binding_mismatch" });
+    expect(await row(created.attemptId)).toMatchObject({ nonce: attempt.nonce, code_verifier: attempt.codeVerifier, consumed_at: null });
+    // forbruk: de ekte verdiene returneres, raden bærer kun plassholderen (CHECK-grensene 16 og 43 holder)
+    const consumed = await store.consume(attempt.state, created.bindingSecret);
+    expect(consumed.ok).toBe(true);
+    if (consumed.ok) {
+      expect(consumed.attempt.nonce).toBe(attempt.nonce);
+      expect(consumed.attempt.codeVerifier).toBe(attempt.codeVerifier);
+    }
+    const after = await row(created.attemptId);
+    expect(after.consumed_at).toBeInstanceOf(Date);
+    expect(after.nonce).toBe("x".repeat(16));
+    expect(after.code_verifier).toBe("x".repeat(43));
+    expect(after.nonce).not.toBe(attempt.nonce);
+    expect(after.code_verifier).not.toBe(attempt.codeVerifier);
+    // replay: avvist, og plassholderen kan aldri leveres som om den var en hemmelighet
+    expect(await store.consume(attempt.state, created.bindingSecret)).toEqual({ ok: false, reason: "already_used" });
+    expect(await row(created.attemptId)).toEqual(after);
+  });
+
+  it("A-LOW-2: INGEN forbrukt rad i tabellen bærer en ekte nonce/code_verifier (etter mange forbruk, også under samtidighet)", async () => {
+    const batch = await Promise.all(Array.from({ length: 8 }, async () => {
+      const attempt = secrets();
+      const created = await store.create(attempt, ISSUER);
+      if (!created.ok) throw new Error("create failed");
+      return { attempt, bindingSecret: created.bindingSecret };
+    }));
+    const results = await Promise.all(batch.map((b) => store.consume(b.attempt.state, b.bindingSecret)));
+    expect(results.every((r) => r.ok)).toBe(true);
+    const leaked = (await db.admin.query("SELECT count(*)::int AS n FROM oidc_login_attempts WHERE consumed_at IS NOT NULL AND (nonce <> repeat('x', 16) OR code_verifier <> repeat('x', 43))")).rows[0] as { n: number };
+    expect(leaked.n).toBe(0);
+  });
+
   it("ENKELTBRUK: et andre forbruk av samme state avvises (replay), også med riktig binding", async () => {
     const attempt = secrets();
     const created = await store.create(attempt, ISSUER);
