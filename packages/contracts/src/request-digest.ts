@@ -31,6 +31,12 @@ import { canonicalStringify } from "./canonical.ts";
 export const REQUEST_DIGEST_VERSION = 1 as const;
 /** Maks nøstingsdybde (objekt/liste) i parametrene. Over dette feiler digesten (`too_deep`) i stedet for å kjøre rekursjonen mot en stakkgrense. */
 export const REQUEST_DIGEST_MAX_DEPTH = 64;
+/**
+ * Maks antall BESØKTE verdier (objekter, lister og primitiver) i én digest-beregning. En DELT DAG (samme objekt referert flere ganger, ingen syklus) har eksponentielt mange stier: `a = { x: b, y: b }`, `b = { x: c, y: c }` ... gir 2^d besøk (2^24 gir heap-OOM i dag),
+ * og `ancestors`-vakten (kun sykler) stopper det ikke. Tellingen er IN-PROCESS (forespørselen er allerede et objekt i minnet; JSON fra nettverket kan ikke være en delt DAG) og over det som en reell forespørsel trenger (en 1 MiB-nyttelast har høyst ca. 250 000 verdier i praksis; vanlige
+ * verktøyparametre er under 1 000). Over grensen feiler digesten (`too_many_nodes`) FØR minnet blåses opp.
+ */
+export const REQUEST_DIGEST_MAX_NODES = 200_000;
 /** Toppnivåfelt i `parameters` som er forespørselens identitet (retry-korrelasjon) og derfor aldri inngår i digesten. Finans- og forretningsverktøyene bærer nøkkelen både her og i `idempotency_key`. */
 export const REQUEST_DIGEST_EXCLUDED_PARAMETERS: readonly string[] = ["idempotency_key"];
 
@@ -41,6 +47,7 @@ export type RequestDigestErrorCode =
   | "unsupported_type"
   | "cycle"
   | "too_deep"
+  | "too_many_nodes"
   | "undefined_in_array"
   | "lone_surrogate";
 
@@ -69,7 +76,12 @@ function isPlainObject(value: object): boolean {
   return proto === Object.prototype || proto === null;
 }
 
-function walk(value: unknown, path: string, depth: number, ancestors: Set<object>): JsonValue {
+/** Delt mellom alle ledd i ÉN beregning (se `REQUEST_DIGEST_MAX_NODES`). */
+interface WalkBudget { nodes: number }
+
+function walk(value: unknown, path: string, depth: number, ancestors: Set<object>, budget: WalkBudget): JsonValue {
+  budget.nodes += 1;
+  if (budget.nodes > REQUEST_DIGEST_MAX_NODES) return fail("too_many_nodes", path);
   if (value === null) return null;
   switch (typeof value) {
     case "string": return wellFormed(value, path);
@@ -94,7 +106,7 @@ function walk(value: unknown, path: string, depth: number, ancestors: Set<object
         if (!("value" in descriptor)) return fail("unsupported_type", at);
         const element: unknown = descriptor.value;
         if (element === undefined) return fail("undefined_in_array", at);
-        out.push(walk(element, at, depth + 1, ancestors));
+        out.push(walk(element, at, depth + 1, ancestors, budget));
       }
       return out;
     }
@@ -109,7 +121,7 @@ function walk(value: unknown, path: string, depth: number, ancestors: Set<object
       const member: unknown = descriptor.value;
       if (member === undefined) continue; // som JSON.stringify: en undefined-egenskap finnes ikke
       // defineProperty (ikke tilordning): en nøkkel som heter `__proto__` skal bli en egen egenskap, aldri sette prototypen.
-      Object.defineProperty(out, key, { value: walk(member, at, depth + 1, ancestors), enumerable: true, writable: true, configurable: true });
+      Object.defineProperty(out, key, { value: walk(member, at, depth + 1, ancestors, budget), enumerable: true, writable: true, configurable: true });
     }
     return out;
   } finally {
@@ -120,7 +132,7 @@ function walk(value: unknown, path: string, depth: number, ancestors: Set<object
 /** Validerer at `value` er ren JSON (se filhodet) og gir en DYP KOPI (uten `undefined`-egenskaper). Kaster `RequestDigestError`. */
 export function toStrictJson(value: unknown, path = "$"): JsonValue {
   if (value === undefined) return fail("unsupported_type", path);
-  return walk(value, path, 0, new Set<object>());
+  return walk(value, path, 0, new Set<object>(), { nodes: 0 });
 }
 
 /** Streng kanonisk serialisering: validering (`toStrictJson`) og så DEN ENE serialisereren, `canonicalStringify`. */
@@ -148,7 +160,7 @@ function identityField(value: unknown, field: string): string {
 /** Parametrene som inngår i digesten: validert kopi uten de utelatte toppnivåfeltene. */
 function digestParameters(parameters: unknown, exclude: readonly string[] | undefined): Record<string, JsonValue> {
   if (typeof parameters !== "object" || parameters === null || Array.isArray(parameters) || !isPlainObject(parameters)) return fail("not_plain_object", "$.parameters");
-  const strict = walk(parameters, "$.parameters", 0, new Set<object>()) as Record<string, JsonValue>;
+  const strict = walk(parameters, "$.parameters", 0, new Set<object>(), { nodes: 0 }) as Record<string, JsonValue>;
   const dropped = new Set<string>([...REQUEST_DIGEST_EXCLUDED_PARAMETERS, ...(exclude ?? [])]);
   const out: Record<string, JsonValue> = {};
   for (const key of Object.keys(strict)) {

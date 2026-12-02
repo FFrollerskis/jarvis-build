@@ -18,6 +18,7 @@
  */
 import { OWNER_STEP_UP_CHANNELS, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import type { ToolDefinition, ToolResult } from "./gateway.ts";
+import { clipUtf16Safe } from "@jarvis/core";
 
 export interface ClassDNotification {
   tenant_id: string;
@@ -152,7 +153,7 @@ export function telegramClassDNotifier(deps: {
       ];
       const result = await deps.execute({
         identity: deps.identity, tool_id: "telegram", action: "notify",
-        parameters: { message: lines.join("\n").slice(0, 3900) },
+        parameters: { message: clipUtf16Safe(lines.join("\n"), 3900) },
         idempotency_key: `class-d-notify:${n.idempotency_key}`
       });
       if (!result.ok) throw new Error(`notify_failed:${result.reason}`);

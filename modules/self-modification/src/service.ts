@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { configuredGithubRepoFromEnv, type IdentityContext, type JobContract } from "@jarvis/contracts";
-import { withTenantTransaction, writeAudit } from "@jarvis/core";
+import { clipUtf16Safe, withTenantTransaction, writeAudit } from "@jarvis/core";
 import type { SandboxRunner, TaskService } from "@jarvis/tasks";
 import {
   GIT_CREDENTIAL_ISOLATION_ARGS, GIT_HARDENING_ARGS, GIT_LOCAL_HARDENING_ARGS, assertRepoAllowed, createGitAuthHandle,
@@ -496,7 +496,7 @@ export class SelfModificationService {
       await this.markResolved(request.request_id, "rejected", null);
       await safeNotify(this.deps.notify,
         `Selvendring avvist: kodejobb ${view.status === "failed" ? "feilet" : "ble kansellert"} (${request.request_id}).` +
-        (view.last_error ? ` Årsak: ${view.last_error.slice(0, 300)}` : ""));
+        (view.last_error ? ` Årsak: ${clipUtf16Safe(view.last_error, 300)}` : ""));
       return "failed";
     }
 

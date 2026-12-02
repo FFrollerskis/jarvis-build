@@ -29,6 +29,8 @@ const stepped: IdentityContext = { ...identity, channel: "web", auth_strength: "
 const ownerGate = (who: IdentityContext): boolean => who.person_id === OWNER;
 const secrets = { name: "t", get: async () => "cred" };
 const CFG = { reservedTtlMinutes: 60, unverifiedTtlHours: 24 };
+/** WP-HARD1 (T1b N2): tillegget som gir reservasjonens tidsstempel tilbake er ISO-UTC fra `to_char` (ikke `executed_at::text`, som fulgte sesjonens DateStyle). PINNET som bokstavelig tekst: en endring av `RESERVED_AT_RETURNING` skal feile her og forklares. */
+const BOUND_RETURNING = " RETURNING to_char(executed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS reserved_at";
 
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-t1f1-"));
@@ -184,7 +186,7 @@ describe("A: bindingen er flaggstyrt (flagg AV = SQL som main), og telleren er a
       const insert = texts.find((x) => x.startsWith("INSERT INTO tool_executions"))!;
       const finalize = texts.find((x) => x.startsWith("UPDATE tool_executions SET status = $2, external_id = $3"))!;
       expect(insert, c.label).toBe(c.bound
-        ? "INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, before_state) VALUES ($1, $2, $3, $4, 'reserved', $5) ON CONFLICT DO NOTHING RETURNING executed_at::text AS reserved_at"
+        ? "INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, before_state) VALUES ($1, $2, $3, $4, 'reserved', $5) ON CONFLICT DO NOTHING" + BOUND_RETURNING
         : "INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, before_state) VALUES ($1, $2, $3, $4, 'reserved', $5) ON CONFLICT DO NOTHING");
       expect(finalize, c.label).toBe(c.bound
         ? "UPDATE tool_executions SET status = $2, external_id = $3, after_state = $4, postcondition_reason = $5, executed_at = now() WHERE idempotency_key = $1 AND status = 'reserved' AND executed_at = $6::timestamptz"
@@ -212,8 +214,8 @@ describe("A: bindingen er flaggstyrt (flagg AV = SQL som main), og telleren er a
     };
     expect(await rearm("off", false)).toBe("UPDATE tool_executions SET status = 'reserved', executed_at = now(), before_state = $2, postcondition_reason = NULL WHERE idempotency_key = $1 AND status = 'failed'");
     expect(await rearm("observe", false)).toBe("UPDATE tool_executions SET status = 'reserved', executed_at = now(), before_state = $2, postcondition_reason = NULL, request_digest = $3 WHERE idempotency_key = $1 AND status = 'failed'");
-    expect(await rearm("enforce", true)).toBe("UPDATE tool_executions SET status = 'reserved', executed_at = now(), before_state = $2, postcondition_reason = NULL, request_digest = $3 WHERE idempotency_key = $1 AND status = 'failed' RETURNING executed_at::text AS reserved_at");
-    expect(await rearm("off", true)).toBe("UPDATE tool_executions SET status = 'reserved', executed_at = now(), before_state = $2, postcondition_reason = NULL WHERE idempotency_key = $1 AND status = 'failed' RETURNING executed_at::text AS reserved_at");
+    expect(await rearm("enforce", true)).toBe("UPDATE tool_executions SET status = 'reserved', executed_at = now(), before_state = $2, postcondition_reason = NULL, request_digest = $3 WHERE idempotency_key = $1 AND status = 'failed'" + BOUND_RETURNING);
+    expect(await rearm("off", true)).toBe("UPDATE tool_executions SET status = 'reserved', executed_at = now(), before_state = $2, postcondition_reason = NULL WHERE idempotency_key = $1 AND status = 'failed'" + BOUND_RETURNING);
   });
 });
 

@@ -320,11 +320,13 @@ async function main(): Promise<void> {
   })) toolGateway.register(tool);
   const identity = ownerIdentityFor(TENANT_A);
 
+  // WP-HARD1 (DA-2): hvert kall bærer en unik gateway-nøkkel (en `required`-handling avvises uten nøkkel under `JARVIS_TOOL_REQUEST_DIGEST=enforce`; klasse A ignorerer nøkkelen).
+  let gatewayCallSeq = 0;
   async function neoAction(action: string, parameters: Record<string, unknown>) {
-    return toolGateway.execute({ identity, tool_id: "finance_neonomics", action, parameters: parameters as never });
+    return toolGateway.execute({ identity, tool_id: "finance_neonomics", action, parameters: parameters as never, idempotency_key: `neonomics-live-${runId}-${++gatewayCallSeq}` });
   }
   async function financeAction(action: string, parameters: Record<string, unknown>) {
-    return toolGateway.execute({ identity, tool_id: "finance", action, parameters: parameters as never });
+    return toolGateway.execute({ identity, tool_id: "finance", action, parameters: parameters as never, idempotency_key: `neonomics-live-${runId}-${++gatewayCallSeq}` });
   }
 
   // ===== D-107-invariant preservert (Fiken, UENDRET av denne sliceen) =====
