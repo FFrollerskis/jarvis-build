@@ -210,7 +210,8 @@ describe("K13: varsling og review-oppgaver", () => {
 describe("K13: bruksregisteret - kun denne versjonen, uten duplikater, ugyldige innslag meldes", () => {
   it("hendelser for andre versjoner/eksperter ignoreres, og en IDENTISK gjentatt rad (samme event_id og innhold) telles en gang", () => {
     const mine = ev({ event_id: "mine" });
-    const p = plan([mine, { ...mine }, ev({ event_id: "other-version", version_id: vid("v2") }), ev({ event_id: "other-expert", expert_id: "exp-2" })]);
+    // F-B7 (fiks-runde 2): en hendelse med RIKTIG versjon men feil ekspert ignoreres ikke lenger stille (den meldes som ugyldig innslag; se recall-fix2.test.ts). Her er `other-expert` en annen ekspert OG en annen versjon.
+    const p = plan([mine, { ...mine }, ev({ event_id: "other-version", version_id: vid("v2") }), ev({ event_id: "other-expert", expert_id: "exp-2", version_id: vid("v2") })]);
     expect(p.impacted.map((r) => r.event_id)).toEqual(["mine"]);
     expect(p.invalid_events).toEqual([]);
   });
