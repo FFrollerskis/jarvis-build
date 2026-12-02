@@ -5,7 +5,7 @@ import { CORRELATION_ID_FORMAT, TRACE_FLAGS_FORMAT, formatTraceparent, isSpanId,
 
 /**
  * WP-DX1a (HF6 §25.2, H6-DX02..DX09, D-CI-27): KORRELASJONSKONTRAKTEN. Én ID-trygg kontekst som følger kjeden fra brukerintensjon til modellkall, verktøy/connector, policy, worker, database og ekstern bivirkning,
- * så en feil kan forklares uten å gjette («fritekst alene er utilstrekkelig»). ATFERDSENDRING: INGEN. Kontrakten er ren (Zod, ingen I/O); ingen kallsted stempler den ennå (DX1b), og `run-correlation.ts` er uendret.
+ * så en feil kan forklares uten å gjette (fritekst alene er ikke nok). ATFERDSENDRING: INGEN. Kontrakten er ren (Zod, ingen I/O); ingen kallsted stempler den ennå (DX1b), og `run-correlation.ts` er uendret.
  *
  * ALLE felt er ID-trygge, typede felt: alfabetet `[A-Za-z0-9._:-]` (maks 128), hex for sporings-ID-er, enum for utfall, programindeksens format for `component_id`, registrerte koder for `error_code`. Det finnes
  * INGEN fritekstfelt og ingen felt for innhold, prompt, nyttelast eller hemmelighet; `.strict()` avviser alt ukjent. En ID er en PEKER (til en rad, en tilkobling, en beslutning), aldri verdien.
@@ -24,7 +24,7 @@ export const CORRELATION_OPERATION_FORMAT = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]
 export const CORRELATION_ENVIRONMENT_FORMAT = /^[a-z][a-z0-9_-]{0,31}$/;
 const GIT_SHA_SHORT = /^[0-9a-f]{7,40}$/;
 
-/** SUCCESS | FAILED | PARTIAL | UNKNOWN (§25.2): «ukjent» er et førsteklasses utfall, ikke en feil. */
+/** SUCCESS | FAILED | PARTIAL | UNKNOWN (§25.2): UNKNOWN er et førsteklasses utfall, ikke en feil. */
 export const CORRELATION_OUTCOMES = Object.freeze(["SUCCESS", "FAILED", "PARTIAL", "UNKNOWN"] as const);
 export type CorrelationOutcome = (typeof CORRELATION_OUTCOMES)[number];
 export const CorrelationOutcomeSchema = z.enum(CORRELATION_OUTCOMES);

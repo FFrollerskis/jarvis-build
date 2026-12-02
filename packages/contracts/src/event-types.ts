@@ -15,7 +15,7 @@ import { CORRELATION_ID_FORMAT } from "./trace-context.ts";
  *  - `external`: eieren har en egen, autoritativ kontraktfil (programindeksens `contract_ref`; i dag kun `OperationalGateChanged` fra PG3). Registeret bærer kun den avgrensede JSON-sjekken og eierskapet: kontraktfilen importeres ALDRI her
  *    (kontraktene under `src/program/` er ikke koblet til kjøretid), og en repo-test sjekker at ekte nyttelaster passerer.
  *
- * RETENSJONSKLASSE er kun en ETIKETT (`full_evidence` = §25.7 «100 % retention» for feil, usikre utfall, sikkerhet, penger, D/høyrisiko, release, læringspromosjon og gjenoppretting; `standard`; `sampleable` = lavrisiko-suksess som kan
+ * RETENSJONSKLASSE er kun en ETIKETT (`full_evidence` = full oppbevaring uten sampling (§25.7) for feil, usikre utfall, sikkerhet, penger, D/høyrisiko, release, læringspromosjon og gjenoppretting; `standard`; `sampleable` = lavrisiko-suksess som kan
  * samples etter at baseline er bevist). OppbevaringsVINDUENE er en eierbeslutning (HF6 E2 #6): ingenting her sletter eller teller dager.
  *
  * Eierskap kan ikke dupliseres: samme type to ganger er en feil (`duplicate_type`), to eiere av samme type er `multi_owner`, og navn som bare skiller seg på store/små bokstaver, understrek eller punktum er varianter av samme navn.
@@ -122,7 +122,7 @@ export function isBoundedJsonObject(value: unknown): value is Record<string, Jso
 export const BoundedJsonObjectSchema: z.ZodType<Record<string, JsonValue>> = z.custom<Record<string, JsonValue>>(isBoundedJsonObject, { message: "ikke et begrenset JSON-objekt" });
 
 /**
- * `TaskCompleted` (App B: «trace, task family, outcome ref, scope, risk»; eier core.event-transport, konsument HF6). Trace og scope ligger i konvolutten. Kun refs, enum, tall og ISO-tid: utfallet er en PEKER til det autoritative
+ * `TaskCompleted` (App B; feltene er sporing, oppgavefamilie, utfallsreferanse, scope og risikoklasse; eier core.event-transport, konsument HF6). Trace og scope ligger i konvolutten. Kun refs, enum, tall og ISO-tid: utfallet er en PEKER til det autoritative
  * beviset (`outcome_ref`), aldri selve innholdet. `ABORTED` er et eget utfall (CI01: ikke blandet med FAILED/UNKNOWN). `task_family` er en åpen, ID-trygg etikett til task_family-taksonomien er bestemt (E2 #7; `UNKNOWN` er gyldig).
  */
 export const TaskCompletedPayloadSchema = z
@@ -142,7 +142,7 @@ export const TaskCompletedPayloadSchema = z
 export type TaskCompletedPayload = z.infer<typeof TaskCompletedPayloadSchema>;
 
 /**
- * `CorrectionReceived` (App B: «session/experience ref, correction scope, actor, confirmation»; eier core.event-transport, konsument HF6). Aktøren ligger i konvolutten (`actor_ref`). SELVE korreksjonsteksten og før/etter-verdiene
+ * `CorrectionReceived` (App B; feltene er referanse til økten/erfaringen, korreksjonsomfang, aktør og bekreftelse; eier core.event-transport, konsument HF6). Aktøren ligger i konvolutten (`actor_ref`). SELVE korreksjonsteksten og før/etter-verdiene
  * er rått innhold og hører ikke hjemme her: de ligger i sin autoritative kilde, og hendelsen peker på dem. Omfanget har ikke `global`: deling på tvers av tenants er default DENY (D-CI-05).
  */
 export const CorrectionReceivedPayloadSchema = z

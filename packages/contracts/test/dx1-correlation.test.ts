@@ -256,6 +256,34 @@ describe("buildCorrelationContext: scope fra serveren, aldri fra klienten", () =
     }
   });
 
+  it("FIKS-RUNDE 1 (L4/C05): et FIENDTLIG nøkkelnavn ekkoes aldri i feilstien; kun navn som ser ut som et feltnavn (små bokstaver, tall, understrek, maks 40 tegn) vises, alt annet blir `(ukjent felt)`", () => {
+    const token = ["gh", "p_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
+    const hostile = [token, "a".repeat(41), "Has-Upper", "with space", "dot.ted", "ølbjørn", "1starts_with_digit", "line\nbreak", "kebab-case", "UPPER", "_lead", ""];
+    const unknownKey = (build: () => unknown): CorrelationError => {
+      try {
+        build();
+      } catch (e) {
+        if (e instanceof CorrelationError) return e;
+        throw e;
+      }
+      throw new Error("forventet CorrelationError");
+    };
+    for (const key of hostile) {
+      // alle tre veiene feilen kan komme fra: klientens input (strict), serverfakta (strict) og den sammensatte konteksten
+      const fromInput = unknownKey(() => buildCorrelationContext(identity, { ...MIN, [key]: 1 }));
+      const fromServer = unknownKey(() => buildCorrelationContext(identity, { ...MIN }, { environment: "local", [key]: 1 } as never));
+      for (const err of [fromInput, fromServer]) {
+        expect(err.issues, JSON.stringify(key)).toContainEqual({ path: "(ukjent felt)", code: "unrecognized_key" });
+        if (key !== "") expect(JSON.stringify({ message: err.message, issues: err.issues }), JSON.stringify(key)).not.toContain(JSON.stringify(key).slice(1, -1));
+      }
+    }
+    // et vanlig feltnavn vises (feilen er til å forstå), og grensen er nøyaktig 40 tegn
+    expect(unknownKey(() => buildCorrelationContext(identity, { ...MIN, extra_field: 1 })).issues).toContainEqual({ path: "extra_field", code: "unrecognized_key" });
+    expect(unknownKey(() => buildCorrelationContext(identity, { ...MIN, ["a".repeat(40)]: 1 })).issues).toContainEqual({ path: "a".repeat(40), code: "unrecognized_key" });
+    expect(unknownKey(() => buildCorrelationContext(identity, { ...MIN, a: 1 })).issues).toContainEqual({ path: "a", code: "unrecognized_key" });
+    expect(unknownKey(() => buildCorrelationContext(identity, { ...MIN }, { environment: "local", extra_field: 1 } as never)).issues).toContainEqual({ path: "extra_field", code: "unrecognized_key" });
+  });
+
   it("manglende minimum i input gir en feil (trace_id, span_id, component_id, operation er påkrevd)", () => {
     for (const key of Object.keys(MIN)) expect(() => buildCorrelationContext(identity, omit(MIN, key)), key).toThrow(CorrelationError);
   });

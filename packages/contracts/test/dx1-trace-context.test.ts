@@ -134,7 +134,7 @@ describe("formatPredicates", () => {
 
   it("korrelasjons-ID-alfabetet er [A-Za-z0-9._:-], 1-128 tegn (ingen mellomrom, skråstrek, e-post, linjeskift)", () => {
     for (const ok of ["a", "tenant-a", "sched:daily-brief:2026-12-01", "task_1.2:x-y", "A".repeat(128)]) expect(CORRELATION_ID_FORMAT.test(ok), ok).toBe(true);
-    for (const bad of ["", "a b", "a/b", "a@b.no", "a\nb", "a\n", "a,b", "a=b", "a\"b", "ø", "A".repeat(129), " a", "a "]) expect(CORRELATION_ID_FORMAT.test(bad), JSON.stringify(bad)).toBe(false);
+    for (const bad of ["", "a b", "a/b", "a@b.invalid", "a\nb", "a\n", "a,b", "a=b", "a\"b", "ø", "A".repeat(129), " a", "a "]) expect(CORRELATION_ID_FORMAT.test(bad), JSON.stringify(bad)).toBe(false);
   });
 });
 

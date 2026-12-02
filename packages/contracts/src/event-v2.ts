@@ -8,7 +8,7 @@ import { BoundedJsonObjectSchema, EVENT_PAYLOAD_SEMVER_FORMAT, EVENT_TYPE_FORMAT
 import { CORRELATION_ID_FORMAT, isSpanId, isTraceId, legacySpanToW3c, legacyTraceToW3c } from "./trace-context.ts";
 
 /**
- * WP-DX1a (HF6 §15 «Kanonisk event envelope», D-CI-02, H6-CI27): EVENTENVELOPE V2. Additiv utvidelse av `EventEnvelope` (v1): `event.ts` er BYTE-IDENTISK og `EventWriter.append` skriver fortsatt nøyaktig samme rad; v2 er en ny kontrakt som
+ * WP-DX1a (HF6 §15, D-CI-02, H6-CI27): EVENTENVELOPE V2, den felles hendelseskonvolutten. Additiv utvidelse av `EventEnvelope` (v1): `event.ts` er BYTE-IDENTISK og `EventWriter.append` skriver fortsatt nøyaktig samme rad; v2 er en ny kontrakt som
  * lagres i den SAMME `events`-tabellen (CANONICAL §1.2: ingen kopi, ingen ny meldingsmotor). DORMANT: ingen produsent bruker den ennå (stempling i kallstedene er DX1b).
  *
  * KONVOLUTTEN har INGEN felt for rå innhold. Nyttelasten er enten (a) en TYPET nyttelast for en REGISTRERT hendelsestype (`event-types.ts`; maks 8 KB ved skriving) eller (b) en scoped ref `{kind, id}` til den autoritative kilden - aldri begge,
@@ -36,11 +36,21 @@ const IdSchema = z.string().regex(CORRELATION_ID_FORMAT);
 const TraceIdSchema = z.string().refine(isTraceId, { message: "trace_id_invalid" });
 const SpanIdSchema = z.string().refine(isSpanId, { message: "span_id_invalid" });
 
+/**
+ * Tidligste øyeblikk en hendelse kan ha: 0001-01-01T00:00:00Z. Postgres kjenner ikke ISO-året 0000 (`timestamptz` gir 22008), så en slik verdi ville ellers passert kontrakten og feilet FØRST i databasen: i klient-modus som en rå databasefeil
+ * midt i kallerens transaksjon. Øvre grense trengs ikke: skjemaet godtar kun UTC (`Z`) med firesifret år, så høyeste verdi er 9999-12-31T23:59:59.999Z, som Postgres lagrer.
+ */
+const EARLIEST_INSTANT_MS = Date.parse("0001-01-01T00:00:00Z");
+
 /** ISO-8601 i UTC; normaliseres til `toISOString()` (millisekunder) så samme øyeblikk alltid har samme tekst (og samme digest). */
 const IsoInstantSchema = z
   .string()
   .datetime()
-  .refine((s) => !Number.isNaN(Date.parse(s)), { message: "instant_invalid" })
+  .superRefine((s, ctx) => {
+    const ms = Date.parse(s);
+    if (Number.isNaN(ms)) ctx.addIssue({ code: "custom", message: "instant_invalid" });
+    else if (ms < EARLIEST_INSTANT_MS) ctx.addIssue({ code: "custom", message: "instant_out_of_range" });
+  })
   .transform((s) => new Date(s).toISOString());
 
 export const EventEnvelopeV2Schema = z

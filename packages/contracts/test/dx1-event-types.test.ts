@@ -309,6 +309,28 @@ describe("legacy- og external-nyttelaster: begrenset JSON-objekt", () => {
     expect(isBoundedJsonObject({ a: [1, "x", null, true, { b: [] }] })).toBe(true);
   });
 
+  it("FIKS-RUNDE 1 (L4/Y05): dybdegrensen er PINNET med literaler (testen over bruker konstanten selv og flyttet seg med den): 64 nøstede beholdere godtas, 65 avvises, for objekter OG matriser, også gjennom registerets legacy-skjema", () => {
+    expect(JSON_MAX_DEPTH).toBe(64);
+    expect(JSON_MAX_NODES).toBe(100_000);
+    const nest = (depth: number): Record<string, unknown> => {
+      let node: Record<string, unknown> = { leaf: 1 };
+      for (let i = 1; i < depth; i += 1) node = { n: node };
+      return node;
+    };
+    // matriser teller som beholdere: roten (1) + (depth - 1) matriser
+    const nestArrays = (depth: number): Record<string, unknown> => {
+      let node: unknown = [1];
+      for (let i = 2; i < depth; i += 1) node = [node];
+      return { a: node };
+    };
+    expect(isBoundedJsonObject(nest(64))).toBe(true);
+    expect(isBoundedJsonObject(nest(65))).toBe(false);
+    expect(isBoundedJsonObject(nestArrays(64))).toBe(true);
+    expect(isBoundedJsonObject(nestArrays(65))).toBe(false);
+    expect(legacy.safeParse(nest(64)).success).toBe(true);
+    expect(legacy.safeParse(nest(65)).success).toBe(false);
+  });
+
   it("nodegrensen er EKSAKT: akkurat JSON_MAX_NODES noder godtas og én til avvises (mutant E08: en grense som er for høy slipper gjennom)", () => {
     // rot (1) + matrise (1) + elementer: JSON_MAX_NODES - 2 elementer gir akkurat JSON_MAX_NODES noder
     expect(isBoundedJsonObject({ a: new Array<number>(JSON_MAX_NODES - 2).fill(0) })).toBe(true);

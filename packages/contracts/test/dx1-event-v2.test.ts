@@ -136,6 +136,45 @@ describe("tidspunkt: observed_at >= occurred_at minus en liten toleranse", () =>
     expect(parsed.occurred_at).toBe("2026-12-01T10:00:00.000Z");
     expect(parsed.observed_at).toBe("2026-12-01T10:00:01.123Z");
   });
+
+  it("FIKS-RUNDE 1 (MEDIUM-2): ISO-året 0000 finnes ikke i Postgres (timestamptz gir 22008), så alt FØR 0001-01-01T00:00:00Z avvises av kontrakten med en stabil kode; selve grensen og alt etter den godtas", () => {
+    const EARLIEST = "0001-01-01T00:00:00.000Z";
+    for (const field of ["occurred_at", "observed_at"] as const) {
+      for (const bad of ["0000-01-01T00:00:00Z", "0000-06-15T12:00:00.000Z", "0000-12-31T23:59:59.999Z", "0000-12-31T23:59:59.9999999Z"]) {
+        // begge feltene settes likt så observed_at-regelen ikke gir en ekstra feil; koden for feltet under test er den samme uansett
+        expect(ok({ ...V2, occurred_at: bad, observed_at: bad }), `${field}=${bad}`).toBe(false);
+        expect(issuesOf({ ...V2, [field]: bad, ...(field === "occurred_at" ? { observed_at: bad } : {}) }), `${field}=${bad}`).toContain(`${field}:instant_out_of_range`);
+      }
+      // grensen: nøyaktig 0001-01-01T00:00:00Z og første millisekund etter godtas (og normaliseres til millisekunder)
+      expect(ok({ ...V2, occurred_at: "0001-01-01T00:00:00Z", observed_at: "0001-01-01T00:00:00Z" }), field).toBe(true);
+      expect(EventEnvelopeV2Schema.parse({ ...V2, occurred_at: "0001-01-01T00:00:00Z", observed_at: "0001-01-01T00:00:00Z" })[field]).toBe(EARLIEST);
+      expect(ok({ ...V2, occurred_at: "0001-01-01T00:00:00.001Z", observed_at: "0001-01-01T00:00:00.001Z" }), field).toBe(true);
+      expect(ok({ ...V2, occurred_at: "9999-12-31T23:59:59.999Z", observed_at: "9999-12-31T23:59:59.999Z" }), field).toBe(true);
+    }
+    // ugyldig tekst har fortsatt den gamle, egne koden (året 0000 er en gyldig ISO-tekst, men ingen lagringsbar tid)
+    expect(issuesOf({ ...V2, occurred_at: "yesterday" })).toContain("occurred_at:invalid_string");
+    expect(issuesOf({ ...V2, occurred_at: "yesterday" })).not.toContain("occurred_at:instant_out_of_range");
+    // skrivevei: samme avvisning (ingen vei utenom skjemaet)
+    expect(issuesOf({ ...V2, occurred_at: "0000-01-01T00:00:00Z", observed_at: "0000-01-01T00:00:00Z" })).toEqual(expect.arrayContaining(["occurred_at:instant_out_of_range", "observed_at:instant_out_of_range"]));
+  });
+});
+
+describe("FIKS-RUNDE 1 (L4/V19): fiendtlige nøkkelnavn ekkoes aldri i feilstien", () => {
+  it("et ukjent toppnivåfelt vises kun hvis det ser ut som et feltnavn (små bokstaver, tall, understrek, maks 40 tegn); ellers `(ukjent felt)`, aldri selve teksten", () => {
+    const token = ["gh", "p_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
+    const hostile = [token, "a".repeat(41), "Has-Upper", "with space", "dot.ted", "ølbjørn", "1starts_with_digit", "line\nbreak", "kebab-case", "UPPER", "_lead", ""];
+    for (const key of hostile) {
+      const r = parseEventEnvelopeV2({ ...V2, [key]: "x" });
+      expect(r.ok, JSON.stringify(key)).toBe(false);
+      if (r.ok) continue;
+      expect(r.issues, JSON.stringify(key)).toContainEqual({ path: "(ukjent felt)", code: "unrecognized_key" });
+      if (key !== "") expect(JSON.stringify(r.issues), JSON.stringify(key)).not.toContain(JSON.stringify(key).slice(1, -1));
+    }
+    // et vanlig feltnavn vises (feilen er til å forstå); grensen er nøyaktig 40 tegn
+    expect(issuesOf({ ...V2, extra_field: 1 })).toContain("extra_field:unrecognized_key");
+    expect(issuesOf({ ...V2, [`a${"b".repeat(39)}`]: 1 })).toContain(`a${"b".repeat(39)}:unrecognized_key`);
+    expect(issuesOf({ ...V2, a: 1 })).toContain("a:unrecognized_key");
+  });
 });
 
 describe("nyttelast: typet nyttelast ELLER payload_ref, aldri begge, aldri ingen", () => {
