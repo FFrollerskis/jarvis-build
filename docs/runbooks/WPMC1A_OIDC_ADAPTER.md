@@ -98,14 +98,14 @@ Rute: `POST /owner/identity-links` (grant i kroppen som for øvrige eierflater; 
 
 ```
 POST /owner/identity-links  { "grant_token": "<grant>", "action": "preview", "target_person": "<person-id>", "subject": "<IdP-subject>" }
-POST /owner/identity-links  { "grant_token": "<grant>", "action": "link",    "target_person": "<person-id>", "subject": "<IdP-subject>", "confirm": "LINK <person-id>" }
+POST /owner/identity-links  { "grant_token": "<grant>", "action": "link",    "target_person": "<person-id>", "subject": "<IdP-subject>", "confirm": "LINK <person-id> <subject_ref>" }
 POST /owner/identity-links  { "grant_token": "<grant>", "action": "revoke",  "link_id": "<link-id>", "reason": "<kort årsak>", "confirm": "REVOKE <link-id>" }
 POST /owner/identity-links  { "grant_token": "<grant>", "action": "list",    "target_person": "<person-id>" }
 ```
 
 Regler (alle testet):
 
-- `link` krever en enhetssignert økt fra en eier-kanal (step-up: `signed`, kanal `web`/`desktop`/`api`/`mobile`) OG den typede bekreftelsen `LINK <person-id>` (nøyaktig). `preview` skriver aldri og viser bekreftelsesfrasen.
+- `link` krever en enhetssignert økt fra en eier-kanal (step-up: `signed`, kanal `web`/`desktop`/`api`/`mobile`) OG den typede bekreftelsen `LINK <person-id> <subject_ref>` (nøyaktig; `subject_ref` er hashen fra `preview`, så bekreftelsen binder både personen og subject: en bytte av subject mellom `preview` og `link` gir en annen frase og avvises med 400). `preview` skriver aldri og viser `subject_ref` og frasen; 400-svaret på en feilet `link`-bekreftelse ekkoer ALDRI frasen (den finnes kun i `preview`).
 - Aldri automatisk: en innlogging oppretter aldri en kobling, en person eller et medlemskap. Personen må ha medlemskap i eierens tenant fra før. Koblingen gir ingen rettigheter.
 - `(issuer, subject)` er globalt unikt. Samme person + aktiv = uendret (idempotent); samme person + revokert = reaktivert; en ANNEN person for samme subject avvises (`subject_linked_to_other_person`), også mot en revokert rad.
 - `revoke` er en tombstone (ingen sletting) og krever minst en `active`-økt og `REVOKE <link-id>`: risikoreduserende handlinger skal kunne gjøres raskt. Revokert kobling gir `identity_not_linked` ved neste innlogging.

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ChannelSessionAuthority, DeviceService, IdentityService, SessionGrantService, SessionService } from "@jarvis/core";
+import { ChannelSessionAuthority, DeviceService, IdentityService, SessionGrantService, SessionService, subjectRef } from "@jarvis/core";
 import { ownerStepUpDenial } from "@jarvis/tool-gateway";
 import { FakeIdp } from "../../../packages/provider-adapters/test/support/fake-idp.ts";
 import { P_MEMBER, P_OWNER, T_LOGIN, T_OWNER, startMc1aDb, type Mc1aDb } from "../../../modules/core/test/support/mc1a-db.ts";
@@ -271,7 +271,7 @@ describe("OIDC kan aldri gi en sesjon eller satisfy step-up", () => {
 
   it("etter en vellykket OIDC-innlogging (koblet via den ekte, signerte eier-veien) er svaret nøytralt og INGEN sesjon, grant, enhet eller godkjenning er opprettet", async () => {
     const grant = await mintGrant(base, OWNER_SUBJECT, key);
-    const linked = await post("/owner/identity-links", { grant_token: grant, action: "link", target_person: P_OWNER, subject: SUBJECT, confirm: `LINK ${P_OWNER}` });
+    const linked = await post("/owner/identity-links", { grant_token: grant, action: "link", target_person: P_OWNER, subject: SUBJECT, confirm: `LINK ${P_OWNER} ${subjectRef(idp.issuer, SUBJECT)}` });
     expect(linked.status).toBe(200);
     expect(linked.body["data"]).toMatchObject({ outcome: "created", status: "active" });
     const tables = ["sessions", "session_grants", "devices", "approvals", "device_enrollment_tickets", "revoked_device_keys"];

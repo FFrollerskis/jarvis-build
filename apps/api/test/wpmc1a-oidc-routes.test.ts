@@ -448,6 +448,8 @@ describe("callback: feil gir nøytrale svar (kategori, aldri valideringsdetaljer
 describe("POST /owner/identity-links: grant + eier + signert økt + typet bekreftelse", () => {
   const T = "idp-sub-linked";
   const base = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ grant_token: "owner-signed", action: "preview", target_person: P_OWNER, subject: T, ...over });
+  /** B-L5: den typede bekreftelsen binder PERSON OG SUBJECT: `LINK <person> <subject_ref>` (eieren har sammenlignet `subject_ref` i preview med revisjonsraden). */
+  const phrase = (person: string, subject: string = T): string => `LINK ${person} ${subjectRef(idp.issuer, subject)}`;
 
   it("uten grant -> 401; bogus grant -> 403; identitetsfelt -> 400; issuer/ukjent felt -> 400; ugyldig action -> 400", async () => {
     expect((await postLinks({ action: "list", target_person: P_MEMBER })).status).toBe(401);
@@ -476,7 +478,7 @@ describe("POST /owner/identity-links: grant + eier + signert økt + typet bekref
     const links = await count("identity_provider_links");
     for (const token of ["member-signed", "owner-elsewhere", "delegate"]) {
       for (const action of ["preview", "link", "revoke", "list"]) {
-        const res = await postLinks(base({ grant_token: token, action, link_id: "idpl_00000000", reason: "x", confirm: `LINK ${P_OWNER}` }));
+        const res = await postLinks(base({ grant_token: token, action, link_id: "idpl_00000000", reason: "x", confirm: phrase(P_OWNER) }));
         expect(res.status, `${token}/${action}`).toBe(403);
         expect(res.body["error"], `${token}/${action}`).toBe("owner_required");
       }
@@ -519,7 +521,7 @@ describe("POST /owner/identity-links: grant + eier + signert økt + typet bekref
     const links = await count("identity_provider_links");
     const res = await postLinks(base({ grant_token: "owner-active" }));
     expect(res.status).toBe(200);
-    expect(res.body["data"]).toEqual({ issuer: idp.issuer, target_person: P_OWNER, subject: T, subject_ref: subjectRef(idp.issuer, T), tenant_id: T_OWNER, confirm_phrase: `LINK ${P_OWNER}`, requires_step_up: true });
+    expect(res.body["data"]).toEqual({ issuer: idp.issuer, target_person: P_OWNER, subject: T, subject_ref: subjectRef(idp.issuer, T), tenant_id: T_OWNER, confirm_phrase: phrase(P_OWNER), requires_step_up: true });
     expect(await count("identity_provider_links")).toBe(links);
   });
 
@@ -540,26 +542,50 @@ describe("POST /owner/identity-links: grant + eier + signert økt + typet bekref
   it("STEP-UP: link fra active/passive/tale/Telegram -> 403 step_up_required (også med riktig bekreftelse); ingenting skrives", async () => {
     const links = await count("identity_provider_links");
     for (const token of ["owner-active", "owner-passive", "owner-voice", "owner-telegram"]) {
-      const res = await postLinks(base({ grant_token: token, action: "link", confirm: `LINK ${P_OWNER}` }));
+      const res = await postLinks(base({ grant_token: token, action: "link", confirm: phrase(P_OWNER) }));
       expect(res.status, token).toBe(403);
       expect(res.body["error"], token).toBe("step_up_required");
     }
     expect(await count("identity_provider_links")).toBe(links);
   });
 
-  it("TYPET bekreftelse kreves: manglende, feil person, feil store/små bokstaver og ikke-streng -> 400 confirmation_required med frasen; ingenting skrives", async () => {
+  it("TYPET bekreftelse kreves: manglende, feil person, uten subject_ref (den gamle frasen), feil store/små bokstaver, ekstra blanke og ikke-streng -> 400 confirmation_required UTEN å ekko frasen; ingenting skrives", async () => {
     const links = await count("identity_provider_links");
-    for (const confirm of [undefined, "", "LINK", `LINK ${P_MEMBER}`, `link ${P_OWNER}`, `LINK ${P_OWNER} `, true, 1, null]) {
+    const ref = subjectRef(idp.issuer, T);
+    for (const confirm of [undefined, "", "LINK", `LINK ${P_OWNER}`, `LINK ${P_MEMBER} ${ref}`, `link ${P_OWNER} ${ref}`, `LINK ${P_OWNER} ${ref} `, `LINK ${P_OWNER}  ${ref}`, `LINK ${P_OWNER} ${ref.toUpperCase()}`, true, 1, null]) {
       const res = await postLinks(base({ action: "link", ...(confirm !== undefined ? { confirm } : {}) }));
       expect(res.status, String(confirm)).toBe(400);
-      expect(res.body).toMatchObject({ error: "confirmation_required", confirm_phrase: `LINK ${P_OWNER}` });
+      expect(res.body, String(confirm)).toMatchObject({ error: "confirmation_required" });
+      // B-L5: ingen ekko av frasen (eller noe den består av): en feilet bekreftelse gir aldri svaret man trenger for å lykkes ved neste forsøk
+      expect(res.body["confirm_phrase"], String(confirm)).toBeUndefined();
+      expect(res.text, String(confirm)).not.toContain(ref);
+      expect(res.text, String(confirm)).not.toContain(`LINK ${P_OWNER}`);
     }
     expect(await count("identity_provider_links")).toBe(links);
   });
 
+  it("B-L5: bekreftelsen binder SUBJECT: en frase fra preview av ET ANNET subject (en bytte mellom preview og link) avvises og skriver ingenting; riktig frase for riktig subject virker", async () => {
+    const links = await count("identity_provider_links");
+    const wanted = `${T}-swap`;
+    const other = `${T}-swap-other`;
+    const previewOther = await postLinks(base({ action: "preview", subject: other }));
+    const otherPhrase = (previewOther.body["data"] as { confirm_phrase: string }).confirm_phrase;
+    expect(otherPhrase).toBe(phrase(P_OWNER, other));
+    expect(phrase(P_OWNER, wanted)).not.toBe(otherPhrase);
+    const swapped = await postLinks(base({ action: "link", subject: wanted, confirm: otherPhrase }));
+    expect(swapped.status).toBe(400);
+    expect(swapped.body).toMatchObject({ error: "confirmation_required" });
+    expect(swapped.text).not.toContain(subjectRef(idp.issuer, wanted));
+    expect(await count("identity_provider_links")).toBe(links);
+    const done = await postLinks(base({ action: "link", subject: wanted, confirm: phrase(P_OWNER, wanted) }));
+    expect(done.status).toBe(200);
+    expect(done.body["data"]).toMatchObject({ outcome: "created", target_person: P_OWNER });
+    expect(await count("identity_provider_links")).toBe(links + 1);
+  });
+
   it("riktig økt + bekreftelse oppretter koblingen (issuer fra konfigurasjonen, approval_ref fra den verifiserte økten) med revisjon uten rå subject; samme kall igjen er `unchanged`", async () => {
     const mark = await auditMark();
-    const res = await postLinks(base({ action: "link", confirm: `LINK ${P_OWNER}` }));
+    const res = await postLinks(base({ action: "link", confirm: phrase(P_OWNER) }));
     expect(res.status).toBe(200);
     expect(res.body["data"]).toMatchObject({ outcome: "created", status: "active", target_person: P_OWNER });
     const row = (await q<{ issuer: string; person_id: string; tenant_id: string; linked_by: string; approval_ref: string; status: string }>("SELECT issuer, person_id, tenant_id, linked_by, approval_ref, status FROM identity_provider_links WHERE subject = $1", [T]))[0]!;
@@ -567,27 +593,27 @@ describe("POST /owner/identity-links: grant + eier + signert økt + typet bekref
     const rows = await auditSince(mark, "idp_link%");
     expect(rows.map((r) => r.type)).toEqual(["idp_link_created"]);
     expect(JSON.stringify(rows)).not.toContain(T);
-    const again = await postLinks(base({ action: "link", confirm: `LINK ${P_OWNER}` }));
+    const again = await postLinks(base({ action: "link", confirm: phrase(P_OWNER) }));
     expect(again.status).toBe(200);
     expect(again.body["data"]).toMatchObject({ outcome: "unchanged" });
   });
 
   it("samme IdP-identitet kan ikke koples om til en annen person (409), en person uten medlemskap avvises (409), og ugyldig subject avvises (400)", async () => {
-    const other = await postLinks(base({ action: "link", target_person: P_MEMBER, confirm: `LINK ${P_MEMBER}` }));
+    const other = await postLinks(base({ action: "link", target_person: P_MEMBER, confirm: phrase(P_MEMBER) }));
     expect(other.status).toBe(409);
     expect(other.body).toMatchObject({ error: "link_denied", reason: "subject_linked_to_other_person" });
     for (const person of [P_BIZ, P_OUTSIDER, "p-nobody"]) {
-      const res = await postLinks(base({ action: "link", target_person: person, subject: `${T}-x`, confirm: `LINK ${person}` }));
+      const res = await postLinks(base({ action: "link", target_person: person, subject: `${T}-x`, confirm: phrase(person, `${T}-x`) }));
       expect(res.status, person).toBe(409);
       expect(res.body).toMatchObject({ reason: "membership_missing" });
     }
     for (const subject of [" leading-space", "trailing-space ", `wide${String.fromCodePoint(0xe6)}char`]) {
-      const res = await postLinks(base({ action: "link", subject, confirm: `LINK ${P_OWNER}` }));
+      const res = await postLinks(base({ action: "link", subject, confirm: phrase(P_OWNER, subject) }));
       expect(res.status, JSON.stringify(subject)).toBe(400);
       expect(res.body).toMatchObject({ error: "link_denied", reason: "invalid_input" });
     }
     // et kontrolltegn (tab) avvises nå allerede ved ruten (B-L1: 400 invalid_characters + revidert avvisning), ikke av tjenesten
-    const tabbed = await postLinks(base({ action: "link", subject: "tab\there", confirm: `LINK ${P_OWNER}` }));
+    const tabbed = await postLinks(base({ action: "link", subject: "tab\there", confirm: phrase(P_OWNER, "tab\there") }));
     expect(tabbed.status).toBe(400);
     expect(tabbed.body).toMatchObject({ error: "malformed_request", reason: "invalid_characters" });
   });
@@ -629,7 +655,7 @@ describe("POST /owner/identity-links: grant + eier + signert økt + typet bekref
     const twice = await postLinks({ grant_token: "owner-active", action: "revoke", link_id: linkId, reason: "again", confirm: `REVOKE ${linkId}` });
     expect(twice.status).toBe(404);
     // eieren kan koble på nytt (reaktivering), og innlogging virker igjen
-    const relink = await postLinks(base({ action: "link", confirm: `LINK ${P_OWNER}` }));
+    const relink = await postLinks(base({ action: "link", confirm: phrase(P_OWNER) }));
     expect(relink.status).toBe(200);
     expect(relink.body["data"]).toMatchObject({ outcome: "reactivated" });
     expect((await login({ sub: T, acr: "phr", amr: ["hwk"] })).reply.status).toBe(200);

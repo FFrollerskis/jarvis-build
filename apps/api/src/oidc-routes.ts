@@ -12,7 +12,7 @@ import { ownerStepUpDenial } from "@jarvis/tool-gateway";
  *  - `GET /auth/oidc/callback` (uautentisert): forbruker forsøket, verifiserer beviset og svarer KUN med et nøytralt utfall. Ingen sesjon, cookie med autoritet, grant eller token utstedes (sesjonsutstedelse er MC3, `DEFERRED`):
  *    en vellykket callback gir en revidert `oidc_login_verified` og en forseglet, intern `VerifiedLogin` som svaret aldri inneholder. Svar avslører aldri hvilken validering som feilet (kun en grov kategori) og aldri tokens, koder
  *    eller svar fra IdP-en. Binding-cookien slettes ved HVER callback.
- *  - `POST /owner/identity-links` (grant, KUN den suverene eieren): `preview | link | revoke | list`. `link` krever step-up (enhetssignert økt fra en eier-kanal) og typet bekreftelse (`LINK <person>`), og utsteder er ALLTID den
+ *  - `POST /owner/identity-links` (grant, KUN den suverene eieren): `preview | link | revoke | list`. `link` krever step-up (enhetssignert økt fra en eier-kanal) og typet bekreftelse (`LINK <person> <subject_ref>`), og utsteder er ALLTID den
  *    konfigurerte (aldri fra kroppen). Kroppen kan ikke bære identitetsfelt (`person_id` osv. avvises av `authed`): personen heter `target_person`. Selve opprettelsen er `IdentityProviderLinkService.createLink` (signert økt +
  *    autorisasjon + revisjon); denne ruten har ingen egen skrivevei å omgå.
  */
@@ -182,14 +182,17 @@ async function handleLinks(deps: OidcApiDeps, h: OidcRouteHelpers): Promise<void
 
   if (action === "preview" || action === "link") {
     if (targetPerson === undefined || subject === undefined) return h.json(400, { error: "malformed_request", reason: "target_person_and_subject_required", request_id: requestId });
-    const phrase = `LINK ${targetPerson}`;
+    // B-L5: bekreftelsen binder PERSONEN OG SUBJECT (`subject_ref`, hashen eieren sammenlignet i preview): en bytte av subject mellom preview og link gir en annen frase og avvises.
+    const ref = subjectRef(deps.issuer, subject);
+    const phrase = `LINK ${targetPerson} ${ref}`;
     if (action === "preview") {
       // `subject_ref` er samme hash som revisjonsradene `oidc_login_unlinked` bærer: eieren kan sammenligne den med et faktisk, ukoblet innloggingsforsøk FØR koblingen bekreftes (feil subject = feil person får tilgang).
-      return h.json(200, { ok: true, data: { issuer: deps.issuer, target_person: targetPerson, subject, subject_ref: subjectRef(deps.issuer, subject), tenant_id: identity.tenant_id, confirm_phrase: phrase, requires_step_up: true } }, NO_STORE);
+      return h.json(200, { ok: true, data: { issuer: deps.issuer, target_person: targetPerson, subject, subject_ref: ref, tenant_id: identity.tenant_id, confirm_phrase: phrase, requires_step_up: true } }, NO_STORE);
     }
     const denial = ownerStepUpDenial(identity);
     if (denial !== undefined) return h.json(403, { error: "step_up_required", reason: denial, request_id: requestId });
-    if (body["confirm"] !== phrase) return h.json(400, { error: "confirmation_required", confirm_phrase: phrase, request_id: requestId });
+    // B-L5: et feilet forsøk ekkoer ALDRI frasen (preview er den eneste kilden): ellers kunne en blind kaller lese svaret og sende det rett tilbake uten å ha sammenlignet hashen.
+    if (body["confirm"] !== phrase) return h.json(400, { error: "confirmation_required", request_id: requestId });
     const created = await deps.links.createLink(identity, { person_id: targetPerson, issuer: deps.issuer, subject });
     if (!created.ok) return h.json(LINK_FAILURE_STATUS[created.reason] ?? 400, { error: "link_denied", reason: created.reason, request_id: requestId }, NO_STORE);
     return h.json(200, { ok: true, data: { link_id: created.link.link_id, outcome: created.outcome, status: created.link.status, target_person: created.link.person_id } }, NO_STORE);

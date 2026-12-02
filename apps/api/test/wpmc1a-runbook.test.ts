@@ -250,10 +250,16 @@ describe("E: tall, stier og frasene i teksten er de i koden", () => {
   it("ruter, handlinger og bekreftelsesfraser", () => {
     for (const path of [OIDC_START_PATH, OIDC_CALLBACK_PATH, OIDC_LINKS_PATH]) expect(RUNBOOK, path).toContain(path);
     for (const action of ["preview", "link", "revoke", "list"]) expect(routes, action).toContain(`"${action}"`);
-    expect(routes).toContain("`LINK ${targetPerson}`");
+    // B-L5: bekreftelsen binder personen OG subject (`subject_ref` fra preview), og et feilet forsøk ekkoer ikke frasen
+    expect(routes).toContain("`LINK ${targetPerson} ${ref}`");
     expect(routes).toContain("`REVOKE ${linkId}`");
-    expect(RUNBOOK).toContain('"confirm": "LINK <person-id>"');
+    expect(RUNBOOK).toContain('"confirm": "LINK <person-id> <subject_ref>"');
     expect(RUNBOOK).toContain('"confirm": "REVOKE <link-id>"');
+    expect(RUNBOOK).toContain("den typede bekreftelsen `LINK <person-id> <subject_ref>` (nøyaktig; `subject_ref` er hashen fra `preview`");
+    expect(RUNBOOK).toContain("400-svaret på en feilet `link`-bekreftelse ekkoer ALDRI frasen");
+    const linkBranch = routes.slice(routes.indexOf('if (action === "preview" || action === "link")'), routes.indexOf('if (action === "revoke")'));
+    expect(linkBranch).toContain('if (body["confirm"] !== phrase) return h.json(400, { error: "confirmation_required", request_id: requestId });');
+    expect(linkBranch, "link-bekreftelsen svarer aldri med confirm_phrase").not.toMatch(/confirmation_required[^\n]*confirm_phrase/);
   });
 
   it("B92: step-up-setningen for `link` står i runbooken ordrett og er koden: signert økt fra en av OWNER_STEP_UP_CHANNELS (web/desktop/api/mobile), og ruten kaller ownerStepUpDenial FØR typet bekreftelse og skriving", () => {
