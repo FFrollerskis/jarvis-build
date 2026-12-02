@@ -665,3 +665,10 @@ D-470 byggepause opphevet; rekkefølge K+H1/H2 -> I+B3 -> D3+G1 -> G2+G3 -> G4. 
 - DX1: verifisering dx1-final kjører (tester). PR-body /tmp/lead/prs/dx1.md.
 - MC2: bygger a7871f59 på MC2-fix1.md. MC5a: begge reviewere MERGE ETTER FIKSER (4 MEDIUM); bygger a21025f8 resumert med /tmp/lead/briefs/MC5a-fix1.md.
 - Disk: / var 98 % (950 MB ledig); slettet 283 gamle /tmp/jarvis-pg-* og ferdige scratch-kopier -> 4 GB ledig. Funn utenfor pakkene (MC5a review A I1): samme temp-tabell-skygging i eldre trigger-funksjoner (075 ledger m.fl.): egen herdings-PR (SHADOW1) etter bølgen.
+
+## 2026-12-02 19:23:10Z - lead
+## 2026-12-02 19:30Z - DX1 MERGET (PR #44, main cc025dc9)
+- WP-DX1a merget under D-497: PR #44 hode 54647628 (to-forelder cc025dc9; main var 130f6227). Reviewer: A bred -> MERGE ETTER FIKSER (2 MEDIUM) -> fiks (builder) -> delta-review MERGE (3 LOW rettet av lead i 10135847: savepoint-RELEASE på feil-veien, delt token i revisjonen, M02/M08-tester + 5 mutanter). Verifisering: statisk grønn; 512 filer/9 758 tester grønne, 2 kjente flakes (port-lease: 71/71 alene; wpsec2-fix2-scaling lastflak).
+- EX0ac: A-E1 (retention_days fail-closed, 21 tester, 5 mutanter) + A-E2/E3 DEFERRED i runbook (612d7ed6, main cc025dc9 flettet to-forelder, ren). Verifisering ex0ac-final2 kjører -> PR -> merge.
+- MC1a: konflikter mot cc025dc9 løst (index.ts begge eksportblokker, secret-sink-baseline.json events + identity_provider_links, mc8a-static: MC1a sin eksakte flettesikre sum beholdt) -> ab1b8b2e pushet; verifisering mc1a-final2 kjører (apps/api HELE, contracts, provider-adapters, core HELE). Fornavn-D1 rettet, hasControlChar C1/U+2028.
+- MC2 (a7871f59) og MC5a (a21025f8) bygger fiks; MC2/MC5a må løse samme tre hotspot-konflikter ved flett.
