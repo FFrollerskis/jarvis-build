@@ -429,6 +429,26 @@ describe("recordUse / recordDenied: bruk er revidert, men coalesced", () => {
     expect(Number(((await admin.query("SELECT count(*) AS n FROM platform_secret_audit")).rows[0] as { n: string }).n)).toBe(before);
     expect(await code(registry.recordDenied(p.platform_secret_id, "platform-plane", undefined as never, SYSTEM))).toBe("validation_failed");
   });
+
+  it("recordDenied: et UGYLDIG tjenestenavn (med gyldig grunn) er validation_failed paa feltet service (aldri en DB-feil) og skriver ingenting; en velformet tenant-tjeneste kan revideres som nektet bruk", async () => {
+    const p = (await registry.register(input({ platform_secret_id: "prod.use-d", vault_key: "USE_D" }), OWNER)).entry;
+    const total = async (): Promise<number> => Number(((await admin.query("SELECT count(*) AS n FROM platform_secret_audit")).rows[0] as { n: string }).n);
+    const before = await total();
+    const mixed20 = ["k3j9", "x2m7", "q1w8", "e4r6", "t5y0"].join("");
+    const hex24 = ["a1b2c3", "d4e5f6", "a1b2c3", "d4e5f6"].join("");
+    for (const bad of ["Bad Service", "a b", "API", "a".repeat(25), mixed20, hex24, "", undefined as never]) {
+      let problems: unknown;
+      try {
+        await registry.recordDenied(p.platform_secret_id, bad, "service_not_allowed", SYSTEM);
+      } catch (e) {
+        problems = e instanceof PlatformRegistryError ? { code: e.code, problems: e.problems } : "OTHER";
+      }
+      expect(problems, String(bad)).toEqual({ code: "validation_failed", problems: [{ field: "service", code: "invalid_pattern" }] });
+    }
+    expect(await total()).toBe(before);
+    await registry.recordDenied(p.platform_secret_id, "api", "service_not_allowed", SYSTEM);
+    expect(await total()).toBe(before + 1);
+  });
 });
 
 describe("retire", () => {
