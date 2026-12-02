@@ -684,3 +684,9 @@ D-470 byggepause opphevet; rekkefølge K+H1/H2 -> I+B3 -> D3+G1 -> G2+G3 -> G4. 
 - Delta-review MC2 A (a33749b0) + B (aac04e449) resumert 20:30Z med /tmp/lead/briefs/MC2-delta-review.md (fokus delt: A = DB-vakter/fragment, B = port/filter/docs/flagg AV).
 - MC1a: final2 grønn (450 filer, 8716 tester) men main flyttet (EX0ac #45) -> main flettet inn rent (b8ddabbb), full verifisering final3 startet 20:20Z (verify-wp2).
 - MC5a-bygger a21025f8 jobber fortsatt med fix1.
+
+## 2026-12-02 23:03:01Z - lead
+## 2026-12-02 23:05Z - bruksgrense (429) 20:32-23:00Z, maskinrestart, alt gjenopptatt
+- 5-timersgrensen traff ca. 20:32Z rett etter at MC2 delta-reviewerne A+B ble resumert (de rakk kun notater) og mens MC5a-byggeren jobbet; maskinen ble restartet (uptime 0 min kl. 23:02Z). MC1a final3-verifiseringen hang i en initdb ("syncing data to disk" 21:04) og ble drept av timeout 3000 s (exit 124, 326 av 450 filer ferdige, kun kjente wpc3-review1-hardening F10a/b/c røde) -> ugyldig, kjørt på nytt 23:03Z med VERIFY_TIMEOUT=5400 (static var grønn: gitleaks/typecheck/lint/containment 0).
+- Eierens melding «Jeg nådde bruksgrensen ... Fortsett der du slapp» mottatt 23:02Z. Resumert via SendMessage: MC2 A (a33749b0), MC2 B (aac04e449), MC5a-bygger (a21025f8; worktree mc5a ren på 2d2993ee).
+- Opprydding: ~120 000 gamle testmapper i /tmp slettet (disk 90 % -> 70 %).
