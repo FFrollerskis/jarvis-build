@@ -85,6 +85,8 @@ CREATE INDEX person_tenants_tenant_idx ON person_tenants (tenant_id);
 -- Hver endring av `organizations.lifecycle_state` har NØYAKTIG én rad her, skrevet i SAMME transaksjon (utsatt constraint-trigger under: umulig med rå SQL også). `from_state IS NULL` = første rad («historikk starter her»).
 -- `facts` er ATTESTASJONENE overgangen krevde (boolske, f.eks. owner_confirmed/legal_hold_clear); `evidence_ref` er en PEKER (id, aldri innhold), f.eks. kvitteringen fra sletting. `txid` binder raden til transaksjonen.
 -- Radene er revisjonsbevis (APPEND_ONLY_EVIDENCE i erasure-baselinen): ingen UPDATE/DELETE/TRUNCATE for noen, ingen slik grant for runtime-rollen.
+-- `occurred_at` er `clock_timestamp()` (innsettingsøyeblikket), IKKE `now()` (transaksjonsstart): tjenesten låser profilraden etter transaksjonsstart, så med `now()` kunne en transaksjon som startet først men tok låsen sist få tidligste tidsstempel og tidslinjen
+-- (`ORDER BY occurred_at`) feilordnes under samtidige overganger (fiks-runde 2, delta-review B N1). Kjeden (fra/til) var og er riktig; tidsstempelet følger nå radlåsens rekkefølge, og flere overganger i én transaksjon får stigende tidsstempel.
 -- jarvis-class: org_lifecycle_events ORG_OWNED
 CREATE TABLE org_lifecycle_events (
   event_id        text NOT NULL,
@@ -97,7 +99,7 @@ CREATE TABLE org_lifecycle_events (
   evidence_ref    text CHECK (evidence_ref IS NULL OR char_length(evidence_ref) BETWEEN 1 AND 200),
   facts           jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(facts) = 'object' AND octet_length(facts::text) <= 2048),
   txid            bigint NOT NULL DEFAULT txid_current(),
-  occurred_at     timestamptz NOT NULL DEFAULT now(),
+  occurred_at     timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (tenant_id, event_id),
   CHECK (from_state IS NULL OR from_state <> to_state),
   -- Eier-handlinger bærer alltid hvem; øvrige aktører bærer aldri en person.
@@ -208,7 +210,9 @@ CREATE TRIGGER organizations_lifecycle_guard
 -- INSERT-vakter (fiks-runde 1, F2/F3): runtime-rollen (NOSUPERUSER, NOBYPASSRLS) har INSERT på `organizations` og `org_lifecycle_events` (provisjonering skriver profilen og opprettelseshendelsen). Uten disse vaktene kunne en kompromittert
 -- runtime opprette en profil direkte i `deleted`/`archived` (lås en tenant ute, eller stoppe oppstarten) eller forfalske historikk. Vaktene gjelder KUN roller uten SUPERUSER/BYPASSRLS: admin-banen (migrate-rollen: bakfylling 161, eier-CLI, restore, fixtures)
 -- er uberørt, og en superbruker kan uansett slå av alle triggere (`session_replication_role`). Dette er en vakt mot en kompromittert RUNTIME, ikke mot en kompromittert admin. `reason`, `facts` og aktør er fortsatt skrevet av kalleren (samme tillitsnivå som audit_events).
-CREATE FUNCTION jarvis_org_insert_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+-- Begge vaktfunksjonene har `SET search_path = pg_catalog, public, pg_temp` (fiks-runde 2, delta-review A D1): `TEMP` er et PUBLIC-privilegium, og `pg_temp` søkes ellers FØR `pg_catalog`/`public` for relasjoner, så en kompromittert runtime kunne skjule `pg_roles`,
+-- `organizations`, `org_lifecycle_events` og `tenants` med temp-tabeller og slippe forbi vaktene. Med `pg_temp` sist i stien (og funksjonene INVOKER) treffer de ukvalifiserte navnene alltid de ekte tabellene.
+CREATE FUNCTION jarvis_org_insert_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF NEW.lifecycle_state IS DISTINCT FROM 'active'
      AND NOT COALESCE((SELECT r.rolsuper OR r.rolbypassrls FROM pg_roles r WHERE r.rolname = current_user), false) THEN
@@ -223,7 +227,7 @@ CREATE TRIGGER organizations_insert_guard
 
 -- Hendelsesvakt (runtime): en hendelse må beskrive organisasjonens FAKTISKE tilstand (`to_state` = profilens `lifecycle_state`, så en hendelse uten tilstandsendring avvises) og kjede seg på forrige hendelse (`from_state` = forrige `to_state`;
 -- den første raden har `from_state` NULL). Da kan runtime kun skrive «historikk starter her» for en NY profil. `occurred_at` og `txid` settes av databasen (ingen baklengs tid, ingen falsk transaksjons-id).
-CREATE FUNCTION jarvis_org_lifecycle_events_insert_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION jarvis_org_lifecycle_events_insert_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   org_state text;
   last_to   text;
@@ -243,7 +247,7 @@ BEGIN
   IF NEW.from_state IS DISTINCT FROM last_to THEN
     RAISE EXCEPTION 'org_event_chain_broken: %', NEW.tenant_id USING ERRCODE = '23514';
   END IF;
-  NEW.occurred_at := now();
+  NEW.occurred_at := clock_timestamp();
   NEW.txid := txid_current();
   RETURN NEW;
 END

@@ -131,10 +131,19 @@ describe("fiks-runde 1: dokumentet beskriver det koden faktisk gjør (og det den
     const migration = read("modules/core/src/db/migrations/160_org_profile_membership_v2.sql");
     for (const name of ["organizations_insert_guard", "org_lifecycle_events_insert_guard", "org_cooling_off_not_elapsed", "org_lifecycle_changed_at_not_writable"]) expect(migration, name).toContain(name);
     for (const text of ["organizations_insert_guard", "org_lifecycle_events_insert_guard", "720 timer", "lifecycle_changed_at"]) expect(doc, text).toContain(text);
+    // fiks-runde 2: begge INSERT-vaktene har fast search_path (pg_temp sist) og hendelsestidspunktet er innsettingsøyeblikket; dokumentet sier det og migrasjonen gjør det
+    expect(migration.match(/LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS/g) ?? []).toHaveLength(2);
+    expect(migration).toContain("occurred_at     timestamptz NOT NULL DEFAULT clock_timestamp()");
+    expect(migration).toContain("NEW.occurred_at := clock_timestamp();");
+    for (const text of ["`pg_temp`-skygging er stengt", "SET search_path = pg_catalog, public, pg_temp", "`clock_timestamp()`", "Hendelsesvakten serialiserer ikke"]) expect(doc, text).toContain(text);
   });
 
   it("det livssyklusen IKKE stenger er nevnt eksplisitt (DEFERRED, ikke stille): webhooks, chat-/minnepersistens, referanselesere, og eierhandlingen om eksterne organisasjoner før MC-9", () => {
     for (const text of ["IKKE stengt", "webhook", "chat- og minnepersistens", "MC-9", "EIERHANDLING", "EKSTERNE organisasjoner", "`assertMember`", "`isEnrolled`", "`membership_epoch` (MC-7 må vite)"]) expect(doc, text).toContain(text);
+    // eierhandlingen står som en HEL setning (ikke bare enkeltord, som også finnes i §13), og referanselesernes TILGANGSKONTROLL (family/service.ts) er beskrevet riktig
+    expect(doc).toContain("**EIERHANDLING - ikke slå flagget PÅ for EKSTERNE organisasjoner i produksjon før MC-9 er levert.**");
+    expect(doc).toContain("`modules/context/src/family/service.ts` er annerledes:");
+    expect(doc).toContain("er en TILGANGSKONTROLL");
     // advarselen om at tilbakerulling (flagg AV) fjerner vakten står både i runbooken og i .env.example
     expect(doc).toContain("ADVARSEL 2 (vakten mot ekstern tenant forsvinner)");
     expect(read(".env.example")).toMatch(/ADVARSEL \(tilbakerulling\)[\s\S]{0,400}JARVIS_OWNER_EXTRA_TENANTS/);

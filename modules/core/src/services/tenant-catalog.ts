@@ -61,17 +61,29 @@ export async function listBusinessTenantIds(pool: pg.Pool, limit = 200): Promise
   const filter = businessTenantCatalogFilter;
   if (filter === undefined) return tenantIds;
   const kept: string[] = [];
+  let filterErrors = 0;
   for (const tenantId of tenantIds) {
     let keep = false;
     try {
       keep = await filter(tenantId);
     } catch {
+      // Feiler lukket (tenanten utelates), men telles separat: en feil i filteret skal ikke se ut som en livssyklusavgjørelse i loggen (kun antall, aldri tekst eller tenant-IDer).
       keep = false;
+      filterErrors += 1;
     }
     if (keep) kept.push(tenantId);
   }
   if (kept.length !== tenantIds.length) {
-    console.log(JSON.stringify({ msg: "business_tenants_excluded_by_org_lifecycle", excluded: tenantIds.length - kept.length, remaining: kept.length }));
+    console.log(JSON.stringify({ msg: "business_tenants_excluded_by_org_lifecycle", excluded: tenantIds.length - kept.length, remaining: kept.length, filter_errors: filterErrors }));
+  }
+  if (kept.length === 0 && tenantIds.length > 0) {
+    // Som D-396 over, men for en katalog som FILTERET tømte: alle business-sveip er no-ops (flagget PÅ, ingen aktiv organisasjon, eller filteret feiler for alle).
+    console.warn(JSON.stringify({
+      msg: "business_sweeps_no_active_business_tenants",
+      excluded: tenantIds.length,
+      filter_errors: filterErrors,
+      hint: "filteret (org-livssyklus, flagget JARVIS_MC_MEMBERSHIP_V2) utelot alle business-tenants - alle business-sveip er no-ops; filter_errors > 0 betyr at skriveporten var utilgjengelig (se org_write_gate_unavailable)"
+    }));
   }
   return kept;
 }

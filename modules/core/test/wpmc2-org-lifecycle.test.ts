@@ -211,13 +211,11 @@ describe("C: serialisering", () => {
     expect([a, b].filter((r) => r.ok).length).toBeGreaterThanOrEqual(1);
     const ev = await events(t);
     expect(ev.length).toBe([a, b].filter((r) => r.ok).length);
-    // kjeden følges via fra/til-tilstandene (ikke via tidsstempel: `occurred_at` er transaksjonens START, som ikke trenger å følge rekkefølgen radlåsen ga)
+    // Kjeden følges i `occurred_at`-rekkefølge (fiks-runde 2: tidsstempelet er `clock_timestamp()` = innsettingsøyeblikket, som følger radlåsens rekkefølge; med `now()` = transaksjonsstart kunne en transaksjon som startet først men tok låsen sist få tidligste tidsstempel)
     let cursor = "active";
-    const remaining = [...ev];
-    while (remaining.length > 0) {
-      const index = remaining.findIndex((e) => e["from_state"] === cursor);
-      expect(index, `neste hendelse fra ${cursor}`).toBeGreaterThanOrEqual(0);
-      cursor = (remaining.splice(index, 1)[0] as Record<string, unknown>)["to_state"] as string;
+    for (const e of ev) {
+      expect(e["from_state"]).toBe(cursor);
+      cursor = e["to_state"] as string;
     }
     expect(await stateOf(t)).toBe(cursor);
   });
