@@ -9,7 +9,7 @@ import type { PackScope } from "./scope.ts";
  * (ingen `[redacted]`, ingen hull som avslorer at noe finnes), og ingenting i resultatet peker paa det som er fjernet. Et element utelukkes naar NOEN av kildene det hviler paa (transitivt
  * gjennom avledede claims) ikke har rett til formaalet, naar kilden/innholdet ikke kan ligge i publikumsscopet (intern klasse), eller naar opphavet ikke er publikums organisasjon
  * (org-isolasjon, samme regel som publiseringsporten), eller naar innholdets DEKLARERTE scope er smalere enn publikumsscopet (`audience:item_scope_below_audience`, samme regel som portens
- * `pack_scope_exceeds_item_scope`). Ukjent rett, utloept lisens og forfalt gjennomgang utelukker (fail-closed). Ugyldig `now` kaster `RangeError("invalid_now")`.
+ * `pack_scope_exceeds_item_scope`). Ukjent rett, utloept lisens og forfalt gjennomgang utelukker (fail-closed). Ugyldig `now` kaster `RangeError("invalid_now")`, ukjent/manglende `purpose` `RangeError("invalid_purpose")`.
  * `excluded` er revisjonsutdata til INTERN logg og skal aldri serialiseres inn i en eksportert pakke.
  */
 export type FilterPurpose = "durable" | "share" | "export";
@@ -43,13 +43,16 @@ export function audienceOfContext(pack: ExpertPack, ctx: Pick<FilterContext, "au
 
 export function filterPackByRights(pack: ExpertPack, ctx: FilterContext): FilterResult {
   assertValidNow(ctx.now);
+  // Ukjent/manglende formaal kaster (A-D1): `PURPOSE[ukjent]` ville gitt `undefined`/et prototypemedlem og en stille «alt tillatt».
+  if (typeof ctx.purpose !== "string" || !Object.hasOwn(PURPOSE, ctx.purpose)) throw new RangeError("invalid_purpose");
+  const rightsPurpose = PURPOSE[ctx.purpose];
   const audience = audienceOfContext(pack, ctx);
   const report = analyzeProvenance(pack, ctx.now);
   const excluded: ExcludedItem[] = [];
 
   const badSources = new Map<string, string[]>();
   for (const s of pack.sources) {
-    const rights = evaluateSourceRights(s.rights, { purpose: PURPOSE[ctx.purpose], now: ctx.now, target_scope: audience.scope });
+    const rights = evaluateSourceRights(s.rights, { purpose: rightsPurpose, now: ctx.now, target_scope: audience.scope });
     const reasons: string[] = [...rights.reasons, ...audienceViolations(taintOfSource(s, ctx.now), audience).map((v) => v.code)];
     if (reasons.length > 0) {
       badSources.set(s.source_id, reasons);

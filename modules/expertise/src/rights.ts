@@ -80,8 +80,14 @@ const REDISTRIBUTION_CEILING: Readonly<Record<RedistributionLevel, ScopeCeiling>
   unknown: "none"
 } as const);
 
+/** Kun de seks navngitte nivaaene (egne noekler; aldri prototypemedlem som `constructor`). */
+function isRedistributionLevel(level: unknown): level is RedistributionLevel {
+  return typeof level === "string" && Object.hasOwn(REDISTRIBUTION_CEILING, level);
+}
+
+/** Ukjent/ugyldig nivaa gir `none` (kan ikke lagres varig), aldri `undefined` eller et prototypemedlem. */
 export function redistributionCeiling(level: RedistributionLevel): ScopeCeiling {
-  return REDISTRIBUTION_CEILING[level];
+  return isRedistributionLevel(level) ? REDISTRIBUTION_CEILING[level] : "none";
 }
 
 /** Utloept fra og med utloepstidspunktet (`<=`). Ugyldig `now` kaster `RangeError("invalid_now")`: NaN er false i hver sammenligning og ville gjort en utloept lisens «gyldig». */
@@ -100,9 +106,14 @@ export function isReviewOverdue(rights: SourceRights, now: Date): boolean {
   return at === null || at <= nowMs;
 }
 
+/**
+ * Kun eksplisitt `granted` gir ingen grunn. `denied` gir `<felt>_denied`; ALT annet (ogsaa `undefined`, `null`, «Granted», «maybe») gir `<felt>_unknown`: en tilstand utenfor
+ * `RIGHT_STATES` er ikke gitt og skal aldri slippe gjennom fordi grunnordet tilfeldigvis ikke finnes i `REASON_ORDER` (A-D1).
+ */
 function stateReason(field: "access" | "retention" | "derivative" | "export", state: RightState): RightsReason | null {
   if (state === "granted") return null;
-  return `${field}_${state}` as RightsReason;
+  if (state === "denied") return `${field}_denied`;
+  return `${field}_unknown`;
 }
 
 /** Rekkefoelge paa grunnene (stabil utdata for audit/tester). */
@@ -118,16 +129,21 @@ const REASON_ORDER: readonly RightsReason[] = Object.freeze([
  *  - `durable_storage`: lagre avledede claims varig (krever `derivative`; ukjent redistribusjon er ikke nok).
  *  - `share`: som `durable_storage`, og i tillegg maa redistribusjonsgrensen daekke mal-scopet.
  *  - `export`: som `share`, og i tillegg maa `export` vaere `granted`.
- * Ugyldig `now` kaster `RangeError("invalid_now")`. Retensjonsvinduet har SAMME grensesemantikk som lisensen: fra og med `retrieved_at + retention_days` er raateksten ikke lenger tillatt (`>=`),
+ * Ugyldig `now` kaster `RangeError("invalid_now")`; ukjent/manglende `purpose` kaster `RangeError("invalid_purpose")` (uten formaal ville ingen formaalsgren kjort og bare `access` blitt sjekket: «alt tillatt»).
+ * En rettighetstilstand utenfor `RIGHT_STATES` (og et redistribusjonsnivaa utenfor `REDISTRIBUTION_LEVELS`) kaster IKKE, men feiler lukket som `<felt>_unknown` / `redistribution_unknown` (A-D1).
+ * Retensjonsvinduet har SAMME grensesemantikk som lisensen: fra og med `retrieved_at + retention_days` er raateksten ikke lenger tillatt (`>=`),
  * og en `retrieved_at` etter `now` er ugyldig (`retrieved_at_in_future`; ellers ville en fremtidsdatert innhenting forlenget retensjonen ubegrenset).
  */
 export function evaluateSourceRights(rights: SourceRights, ctx: RightsContext): RightsDecision {
   const nowMs = assertValidNow(ctx.now);
+  const { purpose } = ctx;
+  if (typeof purpose !== "string" || !(RIGHTS_PURPOSES as readonly string[]).includes(purpose)) throw new RangeError("invalid_purpose");
   const reasons = new Set<RightsReason>();
   const add = (r: RightsReason | null): void => {
     if (r !== null) reasons.add(r);
   };
-  const { purpose } = ctx;
+  // Redistribusjon utenfor de navngitte nivaaene (og `unknown`) er ikke bekreftet.
+  const redistributionKnown = isRedistributionLevel(rights.redistribution) && rights.redistribution !== "unknown";
 
   if (isLicenseExpired(rights, ctx.now)) add("license_expired");
   add(stateReason("access", rights.access));
@@ -144,14 +160,14 @@ export function evaluateSourceRights(rights: SourceRights, ctx: RightsContext): 
 
   if (purpose === "durable_storage" || purpose === "share" || purpose === "export") {
     add(stateReason("derivative", rights.derivative));
-    if (rights.redistribution === "unknown") add("redistribution_unknown");
+    if (!redistributionKnown) add("redistribution_unknown");
     if (isReviewOverdue(rights, ctx.now)) add("license_review_overdue");
   }
   if (purpose === "raw_retention" && isReviewOverdue(rights, ctx.now)) add("license_review_overdue");
 
   if (purpose === "share" || purpose === "export") {
     if (ctx.target_scope === undefined) add("target_scope_required");
-    else if (rights.redistribution !== "unknown" && !fitsCeiling(ctx.target_scope, redistributionCeiling(rights.redistribution))) add("redistribution_below_target");
+    else if (redistributionKnown && !fitsCeiling(ctx.target_scope, redistributionCeiling(rights.redistribution))) add("redistribution_below_target");
   }
   if (purpose === "export") add(stateReason("export", rights.export));
 
@@ -180,7 +196,8 @@ export type RetentionPolicy = { kind: "denied" } | { kind: "unknown" } | { kind:
 /** Naar maa raateksten slettes? Ren funksjon av rettigheter og innhentingstidspunkt (selve slettingen er EX4/EX0b). */
 export function retentionPolicyOf(rights: SourceRights, retrievedAt: string): RetentionPolicy {
   if (rights.retention === "denied") return { kind: "denied" };
-  if (rights.retention === "unknown") return { kind: "unknown" };
+  // Kun eksplisitt `granted` gir ubegrenset/tidsbegrenset retensjon; en tilstand utenfor `RIGHT_STATES` er ukjent (A-D1).
+  if (rights.retention !== "granted") return { kind: "unknown" };
   if (rights.retention_days === null) return { kind: "unlimited" };
   const retrieved = isoToMs(retrievedAt);
   if (retrieved === null) return { kind: "invalid_retrieved_at" };
