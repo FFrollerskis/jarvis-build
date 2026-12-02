@@ -220,8 +220,8 @@ const COMMANDS: Record<string, CommandSpec> = {
       const confirm = flag(c, "confirm");
       if (confirm !== undefined && confirm !== environment) throw new PlatformCliUsageError(`--confirm må være NØYAKTIG miljøet planen viste (${environment})`);
       const plan = await planPlatformSeed(c.rt.registry, environment);
-      c.io.out(`Seed av plattformmetadata for miljø ${environment}: ${plan.counts.create} nye, ${plan.counts.unchanged} uendret, ${plan.counts.conflict} i konflikt. Ingen verdi berøres; alt starter som not_migrated.`);
-      for (const e of plan.entries) if (e.action !== "unchanged") c.io.out(`  ${e.action === "create" ? "opprettes" : "KONFLIKT"}: ${e.platform_secret_id}${e.fields === undefined ? "" : ` (felt: ${e.fields.join(", ")})`}`);
+      c.io.out(`Seed av plattformmetadata for miljø ${environment}: ${plan.counts.create} nye, ${plan.counts.unchanged} uendret, ${plan.counts.conflict} i konflikt, ${plan.counts.retired} avviklet. Ingen verdi berøres; alt starter som not_migrated.`);
+      for (const e of plan.entries) if (e.action !== "unchanged") c.io.out(`  ${e.action === "create" ? "opprettes" : e.action === "retired" ? "AVVIKLET (registreres ikke paa nytt med samme id)" : "KONFLIKT"}: ${e.platform_secret_id}${e.fields === undefined ? "" : ` (felt: ${e.fields.join(", ")})`}`);
       if (confirm === undefined) {
         c.io.out(`Tørrkjøring: ingenting er skrevet. Kjør igjen med --confirm ${environment} for å registrere.`);
         return EXIT.ok;
@@ -471,7 +471,11 @@ const COMMANDS: Record<string, CommandSpec> = {
     async run(c) {
       const reason = pick("reason", need(c, "reason"), PLATFORM_ROTATION_REASONS.filter((r) => r !== "max_age"));
       const r = await c.rt.registry.requireRotation(c.parsed.positional[0] as string, reason, c.actor());
-      c.io.out(r.applied ? `${r.entry.platform_secret_id}: rotasjon er PÅKREVD (${reason}); status satt til rotation_due. Ingenting er rotert.` : `${r.entry.platform_secret_id}: hendelsen ${reason} er notert${r.required ? "" : " (krever ikke rotasjon for denne klassen)"}.`);
+      const id = r.entry.platform_secret_id;
+      if (r.applied) c.io.out(`${id}: rotasjon er PÅKREVD (${reason}); status satt til rotation_due. Ingenting er rotert.`);
+      else if (!r.required) c.io.out(`${id}: hendelsen ${reason} er notert (krever ikke rotasjon for denne klassen).`);
+      else if (r.entry.status === "not_migrated") c.io.out(`${id}: rotasjon er PÅKREVD (${reason}), men status er uendret (not_migrated): roter verdien nå og kjør deretter mark-migrated med en rotasjonsdato ETTER hendelsen. Funnet vises som migration_pending i stale-rapporten. Ingenting er rotert.`);
+      else c.io.out(`${id}: rotasjon er allerede PÅKREVD (${r.entry.rotation_due_reason ?? "ukjent årsak"}); hendelsen ${reason} er notert. Ingenting er rotert.`);
       return EXIT.ok;
     }
   },
@@ -500,6 +504,7 @@ function usage(io: CliIo): void {
   io.err("bruk: ops/nas/platform-secrets.sh <kommando> [argumenter]");
   io.err(`kommandoer: ${Object.keys(COMMANDS).join(", ")}`);
   io.err("ingen kommando leser, skriver eller viser en hemmelighetsverdi; se docs/runbooks/WPMC5A_PLATFORM_SECRETS.md");
+  io.err("register, update, retire og seed er tørrkjøring uten --confirm; mark-migrated, mark-rotated, confirm-legacy-removed, require-rotation og sync-rotation registrerer en FAKTA (revidert metadata) uten --confirm");
 }
 
 /** Returnerer prosessens exit-kode (se `EXIT`). Kaster aldri: alle feil blir en melding + kode. */

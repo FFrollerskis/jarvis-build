@@ -130,11 +130,11 @@ describe("C: planen og anvendelsen mot et register (stubbet, uten database)", ()
     const reads: string[] = [];
     const empty = { get: async (id: string) => { reads.push(id); return null; } };
     const plan = await planPlatformSeed(empty, "prod");
-    expect(plan).toMatchObject({ schema: "platform-seed-plan/v1", environment: "prod", counts: { create: PLATFORM_SEED_SPECS.length, unchanged: 0, conflict: 0 } });
+    expect(plan).toMatchObject({ schema: "platform-seed-plan/v1", environment: "prod", counts: { create: PLATFORM_SEED_SPECS.length, unchanged: 0, conflict: 0, retired: 0 } });
     expect(reads.length).toBe(PLATFORM_SEED_SPECS.length);
     const byId = new Map(platformSeedRegistrations("prod").map((r) => [String(r["platform_secret_id"]), entryFor(r)]));
     const full = { get: async (id: string) => byId.get(id) ?? null };
-    expect((await planPlatformSeed(full, "prod")).counts).toEqual({ create: 0, unchanged: PLATFORM_SEED_SPECS.length, conflict: 0 });
+    expect((await planPlatformSeed(full, "prod")).counts).toEqual({ create: 0, unchanged: PLATFORM_SEED_SPECS.length, conflict: 0, retired: 0 });
   });
 
   it("en avvikende eksisterende oppføring er en conflict med FELTNAVN (aldri verdier); rekkefølgen i allowed_services spiller ingen rolle", async () => {
@@ -145,7 +145,7 @@ describe("C: planen og anvendelsen mot et register (stubbet, uten database)", ()
     const multi = "prod.infisical-platform-client-secret";
     byId.set(multi, { ...(byId.get(multi) as PlatformSecretEntry), allowed_services: ["platform-plane", "migrate"] });
     const plan = await planPlatformSeed({ get: async (x: string) => byId.get(x) ?? null }, "prod");
-    expect(plan.counts).toEqual({ create: 0, unchanged: PLATFORM_SEED_SPECS.length - 1, conflict: 1 });
+    expect(plan.counts).toEqual({ create: 0, unchanged: PLATFORM_SEED_SPECS.length - 1, conflict: 1, retired: 0 });
     expect(plan.entries.find((e) => e.action === "conflict")).toEqual({ platform_secret_id: id, action: "conflict", fields: ["display_name", "risk_class"] });
     expect(JSON.stringify(plan)).not.toContain("Eierens eget navn");
   });

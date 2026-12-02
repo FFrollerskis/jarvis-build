@@ -206,7 +206,8 @@ export function platformSeedRegistrations(environment: PlatformEnvironment): Arr
 
 export interface SeedPlanEntry {
   platform_secret_id: string;
-  action: "create" | "unchanged" | "conflict";
+  /** `retired`: oppføringen er AVVIKLET (irreversibelt): den registreres ikke paa nytt med samme id (bruk en ny id; vault-referansen er frigjort). */
+  action: "create" | "unchanged" | "conflict" | "retired";
   /** Kun for `conflict`: feltnavn som avviker (aldri verdier). */
   fields?: string[];
 }
@@ -215,11 +216,12 @@ export interface SeedPlan {
   schema: "platform-seed-plan/v1";
   environment: PlatformEnvironment;
   entries: SeedPlanEntry[];
-  counts: { create: number; unchanged: number; conflict: number };
+  counts: { create: number; unchanged: number; conflict: number; retired: number };
 }
 
 const countsOf = (entries: readonly SeedPlanEntry[]): SeedPlan["counts"] => ({
-  create: entries.filter((e) => e.action === "create").length, unchanged: entries.filter((e) => e.action === "unchanged").length, conflict: entries.filter((e) => e.action === "conflict").length
+  create: entries.filter((e) => e.action === "create").length, unchanged: entries.filter((e) => e.action === "unchanged").length, conflict: entries.filter((e) => e.action === "conflict").length,
+  retired: entries.filter((e) => e.action === "retired").length
 });
 
 /** TØRRKJØRING: leser registeret og sier hva en kjøring ville gjort. Skriver ingenting. */
@@ -231,6 +233,7 @@ export async function planPlatformSeed(registry: Pick<PlatformSecretRegistry, "g
     if (!normalized.ok) throw new PlatformRegistryError("validation_failed", { problems: normalized.problems });
     const existing = await registry.get(id);
     if (existing === null) entries.push({ platform_secret_id: id, action: "create" });
+    else if (existing.status === "retired") entries.push({ platform_secret_id: id, action: "retired" });
     else {
       const differing = registrationDifferences(existing, normalized.value);
       entries.push(differing.length === 0 ? { platform_secret_id: id, action: "unchanged" } : { platform_secret_id: id, action: "conflict", fields: differing });
@@ -260,7 +263,7 @@ export async function applyPlatformSeed(registry: Pick<PlatformSecretRegistry, "
       (r.created ? result.created : result.unchanged).push(id);
     } catch (err) {
       if (err instanceof PlatformRegistryError && err.code === "registration_conflict") result.conflicts.push({ platform_secret_id: id, fields: err.fields ?? [] });
-      else if (err instanceof PlatformRegistryError && (err.code === "vault_ref_in_use" || err.code === "validation_failed")) result.rejected.push({ platform_secret_id: id, code: err.code });
+      else if (err instanceof PlatformRegistryError && (err.code === "vault_ref_in_use" || err.code === "validation_failed" || err.code === "entry_retired")) result.rejected.push({ platform_secret_id: id, code: err.code });
       else throw err;
     }
   }

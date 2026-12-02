@@ -1,8 +1,8 @@
 import type pg from "pg";
 import { PLATFORM_ID_RE } from "./patterns.ts";
-import { PLAN_MAX_AGE_DAYS, assessRotation, eventRequiresRotation, type RotationPolicyTable } from "./rotation.ts";
+import { PLAN_MAX_AGE_DAYS, assessRotation, effectiveMaxAgeDays, eventRequiresRotation, type RotationPolicyTable } from "./rotation.ts";
 import { buildEv17Export, buildStaleReport, type PlatformEv17Export, type PlatformStaleReport } from "./ev17.ts";
-import { listStaleEntries, type StaleFinding, type StaleOptions } from "./stale.ts";
+import { listStaleEntries, type RotationFacts, type StaleFinding, type StaleOptions } from "./stale.ts";
 import {
   PLATFORM_AUDIT_FIELDS, PLATFORM_ROTATION_REASONS,
   type CalendarRiskClass, type PlatformActor, type PlatformAuditEvent, type PlatformAuditField, type PlatformRotationReason, type PlatformSecretEntry, type PlatformStatus
@@ -253,31 +253,69 @@ export class PlatformSecretRegistry {
     return table;
   }
 
+  /**
+   * Fakta fra REVISJONEN som stale-/EV-17-logikken trenger (fiks-runde 1, B-M2/B-L6): tidspunktet for siste `rotation_required`-rad per id (hendelsesforfall regnes herfra, ikke fra `updated_at` som bruk bumper),
+   * og for `not_migrated`: siste notert hendelse som KREVER rotasjon for klassen (ubesvart til `markMigrated`).
+   */
+  private async rotationFacts(entries: readonly PlatformSecretEntry[]): Promise<RotationFacts> {
+    const required = await this.pool.query("SELECT platform_secret_id, max(at) AS at FROM platform_secret_audit WHERE event_type = 'rotation_required' AND platform_secret_id IS NOT NULL GROUP BY platform_secret_id");
+    const required_at = new Map<string, Date>();
+    for (const row of required.rows as Array<{ platform_secret_id: string; at: Date }>) required_at.set(row.platform_secret_id, row.at);
+    const waiting = new Map(entries.filter((e) => e.status === "not_migrated").map((e) => [e.platform_secret_id, e] as const));
+    const pending_event = new Map<string, { reason: string; at: Date }>();
+    if (waiting.size > 0) {
+      const noted = await this.pool.query("SELECT platform_secret_id, reason_code, at FROM platform_secret_audit WHERE event_type = 'rotation_event_noted' AND platform_secret_id = ANY($1) ORDER BY at ASC", [[...waiting.keys()]]);
+      for (const row of noted.rows as Array<{ platform_secret_id: string; reason_code: string | null; at: Date }>) {
+        const entry = waiting.get(row.platform_secret_id);
+        if (entry !== undefined && row.reason_code !== null && eventRequiresRotation(entry.risk_class, row.reason_code as PlatformRotationReason)) pending_event.set(row.platform_secret_id, { reason: row.reason_code, at: row.at });
+      }
+    }
+    return { required_at, pending_event };
+  }
+
+  /** Tidspunktet for siste hendelse som KREVER rotasjon for oppfoeringen (`rotation_required`/`rotation_event_noted` med en hendelsesaarsak; kalenderen `max_age` er ingen hendelse), eller null. */
+  private async latestRequiredEventAt(client: pg.PoolClient, entry: PlatformSecretEntry): Promise<Date | null> {
+    const r = await client.query(
+      "SELECT reason_code, at FROM platform_secret_audit WHERE platform_secret_id = $1 AND event_type IN ('rotation_required', 'rotation_event_noted') AND reason_code IS NOT NULL ORDER BY at DESC LIMIT 200", [entry.platform_secret_id]
+    );
+    for (const row of r.rows as Array<{ reason_code: string; at: Date }>) {
+      if (row.reason_code !== "max_age" && eventRequiresRotation(entry.risk_class, row.reason_code as PlatformRotationReason)) return row.at;
+    }
+    return null;
+  }
+
   async listStale(options: StaleOptions = {}, now: Date = this.now()): Promise<StaleFinding[]> {
     const [entries, policy] = await Promise.all([this.list(), this.getRotationPolicy()]);
-    return listStaleEntries(entries, now, { policy, ...options });
+    const facts = await this.rotationFacts(entries);
+    return listStaleEntries(entries, now, { policy, facts, ...options });
   }
 
   async staleReport(options: StaleOptions = {}, now: Date = this.now()): Promise<PlatformStaleReport> {
     const [entries, policy] = await Promise.all([this.list(), this.getRotationPolicy()]);
-    return buildStaleReport(entries, now, { policy, ...options });
+    const facts = await this.rotationFacts(entries);
+    return buildStaleReport(entries, now, { policy, facts, ...options });
   }
 
   /** Filkontrakten mot EV-17 (`platform-ev17-states/v1`): levende oppføringer som `CredentialState`-er med rotasjonsfrist som utløp. Aldri pekere/verdier. */
   async ev17Export(now: Date = this.now()): Promise<PlatformEv17Export> {
     const [entries, policy] = await Promise.all([this.list(), this.getRotationPolicy()]);
-    return buildEv17Export(entries, now, policy);
+    return buildEv17Export(entries, now, policy, await this.rotationFacts(entries));
   }
 
   // ------------------------------------------------------------------------------------------------------------------------------ registrering og metadata
 
-  /** Idempotent: samme id og samme metadata gir `created: false` (ingen ny versjon/revisjon); samme id med ANNEN metadata er `registration_conflict` (feltnavn, aldri verdier) - bruk `updateMetadata`. */
-  async register(input: unknown, actorInput: PlatformActorInput): Promise<{ created: boolean; entry: PlatformSecretEntry }> {
+  /**
+   * Idempotent: samme id og samme metadata gir `created: false` (ingen ny versjon/revisjon); samme id med ANNEN metadata er `registration_conflict` (feltnavn, aldri verdier) - bruk `updateMetadata`.
+   * En AVVIKLET oppfoering kan ikke registreres paa nytt med samme id (`entry_retired`: bruk en NY id; vault-referansen er frigjort). En `platform_vault`-oppfoering kan KUN registreres som `active` naar kalleren
+   * eksplisitt attesterer at verdien er verifisert i vaulten (`vault_verified: true`, fiks-runde 1, B-L4); ellers gaar den veien `not_migrated` -> `markMigrated(vault_verified)`.
+   */
+  async register(input: unknown, actorInput: PlatformActorInput, options: { vault_verified?: boolean } = {}): Promise<{ created: boolean; entry: PlatformSecretEntry }> {
     const actor = this.actor(actorInput);
     const at = this.now();
     const v = validateRegistration(input, { now: at });
     if (!v.ok) throw new PlatformRegistryError("validation_failed", { problems: v.problems });
     const n = v.value;
+    if (n.status === "active" && n.storage === "platform_vault" && options.vault_verified !== true) throw new PlatformRegistryError("vault_verification_required");
     return this.tx(async (client) => {
       let inserted;
       try {
@@ -295,10 +333,13 @@ export class PlatformSecretRegistry {
       }
       if ((inserted.rowCount ?? 0) > 0) {
         const entry = toEntry(inserted.rows[0] as Record<string, unknown>);
-        await this.audit(client, { event: "registered", id: entry.platform_secret_id, actor, at, from: null, to: entry.status, changed: [], version: entry.version });
+        await this.audit(client, {
+          event: "registered", id: entry.platform_secret_id, actor, at, from: null, to: entry.status, reason: entry.status === "active" ? (entry.storage === "platform_vault" ? "vault_verified" : "owner_confirmed") : null, changed: [], version: entry.version
+        });
         return { created: true, entry };
       }
       const existing = await this.lock(client, n.platform_secret_id);
+      if (existing.status === "retired") throw new PlatformRegistryError("entry_retired");
       const differing = registrationDifferences(existing, n);
       if (differing.length > 0) throw new PlatformRegistryError("registration_conflict", { fields: differing });
       return { created: false, entry: existing };
@@ -321,10 +362,32 @@ export class PlatformSecretRegistry {
       if (!v.ok) throw new PlatformRegistryError("validation_failed", { problems: v.problems });
       const set: Record<string, unknown> = {};
       for (const f of METADATA_FIELDS) if (f in clean) set[f] = (v.value as unknown as Record<string, unknown>)[f];
+      if (current.status !== "not_migrated") this.assertLiveChangeAllowed(current, v.value, set);
       // Uten legacy_ref kan en bekreftelse paa fjernet kopi ikke staa igjen (CHECK i databasen).
       if ("legacy_ref" in set && set["legacy_ref"] === null && current.legacy_removed_at !== null) set["legacy_removed_at"] = null;
       return (await this.change(client, current, set, actor, "updated")) ?? current;
     });
+  }
+
+  /**
+   * Tilstandsmaskinen (fiks-runde 1, B-L4): en LEVENDE oppfoering (active/rotation_due) kan ikke flyttes eller svekkes via `updateMetadata`. Plasseringen (`storage`, `vault_path`, `vault_key`) er bevist ved flyttingen
+   * (`vault_verified`) og kan ikke endres uten nytt bevis; risikoklassen kan ikke senkes, og kalenderfristen kan ikke forlenges eller fjernes (policy/override). Stramming er lov. Veien for aa lempe eller flytte er
+   * aa AVVIKLE oppfoeringen og registrere en ny (flyttingen bevises paa nytt).
+   */
+  private assertLiveChangeAllowed(current: PlatformSecretEntry, merged: NormalizedRegistration, set: Record<string, unknown>): void {
+    const moved = (["storage", "vault_path", "vault_key"] as const).filter((f) => f in set && !same((current as unknown as Record<string, unknown>)[f], set[f]));
+    if (moved.length > 0) throw new PlatformRegistryError("live_entry_location_fixed", { fields: [...moved] });
+    const strength: Record<string, number> = { A: 1, B: 2, C: 3, D: 4, special: 5 };
+    const before = effectiveMaxAgeDays(current);
+    const after = effectiveMaxAgeDays(merged);
+    const weakened: string[] = [];
+    if ((strength[merged.risk_class] ?? 0) < (strength[current.risk_class] ?? 0)) weakened.push("risk_class");
+    // Kalenderfristen forlenges eller fjernes (felt-navnene er de som faktisk ble endret; sammenslaaingen er radens verdier + patchen). Unntak: en OPPGRADERING til \`special\` (root/master/recovery) har per definisjon
+    // ingen kalenderfrist og strengere hendelsesregler; alle andre klasser beholder kalenderen (eller aa fjerne den krever avvikling + ny registrering).
+    else if (merged.risk_class !== "special" && before !== null && (after === null || after > before)) {
+      weakened.push(...(["risk_class", "rotation_policy", "max_age_days_override"] as const).filter((f) => f in set && !same((current as unknown as Record<string, unknown>)[f], set[f])));
+    }
+    if (weakened.length > 0) throw new PlatformRegistryError("live_entry_weakening", { fields: [...new Set(weakened)] });
   }
 
   // ------------------------------------------------------------------------------------------------------------------------------ livssyklus
@@ -341,6 +404,9 @@ export class PlatformSecretRegistry {
       if (current.status === "retired") throw new PlatformRegistryError("entry_retired");
       if (current.status !== "not_migrated") throw new PlatformRegistryError("invalid_transition");
       if (current.storage === "platform_vault" && options.evidence !== "vault_verified") throw new PlatformRegistryError("vault_verification_required");
+      // En paakrevd rotasjonshendelse som er notert mens oppfoeringen ventet (B-M2) er besvart først av en rotasjon DATERT ETTER hendelsen: et bakdatert grunnlag nuller den ikke (B-L2).
+      const eventAt = await this.latestRequiredEventAt(client, current);
+      if (eventAt !== null && rotatedAt.getTime() < eventAt.getTime()) throw new PlatformRegistryError("rotated_at_before_event");
       const next = await this.change(client, current, { status: "active", last_rotated_at: rotatedAt }, actor, "migrated", { reason: options.evidence === "vault_verified" ? "vault_verified" : "owner_confirmed" });
       return next as PlatformSecretEntry;
     });
@@ -376,10 +442,16 @@ export class PlatformSecretRegistry {
       if (current.status === "retired") throw new PlatformRegistryError("entry_retired");
       if (current.status !== "active" && current.status !== "rotation_due") throw new PlatformRegistryError("invalid_transition");
       if (current.last_rotated_at !== null && rotatedAt.getTime() < current.last_rotated_at.getTime()) throw new PlatformRegistryError("rotated_at_not_after_previous");
+      // For en hendelsesaarsak (lekkasje/kompromittering ...) maa rotasjonen vaere datert ETTER hendelsen (B-L2): et bakdatert tidspunkt nuller ikke en paakrevd rotasjon.
+      if (current.status === "rotation_due" && current.rotation_due_reason !== "max_age") {
+        const eventAt = await this.latestRequiredEventAt(client, current);
+        if (eventAt !== null && rotatedAt.getTime() < eventAt.getTime()) throw new PlatformRegistryError("rotated_at_before_event");
+      }
       const special = current.risk_class === "special";
       const twoPerson = current.break_glass_policy === "two_person";
       if (special && options.procedure_tested !== true) throw new PlatformRegistryError("tested_procedure_required");
-      if (reviewer !== null && reviewer.label === actor.label) throw new PlatformRegistryError(twoPerson ? "two_person_review_required" : "reviewer_must_differ");
+      // «Annen person» sammenlignes paa id uavhengig av kind (system:eier og person:eier er samme identitet). Reviewer er en ATTESTASJON fra den som kjoerer kommandoen, ikke en bekreftet godkjenning (B-L7).
+      if (reviewer !== null && reviewer.id === actor.id) throw new PlatformRegistryError(twoPerson ? "two_person_review_required" : "reviewer_must_differ");
       if (twoPerson && reviewer === null) throw new PlatformRegistryError("two_person_review_required");
       const next = (await this.change(client, current, { status: "active", rotation_due_reason: null, last_rotated_at: rotatedAt }, actor, "rotated", special ? { reason: "tested_procedure" } : {})) ?? current;
       if (reviewer !== null && next.version !== current.version) {
@@ -467,7 +539,9 @@ export class PlatformSecretRegistry {
       if (!current.allowed_services.includes(service)) throw new PlatformRegistryError("service_not_allowed");
       const at = this.now();
       if (current.last_used_at !== null && current.last_used_by_service === service && at.getTime() - current.last_used_at.getTime() < this.usageMinIntervalMs) return { recorded: false, entry: current };
-      const next = (await this.change(client, current, { last_used_at: at, last_used_by_service: service }, actor, "used", { service })) as PlatformSecretEntry;
+      const next = await this.change(client, current, { last_used_at: at, last_used_by_service: service }, actor, "used", { service });
+      // Ingen endring (samme tidsstempel og tjeneste, f.eks. usageMinIntervalMs = 0 i samme ms) er ikke en registrert bruk: ingen versjon, ingen revisjonsrad (B-L5).
+      if (next === null) return { recorded: false, entry: current };
       return { recorded: true, entry: next };
     });
   }

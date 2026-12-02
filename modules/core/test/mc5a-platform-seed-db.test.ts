@@ -47,7 +47,7 @@ const count = async (sql: string, params: unknown[] = []): Promise<number> => Nu
 describe("seed mot ekte Postgres", () => {
   it("tørrkjøring på et tomt register: alt er create, og INGENTING er skrevet", async () => {
     const plan = await planPlatformSeed(registry, "prod");
-    expect(plan.counts).toEqual({ create: N, unchanged: 0, conflict: 0 });
+    expect(plan.counts).toEqual({ create: N, unchanged: 0, conflict: 0, retired: 0 });
     expect(await count("SELECT count(*) AS n FROM platform_secret_registry")).toBe(0);
     expect(await count("SELECT count(*) AS n FROM platform_secret_audit")).toBe(0);
   });
@@ -70,7 +70,7 @@ describe("seed mot ekte Postgres", () => {
     expect(r.unchanged.length).toBe(N);
     expect((await admin.query("SELECT platform_secret_id, version, updated_at FROM platform_secret_registry ORDER BY platform_secret_id")).rows).toEqual(versionsBefore);
     expect(await count("SELECT count(*) AS n FROM platform_secret_audit")).toBe(auditBefore);
-    expect((await planPlatformSeed(registry, "prod")).counts).toEqual({ create: 0, unchanged: N, conflict: 0 });
+    expect((await planPlatformSeed(registry, "prod")).counts).toEqual({ create: 0, unchanged: N, conflict: 0, retired: 0 });
   });
 
   it("nyopprettede oppføringer gir ingen stale-funn (ikke flyttet = ikke vurdert), og verdi-kolonner finnes ikke", async () => {
@@ -83,7 +83,7 @@ describe("seed mot ekte Postgres", () => {
     const id = "prod.cloudflare-api-token";
     await registry.updateMetadata(id, { purpose: "Eierens egen formålstekst for denne oppføringen" }, OWNER);
     const plan = await planPlatformSeed(registry, "prod");
-    expect(plan.counts).toEqual({ create: 0, unchanged: N - 1, conflict: 1 });
+    expect(plan.counts).toEqual({ create: 0, unchanged: N - 1, conflict: 1, retired: 0 });
     expect(plan.entries.find((e) => e.action === "conflict")).toEqual({ platform_secret_id: id, action: "conflict", fields: ["purpose"] });
     const r = await applyPlatformSeed(registry, "prod", OWNER);
     expect(r.conflicts).toEqual([{ platform_secret_id: id, fields: ["purpose"] }]);
@@ -92,11 +92,16 @@ describe("seed mot ekte Postgres", () => {
     expect(row).toMatchObject({ purpose: "Eierens egen formålstekst for denne oppføringen", version: 2 });
   });
 
-  it("en avviklet oppføring gjenopprettes aldri av seed (samme metadata = unchanged, status forblir retired)", async () => {
+  it("en avviklet oppføring gjenopprettes aldri av seed og er IKKE «uendret» (B-L3): planen sier retired, apply avviser med entry_retired, status forblir retired", async () => {
     const id = "prod.langfuse-init-user-password";
     await registry.retire(id, OWNER, "no_longer_needed");
+    const plan = await planPlatformSeed(registry, "prod");
+    expect(plan.entries.find((e) => e.platform_secret_id === id)).toEqual({ platform_secret_id: id, action: "retired" });
+    expect(plan.counts).toMatchObject({ retired: 1, create: 0 });
     const r = await applyPlatformSeed(registry, "prod", OWNER);
-    expect(r.unchanged).toContain(id);
+    expect(r.unchanged).not.toContain(id);
+    expect(r.rejected).toEqual([{ platform_secret_id: id, code: "entry_retired" }]);
+    expect(r.conflicts.map((c) => c.platform_secret_id)).not.toContain(id); // (en tidligere test lot en annen oppføring avvike: den er fortsatt en konflikt)
     expect(await registry.get(id)).toMatchObject({ status: "retired" });
   });
 

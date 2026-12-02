@@ -10,6 +10,7 @@ import {
   IDENT_LONG_RUN_SOURCE,
   LONG_WORD_SOURCE,
   PLAN_MAX_AGE_DAYS,
+  ROTATION_CLOCK_SKEW_MS,
   PLATFORM_ACTOR_SOURCE,
   PLATFORM_ID_LONG_RUN_SOURCE,
   PLATFORM_ID_SOURCE,
@@ -23,6 +24,7 @@ import {
   VAULT_KEY_SOURCE,
   VAULT_PATH_SOURCE,
   assessRotation,
+  buildEv17Export,
   buildStaleReport,
   effectiveMaxAgeDays,
   eventRequiresRotation,
@@ -416,14 +418,15 @@ describe("listStaleEntries: forfalt rotasjon, ubrukt og gammel kopi", () => {
     }
   });
 
-  it("not_migrated og retired er ALDRI stale (en annen tilstand, ikke forfall), uansett alder, bruk eller gammel kopi - mens den samme gamle oppfoeringen er stale naar den er levende", () => {
+  it("retired er ALDRI stale; not_migrated gir KUN migration_pending (aldri rotation_overdue/unused/legacy_copy_remaining), uansett alder, bruk eller gammel kopi - mens den samme gamle oppfoeringen er stale i tre funntyper naar den er levende", () => {
     const ancient = { created_at: daysAgo(900), updated_at: daysAgo(900), last_rotated_at: daysAgo(900), last_used_at: null, last_used_by_service: null };
-    const dormant = [
+    const retired = entry({ platform_secret_id: "prod.n-retired", vault_key: "N_RETIRED", status: "retired", retired_at: daysAgo(1), ...ancient });
+    expect(listStaleEntries([retired], NOW)).toEqual([]);
+    const waiting = [
       entry({ platform_secret_id: "prod.n-pending", vault_key: "N_PENDING", status: "not_migrated", ...ancient }),
-      entry({ platform_secret_id: "prod.n-pending-bare", vault_key: "N_PENDING_BARE", status: "not_migrated", ...ancient, last_rotated_at: null }),
-      entry({ platform_secret_id: "prod.n-retired", vault_key: "N_RETIRED", status: "retired", retired_at: daysAgo(1), ...ancient })
+      entry({ platform_secret_id: "prod.n-pending-bare", vault_key: "N_PENDING_BARE", status: "not_migrated", ...ancient, last_rotated_at: null })
     ];
-    expect(listStaleEntries(dormant, NOW)).toEqual([]);
+    expect(listStaleEntries(waiting, NOW).map((f) => [f.platform_secret_id, f.kind])).toEqual([["prod.n-pending", "migration_pending"], ["prod.n-pending-bare", "migration_pending"]]);
     const live = listStaleEntries([entry({ platform_secret_id: "prod.n-live", vault_key: "N_LIVE", status: "active", ...ancient })], NOW);
     expect(live.map((f) => f.kind).sort()).toEqual(["legacy_copy_remaining", "rotation_overdue", "unused"]);
   });
@@ -475,7 +478,7 @@ describe("EV-17-kontrakt (K7): rene mappere til CredentialState og en SANERT sta
   it("buildStaleReport: versjonert, tellinger og funn - uten pekere (sti/noekkel/legacy), navn, formaal eller tjenester; deterministisk rekkefoelge", () => {
     const entries = [
       entry({ platform_secret_id: "prod.r-late", vault_key: "R_LATE", vault_path: "/secretpath", legacy_ref: "LEGACY_REF_X", display_name: "Navn som ikke skal ut", purpose: "Formaal som ikke skal ut", allowed_services: ["svc-hemmelig"], risk_class: "D", last_rotated_at: daysAgo(100), legacy_removed_at: daysAgo(50) }),
-      entry({ platform_secret_id: "prod.r-pending", vault_key: "R_PEND", status: "not_migrated", last_rotated_at: null }),
+      entry({ platform_secret_id: "prod.r-pending", vault_key: "R_PEND", status: "not_migrated", last_rotated_at: null, created_at: daysAgo(5) }),
       entry({ platform_secret_id: "prod.r-ok", vault_key: "R_OK", risk_class: "A", last_rotated_at: daysAgo(2) })
     ];
     const report = buildStaleReport(entries, NOW);
@@ -484,5 +487,94 @@ describe("EV-17-kontrakt (K7): rene mappere til CredentialState og en SANERT sta
     const text = JSON.stringify(report);
     for (const forbidden of ["secretpath", "R_LATE", "LEGACY_REF_X", "Navn som ikke", "Formaal som ikke", "svc-hemmelig", "platform-plane"]) expect(text, forbidden).not.toContain(forbidden);
     expect(JSON.stringify(buildStaleReport([...entries].reverse(), NOW))).toBe(text);
+  });
+});
+
+describe("B-L1: fail-closed ved ugyldige tidsverdier og ukjent klasse; ugyldig now kaster", () => {
+  const live = (over: Partial<PlatformSecretEntry> = {}): PlatformSecretEntry => entry({ platform_secret_id: "prod.b-l1", vault_key: "B_L1", ...over });
+
+  it("et ugyldig now (Invalid Date, streng, null, undefined) kaster RangeError i ALLE inngangene - aldri et stille «ingenting forfalt»", () => {
+    for (const bad of [new Date(Number.NaN), "2026-12-01" as unknown as Date, null as unknown as Date, undefined as unknown as Date]) {
+      const label = String(bad);
+      expect(() => assessRotation(live(), bad), `assessRotation ${label}`).toThrow(RangeError);
+      expect(() => isRotationDue(live(), bad), `isRotationDue ${label}`).toThrow(RangeError);
+      expect(() => listStaleEntries([live()], bad), `listStaleEntries ${label}`).toThrow(RangeError);
+      expect(() => buildStaleReport([live()], bad), `buildStaleReport ${label}`).toThrow(RangeError);
+      expect(() => toEv17CredentialStates([live()], bad), `toEv17CredentialStates ${label}`).toThrow(RangeError);
+      expect(() => buildEv17Export([live()], bad), `buildEv17Export ${label}`).toThrow(RangeError);
+    }
+  });
+
+  it("ugyldig last_rotated_at (Invalid Date, +/-Infinity fra pg, frem i tid utover skjevheten) er et manglende grunnlag: forfalt (baseline_missing), aldri stille greit; innen skjevheten er det «nylig rotert»", () => {
+    const asDate = (v: number): Date => v as unknown as Date;
+    for (const bad of [new Date(Number.NaN), asDate(Number.POSITIVE_INFINITY), asDate(Number.NEGATIVE_INFINITY), new Date(NOW.getTime() + 1000 * DAY), new Date(NOW.getTime() + ROTATION_CLOCK_SKEW_MS + 1)]) {
+      expect(assessRotation(live({ last_rotated_at: bad }), NOW), String(bad)).toMatchObject({ due: true, reason: "baseline_missing", basis: "calendar", age_days: null, due_at: null });
+    }
+    expect(assessRotation(live({ last_rotated_at: new Date(NOW.getTime() + ROTATION_CLOCK_SKEW_MS) }), NOW)).toMatchObject({ due: false, age_days: 0 });
+    // uten kalender (event_driven) er et manglende grunnlag ikke et forfall
+    expect(assessRotation(live({ rotation_policy: "event_driven", last_rotated_at: new Date(Number.NaN) }), NOW)).toMatchObject({ due: false, basis: "none" });
+  });
+
+  it("ukjent risikoklasse (korrupt rad) er forfalt for levende oppfoeringer og gir ingen uendelig grense; retired/not_migrated vurderes ikke; en hendelsesforfalt beholder aarsaken", () => {
+    const corrupt = "E" as unknown as PlatformSecretEntry["risk_class"];
+    expect(effectiveMaxAgeDays(live({ risk_class: corrupt }))).toBeNull();
+    expect(assessRotation(live({ risk_class: corrupt }), NOW)).toMatchObject({ due: true, reason: "baseline_missing", basis: "calendar", max_age_days: null });
+    expect(assessRotation(live({ risk_class: corrupt, status: "not_migrated" }), NOW)).toMatchObject({ due: false, basis: "not_applicable" });
+    expect(assessRotation(live({ risk_class: corrupt, status: "retired", retired_at: daysAgo(1) }), NOW)).toMatchObject({ due: false, basis: "not_applicable" });
+    expect(assessRotation(live({ risk_class: corrupt, status: "rotation_due", rotation_due_reason: "leak_suspected" }), NOW)).toMatchObject({ due: true, reason: "leak_suspected", basis: "event" });
+    expect(listStaleEntries([live({ risk_class: corrupt })], NOW).map((f) => f.kind)).toContain("rotation_overdue");
+  });
+
+  it("stale/EV-17 kaster ikke paa ugyldige tidsverdier (pg infinity, Invalid Date) i noen kolonne; de behandles som manglende", () => {
+    const asDate = (v: number): Date => v as unknown as Date;
+    const hostile = live({ last_used_at: asDate(Number.POSITIVE_INFINITY), last_rotated_at: asDate(Number.POSITIVE_INFINITY), created_at: new Date(Number.NaN), updated_at: asDate(Number.NEGATIVE_INFINITY) });
+    const findings = listStaleEntries([hostile], NOW);
+    expect(findings.map((f) => f.kind)).toEqual(["rotation_overdue"]);
+    expect(findings[0]).toMatchObject({ severity: "high", days: expect.any(Number) });
+    expect(() => buildStaleReport([hostile, live({ platform_secret_id: "prod.b-l1-b", vault_key: "B_L1_B", last_used_at: null, created_at: new Date(Number.NaN), last_rotated_at: daysAgo(1) })], NOW)).not.toThrow();
+    expect(toEv17CredentialStates([hostile], NOW)[0]).toMatchObject({ ref: "prod.b-l1" });
+  });
+});
+
+describe("B-M2: not_migrated er ikke usynlig for rotasjonslogikken (funntype migration_pending) og B-L6 hendelsesdager fra revisjonen", () => {
+  const waiting = (over: Partial<PlatformSecretEntry> = {}): PlatformSecretEntry =>
+    entry({ platform_secret_id: "prod.m-wait", vault_key: "M_WAIT", status: "not_migrated", last_rotated_at: null, last_used_at: null, last_used_by_service: null, ...over });
+
+  it("alder: strengt over 30 dager fra opprettelse (valgbar terskel); alvor medium for D/special, lav ellers; days = alder", () => {
+    expect(listStaleEntries([waiting({ created_at: daysAgo(30) })], NOW)).toEqual([]);
+    expect(listStaleEntries([waiting({ created_at: daysAgo(31) })], NOW)).toEqual([{ platform_secret_id: "prod.m-wait", environment: "prod", category: "dns", risk_class: "D", kind: "migration_pending", severity: "medium", days: 31 }]);
+    for (const [cls, severity] of [["A", "low"], ["B", "low"], ["C", "low"], ["D", "medium"], ["special", "medium"]] as const) {
+      expect(listStaleEntries([waiting({ risk_class: cls, rotation_policy: cls === "special" ? "runbook_only" : "max_age", created_at: daysAgo(100) })], NOW)[0], cls).toMatchObject({ kind: "migration_pending", severity, days: 100 });
+    }
+    expect(listStaleEntries([waiting({ created_at: daysAgo(10) })], NOW, { migrationPendingAfterDays: 10 })).toEqual([]);
+    expect(listStaleEntries([waiting({ created_at: daysAgo(11) })], NOW, { migrationPendingAfterDays: 10 })).toHaveLength(1);
+  });
+
+  it("en ubesvart PAAKREVD hendelse paa en ventende oppfoering er et HOEYT funn uansett alder (days fra hendelsen), og rangeres foer andre funn med samme alvor", () => {
+    const facts = { pending_event: new Map([["prod.m-wait", { reason: "leak_suspected", at: daysAgo(3) }]]) };
+    const findings = listStaleEntries([waiting({ created_at: daysAgo(2) }), entry({ platform_secret_id: "prod.m-late", vault_key: "M_LATE", risk_class: "D", legacy_ref: null, last_rotated_at: daysAgo(60) })], NOW, { facts });
+    expect(findings.map((f) => [f.platform_secret_id, f.kind, f.severity, f.days])).toEqual([["prod.m-wait", "migration_pending", "high", 3], ["prod.m-late", "rotation_overdue", "high", 30]]);
+    // en hendelse for en oppfoering som IKKE venter (feil status) gir ingen slik funn
+    expect(listStaleEntries([entry({ last_rotated_at: daysAgo(1) })], NOW, { facts })).toEqual([]);
+  });
+
+  it("buildStaleReport teller migration_pending som stale og er uten pekere; EV-17 tar KUN med ventende oppfoeringer med ubesvart hendelse (som utloept), aldri retired eller ventende uten hendelse", () => {
+    const facts = { pending_event: new Map([["prod.m-wait", { reason: "compromise_suspected", at: daysAgo(1) }]]) };
+    const entries = [waiting({ created_at: daysAgo(90) }), waiting({ platform_secret_id: "prod.m-quiet", vault_key: "M_QUIET", created_at: daysAgo(1) }), entry({ platform_secret_id: "prod.m-gone", vault_key: "M_GONE", status: "retired", retired_at: daysAgo(1), last_rotated_at: daysAgo(500) })];
+    const report = buildStaleReport(entries, NOW, { facts });
+    expect(report.counts).toMatchObject({ total: 3, not_migrated: 2, retired: 1, stale: 1 });
+    expect(report.findings).toEqual([{ platform_secret_id: "prod.m-wait", environment: "prod", category: "dns", risk_class: "D", kind: "migration_pending", severity: "high", days: 1 }]);
+    const states = toEv17CredentialStates(entries, NOW, undefined, facts);
+    expect(states).toHaveLength(1);
+    expect(states[0]).toMatchObject({ ref: "prod.m-wait", expires_at: new Date(NOW.getTime() - 1).toISOString() });
+    expect(toEv17CredentialStates(entries, NOW)).toEqual([]);
+    expect(JSON.stringify(buildEv17Export(entries, NOW, undefined, facts))).not.toContain("compromise_suspected");
+  });
+
+  it("B-L6: hendelsesforfall regnes fra siste rotation_required-rad (facts.required_at), ikke fra updated_at som bruk bumper; uten fakta faller det tilbake til updated_at", () => {
+    const e = entry({ status: "rotation_due", rotation_due_reason: "leak_suspected", updated_at: daysAgo(1), last_rotated_at: daysAgo(20) });
+    expect(listStaleEntries([e], NOW).find((f) => f.kind === "rotation_overdue")).toMatchObject({ days: 1, severity: "high" });
+    const withFacts = listStaleEntries([e], NOW, { facts: { required_at: new Map([[e.platform_secret_id, daysAgo(10)]]) } }).find((f) => f.kind === "rotation_overdue");
+    expect(withFacts).toMatchObject({ days: 10, severity: "high" });
   });
 });
