@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ChannelSessionAuthority, DeviceService, IdentityService, SessionGrantService, SessionService } from "@jarvis/core";
 import { ownerStepUpDenial } from "@jarvis/tool-gateway";
@@ -146,6 +148,78 @@ describe("K7: oppstart og eksisterende grants er uavhengige av IdP-en", () => {
     const recovered = await get("/auth/oidc/start", origin);
     expect(recovered.status).toBe(302);
     expect(recovered.headers.get("location")).toContain(`${idp.issuer}/authorize?`);
+  });
+});
+
+describe("B-M1 (lead-avgjørelse: PARTIAL, IKKE blokkert på IdP-helse): koblingsruten har ingen IdP-avhengighet - atferden er pinnet", () => {
+  /** Hele eierflyten mot koblingsruten: preview -> link (ny) -> list -> revoke -> link (reaktivering) -> link igjen (uendret). Frasen hentes fra preview, slik eierens klient gjør. */
+  async function linkFlow(origin: string, grant: string, subject: string): Promise<Record<string, unknown>> {
+    const body = (action: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ grant_token: grant, action, target_person: P_MEMBER, subject, ...extra });
+    const preview = await post("/owner/identity-links", body("preview"), origin);
+    expect(preview.status, "preview").toBe(200);
+    const phrase = (preview.body["data"] as { confirm_phrase: string }).confirm_phrase;
+    const created = await post("/owner/identity-links", body("link", { confirm: phrase }), origin);
+    expect(created.status, "link (ny)").toBe(200);
+    expect(created.body["data"]).toMatchObject({ outcome: "created", status: "active", target_person: P_MEMBER });
+    const linkId = (created.body["data"] as { link_id: string }).link_id;
+    const listed = await post("/owner/identity-links", { grant_token: grant, action: "list", target_person: P_MEMBER }, origin);
+    expect(listed.status, "list").toBe(200);
+    expect((listed.body["data"] as { links: Array<{ link_id: string; status: string }> }).links.find((l) => l.link_id === linkId)).toMatchObject({ status: "active" });
+    const revoked = await post("/owner/identity-links", { grant_token: grant, action: "revoke", link_id: linkId, reason: "b-m1-test", confirm: `REVOKE ${linkId}` }, origin);
+    expect(revoked.status, "revoke").toBe(200);
+    expect(revoked.body["data"]).toMatchObject({ link_id: linkId, status: "revoked" });
+    const reactivated = await post("/owner/identity-links", body("link", { confirm: phrase }), origin);
+    expect(reactivated.status, "link (reaktivering)").toBe(200);
+    expect(reactivated.body["data"]).toMatchObject({ outcome: "reactivated", status: "active" });
+    const again = await post("/owner/identity-links", body("link", { confirm: phrase }), origin);
+    expect(again.body["data"]).toMatchObject({ outcome: "unchanged", status: "active" });
+    return { linkId };
+  }
+
+  it("MED IdP-en oppe gjør hele koblingsflyten (preview, link, list, revoke, reaktivering) INGEN forespørsel til IdP-en: koblingen har ingen IdP-avhengighet", async () => {
+    const origin = await serve(apiDeps(build()));
+    const grant = await mintGrant(origin, OWNER_SUBJECT, key);
+    const before = idp.requests.length;
+    await linkFlow(origin, grant, "idp-sub-b-m1-up");
+    expect(idp.requests.length).toBe(before);
+  });
+
+  it("MED IdP-en nede virker preview, link (ny, reaktivering, uendret), list og revoke (200) - mens /auth/oidc/start gir 503 idp_unavailable og INGEN sesjon utstedes (ingen nye koblinger BLOKKERES av IdP-brudd: PARTIAL, dokumentert i runbook §7)", async () => {
+    const fresh = build(); // ingen discovery-cache: innloggingsstart MÅ nå IdP-en og feiler lukket
+    const origin = await serve(apiDeps(fresh));
+    const grant = await mintGrant(origin, OWNER_SUBJECT, key);
+    const sessionsBefore = await count("sessions");
+    const grantsBefore = await count("session_grants");
+    const auditMark = (await db.admin.query("SELECT COALESCE(max(audit_id), 0)::int AS m FROM audit_events")).rows[0].m as number;
+    await idp.stop();
+    try {
+      await linkFlow(origin, grant, "idp-sub-b-m1-down");
+      const start = await get("/auth/oidc/start", origin);
+      expect(start.status).toBe(503);
+      expect(JSON.parse(start.text)).toMatchObject({ error: "idp_unavailable" });
+      expect(start.headers.get("retry-after")).toBe("30");
+      // koblingene som ble opprettet under avbruddet er virkningsløse så lenge IdP-en er nede, og de utsteder aldri en sesjon (MC3)
+      expect(await count("sessions")).toBe(sessionsBefore);
+      expect(await count("session_grants")).toBe(grantsBefore);
+    } finally {
+      await idp.start();
+    }
+    const audit = (await db.admin.query("SELECT type, decision FROM audit_events WHERE audit_id > $1 AND type LIKE 'idp_link_%' ORDER BY audit_id", [auditMark])).rows as Array<{ type: string; decision: string }>;
+    expect(audit.map((r) => r.type)).toEqual(["idp_link_created", "idp_link_revoked", "idp_link_reactivated", "idp_link_unchanged"]);
+    expect(audit.every((r) => r.decision === "ALLOW")).toBe(true);
+  });
+
+  it("runbooken sier det ærlig (PARTIAL, med begrunnelsen) i §7 og §11, og testen over er det som låser atferden", () => {
+    const rb = readFileSync(fileURLToPath(new URL("../../../docs/runbooks/WPMC1A_OIDC_ADAPTER.md", import.meta.url)), "utf8");
+    const sec7 = rb.slice(rb.indexOf("## 7. "), rb.indexOf("## 8. "));
+    const sec11 = rb.slice(rb.indexOf("## 11. "), rb.indexOf("## 12. "));
+    for (const sec of [sec7, sec11]) {
+      expect(sec).toContain("`PARTIAL`");
+      expect(sec).toContain("ingen nye koblinger ved IdP-brudd");
+      expect(sec).toContain("`wpmc1a-oidc-degraded.test.ts`");
+    }
+    expect(sec7).toContain("preview");
+    expect(sec7).toContain("revoke");
   });
 });
 

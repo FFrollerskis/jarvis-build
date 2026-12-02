@@ -14,7 +14,7 @@ Ordforråd (kun disse brukes): `WIRED`, `DORMANT`, `BUILT_UNWIRED`, `PARTIAL`, `
 | K4 | Kobling (issuer, subject) -> person: tabell `identity_provider_links` (migrasjon 170) og `IdentityProviderLinkService` | `WIRED` (tabellen finnes alltid, tom og ubrukt uten flagget); tjenesten `DORMANT` | `modules/core/src/services/idp-link-service.ts` |
 | K5 | Innloggingsforsøk (tabell `oidc_login_attempts`, migrasjon 171, `OidcAttemptStore`) og `OidcLoginService` | `WIRED` (tabellen) / `DORMANT` (tjenestene) | `modules/core/src/services/oidc-attempt-store.ts`, `oidc-login-service.ts` |
 | K6 | `VerifiedLogin`: forseglet, kortlevd (60 s), enkeltbruk, aldri serialisert; kontrakten mot MC3 | `DORMANT` | `modules/core/src/services/verified-login.ts` |
-| K7 | Degradert modus: IdP-avbrudd berører ikke grants og feiler OIDC-rutene lukket | `DORMANT` (bevist lokalt) | `apps/api/test/wpmc1a-oidc-degraded.test.ts` |
+| K7 | Degradert modus: IdP-avbrudd berører ikke grants og feiler OIDC-rutene lukket; «ingen nye koblinger ved IdP-brudd» er `PARTIAL` (ikke håndhevet, §7) | `DORMANT` (bevist lokalt) / `PARTIAL` | `apps/api/test/wpmc1a-oidc-degraded.test.ts` |
 | K8 | Revisjon og anti-misbruk (strenge per-IP-grenser, tak på åpne forsøk, nøytrale feilsvar) | `DORMANT` | `apps/api/src/oidc-routes.ts` |
 | K9 | Ruter og wiring bak `JARVIS_OIDC` | `DORMANT` | `apps/api/src/oidc-routes.ts`, `oidc-wiring.ts`, `main.ts`, `server.ts` |
 | K10 | Konfigurasjon (`JARVIS_OIDC_*`), compose, `.env.example` | `WIRED` (tomme standardverdier) | `infra/local/service-env.mjs`, `.env.example` |
@@ -157,10 +157,13 @@ SELECT tenant_id, count(*) FILTER (WHERE consumed_at IS NULL AND expires_at > no
 | IdP er nede ved api-oppstart | api starter normalt (IdP-en kontaktes ikke ved oppstart) |
 | Eksisterende grant-sesjoner | upåvirket: grants verifiseres lokalt (grant-rad, enhetsnøkkel, medlemskap) og bruker aldri IdP-en |
 | Nye enhetssignerte sesjoner (`/devices/challenge` + `/session/authorize`) | upåvirket: veien går via enhetsnøkkelen |
+| Eierens koblingsrute (`preview`, `link`, `revoke`, `list`) | upåvirket (`PARTIAL`, se under): ruten har ingen IdP-avhengighet og kontakter aldri IdP-en, så også `link` virker mens IdP-en er nede |
 | `GET /auth/oidc/start` uten cache | 503 `idp_unavailable` med `retry-after: 30`, ingen cookie, revidert (`oidc_login_failed`) |
 | `GET /auth/oidc/callback` under tokenutvekslingen | 503 `idp_unavailable`; forsøket er brukt (brukeren starter på nytt) |
 | Discovery/JWKS i cache | brukes til `maxAge` (1 time); ved nettverksfeil brukes siste gode kopi til 24 timer (stale-if-error) - aldri for et dokument som feilet validering |
 | IdP tilbake | normal drift uten omstart (negative utfall caches ikke) |
+
+**`PARTIAL` (fiks-runde 1, B-M1; lead-avgjørelse): «ingen nye koblinger ved IdP-brudd» er IKKE håndhevet.** Byggeordren K7 ba om at IdP-avbrudd ikke gir nye koblinger; det er bevisst ikke gjort: `link` blokkeres ikke på IdP-helse. Begrunnelse: en kobling er en Jarvis-intern, eier-autorisert handling (signert enhetsøkt + step-up + typet bekreftelse) som ikke bruker IdP-en, den er virkningsløs mens IdP-en er nede (ingen innlogging kan fullføres), og ingen sesjon utstedes før MC3; `revoke` (risikoreduserende), `list` og `preview` (lesing) MÅ uansett virke under et avbrudd, og en helse-sjekk i `link` ville gi en ny avhengighet og en ny feilvei for eieren. Det som gjelder i dag er derfor: ingen nye koblinger ved IdP-brudd er ikke en garanti, og en kobling opprettet under et avbrudd tar først effekt når IdP-en er tilbake. Atferden er pinnet av `wpmc1a-oidc-degraded.test.ts` (hele koblingsflyten virker med IdP-en stoppet, og `/auth/oidc/start` gir 503). MÅ vurderes på nytt når MC3 utsteder sesjoner (forslag til D-beslutning og ledger-rad `ID6`: `PARTIAL`, i rapporten).
 
 ## 8. Utrulling steg for steg (eierhandlinger; rekkefølgen er bindende)
 
@@ -255,6 +258,7 @@ Avvisninger fra koblingsruten (`audit_events.type = 'idp_link_denied'`, `reason`
 ## 11. Kjente begrensninger, `DEFERRED` og eierhandlinger
 
 - `NOT_VERIFIED` mot en ekte IdP: konformitetssuiten kan kjøres mot en ekte utsteder (miljøvariablene `JARVIS_OIDC_CONFORMANCE_ISSUER`, `JARVIS_OIDC_CONFORMANCE_CLIENT_ID` og `JARVIS_OIDC_CONFORMANCE_REDIRECT_URI`), men er ikke kjørt. Standardtabellen for `acr`/`amr` er ikke verifisert mot noen konkret IdP.
+- `PARTIAL` (B-M1, lead-avgjørelse): «ingen nye koblinger ved IdP-brudd» (K7) er IKKE håndhevet. `link` blokkeres ikke på IdP-helse (se §7): koblingen er Jarvis-intern og eier-autorisert, virkningsløs mens IdP-en er nede, og ingen sesjon utstedes før MC3. Atferden er pinnet av `wpmc1a-oidc-degraded.test.ts`; vurderes på nytt i MC3.
 - `DEFERRED`: sesjonsutstedelse og org-bytte (MC3), passkey/WebAuthn (MC1b), hendelsesplanen (MC13a), `end_session`/utlogging mot IdP-en, en egen IdP som compose-profil, innlogging-via-kobling (kobling skjer kun fra en signert eier-økt).
 - Oppslag av kobling uten tenant-kontekst går via tenant-katalogen (en RLS-skopet spørring per tenant i én transaksjon, tak 1000 tenanter), fordi skjemaklassifiseringen (MC8a) fryser listen over SECURITY DEFINER-tilgang. En plattform-rolle (MC-5a) kan erstatte den.
 - En revokert kobling beholdes som tombstone så lenge medlemskapet finnes; fjernes medlemskapet (eller tenanten), fjernes koblingen med det (`ON DELETE CASCADE`). Hvordan en personsletting (erasure) skal behandle IdP-koblinger utover dette er et åpent spørsmål.
