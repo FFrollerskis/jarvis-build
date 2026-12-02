@@ -43,7 +43,16 @@ const INVISIBLE_RANGES: ReadonlyArray<readonly [number, number]> = [
 const LINE_SEPARATORS: ReadonlySet<number> = new Set([0x0085, 0x2028, 0x2029]);
 // Vertikal tabulator og sideskift (0x0b/0x0c) er mellomrom (`\s`): de fjernes ikke (da ville to ord smeltet sammen), de blir et vanlig mellomrom.
 const SPACE_LIKE: ReadonlySet<number> = new Set([0x000b, 0x000c, 0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x202f, 0x205f, 0x3000]);
-const isInvisible = (cp: number): boolean => INVISIBLE_RANGES.some(([a, b]) => cp >= a && cp <= b);
+/**
+ * Alt Unicode regner som usynlig/ignorerbart (`Default_Ignorable_Code_Point`) eller formattegn (`Cf`), ogsaa tegn tabellen over ikke nevner (U+FFF0-FFF8, U+1BCA0-1BCA3, U+13430-1343F, U+E0080-E00FF,
+ * U+E01F0-E0FFF, U+0600-0605, U+06DD, U+070F, U+0890-0891, U+08E2, U+110BD, U+110CD): tabellen er en eksplisitt, lesbar minimumsliste, klassen er gulvet som holder med nye Unicode-versjoner (A-D2).
+ * Et slikt tegn midt i et nøkkelord skal aldri bli staaende i lagret tekst eller i skannekopien.
+ */
+const INVISIBLE_CLASS = /[\p{Default_Ignorable_Code_Point}\p{Cf}]/u;
+const isInvisible = (cp: number): boolean => {
+  if (cp >= 0x20 && cp < 0x7f) return false; // vanlig ASCII: rask vei (ingen usynlige tegn her)
+  return INVISIBLE_RANGES.some(([a, b]) => cp >= a && cp <= b) || INVISIBLE_CLASS.test(String.fromCodePoint(cp));
+};
 
 /** Vanlige homoglyfer (kyrillisk/gresk/latinske varianter) -> ASCII. KUN til skanning, aldri i lagret tekst. Best effort: ikke en komplett confusables-tabell. */
 const CONFUSABLES: ReadonlyMap<number, string> = new Map<number, string>([
