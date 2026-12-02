@@ -187,7 +187,8 @@ const infraGate = new InfraExecutionGate(undefined, createPgInfraModeStore(pool)
 // D-105: "docker" lagt til (samme rasjonale som apps/api/src/main.ts). WP-E1: SAMME ene sannhet som api (`INFRA_GATED_TOOL_IDS`) - ellers kunne en pause
 // stanse et verktøy i api-prosessen men ikke i workeren (JARVIS-025).
 const infraToolIds = new Set(INFRA_GATED_TOOL_IDS);
-const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id);
+// WP-MC2 (M1): som i main.ts - `{}` med flagget AV (ordrett main-SQL), `{ membershipV2: true }` med PÅ.
+const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id, mcMembership.identity);
 // D-222: samme fiks som apps/api/src/main.ts - se den for full begrunnelse.
 await deviceRegistry.refresh().catch((err) => {
   console.error(JSON.stringify({

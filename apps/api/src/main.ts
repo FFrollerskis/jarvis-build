@@ -307,7 +307,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     databases: process.env["JARVIS_POSTGRES_OPS_DATABASES"], schemas: process.env["JARVIS_POSTGRES_OPS_SCHEMAS"], protectedRoles: process.env["JARVIS_POSTGRES_OPS_PROTECTED_ROLES"]
   });
   // Enhetsregister fra databasen (fase 8): godkjenninger verifiseres mot registrerte enhetsnøkler.
-  const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id);
+  // WP-MC2 (M1): `mcMembership.identity` er `{}` med flagget AV (ordrett main-SQL) og `{ membershipV2: true }` med flagget PÅ (godkjenneren må ha et brukbart medlemskap).
+  const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id, mcMembership.identity);
   // D-222: tidligere `.catch(() => undefined)` på begge steder - en vedvarende
   // refresh-feil (DB nede, skjemadrift) ville latt policy-autorisasjon kjøre
   // mot et stille voksende UTDATERT enhetsregister på ubestemt tid, uten NOEN
@@ -1414,6 +1415,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     pool,
     devices: deviceService,
     grants: grantService,
+    // WP-MC2 (M1): tomt objekt med flagget AV; med PÅ må personen ha et brukbart medlemskap for å registrere/rotere en enhet.
+    ...mcMembership.identity,
     // WP-S1: samme modus som autoritetene under (enhetstypen settes alltid av serveren; modusen styrer kun om en lavtillits-enhet nektes å re-nøkle en høytillits-enhet).
     channelBindingMode: stepUpGate.setting.mode
   });

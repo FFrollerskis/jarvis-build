@@ -1,24 +1,29 @@
 import type pg from "pg";
 import { ExternalTenantInOwnerTenantsError, membershipV2Enabled } from "@jarvis/contracts";
-import { assertOwnerTenantsNotExternal, createOrgWriteGate, findBusinessTenantsWithoutOrgProfile, type IdentityServiceOptions, type OrgWriteGate } from "@jarvis/core";
+import {
+  assertOwnerTenantsNotExternal, createOrgWriteGate, findBusinessTenantsWithoutOrgProfile, setBusinessTenantCatalogFilter, type IdentityServiceOptions, type OrgWriteGate
+} from "@jarvis/core";
 
 /**
  * WP-MC2 (HF3 MC-2, OS6/OS10/PC-2): oppstarten av organisasjonsmodellen i api- OG worker-prosessen, KUN med `JARVIS_MC_MEMBERSHIP_V2=true` (eksakt; alt annet er AV).
  *
  * AV: ingenting skjer - ingen databaselesing, ingen endring, og alle tre delene under er tomme objekter (som spres inn i `IdentityService`/`ToolGateway`/`ApiDeps` uten effekt), så prosessen er identisk med main.
+ * ADVARSEL (AV = main): med flagget AV kjøres INGEN vakt mot en ekstern tenant i `owner_tenants`. Å slå flagget AV for å rulle tilbake fjerner vakten (docs/runbooks/WPMC2_ORG_SCHEMA.md §10); fjern da eksterne tenanter fra `JARVIS_OWNER_EXTRA_TENANTS`.
  * PÅ:
  *   1. VAKTEN (fail closed): en EKSTERN tenant (`organizations.ownership_relation = 'external'`) i `owner_tenants` (`JARVIS_TENANT_ID` + `JARVIS_OWNER_EXTRA_TENANTS`) stopper oppstarten med en tydelig melding (HF3 §16.2/PC-2).
  *      En databasefeil under kontrollen (f.eks. at migrasjon 160 ikke er kjørt) stopper også oppstarten: aldri tolket som «ingen eksterne».
  *   2. Dekningsvarsel: business-tenants uten organisasjonsprofil (opprettet av eldre kode etter migrasjonen) meldes som en advarsel - de oppfører seg som før (ingen profil = ingen livssyklus), og bakfyllingen retter det.
- *   3. `identity`: medlemskap v2 i `IdentityService` (status/gyldighet/livssyklus i autorisasjonssjekken).
+ *   3. `identity`: medlemskap v2 i `IdentityService` (status/gyldighet/livssyklus i autorisasjonssjekken) og i klasse D-godkjenneren og enhetsregistreringen (`PgDeviceRegistry`, `DeviceEnrollmentService`; main.ts og worker-main.ts spreder det samme objektet).
  *   4. `gateway`: skriveporten (`orgWriteGate`) i `ToolGateway` - en suspendert/under avvikling organisasjon har ikke skrivetilgang.
- *   5. `api`: åpner de to ekstra feltene i provisjoneringsruten og gir den prosessens owner_tenants til vakten.
+ *   5. `api`: åpner de to ekstra feltene i provisjoneringsruten, gir den prosessens owner_tenants til vakten, og gir `/tasks/submit` SAMME skriveport.
+ *   6. Tenant-katalogen (`listBusinessTenantIds`, M2b): et filter med samme avgjørelse som skriveporten utelater organisasjoner uten skrivetilgang fra business-sveipene (som skriver direkte uten om ToolGateway). Webhooks, chat-/minnepersistens
+ *      og andre direkte skrivere stenges IKKE av livssyklusen før MC-9 (runbook §4 og §13).
  */
 export interface McMembershipRuntime {
   readonly enabled: boolean;
   readonly identity: IdentityServiceOptions;
   readonly gateway: { orgWriteGate?: OrgWriteGate };
-  readonly api: { orgMembershipV2?: { ownerTenants: readonly string[] } };
+  readonly api: { orgMembershipV2?: { ownerTenants: readonly string[]; orgWriteGate?: OrgWriteGate } };
 }
 
 export const MC_MEMBERSHIP_OFF: McMembershipRuntime = Object.freeze({ enabled: false, identity: Object.freeze({}), gateway: Object.freeze({}), api: Object.freeze({}) });
@@ -41,11 +46,14 @@ export async function startMcMembershipV2(args: McMembershipStartupArgs): Promis
     log({ msg: "mc_membership_v2_business_tenants_without_org_profile", count: missing.length, effect: "ingen_profil_betyr_ingen_livssyklus_som_for", fix: "kjør bakfyllingen (docs/runbooks/WPMC2_ORG_SCHEMA.md)" });
   }
   log({ msg: "mc_membership_v2_enabled", owner_tenants: args.ownerTenants.length, business_tenants_without_profile: missing.length });
+  // ÉN port (samme avgjørelse) for verktøykall, `/tasks/submit` og tenant-katalogen: en organisasjon uten skrivetilgang, eller en tilstand som ikke kan leses (fail closed), utelates fra sveipene.
+  const orgWriteGate = createOrgWriteGate(args.pool);
+  setBusinessTenantCatalogFilter(async (tenantId) => !(await orgWriteGate(tenantId)).denied);
   return {
     enabled: true,
     identity: { membershipV2: true },
-    gateway: { orgWriteGate: createOrgWriteGate(args.pool) },
-    api: { orgMembershipV2: { ownerTenants: args.ownerTenants } }
+    gateway: { orgWriteGate },
+    api: { orgMembershipV2: { ownerTenants: args.ownerTenants, orgWriteGate } }
   };
 }
 

@@ -1,6 +1,7 @@
 import type pg from "pg";
 import {
   IdentityContextSchema,
+  ORG_LIFECYCLE_STATES,
   membershipUsabilityFromWindow,
   orgLifecycleCapabilities,
   type AuthStrength,
@@ -10,6 +11,22 @@ import {
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
+
+/**
+ * WP-MC2 fiks-runde 1 (M1/F1): ÉN delt SQL-betingelse for «brukbart medlemskap», med `pt` som alias for `person_tenants`. Samme grenser som `IdentityService.checkAuthorizationOn` (flagg PÅ): kun status `active`, `valid_from <= now()`,
+ * `valid_to > now()` (øvre grense eksklusiv; NULL = ubegrenset) og INGEN organisasjonsprofil i en tilstand som ikke tar imot sesjoner (`archived`, `delete_pending`, `deleted`; en ukjent tilstand regnes som «tar ikke imot», som i
+ * `orgLifecycleCapabilities`: fail closed). Tilstandslisten utledes av kontraktens kapabiliteter, aldri skrevet for hånd. En tenant uten profil (personlig tenant) er upåvirket.
+ *
+ * Brukes KUN når flagget `JARVIS_MC_MEMBERSHIP_V2` er på (klasse D-godkjenneren `PgDeviceRegistry` og `DeviceEnrollmentService`); med flagget AV kjører de ordrett main-SQL. En differensialtest kjører fragmentet og
+ * `checkAuthorizationOn` mot hele matrisen status x vindu x livssyklus.
+ */
+const SESSION_ALLOWED_STATES = ORG_LIFECYCLE_STATES.filter((state) => orgLifecycleCapabilities(state).sessions_allowed);
+export const USABLE_MEMBERSHIP_SQL = [
+  "pt.status = 'active'",
+  "(pt.valid_from IS NULL OR pt.valid_from <= now())",
+  "(pt.valid_to IS NULL OR pt.valid_to > now())",
+  `NOT EXISTS (SELECT 1 FROM organizations o WHERE o.tenant_id = pt.tenant_id AND o.lifecycle_state NOT IN (${SESSION_ALLOWED_STATES.map((state) => `'${state}'`).join(", ")}))`
+].join(" AND ");
 
 export interface ResolveIdentityInput {
   person_id: string;

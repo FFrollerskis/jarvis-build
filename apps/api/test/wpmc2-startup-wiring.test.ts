@@ -6,7 +6,7 @@ import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ExternalTenantInOwnerTenantsError, type IdentityContext, type JsonValue } from "@jarvis/contracts";
-import { IdentityService, OrgLifecycleService, createPool, runMigrations } from "@jarvis/core";
+import { IdentityService, OrgLifecycleService, createPool, runMigrations, setBusinessTenantCatalogFilter } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ToolGateway, type ToolDefinition, type ToolTransport } from "@jarvis/tool-gateway";
@@ -94,7 +94,11 @@ afterAll(async () => {
   await admin?.end();
   await stop?.();
 }, 120_000);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  // `startMcMembershipV2` med flagget PÅ installerer tenant-katalogfilteret for prosessen: hver test starter uten det
+  setBusinessTenantCatalogFilter(undefined);
+});
 
 const ON = { JARVIS_MC_MEMBERSHIP_V2: "true" };
 
@@ -130,7 +134,8 @@ describe("C: flagg PÅ", () => {
     expect(rt.enabled).toBe(true);
     expect(rt.identity).toEqual({ membershipV2: true });
     expect(typeof rt.gateway.orgWriteGate).toBe("function");
-    expect(rt.api).toEqual({ orgMembershipV2: { ownerTenants: [TEN.own, TEN.plain] } });
+    // rutedelen bærer SAMME skriveport som verktøykallene (brukes av /tasks/submit)
+    expect(rt.api).toEqual({ orgMembershipV2: { ownerTenants: [TEN.own, TEN.plain], orgWriteGate: rt.gateway.orgWriteGate } });
     expect(logs.map((l) => l["msg"])).toContain("mc_membership_v2_enabled");
   });
 

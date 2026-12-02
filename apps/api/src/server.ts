@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import type pg from "pg";
 import { BusinessTenantProvisioningError, ChallengeLimitError, clipRedacted, previewBusinessTenant, provisionBusinessTenant, withTenantTransaction, writeAudit, type ConfirmationStore } from "@jarvis/core";
 import type {
-  ChannelSessionAuthority, DeviceEnrollmentService, DeviceService, IdentityService,
+  ChannelSessionAuthority, DeviceEnrollmentService, DeviceService, IdentityService, OrgWriteGate,
   SessionGrantService, SessionService, VoiceSessionAuthority
 } from "@jarvis/core";
 import {
@@ -172,8 +172,10 @@ export interface ApiDeps {
    * WP-MC2 (HF3 MC-2, OS10/PC-2): medlemskap v2 for `POST /owner/business-tenants`. DORMANT: uten verdien er ruten NØYAKTIG som før (samme tillatte kroppsfelt, ingen organisasjonsprofil); `main.ts` setter den KUN når
    * `JARVIS_MC_MEMBERSHIP_V2=true`. Med verdien tar ruten imot to ekstra, valgfrie felt (`tenant_owner`, `legal`), skriver organisasjonsprofilen i samme transaksjon, og avviser en EKSTERN tenant som allerede står i
    * `ownerTenants` (prosessens owner_tenants) FØR noe skrives. Verdien gjør ikke ruten tilgjengelig av seg selv: `businessTenants` må også være satt.
+   * Fiks-runde 1 (M2): `orgWriteGate` (samme port som ToolGateway) stenger `POST /tasks/submit` for en organisasjon som ikke har skrivetilgang (403 `task_rejected` med årsaken); uten porten er ruten som før. Webhook-rutene er IKKE
+   * stengt av livssyklusen (tenanten avgjøres først inne i tjenestene etter signaturen): DEFERRED til MC-9, se runbook §4 og §13.
    */
-  orgMembershipV2?: { ownerTenants: readonly string[] };
+  orgMembershipV2?: { ownerTenants: readonly string[]; orgWriteGate?: OrgWriteGate };
   /**
    * WP-G3 (D-465, UA-9): `/vision/*` (eierens kamera-/«sist sett»-flate og iPhone-opptak på forespørsel, se `vision-routes.ts`). DORMANT: uten verdien finnes ingen av rutene (404, identisk med main);
    * `main.ts` setter den KUN når `JARVIS_VISION_ENABLED=on`. Aldri et modellverktøy.
@@ -1830,6 +1832,12 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const reservedKey = submittedContractHasReservedKey(authed.body["contract"]);
     if (reservedKey !== null) {
       return json(res, 400, { error: "task_rejected", reason: "reserved_input_key", key: reservedKey, request_id: requestIdOf(res) });
+    }
+    // WP-MC2 (M2, kun med `deps.orgMembershipV2.orgWriteGate` = flagg PÅ): en organisasjon uten skrivetilgang (suspended, offboarding, archived, delete_pending, deleted) tar ikke imot nye oppgaver; porten feiler lukket.
+    const orgWriteGate = deps.orgMembershipV2?.orgWriteGate;
+    if (orgWriteGate !== undefined) {
+      const gate = await orgWriteGate(authed.identity.tenant_id);
+      if (gate.denied) return json(res, 403, { error: "task_rejected", reason: gate.reason, request_id: requestIdOf(res) });
     }
     const result = await deps.tasks.submit(authed.identity, authed.body["contract"]);
     if (!result.ok) {

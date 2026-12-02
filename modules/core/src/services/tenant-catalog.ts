@@ -18,6 +18,19 @@ export class BusinessTenantEnumerationError extends Error {
 }
 
 /**
+ * WP-MC2 fiks-runde 1 (M2b): valgfritt, FLAGGBUNDET filter på katalogen. `mc-membership.ts` installerer det KUN når `JARVIS_MC_MEMBERSHIP_V2=true` (api og worker), med samme avgjørelse som skriveporten (`createOrgWriteGate`): en
+ * organisasjon som ikke har skrivetilgang (`suspended`, `offboarding`, `archived`, `delete_pending`, `deleted`) utelates fra business-sveipene, som skriver direkte uten om ToolGateway. Uten filter (flagg AV) er katalogen uendret.
+ * Filteret leses ferskt ved hvert kall; en feil i filteret utelater tenanten (fail closed) og velter aldri kallet. Det har ingen effekt på `listAllTenantIds` (retensjons-/vedlikeholdssveip må fortsatt nå alle).
+ */
+export type BusinessTenantCatalogFilter = (tenantId: string) => Promise<boolean>;
+let businessTenantCatalogFilter: BusinessTenantCatalogFilter | undefined;
+
+/** Installerer (eller fjerner, med `undefined`) filteret for denne prosessen. Kalles kun av oppstarten med flagget PÅ (og av tester). */
+export function setBusinessTenantCatalogFilter(filter: BusinessTenantCatalogFilter | undefined): void {
+  businessTenantCatalogFilter = filter;
+}
+
+/**
  * Returnerer `tenant_id` for alle bedrifts-tenants (`kind='business'`),
  * bounded (default/maks 200, se migrasjonen for øvre grense). Kaster en
  * typet `BusinessTenantEnumerationError` ved faktisk spørrings-/tillatelse-
@@ -45,7 +58,22 @@ export async function listBusinessTenantIds(pool: pg.Pool, limit = 200): Promise
       hint: "ingen tenant med kind='business' finnes - alle business-sveip er no-ops til en business-tenant opprettes (se docs/remediation/FINDINGS_LEDGER.md JARVIS-044)"
     }));
   }
-  return tenantIds;
+  const filter = businessTenantCatalogFilter;
+  if (filter === undefined) return tenantIds;
+  const kept: string[] = [];
+  for (const tenantId of tenantIds) {
+    let keep = false;
+    try {
+      keep = await filter(tenantId);
+    } catch {
+      keep = false;
+    }
+    if (keep) kept.push(tenantId);
+  }
+  if (kept.length !== tenantIds.length) {
+    console.log(JSON.stringify({ msg: "business_tenants_excluded_by_org_lifecycle", excluded: tenantIds.length - kept.length, remaining: kept.length }));
+  }
+  return kept;
 }
 
 export class AllTenantEnumerationError extends Error {
