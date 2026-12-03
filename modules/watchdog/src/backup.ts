@@ -17,7 +17,8 @@ import { computeErasureFingerprint } from "@jarvis/core";
  * suppresjonen (§5) fortsatt skal virke etterpå - se `reapplyErasuresAfterRestore`.
  */
 const TIER1_TABLES = [
-  "tenants", "people", "person_tenants", "organizations", "projects", "sites", "rooms",
+  // WP-MC2 (HF3 MC-2, migrasjon 160): organisasjonens varige livssyklushistorikk (append-only bevis) og den tomme, dormante forretningsenhet-strukturen følger med i backup/restore.
+  "tenants", "people", "person_tenants", "organizations", "org_lifecycle_events", "business_units", "projects", "sites", "rooms",
   "devices", "memory_spaces", "sessions", "messages", "events", "tasks", "capabilities",
   "approvals", "audit_events", "cost_events", "memory_sources", "memory_items",
   "memory_versions", "entities", "relations", "memory_item_entities", "summaries",
@@ -49,10 +50,18 @@ export class BackupService {
     const client = await targetPool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("SET session_replication_role = replica"); // FK/trigger-trygg restore som superuser
+      // FK/trigger-trygg restore som superuser. WP-MC2: `SET LOCAL` (kun denne transaksjonen) - et vanlig `SET` lekket «replica» til den delte pool-forbindelsen etter restoren, så ALLE senere spørringer på den (også vaktene som
+      // `person_tenants`-epoken og append-only-historikken) kjørte uten triggere.
+      await client.query("SET LOCAL session_replication_role = replica");
       for (const table of TIER1_TABLES) {
         if (!files.includes(`${table}.ndjson`)) continue;
         const content = await readFile(join(sourceDir, `${table}.ndjson`), "utf8");
+        // WP-MC2: kolonner av array-type (f.eks. `person_tenants.org_roles text[]`) må sendes som JS-arrayer (node-pg lager en Postgres-array-literal); JSON-tekst («[]») gir «malformed array literal» og stopper hele restoren.
+        // jsonb-kolonner (objekter OG arrayer) trenger fortsatt JSON-tekst.
+        const arrayColumns = new Set(
+          ((await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND data_type = 'ARRAY'", [table])).rows as Array<{ column_name: string }>)
+            .map((r) => r.column_name)
+        );
         for (const line of content.split("\n").filter(Boolean)) {
           const row = JSON.parse(line) as Record<string, unknown>;
           const cols = Object.keys(row);
@@ -61,6 +70,7 @@ export class BackupService {
              VALUES (${cols.map((_, i) => `$${i + 1}`).join(",")})`,
             cols.map((c) => {
               const v = row[c];
+              if (Array.isArray(v) && arrayColumns.has(c)) return v;
               return v !== null && typeof v === "object" ? JSON.stringify(v) : v;
             })
           );

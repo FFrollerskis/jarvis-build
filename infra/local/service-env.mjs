@@ -53,6 +53,9 @@ export const CORE_ENV = [
   "JARVIS_GIT_ALLOWED_REPOS",
   // WP-E1 (JARVIS-068): incident-produsentene (observasjon + registrering). AV som standard; api kjører de fleste, worker kjører vakthund-produsenten - begge leser samme bryter.
   "JARVIS_INCIDENT_PRODUCERS_ENABLED",
+  // WP-MC2 (HF3 MC-2, OS10): medlemskap v2 + org-livssyklus + vakten mot en ekstern tenant i owner_tenants. AV som standard (kun eksakt `true` slår på; tom/usatt = identisk med main). api OG worker leser samme bryter (api:
+  // medlemskaps-/livssyklussjekk i identitetsoppløsningen + provisjoneringsruten; begge: skrive-porten i verktøygatewayen og oppstartsvakten). Ingen hemmeligheter - kun flagg.
+  "JARVIS_MC_MEMBERSHIP_V2",
   "JARVIS_OWNER_EXTRA_TENANTS",
   "JARVIS_OWNER_NAME",
   "JARVIS_OWNER_PERSON_ID",
@@ -497,7 +500,8 @@ export const SERVICE_ENV = {
     "JARVIS_WATCHDOG_HEARTBEAT_URL", "JARVIS_WATCHDOG_HEARTBEAT_INTERVAL_SEC"],
   // migrate: engangs-jobb med ADMIN-rollen (CREATE ROLE/EXTENSION/RLS) - IKKE en runtime-tjeneste. Får den distinkte
   // runtime-rollens passord for å opprette rollen, men ingen connector-/modellnøkler.
-  migrate: ["JARVIS_DB_ADMIN_USER", "JARVIS_DB_ADMIN_PASSWORD", "JARVIS_DB_USER", "JARVIS_DB_PASSWORD", "JARVIS_DB_CONNECT_TIMEOUT_MS", "JARVIS_ENV", "JARVIS_TENANT_ID", "JARVIS_OWNER_PERSON_ID", "JARVIS_OWNER_NAME"],
+  // WP-MC2: eier-CLI-ene (provision-business-tenant, org-admin) kjører her og trenger flagget og prosessens owner_tenants (vakten mot en ekstern tenant i JARVIS_OWNER_EXTRA_TENANTS). Ingen hemmeligheter.
+  migrate: ["JARVIS_DB_ADMIN_USER", "JARVIS_DB_ADMIN_PASSWORD", "JARVIS_DB_USER", "JARVIS_DB_PASSWORD", "JARVIS_DB_CONNECT_TIMEOUT_MS", "JARVIS_ENV", "JARVIS_TENANT_ID", "JARVIS_OWNER_PERSON_ID", "JARVIS_OWNER_NAME", "JARVIS_MC_MEMBERSHIP_V2", "JARVIS_OWNER_EXTRA_TENANTS"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.
     "JARVIS_VOICE_VAD_ADAPTIVE", "JARVIS_VOICE_PREROLL_MS", "JARVIS_VOICE_FILLER_MS", "JARVIS_VOICE_SPEAK_TOOL_ACTIVITY", "JARVIS_PIPER_SAMPLE_RATE", "JARVIS_WHISPER_THREADS", "JARVIS_WHISPER_PROMPT",

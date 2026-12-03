@@ -4,6 +4,7 @@ import { DeviceKindSchema, STEP_UP_DEVICE_KINDS, deviceKindFromLegacyLabel, type
 import type { ApproverDevice, DeviceRegistry } from "@jarvis/policy";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
+import { USABLE_MEMBERSHIP_SQL } from "./identity-service.ts";
 
 /**
  * D-131b (uavhengig arkitektkontroll av PR #79, HEAD 72c4d0e - TOCTOU-funn):
@@ -445,11 +446,24 @@ export class DeviceService {
  * noen må huske å kalle `refresh()`. `tenantId`-argumentet beholdes kun for bakoverkompatibilitet;
  * oppslaget er alltid bundet til tenanten i selve forespørselen (flertenant).
  */
+export interface PgDeviceRegistryOptions {
+  /**
+   * WP-MC2 fiks-runde 1 (M1): `true` (kun eksakt; `main.ts` og `worker-main.ts` gir `mcMembership.identity`, som er `{}` med flagget AV) = godkjenneren må ha et BRUKBART medlemskap (`USABLE_MEMBERSHIP_SQL`): et suspendert, tilbakekalt,
+   * utløpt eller ikke-startet medlem, og eieren av en organisasjon som ikke tar imot sesjoner, er ikke lenger en gyldig klasse D-godkjenner. Uten opsjonen kjører oppslaget ordrett main-SQL.
+   */
+  membershipV2?: boolean | undefined;
+}
+
 export class PgDeviceRegistry implements DeviceRegistry {
+  private readonly membershipV2: boolean;
+
   constructor(
     private readonly pool: pg.Pool,
-    _legacyTenantId?: string
-  ) {}
+    _legacyTenantId?: string,
+    options: PgDeviceRegistryOptions = {}
+  ) {
+    this.membershipV2 = options.membershipV2 === true;
+  }
 
   /** Bakoverkompatibel no-op: det finnes ingen cache å friske opp. */
   async refresh(): Promise<void> {
@@ -462,7 +476,7 @@ export class PgDeviceRegistry implements DeviceRegistry {
         `SELECT d.public_key_pem, d.tenant_id, d.person_id, (pt.role = 'owner') AS is_owner
            FROM devices d
            JOIN person_tenants pt ON pt.person_id = d.person_id AND pt.tenant_id = d.tenant_id
-          WHERE d.device_id = $1 AND d.tenant_id = $2 AND d.revoked_at IS NULL AND d.public_key_pem IS NOT NULL`,
+          WHERE d.device_id = $1 AND d.tenant_id = $2 AND d.revoked_at IS NULL AND d.public_key_pem IS NOT NULL${this.membershipV2 ? ` AND ${USABLE_MEMBERSHIP_SQL}` : ""}`,
         [deviceId, tenantId]
       )
     );

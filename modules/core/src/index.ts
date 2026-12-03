@@ -26,6 +26,9 @@ export * from "./services/operational-retention.ts";
 export * from "./services/policy-audit-sink.ts";
 export * from "./services/tenant-catalog.ts";
 export * from "./services/business-tenant-provisioning.ts";
+export * from "./services/org-lifecycle.ts";
+export * from "./services/membership-service.ts";
+export * from "./services/org-profile.ts";
 // WP-MC1a (HF3 MC-1a): IdP-koblinger, OIDC-forsøk og innloggingsorkestrering (DORMANT bak JARVIS_OIDC).
 export * from "./services/idp-link-service.ts";
 export * from "./services/oidc-attempt-store.ts";

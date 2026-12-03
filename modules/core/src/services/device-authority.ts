@@ -125,7 +125,8 @@ export async function authorizeProvenDevice(
       //    noe å rulle tilbake - vi returnerer bare avslaget.
       const check = await deps.identity.checkAuthorizationOn(client, request);
       if (!check.ok) {
-        return { ok: false, reason: check.reason } as const;
+        // WP-MC2: detaljen (kun med JARVIS_MC_MEMBERSHIP_V2 på) følger med inn i revisjonsraden, aldri i svaret. Uten den er objektet nøyaktig main sitt.
+        return { ok: false, reason: check.reason, ...(check.detail !== undefined ? { audit: { detail: check.detail } } : {}) } as const;
       }
 
       // 1b. D-131b TOCTOU-lukking: lås OG les enhetens nøkkel PÅ NYTT, inne i

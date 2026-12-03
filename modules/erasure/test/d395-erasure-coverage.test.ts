@@ -83,6 +83,9 @@ const BASELINE_REASON: Record<string, string> = {
   erasure_fingerprints: "APPEND_ONLY_EVIDENCE",
   erasure_requests: "APPEND_ONLY_EVIDENCE",
   events: "APPEND_ONLY_EVIDENCE",
+  // WP-MC2 (HF3 MC-2, migrasjon 160): organisasjonens varige livssyklushistorikk er append-only (trigger) og har ingen sletteutførelse i MC-2. PRESIS: tabellen er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade
+  // (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`; `actor_person_id` står i klartekst) - dette er en oppføring i GJELDSREGISTERET, ikke en løsning. Koblingen til `ErasureService` er en senere pakke (HF3 §13.4).
+  org_lifecycle_events: "APPEND_ONLY_EVIDENCE",
   // WP-K (D-471, JARVIS-053, migrasjon 108): policy-journalen er append-only (ingen DELETE-grant for runtime; kun `prune_policy_decisions()` sletter, etter 90 dager) og inneholder kun metadata - samme kategori som `audit_events`/`tool_executions`.
   // PRESIS (review L3): tabellen er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade - dette er en oppføring i GJELDSREGISTERET, ikke en løsning. `tenant_id` har FK mot `tenants` UTEN `ON DELETE CASCADE`, så en hard
   // `DELETE FROM tenants` (admin-opprydding) må først slette tenantens `policy_decisions` som admin, og `person_id` står i klartekst til retensjonen (standard 90 dager, gulv 30) har ryddet raden. Om erasure skal pseudonymisere
@@ -92,6 +95,8 @@ const BASELINE_REASON: Record<string, string> = {
   tool_executions: "APPEND_ONLY_EVIDENCE",
   // IDENTITY_SCAFFOLD: identitets-/strukturrader som følger tenant-/person-slettingen på høyere nivå (tenants/people), ikke en datainnholds-sletting per scope
   device_enrollment_tickets: "IDENTITY_SCAFFOLD",
+  // WP-MC2 (migrasjon 160): tom, DORMANT organisasjonsstruktur (forretningsenheter; ingen kode skriver til den ennå) - følger tenant-slettingen som øvrige strukturrader.
+  business_units: "IDENTITY_SCAFFOLD",
   devices: "IDENTITY_SCAFFOLD",
   // WP-MC1a (migrasjon 170, HF3 MC-1a): koblingen (issuer, subject) -> person er identitetsstruktur (en pseudonym ekstern identifikator, ikke innhold). ON DELETE CASCADE mot `person_tenants` og `tenants` fjerner den når
   // medlemskapet/tenanten fjernes; en REVOKERT kobling er en tombstone (appen har ikke DELETE) som hindrer at en subject koples om til en annen person. Sletting per person er en eierbeslutning sammen med `people`/`person_tenants` (Q-forslag i runbooken).

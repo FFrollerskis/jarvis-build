@@ -20,6 +20,7 @@ import type { ChannelBindingMode } from "./device-authority.ts";
 import {
   RevokedDeviceKeyError, UnsupportedDeviceKeyError, assertEd25519PublicKeyPem, type DeviceService
 } from "./device-service.ts";
+import { USABLE_MEMBERSHIP_SQL } from "./identity-service.ts";
 import type { SessionGrantService } from "./session-grant-service.ts";
 
 /**
@@ -102,6 +103,11 @@ export interface DeviceEnrollmentDeps {
   grants: SessionGrantService;
   /** WP-S1: kun eksakt `enforce` nekter en lavtillits-enhet å re-nøkle en høytillits-enhet; alt annet er `observe` (standard). */
   channelBindingMode?: ChannelBindingMode;
+  /**
+   * WP-MC2 fiks-runde 1 (M1): kun eksakt `true` (`main.ts` spreder `mcMembership.identity`, som er `{}` med flagget AV) = personen må ha et BRUKBART medlemskap (`USABLE_MEMBERSHIP_SQL`: aktiv status, innenfor vinduet, i en organisasjon som
+   * tar imot sesjoner) for å registrere eller rotere en enhet; ellers `unknown_membership` FØR noe skrives. Utelatt = ordrett main (kun medlemskapets eksistens).
+   */
+  membershipV2?: boolean | undefined;
 }
 
 export type DeviceEnrollmentResult =
@@ -234,7 +240,9 @@ export class DeviceEnrollmentService {
     try {
       return await withTenantTransaction(this.deps.pool, request.tenant_id, async (client) => {
         const membership = await client.query(
-          "SELECT 1 FROM person_tenants WHERE person_id = $1 AND tenant_id = $2",
+          this.deps.membershipV2 === true
+            ? `SELECT 1 FROM person_tenants pt WHERE pt.person_id = $1 AND pt.tenant_id = $2 AND ${USABLE_MEMBERSHIP_SQL}`
+            : "SELECT 1 FROM person_tenants WHERE person_id = $1 AND tenant_id = $2",
           [request.person_id, request.tenant_id]
         );
         if (!membership.rowCount) {

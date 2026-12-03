@@ -174,7 +174,7 @@ describe("L1: CLI-polering (argumenter, meldinger, ren JSON, ødelagt manifest)"
     expect(r.stdout.trimStart().startsWith("{")).toBe(true);
     const parsed = JSON.parse(r.stdout) as { mode: string; catalogRulesRun: boolean; failures: unknown[]; known: unknown[] };
     expect(parsed).toMatchObject({ mode: "static+catalog", catalogRulesRun: true, failures: [] });
-    expect(parsed.known).toHaveLength(29);
+    expect(parsed.known).toHaveLength(27); // 29 ved fryseskillet; WP-MC2 (migrasjon 160) rettet `organizations` og `person_tenants` (MC8a-F4)
   }, 300_000);
 
   it("--static gir riktige exit-koder som prosess: 0 ren, 1 brudd, 2 ukjent argument", async () => {
