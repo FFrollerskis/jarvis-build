@@ -55,6 +55,7 @@
       "072_audit_correlation.sql",
       "073_operational_retention.sql",
       "108_policy_decision_journal.sql",
+      "163_device_trust.sql",
       "250_event_envelope_outbox.sql"
     ],
     "services": [],
