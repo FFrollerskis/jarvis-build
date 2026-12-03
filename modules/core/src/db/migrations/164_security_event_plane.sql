@@ -1,21 +1,27 @@
 -- WP-MC13a (HF3 MC-13 del a): SECURITY EVENT PLANE - lager for normaliserte sikkerhetshendelser og varsler. Forward-safe (expand-only): to nye tabeller, ingen eksisterende tabell, kolonne eller funksjon endres.
--- DORMANT: tabellene er tomme og ingen kode skriver hit uten at flagget JARVIS_MC_SECEVENTS er eksakt `true`. Tabellene er TILLEGGSTABELLER: slått av (flagget AV + omstart) leser og skriver ingenting hit, og de kan stå urort.
+-- DORMANT: tabellene er tomme og ingen kode skriver hit uten at flagget JARVIS_MC_SECEVENTS er eksakt `true`. Tabellene er TILLEGGSTABELLER: slaatt av (flagget AV + omstart) leser og skriver ingenting hit, og de kan staa urort.
 --
 -- Hendelsene er PROJEKSJONER/tillegg til policy-journalen (108) og incident-livssyklusen (096-098), ikke et konkurrerende tredje system: en produsent (senere hook-pakke) melder en normalisert hendelse hit i tillegg til sin egen
 -- journal/revisjon; ingenting her erstatter `audit_events`, `policy_decisions` eller `incidents`.
 --
--- security_events: APPEND-ONLY. UPDATE, DELETE og TRUNCATE avvises av trigger OGSAA for administrator/eier (triggerfunksjonene har laast `search_path`; WP-SHADOW1-regelen). Kun lukkede vokabularer, ingen fritekst:
+-- security_events: APPEND-ONLY. UPDATE, DELETE og TRUNCATE avvises av trigger OGSAA for administrator/eier (triggerfunksjonene har laast `search_path`; WP-SHADOW1-regelen), og ALLE triggere er `ENABLE ALWAYS`: de gjelder ogsaa naar
+-- `session_replication_role = replica` (replikering, pg_restore med --disable-triggers setter dem tilbake til origin: se runbooken for sjekk og konsekvens). Kun lukkede vokabularer, ingen fritekst:
 -- hvert tekstfelt er en kodeliste eller en smal referanse (aktoer, enhet, korrelasjon); `detail` har lukkede noekler og en lengdegrense. CHECK-listene speiler `packages/contracts/src/security-event.ts` ordrett (en test sammenligner dem mot katalogen).
+-- REFERANSEFELTENE (`actor_ref`, `device_ref`, `correlation_id`, `detail.target_ref` og `acknowledged_by_ref`/`resolved_by_ref` paa varsler) har en KJOERELENGDE-regel som i MC5a (172): ingen sammenhengende `[A-Za-z0-9]{25,}`, med unntak for en 32-tegns
+-- hex-sporings-id (en UUID har aldri en slik kjoering). Et hoeyentropi-token (64 hex, base64url, passfrase) kommer dermed aldri inn i en append-only tabell som en ugjennomsiktig referanse; kontrakten har samme regel.
 -- `recorded_at` stemples av databasen (kan ikke bakdateres av en skriver), og en hendelse mer enn 10 minutter frem i tid avvises.
 -- Plattform-scope (`scope = 'platform'`: hemmelighetsanomali, sjekkpunktfeil): lagres i eierens SYSTEMTENANT (tenant_id = systemtenanten; scope-kolonnen skiller dem fra organisasjonens egne hendelser). Det finnes bevisst INGEN global tabell
 -- runtime kan skrive og INGEN SECURITY DEFINER-funksjon: en ekte plattformplan-tabell med egen rolle er MC9 (DEFERRED). RLS-isolasjonen er den samme som for enhver ORG_OWNED-tabell.
 -- RADTAK/OPPBEVARING: ingen automatisk sletting i MC13a (append-only evidens; oppbevaringsfrist og hash-kjede/signerte sjekkpunkter er MC13b og en eierbeslutning, jf. HF3 s12.4: tenantsletting skal ikke fjerne sikkerhetsbevis).
--- Veksten er avgrenset av recorderens flomvern (tak per tenant og handling per time, resten telles i ett flom-varsel), ikke av en databasegrense. FK mot `tenants` uten CASCADE: en hard tenant-sletting krever en bevisst admin-handling.
+-- Veksten er avgrenset av recorderens flomvern (tak per tenant, scope og handling per time, resten telles i ett flom-varsel), ikke av en databasegrense. FK mot `tenants` uten CASCADE: en hard tenant-sletting krever en bevisst admin-handling.
 --
--- security_alerts: avledet av regelmotoren. Tilstandsmaskin open -> acknowledged -> resolved HAANDHEVET I DATABASEN (trigger): lineaer, ingen vei tilbake, `acknowledged` og `resolved` krever aktoer + aarsakskode, `resolved` er uforanderlig,
--- alvor/antall/vindusslutt/intensjoner kan bare gaa OPP, identitet (regel, noekkel, foerste hendelse, vindusstart) er uforanderlig, og ingen DELETE finnes. Dedupe: partiell unik indeks (tenant, noekkel) for ikke-loeste varsler, saa samme
--- situasjon aldri gir flere varsler (to samtidige hendelser som krysser terskelen gir noeyaktig ETT varsel). Varslings-bokholdet (`notified_at`, `notify_attempts`) er et transaksjonelt utboks-spor: et varsel som krever melding og ikke er
--- levert plukkes opp av `SecurityEventRecorder.dispatchPending` (ingen tapt melding ved krasj eller kanalfeil).
+-- security_alerts: avledet av regelmotoren. Tilstandsmaskin open -> acknowledged -> resolved HAANDHEVET I DATABASEN (trigger): lineaer, ingen vei tilbake, `acknowledged` og `resolved` krever aktoer + aarsakskode og aktoeren er ALLTID en
+-- PERSON (aldri `system` eller `service`: en tjeneste kan aldri anerkjenne eller loese et varsel), `resolved` er uforanderlig, alvor/antall/vindusslutt/intensjoner kan bare gaa OPP, identitet (regel, noekkel, foerste hendelse, vindusstart)
+-- er uforanderlig, og ingen DELETE finnes. Dedupe: partiell unik indeks (tenant, noekkel) for ikke-loeste varsler, saa samme situasjon aldri gir flere varsler (to samtidige hendelser som krysser terskelen gir noeyaktig ETT varsel).
+-- LEVERINGSMODELLEN (utboks-spor, fiks-runde 1): `notify_lease_until` er en kortvarig LEASE (den som faar den, sender; saa hoeyst en sending per varsel per lease), `notify_next_attempt_at` er pausen etter et mislykket forsoek,
+-- `notify_attempts` teller FULLFOERTE forsoek (levert eller mislykket), `notify_deferred_count` teller utsettelser (timebudsjettet: IKKE et forsoek), og `notify_abandoned_at` er den SYNLIGE oppgivelsen av et lavalvor-varsel.
+-- Databasen haandhever at hoey alvor (`high`, `critical`) aldri kan merkes oppgitt, og at lease, pause og siste forsoek holdes innenfor rimelige grenser (en kompromittert runtime-rolle kan ikke parkere et varsel i det uendelige).
+-- Et varsel som krever melding og ikke er levert plukkes opp av `SecurityEventRecorder.dispatchPending` (ingen tapt melding ved krasj eller kanalfeil).
 -- Aktoer-/enhetsreferanser (`actor_ref`, `device_ref`) er interne, ugjennomsiktige id-er (ikke navn), men er pseudonyme personopplysninger i klartekst, som `policy_decisions.person_id`: se docs/security/PROCESSING_INVENTORY.md og
 -- erasure-baselinen (APPEND_ONLY_EVIDENCE: gjeldsregister, ikke en loesning).
 -- Klassifisering og lint: docs/runbooks/WPMC8A_SCHEMA_CLASSIFICATION.md. Runbook: docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md.
@@ -30,7 +36,8 @@ CREATE TABLE security_events (
   action          text NOT NULL
     CONSTRAINT security_events_action_ck CHECK (action IN (
       'class_d.deny', 'class_d.replay', 'recovery.request', 'passkey.enroll', 'break_glass.start', 'break_glass.end', 'device.enroll', 'device.revoke', 'org.switch', 'tenant.escape_attempt',
-      'secret.resolution_anomaly', 'finance.threshold', 'finance.new_payee', 'finance.cross_company', 'auth.login_failed', 'auth.step_up_failed', 'audit.checkpoint_failure', 'rate_limit.repeated_deny', 'plane.flood')),
+      'secret.resolution_anomaly', 'finance.threshold', 'finance.new_payee', 'finance.cross_company', 'auth.login_failed', 'auth.step_up_failed', 'audit.checkpoint_failure', 'rate_limit.repeated_deny', 'plane.flood',
+      'plane.ack_undelivered')),
   risk            text NOT NULL
     CONSTRAINT security_events_risk_ck CHECK (risk IN ('low', 'medium', 'high', 'critical')),
   reason          text NOT NULL
@@ -45,29 +52,32 @@ CREATE TABLE security_events (
   actor_kind      text NOT NULL
     CONSTRAINT security_events_actor_kind_ck CHECK (actor_kind IN ('person', 'system', 'service')),
   actor_ref       text NOT NULL
-    CONSTRAINT security_events_actor_ref_ck CHECK (actor_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$'),
+    CONSTRAINT security_events_actor_ref_ck CHECK (actor_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$' AND (actor_ref !~ '[A-Za-z0-9]{25,}' OR actor_ref ~ '^[0-9a-f]{32}$')),
   device_ref      text
-    CONSTRAINT security_events_device_ref_ck CHECK (device_ref IS NULL OR device_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$'),
+    CONSTRAINT security_events_device_ref_ck CHECK (device_ref IS NULL OR (device_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$' AND (device_ref !~ '[A-Za-z0-9]{25,}' OR device_ref ~ '^[0-9a-f]{32}$'))),
   correlation_id  text NOT NULL
-    CONSTRAINT security_events_correlation_ck CHECK (correlation_id ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'),
+    CONSTRAINT security_events_correlation_ck CHECK (correlation_id ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' AND (correlation_id !~ '[A-Za-z0-9]{25,}' OR correlation_id ~ '^[0-9a-f]{32}$')),
   occurred_at     timestamptz NOT NULL,
   recorded_at     timestamptz NOT NULL DEFAULT now(),
   schema_version  smallint NOT NULL DEFAULT 1
     CONSTRAINT security_events_schema_version_ck CHECK (schema_version = 1),
-  -- Lukkede noekler (kontrakten har de samme ti) og en lengdegrense. Verdiene valideres av kontrakten (og skannes for hemmeligheter) FOER lagring; databasen haandhever noeklene og stoerrelsen.
+  -- Lukkede noekler (kontrakten har de samme ti) og en lengdegrense. Verdiene valideres av kontrakten (og skannes for hemmeligheter) FOER lagring; databasen haandhever noeklene, stoerrelsen og kjoerelengde-regelen paa `target_ref`.
   detail          jsonb
     CONSTRAINT security_events_detail_ck CHECK (
       detail IS NULL OR (
         jsonb_typeof(detail) = 'object'
         AND (detail - ARRAY['attempts', 'window_seconds', 'limit_class', 'channel', 'target_kind', 'target_ref', 'suppressed_count', 'amount_minor', 'currency', 'device_kind']::text[]) = '{}'::jsonb
-        AND octet_length(detail::text) <= 600)),
+        AND octet_length(detail::text) <= 600
+        AND ((detail ->> 'target_ref') IS NULL OR (detail ->> 'target_ref') !~ '[A-Za-z0-9]{25,}' OR (detail ->> 'target_ref') ~ '^[0-9a-f]{32}$'))),
   PRIMARY KEY (tenant_id, event_id)
 );
--- Vindusspoerringene (recorderen): per tenant og handling siste N minutter (regelvinduet), og per tenant siste N minutter paa DATABASENS lagringstid (flomvernet teller `recorded_at`, ikke produsentens `occurred_at`,
--- saa en produsent med baklengs-daterte hendelser ikke kommer forbi taket). Korrelasjonsindeksen er for etterforskning (hendelser som hoerer til samme jobb/spor).
+-- Vindusspoerringene (recorderen): per tenant og handling siste N minutter (regelvinduet), og per tenant og scope siste N minutter paa DATABASENS lagringstid (flomvernet teller `recorded_at`, ikke produsentens `occurred_at`,
+-- saa en produsent med baklengs-daterte hendelser ikke kommer forbi taket; plattform- og org-hendelser i systemtenanten har hvert sitt tak). Regelvinduet bruker EFFEKTIV tid (stoerst av `occurred_at` og `recorded_at` minus skjevhet):
+-- derfor en indeks paa (tenant, handling, lagringstid) ved siden av den paa (tenant, handling, hendelsestid). Korrelasjonsindeksen er for etterforskning (hendelser som hoerer til samme jobb/spor).
 CREATE INDEX security_events_tenant_action_time_idx ON security_events (tenant_id, action, occurred_at DESC);
+CREATE INDEX security_events_tenant_action_recorded_idx ON security_events (tenant_id, action, recorded_at DESC);
 CREATE INDEX security_events_tenant_time_idx ON security_events (tenant_id, occurred_at DESC);
-CREATE INDEX security_events_tenant_recorded_idx ON security_events (tenant_id, recorded_at DESC);
+CREATE INDEX security_events_tenant_recorded_idx ON security_events (tenant_id, scope, recorded_at DESC);
 CREATE INDEX security_events_tenant_correlation_idx ON security_events (tenant_id, correlation_id);
 
 -- Fast `search_path` med `pg_temp` SIST i HVER funksjon (WP-SHADOW1-regelen: migrasjon 290 sin loekke kjoerer ikke paa nytt paa en eksisterende database).
@@ -97,6 +107,12 @@ CREATE TRIGGER security_events_stamp_trg
   BEFORE INSERT ON security_events
   FOR EACH ROW EXECUTE FUNCTION security_events_stamp();
 
+-- ALLE triggerne gjelder ogsaa under `session_replication_role = replica` (A-I1): en administrator kan ikke omgaa append-only ved aa sette den rollen. `ALTER TABLE ... DISABLE TRIGGER` krever fortsatt eier/superbruker (DDL), og er synlig i katalogen
+-- (`pg_trigger.tgenabled = 'A'` for alle seks; runbook gir sjekken).
+ALTER TABLE security_events ENABLE ALWAYS TRIGGER security_events_no_update_delete;
+ALTER TABLE security_events ENABLE ALWAYS TRIGGER security_events_no_truncate;
+ALTER TABLE security_events ENABLE ALWAYS TRIGGER security_events_stamp_trg;
+
 ALTER TABLE security_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE security_events FORCE ROW LEVEL SECURITY;
 CREATE POLICY security_events_tenant ON security_events
@@ -115,7 +131,7 @@ CREATE TABLE security_alerts (
   rule_id                text NOT NULL
     CONSTRAINT security_alerts_rule_id_ck CHECK (rule_id IN (
       'class_d_repeated_deny', 'recovery_or_passkey', 'break_glass', 'device_change', 'device_enrollment_burst', 'org_switch_burst', 'tenant_escape_attempt', 'secret_resolution_anomaly', 'finance_signal',
-      'auth_failures', 'audit_checkpoint_failure', 'rate_limit_repeated_deny', 'event_flood', 'unknown_event', 'channel_failure')),
+      'auth_failures', 'audit_checkpoint_failure', 'rate_limit_repeated_deny', 'event_flood', 'alert_storm', 'unknown_event', 'channel_failure')),
   dedupe_key             text NOT NULL
     CONSTRAINT security_alerts_dedupe_key_ck CHECK (char_length(dedupe_key) BETWEEN 1 AND 400),
   severity               text NOT NULL
@@ -138,22 +154,28 @@ CREATE TABLE security_alerts (
   created_at             timestamptz NOT NULL DEFAULT now(),
   updated_at             timestamptz NOT NULL DEFAULT now(),
   acknowledged_at        timestamptz,
-  acknowledged_by_kind   text CONSTRAINT security_alerts_ack_kind_ck CHECK (acknowledged_by_kind IN ('person', 'system', 'service')),
-  acknowledged_by_ref    text CONSTRAINT security_alerts_ack_ref_ck CHECK (acknowledged_by_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$'),
+  acknowledged_by_kind   text CONSTRAINT security_alerts_ack_kind_ck CHECK (acknowledged_by_kind = 'person'),
+  acknowledged_by_ref    text CONSTRAINT security_alerts_ack_ref_ck CHECK (acknowledged_by_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$' AND (acknowledged_by_ref !~ '[A-Za-z0-9]{25,}' OR acknowledged_by_ref ~ '^[0-9a-f]{32}$')),
   acknowledged_reason    text CONSTRAINT security_alerts_ack_reason_ck CHECK (acknowledged_reason IN (
     'under_investigation', 'reviewed_benign', 'reviewed_confirmed', 'mitigated', 'false_positive', 'accepted_risk', 'duplicate', 'test_event')),
   resolved_at            timestamptz,
-  resolved_by_kind       text CONSTRAINT security_alerts_res_kind_ck CHECK (resolved_by_kind IN ('person', 'system', 'service')),
-  resolved_by_ref        text CONSTRAINT security_alerts_res_ref_ck CHECK (resolved_by_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$'),
+  resolved_by_kind       text CONSTRAINT security_alerts_res_kind_ck CHECK (resolved_by_kind = 'person'),
+  resolved_by_ref        text CONSTRAINT security_alerts_res_ref_ck CHECK (resolved_by_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$' AND (resolved_by_ref !~ '[A-Za-z0-9]{25,}' OR resolved_by_ref ~ '^[0-9a-f]{32}$')),
   resolved_reason        text CONSTRAINT security_alerts_res_reason_ck CHECK (resolved_reason IN (
     'under_investigation', 'reviewed_benign', 'reviewed_confirmed', 'mitigated', 'false_positive', 'accepted_risk', 'duplicate', 'test_event')),
-  -- Varslingsbokhold (utboks-spor): kun kode og tall, aldri innhold, mottaker eller leverandoertekst.
+  -- Varslingsbokhold (utboks-spor): kun kode, tall og tidspunkt, aldri innhold, mottaker eller leverandoertekst.
   notified_at            timestamptz,
   notify_attempts        integer NOT NULL DEFAULT 0
     CONSTRAINT security_alerts_notify_attempts_ck CHECK (notify_attempts >= 0),
   notify_last_attempt_at timestamptz,
   notify_last_error      text
     CONSTRAINT security_alerts_notify_error_ck CHECK (notify_last_error IS NULL OR notify_last_error ~ '^[a-z][a-z0-9_]{1,60}$'),
+  -- Leveringsmodellen: lease (en sending har varselet for seg), pause etter et mislykket forsoek, utsettelser (timebudsjettet, ikke et forsoek) og synlig oppgivelse (kun lavalvor).
+  notify_lease_until     timestamptz,
+  notify_next_attempt_at timestamptz,
+  notify_deferred_count  integer NOT NULL DEFAULT 0
+    CONSTRAINT security_alerts_notify_deferred_ck CHECK (notify_deferred_count >= 0),
+  notify_abandoned_at    timestamptz,
   PRIMARY KEY (tenant_id, alert_id),
   CONSTRAINT security_alerts_window_ck CHECK (window_end >= window_start),
   -- Tilstand og stempler hoerer sammen (alt-eller-ingenting): open har ingen, acknowledged har ack-stempelet, resolved har begge. Aktoer OG aarsakskode kreves i hvert stempel.
@@ -171,8 +193,8 @@ CREATE TABLE security_alerts (
 -- DEDUPE: ett ikke-loest varsel per (tenant, noekkel). Et LOEST varsel hindrer ikke et nytt (ny hendelse etter loesning er nytt bevis).
 CREATE UNIQUE INDEX security_alerts_dedupe_uq ON security_alerts (tenant_id, dedupe_key) WHERE state <> 'resolved';
 CREATE INDEX security_alerts_tenant_state_idx ON security_alerts (tenant_id, state, created_at DESC);
--- Utboksen: varsler som krever melding, ikke er levert og ikke er loest.
-CREATE INDEX security_alerts_pending_idx ON security_alerts (tenant_id, notify_last_attempt_at NULLS FIRST) WHERE notify_required AND notified_at IS NULL AND state <> 'resolved';
+-- Utboksen: varsler som krever melding, ikke er levert og ikke er loest (liten delmengde; sveipet sorterer paa alvorsrang og alder).
+CREATE INDEX security_alerts_pending_idx ON security_alerts (tenant_id, created_at) WHERE notify_required AND notified_at IS NULL AND state <> 'resolved';
 
 -- Vakten: alle regler for hva som kan endres staar HER (ikke i appkoden), saa en kompromittert runtime-rolle med rett SQL ikke kan skjule, senke eller omskrive et varsel.
 CREATE FUNCTION security_alerts_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
@@ -185,7 +207,8 @@ BEGIN
     IF NEW.state <> 'open' THEN
       RAISE EXCEPTION 'security_alerts_invalid_insert: et nytt varsel er alltid open' USING ERRCODE = 'check_violation';
     END IF;
-    IF NEW.notified_at IS NOT NULL OR NEW.notify_attempts <> 0 OR NEW.notify_last_attempt_at IS NOT NULL OR NEW.notify_last_error IS NOT NULL THEN
+    IF NEW.notified_at IS NOT NULL OR NEW.notify_attempts <> 0 OR NEW.notify_last_attempt_at IS NOT NULL OR NEW.notify_last_error IS NOT NULL
+       OR NEW.notify_lease_until IS NOT NULL OR NEW.notify_next_attempt_at IS NOT NULL OR NEW.notify_deferred_count <> 0 OR NEW.notify_abandoned_at IS NOT NULL THEN
       RAISE EXCEPTION 'security_alerts_invalid_insert: varslingsbokholdet starter tomt' USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
@@ -228,12 +251,34 @@ BEGIN
   IF NOT (NEW.minimum_response @> OLD.minimum_response) THEN
     RAISE EXCEPTION 'security_alerts_downgrade: intensjoner kan ikke fjernes' USING ERRCODE = 'check_violation';
   END IF;
-  -- Varslingsbokholdet: levert-tidspunktet settes ett gang; forsoeksteller og siste forsoek kan bare gaa fremover.
+  -- Varslingsbokholdet: levert-tidspunktet settes ett gang; forsoeksteller, utsettelsesteller og siste forsoek kan bare gaa fremover.
   IF OLD.notified_at IS NOT NULL AND NEW.notified_at IS DISTINCT FROM OLD.notified_at THEN
     RAISE EXCEPTION 'security_alerts_notify_immutable: levert-tidspunktet kan ikke endres' USING ERRCODE = 'check_violation';
   END IF;
-  IF NEW.notify_attempts < OLD.notify_attempts THEN
+  IF NEW.notify_attempts < OLD.notify_attempts OR NEW.notify_deferred_count < OLD.notify_deferred_count THEN
     RAISE EXCEPTION 'security_alerts_downgrade: forsoeksteller kan ikke senkes' USING ERRCODE = 'check_violation';
+  END IF;
+  -- Oppgivelsen er SYNLIG og aapen for lavalvor alene: den settes ett gang, er uforanderlig, og kan aldri settes paa et hoeyt/kritisk varsel eller et varsel som allerede er levert.
+  IF OLD.notify_abandoned_at IS NOT NULL AND NEW.notify_abandoned_at IS DISTINCT FROM OLD.notify_abandoned_at THEN
+    RAISE EXCEPTION 'security_alerts_notify_immutable: oppgivelsen kan ikke endres' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.notify_abandoned_at IS NULL AND NEW.notify_abandoned_at IS NOT NULL THEN
+    IF NEW.severity IN ('high', 'critical') THEN
+      RAISE EXCEPTION 'security_alerts_never_abandon_high: et hoeyt eller kritisk varsel kan aldri oppgis' USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.notified_at IS NOT NULL THEN
+      RAISE EXCEPTION 'security_alerts_notify_immutable: et levert varsel kan ikke oppgis' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  -- Grenser (en kompromittert runtime-rolle kan ikke parkere et varsel utenfor rimelig tid): lease inntil en time, pause inntil to timer, siste forsoek ikke i fremtiden.
+  IF NEW.notify_lease_until IS NOT NULL AND NEW.notify_lease_until > pg_catalog.now() + interval '1 hour' THEN
+    RAISE EXCEPTION 'security_alerts_notify_bounds: leasen kan ikke vaere lengre enn en time' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.notify_next_attempt_at IS NOT NULL AND NEW.notify_next_attempt_at > pg_catalog.now() + interval '2 hours' THEN
+    RAISE EXCEPTION 'security_alerts_notify_bounds: pausen kan ikke vaere lengre enn to timer' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.notify_last_attempt_at IS NOT NULL AND NEW.notify_last_attempt_at > pg_catalog.now() + interval '1 minute' THEN
+    RAISE EXCEPTION 'security_alerts_notify_bounds: siste forsoek kan ikke vaere i fremtiden' USING ERRCODE = 'check_violation';
   END IF;
   NEW.updated_at := pg_catalog.now();
   RETURN NEW;
@@ -254,6 +299,11 @@ CREATE TRIGGER security_alerts_no_delete
 CREATE TRIGGER security_alerts_no_truncate
   BEFORE TRUNCATE ON security_alerts
   FOR EACH STATEMENT EXECUTE FUNCTION security_alerts_forbid_delete();
+
+-- Som for security_events: ogsaa under `session_replication_role = replica`.
+ALTER TABLE security_alerts ENABLE ALWAYS TRIGGER security_alerts_guard_trg;
+ALTER TABLE security_alerts ENABLE ALWAYS TRIGGER security_alerts_no_delete;
+ALTER TABLE security_alerts ENABLE ALWAYS TRIGGER security_alerts_no_truncate;
 
 ALTER TABLE security_alerts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE security_alerts FORCE ROW LEVEL SECURITY;

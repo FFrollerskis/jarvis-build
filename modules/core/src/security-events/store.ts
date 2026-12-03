@@ -1,17 +1,19 @@
 import type pg from "pg";
-import { SECURITY_EVENT_ACTIONS, type SecurityEvent, type SecurityEventAction } from "@jarvis/contracts";
+import { SECURITY_EVENT_ACTIONS, SECURITY_EVENT_RESERVED_ACTIONS, type SecurityEvent, type SecurityEventAction } from "@jarvis/contracts";
 import { scanForSecrets } from "../services/secret-scan.ts";
 import { scanStructuredForSecrets } from "../services/secret-scan-structured.ts";
 
 /**
  * WP-MC13a K4/K5: LAGERET for sikkerhetshendelser (`security_events`, migrasjon 164). Kun innsetting og begrensede lesinger: det finnes INGEN vei i denne koden (eller i databasen, for runtime-rollen) til å slette eller omskrive en hendelse.
  * Alle funksjoner tar en klient som allerede står i en TENANT-transaksjon (`withTenantTransaction`): RLS avgjør hvilke rader som er synlige, og tenant-id-en i spørringene er bare en ekstra binding.
+ * `insertSecurityEvent` er en RÅ skriving og eksporteres IKKE fra pakkens barrel: kun `recorder.ts` kaller den (kallsted-vakten i `wpmc13a-structure-guard`).
  *
  * HEMMELIGHETSVERN (K7e): hendelsen kjøres gjennom den ENE strukturerte hemmelighetsskanneren (`scanStructuredForSecrets`) rett før innsetting. Alle felt er lukkede kodelister eller smale referanser, men en referanse kan i teorien være et token
- * i utrygg form: et treff AVVISER hendelsen (`secret_detected`; den lagres aldri, heller ikke redigert, og verdien gjengis aldri i feilen).
+ * i utrygg form: et treff AVVISER hendelsen (`secret_detected`; den lagres aldri, heller ikke redigert, og verdien gjengis aldri i feilen). Referansene har i tillegg en kjørelengde-regel i kontrakten og i databasen (A-L4).
  */
 
-export type SecurityEventRejectCode = "invalid_event" | "reserved_action" | "secret_detected" | "occurred_at_out_of_range" | "platform_scope_unavailable";
+export type SecurityEventRejectCode =
+  | "invalid_event" | "reserved_action" | "secret_detected" | "occurred_at_out_of_range" | "platform_scope_unavailable" | "tenant_mismatch" | "tenant_binding_missing" | "event_id_conflict" | "delivery_option_invalid";
 
 /** En hendelse recorderen nekter å lagre. Koden er alt: aldri selve verdien, aldri valideringsdetaljer (en zod-melding kan sitere den ugyldige verdien). */
 export class SecurityEventRejectedError extends Error {
@@ -53,7 +55,7 @@ export function assertNoSecretsInComposedKey(key: string): void {
   for (const segment of key.split(":")) if (scanForSecrets(segment).findings.length > 0) throw new SecurityEventRejectedError("secret_detected");
 }
 
-/** Setter inn en hendelse. Idempotent på (tenant, event_id): `false` når raden allerede fantes (samme hendelse en gang til er ikke en feil og ikke en ny rad). */
+/** Setter inn en hendelse. Idempotent på (tenant, event_id): `false` når raden allerede fantes (samme hendelse en gang til er ikke en feil og ikke en ny rad). RÅ skriving: kun recorderen kaller den. */
 export async function insertSecurityEvent(client: pg.PoolClient, tenantId: string, event: SecurityEvent): Promise<boolean> {
   assertNoSecrets(event);
   const result = await client.query(
@@ -69,23 +71,6 @@ export async function insertSecurityEvent(client: pg.PoolClient, tenantId: strin
   return result.rowCount === 1;
 }
 
-export async function securityEventExists(client: pg.PoolClient, tenantId: string, eventId: string): Promise<boolean> {
-  const result = await client.query("SELECT 1 FROM security_events WHERE tenant_id = $1 AND event_id = $2", [tenantId, eventId]);
-  return (result.rowCount ?? 0) > 0;
-}
-
-/**
- * De siste lagrede hendelsenes handlinger i flomvinduet (DATABASENS lagringstid), nyeste først, aldri flere enn `limit` (indeksert: `security_events_tenant_recorded_idx`). Brukes av flomvernet; ingen innhold leses.
- * Planets egen flom-hendelse (`plane.flood`, én per tenant og vindu) teller IKKE mot taket: den er markøren for at taket slo inn, ikke last fra en produsent (ellers ville markøren spist en plass i reserven for kritiske hendelser).
- */
-export async function loadRecentSecurityEventActions(client: pg.PoolClient, tenantId: string, windowMs: number, limit: number): Promise<string[]> {
-  const result = await client.query<{ action: string }>(
-    `SELECT action FROM security_events WHERE tenant_id = $1 AND action <> 'plane.flood' AND recorded_at > now() - make_interval(secs => $2::double precision) ORDER BY recorded_at DESC LIMIT $3`,
-    [tenantId, windowMs / 1000, limit]
-  );
-  return result.rows.map((r) => r.action);
-}
-
 interface EventRow {
   event_id: string;
   scope: string;
@@ -98,10 +83,11 @@ interface EventRow {
   device_ref: string | null;
   correlation_id: string;
   occurred_at: Date;
+  recorded_at: Date;
   detail: Record<string, unknown> | null;
   schema_version: number;
 }
-const EVENT_COLUMNS = "event_id, scope, action, risk, reason, source, actor_kind, actor_ref, device_ref, correlation_id, occurred_at, detail, schema_version";
+const EVENT_COLUMNS = "event_id, scope, action, risk, reason, source, actor_kind, actor_ref, device_ref, correlation_id, occurred_at, recorded_at, detail, schema_version";
 
 /** Raden som et objekt i kontraktens form (IKKE validert her: motoren validerer hvert element, og en rad den ikke kjenner blir et fail-closed varsel). */
 function rowToRawEvent(tenantId: string, row: EventRow): Record<string, unknown> {
@@ -121,26 +107,72 @@ function rowToRawEvent(tenantId: string, row: EventRow): Record<string, unknown>
   };
 }
 
-/**
- * Det BEGRENSEDE regelvinduet: hendelser av de oppgitte handlingene i (sinceMs, untilMs], nyeste først, med et hardt tak (`limit`). Indeksert på (tenant, handling, tid). Elementene er rå objekter for motoren.
- */
-export async function loadSecurityEventWindow(client: pg.PoolClient, tenantId: string, actions: readonly SecurityEventAction[], sinceMs: number, untilMs: number, limit: number): Promise<Record<string, unknown>[]> {
-  const result = await client.query<EventRow>(
-    `SELECT ${EVENT_COLUMNS} FROM security_events
-      WHERE tenant_id = $1 AND action = ANY($2::text[]) AND occurred_at > $3::timestamptz AND occurred_at <= $4::timestamptz
-      ORDER BY occurred_at DESC, event_id LIMIT $5`,
-    [tenantId, [...actions], new Date(sinceMs).toISOString(), new Date(untilMs).toISOString(), limit]
-  );
-  return result.rows.map((row) => rowToRawEvent(tenantId, row));
+/** En lagret hendelse (rå form) med DATABASENS lagringstidspunkt: regelmotoren regner på effektiv tid (`max(occurred_at, recorded_at - skjevhet)`), ikke bare på produsentens tidsstempel. */
+export interface StoredSecurityEvent {
+  event: Record<string, unknown>;
+  recorded_ms: number;
+}
+const toStoredEvent = (tenantId: string, row: EventRow): StoredSecurityEvent => ({ event: rowToRawEvent(tenantId, row), recorded_ms: row.recorded_at.getTime() });
+
+/** Den LAGREDE raden for en hendelses-id (duplikatstien sammenligner innholdet mot den, ikke mot nyttelasten), eller null. */
+export async function loadSecurityEventById(client: pg.PoolClient, tenantId: string, eventId: string): Promise<StoredSecurityEvent | null> {
+  const result = await client.query<EventRow>(`SELECT ${EVENT_COLUMNS} FROM security_events WHERE tenant_id = $1 AND event_id = $2`, [tenantId, eventId]);
+  const row = result.rows[0];
+  return row === undefined ? null : toStoredEvent(tenantId, row);
+}
+
+const canonicalDetail = (detail: unknown): string => {
+  if (detail === undefined || detail === null || typeof detail !== "object") return "null";
+  return JSON.stringify(Object.entries(detail as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+};
+function canonicalEventContent(e: Record<string, unknown>): string {
+  const scope = (e["scope"] ?? {}) as { kind?: unknown; tenant_id?: unknown };
+  const actor = (e["actor"] ?? {}) as { kind?: unknown; ref?: unknown };
+  return JSON.stringify([
+    e["schema_version"], e["event_id"], scope.kind, scope.kind === "org" ? scope.tenant_id : null, actor.kind, actor.ref, e["device_ref"] ?? null, e["action"], e["risk"], e["reason"], e["source"],
+    typeof e["occurred_at"] === "string" ? Date.parse(e["occurred_at"]) : null, e["correlation_id"], canonicalDetail(e["detail"])
+  ]);
+}
+
+/** Er den innkommende hendelsen NØYAKTIG den lagrede (alle felt, tidspunkt som øyeblikk, detalj uavhengig av nøkkelrekkefølge)? En gjenbrukt `event_id` med annet innhold er et konflikt, aldri en stille «duplikat». */
+export function sameSecurityEventContent(stored: Record<string, unknown>, incoming: SecurityEvent): boolean {
+  return canonicalEventContent(stored) === canonicalEventContent(incoming as unknown as Record<string, unknown>);
 }
 
 /**
- * FAIL-CLOSED: rader i vinduet med en handling denne koden ikke kjenner (en nyere skriver, eller en lempet CHECK). De leveres til motoren som rå objekter, som gjør dem til et høy-alvor varsel (`unknown_event`); de ignoreres aldri.
+ * Handlingene i flomvinduet (DATABASENS lagringstid) for ÉN scope (organisasjonens egne hendelser og plattformhendelser i systemtenanten har hvert sitt tak), nyeste først, aldri flere enn `limit` (indeksert: `security_events_tenant_recorded_idx`).
+ * Planets egne hendelser (`plane.flood`, `plane.ack_undelivered`) teller IKKE mot taket: de er markører, ikke last fra en produsent (ellers ville en markør spist en plass i reserven for kritiske hendelser).
+ */
+export async function loadRecentSecurityEventActions(client: pg.PoolClient, tenantId: string, scope: "org" | "platform", windowMs: number, limit: number): Promise<string[]> {
+  const result = await client.query<{ action: string }>(
+    `SELECT action FROM security_events WHERE tenant_id = $1 AND scope = $2 AND action <> ALL($3::text[]) AND recorded_at > now() - make_interval(secs => $4::double precision) ORDER BY recorded_at DESC LIMIT $5`,
+    [tenantId, scope, [...SECURITY_EVENT_RESERVED_ACTIONS], windowMs / 1000, limit]
+  );
+  return result.rows.map((r) => r.action);
+}
+
+/**
+ * Det BEGRENSEDE regelvinduet: hendelser av de oppgitte handlingene med EFFEKTIV tid i (sinceMs, untilMs], nyeste først, med et hardt tak (`limit`). Effektiv tid er `max(occurred_at, recorded_at - skewMs)`: en produsent som daterer en hendelse
+ * bakover forbi vinduet unngår ikke terskelregelen (A-L5, B LOW 4); `occurred_at` er likevel det som lagres og vises. Indeksert på (tenant, handling, tid) og (tenant, handling, lagringstid) (en bitmap-OR).
+ */
+export async function loadSecurityEventWindow(client: pg.PoolClient, tenantId: string, actions: readonly SecurityEventAction[], sinceMs: number, untilMs: number, limit: number, skewMs: number): Promise<StoredSecurityEvent[]> {
+  const result = await client.query<EventRow>(
+    `SELECT ${EVENT_COLUMNS} FROM security_events
+      WHERE tenant_id = $1 AND action = ANY($2::text[]) AND occurred_at <= $4::timestamptz
+        AND (occurred_at > $3::timestamptz OR recorded_at > $3::timestamptz + make_interval(secs => $6::double precision))
+      ORDER BY GREATEST(occurred_at, recorded_at - make_interval(secs => $6::double precision)) DESC, event_id LIMIT $5`,
+    [tenantId, [...actions], new Date(sinceMs).toISOString(), new Date(untilMs).toISOString(), limit, skewMs / 1000]
+  );
+  return result.rows.map((row) => toStoredEvent(tenantId, row));
+}
+
+/**
+ * FAIL-CLOSED: rader lagret den siste timen (lagringstid) med en handling denne koden ikke kjenner (en nyere skriver, eller en lempet CHECK). De leveres til motoren som rå objekter, som gjør dem til et høy-alvor varsel (`unknown_event`); de ignoreres aldri.
  * Høyst `limit` rader (flere av samme slag sier ikke mer).
  */
 export async function loadUnknownActionEvents(client: pg.PoolClient, tenantId: string, sinceMs: number, limit: number): Promise<Record<string, unknown>[]> {
   const result = await client.query<EventRow>(
-    `SELECT ${EVENT_COLUMNS} FROM security_events WHERE tenant_id = $1 AND NOT (action = ANY($2::text[])) AND occurred_at > $3::timestamptz ORDER BY occurred_at DESC LIMIT $4`,
+    `SELECT ${EVENT_COLUMNS} FROM security_events WHERE tenant_id = $1 AND NOT (action = ANY($2::text[])) AND recorded_at > $3::timestamptz ORDER BY recorded_at DESC LIMIT $4`,
     [tenantId, [...SECURITY_EVENT_ACTIONS], new Date(sinceMs).toISOString(), limit]
   );
   return result.rows.map((row) => rowToRawEvent(tenantId, row));

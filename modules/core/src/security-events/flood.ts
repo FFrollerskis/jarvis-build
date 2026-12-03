@@ -4,10 +4,12 @@ import type { SecurityRisk } from "@jarvis/contracts";
 /**
  * WP-MC13a K5: FLOMVERN for recorderen. Et løpsk eller fiendtlig produsent skal ikke kunne fylle databasen, og samtidig skal ingen hendelse forsvinne uten spor.
  *
- * Reglene (rene funksjoner, ingen I/O): innen vinduet (standard 1 time, regnet på DATABASENS lagringstid `recorded_at`, ikke produsentens `occurred_at`, så baklengs-daterte hendelser ikke kommer forbi taket) har hver tenant
+ * Reglene (rene funksjoner, ingen I/O): innen vinduet (standard 1 time, regnet på DATABASENS lagringstid `recorded_at`, ikke produsentens `occurred_at`, så baklengs-daterte hendelser ikke kommer forbi taket) har hver tenant OG scope
+ * (organisasjonens egne hendelser og plattformhendelser i systemtenanten teller hver for seg)
  *  - et tak per handling (`per_action_cap`, standard 200) og et tak for alt (`tenant_cap`, standard 1000);
- *  - en RESERVE for hendelser med risiko `critical` (`critical_reserve`, standard 200): en kritisk hendelse slippes inn også når handlings-/tenanttaket er nådd, helt til det harde taket (`tenant_cap + critical_reserve`). En fiendtlig
- *    flom av lavrisikohendelser kan dermed ikke dytte en gjenopprettingsforespørsel eller et break-glass ut av lageret.
+ *  - en RESERVE for hendelser med effektiv risiko `critical` (`critical_reserve`, standard 200): en kritisk hendelse slippes inn også når handlings-/tenanttaket er nådd, helt til det harde taket (`tenant_cap + critical_reserve`). En fiendtlig
+ *    flom av lavrisikohendelser kan dermed ikke dytte en gjenopprettingsforespørsel eller et break-glass ut av lageret. EFFEKTIV risiko er hendelsens egen risiko løftet til alvorsgulvet til enkeltreglene den mates inn i, og et gulv på `high`
+ *    eller høyere løfter til `critical` (A-F3: hemmelighetsanomali, ny mottaker og tenant-escape er høy-alvor og får reserven, ikke bare gjenopprettings-/break-glass-hendelser).
  * Overskridelse lagrer IKKE selve hendelsen; i stedet lagres ÉN aggregert `plane.flood`-hendelse (deterministisk id per tenant og vindu, så den er idempotent) og det tilhørende varselet teller hver undertrykte hendelse. Ingenting er et stille tap:
  * antallet står på varselet, og eieren varsles.
  */
@@ -73,10 +75,10 @@ export function decideSecurityFlood(config: SecurityFloodConfig, recent: readonl
 }
 
 /**
- * Deterministisk id for flom-hendelsen: samme (lagringstenant, vindu) gir alltid samme id, så flere samtidige eller senere undertrykte hendelser i samme vindu gir ÉN lagret flom-hendelse (`ON CONFLICT DO NOTHING`).
- * Formen er en UUID (sha256 av en fast streng), uten forbindelse til hendelsens egne data.
+ * Deterministisk id for flom-hendelsen: samme (lagringstenant, scope, vindu) gir alltid samme id, så flere samtidige eller senere undertrykte hendelser i samme vindu gir ÉN lagret flom-hendelse (`ON CONFLICT DO NOTHING`) per scope.
+ * Organisasjonens egne hendelser og plattformhendelser i systemtenanten har hver sin teller og hver sin markør. Formen er en UUID (sha256 av en fast streng), uten forbindelse til hendelsens egne data.
  */
-export function securityFloodMarkerId(storageTenantId: string, windowIndex: number): string {
-  const hex = createHash("sha256").update(`jarvis.security-event-plane.flood|${storageTenantId}|${windowIndex}`, "utf8").digest("hex");
+export function securityFloodMarkerId(storageTenantId: string, windowIndex: number, scopeKind: "org" | "platform"): string {
+  const hex = createHash("sha256").update(`jarvis.security-event-plane.flood|${storageTenantId}|${scopeKind}|${windowIndex}`, "utf8").digest("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }

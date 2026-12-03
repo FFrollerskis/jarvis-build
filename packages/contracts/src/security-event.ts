@@ -73,13 +73,15 @@ export const SECURITY_EVENT_ACTIONS = [
   /** HF3 §11.3: gjentatt nekt fra en rate-limit-klasse er et signal, ikke bare en 403. Lages av `denySignal` (rate-limit-biblioteket). */
   "rate_limit.repeated_deny",
   /** Hjelpetype: lagres KUN av recorderen selv når flomvernet slår inn (aldri av en produsent). */
-  "plane.flood"
+  "plane.flood",
+  /** Hjelpetype: lagres KUN av recorderen selv når en eier anerkjenner et høyt/kritisk varsel som ennå ikke er levert (sporet: «sett» før kanalen leverte; leveringen fortsetter). */
+  "plane.ack_undelivered"
 ] as const;
 export const SecurityEventActionSchema = z.enum(SECURITY_EVENT_ACTIONS);
 export type SecurityEventAction = z.infer<typeof SecurityEventActionSchema>;
 
 /** Handlinger kun recorderen kan lage (en produsent som sender en av dem avvises: `reserved_action`). */
-export const SECURITY_EVENT_RESERVED_ACTIONS: readonly SecurityEventAction[] = ["plane.flood"];
+export const SECURITY_EVENT_RESERVED_ACTIONS: readonly SecurityEventAction[] = ["plane.flood", "plane.ack_undelivered"];
 
 export const SECURITY_RISK_LEVELS = ["low", "medium", "high", "critical"] as const;
 export const SecurityRiskSchema = z.enum(SECURITY_RISK_LEVELS);
@@ -190,7 +192,7 @@ export function intentsRequireNotification(intents: readonly MinimumResponseInte
   return intents.some((i) => NOTIFICATION_INTENTS.includes(i));
 }
 
-/** Regel-ID-er (lukket). Ni av dem er radene i HF3 §11.1 (rad 4 har en underregel for innrullingsflom, rad 5 to), pluss §11.3 og tre hjelperegler. */
+/** Regel-ID-er (lukket). Ni av dem er radene i HF3 §11.1 (rad 4 har en underregel for innrullingsflom, rad 5 to), pluss §11.3 og fire hjelperegler (flom, varselstorm, ukjent hendelse, kanalsvikt). */
 export const SECURITY_RULE_IDS = [
   "class_d_repeated_deny",
   "recovery_or_passkey",
@@ -205,6 +207,7 @@ export const SECURITY_RULE_IDS = [
   "audit_checkpoint_failure",
   "rate_limit_repeated_deny",
   "event_flood",
+  "alert_storm",
   "unknown_event",
   "channel_failure"
 ] as const;
@@ -250,7 +253,21 @@ const RefSchema = z.string().regex(SECURITY_REF_PATTERN);
 
 /** Korrelasjons-id (sporings-, oppgave- eller forespørsels-id): som referanse, men inntil 128 tegn (en 32-tegns sporings-id og en UUID passer). */
 export const SECURITY_CORRELATION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
-const CorrelationIdSchema = z.string().regex(SECURITY_CORRELATION_PATTERN);
+
+/**
+ * KJØRELENGDE-REGEL for ugjennomsiktige referanser (A-L4; presedens: MC5a `172_platform_secret_registry.sql`): en referanse kan ikke inneholde en sammenhengende rekke på 25 eller flere bokstaver/sifre, med unntak for en HEL 32-tegns hex-sporings-id
+ * (en UUID har aldri en så lang rekke). Et høyentropi-token (64 hex, base64url, en passfrase uten skilletegn) er en lang rekke og kommer dermed aldri inn som en «referanse» i en append-only tabell. Skanneren (`scanForSecrets`) fanger kjente
+ * tokenformer; denne regelen fanger resten. Databasen har samme regel som CHECK (migrasjon 164) på `actor_ref`, `device_ref`, `correlation_id`, `detail.target_ref` og `acknowledged_by_ref`/`resolved_by_ref`.
+ */
+export const SECURITY_OPAQUE_RUN_PATTERN = /[A-Za-z0-9]{25,}/;
+const TRACE_ID_32_HEX = /^[0-9a-f]{32}$/;
+export function securityRefRunLengthOk(value: string): boolean {
+  return !SECURITY_OPAQUE_RUN_PATTERN.test(value) || TRACE_ID_32_HEX.test(value);
+}
+const OPAQUE_RUN_MESSAGE = "ref_run_too_long";
+/** Person-/enhets-/måls-referanse med kjørelengde-regelen (tenant-id er en eksisterende nøkkel i `tenants`, ikke en fri referanse, og er uten regelen). */
+const OpaqueRefSchema = RefSchema.refine(securityRefRunLengthOk, OPAQUE_RUN_MESSAGE);
+const CorrelationIdSchema = z.string().regex(SECURITY_CORRELATION_PATTERN).refine(securityRefRunLengthOk, OPAQUE_RUN_MESSAGE);
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const SecurityEventIdSchema = z.string().regex(UUID_PATTERN);
@@ -271,11 +288,11 @@ export const SecurityEventScopeSchema = z.discriminatedUnion("kind", [
 ]);
 export type SecurityEventScope = z.infer<typeof SecurityEventScopeSchema>;
 
-export const SecurityActorSchema = z.object({ kind: SecurityActorKindSchema, ref: RefSchema }).strict();
+export const SecurityActorSchema = z.object({ kind: SecurityActorKindSchema, ref: OpaqueRefSchema }).strict();
 export type SecurityActor = z.infer<typeof SecurityActorSchema>;
 
 export const SECURITY_DETAIL_CHANNELS = ["web", "desktop", "mobile", "telegram", "voice", "api", "cli", "system"] as const;
-export const SECURITY_DETAIL_TARGET_KINDS = ["tenant", "org", "connection", "secret", "device", "session", "approval", "payee", "checkpoint"] as const;
+export const SECURITY_DETAIL_TARGET_KINDS = ["tenant", "org", "connection", "secret", "device", "session", "approval", "payee", "checkpoint", "alert"] as const;
 
 /**
  * Valgfri, KORT detalj med LUKKEDE nøkler og avgrensede verdier (tall, lukkede lister, trygge referanser). Ingen fritekst, ingen PII, ingen hemmeligheter. Alle verdier er `clipRedacted`-stabile (en test i @jarvis/core
@@ -288,7 +305,7 @@ export const SecurityEventDetailSchema = z
     limit_class: SecurityRateLimitClassSchema.optional(),
     channel: z.enum(SECURITY_DETAIL_CHANNELS).optional(),
     target_kind: z.enum(SECURITY_DETAIL_TARGET_KINDS).optional(),
-    target_ref: RefSchema.optional(),
+    target_ref: OpaqueRefSchema.optional(),
     suppressed_count: z.number().int().min(1).max(1_000_000_000).optional(),
     amount_minor: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
     currency: z.string().regex(/^[A-Z]{3}$/).optional(),
@@ -311,7 +328,7 @@ export const SecurityEventSchema = z
     event_id: SecurityEventIdSchema,
     scope: SecurityEventScopeSchema,
     actor: SecurityActorSchema,
-    device_ref: RefSchema.optional(),
+    device_ref: OpaqueRefSchema.optional(),
     action: SecurityEventActionSchema,
     risk: SecurityRiskSchema,
     reason: SecurityEventReasonSchema,

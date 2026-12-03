@@ -14,7 +14,7 @@ import {
   ChainedAlertChannelConfigSource, EnvAlertChannelConfigSource, ProviderIndependentAlertChannel, SecretProviderAlertChannelConfigSource, type AlertChannelConfigSource, type AlertTransport, type ChannelFailureCode,
   type IndependentChannelKind
 } from "@jarvis/core";
-import { TelegramTransport, isIndeterminateTransportError, isProvenPreSendTransportError } from "@jarvis/tool-gateway";
+import { TelegramTransport, isIndeterminateTransportError, isProvenPreSendTransportError, runWithCallSignal } from "@jarvis/tool-gateway";
 
 /** Feil fra et leverandørkall -> kort, lukket kode. Kaster aldri; leser kun feilens FORM (klasse og faste meldingsprefikser), aldri innholdet videre. */
 export function classifyAlertTransportError(err: unknown): ChannelFailureCode {
@@ -39,18 +39,29 @@ export function classifyAlertTransportError(err: unknown): ChannelFailureCode {
   return "transport_error";
 }
 
+/**
+ * Kjører leverandørkallet med avbruddssignalet som AMBIENT kallsignal (`runWithCallSignal`): `guardedFetch` plukker det opp, så et tidsavbrudd i recorderen AVBRYTER selve HTTP-forespørselen (ikke bare «slutter å vente»; ellers kunne en
+ * treg leverandør fullføre etter at recorderen har meldt «feilet», og eieren fått en dobbel melding). Uten signal kjører kallet som før.
+ */
+function withAbortSignal<T>(signal: AbortSignal | undefined, call: () => Promise<T>): Promise<T> {
+  return signal === undefined ? call() : runWithCallSignal(signal, call);
+}
+
+/** Et avbrutt kall er et UKJENT utfall (forespørselen kan ha nådd leverandøren før avbruddet): aldri en vanlig feil. */
+const failureCode = (err: unknown, signal: AbortSignal | undefined): ChannelFailureCode => (signal?.aborted === true ? "transport_outcome_unknown" : classifyAlertTransportError(err));
+
 /** SMS over `TwilioSmsAdapter`. `From` er avsendernummeret og kontoen er Twilio-konto-ID-en fra konfigurasjonen; hvert kall får sin egen adapter (ingen delt tilstand, kontoen leses fra forespørselen). */
 export function createSmsAlertTransport(): AlertTransport {
   return {
-    async send(request, credential) {
+    async send(request, credential, options) {
       if (request.sender === null || request.account === null) return { ok: false, code: "channel_config_invalid" };
       const account = request.account;
       try {
         const adapter = new TwilioSmsAdapter(() => Promise.resolve(account));
-        await adapter.send({ account_ref: request.sender, recipient: request.recipient, text: request.text, template: null, media: null, thread_ref: null }, credential);
+        await withAbortSignal(options?.signal, () => adapter.send({ account_ref: request.sender as string, recipient: request.recipient, text: request.text, template: null, media: null, thread_ref: null }, credential));
         return { ok: true };
       } catch (err) {
-        return { ok: false, code: classifyAlertTransportError(err) };
+        return { ok: false, code: failureCode(err, options?.signal) };
       }
     }
   };
@@ -59,13 +70,13 @@ export function createSmsAlertTransport(): AlertTransport {
 /** Telegram over `TelegramTransport` (`notify`). Mottakeren er chat-ID-en fra konfigurasjonen, ikke `JARVIS_TELEGRAM_CHAT_ID` (den kanalen er en annen og tilhører samtaleflaten). */
 export function createTelegramAlertTransport(): AlertTransport {
   return {
-    async send(request, credential) {
+    async send(request, credential, options) {
       try {
         const recipient = request.recipient;
-        await new TelegramTransport(() => Promise.resolve(recipient)).invoke("notify", { message: request.text }, credential);
+        await withAbortSignal(options?.signal, () => new TelegramTransport(() => Promise.resolve(recipient)).invoke("notify", { message: request.text }, credential));
         return { ok: true };
       } catch (err) {
-        return { ok: false, code: classifyAlertTransportError(err) };
+        return { ok: false, code: failureCode(err, options?.signal) };
       }
     }
   };

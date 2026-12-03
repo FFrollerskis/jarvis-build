@@ -13,7 +13,7 @@ import { createSecurityAlertChannel } from "./security-alert-channel.ts";
  *   1. Skjemavakten (fail closed): tabellene `security_events`/`security_alerts` finnes og runtime-rollen har akkurat de rettighetene recorderen trenger (migrasjon 164). Katalogspørring; ingen rad leses.
  *   2. `SecurityEventRecorder` over runtime-poolen, med den UAVHENGIGE kanalen (`IndependentChannelAlertSink`, miljø først og så hemmelighetsleverandøren) som levering. Plattform-scope-hendelser lagres i eierens systemtenant.
  *   3. Én statuslinje (kanalen er klar/ikke konfigurert/ugyldig; aldri verdier). En kanal som ikke er klar stopper IKKE oppstarten: hendelser og varsler lagres, og leveringen feiler synlig (`health_alert`, `channel_failure`) til kanalen er satt opp.
- *   4. Utboks-sveip hvert minutt (`dispatchPending`): leverer varsler som ikke kom ut og prøver på nytt med økende pause. Timeren er `unref` (holder aldri prosessen i live) og overlapper aldri seg selv.
+ *   4. Utboks-sveip hvert minutt (`dispatchPending`): leverer varsler som ikke kom ut (alvorsrang, lease, økende pause), melder utsatte (timebudsjett), oppgitte (kun lavalvor) og fastlåste (høy/kritisk: gis aldri opp, `health_alert`) varsler. Timeren er `unref` (holder aldri prosessen i live) og overlapper aldri seg selv.
  *
  * INGEN produsent er koblet i denne pakken (oppfølger-WP, docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md §HOOK POINTS): ingen hendelse skrives før en produsent kaller `recorder.record(...)`.
  */
@@ -87,7 +87,7 @@ export async function startMcSecurityEvents(args: McSecurityEventsStartupArgs): 
   const status = await channel.status();
   log({ msg: "mc_security_events_enabled", channel: status.status, ...(status.status === "configured" ? { channel_kind: status.kind } : {}), ...(status.status === "invalid" || status.status === "unavailable" ? { channel_code: status.code } : {}) });
   if (status.status !== "configured") {
-    log({ msg: "mc_security_events_channel_not_ready", effect: "hendelser og varsler lagres; leveringen feiler synlig (health_alert) og varsler blir liggende i utboksen til kanalen er satt opp", fix: "JARVIS_SECEVENTS_* og ops/nas/security-channel-selftest.sh (docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md)" });
+    log({ msg: "mc_security_events_channel_not_ready", effect: "hendelser og varsler lagres; leveringen feiler synlig (health_alert); høye og kritiske varsler gis aldri opp og sendes av utboks-sveipet (minst én gang) så snart kanalen er satt opp, mens lavalvor-varsler kan oppgis synlig etter 8 forsøk eller 24 timer", fix: "JARVIS_SECEVENTS_* og ops/nas/security-channel-selftest.sh (docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md)" });
   }
 
   let running = false;
@@ -96,7 +96,9 @@ export async function startMcSecurityEvents(args: McSecurityEventsStartupArgs): 
     running = true;
     recorder.dispatchPending().then(
       (summary) => {
-        if (summary.attempted > 0) log({ msg: "security_outbox_sweep", attempted: summary.attempted, delivered: summary.delivered, failed: summary.failed, codes: summary.codes });
+        if (summary.attempted + summary.deferred + summary.abandoned + summary.stalled + summary.failed > 0) {
+          log({ msg: "security_outbox_sweep", attempted: summary.attempted, delivered: summary.delivered, failed: summary.failed, deferred: summary.deferred, abandoned: summary.abandoned, stalled: summary.stalled, codes: summary.codes, intents: summary.intents });
+        }
       },
       (err: unknown) => log({ msg: "security_outbox_sweep_failed", code: asSecurityStoreError(err).sqlstate ?? "unknown" })
     ).finally(() => {

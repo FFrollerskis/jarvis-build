@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import {
   SECURITY_CORRELATION_PATTERN, SECURITY_RISK_LEVELS, SECURITY_RULE_IDS, SecurityInstantSchema,
   type SecurityRisk, type SecurityRuleId
 } from "@jarvis/contracts";
-import type { AlertDeliveryResult, AlertSink, SecurityAlertNotification } from "./alert-sink.ts";
+import type { AlertDeliveryOptions, AlertDeliveryResult, AlertSink, SecurityAlertNotification } from "./alert-sink.ts";
 
 /**
  * WP-MC13a K6 (DV7, HF3 §11.2): UAVHENGIG VARSLINGSKANAL. Eierens varsel må ha minst én kanal som IKKE avhenger av en org-tilkobling som kan være kompromittert eller tilbakekalt. Her er kanalen en PORT (`IndependentAlertChannel`) med en
@@ -96,8 +97,12 @@ export interface AlertChannelConfigSource {
 const E164 = /^\+[1-9][0-9]{6,14}$/;
 const TELEGRAM_CHAT_ID = /^-?[0-9]{5,20}$/;
 const ACCOUNT_ID = /^[A-Za-z0-9]{10,64}$/;
-/** Synlig ASCII uten mellomrom (en nøkkel er aldri blank, aldri multilinje). */
-const CREDENTIAL = /^[!-~]{8,256}$/;
+/**
+ * Nøkkelens FORM per kanal (stram: den limes inn i en URL-sti (Telegram) eller en Basic-header (Twilio), så tegn utenfor formen avvises i stedet for å sendes): Telegram er `<bot-id>:<hemmelighet>` med tall før kolonet og URL-trygge tegn etter,
+ * Twilio er en alfanumerisk token (autentiseringsnøkkel eller API-nøkkelens hemmelighet). Aldri blank, aldri multilinje, aldri mellomrom.
+ */
+const TELEGRAM_CREDENTIAL = /^[0-9]{5,15}:[A-Za-z0-9_-]{20,100}$/;
+const TWILIO_CREDENTIAL = /^[A-Za-z0-9]{20,64}$/;
 
 /** Rå verdier -> validert konfigurasjon. Ingen verdi gjengis i resultatet ved feil (kun en kode). */
 export function parseChannelConfig(get: (name: keyof typeof SECURITY_ALERT_CHANNEL_ENV) => string | undefined | null): ChannelConfigResult {
@@ -115,7 +120,7 @@ export function parseChannelConfig(get: (name: keyof typeof SECURITY_ALERT_CHANN
   if (!(kind === "sms" ? E164 : TELEGRAM_CHAT_ID).test(recipient)) return { status: "invalid", code: "recipient_invalid" };
   const credential = text("credential");
   if (credential === undefined) return { status: "invalid", code: "credential_missing" };
-  if (!CREDENTIAL.test(credential)) return { status: "invalid", code: "credential_invalid" };
+  if (!(kind === "sms" ? TWILIO_CREDENTIAL : TELEGRAM_CREDENTIAL).test(credential)) return { status: "invalid", code: "credential_invalid" };
   let sender: RedactedValue | null = null;
   let account: RedactedValue | null = null;
   if (kind === "sms") {
@@ -194,7 +199,13 @@ export type IndependentAlertMessage =
   | { kind: "test"; occurred_at: string };
 
 const SEVERITY_LABEL: Readonly<Record<SecurityRisk, string>> = { low: "LAV", medium: "MIDDELS", high: "HOY", critical: "KRITISK" };
-const REF_MAX = 48;
+/** Antall hex-tegn av sporingsreferansen i meldingen (48 bit: nok til å finne saken igjen, for lite til å bære noe produsenten har skrevet). */
+const REF_HEX_LENGTH = 12;
+
+/** Sporingsreferansen i SMS-en: de første 12 hex-tegnene av sha256 over korrelasjons-id-en. ALDRI produsentens egen tekst: en domenelignende streng i en id når aldri eierens telefon (B LOW 3), og referansen kan slås opp av eieren ved å hashe id-en. */
+export function independentAlertRef(correlationId: string): string {
+  return createHash("sha256").update(correlationId, "utf8").digest("hex").slice(0, REF_HEX_LENGTH);
+}
 
 /** Kaster `message_invalid` (en kode) hvis meldingen ikke er i lukket form. Meldingen består kun av lukkede verdier (alvor, regel-ID), et kanonisk tidspunkt og en regex-låst korrelasjons-id. */
 export class IndependentAlertMessageError extends Error {
@@ -206,8 +217,8 @@ export class IndependentAlertMessageError extends Error {
 }
 
 /**
- * Den FASTE malen (ren ASCII fra GSM-7-grunntabellen: én SMS-del, ingen tegn som tar to plasser; én linje; ingen detaljer som kan lekke): `JARVIS SIKKERHETSVARSEL; alvor: KRITISK; type: recovery_or_passkey; tid: 2026-12-03T06:00:00Z; ref: <korrelasjons-id>`.
- * `ref` er «-» uten korrelasjon og kuttes til 48 tegn (en id kan ikke inneholde hemmeligheter: den er regex-låst og skannet ved lagring). Lengste mulige melding er 154 tegn (under grensen på 160). Testvarselet har sin egen faste
+ * Den FASTE malen (ren ASCII fra GSM-7-grunntabellen: én SMS-del, ingen tegn som tar to plasser; én linje; ingen detaljer som kan lekke): `JARVIS SIKKERHETSVARSEL; alvor: KRITISK; type: recovery_or_passkey; tid: 2026-12-03T06:00:00Z; ref: <12 hex>`.
+ * `ref` er «-» uten korrelasjon, ellers de 12 første hex-tegnene av sha256 over korrelasjons-id-en (aldri id-en selv: den er skrevet av en produsent). Lengste mulige melding er 118 tegn (godt under grensen på 160). Testvarselet har sin egen faste
  * tekst og ber ikke om noen handling.
  */
 export function renderIndependentAlertText(message: IndependentAlertMessage): string {
@@ -219,7 +230,7 @@ export function renderIndependentAlertText(message: IndependentAlertMessage): st
   let ref = "-";
   if (message.correlation_id !== null) {
     if (typeof message.correlation_id !== "string" || !SECURITY_CORRELATION_PATTERN.test(message.correlation_id)) throw new IndependentAlertMessageError();
-    ref = message.correlation_id.slice(0, REF_MAX);
+    ref = independentAlertRef(message.correlation_id);
   }
   return `JARVIS SIKKERHETSVARSEL; alvor: ${SEVERITY_LABEL[message.severity]}; type: ${message.type}; tid: ${time}; ref: ${ref}`;
 }
@@ -244,9 +255,14 @@ export interface ChannelSelfTestResult {
   tested_at: string;
 }
 
+/** Valgfritt avbruddssignal for én sending: kanalen gir det videre til transporten, som avbryter selve leverandørkallet (ikke bare slutter å vente). */
+export interface ChannelSendOptions {
+  signal?: AbortSignal;
+}
+
 /** Porten: send ÉN korthetsvarsling til eierens recovery-kontakt, og test kanalen FØR produksjon. Begge kaster aldri. */
 export interface IndependentAlertChannel {
-  send(message: IndependentAlertMessage): Promise<ChannelSendResult>;
+  send(message: IndependentAlertMessage, options?: ChannelSendOptions): Promise<ChannelSendResult>;
   selfTest(): Promise<ChannelSelfTestResult>;
 }
 
@@ -261,9 +277,10 @@ export interface AlertTransportRequest {
 /**
  * Transportporten, strukturelt kompatibel med de eksisterende adapterne (comms `ChannelAdapter.send` og Telegram-transporten) via en tynn innpakning i `apps/api`. Kontrakt: KASTER ALDRI; svarer en lukket kode.
  * `transport_outcome_unknown` betyr at meldingen KAN ha gått ut (aldri en vanlig feil som inviterer til blind retry uten at det er akseptert: utboksen prøver igjen, og en dobbel melding er bedre enn ingen).
+ * `options.signal` er avbruddssignalet for sendingen: transporten MÅ la det avbryte leverandørkallet (et avbrudd gir `transport_outcome_unknown`, aldri en stille fullføring etter at kalleren har gitt opp).
  */
 export interface AlertTransport {
-  send(request: AlertTransportRequest, credential: string): Promise<{ ok: true } | { ok: false; code: ChannelFailureCode }>;
+  send(request: AlertTransportRequest, credential: string, options?: ChannelSendOptions): Promise<{ ok: true } | { ok: false; code: ChannelFailureCode }>;
 }
 
 const FAILURE_CODES: ReadonlySet<string> = new Set(CHANNEL_FAILURE_CODES);
@@ -301,8 +318,8 @@ export class ProviderIndependentAlertChannel implements IndependentAlertChannel 
     return { status: resolved.status, code: resolved.code };
   }
 
-  async send(message: IndependentAlertMessage): Promise<ChannelSendResult> {
-    return (await this.sendInternal(message)).result;
+  async send(message: IndependentAlertMessage, options?: ChannelSendOptions): Promise<ChannelSendResult> {
+    return (await this.sendInternal(message, options?.signal)).result;
   }
 
   async selfTest(): Promise<ChannelSelfTestResult> {
@@ -320,7 +337,7 @@ export class ProviderIndependentAlertChannel implements IndependentAlertChannel 
     }
   }
 
-  private async sendInternal(message: IndependentAlertMessage): Promise<{ result: ChannelSendResult; kind: IndependentChannelKind | null }> {
+  private async sendInternal(message: IndependentAlertMessage, signal?: AbortSignal): Promise<{ result: ChannelSendResult; kind: IndependentChannelKind | null }> {
     let text: string;
     try {
       text = renderIndependentAlertText(message);
@@ -341,7 +358,8 @@ export class ProviderIndependentAlertChannel implements IndependentAlertChannel 
     if (transport === undefined) return { result: { ok: false, code: "channel_transport_missing" }, kind: config.kind };
     try {
       // Verdiene avdekkes KUN her, rett før utsendelsen, og holdes ikke i noe objekt, logg eller feil.
-      const outcome = await transport.send({ recipient: config.recipient.reveal(), sender: config.sender?.reveal() ?? null, account: config.account?.reveal() ?? null, text }, config.credential.reveal());
+      const request = { recipient: config.recipient.reveal(), sender: config.sender?.reveal() ?? null, account: config.account?.reveal() ?? null, text };
+      const outcome = signal === undefined ? await transport.send(request, config.credential.reveal()) : await transport.send(request, config.credential.reveal(), { signal });
       if (outcome.ok === true) return { result: { ok: true }, kind: config.kind };
       return { result: { ok: false, code: sanitizeCode(outcome.code) }, kind: config.kind };
     } catch {
@@ -356,46 +374,83 @@ export class ProviderIndependentAlertChannel implements IndependentAlertChannel 
 
 export interface IndependentChannelAlertSinkOptions {
   channel: IndependentAlertChannel;
-  /** Høyst så mange meldinger per time over kanalen (standard 30): eierens telefon og regningen er ikke et sted en flom skal få lov å lande. Overskridelsen gir `delivery_rate_limited` (utboksen prøver igjen). */
+  /** GRUNNBUDSJETT: høyst så mange meldinger per time over kanalen (standard 30, 1-10 000). Tak for middels/lav; høy og kritisk har reserver UTOVER dette. Eierens telefon og regningen er ikke et sted en flom skal få lande. */
   maxPerHour?: number;
+  /** Reserve (standard 10, 0-10 000) som KUN høy og kritisk kan bruke: taket for høy er `maxPerHour` + denne. Lavalvor kan aldri bruke den. */
+  highReservePerHour?: number;
+  /** Ekstra reserve (standard 10, 0-10 000) som KUN kritisk kan bruke: taket for kritisk er `maxPerHour` + begge reservene. */
+  criticalReservePerHour?: number;
+  /** Delbudsjett per tenant for middels/lav (standard 10 per time, 1-10 000): én tenants storm kan aldri tømme det globale. */
+  perTenantLowPerHour?: number;
+  /** Delbudsjett per tenant for høy (standard 20 per time, 1-10 000). */
+  perTenantHighPerHour?: number;
+  /** Delbudsjett per tenant for kritisk (standard 25 per time, 1-10 000). */
+  perTenantCriticalPerHour?: number;
   now?: () => number;
+}
+
+type BudgetClass = "low" | "high" | "critical";
+const BUDGET_WINDOW_MS = 3_600_000;
+const budgetClass = (severity: SecurityRisk): BudgetClass => (severity === "critical" ? "critical" : severity === "high" ? "high" : "low");
+
+function boundedBudget(name: string, value: number | undefined, fallback: number, min: number): number {
+  const v = value ?? fallback;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > 10_000) throw new RangeError(`independent_channel_sink_${name}_invalid`);
+  return v;
 }
 
 /**
  * `AlertSink` som sender varselet over den uavhengige kanalen. Både `notify_security_channel` og `notify_owner` går hit (ingen annen kanal er bygget; en egen eier-kanal er hook-/UI-pakken). Meldingen er den faste malen: alvor, regel-type, tid, korrelasjons-id.
+ *
+ * TIMEBUDSJETT (alvorsbevisst og rettferdig; standardene gir tak 30/40/50 per time og delbudsjett 10/20/25 per tenant):
+ *  - tredelte tak: middels og lav stopper på grunnbudsjettet (30), høy kan i tillegg bruke høy-reserven (taket 40), kritisk kan i tillegg bruke kritisk-reserven (taket 50). Lavalvor kan ALDRI bruke en reserve, så en lavalvor-flom lar alltid plass igjen til et kritisk varsel;
+ *  - delbudsjett per tenant og klasse: én tenants storm (30 enhetsendringer, 150 innloggingsfeil) kan høyst ta sitt delbudsjett og aldri hindre et kritisk varsel i en annen tenant;
+ *  - en avvisning gir `delivery_rate_limited`: en UTSETTELSE (recorderen teller den ikke som et forsøk og prøver igjen ved neste sveip), aldri en feil og aldri et tap. Kanalen nås ikke og ingen plass brukes.
+ * Vinduet er glidende og nøyaktig én time (alder lik vinduet er utløpt). En mislykket sending frigir plassen (det ble ikke sendt); et UKJENT utfall beholder den (meldingen kan ha gått ut). Plassen reserveres SYNKRONT før kanalen kalles,
+ * så samtidige leveranser aldri overstiger taket.
  */
 export class IndependentChannelAlertSink implements AlertSink {
-  private readonly maxPerHour: number;
+  private readonly ceilings: Readonly<Record<BudgetClass, number>>;
+  private readonly perTenant: Readonly<Record<BudgetClass, number>>;
   private readonly now: () => number;
-  private sent: number[] = [];
+  private sent: Array<{ at: number; tenant: string; cls: BudgetClass }> = [];
   constructor(private readonly options: IndependentChannelAlertSinkOptions) {
-    const max = options.maxPerHour ?? 30;
-    if (!Number.isInteger(max) || max < 1 || max > 10_000) throw new RangeError("independent_channel_sink_max_per_hour_invalid");
-    this.maxPerHour = max;
+    const base = boundedBudget("max_per_hour", options.maxPerHour, 30, 1);
+    const highReserve = boundedBudget("high_reserve_per_hour", options.highReservePerHour, 10, 0);
+    const criticalReserve = boundedBudget("critical_reserve_per_hour", options.criticalReservePerHour, 10, 0);
+    this.ceilings = { low: base, high: base + highReserve, critical: base + highReserve + criticalReserve };
+    this.perTenant = {
+      low: boundedBudget("per_tenant_low_per_hour", options.perTenantLowPerHour, 10, 1),
+      high: boundedBudget("per_tenant_high_per_hour", options.perTenantHighPerHour, 20, 1),
+      critical: boundedBudget("per_tenant_critical_per_hour", options.perTenantCriticalPerHour, 25, 1)
+    };
     this.now = options.now ?? (() => Date.now());
   }
 
-  async deliver(notification: SecurityAlertNotification): Promise<AlertDeliveryResult> {
+  async deliver(notification: SecurityAlertNotification, options?: AlertDeliveryOptions): Promise<AlertDeliveryResult> {
+    // Et signal som allerede er avbrutt: ingenting sendes og ingen plass brukes.
+    if (options?.signal?.aborted === true) return { ok: false, code: "delivery_timeout" };
     const nowMs = this.now();
-    this.sent = this.sent.filter((t) => nowMs - t < 3_600_000);
-    if (this.sent.length >= this.maxPerHour) return { ok: false, code: "delivery_rate_limited" };
-    this.sent.push(nowMs);
+    this.sent = this.sent.filter((s) => nowMs - s.at < BUDGET_WINDOW_MS);
+    const cls = budgetClass(notification.severity);
+    const tenant = notification.scope.kind === "org" ? `org:${notification.scope.tenant_id}` : "platform";
+    if (this.sent.length >= this.ceilings[cls]) return { ok: false, code: "delivery_rate_limited" };
+    if (this.sent.filter((s) => s.tenant === tenant && s.cls === cls).length >= this.perTenant[cls]) return { ok: false, code: "delivery_rate_limited" };
+    const slot = { at: nowMs, tenant, cls };
+    this.sent.push(slot);
     let result: ChannelSendResult;
     try {
-      result = await this.options.channel.send({
-        kind: "alert",
-        severity: notification.severity,
-        type: notification.rule_id,
-        occurred_at: notification.occurred_at,
-        correlation_id: notification.correlation_id
-      });
+      result = await this.options.channel.send(
+        { kind: "alert", severity: notification.severity, type: notification.rule_id, occurred_at: notification.occurred_at, correlation_id: notification.correlation_id },
+        options?.signal === undefined ? undefined : { signal: options.signal }
+      );
     } catch {
       result = { ok: false, code: "transport_error" };
     }
     if (result.ok) return { ok: true };
     // Et mislykket forsøk frigir plassen (det ble ikke sendt): ellers ville en kanal som er nede spist hele timebudsjettet. Et UKJENT utfall beholder plassen (meldingen kan ha gått ut).
     if (result.code !== "transport_outcome_unknown") {
-      const idx = this.sent.lastIndexOf(nowMs);
+      const idx = this.sent.indexOf(slot);
       if (idx >= 0) this.sent.splice(idx, 1);
     }
     return { ok: false, code: result.code };
