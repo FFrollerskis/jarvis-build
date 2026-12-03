@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
@@ -15,8 +15,10 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
  *     lykkes angrepet (revisjonsraden forsvinner, hash-kjeden forfalskes); etter at migrasjonen kjøres på nytt er funksjonene låst og angrepet virker ikke.
  *  C. lovlige baner er uendret etter låsen (revisjonsrad skrives, kjeden verifiseres).
  *  D. løkka i migrasjonen er en generell regel (nye, ulåste og feil-låste triggerfunksjoner låses også).
- *  E. statisk rekkefølgevakt: ingen NY trigger-/DEFINER-definisjon i en migrasjon uten egen lås. Migrasjonsnummer er ikke anvendelsesrekkefølge på en eksisterende database
- *     (en senere WP kan få et lavere nummer enn 290 og anvendes etter den), så en ny definisjon må bære låsen selv; de eldre står i en eksplisitt, lukket liste.
+ *  E. rekkefølgevakt (dynamisk): migrasjonsnummer er ikke anvendelsesrekkefølge på en eksisterende database (en senere WP kan få et lavere nummer enn 290 og anvendes etter den,
+ *     og `CREATE OR REPLACE` uten `SET` mister låsen), så hver NY trigger-/DEFINER-funksjon må bære låsen selv ved opprettelsen. Alle migrasjonene spilles av med en event-trigger
+ *     som logger `proconfig` ved hver CREATE FUNCTION (uavhengig av syntaks: sitert navn, `RETURNS pg_catalog.trigger`, `RETURNS TABLE`, klausuler etter kroppen, DO/EXECUTE);
+ *     de eldre ulåste opprettelsene står i en lukket liste (`navn#nr`) som aldri skal vokse.
  */
 
 const MIGRATION = new URL("../src/db/migrations/290_trigger_function_search_path.sql", import.meta.url);
@@ -29,15 +31,21 @@ export function isSafeSearchPath(setting: string | null): boolean {
   return parts.length >= 2 && parts[0] === "pg_catalog" && parts[parts.length - 1] === "pg_temp" && parts.slice(1, -1).every((part) => part === "public");
 }
 
-/** Funksjoner som BEVISST ikke er låst (ikke trigger, ikke DEFINER), hver med grunn. Alt annet uten lås feller testen. */
+/** Funksjoner som BEVISST ikke er låst (ikke trigger, ikke DEFINER), nøklet på hele signaturen (`regprocedure`), hver med grunn. Alt annet uten lås feller testen. */
+const ADMIN_ONLY_HELPERS = [
+  "jarvis_scope_fk(regclass,name,regclass,name)",
+  "jarvis_scope_fk_named(regclass,name)",
+  "jarvis_scope_fk_preflight()",
+  "jarvis_knowledge_space_preflight()"
+] as const;
 const UNPINNED_ALLOWED: Readonly<Record<string, string>> = {
-  cosine_sim: "ren matematikk på to arrays, ingen relasjoner; kalles per rad i likhetssøk, så et funksjonsnivå-SET ville kostet per kall",
-  jarvis_scope_fk: "migrasjonshjelper (REVOKE ALL FROM PUBLIC): kjøres kun av admin under migrering, med regclass-argumenter",
-  jarvis_scope_fk_named: "migrasjonshjelper (REVOKE ALL FROM PUBLIC): kjøres kun av admin under migrering, med regclass-argumenter",
-  jarvis_scope_fk_preflight: "migrasjonshjelper (REVOKE ALL FROM PUBLIC): kjøres kun av admin under migrering",
-  jarvis_knowledge_space_preflight: "migrasjonshjelper (REVOKE ALL FROM PUBLIC): kjøres kun av admin under migrering",
-  ledger_at_text: "ren SQL-funksjon (IMMUTABLE, ingen relasjoner), brukes i hash-formelen",
-  ledger_entry_hash: "ren SQL-funksjon (IMMUTABLE, ingen relasjoner), brukes i hash-formelen"
+  "cosine_sim(real[],real[])": "ren matematikk på to arrays, ingen relasjoner; kalles per rad i likhetssøk, så et funksjonsnivå-SET ville kostet per kall",
+  [ADMIN_ONLY_HELPERS[0]]: "migrasjonshjelper (REVOKE ALL FROM PUBLIC, ikke kjørbar for runtime: assertert under): kjøres kun av admin under migrering, med regclass-argumenter",
+  [ADMIN_ONLY_HELPERS[1]]: "migrasjonshjelper (REVOKE ALL FROM PUBLIC, ikke kjørbar for runtime: assertert under): kjøres kun av admin under migrering, med regclass-argumenter",
+  [ADMIN_ONLY_HELPERS[2]]: "migrasjonshjelper (REVOKE ALL FROM PUBLIC, ikke kjørbar for runtime: assertert under): kjøres kun av admin under migrering",
+  [ADMIN_ONLY_HELPERS[3]]: "migrasjonshjelper (REVOKE ALL FROM PUBLIC, ikke kjørbar for runtime: assertert under): kjøres kun av admin under migrering",
+  "ledger_at_text(timestamp with time zone)": "ren SQL-funksjon (IMMUTABLE, ingen relasjoner), brukes i hash-formelen",
+  "ledger_entry_hash(text,bigint,text,text,text,text,text,text[],text,text,text,text,text)": "ren SQL-funksjon (IMMUTABLE, ingen relasjoner), brukes i hash-formelen"
 };
 
 interface FunctionRow {
@@ -46,6 +54,7 @@ interface FunctionRow {
   readonly definer: boolean;
   readonly is_trigger: boolean;
   readonly search_path: string | null;
+  readonly app_exec: boolean;
 }
 
 let stop: (() => Promise<void>) | undefined;
@@ -58,7 +67,8 @@ const PERSON = "person-sh1";
 async function catalog(): Promise<FunctionRow[]> {
   const r = await admin.query<FunctionRow>(`
     SELECT p.proname, p.oid::regprocedure::text AS sig, p.prosecdef AS definer, (p.prorettype = 'pg_catalog.trigger'::regtype) AS is_trigger,
-           (SELECT c FROM unnest(coalesce(p.proconfig, ARRAY[]::text[])) c WHERE c LIKE 'search_path=%' LIMIT 1) AS search_path
+           (SELECT c FROM unnest(coalesce(p.proconfig, ARRAY[]::text[])) c WHERE c LIKE 'search_path=%' LIMIT 1) AS search_path,
+           has_function_privilege('jarvis_app', p.oid, 'EXECUTE') AS app_exec
       FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%'
        AND p.prokind = 'f'
@@ -71,85 +81,108 @@ async function catalog(): Promise<FunctionRow[]> {
 export function unpinnedOffenders(rows: readonly FunctionRow[], allowed: Readonly<Record<string, string>>): string[] {
   return rows
     .filter((row) => !isSafeSearchPath(row.search_path))
-    .filter((row) => row.is_trigger || row.definer || !Object.hasOwn(allowed, row.proname))
+    .filter((row) => row.is_trigger || row.definer || !Object.hasOwn(allowed, row.sig))
     .map((row) => `${row.sig}${row.is_trigger ? " [trigger]" : ""}${row.definer ? " [definer]" : ""} search_path=${row.search_path ?? "(ingen)"}`);
 }
 
 /** Oppføringer på listen som er utdaterte: finnes ikke lenger, er blitt låst (fjern fra listen), eller er trigger/DEFINER (skal aldri kunne skjules bak listen). */
 export function staleAllowed(rows: readonly FunctionRow[], allowed: Readonly<Record<string, string>>): string[] {
   const stale: string[] = [];
-  for (const name of Object.keys(allowed)) {
-    const found = rows.filter((row) => row.proname === name);
-    if (found.length === 0) stale.push(`${name}: finnes ikke`);
+  for (const sig of Object.keys(allowed)) {
+    const found = rows.filter((row) => row.sig === sig);
+    if (found.length === 0) stale.push(`${sig}: finnes ikke`);
     for (const row of found) {
-      if (row.is_trigger) stale.push(`${name}: er en trigger`);
-      if (row.definer) stale.push(`${name}: er DEFINER`);
-      if (isSafeSearchPath(row.search_path)) stale.push(`${name}: er allerede låst, fjern den fra listen`);
+      if (row.is_trigger) stale.push(`${sig}: er en trigger`);
+      if (row.definer) stale.push(`${sig}: er DEFINER`);
+      if (isSafeSearchPath(row.search_path)) stale.push(`${sig}: er allerede låst, fjern den fra listen`);
     }
   }
   return stale;
 }
 
-/** Definisjoner (fil:funksjon) av trigger-/DEFINER-funksjoner i migrasjonene som FØR WP-SHADOW1 ikke bar låsen selv (290 låser dem etterpå). Listen skal aldri vokse. */
-const LEGACY_UNPINNED_DEFINITIONS: readonly string[] = [
-  "002_sessions_events.sql:forbid_mutation",
-  "007_claim_function.sql:claim_next_task",
-  "009_worker.sql:claim_next_task",
-  "035_worker_claim_profile_filter.sql:claim_next_task",
-  "053_session_grants.sql:jarvis_session_grant_tenant",
-  "056_situations.sql:situations_act_claim_immutable",
-  "062_memory_erasure_bypass.sql:forbid_mutation",
-  "075_evolution_change_ledger.sql:evolution_ledger_before_insert",
-  "075_evolution_change_ledger.sql:evolution_ledger_forbid_mutation",
-  "077_connector_maintenance_log.sql:connector_maintenance_log_forbid_mutation",
-  "096_incident_lifecycle.sql:incident_transitions_guard_delete",
-  "096_incident_lifecycle.sql:incidents_status_requires_transition",
-  "097_incident_truth_regime.sql:incident_diagnoses_guard_update",
-  "097_incident_truth_regime.sql:incident_diagnoses_verified_needs_evidence",
-  "097_incident_truth_regime.sql:incident_evidence_guard_update",
-  "101_finance_money_columns_immutable.sql:finance_money_columns_immutable",
-  "101_finance_money_columns_immutable.sql:finance_money_rows_no_delete",
-  "113_growth_outcomes_and_write_journal.sql:growth_write_journal_guard",
-  "114_growth_execution_commands_executed.sql:marketing_command_executed_guard",
-  "118_comms_outbound_policy.sql:comms_outbound_log_guard",
-  "118_comms_outbound_policy.sql:comms_recipient_opt_outs_guard",
-  "119_comms_meetings.sql:comms_meeting_commitments_guard",
-  "119_comms_meetings.sql:comms_meeting_participants_guard",
-  "125_personal_action_journal.sql:personal_action_journal_guard",
-  "126_family_circle.sql:family_delegations_guard",
-  "126_family_circle.sql:family_invitations_guard",
-  "126_family_circle.sql:family_members_guard",
-  "126_family_circle.sql:family_shares_guard",
-  "140_messages_restricted.sql:messages_restricted_monotonic",
-  "141_comms_optout_lifecycle.sql:comms_optout_no_delete",
-  "141_comms_optout_lifecycle.sql:comms_recipient_opt_outs_guard",
-  "141_comms_optout_lifecycle.sql:comms_retention_no_delete",
-  "142_comms_journal_integrity.sql:comms_outbound_log_guard",
-  "143_comms_contact_conflicts.sql:comms_contact_conflicts_guard",
-  "144_personal_action_reconcile.sql:personal_action_journal_guard",
-  "149_device_kind_channel_binding.sql:jarvis_devices_kind_guard",
-  "154_tool_executions_reconcile.sql:tool_executions_guard",
-  "160_org_profile_membership_v2.sql:jarvis_org_lifecycle_guard",
-  "160_org_profile_membership_v2.sql:jarvis_org_lifecycle_requires_event",
-  "160_org_profile_membership_v2.sql:jarvis_person_tenants_guard",
-  "170_identity_provider_links.sql:identity_provider_links_guard",
-  "250_event_envelope_outbox.sql:events_stamp_tx"
+/**
+ * Trigger-/DEFINER-funksjoner som ble OPPRETTET uten lås i migrasjonene før WP-SHADOW1 (290 låser dem etterpå), som `navn#nr` (nr = hvilken opprettelse av navnet, i anvendelsesrekkefølge).
+ * Listen skal aldri vokse: en ny funksjon, eller en ny `CREATE OR REPLACE` av en gammel, må bære `SET search_path = pg_catalog, public, pg_temp` i sin egen definisjon.
+ */
+const LEGACY_UNPINNED_AT_CREATION: readonly string[] = [
+  "forbid_mutation#1",
+  "claim_next_task#1",
+  "claim_next_task#2",
+  "jarvis_list_business_tenant_ids#1",
+  "claim_next_task#3",
+  "jarvis_list_all_tenant_ids#1",
+  "jarvis_session_grant_tenant#1",
+  "situations_act_claim_immutable#1",
+  "forbid_mutation#2",
+  "evolution_ledger_before_insert#1",
+  "evolution_ledger_forbid_mutation#1",
+  "connector_maintenance_log_forbid_mutation#1",
+  "incidents_status_requires_transition#1",
+  "incident_transitions_guard_delete#1",
+  "incident_evidence_guard_update#1",
+  "incident_diagnoses_guard_update#1",
+  "incident_diagnoses_verified_needs_evidence#1",
+  "finance_money_columns_immutable#1",
+  "finance_money_rows_no_delete#1",
+  "growth_write_journal_guard#1",
+  "marketing_command_executed_guard#1",
+  "comms_outbound_log_guard#1",
+  "comms_recipient_opt_outs_guard#1",
+  "comms_meeting_commitments_guard#1",
+  "comms_meeting_participants_guard#1",
+  "personal_action_journal_guard#1",
+  "family_members_guard#1",
+  "family_invitations_guard#1",
+  "family_shares_guard#1",
+  "family_delegations_guard#1",
+  "messages_restricted_monotonic#1",
+  "comms_recipient_opt_outs_guard#2",
+  "comms_optout_no_delete#1",
+  "comms_retention_no_delete#1",
+  "comms_outbound_log_guard#2",
+  "comms_contact_conflicts_guard#1",
+  "personal_action_journal_guard#2",
+  "jarvis_devices_kind_guard#1",
+  "tool_executions_guard#1",
+  "jarvis_org_lifecycle_guard#1",
+  "jarvis_org_lifecycle_requires_event#1",
+  "jarvis_person_tenants_guard#1",
+  "identity_provider_links_guard#1",
+  "events_stamp_tx#1"
 ];
 
-const FUNCTION_DEFINITION = /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?([a-z_0-9]+)\s*\(([^)]*)\)\s+RETURNS\s+([a-z_ ]+?)\s+([\s\S]*?)\bAS\s+(?:\$[a-z0-9_]*\$|')/gi;
-const PIN_IN_HEADER = /SET\s+search_path\s*(?:=|TO)\s*pg_catalog\s*,\s*public\s*,\s*pg_temp/i;
-
-/** `fil:funksjon` for hver trigger-/SECURITY DEFINER-definisjon i `text` som ikke bærer kanonisk lås i sin egen header. */
-export function unpinnedDefinitions(file: string, text: string): string[] {
-  const found: string[] = [];
-  for (const match of text.matchAll(FUNCTION_DEFINITION)) {
-    const returns = (match[3] ?? "").trim().toLowerCase();
-    const header = match[4] ?? "";
-    const definer = /SECURITY\s+DEFINER/i.test(header);
-    if ((returns === "trigger" || definer) && !PIN_IN_HEADER.test(header)) found.push(`${file}:${match[1]}`);
-  }
-  return found;
+interface CreationEvent {
+  readonly proname: string;
+  readonly ord: number;
+  readonly is_trigger: boolean;
+  readonly definer: boolean;
+  readonly pinned: boolean;
 }
+
+/** Opprettelser (CREATE [OR REPLACE] FUNCTION) fra event-triggeren, med id i (afterId, uptoId]; `ord` teller alle opprettelser av samme navn. */
+async function creationEvents(afterId: number, uptoId: number): Promise<CreationEvent[]> {
+  const r = await admin.query<CreationEvent>(
+    `SELECT proname::text AS proname, ord::int AS ord, is_trigger, definer, pinned FROM (
+       SELECT id, proname, is_trigger, definer, pinned, row_number() OVER (PARTITION BY proname ORDER BY id) AS ord FROM shadow1_probe.fn_log
+     ) t WHERE id > $1 AND id <= $2 ORDER BY id`,
+    [afterId, uptoId]
+  );
+  return r.rows;
+}
+
+/** `navn#nr` for hver trigger-/DEFINER-opprettelse som ikke bar kanonisk lås ved opprettelsen. */
+export function unpinnedCreations(events: readonly CreationEvent[]): string[] {
+  return events.filter((event) => (event.is_trigger || event.definer) && !event.pinned).map((event) => `${event.proname}#${event.ord}`);
+}
+
+/** Forskjellen mot den lukkede eldre listen: `added` = ulåste opprettelser som ikke står på listen (NYE), `stale` = oppføringer på listen som ikke lenger er opprettet ulåst. */
+export function legacyDiff(created: readonly string[], legacy: readonly string[]): { added: string[]; stale: string[] } {
+  const known = new Set(legacy);
+  const seen = new Set(created);
+  return { added: created.filter((entry) => !known.has(entry)), stale: legacy.filter((entry) => !seen.has(entry)) };
+}
+
+let replayMaxId = 0;
 
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-shadow1-"));
@@ -158,7 +191,24 @@ beforeAll(async () => {
   await leased.postgres.createDatabase("jarvis_test");
   admin = new pg.Pool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "postgres", password: "pw", max: 4 });
   admin.on("error", () => undefined);
+  // opprettelseslogg FØR migrasjonene: en event-trigger registrerer `proconfig` ved hver CREATE FUNCTION (også inne i DO/EXECUTE), uavhengig av syntaks (vakt E)
+  await admin.query(`
+    CREATE SCHEMA shadow1_probe;
+    CREATE TABLE shadow1_probe.fn_log (id bigserial PRIMARY KEY, proname name NOT NULL, is_trigger boolean NOT NULL, definer boolean NOT NULL, pinned boolean NOT NULL);
+    CREATE FUNCTION shadow1_probe.log_fn() RETURNS event_trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $f$
+    DECLARE r record;
+    BEGIN
+      FOR r IN SELECT objid FROM pg_event_trigger_ddl_commands() WHERE command_tag = 'CREATE FUNCTION' LOOP
+        INSERT INTO shadow1_probe.fn_log (proname, is_trigger, definer, pinned)
+        SELECT p.proname, p.prorettype = 'pg_catalog.trigger'::regtype, p.prosecdef, coalesce(p.proconfig, ARRAY[]::text[]) @> ARRAY['search_path=pg_catalog, public, pg_temp']
+          FROM pg_proc p WHERE p.oid = r.objid;
+      END LOOP;
+    END
+    $f$;
+    CREATE EVENT TRIGGER shadow1_probe_fn ON ddl_command_end WHEN TAG IN ('CREATE FUNCTION') EXECUTE FUNCTION shadow1_probe.log_fn();
+  `);
   await runMigrations(admin);
+  replayMaxId = Number((await admin.query("SELECT coalesce(max(id), 0) AS m FROM shadow1_probe.fn_log")).rows[0].m);
   // runtime-rollen (NOSUPERUSER, NOBYPASSRLS, medlem av jarvis_app) har TEMP som alle roller (PUBLIC-privilegium)
   await admin.query("CREATE ROLE jarvis_sh1_app LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS");
   await admin.query("GRANT jarvis_app TO jarvis_sh1_app");
@@ -183,16 +233,20 @@ describe("A. katalogvakt: alle triggerfunksjoner og alle DEFINER-funksjoner har 
       expect(isSafeSearchPath(unsafe), String(unsafe)).toBe(false);
     }
     const sample: FunctionRow[] = [
-      { proname: "f_trigger", sig: "f_trigger()", definer: false, is_trigger: true, search_path: null },
-      { proname: "f_definer", sig: "f_definer()", definer: true, is_trigger: false, search_path: "search_path=public" },
-      { proname: "f_plain_new", sig: "f_plain_new()", definer: false, is_trigger: false, search_path: null },
-      { proname: "cosine_sim", sig: "cosine_sim(real[])", definer: false, is_trigger: false, search_path: null },
-      { proname: "f_ok", sig: "f_ok()", definer: false, is_trigger: true, search_path: CANONICAL }
+      { proname: "f_trigger", sig: "f_trigger()", definer: false, is_trigger: true, search_path: null, app_exec: true },
+      { proname: "f_definer", sig: "f_definer()", definer: true, is_trigger: false, search_path: "search_path=public", app_exec: true },
+      { proname: "f_plain_new", sig: "f_plain_new()", definer: false, is_trigger: false, search_path: null, app_exec: true },
+      { proname: "cosine_sim", sig: "cosine_sim(real[],real[])", definer: false, is_trigger: false, search_path: null, app_exec: true },
+      // samme navn, annen signatur (en overload) skjules ikke av listen
+      { proname: "cosine_sim", sig: "cosine_sim(text)", definer: false, is_trigger: false, search_path: null, app_exec: true },
+      { proname: "f_ok", sig: "f_ok()", definer: false, is_trigger: true, search_path: CANONICAL, app_exec: true }
     ];
-    expect(unpinnedOffenders(sample, UNPINNED_ALLOWED).map((line) => line.split("(")[0])).toEqual(["f_trigger", "f_definer", "f_plain_new"]);
+    expect(unpinnedOffenders(sample, UNPINNED_ALLOWED).map((line) => line.split("(")[0])).toEqual(["f_trigger", "f_definer", "f_plain_new", "cosine_sim"]);
     // en trigger- eller DEFINER-funksjon kan aldri skjules bak listen
-    expect(unpinnedOffenders([{ proname: "cosine_sim", sig: "cosine_sim()", definer: false, is_trigger: true, search_path: null }], UNPINNED_ALLOWED)).toHaveLength(1);
-    expect(unpinnedOffenders([{ proname: "cosine_sim", sig: "cosine_sim()", definer: true, is_trigger: false, search_path: null }], UNPINNED_ALLOWED)).toHaveLength(1);
+    const listed = { proname: "cosine_sim", sig: "cosine_sim(real[],real[])", search_path: null, app_exec: true } as const;
+    expect(unpinnedOffenders([{ ...listed, definer: false, is_trigger: true }], UNPINNED_ALLOWED)).toHaveLength(1);
+    expect(unpinnedOffenders([{ ...listed, definer: true, is_trigger: false }], UNPINNED_ALLOWED)).toHaveLength(1);
+    expect(unpinnedOffenders([{ ...listed, definer: false, is_trigger: false }], UNPINNED_ALLOWED)).toHaveLength(0);
   });
 
   it("den ferdig migrerte databasen: ingen ulåst triggerfunksjon, ingen ulåst DEFINER-funksjon, ingen ukjent ulåst funksjon", async () => {
@@ -204,20 +258,32 @@ describe("A. katalogvakt: alle triggerfunksjoner og alle DEFINER-funksjoner har 
     expect(rows.find((row) => row.proname === "evolution_ledger_verify")?.search_path).toBe(CANONICAL);
   });
 
+  it("migrasjonshjelperne på listen kan ikke kjøres av runtime-rollen (grunnen for at de ikke er låst)", async () => {
+    const rows = await catalog();
+    for (const sig of ADMIN_ONLY_HELPERS) {
+      const row = rows.find((candidate) => candidate.sig === sig);
+      expect(row, sig).toBeDefined();
+      expect(row?.app_exec, `${sig} er kjørbar for jarvis_app`).toBe(false);
+    }
+  });
+
   it("listen over bevisst ulåste funksjoner er ikke utdatert: hver finnes, er ulåst, og er verken trigger eller DEFINER", async () => {
+    const row = (sig: string, over: Partial<FunctionRow>): FunctionRow => ({ proname: sig.split("(")[0] ?? sig, sig, definer: false, is_trigger: false, search_path: null, app_exec: false, ...over });
     const sample: FunctionRow[] = [
-      { proname: "cosine_sim", sig: "cosine_sim()", definer: false, is_trigger: false, search_path: null },
-      { proname: "ledger_at_text", sig: "ledger_at_text()", definer: false, is_trigger: false, search_path: CANONICAL },
-      { proname: "ledger_entry_hash", sig: "ledger_entry_hash()", definer: true, is_trigger: false, search_path: null },
-      { proname: "jarvis_scope_fk", sig: "jarvis_scope_fk()", definer: false, is_trigger: true, search_path: null }
+      row("cosine_sim(real[],real[])", {}),
+      row("ledger_at_text(timestamp with time zone)", { search_path: CANONICAL }),
+      row("ledger_entry_hash(text,bigint,text,text,text,text,text,text[],text,text,text,text,text)", { definer: true }),
+      row("jarvis_scope_fk(regclass,name,regclass,name)", { is_trigger: true }),
+      // samme navn med en annen signatur gjør ikke oppføringen «funnet»
+      row("jarvis_scope_fk_named(text)", {})
     ];
     expect(staleAllowed(sample, UNPINNED_ALLOWED)).toEqual([
-      "jarvis_scope_fk: er en trigger",
-      "jarvis_scope_fk_named: finnes ikke",
-      "jarvis_scope_fk_preflight: finnes ikke",
-      "jarvis_knowledge_space_preflight: finnes ikke",
-      "ledger_at_text: er allerede låst, fjern den fra listen",
-      "ledger_entry_hash: er DEFINER"
+      "jarvis_scope_fk(regclass,name,regclass,name): er en trigger",
+      "jarvis_scope_fk_named(regclass,name): finnes ikke",
+      "jarvis_scope_fk_preflight(): finnes ikke",
+      "jarvis_knowledge_space_preflight(): finnes ikke",
+      "ledger_at_text(timestamp with time zone): er allerede låst, fjern den fra listen",
+      "ledger_entry_hash(text,bigint,text,text,text,text,text,text[],text,text,text,text,text): er DEFINER"
     ]);
     expect(staleAllowed(await catalog(), UNPINNED_ALLOWED)).toEqual([]);
   });
@@ -346,29 +412,55 @@ describe("D. løkka er en generell regel, ikke en liste", () => {
   });
 });
 
-describe("E. statisk rekkefølgevakt: nye trigger-/DEFINER-definisjoner bærer låsen selv", () => {
-  it("vaktens egen skanner skiller låst og ulåst (positiv og negativ kontroll)", () => {
-    const sql = (header: string, returns = "trigger") => `CREATE OR REPLACE FUNCTION public.f_x() RETURNS ${returns} ${header} AS $$ BEGIN RETURN NEW; END $$;`;
-    expect(unpinnedDefinitions("a.sql", sql("LANGUAGE plpgsql"))).toEqual(["a.sql:f_x"]);
-    expect(unpinnedDefinitions("a.sql", sql("LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp"))).toEqual([]);
-    expect(unpinnedDefinitions("a.sql", sql("LANGUAGE plpgsql\n  SET search_path TO pg_catalog,public,pg_temp"))).toEqual([]);
-    expect(unpinnedDefinitions("a.sql", sql("LANGUAGE plpgsql SECURITY DEFINER", "text"))).toEqual(["a.sql:f_x"]);
-    expect(unpinnedDefinitions("a.sql", sql("LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp", "text"))).toEqual([]);
-    expect(unpinnedDefinitions("a.sql", sql("LANGUAGE plpgsql", "text"))).toEqual([]);
-    expect(unpinnedDefinitions("a.sql", sql("LANGUAGE plpgsql SET search_path = public"))).toEqual(["a.sql:f_x"]);
-    expect(unpinnedDefinitions("a.sql", sql("LANGUAGE plpgsql SET search_path = pg_temp, pg_catalog, public"))).toEqual(["a.sql:f_x"]);
-    expect(unpinnedDefinitions("b.sql", `${sql("LANGUAGE plpgsql")}\n${sql("LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp").replace("f_x", "f_y")}\n${sql("LANGUAGE plpgsql").replace("f_x", "f_z")}`)).toEqual(["b.sql:f_x", "b.sql:f_z"]);
+describe("E. rekkefølgevakt: nye trigger-/DEFINER-funksjoner bærer låsen selv ved opprettelsen (uavhengig av syntaks)", () => {
+  it("event-triggeren ser alle syntakser og skiller låst fra ulåst (positiv og negativ kontroll)", async () => {
+    const before = Number((await admin.query("SELECT coalesce(max(id), 0) AS m FROM shadow1_probe.fn_log")).rows[0].m);
+    const body = "AS $$ BEGIN RETURN NEW; END $$";
+    const probes: Record<string, string> = {
+      // ulåste trigger-/DEFINER-opprettelser i ulike syntakser: ALLE skal flagges
+      Sh1Probe_Mixed: `CREATE FUNCTION public."Sh1Probe_Mixed"() RETURNS trigger LANGUAGE plpgsql ${body}`,
+      sh1_probe_qualified_ret: `CREATE FUNCTION public.sh1_probe_qualified_ret() RETURNS pg_catalog.trigger LANGUAGE plpgsql ${body}`,
+      sh1_probe_tail: `CREATE FUNCTION sh1_probe_tail() RETURNS trigger ${body} LANGUAGE plpgsql`,
+      sh1_probe_definer_table: "CREATE FUNCTION sh1_probe_definer_table() RETURNS TABLE (x int) LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN RETURN QUERY SELECT 1; END $$",
+      sh1_probe_no_temp: `CREATE FUNCTION sh1_probe_no_temp() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public ${body}`,
+      sh1e_probe_order_bad: `CREATE FUNCTION sh1e_probe_order_bad() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_temp, pg_catalog, public ${body}`,
+      // låste eller ikke-aktuelle: skal IKKE flagges
+      sh1_probe_tail_pinned: `CREATE FUNCTION sh1_probe_tail_pinned() RETURNS trigger ${body} LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp`,
+      sh1_probe_ok: `CREATE FUNCTION sh1_probe_ok() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp ${body}`,
+      sh1_probe_definer_ok: `CREATE FUNCTION sh1_probe_definer_ok() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp ${body}`,
+      sh1_probe_plain: "CREATE FUNCTION sh1_probe_plain() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$"
+    };
+    // en DO-blokk med EXECUTE (ingen statisk skanner ser denne) og en CREATE OR REPLACE av en eksisterende probe
+    await admin.query("DO $d$ BEGIN EXECUTE 'CREATE FUNCTION sh1_probe_dynamic() RETURNS trigger LANGUAGE plpgsql AS $x$ BEGIN RETURN NEW; END $x$'; END $d$");
+    for (const sql of Object.values(probes)) await admin.query(sql);
+    await admin.query(probes["sh1_probe_ok"]!.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION").replace("SET search_path = pg_catalog, public, pg_temp", ""));
+    try {
+      const events = await creationEvents(before, Number.MAX_SAFE_INTEGER);
+      expect(unpinnedCreations(events).sort()).toEqual(
+        ["Sh1Probe_Mixed#1", "sh1_probe_definer_table#1", "sh1_probe_dynamic#1", "sh1_probe_no_temp#1", "sh1_probe_ok#2", "sh1_probe_qualified_ret#1", "sh1_probe_tail#1", "sh1e_probe_order_bad#1"].sort()
+      );
+    } finally {
+      for (const name of ["\"Sh1Probe_Mixed\"", "sh1_probe_qualified_ret", "sh1_probe_tail", "sh1_probe_no_temp", "sh1e_probe_order_bad", "sh1_probe_tail_pinned", "sh1_probe_ok", "sh1_probe_dynamic"]) await admin.query(`DROP FUNCTION IF EXISTS ${name}()`);
+      await admin.query("DROP FUNCTION IF EXISTS sh1_probe_definer_table()");
+      await admin.query("DROP FUNCTION IF EXISTS sh1_probe_definer_ok()");
+      await admin.query("DROP FUNCTION IF EXISTS sh1_probe_plain()");
+    }
   });
 
-  it("migrasjonene: de eneste ulåste trigger-/DEFINER-definisjonene er de eldre på listen (listen vokser aldri og har ingen utdaterte oppføringer)", async () => {
-    const dir = new URL("../src/db/migrations/", import.meta.url);
-    const files = (await readdir(dir)).filter((name) => name.endsWith(".sql")).sort();
-    expect(files.length).toBeGreaterThan(100);
-    const found: string[] = [];
-    for (const file of files) found.push(...unpinnedDefinitions(file, await readFile(new URL(file, dir), "utf8")));
-    const legacy = new Set(LEGACY_UNPINNED_DEFINITIONS);
-    expect(found.filter((entry) => !legacy.has(entry)), "NY ulåst definisjon: legg `SET search_path = pg_catalog, public, pg_temp` i funksjonens egen header").toEqual([]);
-    expect(LEGACY_UNPINNED_DEFINITIONS.filter((entry) => !found.includes(entry)), "utdatert oppføring i den eldre listen").toEqual([]);
-    expect(new Set(LEGACY_UNPINNED_DEFINITIONS).size).toBe(LEGACY_UNPINNED_DEFINITIONS.length);
+  it("sammenligningen mot den eldre listen skiller nye og utdaterte oppføringer (positiv og negativ kontroll)", () => {
+    expect(legacyDiff(["a#1", "b#1", "c#2"], ["a#1", "c#2"])).toEqual({ added: ["b#1"], stale: [] });
+    expect(legacyDiff(["a#1"], ["a#1", "c#2"])).toEqual({ added: [], stale: ["c#2"] });
+    expect(legacyDiff(["a#1", "c#2"], ["a#1", "c#2"])).toEqual({ added: [], stale: [] });
+    // en ny `CREATE OR REPLACE` av en gammel funksjon er en NY oppføring (nytt løpenummer)
+    expect(legacyDiff(["forbid_mutation#1", "forbid_mutation#2", "forbid_mutation#3"], ["forbid_mutation#1", "forbid_mutation#2"])).toEqual({ added: ["forbid_mutation#3"], stale: [] });
+  });
+
+  it("migrasjonene spilt av i rekkefølge: de eneste ulåste trigger-/DEFINER-opprettelsene er de eldre på listen (listen vokser aldri og har ingen utdaterte oppføringer)", async () => {
+    const events = await creationEvents(0, replayMaxId);
+    expect(events.length).toBeGreaterThan(40);
+    const diff = legacyDiff(unpinnedCreations(events), LEGACY_UNPINNED_AT_CREATION);
+    expect(diff.added, "NY ulåst opprettelse: legg `SET search_path = pg_catalog, public, pg_temp` i funksjonens egen header").toEqual([]);
+    expect(diff.stale, "utdatert oppføring i den eldre listen").toEqual([]);
+    expect(new Set(LEGACY_UNPINNED_AT_CREATION).size).toBe(LEGACY_UNPINNED_AT_CREATION.length);
   });
 });
