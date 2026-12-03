@@ -69,6 +69,34 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
-  "notes": []
+  "pending_work": [
+    {
+      "wp": "WP-JX4a",
+      "note": "Planlagt: verktøy for inventar og kartlegging av CRM-mappen; selve uttrekksrapporten kommer først når mappen er levert. Ingen migrasjon.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-JX4b",
+      "note": "Planlagt: sammenslåings- og importramme med reversibel splitt og sammenslåing. Ingen antatte detaljer. Migrasjonsnummer (220-249) tildeles av lead.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-JX5a",
+      "note": "Planlagt: samtaleobjekt, utgående kø og regler per tenant bak en leverandørport med falsk leverandør. Ingen leverandør velges. Migrasjonsnummer (220-249) tildeles av lead.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-JX5b",
+      "note": "Planlagt: telefoniadapter bak Voice Gateway, etter WP-V2. Ingen migrasjon.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-JX5c",
+      "note": "Planlagt: leverandørevaluering gjennom kjerne-vs-adapter-porten (D-64); konto, nummer og betaling er eksterne steg. Ingen antatte detaljer.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "PC-5: opptak og transkripsjon av tredjepart forblir AV til §5-porten i personvernvurderingen (UA7-DPIA) er passert; transkript bygges som dormant referanse, ikke som aktivert funksjon."
+  ]
 }

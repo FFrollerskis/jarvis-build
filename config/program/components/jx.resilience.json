@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0.0",
+  "component_id": "jx.resilience",
+  "title": "Robusthet, autostart og gjeninntreden",
+  "summary": "Planlagt robusthet for kontinuitet: gpu-node som gjeninntredende worker, claim-sperre mot tilbakekall, degradert-modus-matrise og omstartserie.",
+  "kind": "planned",
+  "canonical_owner": {
+    "plan": "HF5",
+    "subsystem": "JX-1",
+    "d_refs": []
+  },
+  "runtime_state": "planned",
+  "verification": "NOT_VERIFIED",
+  "last_verified": null,
+  "evidence_ref": null,
+  "contract": {
+    "version": null,
+    "schema_version": null,
+    "files": [],
+    "fingerprint": null,
+    "changed_at": null
+  },
+  "code_paths": [],
+  "state_store": {
+    "tables": [],
+    "planned_tables": [],
+    "runtime_tables": [],
+    "migrations": [],
+    "services": [],
+    "files": []
+  },
+  "events_out": [],
+  "events_in": [],
+  "dependencies": [
+    {
+      "component_id": "core.tasks",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.watchdog",
+      "min": "0.1.0",
+      "max": "0.x"
+    }
+  ],
+  "risk": {
+    "data_sensitivity": "PRIVATE",
+    "memory_spaces": [],
+    "max_action_class": "none",
+    "authority_domain": "infra"
+  },
+  "owner": {
+    "role": "owner",
+    "escalation": "eier",
+    "runbook": null
+  },
+  "pending_work": [
+    {
+      "wp": "WP-JX1a",
+      "note": "Planlagt: degradert-modus-matrise, strøm- og oppstartsrunbook og målt restarttid (dokumentasjon og harness; ingen antatte detaljer). Migrasjonsnummer tildeles av lead.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-JX1b",
+      "note": "Planlagt: gpu-node-register og claim-sperre mot tilbakekall; deler worker-register med H3 (ett register, ikke to). Migrasjonsnummer (220-249) tildeles av lead.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "PC-7: ordet «PC worker» kolliderer med ops/claude-worker (arkitektløkka, frosset). Noden heter gpu-node; ingen kodejobber eller selvendring på noden før worker-isolasjon (D-32) er bevist.",
+    "JX utvider core.tasks og core.watchdog (eierne): denne skjerven eier aldri samme tabell, tjeneste eller kodesti som en eier (config/continuity/single-owner.json)."
+  ]
+}
