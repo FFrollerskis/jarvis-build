@@ -1,16 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { SecurityEvent } from "@jarvis/contracts";
 import { EnvAlertChannelConfigSource, IndependentChannelAlertSink, ProviderIndependentAlertChannel } from "@jarvis/core";
-import { createMc13aRig, FakeSink } from "./support/mc13a-rig.ts";
+import { createMc13aRig } from "./support/mc13a-rig.ts";
 import { FakeTransport, smsEnv } from "./support/mc13a-fixtures.ts";
 
 /**
  * WP-MC13a fiks-runde 2 (NF-2): RETTFERDIGHET MELLOM TENANTS, bevist ende-til-ende mot ekte Postgres 16, den EKTE `SecurityEventRecorder` og den EKTE `IndependentChannelAlertSink` (virtuell sink-klokke, ett sveip per minutt, fake transport).
  * Reviewerens DP11a/DP11b som permanente tester, utvidet til 3 og 10 støyende tenants og til høy alvor:
  *  - et tenants FØRSTE kritiske (og høye) varsel i vinduet leveres i det første sveipet etter opprettelse (her: allerede av bakgrunnsleveringen ved opprettelse), uavhengig av hvor mange støyende tenants som finnes og uten å brenne forsøk eller utsettelser;
- *  - sveipets rekkefølge er rettferdig: innen samme alvorsrang går tenanten som har fått færrest levert siste time først (a), og alvorsrang går alltid først;
- *  - en tenantkatalog på 1000 tenants (taket) stopper ikke det første varselet;
- *  - ingen enkelt tenant kan tømme taket alene.
+ *  - en tenantkatalog på 1000 tenants (taket) stopper ikke det første varselet.
+ * Sveipets rettferdige rekkefølge og at ingen enkelt tenant kan tømme taket alene ligger i `wpmc13a-fairness-order`.
  * Støyen er KRITISKE varsler (`recovery.request`: ett varsel per hendelse) eller HØYE (`tenant.escape_attempt`) fra flere tenants, og varselet til B lages en gang tidlig eller sent i et løp (kald og varm start).
  */
 const rig = createMc13aRig("mc13a-fair", "a700");
@@ -26,7 +25,6 @@ const MIN = 60_000;
 const NO_FLOOD = { per_action_cap: 5_000, tenant_cap: 20_000, high_reserve: 0, critical_reserve: 0 };
 const critical = (t: string): SecurityEvent => rig.evt(t, { action: "recovery.request", reason: "recovery_requested", source: "identity_provider", risk: "critical" });
 const high = (t: string): SecurityEvent => rig.evt(t, { action: "tenant.escape_attempt", reason: "cross_tenant", source: "org_session", risk: "high" });
-const medium = (t: string): SecurityEvent => rig.evt(t, { action: "device.revoke", reason: "device_revoked_by_owner", source: "device_authority" });
 
 function channelRig(sinkOptions: Partial<ConstructorParameters<typeof IndependentChannelAlertSink>[0]> = {}) {
   const clock = { ms: Date.now() };
@@ -135,90 +133,3 @@ describe("1000-tenant-katalogen (tenantkatalogens tak): det første kritiske var
   }, 600_000);
 });
 
-describe("(a) rettferdig sveiprekkefølge: alvorsrang først, så færrest leverte siste time, så eldste", () => {
-  const orderOf = (sink: FakeSink): string[] => sink.calls.map((c) => `${c.scope.kind === "org" ? c.scope.tenant_id : "platform"}:${c.severity}`);
-  async function pending(t: string, ...events: SecurityEvent[]): Promise<void> {
-    const none = rig.make(null);
-    for (const e of events) await none.record(e);
-    await rig.makeDue(t);
-  }
-  async function delivered(t: string, n: number, make: (t: string) => SecurityEvent): Promise<void> {
-    const ok = rig.make(new FakeSink());
-    for (let i = 0; i < n; i += 1) await ok.record(make(t));
-  }
-
-  it("innen samme rang går tenanten med færrest leverte siste time først, selv om dens varsel er NYERE (ren eldste-først ga hver frigjorte plass til tenanten med det eldste backloggen)", async () => {
-    const [busy, quiet] = [await rig.freshTenant(), await rig.freshTenant()];
-    await delivered(busy, 2, critical); // busy har fått to kritiske levert siste time
-    await pending(busy, critical(busy)); // busys ventende varsel er det ELDSTE
-    await pending(quiet, critical(quiet)); // quiets er nyere, men quiet har fått ingenting levert
-    const sink = new FakeSink();
-    await rig.make(sink).dispatchPending({ tenantIds: [busy, quiet] });
-    expect(orderOf(sink)).toEqual([`${quiet}:critical`, `${busy}:critical`]);
-  }, 120_000);
-
-  it("ved lik leveringstelling avgjør eldste varsel, så tenant-id: rekkefølgen er deterministisk", async () => {
-    const [a, b, c] = [await rig.freshTenant(), await rig.freshTenant(), await rig.freshTenant()];
-    await pending(b, critical(b)); // eldst
-    await pending(c, critical(c));
-    await pending(a, critical(a)); // nyest
-    const sink = new FakeSink();
-    await rig.make(sink).dispatchPending({ tenantIds: [a, b, c] });
-    expect(orderOf(sink)).toEqual([`${b}:critical`, `${c}:critical`, `${a}:critical`]);
-  }, 120_000);
-
-  it("alvorsrang går ALLTID først: et kritisk varsel i en tenant som har fått mye levert går foran et middels varsel i en tenant som ikke har fått noe", async () => {
-    const [busy, quiet] = [await rig.freshTenant(), await rig.freshTenant()];
-    await delivered(busy, 4, critical);
-    await pending(quiet, medium(quiet));
-    await pending(busy, critical(busy));
-    const sink = new FakeSink();
-    await rig.make(sink).dispatchPending({ tenantIds: [quiet, busy] });
-    expect(orderOf(sink)).toEqual([`${busy}:critical`, `${quiet}:medium`]);
-  }, 120_000);
-
-  it("leveringstellingen er per alvorsrang: en tenant med tre leverte KRITISKE og et ventende høyt varsel går foran en tenant med ett levert HØYT varsel (telling over alle ranger ville snudd rekkefølgen)", async () => {
-    const [x, y] = [await rig.freshTenant(), await rig.freshTenant()];
-    await delivered(x, 3, critical);
-    await delivered(y, 1, high);
-    await pending(y, high(y)); // y: 1 høy levert, og dens ventende varsel er det ELDSTE (eldste-først ville gitt y først)
-    await pending(x, high(x)); // x: 0 høye levert (men 3 kritiske)
-    const sink = new FakeSink();
-    await rig.make(sink).dispatchPending({ tenantIds: [y, x] });
-    expect(orderOf(sink)).toEqual([`${x}:high`, `${y}:high`]);
-  }, 120_000);
-
-  it("kun varsler levert i den siste timen teller (et varsel levert for mer enn en time siden gir ingen fordel eller ulempe)", async () => {
-    const [old, fresh] = [await rig.freshTenant(), await rig.freshTenant()];
-    await delivered(old, 3, critical);
-    await rig.db.adminPool.query("ALTER TABLE security_alerts DISABLE TRIGGER security_alerts_guard_trg"); // tidspunktet er uforanderlig for runtime-rollen: bakdateres her som administrator, kun for å teste vinduet
-    try {
-      await rig.db.adminPool.query("UPDATE security_alerts SET notified_at = now() - interval '2 hours' WHERE tenant_id = $1", [old]);
-    } finally {
-      await rig.db.adminPool.query("ALTER TABLE security_alerts ENABLE ALWAYS TRIGGER security_alerts_guard_trg");
-    }
-    await delivered(fresh, 1, critical);
-    await pending(fresh, critical(fresh)); // fresh: 1 levert siste time, eldst
-    await pending(old, critical(old)); // old: 0 siste time (3 for to timer siden), nyere
-    const sink = new FakeSink();
-    await rig.make(sink).dispatchPending({ tenantIds: [fresh, old] });
-    expect(orderOf(sink)).toEqual([`${old}:critical`, `${fresh}:critical`]);
-  }, 120_000);
-});
-
-describe("(c) ingen enkelt tenant kan tømme taket alene", () => {
-  it("én tenant med alle tre klasser (10 middels + 15 høye + 20 kritiske = 45 mot taket 50) lar B sitt kritiske varsel gå rett gjennom: ingen utsettelse, ingen brente forsøk", async () => {
-    const { transport, sink } = channelRig();
-    const [a, b] = [await rig.freshTenant(), await rig.freshTenant()];
-    const rec = rig.make(sink, { flood: NO_FLOOD });
-    for (let i = 0; i < 12; i += 1) await rec.record(medium(a));
-    for (let i = 0; i < 20; i += 1) await rec.record(high(a));
-    for (let i = 0; i < 25; i += 1) await rec.record(critical(a));
-    expect(transport.sent.length).toBe(45); // 10 + 15 + 20: delbudsjettene binder, ikke det globale taket
-    const res = rig.recorded(await rec.record(critical(b)));
-    expect(res.delivery).toMatchObject({ attempted: 1, delivered: 1, deferred: 0 });
-    const [row] = await rig.rows("SELECT notified_at, notify_attempts, notify_deferred_count FROM security_alerts WHERE tenant_id = $1 AND rule_id = 'recovery_or_passkey'", [b]);
-    expect(row).toMatchObject({ notify_attempts: 1, notify_deferred_count: 0 });
-    expect(row!["notified_at"]).not.toBeNull();
-  }, 120_000);
-});

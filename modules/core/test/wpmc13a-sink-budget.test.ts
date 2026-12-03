@@ -313,9 +313,37 @@ describe("D (NF-2): første-varsel-reserven: et tenants første varsler kommer f
     expect(await r.send("high", "t-new-h")).toEqual(LIMITED);
   });
 
+  it("regnskapet husker de NYESTE varslene: en tenant som la frem tre nye varsler for 30 minutter siden er fortsatt støyende når de første tre har utløpt", async () => {
+    const r = rig({ maxPerHour: 1, highReservePerHour: 0, criticalReservePerHour: 0, firstAlertReserveCriticalPerHour: 1, perTenantCriticalPerHour: 50 });
+    expect(await r.send("critical", "t-x")).toEqual(OK); // T0: taket (1) fullt
+    r.clock.ms = T0 + 1_000;
+    expect(await r.send("critical", "t-z"), "z bruker første-varsel-puljen").toEqual(OK);
+    r.clock.ms = T0 + 2_000;
+    for (let i = 0; i < 3; i += 1) expect(await r.send("critical", "t-y"), `y ${i}`).toEqual(LIMITED); // y1-y3 (sett kl. +2 s)
+    r.clock.ms = T0 + 30 * MIN;
+    for (let i = 0; i < 3; i += 1) expect(await r.send("critical", "t-y"), `y ${i + 3}`).toEqual(LIMITED); // y4-y6 (sett kl. +30 min): y1-y3 fortrenges, ikke y4-y6
+    r.clock.ms = T0 + HOUR + 2_000; // x og z er utløpt (y1-y3 utløp kl. +1 t + 2 s)
+    expect(await r.send("critical", "t-w"), "w tar den ene vanlige plassen").toEqual(OK);
+    r.clock.ms = T0 + HOUR + 3_000;
+    expect(await r.send("critical", "t-y"), "y4-y6 lever til +90 min: y er fortsatt støyende (første-varsel-puljen er ledig)").toEqual(LIMITED);
+  });
+
+  it("klassene har hvert sitt regnskap: to høye varsler gjør ikke tenanten støyende for kritiske, og omvendt", async () => {
+    const r = rig({ maxPerHour: 1, highReservePerHour: 0, criticalReservePerHour: 0 });
+    expect(await r.send("critical", "t-x")).toEqual(OK); // taket (1) er fullt for alle klasser
+    expect(await r.send("high", "t-y")).toEqual(OK); // første-varsel høy 1
+    expect(await r.send("high", "t-y")).toEqual(OK); // første-varsel høy 2
+    expect(await r.send("critical", "t-y"), "kritisk har eget regnskap og egen pulje: tenantens første kritiske").toEqual(OK);
+    expect(await r.send("critical", "t-y"), "andre kritiske").toEqual(OK);
+    expect(await r.send("high", "t-y"), "tredje høye: støyende i høy").toEqual(LIMITED);
+    expect(await r.send("critical", "t-y"), "tredje kritiske: støyende i kritisk").toEqual(LIMITED);
+  });
+
   it("minnet er begrenset: regnskapet over «ny» rydder utløpte nøkler når det vokser over grensen (5000 tenants i første time, 5000 nye to timer senere: de gamle er borte), og høyst tre oppføringer per nøkkel", async () => {
     const r = rig({ maxPerHour: 1, highReservePerHour: 0, criticalReservePerHour: 0 });
     const state = (r.sink as unknown as { presented: Map<string, Array<{ id: string; seen: number }>> }).presented;
+    await r.send("medium", "t-low");
+    expect([...state.keys()].filter((k) => k.startsWith("low|")), "lavalvor føres ikke i regnskapet (den bruker aldri reserven)").toEqual([]);
     for (let i = 0; i < 5_000; i += 1) await r.send("critical", `t-many-${i}`);
     expect(state.has("critical|org:t-many-0")).toBe(true);
     expect(state.size).toBe(5_000);
