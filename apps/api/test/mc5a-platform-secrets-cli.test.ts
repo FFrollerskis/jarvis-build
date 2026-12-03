@@ -481,7 +481,8 @@ describe("H: fiks-runde 2 (B-N6: toerrkjoeringen av register sier det samme som 
       const dry = await cli(args);
       const confirmed = await cli([...args, "--confirm", ID]);
       expect(confirmed.code, label).toBe(3);
-      expect(confirmed.err, label).toContain("entry_retired");
+      expect(confirmed.err.trim(), label).toBe("avvist: entry_retired");
+      expect(dry.err.trim(), label).toBe("avvist: entry_retired");
       expect(dry.code, label).toBe(confirmed.code);
       expect(dry.err, label).toBe(confirmed.err);
       expect(dry.out, label).not.toContain("idempotent");
