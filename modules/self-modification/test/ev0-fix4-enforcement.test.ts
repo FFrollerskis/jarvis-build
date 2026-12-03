@@ -240,13 +240,15 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
       "modules/finance/scripts/check-schema-classes.ts", "modules/core/check-schema-classes.ts", "modules/core/scripts/lib/check-schema-classes.ts", "modules/core/src/schema-classes.baseline.json", "modules/finance/src/db/schema-classes.baseline.json", "x/modules/core/src/db/schema-classes.baseline.json",
       // class-c i tool-gateway: annen modul, undermappe, ikke i src/, prefiks foran
       "modules/comms/src/class-c-pipeline.ts", "modules/tool-gateway/class-c-pipeline.ts", "modules/tool-gateway/src/sub/class-c-pipeline.ts", "x/modules/tool-gateway/src/class-c-pipeline.ts", "modules/tool-gateway/scripts/class-c-pipeline.ts",
-      // domeneadaptere: ikke i src/, undermappe, annen mappe enn modules/
+      // domeneadaptere: ikke i src/, undermappe, annen mappe enn modules/, flere ledd mellom modules/ og src/ (modulnavnet er ETT ledd)
       "modules/business/class-c-adapter.ts", "modules/business/src/sub/class-c-adapter.ts", "apps/api/src/class-c-adapter.ts", "packages/contracts/src/class-c-adapter.ts", "x/modules/growth/src/class-c-adapter.ts",
+      "modules/a/b/src/class-c-adapter.ts", "modules/tool-gateway/sub/src/class-c-adapter.ts",
       // api-gruppen: annen app, ikke i src/, undermappe
       "apps/other/src/class-c-wiring.ts", "apps/api/class-c-wiring.ts", "apps/api/src/sub/oidc-wiring.ts", "apps/web/src/oidc-routes.ts", "modules/core/src/oidc-routes.ts", "apps/api/lib/mc-membership.ts", "x/apps/api/src/mc-membership.ts",
       // T1 i tool-gateway
       "modules/comms/src/ledger-reconcile.ts", "modules/tool-gateway/ledger-reservation.ts", "modules/tool-gateway/src/sub/idempotency-requirements.ts", "x/modules/tool-gateway/src/ledger-reconcile.ts",
-      // kjernetjenestene: annen modul, ikke i services/, undermappe
+      // kjernetjenestene: annen modul, ikke i services/ (annen undermappe av src/), undermappe
+      "modules/core/src/db/verified-login.ts", "modules/core/src/testing/org-lifecycle.ts", "modules/core/src/other/idp-link-service.ts",
       "modules/finance/src/services/verified-login.ts", "modules/core/src/verified-login.ts", "modules/core/src/services/sub/oidc-login-service.ts", "modules/core/src/idp-link-service.ts", "modules/context/src/services/org-lifecycle.ts", "x/modules/core/src/services/org-profile.ts",
       // MC5a-trioen: annen modul, ikke i services/, annen app, undermappe, prefiks foran
       "modules/finance/src/services/platform-role.ts", "modules/core/src/platform-role.ts", "modules/core/src/services/sub/platform-role.ts", "x/modules/core/src/services/platform-role.ts", "modules/core/src/infisical-platform-provider.ts",
