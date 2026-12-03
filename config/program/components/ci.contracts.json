@@ -70,7 +70,7 @@
   "owner": {
     "role": "owner",
     "escalation": "eier (se runbook)",
-    "runbook": null
+    "runbook": "docs/runbooks/WPCI0_INTERFACE_AUDIT.md"
   },
   "pending_work": [],
   "notes": [
