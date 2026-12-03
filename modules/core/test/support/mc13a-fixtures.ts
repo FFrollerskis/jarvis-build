@@ -15,7 +15,7 @@ export const syntheticAccount = (): string => ["AC", "a1".repeat(16)].join("");
 /** Syntetisk SMS-nøkkel (gyldig Twilio-form: 20-64 alfanumeriske tegn). */
 export const syntheticCredential = (): string => ["fixture", "Credential", "Q9x1y2z3"].join("");
 /** Syntetisk Telegram-nøkkel (gyldig form: bot-id, kolon, 20-100 URL-trygge tegn). */
-export const syntheticTelegramCredential = (): string => ["12345", ":", "fixture-token-", "a1b2c3d4e5f6"].join("");
+export const syntheticTelegramCredential = (): string => ["12345", ":", "fixture-bot-", "a1b2c3d4e5f6"].join("");
 
 const NAMES = SECURITY_ALERT_CHANNEL_ENV;
 /** Fullt SMS-miljø med syntetiske verdier. */
