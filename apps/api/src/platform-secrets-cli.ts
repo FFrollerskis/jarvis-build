@@ -347,6 +347,8 @@ const COMMANDS: Record<string, CommandSpec> = {
         return EXIT.refused;
       }
       const existing = await c.rt.registry.get(id);
+      // B-N6: en AVVIKLET id kan aldri registreres paa nytt. `--confirm` feiler med entry_retired FOER metadata sammenlignes, saa toerrkjoeringen skal si noeyaktig det samme (samme linje, samme exit), ikke «idempotent» eller «konflikt».
+      if (existing !== null && existing.status === "retired") return registryFailure(c.io, new PlatformRegistryError("entry_retired"));
       const differing = existing === null ? [] : registrationDifferences(existing, v.value);
       if (existing !== null && differing.length > 0) {
         c.io.err(`konflikt: ${id} finnes med annen metadata (felt: ${differing.join(", ")}) - bruk update`);

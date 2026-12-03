@@ -465,6 +465,32 @@ describe("G: fiks-runde 1 (A-L8: kalenderfrist er synlig; B-M2: not_migrated er 
   });
 });
 
+describe("H: fiks-runde 2 (B-N6: toerrkjoeringen av register sier det samme som --confirm for en avviklet id)", () => {
+  const ID = "prod.n6-retired-key";
+  const REG = ["register", "--id", ID, "--category", "backup", "--display-name", "Avviklet nøkkel (test)", "--purpose", "Syntetisk testoppføring for avvikling", "--owner-role", "recovery_custodian", "--storage", "offline_escrow",
+    "--services", "platform-plane", "--risk-class", "special", "--rotation-policy", "runbook_only", "--break-glass", "offline_escrow"];
+
+  it("en avviklet id: toerrkjoeringen (identisk OG avvikende metadata) gir avvist: entry_retired med exit 3, noeyaktig som --confirm; en levende id er fortsatt idempotent i toerrkjoeringen", async () => {
+    expect((await cli([...REG, "--confirm", ID])).code).toBe(0);
+    const live = await cli(REG);
+    expect(live.code, live.err).toBe(0);
+    expect(live.out).toContain("idempotent");
+    expect((await cli(["retire", ID, "--reason", "no_longer_needed", "--confirm", ID])).code).toBe(0);
+    const changed = REG.map((a) => (a === "Syntetisk testoppføring for avvikling" ? "Helt annet formål for avviklingen" : a));
+    for (const [label, args] of [["identisk metadata", REG], ["avvikende metadata", changed]] as const) {
+      const dry = await cli(args);
+      const confirmed = await cli([...args, "--confirm", ID]);
+      expect(confirmed.code, label).toBe(3);
+      expect(confirmed.err, label).toContain("entry_retired");
+      expect(dry.code, label).toBe(confirmed.code);
+      expect(dry.err, label).toBe(confirmed.err);
+      expect(dry.out, label).not.toContain("idempotent");
+      expect(dry.out + dry.err, label).not.toContain("konflikt");
+    }
+    expect(await new PlatformSecretRegistry(admin).get(ID)).toMatchObject({ status: "retired" });
+  });
+});
+
 describe("F: INGEN verdi, ingen hemmelighet og ingen skrivekommando", () => {
   it("kommandolisten er fast og har ingen kommando som leser/skriver/sletter en verdi", () => {
     expect([...PLATFORM_CLI_COMMANDS].sort()).toEqual([
