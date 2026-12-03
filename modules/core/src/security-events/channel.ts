@@ -276,10 +276,29 @@ export interface ProviderIndependentAlertChannelOptions {
   now?: () => number;
 }
 
+/** Kanalens beredskap uten at noe sendes: aldri en verdi, kun status og en kort kode. */
+export type ChannelStatus =
+  | { status: "configured"; kind: IndependentChannelKind }
+  | { status: "unconfigured" }
+  | { status: "invalid" | "unavailable"; code: ChannelConfigCode };
+
 export class ProviderIndependentAlertChannel implements IndependentAlertChannel {
   private readonly now: () => number;
   constructor(private readonly options: ProviderIndependentAlertChannelOptions) {
     this.now = options.now ?? (() => Date.now());
+  }
+
+  /** Er kanalen klar? Leser konfigurasjonen (som ved en sending) og sender ingenting. Kaster aldri. Brukes av oppstartsloggen: en kanal som ikke er klar skal ikke være en overraskelse først når et varsel skal ut. */
+  async status(): Promise<ChannelStatus> {
+    let resolved: ChannelConfigResult;
+    try {
+      resolved = await this.options.source.resolve();
+    } catch {
+      resolved = { status: "unavailable", code: "secret_provider_unavailable" };
+    }
+    if (resolved.status === "configured") return { status: "configured", kind: resolved.config.kind };
+    if (resolved.status === "unconfigured") return { status: "unconfigured" };
+    return { status: resolved.status, code: resolved.code };
   }
 
   async send(message: IndependentAlertMessage): Promise<ChannelSendResult> {

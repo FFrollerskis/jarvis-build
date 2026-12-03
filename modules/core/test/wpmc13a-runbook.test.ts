@@ -1,0 +1,211 @@
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import {
+  MINIMUM_RESPONSE_INTENTS, SECURITY_ALERT_REASON_CODES, SECURITY_ALERT_STATES, SECURITY_EVENT_ACTIONS, SECURITY_EVENT_REASONS, SECURITY_EVENT_RESERVED_ACTIONS, SECURITY_EVENT_SOURCES, SECURITY_RATE_LIMIT_CLASSES, SECURITY_RULE_IDS
+} from "@jarvis/contracts";
+import { CHANNEL_FAILURE_CODES, DEFAULT_SECURITY_FLOOD_CONFIG, DEFAULT_SECURITY_RATE_LIMIT_POLICY, SECURITY_ALERT_CHANNEL_ENV, SECURITY_DELIVERY_MAX_ATTEMPTS, SECURITY_RULES } from "../src/index.ts";
+import { stripComments } from "./support/sink-guard.ts";
+
+/**
+ * WP-MC13a: dokumentvakt for `docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md`. Runbooken er en del av leveransen (utrulling AV -> PÅ, selvtest av kanalen, rollback, hook-punkter, ærlig NOT VERIFIED og DEFERRED) og skal ikke råtne:
+ *  - den har de påkrevde seksjonene i fast rekkefølge,
+ *  - hver kode-/skriptsti den nevner finnes, og hver `wpmc13a-*`-test den peker på finnes,
+ *  - den nevner ALLE handlinger, kilder, regler, intensjoner, tilstander, årsakskoder, rate-limit-klasser, feilkoder og miljønavn koden faktisk har (en ny verdi uten dokumentasjon feiler),
+ *  - regeltabellen, rate-limit-standardene og flomtakene i dokumentet er de samme som i koden,
+ *  - påstanden «ingen produsent er koblet» er sann (ingen annen kode bruker recorderen eller rate-limit-biblioteket),
+ *  - den er ærlig (NOT VERIFIED, DEFERRED) og har ingen plassholdere, e-postadresser, telefonnumre eller personnavn.
+ */
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const doc = readFileSync(join(ROOT, "docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md"), "utf8");
+const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
+const section = (n: number): string => {
+  const m = new RegExp(`^## ${n}\\. [^\\n]*\\n([\\s\\S]*?)(?=^## \\d+\\. |$(?![\\s\\S]))`, "m").exec(doc);
+  return m?.[1] ?? "";
+};
+
+function expandBraces(path: string): string[] {
+  const m = /^(.*)\{([^{}]+)\}(.*)$/.exec(path);
+  return m === null ? [path] : (m[2] as string).split(",").flatMap((alt) => expandBraces(`${m[1]}${alt}${m[3]}`));
+}
+
+function findTest(name: string): boolean {
+  const roots = ["apps", "modules", "packages", "ops"].map((r) => join(ROOT, r));
+  const walk = (dir: string): boolean => {
+    for (const entry of readdirSync(dir)) {
+      if (entry === "node_modules" || entry === ".git") continue;
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) {
+        if (walk(full)) return true;
+      } else if (entry === `${name}.test.ts` || entry === `${name}.test.mjs`) return true;
+    }
+    return false;
+  };
+  return roots.some(walk);
+}
+
+describe("struktur og ærlighet", () => {
+  it("har de seksjonene i fast rekkefølge (1-16) med de riktige titlene for utrulling, hook-punkter, NOT VERIFIED og DEFERRED", () => {
+    const headings = [...doc.matchAll(/^## (\d+)\. (.+)$/gm)].map((m) => [Number(m[1]), m[2] as string] as const);
+    expect(headings.map(([n]) => n)).toEqual(Array.from({ length: 16 }, (_, i) => i + 1));
+    expect(headings.find(([n]) => n === 4)?.[1]).toMatch(/Regeltabellen/);
+    expect(headings.find(([n]) => n === 6)?.[1]).toMatch(/uavhengige varslingskanalen/);
+    expect(headings.find(([n]) => n === 9)?.[1]).toMatch(/Flagg, utrulling og rollback/);
+    expect(headings.find(([n]) => n === 10)?.[1]).toMatch(/HOOK POINTS/);
+    expect(headings.find(([n]) => n === 14)?.[1]).toBe("NOT VERIFIED");
+    expect(headings.find(([n]) => n === 15)?.[1]).toMatch(/DEFERRED og PARTIAL/);
+    expect(headings.find(([n]) => n === 16)?.[1]).toMatch(/Forslag/);
+  });
+
+  it("er ærlig: status NOT VERIFIED, flagg AV = main, ingen ekte melding sendt, D-64 uberørt, ingen produsent koblet, og ingen plassholdere", () => {
+    expect(doc).toMatch(/IKKE KJØRT MOT NAS-en, INGEN EKTE SMS ELLER TELEGRAM-MELDING ER SENDT, INGENTING ER `VERIFIED`/);
+    expect(doc).toContain("`JARVIS_MC_SECEVENTS`");
+    expect(doc).toContain("**flagg AV = main**");
+    expect(doc).toContain("CORE_DEPENDENCY_DECISION_REQUIRED=false");
+    expect(doc).toContain("`HARD_EXTERNAL_BLOCKER`");
+    expect(doc).toContain("**Ingen produsent er koblet**");
+    expect(doc).not.toMatch(/PLASSHOLDER|TODO|TBD|FIXME|XXX/);
+    expect(doc.length).toBeGreaterThan(14_000);
+    const notVerified = section(14);
+    for (const text of ["NAS-en", "ekte SMS- eller Telegram-leverandør", "hemmelighetsleverandør", "154 tegn"]) expect(notVerified, text).toContain(text);
+  });
+
+  it("har ingen e-postadresser, telefonnumre, URL-er med brukernavn eller personnavn (offentlig repo)", () => {
+    expect(doc).not.toMatch(/[A-Za-z0-9._-]+@[A-Za-z0-9.-]+\.[a-z]{2,}/);
+    expect(doc).not.toMatch(/\+?\d{2}[ -]?\d{2}[ -]?\d{2}[ -]?\d{2}[ -]?\d{2}\b(?!\d)/);
+    // navnene bygges ved kjøring: selve vakten skal heller ikke skrive dem ut i et offentlig repo
+    const forbidden = new RegExp([["Tob", "ias"], ["tswork", "flow"], ["FFroller", "skis"]].map((parts) => parts.join("")).join("|"));
+    expect(doc).not.toMatch(forbidden);
+  });
+});
+
+describe("dokumentet følger koden", () => {
+  it("hver sti i backticks finnes (klammeutvidelse støttes)", () => {
+    const paths = [...new Set([...doc.matchAll(/`((?:apps|modules|packages|ops|infra|docs|config)\/[A-Za-z0-9_./{},-]+\.[a-z]+)`/g)].map((m) => m[1] as string))].flatMap(expandBraces);
+    expect(paths.length).toBeGreaterThan(20); // sanity: skanneren finner stiene
+    expect(paths.filter((p) => !existsSync(join(ROOT, p)))).toEqual([]);
+  });
+
+  it("hver `wpmc13a-*`-test dokumentet peker på finnes", () => {
+    const names = [...new Set([...doc.matchAll(/`(wpmc13a-[a-z0-9-]+)`/g)].map((m) => m[1] as string))];
+    expect(names.length).toBeGreaterThanOrEqual(10);
+    expect(names.filter((n) => !findTest(n))).toEqual([]);
+  });
+
+  it("nevner ALLE handlinger, kilder, regler, intensjoner, tilstander, årsakskoder, rate-limit-klasser og kanalfeilkoder koden har", () => {
+    for (const v of SECURITY_EVENT_ACTIONS) expect(doc, v).toContain(`\`${v}\``);
+    for (const v of SECURITY_EVENT_SOURCES) expect(doc, v).toContain(`\`${v}\``);
+    for (const v of SECURITY_RULE_IDS) expect(doc, v).toContain(`\`${v}\``);
+    for (const v of MINIMUM_RESPONSE_INTENTS) expect(doc, v).toContain(`\`${v}\``);
+    for (const v of SECURITY_ALERT_STATES) expect(doc, v).toContain(`\`${v}\``);
+    for (const v of SECURITY_ALERT_REASON_CODES) expect(doc, v).toContain(`\`${v}\``);
+    for (const v of SECURITY_RATE_LIMIT_CLASSES) expect(doc, v).toContain(`\`${v}\``);
+    for (const v of CHANNEL_FAILURE_CODES) expect(doc, v).toContain(`\`${v}\``);
+    expect(SECURITY_EVENT_REASONS).toHaveLength(31);
+    expect(doc).toContain("`reason` har 31 maskinkoder");
+    expect(SECURITY_EVENT_ACTIONS).toHaveLength(19);
+    expect(doc).toContain("`action` (19)");
+    expect(SECURITY_EVENT_SOURCES).toHaveLength(12);
+    expect(doc).toContain("`source` 12 produsenter");
+  });
+
+  it("regeltabellen i §4 har én rad per regel, med radnummer, alvorsgulv og ALLE grunnintensjonene som koden har", () => {
+    const table = section(4);
+    const rows = new Map(table.split("\n").filter((l) => l.startsWith("| ")).map((l) => [/^\| [^|]+\| `([a-z_]+)` \|/.exec(l)?.[1] ?? "", l] as const));
+    expect(SECURITY_RULES).toHaveLength(15);
+    for (const rule of SECURITY_RULES) {
+      const row = rows.get(rule.id);
+      expect(row, `rad for ${rule.id}`).toBeDefined();
+      const cells = (row as string).split("|").map((c) => c.trim());
+      expect(cells[1], `${rule.id}: radnummer`).toBe(rule.plan_row === null ? (rule.id === "rate_limit_repeated_deny" ? "§11.3" : "hjelp") : String(rule.plan_row));
+      expect(cells[5], `${rule.id}: alvor`).toBe(rule.severity);
+      for (const intent of rule.intents) expect(row, `${rule.id}: ${intent}`).toContain(`\`${intent}\``);
+      for (const action of rule.actions) expect(row, `${rule.id}: ${action}`).toContain(`\`${action}\``);
+    }
+    for (const [id] of rows) if (id !== "") expect(SECURITY_RULES.some((r) => r.id === id), id).toBe(true);
+  });
+
+  it("terskel og vindu i regeltabellen er de samme som standardene i koden", () => {
+    const table = section(4);
+    const expected: Record<string, string> = {
+      class_d_repeated_deny: "3 innen 10 min per tenant",
+      device_enrollment_burst: "3 innen 60 min per tenant",
+      org_switch_burst: "6 innen 10 min per aktør",
+      auth_failures: "5 innen 10 min per aktør",
+      rate_limit_repeated_deny: "1 innen 60 min per rate-limit-klasse",
+      event_flood: "1 innen 60 min per tenant"
+    };
+    for (const [id, text] of Object.entries(expected)) {
+      const row = table.split("\n").find((l) => l.includes(`\`${id}\``)) ?? "";
+      expect(row, id).toContain(text);
+    }
+    expect(read("modules/core/src/security-events/rules.ts")).toMatch(/class_d_repeated_deny: \{ window_ms: 10 \* 60_000, threshold: 3,/);
+    expect(read("modules/core/src/security-events/rules.ts")).toMatch(/device_enrollment_burst: \{ window_ms: HOUR_MS, threshold: 3,/);
+    expect(read("modules/core/src/security-events/rules.ts")).toMatch(/org_switch_burst: \{ window_ms: 10 \* 60_000, threshold: 6,/);
+    expect(read("modules/core/src/security-events/rules.ts")).toMatch(/auth_failures: \{ window_ms: 10 \* 60_000, threshold: 5,/);
+  });
+
+  it("rate-limit-standardene og flomtakene i dokumentet er de samme som i koden", () => {
+    const windowText = (ms: number): string => (ms === 3_600_000 ? "time" : ms < 120_000 ? `${ms / 1_000} s` : `${ms / 60_000} min`);
+    const rl = section(7);
+    for (const cls of SECURITY_RATE_LIMIT_CLASSES) {
+      const p = DEFAULT_SECURITY_RATE_LIMIT_POLICY[cls];
+      expect(rl, cls).toContain(`\`${cls}\` (${p.limit} per ${windowText(p.window_ms)}, ${p.deny_signal_threshold})`);
+    }
+    const f = DEFAULT_SECURITY_FLOOD_CONFIG;
+    expect(f.window_ms).toBe(3_600_000);
+    const recorder = section(5);
+    expect(recorder).toContain(`tak per handling (${f.per_action_cap} per time) og per tenant (${f.tenant_cap} per time), pluss en reserve på ${f.critical_reserve} for kritiske`);
+    expect(recorder).toContain(`høyst ${SECURITY_DELIVERY_MAX_ATTEMPTS} forsøk`);
+  });
+
+  it("dokumenterer selvtest-kommandoene i skriptet, kanalvariablene og at flagget står i .env.example, compose og service-env", () => {
+    const script = read("ops/nas/security-channel-selftest.sh");
+    expect(script).toContain("status|send");
+    for (const cmd of ["status", "send", "send --confirm send-test"]) expect(doc, cmd).toContain(`ops/nas/security-channel-selftest.sh ${cmd}`);
+    for (const env of Object.values(SECURITY_ALERT_CHANNEL_ENV)) {
+      expect(doc, env).toContain(`\`${env}\``);
+      expect(read(".env.example"), env).toContain(`# ${env}=`);
+      expect(read("infra/local/service-env.mjs"), env).toContain(`"${env}"`);
+      expect(read("infra/local/docker-compose.yml").match(new RegExp(`${env}: "\\$\\{${env}:-\\}"`, "g")), env).toHaveLength(1);
+    }
+    expect(read(".env.example")).toContain("# JARVIS_MC_SECEVENTS=true");
+    expect(read("infra/local/docker-compose.yml").match(/JARVIS_MC_SECEVENTS: "\$\{JARVIS_MC_SECEVENTS:-\}"/g)).toHaveLength(1);
+    expect(read("modules/core/src/db/migrations/164_security_event_plane.sql")).toContain("docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md");
+  });
+
+  it("hook-tabellen i §10 dekker hver handling en produsent kan sende (alle unntatt den reserverte), og dokumentet sier at hooks er DEFERRED", () => {
+    const hooks = section(10);
+    for (const action of SECURITY_EVENT_ACTIONS.filter((a) => !SECURITY_EVENT_RESERVED_ACTIONS.includes(a))) expect(hooks, action).toContain(`\`${action}\``);
+    expect(hooks).not.toContain("`plane.flood`");
+    expect(section(15)).toContain("Produsent-hooks");
+  });
+
+  it("påstanden «ingen produsent er koblet» er sann: ingen annen kode bruker recorderen eller rate-limit-biblioteket", () => {
+    const allowed = new Set(["modules/core/src/index.ts", "apps/api/src/mc-security-events.ts"]);
+    const offenders: string[] = [];
+    const walk = (dir: string): void => {
+      for (const name of readdirSync(dir)) {
+        if (name === "node_modules" || name === "dist") continue;
+        const full = join(dir, name);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (name.endsWith(".ts") && !name.endsWith(".d.ts")) {
+          const rel = full.slice(ROOT.length + 1);
+          if (rel.startsWith("modules/core/src/security-events/") || allowed.has(rel)) continue;
+          if (/\b(SecurityEventRecorder|createSecurityEventRecorder|NoopSecurityEventRecorder|SecurityRateLimiter|denySignalToSecurityEvent|IndependentChannelAlertSink|mcSecurityEventsOrExit|startMcSecurityEvents)\b/.test(stripComments(readFileSync(full, "utf8")))) offenders.push(rel);
+        }
+      }
+    };
+    for (const root of ["apps", "modules", "packages"]) for (const pkg of readdirSync(join(ROOT, root))) if (statSync(join(ROOT, root, pkg), { throwIfNoEntry: false })?.isDirectory() && existsSync(join(ROOT, root, pkg, "src"))) walk(join(ROOT, root, pkg, "src"));
+    // oppstartsfilen `mc-security-events.ts` er en del av pakken selv; `main.ts` har kun importen og oppstartslinjen (ingen recorder-bruk)
+    expect(offenders.sort()).toEqual(["apps/api/src/main.ts"]);
+  });
+
+  it("programindeksen har skjerven, og den peker på runbooken", () => {
+    const shard = JSON.parse(read("config/program/components/core.security-events.json")) as { owner: { runbook: string }; state_store: { tables: string[]; migrations: string[] } };
+    expect(shard.owner.runbook).toBe("docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md");
+    expect(shard.state_store.tables).toEqual(["security_alerts", "security_events"]);
+    expect(shard.state_store.migrations).toEqual(["164_security_event_plane.sql"]);
+  });
+});

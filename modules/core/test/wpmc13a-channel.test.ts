@@ -415,6 +415,21 @@ describe("E: kanalen (ProviderIndependentAlertChannel) over en fake transport", 
     for (const view of [JSON.stringify(ch), String(ch), inspect(ch, { depth: 12, showHidden: true })]) expect(leaks(view)).toEqual([]);
   });
 
+  it("status() sier om kanalen er klar uten å sende noe: konfigurert (kanaltype), ikke konfigurert, ugyldig og utilgjengelig (kun kode); aldri verdier", async () => {
+    const t = new FakeTransport();
+    expect(await channelOf(smsEnv(), { sms: t }).status()).toEqual({ status: "configured", kind: "sms" });
+    expect(await channelOf(telegramEnv(), { telegram: t }).status()).toEqual({ status: "configured", kind: "telegram" });
+    expect(await channelOf({}, { sms: t }).status()).toEqual({ status: "unconfigured" });
+    expect(await channelOf(smsEnv({ [NAMES.recipient]: "123" }), { sms: t }).status()).toEqual({ status: "invalid", code: "recipient_invalid" });
+    const unavailable = new ProviderIndependentAlertChannel({ source: { resolve: () => Promise.resolve({ status: "unavailable", code: "secret_provider_unavailable" }) }, transports: {}, now: () => NOW });
+    expect(await unavailable.status()).toEqual({ status: "unavailable", code: "secret_provider_unavailable" });
+    const throwing = new ProviderIndependentAlertChannel({ source: { resolve: () => { throw new Error(`kastet ${CREDENTIAL}`); } }, transports: {}, now: () => NOW });
+    const r = await throwing.status();
+    expect(r).toEqual({ status: "unavailable", code: "secret_provider_unavailable" });
+    expect(leaks(JSON.stringify(r))).toEqual([]);
+    expect(t.sent).toEqual([]);
+  });
+
   it("samtidige utsendelser deler ingen tilstand (hver får sin egen tekst)", async () => {
     const t = new FakeTransport();
     t.delay = 5;

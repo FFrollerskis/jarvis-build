@@ -512,7 +512,11 @@ export const SERVICE_ENV = {
     // vært stille virkningsløst (vakt: `wpmc1a-oidc-wiring.test.ts`).
     "JARVIS_OIDC", "JARVIS_OIDC_ISSUER", "JARVIS_OIDC_CLIENT_ID", "JARVIS_OIDC_CLIENT_SECRET_REF", "JARVIS_OIDC_REDIRECT_URIS", "JARVIS_OIDC_SCOPES", "JARVIS_OIDC_ALGS", "JARVIS_OIDC_CLOCK_SKEW_SECONDS",
     "JARVIS_OIDC_MAX_TOKEN_LIFETIME_SECONDS", "JARVIS_OIDC_MAX_AUTH_AGE_SECONDS", "JARVIS_OIDC_ACR_VALUES", "JARVIS_OIDC_AUTH_STRENGTH_MAP", "JARVIS_OIDC_MIN_AUTH_STRENGTH", "JARVIS_OIDC_ATTEMPT_TTL_SECONDS",
-    "JARVIS_OIDC_MAX_PENDING_ATTEMPTS", "JARVIS_OIDC_ENDPOINT_HOSTS", "JARVIS_OIDC_AUDIT_TENANT_ID"],
+    "JARVIS_OIDC_MAX_PENDING_ATTEMPTS", "JARVIS_OIDC_ENDPOINT_HOSTS", "JARVIS_OIDC_AUDIT_TENANT_ID",
+    // WP-MC13a (HF3 MC-13 del a, DV7): Security Event Plane + UAVHENGIG varslingskanal. api-only (workeren er uendret). DORMANT: `JARVIS_MC_SECEVENTS` er bryteren (kun eksakt `true` slår på; tom/usatt/`false` = AV, identisk med main; alt annet
+    // nekter oppstart). De fem `JARVIS_SECEVENTS_*` er kanalens kontakt og nøkkel (mottaker, avsender, konto, nøkkel): de ligger BEVISST utenfor tilkoblingsregisteret og leses fra miljøet (eller hemmelighetsleverandøren) ved hver sending, aldri
+    // fra databasen. NØKKELEN (`JARVIS_SECEVENTS_CREDENTIAL`) er en hemmelighet og står kun i api (vakt: `wpmc13a-startup-wiring.test.ts`); den gjengis aldri i logg, revisjon eller feilmelding.
+    "JARVIS_MC_SECEVENTS", "JARVIS_SECEVENTS_CHANNEL", "JARVIS_SECEVENTS_RECIPIENT", "JARVIS_SECEVENTS_SENDER", "JARVIS_SECEVENTS_ACCOUNT", "JARVIS_SECEVENTS_CREDENTIAL"],
   worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER", "JARVIS_JOB_IMAGE", "JARVIS_JOB_NETWORK", "JARVIS_JOB_EGRESS_PROXY",
     // WP-C1 (D-32 / Q-45a): vertsside job-runner (JARVIS_JOB_RUNNER=host). Socket-katalogen og tokenfilen monteres inn via infra/job-runner/docker-compose.job-runner.yml
     // (valgfri override) - uten den, og med tomme verdier her, feiler hver kodejobb lukket som før.
