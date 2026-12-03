@@ -357,6 +357,22 @@ export async function listDeliverableSecurityAlerts(client: pg.PoolClient, tenan
   return result.rows.map(toStored);
 }
 
+/**
+ * Hvor mange varsler tenanten har fått LEVERT siste `windowMs`, per leveringsrang (kritisk 0, høy 1, resten 2): rettferdighetsgrunnlaget for sveipets rekkefølge (NF-2): innen samme alvorsrang går tenanten som har fått minst levert først, så
+ * en tenant med et langt backlog ikke får hver frigjorte plass. Kun lesing (RLS gjelder). Tidsvinduet er databasens `now()`, som `notified_at`.
+ */
+export async function countRecentlyNotifiedSecurityAlerts(client: pg.PoolClient, tenantId: string, windowMs: number): Promise<readonly [number, number, number]> {
+  const result = await client.query<{ rank: number; n: number }>(
+    `SELECT CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 ELSE 2 END AS rank, count(*)::int AS n FROM security_alerts
+      WHERE tenant_id = $1 AND notified_at IS NOT NULL AND notified_at > now() - make_interval(secs => $2::double precision)
+      GROUP BY 1`,
+    [tenantId, windowMs / 1000]
+  );
+  const counts: [number, number, number] = [0, 0, 0];
+  for (const row of result.rows) if (row.rank >= 0 && row.rank <= 2) counts[row.rank] = row.n;
+  return counts;
+}
+
 export interface StalledAlertGroup {
   scope: "org" | "platform";
   count: number;

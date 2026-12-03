@@ -4,6 +4,7 @@ import {
   type SecurityRisk, type SecurityRuleId
 } from "@jarvis/contracts";
 import type { AlertDeliveryOptions, AlertDeliveryResult, AlertSink, SecurityAlertNotification } from "./alert-sink.ts";
+import { monotonicNowMs } from "./rate-limit.ts";
 
 /**
  * WP-MC13a K6 (DV7, HF3 §11.2): UAVHENGIG VARSLINGSKANAL. Varselet til eieren trenger en kanal som er uavhengig av organisasjonstilkoblinger (de kan være brutt, tilbakekalt eller overtatt). Her er kanalen en PORT (`IndependentAlertChannel`) med en
@@ -382,16 +383,39 @@ export interface IndependentChannelAlertSinkOptions {
   criticalReservePerHour?: number;
   /** Delbudsjett per tenant for middels/lav (standard 10 per time, 1-10 000): én tenants storm kan aldri tømme det globale. */
   perTenantLowPerHour?: number;
-  /** Delbudsjett per tenant for høy (standard 20 per time, 1-10 000). */
+  /** Delbudsjett per tenant for høy (standard 15 per time, 1-10 000). To tenants kan ikke tømme høy-taket alene (2 x 15 < 40). */
   perTenantHighPerHour?: number;
-  /** Delbudsjett per tenant for kritisk (standard 25 per time, 1-10 000). */
+  /** Delbudsjett per tenant for kritisk (standard 20 per time, 1-10 000). To tenants kan ikke tømme det kritiske taket alene (2 x 20 < 50). */
   perTenantCriticalPerHour?: number;
+  /**
+   * FØRSTE-VARSEL-RESERVEN for kritiske (NF-2; standard 10 per time, 0-10 000, 0 slår den av): en tenant som ikke selv er støyende (høyst `firstAlertsPerTenantPerHour` forskjellige kritiske varsler lagt frem siste time) kan overskride det kritiske taket med
+   * inntil så mange plasser per time, delt av alle slike tenants. Støyende tenants kan aldri bruke den, så en storm i andre tenants kan ikke holde et tenants første kritiske varsel ute. Lavalvor bruker den aldri.
+   */
+  firstAlertReserveCriticalPerHour?: number;
+  /** Samme for høye varsler mot høy-taket (standard 5 per time, 0-10 000, egen pulje: høy tar aldri plassene til kritiske). */
+  firstAlertReserveHighPerHour?: number;
+  /** Hvor mange forskjellige varsler av en klasse en tenant kan ha lagt frem siste time og fortsatt regnes som «ny» (standard 2, 1-10 000). Er også det høyeste antallet første-varsel-plasser én tenant kan bruke per klasse og time. */
+  firstAlertsPerTenantPerHour?: number;
+  /** Millisekunder (monoton klokke i standard; injiserbar i tester). Standard er IKKE veggklokken: et hopp i systemtiden hverken holder plasser lenger eller gir ekstra rom (NF-8). */
   now?: () => number;
 }
 
 type BudgetClass = "low" | "high" | "critical";
 const BUDGET_WINDOW_MS = 3_600_000;
 const budgetClass = (severity: SecurityRisk): BudgetClass => (severity === "critical" ? "critical" : severity === "high" ? "high" : "low");
+/** Høyst så mange (tenant, klasse)-nøkler følges for «ny»-regelen før utløpte ryddes bort (hver nøkkel har høyst `firstAlertsPerTenantPerHour + 1` oppføringer, så minnet er begrenset). */
+const PRESENTED_KEYS_SOFT_LIMIT = 4_096;
+
+interface BudgetSlot {
+  at: number;
+  tenant: string;
+  cls: BudgetClass;
+  alertId: string;
+  /** Plassen er tatt av første-varsel-reserven (utover klassetaket). */
+  overdraft: boolean;
+  /** Utfallet var ukjent (meldingen kan ha gått ut): plassen holdes, men høyst ÉN slik plass per varsel per vindu (NF-8). */
+  unknown: boolean;
+}
 
 function boundedBudget(name: string, value: number | undefined, fallback: number, min: number): number {
   const v = value ?? fallback;
@@ -402,18 +426,27 @@ function boundedBudget(name: string, value: number | undefined, fallback: number
 /**
  * `AlertSink` som sender varselet over den uavhengige kanalen. Både `notify_security_channel` og `notify_owner` går hit (ingen annen kanal er bygget; en egen eier-kanal er hook-/UI-pakken). Meldingen er den faste malen: alvor, regel-type, tid, korrelasjons-id.
  *
- * TIMEBUDSJETT (alvorsbevisst og rettferdig; standardene gir tak 30/40/50 per time og delbudsjett 10/20/25 per tenant):
+ * TIMEBUDSJETT (alvorsbevisst og rettferdig; standardene gir tak 30/40/50 per time, delbudsjett 10/15/20 per tenant og en første-varsel-reserve på 5 høye og 10 kritiske):
  *  - tredelte tak: middels og lav stopper på grunnbudsjettet (30), høy kan i tillegg bruke høy-reserven (taket 40), kritisk kan i tillegg bruke kritisk-reserven (taket 50). Lavalvor kan ALDRI bruke en reserve, så en lavalvor-flom lar alltid plass igjen til et kritisk varsel;
- *  - delbudsjett per tenant og klasse: én tenants storm (30 enhetsendringer, 150 innloggingsfeil) kan høyst ta sitt delbudsjett og aldri hindre et kritisk varsel i en annen tenant;
+ *  - delbudsjett per tenant og klasse: én tenants storm (30 enhetsendringer, 150 innloggingsfeil) kan høyst ta sitt delbudsjett, og to tenants kan ikke tømme et tak alene (2 x 10 < 30, 2 x 15 < 40, 2 x 20 < 50);
+ *  - FØRSTE-VARSEL-RESERVE (NF-2): taket gjelder støyende tenants. En tenant som IKKE er støyende i klassen (høyst `firstAlertsPerTenantPerHour` = 2 forskjellige varsler av klassen lagt frem siste time) kan overskride klassetaket med inntil 10 kritiske og 5 høye plasser per time
+ *    (egne puljer, delt av alle slike tenants, høyst 2 per tenant og klasse). Antall støyende tenants er uten betydning: en tenant med flere varsler enn det kan aldri bruke reserven, så et tenants FØRSTE kritiske (og høye) varsel i vinduet leveres selv når taket er fullt av andre tenants' støy.
+ *    Lavalvor bruker den aldri. Grensen er ærlig: bruker mer enn 10 (5) ulike tenants hver sin første plass samme time, må de neste vente på at plasser utløper (utsatt, aldri tapt). Maks per time er derfor 50 + 10 + 5 = 65;
  *  - en avvisning gir `delivery_rate_limited`: en UTSETTELSE (recorderen teller den ikke som et forsøk og prøver igjen ved neste sveip), aldri en feil og aldri et tap. Kanalen nås ikke og ingen plass brukes.
- * Vinduet er glidende og nøyaktig én time (alder lik vinduet er utløpt). En mislykket sending frigir plassen (det ble ikke sendt); et UKJENT utfall beholder den (meldingen kan ha gått ut). Plassen reserveres SYNKRONT før kanalen kalles,
- * så samtidige leveranser aldri overstiger taket.
+ * Vinduet er glidende og nøyaktig én time (alder lik vinduet er utløpt), regnet på en MONOTON klokke i standard (NF-8: veggklokken kan hoppe). En mislykket sending frigir plassen (det ble ikke sendt); et UKJENT utfall beholder den (meldingen kan ha gått ut),
+ * men høyst ÉN slik plass per varsel per vindu (NF-8: et leverandøravbrudd brenner ikke en ny plass per forsøk). Plassen reserveres SYNKRONT før kanalen kalles, så samtidige leveranser aldri overstiger taket.
+ * Tilstanden (plasser og «ny»-regnskapet) er i minnet: en omstart nullstiller den (som rate-limit-telleren, runbook §7).
  */
 export class IndependentChannelAlertSink implements AlertSink {
   private readonly ceilings: Readonly<Record<BudgetClass, number>>;
   private readonly perTenant: Readonly<Record<BudgetClass, number>>;
+  private readonly firstAlertReserve: Readonly<Record<BudgetClass, number>>;
+  private readonly firstAlertsPerTenant: number;
   private readonly now: () => number;
-  private sent: Array<{ at: number; tenant: string; cls: BudgetClass }> = [];
+  private sent: BudgetSlot[] = [];
+  /** (klasse|tenant) -> de nyeste forskjellige varslene lagt frem siste time (høyst `firstAlertsPerTenant + 1`; mer enn `firstAlertsPerTenant` betyr «støyende»). */
+  private readonly presented = new Map<string, Array<{ id: string; seen: number }>>();
+  private nextPrune = PRESENTED_KEYS_SOFT_LIMIT;
   constructor(private readonly options: IndependentChannelAlertSinkOptions) {
     const base = boundedBudget("max_per_hour", options.maxPerHour, 30, 1);
     const highReserve = boundedBudget("high_reserve_per_hour", options.highReservePerHour, 10, 0);
@@ -421,10 +454,16 @@ export class IndependentChannelAlertSink implements AlertSink {
     this.ceilings = { low: base, high: base + highReserve, critical: base + highReserve + criticalReserve };
     this.perTenant = {
       low: boundedBudget("per_tenant_low_per_hour", options.perTenantLowPerHour, 10, 1),
-      high: boundedBudget("per_tenant_high_per_hour", options.perTenantHighPerHour, 20, 1),
-      critical: boundedBudget("per_tenant_critical_per_hour", options.perTenantCriticalPerHour, 25, 1)
+      high: boundedBudget("per_tenant_high_per_hour", options.perTenantHighPerHour, 15, 1),
+      critical: boundedBudget("per_tenant_critical_per_hour", options.perTenantCriticalPerHour, 20, 1)
     };
-    this.now = options.now ?? (() => Date.now());
+    this.firstAlertReserve = {
+      low: 0,
+      high: boundedBudget("first_alert_reserve_high_per_hour", options.firstAlertReserveHighPerHour, 5, 0),
+      critical: boundedBudget("first_alert_reserve_critical_per_hour", options.firstAlertReserveCriticalPerHour, 10, 0)
+    };
+    this.firstAlertsPerTenant = boundedBudget("first_alerts_per_tenant_per_hour", options.firstAlertsPerTenantPerHour, 2, 1);
+    this.now = options.now ?? monotonicNowMs;
   }
 
   async deliver(notification: SecurityAlertNotification, options?: AlertDeliveryOptions): Promise<AlertDeliveryResult> {
@@ -434,9 +473,16 @@ export class IndependentChannelAlertSink implements AlertSink {
     this.sent = this.sent.filter((s) => nowMs - s.at < BUDGET_WINDOW_MS);
     const cls = budgetClass(notification.severity);
     const tenant = notification.scope.kind === "org" ? `org:${notification.scope.tenant_id}` : "platform";
-    if (this.sent.length >= this.ceilings[cls]) return { ok: false, code: "delivery_rate_limited" };
+    // Hvert varsel som legges frem teller i tenantens «ny»-regnskap, også de som avvises (en tenant med mange ventende varsler er støyende selv om ingen av dem er sendt ennå).
+    const fresh = cls === "low" ? false : this.present(tenant, cls, notification.alert_id, nowMs);
     if (this.sent.filter((s) => s.tenant === tenant && s.cls === cls).length >= this.perTenant[cls]) return { ok: false, code: "delivery_rate_limited" };
-    const slot = { at: nowMs, tenant, cls };
+    let overdraft = false;
+    if (this.sent.length >= this.ceilings[cls]) {
+      // Klassetaket er nådd: bare en tenant som ikke er støyende kan bruke første-varsel-reserven (egen pulje per klasse, høyst `firstAlertsPerTenant` per tenant).
+      if (!fresh || !this.firstAlertSlotOpen(tenant, cls)) return { ok: false, code: "delivery_rate_limited" };
+      overdraft = true;
+    }
+    const slot: BudgetSlot = { at: nowMs, tenant, cls, alertId: notification.alert_id, overdraft, unknown: false };
     this.sent.push(slot);
     let result: ChannelSendResult;
     try {
@@ -448,12 +494,56 @@ export class IndependentChannelAlertSink implements AlertSink {
       result = { ok: false, code: "transport_error" };
     }
     if (result.ok) return { ok: true };
-    // Et mislykket forsøk frigir plassen (det ble ikke sendt): ellers ville en kanal som er nede spist hele timebudsjettet. Et UKJENT utfall beholder plassen (meldingen kan ha gått ut).
-    if (result.code !== "transport_outcome_unknown") {
+    // Et mislykket forsøk frigir plassen (det ble ikke sendt): ellers ville en kanal som er nede spist hele timebudsjettet. Et UKJENT utfall beholder plassen (meldingen kan ha gått ut), men høyst ÉN slik
+    // plass per varsel per vindu: et leverandøravbrudd (5xx, tidsavbrudd) skal ikke brenne en ny plass for hvert forsøk på samme varsel (NF-8).
+    if (result.code === "transport_outcome_unknown" && !this.sent.some((s) => s !== slot && s.unknown && s.alertId === slot.alertId)) {
+      slot.unknown = true;
+    } else {
       const idx = this.sent.indexOf(slot);
       if (idx >= 0) this.sent.splice(idx, 1);
     }
     return { ok: false, code: result.code };
+  }
+
+  /**
+   * Registrerer at varselet er lagt frem for sinken, og svarer om tenanten fortsatt er «ny» i klassen: høyst `firstAlertsPerTenant` FORSKJELLIGE varsler lagt frem siste time (samme varsel på nytt telles ikke dobbelt; en time uten fremlegg nullstiller regnskapet).
+   * Beholder høyst `firstAlertsPerTenant + 1` oppføringer (de sist sette): nok til å vite at tenanten er støyende, med begrenset minne.
+   */
+  private present(tenant: string, cls: BudgetClass, alertId: string, nowMs: number): boolean {
+    const key = `${cls}|${tenant}`;
+    const kept = (this.presented.get(key) ?? []).filter((e) => nowMs - e.seen < BUDGET_WINDOW_MS);
+    const known = kept.find((e) => e.id === alertId);
+    if (known !== undefined) {
+      known.seen = nowMs;
+    } else {
+      kept.push({ id: alertId, seen: nowMs });
+      if (kept.length > this.firstAlertsPerTenant + 1) {
+        let oldest = 0;
+        for (let i = 1; i < kept.length; i += 1) if ((kept[i] as { seen: number }).seen < (kept[oldest] as { seen: number }).seen) oldest = i;
+        kept.splice(oldest, 1);
+      }
+    }
+    this.presented.set(key, kept);
+    if (this.presented.size > this.nextPrune) {
+      // Rydder utløpte nøkler når regnskapet har vokst over grensen; neste opprydding først når det er dobbelt så stort som det som er igjen (amortisert: aldri en gjennomgang per kall).
+      for (const [k, entries] of this.presented) if (!entries.some((e) => nowMs - e.seen < BUDGET_WINDOW_MS)) this.presented.delete(k);
+      this.nextPrune = Math.max(PRESENTED_KEYS_SOFT_LIMIT, this.presented.size * 2);
+    }
+    return kept.length <= this.firstAlertsPerTenant;
+  }
+
+  /** Er det en ledig første-varsel-plass for tenanten i klassen? Puljen er delt av alle tenants (høyst `firstAlertReserve[cls]` plasser per time), og én tenant kan høyst ha `firstAlertsPerTenant` av dem. */
+  private firstAlertSlotOpen(tenant: string, cls: BudgetClass): boolean {
+    const limit = this.firstAlertReserve[cls];
+    if (limit <= 0) return false;
+    let all = 0;
+    let own = 0;
+    for (const s of this.sent) {
+      if (!s.overdraft || s.cls !== cls) continue;
+      all += 1;
+      if (s.tenant === tenant) own += 1;
+    }
+    return all < limit && own < this.firstAlertsPerTenant;
   }
 }
 

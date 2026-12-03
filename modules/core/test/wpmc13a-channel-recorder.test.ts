@@ -163,7 +163,8 @@ describe("C: kanalen er ikke konfigurert eller konfigurasjonen er ugyldig - synl
 describe("D: timebudsjettet (30 per time som standard) er en synlig UTSETTELSE, ikke et forsøk og ikke et stille tap", () => {
   it("et varsel utover budsjettet utsettes med `delivery_rate_limited` (ikke et forsøk, ingen health_alert) og leveres av dispatchPending når timen er gått", async () => {
     const [a, b] = [await freshTenant(), await freshTenant()];
-    const { rec, transport, clock } = channelRig({ sink: { maxPerHour: 1, highReservePerHour: 0, criticalReservePerHour: 0 } });
+    // første-varsel-reserven (NF-2) er av her: testen gjelder utsettelsens bokføring, ikke hvem som slipper forbi taket (se wpmc13a-fairness)
+    const { rec, transport, clock } = channelRig({ sink: { maxPerHour: 1, highReservePerHour: 0, criticalReservePerHour: 0, firstAlertReserveCriticalPerHour: 0, firstAlertReserveHighPerHour: 0 } });
     expect(recorded(await rec.record(recovery(a))).delivery.delivered).toBe(1);
     const second = recorded(await rec.record(recovery(b)));
     expect(second.delivery).toEqual(summary({ deferred: 1, codes: ["delivery_rate_limited"] }));

@@ -186,8 +186,15 @@ describe("dokumentet følger koden", () => {
     expect(recorder).toContain(`etter høyst ${d.max_attempts} forsøk eller ${d.stale_after_ms / 3_600_000} timer`);
     const source = read("modules/core/src/security-events/channel.ts");
     const budget = (name: string): number => Number(new RegExp(`boundedBudget\\("${name}", options\\.\\w+, (\\d+),`).exec(source)?.[1]);
-    const [base, highReserve, criticalReserve, tenantLow, tenantHigh, tenantCritical] = ["max_per_hour", "high_reserve_per_hour", "critical_reserve_per_hour", "per_tenant_low_per_hour", "per_tenant_high_per_hour", "per_tenant_critical_per_hour"].map(budget);
-    for (const n of [base, highReserve, criticalReserve, tenantLow, tenantHigh, tenantCritical]) expect(Number.isInteger(n), "budsjettstandarden finnes i koden").toBe(true);
+    const [base, highReserve, criticalReserve, tenantLow, tenantHigh, tenantCritical, firstCritical, firstHigh, firstPerTenant] = [
+      "max_per_hour", "high_reserve_per_hour", "critical_reserve_per_hour", "per_tenant_low_per_hour", "per_tenant_high_per_hour", "per_tenant_critical_per_hour", "first_alert_reserve_critical_per_hour", "first_alert_reserve_high_per_hour",
+      "first_alerts_per_tenant_per_hour"
+    ].map(budget);
+    for (const n of [base, highReserve, criticalReserve, tenantLow, tenantHigh, tenantCritical, firstCritical, firstHigh, firstPerTenant]) expect(Number.isInteger(n), "budsjettstandarden finnes i koden").toBe(true);
+    // to tenants kan ikke tømme et tak alene (NF-2c)
+    expect(2 * (tenantLow as number)).toBeLessThan(base as number);
+    expect(2 * (tenantHigh as number)).toBeLessThan((base as number) + (highReserve as number));
+    expect(2 * (tenantCritical as number)).toBeLessThan((base as number) + (highReserve as number) + (criticalReserve as number));
     const channel = section(6);
     expect(channel).toContain(`grunnbudsjett ${base} meldinger per time`);
     expect(channel).toContain(`en reserve på ${highReserve} som kun`);
@@ -195,6 +202,10 @@ describe("dokumentet følger koden", () => {
     expect(channel).toContain(`en ekstra reserve på ${criticalReserve} som kun`);
     expect(channel).toContain(`(tak ${(base as number) + (highReserve as number) + (criticalReserve as number)})`);
     expect(channel).toContain(`(${tenantLow} per time for \`low\`/\`medium\`, ${tenantHigh} for \`high\`, ${tenantCritical} for \`critical\`)`);
+    expect(channel).toContain(`inntil ${firstCritical} kritiske og ${firstHigh} høye plasser per time`);
+    expect(channel).toContain(`høyst ${firstPerTenant} forskjellige varsler av klassen`);
+    expect(channel).toContain(`høyst ${firstPerTenant} per tenant og klasse`);
+    expect(channel).toContain(`Maks per time er derfor ${(base as number) + (highReserve as number) + (criticalReserve as number)} + ${firstCritical} + ${firstHigh} = ${(base as number) + (highReserve as number) + (criticalReserve as number) + (firstCritical as number) + (firstHigh as number)}`);
   });
 
   it("dokumenterer ENABLE ALWAYS-konsekvensene (alle seks triggere ved navn), hook-pakkens krav og de DEFERRED/PARTIAL-punktene fra reviewene", () => {

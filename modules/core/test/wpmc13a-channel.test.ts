@@ -522,9 +522,10 @@ describe("F: selvtest (kanalvalg testes før produksjon; resultat ok/feil, aldri
 });
 
 describe("G: sinken (IndependentChannelAlertSink): AlertSink over kanalen (tak, tiers og delbudsjett: `wpmc13a-sink-budget`)", () => {
-  const sinkOf = (t: FakeTransport, extra: { maxPerHour?: number; highReservePerHour?: number; criticalReservePerHour?: number; perTenantLowPerHour?: number; now?: () => number } = {}): IndependentChannelAlertSink =>
+  const sinkOf = (t: FakeTransport, extra: { maxPerHour?: number; highReservePerHour?: number; criticalReservePerHour?: number; perTenantLowPerHour?: number; firstAlertReserveCriticalPerHour?: number; firstAlertReserveHighPerHour?: number; now?: () => number } = {}): IndependentChannelAlertSink =>
     new IndependentChannelAlertSink({ channel: channelOf(smsEnv(), { sms: t }), now: () => NOW, ...extra });
-  const noReserve = { highReservePerHour: 0, criticalReservePerHour: 0 };
+  // takene stå rent (NF-2: første-varsel-reserven er slått av i disse testene, så en ny tenant ikke slipper forbi taket; reserven testes i wpmc13a-sink-budget og wpmc13a-fairness)
+  const noReserve = { highReservePerHour: 0, criticalReservePerHour: 0, firstAlertReserveCriticalPerHour: 0, firstAlertReserveHighPerHour: 0 };
 
   it("leverer varselet som den faste malen (alvor, regel-type, tid, hashet referanse) og ingenting annet", async () => {
     const t = new FakeTransport();
@@ -587,9 +588,10 @@ describe("G: sinken (IndependentChannelAlertSink): AlertSink over kanalen (tak, 
     const unknown = new FakeTransport();
     unknown.steps = Array.from({ length: 3 }, () => ({ ok: false as const, code: "transport_outcome_unknown" as const }));
     const sinkUnknown = sinkOf(unknown, { maxPerHour: 2, ...noReserve });
-    expect(await sinkUnknown.deliver(notification())).toEqual({ ok: false, code: "transport_outcome_unknown" });
-    expect(await sinkUnknown.deliver(notification())).toEqual({ ok: false, code: "transport_outcome_unknown" });
-    expect(await sinkUnknown.deliver(notification())).toEqual({ ok: false, code: "delivery_rate_limited" });
+    // tre FORSKJELLIGE varsler (NF-8: samme varsel holder høyst én plass; det er testet i wpmc13a-sink-budget F)
+    expect(await sinkUnknown.deliver(notification({ alert_id: "a-0001" }))).toEqual({ ok: false, code: "transport_outcome_unknown" });
+    expect(await sinkUnknown.deliver(notification({ alert_id: "a-0002" }))).toEqual({ ok: false, code: "transport_outcome_unknown" });
+    expect(await sinkUnknown.deliver(notification({ alert_id: "a-0003" }))).toEqual({ ok: false, code: "delivery_rate_limited" });
     expect(unknown.sent).toHaveLength(2);
   });
 

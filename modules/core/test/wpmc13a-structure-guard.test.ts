@@ -36,6 +36,7 @@ const PINNED_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonly s
   },
   "channel.ts": {
     "./alert-sink.ts": ["type AlertDeliveryOptions", "type AlertDeliveryResult", "type AlertSink", "type SecurityAlertNotification"],
+    "./rate-limit.ts": ["monotonicNowMs"],
     "@jarvis/contracts": ["SECURITY_CORRELATION_PATTERN", "SECURITY_RISK_LEVELS", "SECURITY_RULE_IDS", "SecurityInstantSchema", "type SecurityRisk", "type SecurityRuleId"],
     "node:crypto": ["createHash"]
   },
@@ -75,8 +76,8 @@ const PINNED_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonly s
     "../services/tenant-catalog.ts": ["listAllTenantIds"],
     "./alert-sink.ts": ["type AlertDeliveryResult", "type AlertSink", "type SecurityAlertNotification"],
     "./alerts.ts": [
-      "SecurityAlertTransitionError", "abandonStaleSecurityAlerts", "acknowledgeSecurityAlert", "claimSecurityAlertDelivery", "deferSecurityAlertDelivery", "findSecurityAlertsByDedupeKeys", "listDeliverableSecurityAlerts",
-      "listStalledSecurityAlerts", "markSecurityAlertNotified", "markSecurityAlertNotifyFailed", "resolveSecurityAlert", "storedAlertScope", "toSecurityAlert", "type AlertUpsertOutcome", "type StoredSecurityAlert", "upsertSecurityAlert"
+      "SecurityAlertTransitionError", "abandonStaleSecurityAlerts", "acknowledgeSecurityAlert", "claimSecurityAlertDelivery", "countRecentlyNotifiedSecurityAlerts", "deferSecurityAlertDelivery", "findSecurityAlertsByDedupeKeys",
+      "listDeliverableSecurityAlerts", "listStalledSecurityAlerts", "markSecurityAlertNotified", "markSecurityAlertNotifyFailed", "resolveSecurityAlert", "storedAlertScope", "toSecurityAlert", "type AlertUpsertOutcome", "type StoredSecurityAlert", "upsertSecurityAlert"
     ],
     "./delivery.ts": ["DEFERRAL_CODE", "deliveryIntents", "resolveSecurityDeliveryConfig", "securityAlertNeverAbandoned", "securityDeliveryRank", "type SecurityDeliveryConfig"],
     "./flood.ts": ["decideSecurityFlood", "resolveSecurityFloodConfig", "securityFloodHardCap", "securityFloodMarkerId", "type SecurityFloodConfig"],

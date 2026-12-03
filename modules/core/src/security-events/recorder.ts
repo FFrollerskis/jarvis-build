@@ -7,8 +7,8 @@ import {
 import { withTenantTransaction } from "../db/pool.ts";
 import { listAllTenantIds } from "../services/tenant-catalog.ts";
 import {
-  SecurityAlertTransitionError, abandonStaleSecurityAlerts, acknowledgeSecurityAlert, claimSecurityAlertDelivery, deferSecurityAlertDelivery, findSecurityAlertsByDedupeKeys, listDeliverableSecurityAlerts, listStalledSecurityAlerts,
-  markSecurityAlertNotified, markSecurityAlertNotifyFailed, resolveSecurityAlert, storedAlertScope, toSecurityAlert, upsertSecurityAlert,
+  SecurityAlertTransitionError, abandonStaleSecurityAlerts, acknowledgeSecurityAlert, claimSecurityAlertDelivery, countRecentlyNotifiedSecurityAlerts, deferSecurityAlertDelivery, findSecurityAlertsByDedupeKeys, listDeliverableSecurityAlerts,
+  listStalledSecurityAlerts, markSecurityAlertNotified, markSecurityAlertNotifyFailed, resolveSecurityAlert, storedAlertScope, toSecurityAlert, upsertSecurityAlert,
   type AlertUpsertOutcome, type StoredSecurityAlert
 } from "./alerts.ts";
 import type { AlertDeliveryResult, AlertSink, SecurityAlertNotification } from "./alert-sink.ts";
@@ -44,6 +44,8 @@ const UNKNOWN_ROWS_LIMIT = 5;
 /** Katalogfunksjonen gir høyst 1000 tenants (hennes eget tak): treffes taket meldes det synlig (`tenant_catalog_truncated`). */
 const TENANT_CATALOG_LIMIT = 1_000;
 const SWEEP_ABANDON_LIMIT = 200;
+/** Vinduet for sveipets rettferdighetsrekkefølge (NF-2): antall levert siste time per tenant og alvorsrang. Samme tidsrom som timebudsjettet i kanalen. */
+const FAIRNESS_WINDOW_MS = 3_600_000;
 
 export interface SecurityAlertRef {
   alert_id: string;
@@ -299,7 +301,8 @@ export class SecurityEventRecorder implements SecurityEventRecorderPort {
       this.log({ msg: "security_alert_dispatch_tenant_catalog_truncated", limit: TENANT_CATALOG_LIMIT });
     }
     const limits = { max_attempts: this.deliveryCfg.max_attempts, stale_after_ms: this.deliveryCfg.stale_after_ms };
-    const candidates: StoredSecurityAlert[] = [];
+    /** `delivered`: hvor mange varsler av samme alvorsrang tenanten har fått levert siste time (rettferdighetsgrunnlaget, NF-2). */
+    const candidates: Array<{ alert: StoredSecurityAlert; delivered: number }> = [];
     for (const tenantId of tenants) {
       try {
         const prep = await withTenantTransaction(this.options.pool, tenantId, async (client) => {
@@ -307,19 +310,29 @@ export class SecurityEventRecorder implements SecurityEventRecorderPort {
           const stalled = await listStalledSecurityAlerts(client, tenantId, { stall_attempts: this.deliveryCfg.stall_attempts, stall_after_ms: this.deliveryCfg.stall_after_ms });
           for (const group of stalled) await upsertSecurityAlert(client, tenantId, this.stalledCandidate(tenantId, group), this.newId);
           const list = await listDeliverableSecurityAlerts(client, tenantId, limits, limit);
-          return { abandoned: abandoned.length, stalled: stalled.reduce((n, g) => n + g.count, 0), list };
+          const recent = list.length === 0 ? null : await countRecentlyNotifiedSecurityAlerts(client, tenantId, FAIRNESS_WINDOW_MS);
+          return { abandoned: abandoned.length, stalled: stalled.reduce((n, g) => n + g.count, 0), list, recent };
         });
         total.abandoned += prep.abandoned;
         total.stalled += prep.stalled;
-        candidates.push(...prep.list);
+        for (const alert of prep.list) candidates.push({ alert, delivered: prep.recent === null ? 0 : (prep.recent[securityDeliveryRank(alert.severity)] ?? 0) });
       } catch (err) {
         total.failed += 1;
         addCode(total, `dispatch_${asSecurityStoreError(err).sqlstate ?? "failed"}`.toLowerCase());
         this.log({ msg: "security_alert_dispatch_tenant_failed", code: asSecurityStoreError(err).sqlstate ?? "unknown" });
       }
     }
-    candidates.sort((a, b) => securityDeliveryRank(a.severity) - securityDeliveryRank(b.severity) || (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0) || (a.tenant_id < b.tenant_id ? -1 : a.tenant_id > b.tenant_id ? 1 : 0) || (a.alert_id < b.alert_id ? -1 : 1));
-    for (const alert of candidates) await this.deliverAlert(alert.tenant_id, alert, undefined, this.deliveryCfg.timeout_ms, total);
+    // RETTFERDIG REKKEFØLGE (NF-2): alvorsrang først (kritisk, høy, så resten), og INNEN samme rang går tenanten som har fått færrest levert siste time først, så eldste varsel. Ren eldste-først ga hver frigjorte plass til støytenantenes backlog,
+    // og et nytt varsel i en stille tenant sto bak all støy som var eldre enn det.
+    candidates.sort(
+      (a, b) =>
+        securityDeliveryRank(a.alert.severity) - securityDeliveryRank(b.alert.severity) ||
+        a.delivered - b.delivered ||
+        (a.alert.created_at < b.alert.created_at ? -1 : a.alert.created_at > b.alert.created_at ? 1 : 0) ||
+        (a.alert.tenant_id < b.alert.tenant_id ? -1 : a.alert.tenant_id > b.alert.tenant_id ? 1 : 0) ||
+        (a.alert.alert_id < b.alert.alert_id ? -1 : 1)
+    );
+    for (const { alert } of candidates) await this.deliverAlert(alert.tenant_id, alert, undefined, this.deliveryCfg.timeout_ms, total);
     total.intents = deliveryIntents(total);
     return total;
   }
