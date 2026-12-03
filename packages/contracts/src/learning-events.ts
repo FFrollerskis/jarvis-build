@@ -263,7 +263,7 @@ export const CorrectionReceivedMinimumSchema = z
   .passthrough();
 export type CorrectionReceivedView = z.infer<typeof CorrectionReceivedMinimumSchema>;
 
-/** UA-10 -> HF6. Observasjon der Jarvis valgte å ikke handle; `policy_version` bevarer hva som gjaldt på beslutningstidspunktet. */
+/** UA-10 -> HF6. En observasjon som ble utsatt uten handling; `policy_version` bevarer hva som gjaldt på beslutningstidspunktet. */
 export const ObservationDeferredMinimumSchema = z
   .object({
     ...base("ObservationDeferred"),
@@ -374,7 +374,7 @@ export const IncidentOpenedMinimumSchema = z
   });
 export type IncidentOpenedView = z.infer<typeof IncidentOpenedMinimumSchema>;
 
-/** Diagnoseindeksen -> EV-9/EV-6/HF6/eier. Siste kjente gode er valgfri: UNKNOWN er et gyldig svar. */
+/** Diagnoseindeksen -> evolusjon, læringslaget og eier. Siste kjente gode er valgfri: UNKNOWN er et gyldig svar. */
 export const DiagnosticBundleReadyMinimumSchema = z
   .object({
     ...base("DiagnosticBundleReady"),

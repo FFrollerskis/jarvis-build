@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { manifestWeakenings } from "../src/program/frozen-rules.ts";
 import { collectRepoFacts, loadProgramData } from "../src/program/fs-loader.ts";
 import { scanProgramIndex } from "../src/program/scan.ts";
-import type { ComponentShard, Manifest } from "../src/program/schema.ts";
+import type { ComponentShard, Manifest, PlanId } from "../src/program/schema.ts";
 import { cleanWorld, planned, shard, toScanInput, type World } from "./program-index-fixtures.ts";
 import {
   CI_CONVENTION_ROOTS,
@@ -420,8 +420,8 @@ describe("K7f: max_action_class for ci.* er none eller A (læringslaget utfører
   });
 
   it("selvtest: en ci.*-komponent som en annen plan eier (HF1-HF5) feller eierregelen; HF6 gjør det ikke", () => {
-    const owned = (plan: "HF1" | "HF2" | "HF3" | "HF4" | "HF5" | "HF6"): string[] => shardProblems(planned("ci.x", { canonical_owner: { plan }, risk: { max_action_class: "none", authority_domain: "learning" } }), new Set());
-    const others = Array.from({ length: 5 }, (_, i) => `HF${i + 1}` as "HF1" | "HF2" | "HF3" | "HF4" | "HF5");
+    const owned = (plan: PlanId): string[] => shardProblems(planned("ci.x", { canonical_owner: { plan }, risk: { max_action_class: "none", authority_domain: "learning" } }), new Set());
+    const others = Array.from({ length: 5 }, (_, i) => `HF${i + 1}` as Exclude<PlanId, "HF6">);
     for (const plan of others) expect(owned(plan).some((p) => /eies av HF6/.test(p)), plan).toBe(true);
     expect(owned("HF6")).toEqual([]);
     expect(ciShards.every((s) => s.canonical_owner.plan === "HF6")).toBe(true);

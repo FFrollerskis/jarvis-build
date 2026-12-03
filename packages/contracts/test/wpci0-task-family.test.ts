@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CI_EVENT_CATALOG } from "../src/learning-events.ts";
+import { CI_EVENT_CATALOG, CI_SITUATION_STAGES } from "../src/learning-events.ts";
 import {
   BRIEFING_JOBS,
   CI_SOURCE_MAP,
@@ -258,7 +258,7 @@ describe("læringsberettigelse: standard false; helse, økonomi, gjesterom og SE
     const profiles = ["research", "verifier", "coding", "executive", "x", undefined];
     const classes = ["A", "B", "C", "D", "x", undefined];
     const tools = ["calendar_read", "finance_x", "health_x", "Finance", undefined];
-    const stages = ["ignore", "remember", "inform", "suggest", "act", "act_notify", "escalate", "x", undefined];
+    const stages = [...[...CI_SITUATION_STAGES].reverse(), "x", undefined];
     const spaces = ["personal", "business", "project", "health", "home", "guest", "shared", "x", undefined];
     const sens = ["PUBLIC_OR_LOW_SENSITIVITY", "PRIVATE", "BUSINESS_CONFIDENTIAL", "SECRET_RESTRICTED", "x", undefined];
     const flags = [true, false, undefined, "x"];

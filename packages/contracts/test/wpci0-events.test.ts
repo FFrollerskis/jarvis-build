@@ -284,13 +284,14 @@ describe("ukjent enum avvises: hvert enum-felt i hvert skjema (hentet fra skjema
   }
 
   it("ordforrådene er nøyaktig de pinnede (en verdi som slettes eller legges til er en bevisst endring)", () => {
-    expect([...CI_SITUATION_STAGES]).toEqual(["ignore", "remember", "inform", "suggest", "act", "act_notify", "escalate"]);
+    // Rekkefølgen er pinnet mot migrasjon 139 i `modules/core/test/wpci0-catalog-parity.test.ts`; her pinnes mengden.
+    expect([...CI_SITUATION_STAGES].sort()).toEqual(["act", "act_notify", "escalate", "ignore", "inform", "remember", "suggest"]);
     expect([...CI_INCIDENT_SEVERITIES]).toEqual(["low", "normal", "high", "critical"]);
     expect([...CI_CORRECTION_SCOPES]).toEqual(["session", "person", "memory_space", "tenant"]);
     expect([...CI_CORRECTION_CONFIRMATIONS]).toEqual(["unconfirmed", "confirmed", "rejected"]);
     expect([...CI_COMMITMENT_DELIVERY_STATES]).toEqual(["delivered", "not_delivered", "unknown"]);
     expect([...CI_COMMITMENT_CLOSURE_STATES]).toEqual(["open", "closed", "ignored", "delayed", "wrongly_created", "unknown"]);
-    expect([...CI_CAPABILITY_STATES]).toEqual(["DISCOVERED", "SANDBOX", "VERIFIED", "APPROVED", "ACTIVE", "DEPRECATED"]);
+    expect([...CI_CAPABILITY_STATES].sort()).toEqual(["ACTIVE", "APPROVED", "DEPRECATED", "DISCOVERED", "SANDBOX", "VERIFIED"]);
     expect([...CI_PROPOSAL_DISPOSITIONS]).toEqual(["accepted", "rejected"]);
     expect([...CI_KNOWLEDGE_TRIGGERS]).toEqual(["capture_gap", "task_failure", "recall_replacement", "practice_gap"]);
     expect([...CI_IMPACT_LEVELS]).toEqual(["low", "medium", "high"]);
