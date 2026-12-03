@@ -24,9 +24,6 @@ import {
 export const SECURITY_RULE_MAX_EVENTS = 5_000;
 /** En hendelse så langt frem i tid regnes som klokkeavvik: den vurderes som «nå», men gir i tillegg et `unknown_event`-varsel (`future_event`). */
 export const SECURITY_RULE_FUTURE_SKEW_MS = 5 * 60_000;
-/** Maks antall hendelses-id-er som følger med et varsel (bevisstrekke, ikke et fullt register). */
-export const SECURITY_ALERT_MAX_EVENT_IDS = 25;
-
 const HOUR_MS = 3_600_000;
 /** Nullstilt UUID: «første hendelse» for et varsel av ugyldig input som ikke har en brukbar id. */
 export const SECURITY_ZERO_EVENT_ID = "00000000-0000-0000-0000-000000000000";
@@ -166,7 +163,7 @@ export interface SecurityAlertCandidate {
   count: number;
   window: { start: string; end: string };
   minimum_response: MinimumResponseIntent[];
-  /** Hendelsene som bidro (inntil `SECURITY_ALERT_MAX_EVENT_IDS`, de eldste først). Tom for varsler av ugyldig input. */
+  /** ALLE hendelsene som bidro (eldste først; aldri flere enn `SECURITY_RULE_MAX_EVENTS`): recorderen bruker det til å avgjøre om den nye hendelsen er med i varselet. Tom for varsler av ugyldig input uten brukbar id. */
   event_ids: string[];
 }
 
@@ -222,7 +219,7 @@ function candidate(def: SecurityRuleDefinition, scope: SecurityEventScope, dedup
     count: events.length,
     window: { start: first.event.occurred_at, end: last.event.occurred_at },
     minimum_response: canonical(intents),
-    event_ids: events.slice(0, SECURITY_ALERT_MAX_EVENT_IDS).map((v) => v.event.event_id)
+    event_ids: events.map((v) => v.event.event_id)
   };
 }
 
