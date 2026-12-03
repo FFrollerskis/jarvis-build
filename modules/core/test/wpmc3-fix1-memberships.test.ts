@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { MembershipCandidateCache } from "@jarvis/core";
-import { mc3Fixtures, startMc3Db, type Cast, type Fixtures, type Mc3Db, type Org } from "./support/wpmc3-fix1-db.ts";
+import { addBulkMembers, mc3Fixtures, startMc3Db, type Cast, type Fixtures, type Mc3Db, type Org } from "./support/wpmc3-fix1-db.ts";
 
 /**
  * WP-MC3 fiks-runde 1: `GET /me/memberships` (service-nivå, EKTE Postgres som runtime-rolle, RLS).
@@ -62,7 +62,7 @@ describe("A: den nåværende organisasjonen er alltid først og aldri avkortet b
     const svc = fx.services({ orgOpts: { log: cap.log } });
     const cast = await fx.newCast();
     const current = await fx.addOrg(cast, { tenantId: "t-fix1m-b-zzz-current", profile: { relation: "owner_controlled" } });
-    for (let i = 0; i < 104; i += 1) await fx.addOrg(cast, { tenantId: `t-fix1m-b-${String(i).padStart(3, "0")}` });
+    await addBulkMembers(db, cast.person, "t-fix1m-b-", 104);
     const src = await fx.sourceGrant(svc, cast, current, "signed");
     const list = await svc.orgs.listMemberships(src.identity);
     expect(list).toHaveLength(100);
@@ -70,19 +70,19 @@ describe("A: den nåværende organisasjonen er alltid først og aldri avkortet b
     expect(list.filter((m) => m.current)).toHaveLength(1);
     expect(list.slice(1).map((m) => m.tenant_id)).toEqual(Array.from({ length: 99 }, (_v, i) => `t-fix1m-b-${String(i).padStart(3, "0")}`));
     expect(new Set(list.map((m) => m.tenant_id)).size).toBe(100);
-  });
+  }, 120_000);
 
   it("nøyaktig 100 organisasjoner: ingen avkorting, ingen advarsel", async () => {
     const cap = capture();
     const svc = fx.services({ orgOpts: { log: cap.log } });
     const cast = await fx.newCast();
     const current = await fx.addOrg(cast, { tenantId: "t-fix1m-c-current", profile: { relation: "owner_controlled" } });
-    for (let i = 0; i < 99; i += 1) await fx.addOrg(cast, { tenantId: `t-fix1m-c-${String(i).padStart(3, "0")}` });
+    await addBulkMembers(db, cast.person, "t-fix1m-c-", 99);
     const src = await fx.sourceGrant(svc, cast, current, "signed");
     const list = await svc.orgs.listMemberships(src.identity);
     expect(list).toHaveLength(100);
     expect(truncated(cap.lines)).toEqual([]);
-  });
+  }, 120_000);
 });
 
 describe("B: stille avkorting er synlig (kode-only advarsel uten id-er)", () => {
@@ -91,7 +91,7 @@ describe("B: stille avkorting er synlig (kode-only advarsel uten id-er)", () => 
     const svc = fx.services({ orgOpts: { log: cap.log } });
     const cast = await fx.newCast();
     const current = await fx.addOrg(cast, { tenantId: "t-fix1m-d-current", profile: { relation: "owner_controlled" } });
-    for (let i = 0; i < 100; i += 1) await fx.addOrg(cast, { tenantId: `t-fix1m-d-${String(i).padStart(3, "0")}` });
+    await addBulkMembers(db, cast.person, "t-fix1m-d-", 100);
     const src = await fx.sourceGrant(svc, cast, current, "signed");
     const list = await svc.orgs.listMemberships(src.identity);
     expect(list).toHaveLength(100);
@@ -99,13 +99,13 @@ describe("B: stille avkorting er synlig (kode-only advarsel uten id-er)", () => 
     expect(warned).toEqual([{ msg: "mc_memberships_truncated", reason: "list_capped", limit: 100 }]);
     expect(JSON.stringify(cap.lines)).not.toContain("t-fix1m-d");
     expect(JSON.stringify(cap.lines)).not.toContain(cast.person);
-  });
+  }, 120_000);
 
   it("standardloggeren er en JSON-linje på console.warn (ingen id-er) når ingen logger er injisert", async () => {
     const cast = await fx.newCast();
     const svc = fx.services();
     const current = await fx.addOrg(cast, { tenantId: "t-fix1m-e-current", profile: { relation: "owner_controlled" } });
-    for (let i = 0; i < 100; i += 1) await fx.addOrg(cast, { tenantId: `t-fix1m-e-${String(i).padStart(3, "0")}` });
+    await addBulkMembers(db, cast.person, "t-fix1m-e-", 100);
     const src = await fx.sourceGrant(svc, cast, current, "signed");
     const original = console.warn;
     const seen: string[] = [];
@@ -116,7 +116,7 @@ describe("B: stille avkorting er synlig (kode-only advarsel uten id-er)", () => 
       console.warn = original;
     }
     expect(seen.map((s) => JSON.parse(s) as Line)).toEqual([{ msg: "mc_memberships_truncated", reason: "list_capped", limit: 100 }]);
-  });
+  }, 120_000);
 });
 
 describe("C: kostnaden (per-person TTL-cache over kandidat-tenantene; aldri autorisasjon)", () => {

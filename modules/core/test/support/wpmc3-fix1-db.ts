@@ -173,3 +173,14 @@ export function mc3Fixtures(db: Mc3Db, prefix: string): Fixtures {
 
   return { newCast, addOrg, services, sourceGrant, auditRows, count, next };
 }
+
+/**
+ * Aktive medlemskap for `person` i `count` ekstra organisasjoner uten enhet, sesjon og profil (kun det en medlemskapsliste leser: tenant og aktivt medlemskap), i to setninger. En rad-for-rad-oppbygging med `addOrg` koster fem spørringer pr organisasjon, så et
+ * arrange med rundt hundre organisasjoner er lastfølsomt. Id-ene er `<prefiks>000`, `<prefiks>001`, ... (tresifret, så de sorterer som de er laget); de returneres.
+ */
+export async function addBulkMembers(db: Mc3Db, person: string, prefix: string, count: number): Promise<string[]> {
+  const ids = Array.from({ length: count }, (_unused, index) => `${prefix}${String(index).padStart(3, "0")}`);
+  await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) SELECT t, 'Fyll', 'business' FROM unnest($1::text[]) AS t", [ids]);
+  await db.admin.query("INSERT INTO person_tenants (person_id, tenant_id, role, status) SELECT $1, t, 'member', 'active' FROM unnest($2::text[]) AS t", [person, ids]);
+  return ids;
+}

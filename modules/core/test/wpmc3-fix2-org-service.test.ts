@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
 import { MembershipCandidateCache } from "@jarvis/core";
-import { mc3Fixtures, startMc3Db, type Fixtures, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
+import { addBulkMembers, mc3Fixtures, startMc3Db, type Fixtures, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
 
 /**
  * WP-MC3 fiks-runde 2: tre robusthetsegenskaper ved `OrgSessionService` som ingen test låste (EKTE Postgres som runtime-rolle, RLS).
@@ -25,14 +25,6 @@ afterAll(async () => {
 
 type Line = Record<string, unknown>;
 
-/** Flere medlemskap uten enhet og sesjon (kun det listen leser: tenant og aktivt medlemskap), i ÉN setning hver i stedet for en rad-for-rad-oppbygging. */
-async function addBulkMembers(person: string, prefix: string, count: number): Promise<string[]> {
-  const ids = Array.from({ length: count }, (_unused, index) => `${prefix}${String(index).padStart(3, "0")}`);
-  await admin.query("INSERT INTO tenants (tenant_id, name, kind) SELECT t, 'Fyll', 'business' FROM unnest($1::text[]) AS t", [ids]);
-  await admin.query("INSERT INTO person_tenants (person_id, tenant_id, role, status) SELECT $1, t, 'member', 'active' FROM unnest($2::text[]) AS t", [person, ids]);
-  return ids;
-}
-
 /** En pool som svarer katalogkallet med en fast liste (alt annet går til den ekte poolen). */
 function poolWithCatalog(tenantIds: readonly string[]): pg.Pool {
   return {
@@ -51,7 +43,7 @@ describe("A: en logger som kaster velter aldri medlemskapslisten", () => {
     const quiet = fx.services({ orgOpts: { log: () => undefined } });
     const cast = await fx.newCast();
     const current = await fx.addOrg(cast, { tenantId: "t-fix2o-a-current", profile: { relation: "owner_controlled" } });
-    const fillers = await addBulkMembers(cast.person, "t-fix2o-a-", 100);
+    const fillers = await addBulkMembers(db, cast.person, "t-fix2o-a-", 100);
     const src = await fx.sourceGrant(throwing, cast, current, "signed");
 
     const list = await throwing.orgs.listMemberships(src.identity);
@@ -84,7 +76,7 @@ describe("A: en logger som kaster velter aldri medlemskapslisten", () => {
     try {
       const cast = await fx.newCast();
       const current = await fx.addOrg(cast, { tenantId: "t-fix2o-c-current", profile: { relation: "owner_controlled" } });
-      await addBulkMembers(cast.person, "t-fix2o-c-", 100);
+      await addBulkMembers(db, cast.person, "t-fix2o-c-", 100);
       const throwers: Array<[string, () => never]> = [
         ["streng", () => { throw "feil som tekst"; }],
         ["null", () => { throw null; }],
