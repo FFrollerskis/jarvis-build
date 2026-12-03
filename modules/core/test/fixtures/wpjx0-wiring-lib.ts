@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { join, posix } from "node:path";
 
 /**
  * WP-JX0 (K3, vakt b): FIL-NIVÅ importsjekk for `BUILT_WIRED`. En evidensfil regnes som koblet først når (1) filen finnes, og (2) en kildefil UTENFOR modulen importerer noe som filen eksporterer: via pakkens inngang

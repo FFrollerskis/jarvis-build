@@ -39,7 +39,7 @@ describe("meta-vakt: findSkips feller alle måter å slå av en test på", () =>
   });
   it("vanlige tester, andre modifikatorer, og kommentarer, strenger, regulære uttrykk og malstrenger som nevner skip er IKKE funn", () => {
     const clean = [
-      `describe("a", () => { it("b", () => { expect(1).toBe(1); }); });`,
+      `describe("a", () => { it("b", () => { expect(value).toBe(expected); }); });`,
       `describe.each([1, 2])("a %i", (n) => { it.concurrent("b", async () => {}); });`,
       `describe.sequential("a", () => { test("b", () => {}); });`,
       `// describe.skip("x", () => {});\n/* it.only("y", () => {}); */\nit("z", () => {});`,
