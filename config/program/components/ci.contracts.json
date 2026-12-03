@@ -1,0 +1,78 @@
+{
+  "schema_version": "1.0.0",
+  "component_id": "ci.contracts",
+  "title": "Læringslagets kontrakter",
+  "summary": "Typede konsument-minimum-kontrakter for hendelsene læringslaget leser, baseline-oppgavefamilier med kilde- og oppbevaringskart, og fase- og portvakten (CI-0..CI-11). Bygd, ikke koblet til noen kjøretid.",
+  "kind": "package",
+  "canonical_owner": {
+    "plan": "HF6",
+    "subsystem": "CI-0",
+    "d_refs": [
+      "D-496",
+      "D-497"
+    ]
+  },
+  "runtime_state": "built_unwired",
+  "verification": "NOT_VERIFIED",
+  "last_verified": null,
+  "evidence_ref": null,
+  "contract": {
+    "version": "0.1.0",
+    "schema_version": null,
+    "files": [
+      "packages/contracts/src/learning-events.ts",
+      "packages/contracts/src/learning-phases.ts",
+      "packages/contracts/src/task-family.ts"
+    ],
+    "fingerprint": "sha256:0ad09a0a0256c9431ecc9d605bbddaca30ec9ac3f590c4a662756e11312899f7",
+    "changed_at": "2026-12-03T19:52:54.993Z"
+  },
+  "code_paths": [
+    "packages/contracts/src/learning-events.ts",
+    "packages/contracts/src/learning-phases.ts",
+    "packages/contracts/src/task-family.ts"
+  ],
+  "state_store": {
+    "tables": [],
+    "planned_tables": [],
+    "runtime_tables": [],
+    "migrations": [],
+    "services": [],
+    "files": []
+  },
+  "events_out": [],
+  "events_in": [],
+  "dependencies": [
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "dx.correlation",
+      "min": "0.2.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "dx.error-codes",
+      "min": "0.2.0",
+      "max": "0.x"
+    }
+  ],
+  "risk": {
+    "data_sensitivity": "PUBLIC_OR_LOW_SENSITIVITY",
+    "memory_spaces": [],
+    "max_action_class": "none",
+    "authority_domain": "learning"
+  },
+  "owner": {
+    "role": "owner",
+    "escalation": "eier (se runbook)",
+    "runbook": null
+  },
+  "pending_work": [],
+  "notes": [
+    "Eierskapet til hendelsene ligger hos produsentene i andre planer; denne komponenten har ingen events_out. De to hendelsene læringslaget selv eier (KnowledgeNeeded og EvalRequested) står i events_out hos ci.human-knowledge og ci.skill-learning.",
+    "Hendelseskatalogen peker på program/gate-events.ts for OperationalGateChanged uten å importere eller duplisere den."
+  ]
+}

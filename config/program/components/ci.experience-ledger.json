@@ -138,7 +138,18 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
+  "pending_work": [
+    {
+      "wp": "WP-CI1a",
+      "note": "Migrasjon, RLS, sletteflate og behandlingsinventar for de fire erfaringstabellene, bygget mot kontraktene i ci.contracts; uforanderlig og versjonert.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-CI1b",
+      "note": "Passiv projektor over kildetabellene i kildekartet (task-family.ts) med UNKNOWN-regler og oppgavefamilie-klassifisering; ingen kobling før flagg og eierbeslutning.",
+      "reserved_migrations": []
+    }
+  ],
   "notes": [
     "Helse, økonomi og gjesterom er utelatt fra læring som standard."
   ]
