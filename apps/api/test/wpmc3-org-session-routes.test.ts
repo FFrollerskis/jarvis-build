@@ -175,12 +175,15 @@ describe("A: flagg AV = main", () => {
     expect((await adminPool.query("SELECT count(*)::int AS n FROM session_grants WHERE tenant_id = $1", [T_B])).rows[0].n).toBe(0);
   });
 
-  it("`/session/switch-org` er IKKE i den strenge per-IP-grensen med flagget AV (404 hver gang, aldri 429)", async () => {
+  it("`/session/switch-org` og `/me/memberships` er IKKE i den strenge per-IP-grensen med flagget AV (404 hver gang, aldri 429)", async () => {
     const strictOff = await startHarness({ orgSessions: false, authLimit: 2 });
     try {
       const statuses: number[] = [];
       for (let i = 0; i < 8; i += 1) statuses.push((await switchTo(strictOff, "grt_x", T_B)).status);
       expect(new Set(statuses)).toEqual(new Set([404]));
+      const memberships: number[] = [];
+      for (let i = 0; i < 8; i += 1) memberships.push((await call(strictOff, "GET", "/me/memberships")).status);
+      expect(new Set(memberships)).toEqual(new Set([404]));
       // kontroll: en eksisterende autentiseringsrute ER begrenset (grensen er reell)
       const auth: number[] = [];
       for (let i = 0; i < 6; i += 1) auth.push((await call(strictOff, "POST", "/devices/challenge", { body: { device_id: "ukjent" } })).status);
@@ -338,6 +341,18 @@ describe("B: flagg PÅ - switch ende-til-ende", () => {
     for (let i = 0; i < 6; i += 1) statuses.push((await switchTo(limited, "grt_x", T_B)).status);
     expect(statuses.slice(0, 3).every((s) => s === 403)).toBe(true);
     expect(statuses.slice(3)).toContain(429);
+  });
+
+  it("rate-limit: `/me/memberships` (én kort transaksjon pr tenant) er også i den strenge per-IP-grensen med flagget PÅ, uavhengig av switch-ruten", async () => {
+    const strict = await startHarness({ orgSessions: true, authLimit: 3 });
+    try {
+      const statuses: number[] = [];
+      for (let i = 0; i < 6; i += 1) statuses.push((await call(strict, "GET", "/me/memberships")).status);
+      expect(statuses.slice(0, 3).every((s) => s === 401)).toBe(true);
+      expect(statuses.slice(3)).toContain(429);
+    } finally {
+      await new Promise<void>((resolve) => strict.server.close(() => resolve()));
+    }
   });
 });
 

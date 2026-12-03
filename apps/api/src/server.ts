@@ -764,7 +764,7 @@ export function createApiServer(deps?: ApiDeps): Server {
   const commsStrict = commsStrictRoutes(deps);
   // WP-MC1a: start/callback er uautentiserte og får den strenge per-IP-grensen KUN når OIDC er på (uten `deps.oidc` er mengden tom: identisk med main).
   const oidcStrict: ReadonlySet<string> = deps?.oidc !== undefined ? new Set(OIDC_STRICT_PATHS) : new Set<string>();
-  // WP-MC3: `/session/switch-org` får den strenge per-IP-grensen (som `AUTH_ROUTES`) KUN når org-sesjoner er på (uten `deps.orgSessions` er mengden tom: identisk med main).
+  // WP-MC3: `/session/switch-org` og `/me/memberships` får den strenge per-IP-grensen (som `AUTH_ROUTES`) KUN når org-sesjoner er på (uten `deps.orgSessions` er mengden tom: identisk med main).
   const orgSessionStrict: ReadonlySet<string> = deps?.orgSessions !== undefined ? new Set(ORG_SESSION_STRICT_PATHS) : new Set<string>();
   return createServer((req, res) => {
     const requestId = newRequestId();

@@ -5,7 +5,7 @@ import { FORBIDDEN_IDENTITY_BODY_KEYS } from "./http-guard.ts";
 
 /**
  * WP-MC3 K5/K7 (HF3 MC-3, §3.2, §9.4): HTTP-rutene for org-sesjoner. DORMANT: uten `deps.orgSessions` (satt av main.ts KUN med `JARVIS_MC_ORG_SESSIONS=true` + `JARVIS_MC_MEMBERSHIP_V2=true`) finnes ingen av dem (404, identisk med main), og
- * `/session/switch-org` er heller ikke i den strenge per-IP-grensen.
+ * ingen av dem er i den strenge per-IP-grensen (med flagget PÅ er begge det).
  *
  *  - `POST /session/switch-org`: kroppen er KUN `{ grant_token, target_tenant_id }`. Identiteten (person, tenant, enhet, styrke, kanal) kommer ALLTID fra det verifiserte kilde-grantet; et identitetsfelt i kroppen, en spørringsparameter eller en ukjent nøkkel
  *    gir 400 FØR noe annet skjer. Svaret er samme form som `/session/authorize` (`{ ok, grant, session_id, identity }`) og inneholder aldri epoke, medlemskapsdetaljer eller hvorfor et avslag kom: `step_up_required` og `idp_degraded` er handlingsbare,
@@ -29,8 +29,8 @@ export interface OrgSessionRouteHelpers {
 
 export const SWITCH_ORG_PATH = "/session/switch-org";
 export const MY_MEMBERSHIPS_PATH = "/me/memberships";
-/** Stier som får den strenge per-IP-grensen (som `AUTH_ROUTES`) KUN når ruten finnes. */
-export const ORG_SESSION_STRICT_PATHS: readonly string[] = [SWITCH_ORG_PATH];
+/** Stier som får den strenge per-IP-grensen (som `AUTH_ROUTES`) KUN når rutene finnes. Medlemskapslisten er med fordi den koster én kort transaksjon pr tenant (kostnaden følger antall organisasjoner, ikke svaret). */
+export const ORG_SESSION_STRICT_PATHS: readonly string[] = [SWITCH_ORG_PATH, MY_MEMBERSHIPS_PATH];
 
 const SWITCH_BODY_KEYS = ["grant_token", "target_tenant_id"] as const;
 const TARGET_TENANT_MAX = 128;
