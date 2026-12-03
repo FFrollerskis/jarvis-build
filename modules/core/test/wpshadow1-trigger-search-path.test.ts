@@ -182,6 +182,11 @@ export function legacyDiff(created: readonly string[], legacy: readonly string[]
   return { added: created.filter((entry) => !known.has(entry)), stale: legacy.filter((entry) => !seen.has(entry)) };
 }
 
+/** Hele kjeden for et id-intervall: opprettelser -> ulåste trigger-/DEFINER -> forskjell mot den eldre listen. Brukes både på avspillingen og på probene i kontrollen. */
+async function legacyViolations(afterId: number, uptoId: number): Promise<{ added: string[]; stale: string[] }> {
+  return legacyDiff(unpinnedCreations(await creationEvents(afterId, uptoId)), LEGACY_UNPINNED_AT_CREATION);
+}
+
 let replayMaxId = 0;
 
 beforeAll(async () => {
@@ -435,8 +440,8 @@ describe("E. rekkefølgevakt: nye trigger-/DEFINER-funksjoner bærer låsen selv
     for (const sql of Object.values(probes)) await admin.query(sql);
     await admin.query(probes["sh1_probe_ok"]!.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION").replace("SET search_path = pg_catalog, public, pg_temp", ""));
     try {
-      const events = await creationEvents(before, Number.MAX_SAFE_INTEGER);
-      expect(unpinnedCreations(events).sort()).toEqual(
+      const diff = await legacyViolations(before, Number.MAX_SAFE_INTEGER);
+      expect(diff.added.sort()).toEqual(
         ["Sh1Probe_Mixed#1", "sh1_probe_definer_table#1", "sh1_probe_dynamic#1", "sh1_probe_no_temp#1", "sh1_probe_ok#2", "sh1_probe_qualified_ret#1", "sh1_probe_tail#1", "sh1e_probe_order_bad#1"].sort()
       );
     } finally {
@@ -458,7 +463,7 @@ describe("E. rekkefølgevakt: nye trigger-/DEFINER-funksjoner bærer låsen selv
   it("migrasjonene spilt av i rekkefølge: de eneste ulåste trigger-/DEFINER-opprettelsene er de eldre på listen (listen vokser aldri og har ingen utdaterte oppføringer)", async () => {
     const events = await creationEvents(0, replayMaxId);
     expect(events.length).toBeGreaterThan(40);
-    const diff = legacyDiff(unpinnedCreations(events), LEGACY_UNPINNED_AT_CREATION);
+    const diff = await legacyViolations(0, replayMaxId);
     expect(diff.added, "NY ulåst opprettelse: legg `SET search_path = pg_catalog, public, pg_temp` i funksjonens egen header").toEqual([]);
     expect(diff.stale, "utdatert oppføring i den eldre listen").toEqual([]);
     expect(new Set(LEGACY_UNPINNED_AT_CREATION).size).toBe(LEGACY_UNPINNED_AT_CREATION.length);
