@@ -82,7 +82,7 @@ function shapeProblems(a: ActivationData): string[] {
 }
 
 describe("meta-vakt", () => {
-  it("ingen av de seks vaktede testfilene har en deaktivert eller betinget test (K02: describe.skip på kildevakten ville gitt en grønn, tom kjøring; filene vokter hverandre)", () => {
+  it("ingen av de vaktede testfilene har en deaktivert eller betinget test (K02: describe.skip på kildevakten ville gitt en grønn, tom kjøring; filene vokter hverandre)", () => {
     expect(guardedSkipFindings(ROOT)).toEqual([]);
   });
 });

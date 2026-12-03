@@ -240,7 +240,7 @@ describe("nas-jx-baseline.sh: tørrkjøring, struktur og ren lesing", () => {
 });
 
 describe("meta-vakt", () => {
-  it("ingen av de seks vaktede testfilene har en deaktivert eller betinget test (de vokter hverandre)", () => {
+  it("ingen av de vaktede testfilene har en deaktivert eller betinget test (de vokter hverandre)", () => {
     expect(guardedSkipFindings(ROOT)).toEqual([]);
   });
 });

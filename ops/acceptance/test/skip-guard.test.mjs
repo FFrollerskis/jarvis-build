@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { GUARDED_TEST_FILES, findSkips, guardedSkipFindings } from "./skip-guard.mjs";
 
 /**
- * WP-JX0 (L11): selvtest av META-VAKTEN. En vakt som er `describe.skip`-et gir en grønn kjøring uten å ha sjekket noe, så de seks testfilene som bærer JX-0 vokter hverandre. Meta-vakten er et syntakstre-søk
+ * WP-JX0 (L11): selvtest av META-VAKTEN. En vakt som er `describe.skip`-et gir en grønn kjøring uten å ha sjekket noe, så testfilene som bærer JX-0 vokter hverandre. Meta-vakten er et syntakstre-søk
  * (ikke en tekstsøk): kommentarer, strenger og regulære uttrykk som nevner `describe.skip` er ingen funn, mens beregnet tilgang, alias, `skipIf` og `describe.each(...).skip` er det.
  */
 const ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -51,12 +51,13 @@ describe("meta-vakt: findSkips feller alle måter å slå av en test på", () =>
   });
 });
 
-describe("meta-vakt: de seks vaktede testfilene har ingen skip, todo, only eller x-varianter (de vokter hverandre)", () => {
+describe("meta-vakt: de vaktede testfilene har ingen skip, todo, only eller x-varianter (de vokter hverandre)", () => {
   it("vaktlisten er den ventede og alle filene finnes", () => {
     expect(GUARDED_TEST_FILES).toEqual([
       "modules/core/test/wpjx0-matrix.test.ts",
       "modules/core/test/wpjx0-single-owner.test.ts",
       "modules/core/test/wpjx0-activation-guard.test.ts",
+      "modules/core/test/wpjx0-nas-sql.test.ts",
       "ops/acceptance/test/nas-jx-baseline.test.mjs",
       "ops/acceptance/test/jx-matrix-report.test.mjs",
       "ops/acceptance/test/skip-guard.test.mjs"

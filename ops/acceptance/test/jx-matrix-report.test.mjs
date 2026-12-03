@@ -32,7 +32,7 @@ function fixtureDir(phases = FIXTURE) {
 const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", timeout: 60_000 });
 
 describe("meta-vakt", () => {
-  it("ingen av de seks vaktede testfilene har en deaktivert eller betinget test (de vokter hverandre)", () => {
+  it("ingen av de vaktede testfilene har en deaktivert eller betinget test (de vokter hverandre)", () => {
     expect(guardedSkipFindings(ROOT)).toEqual([]);
   });
 });

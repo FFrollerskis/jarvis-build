@@ -1,6 +1,6 @@
 // WP-JX0 (L11): META-VAKT mot stille deaktivering av testene som bærer JX-0. En vakt som er `describe.skip`-et gir en GRØNN kjøring uten å ha sjekket noe. `findSkips` leser kilden som et SYNTAKSTRE (typescript, en
 // rot-avhengighet): kommentarer, strenger og regulære uttrykk som nevner `describe.skip` er ingen funn, og `describe["skip"]`, `const d = describe; d.skip(...)`, `it.skipIf(...)` og `describe.each(...).skip(...)` er det.
-// De seks testfilene under vokter hverandre (hver av dem kaller `guardedSkipFindings`): en fil kan ikke vokte seg selv alene, så kjør alltid alle seks.
+// Testfilene under vokter hverandre (hver av dem kaller `guardedSkipFindings`): en fil kan ikke vokte seg selv alene, så kjør alltid alle.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
@@ -9,6 +9,7 @@ export const GUARDED_TEST_FILES = [
   "modules/core/test/wpjx0-matrix.test.ts",
   "modules/core/test/wpjx0-single-owner.test.ts",
   "modules/core/test/wpjx0-activation-guard.test.ts",
+  "modules/core/test/wpjx0-nas-sql.test.ts",
   "ops/acceptance/test/nas-jx-baseline.test.mjs",
   "ops/acceptance/test/jx-matrix-report.test.mjs",
   "ops/acceptance/test/skip-guard.test.mjs"
@@ -59,7 +60,7 @@ export function findSkips(source, fileName = "x.mjs") {
   return out;
 }
 
-/** Skanner alle de seks vaktede testfilene under `root`; en fil som mangler er selv et funn. */
+/** Skanner alle de vaktede testfilene under `root`; en fil som mangler er selv et funn. */
 export function guardedSkipFindings(root) {
   const out = [];
   for (const rel of GUARDED_TEST_FILES) {

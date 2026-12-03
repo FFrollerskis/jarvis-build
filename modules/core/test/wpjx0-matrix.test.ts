@@ -285,7 +285,7 @@ describe("selvtest: loadMatrix leser fasefilene strengt (schema_version, toppniv
 });
 
 describe("meta-vakt", () => {
-  it("ingen av de seks vaktede testfilene har en deaktivert eller betinget test (K01-K03: describe.skip på vaktene mot virkelige data ville gitt en grønn, tom kjøring; filene vokter hverandre)", () => {
+  it("ingen av de vaktede testfilene har en deaktivert eller betinget test (K01-K03: describe.skip på vaktene mot virkelige data ville gitt en grønn, tom kjøring; filene vokter hverandre)", () => {
     expect(guardedSkipFindings(ROOT)).toEqual([]);
   });
 });
