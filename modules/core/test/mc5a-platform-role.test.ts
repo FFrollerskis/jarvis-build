@@ -427,4 +427,36 @@ describe("fiks-runde 2: ensureRuntimeRole (N1), atomisk ensurePlatformRole (A-N3
       expect((await admin.query("SELECT pg_has_role($1, 'jarvis_platform', 'MEMBER') AS platform", [role])).rows[0]).toEqual({ platform: false });
     }
   }, 60_000);
+
+  it("A-N4 (CASCADE): fjernes ADMIN OPTION fra plattformrollen, fjernes ogsaa medlemskapet den rakk aa gi videre med den (uten CASCADE feiler REVOKE og ADMIN OPTION blir staaende)", async () => {
+    await ensurePlatformRole(admin, { user: "jarvis_platform_casc", password: PW });
+    await admin.query("GRANT jarvis_platform TO jarvis_platform_casc WITH ADMIN OPTION");
+    await admin.query("CREATE ROLE jarvis_casc_target NOLOGIN");
+    const pool = connectAs("jarvis_platform_casc", PW);
+    try {
+      await pool.query("GRANT jarvis_platform TO jarvis_casc_target");
+      expect((await admin.query("SELECT pg_has_role('jarvis_casc_target', 'jarvis_platform', 'MEMBER') AS m")).rows[0]).toEqual({ m: true });
+      const result = await ensurePlatformRole(admin, { user: "jarvis_platform_casc", password: PW });
+      expect(result.revoked).toContain("jarvis_platform:admin_option");
+      expect((await admin.query("SELECT pg_has_role('jarvis_casc_target', 'jarvis_platform', 'MEMBER') AS m")).rows[0]).toEqual({ m: false });
+      expect((await checkPlatformRoleStatus(pool)).adminOption).toBe(false);
+    } finally {
+      await pool.end();
+    }
+  }, 60_000);
+
+  it("A-N3 (release): en tapt forbindelse (ROLLBACK feiler) kastes med release(true) i stedet for aa gjenbrukes midt i en ukjent transaksjon; er ROLLBACK ok, frigjoeres klienten vanlig (uten true)", async () => {
+    const run = async (rollbackWorks: boolean): Promise<unknown[]> => {
+      const releases: unknown[] = [];
+      const client = {
+        query: (text: string) => (text === "BEGIN" || (rollbackWorks && text === "ROLLBACK") ? Promise.resolve({ rows: [], rowCount: 0 }) : Promise.reject(new Error("tapt forbindelse"))),
+        release: (arg?: unknown) => { releases.push(arg); }
+      };
+      const pool = { query: () => Promise.resolve({ rows: [{ one: 1 }], rowCount: 1 }), connect: async () => client } as unknown as pg.Pool;
+      await expect(ensurePlatformRole(pool, { user: "jarvis_platform_rel", password: PW })).rejects.toThrow(/tapt forbindelse/);
+      return releases;
+    };
+    expect(await run(false)).toEqual([true]);
+    expect(await run(true)).toEqual([undefined]);
+  }, 60_000);
 });
