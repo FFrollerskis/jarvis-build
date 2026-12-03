@@ -83,7 +83,8 @@ async function snapshot(): Promise<string> {
 
 describe("A: oppover fra main-skjemaet med eksisterende data", () => {
   it("160 og 161 ble anvendt (i den rekkefølgen) og en ny kjøring anvender ingenting", async () => {
-    expect(applied.filter((f) => /^16\d_/.test(f))).toEqual([F160, F161]);
+    // kun MC2s egne migrasjoner (160 og 161): 162-169 er reservert til andre pakker (WP-MC13a bruker 164), og de skal ikke felle denne testen
+    expect(applied.filter((f) => /^16[01]_/.test(f))).toEqual([F160, F161]);
     expect(await runMigrations(admin)).toEqual([]);
   });
 
