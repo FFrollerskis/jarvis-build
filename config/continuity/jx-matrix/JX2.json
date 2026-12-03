@@ -91,7 +91,7 @@
       ],
       "absence_terms": [
         "webauthn",
-        "passkey",
+        "publickeycredential",
         "zitadel"
       ],
       "wp": "WP-JX2b",
