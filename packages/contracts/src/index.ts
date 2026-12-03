@@ -28,3 +28,5 @@ export * from "./trace-context.ts";
 export * from "./correlation.ts";
 export * from "./event-types.ts";
 export * from "./event-v2.ts";
+// WP-CI0 (HF6 CI-0): konsument-minimum-kontrakter for læringslaget (hendelseskatalogen, App B). DORMANT: rene Zod-skjemaer, ingen importør. Importerer aldri `src/program/*`.
+export * from "./learning-events.ts";
