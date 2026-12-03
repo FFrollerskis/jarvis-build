@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.2.0",
+    "version": "0.3.0",
     "schema_version": "0.1.0",
     "files": [
       "modules/core/src/services/business-tenant-provisioning.ts",
@@ -30,8 +30,8 @@
       "modules/core/src/services/tenant-catalog.ts",
       "modules/core/src/services/voice-session-authority.ts"
     ],
-    "fingerprint": "sha256:60c40e843fec8da1b926204dfd5f4d7efb0513be3d091be251e19f766fc3c62d",
-    "changed_at": "2026-12-03T05:52:15.935Z"
+    "fingerprint": "sha256:dcf958e89d947ee87ab6df2be2810f6eda7abf44874f5d238e22ac89550e63f8",
+    "changed_at": "2026-12-03T11:31:28.589Z"
   },
   "code_paths": [
     "modules/core/src/services/business-tenant-provisioning.ts",
