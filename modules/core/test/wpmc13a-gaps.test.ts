@@ -3,7 +3,8 @@ import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { SECURITY_RISK_LEVELS, type SecurityEvent } from "@jarvis/contracts";
-import { withTenantTransaction } from "@jarvis/core";
+import { resolveSecurityRuleConfig, withTenantTransaction } from "@jarvis/core";
+import { acknowledgeSecurityAlert, resolveSecurityAlert } from "../src/security-events/alerts.ts";
 import { loadSecurityEventWindow } from "../src/security-events/store.ts";
 import { startDx1Db } from "./support/dx1-db.ts";
 import { FakeSink, createMc13aRig } from "./support/mc13a-rig.ts";
@@ -201,6 +202,43 @@ describe("164 anvendt på nytt ETTER alle andre migrasjoner (en eksisterende dat
       await db2.stop();
     }
   }, 300_000);
+});
+
+describe("regelkonfigurasjon: grensene per felt gjelder i tillegg til forholdsregelen", () => {
+  it("nedre vindusgrense 60 s gjelder selv når forholdet terskel per tid ellers er lovlig: {59 999 ms, terskel 1} avvises og {60 000 ms, terskel 1} godtas for klasse D (B R18)", () => {
+    expect(() => resolveSecurityRuleConfig({ rules: { class_d_repeated_deny: { window_ms: 59_999, threshold: 1 } } })).toThrow(/window_ms_out_of_range/);
+    expect(() => resolveSecurityRuleConfig({ rules: { class_d_repeated_deny: { window_ms: 60_000, threshold: 1 } } })).not.toThrow();
+    // forholdsregelen avviser fortsatt en svakere regel selv innenfor grensene: 3 per 10 min er standard, 10 per 5 min er mer enn fire ganger svakere (men 10 per 10 min er lov)
+    expect(() => resolveSecurityRuleConfig({ rules: { class_d_repeated_deny: { window_ms: 300_000, threshold: 10 } } })).toThrow(/rate_too_weak/);
+    expect(() => resolveSecurityRuleConfig({ rules: { class_d_repeated_deny: { window_ms: 600_000, threshold: 10 } } })).not.toThrow();
+  });
+});
+
+describe("stempelet (checkStamp) direkte: forsvar i dybden foran recorderens egen validering", () => {
+  it("acknowledgeSecurityAlert og resolveSecurityAlert avviser en ugyldig aktør (invalid_actor), en tjeneste eller et system (actor_not_person), en token-lignende referanse (secret_detected) og en ukjent årsak (invalid_reason) FØR noe skrives (A A12)", async () => {
+    const t = await freshTenant();
+    const id = uuid();
+    await rows(
+      `INSERT INTO security_alerts (tenant_id, alert_id, scope, rule_id, dedupe_key, severity, first_event_id, event_count, window_start, window_end, minimum_response)
+       VALUES ($1, $2, 'org', 'tenant_escape_attempt', $3, 'high', $4, 1, now(), now(), ARRAY['notify_owner']::text[])`,
+      [t, id, `tenant_escape_attempt:${id}`, uuid()]
+    );
+    const tokenLike = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+    const cases: Array<[string, unknown, unknown, string]> = [
+      ["ukjent aktørtype", { kind: "robot", ref: "p-1" }, "mitigated", "invalid_actor"],
+      ["ingen aktør", null, "mitigated", "invalid_actor"],
+      ["referanse med mellomrom", { kind: "person", ref: "a b" }, "mitigated", "invalid_actor"],
+      ["tjeneste", { kind: "service", ref: "svc-1" }, "mitigated", "actor_not_person"],
+      ["system", { kind: "system", ref: "sys-1" }, "mitigated", "actor_not_person"],
+      ["token-lignende referanse", { kind: "person", ref: tokenLike }, "mitigated", "secret_detected"],
+      ["ukjent årsak", { kind: "person", ref: "p-1" }, "fordi", "invalid_reason"]
+    ];
+    for (const [name, actor, reason, code] of cases) {
+      await expect(tx(t, (c) => acknowledgeSecurityAlert(c, t, id, actor as never, reason as never)), `ack: ${name}`).rejects.toMatchObject({ code });
+      await expect(tx(t, (c) => resolveSecurityAlert(c, t, id, actor as never, reason as never)), `resolve: ${name}`).rejects.toMatchObject({ code });
+    }
+    expect((await rows("SELECT state, acknowledged_at FROM security_alerts WHERE alert_id = $1", [id]))[0]).toEqual({ state: "open", acknowledged_at: null });
+  });
 });
 
 describe("flomvern: en undertrykt hendelse beholder intensjonene fra sin egen enkeltregel (A-F3)", () => {
