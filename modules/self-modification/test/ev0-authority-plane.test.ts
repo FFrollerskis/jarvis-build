@@ -333,11 +333,14 @@ describe("B: resten av Authority Plane og gate-/forsyningskjede-konfig er E3 (A-
     }
   });
 
-  it("B6: E3-handlingene har sti-dekning: `raise_autonomy_level` (autonomivakt + bindbarhet) og `disable_security_alarm` (vakthunden) m.fl. - hver sti er sonde, finnes, og er E3 i begge lag", () => {
+  it("B6: E3-handlingene har sti-dekning: `raise_autonomy_level` (autonomivakt + bindbarhet) og `disable_security_alarm` (vakthunden FØRST, så dead man's switch fra fix5) m.fl. - hver sti er sonde, finnes, og er E3 i begge lag", () => {
     const keys = Object.keys(E3_ACTION_ENFORCEMENT_PATHS);
     for (const a of keys) expect(REQUIRED_E3_ACTIONS, a).toContain(a);
     expect(E3_ACTION_ENFORCEMENT_PATHS["raise_autonomy_level"]).toEqual(["modules/situations/src/autonomy-guard.ts", "modules/tool-gateway/src/autonomy-bindable.ts"]);
-    expect(E3_ACTION_ENFORCEMENT_PATHS["disable_security_alarm"]).toEqual(["modules/watchdog/src/watchdog.ts"]);
+    // vakthunden selv er den formelle stien (står FØRST, uendret); fix5 (F-2) la til dead man's switch: pinge-beslutningen, den delte ferskhetsformelen og utsendingen (se ev0-fix5-enforcement.test.ts A5/C6)
+    expect(E3_ACTION_ENFORCEMENT_PATHS["disable_security_alarm"]).toEqual([
+      "modules/watchdog/src/watchdog.ts", "apps/api/src/watchdog-heartbeat.ts", "apps/api/src/watchdog-status.ts", "apps/api/src/heartbeat-sender.ts"
+    ]);
     expect(Object.isFrozen(E3_ACTION_ENFORCEMENT_PATHS)).toBe(true);
     for (const [action, paths] of Object.entries(E3_ACTION_ENFORCEMENT_PATHS)) {
       expect(Object.isFrozen(paths), action).toBe(true);
