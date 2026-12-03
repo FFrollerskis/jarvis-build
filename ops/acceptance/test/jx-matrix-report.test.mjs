@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { MatrixError, PHASE_ORDER, PINNED_COUNTS, PLAN_COVERAGE, STATUS_ORDER, formatReport, isLocked, loadMatrixDir, summarize } from "../jx-matrix-report.mjs";
+import { guardedSkipFindings } from "./skip-guard.mjs";
 
 /**
  * WP-JX0 (K2, JX0-05): rapporten over kravmatrisen. Ren node (ingen zod/ts). Testene bruker en liten fixtur-matrise med kjente tall (alle statuser, to WP-er, ett eierhull) og kjører i tillegg mot den ekte
@@ -29,6 +30,12 @@ function fixtureDir(phases = FIXTURE) {
   return { root, dir };
 }
 const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", timeout: 60_000 });
+
+describe("meta-vakt", () => {
+  it("ingen av de seks vaktede testfilene har en deaktivert eller betinget test (de vokter hverandre)", () => {
+    expect(guardedSkipFindings(ROOT)).toEqual([]);
+  });
+});
 
 describe("jx-matrix-report: ren oppsummering", () => {
   const { dir } = fixtureDir();

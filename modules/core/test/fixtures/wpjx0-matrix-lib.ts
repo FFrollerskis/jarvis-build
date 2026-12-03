@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scanForSecrets } from "../../src/services/secret-scan.ts";
+import { makeWiringChecker, type WiringChecker } from "./wpjx0-wiring-lib.ts";
 
 /**
  * WP-JX0 (HF5 JX-0): TESTBIBLIOTEK for kravmatrisen `config/continuity/jx-matrix/<fase>.json`. Kun testkode: den strenge skjemavalideringen (ukjent felt = feil) og vaktene a-f bor HER og aldri i en runtime-flate.
@@ -110,18 +111,22 @@ export function rowShapeProblems(value: unknown, where: string): string[] {
 export interface Env {
   root: string;
   exists(path: string): boolean;
+  /** Finnes stien og er den en FIL (ikke en katalog)? Teststier og BUILT_WIRED-evidens krever en fil. */
+  isFile(path: string): boolean;
   /** Repo-relative stier til komponent-skjervene (`config/program/components/<id>.json`): id -> avhengighets-id-er. */
   components: Map<string, string[]>;
   gateIds: Set<string>;
-  /** Kildefiler under apps|modules|packages|ops UTEN test/, fixtures/ og config/ (foreldelsesvakten). */
+  /** Kildefiler under apps|modules|packages|ops|infra UTEN test-mapper (test/, tests/, __tests__/, fixtures/) og utenom rotens `config/` (foreldelsesvakten). */
   sources(): Array<{ path: string; text: string }>;
-  /** Har en kildefil UTENFOR evidens-modulen en import av den? (BUILT_WIRED krever det.) */
+  /** Er EVIDENS-FILEN koblet til noe utenfor sin modul? FIL-nivå: filen finnes og en kildefil utenfor modulen importerer noe den eksporterer (se wpjx0-wiring-lib.ts). Falsk for filer som ikke finnes. */
   hasOutsideImporter(evidencePath: string): boolean;
 }
 
-const SKIP_DIRS = new Set(["node_modules", "dist", "coverage", "out", ".git", "var", "test", "tests", "__tests__", "fixtures", "config", ".claude"]);
-const SOURCE_EXT = /\.(?:ts|tsx|mts|cts|js|mjs|cjs|sql|sh|yml|yaml)$/;
+/** Kataloger som aldri skannes: avhengigheter, byggeutdata, git og testkode. Merk: kataloger kalt `config`, `var` eller `out` INNE i en kilde-mappe skannes (kode kan bo der); rotens `config/` er ikke under toppmappene. */
+const SKIP_DIRS = new Set(["node_modules", "dist", "coverage", ".git", ".claude", "test", "tests", "__tests__", "fixtures"]);
+const SOURCE_EXT = /\.(?:ts|tsx|mts|cts|js|mjs|cjs|sql|sh|yml|yaml|html|json|py)$/;
 const TEST_FILE = /\.(?:test|spec)\./;
+export const SOURCE_TOP_DIRS = ["apps", "modules", "packages", "ops", "infra"] as const;
 
 function walkSources(dir: string, out: string[]): void {
   for (const name of readdirSync(dir)) {
@@ -140,7 +145,7 @@ function walkSources(dir: string, out: string[]): void {
 
 export function loadSourceFiles(root: string): Array<{ path: string; text: string }> {
   const files: string[] = [];
-  for (const top of ["apps", "modules", "packages", "ops"]) {
+  for (const top of SOURCE_TOP_DIRS) {
     try {
       walkSources(join(root, top), files);
     } catch {
@@ -154,10 +159,12 @@ export function readJsonFile(path: string): unknown {
   return JSON.parse(readFileSync(path, "utf8")) as unknown;
 }
 
-let cachedSources: Array<{ path: string; text: string }> | undefined;
+const cachedSourcesByRoot = new Map<string, Array<{ path: string; text: string }>>();
 
-/** Det virkelige repoet. Kildene leses én gang per testprosess. */
+/** Det virkelige repoet. Kildene leses én gang per rot og testprosess. */
 export function realEnv(root: string = ROOT): Env {
+  let checker: WiringChecker | undefined;
+  let infraTexts: string[] | undefined;
   const compDir = join(root, "config/program/components");
   const components = new Map<string, string[]>();
   for (const f of readdirSync(compDir).filter((n) => n.endsWith(".json"))) {
@@ -166,56 +173,56 @@ export function realEnv(root: string = ROOT): Env {
   }
   const gateIds = new Set<string>();
   for (const sub of ["gates", "orl"]) for (const f of readdirSync(join(root, "config/program", sub)).filter((n) => n.endsWith(".json"))) gateIds.add(f.replace(/\.json$/, ""));
-  const sources = (): Array<{ path: string; text: string }> => (cachedSources ??= loadSourceFiles(root));
+  const sources = (): Array<{ path: string; text: string }> => {
+    let s = cachedSourcesByRoot.get(root);
+    if (s === undefined) {
+      s = loadSourceFiles(root);
+      cachedSourcesByRoot.set(root, s);
+    }
+    return s;
+  };
   return {
     root,
     exists: (p) => existsSync(join(root, p)),
     components,
     gateIds,
     sources,
-    hasOutsideImporter(evidencePath: string): boolean {
-      const m = /^(apps|modules|packages)\/([^/]+)\//.exec(evidencePath);
-      if (m === null) return false;
-      const modRoot = `${m[1]}/${m[2]}/`;
-      let pkgName: string | null = null;
+    isFile: (p) => {
       try {
-        pkgName = (readJsonFile(join(root, `${m[1]}/${m[2]}/package.json`)) as { name?: string }).name ?? null;
+        return statSync(join(root, p)).isFile();
       } catch {
-        pkgName = null;
+        return false;
       }
-      if (pkgName !== null) {
-        const esc = pkgName.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-        const re = new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*\\(\\s*|\\brequire\\s*\\(\\s*|\\bimport\\s+)["']${esc}(?:/[^"']*)?["']`);
-        if (this.sources().some((s) => !s.path.startsWith(modRoot) && re.test(s.text))) return true;
-      }
-      // En app startes som compose-tjeneste: koblingen er at en fil under infra/ peker på katalogen (Dockerfile COPY, build-kontekst).
-      if (m[1] === "apps") {
-        const infra = join(root, "infra");
-        const stack = [infra];
-        while (stack.length > 0) {
-          const d = stack.pop() as string;
-          let names: string[] = [];
-          try {
-            names = readdirSync(d);
-          } catch {
-            continue;
-          }
-          for (const n of names) {
-            const abs = join(d, n);
-            let st;
-            try {
-              st = statSync(abs);
-            } catch {
-              continue;
-            }
-            if (st.isDirectory()) stack.push(abs);
-            else if (/(?:Dockerfile|\.ya?ml)$/.test(n) && readFileSync(abs, "utf8").includes(`apps/${m[2]}`)) return true;
-          }
-        }
-      }
-      return false;
-    }
+    },
+    hasOutsideImporter: (evidencePath: string): boolean => (checker ??= makeWiringChecker(root, sources(), () => (infraTexts ??= loadInfraTexts(root)))).isWired(evidencePath)
   };
+}
+
+/** En app startes som compose-tjeneste: koblingen er at en fil under infra/ (Dockerfile COPY, build-kontekst, compose) peker på katalogen. */
+function loadInfraTexts(root: string): string[] {
+  const out: string[] = [];
+  const stack = [join(root, "infra")];
+  while (stack.length > 0) {
+    const d = stack.pop() as string;
+    let names: string[] = [];
+    try {
+      names = readdirSync(d);
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      const abs = join(d, n);
+      let st;
+      try {
+        st = statSync(abs);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) stack.push(abs);
+      else if (/(?:Dockerfile|\.ya?ml)$/.test(n)) out.push(readFileSync(abs, "utf8"));
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -246,7 +253,9 @@ export function pinViolations(matrix: Matrix): string[] {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
-const isTestPath = (p: string): boolean => /(?:^|\/)tests?\//.test(p) || /\.(?:test|spec)\./.test(p);
+/** En TESTFIL: navnet har `.test.` eller `.spec.` før filendelsen, og filen må finnes (`env.isFile`). En katalog som heter test/ er ingen teststi, og en fixtur i en testmappe er heller ingen test. */
+const isTestFileName = (p: string): boolean => /\.(?:test|spec)\.[A-Za-z0-9]+$/.test(p);
+const inTestDir = (p: string): boolean => /(?:^|\/)(?:tests?|__tests__|fixtures)\//.test(p);
 export const FORBIDDEN_WORD = "VERIFIED";
 
 function stringsOf(row: Row): string[] {
@@ -262,10 +271,10 @@ export function honestyViolations(rows: readonly Row[], env: Env): string[] {
     const built = BUILT.includes(r.status);
     if (built || r.status === "PARTIAL") {
       if (r.evidence.length === 0) out.push(`${r.id}: ${r.status} krever evidens-stier`);
-      if (!r.evidence.some((p) => isTestPath(p) && env.exists(p))) out.push(`${r.id}: ${r.status} krever en eksisterende teststi i evidensen`);
+      if (!r.evidence.some((p) => isTestFileName(p) && env.isFile(p))) out.push(`${r.id}: ${r.status} krever en eksisterende teststi i evidensen (en FIL med .test. eller .spec. i navnet; en katalog eller fixtur teller ikke)`);
     }
     if (r.status === "BUILT_WIRED") {
-      const sources = r.evidence.filter((p) => !isTestPath(p) && /\.(?:ts|mts|mjs|js)$/.test(p));
+      const sources = r.evidence.filter((p) => !isTestFileName(p) && !inTestDir(p) && /\.(?:ts|mts|mjs|js)$/.test(p));
       if (!sources.some((p) => env.hasOutsideImporter(p))) out.push(`${r.id}: BUILT_WIRED krever en importør utenfor modulen (ingen funnet for ${sources.join(", ") || "ingen kildefil i evidensen"})`);
     }
     if (built && r.absence_terms.length > 0) out.push(`${r.id}: ${r.status} kan ikke ha absence_terms (noe som er bygget er ikke fraværende)`);
@@ -332,6 +341,23 @@ const PRIVACY_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
 const DENY_WORDS = /\b(?:pappa|mamma|svigerfar|bestefar|onkel|tante)\b/i;
 /** Tekniske termer og produktnavn i repoet som får stå med stor forbokstav (alfabetisk; kun ord som faktisk brukes). Alt annet med stor forbokstav (utenom første ord i en setning og forkortelser) er et mulig navn. */
 export const CAPITAL_ALLOW = new Set(["Business", "DoD", "Gateway", "Graph", "Jarvis", "OAuth", "Router", "Today", "Voice"]);
+/**
+ * LUKKET liste over ord som kan stå FØRST i en etikett, et eierhull eller et eksternt steg (og etter punktum). Første ord er ikke unntatt fra navnesjekken: et enkeltnavn eller selskapsnavn først i en etikett må ikke passere.
+ * Sortert (kodepunkt-rekkefølge), uten duplikater, og hvert ord er et vanlig norsk ord eller et teknisk begrep. Et nytt førsteord er en bevisst endring her (og synlig i review).
+ */
+export const SENTENCE_START_LIST: readonly string[] = [
+  "Adaptivt", "Akseptanse", "Aktive", "Aldri", "Alle", "Attribusjon", "Avgrenset", "Baseline", "Beskrivelsen", "Core", "Dashbordet", "Degradert", "Direkte", "Dokumentert", "Døgnkontinuerlig", "Effekt", "Effektvisning",
+  "En", "Etter", "Eval", "Feil", "Forpliktelsesmotoren", "Hendelser", "Hundre", "Hver", "Identitets", "Importerte", "Importgate", "Ingen", "Innhentings", "Innkommende", "Inventar", "Kaosscenarier", "Kartlegging",
+  "Kontrollflaten", "Kravmatrise", "Kun", "Kundeoppslag", "Kunnskapshulldetektor", "Minst", "Målhierarkiet", "Måling", "Målt", "Nettverks", "Nød", "Onboarding", "Pause", "Pilot", "Portefølje", "Programindeksen",
+  "Prøvekjøring", "Regler", "Research", "Reuse", "Runbooks", "Samme", "Samtaleobjekt", "Seks", "Selv", "Selvmodellen", "Separat", "Sletting", "Status", "Stemme", "Stille", "Strangler", "Søk", "Tapte",
+  "Telefoniadapter", "Telefonileverandør", "Tenant", "Tilkoblingsveiviser", "Tilstandsmaskin", "Tilstedeværelse", "Tjue", "Tolkningen", "Transkript", "Utgående", "Utsettelse", "Varige", "Ved", "Vertsmaskinen",
+  "Åpne", "Åtte", "Én"
+];
+export const SENTENCE_START_WORDS: ReadonlySet<string> = new Set(SENTENCE_START_LIST);
+/** Selskapsform etter et navn (Navn AS, Navn Ltd): kan avsløre et selskapsnavn selv når navnet står først eller er skrevet med små bokstaver. */
+const COMPANY_FORM = /\b[\p{L}][\p{L}0-9-]*\s+(?:AS|ASA|ANS|DA|NUF|BA|SA|KS|Ltd|Inc|GmbH|LLC|AB|Oy|ApS|A\/S)\b/u;
+/** Filnavn med stor forbokstav som er vanlige i repoer (ingen personer eller selskaper). */
+const PATH_CAPITAL_ALLOW: ReadonlySet<string> = new Set(["Dockerfile", "Makefile"]);
 const FREE_TEXT_KEYS = ["label_no", "owner_gap"] as const;
 
 /**
@@ -373,24 +399,38 @@ export function privacyViolations(rows: readonly Row[]): string[] {
       for (const p of planMarkerProblems(t, i === 0)) out.push(`${r.id}: ${p} i «${t.slice(0, 40)}» (skriv egen, kort formulering)`);
     }
     for (const t of texts) {
+      if (COMPANY_FORM.test(t)) out.push(`${r.id}: selskapsform (AS, ASA, Ltd, Inc ...) etter et navn i «${t.slice(0, 40)}» (skriv generisk: ekstern tenant, leverandør)`);
       const tokens = t.split(/(\s+)/);
       let startOfSentence = true;
       for (const raw of tokens) {
         if (/^\s*$/.test(raw)) continue;
         const word = raw.replace(/^[«»"'([]+|[«»"')\],.;:!?]+$/g, "");
-        const sentenceEnd = /[.;:!?]$/.test(raw);
+        const sentenceEnd = /[.!?]$/.test(raw);
         const isFirst = startOfSentence;
         startOfSentence = sentenceEnd;
-        if (word.length < 2 || isFirst) continue;
+        if (word.length < 2) continue;
         // Sammensatte ord (CRM-mappen, V2-push, HF1-DoD) sjekkes del for del: hver del med stor forbokstav må være en forkortelse/ID (stor bokstav og tall) eller stå i listen.
-        for (const part of word.split("-")) {
-          if (part.length < 2 || !/^[A-ZÆØÅ]/.test(part)) continue;
-          if (/^[A-ZÆØÅ0-9][A-ZÆØÅ0-9_./+]*$/.test(part)) continue; // forkortelser (PC, GPU, CRM, NAS)
-          if (/[0-9]/.test(part)) continue; // ID-er (V2, HF1, G04)
-          if (CAPITAL_ALLOW.has(part)) continue;
+        // Første ord i en tekst eller setning er IKKE unntatt: det må stå på den lukkede listen over godkjente setningsstarter (et enkeltnavn eller selskapsnavn først i en etikett ville ellers passert).
+        word.split("-").forEach((part, partIndex) => {
+          if (part.length < 2 || !/^\p{Lu}/u.test(part)) return;
+          if (/^[\p{Lu}0-9][\p{Lu}0-9_./+]*$/u.test(part)) return; // forkortelser (PC, GPU, CRM, NAS)
+          if (/[0-9]/.test(part)) return; // ID-er (V2, HF1, G04)
+          if (CAPITAL_ALLOW.has(part)) return;
+          if (isFirst && partIndex === 0) {
+            if (SENTENCE_START_WORDS.has(part)) return;
+            out.push(`${r.id}: «${part}» står først i en tekst eller setning og er ikke på listen over godkjente setningsstarter (mulig navn; skriv generisk, eller legg ordet bevisst til i SENTENCE_START_WORDS)`);
+            return;
+          }
           out.push(`${r.id}: «${part}» har stor forbokstav og står ikke i listen over tekniske termer (mulig navn; skriv generisk)`);
-        }
+        });
       }
+    }
+    // Identifikatorer: absence_terms er små bokstaver med understrek (eller et STORE_BOKSTAVER-flagg): PascalCase/camelCase-deler kan skjule et navn (KariNordmann).
+    for (const term of r.absence_terms) if (!/^(?:[a-z][a-z0-9_.-]*|[A-Z][A-Z0-9_]*)$/.test(term)) out.push(`${r.id}: absence_term «${term}» må være små bokstaver med understrek (eller et STORE_BOKSTAVER-flagg): store bokstaver midt i et ord kan skjule et navn`);
+    // Evidens-stier: ingen bokstavdel med stor forbokstav og blandet bokstavtype (Navn-avtale.md), unntatt kjente filnavn.
+    for (const p of r.evidence) for (const seg of p.split(/[/._-]+/)) {
+      if (seg.length < 2 || !/^\p{Lu}/u.test(seg) || /^[\p{Lu}0-9]+$/u.test(seg) || PATH_CAPITAL_ALLOW.has(seg)) continue;
+      out.push(`${r.id}: evidens-stien «${p.slice(0, 60)}» har en bokstavdel «${seg}» med stor forbokstav (mulig navn)`);
     }
   }
   return out;
@@ -398,18 +438,20 @@ export function privacyViolations(rows: readonly Row[]): string[] {
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Vakt (f): foreldelse. Et absence_term som nå finnes i kildefilene betyr at en pakke har bygget det raden kaller «mangler»: oppdater raden i SAMME PR.
+/** Sammenligningsform: små bokstaver uten understrek og bindestrek, så `call_session`, `callSession`, `CallSession`, `CALL_SESSION` og `call-session` er samme identifikator (et nytt navn i en annen skrivemåte slipper ikke gjennom). */
+export const identForm = (s: string): string => s.toLowerCase().replace(/[_-]/g, "");
+
 export function stalenessViolations(rows: readonly Row[], env: Env): string[] {
   const out: string[] = [];
-  const sources = env.sources();
+  const sources = env.sources().map((s) => ({ ...s, form: identForm(s.text) }));
   for (const r of rows) {
     for (const term of r.absence_terms) {
+      const want = identForm(term);
       for (const s of sources) {
-        const at = s.text.indexOf(term);
-        if (at >= 0) {
-          const line = s.text.slice(0, at).split("\n").length;
-          out.push(`${r.id} (${r.status}): «${term}» finnes nå i ${s.path}:${line}. Oppdater raden (status, evidens, absence_terms) i SAMME PR som bygget`);
-          break;
-        }
+        if (!s.form.includes(want)) continue;
+        const line = s.text.split("\n").findIndex((l) => identForm(l).includes(want)) + 1;
+        out.push(`${r.id} (${r.status}): «${term}» finnes nå i ${s.path}:${line > 0 ? line : 1}. Oppdater raden (status, evidens, absence_terms) i SAMME PR som bygget`);
+        break;
       }
     }
   }

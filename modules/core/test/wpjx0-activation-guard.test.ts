@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { jxActivationVerdict, type JxActivationFile, type JxPortStatusEntry } from "../../../ops/acceptance/jx-activation.mjs";
+import { guardedSkipFindings } from "../../../ops/acceptance/test/skip-guard.mjs";
 import { evaluateGate, evaluateOrl, gateWeaknesses, makeGateContext } from "../../../packages/contracts/src/program/gates.ts";
 import { loadProgramData, makeFileReader } from "../../../packages/contracts/src/program/fs-loader.ts";
 import {
@@ -79,6 +80,12 @@ function shapeProblems(a: ActivationData): string[] {
   if (flagSeen.length !== new Set(flagSeen).size) out.push("et flagg står under to faser");
   return out;
 }
+
+describe("meta-vakt", () => {
+  it("ingen av de seks vaktede testfilene har en deaktivert eller betinget test (K02: describe.skip på kildevakten ville gitt en grønn, tom kjøring; filene vokter hverandre)", () => {
+    expect(guardedSkipFindings(ROOT)).toEqual([]);
+  });
+});
 
 describe("activation.json: strengt skjema og konsistens med kravmatrisen (virkelige data)", () => {
   it("ingen formfeil: ni pinnede faser, alle 18 WP-er under nøyaktig én fase, gyldige porter som finnes i indeksen", () => {

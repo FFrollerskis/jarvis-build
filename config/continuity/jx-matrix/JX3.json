@@ -14,7 +14,7 @@
         "modules/memory/src/extraction.ts"
       ],
       "absence_terms": [
-        "commitment_state",
+        "commitment_state_machine",
         "commitment_events"
       ],
       "wp": "WP-JX3a",
@@ -42,7 +42,7 @@
         "modules/comms/test/reply-sweep.test.ts"
       ],
       "absence_terms": [
-        "recurrence"
+        "trigger_recurrence"
       ],
       "wp": "WP-JX3a",
       "gates": [],

@@ -7,6 +7,7 @@ import { setImmediate } from "node:timers";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildExport, emptyStatus } from "../../backup/lib/state.mjs";
+import { guardedSkipFindings } from "./skip-guard.mjs";
 
 /**
  * WP-JX0 (K7/K8): JX-0 NAS-baseline (`nas-jx-baseline.sh`). Testes uten ekte docker: en falsk `docker` på PATH svarer med innlagte utdata (bash, ingen node-start per oppslag), så statuslogikken for J00-J10,
@@ -232,6 +233,12 @@ describe("nas-jx-baseline.sh: tørrkjøring, struktur og ren lesing", () => {
   });
 });
 
+describe("meta-vakt", () => {
+  it("ingen av de seks vaktede testfilene har en deaktivert eller betinget test (de vokter hverandre)", () => {
+    expect(guardedSkipFindings(ROOT)).toEqual([]);
+  });
+});
+
 describe("J00 kodeversjon", () => {
   it("lokale endringer gir WARN, ren katalog gir INFO med sha, og en katalog uten git gir UNKNOWN", () => {
     expect(statusOf(run({ env: { JARVIS_ACCEPTANCE_GIT_ROOT: tempRepo({ dirty: true }) } }), "J00_code_version")).toBe("WARN");
@@ -280,6 +287,18 @@ describe("J01 oppetid, omstarter, helse og restart-policy per compose-tjeneste",
     expect(statusOf(run({ overrides: { inspect: "" } }), "J01_service_health")).toBe("UNKNOWN");
     expect(statusOf(run({ overrides: { inspectFails: "1" } }), "J01_service_health")).toBe("UNKNOWN");
     expect(statusOf(run({ overrides: { ids: "" } }), "J01_service_health")).toBe("UNKNOWN");
+  });
+  it("hver tilstand, helsestatus og restart-policy i de lukkede listene vises som den er (aldri «ukjent»), også tilstandene som gir FAIL (N09)", () => {
+    const states = j01({ postgres: { state: "exited" }, api: { state: "restarting" }, worker: { state: "paused" }, "voice-gateway": { state: "created" }, "browser-gateway": { state: "dead" }, langfuse: { state: "removing" } });
+    const row = rowOf(states.text, "J01_service_health");
+    expect(row).toContain("FAIL");
+    for (const part of ["postgres:exited/", "api:restarting/", "worker:paused/", "voice-gateway:created/", "browser-gateway:dead/", "langfuse:removing/", "infisical:running/"]) expect(row, part).toContain(part);
+    expect(row).not.toContain("ukjent");
+    const health = rowOf(j01({ postgres: { health: "unhealthy" }, api: { health: "starting" }, worker: { health: "none" }, "voice-gateway": { health: "healthy" } }).text, "J01_service_health");
+    for (const part of ["postgres:running/unhealthy/", "api:running/starting/", "worker:running/none/", "voice-gateway:running/healthy/"]) expect(health, part).toContain(part);
+    const policy = rowOf(j01({ postgres: { policy: "always" }, api: { policy: "no" }, worker: { policy: "on-failure" }, "voice-gateway": { policy: "unless-stopped" } }).text, "J01_service_health");
+    for (const [svc, pol] of [["postgres", "always"], ["api", "no"], ["worker", "on-failure"], ["voice-gateway", "unless-stopped"]]) expect(policy, `${svc} ${pol}`).toMatch(new RegExp(`${svc}:[a-z]+/[a-z]+/opp-[^/ ]+/omstart-\\d+/${pol}( |$)`));
+    expect(policy).not.toContain("ukjent");
   });
   it("oppetiden regnes fra StartedAt (også uten brøkdel), og en tidsstempel som ikke kan tolkes gir «?» i stedet for en feil", () => {
     expect(rowOf(j01({ api: { started: startedAt(5) } }).text, "J01_service_health")).toContain("api:running/healthy/opp-5t");
@@ -646,7 +665,8 @@ describe("J10 hemmeligheter i loggene", () => {
     expect(statusOf(hit, "J10_secrets_in_logs")).toBe("FAIL");
     expect(hit.text).not.toContain(FAKE_GH_TOKEN);
   });
-  it.skipIf(!existsSync(REAL_RECORDER))("mot den EKTE opptakeren fanges også former den forenklede listen slipper gjennom, uten at verdiene vises", () => {
+  it("mot den EKTE opptakeren fanges også former den forenklede listen slipper gjennom, uten at verdiene vises", () => {
+    expect(existsSync(REAL_RECORDER), "opptakeren finnes i repoet: testen kan ikke hoppes over").toBe(true);
     const basic = `Authorization: Basic ${"dXNlcjpwYXNzd29yZC1zb20tZXI="}`;
     const res = run({ recorder: REAL_RECORDER, overrides: { logs: `${basic}\n{"msg":"ok"}` } });
     expect(rowOf(res.text, "J10_secrets_in_logs")).toContain("FAIL");

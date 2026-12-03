@@ -37,8 +37,8 @@
         "modules/expertise/test/router.test.ts"
       ],
       "absence_terms": [
-        "expert_registry",
-        "expert_pack"
+        "expert_registry_store",
+        "expert_pack_store"
       ],
       "wp": "WP-JX7a",
       "gates": [

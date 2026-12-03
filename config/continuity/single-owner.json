@@ -25,14 +25,14 @@
     "jx.knowledge-gap-workspace": ["ua.knowledge"],
     "jx.resilience": ["core.tasks", "core.watchdog"]
   },
-  "global_table_regex": "(^|_)(authority|policy|tenant|credential|connection|memory|voice|dashboard|self_model|goal|capability)_(registry|store|engine)($|_)",
+  "global_table_regex": "(^|_)(authorit(y|ies)|polic(y|ies)|tenants?|credentials?|connections?|memor(y|ies)|voices?|dashboards?|self_?models?|goals?|capabilit(y|ies))_?(registr(y|ies)|stores?|engines?)($|_)",
   "jx_shape": { "forbidden_kinds": ["app", "service"], "forbid_compose_services": true, "action_class_needs_activation_gates": ["B", "C", "D"] },
   "prohibitions": [
     {
       "id": "NTB-01",
       "label_no": "Ingen ny kjerne, autoritetsmotor, tenantmodell, finansgateway eller minnedatabase",
       "plan_ref": "§0, D-JX-02",
-      "table_regex": "(^|_)(authority|policy|tenant|credential|connection|memory|voice)_(registry|store|engine)($|_)|^(tenants?|finance_gateway|jarvis_core|memory_db)($|_)",
+      "table_regex": "(^|_)(authorit(y|ies)|polic(y|ies)|tenants?|credentials?|connections?|memor(y|ies)|voices?)_?(registr(y|ies)|stores?|engines?)($|_)|^(tenants?|finance_?gateways?|jarvis_?core|memory_?dbs?)($|_)",
       "blocked_example": "authority_engine",
       "allowed_example": "commitments_main"
     },
@@ -48,7 +48,7 @@
       "id": "NTB-03",
       "label_no": "Ingen ny selvmodell, kapabilitetsregister eller målstabel",
       "plan_ref": "JX-6, D-JX-16, D-JX-17",
-      "table_regex": "(^|_)(self_models?|capabilit(y|ies)|goals?)_(registry|store|engine|stack)($|_)|^(goal_stack|self_models?|goals?)($|_)",
+      "table_regex": "(^|_)(self_?models?|capabilit(y|ies)|goals?)_?(registr(y|ies)|stores?|engines?|stacks?)($|_)|^(goal_?stacks?|self_?models?|goals?)($|_)",
       "blocked_example": "goal_store",
       "allowed_example": "identity_profile_versions"
     },
@@ -56,7 +56,7 @@
       "id": "NTB-04",
       "label_no": "Ingen ekspertpakke-tabell, forfremmelsesløype, ekspertlivssyklus eller eget forskningsbudsjett",
       "plan_ref": "JX-7, D-JX-18",
-      "table_regex": "^experts?(_|$)|expert_(pack|packs|registry|versions|lifecycle|promotion)|(^|_)promotion_(pipeline|queue)($|_)|research_budgets?",
+      "table_regex": "^experts?(_|$)|expert_?(packs?|registr(y|ies)|versions?|lifecycles?|promotions?)|(^|_)promotion_?(pipelines?|queues?)($|_)|research_?budgets?",
       "blocked_example": "expert_packs",
       "allowed_example": "knowledge_gap_request"
     },
@@ -64,7 +64,7 @@
       "id": "NTB-05",
       "label_no": "Aldri blind full CRM-import eller automatisk sammenslåing: først uttrekksrapport og kartlegging",
       "plan_ref": "JX-4, D-JX-05",
-      "table_regex": "(^|_)(blind|full|auto|direct|bulk)_(import|merge)($|_)",
+      "table_regex": "(^|_)(blind|full|auto(matic)?|direct|bulk)_?(imports?|merges?)($|_)",
       "blocked_example": "crm_blind_import",
       "allowed_example": "crm_import_runs"
     }

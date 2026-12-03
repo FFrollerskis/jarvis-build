@@ -56,8 +56,8 @@
         "apps/voice-gateway/src/adapter-selection.ts"
       ],
       "absence_terms": [
-        "CallMedia",
-        "mediastream"
+        "call_media",
+        "telephony_media_stream"
       ],
       "wp": "WP-JX5b",
       "gates": [],

@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { guardedSkipFindings } from "../../../ops/acceptance/test/skip-guard.mjs";
 import { runProgramIndex } from "../../../packages/contracts/src/program/run.ts";
 import { ROOT, readJsonFile } from "./fixtures/wpjx0-matrix-lib.ts";
 import {
@@ -121,6 +122,14 @@ describe("ingen jx.*-skjerv overlapper en eier (virkelige data) og skanneren mel
     expect(multiOwnerFindings(f, new Set(["ua.growth"]))).toHaveLength(1);
     expect(multiOwnerFindings(f, new Set(["core.memory"]))).toEqual([]);
   });
+  it("runtime_table_conflict regnes også som multi-owner-funn (O16), og andre regler med samme komponent gjør det ikke", () => {
+    const f = [
+      { rule: "runtime_table_conflict", message: "tabellen t er både planlagt og kjørende (core.policy, jx.x)" },
+      { rule: "dir_uncovered", message: "katalogen modules/x har ingen skjerv (core.policy)" }
+    ];
+    expect(multiOwnerFindings(f, new Set(["core.policy"]))).toEqual([`runtime_table_conflict: ${f[0]?.message ?? ""}`]);
+    expect(multiOwnerFindings(f, new Set(["core.annet"]))).toEqual([]);
+  });
 });
 
 describe("selvtest: overlapp-vakten feller hver dimensjon (en fabrikkert jx.*-skjerv mot en fabrikkert eier)", () => {
@@ -203,5 +212,54 @@ describe("selvtest: NTB-01..05 som negative tester (en fabrikkert skjerv per for
   });
   it("regler gjelder kun jx.*: en ikke-JX-skjerv med et forbudt navn er ikke porten sitt anliggende", () => {
     expect(jxRuleViolations([shard("core.annen", { planned: ["authority_engine"] })], so, act)).toEqual([]);
+  });
+  // L11: navnemønstrene bruker ordgrenser og fanger varianter (entall/flertall, med eller uten understrek): `authority_engines` og `selfmodel_store` slapp tidligere gjennom.
+  it("det globale kjernenavn-mønsteret fanger varianter (flertall, uten understrek, innebygd) og slipper vanlige tabellnavn gjennom", () => {
+    const g = new RegExp(so.global_table_regex);
+    for (const t of ["authority_engines", "selfmodel_store", "self_model_store", "self_models_stores", "policies_registry", "policy_registries", "tenants_store", "credentials_engine", "connections_registry", "memories_store",
+      "memory_stores", "voices_engine", "dashboards_registry", "goals_store", "capabilities_registry", "authorityengine", "jx_authority_engine_v2", "x_self_models_stores_y", "authority_registries"]) {
+      expect(g.test(t), t).toBe(true);
+      expect(has(check(shard("jx.fab", { planned: [t] })), t), `via jx.*: ${t}`).toBe(true);
+    }
+    for (const t of ["commitments_main", "reminder_deliveries", "call_session", "identity_profile_versions", "impact_event", "knowledge_gap_request", "presence_observation", "time_estimate", "crm_import_runs", "workspace_node", "memory_item_links", "policy_decisions", "capability_claims", "voice_sessions"]) {
+      expect(g.test(t), t).toBe(false);
+      expect(check(shard("jx.ok", { planned: [t] })), t).toEqual([]);
+    }
+  });
+  it("hver NTB-regel fanger varianter av sitt forbud (flertall, uten understrek) og slipper det tillatte gjennom", () => {
+    const blocked: Record<string, string[]> = {
+      "NTB-01": ["authority_engines", "policies_registry", "tenants", "tenant_registries", "finance_gateway", "financegateways", "jarvis_core", "jarviscore", "memory_db", "memorydbs", "credentials_store", "memories_engine"],
+      "NTB-02": ["dashboard", "dashboards", "dashboard_registry", "admin_dashboards_x", "x_dashboard"],
+      "NTB-03": ["self_model", "selfmodels", "selfmodel_store", "goal_stacks", "goalstack", "capability_registry", "capabilities_stores", "goals", "goal_engine", "self_models_registry"],
+      "NTB-04": ["experts", "expert_packs", "expertpack", "expert_promotions", "expert_lifecycle", "expertversions", "promotion_pipelines", "promotionqueue", "research_budget", "researchbudgets", "x_expert_registries"],
+      "NTB-05": ["blind_import", "blind_imports", "full_merge", "automatic_merge", "automerge", "auto_import", "direct_imports", "bulk_merge", "bulkimport", "crm_blind_import"]
+    };
+    const allowed: Record<string, string[]> = {
+      "NTB-01": ["commitments_main", "memory_item_links", "policy_decisions", "voice_sessions"],
+      "NTB-02": ["impact_event", "dash_board_x_unrelated"],
+      "NTB-03": ["identity_profile_versions", "capability_claims", "selfish_note"],
+      "NTB-04": ["knowledge_gap_request", "expertise_pack_schema_x"],
+      "NTB-05": ["crm_import_runs", "crm_import_report", "import_runs_main"]
+    };
+    for (const p of so.prohibitions) {
+      const re = new RegExp(p.table_regex);
+      for (const t of blocked[p.id] ?? []) expect(re.test(t), `${p.id} skal felle ${t}`).toBe(true);
+      for (const t of allowed[p.id] ?? []) expect(re.test(t), `${p.id} skal slippe ${t}`).toBe(false);
+    }
+    expect(Object.keys(blocked)).toEqual(so.prohibitions.map((p) => p.id));
+  });
+  it("singleOwnerProblems feller en funksjon med eier og forslag samtidig (proposed_owner hører bare til hull, O15), og et hull uten forslag", () => {
+    const withBoth = clone(so);
+    (withBoth.functions.find((f) => f.id === "memory") as { proposed_owner: string | null }).proposed_owner = "ev.noe-annet";
+    expect(has(singleOwnerProblems(withBoth, ids), "proposed_owner hører bare til funksjoner med owner_gap")).toBe(true);
+    const gapNoProposal = clone(so);
+    (gapNoProposal.functions.find((f) => f.id === "goal_hierarchy") as { proposed_owner: string | null }).proposed_owner = null;
+    expect(has(singleOwnerProblems(gapNoProposal, ids), "owner_gap krever proposed_owner")).toBe(true);
+  });
+});
+
+describe("meta-vakt", () => {
+  it("ingen av de seks vaktede testfilene har en deaktivert eller betinget test (de vokter hverandre)", () => {
+    expect(guardedSkipFindings(ROOT)).toEqual([]);
   });
 });

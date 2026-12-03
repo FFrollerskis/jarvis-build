@@ -304,7 +304,7 @@ if [ -z "$newest" ]; then record J09_gate_evidence WARN "ingen HF1/HF2-gate-evid
 else
   d="${newest_key:0:4}-${newest_key:4:2}-${newest_key:6:2}"; ee="$(epoch_of "$d")"; ne="$(now_epoch)"
   rel="$(shown_path "$newest")"; hsh="$(short_hash "$newest")"
-  # En fersk dato er ikke nok: den nyeste filen må også vise en BESTÅTT kjøring. Opptakerens fil sier «- **Exit:** 0»; gatens egen fil (nas-hf1-hf2-gate-<tid>.md) har ingen exit-linje, så den siste «Sammendrag:»-linjen må ha minst én PASS og FAIL=0.
+  # Dato alene holder ikke: filen må også dokumentere en BESTÅTT kjøring. Opptakeren skriver «- **Exit:** 0»; gatens egen utfil (nas-hf1-hf2-gate-<tid>.md) har ingen exit-linje, så der teller siste «Sammendrag:»-linje med FAIL=0 og minst én PASS.
   gate_ok=0
   case "$(basename "$newest")" in
     nas-hf1-hf2-gate-*) grep -E '^Sammendrag: ' "$newest" 2>/dev/null | tail -n1 | grep -qE '^Sammendrag: PASS=[1-9][0-9]* WARN=[0-9]+ UNKNOWN=[0-9]+ FAIL=0 INFO=[0-9]+$' && gate_ok=1;;

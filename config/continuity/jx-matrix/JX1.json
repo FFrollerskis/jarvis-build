@@ -35,7 +35,7 @@
         "docs/DEPLOYMENT_STRATEGY.md"
       ],
       "absence_terms": [
-        "worker_heartbeat",
+        "gpu_node_heartbeat",
         "gpu_node",
         "node_registry"
       ],
