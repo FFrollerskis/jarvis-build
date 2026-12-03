@@ -247,8 +247,10 @@ describe("C: duplikatstien leser den lagrede raden (A-L3)", () => {
     const rec = make(new FakeSink());
     const original = evt(t, { action: "class_d.deny", risk: "low", detail: { attempts: 2, channel: "web" }, device_ref: "d-1" });
     expect(recorded(await rec.record(original)).status).toBe("recorded");
-    const { detail: _detail, ...withoutDetail } = original;
-    const { device_ref: _device, ...withoutDevice } = original;
+    const withoutDetail: Record<string, unknown> = { ...original };
+    delete withoutDetail["detail"];
+    const withoutDevice: Record<string, unknown> = { ...original };
+    delete withoutDevice["device_ref"];
     const variants: Array<[string, unknown]> = [
       ["handling", { ...original, action: "class_d.replay" }], ["risiko", { ...original, risk: "high" }], ["aktør", { ...original, actor: { kind: "person", ref: "p-2" } }], ["aktørtype", { ...original, actor: { kind: "service", ref: "p-1" } }],
       ["årsak", { ...original, reason: "other" }], ["kilde", { ...original, source: "device_authority" }], ["tidspunkt", { ...original, occurred_at: new Date(Date.parse(original.occurred_at) + 1).toISOString() }],

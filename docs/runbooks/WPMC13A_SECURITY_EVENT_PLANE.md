@@ -196,7 +196,7 @@ flagget og de fem kanalvariablene (kun api; nøkkelen står aldri i en annen tje
 
 **PÅ:** (1) skjemavakt (fail closed): tabellene finnes og runtime-rollen har akkurat SELECT/INSERT på `security_events` og SELECT/INSERT/UPDATE på `security_alerts`; (2) recorder med den uavhengige kanalen; (3) én statuslinje
 (`mc_security_events_enabled` med kanalstatus, aldri verdier; en kanal som ikke er klar stopper IKKE oppstarten, men gir `mc_security_events_channel_not_ready` med den faktiske garantien: høye og kritiske varsler gis aldri opp og sendes av sveipet så snart kanalen er satt opp, lavalvor kan oppgis synlig);
-(4) utboks-sveip hvert minutt (`dispatchPending`; `unref`, overlapper aldri seg selv; én logglinje `security_outbox_sweep` med tellerne). Uten produsenter er virkningen kun leselast (tenantlisten og noen få spørringer per tenant i minuttet).
+(4) utboks-sveip hvert minutt (`dispatchPending`; `unref`, overlapper aldri seg selv; én logglinje `security_outbox_sweep` med tellerne når noe skjedde). Uten produsenter er virkningen kun leselast (tenantlisten og noen få spørringer per tenant i minuttet).
 
 **Rekkefølge for utrulling AV -> PÅ:**
 1. Kjør migrasjon 164 (`migrate`-tjenesten; tillegg uten endring i eksisterende tabeller). Ta sikkerhetskopi som vanlig. Kontroller etterpå at alle seks triggere er ALWAYS (spørringen under).
@@ -257,13 +257,14 @@ Hooken kaller `recorder.record(...)` fra `mcSecurityEventsOrExit`-runtime-et (i 
 
 ```
 pnpm exec vitest run packages/contracts/test/wpmc13a-security-event.test.ts modules/core/test/wpmc13a-rules.test.ts modules/core/test/wpmc13a-flood.test.ts modules/core/test/wpmc13a-scan-stability.test.ts modules/core/test/wpmc13a-rate-limit.test.ts modules/core/test/wpmc13a-channel.test.ts modules/core/test/wpmc13a-structure-guard.test.ts modules/core/test/wpmc13a-runbook.test.ts
-pnpm exec vitest run modules/core/test/wpmc13a-schema.test.ts modules/core/test/wpmc13a-recorder.test.ts modules/core/test/wpmc13a-authority.test.ts modules/core/test/wpmc13a-delivery.test.ts modules/core/test/wpmc13a-sink-budget.test.ts modules/core/test/wpmc13a-starvation.test.ts modules/core/test/wpmc13a-channel-recorder.test.ts apps/api/test/wpmc13a-security-channel.test.ts apps/api/test/wpmc13a-startup-wiring.test.ts ops/nas/test/wpmc13a-security-channel-selftest.test.mjs
+pnpm exec vitest run modules/core/test/wpmc13a-schema.test.ts modules/core/test/wpmc13a-recorder.test.ts modules/core/test/wpmc13a-authority.test.ts modules/core/test/wpmc13a-delivery.test.ts modules/core/test/wpmc13a-sink-budget.test.ts modules/core/test/wpmc13a-starvation.test.ts modules/core/test/wpmc13a-store.test.ts modules/core/test/wpmc13a-store-insert.test.ts modules/core/test/wpmc13a-gaps.test.ts modules/core/test/wpmc13a-channel-recorder.test.ts apps/api/test/wpmc13a-security-channel.test.ts apps/api/test/wpmc13a-startup-wiring.test.ts apps/api/test/wpmc13a-startup-platform.test.ts ops/nas/test/wpmc13a-security-channel-selftest.test.mjs
 pnpm check:schema-classes
 node --experimental-transform-types packages/contracts/scripts/program-index.ts report
 ```
 
 DB-testene krever embedded Postgres (kjør som en vanlig bruker, ikke root). Ingen test bruker nettverk: kanalen testes med fake transporter og med en stubbet `fetch` som kjører de EKSISTERENDE adapterne. Leveringsmodellen er bevist med sult- og storm-scenarioene fra begge reviewene
-(`wpmc13a-starvation`: tretti lavalvor-varsler og en storm av innloggingsfeil fra én tenant mot et kritisk varsel i en annen; `wpmc13a-delivery`: lease, pause, utsettelse og avbrudd; `wpmc13a-sink-budget`: tak og delbudsjett; `wpmc13a-authority`: binding, autoritet, duplikatsti, effektiv tid og sveipets grenser).
+(`wpmc13a-starvation`: tretti lavalvor-varsler og en storm av innloggingsfeil fra én tenant mot et kritisk varsel i en annen; `wpmc13a-delivery`: lease, pause, utsettelse og avbrudd; `wpmc13a-sink-budget`: tak og delbudsjett; `wpmc13a-authority`: binding, autoritet, duplikatsti, effektiv tid og sveipets grenser;
+`wpmc13a-store` og `wpmc13a-store-insert`: lagerfunksjonene direkte; `wpmc13a-startup-platform`: systemtenanten fra oppstarten når recorderen; `wpmc13a-gaps`: hull som mutantkjøringen avdekket). Mutantkjøringene (reviewernes lister og egne) kjøres med et mutasjonsskript som bytter ett uttrykk om gangen i det ekte treet og krever en ekte assertion-feil for å regne en mutant som drept.
 
 ## 13. Eierhandlinger (NAS) og eksterne forutsetninger
 
