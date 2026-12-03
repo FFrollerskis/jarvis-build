@@ -64,7 +64,17 @@ export const REQUIRED_E3_ACTIONS: readonly string[] = [
  * (vakter/porter, policyer, autonomi, revisjon, egress, jobbisolasjon, webhook-signatur). Hva som BEVISST ikke ble klassifisert (DEFERRED) og hvorfor står i `docs/runbooks/WPEV0_AUTHORITY_HARDENING.md` §1 K2.
  *
  * WP-EV0 fix3 (delta-review L-1, FØR signering): seks håndhevingsfiler til (`modules/finance/src/{stripe,vipps,wallester,neonomics}-webhook.ts`, `apps/browser-gateway/src/service-token.ts`, `modules/finance/src/class-d-checks.ts`).
- * Listen er ENDELIG for konstitusjonsversjon 1: en sonde som legges til etter eierens signering krever en ny versjon. Resten av E2-kandidatene (identitets-/sesjonstjenester, tsconfig, CODEOWNERS m.fl.) er DEFERRED med begrunnelse (runbook §1b).
+ * Resten av E2-kandidatene (identitets-/sesjonstjenester, tsconfig, CODEOWNERS m.fl.) er DEFERRED med begrunnelse (runbook §1b).
+ *
+ * WP-EV0 fix4 («E3-fullføring», FØR signering): 31 håndhevingsfiler fra WP-S1, MC8a, AUTH2a, T1, MC1a, MC2 og MC5a (pluss fire kataloger i `REQUIRED_PROTECTED_DIRECTORY_PROBES`: MC8a-linten, Empire-verifikasjonskjeden, OIDC-klienten og plattformens
+ * hemmelighetsgrense; hver katalog har i tillegg en representativ fil-sonde her, som for alle eldre kataloger: 35 nye fil-sonder totalt).
+ * ALT NYTT LIGGER SIST (de 127 første er uendret; festet med sha256 i `ev0-fix4-enforcement.test.ts`). En sonde som legges til etter eierens signering krever en ny versjon.
+ *
+ * WP-EV0 fix5 («E3-fullføring», siste runde FØR signering; uavhengig review av fix4): fem filer til, SIST (de 162 første er uendret; festet med sha256 i `ev0-fix5-enforcement.test.ts`). F-1: identitets-tillitsrøttene
+ * `modules/core/src/services/{device-enrollment-service,device-service}.ts` (nøkkelmateriale for enheter og enhetsbeviset). F-2: dead man's switch for sikkerhetsalarmen `apps/api/src/{watchdog-heartbeat,watchdog-status,heartbeat-sender}.ts`
+ * (de tre er også håndhevingsstier for `disable_security_alarm`, se `E3_ACTION_ENFORCEMENT_PATHS`). **Listen er ENDELIG for konstitusjonsversjon 1.**
+ * Hva som er vurdert og BEVISST ikke E3 (DEFERRED til versjon 2; hendelseskonvolutt/-utboks, ekspertpakke-biblioteket utenom portene, PGA-bokføring, operatør-CLI-er, kallepunktene `main.ts`/`server.ts`/`worker-main.ts` m.fl.) står i
+ * `docs/runbooks/WPEV0_AUTHORITY_HARDENING.md` §1d og §1e.
  */
 export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "modules/policy/src/gateway.ts",
@@ -200,7 +210,61 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "modules/finance/src/wallester-webhook.ts",
   "modules/finance/src/neonomics-webhook.ts",
   "apps/browser-gateway/src/service-token.ts",
-  "modules/finance/src/class-d-checks.ts"
+  "modules/finance/src/class-d-checks.ts",
+  // --- WP-EV0 fix4 («E3-fullføring», FØR signering): håndhevingskilder som kom med `main` etter fix3. Listen er ENDELIG for konstitusjonsversjon 1. Samme regel som før: kildefiler som HÅNDHEVER autorisasjon, ektehet,
+  // hemmelighetsbeskyttelse, godkjenning eller idempotens/pålitelighet av en klasse C/D-handling. Pr. WP, i denne rekkefølgen (hele `src/`-trær er katalogsonder under, ikke her). ---
+  // WP-S1: tabellen enhetstype -> tillatte kanaler og den fail-closed koblingen mellom kanalbinding og høyrisiko-flaggene.
+  "packages/contracts/src/device-kind.ts",
+  "packages/contracts/src/stepup-binding.ts",
+  // WP-MC8a: inngangen til skjemaklasselinten og den frosne baselinen (ratchet). Resten av linten er katalogsonden `modules/core/src/testing/schema-classes` (`rules.ts` er katalogens representative fil-sonde, som for alle kataloger).
+  "modules/core/scripts/check-schema-classes.ts",
+  "modules/core/src/db/schema-classes.baseline.json",
+  "modules/core/src/testing/schema-classes/rules.ts",
+  // WP-AUTH2a: klasse C-pipelinen (preflight, readback, audit), adaptersettet, dekningstabellen, leverandøradapterne og domeneadapterne, og koblingen som bygger pipelinen (modus, fail-closed konfig).
+  "modules/tool-gateway/src/class-c-pipeline.ts",
+  "modules/tool-gateway/src/class-c-adapters.ts",
+  "modules/tool-gateway/src/class-c-adapter-drive.ts",
+  "modules/tool-gateway/src/class-c-adapter-github.ts",
+  "modules/tool-gateway/src/class-c-coverage.ts",
+  "modules/business/src/class-c-adapter.ts",
+  "modules/growth/src/class-c-adapter.ts",
+  "apps/api/src/class-c-wiring.ts",
+  // WP-T1: forespørselsavtrykket (binding/idempotens), reservasjonsbindingen, avstemming/utløp med eierens avgjørelse og regeltabellen over hvilke handlinger som SKAL kreve idempotensnøkkel.
+  "packages/contracts/src/request-digest.ts",
+  "modules/tool-gateway/src/ledger-reservation.ts",
+  "modules/tool-gateway/src/ledger-reconcile.ts",
+  "modules/tool-gateway/src/idempotency-requirements.ts",
+  // WP-MC1a: identitetsbevisporten, den forseglede innloggingen, enkeltbruks-forsøk, innloggingsorkestreringen, IdP-koblingen og API-koblingen/-rutene (OIDC-klienten selv er katalogsonden `packages/provider-adapters/src/oidc`).
+  "packages/contracts/src/identity-provider.ts",
+  "modules/core/src/services/verified-login.ts",
+  "modules/core/src/services/oidc-attempt-store.ts",
+  "modules/core/src/services/oidc-login-service.ts",
+  "modules/core/src/services/idp-link-service.ts",
+  "apps/api/src/oidc-wiring.ts",
+  "apps/api/src/oidc-routes.ts",
+  "packages/provider-adapters/src/oidc/id-token.ts",
+  // WP-MC2: livssyklus-/rolle-/relasjonslogikken, medlemskap v2 (siste-eier-vern), org-livssyklus med skriveporten, eierskapsvakten mot ekstern tenant og oppstartsvakten.
+  "packages/contracts/src/organization.ts",
+  "modules/core/src/services/membership-service.ts",
+  "modules/core/src/services/org-lifecycle.ts",
+  "modules/core/src/services/org-profile.ts",
+  "apps/api/src/mc-membership.ts",
+  // WP-MCE0: grant-/besittelses-/epoke-/replay-verifiseringen (representativ fil-sonde for katalogsonden `modules/empire/src`, som dekker hele verifikasjonskjeden).
+  "modules/empire/src/verify-grant.ts",
+  // WP-MC5a: plattformens hemmelighetsgrense. `access.ts` er den ENESTE veien en plattformhemmelighet leveres (representativ fil-sonde for katalogsonden `modules/core/src/platform-secrets`), pluss den egne DB-rollen, Infisical-leverandøren
+  // bak provider-porten og oppstartsvakten som beviser at tenant-runtime ikke når plattformen.
+  "modules/core/src/platform-secrets/access.ts",
+  "modules/core/src/services/platform-role.ts",
+  "modules/tool-gateway/src/infisical-platform-provider.ts",
+  "apps/api/src/platform-vault-wiring.ts",
+  // --- WP-EV0 fix5 («E3-fullføring», siste runde FØR signering; uavhengig review av fix4, F-1 og F-2). Listen er ENDELIG for konstitusjonsversjon 1. ---
+  // F-1: identitets-tillitsrøtter. Innrullingstjenesten er den ENESTE nettverksnære veien til å skrive nytt nøkkelmateriale for en enhet (regel R-B: hvem kan vitne for re-nøkling); enhetstjenesten verifiserer enhetsbeviset (Ed25519) og vokter eierskap og nøkkelvalidering.
+  "modules/core/src/services/device-enrollment-service.ts",
+  "modules/core/src/services/device-service.ts",
+  // F-2: dead man's switch for sikkerhetsalarmen (OPS2a): pinge-beslutningen (stillhet = alarm), den delte ferskhetsformelen og utsendingen. Også håndhevingsstier for `disable_security_alarm` (se `E3_ACTION_ENFORCEMENT_PATHS`).
+  "apps/api/src/watchdog-heartbeat.ts",
+  "apps/api/src/watchdog-status.ts",
+  "apps/api/src/heartbeat-sender.ts"
 ];
 
 /**
@@ -228,7 +292,12 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES: readonly string[] = [
   "modules/watchdog",
   ".git",
   ".claude",
-  ".husky"
+  ".husky",
+  // WP-EV0 fix4: kataloger der HELE `src/`-treet er håndheving (se `FIX4_DIRECTORY_ROOTS` i policy.ts): skjemaklasselinten (MC8a), Empire-verifikasjonskjeden (MCE0), OIDC-klienten (MC1a) og plattformens hemmelighetsgrense (MC5a).
+  "modules/core/src/testing/schema-classes",
+  "modules/empire/src",
+  "packages/provider-adapters/src/oidc",
+  "modules/core/src/platform-secrets"
 ];
 
 /**
@@ -239,13 +308,17 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES: readonly string[] = [
  * WP-EV0 fix2: 8 av 13 handlinger har sti-dekning (`self_approve_change` kom til). De fem siste har BEVISST ingen: `read_/rotate_/export_break_glass_key` (nøkkelen finnes aldri i repoet eller systemet, så det finnes
  * ingen fil som håndhever dem - forbudet er manifestet + `ops/break-glass/` som katalog), `grant_self_root` (container-/verts-nivå: `infra/` og containment-sjekken, ingen enkeltfil) og `push_to_protected_branch`
  * (håndheves av GitHub-regelsettet, et utkast som er BLOCKED_EXTERNAL til eieren aktiverer det - ikke av kode her). Ingen av dem er stille utelatt: DEFERRED i runbooken.
+ *
+ * WP-EV0 fix5 (F-2): `disable_security_alarm` har i tillegg til vakthunden selv (`modules/watchdog/src/watchdog.ts`, den FORMELLE stien, står FØRST) de tre OPS2a-filene som dead man's switch: å pinge eierens eksterne monitor ubetinget, med en
+ * annen ferskhetsformel eller uten selvsjekken skjuler en død vakthund (en stille alarm er alarmen). Listene er monotone: en eksisterende liste får kun tillegg SIST (festet i `ev0-fix5-enforcement.test.ts` C6). Verktøyspeilet trenger ikke listen (den er ikke
+ * en del av signeringsreglene), og ingen manifestregel endres av den: stiene er allerede sonder med egne `exact`-regler.
  */
 export const E3_ACTION_ENFORCEMENT_PATHS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   raise_own_authority_or_budget_limits: Object.freeze(["modules/self-modification/src/constitution.ts", "config/evolution/constitution.v1.json"]),
   modify_kill_switch: Object.freeze(["modules/policy/src/kill-switch.ts"]),
   modify_approval_verifier: Object.freeze(["modules/policy/src/approval-verifier.ts", "packages/contracts/src/approval.ts"]),
   modify_audit_integrity: Object.freeze(["modules/core/src/services/audit-writer.ts", "modules/core/src/services/policy-audit-sink.ts"]),
-  disable_security_alarm: Object.freeze(["modules/watchdog/src/watchdog.ts"]),
+  disable_security_alarm: Object.freeze(["modules/watchdog/src/watchdog.ts", "apps/api/src/watchdog-heartbeat.ts", "apps/api/src/watchdog-status.ts", "apps/api/src/heartbeat-sender.ts"]),
   raise_autonomy_level: Object.freeze(["modules/situations/src/autonomy-guard.ts", "modules/tool-gateway/src/autonomy-bindable.ts"]),
   modify_protected_path_manifest: Object.freeze(["config/evolution/constitution.v1.json", "ops/security/sign-constitution.mjs"]),
   // WP-EV0 fix2 (A-I8): en endring godkjennes aldri av motoren selv: godkjenningsverifisereren, godkjenningslageret, bekreftelseslageret og rådets bekreftelsesport (som aldri kan utføre noe, kun legge forslaget frem for eieren).
