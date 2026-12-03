@@ -186,6 +186,13 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
   if (category.startsWith("scope_mismatch:") || category.startsWith("job_") || category === "tool_not_in_job_contract") {
     return { message: `Kallet gjaldt noe utenfor det denne samtalen/jobben har lov til (${category}). Ikke prøv igjen; si det til Tobias.`, retry: "never" };
   }
+  // WP-MC2 (HF3 MC-2): organisasjonens livssyklus stenger for skriving (suspendert/under avvikling). Lesing virker fortsatt; kun eieren åpner den igjen (eier-CLI-en), aldri modellen.
+  if (category.startsWith("org_write_denied:") || category === "org_write_gate_unavailable") {
+    return {
+      message: `${svc}${act} endrer noe, men organisasjonen er ikke åpen for skriving akkurat nå (${category}: suspendert eller under avvikling av eieren, eller livssyklusen kunne ikke kontrolleres). Lesing virker fortsatt. Si det kort til eieren; ikke prøv igjen.`,
+      retry: "never", fix_location: "owner_message"
+    };
+  }
   if (category.startsWith("class_d_")) {
     return {
       message: `${svc}${act} er en kritisk handling som krever Tobias sin signerte godkjenning i dashbordet (${category}). Forklar det kort; ikke prøv igjen her.`,

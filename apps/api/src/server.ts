@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import type pg from "pg";
 import { BusinessTenantProvisioningError, ChallengeLimitError, clipRedacted, previewBusinessTenant, provisionBusinessTenant, withTenantTransaction, writeAudit, type ConfirmationStore } from "@jarvis/core";
 import type {
-  ChannelSessionAuthority, DeviceEnrollmentService, DeviceService, IdentityService,
+  ChannelSessionAuthority, DeviceEnrollmentService, DeviceService, IdentityService, OrgWriteGate,
   SessionGrantService, SessionService, VoiceSessionAuthority
 } from "@jarvis/core";
 import {
@@ -36,10 +36,11 @@ import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts"
 import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-routes.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
 import { handleSituationSignalRoute, type SituationSignalApiDeps } from "./situation-signal-routes.ts";
+import { OIDC_LINKS_PATH, OIDC_STRICT_PATHS, handleOidcRoute, type OidcApiDeps } from "./oidc-routes.ts";
 import { FINANCE_ACTION_ROUTE_ACTIONS, moneyActionParameters, parseFinanceActionRequest, previewFinanceAction, readReconciliationStatus } from "./finance-actions.ts";
 import { submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
 import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";
-import type { IdentityContext, JsonValue, StepUpBindingLiveStatus, StepUpBindingStatus } from "@jarvis/contracts";
+import { ExternalTenantInOwnerTenantsError, type IdentityContext, type JsonValue, type StepUpBindingLiveStatus, type StepUpBindingStatus } from "@jarvis/contracts";
 import {
   FORBIDDEN_IDENTITY_BODY_KEYS, HttpError, RateLimiter, clientKey, newRequestId, readJsonBody, readRawBodyGuarded, readRawBodyLimited, webhookBodyGuardFor, type WebhookBodyReadConfig
 } from "./http-guard.ts";
@@ -169,6 +170,14 @@ export interface ApiDeps {
    */
   businessTenants?: { pool: pg.Pool };
   /**
+   * WP-MC2 (HF3 MC-2, OS10/PC-2): medlemskap v2 for `POST /owner/business-tenants`. DORMANT: uten verdien er ruten NØYAKTIG som før (samme tillatte kroppsfelt, ingen organisasjonsprofil); `main.ts` setter den KUN når
+   * `JARVIS_MC_MEMBERSHIP_V2=true`. Med verdien tar ruten imot to ekstra, valgfrie felt (`tenant_owner`, `legal`), skriver organisasjonsprofilen i samme transaksjon, og avviser en EKSTERN tenant som allerede står i
+   * `ownerTenants` (prosessens owner_tenants) FØR noe skrives. Verdien gjør ikke ruten tilgjengelig av seg selv: `businessTenants` må også være satt.
+   * Fiks-runde 1 (M2): `orgWriteGate` (samme port som ToolGateway) stenger `POST /tasks/submit` for en organisasjon som ikke har skrivetilgang (403 `task_rejected` med årsaken); uten porten er ruten som før. Webhook-rutene er IKKE
+   * stengt av livssyklusen (tenanten avgjøres først inne i tjenestene etter signaturen): DEFERRED til MC-9, se runbook §4 og §13.
+   */
+  orgMembershipV2?: { ownerTenants: readonly string[]; orgWriteGate?: OrgWriteGate };
+  /**
    * WP-G3 (D-465, UA-9): `/vision/*` (eierens kamera-/«sist sett»-flate og iPhone-opptak på forespørsel, se `vision-routes.ts`). DORMANT: uten verdien finnes ingen av rutene (404, identisk med main);
    * `main.ts` setter den KUN når `JARVIS_VISION_ENABLED=on`. Aldri et modellverktøy.
    */
@@ -231,6 +240,11 @@ export interface ApiDeps {
    * minst ett `JARVIS_PERSONAL_*`-flagg er på, og hver rutefamilie finnes kun med sitt eget flagg. Se `personal-routes.ts`/`personal-wiring.ts`.
    */
   personal?: PersonalApiDeps;
+  /**
+   * WP-MC1a (HF3 MC-1a, D-MC-26): OIDC-innlogging (`GET /auth/oidc/start`, `GET /auth/oidc/callback`) og eierens kobling av IdP-identiteter (`POST /owner/identity-links`); se `oidc-routes.ts`. DORMANT: uten verdien finnes ingen av rutene
+   * (404, identisk med main) og de er heller ikke i de strenge per-IP-grensene; `main.ts` setter den KUN med `JARVIS_OIDC=on` og gyldig konfigurasjon. Innloggingen utsteder ingen sesjon (MC3): utfallet er en revidert hendelse.
+   */
+  oidc?: OidcApiDeps;
 }
 
 export interface HealthStatus {
@@ -420,10 +434,18 @@ export const OWNER_CONTROLS_CONNECTOR_ACTIONS = ["set_connector_credential", "te
  * `confirm_tenant_id` er bevisst ikke i `FORBIDDEN_IDENTITY_BODY_KEYS` (eksakt nøkkelmatch): den er en bekreftelse, aldri en identitet.
  */
 const BUSINESS_TENANT_BODY_KEYS = ["grant_token", "action", "name", "slug", "confirm", "confirm_tenant_id"] as const;
+/**
+ * WP-MC2 (kun med `deps.orgMembershipV2`): to ekstra, valgfrie kroppsfelt. `tenant_owner` er et objekt `{ person_id, display_name? }` (tenantens eier; en ANNEN person enn den innloggede eieren gir en EKSTERN organisasjon) og `legal` er
+ * `{ legal_name?, registration_id?, jurisdiction? }`. Begge valideres STRENGT av tjenesten (ukjent felt = avvist). Nøkkelen heter bevisst ikke `owner_person_id`/`person_id` på toppnivå: identitet kommer aldri fra kroppen (`FORBIDDEN_IDENTITY_BODY_KEYS`).
+ */
+const BUSINESS_TENANT_MC_BODY_KEYS = [...BUSINESS_TENANT_BODY_KEYS, "tenant_owner", "legal"] as const;
 const BUSINESS_TENANT_ACTIONS = ["preview", "provision"] as const;
 const BUSINESS_TENANT_STATUS: Record<string, number> = {
   name_invalid: 400, slug_invalid: 400, owner_invalid: 400,
-  tenant_exists_with_other_kind: 409, tenant_name_mismatch: 409, owner_person_not_found: 409
+  tenant_exists_with_other_kind: 409, tenant_name_mismatch: 409, owner_person_not_found: 409,
+  // WP-MC2: kan kun oppstå med `deps.orgMembershipV2` (uten den avvises feltene allerede som ukjent kroppsfelt).
+  tenant_owner_invalid: 400, legal_identity_invalid: 400, mc_input_requires_flag: 400,
+  org_profile_mismatch: 409, org_not_active: 409
 };
 
 
@@ -730,13 +752,15 @@ function limitersFor(limits: ApiRateLimits): RateLimiters {
 export function createApiServer(deps?: ApiDeps): Server {
   const limiters = limitersFor({ ...DEFAULT_RATE_LIMITS, ...(deps?.rateLimits ?? {}) });
   const commsStrict = commsStrictRoutes(deps);
+  // WP-MC1a: start/callback er uautentiserte og får den strenge per-IP-grensen KUN når OIDC er på (uten `deps.oidc` er mengden tom: identisk med main).
+  const oidcStrict: ReadonlySet<string> = deps?.oidc !== undefined ? new Set(OIDC_STRICT_PATHS) : new Set<string>();
   return createServer((req, res) => {
     const requestId = newRequestId();
     res.setHeader("x-request-id", requestId);
     limiterRegistry.set(res, limiters);
     const peer = clientKey(req);
     const path = normalizedRequestPath(req.url);
-    const allowed = limiters.ip.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
+    const allowed = limiters.ip.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || oidcStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
     if (!allowed) {
       req.resume();
       res.setHeader("retry-after", String(limiters.ip.retryAfterSeconds(peer)));
@@ -1371,6 +1395,18 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (handled) return;
   }
 
+  // WP-MC1a (HF3 MC-1a): rutene under `/auth/oidc/` og `/owner/identity-links` finnes KUN når `deps.oidc` er satt (JARVIS_OIDC=on); ellers faller alt til den vanlige 404-en. Rutene håndterer selv grant/eier/step-up (oidc-routes.ts).
+  if (deps.oidc && (url.pathname.startsWith("/auth/oidc/") || url.pathname === OIDC_LINKS_PATH)) {
+    const handled = await handleOidcRoute(req, url, deps.oidc, {
+      res,
+      authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
+      requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      json: (status, body, headers) => json(res, status, body, headers),
+      requestId: () => requestIdOf(res)
+    });
+    if (handled) return;
+  }
+
   // WP-T1 K5 (JARVIS-103): rutene under `/tool-ledger/` finnes KUN når `deps.toolLedger` er satt (JARVIS_TOOL_LEDGER_RECONCILE=on); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up (tool-ledger-routes.ts).
   if (deps.toolLedger && url.pathname.startsWith("/tool-ledger/")) {
     const handled = await handleToolLedgerRoute(req, url.pathname, { ...deps.toolLedger, ownerGate: deps.ownerGate }, {
@@ -1386,7 +1422,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     // WP-D2 (JARVIS-044/Q-48): eier-initiert, idempotent, dormant. Rekkefølge: kropp (felt/typer) -> grant -> KUN konfigurert eier i eierens tenant (ingen delegat) ->
     // step-up (signert enhet, egnet kanal) -> plan (ren validering) -> `preview` svarer her, `provision` krever typet bekreftelse FØR noe skrives.
     const raw: unknown = await readBodyOrUndefined(req);
-    const parsedBody = grantBodyOrReject(res, raw, BUSINESS_TENANT_BODY_KEYS);
+    // WP-MC2: med `deps.orgMembershipV2` (kun JARVIS_MC_MEMBERSHIP_V2=true) tillates to ekstra felt; uten den er kroppen NØYAKTIG som før (et ukjent felt gir 400 unknown_field).
+    const mc = deps.orgMembershipV2;
+    const parsedBody = grantBodyOrReject(res, raw, mc !== undefined ? BUSINESS_TENANT_MC_BODY_KEYS : BUSINESS_TENANT_BODY_KEYS);
     if (!parsedBody) return;
     const action = parsedBody["action"];
     if (typeof action !== "string" || !(BUSINESS_TENANT_ACTIONS as readonly string[]).includes(action)) {
@@ -1411,9 +1449,16 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     }
     const stepUp = stepUpDenial(identity, "provision_business_tenant");
     if (stepUp) return json(res, 403, { error: "step_up_required", reason: stepUp });
+    // WP-MC2: med flagget er tenantens eier ALLTID eksplisitt i planen (utelatt = den innloggede eieren, som før), så forhåndsvisningen viser relasjonen (owner_controlled/external) FØR noe skrives. Tjenesten validerer begge feltene strengt.
+    const input = {
+      name,
+      ...(slug !== undefined ? { slug } : {}),
+      // `=== undefined` (ikke `??`): en eksplisitt `null` er IKKE «utelatt» - den går videre og avvises av tjenesten (tenant_owner_invalid/legal_identity_invalid), aldri en stille korreksjon til standard.
+      ...(mc !== undefined ? { tenant_owner: (parsedBody["tenant_owner"] === undefined ? { person_id: identity.person_id } : parsedBody["tenant_owner"]) as { person_id: string }, ...(parsedBody["legal"] !== undefined ? { legal: parsedBody["legal"] as Record<string, string> } : {}) } : {})
+    };
     let plan;
     try {
-      plan = previewBusinessTenant({ name, ...(slug !== undefined ? { slug } : {}) });
+      plan = previewBusinessTenant(input, identity.person_id);
     } catch (err) {
       if (err instanceof BusinessTenantProvisioningError) return json(res, BUSINESS_TENANT_STATUS[err.code] ?? 400, { error: err.code, request_id: requestIdOf(res) });
       throw err;
@@ -1428,12 +1473,14 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       const report = await provisionBusinessTenant(
         deps.businessTenants.pool,
         { owner_person_id: identity.person_id, owner_tenant_id: identity.tenant_id },
-        { name, ...(slug !== undefined ? { slug } : {}) },
-        { via: "dashboard", session_id: identity.session_id, device_id: identity.device_id }
+        input,
+        { via: "dashboard", session_id: identity.session_id, device_id: identity.device_id, ...(mc !== undefined ? { membershipV2: true, ownerTenants: mc.ownerTenants } : {}) }
       );
       return json(res, 200, { ok: true, data: report, session_id: identity.session_id });
     } catch (err) {
       if (err instanceof BusinessTenantProvisioningError) return json(res, BUSINESS_TENANT_STATUS[err.code] ?? 400, { error: err.code, request_id: requestIdOf(res) });
+      // WP-MC2: en EKSTERN tenant kan aldri stå i owner_tenants (HF3 §16.2/PC-2): 409 FØR noe er skrevet; tenant-id-ene er konfigurasjon (ikke hemmeligheter) og er allerede kjent for eieren, men gjengis ikke i svaret.
+      if (err instanceof ExternalTenantInOwnerTenantsError) return json(res, 409, { error: err.code, request_id: requestIdOf(res) });
       throw err;
     }
   }
@@ -1805,6 +1852,12 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const reservedKey = submittedContractHasReservedKey(authed.body["contract"]);
     if (reservedKey !== null) {
       return json(res, 400, { error: "task_rejected", reason: "reserved_input_key", key: reservedKey, request_id: requestIdOf(res) });
+    }
+    // WP-MC2 (M2, kun med `deps.orgMembershipV2.orgWriteGate` = flagg PÅ): en organisasjon uten skrivetilgang (suspended, offboarding, archived, delete_pending, deleted) tar ikke imot nye oppgaver; porten feiler lukket.
+    const orgWriteGate = deps.orgMembershipV2?.orgWriteGate;
+    if (orgWriteGate !== undefined) {
+      const gate = await orgWriteGate(authed.identity.tenant_id);
+      if (gate.denied) return json(res, 403, { error: "task_rejected", reason: gate.reason, request_id: requestIdOf(res) });
     }
     const result = await deps.tasks.submit(authed.identity, authed.body["contract"]);
     if (!result.ok) {

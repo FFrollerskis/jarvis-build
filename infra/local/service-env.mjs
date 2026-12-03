@@ -74,6 +74,9 @@ export const CORE_ENV = [
   "JARVIS_GIT_ALLOWED_REPOS",
   // WP-E1 (JARVIS-068): incident-produsentene (observasjon + registrering). AV som standard; api kjører de fleste, worker kjører vakthund-produsenten - begge leser samme bryter.
   "JARVIS_INCIDENT_PRODUCERS_ENABLED",
+  // WP-MC2 (HF3 MC-2, OS10): medlemskap v2 + org-livssyklus + vakten mot en ekstern tenant i owner_tenants. AV som standard (kun eksakt `true` slår på; tom/usatt = identisk med main). api OG worker leser samme bryter (api:
+  // medlemskaps-/livssyklussjekk i identitetsoppløsningen + provisjoneringsruten; begge: skrive-porten i verktøygatewayen og oppstartsvakten). Ingen hemmeligheter - kun flagg.
+  "JARVIS_MC_MEMBERSHIP_V2",
   "JARVIS_OWNER_EXTRA_TENANTS",
   "JARVIS_OWNER_NAME",
   "JARVIS_OWNER_PERSON_ID",
@@ -503,7 +506,13 @@ export const SERVICE_ENV = {
     // WP-S1 (JARVIS-111, Q-71): server-side kanalbinding for step-up. `observe` (standard, også uten verdi) = dagens atferd + revisjon av «ville nektet»; `enforce` = en kanal som ikke hører til enhetstypen nektes. Kun den eksakte
     // verdien `enforce` håndhever (en skrivefeil blir observe og meldes i /infra/status). Høyrisiko-flaggene som venter på bindingen (JARVIS_PERSONAL_*, JARVIS_GROWTH_WRITE_PLATFORMS, JARVIS_COMMS_OUTBOUND, JARVIS_SITUATION_SIGNALS) har
     // INGEN effekt uten `enforce`. Api-only (autorisasjonskjernen og innrullingen kjører i api-prosessen), ingen hemmeligheter. Uten denne linjen når en verdi i `.env` aldri containeren og modusen ville vært stille virkningsløs.
-    "JARVIS_STEPUP_CHANNEL_BINDING"],
+    "JARVIS_STEPUP_CHANNEL_BINDING",
+    // WP-MC1a (HF3 MC-1a): OIDC-innlogging via en ekstern IdP bak IdentityProviderAdapter (api-only; worker og bakgrunn bruker den aldri). DORMANT: `JARVIS_OIDC` er hovedbryter (AV som standard; kun eksakt `on`), resten er
+    // ikke-hemmelig konfigurasjon. `JARVIS_OIDC_CLIENT_SECRET_REF` er NAVNET på en vault-hemmelighet (leses ved hvert tokenkall), aldri verdien. Uten disse linjene når en verdi i `.env` aldri containeren og flagget ville
+    // vært stille virkningsløst (vakt: `wpmc1a-oidc-wiring.test.ts`).
+    "JARVIS_OIDC", "JARVIS_OIDC_ISSUER", "JARVIS_OIDC_CLIENT_ID", "JARVIS_OIDC_CLIENT_SECRET_REF", "JARVIS_OIDC_REDIRECT_URIS", "JARVIS_OIDC_SCOPES", "JARVIS_OIDC_ALGS", "JARVIS_OIDC_CLOCK_SKEW_SECONDS",
+    "JARVIS_OIDC_MAX_TOKEN_LIFETIME_SECONDS", "JARVIS_OIDC_MAX_AUTH_AGE_SECONDS", "JARVIS_OIDC_ACR_VALUES", "JARVIS_OIDC_AUTH_STRENGTH_MAP", "JARVIS_OIDC_MIN_AUTH_STRENGTH", "JARVIS_OIDC_ATTEMPT_TTL_SECONDS",
+    "JARVIS_OIDC_MAX_PENDING_ATTEMPTS", "JARVIS_OIDC_ENDPOINT_HOSTS", "JARVIS_OIDC_AUDIT_TENANT_ID"],
   worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER", "JARVIS_JOB_IMAGE", "JARVIS_JOB_NETWORK", "JARVIS_JOB_EGRESS_PROXY",
     // WP-C1 (D-32 / Q-45a): vertsside job-runner (JARVIS_JOB_RUNNER=host). Socket-katalogen og tokenfilen monteres inn via infra/job-runner/docker-compose.job-runner.yml
     // (valgfri override) - uten den, og med tomme verdier her, feiler hver kodejobb lukket som før.
@@ -518,7 +527,8 @@ export const SERVICE_ENV = {
   // WP-MC5a: + bryteren og plattformens EGNE nøkler (`PLATFORM_ENV`) - kun her, aldri i en runtime-tjeneste. Uten `JARVIS_PLATFORM_VAULT=on` gjør migrate ingenting av det og leser ingen av nøklene.
   // Fiks-runde 1 (B-M1): + tenant-hvelvets PROSJEKT- og KLIENT-ID (ikke hemmeligheter: id-ene identifiserer, de autentiserer ikke) KUN slik at separasjonsvakten i `platformVaultConfigFromEnv` har noe å sammenligne med
   // (plattform-CLI-en kjører i migrate: uten disse leste vakten alltid tomme verdier og var død i driftsveien). Tenant-hvelvets klient-HEMMELIGHET er bevisst IKKE med (samme klient-id = samme identitet).
-  migrate: ["JARVIS_DB_ADMIN_USER", "JARVIS_DB_ADMIN_PASSWORD", "JARVIS_DB_USER", "JARVIS_DB_PASSWORD", "JARVIS_DB_CONNECT_TIMEOUT_MS", "JARVIS_ENV", "JARVIS_TENANT_ID", "JARVIS_OWNER_PERSON_ID", "JARVIS_OWNER_NAME", "JARVIS_PLATFORM_VAULT", ...PLATFORM_ENV, "INFISICAL_PROJECT_ID", "INFISICAL_CLIENT_ID"],
+  // WP-MC2: eier-CLI-ene (provision-business-tenant, org-admin) kjører her og trenger flagget og prosessens owner_tenants (vakten mot en ekstern tenant i JARVIS_OWNER_EXTRA_TENANTS). Ingen hemmeligheter.
+  migrate: ["JARVIS_DB_ADMIN_USER", "JARVIS_DB_ADMIN_PASSWORD", "JARVIS_DB_USER", "JARVIS_DB_PASSWORD", "JARVIS_DB_CONNECT_TIMEOUT_MS", "JARVIS_ENV", "JARVIS_TENANT_ID", "JARVIS_OWNER_PERSON_ID", "JARVIS_OWNER_NAME", "JARVIS_PLATFORM_VAULT", ...PLATFORM_ENV, "INFISICAL_PROJECT_ID", "INFISICAL_CLIENT_ID", "JARVIS_MC_MEMBERSHIP_V2", "JARVIS_OWNER_EXTRA_TENANTS"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.
     "JARVIS_VOICE_VAD_ADAPTIVE", "JARVIS_VOICE_PREROLL_MS", "JARVIS_VOICE_FILLER_MS", "JARVIS_VOICE_SPEAK_TOOL_ACTIVITY", "JARVIS_PIPER_SAMPLE_RATE", "JARVIS_WHISPER_THREADS", "JARVIS_WHISPER_PROMPT",

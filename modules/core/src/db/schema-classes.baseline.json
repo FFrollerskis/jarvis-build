@@ -601,18 +601,6 @@
     },
     {
       "rule": "tenant_index_missing",
-      "table": "organizations",
-      "reason": "Ingen btree-indeks med tenant_id først (har (org_id) unik); oppslag går via nøkkel/forelder, ikke tenant_id. Ytelsesfunn, ikke isolasjonsbrudd: forslag CREATE INDEX organizations_tenant_idx ON organizations (tenant_id) i en ny migrasjon.",
-      "finding": "MC8a-F4"
-    },
-    {
-      "rule": "tenant_index_missing",
-      "table": "person_tenants",
-      "reason": "Ingen btree-indeks med tenant_id først (har (person_id,tenant_id) unik); oppslag går via nøkkel/forelder, ikke tenant_id. Ytelsesfunn, ikke isolasjonsbrudd: forslag CREATE INDEX person_tenants_tenant_idx ON person_tenants (tenant_id) i en ny migrasjon.",
-      "finding": "MC8a-F4"
-    },
-    {
-      "rule": "tenant_index_missing",
       "table": "projects",
       "reason": "Ingen btree-indeks med tenant_id først (har (project_id) unik); oppslag går via nøkkel/forelder, ikke tenant_id. Ytelsesfunn, ikke isolasjonsbrudd: forslag CREATE INDEX projects_tenant_idx ON projects (tenant_id) i en ny migrasjon.",
       "finding": "MC8a-F4"
@@ -631,13 +619,13 @@
     }
   ],
   "exception_ceiling": {
-    "total": 29,
+    "total": 27,
     "per_rule": {
       "platform_app_access": 7,
       "policy_true": 1,
       "tenant_fk_missing": 1,
       "tenant_id_nullable": 1,
-      "tenant_index_missing": 19
+      "tenant_index_missing": 17
     }
   }
 }

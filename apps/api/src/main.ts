@@ -10,6 +10,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
 import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
+import { mcMembershipV2OrExit } from "./mc-membership.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
@@ -158,6 +159,7 @@ import { buildValueRuntimeFacts } from "./value-facts.ts";
 import { createValueMeasurementSource } from "./value-source.ts";
 import { ChatJobs, MAX_ACTIVE_JOBS, TasksDelegateTransport, tasksDelegateToolDefinitions } from "./chat-jobs.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
+import { buildOidcWiring } from "./oidc-wiring.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { RunRateService, RunRateTransport, runRateToolDefinitions } from "./run-rate.ts";
 import { createControlCenterRegistry, ownerPredicate, registerControlCenters } from "./control-center/register.ts";
@@ -190,7 +192,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const incidentProducerConfig = parseIncidentProducerConfig(process.env);
   process.env["JARVIS_PROCESS"] ??= "api"; // D-394 (JARVIS-054): audit-rader merkes med hvilken prosess som skrev dem
   // WP-S1 (JARVIS-111, Q-71): server-side kanalbinding for step-up. Modusen (`JARVIS_STEPUP_CHANNEL_BINDING=observe|enforce`, standard observe) og den FAIL-CLOSED koblingen: høyrisiko-flaggene som venter på bindingen
-  // (JARVIS_PERSONAL_*, JARVIS_GROWTH_WRITE_PLATFORMS, JARVIS_COMMS_OUTBOUND med avhengige, JARVIS_SITUATION_SIGNALS) har INGEN effekt uten `enforce`. De fire flaggfamiliene under leser `stepUpGate.env` (en kopi uten de
+  // (JARVIS_PERSONAL_*, JARVIS_GROWTH_WRITE_PLATFORMS, JARVIS_COMMS_OUTBOUND med avhengige, JARVIS_SITUATION_SIGNALS, og siden MC1a fiks-runde 1 JARVIS_OIDC) har INGEN effekt uten `enforce`. De fire flaggfamiliene og OIDC-wiringen under leser `stepUpGate.env` (en kopi uten de
   // blokkerte flaggene), aldri `process.env`; hvert flagg som er slått på men blokkert meldes i oppstartsloggen og i `/infra/status`. Ingen krasj, ingen stille suksess.
   const stepUpGate = applyStepUpBindingGate(process.env);
   const stepUpLog = stepUpBindingLogEvent(stepUpGate);
@@ -207,6 +209,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   await assertRuntimeRoleSafe(pool);
   // WP-MC5a (K8, D-MC-33): bak plattformbryteren (se platform-vault-wiring.ts) - bevis at tenant-runtime ingen plattformnøkler har og ingen vei til plattformtabellene (fail closed). AV = ingenting skjer.
   await guardTenantRuntimeFromPlatform(pool, process.env);
+  // WP-MC2 (HF3 MC-2): organisasjonsmodellen (medlemskap v2, org-livssyklus som skriveport, vakten mot en ekstern tenant i owner_tenants) - KUN med JARVIS_MC_MEMBERSHIP_V2=true. AV: ingen databaselesing og tre tomme objekter (identisk med main).
+  // PÅ: en ekstern tenant i owner_tenants (eller en databasefeil under kontrollen) stopper oppstarten (fail closed).
+  const mcMembership = await mcMembershipV2OrExit(pool, ownerTenants);
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
   assertRequestDigestModeValid(process.env);
   // WP-T1 K5 (JARVIS-103): avstemming av verktøy-ledgeren er AV som standard; kun eksakt `on` slår den på, og en ukjent verdi eller en ugyldig TTL stopper oppstarten (aldri en stille standard).
@@ -306,7 +311,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     databases: process.env["JARVIS_POSTGRES_OPS_DATABASES"], schemas: process.env["JARVIS_POSTGRES_OPS_SCHEMAS"], protectedRoles: process.env["JARVIS_POSTGRES_OPS_PROTECTED_ROLES"]
   });
   // Enhetsregister fra databasen (fase 8): godkjenninger verifiseres mot registrerte enhetsnøkler.
-  const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id);
+  // WP-MC2 (M1): `mcMembership.identity` er `{}` med flagget AV (ordrett main-SQL) og `{ membershipV2: true }` med flagget PÅ (godkjenneren må ha et brukbart medlemskap).
+  const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id, mcMembership.identity);
   // D-222: tidligere `.catch(() => undefined)` på begge steder - en vedvarende
   // refresh-feil (DB nede, skjemadrift) ville latt policy-autorisasjon kjøre
   // mot et stille voksende UTDATERT enhetsregister på ubestemt tid, uten NOEN
@@ -480,6 +486,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // WP-N1 (K6): utførelseslås for finance/finance_* mot skymodeller. Lokalitet fra leverandørregisteret (SAMME `servedByCloudModel` som chattens verktøyskjerm og Finans-senteret); ukjent leverandør regnes som sky (fail-closed).
     // Prediktatet bor i `restricted-context-guard.ts` (F-A1/F-B2) og er testet mot de ekte profilene.
     ...(restrictedContextGuard.enabled ? { financeExecutionLock: FINANCE_EXECUTION_LOCK } : {}),
+    // WP-MC2: skriveporten (suspendert/under avvikling organisasjon har ikke skrivetilgang) - tom uten JARVIS_MC_MEMBERSHIP_V2.
+    ...mcMembership.gateway,
     ...classCWiring.options
   });
   if (classCWiring.log) (classCWiring.invalid ? console.error : console.log)(JSON.stringify(classCWiring.log));
@@ -1397,7 +1405,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // til voice-autoriteten ville aldri gjenkjent en nonce utstedt av
   // `/devices/challenge` - to instanser er her en STILLE funksjonsfeil, ikke
   // bare uryddig. Samme delings-disiplin som D-102 sin `taskService`.
-  const identityService = new IdentityService(pool);
+  // WP-MC2: medlemskap v2 (status/gyldighet/livssyklus i autorisasjonssjekken) kun med flagget; `{}` = nøyaktig dagens IdentityService.
+  const identityService = new IdentityService(pool, mcMembership.identity);
   const deviceService = new DeviceService(pool);
   const sessionService = new SessionService(pool);
   // D-131 (uavhengig arkitektkontroll av PR #79): SAMME delings-disiplin som
@@ -1410,6 +1419,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     pool,
     devices: deviceService,
     grants: grantService,
+    // WP-MC2 (M1): tomt objekt med flagget AV; med PÅ må personen ha et brukbart medlemskap for å registrere/rotere en enhet.
+    ...mcMembership.identity,
     // WP-S1: samme modus som autoritetene under (enhetstypen settes alltid av serveren; modusen styrer kun om en lavtillits-enhet nektes å re-nøkle en høytillits-enhet).
     channelBindingMode: stepUpGate.setting.mode
   });
@@ -1589,6 +1600,11 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(situationSignals.visionSituationWindowDays !== null ? { signalSituationWindowDays: situationSignals.visionSituationWindowDays } : {})
   });
   visionControlRef.runtime = visionRuntime; // WP-G3b: fyller den late kilden til Syn-kortet (null uten JARVIS_VISION_ENABLED=on; da er kortet heller ikke koblet inn)
+  // WP-MC1a (HF3 MC-1a): OIDC-innlogging, api-only og DORMANT. Uten `JARVIS_OIDC=on` bygges ingenting (identisk med main); med ugyldig konfigurasjon stopper oppstarten (ingen halvferdig identitetskonfigurasjon). IdP kontaktes ikke ved oppstart, og ingen sesjoner utstedes (MC3).
+  // Fiks-runde 1 (B-M2): `JARVIS_OIDC` er bundet til step-up-kanalbindingen (gruppen `oidc_identity_links`): wiringen leser `stepUpGate.env` (aldri `process.env`), så `JARVIS_OIDC=on` uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce` har INGEN effekt (årsak `stepup_binding_not_enforced`, som for de fire eldre familiene).
+  const oidcWiring = buildOidcWiring({ env: stepUpGate.env, pool, defaultAuditTenantId: owner.tenant_id, ownerGate: ownerPredicate(ownerAuthority), secrets: readSecretProvider });
+  if (oidcWiring.log) (oidcWiring.state === "on" ? console.log : console.error)(JSON.stringify(oidcWiring.log));
+  if (oidcWiring.state === "invalid_config") process.exit(1);
   const deps: ApiDeps = {
     // D-393 (JARVIS-026): `/health` svarer 503 når databasen ikke svarer (tidligere konstant «ok»).
     readiness: makeReadiness({ database: () => pool.query("SELECT 1") }),
@@ -1637,6 +1653,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     chatJobs,
     // WP-D2 (JARVIS-044/Q-48): eier-ruten for å opprette en bedrifts-tenant er AV som standard - kun eksakt `true` åpner den (ellers 404). Ingenting provisjoneres automatisk.
     ...(process.env["JARVIS_BUSINESS_TENANT_PROVISIONING"] === "true" ? { businessTenants: { pool } } : {}),
+    // WP-MC2 (HF3 MC-2): provisjoneringsrutens to ekstra felt (tenant_owner, legal) og vakten mot en ekstern tenant i owner_tenants - tom uten JARVIS_MC_MEMBERSHIP_V2.
+    ...mcMembership.api,
     // WP-G3 (D-465): `/vision/*` finnes KUN med JARVIS_VISION_ENABLED=on (ellers 404, identisk med main).
     ...(visionRuntime !== null ? { vision: visionRuntime.api } : {}),
     // WP-G4 fiks-runde (D-466, B-MEDIUM-5): `/situations/signals/*` finnes KUN med JARVIS_SITUATION_SIGNALS=on (ellers 404, identisk med main).
@@ -1672,7 +1690,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         }
       : {}),
     // WP-G1 (D-463, UA-7): webhook-rutene finnes KUN med JARVIS_COMMS_WEBHOOKS og eier-rutene /comms/* KUN med JARVIS_COMMS_OUTBOUND=on (uten flaggene er `comms` ikke satt = 404, identisk med main).
-    ...(commsApiDeps ? { comms: commsApiDeps } : {})
+    ...(commsApiDeps ? { comms: commsApiDeps } : {}),
+    // WP-MC1a: OIDC-rutene finnes KUN med JARVIS_OIDC=on og gyldig konfigurasjon (ellers 404, identisk med main).
+    ...(oidcWiring.api !== null ? { oidc: oidcWiring.api } : {})
   };
   // D-416: lever ferdige bakgrunnsjobber tilbake til samtalen (nøyaktig én gang). Feil logges, stopper aldri prosessen.
   setInterval(

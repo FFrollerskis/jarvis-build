@@ -11,3 +11,5 @@ export * from "./hermes.ts";
 export * from "./hermes-tools.ts";
 export * from "./openai-compat-tools.ts";
 export * from "./tool-result-envelope.ts";
+// WP-MC1a (HF3 MC-1a): generisk OIDC-klient som IdentityProviderAdapter (DORMANT; ingen IdP-SDK).
+export * from "./oidc/index.ts";

@@ -3,6 +3,7 @@
 import "./normalize-env.ts";
 import { envInt, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
+import { mcMembershipV2OrExit } from "./mc-membership.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { poolPing, startWatchdogHeartbeat } from "./watchdog-heartbeat.ts";
@@ -96,6 +97,9 @@ try {
 } catch (err) {
   failStartup(err);
 }
+// WP-MC2 (HF3 MC-2): samme oppstartsvakt og skriveport som apps/api/src/main.ts (API/worker-parity), KUN med JARVIS_MC_MEMBERSHIP_V2=true. AV: ingen databaselesing og tomme objekter (identisk med main).
+// PÅ: en ekstern tenant i owner_tenants (eller en databasefeil under kontrollen) stopper oppstarten (fail closed).
+const mcMembership = await mcMembershipV2OrExit(pool, ownerTenants);
 // WP-T1 (JARVIS-102): samme oppstartsvakt som api - en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper workeren (tom/usatt = off).
 try {
   assertRequestDigestModeValid(process.env);
@@ -186,7 +190,8 @@ const infraGate = new InfraExecutionGate(undefined, createPgInfraModeStore(pool)
 // D-105: "docker" lagt til (samme rasjonale som apps/api/src/main.ts). WP-E1: SAMME ene sannhet som api (`INFRA_GATED_TOOL_IDS`) - ellers kunne en pause
 // stanse et verktøy i api-prosessen men ikke i workeren (JARVIS-025).
 const infraToolIds = new Set(INFRA_GATED_TOOL_IDS);
-const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id);
+// WP-MC2 (M1): som i main.ts - `{}` med flagget AV (ordrett main-SQL), `{ membershipV2: true }` med PÅ.
+const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id, mcMembership.identity);
 // D-222: samme fiks som apps/api/src/main.ts - se den for full begrunnelse.
 await deviceRegistry.refresh().catch((err) => {
   console.error(JSON.stringify({
@@ -242,6 +247,8 @@ const toolSecretProvider = githubAuth.secretProvider(baseToolSecretProvider);
 const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerControls, infisicalSecretProvider, {
   classDPipeline: { enforce: true },
   credentialBinding: { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants, internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) },
+  // WP-MC2: skriveporten (suspendert/under avvikling organisasjon har ikke skrivetilgang) - tom uten JARVIS_MC_MEMBERSHIP_V2 (API/worker-parity).
+  ...mcMembership.gateway,
   ...classCWiring.options
 });
 if (classCWiring.log) (classCWiring.invalid ? console.error : console.log)(JSON.stringify(classCWiring.log));
