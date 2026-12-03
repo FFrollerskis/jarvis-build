@@ -6,7 +6,7 @@ import { mc3Fixtures, startMc3Db, type Cast, type Fixtures, type Mc3Db, type Org
 /**
  * WP-MC3 fiks-runde 2: policykilden (`PolicyVersionSource`) er en port. Det eneste den kan si om «ingen policy» er `null`; alt annet som ikke er et heltall i 1..2147483647 er fail closed.
  * Mot EKTE Postgres som runtime-rolle.
- *  A. ved utstedelse: en kilde som gir `undefined` (eller en annen verdi som ikke er et tall) nektes som `policy_version_invalid` FØR noe skrives; `undefined` er ikke det samme som `null`.
+ *  A. ved utstedelse: en kilde som gir `undefined` (eller en annen verdi som ikke er et tall) nektes som `policy_version_invalid` FØR noe skrives; bare `null` betyr «ingen policy».
  *  B. samme avslag helt ut til autorisasjonen (`authorizeProvenDevice`): ingen sesjon, og revisjonen har den faste koden.
  *  C. ved verify: en kilde som gir `undefined`, `null` eller feil verdi gjør et policybundet grant ugyldig (`grant_policy_version_changed`); riktig versjon gir ok.
  */
