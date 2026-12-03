@@ -2,12 +2,12 @@ import { readFileSync, readdirSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DeviceService, IdentityService, OrgSessionService, SessionGrantService, SessionService, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
-import { SERVICE_ENV } from "../../../infra/local/service-env.mjs";
 import { ORG_SESSIONS_OFF, OrgSessionsConfigError, assertOrgSessionsConfig, orgSessionsConfigOrExit, orgSessionsOrExit, startOrgSessions } from "../src/org-sessions-wiring.ts";
 
 /**
@@ -177,12 +177,14 @@ describe("D: avslutning", () => {
 });
 
 describe("E: miljø og compose", () => {
-  it("de to flaggene når KUN api og worker (aldri migrate, voice eller browser), og compose har dem i begge", () => {
+  it("de to flaggene når KUN api og worker (aldri migrate, voice eller browser), og compose har dem i begge", async () => {
+    // (service-env.mjs har ingen typedeklarasjon: dynamisk import, typet her)
+    const { SERVICE_ENV } = (await import(pathToFileURL(resolve(REPO, "infra/local/service-env.mjs")).href)) as { SERVICE_ENV: Record<string, readonly string[]> };
     const compose = readFileSync(resolve(REPO, "infra/local/docker-compose.yml"), "utf8");
     for (const name of ["JARVIS_MC_ORG_SESSIONS", "JARVIS_MC_SWITCH_STEPUP"]) {
       expect(SERVICE_ENV.api, name).toContain(name);
       expect(SERVICE_ENV.worker, name).toContain(name);
-      for (const service of Object.keys(SERVICE_ENV).filter((s) => s !== "api" && s !== "worker")) expect(SERVICE_ENV[service as keyof typeof SERVICE_ENV], `${service}:${name}`).not.toContain(name);
+      for (const service of Object.keys(SERVICE_ENV).filter((s) => s !== "api" && s !== "worker")) expect(SERVICE_ENV[service], `${service}:${name}`).not.toContain(name);
       expect(count(compose, new RegExp(`${name}: "\\$\\{${name}:-\\}"`, "g")), name).toBe(2);
     }
     const envExample = readFileSync(resolve(REPO, ".env.example"), "utf8");
