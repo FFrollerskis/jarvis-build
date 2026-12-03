@@ -49,6 +49,24 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
-  "notes": []
+  "pending_work": [
+    {
+      "wp": "WP-JX2a",
+      "note": "Planlagt: seks nye sentre (dagsoversikt, samtaler, CRM, kunnskap, filer og Jarvis) legges til i det eksisterende kontrollsenterregisteret. Ingen antatte detaljer. Ingen migrasjon.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-JX2b",
+      "note": "Planlagt: tilkoblingsveiviser for eier (v1) og portefølje og ekstern tenant (v2, gated av HF3 og HF4). Migrasjonsnummer (220-249) tildeles av lead.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-JX2c",
+      "note": "Planlagt: samlet flate for pause og tilbakekall med in-flight-policy. Ingen antatte detaljer. Ingen migrasjon.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "JX utvider ua.control-center (eieren): ingen ikke-eier-flater før MC (PC-4), og ingen nytt dashboard-system (NTB-02)."
+  ]
 }

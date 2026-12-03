@@ -53,6 +53,19 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
-  "notes": []
+  "pending_work": [
+    {
+      "wp": "WP-JX7a",
+      "note": "Planlagt: kunnskapshull-forespørsel og port mot ekspertruteren (ingen operasjon til EX er koblet). Ingen antatte detaljer. Migrasjonsnummer (220-249) tildeles av lead.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-JX7b",
+      "note": "Planlagt: adaptivt arbeidsområde med manifest og videresending, etter UA2. Standard: ingen brukerkataloger kan flyttes. Migrasjonsnummer (220-249) tildeles av lead.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "Ekspertregimet eies av EX og EV (NTB-04): JX oppretter ingen ekspertpakke-tabell, forfremmelsesløype eller eget forskningsbudsjett."
+  ]
 }

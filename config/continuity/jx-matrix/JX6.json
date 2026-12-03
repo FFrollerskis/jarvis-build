@@ -1,0 +1,243 @@
+{
+  "schema_version": "1.0.0",
+  "phase": "JX6",
+  "rows": [
+    {
+      "id": "JX6-01",
+      "label_no": "Selvmodellen er EV-1 alene; det mangler kapabilitetsgraf, inventar og tillatelseskart",
+      "plan_ref": "JX-6, D-JX-16",
+      "status": "PARTIAL",
+      "owner_component": "ev.self-model",
+      "owner_gap": null,
+      "evidence": [
+        "modules/executive/src/self-model/types.ts",
+        "modules/executive/src/self-model/diagnosis.ts",
+        "modules/self-modification/src/evolution/readiness.ts",
+        "modules/executive/test/self-model.test.ts"
+      ],
+      "absence_terms": [
+        "capability_graph",
+        "permission_map"
+      ],
+      "wp": "WP-JX6a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": [
+        "PC-6"
+      ]
+    },
+    {
+      "id": "JX6-02",
+      "label_no": "Identitets- og oppdragsprofil som versjonert EV-1-utvidelse med historikk og rollback",
+      "plan_ref": "JX-6, D-JX-07",
+      "status": "NOT_BUILT",
+      "owner_component": "ev.self-model",
+      "owner_gap": null,
+      "evidence": [
+        "config/charlie-personality.json",
+        "apps/api/src/personality-config.ts"
+      ],
+      "absence_terms": [
+        "identity_profile_versions",
+        "mission_profile"
+      ],
+      "wp": "WP-JX6a",
+      "gates": [],
+      "flags": [
+        "JARVIS_IDENTITY_PROFILE"
+      ],
+      "external_steps": [
+        "eieren skriver innholdet i profilen (Q-JX-5)"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX6-03",
+      "label_no": "Tilstedeværelse: aktiv bruker, enhet, rom og kanal; et usikkert signal er ikke bevis",
+      "plan_ref": "JX-6, D-JX-07",
+      "status": "PARTIAL",
+      "owner_component": "ua.context",
+      "owner_gap": null,
+      "evidence": [
+        "modules/context/src/types.ts",
+        "modules/context/src/service.ts",
+        "modules/context/test/service-rls.test.ts"
+      ],
+      "absence_terms": [
+        "presence_observation"
+      ],
+      "wp": "WP-JX6a",
+      "gates": [],
+      "flags": [
+        "JARVIS_PRESENCE"
+      ],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX6-04",
+      "label_no": "Målhierarkiet eies av EV-15; JX bidrar kun med visning og kobling",
+      "plan_ref": "JX-6, D-JX-17",
+      "status": "GATED_BY_PLAN",
+      "owner_component": null,
+      "owner_gap": "EV-15 har ingen skjerv i programindeksen; foreslått ev.goal-hierarchy (planlagt, HF2)",
+      "evidence": [
+        "modules/self-modification/src/evolution/readiness.ts"
+      ],
+      "absence_terms": [
+        "goal_stack",
+        "goal_hierarchy"
+      ],
+      "wp": "WP-JX6a",
+      "gates": [
+        "G06"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX6-05",
+      "label_no": "Jarvis foreslår mål, men endrer aldri skjult eier, oppdrag eller sikkerhetsinvarianter",
+      "plan_ref": "JX-6, D-JX-08",
+      "status": "PARTIAL",
+      "owner_component": "ev.safety-constitution",
+      "owner_gap": null,
+      "evidence": [
+        "apps/api/src/ev0-boot.ts",
+        "modules/self-modification/src/constitution.ts",
+        "modules/core/test/remediation-2-schema-invariants.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX6a",
+      "gates": [
+        "G06"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX6-06",
+      "label_no": "Effektvisning over EV-11: tid spart, kost, inntekt, risiko og eierkorreksjoner",
+      "plan_ref": "JX-6, D-JX-13",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.impact-ledger",
+      "owner_gap": null,
+      "evidence": [
+        "apps/api/src/value-source.ts",
+        "modules/executive/src/value/catalog.ts"
+      ],
+      "absence_terms": [
+        "impact_event",
+        "time_estimate"
+      ],
+      "wp": "WP-JX6b",
+      "gates": [
+        "G16"
+      ],
+      "flags": [
+        "JARVIS_IMPACT_VIEW"
+      ],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX6-07",
+      "label_no": "Attribusjon skiller etterfølgelse fra årsak, med metode og konfidensintervall",
+      "plan_ref": "JX-6, D-JX-13",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.impact-ledger",
+      "owner_gap": null,
+      "evidence": [],
+      "absence_terms": [
+        "counterfactual_attribution",
+        "attribution_method"
+      ],
+      "wp": "WP-JX6b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX6-08",
+      "label_no": "Dashbordet svarer hva Jarvis er, kan nå, hvorfor det handler og hvilken verdi det gir",
+      "plan_ref": "JX-6",
+      "status": "PARTIAL",
+      "owner_component": "ua.control-center",
+      "owner_gap": null,
+      "evidence": [
+        "modules/executive/src/transport.ts",
+        "modules/executive/src/self-model/diagnosis.ts",
+        "modules/executive/test/service-transport.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX2a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX6-09",
+      "label_no": "Eval: Jarvis hevder aldri at en utilgjengelig eller tilbakekalt kapabilitet virker",
+      "plan_ref": "JX-6",
+      "status": "NOT_BUILT",
+      "owner_component": "ev.eval-lab",
+      "owner_gap": null,
+      "evidence": [
+        "apps/api/src/golden-suite.ts"
+      ],
+      "absence_terms": [
+        "false_claim",
+        "capability_claim_eval"
+      ],
+      "wp": "WP-JX6a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX6-10",
+      "label_no": "Etter en endring i worker, connector eller enhet er selvtilstanden à jour innen ett minutt",
+      "plan_ref": "JX-6",
+      "status": "NOT_BUILT",
+      "owner_component": "ev.self-model",
+      "owner_gap": null,
+      "evidence": [
+        "modules/executive/src/self-model/diagnosis.ts"
+      ],
+      "absence_terms": [
+        "self_state_refresh",
+        "worker_registry"
+      ],
+      "wp": "WP-JX1b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX6-11",
+      "label_no": "Beskrivelsen av Jarvis hevder aldri bevissthet eller følelser, bare systeminnsikt",
+      "plan_ref": "JX-6, D-JX-07",
+      "status": "BUILT_WIRED",
+      "owner_component": "ev.self-model",
+      "owner_gap": null,
+      "evidence": [
+        "modules/executive/src/self-model/types.ts",
+        "modules/self-modification/src/evolution/readiness.ts",
+        "modules/executive/test/self-model.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": null,
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    }
+  ]
+}
