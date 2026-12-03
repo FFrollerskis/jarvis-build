@@ -342,7 +342,8 @@ describe("D: tenant-isolasjon og plattform-scope", () => {
 });
 
 describe("E: flomvern - tak per handling, tenant og scope, reserve for kritiske, ett flom-varsel", () => {
-  const FLOOD = { per_action_cap: 10, tenant_cap: 20, critical_reserve: 5 };
+  // NF-5: høy-reserven er 0 her, så tallene under er de samme som før reservene fikk hvert sitt nivå (hardt tak 20 + 5 = 25); høy-reserven testes for seg i NF-5-testene lenger ned
+  const FLOOD = { per_action_cap: 10, tenant_cap: 20, high_reserve: 0, critical_reserve: 5 };
   const orgSwitch = (t: string): SecurityEvent => evt(t, { action: "org.switch", reason: "unusual_frequency", source: "org_session" });
 
   it("overskridelse av handlingstaket lagrer IKKE hendelsen, men ÉN flom-hendelse og et flom-varsel som teller hver undertrykte hendelse", async () => {
@@ -390,14 +391,14 @@ describe("E: flomvern - tak per handling, tenant og scope, reserve for kritiske,
   it("en flom av lavrisiko dytter ikke ut en kritisk hendelse, og en høy-alvor-hendelse (regelgulv high) får også reserven (A-F3)", async () => {
     const t = await freshTenant();
     const sink = new FakeSink();
-    const rec = make(sink, { flood: FLOOD });
+    const rec = make(sink, { flood: { ...FLOOD, high_reserve: 3 } }); // NF-5: høy-alvor-hendelser har sin EGEN reserve (3), kritiske sin (5)
     for (let i = 0; i < 40; i += 1) await rec.record(evt(t, { action: i % 2 === 0 ? "org.switch" : "auth.login_failed", reason: "other", actor: { kind: "person", ref: `p-x${i}` } }));
     const crit = recorded(await rec.record(evt(t, { action: "recovery.request", risk: "high", reason: "recovery_requested", source: "identity_provider" })));
     // produsenten merket den bare «high», men regelen har et kritisk gulv: den får reserven (en produsent kan ikke gjøre en gjenopprettingsforespørsel utsatt for støy ved å sette en lavere risiko)
     expect(crit.status).toBe("recorded");
     expect(crit.alerts[0]).toMatchObject({ rule_id: "recovery_or_passkey" });
     expect(sink.calls.map((c) => c.rule_id)).toContain("recovery_or_passkey");
-    // en hendelse hvis regel har gulv «high» (tenant-escape) får OGSÅ reserven: gulv high eller høyere regnes som kritisk for reserven
+    // en hendelse hvis regel har gulv «high» (tenant-escape) får OGSÅ en reserve (NF-5: høy-reserven, ikke den kritiske): gulv high eller høyere løfter risikoen til minst high for flomvernet
     const escape = recorded(await rec.record(evt(t, { action: "tenant.escape_attempt", risk: "low", reason: "cross_tenant", source: "org_session" })));
     expect(escape.status).toBe("recorded");
     expect(escape.alerts[0]).toMatchObject({ rule_id: "tenant_escape_attempt", severity: "high" });
@@ -406,6 +407,45 @@ describe("E: flomvern - tak per handling, tenant og scope, reserve for kritiske,
     expect(own.status).toBe("recorded");
     const plain = recorded(await rec.record(evt(t, { action: "device.revoke", risk: "medium", reason: "device_revoked_by_owner", source: "device_authority" })));
     expect(plain).toMatchObject({ status: "flooded", suppressed: "tenant_cap" });
+  });
+
+  it("NF-5 (reviewerens F1): en flom av høy-alvor-hendelser bruker kun HØY-reserven (3) og lar den kritiske reserven (5) stå: en kritisk gjenopprettingsforespørsel lagres og varsles etterpå, og de undertrykte høy-hendelsene gir high_cap uten å miste intensjonene", async () => {
+    const t = await freshTenant();
+    const sink = new FakeSink();
+    const rec = make(sink, { flood: { ...FLOOD, high_reserve: 3 } });
+    for (let i = 0; i < 10; i += 1) await rec.record(evt(t, { action: "device.revoke", reason: "device_revoked_by_owner", source: "device_authority", actor: { kind: "person", ref: `d-${i}` } }));
+    for (let i = 0; i < 10; i += 1) await rec.record(evt(t, { action: "org.switch", reason: "unusual_frequency", source: "org_session", actor: { kind: "person", ref: `p-sw${i}` } }));
+    expect(await count("security_events", t)).toBe(20); // tenanttaket
+    const escapes = [];
+    for (let i = 0; i < 6; i += 1) escapes.push(recorded(await rec.record(evt(t, { action: "tenant.escape_attempt", reason: "cross_tenant", source: "org_session", risk: "high" }))));
+    expect(escapes.map((r) => r.status)).toEqual(["recorded", "recorded", "recorded", "flooded", "flooded", "flooded"]);
+    expect(escapes.slice(3).map((r) => r.suppressed)).toEqual(["high_cap", "high_cap", "high_cap"]);
+    for (const r of escapes.slice(3)) expect(r.intents).toEqual(expect.arrayContaining(["elevate_risk", "session_review", "notify_owner", "notify_security_channel", "preserve_evidence"]));
+    expect(await count("security_events", t, "action = 'tenant.escape_attempt'")).toBe(3);
+    // den kritiske delen er urørt: alle fem kritiske hendelser lagres og varsles, den sjette stoppes av det harde taket (20 + 3 + 5 = 28)
+    for (let i = 0; i < 5; i += 1) {
+      const crit = recorded(await rec.record(recovery(t)));
+      expect(crit.status, `kritisk ${i}`).toBe("recorded");
+      expect(crit.alerts[0]).toMatchObject({ rule_id: "recovery_or_passkey", created: true });
+    }
+    expect(sink.calls.filter((c) => c.rule_id === "recovery_or_passkey")).toHaveLength(5);
+    const hard = recorded(await rec.record(recovery(t)));
+    expect(hard).toMatchObject({ status: "flooded", suppressed: "hard_cap" });
+    expect(await count("security_events", t, "action <> 'plane.flood'")).toBe(28);
+    expect(await count("security_events", t, "action = 'recovery.request'")).toBe(5);
+  });
+
+  it("NF-5: produsentens egen high-merking gir høy-reserven (ikke den kritiske), og en høy-alvor-hendelse uten høy-reserve (0) stoppes av tenanttaket med high_cap", async () => {
+    const t = await freshTenant();
+    const rec = make(new FakeSink(), { flood: FLOOD }); // høy-reserve 0
+    for (let i = 0; i < 20; i += 1) await rec.record(evt(t, { action: i % 2 === 0 ? "org.switch" : "auth.login_failed", reason: "other", actor: { kind: "person", ref: `p-y${i}` } }));
+    expect(await count("security_events", t)).toBe(20);
+    expect(recorded(await rec.record(evt(t, { action: "tenant.escape_attempt", reason: "cross_tenant", source: "org_session", risk: "high" })))).toMatchObject({ status: "flooded", suppressed: "high_cap" });
+    expect(recorded(await rec.record(evt(t, { action: "device.revoke", reason: "device_revoked_by_owner", source: "device_authority", risk: "high" })))).toMatchObject({ status: "flooded", suppressed: "high_cap" }); // egen merking «high» uten regelgulv high
+    expect(recorded(await rec.record(evt(t, { action: "device.revoke", reason: "device_revoked_by_owner", source: "device_authority", risk: "medium" })))).toMatchObject({ status: "flooded", suppressed: "tenant_cap" });
+    // en handling som også mates inn i en TERSKELregel med høyt gulv (innrulling: `device_enrollment_burst`) får ingen reserve av det: kun enkelthendelsesreglenes gulv løfter
+    expect(recorded(await rec.record(evt(t, { action: "device.enroll", reason: "device_new", source: "device_authority", risk: "low" })))).toMatchObject({ status: "flooded", suppressed: "tenant_cap" });
+    expect(recorded(await rec.record(recovery(t))).status).toBe("recorded"); // kritisk bruker sin egen reserve
   });
 
   it("flomvinduet teller databasens lagringstid: gamle rader (utenfor vinduet) teller ikke, men baklengs-daterte nye rader teller", async () => {

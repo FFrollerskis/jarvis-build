@@ -271,7 +271,7 @@ describe("stempelet (checkStamp) direkte: forsvar i dybden foran recorderens ege
 describe("flomvern: en undertrykt hendelse beholder intensjonene fra sin egen enkeltregel (A-F3)", () => {
   it("etter det HARDE taket gir en hemmelighetsanomali og et tenant-escape-forsøk likevel deny_scope_mismatch, elevate_risk og session_review (i tillegg til flom-intensjonene): dreper «undertrykt hendelse gir ikke sine egne intensjoner»", async () => {
     const t = await freshTenant();
-    const FLOOD = { per_action_cap: 10, tenant_cap: 20, critical_reserve: 5 };
+    const FLOOD = { per_action_cap: 10, tenant_cap: 20, high_reserve: 0, critical_reserve: 5 }; // NF-5: høy-reserven er 0 her (hardt tak 25); høy-reserven testes i wpmc13a-recorder (NF-5) og wpmc13a-flood
     const rec = make(new FakeSink(), { flood: FLOOD });
     for (let i = 0; i < 10; i += 1) expect(recorded(await rec.record(evt(t, { action: "class_d.deny" }))).status).toBe("recorded");
     for (let i = 0; i < 10; i += 1) expect(recorded(await rec.record(evt(t, { action: "org.switch", reason: "unusual_frequency", source: "org_session", actor: { kind: "person", ref: `p-gap${i}` } }))).status).toBe("recorded");

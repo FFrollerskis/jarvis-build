@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import {
-  MINIMUM_RESPONSE_INTENTS, SECURITY_EVENT_RESERVED_ACTIONS, SECURITY_REF_PATTERN, SecurityActorSchema, SecurityAlertReasonCodeSchema, SecurityEventSchema, securityRiskRank,
+  MINIMUM_RESPONSE_INTENTS, SECURITY_EVENT_RESERVED_ACTIONS, SECURITY_REF_PATTERN, SecurityActorSchema, SecurityAlertReasonCodeSchema, SecurityEventSchema, maxSecurityRisk,
   type MinimumResponseIntent, type SecurityActor, type SecurityAlert, type SecurityAlertReasonCode, type SecurityAlertState, type SecurityEvent, type SecurityEventAction, type SecurityEventScope, type SecurityRisk, type SecurityRuleId
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
@@ -89,8 +89,8 @@ export type SecurityRecordResult =
       /** Unionen av varslenes intensjoner (kanonisk rekkefølge), intensjonene til enkeltreglene for en undertrykt hendelse, og `health_alert` hvis en innebygd levering feilet. */
       intents: MinimumResponseIntent[];
       delivery: SecurityDeliverySummary;
-      /** Kun ved `flooded`: hvilket tak som slo inn. Selve hendelsen er ikke lagret; flom-hendelsen og flom-varselet er det. */
-      suppressed?: "action_cap" | "tenant_cap" | "hard_cap";
+      /** Kun ved `flooded`: hvilket tak som slo inn (`high_cap`: taket for høy-alvor-hendelser, `hard_cap`: det harde taket). Selve hendelsen er ikke lagret; flom-hendelsen og flom-varselet er det. */
+      suppressed?: "action_cap" | "tenant_cap" | "high_cap" | "hard_cap";
     };
 
 /** Valg per `record()`-kall. `boundTenantId` er PÅKREVD: tenanten fra kallerens transaksjonskontekst (aldri fra nyttelasten). */
@@ -167,7 +167,7 @@ export interface SecurityEventRecorderOptions {
 
 interface TxOutcome {
   status: "recorded" | "duplicate" | "flooded";
-  suppressed?: "action_cap" | "tenant_cap" | "hard_cap";
+  suppressed?: "action_cap" | "tenant_cap" | "high_cap" | "hard_cap";
   refs: SecurityAlertRef[];
   /** Alle varslene hendelsen hører til (opprettet eller utvidet); leveringen plukker de som krever melding. */
   alerts: StoredSecurityAlert[];
@@ -182,15 +182,15 @@ function rulesFeeding(action: SecurityEventAction): typeof SECURITY_RULES {
 }
 
 /**
- * Risikoen flomvernet bruker for reserven: `critical` når handlingen mates inn i en enkelthendelsesregel med alvorsgulv `high` eller høyere, ellers hendelsens egen risiko. En gjenopprettingsforespørsel, break-glass, ny passkey eller en revisjonssjekkpunktfeil
- * har et kritisk gulv, og en hemmelighetsanomali, en ny mottaker eller et tenant-escape-forsøk har et høyt gulv: ALLE med gulv `high` eller høyere regnes som kritiske for reserven (A-F3), uansett hva produsenten merket dem med. Aldri lavere enn hendelsens egen risiko.
- * Kun `critical` gir reserven (`decideSecurityFlood`), så en lavere løfting av risikoen ville aldri endret avgjørelsen.
+ * Risikoen flomvernet bruker for reservene (NF-5: én reserve PER NIVÅ): det høyeste av hendelsens egen risiko og alvorsgulvet til enkeltreglene (`each`) handlingen mates inn i. En gjenopprettingsforespørsel, break-glass, ny passkey eller en
+ * revisjonssjekkpunktfeil har et kritisk gulv (kritisk reserve), og en hemmelighetsanomali, en ny mottaker eller et tenant-escape-forsøk har et høyt gulv (høy-reserven, ikke den kritiske), uansett hva produsenten merket dem med (A-F3). Aldri lavere enn hendelsens egen risiko.
  */
 function floodRisk(event: SecurityEvent): SecurityRisk {
+  let risk = event.risk;
   for (const r of rulesFeeding(event.action)) {
-    if (r.mode === "each" && securityRiskRank(r.severity) >= securityRiskRank("high")) return "critical";
+    if (r.mode === "each") risk = maxSecurityRisk(risk, r.severity);
   }
-  return event.risk;
+  return risk;
 }
 
 function canonical(intents: Iterable<MinimumResponseIntent>): MinimumResponseIntent[] {
@@ -441,7 +441,7 @@ export class SecurityEventRecorder implements SecurityEventRecorderPort {
    * Flomveien: selve hendelsen lagres IKKE; ÉN deterministisk flom-hendelse per (tenant, scope, vindu) lagres og flom-varselet teller hver undertrykte hendelse. Den undertrykte hendelsens enkeltregler evalueres likevel (A-F3): intensjonene deres
    * (`deny_scope_mismatch`, `elevate_risk`, ...) returneres til produsenten i tillegg til flom-intensjonene, så en hendelse som ikke kunne lagres aldri forblir uten respons.
    */
-  private async recordFlood(client: pg.PoolClient, tenantId: string, event: SecurityEvent, nowMs: number, reason: "action_cap" | "tenant_cap" | "hard_cap"): Promise<TxOutcome> {
+  private async recordFlood(client: pg.PoolClient, tenantId: string, event: SecurityEvent, nowMs: number, reason: "action_cap" | "tenant_cap" | "high_cap" | "hard_cap"): Promise<TxOutcome> {
     const markerId = securityFloodMarkerId(tenantId, Math.floor(nowMs / this.flood.window_ms), event.scope.kind);
     const marker: SecurityEvent = {
       schema_version: 1,

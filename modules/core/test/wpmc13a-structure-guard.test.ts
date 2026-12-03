@@ -90,7 +90,7 @@ const PINNED_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonly s
     ],
     "./triage.ts": ["DENY_ALL_SECURITY_ALERT_TRIAGE_AUTHORITY", "type SecurityAlertTriageAuthority"],
     "@jarvis/contracts": [
-      "MINIMUM_RESPONSE_INTENTS", "SECURITY_EVENT_RESERVED_ACTIONS", "SECURITY_REF_PATTERN", "SecurityActorSchema", "SecurityAlertReasonCodeSchema", "SecurityEventSchema", "securityRiskRank", "type MinimumResponseIntent",
+      "MINIMUM_RESPONSE_INTENTS", "SECURITY_EVENT_RESERVED_ACTIONS", "SECURITY_REF_PATTERN", "SecurityActorSchema", "SecurityAlertReasonCodeSchema", "SecurityEventSchema", "maxSecurityRisk", "type MinimumResponseIntent",
       "type SecurityActor", "type SecurityAlert", "type SecurityAlertReasonCode", "type SecurityAlertState", "type SecurityEvent", "type SecurityEventAction", "type SecurityEventScope", "type SecurityRisk", "type SecurityRuleId"
     ],
     "node:crypto": ["randomUUID"],

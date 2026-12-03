@@ -34,6 +34,10 @@ const FLOOD_CASES: Array<[string, unknown, string]> = [
   ["critical_reserve: nedre grense", { critical_reserve: 0 }, "ok"],
   ["critical_reserve: øvre grense", { critical_reserve: 5_000 }, "ok"],
   ["critical_reserve: øvre grense pluss 1", { critical_reserve: 5_001 }, "out_of_range:critical_reserve"],
+  ["high_reserve: nedre grense minus 1", { high_reserve: -1 }, "out_of_range:high_reserve"],
+  ["high_reserve: nedre grense", { high_reserve: 0 }, "ok"],
+  ["high_reserve: øvre grense", { high_reserve: 5_000 }, "ok"],
+  ["high_reserve: øvre grense pluss 1", { high_reserve: 5_001 }, "out_of_range:high_reserve"],
   ["handlingstaket over tenanttaket", { per_action_cap: 21, tenant_cap: 20 }, "per_action_cap_above_tenant_cap"],
   ["handlingstaket lik tenanttaket", { per_action_cap: 20, tenant_cap: 20 }, "ok"]
 ];

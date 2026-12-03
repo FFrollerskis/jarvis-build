@@ -158,7 +158,9 @@ describe("dokumentet følger koden", () => {
     const f = DEFAULT_SECURITY_FLOOD_CONFIG;
     expect(f.window_ms).toBe(3_600_000);
     const recorder = section(5);
-    expect(recorder).toContain(`tak per handling (${f.per_action_cap} per time) og per tenant (${f.tenant_cap} per time), pluss en reserve på ${f.critical_reserve} for kritiske`);
+    expect(recorder).toContain(`tak per handling (${f.per_action_cap} per time) og per tenant (${f.tenant_cap} per time), pluss en reserve på ${f.high_reserve} for høye og en egen reserve på ${f.critical_reserve} for kritiske (hardt tak ${f.tenant_cap + f.high_reserve + f.critical_reserve})`);
+    expect(recorder).toContain(`forbi handlings- og tenanttaket til ${f.tenant_cap + f.high_reserve}, kritiske`);
+    expect(recorder).toContain(`til ${f.tenant_cap + f.high_reserve + f.critical_reserve}. En flom av høy-alvor-hendelser`);
     expect(recorder).toContain(`høyst ${SECURITY_DELIVERY_MAX_ATTEMPTS} forsøk`);
   });
 

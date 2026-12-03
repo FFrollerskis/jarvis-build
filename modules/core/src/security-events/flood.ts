@@ -7,9 +7,10 @@ import type { SecurityRisk } from "@jarvis/contracts";
  * Reglene (rene funksjoner, ingen I/O): innen vinduet (standard 1 time, regnet på DATABASENS lagringstid `recorded_at`, ikke produsentens `occurred_at`, så baklengs-daterte hendelser ikke kommer forbi taket) har hver tenant OG scope
  * (organisasjonens egne hendelser og plattformhendelser i systemtenanten teller hver for seg)
  *  - et tak per handling (`per_action_cap`, standard 200) og et tak for alt (`tenant_cap`, standard 1000);
- *  - en RESERVE for hendelser med effektiv risiko `critical` (`critical_reserve`, standard 200): en kritisk hendelse slippes inn også når handlings-/tenanttaket er nådd, helt til det harde taket (`tenant_cap + critical_reserve`). En fiendtlig
- *    flom av lavrisikohendelser kan dermed ikke dytte en gjenopprettingsforespørsel eller et break-glass ut av lageret. EFFEKTIV risiko er hendelsens egen risiko løftet til alvorsgulvet til enkeltreglene den mates inn i, og et gulv på `high`
- *    eller høyere løfter til `critical` (A-F3: hemmelighetsanomali, ny mottaker og tenant-escape er høy-alvor og får reserven, ikke bare gjenopprettings-/break-glass-hendelser).
+ *  - to RESERVER, ÉN PER NIVÅ (NF-5): `high_reserve` (standard 100) for hendelser med effektiv risiko `high` og `critical_reserve` (standard 200) som KUN kritiske hendelser kan bruke. En høy-alvor-hendelse (hemmelighetsanomali, ny mottaker,
+ *    tenant-escape) slippes inn forbi handlings- og tenanttaket helt til `tenant_cap + high_reserve`; en kritisk hendelse (gjenopprettingsforespørsel, break-glass, ny passkey, revisjonssjekkpunkt) helt til det harde taket
+ *    (`tenant_cap + high_reserve + critical_reserve`). En fiendtlig flom av lavrisikohendelser kan dermed ikke dytte en gjenopprettingsforespørsel ut av lageret, og en flom av høy-alvor-hendelser kan ikke bruke opp den siste kritiske delen
+ *    (før NF-5 delte de to nivåene én reserve). EFFEKTIV risiko er det høyeste av hendelsens egen risiko og alvorsgulvet til enkeltreglene (`each`) den mates inn i (A-F3).
  * Overskridelse lagrer IKKE selve hendelsen; i stedet lagres ÉN aggregert `plane.flood`-hendelse (deterministisk id per tenant og vindu, så den er idempotent) og det tilhørende varselet teller hver undertrykte hendelse. Ingenting er et stille tap:
  * antallet står på varselet, og eieren varsles.
  */
@@ -17,16 +18,18 @@ export interface SecurityFloodConfig {
   window_ms: number;
   per_action_cap: number;
   tenant_cap: number;
+  high_reserve: number;
   critical_reserve: number;
 }
 
-export const DEFAULT_SECURITY_FLOOD_CONFIG: Readonly<SecurityFloodConfig> = Object.freeze({ window_ms: 3_600_000, per_action_cap: 200, tenant_cap: 1_000, critical_reserve: 200 });
+export const DEFAULT_SECURITY_FLOOD_CONFIG: Readonly<SecurityFloodConfig> = Object.freeze({ window_ms: 3_600_000, per_action_cap: 200, tenant_cap: 1_000, high_reserve: 100, critical_reserve: 200 });
 
 /** Tillatte intervaller (en konfigurasjon kan aldri gjøre vernet meningsløst: for lavt tak taper støy, for høyt tak er ingen grense). */
 const FLOOD_BOUNDS: Readonly<Record<keyof SecurityFloodConfig, readonly [number, number]>> = {
   window_ms: [60_000, 24 * 3_600_000],
   per_action_cap: [10, 5_000],
   tenant_cap: [20, 20_000],
+  high_reserve: [0, 5_000],
   critical_reserve: [0, 5_000]
 };
 
@@ -52,21 +55,31 @@ export function resolveSecurityFloodConfig(partial?: unknown): SecurityFloodConf
   return merged;
 }
 
-/** Det harde taket: antall nylig lagrede hendelser der ingenting (heller ikke en kritisk hendelse) slippes inn lenger. Recorderen henter aldri flere enn dette. */
-export function securityFloodHardCap(config: SecurityFloodConfig): number {
-  return config.tenant_cap + config.critical_reserve;
+/** Taket for høy-alvor-hendelser: tenanttaket pluss høy-reserven (NF-5: nivåets EGEN reserve; den siste kritiske delen er ikke deres). */
+export function securityFloodHighCap(config: SecurityFloodConfig): number {
+  return config.tenant_cap + config.high_reserve;
 }
 
-export type SecurityFloodDecision = { admit: true } | { admit: false; reason: "action_cap" | "tenant_cap" | "hard_cap" };
+/** Det harde taket: antall nylig lagrede hendelser der ingenting (heller ikke en kritisk hendelse) slippes inn lenger. Recorderen henter aldri flere enn dette. */
+export function securityFloodHardCap(config: SecurityFloodConfig): number {
+  return config.tenant_cap + config.high_reserve + config.critical_reserve;
+}
+
+export type SecurityFloodDecision = { admit: true } | { admit: false; reason: "action_cap" | "tenant_cap" | "high_cap" | "hard_cap" };
 
 /**
  * Avgjør om en ny hendelse slippes inn, gitt de nylig lagrede hendelsenes handlinger i vinduet (`recent`, høyst `securityFloodHardCap` stykker).
- *  - critical: inn så lenge totalen er under det harde taket (ignorerer handlings- og tenanttaket: reserven);
+ *  - critical: inn så lenge totalen er under det harde taket (ignorerer handlings- og tenanttaket: den kritiske reserven er KUN deres);
+ *  - high: inn så lenge totalen er under `tenant_cap + high_reserve` (ignorerer handlings- og tenanttaket); ellers nei med årsak `high_cap`, eller `hard_cap` når det harde taket også er nådd;
  *  - ellers: nei når totalen har nådd tenanttaket, nei når handlingen har nådd handlingstaket, ellers inn.
  */
 export function decideSecurityFlood(config: SecurityFloodConfig, recent: readonly string[], incoming: { action: string; risk: SecurityRisk }): SecurityFloodDecision {
   const total = recent.length;
   if (incoming.risk === "critical") return total < securityFloodHardCap(config) ? { admit: true } : { admit: false, reason: "hard_cap" };
+  if (incoming.risk === "high") {
+    if (total < securityFloodHighCap(config)) return { admit: true };
+    return { admit: false, reason: total >= securityFloodHardCap(config) ? "hard_cap" : "high_cap" };
+  }
   if (total >= config.tenant_cap) return { admit: false, reason: "tenant_cap" };
   let perAction = 0;
   for (const action of recent) if (action === incoming.action) perAction += 1;
