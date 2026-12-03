@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ACTION_RISK_CLASSES, ACTOR_TRUST_SOURCE, ATTESTATION_VALUES, CLIENT_GRANT_DENIAL_REASONS, CLIENT_REPORTABLE_KINDS, ClientGrantDenialReasonSchema, DEFAULT_DEVICE_TRUST_POLICY, DEVICE_TRUST_ACTORS, DEVICE_TRUST_AUDIT_TYPES,
-  DEVICE_TRUST_CLASS_TABLE, DEVICE_TRUST_DENIAL_REASONS, DEVICE_TRUST_MODES, DEVICE_TRUST_REASON_CODES, DEVICE_TRUST_SIGNAL_KINDS, DEVICE_TRUST_SOURCES, DEVICE_TRUST_SOURCE_REASONS, DEVICE_TRUST_STATES, DeviceTrustPolicyInvalid,
+  DEVICE_TRUST_CLASS_TABLE, DEVICE_TRUST_DENIAL_REASONS, DEVICE_TRUST_MODES, DEVICE_TRUST_REASON_CODES, DEVICE_TRUST_REASON_STATE, DEVICE_TRUST_SIGNAL_KINDS, DEVICE_TRUST_SOURCES, DEVICE_TRUST_SOURCE_REASONS, DEVICE_TRUST_STATES, DeviceTrustPolicyInvalid,
   DeviceTrustSignalSchema, DevicePostureEvidenceSchema, DevicePostureReportSchema, ENROLLMENT_METHOD_VALUES, IdentityContextSchema, MC_DEVICE_TRUST_ENV, OS_FAMILIES, POSTURE_EVIDENCE_KINDS, POSTURE_KIND_SOURCES, POSTURE_SOURCES, POSTURE_SOURCE_RANK,
   POSTURE_VALUE_MAX_LENGTH, REAUTHORIZATION_REQUIRED, SIGNAL_REASON, SessionGrantDenialReasonSchema, assembleDeviceEvidence, classForAuthStrength, clientSafeGrantReason, compareVersions, deriveEnrollmentEvidence, deviceTrustConfigProblems,
   deviceTrustMode, evaluateDeviceTrust, evaluateGrantTrust, isDeviceTrustDenialReason, isDeviceTrustState, isLegalTrustTransition, isSafeTrustId, isValidPostureKindSource, isValidTrustSourceReason, parseDeviceTrustPolicy, postureBelowMinimum,
@@ -64,10 +64,10 @@ describe("B: lukkede lister og (kilde, årsak)-parene", () => {
 
   it("(kilde, årsak): nøyaktig disse 16 parene er gyldige av 6 x 16 = 96 kombinasjoner", () => {
     const valid = new Set([
-      "default:initial_enrollment", "migration:backfill_active", "migration:backfill_revoked", "owner:owner_downgraded", "owner:owner_restored", "owner:owner_revoked",
+      "default:initial_enrollment", "migration:backfill_active", "migration:backfill_revoked", "owner:owner_downgraded", "owner:owner_restored",
       "posture_policy:app_version_below_minimum", "posture_policy:os_version_below_minimum", "posture_policy:posture_restored",
       "signal:recovery_started", "signal:login_anomaly", "signal:stepup_anomaly", "signal:org_tamper_suspected",
-      "revocation:key_revoked", "revocation:legacy_null_key", "revocation:revoke_all"
+      "revocation:key_revoked", "revocation:legacy_null_key", "revocation:owner_revoked", "revocation:revoke_all"
     ]);
     let seen = 0;
     for (const source of DEVICE_TRUST_SOURCES) {
@@ -84,6 +84,20 @@ describe("B: lukkede lister og (kilde, årsak)-parene", () => {
       expect(isValidTrustSourceReason(bad, "key_revoked")).toBe(false);
       expect(isValidTrustSourceReason("revocation", bad)).toBe(false);
     }
+  });
+
+  it("hver årsak forklarer nøyaktig én tilstand (håndskrevet fasit), og `revoked` nås kun via kilden `revocation` (eller bakfyllingen)", () => {
+    const want: Record<string, string> = {
+      initial_enrollment: "trusted", backfill_active: "trusted", owner_restored: "trusted", posture_restored: "trusted",
+      owner_downgraded: "limited", app_version_below_minimum: "limited", os_version_below_minimum: "limited", recovery_started: "limited", login_anomaly: "limited", stepup_anomaly: "limited", org_tamper_suspected: "limited",
+      backfill_revoked: "revoked", key_revoked: "revoked", legacy_null_key: "revoked", owner_revoked: "revoked", revoke_all: "revoked"
+    };
+    expect(DEVICE_TRUST_REASON_STATE).toEqual(want);
+    for (const source of DEVICE_TRUST_SOURCES) {
+      if (source === "revocation" || source === "migration") continue;
+      for (const reason of DEVICE_TRUST_SOURCE_REASONS[source]) expect(DEVICE_TRUST_REASON_STATE[reason], `${source}:${reason}`).not.toBe("revoked");
+    }
+    for (const reason of DEVICE_TRUST_SOURCE_REASONS.revocation) expect(DEVICE_TRUST_REASON_STATE[reason], reason).toBe("revoked");
   });
 
   it("signalene har nøyaktig sin egen årsakskode, og aktørene har nøyaktig sin egen kilde", () => {

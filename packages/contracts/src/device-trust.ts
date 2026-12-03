@@ -83,14 +83,37 @@ export const DEVICE_TRUST_REASON_CODES = [
 export const DeviceTrustReasonCodeSchema = z.enum(DEVICE_TRUST_REASON_CODES);
 export type DeviceTrustReasonCode = z.infer<typeof DeviceTrustReasonCodeSchema>;
 
-/** Gyldige (kilde, årsak)-par. Speiles av CHECK-en `devices_trust_source_reason_ck` i migrasjon 163 (en databasetest går gjennom ALLE kombinasjoner). */
+/**
+ * Gyldige (kilde, årsak)-par. Speiles av CHECK-en `devices_trust_triple_ck` i migrasjon 163 (en databasetest går gjennom ALLE kombinasjoner). `revoked` nås KUN ved at nøkkelen tilbakekalles (`revoked_at`): kilden er da alltid `revocation`
+ * (også når det var eieren som ba om det: `owner_revoked`); kilden `owner` gjelder kun nedgradering og gjenoppretting.
+ */
 export const DEVICE_TRUST_SOURCE_REASONS: Readonly<Record<DeviceTrustSource, readonly DeviceTrustReasonCode[]>> = Object.freeze({
   default: Object.freeze(["initial_enrollment"] as const),
   migration: Object.freeze(["backfill_active", "backfill_revoked"] as const),
-  owner: Object.freeze(["owner_downgraded", "owner_restored", "owner_revoked"] as const),
+  owner: Object.freeze(["owner_downgraded", "owner_restored"] as const),
   posture_policy: Object.freeze(["app_version_below_minimum", "os_version_below_minimum", "posture_restored"] as const),
   signal: Object.freeze(["recovery_started", "login_anomaly", "stepup_anomaly", "org_tamper_suspected"] as const),
-  revocation: Object.freeze(["key_revoked", "legacy_null_key", "revoke_all"] as const)
+  revocation: Object.freeze(["key_revoked", "legacy_null_key", "owner_revoked", "revoke_all"] as const)
+});
+
+/** Hvilken TILSTAND hver årsak forklarer (en årsak beskriver alltid den nåværende tilstanden). Speilet av samme CHECK. */
+export const DEVICE_TRUST_REASON_STATE: Readonly<Record<DeviceTrustReasonCode, DeviceTrustState>> = Object.freeze({
+  initial_enrollment: "trusted",
+  backfill_active: "trusted",
+  owner_restored: "trusted",
+  posture_restored: "trusted",
+  owner_downgraded: "limited",
+  app_version_below_minimum: "limited",
+  os_version_below_minimum: "limited",
+  recovery_started: "limited",
+  login_anomaly: "limited",
+  stepup_anomaly: "limited",
+  org_tamper_suspected: "limited",
+  backfill_revoked: "revoked",
+  key_revoked: "revoked",
+  legacy_null_key: "revoked",
+  owner_revoked: "revoked",
+  revoke_all: "revoked"
 });
 
 export function isValidTrustSourceReason(source: unknown, reason: unknown): boolean {

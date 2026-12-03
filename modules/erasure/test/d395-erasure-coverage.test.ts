@@ -92,12 +92,17 @@ const BASELINE_REASON: Record<string, string> = {
   // `person_id` her er en eierbeslutning sammen med `audit_events` (JARVIS-030/074) - ikke tatt i WP-K, og tabellen er tom så lenge `JARVIS_POLICY_AUDIT_SINK` er AV.
   policy_decisions: "APPEND_ONLY_EVIDENCE",
   revoked_device_keys: "APPEND_ONLY_EVIDENCE",
+  // WP-MC4a (HF3 MC-4 del a, migrasjon 163): historikken over endringer av `devices.trust_state` er append-only (trigger, også for admin) og inneholder kun faste koder, tilstander og en aktørreferanse (`person:<id>`/`system:<kilde>`), aldri innhold.
+  // PRESIS: tabellen er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`; aktørreferansen står i klartekst) - dette er en oppføring i GJELDSREGISTERET, ikke en løsning.
+  device_trust_events: "APPEND_ONLY_EVIDENCE",
   tool_executions: "APPEND_ONLY_EVIDENCE",
   // IDENTITY_SCAFFOLD: identitets-/strukturrader som følger tenant-/person-slettingen på høyere nivå (tenants/people), ikke en datainnholds-sletting per scope
   device_enrollment_tickets: "IDENTITY_SCAFFOLD",
   // WP-MC2 (migrasjon 160): tom, DORMANT organisasjonsstruktur (forretningsenheter; ingen kode skriver til den ennå) - følger tenant-slettingen som øvrige strukturrader.
   business_units: "IDENTITY_SCAFFOLD",
   devices: "IDENTITY_SCAFFOLD",
+  // WP-MC4a (migrasjon 163): hva serveren vet om en enhet (korte, validerte versjons-/måteverdier, aldri fritekst). Raden har sammensatt FK til `devices` med `ON DELETE CASCADE` og følger dermed enheten/tenanten som øvrige strukturrader.
+  device_posture_evidence: "IDENTITY_SCAFFOLD",
   // WP-MC1a (migrasjon 170, HF3 MC-1a): koblingen (issuer, subject) -> person er identitetsstruktur (en pseudonym ekstern identifikator, ikke innhold). ON DELETE CASCADE mot `person_tenants` og `tenants` fjerner den når
   // medlemskapet/tenanten fjernes; en REVOKERT kobling er en tombstone (appen har ikke DELETE) som hindrer at en subject koples om til en annen person. Sletting per person er en eierbeslutning sammen med `people`/`person_tenants` (Q-forslag i runbooken).
   identity_provider_links: "IDENTITY_SCAFFOLD",
