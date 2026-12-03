@@ -29,7 +29,6 @@ const OWNER_REF = `person:${P1}`;
 let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
 let app: pg.Pool;
-let appPort = 0;
 let applied: string[] = [];
 interface Snapshot { device_id: string; kind: string; public_key_pem: string | null; device_kind: string; device_kind_source: string; revoked_at: Date | null; revoked_reason: string | null }
 let before: Snapshot[] = [];
@@ -82,7 +81,6 @@ beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-mc4a-mig-"));
   const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port, persistent: false }));
   stop = leased.stop;
-  appPort = leased.port;
   await leased.postgres.createDatabase("jarvis_test");
   admin = new pg.Pool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "postgres", password: "pw" });
   admin.on("error", () => undefined);
@@ -628,7 +626,7 @@ describe("F: kildevakter for migrasjonsfilen (expand-only, låst search_path, WI
 
   it("filen finnes, er ASCII/WIN1252-trygg og har ingen destruktive setninger (DROP, RENAME, TRUNCATE, DELETE, SECURITY DEFINER, ALTER ... TYPE)", () => {
     expect(migrationSql.length).toBeGreaterThan(2000);
-    expect(/[^\x00-\xff]/.test(migrationSql), "tegn utenfor Latin-1").toBe(false);
+    expect([...migrationSql].filter((ch) => (ch.codePointAt(0) ?? 0) > 0xff), "tegn utenfor Latin-1").toEqual([]);
     for (const forbidden of [/\bDROP\s+(TABLE|COLUMN|CONSTRAINT|TRIGGER|FUNCTION|INDEX|POLICY)\b/i, /\bRENAME\b/i, /\bTRUNCATE\b(?!\s+ON)/i, /\bDELETE\s+FROM\b/i, /\bSECURITY\s+DEFINER\b/i, /\bALTER\s+COLUMN\b/i, /\bDISABLE\s+(ROW\s+LEVEL|TRIGGER)\b/i, /\bNO\s+FORCE\b/i]) {
       expect(code(), String(forbidden)).not.toMatch(forbidden);
     }

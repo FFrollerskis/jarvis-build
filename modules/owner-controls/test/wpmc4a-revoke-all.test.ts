@@ -12,7 +12,7 @@ import {
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, OwnerControlUnauthorizedError, OwnerControls, verifyApproval } from "@jarvis/policy";
 import { OwnerControlsService } from "../src/service.ts";
-import { PersonNotFoundError, REVOKE_ALL_CONFIRM, RevokeAllInvalidRequest, type RevokeAllDevicesRequest } from "../src/revoke-all.ts";
+import { PersonNotFoundError, RevokeAllInvalidRequest, type RevokeAllDevicesRequest } from "../src/revoke-all.ts";
 
 /**
  * WP-MC4a K6: «logg ut alle enheter» mot EKTE Postgres som runtime-rolle (RLS, databasevakt fra migrasjon 163).
