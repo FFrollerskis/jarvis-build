@@ -88,7 +88,7 @@ describe("JARVIS_MC_SWITCH_STEPUP når tjenesten", () => {
     const w = await world();
     const rt = await startOrgSessions({ pool: app, env: { ...ON, JARVIS_MC_SWITCH_STEPUP: "always" }, log: () => undefined });
     const service = rt.api({ devices: new DeviceService(app), sessions: new SessionService(app), identity: identity(), grants: new SessionGrantService(app, rt.grants) }).orgSessions?.service;
-    // en signert kilde på en kanal som ikke er en eier-kanal oppfyller ikke step-up (regelen er Tool Gateway sin, ikke en forenkling)
+    // kanalen «system» hører ikke til eierflatene, så step-up er ikke oppfylt selv med et signert bevis (den virkelige regelen i verktøyporten brukes, ikke en forenkling)
     const nonOwner = { ...(identityOf(w, "signed") as Record<string, unknown>), channel: "system" } as never;
     const grant = { ...(grantOf(w, "signed") as Record<string, unknown>), channel: "system" } as never;
     expect(await service?.switchOrg({ identity: nonOwner, grant, target_tenant_id: w.target })).toEqual({ ok: false, code: "step_up_required" });
