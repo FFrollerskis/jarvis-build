@@ -12,7 +12,7 @@
 -- INGEN HEMMELIGHETSVERDI-KOLONNE (K1): skjemaet har ingen bytea/json/jsonb og ingen ubegrenset fri tekst. HVER tekstkolonne har en CHECK: lukket mengde (miljoe, kategori, tjenester ...) eller smalt monster med
 -- lengdegrense og tak paa ord-/segment-/radlengde (ingen identifikator kan baere en sammenhengende rad paa 25+ tegn; navn er maks 64 tegn; etikettene har ordtak 24), og tjenestelaget
 -- (`modules/core/src/platform-secrets`) skanner i tillegg med den felles hemmelighetsskanneren og en formsjekk. Dette er BEGRENSET KAPASITET og forsvar i lag, ikke et bevis for at ingen verdi kan lagres: et kort,
--- tilfeldig ord eller en passfrase av korte ord kan teoretisk passere de frie etikettene og navnekolonnene (etikettene opptil ca. 150 tegn, navn opptil 64). Derfor er `secret_ref` (vault_path + vault_key) en PEKER,
+-- tilfeldig ord eller en passfrase av korte ord kan teoretisk passere de frie etikettene og navnekolonnene (MAALT gjenstaaende kapasitet per felt, fiks-runde 2: vault_path ca. 190 tegn, purpose 154, display_name og aktoer-id 77, vault_key/legacy_ref 61, task/session 96, audit source/service 40; en kanonisk UUID er unntatt radtaket, 3 x 128 bit per revisjonsrad). Derfor er `secret_ref` (vault_path + vault_key) en PEKER,
 -- og ingen kodevei skriver, leser eller logger en verdi.
 --
 -- Rotasjon (D-MC-36, plan ss 5.4): intervallene A 365 / B 180 / C 90 / D 30 dager ligger i en konfigurerbar tabell (`platform_rotation_policy`). TAKET per klasse er strukturelt (CHECK): policyen kan strammes,

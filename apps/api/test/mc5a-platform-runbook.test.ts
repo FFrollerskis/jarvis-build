@@ -128,3 +128,41 @@ describe("seed-tabellen (§9) og kapabilitetsmatrisen (§8) er låst mot koden",
     expect(lines[0]).toContain("Innlogging");
   });
 });
+
+describe("fiks-runde 2: kapasitetstall (A-N6), skannerpåstand (B-N5) og presiserte begrensninger", () => {
+  /** Kapasitet per felt = total minus floor(total/(rad+1)) (radtaket 25 i id-lignende felt = rad 24; vault_key/legacy_ref har rad 16). Totalene speiler migrasjon 172/173 (egne skjematester låser dem). */
+  const cap = (total: number, run: number): number => total - Math.floor(total / (run + 1));
+  const SECTION_2 = section("\n## 2. ", "\n## 3. ");
+
+  it("§2 oppgir de MÅLTE kapasitetene: formelverdiene per felt, vault_path ca. 190, spennet 40-190 og UUID-unntaket 3 × 128 bit", () => {
+    expect([cap(160, 24), cap(80, 24), cap(64, 16), cap(100, 24), cap(41, 24)]).toEqual([154, 77, 61, 96, 40]);
+    for (const needle of [
+      "`vault_path` ca. 190", `\`purpose\` ${cap(160, 24)}`, `\`display_name\`, aktør-id og \`created_by\`/\`updated_by\` ${cap(80, 24)}`, `\`vault_key\` og \`legacy_ref\` ${cap(64, 16)}`,
+      `task og session ${cap(100, 24)}`, `\`source\` og \`service\` ${cap(41, 24)}`, "40-190 tegn per felt, ikke null", "3 × 128 bit per revisjonsrad"
+    ]) expect(SECTION_2, needle).toContain(needle);
+    expect(DOC.split("\n## 12. ")[1] ?? "").toContain("40-190 tegn per felt");
+  });
+
+  it("scanForSecrets er UENDRET (B-N5): dokumentet påstår ikke lenger at den er utvidet; regelen står i looksLikeSecretValue", () => {
+    expect(SECTION_2).toContain("UENDRET: pakken rører ikke `secret-scan.ts`");
+    expect(SECTION_2).toContain("`looksLikeSecretValue` i `validate.ts`");
+    expect(DOC).not.toMatch(/scanForSecrets`, utvidet/);
+  });
+
+  it("§12.9 sier NØYAKTIG hva som er låst og ikke (break_glass, special-unntaket, ventende hendelse), §12.11-12 har fremtidsdaterte rader og de kjente begrensningene, og §7 har funntypen", () => {
+    const s12 = DOC.split("\n## 12. ")[1] ?? "";
+    const item9 = s12.slice(s12.indexOf("9. **Levende oppføringer"), s12.indexOf("10. **Reviewer"));
+    for (const needle of ["LÅST", "IKKE låst (bevisst)", "`break_glass_policy`", "OPPGRADERING til `special`", "`rotation_event_pending`", "`live_entry_location_fixed`", "`live_entry_weakening`", "`entry_retired`, også i tørrkjøringen"]) expect(item9, needle).toContain(needle);
+    expect(s12).toContain("11. **Fremtidsdaterte revisjonsrader");
+    expect(s12).toContain("12. **Kjente begrensninger i databasevakten og rolle-bootstrapen");
+    for (const needle of ["`ROTATION_CLOCK_SKEW_MS`", "grensen er inklusiv", "`future_dated_event`", "ikke databasebundet"]) expect(s12.split("11. **")[1] ?? "", needle).toContain(needle);
+    const kinds = section("**Stale-funn:**", "\n\n");
+    for (const kind of ["rotation_overdue", "unused", "legacy_copy_remaining", "migration_pending", "future_dated_event"]) expect(kinds, kind).toContain(`\`${kind}\``);
+    for (const needle of ["version", "updated_by", "32-bit xid", "now()", "direkte ekstra medlemskap"]) expect(s12.split("12. **Kjente")[1] ?? "", needle).toContain(needle);
+  });
+
+  it("§2 sier at ensurePlatformRole er atomisk og fjerner ADMIN OPTION, og at ensureRuntimeRole bruker medlemskapsgrafen (superuser repareres)", () => {
+    for (const needle of ["ATOMISK", "ADMIN OPTION", "jarvis_platform:admin_option", "group_admin_option", "medlemskapsgrafen", "superuser/BYPASSRLS repareres fortsatt"]) expect(SECTION_2, needle).toContain(needle);
+    expect(SECTION_2).toContain("OG statusovergangen");
+  });
+});

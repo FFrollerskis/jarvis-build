@@ -1,7 +1,7 @@
 /**
  * WP-MC5a (HF3 MC-5 del a, D-MC-33/D-MC-36): typer og LUKKEDE vokabularer for Platform Secret Registry. KUN metadata: ingen type her kan baere en hemmelighetsverdi.
  * Vokabularene speiles av CHECK-constraints i migrasjon 172/173 (en test sammenligner dem mot katalogen, saa kode og skjema ikke driver fra hverandre).
- * Platform Plane er IKKE en tenant (HF3 ss 1.3): ingen tenant_id, ingen RLS; isolasjonen er en egen DB-rolle (`jarvis_platform`).
+ * Plattformplanet har ingen tenant (HF3 ss 1.3): ingen tenant_id og ingen RLS; isolasjonen er en egen DB-rolle (`jarvis_platform`).
  */
 export const PLATFORM_ENVIRONMENTS = ["dev", "staging", "prod", "recovery"] as const;
 export type PlatformEnvironment = (typeof PLATFORM_ENVIRONMENTS)[number];
