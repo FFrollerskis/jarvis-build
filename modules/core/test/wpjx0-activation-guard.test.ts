@@ -165,6 +165,10 @@ describe("selvtest av aktiveringsvakten: PÅ-standard i hver av de tre kildene f
     for (const ok of [`      ${FLAG}: "\${${FLAG}:-}"`, `      ${FLAG}: "\${${FLAG}:-off}"`, `      ${FLAG}: "\${${FLAG}:-false}"`, `      ${FLAG}: "\${${FLAG}:-0}"`, `      ${FLAG}: "\${${FLAG}}"`, `      ${FLAG}: "off"`, `      # ${FLAG}: "true"`, `      ${FLAG}: "\${${FLAG}:-disabled}"`, `      ${FLAG}: "no"`]) {
       expect(guard("compose", ok), ok).toEqual([]);
     }
+    // kommentarlinjer i kolonne 0 hoppes over (prosa), selv når de nevner en interpolasjon med PÅ-standard
+    for (const prose of [`# ${FLAG}: "\${${FLAG}:-on}"`, `#${FLAG}: "\${${FLAG}:-true}"`, `# slå på med \${${FLAG}:-1} etter eierens D-beslutning`]) {
+      expect(guard("compose", prose), prose).toEqual([]);
+    }
   });
   it("service-env: objektverdi og standardverdi i kode med PÅ feller; rene navnelister og AV gjør ikke", () => {
     expect(has(guard("service-env", `  api: { ${FLAG}: "true" },`), "«true»")).toBe(true);

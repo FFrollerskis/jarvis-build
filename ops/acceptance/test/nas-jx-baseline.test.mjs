@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { get as httpGet } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setImmediate } from "node:timers";
@@ -21,8 +22,15 @@ const RECOVERY_JS = /^RECOVERY_JS='(.*)'$/m.exec(SRC)?.[1] ?? "";
 const FAKE_GH_TOKEN = `${["gh", "p_"].join("")}${"a".repeat(36)}`;
 const FAKE_BEARER = `Bearer ${"b".repeat(40)}`;
 const FAKE_PWD = `${["s3", "cr3t"].join("")}-${"Z".repeat(12)}`;
-const TODAY = new Date().toISOString().slice(0, 10);
 const daysAgo = (d) => new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10);
+const httpGetText = (url) =>
+  new Promise((resolveText, reject) => {
+    httpGet(url, (res) => {
+      let body = "";
+      res.on("data", (c) => (body += c));
+      res.on("end", () => resolveText(body));
+    }).on("error", reject);
+  });
 const startedAt = (hoursAgo) => `${new Date(Date.now() - hoursAgo * 3_600_000).toISOString().slice(0, 19)}.123456789Z`;
 
 const SERVICES = ["postgres", "db-bootstrap", "langfuse", "infisical-redis", "infisical", "migrate", "api", "worker", "voice-gateway", "browser-gateway"];
@@ -301,7 +309,7 @@ describe("J02 /live og /ready (N>=20, p50/p95, kun GET, fra api-containeren)", (
       const res = run({ overrides: { latencyPort: port } });
       const row = rowOf(res.text, "J02_api_latency");
       expect(row, res.text).toMatch(/INFO\s+\/live n=20 ok=20 p50=\d+ms p95=\d+ms \| \/ready n=20 ok=20 p50=\d+ms p95=\d+ms/);
-      const log = JSON.parse(await (await fetch(`http://127.0.0.1:${port}/__log`)).text());
+      const log = JSON.parse(await httpGetText(`http://127.0.0.1:${port}/__log`));
       expect(log.filter((l) => l.startsWith("GET /live"))).toHaveLength(20);
       expect(log.filter((l) => l.startsWith("GET /ready"))).toHaveLength(20);
       expect(log.filter((l) => !l.startsWith("GET ") && !l.includes("__log"))).toEqual([]);

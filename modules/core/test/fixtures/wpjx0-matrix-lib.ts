@@ -358,7 +358,7 @@ export function privacyViolations(rows: readonly Row[]): string[] {
       let startOfSentence = true;
       for (const raw of tokens) {
         if (/^\s*$/.test(raw)) continue;
-        const word = raw.replace(/^[«»"'(\[]+|[«»"')\],.;:!?]+$/g, "");
+        const word = raw.replace(/^[«»"'([]+|[«»"')\],.;:!?]+$/g, "");
         const sentenceEnd = /[.;:!?]$/.test(raw);
         const isFirst = startOfSentence;
         startOfSentence = sentenceEnd;

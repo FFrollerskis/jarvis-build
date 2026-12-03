@@ -172,6 +172,16 @@ describe("selvtest: NTB-01..05 som negative tester (en fabrikkert skjerv per for
   it("NTB-01: også tenants, finance_gateway og memory_db som tabellnavn er forbudt; globalt mønster feller alle åtte kjernenavn", () => {
     for (const t of ["tenants", "tenant_registry", "finance_gateway", "memory_db", "credential_store", "connection_engine", "voice_registry", "memory_store"]) expect(has(check(shard("jx.fab", { planned: [t] })), t), t).toBe(true);
   });
+  it("det globale kjernenavn-mønsteret og NTB-reglene virker hver for seg (forsvar i dybden: ett kan ikke skjule at det andre er av)", () => {
+    const onlyGlobal: SingleOwner = { ...clone(so), global_table_regex: "(^|_)zzglobal($|_)" };
+    const viaGlobal = jxRuleViolations([shard("jx.fab", { planned: ["x_zzglobal"] })], onlyGlobal, act);
+    expect(has(viaGlobal, "globalt forbudt mønster")).toBe(true);
+    expect(has(viaGlobal, "bryter NTB")).toBe(false);
+    const noGlobal: SingleOwner = { ...clone(so), global_table_regex: "^$" };
+    const viaNtb = jxRuleViolations([shard("jx.fab", { planned: ["authority_engine"] })], noGlobal, act);
+    expect(has(viaNtb, "bryter NTB-01")).toBe(true);
+    expect(has(viaNtb, "globalt forbudt mønster")).toBe(false);
+  });
   it("NTB-02: kind app/service og compose-tjenester er forbudt for en jx.*-skjerv (nytt dashboard-system)", () => {
     expect(has(check(shard("jx.fab", { kind: "app" })), "kind «app» er forbudt")).toBe(true);
     expect(has(check(shard("jx.fab", { kind: "service" })), "kind «service» er forbudt")).toBe(true);
