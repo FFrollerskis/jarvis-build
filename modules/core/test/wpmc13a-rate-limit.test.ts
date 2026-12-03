@@ -292,9 +292,15 @@ describe("begrenset minne, monoton klokke, samtidighet og input", () => {
     const l = limiter({ policy: { recovery: { limit: 1, window_ms: 10_000 } } });
     l.hit("recovery", KEY);
     now -= 9_000; // klokken hopper bakover
-    expect(l.hit("recovery", KEY).allowed).toBe(false);
+    const back = l.hit("recovery", KEY);
+    expect(back.allowed).toBe(false);
+    // ventetiden regnes fra den HØYESTE klokken telleren har sett: aldri lengre enn vinduet, selv når klokken har gått bakover (en ikke-monoton klokke ville gitt 19 s her)
+    expect(back.retry_after_ms).toBe(10_000);
     now -= 1_000_000;
-    expect(l.hit("recovery", KEY).allowed).toBe(false);
+    const farBack = l.hit("recovery", KEY);
+    expect(farBack.allowed).toBe(false);
+    expect(farBack.retry_after_ms).toBe(10_000);
+    expect(l.peek("recovery", KEY).retry_after_ms).toBe(10_000);
     now += 1_000_000 + 9_000 + 10_000; // tilbake og forbi vinduet
     expect(l.hit("recovery", KEY).allowed).toBe(true);
   });

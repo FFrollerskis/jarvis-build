@@ -331,6 +331,15 @@ describe("E: tilstandsmaskinen open -> acknowledged -> resolved håndheves av da
     await expect(db.adminPool.query("UPDATE security_alerts SET notify_attempts = notify_attempts + 1 WHERE alert_id = $1", [a])).rejects.toThrow(/security_alerts_resolved_immutable/);
   });
 
+  it("hoppkanten open -> resolved avvises av TRIGGEREN selv med komplette stempler (ikke bare av CHECK-en som krever acknowledged-stempel)", async () => {
+    const a = await insertAlert(db.adminPool, T_A);
+    await expect(db.adminPool.query(
+      `UPDATE security_alerts SET state = 'resolved', acknowledged_at = now(), acknowledged_by_kind = 'person', acknowledged_by_ref = 'p-1', acknowledged_reason = 'reviewed_benign',
+         resolved_at = now(), resolved_by_kind = 'person', resolved_by_ref = 'p-1', resolved_reason = 'mitigated' WHERE alert_id = $1`, [a]
+    )).rejects.toThrow(/security_alerts_invalid_transition/);
+    expect((await sql("SELECT state FROM security_alerts WHERE alert_id = $1", [a]))[0]).toEqual({ state: "open" });
+  });
+
   it("acknowledged og resolved krever aktør OG årsakskode (hvert av de fire stempelfeltene)", async () => {
     const id = await insertAlert(db.adminPool, T_A);
     for (const missing of ["acknowledged_at", "acknowledged_by_kind", "acknowledged_by_ref", "acknowledged_reason"]) {

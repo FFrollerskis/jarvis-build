@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import type pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { SecurityEventsFlagInvalidError, type SecurityEvent } from "@jarvis/contracts";
-import { NoopSecurityEventRecorder, SECURITY_ALERT_CHANNEL_ENV, createPool } from "@jarvis/core";
+import { NoopSecurityEventRecorder, SECURITY_ALERT_CHANNEL_ENV, SecurityEventRecorder, createPool } from "@jarvis/core";
 import {
   MC_SECURITY_EVENTS_OFF, SECURITY_OUTBOX_SWEEP_MS, SecurityEventsStartupError, assertSecurityEventSchema, mcSecurityEventsOrExit, startMcSecurityEvents, type McSecurityEventsRuntime
 } from "../src/mc-security-events.ts";
@@ -316,6 +316,40 @@ describe("E: flagg PÅ: skjemavakt mot ekte database, recorder + uavhengig kanal
     expect(up.calls.length).toBeGreaterThanOrEqual(1);
     rt.stop();
     expect(clearSpy).toHaveBeenCalled();
+  });
+
+  it("sveipet overlapper aldri seg selv: mens en treg dispatchPending kjører, starter ingen ny; neste kjøring kommer først etter at den forrige er ferdig", async () => {
+    let active = 0;
+    let maxActive = 0;
+    let calls = 0;
+    vi.spyOn(SecurityEventRecorder.prototype, "dispatchPending").mockImplementation(async () => {
+      calls += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 120));
+      active -= 1;
+      return { attempted: 0, delivered: 0, failed: 0, codes: [] };
+    });
+    await started({ pool: db.appPool, platformTenantId: "t-st-owner", env: ON, log: () => undefined, sweepIntervalMs: 10 });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(maxActive).toBe(1);
+    expect(calls).toBeGreaterThanOrEqual(2);
+  });
+
+  it("en feil i sveipet logges kun som kode (aldri feilteksten), og sveipet fortsetter å gå", async () => {
+    const lines: Record<string, unknown>[] = [];
+    let calls = 0;
+    vi.spyOn(SecurityEventRecorder.prototype, "dispatchPending").mockImplementation(() => {
+      calls += 1;
+      return Promise.reject(Object.assign(new Error("tilkobling nede hemmelig-vert"), { code: "08006" }));
+    });
+    await started({ pool: db.appPool, platformTenantId: "t-st-owner", env: ON, log: (l) => lines.push(l), sweepIntervalMs: 20 });
+    await new Promise((r) => setTimeout(r, 250));
+    expect(calls).toBeGreaterThanOrEqual(2);
+    const failures = lines.filter((l) => l["msg"] === "security_outbox_sweep_failed");
+    expect(failures.length).toBeGreaterThanOrEqual(2);
+    for (const f of failures) expect(f).toEqual({ msg: "security_outbox_sweep_failed", code: "08006" });
+    expect(JSON.stringify(lines)).not.toContain("hemmelig-vert");
   });
 
   it("standardperioden er 60 sekunder og timeren er unref (holder aldri prosessen i live)", async () => {

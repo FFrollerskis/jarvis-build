@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SECURITY_EVENT_ACTIONS, type MinimumResponseIntent, type SecurityEvent } from "@jarvis/contracts";
 import {
-  NoopSecurityEventRecorder, SecurityAlertTransitionError, SecurityEventRecorder, SecurityEventRejectedError, SecurityEventStoreError, SecurityEventsDisabledError, createSecurityEventRecorder,
-  type AlertDeliveryResult, type AlertSink, type SecurityAlertNotification, type SecurityRecordResult
+  NoopSecurityEventRecorder, SecurityAlertTransitionError, SecurityEventRecorder, SecurityEventRejectedError, SecurityEventStoreError, SecurityEventsDisabledError, createSecurityEventRecorder, upsertSecurityAlert,
+  withTenantTransaction, type AlertDeliveryResult, type AlertSink, type SecurityAlertCandidate, type SecurityAlertNotification, type SecurityRecordResult
 } from "@jarvis/core";
 import { seedDx1Tenants, startDx1Db, type Dx1Db } from "./support/dx1-db.ts";
 
@@ -718,6 +718,26 @@ describe("H: fasaden når flagget er AV (K8) - ingen database, ingen skriving", 
     const on = createSecurityEventRecorder({ enabled: true, pool: db.appPool, log: () => undefined });
     expect(on).toBeInstanceOf(SecurityEventRecorder);
     expect(on.enabled).toBe(true);
+  });
+});
+
+describe("J: varsel-upsert er monoton i KODEN (forsvar i dybden foran databasetriggeren)", () => {
+  it("en kandidat med lavere alvor, lavere antall, tidligere vindusslutt og færre intensjoner endrer ikke det lagrede varselet (og feiler ikke); en høyere løfter og slår sammen", async () => {
+    const t = await freshTenant();
+    const key = `class_d_repeated_deny:org:${t}:77`;
+    const cand = (over: Partial<SecurityAlertCandidate>): SecurityAlertCandidate => ({
+      rule_id: "class_d_repeated_deny", scope: { kind: "org", tenant_id: t }, dedupe_key: key, severity: "critical", first_event_id: uuid(), count: 5,
+      window: { start: "2026-12-03T06:00:00.000Z", end: "2026-12-03T06:05:00.000Z" }, minimum_response: ["rate_limit", "notify_owner"], event_ids: [], ...over
+    });
+    const run = (c: SecurityAlertCandidate) => withTenantTransaction(db.appPool, t, (client) => upsertSecurityAlert(client, t, c, uuid));
+    expect(await run(cand({}))).toMatchObject({ created: true });
+    const lower = await run(cand({ severity: "high", count: 3, window: { start: "2026-12-03T06:00:00.000Z", end: "2026-12-03T06:01:00.000Z" }, minimum_response: ["rate_limit"] }));
+    expect(lower).toMatchObject({ created: false, severity_raised: false, intents_added: false });
+    expect(lower.alert).toMatchObject({ severity: "critical", event_count: 5, window_end: "2026-12-03T06:05:00.000Z", minimum_response: ["rate_limit", "notify_owner"] });
+    const higher = await run(cand({ count: 7, window: { start: "2026-12-03T06:00:00.000Z", end: "2026-12-03T06:09:00.000Z" }, minimum_response: ["notify_security_channel"] }));
+    expect(higher).toMatchObject({ created: false, severity_raised: false, intents_added: true });
+    expect(higher.alert).toMatchObject({ severity: "critical", event_count: 7, window_end: "2026-12-03T06:09:00.000Z", minimum_response: ["rate_limit", "notify_owner", "notify_security_channel"] });
+    expect(await count("security_alerts", t, "dedupe_key = '" + key + "'")).toBe(1);
   });
 });
 

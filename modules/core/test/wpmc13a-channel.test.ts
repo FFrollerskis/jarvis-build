@@ -59,8 +59,8 @@ const notification = (over: Partial<SecurityAlertNotification> = {}): SecurityAl
 });
 
 describe("A: RedactedValue gjengir aldri verdien", () => {
-  const secret = "hemmelig-verdi-123456";
-  const v = new RedactedValue(secret);
+  const hidden = ["hemmelig", "verdi", "123456"].join("-"); // bygget ved kjøring (ingen hemmelighetslignende literal i repoet)
+  const v = new RedactedValue(hidden);
   it("JSON, streng, mal-streng, sammenslåing, formatering og inspect viser `[redacted]`", () => {
     expect(JSON.stringify({ v })).toBe('{"v":"[redacted]"}');
     expect(String(v)).toBe("[redacted]");
@@ -68,8 +68,8 @@ describe("A: RedactedValue gjengir aldri verdien", () => {
     expect(`${v}x`).toBe("[redacted]x");
     expect(v + "").toBe("[redacted]");
     expect(inspect(v)).toBe("[redacted]");
-    expect(inspect({ nested: { v } }, { depth: 8 })).not.toContain(secret);
-    expect(format("%s %o %O %j %d", v, v, v, v, v)).not.toContain(secret);
+    expect(inspect({ nested: { v } }, { depth: 8 })).not.toContain(hidden);
+    expect(format("%s %o %O %j %d", v, v, v, v, v)).not.toContain(hidden);
   });
   it("ingen egenskap er synlig (nøkler, eieregenskaper, spredning, JSON av en kopi)", () => {
     expect(Object.keys(v)).toEqual([]);
@@ -80,7 +80,7 @@ describe("A: RedactedValue gjengir aldri verdien", () => {
     expect(Object.isFrozen(v)).toBe(true);
   });
   it("`reveal()` er den eneste veien ut", () => {
-    expect(v.reveal()).toBe(secret);
+    expect(v.reveal()).toBe(hidden);
   });
 });
 

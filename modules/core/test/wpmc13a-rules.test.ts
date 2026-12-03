@@ -288,6 +288,18 @@ describe("vindu og dedupe: samme situasjon gir samme nøkkel, nytt vindu gir ny 
     expect(next.dedupe_key).toMatch(/^class_d_repeated_deny:org:t-a:\d+$/);
   });
 
+  it("en hendelse FREMOVER i tid (skjev klokke) regnes som nå: bøtten er bøtten til `now`, ikke hendelsens egen, så en skjev klokke over en vindusgrense gir ikke et nytt varsel", () => {
+    const W = DEFAULT_SECURITY_RULE_CONFIG.rules.class_d_repeated_deny.window_ms;
+    const now = NOW - 1_000; // 1 s før en vindusgrense (NOW er et helt vindu)
+    expect(NOW % W).toBe(0);
+    const events = [ev("class_d.deny", 5_000), ev("class_d.deny", 4_000), ev("class_d.deny", -1_000)]; // den siste er 2 s frem i tid, i NESTE bøtte
+    const [alert] = alertsOf(events, "class_d_repeated_deny", now);
+    expect(alert).toBeDefined();
+    expect(alert!.count).toBe(3);
+    expect(alert!.dedupe_key).toBe(`class_d_repeated_deny:org:t-a:${Math.floor(now / W)}`);
+    expect(Math.floor(now / W)).not.toBe(Math.floor((NOW + 1_000) / W)); // kontroll: hendelsens egen bøtte er en annen
+  });
+
   it("nøkkelformen: terskelregel = regel:gruppe:bucket; enkelthendelse = regel:hendelse; ukjent = regel:kode:scope:time", () => {
     const [w] = alertsOf(Array.from({ length: 3 }, (_, i) => ev("class_d.deny", 1_000 + i)), "class_d_repeated_deny");
     const bucket = Math.floor(NOW / DEFAULT_SECURITY_RULE_CONFIG.rules.class_d_repeated_deny.window_ms);
