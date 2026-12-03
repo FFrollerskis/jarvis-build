@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { clientSafeGrantReason, parseDeviceTrustPolicy, DEFAULT_DEVICE_TRUST_POLICY, type AuthStrength, type DeviceTrustPolicy } from "@jarvis/contracts";
-import { ChannelSessionAuthority, DeviceTrustService, VoiceSessionAuthority, authorizeProvenDevice, type DeviceAuthorityDeps } from "@jarvis/core";
+import {
+  ChannelSessionAuthority, DeviceTrustService, TrustAuditDedupe, VoiceSessionAuthority, authorizeProvenDevice, checkTrustOnIssue, gateVerdict, trustAuditPayload, trustCheck, withTenantTransaction, type DeviceAuthorityDeps
+} from "@jarvis/core";
 import { startMc3Db, mc3Fixtures, type Fixtures, type Mc3Db, type Org, type Services } from "./support/wpmc3-fix1-db.ts";
 import { deviceProofFor, mc4aHelpers, newSigningCast, type Mc4aHelpers, type SigningCast } from "./support/wpmc4a-db.ts";
 
@@ -396,5 +398,58 @@ describe("D: samme person i flere tenants, flere personer i en tenant", () => {
     expect(qOut.ok).toBe(true);
     expect((await trustAudits(org.tenant, org.device, "device.trust_denied"))[0]).toMatchObject({ person_id: p.person });
     expect(await trustAudits(org.tenant, qDevice, "device.trust_denied")).toEqual([]);
+  });
+});
+
+describe("E: gaten alene (fail closed, revisjonsnyttelast uten rå verdier, dedupe)", () => {
+  const gate = { mode: "enforce" as const, policy: DEFAULT_DEVICE_TRUST_POLICY };
+
+  it("uleselige fakta (enheten finnes ikke) er `revoked` for ALLE styrker, også en ukjent: ingen styrke slipper gjennom (mutant G01), og checkTrustOnIssue nekter en enhet som ikke finnes", async () => {
+    for (const strength of ["passive", "active", "signed", "bogus", undefined]) {
+      const check = trustCheck(gate, null, strength, Date.now(), "issue");
+      expect(check.allowed, String(strength)).toBe(false);
+      expect(check.reason, String(strength)).toBe("device_trust_revoked");
+      expect(check.payload, String(strength)).toMatchObject({ mode: "enforce", surface: "issue", state: "unknown", decision: "deny", reason: "device_trust_revoked" });
+    }
+    const cast = await fx.newCast();
+    const org = await fx.addOrg(cast);
+    const service = new DeviceTrustService(app, { mode: "enforce" });
+    await expect(
+      withTenantTransaction(app, org.tenant, (client) =>
+        checkTrustOnIssue(client, service, { tenant_id: org.tenant, person_id: cast.person, device_id: "d-finnes-ikke", session_id: "s-x", auth_strength: "passive", surface: "issue" }, Date.now()))
+    ).rejects.toMatchObject({ name: "DeviceTrustIssueDenied", reason: "device_trust_revoked" });
+  });
+
+  it("revisjonsnyttelasten bærer kun kjente koder: en ukjent tilstand, styrke eller årsak blir `unknown`, aldri en rå verdi (mutant G04)", () => {
+    const garbage = "<script>tok_hemmelig_123";
+    const facts = { state: garbage, device_kind_source: garbage, evidence: [garbage] };
+    const verdict = gateVerdict(gate, facts, garbage, Date.now());
+    const payload = trustAuditPayload("observe", "verify", facts, garbage, verdict);
+    expect(payload).toEqual({ mode: "observe", surface: "verify", state: "unknown", requested_strength: "unknown", class: "D", decision: "deny", reason: "device_trust_revoked" });
+    expect(JSON.stringify(payload)).not.toContain("script");
+    expect(JSON.stringify(payload)).not.toContain("hemmelig");
+    // kjente verdier går uendret gjennom
+    const limited = { state: "limited", device_kind_source: "enrollment_ticket", evidence: [] };
+    expect(trustAuditPayload("enforce", "switch", limited, "passive", gateVerdict(gate, limited, "passive", Date.now()))).toEqual({
+      mode: "enforce", surface: "switch", state: "limited", requested_strength: "passive", class: "A", decision: "allow_limited", reason: "device_trust_limited"
+    });
+  });
+
+  it("dedupe av observe-revisjonen: samme nøkkel skrives høyst én gang pr vindu, vinduet er utløpt NØYAKTIG ved fristen, bakover i tid er ikke «innenfor», og størrelsen er begrenset (mutantene G05/G06)", () => {
+    const d = new TrustAuditDedupe(1_000, 3);
+    expect(d.shouldWrite("a", 0)).toBe(true);
+    expect(d.shouldWrite("a", 1)).toBe(false);
+    expect(d.shouldWrite("a", 999)).toBe(false);
+    expect(d.shouldWrite("a", 1_000)).toBe(true);
+    expect(d.shouldWrite("a", 1_999)).toBe(false);
+    // klokken har gått bakover: en oppføring «fra fremtiden» regnes ikke som innenfor vinduet
+    expect(d.shouldWrite("a", 500)).toBe(true);
+    // en annen nøkkel er uavhengig; tak på 3 oppføringer (eldste byttes ut)
+    expect(d.shouldWrite("b", 500)).toBe(true);
+    expect(d.shouldWrite("c", 500)).toBe(true);
+    expect(d.shouldWrite("x", 500)).toBe(true); // a (eldst) byttes ut
+    expect(d.shouldWrite("c", 501)).toBe(false);
+    expect(d.shouldWrite("a", 501)).toBe(true); // a var byttet ut: skrives igjen (og b byttes ut)
+    expect(d.shouldWrite("b", 502)).toBe(true);
   });
 });

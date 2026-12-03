@@ -67,6 +67,12 @@ describe("A: den vaktede tilstandsstien", () => {
     expect(JSON.stringify(audits)).not.toContain("person:");
   });
 
+  it("modusen er fail closed: kun eksakt `observe` gir observe; en ukjent verdi (kun mulig ved en feil i kallerens kode) er `enforce`, aldri en stille svakere modus (mutant S09)", () => {
+    for (const bad of ["bogus", "", "OBSERVE", " observe", "off", undefined, null, 1, {}]) expect(new DeviceTrustService(app, { mode: bad as never }).mode, String(bad)).toBe("enforce");
+    expect(new DeviceTrustService(app, { mode: "observe" }).mode).toBe("observe");
+    expect(new DeviceTrustService(app, { mode: "enforce" }).mode).toBe("enforce");
+  });
+
   it("samme tilstand er idempotent: changed=false, ingen ny historikk- eller revisjonsrad", async () => {
     const cast = await fx.newCast();
     const org = await fx.addOrg(cast);

@@ -376,7 +376,8 @@ describe("C: databasevakten på devices (K2)", () => {
   });
 
   it("med tillatelse: nøyaktig de lovlige KANTENE og kildene går gjennom (trusted<->limited), alt annet avvises; hver endring gir én historikkrad og én revisjon med faste koder", async () => {
-    type Case = { from: "trusted" | "limited"; to: "trusted" | "limited"; source: string; reason: string; by: string | null; ok: boolean };
+    // `err`: den vakten som eier avvisningen (meldingen er kontrakten; en bortfalt vakt ville ellers bare fanges av en CHECK med en annen melding).
+    type Case = { from: "trusted" | "limited"; to: "trusted" | "limited"; source: string; reason: string; by: string | null; ok: boolean; err?: RegExp };
     const cases: Case[] = [
       { from: "trusted", to: "limited", source: "owner", reason: "owner_downgraded", by: OWNER_REF, ok: true },
       { from: "trusted", to: "limited", source: "posture_policy", reason: "app_version_below_minimum", by: null, ok: true },
@@ -387,12 +388,12 @@ describe("C: databasevakten på devices (K2)", () => {
       { from: "trusted", to: "limited", source: "signal", reason: "org_tamper_suspected", by: null, ok: true },
       { from: "limited", to: "trusted", source: "owner", reason: "owner_restored", by: OWNER_REF, ok: true },
       { from: "limited", to: "trusted", source: "posture_policy", reason: "posture_restored", by: null, ok: true },
-      { from: "limited", to: "trusted", source: "signal", reason: "login_anomaly", by: null, ok: false }, // et signal kan aldri gjenopprette
-      { from: "limited", to: "trusted", source: "revocation", reason: "key_revoked", by: null, ok: false },
-      { from: "limited", to: "trusted", source: "default", reason: "initial_enrollment", by: null, ok: false },
-      { from: "limited", to: "trusted", source: "migration", reason: "backfill_active", by: null, ok: false },
-      { from: "trusted", to: "limited", source: "revocation", reason: "key_revoked", by: null, ok: false },
-      { from: "trusted", to: "limited", source: "owner", reason: "owner_downgraded", by: null, ok: false } // eier-endring uten hvem
+      { from: "limited", to: "trusted", source: "signal", reason: "login_anomaly", by: null, ok: false, err: /device_trust_signal_cannot_restore/ }, // et signal kan aldri gjenopprette
+      { from: "limited", to: "trusted", source: "revocation", reason: "key_revoked", by: null, ok: false, err: /device_trust_source_illegal/ },
+      { from: "limited", to: "trusted", source: "default", reason: "initial_enrollment", by: null, ok: false, err: /device_trust_source_illegal/ },
+      { from: "limited", to: "trusted", source: "migration", reason: "backfill_active", by: null, ok: false, err: /device_trust_source_illegal/ },
+      { from: "trusted", to: "limited", source: "revocation", reason: "key_revoked", by: null, ok: false, err: /device_trust_source_illegal/ },
+      { from: "trusted", to: "limited", source: "owner", reason: "owner_downgraded", by: null, ok: false, err: /device_trust_owner_requires_actor/ } // eier-endring uten hvem
     ];
     for (const c of cases) {
       const id = await newDevice(T_A, P2);
@@ -411,7 +412,7 @@ describe("C: databasevakten på devices (K2)", () => {
         expect(ev.at(-1), label).toMatchObject({ from_state: c.from, to_state: c.to, source: c.source, reason_code: c.reason, actor_ref: c.by ?? `system:${c.source}`, correlation: "case_1" });
         expect(((await audits(id)).at(-1)?.["payload"]) as Record<string, unknown>, label).toEqual({ from: c.from, to: c.to, source: c.source, reason_code: c.reason, correlation: "case_1" });
       } else {
-        await expect(run(), label).rejects.toThrow();
+        await expect(run(), label).rejects.toThrow(c.err);
         expect(await row(id), label).toMatchObject({ trust_state: c.from });
         expect(await events(id), label).toHaveLength(baseEvents);
       }
@@ -420,9 +421,10 @@ describe("C: databasevakten på devices (K2)", () => {
 
   it("`revoked` kan aldri nås via den vaktede stien uten å fjerne nøkkelen (revoked_at), og en tilstand til seg selv eller en endring bare av metadata er ingen overgang", async () => {
     const id = await newDevice(T_A, P1);
-    await expectFail(T_A, async (c) => { await authorize(c); await c.query("UPDATE devices SET trust_state = 'revoked', trust_state_source = 'owner', trust_reason_code = 'owner_revoked', trust_changed_by = $2 WHERE device_id = $1", [id, OWNER_REF]); }, /device_trust|devices_trust|violates check/);
-    await expectFail(T_A, async (c) => { await authorize(c); await c.query("UPDATE devices SET trust_state = 'trusted', trust_state_source = 'owner', trust_reason_code = 'owner_restored', trust_changed_by = $2 WHERE device_id = $1", [id, OWNER_REF]); }, /device_trust_transition_illegal|device_trust_meta_only_change/);
-    await expectFail(T_A, async (c) => { await authorize(c); await c.query("UPDATE devices SET trust_state_source = 'posture_policy', trust_reason_code = 'posture_restored' WHERE device_id = $1", [id]); }, /device_trust_meta_only_change|device_trust_transition_illegal/);
+    // Hver avvisning kommer fra NETTOPP den vakten som eier regelen (meldingen er kontrakten): CHECK-ene er et SEPARAT, senere lag (mutantene M04-M06/M07 viste at en løs regex lot en bortfalt vakt passere bak CHECK-en).
+    await expectFail(T_A, async (c) => { await authorize(c); await c.query("UPDATE devices SET trust_state = 'revoked', trust_state_source = 'owner', trust_reason_code = 'owner_revoked', trust_changed_by = $2 WHERE device_id = $1", [id, OWNER_REF]); }, /device_trust_transition_illegal/);
+    await expectFail(T_A, async (c) => { await authorize(c); await c.query("UPDATE devices SET trust_state = 'trusted', trust_state_source = 'owner', trust_reason_code = 'owner_restored', trust_changed_by = $2 WHERE device_id = $1", [id, OWNER_REF]); }, /device_trust_meta_only_change/);
+    await expectFail(T_A, async (c) => { await authorize(c); await c.query("UPDATE devices SET trust_state_source = 'posture_policy', trust_reason_code = 'posture_restored' WHERE device_id = $1", [id]); }, /device_trust_meta_only_change/);
     expect(await row(id)).toMatchObject({ trust_state: "trusted", trust_state_source: "default" });
   });
 

@@ -187,6 +187,28 @@ describe("A: omfang person (én tenant)", () => {
     expect(await grantRevoked(`g-${w.d.d2}`)).toBe(true);
   });
 
+  it("invariant: INGEN levende grant står igjen på en tilbakekalt enhet, selv et grant med en annen person-id (kun per-enhet-primitiven tar det), og en allerede forbrukt bekreftelse røres aldri (mutantene RA02/RA05)", async () => {
+    const w = await world();
+    const n = numberOf(w);
+    // Et grant for OWNER sin enhet d1 som bærer en ANNEN person (OTHER): sveipet over personens grants finner det ikke, kun `revokeForDeviceOn` per enhet.
+    await admin.query("INSERT INTO session_grants (grant_id, tenant_id, person_id, device_id, session_id, memory_space, channel, auth_strength, device_key_fingerprint, expires_at) VALUES ($1, $2, $3, $4, $5, 'business', 'web', 'passive', 'fp', now() + interval '1 hour')", [`g-${n}-xperson`, w.t1, OTHER, w.d.d1, `s-${w.t1}-${OTHER}`]);
+    // En inkonsistent, defensiv rad: godkjent men allerede forbrukt (consumed_at satt). Den er historikk og skal aldri skrives om.
+    await admin.query(
+      `INSERT INTO action_confirmations (confirmation_id, tenant_id, person_id, device_id, tool_id, action, call_fingerprint, binding_hash, nonce, summary, status, expires_at, decided_via_device_id, consumed_at)
+       VALUES ($1, $2, $3, $4, 'tool', 'act', 'fp', 'bh', $5, '{}'::jsonb, 'approved', now() + interval '1 hour', $6, now())`,
+      [`c-defensive-${n}`, w.t1, OWNER, w.d.d1, `nonce-c-defensive-${n}`, w.d.d1]
+    );
+    const result = await service.revokeAllDevices(request(w));
+    expect(result.totals).toMatchObject({ devices_revoked: 2, grants_revoked: 5, confirmations_expired: 3 });
+    expect(await grantRevoked(`g-${n}-xperson`)).toBe(true);
+    expect(await confStatus("c-defensive", n)).toBe("approved");
+    const live = await admin.query(
+      "SELECT g.grant_id FROM session_grants g JOIN devices d ON d.tenant_id = g.tenant_id AND d.device_id = g.device_id WHERE g.tenant_id = $1 AND d.revoked_at IS NOT NULL AND g.revoked_at IS NULL",
+      [w.t1]
+    );
+    expect(live.rows).toEqual([]);
+  });
+
   it("revisjon: ÉN owner_controls.devices_revoked_all-rad med tellinger og korrelasjon, device.trust_changed per enhet med årsak revoke_all, hvem og korrelasjon, og ingen nøkkel/token/PII", async () => {
     const w = await world();
     const result = await service.revokeAllDevices(request(w, { correlation: "corr-oc4a-1" }));

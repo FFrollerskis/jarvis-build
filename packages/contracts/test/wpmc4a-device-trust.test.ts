@@ -180,7 +180,9 @@ describe("C: evidensverdier og -kilder (ingen fritekst, ingen PII)", () => {
   });
 
   it("compareVersions: tallvis, manglende deler er 0, ugyldig er null", () => {
-    const table: Array<[string, string, number | null]> = [["1", "1", 0], ["1.0", "1", 0], ["1.0.0.0", "1", 0], ["1.2", "1.10", -1], ["1.10", "1.2", 1], ["2", "1.99.99.99", 1], ["17.2.1", "17.2", 1], ["0.9", "1", -1], ["9", "10", -1], ["007", "7", 0]];
+    const table: Array<[string, string, number | null]> = [["1", "1", 0], ["1.0", "1", 0], ["1.0.0.0", "1", 0], ["1.2", "1.10", -1], ["1.10", "1.2", 1], ["2", "1.99.99.99", 1], ["17.2.1", "17.2", 1], ["0.9", "1", -1], ["9", "10", -1], ["007", "7", 0],
+      // den KORTE versjonen først (mutant P27: manglende deler i `a` ble regnet som 1, ikke 0)
+      ["1", "1.0", 0], ["1", "1.0.0.0", 0], ["17.2", "17.2.0", 0], ["1.2", "1.2.1", -1], ["17.2", "17.2.1", -1], ["1", "1.0.0.1", -1], ["2", "2.0.0.0", 0]];
     for (const [a, b, want] of table) expect(compareVersions(a, b), `${a} vs ${b}`).toBe(want);
     for (const [a, b] of [["", "1"], ["1", ""], ["a", "1"], ["1.2.3.4.5", "1"], [undefined, "1"], ["1", null], [1, 1]]) expect(compareVersions(a, b)).toBeNull();
   });

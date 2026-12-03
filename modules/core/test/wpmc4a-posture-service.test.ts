@@ -118,7 +118,8 @@ describe("A: klient-rapport", () => {
     expect((await posture.recordClientReport(subject(cast, org, other), { app_version: "2.0.0" })).ok).toBe(true);
     clock += 59_999;
     expect(await posture.recordClientReport(subject(cast, org), { app_version: "2.0.2" })).toEqual({ ok: false, code: "rate_limited" });
-    clock += 2;
+    // Nøyaktig PÅ vindusgrensen (60 000 ms etter de tre første treffene) er vinduet utløpt (mutant PO02: `<=` holdt dem igjen).
+    clock += 1;
     expect((await posture.recordClientReport(subject(cast, org), { app_version: "2.0.2" })).ok).toBe(true);
     expect((await h.posture(org.tenant, org.device))[0]?.value).toBe("2.0.2");
   });
@@ -247,6 +248,23 @@ describe("C: server-observert evidens og gjenoppretting", () => {
     expect(audit?.payload).toMatchObject({ source: "server_observed", trust_changed: "trusted", below_minimum: false });
   });
 
+  it("gjenoppretting krever fersk IKKE-klient-evidens for NETTOPP typen som utløste nedgraderingen: en fersk, høy klient-rapport sammen med server-evidens for en ANNEN type er ikke bevis (mutant PO06)", async () => {
+    const { posture } = services();
+    const cast = await fx.newCast();
+    const org = await fx.addOrg(cast);
+    clock = Date.now();
+    await downgradeByClient(posture, cast, org); // app_version 1.0.0 (klient) -> limited, årsak app_version_below_minimum
+    // Klienten løfter seg selv med en høy, fersk rapport: ingen gjenoppretting (klient-evidens).
+    expect(await posture.recordClientReport(subject(cast, org), { app_version: "3.0.0" })).toMatchObject({ ok: true, trust_state: "limited", trust_changed: null, below_minimum: false });
+    // Serveren observerer noe ANNET (sist sett): ikke-klient-evidens finnes nå, men ikke for app_version, og den er ikke under minimum lenger.
+    const other = await posture.recordObserved(subject(cast, org), [{ evidence_kind: "last_seen", value: "seen" }]);
+    expect(other).toEqual({ ok: true, recorded: ["last_seen"], rejected: 0, trust_state: "limited", trust_changed: null, below_minimum: false });
+    expect(await h.state(org.device)).toBe("limited");
+    // Først når serveren selv har sett versjonen, er beviset der.
+    const proven = await posture.recordObserved(subject(cast, org), [{ evidence_kind: "app_version", value: "3.0.0" }]);
+    expect(proven).toMatchObject({ ok: true, trust_state: "trusted", trust_changed: "trusted" });
+  });
+
   it("en eier-nedgradert eller signal-nedgradert enhet gjenopprettes ALDRI av posture, uansett evidens", async () => {
     const { posture, trust } = services();
     const cast = await fx.newCast();
@@ -354,6 +372,37 @@ describe("D: kilder bak porten (ingen leverandør-SDK)", () => {
     }
     expect(await h.posture(org.tenant, org.device)).toEqual([]);
     expect(await h.audits(org.tenant, "device.posture_recorded", org.device)).toEqual([]);
+  });
+
+  it("tidsgrensene ved innsamling fra en kilde er presise (±1 ms): utløp NØYAKTIG nå avvises, 1 ms før er gyldig; 5 minutters tidsavvik er gyldig og klemmes til nå, 1 ms over avvises (mutantene PO07-PO09)", async () => {
+    const { posture } = services();
+    const cast = await fx.newCast();
+    const org = await fx.addOrg(cast);
+    clock = Date.now();
+    const SKEW = 5 * 60_000;
+    const run = (items: PostureObservation[]) => posture.refreshFromSource(fakeSource({ collect: () => Promise.resolve(items) }), ref(cast, org));
+    // Utløp: observert + levetid (last_seen: ett døgn) <= nå er allerede utløpt; 1 ms senere er den fersk.
+    expect(await run([obs("last_seen", "seen", clock - DAY)])).toMatchObject({ ok: true, recorded: [], rejected: 1 });
+    expect(await h.posture(org.tenant, org.device)).toEqual([]);
+    expect(await run([obs("last_seen", "seen", clock - DAY + 1)])).toMatchObject({ ok: true, recorded: ["last_seen"], rejected: 0 });
+    // Tidsavvik: nøyaktig 5 minutter frem er gyldig og klemmes til nå (ingen evidens som «lever» fra et fremtidig tidspunkt), 1 ms over avvises.
+    expect(await run([obs("last_seen", "seen", clock + SKEW)])).toMatchObject({ ok: true, recorded: ["last_seen"], rejected: 0 });
+    const lastSeen = (await h.posture(org.tenant, org.device)).find((r) => r.evidence_kind === "last_seen");
+    expect(Math.abs((lastSeen?.observed_ms ?? 0) - clock)).toBeLessThan(2);
+    expect(Math.round((lastSeen?.expires_ms ?? 0) - (lastSeen?.observed_ms ?? 0))).toBe(DAY);
+    expect(await run([obs("app_version", "4.0.0", clock + SKEW + 1)])).toMatchObject({ ok: true, recorded: [], rejected: 1 });
+    expect((await h.posture(org.tenant, org.device)).some((r) => r.evidence_kind === "app_version")).toBe(false);
+  });
+
+  it("tak på observasjoner: nr. 33 og utover leses aldri (verdien i nr. 33 når ikke databasen) og telles som avvist (mutant PO12)", async () => {
+    const { posture } = services();
+    const cast = await fx.newCast();
+    const org = await fx.addOrg(cast);
+    clock = Date.now();
+    const items = [...Array.from({ length: 32 }, () => obs("app_version", "3.0.0")), obs("app_version", "2.5.0")];
+    const out = await posture.refreshFromSource(fakeSource({ collect: () => Promise.resolve(items) }), ref(cast, org));
+    expect(out).toMatchObject({ ok: true, recorded: ["app_version"], rejected: 1 });
+    expect((await h.posture(org.tenant, org.device)).find((r) => r.evidence_kind === "app_version")?.value).toBe("3.0.0");
   });
 
   it("kilden får aldri se nøkkel eller personopplysninger: kun tenant, enhet og enhetstype; og mer enn 32 observasjoner kappes (resten telles som avvist)", async () => {
