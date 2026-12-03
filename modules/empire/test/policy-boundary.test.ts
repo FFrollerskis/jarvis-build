@@ -172,6 +172,27 @@ describe("K7(b): en forespørsel som BARE bærer et EmpireGrant eller navigasjon
   });
 });
 
+/** Tokens som policy, gateway og kjernen aldri skal kjenne: grantet, navigasjonsbeviset og empire-/tier-epokene (uendret fra MCE0). */
+const EMPIRE_ONLY_TOKENS = /(EmpireGrant|NavigationProof|empire_navigation_proof|@jarvis\/empire|entity_set_hash|tier_epoch|empire_epoch)/;
+/**
+ * `membership_epoch` er en ANNEN sak enn grantet: WP-MC2 (migrasjon 160) eier `person_tenants.membership_epoch` i kjernen (medlemskapets egen, triggereide versjon; Empire-epokeboken SPEILER bare tallet).
+ * Mønsteret fra MCE0 ble skrevet før kolonnen fantes og forbød tokenet overalt. Nøyaktig de to MC-2-eierfilene er nå unntatt FOR DETTE TOKENET; i alle andre filer (policy, tool-gateway, minne, kunnskap,
+ * kontekst og resten av kjernen) er det like forbudt som før, og alle andre tokens er like strenge som før.
+ */
+const MEMBERSHIP_EPOCH = /membership_epoch/;
+const MEMBERSHIP_EPOCH_OWNERS: ReadonlySet<string> = new Set([
+  "modules/core/src/db/migrations/160_org_profile_membership_v2.sql",
+  "modules/core/src/services/membership-service.ts"
+]);
+/** Eierfiler som ikke lenger finnes eller ikke lenger bærer `membership_epoch`: unntaket skal da fjernes. */
+function staleMembershipEpochOwners(files: ReadonlyArray<{ readonly path: string; readonly text: string }>): string[] {
+  const byPath = new Map(files.map((file) => [file.path, file.text] as const));
+  return [...MEMBERSHIP_EPOCH_OWNERS].filter((path) => !MEMBERSHIP_EPOCH.test(byPath.get(path) ?? "")).sort();
+}
+function boundaryViolations(files: ReadonlyArray<{ readonly path: string; readonly text: string }>): string[] {
+  return files.filter((file) => EMPIRE_ONLY_TOKENS.test(file.text) || (MEMBERSHIP_EPOCH.test(file.text) && !MEMBERSHIP_EPOCH_OWNERS.has(file.path))).map((file) => file.path);
+}
+
 describe("K7(b): Tool Gateway tar kun IdentityContext, og portvokterne kjenner ikke pakken", () => {
   it("typesjekk: verken EmpireGrant eller NavigationProof kan brukes som IdentityContext eller som identitet i en verktøyforespørsel", () => {
     // Disse linjene kompilerer BARE hvis typene er uforenlige: `@ts-expect-error` feiler typesjekken (`pnpm typecheck`) hvis noen gjør grantet/beviset tilordnelig.
@@ -194,8 +215,35 @@ describe("K7(b): Tool Gateway tar kun IdentityContext, og portvokterne kjenner i
   it("modules/policy og modules/tool-gateway (og core, minne, kunnskap) kjenner hverken EmpireGrant, navigasjonsbevis eller @jarvis/empire", () => {
     const files = readRepoFiles(["modules/policy/src", "modules/tool-gateway/src", "modules/core/src", "modules/memory/src", "modules/knowledge/src", "modules/context/src"]);
     expect(files.length).toBeGreaterThan(150);
-    const pattern = /(EmpireGrant|NavigationProof|empire_navigation_proof|@jarvis\/empire|entity_set_hash|tier_epoch|membership_epoch|empire_epoch)/;
-    expect(files.filter((file) => pattern.test(file.text)).map((file) => file.path)).toEqual([]);
+    expect(boundaryViolations(files)).toEqual([]);
+    // Unntaket er ikke utdatert: begge MC-2-eierfilene finnes fortsatt og bærer tokenet (ellers skal unntaket fjernes).
+    expect(staleMembershipEpochOwners(files)).toEqual([]);
     expect(ROOT.length).toBeGreaterThan(1);
+  });
+
+  it("negativ kontroll: et empire-token eller membership_epoch i en tredje fil felles, og eierfilene er kun unntatt for membership_epoch", () => {
+    const sample = [
+      { path: "modules/policy/src/x.ts", text: "const epoch = row.membership_epoch;" },
+      { path: "modules/core/src/services/other.ts", text: "membership_epoch" },
+      { path: "modules/core/src/services/membership-service.ts", text: "membership_epoch" },
+      { path: "modules/core/src/db/migrations/160_org_profile_membership_v2.sql", text: "ALTER TABLE person_tenants ADD COLUMN membership_epoch bigint" },
+      { path: "modules/core/src/services/membership-service.ts", text: "EmpireGrant" },
+      { path: "modules/tool-gateway/src/y.ts", text: "import { x } from \"@jarvis/empire\";" },
+      { path: "modules/memory/src/z.ts", text: "const h = entity_set_hash; const t = tier_epoch; const e = empire_epoch;" },
+      { path: "modules/core/src/services/clean.ts", text: "const membership = 1; // medlemskap" }
+    ];
+    expect(boundaryViolations(sample)).toEqual([
+      "modules/policy/src/x.ts",
+      "modules/core/src/services/other.ts",
+      "modules/core/src/services/membership-service.ts",
+      "modules/tool-gateway/src/y.ts",
+      "modules/memory/src/z.ts"
+    ]);
+    // Et utdatert unntak (eierfilen mangler eller bærer ikke lenger tokenet) meldes.
+    const ownerA = "modules/core/src/db/migrations/160_org_profile_membership_v2.sql";
+    const ownerB = "modules/core/src/services/membership-service.ts";
+    expect(staleMembershipEpochOwners([{ path: ownerA, text: "membership_epoch" }, { path: ownerB, text: "ingenting her" }])).toEqual([ownerB]);
+    expect(staleMembershipEpochOwners([{ path: ownerB, text: "membership_epoch" }])).toEqual([ownerA]);
+    expect(staleMembershipEpochOwners([{ path: ownerA, text: "membership_epoch" }, { path: ownerB, text: "membership_epoch" }])).toEqual([]);
   });
 });
