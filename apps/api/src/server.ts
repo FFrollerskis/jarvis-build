@@ -7,7 +7,7 @@ import type pg from "pg";
 import { BusinessTenantProvisioningError, ChallengeLimitError, clipRedacted, previewBusinessTenant, provisionBusinessTenant, withTenantTransaction, writeAudit, type ConfirmationStore } from "@jarvis/core";
 import type {
   ChannelSessionAuthority, DeviceEnrollmentService, DeviceService, IdentityService, OrgWriteGate,
-  SessionGrantService, SessionService, VoiceSessionAuthority
+  SessionGrantService, SessionService, VerifiedSessionGrant, VoiceSessionAuthority
 } from "@jarvis/core";
 import {
   OWNER_LIFECYCLE_ACTIONS, acquireContainerLogs, attemptRecovery, correlateDbState, correlateIncident, dockerProviderStatus, executeCloudMutation, executeInfraMutation,
@@ -37,10 +37,11 @@ import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-rou
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
 import { handleSituationSignalRoute, type SituationSignalApiDeps } from "./situation-signal-routes.ts";
 import { OIDC_LINKS_PATH, OIDC_STRICT_PATHS, handleOidcRoute, type OidcApiDeps } from "./oidc-routes.ts";
+import { MY_MEMBERSHIPS_PATH, ORG_SESSION_STRICT_PATHS, SWITCH_ORG_PATH, handleOrgSessionRoute, type OrgSessionsApiDeps } from "./org-session-routes.ts";
 import { FINANCE_ACTION_ROUTE_ACTIONS, moneyActionParameters, parseFinanceActionRequest, previewFinanceAction, readReconciliationStatus } from "./finance-actions.ts";
 import { submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
 import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";
-import { ExternalTenantInOwnerTenantsError, type IdentityContext, type JsonValue, type StepUpBindingLiveStatus, type StepUpBindingStatus } from "@jarvis/contracts";
+import { ExternalTenantInOwnerTenantsError, IdentityContextSchema, clientSafeGrantReason, orgSessionIdentityFields, type IdentityContext, type JsonValue, type StepUpBindingLiveStatus, type StepUpBindingStatus } from "@jarvis/contracts";
 import {
   FORBIDDEN_IDENTITY_BODY_KEYS, HttpError, RateLimiter, clientKey, newRequestId, readJsonBody, readRawBodyGuarded, readRawBodyLimited, webhookBodyGuardFor, type WebhookBodyReadConfig
 } from "./http-guard.ts";
@@ -245,6 +246,12 @@ export interface ApiDeps {
    * (404, identisk med main) og de er heller ikke i de strenge per-IP-grensene; `main.ts` setter den KUN med `JARVIS_OIDC=on` og gyldig konfigurasjon. Innloggingen utsteder ingen sesjon (MC3): utfallet er en revidert hendelse.
    */
   oidc?: OidcApiDeps;
+  /**
+   * WP-MC3 (HF3 MC-3, §3.2/§9.4): org-sesjoner. `POST /session/switch-org` (ny, epoke-bundet sesjon i måltenanten) og `GET /me/memberships` (organisasjonene personen har et aktivt medlemskap i); se `org-session-routes.ts`. DORMANT: uten verdien
+   * finnes ingen av rutene (404, identisk med main), `/session/switch-org` er ikke i den strenge per-IP-grensen, og `resolveFromGrant` legger aldri epoke/policyversjon på identiteten. `main.ts` setter den KUN med `JARVIS_MC_ORG_SESSIONS=true`
+   * (krever medlemskap v2). Aldri et modellverktøy: identiteten kommer alltid fra grantet.
+   */
+  orgSessions?: OrgSessionsApiDeps;
 }
 
 export interface HealthStatus {
@@ -583,10 +590,11 @@ async function resolveFromGrant(
   deps: ApiDeps,
   grantToken: string,
   res?: ServerResponse
-): Promise<{ ok: true; identity: IdentityContext } | { ok: false; reason: string; responded?: true }> {
+): Promise<{ ok: true; identity: IdentityContext; grant?: VerifiedSessionGrant } | { ok: false; reason: string; responded?: true }> {
   const verified = await deps.grants.verify(grantToken);
   if (!verified.ok) {
-    return { ok: false, reason: verified.reason };
+    // WP-MC3: de tre nye org-grunnene (kun med flagget PÅ) blir `reauthorization_required` mot klienten; alle eldre grunner er uendret.
+    return { ok: false, reason: clientSafeGrantReason(verified.reason) };
   }
   const grant = verified.grant;
   const resolved = await deps.identity.resolveIdentity({
@@ -610,7 +618,9 @@ async function resolveFromGrant(
       return { ok: false, reason: "rate_limited", responded: true };
     }
   }
-  return { ok: true, identity: resolved.identity };
+  // WP-MC3 (kun `deps.orgSessions`, dvs. flagg PÅ): epoken og policyversjonen grantet er bundet til følger identiteten (serveren har nettopp verifisert at de fortsatt gjelder) - aldri fra en forespørsel. Uten flagget er svaret NØYAKTIG som før.
+  if (deps.orgSessions === undefined) return { ok: true, identity: resolved.identity };
+  return { ok: true, identity: IdentityContextSchema.parse({ ...resolved.identity, ...orgSessionIdentityFields(grant) }), grant };
 }
 
 const WEB_INDEX = fileURLToPath(new URL("../../web/index.html", import.meta.url));
@@ -754,13 +764,15 @@ export function createApiServer(deps?: ApiDeps): Server {
   const commsStrict = commsStrictRoutes(deps);
   // WP-MC1a: start/callback er uautentiserte og får den strenge per-IP-grensen KUN når OIDC er på (uten `deps.oidc` er mengden tom: identisk med main).
   const oidcStrict: ReadonlySet<string> = deps?.oidc !== undefined ? new Set(OIDC_STRICT_PATHS) : new Set<string>();
+  // WP-MC3: `/session/switch-org` og `/me/memberships` får den strenge per-IP-grensen (som `AUTH_ROUTES`) KUN når org-sesjoner er på (uten `deps.orgSessions` er mengden tom: identisk med main).
+  const orgSessionStrict: ReadonlySet<string> = deps?.orgSessions !== undefined ? new Set(ORG_SESSION_STRICT_PATHS) : new Set<string>();
   return createServer((req, res) => {
     const requestId = newRequestId();
     res.setHeader("x-request-id", requestId);
     limiterRegistry.set(res, limiters);
     const peer = clientKey(req);
     const path = normalizedRequestPath(req.url);
-    const allowed = limiters.ip.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || oidcStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
+    const allowed = limiters.ip.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || oidcStrict.has(path) || orgSessionStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
     if (!allowed) {
       req.resume();
       res.setHeader("retry-after", String(limiters.ip.retryAfterSeconds(peer)));
@@ -1090,6 +1102,21 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       session_id: result.session.session_id,
       identity: result.identity
     });
+  }
+
+  // WP-MC3 (HF3 MC-3): `POST /session/switch-org` og `GET /me/memberships` finnes KUN når `deps.orgSessions` er satt (JARVIS_MC_ORG_SESSIONS=true); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/step-up (org-session-routes.ts).
+  if (deps.orgSessions && ((req.method === "POST" && url.pathname === SWITCH_ORG_PATH) || (req.method === "GET" && url.pathname === MY_MEMBERSHIPS_PATH))) {
+    const handled = await handleOrgSessionRoute(req, url, deps.orgSessions, {
+      res,
+      parseGrantBody: async (allowedKeys) => grantBodyOrReject(res, await readBody(req), allowedKeys),
+      resolveGrant: async (token) => {
+        const resolved = await resolveFromGrant(deps, token, res);
+        return resolved.ok && resolved.grant !== undefined ? { ok: true, identity: resolved.identity, grant: resolved.grant } : resolved.ok ? { ok: false, reason: "grant_not_found" } : resolved;
+      },
+      json: (status, body, headers) => json(res, status, body, headers),
+      requestId: () => requestIdOf(res)
+    });
+    if (handled) return;
   }
 
   if (deps.chatJobs && req.method === "POST" && url.pathname === "/chat/jobs") {

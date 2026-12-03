@@ -16,6 +16,8 @@ export * from "./services/fast-router.ts";
 export * from "./services/device-service.ts";
 export * from "./services/device-enrollment-service.ts";
 export * from "./services/session-grant-service.ts";
+// WP-MC3 (HF3 MC-3): org-switch og medlemskapsliste (DORMANT bak JARVIS_MC_ORG_SESSIONS).
+export * from "./services/org-session-service.ts";
 export * from "./services/device-authority.ts";
 export * from "./services/voice-session-authority.ts";
 export * from "./services/channel-session-authority.ts";

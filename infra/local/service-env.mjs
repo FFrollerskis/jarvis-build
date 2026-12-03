@@ -77,6 +77,10 @@ export const CORE_ENV = [
   // WP-MC2 (HF3 MC-2, OS10): medlemskap v2 + org-livssyklus + vakten mot en ekstern tenant i owner_tenants. AV som standard (kun eksakt `true` slår på; tom/usatt = identisk med main). api OG worker leser samme bryter (api:
   // medlemskaps-/livssyklussjekk i identitetsoppløsningen + provisjoneringsruten; begge: skrive-porten i verktøygatewayen og oppstartsvakten). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_MEMBERSHIP_V2",
+  // WP-MC3 (HF3 MC-3): org-sesjoner = utvidet `session_grants` (epoke-binding), `POST /session/switch-org` og `GET /me/memberships`. AV som standard (kun eksakt `true` slår på; tom/usatt = identisk med main). KREVER `JARVIS_MC_MEMBERSHIP_V2=true` (ellers
+  // nekter api og worker å starte). `JARVIS_MC_SWITCH_STEPUP=always` skjerper step-up til HVER org-switch (ukjent verdi stopper oppstarten når flagget er PÅ). Ingen hemmeligheter - kun flagg.
+  "JARVIS_MC_ORG_SESSIONS",
+  "JARVIS_MC_SWITCH_STEPUP",
   "JARVIS_OWNER_EXTRA_TENANTS",
   "JARVIS_OWNER_NAME",
   "JARVIS_OWNER_PERSON_ID",

@@ -101,8 +101,8 @@ describe("IdpFailureCode", () => {
 });
 
 describe("IdentityContext er uendret av MC1a (kun rene tillegg i identity-provider.ts)", () => {
-  it("de ti feltene og de tre styrkene er nøyaktig som før", () => {
-    expect(Object.keys(IdentityContextSchema.shape).sort()).toEqual(["auth_strength", "channel", "delegation_id", "device_id", "memory_space_id", "person_id", "room_id", "session_id", "site_id", "tenant_id"]);
+  it("de ti feltene og de tre styrkene er nøyaktig som før (+ de to VALGFRIE org-sesjonsfeltene fra WP-MC3 K3, `membership_epoch` og `policy_version`: eneste tillegg, pinnet her)", () => {
+    expect(Object.keys(IdentityContextSchema.shape).sort()).toEqual(["auth_strength", "channel", "delegation_id", "device_id", "membership_epoch", "memory_space_id", "person_id", "policy_version", "room_id", "session_id", "site_id", "tenant_id"]);
     expect([...AuthStrengthSchema.options]).toEqual(["passive", "active", "signed"]);
   });
 });
