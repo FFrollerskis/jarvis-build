@@ -203,6 +203,28 @@ describe("B: ugyldig måltenant-streng gir alltid et avslag, aldri et unntak", (
   });
 });
 
+describe("B2: kilde-grant uten nøkkelavtrykk og tenant-typer", () => {
+  it("et kilde-grant uten (eller med ugyldig) nøkkelavtrykk gir target_device_not_enrolled med den faste detaljen source_fingerprint_missing; ingenting skrives i målet", async () => {
+    const svc = fx.services();
+    const cast = await fx.newCast();
+    const a = await fx.addOrg(cast);
+    const b = await fx.addOrg(cast);
+    const src = await fx.sourceGrant(svc, cast, a);
+    const targetBefore = await fx.count("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1", [b.tenant]);
+    for (const missing of [undefined, "", 42]) {
+      const out = await svc.orgs.switchOrg({ identity: src.identity, grant: { ...src.grant, device_key_fingerprint: missing as never }, target_tenant_id: b.tenant });
+      expect(out, String(missing)).toEqual({ ok: false, code: "target_device_not_enrolled" });
+      const row = (await fx.auditRows(a.tenant, "session.org_switch_denied")).at(-1);
+      expect([row?.reason, row?.payload["detail"]], String(missing)).toEqual(["target_device_not_enrolled", "source_fingerprint_missing"]);
+    }
+    expect(await fx.count("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1", [b.tenant])).toBe(targetBefore);
+  });
+
+  it("grenen «ingen standard-space» (ukjent tenant-type) er uoppnåelig i drift: tenants.kind har en CHECK (person eller business), så en slik tenant kan ikke finnes", async () => {
+    await expect(admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ('t-fix1a-kind-annet', 'x', 'annet')")).rejects.toMatchObject({ code: "23514" });
+  });
+});
+
 describe("C: observe-modus skriver identity.channel_binding_would_deny (som autorisasjonskjernen)", () => {
   it("watch-enhet i måltenanten, kanal web, observe: switchen lykkes og målet får would_deny-raden med modus, enhetstype og kanal", async () => {
     const svc = fx.services({ binding: "observe" });

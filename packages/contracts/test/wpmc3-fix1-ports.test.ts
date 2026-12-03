@@ -174,6 +174,13 @@ describe("C: tenant-id-formen for måltenanten", () => {
     }
   });
 
+  it("formen ALENE avviser allerede alle kontrolltegn- og Unicode-variantene: den eksplisitte nekten er et ekstra lag (forsvar i dybden), ikke den eneste vakten", () => {
+    const nasty = [text(0), text(9), text(10), text(13), text(0x1f), text(0x7f), text(0x85), text(0x2028), String.fromCharCode(0xd800), String.fromCharCode(0xdc00)];
+    for (const c of nasty) {
+      for (const value of [`tenant-a${c}`, `${c}tenant-a`, `tenant${c}a`, c]) expect(TENANT_ID_PATTERN.test(value), JSON.stringify(value)).toBe(false);
+    }
+  });
+
   it("formen er den samme som eier-konfigurasjonens (drift-vakt): en streng godtas av begge eller av ingen", () => {
     const corpus = ["tenant-a", "a1", "a", "ab", "A1", "a_b", "a-b", "-ab", "_ab", "a b", "x".repeat(64), "x".repeat(65), "tenant.a", "æb", "t-1", "99"];
     for (const value of corpus) {

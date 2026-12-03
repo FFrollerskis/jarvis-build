@@ -288,9 +288,9 @@ export function evaluateOrgSessionBinding(bound: OrgSessionBoundGrant, current: 
 
 export type PolicyVersionVerdict = { readonly ok: true } | { readonly ok: false; readonly reason: "grant_policy_version_changed" };
 
-/** En gyldig `policy_version`: et trygt heltall i 1..`POLICY_VERSION_MAX` (int4-kolonnen `session_grants.policy_version`). Alt annet (0, negativt, brøk, NaN, streng, over taket) er ugyldig og nektes FØR noe skrives. */
+/** En gyldig `policy_version`: et heltall i 1..`POLICY_VERSION_MAX` (int4-kolonnen `session_grants.policy_version`; taket er langt under det trygge heltallsområdet, så et eget trygt-heltall-krav ville vært overflødig). Alt annet (0, negativt, brøk, NaN, streng, over taket) er ugyldig og nektes FØR noe skrives. */
 export function isValidPolicyVersion(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= POLICY_VERSION_MAX;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= POLICY_VERSION_MAX;
 }
 
 /**

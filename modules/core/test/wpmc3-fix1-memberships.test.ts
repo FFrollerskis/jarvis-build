@@ -247,6 +247,26 @@ describe("C: kostnaden (per-person TTL-cache over kandidat-tenantene; aldri auto
   });
 });
 
+describe("C1: en ukjent eierskapsrelasjon behandles som ekstern (fail closed)", () => {
+  it("med CHECK-en midlertidig fjernet av admin: en organisasjon med en ukjent relasjon vises som external og krever step-up", async () => {
+    const svc = fx.services();
+    const cast = await fx.newCast();
+    const current = await fx.addOrg(cast, { tenantId: "t-fix1m-rel-current", profile: { relation: "owner_controlled" } });
+    await fx.addOrg(cast, { tenantId: "t-fix1m-rel-odd" });
+    await admin.query("ALTER TABLE organizations DROP CONSTRAINT organizations_relation_ck");
+    try {
+      await admin.query("INSERT INTO organizations (org_id, tenant_id, name, ownership_relation) VALUES ('org-fix1m-rel-odd', 't-fix1m-rel-odd', 'odd', 'noe_annet')");
+      const src = await fx.sourceGrant(svc, cast, current, "signed");
+      const list = await svc.orgs.listMemberships(src.identity);
+      expect(list.find((m) => m.tenant_id === "t-fix1m-rel-odd")).toMatchObject({ relation: "external", requires_step_up: true });
+      expect(list.find((m) => m.tenant_id === current.tenant)).toMatchObject({ relation: "owner_controlled", requires_step_up: false });
+    } finally {
+      await admin.query("DELETE FROM organizations WHERE tenant_id = 't-fix1m-rel-odd'");
+      await admin.query("ALTER TABLE organizations ADD CONSTRAINT organizations_relation_ck CHECK (ownership_relation IN ('owner_controlled', 'external'))");
+    }
+  });
+});
+
 describe("C2: MembershipCandidateCache (enhet)", () => {
   it("TTL: en oppføring gjelder til (og ikke med) ttl; utløpte oppføringer fjernes", () => {
     const cache = new MembershipCandidateCache({ ttlMs: 5000, maxEntries: 10 });
