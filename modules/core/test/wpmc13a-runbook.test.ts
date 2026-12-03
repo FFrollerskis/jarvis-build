@@ -5,7 +5,9 @@ import { describe, expect, it } from "vitest";
 import {
   MINIMUM_RESPONSE_INTENTS, SECURITY_ALERT_REASON_CODES, SECURITY_ALERT_STATES, SECURITY_EVENT_ACTIONS, SECURITY_EVENT_REASONS, SECURITY_EVENT_RESERVED_ACTIONS, SECURITY_EVENT_SOURCES, SECURITY_RATE_LIMIT_CLASSES, SECURITY_RULE_IDS
 } from "@jarvis/contracts";
-import { CHANNEL_FAILURE_CODES, DEFAULT_SECURITY_FLOOD_CONFIG, DEFAULT_SECURITY_RATE_LIMIT_POLICY, SECURITY_ALERT_CHANNEL_ENV, SECURITY_DELIVERY_MAX_ATTEMPTS, SECURITY_RULES } from "../src/index.ts";
+import {
+  CHANNEL_FAILURE_CODES, DEFAULT_SECURITY_DELIVERY_CONFIG, DEFAULT_SECURITY_FLOOD_CONFIG, DEFAULT_SECURITY_RATE_LIMIT_POLICY, SECURITY_ALERT_CHANNEL_ENV, SECURITY_DELIVERY_MAX_ATTEMPTS, SECURITY_RULES
+} from "../src/index.ts";
 import { stripComments } from "./support/sink-guard.ts";
 
 /**
@@ -68,7 +70,7 @@ describe("struktur og ærlighet", () => {
     expect(doc).not.toMatch(/PLASSHOLDER|TODO|TBD|FIXME|XXX/);
     expect(doc.length).toBeGreaterThan(14_000);
     const notVerified = section(14);
-    for (const text of ["NAS-en", "ekte SMS- eller Telegram-leverandør", "hemmelighetsleverandør", "154 tegn"]) expect(notVerified, text).toContain(text);
+    for (const text of ["NAS-en", "ekte SMS- eller Telegram-leverandør", "hemmelighetsleverandør", "118 tegn", "pg_restore"]) expect(notVerified, text).toContain(text);
   });
 
   it("har ingen e-postadresser, telefonnumre, URL-er med brukernavn eller personnavn (offentlig repo)", () => {
@@ -104,8 +106,8 @@ describe("dokumentet følger koden", () => {
     for (const v of CHANNEL_FAILURE_CODES) expect(doc, v).toContain(`\`${v}\``);
     expect(SECURITY_EVENT_REASONS).toHaveLength(31);
     expect(doc).toContain("`reason` har 31 maskinkoder");
-    expect(SECURITY_EVENT_ACTIONS).toHaveLength(19);
-    expect(doc).toContain("`action` (19)");
+    expect(SECURITY_EVENT_ACTIONS).toHaveLength(20);
+    expect(doc).toContain("`action` (20)");
     expect(SECURITY_EVENT_SOURCES).toHaveLength(12);
     expect(doc).toContain("`source` 12 produsenter");
   });
@@ -113,7 +115,7 @@ describe("dokumentet følger koden", () => {
   it("regeltabellen i §4 har én rad per regel, med radnummer, alvorsgulv og ALLE grunnintensjonene som koden har", () => {
     const table = section(4);
     const rows = new Map(table.split("\n").filter((l) => l.startsWith("| ")).map((l) => [/^\| [^|]+\| `([a-z_]+)` \|/.exec(l)?.[1] ?? "", l] as const));
-    expect(SECURITY_RULES).toHaveLength(15);
+    expect(SECURITY_RULES).toHaveLength(16);
     for (const rule of SECURITY_RULES) {
       const row = rows.get(rule.id);
       expect(row, `rad for ${rule.id}`).toBeDefined();
@@ -160,6 +162,56 @@ describe("dokumentet følger koden", () => {
     expect(recorder).toContain(`høyst ${SECURITY_DELIVERY_MAX_ATTEMPTS} forsøk`);
   });
 
+  it("nevner ALLE avvisningskoder recorderen og tilstandsmaskinen har (en ny kode uten dokumentasjon feiler)", () => {
+    const codes = (file: string, typeName: string): string[] => {
+      const m = new RegExp(`export type ${typeName} =([^;]+);`).exec(read(file));
+      return [...(m?.[1] ?? "").matchAll(/"([a-z_]+)"/g)].map((x) => x[1] as string);
+    };
+    const reject = codes("modules/core/src/security-events/store.ts", "SecurityEventRejectCode");
+    const transition = codes("modules/core/src/security-events/alerts.ts", "SecurityAlertTransitionCode");
+    expect(reject.length).toBeGreaterThanOrEqual(9); // sanity: skanneren finner kodene
+    expect(transition.length).toBeGreaterThanOrEqual(7);
+    for (const code of [...reject, ...transition]) expect(doc, code).toContain(`\`${code}\``);
+  });
+
+  it("leveringsmodellens standarder (§5) og timebudsjettene (§6) i dokumentet er de samme som i koden", () => {
+    const d = DEFAULT_SECURITY_DELIVERY_CONFIG;
+    const recorder = section(5);
+    expect(recorder).toContain(`standard lease ${d.lease_ms / 60_000} minutter`);
+    expect(recorder).toContain(`(standard ${d.timeout_ms / 1_000} s)`);
+    expect(recorder).toContain(`min(${d.backoff_cap_minutes}, 2^n) minutter`);
+    expect(recorder).toContain(`etter ${d.stall_attempts} forsøk eller ${d.stall_after_ms / 60_000} minutter`);
+    expect(recorder).toContain(`etter høyst ${d.max_attempts} forsøk eller ${d.stale_after_ms / 3_600_000} timer`);
+    const source = read("modules/core/src/security-events/channel.ts");
+    const budget = (name: string): number => Number(new RegExp(`boundedBudget\\("${name}", options\\.\\w+, (\\d+),`).exec(source)?.[1]);
+    const [base, highReserve, criticalReserve, tenantLow, tenantHigh, tenantCritical] = ["max_per_hour", "high_reserve_per_hour", "critical_reserve_per_hour", "per_tenant_low_per_hour", "per_tenant_high_per_hour", "per_tenant_critical_per_hour"].map(budget);
+    for (const n of [base, highReserve, criticalReserve, tenantLow, tenantHigh, tenantCritical]) expect(Number.isInteger(n), "budsjettstandarden finnes i koden").toBe(true);
+    const channel = section(6);
+    expect(channel).toContain(`grunnbudsjett ${base} meldinger per time`);
+    expect(channel).toContain(`en reserve på ${highReserve} som kun`);
+    expect(channel).toContain(`(tak ${(base as number) + (highReserve as number)})`);
+    expect(channel).toContain(`en ekstra reserve på ${criticalReserve} som kun`);
+    expect(channel).toContain(`(tak ${(base as number) + (highReserve as number) + (criticalReserve as number)})`);
+    expect(channel).toContain(`(${tenantLow} per time for \`low\`/\`medium\`, ${tenantHigh} for \`high\`, ${tenantCritical} for \`critical\`)`);
+  });
+
+  it("dokumenterer ENABLE ALWAYS-konsekvensene (alle seks triggere ved navn), hook-pakkens krav og de DEFERRED/PARTIAL-punktene fra reviewene", () => {
+    const deployment = section(9);
+    for (const text of ["ENABLE ALWAYS TRIGGER", "tgenabled", "--disable-triggers", "pg_basebackup", "Logisk replikering"]) expect(deployment, text).toContain(text);
+    const migration = read("modules/core/src/db/migrations/164_security_event_plane.sql");
+    const triggers = [...migration.matchAll(/^CREATE TRIGGER (\w+)/gm)].map((m) => m[1] as string);
+    expect(triggers).toHaveLength(6);
+    for (const name of triggers) expect(deployment, name).toContain(name);
+    const hooks = section(10);
+    for (const text of ["boundTenantId", "delivery: \"deferred\"", "SecurityAlertTriageAuthority", "onCapacity", "tenant_mismatch"]) expect(hooks, text).toContain(text);
+    expect(hooks).not.toContain("`plane.ack_undelivered`");
+    const deferred = section(15);
+    for (const id of ["A-I2", "A-I3", "A-I4", "A-I5", "B-INFO3", "B-INFO6", "B-INFO7"]) expect(deferred, id).toContain(id);
+    expect(section(15)).toContain("tenant_catalog_truncated");
+    expect(section(16)).toContain("guardedFetch");
+    for (const id of ["D-E", "D-F", "D-G", "Q-budsjett", "Q-lease"]) expect(section(16), id).toContain(id);
+  });
+
   it("dokumenterer selvtest-kommandoene i skriptet, kanalvariablene og at flagget står i .env.example, compose og service-env", () => {
     const script = read("ops/nas/security-channel-selftest.sh");
     expect(script).toContain("status|send");
@@ -179,6 +231,7 @@ describe("dokumentet følger koden", () => {
     const hooks = section(10);
     for (const action of SECURITY_EVENT_ACTIONS.filter((a) => !SECURITY_EVENT_RESERVED_ACTIONS.includes(a))) expect(hooks, action).toContain(`\`${action}\``);
     expect(hooks).not.toContain("`plane.flood`");
+    expect(hooks).not.toContain("`plane.ack_undelivered`");
     expect(section(15)).toContain("Produsent-hooks");
   });
 
