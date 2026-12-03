@@ -1,10 +1,12 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { jxActivationVerdict, type JxActivationFile, type JxPortStatusEntry } from "../../../ops/acceptance/jx-activation.mjs";
 import { evaluateGate, evaluateOrl, gateWeaknesses, makeGateContext } from "../../../packages/contracts/src/program/gates.ts";
 import { loadProgramData, makeFileReader } from "../../../packages/contracts/src/program/fs-loader.ts";
 import {
-  activationGuard, composeAssignments, envExampleAssignments, isOffValue, loadActivationSources, onViolations, serviceEnvAssignments, type SourceFile
+  COMPOSE_FILE_RE, activationGuard, composeAssignments, envExampleAssignments, isOffValue, loadActivationSources, onViolations, serviceEnvAssignments, type SourceFile
 } from "./fixtures/wpjx0-activation-lib.ts";
 import { GATE_RE, KNOWN_WPS, ROOT, allRows, loadMatrix, readJsonFile, realEnv } from "./fixtures/wpjx0-matrix-lib.ts";
 
@@ -177,7 +179,7 @@ describe("selvtest av aktiveringsvakten: PÅ-standard i hver av de tre kildene f
     expect(has(guard("service-env", `  const x = env["${FLAG}"] || 'yes';`), "«yes»")).toBe(true);
     expect(has(guard("service-env", `  api: { ${FLAG}: true }`), "«true»")).toBe(true);
     expect(guard("service-env", `  api: ["${FLAG}", "ANNET"],`)).toEqual([]);
-    expect(guard("service-env", `  api: { ${FLAG}: "off" }, // ${FLAG}: "true" i kommentar`)).toHaveLength(1);
+    expect(guard("service-env", `  api: { ${FLAG}: "off" }, // ${FLAG}: "true" i kommentar`)).toEqual([]);
     expect(guard("service-env", `  api: { ${FLAG}: "" }`)).toEqual([]);
     expect(guard("service-env", `  // ${FLAG}: "true"`)).toEqual([]);
   });
@@ -208,6 +210,199 @@ describe("selvtest av aktiveringsvakten: PÅ-standard i hver av de tre kildene f
     expect(v).toHaveLength(1);
     expect(v[0]).toContain("a.yml:2");
     expect(activationGuard(two, [FLAG, "ANNET"])).toHaveLength(3);
+  });
+});
+
+// L7: fiendtlige former (reviewerens P-A9..P-A11). Vakten er en KONSERVATIV tokenizer: hver forekomst av flagget må kunne leses som en AV-verdi, et rent navn eller en referanse uten standardverdi; alt annet feller.
+describe("aktiveringsvakten: fiendtlige former feller (flow-stil, flerlinjeverdier, CRLF, uttrykk, backtick, beregnede nøkler, sammenligninger)", () => {
+  const FLAG = "JARVIS_FIKTIV_TEST";
+  const guard = (kind: SourceFile["kind"], text: string): string[] => activationGuard([{ label: `${kind}.x`, kind, text }], [FLAG]);
+  const must = (kind: SourceFile["kind"], cases: Record<string, string>): void => {
+    for (const [name, text] of Object.entries(cases)) expect(guard(kind, text).length, `${kind}: ${name}`).toBeGreaterThan(0);
+  };
+  const mustPass = (kind: SourceFile["kind"], cases: Record<string, string>): void => {
+    for (const [name, text] of Object.entries(cases)) expect(guard(kind, text), `${kind}: ${name}`).toEqual([]);
+  };
+  it("compose: PÅ-former som tidligere slapp gjennom feller (flow-mapping, flow-liste, verdi på neste linje, tab, små bokstaver, nøstet interpolasjon, andre variabler, blokk-skalar, anker, CRLF)", () => {
+    must("compose", {
+      flowMapping: `    environment: { ${FLAG}: "true", OTHER: "1" }`,
+      flowMappingPlain: `    environment: { OTHER: 1, ${FLAG}: true }`,
+      flowList: `    environment: [ "${FLAG}=true" ]`,
+      flowListSingle: `    environment: ['${FLAG}=on']`,
+      nextLinePlain: `      ${FLAG}:\n        true`,
+      nextLineQuoted: `      ${FLAG}:\n        "on"`,
+      nextLineInterpolation: `      ${FLAG}:\n        "\${${FLAG}:-true}"`,
+      tabIndent: `\t\t${FLAG}: "true"`,
+      lowerCase: `      ${FLAG.toLowerCase()}: "true"`,
+      nestedInterpolation: `      ${FLAG}: "\${${FLAG}:-\${OTHER:-true}}"`,
+      otherVariableDefault: `      ${FLAG}: "\${OTHER:-true}"`,
+      compositeValue: `      ${FLAG}: "\${${FLAG}:-}\${OTHER}"`,
+      valueThenComment: `      ${FLAG}: "true" # on`,
+      hashInsideQuotes: `      ${FLAG}: "true#"`,
+      quotedKey: `      "${FLAG}": "true"`,
+      singleQuoted: `      '${FLAG}': 'true'`,
+      listQuoted: `      - "${FLAG}=true"`,
+      listInterpolation: `      - ${FLAG}=\${${FLAG}:-true}`,
+      yamlBool: `      ${FLAG}: yes`,
+      yamlNull: `      ${FLAG}: ~`,
+      foldedBlock: `      ${FLAG}: >-\n        true`,
+      literalBlock: `      ${FLAG}: |\n        on`,
+      alias: `      ${FLAG}: *on_anchor`,
+      tagged: `      ${FLAG}: !!str true`,
+      twoOnOneLine: `      A: "x" ${FLAG}: "true"`,
+      afterComment: `      x: y # kommentar\n      ${FLAG}: "true"`,
+      hashInQuotedValue: `      X: "a # b"\n      ${FLAG}: "true"`,
+      flagInsideQuotedAfterHash: `      X: "a # ${FLAG}: true"`,
+      multiLineQuotedLooksLikeComment: `      X: "første linje\n      # ${FLAG}: true\n      slutt"`,
+      keyWithoutValueThenKey: `      ${FLAG}:\n      OTHER: x`,
+      keyAtEndOfFile: `      ${FLAG}:`,
+      unknownContext: `      command: ["run", "--${FLAG}", "x"]`,
+      inBlockScript: `      command: |\n        export ${FLAG}=true`,
+      crlf: `      ${FLAG}: "true"\r\n      OTHER: x\r\n`,
+      lonelyCr: `      ${FLAG}: "true"\r      OTHER: x`,
+      unicodeLineSeparator: `      OTHER: x${String.fromCodePoint(0x2028)}      ${FLAG}: "true"`
+    });
+  });
+  it("compose: AV-former og kommentarer feller ikke (tom, off, false, 0, kun-når-satt, påkrevd, navn uten verdi, flow med AV, kommentarer og etterfølgende kommentarer, referanser i skript)", () => {
+    mustPass("compose", {
+      emptyDefault: `      ${FLAG}: "\${${FLAG}:-}"`,
+      offDefault: `      ${FLAG}: "\${${FLAG}:-off}"`,
+      falseDefault: `      ${FLAG}: "\${${FLAG}:-false}"`,
+      noDefault: `      ${FLAG}: "\${${FLAG}}"`,
+      onlyWhenSet: `      ${FLAG}: "\${${FLAG}:+true}"`,
+      required: `      ${FLAG}: "\${${FLAG}:?sett denne}"`,
+      plainRef: `      ${FLAG}: $${FLAG}`,
+      literalOff: `      ${FLAG}: "off"`,
+      emptyString: `      ${FLAG}: ""`,
+      singleFalse: `      ${FLAG}: 'false'`,
+      zero: `      ${FLAG}: 0`,
+      flowOff: `    environment: { ${FLAG}: "false", OTHER: "1" }`,
+      flowPlainOff: `    environment: { ${FLAG}: off, OTHER: 1 }`,
+      flowListOff: `    environment: [ "${FLAG}=off", "X=1" ]`,
+      listOff: `      - ${FLAG}=false`,
+      passThrough: `      - ${FLAG}`,
+      nameList: `      environment: [${FLAG}, OTHER]`,
+      nextLineOff: `      ${FLAG}:\n        "false"`,
+      comment: `      # ${FLAG}: "true"`,
+      indentedComment: `      # ${FLAG}: "\${${FLAG}:-true}"`,
+      trailingComment: `      ${FLAG}: "false" # slå på med ${FLAG}: "true"`,
+      trailingCommentPlain: `      ${FLAG}: false # ${FLAG}=true`,
+      commentBlockBefore: `# ${FLAG}=on\n#   ${FLAG}: "true"\n      ${FLAG}: "off"`,
+      scriptReference: `      command: |\n        echo "$${FLAG}" "\${${FLAG}}"`,
+      crlfOff: `      ${FLAG}: "off"\r\n      OTHER: x\r\n`
+    });
+  });
+  it("compose: en hel fil med CRLF eller lonely CR gir NØYAKTIG samme funn som med LF (ingen blindsone og ingen falske funn)", () => {
+    const lf = `services:\n  api:\n    environment:\n      ${FLAG}: "\${${FLAG}:-true}"\n      # ${FLAG}: kommentar\n      OTHER: "x"\n`;
+    expect(guard("compose", lf)).toHaveLength(1);
+    expect(guard("compose", lf.replace(/\n/g, "\r\n"))).toEqual(guard("compose", lf));
+    expect(guard("compose", lf.replace(/\n/g, "\r"))).toEqual(guard("compose", lf));
+    const off = lf.replace(":-true", ":-off");
+    expect(guard("compose", off.replace(/\n/g, "\r\n"))).toEqual([]);
+  });
+  it("service-env: backtick, beregnede nøkler, !== «false»-idiomet, ternær, standardverdi via konstant og andre uttrykk feller; AV, rene navn, opt-in-sammenligning og kommentarer gjør ikke", () => {
+    must("service-env", {
+      backtick: `  api: { ${FLAG}: \`true\` },`,
+      templateDefault: `  const v = env.${FLAG} ?? \`on\`;`,
+      notEqualsFalse: `  const on = process.env.${FLAG} !== "false";`,
+      notEqualsTrue: `  const on = process.env.${FLAG} !== "true";`,
+      notEqualsLoose: `  const on = process.env.${FLAG} != "off";`,
+      booleanCast: `  const on = Boolean(process.env.${FLAG} ?? true);`,
+      computedKey: `  ["${FLAG}"]: "true",`,
+      computedKeySingle: `  ['${FLAG}']: 'yes',`,
+      spread: `  ...{ ${FLAG}: "1" },`,
+      ternary: `  const v = env.${FLAG} ? env.${FLAG} : "true";`,
+      defaultViaConstant: `  const D = "true"; const v = env.${FLAG} ?? D;`,
+      multilineObject: `  ${FLAG}:\n    "true",`,
+      numberOne: `  ${FLAG}: 1,`,
+      yesString: `  ${FLAG}: "yes",`,
+      upperTrue: `  ${FLAG}: "TRUE",`,
+      equalsOffIsAmbiguous: `  const x = process.env.${FLAG} === "false";`,
+      call: `  ${FLAG}: String(true),`,
+      expressionAfterString: `  ${FLAG}: "off" + extra,`,
+      assignment: `  process.env.${FLAG} = "1";`,
+      templateText: `  const line = \`${FLAG}=true\`;`,
+      crlf: `  api: { ${FLAG}: "true" },\r\n`,
+      slashesInUrlDoNotHideTheFlag: `  const u = "http://x"; const o = { ${FLAG}: "true" };`,
+      afterBlockComment: `  /* kommentar */ const o = { ${FLAG}: "true" };`
+    });
+    mustPass("service-env", {
+      nameList: `  api: ["${FLAG}", "ANNET"],`,
+      lastInList: `  api: ["ANNET", "${FLAG}"];`,
+      setOfNames: `  const s = new Set(["${FLAG}"]);`,
+      off: `  ${FLAG}: "off",`,
+      emptyString: `  ${FLAG}: "",`,
+      falseLiteral: `  ${FLAG}: false,`,
+      zeroString: `  ${FLAG}: "0",`,
+      defaultOff: `  const v = env.${FLAG} ?? "off";`,
+      defaultFalse: `  const v = env.${FLAG} || false;`,
+      optInEquals: `  const on = process.env.${FLAG} === "true";`,
+      optInEqualsOne: `  const on = env.${FLAG} == "1";`,
+      truthiness: `  const on = Boolean(process.env.${FLAG});`,
+      lineComment: `  // ${FLAG}: "true"`,
+      trailingComment: `  api: { ${FLAG}: "off" }, // ${FLAG}: "true"`,
+      blockComment: `  /* ${FLAG}: "true" */`,
+      multilineBlockComment: `  /*\n   * ${FLAG}: "true"\n   */\n  const x = 1;`,
+      crlfOff: `  api: { ${FLAG}: "off" },\r\n`
+    });
+  });
+  it(".env.example: små bokstaver, ## foran, # etter verdi uten mellomrom, interpolasjon i en annen variabel, flerlinjet anførselsstreng og CRLF feller; tom verdi, OFF, kommentert AV og prosa gjør ikke", () => {
+    must("env-example", {
+      lowerCase: `${FLAG.toLowerCase()}=true`,
+      doubleHash: `## ${FLAG}=true`,
+      hashWithoutSpace: `${FLAG}=on#kommentar`,
+      tabbed: `\t${FLAG}=true`,
+      spacesAround: `${FLAG} = true`,
+      exportTwoSpaces: `export  ${FLAG}=true`,
+      singleQuoted: `${FLAG}='true'`,
+      interpolatedInOther: `OTHER=\${${FLAG}:-true}`,
+      multiLineQuoted: `${FLAG}="\ntrue"`,
+      crlf: `${FLAG}=true\r\nOTHER=x\r\n`,
+      commentedCrlf: `# ${FLAG}=on\r\n`
+    });
+    mustPass("env-example", {
+      empty: `${FLAG}=`,
+      upperOff: `${FLAG}=OFF`,
+      quotedFalse: `${FLAG}="false"`,
+      commentedOff: `# ${FLAG}=off`,
+      prose: `# Slå på ${FLAG} etter eierens D-beslutning (sett den til on).`,
+      valueOnNextLine: `${FLAG}=\ntrue`,
+      trailingComment: `${FLAG}=off # slå på med on`,
+      exportZero: `export ${FLAG}=0`,
+      interpolatedOff: `OTHER=\${${FLAG}:-}`,
+      crlfOff: `${FLAG}=off\r\nOTHER=x\r\n`
+    });
+  });
+  it("en interpolasjon med PÅ-standard gir NØYAKTIG én melding (ingen dobbeltmelding fra nøkkelen og interpolasjonen)", () => {
+    expect(guard("compose", `      ${FLAG}: "\${${FLAG}:-true}"`)).toHaveLength(1);
+    expect(guard("compose", `      ${FLAG}: "\${${FLAG}:-true}"`)[0]).toContain("«true»");
+    expect(guard("service-env", `  ${FLAG}: "true", // ${FLAG}: "off"`)).toHaveLength(1);
+    expect(guard("env-example", `${FLAG}=true`)).toHaveLength(1);
+  });
+  it("kildene finnes i alle compose-navn: docker-compose.yml, .override.yml, .prod.yaml og compose.yaml i undermapper (og ikke i bak-filer)", () => {
+    const root = mkdtempSync(join(tmpdir(), "jx0-act-"));
+    for (const rel of ["infra/local/docker-compose.yml", "infra/local/docker-compose.override.yml", "infra/prod/docker-compose.prod.yaml", "infra/x/y/compose.yaml", "infra/x/compose.yml"]) {
+      mkdirSync(join(root, rel.split("/").slice(0, -1).join("/")), { recursive: true });
+      writeFileSync(join(root, rel), `services: {}\n`);
+    }
+    for (const rel of ["infra/local/docker-compose.yml.bak", "infra/local/notes.yml", "infra/local/docker-compose-notes.txt"]) writeFileSync(join(root, rel), "x\n");
+    const labels = loadActivationSources(root).map((s) => s.label).sort();
+    expect(labels).toEqual(["infra/local/docker-compose.override.yml", "infra/local/docker-compose.yml", "infra/prod/docker-compose.prod.yaml", "infra/x/compose.yml", "infra/x/y/compose.yaml"]);
+    expect(COMPOSE_FILE_RE.test("docker-compose.yml.bak")).toBe(false);
+  });
+  it("de virkelige kildene gir samme positive kontroll og samme funn med CRLF som med LF (en hel Windows-fil er ingen blindsone)", () => {
+    const real = loadActivationSources(ROOT);
+    const flags = ["JARVIS_V2_PUSH_ENABLED", "JARVIS_CONTROL_CENTER_VALUE", "JARVIS_DB_HOST", ...declaredFlags];
+    const crlf = real.map((s) => ({ ...s, text: s.text.replace(/\r?\n/g, "\r\n") }));
+    expect(activationGuard(real, declaredFlags)).toEqual([]);
+    expect(activationGuard(crlf, declaredFlags)).toEqual([]);
+    for (const [a, b] of real.map((s, i) => [s, crlf[i] as SourceFile] as const)) {
+      const scan = (s: SourceFile) => (s.kind === "compose" ? composeAssignments : s.kind === "env-example" ? envExampleAssignments : serviceEnvAssignments)(s.label, s.text, flags);
+      expect(scan(b), a.label).toEqual(scan(a));
+    }
+    const compose = crlf.filter((s) => s.kind === "compose").flatMap((s) => composeAssignments(s.label, s.text, flags));
+    expect(compose.find((x) => x.flag === "JARVIS_DB_HOST")?.value).toBe("postgres");
+    expect(compose.find((x) => x.flag === "JARVIS_V2_PUSH_ENABLED")?.value).toBe("");
   });
 });
 
