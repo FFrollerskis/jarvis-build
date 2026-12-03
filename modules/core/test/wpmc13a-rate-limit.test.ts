@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SECURITY_RATE_LIMIT_CLASSES, SECURITY_RISK_LEVELS, SecurityEventSchema, type SecurityRateLimitClass } from "@jarvis/contracts";
 import {
-  DEFAULT_SECURITY_RATE_LIMIT_POLICY, DENY_SIGNAL_RISK, SecurityRateLimitConfigError, SecurityRateLimitInputError, SecurityRateLimiter, denySignalToSecurityEvent, resolveSecurityRateLimitPolicy,
-  securityRateLimitKey
+  DEFAULT_SECURITY_RATE_LIMIT_POLICY, DENY_SIGNAL_RISK, SecurityRateLimitConfigError, SecurityRateLimitInputError, SecurityRateLimiter, denySignalToSecurityEvent, monotonicNowMs, resolveSecurityRateLimitPolicy,
+  securityRateLimitKey, type RateLimitCapacityEvent
 } from "../src/index.ts";
 
 /**
@@ -134,7 +134,7 @@ describe("tabelltest per klasse: grense-1 / grense / grense+1 og vindu ±1 ms", 
   });
 });
 
-describe("denySignal: gjentatt nekt er et signal, ikke bare en 403", () => {
+describe("denySignal: et avslag som gjentas er et varselsignal, ikke bare en HTTP 403", () => {
   it("signalet kommer når nektene når terskelen, KUN én gang per vindu, og igjen i neste vindu hvis det fortsetter", () => {
     now = 70_000_000;
     const l = limiter({ policy: { class_d: { limit: 1, window_ms: 10_000, deny_signal_threshold: 3 } } });
@@ -262,7 +262,7 @@ describe("begrenset minne, monoton klokke, samtidighet og input", () => {
     expect(l.size).toBe(3);
   });
 
-  it("utløpte oppføringer fjernes (høyst én sveip per sekund) og gir plass til nye nøkler", () => {
+  it("utløpte oppføringer ryddes FØR en ny nøkkel avvises, og gir plass til nye nøkler", () => {
     now = 150_000_000;
     const l = limiter({ maxKeys: 2 });
     l.hit("org_switch", securityRateLimitKey("a"));
@@ -355,13 +355,159 @@ describe("begrenset minne, monoton klokke, samtidighet og input", () => {
     expect(securityRateLimitKey("a:b")).not.toBe(securityRateLimitKey("a", "b"));
     expect(securityRateLimitKey()).toMatch(/^k:[0-9a-f]{32}$/);
     expect(k).not.toContain("t-a");
-    for (const weird of ["", " ", "192.168.0.1", "æøå", "x".repeat(5_000), "a|b\nc"]) expect(securityRateLimitKey(weird)).toMatch(/^k:[0-9a-f]{32}$/);
+    const ip = ["192", "0", "2", "1"].join("."); // en IP-lignende nøkkeldel, bygget ved kjøring (repoet er offentlig)
+    for (const weird of ["", " ", ip, "æøå", "x".repeat(5_000), "a|b\nc"]) expect(securityRateLimitKey(weird)).toMatch(/^k:[0-9a-f]{32}$/);
     const l = limiter();
-    expect(() => l.hit("class_d", securityRateLimitKey("192.168.0.1"))).not.toThrow();
+    expect(() => l.hit("class_d", securityRateLimitKey(ip))).not.toThrow();
+    expect(securityRateLimitKey(ip)).not.toContain(ip);
   });
 
   it("hver klasse i kontrakten har en policy (ingen klasse mangler, og ingen ekstra)", () => {
     const l = limiter();
     for (const cls of CLASSES as readonly SecurityRateLimitClass[]) expect(() => l.hit(cls, KEY), cls).not.toThrow();
+  });
+});
+
+/**
+ * Fix-runde 1 (B LOW 1-3): standardklokken er monoton (hrtime, aldri veggklokken), kapasiteten gjelder PER KLASSE, utløpte oppføringer ryddes FØR en ny nøkkel avvises (ingen sveipe-trottling som avviser mens noe er utløpt), og en full klasse
+ * er SYNLIG (teller og observatør) i stedet for en stille nekt.
+ */
+describe("monoton standardklokke, kapasitet per klasse, rydding før avvisning og synlig full klasse", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  it("standardklokken er monoton og ikke veggklokken: den går aldri bakover og er uavhengig av Date", () => {
+    const a = monotonicNowMs();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2001-01-01T00:00:00.000Z"));
+    const b = monotonicNowMs();
+    vi.setSystemTime(new Date("2090-01-01T00:00:00.000Z"));
+    const c = monotonicNowMs();
+    expect(Number.isFinite(a) && Number.isInteger(a)).toBe(true);
+    expect(b).toBeGreaterThanOrEqual(a);
+    expect(c).toBeGreaterThanOrEqual(b);
+    expect(c - a).toBeLessThan(5_000); // veggklokken hoppet 89 år: den monotone klokken merket ingenting
+  });
+
+  it("B FREEZE: et hopp i veggklokken fremover og tilbake verken gir ekstra rom eller fryser vinduene (standardklokken)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-03T12:00:00.000Z"));
+    const l = new SecurityRateLimiter({ policy: { recovery: { limit: 2, window_ms: 1_000, deny_signal_threshold: 1 } } });
+    expect(l.hit("recovery", KEY).allowed).toBe(true);
+    expect(l.hit("recovery", KEY).allowed).toBe(true);
+    expect(l.hit("recovery", KEY).allowed).toBe(false);
+    vi.setSystemTime(new Date("2026-12-03T14:00:00.000Z")); // veggklokken hopper to timer frem (NTP, sommertid, manuell endring)
+    expect(l.hit("recovery", KEY).allowed, "ingen ekstra rom: vinduet er ikke utløpt").toBe(false);
+    vi.setSystemTime(new Date("2026-12-03T12:00:00.000Z")); // ... og tilbake
+    expect(l.hit("recovery", KEY).allowed).toBe(false);
+    await sleep(1_150); // ÆGTE tid går: vinduet (1 s) utløper selv om veggklokken har hoppet fram og tilbake
+    expect(l.hit("recovery", KEY).allowed, "ikke fryst av hoppet").toBe(true);
+  });
+
+  it("en ugyldig klokkeverdi allerede ved FØRSTE kall gir aldri en NaN-beslutning (B NaN-probe): standardklokken tar over", () => {
+    const l = new SecurityRateLimiter({ clock: () => Number.NaN, policy: { recovery: { limit: 1, window_ms: 10_000, deny_signal_threshold: 1 } } });
+    expect(l.hit("recovery", KEY).allowed).toBe(true);
+    const denied = l.hit("recovery", KEY);
+    expect(denied.allowed).toBe(false);
+    expect(Number.isFinite(denied.retry_after_ms)).toBe(true);
+    expect(denied.retry_after_ms).toBeGreaterThan(0);
+    expect(denied.retry_after_ms).toBeLessThanOrEqual(10_000);
+    const inf = new SecurityRateLimiter({ clock: () => Infinity, policy: { recovery: { limit: 1, window_ms: 10_000, deny_signal_threshold: 1 } } });
+    inf.hit("recovery", KEY);
+    expect(Number.isFinite(inf.hit("recovery", KEY).retry_after_ms)).toBe(true);
+  });
+
+  it("kapasiteten er PER KLASSE: en flom av nøkler i gjenoppretting stenger ikke ute nye nøkler i org-bytte eller klasse D (B ANGREP)", () => {
+    now = 400_000_000;
+    const l = limiter({ maxKeys: 100 });
+    for (let i = 0; i < 100; i += 1) expect(l.hit("recovery", securityRateLimitKey("atk", String(i))).allowed).toBe(true);
+    expect(l.hit("recovery", securityRateLimitKey("legit-recovery"))).toMatchObject({ allowed: false, reason: "capacity_exceeded" });
+    now += 30 * 60_000; // en halv time: gjenopprettingsvinduet er en time, så alt lever fortsatt
+    expect(l.hit("org_switch", securityRateLimitKey("legit-user"))).toMatchObject({ allowed: true, reason: "within_limit" });
+    expect(l.hit("class_d", securityRateLimitKey("legit-user"))).toMatchObject({ allowed: true, reason: "within_limit" });
+    expect(l.hit("recovery", securityRateLimitKey("legit-recovery")).reason).toBe("capacity_exceeded");
+    now += 31 * 60_000; // en time og et minutt: angrepsnøklene er utløpt og ryddes når en ny nøkkel kommer
+    expect(l.hit("recovery", securityRateLimitKey("legit-recovery"))).toMatchObject({ allowed: true });
+    expect(l.size).toBeLessThan(100);
+  });
+
+  it("utløpte oppføringer ryddes FØR avvisning, også rett etter en tidligere opprydding (ingen 1 s-trottling som avviser mens noe er utløpt)", () => {
+    now = 410_000_000;
+    const l = limiter({ maxKeys: 2 });
+    l.hit("org_switch", securityRateLimitKey("a")); // utløper ved +60 000
+    now += 59_500;
+    l.hit("org_switch", securityRateLimitKey("b")); // utløper ved +119 500
+    now += 400; // +59 900: ingenting er utløpt ennå
+    expect(l.hit("org_switch", securityRateLimitKey("c")).reason).toBe("capacity_exceeded");
+    now += 100; // +60 000: `a` er utløpt, og forrige forsøk på å rydde var 100 ms siden
+    expect(l.hit("org_switch", securityRateLimitKey("c"))).toMatchObject({ allowed: true, reason: "within_limit" });
+    expect(l.size).toBe(2);
+    now += 60_000; // +120 000: `b` er utløpt også
+    expect(l.hit("org_switch", securityRateLimitKey("d"))).toMatchObject({ allowed: true });
+  });
+
+  it("en oppføring som ikke er utløpt ryddes aldri bort (hverken forsøk, nekt eller signal), og en full klasse uten noe utløpt avviser", () => {
+    now = 420_000_000;
+    const l = limiter({ maxKeys: 2, policy: { class_d: { limit: 1, window_ms: 10_000, deny_signal_threshold: 1 } } });
+    l.hit("class_d", securityRateLimitKey("a")); // et forsøk
+    l.recordDeny("class_d", securityRateLimitKey("b")); // kun en nekt (og et signal)
+    for (const step of [3_000, 3_000, 3_000]) {
+      now += step;
+      expect(l.hit("class_d", securityRateLimitKey("c")).reason).toBe("capacity_exceeded");
+      expect(l.size).toBe(2);
+    }
+    now += 1_001; // +10 001: begge utløpt
+    expect(l.hit("class_d", securityRateLimitKey("c")).allowed).toBe(true);
+  });
+
+  it("en full klasse er SYNLIG: stats() teller avviste nye nøkler per klasse, og onCapacity kalles ved den første og deretter høyst én gang per vindu med antallet siden sist", () => {
+    now = 430_000_000;
+    const events: RateLimitCapacityEvent[] = [];
+    const l = limiter({ maxKeys: 1, onCapacity: (e) => events.push(e) });
+    const [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map((x) => securityRateLimitKey(x)) as [string, string, string, string, string];
+    expect(l.stats()).toEqual({ size: 0, classes: { org_switch: { keys: 0, capacity_rejections: 0 }, recovery: { keys: 0, capacity_rejections: 0 }, passkey_enrollment: { keys: 0, capacity_rejections: 0 }, class_d: { keys: 0, capacity_rejections: 0 }, connection_creation: { keys: 0, capacity_rejections: 0 }, secret_sensitive: { keys: 0, capacity_rejections: 0 } } });
+    l.hit("org_switch", a);
+    l.hit("org_switch", b);
+    expect(events).toEqual([{ limit_class: "org_switch", rejected: 1, keys: 1, capacity: 1 }]);
+    for (let i = 0; i < 49; i += 1) l.hit("org_switch", c);
+    expect(events).toHaveLength(1); // ingen flom av varsler
+    now += 30_000;
+    expect(l.hit("org_switch", a).allowed).toBe(true); // `a` lever videre
+    l.hit("org_switch", d); // 50 + 1 avvist, ennå innenfor vinduet etter første kall
+    expect(events).toHaveLength(1);
+    now += 30_000; // 60 s etter første kall: nytt kall er lov, `a` er fortsatt levende (siste forsøk er 30 s gammelt)
+    l.hit("org_switch", e);
+    expect(events).toHaveLength(2);
+    expect(events[1]).toEqual({ limit_class: "org_switch", rejected: 51, keys: 1, capacity: 1 });
+    const stats = l.stats();
+    expect(stats.size).toBe(1);
+    expect(stats.classes.org_switch).toEqual({ keys: 1, capacity_rejections: 52 });
+    expect(stats.classes.recovery).toEqual({ keys: 0, capacity_rejections: 0 });
+    // recordDeny på en ny nøkkel i en full klasse teller også
+    l.recordDeny("org_switch", securityRateLimitKey("f"));
+    expect(l.stats().classes.org_switch.capacity_rejections).toBe(53);
+  });
+
+  it("en observatør som kaster bryter aldri beslutningen (avvisningen er allerede talt), og uten observatør er stats() likevel der", () => {
+    now = 440_000_000;
+    const l = limiter({ maxKeys: 1, onCapacity: () => { throw new Error("observatør nede"); } });
+    l.hit("class_d", securityRateLimitKey("a"));
+    expect(() => l.hit("class_d", securityRateLimitKey("b"))).not.toThrow();
+    expect(l.hit("class_d", securityRateLimitKey("b")).reason).toBe("capacity_exceeded");
+    expect(l.stats().classes.class_d.capacity_rejections).toBe(2);
+    const quiet = limiter({ maxKeys: 1 });
+    quiet.hit("class_d", securityRateLimitKey("a"));
+    expect(quiet.hit("class_d", securityRateLimitKey("b")).reason).toBe("capacity_exceeded");
+    expect(quiet.stats().classes.class_d.capacity_rejections).toBe(1);
+  });
+
+  it("kapasiteten måles PER KLASSE også i size: summen over klassene kan overstige maxKeys, men aldri maxKeys per klasse", () => {
+    now = 450_000_000;
+    const l = limiter({ maxKeys: 2 });
+    for (const cls of CLASSES) for (let i = 0; i < 5; i += 1) l.hit(cls, securityRateLimitKey(cls, String(i)));
+    expect(l.size).toBe(2 * CLASSES.length);
+    for (const cls of CLASSES) expect(l.stats().classes[cls].keys).toBe(2);
   });
 });

@@ -33,8 +33,8 @@
       "modules/core/src/security-events/triage.ts",
       "packages/contracts/src/security-event.ts"
     ],
-    "fingerprint": "sha256:ca145b8c3f20bf663acc5691099e4f9cbc6df7841443688ee813cdb3c30a618c",
-    "changed_at": "2026-12-03T14:48:27.120Z"
+    "fingerprint": "sha256:227a0c757247d162f816051549a00c9592d96948a9cac401601f65e6086ecfb7",
+    "changed_at": "2026-12-03T14:58:29.003Z"
   },
   "code_paths": [
     "apps/api/src/mc-security-events.ts",

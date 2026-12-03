@@ -6,13 +6,15 @@ import {
 
 /**
  * WP-MC13a K7 (SD3, HF3 §11.3): RATE-LIMIT-POLICY som BIBLIOTEK. Typet policy for de seks endepunktklassene (org-bytte, gjenoppretting, passkey-innrulling, klasse D, opprettelse av tilkobling, hemmelighetsfølsomme endepunkter), en ren
- * glidende-vindu-teller med injiserbar klokke, og `denySignal`: GJENTATT NEKT ER ET SIGNAL, ikke bare en 403 (planen §11.3): når et nektet forsøk er gjentatt nok innen vinduet, gir telleren et signal som kan gjøres om til en
+ * glidende-vindu-teller med injiserbar monoton klokke, og `denySignal`: et avslag som gjentas innen vinduet er et varselsignal og ikke bare en HTTP 403 (§11.3). Når nok avslag er talt, gir telleren ett signal som kan gjøres om til en
  * sikkerhetshendelse (`rate_limit.repeated_deny`, som regelen `rate_limit_repeated_deny` varsler om).
  *
  * IKKE koblet inn: ingen rute, ingen `server.ts`, ingen produsent bruker biblioteket ennå (hook-pakken kobler det inn per endepunktklasse; se runbooken). Telleren er PROSESS-LOKAL (minnet i den ene prosessen: api og worker har hver sin; en delt, databasebasert
- * teller er en senere avgjørelse) og BEGRENSET: høyst `maxKeys` samtidige nøkler, og en full tabell uten utløpte oppføringer FEILER LUKKET for en NY nøkkel (`capacity_exceeded`: nekt, aldri «ukjent nøkkel = fri»).
+ * teller er en senere avgjørelse) og BEGRENSET: høyst `maxKeys` samtidige nøkler PER KLASSE (en flom av nøkler i én klasse stenger aldri ute nye nøkler i en annen), utløpte oppføringer ryddes FØR en ny nøkkel avvises, og en full klasse uten utløpte
+ * oppføringer FEILER LUKKET for en NY nøkkel (`capacity_exceeded`: nekt, aldri «ukjent nøkkel = fri»). En full klasse er SYNLIG: en teller per klasse (`stats()`) og et valgfritt kall (`onCapacity`) som hook-pakken kobler til `health_alert`.
  *
- * Vinduet er HALVÅPENT som i regelmotoren: et forsøk med alder STRENGT UNDER vinduet teller, alder lik vinduet er utløpt. Klokken er monoton innad i telleren (en klokke som går bakover gir aldri ekstra rom).
+ * Vinduet er HALVÅPENT som i regelmotoren: et forsøk med alder STRENGT UNDER vinduet teller, alder lik vinduet er utløpt. KLOKKEN er MONOTON: standarden er `process.hrtime` (millisekunder siden prosessstart), aldri veggklokken, så et hopp i systemtiden
+ * (NTP, sommertid, manuell endring) verken fryser vinduene eller gir ekstra rom. En injisert klokke som likevel går bakover gir aldri ekstra rom (telleren husker høyeste verdi), og en ikke-endelig verdi (NaN) erstattes av standardklokken.
  */
 
 export interface SecurityRateLimitRule {
@@ -122,50 +124,89 @@ export interface RateLimitDecision {
   deny_signal: DenySignal | null;
 }
 
+/** Observasjon av en full klasse (kun tall og kode, aldri en nøkkel): kalles ved første avviste nye nøkkel og deretter høyst én gang per vindu for klassen. */
+export interface RateLimitCapacityEvent {
+  limit_class: SecurityRateLimitClass;
+  /** Nye nøkler avvist siden forrige kall for klassen (alltid minst 1). */
+  rejected: number;
+  /** Nøkler klassen holder akkurat nå. */
+  keys: number;
+  /** Høyeste antall nøkler per klasse. */
+  capacity: number;
+}
+
+export interface SecurityRateLimiterStats {
+  /** Totalt antall nøkler på tvers av klassene. */
+  size: number;
+  classes: Readonly<Record<SecurityRateLimitClass, { keys: number; capacity_rejections: number }>>;
+}
+
 interface Entry {
   hits: number[];
   denies: number[];
   lastSignalAt: number | null;
-  lastSeen: number;
 }
+
+interface ClassState {
+  entries: Map<string, Entry>;
+  /** Tidligste tidspunkt noe i klassen KAN være utløpt (en nedre grense): før det er en opprydding meningsløs, og en full klasse avviser en ny nøkkel i O(1). */
+  watermark: number;
+  rejected_total: number;
+  rejected_since_signal: number;
+  last_capacity_signal_at: number | null;
+}
+
+/** Standardklokken: MONOTON (millisekunder siden prosessstart målt med `process.hrtime`), aldri veggklokken. */
+const HR_ORIGIN = process.hrtime.bigint();
+export const monotonicNowMs = (): number => Number((process.hrtime.bigint() - HR_ORIGIN) / 1_000_000n);
 
 export interface SecurityRateLimiterOptions {
   policy?: unknown;
-  /** Millisekunder siden epoke. Injiserbar. */
+  /** Monoton klokke i millisekunder fra en vilkårlig opprinnelse. Standard: `monotonicNowMs` (hrtime). Injiserbar (tester). */
   clock?: () => number;
-  /** Høyst så mange samtidige nøkler (standard 10 000). */
+  /** Høyst så mange samtidige nøkler PER KLASSE (standard 10 000; 1 til 1 000 000). */
   maxKeys?: number;
+  /** Kalles (kaster aldri ut av telleren) når en full klasse avviser en ny nøkkel: se `RateLimitCapacityEvent`. */
+  onCapacity?: (event: RateLimitCapacityEvent) => void;
 }
 
 export class SecurityRateLimiter {
   private readonly policy: SecurityRateLimitPolicy;
   private readonly clock: () => number;
   private readonly maxKeys: number;
-  private readonly entries = new Map<string, Entry>();
+  private readonly onCapacity: ((event: RateLimitCapacityEvent) => void) | undefined;
+  private readonly classes = new Map<SecurityRateLimitClass, ClassState>();
   private last = Number.NEGATIVE_INFINITY;
-  private lastSweep = Number.NEGATIVE_INFINITY;
 
   constructor(options: SecurityRateLimiterOptions = {}) {
     this.policy = resolveSecurityRateLimitPolicy(options.policy);
-    this.clock = options.clock ?? (() => Date.now());
+    this.clock = options.clock ?? monotonicNowMs;
     const maxKeys = options.maxKeys ?? 10_000;
     if (!Number.isInteger(maxKeys) || maxKeys < 1 || maxKeys > 1_000_000) throw new SecurityRateLimitConfigError("out_of_range", "maxKeys");
     this.maxKeys = maxKeys;
+    this.onCapacity = options.onCapacity;
   }
 
-  /** Antall nøkler som holdes akkurat nå (til observasjon og tester). */
+  /** Antall nøkler som holdes akkurat nå, på tvers av klassene (til observasjon og tester). */
   get size(): number {
-    return this.entries.size;
+    let total = 0;
+    for (const state of this.classes.values()) total += state.entries.size;
+    return total;
+  }
+
+  /** Nøkler og avviste nye nøkler per klasse: en full klasse er synlig, ikke en stille nekt. */
+  stats(): SecurityRateLimiterStats {
+    const classes = Object.fromEntries(SECURITY_RATE_LIMIT_CLASSES.map((c) => [c, { keys: this.classes.get(c)?.entries.size ?? 0, capacity_rejections: this.classes.get(c)?.rejected_total ?? 0 }])) as Record<SecurityRateLimitClass, { keys: number; capacity_rejections: number }>;
+    return { size: this.size, classes };
   }
 
   /** Registrerer ET forsøk for (klasse, nøkkel) og avgjør det. Et tillatt forsøk teller mot grensen; et nektet teller mot signalet. */
   hit(cls: SecurityRateLimitClass, key: string): RateLimitDecision {
     const rule = this.rule(cls);
     const now = this.now();
-    const entry = this.entryFor(cls, key, now);
+    const entry = this.entryFor(cls, key, now, rule);
     if (entry === "capacity") return { allowed: false, reason: "capacity_exceeded", limit: rule.limit, remaining: 0, retry_after_ms: rule.window_ms, denies_in_window: 0, deny_signal: null };
     this.prune(entry, now, rule.window_ms);
-    entry.lastSeen = now;
     if (entry.hits.length < rule.limit) {
       entry.hits.push(now);
       return { allowed: true, reason: "within_limit", limit: rule.limit, remaining: rule.limit - entry.hits.length, retry_after_ms: 0, denies_in_window: entry.denies.length, deny_signal: null };
@@ -180,7 +221,7 @@ export class SecurityRateLimiter {
     const rule = this.rule(cls);
     const now = this.now();
     this.assertKey(key);
-    const entry = this.entries.get(`${cls}|${key}`);
+    const entry = this.classes.get(cls)?.entries.get(key);
     const live = entry === undefined ? 0 : entry.hits.filter((t) => now - t < rule.window_ms).length;
     if (live < rule.limit) return { allowed: true, remaining: rule.limit - live, retry_after_ms: 0 };
     const oldest = (entry as Entry).hits.find((t) => now - t < rule.window_ms) as number;
@@ -189,15 +230,14 @@ export class SecurityRateLimiter {
 
   /**
    * Et NEKT fra en ANNEN kontroll (en ugyldig godkjenning, en nektet autorisasjon, en feilet step-up) som skal telle mot signalet uten å bruke opp tillatelsen. Gir et signal når nektene når terskelen (én gang per vindu).
-   * Repeated deny er et signal, ikke bare en 403 (HF3 §11.3).
+   * Gjentatte avslag gir et varselsignal i tillegg til selve 403-svaret (§11.3).
    */
   recordDeny(cls: SecurityRateLimitClass, key: string): DenySignal | null {
     const rule = this.rule(cls);
     const now = this.now();
-    const entry = this.entryFor(cls, key, now);
+    const entry = this.entryFor(cls, key, now, rule);
     if (entry === "capacity") return null;
     this.prune(entry, now, rule.window_ms);
-    entry.lastSeen = now;
     return this.countDeny(cls, entry, now, rule);
   }
 
@@ -213,11 +253,24 @@ export class SecurityRateLimiter {
     if (typeof key !== "string" || !KEY_PATTERN.test(key)) throw new SecurityRateLimitInputError("key_invalid");
   }
 
-  /** Klokken er monoton innad i telleren: en klokke som går bakover gir aldri ekstra rom (eldre forsøk blir ikke «nyere»). */
+  /**
+   * Klokken er monoton innad i telleren. Standardklokken er det allerede (hrtime); en injisert klokke som går bakover gir aldri ekstra rom (høyeste verdi huskes), og en ikke-endelig verdi (NaN, uendelig) erstattes av standardklokken: en
+   * beslutning har aldri en NaN-ventetid.
+   */
   private now(): number {
-    const t = this.clock();
-    if (Number.isFinite(t) && t > this.last) this.last = t;
+    const raw = this.clock();
+    const t = Number.isFinite(raw) ? raw : monotonicNowMs();
+    if (t > this.last) this.last = t;
     return this.last;
+  }
+
+  private state(cls: SecurityRateLimitClass): ClassState {
+    let state = this.classes.get(cls);
+    if (state === undefined) {
+      state = { entries: new Map(), watermark: Number.POSITIVE_INFINITY, rejected_total: 0, rejected_since_signal: 0, last_capacity_signal_at: null };
+      this.classes.set(cls, state);
+    }
+    return state;
   }
 
   private prune(entry: Entry, now: number, windowMs: number): void {
@@ -235,30 +288,54 @@ export class SecurityRateLimiter {
     return { limit_class: cls, denies: entry.denies.length, window_ms: rule.window_ms, threshold: rule.deny_signal_threshold };
   }
 
-  private entryFor(cls: SecurityRateLimitClass, key: string, now: number): Entry | "capacity" {
+  private entryFor(cls: SecurityRateLimitClass, key: string, now: number, rule: SecurityRateLimitRule): Entry | "capacity" {
     this.assertKey(key);
-    const id = `${cls}|${key}`;
-    const existing = this.entries.get(id);
+    const state = this.state(cls);
+    const existing = state.entries.get(key);
     if (existing !== undefined) return existing;
-    if (this.entries.size >= this.maxKeys) {
-      this.sweep(now);
-      if (this.entries.size >= this.maxKeys) return "capacity";
+    if (state.entries.size >= this.maxKeys) {
+      // Utløpte oppføringer ryddes FØR en ny nøkkel avvises (kun når noe kan være utløpt: ellers er avvisningen O(1) og en nøkkelflom koster ikke O(n) per forsøk).
+      if (now >= state.watermark) this.sweep(state, now, rule);
+      if (state.entries.size >= this.maxKeys) {
+        this.noteCapacity(cls, state, now, rule);
+        return "capacity";
+      }
     }
-    const created: Entry = { hits: [], denies: [], lastSignalAt: null, lastSeen: now };
-    this.entries.set(id, created);
+    const created: Entry = { hits: [], denies: [], lastSignalAt: null };
+    state.entries.set(key, created);
+    state.watermark = Math.min(state.watermark, now + rule.window_ms);
     return created;
   }
 
-  /** Fjerner oppføringer uten levende forsøk, nekt eller nylig signal (høyst én gang per sekund: en sveipe er O(n)). Ukjent vindu per oppføring: bruk det lengste (24 timer er øvre grense) for å aldri fjerne noe som ennå teller. */
-  private sweep(now: number): void {
-    if (now - this.lastSweep < 1_000) return;
-    this.lastSweep = now;
-    for (const [id, entry] of this.entries) {
-      const cls = id.slice(0, id.indexOf("|")) as SecurityRateLimitClass;
-      const window = (this.policy[cls] as SecurityRateLimitRule).window_ms;
-      this.prune(entry, now, window);
-      const signalLive = entry.lastSignalAt !== null && now - entry.lastSignalAt < window;
-      if (entry.hits.length === 0 && entry.denies.length === 0 && !signalLive) this.entries.delete(id);
+  /** Fjerner oppføringer uten levende forsøk, nekt eller nylig signal i klassen og husker når neste kan utløpe. */
+  private sweep(state: ClassState, now: number, rule: SecurityRateLimitRule): void {
+    let nextExpiry = Number.POSITIVE_INFINITY;
+    for (const [key, entry] of state.entries) {
+      this.prune(entry, now, rule.window_ms);
+      const signalLive = entry.lastSignalAt !== null && now - entry.lastSignalAt < rule.window_ms;
+      if (entry.hits.length === 0 && entry.denies.length === 0 && !signalLive) {
+        state.entries.delete(key);
+        continue;
+      }
+      // oppføringen kan fjernes når det SISTE den bærer (forsøk, nekt eller signal) er utløpt: det er tidligst da en opprydding igjen har noe å gjøre
+      const newest = Math.max(entry.hits.length > 0 ? (entry.hits[entry.hits.length - 1] as number) : Number.NEGATIVE_INFINITY, entry.denies.length > 0 ? (entry.denies[entry.denies.length - 1] as number) : Number.NEGATIVE_INFINITY, entry.lastSignalAt ?? Number.NEGATIVE_INFINITY);
+      nextExpiry = Math.min(nextExpiry, newest + rule.window_ms);
+    }
+    state.watermark = nextExpiry;
+  }
+
+  private noteCapacity(cls: SecurityRateLimitClass, state: ClassState, now: number, rule: SecurityRateLimitRule): void {
+    state.rejected_total += 1;
+    state.rejected_since_signal += 1;
+    if (this.onCapacity === undefined) return;
+    if (state.last_capacity_signal_at !== null && now - state.last_capacity_signal_at < rule.window_ms) return;
+    state.last_capacity_signal_at = now;
+    const rejected = state.rejected_since_signal;
+    state.rejected_since_signal = 0;
+    try {
+      this.onCapacity({ limit_class: cls, rejected, keys: state.entries.size, capacity: this.maxKeys });
+    } catch {
+      // en feilende observatør bryter aldri en beslutning: tellerne i `stats()` har allerede registrert avvisningen
     }
   }
 }

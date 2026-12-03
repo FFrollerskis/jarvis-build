@@ -252,7 +252,8 @@ const FILE_POLICY: Readonly<Record<string, readonly string[]>> = {
   "delivery.ts": PURE,
   "flood.ts": PURE,
   "index.ts": PURE,
-  "rate-limit.ts": [...ALWAYS, "console", "randomUUID", "randomBytes", "randomInt", "Math.random", "setTimeout", "setInterval", "setImmediate", "queueMicrotask"],
+  // standardklokken er hrtime (`process.hrtime`, tillatt kun her): ingen veggklokke (`Date.now`, `new Date()`), ingen tilfeldighet, ingen tidtaker (B LOW 1: veggklokken kan hoppe og fryse vinduene)
+  "rate-limit.ts": [...ALWAYS, ...NO_CLOCK, "console", "randomUUID", "randomBytes", "randomInt", "setTimeout", "setInterval", "setImmediate", "queueMicrotask"],
   "recorder.ts": [...ALWAYS, "process", "Math.random"],
   "rules.ts": PURE,
   "store.ts": STORAGE,

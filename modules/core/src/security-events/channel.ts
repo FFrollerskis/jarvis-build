@@ -6,7 +6,7 @@ import {
 import type { AlertDeliveryOptions, AlertDeliveryResult, AlertSink, SecurityAlertNotification } from "./alert-sink.ts";
 
 /**
- * WP-MC13a K6 (DV7, HF3 §11.2): UAVHENGIG VARSLINGSKANAL. Eierens varsel må ha minst én kanal som IKKE avhenger av en org-tilkobling som kan være kompromittert eller tilbakekalt. Her er kanalen en PORT (`IndependentAlertChannel`) med en
+ * WP-MC13a K6 (DV7, HF3 §11.2): UAVHENGIG VARSLINGSKANAL. Varselet til eieren trenger en kanal som er uavhengig av organisasjonstilkoblinger (de kan være brutt, tilbakekalt eller overtatt). Her er kanalen en PORT (`IndependentAlertChannel`) med en
  * leverandørnøytral adapter (`ProviderIndependentAlertChannel`) over en minimal transportport (`AlertTransport`); selve leverandørkallene (Twilio SMS og Telegram, via de EKSISTERENDE comms-/transport-adapterne, ingen ny leverandør eller SDK) ligger i
  * `apps/api/src/security-alert-channel.ts`. Kjernen kjenner ingen leverandør, har ingen nettverkskode og ingen database.
  *

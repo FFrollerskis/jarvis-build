@@ -70,7 +70,7 @@ export const SECURITY_EVENT_ACTIONS = [
   "auth.login_failed",
   "auth.step_up_failed",
   "audit.checkpoint_failure",
-  /** HF3 §11.3: gjentatt nekt fra en rate-limit-klasse er et signal, ikke bare en 403. Lages av `denySignal` (rate-limit-biblioteket). */
+  /** HF3 §11.3: et avslag som gjentas i en rate-limit-klasse er et varselsignal og ikke bare en HTTP 403. Lages av `denySignal` (rate-limit-biblioteket). */
   "rate_limit.repeated_deny",
   /** Hjelpetype: lagres KUN av recorderen selv når flomvernet slår inn (aldri av en produsent). */
   "plane.flood",
@@ -161,7 +161,7 @@ export const SecurityActorKindSchema = z.enum(SECURITY_ACTOR_KINDS);
 export type SecurityActorKind = z.infer<typeof SecurityActorKindSchema>;
 
 /** Rate-limit-klassene (HF3 §11.3). Brukes både av rate-limit-biblioteket og som lukket detaljverdi på `rate_limit.repeated_deny`. */
-export const SECURITY_RATE_LIMIT_CLASSES = ["org_switch", "recovery", "passkey_enrollment", "class_d", "connection_creation", "secret_sensitive"] as const;
+export const SECURITY_RATE_LIMIT_CLASSES = ["class_d", "connection_creation", "org_switch", "passkey_enrollment", "recovery", "secret_sensitive"] as const;
 export const SecurityRateLimitClassSchema = z.enum(SECURITY_RATE_LIMIT_CLASSES);
 export type SecurityRateLimitClass = z.infer<typeof SecurityRateLimitClassSchema>;
 

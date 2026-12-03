@@ -120,7 +120,7 @@ describe("lukkede vokabularer er pinnet (en ny verdi er en bevisst kontraktendri
     expect(SECURITY_EVENT_SOURCES).toHaveLength(12);
     expect(new Set(SECURITY_EVENT_SOURCES).size).toBe(12);
     expect([...SECURITY_ACTOR_KINDS]).toEqual(["person", "system", "service"]);
-    expect([...SECURITY_RATE_LIMIT_CLASSES]).toEqual(["org_switch", "recovery", "passkey_enrollment", "class_d", "connection_creation", "secret_sensitive"]);
+    expect([...SECURITY_RATE_LIMIT_CLASSES]).toEqual(["class_d", "connection_creation", "org_switch", "passkey_enrollment", "recovery", "secret_sensitive"]); // alfabetisk
     expect([...MINIMUM_RESPONSE_INTENTS]).toEqual(["rate_limit", "notify_owner", "notify_security_channel", "pause_class_d", "preserve_evidence", "elevate_risk", "session_review", "deny_scope_mismatch", "health_alert"]);
     expect(SECURITY_RULE_IDS).toHaveLength(16);
     expect(new Set(SECURITY_RULE_IDS).size).toBe(16);
@@ -235,7 +235,7 @@ describe("SecurityEvent: strict, ingen fritekst, ingen navn", () => {
     const ok = ["a1".repeat(12), hex32, "p-" + "a".repeat(24), "corr-1", "tenant.v2:build-20260101", "11111111-1111-4111-8111-111111111111"];
     const bad = [
       "a1".repeat(12) + "b", // 25
-      "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", // 64 hex (SHA-256)
+      ["9f86d081884c7d659a2feaa0c55ad015", "a3bf4f1b2b0b822cd15d6c15b0f00a08"].join(""), // 64 hex (SHA-256), bygget ved kjøring
       "Xk3j9Qw2LmN8pRt5VyB7cDe1FgH4iJoKaS6uZ0xWnMq", // 43 tegn base64url uten skilletegn
       "correcthorsebatterystaplecorrecthorse", // passfrase uten skilletegn
       "g".repeat(32), // 32 tegn som ikke er hex

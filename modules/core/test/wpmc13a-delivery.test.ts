@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SecurityEventRecorder, createPool } from "@jarvis/core";
-import { createMc13aRig, FakeSink, summary } from "./support/mc13a-rig.ts";
+import { createMc13aRig, FakeSink, summary, UNSAFE_VENDOR_MARKER } from "./support/mc13a-rig.ts";
 
 /**
  * WP-MC13a fiks-runde 1 (review B HIGH-1, A-F1, A-F2, A-L6): LEVERINGSMODELLEN, mot ekte Postgres 16 og runtime-rollen. Bevist her:
@@ -355,6 +355,6 @@ describe("E: record() venter ikke på leveringen som standard (deferred), og inl
     await rig.makeDue(t);
     const unsafe = await rig.make(new FakeSink({ mode: "unsafe_code" })).dispatchPending({ tenantIds: [t] });
     expect(unsafe.codes).toEqual(["delivery_failed"]);
-    expect(JSON.stringify(await rig.rows("SELECT notify_last_error FROM security_alerts WHERE tenant_id = $1", [t]))).not.toContain("12345678");
+    expect(JSON.stringify(await rig.rows("SELECT notify_last_error FROM security_alerts WHERE tenant_id = $1", [t]))).not.toContain(UNSAFE_VENDOR_MARKER);
   }, 30_000);
 });

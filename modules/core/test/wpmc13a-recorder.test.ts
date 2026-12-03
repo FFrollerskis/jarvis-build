@@ -5,7 +5,7 @@ import {
   type SecurityAlertCandidate
 } from "@jarvis/core";
 import { upsertSecurityAlert } from "../src/security-events/alerts.ts";
-import { FakeSink, createMc13aRig, summary } from "./support/mc13a-rig.ts";
+import { FakeSink, UNSAFE_VENDOR_MARKER, createMc13aRig, summary } from "./support/mc13a-rig.ts";
 
 /**
  * WP-MC13a K5 (mot ekte Postgres 16, runtime-rollen): recorderen som helhet. Bevist her: validering og fail-safe (kaster med kode, aldri verdi), tenant-transaksjon (hendelse og varsel committes sammen), terskelkryssing gir NØYAKTIG ÉN varsel
@@ -490,7 +490,7 @@ describe("F: levering etter commit, utboks-spor og kanalsvikt (health_alert, ikk
     const unsafe = new FakeSink({ mode: "unsafe_code" });
     const r4 = recorded(await make(unsafe).record(recovery(t)));
     expect(r4.delivery.codes).toEqual(["delivery_failed"]);
-    expect(JSON.stringify(await rows("SELECT notify_last_error FROM security_alerts WHERE tenant_id = $1", [t]))).not.toContain("12345678");
+    expect(JSON.stringify(await rows("SELECT notify_last_error FROM security_alerts WHERE tenant_id = $1", [t]))).not.toContain(UNSAFE_VENDOR_MARKER);
   });
 
   it("dispatchPending leverer et varsel som ikke ble levert (kanalen er tilbake), setter notified_at og leverer aldri samme varsel to ganger", async () => {

@@ -16,6 +16,9 @@ export const testTriageAuthority: SecurityAlertTriageAuthority = Object.freeze<S
  * (slik en produsent i en tenant-transaksjon ville gjort).
  */
 
+/** Leverandørtekst en usikker feilkode bærer (aldri tall som ligner et telefonnummer: repoet er offentlig). Testene kontrollerer at den aldri havner i databasen. */
+export const UNSAFE_VENDOR_MARKER = ["hemmelig", "verdi", "fra", "kanalen"].join("-");
+
 export interface RigSinkOptions {
   mode?: "ok" | "fail" | "throw" | "hang" | "rate_limited" | "unsafe_code";
   /** Latens i ms før svar (reell tid). */
@@ -56,7 +59,7 @@ export class FakeSink implements AlertSink {
     if (this.mode === "hang") return new Promise<AlertDeliveryResult>(() => undefined);
     if (this.mode === "fail") return { ok: false, code: "channel_send_failed" };
     if (this.mode === "rate_limited") return { ok: false, code: "delivery_rate_limited" };
-    if (this.mode === "unsafe_code") return { ok: false, code: "Kanalen sa: 12345678 er ugyldig" };
+    if (this.mode === "unsafe_code") return { ok: false, code: `Kanalen sa: ${UNSAFE_VENDOR_MARKER} er ugyldig` };
     return { ok: true };
   }
   perAlert(alertId: string): number {
