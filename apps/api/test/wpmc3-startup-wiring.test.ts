@@ -154,11 +154,12 @@ describe("C: flagg PÅ", () => {
     const rt = await startOrgSessions({ pool: app, env: ON, log: () => undefined });
     const service = rt.api({ devices: new DeviceService(app), sessions: new SessionService(app), identity: new IdentityService(app, { membershipV2: true }), grants: new SessionGrantService(app, rt.grants) }).orgSessions?.service;
     expect(service).toBeDefined();
-    const grant = (strength: "active" | "signed") => ({ tenant_id: home, person_id: person, device_id: "d-x", session_id: "s-x", memory_space: "business", channel: "web", auth_strength: strength, expires_at_ms: Date.now() + 60_000, device_key_fingerprint: "ab".repeat(32) }) as never;
+    // (identitet og kilde-grant er ett og samme bevis: kanal og styrke er like i begge; en inkonsistent forespørsel feiler lukket, se `wpmc3-fix1-switch-audit`)
+    const grant = (strength: "active" | "signed", channel: "web" | "voice") => ({ tenant_id: home, person_id: person, device_id: "d-x", session_id: "s-x", memory_space: "business", channel, auth_strength: strength, expires_at_ms: Date.now() + 60_000, device_key_fingerprint: "ab".repeat(32) }) as never;
     const identity = (strength: "active" | "signed", channel: "web" | "voice") => ({ person_id: person, tenant_id: home, memory_space_id: "business", session_id: "s-x", device_id: "d-x", channel, auth_strength: strength }) as never;
-    expect(await service?.switchOrg({ identity: identity("active", "web"), grant: grant("active"), target_tenant_id: ext })).toEqual({ ok: false, code: "step_up_required" });
-    expect(await service?.switchOrg({ identity: identity("signed", "web"), grant: grant("signed"), target_tenant_id: ext })).toEqual({ ok: false, code: "target_device_not_enrolled" });
-    expect(await service?.switchOrg({ identity: identity("signed", "voice"), grant: grant("signed"), target_tenant_id: ext })).toEqual({ ok: false, code: "step_up_required" });
+    expect(await service?.switchOrg({ identity: identity("active", "web"), grant: grant("active", "web"), target_tenant_id: ext })).toEqual({ ok: false, code: "step_up_required" });
+    expect(await service?.switchOrg({ identity: identity("signed", "web"), grant: grant("signed", "web"), target_tenant_id: ext })).toEqual({ ok: false, code: "target_device_not_enrolled" });
+    expect(await service?.switchOrg({ identity: identity("signed", "voice"), grant: grant("signed", "voice"), target_tenant_id: ext })).toEqual({ ok: false, code: "step_up_required" });
   });
 
   it("en injisert IdP-helsekilde (porten) gir seg til grants-valget; uten den er porten standard `healthy`", async () => {

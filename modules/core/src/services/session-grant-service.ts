@@ -6,7 +6,10 @@ import {
   derivedGrantExpiryMs,
   evaluateOrgSessionBinding,
   evaluatePolicyVersionBinding,
+  isValidPolicyVersion,
   newSessionDecision,
+  normalizePortTimeoutMs,
+  readPortWithTimeout,
   resolveIdpHealthState,
   type AuthStrength,
   type Channel,
@@ -175,29 +178,41 @@ export interface SessionGrantServiceOptions {
   idpHealth?: IdpHealthSource | undefined;
   /** WP-MC3 K4: den gjeldende authority-policyens versjon per tenant (MC-7 implementerer). Uten kilde lagres `policy_version` aldri, og et grant som bærer en versjon nektes (kan ikke verifiseres). */
   policyVersion?: PolicyVersionSource | undefined;
+  /**
+   * WP-MC3 fiks-runde 1: tidsgrense (ms) for portene som leses INNE I en åpen transaksjon (IdP-helse og policyversjon ved utstedelse, policyversjon i `verify`). En port som ikke svarer innen fristen regnes som utilgjengelig (fail closed:
+   * IdP = `degraded_long`, policy = `policy_version_unavailable`/`grant_policy_version_changed`), så den aldri kan holde transaksjonen, enhetslåsen og forbindelsen åpne. Standard `PORT_TIMEOUT_DEFAULT_MS` (250 ms), kappet til `PORT_TIMEOUT_MAX_MS`.
+   */
+  portTimeoutMs?: number | undefined;
 }
 
 export class SessionGrantService {
   private readonly orgSessions: boolean;
+  private readonly portTimeoutMs: number;
 
   constructor(
     private readonly pool: pg.Pool,
     private readonly options: SessionGrantServiceOptions = {}
   ) {
     this.orgSessions = options.orgSessions === true;
+    this.portTimeoutMs = normalizePortTimeoutMs(options.portTimeoutMs);
   }
 
-  /** `policy_version` for en NY utstedelse: kilden (hvis konfigurert) sin versjon for tenanten, ellers `null`. Kaster `OrgSessionIssueDenied` hvis kilden ikke kan svare (fail closed). */
+  /**
+   * `policy_version` for en NY utstedelse: kilden (hvis konfigurert) sin versjon for tenanten, ellers `null`. Kilden leses med tidsgrense. FAIL CLOSED med faste revisjonskoder (aldri en rå databasefeil, aldri fritekst): en kilde som kaster eller ikke
+   * svarer innen fristen = `policy_version_unavailable`; en versjon utenfor 1..2147483647 (int4-kolonnen) = `policy_version_invalid`. Begge er `OrgSessionIssueDenied("unknown_membership")` med detaljen i `audit` (som havner i revisjonen), og begge skjer FØR noe skrives.
+   */
   private async policyVersionForIssue(tenantId: string): Promise<number | null> {
-    if (this.options.policyVersion === undefined) return null;
+    const source = this.options.policyVersion;
+    if (source === undefined) return null;
+    let version: number | null;
     try {
-      const version = await this.options.policyVersion.current(tenantId);
-      if (version === null) return null;
-      if (!Number.isSafeInteger(version) || version < 1) throw new Error("invalid_policy_version");
-      return version;
+      version = await readPortWithTimeout(() => source.current(tenantId), this.portTimeoutMs);
     } catch {
-      throw new OrgSessionIssueDenied("unknown_membership", "policy_version_unavailable");
+      throw new OrgSessionIssueDenied("unknown_membership", "policy_version_unavailable", { detail: "policy_version_unavailable" });
     }
+    if (version === null) return null;
+    if (!isValidPolicyVersion(version)) throw new OrgSessionIssueDenied("unknown_membership", "policy_version_invalid", { detail: "policy_version_invalid" });
+    return version;
   }
 
   /**
@@ -205,7 +220,8 @@ export class SessionGrantService {
    * (3) medlemskap og organisasjon leses i ÉN setning i SAMME transaksjon som INSERT-en, og må være brukbare (samme avgjørelse som `verify`), (4) policyversjonen. Først da skrives grantet med epoken som GJALDT i det øyeblikksbildet.
    */
   private async issueOrgBoundOn(client: pg.PoolClient, input: SessionGrantIssueInput, nowMs: number): Promise<IssuedSessionGrant> {
-    const idp = await resolveIdpHealthState(this.options.idpHealth);
+    // IdP-porten leses med tidsgrense: en kilde som henger kan ikke holde denne transaksjonen (og enhetens radlås) åpen; ingen svar innen fristen = `degraded_long` (fail closed).
+    const idp = await resolveIdpHealthState(this.options.idpHealth, this.portTimeoutMs);
     const decision = newSessionDecision(input.auth_strength, idp.state);
     if (!decision.allowed) throw new OrgSessionIssueDenied("idp_degraded", decision.code, { detail: decision.code, idp_state: idp.state, fail_closed: idp.fail_closed });
     if (input.expires_cap_ms !== undefined && !(input.expires_cap_ms > nowMs)) throw new OrgSessionIssueDenied("unknown_membership", "source_grant_expired", { detail: "source_grant_expired" });
@@ -447,11 +463,17 @@ export class SessionGrantService {
         if (!verdict.ok) return deny(verdict.reason, verdict.detail);
       }
       if (boundPolicy !== null) {
+        const source = this.options.policyVersion;
         let current: number | null | "unavailable" | undefined;
-        try {
-          current = this.options.policyVersion === undefined ? undefined : await this.options.policyVersion.current(tenantId);
-        } catch {
-          current = "unavailable";
+        if (source === undefined) {
+          current = undefined;
+        } else {
+          try {
+            // Med tidsgrense (samme som ved utstedelse): en kilde som henger kan ikke holde denne transaksjonen og forbindelsen; ingen svar innen fristen = utilgjengelig (nektet).
+            current = await readPortWithTimeout(() => source.current(tenantId), this.portTimeoutMs);
+          } catch {
+            current = "unavailable";
+          }
         }
         const policy = evaluatePolicyVersionBinding(boundPolicy, current);
         if (!policy.ok) return deny(policy.reason, current === undefined ? "policy_source_missing" : current === "unavailable" ? "policy_source_unavailable" : "policy_version_mismatch");

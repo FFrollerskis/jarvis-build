@@ -6,7 +6,7 @@
  * (IdP-tilstand kommer inn via porten `IdpHealthSource`; wiring mot en ekte helsekilde er `DEFERRED`, se docs/runbooks/WPMC3_ORG_SESSIONS.md).
  */
 import { z } from "zod";
-import { AuthStrengthSchema } from "./identity.ts";
+import { AuthStrengthSchema, POLICY_VERSION_MAX } from "./identity.ts";
 import { MC_MEMBERSHIP_V2_ENV, membershipUsabilityFromWindow, orgLifecycleCapabilities } from "./organization.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -72,18 +72,63 @@ export function normalizeIdpHealthState(value: unknown): IdpHealthState {
   return isIdpHealthState(value) ? value : "degraded_long";
 }
 
-/** Leser porten fail closed: en kastet feil eller en ukjent verdi gir `degraded_long`. */
-export async function resolveIdpHealthState(source: IdpHealthSource | undefined): Promise<{ readonly state: IdpHealthState; readonly fail_closed: boolean }> {
+/**
+ * Standard tidsgrense (ms) for en port som leses INNE I en åpen databasetransaksjon (IdP-helse og policyversjon ved utstedelse, policyversjon i `verify`). Uten en grense holdt en port som aldri svarer transaksjonen åpen
+ * (med enhetens radlås, den rådgivende sesjonslåsen og en pool-forbindelse) så lenge porten hang. 250 ms er raust for et lokalt oppslag og kort nok til at en hengende port ikke kan holde poolen opptatt.
+ */
+export const PORT_TIMEOUT_DEFAULT_MS = 250;
+/** Øvre grense for en injisert tidsgrense: en konfigurasjon kan aldri la en port holde en transaksjon åpen lenger enn dette. */
+export const PORT_TIMEOUT_MAX_MS = 5_000;
+
+/** En ugyldig tidsgrense (ikke et endelig tall, under 1 ms) gir standarden; en for stor kappes til taket. Alltid et helt antall ms. */
+export function normalizePortTimeoutMs(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 1) return PORT_TIMEOUT_DEFAULT_MS;
+  return Math.min(Math.floor(value), PORT_TIMEOUT_MAX_MS);
+}
+
+/** Kastes av `readPortWithTimeout` når en port ikke svarer innen fristen. Bærer ingen data. */
+export class PortTimeoutError extends Error {
+  constructor() {
+    super("port_timeout");
+    this.name = "PortTimeoutError";
+  }
+}
+
+/**
+ * Leser en port med tidsgrense: `Promise.race` mot et tidsavbrudd, og tidtakeren ryddes ALLTID (`finally`), også ved feil og ved tidsavbrudd. En synkron feil fra `read` blir en avvisning (fanges av kalleren), et sent svar eller en sen feil
+ * etter fristen ignoreres uten uhåndterte avvisninger (`Promise.race` har allerede en behandler på begge løftene). Fristen normaliseres (`normalizePortTimeoutMs`).
+ */
+export async function readPortWithTimeout<T>(read: () => T | PromiseLike<T>, timeoutMs: number = PORT_TIMEOUT_DEFAULT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new PortTimeoutError()), normalizePortTimeoutMs(timeoutMs));
+    });
+    return await Promise.race([Promise.resolve().then(read), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * Leser porten fail closed: en kastet feil, en ukjent verdi OG en kilde som ikke svarer innen fristen (`timeoutMs`, standard `PORT_TIMEOUT_DEFAULT_MS`) gir `degraded_long`. Kalles inne i en åpen transaksjon (utstedelsen), så fristen
+ * er en grense for hvor lenge transaksjonen kan holdes av en hengende kilde.
+ */
+export async function resolveIdpHealthState(source: IdpHealthSource | undefined, timeoutMs: number = PORT_TIMEOUT_DEFAULT_MS): Promise<{ readonly state: IdpHealthState; readonly fail_closed: boolean }> {
   if (source === undefined) return { state: "healthy", fail_closed: false };
   try {
-    const raw: unknown = await source.current();
+    const raw: unknown = await readPortWithTimeout(() => source.current(), timeoutMs);
     return isIdpHealthState(raw) ? { state: raw, fail_closed: false } : { state: "degraded_long", fail_closed: true };
   } catch {
     return { state: "degraded_long", fail_closed: true };
   }
 }
 
-export type OrgActionClass = "A" | "B" | "C" | "D";
+export type OrgActionClass =
+  | "A"
+  | "B"
+  | "C"
+  | "D";
 
 export interface OrgSessionCapabilities {
   /** Tilstanden regelen er avgjort mot (en ukjent inndata er allerede `degraded_long`). */
@@ -101,15 +146,20 @@ export interface OrgSessionCapabilities {
   readonly passkey_enrollment: boolean;
 }
 
-const ALL_CLASSES: readonly OrgActionClass[] = Object.freeze(["A", "B", "C", "D"] as const);
+const ALL_CLASSES: readonly OrgActionClass[] = Object.freeze([
+  "A",
+  "B",
+  "C",
+  "D"
+] as const);
 
 /**
- * HF3 §14.2 «Degraded mode - låst policy», rad for rad (testet håndskrevet i `org-session.test.ts`):
- *  - `healthy`: intet tak (A-D etter policy), alt tillatt som før.
- *  - `degraded_short` (IdP kort nede): eksisterende gyldige org-sesjoner fortsetter innenfor eksisterende scope for A og B (reversible lavrisiko-handlinger). FORBUDT: nye brukere/medlemskap, recovery og nye høyrisiko-sesjoner. Klasse C (ekstern effekt
- *    innen mandat) og D står ikke på tillatt-listen og nektes derfor (fail closed; planens «Tillatt»-kolonne er en positiv liste), og med dem finans, nye connections, rolleendringer og passkey-innrullering.
- *  - `degraded_long` (IdP lengre nede): kun A (lesing) på en fortsatt gyldig sesjon. Klasse D, finans, nye connections, rolleendringer og passkey-innrullering nektes, og alt som er forbudt ved kort nedetid er fortsatt forbudt.
- *  - ukjent IdP-tilstand ELLER ukjent autentiseringsstyrke på sesjonen: `degraded_long` med `fail_closed: true`.
+ * Taket for en org-sesjon mens identitetsleverandøren er degradert (HF3 §14.2; hver tilstand er testet håndskrevet i `wpmc3-org-session.test.ts`). Reglene leses som en tillatt-liste: det som ikke er nevnt som tillatt, nektes (fail closed).
+ *  - `healthy`: ingen begrensning fra denne regelen; policyen avgjør som før.
+ *  - `degraded_short`: eksisterende, gyldige sesjoner fortsetter innenfor sitt eksisterende virkeområde, men kun for handlingsklasse A og B. Nye brukere og medlemskap, gjenoppretting og nye høyrisiko-sesjoner er forbudt.
+ *    Klasse C og D er ikke på listen og nektes, og med dem økonomi, nye tilkoblinger, rolleendringer og innrulling av passnøkler.
+ *  - `degraded_long`: en eksisterende, gyldig sesjon kan kun lese (klasse A); alt annet nektes, og alt som er forbudt ved kort nedetid er fortsatt forbudt.
+ *  - ukjent tilstand ELLER ukjent autentiseringsstyrke på sesjonen: som `degraded_long`, med `fail_closed: true`.
  * Funksjonen avgjør kun TAKET; den utsteder, nekter og logger ingenting selv. Håndhevelse: nye sesjoner nektes i `issueOn`/`switch-org` (`newSessionDecision`); policyen (MC-7) kobler taket til de enkelte handlingene.
  */
 export function orgSessionCapabilities(grant: { readonly auth_strength?: unknown } | null | undefined, idpState: unknown): OrgSessionCapabilities {
@@ -238,13 +288,18 @@ export function evaluateOrgSessionBinding(bound: OrgSessionBoundGrant, current: 
 
 export type PolicyVersionVerdict = { readonly ok: true } | { readonly ok: false; readonly reason: "grant_policy_version_changed" };
 
+/** En gyldig `policy_version`: et trygt heltall i 1..`POLICY_VERSION_MAX` (int4-kolonnen `session_grants.policy_version`). Alt annet (0, negativt, brøk, NaN, streng, over taket) er ugyldig og nektes FØR noe skrives. */
+export function isValidPolicyVersion(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= POLICY_VERSION_MAX;
+}
+
 /**
- * `policy_version` lagres og sammenlignes KUN når grantet bærer den (MC-7 fyller den; MC-3 fyller den aldri selv). Bærer grantet en versjon, MÅ nåværende versjon være kjent og lik: en manglende kilde (`undefined`), en kilde som ikke
- * kunne svare (`"unavailable"`) eller en annen versjon nekter (fail closed). Et grant uten versjon er upåvirket.
+ * `policy_version` lagres og sammenlignes KUN når grantet bærer den (MC-7 fyller den; MC-3 fyller den aldri selv). Bærer grantet en versjon, MÅ den være gyldig (`isValidPolicyVersion`) og nåværende versjon være kjent og lik: en manglende
+ * kilde (`undefined`), en kilde som ikke kunne svare (`"unavailable"`), en annen versjon eller en versjon utenfor taket nekter (fail closed). Et grant uten versjon er upåvirket.
  */
 export function evaluatePolicyVersionBinding(boundVersion: number | null, currentVersion: number | null | "unavailable" | undefined): PolicyVersionVerdict {
   if (boundVersion === null) return { ok: true };
-  if (typeof currentVersion !== "number" || !Number.isSafeInteger(currentVersion) || currentVersion !== boundVersion) return { ok: false, reason: "grant_policy_version_changed" };
+  if (!isValidPolicyVersion(boundVersion) || currentVersion !== boundVersion) return { ok: false, reason: "grant_policy_version_changed" };
   return { ok: true };
 }
 
@@ -267,7 +322,10 @@ export function clientSafeGrantReason(reason: string): string {
   return (ORG_SESSION_GRANT_DENIAL_REASONS as readonly string[]).includes(reason) ? REAUTHORIZATION_REQUIRED : reason;
 }
 
-/** Faste koder i revisjonsraden `session.org_switch_denied` (aldri fritekst, aldri klientens verdier). */
+/**
+ * Faste koder i revisjonsraden `session.org_switch_denied` (aldri fritekst, aldri klientens verdier). `policy_version_unavailable` (fiks-runde 1): policykilden kunne ikke gi en gyldig versjon (kastet, ingen svar innen fristen, eller en versjon
+ * utenfor 1..`POLICY_VERSION_MAX`; detaljen i raden skiller `policy_version_unavailable` fra `policy_version_invalid`). Før fikk dette den misvisende koden `target_membership_unusable`.
+ */
 export const ORG_SWITCH_DENIAL_CODES = [
   "same_tenant",
   "target_membership_missing",
@@ -277,7 +335,8 @@ export const ORG_SWITCH_DENIAL_CODES = [
   "idp_degraded",
   "target_device_not_enrolled",
   "target_authorization_failed",
-  "source_grant_expired"
+  "source_grant_expired",
+  "policy_version_unavailable"
 ] as const;
 export type OrgSwitchDenialCode = (typeof ORG_SWITCH_DENIAL_CODES)[number];
 
@@ -302,6 +361,40 @@ export function defaultSwitchMemorySpace(tenantKind: string): "business" | "pers
 export function derivedGrantExpiryMs(nowMs: number, ttlMs: number, sourceExpiresAtMs: number | undefined): number {
   const own = nowMs + ttlMs;
   return sourceExpiresAtMs === undefined ? own : Math.min(own, sourceExpiresAtMs);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Ubetrodd inndata fra kroppen (fiks-runde 1): tenant-id-form og kontrolltegn
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Formen en tenant-id har: den SAMME som eier-konfigurasjonen (`owner-config.ts`) og provisjoneringen av bedrifts-tenants krever (`[a-z0-9][a-z0-9_-]{1,63}`: 2-64 tegn, små bokstaver, tall, bindestrek og understrek, aldri skilletegn først). En måltenant
+ * fra en kropp som ikke har denne formen kan aldri være en eksisterende tenant, og avvises som 400 FØR tjenesten kalles (en drift-test låser at formen er lik eier-konfigurasjonens).
+ */
+export const TENANT_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{1,63}$/;
+
+/**
+ * Inneholder strengen et kontrolltegn (C0 0x00-0x1F inkl. NUL, DEL 0x7F, C1 0x80-0x9F, linje-/avsnittsskille U+2028/U+2029) eller ugyldig Unicode (et løst høyt eller lavt surrogat)? Slike tegn har ingenting i en id eller et token, og en NUL i en streng
+ * som sendes til databasen gir en rå feil (22021) i stedet for et avslag. Kun tallsammenligning (ingen regulært uttrykk med kontrolltegn, ingen `isWellFormed`: `lib` er ES2022).
+ */
+export function hasControlOrInvalidUnicode(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const unit = value.charCodeAt(i);
+    if (unit <= 0x1f || (unit >= 0x7f && unit <= 0x9f) || unit === 0x2028 || unit === 0x2029) return true;
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** En måltenant-id fra en ubetrodd kropp er gyldig kun hvis den er en streng uten kontrolltegn/ugyldig Unicode (eksplisitt nekt, uavhengig av formen under) og har tenant-id-formen. Alt annet er `false`; kalleren avviser som 400. */
+export function isValidTenantIdInput(value: unknown): value is string {
+  return typeof value === "string" && !hasControlOrInvalidUnicode(value) && TENANT_ID_PATTERN.test(value);
 }
 
 /** Org-bundne felt på identiteten (kun med flagget PÅ og et grant som bærer dem). Tom objekt ellers, så identiteten er byte-lik main. */

@@ -162,7 +162,12 @@ describe("G: IdP-regelen så langt den berører utstedelsen", () => {
   it("orgSessionCapabilities: ukjent styrke eller null-grant er degraded_long med fail_closed; healthy er uten tak", () => {
     expect(orgSessionCapabilities(null, "healthy").fail_closed).toBe(true);
     expect(orgSessionCapabilities(undefined, "degraded_short").class_ceiling).toEqual(["A"]);
-    expect(orgSessionCapabilities({ auth_strength: "signed" }, "healthy").class_ceiling).toEqual(["A", "B", "C", "D"]);
+    expect(orgSessionCapabilities({ auth_strength: "signed" }, "healthy").class_ceiling).toEqual([
+      "A",
+      "B",
+      "C",
+      "D"
+    ]);
     expect(orgSessionCapabilities({ auth_strength: "signed" }, "degraded_short").class_ceiling).toEqual(["A", "B"]);
     expect(orgSessionCapabilities({ auth_strength: "signed" }, "degraded_long").class_ceiling).toEqual(["A"]);
     expect(AuthStrengthSchema.options).toEqual(["passive", "active", "signed"]);

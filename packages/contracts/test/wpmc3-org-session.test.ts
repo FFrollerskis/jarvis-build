@@ -120,19 +120,33 @@ describe("C: IdP-porten (fail closed)", () => {
   });
 });
 
-describe("D: orgSessionCapabilities = HF3 §14.2, rad for rad", () => {
+describe("D: orgSessionCapabilities per IdP-tilstand (tak for handlingsklasser, forbudte felt)", () => {
   const grant = { auth_strength: "signed" } as const;
-  const FORBIDDEN_WHEN_DEGRADED = ["new_high_risk_sessions", "new_memberships", "recovery", "finance", "new_connections", "role_changes", "passkey_enrollment"] as const;
+  const FORBIDDEN_WHEN_DEGRADED = [
+    "new_high_risk_sessions",
+    "new_memberships",
+    "recovery",
+    "finance",
+    "new_connections",
+    "role_changes",
+    "passkey_enrollment"
+  ] as const;
+  const ALL_CLASSES = [
+    "A",
+    "B",
+    "C",
+    "D"
+  ];
 
-  it("IdP frisk: intet tak fra regelen (A-D etter policy) og alt tillatt som før", () => {
+  it("IdP frisk: intet tak fra regelen (alle fire klasser etter policy) og alt tillatt som før", () => {
     const c = orgSessionCapabilities(grant, "healthy");
     expect(c.idp_state).toBe("healthy");
     expect(c.fail_closed).toBe(false);
-    expect([...c.class_ceiling]).toEqual(["A", "B", "C", "D"]);
+    expect([...c.class_ceiling]).toEqual(ALL_CLASSES);
     for (const key of FORBIDDEN_WHEN_DEGRADED) expect(c[key], key).toBe(true);
   });
 
-  it("IdP kort nede: eksisterende sesjon fortsetter for A og B; nye brukere/medlemskap, recovery og nye høyrisiko-sesjoner er forbudt; C og D (og finans, nye connections, rolleendringer, passkey) står ikke på tillatt-listen", () => {
+  it("kort IdP-nedetid: taket er klasse A og B for en eksisterende sesjon, alle de syv forbudte feltene er usanne, og klasse C og D er ikke på listen (tillatt-liste, fail closed)", () => {
     const c = orgSessionCapabilities(grant, "degraded_short");
     expect(c.idp_state).toBe("degraded_short");
     expect(c.fail_closed).toBe(false);
@@ -174,11 +188,11 @@ describe("D: orgSessionCapabilities = HF3 §14.2, rad for rad", () => {
     for (const strength of AuthStrengthSchema.options) {
       expect([...orgSessionCapabilities({ auth_strength: strength }, "degraded_short").class_ceiling]).toEqual(["A", "B"]);
       expect([...orgSessionCapabilities({ auth_strength: strength }, "degraded_long").class_ceiling]).toEqual(["A"]);
-      expect([...orgSessionCapabilities({ auth_strength: strength }, "healthy").class_ceiling]).toEqual(["A", "B", "C", "D"]);
+      expect([...orgSessionCapabilities({ auth_strength: strength }, "healthy").class_ceiling]).toEqual(ALL_CLASSES);
     }
   });
 
-  it("resultatet er frosset (kan ikke endres av en kaller)", () => {
+  it("resultatet er uforanderlig (frosset): en kaller får ikke endre taket", () => {
     const c = orgSessionCapabilities(grant, "degraded_short");
     expect(Object.isFrozen(c)).toBe(true);
     expect(Object.isFrozen(c.class_ceiling)).toBe(true);
@@ -372,7 +386,8 @@ describe("I: klientsikre avslag", () => {
       idp_degraded: "idp_degraded",
       target_device_not_enrolled: "switch_denied",
       target_authorization_failed: "switch_denied",
-      source_grant_expired: "switch_denied"
+      source_grant_expired: "switch_denied",
+      policy_version_unavailable: "switch_denied"
     };
     expect([...ORG_SWITCH_DENIAL_CODES].sort()).toEqual(Object.keys(expected).sort());
     for (const code of ORG_SWITCH_DENIAL_CODES) expect(clientSafeSwitchCode(code), code).toBe(expected[code]);
@@ -427,7 +442,14 @@ describe("K: IdentityContext får VALGFRIE felt uten å endre noe eksisterende (
   });
 
   it("ukjente nøkler avvises fortsatt (.strict()), også slike som ligner de nye", () => {
-    for (const key of ["epoch", "membership_id", "org_id", "idp_state", "membershipEpoch", "policyVersion"]) {
+    for (const key of [
+      "epoch",
+      "membership_id",
+      "org_id",
+      "idp_state",
+      "membershipEpoch",
+      "policyVersion"
+    ]) {
       expect(IdentityContextSchema.safeParse({ ...BASE_IDENTITY, [key]: 1 }).success, key).toBe(false);
     }
   });

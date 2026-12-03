@@ -141,12 +141,13 @@ async function expectDenied(svc: Services, cast: Cast, source: Org, target: unkn
   expect(await count("SELECT count(*)::int AS n FROM session_grants WHERE tenant_id = $1", [targetTenant])).toBe(before.grants);
   expect(await count("SELECT count(*)::int AS n FROM sessions WHERE tenant_id = $1", [targetTenant])).toBe(before.sessions);
   expect(await audit()).toBe(before.audit);
-  // Revisjonen er i KILDE-tenanten, med fast kode og kun en referanse til målet.
+  // Revisjonen er i KILDE-tenanten, med fast kode og kun en tilfeldig referanse (`switch_ref`; aldri noe avledet av målet).
   const rows = await auditRows(source.tenant, "session.org_switch_denied");
   const last = rows.at(-1);
   expect(last).toMatchObject({ decision: "DENY", reason: code });
   expect(JSON.stringify(last)).not.toContain(targetTenant === "t-ukjent" ? "NOPE" : targetTenant);
-  expect(String((last?.payload as Record<string, unknown>)["target_ref"])).toMatch(/^[0-9a-f]{16}$/);
+  expect(String((last?.payload as Record<string, unknown>)["switch_ref"])).toMatch(/^[0-9a-f]{16}$/);
+  expect("target_ref" in (last?.payload as Record<string, unknown>)).toBe(false);
   // kilde-grantet er urørt
   expect((await svc.grants.verify(src.token)).ok).toBe(true);
 }
@@ -213,7 +214,8 @@ describe("A: en bestått switch", () => {
     }
     expect(JSON.stringify(inRow)).not.toContain(a.tenant);
     expect(JSON.stringify(outRow)).not.toContain(b.tenant);
-    expect(String((inRow?.payload as Record<string, unknown>)["counterpart_ref"])).toMatch(/^[0-9a-f]{16}$/);
+    expect(String((inRow?.payload as Record<string, unknown>)["switch_ref"])).toMatch(/^[0-9a-f]{16}$/);
+    expect("counterpart_ref" in (inRow?.payload as Record<string, unknown>)).toBe(false);
     // utstedelsesraden i måltenanten bærer opphavet
     const issuedRow = (await auditRows(b.tenant, "session.org_grant_issued")).at(-1);
     expect(issuedRow?.payload).toMatchObject({ origin: "org_switch", membership_epoch: 1 });
@@ -405,8 +407,8 @@ describe("B: avslag (fast kode, ingenting i måltenanten, revisjon i kilden)", (
     expect(await svc.grants.verify(outcome.grant.grant_token)).toEqual({ ok: false, reason: "grant_membership_changed" });
   });
 
-  it("alle ni avslagskoder er dekket av en test over (inventar mot kontrakten)", () => {
-    const covered = ["same_tenant", "target_membership_missing", "target_membership_unusable", "target_org_not_active", "step_up_required", "idp_degraded", "target_device_not_enrolled", "target_authorization_failed", "source_grant_expired"];
+  it("alle ti avslagskoder er dekket av en test (inventar mot kontrakten; `policy_version_unavailable` dekkes i `wpmc3-fix1-switch-audit`)", () => {
+    const covered = ["same_tenant", "target_membership_missing", "target_membership_unusable", "target_org_not_active", "step_up_required", "idp_degraded", "target_device_not_enrolled", "target_authorization_failed", "source_grant_expired", "policy_version_unavailable"];
     expect([...ORG_SWITCH_DENIAL_CODES].sort()).toEqual([...covered].sort());
   });
 

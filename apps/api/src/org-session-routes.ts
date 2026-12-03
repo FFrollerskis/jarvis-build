@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { clientSafeSwitchCode, type IdentityContext } from "@jarvis/contracts";
+import { clientSafeSwitchCode, hasControlOrInvalidUnicode, isValidTenantIdInput, type IdentityContext } from "@jarvis/contracts";
 import type { OrgSessionService, VerifiedSessionGrant } from "@jarvis/core";
 import { FORBIDDEN_IDENTITY_BODY_KEYS } from "./http-guard.ts";
 
@@ -33,7 +33,6 @@ export const MY_MEMBERSHIPS_PATH = "/me/memberships";
 export const ORG_SESSION_STRICT_PATHS: readonly string[] = [SWITCH_ORG_PATH, MY_MEMBERSHIPS_PATH];
 
 const SWITCH_BODY_KEYS = ["grant_token", "target_tenant_id"] as const;
-const TARGET_TENANT_MAX = 128;
 const NO_STORE = { "cache-control": "no-store", pragma: "no-cache" } as const;
 const BEARER = /^Bearer ([^\s,]{1,512})$/;
 
@@ -63,12 +62,19 @@ async function handleSwitch(url: URL, deps: OrgSessionsApiDeps, h: OrgSessionRou
   if (rejectQuery(url, h)) return;
   const body = await h.parseGrantBody(SWITCH_BODY_KEYS);
   if (body === null) return;
+  // Ubetrodd inndata fra kroppen avvises som 400 FØR grantet verifiseres og FØR tjenesten kalles: måltenanten må ha tenant-id-formen (og aldri inneholde kontrolltegn, NUL eller ugyldig Unicode), og tokenet aldri kontrolltegn/ugyldig Unicode.
+  // Aldri en rå databasefeil (en NUL i en streng gir 22021 mot Postgres) og aldri en 500.
   const target = body["target_tenant_id"];
-  if (typeof target !== "string" || target.length === 0 || target.length > TARGET_TENANT_MAX) {
+  if (!isValidTenantIdInput(target)) {
     h.json(400, { error: "malformed_request", reason: "target_tenant_id", request_id: h.requestId() });
     return;
   }
-  const resolved = await h.resolveGrant(body["grant_token"] as string);
+  const grantToken = body["grant_token"] as string;
+  if (hasControlOrInvalidUnicode(grantToken)) {
+    h.json(400, { error: "malformed_request", reason: "grant_token", request_id: h.requestId() });
+    return;
+  }
+  const resolved = await h.resolveGrant(grantToken);
   if (!resolved.ok) {
     if (resolved.responded === true) return;
     h.json(403, { error: "identity_denied", reason: resolved.reason, request_id: h.requestId() }, NO_STORE);
@@ -87,7 +93,7 @@ async function handleMemberships(req: IncomingMessage, url: URL, deps: OrgSessio
   if (rejectQuery(url, h)) return;
   const header = req.headers.authorization;
   const match = typeof header === "string" ? BEARER.exec(header) : null;
-  if (match === null || match[1] === undefined) {
+  if (match === null || match[1] === undefined || hasControlOrInvalidUnicode(match[1])) {
     h.json(401, { error: "grant_required", request_id: h.requestId() }, NO_STORE);
     return;
   }

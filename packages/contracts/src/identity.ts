@@ -101,6 +101,12 @@ export const ChannelSchema = z.enum([
 export type Channel = z.infer<typeof ChannelSchema>;
 
 /**
+ * WP-MC3 (fiks-runde 1): øvre grense for `policy_version`: den største verdien kolonnen `session_grants.policy_version` (int4, migrasjon 162) kan holde. Samme tak i identitetsskjemaet og i utstederen/sammenligningen
+ * (`isValidPolicyVersion` i `org-session.ts`), så en versjon over taket aldri når databasen som en rå feil (22003), men nektes rent FØR noe skrives.
+ */
+export const POLICY_VERSION_MAX = 2_147_483_647;
+
+/**
  * Identitetskontekst som følger hver forespørsel (CANONICAL_SPEC §3).
  * Fase 1: bevisst minimal - ingen auth-flyt, kun kontrakten.
  */
@@ -123,8 +129,8 @@ export const IdentityContextSchema = z
      * Gir ingen tilgang i seg selv; MC-7 (Approval v2) kan binde godkjenninger til den.
      */
     membership_epoch: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
-    /** WP-MC3: versjonen av authority-policyen grantet ble utstedt under. MC-7 fyller den; MC-3 lagrer og sammenligner den kun når den er satt. Samme regler som `membership_epoch` (kun med flagget PÅ, aldri fra klienten). */
-    policy_version: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional()
+    /** WP-MC3: versjonen av authority-policyen grantet ble utstedt under (1..`POLICY_VERSION_MAX`, int4-kolonnen). MC-7 fyller den; MC-3 lagrer og sammenligner den kun når den er satt. Samme regler som `membership_epoch` (kun med flagget PÅ, aldri fra klienten). */
+    policy_version: z.number().int().min(1).max(POLICY_VERSION_MAX).optional()
   })
   .strict();
 export type IdentityContext = z.infer<typeof IdentityContextSchema>;

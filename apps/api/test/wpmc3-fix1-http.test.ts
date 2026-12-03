@@ -260,6 +260,78 @@ describe("C: tampering kan aldri nå tjenesten eller bytte tenant", () => {
   });
 });
 
+describe("E: ugyldig streng i kroppen gir 400 FØR tjenesten kalles (aldri 500, aldri en rå databasefeil)", () => {
+  const text = (...codePoints: number[]): string => String.fromCodePoint(...codePoints);
+  const targetVariants = (): Array<[string, string]> => [
+    ["NUL til slutt", `${T_B}${text(0)}`],
+    ["NUL midt i", `x${text(0)}${T_B}`],
+    ["NUL alene", text(0)],
+    ["mellomrom til slutt", `${T_B} `],
+    ["mellomrom først", ` ${T_B}`],
+    ["store bokstaver", T_B.toUpperCase()],
+    ["kombinerende tegn (NFD)", `${T_B}${text(0x301)}`],
+    ["løs surrogat", `${T_B}${String.fromCharCode(0xd800)}`],
+    ["linjeskift", `${T_B}${text(10)}`],
+    ["tabulator", `${T_B}${text(9)}`],
+    ["DEL", `${T_B}${text(0x7f)}`],
+    ["C1 (NEL)", `${T_B}${text(0x85)}`],
+    ["linjeskille", `${T_B}${text(0x2028)}`],
+    ["SQL-aktig", `${T_B}' OR '1'='1`],
+    ["__proto__", "__proto__"],
+    ["for lang", "x".repeat(300)],
+    ["for kort", "a"]
+  ];
+
+  it("target_tenant_id: hver variant gir 400 (reason target_tenant_id), tjenesten kalles 0 ganger, ingen avslagsrad skrives, og svaret er aldri 500", async () => {
+    const token = await authorize(spy, T_A);
+    spy.calls.length = 0;
+    const before = (await adminPool.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'session.org_switch_denied'", [T_A])).rows[0].n as number;
+    const seen: Record<string, string> = {};
+    for (const [name, value] of targetVariants()) {
+      const r = await call(spy, "POST", "/session/switch-org", { rawBody: JSON.stringify({ grant_token: token, target_tenant_id: value }) });
+      seen[name] = `${r.status}:${String(r.body["reason"])}`;
+    }
+    expect(Object.values(seen).every((v) => v === "400:target_tenant_id"), JSON.stringify(seen)).toBe(true);
+    expect(spy.calls.length).toBe(0);
+    expect((await adminPool.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'session.org_switch_denied'", [T_A])).rows[0].n).toBe(before);
+  });
+
+  it("en gyldig form som ikke finnes er fortsatt et vanlig avslag (403 switch_denied, tjenesten kalt, ÉN avslagsrad med switch_ref), ikke 400 og ikke 500", async () => {
+    const token = await authorize(spy, T_A);
+    spy.calls.length = 0;
+    const before = (await adminPool.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'session.org_switch_denied'", [T_A])).rows[0].n as number;
+    const r = await call(spy, "POST", "/session/switch-org", { body: { grant_token: token, target_tenant_id: "tenant-finnes-ikke-fix1h" } });
+    expect([r.status, r.body["error"]]).toEqual([403, "switch_denied"]);
+    expect(spy.calls.length).toBe(1);
+    const rows = (await adminPool.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'session.org_switch_denied' ORDER BY audit_id DESC LIMIT 1", [T_A])).rows;
+    expect(String((rows[0].payload as Record<string, unknown>)["switch_ref"])).toMatch(/^[0-9a-f]{16}$/);
+    expect((await adminPool.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'session.org_switch_denied'", [T_A])).rows[0].n).toBe(before + 1);
+  });
+
+  it("grant_token med kontrolltegn, NUL eller ugyldig Unicode gir 400 (reason grant_token) FØR noe verifiseres; et vanlig ukjent token er fortsatt 403", async () => {
+    spy.calls.length = 0;
+    for (const [name, token] of [["NUL", `grt_${text(0)}abc`], ["linjeskift", `grt_abc${text(10)}`], ["DEL", `grt_${text(0x7f)}`], ["løs surrogat", `grt_${String.fromCharCode(0xdc00)}`], ["C1", `grt_${text(0x9f)}x`]] as const) {
+      const r = await call(spy, "POST", "/session/switch-org", { rawBody: JSON.stringify({ grant_token: token, target_tenant_id: T_B }) });
+      expect([name, r.status, r.body["reason"]], name).toEqual([name, 400, "grant_token"]);
+    }
+    expect(spy.calls.length).toBe(0);
+    const unknown = await call(spy, "POST", "/session/switch-org", { body: { grant_token: "grt_ukjent_men_ren", target_tenant_id: T_B } });
+    expect([unknown.status, unknown.body["error"]]).toEqual([403, "identity_denied"]);
+  });
+
+  it("Bearer med C1-kontrolltegn gir 401 grant_required (aldri 500); et rent ukjent token er 403", async () => {
+    const dirty = await call(h, "GET", "/me/memberships", { headers: { authorization: `Bearer grt_abc${text(0x85)}def` } });
+    expect([dirty.status, dirty.body["error"]]).toEqual([401, "grant_required"]);
+    const clean = await call(h, "GET", "/me/memberships", { headers: { authorization: "Bearer grt_abcdef" } });
+    expect([clean.status, clean.body["error"]]).toEqual([403, "identity_denied"]);
+  });
+
+  it("rekkefølge: ugyldig måltenant avvises før grantet verifiseres (et ugyldig grant + ugyldig mål gir 400, ikke 403)", async () => {
+    const r = await call(h, "POST", "/session/switch-org", { rawBody: JSON.stringify({ grant_token: "grt_ukjent_men_ren", target_tenant_id: `x${text(0)}` }) });
+    expect([r.status, r.body["reason"]]).toEqual([400, "target_tenant_id"]);
+  });
+});
+
 describe("D: medlemskapslisten lekker ingenting", () => {
   it("nøyaktig de tillatte feltene; ingen limits, registreringsnummer, juridisk navn, tier, andres personer eller interne id-er; skjulte organisasjoner mangler", async () => {
     const token = await authorize(h, T_A);

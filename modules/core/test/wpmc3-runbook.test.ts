@@ -92,7 +92,7 @@ describe("dokumentet følger koden", () => {
 
   it("nevner ALLE avslagskodene for switch, de tre nye grant-grunnene og de tre IdP-tilstandene", () => {
     for (const code of ORG_SWITCH_DENIAL_CODES) expect(doc, code).toContain(`\`${code}\``);
-    expect(ORG_SWITCH_DENIAL_CODES).toHaveLength(9);
+    expect(ORG_SWITCH_DENIAL_CODES).toHaveLength(10);
     for (const reason of ORG_SESSION_GRANT_DENIAL_REASONS) expect(doc, reason).toContain(`\`${reason}\``);
     for (const state of IDP_HEALTH_STATES) expect(doc, state).toContain(`\`${state}\``);
     for (const text of ["`reauthorization_required`", "`switch_denied`", "`step_up_required`", "`idp_degraded`", "`unknown_membership`"]) expect(doc, text).toContain(text);

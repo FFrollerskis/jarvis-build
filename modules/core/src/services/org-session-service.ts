@@ -1,10 +1,12 @@
-import { createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type pg from "pg";
 import {
   ORG_ROLES_DAY1_ACTIVE,
   channelAllowedForDeviceKind,
   defaultSwitchMemorySpace,
+  displayKindLabel,
   effectiveOrgRoles,
+  isValidTenantIdInput,
   membershipUsabilityFromWindow,
   orgLifecycleCapabilities,
   switchRequiresStepUp,
@@ -28,22 +30,79 @@ import { listAllTenantIds } from "./tenant-catalog.ts";
  * WP-MC3 (HF3 MC-3, D-MC-19, §3.2, §9.4): org-sesjoner. `OrgSessionService` eier to ting, begge bak flagget `JARVIS_MC_ORG_SESSIONS` (api-ruter finnes kun da):
  *
  *  - `switchOrg`: en org-switch er en NY, server-utstedt `SessionGrant` for måltenanten (aldri en mutasjon av et eksisterende grants tenant). Identiteten kommer ALLTID fra kilde-grantet som kalleren allerede har verifisert (`resolveFromGrant`); kroppen bærer
- *    kun måltenanten. Alt skjer i ÉN transaksjon i MÅLTENANTEN (RLS): medlemskapet og organisasjonen leses, step-up-regelen avgjøres, SAMME enhetsnøkkel finnes i måltenanten, et NYTT samtalesegment startes og grantet utstedes (`SessionGrantService.issueOn` binder epoken og
- *    håndhever IdP-regelen). Et avslag skriver ingenting i måltenanten (kun `session.org_switch_denied` i KILDE-tenanten: en utenforstående kan aldri fylle en annen organisasjons revisjon). Kilde-grantet revokeres IKKE (brukeren kan ha begge åpne), og et avledet
- *    grant lever aldri lenger enn kilden (ingen forlengelse av det første enhetsbeviset via en kjede av switcher).
+ *    kun måltenanten (og forespørselen er selvkonsistent, ellers feiler den lukket). Alt skjer i ÉN transaksjon i MÅLTENANTEN (RLS): medlemskapet og organisasjonen leses, step-up-regelen avgjøres, SAMME enhetsnøkkel finnes i måltenanten, et NYTT samtalesegment startes og
+ *    grantet utstedes (`SessionGrantService.issueOn` binder epoken og håndhever IdP-regelen). Et avslag skriver ingenting i måltenanten (kun `session.org_switch_denied` i KILDE-tenanten: en utenforstående kan aldri fylle en annen organisasjons revisjon). Kilde-grantet revokeres IKKE
+ *    (brukeren kan ha begge åpne), og et avledet grant lever aldri lenger enn kilden (ingen forlengelse av det første enhetsbeviset via en kjede av switcher). Revisjonsradene bærer ÉN tilfeldig, delt `switch_ref` og ingenting avledet av en tenant-id.
  *  - `listMemberships`: kun organisasjoner der personen har et AKTIVT medlemskap innenfor vinduet og organisasjonen tar imot sesjoner, i en klientsikker form (ingen limits, registreringsnummer, andre medlemmer, IdP-felt eller interne id-er).
+ *    Den nåværende organisasjonen står alltid først og avkortes aldri bort; avkorting er synlig (advarselen `mc_memberships_truncated`, kun kode og tall).
  *
  * Tenanten utledes ALDRI fra klienten: ingen header, slug eller kropp velger «nåværende» org.
  */
 
-/** En kort, stabil referanse til en id i revisjonsraden (aldri selve verdien): 16 hex av SHA-256, samme formel som `shortFingerprint` i Tool Gateway (kan ikke importeres herfra). */
-function ref(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex").slice(0, 16);
+/** En tilfeldig referanse for ÉN switch (16 hex = 64 bit fra `crypto.randomBytes`), delt av begge revisjonsradene (og avslagsraden) så de kan korreleres. ALDRI avledet av en tenant-id: en hash av id-en kunne en gjetter bekrefte mot revisjonen. */
+function newSwitchRef(): string {
+  return randomBytes(8).toString("hex");
 }
 
-const TARGET_TENANT_MAX = 128;
 const LIST_CONCURRENCY = 4;
 const LIST_MAX = 100;
+/** Katalogfunksjonen (`jarvis_list_all_tenant_ids`) gir aldri mer enn 1000 id-er: en full katalog kan ha kuttet bort medlemskap (synlig i loggen). */
+const CATALOG_MAX = 1000;
+const CANDIDATE_TTL_MS_DEFAULT = 5_000;
+const CANDIDATE_MAX_ENTRIES_DEFAULT = 256;
+
+export interface MembershipCandidateCacheOptions {
+  /** Levetid i ms (standard 5000). Ugyldig verdi = standard. */
+  ttlMs?: number;
+  /** Høyeste antall personer (standard 256; eldste byttes ut). Ugyldig verdi = standard. */
+  maxEntries?: number;
+}
+
+/**
+ * En liten per-person cache over KANDIDAT-tenantene til medlemskapslisten (tenantene der personen har en medlemskapsrad, uansett status). Det finnes ingen person -> tenants-oppløsning i databasen (alle oppslag er tenant-skopet, og en ny `SECURITY DEFINER`
+ * krever en egen beslutning), så en skanning av katalogen koster én transaksjon pr tenant i systemet; cachen sparer denne skanningen mellom kall i 5 sekunder.
+ * Cachen er ALDRI autorisasjon: den inneholder bare tenant-id-er (ingen status, ingen roller), hver kandidat revalideres ferskt ved HVERT kall (brukbart medlemskap, organisasjonens tilstand), og `switch-org` bruker den aldri. Eneste effekt av en foreldet oppføring er at et NYTT
+ * medlemskap ikke vises før den utløper (høyst 5 s); et revokert, utløpt eller arkivert medlemskap skjules alltid umiddelbart. Begrenset størrelse (eldste oppføring byttes ut), kun i minnet i én prosess.
+ */
+export class MembershipCandidateCache {
+  private readonly ttlMs: number;
+  private readonly maxEntries: number;
+  private readonly entries = new Map<string, { readonly at: number; readonly tenantIds: readonly string[] }>();
+
+  constructor(options: MembershipCandidateCacheOptions = {}) {
+    this.ttlMs = typeof options.ttlMs === "number" && Number.isFinite(options.ttlMs) && options.ttlMs >= 1 ? options.ttlMs : CANDIDATE_TTL_MS_DEFAULT;
+    this.maxEntries = typeof options.maxEntries === "number" && Number.isInteger(options.maxEntries) && options.maxEntries >= 1 ? options.maxEntries : CANDIDATE_MAX_ENTRIES_DEFAULT;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  /** Kandidatene (en kopi) hvis oppføringen finnes og er yngre enn levetiden; ellers `undefined` (en utløpt oppføring fjernes). */
+  get(personId: string, nowMs: number): string[] | undefined {
+    const entry = this.entries.get(personId);
+    if (entry === undefined) return undefined;
+    if (nowMs - entry.at >= this.ttlMs) {
+      this.entries.delete(personId);
+      return undefined;
+    }
+    return [...entry.tenantIds];
+  }
+
+  /** Lagrer (erstatter) personens kandidater, fjerner utløpte oppføringer og bytter ut de eldste ved overskridelse av størrelsen. */
+  set(personId: string, tenantIds: readonly string[], nowMs: number): void {
+    this.entries.delete(personId);
+    for (const [key, entry] of this.entries) {
+      if (nowMs - entry.at >= this.ttlMs) this.entries.delete(key);
+    }
+    this.entries.set(personId, { at: nowMs, tenantIds: [...tenantIds] });
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+}
 
 export interface OrgSessionServiceDeps {
   pool: pg.Pool;
@@ -52,16 +111,20 @@ export interface OrgSessionServiceDeps {
   identity: IdentityService;
   /** MÅ være konstruert med `orgSessions: true` (ellers utstedes ingen epoke-bundne grants, og switchen nekter). */
   grants: SessionGrantService;
-  /** WP-S1: kun `enforce` nekter en kanal som ikke hører til måltenantens enhetstype (samme modus som `authorizeProvenDevice`). */
+  /** WP-S1: kun `enforce` nekter en kanal som ikke hører til måltenantens enhetstype (samme modus som `authorizeProvenDevice`); i `observe` (standard) skrives `identity.channel_binding_would_deny` i stedet. */
   channelBindingMode?: StepUpBindingMode | undefined;
   /** `JARVIS_MC_SWITCH_STEPUP` (`always` = step-up for HVER switch). */
   switchStepUp?: SwitchStepUpMode | undefined;
   /** Oppfyller kildeidentiteten step-up (signert enhetsøkt fra en eier-kanal)? Gis av api (`ownerStepUpDenial` i Tool Gateway, som core ikke kan importere). Fail closed: mangler eller kaster = ikke oppfylt. */
   stepUpSatisfied?: ((identity: IdentityContext) => boolean) | undefined;
+  /** Mottaker av advarselen `mc_memberships_truncated` (kun kode og tall, aldri id-er). Standard: én JSON-linje på `console.warn`. En logger som kaster velter aldri listen. */
+  log?: ((line: Record<string, unknown>) => void) | undefined;
+  /** Cachen for medlemskapslistens kandidat-tenants (standard: 5 s, 256 personer). Injiserbar for test. */
+  membershipCandidateCache?: MembershipCandidateCache | undefined;
 }
 
 export interface OrgSwitchRequest {
-  /** Kilde-identiteten og det VERIFISERTE kilde-grantet (`resolveFromGrant`): aldri fra kroppen. */
+  /** Kilde-identiteten og det VERIFISERTE kilde-grantet (`resolveFromGrant`): aldri fra kroppen. De MÅ være konsistente (tenant, person, enhet, sesjon, kanal, styrke), ellers kastes `OrgSwitchRequestInconsistent`. */
   identity: IdentityContext;
   grant: VerifiedSessionGrant;
   /** UBETRODD: kroppens `target_tenant_id`. Valideres her. */
@@ -82,6 +145,26 @@ export interface OrgMembershipListing {
   current: boolean;
 }
 
+/** Feltene der `identity` og `grant` i en `OrgSwitchRequest` MÅ være like (begge kommer fra det samme verifiserte grantet i `resolveFromGrant`). */
+const CONSISTENCY_FIELDS = ["tenant_id", "person_id", "device_id", "session_id", "channel", "auth_strength"] as const;
+
+/**
+ * Kastes av `switchOrg` FØR noe leses eller skrives når kilde-identiteten og kilde-grantet ikke er det samme beviset (en kallerfeil: i dag bygger kun ruten forespørselen, fra ett verifisert grant). Fail closed: en switch kan ikke skje på en identitet som
+ * ikke er grantets egen, og avslagsraden ville ellers blitt skrevet i en tenant/person ingen har verifisert. Bærer kun feltnavnet (aldri verdier).
+ */
+export class OrgSwitchRequestInconsistent extends Error {
+  constructor(readonly field: (typeof CONSISTENCY_FIELDS)[number]) {
+    super(`org_switch_request_inconsistent: ${field}`);
+    this.name = "OrgSwitchRequestInconsistent";
+  }
+}
+
+function assertConsistentRequest(request: OrgSwitchRequest): void {
+  for (const field of CONSISTENCY_FIELDS) {
+    if (request.identity[field] !== request.grant[field]) throw new OrgSwitchRequestInconsistent(field);
+  }
+}
+
 /** Kastes inne i måltenant-transaksjonen for å rulle ALT tilbake med en fast kode. */
 class SwitchDenied extends Error {
   constructor(readonly code: OrgSwitchDenialCode, readonly audit: Record<string, unknown> = {}) {
@@ -90,8 +173,16 @@ class SwitchDenied extends Error {
   }
 }
 
+const defaultWarn = (line: Record<string, unknown>): void => {
+  console.warn(JSON.stringify(line));
+};
+
 export class OrgSessionService {
-  constructor(private readonly deps: OrgSessionServiceDeps) {}
+  private readonly candidates: MembershipCandidateCache;
+
+  constructor(private readonly deps: OrgSessionServiceDeps) {
+    this.candidates = deps.membershipCandidateCache ?? new MembershipCandidateCache();
+  }
 
   private stepUpOk(identity: IdentityContext): boolean {
     try {
@@ -102,32 +193,35 @@ export class OrgSessionService {
   }
 
   async switchOrg(request: OrgSwitchRequest, nowMs: number = Date.now()): Promise<OrgSwitchOutcome> {
+    // Forespørselen må være selvkonsistent FØR noe annet (også før utløpssjekken og før enhver revisjon): en inkonsistent forespørsel er en kallerfeil, ikke et avslag.
+    assertConsistentRequest(request);
     const source = request.identity;
     const targetRaw = request.target_tenant_id;
-    const targetRef = ref(typeof targetRaw === "string" ? targetRaw : `non_string:${typeof targetRaw}`);
+    const switchRef = newSwitchRef();
     try {
-      // K5-rekkefølgen (fail closed): (1) kilde-beviset er ikke utløpt, (2) målet er en gyldig tenant-id, (3) målet er ikke nåværende tenant; så medlemskap, organisasjon, step-up og enhet i måltenanten.
+      // K5-rekkefølgen (fail closed): (1) kilde-beviset er ikke utløpt, (2) målet er en gyldig tenant-id (form, ingen kontrolltegn/ugyldig Unicode: aldri et unntak mot databasen), (3) målet er ikke nåværende tenant; så medlemskap, organisasjon, step-up og enhet i måltenanten.
       if (!(request.grant.expires_at_ms > nowMs)) throw new SwitchDenied("source_grant_expired");
-      if (typeof targetRaw !== "string" || targetRaw.length === 0 || targetRaw.length > TARGET_TENANT_MAX) throw new SwitchDenied("target_membership_missing");
+      if (!isValidTenantIdInput(targetRaw)) throw new SwitchDenied("target_membership_missing");
       if (targetRaw === source.tenant_id) throw new SwitchDenied("same_tenant");
-      return await this.switchInTarget(request, targetRaw, targetRef, nowMs);
+      return await this.switchInTarget(request, targetRaw, switchRef, nowMs);
     } catch (err) {
       if (!(err instanceof SwitchDenied)) throw err;
-      // Revisjon av avslaget i KILDE-tenanten, i en egen transaksjon (alt i måltenanten er rullet tilbake). Fast kode + referanse; aldri klientens tekst.
+      // Revisjon av avslaget i KILDE-tenanten, i en egen transaksjon (alt i måltenanten er rullet tilbake). Fast kode + en tilfeldig referanse; aldri klientens tekst og aldri noe avledet av den oppgitte måltenanten.
       await withTenantTransaction(this.deps.pool, source.tenant_id, (client) =>
         writeAudit(
           client,
           { tenant_id: source.tenant_id, person_id: source.person_id, session_id: source.session_id, device_id: source.device_id },
-          { type: "session.org_switch_denied", decision: "DENY", reason: err.code, payload: { target_ref: targetRef, ...err.audit } }
+          { type: "session.org_switch_denied", decision: "DENY", reason: err.code, payload: { switch_ref: switchRef, ...err.audit } }
         )
       );
       return { ok: false, code: err.code };
     }
   }
 
-  private async switchInTarget(request: OrgSwitchRequest, target: string, targetRef: string, nowMs: number): Promise<OrgSwitchOutcome> {
+  private async switchInTarget(request: OrgSwitchRequest, target: string, switchRef: string, nowMs: number): Promise<OrgSwitchOutcome> {
     const source = request.identity;
     const person = source.person_id;
+    const bindingMode = this.deps.channelBindingMode === "enforce" ? "enforce" : "observe";
     return withTenantTransaction(this.deps.pool, target, async (client) => {
       // 1. Medlemskap og organisasjon i måltenanten (ett oppslag; RLS = kun måltenantens rader). Personen leser kun SIN EGEN rad: en utenforstående får ingenting.
       const found = await client.query(
@@ -169,7 +263,9 @@ export class OrgSessionService {
       if (targetDevice === undefined) throw new SwitchDenied("target_device_not_enrolled");
       const locked = await this.deps.devices.lockDeviceKeyOn(client, { tenant_id: target, person_id: person, device_id: targetDevice });
       if (locked === null || locked.fingerprint !== sourceFingerprint) throw new SwitchDenied("target_device_not_enrolled", { detail: "key_changed" });
-      if (this.deps.channelBindingMode === "enforce" && !channelAllowedForDeviceKind(locked.device_kind, source.channel)) {
+      // WP-S1: kanalbinding mot enhetstypen fra SAMME låste lesing. `enforce` nekter; i `observe` (standard) fortsetter alt som før og «ville nektet» revideres under, som i `authorizeProvenDevice`.
+      const bindingAllowed = channelAllowedForDeviceKind(locked.device_kind, source.channel);
+      if (!bindingAllowed && bindingMode === "enforce") {
         throw new SwitchDenied("target_authorization_failed", { detail: "channel_not_allowed_for_device_kind" });
       }
 
@@ -193,19 +289,34 @@ export class OrgSessionService {
         );
       } catch (err) {
         if (err instanceof OrgSessionIssueDenied) {
-          throw new SwitchDenied(err.reason === "idp_degraded" ? "idp_degraded" : err.detail === "source_grant_expired" ? "source_grant_expired" : "target_membership_unusable", err.audit);
+          // Hver fast detalj får sin EGEN revisjonskode (aldri den misvisende `target_membership_unusable` for noe som ikke gjelder medlemskapet).
+          const code: OrgSwitchDenialCode =
+            err.reason === "idp_degraded" ? "idp_degraded"
+              : err.detail === "source_grant_expired" ? "source_grant_expired"
+                : err.detail === "policy_version_unavailable" || err.detail === "policy_version_invalid" ? "policy_version_unavailable"
+                  : "target_membership_unusable";
+          throw new SwitchDenied(code, err.audit);
         }
         throw err;
       }
       // Fail closed: en grant-tjeneste uten org-binding (flagget AV der) ville utstedt et grant uten epoke: ALT rulles tilbake.
       if (issued.org_bound !== true) throw new Error("org_sessions_not_enabled_on_grants");
 
-      // 6. Revisjon på BEGGE sider i samme transaksjon (alt-eller-ingenting): måltenanten (innkommende) og kilde-tenanten (utgående). Ingen token, grant-id eller PII; kun referanser og faste felt.
+      // 5b. WP-S1 (observe): enhetstypen tillater ikke kanalen, men ingenting nektes; «ville nektet» står i måltenantens revisjon (som `authorizeProvenDevice`: samme type, grunn og felt), så eieren kan gjennomgå det før `enforce`.
+      if (!bindingAllowed) {
+        await writeAudit(
+          client,
+          { tenant_id: target, person_id: person, session_id: segment.session_id, device_id: targetDevice },
+          { type: "identity.channel_binding_would_deny", decision: "ALLOW", reason: "channel_not_allowed_for_device_kind", payload: { mode: bindingMode, device_kind: displayKindLabel(locked.device_kind), channel: source.channel } }
+        );
+      }
+
+      // 6. Revisjon på BEGGE sider i samme transaksjon (alt-eller-ingenting): måltenanten (innkommende) og kilde-tenanten (utgående). Ingen token, grant-id eller PII; kun faste felt og den tilfeldige, delte `switch_ref` (ingenting avledet av en tenant-id).
       // (Epoken står i den tilhørende `session.org_grant_issued`-raden som `issueOn` skriver i samme transaksjon; den gjentas ikke her.)
       const facts = { channel: source.channel, memory_space: space, expires_at_ms: issued.expires_at_ms, step_up_required: stepUpRequired, new_segment: true };
-      await writeAudit(client, { tenant_id: target, person_id: person, session_id: segment.session_id, device_id: targetDevice }, { type: "session.org_switch", decision: "ALLOW", payload: { direction: "in", counterpart_ref: ref(source.tenant_id), ...facts } });
+      await writeAudit(client, { tenant_id: target, person_id: person, session_id: segment.session_id, device_id: targetDevice }, { type: "session.org_switch", decision: "ALLOW", payload: { direction: "in", switch_ref: switchRef, ...facts } });
       await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [source.tenant_id]);
-      await writeAudit(client, { tenant_id: source.tenant_id, person_id: person, session_id: source.session_id, device_id: source.device_id }, { type: "session.org_switch", decision: "ALLOW", payload: { direction: "out", counterpart_ref: targetRef, ...facts } });
+      await writeAudit(client, { tenant_id: source.tenant_id, person_id: person, session_id: source.session_id, device_id: source.device_id }, { type: "session.org_switch", decision: "ALLOW", payload: { direction: "out", switch_ref: switchRef, ...facts } });
       await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [target]);
 
       const identity = this.deps.identity.buildContext({ person_id: person, tenant_id: target, memory_space: space, session_id: segment.session_id, device_id: targetDevice, channel: source.channel, auth_strength: request.grant.auth_strength });
@@ -229,33 +340,57 @@ export class OrgSessionService {
     });
   }
 
+  private warnTruncated(reason: "catalog_full" | "list_capped", limit: number): void {
+    try {
+      (this.deps.log ?? defaultWarn)({ msg: "mc_memberships_truncated", reason, limit });
+    } catch {
+      // en logger som feiler skal aldri velte medlemskapslisten
+    }
+  }
+
   /**
-   * K7: organisasjonene personen (fra det verifiserte grantet) har et brukbart medlemskap i. `person_tenants` har kun tenant-RLS, så hver tenant leses i sin EGEN transaksjon (kun personens egen rad); tenantene kommer fra den smale katalogfunksjonen.
-   * Brukbart = SAMME fragment som resten av MC-2 (`USABLE_MEMBERSHIP_SQL`: aktiv, innenfor vinduet, org som tar imot sesjoner). Svaret har ingen limits, registreringsnummer, IdP-felt, andre medlemmer eller interne id-er utover det klienten trenger.
+   * K7: organisasjonene personen (fra det verifiserte grantet) har et brukbart medlemskap i. `person_tenants` har kun tenant-RLS (og ingen person -> tenants-oppløsning finnes), så hver KANDIDAT-tenant leses i sin EGEN transaksjon (kun personens egen rad, 4 om gangen);
+   * kandidatene er katalogen (den smale katalogfunksjonen, maks 1000) ved en kald cache, ellers personens egne tenants fra de siste 5 sekundene (`MembershipCandidateCache`), alltid pluss den nåværende tenanten. Hver kandidat revalideres ferskt:
+   * brukbart = SAMME fragment som resten av MC-2 (`USABLE_MEMBERSHIP_SQL`: aktiv, innenfor vinduet, org som tar imot sesjoner). Svaret har ingen limits, registreringsnummer, IdP-felt, andre medlemmer eller interne id-er utover det klienten trenger.
+   * Den nåværende organisasjonen står ALLTID først (resten sortert på tenant-id) og avkortes aldri bort. Avkorting er synlig: full katalog (1000) og svartaket (100) gir advarselen `mc_memberships_truncated` (kode og tall, ingen id-er).
    */
-  async listMemberships(identity: IdentityContext): Promise<OrgMembershipListing[]> {
-    const tenantIds = await listAllTenantIds(this.deps.pool, 1000, { quiet: true });
+  async listMemberships(identity: IdentityContext, nowMs: number = Date.now()): Promise<OrgMembershipListing[]> {
     const mode = this.deps.switchStepUp ?? "default";
+    const cached = this.candidates.get(identity.person_id, nowMs);
+    let candidates: string[];
+    if (cached === undefined) {
+      candidates = await listAllTenantIds(this.deps.pool, CATALOG_MAX, { quiet: true });
+      if (candidates.length >= CATALOG_MAX) this.warnTruncated("catalog_full", CATALOG_MAX);
+    } else {
+      candidates = cached;
+    }
+    // Den nåværende organisasjonen er alltid kandidat (grantet er nettopp verifisert for den), selv om katalogen er kappet eller cachen ikke kjenner den.
+    if (!candidates.includes(identity.tenant_id)) candidates.push(identity.tenant_id);
+
     const listings: OrgMembershipListing[] = [];
-    for (let i = 0; i < tenantIds.length; i += LIST_CONCURRENCY) {
-      const chunk = tenantIds.slice(i, i + LIST_CONCURRENCY);
+    const tenantsWithRow: string[] = [];
+    for (let i = 0; i < candidates.length; i += LIST_CONCURRENCY) {
+      const chunk = candidates.slice(i, i + LIST_CONCURRENCY);
       const rows = await Promise.all(
         chunk.map((tenantId) =>
           withTenantTransaction(this.deps.pool, tenantId, async (client) => {
             const result = await client.query(
-              `SELECT pt.tenant_id, t.name, pt.role, pt.org_roles, org.lifecycle_state, org.ownership_relation, org.security_tier, (org.tenant_id IS NOT NULL) AS has_profile
+              `SELECT pt.tenant_id, t.name, pt.role, pt.org_roles, org.lifecycle_state, org.ownership_relation, org.security_tier, (org.tenant_id IS NOT NULL) AS has_profile,
+                      (${USABLE_MEMBERSHIP_SQL}) AS usable
                  FROM person_tenants pt
                  JOIN tenants t ON t.tenant_id = pt.tenant_id
                  LEFT JOIN organizations org ON org.tenant_id = pt.tenant_id
-                WHERE pt.person_id = $1 AND pt.tenant_id = $2 AND ${USABLE_MEMBERSHIP_SQL}`,
+                WHERE pt.person_id = $1 AND pt.tenant_id = $2`,
               [identity.person_id, tenantId]
             );
-            return result.rows[0] as { tenant_id: string; name: string; role: string; org_roles: string[] | null; lifecycle_state: string | null; ownership_relation: string | null; security_tier: string | null; has_profile: boolean } | undefined;
+            return result.rows[0] as { tenant_id: string; name: string; role: string; org_roles: string[] | null; lifecycle_state: string | null; ownership_relation: string | null; security_tier: string | null; has_profile: boolean; usable: boolean } | undefined;
           })
         )
       );
       for (const row of rows) {
         if (row === undefined) continue;
+        tenantsWithRow.push(row.tenant_id);
+        if (row.usable !== true) continue;
         const org: SwitchTargetOrg | null = row.has_profile === true ? { ownership_relation: row.ownership_relation, security_tier: row.security_tier } : null;
         const day1 = effectiveOrgRoles({ role: row.role, org_roles: row.org_roles }).filter((role) => (ORG_ROLES_DAY1_ACTIVE as readonly string[]).includes(role));
         listings.push({
@@ -270,6 +405,13 @@ export class OrgSessionService {
         });
       }
     }
-    return listings.sort((a, b) => (a.tenant_id < b.tenant_id ? -1 : a.tenant_id > b.tenant_id ? 1 : 0)).slice(0, LIST_MAX);
+    // Kun en SKANNING (kald cache) husker kandidatene: en treff fornyer aldri levetiden, så et nytt medlemskap vises senest etter 5 s.
+    if (cached === undefined) this.candidates.set(identity.person_id, tenantsWithRow, nowMs);
+    listings.sort((a, b) => (a.current !== b.current ? (a.current ? -1 : 1) : a.tenant_id < b.tenant_id ? -1 : a.tenant_id > b.tenant_id ? 1 : 0));
+    if (listings.length > LIST_MAX) {
+      this.warnTruncated("list_capped", LIST_MAX);
+      return listings.slice(0, LIST_MAX);
+    }
+    return listings;
   }
 }
