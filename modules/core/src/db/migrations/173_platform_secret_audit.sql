@@ -45,7 +45,8 @@ CREATE TABLE platform_secret_audit (
 CREATE INDEX platform_secret_audit_secret_idx ON platform_secret_audit (platform_secret_id, at);
 CREATE INDEX platform_secret_audit_version_idx ON platform_secret_audit (platform_secret_id, registry_version);
 
-CREATE FUNCTION platform_secret_audit_forbid_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+-- Fast `search_path` med `pg_temp` SIST også her (WP-SHADOW1-regelen: hver NY trigger-/DEFINER-funksjon bærer låsen selv; migrasjon 290 sin løkke kjører ikke på nytt på en eksisterende database).
+CREATE FUNCTION platform_secret_audit_forbid_mutation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   RAISE EXCEPTION 'append_only_table: platform_secret_audit tillater ikke %', TG_OP;
 END;
