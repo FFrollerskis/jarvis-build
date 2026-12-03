@@ -842,6 +842,24 @@ describe("fiks-runde 2: fremtidsdaterte rader (A-N1), SQL-filter foer tak (B-N3)
     expect(await future(gone.platform_secret_id)).toEqual([]);
   });
 
+  it("A-N1: en fremtidsdatert rad flytter heller ikke hendelsesdagene (required_at) og er ikke den ventende hendelsen (pending_event): funnene regnes fra den ekte raden", async () => {
+    const t0 = new Date(clock.current.getTime());
+    try {
+      const e = await registerActive({ platform_secret_id: "prod.f2-reqat", vault_key: "F2_REQAT", risk_class: "D" }, 1);
+      await registry.requireRotation(e.platform_secret_id, "leak_suspected", OWNER);
+      const w = await waitingEntry({ platform_secret_id: "prod.f2-pendat", vault_key: "F2_PENDAT", risk_class: "D" });
+      await registry.requireRotation(w.platform_secret_id, "leak_suspected", OWNER);
+      await insertAudit(e.platform_secret_id, "2099-01-01T00:00:00Z", "rotation_required", "leak_suspected");
+      await insertAudit(w.platform_secret_id, "2099-01-01T00:00:00Z", "rotation_event_noted", "leak_suspected");
+      clock.current = new Date(t0.getTime() + 5 * DAY);
+      const stale = await registry.listStale();
+      expect(stale.find((f) => f.platform_secret_id === e.platform_secret_id && f.kind === "rotation_overdue")).toMatchObject({ severity: "high", days: 5 });
+      expect(stale.find((f) => f.platform_secret_id === w.platform_secret_id && f.kind === "migration_pending")).toMatchObject({ severity: "high", days: 5 });
+    } finally {
+      clock.current = t0;
+    }
+  });
+
   it("B-N3: 201 nyere IKKE-paakrevde notater skjuler ikke en paakrevd hendelse (SQL-filter foer tak): et bakdatert markMigrated avvises fortsatt, mens et tidspunkt etter hendelsen er lov", async () => {
     const t0 = new Date(clock.current.getTime());
     try {
@@ -908,6 +926,8 @@ describe("fiks-runde 2: fremtidsdaterte rader (A-N1), SQL-filter foer tak (B-N3)
     expect((await registry.get(w.platform_secret_id))?.risk_class).toBe("D");
     expect((await registry.listStale()).find((f) => f.platform_secret_id === w.platform_secret_id)).toMatchObject({ kind: "migration_pending", severity: "high" });
     expect(await code(registry.updateMetadata(w.platform_secret_id, { risk_class: "D", display_name: "Nytt navn her" }, OWNER))).toBe("NO_ERROR");
+    // en endring UTEN risk_class i patchen er ikke en klasseendring: den laases ikke av den ventende hendelsen
+    expect(await code(registry.updateMetadata(w.platform_secret_id, { purpose: "Annet formaal uten klassebytte" }, OWNER))).toBe("NO_ERROR");
     const b = await waitingEntry({ platform_secret_id: "prod.f2-pend-b", vault_key: "F2_PEND_B", risk_class: "B" });
     await registry.requireRotation(b.platform_secret_id, "offboarding", OWNER);
     expect(await code(registry.updateMetadata(b.platform_secret_id, { risk_class: "D" }, OWNER))).toBe("rotation_event_pending");
