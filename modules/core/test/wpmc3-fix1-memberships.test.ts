@@ -169,6 +169,22 @@ describe("C: kostnaden (per-person TTL-cache over kandidat-tenantene; aldri auto
     expect(counter.catalogCalls()).toBe(1);
   });
 
+  it("en treff fornyer ALDRI levetiden: levetiden regnes fra skanningen, så et nytt medlemskap vises senest 5 s etter den (selv med jevnlige kall i mellomtiden)", async () => {
+    const counter = countingPool();
+    const svc = fx.services({ orgPool: counter.pool });
+    const cast = await fx.newCast();
+    const a = await member(cast, "t-fix1m-g2-a");
+    const src = await fx.sourceGrant(svc, cast, a, "signed");
+    const t0 = 1_800_000_150_000;
+    await svc.orgs.listMemberships(src.identity, t0);
+    await member(cast, "t-fix1m-g2-b");
+    expect((await svc.orgs.listMemberships(src.identity, t0 + 4_000)).map((m) => m.tenant_id)).toEqual(["t-fix1m-g2-a"]);
+    counter.reset();
+    // 5,5 s etter skanningen (1,5 s etter forrige treff): oppføringen er utløpt og katalogen skannes på nytt
+    expect((await svc.orgs.listMemberships(src.identity, t0 + 5_500)).map((m) => m.tenant_id)).toEqual(["t-fix1m-g2-a", "t-fix1m-g2-b"]);
+    expect(counter.catalogCalls()).toBe(1);
+  });
+
   it("organisasjoner som slutter å ta imot sesjoner, og utløpte vinduer, skjules umiddelbart selv med varm cache", async () => {
     const svc = fx.services();
     const cast = await fx.newCast();
