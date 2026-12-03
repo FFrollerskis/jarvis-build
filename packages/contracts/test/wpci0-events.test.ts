@@ -592,6 +592,20 @@ describe("konvolutt -> konsumentvisning (scope og aktør fra konvolutten, aldri 
     expect(parseCiEventFromEnvelope({ ...envelope(), event_type: "Ukjent" })).toEqual({ ok: false, issues: [{ path: "event_type", code: "event_type_unknown" }] });
   });
 
+  it("en `__proto__`-nøkkel i nyttelasten kan ikke smugle inn sporing eller aktør: felt konvolutten eier kommer bare fra konvolutten", () => {
+    const smuggled = (extra: string): Record<string, unknown> => JSON.parse(`{"task_family":"tool.read","outcome":"SUCCESS","outcome_ref":{"kind":"tool_execution","id":"te-1"},"risk_class":"A","__proto__":${extra}}`) as Record<string, unknown>;
+    // Uten trace_id i konvolutten finnes ingen sporing: en trace_ref gjemt i __proto__ gjør ikke visningen gyldig.
+    const noTrace = parseCiEventFromEnvelope(envelope({ trace_id: undefined, payload: smuggled('{"trace_ref":"ffffffffffffffffffffffffffffffff"}') }));
+    expect(noTrace.ok, JSON.stringify(noTrace)).toBe(false);
+    if (!noTrace.ok) expect(noTrace.issues.some((i) => i.path === "trace_ref")).toBe(true);
+    // Det samme for aktøren: CorrectionReceived krever actor_ref fra konvolutten, aldri fra nyttelasten.
+    const correction = JSON.parse('{"experience_ref":{"kind":"session","id":"s-1"},"correction_scope":"session","confirmation":"confirmed","__proto__":{"actor_ref":"user:angriper"}}') as Record<string, unknown>;
+    expect(parseCiEventFromEnvelope(envelope({ event_type: "CorrectionReceived", actor_ref: undefined, payload: correction })).ok).toBe(false);
+    // Kontroll: med sporing og aktør i konvolutten er de samme nyttelastene gyldige (testen feller altså ikke av feil årsak).
+    expect(parseCiEventFromEnvelope(envelope({ payload: smuggled("{}") })).ok).toBe(true);
+    expect(parseCiEventFromEnvelope(envelope({ event_type: "CorrectionReceived", payload: correction })).ok).toBe(true);
+  });
+
   it("refFromScopedRef: kun {kind, id} med to strenger som sammen er en gyldig ref", () => {
     expect(refFromScopedRef({ kind: "task", id: "t-1" })).toBe("task:t-1");
     for (const bad of [null, "x", [], { kind: "task" }, { id: "t-1" }, { kind: 1, id: "t" }, { kind: "task", id: "t", x: 1 }, { kind: "a b", id: "c" }, { kind: "x", id: BAD_STRINGS.email }, { kind: "x", id: "a".repeat(200) }]) expect(refFromScopedRef(bad), JSON.stringify(bad)).toBeNull();

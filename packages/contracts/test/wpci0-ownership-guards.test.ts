@@ -235,6 +235,11 @@ describe("K7b: kode under en ci.*-komponent importerer aldri autoritets-, hvelv-
     expect(rulesFor("const m = require(name);")).toContain("computed_specifier");
   });
 
+  it("selvtest: en absolutt sti er et eget brudd (ikke bare «ukjent pakke»): importen kan peke hvor som helst på maskinen", () => {
+    expect(rulesFor('import x from "/etc/hosts";')).toEqual(["absolute_path"]);
+    expect(rulesFor('const x = require("/opt/lib/mod.js");')).toEqual(["absolute_path"]);
+  });
+
   it("selvtest: en eksplisitt tillatelse (fil, spesifikator, begrunnelse) er den ENE måten å slippe en import igjennom, og den er synlig", () => {
     const allow = [{ file: "modules/learning/src/probe.ts", specifier: "@jarvis/tool-gateway", reason: "begrunnelse (D-nnn) som en eier har godkjent" }];
     expect(boundaryViolations(FILE, 'import { x } from "@jarvis/tool-gateway";', allow)).toEqual([]);
@@ -412,6 +417,13 @@ describe("K7f: max_action_class for ci.* er none eller A (læringslaget utfører
     for (const cls of ["B", "C", "D"] as const) expect(shardProblems(planned("ci.x", { canonical_owner: { plan: "HF6" }, risk: { max_action_class: cls, authority_domain: "learning" } }), new Set()).some((p) => /max_action_class/.test(p)), cls).toBe(true);
     for (const cls of ["none", "A"] as const) expect(shardProblems(planned("ci.x", { canonical_owner: { plan: "HF6" }, risk: { max_action_class: cls, authority_domain: "learning" } }), new Set()), cls).toEqual([]);
     for (const domain of ["policy", "tools", "identity", "infra", "self_change", "finance"] as const) expect(shardProblems(planned("ci.x", { canonical_owner: { plan: "HF6" }, risk: { max_action_class: "none", authority_domain: domain } }), new Set()).some((p) => /authority_domain/.test(p)), domain).toBe(true);
+  });
+
+  it("selvtest: en ci.*-komponent som en annen plan eier (HF1-HF5) feller eierregelen; HF6 gjør det ikke", () => {
+    const owned = (plan: "HF1" | "HF2" | "HF3" | "HF4" | "HF5" | "HF6"): string[] => shardProblems(planned("ci.x", { canonical_owner: { plan }, risk: { max_action_class: "none", authority_domain: "learning" } }), new Set());
+    for (const plan of ["HF1", "HF2", "HF3", "HF4", "HF5"] as const) expect(owned(plan).some((p) => /eies av HF6/.test(p)), plan).toBe(true);
+    expect(owned("HF6")).toEqual([]);
+    expect(ciShards.every((s) => s.canonical_owner.plan === "HF6")).toBe(true);
   });
 });
 

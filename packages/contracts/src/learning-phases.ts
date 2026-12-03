@@ -196,35 +196,44 @@ export interface CiPhaseClosure {
   readonly components: readonly CiRequiredComponent[];
 }
 
-/** Fasen og alt den hviler på, transitivt. En ukjent fase gir en tom lukking. Ren. */
-export function ciPhaseClosure(id: CiPhaseId): CiPhaseClosure {
-  const start = ciPhaseDef(id);
+/**
+ * Fasen og alt den hviler på, transitivt, over en GITT fasetabell (testsøm for versjonsregelen «høyeste minsteversjon per komponent»: den virkelige tabellen har ingen komponent med to ulike minsteversjoner). Fasene kommer i tabellens
+ * rekkefølge. En ukjent fase gir en tom lukking. Ren. Produksjonskoden bruker `ciPhaseClosure`.
+ */
+export function ciPhaseClosureOver(table: readonly CiPhaseDef[], id: unknown): CiPhaseClosure {
+  const byId = new Map<string, CiPhaseDef>(table.map((p) => [p.id, p]));
+  const start = typeof id === "string" ? byId.get(id) : undefined;
   if (start === undefined) return Object.freeze({ phases: Object.freeze([] as CiPhaseId[]), gates: Object.freeze([] as string[]), components: Object.freeze([] as CiRequiredComponent[]) });
-  const seen = new Set<CiPhaseId>();
+  const seen = new Set<string>();
   const visit = (p: CiPhaseDef): void => {
     if (seen.has(p.id)) return;
     seen.add(p.id);
     for (const r of p.requires_phases) {
-      const next = ciPhaseDef(r);
+      const next = byId.get(r);
       if (next !== undefined) visit(next);
     }
   };
   visit(start);
-  const phases = CI_PHASE_IDS.filter((p) => seen.has(p));
+  const phases = table.filter((p) => seen.has(p.id));
   const gates = new Set<string>();
   const components = new Map<string, string>();
   for (const p of phases) {
-    for (const g of ciPhaseDef(p)?.required_gates ?? []) gates.add(g);
-    for (const c of ciPhaseDef(p)?.required_components ?? []) {
+    for (const g of p.required_gates) gates.add(g);
+    for (const c of p.required_components) {
       const current = components.get(c.component_id);
       if (current === undefined || semverGreater(c.min_contract_version, current)) components.set(c.component_id, c.min_contract_version);
     }
   }
   return Object.freeze({
-    phases: Object.freeze(phases),
+    phases: Object.freeze(phases.map((p) => p.id)),
     gates: Object.freeze([...gates].sort()),
     components: Object.freeze([...components].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([component_id, min_contract_version]) => need(component_id, min_contract_version)))
   });
+}
+
+/** Fasen og alt den hviler på, transitivt. En ukjent fase gir en tom lukking. Ren. */
+export function ciPhaseClosure(id: CiPhaseId): CiPhaseClosure {
+  return ciPhaseClosureOver(CI_PHASES, id);
 }
 
 export type CiPhaseState = "NOT_READY" | "BLOCKED" | "DEGRADED" | "READY_FOR_OWNER_DECISION";

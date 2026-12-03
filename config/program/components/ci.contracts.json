@@ -24,8 +24,8 @@
       "packages/contracts/src/learning-phases.ts",
       "packages/contracts/src/task-family.ts"
     ],
-    "fingerprint": "sha256:0ad09a0a0256c9431ecc9d605bbddaca30ec9ac3f590c4a662756e11312899f7",
-    "changed_at": "2026-12-03T19:52:54.993Z"
+    "fingerprint": "sha256:d34d22de43fcc800b343f0be38fca2e96caca9def58895e6c2b8a11b9b665db5",
+    "changed_at": "2026-12-03T20:33:27.953Z"
   },
   "code_paths": [
     "packages/contracts/src/learning-events.ts",

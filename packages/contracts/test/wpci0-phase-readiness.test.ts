@@ -3,8 +3,10 @@ import {
   CI_PHASES,
   CI_PHASE_IDS,
   ciPhaseClosure,
+  ciPhaseClosureOver,
   ciPhaseDef,
   ciPhaseReadiness,
+  type CiPhaseDef,
   type CiPhaseId,
   type CiPhaseReadiness
 } from "../src/learning-phases.ts";
@@ -91,6 +93,57 @@ describe("CI_PHASES: tabellen", () => {
     for (const g of ciPhaseDef("CI-0")?.required_gates ?? []) expect(c.gates).toContain(g);
     expect(ciPhaseClosure("CI-99" as CiPhaseId)).toEqual({ phases: [], gates: [], components: [] });
     expect(ciPhaseClosure("CI-11").phases).toEqual(["CI-0", "CI-1", "CI-3", "CI-5", "CI-6", "CI-7", "CI-9", "CI-11"]);
+  });
+
+  it("fasekravene er PINNET: forutgående faser, oppstrøms-porter og oppstrøms-komponenter (med minsteversjon når den ikke er 0.1.0) står som bestemt; en endring er bevisst og må endres her", () => {
+    const PINNED: Readonly<Record<string, { requires: string[]; gates: string[]; components: string[] }>> = {
+      "CI-0": { requires: [], gates: ["G01", "G02"], components: ["core.event-contracts", "program.canonical-index"] },
+      "CI-1": { requires: ["CI-0"], gates: ["G04", "G05", "G08"], components: ["core.conversation", "core.event-transport@0.2.0", "core.ledgers", "core.tasks", "core.tool-gateway", "dx.correlation@0.2.0", "jx.commitments", "jx.crm-calls", "mc.org-authority", "ua.incidents", "ua.situations"] },
+      "CI-2": { requires: ["CI-1"], gates: ["G04", "G08"], components: ["jx.control-center", "jx.knowledge-gap-workspace", "mc.org-authority"] },
+      "CI-3": { requires: ["CI-1"], gates: ["G06", "G07"], components: ["ev.capability-registry", "ev.eval-lab", "ev.evolution-gates", "ex.expert-registry"] },
+      "CI-4": { requires: ["CI-1"], gates: ["G06", "G08", "G16"], components: ["ev.evolution-gates", "jx.impact-ledger"] },
+      "CI-5": { requires: ["CI-3"], gates: ["G06", "G12"], components: ["core.model-gateway", "core.tasks", "ev.eval-lab"] },
+      "CI-6": { requires: ["CI-3", "CI-5"], gates: ["G04", "G06"], components: ["ev.capability-registry", "ev.evolution-gates", "mc.org-authority"] },
+      "CI-7": { requires: ["CI-6"], gates: ["G05", "G08"], components: [] },
+      "CI-8": { requires: ["CI-1"], gates: ["G06", "G08", "G10", "G11"], components: ["core.watchdog", "dx.diagnostic-index", "ev.evolution-gates", "ua.incidents"] },
+      "CI-9": { requires: ["CI-1"], gates: ["G04", "G06", "G07"], components: ["core.erasure", "ev.evolution-gates", "ex.expert-registry", "mc.privacy-erasure"] },
+      "CI-10": { requires: ["CI-1"], gates: ["G05", "G06", "G08"], components: ["ev.evolution-gates", "jx.crm-calls", "ua.comms", "ua.conversation-graph"] },
+      "CI-11": { requires: ["CI-7", "CI-9"], gates: ["G04", "G06", "G12"], components: [] }
+    };
+    const actual = Object.fromEntries(
+      CI_PHASES.map((p) => [p.id, { requires: [...p.requires_phases], gates: [...p.required_gates], components: p.required_components.map((c) => (c.min_contract_version === "0.1.0" ? c.component_id : `${c.component_id}@${c.min_contract_version}`)) }])
+    );
+    expect(actual).toEqual(PINNED);
+  });
+
+  it("lukkingen over en egen fasetabell tar den HØYESTE minsteversjonen per komponent, uansett hvilken fase som nevner den først (versjonsregelen har ellers ingen dekning: den virkelige tabellen har ingen komponent med to ulike minsteversjoner)", () => {
+    const def = (id: CiPhaseId, requires: CiPhaseId[], components: Array<[string, string]>): CiPhaseDef => ({
+      id,
+      title_no: "syntetisk",
+      components: [],
+      requires_phases: requires,
+      required_gates: ["G01"],
+      required_components: components.map(([component_id, min_contract_version]) => ({ component_id, min_contract_version })),
+      max_behavior: "none",
+      live_requires_owner_decision: false
+    });
+    const table = [
+      def("CI-0", [], [["x.a", "0.1.0"], ["x.b", "0.3.0"], ["x.c", "0.9.0"]]),
+      def("CI-1", ["CI-0"], [["x.a", "0.2.0"], ["x.b", "0.1.0"], ["x.c", "0.10.0"]])
+    ];
+    expect(ciPhaseClosureOver(table, "CI-1").components).toEqual([
+      { component_id: "x.a", min_contract_version: "0.2.0" },
+      { component_id: "x.b", min_contract_version: "0.3.0" },
+      { component_id: "x.c", min_contract_version: "0.10.0" }
+    ]);
+    expect(ciPhaseClosureOver(table, "CI-0").components.map((c) => c.min_contract_version)).toEqual(["0.1.0", "0.3.0", "0.9.0"]);
+    expect(ciPhaseClosureOver(table, "CI-1").phases).toEqual(["CI-0", "CI-1"]);
+    expect(ciPhaseClosureOver(table, "CI-1").gates).toEqual(["G01"]);
+    // En fase utenfor tabellen, og ikke-streng-id, gir en tom lukking.
+    expect(ciPhaseClosureOver(table, "CI-9")).toEqual({ phases: [], gates: [], components: [] });
+    for (const bad of [null, undefined, 1, {}, "__proto__", "constructor"]) expect(ciPhaseClosureOver(table, bad), String(bad)).toEqual({ phases: [], gates: [], components: [] });
+    // Den virkelige tabellen gir nøyaktig det `ciPhaseClosure` gir.
+    for (const id of CI_PHASE_IDS) expect(ciPhaseClosureOver(CI_PHASES, id), id).toEqual(ciPhaseClosure(id));
   });
 });
 

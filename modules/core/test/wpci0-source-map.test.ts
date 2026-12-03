@@ -98,6 +98,39 @@ describe("kilder: hver tabellkilde finnes i programindeksen hos riktig eier, og 
     }
   });
 
+  /** Kolonnene som BEVISST ikke er klassifisert (aldri lest av HF6: standard avslag): driftsmetadata uten læringsverdi. En NY kolonne i en kilde feller testen til den er klassifisert (scope, ref, feature eller rå) eller ført her. */
+  const DELIBERATELY_UNREAD: Readonly<Record<string, readonly string[]>> = { events: ["seq", "source", "tx_id"], incidents: ["created_at", "updated_at"], scheduler_state: ["claimed_by"], tasks: ["lease_expires_at"] };
+  const unlistedOf = (def: Pick<CiSourceDef, "scope_columns" | "ref_columns" | "feature_columns" | "raw_columns">, columns: readonly string[]): string[] => {
+    const listed = new Set([...def.scope_columns, ...def.ref_columns, ...def.feature_columns, ...def.raw_columns]);
+    return columns.filter((c) => !listed.has(c)).sort();
+  };
+
+  it("hver kolonne i hver kilde er klassifisert (scope, ref, feature eller rå) eller står bevisst som ikke lest: en ny kolonne krever en bevisst endring", () => {
+    for (const s of tableSources) expect(unlistedOf(s, facts.tables.get(s.ref)?.columns ?? []), s.ref).toEqual([...(DELIBERATELY_UNREAD[s.ref] ?? [])].sort());
+    expect(Object.keys(DELIBERATELY_UNREAD).every((t) => tableSources.some((s) => s.ref === t))).toBe(true);
+  });
+
+  it("selvtest: en kolonne som ikke er klassifisert, eller som fjernes fra klassifiseringen, blir funnet", () => {
+    const def = { scope_columns: ["tenant_id"], ref_columns: ["id"], feature_columns: ["status"], raw_columns: ["body"] };
+    expect(unlistedOf(def, ["tenant_id", "id", "status", "body"])).toEqual([]);
+    expect(unlistedOf(def, ["tenant_id", "id", "status", "body", "ny_kolonne"])).toEqual(["ny_kolonne"]);
+    expect(unlistedOf({ ...def, raw_columns: [] }, ["tenant_id", "id", "status", "body"])).toEqual(["body"]);
+    expect(unlistedOf({ ...def, scope_columns: [] }, ["tenant_id", "id", "status", "body"])).toEqual(["tenant_id"]);
+  });
+
+  it("kolonner som bærer scope (tenant, minneområde, person, økt, oppgave) er scope eller ref, aldri feature, rå eller uklassifisert", () => {
+    const SCOPE_NAMES = ["tenant_id", "memory_space_id", "person_id", "owner_person_id", "session_id", "task_id"];
+    let checked = 0;
+    for (const s of tableSources) {
+      const columns = facts.tables.get(s.ref)?.columns ?? [];
+      for (const name of SCOPE_NAMES.filter((n) => columns.includes(n))) {
+        expect([...s.scope_columns, ...s.ref_columns], `${s.ref}.${name}`).toContain(name);
+        checked += 1;
+      }
+    }
+    expect(checked).toBeGreaterThan(15);
+  });
+
   it("det som er rått innhold i kildene er faktisk innholdskolonner (tekst/JSON), ikke ID-er: stikkprøve mot migrasjonene", () => {
     const definition = (t: string): string => facts.tables.get(t)?.definition_text ?? "";
     expect(definition("messages")).toMatch(/content\s+text/i);
