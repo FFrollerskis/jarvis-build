@@ -82,6 +82,7 @@ export * from "./langfuse-transport.ts";
 export * from "./langfuse-tools.ts";
 export * from "./infisical-transport.ts";
 export * from "./infisical-tools.ts";
+export * from "./infisical-platform-provider.ts";
 export * from "./cloud-control-tools.ts";
 export * from "./mcp-zapier-transport.ts";
 export * from "./browser-transport.ts";

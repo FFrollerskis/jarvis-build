@@ -51,4 +51,9 @@ describe("D-339: browser-gateway-tjenesten finnes i infra/local/docker-compose.y
   it("har helsesjekk mot /health, samme mønster som api-/voice-gateway-tjenestene", () => {
     expect(block).toMatch(/wget -qO- http:\/\/127\.0\.0\.1:\$\{JARVIS_BROWSER_GATEWAY_PORT:-3030\}\/health/);
   });
+
+  it("WP-MC5a (K6, D-MC-33): browser-gateway får ALDRI plattformnøkler (INFISICAL_PLATFORM_*, JARVIS_PLATFORM_*) - den kjører ubetrodd nettinnhold og er den mest utsatte tjenesten", () => {
+    const withoutComments = block.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+    expect(withoutComments).not.toMatch(/INFISICAL_PLATFORM_|JARVIS_PLATFORM_/);
+  });
 });

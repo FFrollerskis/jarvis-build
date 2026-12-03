@@ -7,11 +7,30 @@
 // ALDRI i noen runtime-tjeneste (api/worker/voice/browser): INFISICAL_ENCRYPTION_KEY, INFISICAL_AUTH_SECRET,
 // INFISICAL_SMTP_*, JARVIS_DB_ADMIN_*, POSTGRES_*, NEXTAUTH_SECRET, SALT, LANGFUSE_INIT_* - se NEVER_IN_RUNTIME.
 
+/**
+ * WP-MC5a (D-MC-33, HF3 §6.1): PLATFORM-nøklene - plattformens EGEN Infisical-identitet (eget prosjekt, ett miljø) og EGEN DB-rolle (`jarvis_platform`-medlem). Plattformens hemmeligheter skal aldri kunne nås av en
+ * tenant-agent-runtime, så disse nøklene når KUN `migrate` (den vertskjørte engangsjobben som også kjører plattform-CLI-en `ops/nas/platform-secrets.sh`) - aldri api, worker, voice eller browser. Alle står i
+ * `NEVER_IN_RUNTIME` under (en vakttest låser at listene er like). Selve BRYTEREN `JARVIS_PLATFORM_VAULT` er ikke hemmelig og står i `CORE_ENV` (api/worker bruker den kun til en oppstartsvakt som BEVISER isolasjonen).
+ */
+export const PLATFORM_ENV = [
+  "INFISICAL_PLATFORM_CLIENT_ID",
+  "INFISICAL_PLATFORM_CLIENT_SECRET",
+  "INFISICAL_PLATFORM_ENV",
+  "INFISICAL_PLATFORM_PROJECT_ID",
+  "INFISICAL_PLATFORM_URL",
+  "JARVIS_PLATFORM_DB_PASSWORD",
+  "JARVIS_PLATFORM_DB_USER"
+];
 /** Hemmeligheter som kun hører hjemme i db-bootstrap/migrate/postgres/infisical/langfuse - ALDRI i api/worker/voice/browser. */
 export const NEVER_IN_RUNTIME = [
   "INFISICAL_AUTH_SECRET",
   "INFISICAL_DB_PASSWORD",
   "INFISICAL_ENCRYPTION_KEY",
+  "INFISICAL_PLATFORM_CLIENT_ID",
+  "INFISICAL_PLATFORM_CLIENT_SECRET",
+  "INFISICAL_PLATFORM_ENV",
+  "INFISICAL_PLATFORM_PROJECT_ID",
+  "INFISICAL_PLATFORM_URL",
   "INFISICAL_SMTP_FROM_ADDRESS",
   "INFISICAL_SMTP_FROM_NAME",
   "INFISICAL_SMTP_HOST",
@@ -20,6 +39,8 @@ export const NEVER_IN_RUNTIME = [
   "INFISICAL_SMTP_USERNAME",
   "JARVIS_DB_ADMIN_PASSWORD",
   "JARVIS_DB_ADMIN_USER",
+  "JARVIS_PLATFORM_DB_PASSWORD",
+  "JARVIS_PLATFORM_DB_USER",
   "LANGFUSE_DB_PASSWORD",
   "LANGFUSE_INIT_ORG_ID",
   "LANGFUSE_INIT_PROJECT_ID",
@@ -59,6 +80,9 @@ export const CORE_ENV = [
   "JARVIS_OWNER_EXTRA_TENANTS",
   "JARVIS_OWNER_NAME",
   "JARVIS_OWNER_PERSON_ID",
+  // WP-MC5a (D-MC-33): bryter for plattformens hemmelighetsregister + platform-vault (AV som standard, kun eksakt `on`). api OG worker leser den KUN for en oppstartsvakt som beviser at de ingen plattformnøkler har og at runtime-rollen
+  // ikke har noen vei til plattformtabellene (`assertTenantRuntimeIsolatedFromPlatform`); AV = ingen vakt, ingen pool, ingen nye oppstartskrav. Ingen hemmeligheter - plattformnøklene (`PLATFORM_ENV`) når aldri api/worker.
+  "JARVIS_PLATFORM_VAULT",
   // WP-K (D-471, JARVIS-053): varig policy-journal (`policy_decisions`). AV som standard (kun `db` slår på); api OG worker bruker samme sink-kode og leser samme bryter. Ingen hemmeligheter.
   "JARVIS_POLICY_AUDIT_QUEUE_MAX",
   "JARVIS_POLICY_AUDIT_SINK",
@@ -500,8 +524,11 @@ export const SERVICE_ENV = {
     "JARVIS_WATCHDOG_HEARTBEAT_URL", "JARVIS_WATCHDOG_HEARTBEAT_INTERVAL_SEC"],
   // migrate: engangs-jobb med ADMIN-rollen (CREATE ROLE/EXTENSION/RLS) - IKKE en runtime-tjeneste. Får den distinkte
   // runtime-rollens passord for å opprette rollen, men ingen connector-/modellnøkler.
+  // WP-MC5a: + bryteren og plattformens EGNE nøkler (`PLATFORM_ENV`) - kun her, aldri i en runtime-tjeneste. Uten `JARVIS_PLATFORM_VAULT=on` gjør migrate ingenting av det og leser ingen av nøklene.
+  // Fiks-runde 1 (B-M1): + tenant-hvelvets PROSJEKT- og KLIENT-ID (ikke hemmeligheter: id-ene identifiserer, de autentiserer ikke) KUN slik at separasjonsvakten i `platformVaultConfigFromEnv` har noe å sammenligne med
+  // (plattform-CLI-en kjører i migrate: uten disse leste vakten alltid tomme verdier og var død i driftsveien). Tenant-hvelvets klient-HEMMELIGHET er bevisst IKKE med (samme klient-id = samme identitet).
   // WP-MC2: eier-CLI-ene (provision-business-tenant, org-admin) kjører her og trenger flagget og prosessens owner_tenants (vakten mot en ekstern tenant i JARVIS_OWNER_EXTRA_TENANTS). Ingen hemmeligheter.
-  migrate: ["JARVIS_DB_ADMIN_USER", "JARVIS_DB_ADMIN_PASSWORD", "JARVIS_DB_USER", "JARVIS_DB_PASSWORD", "JARVIS_DB_CONNECT_TIMEOUT_MS", "JARVIS_ENV", "JARVIS_TENANT_ID", "JARVIS_OWNER_PERSON_ID", "JARVIS_OWNER_NAME", "JARVIS_MC_MEMBERSHIP_V2", "JARVIS_OWNER_EXTRA_TENANTS"],
+  migrate: ["JARVIS_DB_ADMIN_USER", "JARVIS_DB_ADMIN_PASSWORD", "JARVIS_DB_USER", "JARVIS_DB_PASSWORD", "JARVIS_DB_CONNECT_TIMEOUT_MS", "JARVIS_ENV", "JARVIS_TENANT_ID", "JARVIS_OWNER_PERSON_ID", "JARVIS_OWNER_NAME", "JARVIS_PLATFORM_VAULT", ...PLATFORM_ENV, "INFISICAL_PROJECT_ID", "INFISICAL_CLIENT_ID", "JARVIS_MC_MEMBERSHIP_V2", "JARVIS_OWNER_EXTRA_TENANTS"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.
     "JARVIS_VOICE_VAD_ADAPTIVE", "JARVIS_VOICE_PREROLL_MS", "JARVIS_VOICE_FILLER_MS", "JARVIS_VOICE_SPEAK_TOOL_ACTIVITY", "JARVIS_PIPER_SAMPLE_RATE", "JARVIS_WHISPER_THREADS", "JARVIS_WHISPER_PROMPT",

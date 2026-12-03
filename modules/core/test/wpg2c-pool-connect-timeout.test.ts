@@ -207,7 +207,9 @@ describe("C: vakt - variabelen når ALLE tjenester som lager en pool", () => {
     "apps/api/src/org-admin-main.ts": "migrate",
     "apps/api/src/worker-main.ts": "worker",
     "apps/api/src/migrate-main.ts": "migrate",
-    "modules/core/src/db/migrator.ts": "migrate"
+    "modules/core/src/db/migrator.ts": "migrate",
+    // WP-MC5a: plattform-CLI-en (`ops/nas/platform-secrets.sh` -> `docker compose run migrate`) lager sin EGEN pool som platform-rollen; den kjører i migrate-bildet og får dermed migrates miljø.
+    "apps/api/src/platform-secrets-runtime.ts": "migrate"
   };
 
   function productionFiles(dir: string, out: string[] = []): string[] {
