@@ -419,7 +419,7 @@ describe("E: tilstandsmaskinen open -> acknowledged -> resolved håndheves av da
     await expect(db.adminPool.query("UPDATE security_alerts SET acknowledged_by_ref = 'someone-else' WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_stamp_immutable/);
     await expect(db.adminPool.query("UPDATE security_alerts SET acknowledged_reason = 'false_positive' WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_stamp_immutable/);
     await expect(db.adminPool.query("UPDATE security_alerts SET acknowledged_at = now() + interval '1 hour' WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_stamp_immutable/);
-    await expect(db.adminPool.query("UPDATE security_alerts SET resolved_at = now(), resolved_by_kind = 'person', resolved_by_ref = 'p', resolved_reason = 'mitigated' WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_state_stamps_ck|security_alerts_stamp_immutable/);
+    await expect(db.adminPool.query("UPDATE security_alerts SET resolved_at = now(), resolved_by_kind = 'person', resolved_by_ref = 'p', resolved_reason = 'mitigated' WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_stamp_immutable/); // triggeren (ikke først CHECK-en) avviser et resolved-stempel uten overgang (A M41)
   });
 
   it("identiteten er uforanderlig: regel, nøkkel, første hendelse, vindusstart, scope, alert-id og opprettelsestid", async () => {

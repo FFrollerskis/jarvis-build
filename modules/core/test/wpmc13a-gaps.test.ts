@@ -175,6 +175,14 @@ describe("skjema: alvor kan aldri senkes (hele matrisen), updated_at stemples av
     await alertFor(owned);
     await expect(admin.query("DELETE FROM tenants WHERE tenant_id = $1", [owned])).rejects.toThrow(/violates foreign key constraint/);
     expect((await admin.query("SELECT (SELECT count(*) FROM security_events WHERE tenant_id = $1)::int AS e, (SELECT count(*) FROM security_alerts WHERE tenant_id = $1)::int AS a", [owned])).rows[0]).toEqual({ e: 1, a: 1 });
+    // hver tabell for seg: en tenant med KUN hendelser eller KUN varsler avvises også som et FK-brudd av nettopp den tabellens nøkkel (den andre tabellens nøkkel maskerer ellers en kaskade, A M97)
+    for (const table of ["events", "alerts"] as const) {
+      const only = `t-gap-only-${table}-${uuid().slice(-8)}`;
+      await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [only]);
+      await (table === "events" ? eventFor(only) : alertFor(only));
+      await expect(admin.query("DELETE FROM tenants WHERE tenant_id = $1", [only]), table).rejects.toThrow(new RegExp(`violates foreign key constraint "security_${table}_tenant_id_fkey"`));
+      expect((await admin.query(`SELECT count(*)::int AS n FROM security_${table} WHERE tenant_id = $1`, [only])).rows[0]).toEqual({ n: 1 });
+    }
   });
 });
 

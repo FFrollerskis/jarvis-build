@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import {
-  MINIMUM_RESPONSE_INTENTS, SECURITY_EVENT_RESERVED_ACTIONS, SECURITY_REF_PATTERN, SecurityActorSchema, SecurityAlertReasonCodeSchema, SecurityEventSchema, maxSecurityRisk, securityRiskRank,
+  MINIMUM_RESPONSE_INTENTS, SECURITY_EVENT_RESERVED_ACTIONS, SECURITY_REF_PATTERN, SecurityActorSchema, SecurityAlertReasonCodeSchema, SecurityEventSchema, securityRiskRank,
   type MinimumResponseIntent, type SecurityActor, type SecurityAlert, type SecurityAlertReasonCode, type SecurityAlertState, type SecurityEvent, type SecurityEventAction, type SecurityEventScope, type SecurityRisk, type SecurityRuleId
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
@@ -182,17 +182,15 @@ function rulesFeeding(action: SecurityEventAction): typeof SECURITY_RULES {
 }
 
 /**
- * Risikoen flomvernet bruker for reserven: hendelsens egen risiko, løftet til alvorsgulvet til enkelthendelsesreglene handlingen mates inn i. En gjenopprettingsforespørsel, break-glass, ny passkey eller en revisjonssjekkpunktfeil har et kritisk gulv, og
- * en hemmelighetsanomali, en ny mottaker eller et tenant-escape-forsøk har et høyt gulv: ALLE med gulv `high` eller høyere regnes som kritiske for reserven (A-F3), uansett hva produsenten merket dem med. Aldri lavere enn hendelsens egen risiko.
+ * Risikoen flomvernet bruker for reserven: `critical` når handlingen mates inn i en enkelthendelsesregel med alvorsgulv `high` eller høyere, ellers hendelsens egen risiko. En gjenopprettingsforespørsel, break-glass, ny passkey eller en revisjonssjekkpunktfeil
+ * har et kritisk gulv, og en hemmelighetsanomali, en ny mottaker eller et tenant-escape-forsøk har et høyt gulv: ALLE med gulv `high` eller høyere regnes som kritiske for reserven (A-F3), uansett hva produsenten merket dem med. Aldri lavere enn hendelsens egen risiko.
+ * Kun `critical` gir reserven (`decideSecurityFlood`), så en lavere løfting av risikoen ville aldri endret avgjørelsen.
  */
 function floodRisk(event: SecurityEvent): SecurityRisk {
-  let risk: SecurityRisk = event.risk;
   for (const r of rulesFeeding(event.action)) {
-    if (r.mode !== "each") continue;
-    risk = maxSecurityRisk(risk, r.severity);
-    if (securityRiskRank(r.severity) >= securityRiskRank("high")) risk = "critical";
+    if (r.mode === "each" && securityRiskRank(r.severity) >= securityRiskRank("high")) return "critical";
   }
-  return risk;
+  return event.risk;
 }
 
 function canonical(intents: Iterable<MinimumResponseIntent>): MinimumResponseIntent[] {

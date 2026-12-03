@@ -480,6 +480,17 @@ describe("F: per-tenant-lås og sveipets grenser", () => {
     expect(s).toMatchObject({ attempted: 0, failed: 1, codes: ["dispatch_catalog_failed"], intents: ["health_alert"] });
   });
 
+  it("sveipet når en tenant langt ute i katalogen (etter de 100 første, under taket på 1000) og melder da ingen trunkering (egen mutant: katalogtaket 1000 -> 100)", async () => {
+    await rig.rows("INSERT INTO tenants (tenant_id, name, kind) SELECT 'zz-cat-' || lpad(g::text, 3, '0'), 'zz-cat-' || g, 'business' FROM generate_series(0, 119) g ON CONFLICT DO NOTHING");
+    const last = "zz-cat-119"; // sorterer sist i katalogen
+    await pendingHigh(last, 1);
+    const sink = new FakeSink();
+    const s = await make(sink).dispatchPending();
+    expect(s.codes).not.toContain("tenant_catalog_truncated");
+    expect(sink.calls.map((c) => c.scope)).toContainEqual({ kind: "org", tenant_id: last });
+    expect((await rows("SELECT notified_at IS NOT NULL AS delivered FROM security_alerts WHERE tenant_id = $1 AND rule_id = 'tenant_escape_attempt'", [last]))[0]).toEqual({ delivered: true });
+  }, 120_000);
+
   it("en trunkert tenantkatalog (1000 tenants, funksjonens eget tak) er SYNLIG: koden tenant_catalog_truncated står i sammendraget (A-I4); en egen liste gir aldri koden", async () => {
     await rig.rows("INSERT INTO tenants (tenant_id, name, kind) SELECT 't-mass-' || g, 't-mass-' || g, 'business' FROM generate_series(1, 1000) g ON CONFLICT DO NOTHING");
     const s = await make(new FakeSink()).dispatchPending();

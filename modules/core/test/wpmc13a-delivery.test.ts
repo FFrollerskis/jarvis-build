@@ -233,6 +233,25 @@ describe("B: backoff for alle forsøk og høy alvor gis aldri opp (A-F1, B HIGH-
     await rig.makeDue(t);
     expect((await rec.dispatchPending({ tenantIds: [t] })).delivered).toBe(1);
   }, 60_000);
+
+  it("fastlåste varsler i systemtenanten gir ett `stalled`-varsel PER scope: organisasjonens og plattformens slås ikke sammen (egen mutant: nøkkelen uten scope)", async () => {
+    const t = rig.systemTenant;
+    const rec = rig.make(new FakeSink({ mode: "fail" }));
+    await rec.record(recovery(t)); // organisasjonsscope i systemtenanten
+    await rec.record(rig.evt(t, { scope: { kind: "platform" }, action: "audit.checkpoint_failure", actor: { kind: "service", ref: "audit-verifier" }, source: "audit_verifier", reason: "checkpoint_invalid", risk: "high" })); // plattformscope
+    await rig.rows("ALTER TABLE security_alerts DISABLE TRIGGER security_alerts_guard_trg");
+    try {
+      await rig.rows("UPDATE security_alerts SET created_at = now() - interval '2 hours' WHERE tenant_id = $1", [t]);
+    } finally {
+      await rig.rows("ALTER TABLE security_alerts ENABLE ALWAYS TRIGGER security_alerts_guard_trg");
+    }
+    await rig.makeDue(t);
+    const s = await rec.dispatchPending({ tenantIds: [t] });
+    expect(s.stalled).toBe(2);
+    const stalled = await rig.rows("SELECT dedupe_key, scope FROM security_alerts WHERE tenant_id = $1 AND rule_id = 'channel_failure' AND dedupe_key LIKE 'channel_failure:stalled:%' ORDER BY scope", [t]);
+    expect(stalled.map((r) => r["scope"])).toEqual(["org", "platform"]);
+    expect(new Set(stalled.map((r) => r["dedupe_key"])).size).toBe(2);
+  }, 60_000);
 });
 
 describe("C: delivery_rate_limited er IKKE et forsøk (utsettelse uten tak)", () => {

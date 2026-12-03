@@ -312,6 +312,40 @@ describe("begrenset minne, monoton klokke, samtidighet og input", () => {
     expect(l.size).toBe(1);
   });
 
+  it("en full klasse uten utløpte oppføringer avviser en ny nøkkel uten å gå gjennom tabellen hver gang: kun én opprydding når noe kan ha utløpt (vannmerket; egen mutant)", () => {
+    const t0 = 180_000_000;
+    now = t0;
+    const l = limiter({ maxKeys: 2 });
+    l.hit("org_switch", securityRateLimitKey("a")); // utløper ved t0 + 60 000
+    now = t0 + 30_000;
+    l.hit("org_switch", securityRateLimitKey("b")); // utløper ved t0 + 90 000
+    // gjennomganger av tabellen telles ved å pakke inn iteratoren på klassens oppføringer (testen kjenner den interne formen med vilje: ytelsesegenskapen er ellers ikke observerbar)
+    const entries = (l as unknown as { classes: Map<string, { entries: Map<string, unknown> }> }).classes.get("org_switch")!.entries;
+    let walks = 0;
+    const original = entries[Symbol.iterator].bind(entries);
+    Object.defineProperty(entries, Symbol.iterator, { configurable: true, value: () => { walks += 1; return original(); } });
+    now = t0 + 65_000; // a er utløpt, b lever
+    expect(l.hit("org_switch", securityRateLimitKey("c")).allowed).toBe(true); // oppryddingen fjerner a og gir plass til c
+    expect(walks).toBe(1);
+    now = t0 + 70_000; // ingenting kan utløpe før t0 + 90 000
+    for (let i = 0; i < 20; i += 1) expect(l.hit("org_switch", securityRateLimitKey("d", String(i))).reason).toBe("capacity_exceeded");
+    expect(walks).toBe(1);
+    now = t0 + 90_000; // b utløper nå
+    expect(l.hit("org_switch", securityRateLimitKey("e")).allowed).toBe(true);
+    expect(walks).toBe(2);
+  });
+
+  it("klokkens opprinnelse er vilkårlig: en injisert klokke med negative verdier gir vinduer som utløper når den går fremover (egen mutant: den monotone klokken starter på 0)", () => {
+    let t = -5_000_000;
+    const l = new SecurityRateLimiter({ clock: () => t, policy: { recovery: { limit: 1, window_ms: 10_000 } } });
+    expect(l.hit("recovery", KEY).allowed).toBe(true);
+    expect(l.hit("recovery", KEY)).toMatchObject({ allowed: false, retry_after_ms: 10_000 });
+    t += 9_999;
+    expect(l.hit("recovery", KEY).allowed).toBe(false);
+    t += 1;
+    expect(l.hit("recovery", KEY).allowed).toBe(true);
+  });
+
   it("maxKeys valideres (heltall 1..1 000 000)", () => {
     for (const bad of [0, -1, 1.5, 1_000_001, Number.NaN]) expect(() => new SecurityRateLimiter({ maxKeys: bad }), String(bad)).toThrow(SecurityRateLimitConfigError);
   });
