@@ -1,4 +1,5 @@
 export * from "./identity.ts";
+export * from "./identity-provider.ts";
 export * from "./capability.ts";
 export * from "./canonical.ts";
 export * from "./request-digest.ts";

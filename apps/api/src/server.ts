@@ -36,6 +36,7 @@ import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts"
 import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-routes.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
 import { handleSituationSignalRoute, type SituationSignalApiDeps } from "./situation-signal-routes.ts";
+import { OIDC_LINKS_PATH, OIDC_STRICT_PATHS, handleOidcRoute, type OidcApiDeps } from "./oidc-routes.ts";
 import { FINANCE_ACTION_ROUTE_ACTIONS, moneyActionParameters, parseFinanceActionRequest, previewFinanceAction, readReconciliationStatus } from "./finance-actions.ts";
 import { submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
 import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";
@@ -231,6 +232,11 @@ export interface ApiDeps {
    * minst ett `JARVIS_PERSONAL_*`-flagg er på, og hver rutefamilie finnes kun med sitt eget flagg. Se `personal-routes.ts`/`personal-wiring.ts`.
    */
   personal?: PersonalApiDeps;
+  /**
+   * WP-MC1a (HF3 MC-1a, D-MC-26): OIDC-innlogging (`GET /auth/oidc/start`, `GET /auth/oidc/callback`) og eierens kobling av IdP-identiteter (`POST /owner/identity-links`); se `oidc-routes.ts`. DORMANT: uten verdien finnes ingen av rutene
+   * (404, identisk med main) og de er heller ikke i de strenge per-IP-grensene; `main.ts` setter den KUN med `JARVIS_OIDC=on` og gyldig konfigurasjon. Innloggingen utsteder ingen sesjon (MC3): utfallet er en revidert hendelse.
+   */
+  oidc?: OidcApiDeps;
 }
 
 export interface HealthStatus {
@@ -730,13 +736,15 @@ function limitersFor(limits: ApiRateLimits): RateLimiters {
 export function createApiServer(deps?: ApiDeps): Server {
   const limiters = limitersFor({ ...DEFAULT_RATE_LIMITS, ...(deps?.rateLimits ?? {}) });
   const commsStrict = commsStrictRoutes(deps);
+  // WP-MC1a: start/callback er uautentiserte og får den strenge per-IP-grensen KUN når OIDC er på (uten `deps.oidc` er mengden tom: identisk med main).
+  const oidcStrict: ReadonlySet<string> = deps?.oidc !== undefined ? new Set(OIDC_STRICT_PATHS) : new Set<string>();
   return createServer((req, res) => {
     const requestId = newRequestId();
     res.setHeader("x-request-id", requestId);
     limiterRegistry.set(res, limiters);
     const peer = clientKey(req);
     const path = normalizedRequestPath(req.url);
-    const allowed = limiters.ip.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
+    const allowed = limiters.ip.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || oidcStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
     if (!allowed) {
       req.resume();
       res.setHeader("retry-after", String(limiters.ip.retryAfterSeconds(peer)));
@@ -1366,6 +1374,18 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
       requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
       json: (status, body) => json(res, status, body),
+      requestId: () => requestIdOf(res)
+    });
+    if (handled) return;
+  }
+
+  // WP-MC1a (HF3 MC-1a): rutene under `/auth/oidc/` og `/owner/identity-links` finnes KUN når `deps.oidc` er satt (JARVIS_OIDC=on); ellers faller alt til den vanlige 404-en. Rutene håndterer selv grant/eier/step-up (oidc-routes.ts).
+  if (deps.oidc && (url.pathname.startsWith("/auth/oidc/") || url.pathname === OIDC_LINKS_PATH)) {
+    const handled = await handleOidcRoute(req, url, deps.oidc, {
+      res,
+      authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
+      requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      json: (status, body, headers) => json(res, status, body, headers),
       requestId: () => requestIdOf(res)
     });
     if (handled) return;

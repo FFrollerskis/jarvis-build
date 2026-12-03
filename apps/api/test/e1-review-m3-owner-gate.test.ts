@@ -48,11 +48,15 @@ function routeBlock(source: string, path: string): string {
 }
 
 describe("A: kildevakt - eier-porten kan ikke glippe ut av rutene eller ut av main.ts", () => {
-  it("main.ts bygger `ownerGate` ÉN gang, KUN fra `ownerPredicate(ownerAuthority)` (samme AuthorityConfig som Policy Gateway) - ingen egen eier-sammenligning", () => {
-    expect(MAIN.match(/\bownerGate\s*:/g)).toHaveLength(1);
+  it("main.ts bygger `ownerGate` KUN fra `ownerPredicate(ownerAuthority)` (samme AuthorityConfig som Policy Gateway) - ingen egen eier-sammenligning; to steder etter WP-MC1a: server-rutene og OIDC-koblingsadministrasjonen", () => {
+    // WP-MC1a: `buildOidcWiring({ ..., ownerGate: ownerPredicate(ownerAuthority), ... })` er den ANDRE (og siste) forbrukeren: kun eieren kan opprette/revokere IdP-koblinger. Begge bruker NØYAKTIG samme predikat og samme authority;
+    // en tredje forekomst, eller en `ownerGate` som ikke er `ownerPredicate(ownerAuthority)`, feller vakten.
+    expect(MAIN.match(/\bownerGate\s*:/g)).toHaveLength(2);
+    expect([...MAIN.matchAll(/\bownerGate\s*:\s*([^,\n]+)/g)].map((m) => m[1]!.trim())).toEqual(["ownerPredicate(ownerAuthority)", "ownerPredicate(ownerAuthority)"]);
     expect(MAIN).toMatch(/ownerGate: ownerPredicate\(ownerAuthority\),/);
     expect(MAIN).toMatch(/import \{ createControlCenterRegistry, ownerPredicate, registerControlCenters \} from "\.\/control-center\/register\.ts";/);
-    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(1);
+    expect(MAIN.match(/ownerPredicate\(/g)).toHaveLength(2);
+    expect(MAIN).toMatch(/buildOidcWiring\(\{[^}]*ownerGate: ownerPredicate\(ownerAuthority\)/);
   });
 
   it("server.ts: `requireOwner` leser KUN `deps.ownerGate`, er fail-closed (mangler den, eller kaster den, nektes alle) og svarer 403 `owner_required` med `tool.denied`-revisjon", () => {

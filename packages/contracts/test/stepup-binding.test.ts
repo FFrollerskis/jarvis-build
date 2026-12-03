@@ -19,7 +19,9 @@ const EXPECTED_FLAGS: Record<string, readonly string[]> = {
   ],
   growth_write: ["JARVIS_GROWTH_WRITE_PLATFORMS"],
   comms_outbound: ["JARVIS_COMMS_OUTBOUND", "JARVIS_COMMS_VENDOR_READS", "JARVIS_COMMS_CALLS", "JARVIS_COMMS_CONTACTS", "JARVIS_COMMS_MEETINGS"],
-  situation_signals: ["JARVIS_SITUATION_SIGNALS"]
+  situation_signals: ["JARVIS_SITUATION_SIGNALS"],
+  // WP-MC1a fiks-runde 1 (B-M2): en IdP-kobling er stien til innlogging som en person, og koblingsruten bruker step-up; flagget er bundet til kanalbindingen som de fire eldre familiene.
+  oidc_identity_links: ["JARVIS_OIDC"]
 };
 const ALL_FLAGS = Object.values(EXPECTED_FLAGS).flat();
 
@@ -177,5 +179,69 @@ describe("WP-S1 fiks-runde 1 (B-L6): stepup:-linjen i eierens Telegram-/status",
       expect(text).not.toContain("/" + "*");
       expect(text).not.toContain("*" + "/");
     }
+  });
+});
+
+describe("WP-MC1a fiks-runde 1 (B-M2): JARVIS_OIDC er bundet til kanalbindingen (gruppen oidc_identity_links)", () => {
+  const OIDC = "JARVIS_OIDC";
+
+  it("gruppen finnes med NØYAKTIG ett flagg, `on`-typen, og en begrunnelse som nevner koblingsruten", () => {
+    const group = STEPUP_BOUND_FLAG_GROUPS.find((g) => g.id === "oidc_identity_links");
+    expect(group, "gruppen oidc_identity_links finnes i registeret").toBeDefined();
+    expect(group?.flags).toEqual([{ name: OIDC, request: "on" }]);
+    expect(group?.relies_on).toContain("/owner/identity-links");
+  });
+
+  it("observe: JARVIS_OIDC=on blokkeres med stepup_binding_not_enforced og fjernes fra den effektive kopien (rutene og tjenestene bygges da aldri)", () => {
+    const source = { [OIDC]: "on", JARVIS_OIDC_ISSUER: "https://idp.example.test", JARVIS_UNRELATED: "x" };
+    const gate = applyStepUpBindingGate(source);
+    expect(gate.blocked).toEqual([{ flag: OIDC, group: "oidc_identity_links", reason: STEPUP_BINDING_NOT_ENFORCED }]);
+    expect(OIDC in gate.env).toBe(false);
+    // kun hovedbryteren er bundet: den øvrige OIDC-konfigurasjonen er ren konfigurasjon og røres ikke
+    expect(gate.env["JARVIS_OIDC_ISSUER"]).toBe("https://idp.example.test");
+    expect(gate.env["JARVIS_UNRELATED"]).toBe("x");
+    expect(source[OIDC], "originalen røres aldri").toBe("on");
+  });
+
+  it("enforce: JARVIS_OIDC=on slippes gjennom uendret, og ingenting er blokkert", () => {
+    const source = { [STEPUP_CHANNEL_BINDING_ENV]: "enforce", [OIDC]: "on" };
+    const gate = applyStepUpBindingGate(source);
+    expect(gate.blocked).toEqual([]);
+    expect(gate.env[OIDC]).toBe("on");
+    expect(gate.env).toEqual(source);
+  });
+
+  it("ugyldig modusverdi (skrivefeil) gir observe-oppførsel for JARVIS_OIDC også: blokkert, aldri en stille aktivering", () => {
+    for (const mode of ["enforced", "ENFORCE", " enforce", "on"]) {
+      const gate = applyStepUpBindingGate({ [STEPUP_CHANNEL_BINDING_ENV]: mode, [OIDC]: "on" });
+      expect(gate.setting.enforced, mode).toBe(false);
+      expect(gate.blocked.map((b) => b.flag), mode).toEqual([OIDC]);
+      expect(OIDC in gate.env, mode).toBe(false);
+    }
+  });
+
+  it("flagget AV krever ikke enforce: usatt, tom, `off`, `true`, `ON`, `1` og blank gir ingen blokkering i noen modus (AV forblir uendret)", () => {
+    for (const mode of [undefined, "observe", "enforce", "enforced"]) {
+      for (const value of [undefined, "", "off", "true", "ON", "1", "   "]) {
+        const gate = applyStepUpBindingGate({ [STEPUP_CHANNEL_BINDING_ENV]: mode, [OIDC]: value });
+        expect(gate.blocked, `${String(mode)}/${String(value)}`).toEqual([]);
+      }
+    }
+    // og uten OIDC-variabler i det hele tatt er porten identisk med før gruppen ble lagt til: ingenting blokkert, kopien lik originalen
+    const source = { JARVIS_TENANT_ID: "t", JARVIS_API_PORT: "3010" };
+    const gate = applyStepUpBindingGate(source);
+    expect(gate.blocked).toEqual([]);
+    expect(gate.env).toEqual(source);
+  });
+
+  it("`on` med mellomrom i endene regnes som slått på av porten (strengere enn wiringen, som tolker det som AV og melder det): blokkeres i observe", () => {
+    const gate = applyStepUpBindingGate({ [OIDC]: " on " });
+    expect(gate.blocked.map((b) => b.flag)).toEqual([OIDC]);
+  });
+
+  it("describeStepUpBinding og stepup:-linjen viser flaggnavnet (aldri verdien) når JARVIS_OIDC er blokkert", () => {
+    const gate = applyStepUpBindingGate({ [OIDC]: "on" });
+    expect(describeStepUpBinding(gate).blocked).toEqual([{ flag: OIDC, group: "oidc_identity_links", reason: STEPUP_BINDING_NOT_ENFORCED }]);
+    expect(stepUpBindingStatusLine(describeStepUpBinding(gate))).toBe("stepup: observe; 1 flagg uten effekt fordi enforce mangler: JARVIS_OIDC");
   });
 });

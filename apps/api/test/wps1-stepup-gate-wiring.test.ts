@@ -273,6 +273,8 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
   const COMMS_WIRING = "apps/api/src/comms-wiring.ts";
   const SITUATION_WIRING = "apps/api/src/situation-signals-wiring.ts";
   const PERSONAL_WIRING = "apps/api/src/personal-wiring.ts";
+  // WP-MC1a fiks-runde 1 (B-M2): OIDC-innloggingen er den femte gruppen (`oidc_identity_links`) og er koblet på nøyaktig samme måte som de fire eldre (`stepUpGate.env`, aldri rått prosessmiljø).
+  const OIDC_WIRING = "apps/api/src/oidc-wiring.ts";
   const RULES: GateRules = {
     guardedCalls: {
       growthWriteConfigFromEnv: { [MAIN]: 1 },
@@ -283,20 +285,22 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
       situationFlagOn: { "modules/situations/src/flags.ts": "some" },
       createSituationSignalsWiring: { [MAIN]: 1 },
       createPersonalWiring: { [MAIN]: 1 },
-      personalFlagOn: { [PERSONAL_WIRING]: "some" }
+      personalFlagOn: { [PERSONAL_WIRING]: "some" },
+      buildOidcWiring: { [MAIN]: 1 }
     },
     envArgs: [
       { fn: "growthWriteConfigFromEnv", file: MAIN, position: "arg0", allowed: ["stepUpGate.env"] },
       { fn: "buildCommsRuntime", file: MAIN, position: "env-prop", allowed: ["stepUpGate.env"] },
       { fn: "createSituationSignalsWiring", file: MAIN, position: "env-prop", allowed: ["stepUpGate.env"] },
       { fn: "createPersonalWiring", file: MAIN, position: "env-prop", allowed: ["stepUpGate.env"] },
+      { fn: "buildOidcWiring", file: MAIN, position: "env-prop", allowed: ["stepUpGate.env"] },
       { fn: "parseCommsConfig", file: COMMS_WIRING, position: "arg0", allowed: ["input.env"] },
       { fn: "situationFlagsFromEnv", file: SITUATION_WIRING, position: "arg0", allowed: ["deps.env"] },
       { fn: "parseGrowthWritePlatforms", file: "modules/growth/src/write/config.ts", position: "arg0", allowed: ['env["JARVIS_GROWTH_WRITE_PLATFORMS"]'] },
       { fn: "situationFlagOn", file: "modules/situations/src/flags.ts", position: "arg0", allowed: ["env"] },
       { fn: "personalFlagOn", file: PERSONAL_WIRING, position: "arg0", allowed: ["env"] }
     ],
-    envFreeFiles: ["modules/comms/src/config.ts", "modules/growth/src/write/config.ts", "modules/situations/src/flags.ts", "modules/tool-gateway/src/personal/flags.ts", COMMS_WIRING, PERSONAL_WIRING, SITUATION_WIRING],
+    envFreeFiles: ["modules/comms/src/config.ts", "modules/growth/src/write/config.ts", "modules/situations/src/flags.ts", "modules/tool-gateway/src/personal/flags.ts", COMMS_WIRING, PERSONAL_WIRING, SITUATION_WIRING, OIDC_WIRING],
     gateFunction: "applyStepUpBindingGate",
     gateFile: MAIN,
     boundFlagNames: new Set(STEPUP_BOUND_FLAG_GROUPS.flatMap((g) => g.flags.map((f) => f.name)))
@@ -402,7 +406,15 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
     ["MG27 som callback", GATE_LINE, "\n  const __a = [stepUpGate.env].map(growthWriteConfigFromEnv);"],
     ["MG28 bundet flagg lest fra rått miljø", GATE_LINE, '\n  const __a = process.env["JARVIS_SITUATION_SIGNALS"] === "on";'],
     ["MG29 punktum-notasjon på flagg", GATE_LINE, '\n  const __a = process.env.JARVIS_PERSONAL_FAMILY === "on";'],
-    ["MG30 destrukturering av flagg fra rått miljø", GATE_LINE, "\n  const { JARVIS_GROWTH_WRITE_PLATFORMS: __p } = process.env;"]
+    ["MG30 destrukturering av flagg fra rått miljø", GATE_LINE, "\n  const { JARVIS_GROWTH_WRITE_PLATFORMS: __p } = process.env;"],
+    // WP-MC1a fiks-runde 1 (B-M2): den femte gruppen (OIDC) er under nøyaktig de samme reglene
+    ["MG31 buildOidcWiring med rått prosessmiljø", GATE_LINE, "\n  const __o = buildOidcWiring({ env: process.env } as never);"],
+    ["MG32 buildOidcWiring med spredning av rått miljø", GATE_LINE, "\n  const __o = buildOidcWiring({ env: { ...process.env } } as never);"],
+    ["MG33 JARVIS_OIDC lest direkte fra rått miljø (klammer)", GATE_LINE, '\n  const __o = process.env["JARVIS_OIDC"] === "on";'],
+    ["MG34 JARVIS_OIDC lest direkte fra rått miljø (punktum)", GATE_LINE, '\n  const __o = process.env.JARVIS_OIDC === "on";'],
+    ["MG35 nytt ekstra kall til buildOidcWiring med gatet miljø (antallet er en del av tillatelseslisten)", GATE_LINE, "\n  const __o = buildOidcWiring({ env: stepUpGate.env } as never);"],
+    ["MG36 buildOidcWiring brukt som verdi (videresending)", GATE_LINE, "\n  const __f = buildOidcWiring;"],
+    ["MG37 destrukturering av JARVIS_OIDC fra rått miljø", GATE_LINE, "\n  const { JARVIS_OIDC: __o } = process.env;"]
   ];
   for (const [name, anchor, extra] of MAIN_FORMS) {
     it(`${name}: felt av analysen`, () => {
@@ -427,6 +439,27 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
       expect(found.some((v) => v.includes("[L5]")), replacement).toBe(true);
     }
     expect(withFile(file, mutate(file, original, "export function parseCommsConfig(env: Readonly<Record<string, string | undefined>> = process.env): CommsConfig {")).some((v) => v.includes("[L4]"))).toBe(true);
+  });
+
+  it("WP-MC1a B-M2: slik main.ts var FØR fiks-runden (`buildOidcWiring({ env: process.env, ... })`) feller analysen både som rått miljø (L3) og som feil opprinnelse (L2); gatet miljø er det eneste som passerer", () => {
+    const found = withFile(MAIN, mutate(MAIN, "buildOidcWiring({ env: stepUpGate.env, pool,", "buildOidcWiring({ env: process.env, pool,"));
+    expect(found.some((v) => v.includes("[L3]") && v.includes("buildOidcWiring")), found.join("\n")).toBe(true);
+    expect(found.some((v) => v.includes("[L2]") && v.includes("buildOidcWiring"))).toBe(true);
+    // en annen, ukjent kilde for miljøet (ikke rått, men heller ikke porten) er også et brudd
+    expect(withFile(MAIN, mutate(MAIN, "buildOidcWiring({ env: stepUpGate.env, pool,", "buildOidcWiring({ env: {}, pool,")).some((v) => v.includes("[L2]") && v.includes("buildOidcWiring"))).toBe(true);
+  });
+
+  it("WP-MC1a B-M2 (L5): buildOidcWiring har et OBLIGATORISK første parameter uten standardverdi (`= {...}` og valgfri parameter er felt), og wiringfilen nevner aldri `process`", () => {
+    const original = "export function buildOidcWiring(options: OidcWiringOptions): OidcWiring {";
+    for (const replacement of [
+      "export function buildOidcWiring(options: OidcWiringOptions = { env: process.env } as never): OidcWiring {",
+      "export function buildOidcWiring(options: OidcWiringOptions = {} as never): OidcWiring {",
+      "export function buildOidcWiring(options?: OidcWiringOptions): OidcWiring {"
+    ]) {
+      expect(withFile(OIDC_WIRING, mutate(OIDC_WIRING, original, replacement)).some((v) => v.includes("[L5]")), replacement).toBe(true);
+    }
+    expect(RULES.envFreeFiles).toContain(OIDC_WIRING);
+    expect(scanSource(OIDC_WIRING, read(OIDC_WIRING), RULES).violations).toEqual([]);
   });
 
   it("L4: en `process`-referanse i en parser-/wiringfil er et brudd, også uten et kall (`const p = process.pid`)", () => {
@@ -477,13 +510,15 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
       "const commsRuntime = buildCommsRuntime({ env: stepUpGate.env, pool } as never);",
       "const personal = createPersonalWiring({ env: stepUpGate.env, pool } as never);",
       "const situationSignals = createSituationSignalsWiring({ env: stepUpGate.env, pool } as never);",
-      "export const used = [port, flag, growthWriteConfig, commsRuntime, personal, situationSignals];"
+      "const oidcWiring = buildOidcWiring({ env: stepUpGate.env, pool } as never);",
+      "export const used = [port, flag, growthWriteConfig, commsRuntime, personal, situationSignals, oidcWiring];"
     ].join("\n");
     expect(violations(MAIN, clean)).toEqual([]);
   });
 
-  it("registeret og analysen deler flaggnavn: alle 14 koblede flagg er under L7, og ingen annen konstant er med", () => {
+  it("registeret og analysen deler flaggnavn: alle 15 koblede flagg (14 + JARVIS_OIDC siden MC1a fiks-runde 1) er under L7, og ingen annen konstant er med", () => {
     expect([...RULES.boundFlagNames].sort()).toEqual(STEPUP_BOUND_FLAG_GROUPS.flatMap((g) => g.flags.map((f) => f.name)).sort());
-    expect(RULES.boundFlagNames.size).toBe(14);
+    expect(RULES.boundFlagNames.size).toBe(15);
+    expect(RULES.boundFlagNames.has("JARVIS_OIDC")).toBe(true);
   });
 });
