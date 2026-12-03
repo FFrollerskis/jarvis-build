@@ -227,6 +227,15 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Eksterne mottakere:** Ingen
 - **Tabeller:** `schema_migrations`
 
+### Plattform-hemmeligheter: register, rotasjonspolicy og bruksrevisjon (WP-MC5a, migrasjon 172/173; DORMANT bak `JARVIS_PLATFORM_VAULT`)
+
+- **Formål:** Metadata om plattformens egne infrastruktur-credentials (identitet, database, utrulling, vert, DNS, backup, overvåking): hvor verdien bor (en peker, aldri verdien), hvem som eier den, hvilke tjenester som har lov å bruke den, risikoklasse og rotasjonsalder, og en revisjon av registrering, endring, bruk og nektet bruk. Verdier skal ikke lagres her, men skjemaet kan ikke BEVISE det: det har ingen bytea/json og ingen ubegrenset fri tekst, hver tekstkolonne har CHECK (lukket mengde eller smalt mønster med lengdegrense), og tjenestelaget skanner i tillegg med den felles hemmelighetsskanneren; kapasiteten til de smale identifikatorkolonnene er likevel begrenset og ikke null (forsvar i lag, se `docs/runbooks/WPMC5A_PLATFORM_SECRETS.md` §2 og §12).
+- **Memory space/tenant:** system (klassifisert PLATFORM i MC8a; ingen tenant-skopet innhold og ingen RLS: isolasjonen er privilegier. `jarvis_app` og alle tenant-tjenester har ingen tilgang; kun gruppe-rollen `jarvis_platform` har INSERT/SELECT og UPDATE av muterbare kolonner)
+- **Datakategori:** Tekniske systemdata (credential-id, kategori, peker til vault-sti og nøkkelnavn, rotasjonsalder, tjenestenavn, bruks- og avvisningsrevisjon). Eneste persondata er en pseudonym aktør-id (`person:`/`system:`/`service:` + id) i `created_by`/`updated_by` og i revisjonsradene (`actor_kind`, `actor_id`); ingen navn, e-post eller hemmelighetsverdier.
+- **Retensjon:** Registeret beholdes så lenge plattformen finnes (en avviklet oppføring settes til status `retired`, aldri slettet). Revisjonen er append-only i databasen selv (UPDATE/DELETE/TRUNCATE avvises av trigger). Registeret og revisjonen er tomme og ubrukte til `JARVIS_PLATFORM_VAULT` er på og en eier-startet plattformprosess bruker rollen; `platform_rotation_policy` har fire frørader (risikoklasse A-D) fra migrasjon 172. Pseudonym aktør-id i revisjonen beholdes så lenge revisjonen finnes (append-only); håndtering av personsletting for plattformrevisjonen er ikke vurdert i WP-MC5a.
+- **Eksterne mottakere:** Ingen (kun eget system). Selve verdiene bor i en vault eller hos eieren (`host_env`/`offline_escrow`), ikke i disse tabellene.
+- **Tabeller:** `platform_rotation_policy`, `platform_secret_audit`, `platform_secret_registry`
+
 ## 2. Eksterne behandlere av innhold
 
 ### 2a. Modellleverandører (LLM) - erstatter `TBD`-raden i `PROCESSOR_REGION_MATRIX.md`

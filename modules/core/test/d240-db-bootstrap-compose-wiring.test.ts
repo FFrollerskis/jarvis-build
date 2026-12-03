@@ -77,4 +77,12 @@ describe("D-240: bootstrap-databases.sql sitt idempotens-mønster (host-verifise
   it("oppretter langfuse KUN når den ikke allerede finnes (WHERE NOT EXISTS + \\gexec)", () => {
     expect(sql).toMatch(/CREATE DATABASE langfuse OWNER langfuse_app'\s+WHERE NOT EXISTS[^\n]*datname = 'langfuse'\)\s*\\gexec/);
   });
+
+  it("WP-MC5a (K6): db-bootstrap kjenner ingen plattformrolle eller plattformnøkkel (plattformens DB-rolle opprettes av migrate, aldri av bootstrap), og infisical/langfuse-databasene har fortsatt PUBLIC-CONNECT revokert", () => {
+    expect(sql).not.toMatch(/jarvis_platform|platform_secret|PLATFORM/i);
+    const compose = readCompose();
+    expect(extractServiceBlock(compose, "db-bootstrap")).not.toMatch(/INFISICAL_PLATFORM_|JARVIS_PLATFORM_/);
+    expect(sql).toMatch(/REVOKE CONNECT ON DATABASE infisical FROM PUBLIC/);
+    expect(sql).toMatch(/REVOKE CONNECT ON DATABASE langfuse FROM PUBLIC/);
+  });
 });

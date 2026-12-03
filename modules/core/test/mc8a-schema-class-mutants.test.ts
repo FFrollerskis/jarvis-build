@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runMigrations } from "@jarvis/core";
 import {
   DEFAULT_ISOLATION_CONTEXT,
+  analyzeMigrations,
   checkTableIsolation,
   createRuntimeLogin,
   extractCatalog,
@@ -17,6 +18,7 @@ import {
   markIsolationFixtureDatabase,
   personSettings,
   readMigrationFiles,
+  resolveClasses,
   runSchemaClassChecks,
   savepointRunner,
   seedIsolationRows,
@@ -696,7 +698,15 @@ describe("Y08: forelder-rollen er en ÆRLIG RLS-omgåelse (bevist som en ekte in
         c.release();
       }
       const lint = await runSchemaClassChecks({ files: FILES, manifest: MANIFEST, db: escAdmin });
-      expect(lint.failures.map((f) => `${f.rule}:${f.detail}`).sort()).toEqual(["runtime_parent_not_allowlisted:esc_bypass", "runtime_role_unsafe:parent:esc_bypass:BYPASSRLS"]);
+      // Forelderen har SELECT paa ALLE tabeller og linten regner arvede rettigheter med: hver NY PLATFORM-tabell (annotert i en migrasjon > 148, uten baseline-unntak; WP-MC5a: 3 stk) er derfor
+      // OGSAA en `platform_app_access:SELECT`. De 7 frosne PLATFORM-tabellene er allerede dekket av sine baseline-unntak. Listen utledes (ikke tallfestes) saa neste PLATFORM-tabell ikke bryter testen.
+      const newPlatformTables = [...resolveClasses(MANIFEST, analyzeMigrations(FILES, MANIFEST), null).classes]
+        .filter(([table, info]) => info.class === "PLATFORM" && !MANIFEST.classes.PLATFORM.includes(table))
+        .map(([table]) => table);
+      expect(newPlatformTables.length).toBeGreaterThanOrEqual(3);
+      expect(lint.failures.map((f) => `${f.rule}:${f.detail}`).sort()).toEqual(
+        ["runtime_parent_not_allowlisted:esc_bypass", "runtime_role_unsafe:parent:esc_bypass:BYPASSRLS", ...newPlatformTables.map(() => "platform_app_access:SELECT")].sort()
+      );
     } finally {
       await appPool?.end();
       // Roller og medlemskap er KLYNGE-globale (ikke per database): rydd opp slik at senere tester i denne filen ikke ser forelderen.
