@@ -48,6 +48,19 @@ const DATA_ONLY_MENTIONS: Readonly<Record<string, string>> = {
   "modules/core/test/d396-fake-export-guard.test.ts": "D-396-baseline: fil#klasse-nøkler for ProcessLocalAggregateCache, ProcessLocalReplayGuard og EpochBook (ingen import)"
 };
 
+/**
+ * Filer UTENFOR `modules/empire` som NEVNER banen `modules/empire/src` som ren DATA i selvmodifikasjonens beskyttelsesliste (WP-EV0 E3-fullføring): katalogen er klasse E3 (motoren kan aldri endre den),
+ * og den er derfor en katalog-sonde i konstitusjonen, et forankret mønster i policyen, og et speil i signeringsverktøyet; to tester pinner tallene. Ingen av dem importerer pakken (det beviser den
+ * neste vakten under), og listen er LUKKET: kun selvmodifikasjonens policy-/konstitusjonskilder, signeringsverktøyet og deres egne tester, aldri en forbudt importør (se FORBIDDEN_IMPORTER_PREFIXES).
+ */
+const PROTECTION_DATA_MENTIONS: Readonly<Record<string, string>> = {
+  "modules/self-modification/src/constitution.ts": "E3-katalogsonde for modules/empire/src (sti som data i beskyttelseslisten; ingen import)",
+  "modules/self-modification/src/policy.ts": "forankret E3-mønster for modules/empire/src (sti som data; ingen import)",
+  "ops/security/sign-constitution.mjs": "speil av E3-sondene i signeringsverktøyet (sti som data; ingen import)",
+  "modules/self-modification/test/ev0-fix4-enforcement.test.ts": "pinner E3-katalogene (modules/empire/src som sti-data; ingen import)",
+  "modules/self-modification/test/ev0-fix5-runbook-counts.test.ts": "pinner tallene i signeringsrunbooken mot sondelistene (sti-data; ingen import)"
+};
+
 /** Pakker som ALDRI skal kunne bruke empire-laget: minne, kunnskap, ekspertise og kontekst (retrieval-flatene), og portvokterne (policy, tool-gateway, core, contracts). */
 const FORBIDDEN_IMPORTER_PREFIXES = [
   "modules/memory/",
@@ -113,10 +126,14 @@ describe("K7(a)/(d): importgrafen - ingen modul utenfor empire bruker pakken (ca
     expect([...SCANNED_ROOT_FILES]).toEqual(["vitest.config.ts", "package.json", "tsconfig.base.json", "eslint.config.mjs"]);
   });
 
-  it("ingen fil utenfor modules/empire refererer til pakken, unntatt de navngitte listene (testoppsettet, og rene data-nevnelser i en vakt-test)", () => {
-    const offenders = findEmpireReferences(repoFiles).filter((path) => !(path in ALLOWED_REFERENCES) && !(path in DATA_ONLY_MENTIONS));
+  it("ingen fil utenfor modules/empire refererer til pakken, unntatt de navngitte listene (testoppsettet, rene data-nevnelser i en vakt-test, og selvmodifikasjonens beskyttelsesliste)", () => {
+    const offenders = findEmpireReferences(repoFiles).filter(
+      (path) => !(path in ALLOWED_REFERENCES) && !(path in DATA_ONLY_MENTIONS) && !(path in PROTECTION_DATA_MENTIONS)
+    );
     expect(offenders).toEqual([]);
-    expect(findEmpireReferences(repoFiles).sort()).toEqual([...Object.keys(ALLOWED_REFERENCES), ...Object.keys(DATA_ONLY_MENTIONS)].sort());
+    expect(findEmpireReferences(repoFiles).sort()).toEqual(
+      [...Object.keys(ALLOWED_REFERENCES), ...Object.keys(DATA_ONLY_MENTIONS), ...Object.keys(PROTECTION_DATA_MENTIONS)].sort()
+    );
   });
 
   it("minne, kunnskap, ekspertise, kontekst, tool-gateway, policy, core og contracts importerer aldri @jarvis/empire (hver for seg; kun de navngitte data-nevnelsene er unntatt)", () => {
@@ -135,6 +152,27 @@ describe("K7(a)/(d): importgrafen - ingen modul utenfor empire bruker pakken (ca
   it("data-nevnelsene er testfiler uten noen import av pakken (ingen @jarvis/empire, ingen sti inn i den, ingen dynamisk bygd navn), og er nøyaktig de som nevner en empire-sti", () => {
     for (const path of Object.keys(DATA_ONLY_MENTIONS)) {
       expect(path, path).toMatch(/\/test\/[^/]+\.test\.ts$/);
+      const file = repoFiles.find((candidate) => candidate.path === path);
+      expect(file, `${path} finnes og er skannet`).toBeDefined();
+      const specs = importSpecifiers(stripComments((file as SourceFile).text));
+      expect(specs.filter((spec) => /empire/i.test(spec)), path).toEqual([]);
+      expect(findDynamicPackageSpecifiers([file as SourceFile]), path).toEqual([]);
+      expect(findEmpireReferences([file as SourceFile]), `${path} nevner faktisk en empire-sti (ellers skal den ut av listen)`).toEqual([path]);
+    }
+  });
+
+  it("beskyttelseslistens nevnelser er ren sti-data: lukket sett av selvmodifikasjonens kilder/verktøy/tester, aldri en forbudt importør, uten noen import av pakken (ingen @jarvis/empire, ingen sti inn i den, ingen dynamisk bygd navn), og nøyaktig de som nevner en empire-sti", () => {
+    expect(Object.keys(PROTECTION_DATA_MENTIONS).sort()).toEqual([
+      "modules/self-modification/src/constitution.ts",
+      "modules/self-modification/src/policy.ts",
+      "modules/self-modification/test/ev0-fix4-enforcement.test.ts",
+      "modules/self-modification/test/ev0-fix5-runbook-counts.test.ts",
+      "ops/security/sign-constitution.mjs"
+    ]);
+    for (const path of Object.keys(PROTECTION_DATA_MENTIONS)) {
+      expect(path.startsWith("modules/self-modification/") || path === "ops/security/sign-constitution.mjs", path).toBe(true);
+      for (const prefix of FORBIDDEN_IMPORTER_PREFIXES) expect(path.startsWith(prefix), `${path} mot ${prefix}`).toBe(false);
+      expect(path in ALLOWED_REFERENCES || path in DATA_ONLY_MENTIONS, `${path} står bare i én liste`).toBe(false);
       const file = repoFiles.find((candidate) => candidate.path === path);
       expect(file, `${path} finnes og er skannet`).toBeDefined();
       const specs = importSpecifiers(stripComments((file as SourceFile).text));
