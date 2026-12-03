@@ -64,8 +64,20 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
+  "pending_work": [
+    {
+      "wp": "WP-JX3a",
+      "note": "Planlagt: forpliktelsesmotor med egen tilstand (tilstandsmaskin, levering, utløsere) og projeksjoner av oppfølginger, åpne løkker, møteforpliktelser og minne. Ingen antatte detaljer. Migrasjonsnummer (220-249) tildeles av lead.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-JX3b",
+      "note": "Planlagt: uttrekk av eksplisitte forpliktelser og eval med presisjons- og falsk-positiv-porter. Ingen antatte detaljer. Ingen migrasjon.",
+      "reserved_migrations": []
+    }
+  ],
   "notes": [
+    "PC-3: forpliktelsesmotoren eier tilstanden; oppfølginger, åpne løkker, møteforpliktelser og minne blir kilder og projeksjoner, og motoren blir eneste kandidatkilde for V2-push. Forholdet til commitments (core.memory) avgjøres av en navngitt beslutning før bygging.",
     "Tre eksisterende tabeller har ordet commitment i navnet og eies av andre: commitments (core.memory), comms_meeting_commitments (ua.comms, kandidater fra møter) og finance_recurring_commitments (ua.finance, gjentakende betalinger).",
     "Eksklusivitetsregelen (entall og flertall) flagger tabeller som heter commitment(s) eller har prefikset commitment(s)_ hos andre enn jx.*; den ene eksisterende, commitments hos core.memory, er et eksplisitt, eierbundet unntak i manifestet, og de to andre matcher ikke mønsteret (ikke prefiks). Forholdet til de tre må avklares med en navngitt beslutning før denne komponenten bygges."
   ]

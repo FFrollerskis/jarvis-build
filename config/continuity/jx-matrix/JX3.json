@@ -111,7 +111,7 @@
         "JARVIS_COMMITMENT_REMINDERS"
       ],
       "external_steps": [
-        "varsling til iPhone og klokke krever Apple-maskinvare og utviklerkonto (eier)"
+        "mobil- og klokkevarsling krever egen maskinvare og utviklerkonto (eier)"
       ],
       "pc_refs": []
     },
@@ -215,7 +215,7 @@
       "gates": [],
       "flags": [],
       "external_steps": [
-        "klokke og telefon krever Apple-maskinvare og utviklerkonto (eier)"
+        "klokke og telefon krever egen maskinvare og utviklerkonto (eier)"
       ],
       "pc_refs": []
     },

@@ -1,0 +1,618 @@
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setImmediate } from "node:timers";
+import { fileURLToPath } from "node:url";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { buildExport, emptyStatus } from "../../backup/lib/state.mjs";
+
+/**
+ * WP-JX0 (K7/K8): JX-0 NAS-baseline (`nas-jx-baseline.sh`). Testes uten ekte docker: en falsk `docker` på PATH svarer med innlagte utdata (bash, ingen node-start per oppslag), så statuslogikken for J00-J10,
+ * eksit-kodene, tørrkjøringslisten og at INGEN verdi lekker er bevist. Hemmeligheter bygges ved kjøring (en bokstavelig token-streng i kilden ville feilet gitleaks). Det beviser IKKE noe om den ekte NAS-en:
+ * det er hele poenget med å kjøre scriptet der (NOT VERIFIED). J02 og J08 kjører i tillegg de EKTE JS-uttrekkene (ut av scriptet) mot en ekte lokal HTTP-tjener og den ekte backup-eksporten.
+ */
+const ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
+const SCRIPT = join(ROOT, "ops/acceptance/nas-jx-baseline.sh");
+const REAL_RECORDER = join(ROOT, "ops/acceptance/record-evidence.mjs");
+const SRC = readFileSync(SCRIPT, "utf8");
+const LATENCY_JS = /^LATENCY_JS='(.*)'$/m.exec(SRC)?.[1] ?? "";
+const RECOVERY_JS = /^RECOVERY_JS='(.*)'$/m.exec(SRC)?.[1] ?? "";
+const FAKE_GH_TOKEN = `${["gh", "p_"].join("")}${"a".repeat(36)}`;
+const FAKE_BEARER = `Bearer ${"b".repeat(40)}`;
+const FAKE_PWD = `${["s3", "cr3t"].join("")}-${"Z".repeat(12)}`;
+const TODAY = new Date().toISOString().slice(0, 10);
+const daysAgo = (d) => new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10);
+const startedAt = (hoursAgo) => `${new Date(Date.now() - hoursAgo * 3_600_000).toISOString().slice(0, 19)}.123456789Z`;
+
+const SERVICES = ["postgres", "db-bootstrap", "langfuse", "infisical-redis", "infisical", "migrate", "api", "worker", "voice-gateway", "browser-gateway"];
+const ONESHOT = ["db-bootstrap", "migrate"];
+const NOHEALTH = ["langfuse", "infisical", "worker"];
+function inspectRows(over = {}, hours = 30) {
+  return SERVICES.map((s) => {
+    const base = { state: ONESHOT.includes(s) ? "exited" : "running", health: NOHEALTH.includes(s) || ONESHOT.includes(s) ? "none" : "healthy", restarts: "0", policy: ONESHOT.includes(s) ? "no" : "unless-stopped", started: startedAt(hours) };
+    const o = { ...base, ...(over[s] ?? {}) };
+    return `${s}|${o.state}|${o.health}|${o.restarts}|${o.policy}|${o.started}`;
+  }).join("\n");
+}
+const LATENCY_OK = "live=n20,ok20,p50=3,p95=9 ready=n20,ok20,p50=4,p95=12";
+const RECOVERY_OK = "backup=ok restore=ok offsite=ok backup_age_h=3 interval_h=24 backup_s=12 restore_s=120 restore_age_h=48 offsite_age_h=5";
+const DEFAULTS = {
+  psFails: "0", ids: "abc123abc1230\nabc123abc1231\nabc123abc1232", inspect: inspectRows(), select1: "1", latency: LATENCY_OK, recovery: RECOVERY_OK, logs: '{"msg":"heartbeat"}', logsFail: "0",
+  win_model: "ok 120|118|850|900|880|1200", win_tools: "ok 30|29|-1|200|190|-1", win_tasks: "ok 10|10|-1|70|68|-1",
+  cost7: "ok CHAT:5000 BACKGROUND:1200", cost30: "ok CHAT:20000 BACKGROUND:5000 EXTRACT:300",
+  followups: "ok 4|1|20|3", loops: "ok 2|9", meetcommit: "ok 1|5|2", push: "ok sent:12 failed:1", vector: "ok 0.8.0", langfuseOk: "1",
+  count_business_companies: "ok 12", count_business_contacts: "ok 40", count_business_leads: "ok 7", count_business_opportunities: "ok 5", count_business_activities: "ok 300", count_business_followups: "ok 27",
+  count_business_open_loops: "ok 11", count_business_scores: "ok 12", count_business_churn_assessments: "ok 3", count_business_change_log: "ok 44"
+};
+
+function fakeEnv(overrides = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "fake-jx-"));
+  const cfg = { ...DEFAULTS, ...overrides };
+  const tables = cfg.tables ?? {};
+  delete cfg.tables;
+  for (const [key, value] of Object.entries(cfg)) if (value !== undefined) writeFileSync(join(dir, `v_${key}`), String(value));
+  for (const [name, value] of Object.entries(tables)) writeFileSync(join(dir, `t_${name}`), String(value));
+  const sh = `#!/usr/bin/env bash
+D="${dir}"
+val() { [ -f "$D/v_$1" ] && cat "$D/v_$1"; }
+tbl() { if [ -f "$D/t_$1" ]; then cat "$D/t_$1"; else printf t; fi; }
+printf '%s\\n' "$*" >> "$D/calls.log"
+args="$*"
+last="\${@: -1}"
+if [ "$1" = "inspect" ]; then [ -n "$(val inspectFails)" ] && exit 1; val inspect; echo; exit 0; fi
+case "$args" in
+  *" ps -a -q"*) val ids; echo; exit 0;;
+  *" ps -q"*) [ "$(val psFails)" = "1" ] && exit 1; echo cid123; exit 0;;
+  *" logs "*) [ "$(val logsFail)" = "1" ] && exit 1; val logs; echo; exit 0;;
+  *"exec -T api node -e"*)
+    case "$last" in
+      *"/live"*) if [ -n "$(val latencyPort)" ]; then JARVIS_API_PORT="$(val latencyPort)" node -e "$last"; else val latency; echo; fi; exit 0;;
+      *JARVIS_BACKUP_STATUS_FILE*) if [ -n "$(val recoveryFile)" ]; then JARVIS_BACKUP_STATUS_FILE="$(val recoveryFile)" node -e "$last"; else val recovery; echo; fi; exit 0;;
+    esac; exit 0;;
+  *"exec -T postgres"*)
+    if [ "$last" = "SELECT 1" ]; then val select1; echo; exit 0; fi
+    case "$last" in
+      *to_regclass*) name="\${last#*public.}"; name="\${name%%\\'*}"; tbl "$name"; echo; exit 0;;
+      *pg_extension*) val vector; echo; exit 0;;
+      *percentile_cont*) val win_model; echo; exit 0;;
+      *"FROM tool_executions"*) val win_tools; echo; exit 0;;
+      *"FROM tasks"*) val win_tasks; echo; exit 0;;
+      *"days => 7)"*) val cost7; echo; exit 0;;
+      *"days => 30)"*) val cost30; echo; exit 0;;
+      *FILTER*"FROM business_followups"*) val followups; echo; exit 0;;
+      *FILTER*"FROM business_open_loops"*) val loops; echo; exit 0;;
+      *FILTER*"FROM comms_meeting_commitments"*) val meetcommit; echo; exit 0;;
+      *"FROM audit_events"*) val push; echo; exit 0;;
+      *"FROM business_"*) t="\${last##*FROM }"; t="\${t%% *}"; val "count_$t"; echo; exit 0;;
+    esac; exit 0;;
+esac
+exit 0
+`;
+  writeFileSync(join(dir, "docker"), sh);
+  chmodSync(join(dir, "docker"), 0o755);
+  return dir;
+}
+
+/** Etterligner KUN `--scan`-kontrakten til record-evidence.mjs («CRASH_ME» krasjer den, «TRUNCATE_ME» gir avkortet=1). */
+function fakeRecorder() {
+  const file = join(mkdtempSync(join(tmpdir(), "fake-rec-")), "record-evidence.mjs");
+  writeFileSync(file, `import { readFileSync } from "node:fs";
+const t = readFileSync(0, "utf8");
+if (process.argv[2] !== "--scan") process.exit(9);
+if (t.includes("CRASH_ME")) process.exit(7);
+const out = [];
+const gh = (t.match(/gh[p]_[A-Za-z0-9]{20,}/g) ?? []).length; if (gh) out.push("github_token=" + gh);
+const bearer = (t.match(/Bearer [A-Za-z0-9._~+/=-]{16,}/g) ?? []).length; if (bearer) out.push("bearer=" + bearer);
+if (t.includes("TRUNCATE_ME")) out.push("avkortet=1");
+if (out.length) console.log(out.join("\\n"));
+process.exit(gh + bearer > 0 ? 1 : 0);
+`);
+  return file;
+}
+
+function tempRepo({ dirty = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "jx-repo-"));
+  const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" };
+  const g = (...a) => spawnSync("git", a, { cwd: dir, encoding: "utf8", env });
+  g("init", "-q");
+  writeFileSync(join(dir, "a.txt"), "a");
+  g("add", ".");
+  g("commit", "-q", "-m", "x");
+  if (dirty) writeFileSync(join(dir, "b.txt"), "b");
+  return dir;
+}
+const SHARED_REPO = tempRepo();
+
+/** En evidensmappe med en ferskt datert HF1/HF2-gate-fil (J09 PASS) og valgfrie benchmark-filer (J07). */
+function evidenceDir({ gateDaysAgo = 1, benchmarks = [] } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "jx-evid-"));
+  if (gateDaysAgo !== null) writeFileSync(join(dir, `${daysAgo(gateDaysAgo)}-hf-0-gate.md`), `# Evidens\n\n- **Exit:** 0\n\nUtdata uten hemmeligheter\n`);
+  for (const [i, b] of benchmarks.entries()) writeFileSync(join(dir, `${daysAgo(2 + i)}-voice-benchmark${i}.md`), `# Evidens\n\n- **Exit:** ${b.exit ?? 0}\n\n## Utdata\n\n${b.body ?? `{"samples": ${b.samples}, "wer": 0.1}`}\n`);
+  return dir;
+}
+
+function run({ env = {}, overrides = {}, recorder = fakeRecorder(), evid = evidenceDir(), out = mkdtempSync(join(tmpdir(), "jx-out-")), args = [], cwd } = {}) {
+  const fake = fakeEnv(overrides);
+  const res = spawnSync("bash", [...args, SCRIPT], {
+    env: { ...process.env, PATH: `${fake}:${process.env.PATH}`, JARVIS_ACCEPTANCE_OUT_DIR: out, JARVIS_EVIDENCE_RECORDER: recorder, JARVIS_ACCEPTANCE_GIT_ROOT: SHARED_REPO, JARVIS_ACCEPTANCE_EVIDENCE_DIR: evid, ...env },
+    encoding: "utf8", timeout: 90_000, ...(cwd ? { cwd } : {})
+  });
+  const calls = existsSync(join(fake, "calls.log")) ? readFileSync(join(fake, "calls.log"), "utf8") : "";
+  return { ...res, text: res.stdout + res.stderr, outDir: out, calls };
+}
+const rowOf = (text, id) => (text.split("\n").find((l) => l.startsWith(id)) ?? "");
+const evidenceOf = (res) => readFileSync(join(res.outDir, readdirSync(res.outDir).find((f) => f.startsWith("nas-jx-baseline-"))), "utf8");
+const statusOf = (res, id) => rowOf(res.text, id).split(/\s+/)[1];
+
+// Hvilepunkt mellom testene (som i nas-hf1-hf2-gate.test.mjs): synkrone spawnSync-kall back-til-back gir vitest en RPC-frist på 60 s.
+beforeEach(async () => {
+  await new Promise((resolve) => setImmediate(resolve));
+});
+vi.setConfig({ testTimeout: 120_000 });
+
+describe("nas-jx-baseline.sh: tørrkjøring, struktur og ren lesing", () => {
+  it("er gyldig bash, tørrkjøringen lister alle elleve sjekker uten å kjøre docker, og scriptet nekter å kjøre med sporing (bash -x)", () => {
+    expect(spawnSync("bash", ["-n", SCRIPT]).status).toBe(0);
+    const res = spawnSync("bash", [SCRIPT], { env: { ...process.env, JARVIS_ACCEPTANCE_DRY_RUN: "1", PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+    expect(res.status).toBe(0);
+    for (const id of ["J00_code_version", "J01_service_health", "J02_api_latency", "J03_windows_24h_7d", "J04_cost_7d_30d", "J05_reminder_like", "J06_crm_scope", "J07_voice", "J08_recovery_evidence", "J09_gate_evidence", "J10_secrets_in_logs"]) {
+      expect(res.stdout, id).toContain(id);
+    }
+    expect(res.stdout.match(/^ {2}J\d\d_/gm)).toHaveLength(11);
+    const traced = run({ args: ["-x"] });
+    expect(traced.status).toBe(2);
+    expect(traced.stderr).toContain("nekter å kjøre med sporing");
+    expect(traced.calls).toBe("");
+    expect(traced.text).not.toMatch(/^J\d\d_/m);
+  });
+
+  it("MÅLER KUN: ingen omstart, stopp, oppstart eller skriving mot stacken; databasen får kun SELECT; docker exec kun mot postgres og api; ingen .env leses", () => {
+    const res = run();
+    expect(res.status, res.text).toBe(0);
+    const lines = res.calls.split("\n").filter(Boolean);
+    expect(lines.length).toBeGreaterThan(20);
+    for (const l of lines) {
+      expect(l, l).not.toMatch(/\b(restart|stop|start|up|down|kill|rm|pull|run|cp|create|build|pause|unpause|scale)\b(?! -[a-z])/);
+      if (l.includes("exec -T")) expect(l, l).toMatch(/exec -T (postgres|api) /);
+    }
+    const sql = lines.filter((l) => l.includes("exec -T postgres")).map((l) => l.slice(l.indexOf(" _ ") + 3));
+    expect(sql.length).toBeGreaterThan(15);
+    for (const s of sql) {
+      expect(s, s).toMatch(/^SELECT /);
+      expect(s, s).not.toMatch(/\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|COPY|VACUUM)\b/i);
+    }
+    const code = SRC.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+    expect(code).not.toMatch(/(?<![A-Za-z])\.env(?![.A-Za-z_])/); // en .env-fil (process.env i JS-uttrekkene er miljøet INNE i api-containeren, ikke vertens .env)
+    expect(code).not.toMatch(/\bdocker(?: compose)? (?:restart|stop|start|up|down|kill|rm)\b|\bdc (?:restart|stop|start|up|down|kill|rm)\b/);
+    expect(code).toContain("dc exec -T");
+    expect(LATENCY_JS).not.toMatch(/\b(POST|PUT|PATCH|DELETE)\b|method/i);
+    expect(LATENCY_JS).toContain("http.get");
+  });
+
+  it("alt grønt: exit 0, evidensfil skrevet, INFO for målingene og PASS for tilstandssjekkene; J07 er UNKNOWN uten benchmark (aldri PASS)", () => {
+    const res = run();
+    expect(res.status, res.text).toBe(0);
+    for (const id of ["J01_service_health", "J09_gate_evidence", "J10_secrets_in_logs"]) expect(statusOf(res, id), id).toBe("PASS");
+    for (const id of ["J00_code_version", "J02_api_latency", "J03_windows_24h_7d", "J04_cost_7d_30d", "J05_reminder_like", "J06_crm_scope", "J08_recovery_evidence"]) expect(statusOf(res, id), id).toBe("INFO");
+    expect(statusOf(res, "J07_voice")).toBe("UNKNOWN");
+    expect(res.text).toMatch(/Sammendrag: PASS=3 WARN=0 UNKNOWN=1 FAIL=0 INFO=7/);
+    const files = readdirSync(res.outDir).filter((f) => f.startsWith("nas-jx-baseline-"));
+    expect(files).toHaveLength(1);
+    const evidence = evidenceOf(res);
+    expect(evidence).toContain("# JX-0 NAS-baseline");
+    expect(evidence).toContain("Ingen RPO/RTO-målverdi er påstått");
+    expect(evidence).toMatch(/Sammendrag: PASS=3 WARN=0 UNKNOWN=1 FAIL=0 INFO=7/);
+  });
+});
+
+describe("J00 kodeversjon", () => {
+  it("lokale endringer gir WARN, ren katalog gir INFO med sha, og en katalog uten git gir UNKNOWN", () => {
+    expect(statusOf(run({ env: { JARVIS_ACCEPTANCE_GIT_ROOT: tempRepo({ dirty: true }) } }), "J00_code_version")).toBe("WARN");
+    const clean = run({ env: { JARVIS_ACCEPTANCE_GIT_ROOT: tempRepo() } });
+    expect(rowOf(clean.text, "J00_code_version")).toContain("INFO");
+    expect(rowOf(clean.text, "J00_code_version")).toContain("ren arbeidskatalog");
+    expect(statusOf(run({ env: { JARVIS_ACCEPTANCE_GIT_ROOT: mkdtempSync(join(tmpdir(), "jx-nogit-")) } }), "J00_code_version")).toBe("UNKNOWN");
+  });
+});
+
+describe("J01 oppetid, omstarter, helse og restart-policy per compose-tjeneste", () => {
+  const j01 = (over, hours) => run({ overrides: { inspect: inspectRows(over, hours) } });
+  it("friske tjenester gir PASS med oppetid, omstartstall og policy per tjeneste; ettskudds-tjenestene (migrate, db-bootstrap) telles ikke; manglende helsesjekk oppgis som en opplysning", () => {
+    const res = j01({}, 30);
+    const row = rowOf(res.text, "J01_service_health");
+    expect(row).toContain("PASS");
+    expect(row).toContain("alle 8 langkjørende tjenester");
+    expect(row).toContain("api:running/healthy/opp-30t/omstart-0/unless-stopped");
+    expect(row).toContain("uten helsesjekk: langfuse infisical worker");
+    expect(row).not.toContain("migrate:");
+    expect(row).not.toContain("db-bootstrap:");
+  });
+  it("en tjeneste som har omstartet seg selv, har svak restart-policy eller står i oppstart gir WARN (aldri PASS)", () => {
+    const a = j01({ api: { restarts: "3" } });
+    expect(rowOf(a.text, "J01_service_health")).toContain("WARN");
+    expect(rowOf(a.text, "J01_service_health")).toContain("omstart-3");
+    const b = j01({ worker: { policy: "no" } });
+    expect(statusOf(b, "J01_service_health")).toBe("WARN");
+    const c = j01({ api: { health: "starting" } });
+    expect(statusOf(c, "J01_service_health")).toBe("WARN");
+    const d = j01({ api: { policy: "on-failure" } });
+    expect(statusOf(d, "J01_service_health")).toBe("WARN");
+    expect(a.status).toBe(0);
+  });
+  it("en tjeneste som ikke kjører, kjører om igjen eller er usunn gir FAIL og exit 1", () => {
+    for (const over of [{ api: { state: "exited" } }, { worker: { state: "restarting" } }, { postgres: { health: "unhealthy" } }, { "voice-gateway": { state: "paused" } }, { api: { state: "dead" } }]) {
+      const res = j01(over);
+      expect(statusOf(res, "J01_service_health"), JSON.stringify(over)).toBe("FAIL");
+      expect(res.status).toBe(1);
+    }
+  });
+  it("en compose-tjeneste uten container gir WARN (kan være bevisst avslått), og tomt inspect-svar eller en feilet inspect gir UNKNOWN (aldri PASS)", () => {
+    const missing = run({ overrides: { inspect: inspectRows().split("\n").filter((l) => !l.startsWith("browser-gateway|")).join("\n") } });
+    expect(statusOf(missing, "J01_service_health")).toBe("WARN");
+    expect(rowOf(missing.text, "J01_service_health")).toContain("ingen container: browser-gateway");
+    expect(statusOf(run({ overrides: { inspect: "" } }), "J01_service_health")).toBe("UNKNOWN");
+    expect(statusOf(run({ overrides: { inspectFails: "1" } }), "J01_service_health")).toBe("UNKNOWN");
+    expect(statusOf(run({ overrides: { ids: "" } }), "J01_service_health")).toBe("UNKNOWN");
+  });
+  it("oppetiden regnes fra StartedAt (også uten brøkdel), og en tidsstempel som ikke kan tolkes gir «?» i stedet for en feil", () => {
+    expect(rowOf(j01({ api: { started: startedAt(5) } }).text, "J01_service_health")).toContain("api:running/healthy/opp-5t");
+    expect(rowOf(j01({ api: { started: `${startedAt(7).slice(0, 19)}Z` } }).text, "J01_service_health")).toContain("api:running/healthy/opp-7t");
+    expect(rowOf(j01({ api: { started: "ikke-en-dato" } }).text, "J01_service_health")).toContain("api:running/healthy/opp-?");
+  });
+  it("kun tjenestenavn fra compose-fila og strengt rensede verdier vises: et tjenestenavn, en tilstand eller en omstartsteller med hemmelighet lekker ikke", () => {
+    const rows = [`${FAKE_PWD}|running|healthy|0|unless-stopped|${startedAt(2)}`, inspectRows({ api: { state: FAKE_GH_TOKEN, health: FAKE_BEARER, restarts: FAKE_PWD, policy: FAKE_PWD } })].join("\n");
+    const res = run({ overrides: { inspect: rows } });
+    expect(res.text).not.toContain(FAKE_PWD);
+    expect(res.text).not.toContain(FAKE_GH_TOKEN);
+    expect(res.text).not.toContain(FAKE_BEARER);
+    expect(evidenceOf(res)).not.toContain(FAKE_PWD);
+    expect(rowOf(res.text, "J01_service_health")).toContain("api:ukjent/ukjent/");
+    expect(rowOf(res.text, "J01_service_health")).toContain("omstart-?");
+    expect(statusOf(res, "J01_service_health")).toBe("FAIL");
+  });
+});
+
+describe("J02 /live og /ready (N>=20, p50/p95, kun GET, fra api-containeren)", () => {
+  it("alle kall ok gir INFO med n, ok, p50 og p95 for begge", () => {
+    const row = rowOf(run().text, "J02_api_latency");
+    expect(row).toContain("INFO");
+    expect(row).toContain("/live n=20 ok=20 p50=3ms p95=9ms");
+    expect(row).toContain("/ready n=20 ok=20 p50=4ms p95=12ms");
+    expect(row).toContain("kun GET");
+  });
+  it("noen feilede kall gir WARN, ingen vellykkede /live gir FAIL (exit 1), færre enn 20 målinger eller uleselig svar gir UNKNOWN", () => {
+    expect(statusOf(run({ overrides: { latency: "live=n20,ok20,p50=3,p95=9 ready=n20,ok17,p50=4,p95=12" } }), "J02_api_latency")).toBe("WARN");
+    expect(statusOf(run({ overrides: { latency: "live=n20,ok19,p50=3,p95=9 ready=n20,ok20,p50=4,p95=12" } }), "J02_api_latency")).toBe("WARN");
+    const dead = run({ overrides: { latency: "live=n20,ok0,p50=-1,p95=-1 ready=n20,ok0,p50=-1,p95=-1" } });
+    expect(statusOf(dead, "J02_api_latency")).toBe("FAIL");
+    expect(dead.status).toBe(1);
+    expect(statusOf(run({ overrides: { latency: "live=n10,ok10,p50=3,p95=9 ready=n10,ok10,p50=4,p95=12" } }), "J02_api_latency")).toBe("UNKNOWN");
+    for (const bad of ["", "ERR", "noe helt annet", `live=n20,ok20,p50=3,p95=${FAKE_PWD} ready=n20,ok20,p50=4,p95=12`]) {
+      const res = run({ overrides: { latency: bad } });
+      expect(statusOf(res, "J02_api_latency"), bad).toBe("UNKNOWN");
+      expect(res.text).not.toContain(FAKE_PWD);
+    }
+  });
+  it("det EKTE JS-uttrekket kjørt mot en ekte lokal HTTP-tjener: 20 GET per rute, aldri annet enn GET, riktig format, og en død tjener gir ok=0", async () => {
+    const server = spawn(process.execPath, ["-e", `const h=require("http");const log=[];const s=h.createServer((q,r)=>{log.push(q.method+" "+q.url);if(q.url==="/__log"){r.end(JSON.stringify(log));return}r.statusCode=q.url==="/ready"?200:200;r.end("ok")});s.listen(0,"127.0.0.1",()=>console.log(s.address().port))`], { stdio: ["ignore", "pipe", "ignore"] });
+    const port = await new Promise((res) => server.stdout.once("data", (d) => res(String(d).trim())));
+    try {
+      const res = run({ overrides: { latencyPort: port } });
+      const row = rowOf(res.text, "J02_api_latency");
+      expect(row, res.text).toMatch(/INFO\s+\/live n=20 ok=20 p50=\d+ms p95=\d+ms \| \/ready n=20 ok=20 p50=\d+ms p95=\d+ms/);
+      const log = JSON.parse(await (await fetch(`http://127.0.0.1:${port}/__log`)).text());
+      expect(log.filter((l) => l.startsWith("GET /live"))).toHaveLength(20);
+      expect(log.filter((l) => l.startsWith("GET /ready"))).toHaveLength(20);
+      expect(log.filter((l) => !l.startsWith("GET ") && !l.includes("__log"))).toEqual([]);
+    } finally {
+      server.kill();
+    }
+    const dead = run({ overrides: { latencyPort: "1" } });
+    expect(rowOf(dead.text, "J02_api_latency")).toMatch(/FAIL\s+\/live svarte ikke 2xx/);
+  });
+});
+
+describe("J03 modell-, verktøy- og jobbvinduer, J04 kost, J05 påminnelseslignende, J06 CRM-omfang", () => {
+  it("J03: vinduene vises (antall, vellykket, p95) som INFO; p95 -1 skjules", () => {
+    const row = rowOf(run().text, "J03_windows_24h_7d");
+    expect(row).toContain("INFO");
+    expect(row).toContain("modell: 24t n=120 ok=118 p95=850ms | 7d n=900 ok=880 p95=1200ms");
+    expect(row).toContain("verktøy: 24t n=30 ok=29 | 7d n=200 ok=190");
+    expect(row).toContain("jobber: 24t n=10 ok=10 | 7d n=70 ok=68");
+  });
+  it("J03: databasen nede, en tom måling, en feilet måling eller et uleselig svar gir UNKNOWN (aldri INFO med tomme tall)", () => {
+    expect(statusOf(run({ overrides: { select1: "" } }), "J03_windows_24h_7d")).toBe("UNKNOWN");
+    for (const key of ["win_model", "win_tools", "win_tasks"]) {
+      for (const bad of ["", "feil", "ok 1|2|3", `ok 1|2|3|4|5|${FAKE_PWD}`]) {
+        const res = run({ overrides: { [key]: bad } });
+        expect(statusOf(res, "J03_windows_24h_7d"), `${key} ${bad}`).toBe("UNKNOWN");
+        expect(rowOf(res.text, "J03_windows_24h_7d")).toContain("ikke målt");
+        expect(res.text).not.toContain(FAKE_PWD);
+      }
+    }
+  });
+  it("J04: kost per formål (øre) for 7 og 30 døgn; tom kost er INFO «ingen kost»; et formål med hemmelighet telles som «annet» og vises aldri; feil gir UNKNOWN", () => {
+    const row = rowOf(run().text, "J04_cost_7d_30d");
+    expect(row).toContain("INFO");
+    expect(row).toContain("7d: CHAT=5000 BACKGROUND=1200 (sum 6200 øre)");
+    expect(row).toContain("30d: CHAT=20000 BACKGROUND=5000 EXTRACT=300 (sum 25300 øre)");
+    expect(rowOf(run({ overrides: { cost7: "ok ", cost30: "ok " } }).text, "J04_cost_7d_30d")).toContain("7d: ingen kost");
+    const hostile = run({ overrides: { cost7: `ok CHAT:100 ${FAKE_GH_TOKEN}:5 chat:7 ${FAKE_PWD}:9 BACKGROUND:abc` } });
+    expect(rowOf(hostile.text, "J04_cost_7d_30d")).toContain("annet=4");
+    expect(hostile.text).not.toContain(FAKE_GH_TOKEN);
+    expect(hostile.text).not.toContain(FAKE_PWD);
+    expect(evidenceOf(hostile)).not.toContain(FAKE_GH_TOKEN);
+    for (const bad of [{ cost7: "" }, { cost30: "" }, { select1: "" }]) expect(statusOf(run({ overrides: bad }), "J04_cost_7d_30d"), JSON.stringify(bad)).toBe("UNKNOWN");
+  });
+  it("J05: oppfølginger, åpne løkker, møteforpliktelser og V2-push per status som INFO; manglende tabeller er INFO «finnes ikke»; databasen nede eller en feilet del gir UNKNOWN", () => {
+    const row = rowOf(run().text, "J05_reminder_like");
+    expect(row).toContain("INFO");
+    expect(row).toContain("oppfølginger: åpne=4 forfalte=1 fullført=20 avlyst=3");
+    expect(row).toContain("åpne løkker: åpne=2 løst=9");
+    expect(row).toContain("møteforpliktelser: foreslått=1 godtatt=5 avvist=2");
+    expect(row).toContain("V2-push siste 30 d: sent=12 failed=1");
+    const none = run({ overrides: { tables: { business_followups: "f", business_open_loops: "f", comms_meeting_commitments: "f" } } });
+    expect(rowOf(none.text, "J05_reminder_like")).toContain("oppfølginger: tabellen finnes ikke");
+    expect(statusOf(none, "J05_reminder_like")).toBe("INFO");
+    expect(statusOf(run({ overrides: { select1: "" } }), "J05_reminder_like")).toBe("UNKNOWN");
+    for (const key of ["followups", "loops", "meetcommit", "push"]) {
+      const res = run({ overrides: { [key]: "" } });
+      expect(statusOf(res, "J05_reminder_like"), key).toBe("UNKNOWN");
+      expect(rowOf(res.text, "J05_reminder_like"), key).toContain("feilet:");
+    }
+    expect(rowOf(run({ overrides: { push: "ok " } }).text, "J05_reminder_like")).toContain("V2-push siste 30 d: ingen");
+    const hostile = run({ overrides: { push: `ok sent:3 ${FAKE_GH_TOKEN}:9 followup.push_x:1 sent:${FAKE_PWD}` } });
+    expect(rowOf(hostile.text, "J05_reminder_like")).toContain("sent=3");
+    expect(hostile.text).not.toContain(FAKE_GH_TOKEN);
+    expect(hostile.text).not.toContain(FAKE_PWD);
+  });
+  it("J06: antall per business_*-tabell og endringslogg siste 30 d som INFO; tabell som mangler vises som «finnes-ikke»; en feilet telling gir UNKNOWN", () => {
+    const row = rowOf(run().text, "J06_crm_scope");
+    expect(row).toContain("INFO");
+    for (const part of ["companies=12", "contacts=40", "leads=7", "opportunities=5", "activities=300", "followups=27", "open_loops=11", "scores=12", "churn_assessments=3", "endringslogg-30d=44"]) expect(row, part).toContain(part);
+    expect(rowOf(run({ overrides: { tables: { business_scores: "f" } } }).text, "J06_crm_scope")).toContain("scores=finnes-ikke");
+    expect(statusOf(run({ overrides: { count_business_leads: "" } }), "J06_crm_scope")).toBe("UNKNOWN");
+    expect(statusOf(run({ overrides: { count_business_change_log: `ok ${FAKE_PWD}` } }), "J06_crm_scope")).toBe("UNKNOWN");
+    expect(run({ overrides: { count_business_leads: `ok ${FAKE_PWD}` } }).text).not.toContain(FAKE_PWD);
+    expect(statusOf(run({ overrides: { select1: "" } }), "J06_crm_scope")).toBe("UNKNOWN");
+  });
+});
+
+describe("J07 tale", () => {
+  it("ingen benchmark-evidens gir UNKNOWN (aldri PASS), selv med frisk voice-gateway", () => {
+    const row = rowOf(run().text, "J07_voice");
+    expect(row).toContain("UNKNOWN");
+    expect(row).toContain("voice-gateway: running/healthy");
+    expect(row).toContain("D-30 er ikke kjørt");
+  });
+  it("benchmark med minst 100 prøver og exit 0 gir PASS med relativ sti og kort hash; under 100 gir WARN; en fil med exit ≠ 0 teller ikke", () => {
+    const ok = run({ evid: evidenceDir({ benchmarks: [{ samples: 120 }] }) });
+    expect(statusOf(ok, "J07_voice")).toBe("PASS");
+    expect(rowOf(ok.text, "J07_voice")).toMatch(/benchmark-evidens med 120 prøver: .*voice-benchmark0\.md \([0-9a-f]{12}\)/);
+    const small = run({ evid: evidenceDir({ benchmarks: [{ samples: 40 }] }) });
+    expect(statusOf(small, "J07_voice")).toBe("WARN");
+    expect(rowOf(small.text, "J07_voice")).toContain("bare 40 prøver");
+    const failed = run({ evid: evidenceDir({ benchmarks: [{ samples: 500, exit: 1 }] }) });
+    expect(statusOf(failed, "J07_voice")).toBe("UNKNOWN");
+    const best = run({ evid: evidenceDir({ benchmarks: [{ samples: 30 }, { samples: 150 }] }) });
+    expect(rowOf(best.text, "J07_voice")).toContain("med 150 prøver");
+  });
+  it("en voice-gateway som ikke kjører eller er usunn gir FAIL (selv med benchmark); manglende container gir ikke PASS", () => {
+    const evid = evidenceDir({ benchmarks: [{ samples: 200 }] });
+    expect(statusOf(run({ evid, overrides: { inspect: inspectRows({ "voice-gateway": { state: "exited" } }) } }), "J07_voice")).toBe("FAIL");
+    expect(statusOf(run({ evid, overrides: { inspect: inspectRows({ "voice-gateway": { health: "unhealthy" } }) } }), "J07_voice")).toBe("FAIL");
+    const gone = run({ evid, overrides: { inspect: inspectRows().split("\n").filter((l) => !l.startsWith("voice-gateway|")).join("\n") } });
+    expect(rowOf(gone.text, "J07_voice")).toContain("voice-gateway: ikke funnet");
+  });
+});
+
+describe("J08 pgvector, sporing, off-site og backup-RPO/RTO: faktiske tall, ingen påstått mål", () => {
+  it("friskt: INFO med faktiske tall for RPO (alder på siste sett) og RTO (varighet på restore-verifisering), pgvector-versjon og sporing; teksten påstår ingen målverdi", () => {
+    const row = rowOf(run().text, "J08_recovery_evidence");
+    expect(row).toContain("INFO");
+    expect(row).toContain("siste sett 3t gammelt = faktisk RPO nå");
+    expect(row).toContain("varte 120s = faktisk RTO for restore");
+    expect(row).toContain("pgvector: 0.8.0");
+    expect(row).toContain("sporing (langfuse): running");
+    expect(row).toContain("ingen målverdi er påstått");
+    expect(row).not.toMatch(/\b(mål er|innfridd|oppfylt|godkjent)\b/i);
+  });
+  it("tilstandskoder: failing/failed gir FAIL, never/never_run/not_configured/pending gir WARN, ukjent kode gir UNKNOWN; NOFILE er INFO; ERR og tomt er UNKNOWN", () => {
+    const st = (recovery) => statusOf(run({ overrides: { recovery } }), "J08_recovery_evidence");
+    expect(st(RECOVERY_OK.replace("offsite=ok", "offsite=failed"))).toBe("FAIL");
+    expect(st(RECOVERY_OK.replace("backup=ok", "backup=failing"))).toBe("FAIL");
+    expect(st(RECOVERY_OK.replace("restore=ok", "restore=never_run"))).toBe("WARN");
+    expect(st(RECOVERY_OK.replace("offsite=ok", "offsite=not_configured"))).toBe("WARN");
+    expect(st(RECOVERY_OK.replace("backup=ok", "backup=never"))).toBe("WARN");
+    expect(st(RECOVERY_OK.replace("offsite=ok", "offsite=pending"))).toBe("WARN");
+    expect(st(RECOVERY_OK.replace("offsite=ok", "offsite=bogus"))).toBe("UNKNOWN");
+    expect(st(RECOVERY_OK.replace("offsite=ok", "offsite=failed").replace("backup=ok", "backup=never"))).toBe("FAIL");
+    expect(st("NOFILE")).toBe("INFO");
+    expect(st("ERR")).toBe("UNKNOWN");
+    expect(st("")).toBe("UNKNOWN");
+    expect(st("noe helt annet")).toBe("UNKNOWN");
+    expect(st(RECOVERY_OK.replace("backup_age_h=3", `backup_age_h=${FAKE_PWD}`))).toBe("UNKNOWN");
+    expect(rowOf(run({ overrides: { recovery: "NOFILE" } }).text, "J08_recovery_evidence")).toContain("ingen RPO/RTO-tall finnes");
+  });
+  it("ukjente tall (-1) vises som «ukjent»; pgvector som mangler gir WARN, og en feilet pgvector-måling gir UNKNOWN (aldri en påstand om at den mangler)", () => {
+    const unknownNums = run({ overrides: { recovery: RECOVERY_OK.replace("restore_s=120", "restore_s=-1").replace("backup_age_h=3", "backup_age_h=-1") } });
+    expect(rowOf(unknownNums.text, "J08_recovery_evidence")).toContain("siste sett ukjent gammelt");
+    expect(rowOf(unknownNums.text, "J08_recovery_evidence")).toContain("varte ukjent =");
+    const missing = run({ overrides: { vector: "ok mangler" } });
+    expect(statusOf(missing, "J08_recovery_evidence")).toBe("WARN");
+    expect(rowOf(missing.text, "J08_recovery_evidence")).toContain("pgvector: mangler");
+    const failed = run({ overrides: { vector: "" } });
+    expect(rowOf(failed.text, "J08_recovery_evidence")).toContain("pgvector: UNKNOWN");
+    expect(statusOf(run({ overrides: { select1: "" } }), "J08_recovery_evidence")).toBe("INFO");
+    expect(rowOf(run({ overrides: { select1: "" } }).text, "J08_recovery_evidence")).toContain("pgvector: UNKNOWN");
+  });
+  it("det EKTE JS-uttrekket leser den EKTE backup-eksporten (ops/backup/lib/state.mjs): skjemaet er bundet til koden, en korrupt eller fiendtlig fil gir ERR/UNKNOWN og slipper ikke tekst gjennom", () => {
+    expect(RECOVERY_JS.length).toBeGreaterThan(100);
+    const dir = mkdtempSync(join(tmpdir(), "jx-bstat-"));
+    const now = new Date();
+    const status = emptyStatus();
+    status.offsite.state = "ok";
+    status.restore_verify.state = "ok";
+    status.restore_verify.duration_s = 42;
+    const healthy = buildExport(status, { now, intervalMs: 86_400_000, verifyIntervalMs: 7 * 86_400_000, newest: { name: "set-1", createdAt: new Date(now.getTime() - 5 * 3_600_000).toISOString(), sizeBytes: 10 }, setsOnDisk: 1 });
+    writeFileSync(join(dir, "healthy.json"), JSON.stringify(healthy));
+    writeFileSync(join(dir, "corrupt.json"), "{ ikke json");
+    writeFileSync(join(dir, "hostile.json"), JSON.stringify({ backup: { state: `ok\nINJISERT ${FAKE_GH_TOKEN}` }, restore_verify: { state: { a: 1 }, duration_s: FAKE_PWD }, offsite: { state: "ok" } }));
+    const viaGate = (file) => run({ overrides: { recoveryFile: join(dir, file) } });
+    const good = rowOf(viaGate("healthy.json").text, "J08_recovery_evidence");
+    expect(good).toMatch(/siste sett [45]t gammelt/);
+    expect(good).toContain("varte 42s");
+    expect(good).toContain("backup=ok");
+    expect(statusOf(viaGate("corrupt.json"), "J08_recovery_evidence")).toBe("UNKNOWN");
+    const hostile = viaGate("hostile.json");
+    expect(hostile.text).not.toContain(FAKE_GH_TOKEN);
+    expect(hostile.text).not.toContain("INJISERT");
+    expect(hostile.text).not.toContain(FAKE_PWD);
+    expect(hostile.text).not.toContain("ghp_");
+    expect(rowOf(hostile.text, "J08_recovery_evidence")).toContain("backup=ukjent");
+  });
+});
+
+describe("J09 siste HF1/HF2-gate-evidens", () => {
+  it("fersk evidens (≤ 7 d) gir PASS med relativ sti og kort hash; eldre gir WARN; ingen gir WARN; en dato i fremtiden gir UNKNOWN", () => {
+    const fresh = run({ evid: evidenceDir({ gateDaysAgo: 2 }) });
+    expect(statusOf(fresh, "J09_gate_evidence")).toBe("PASS");
+    expect(rowOf(fresh.text, "J09_gate_evidence")).toMatch(/2 d gammel: .*-hf-0-gate\.md \([0-9a-f]{12}\)/);
+    expect(statusOf(run({ evid: evidenceDir({ gateDaysAgo: 7 }) }), "J09_gate_evidence")).toBe("PASS");
+    const old = run({ evid: evidenceDir({ gateDaysAgo: 10 }) });
+    expect(statusOf(old, "J09_gate_evidence")).toBe("WARN");
+    expect(rowOf(old.text, "J09_gate_evidence")).toContain("over 7 d");
+    expect(statusOf(run({ evid: evidenceDir({ gateDaysAgo: null }) }), "J09_gate_evidence")).toBe("WARN");
+    expect(statusOf(run({ evid: evidenceDir({ gateDaysAgo: -3 }) }), "J09_gate_evidence")).toBe("UNKNOWN");
+  });
+  it("den NYESTE evidensen velges (også fra utdatamappen), og innholdet i filen vises aldri (kun sti og hash)", () => {
+    const evid = evidenceDir({ gateDaysAgo: 20 });
+    writeFileSync(join(evid, `${daysAgo(3)}-hf-0-gate.md`), `# Evidens\n\n${FAKE_GH_TOKEN}\n${FAKE_PWD}\n`);
+    const res = run({ evid });
+    expect(rowOf(res.text, "J09_gate_evidence")).toContain("3 d gammel");
+    expect(res.text).not.toContain(FAKE_GH_TOKEN);
+    expect(res.text).not.toContain(FAKE_PWD);
+    const out = mkdtempSync(join(tmpdir(), "jx-out2-"));
+    const stamp = new Date(Date.now() - 86_400_000).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    writeFileSync(join(out, `nas-hf1-hf2-gate-${stamp}.md`), "# gate\n");
+    expect(rowOf(run({ evid: evidenceDir({ gateDaysAgo: 20 }), out }).text, "J09_gate_evidence")).toContain("1 d gammel");
+  });
+});
+
+describe("J10 hemmeligheter i loggene", () => {
+  it("hemmelighetsformer gir FAIL med antall per mønster (aldri verdien), exit 1; selve verdien står aldri i utdataene eller evidensfilen", () => {
+    const res = run({ overrides: { logs: `{"msg":"x","token":"${FAKE_GH_TOKEN}"}\nAuthorization: ${FAKE_BEARER}\n{"msg":"ok"}` } });
+    const row = rowOf(res.text, "J10_secrets_in_logs");
+    expect(row).toContain("FAIL");
+    expect(row).toContain("github_token=1");
+    expect(row).toContain("bearer=1");
+    expect(res.status).toBe(1);
+    expect(res.text).not.toContain(FAKE_GH_TOKEN);
+    expect(evidenceOf(res)).not.toContain(FAKE_GH_TOKEN);
+    expect(res.text).not.toContain("b".repeat(40));
+  });
+  it("«avkortet» gir WARN, krasj i skanneren gir UNKNOWN, ren logg gir PASS, og tomme eller uleselige logger gir UNKNOWN (ikke PASS)", () => {
+    expect(statusOf(run({ overrides: { logs: "ren logg\nTRUNCATE_ME" } }), "J10_secrets_in_logs")).toBe("WARN");
+    expect(statusOf(run({ overrides: { logs: "ren logg\nCRASH_ME" } }), "J10_secrets_in_logs")).toBe("UNKNOWN");
+    expect(statusOf(run(), "J10_secrets_in_logs")).toBe("PASS");
+    expect(statusOf(run({ overrides: { logs: "" } }), "J10_secrets_in_logs")).toBe("UNKNOWN");
+    expect(statusOf(run({ overrides: { logsFail: "1" } }), "J10_secrets_in_logs")).toBe("UNKNOWN");
+  });
+  it("uten opptaker faller J10 tilbake til en FORENKLET liste og kan ikke gi PASS; treff på den forenklede listen er fortsatt FAIL", () => {
+    const missing = { JARVIS_EVIDENCE_RECORDER: "/finnes/ikke/record-evidence.mjs" };
+    const clean = run({ env: missing });
+    expect(statusOf(clean, "J10_secrets_in_logs")).toBe("WARN");
+    expect(rowOf(clean.text, "J10_secrets_in_logs")).toContain("FORENKLEDE");
+    const hit = run({ env: missing, overrides: { logs: `x ${FAKE_GH_TOKEN}` } });
+    expect(statusOf(hit, "J10_secrets_in_logs")).toBe("FAIL");
+    expect(hit.text).not.toContain(FAKE_GH_TOKEN);
+  });
+  it.skipIf(!existsSync(REAL_RECORDER))("mot den EKTE opptakeren fanges også former den forenklede listen slipper gjennom, uten at verdiene vises", () => {
+    const basic = `Authorization: Basic ${"dXNlcjpwYXNzd29yZC1zb20tZXI="}`;
+    const res = run({ recorder: REAL_RECORDER, overrides: { logs: `${basic}\n{"msg":"ok"}` } });
+    expect(rowOf(res.text, "J10_secrets_in_logs")).toContain("FAIL");
+    expect(res.text).not.toContain("dXNlcjpwYXNz");
+    expect(statusOf(run({ recorder: REAL_RECORDER }), "J10_secrets_in_logs")).toBe("PASS");
+  });
+});
+
+describe("exit-koder, tomt miljø og lekkasje", () => {
+  it("uten docker, eller når docker-daemonen ikke svarer, eller uten compose-fil, stopper porten med exit 2 og skriver ingen sjekkrader", () => {
+    const noDocker = run({ env: { JARVIS_DOCKER_BIN: "docker-finnes-ikke-xyz" } });
+    expect(noDocker.status).toBe(2);
+    expect(noDocker.stderr).toContain("docker finnes ikke");
+    expect(noDocker.stdout).not.toContain("J01_service_health");
+    const down = run({ overrides: { psFails: "1" } });
+    expect(down.status).toBe(2);
+    expect(down.stderr).toContain("docker compose svarer ikke");
+    expect(down.stdout).not.toContain("J01_service_health");
+    const noCompose = run({ env: { JARVIS_COMPOSE_FILE: "/finnes/ikke/docker-compose.yml" } });
+    expect(noCompose.status).toBe(2);
+    expect(noCompose.stderr).toContain("finner ikke");
+    expect(readdirSync(down.outDir)).toEqual([]);
+  });
+  it("databasen nede og tomme svar: mange UNKNOWN gir exit 3 og en tydelig advarsel; én UNKNOWN blant mange PASS gir fortsatt exit 0", () => {
+    const res = run({ overrides: { select1: "", inspect: "", latency: "", recovery: "", logs: "" } });
+    expect(res.status, res.text).toBe(3);
+    expect(res.stderr).toContain("de fleste sjekkene kunne ikke måles");
+    expect(res.stdout).toContain("IKKE bestått");
+    for (const id of ["J01_service_health", "J02_api_latency", "J03_windows_24h_7d", "J04_cost_7d_30d", "J05_reminder_like", "J06_crm_scope", "J08_recovery_evidence", "J10_secrets_in_logs"]) {
+      expect(statusOf(res, id), id).toMatch(/UNKNOWN|INFO/);
+      expect(statusOf(res, id), id).not.toBe("PASS");
+    }
+    expect(res.text).not.toContain("ikke utrullet");
+    const fine = run({ overrides: { latency: "" } });
+    expect(statusOf(fine, "J02_api_latency")).toBe("UNKNOWN");
+    expect(fine.status, fine.text).toBe(0);
+    expect(fine.stderr).not.toContain("de fleste sjekkene");
+  });
+  it("en FAIL gir exit 1 uansett PASS; ingen PASS og ingen FAIL gir exit 3", () => {
+    expect(run({ overrides: { inspect: inspectRows({ api: { state: "exited" } }) } }).status).toBe(1);
+    const nothing = run({ evid: evidenceDir({ gateDaysAgo: null }), overrides: { inspect: "", logs: "" } });
+    expect(nothing.text).toMatch(/PASS=0/);
+    expect(nothing.status).toBe(3);
+  });
+  it("INGEN verdi lekker: hemmeligheter i api-miljø (aldri lest), logger, DB-svar, container-etiketter og evidensfiler står aldri i utdataene eller evidensfilen; .env i arbeidskatalogen leses aldri", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "jx-cwd-"));
+    writeFileSync(join(cwd, ".env"), `JARVIS_DB_PASSWORD=${FAKE_PWD}\nANTHROPIC_API_KEY=${FAKE_GH_TOKEN}\n`);
+    const secrets = [FAKE_GH_TOKEN, FAKE_PWD, FAKE_BEARER, "b".repeat(40)];
+    const res = run({
+      cwd,
+      env: { JARVIS_DB_PASSWORD: FAKE_PWD, ANTHROPIC_API_KEY: FAKE_GH_TOKEN, JARVIS_API_TOKEN: FAKE_BEARER },
+      overrides: {
+        logs: `{"msg":"x","token":"${FAKE_GH_TOKEN}"}\npassword=${FAKE_PWD}\nAuthorization: ${FAKE_BEARER}`,
+        cost7: `ok CHAT:10 ${FAKE_PWD}:1`, cost30: `ok ${FAKE_GH_TOKEN}:2`, push: `ok ${FAKE_PWD}:4`, followups: `ok ${FAKE_PWD}`, vector: `ok ${FAKE_PWD}`,
+        inspect: inspectRows({ api: { health: FAKE_PWD } }), latency: `${FAKE_PWD}`, recovery: `${FAKE_BEARER}`
+      },
+      evid: (() => {
+        const d = evidenceDir({ gateDaysAgo: 1 });
+        writeFileSync(join(d, `${daysAgo(1)}-hf-0-gate.md`), `- **Exit:** 0\n${FAKE_GH_TOKEN}\n${FAKE_PWD}\n`);
+        return d;
+      })()
+    });
+    for (const s of secrets) {
+      expect(res.text, s.slice(0, 8)).not.toContain(s);
+      expect(evidenceOf(res), s.slice(0, 8)).not.toContain(s);
+    }
+    expect(res.text).not.toMatch(/passwd|passord=|password=/i);
+  });
+  it("en NY evidensmappe låses (700), en eksisterende røres ikke, en ikke-skrivbar gir en ærlig advarsel (aldri «skrevet»), og pipe-tegn i en detalj ødelegger ikke markdown-tabellen", () => {
+    const fresh = join(mkdtempSync(join(tmpdir(), "jx-base-")), "nytt", "ut");
+    run({ out: fresh });
+    expect(statSync(fresh).mode & 0o777).toBe(0o700);
+    const existing = mkdtempSync(join(tmpdir(), "jx-existing-"));
+    chmodSync(existing, 0o755);
+    run({ out: existing });
+    expect(statSync(existing).mode & 0o777).toBe(0o755);
+    const bad = run({ out: "/proc/ikke-skrivbar/ut" });
+    expect(bad.stderr).toContain("evidensfilen ble IKKE skrevet");
+    expect(bad.stdout).not.toContain("Evidens skrevet til");
+    expect(existsSync("/proc/ikke-skrivbar")).toBe(false);
+    const res = run();
+    const row = evidenceOf(res).split("\n").find((l) => l.startsWith("| J01_service_health"));
+    expect(row).toBeTruthy();
+    expect(row.split("|")).toHaveLength(5);
+    void mkdirSync;
+  });
+});

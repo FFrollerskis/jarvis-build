@@ -1,0 +1,85 @@
+{
+  "schema_version": "1.0.0",
+  "component_id": "jx.continuity-audit",
+  "title": "Fullføringsrevisjon og baseline for kontinuitet",
+  "summary": "Kravmatrise per JX-krav, single-owner-vakt, aktiveringsvakt og NAS-baseline-gate; ren data og verktøy uten kjøretidskode, DB eller flagg.",
+  "kind": "tool",
+  "canonical_owner": {
+    "plan": "HF5",
+    "subsystem": "JX-0",
+    "d_refs": []
+  },
+  "runtime_state": "built_unwired",
+  "verification": "NOT_VERIFIED",
+  "last_verified": null,
+  "evidence_ref": null,
+  "contract": {
+    "version": "0.1.0",
+    "schema_version": null,
+    "files": [
+      "config/continuity/single-owner.json"
+    ],
+    "fingerprint": "sha256:258e2f4c65dac76740500f9e35bc0976461c6a7817b12a6e9c906a49bbfbd134",
+    "changed_at": "2026-12-03T06:47:17.069Z"
+  },
+  "code_paths": [
+    "config/continuity",
+    "ops/acceptance/jx-activation.d.mts",
+    "ops/acceptance/jx-activation.mjs",
+    "ops/acceptance/jx-matrix-report.d.mts",
+    "ops/acceptance/jx-matrix-report.mjs",
+    "ops/acceptance/nas-jx-baseline.sh"
+  ],
+  "state_store": {
+    "tables": [],
+    "planned_tables": [],
+    "runtime_tables": [],
+    "migrations": [],
+    "services": [],
+    "files": [
+      "config/continuity/activation.json",
+      "config/continuity/jx-matrix/G.json",
+      "config/continuity/jx-matrix/JX0.json",
+      "config/continuity/jx-matrix/JX1.json",
+      "config/continuity/jx-matrix/JX2.json",
+      "config/continuity/jx-matrix/JX3.json",
+      "config/continuity/jx-matrix/JX4.json",
+      "config/continuity/jx-matrix/JX5.json",
+      "config/continuity/jx-matrix/JX6.json",
+      "config/continuity/jx-matrix/JX7.json",
+      "config/continuity/jx-matrix/JX8.json",
+      "config/continuity/jx-matrix/NTB.json"
+    ]
+  },
+  "events_out": [],
+  "events_in": [],
+  "dependencies": [
+    {
+      "component_id": "program.canonical-index",
+      "min": "0.1.0",
+      "max": "0.x"
+    }
+  ],
+  "risk": {
+    "data_sensitivity": "PUBLIC_OR_LOW_SENSITIVITY",
+    "memory_spaces": [],
+    "max_action_class": "none",
+    "authority_domain": "program"
+  },
+  "owner": {
+    "role": "owner",
+    "escalation": "eier (se runbook)",
+    "runbook": "docs/runbooks/WPJX0_COMPLETION_AUDIT.md"
+  },
+  "pending_work": [
+    {
+      "wp": "WP-JX8",
+      "note": "Planlagt: kaos-harness, pilot-scorecard og avgangsprøve bygger videre på matrisen og baseline-gaten (ingen antatte detaljer). Migrasjonsnummer tildeles av lead.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "Kontraktfilen er KUN single-owner.json: matrisefilene (config/continuity/jx-matrix) endres av hver JX-pakke og ville gjort skjerven til en flettekonflikt; de står som autoritative filer. Regelen: hver JX-pakke oppdaterer SIN matrisefil og SIN skjerv i SAMME PR.",
+    "DORMANT: ingen kjøretidskode leser matrisen, ingen flagg, ingen DB. Baseline-gaten (nas-jx-baseline.sh) er NOT VERIFIED til eieren har kjørt den på NAS."
+  ]
+}
