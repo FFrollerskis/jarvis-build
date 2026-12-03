@@ -652,7 +652,8 @@ describe("F: kildevakter for migrasjonsfilen (expand-only, låst search_path, WI
   });
 
   it("migrasjonen er det ENE som er nytt i nummerområdet: 163 anvendt, ingen annen fil i 160-189 er lagt til av denne pakken", async () => {
-    expect(applied.filter((f) => /^16[3-9]_/.test(f))).toEqual([MIGRATION_FILE]);
+    // WP-MC7 (stablet oppå MC-4a): 165 og 166 hører til en annen pakke (authority v2); MC-4a eier 163 og ingen annen fil i 163-164.
+    expect(applied.filter((f) => /^16[3-4]_/.test(f))).toEqual([MIGRATION_FILE]);
   });
 
   it("alle triggere på devices og historikken finnes med forventede navn og er INVOKER", async () => {

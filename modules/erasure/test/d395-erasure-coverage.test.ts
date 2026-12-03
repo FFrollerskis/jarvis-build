@@ -95,6 +95,10 @@ const BASELINE_REASON: Record<string, string> = {
   // WP-MC4a (HF3 MC-4 del a, migrasjon 163): historikken over endringer av `devices.trust_state` er append-only (trigger, også for admin) og inneholder kun faste koder, tilstander og en aktørreferanse (`person:<id>`/`system:<kilde>`), aldri innhold.
   // PRESIS: tabellen er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`; aktørreferansen står i klartekst) - dette er en oppføring i GJELDSREGISTERET, ikke en løsning.
   device_trust_events: "APPEND_ONLY_EVIDENCE",
+  // WP-MC7 (HF3 MC-7, migrasjon 165): authority-policyene er versjonerte, uforanderlige rader (append-only trigger, også for admin) med et lukket, validert format (roller, tall, id-mønstre; aldri personinnhold) og en kort begrunnelse
+  // (skannet for hemmeligheter). `created_by` bærer `person:<id>`/`system:<kilde>` i klartekst. PRESIS: tabellen er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`) -
+  // dette er en oppføring i GJELDSREGISTERET, ikke en løsning: policyhistorikken er revisjonsbevis for hvilken policy som ga lov, og sletting er en eierbeslutning sammen med `audit_events`.
+  authority_policies: "APPEND_ONLY_EVIDENCE",
   tool_executions: "APPEND_ONLY_EVIDENCE",
   // IDENTITY_SCAFFOLD: identitets-/strukturrader som følger tenant-/person-slettingen på høyere nivå (tenants/people), ikke en datainnholds-sletting per scope
   device_enrollment_tickets: "IDENTITY_SCAFFOLD",

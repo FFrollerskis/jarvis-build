@@ -92,7 +92,7 @@ const PolicyRoleListSchema = z
 
 const MinAuthStrengthSchema = AuthStrengthSchema;
 
-const ClassARuleSchema = z.object({ execute: z.enum(["legacy", "deny"]), min_auth_strength: MinAuthStrengthSchema }).strict();
+// Klasse A (lesing) har ingen policyregel: lesing styres av tenant-RLS, minnerom og medlemskap, og en policy kan aldri gjøre lesing til noe mer (kun PC-1 gjelder en handling uansett klasse). B/C/D har regler under.
 const ClassBCRuleSchema = z
   .object({ execute: z.enum(["legacy", "roles", "deny"]), roles: PolicyRoleListSchema, min_auth_strength: MinAuthStrengthSchema })
   .strict()
@@ -111,7 +111,7 @@ const ThresholdSchema = z
 export const AuthorityPolicySchema = z
   .object({
     policy_format: z.literal(AUTHORITY_POLICY_FORMAT),
-    classes: z.object({ A: ClassARuleSchema, B: ClassBCRuleSchema, C: ClassBCRuleSchema, D: ClassDRuleSchema }).strict(),
+    classes: z.object({ B: ClassBCRuleSchema, C: ClassBCRuleSchema, D: ClassDRuleSchema }).strict(),
     approval: z
       .object({
         /** 2 = en v1-godkjenning avvises (nedgraderingsvern): policyen krever kontrakten med policy_version/request_digest-binding. */
@@ -151,7 +151,6 @@ function freezeDeep<T>(value: T): T {
 export const OWNER_DEFAULT_POLICY: AuthorityPolicy = freezeDeep<AuthorityPolicy>({
   policy_format: AUTHORITY_POLICY_FORMAT,
   classes: {
-    A: { execute: "legacy", min_auth_strength: "passive" },
     B: { execute: "legacy", roles: [], min_auth_strength: "passive" },
     C: { execute: "legacy", roles: [], min_auth_strength: "passive" },
     D: { execute: "legacy", min_auth_strength: "passive" }
@@ -165,7 +164,6 @@ export const OWNER_DEFAULT_POLICY: AuthorityPolicy = freezeDeep<AuthorityPolicy>
 export const EXTERNAL_TENANT_POLICY_TEMPLATE: AuthorityPolicy = freezeDeep<AuthorityPolicy>({
   policy_format: AUTHORITY_POLICY_FORMAT,
   classes: {
-    A: { execute: "legacy", min_auth_strength: "passive" },
     B: { execute: "roles", roles: ["owner", "system"], min_auth_strength: "active" },
     C: { execute: "roles", roles: ["owner"], min_auth_strength: "active" },
     D: { execute: "approval_only", min_auth_strength: "active" }

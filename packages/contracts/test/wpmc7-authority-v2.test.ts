@@ -113,7 +113,6 @@ describe("C. policyformatet (K4): strengt, versjonert og kontrollert", () => {
 
   it("eier-standarden er nøyaktig dagens oppførsel: legacy overalt, v1 godtas, kun eieren godkjenner, ingen ekstra krav", () => {
     expect(OWNER_DEFAULT_POLICY.classes).toEqual({
-      A: { execute: "legacy", min_auth_strength: "passive" },
       B: { execute: "legacy", roles: [], min_auth_strength: "passive" },
       C: { execute: "legacy", roles: [], min_auth_strength: "passive" },
       D: { execute: "legacy", min_auth_strength: "passive" }
@@ -138,7 +137,7 @@ describe("C. policyformatet (K4): strengt, versjonert og kontrollert", () => {
   });
 
   it("alle felt er påkrevd og ukjente nøkler avvises på HVERT nivå", () => {
-    const paths: string[][] = [[], ["classes"], ["classes", "A"], ["classes", "B"], ["classes", "C"], ["classes", "D"], ["approval"], ["cross_entity"]];
+    const paths: string[][] = [[], ["classes"], ["classes", "B"], ["classes", "C"], ["classes", "D"], ["approval"], ["cross_entity"]];
     for (const path of paths) {
       const policy = clone(OWNER_DEFAULT_POLICY);
       let node: Record<string, any> = policy;
@@ -163,16 +162,21 @@ describe("C. policyformatet (K4): strengt, versjonert og kontrollert", () => {
   });
 
   it("klassereglene: `execute`-verdiene er lukket pr klasse", () => {
-    const set = (cls: "A" | "B" | "C" | "D", execute: string, roles: string[] = []): boolean => {
+    const set = (cls: "B" | "C" | "D", execute: string, roles: string[] = []): boolean => {
       const policy = clone(OWNER_DEFAULT_POLICY);
       policy["classes"][cls]["execute"] = execute;
       if (cls === "B" || cls === "C") policy["classes"][cls]["roles"] = roles;
       return AuthorityPolicySchema.safeParse(policy).success;
     };
-    expect(set("A", "legacy")).toBe(true);
-    expect(set("A", "deny")).toBe(true);
-    expect(set("A", "roles")).toBe(false);
-    expect(set("A", "approval_only")).toBe(false);
+    // klasse A (lesing) har ingen policyregel: en `A`-nøkkel avvises (strengt), og klassene B, C og D er påkrevd
+    const withA = clone(OWNER_DEFAULT_POLICY);
+    withA["classes"]["A"] = { execute: "legacy", min_auth_strength: "passive" };
+    expect(AuthorityPolicySchema.safeParse(withA).success).toBe(false);
+    for (const cls of ["B", "C", "D"]) {
+      const without = clone(OWNER_DEFAULT_POLICY);
+      delete without["classes"][cls];
+      expect(AuthorityPolicySchema.safeParse(without).success, `uten ${cls}`).toBe(false);
+    }
     for (const cls of ["B", "C"] as const) {
       expect(set(cls, "legacy")).toBe(true);
       expect(set(cls, "deny")).toBe(true);
@@ -265,7 +269,7 @@ describe("C. policyformatet (K4): strengt, versjonert og kontrollert", () => {
   });
 
   it("min_auth_strength er en kjent styrke", () => {
-    for (const cls of ["A", "B", "C", "D"] as const) {
+    for (const cls of ["B", "C", "D"] as const) {
       for (const strength of ["passive", "active", "signed"]) {
         const policy = clone(OWNER_DEFAULT_POLICY);
         policy["classes"][cls]["min_auth_strength"] = strength;
