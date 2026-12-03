@@ -6,3 +6,4 @@ export * from "./alerts.ts";
 export * from "./alert-sink.ts";
 export * from "./recorder.ts";
 export * from "./rate-limit.ts";
+export * from "./channel.ts";

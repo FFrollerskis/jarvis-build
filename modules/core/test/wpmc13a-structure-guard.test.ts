@@ -29,6 +29,7 @@ const sourceFiles = (): string[] => readdirSync(DIR).filter((f) => f.endsWith(".
 const PINNED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   "alert-sink.ts": ["@jarvis/contracts"],
   "alerts.ts": ["./rules.ts", "./store.ts", "@jarvis/contracts", "pg"],
+  "channel.ts": ["./alert-sink.ts", "@jarvis/contracts"],
   "flood.ts": ["@jarvis/contracts", "node:crypto"],
   "rate-limit.ts": ["@jarvis/contracts", "node:crypto"],
   "recorder.ts": ["../db/pool.ts", "../services/tenant-catalog.ts", "./alert-sink.ts", "./alerts.ts", "./flood.ts", "./rules.ts", "./store.ts", "@jarvis/contracts", "node:crypto", "pg"],

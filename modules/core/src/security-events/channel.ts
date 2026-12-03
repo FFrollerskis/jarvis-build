@@ -1,0 +1,402 @@
+import {
+  SECURITY_CORRELATION_PATTERN, SECURITY_RISK_LEVELS, SECURITY_RULE_IDS, SecurityInstantSchema,
+  type SecurityRisk, type SecurityRuleId
+} from "@jarvis/contracts";
+import type { AlertDeliveryResult, AlertSink, SecurityAlertNotification } from "./alert-sink.ts";
+
+/**
+ * WP-MC13a K6 (DV7, HF3 §11.2): UAVHENGIG VARSLINGSKANAL. Eierens varsel må ha minst én kanal som IKKE avhenger av en org-tilkobling som kan være kompromittert eller tilbakekalt. Her er kanalen en PORT (`IndependentAlertChannel`) med en
+ * leverandørnøytral adapter (`ProviderIndependentAlertChannel`) over en minimal transportport (`AlertTransport`); selve leverandørkallene (Twilio SMS og Telegram, via de EKSISTERENDE comms-/transport-adapterne, ingen ny leverandør eller SDK) ligger i
+ * `apps/api/src/security-alert-channel.ts`. Kjernen kjenner ingen leverandør, har ingen nettverkskode og ingen database.
+ *
+ * KONTAKT OG HEMMELIGHETER (EKSTERN, D-64): mottaker (recovery-kontakt), avsender, konto og nøkkel leses fra MILJØ eller en HEMMELIGHETSLEVERANDØR (`AlertChannelConfigSource`), ALDRI fra tenantens tilkoblingsregister (ingen databasetabell, ingen
+ * `ToolGateway`-tilkobling): en revokert eller kompromittert org-tilkobling kan derfor ikke slå kanalen ut. Verdiene pakkes i `RedactedValue`, som gjengis som `[redacted]` i `toJSON`, `toString`, mal-strenger og `util.inspect`, og avdekkes (`reveal()`)
+ * kun i selve utsendelsen. Feil er KORTE KODER (`ChannelFailureCode`): aldri leverandørtekst, mottaker eller nøkkel.
+ *
+ * INNHOLD: en kort, FAST mal (alvor, type, tid, korrelasjons-id): ingen detaljer, ingen tenant, ingen aktør, ingen enhet, ingen hendelses-id. En feilende kanal er aldri stille: `deliver` svarer en feilkode, som recorderen gjør til `health_alert`.
+ */
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Verdier som aldri skal gjengis
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+const REDACTED = "[redacted]";
+
+/** En verdi som aldri gjengis (telefonnummer, chat-id, konto, nøkkel). `reveal()` er den ENESTE veien ut og brukes kun i utsendelsen. Ingen tegn lekker via JSON, streng, mal-streng, `Object.keys` eller `util.inspect`. */
+export class RedactedValue {
+  readonly #value: string;
+  constructor(value: string) {
+    this.#value = value;
+    Object.freeze(this);
+  }
+  reveal(): string {
+    return this.#value;
+  }
+  toJSON(): string {
+    return REDACTED;
+  }
+  toString(): string {
+    return REDACTED;
+  }
+  valueOf(): string {
+    return REDACTED;
+  }
+  [Symbol.toPrimitive](): string {
+    return REDACTED;
+  }
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    return REDACTED;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Kanalvalg og konfigurasjon
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/** Kanalene som er bygget (begge over eksisterende adaptere): SMS (Twilio) og Telegram. E-post er ikke bygget (ingen e-postadapter finnes; en ekstern e-postleverandør er utenfor denne pakken). */
+export const INDEPENDENT_CHANNEL_KINDS = ["sms", "telegram"] as const;
+export type IndependentChannelKind = (typeof INDEPENDENT_CHANNEL_KINDS)[number];
+
+/** Navnene konfigurasjonen leses fra (miljø, og samme navn som referanser hos en hemmelighetsleverandør). `JARVIS_SECEVENTS_CHANNEL` velger kanal; usatt = ingen kanal er konfigurert. */
+export const SECURITY_ALERT_CHANNEL_ENV = Object.freeze({
+  kind: "JARVIS_SECEVENTS_CHANNEL",
+  recipient: "JARVIS_SECEVENTS_RECIPIENT",
+  sender: "JARVIS_SECEVENTS_SENDER",
+  account: "JARVIS_SECEVENTS_ACCOUNT",
+  credential: "JARVIS_SECEVENTS_CREDENTIAL"
+});
+export type SecurityAlertChannelEnvNames = Readonly<Record<keyof typeof SECURITY_ALERT_CHANNEL_ENV, string>>;
+
+export interface IndependentChannelConfig {
+  kind: IndependentChannelKind;
+  /** SMS: telefonnummer (E.164). Telegram: chat-id. */
+  recipient: RedactedValue;
+  /** SMS: avsendernummer (E.164). Ikke brukt av Telegram. */
+  sender: RedactedValue | null;
+  /** SMS: kontoidentifikator hos leverandøren. Ikke brukt av Telegram. */
+  account: RedactedValue | null;
+  /** SMS: autentiseringsnøkkel. Telegram: bot-nøkkel. */
+  credential: RedactedValue;
+}
+
+export type ChannelConfigCode =
+  | "kind_invalid" | "recipient_missing" | "recipient_invalid" | "sender_missing" | "sender_invalid" | "account_missing" | "account_invalid" | "credential_missing" | "credential_invalid" | "secret_provider_unavailable";
+
+export type ChannelConfigResult =
+  | { status: "configured"; config: IndependentChannelConfig }
+  | { status: "unconfigured" }
+  | { status: "invalid"; code: ChannelConfigCode }
+  | { status: "unavailable"; code: ChannelConfigCode };
+
+export interface AlertChannelConfigSource {
+  /** Kaster aldri (en feil er `unavailable`). Leses ved HVER utsendelse, så rotasjon av nøkkel/kontakt virker uten omstart. */
+  resolve(): Promise<ChannelConfigResult>;
+}
+
+const E164 = /^\+[1-9][0-9]{6,14}$/;
+const TELEGRAM_CHAT_ID = /^-?[0-9]{5,20}$/;
+const ACCOUNT_ID = /^[A-Za-z0-9]{10,64}$/;
+/** Synlig ASCII uten mellomrom (en nøkkel er aldri blank, aldri multilinje). */
+const CREDENTIAL = /^[!-~]{8,256}$/;
+
+/** Rå verdier -> validert konfigurasjon. Ingen verdi gjengis i resultatet ved feil (kun en kode). */
+export function parseChannelConfig(get: (name: keyof typeof SECURITY_ALERT_CHANNEL_ENV) => string | undefined | null): ChannelConfigResult {
+  const text = (name: keyof typeof SECURITY_ALERT_CHANNEL_ENV): string | undefined => {
+    const v = get(name);
+    // En `.env`-linje eller en hemmelighetsverdi har gjerne en etterfølgende linjeskift/blank: kun ytre blanke tegn fjernes (en blank inni verdien avvises av formatkontrollen under).
+    const trimmed = typeof v === "string" ? v.trim() : "";
+    return trimmed.length > 0 ? trimmed : undefined;
+  };
+  const kind = text("kind");
+  if (kind === undefined) return { status: "unconfigured" };
+  if (!(INDEPENDENT_CHANNEL_KINDS as readonly string[]).includes(kind)) return { status: "invalid", code: "kind_invalid" };
+  const recipient = text("recipient");
+  if (recipient === undefined) return { status: "invalid", code: "recipient_missing" };
+  if (!(kind === "sms" ? E164 : TELEGRAM_CHAT_ID).test(recipient)) return { status: "invalid", code: "recipient_invalid" };
+  const credential = text("credential");
+  if (credential === undefined) return { status: "invalid", code: "credential_missing" };
+  if (!CREDENTIAL.test(credential)) return { status: "invalid", code: "credential_invalid" };
+  let sender: RedactedValue | null = null;
+  let account: RedactedValue | null = null;
+  if (kind === "sms") {
+    const s = text("sender");
+    if (s === undefined) return { status: "invalid", code: "sender_missing" };
+    if (!E164.test(s)) return { status: "invalid", code: "sender_invalid" };
+    const a = text("account");
+    if (a === undefined) return { status: "invalid", code: "account_missing" };
+    if (!ACCOUNT_ID.test(a)) return { status: "invalid", code: "account_invalid" };
+    sender = new RedactedValue(s);
+    account = new RedactedValue(a);
+  }
+  return { status: "configured", config: { kind: kind as IndependentChannelKind, recipient: new RedactedValue(recipient), sender, account, credential: new RedactedValue(credential) } };
+}
+
+/**
+ * Kilde 1: MILJØ (verdier i prosessens miljø; på NAS ligger de i `.env`, utenfor databasen og utenfor tilkoblingsregisteret). Miljøobjektet holdes i et ÆRLIG privat felt (`#`): en kilde som havner i en logglinje, `util.inspect`
+ * eller `JSON.stringify` viser aldri verdiene.
+ */
+export class EnvAlertChannelConfigSource implements AlertChannelConfigSource {
+  readonly #env: Readonly<Record<string, string | undefined>>;
+  readonly #names: SecurityAlertChannelEnvNames;
+  constructor(env: Readonly<Record<string, string | undefined>>, names: SecurityAlertChannelEnvNames = SECURITY_ALERT_CHANNEL_ENV) {
+    this.#env = env;
+    this.#names = names;
+  }
+  resolve(): Promise<ChannelConfigResult> {
+    return Promise.resolve(parseChannelConfig((name) => this.#env[this.#names[name]]));
+  }
+}
+
+/** Kilde 2: HEMMELIGHETSLEVERANDØR bak en liten port (`get(ref)`; samme form som verktøygatewayens `SecretProvider`, uten at kjernen importerer den). Samme navn som referanser. En kastet feil er `unavailable`, aldri et unntak. */
+export class SecretProviderAlertChannelConfigSource implements AlertChannelConfigSource {
+  readonly #provider: { get(ref: string): Promise<string | null | undefined> };
+  readonly #names: SecurityAlertChannelEnvNames;
+  constructor(provider: { get(ref: string): Promise<string | null | undefined> }, names: SecurityAlertChannelEnvNames = SECURITY_ALERT_CHANNEL_ENV) {
+    this.#provider = provider;
+    this.#names = names;
+  }
+  async resolve(): Promise<ChannelConfigResult> {
+    const values: Partial<Record<keyof typeof SECURITY_ALERT_CHANNEL_ENV, string | null | undefined>> = {};
+    try {
+      for (const name of Object.keys(this.#names) as Array<keyof typeof SECURITY_ALERT_CHANNEL_ENV>) values[name] = await this.#provider.get(this.#names[name]);
+    } catch {
+      return { status: "unavailable", code: "secret_provider_unavailable" };
+    }
+    return parseChannelConfig((name) => values[name]);
+  }
+}
+
+/** Prøver kildene i rekkefølge: den første `configured` vinner; `invalid` STOPPER kjeden (en feilkonfigurert kilde skal ikke skjules av en neste); `unconfigured`/`unavailable` prøver neste. */
+export class ChainedAlertChannelConfigSource implements AlertChannelConfigSource {
+  constructor(private readonly sources: readonly AlertChannelConfigSource[]) {}
+  async resolve(): Promise<ChannelConfigResult> {
+    let unavailable: ChannelConfigResult | null = null;
+    for (const source of this.sources) {
+      let result: ChannelConfigResult;
+      try {
+        result = await source.resolve();
+      } catch {
+        result = { status: "unavailable", code: "secret_provider_unavailable" };
+      }
+      if (result.status === "configured" || result.status === "invalid") return result;
+      if (result.status === "unavailable") unavailable = result;
+    }
+    return unavailable ?? { status: "unconfigured" };
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Melding og mal
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+export type IndependentAlertMessage =
+  | { kind: "alert"; severity: SecurityRisk; type: SecurityRuleId; occurred_at: string; correlation_id: string | null }
+  | { kind: "test"; occurred_at: string };
+
+const SEVERITY_LABEL: Readonly<Record<SecurityRisk, string>> = { low: "LAV", medium: "MIDDELS", high: "HOY", critical: "KRITISK" };
+const REF_MAX = 48;
+
+/** Kaster `message_invalid` (en kode) hvis meldingen ikke er i lukket form. Meldingen består kun av lukkede verdier (alvor, regel-ID), et kanonisk tidspunkt og en regex-låst korrelasjons-id. */
+export class IndependentAlertMessageError extends Error {
+  readonly code = "message_invalid";
+  constructor() {
+    super("independent_alert_message_invalid");
+    this.name = "IndependentAlertMessageError";
+  }
+}
+
+/**
+ * Den FASTE malen (ren ASCII fra GSM-7-grunntabellen: én SMS-del, ingen tegn som tar to plasser; én linje; ingen detaljer som kan lekke): `JARVIS SIKKERHETSVARSEL; alvor: KRITISK; type: recovery_or_passkey; tid: 2026-12-03T06:00:00Z; ref: <korrelasjons-id>`.
+ * `ref` er «-» uten korrelasjon og kuttes til 48 tegn (en id kan ikke inneholde hemmeligheter: den er regex-låst og skannet ved lagring). Lengste mulige melding er 154 tegn (under grensen på 160). Testvarselet har sin egen faste
+ * tekst og ber ikke om noen handling.
+ */
+export function renderIndependentAlertText(message: IndependentAlertMessage): string {
+  if (typeof message !== "object" || message === null || typeof message.occurred_at !== "string" || !SecurityInstantSchema.safeParse(message.occurred_at).success) throw new IndependentAlertMessageError();
+  const time = `${message.occurred_at.slice(0, 19)}Z`;
+  if (message.kind === "test") return `JARVIS SIKKERHETSVARSEL; TEST av varslingskanalen; tid: ${time}; ingen handling kreves`;
+  if (message.kind !== "alert") throw new IndependentAlertMessageError();
+  if (!(SECURITY_RISK_LEVELS as readonly string[]).includes(message.severity) || !(SECURITY_RULE_IDS as readonly string[]).includes(message.type)) throw new IndependentAlertMessageError();
+  let ref = "-";
+  if (message.correlation_id !== null) {
+    if (typeof message.correlation_id !== "string" || !SECURITY_CORRELATION_PATTERN.test(message.correlation_id)) throw new IndependentAlertMessageError();
+    ref = message.correlation_id.slice(0, REF_MAX);
+  }
+  return `JARVIS SIKKERHETSVARSEL; alvor: ${SEVERITY_LABEL[message.severity]}; type: ${message.type}; tid: ${time}; ref: ${ref}`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Port og adapter
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/** Lukket feilvokabular (kort kode; passer `notify_last_error` i databasen). Aldri leverandørtekst, mottaker eller nøkkel. */
+export const CHANNEL_FAILURE_CODES = [
+  "channel_not_configured", "channel_config_invalid", "channel_config_unavailable", "channel_transport_missing", "transport_rejected", "transport_unreachable", "transport_outcome_unknown", "transport_error", "message_invalid", "delivery_rate_limited"
+] as const;
+export type ChannelFailureCode = (typeof CHANNEL_FAILURE_CODES)[number];
+
+export type ChannelSendResult = { ok: true } | { ok: false; code: ChannelFailureCode };
+
+export interface ChannelSelfTestResult {
+  ok: boolean;
+  /** Kanaltypen som ble testet (null hvis ingen er konfigurert). Aldri mottaker, konto eller nøkkel. */
+  kind: IndependentChannelKind | null;
+  code: ChannelFailureCode | null;
+  tested_at: string;
+}
+
+/** Porten: send ÉN korthetsvarsling til eierens recovery-kontakt, og test kanalen FØR produksjon. Begge kaster aldri. */
+export interface IndependentAlertChannel {
+  send(message: IndependentAlertMessage): Promise<ChannelSendResult>;
+  selfTest(): Promise<ChannelSelfTestResult>;
+}
+
+export interface AlertTransportRequest {
+  recipient: string;
+  /** SMS: avsender. Telegram: null. */
+  sender: string | null;
+  /** SMS: konto. Telegram: null. */
+  account: string | null;
+  text: string;
+}
+/**
+ * Transportporten, strukturelt kompatibel med de eksisterende adapterne (comms `ChannelAdapter.send` og Telegram-transporten) via en tynn innpakning i `apps/api`. Kontrakt: KASTER ALDRI; svarer en lukket kode.
+ * `transport_outcome_unknown` betyr at meldingen KAN ha gått ut (aldri en vanlig feil som inviterer til blind retry uten at det er akseptert: utboksen prøver igjen, og en dobbel melding er bedre enn ingen).
+ */
+export interface AlertTransport {
+  send(request: AlertTransportRequest, credential: string): Promise<{ ok: true } | { ok: false; code: ChannelFailureCode }>;
+}
+
+const FAILURE_CODES: ReadonlySet<string> = new Set(CHANNEL_FAILURE_CODES);
+const sanitizeCode = (code: unknown): ChannelFailureCode => (typeof code === "string" && FAILURE_CODES.has(code) ? (code as ChannelFailureCode) : "transport_error");
+
+export interface ProviderIndependentAlertChannelOptions {
+  source: AlertChannelConfigSource;
+  transports: Partial<Record<IndependentChannelKind, AlertTransport>>;
+  /** Millisekunder siden epoke (tidspunktet i testvarselet og resultatet). Injiserbar. */
+  now?: () => number;
+}
+
+export class ProviderIndependentAlertChannel implements IndependentAlertChannel {
+  private readonly now: () => number;
+  constructor(private readonly options: ProviderIndependentAlertChannelOptions) {
+    this.now = options.now ?? (() => Date.now());
+  }
+
+  async send(message: IndependentAlertMessage): Promise<ChannelSendResult> {
+    return (await this.sendInternal(message)).result;
+  }
+
+  async selfTest(): Promise<ChannelSelfTestResult> {
+    const at = this.instant();
+    const sent = await this.sendInternal({ kind: "test", occurred_at: at });
+    return { ok: sent.result.ok, kind: sent.kind, code: sent.result.ok ? null : sent.result.code, tested_at: at };
+  }
+
+  /** Et kanonisk tidspunkt fra klokken; en ødelagt klokke (NaN) gir epoke i stedet for et unntak (kanalen kaster aldri). */
+  private instant(): string {
+    try {
+      return new Date(this.now()).toISOString();
+    } catch {
+      return new Date(0).toISOString();
+    }
+  }
+
+  private async sendInternal(message: IndependentAlertMessage): Promise<{ result: ChannelSendResult; kind: IndependentChannelKind | null }> {
+    let text: string;
+    try {
+      text = renderIndependentAlertText(message);
+    } catch {
+      return { result: { ok: false, code: "message_invalid" }, kind: null };
+    }
+    let resolved: ChannelConfigResult;
+    try {
+      resolved = await this.options.source.resolve();
+    } catch {
+      resolved = { status: "unavailable", code: "secret_provider_unavailable" };
+    }
+    if (resolved.status === "unconfigured") return { result: { ok: false, code: "channel_not_configured" }, kind: null };
+    if (resolved.status === "invalid") return { result: { ok: false, code: "channel_config_invalid" }, kind: null };
+    if (resolved.status === "unavailable") return { result: { ok: false, code: "channel_config_unavailable" }, kind: null };
+    const { config } = resolved;
+    const transport = this.options.transports[config.kind];
+    if (transport === undefined) return { result: { ok: false, code: "channel_transport_missing" }, kind: config.kind };
+    try {
+      // Verdiene avdekkes KUN her, rett før utsendelsen, og holdes ikke i noe objekt, logg eller feil.
+      const outcome = await transport.send({ recipient: config.recipient.reveal(), sender: config.sender?.reveal() ?? null, account: config.account?.reveal() ?? null, text }, config.credential.reveal());
+      if (outcome.ok === true) return { result: { ok: true }, kind: config.kind };
+      return { result: { ok: false, code: sanitizeCode(outcome.code) }, kind: config.kind };
+    } catch {
+      return { result: { ok: false, code: "transport_error" }, kind: config.kind };
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// AlertSink over den uavhengige kanalen
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+export interface IndependentChannelAlertSinkOptions {
+  channel: IndependentAlertChannel;
+  /** Høyst så mange meldinger per time over kanalen (standard 30): eierens telefon og regningen er ikke et sted en flom skal få lov å lande. Overskridelsen gir `delivery_rate_limited` (utboksen prøver igjen). */
+  maxPerHour?: number;
+  now?: () => number;
+}
+
+/**
+ * `AlertSink` som sender varselet over den uavhengige kanalen. Både `notify_security_channel` og `notify_owner` går hit (ingen annen kanal er bygget; en egen eier-kanal er hook-/UI-pakken). Meldingen er den faste malen: alvor, regel-type, tid, korrelasjons-id.
+ */
+export class IndependentChannelAlertSink implements AlertSink {
+  private readonly maxPerHour: number;
+  private readonly now: () => number;
+  private sent: number[] = [];
+  constructor(private readonly options: IndependentChannelAlertSinkOptions) {
+    const max = options.maxPerHour ?? 30;
+    if (!Number.isInteger(max) || max < 1 || max > 10_000) throw new RangeError("independent_channel_sink_max_per_hour_invalid");
+    this.maxPerHour = max;
+    this.now = options.now ?? (() => Date.now());
+  }
+
+  async deliver(notification: SecurityAlertNotification): Promise<AlertDeliveryResult> {
+    const nowMs = this.now();
+    this.sent = this.sent.filter((t) => nowMs - t < 3_600_000);
+    if (this.sent.length >= this.maxPerHour) return { ok: false, code: "delivery_rate_limited" };
+    this.sent.push(nowMs);
+    let result: ChannelSendResult;
+    try {
+      result = await this.options.channel.send({
+        kind: "alert",
+        severity: notification.severity,
+        type: notification.rule_id,
+        occurred_at: notification.occurred_at,
+        correlation_id: notification.correlation_id
+      });
+    } catch {
+      result = { ok: false, code: "transport_error" };
+    }
+    if (result.ok) return { ok: true };
+    // Et mislykket forsøk frigir plassen (det ble ikke sendt): ellers ville en kanal som er nede spist hele timebudsjettet. Et UKJENT utfall beholder plassen (meldingen kan ha gått ut).
+    if (result.code !== "transport_outcome_unknown") {
+      const idx = this.sent.lastIndexOf(nowMs);
+      if (idx >= 0) this.sent.splice(idx, 1);
+    }
+    return { ok: false, code: result.code };
+  }
+}
+
+/** Kjører kanaltesten og lar kalleren skrive resultatet (ok/feil, aldri innhold) til sitt eget spor. Kaster aldri: en feil i `record` gjør ikke testresultatet ugyldig (det returneres uansett). */
+export async function runChannelSelfTest(args: { channel: IndependentAlertChannel; record?: (result: ChannelSelfTestResult) => Promise<void> }): Promise<ChannelSelfTestResult> {
+  let result: ChannelSelfTestResult;
+  try {
+    result = await args.channel.selfTest();
+  } catch {
+    result = { ok: false, kind: null, code: "transport_error", tested_at: new Date(0).toISOString() };
+  }
+  if (args.record !== undefined) {
+    try {
+      await args.record(result);
+    } catch {
+      /* resultatet står uansett i returverdien; sporet er kallerens ansvar */
+    }
+  }
+  return result;
+}
