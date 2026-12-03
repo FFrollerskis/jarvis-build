@@ -74,6 +74,9 @@ export const CORE_ENV = [
   "JARVIS_GIT_ALLOWED_REPOS",
   // WP-E1 (JARVIS-068): incident-produsentene (observasjon + registrering). AV som standard; api kjører de fleste, worker kjører vakthund-produsenten - begge leser samme bryter.
   "JARVIS_INCIDENT_PRODUCERS_ENABLED",
+  // WP-MC4a (HF3 MC-4 del a): device trust (trusted/limited/revoked, posture-evidens, nedgradering, «logg ut alle enheter»). `off` (standard; tom/usatt = off), `observe` (revisjon uten atferdsendring) eller `enforce`. En ukjent verdi stopper
+  // api OG worker (kun koden i meldingen). KREVER migrasjon 163 (api sjekker). Ingen hemmeligheter - kun flagg.
+  "JARVIS_MC_DEVICE_TRUST",
   // WP-MC2 (HF3 MC-2, OS10): medlemskap v2 + org-livssyklus + vakten mot en ekstern tenant i owner_tenants. AV som standard (kun eksakt `true` slår på; tom/usatt = identisk med main). api OG worker leser samme bryter (api:
   // medlemskaps-/livssyklussjekk i identitetsoppløsningen + provisjoneringsruten; begge: skrive-porten i verktøygatewayen og oppstartsvakten). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_MEMBERSHIP_V2",

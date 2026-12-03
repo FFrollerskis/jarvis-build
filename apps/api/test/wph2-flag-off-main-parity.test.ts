@@ -40,6 +40,8 @@ const NEW_NAMES = ["run_golden_suite", "revoke_autonomy_binding"] as const;
 // WP-B3 (D-475, EV-23): en TREDJE flaggstyrt handling. Opptaket fra main (ec3e684e) har ingen oppføring for den (navnet fantes ikke), så pariteten bevises mot opptakets svar på et UKJENT navn (`totally_unknown_action`):
 // med flagget AV skal ruten svare på `record_evolution_decision` NØYAKTIG som på ethvert annet ukjent navn. Fixturene er ikke regenerert (flagg AV endrer ikke flaten).
 const WPB3_NAMES = ["record_evolution_decision"] as const;
+// WP-MC4a: en FJERDE flaggstyrt handling (`revoke_all_devices`, flagget JARVIS_MC_DEVICE_TRUST). Samme bevis som WP-B3: opptaket har ingen oppføring, så med flagget AV skal ruten svare som på ethvert ukjent navn.
+const WPMC4A_NAMES = ["revoke_all_devices"] as const;
 
 function executiveDefs(options: Parameters<typeof executiveToolDefinitions>[1] = {}): ToolDefinition[] {
   return executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw, {})), options);
@@ -110,13 +112,13 @@ describe("1. /executive/mutate med flaggene AV svarer NØYAKTIG som ren main", (
 
   it("main sin allowliste er uendret (13 handlinger) - de flaggstyrte (to fra H2 + `record_evolution_decision` fra WP-B3) står i en egen liste og er aldri med uten registrering", () => {
     expect(EXECUTIVE_MUTATE_ACTIONS).toHaveLength(13);
-    expect([...EXECUTIVE_MUTATE_FLAGGED_ACTIONS].sort()).toEqual([...NEW_NAMES, ...WPB3_NAMES].sort());
-    for (const name of [...NEW_NAMES, ...WPB3_NAMES]) expect(EXECUTIVE_MUTATE_ACTIONS as readonly string[]).not.toContain(name);
+    expect([...EXECUTIVE_MUTATE_FLAGGED_ACTIONS].sort()).toEqual([...NEW_NAMES, ...WPB3_NAMES, ...WPMC4A_NAMES].sort());
+    for (const name of [...NEW_NAMES, ...WPB3_NAMES, ...WPMC4A_NAMES]) expect(EXECUTIVE_MUTATE_ACTIONS as readonly string[]).not.toContain(name);
   });
 
   it("WP-B3: `record_evolution_decision` med flagget AV svarer NØYAKTIG som main svarer på et ukjent navn (opptaket for `totally_unknown_action`): 400 action_not_allowed, ingen gateway-kall - også med eierens gyldige grant", async () => {
     const route = await startRoute(executiveDefs());
-    for (const name of WPB3_NAMES) {
+    for (const name of [...WPB3_NAMES, ...WPMC4A_NAMES]) {
       expect(await mutate(route, name), name).toEqual(mutateBaseline.responses["totally_unknown_action"]);
       expect(await mutate(route, name, "BAD"), `${name}/bad grant`).toEqual(mutateBaseline.responses["totally_unknown_action"]);
     }
@@ -160,7 +162,7 @@ describe("2. executive-verktøyene med flaggene AV er identiske med ren main (ha
     expect(off.map(summarize)).toEqual(toolsBaseline.tools);
     const actions = off.map((d) => d.action);
     for (const t of CONTROL_CENTER_READ_TOOLS) expect(actions, t.action).not.toContain(t.action);
-    for (const name of [...NEW_NAMES, ...WPB3_NAMES]) expect(actions, name).not.toContain(name);
+    for (const name of [...NEW_NAMES, ...WPB3_NAMES, ...WPMC4A_NAMES]) expect(actions, name).not.toContain(name);
     expect(off.find((d) => d.action === "get_control_center")?.rate_limit_per_minute).toBe(30);
   });
 

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
 import type { JsonValue } from "@jarvis/contracts";
+import { REVOKE_ALL_CONFIRM, REVOKE_ALL_SCOPES } from "@jarvis/owner-controls";
 import { financeWithheldMarker, withholdFinanceFromCurrentModel, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
 import type { ExecutiveService } from "./service.ts";
 import { summarizeCapabilityStatusNo, summarizeConnectorStatusNo, summarizeSelfDiagnosisNo } from "./status-summary.ts";
@@ -277,6 +278,17 @@ export class ExecutiveTransport implements ToolTransport {
         );
         return toolResultToTransportResult(result);
       }
+      case "revoke_all_devices": {
+        // WP-MC4a (K6): gjennomslag. Parametrene videresendes uendret; `owner_controls.revoke_all_devices` sin egen transport binder tenanten til `identity.tenant_id` (D-175) og avviser alt annet (omfang, bekreftelse, person).
+        const person = parameters["person_id"];
+        const result = await this.service.revokeAllDevices(identity, {
+          scope: requireString(parameters, "scope"),
+          ...(typeof person === "string" ? { person_id: person } : {}),
+          reason: requireString(parameters, "reason"),
+          confirm: requireString(parameters, "confirm")
+        });
+        return toolResultToTransportResult(result);
+      }
       case "enable_finance_kill_switch": {
         const result = await this.service.enableFinanceKillSwitch(identity, requireString(parameters, "reason"));
         return toolResultToTransportResult(result);
@@ -332,6 +344,8 @@ export interface ExecutiveToolOptions {
   autonomyRevoke?: boolean;
   /** WP-B3 (D-475, EV-23): registrer `record_evolution_decision` (eierens avgjørelse om et endringsforslag, KUN registrert i revisjonssporet - ingen virkning). AV som standard - uten flagget finnes verktøyet ikke. */
   evolutionApproval?: boolean;
+  /** WP-MC4a (K6): registrer `revoke_all_devices` («logg ut alle enheter», gjennomslag til `owner_controls.revoke_all_devices`). KUN med `JARVIS_MC_DEVICE_TRUST` observe/enforce; uten flagget finnes verktøyet ikke. */
+  deviceTrust?: boolean;
 }
 
 /**
@@ -518,6 +532,20 @@ export function executiveToolDefinitions(transport: ExecutiveTransport, options:
       { device_id: z.string(), reason: z.string() },
       "enheten må re-rulleres inn (enrollment) for ny tilgang - ingen restore_device"
     ),
+    // WP-MC4a (K6): «logg ut alle enheter». Klasse C (SAMME som `revoke_device`: aldri en egen klassifisering), men gatewayen krever selv step-up, og grensen er lav (nødknapp). Bokstavelig bekreftelse i skjemaet.
+    ...(options.deviceTrust === true
+      ? [{
+        ...control(
+          "revoke_all_devices",
+          "Logg ut ALLE enheter (gjennomslag til owner_controls.revoke_all_devices): tilbakekall nøkler, grants, ventende bekreftelser og ubrukte innrullingsbilletter for én person i EGEN tenant (scope person), eierens egen person i alle organisasjoner med samme nøkkel (person_all_orgs) eller hele tenanten (tenant) - tenanten er ALLTID identity.tenant_id, ALDRI et parameter (D-175). Krever confirm = REVOKE_ALL_DEVICES",
+          { scope: z.enum(REVOKE_ALL_SCOPES), person_id: z.string().optional(), reason: z.string(), confirm: z.literal(REVOKE_ALL_CONFIRM) },
+          "enhetene må rulles inn på nytt (ny innrullingsbillett via NAS) - ingen restore"
+        ),
+        reversible: false,
+        rate_limit_per_minute: 5,
+        step_up_required: true
+      } satisfies ToolDefinition]
+      : []),
     critical("enable_finance_kill_switch", "Stans ALLE spend-muliggjørende finans-/kort-handlinger for tenanten umiddelbart (gjennomslag til finance.enable_kill_switch)", { reason: z.string() }, "disable_finance_kill_switch"),
     critical("disable_finance_kill_switch", "Opphev finans-nødbryteren (gjennomslag til finance.disable_kill_switch)", {}, "enable_finance_kill_switch"),
     read("get_finance_kill_switch", "Les gjeldende finans-nødbryter-tilstand for tenanten (gjennomslag til finance.get_kill_switch)")

@@ -1,0 +1,256 @@
+// .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
+import { randomBytes } from "node:crypto";
+import type pg from "pg";
+import { MC_DEVICE_TRUST_ENV, isSafeTrustId } from "@jarvis/contracts";
+import { DeviceService, DeviceTrustService, SessionGrantService, postureEvidenceAggSql, withTenantTransaction } from "@jarvis/core";
+import { PersonNotFoundError, REVOKE_ALL_SCOPES, RevokeAllInvalidRequest, revokeAllDevices, type RevokeAllCounts, type RevokeAllDevicesResult, type RevokeAllScope } from "@jarvis/owner-controls";
+
+/**
+ * WP-MC4a (HF3 MC-4 del a, K6): EIER-CLI for device trust på NAS, skilt fra prosess-inngangen (`device-trust-main.ts`) slik at den kan testes uten å starte en prosess. Samme autoritet som `org-admin`/`enroll-ticket`: en EKSPLISITT eier-handling på eierens
+ * egen maskin med ADMIN-databasetilgang, ikke en nettverksrute. Ingenting kjører automatisk.
+ *
+ * Kommandoer (første argument):
+ *   status      --tenant <id> [--person <id>]                                   les: enhetene (type, tillit, kilde, årsak, posture) - aldri nøkler, aldri token (skriver aldri)
+ *   set-state   --tenant <id> --device <id> --to limited|trusted [--confirm <tenant_id>]
+ *                                                                               eier nedgraderer (`limited`) eller gjenoppretter (`trusted`) én enhet; årsaken er fast (`owner_downgraded`/`owner_restored`)
+ *   revoke-all  --tenant <id> --scope person|person_all_orgs|tenant [--person <id>] --reason <tekst> [--confirm <tenant_id>]
+ *                                                                               «logg ut alle enheter»: nøkler, grants, ventende bekreftelser og ubrukte innrullingsbilletter (samme tjeneste som `owner_controls.revoke_all_devices`)
+ *
+ * Sikkerhet: ALLE skrivende kommandoer er en DRY-RUN uten `--confirm` (revoke-all kjører selve operasjonen i en transaksjon som RULLES TILBAKE, så tallene er de faktiske; ingenting blir værende). `--confirm` må være NØYAKTIG tenant-id-en: typet
+ * bekreftelse. Ukjente flagg og duplikater avvises. Ingen hemmeligheter leses, skrives eller skrives ut. En tilbakekalt enhet kan aldri gjenopprettes (ny innrulling med en ny billett: ops/nas/enroll-device.sh).
+ */
+export interface DeviceTrustCliIo {
+  out(line: string): void;
+  err(line: string): void;
+}
+
+export interface DeviceTrustCliContext {
+  /** Den konfigurerte eieren (aktøren i historikk og revisjon). */
+  owner: { owner_person_id: string; owner_tenant_id: string };
+  /** ADMIN-pool: kommandoene går på tvers av tenants (hver tenant åpnes med sin egen RLS-kontekst). */
+  pool: pg.Pool;
+  io: DeviceTrustCliIo;
+}
+
+export class DeviceTrustCliUsageError extends Error {}
+
+interface Spec {
+  flags: readonly string[];
+  required: readonly string[];
+}
+
+const SPECS: Readonly<Record<string, Spec>> = {
+  status: { flags: ["tenant", "person"], required: ["tenant"] },
+  "set-state": { flags: ["tenant", "device", "to", "confirm"], required: ["tenant", "device", "to"] },
+  "revoke-all": { flags: ["tenant", "scope", "person", "reason", "confirm"], required: ["tenant", "scope", "reason"] }
+};
+
+export interface DeviceTrustCliArgs {
+  command: string;
+  flags: Record<string, string>;
+}
+
+export function parseDeviceTrustCliArgs(argv: readonly string[]): DeviceTrustCliArgs {
+  const [command, ...rest] = argv;
+  if (command === undefined) throw new DeviceTrustCliUsageError(`kommando mangler (${Object.keys(SPECS).join(", ")})`);
+  const spec = SPECS[command];
+  if (spec === undefined) throw new DeviceTrustCliUsageError(`ukjent kommando «${command.slice(0, 40)}» (${Object.keys(SPECS).join(", ")})`);
+  const flags: Record<string, string> = {};
+  for (let i = 0; i < rest.length; i += 1) {
+    const token = rest[i] as string;
+    if (!token.startsWith("--")) throw new DeviceTrustCliUsageError(`uventet argument «${token.slice(0, 40)}»`);
+    const key = token.slice(2);
+    if (!spec.flags.includes(key)) throw new DeviceTrustCliUsageError(`ukjent flagg --${key.slice(0, 40)} for ${command} (gyldige: ${spec.flags.map((f) => `--${f}`).join(", ")})`);
+    const value = rest[i + 1];
+    if (value === undefined || value.startsWith("--")) throw new DeviceTrustCliUsageError(`--${key} mangler verdi`);
+    if (key in flags) throw new DeviceTrustCliUsageError(`--${key} er oppgitt flere ganger`);
+    flags[key] = value;
+    i += 1;
+  }
+  for (const key of spec.required) {
+    if (flags[key] === undefined) throw new DeviceTrustCliUsageError(`--${key} er påkrevd for ${command}`);
+  }
+  for (const key of ["tenant", "person", "device"]) {
+    if (flags[key] !== undefined && !isSafeTrustId(flags[key])) throw new DeviceTrustCliUsageError(`--${key} må være bokstaver, tall, punktum, kolon, understrek eller bindestrek (1-128 tegn)`);
+  }
+  if (command === "set-state" && flags["to"] !== "limited" && flags["to"] !== "trusted") throw new DeviceTrustCliUsageError("--to må være limited eller trusted (en tilbakekalt enhet kan ikke gjenopprettes; bruk revoke-all/ny innrulling)");
+  if (command === "revoke-all") {
+    const scope = flags["scope"] as string;
+    if (!(REVOKE_ALL_SCOPES as readonly string[]).includes(scope)) throw new DeviceTrustCliUsageError(`--scope må være ${REVOKE_ALL_SCOPES.join(", ")}`);
+    if (scope === "tenant" && flags["person"] !== undefined) throw new DeviceTrustCliUsageError("--person kan ikke brukes sammen med --scope tenant");
+    if (scope !== "tenant" && flags["person"] === undefined) throw new DeviceTrustCliUsageError(`--person er påkrevd for --scope ${scope}`);
+  }
+  return { command, flags };
+}
+
+const iso = (d: Date | null): string => (d === null ? "-" : d.toISOString());
+const NOT_ENFORCED_NOTE = `MERK: tilstanden lagres alltid, men håndheves i utstedelse, verify og org-switch først når api og worker kjører med ${MC_DEVICE_TRUST_ENV}=observe eller enforce (docs/runbooks/WPMC4A_DEVICE_TRUST.md). Tilbakekalling (revoke-all) virker uansett.`;
+
+/** Returnerer prosessens exit-kode: 0 = ok/dry-run, 2 = feil bruk/ugyldig input/feil bekreftelse, 3 = avvist av reglene eller databasen. */
+export async function runDeviceTrustCli(argv: readonly string[], ctx: DeviceTrustCliContext): Promise<number> {
+  const { io } = ctx;
+  let args: DeviceTrustCliArgs;
+  try {
+    args = parseDeviceTrustCliArgs(argv);
+  } catch (err) {
+    if (!(err instanceof DeviceTrustCliUsageError)) throw err;
+    io.err(err.message);
+    io.err(`bruk: device-trust-main.ts <${Object.keys(SPECS).join("|")}> --tenant <id> ... (dry-run uten --confirm; se docs/runbooks/WPMC4A_DEVICE_TRUST.md)`);
+    return 2;
+  }
+  switch (args.command) {
+    case "status":
+      return status(ctx, args.flags["tenant"] as string, args.flags["person"]);
+    case "set-state":
+      return setState(ctx, args);
+    default:
+      return revokeAll(ctx, args);
+  }
+}
+
+interface DeviceRow {
+  device_id: string;
+  person_id: string;
+  device_kind: string;
+  device_kind_source: string;
+  trust_state: string;
+  trust_state_source: string;
+  trust_reason_code: string;
+  trust_changed_at: Date | null;
+  has_key: boolean;
+  posture: Array<{ evidence_kind: string; value: string; source: string; expires_at_ms: number }>;
+}
+
+const STATUS_MAX = 200;
+
+async function status(ctx: DeviceTrustCliContext, tenant: string, person: string | undefined): Promise<number> {
+  const { io, pool } = ctx;
+  const rows = await withTenantTransaction(pool, tenant, async (client) =>
+    (await client.query(
+      `SELECT d.device_id, d.person_id, d.device_kind, d.device_kind_source, d.trust_state, d.trust_state_source, d.trust_reason_code, d.trust_changed_at,
+              (d.public_key_pem IS NOT NULL) AS has_key, ${postureEvidenceAggSql("d.tenant_id", "d.device_id")} AS posture
+         FROM devices d WHERE d.tenant_id = $1 AND ($2::text IS NULL OR d.person_id = $2)
+        ORDER BY d.person_id, d.device_id LIMIT ${STATUS_MAX + 1}`,
+      [tenant, person ?? null]
+    )).rows as DeviceRow[]
+  );
+  io.out("");
+  io.out(`Enheter i ${tenant}${person !== undefined ? ` for ${person}` : ""} (${Math.min(rows.length, STATUS_MAX)}${rows.length > STATUS_MAX ? "+" : ""}):`);
+  for (const r of rows.slice(0, STATUS_MAX)) {
+    const posture = r.posture.length === 0 ? "ingen" : r.posture.map((p) => `${p.evidence_kind}=${p.value} (${p.source}, utløper ${new Date(p.expires_at_ms).toISOString()})`).join("; ");
+    io.out(`  ${r.device_id}  person=${r.person_id}  type=${r.device_kind} (${r.device_kind_source})  nøkkel=${r.has_key ? "ja" : "nei"}`);
+    io.out(`    tillit=${r.trust_state} (${r.trust_state_source}/${r.trust_reason_code}, endret ${iso(r.trust_changed_at)})  posture: ${posture}`);
+  }
+  if (rows.length > STATUS_MAX) io.out(`  ... flere enn ${STATUS_MAX}: bruk --person for å avgrense`);
+  io.out("");
+  return 0;
+}
+
+async function setState(ctx: DeviceTrustCliContext, args: DeviceTrustCliArgs): Promise<number> {
+  const { io, pool, owner } = ctx;
+  const f = args.flags;
+  const tenant = f["tenant"] as string;
+  const device = f["device"] as string;
+  const to = f["to"] as "limited" | "trusted";
+  const row = await withTenantTransaction(pool, tenant, async (client) =>
+    (await client.query("SELECT device_id, person_id, trust_state, trust_state_source, trust_reason_code, (revoked_at IS NOT NULL) AS revoked FROM devices WHERE tenant_id = $1 AND device_id = $2", [tenant, device])).rows[0] as
+      { device_id: string; person_id: string; trust_state: string; trust_state_source: string; trust_reason_code: string; revoked: boolean } | undefined
+  );
+  if (row === undefined) {
+    io.err(`${device} finnes ikke i ${tenant} - ingenting er endret`);
+    return 3;
+  }
+  io.out("");
+  io.out(`Plan (ingenting er skrevet ennå): ${device} (person ${row.person_id}) i ${tenant}: ${row.trust_state} (${row.trust_state_source}/${row.trust_reason_code}) -> ${to}`);
+  if (row.revoked) {
+    io.err("vurdering: AVVIST - enheten er tilbakekalt (revoked er terminal; ny innrulling med en ny billett kreves) - ingenting er endret");
+    return 3;
+  }
+  if (row.trust_state === to) {
+    io.out(`  vurdering: ingen endring (enheten er allerede ${to})`);
+    return 0;
+  }
+  const reason = to === "limited" ? "owner_downgraded" : "owner_restored";
+  io.out(`  vurdering: lovlig (eier-handling, fast årsak ${reason}). ${to === "limited" ? "limited = kun lesing: ingen nye høyrisiko-grants, aldri klasse D/finans/nye tilkoblinger." : "trusted = full tillit igjen (posture kan nedgradere på nytt hvis versjonen fortsatt er for gammel)."}`);
+  io.out(`  ${NOT_ENFORCED_NOTE}`);
+  if (f["confirm"] === undefined) {
+    io.out("");
+    io.out(`DRY-RUN: ingenting er skrevet. For å utføre endringen, kjør samme kommando med  --confirm ${tenant}`);
+    return 0;
+  }
+  if (f["confirm"] !== tenant) {
+    io.err(`--confirm må være NØYAKTIG tenant-id-en (${tenant}) - ingenting er skrevet`);
+    return 2;
+  }
+  const outcome = await new DeviceTrustService(pool, { mode: "observe" }).transition({
+    tenant_id: tenant, device_id: device, to, actor: "owner", reason, actor_ref: `person:${owner.owner_person_id}`, correlation: `cli_${randomBytes(6).toString("hex")}`
+  });
+  if (!outcome.ok) {
+    io.err(`avvist: ${outcome.code} - ingenting er endret`);
+    return 3;
+  }
+  io.out(outcome.changed ? `Utført: ${outcome.from} -> ${outcome.to}. Historikk og revisjon (device.trust_changed) er skrevet.` : `Ingen endring: enheten var allerede ${outcome.to}.`);
+  return 0;
+}
+
+function describeCounts(c: RevokeAllCounts): string {
+  return `nøkler tilbakekalt=${c.devices_revoked} (allerede tilbakekalt=${c.devices_already_revoked}, uten nøkkel=${c.devices_keyless_skipped}), grants=${c.grants_revoked}, bekreftelser utløpt=${c.confirmations_expired}, billetter ugyldiggjort=${c.enrollment_tickets_invalidated}`;
+}
+
+function printResult(io: DeviceTrustCliIo, result: RevokeAllDevicesResult): void {
+  for (const t of result.tenants) io.out(`  ${t.tenant_id}: ${describeCounts(t)}`);
+  io.out(`  sum: ${describeCounts(result.totals)}`);
+  if (result.failed_tenants.length > 0) io.out(`  FEILET i ${result.failed_tenants.length} tenant(s): ${result.failed_tenants.join(", ")} - kjør kommandoen på nytt (idempotent)`);
+}
+
+async function revokeAll(ctx: DeviceTrustCliContext, args: DeviceTrustCliArgs): Promise<number> {
+  const { io, pool, owner } = ctx;
+  const f = args.flags;
+  const tenant = f["tenant"] as string;
+  const scope = f["scope"] as RevokeAllScope;
+  const deps = { pool, grants: new SessionGrantService(pool), devices: new DeviceService(pool), authority: { owner_person_id: owner.owner_person_id } };
+  const base = { tenant_id: tenant, scope, ...(f["person"] !== undefined ? { person_id: f["person"] } : {}), reason: f["reason"] as string, actor_person_id: owner.owner_person_id };
+  io.out("");
+  io.out(`Plan (ingenting er skrevet ennå): logg ut alle enheter, omfang ${scope}${f["person"] !== undefined ? ` for ${f["person"]}` : ""} i ${tenant}`);
+  let planned: RevokeAllDevicesResult;
+  try {
+    // Selve operasjonen kjøres i en transaksjon som rulles tilbake: tallene er de faktiske, og ingenting blir værende.
+    planned = await revokeAllDevices(deps, { ...base, dry_run: true });
+  } catch (err) {
+    return refused(io, err);
+  }
+  printResult(io, planned);
+  io.out("  Enhetene må rulles inn på nytt etterpå (ny innrullingsbillett: ops/nas/enroll-device.sh); en tilbakekalt nøkkel kan aldri brukes igjen.");
+  if (f["confirm"] === undefined) {
+    io.out("");
+    io.out(`DRY-RUN: ingenting er skrevet. For å utføre, kjør samme kommando med  --confirm ${tenant}`);
+    return 0;
+  }
+  if (f["confirm"] !== tenant) {
+    io.err(`--confirm må være NØYAKTIG tenant-id-en (${tenant}) - ingenting er skrevet`);
+    return 2;
+  }
+  let done: RevokeAllDevicesResult;
+  try {
+    done = await revokeAllDevices(deps, base);
+  } catch (err) {
+    return refused(io, err);
+  }
+  io.out("");
+  io.out(`Utført (korrelasjon ${done.correlation}):`);
+  printResult(io, done);
+  return done.failed_tenants.length > 0 ? 3 : 0;
+}
+
+function refused(io: DeviceTrustCliIo, err: unknown): number {
+  if (err instanceof PersonNotFoundError) {
+    io.err("avvist: personen finnes verken som medlem eller med enheter i tenanten - ingenting er endret");
+    return 3;
+  }
+  if (err instanceof RevokeAllInvalidRequest) {
+    io.err(`avvist: ${err.code} - ingenting er endret`);
+    return 3;
+  }
+  io.err(`avvist: ${(err as Error).message.slice(0, 300)} - ingenting er endret`);
+  return 3;
+}

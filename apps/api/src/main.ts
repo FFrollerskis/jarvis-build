@@ -11,6 +11,7 @@ import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
 import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
+import { deviceTrustOrExit } from "./device-trust-wiring.ts";
 import { orgSessionsOrExit } from "./org-sessions-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
@@ -216,6 +217,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-MC3 (HF3 MC-3): org-sesjoner (epoke-binding på session_grants, POST /session/switch-org, GET /me/memberships) - KUN med JARVIS_MC_ORG_SESSIONS=true, som krever JARVIS_MC_MEMBERSHIP_V2=true og migrasjon 162 (ellers stopper oppstarten).
   // AV: ingen databaselesing og tomme objekter (identisk med main).
   const orgSessions = await orgSessionsOrExit(pool, process.env);
+  // WP-MC4a (HF3 MC-4 del a): device trust (tilstanden trusted/limited/revoked, posture-evidens og nedgradering) - KUN med JARVIS_MC_DEVICE_TRUST=observe eller enforce (ÉN ny variabel, leses ÉN gang her). En ukjent verdi stopper oppstarten (api og worker; kun koden i meldingen),
+  // og PÅ krever migrasjon 163. AV: ingen databaselesing og tomme objekter (identisk med main: ingen gate, ingen ny SQL i utstedelse eller verify, ingen nye verktøy).
+  const deviceTrust = await deviceTrustOrExit(pool, process.env);
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
   assertRequestDigestModeValid(process.env);
   // WP-T1 K5 (JARVIS-103): avstemming av verktøy-ledgeren er AV som standard; kun eksakt `on` slår den på, og en ukjent verdi eller en ugyldig TTL stopper oppstarten (aldri en stille standard).
@@ -302,7 +306,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // autoritets-mønstrene over. `SessionGrantService` er en ren, tilstandsløs
   // `pool`-innpakning ved konstruksjon (ingen side-effekt å flytte tidligere) -
   // ÉN delt instans, ALDRI en duplikat parallell konstruksjon.
-  const grantService = new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode, ...orgSessions.grants });
+  const grantService = new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode, ...orgSessions.grants, ...deviceTrust.grants });
   // D-104 (UA-5 Production Operations Control Plane v1): global infra-eksekusjonsmodus - EN NY, SNEVRERE bryter enn `killSwitch` over (som forblir
   // strengest/uendret). Gjelder KUN registrerte infra-tool_id-er (`infraToolIds` under). D-438 (JARVIS-025): modusen er DELT med worker-prosessen via
   // `owner_control_state` og leses LIVE av `PolicyGateway` (ingen cache/timer); varige overganger krever eier-autoritet (`ownerControlAuthority`).
@@ -1268,7 +1272,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         goldenSuite: goldenSuiteRunner !== undefined,
         autonomyRevoke: flagOn(process.env, CONTROL_FEATURE_FLAGS.autonomyRevoke),
         // WP-B3 (D-475, EV-23): `record_evolution_decision` registreres kun med eget flagg + Evolusjon-senteret (se `evolutionApprovalOn`).
-        evolutionApproval: evolutionApprovalOn
+        evolutionApproval: evolutionApprovalOn,
+        // WP-MC4a (K6): «logg ut alle enheter» (executive.revoke_all_devices) registreres KUN med JARVIS_MC_DEVICE_TRUST=observe eller enforce (`{}` med flagget AV = verktøylisten er main sin).
+        ...deviceTrust.tools
       }),
       // D-174 (B2): tredje konstruktør-argument kobler `owner_controls.revoke_device`
       // til DEN SAMME `pool`/`grantService`/`ownerControlAuthority` som resten
@@ -1283,7 +1289,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         grants: grantService,
         devices: new DeviceService(pool),
         authority: ownerControlAuthority
-      }), toolGateway, (process.env["JARVIS_DESTINATION_HOST_ALLOWLIST"] ?? "").split(",").map((h) => h.trim()).filter((h) => h.length > 0))),
+      }), toolGateway, (process.env["JARVIS_DESTINATION_HOST_ALLOWLIST"] ?? "").split(",").map((h) => h.trim()).filter((h) => h.length > 0)), deviceTrust.tools),
       // UA-11 Executive Mode "K2" (D-64): decision log/scenarios/risk register/
       // goals-OKRs - RENE journalposter over DEN SAMME `pool`-instansen som
       // resten av denne filen (`withMemoryTransaction`, se `GovernanceService`

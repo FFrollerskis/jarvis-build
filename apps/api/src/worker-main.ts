@@ -4,6 +4,7 @@ import "./normalize-env.ts";
 import { envInt, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
+import { deviceTrustConfigOrExit } from "./device-trust-wiring.ts";
 import { orgSessionsConfigOrExit } from "./org-sessions-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
@@ -109,6 +110,8 @@ try {
 }
 // WP-MC3 (HF3 MC-3): API/worker-parity for konfigurasjonen av org-sesjoner (en ugyldig kombinasjon stopper workeren som api). Kun en ren miljøkontroll (workeren utsteder aldri sesjoner); AV = ingenting.
 orgSessionsConfigOrExit(process.env);
+// WP-MC4a (HF3 MC-4 del a): API/worker-parity for device trust: en ukjent JARVIS_MC_DEVICE_TRUST (typo) stopper workeren som api (kun koden i meldingen, aldri verdien). Kun en ren miljøkontroll (workeren utsteder aldri grants og vurderer ingen tillit); AV/tom = ingenting.
+deviceTrustConfigOrExit(process.env);
 const queue = new PgTaskQueue(pool);
 const worker = new InProcessWorker(queue);
 
