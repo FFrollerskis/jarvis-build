@@ -290,7 +290,7 @@ describe("K8 selvtest: tekstene (egen kort etikett, aldri e-post, URL, telefonfo
   const fromParts = (...parts: string[]): string => parts.join("");
 
   it("etiketter med e-postform, URL, kontrolltegn eller lang sifferrekke gir label_bad; merknader gir note_bad", () => {
-    const bad = [fromParts("navn", "@", "eksempel.invalid"), fromParts("se ", "https", "://", "eksempel.invalid"), fromParts("se ", "www", ".eksempel.invalid"), `linje${String.fromCodePoint(10)}brudd`, `skjult${String.fromCodePoint(0x200b)}tegn`, "ring 12 34 56 78 90"];
+    const bad = [fromParts("navn", "@", "eksempel.invalid"), fromParts("se ", "https", "://", "eksempel.invalid"), fromParts("se ", "www", ".eksempel.invalid"), `linje${String.fromCodePoint(10)}brudd`, `skjult${String.fromCodePoint(0x200b)}tegn`, fromParts("ring ", ["12", "34", "56", "78", "90"].join(" "))];
     for (const b of bad) {
       expect(codes(mutated((m) => { row(m, "DOD-07").label_no = b; })), JSON.stringify(b)).toEqual(["label_bad"]);
       expect(codes(mutated((m) => { row(m, "DOD-07").note_no = b; })), JSON.stringify(b)).toEqual(["note_bad"]);

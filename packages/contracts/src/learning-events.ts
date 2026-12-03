@@ -169,8 +169,6 @@ export const CI_COMMITMENT_CLOSURE_STATES = Object.freeze(["open", "closed", "ig
 /** Evneregisterets livssyklus (EV-18 eier den; HF6 leser den og kan aldri sette ACTIVE). */
 export const CI_CAPABILITY_STATES = Object.freeze(["DISCOVERED", "SANDBOX", "VERIFIED", "APPROVED", "ACTIVE", "DEPRECATED"] as const);
 export const CI_PROPOSAL_DISPOSITIONS = Object.freeze(["accepted", "rejected"] as const);
-/** Tilbakekallsgrunner (utløserne for tilbakekall og avlæring). */
-export const CI_RECALL_REASONS = Object.freeze(["factual_defect", "poisoned_source", "rights_scope_issue", "deletion_request", "stale_critical_evidence", "eval_regression"] as const);
 /** HF6s EGET ordforråd for `KnowledgeNeeded` (HF6 eier typen). */
 export const CI_KNOWLEDGE_TRIGGERS = Object.freeze(["capture_gap", "task_failure", "recall_replacement", "practice_gap"] as const);
 export const CI_IMPACT_LEVELS = Object.freeze(["low", "medium", "high"] as const);
@@ -318,13 +316,16 @@ export const PersonalityProposalDispositionMinimumSchema = z
   });
 export type PersonalityProposalDispositionView = z.infer<typeof PersonalityProposalDispositionMinimumSchema>;
 
-/** EX -> HF6. */
+/**
+ * EX -> HF6. Årsaken er en ÅPEN, form-låst kode (EX eier ordforrådet; `modules/expertise` har sitt eget): et tilbakekall er et sikkerhetssignal og avvises aldri fordi årsaken er ny. En lukket liste her ville avvist fire av EXs seks
+ * kjente årsaker (`modules/core/test/wpci0-ex-conformance.test.ts` bevisser at alle EXs nåværende årsaker leses).
+ */
 export const ExpertVersionRecalledMinimumSchema = z
   .object({
     ...base("ExpertVersionRecalled"),
     expert_ref: RefSchema,
     expert_version: RefSchema,
-    recall_reason: z.enum(CI_RECALL_REASONS)
+    recall_reason: CodeSchema
   })
   .passthrough();
 export type ExpertVersionRecalledView = z.infer<typeof ExpertVersionRecalledMinimumSchema>;

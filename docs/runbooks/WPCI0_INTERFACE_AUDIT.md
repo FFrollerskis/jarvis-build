@@ -1,6 +1,6 @@
 # WP-CI0: grensesnittrevisjon for læringslaget (HF6 CI-0)
 
-> **Status: bygd og testet, DORMANT, ikke koblet, NOT VERIFIED mot noen kjøretid.** Pakken er rene kontrakter, rene funksjoner, data og vakter. Ingen migrasjon, ingen DB, ingen flagg, ingen importør i `apps/*`, ingen hendelser sendes eller leses av kjørende kode. Alle 22 DoD-rader og alle 15 App C-rader står OPEN (se «Akseptansekart»): å ha en vakt er ikke det samme som å ha bevist atferden.
+> **Status: bygd og testet, DORMANT, ikke koblet, NOT VERIFIED mot noen kjøretid.** Pakken er rene kontrakter, rene funksjoner, data og vakter. Ingen migrasjon, ingen DB, ingen flagg, ingen importør i `apps/*`, ingen hendelser sendes eller leses av kjørende kode. Alle 22 DoD-rader og alle 15 App C-rader står OPEN (se «Akseptansekart»): en vakt som finnes, beviser ennå ingen atferd.
 
 CI-0 er revisjonen av grensesnittene FØR noe `ci_*`-skjema bygges. Programindeksen (WP-PGA) har eierskapskartet; denne pakken legger til det som manglet for at CI1a/CI1b ikke skal gjette: typede konsument-minimum-kontrakter for hendelsene læringslaget leser, en lukket oppgavefamilie-baseline med et kilde- og oppbevaringskart, en fase- og portvakt som holder læringsatferd AV, negative eierskapsvakter og et akseptansekart.
 
@@ -14,7 +14,7 @@ CI-0 er revisjonen av grensesnittene FØR noe `ci_*`-skjema bygges. Programindek
 | Akseptansekart | `config/learning/acceptance-map.json` | 22 DoD-rader og 15 App C-rader, alle OPEN |
 | Programindeks | `config/program/components/ci.contracts.json` | skjerven som eier de tre kontraktfilene (built_unwired) |
 | Rene tester | `packages/contracts/test/wpci0-*.test.ts` | byggeklosser, hendelser, konformitet mot DX1, oppgavefamilier, fasevakt, eierskapsvakter, akseptansekart |
-| Repo-vakter | `modules/core/test/wpci0-*.test.ts` | kildekart mot migrasjoner/sletteplan, fasetabell mot indeks og flagg, katalogparitet, SEC2-paritet, denne runbooken |
+| Repo-vakter | `modules/core/test/wpci0-*.test.ts` | kildekart mot migrasjoner/sletteplan, fasetabell mot indeks og flagg, katalogparitet, konformitet mot EX sitt ordforråd, SEC2-paritet, denne runbooken |
 
 Eierskap og avgrensning (D-64-porten, kjørt): læringslagets `ci_*`-projeksjon er `JARVIS_CANONICAL` med refs til de autoritative kildene; ingen ekstern leverandør, ingen tredjepartsavhengighet, `CORE_DEPENDENCY_DECISION_REQUIRED=false`. Duplikatkontrollen mot evneregisteret (EV-18), JX, EX, MC og utfallsregisteret (EV-11) er de negative vaktene under.
 
@@ -45,7 +45,7 @@ Tabellen er generert fra katalogen og programindeksen og leses av `modules/core/
 | `RuntimeBaselineChanged` | `ev.evolution-gates` | `dx.diagnostic-index` | konsument-minimum | planned |
 | `OperationalGateChanged` | `program.operational-gates` | ingen | referanse | contract_only |
 
-Læringslaget produserer nøyaktig to hendelser (`KnowledgeNeeded`, `EvalRequested`; strenge skjemaer). De 17 andre eies av andre planer og har et konsument-minimum (`.passthrough()`); `OperationalGateChanged` har bare en oppføring som peker på `packages/contracts/src/program/gate-events.ts` (ingen import, ingen kopi).
+Læringslaget produserer nøyaktig to hendelser (`KnowledgeNeeded`, `EvalRequested`; strenge skjemaer). Hendelsene som eies av andre planer (17 av dem) har et konsument-minimum (`.passthrough()`); `OperationalGateChanged` har bare en oppføring som peker på `packages/contracts/src/program/gate-events.ts` (ingen import, ingen kopi).
 
 **Avvik og hull (rapportert, ikke rettet i andre planers filer):**
 
@@ -59,6 +59,8 @@ Læringslaget produserer nøyaktig to hendelser (`KnowledgeNeeded`, `EvalRequest
 ## 3. Konsument-/produsentregelen
 
 CI0 skriver KONSUMENT-MINIMUM: det læringslaget må kunne lese. Produsenten (planen som eier hendelsen) skriver produsentkontrakten og en konformitetstest mot minimumet, og den av de to pakkene som flettes SIST legger testen. DX1 var allerede flettet da CI0 ble bygd, så `packages/contracts/test/wpci0-conformance.test.ts` er konformitetstesten for `TaskCompleted` og `CorrectionReceived` (alt en DX1-produsent kan sende gyldig, kan læringslaget lese).
+
+Der en produsent allerede har kode, men ennå ikke en hendelseskontrakt, leses ordforrådet fra koden: EX0ac har tilbakekallsårsakene i `modules/expertise/src/recall.ts`. Et tilbakekall er et sikkerhetssignal og avvises aldri fordi årsaken er ny, så `recall_reason` er en åpen, form-låst kode i konsument-minimumet (en lukket liste utledet fra planen ville avvist fire av EXs seks årsaker), og `modules/core/test/wpci0-ex-conformance.test.ts` leser EXs liste direkte.
 
 `modules/core/test/wpci0-catalog-parity.test.ts` holder regelen ved lag: når en annen plan registrerer en ny typed hendelsestype i DX1-registeret (eller flytter eier-skjerven forbi `planned`), feller testen til CI0 har en konformitetstest for typen og dekningslisten er endret bevisst.
 
@@ -179,7 +181,7 @@ Utover D-CI styrer disse repo-beslutningene arbeidet: D-41 (eierens connector-ka
 
 ## 10. Hva CI0 IKKE beviser
 
-- At noen produsent faktisk sender en hendelse: bare `TaskCompleted` og `CorrectionReceived` har en produsentkontrakt (DX1), og ingen av dem sendes av kjørende kode. De 17 andre har ingen produsentkontrakt ennå (status `planned`).
+- At noen produsent faktisk sender en hendelse: bare `TaskCompleted` og `CorrectionReceived` har en produsentkontrakt (DX1), og ingen av dem sendes av kjørende kode. De 15 andre konsument-minimumene har ingen produsentkontrakt ennå (status `planned`); de to HF6-produserte hendelsene har bare HF6s egen kontrakt, og verken JX eller EV-4 har skrevet sin konsumentside.
 - At læringslaget fungerer, lærer eller forbedrer noe: det finnes ingen læringskode, ingen `ci_*`-tabell og ingen migrasjon. Alle DoD- og App C-rader er OPEN.
 - At oppbevaringsvinduene er riktige: de er dagens, og eierbeslutningen (E2 #6) er åpen.
 - At oppgavefamilielisten er riktig for eieren: den er en minimal, lukket baseline (E2 #7, åpen).
@@ -204,5 +206,5 @@ node --experimental-transform-types packages/contracts/scripts/program-index.ts 
 ## 13. NOT VERIFIED, DEFERRED og BLOCKED
 
 - NOT VERIFIED: alt som krever kjøretid, NAS eller en ekte leverandør (ingenting av det er koblet).
-- DEFERRED: konformitetstester for de 17 andre hendelsene (den som flettes sist legger dem, når produsentkontrakten finnes); en `ci.*`-skjerv for CI-7 og CI-11; binding av `ci.contracts` til G09; kontrakter for `ScopeChanged` og relasjonsforslag (ikke i App B).
+- DEFERRED: konformitetstester for de 15 andre konsument-minimumene (den som flettes sist legger dem, når produsentkontrakten finnes; `ExpertVersionRecalled` er så langt bare dekket for årsaksordforrådet); en `ci.*`-skjerv for CI-7 og CI-11; binding av `ci.contracts` til G09; kontrakter for `ScopeChanged` og relasjonsforslag (ikke i App B).
 - BLOCKED: ingenting er blokkert av en ekstern aktør. Eierbeslutninger som er åpne: oppbevaring (E2 #6), oppgavefamilier (E2 #7), modellflate for læringslaget (E2 #9).

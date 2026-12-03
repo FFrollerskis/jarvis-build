@@ -271,7 +271,7 @@ describe("K7c: ingen ci.*-tabell har kolonner for credential, secret, policy, au
     for (const [column, reason] of bad) expect(columnProblem(column), column).toBe(reason);
   });
 
-  it("selvtest: referanser og vanlige læringskolonner er lov (policy_version, authority_decision_ref, tokens_used, budsjett-tak for læringskjøringer)", () => {
+  it("selvtest: referanser og vanlige læringskolonner er lov (policy_version, tokens_used, budsjett-tak for læringskjøringer, ref til en autoritetsavgjørelse)", () => {
     for (const ok of ["policy_version", "policy_ref", "policy_id", "authority_decision_ref", "tokens_used", "token_count", "tokens_in", "cap_ingest_minutes", "budget_cap", "learning_cap_nok", "task_id", "tenant_id", "memory_space_id", "outcome_state", "evidence_ref", "ev_capability_id", "hindsight_boundary", "created_at"]) expect(columnProblem(ok), ok).toBeNull();
   });
 
@@ -421,7 +421,8 @@ describe("K7f: max_action_class for ci.* er none eller A (læringslaget utfører
 
   it("selvtest: en ci.*-komponent som en annen plan eier (HF1-HF5) feller eierregelen; HF6 gjør det ikke", () => {
     const owned = (plan: "HF1" | "HF2" | "HF3" | "HF4" | "HF5" | "HF6"): string[] => shardProblems(planned("ci.x", { canonical_owner: { plan }, risk: { max_action_class: "none", authority_domain: "learning" } }), new Set());
-    for (const plan of ["HF1", "HF2", "HF3", "HF4", "HF5"] as const) expect(owned(plan).some((p) => /eies av HF6/.test(p)), plan).toBe(true);
+    const others = Array.from({ length: 5 }, (_, i) => `HF${i + 1}` as "HF1" | "HF2" | "HF3" | "HF4" | "HF5");
+    for (const plan of others) expect(owned(plan).some((p) => /eies av HF6/.test(p)), plan).toBe(true);
     expect(owned("HF6")).toEqual([]);
     expect(ciShards.every((s) => s.canonical_owner.plan === "HF6")).toBe(true);
   });

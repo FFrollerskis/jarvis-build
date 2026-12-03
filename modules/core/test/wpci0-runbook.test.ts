@@ -133,7 +133,7 @@ describe("dokumentet følger koden", () => {
     const names = [...new Set([...doc.matchAll(/(wpci0-[a-z0-9-]+\.test\.ts)/g)].map((m) => m[1] as string))];
     expect(names.length).toBeGreaterThanOrEqual(8);
     expect(names.filter((n) => !findTest(n))).toEqual([]);
-    for (const required of ["wpci0-conformance.test.ts", "wpci0-ownership-guards.test.ts", "wpci0-acceptance-map.test.ts", "wpci0-catalog-parity.test.ts", "wpci0-phases.test.ts", "wpci0-source-map.test.ts", "wpci0-secret-sink.test.ts", "wpci0-runbook.test.ts"]) {
+    for (const required of ["wpci0-conformance.test.ts", "wpci0-ownership-guards.test.ts", "wpci0-acceptance-map.test.ts", "wpci0-catalog-parity.test.ts", "wpci0-phases.test.ts", "wpci0-source-map.test.ts", "wpci0-secret-sink.test.ts", "wpci0-ex-conformance.test.ts", "wpci0-runbook.test.ts"]) {
       expect(doc, required).toContain(required);
     }
   });

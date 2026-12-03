@@ -13,7 +13,6 @@ import {
   CI_INCIDENT_SEVERITIES,
   CI_KNOWLEDGE_TRIGGERS,
   CI_PROPOSAL_DISPOSITIONS,
-  CI_RECALL_REASONS,
   CI_SITUATION_STAGES,
   CI_URGENCY_LEVELS,
   ciEventEntry,
@@ -92,7 +91,7 @@ describe("katalogen: 20 App B-navn, 19 kontrakter og en referanse", () => {
     expect(byRole("consumed")).toHaveLength(17);
   });
 
-  it("eierskap: kun produserte hendelser eies av en ci.*-komponent (HF6 eier bare læringsprojeksjoner og CI-hendelser; alt annet eies av andre planer)", () => {
+  it("eierskap: kun produserte hendelser eies av en ci.*-komponent (læringslaget eier sine egne projeksjoner og de to hendelsene; alt annet eies av andre planer)", () => {
     for (const e of CI_EVENT_CATALOG) {
       expect(e.owner_component.startsWith("ci."), e.type).toBe(e.role === "produced");
       expect(e.owner_component, e.type).toMatch(/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)+$/);
@@ -118,7 +117,7 @@ describe("katalogen: 20 App B-navn, 19 kontrakter og en referanse", () => {
       if (e.kind === "schema") expect(Object.isFrozen(e.fields), e.type).toBe(true);
     }
     expect(() => (CI_EVENT_CATALOG as unknown as unknown[]).push({})).toThrow(TypeError);
-    for (const list of [CI_SITUATION_STAGES, CI_INCIDENT_SEVERITIES, CI_CORRECTION_SCOPES, CI_CAPABILITY_STATES, CI_RECALL_REASONS]) expect(Object.isFrozen(list)).toBe(true);
+    for (const list of [CI_SITUATION_STAGES, CI_INCIDENT_SEVERITIES, CI_CORRECTION_SCOPES, CI_CAPABILITY_STATES, CI_KNOWLEDGE_TRIGGERS]) expect(Object.isFrozen(list)).toBe(true);
   });
 
   it("oppslag er et Map-oppslag: constructor, __proto__ og ikke-strenger er aldri typer", () => {
@@ -293,11 +292,17 @@ describe("ukjent enum avvises: hvert enum-felt i hvert skjema (hentet fra skjema
     expect([...CI_COMMITMENT_CLOSURE_STATES]).toEqual(["open", "closed", "ignored", "delayed", "wrongly_created", "unknown"]);
     expect([...CI_CAPABILITY_STATES]).toEqual(["DISCOVERED", "SANDBOX", "VERIFIED", "APPROVED", "ACTIVE", "DEPRECATED"]);
     expect([...CI_PROPOSAL_DISPOSITIONS]).toEqual(["accepted", "rejected"]);
-    expect([...CI_RECALL_REASONS]).toEqual(["factual_defect", "poisoned_source", "rights_scope_issue", "deletion_request", "stale_critical_evidence", "eval_regression"]);
     expect([...CI_KNOWLEDGE_TRIGGERS]).toEqual(["capture_gap", "task_failure", "recall_replacement", "practice_gap"]);
     expect([...CI_IMPACT_LEVELS]).toEqual(["low", "medium", "high"]);
     expect([...CI_URGENCY_LEVELS]).toEqual(["routine", "soon", "blocking"]);
     expect([...CI_EVAL_SAFETY_VERDICTS]).toEqual(["pass", "fail", "unknown"]);
+  });
+
+  it("ExpertVersionRecalled: årsaken er en ÅPEN, form-låst kode (et tilbakekall avvises aldri fordi årsaken er ny), men formen er låst", () => {
+    const view = validView("ExpertVersionRecalled");
+    for (const reason of ["security_incident", "poisoned_source", "en_helt_ny_aarsak", "a"]) expect(ok("ExpertVersionRecalled", { ...view, recall_reason: reason }), reason).toBe(true);
+    for (const bad of ["", "Security_Incident", "med mellomrom", "x".repeat(65), "1start", BAD_STRINGS.email, "kode-med-bindestrek", null, 7]) expect(ok("ExpertVersionRecalled", { ...view, recall_reason: bad }), String(bad)).toBe(false);
+    expect(ok("ExpertVersionRecalled", { ...view, recall_reason: undefined })).toBe(false);
   });
 
   it("korrigeringsomfang har aldri `global` (deling på tvers av tenants er standard avslag), og lukking er aldri det samme som levering", () => {

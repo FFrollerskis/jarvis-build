@@ -203,7 +203,7 @@ const COLUMN_RULES: ReadonlyArray<readonly [string, RegExp]> = Object.freeze([
 ]);
 
 /**
- * Hvorfor et kolonnenavn i en ci_-tabell er forbudt (null = lov). Navnene er en HEURISTIKK (et navn kan ikke bevise hva en kolonne bærer): referanser (`policy_version`, `authority_decision_ref`) og læringens egne tak (`budget_cap`) er lov; selve
+ * Hvorfor et kolonnenavn i en ci_-tabell er forbudt (null = lov). Navnene er en HEURISTIKK (et navn kan ikke bevise hva en kolonne bærer): referanser (som `policy_version`) og læringens egne tak (`budget_cap`) er lov; selve
  * credential-, policy-, autoritets-, tak- og kill-switch-TILSTANDEN er det ikke. Den virkelige beskyttelsen er importgrensen og eierskapsvaktene.
  */
 export function columnProblem(column: string): string | null {
