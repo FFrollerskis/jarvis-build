@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { MatrixError, PHASE_ORDER, PLAN_COVERAGE, STATUS_ORDER, formatReport, isLocked, loadMatrixDir, summarize } from "../jx-matrix-report.mjs";
+import { MatrixError, PHASE_ORDER, PINNED_COUNTS, PLAN_COVERAGE, STATUS_ORDER, formatReport, isLocked, loadMatrixDir, summarize } from "../jx-matrix-report.mjs";
 
 /**
  * WP-JX0 (K2, JX0-05): rapporten over kravmatrisen. Ren node (ingen zod/ts). Testene bruker en liten fixtur-matrise med kjente tall (alle statuser, to WP-er, ett eierhull) og kjører i tillegg mot den ekte
@@ -110,20 +110,90 @@ describe("jx-matrix-report: lasting og kommandolinje", () => {
     expect(() => loadMatrixDir(noId.dir)).toThrow(/mangler id/);
   });
 
-  it("CLI: exit 0 med tekstrapport og med --json; exit 2 for ukjent valg, manglende rot og ødelagt matrise", () => {
-    const { root } = fixtureDir();
+  it("CLI: exit 0 med tekstrapport og med --json (full matrise); exit 2 for ukjent valg, manglende rot og ødelagt matrise", () => {
+    const { root } = fullFixture();
     const text = cli("--root", root);
     expect(text.status).toBe(0);
-    expect(text.stdout).toContain("8 krav i 4 filer");
+    expect(text.stdout).toContain("102 krav i 11 filer");
     const json = cli("--root", root, "--json");
     expect(json.status).toBe(0);
-    expect(JSON.parse(json.stdout)).toMatchObject({ total: 8, locked_count: 5 });
+    expect(JSON.parse(json.stdout)).toMatchObject({ total: 102, locked_count: 97 });
     expect(cli("--ukjent").status).toBe(2);
     expect(cli("--root").status).toBe(2);
     expect(cli("--root", "/finnes/ikke").status).toBe(2);
     expect(cli("--root", "/finnes/ikke").stderr).toContain("finnes ikke");
     const bad = fixtureDir({ G: [row("G-01", "FERDIG")] });
     expect(cli("--root", bad.root).status).toBe(2);
+  });
+});
+
+/** En FULL fixtur: alle 11 fasefiler med pinnet antall rader (id-ene genereres), valgfritt endret per fase. */
+const idsOf = (phase) => Array.from({ length: PINNED[phase] }, (_, i) => `${phase}-${String(i + 1).padStart(2, "0")}`);
+const fullPhases = () => Object.fromEntries(Object.keys(PINNED).map((p) => [p, idsOf(p).map((id) => row(id, id.startsWith("NTB-") ? "NOT_TO_BUILD" : "PARTIAL", id.startsWith("NTB-") ? null : "WP-JX0"))]));
+const fullFixture = (change = (p) => p) => fixtureDir(change(fullPhases()));
+
+describe("jx-matrix-report: kommandoen er pinnet og aldri stille tom (11 filer, 102 rader)", () => {
+  it("en full matrise gir exit 0 og «102 krav i 11 filer»; pinnet antall per fase eksporteres og stemmer med testens", () => {
+    expect(PINNED_COUNTS).toEqual(PINNED);
+    expect(Object.values(PINNED_COUNTS).reduce((a, b) => a + b, 0)).toBe(102);
+    const { root } = fullFixture();
+    const res = cli("--root", root);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("102 krav i 11 filer");
+  });
+  it("en manglende fasefil gir exit 2 og en feilmelding (aldri «87 krav i 10 filer» med exit 0)", () => {
+    for (const phase of Object.keys(PINNED)) {
+      const { root, dir } = fullFixture();
+      rmSync(join(dir, `${phase}.json`));
+      const res = cli("--root", root);
+      expect(res.status, phase).toBe(2);
+      expect(res.stdout, phase).toBe("");
+      expect(res.stderr, phase).toContain(`${phase}.json`);
+      expect(res.stderr, phase).toContain("mangler");
+    }
+    const { root } = fixtureDir(fullPhases());
+    expect(cli("--root", root, "--json").status).toBe(0);
+  });
+  it("feil antall rader (én for få, én for mange), en dublett eller en ukjent id i en fase gir exit 2 med fase og pinnet tall", () => {
+    const tooFew = fullFixture((p) => ({ ...p, JX3: p.JX3.slice(1) }));
+    const a = cli("--root", tooFew.root);
+    expect(a.status).toBe(2);
+    expect(a.stderr).toContain("JX3");
+    expect(a.stderr).toContain("10 rader");
+    expect(a.stderr).toContain("pinnet");
+    const tooMany = fullFixture((p) => ({ ...p, G: [...p.G, row("G-06", "PARTIAL", "WP-JX0")] }));
+    expect(cli("--root", tooMany.root).status).toBe(2);
+    expect(cli("--root", tooMany.root).stderr).toContain("6 rader");
+    const dup = fullFixture((p) => ({ ...p, JX2: [...p.JX2.slice(0, 10), { ...p.JX2[0] }] }));
+    const d = cli("--root", dup.root);
+    expect(d.status).toBe(2);
+    expect(d.stderr).toMatch(/JX2-01|JX2-11/);
+    const moved = fullFixture((p) => ({ ...p, JX4: [...p.JX4.slice(0, 10), row("JX5-99", "PARTIAL", "WP-JX0")] }));
+    expect(cli("--root", moved.root).status).toBe(2);
+  });
+  it("et kall via en symlink til kommandoen skriver rapporten (entrypoint via realpath), også med en symlink til en symlink", () => {
+    const { root } = fullFixture();
+    const dir = mkdtempSync(join(tmpdir(), "jx-report-link-"));
+    const link = join(dir, "rapport-lenke.mjs");
+    symlinkSync(SCRIPT, link);
+    const viaLink = spawnSync(process.execPath, [link, "--root", root], { encoding: "utf8", timeout: 60_000 });
+    expect(viaLink.status, viaLink.stderr).toBe(0);
+    expect(viaLink.stdout).toContain("102 krav i 11 filer");
+    const link2 = join(dir, "lenke-til-lenke.mjs");
+    symlinkSync(link, link2);
+    const viaLink2 = spawnSync(process.execPath, [link2, "--root", root, "--json"], { encoding: "utf8", timeout: 60_000 });
+    expect(viaLink2.status, viaLink2.stderr).toBe(0);
+    expect(JSON.parse(viaLink2.stdout).total).toBe(102);
+    // en symlink til en matrise som mangler en fil feiler like høylytt som et direkte kall
+    const { root: broken, dir: brokenDir } = fullFixture();
+    rmSync(join(brokenDir, "JX8.json"));
+    expect(spawnSync(process.execPath, [link, "--root", broken], { encoding: "utf8", timeout: 60_000 }).status).toBe(2);
+  });
+  it("importert som modul kjører kommandoen aldri (ingen utdata og ingen exit-kode som bivirkning)", () => {
+    const res = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(pathToFileURL(SCRIPT).href)}); console.log("importert")`], { encoding: "utf8", timeout: 60_000 });
+    expect(res.status).toBe(0);
+    expect(res.stdout).toBe("importert\n");
+    expect(res.stderr).toBe("");
   });
 });
 

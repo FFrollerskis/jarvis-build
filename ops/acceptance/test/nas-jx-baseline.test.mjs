@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { get as httpGet } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -22,6 +22,9 @@ const RECOVERY_JS = /^RECOVERY_JS='(.*)'$/m.exec(SRC)?.[1] ?? "";
 const FAKE_GH_TOKEN = `${["gh", "p_"].join("")}${"a".repeat(36)}`;
 const FAKE_BEARER = `Bearer ${"b".repeat(40)}`;
 const FAKE_PWD = `${["s3", "cr3t"].join("")}-${"Z".repeat(12)}`;
+const realBin = (name) => spawnSync("bash", ["-c", `command -v ${name}`], { encoding: "utf8" }).stdout.trim();
+const REAL_DATE = realBin("date");
+const REAL_ID = realBin("id");
 const daysAgo = (d) => new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10);
 const httpGetText = (url) =>
   new Promise((resolveText, reject) => {
@@ -68,6 +71,7 @@ tbl() { if [ -f "$D/t_$1" ]; then cat "$D/t_$1"; else printf t; fi; }
 printf '%s\\n' "$*" >> "$D/calls.log"
 args="$*"
 last="\${@: -1}"
+[ -n "$(val allStderr)" ] && val allStderr >&2
 if [ "$1" = "inspect" ]; then [ -n "$(val inspectFails)" ] && exit 1; val inspect; echo; exit 0; fi
 case "$args" in
   *" ps -a -q"*) val ids; echo; exit 0;;
@@ -80,6 +84,8 @@ case "$args" in
     esac; exit 0;;
   *"exec -T postgres"*)
     if [ "$last" = "SELECT 1" ]; then val select1; echo; exit 0; fi
+    # flap: databasen svarer på SELECT 1 men feiler på alt etter det (strøm- eller nettverksbrudd midt i kjøringen)
+    [ -n "$(val flap)" ] && exit 1
     case "$last" in
       *to_regclass*) name="\${last#*public.}"; name="\${name%%\\'*}"; tbl "$name"; echo; exit 0;;
       *pg_extension*) val vector; echo; exit 0;;
@@ -99,6 +105,15 @@ exit 0
 `;
   writeFileSync(join(dir, "docker"), sh);
   chmodSync(join(dir, "docker"), 0o755);
+  // Valgfrie falske `date` (fast tidsstempel for evidensfilens navn) og `id` (plantede bruker-/gruppenavn): alt annet går videre til de ekte programmene.
+  if (cfg.fixedStamp !== undefined) {
+    writeFileSync(join(dir, "date"), `#!/usr/bin/env bash\nif [ "$*" = "-u +%Y%m%dT%H%M%SZ" ]; then printf '%s\\n' "${cfg.fixedStamp}"; exit 0; fi\nexec ${REAL_DATE} "$@"\n`);
+    chmodSync(join(dir, "date"), 0o755);
+  }
+  if (cfg.fakeUser !== undefined) {
+    writeFileSync(join(dir, "id"), `#!/usr/bin/env bash\ncase "$*" in "-un") echo "${cfg.fakeUser}";; "-gn") echo "${cfg.fakeGroup}";; *) exec ${REAL_ID} "$@";; esac\n`);
+    chmodSync(join(dir, "id"), 0o755);
+  }
   return dir;
 }
 
@@ -119,7 +134,7 @@ process.exit(gh + bearer > 0 ? 1 : 0);
   return file;
 }
 
-function tempRepo({ dirty = false } = {}) {
+function tempRepo({ dirty = false, branch } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "jx-repo-"));
   const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" };
   const g = (...a) => spawnSync("git", a, { cwd: dir, encoding: "utf8", env });
@@ -127,22 +142,25 @@ function tempRepo({ dirty = false } = {}) {
   writeFileSync(join(dir, "a.txt"), "a");
   g("add", ".");
   g("commit", "-q", "-m", "x");
+  if (branch !== undefined) g("checkout", "-q", "-b", branch);
   if (dirty) writeFileSync(join(dir, "b.txt"), "b");
   return dir;
 }
 const SHARED_REPO = tempRepo();
 
-/** En evidensmappe med en ferskt datert HF1/HF2-gate-fil (J09 PASS) og valgfrie benchmark-filer (J07). */
-function evidenceDir({ gateDaysAgo = 1, benchmarks = [] } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "jx-evid-"));
-  if (gateDaysAgo !== null) writeFileSync(join(dir, `${daysAgo(gateDaysAgo)}-hf-0-gate.md`), `# Evidens\n\n- **Exit:** 0\n\nUtdata uten hemmeligheter\n`);
-  for (const [i, b] of benchmarks.entries()) writeFileSync(join(dir, `${daysAgo(2 + i)}-voice-benchmark${i}.md`), `# Evidens\n\n- **Exit:** ${b.exit ?? 0}\n\n## Utdata\n\n${b.body ?? `{"samples": ${b.samples}, "wer": 0.1}`}\n`);
+/** En evidensmappe med en ferskt datert HF1/HF2-gate-fil (J09 PASS) og valgfrie benchmark-filer (J07). `gateExit` er exit-linjen i gate-filen (0 = bestått kjøring); `gateBody` erstatter hele filen. */
+function evidenceDir({ gateDaysAgo = 1, gateExit = 0, gateBody, benchmarks = [], sub } = {}) {
+  const base = mkdtempSync(join(tmpdir(), "jx-evid-"));
+  const dir = sub === undefined ? base : join(base, sub);
+  if (sub !== undefined) mkdirSync(dir, { recursive: true });
+  if (gateDaysAgo !== null) writeFileSync(join(dir, `${daysAgo(gateDaysAgo)}-hf-0-gate.md`), gateBody ?? `# Evidens\n\n- **Exit:** ${gateExit}\n\nUtdata uten hemmeligheter\n`);
+  for (const [i, b] of benchmarks.entries()) writeFileSync(join(dir, `${daysAgo(2 + i)}-voice-benchmark${b.nameSuffix ?? i}.md`), `# Evidens\n\n- **Exit:** ${b.exit ?? 0}\n\n## Utdata\n\n${b.body ?? `{"samples": ${b.samples}, "wer": 0.1}`}\n`);
   return dir;
 }
 
-function run({ env = {}, overrides = {}, recorder = fakeRecorder(), evid = evidenceDir(), out = mkdtempSync(join(tmpdir(), "jx-out-")), args = [], cwd } = {}) {
+function run({ env = {}, overrides = {}, recorder = fakeRecorder(), evid = evidenceDir(), out = mkdtempSync(join(tmpdir(), "jx-out-")), args = [], cwd, script = SCRIPT } = {}) {
   const fake = fakeEnv(overrides);
-  const res = spawnSync("bash", [...args, SCRIPT], {
+  const res = spawnSync("bash", [...args, script], {
     env: { ...process.env, PATH: `${fake}:${process.env.PATH}`, JARVIS_ACCEPTANCE_OUT_DIR: out, JARVIS_EVIDENCE_RECORDER: recorder, JARVIS_ACCEPTANCE_GIT_ROOT: SHARED_REPO, JARVIS_ACCEPTANCE_EVIDENCE_DIR: evid, ...env },
     encoding: "utf8", timeout: 90_000, ...(cwd ? { cwd } : {})
   });
@@ -387,6 +405,51 @@ describe("J03 modell-, verktøy- og jobbvinduer, J04 kost, J05 påminnelsesligne
   });
 });
 
+describe("tabell-sjekken har tre utfall (finnes, finnes ikke, feilet): feilet er UNKNOWN og aldri «finnes ikke»", () => {
+  const J05_TABLES = ["business_followups", "business_open_loops", "comms_meeting_commitments"];
+  const J06_TABLES = ["business_companies", "business_contacts", "business_leads", "business_opportunities", "business_activities", "business_followups", "business_open_loops", "business_scores", "business_churn_assessments", "business_change_log"];
+  const NOT_EXIST = /finnes[ -]ikke/;
+  it("databasen svarer på SELECT 1 men feiler på alt etter det (strøm- eller nettverksbrudd midt i kjøringen): J05 og J06 er UNKNOWN og påstår aldri at tabellene mangler", () => {
+    const res = run({ overrides: { flap: "1" } });
+    for (const id of ["J05_reminder_like", "J06_crm_scope"]) {
+      expect(statusOf(res, id), id).toBe("UNKNOWN");
+      expect(rowOf(res.text, id), id).not.toMatch(NOT_EXIST);
+      expect(rowOf(res.text, id), id).toContain("feilet:");
+    }
+    expect(res.text).not.toMatch(NOT_EXIST);
+    expect(evidenceOf(res)).not.toMatch(NOT_EXIST);
+    expect(res.status, res.text).toBe(3);
+  });
+  it("et tomt, uleselig eller uventet svar fra tabell-sjekken er FEILET (UNKNOWN) for hver eneste tabell: kun «f» betyr at tabellen ikke finnes", () => {
+    const check = (tbl, bad) => {
+      const res = run({ overrides: { tables: { [tbl]: bad } } });
+      for (const id of J05_TABLES.includes(tbl) ? ["J05_reminder_like", "J06_crm_scope"] : ["J06_crm_scope"]) {
+        if (id === "J06_crm_scope" && !J06_TABLES.includes(tbl)) continue;
+        expect(statusOf(res, id), `${id} ${tbl}=${JSON.stringify(bad)}`).toBe("UNKNOWN");
+        expect(rowOf(res.text, id), `${id} ${tbl}=${JSON.stringify(bad)}`).not.toMatch(NOT_EXIST);
+      }
+    };
+    // hver eneste tabell med et tomt svar og med en feilmelding fra psql ...
+    for (const bad of ["", "ERROR: boom"]) for (const tbl of new Set([...J05_TABLES, ...J06_TABLES])) check(tbl, bad);
+    // ... og ett utvalg tabeller med alle de andre uventede svarene (kun «f» er «finnes ikke», kun «t» er «finnes»)
+    for (const bad of [" ", "x", "tf", "true", "false", "0", "1", "T", "F"]) for (const tbl of ["business_followups", "business_scores"]) check(tbl, bad);
+  });
+  it("«f» betyr fortsatt «finnes ikke» (INFO, ikke feilet) og «t» med en feilet telling er fortsatt UNKNOWN: de tre utfallene er atskilt", () => {
+    const some = run({ overrides: { tables: { business_followups: "f", business_scores: "f", business_change_log: "f" } } });
+    expect(statusOf(some, "J05_reminder_like")).toBe("INFO");
+    expect(rowOf(some.text, "J05_reminder_like")).toContain("oppfølginger: tabellen finnes ikke");
+    expect(statusOf(some, "J06_crm_scope")).toBe("INFO");
+    expect(rowOf(some.text, "J06_crm_scope")).toContain("scores=finnes-ikke");
+    expect(rowOf(some.text, "J06_crm_scope")).toContain("endringslogg-30d=finnes-ikke");
+    expect(statusOf(run({ overrides: { count_business_leads: "" } }), "J06_crm_scope")).toBe("UNKNOWN");
+    expect(statusOf(run({ overrides: { followups: "" } }), "J05_reminder_like")).toBe("UNKNOWN");
+    const mixed = run({ overrides: { tables: { business_followups: "f", business_open_loops: "ERROR: boom" } } });
+    expect(statusOf(mixed, "J05_reminder_like")).toBe("UNKNOWN");
+    expect(rowOf(mixed.text, "J05_reminder_like")).toContain("feilet: åpne-løkker");
+    expect(rowOf(mixed.text, "J05_reminder_like")).toContain("oppfølginger: tabellen finnes ikke");
+  });
+});
+
 describe("J07 tale", () => {
   it("ingen benchmark-evidens gir UNKNOWN (aldri PASS), selv med frisk voice-gateway", () => {
     const row = rowOf(run().text, "J07_voice");
@@ -397,7 +460,7 @@ describe("J07 tale", () => {
   it("benchmark med minst 100 prøver og exit 0 gir PASS med relativ sti og kort hash; under 100 gir WARN; en fil med exit ≠ 0 teller ikke", () => {
     const ok = run({ evid: evidenceDir({ benchmarks: [{ samples: 120 }] }) });
     expect(statusOf(ok, "J07_voice")).toBe("PASS");
-    expect(rowOf(ok.text, "J07_voice")).toMatch(/benchmark-evidens med 120 prøver: .*voice-benchmark0\.md \([0-9a-f]{12}\)/);
+    expect(rowOf(ok.text, "J07_voice")).toMatch(/benchmark-evidens med 120 prøver: \(utenfor repoet\) \([0-9a-f]{12}\)/);
     const small = run({ evid: evidenceDir({ benchmarks: [{ samples: 40 }] }) });
     expect(statusOf(small, "J07_voice")).toBe("WARN");
     expect(rowOf(small.text, "J07_voice")).toContain("bare 40 prøver");
@@ -406,12 +469,29 @@ describe("J07 tale", () => {
     const best = run({ evid: evidenceDir({ benchmarks: [{ samples: 30 }, { samples: 150 }] }) });
     expect(rowOf(best.text, "J07_voice")).toContain("med 150 prøver");
   });
-  it("en voice-gateway som ikke kjører eller er usunn gir FAIL (selv med benchmark); manglende container gir ikke PASS", () => {
+  it("en voice-gateway som ikke kjører eller er usunn gir FAIL (selv med benchmark)", () => {
     const evid = evidenceDir({ benchmarks: [{ samples: 200 }] });
     expect(statusOf(run({ evid, overrides: { inspect: inspectRows({ "voice-gateway": { state: "exited" } }) } }), "J07_voice")).toBe("FAIL");
     expect(statusOf(run({ evid, overrides: { inspect: inspectRows({ "voice-gateway": { health: "unhealthy" } }) } }), "J07_voice")).toBe("FAIL");
-    const gone = run({ evid, overrides: { inspect: inspectRows().split("\n").filter((l) => !l.startsWith("voice-gateway|")).join("\n") } });
+  });
+  it("manglende voice-gateway-container gir ALDRI PASS (status asserteres, ikke bare tekst): WARN når benchmark-evidensen finnes, UNKNOWN uten, WARN under 100 prøver", () => {
+    const noVoice = inspectRows().split("\n").filter((l) => !l.startsWith("voice-gateway|")).join("\n");
+    const gone = run({ evid: evidenceDir({ benchmarks: [{ samples: 200 }] }), overrides: { inspect: noVoice } });
+    expect(statusOf(gone, "J07_voice")).toBe("WARN");
     expect(rowOf(gone.text, "J07_voice")).toContain("voice-gateway: ikke funnet");
+    expect(statusOf(run({ overrides: { inspect: noVoice } }), "J07_voice")).toBe("UNKNOWN");
+    expect(statusOf(run({ evid: evidenceDir({ benchmarks: [{ samples: 40 }] }), overrides: { inspect: noVoice } }), "J07_voice")).toBe("WARN");
+    expect(gone.stdout).not.toMatch(/J07_voice\s+PASS/);
+  });
+  it("PASS krever en voice-gateway som kjører og er sunn (eller har ingen helsesjekk): starter, ukjent helse og andre tilstander gir WARN eller FAIL, aldri PASS", () => {
+    const evid = evidenceDir({ benchmarks: [{ samples: 200 }] });
+    const st = (vg) => statusOf(run({ evid, overrides: { inspect: inspectRows({ "voice-gateway": vg }) } }), "J07_voice");
+    expect(st({})).toBe("PASS");
+    expect(st({ health: "none" })).toBe("PASS");
+    expect(st({ health: "starting" })).toBe("WARN");
+    expect(st({ health: FAKE_PWD })).toBe("WARN");
+    expect(st({ state: FAKE_PWD })).toBe("FAIL");
+    expect(st({ state: "restarting" })).toBe("FAIL");
   });
 });
 
@@ -486,7 +566,7 @@ describe("J09 siste HF1/HF2-gate-evidens", () => {
   it("fersk evidens (≤ 7 d) gir PASS med relativ sti og kort hash; eldre gir WARN; ingen gir WARN; en dato i fremtiden gir UNKNOWN", () => {
     const fresh = run({ evid: evidenceDir({ gateDaysAgo: 2 }) });
     expect(statusOf(fresh, "J09_gate_evidence")).toBe("PASS");
-    expect(rowOf(fresh.text, "J09_gate_evidence")).toMatch(/2 d gammel: .*-hf-0-gate\.md \([0-9a-f]{12}\)/);
+    expect(rowOf(fresh.text, "J09_gate_evidence")).toMatch(/2 d gammel: \(utenfor repoet\) \([0-9a-f]{12}\)/);
     expect(statusOf(run({ evid: evidenceDir({ gateDaysAgo: 7 }) }), "J09_gate_evidence")).toBe("PASS");
     const old = run({ evid: evidenceDir({ gateDaysAgo: 10 }) });
     expect(statusOf(old, "J09_gate_evidence")).toBe("WARN");
@@ -496,15 +576,45 @@ describe("J09 siste HF1/HF2-gate-evidens", () => {
   });
   it("den NYESTE evidensen velges (også fra utdatamappen), og innholdet i filen vises aldri (kun sti og hash)", () => {
     const evid = evidenceDir({ gateDaysAgo: 20 });
-    writeFileSync(join(evid, `${daysAgo(3)}-hf-0-gate.md`), `# Evidens\n\n${FAKE_GH_TOKEN}\n${FAKE_PWD}\n`);
+    writeFileSync(join(evid, `${daysAgo(3)}-hf-0-gate.md`), `# Evidens\n\n- **Exit:** 0\n\n${FAKE_GH_TOKEN}\n${FAKE_PWD}\n`);
     const res = run({ evid });
     expect(rowOf(res.text, "J09_gate_evidence")).toContain("3 d gammel");
+    expect(statusOf(res, "J09_gate_evidence")).toBe("PASS");
     expect(res.text).not.toContain(FAKE_GH_TOKEN);
     expect(res.text).not.toContain(FAKE_PWD);
     const out = mkdtempSync(join(tmpdir(), "jx-out2-"));
     const stamp = new Date(Date.now() - 86_400_000).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
-    writeFileSync(join(out, `nas-hf1-hf2-gate-${stamp}.md`), "# gate\n");
+    writeFileSync(join(out, `nas-hf1-hf2-gate-${stamp}.md`), "# gate\n\nSammendrag: PASS=7 WARN=1 UNKNOWN=0 FAIL=0 INFO=3\n");
     expect(rowOf(run({ evid: evidenceDir({ gateDaysAgo: 20 }), out }).text, "J09_gate_evidence")).toContain("1 d gammel");
+  });
+  it("PASS krever at den nyeste evidensfilen sier «Exit: 0» (som J07): Exit ≠ 0 (reviewerens run-j09), manglende exit-linje eller en nyere mislykket fil gir WARN selv om datoen er fersk", () => {
+    const failed = run({ evid: evidenceDir({ gateExit: 1 }) });
+    expect(statusOf(failed, "J09_gate_evidence")).toBe("WARN");
+    expect(rowOf(failed.text, "J09_gate_evidence")).toContain("1 d gammel");
+    expect(rowOf(failed.text, "J09_gate_evidence")).toContain("Exit: 0");
+    expect(failed.status, failed.text).toBe(0);
+    const embedded = run({ evid: evidenceDir({ gateBody: "# Evidens hf-0-gate\n\n- **Exit:** 1\n\nFAIL J12_noe: gate feilet\nSammendrag: PASS=1 FAIL=3\n" }) });
+    expect(statusOf(embedded, "J09_gate_evidence")).toBe("WARN");
+    const noExit = run({ evid: evidenceDir({ gateBody: "# Evidens\n\nSammendrag: PASS=9 WARN=0 UNKNOWN=0 FAIL=0 INFO=1\n" }) });
+    expect(statusOf(noExit, "J09_gate_evidence")).toBe("WARN");
+    const wrongLine = run({ evid: evidenceDir({ gateBody: "# Evidens\n\n- **Exit:** 10\n" }) });
+    expect(statusOf(wrongLine, "J09_gate_evidence")).toBe("WARN");
+    expect(statusOf(run({ evid: evidenceDir({ gateExit: 0 }) }), "J09_gate_evidence")).toBe("PASS");
+    const evid = evidenceDir({ gateDaysAgo: 5 });
+    writeFileSync(join(evid, `${daysAgo(1)}-hf1-hf2-gate.md`), "# Evidens\n\n- **Exit:** 1\n");
+    expect(statusOf(run({ evid }), "J09_gate_evidence")).toBe("WARN");
+  });
+  it("gatens egen evidensfil (nas-hf1-hf2-gate-<tid>.md i utmappen) teller som bestått kun med «Sammendrag: ... FAIL=0» og minst én PASS", () => {
+    const stamp = new Date(Date.now() - 86_400_000).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    const withSummary = (body) => {
+      const out = mkdtempSync(join(tmpdir(), "jx-out3-"));
+      writeFileSync(join(out, `nas-hf1-hf2-gate-${stamp}.md`), `# gate\n\n${body}\n`);
+      return statusOf(run({ evid: evidenceDir({ gateDaysAgo: null }), out }), "J09_gate_evidence");
+    };
+    expect(withSummary("Sammendrag: PASS=7 WARN=1 UNKNOWN=0 FAIL=0 INFO=3")).toBe("PASS");
+    expect(withSummary("Sammendrag: PASS=7 WARN=1 UNKNOWN=0 FAIL=2 INFO=3")).toBe("WARN");
+    expect(withSummary("Sammendrag: PASS=0 WARN=1 UNKNOWN=0 FAIL=0 INFO=3")).toBe("WARN");
+    expect(withSummary("ingen sammendrag her")).toBe("WARN");
   });
 });
 
@@ -563,7 +673,7 @@ describe("exit-koder, tomt miljø og lekkasje", () => {
   it("databasen nede og tomme svar: mange UNKNOWN gir exit 3 og en tydelig advarsel; én UNKNOWN blant mange PASS gir fortsatt exit 0", () => {
     const res = run({ overrides: { select1: "", inspect: "", latency: "", recovery: "", logs: "" } });
     expect(res.status, res.text).toBe(3);
-    expect(res.stderr).toContain("de fleste sjekkene kunne ikke måles");
+    expect(res.stderr).toContain("flere sjekker kunne ikke bekreftes");
     expect(res.stdout).toContain("IKKE bestått");
     for (const id of ["J01_service_health", "J02_api_latency", "J03_windows_24h_7d", "J04_cost_7d_30d", "J05_reminder_like", "J06_crm_scope", "J08_recovery_evidence", "J10_secrets_in_logs"]) {
       expect(statusOf(res, id), id).toMatch(/UNKNOWN|INFO/);
@@ -573,13 +683,52 @@ describe("exit-koder, tomt miljø og lekkasje", () => {
     const fine = run({ overrides: { latency: "" } });
     expect(statusOf(fine, "J02_api_latency")).toBe("UNKNOWN");
     expect(fine.status, fine.text).toBe(0);
-    expect(fine.stderr).not.toContain("de fleste sjekkene");
+    expect(fine.stderr).not.toContain("kunne ikke bekreftes");
   });
-  it("en FAIL gir exit 1 uansett PASS; ingen PASS og ingen FAIL gir exit 3", () => {
-    expect(run({ overrides: { inspect: inspectRows({ api: { state: "exited" } }) } }).status).toBe(1);
+  // Reglene (identiske i skriptets hodekommentar og runbook §6): 1 = minst én FAIL; 2 = kan ikke kjøre; 3 = ingen FAIL men ingen PASS ELLER flere UNKNOWN enn PASS; 0 = ingen FAIL, minst én PASS og ikke flere UNKNOWN enn PASS.
+  const MISSING_REC = { JARVIS_EVIDENCE_RECORDER: "/finnes/ikke/record-evidence.mjs" }; // J10 blir WARN (aldri PASS uten opptaker)
+  const summaryOf = (res) => /Sammendrag: (PASS=\d+ WARN=\d+ UNKNOWN=\d+ FAIL=\d+ INFO=\d+)/.exec(res.stdout)?.[1];
+  it("exit 1: minst én FAIL gir exit 1 uansett hvor mange PASS det er", () => {
+    const res = run({ overrides: { inspect: inspectRows({ api: { state: "exited" } }) } });
+    expect(res.status).toBe(1);
+    expect(summaryOf(res)).toMatch(/PASS=2 .* FAIL=1/);
+  });
+  it("exit 3 grenen «ingen PASS» ALENE: ingen FAIL og ingen UNKNOWN, men heller ingen PASS (alt er INFO eller WARN)", () => {
+    const res = run({ evid: evidenceDir({ gateDaysAgo: null, benchmarks: [{ samples: 40 }] }), env: MISSING_REC, overrides: { inspect: inspectRows({ api: { restarts: "3" } }) } });
+    expect(summaryOf(res)).toBe("PASS=0 WARN=4 UNKNOWN=0 FAIL=0 INFO=7");
+    expect(res.status, res.text).toBe(3);
+    expect(res.stderr).toContain("ingen sjekk ble bekreftet som bestått");
+  });
+  it("exit 3 grenen «flere UNKNOWN enn PASS» (også 1 PASS og 2 UNKNOWN) og grensen: like mange UNKNOWN som PASS gir exit 0", () => {
+    const onePass = run({ evid: evidenceDir({ gateDaysAgo: null }), env: MISSING_REC, overrides: { latency: "" } });
+    expect(summaryOf(onePass)).toBe("PASS=1 WARN=2 UNKNOWN=2 FAIL=0 INFO=6");
+    expect(onePass.status, onePass.text).toBe(3);
+    expect(onePass.stderr).toContain("flere sjekker kunne ikke bekreftes");
+    const equal = run({ evid: evidenceDir({ gateDaysAgo: null }), overrides: { latency: "" } });
+    expect(summaryOf(equal)).toBe("PASS=2 WARN=1 UNKNOWN=2 FAIL=0 INFO=6");
+    expect(equal.status, equal.text).toBe(0);
+    expect(equal.stderr).not.toContain("kunne ikke bekreftes");
+    const more = run({ overrides: { latency: "", select1: "" } });
+    expect(Number(/UNKNOWN=(\d+)/.exec(more.stdout)?.[1])).toBeGreaterThan(Number(/PASS=(\d+)/.exec(more.stdout)?.[1]));
+    expect(more.status, more.text).toBe(3);
+  });
+  it("exit 0: ingen FAIL, minst én PASS og færre UNKNOWN enn PASS; ingen PASS og ingen FAIL med mange UNKNOWN gir exit 3", () => {
+    const green = run();
+    expect(summaryOf(green)).toBe("PASS=3 WARN=0 UNKNOWN=1 FAIL=0 INFO=7");
+    expect(green.status).toBe(0);
     const nothing = run({ evid: evidenceDir({ gateDaysAgo: null }), overrides: { inspect: "", logs: "" } });
     expect(nothing.text).toMatch(/PASS=0/);
     expect(nothing.status).toBe(3);
+  });
+  it("den samme exit-regelen står i skriptets hodekommentar og i runbook §6, ordrett (koden er sannheten: testene over låser den)", () => {
+    const header = SRC.split("\n").filter((l) => l.startsWith("#")).join("\n");
+    const runbook = readFileSync(join(ROOT, "docs/runbooks/WPJX0_COMPLETION_AUDIT.md"), "utf8");
+    for (const [name, text] of [["hodekommentar", header], ["runbook", runbook]]) {
+      expect(text, name).toContain("0 = ingen FAIL, minst én PASS og ikke flere UNKNOWN enn PASS");
+      expect(text, name).toContain("1 = minst én FAIL");
+      expect(text, name).toContain("2 = kan ikke kjøre");
+      expect(text, name).toContain("3 = ingen FAIL, men ingen PASS eller flere UNKNOWN enn PASS");
+    }
   });
   it("INGEN verdi lekker: hemmeligheter i api-miljø (aldri lest), logger, DB-svar, container-etiketter og evidensfiler står aldri i utdataene eller evidensfilen; .env i arbeidskatalogen leses aldri", () => {
     const cwd = mkdtempSync(join(tmpdir(), "jx-cwd-"));
@@ -605,6 +754,21 @@ describe("exit-koder, tomt miljø og lekkasje", () => {
     }
     expect(res.text).not.toMatch(/passwd|passord=|password=/i);
   });
+  it("JARVIS_ACCEPTANCE_DRY_RUN er streng: kun 1 er tørrkjøring og kun 0 eller tom er en ekte kjøring; true, yes, 2 og alt annet gir exit 2 uten docker og uten å vise verdien", () => {
+    for (const v of ["true", "TRUE", "yes", "on", "2", "1 ", " 1", "01", FAKE_PWD]) {
+      const res = run({ env: { JARVIS_ACCEPTANCE_DRY_RUN: v } });
+      expect(res.status, JSON.stringify(v)).toBe(2);
+      expect(res.stderr, JSON.stringify(v)).toContain("JARVIS_ACCEPTANCE_DRY_RUN");
+      expect(res.calls, JSON.stringify(v)).toBe("");
+      expect(res.stdout, JSON.stringify(v)).not.toMatch(/^J\d\d_/m);
+      expect(res.text).not.toContain(FAKE_PWD);
+    }
+    const dry = run({ env: { JARVIS_ACCEPTANCE_DRY_RUN: "1" } });
+    expect(dry.status).toBe(0);
+    expect(dry.calls).toBe("");
+    expect(dry.stdout).toContain("TØRRKJØRING");
+    for (const v of ["0", ""]) expect(run({ env: { JARVIS_ACCEPTANCE_DRY_RUN: v } }).status, JSON.stringify(v)).toBe(0);
+  });
   it("en NY evidensmappe låses (700), en eksisterende røres ikke, en ikke-skrivbar gir en ærlig advarsel (aldri «skrevet»), og pipe-tegn i en detalj ødelegger ikke markdown-tabellen", () => {
     const fresh = join(mkdtempSync(join(tmpdir(), "jx-base-")), "nytt", "ut");
     run({ out: fresh });
@@ -621,6 +785,137 @@ describe("exit-koder, tomt miljø og lekkasje", () => {
     const row = evidenceOf(res).split("\n").find((l) => l.startsWith("| J01_service_health"));
     expect(row).toBeTruthy();
     expect(row.split("|")).toHaveLength(5);
-    void mkdirSync;
+  });
+});
+
+// Fri tekst (gren, bruker/gruppe, absolutte stier, filnavn utenfor repoet, miljøverdier, stderr fra docker/psql) vises aldri: hver kanal fylles med en PLANTET verdi bygget ved kjøring og må være borte fra skjerm og evidensfil.
+describe("ingen fri tekst på skjerm eller i evidensfil (plantede verdier)", () => {
+  const PLANT = FAKE_PWD;
+  const FAKE_USER = ["jx", "bruker", "q7x"].join("");
+  const FAKE_GROUP = ["jx", "gruppe", "q7x"].join("");
+  const noPlant = (res, extra = []) => {
+    for (const s of [PLANT, FAKE_GH_TOKEN, FAKE_USER, FAKE_GROUP, tmpdir(), ...extra]) {
+      expect(res.text, s.slice(0, 8)).not.toContain(s);
+    }
+    const ev = existsSync(res.outDir) ? readdirSync(res.outDir).find((f) => f.startsWith("nas-jx-baseline-")) : undefined;
+    if (ev !== undefined) {
+      const text = readFileSync(join(res.outDir, ev), "utf8");
+      for (const s of [PLANT, FAKE_GH_TOKEN, FAKE_USER, FAKE_GROUP, tmpdir(), ...extra]) expect(text, s.slice(0, 8)).not.toContain(s);
+    }
+  };
+  it("gren: et branch-navn med plantet verdi vises aldri (J00 viser kun kort sha og om katalogen er ren)", () => {
+    const res = run({ env: { JARVIS_ACCEPTANCE_GIT_ROOT: tempRepo({ branch: `feature/${PLANT}` }) } });
+    noPlant(res, ["feature/"]);
+    const row = rowOf(res.text, "J00_code_version");
+    expect(row).toMatch(/INFO\s+[0-9a-f]{7,12} \(ren arbeidskatalog\)/);
+    const dirty = rowOf(run({ env: { JARVIS_ACCEPTANCE_GIT_ROOT: tempRepo({ branch: `feature/${PLANT}`, dirty: true }) } }).text, "J00_code_version");
+    expect(dirty).toMatch(/WARN\s+[0-9a-f]{7,12} - arbeidskatalogen har lokale endringer/);
+    expect(dirty).not.toContain(PLANT);
+  });
+  it("filnavn og stier utenfor repoet: evidensmappe, benchmark-filnavn og utdatamappe med plantet verdi vises aldri (verken som absolutt sti eller filnavn)", () => {
+    const evid = evidenceDir({ sub: PLANT, benchmarks: [{ samples: 150, nameSuffix: `-${PLANT}` }] });
+    const out = join(mkdtempSync(join(tmpdir(), "jx-outp-")), PLANT);
+    const res = run({ evid, out });
+    expect(statusOf(res, "J07_voice")).toBe("PASS");
+    expect(statusOf(res, "J09_gate_evidence")).toBe("PASS");
+    expect(rowOf(res.text, "J07_voice")).toMatch(/\([0-9a-f]{12}\)/);
+    expect(rowOf(res.text, "J09_gate_evidence")).toMatch(/\([0-9a-f]{12}\)/);
+    noPlant(res);
+    expect(res.stdout).toMatch(/Evidens skrevet til: \S+/);
+  });
+  it("filer INNE i repoet vises som repo-relative stier (evidensfiler og utdatafil), og en sti med «..» regnes som utenfor repoet", () => {
+    const root = mkdtempSync(join(tmpdir(), "jx-fakeroot-"));
+    mkdirSync(join(root, "ops/acceptance"), { recursive: true });
+    mkdirSync(join(root, "infra/local"), { recursive: true });
+    mkdirSync(join(root, "docs/evidence"), { recursive: true });
+    copyFileSync(SCRIPT, join(root, "ops/acceptance/nas-jx-baseline.sh"));
+    copyFileSync(join(ROOT, "infra/local/docker-compose.yml"), join(root, "infra/local/docker-compose.yml"));
+    writeFileSync(join(root, "docs/evidence", `${daysAgo(2)}-hf-0-gate.md`), "# Evidens\n\n- **Exit:** 0\n");
+    writeFileSync(join(root, "docs/evidence", `${daysAgo(3)}-voice-benchmark.md`), `# Evidens\n\n- **Exit:** 0\n\n{"samples": 150}\n`);
+    const script = join(root, "ops/acceptance/nas-jx-baseline.sh");
+    const res = run({ script, env: { JARVIS_ACCEPTANCE_EVIDENCE_DIR: join(root, "docs/evidence"), JARVIS_ACCEPTANCE_OUT_DIR: "" } });
+    expect(res.status, res.text).toBe(0);
+    expect(rowOf(res.text, "J07_voice")).toMatch(new RegExp(`150 prøver: docs/evidence/${daysAgo(3)}-voice-benchmark\\.md \\([0-9a-f]{12}\\)`));
+    expect(rowOf(res.text, "J09_gate_evidence")).toMatch(new RegExp(`2 d gammel: docs/evidence/${daysAgo(2)}-hf-0-gate\\.md \\([0-9a-f]{12}\\)`));
+    expect(res.stdout).toMatch(/Evidens skrevet til: ops\/acceptance\/out\/nas-jx-baseline-\d{8}T\d{6}Z\.md\n/);
+    expect(res.text).not.toContain(root);
+    // en evidensmappe som peker UT av repoet via «..» vises aldri med navn
+    mkdirSync(join(root, "docs/ute"), { recursive: true });
+    writeFileSync(join(root, "docs/ute", `${daysAgo(1)}-hf-0-gate.md`), "# Evidens\n\n- **Exit:** 0\n");
+    const dotdot = run({ script, env: { JARVIS_ACCEPTANCE_EVIDENCE_DIR: `${root}/docs/evidence/../ute`, JARVIS_ACCEPTANCE_OUT_DIR: "" } });
+    expect(rowOf(dotdot.text, "J09_gate_evidence")).toContain("1 d gammel: (utenfor repoet)");
+  });
+  it("advarslene viser aldri OS-bruker, gruppe, stier eller miljøverdier: ikke-skrivbar utmappe, manglende compose-fil og manglende opptaker", () => {
+    const bad = run({ out: `/proc/${PLANT}/ut`, overrides: { fakeUser: FAKE_USER, fakeGroup: FAKE_GROUP } });
+    expect(bad.stderr).toContain("evidensfilen ble IKKE skrevet");
+    expect(bad.stdout).not.toContain("Evidens skrevet til");
+    noPlant(bad, ["/proc"]);
+    const nocomp = run({ env: { JARVIS_COMPOSE_FILE: `/finnes/ikke/${PLANT}/docker-compose.yml` } });
+    expect(nocomp.status).toBe(2);
+    expect(nocomp.stderr).toContain("finner ikke");
+    noPlant(nocomp, ["/finnes"]);
+    const norec = run({ env: { JARVIS_EVIDENCE_RECORDER: `/finnes/ikke/${PLANT}/record-evidence.mjs` } });
+    expect(statusOf(norec, "J10_secrets_in_logs")).toBe("WARN");
+    noPlant(norec, ["/finnes"]);
+  });
+  it("stderr fra docker og psql vises aldri (alle kall: inspect, compose ps/logs, exec api og exec postgres)", () => {
+    const res = run({ overrides: { allStderr: `ERROR ${PLANT} ${FAKE_GH_TOKEN}` } });
+    noPlant(res);
+    expect(res.stderr).toBe("");
+    const failing = run({ overrides: { allStderr: `ERROR ${PLANT}`, flap: "1", inspectFails: "1", logsFail: "1" } });
+    noPlant(failing);
+  });
+});
+
+describe("psql er skrivebeskyttet og evidensfilen skrives trygt", () => {
+  const STAMP = "20261203T101500Z";
+  it("hvert eneste kall mot databasen settter default_transaction_read_only=on (dybdeforsvar: alle setninger er SELECT)", () => {
+    const res = run();
+    const pg = res.calls.split("\n").filter((l) => l.includes("exec -T postgres"));
+    expect(pg.length).toBeGreaterThan(15);
+    for (const l of pg) expect(l, l.slice(0, 80)).toContain("default_transaction_read_only=on");
+  });
+  it("evidensfilen har modus 600 og en ny utmappe 700; en andre kjøring i SAMME sekund overskriver ikke den første (unikt filnavn)", () => {
+    const out = mkdtempSync(join(tmpdir(), "jx-outs-"));
+    const a = run({ out, overrides: { fixedStamp: STAMP } });
+    const b = run({ out, overrides: { fixedStamp: STAMP } });
+    const files = readdirSync(out).filter((f) => f.startsWith("nas-jx-baseline-")).sort();
+    expect(files).toHaveLength(2);
+    for (const f of files) {
+      expect(f, f).toContain(STAMP);
+      expect(statSync(join(out, f)).mode & 0o777, f).toBe(0o600);
+      expect(readFileSync(join(out, f), "utf8"), f).toContain("# JX-0 NAS-baseline");
+    }
+    expect(a.status).toBe(0);
+    expect(b.status).toBe(0);
+    expect(a.stdout).not.toBe("");
+  });
+  it("en forhåndslagt symlink eller fil på det forutsigbare navnet følges og overskrives aldri (reviewerens run-symlink): offerfilen er uendret og evidensen havner i en ny fil", () => {
+    const out = mkdtempSync(join(tmpdir(), "jx-outl-"));
+    const victimDir = mkdtempSync(join(tmpdir(), "jx-victim-"));
+    const victim = join(victimDir, "offer.txt");
+    writeFileSync(victim, "OFFER-ORIGINAL");
+    const dangling = join(victimDir, "finnes-ikke.txt");
+    symlinkSync(victim, join(out, `nas-jx-baseline-${STAMP}.md`));
+    symlinkSync(dangling, join(out, `nas-jx-baseline-${STAMP}-1.md`));
+    symlinkSync("/dev/null", join(out, `nas-jx-baseline-${STAMP}-2.md`));
+    writeFileSync(join(out, `nas-jx-baseline-${STAMP}-3.md`), "EKSISTERENDE-FIL");
+    const res = run({ out, overrides: { fixedStamp: STAMP } });
+    expect(res.status, res.text).toBe(0);
+    expect(readFileSync(victim, "utf8")).toBe("OFFER-ORIGINAL");
+    expect(existsSync(dangling)).toBe(false);
+    expect(readFileSync(join(out, `nas-jx-baseline-${STAMP}-3.md`), "utf8")).toBe("EKSISTERENDE-FIL");
+    const written = readdirSync(out).filter((f) => !lstatSync(join(out, f)).isSymbolicLink() && readFileSync(join(out, f), "utf8").startsWith("# JX-0 NAS-baseline"));
+    expect(written).toHaveLength(1);
+    expect(res.stdout).toContain("Evidens skrevet til:");
+  });
+  it("når ALLE kandidatnavn er opptatt, er advarselen ærlig (aldri «skrevet») og ingenting overskrives", () => {
+    const out = mkdtempSync(join(tmpdir(), "jx-outf-"));
+    const names = [`nas-jx-baseline-${STAMP}.md`, ...Array.from({ length: 60 }, (_, i) => `nas-jx-baseline-${STAMP}-${i + 1}.md`)];
+    for (const n of names) writeFileSync(join(out, n), "FYLT");
+    const res = run({ out, overrides: { fixedStamp: STAMP } });
+    expect(res.stdout).not.toContain("Evidens skrevet til");
+    expect(res.stderr).toContain("evidensfilen ble IKKE skrevet");
+    for (const n of names) expect(readFileSync(join(out, n), "utf8"), n).toBe("FYLT");
   });
 });

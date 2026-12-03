@@ -2,13 +2,15 @@
 // WP-JX0 (HF5 JX-0, K2, JX0-05): RAPPORT over kravmatrisen `config/continuity/jx-matrix/<fase>.json`. Ren node (ingen zod, ingen ts, ingen avhengigheter, ingen nettverk, ingen skriving).
 // Skriver tellinger per fase, status og WP, planens dekket/delvis/mangler/utgår (AVLEDET av statusen) og «LÅST SCOPE» (alt utenom BUILT_* og NOT_TO_BUILD) som grunnlag for leads re-estimat av effort og kost.
 //   node ops/acceptance/jx-matrix-report.mjs [--json] [--root <mappe>]
-// Exit: 0 = ok, 2 = matrisen kan ikke leses eller har en ukjent status/fase (aldri en stille tom rapport).
+// Exit: 0 = ok, 2 = matrisen kan ikke leses, har en ukjent status/fase, mangler en fasefil eller har et annet antall rader enn det pinnede (11 filer og 102 rader): aldri en stille tom eller ufullstendig rapport.
 // Ærlighet: tallene er et STATUSBILDE av radene (kode og tester finnes eller ikke), ikke en måling av kjøring, kost eller nytte. Delta-prosenter og tidsanslag er bevisst IKKE oppgitt: lead setter dem.
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const STATUS_ORDER = ["BUILT_WIRED", "BUILT_DORMANT", "PARTIAL", "NOT_BUILT", "EXTERNAL", "GATED_BY_PLAN", "NOT_TO_BUILD"];
+/** PINNET: antall krav per fase (samme tall som `PINNED_COUNTS` i testbiblioteket `wpjx0-matrix-lib.ts`; en test sammenligner dem). Kommandoen nekter å rapportere noe annet enn hele matrisen. */
+export const PINNED_COUNTS = { G: 5, NTB: 5, JX0: 7, JX1: 10, JX2: 11, JX3: 11, JX4: 11, JX5: 15, JX6: 11, JX7: 10, JX8: 6 };
 /** Planens fire ord AVLEDES av statusen (aldri en egen kolonne i matrisen). */
 export const PLAN_COVERAGE = {
   BUILT_WIRED: "dekket", BUILT_DORMANT: "dekket", PARTIAL: "delvis", NOT_BUILT: "mangler", EXTERNAL: "mangler", GATED_BY_PLAN: "mangler", NOT_TO_BUILD: "utgår"
@@ -45,6 +47,27 @@ export function loadMatrixDir(dir) {
     phases[phase] = json.rows;
   }
   return phases;
+}
+
+const expectedIds = (phase) => Array.from({ length: PINNED_COUNTS[phase] }, (_, i) => `${phase}-${String(i + 1).padStart(2, "0")}`);
+
+/** Kaster MatrixError hvis matrisen ikke er HELE den pinnede matrisen: en manglende fasefil, feil antall rader, en dublett, en manglende eller en ukjent id. Kalles av kommandoen (ikke av `loadMatrixDir`, som også leser delmatriser). */
+export function assertPinnedMatrix(phases) {
+  const problems = [];
+  for (const phase of PHASE_ORDER) {
+    const rows = phases[phase];
+    if (rows === undefined) {
+      problems.push(`fasefilen ${phase}.json mangler`);
+      continue;
+    }
+    if (rows.length !== PINNED_COUNTS[phase]) problems.push(`fase ${phase} har ${rows.length} rader, pinnet antall er ${PINNED_COUNTS[phase]}`);
+    const ids = rows.map((r) => r.id);
+    for (const id of new Set(ids.filter((x, i) => ids.indexOf(x) !== i))) problems.push(`fase ${phase}: dublett rad ${id}`);
+    const expected = expectedIds(phase);
+    for (const id of ids) if (!expected.includes(id)) problems.push(`fase ${phase}: ukjent rad ${id}`);
+    for (const id of expected) if (!ids.includes(id)) problems.push(`fase ${phase}: raden ${id} mangler`);
+  }
+  if (problems.length > 0) throw new MatrixError(`matrisen er ikke hele den pinnede matrisen (${PHASE_ORDER.length} filer, ${Object.values(PINNED_COUNTS).reduce((a, b) => a + b, 0)} rader): ${problems.join("; ")}`);
 }
 
 /** Ren oppsummering. Deterministisk: samme rader gir samme resultat uavhengig av lesrekkefølge. */
@@ -132,7 +155,9 @@ function main(argv) {
     }
   }
   try {
-    const summary = summarize(loadMatrixDir(join(root, "config/continuity/jx-matrix")));
+    const phases = loadMatrixDir(join(root, "config/continuity/jx-matrix"));
+    assertPinnedMatrix(phases);
+    const summary = summarize(phases);
     process.stdout.write(json ? `${JSON.stringify(summary, null, 2)}\n` : formatReport(summary));
     return 0;
   } catch (e) {
@@ -144,4 +169,14 @@ function main(argv) {
   }
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
+/** Er dette filen som ble startet? Sammenlignes via realpath på begge sider: et kall via en symlink (argv[1] = lenken, import.meta.url = den virkelige filen) skal kjøre kommandoen, ikke stille avslutte. */
+function isEntrypoint() {
+  if (process.argv[1] === undefined) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntrypoint()) process.exitCode = main(process.argv.slice(2));

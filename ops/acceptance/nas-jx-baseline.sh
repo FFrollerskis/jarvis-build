@@ -3,13 +3,14 @@
 # HF1/HF2-porten (`nas-hf1-hf2-gate.sh`), via evidens-opptakeren:
 #   node ops/acceptance/record-evidence.mjs jx-0-baseline -- ops/acceptance/nas-jx-baseline.sh      # anbefalt: evidensfil under docs/evidence
 #   ops/acceptance/nas-jx-baseline.sh                                                                 # kjør mot kjørende compose-stack (fra repoets rot på NAS)
-#   JARVIS_ACCEPTANCE_DRY_RUN=1 ops/acceptance/nas-jx-baseline.sh                                    # skriv kun sjekklisten (ingen docker)
+#   JARVIS_ACCEPTANCE_DRY_RUN=1 ops/acceptance/nas-jx-baseline.sh                                    # skriv kun sjekklisten (ingen docker); kun 1 (tørrkjøring) og 0 eller tom (ekte kjøring) godtas, alt annet gir exit 2
 # Valgfritt miljø: JARVIS_COMPOSE_FILE, JARVIS_ACCEPTANCE_OUT_DIR (evidensmappe; standard ops/acceptance/out), JARVIS_EVIDENCE_RECORDER (record-evidence.mjs som J10 bruker til å skanne loggene med SAMME
 # mønsterliste som opptakeren; krever node på verten), JARVIS_ACCEPTANCE_GIT_ROOT (katalogen J00 leser git-versjon fra), JARVIS_ACCEPTANCE_EVIDENCE_DIR (docs/evidence; J07 og J09 leser den), JARVIS_DOCKER_BIN (standard docker).
-# MÅLER KUN: ingen omstart av tjenester (omstartserien er JX1a), ingen skriving mot stacken, kun GET fra api-containeren, kun lesing i databasen. Leser aldri .env og skriver aldri passord/tokens/innhold: alt som vises er
-# antall, tilstandskoder, tall og tjenestenavn fra compose-fila (hver verdi renses mot en streng mønsterliste før den vises). Kjør aldri scriptet med `bash -x`: sporingen skriver miljøet til skjermen (scriptet avviser det).
-# Utdata: stdout + ops/acceptance/out/nas-jx-baseline-<tid>.md (git-ignorert). INFO er måleverdier (ingen vurdering); PASS/WARN/FAIL brukes KUN for objektive tilstandssjekker; en tom eller feilet måling er UNKNOWN, aldri PASS.
-# Exit: 0 = ingen FAIL, minst én PASS og ikke flere UNKNOWN enn PASS; 1 = minst én FAIL; 2 = kan ikke kjøre (docker/compose utilgjengelig, eller kjørt med sporing); 3 = ingen FAIL, men de fleste sjekkene kunne ikke bekreftes.
+# MÅLER KUN: ingen omstart av tjenester (omstartserien er JX1a), ingen skriving mot stacken, kun GET fra api-containeren, kun lesing i databasen (psql kjører skrivebeskyttet: default_transaction_read_only=on). Leser aldri .env og
+# skriver aldri passord/tokens/innhold: alt som vises er antall, tilstandskoder, tall og tjenestenavn fra compose-fila (hver verdi renses mot en streng mønsterliste før den vises). Fri tekst vises aldri: ingen gren, bruker, gruppe,
+# absolutte stier eller filnavn utenfor repoet, og stderr fra docker og psql forkastes. Kjør aldri scriptet med `bash -x`: sporingen skriver miljøet til skjermen (scriptet avviser det).
+# Utdata: stdout + ops/acceptance/out/nas-jx-baseline-<tid>[-<n>].md (git-ignorert; modus 600; en eksisterende fil eller symlink overskrives eller følges aldri). INFO er måleverdier (ingen vurdering); PASS/WARN/FAIL brukes KUN for objektive tilstandssjekker; en tom eller feilet måling er UNKNOWN, aldri PASS.
+# Exit: 0 = ingen FAIL, minst én PASS og ikke flere UNKNOWN enn PASS; 1 = minst én FAIL; 2 = kan ikke kjøre (docker/compose utilgjengelig, ugyldig JARVIS_ACCEPTANCE_DRY_RUN, eller kjørt med sporing); 3 = ingen FAIL, men ingen PASS eller flere UNKNOWN enn PASS (kjøringen kan ikke brukes som baseline).
 # Ærlighet: tallene er målinger akkurat nå, ikke mål. RPO/RTO vises som faktiske tall; scriptet påstår ingen målverdi (eieren velger, PC-8). NOT VERIFIED til eieren har kjørt det på NAS.
 set -uo pipefail
 
@@ -26,14 +27,16 @@ COMPOSE_FILE="${JARVIS_COMPOSE_FILE:-$ROOT/infra/local/docker-compose.yml}"
 RECORDER="${JARVIS_EVIDENCE_RECORDER:-$HERE/record-evidence.mjs}"
 EVID_DIR="${JARVIS_ACCEPTANCE_EVIDENCE_DIR:-$ROOT/docs/evidence}"
 DRY="${JARVIS_ACCEPTANCE_DRY_RUN:-0}"
+# Strengt: kun 1 (tørrkjøring) og 0 eller tom (ekte kjøring). «true» eller «yes» skal aldri kjøre live i den troen at det var en tørrkjøring; verdien vises ikke.
+case "$DRY" in 0|1) ;; *) echo "JARVIS_ACCEPTANCE_DRY_RUN har en ugyldig verdi (godtatt: 1 = tørrkjøring, 0 eller tom = ekte kjøring) - ingenting ble kjørt" >&2; exit 2;; esac
 OUT_DIR="${JARVIS_ACCEPTANCE_OUT_DIR:-$HERE/out}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-OUT_FILE="$OUT_DIR/nas-jx-baseline-$STAMP.md"
 PASS=0; FAIL=0; WARN=0; UNKNOWN=0; INFO=0
 ROWS=()
 
 dc() { "$DOCKER_BIN" compose -f "$COMPOSE_FILE" "$@"; }
-psqlq() { dc exec -T postgres sh -c 'psql -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-jarvis}" -tA -c "$1"' _ "$1" 2>/dev/null; }
+# Databasen leses kun: PGOPTIONS gjør hver økt skrivebeskyttet (dybdeforsvar; alle setninger er SELECT). stderr forkastes: en psql-feil kan inneholde identifikatorer eller verdier.
+psqlq() { dc exec -T postgres sh -c 'PGOPTIONS="-c default_transaction_read_only=on" psql -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-jarvis}" -tA -c "$1"' _ "$1" 2>/dev/null; }
 
 record() { # id status detail
   local id="$1" status="$2" detail="$3"
@@ -51,7 +54,7 @@ if [ "$DRY" = "1" ]; then
 fi
 
 command -v "$DOCKER_BIN" >/dev/null 2>&1 || { echo "docker finnes ikke - kjør dette på NAS-en" >&2; exit 2; }
-[ -f "$COMPOSE_FILE" ] || { echo "finner ikke $COMPOSE_FILE" >&2; exit 2; }
+[ -f "$COMPOSE_FILE" ] || { echo "finner ikke compose-fila (kjør fra repoets rot på NAS-en, eller sett JARVIS_COMPOSE_FILE)" >&2; exit 2; }
 # Uten kontakt med docker-daemonen kan INGENTING måles: stopp heller enn å skrive en rekke UNKNOWN som ser ut som en kjøring.
 if ! dc ps -q >/dev/null 2>&1; then
   echo "docker compose svarer ikke (daemonen er nede, brukeren mangler docker-rettigheter, eller compose-filen er feil) - ingenting ble målt. På Synology: kjør som en bruker med docker-tilgang, for eksempel med sudo." >&2
@@ -77,10 +80,18 @@ short_hash() { # fil -> 12 første hex-tegn av sha256, eller «ukjent»
   elif command -v shasum >/dev/null 2>&1; then h="$(shasum -a 256 "$1" 2>/dev/null | cut -c1-12)"; fi
   if [[ "$h" =~ ^[0-9a-f]{12}$ ]]; then printf '%s' "$h"; else printf 'ukjent'; fi
 }
+shown_path() { # fil -> sti relativt til repoet hvis filen ligger under det (uten «..»), ellers «(utenfor repoet)»: absolutte stier og filnavn utenfor repoet vises aldri
+  local p="$1" r=""
+  case "$p" in
+    "$ROOT"/*) r="${p#"$ROOT"/}"; case "/$r/" in */../*) r="";; esac; r="$(printf '%s' "$r" | tr -cd 'A-Za-z0-9._/-' | cut -c1-120)";;
+  esac
+  if [ -n "$r" ]; then printf '%s' "$r"; else printf '(utenfor repoet)'; fi
+}
 
 # Databasen måles én gang: mange sjekker nedenfor skal si UNKNOWN (ikke «finnes ikke») når den ikke svarer.
 DB_OK=0; [ "$(psqlq 'SELECT 1')" = "1" ] && DB_OK=1
-table_exists() { [ "$(psqlq "SELECT to_regclass('public.$1') IS NOT NULL")" = "t" ]; }
+# Tabell-sjekken har TRE utfall: «t» (finnes), «f» (finnes ikke) og «x» (feilet: tomt, uleselig eller uventet svar, for eksempel når databasen faller etter SELECT 1). Bare «f» betyr at tabellen mangler; «x» er alltid UNKNOWN.
+table_state() { local out; out="$(psqlq "SELECT to_regclass('public.$1') IS NOT NULL")"; case "$out" in t|f) printf '%s' "$out";; *) printf 'x';; esac; }
 # Alle sjekker med databasen er «ok»-merket: svaret MÅ starte med «ok » (uten markøren er svaret tomt eller feilet = UNKNOWN, aldri en tom måling som ligner et tall).
 dbq_ok() { local out; out="$(psqlq "$1")"; [[ "$out" == ok* ]] || return 1; printf '%s' "${out#ok}"; }
 
@@ -90,11 +101,12 @@ ONESHOT="$(awk '/^services:/{f=1;next} f&&/^[^ #\t]/{exit} f&&/^  [A-Za-z0-9_-]+
 in_list() { printf '%s\n' "$2" | grep -qx -- "$1"; }
 
 # ---------------------------------------------------------------------------------------------------- J00: kodeversjon
-sha="$(git -C "$GIT_ROOT" rev-parse --short HEAD 2>/dev/null)"; branch="$(git -C "$GIT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null)"; dirty="$(git -C "$GIT_ROOT" status --porcelain -- . ':(exclude)docs/evidence' 2>/dev/null | head -n1)"
-branch="$(printf '%s' "$branch" | tr -cd 'A-Za-z0-9._/-' | cut -c1-60)"; sha="$(printf '%s' "$sha" | tr -cd '0-9a-f' | cut -c1-12)"
+# Kun den korte sha-en vises (hex-tegn) og om katalogen er ren: branch-navnet er fri tekst og vises aldri (evidensfilen kan ende i et offentlig repo).
+sha="$(git -C "$GIT_ROOT" rev-parse --short HEAD 2>/dev/null)"; dirty="$(git -C "$GIT_ROOT" status --porcelain -- . ':(exclude)docs/evidence' 2>/dev/null | head -n1)"
+sha="$(printf '%s' "$sha" | tr -cd '0-9a-f' | cut -c1-12)"
 if [ -z "$sha" ]; then record J00_code_version UNKNOWN "fikk ikke lest git-versjon (er dette et git-uttrekk?)"
-elif [ -n "$dirty" ]; then record J00_code_version WARN "$branch @ $sha - arbeidskatalogen har lokale endringer (baselinen gjelder ikke ren kode)"
-else record J00_code_version INFO "$branch @ $sha (ren arbeidskatalog)"; fi
+elif [ -n "$dirty" ]; then record J00_code_version WARN "$sha - arbeidskatalogen har lokale endringer (baselinen gjelder ikke ren kode)"
+else record J00_code_version INFO "$sha (ren arbeidskatalog)"; fi
 
 # ---------------------------------------------------------------------------------------------------- J01: oppetid, omstarter, helse og restart-policy per compose-tjeneste
 IDS="$(dc ps -a -q 2>/dev/null | tr -d '\r' | grep -E '^[0-9a-f]{6,64}$' | tr '\n' ' ')"
@@ -183,21 +195,27 @@ fi
 if [ "$DB_OK" != "1" ]; then record J05_reminder_like UNKNOWN "fikk ikke kontakt med databasen"
 else
   parts=""; failed=""
-  if table_exists business_followups; then
+  ts="$(table_state business_followups)"
+  if [ "$ts" = "t" ]; then
     f="$(dbq_ok "SELECT 'ok ' || count(*) FILTER (WHERE status = 'open')::int || '|' || count(*) FILTER (WHERE status = 'open' AND due_at < now())::int || '|' || count(*) FILTER (WHERE status = 'completed')::int || '|' || count(*) FILTER (WHERE status = 'cancelled')::int FROM business_followups")" || f=""
     f="${f# }"
     if [[ "$f" =~ ^([0-9]+)\|([0-9]+)\|([0-9]+)\|([0-9]+)$ ]]; then parts="$parts oppfølginger: åpne=${BASH_REMATCH[1]} forfalte=${BASH_REMATCH[2]} fullført=${BASH_REMATCH[3]} avlyst=${BASH_REMATCH[4]};"; else failed="$failed oppfølginger"; fi
-  else parts="$parts oppfølginger: tabellen finnes ikke;"; fi
-  if table_exists business_open_loops; then
+  elif [ "$ts" = "f" ]; then parts="$parts oppfølginger: tabellen finnes ikke;"
+  else failed="$failed oppfølginger"; fi
+  ts="$(table_state business_open_loops)"
+  if [ "$ts" = "t" ]; then
     l="$(dbq_ok "SELECT 'ok ' || count(*) FILTER (WHERE status = 'open')::int || '|' || count(*) FILTER (WHERE status = 'resolved')::int FROM business_open_loops")" || l=""
     l="${l# }"
     if [[ "$l" =~ ^([0-9]+)\|([0-9]+)$ ]]; then parts="$parts åpne løkker: åpne=${BASH_REMATCH[1]} løst=${BASH_REMATCH[2]};"; else failed="$failed åpne-løkker"; fi
-  else parts="$parts åpne løkker: tabellen finnes ikke;"; fi
-  if table_exists comms_meeting_commitments; then
+  elif [ "$ts" = "f" ]; then parts="$parts åpne løkker: tabellen finnes ikke;"
+  else failed="$failed åpne-løkker"; fi
+  ts="$(table_state comms_meeting_commitments)"
+  if [ "$ts" = "t" ]; then
     k="$(dbq_ok "SELECT 'ok ' || count(*) FILTER (WHERE status = 'proposed')::int || '|' || count(*) FILTER (WHERE status = 'accepted')::int || '|' || count(*) FILTER (WHERE status = 'dismissed')::int FROM comms_meeting_commitments")" || k=""
     k="${k# }"
     if [[ "$k" =~ ^([0-9]+)\|([0-9]+)\|([0-9]+)$ ]]; then parts="$parts møteforpliktelser: foreslått=${BASH_REMATCH[1]} godtatt=${BASH_REMATCH[2]} avvist=${BASH_REMATCH[3]};"; else failed="$failed møteforpliktelser"; fi
-  else parts="$parts møteforpliktelser: tabellen finnes ikke;"; fi
+  elif [ "$ts" = "f" ]; then parts="$parts møteforpliktelser: tabellen finnes ikke;"
+  else failed="$failed møteforpliktelser"; fi
   if p="$(dbq_ok "SELECT 'ok ' || coalesce(string_agg(replace(type, 'followup.push_', '') || ':' || n, ' ' ORDER BY type), '') FROM (SELECT type, count(*)::int AS n FROM audit_events WHERE type LIKE 'followup.push\_%' AND at >= now() - interval '30 days' GROUP BY type) t")"; then
     shown=""; for tok in $p; do [[ "$tok" =~ ^(reserved|sent|failed|unknown):([0-9]{1,9})$ ]] && shown="$shown ${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"; done
     parts="$parts V2-push siste 30 d:${shown:- ingen}"
@@ -211,11 +229,15 @@ if [ "$DB_OK" != "1" ]; then record J06_crm_scope UNKNOWN "fikk ikke kontakt med
 else
   shown=""; failed=""
   for tbl in business_companies business_contacts business_leads business_opportunities business_activities business_followups business_open_loops business_scores business_churn_assessments; do
-    if table_exists "$tbl"; then n="$(dbq_ok "SELECT 'ok ' || count(*)::int FROM $tbl")" || n=""; n="${n# }"; if is_num "$n"; then shown="$shown ${tbl#business_}=$n"; else failed="$failed ${tbl#business_}"; fi
-    else shown="$shown ${tbl#business_}=finnes-ikke"; fi
+    ts="$(table_state "$tbl")"
+    if [ "$ts" = "t" ]; then n="$(dbq_ok "SELECT 'ok ' || count(*)::int FROM $tbl")" || n=""; n="${n# }"; if is_num "$n"; then shown="$shown ${tbl#business_}=$n"; else failed="$failed ${tbl#business_}"; fi
+    elif [ "$ts" = "f" ]; then shown="$shown ${tbl#business_}=finnes-ikke"
+    else failed="$failed ${tbl#business_}"; fi
   done
-  if table_exists business_change_log; then n="$(dbq_ok "SELECT 'ok ' || count(*)::int FROM business_change_log WHERE created_at >= now() - interval '30 days'")" || n=""; n="${n# }"; if is_num "$n"; then shown="$shown endringslogg-30d=$n"; else failed="$failed endringslogg"; fi
-  else shown="$shown endringslogg-30d=finnes-ikke"; fi
+  ts="$(table_state business_change_log)"
+  if [ "$ts" = "t" ]; then n="$(dbq_ok "SELECT 'ok ' || count(*)::int FROM business_change_log WHERE created_at >= now() - interval '30 days'")" || n=""; n="${n# }"; if is_num "$n"; then shown="$shown endringslogg-30d=$n"; else failed="$failed endringslogg"; fi
+  elif [ "$ts" = "f" ]; then shown="$shown endringslogg-30d=finnes-ikke"
+  else failed="$failed endringslogg"; fi
   if [ -n "$failed" ]; then record J06_crm_scope UNKNOWN "målingen er ufullstendig (feilet:${failed}) |${shown}"
   else record J06_crm_scope INFO "antall rader:${shown}"; fi
 fi
@@ -234,10 +256,13 @@ if [ -d "$EVID_DIR" ]; then
     is_num "$cnt" && [ "$cnt" -gt "$best" ] && { best="$cnt"; bestfile="$f"; }
   done
 fi
+bshown=""; [ -n "$bestfile" ] && bshown="$(shown_path "$bestfile") ($(short_hash "$bestfile"))"
+# PASS krever BÅDE en benchmark-evidens med minst 100 prøver OG en voice-gateway som kjører og er sunn (eller har ingen helsesjekk). «ikke funnet», starter eller ukjent helse gir aldri PASS.
 if [ "$vstate" != "running" ] && [ "$vstate" != "ikke funnet" ]; then record J07_voice FAIL "voice-gateway: $vstate/$vhealth | benchmark-evidens: ${best/#-1/ingen gyldig}"
 elif [ "$vhealth" = "unhealthy" ]; then record J07_voice FAIL "voice-gateway er usunn (running/unhealthy) | benchmark-evidens: ${best/#-1/ingen gyldig}"
-elif [ "$best" -ge 100 ]; then record J07_voice PASS "voice-gateway: $vstate/$vhealth | benchmark-evidens med $best prøver: ${bestfile#"$ROOT"/} ($(short_hash "$bestfile"))"
-elif [ "$best" -ge 0 ]; then record J07_voice WARN "voice-gateway: $vstate/$vhealth | benchmark-evidensen har bare $best prøver (krever minst 100, D-30): ${bestfile#"$ROOT"/}"
+elif [ "$best" -ge 100 ] && [ "$vstate" = "running" ] && { [ "$vhealth" = "healthy" ] || [ "$vhealth" = "none" ]; }; then record J07_voice PASS "voice-gateway: $vstate/$vhealth | benchmark-evidens med $best prøver: $bshown"
+elif [ "$best" -ge 100 ]; then record J07_voice WARN "voice-gateway: $vstate/$vhealth er ikke bekreftet kjørende og sunn, selv om benchmark-evidens med $best prøver finnes: $bshown"
+elif [ "$best" -ge 0 ]; then record J07_voice WARN "voice-gateway: $vstate/$vhealth | benchmark-evidensen har bare $best prøver (krever minst 100, D-30): $bshown"
 else record J07_voice UNKNOWN "voice-gateway: $vstate/$vhealth | ingen benchmark-evidens med minst 100 prøver (D-30 er ikke kjørt; $nbench kandidatfil(er) uten gyldig exit 0 og prøvetall)"; fi
 
 # ---------------------------------------------------------------------------------------------------- J08: pgvector, sporing, off-site og backup-RPO/RTO: FAKTISKE tall (ingen målverdi påstås)
@@ -278,12 +303,19 @@ done
 if [ -z "$newest" ]; then record J09_gate_evidence WARN "ingen HF1/HF2-gate-evidens funnet (kjør nas-hf1-hf2-gate.sh via record-evidence.mjs først)"
 else
   d="${newest_key:0:4}-${newest_key:4:2}-${newest_key:6:2}"; ee="$(epoch_of "$d")"; ne="$(now_epoch)"
-  rel="${newest#"$ROOT"/}"; hsh="$(short_hash "$newest")"
+  rel="$(shown_path "$newest")"; hsh="$(short_hash "$newest")"
+  # En fersk dato er ikke nok: den nyeste filen må også vise en BESTÅTT kjøring. Opptakerens fil sier «- **Exit:** 0»; gatens egen fil (nas-hf1-hf2-gate-<tid>.md) har ingen exit-linje, så den siste «Sammendrag:»-linjen må ha minst én PASS og FAIL=0.
+  gate_ok=0
+  case "$(basename "$newest")" in
+    nas-hf1-hf2-gate-*) grep -E '^Sammendrag: ' "$newest" 2>/dev/null | tail -n1 | grep -qE '^Sammendrag: PASS=[1-9][0-9]* WARN=[0-9]+ UNKNOWN=[0-9]+ FAIL=0 INFO=[0-9]+$' && gate_ok=1;;
+    *) grep -qE '^- \*\*Exit:\*\* 0$' "$newest" 2>/dev/null && gate_ok=1;;
+  esac
   if ! is_num "$ee" || ! is_num "$ne"; then record J09_gate_evidence UNKNOWN "fant $rel ($hsh), men alderen kunne ikke regnes"
   else
     age=$(( (ne - ee) / 86400 ))
     if [ "$age" -lt 0 ]; then record J09_gate_evidence UNKNOWN "$rel ($hsh) har en dato i fremtiden (klokken på verten?)"
-    elif [ "$age" -le 7 ]; then record J09_gate_evidence PASS "siste HF1/HF2-evidens er $age d gammel: $rel ($hsh)"
+    elif [ "$age" -le 7 ] && [ "$gate_ok" = "1" ]; then record J09_gate_evidence PASS "siste HF1/HF2-evidens er $age d gammel: $rel ($hsh)"
+    elif [ "$age" -le 7 ]; then record J09_gate_evidence WARN "siste HF1/HF2-evidens er $age d gammel, men viser ikke en bestått kjøring (krever «Exit: 0», eller «FAIL=0» og minst én PASS i gatens egen fil): $rel ($hsh)"
     else record J09_gate_evidence WARN "siste HF1/HF2-evidens er $age d gammel (over 7 d): $rel ($hsh)"; fi
   fi
 fi
@@ -310,7 +342,7 @@ else
   scan bearer 'Bearer [A-Za-z0-9._~+/=-]{24,}'
   scan url_credentials '[a-z][a-z0-9+.-]{1,12}://[^ /@:]{1,100}:[^ /@]{1,200}@'
   if [ -n "$hits" ]; then record J10_secrets_in_logs FAIL "hemmelighetsformer i loggene (antall rader per mønster, forenklet liste):$hits - roter berørt nøkkel og finn kilden"
-  else record J10_secrets_in_logs WARN "ingen treff på den FORENKLEDE listen (7 mønstre) - opptakeren ($RECORDER) eller node mangler på verten, så full skanning ble ikke gjort; kjør record-evidence.mjs --scan manuelt"; fi
+  else record J10_secrets_in_logs WARN "ingen treff på den FORENKLEDE listen (7 mønstre) - opptakeren (record-evidence.mjs) eller node mangler på verten, så full skanning ble ikke gjort; kjør record-evidence.mjs --scan manuelt"; fi
 fi
 
 write_evidence() {
@@ -325,27 +357,39 @@ write_evidence() {
   printf '%s\n' "${ROWS[@]}"
 }
 # Evidensfilen er best effort, men scriptet skal aldri PÅSTÅ at den ble skrevet når den ikke ble det. Mappen låses (700) KUN hvis scriptet selv opprettet den.
+# Aldri en forutsigbar sti som kan følges eller overskrives: umask 077 (modus 600), noclobber (O_EXCL: en eksisterende fil, også en symlink til en vanlig fil eller en hengende symlink, avvises), symlinker
+# hoppes eksplisitt over (en symlink til for eksempel /dev/null ville ellers godtatt skrivingen), og første LEDIGE navn brukes (<tid>, <tid>-1, ...): en kjøring i samme sekund overskriver aldri en annen.
 evidence_ok=0
 dir_new=0; [ -d "$OUT_DIR" ] || dir_new=1
 if mkdir -p "$OUT_DIR" 2>/dev/null; then
   if [ "$dir_new" = "1" ]; then chmod 700 "$OUT_DIR" 2>/dev/null || true; fi
-  if ( write_evidence > "$OUT_FILE" ) 2>/dev/null; then evidence_ok=1; fi
+  attempt=0
+  while [ "$attempt" -lt 50 ]; do
+    suffix=""; [ "$attempt" -gt 0 ] && suffix="-$attempt"
+    OUT_FILE="$OUT_DIR/nas-jx-baseline-$STAMP$suffix.md"
+    if [ ! -L "$OUT_FILE" ] && ( umask 077; set -C; write_evidence > "$OUT_FILE" ) 2>/dev/null; then evidence_ok=1; break; fi
+    attempt=$((attempt+1))
+  done
 fi
 echo
 echo "Sammendrag: PASS=$PASS WARN=$WARN UNKNOWN=$UNKNOWN FAIL=$FAIL INFO=$INFO"
 if [ $((WARN + UNKNOWN)) -gt 0 ]; then
   echo "OBS: $WARN WARN og $UNKNOWN UNKNOWN er IKKE bestått - les radene over før noe kalles verifisert."
 fi
-# «De fleste sjekkene kunne ikke måles»: samme vilkår for advarselen og for exit 3, så meldingen og koden aldri er uenige.
-mostly_unknown=0; if [ "$UNKNOWN" -ge 3 ] && [ "$UNKNOWN" -gt "$PASS" ]; then mostly_unknown=1; fi
-if [ "$mostly_unknown" = "1" ]; then
-  echo "ADVARSEL: de fleste sjekkene kunne ikke måles (docker-, database- eller loggtilgang?). Kjør som en bruker med docker-tilgang (for eksempel med sudo), og kjør på nytt." >&2
+# Exit 3 = ingen PASS, ELLER flere UNKNOWN enn PASS: samme vilkår for advarslene og for exit-koden, så meldingene og koden aldri er uenige (og identisk med hodekommentaren og runbook §6).
+no_pass=0; if [ "$PASS" -eq 0 ]; then no_pass=1; fi
+more_unknown=0; if [ "$UNKNOWN" -gt "$PASS" ]; then more_unknown=1; fi
+if [ "$no_pass" = "1" ]; then
+  echo "ADVARSEL: ingen sjekk ble bekreftet som bestått (PASS=0): kjøringen kan ikke brukes som baseline." >&2
+fi
+if [ "$more_unknown" = "1" ]; then
+  echo "ADVARSEL: flere sjekker kunne ikke bekreftes (UNKNOWN=$UNKNOWN) enn som bestod (PASS=$PASS): docker-, database- eller loggtilgang? Kjør som en bruker med docker-tilgang (for eksempel med sudo), og kjør på nytt." >&2
 fi
 if [ "$evidence_ok" = "1" ]; then
-  echo "Evidens skrevet til: $OUT_FILE"
+  echo "Evidens skrevet til: $(shown_path "$OUT_FILE")"
 else
-  echo "ADVARSEL: evidensfilen ble IKKE skrevet ($OUT_DIR er ikke skrivbar for $(id -un)). Eies mappen av en annen bruker (for eksempel root etter en tidligere sudo-kjøring), rett den med: sudo chown -R $(id -un):$(id -gn) $OUT_DIR - eller sett JARVIS_ACCEPTANCE_OUT_DIR til en skrivbar mappe. Utdataene over er eneste evidens fra denne kjøringen." >&2
+  echo "ADVARSEL: evidensfilen ble IKKE skrevet (utmappen er ikke skrivbar for denne brukeren, eller alle filnavn er opptatt). Eies mappen av en annen bruker (for eksempel etter en tidligere kjøring med sudo), rett eierskapet med chown, eller sett JARVIS_ACCEPTANCE_OUT_DIR til en skrivbar mappe. Utdataene over er eneste evidens fra denne kjøringen." >&2
 fi
 if [ "$FAIL" -gt 0 ]; then exit 1; fi
-if [ "$PASS" -eq 0 ] || [ "$mostly_unknown" = "1" ]; then exit 3; fi
+if [ "$no_pass" = "1" ] || [ "$more_unknown" = "1" ]; then exit 3; fi
 exit 0

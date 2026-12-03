@@ -1,6 +1,8 @@
 export const STATUS_ORDER: readonly string[];
 export const PLAN_COVERAGE: Readonly<Record<string, "dekket" | "delvis" | "mangler" | "utgår">>;
 export const PHASE_ORDER: readonly string[];
+export const PINNED_COUNTS: Readonly<Record<string, number>>;
+export function assertPinnedMatrix(phases: Record<string, Array<{ id: string }>>): void;
 export function isLocked(status: string): boolean;
 export class MatrixError extends Error {}
 export function loadMatrixDir(dir: string): Record<string, Array<Record<string, unknown> & { id: string; status: string }>>;

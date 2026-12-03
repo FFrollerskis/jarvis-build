@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { PINNED_COUNTS as REPORT_PINNED_COUNTS } from "../../../ops/acceptance/jx-matrix-report.mjs";
 import {
   INVISIBLE_RE, KNOWN_WPS, MAX_LABEL_COMMAS, MAX_LABEL_WORDS, PHASES, PINNED_COUNTS, PINNED_TOTAL, ROOT, STATUSES, allRows, expectedIds, honestyViolations, jxBaseViolations, loadMatrix, ownerViolations, pinViolations, planMarkerProblems, privacyViolations,
   readJsonFile, realEnv, rowShapeProblems, stalenessViolations, structureViolations,
@@ -40,6 +41,11 @@ describe("(a) matrisen: pinnet sett av 102 ID-er og tall per fase (virkelige dat
     expect(pinViolations(loaded.matrix)).toEqual([]);
     expect(allRows(loaded.matrix)).toHaveLength(PINNED_TOTAL);
     expect(Object.values(PINNED_COUNTS).reduce((a, b) => a + b, 0)).toBe(PINNED_TOTAL);
+  });
+
+  it("rapport-kommandoen pinner nøyaktig de samme tallene som vakten: to kopier av det pinnede antallet kan ikke drive fra hverandre", () => {
+    expect(REPORT_PINNED_COUNTS).toEqual(PINNED_COUNTS);
+    expect(Object.keys(REPORT_PINNED_COUNTS)).toEqual([...PHASES]);
   });
 
   it("config/continuity/single-owner.json finnes og er lesbar (jx_bases og prohibitions leses derfra)", () => {

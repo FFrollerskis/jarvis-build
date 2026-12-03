@@ -81,7 +81,7 @@ Evidensen havner i `docs/evidence/<dato>-jx-0-baseline.md` (opptakeren) og i `op
 | J09 | siste HF1/HF2-gate-evidens (sti og kort hash) | PASS ved høyst 7 døgn; ellers WARN; UNKNOWN ved ulesbar alder |
 | J10 | hemmeligheter i loggene (siste 5000 linjer, api og worker; opptakerens `--scan`) | PASS/FAIL med antall per mønster; aldri verdien |
 
-Exit: 0 = ingen FAIL og minst én PASS og ikke flere UNKNOWN enn PASS; 1 = minst én FAIL; 2 = kan ikke kjøre (docker/compose utilgjengelig, eller kjørt med sporing); 3 = de fleste sjekkene kunne ikke bekreftes. `INFO` er måleverdier, ikke vurderinger. `WARN` og `UNKNOWN` er IKKE bestått: les radene før noe kalles verifisert. Utgangsverdiene her er det JX-1..JX-8 senere måles mot; de er målinger akkurat nå, ikke mål.
+Exit: 0 = ingen FAIL, minst én PASS og ikke flere UNKNOWN enn PASS; 1 = minst én FAIL; 2 = kan ikke kjøre (docker/compose utilgjengelig, ugyldig `JARVIS_ACCEPTANCE_DRY_RUN`, eller kjørt med sporing); 3 = ingen FAIL, men ingen PASS eller flere UNKNOWN enn PASS (kjøringen kan ikke brukes som baseline). Koden er sannheten, og hver gren er testet (`nas-jx-baseline.test.mjs`): 0 krever minst én PASS og UNKNOWN ≤ PASS, så like mange UNKNOWN som PASS er fortsatt exit 0. `INFO` er måleverdier, ikke vurderinger. `WARN` og `UNKNOWN` er IKKE bestått: les radene før noe kalles verifisert. Utgangsverdiene her er det JX-1..JX-8 senere måles mot; de er målinger akkurat nå, ikke mål.
 
 ## 7. Verifisering
 
