@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { deviceTrustConfigProblems, deviceTrustMode, type DeviceTrustMode } from "@jarvis/contracts";
-import { DeviceTrustService, type DeviceTrustGate } from "@jarvis/core";
+import { DevicePostureService, DeviceTrustService, type DeviceTrustGate } from "@jarvis/core";
 
 /**
  * WP-MC4a (HF3 MC-4 del a, K8): oppstarten av device trust i api- OG worker-prosessen, KUN med `JARVIS_MC_DEVICE_TRUST=observe` eller `enforce` (eksakt). Flagget leses ÉN gang per prosess, her (og i den rene kontrollen under).
@@ -16,13 +16,18 @@ export interface DeviceTrustRuntime {
   readonly enabled: boolean;
   /** Tjenesten (gaten + signalporten + tilstandssti) når flagget er PÅ; `undefined` ellers. */
   readonly service: DeviceTrustService | undefined;
+  /**
+   * Posture-innsamlingen (K7: intern tjeneste, ratebegrenset, revidert) når flagget er PÅ; `undefined` ellers. PARTIAL: ingen api-rute kaller den ennå (en rute som tar imot klient-oppgitt posture er en egen, trygt avgrenset leveranse); mottakere
+   * (MC-4b, MC-13a, en MDM-adapter) får den herfra.
+   */
+  readonly posture: DevicePostureService | undefined;
   /** Valg til `new SessionGrantService(pool, { ...opts, ...runtime.grants })`: `{}` med flagget AV. */
   readonly grants: { deviceTrust?: DeviceTrustGate };
   /** Valg til `ownerControlsToolDefinitions`/`executiveToolDefinitions` (`...runtime.tools`): `{}` med flagget AV. */
   readonly tools: { deviceTrust?: true };
 }
 
-export const DEVICE_TRUST_OFF: DeviceTrustRuntime = Object.freeze({ mode: "off", enabled: false, service: undefined, grants: Object.freeze({}), tools: Object.freeze({}) });
+export const DEVICE_TRUST_OFF: DeviceTrustRuntime = Object.freeze({ mode: "off", enabled: false, service: undefined, posture: undefined, grants: Object.freeze({}), tools: Object.freeze({}) });
 
 /** Kastes ved en ugyldig konfigurasjon. Meldingen bærer kun problemkodene (aldri verdier). */
 export class DeviceTrustConfigError extends Error {
@@ -59,7 +64,8 @@ export async function startDeviceTrust(args: DeviceTrustStartupArgs): Promise<De
   const log = args.log ?? ((line: Record<string, unknown>) => console.log(JSON.stringify(line)));
   log({ msg: "mc_device_trust_enabled", mode });
   const service = new DeviceTrustService(args.pool, { mode });
-  return { mode, enabled: true, service, grants: { deviceTrust: service }, tools: { deviceTrust: true } };
+  const posture = new DevicePostureService({ pool: args.pool, trust: service });
+  return { mode, enabled: true, service, posture, grants: { deviceTrust: service }, tools: { deviceTrust: true } };
 }
 
 /** Prosess-inngangen (api): en ugyldig konfigurasjon eller en manglende migrasjon avslutter prosessen (kode 1) med en tydelig melding - ingen stille delvis oppstart. */

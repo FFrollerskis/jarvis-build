@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { DeviceTrustService, SessionGrantService, createPool, runMigrations } from "@jarvis/core";
+import { DevicePostureService, DeviceTrustService, SessionGrantService, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { DEVICE_TRUST_OFF, DeviceTrustConfigError, assertDeviceTrustConfig, deviceTrustConfigOrExit, deviceTrustOrExit, startDeviceTrust } from "../src/device-trust-wiring.ts";
 
@@ -95,6 +95,7 @@ describe("B: flagg AV leser ingenting og gir frosne tomme objekter", () => {
       expect(rt.enabled).toBe(false);
       expect(rt.mode).toBe("off");
       expect(rt.service).toBeUndefined();
+      expect(rt.posture).toBeUndefined();
       expect(rt.grants).toEqual({});
       expect(rt.tools).toEqual({});
       expect({ channelBindingMode: "observe", ...rt.grants }).toEqual({ channelBindingMode: "observe" });
@@ -160,6 +161,7 @@ describe("D: observe/enforce", () => {
       expect(rt.mode).toBe(mode);
       expect(rt.service).toBeInstanceOf(DeviceTrustService);
       expect(rt.service?.mode).toBe(mode);
+      expect(rt.posture).toBeInstanceOf(DevicePostureService);
       expect(rt.grants).toEqual({ deviceTrust: rt.service });
       expect(rt.grants.deviceTrust).toBe(rt.service);
       expect(rt.tools).toEqual({ deviceTrust: true });
