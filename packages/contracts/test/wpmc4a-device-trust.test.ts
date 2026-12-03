@@ -5,7 +5,7 @@ import {
   DeviceTrustSignalSchema, DevicePostureEvidenceSchema, DevicePostureReportSchema, ENROLLMENT_METHOD_VALUES, IdentityContextSchema, MC_DEVICE_TRUST_ENV, OS_FAMILIES, POSTURE_EVIDENCE_KINDS, POSTURE_KIND_SOURCES, POSTURE_SOURCES, POSTURE_SOURCE_RANK,
   POSTURE_VALUE_MAX_LENGTH, REAUTHORIZATION_REQUIRED, SIGNAL_REASON, SessionGrantDenialReasonSchema, assembleDeviceEvidence, classForAuthStrength, clientSafeGrantReason, compareVersions, deriveEnrollmentEvidence, deviceTrustConfigProblems,
   deviceTrustMode, evaluateDeviceTrust, evaluateGrantTrust, isDeviceTrustDenialReason, isDeviceTrustState, isLegalTrustTransition, isSafeTrustId, isValidPostureKindSource, isValidTrustSourceReason, parseDeviceTrustPolicy, postureBelowMinimum,
-  trustDecisionAllowsGrant, trustTransitionAllowed, validatePostureValue,
+  trustDecisionAllowsGrant, trustTransitionAllowed, validatePostureValue, VoiceAuthorizationDenialReasonSchema,
   type ActionRiskClass, type DeviceTrustDecision, type DeviceTrustPolicy, type DevicePostureEvidence, type DeviceTrustState, type PostureEvidenceKind, type PostureSource
 } from "@jarvis/contracts";
 
@@ -500,6 +500,15 @@ describe("I: klientsikre avslag (MC3-review I6)", () => {
 
   it("de fire device-trust-grunnene i grant-kontrakten er nøyaktig `DEVICE_TRUST_DENIAL_REASONS` (additivt, etter MC3-grunnene)", () => {
     expect([...SessionGrantDenialReasonSchema.options.slice(9)]).toEqual([...DEVICE_TRUST_DENIAL_REASONS]);
+  });
+
+  it("talegatewayens strenge svarskjema kjenner `reauthorization_required` (ellers ville et enforce-avslag blitt til «autoriteten utilgjengelig»), og INGEN av de interne device-trust-grunnene står der", () => {
+    expect(VoiceAuthorizationDenialReasonSchema.safeParse(REAUTHORIZATION_REQUIRED).success).toBe(true);
+    for (const reason of DEVICE_TRUST_DENIAL_REASONS) expect(VoiceAuthorizationDenialReasonSchema.safeParse(reason).success, reason).toBe(false);
+    // Alle eldre grunner består uendret (additivt, `reauthorization_required` er siste).
+    expect(VoiceAuthorizationDenialReasonSchema.options.at(-1)).toBe("reauthorization_required");
+    expect(VoiceAuthorizationDenialReasonSchema.options).toContain("idp_degraded");
+    expect(VoiceAuthorizationDenialReasonSchema.options).toContain("channel_not_allowed_for_device_kind");
   });
 });
 

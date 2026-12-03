@@ -117,7 +117,9 @@ export const VoiceAuthorizationDenialReasonSchema = z.enum([
    */
   "channel_not_allowed_for_device_kind",
   /** WP-MC3 (kun med `JARVIS_MC_ORG_SESSIONS`): IdP-en er degradert, og en NY høyrisiko-sesjon (`signed`) utstedes ikke (HF3 §14.2). Må stå her av samme grunn som over (strengt parset av talegatewayen). */
-  "idp_degraded"
+  "idp_degraded",
+  /** WP-MC4a (kun med `JARVIS_MC_DEVICE_TRUST=enforce`): enhetens tillit tillater ikke et grant med denne styrken (ÉN klientsikker kode; årsaken står kun i revisjonen). Må stå her av samme grunn som over (strengt parset av talegatewayen). */
+  "reauthorization_required"
 ]);
 export type VoiceAuthorizationDenialReason = z.infer<typeof VoiceAuthorizationDenialReasonSchema>;
 

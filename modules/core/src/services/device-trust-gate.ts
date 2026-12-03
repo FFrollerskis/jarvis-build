@@ -1,11 +1,16 @@
 import type pg from "pg";
 import {
+  DEVICE_TRUST_AUDIT_TYPES,
   evaluateGrantTrust,
+  isDeviceTrustDenialReason,
+  type ActionRiskClass,
   type AuthStrength,
+  type DeviceTrustDenialReason,
   type DeviceTrustFacts,
   type DeviceTrustPolicy,
   type GrantTrustVerdict
 } from "@jarvis/contracts";
+import { writeAudit } from "./audit-writer.ts";
 
 /**
  * WP-MC4a (HF3 MC-4 del a): GRENSEN mellom device trust og de stedene som håndhever den (`authorizeProvenDevice`, `SessionGrantService.issueOn`/`verify`, `OrgSessionService.switchOrg`, `PgDeviceRegistry.approverFor`). Alle tar en `DeviceTrustGate`
@@ -72,4 +77,84 @@ export function trustAuditPayload(mode: DeviceTrustEnforcementMode, surface: Dev
   const strength = typeof authStrength === "string" && KNOWN_STRENGTHS.includes(authStrength) ? (authStrength as AuthStrength) : "unknown";
   const reason = verdict.evaluation.reason !== null && KNOWN_REASONS.includes(verdict.evaluation.reason) ? verdict.evaluation.reason : "unknown";
   return { mode, surface, state, requested_strength: strength, class: verdict.class, decision: verdict.evaluation.decision, reason };
+}
+
+/** Utfallet av én vurdering mot gaten: `reason` er den INTERNE årsaken (aldri til klienten) og er kun meningsfull når `allowed` er usann; `payload` er den faste revisjonsnyttelasten. */
+export interface TrustCheck {
+  readonly allowed: boolean;
+  readonly reason: DeviceTrustDenialReason;
+  readonly cls: ActionRiskClass;
+  readonly payload: Record<string, unknown>;
+}
+
+/** ÉN vurdering for alle flater (utstedelse, verify, switch). Fail closed: en årsak som ikke er en kjent kode blir `device_trust_revoked`. */
+export function trustCheck(gate: Pick<DeviceTrustGate, "mode" | "policy">, facts: DeviceTrustFacts | null, authStrength: unknown, nowMs: number, surface: DeviceTrustSurface): TrustCheck {
+  const verdict = gateVerdict(gate, facts, authStrength, nowMs);
+  const raw = verdict.evaluation.reason;
+  return {
+    allowed: verdict.allowed,
+    reason: isDeviceTrustDenialReason(raw) ? raw : "device_trust_revoked",
+    cls: verdict.class,
+    payload: trustAuditPayload(gate.mode, surface, facts, authStrength, verdict)
+  };
+}
+
+/**
+ * Kastes fra `SessionGrantService.issueOn` i `enforce` når enhetens tillit ikke tillater et grant med denne styrken. Utstedelsen er nektet FØR noe er skrevet (kalleren ruller transaksjonen tilbake og reviderer avslaget i en egen transaksjon).
+ * `reason` er den INTERNE årsaken (klienten får `reauthorization_required`), `audit` den faste nyttelasten (kun koder). Uten gate kastes den aldri, så main sin sti er uendret.
+ */
+export class DeviceTrustIssueDenied extends Error {
+  constructor(readonly reason: DeviceTrustDenialReason, readonly audit: Record<string, unknown>) {
+    super(`device_trust_issue_denied: ${reason}`);
+    this.name = "DeviceTrustIssueDenied";
+  }
+}
+
+export interface TrustIssueSubject {
+  readonly tenant_id: string;
+  readonly person_id: string;
+  readonly device_id: string;
+  readonly session_id: string;
+  readonly auth_strength: unknown;
+  readonly surface: "issue" | "switch";
+}
+
+/**
+ * Utstedelsesgrensen: leser faktaene PÅ kallerens transaksjonsklient (kalleren har låst enhetsraden med `lockDeviceKeyOn`, så en samtidig endring venter) og vurderer. `enforce`: kaster `DeviceTrustIssueDenied` (ingenting er skrevet).
+ * `observe`: skriver `device.trust_would_deny` (decision ALLOW: autorisasjonen gis, raden er en observasjon) og fortsetter uendret.
+ */
+export async function checkTrustOnIssue(client: pg.PoolClient, gate: DeviceTrustGate, subject: TrustIssueSubject, nowMs: number): Promise<void> {
+  const facts = await gate.readFactsOn(client, { tenant_id: subject.tenant_id, device_id: subject.device_id });
+  const check = trustCheck(gate, facts, subject.auth_strength, nowMs, subject.surface);
+  if (check.allowed) return;
+  if (gate.mode === "enforce") throw new DeviceTrustIssueDenied(check.reason, check.payload);
+  await writeAudit(
+    client,
+    { tenant_id: subject.tenant_id, person_id: subject.person_id, session_id: subject.session_id, device_id: subject.device_id },
+    { type: DEVICE_TRUST_AUDIT_TYPES.would_deny, decision: "ALLOW", reason: check.reason, payload: check.payload }
+  );
+}
+
+/**
+ * Begrenser observe-revisjonen i `verify` (kalles ved HVER forespørsel): samme (tenant, enhet, klasse, årsak) skrives høyst én gang pr vindu pr prosess. Kun i minnet, begrenset størrelse (eldste byttes ut): dedupen er en støydemper, aldri
+ * en sikkerhetsgrense (en tapt oppføring gir bare én revisjonsrad til). Bærer ingen hemmeligheter: nøkkelen er id-er og faste koder.
+ */
+export class TrustAuditDedupe {
+  private readonly seen = new Map<string, number>();
+
+  constructor(private readonly ttlMs: number = 5 * 60_000, private readonly maxEntries: number = 2_048) {}
+
+  /** `true` = skriv raden (første gang i vinduet, eller vinduet er utløpt). */
+  shouldWrite(key: string, nowMs: number): boolean {
+    const at = this.seen.get(key);
+    if (at !== undefined && nowMs - at >= 0 && nowMs - at < this.ttlMs) return false;
+    this.seen.delete(key);
+    this.seen.set(key, nowMs);
+    while (this.seen.size > this.maxEntries) {
+      const oldest = this.seen.keys().next().value;
+      if (oldest === undefined) break;
+      this.seen.delete(oldest);
+    }
+    return true;
+  }
 }

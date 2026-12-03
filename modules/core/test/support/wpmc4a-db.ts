@@ -1,8 +1,32 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import type pg from "pg";
-import { fingerprintPem } from "@jarvis/core";
+import { fingerprintPem, type DeviceService } from "@jarvis/core";
 import type { Cast, Mc3Db, Org } from "./wpmc3-fix1-db.ts";
 import { pemOf } from "./wpmc3-fix1-db.ts";
+
+/** En person med en nøkkel testen KAN signere med (MC-3-selens `Cast` beholder bare den offentlige nøkkelen). `addOrg(cast)` bruker `cast.pem` som enhetens nøkkel. */
+export interface SigningCast extends Cast {
+  readonly privateKey: KeyObject;
+}
+
+let signingSeq = 0;
+export async function newSigningCast(db: Mc3Db, prefix: string): Promise<SigningCast> {
+  signingSeq += 1;
+  const person = `p-${prefix}-s${signingSeq}`;
+  await db.admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1)", [person]);
+  const k = generateKeyPairSync("ed25519");
+  const pem = pemOf(k);
+  return { person, pem, fingerprint: fingerprintPem(pem), orgs: [], privateKey: k.privateKey };
+}
+
+/** Enhetsbeviset (utfordring + signatur) en klient sender til `ChannelSessionAuthority`/`VoiceSessionAuthority`: samme form som i S1-testene. */
+export function deviceProofFor(devices: DeviceService, cast: SigningCast, tenant: string, deviceId: string, memorySpace: "business" | "personal" = "business") {
+  const challenge = devices.issueChallenge(deviceId);
+  return {
+    person_id: cast.person, tenant_id: tenant, device_id: deviceId, memory_space: memorySpace,
+    device_proof: { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), cast.privateKey).toString("base64") }
+  };
+}
 
 /**
  * WP-MC4a: små hjelpere oppå MC-3-selen (`wpmc3-fix1-db.ts`) for device trust-testene: flere enheter pr person, direkte lesing av tilstand/historikk/revisjon som admin, og en tilbakekalling gjennom den ELDRE SQL-en (som `revokeDeviceKeyOn`).

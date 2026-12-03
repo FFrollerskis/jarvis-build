@@ -1,8 +1,9 @@
 import type pg from "pg";
-import { channelAllowedForDeviceKind, displayKindLabel, type AuthStrength, type Channel, type IdentityContext, type MemorySpace, type StepUpBindingMode } from "@jarvis/contracts";
+import { DEVICE_TRUST_AUDIT_TYPES, REAUTHORIZATION_REQUIRED, channelAllowedForDeviceKind, displayKindLabel, type AuthStrength, type Channel, type IdentityContext, type MemorySpace, type StepUpBindingMode } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
 import type { DeviceService } from "./device-service.ts";
+import { DeviceTrustIssueDenied } from "./device-trust-gate.ts";
 import type { IdentityDenialReason, IdentityService } from "./identity-service.ts";
 import { OrgSessionIssueDenied, type IssuedSessionGrant, type SessionGrantService } from "./session-grant-service.ts";
 import type { SessionRef, SessionService } from "./session-service.ts";
@@ -87,7 +88,7 @@ export interface ProvenDeviceRequest {
   proven_key_fingerprint: string;
 }
 
-export type DeviceAuthorityDenialReason = IdentityDenialReason | "device_authority_revoked" | "channel_not_allowed_for_device_kind" | "idp_degraded";
+export type DeviceAuthorityDenialReason = IdentityDenialReason | "device_authority_revoked" | "channel_not_allowed_for_device_kind" | "idp_degraded" | typeof REAUTHORIZATION_REQUIRED;
 
 export type DeviceAuthorityOutcome =
   | { ok: true; identity: IdentityContext; session: SessionRef; grant: IssuedSessionGrant }
@@ -204,6 +205,12 @@ export async function authorizeProvenDevice(
     if (err instanceof OrgSessionIssueDenied) {
       await deps.identity.recordDenial(subject, err.reason, "identity.denied", err.audit);
       return { ok: false, reason: err.reason };
+    }
+    // WP-MC4a (kun med `JARVIS_MC_DEVICE_TRUST=enforce`: `issueOn` kaster kun da): enhetens tillit (limited/revoked/mangler posture) tillater ikke et grant med denne styrken. Hele transaksjonen (inkl. sesjonsraden over) er rullet tilbake. Revisjonsraden
+    // `device.trust_denied` bærer den INTERNE årsaken og faste koder; klienten får KUN `reauthorization_required` (aldri hvorfor: ingen orakel for enhetens tilstand eller postureregler). Uten gate kastes dette aldri, så main sin sti er uendret.
+    if (err instanceof DeviceTrustIssueDenied) {
+      await deps.identity.recordDenial(subject, err.reason, DEVICE_TRUST_AUDIT_TYPES.denied, err.audit);
+      return { ok: false, reason: REAUTHORIZATION_REQUIRED };
     }
     throw err;
   }

@@ -21,6 +21,7 @@ import {
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
 import type { DeviceService } from "./device-service.ts";
+import { DeviceTrustIssueDenied } from "./device-trust-gate.ts";
 import { USABLE_MEMBERSHIP_SQL, type IdentityService } from "./identity-service.ts";
 import { OrgSessionIssueDenied, type SessionGrantService, type VerifiedSessionGrant } from "./session-grant-service.ts";
 import type { SessionService } from "./session-service.ts";
@@ -297,6 +298,9 @@ export class OrgSessionService {
                   : "target_membership_unusable";
           throw new SwitchDenied(code, err.audit);
         }
+        // WP-MC4a (kun med `JARVIS_MC_DEVICE_TRUST=enforce`: `issueOn` kaster kun da): måltenantens enhet har ikke den tilliten et grant med denne styrken krever (limited/revoked/mangler posture). Alt i måltenanten rulles tilbake; klienten får den
+        // vanlige grove koden (`switch_denied`), og kilde-tenantens revisjonsrad `session.org_switch_denied` bærer den interne årsaken og faste koder (aldri noe klienten kan lese).
+        if (err instanceof DeviceTrustIssueDenied) throw new SwitchDenied("target_authorization_failed", { detail: err.reason, ...err.audit });
         throw err;
       }
       // Fail closed: en grant-tjeneste uten org-binding (flagget AV der) ville utstedt et grant uten epoke: ALT rulles tilbake.
