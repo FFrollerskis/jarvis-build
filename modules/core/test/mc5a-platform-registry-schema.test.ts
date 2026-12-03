@@ -105,15 +105,15 @@ async function updatePolicy(pool: pg.Pool, riskClass: string, days: number, audi
   }
 }
 
-/** UPDATE av en registerrad med versjonsoekning og revisjonsrad i samme transaksjon. */
-async function updateRow(pool: pg.Pool, id: string, set: string, nextVersion: number, audit = true): Promise<void> {
+/** UPDATE av en registerrad med versjonsoekning og revisjonsrad i samme transaksjon. Hendelsestypen maa passe til statusovergangen (fiks-runde 2, A-N5): `updated` kun naar status er uendret. */
+async function updateRow(pool: pg.Pool, id: string, set: string, nextVersion: number, audit = true, event = "updated"): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     await client.query(`UPDATE platform_secret_registry SET ${set}, updated_by = 'system:test', version = ${nextVersion}, updated_at = now() WHERE platform_secret_id = $1`, [id]);
     if (audit) {
       await client.query(
-        "INSERT INTO platform_secret_audit (event_type, platform_secret_id, registry_version, actor_kind, actor_id, source) VALUES ('updated', $1, $2, 'system', 'test', 'test')", [id, nextVersion]
+        "INSERT INTO platform_secret_audit (event_type, platform_secret_id, registry_version, actor_kind, actor_id, source) VALUES ($3, $1, $2, 'system', 'test', 'test')", [id, nextVersion, event]
       );
     }
     await client.query("COMMIT");
@@ -479,7 +479,7 @@ describe("F: invarianter avviser ugyldige og farlige rader", () => {
     const duplicate = /platform_secret_registry_vault_ref_uq|duplicate key/;
     await insertRow(platformPool, row({ platform_secret_id: "prod.f-retire-idx-a", ...ref }));
     await expect(insertRow(platformPool, row({ platform_secret_id: "prod.f-retire-idx-b", ...ref }))).rejects.toThrow(duplicate);
-    await updateRow(platformPool, "prod.f-retire-idx-a", "status = 'retired', retired_at = now()", 2);
+    await updateRow(platformPool, "prod.f-retire-idx-a", "status = 'retired', retired_at = now()", 2, true, "retired");
     await insertRow(platformPool, row({ platform_secret_id: "prod.f-retire-idx-b", ...ref }));
     await expect(insertRow(platformPool, row({ platform_secret_id: "prod.f-retire-idx-c", ...ref }))).rejects.toThrow(duplicate);
     await expect(insertRow(platformPool, row({ platform_secret_id: "prod.f-retire-idx-a", vault_path: "/retireidx2", vault_key: "F_RETIRE_IDX2" }))).rejects.toThrow(/platform_secret_registry_pkey|duplicate key/);
@@ -770,8 +770,10 @@ describe("G2: revisjonskravet kan ikke omgaas (A-F1) og er transaksjons- og type
     for (const bad of ["registered", "use_denied", "rotation_event_noted", "rotation_policy_changed"]) {
       await expect(withEvent(bad, "prod.g2-type-upd", 2), bad).rejects.toThrow(/platform_secret_registry_unaudited/);
     }
-    for (const [i, good] of ["updated", "rotation_required", "rotated", "migrated", "legacy_removed", "retired", "used"].entries()) {
-      await withEvent(good, "prod.g2-type-upd", 2 + i);
+    // `updated` er lov for en status-uendret endring; de andre endrende hendelsestypene er bundet til sin overgang (A-N5) og avvises for en ventende rad uten statusendring; matrisen i G3 tester HVER lovlige overgang.
+    await withEvent("updated", "prod.g2-type-upd", 2);
+    for (const [i, bound] of ["rotation_required", "rotated", "migrated", "legacy_removed", "retired", "used"].entries()) {
+      await expect(withEvent(bound, "prod.g2-type-upd", 3 + i), bound).rejects.toThrow(/platform_secret_registry_unaudited/);
     }
     // INSERT med en annen hendelsestype enn registered
     const client = await platformPool.connect();
@@ -826,6 +828,88 @@ describe("G2: revisjonskravet kan ikke omgaas (A-F1) og er transaksjons- og type
     expect((await admin.query("SELECT risk_class, max_age_days FROM platform_rotation_policy ORDER BY 1")).rows).toEqual([
       { risk_class: "A", max_age_days: 365 }, { risk_class: "B", max_age_days: 180 }, { risk_class: "C", max_age_days: 90 }, { risk_class: "D", max_age_days: 30 }
     ]);
+  });
+});
+
+describe("G3: hendelsestypen er BUNDET TIL statusovergangen (A-N5) og policy-triggeren er typebundet (M14)", () => {
+  const STATUSES = ["not_migrated", "active", "rotation_due", "retired"] as const;
+  const EVENTS = ["updated", "rotation_required", "rotated", "migrated", "legacy_removed", "retired", "used"] as const;
+  /** Matrisen skrevet UAVHENGIG av SQL-en: (fra, til) -> hendelsestyper som dekker overgangen. Alt annet (inkludert ALT fra retired) skal avvises. */
+  const ALLOWED: Array<[string, string, readonly string[]]> = [
+    ["not_migrated", "not_migrated", ["updated"]], ["not_migrated", "active", ["migrated"]], ["not_migrated", "retired", ["retired"]],
+    ["active", "active", ["updated", "used", "legacy_removed", "rotated"]], ["active", "rotation_due", ["rotation_required"]], ["active", "retired", ["retired"]],
+    ["rotation_due", "rotation_due", ["updated", "used", "legacy_removed", "rotation_required"]], ["rotation_due", "active", ["rotated"]], ["rotation_due", "retired", ["retired"]]
+  ];
+  const ID: Record<string, string> = { not_migrated: "prod.g3-nm", active: "prod.g3-ac", rotation_due: "prod.g3-rd", retired: "prod.g3-rt" };
+  const VALUES: Record<string, string> = {
+    not_migrated: "status = 'not_migrated', rotation_due_reason = NULL, retired_at = NULL",
+    active: "status = 'active', rotation_due_reason = NULL, retired_at = NULL, last_rotated_at = coalesce(last_rotated_at, now())",
+    rotation_due: "status = 'rotation_due', rotation_due_reason = 'max_age', retired_at = NULL",
+    retired: "status = 'retired', rotation_due_reason = NULL, retired_at = now()"
+  };
+
+  /** Proever en overgang i en transaksjon som ALLTID rulles tilbake; SET CONSTRAINTS ALL IMMEDIATE fyrer den utsatte revisjonstriggeren naa (ingenting committes, saa matrisen er ikke-destruktiv). */
+  const attempt = async (from: string, to: string, event: string): Promise<"accepted" | "rejected"> => {
+    const client = await platformPool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(`UPDATE platform_secret_registry SET ${VALUES[to]}, updated_by = 'system:test', version = version + 1, updated_at = now() WHERE platform_secret_id = $1`, [ID[from]]);
+      const version = (await client.query("SELECT version FROM platform_secret_registry WHERE platform_secret_id = $1", [ID[from]])).rows[0].version as number;
+      await client.query("INSERT INTO platform_secret_audit (event_type, platform_secret_id, registry_version, actor_kind, actor_id, source) VALUES ($1, $2, $3, 'system', 'test', 'test')", [event, ID[from], version]);
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      return "accepted";
+    } catch (err) {
+      if (/platform_secret_registry_unaudited/.test((err as Error).message)) return "rejected";
+      throw err;
+    } finally {
+      await client.query("ROLLBACK").catch(() => undefined);
+      client.release();
+    }
+  };
+
+  it("matrisen: HVER (fra-status, til-status, hendelsestype) er enten dekket eller avvist; en avviklet rad kan ikke endres av noen hendelsestype (heller ikke tilbake til levende)", async () => {
+    await insertRow(platformPool, row({ platform_secret_id: ID["not_migrated"], vault_key: "G3_NM", status: "not_migrated" }));
+    await insertRow(platformPool, row({ platform_secret_id: ID["active"], vault_key: "G3_AC", status: "active", last_rotated_at: new Date("2026-11-30T00:00:00Z") }));
+    await insertRow(platformPool, row({ platform_secret_id: ID["rotation_due"], vault_key: "G3_RD", status: "rotation_due", rotation_due_reason: "max_age" }));
+    await insertRow(platformPool, row({ platform_secret_id: ID["retired"], vault_key: "G3_RT", status: "retired", retired_at: new Date("2026-11-30T00:00:00Z") }));
+    const seen: string[] = [];
+    let accepted = 0;
+    for (const from of STATUSES) {
+      for (const to of STATUSES) {
+        const allowed = ALLOWED.find(([f, t]) => f === from && t === to)?.[2] ?? [];
+        for (const event of EVENTS) {
+          const expected = allowed.includes(event) ? "accepted" : "rejected";
+          const got = await attempt(from, to, event);
+          if (got !== expected) seen.push(`${from}>${to} ${event}: forventet ${expected}, fikk ${got}`);
+          if (got === "accepted") accepted += 1;
+        }
+      }
+    }
+    expect(seen).toEqual([]);
+    // 112 kombinasjoner, noeyaktig de listede er lovlige (en tom matrise eller en alt-tillatt trigger gir et annet tall)
+    expect(accepted).toBe(ALLOWED.reduce((sum, [, , events]) => sum + events.length, 0));
+    expect(accepted).toBe(15);
+  }, 120_000);
+
+  it("A-N5: den KONKRETE svakheten: en `used`-rad dekker ikke en avvikling, en `updated`-rad ikke en statusendring, og en `rotated`-rad ikke en migrering", async () => {
+    expect(await attempt("active", "retired", "used")).toBe("rejected");
+    expect(await attempt("active", "retired", "updated")).toBe("rejected");
+    expect(await attempt("not_migrated", "active", "rotated")).toBe("rejected");
+    expect(await attempt("active", "retired", "retired")).toBe("accepted");
+  });
+
+  it("M14: policy-triggeren er TYPEBUNDET: riktig klassekode i en rad av FEIL hendelsestype holder ikke", async () => {
+    const client = await platformPool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("UPDATE platform_rotation_policy SET max_age_days = 100, updated_by = 'system:test' WHERE risk_class = 'B'");
+      await client.query("INSERT INTO platform_secret_audit (event_type, reason_code, changed_fields, actor_kind, actor_id, source) VALUES ('use_denied', 'class_b', ARRAY['max_age_days'], 'system', 'test', 'test')");
+      await expect(client.query("COMMIT")).rejects.toThrow(/platform_rotation_policy_unaudited/);
+    } finally {
+      await client.query("ROLLBACK").catch(() => undefined);
+      client.release();
+    }
+    expect((await admin.query("SELECT max_age_days FROM platform_rotation_policy WHERE risk_class = 'B'")).rows).toEqual([{ max_age_days: 180 }]);
   });
 });
 

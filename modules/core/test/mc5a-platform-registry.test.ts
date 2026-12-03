@@ -9,7 +9,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { ensurePlatformRole } from "../src/services/platform-role.ts";
 import {
   PLATFORM_AUDIT_EVENTS, PLATFORM_AUDIT_FIELDS, PLATFORM_BREAK_GLASS_POLICIES, PLATFORM_CATEGORIES, PLATFORM_ENVIRONMENTS, PLATFORM_OWNER_ROLES, PLATFORM_RISK_CLASSES, PLATFORM_ROTATION_POLICIES,
-  PLATFORM_DENIAL_REASONS, PLATFORM_ROTATION_REASONS, PLATFORM_SERVICES, PLATFORM_STATUSES, PLATFORM_STORAGES, PlatformRegistryError, PlatformSecretRegistry, REASON_CODE_RE, validateRegistration, type PlatformSecretEntry
+  PLATFORM_DENIAL_REASONS, PLATFORM_ROTATION_REASONS, PLATFORM_SERVICES, PLATFORM_STATUSES, PLATFORM_STORAGES, PlatformRegistryError, PlatformSecretRegistry, REASON_CODE_RE, ROTATION_CLOCK_SKEW_MS, validateRegistration, type PlatformSecretEntry
 } from "../src/platform-secrets/index.ts";
 
 /**
@@ -769,5 +769,166 @@ describe("fiks-runde 1: tilstandsmaskin, bakdatering, ventende oppfoeringer og a
     const plain = await registerActive({ platform_secret_id: "prod.f1-oneperson", vault_key: "F1_ONE", risk_class: "D" });
     expect(await code(registry.markRotated(plain.platform_secret_id, OWNER, { rotated_at: now(), reviewer: sameId }))).toBe("reviewer_must_differ");
     expect(await registry.markRotated(e.platform_secret_id, OWNER, { rotated_at: now(), reviewer: SECOND })).toMatchObject({ status: "active" });
+  });
+});
+
+describe("fiks-runde 2: fremtidsdaterte rader (A-N1), SQL-filter foer tak (B-N3), nodprosedyre (B-N2), ventende hendelse (B-N4) og XG16", () => {
+  const SKEW = ROTATION_CLOCK_SKEW_MS;
+  const ahead = (ms: number): PlatformSecretRegistry => new PlatformSecretRegistry(platformPool, { now: () => new Date(clock.current.getTime() + ms) });
+  const waitingEntry = async (over: Record<string, unknown> = {}): Promise<PlatformSecretEntry> => (await registry.register(input(over), OWNER)).entry;
+  const future = async (id: string) => (await registry.listStale()).filter((f) => f.platform_secret_id === id && f.kind === "future_dated_event");
+  const insertAudit = async (id: string, at: string, eventType: string, reason: string | null): Promise<void> => {
+    await platformPool.query(
+      "INSERT INTO public.platform_secret_audit (at, event_type, platform_secret_id, registry_version, reason_code, actor_kind, actor_id, source) VALUES ($1::timestamptz, $2, $3, 1, $4, 'system', 'forger', 'test')", [at, eventType, id, reason]
+    );
+  };
+
+  it("A-N1 (F3a-b): en hendelse fra en klokke som gaar 2 dager FOR blokkerer ikke rotasjon; den meldes som future_dated_event (hoey, 2 dager), og funnet forsvinner naar klokken har passert raden", async () => {
+    const e = await registerActive({ platform_secret_id: "prod.f2-skew", vault_key: "F2_SKEW", risk_class: "D" }, 5);
+    expect(await ahead(2 * DAY).requireRotation(e.platform_secret_id, "leak_suspected", OWNER)).toMatchObject({ applied: true });
+    expect(await future(e.platform_secret_id)).toEqual([{ platform_secret_id: e.platform_secret_id, environment: "prod", category: "dns", risk_class: "D", kind: "future_dated_event", severity: "high", days: 2 }]);
+    expect(await registry.markRotated(e.platform_secret_id, OWNER)).toMatchObject({ status: "active", rotation_due_reason: null });
+    expect(await future(e.platform_secret_id)).toHaveLength(1); // raden er append-only: den ligger der og er fortsatt synlig
+    const t0 = new Date(clock.current.getTime());
+    try {
+      clock.current = new Date(t0.getTime() + 2 * DAY + 1000);
+      expect(await future(e.platform_secret_id)).toEqual([]);
+    } finally {
+      clock.current = t0;
+    }
+  });
+
+  it("A-N1: grensen er INKLUSIV og toleransen er ROTATION_CLOCK_SKEW_MS: en rad datert noeyaktig now + toleranse (og en innenfor) teller og blokkerer, en rad 1 ms utover hoppes over; markRotated og markMigrated likt", async () => {
+    expect(SKEW).toBe(300_000);
+    let i = 0;
+    for (const [label, offset, blocks] of [["paa grensen", SKEW, true], ["1 ms utover", SKEW + 1, false], ["innenfor", 60_000, true]] as const) {
+      i += 1;
+      const live = await registerActive({ platform_secret_id: `prod.f2-edge-r${i}`, vault_key: `F2_EDGE_R${i}`, risk_class: "D" }, 5);
+      await ahead(offset).requireRotation(live.platform_secret_id, "leak_suspected", OWNER);
+      expect(await code(registry.markRotated(live.platform_secret_id, OWNER, { rotated_at: now() })), `markRotated ${label}`).toBe(blocks ? "rotated_at_before_event" : "NO_ERROR");
+      const waiting = await waitingEntry({ platform_secret_id: `prod.f2-edge-m${i}`, vault_key: `F2_EDGE_M${i}`, risk_class: "D" });
+      await ahead(offset).requireRotation(waiting.platform_secret_id, "leak_suspected", OWNER);
+      expect(await code(registry.markMigrated(waiting.platform_secret_id, OWNER, { rotated_at: now(), evidence: "vault_verified" })), `markMigrated ${label}`).toBe(blocks ? "rotated_at_before_event" : "NO_ERROR");
+      // funnet folger SAMME grense: kun rader utover toleransen er future_dated_event
+      expect((await future(live.platform_secret_id)).length, `funn ${label}`).toBe(blocks ? 0 : 1);
+    }
+  });
+
+  it("A-N1 (F3d-f): en forfalsket rad datert 2099 satt inn direkte som platform-rollen blokkerer ikke, meldes (hoey for en rotasjonshendelse, middels ellers) og kan ikke fjernes (append-only); infinity gir dagtall 0, -infinity telles ikke", async () => {
+    const w = await waitingEntry({ platform_secret_id: "prod.f2-forged", vault_key: "F2_FORGED" });
+    await insertAudit(w.platform_secret_id, "2099-01-01T00:00:00Z", "rotation_event_noted", "leak_suspected");
+    const days = Math.floor((Date.parse("2099-01-01T00:00:00Z") - clock.current.getTime()) / DAY);
+    // KUN future_dated_event (raden telles ikke som ubesvart hendelse: ingen migration_pending)
+    expect((await registry.listStale()).filter((f) => f.platform_secret_id === w.platform_secret_id)).toEqual([
+      { platform_secret_id: w.platform_secret_id, environment: "prod", category: "dns", risk_class: "D", kind: "future_dated_event", severity: "high", days }
+    ]);
+    expect(await registry.markMigrated(w.platform_secret_id, OWNER, { rotated_at: now(), evidence: "vault_verified" })).toMatchObject({ status: "active" });
+    await expect(admin.query("DELETE FROM platform_secret_audit WHERE platform_secret_id = $1", [w.platform_secret_id])).rejects.toThrow(/append_only_table/);
+    const used = await registerActive({ platform_secret_id: "prod.f2-forged-used", vault_key: "F2_FORGED_USED" });
+    await insertAudit(used.platform_secret_id, "2099-01-01T00:00:00Z", "used", null);
+    expect(await future(used.platform_secret_id)).toEqual([expect.objectContaining({ kind: "future_dated_event", severity: "medium", days })]);
+    const inf = await registerActive({ platform_secret_id: "prod.f2-forged-inf", vault_key: "F2_FORGED_INF" });
+    await insertAudit(inf.platform_secret_id, "infinity", "rotation_event_noted", "leak_suspected");
+    expect(await future(inf.platform_secret_id)).toEqual([expect.objectContaining({ kind: "future_dated_event", severity: "high", days: 0 })]);
+    expect(await registry.markRotated(inf.platform_secret_id, OWNER, { rotated_at: now() })).toMatchObject({ status: "active" });
+    const minus = await waitingEntry({ platform_secret_id: "prod.f2-forged-minus", vault_key: "F2_FORGED_MINUS" });
+    await insertAudit(minus.platform_secret_id, "-infinity", "rotation_event_noted", "leak_suspected");
+    expect((await registry.listStale()).filter((f) => f.platform_secret_id === minus.platform_secret_id)).toEqual([]); // ingen TypeError, ingen ventende hendelse uten brukbar tid
+    expect(await registry.markMigrated(minus.platform_secret_id, OWNER, { rotated_at: daysAgo(1), evidence: "vault_verified" })).toMatchObject({ status: "active" });
+    // en retired oppfoering med en slik rad er aldri stale
+    const gone = await waitingEntry({ platform_secret_id: "prod.f2-forged-gone", vault_key: "F2_FORGED_GONE" });
+    await insertAudit(gone.platform_secret_id, "2099-01-01T00:00:00Z", "rotation_event_noted", "leak_suspected");
+    await registry.retire(gone.platform_secret_id, OWNER, "decommissioned");
+    expect(await future(gone.platform_secret_id)).toEqual([]);
+  });
+
+  it("B-N3: 201 nyere IKKE-paakrevde notater skjuler ikke en paakrevd hendelse (SQL-filter foer tak): et bakdatert markMigrated avvises fortsatt, mens et tidspunkt etter hendelsen er lov", async () => {
+    const t0 = new Date(clock.current.getTime());
+    try {
+      const w = await waitingEntry({ platform_secret_id: "prod.f2-201", vault_key: "F2_201", risk_class: "D" });
+      clock.current = new Date(t0.getTime() - 60 * 60_000);
+      await registry.requireRotation(w.platform_secret_id, "leak_suspected", OWNER);
+      clock.current = t0;
+      await platformPool.query(
+        `INSERT INTO public.platform_secret_audit (at, event_type, platform_secret_id, registry_version, reason_code, actor_kind, actor_id, source)
+         SELECT $2::timestamptz + g * interval '1 second', 'rotation_event_noted', $1, 1, 'offboarding', 'system', 'noise', 'test' FROM generate_series(1, 201) g`,
+        [w.platform_secret_id, new Date(t0.getTime() - 30 * 60_000)]
+      );
+      expect((await admin.query("SELECT count(*)::int AS n FROM platform_secret_audit WHERE platform_secret_id = $1 AND reason_code = 'offboarding'", [w.platform_secret_id])).rows[0]).toEqual({ n: 201 });
+      expect(await code(registry.markMigrated(w.platform_secret_id, OWNER, { rotated_at: new Date(t0.getTime() - 90 * 60_000), evidence: "vault_verified" }))).toBe("rotated_at_before_event");
+      expect(await registry.markMigrated(w.platform_secret_id, OWNER, { rotated_at: new Date(t0.getTime() - 50 * 60_000), evidence: "vault_verified" })).toMatchObject({ status: "active" });
+    } finally {
+      clock.current = t0;
+    }
+  });
+
+  it("B-N2: nodprosedyren kan ikke svekkes paa en levende oppfoering (two_person -> noe annet, hva som helst -> none); stramming og runbook <-> offline_escrow er lov; en ventende oppfoering kan endres fritt", async () => {
+    const moved = async (id: string, patch: Record<string, unknown>): Promise<string> => {
+      try {
+        await registry.updateMetadata(id, patch as never, OWNER);
+        return "NO_ERROR";
+      } catch (e) {
+        return e instanceof PlatformRegistryError ? `${e.code}:${e.fields?.join(",")}` : "OTHER";
+      }
+    };
+    const strong = await registerActive({ platform_secret_id: "prod.f2-glass-two", vault_key: "F2_GLASS_TWO", risk_class: "D", break_glass_policy: "two_person" });
+    for (const weaker of ["none", "runbook", "offline_escrow"]) expect(await moved(strong.platform_secret_id, { break_glass_policy: weaker }), weaker).toBe("live_entry_weakening:break_glass_policy");
+    expect(await moved(strong.platform_secret_id, { break_glass_policy: "two_person" })).toBe("NO_ERROR");
+    expect((await registry.get(strong.platform_secret_id))?.break_glass_policy).toBe("two_person");
+    const mid = await registerActive({ platform_secret_id: "prod.f2-glass-rb", vault_key: "F2_GLASS_RB", risk_class: "D", break_glass_policy: "runbook" });
+    expect(await moved(mid.platform_secret_id, { break_glass_policy: "none" })).toBe("live_entry_weakening:break_glass_policy");
+    expect(await moved(mid.platform_secret_id, { break_glass_policy: "offline_escrow" })).toBe("NO_ERROR");
+    expect(await moved(mid.platform_secret_id, { break_glass_policy: "runbook" })).toBe("NO_ERROR");
+    expect(await moved(mid.platform_secret_id, { break_glass_policy: "two_person" })).toBe("NO_ERROR");
+    const none = await registerActive({ platform_secret_id: "prod.f2-glass-none", vault_key: "F2_GLASS_NONE", risk_class: "D", break_glass_policy: "none" });
+    expect(await moved(none.platform_secret_id, { break_glass_policy: "offline_escrow" })).toBe("NO_ERROR");
+    const waiting = await waitingEntry({ platform_secret_id: "prod.f2-glass-w", vault_key: "F2_GLASS_W", risk_class: "D", break_glass_policy: "two_person" });
+    expect(await moved(waiting.platform_secret_id, { break_glass_policy: "none" })).toBe("NO_ERROR");
+  });
+
+  it("B-N2: oppgradering av en levende D-oppfoering til special er et BEVISST, revidert unntak (kalenderfristen forsvinner per definisjon): den blir aldri rotation_overdue paa alder, og endringen staar som updated med feltnavnene", async () => {
+    const t0 = new Date(clock.current.getTime());
+    try {
+      const up = await registerActive({ platform_secret_id: "prod.f2-special", vault_key: "F2_SPECIAL", risk_class: "D" }, 1);
+      const stay = await registerActive({ platform_secret_id: "prod.f2-stay-d", vault_key: "F2_STAY_D", risk_class: "D" }, 1);
+      expect(await registry.updateMetadata(up.platform_secret_id, { risk_class: "special", rotation_policy: "runbook_only" }, OWNER)).toMatchObject({ risk_class: "special", rotation_policy: "runbook_only", status: "active" });
+      expect((await auditRows(up.platform_secret_id)).at(-1)).toMatchObject({ event_type: "updated", changed_fields: ["risk_class", "rotation_policy"] });
+      clock.current = new Date(t0.getTime() + 40 * DAY);
+      const overdue = (await registry.listStale()).filter((f) => f.kind === "rotation_overdue" && [up.platform_secret_id, stay.platform_secret_id].includes(f.platform_secret_id));
+      expect(overdue.map((f) => f.platform_secret_id)).toEqual([stay.platform_secret_id]);
+    } finally {
+      clock.current = t0;
+    }
+  });
+
+  it("B-N4: en ubesvart paakrevd hendelse paa en VENTENDE oppfoering laaser risikoklassen (rotation_event_pending), baade senking (D -> C) og et skifte som ville fjernet kravet (B -> D); uendret klasse, en ikke-paakrevd notat og besvart hendelse er fine", async () => {
+    const w = await waitingEntry({ platform_secret_id: "prod.f2-pend", vault_key: "F2_PEND", risk_class: "D" });
+    await registry.requireRotation(w.platform_secret_id, "incident", OWNER);
+    expect(await code(registry.updateMetadata(w.platform_secret_id, { risk_class: "C" }, OWNER))).toBe("rotation_event_pending");
+    expect((await registry.get(w.platform_secret_id))?.risk_class).toBe("D");
+    expect((await registry.listStale()).find((f) => f.platform_secret_id === w.platform_secret_id)).toMatchObject({ kind: "migration_pending", severity: "high" });
+    expect(await code(registry.updateMetadata(w.platform_secret_id, { risk_class: "D", display_name: "Nytt navn her" }, OWNER))).toBe("NO_ERROR");
+    const b = await waitingEntry({ platform_secret_id: "prod.f2-pend-b", vault_key: "F2_PEND_B", risk_class: "B" });
+    await registry.requireRotation(b.platform_secret_id, "offboarding", OWNER);
+    expect(await code(registry.updateMetadata(b.platform_secret_id, { risk_class: "D" }, OWNER))).toBe("rotation_event_pending");
+    const a = await waitingEntry({ platform_secret_id: "prod.f2-pend-a", vault_key: "F2_PEND_A", risk_class: "A" });
+    expect(await registry.requireRotation(a.platform_secret_id, "offboarding", OWNER)).toMatchObject({ required: false });
+    expect(await code(registry.updateMetadata(a.platform_secret_id, { risk_class: "B" }, OWNER))).toBe("NO_ERROR");
+    expect(await registry.markMigrated(w.platform_secret_id, OWNER, { rotated_at: now(), evidence: "vault_verified" })).toMatchObject({ status: "active" });
+    expect(await code(registry.updateMetadata(w.platform_secret_id, { risk_class: "C" }, OWNER))).toBe("live_entry_weakening");
+  });
+
+  it("XG16: hendelsesdagene regnes fra siste rotation_required-rad; et SENERE notat (rotation_event_noted) flytter dem ikke", async () => {
+    const t0 = new Date(clock.current.getTime());
+    try {
+      const e = await registerActive({ platform_secret_id: "prod.f2-days", vault_key: "F2_DAYS", risk_class: "D" }, 1);
+      await registry.requireRotation(e.platform_secret_id, "leak_suspected", OWNER);
+      clock.current = new Date(t0.getTime() + 5 * DAY);
+      expect(await registry.requireRotation(e.platform_secret_id, "owner_change", OWNER)).toMatchObject({ required: true, applied: false });
+      clock.current = new Date(t0.getTime() + 10 * DAY);
+      expect((await registry.listStale()).find((f) => f.platform_secret_id === e.platform_secret_id && f.kind === "rotation_overdue")).toMatchObject({ severity: "high", days: 10 });
+    } finally {
+      clock.current = t0;
+    }
   });
 });

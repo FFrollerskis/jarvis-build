@@ -714,3 +714,38 @@ describe("A-F2/A-L6: verdi-fuzz (deterministisk) - hver verdi-familie avvises i 
     expect(isAuditableServiceName(letters64)).toBe(false);
   });
 });
+
+describe("fiks-runde 2 (A-N1): future_dated_event er et funn (ren funksjon)", () => {
+  const live = (over: Partial<PlatformSecretEntry>): PlatformSecretEntry => entry({ legacy_ref: null, ...over });
+  const waiting = (over: Partial<PlatformSecretEntry>): PlatformSecretEntry => live({ status: "not_migrated", last_rotated_at: null, last_used_at: null, last_used_by_service: null, created_at: daysAgo(1), ...over });
+  const at = (ms: number): Date => new Date(NOW.getTime() + ms);
+
+  it("hoey for en rotasjonshendelse, middels ellers; days = hele dager frem i tid (aldri negativ, 0 for en ubrukelig tid); retired og ukjente id-er gir ingenting; gjelder ogsaa en ventende oppfoering", () => {
+    const entries = [
+      live({ platform_secret_id: "prod.fd-live", vault_key: "FD_LIVE" }),
+      waiting({ platform_secret_id: "prod.fd-wait", vault_key: "FD_WAIT" }),
+      live({ platform_secret_id: "prod.fd-gone", vault_key: "FD_GONE", status: "retired", retired_at: daysAgo(1) }),
+      live({ platform_secret_id: "prod.fd-bad", vault_key: "FD_BAD" })
+    ];
+    const future_dated = new Map<string, { latest: Date; rotation_event: boolean }>([
+      ["prod.fd-live", { latest: at(3 * DAY + 5), rotation_event: true }], ["prod.fd-wait", { latest: at(2 * DAY - 1), rotation_event: false }], ["prod.fd-gone", { latest: at(DAY), rotation_event: true }],
+      ["prod.fd-unknown", { latest: at(DAY), rotation_event: true }], ["prod.fd-bad", { latest: Number.POSITIVE_INFINITY as unknown as Date, rotation_event: true }]
+    ]);
+    const base = { environment: "prod", category: "dns", risk_class: "D", kind: "future_dated_event" } as const;
+    expect(listStaleEntries(entries, NOW, { facts: { future_dated } })).toEqual([
+      { ...base, platform_secret_id: "prod.fd-live", severity: "high", days: 3 },
+      { ...base, platform_secret_id: "prod.fd-bad", severity: "high", days: 0 },
+      { ...base, platform_secret_id: "prod.fd-wait", severity: "medium", days: 1 }
+    ]);
+    expect(listStaleEntries(entries, NOW, { facts: { future_dated: new Map([["prod.fd-live", { latest: at(-DAY), rotation_event: false }]]) } })[0]).toMatchObject({ platform_secret_id: "prod.fd-live", days: 0 });
+    expect(listStaleEntries(entries, NOW, { facts: {} })).toEqual([]);
+  });
+
+  it("rangering: en ekte forfalt rotasjon (hoey) kommer FOER et fremtidsdatert funn (hoey) for samme oppfoering; counts.stale teller id-en en gang", () => {
+    const e = live({ platform_secret_id: "prod.fd-both", vault_key: "FD_BOTH", last_rotated_at: daysAgo(60), last_used_at: daysAgo(1) });
+    const future_dated = new Map([["prod.fd-both", { latest: at(4 * DAY), rotation_event: true }]]);
+    const findings = listStaleEntries([e], NOW, { facts: { future_dated } });
+    expect(findings.map((f) => [f.kind, f.severity])).toEqual([["rotation_overdue", "high"], ["future_dated_event", "high"]]);
+    expect(buildStaleReport([e], NOW, { facts: { future_dated } }).counts).toMatchObject({ stale: 1 });
+  });
+});

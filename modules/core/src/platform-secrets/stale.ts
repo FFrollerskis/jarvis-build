@@ -11,9 +11,11 @@ import type { PlatformCategory, PlatformEnvironment, PlatformRiskClass, Platform
  *     (standard 30 dager etter siste rotasjon/flytting). Isolasjonen er ikke fullfoert saa lenge en gammel kopi finnes.
  *   - `migration_pending` (fiks-runde 1, B-M2): en `not_migrated` oppføring (verdien ligger fortsatt paa gammelt sted, uroterert) som er eldre enn terskelen (standard 30 dager fra opprettelse), eller som har en
  *     PAAKREVD rotasjonshendelse (lekkasje/kompromittering ...) notert som ikke er besvart: `not_migrated` har ingen kalenderfrist og skal likevel ikke vaere usynlig for rotasjonslogikken,
+ *   - `future_dated_event` (fiks-runde 2, A-N1): en revisjonsrad for oppfoeringen er datert mer enn skjevhetstoleransen frem i tid (tjenestelagets klokke gaar foran, eller en rad er satt inn med et forfalsket tidspunkt). Raden
+ *     er append-only og kan ikke fjernes; den blokkerer ikke rotasjon (bakdateringsvakten hopper over den), men skal ikke vaere stille. Alvor: hoey naar raden gjelder en rotasjonshendelse, ellers middels.
  * `retired` er aldri stale (en annen tilstand, ikke forfall). Funnene bærer KUN id/klasse/kategori/miljoe (ingen pekere, ingen navn): trygt aa gi videre til EV-17.
  */
-export type StaleKind = "rotation_overdue" | "unused" | "legacy_copy_remaining" | "migration_pending";
+export type StaleKind = "rotation_overdue" | "unused" | "legacy_copy_remaining" | "migration_pending" | "future_dated_event";
 export type StaleSeverity = "high" | "medium" | "low";
 
 export interface StaleFinding {
@@ -23,7 +25,7 @@ export interface StaleFinding {
   risk_class: PlatformRiskClass;
   kind: StaleKind;
   severity: StaleSeverity;
-  /** Dager forfalt (rotasjon), siden siste bruk (ubrukt) eller siden flytting (gammel kopi). */
+  /** Dager forfalt (rotasjon), siden siste bruk (ubrukt), siden flytting (gammel kopi) eller frem i tid (`future_dated_event`: hvor langt frem den seneste raden ligger). */
   days: number;
 }
 
@@ -35,6 +37,8 @@ export interface StaleFinding {
 export interface RotationFacts {
   required_at?: ReadonlyMap<string, Date>;
   pending_event?: ReadonlyMap<string, { reason: string; at: Date }>;
+  /** Fiks-runde 2 (A-N1): per id, den seneste revisjonsraden datert utover skjevhetstoleransen, og om en av dem er en rotasjonshendelse. Meldes som `future_dated_event` (retired hoppes over). */
+  future_dated?: ReadonlyMap<string, { latest: Date; rotation_event: boolean }>;
 }
 
 export interface StaleOptions {
@@ -77,6 +81,14 @@ export function listStaleEntries(entries: readonly PlatformSecretEntry[], now: D
   const ranked: Ranked[] = [];
   const base = (e: PlatformSecretEntry) => ({ platform_secret_id: e.platform_secret_id, environment: e.environment, category: e.category, risk_class: e.risk_class });
 
+  // En fremtidsdatert revisjonsrad (A-N1) er et funn for enhver ikke-avviklet oppfoering, uavhengig av status: den blokkerer ikke, men skal ikke vaere stille.
+  for (const e of entries) {
+    const ahead = options.facts?.future_dated?.get(e.platform_secret_id);
+    if (ahead === undefined || e.status === "retired") continue;
+    const latest = usableInstant(ahead.latest);
+    ranked.push({ finding: { ...base(e), kind: "future_dated_event", severity: ahead.rotation_event ? "high" : "medium", days: latest === null ? 0 : Math.max(0, wholeDays(latest.getTime() - now.getTime())) }, event: false });
+  }
+
   for (const e of entries) {
     if (e.status === "not_migrated") {
       const pending = options.facts?.pending_event?.get(e.platform_secret_id);
@@ -114,7 +126,7 @@ export function listStaleEntries(entries: readonly PlatformSecretEntry[], now: D
     }
   }
 
-  const kindRank: Record<StaleKind, number> = { rotation_overdue: 0, legacy_copy_remaining: 1, unused: 2, migration_pending: 3 };
+  const kindRank: Record<StaleKind, number> = { rotation_overdue: 0, legacy_copy_remaining: 1, unused: 2, migration_pending: 3, future_dated_event: 4 };
   ranked.sort((a, b) =>
     SEVERITY_RANK[b.finding.severity] - SEVERITY_RANK[a.finding.severity]
     || Number(b.event) - Number(a.event)

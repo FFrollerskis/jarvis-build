@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { PLATFORM_ID_RE } from "./patterns.ts";
-import { PLAN_MAX_AGE_DAYS, assessRotation, effectiveMaxAgeDays, eventRequiresRotation, type RotationPolicyTable } from "./rotation.ts";
+import { EVENT_ROTATION_REASONS, PLAN_MAX_AGE_DAYS, ROTATION_CLOCK_SKEW_MS, assessRotation, effectiveMaxAgeDays, eventRequiresRotation, usableInstant, type RotationPolicyTable } from "./rotation.ts";
 import { buildEv17Export, buildStaleReport, type PlatformEv17Export, type PlatformStaleReport } from "./ev17.ts";
 import { listStaleEntries, type RotationFacts, type StaleFinding, type StaleOptions } from "./stale.ts";
 import {
@@ -256,50 +256,67 @@ export class PlatformSecretRegistry {
   /**
    * Fakta fra REVISJONEN som stale-/EV-17-logikken trenger (fiks-runde 1, B-M2/B-L6): tidspunktet for siste `rotation_required`-rad per id (hendelsesforfall regnes herfra, ikke fra `updated_at` som bruk bumper),
    * og for `not_migrated`: siste notert hendelse som KREVER rotasjon for klassen (ubesvart til `markMigrated`).
+   * Fiks-runde 2 (A-N1): rader datert MER enn skjevhetstoleransen (`ROTATION_CLOCK_SKEW_MS`) etter `now` regnes ikke som hendelser her (samme regel som bakdateringsvakten); de samles i `future_dated` og meldes
+   * som funn (`future_dated_event`) i stedet for aa blokkere stille. `at` er tjenestelagets klokke og er ikke databasebundet.
    */
-  private async rotationFacts(entries: readonly PlatformSecretEntry[]): Promise<RotationFacts> {
-    const required = await this.pool.query("SELECT platform_secret_id, max(at) AS at FROM platform_secret_audit WHERE event_type = 'rotation_required' AND platform_secret_id IS NOT NULL GROUP BY platform_secret_id");
+  private async rotationFacts(entries: readonly PlatformSecretEntry[], now: Date): Promise<RotationFacts> {
+    const limit = new Date(now.getTime() + ROTATION_CLOCK_SKEW_MS);
+    const required = await this.pool.query("SELECT platform_secret_id, max(at) AS at FROM platform_secret_audit WHERE event_type = 'rotation_required' AND platform_secret_id IS NOT NULL AND at <= $1 GROUP BY platform_secret_id", [limit]);
     const required_at = new Map<string, Date>();
-    for (const row of required.rows as Array<{ platform_secret_id: string; at: Date }>) required_at.set(row.platform_secret_id, row.at);
+    for (const row of required.rows as Array<{ platform_secret_id: string; at: unknown }>) {
+      const at = usableInstant(row.at); // pg leverer `-infinity` som et tall: ingen brukbar tid
+      if (at !== null) required_at.set(row.platform_secret_id, at);
+    }
     const waiting = new Map(entries.filter((e) => e.status === "not_migrated").map((e) => [e.platform_secret_id, e] as const));
     const pending_event = new Map<string, { reason: string; at: Date }>();
     if (waiting.size > 0) {
-      const noted = await this.pool.query("SELECT platform_secret_id, reason_code, at FROM platform_secret_audit WHERE event_type = 'rotation_event_noted' AND platform_secret_id = ANY($1) ORDER BY at ASC", [[...waiting.keys()]]);
-      for (const row of noted.rows as Array<{ platform_secret_id: string; reason_code: string | null; at: Date }>) {
+      const noted = await this.pool.query("SELECT platform_secret_id, reason_code, at FROM platform_secret_audit WHERE event_type = 'rotation_event_noted' AND platform_secret_id = ANY($1) AND at <= $2 ORDER BY at ASC", [[...waiting.keys()], limit]);
+      for (const row of noted.rows as Array<{ platform_secret_id: string; reason_code: string | null; at: unknown }>) {
         const entry = waiting.get(row.platform_secret_id);
-        if (entry !== undefined && row.reason_code !== null && eventRequiresRotation(entry.risk_class, row.reason_code as PlatformRotationReason)) pending_event.set(row.platform_secret_id, { reason: row.reason_code, at: row.at });
+        const at = usableInstant(row.at);
+        if (entry !== undefined && at !== null && row.reason_code !== null && eventRequiresRotation(entry.risk_class, row.reason_code as PlatformRotationReason)) pending_event.set(row.platform_secret_id, { reason: row.reason_code, at });
       }
     }
-    return { required_at, pending_event };
+    // Gruppert per id (en rad per oppfoering, aldri en rad per revisjonsrad): en haug fremtidsdaterte rader gir fortsatt ett funn per id.
+    const ahead = await this.pool.query(
+      "SELECT platform_secret_id, max(at) AS latest, bool_or(event_type IN ('rotation_required', 'rotation_event_noted') AND reason_code IS NOT NULL AND reason_code <> 'max_age') AS rotation_event FROM platform_secret_audit WHERE platform_secret_id IS NOT NULL AND at > $1 GROUP BY platform_secret_id", [limit]
+    );
+    const future_dated = new Map<string, { latest: Date; rotation_event: boolean }>();
+    for (const row of ahead.rows as Array<{ platform_secret_id: string; latest: Date; rotation_event: boolean | null }>) future_dated.set(row.platform_secret_id, { latest: row.latest, rotation_event: row.rotation_event === true });
+    return { required_at, pending_event, future_dated };
   }
 
-  /** Tidspunktet for siste hendelse som KREVER rotasjon for oppfoeringen (`rotation_required`/`rotation_event_noted` med en hendelsesaarsak; kalenderen `max_age` er ingen hendelse), eller null. */
-  private async latestRequiredEventAt(client: pg.PoolClient, entry: PlatformSecretEntry): Promise<Date | null> {
+  /**
+   * Tidspunktet for siste hendelse som KREVER rotasjon for oppfoeringen (`rotation_required`/`rotation_event_noted` med en hendelsesaarsak som krever rotasjon for KLASSEN; kalenderen `max_age` er ingen hendelse), eller null.
+   * Filteret ligger i SQL (fiks-runde 2, B-N3): et tak paa antall rader FOER filtreringen lot 201 nyere ikke-paakrevde notater skjule en paakrevd hendelse. Rader datert mer enn skjevhetstoleransen etter `now` hoppes
+   * over (A-N1): en klokke som gaar foran, eller en fremtidsdatert rad satt inn av en plattform-rolle, kan ikke blokkere rotasjon for alltid (raden er append-only); de meldes som `future_dated_event`. Grensen er INKLUSIV:
+   * en rad datert noeyaktig `now + toleranse` teller (selvhelbredende innen toleransen). En `-infinity`-rad er ingen brukbar tid og teller ikke.
+   */
+  private async latestRequiredEventAt(client: pg.PoolClient, entry: PlatformSecretEntry, now: Date): Promise<Date | null> {
+    const reasons = EVENT_ROTATION_REASONS.filter((reason) => eventRequiresRotation(entry.risk_class, reason));
     const r = await client.query(
-      "SELECT reason_code, at FROM platform_secret_audit WHERE platform_secret_id = $1 AND event_type IN ('rotation_required', 'rotation_event_noted') AND reason_code IS NOT NULL ORDER BY at DESC LIMIT 200", [entry.platform_secret_id]
+      "SELECT at FROM platform_secret_audit WHERE platform_secret_id = $1 AND event_type IN ('rotation_required', 'rotation_event_noted') AND reason_code = ANY($2::text[]) AND at <= $3 ORDER BY at DESC LIMIT 1",
+      [entry.platform_secret_id, [...reasons], new Date(now.getTime() + ROTATION_CLOCK_SKEW_MS)]
     );
-    for (const row of r.rows as Array<{ reason_code: string; at: Date }>) {
-      if (row.reason_code !== "max_age" && eventRequiresRotation(entry.risk_class, row.reason_code as PlatformRotationReason)) return row.at;
-    }
-    return null;
+    return usableInstant((r.rows[0] as { at?: unknown } | undefined)?.at);
   }
 
   async listStale(options: StaleOptions = {}, now: Date = this.now()): Promise<StaleFinding[]> {
     const [entries, policy] = await Promise.all([this.list(), this.getRotationPolicy()]);
-    const facts = await this.rotationFacts(entries);
+    const facts = await this.rotationFacts(entries, now);
     return listStaleEntries(entries, now, { policy, facts, ...options });
   }
 
   async staleReport(options: StaleOptions = {}, now: Date = this.now()): Promise<PlatformStaleReport> {
     const [entries, policy] = await Promise.all([this.list(), this.getRotationPolicy()]);
-    const facts = await this.rotationFacts(entries);
+    const facts = await this.rotationFacts(entries, now);
     return buildStaleReport(entries, now, { policy, facts, ...options });
   }
 
   /** Filkontrakten mot EV-17 (`platform-ev17-states/v1`): levende oppføringer som `CredentialState`-er med rotasjonsfrist som utløp. Aldri pekere/verdier. */
   async ev17Export(now: Date = this.now()): Promise<PlatformEv17Export> {
     const [entries, policy] = await Promise.all([this.list(), this.getRotationPolicy()]);
-    return buildEv17Export(entries, now, policy, await this.rotationFacts(entries));
+    return buildEv17Export(entries, now, policy, await this.rotationFacts(entries, now));
   }
 
   // ------------------------------------------------------------------------------------------------------------------------------ registrering og metadata
@@ -363,6 +380,11 @@ export class PlatformSecretRegistry {
       const set: Record<string, unknown> = {};
       for (const f of METADATA_FIELDS) if (f in clean) set[f] = (v.value as unknown as Record<string, unknown>)[f];
       if (current.status !== "not_migrated") this.assertLiveChangeAllowed(current, v.value, set);
+      else if ("risk_class" in set && !same(current.risk_class, set["risk_class"]) && (await this.latestRequiredEventAt(client, current, this.now())) !== null) {
+        // B-N4: en ubesvart paakrevd hendelse (lekkasje/kompromittering/...) kan ikke fjernes ved aa endre risikoklassen: `eventRequiresRotation` leses mot DEN GJELDENDE klassen, saa en klassesenking ville stille slettet
+        // `migration_pending` og bakdateringsvakten. Besvar hendelsen foerst (rotasjon + `markMigrated` datert etter den); deretter gjelder tilstandsmaskinen for levende oppfoeringer.
+        throw new PlatformRegistryError("rotation_event_pending", { fields: ["risk_class"] });
+      }
       // Uten legacy_ref kan en bekreftelse paa fjernet kopi ikke staa igjen (CHECK i databasen).
       if ("legacy_ref" in set && set["legacy_ref"] === null && current.legacy_removed_at !== null) set["legacy_removed_at"] = null;
       return (await this.change(client, current, set, actor, "updated")) ?? current;
@@ -371,8 +393,10 @@ export class PlatformSecretRegistry {
 
   /**
    * Tilstandsmaskinen (fiks-runde 1, B-L4): en LEVENDE oppfoering (active/rotation_due) kan ikke flyttes eller svekkes via `updateMetadata`. Plasseringen (`storage`, `vault_path`, `vault_key`) er bevist ved flyttingen
-   * (`vault_verified`) og kan ikke endres uten nytt bevis; risikoklassen kan ikke senkes, og kalenderfristen kan ikke forlenges eller fjernes (policy/override). Stramming er lov. Veien for aa lempe eller flytte er
-   * aa AVVIKLE oppfoeringen og registrere en ny (flyttingen bevises paa nytt).
+   * (`vault_verified`) og kan ikke endres uten nytt bevis; risikoklassen kan ikke senkes, kalenderfristen kan ikke forlenges eller fjernes (policy/override), og nodprosedyren kan ikke svekkes
+   * (`break_glass_policy`, fiks-runde 2). Stramming er lov. Veien for aa lempe eller flytte er aa AVVIKLE oppfoeringen og registrere en ny (flyttingen bevises paa nytt).
+   * BEVISST UNNTAK (fiks-runde 2, B-N2, dokumentert i runbooken): en OPPGRADERING til `special` er lov paa en levende oppfoering, ogsaa naar kalenderfristen forsvinner (special har per definisjon ingen kalender; rotasjon
+   * krever da en testet prosedyre, og hendelsesreglene er strengere). Endringen revideres som `updated` med feltnavnene (risk_class, rotation_policy).
    */
   private assertLiveChangeAllowed(current: PlatformSecretEntry, merged: NormalizedRegistration, set: Record<string, unknown>): void {
     const moved = (["storage", "vault_path", "vault_key"] as const).filter((f) => f in set && !same((current as unknown as Record<string, unknown>)[f], set[f]));
@@ -387,6 +411,10 @@ export class PlatformSecretRegistry {
     else if (merged.risk_class !== "special" && before !== null && (after === null || after > before)) {
       weakened.push(...(["risk_class", "rotation_policy", "max_age_days_override"] as const).filter((f) => f in set && !same((current as unknown as Record<string, unknown>)[f], set[f])));
     }
+    // Nodprosedyren (fiks-runde 2, B-N2): `two_person` er den eneste som koden selv haandhever (to personer ved rotasjon), og `none` er ingen prosedyre. Aa gaa ned i styrke (two_person -> noe annet, hva som helst -> none)
+    // er en svekkelse; `runbook` <-> `offline_escrow` er likeverdige og lov. Stramming er lov.
+    const glass: Record<string, number> = { none: 0, runbook: 1, offline_escrow: 1, two_person: 2 };
+    if ((glass[merged.break_glass_policy] ?? 0) < (glass[current.break_glass_policy] ?? 0)) weakened.push("break_glass_policy");
     if (weakened.length > 0) throw new PlatformRegistryError("live_entry_weakening", { fields: [...new Set(weakened)] });
   }
 
@@ -405,7 +433,7 @@ export class PlatformSecretRegistry {
       if (current.status !== "not_migrated") throw new PlatformRegistryError("invalid_transition");
       if (current.storage === "platform_vault" && options.evidence !== "vault_verified") throw new PlatformRegistryError("vault_verification_required");
       // En paakrevd rotasjonshendelse som er notert mens oppfoeringen ventet (B-M2) er besvart først av en rotasjon DATERT ETTER hendelsen: et bakdatert grunnlag nuller den ikke (B-L2).
-      const eventAt = await this.latestRequiredEventAt(client, current);
+      const eventAt = await this.latestRequiredEventAt(client, current, this.now());
       if (eventAt !== null && rotatedAt.getTime() < eventAt.getTime()) throw new PlatformRegistryError("rotated_at_before_event");
       const next = await this.change(client, current, { status: "active", last_rotated_at: rotatedAt }, actor, "migrated", { reason: options.evidence === "vault_verified" ? "vault_verified" : "owner_confirmed" });
       return next as PlatformSecretEntry;
@@ -445,7 +473,7 @@ export class PlatformSecretRegistry {
       // For en hendelsesaarsak (lekkasje/kompromittering ...) maa rotasjonen vaere datert ETTER hendelsen (B-L2): et bakdatert tidspunkt nuller ikke en paakrevd rotasjon. Sjekken er UBETINGET for rotation_due (ogsaa
       // et kalenderforfall): `requireRotation` oppgraderer et kalenderforfall til hendelsesaarsaken, og `rotated_at_not_after_previous` dekker besvarte hendelser, men vakten skal ikke avhenge av den invarianten.
       if (current.status === "rotation_due") {
-        const eventAt = await this.latestRequiredEventAt(client, current);
+        const eventAt = await this.latestRequiredEventAt(client, current, this.now());
         if (eventAt !== null && rotatedAt.getTime() < eventAt.getTime()) throw new PlatformRegistryError("rotated_at_before_event");
       }
       const special = current.risk_class === "special";

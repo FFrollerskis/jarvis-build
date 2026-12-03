@@ -60,19 +60,39 @@ CREATE TRIGGER platform_secret_audit_no_truncate
 
 -- Revisjon er paakrevd: hver registerrad-endring maa oeke versjonen med noeyaktig 1 og ha en revisjonsrad for den nye versjonen, av en passende hendelsestype (innsetting = `registered`; endring = en endrende hendelse,
 -- aldri `registered`/`use_denied`/`rotation_event_noted`/`rotation_policy_changed`), SATT INN I SAMME TRANSAKSJON (kontrolleres ved COMMIT).
+-- Hendelsestypen er ogsaa BUNDET TIL STATUSOVERGANGEN (fiks-runde 2, A-N5): en `used`-rad kan ikke dekke en avvikling, en `updated`-rad ikke en statusendring, og en avviklet rad kan ikke endres i det hele tatt
+-- (ingen hendelsestype tillater overgang fra `retired`). Tillatt: updated/used/legacy_removed = status uendret (used/legacy_removed kun for levende oppfoeringer); rotation_required = active|rotation_due -> rotation_due;
+-- rotated = active|rotation_due -> active; migrated = not_migrated -> active; retired = hvilken som helst ikke-avviklet -> retired.
 -- Fast `search_path` med `pg_temp` SIST og fullt kvalifisert tabellnavn (fiks-runde 1, A-F1): en TEMP-tabell med samme navn kan ikke skygge revisjonstabellen og lure kontrollen.
 CREATE FUNCTION platform_secret_registry_require_audit() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  allowed text[];
 BEGIN
-  IF TG_OP = 'UPDATE' AND NEW.version <> OLD.version + 1 THEN
-    RAISE EXCEPTION 'platform_secret_registry_unaudited: % versjonen maa oeke med 1 (var %, ble %)', NEW.platform_secret_id, OLD.version, NEW.version USING ERRCODE = 'check_violation';
+  IF TG_OP = 'INSERT' THEN
+    allowed := ARRAY['registered'];
+  ELSE
+    IF NEW.version <> OLD.version + 1 THEN
+      RAISE EXCEPTION 'platform_secret_registry_unaudited: % versjonen maa oeke med 1 (var %, ble %)', NEW.platform_secret_id, OLD.version, NEW.version USING ERRCODE = 'check_violation';
+    END IF;
+    -- Hendelsestype -> tillatt statusovergang (A-N5). En overgang uten hendelsestype gir en tom liste og avvises.
+    allowed := CASE
+      WHEN OLD.status = 'retired' THEN ARRAY[]::text[]
+      WHEN NEW.status = 'retired' THEN ARRAY['retired']
+      WHEN OLD.status = 'not_migrated' AND NEW.status = 'not_migrated' THEN ARRAY['updated']
+      WHEN OLD.status = 'not_migrated' AND NEW.status = 'active' THEN ARRAY['migrated']
+      WHEN OLD.status = 'active' AND NEW.status = 'active' THEN ARRAY['updated', 'used', 'legacy_removed', 'rotated']
+      WHEN OLD.status = 'active' AND NEW.status = 'rotation_due' THEN ARRAY['rotation_required']
+      WHEN OLD.status = 'rotation_due' AND NEW.status = 'rotation_due' THEN ARRAY['updated', 'used', 'legacy_removed', 'rotation_required']
+      WHEN OLD.status = 'rotation_due' AND NEW.status = 'active' THEN ARRAY['rotated']
+      ELSE ARRAY[]::text[]
+    END;
   END IF;
   IF NOT EXISTS (
     SELECT 1 FROM public.platform_secret_audit a
      WHERE a.platform_secret_id = NEW.platform_secret_id
        AND a.registry_version = NEW.version
        AND a.xmin = pg_catalog.pg_current_xact_id()::xid
-       AND (CASE WHEN TG_OP = 'INSERT' THEN a.event_type = 'registered'
-                 ELSE a.event_type IN ('updated', 'rotation_required', 'rotated', 'migrated', 'legacy_removed', 'retired', 'used') END)) THEN
+       AND a.event_type = ANY (allowed)) THEN
     RAISE EXCEPTION 'platform_secret_registry_unaudited: % versjon % mangler revisjonsrad (av riktig type, i samme transaksjon)', NEW.platform_secret_id, NEW.version USING ERRCODE = 'check_violation';
   END IF;
   RETURN NULL;
