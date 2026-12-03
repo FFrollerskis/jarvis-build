@@ -115,7 +115,9 @@ export const VoiceAuthorizationDenialReasonSchema = z.enum([
    * WP-S1 (JARVIS-111): kanalen `voice` hører ikke til enhetens type (`devices.device_kind`; tillatt for nettleser og talegateway). Kun i modus `enforce`. Må stå her: talegatewayen parser svaret strengt, og en ukjent
    * årsak ville blitt til «autoriteten utilgjengelig» i stedet for et klart avslag.
    */
-  "channel_not_allowed_for_device_kind"
+  "channel_not_allowed_for_device_kind",
+  /** WP-MC3 (kun med `JARVIS_MC_ORG_SESSIONS`): IdP-en er degradert, og en NY høyrisiko-sesjon (`signed`) utstedes ikke (HF3 §14.2). Må stå her av samme grunn som over (strengt parset av talegatewayen). */
+  "idp_degraded"
 ]);
 export type VoiceAuthorizationDenialReason = z.infer<typeof VoiceAuthorizationDenialReasonSchema>;
 

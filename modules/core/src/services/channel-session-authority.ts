@@ -104,7 +104,9 @@ export type ChannelAuthorizationDenialReason =
   /** D-131 funn 1: enhetens nøkkel forsvant mellom bevis og utstedelse - fail-closed. */
   | "device_authority_revoked"
   /** WP-S1 (JARVIS-111): kanalen hører ikke til enhetens type (kun i modus `enforce`; se `device-authority.ts`). */
-  | "channel_not_allowed_for_device_kind";
+  | "channel_not_allowed_for_device_kind"
+  /** WP-MC3 (kun med `JARVIS_MC_ORG_SESSIONS`): IdP-en er degradert og en NY høyrisiko-sesjon (`signed`) utstedes ikke (HF3 §14.2). Klienten får ingen detaljer; prøv igjen senere. */
+  | "idp_degraded";
 
 export type ChannelAuthorizationResult =
   | { ok: true; identity: IdentityContext; session: SessionRef; grant: SessionGrant }

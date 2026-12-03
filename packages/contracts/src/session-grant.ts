@@ -94,7 +94,16 @@ export const SessionGrantDenialReasonSchema = z.enum([
    * WP-S1 (JARVIS-111): grantets kanal hører ikke til enhetens type (`devices.device_kind`) slik typen står NÅ. Kun i modus `enforce`; i `observe` nektes ingenting. Et grant utstedt FØR `enforce` ble slått på (eller
    * før en typeendring) slutter dermed å virke umiddelbart i stedet for å leve ut sin levetid med en kanal serveren ikke lenger tillater.
    */
-  "channel_not_allowed_for_device_kind"
+  "channel_not_allowed_for_device_kind",
+  /**
+   * WP-MC3 (kun med `JARVIS_MC_ORG_SESSIONS`, grant utstedt med en epoke): medlemskapet grantet ble bundet til er ikke lenger det samme (status, roller, grenser eller vindu er endret; raden finnes ikke; eller vinduet har utløpt) - ny autorisasjon kreves.
+   * INTERN: klienten får `reauthorization_required` (`clientSafeGrantReason`), aldri hvorfor.
+   */
+  "grant_membership_changed",
+  /** WP-MC3: organisasjonen har ikke lenger sesjonskapabilitet (`archived`, `delete_pending`, `deleted`, eller en ukjent tilstand). `suspended`/`offboarding` gir fortsatt sesjon (kun lesing). INTERN som over. */
+  "grant_org_not_active",
+  /** WP-MC3: grantet bærer en `policy_version` (MC-7) som ikke lenger er den gjeldende, eller som ikke kan vurderes (fail closed). INTERN som over. */
+  "grant_policy_version_changed"
 ]);
 export type SessionGrantDenialReason = z.infer<typeof SessionGrantDenialReasonSchema>;
 
