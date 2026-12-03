@@ -4,7 +4,7 @@
   "rows": [
     {
       "id": "JX1-01",
-      "label_no": "Kjernetjenester er overvåkede 24/7-tjenester: restart-policy, helse og vakthund",
+      "label_no": "Døgnkontinuerlig drift av kjernetjenestene med restartregel, helsesjekk og vakthund",
       "plan_ref": "JX-1, D-JX-03",
       "status": "PARTIAL",
       "owner_component": "core.watchdog",
@@ -114,7 +114,7 @@
     },
     {
       "id": "JX1-06",
-      "label_no": "Strømgjenoppretting, overvåking, varslingskanal og testet av- og påslåings-runbook",
+      "label_no": "Vertsmaskinen kommer opp igjen etter strømbrudd: overvåking, varsel, testet av/på-runbook",
       "plan_ref": "JX-1",
       "status": "EXTERNAL",
       "owner_component": "jx.resilience",
@@ -203,7 +203,7 @@
     },
     {
       "id": "JX1-10",
-      "label_no": "RTO, RPO og faktisk restarttid lagres som evidens (viser tall, påstår ikke mål)",
+      "label_no": "Målt restarttid, gjenopprettingstid og datatap lagres som evidens, uten å påstå et mål",
       "plan_ref": "JX-1",
       "status": "PARTIAL",
       "owner_component": "core.watchdog",

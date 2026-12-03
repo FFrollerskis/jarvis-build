@@ -36,7 +36,7 @@
       "wps": ["WP-JX4a", "WP-JX4b"],
       "flags": ["JARVIS_CRM_IMPORT"],
       "activation_requires": ["G01", "G02", "G04", "G12", "HF1-DOD-06"],
-      "notes_no": ["Aldri blind full import: først uttrekksrapport og kartlegging (NTB-05)."]
+      "notes_no": ["Ingen blind totalimport eller automatisk sammenslåing: rapport og mapping kommer først (NTB-05)."]
     },
     "JX5": {
       "title_no": "Produksjonstelefoni",
@@ -50,7 +50,7 @@
       "wps": ["WP-JX6a", "WP-JX6b"],
       "flags": ["JARVIS_IDENTITY_PROFILE", "JARVIS_PRESENCE", "JARVIS_IMPACT_VIEW"],
       "activation_requires": ["G01", "G02", "G06", "G16", "HF1-DOD-02"],
-      "notes_no": ["EV-1 er eneste selvmodell og EV-15 eneste målhierarki: JX legger bare til profil, tilstedeværelse og brukerflate (NTB-03)."]
+      "notes_no": ["Selvmodellen tilhører EV-1 og målhierarkiet EV-15; JX bidrar med profil, tilstedeværelse og visning, ikke egne lagre (NTB-03)."]
     },
     "JX7": {
       "title_no": "Kunnskapshull og adaptivt arbeidsområde",

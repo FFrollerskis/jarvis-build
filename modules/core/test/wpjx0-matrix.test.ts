@@ -1,13 +1,13 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  INVISIBLE_RE, KNOWN_WPS, PHASES, PINNED_COUNTS, PINNED_TOTAL, ROOT, STATUSES, allRows, expectedIds, honestyViolations, jxBaseViolations, loadMatrix, ownerViolations, pinViolations, privacyViolations,
+  INVISIBLE_RE, KNOWN_WPS, MAX_LABEL_COMMAS, MAX_LABEL_WORDS, PHASES, PINNED_COUNTS, PINNED_TOTAL, ROOT, STATUSES, allRows, expectedIds, honestyViolations, jxBaseViolations, loadMatrix, ownerViolations, pinViolations, planMarkerProblems, privacyViolations,
   readJsonFile, realEnv, rowShapeProblems, stalenessViolations, structureViolations,
   type Env, type Matrix, type Row, type Status
 } from "./fixtures/wpjx0-matrix-lib.ts";
 
 /**
- * WP-JX0 (HF5 JX-0, K1/K3): kravmatrisen `config/continuity/jx-matrix/<fase>.json` (11 filer, 102 krav) er DATA som kan sjekkes mot repoet, så ingen JX-pakke starter med et uavklart dupliseringsspørsmål.
+ * WP-JX0 (HF5 JX-0, K1/K3): kravmatrisen `config/continuity/jx-matrix/<fase>.json` (11 filer, 102 krav) er data som kan kontrolleres mot repoet; eierskapet er dermed avklart før en JX-pakke begynner.
  * Seks vakter (a-f), hver med en selvtest som feller en bevisst ødelagt matrise (en vakt som aldri feller noe er vakuøs, jf. d398-vacuous-test-guard):
  *   (a) de 102 ID-ene og tallene per fase er PINNET; (b) ærlighet (evidens-stier, teststi, importør for BUILT_WIRED, ordet VERIFIED forbudt); (c) eier-komponent finnes i indeksen, og jx.* avhenger av sin basis;
  *   (d) wp/porter/NTB-regel/eksterne steg; (e) personvern (repoet er offentlig); (f) foreldelse: en pakke som bygger noe en rad kaller «mangler» feller testen til raden er oppdatert i SAMME PR.
@@ -328,6 +328,26 @@ describe("selvtest (e): personvern (ingen navn står i denne fila: de bygges ved
     expect(anyOf(priv({ external_steps: ["tjeneren på 192.168.10.20 må sjekkes"] }), "IP-adresse")).toBe(true);
     expect(anyOf(priv({ external_steps: ["møt opp i Testgata 12 for avtalen"] }), "gateadresse")).toBe(true);
     expect(anyOf(priv({ external_steps: ["kontoret i 0000 Teststed trenger avtalen"] }), "postnummer")).toBe(true);
+  });
+  it("planmarkører: sitattegn, paragraf, sidetall, kapittel-/kolonne-/overskriftsord, to dekningsord, for lang etikett og for lang oppramsing feller; en egen kort setning gjør ikke", () => {
+    const ql = String.fromCodePoint(0xab);
+    const qr = String.fromCodePoint(0xbb);
+    for (const q of [`${ql}tekst${qr}`, '"tekst"', `${String.fromCodePoint(0x201c)}tekst${String.fromCodePoint(0x201d)}`, `${String.fromCodePoint(0x201e)}tekst${String.fromCodePoint(0x201c)}`]) {
+      expect(anyOf(priv({ label_no: `Pilot med ${q} i uken` }), "sitattegn"), q).toBe(true);
+    }
+    expect(anyOf(priv({ label_no: "Pilot etter § 4 i uken" }), "planmarkør")).toBe(true);
+    expect(anyOf(priv({ label_no: "Pilot beskrevet på side 12 i uken" }), "planmarkør")).toBe(true);
+    expect(anyOf(priv({ label_no: "Pilot beskrevet i s. 3 her" }), "planmarkør")).toBe(true);
+    for (const w of ["kapittel", "avsnitt", "kolonne", "overskrift", "masterplan", "sitat"]) expect(anyOf(priv({ external_steps: [`eieren leser ${w} før kjøringen`] }), "planmarkør"), w).toBe(true);
+    expect(anyOf(priv({ label_no: "Pilot dekket og delvis i uken" }), "dekningskolonner")).toBe(true);
+    expect(anyOf(priv({ owner_gap: "ingen eier: dekket, delvis, mangler og utgår" }), "dekningskolonner")).toBe(true);
+    expect(anyOf(priv({ label_no: Array.from({ length: MAX_LABEL_WORDS + 1 }, () => "ord").join(" ") }), "etikett over")).toBe(true);
+    expect(anyOf(priv({ label_no: Array.from({ length: MAX_LABEL_COMMAS + 2 }, () => "ledd").join(", ") }), "oppramsing")).toBe(true);
+    // en egen, kort setning (ett dekningsord, «side» uten tall, 16 ord og 5 komma) er lov
+    expect(priv({ label_no: "Ingen pilot mangler ennå, side om side med eksisterende drift" })).toEqual([]);
+    expect(priv({ label_no: Array.from({ length: MAX_LABEL_WORDS }, () => "ord").join(" ") })).toEqual([]);
+    expect(priv({ label_no: Array.from({ length: MAX_LABEL_COMMAS + 1 }, () => "ledd").join(", ") })).toEqual([]);
+    expect(planMarkerProblems("fri tekst uten markører", true)).toEqual([]);
   });
   it("slektskapsord, kontroll-/retningstegn, usynlige tegn og hemmeligheter feller", () => {
     expect(anyOf(priv({ label_no: "Pilot hos pappa i en bedrift senere" }), "slektskapsord")).toBe(true);

@@ -204,7 +204,7 @@
     },
     {
       "id": "JX5-10",
-      "label_no": "Voice Gateway: STT, TTS, barge-in, turtaking, latens og reserve (ikke koblet til telefon)",
+      "label_no": "Voice Gateway har STT, TTS, avbrudd, turtaking, latens og reserve; ikke koblet til telefon",
       "plan_ref": "JX-5",
       "status": "BUILT_WIRED",
       "owner_component": "core.voice-gateway",
@@ -266,7 +266,7 @@
     },
     {
       "id": "JX5-13",
-      "label_no": "Barge-in, overføring, timeout, leverandørfeil og nettbrudd har dokumentert reserve",
+      "label_no": "Dokumentert reserveløp for avbrudd, videresending, tidsavbrudd, leverandørfeil, nettbrudd",
       "plan_ref": "JX-5",
       "status": "PARTIAL",
       "owner_component": "core.voice-gateway",
@@ -288,7 +288,7 @@
     },
     {
       "id": "JX5-14",
-      "label_no": "Feil innringer-treff kan korrigeres eller splittes uten å ødelegge transkript og revisjon",
+      "label_no": "Feil innringerkobling kan rettes eller deles opp uten skade på transkript og revisjon",
       "plan_ref": "JX-5",
       "status": "PARTIAL",
       "owner_component": "ua.conversation-graph",

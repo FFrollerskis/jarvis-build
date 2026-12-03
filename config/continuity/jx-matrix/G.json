@@ -55,7 +55,7 @@
     },
     {
       "id": "G-03",
-      "label_no": "Sovereign Mode kan aldri waive tenantisolasjon, andres rettigheter eller konstitusjonen",
+      "label_no": "Selv i eiermodus står tenantskillet, andres rettigheter og konstitusjonen fast",
       "plan_ref": "§2, D-JX-14",
       "status": "PARTIAL",
       "owner_component": "ev.safety-constitution",
@@ -77,7 +77,7 @@
     },
     {
       "id": "G-04",
-      "label_no": "Ingen JX-fase er ferdig uten kjørt evidens, feiltester, revisjon og oppdatert runbook",
+      "label_no": "En JX-fase er først ferdig med kjørebevis, negative tester, revisjonsspor og runbook",
       "plan_ref": "§2, D-JX-15",
       "status": "PARTIAL",
       "owner_component": "jx.continuity-audit",

@@ -113,7 +113,7 @@ describe("ingen jx.*-skjerv overlapper en eier (virkelige data) og skanneren mel
   });
   it("selvtest av funn-filteret: en multi-owner-melding som nevner en eier eller jx.*, og bare den, plukkes ut", () => {
     const f = [
-      { rule: "table_multi_owner", message: "tabellen t er eid av flere komponenter (core.policy, jx.x): én funksjon har én eier" },
+      { rule: "table_multi_owner", message: "tabellen t har flere eiere (core.policy, jx.x)" },
       { rule: "file_multi_owner", message: "den autoritative filen f er krevd av flere komponenter (ua.finance, ua.growth): én fil har én eier" },
       { rule: "table_orphan", message: "tabellen t har ingen eier (core.policy)" }
     ];

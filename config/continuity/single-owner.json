@@ -13,7 +13,7 @@
     { "id": "admin_control_center", "label_no": "Admin-kontrollsenter (kontrollsentrene)", "plan_ref": "§1, D-JX-02", "owner_component": "ua.control-center", "owner_gap": null, "proposed_owner": null },
     { "id": "self_model", "label_no": "Selvmodell (EV-1: selvdiagnose, begrensninger, SLO)", "plan_ref": "JX-6, D-JX-16", "owner_component": "ev.self-model", "owner_gap": null, "proposed_owner": null },
     { "id": "goal_hierarchy", "label_no": "Målhierarki (EV-15: eier, business, SLO, oppgaver)", "plan_ref": "JX-6, D-JX-17", "owner_component": null, "owner_gap": "EV-15 har ingen skjerv i programindeksen; foreslått komponent ev.goal-hierarchy (planlagt, HF2)", "proposed_owner": "ev.goal-hierarchy" },
-    { "id": "expert_regime", "label_no": "Ekspertregime (EX: pakker, register, ruter; EV-3/4/10)", "plan_ref": "JX-7, D-JX-18", "owner_component": "ex.expert-registry", "owner_gap": null, "proposed_owner": null },
+    { "id": "expert_regime", "label_no": "Ekspertregime (EX-pakker, -register og -ruting, med EV-3, EV-4 og EV-10)", "plan_ref": "JX-7, D-JX-18", "owner_component": "ex.expert-registry", "owner_gap": null, "proposed_owner": null },
     { "id": "event_transport", "label_no": "Hendelsestransport (konvolutt, utboks, typeregister)", "plan_ref": "§1, D-JX-02", "owner_component": "core.event-transport", "owner_gap": null, "proposed_owner": null }
   ],
   "jx_bases": {

@@ -52,7 +52,7 @@
   "pending_work": [
     {
       "wp": "WP-JX2a",
-      "note": "Planlagt: nye tilleggssentre i det eksisterende kontrollsenterregisteret (Today, Conversations, CRM, Knowledge, Files, Jarvis). Ingen antatte detaljer. Ingen migrasjon.",
+      "note": "Planlagt: seks nye sentre (dagsoversikt, samtaler, CRM, kunnskap, filer og Jarvis) legges til i det eksisterende kontrollsenterregisteret. Ingen antatte detaljer. Ingen migrasjon.",
       "reserved_migrations": []
     },
     {

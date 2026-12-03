@@ -4,7 +4,7 @@
   "rows": [
     {
       "id": "JX2-01",
-      "label_no": "Portefølje- og organisasjonsflater utvider kontrollsenteret, aldri en ny tenant",
+      "label_no": "Portefølje og organisasjon er visninger i kontrollsenteret, aldri en egen tenant",
       "plan_ref": "JX-2, D-JX-10",
       "status": "GATED_BY_PLAN",
       "owner_component": "jx.control-center",
@@ -26,7 +26,7 @@
     },
     {
       "id": "JX2-02",
-      "label_no": "Kontrollsentrene finnes; Today, Conversations, CRM, Knowledge, Files og Jarvis mangler",
+      "label_no": "Seks nye kontrollsentre mangler: dagsoversikt, samtaler, CRM, kunnskap, filer og Jarvis",
       "plan_ref": "JX-2, D-JX-02",
       "status": "PARTIAL",
       "owner_component": "ua.control-center",
@@ -49,7 +49,7 @@
     },
     {
       "id": "JX2-03",
-      "label_no": "Connection Wizard: OAuth, minste scopes, helsetest og tilbakekall uten synlig hemmelighet",
+      "label_no": "Tilkoblingsveiviser: OAuth, minste scopes, helsetest, tilbakekall og skjult hemmelighet",
       "plan_ref": "JX-2",
       "status": "PARTIAL",
       "owner_component": "core.tool-gateway",
@@ -109,7 +109,7 @@
     },
     {
       "id": "JX2-05",
-      "label_no": "Holding og drift i samme portefølje uten å slå sammen tenants, penger eller credentials",
+      "label_no": "Samme portefølje for holding og drift, men tenants, penger og credentials forblir separate",
       "plan_ref": "JX-2, D-JX-10",
       "status": "GATED_BY_PLAN",
       "owner_component": "jx.control-center",
@@ -169,7 +169,7 @@
     },
     {
       "id": "JX2-08",
-      "label_no": "Tverr-tenant-testpakke: null lekkasje i UI, API, søk, minne og varsler",
+      "label_no": "Tenant-isolasjon testes i UI, API, søk, minne og varsler; null lekkasje godtas",
       "plan_ref": "JX-2, D-JX-09",
       "status": "PARTIAL",
       "owner_component": "jx.control-center",
@@ -190,7 +190,7 @@
     },
     {
       "id": "JX2-09",
-      "label_no": "Alle handlinger viser aktiv bruker, organisasjon, kilde, autoritet og revisjonsspor",
+      "label_no": "Hver handling oppgir utøver, organisasjon, opphav, fullmakt og sporbar revisjonslogg",
       "plan_ref": "JX-2, D-JX-09",
       "status": "PARTIAL",
       "owner_component": "ua.control-center",
@@ -212,7 +212,7 @@
     },
     {
       "id": "JX2-10",
-      "label_no": "Tilbakekall stopper nye jobber umiddelbart og avbryter eller isolerer pågående jobber",
+      "label_no": "Ved tilbakekall starter ingen nye jobber, og kjørende jobber stoppes eller skilles ut",
       "plan_ref": "JX-2",
       "status": "PARTIAL",
       "owner_component": "core.tasks",

@@ -29,7 +29,7 @@
     },
     {
       "id": "JX3-02",
-      "label_no": "Utløsere: tid, gjentakelse, hendelse, sted, person, ubesvart melding, møte, systemtilstand",
+      "label_no": "Åtte utløsertyper, fra klokke og gjentakelse til møter, uteblitte svar og driftsstatus",
       "plan_ref": "JX-3",
       "status": "PARTIAL",
       "owner_component": "jx.commitments",
@@ -52,7 +52,7 @@
     },
     {
       "id": "JX3-03",
-      "label_no": "Uttrekk av eksplisitte forpliktelser fra samtaler, e-post, møter og telefon",
+      "label_no": "Direkte uttalte forpliktelser fanges opp i dialog, mail, møtereferat og telefonsamtaler",
       "plan_ref": "JX-3, D-JX-04",
       "status": "PARTIAL",
       "owner_component": "jx.commitments",
@@ -117,7 +117,7 @@
     },
     {
       "id": "JX3-06",
-      "label_no": "Alle åpne løfter vises i Today, per person, per prosjekt og per organisasjon",
+      "label_no": "Today samler åpne forpliktelser, gruppert på person, prosjekt og organisasjon",
       "plan_ref": "JX-3",
       "status": "PARTIAL",
       "owner_component": "jx.commitments",
@@ -136,7 +136,7 @@
     },
     {
       "id": "JX3-07",
-      "label_no": "Eval på minst 200 norske formuleringer med presisjons- og falsk-positiv-porter",
+      "label_no": "Tolkningen måles på minst 200 norske eksempler med grenser for presisjon og falske treff",
       "plan_ref": "JX-3, D-JX-04",
       "status": "NOT_BUILT",
       "owner_component": "jx.commitments",
@@ -199,7 +199,7 @@
     },
     {
       "id": "JX3-10",
-      "label_no": "Utsett, avbryt og fullfør er idempotente på tvers av web, telefon, klokke og stemme",
+      "label_no": "Utsettelse, avbrudd og fullføring tåler gjentakelse fra nett, mobil, klokke og tale",
       "plan_ref": "JX-3",
       "status": "NOT_BUILT",
       "owner_component": "jx.commitments",

@@ -49,7 +49,7 @@
     },
     {
       "id": "JX0-03",
-      "label_no": "Kravmatrise per JX-krav som kan sjekkes mot repoet, med dekket, delvis, mangler og utgår",
+      "label_no": "Kravmatrise med én rad per JX-krav, hvor status kan kontrolleres mot repoet",
       "plan_ref": "JX-0",
       "status": "BUILT_DORMANT",
       "owner_component": "jx.continuity-audit",
@@ -69,7 +69,7 @@
     },
     {
       "id": "JX0-04",
-      "label_no": "Frys nye parallelle tjenester: eksisterende komponent er eier, vokten er mekanisk",
+      "label_no": "Ingen nye tjenester ved siden av eksisterende; funksjonen eies av komponenten som finnes",
       "plan_ref": "JX-0, D-JX-02",
       "status": "BUILT_DORMANT",
       "owner_component": "jx.continuity-audit",
@@ -133,7 +133,7 @@
     },
     {
       "id": "JX0-07",
-      "label_no": "Alle moduler har navngitt eier, kontrakt og runtime-status i programindeksen",
+      "label_no": "Programindeksen gir hver modul en eier, en kontrakt og en driftsstatus",
       "plan_ref": "JX-0",
       "status": "PARTIAL",
       "owner_component": "program.canonical-index",

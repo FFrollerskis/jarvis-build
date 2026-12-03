@@ -15,7 +15,7 @@ export type Status = (typeof STATUSES)[number];
 const BUILT: readonly Status[] = ["BUILT_WIRED", "BUILT_DORMANT"];
 
 /** Planens dekket/delvis/mangler/utgår AVLEDES av statusen (aldri en egen kolonne): samme kart som `ops/acceptance/jx-matrix-report.mjs`. */
-export const PLAN_COVERAGE: Readonly<Record<Status, "dekket" | "delvis" | "mangler" | "utgår">> = {
+export const PLAN_COVERAGE: Readonly<Record<Status, "mangler" | "delvis" | "dekket" | "utgår">> = {
   BUILT_WIRED: "dekket", BUILT_DORMANT: "dekket", PARTIAL: "delvis", NOT_BUILT: "mangler", EXTERNAL: "mangler", GATED_BY_PLAN: "mangler", NOT_TO_BUILD: "utgår"
 };
 
@@ -330,16 +330,32 @@ const PRIVACY_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
   ["postnummer og sted", /\b\d{4}\s+[A-ZÆØÅ][a-zæøå]{2,}/]
 ];
 const DENY_WORDS = /\b(?:pappa|mamma|svigerfar|bestefar|onkel|tante)\b/i;
-/** Tekniske termer og produktnavn fra planen/repoet som får stå med stor forbokstav. Alt annet med stor forbokstav (utenom første ord i en setning og forkortelser) er et mulig navn. */
-export const CAPITAL_ALLOW = new Set([
-  "Jarvis", "Business", "Graph", "Policy", "Gateway", "Voice", "Comms", "Hub", "Control", "Center", "Situation", "Engine", "Commitment", "Reminder", "Presence", "Resolver", "Self", "Model", "Impact",
-  "View", "Expert", "Workspace", "Knowledge", "Gap", "Detector", "Connection", "Wizard", "Registry", "Router", "Pack", "Packs", "Sovereign", "Mode", "Platform", "Operator", "Core", "Owner", "Worker",
-  "Empire", "Portfolio", "Admin", "Holding", "Today", "Conversations", "Files", "Agents", "Operations", "Privacy", "Security", "Value", "Identity", "Mission", "Profile", "Goal", "Stack", "Capability",
-  "Runtime", "Inventory", "Permission", "Map", "Health", "State", "Call", "Session", "Single", "Source", "Truth", "Rule", "Tenant", "Org", "Extraction", "Mapping", "Strangler", "Dry", "Run", "Timeline",
-  "Next", "Action", "Task", "Reminders", "Deadline", "Autostart", "Rejoin", "Resilience", "Baseline", "Audit", "Completion", "Pilot", "Graduation", "Chaos", "Pause", "Revoke", "Kill", "Switch",
-  "DoD", "OAuth", "DNS", "Wizard"
-]);
+/** Tekniske termer og produktnavn i repoet som får stå med stor forbokstav (alfabetisk; kun ord som faktisk brukes). Alt annet med stor forbokstav (utenom første ord i en setning og forkortelser) er et mulig navn. */
+export const CAPITAL_ALLOW = new Set(["Business", "DoD", "Gateway", "Graph", "Jarvis", "OAuth", "Router", "Today", "Voice"]);
 const FREE_TEXT_KEYS = ["label_no", "owner_gap"] as const;
+
+/**
+ * Planmarkører: tegn og ord som avslører at en tekst er hentet fra en plan (sitat, paragraf, sidetall, kolonne- og overskriftsord). Egen formulering trenger dem aldri. Vakten leser aldri plantekst
+ * (den finnes ikke i repoet): den feller kun formen, og den ordrette sammenligningen mot planene gjøres utenfor repoet av den som har dem (reviewerens shingle-skann).
+ */
+const QUOTE_CHAR_RE = new RegExp(`["${cp(0xab)}${cp(0xbb)}${range(0x201c, 0x201f)}]`);
+const PLAN_MARKER_RE = /§|\b(?:side|s\.|p\.|pp\.)\s*\d|\b(?:kapittel|avsnitt|kolonne|overskrift|masterplan|sitat)/i;
+/** De fire dekningsordene er planens kolonnenavn: ett ord alene er vanlig norsk, men to eller flere i samme tekst er en kolonneliste. */
+const COVERAGE_WORD_RE = /(?<![\p{L}])(?:dekket|delvis|mangler|utgår)(?![\p{L}])/giu;
+export const MAX_LABEL_WORDS = 16;
+export const MAX_LABEL_COMMAS = 5;
+
+export function planMarkerProblems(text: string, isLabel: boolean): string[] {
+  const out: string[] = [];
+  if (QUOTE_CHAR_RE.test(text)) out.push("sitattegn");
+  if (PLAN_MARKER_RE.test(text)) out.push("planmarkør (paragraf, sidetall, kolonne-, kapittel- eller overskriftsord)");
+  if (new Set((text.match(COVERAGE_WORD_RE) ?? []).map((w) => w.toLowerCase())).size >= 2) out.push("liste over planens dekningskolonner");
+  if (isLabel) {
+    if (text.split(/\s+/).filter((w) => w.length > 0).length > MAX_LABEL_WORDS) out.push(`etikett over ${MAX_LABEL_WORDS} ord`);
+    if (text.split(",").length - 1 > MAX_LABEL_COMMAS) out.push(`oppramsing med over ${MAX_LABEL_COMMAS + 1} ledd (ligner en kopiert liste)`);
+  }
+  return out;
+}
 
 export function privacyViolations(rows: readonly Row[]): string[] {
   const out: string[] = [];
@@ -352,6 +368,9 @@ export function privacyViolations(rows: readonly Row[]): string[] {
     for (const t of [...texts, r.plan_ref, ...r.evidence]) {
       for (const [name, re] of PRIVACY_PATTERNS) if (re.test(t)) out.push(`${r.id}: ${name} i «${t.slice(0, 40)}»`);
       if (DENY_WORDS.test(t)) out.push(`${r.id}: personlig slektskapsord i «${t.slice(0, 40)}» (bruk generiske betegnelser: eier, ekstern pilot-tenant)`);
+    }
+    for (const [i, t] of [r.label_no, r.owner_gap ?? "", ...r.external_steps].entries()) {
+      for (const p of planMarkerProblems(t, i === 0)) out.push(`${r.id}: ${p} i «${t.slice(0, 40)}» (skriv egen, kort formulering)`);
     }
     for (const t of texts) {
       const tokens = t.split(/(\s+)/);

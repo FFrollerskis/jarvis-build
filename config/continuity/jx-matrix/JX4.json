@@ -4,7 +4,7 @@
   "rows": [
     {
       "id": "JX4-01",
-      "label_no": "CRM-mappen importeres skrivebeskyttet til en kontrollert analysejobb",
+      "label_no": "Kun lesetilgang: CRM-mappen mates inn i en avgrenset analysekjøring",
       "plan_ref": "JX-4, D-JX-05",
       "status": "EXTERNAL",
       "owner_component": "jx.crm-calls",
@@ -17,7 +17,7 @@
       "gates": [],
       "flags": [],
       "external_steps": [
-        "eieren leverer CRM-mappen når JX-4 starter, med lisens og hemmeligheter avklart"
+        "eier overleverer CRM-mappen ved oppstart av JX-4; lisens og hemmeligheter ryddes først"
       ],
       "pc_refs": []
     },
@@ -126,7 +126,7 @@
     },
     {
       "id": "JX4-07",
-      "label_no": "E-post-, kalender- og telefonhendelser kobles til kundetidslinje og åpne løkker",
+      "label_no": "Hendelser fra mail, kalender og telefon føres inn i kundeforløpet og de åpne trådene",
       "plan_ref": "JX-4",
       "status": "PARTIAL",
       "owner_component": "ua.business",
@@ -163,7 +163,7 @@
     },
     {
       "id": "JX4-09",
-      "label_no": "Kundespørsmål gir kildebelagt tidslinje, status, siste kontakt, løfter og neste handling",
+      "label_no": "Kundeoppslag svarer med kilder: forløp, status, sist kontaktet, avtaler og neste steg",
       "plan_ref": "JX-4",
       "status": "PARTIAL",
       "owner_component": "ua.business",
@@ -182,7 +182,7 @@
     },
     {
       "id": "JX4-10",
-      "label_no": "Feil sammenslåing av person eller selskap kan reverseres uten datatap",
+      "label_no": "En uriktig sammenslått person eller firma kan skilles ut igjen uten at data går tapt",
       "plan_ref": "JX-4, D-JX-05",
       "status": "PARTIAL",
       "owner_component": "jx.crm-calls",
@@ -202,7 +202,7 @@
     },
     {
       "id": "JX4-11",
-      "label_no": "Tenant, retensjon, RLS og revisjon gjelder alle importerte CRM-objekter",
+      "label_no": "Importerte CRM-objekter følger de samme reglene for tenant, retensjon, RLS og revisjon",
       "plan_ref": "JX-4, D-JX-09",
       "status": "PARTIAL",
       "owner_component": "jx.crm-calls",

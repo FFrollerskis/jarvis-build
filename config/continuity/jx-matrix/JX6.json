@@ -4,7 +4,7 @@
   "rows": [
     {
       "id": "JX6-01",
-      "label_no": "EV-1 er eneste selvmodell; kapabilitetsgraf, inventar og tillatelseskart mangler",
+      "label_no": "Selvmodellen er EV-1 alene; det mangler kapabilitetsgraf, inventar og tillatelseskart",
       "plan_ref": "JX-6, D-JX-16",
       "status": "PARTIAL",
       "owner_component": "ev.self-model",
@@ -77,7 +77,7 @@
     },
     {
       "id": "JX6-04",
-      "label_no": "EV-15 er eneste målhierarki; JX legger bare til visning og kobling",
+      "label_no": "Målhierarkiet eies av EV-15; JX bidrar kun med visning og kobling",
       "plan_ref": "JX-6, D-JX-17",
       "status": "GATED_BY_PLAN",
       "owner_component": null,
@@ -202,7 +202,7 @@
     },
     {
       "id": "JX6-10",
-      "label_no": "Selvtilstand oppdateres innen 60 sekunder etter endret worker-, connector- eller enhet",
+      "label_no": "Etter en endring i worker, connector eller enhet er selvtilstanden à jour innen ett minutt",
       "plan_ref": "JX-6",
       "status": "NOT_BUILT",
       "owner_component": "ev.self-model",
@@ -222,7 +222,7 @@
     },
     {
       "id": "JX6-11",
-      "label_no": "Jarvis beskrives som systembevisst programvare, uten påstand om bevissthet eller følelser",
+      "label_no": "Beskrivelsen av Jarvis hevder aldri bevissthet eller følelser, bare systeminnsikt",
       "plan_ref": "JX-6, D-JX-07",
       "status": "BUILT_WIRED",
       "owner_component": "ev.self-model",
