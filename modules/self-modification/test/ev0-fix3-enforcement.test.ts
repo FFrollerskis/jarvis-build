@@ -125,17 +125,20 @@ describe("B: forankring - tester, dokumenter, andre kataloger og nære bom er IK
   });
 });
 
-describe("C: gulvet er monotont og tellingene er festet (127 filsonder, 19 katalogsonder, 53 mønstre, 102 manifestregler)", () => {
-  it("C1: de seks nye sondene ligger SIST (etter de 121 fra fix1/fix2), i fast rekkefølge, uten duplikater", () => {
-    expect(REQUIRED_PROTECTED_PROBES.slice(121)).toEqual(FIX3_FILES);
-    expect(REQUIRED_PROTECTED_PROBES).toHaveLength(127);
-    expect(new Set(REQUIRED_PROTECTED_PROBES).size).toBe(127);
-    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES).toHaveLength(19);
+describe("C: gulvet er monotont og tellingene fra fix3 er festet (127 filsonder, 19 katalogsonder, 53 mønstre, 102 manifestregler; fix4 legger kun til SIST: de endelige tallene står i ev0-fix4-enforcement)", () => {
+  it("C1: de seks nye sondene ligger SIST blant de 127 (etter de 121 fra fix1/fix2), i fast rekkefølge, uten duplikater; fix4-sondene kommer etter", () => {
+    expect(REQUIRED_PROTECTED_PROBES.slice(121, 127)).toEqual(FIX3_FILES);
+    expect(REQUIRED_PROTECTED_PROBES.length).toBeGreaterThanOrEqual(127);
+    expect(new Set(REQUIRED_PROTECTED_PROBES.slice(0, 127)).size).toBe(127);
+    expect(new Set(REQUIRED_PROTECTED_PROBES).size).toBe(REQUIRED_PROTECTED_PROBES.length);
+    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(0, 19)).toHaveLength(19);
   });
 
-  it("C2: tellingene i runbooken: 53 hardkodede mønstre (34 regex-oppføringer + 16 rot-forankrede kataloger + 3 på alle nivåer), 102 manifestregler", () => {
-    expect(FORBIDDEN_PATH_PATTERNS).toHaveLength(53);
-    expect(manifest().protected_paths).toHaveLength(102);
+  it("C2: tellingene i runbooken for fix3: 53 hardkodede mønstre (34 regex-oppføringer + 16 rot-forankrede kataloger + 3 på alle nivåer), 102 manifestregler (de samme står uendret FØRST etter fix4)", () => {
+    expect(FORBIDDEN_PATH_PATTERNS.length).toBeGreaterThanOrEqual(53);
+    expect(FORBIDDEN_PATH_PATTERNS.slice(0, 53)).toHaveLength(53);
+    expect(manifest().protected_paths.length).toBeGreaterThanOrEqual(102);
+    expect(manifest().protected_paths.slice(0, 102)).toHaveLength(102);
   });
 
   it("C3: HVERT hardkodet mønster dekkes av minst én sonde, HVER manifestregel dekker minst én sonde (ingen døde mønstre/regler), også de tre/seks nye", () => {

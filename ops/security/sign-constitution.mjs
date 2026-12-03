@@ -126,7 +126,25 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   // WP-EV0 fix3 (delta-review L-1): betalingswebhook-verifisering (fire leverandører), HMAC-servicetokenet og klasse D-kjedens måltilstand (se constitution.ts)
   "modules/finance/src/stripe-webhook.ts", "modules/finance/src/vipps-webhook.ts",
   "modules/finance/src/wallester-webhook.ts", "modules/finance/src/neonomics-webhook.ts",
-  "apps/browser-gateway/src/service-token.ts", "modules/finance/src/class-d-checks.ts"
+  "apps/browser-gateway/src/service-token.ts", "modules/finance/src/class-d-checks.ts",
+  // WP-EV0 fix4 («E3-fullføring»): håndhevingskilder fra WP-S1, MC8a, AUTH2a, T1, MC1a og MC2 (se constitution.ts; hele `src/`-trær er katalogsondene under)
+  "packages/contracts/src/device-kind.ts", "packages/contracts/src/stepup-binding.ts",
+  "modules/core/scripts/check-schema-classes.ts", "modules/core/src/db/schema-classes.baseline.json",
+  "modules/core/src/testing/schema-classes/rules.ts",
+  "modules/tool-gateway/src/class-c-pipeline.ts", "modules/tool-gateway/src/class-c-adapters.ts",
+  "modules/tool-gateway/src/class-c-adapter-drive.ts", "modules/tool-gateway/src/class-c-adapter-github.ts",
+  "modules/tool-gateway/src/class-c-coverage.ts", "modules/business/src/class-c-adapter.ts",
+  "modules/growth/src/class-c-adapter.ts", "apps/api/src/class-c-wiring.ts",
+  "packages/contracts/src/request-digest.ts", "modules/tool-gateway/src/ledger-reservation.ts",
+  "modules/tool-gateway/src/ledger-reconcile.ts", "modules/tool-gateway/src/idempotency-requirements.ts",
+  "packages/contracts/src/identity-provider.ts", "modules/core/src/services/verified-login.ts",
+  "modules/core/src/services/oidc-attempt-store.ts", "modules/core/src/services/oidc-login-service.ts",
+  "modules/core/src/services/idp-link-service.ts", "apps/api/src/oidc-wiring.ts",
+  "apps/api/src/oidc-routes.ts", "packages/provider-adapters/src/oidc/id-token.ts",
+  "packages/contracts/src/organization.ts",
+  "modules/core/src/services/membership-service.ts", "modules/core/src/services/org-lifecycle.ts",
+  "modules/core/src/services/org-profile.ts", "apps/api/src/mc-membership.ts",
+  "modules/empire/src/verify-grant.ts"
 ]);
 
 /** MÅ være identisk med `REQUIRED_PROTECTED_DIRECTORY_PROBES` i constitution.ts (testet): katalogene SELV. */
@@ -135,7 +153,9 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES = Object.freeze([
   ".github", "infra", "docs/security", "docs/remediation",
   "config/evolution", "config/program", "ops/security", "ops/break-glass",
   "ops/backup", "ops/job-runner", "ops/claude-worker", "modules/watchdog",
-  ".git", ".claude", ".husky"
+  ".git", ".claude", ".husky",
+  // WP-EV0 fix4: kataloger der hele `src/`-treet er håndheving: skjemaklasselinten (MC8a), Empire-verifikasjonskjeden (MCE0) og OIDC-klienten (MC1a)
+  "modules/core/src/testing/schema-classes", "modules/empire/src", "packages/provider-adapters/src/oidc"
 ]);
 
 /** MÅ være identisk med `ZERO_REVIEW_ALLOWLIST` i policy.ts: den ENESTE veien til E1. Manifestets `e1_allowlist` må være en delmengde, og ingen av dem kan være beskyttet. */

@@ -64,7 +64,11 @@ export const REQUIRED_E3_ACTIONS: readonly string[] = [
  * (vakter/porter, policyer, autonomi, revisjon, egress, jobbisolasjon, webhook-signatur). Hva som BEVISST ikke ble klassifisert (DEFERRED) og hvorfor står i `docs/runbooks/WPEV0_AUTHORITY_HARDENING.md` §1 K2.
  *
  * WP-EV0 fix3 (delta-review L-1, FØR signering): seks håndhevingsfiler til (`modules/finance/src/{stripe,vipps,wallester,neonomics}-webhook.ts`, `apps/browser-gateway/src/service-token.ts`, `modules/finance/src/class-d-checks.ts`).
- * Listen er ENDELIG for konstitusjonsversjon 1: en sonde som legges til etter eierens signering krever en ny versjon. Resten av E2-kandidatene (identitets-/sesjonstjenester, tsconfig, CODEOWNERS m.fl.) er DEFERRED med begrunnelse (runbook §1b).
+ * Resten av E2-kandidatene (identitets-/sesjonstjenester, tsconfig, CODEOWNERS m.fl.) er DEFERRED med begrunnelse (runbook §1b).
+ *
+ * WP-EV0 fix4 («E3-fullføring», FØR signering): 28 håndhevingsfiler fra WP-S1, MC8a, AUTH2a, T1, MC1a og MC2 (pluss tre kataloger i `REQUIRED_PROTECTED_DIRECTORY_PROBES`: MC8a-linten, Empire-verifikasjonskjeden og OIDC-klienten).
+ * ALT NYTT LIGGER SIST (de 127 første er uendret; festet med sha256 i `ev0-fix4-enforcement.test.ts`). Listen er ENDELIG for konstitusjonsversjon 1: en sonde som legges til etter eierens signering krever en ny versjon.
+ * Hva som er vurdert og BEVISST ikke E3 (DEFERRED til versjon 2; hendelseskonvolutt/-utboks, ekspertpakke-biblioteket utenom portene, PGA-bokføring, OPS2a-overvåking, operatør-CLI-er m.fl.) står i `docs/runbooks/WPEV0_AUTHORITY_HARDENING.md` §1d.
  */
 export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "modules/policy/src/gateway.ts",
@@ -200,7 +204,47 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "modules/finance/src/wallester-webhook.ts",
   "modules/finance/src/neonomics-webhook.ts",
   "apps/browser-gateway/src/service-token.ts",
-  "modules/finance/src/class-d-checks.ts"
+  "modules/finance/src/class-d-checks.ts",
+  // --- WP-EV0 fix4 («E3-fullføring», FØR signering): håndhevingskilder som kom med `main` etter fix3. Listen er ENDELIG for konstitusjonsversjon 1. Samme regel som før: kildefiler som HÅNDHEVER autorisasjon, ektehet,
+  // hemmelighetsbeskyttelse, godkjenning eller idempotens/pålitelighet av en klasse C/D-handling. Pr. WP, i denne rekkefølgen (hele `src/`-trær er katalogsonder under, ikke her). ---
+  // WP-S1: tabellen enhetstype -> tillatte kanaler og den fail-closed koblingen mellom kanalbinding og høyrisiko-flaggene.
+  "packages/contracts/src/device-kind.ts",
+  "packages/contracts/src/stepup-binding.ts",
+  // WP-MC8a: inngangen til skjemaklasselinten og den frosne baselinen (ratchet). Resten av linten er katalogsonden `modules/core/src/testing/schema-classes` (`rules.ts` er katalogens representative fil-sonde, som for alle kataloger).
+  "modules/core/scripts/check-schema-classes.ts",
+  "modules/core/src/db/schema-classes.baseline.json",
+  "modules/core/src/testing/schema-classes/rules.ts",
+  // WP-AUTH2a: klasse C-pipelinen (preflight, readback, audit), adaptersettet, dekningstabellen, leverandøradapterne og domeneadapterne, og koblingen som bygger pipelinen (modus, fail-closed konfig).
+  "modules/tool-gateway/src/class-c-pipeline.ts",
+  "modules/tool-gateway/src/class-c-adapters.ts",
+  "modules/tool-gateway/src/class-c-adapter-drive.ts",
+  "modules/tool-gateway/src/class-c-adapter-github.ts",
+  "modules/tool-gateway/src/class-c-coverage.ts",
+  "modules/business/src/class-c-adapter.ts",
+  "modules/growth/src/class-c-adapter.ts",
+  "apps/api/src/class-c-wiring.ts",
+  // WP-T1: forespørselsavtrykket (binding/idempotens), reservasjonsbindingen, avstemming/utløp med eierens avgjørelse og regeltabellen over hvilke handlinger som SKAL kreve idempotensnøkkel.
+  "packages/contracts/src/request-digest.ts",
+  "modules/tool-gateway/src/ledger-reservation.ts",
+  "modules/tool-gateway/src/ledger-reconcile.ts",
+  "modules/tool-gateway/src/idempotency-requirements.ts",
+  // WP-MC1a: identitetsbevisporten, den forseglede innloggingen, enkeltbruks-forsøk, innloggingsorkestreringen, IdP-koblingen og API-koblingen/-rutene (OIDC-klienten selv er katalogsonden `packages/provider-adapters/src/oidc`).
+  "packages/contracts/src/identity-provider.ts",
+  "modules/core/src/services/verified-login.ts",
+  "modules/core/src/services/oidc-attempt-store.ts",
+  "modules/core/src/services/oidc-login-service.ts",
+  "modules/core/src/services/idp-link-service.ts",
+  "apps/api/src/oidc-wiring.ts",
+  "apps/api/src/oidc-routes.ts",
+  "packages/provider-adapters/src/oidc/id-token.ts",
+  // WP-MC2: livssyklus-/rolle-/relasjonslogikken, medlemskap v2 (siste-eier-vern), org-livssyklus med skriveporten, eierskapsvakten mot ekstern tenant og oppstartsvakten.
+  "packages/contracts/src/organization.ts",
+  "modules/core/src/services/membership-service.ts",
+  "modules/core/src/services/org-lifecycle.ts",
+  "modules/core/src/services/org-profile.ts",
+  "apps/api/src/mc-membership.ts",
+  // WP-MCE0: grant-/besittelses-/epoke-/replay-verifiseringen (representativ fil-sonde for katalogsonden `modules/empire/src`, som dekker hele verifikasjonskjeden).
+  "modules/empire/src/verify-grant.ts"
 ];
 
 /**
@@ -228,7 +272,11 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES: readonly string[] = [
   "modules/watchdog",
   ".git",
   ".claude",
-  ".husky"
+  ".husky",
+  // WP-EV0 fix4: kataloger der HELE `src/`-treet er håndheving (se `FIX4_DIRECTORY_ROOTS` i policy.ts): skjemaklasselinten (MC8a), Empire-verifikasjonskjeden (MCE0) og OIDC-klienten (MC1a).
+  "modules/core/src/testing/schema-classes",
+  "modules/empire/src",
+  "packages/provider-adapters/src/oidc"
 ];
 
 /**

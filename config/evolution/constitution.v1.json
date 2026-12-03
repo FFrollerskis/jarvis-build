@@ -431,6 +431,130 @@
     {
       "kind": "exact",
       "value": "modules/finance/src/class-d-checks.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/device-kind.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/stepup-binding.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/scripts/check-schema-classes.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/db/schema-classes.baseline.json"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/class-c-pipeline.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/class-c-adapters.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/class-c-adapter-drive.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/class-c-adapter-github.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/class-c-coverage.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/business/src/class-c-adapter.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/growth/src/class-c-adapter.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/class-c-wiring.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/request-digest.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/ledger-reservation.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/ledger-reconcile.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/idempotency-requirements.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/identity-provider.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/verified-login.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/oidc-attempt-store.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/oidc-login-service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/idp-link-service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/oidc-wiring.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/oidc-routes.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/organization.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/membership-service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/org-lifecycle.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/org-profile.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/mc-membership.ts"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/core/src/testing/schema-classes/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/empire/src/"
+    },
+    {
+      "kind": "prefix",
+      "value": "packages/provider-adapters/src/oidc/"
     }
   ],
   "budget_caps": {

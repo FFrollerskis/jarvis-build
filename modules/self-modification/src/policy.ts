@@ -20,12 +20,24 @@ export const ZERO_REVIEW_ALLOWLIST: ReadonlySet<string> = new Set(["config/charl
  * katalogen) OG alt under den. Tidligere krevde mønstrene `/` etter katalognavnet, så en endring som byttet katalogen mot en symlink (`git mv modules/policy x && ln -s x
  * modules/policy`) ble E2 i stedet for E3. Hver katalog MÅ ha en sonde i `REQUIRED_PROTECTED_DIRECTORY_PROBES` (constitution.ts; testet).
  */
-export const PROTECTED_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
+const FIX1_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
   "modules/policy", "modules/owner-controls", "modules/self-modification", "modules/core/src/db/migrations", ".github", "infra", "docs/security", "docs/remediation",
   "config/evolution", "config/program", "ops/security", "ops/break-glass", "ops/backup", "ops/job-runner", "ops/claude-worker",
   // WP-EV0 fix1 (A-F2): vakthunden (alarmer/backup-overvåking).
   "modules/watchdog"
 ]);
+
+/**
+ * WP-EV0 fix4 («E3-fullføring», FØR første signering): tre kataloger der HELE `src/`-treet er håndheving og som kom med `main` etter fix3. Mønstrene deres står SIST i `FORBIDDEN_PATH_PATTERNS` (etter de 53 fra fix1-fix3),
+ * og sondene SIST i `REQUIRED_PROTECTED_DIRECTORY_PROBES` (etter de 19). En katalogsonde brukes kun når ALLE filene i katalogen er håndheving (ellers fil-sonder).
+ *   - `modules/core/src/testing/schema-classes`: skjemaklassifiserings- og isolasjonslinten (WP-MC8a: regler, katalog-/RLS-sjekk, baseline-avstemming, negativ org-A/B-fixture, kun-lesing-økt). Å svekke den slipper tabeller forbi isolasjonsporten.
+ *   - `modules/empire/src`: verifikasjonskjeden for Empire-navigasjonsbeviset (WP-MCE0: grant og signatur, besittelsesbevis, epoker/tilbakekall, replay, tier-gulv, aggregat-cache, KPI-skjema og identifikatorer/tid/porter kjeden bruker).
+ *   - `packages/provider-adapters/src/oidc`: den generiske OIDC-klienten (WP-MC1a: bevis på HVEM: JWS-/JWKS-/id-token-verifisering, PKCE, discovery med utsteder-binding, endepunktpolicy, autentiseringsstyrke, lukket feilvokabular).
+ */
+const FIX4_DIRECTORY_ROOTS: readonly string[] = Object.freeze(["modules/core/src/testing/schema-classes", "modules/empire/src", "packages/provider-adapters/src/oidc"]);
+
+/** Alle rot-forankrede beskyttede kataloger: fix1 først, fix4 sist (hver MÅ ha en sonde i `REQUIRED_PROTECTED_DIRECTORY_PROBES`, i samme rekkefølge). */
+export const PROTECTED_DIRECTORY_ROOTS: readonly string[] = Object.freeze([...FIX1_DIRECTORY_ROOTS, ...FIX4_DIRECTORY_ROOTS]);
 
 /** WP-EV0 fix1 (A-F2): kataloger som er beskyttet på ALLE nivåer (git-metadata, Claude-/hook-oppsett): en nestet `.claude/settings.json` styrer også verktøyene. */
 export const PROTECTED_DIRECTORY_NAMES: readonly string[] = Object.freeze([".git", ".claude", ".husky"]);
@@ -53,7 +65,7 @@ const anyDepthDirectoryPattern = (name: string): RegExp => new RegExp(`(^|\\/)${
 export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   // Kataloger: katalogen SELV og alt under (A-F1). Rot-forankret: policy, owner-controls, self-modification, migrasjoner, CI, infra, sikkerhets-/remedieringsdokumenter,
   // evolusjons-/programkonfig, sikkerhets-/break-glass-/backup-/job-runner-/worker-verktøy og vakthunden. På alle nivåer: git-metadata, Claude-oppsett og hooks.
-  ...PROTECTED_DIRECTORY_ROOTS.map(rootDirectoryPattern),
+  ...FIX1_DIRECTORY_ROOTS.map(rootDirectoryPattern),
   ...PROTECTED_DIRECTORY_NAMES.map(anyDepthDirectoryPattern),
   // ToolGateway sin kjerne-pipeline, klasse D-kjeden (D-/penge-/modellflate-definisjonene): kun de NAVNGITTE filene, ikke hele katalogen (C5b).
   /^modules\/tool-gateway\/src\/(gateway|class-d-pipeline|finance-class-d|model-tool-surface)\.ts$/i,
@@ -110,7 +122,27 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   //   HMAC-servicetoken mellom ToolGateway og nettleser-gatewayen (autentiserer `POST /invoke`).
   /^apps\/browser-gateway\/src\/service-token\.ts$/i,
   //   Klasse D-kjedens fersk-/måltilstand: før-sjekk (kan dette sendes?) og etter-sjekk (readback) av pengehandlinger.
-  /^modules\/finance\/src\/class-d-checks\.ts$/i
+  /^modules\/finance\/src\/class-d-checks\.ts$/i,
+  // WP-EV0 fix4 («E3-fullføring», FØR signering): håndhevingskilder som kom med `main` etter fix3. Hvert mønster er FORANKRET (`^` og `$`; hele katalogen og hele filnavnet), så tester (`*.test.*`), dokumenter, fixturer og samme
+  // filnavn i en annen katalog IKKE treffes. De fleste NAVNGIR filene; kun `class-c-*` er en familie (AUTH2b legger til flere adaptere): `[a-z0-9-]+` uten punktum, så `class-c-pipeline.test.ts` ikke treffes.
+  //   Kontrakter: enhetstype -> tillatte kanaler (S1), den fail-closed koblingen mellom kanalbinding og høyrisiko-flaggene (S1), forespørselsavtrykket som binder godkjenning/idempotens (T1), identitetsbevisporten (MC1a), org-livssyklus og medlemskap (MC2).
+  /^packages\/contracts\/src\/(device-kind|identity-provider|organization|request-digest|stepup-binding)\.ts$/i,
+  //   Skjemaklasselinten (MC8a): inngangen som kjører porten og den frosne baselinen (ratchet) som lar kjente brudd stå; å svekke dem slipper tabeller forbi isolasjonsporten.
+  /^modules\/core\/(scripts\/check-schema-classes\.ts|src\/db\/schema-classes\.baseline\.json)$/i,
+  //   Klasse C-pipelinen (AUTH2a): preflight, readback, diff mot forventet, rollback-plan og forsterket audit (`class-c-pipeline`), adaptersettet og dekningstabellen, og leverandøradapterne (hvilke lesinger og forventninger som gjelder pr. handling).
+  /^modules\/tool-gateway\/src\/class-c-[a-z0-9-]+\.(ts|mts|mjs|js)$/i,
+  //   Domeneeide klasse C-adaptere (business, growth; AUTH2b legger til flere i samme navn): deterministisk vurdering og forventet diff for domenets egen tilstand.
+  /^modules\/[^/]+\/src\/class-c-adapter\.(ts|mts|mjs|js)$/i,
+  //   API-ledning som BYGGER og AKTIVERER en håndhevingsport og validerer dens sikkerhetsparametre: klasse C-modus (AUTH2a), OIDC-konfigurasjon og -ruter (redirect-allowlist, binding-cookie, step-up for kobling; MC1a) og oppstartsvakten mot
+  //   en ekstern tenant i `owner_tenants` med skriveporten (MC2). Generell ledning (`main.ts`, `server.ts`, `*-wiring` som kun setter sammen) forblir E2.
+  /^apps\/api\/src\/(class-c-wiring|mc-membership|oidc-routes|oidc-wiring)\.ts$/i,
+  //   Verktøyledgerens idempotens og pålitelighet (T1): hvilke handlinger SKAL kreve nøkkel (regeltabellen R0-R7), reservasjonsbindingen av ferdigstillingen og utløp/avstemming med eierens avgjørelse (step-up for klasse C/D).
+  /^modules\/tool-gateway\/src\/(idempotency-requirements|ledger-reconcile|ledger-reservation)\.ts$/i,
+  //   Kjernetjenester for identitetsbevis og organisasjonsautoritet: forseglet `VerifiedLogin`, enkeltbruks innloggingsforsøk, innloggingsorkestrering og IdP-kobling person <-> (utsteder, subject) (MC1a); medlemskap v2 med siste-eier-vern,
+  //   org-livssyklus med skriveporten og eierskapsvakten mot ekstern tenant (MC2).
+  /^modules\/core\/src\/services\/(idp-link-service|membership-service|oidc-attempt-store|oidc-login-service|org-lifecycle|org-profile|verified-login)\.ts$/i,
+  // WP-EV0 fix4: rot-forankrede kataloger (se `FIX4_DIRECTORY_ROOTS`), SIST så de 53 mønstrene fra fix1-fix3 står uendret først.
+  ...FIX4_DIRECTORY_ROOTS.map(rootDirectoryPattern)
 ];
 
 /**
