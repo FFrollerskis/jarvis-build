@@ -184,6 +184,25 @@ describe("skjema: alvor kan aldri senkes (hele matrisen), updated_at stemples av
       expect((await admin.query(`SELECT count(*)::int AS n FROM security_${table} WHERE tenant_id = $1`, [only])).rows[0]).toEqual({ n: 1 });
     }
   });
+
+  it("CHECK-ene på forsøks- og utsettelsestelleren er en egen forsvarslinje uten triggeren: negative tall avvises selv når vakten er av (A M109, egen NS-B4)", async () => {
+    const admin = rig.db.adminPool;
+    const tenant = await rig.freshTenant();
+    const alertId = uuid();
+    await admin.query(
+      `INSERT INTO security_alerts (tenant_id, alert_id, scope, rule_id, dedupe_key, severity, first_event_id, event_count, window_start, window_end, minimum_response)
+       VALUES ($1, $2, 'org', 'tenant_escape_attempt', $3, 'high', $4, 1, now(), now(), ARRAY['notify_owner']::text[])`,
+      [tenant, alertId, `tenant_escape_attempt:${uuid()}`, uuid()]
+    );
+    await admin.query("ALTER TABLE security_alerts DISABLE TRIGGER security_alerts_guard_trg");
+    try {
+      await expect(admin.query("UPDATE security_alerts SET notify_attempts = -1 WHERE tenant_id = $1 AND alert_id = $2", [tenant, alertId])).rejects.toThrow(/security_alerts_notify_attempts_ck/);
+      await expect(admin.query("UPDATE security_alerts SET notify_deferred_count = -1 WHERE tenant_id = $1 AND alert_id = $2", [tenant, alertId])).rejects.toThrow(/security_alerts_notify_deferred_ck/);
+      await expect(admin.query("UPDATE security_alerts SET notify_attempts = 0, notify_deferred_count = 0 WHERE tenant_id = $1 AND alert_id = $2", [tenant, alertId])).resolves.toBeDefined(); // null er lov
+    } finally {
+      await admin.query("ALTER TABLE security_alerts ENABLE ALWAYS TRIGGER security_alerts_guard_trg");
+    }
+  });
 });
 
 describe("164 anvendt på nytt ETTER alle andre migrasjoner (en eksisterende database): funksjonene har selv låst search_path, og triggerne er ALWAYS", () => {

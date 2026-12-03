@@ -700,6 +700,16 @@ describe("tak og rekkefølge: de NYESTE beholdes (B LOW 6, R25-R27)", () => {
     }
   });
 
+  it("parse-arbeidet har et eget tak på fire ganger taket: av 20 010 ugyldige elementer parses kun 20 000 (B R33 re-forankret)", () => {
+    const junk = Array.from({ length: SECURITY_RULE_MAX_EVENTS * 4 + 10 }, (_, i) => ({ junk: i }));
+    const r = evaluateSecurityRules(junk, NOW);
+    expect(r.invalid).toBe(SECURITY_RULE_MAX_EVENTS * 4);
+    expect(r.alerts.some((a) => a.rule_id === "unknown_event" && a.dedupe_key.includes(":input_too_large:"))).toBe(true);
+    // rett på taket (20 000) parses alt, og ingenting forsvinner stille
+    expect(evaluateSecurityRules(junk.slice(0, SECURITY_RULE_MAX_EVENTS * 4), NOW).invalid).toBe(SECURITY_RULE_MAX_EVENTS * 4);
+    expect(evaluateSecurityRules(junk.slice(0, SECURITY_RULE_MAX_EVENTS * 4 - 1), NOW).invalid).toBe(SECURITY_RULE_MAX_EVENTS * 4 - 1);
+  });
+
   it("R26: unionen av intensjoner er i kanonisk rekkefølge på tvers av regler, og hvert varsels egen liste også", () => {
     const events = [ev("recovery.request", 10), ev("device.enroll", 20), ev("audit.checkpoint_failure", 30), ev("secret.resolution_anomaly", 40), ev("break_glass.start", 50)];
     const r = evaluateSecurityRules(events, NOW);

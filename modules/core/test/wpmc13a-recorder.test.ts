@@ -401,6 +401,11 @@ describe("E: flomvern - tak per handling, tenant og scope, reserve for kritiske,
     const escape = recorded(await rec.record(evt(t, { action: "tenant.escape_attempt", risk: "low", reason: "cross_tenant", source: "org_session" })));
     expect(escape.status).toBe("recorded");
     expect(escape.alerts[0]).toMatchObject({ rule_id: "tenant_escape_attempt", severity: "high" });
+    // produsentens eget kritiske merke gir reserven også for en handling uten høyt regelgulv (en enhetsendring har bare et middels gulv), mens samme handling merket «medium» stoppes
+    const own = recorded(await rec.record(evt(t, { action: "device.revoke", risk: "critical", reason: "device_revoked_by_owner", source: "device_authority" })));
+    expect(own.status).toBe("recorded");
+    const plain = recorded(await rec.record(evt(t, { action: "device.revoke", risk: "medium", reason: "device_revoked_by_owner", source: "device_authority" })));
+    expect(plain).toMatchObject({ status: "flooded", suppressed: "tenant_cap" });
   });
 
   it("flomvinduet teller databasens lagringstid: gamle rader (utenfor vinduet) teller ikke, men baklengs-daterte nye rader teller", async () => {
