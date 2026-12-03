@@ -607,6 +607,8 @@ describe("selvtest (b): fil-nivå importør (BUILT_WIRED krever at en fil UTENFO
     expect(started.isWired("apps/svc/src/used.ts")).toBe(true);
     expect(started.isWired("apps/svc/src/orphan.ts")).toBe(false);
     expect(started.isWired("apps/svc/src/finnes-ikke.ts")).toBe(false);
+    // en fil som ikke finnes er aldri koblet, heller ikke når navnet ser ut som en inngang (server, index, app, worker-main) i en app infrastrukturen starter; kun den som finnes (main.ts) er det
+    for (const name of ["main", "server", "index", "app", "worker-main"]) expect(started.isWired(`apps/svc/src/${name}.ts`), name).toBe(name === "main");
     const notStarted = tree(files, ["COPY apps/annen /app\n"]);
     expect(notStarted.isWired("apps/svc/src/main.ts")).toBe(false);
     expect(notStarted.isWired("apps/svc/src/used.ts")).toBe(false);

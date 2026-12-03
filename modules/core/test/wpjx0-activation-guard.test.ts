@@ -365,13 +365,17 @@ describe("aktiveringsvakten: fiendtlige former feller (flow-stil, flerlinjeverdi
       interpolatedInOther: `OTHER=\${${FLAG}:-true}`,
       multiLineQuoted: `${FLAG}="\ntrue"`,
       crlf: `${FLAG}=true\r\nOTHER=x\r\n`,
-      commentedCrlf: `# ${FLAG}=on\r\n`
+      commentedCrlf: `# ${FLAG}=on\r\n`,
+      commentedExport: `# export ${FLAG}=true`,
+      commentedExportQuoted: `#export ${FLAG}="on"`,
+      commentedExportTab: `#\texport\t${FLAG}=1`
     });
     mustPass("env-example", {
       empty: `${FLAG}=`,
       upperOff: `${FLAG}=OFF`,
       quotedFalse: `${FLAG}="false"`,
       commentedOff: `# ${FLAG}=off`,
+      commentedExportOff: `# export ${FLAG}=off`,
       prose: `# Slå på ${FLAG} etter eierens D-beslutning (sett den til on).`,
       valueOnNextLine: `${FLAG}=\ntrue`,
       trailingComment: `${FLAG}=off # slå på med on`,
@@ -385,6 +389,15 @@ describe("aktiveringsvakten: fiendtlige former feller (flow-stil, flerlinjeverdi
     expect(guard("compose", `      ${FLAG}: "\${${FLAG}:-true}"`)[0]).toContain("«true»");
     expect(guard("service-env", `  ${FLAG}: "true", // ${FLAG}: "off"`)).toHaveLength(1);
     expect(guard("env-example", `${FLAG}=true`)).toHaveLength(1);
+  });
+  it("en nøkkel uten verdi på samme linje feller med riktig årsak i meldingen: neste linje er et listeelement eller en ny nøkkel (aldri lest som verdi), og en vanlig verdi på neste linje leses som verdi", () => {
+    const why = (text: string): string => guard("compose", text).join("\n");
+    expect(why(`      ${FLAG}:\n        - a`)).toContain("listeelement");
+    expect(why(`      ${FLAG}:\n      OTHER: x`)).toContain("ny nøkkel");
+    expect(why(`      ${FLAG}:\n        OTHER: off`)).toContain("ny nøkkel");
+    expect(why(`      ${FLAG}:\n        "annen-nøkkel": off`)).toContain("ny nøkkel");
+    expect(why(`      ${FLAG}:\n        true`)).toContain("«true»");
+    expect(guard("compose", `      ${FLAG}:\n        off`)).toEqual([]);
   });
   it("kildene finnes i alle compose-navn: docker-compose.yml, .override.yml, .prod.yaml og compose.yaml i undermapper (og ikke i bak-filer)", () => {
     const root = mkdtempSync(join(tmpdir(), "jx0-act-"));
@@ -476,6 +489,29 @@ describe("jxActivationVerdict: svarer ALLTID activation_decision false, og viser
     }
     const proto = jxActivationVerdict("JX1", JSON.parse('{"__proto__": {"G01": "PASS"}}') as Record<string, string>, activation);
     expect(proto.ready_for_owner_decision).toBe(false);
+  });
+  it("tabelloppslaget leser kun EGNE egenskaper på en vanlig tabell: en forurenset Object.prototype eller en matrise med egne egenskaper gir aldri PASS (hasOwnProperty, ikke «in»; en matrise er ikke en tabell)", () => {
+    const withInheritedPass = (ph: string, ids: readonly string[]): ReturnType<typeof jxActivationVerdict> => {
+      const proto = Object.prototype as unknown as Record<string, unknown>;
+      for (const g of ids) Object.defineProperty(proto, g, { value: "PASS", configurable: true, enumerable: false, writable: true });
+      try {
+        return jxActivationVerdict(ph, {}, activation);
+      } finally {
+        for (const g of ids) delete proto[g];
+      }
+    };
+    for (const ph of gated) {
+      const ids = activation.phases[ph]?.activation_requires ?? [];
+      const inherited = withInheritedPass(ph, ids);
+      expect(inherited.ready_for_owner_decision, ph).toBe(false);
+      expect(inherited.met, ph).toEqual([]);
+      expect(inherited.missing.map((m) => m.id), ph).toEqual(ids);
+      const fromArray = jxActivationVerdict(ph, Object.assign([], allPass(ph)) as unknown as Record<string, JxPortStatusEntry>, activation);
+      expect(fromArray.ready_for_owner_decision, ph).toBe(false);
+      expect(fromArray.met, ph).toEqual([]);
+      expect(fromArray.missing.map((m) => m.id), ph).toEqual(ids);
+    }
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, "G01")).toBe(false);
   });
   it("verdiktet endrer ikke inndata og er deterministisk", () => {
     const table = allPass("JX3");

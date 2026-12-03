@@ -26,6 +26,7 @@ const FAKE_PWD = `${["s3", "cr3t"].join("")}-${"Z".repeat(12)}`;
 const realBin = (name) => spawnSync("bash", ["-c", `command -v ${name}`], { encoding: "utf8" }).stdout.trim();
 const REAL_DATE = realBin("date");
 const REAL_ID = realBin("id");
+const REAL_GIT = realBin("git");
 const daysAgo = (d) => new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10);
 const httpGetText = (url) =>
   new Promise((resolveText, reject) => {
@@ -114,6 +115,11 @@ exit 0
   if (cfg.fakeUser !== undefined) {
     writeFileSync(join(dir, "id"), `#!/usr/bin/env bash\ncase "$*" in "-un") echo "${cfg.fakeUser}";; "-gn") echo "${cfg.fakeGroup}";; *) exec ${REAL_ID} "$@";; esac\n`);
     chmodSync(join(dir, "id"), 0o755);
+  }
+  // Valgfri falsk `git` som svarer på `rev-parse` med en plantet tekst (alt annet går til den ekte git): beviser at J00 aldri viser noe annet enn rensede heksadesimale tegn.
+  if (cfg.fakeSha !== undefined) {
+    writeFileSync(join(dir, "git"), `#!/usr/bin/env bash\ncase "$*" in *rev-parse*) printf '%s\\n' "${cfg.fakeSha}"; exit 0;; esac\nexec ${REAL_GIT} "$@"\n`);
+    chmodSync(join(dir, "git"), 0o755);
   }
   return dir;
 }
@@ -246,6 +252,16 @@ describe("J00 kodeversjon", () => {
     expect(rowOf(clean.text, "J00_code_version")).toContain("INFO");
     expect(rowOf(clean.text, "J00_code_version")).toContain("ren arbeidskatalog");
     expect(statusOf(run({ env: { JARVIS_ACCEPTANCE_GIT_ROOT: mkdtempSync(join(tmpdir(), "jx-nogit-")) } }), "J00_code_version")).toBe("UNKNOWN");
+  });
+  it("sha-en renses til kun 0-9a-f og maks 12 tegn selv om git skriver noe annet: ingen fri tekst fra git når utdataene, og en verdi uten et eneste heksadesimalt tegn gir UNKNOWN", () => {
+    const word = ["zz", "plantet", "zz"].join("");
+    const res = run({ overrides: { fakeSha: `${word}-ghijklmnop deadbeef00112233445566` }, env: { JARVIS_ACCEPTANCE_GIT_ROOT: tempRepo() } });
+    expect(rowOf(res.text, "J00_code_version")).toMatch(/INFO\s+aedeadbeef00 \(ren arbeidskatalog\)/);
+    expect(res.text).not.toContain(word);
+    expect(evidenceOf(res)).not.toContain(word);
+    const none = run({ overrides: { fakeSha: "ghijklmnop-xyz" }, env: { JARVIS_ACCEPTANCE_GIT_ROOT: tempRepo() } });
+    expect(statusOf(none, "J00_code_version")).toBe("UNKNOWN");
+    expect(rowOf(none.text, "J00_code_version")).not.toContain("ghijklmnop");
   });
 });
 
