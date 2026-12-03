@@ -38,7 +38,9 @@
     "runtime_tables": [],
     "migrations": [],
     "services": [],
-    "files": []
+    "files": [
+      "config/learning/acceptance-map.json"
+    ]
   },
   "events_out": [],
   "events_in": [],
