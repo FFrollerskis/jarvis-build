@@ -127,11 +127,11 @@ describe("A: de nye håndhevingskildene er E3 i begge lag", () => {
     for (const rx of FORBIDDEN_PATH_PATTERNS.slice(53, 61)) expect(FIX4_FILES.some((f) => rx.test(protectionKey(f))), String(rx)).toBe(true);
   });
 
-  it("A3: manifestet har en egen `exact`-regel for hver fil (SIST, etter de 102 fra fix1-fix3, i sondenes rekkefølge) og en `prefix`-regel med skråstrek for hver ny katalog", () => {
+  it("A3: manifestet har en egen `exact`-regel for hver fil (etter de 102 fra fix1-fix3, i sondenes rekkefølge) og en `prefix`-regel med skråstrek for hver ny katalog (de 137 første; fix5 legger fem `exact`-regler til SIST, totalen står i ev0-fix5-enforcement C4)", () => {
     const rules = manifest().protected_paths;
     expect(rules.slice(102, 133)).toEqual(FIX4_FILES.map((value) => ({ kind: "exact", value })));
     expect(rules.slice(133, 137)).toEqual(FIX4_DIRS.map((dir) => ({ kind: "prefix", value: `${dir}/` })));
-    expect(rules).toHaveLength(137);
+    expect(rules.length).toBeGreaterThanOrEqual(137);
     for (const r of rules.slice(102, 137)) expect([...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES].some((p) => ruleCovers(r, p)), `${r.kind}:${r.value}`).toBe(true);
   });
 
@@ -308,12 +308,12 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
 });
 
 describe("C: gulvet er monotont (festet med sha256) og tellingene er festet", () => {
-  it("C1: de 127 filsondene fra fix1-fix3 er uendret og står FØRST; de 35 nye (31 navngitte + 4 representative under katalogene) står SIST i fast rekkefølge, uten duplikater (162 totalt)", () => {
+  it("C1: de 127 filsondene fra fix1-fix3 er uendret og står FØRST; de 35 nye (31 navngitte + 4 representative under katalogene) står rett etter i fast rekkefølge (162 etter fix4; fix5 legger fem til SIST, totalen står i ev0-fix5-enforcement C1), uten duplikater", () => {
     expect(sha(REQUIRED_PROTECTED_PROBES.slice(0, 127))).toBe("dacce83c4af6506690eef187d4c067c497b960ddfec04e00ce5cc71a721d8cfd");
     expect(FIX4_PROBES).toHaveLength(35);
-    expect(REQUIRED_PROTECTED_PROBES.slice(127)).toEqual(FIX4_PROBES);
-    expect(REQUIRED_PROTECTED_PROBES).toHaveLength(162);
-    expect(new Set(REQUIRED_PROTECTED_PROBES).size).toBe(162);
+    expect(REQUIRED_PROTECTED_PROBES.slice(127, 162)).toEqual(FIX4_PROBES);
+    expect(REQUIRED_PROTECTED_PROBES.length).toBeGreaterThanOrEqual(162);
+    expect(new Set(REQUIRED_PROTECTED_PROBES).size).toBe(REQUIRED_PROTECTED_PROBES.length);
   });
 
   it("C2: de 19 katalogsondene er uendret og står FØRST; de fire nye står SIST (23 totalt); roten er de 16 gamle pluss de fire nye", () => {
@@ -324,14 +324,14 @@ describe("C: gulvet er monotont (festet med sha256) og tellingene er festet", ()
     expect([...PROTECTED_DIRECTORY_ROOTS, ...PROTECTED_DIRECTORY_NAMES].sort()).toEqual([...REQUIRED_PROTECTED_DIRECTORY_PROBES].sort());
   });
 
-  it("C3: de 53 hardkodede mønstrene er uendret og står FØRST; 12 nye står SIST (8 regex + 4 rot-forankrede kataloger = 65 totalt)", () => {
+  it("C3: de 53 hardkodede mønstrene er uendret og står FØRST; 12 nye står rett etter (8 regex + 4 rot-forankrede kataloger = 65 etter fix4; fix5 legger to til SIST, totalen står i ev0-fix5-enforcement C3)", () => {
     expect(sha(FORBIDDEN_PATH_PATTERNS.map(String).slice(0, 53))).toBe("72babc0492b4307af5dff0d75c819e28ecdcdbd3849ccad3b29881d1c2d8727c");
-    expect(FORBIDDEN_PATH_PATTERNS).toHaveLength(65);
+    expect(FORBIDDEN_PATH_PATTERNS.length).toBeGreaterThanOrEqual(65);
   });
 
-  it("C4: de 102 manifestreglene er uendret og står FØRST; 35 nye står SIST (31 `exact` + 4 `prefix` = 137 totalt)", () => {
+  it("C4: de 102 manifestreglene er uendret og står FØRST; 35 nye står rett etter (31 `exact` + 4 `prefix` = 137 etter fix4; fix5 legger fem `exact` til SIST, totalen står i ev0-fix5-enforcement C4)", () => {
     expect(sha(manifest().protected_paths.slice(0, 102))).toBe("12597419398f49ed75b0b8587f9c50410978a48a356796260031aa482ce4a485");
-    expect(manifest().protected_paths).toHaveLength(137);
+    expect(manifest().protected_paths.length).toBeGreaterThanOrEqual(137);
   });
 
   it("C5: HVERT hardkodet mønster dekkes av minst én sonde, HVER manifestregel dekker minst én sonde (ingen døde mønstre/regler), også de nye", () => {
@@ -364,12 +364,11 @@ describe("D: DEFERRED (bevisst E2, fix4): filer som ligner håndheving men ikke 
     "modules/tool-gateway/src/text-chunks.ts", "modules/tool-gateway/src/thrown-text.ts", "apps/api/src/tool-ledger-routes.ts",
     // WP-MC2: eier-kjørt administrasjons-CLI og feilklassifisering (håndhevingen ligger i org-lifecycle/membership-service og DB-vaktene)
     "apps/api/src/org-admin-cli.ts", "apps/api/src/org-admin-main.ts", "modules/tool-gateway/src/tool-failure.ts",
-    // WP-OPS2a: overvåking (ekstern dead man's switch; selve vakthunden `modules/watchdog/` er E3)
-    "apps/api/src/watchdog-heartbeat.ts", "apps/api/src/heartbeat-sender.ts", "apps/api/src/watchdog-status.ts",
+    // WP-OPS2a (`watchdog-heartbeat`, `watchdog-status`, `heartbeat-sender`) sto her som overvåking, men ble E3 i fix5 (uavhengig review av fix4, F-2: dead man's switch for sikkerhetsalarmen): se `ev0-fix5-enforcement.test.ts` A.
     // WP-PGA: programindeks-/portbokføring i rapportmodus (dataene `config/program/` er E3)
     "packages/contracts/src/program/gates.ts", "packages/contracts/src/program/gate-recorder.ts", "packages/contracts/src/program/gate-events.ts", "packages/contracts/src/program/frozen-rules.ts",
     "packages/contracts/src/program/mode.ts", "packages/contracts/src/program/scan.ts", "packages/contracts/scripts/program-index.ts",
-    // WP-S1: operatørverktøy for innrulling (autoriteten `device-authority`/`session-grant-service` er E3; R-B ligger i `device-enrollment-service` fra fix3)
+    // WP-S1: operatørverktøy for innrulling (autoriteten `device-authority`/`session-grant-service` er E3; R-B i `device-enrollment-service` og enhetsbeviset i `device-service` ble E3 i fix5)
     "apps/api/src/enroll-ticket-main.ts", "ops/nas/enroll-device.sh",
     // WP-MC5a: eier-kjørt plattform-CLI (kun metadata, tørrkjøring uten --confirm, ingen kommando leser/skriver/viser en verdi) og dens prosess-inngang/-oppkobling; rollevakten ligger i `platform-role.ts` og verdilevering i `platform-secrets/access.ts` (E3)
     "apps/api/src/platform-secrets-cli.ts", "apps/api/src/platform-secrets-main.ts", "apps/api/src/platform-secrets-runtime.ts", "ops/nas/platform-secrets.sh",

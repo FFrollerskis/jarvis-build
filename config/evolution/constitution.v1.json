@@ -571,6 +571,26 @@
     {
       "kind": "prefix",
       "value": "modules/core/src/platform-secrets/"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/device-enrollment-service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/device-service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/watchdog-heartbeat.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/watchdog-status.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/heartbeat-sender.ts"
     }
   ],
   "budget_caps": {

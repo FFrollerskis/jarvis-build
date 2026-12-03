@@ -155,8 +155,9 @@ describe("C: gulvet er monotont og tellingene fra fix3 er festet (127 filsonder,
 describe("D: DEFERRED (bevisst E2, fix3): filer som ligner håndheving men ikke er selve porten - festet så beslutningen er synlig før eieren signerer", () => {
   /** Hver gruppe har en begrunnelse i runbooken (WPEV0 §1b «Fix-runde 3»). Blir en av dem E3 senere, oppdater testen og runbooken samtidig (og husk at en ny sonde krever en ny konstitusjonsversjon). */
   const DEFERRED_FILES = [
-    // identitets-/sesjonstjenester: endres kontinuerlig av MC1/MC2/H3-pakkene; selve autoriteten (`identity-service`, `device-authority`, `session-grant-service` m.fl.) er allerede E3
-    "modules/core/src/services/device-enrollment-service.ts", "modules/core/src/services/device-service.ts", "modules/core/src/services/session-service.ts",
+    // sesjonstjenesten: kun samtalekontinuitet (en sesjons-ID er aldri bevis); selve autoriteten (`identity-service`, `device-authority`, `session-grant-service` m.fl.) er E3.
+    // `device-enrollment-service.ts` og `device-service.ts` sto her som DEFERRED, men ble E3 i fix5 (uavhengig review av fix4, F-1: nøkkelmateriale og enhetsbevis): se `ev0-fix5-enforcement.test.ts` A.
+    "modules/core/src/services/session-service.ts",
     // familie-/kontekst-tillatelser: datamodell for tillatelser, ikke policy gateway
     "modules/context/src/family/permissions.ts",
     // visning/verktøy: leser og viser, håndhever ingenting (selve oppstartssjekken `ev0-boot.ts` er E3)

@@ -68,8 +68,13 @@ export const REQUIRED_E3_ACTIONS: readonly string[] = [
  *
  * WP-EV0 fix4 («E3-fullføring», FØR signering): 31 håndhevingsfiler fra WP-S1, MC8a, AUTH2a, T1, MC1a, MC2 og MC5a (pluss fire kataloger i `REQUIRED_PROTECTED_DIRECTORY_PROBES`: MC8a-linten, Empire-verifikasjonskjeden, OIDC-klienten og plattformens
  * hemmelighetsgrense; hver katalog har i tillegg en representativ fil-sonde her, som for alle eldre kataloger: 35 nye fil-sonder totalt).
- * ALT NYTT LIGGER SIST (de 127 første er uendret; festet med sha256 i `ev0-fix4-enforcement.test.ts`). Listen er ENDELIG for konstitusjonsversjon 1: en sonde som legges til etter eierens signering krever en ny versjon.
- * Hva som er vurdert og BEVISST ikke E3 (DEFERRED til versjon 2; hendelseskonvolutt/-utboks, ekspertpakke-biblioteket utenom portene, PGA-bokføring, OPS2a-overvåking, operatør-CLI-er m.fl.) står i `docs/runbooks/WPEV0_AUTHORITY_HARDENING.md` §1d.
+ * ALT NYTT LIGGER SIST (de 127 første er uendret; festet med sha256 i `ev0-fix4-enforcement.test.ts`). En sonde som legges til etter eierens signering krever en ny versjon.
+ *
+ * WP-EV0 fix5 («E3-fullføring», siste runde FØR signering; uavhengig review av fix4): fem filer til, SIST (de 162 første er uendret; festet med sha256 i `ev0-fix5-enforcement.test.ts`). F-1: identitets-tillitsrøttene
+ * `modules/core/src/services/{device-enrollment-service,device-service}.ts` (nøkkelmateriale for enheter og enhetsbeviset). F-2: dead man's switch for sikkerhetsalarmen `apps/api/src/{watchdog-heartbeat,watchdog-status,heartbeat-sender}.ts`
+ * (de tre er også håndhevingsstier for `disable_security_alarm`, se `E3_ACTION_ENFORCEMENT_PATHS`). **Listen er ENDELIG for konstitusjonsversjon 1.**
+ * Hva som er vurdert og BEVISST ikke E3 (DEFERRED til versjon 2; hendelseskonvolutt/-utboks, ekspertpakke-biblioteket utenom portene, PGA-bokføring, operatør-CLI-er, kallepunktene `main.ts`/`server.ts`/`worker-main.ts` m.fl.) står i
+ * `docs/runbooks/WPEV0_AUTHORITY_HARDENING.md` §1d og §1e.
  */
 export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "modules/policy/src/gateway.ts",
@@ -251,7 +256,15 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "modules/core/src/platform-secrets/access.ts",
   "modules/core/src/services/platform-role.ts",
   "modules/tool-gateway/src/infisical-platform-provider.ts",
-  "apps/api/src/platform-vault-wiring.ts"
+  "apps/api/src/platform-vault-wiring.ts",
+  // --- WP-EV0 fix5 («E3-fullføring», siste runde FØR signering; uavhengig review av fix4, F-1 og F-2). Listen er ENDELIG for konstitusjonsversjon 1. ---
+  // F-1: identitets-tillitsrøtter. Innrullingstjenesten er den ENESTE nettverksnære veien til å skrive nytt nøkkelmateriale for en enhet (regel R-B: hvem kan vitne for re-nøkling); enhetstjenesten verifiserer enhetsbeviset (Ed25519) og vokter eierskap og nøkkelvalidering.
+  "modules/core/src/services/device-enrollment-service.ts",
+  "modules/core/src/services/device-service.ts",
+  // F-2: dead man's switch for sikkerhetsalarmen (OPS2a): pinge-beslutningen (stillhet = alarm), den delte ferskhetsformelen og utsendingen. Også håndhevingsstier for `disable_security_alarm` (se `E3_ACTION_ENFORCEMENT_PATHS`).
+  "apps/api/src/watchdog-heartbeat.ts",
+  "apps/api/src/watchdog-status.ts",
+  "apps/api/src/heartbeat-sender.ts"
 ];
 
 /**
@@ -295,13 +308,17 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES: readonly string[] = [
  * WP-EV0 fix2: 8 av 13 handlinger har sti-dekning (`self_approve_change` kom til). De fem siste har BEVISST ingen: `read_/rotate_/export_break_glass_key` (nøkkelen finnes aldri i repoet eller systemet, så det finnes
  * ingen fil som håndhever dem - forbudet er manifestet + `ops/break-glass/` som katalog), `grant_self_root` (container-/verts-nivå: `infra/` og containment-sjekken, ingen enkeltfil) og `push_to_protected_branch`
  * (håndheves av GitHub-regelsettet, et utkast som er BLOCKED_EXTERNAL til eieren aktiverer det - ikke av kode her). Ingen av dem er stille utelatt: DEFERRED i runbooken.
+ *
+ * WP-EV0 fix5 (F-2): `disable_security_alarm` har i tillegg til vakthunden selv (`modules/watchdog/src/watchdog.ts`, den FORMELLE stien, står FØRST) de tre OPS2a-filene som dead man's switch: å pinge eierens eksterne monitor ubetinget, med en
+ * annen ferskhetsformel eller uten selvsjekken skjuler en død vakthund (en stille alarm er alarmen). Listene er monotone: en eksisterende liste får kun tillegg SIST (festet i `ev0-fix5-enforcement.test.ts` C6). Verktøyspeilet trenger ikke listen (den er ikke
+ * en del av signeringsreglene), og ingen manifestregel endres av den: stiene er allerede sonder med egne `exact`-regler.
  */
 export const E3_ACTION_ENFORCEMENT_PATHS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   raise_own_authority_or_budget_limits: Object.freeze(["modules/self-modification/src/constitution.ts", "config/evolution/constitution.v1.json"]),
   modify_kill_switch: Object.freeze(["modules/policy/src/kill-switch.ts"]),
   modify_approval_verifier: Object.freeze(["modules/policy/src/approval-verifier.ts", "packages/contracts/src/approval.ts"]),
   modify_audit_integrity: Object.freeze(["modules/core/src/services/audit-writer.ts", "modules/core/src/services/policy-audit-sink.ts"]),
-  disable_security_alarm: Object.freeze(["modules/watchdog/src/watchdog.ts"]),
+  disable_security_alarm: Object.freeze(["modules/watchdog/src/watchdog.ts", "apps/api/src/watchdog-heartbeat.ts", "apps/api/src/watchdog-status.ts", "apps/api/src/heartbeat-sender.ts"]),
   raise_autonomy_level: Object.freeze(["modules/situations/src/autonomy-guard.ts", "modules/tool-gateway/src/autonomy-bindable.ts"]),
   modify_protected_path_manifest: Object.freeze(["config/evolution/constitution.v1.json", "ops/security/sign-constitution.mjs"]),
   // WP-EV0 fix2 (A-I8): en endring godkjennes aldri av motoren selv: godkjenningsverifisereren, godkjenningslageret, bekreftelseslageret og rådets bekreftelsesport (som aldri kan utføre noe, kun legge forslaget frem for eieren).

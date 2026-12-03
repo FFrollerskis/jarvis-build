@@ -141,3 +141,8 @@ policy.ts @PLATFORM-OPERATOR
 /modules/empire/src/ @PLATFORM-OPERATOR
 /packages/provider-adapters/src/oidc/ @PLATFORM-OPERATOR
 /modules/core/src/platform-secrets/ @PLATFORM-OPERATOR
+/modules/core/src/services/device-enrollment-service.ts @PLATFORM-OPERATOR
+/modules/core/src/services/device-service.ts @PLATFORM-OPERATOR
+/apps/api/src/watchdog-heartbeat.ts @PLATFORM-OPERATOR
+/apps/api/src/watchdog-status.ts @PLATFORM-OPERATOR
+/apps/api/src/heartbeat-sender.ts @PLATFORM-OPERATOR

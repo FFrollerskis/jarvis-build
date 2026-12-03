@@ -146,7 +146,10 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "modules/core/src/services/org-profile.ts", "apps/api/src/mc-membership.ts",
   "modules/empire/src/verify-grant.ts",
   "modules/core/src/platform-secrets/access.ts", "modules/core/src/services/platform-role.ts",
-  "modules/tool-gateway/src/infisical-platform-provider.ts", "apps/api/src/platform-vault-wiring.ts"
+  "modules/tool-gateway/src/infisical-platform-provider.ts", "apps/api/src/platform-vault-wiring.ts",
+  // WP-EV0 fix5 («E3-fullføring», siste runde FØR signering): identitets-tillitsrøttene (nøkkelmateriale og enhetsbevis) og dead man's switch for sikkerhetsalarmen (se constitution.ts)
+  "modules/core/src/services/device-enrollment-service.ts", "modules/core/src/services/device-service.ts",
+  "apps/api/src/watchdog-heartbeat.ts", "apps/api/src/watchdog-status.ts", "apps/api/src/heartbeat-sender.ts"
 ]);
 
 /** MÅ være identisk med `REQUIRED_PROTECTED_DIRECTORY_PROBES` i constitution.ts (testet): katalogene SELV. */

@@ -147,7 +147,15 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   //   ingen leverandørtekst) og oppstartsvakten som BEVISER at tenant-runtime ikke når plattformen (`platform-vault-wiring`). CLI-en (`platform-secrets-cli|main|runtime`) er operasjon og forblir E2.
   /^(modules\/core\/src\/services\/platform-role|modules\/tool-gateway\/src\/infisical-platform-provider|apps\/api\/src\/platform-vault-wiring)\.ts$/i,
   // WP-EV0 fix4: rot-forankrede kataloger (se `FIX4_DIRECTORY_ROOTS`), SIST så de 53 mønstrene fra fix1-fix3 står uendret først.
-  ...FIX4_DIRECTORY_ROOTS.map(rootDirectoryPattern)
+  ...FIX4_DIRECTORY_ROOTS.map(rootDirectoryPattern),
+  // WP-EV0 fix5 («E3-fullføring», siste runde FØR signering; uavhengig review av fix4: F-1 og F-2): to forankrede mønstre SIST, så de 65 fra fix1-fix4 står uendret FØRST (festet med sha256 i `ev0-fix5-enforcement.test.ts`). Samme regler som
+  // fix4: forankret i katalogen (`^`) og hele filnavnet (`$`), NAVNGITTE filer (ikke en navnekonvensjon), kun `.ts`; tester, dokumenter og samme filnavn i en annen katalog IKKE treffes. Sondelisten er ENDELIG for konstitusjonsversjon 1.
+  //   Identitets-tillitsrøtter (F-1): innrullingstjenesten er den ENESTE nettverksnære veien til å skrive nytt nøkkelmateriale for en enhet (regel R-B: hvem kan vitne for re-nøkling), og enhetstjenesten verifiserer enhetsbeviset
+  //   (`verifyChallenge`: Ed25519 over en engangs-challenge) og vokter eierskap og nøkkelvalidering ved registrering. Samme funksjon som `jws.ts`/`verify.ts`/`*-webhook.ts`.
+  /^modules\/core\/src\/services\/(device-enrollment-service|device-service)\.ts$/i,
+  //   Dead man's switch for sikkerhetsalarmen (F-2): `watchdog-heartbeat` pinger eierens eksterne monitor KUN mens vakthunden tikker og databasen svarer (stillhet = alarm; å pinge ubetinget skjuler en død vakthund = E3-handlingen
+  //   `disable_security_alarm`), `watchdog-status` har den DELTE ferskhetsformelen (`watchdogFreshLimitMs`) og selvdiagnosens vakthund-leser, `heartbeat-sender` er utsendingen (kun mens selvsjekken består, aldri et «feiler»-ping, URL-validering).
+  /^apps\/api\/src\/(heartbeat-sender|watchdog-heartbeat|watchdog-status)\.ts$/i
 ];
 
 /**
