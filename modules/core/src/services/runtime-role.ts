@@ -90,8 +90,13 @@ export async function ensureRuntimeRole(adminPool: pg.Pool, runtime: RuntimeRole
     );
   } else {
     // Symmetri med plattformrollen (WP-MC5a fiks-runde 1, A-L2): en eksisterende rolle som er medlem av plattformens gruppe-rolle er en PLATTFORMrolle og kan aldri ogsaa bli tenant-runtime.
+    // Fiks-runde 2 (N1): medlemskapsGRAFEN i katalogen (direkte og arvet), IKKE `pg_has_role(.., 'MEMBER')`: den er alltid sann for en superuser, og en eksisterende runtime-rolle som har drevet til superuser/BYPASSRLS
+    // skal fortsatt repareres av ALTER ROLE under (atferden FOER MC5a), ikke stoppe `migrate` med en feil som lar den forbli superuser. Et ekte plattformmedlem (ogsaa en superuser som er medlem) nektes uendret.
     const platform = await adminPool.query(
-      "SELECT pg_has_role($1::name, 'jarvis_platform', 'MEMBER') AS member WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'jarvis_platform')", [runtime.user]
+      `WITH RECURSIVE g(roleid) AS (
+         SELECT m.roleid FROM pg_auth_members m JOIN pg_roles mm ON mm.oid = m.member WHERE mm.rolname = $1
+         UNION SELECT a.roleid FROM pg_auth_members a JOIN g ON a.member = g.roleid)
+       SELECT EXISTS (SELECT 1 FROM g JOIN pg_roles r ON r.oid = g.roleid WHERE r.rolname = 'jarvis_platform') AS member`, [runtime.user]
     );
     if ((platform.rows[0] as { member?: boolean } | undefined)?.member === true) throw new Error("runtime_role_is_platform_member");
     await adminPool.query(
