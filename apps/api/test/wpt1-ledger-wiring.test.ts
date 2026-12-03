@@ -66,7 +66,8 @@ describe("worker og manifest", () => {
     const at = WORKER.indexOf(guard);
     expect(roleGuard).toBeGreaterThan(0);
     expect(at, "vakten skal stå i en try/catch som kaller failStartup").toBeGreaterThan(roleGuard);
-    expect(at - roleGuard).toBeLessThan(600);
+    // Nærhetsgrensen er en heuristikk for «rett etter»: hver ny oppstartsvakt som legitimt står mellom rollevakten og digestvakten (WP-MC2, WP-MC5a) bruker av marginen. Det som teller er rekkefølgen: etter rollevakten og FØR gatewayen (under).
+    expect(at - roleGuard).toBeLessThan(1000);
     expect(WORKER.indexOf("assertRequestDigestModeValid(process.env)")).toBe(at + "try {\n  ".length);
     expect([...WORKER.matchAll(/assertRequestDigestModeValid\(process\.env\)/g)]).toHaveLength(1);
     const gateway = WORKER.indexOf("new ToolGateway(");
