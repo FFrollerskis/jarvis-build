@@ -30,8 +30,8 @@
       "modules/core/src/services/tenant-catalog.ts",
       "modules/core/src/services/voice-session-authority.ts"
     ],
-    "fingerprint": "sha256:4027a91ac43952149472f7adc3735f7aa7c84998e0e9ef112585cbd341e0c0ae",
-    "changed_at": "2026-12-03T05:21:11.122Z"
+    "fingerprint": "sha256:60c40e843fec8da1b926204dfd5f4d7efb0513be3d091be251e19f766fc3c62d",
+    "changed_at": "2026-12-03T05:52:15.935Z"
   },
   "code_paths": [
     "modules/core/src/services/business-tenant-provisioning.ts",

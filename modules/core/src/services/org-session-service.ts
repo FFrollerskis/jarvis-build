@@ -106,9 +106,10 @@ export class OrgSessionService {
     const targetRaw = request.target_tenant_id;
     const targetRef = ref(typeof targetRaw === "string" ? targetRaw : `non_string:${typeof targetRaw}`);
     try {
+      // K5-rekkefølgen (fail closed): (1) kilde-beviset er ikke utløpt, (2) målet er en gyldig tenant-id, (3) målet er ikke nåværende tenant; så medlemskap, organisasjon, step-up og enhet i måltenanten.
+      if (!(request.grant.expires_at_ms > nowMs)) throw new SwitchDenied("source_grant_expired");
       if (typeof targetRaw !== "string" || targetRaw.length === 0 || targetRaw.length > TARGET_TENANT_MAX) throw new SwitchDenied("target_membership_missing");
       if (targetRaw === source.tenant_id) throw new SwitchDenied("same_tenant");
-      if (!(request.grant.expires_at_ms > nowMs)) throw new SwitchDenied("source_grant_expired");
       return await this.switchInTarget(request, targetRaw, targetRef, nowMs);
     } catch (err) {
       if (!(err instanceof SwitchDenied)) throw err;

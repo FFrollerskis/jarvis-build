@@ -701,3 +701,87 @@ describe("E: kjeder, samtidighet og replay", () => {
     expect((await admin.query("SELECT status FROM sessions WHERE session_id = $1", [b.session])).rows[0].status).toBe("active");
   });
 });
+
+describe("F: rekkefølge og valg av enhet (funnet av mutantkjøringen)", () => {
+  const spare = async (cast: Cast, org: Org, suffix: string, pem: string = cast.pem): Promise<string> => {
+    const id = `${org.device}-${suffix}`;
+    await admin.query("INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem) VALUES ($1, $2, $3, 'web', $4)", [id, org.tenant, cast.person, pem]);
+    return id;
+  };
+
+  it("et utløpt kilde-grant avgjør FØRST (K5-rekkefølgen): source_grant_expired selv om målet er samme tenant, ukjent, eller en organisasjon personen ikke er medlem av", async () => {
+    const svc = services();
+    const cast = await newCast();
+    const a = await addOrg(cast);
+    const stranger = await addOrg(await newCast());
+    const src = await sourceGrant(svc, cast, a);
+    const late = src.grant.expires_at_ms + 1;
+    for (const target of [a.tenant, "t-finnes-ikke", stranger.tenant]) {
+      expect(await svc.orgs.switchOrg({ identity: src.identity, grant: src.grant, target_tenant_id: target }, late), target).toEqual({ ok: false, code: "source_grant_expired" });
+    }
+    // revisjon i kilden med den faste koden (og kun der: den fremmede organisasjonen er urørt)
+    expect((await auditRows(a.tenant, "session.org_switch_denied")).map((r) => r.reason)).toEqual(["source_grant_expired", "source_grant_expired", "source_grant_expired"]);
+    expect(await auditRows(stranger.tenant, "session.org_switch_denied")).toEqual([]);
+  });
+
+  it("flere enheter i måltenanten: den med SAMME nøkkel velges, selv om en enhet med en annen nøkkel sorterer først", async () => {
+    const svc = services();
+    const cast = await newCast();
+    const a = await addOrg(cast);
+    const b = await addOrg(cast, { device: "other" });
+    const wanted = await spare(cast, b, "z");
+    const src = await sourceGrant(svc, cast, a);
+    const outcome = await svc.orgs.switchOrg({ identity: src.identity, grant: src.grant, target_tenant_id: b.tenant });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.grant.device_id).toBe(wanted);
+    expect(outcome.identity.device_id).toBe(wanted);
+  });
+
+  it("en tilbakekalt enhet med samme nøkkel som sorterer først hindrer ikke den aktive enheten", async () => {
+    const svc = services();
+    const cast = await newCast();
+    const a = await addOrg(cast);
+    const b = await addOrg(cast, { device: "revoked" });
+    const wanted = await spare(cast, b, "z");
+    const src = await sourceGrant(svc, cast, a);
+    const outcome = await svc.orgs.switchOrg({ identity: src.identity, grant: src.grant, target_tenant_id: b.tenant });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.grant.device_id).toBe(wanted);
+  });
+
+  it("startSegmentOn serialiseres pr (tenant, person) av en rådgivende lås (felles med resumeOrCreateOn): åtte samtidige kall gir ingen unik-brudd og nøyaktig én aktiv sesjon", async () => {
+    const svc = services();
+    const cast = await newCast();
+    const a = await addOrg(cast);
+    const principal = { tenant_id: a.tenant, person_id: cast.person, device_id: a.device };
+    const results = await Promise.allSettled(Array.from({ length: 8 }, () => withTenantTransaction(app, a.tenant, (client) => svc.sessions.startSegmentOn(client, principal, "web"))));
+    expect(results.map((r) => r.status)).toEqual(Array.from({ length: 8 }, () => "fulfilled"));
+    expect(await count("SELECT count(*)::int AS n FROM sessions WHERE tenant_id = $1 AND person_id = $2 AND status = 'active'", [a.tenant, cast.person])).toBe(1);
+    // den opprinnelige sesjonen + åtte nye segmenter; alle unntatt det siste er lukket
+    expect(await count("SELECT count(*)::int AS n FROM sessions WHERE tenant_id = $1 AND person_id = $2", [a.tenant, cast.person])).toBe(9);
+  });
+
+  it("nøkkelen roteres MELLOM kandidatoppslaget og låsen (samtidig rotasjon): avtrykket sammenlignes på nytt og switchen nektes uten å skrive noe i måltenanten (D-131b)", async () => {
+    const cast = await newCast();
+    const a = await addOrg(cast);
+    const b = await addOrg(cast);
+    const good = services();
+    const real = good.devices;
+    const racing = Object.assign(Object.create(real) as DeviceService, {
+      lockDeviceKeyOn: async (client: pg.PoolClient, principal: { tenant_id: string; person_id: string; device_id: string }) => {
+        // rotasjonen committer etter kandidatoppslaget og FØR låsen tas (en annen forbindelse)
+        await admin.query("UPDATE devices SET public_key_pem = $2 WHERE device_id = $1", [principal.device_id, pemOf(generateKeyPairSync("ed25519"))]);
+        return real.lockDeviceKeyOn(client, principal);
+      }
+    });
+    const orgs = new OrgSessionService({ pool: app, devices: racing, sessions: good.sessions, identity: good.identity, grants: good.grants, stepUpSatisfied });
+    const src = await sourceGrant(good, cast, a);
+    const outcome = await orgs.switchOrg({ identity: src.identity, grant: src.grant, target_tenant_id: b.tenant });
+    expect(outcome).toEqual({ ok: false, code: "target_device_not_enrolled" });
+    expect((await auditRows(a.tenant, "session.org_switch_denied")).at(-1)?.payload).toMatchObject({ detail: "key_changed" });
+    expect(await count("SELECT count(*)::int AS n FROM session_grants WHERE tenant_id = $1", [b.tenant])).toBe(0);
+    expect(await count("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'session.org_switch'", [b.tenant])).toBe(0);
+  });
+});
