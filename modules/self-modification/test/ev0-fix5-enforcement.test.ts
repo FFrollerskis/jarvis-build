@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
@@ -6,6 +5,7 @@ import {
   buildConstitution, classifySelfModification, protectionKey, type ConstitutionManifest
 } from "../src/index.ts";
 import { checkedInManifest } from "./ev0-draft-fixture.ts";
+import { PINS, STAGES, sha } from "./ev0-floors.ts";
 
 /**
  * WP-EV0 fix5 («E3-fullføring», siste smale runde FØR eierens signering; uavhengig review av fix4: F-1 MEDIUM, F-2 LOW): fem filer til er E3 i BEGGE lag (hardkodede mønstre OG signert manifest).
@@ -43,7 +43,6 @@ const asE2 = (p: string): void => {
   expect(classifySelfModification([p]), `legacy ${p}`).toBe("requires_approval");
   expect(constitution.classify([p]), `E ${p}`).toBe("E2");
 };
-const sha = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const exists = (p: string): boolean => existsSync(new URL(p, ROOT));
 const parentOf = (f: string): string => f.slice(0, f.lastIndexOf("/"));
 
@@ -59,7 +58,7 @@ const FIX5_LITERALS = [
   String(/^apps\/api\/src\/(heartbeat-sender|watchdog-heartbeat|watchdog-status)\.ts$/i)
 ];
 /** Første 65/162/137-prefiks (fix4-tippen) er festet med sha256: gulvet kan aldri synke. */
-const FLOOR = { patterns: 65, probes: 162, rules: 137, dirProbes: 23, roots: 20 } as const;
+const FLOOR = STAGES.fix4;
 
 describe("A: de fem håndhevingskildene er E3 i begge lag (F-1, F-2)", () => {
   it("A1: hver fil finnes, er en sonde, er forbudt av de NYE hardkodede mønstrene ALENE og av de NYE manifestreglene ALENE (de 65/137 eldre dekket den ikke), og er E3 i alle skrivemåter", () => {
@@ -231,19 +230,19 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
 
 describe("C: gulvet er monotont (fix4-tallene festet med sha256) og de endelige tellingene er festet", () => {
   it("C1: de 162 filsondene fra fix1-fix4 er uendret og står FØRST (de 127 fra fix1-fix3 også); de fem nye står SIST i fast rekkefølge, uten duplikater (167 totalt)", () => {
-    expect(sha(REQUIRED_PROTECTED_PROBES.slice(0, 127))).toBe("dacce83c4af6506690eef187d4c067c497b960ddfec04e00ce5cc71a721d8cfd");
-    expect(sha(REQUIRED_PROTECTED_PROBES.slice(0, FLOOR.probes))).toBe("a0709f77a87807f8062701df3556676b2f13e660af82252e46b96dda63b39081");
+    expect(sha(REQUIRED_PROTECTED_PROBES.slice(0, STAGES.fix3.probes))).toBe(PINS.probes127);
+    expect(sha(REQUIRED_PROTECTED_PROBES.slice(0, FLOOR.probes))).toBe(PINS.probes162);
     expect(REQUIRED_PROTECTED_PROBES.slice(FLOOR.probes)).toEqual(FIX5_FILES);
     expect(REQUIRED_PROTECTED_PROBES).toHaveLength(167);
     expect(new Set(REQUIRED_PROTECTED_PROBES).size).toBe(167);
   });
 
   it("C2: de 23 katalogsondene og de 20 rot-forankrede katalogene er uendret (fix5 legger ikke til noen katalog); festet med sha256", () => {
-    expect(sha(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(0, 19))).toBe("563c9d1a7cdf33b0fdc74c7423ffe362fbbe6e92b059f69c753e5c3623c40332");
-    expect(sha(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(0, FLOOR.dirProbes))).toBe("3fec4f8155efe0c30107d136d362f73e4e24e60963098fc9911620f5679505ed");
+    expect(sha(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(0, STAGES.fix3.dirProbes))).toBe(PINS.dirProbes19);
+    expect(sha(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(0, FLOOR.dirProbes))).toBe(PINS.dirProbes23);
     expect(REQUIRED_PROTECTED_DIRECTORY_PROBES).toHaveLength(23);
-    expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, 16))).toBe("a2db0d90540413604bbadd998337fc8245f6d76024b3e7ad3e384813f9e23091");
-    expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, FLOOR.roots))).toBe("268d588fd2d0483583ef697d104d085acc5efe23e1bc48c34bc34abb184bb85b");
+    expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, STAGES.fix3.roots))).toBe(PINS.roots16);
+    expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, FLOOR.roots))).toBe(PINS.roots20);
     expect(PROTECTED_DIRECTORY_ROOTS).toHaveLength(20);
     expect(PROTECTED_DIRECTORY_NAMES).toHaveLength(3);
     expect([...PROTECTED_DIRECTORY_ROOTS, ...PROTECTED_DIRECTORY_NAMES].sort()).toEqual([...REQUIRED_PROTECTED_DIRECTORY_PROBES].sort());
@@ -251,16 +250,16 @@ describe("C: gulvet er monotont (fix4-tallene festet med sha256) og de endelige 
 
   it("C3: de 65 hardkodede mønstrene fra fix1-fix4 er uendret og står FØRST (de 53 fra fix1-fix3 også); to nye regex-mønstre står SIST (67 totalt: 44 regex + 20 rot-forankrede kataloger + 3 på alle nivåer)", () => {
     const texts = FORBIDDEN_PATH_PATTERNS.map(String);
-    expect(sha(texts.slice(0, 53))).toBe("72babc0492b4307af5dff0d75c819e28ecdcdbd3849ccad3b29881d1c2d8727c");
-    expect(sha(texts.slice(0, FLOOR.patterns))).toBe("71315f2831ce3c2894770d9c5ae3ec528be4fd5a039b8b8107984e6722a70c48");
+    expect(sha(texts.slice(0, STAGES.fix3.patterns))).toBe(PINS.patterns53);
+    expect(sha(texts.slice(0, FLOOR.patterns))).toBe(PINS.patterns65);
     expect(FORBIDDEN_PATH_PATTERNS).toHaveLength(67);
     expect(FORBIDDEN_PATH_PATTERNS.length - PROTECTED_DIRECTORY_ROOTS.length - PROTECTED_DIRECTORY_NAMES.length).toBe(44);
   });
 
   it("C4: de 137 manifestreglene fra fix1-fix4 er uendret og står FØRST (de 102 fra fix1-fix3 også); fem nye `exact`-regler står SIST (142 totalt, 58 under skjemaets tak på 200)", () => {
     const rules = manifest().protected_paths;
-    expect(sha(rules.slice(0, 102))).toBe("12597419398f49ed75b0b8587f9c50410978a48a356796260031aa482ce4a485");
-    expect(sha(rules.slice(0, FLOOR.rules))).toBe("61ee01747a2e736e3d8cba7c308f7c8e1b7a1c3dab7b6bcf313991723e5bdb3f");
+    expect(sha(rules.slice(0, STAGES.fix3.rules))).toBe(PINS.rules102);
+    expect(sha(rules.slice(0, FLOOR.rules))).toBe(PINS.rules137);
     expect(rules).toHaveLength(142);
     expect(rules.filter((r) => r.kind === "exact")).toHaveLength(85);
     expect(rules.filter((r) => r.kind === "prefix")).toHaveLength(31);
@@ -290,7 +289,7 @@ describe("C: gulvet er monotont (fix4-tallene festet med sha256) og de endelige 
         "modules/policy/src/approval-verifier.ts", "modules/core/src/services/approval-store.ts", "modules/core/src/services/confirmation-store.ts", "modules/tool-gateway/src/council-proposal-gate.ts"
       ]
     };
-    expect(sha(AT_FIX4)).toBe("a5d090d167d4daffc663f1cac3721e3dc8e3dade0d8422d3cf801c628133602b");
+    expect(sha(AT_FIX4)).toBe(PINS.e3Paths162);
     expect(REQUIRED_E3_ACTIONS).toHaveLength(13);
     expect(Object.keys(E3_ACTION_ENFORCEMENT_PATHS).sort()).toEqual(Object.keys(AT_FIX4).sort());
     for (const [action, old] of Object.entries(AT_FIX4)) {
