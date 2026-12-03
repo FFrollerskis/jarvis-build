@@ -1,0 +1,330 @@
+{
+  "schema_version": "1.0.0",
+  "phase": "JX5",
+  "rows": [
+    {
+      "id": "JX5-01",
+      "label_no": "Telefonileverandør, nummer, portering, DPA og retensjon som tilkobling per juridisk enhet",
+      "plan_ref": "JX-5, D-JX-06",
+      "status": "GATED_BY_PLAN",
+      "owner_component": "core.tool-gateway",
+      "owner_gap": null,
+      "evidence": [
+        "modules/comms/src/channels.ts",
+        "packages/contracts/src/speech.ts",
+        "docs/security/PROCESSOR_REGION_MATRIX.md"
+      ],
+      "absence_terms": [
+        "telephony_connection"
+      ],
+      "wp": "WP-JX5c",
+      "gates": [
+        "G14"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX5-02",
+      "label_no": "Separat leverandørevaluering for norske numre, SIP, portering, latens, opptak, DPA og pris",
+      "plan_ref": "JX-5, D-JX-06",
+      "status": "EXTERNAL",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [
+        "docs/INTEGRATIONS.md"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX5c",
+      "gates": [],
+      "flags": [],
+      "external_steps": [
+        "leverandørvalg går via kjerne-vs-adapter-porten (D-64) før noe velges",
+        "konto, nummer og betaling er eierens"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX5-03",
+      "label_no": "Telefoniadapter bak Voice Gateway; leverandør og nummer kan byttes fritt",
+      "plan_ref": "JX-5, D-JX-06",
+      "status": "NOT_BUILT",
+      "owner_component": "core.voice-gateway",
+      "owner_gap": null,
+      "evidence": [
+        "apps/voice-gateway/src/adapter-selection.ts"
+      ],
+      "absence_terms": [
+        "call_media",
+        "telephony_media_stream"
+      ],
+      "wp": "WP-JX5b",
+      "gates": [],
+      "flags": [
+        "JARVIS_VOICE_TELEPHONY"
+      ],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX5-04",
+      "label_no": "Innkommende ruting, innringer-konfidens, tenantvalg, overløp, overføring og tilbakeringing",
+      "plan_ref": "JX-5",
+      "status": "PARTIAL",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [
+        "modules/conversation-graph/src/service.ts",
+        "docs/runbooks/WPG1_COMMS.md",
+        "modules/conversation-graph/test/wpg1-channels.test.ts"
+      ],
+      "absence_terms": [
+        "call_session"
+      ],
+      "wp": "WP-JX5a",
+      "gates": [],
+      "flags": [
+        "JARVIS_CALLS_INBOUND"
+      ],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX5-05",
+      "label_no": "Utgående kø med mottaker, autoritet, formål, rate og reservasjonskontroll",
+      "plan_ref": "JX-5, D-JX-06",
+      "status": "PARTIAL",
+      "owner_component": "ua.comms",
+      "owner_gap": null,
+      "evidence": [
+        "modules/comms/src/funnel.ts",
+        "modules/comms/src/channels.ts",
+        "modules/comms/src/transport.ts",
+        "docs/runbooks/WPG1_COMMS.md",
+        "modules/comms/test/funnel-db.test.ts",
+        "modules/comms/test/calls-reads-gateway.test.ts"
+      ],
+      "absence_terms": [
+        "outbound_call_queue"
+      ],
+      "wp": "WP-JX5a",
+      "gates": [],
+      "flags": [
+        "JARVIS_CALLS_QUEUE"
+      ],
+      "external_steps": [
+        "reservasjonsregister og samtykkeregister er eksterne (JARVIS-084)"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX5-06",
+      "label_no": "Transkript, sammendrag, forpliktelser og neste handling fra samtale til CRM og påminnelser",
+      "plan_ref": "JX-5",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [
+        "docs/UA7_COMMUNICATIONS_DPIA.md",
+        "modules/comms/src/meetings.ts"
+      ],
+      "absence_terms": [
+        "call_transcript"
+      ],
+      "wp": "WP-JX5a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": [
+        "PC-5"
+      ]
+    },
+    {
+      "id": "JX5-07",
+      "label_no": "Regler per tenant: AI-opplysning, opptak, transkript, retensjon, markedsføring, eskalering",
+      "plan_ref": "JX-5, D-JX-06",
+      "status": "PARTIAL",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [
+        "modules/comms/src/adapters.ts",
+        "docs/UA7_COMMUNICATIONS_DPIA.md",
+        "modules/comms/test/adapters.test.ts"
+      ],
+      "absence_terms": [
+        "call_policy"
+      ],
+      "wp": "WP-JX5a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [
+        "juridisk avklaring av opptak og opplysningsplikt (eier, jus)"
+      ],
+      "pc_refs": [
+        "PC-5"
+      ]
+    },
+    {
+      "id": "JX5-08",
+      "label_no": "Nød- og helsesamtaler går deterministisk til menneske eller offentlig kanal",
+      "plan_ref": "JX-5",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [],
+      "absence_terms": [
+        "emergency_call"
+      ],
+      "wp": "WP-JX5a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX5-09",
+      "label_no": "Samtaleobjekt med åttetrinns livssyklus fra innkommende ringing til gjenoppretting",
+      "plan_ref": "JX-5",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [
+        "modules/core/src/db/migrations/142_comms_journal_integrity.sql"
+      ],
+      "absence_terms": [
+        "call_session",
+        "call_events"
+      ],
+      "wp": "WP-JX5a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX5-10",
+      "label_no": "Voice Gateway har STT, TTS, avbrudd, turtaking, latens og reserve; ikke koblet til telefon",
+      "plan_ref": "JX-5",
+      "status": "BUILT_WIRED",
+      "owner_component": "core.voice-gateway",
+      "owner_gap": null,
+      "evidence": [
+        "apps/voice-gateway/src/session.ts",
+        "apps/voice-gateway/src/adapter-selection.ts",
+        "apps/voice-gateway/src/failover.ts",
+        "apps/voice-gateway/test/d30-foundation.test.ts",
+        "apps/voice-gateway/test/wpv2-k4-failover.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": null,
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX5-11",
+      "label_no": "Stemme-benchmark (D-30) bestått og brukt som minimum for telefoni",
+      "plan_ref": "JX-5",
+      "status": "EXTERNAL",
+      "owner_component": "core.voice-gateway",
+      "owner_gap": null,
+      "evidence": [
+        "apps/voice-gateway/src/benchmark.ts",
+        "docs/VOICE_BENCHMARK.md"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX5c",
+      "gates": [
+        "HF1-DOD-11"
+      ],
+      "flags": [],
+      "external_steps": [
+        "minst hundre norske lydprøver og leverandørnøkler må skaffes av eieren"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX5-12",
+      "label_no": "Minst 50 innkommende og 50 utgående testsamtaler med riktige tilstander og CRM-kobling",
+      "plan_ref": "JX-5",
+      "status": "EXTERNAL",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [],
+      "absence_terms": [],
+      "wp": "WP-JX5c",
+      "gates": [
+        "G14"
+      ],
+      "flags": [],
+      "external_steps": [
+        "leverandørkonto, nummer og betaling skaffes av eieren"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX5-13",
+      "label_no": "Dokumentert reserveløp for avbrudd, videresending, tidsavbrudd, leverandørfeil, nettbrudd",
+      "plan_ref": "JX-5",
+      "status": "PARTIAL",
+      "owner_component": "core.voice-gateway",
+      "owner_gap": null,
+      "evidence": [
+        "apps/voice-gateway/src/failover.ts",
+        "apps/voice-gateway/src/deadline.ts",
+        "apps/voice-gateway/src/session.ts",
+        "apps/voice-gateway/test/wpv2-k4-failover.test.ts"
+      ],
+      "absence_terms": [
+        "call_transfer"
+      ],
+      "wp": "WP-JX5b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX5-14",
+      "label_no": "Feil innringerkobling kan rettes eller deles opp uten skade på transkript og revisjon",
+      "plan_ref": "JX-5",
+      "status": "PARTIAL",
+      "owner_component": "ua.conversation-graph",
+      "owner_gap": null,
+      "evidence": [
+        "modules/conversation-graph/src/service.ts",
+        "modules/conversation-graph/test/service.test.ts"
+      ],
+      "absence_terms": [
+        "call_transcript"
+      ],
+      "wp": "WP-JX5a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX5-15",
+      "label_no": "Ingen utgående samtale til feil tenant, nummer eller mottaker; markedsføring stoppes",
+      "plan_ref": "JX-5, D-JX-06",
+      "status": "PARTIAL",
+      "owner_component": "ua.comms",
+      "owner_gap": null,
+      "evidence": [
+        "modules/comms/src/channels.ts",
+        "modules/comms/src/funnel.ts",
+        "modules/comms/test/funnel-db.test.ts",
+        "modules/comms/test/outbound-integrity.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX5a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    }
+  ]
+}

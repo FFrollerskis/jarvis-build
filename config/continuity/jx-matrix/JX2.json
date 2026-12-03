@@ -1,0 +1,258 @@
+{
+  "schema_version": "1.0.0",
+  "phase": "JX2",
+  "rows": [
+    {
+      "id": "JX2-01",
+      "label_no": "Portefølje og organisasjon er visninger i kontrollsenteret, aldri en egen tenant",
+      "plan_ref": "JX-2, D-JX-10",
+      "status": "GATED_BY_PLAN",
+      "owner_component": "jx.control-center",
+      "owner_gap": null,
+      "evidence": [
+        "modules/empire/src/index.ts"
+      ],
+      "absence_terms": [
+        "portfolio"
+      ],
+      "wp": "WP-JX2b",
+      "gates": [
+        "G14",
+        "G07"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX2-02",
+      "label_no": "Seks nye kontrollsentre mangler: dagsoversikt, samtaler, CRM, kunnskap, filer og Jarvis",
+      "plan_ref": "JX-2, D-JX-02",
+      "status": "PARTIAL",
+      "owner_component": "ua.control-center",
+      "owner_gap": null,
+      "evidence": [
+        "modules/executive/src/control-center/types.ts",
+        "apps/api/src/control-center/register.ts",
+        "apps/api/src/control-center/shared.ts",
+        "apps/api/test/wph1-control-centers.test.ts",
+        "apps/api/test/wph2-control-centers.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX2a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": [
+        "PC-4"
+      ]
+    },
+    {
+      "id": "JX2-03",
+      "label_no": "Tilkoblingsveiviser: OAuth, minste scopes, helsetest, tilbakekall og skjult hemmelighet",
+      "plan_ref": "JX-2",
+      "status": "PARTIAL",
+      "owner_component": "core.tool-gateway",
+      "owner_gap": null,
+      "evidence": [
+        "apps/api/src/control-center/integration.ts",
+        "modules/tool-gateway/src/oauth-refresh.ts",
+        "apps/api/src/oidc-routes.ts",
+        "apps/api/test/wph0-control-routes.test.ts"
+      ],
+      "absence_terms": [
+        "oauth_state",
+        "connection_wizard"
+      ],
+      "wp": "WP-JX2b",
+      "gates": [],
+      "flags": [
+        "JARVIS_CONNECTION_WIZARD"
+      ],
+      "external_steps": [
+        "scopes for full tilgang verifiseres mot leverandørens offisielle dokumentasjon"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX2-04",
+      "label_no": "Onboarding av ekstern tenant: identitet, medlemskap, avtale, credentials, policy og tester",
+      "plan_ref": "JX-2, D-JX-09",
+      "status": "PARTIAL",
+      "owner_component": "mc.org-authority",
+      "owner_gap": null,
+      "evidence": [
+        "modules/core/src/services/membership-service.ts",
+        "apps/api/src/org-admin-cli.ts",
+        "packages/provider-adapters/src/oidc/client.ts",
+        "docs/runbooks/WPMC2_ORG_SCHEMA.md",
+        "docs/runbooks/WPMC1A_OIDC_ADAPTER.md",
+        "modules/core/test/wpmc2-membership-service.test.ts"
+      ],
+      "absence_terms": [
+        "webauthn",
+        "publickeycredential",
+        "zitadel"
+      ],
+      "wp": "WP-JX2b",
+      "gates": [
+        "G14",
+        "G04"
+      ],
+      "flags": [],
+      "external_steps": [
+        "identitetsleverandør og databehandleravtale velges av eieren (Q-101)"
+      ],
+      "pc_refs": [
+        "PC-4"
+      ]
+    },
+    {
+      "id": "JX2-05",
+      "label_no": "Samme portefølje for holding og drift, men tenants, penger og credentials forblir separate",
+      "plan_ref": "JX-2, D-JX-10",
+      "status": "GATED_BY_PLAN",
+      "owner_component": "jx.control-center",
+      "owner_gap": null,
+      "evidence": [
+        "modules/empire/src/index.ts"
+      ],
+      "absence_terms": [
+        "portfolio"
+      ],
+      "wp": "WP-JX2b",
+      "gates": [
+        "G14"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX2-06",
+      "label_no": "Pause og tilbakekall per connector, enhet, agent, leverandør, finansdomene og globalt",
+      "plan_ref": "JX-2",
+      "status": "PARTIAL",
+      "owner_component": "ua.control-center",
+      "owner_gap": null,
+      "evidence": [
+        "apps/api/src/control-center/authority.ts",
+        "apps/api/src/provider-pause.ts",
+        "apps/api/test/wph0-authority-center.test.ts",
+        "apps/api/test/wph0-provider-pause.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX2c",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX2-07",
+      "label_no": "Akseptanse: ekstern pilot fullfører onboarding og kobler en konto uten at eier ser den",
+      "plan_ref": "JX-2",
+      "status": "EXTERNAL",
+      "owner_component": "mc.org-authority",
+      "owner_gap": null,
+      "evidence": [],
+      "absence_terms": [],
+      "wp": "WP-JX2b",
+      "gates": [
+        "G14"
+      ],
+      "flags": [],
+      "external_steps": [
+        "ekstern pilot-tenant, avtale og kontoer må skaffes av eieren (jus)"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX2-08",
+      "label_no": "Tenant-isolasjon testes i UI, API, søk, minne og varsler; null lekkasje godtas",
+      "plan_ref": "JX-2, D-JX-09",
+      "status": "PARTIAL",
+      "owner_component": "jx.control-center",
+      "owner_gap": null,
+      "evidence": [
+        "modules/core/test/remediation-2-schema-invariants.test.ts",
+        "apps/api/src/control-center/register.ts",
+        "apps/api/test/remediation-2-control-plane-auth.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX2b",
+      "gates": [
+        "G04"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX2-09",
+      "label_no": "Hver handling oppgir utøver, organisasjon, opphav, fullmakt og sporbar revisjonslogg",
+      "plan_ref": "JX-2, D-JX-09",
+      "status": "PARTIAL",
+      "owner_component": "ua.control-center",
+      "owner_gap": null,
+      "evidence": [
+        "modules/executive/src/control-center/types.ts",
+        "modules/core/src/services/audit-writer.ts",
+        "docs/runbooks/WPMC2_ORG_SCHEMA.md",
+        "apps/api/test/wph1-control-gateway-db.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX2a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": [
+        "PC-9"
+      ]
+    },
+    {
+      "id": "JX2-10",
+      "label_no": "Ved tilbakekall starter ingen nye jobber, og kjørende jobber stoppes eller skilles ut",
+      "plan_ref": "JX-2",
+      "status": "PARTIAL",
+      "owner_component": "core.tasks",
+      "owner_gap": null,
+      "evidence": [
+        "modules/tasks/src/pg-task-queue.ts",
+        "modules/tasks/src/worker.ts",
+        "modules/core/src/db/migrations/084_task_claim_guard_safe_cap.sql",
+        "modules/tasks/test/fase6-worker.test.ts"
+      ],
+      "absence_terms": [
+        "JARVIS_CLAIM_FENCE"
+      ],
+      "wp": "WP-JX1b",
+      "gates": [],
+      "flags": [
+        "JARVIS_CLAIM_FENCE"
+      ],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX2-11",
+      "label_no": "Kontrollflaten er aldri en autoritetskilde: server-side autoritet og ingen rå hemmelighet",
+      "plan_ref": "JX-2, D-JX-02",
+      "status": "BUILT_DORMANT",
+      "owner_component": "ua.control-center",
+      "owner_gap": null,
+      "evidence": [
+        "apps/web/control.html",
+        "modules/executive/src/control-center/registry.ts",
+        "apps/api/src/control-center/register.ts",
+        "apps/api/test/e1-review-m3-owner-gate.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": null,
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    }
+  ]
+}
