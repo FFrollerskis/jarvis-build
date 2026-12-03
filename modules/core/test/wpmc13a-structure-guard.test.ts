@@ -30,6 +30,7 @@ const PINNED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   "alert-sink.ts": ["@jarvis/contracts"],
   "alerts.ts": ["./rules.ts", "./store.ts", "@jarvis/contracts", "pg"],
   "flood.ts": ["@jarvis/contracts", "node:crypto"],
+  "rate-limit.ts": ["@jarvis/contracts", "node:crypto"],
   "recorder.ts": ["../db/pool.ts", "../services/tenant-catalog.ts", "./alert-sink.ts", "./alerts.ts", "./flood.ts", "./rules.ts", "./store.ts", "@jarvis/contracts", "node:crypto", "pg"],
   "rules.ts": ["@jarvis/contracts"],
   "store.ts": ["../services/secret-scan-structured.ts", "../services/secret-scan.ts", "@jarvis/contracts", "pg"]

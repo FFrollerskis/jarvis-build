@@ -5,3 +5,4 @@ export * from "./store.ts";
 export * from "./alerts.ts";
 export * from "./alert-sink.ts";
 export * from "./recorder.ts";
+export * from "./rate-limit.ts";
