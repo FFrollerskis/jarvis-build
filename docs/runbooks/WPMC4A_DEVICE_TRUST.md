@@ -209,7 +209,7 @@ Kravet er minst 40 egne mutanter. **126 mutanter kjørt** (hver med byte-lik gje
 | revoke-all per kategori og verktøy | 19 | nøkler, grants per enhet og sveip, godkjente/forbrukte/via-enhet-bekreftelser, billetter (utløpt, andre personer), dry-run, eier-autoritet, omfang, keyless, idempotens, historikkårsak og aktør, step-up, rategrense, bekreftelsesliteral og klasse for verktøyet |
 | tenant-/person-isolasjon og rettigheter | 9 | RLS-policy åpen (evidens og historikk), signal på person rammer alle, posture for en annen persons enhet, `person_all_orgs` for en annen person, same-key-sjekk, feil RLS-kontekst, identitets-tenant to ganger, UPDATE-rettighet på historikken og på hele evidensraden |
 
-Radene summerer til 126 (hver mutant er telt én gang under hovedkategorien sin). Hele mutantlisten (id, fil, endring, testfil, utfall) lå i en driver utenfor repoet og står i sluttrapporten. Testene som ble skjerpet etter første kjøring: `wpmc4a-device-trust` (korte versjoner først), `wpmc4a-migration` (vaktmelding pr avvisning), `wpmc4a-trust-service` (ukjent modus), `wpmc4a-posture-service` (vindusgrense, ±1 ms, tak, bevis for NETTOPP den utløsende typen), `wpmc4a-enforcement` (gaten alene: uleselige fakta, nyttelast, dedupe) og `wpmc4a-revoke-all` (ingen levende grant på en tilbakekalt enhet, forbrukte bekreftelser røres aldri).
+Radene summerer til 126 (hver mutant er telt én gang under hovedkategorien sin). Hver mutant er én eksakt tekstendring i én fil, kjørt mot de relevante testfilene av en driver utenfor repoet; hele listen (id, fil, endring, testfil, utfall) ble gitt til reviewer sammen med sluttrapporten. Testene som ble skjerpet etter første kjøring: `wpmc4a-device-trust` (korte versjoner først), `wpmc4a-migration` (vaktmelding pr avvisning), `wpmc4a-trust-service` (ukjent modus), `wpmc4a-posture-service` (vindusgrense, ±1 ms, tak, bevis for NETTOPP den utløsende typen), `wpmc4a-enforcement` (gaten alene: uleselige fakta, nyttelast, dedupe) og `wpmc4a-revoke-all` (ingen levende grant på en tilbakekalt enhet, forbrukte bekreftelser røres aldri).
 
 ## 12. Kjente begrensninger, DEFERRED/PARTIAL og NOT VERIFIED
 
@@ -227,6 +227,7 @@ Radene summerer til 126 (hver mutant er telt én gang under hovedkategorien sin)
 - **Enforce-standard og eldre enheter:** standardpolicyen låser `signed` sesjoner for enheter uten verifisert innrullingsmåte (§4, §7 steg 2): kjør observe og gjennomgå enhetstypene FØRST.
 - **Bakfyll:** eksisterende, ikke-tilbakekalte enheter blir `trusted` (samme tillit som i dag). Å la uverifiserte enheter starte som `limited` er en eierbeslutning (Q-forslag i sluttrapporten).
 - **Sesjoner lukkes ikke** av revoke-all (samtalekontinuitet er ikke autoritet): grants er beviset og dør.
+- **PARTIAL: `person_all_orgs` oppdager organisasjonene via tenantkatalogen (maks 1000 tenants) og samme nøkkelavtrykk.** En organisasjon der samme nøkkel ikke er innrullert, eller som ligger utenfor katalogtaket, berøres ikke; en tenant der transaksjonen feilet står i `failed_tenants` (kjør på nytt: operasjonen er idempotent). Et katalogoppslag som feiler etter at identitets-tenanten er gjort gir en feil til kalleren (første tenant er ferdig; kjør på nytt).
 - **Rategrensen for klient-rapporter er i minnet** (pr prosess): flere api-instanser har hver sin teller.
 
 ## 13. Referanser
