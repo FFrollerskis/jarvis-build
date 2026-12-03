@@ -93,10 +93,12 @@ const SIGNING_FRAGMENTS: readonly string[] = [
  */
 const MEASURED_UNPINNED: readonly string[] = ["(35 ved fix3, 37 etter fix4 fordi `modules/empire` og `modules/expertise` kom til)"];
 
-/** Tallene ved siden av disse begrepene skal ALLTID stå i et festet fragment. */
+/**
+ * Tallene ved siden av disse begrepene skal ALLTID stå i et festet fragment. Mellom tallet og begrepet kan det stå opptil tre ord fra en LUKKET liste («20 rot-forankrede kataloger», «13 påkrevde E3-handlinger», «5 nye linjer»); «N linjer», «N regler»
+ * og «N handlinger» er med uten ledd (reviewerens D01-klasse: en NY setning med et tall ved siden av et begrep som ingen har festet). Et tall rett etter en bokstav eller bindestrek (`R7`, `fix3`) er aldri et antall.
+ */
 const COUNT_PATTERNS: readonly RegExp[] = [
-  /(?<![\d./])(\d+) (?:fil-sonder|katalog-sonder|sonder|hardkodede(?: forbudte)? mønstre|mønstre|manifest-regler|manifestregler|regex-oppføringer|rot-forankrede kataloger|kataloger på alle nivåer|nye fil-sonder|nye linjer|nye regex-mønstre|`exact`-regler|`prefix`-regler|påkrevde E3-handlinger|nye rot-forankrede kataloger)/g,
-  /(?<![\d./])(\d+) regler;/g,
+  /(?<![\d./A-Za-z-])(\d+) (?:(?:nye|påkrevde|rot-forankrede|hardkodede|forbudte|navngitte|representative|forankrede|alle) ){0,3}(?:fil-sonder|katalog-sonder|sonder|mønstre|regex-mønstre|regex-oppføringer|manifest-regler|manifestregler|regler|`exact`-regler|`prefix`-regler|kataloger|linjer|handlinger|E3-handlinger)(?![\w-])/g,
   /(?<![\d./])(\d+) -> (\d+)/g,
   /(?<![\d./])(\d+) etter fix\d/g,
   /(?<![\d./])(\d+) av (\d+) (?:handlinger|har sti-dekning)/g,
