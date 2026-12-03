@@ -102,10 +102,10 @@ describe("D: derivedGrantExpiryMs", () => {
 });
 
 describe("E: klientsikker mapping av grant-avslag", () => {
-  it("nøyaktig de tre nye grunnene blir reauthorization_required; alle andre og ukjente er uendret", () => {
+  it("nøyaktig de tre nye grunnene (og, fra WP-MC4a, de fire device-trust-grunnene) blir reauthorization_required; alle andre og ukjente er uendret", () => {
     const all = SessionGrantDenialReasonSchema.options as readonly string[];
     const mapped = all.filter((r) => clientSafeGrantReason(r) !== r);
-    expect(mapped.sort()).toEqual([...ORG_SESSION_GRANT_DENIAL_REASONS].sort());
+    expect(mapped.sort()).toEqual([...ORG_SESSION_GRANT_DENIAL_REASONS, "device_trust_limited", "device_trust_revoked", "device_posture_missing", "device_posture_stale"].sort());
     for (const r of mapped) expect(clientSafeGrantReason(r)).toBe(REAUTHORIZATION_REQUIRED);
     expect(clientSafeGrantReason("something_else")).toBe("something_else");
     expect(clientSafeGrantReason("__proto__")).toBe("__proto__");

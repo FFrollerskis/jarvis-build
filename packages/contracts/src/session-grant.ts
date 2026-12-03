@@ -103,7 +103,15 @@ export const SessionGrantDenialReasonSchema = z.enum([
   /** WP-MC3: organisasjonen har ikke lenger sesjonskapabilitet (`archived`, `delete_pending`, `deleted`, eller en ukjent tilstand). `suspended`/`offboarding` gir fortsatt sesjon (kun lesing). INTERN som over. */
   "grant_org_not_active",
   /** WP-MC3: grantet bærer en `policy_version` (MC-7) som ikke lenger er den gjeldende, eller som ikke kan vurderes (fail closed). INTERN som over. */
-  "grant_policy_version_changed"
+  "grant_policy_version_changed",
+  /**
+   * WP-MC4a (kun med `JARVIS_MC_DEVICE_TRUST=enforce`): enhetens tillit tillater ikke styrken grantet har. `limited` (kun lesing), `revoked` (alltid nektet uansett flagg; her kun som forsvar i dybden), og posture-evidens som mangler (`device_posture_missing`)
+   * eller er utløpt (`device_posture_stale`) for en klasse som krever den. ALLE FIRE ER INTERNE: klienten får `reauthorization_required` (`clientSafeGrantReason`), aldri hvorfor. Speiler `DEVICE_TRUST_DENIAL_REASONS` (en test holder dem like).
+   */
+  "device_trust_limited",
+  "device_trust_revoked",
+  "device_posture_missing",
+  "device_posture_stale"
 ]);
 export type SessionGrantDenialReason = z.infer<typeof SessionGrantDenialReasonSchema>;
 
