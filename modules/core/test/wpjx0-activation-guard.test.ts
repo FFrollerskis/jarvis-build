@@ -7,7 +7,7 @@ import { guardedSkipFindings } from "../../../ops/acceptance/test/skip-guard.mjs
 import { evaluateGate, evaluateOrl, gateWeaknesses, makeGateContext } from "../../../packages/contracts/src/program/gates.ts";
 import { loadProgramData, makeFileReader } from "../../../packages/contracts/src/program/fs-loader.ts";
 import {
-  COMPOSE_FILE_RE, activationGuard, composeAssignments, envExampleAssignments, isOffValue, loadActivationSources, onViolations, serviceEnvAssignments, type SourceFile
+  COMPOSE_FILE_RE, activationGuard, blankJsComments, blankYamlComments, composeAssignments, envExampleAssignments, isOffValue, loadActivationSources, onViolations, serviceEnvAssignments, type SourceFile
 } from "./fixtures/wpjx0-activation-lib.ts";
 import { GATE_RE, KNOWN_WPS, ROOT, allRows, loadMatrix, readJsonFile, realEnv } from "./fixtures/wpjx0-matrix-lib.ts";
 
@@ -426,6 +426,257 @@ describe("aktiveringsvakten: fiendtlige former feller (flow-stil, flerlinjeverdi
   });
 });
 
+// Eksakte tolkninger (karakteriseringstester): kommentar-blankingen bevarer tegnposisjoner og linjeskift, og hver form gir en nøyaktig rad (linje, verdi, form, ukjent). De låser grensene i skanneren, ikke bare «feller / feller ikke».
+describe("aktiveringsvakten: kommentar-blanking og eksakte tolkninger (karakterisering)", () => {
+  const FLAG = "JARVIS_FIKTIV_TEST";
+  it("blankYamlComments: kommentarer blir til mellomrom (posisjoner og linjeskift bevares), mens anførselsstrenger (også flerlinjede og med escape) og blokk-skalarer røres ikke", () => {
+    const cases: Array<[string, string]> = [
+      ["\n# FLAGG: true", "\n             "],
+      ["a: 1 # c\nb: 2", "a: 1    \nb: 2"],
+      ["a: 'it''s # not' # c", "a: 'it''s # not'    "],
+      ["a: 'x' # c\nb: 'y # z'", "a: 'x'    \nb: 'y # z'"],
+      ['a: "x \\" # not" # c', 'a: "x \\" # not"    '],
+      ['a: "x" # c', 'a: "x"    '],
+      ["cmd: |\n  echo # keep\n  more\nnext: 1 # drop", "cmd: |\n  echo # keep\n  more\nnext: 1       "],
+      ["cmd: |\n  echo # keep\n\n  more # keep\n# drop\nnext: 1", "cmd: |\n  echo # keep\n\n  more # keep\n      \nnext: 1"],
+      ["k: >-\n  folded # keep\n\n  more # keep\nz: 2 # drop", "k: >-\n  folded # keep\n\n  more # keep\nz: 2       "],
+      ["k: |2\n  a # keep\nz: 2 # drop", "k: |2\n  a # keep\nz: 2       "],
+      ["- |\n  a # keep\n- b # drop", "- |\n  a # keep\n- b       "],
+      ["a:\n  b: |\n    # keep\n  c: 1 # drop\n", "a:\n  b: |\n    # keep\n  c: 1       \n"],
+      ["x: 'multi\n# inside\nend' # c", "x: 'multi\n# inside\nend'    "],
+      ['x: "multi\n# inside\nend" # c', 'x: "multi\n# inside\nend"    '],
+      ["# top\nfoo: bar#notcomment", "     \nfoo: bar#notcomment"],
+      ["url: http://x/#frag # c", "url: http://x/#frag    "],
+      ["k: 'a'\n# c1\nk2: 'b' # c2", "k: 'a'\n    \nk2: 'b'     "],
+      ["a: x # c\n\n# d\n", "a: x    \n\n   \n"],
+      ['a: "it\'s" # c\nb: 1', 'a: "it\'s"    \nb: 1'],
+      ["a: 'say \"hi\"' # c\nb: 1", "a: 'say \"hi\"'    \nb: 1"],
+      ["k: w'q # r\nz: 1", "k: w'q    \nz: 1"],
+      ["a:'x' # c", "a:'x'    "],
+      ['a: "\\\\" # c', 'a: "\\\\"    '],
+      ['a: "x\\\\" # c\nb: 1 # d', 'a: "x\\\\"    \nb: 1    '],
+      ["# 'x\nb: 1 # drop", "    \nb: 1       "],
+      ["# a: 'x\nb: 1 # drop", "       \nb: 1       "],
+      ["a: 'x' # c\n# 'y\nb: 1 # d", "a: 'x'    \n    \nb: 1    "],
+      ['a: "" # c', 'a: ""    '],
+      ["a: '' # c", "a: ''    "],
+      ["", ""]
+    ];
+    for (const [input, expected] of cases) {
+      const out = blankYamlComments(input);
+      expect(out, JSON.stringify(input)).toBe(expected);
+      expect(out.length, "posisjonene bevares").toBe(input.length);
+    }
+  });
+  it("blankJsComments: // og /* */ blir til mellomrom (også over flere linjer og uten avslutning), mens strenger (', \", `) med // inni og en vanlig divisjon røres ikke", () => {
+    const cases: Array<[string, string]> = [
+      ["// c\nx", "    \nx"],
+      ["a /* b */ c", "a         c"],
+      ['const u = "http://x"; // c', 'const u = "http://x";     '],
+      ["const u = 'a//b'; // c", "const u = 'a//b';     "],
+      ["const t = `t//u ${x}`; // c", "const t = `t//u ${x}`;     "],
+      ["/* multi\nline */ x // y", "        \n        x     "],
+      ["x /* unterminated", "x                "],
+      ['const s = "a\\"//b"; // c', 'const s = "a\\"//b";     '],
+      ["const s = 'it\\'s //'; // c", "const s = 'it\\'s //';     "],
+      ["a = 1; /* c */ b = 2; // d\nc = 3", "a = 1;         b = 2;     \nc = 3"],
+      ["'unterminated string // not a comment?\nnext // c", "'unterminated string // not a comment?\nnext     "],
+      ["/**/x", "    x"],
+      ["/*/ x */ y", "         y"],
+      ["a / b // c\nd", "a / b     \nd"],
+      ["x = a //c\n/* d */ y", "x = a    \n        y"],
+      ["/* a */ /* b */ x", "                x"],
+      ["x = `a\nb // in template\nc`; // c", "x = `a\nb // in template\nc`;     "],
+      ["x = 1 /* c\n d */ + 2", "x = 1     \n      + 2"],
+      ["x // c1\ny // c2", "x      \ny      "],
+      ["//", "  "],
+      ["/*", "  "],
+      ["/", "/"],
+      ['x = "\\\\" // c', 'x = "\\\\"     '],
+      ['x = "" // c', 'x = ""     '],
+      ["x = '' // c", "x = ''     "],
+      ["x = `` // c", "x = ``     "],
+      ["// a\n* b", "    \n* b"],
+      ["/* a *//* b */x", "              x"],
+      ["", ""]
+    ];
+    for (const [input, expected] of cases) {
+      const out = blankJsComments(input);
+      expect(out, JSON.stringify(input)).toBe(expected);
+      expect(out.length, "posisjonene bevares").toBe(input.length);
+    }
+  });
+
+  type Row = [line: number, value: string, form: string, unknown?: true];
+  const rowsOf = (fn: typeof composeAssignments, text: string): Row[] => fn("x", text, [FLAG]).map((a): Row => (a.unknown === true ? [a.line, a.value, a.form, true] : [a.line, a.value, a.form]));
+  const NOT_SIMPLE = "verdien er ikke en enkel verdi (blokk-skalar, anker, alias, nøstet samling eller uttrykk)";
+  const NOT_READABLE = "forekomsten har en form skanneren ikke kan lese som AV";
+  const COMPOSITE = "verdien er sammensatt eller peker på en annen variabel";
+  it("compose: hver form gir nøyaktig (linje, verdi, form): interpolasjoner (alle åtte operatorer), referanser, bokstavelige verdier, lister, flow-stil, nøkler uten verdi og alt som ikke kan leses", () => {
+    const table: Array<[string, Row[]]> = [
+      [`      ${FLAG}: "\${${FLAG}:-true}"`, [[1, "true", "interpolasjon"]]],
+      [`      ${FLAG}: "\${${FLAG}-true}"`, [[1, "true", "interpolasjon"]]],
+      [`      ${FLAG}: "\${${FLAG}:=true}"`, [[1, "true", "interpolasjon"]]],
+      [`      ${FLAG}: "\${${FLAG}=true}"`, [[1, "true", "interpolasjon"]]],
+      [`      ${FLAG}: "\${${FLAG}:+true}"`, [[1, "", "interpolasjon uten standardverdi"]]],
+      [`      ${FLAG}: "\${${FLAG}+true}"`, [[1, "", "interpolasjon uten standardverdi"]]],
+      [`      ${FLAG}: "\${${FLAG}:?m}"`, [[1, "", "interpolasjon uten standardverdi"]]],
+      [`      ${FLAG}: "\${${FLAG}?m}"`, [[1, "", "interpolasjon uten standardverdi"]]],
+      [`      ${FLAG}: "\${${FLAG}}"`, [[1, "", "interpolasjon uten standardverdi"]]],
+      [`      ${FLAG}: "\${${FLAG}:-}"`, [[1, "", "interpolasjon"]]],
+      [`      ${FLAG}: $${FLAG}`, [[1, "", "referanse uten standardverdi"]]],
+      [`      ${FLAG}: "$${FLAG}"`, [[1, "", "referanse uten standardverdi"]]],
+      [`      ${FLAG}: "\${${FLAG}:-a\${B}}"`, [[1, "?", "interpolasjon med sammensatt standardverdi", true]]],
+      [`      ${FLAG}: "\${${FLAG}:-\${B:-{x}}}"`, [[1, "?", "interpolasjon med sammensatt standardverdi", true]]],
+      [`      ${FLAG}: "\${${FLAG}`, [[1, "?", NOT_SIMPLE, true]]],
+      [`      ${FLAG}: "\${${FLAG}:-x"`, [[1, "?", COMPOSITE, true]]],
+      [`      ${FLAG}: "\${OTHER}"`, [[1, "?", COMPOSITE, true]]],
+      [`      ${FLAG}: "$${FLAG}x"`, [[1, "?", COMPOSITE, true]]],
+      [`      ${FLAG}: 'on'`, [[1, "on", "bokstavelig verdi"]]],
+      [`      ${FLAG}: on`, [[1, "on", "bokstavelig verdi"]]],
+      [`      ${FLAG}: ""`, [[1, "", "bokstavelig verdi"]]],
+      [`      ${FLAG}: ~`, [[1, "~", "bokstavelig verdi"]]],
+      [`      ${FLAG}: 'a\\'b'`, [[1, "a\\'b", "bokstavelig verdi"]]],
+      [`      ${FLAG}: "a\\"b"`, [[1, 'a\\"b', "bokstavelig verdi"]]],
+      [`      ${FLAG}:`, [[1, "?", "nøkkelen har ingen verdi", true]]],
+      [`      ${FLAG}:\n`, [[1, "?", "nøkkelen har ingen verdi", true]]],
+      [`      ${FLAG}:\n      OTHER: x`, [[1, "?", "nøkkelen har ingen verdi på samme linje (neste linje er en ny nøkkel)", true]]],
+      [`      ${FLAG}:\n        - a`, [[1, "?", "nøkkelen har ingen verdi på samme linje (listeelement)", true]]],
+      [`      ${FLAG}:\n        true`, [[1, "true", "bokstavelig verdi"]]],
+      [`      ${FLAG}: "unterminated`, [[1, "?", NOT_SIMPLE, true]]],
+      [`      ${FLAG}: "multi\nline"`, [[1, "?", NOT_SIMPLE, true]]],
+      [`      - ${FLAG}=on`, [[1, "on", "bokstavelig verdi"]]],
+      [`      - "${FLAG}=on"`, [[1, "on", "bokstavelig verdi"]]],
+      [`      - '${FLAG}=on'`, [[1, "on", "bokstavelig verdi"]]],
+      [`      - '${FLAG}=on`, [[1, "?", "tilordning i en anførselsstreng som ikke kan leses", true]]],
+      [`      - ${FLAG}`, []],
+      [`      - "${FLAG}"`, []],
+      [`      other: ${FLAG}`, []],
+      [`      X${FLAG}: on`, []],
+      [`    environment: { ${FLAG}: on, B: 1 }`, [[1, "on", "bokstavelig verdi"]]],
+      [`    environment: { B: 1, ${FLAG}: on }`, [[1, "on", "bokstavelig verdi"]]],
+      [`    environment: { ${FLAG}: "a, b", B: 1 }`, [[1, "a, b", "bokstavelig verdi"]]],
+      [`    environment: [ ${FLAG}=on, B=1 ]`, [[1, "on", "bokstavelig verdi"]]],
+      [`    environment: [ ${FLAG} ]`, []],
+      [`      ${FLAG} : on`, [[1, "on", "bokstavelig verdi"]]],
+      [`      ${FLAG}:on`, [[1, "on", "bokstavelig verdi"]]],
+      [`      ${FLAG}::on`, [[1, "?", NOT_READABLE, true]]],
+      [`      ${FLAG}-x: on`, [[1, "?", NOT_READABLE, true]]],
+      [`      ${FLAG}: &a on`, [[1, "?", NOT_SIMPLE, true]]],
+      [`      ${FLAG}: *a`, [[1, "?", NOT_SIMPLE, true]]],
+      [`      ${FLAG}: !!str on`, [[1, "?", NOT_SIMPLE, true]]],
+      [`      ${FLAG}: |\n        on`, [[1, "?", NOT_SIMPLE, true]]],
+      [`      ${FLAG}: on\n      ${FLAG}: off`, [[1, "on", "bokstavelig verdi"], [2, "off", "bokstavelig verdi"]]],
+      [`      ${FLAG}: on # ${FLAG}: off`, [[1, "on", "bokstavelig verdi"]]],
+      [`      ${FLAG}: "\${${FLAG}:-on}" # ${FLAG}`, [[1, "on", "interpolasjon"]]],
+      [`      ${FLAG}: xxxxx\n      ${FLAG.toLowerCase()}: y`, [[1, "xxxxx", "bokstavelig verdi"], [2, "y", "bokstavelig verdi"]]],
+      [`      "${FLAG}": "on"`, [[1, "on", "bokstavelig verdi"]]],
+      [`      '${FLAG}': on`, [[1, "on", "bokstavelig verdi"]]],
+      [`      ${FLAG}: "\\\\"`, [[1, "\\\\", "bokstavelig verdi"]]],
+      [`    environment: { ${FLAG}: , B: 1 }`, [[1, "", "bokstavelig verdi"]]],
+      [`    environment: { B: "a}b", ${FLAG}: on }`, [[1, "on", "bokstavelig verdi"]]],
+      [`    environment: { B: 'a]b', ${FLAG}: on }`, [[1, "on", "bokstavelig verdi"]]],
+      [`    environment: { B: "a\\"}", ${FLAG}: on }`, [[1, "on", "bokstavelig verdi"]]],
+      [`    environment: { B: 'a\\'}', ${FLAG}: on }`, [[1, "on", "bokstavelig verdi"]]],
+      [`    environment: { B: { C: 1 }, ${FLAG}: on }`, [[1, "on", "bokstavelig verdi"]]],
+      [`    x: { B: 1 }, ${FLAG}: on`, [[1, "on", "bokstavelig verdi"]]],
+      [`      ${FLAG}:\n        on now`, [[1, "on now", "bokstavelig verdi"]]],
+      [`      ${FLAG}:\n        -x`, [[1, "-x", "bokstavelig verdi"]]],
+      [`      ${FLAG}:\n        - x`, [[1, "?", "nøkkelen har ingen verdi på samme linje (listeelement)", true]]],
+      [`      ${FLAG}:\n        -\n`, [[1, "?", "nøkkelen har ingen verdi på samme linje (listeelement)", true]]],
+      [`    environment: [${FLAG}, OTHER]`, []],
+      [`      - ${FLAG}\n      - OTHER`, []],
+      [`      - ${FLAG} # kommentar`, []],
+      [`      ${FLAG}: "off"${FLAG}: on`, [[1, "off", "bokstavelig verdi"], [1, "on", "bokstavelig verdi"]]],
+      [`    a: "x", b: { ${FLAG}: on, C: 1 }`, [[1, "on", "bokstavelig verdi"]]],
+      [`    x: { B: 1 } ${FLAG}: on, off`, [[1, "on, off", "bokstavelig verdi"]]],
+      [`    x: [1] ${FLAG}: on, off`, [[1, "on, off", "bokstavelig verdi"]]],
+      [`    x: { B: 1 }, ${FLAG}: on, off`, [[1, "on, off", "bokstavelig verdi"]]]
+    ];
+    for (const [text, expected] of table) expect(rowsOf(composeAssignments, text), JSON.stringify(text)).toEqual(expected);
+  });
+  it(".env.example: tilordning, eksport, kommentert eksempel (fila kopieres til .env), interpolasjon og sitert verdi gir nøyaktig (linje, verdi, form); prosa som bare nevner flagget gir ingenting", () => {
+    const table: Array<[string, Row[]]> = [
+      [`${FLAG}=true`, [[1, "true", "tilordning"]]],
+      [`${FLAG}="true" # c`, [[1, "true", "tilordning"]]],
+      [`${FLAG}=true # c`, [[1, "true", "tilordning"]]],
+      [`${FLAG}=`, [[1, "", "tilordning"]]],
+      [`${FLAG}`, []],
+      [`export ${FLAG}=1`, [[1, "1", "tilordning"]]],
+      [`#${FLAG}=1`, [[1, "1", "kommentert eksempel"]]],
+      [`# ${FLAG}=1`, [[1, "1", "kommentert eksempel"]]],
+      [`# export ${FLAG}=1`, [[1, "1", "kommentert eksempel"]]],
+      [`# note about ${FLAG}=1`, []],
+      [`${FLAG}=\${${FLAG}:-on}`, [[1, "on", "interpolasjon"]]],
+      [`${FLAG}='a b'`, [[1, "a b", "tilordning"]]],
+      [`${FLAG}="a\nb"`, [[1, "?", NOT_SIMPLE, true]]],
+      [`${FLAG}=on\n${FLAG}=off`, [[1, "on", "tilordning"], [2, "off", "tilordning"]]],
+      [`${FLAG} = on`, [[1, "on", "tilordning"]]],
+      [`  ${FLAG}=on`, [[1, "on", "tilordning"]]],
+      [`OTHER=$${FLAG}`, []],
+      [`OTHER=\${${FLAG}:-a}`, [[1, "a", "interpolasjon"]]],
+      [`OTHER=\${${FLAG}:-a\${B}}`, [[1, "?", "interpolasjon med sammensatt standardverdi", true]]],
+      [`OTHER=\${${FLAG}:-a\`b}`, [[1, "?", "interpolasjon med sammensatt standardverdi", true]]]
+    ];
+    for (const [text, expected] of table) expect(rowsOf(envExampleAssignments, text), JSON.stringify(text)).toEqual(expected);
+  });
+  it("service-env: standardverdi i kode, sammenligninger, objekt-verdier (tekst, tall, boolsk, null), navnelister og uttrykk gir nøyaktig (linje, verdi, form)", () => {
+    const table: Array<[string, Row[]]> = [
+      [`const a = process.env.${FLAG};`, []],
+      [`const a = process.env.${FLAG} ?? "off";`, [[1, "off", "standardverdi i kode"]]],
+      [`const a = process.env.${FLAG} ?? 'on';`, [[1, "on", "standardverdi i kode"]]],
+      [`const a = process.env.${FLAG} ?? \`on\`;`, [[1, "on", "standardverdi i kode"]]],
+      [`const a = process.env.${FLAG} || false;`, [[1, "false", "standardverdi i kode"]]],
+      [`const a = process.env.${FLAG} ||= "x";`, [[1, "x", "standardverdi i kode"]]],
+      [`const a = process.env.${FLAG} ??= "x";`, [[1, "x", "standardverdi i kode"]]],
+      [`const a = process.env.${FLAG} === "true";`, []],
+      [`const a = process.env.${FLAG} == "true";`, []],
+      [`const a = process.env.${FLAG} === "false";`, [[1, "?", "sammenligning (===) med en AV-verdi er tvetydig", true]]],
+      [`const a = process.env.${FLAG} == "false";`, [[1, "?", "sammenligning (==) med en AV-verdi er tvetydig", true]]],
+      [`${FLAG}: "on"`, [[1, "on", "bokstavelig verdi"]]],
+      [`const a = { \`${FLAG}\`: "on" };`, [[1, "on", "bokstavelig verdi"]]],
+      [`const a = { ${FLAG} };`, []],
+      [`${FLAG};`, []],
+      [`foo(${FLAG}, 1);`, []],
+      [`const a = [${FLAG}];`, []],
+      [`const a = process.env.${FLAG} ?? "off"`, [[1, "off", "standardverdi i kode"]]],
+      [`const a = { ${FLAG}: "off" }`, [[1, "off", "bokstavelig verdi"]]],
+      [`const a = { ${FLAG}: true + x };`, [[1, "?", NOT_SIMPLE, true]]],
+      [`const a = { ${FLAG}: 1 || y };`, [[1, "?", NOT_SIMPLE, true]]],
+      [`const a = { ${FLAG}: 1 }`, [[1, "1", "bokstavelig verdi"]]],
+      [`${FLAG}: 1`, [[1, "1", "bokstavelig verdi"]]],
+      [`${FLAG}: null`, [[1, "null", "bokstavelig verdi"]]],
+      [`const a = process.env.${FLAG} !== "true";`, [[1, "?", "sammenligning (!==) er PÅ som standard", true]]],
+      [`const a = process.env.${FLAG} !== "false";`, [[1, "?", "sammenligning (!==) er PÅ som standard", true]]],
+      [`const a = process.env.${FLAG} != "false";`, [[1, "?", "sammenligning (!=) er PÅ som standard", true]]],
+      [`const a = process.env.${FLAG} === foo();`, [[1, "?", "sammenligning med et uttrykk", true]]],
+      [`const a = process.env["${FLAG}"];`, []],
+      [`const a = process.env['${FLAG}'];`, []],
+      [`const a = { ${FLAG}: "on" };`, [[1, "on", "bokstavelig verdi"]]],
+      [`const a = { ${FLAG}: 1 };`, [[1, "1", "bokstavelig verdi"]]],
+      [`const a = { ${FLAG}: true };`, [[1, "true", "bokstavelig verdi"]]],
+      [`const a = { ${FLAG}: -1 };`, [[1, "-1", "bokstavelig verdi"]]],
+      [`const a = { ${FLAG}: 0.5 };`, [[1, "0.5", "bokstavelig verdi"]]],
+      [`const a = { ${FLAG}: null };`, [[1, "null", "bokstavelig verdi"]]],
+      [`const a = { ${FLAG}: undefined };`, [[1, "undefined", "bokstavelig verdi"]]],
+      [`const a = { ${FLAG}: "off"\n};`, [[1, "off", "bokstavelig verdi"]]],
+      [`const a = { ${FLAG}:\n  "on" };`, [[1, "on", "bokstavelig verdi"]]],
+      [`const a = { ${FLAG}: foo() };`, [[1, "?", NOT_SIMPLE, true]]],
+      [`const a = { ${FLAG}: "on" + x };`, [[1, "?", NOT_SIMPLE, true]]],
+      [`const a = { ${FLAG}: \`a\${x}\` };`, [[1, "?", NOT_SIMPLE, true]]],
+      [`const a = { [${FLAG}]: 1 };`, []],
+      [`const a = ["${FLAG}"];`, []],
+      [`const a = ["${FLAG}", ];`, []],
+      [`foo("${FLAG}");`, []],
+      [`foo(${FLAG});`, []],
+      [`x.${FLAG}(1);`, [[1, "?", NOT_READABLE, true]]],
+      [`const a = process.env.${FLAG} ? 1 : 2;`, [[1, "?", NOT_READABLE, true]]],
+      [`const a = \`\${process.env.${FLAG}}\`;`, []]
+    ];
+    for (const [text, expected] of table) expect(rowsOf(serviceEnvAssignments, text), JSON.stringify(text)).toEqual(expected);
+  });
+});
+
 describe("jxActivationVerdict: svarer ALLTID activation_decision false, og viser hva som mangler", () => {
   const allPass = (ph: string): Record<string, JxPortStatusEntry> => Object.fromEntries((activation.phases[ph]?.activation_requires ?? []).map((g) => [g, "PASS"]));
   const gated = PHASE_IDS.filter((ph) => (activation.phases[ph]?.activation_requires ?? []).length > 0);
@@ -512,6 +763,19 @@ describe("jxActivationVerdict: svarer ALLTID activation_decision false, og viser
       expect(fromArray.missing.map((m) => m.id), ph).toEqual(ids);
     }
     expect(Object.prototype.hasOwnProperty.call(Object.prototype, "G01")).toBe(false);
+  });
+  it("hver port-oppføring leses strengt: null, matrise (også med egen status-egenskap), tall og boolsk er ukjent (aldri PASS, aldri et kast), og svak evidens hører bare til PASS", () => {
+    const ph = "JX3";
+    const gate = (activation.phases[ph]?.activation_requires ?? [])[0] as string;
+    const missingFor = (entry: unknown) => jxActivationVerdict(ph, { ...allPass(ph), [gate]: entry as JxPortStatusEntry }, activation).missing.find((m) => m.id === gate);
+    const entries: Array<[string, unknown]> = [["null", null], ["matrise", ["PASS"]], ["matrise med status", Object.assign([], { status: "PASS" })], ["tall", 7], ["boolsk", true]];
+    for (const [name, entry] of entries) expect(missingFor(entry), name).toMatchObject({ status: "UNKNOWN", unknown: true });
+    // svak evidens er en egenskap ved PASS: en annen status med weak_evidence beholder sin egen status
+    expect(missingFor({ status: "FAIL", weak_evidence: true })).toMatchObject({ status: "FAIL", unknown: false });
+    expect(missingFor({ status: "OPEN", weak_evidence: true })).toMatchObject({ status: "OPEN", unknown: false });
+    expect(missingFor({ status: "PASS", weak_evidence: true })).toMatchObject({ status: "PASS_SVAK_EVIDENS", unknown: false });
+    expect(missingFor({ status: "FAIL" })).toMatchObject({ status: "FAIL", unknown: false });
+    expect(missingFor({ status: "PASS" })).toBeUndefined();
   });
   it("verdiktet endrer ikke inndata og er deterministisk", () => {
     const table = allPass("JX3");

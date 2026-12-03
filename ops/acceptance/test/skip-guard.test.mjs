@@ -37,6 +37,14 @@ describe("meta-vakt: findSkips feller alle måter å slå av en test på", () =>
     expect(found(`const t = it.concurrent; t.only("navn", () => {});`, "a.ts")).toBe(1);
     expect(found(`import { describe as suiteFn } from "vitest";\nsuiteFn.skip("navn", () => {});`, "a.ts")).toBe(1);
   });
+  it("innpakninger feller, hver for seg: parentes, ikke-null (!), as, satisfies og type-assertion rundt describe/it", () => {
+    expect(found(`(describe).skip("navn", () => {});`, "a.ts")).toBe(1);
+    expect(found(`((it)).only("navn", () => {});`, "a.mjs")).toBe(1);
+    expect(found(`describe!.skip("navn", () => {});`, "a.ts")).toBe(1);
+    expect(found(`(describe as unknown as { skip: Function }).skip("navn", () => {});`, "a.ts")).toBe(1);
+    expect(found(`(describe satisfies object).skip("navn", () => {});`, "a.ts")).toBe(1);
+    expect(found(`(<{ skip: Function }>(<unknown>describe)).skip("navn", () => {});`, "a.ts")).toBe(1);
+  });
   it("vanlige tester, andre modifikatorer, og kommentarer, strenger, regulære uttrykk og malstrenger som nevner skip er IKKE funn", () => {
     const clean = [
       `describe("a", () => { it("b", () => { expect(value).toBe(expected); }); });`,

@@ -98,6 +98,14 @@ describe("single-owner.json: selvtest av skjemavakten", () => {
     globalBroken.global_table_regex = "^$";
     expect(has(singleOwnerProblems(globalBroken, ids), "global_table_regex")).toBe(true);
   });
+  it("et felt som ikke er et objekt (null, tekst, tall, matrise) gir meldingen «ikke et objekt» uten kast: toppnivå og jx_shape", () => {
+    for (const bad of [null, "tekst", 7, [], ["a"]]) {
+      expect(singleOwnerProblems(bad as unknown as SingleOwner, ids), JSON.stringify(bad)).toEqual(["single-owner.json: ikke et objekt"]);
+      const shape = base() as unknown as Record<string, unknown>;
+      shape["jx_shape"] = bad;
+      expect(has(singleOwnerProblems(shape as unknown as SingleOwner, ids), "jx_shape: ikke et objekt"), JSON.stringify(bad)).toBe(true);
+    }
+  });
 });
 
 describe("ingen jx.*-skjerv overlapper en eier (virkelige data) og skanneren melder ingen multi-owner for dem", () => {

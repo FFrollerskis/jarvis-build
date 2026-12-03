@@ -132,6 +132,35 @@ describe("jx-matrix-report: lasting og kommandolinje", () => {
     const bad = fixtureDir({ G: [row("G-01", "FERDIG")] });
     expect(cli("--root", bad.root).status).toBe(2);
   });
+
+  it("en fasefil som ikke er et objekt med rader (null, matrise, tekst, «rows» som ikke er en liste) og en rad som ikke er et objekt med id (null, tekst, id som ikke er tekst) kaster MatrixError, aldri en annen feil", () => {
+    for (const content of ["null", "[]", '"tekst"', "7", JSON.stringify({ phase: "G", rows: "x" }), JSON.stringify({ phase: "G", rows: { 0: 1 } })]) {
+      const t = fixtureDir({});
+      writeFileSync(join(t.dir, "G.json"), content);
+      expect(() => loadMatrixDir(t.dir), content).toThrow(/mangler «rows»/);
+    }
+    for (const badRow of [null, "G-01", 5, { id: 5, status: "PARTIAL" }, { status: "PARTIAL" }]) {
+      const t = fixtureDir({});
+      writeFileSync(join(t.dir, "G.json"), JSON.stringify({ schema_version: "1.0.0", phase: "G", rows: [badRow] }));
+      expect(() => loadMatrixDir(t.dir), JSON.stringify(badRow)).toThrow(/en rad mangler id/);
+    }
+  });
+
+  it("eierhull-seksjonen står i teksten bare når det finnes eierhull, og rader med samme id beholder inndata-rekkefølgen (stabil sortering)", () => {
+    const noGap = summarize({ G: [row("G-01", "PARTIAL", "WP-JX0")] });
+    expect(noGap.owner_gaps).toEqual([]);
+    expect(formatReport(noGap)).not.toContain("Eierhull");
+    expect(formatReport(summarize(FIXTURE))).toContain("Eierhull (ingen komponent i programindeksen eier funksjonen): 1");
+    const dup = summarize({ G: [row("G-01", "PARTIAL", "WP-A"), row("G-01", "NOT_BUILT", "WP-B")] });
+    expect(dup.locked.map((r) => r.wp)).toEqual(["WP-A", "WP-B"]);
+  });
+
+  it("en kommando-sti som ikke kan løses (argv[1] finnes ikke) gjør at modulen aldri kjører kommandoen: ingen utdata, exit 0", () => {
+    const res = spawnSync(process.execPath, ["--input-type=module", "-e", `process.argv[1] = "/finnes/ikke/rapport.mjs"; await import(${JSON.stringify(pathToFileURL(SCRIPT).href)}); console.log("importert")`], { encoding: "utf8", timeout: 60_000 });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toBe("importert\n");
+    expect(res.stderr).toBe("");
+  });
 });
 
 /** En FULL fixtur: alle 11 fasefiler med pinnet antall rader (id-ene genereres), valgfritt endret per fase. */

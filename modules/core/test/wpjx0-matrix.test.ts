@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PINNED_COUNTS as REPORT_PINNED_COUNTS } from "../../../ops/acceptance/jx-matrix-report.mjs";
 import { guardedSkipFindings } from "../../../ops/acceptance/test/skip-guard.mjs";
-import { makeWiringChecker } from "./fixtures/wpjx0-wiring-lib.ts";
+import { makeWiringChecker, ownExports, parseDeps } from "./fixtures/wpjx0-wiring-lib.ts";
 import {
   CAPITAL_ALLOW, INVISIBLE_RE, KNOWN_WPS, MAX_LABEL_COMMAS, MAX_LABEL_WORDS, PHASES, PINNED_COUNTS, PINNED_TOTAL, ROOT, SENTENCE_START_LIST, SENTENCE_START_WORDS, STATUSES, allRows, expectedIds, honestyViolations, jxBaseViolations, loadMatrix, loadSourceFiles, ownerViolations, pinViolations, planMarkerProblems, privacyViolations,
   readJsonFile, realEnv, rowShapeProblems, stalenessViolations, structureViolations,
@@ -243,6 +243,37 @@ describe("selvtest: strengt skjema (ukjent felt, manglende felt, formfeil)", () 
     expect(anyOf(rowShapeProblems({ ...good, pc_refs: ["PC-10"] }, "r"), "PC-")).toBe(true);
     expect(anyOf(rowShapeProblems({ ...good, evidence: Array.from({ length: 9 }, (_, i) => `a/b${i}.ts`) }, "r"), "høyst 8")).toBe(true);
   });
+  it("grenseverdier: etikett 12..90, eierhull 12..200, eksternt steg 8..140 tegn, og høyst 8 evidens-stier, 4 absence_terms, 3 eksterne steg: grensen selv er lov, ett over feller", () => {
+    const ok = (patch: Record<string, unknown>): string[] => rowShapeProblems({ ...good, ...patch }, "r");
+    expect(ok({ label_no: "x".repeat(12) })).toEqual([]);
+    expect(anyOf(ok({ label_no: "x".repeat(11) }), "label_no")).toBe(true);
+    expect(ok({ label_no: "x".repeat(90) })).toEqual([]);
+    const gap = (text: unknown): string[] => ok({ owner_component: null, owner_gap: text });
+    expect(gap("x".repeat(12))).toEqual([]);
+    expect(anyOf(gap("x".repeat(11)), "owner_gap")).toBe(true);
+    expect(gap("x".repeat(200))).toEqual([]);
+    expect(anyOf(gap("x".repeat(201)), "owner_gap")).toBe(true);
+    expect(anyOf(gap(5), "owner_gap")).toBe(true);
+    const steps = (n: number): string[] => ok({ external_steps: ["x".repeat(n)] });
+    expect(steps(8)).toEqual([]);
+    expect(anyOf(steps(7), "external_steps")).toBe(true);
+    expect(steps(140)).toEqual([]);
+    expect(anyOf(steps(141), "external_steps")).toBe(true);
+    expect(ok({ external_steps: ["a".repeat(8), "b".repeat(8), "c".repeat(8)] })).toEqual([]);
+    expect(anyOf(ok({ external_steps: ["a".repeat(8), "b".repeat(8), "c".repeat(8), "d".repeat(8)] }), "høyst 3")).toBe(true);
+    expect(ok({ evidence: Array.from({ length: 8 }, (_, i) => `a/b${i}.ts`) })).toEqual([]);
+    expect(ok({ absence_terms: ["term_aaaa", "term_bbbb", "term_cccc", "term_dddd"] })).toEqual([]);
+    expect(anyOf(ok({ absence_terms: ["term_aaaa", "term_bbbb", "term_cccc", "term_dddd", "term_eeee"] }), "høyst 4")).toBe(true);
+  });
+  it("feil typer gir riktig melding uten kast: komponent-id, eierhull, lister, wp og en rad som ikke er et objekt (null, matrise, tall)", () => {
+    const ok = (patch: Record<string, unknown>): string[] => rowShapeProblems({ ...good, ...patch }, "r");
+    for (const bad of ["Ikke En Komponent", "core", "core.", ".x", 5, ["core.x"]]) expect(anyOf(ok({ owner_component: bad }), "owner_component: komponent-id eller null"), JSON.stringify(bad)).toBe(true);
+    expect(ok({ owner_component: "core.memory" })).toEqual([]);
+    for (const [k, v] of [["evidence", "a/b.ts"], ["gates", 5], ["flags", null], ["pc_refs", [1]], ["absence_terms", { a: 1 }], ["external_steps", [null]], ["evidence", [5]]] as const) expect(anyOf(ok({ [k]: v }), `${k}: liste med høyst`), `${k} ${JSON.stringify(v)}`).toBe(true);
+    expect(anyOf(ok({ wp: 5 }), "wp: WP-navn eller null")).toBe(true);
+    expect(anyOf(ok({ label_no: 12 }), "label_no")).toBe(true);
+    for (const bad of [null, [], 5, true]) expect(rowShapeProblems(bad, "r"), JSON.stringify(bad)).toEqual(["r: raden er ikke et objekt"]);
+  });
 });
 
 describe("selvtest: loadMatrix leser fasefilene strengt (schema_version, toppnivåfelt, uventede filer)", () => {
@@ -253,7 +284,8 @@ describe("selvtest: loadMatrix leser fasefilene strengt (schema_version, toppniv
     const m = clone(syntheticMatrix());
     const files: Record<string, unknown> = Object.fromEntries(PHASES.map((p) => [`${p}.json`, m[p]]));
     mutate(m, files);
-    for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), JSON.stringify(content));
+    // en tekstverdi skrives ORDRETT (for ødelagt JSON og rå JSON-verdier); alt annet skrives som JSON
+    for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), typeof content === "string" ? content : JSON.stringify(content));
     return loadMatrix(root);
   };
   it("en gyldig matrise gir ingen problemer; feil schema_version (M31), ukjent toppnivåfelt, ekstra fil og ødelagt JSON feller", () => {
@@ -280,7 +312,44 @@ describe("selvtest: loadMatrix leser fasefilene strengt (schema_version, toppniv
       delete files["JX2.json"];
     });
     expect(anyOf(missing.problems, "filen JX2.json mangler")).toBe(true);
+    expect(anyOf(missing.problems, "JX2.json: ugyldig JSON")).toBe(false);
     expect(missing.matrix["JX2"]).toBeUndefined();
+  });
+  it("ødelagt JSON, en fil som ikke er et objekt (null, matrise, tekst, tall) og manglende phase eller rows gir hver sin melding og aldri et kast", () => {
+    const broken = writeTree((_m, files) => {
+      files["JX1.json"] = "{ ikke json";
+    });
+    expect(anyOf(broken.problems, "JX1.json: ugyldig JSON")).toBe(true);
+    expect(anyOf(broken.problems, "JX1.json: schema_version")).toBe(false);
+    expect(anyOf(broken.problems, "JX1.json: filen er ikke et objekt")).toBe(false);
+    expect(broken.problems.filter((p) => p.startsWith("JX1.json"))).toHaveLength(1);
+    expect(broken.matrix["JX1"]).toBeUndefined();
+    for (const raw of ["null", "[]", '"tekst"', "7", "true"]) {
+      const bad = writeTree((_m, files) => {
+        files["JX3.json"] = raw;
+      });
+      expect(anyOf(bad.problems, "JX3.json: filen er ikke et objekt"), raw).toBe(true);
+      expect(anyOf(bad.problems, "JX3.json: schema_version"), raw).toBe(false);
+      expect(bad.matrix["JX3"], raw).toBeUndefined();
+    }
+    const noRows = writeTree((_m, files) => {
+      files["JX5.json"] = { schema_version: "1.0.0", phase: "JX5" };
+    });
+    expect(anyOf(noRows.problems, "JX5.json: mangler phase eller rows")).toBe(true);
+    const rowsNotList = writeTree((_m, files) => {
+      files["JX5.json"] = { schema_version: "1.0.0", phase: "JX5", rows: { a: 1 } };
+    });
+    expect(anyOf(rowsNotList.problems, "JX5.json: mangler phase eller rows")).toBe(true);
+    const noPhase = writeTree((m, files) => {
+      files["JX6.json"] = { schema_version: "1.0.0", rows: m["JX6"]?.rows };
+    });
+    expect(anyOf(noPhase.problems, "JX6.json: mangler phase eller rows")).toBe(true);
+    const phaseNotText = writeTree((m, files) => {
+      files["JX6.json"] = { schema_version: "1.0.0", phase: 6, rows: m["JX6"]?.rows };
+    });
+    expect(anyOf(phaseNotText.problems, "JX6.json: mangler phase eller rows")).toBe(true);
+    // en gyldig fil ved siden av de ødelagte leses fortsatt
+    expect(Object.keys(noRows.matrix)).toHaveLength(10);
   });
 });
 
@@ -333,6 +402,19 @@ describe("selvtest (b): ærlighet", () => {
     expect(anyOf(honestyViolations(synthRowsWith(ID_OF.NOT_BUILT, { absence_terms: [] }), e), "krever 1-4 absence_terms")).toBe(true);
     expect(anyOf(honestyViolations(synthRowsWith(ID_OF.GATED_BY_PLAN, { absence_terms: [] }), e), "krever 1-4 absence_terms")).toBe(true);
     expect(honestyViolations(synthRowsWith(ID_OF.PARTIAL, { absence_terms: ["absent_symbol_one"] }), e)).toEqual([]);
+    // grensen selv er lov (4), ett over feller (5)
+    const four = ["term_aaaa", "term_bbbb", "term_cccc", "term_dddd"];
+    expect(honestyViolations(synthRowsWith(ID_OF.NOT_BUILT, { absence_terms: four }), e)).toEqual([]);
+    expect(anyOf(honestyViolations(synthRowsWith(ID_OF.NOT_BUILT, { absence_terms: [...four, "term_eeee"] }), e), "krever 1-4 absence_terms")).toBe(true);
+  });
+  it("BUILT_WIRED: bare en kildefil utenfor test-mapper og testfiler kan være importør-kandidat (en testfil, en hjelper eller fixtur i test/, en ikke-kodefil og en fil uten importør teller ikke, selv om alt blir importert)", () => {
+    const everythingImported = syntheticEnv({ hasOutsideImporter: () => true });
+    const wired = (evidence: string[], env: Env = everythingImported): string[] => honestyViolations(synthRowsWith(ID_OF.BUILT_WIRED, { status: "BUILT_WIRED", evidence: ["modules/m/test/a.test.ts", ...evidence] }), env);
+    expect(wired(["modules/m/src/a.ts"])).toEqual([]);
+    for (const only of ["modules/m/test/helper.ts", "modules/m/src/inline.test.ts", "modules/m/src/b.spec.mjs", "modules/m/test/fixtures/data.json", "modules/m/package.json"]) {
+      expect(anyOf(wired([only]), "ingen kildefil i evidensen"), only).toBe(true);
+    }
+    expect(anyOf(wired(["modules/m/src/a.ts"], syntheticEnv({ hasOutsideImporter: () => false })), "BUILT_WIRED krever en importør")).toBe(true);
   });
 });
 
@@ -483,6 +565,20 @@ describe("selvtest (e): personvern (ingen navn står i denne fila: de bygges ved
     expect(anyOf(priv({ external_steps: ["bruk 0000.00.00000 for dette"] }), "kontonummer")).toBe(true);
     expect(priv({ external_steps: ["ingen tall her, bare ord og G01 og HF1-DOD-06"] })).toEqual([]);
   });
+  it("grenser: nøyaktig 16 ord og 5 kommaer i en etikett er lov, ett over feller; et to-bokstavs ord med stor forbokstav (midt i en setning, først, i en stidel) feller også", () => {
+    const words = (n: number): string => Array.from({ length: n }, (_, i) => `ord${"x".repeat(i % 3)}`).join(" ");
+    expect(planMarkerProblems(words(MAX_LABEL_WORDS), true)).toEqual([]);
+    expect(planMarkerProblems(`  ${words(MAX_LABEL_WORDS)}\n\t `, true)).toEqual([]);
+    expect(planMarkerProblems(words(MAX_LABEL_WORDS + 1), true)).toEqual([`etikett over ${MAX_LABEL_WORDS} ord`]);
+    expect(planMarkerProblems(words(MAX_LABEL_WORDS + 1), false)).toEqual([]);
+    expect(planMarkerProblems(Array.from({ length: MAX_LABEL_COMMAS + 1 }, () => "a").join(", "), true)).toEqual([]);
+    expect(anyOf(planMarkerProblems(Array.from({ length: MAX_LABEL_COMMAS + 2 }, () => "a").join(", "), true), "oppramsing")).toBe(true);
+    const two = ["X", "q"].join("");
+    expect(anyOf(priv({ label_no: `Alle kravene ses av ${two} ved oppstart` }), `«${two}» har stor forbokstav`)).toBe(true);
+    expect(anyOf(priv({ owner_gap: `${two} eier dette kravet inntil videre` }), `«${two}» står først`)).toBe(true);
+    expect(anyOf(priv({ evidence: [`modules/x/src/${two}.ts`] }), `bokstavdel «${two}»`)).toBe(true);
+    for (const ok of ["PC", "V2", "DoD", "OAuth"]) expect(priv({ label_no: `Alle kravene ses av ${ok} ved oppstart` }).filter((m) => m.includes(`«${ok}»`)), ok).toEqual([]);
+  });
 });
 
 describe("selvtest (f): foreldelse", () => {
@@ -535,6 +631,16 @@ describe("selvtest (f): foreldelse", () => {
       expect(hit({ [rel]: "call_session" }), rel).toEqual([]);
     }
     expect(hit({ "modules/a/src/x.ts": "call_session\nkall_sesjon" }).length).toBe(1);
+  });
+  it("ett funn per absence_term (den første kildefilen), også når termet finnes i flere filer, og hvert term i raden får sitt eget funn", () => {
+    const twoFiles = syntheticEnv({ sources: () => [{ path: "modules/m/src/a.ts", text: "export const absent_symbol_one = 1;\nexport const absent_symbol_two = 1;\n" }, { path: "modules/m/src/b.ts", text: "export const absent_symbol_one = 2;\n" }] });
+    const row = rowOf(syntheticMatrix(), ID_OF.NOT_BUILT);
+    const v = stalenessViolations([{ ...row, absence_terms: ["absent_symbol_one"] }], twoFiles);
+    expect(v).toHaveLength(1);
+    expect(v[0]).toContain("modules/m/src/a.ts:1");
+    const both = stalenessViolations([{ ...row, absence_terms: ["absent_symbol_one", "absent_symbol_two"] }], twoFiles);
+    expect(both).toHaveLength(2);
+    expect(both[1]).toContain("modules/m/src/a.ts:2");
   });
 });
 
@@ -613,11 +719,131 @@ describe("selvtest (b): fil-nivå importør (BUILT_WIRED krever at en fil UTENFO
     expect(notStarted.isWired("apps/svc/src/main.ts")).toBe(false);
     expect(notStarted.isWired("apps/svc/src/used.ts")).toBe(false);
   });
+  it("importformer mot pakkens inngang: en default-import kobler bare inngangens egen default, `export *` re-eksporterer aldri default og lar et lokalt navn vinne, en tom klammeparentes er en side-effekt-import, og en re-eksport fra en annen modul er en bruker", () => {
+    const files = {
+      "modules/lib/package.json": JSON.stringify({ name: "@x/lib", exports: "./src/index.ts" }),
+      "modules/lib/src/index.ts": `export default function entryDefault(): void {}\nexport const wiredFn = 1;\nexport * from "./wired.ts";\nexport * from "./dflt.ts";\n`,
+      "modules/lib/src/wired.ts": "export const wiredFn = 2;\nexport const onlyWired = 3;\n",
+      "modules/lib/src/dflt.ts": "export default function d(): void {}\nexport const dfltNamed = 4;\n"
+    };
+    const use = (text: string): { isWired: (p: string) => boolean } => tree({ ...files, "modules/user/package.json": JSON.stringify({ name: "@x/user" }), "modules/user/src/use.ts": text });
+    const entry = "modules/lib/src/index.ts";
+    const wired = "modules/lib/src/wired.ts";
+    const dflt = "modules/lib/src/dflt.ts";
+    const byDefault = use(`import entryDefault from "@x/lib";\n`);
+    expect(byDefault.isWired(entry)).toBe(true);
+    expect(byDefault.isWired(wired)).toBe(false);
+    expect(byDefault.isWired(dflt)).toBe(false);
+    const named = use(`import { dfltNamed } from "@x/lib";\n`);
+    expect(named.isWired(dflt)).toBe(true);
+    expect(named.isWired(entry)).toBe(false);
+    const local = use(`import { wiredFn } from "@x/lib";\n`);
+    expect(local.isWired(entry)).toBe(true);
+    expect(local.isWired(wired)).toBe(false);
+    expect(use(`import { onlyWired } from "@x/lib";\n`).isWired(wired)).toBe(true);
+    expect(use(`import {} from "@x/lib";\n`).isWired(wired)).toBe(true);
+    expect(use(`import {\n  onlyWired,\n  dfltNamed\n} from "@x/lib";\n`).isWired(dflt)).toBe(true);
+    expect(use(`export { onlyWired } from "@x/lib";\n`).isWired(wired)).toBe(true);
+    expect(use(`export { dfltNamed } from "@x/lib";\n`).isWired(wired)).toBe(false);
+  });
+  it("pakkens inngang leses fra package.json: exports som tekst, betinget (import, default, types), understier og main uten exports; en oppføring uten brukbart mål gir ingen inngang og aldri et kast", () => {
+    const build = (pkg: Record<string, unknown>, importText: string): { isWired: (p: string) => boolean } =>
+      tree({
+        "modules/lib/package.json": JSON.stringify(pkg),
+        "modules/lib/src/index.ts": "export const wiredFn = 1;\n",
+        "modules/lib/src/sub.ts": "export const subFn = 2;\n",
+        "modules/user/package.json": JSON.stringify({ name: "@x/user" }),
+        "modules/user/src/use.ts": importText
+      });
+    const idx = "modules/lib/src/index.ts";
+    const sub = "modules/lib/src/sub.ts";
+    const imp = `import { wiredFn } from "@x/lib";\n`;
+    for (const pkg of [
+      { name: "@x/lib", exports: "./src/index.ts" },
+      { name: "@x/lib", exports: { ".": "./src/index.ts" } },
+      { name: "@x/lib", exports: { ".": { import: "./src/index.ts" } } },
+      { name: "@x/lib", exports: { ".": { default: "./src/index.ts" } } },
+      { name: "@x/lib", exports: { ".": { types: "./src/index.ts" } } },
+      { name: "@x/lib", main: "./src/index.ts" },
+      { name: "@x/lib", exports: null, main: "./src/index.ts" }
+    ]) expect(build(pkg, imp).isWired(idx), JSON.stringify(pkg)).toBe(true);
+    const subpath = { name: "@x/lib", exports: { ".": "./src/index.ts", "./sub": "./src/sub.ts" } };
+    const viaSub = build(subpath, `import { subFn } from "@x/lib/sub";\n`);
+    expect(viaSub.isWired(sub)).toBe(true);
+    expect(viaSub.isWired(idx)).toBe(false);
+    const viaMain = build(subpath, imp);
+    expect(viaMain.isWired(idx)).toBe(true);
+    expect(viaMain.isWired(sub)).toBe(false);
+    for (const pkg of [{ name: "@x/lib" }, { name: "@x/lib", exports: { ".": 5 } }, { name: "@x/lib", exports: { ".": null } }, { name: "@x/lib", exports: { ".": { node: "./src/index.ts" } } }, { name: "@x/lib", exports: 5 }, { exports: "./src/index.ts" }]) {
+      expect(build(pkg, imp).isWired(idx), JSON.stringify(pkg)).toBe(false);
+    }
+    // en ødelagt package.json gir heller ingen inngang
+    const brokenPkg = tree({ "modules/lib/package.json": "{ ikke json", "modules/lib/src/index.ts": "export const wiredFn = 1;\n", "modules/user/src/use.ts": imp });
+    expect(brokenPkg.isWired(idx)).toBe(false);
+  });
+  it("kodefiler utenfor apps, modules og packages er aldri koblet av en importør (ops/ og infra/ har ingen modulgrense)", () => {
+    const w = tree({ "ops/tool/run.mjs": "export const run = 1;\n", "modules/user/src/use.ts": `import { run } from "../../../ops/tool/run.mjs";\n` });
+    expect(w.isWired("ops/tool/run.mjs")).toBe(false);
+    expect(w.isWired("modules/user/src/use.ts")).toBe(false);
+  });
+  it("dinglende symlinker i kildemapper og i infra hoppes over (ingen kast), og appen regnes som startet av infrastrukturen likevel", () => {
+    const root = mkdtempSync(join(tmpdir(), "jx0-dangling-"));
+    for (const [rel, text] of Object.entries({
+      "modules/a/src/a.ts": "export const a = 1;\n",
+      "apps/svc/src/main.ts": "export const m = 1;\n",
+      "infra/docker-compose.yml": "services:\n  svc:\n    build: apps/svc\n",
+      "config/program/components/.keep": "",
+      "config/program/gates/.keep": "",
+      "config/program/orl/.keep": ""
+    })) {
+      mkdirSync(join(root, rel.split("/").slice(0, -1).join("/")), { recursive: true });
+      writeFileSync(join(root, rel), text);
+    }
+    symlinkSync(join(root, "finnes-ikke"), join(root, "modules/a/src/dinglende.ts"));
+    symlinkSync(join(root, "finnes-ikke"), join(root, "infra/dinglende.yml"));
+    expect(loadSourceFiles(root).map((s) => s.path)).toEqual(["apps/svc/src/main.ts", "infra/docker-compose.yml", "modules/a/src/a.ts"]);
+    const real = realEnv(root);
+    expect(real.hasOutsideImporter("apps/svc/src/main.ts")).toBe(true);
+    expect(real.isFile("apps/svc/src/main.ts")).toBe(true);
+    expect(real.isFile("apps/svc/src")).toBe(false);
+    expect(real.isFile("apps/svc/src/dinglende.ts")).toBe(false);
+  });
+  it("parseDeps leser alle importformer: navngitt, omdøpt, default, blandet, namespace, side-effekt, tom klammeparentes, type-import, dynamisk import og require, og re-eksporter (navngitt, omdøpt, namespace, stjerne); kommentarer og lokale eksportlister er ingen avhengighet", () => {
+    const NUL = String.fromCodePoint(0);
+    const shape = (text: string): unknown[] => parseDeps(text).map((d) => ({ spec: d.spec, names: d.names === "all" ? "all" : [...d.names].sort(), reexport: d.reexport, ...(d.ns === undefined ? {} : { ns: d.ns }) }));
+    expect(shape(`import { a, b as c } from "x";`)).toEqual([{ spec: "x", names: ["a", "b"], reexport: false }]);
+    expect(shape(`import d from "x";`)).toEqual([{ spec: "x", names: ["default"], reexport: false }]);
+    expect(shape(`import d, { a } from "x";`)).toEqual([{ spec: "x", names: ["a", "default"], reexport: false }]);
+    expect(shape(`import * as ns from "x";`)).toEqual([{ spec: "x", names: "all", reexport: false }]);
+    expect(shape(`import d, * as ns from "x";`)).toEqual([{ spec: "x", names: "all", reexport: false }]);
+    expect(shape(`import "x";`)).toEqual([{ spec: "x", names: "all", reexport: false }]);
+    expect(shape(`import {} from "x";`)).toEqual([{ spec: "x", names: "all", reexport: false }]);
+    expect(shape(`import type { T } from "x";`)).toEqual([{ spec: "x", names: ["T"], reexport: false }]);
+    expect(shape(`const m = await import("x");`)).toEqual([{ spec: "x", names: "all", reexport: false }]);
+    expect(shape(`const m = require("x");`)).toEqual([{ spec: "x", names: "all", reexport: false }]);
+    expect(shape(`export { a, b as c } from "x";`)).toEqual([{ spec: "x", names: [`a${NUL}a`, `b${NUL}c`], reexport: true }]);
+    expect(shape(`export * from "x";`)).toEqual([{ spec: "x", names: "all", reexport: true }]);
+    expect(shape(`export * as ns from "x";`)).toEqual([{ spec: "x", names: "all", reexport: true, ns: "ns" }]);
+    expect(shape(`// import x from "y"\n/* import z from "w" */\nconst a = 1;\nexport { a };`)).toEqual([]);
+  });
+  it("ownExports: deklarasjoner, eksportlister (også omdøpt), default og typer; re-eksporter og kommentarer er ikke egne eksporter", () => {
+    const names = (text: string): string[] => [...ownExports(text)].sort();
+    expect(names("export const a = 1;\nexport function f() {}\nexport class C {}\nexport type T = 1;\nexport interface I {}\nexport enum E { X }\nexport async function g() {}\nexport let v = 1;")).toEqual(["C", "E", "I", "T", "a", "f", "g", "v"]);
+    expect(names("const a = 1; const b = 2; export { a, b as bee };")).toEqual(["a", "bee"]);
+    expect(names("export default function dflt() {}")).toEqual(["default", "dflt"]);
+    expect(names("export default 1;")).toEqual(["default"]);
+    expect(names(`export { a } from "x";\nexport * from "y";`)).toEqual([]);
+    expect(names("// export const hidden = 1;\n/* export { z }; */")).toEqual([]);
+  });
   it("det virkelige repoet: filer vaktene kjenner som koblet er det, mens en ikke-eksisterende eller intern fil aldri er det (P-A1)", () => {
     expect(env.hasOutsideImporter("modules/tasks/src/worker.ts")).toBe(true);
     expect(env.hasOutsideImporter("modules/core/src/never-exists-xyz.ts")).toBe(false);
     expect(env.hasOutsideImporter("modules/tasks/src/never-exists-xyz.ts")).toBe(false);
     expect(env.hasOutsideImporter("modules/finnes-ikke/src/x.ts")).toBe(false);
     expect(env.hasOutsideImporter("modules/tasks/package.json")).toBe(false);
+    // isFile: en fil er en fil, en katalog og en sti som ikke finnes er det ikke
+    expect(env.isFile("modules/core/test/wpjx0-matrix.test.ts")).toBe(true);
+    expect(env.isFile("modules/core/test")).toBe(false);
+    expect(env.isFile("modules/finnes-ikke/x.test.ts")).toBe(false);
   });
 });

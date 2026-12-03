@@ -484,9 +484,12 @@ export function loadMatrix(root: string = ROOT): { matrix: Matrix; problems: str
       problems.push(`${f}: ugyldig JSON (${(e as Error).message.slice(0, 80)})`);
       continue;
     }
+    if (typeof json !== "object" || json === null || Array.isArray(json)) {
+      problems.push(`${f}: filen er ikke et objekt med schema_version, phase og rows`);
+      continue;
+    }
     const obj = json as { schema_version?: unknown; phase?: unknown; rows?: unknown };
-    const extra = typeof json === "object" && json !== null ? Object.keys(json).filter((k) => !["schema_version", "phase", "rows"].includes(k)) : [];
-    for (const k of extra) problems.push(`${f}: ukjent toppnivåfelt «${k}»`);
+    for (const k of Object.keys(obj).filter((key) => !["schema_version", "phase", "rows"].includes(key))) problems.push(`${f}: ukjent toppnivåfelt «${k}»`);
     if (obj.schema_version !== "1.0.0") problems.push(`${f}: schema_version må være «1.0.0»`);
     if (typeof obj.phase !== "string" || !Array.isArray(obj.rows)) {
       problems.push(`${f}: mangler phase eller rows`);
