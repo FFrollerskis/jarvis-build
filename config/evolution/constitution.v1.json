@@ -545,6 +545,18 @@
       "value": "apps/api/src/mc-membership.ts"
     },
     {
+      "kind": "exact",
+      "value": "modules/core/src/services/platform-role.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/infisical-platform-provider.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/platform-vault-wiring.ts"
+    },
+    {
       "kind": "prefix",
       "value": "modules/core/src/testing/schema-classes/"
     },
@@ -555,6 +567,10 @@
     {
       "kind": "prefix",
       "value": "packages/provider-adapters/src/oidc/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/core/src/platform-secrets/"
     }
   ],
   "budget_caps": {

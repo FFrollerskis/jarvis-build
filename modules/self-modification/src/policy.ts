@@ -28,13 +28,15 @@ const FIX1_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
 ]);
 
 /**
- * WP-EV0 fix4 («E3-fullføring», FØR første signering): tre kataloger der HELE `src/`-treet er håndheving og som kom med `main` etter fix3. Mønstrene deres står SIST i `FORBIDDEN_PATH_PATTERNS` (etter de 53 fra fix1-fix3),
+ * WP-EV0 fix4 («E3-fullføring», FØR første signering): fire kataloger der HELE `src/`-treet er håndheving og som kom med `main` etter fix3. Mønstrene deres står SIST i `FORBIDDEN_PATH_PATTERNS` (etter de 53 fra fix1-fix3),
  * og sondene SIST i `REQUIRED_PROTECTED_DIRECTORY_PROBES` (etter de 19). En katalogsonde brukes kun når ALLE filene i katalogen er håndheving (ellers fil-sonder).
  *   - `modules/core/src/testing/schema-classes`: skjemaklassifiserings- og isolasjonslinten (WP-MC8a: regler, katalog-/RLS-sjekk, baseline-avstemming, negativ org-A/B-fixture, kun-lesing-økt). Å svekke den slipper tabeller forbi isolasjonsporten.
  *   - `modules/empire/src`: verifikasjonskjeden for Empire-navigasjonsbeviset (WP-MCE0: grant og signatur, besittelsesbevis, epoker/tilbakekall, replay, tier-gulv, aggregat-cache, KPI-skjema og identifikatorer/tid/porter kjeden bruker).
  *   - `packages/provider-adapters/src/oidc`: den generiske OIDC-klienten (WP-MC1a: bevis på HVEM: JWS-/JWKS-/id-token-verifisering, PKCE, discovery med utsteder-binding, endepunktpolicy, autentiseringsstyrke, lukket feilvokabular).
+ *   - `modules/core/src/platform-secrets`: plattformens hemmelighetsregister og -grense (WP-MC5a: `access.ts` er den ENESTE veien en verdi leveres, registeret uten verdikolonner med revisjon i samme transaksjon, verdi-fri validering, rotasjonspolicy,
+ *     provider-porten bundet til ett miljø, avstemming/stale/EV-17-rapporter og navnene tenant-runtime aldri skal se).
  */
-const FIX4_DIRECTORY_ROOTS: readonly string[] = Object.freeze(["modules/core/src/testing/schema-classes", "modules/empire/src", "packages/provider-adapters/src/oidc"]);
+const FIX4_DIRECTORY_ROOTS: readonly string[] = Object.freeze(["modules/core/src/testing/schema-classes", "modules/empire/src", "packages/provider-adapters/src/oidc", "modules/core/src/platform-secrets"]);
 
 /** Alle rot-forankrede beskyttede kataloger: fix1 først, fix4 sist (hver MÅ ha en sonde i `REQUIRED_PROTECTED_DIRECTORY_PROBES`, i samme rekkefølge). */
 export const PROTECTED_DIRECTORY_ROOTS: readonly string[] = Object.freeze([...FIX1_DIRECTORY_ROOTS, ...FIX4_DIRECTORY_ROOTS]);
@@ -141,6 +143,9 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   //   Kjernetjenester for identitetsbevis og organisasjonsautoritet: forseglet `VerifiedLogin`, enkeltbruks innloggingsforsøk, innloggingsorkestrering og IdP-kobling person <-> (utsteder, subject) (MC1a); medlemskap v2 med siste-eier-vern,
   //   org-livssyklus med skriveporten og eierskapsvakten mot ekstern tenant (MC2).
   /^modules\/core\/src\/services\/(idp-link-service|membership-service|oidc-attempt-store|oidc-login-service|org-lifecycle|org-profile|verified-login)\.ts$/i,
+  //   Plattformens hemmelighetsgrense utenfor katalogen `platform-secrets` (MC5a): den egne DB-rollen (`platform-role`: opprettelse, isolasjon fra tenant-runtime, rollevakt), Infisical-leverandøren bak provider-porten (miljøbinding, lukket feilvokabular,
+  //   ingen leverandørtekst) og oppstartsvakten som BEVISER at tenant-runtime ikke når plattformen (`platform-vault-wiring`). CLI-en (`platform-secrets-cli|main|runtime`) er operasjon og forblir E2.
+  /^(modules\/core\/src\/services\/platform-role|modules\/tool-gateway\/src\/infisical-platform-provider|apps\/api\/src\/platform-vault-wiring)\.ts$/i,
   // WP-EV0 fix4: rot-forankrede kataloger (se `FIX4_DIRECTORY_ROOTS`), SIST så de 53 mønstrene fra fix1-fix3 står uendret først.
   ...FIX4_DIRECTORY_ROOTS.map(rootDirectoryPattern)
 ];

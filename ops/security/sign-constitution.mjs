@@ -144,7 +144,9 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "packages/contracts/src/organization.ts",
   "modules/core/src/services/membership-service.ts", "modules/core/src/services/org-lifecycle.ts",
   "modules/core/src/services/org-profile.ts", "apps/api/src/mc-membership.ts",
-  "modules/empire/src/verify-grant.ts"
+  "modules/empire/src/verify-grant.ts",
+  "modules/core/src/platform-secrets/access.ts", "modules/core/src/services/platform-role.ts",
+  "modules/tool-gateway/src/infisical-platform-provider.ts", "apps/api/src/platform-vault-wiring.ts"
 ]);
 
 /** MÅ være identisk med `REQUIRED_PROTECTED_DIRECTORY_PROBES` i constitution.ts (testet): katalogene SELV. */
@@ -154,8 +156,8 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES = Object.freeze([
   "config/evolution", "config/program", "ops/security", "ops/break-glass",
   "ops/backup", "ops/job-runner", "ops/claude-worker", "modules/watchdog",
   ".git", ".claude", ".husky",
-  // WP-EV0 fix4: kataloger der hele `src/`-treet er håndheving: skjemaklasselinten (MC8a), Empire-verifikasjonskjeden (MCE0) og OIDC-klienten (MC1a)
-  "modules/core/src/testing/schema-classes", "modules/empire/src", "packages/provider-adapters/src/oidc"
+  // WP-EV0 fix4: kataloger der hele `src/`-treet er håndheving: skjemaklasselinten (MC8a), Empire-verifikasjonskjeden (MCE0), OIDC-klienten (MC1a) og plattformens hemmelighetsgrense (MC5a)
+  "modules/core/src/testing/schema-classes", "modules/empire/src", "packages/provider-adapters/src/oidc", "modules/core/src/platform-secrets"
 ]);
 
 /** MÅ være identisk med `ZERO_REVIEW_ALLOWLIST` i policy.ts: den ENESTE veien til E1. Manifestets `e1_allowlist` må være en delmengde, og ingen av dem kan være beskyttet. */

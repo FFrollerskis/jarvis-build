@@ -66,7 +66,8 @@ export const REQUIRED_E3_ACTIONS: readonly string[] = [
  * WP-EV0 fix3 (delta-review L-1, FØR signering): seks håndhevingsfiler til (`modules/finance/src/{stripe,vipps,wallester,neonomics}-webhook.ts`, `apps/browser-gateway/src/service-token.ts`, `modules/finance/src/class-d-checks.ts`).
  * Resten av E2-kandidatene (identitets-/sesjonstjenester, tsconfig, CODEOWNERS m.fl.) er DEFERRED med begrunnelse (runbook §1b).
  *
- * WP-EV0 fix4 («E3-fullføring», FØR signering): 28 håndhevingsfiler fra WP-S1, MC8a, AUTH2a, T1, MC1a og MC2 (pluss tre kataloger i `REQUIRED_PROTECTED_DIRECTORY_PROBES`: MC8a-linten, Empire-verifikasjonskjeden og OIDC-klienten).
+ * WP-EV0 fix4 («E3-fullføring», FØR signering): 31 håndhevingsfiler fra WP-S1, MC8a, AUTH2a, T1, MC1a, MC2 og MC5a (pluss fire kataloger i `REQUIRED_PROTECTED_DIRECTORY_PROBES`: MC8a-linten, Empire-verifikasjonskjeden, OIDC-klienten og plattformens
+ * hemmelighetsgrense; hver katalog har i tillegg en representativ fil-sonde her, som for alle eldre kataloger: 35 nye fil-sonder totalt).
  * ALT NYTT LIGGER SIST (de 127 første er uendret; festet med sha256 i `ev0-fix4-enforcement.test.ts`). Listen er ENDELIG for konstitusjonsversjon 1: en sonde som legges til etter eierens signering krever en ny versjon.
  * Hva som er vurdert og BEVISST ikke E3 (DEFERRED til versjon 2; hendelseskonvolutt/-utboks, ekspertpakke-biblioteket utenom portene, PGA-bokføring, OPS2a-overvåking, operatør-CLI-er m.fl.) står i `docs/runbooks/WPEV0_AUTHORITY_HARDENING.md` §1d.
  */
@@ -244,7 +245,13 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "modules/core/src/services/org-profile.ts",
   "apps/api/src/mc-membership.ts",
   // WP-MCE0: grant-/besittelses-/epoke-/replay-verifiseringen (representativ fil-sonde for katalogsonden `modules/empire/src`, som dekker hele verifikasjonskjeden).
-  "modules/empire/src/verify-grant.ts"
+  "modules/empire/src/verify-grant.ts",
+  // WP-MC5a: plattformens hemmelighetsgrense. `access.ts` er den ENESTE veien en plattformhemmelighet leveres (representativ fil-sonde for katalogsonden `modules/core/src/platform-secrets`), pluss den egne DB-rollen, Infisical-leverandøren
+  // bak provider-porten og oppstartsvakten som beviser at tenant-runtime ikke når plattformen.
+  "modules/core/src/platform-secrets/access.ts",
+  "modules/core/src/services/platform-role.ts",
+  "modules/tool-gateway/src/infisical-platform-provider.ts",
+  "apps/api/src/platform-vault-wiring.ts"
 ];
 
 /**
@@ -273,10 +280,11 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES: readonly string[] = [
   ".git",
   ".claude",
   ".husky",
-  // WP-EV0 fix4: kataloger der HELE `src/`-treet er håndheving (se `FIX4_DIRECTORY_ROOTS` i policy.ts): skjemaklasselinten (MC8a), Empire-verifikasjonskjeden (MCE0) og OIDC-klienten (MC1a).
+  // WP-EV0 fix4: kataloger der HELE `src/`-treet er håndheving (se `FIX4_DIRECTORY_ROOTS` i policy.ts): skjemaklasselinten (MC8a), Empire-verifikasjonskjeden (MCE0), OIDC-klienten (MC1a) og plattformens hemmelighetsgrense (MC5a).
   "modules/core/src/testing/schema-classes",
   "modules/empire/src",
-  "packages/provider-adapters/src/oidc"
+  "packages/provider-adapters/src/oidc",
+  "modules/core/src/platform-secrets"
 ];
 
 /**

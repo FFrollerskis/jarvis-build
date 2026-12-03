@@ -134,6 +134,10 @@ policy.ts @PLATFORM-OPERATOR
 /modules/core/src/services/org-lifecycle.ts @PLATFORM-OPERATOR
 /modules/core/src/services/org-profile.ts @PLATFORM-OPERATOR
 /apps/api/src/mc-membership.ts @PLATFORM-OPERATOR
+/modules/core/src/services/platform-role.ts @PLATFORM-OPERATOR
+/modules/tool-gateway/src/infisical-platform-provider.ts @PLATFORM-OPERATOR
+/apps/api/src/platform-vault-wiring.ts @PLATFORM-OPERATOR
 /modules/core/src/testing/schema-classes/ @PLATFORM-OPERATOR
 /modules/empire/src/ @PLATFORM-OPERATOR
 /packages/provider-adapters/src/oidc/ @PLATFORM-OPERATOR
+/modules/core/src/platform-secrets/ @PLATFORM-OPERATOR

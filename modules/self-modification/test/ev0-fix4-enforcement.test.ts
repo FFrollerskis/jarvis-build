@@ -61,18 +61,21 @@ const MC1A = [
 const MC2 = [
   "packages/contracts/src/organization.ts", "modules/core/src/services/membership-service.ts", "modules/core/src/services/org-lifecycle.ts", "modules/core/src/services/org-profile.ts", "apps/api/src/mc-membership.ts"
 ];
-/** De 28 NAVNGITTE filene: hver har et eget regex-mønster (gruppert) og en egen `exact`-regel i manifestet. */
-const FIX4_FILES = [...S1, ...MC8A_FILES, ...AUTH2A, ...T1, ...MC1A, ...MC2];
+const MC5A = ["modules/core/src/services/platform-role.ts", "modules/tool-gateway/src/infisical-platform-provider.ts", "apps/api/src/platform-vault-wiring.ts"];
+/** De 31 NAVNGITTE filene: hver har et eget regex-mønster (gruppert) og en egen `exact`-regel i manifestet. */
+const FIX4_FILES = [...S1, ...MC8A_FILES, ...AUTH2A, ...T1, ...MC1A, ...MC2, ...MC5A];
 /** Kataloger som er håndheving i sin helhet (hele `src/`-treet er verifikasjons-/lintkjeden): katalogsonde + rot-forankret mønster + `prefix`-regel med skråstrek. */
-const FIX4_DIRS = ["modules/core/src/testing/schema-classes", "modules/empire/src", "packages/provider-adapters/src/oidc"];
+const FIX4_DIRS = ["modules/core/src/testing/schema-classes", "modules/empire/src", "packages/provider-adapters/src/oidc", "modules/core/src/platform-secrets"];
 /** Én REPRESENTATIV fil-sonde under hver ny katalog (som for alle eldre kataloger: `modules/policy/src/gateway.ts` under `modules/policy` osv.); dekkes av katalogens rot-mønster og `prefix`-regel, uten egen `exact`-regel. */
 const REP_SCHEMA = "modules/core/src/testing/schema-classes/rules.ts";
 const REP_OIDC = "packages/provider-adapters/src/oidc/id-token.ts";
 const REP_EMPIRE = "modules/empire/src/verify-grant.ts";
-const DIR_REPS = [REP_SCHEMA, REP_EMPIRE, REP_OIDC];
-/** ALLE nye fil-sonder i sondenes rekkefølge (SIST i `REQUIRED_PROTECTED_PROBES`): 28 navngitte + 3 representative = 31. */
-const FIX4_PROBES = [...S1, ...MC8A_FILES, REP_SCHEMA, ...AUTH2A, ...T1, ...MC1A, REP_OIDC, ...MC2, REP_EMPIRE];
-/** De syv nye regex-mønstrene i policy.ts (i den rekkefølgen de står), som tekst. */
+const REP_PLATFORM = "modules/core/src/platform-secrets/access.ts";
+/** I samme rekkefølge som `FIX4_DIRS` (rep nr. i hører til katalog nr. i). */
+const DIR_REPS = [REP_SCHEMA, REP_EMPIRE, REP_OIDC, REP_PLATFORM];
+/** ALLE nye fil-sonder i sondenes rekkefølge (SIST i `REQUIRED_PROTECTED_PROBES`): 31 navngitte + 4 representative = 35. */
+const FIX4_PROBES = [...S1, ...MC8A_FILES, REP_SCHEMA, ...AUTH2A, ...T1, ...MC1A, REP_OIDC, ...MC2, REP_EMPIRE, REP_PLATFORM, ...MC5A];
+/** De åtte nye regex-mønstrene i policy.ts (i den rekkefølgen de står), som tekst. */
 const FIX4_LITERALS = [
   String(/^packages\/contracts\/src\/(device-kind|identity-provider|organization|request-digest|stepup-binding)\.ts$/i),
   String(/^modules\/core\/(scripts\/check-schema-classes\.ts|src\/db\/schema-classes\.baseline\.json)$/i),
@@ -80,13 +83,14 @@ const FIX4_LITERALS = [
   String(/^modules\/[^/]+\/src\/class-c-adapter\.(ts|mts|mjs|js)$/i),
   String(/^apps\/api\/src\/(class-c-wiring|mc-membership|oidc-routes|oidc-wiring)\.ts$/i),
   String(/^modules\/tool-gateway\/src\/(idempotency-requirements|ledger-reconcile|ledger-reservation)\.ts$/i),
-  String(/^modules\/core\/src\/services\/(idp-link-service|membership-service|oidc-attempt-store|oidc-login-service|org-lifecycle|org-profile|verified-login)\.ts$/i)
+  String(/^modules\/core\/src\/services\/(idp-link-service|membership-service|oidc-attempt-store|oidc-login-service|org-lifecycle|org-profile|verified-login)\.ts$/i),
+  String(/^(modules\/core\/src\/services\/platform-role|modules\/tool-gateway\/src\/infisical-platform-provider|apps\/api\/src\/platform-vault-wiring)\.ts$/i)
 ];
 
 describe("A: de nye håndhevingskildene er E3 i begge lag", () => {
   it("A1: hver fil finnes, er en sonde, er forbudt av de hardkodede mønstrene ALENE og av det signerte manifestet ALENE, og er E3 i alle skrivemåter", () => {
-    expect(FIX4_FILES).toHaveLength(28);
-    expect(new Set(FIX4_FILES).size).toBe(28);
+    expect(FIX4_FILES).toHaveLength(31);
+    expect(new Set(FIX4_FILES).size).toBe(31);
     for (const file of FIX4_FILES) {
       expect(exists(file), `${file} finnes`).toBe(true);
       expect(REQUIRED_PROTECTED_PROBES, file).toContain(file);
@@ -104,7 +108,7 @@ describe("A: de nye håndhevingskildene er E3 i begge lag", () => {
     }
   });
 
-  it("A2: hver fil dekkes av NØYAKTIG ett hardkodet mønster; de syv nye regex-mønstrene er forankret (`^` og `$`, flagg i) og står SIST etter fix3-mønstrene", () => {
+  it("A2: hver fil dekkes av NØYAKTIG ett hardkodet mønster; de åtte nye regex-mønstrene er forankret (`^` og `$`, flagg i) og står SIST etter fix3-mønstrene", () => {
     for (const file of [...FIX4_FILES, ...DIR_REPS]) {
       expect(FORBIDDEN_PATH_PATTERNS.filter((rx) => rx.test(protectionKey(file))).length, file).toBe(1);
     }
@@ -113,22 +117,22 @@ describe("A: de nye håndhevingskildene er E3 i begge lag", () => {
     expect(texts.slice(50, 53)).toEqual([
       String(/^modules\/finance\/src\/(stripe|vipps|wallester|neonomics)-webhook\.ts$/i), String(/^apps\/browser-gateway\/src\/service-token\.ts$/i), String(/^modules\/finance\/src\/class-d-checks\.ts$/i)
     ]);
-    expect(texts.slice(53, 60)).toEqual(FIX4_LITERALS);
-    for (const rx of FORBIDDEN_PATH_PATTERNS.slice(53, 60)) {
+    expect(texts.slice(53, 61)).toEqual(FIX4_LITERALS);
+    for (const rx of FORBIDDEN_PATH_PATTERNS.slice(53, 61)) {
       expect(rx.source.startsWith("^"), String(rx)).toBe(true);
       expect(rx.source.endsWith("$"), String(rx)).toBe(true);
       expect(rx.flags, String(rx)).toBe("i");
     }
     // hvert nytt mønster treffer minst én av filene (ingen døde mønstre)
-    for (const rx of FORBIDDEN_PATH_PATTERNS.slice(53, 60)) expect(FIX4_FILES.some((f) => rx.test(protectionKey(f))), String(rx)).toBe(true);
+    for (const rx of FORBIDDEN_PATH_PATTERNS.slice(53, 61)) expect(FIX4_FILES.some((f) => rx.test(protectionKey(f))), String(rx)).toBe(true);
   });
 
   it("A3: manifestet har en egen `exact`-regel for hver fil (SIST, etter de 102 fra fix1-fix3, i sondenes rekkefølge) og en `prefix`-regel med skråstrek for hver ny katalog", () => {
     const rules = manifest().protected_paths;
-    expect(rules.slice(102, 130)).toEqual(FIX4_FILES.map((value) => ({ kind: "exact", value })));
-    expect(rules.slice(130, 133)).toEqual(FIX4_DIRS.map((dir) => ({ kind: "prefix", value: `${dir}/` })));
-    expect(rules).toHaveLength(133);
-    for (const r of rules.slice(102, 133)) expect([...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES].some((p) => ruleCovers(r, p)), `${r.kind}:${r.value}`).toBe(true);
+    expect(rules.slice(102, 133)).toEqual(FIX4_FILES.map((value) => ({ kind: "exact", value })));
+    expect(rules.slice(133, 137)).toEqual(FIX4_DIRS.map((dir) => ({ kind: "prefix", value: `${dir}/` })));
+    expect(rules).toHaveLength(137);
+    for (const r of rules.slice(102, 137)) expect([...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES].some((p) => ruleCovers(r, p)), `${r.kind}:${r.value}`).toBe(true);
   });
 
   it("A4: hver ny katalog er en rot (rot-forankret mønster SIST i mønsterlisten), har en katalogsonde SIST, og katalogen selv, filer og dypere filer er E3 i alle skrivemåter i begge lag", () => {
@@ -136,7 +140,7 @@ describe("A: de nye håndhevingskildene er E3 i begge lag", () => {
     expect(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(19)).toEqual(FIX4_DIRS);
     // samme konstruksjon som `rootDirectoryPattern` i policy.ts (`^katalog(/|$)`, flagg i), skrevet på nytt her
     const rootTexts = FIX4_DIRS.map((dir) => String(new RegExp(`^${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\/|$)`, "i")));
-    expect(FORBIDDEN_PATH_PATTERNS.map(String).slice(60, 63)).toEqual(rootTexts);
+    expect(FORBIDDEN_PATH_PATTERNS.map(String).slice(61, 65)).toEqual(rootTexts);
     for (const dir of FIX4_DIRS) {
       expect(exists(dir), `${dir} finnes`).toBe(true);
       expect(byPatterns(dir), `mønstre alene: ${dir}`).toBe(true);
@@ -202,7 +206,9 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
     "modules/business/test/wpauth2a-class-c-adapter.test.ts", "modules/growth/test/wpauth2a-class-c-adapter.test.ts",
     "modules/core/test/mc8a-schema-classes-static.test.ts", "modules/core/test/wpmc1a-verified-login.test.ts", "modules/core/test/wpmc2-membership-service.test.ts", "modules/core/test/wpmc2-org-lifecycle.test.ts",
     "modules/empire/test/verify-grant.test.ts", "modules/empire/test/replay-guard.test.ts", "modules/empire/test/epochs.test.ts",
-    "packages/provider-adapters/test/wpmc1a-oidc-id-token.test.ts", "packages/provider-adapters/test/wpmc1a-oidc-client.test.ts"
+    "packages/provider-adapters/test/wpmc1a-oidc-id-token.test.ts", "packages/provider-adapters/test/wpmc1a-oidc-client.test.ts",
+    "modules/core/test/mc5a-platform-role.test.ts", "modules/core/test/mc5a-platform-secrets-core.test.ts", "modules/core/test/mc5a-platform-vault.test.ts", "modules/tool-gateway/test/mc5a-infisical-platform-provider.test.ts",
+    "apps/api/test/mc5a-platform-vault-wiring.test.ts", "apps/api/test/mc5a-platform-secrets-cli.test.ts"
   ];
 
   it("B1: de ekte testfilene finnes og er E2", () => {
@@ -220,7 +226,9 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
       "modules/tool-gateway/src/ledger-reconcile.test.ts", "modules/tool-gateway/src/ledger-reservation.md", "modules/tool-gateway/src/idempotency-requirements.json", "modules/tool-gateway/test/fixtures/wpt1-idempotency-decisions.json",
       "modules/core/src/services/verified-login.test.ts", "modules/core/src/services/oidc-login-service.md", "modules/core/src/services/idp-link-service.json", "modules/core/src/services/org-lifecycle.test.ts", "modules/core/src/services/membership-service.spec.ts",
       "modules/core/scripts/check-schema-classes.md", "modules/core/scripts/check-schema-classes.test.ts", "modules/core/src/db/schema-classes.baseline.md", "modules/core/src/db/schema-classes.baseline.json.bak", "modules/core/src/db/schema-classes.json",
-      "docs/runbooks/WPMC8A_SCHEMA_CLASSIFICATION.md", "docs/runbooks/WPAUTH2A_CLASS_C.md", "docs/runbooks/WPMC1A_OIDC_ADAPTER.md", "docs/runbooks/WPT1_REQUEST_DIGEST.md", "docs/runbooks/WPMC2_ORG_SCHEMA.md"
+      "modules/core/src/services/platform-role.test.ts", "modules/core/src/services/platform-role.md", "modules/tool-gateway/src/infisical-platform-provider.test.ts", "modules/tool-gateway/src/infisical-platform-provider.json",
+      "apps/api/src/platform-vault-wiring.test.ts", "apps/api/src/platform-vault-wiring.md", "modules/core/src/platform-secrets.md",
+      "docs/runbooks/WPMC8A_SCHEMA_CLASSIFICATION.md", "docs/runbooks/WPAUTH2A_CLASS_C.md", "docs/runbooks/WPMC1A_OIDC_ADAPTER.md", "docs/runbooks/WPT1_REQUEST_DIGEST.md", "docs/runbooks/WPMC2_ORG_SCHEMA.md", "docs/runbooks/WPMC5A_PLATFORM_SECRETS.md"
     ]) asE2(p);
   });
 
@@ -239,7 +247,11 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
       // T1 i tool-gateway
       "modules/comms/src/ledger-reconcile.ts", "modules/tool-gateway/ledger-reservation.ts", "modules/tool-gateway/src/sub/idempotency-requirements.ts", "x/modules/tool-gateway/src/ledger-reconcile.ts",
       // kjernetjenestene: annen modul, ikke i services/, undermappe
-      "modules/finance/src/services/verified-login.ts", "modules/core/src/verified-login.ts", "modules/core/src/services/sub/oidc-login-service.ts", "modules/core/src/idp-link-service.ts", "modules/context/src/services/org-lifecycle.ts", "x/modules/core/src/services/org-profile.ts"
+      "modules/finance/src/services/verified-login.ts", "modules/core/src/verified-login.ts", "modules/core/src/services/sub/oidc-login-service.ts", "modules/core/src/idp-link-service.ts", "modules/context/src/services/org-lifecycle.ts", "x/modules/core/src/services/org-profile.ts",
+      // MC5a-trioen: annen modul, ikke i services/, annen app, undermappe, prefiks foran
+      "modules/finance/src/services/platform-role.ts", "modules/core/src/platform-role.ts", "modules/core/src/services/sub/platform-role.ts", "x/modules/core/src/services/platform-role.ts", "modules/core/src/infisical-platform-provider.ts",
+      "modules/finance/src/infisical-platform-provider.ts", "modules/tool-gateway/infisical-platform-provider.ts", "packages/provider-adapters/src/infisical-platform-provider.ts", "modules/tool-gateway/src/sub/infisical-platform-provider.ts",
+      "apps/worker/src/platform-vault-wiring.ts", "apps/api/platform-vault-wiring.ts", "apps/api/src/sub/platform-vault-wiring.ts", "modules/core/src/platform-vault-wiring.ts", "x/apps/api/src/platform-vault-wiring.ts"
     ]) asE2(p);
   });
 
@@ -254,6 +266,9 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
       "modules/tool-gateway/src/ledger-reconcile.ts.bak", "modules/tool-gateway/src/ledger-reconciles.ts", "modules/tool-gateway/src/ledger-reservations.ts", "modules/tool-gateway/src/ledger.ts", "modules/tool-gateway/src/idempotency-requirement.ts", "modules/tool-gateway/src/idempotency.ts",
       "modules/core/src/services/verified-login.ts.bak", "modules/core/src/services/verified-logins.ts", "modules/core/src/services/oidc-login.ts", "modules/core/src/services/oidc-attempt-stores.ts", "modules/core/src/services/idp-link.ts", "modules/core/src/services/org-lifecycles.ts",
       "modules/core/src/services/org-profiles.ts", "modules/core/src/services/membership.ts", "modules/core/src/services/x-membership-service.ts", "modules/core/src/services/org-service.ts",
+      "modules/core/src/services/platform-role.ts.bak", "modules/core/src/services/platform-roles.ts", "modules/core/src/services/platform.ts", "modules/core/src/services/x-platform-role.ts", "modules/core/src/services/platform-role-extra.ts", "modules/core/src/services/platform_role.ts",
+      "modules/tool-gateway/src/infisical-platform-provider.ts.bak", "modules/tool-gateway/src/infisical-platform-providers.ts", "modules/tool-gateway/src/infisical-provider.ts", "modules/tool-gateway/src/infisical-platform-provider-extra.ts", "modules/tool-gateway/src/x-infisical-platform-provider.ts",
+      "apps/api/src/platform-vault-wiring.ts.bak", "apps/api/src/platform-vault-wirings.ts", "apps/api/src/platform-vault.ts", "apps/api/src/platform-vault-wiring-extra.ts", "apps/api/src/x-platform-vault-wiring.ts", "apps/api/src/platform-secrets-cli.ts", "apps/api/src/platform-secrets-main.ts", "apps/api/src/platform-secrets-runtime.ts",
       "modules/core/scripts/check-schema-classes.mjs", "modules/core/scripts/check-schema-class.ts", "modules/core/scripts/check-schema-classes-extra.ts"
     ]) asE2(p);
   });
@@ -272,7 +287,10 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
       // MC1a: resten av provider-adapters og testene
       "packages/provider-adapters/src/index.ts", "packages/provider-adapters/src/openai.ts", "packages/provider-adapters/src/types.ts", "packages/provider-adapters/src/oidc.ts", "packages/provider-adapters/src/oidc-extra/jws.ts",
       "packages/provider-adapters/test/wpmc1a-oidc-http.test.ts", "packages/provider-adapters/test/wpmc1a-oidc-jwks-cache.test.ts", "packages/provider-adapters/test/support/oidc-harness.ts", "packages/provider-adapters/tsconfig.json",
-      "packages/other/src/oidc/jws.ts", "modules/core/src/oidc/jws.ts"
+      "packages/other/src/oidc/jws.ts", "modules/core/src/oidc/jws.ts",
+      // MC5a: testene og testhjelperne ved siden av, og nære katalognavn (entall, uten `-secrets`)
+      "modules/core/test/mc5a-platform-registry.test.ts", "modules/core/test/mc5a-platform-db-isolation.test.ts", "modules/tool-gateway/test/support/fake-infisical-platform.ts", "ops/nas/platform-secrets.sh",
+      "modules/core/src/platform-secret/access.ts", "modules/core/src/platform/access.ts", "modules/finance/src/platform-secrets/access.ts"
     ]) asE2(p);
   });
 
@@ -288,30 +306,30 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
 });
 
 describe("C: gulvet er monotont (festet med sha256) og tellingene er festet", () => {
-  it("C1: de 127 filsondene fra fix1-fix3 er uendret og står FØRST; de 31 nye (28 navngitte + 3 representative under katalogene) står SIST i fast rekkefølge, uten duplikater (158 totalt)", () => {
+  it("C1: de 127 filsondene fra fix1-fix3 er uendret og står FØRST; de 35 nye (31 navngitte + 4 representative under katalogene) står SIST i fast rekkefølge, uten duplikater (162 totalt)", () => {
     expect(sha(REQUIRED_PROTECTED_PROBES.slice(0, 127))).toBe("dacce83c4af6506690eef187d4c067c497b960ddfec04e00ce5cc71a721d8cfd");
-    expect(FIX4_PROBES).toHaveLength(31);
+    expect(FIX4_PROBES).toHaveLength(35);
     expect(REQUIRED_PROTECTED_PROBES.slice(127)).toEqual(FIX4_PROBES);
-    expect(REQUIRED_PROTECTED_PROBES).toHaveLength(158);
-    expect(new Set(REQUIRED_PROTECTED_PROBES).size).toBe(158);
+    expect(REQUIRED_PROTECTED_PROBES).toHaveLength(162);
+    expect(new Set(REQUIRED_PROTECTED_PROBES).size).toBe(162);
   });
 
-  it("C2: de 19 katalogsondene er uendret og står FØRST; de tre nye står SIST (22 totalt); roten er de 16 gamle pluss de tre nye", () => {
+  it("C2: de 19 katalogsondene er uendret og står FØRST; de fire nye står SIST (23 totalt); roten er de 16 gamle pluss de fire nye", () => {
     expect(sha(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(0, 19))).toBe("563c9d1a7cdf33b0fdc74c7423ffe362fbbe6e92b059f69c753e5c3623c40332");
     expect(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(19)).toEqual(FIX4_DIRS);
-    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES).toHaveLength(22);
+    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES).toHaveLength(23);
     expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, 16))).toBe("a2db0d90540413604bbadd998337fc8245f6d76024b3e7ad3e384813f9e23091");
     expect([...PROTECTED_DIRECTORY_ROOTS, ...PROTECTED_DIRECTORY_NAMES].sort()).toEqual([...REQUIRED_PROTECTED_DIRECTORY_PROBES].sort());
   });
 
-  it("C3: de 53 hardkodede mønstrene er uendret og står FØRST; 10 nye står SIST (7 regex + 3 rot-forankrede kataloger = 63 totalt)", () => {
+  it("C3: de 53 hardkodede mønstrene er uendret og står FØRST; 12 nye står SIST (8 regex + 4 rot-forankrede kataloger = 65 totalt)", () => {
     expect(sha(FORBIDDEN_PATH_PATTERNS.map(String).slice(0, 53))).toBe("72babc0492b4307af5dff0d75c819e28ecdcdbd3849ccad3b29881d1c2d8727c");
-    expect(FORBIDDEN_PATH_PATTERNS).toHaveLength(63);
+    expect(FORBIDDEN_PATH_PATTERNS).toHaveLength(65);
   });
 
-  it("C4: de 102 manifestreglene er uendret og står FØRST; 31 nye står SIST (28 `exact` + 3 `prefix` = 133 totalt)", () => {
+  it("C4: de 102 manifestreglene er uendret og står FØRST; 35 nye står SIST (31 `exact` + 4 `prefix` = 137 totalt)", () => {
     expect(sha(manifest().protected_paths.slice(0, 102))).toBe("12597419398f49ed75b0b8587f9c50410978a48a356796260031aa482ce4a485");
-    expect(manifest().protected_paths).toHaveLength(133);
+    expect(manifest().protected_paths).toHaveLength(137);
   });
 
   it("C5: HVERT hardkodet mønster dekkes av minst én sonde, HVER manifestregel dekker minst én sonde (ingen døde mønstre/regler), også de nye", () => {
@@ -324,7 +342,7 @@ describe("C: gulvet er monotont (festet med sha256) og tellingene er festet", ()
     });
   });
 
-  it("C6: bivirkning festet: forelderkatalogene til de nye filsondene blir «beskyttet-nær» i endringstypen (`change-kind.ts`: minst E2). Det er en stramming, aldri en løsning; seks av dem er nye (business, growth, core/scripts og de tre E3-katalogene, som er E3 uansett)", () => {
+  it("C6: bivirkning festet: forelderkatalogene til de nye filsondene blir «beskyttet-nær» i endringstypen (`change-kind.ts`: minst E2). Det er en stramming, aldri en løsning; syv av dem er nye (business, growth, core/scripts og de fire E3-katalogene, som er E3 uansett)", () => {
     const parentOf = (f: string): string => f.slice(0, f.lastIndexOf("/"));
     const newParents = new Set(FIX4_PROBES.map(parentOf));
     expect([...newParents].sort()).toEqual([
@@ -351,6 +369,8 @@ describe("D: DEFERRED (bevisst E2, fix4): filer som ligner håndheving men ikke 
     "packages/contracts/src/program/mode.ts", "packages/contracts/src/program/scan.ts", "packages/contracts/scripts/program-index.ts",
     // WP-S1: operatørverktøy for innrulling (autoriteten `device-authority`/`session-grant-service` er E3; R-B ligger i `device-enrollment-service` fra fix3)
     "apps/api/src/enroll-ticket-main.ts", "ops/nas/enroll-device.sh",
+    // WP-MC5a: eier-kjørt plattform-CLI (kun metadata, tørrkjøring uten --confirm, ingen kommando leser/skriver/viser en verdi) og dens prosess-inngang/-oppkobling; rollevakten ligger i `platform-role.ts` og verdilevering i `platform-secrets/access.ts` (E3)
+    "apps/api/src/platform-secrets-cli.ts", "apps/api/src/platform-secrets-main.ts", "apps/api/src/platform-secrets-runtime.ts", "ops/nas/platform-secrets.sh",
     // eldre blandede tjenestefiler med enkeltfunksjoner som ligner håndheving (ikke vurdert av tidligere runder; funnet ved innholdsskann etter kryptoprimitiver)
     "modules/business/src/product-usage-sources.ts", "modules/finance/src/banking-service.ts",
     // driftsskript (SQL) utenfor migrasjonskatalogen
