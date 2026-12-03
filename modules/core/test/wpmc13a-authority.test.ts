@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { SecurityActor, SecurityEvent } from "@jarvis/contracts";
-import { SecurityEventRecorder, type SecurityAlertTriageAuthority, type SecurityAlertTriageRequest } from "@jarvis/core";
+import { SECURITY_ZERO_EVENT_ID, SecurityEventRecorder, type SecurityAlertTriageAuthority, type SecurityAlertTriageRequest } from "@jarvis/core";
 import { FakeSink, createMc13aRig, ownerProofFor, summary } from "./support/mc13a-rig.ts";
 
 /**
@@ -211,6 +211,20 @@ describe("B: anerkjenne og løse er fail-closed (B MEDIUM-1, A-L2, A-L3)", () =>
     await make(new FakeSink()).resolveAlert(t, critical, person(), "mitigated");
     const audit = await rows("SELECT risk FROM security_events WHERE tenant_id = $1 AND action = 'plane.ack_undelivered'", [t]);
     expect(audit).toEqual([{ risk: "critical" }]);
+  });
+
+  it("et høyt varsel UTEN meldingskrav (kun health_alert) har ingenting å levere: en anerkjennelse skriver ingen revisjonshendelse", async () => {
+    const t = await freshTenant();
+    const alertId = uuid();
+    await rows(
+      `INSERT INTO security_alerts (tenant_id, alert_id, scope, rule_id, dedupe_key, severity, first_event_id, event_count, window_start, window_end, minimum_response)
+       VALUES ($1, $2, 'org', 'channel_failure', $3, 'high', $4, 1, now(), now(), ARRAY['health_alert']::text[])`,
+      [t, alertId, `channel_failure:stalled:org:${t}:1`, SECURITY_ZERO_EVENT_ID]
+    );
+    expect(await stateOf(alertId)).toMatchObject({ state: "open", notified_at: null });
+    expect((await rows("SELECT notify_required FROM security_alerts WHERE alert_id = $1", [alertId]))[0]).toEqual({ notify_required: false });
+    expect((await make(new FakeSink()).acknowledgeAlert(t, alertId, person(), "reviewed_benign")).state).toBe("acknowledged");
+    expect(await count("security_events", t, "action = 'plane.ack_undelivered'")).toBe(0);
   });
 
   it("revisjonshendelsen teller ikke mot flomtakene (den er en markør, ikke last): tenanttaket rommer like mange produsenthendelser etter anerkjennelsen, og først den neste stenges", async () => {

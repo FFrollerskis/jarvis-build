@@ -245,9 +245,38 @@ describe("signal -> sikkerhetshendelse (`rate_limit.repeated_deny`)", () => {
     const event = denySignalToSecurityEvent(signal!, ctx);
     expect(event.detail).toMatchObject({ limit_class: "class_d", attempts: 2, window_seconds: 10 });
   });
+
+  it("window_seconds rundes OPP til hele sekunder (1500 ms gir 2, 400 ms gir 1, aldri 0), og et vindu på nøyaktig N sekunder gir N (B L09)", () => {
+    const signal = (window_ms: number) => ({ limit_class: "class_d", denies: 3, window_ms, threshold: 3 }) as const;
+    expect(denySignalToSecurityEvent(signal(1_500), ctx).detail).toMatchObject({ window_seconds: 2 });
+    expect(denySignalToSecurityEvent(signal(400), ctx).detail).toMatchObject({ window_seconds: 1 });
+    expect(denySignalToSecurityEvent(signal(1_000), ctx).detail).toMatchObject({ window_seconds: 1 });
+    expect(denySignalToSecurityEvent(signal(1_001), ctx).detail).toMatchObject({ window_seconds: 2 });
+  });
 });
 
 describe("begrenset minne, monoton klokke, samtidighet og input", () => {
+  it("nektlisten per nøkkel er begrenset til terskel * 2 + 10: en flom av nekt vokser ikke minnet, signalet kommer likevel én gang per vindu (B L14)", () => {
+    now = 135_000_000;
+    const threshold = 3;
+    const l = limiter({ policy: { class_d: { limit: 1, window_ms: 600_000, deny_signal_threshold: threshold } } });
+    l.hit("class_d", KEY); // bruker opp tillatelsen
+    let signals = 0;
+    let lastDenies = 0;
+    for (let i = 0; i < 500; i += 1) {
+      const decision = l.hit("class_d", KEY);
+      expect(decision.allowed).toBe(false);
+      lastDenies = decision.denies_in_window;
+      if (decision.deny_signal !== null) signals += 1;
+    }
+    expect(lastDenies).toBe(threshold * 2 + 10); // nådd, og aldri over
+    expect(signals).toBe(1);
+    for (let i = 0; i < 100; i += 1) expect(l.recordDeny("class_d", KEY)).toBeNull(); // samme vindu: ingen nytt signal, fortsatt begrenset
+    now += 600_000; // nytt vindu: alle gamle nekt er utløpt og et nytt signal kan komme
+    for (let i = 0; i < threshold - 1; i += 1) expect(l.recordDeny("class_d", KEY)).toBeNull();
+    expect(l.recordDeny("class_d", KEY)).toMatchObject({ limit_class: "class_d", denies: threshold });
+  });
+
   it("maxKeys: en full tabell uten utløpte oppføringer FEILER LUKKET for en NY nøkkel (capacity_exceeded), mens kjente nøkler virker som før", () => {
     now = 140_000_000;
     const l = limiter({ maxKeys: 3 });
