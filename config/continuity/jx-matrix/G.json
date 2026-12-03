@@ -1,0 +1,125 @@
+{
+  "schema_version": "1.0.0",
+  "phase": "G",
+  "rows": [
+    {
+      "id": "G-01",
+      "label_no": "JX holdes AV til eieren har navngitt en D etter HF1-DoD",
+      "plan_ref": "§0, D-JX-01",
+      "status": "GATED_BY_PLAN",
+      "owner_component": "jx.continuity-audit",
+      "owner_gap": null,
+      "evidence": [
+        "config/continuity/activation.json",
+        "ops/acceptance/jx-activation.mjs",
+        "modules/core/test/wpjx0-activation-guard.test.ts"
+      ],
+      "absence_terms": [
+        "JARVIS_COMMITMENTS",
+        "JARVIS_PC_WORKER"
+      ],
+      "wp": "WP-JX0",
+      "gates": [
+        "G01",
+        "G02"
+      ],
+      "flags": [],
+      "external_steps": [
+        "eieren navngir en D per fase i beslutningsloggen (PC-1, PC-2)"
+      ],
+      "pc_refs": [
+        "PC-1",
+        "PC-2"
+      ]
+    },
+    {
+      "id": "G-02",
+      "label_no": "Én eier per funksjon: mekanisk single-owner-vakt med eierkomponent per funksjon",
+      "plan_ref": "§1, D-JX-02",
+      "status": "PARTIAL",
+      "owner_component": "jx.continuity-audit",
+      "owner_gap": null,
+      "evidence": [
+        "config/continuity/single-owner.json",
+        "config/program/components",
+        "modules/core/test/wpjx0-single-owner.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX0",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": [
+        "PC-6"
+      ]
+    },
+    {
+      "id": "G-03",
+      "label_no": "Sovereign Mode kan aldri waive tenantisolasjon, andres rettigheter eller konstitusjonen",
+      "plan_ref": "§2, D-JX-14",
+      "status": "PARTIAL",
+      "owner_component": "ev.safety-constitution",
+      "owner_gap": null,
+      "evidence": [
+        "modules/self-modification/src/constitution.ts",
+        "modules/core/test/remediation-2-schema-invariants.test.ts",
+        "apps/api/src/ev0-boot.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX8",
+      "gates": [
+        "G04",
+        "G12"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "G-04",
+      "label_no": "Ingen JX-fase er ferdig uten kjørt evidens, feiltester, revisjon og oppdatert runbook",
+      "plan_ref": "§2, D-JX-15",
+      "status": "PARTIAL",
+      "owner_component": "jx.continuity-audit",
+      "owner_gap": null,
+      "evidence": [
+        "ops/acceptance/nas-jx-baseline.sh",
+        "ops/acceptance/test/nas-jx-baseline.test.mjs",
+        "ops/acceptance/record-evidence.mjs"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX0",
+      "gates": [
+        "G17"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "G-05",
+      "label_no": "Alle JX-objekter bærer tenant, rom, proveniens, sensitivitet, retensjon og gyldighetstid",
+      "plan_ref": "§3.1, D-JX-09",
+      "status": "PARTIAL",
+      "owner_component": "core.identity",
+      "owner_gap": null,
+      "evidence": [
+        "modules/core/src/db/migrations/019_business.sql",
+        "modules/core/src/db/migrations/160_org_profile_membership_v2.sql",
+        "docs/runbooks/WPMC2_ORG_SCHEMA.md",
+        "modules/erasure/test/d395-erasure-coverage.test.ts",
+        "modules/core/test/fixtures/scope-fk-baseline.json"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX3a",
+      "gates": [
+        "G04"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": [
+        "PC-9"
+      ]
+    }
+  ]
+}

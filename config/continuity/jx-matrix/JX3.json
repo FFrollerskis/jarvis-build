@@ -1,0 +1,245 @@
+{
+  "schema_version": "1.0.0",
+  "phase": "JX3",
+  "rows": [
+    {
+      "id": "JX3-01",
+      "label_no": "Forpliktelsesmotoren eier tilstand og ansvar; minnet forklarer og er en kilde",
+      "plan_ref": "JX-3, D-JX-04",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.commitments",
+      "owner_gap": null,
+      "evidence": [
+        "modules/core/src/db/migrations/008_memory.sql",
+        "modules/memory/src/extraction.ts"
+      ],
+      "absence_terms": [
+        "commitment_state",
+        "commitment_events"
+      ],
+      "wp": "WP-JX3a",
+      "gates": [],
+      "flags": [
+        "JARVIS_COMMITMENTS"
+      ],
+      "external_steps": [],
+      "pc_refs": [
+        "PC-3"
+      ]
+    },
+    {
+      "id": "JX3-02",
+      "label_no": "Utløsere: tid, gjentakelse, hendelse, sted, person, ubesvart melding, møte, systemtilstand",
+      "plan_ref": "JX-3",
+      "status": "PARTIAL",
+      "owner_component": "jx.commitments",
+      "owner_gap": null,
+      "evidence": [
+        "modules/tool-gateway/src/scheduler.ts",
+        "modules/situations/src/signal-types.ts",
+        "modules/comms/src/reply-sweep.ts",
+        "modules/location/src/service.ts",
+        "modules/comms/test/reply-sweep.test.ts"
+      ],
+      "absence_terms": [
+        "recurrence"
+      ],
+      "wp": "WP-JX3a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX3-03",
+      "label_no": "Uttrekk av eksplisitte forpliktelser fra samtaler, e-post, møter og telefon",
+      "plan_ref": "JX-3, D-JX-04",
+      "status": "PARTIAL",
+      "owner_component": "jx.commitments",
+      "owner_gap": null,
+      "evidence": [
+        "modules/comms/src/meetings.ts",
+        "modules/core/src/db/migrations/119_comms_meetings.sql",
+        "modules/memory/src/extraction.ts",
+        "modules/memory/test/extraction.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX3b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX3-04",
+      "label_no": "Tilstandsmaskin med ni tilstander fra pending til failed, inkludert utsatt og bekreftet",
+      "plan_ref": "JX-3",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.commitments",
+      "owner_gap": null,
+      "evidence": [
+        "apps/api/src/follow-up-push.ts"
+      ],
+      "absence_terms": [
+        "reminder_deliveries",
+        "snoozed"
+      ],
+      "wp": "WP-JX3a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX3-05",
+      "label_no": "Stille timer, prioritet, kanalvalg, dedupe, eskalering og catch-up for påminnelser",
+      "plan_ref": "JX-3",
+      "status": "PARTIAL",
+      "owner_component": "jx.commitments",
+      "owner_gap": null,
+      "evidence": [
+        "apps/api/src/follow-up-push.ts",
+        "modules/comms/src/channels.ts",
+        "modules/situations/src/types.ts",
+        "apps/api/test/wpc4-follow-up-push-db.test.ts",
+        "modules/comms/test/policy.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX3a",
+      "gates": [],
+      "flags": [
+        "JARVIS_COMMITMENT_REMINDERS"
+      ],
+      "external_steps": [
+        "varsling til iPhone og klokke krever Apple-maskinvare og utviklerkonto (eier)"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX3-06",
+      "label_no": "Alle åpne løfter vises i Today, per person, per prosjekt og per organisasjon",
+      "plan_ref": "JX-3",
+      "status": "PARTIAL",
+      "owner_component": "jx.commitments",
+      "owner_gap": null,
+      "evidence": [
+        "modules/conversation-graph/src/service.ts",
+        "modules/business/src/service.ts",
+        "modules/conversation-graph/test/service.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX3a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX3-07",
+      "label_no": "Eval på minst 200 norske formuleringer med presisjons- og falsk-positiv-porter",
+      "plan_ref": "JX-3, D-JX-04",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.commitments",
+      "owner_gap": null,
+      "evidence": [
+        "apps/api/src/golden-suite.ts",
+        "modules/memory/test/extraction.test.ts"
+      ],
+      "absence_terms": [
+        "commitment_eval",
+        "precision_gate"
+      ],
+      "wp": "WP-JX3b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [
+        "ekte data til validering krever eierens godkjenning (personvern)"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX3-08",
+      "label_no": "Hundre planlagte testpåminnelser leveres én gang eller forklares som catch-up eller feil",
+      "plan_ref": "JX-3",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.commitments",
+      "owner_gap": null,
+      "evidence": [],
+      "absence_terms": [
+        "reminder_ledger"
+      ],
+      "wp": "WP-JX3b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [
+        "kjøringen skjer på NAS og er et eksternt steg"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX3-09",
+      "label_no": "Ingen påminnelse fra en annen tenant havner i eierens private rom uten deling",
+      "plan_ref": "JX-3, D-JX-09",
+      "status": "PARTIAL",
+      "owner_component": "jx.commitments",
+      "owner_gap": null,
+      "evidence": [
+        "apps/api/src/follow-up-push.ts",
+        "modules/core/src/db/migrations/019_business.sql",
+        "apps/api/test/wpc4-follow-up-push-db.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX3a",
+      "gates": [
+        "G04"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX3-10",
+      "label_no": "Utsett, avbryt og fullfør er idempotente på tvers av web, telefon, klokke og stemme",
+      "plan_ref": "JX-3",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.commitments",
+      "owner_gap": null,
+      "evidence": [
+        "modules/business/src/transport.ts"
+      ],
+      "absence_terms": [
+        "commitment_snooze",
+        "snoozed"
+      ],
+      "wp": "WP-JX3a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [
+        "klokke og telefon krever Apple-maskinvare og utviklerkonto (eier)"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX3-11",
+      "label_no": "Én varslingsvei: forpliktelsesmotoren er eneste kandidatkilde for V2-push og situasjoner",
+      "plan_ref": "JX-3, D-JX-04",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.commitments",
+      "owner_gap": null,
+      "evidence": [
+        "modules/situations/src/signal-types.ts"
+      ],
+      "absence_terms": [
+        "commitment_candidates",
+        "single_notification_path"
+      ],
+      "wp": "WP-JX3a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": [
+        "PC-3"
+      ]
+    }
+  ]
+}

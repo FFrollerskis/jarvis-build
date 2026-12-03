@@ -1,0 +1,226 @@
+{
+  "schema_version": "1.0.0",
+  "phase": "JX1",
+  "rows": [
+    {
+      "id": "JX1-01",
+      "label_no": "Kjernetjenester er overvåkede 24/7-tjenester: restart-policy, helse og vakthund",
+      "plan_ref": "JX-1, D-JX-03",
+      "status": "PARTIAL",
+      "owner_component": "core.watchdog",
+      "owner_gap": null,
+      "evidence": [
+        "infra/local/docker-compose.yml",
+        "modules/watchdog/src/watchdog.ts",
+        "apps/api/src/worker-main.ts",
+        "apps/api/src/watchdog-heartbeat.ts",
+        "modules/watchdog/test/fase10-ops.test.ts",
+        "apps/api/test/wpops2a-watchdog-heartbeat.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX1a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX1-02",
+      "label_no": "gpu-node som systemtjeneste: autostart, backoff, hjerteslag og re-registrering",
+      "plan_ref": "JX-1, D-JX-03",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.resilience",
+      "owner_gap": null,
+      "evidence": [
+        "docs/DEPLOYMENT_STRATEGY.md"
+      ],
+      "absence_terms": [
+        "worker_heartbeat",
+        "gpu_node",
+        "node_registry"
+      ],
+      "wp": "WP-JX1b",
+      "gates": [],
+      "flags": [
+        "JARVIS_PC_WORKER"
+      ],
+      "external_steps": [],
+      "pc_refs": [
+        "PC-7"
+      ]
+    },
+    {
+      "id": "JX1-03",
+      "label_no": "Varige leaser, reclaim og idempotens: avbrutte jobber gjenopptas uten dobbeltkjøring",
+      "plan_ref": "JX-1, D-JX-03",
+      "status": "BUILT_WIRED",
+      "owner_component": "core.tasks",
+      "owner_gap": null,
+      "evidence": [
+        "modules/tasks/src/worker.ts",
+        "modules/tasks/src/pg-task-queue.ts",
+        "modules/core/src/db/migrations/084_task_claim_guard_safe_cap.sql",
+        "modules/tasks/test/fase6-worker.test.ts",
+        "modules/tasks/test/d393-worker-lease.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": null,
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX1-04",
+      "label_no": "Nettverks-rejoin, DNS- og tunnelgjenoppretting, leverandørbrytere og catch-up",
+      "plan_ref": "JX-1",
+      "status": "PARTIAL",
+      "owner_component": "jx.resilience",
+      "owner_gap": null,
+      "evidence": [
+        "modules/model-gateway/src/provider-health.ts",
+        "apps/voice-gateway/src/failover.ts",
+        "docs/runbooks/D403_REMOTE_WHISPER.md",
+        "modules/model-gateway/test/d393-reliability.test.ts",
+        "apps/voice-gateway/test/wpv2-k4-failover.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX1a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX1-05",
+      "label_no": "Degradert modus er definert: uten PC, uten nett, uten ekstern modell, uten valgt connector",
+      "plan_ref": "JX-1",
+      "status": "PARTIAL",
+      "owner_component": "jx.resilience",
+      "owner_gap": null,
+      "evidence": [
+        "modules/executive/src/self-model/diagnosis.ts",
+        "modules/executive/src/self-model/limitations.ts",
+        "apps/api/src/control-center/ai.ts",
+        "modules/executive/test/self-model.test.ts",
+        "modules/executive/test/self-diagnosis-service.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX1a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX1-06",
+      "label_no": "Strømgjenoppretting, overvåking, varslingskanal og testet av- og påslåings-runbook",
+      "plan_ref": "JX-1",
+      "status": "EXTERNAL",
+      "owner_component": "jx.resilience",
+      "owner_gap": null,
+      "evidence": [
+        "modules/watchdog/src/watchdog.ts",
+        "docs/runbooks/TIER1_RUNBOOKS.md",
+        "docs/runbooks/WPOPS2A_WATCHDOG.md"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX1a",
+      "gates": [
+        "G11"
+      ],
+      "flags": [],
+      "external_steps": [
+        "fysisk test av strømbrudd og oppstart (UPS, BIOS) gjøres av eieren"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX1-07",
+      "label_no": "Tjue omstart- og nettbruddtester uten tap av forpliktelser, jobber og revisjonsspor",
+      "plan_ref": "JX-1, D-JX-03",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.resilience",
+      "owner_gap": null,
+      "evidence": [
+        "modules/situations/test/act-on.test.ts"
+      ],
+      "absence_terms": [
+        "restart_series",
+        "chaos_scenario"
+      ],
+      "wp": "WP-JX1a",
+      "gates": [
+        "G11"
+      ],
+      "flags": [],
+      "external_steps": [
+        "selve serien kjøres på NAS av eieren"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX1-08",
+      "label_no": "Core tilgjengelig med PC av; GPU-jobber venter og fortsetter etter gjeninntreden",
+      "plan_ref": "JX-1, D-JX-03",
+      "status": "PARTIAL",
+      "owner_component": "jx.resilience",
+      "owner_gap": null,
+      "evidence": [
+        "docs/DEPLOYMENT_STRATEGY.md",
+        "modules/core/src/db/migrations/084_task_claim_guard_safe_cap.sql",
+        "docs/runbooks/D403_REMOTE_WHISPER.md",
+        "modules/tasks/test/fase6-worker.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX1b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": [
+        "PC-7"
+      ]
+    },
+    {
+      "id": "JX1-09",
+      "label_no": "Tapte timere og påminnelser leveres som dedupliserte catch-up etter avbrudd",
+      "plan_ref": "JX-1, D-JX-04",
+      "status": "PARTIAL",
+      "owner_component": "jx.commitments",
+      "owner_gap": null,
+      "evidence": [
+        "modules/tool-gateway/src/scheduler.ts",
+        "apps/api/src/follow-up-push.ts",
+        "apps/api/test/wpc4-follow-up-push-db.test.ts",
+        "modules/executive/test/wpc4-follow-up-push.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX3a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX1-10",
+      "label_no": "RTO, RPO og faktisk restarttid lagres som evidens (viser tall, påstår ikke mål)",
+      "plan_ref": "JX-1",
+      "status": "PARTIAL",
+      "owner_component": "core.watchdog",
+      "owner_gap": null,
+      "evidence": [
+        "ops/backup/acceptance-ops.sh",
+        "modules/executive/src/self-model/limitations.ts",
+        "modules/executive/test/wpc2-backup-limitation.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX1a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": [
+        "PC-8"
+      ]
+    }
+  ]
+}

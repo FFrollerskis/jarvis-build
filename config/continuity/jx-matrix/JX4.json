@@ -1,0 +1,226 @@
+{
+  "schema_version": "1.0.0",
+  "phase": "JX4",
+  "rows": [
+    {
+      "id": "JX4-01",
+      "label_no": "CRM-mappen importeres skrivebeskyttet til en kontrollert analysejobb",
+      "plan_ref": "JX-4, D-JX-05",
+      "status": "EXTERNAL",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [],
+      "absence_terms": [
+        "crm_inventory"
+      ],
+      "wp": "WP-JX4a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [
+        "eieren leverer CRM-mappen når JX-4 starter, med lisens og hemmeligheter avklart"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX4-02",
+      "label_no": "Inventar over objekter, arbeidsflyter, API, migrasjoner, lisenser og hemmeligheter",
+      "plan_ref": "JX-4, D-JX-05",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [
+        "modules/core/src/services/secret-scan.ts"
+      ],
+      "absence_terms": [
+        "crm_inventory",
+        "crm_extraction"
+      ],
+      "wp": "WP-JX4a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX4-03",
+      "label_no": "Kartlegging av kunde, person, selskap, salg, avtale, møte og faktura mot Business Graph",
+      "plan_ref": "JX-4",
+      "status": "PARTIAL",
+      "owner_component": "ua.business",
+      "owner_gap": null,
+      "evidence": [
+        "modules/core/src/db/migrations/019_business.sql",
+        "modules/core/src/db/migrations/026_contracts.sql",
+        "modules/core/src/db/migrations/119_comms_meetings.sql",
+        "modules/business/test/business-service.test.ts"
+      ],
+      "absence_terms": [
+        "business_offer"
+      ],
+      "wp": "WP-JX4b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX4-04",
+      "label_no": "Reuse, uttrekk, omskriving eller avvisning per modul; første leveranse er en rapport",
+      "plan_ref": "JX-4, D-JX-05",
+      "status": "GATED_BY_PLAN",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [],
+      "absence_terms": [
+        "extraction_report"
+      ],
+      "wp": "WP-JX4a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [
+        "venter på CRM-mappen fra eieren"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX4-05",
+      "label_no": "Strangler: Jarvis-grafen er autoritativ og CRM-deler ligger bak adaptere",
+      "plan_ref": "JX-4, D-JX-05",
+      "status": "PARTIAL",
+      "owner_component": "ua.business",
+      "owner_gap": null,
+      "evidence": [
+        "docs/INTEGRATIONS.md",
+        "modules/tool-gateway/src/integrations.ts",
+        "modules/business/test/business-service.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX4b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX4-06",
+      "label_no": "Prøvekjøring av import og dedupe med reversibel splitt og sammenslåing av identiteter",
+      "plan_ref": "JX-4, D-JX-05",
+      "status": "PARTIAL",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [
+        "modules/conversation-graph/src/service.ts",
+        "apps/api/src/provision-business-tenant-cli.ts",
+        "modules/conversation-graph/test/service.test.ts"
+      ],
+      "absence_terms": [
+        "crm_merge_ledger"
+      ],
+      "wp": "WP-JX4b",
+      "gates": [],
+      "flags": [
+        "JARVIS_CRM_IMPORT"
+      ],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX4-07",
+      "label_no": "E-post-, kalender- og telefonhendelser kobles til kundetidslinje og åpne løkker",
+      "plan_ref": "JX-4",
+      "status": "PARTIAL",
+      "owner_component": "ua.business",
+      "owner_gap": null,
+      "evidence": [
+        "modules/business/src/business-event-sync.ts",
+        "modules/business/test/business-event-sync.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX4b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX4-08",
+      "label_no": "Importgate: ingen hemmelighet, byggutdata, avhengighetscache eller ukjent binærfil",
+      "plan_ref": "JX-4, D-JX-05",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [
+        "modules/core/src/services/secret-scan.ts"
+      ],
+      "absence_terms": [
+        "crm_import_gate"
+      ],
+      "wp": "WP-JX4a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX4-09",
+      "label_no": "Kundespørsmål gir kildebelagt tidslinje, status, siste kontakt, løfter og neste handling",
+      "plan_ref": "JX-4",
+      "status": "PARTIAL",
+      "owner_component": "ua.business",
+      "owner_gap": null,
+      "evidence": [
+        "modules/business/src/service.ts",
+        "modules/business/test/business-service.test.ts",
+        "modules/support/test/support-business-timeline.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX4b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX4-10",
+      "label_no": "Feil sammenslåing av person eller selskap kan reverseres uten datatap",
+      "plan_ref": "JX-4, D-JX-05",
+      "status": "PARTIAL",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [
+        "modules/conversation-graph/src/service.ts",
+        "modules/conversation-graph/test/service.test.ts"
+      ],
+      "absence_terms": [
+        "crm_merge_ledger"
+      ],
+      "wp": "WP-JX4b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX4-11",
+      "label_no": "Tenant, retensjon, RLS og revisjon gjelder alle importerte CRM-objekter",
+      "plan_ref": "JX-4, D-JX-09",
+      "status": "PARTIAL",
+      "owner_component": "jx.crm-calls",
+      "owner_gap": null,
+      "evidence": [
+        "modules/core/src/db/migrations/019_business.sql",
+        "modules/core/src/db/migrations/089_business_pipeline_writes.sql",
+        "modules/erasure/src/plan.ts",
+        "modules/erasure/test/d395-erasure-coverage.test.ts"
+      ],
+      "absence_terms": [
+        "crm_import_runs"
+      ],
+      "wp": "WP-JX4b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    }
+  ]
+}

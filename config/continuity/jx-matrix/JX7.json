@@ -1,0 +1,211 @@
+{
+  "schema_version": "1.0.0",
+  "phase": "JX7",
+  "rows": [
+    {
+      "id": "JX7-01",
+      "label_no": "Kunnskapshulldetektor sender forespørsel til EX Router fra gjentakelser, feil og møter",
+      "plan_ref": "JX-7, D-JX-12",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.knowledge-gap-workspace",
+      "owner_gap": null,
+      "evidence": [
+        "modules/memory/src/retriever.ts"
+      ],
+      "absence_terms": [
+        "knowledge_gap_request",
+        "knowledge_gap_detector"
+      ],
+      "wp": "WP-JX7a",
+      "gates": [],
+      "flags": [
+        "JARVIS_KNOWLEDGE_GAP"
+      ],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX7-02",
+      "label_no": "EX-register og -ruter: pakkeskjema og ruter finnes som bibliotek; lagring mangler",
+      "plan_ref": "JX-7, D-JX-12",
+      "status": "PARTIAL",
+      "owner_component": "ex.expert-registry",
+      "owner_gap": null,
+      "evidence": [
+        "modules/expertise/src/pack-schema.ts",
+        "modules/expertise/src/router.ts",
+        "modules/expertise/test/router.test.ts"
+      ],
+      "absence_terms": [
+        "expert_registry",
+        "expert_pack"
+      ],
+      "wp": "WP-JX7a",
+      "gates": [
+        "G07"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX7-03",
+      "label_no": "Research via EV-3, eval via EV-4 og ferskhet via EV-10 under EX-reglene",
+      "plan_ref": "JX-7, D-JX-12",
+      "status": "PARTIAL",
+      "owner_component": "ev.evolution-gates",
+      "owner_gap": null,
+      "evidence": [
+        "modules/self-modification/src/evolution/memory-maintenance.ts",
+        "modules/expertise/src/freshness.ts",
+        "modules/expertise/src/eval-gate.ts",
+        "apps/api/src/golden-suite.ts",
+        "modules/expertise/test/eval-gate.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX7a",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX7-04",
+      "label_no": "Innhentings- og oppdateringsjobber under per-jobb- og månedstak og EV-kostregimet",
+      "plan_ref": "JX-7, D-JX-18",
+      "status": "PARTIAL",
+      "owner_component": "ex.expert-registry",
+      "owner_gap": null,
+      "evidence": [
+        "modules/expertise/src/funding.ts",
+        "modules/expertise/test/funding.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX7a",
+      "gates": [
+        "G07",
+        "G15"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX7-05",
+      "label_no": "Adaptivt arbeidsområde: virtuelle mapper, relasjoner, varme og kalde sett og snarveier",
+      "plan_ref": "JX-7, D-JX-11",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.knowledge-gap-workspace",
+      "owner_gap": null,
+      "evidence": [],
+      "absence_terms": [
+        "workspace_node"
+      ],
+      "wp": "WP-JX7b",
+      "gates": [],
+      "flags": [
+        "JARVIS_WORKSPACE_ORGANIZER"
+      ],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX7-06",
+      "label_no": "Jarvis-eide artefakter flyttes med manifest og videresending; originaler beholder sti",
+      "plan_ref": "JX-7, D-JX-11",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.knowledge-gap-workspace",
+      "owner_gap": null,
+      "evidence": [
+        "modules/knowledge/src/filesystem-source.ts"
+      ],
+      "absence_terms": [
+        "artifact_manifest"
+      ],
+      "wp": "WP-JX7b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX7-07",
+      "label_no": "Søk og kontekst rangerer ofte brukt informasjon høyere uten å duplisere rådata",
+      "plan_ref": "JX-7",
+      "status": "PARTIAL",
+      "owner_component": "core.memory",
+      "owner_gap": null,
+      "evidence": [
+        "modules/memory/src/retriever.ts",
+        "modules/core/src/services/context-builder.ts",
+        "modules/memory/test/memory-v2.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX7b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX7-08",
+      "label_no": "Aktive ekspertpåstander følger EX-reglene; ukjent, foreldet eller tilbakekalt degraderes",
+      "plan_ref": "JX-7, D-JX-12",
+      "status": "PARTIAL",
+      "owner_component": "ex.expert-registry",
+      "owner_gap": null,
+      "evidence": [
+        "modules/expertise/src/freshness.ts",
+        "modules/expertise/src/recall.ts",
+        "modules/expertise/src/rights.ts",
+        "modules/expertise/test/recall.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX7a",
+      "gates": [
+        "G07"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX7-09",
+      "label_no": "Hver fysiske flytting av en brukeroriginal har en eksplisitt autoritetshendelse",
+      "plan_ref": "JX-7, D-JX-11",
+      "status": "NOT_BUILT",
+      "owner_component": "jx.knowledge-gap-workspace",
+      "owner_gap": null,
+      "evidence": [],
+      "absence_terms": [
+        "move_authority_event"
+      ],
+      "wp": "WP-JX7b",
+      "gates": [
+        "G05"
+      ],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX7-10",
+      "label_no": "Sletting av kunnskap og tilbakekall av connector forplanter til søk, cache og sammendrag",
+      "plan_ref": "JX-7",
+      "status": "PARTIAL",
+      "owner_component": "ua.knowledge",
+      "owner_gap": null,
+      "evidence": [
+        "modules/knowledge/src/sync.ts",
+        "apps/api/src/control-center/authority.ts",
+        "modules/knowledge/test/d396-knowledge-sync.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX7b",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    }
+  ]
+}

@@ -1,0 +1,154 @@
+{
+  "schema_version": "1.0.0",
+  "phase": "JX0",
+  "rows": [
+    {
+      "id": "JX0-01",
+      "label_no": "Status, beslutninger, tester og evidens leses mot HF1, MC, UA, EV og EX til en baseline",
+      "plan_ref": "JX-0",
+      "status": "PARTIAL",
+      "owner_component": "jx.continuity-audit",
+      "owner_gap": null,
+      "evidence": [
+        "docs/CLOSURE_MATRIX_HF1_HF2.md",
+        "docs/remediation/FINDINGS_LEDGER.md",
+        "modules/core/test/wpj-closure-matrix.test.ts",
+        "config/continuity/jx-matrix/JX0.json"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX0",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": [
+        "PC-6"
+      ]
+    },
+    {
+      "id": "JX0-02",
+      "label_no": "Åpne runtime-porter lukkes eller dokumenteres: sporing, vektorminne, tale, hvelv, off-site",
+      "plan_ref": "JX-0",
+      "status": "EXTERNAL",
+      "owner_component": "program.operational-gates",
+      "owner_gap": null,
+      "evidence": [
+        "docs/CLOSURE_MATRIX_HF1_HF2.md",
+        "docs/runbooks/VERIFICATION_SESSION_HF1_HF2.md"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX0",
+      "gates": [
+        "G11",
+        "G12"
+      ],
+      "flags": [],
+      "external_steps": [
+        "eieren kjører vert- og NAS-trinnene i verifiseringsøkten"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX0-03",
+      "label_no": "Kravmatrise per JX-krav som kan sjekkes mot repoet, med dekket, delvis, mangler og utgår",
+      "plan_ref": "JX-0",
+      "status": "BUILT_DORMANT",
+      "owner_component": "jx.continuity-audit",
+      "owner_gap": null,
+      "evidence": [
+        "config/continuity/jx-matrix/G.json",
+        "ops/acceptance/jx-matrix-report.mjs",
+        "ops/acceptance/test/jx-matrix-report.test.mjs",
+        "modules/core/test/wpjx0-matrix.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": null,
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX0-04",
+      "label_no": "Frys nye parallelle tjenester: eksisterende komponent er eier, vokten er mekanisk",
+      "plan_ref": "JX-0, D-JX-02",
+      "status": "BUILT_DORMANT",
+      "owner_component": "jx.continuity-audit",
+      "owner_gap": null,
+      "evidence": [
+        "config/continuity/single-owner.json",
+        "modules/core/test/wpjx0-single-owner.test.ts",
+        "modules/core/test/wpjx0-activation-guard.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": null,
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "JX0-05",
+      "label_no": "Effekt, kost og risiko oppdateres med målte data fra den kjørende stacken",
+      "plan_ref": "JX-0",
+      "status": "EXTERNAL",
+      "owner_component": "jx.continuity-audit",
+      "owner_gap": null,
+      "evidence": [
+        "ops/acceptance/jx-matrix-report.mjs",
+        "ops/acceptance/nas-jx-baseline.sh"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX0",
+      "gates": [
+        "G15"
+      ],
+      "flags": [],
+      "external_steps": [
+        "eieren kjører baselinen på NAS; lead re-estimerer fra rapportens tall"
+      ],
+      "pc_refs": []
+    },
+    {
+      "id": "JX0-06",
+      "label_no": "Baseline for oppetid, latens, kost, påminnelser, CRM og tale (gate bygget, ikke kjørt)",
+      "plan_ref": "JX-0",
+      "status": "PARTIAL",
+      "owner_component": "jx.continuity-audit",
+      "owner_gap": null,
+      "evidence": [
+        "ops/acceptance/nas-jx-baseline.sh",
+        "ops/acceptance/test/nas-jx-baseline.test.mjs",
+        "ops/remediation/collect-runtime-baseline.sh"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX0",
+      "gates": [],
+      "flags": [],
+      "external_steps": [
+        "eieren kjører nas-jx-baseline.sh via record-evidence.mjs på NAS"
+      ],
+      "pc_refs": [
+        "PC-8"
+      ]
+    },
+    {
+      "id": "JX0-07",
+      "label_no": "Alle moduler har navngitt eier, kontrakt og runtime-status i programindeksen",
+      "plan_ref": "JX-0",
+      "status": "PARTIAL",
+      "owner_component": "program.canonical-index",
+      "owner_gap": null,
+      "evidence": [
+        "config/program/manifest.json",
+        "packages/contracts/test/program-index-repo.test.ts",
+        "docs/runbooks/WPPGA_PROGRAM_INDEX.md"
+      ],
+      "absence_terms": [],
+      "wp": "WP-JX0",
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    }
+  ]
+}
