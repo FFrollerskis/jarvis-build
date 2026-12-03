@@ -116,7 +116,15 @@ export const IdentityContextSchema = z
     channel: ChannelSchema,
     auth_strength: AuthStrengthSchema,
     /** Satt når en agent handler på vegne av personen. Revisjon av kjeden kommer i fase 2 (K-10). */
-    delegation_id: z.string().min(1).optional()
+    delegation_id: z.string().min(1).optional(),
+    /**
+     * WP-MC3 (HF3 §3.2 pkt 4, §17.1): medlemskapsepoken grantet ble bundet til ved utstedelsen (MC-2s `person_tenants.membership_epoch`; en server-eid teller, aldri klient-påstått). KUN satt når `JARVIS_MC_ORG_SESSIONS` er PÅ og grantet
+     * bærer en epoke (utstedt med flagget PÅ); ellers FINNES NØKKELEN IKKE (ikke `undefined`-verdi: identiteten er objekt-lik main). Settes av serveren i `resolveFromGrant` etter at `grants.verify` har bekreftet at epoken fortsatt gjelder - aldri fra en forespørsel.
+     * Gir ingen tilgang i seg selv; MC-7 (Approval v2) kan binde godkjenninger til den.
+     */
+    membership_epoch: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
+    /** WP-MC3: versjonen av authority-policyen grantet ble utstedt under. MC-7 fyller den; MC-3 lagrer og sammenligner den kun når den er satt. Samme regler som `membership_epoch` (kun med flagget PÅ, aldri fra klienten). */
+    policy_version: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional()
   })
   .strict();
 export type IdentityContext = z.infer<typeof IdentityContextSchema>;
