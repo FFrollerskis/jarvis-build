@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
-import type { SecurityEvent } from "@jarvis/contracts";
+import { SECURITY_RISK_LEVELS, type SecurityEvent } from "@jarvis/contracts";
 import { withTenantTransaction } from "@jarvis/core";
 import { loadSecurityEventWindow } from "../src/security-events/store.ts";
+import { startDx1Db } from "./support/dx1-db.ts";
 import { FakeSink, createMc13aRig } from "./support/mc13a-rig.ts";
 
 /**
@@ -63,6 +66,141 @@ describe("loadSecurityEventWindow: forhåndsfilteret er like strengt som den eff
     expect(await load(1 * min)).toEqual([]); // effektiv tid T-10 min er nøyaktig `since`: halvåpent, utenfor
     expect(await load(30_000)).toEqual([G]); // effektiv tid T-9,5 min: akkurat innenfor
   });
+});
+
+describe("skjema: detail-størrelsen og indeksene er pinnet", () => {
+  const insertDetail = (t: string, detail: unknown): Promise<unknown> =>
+    rows(
+      `INSERT INTO security_events (tenant_id, event_id, scope, action, risk, reason, source, actor_kind, actor_ref, correlation_id, occurred_at, detail)
+       VALUES ($1, $2, 'org', 'class_d.deny', 'low', 'other', 'policy_gateway', 'person', 'p-1', $3, now(), $4::jsonb)`,
+      [t, uuid(), `c-${uuid().slice(-8)}`, JSON.stringify(detail)]
+    );
+
+  it("detail-CHECK: høyst 600 byte som tekst, med presis grense (en verdi uten lange rekker, så kjørelengde-regelen ikke avviser den før størrelsesregelen): dreper «detail-lengdegrense fjernet»", async () => {
+    const t = await freshTenant();
+    const overhead = Number((await rows("SELECT octet_length(($1::jsonb)::text) AS n", [JSON.stringify({ device_kind: "x".repeat(10) })]))[0]!["n"]) - 10;
+    const max = 600 - overhead;
+    await expect(insertDetail(t, { device_kind: "x".repeat(max) })).resolves.toBeDefined();
+    await expect(insertDetail(t, { device_kind: "x".repeat(max + 1) })).rejects.toThrow(/violates check constraint "security_events_detail_ck"/);
+    await expect(insertDetail(t, { channel: "a b ".repeat(300) })).rejects.toThrow(/violates check constraint "security_events_detail_ck"/);
+  });
+
+  it("indeksene på de to tabellene er nøyaktig disse (navn, kolonner, retning og predikat; unike der de skal være): dreper «indeks fjernet» og «indeks uten scope eller tenant»", async () => {
+    const found = await rows("SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename IN ('security_events', 'security_alerts') ORDER BY indexname");
+    const actual = Object.fromEntries(found.map((r) => [String(r["indexname"]), String(r["indexdef"]).replace(/^CREATE (UNIQUE )?INDEX \S+ ON public\.\S+ USING btree /, (_m, u: string | undefined) => (u === undefined ? "" : "UNIQUE "))]));
+    expect(actual).toEqual({
+      security_events_pkey: "UNIQUE (tenant_id, event_id)",
+      security_events_tenant_action_time_idx: "(tenant_id, action, occurred_at DESC)",
+      security_events_tenant_action_recorded_idx: "(tenant_id, action, recorded_at DESC)",
+      security_events_tenant_time_idx: "(tenant_id, occurred_at DESC)",
+      security_events_tenant_recorded_idx: "(tenant_id, scope, recorded_at DESC)",
+      security_events_tenant_correlation_idx: "(tenant_id, correlation_id)",
+      security_alerts_pkey: "UNIQUE (tenant_id, alert_id)",
+      security_alerts_dedupe_uq: "UNIQUE (tenant_id, dedupe_key) WHERE (state <> 'resolved'::text)",
+      security_alerts_tenant_state_idx: "(tenant_id, state, created_at DESC)",
+      security_alerts_pending_idx: "(tenant_id, created_at) WHERE (notify_required AND (notified_at IS NULL) AND (state <> 'resolved'::text))"
+    });
+  });
+});
+
+describe("skjema: alvor kan aldri senkes (hele matrisen), updated_at stemples av databasen, schema_version er 1", () => {
+  const RANK: Record<string, number> = { low: 0, medium: 1, high: 2, critical: 3 };
+  const insertAlertRow = async (t: string, severity: string): Promise<string> => {
+    const id = uuid();
+    await rows(
+      `INSERT INTO security_alerts (tenant_id, alert_id, scope, rule_id, dedupe_key, severity, first_event_id, event_count, window_start, window_end, minimum_response)
+       VALUES ($1, $2, 'org', 'tenant_escape_attempt', $3, $4, $5, 1, now(), now(), ARRAY['notify_owner']::text[])`,
+      [t, id, `tenant_escape_attempt:${id}`, severity, uuid()]
+    );
+    return id;
+  };
+
+  it("hver av de 16 kombinasjonene (fra, til): en senkning avvises av triggeren (security_alerts_downgrade), alt annet er lov (A M42, M43, M44, M45, M46)", async () => {
+    const t = await freshTenant();
+    for (const from of SECURITY_RISK_LEVELS) {
+      for (const to of SECURITY_RISK_LEVELS) {
+        const id = await insertAlertRow(t, from);
+        const update = rows("UPDATE security_alerts SET severity = $2 WHERE alert_id = $1", [id, to]);
+        if ((RANK[to] as number) < (RANK[from] as number)) await expect(update, `${from} -> ${to}`).rejects.toThrow(/security_alerts_downgrade/);
+        else await expect(update, `${from} -> ${to}`).resolves.toBeDefined();
+      }
+    }
+  });
+
+  it("updated_at stemples av databasen ved HVER oppdatering (en forfalsket verdi overstyres): dreper «updated_at ikke oppdatert» (A M60)", async () => {
+    const t = await freshTenant();
+    const id = await insertAlertRow(t, "high");
+    const before = (await rows("SELECT created_at, updated_at FROM security_alerts WHERE alert_id = $1", [id]))[0]!;
+    expect((before["updated_at"] as Date).getTime()).toBe((before["created_at"] as Date).getTime());
+    await rows("UPDATE security_alerts SET event_count = 2, updated_at = '2000-01-01T00:00:00Z' WHERE alert_id = $1", [id]);
+    const after = (await rows("SELECT created_at, updated_at FROM security_alerts WHERE alert_id = $1", [id]))[0]!;
+    expect((after["updated_at"] as Date).getTime()).toBeGreaterThan((before["updated_at"] as Date).getTime());
+    expect((after["updated_at"] as Date).getFullYear()).toBeGreaterThanOrEqual(2026);
+  });
+
+  it("schema_version må være nøyaktig 1: 0 og 2 avvises, standard og 1 er lov (A M90)", async () => {
+    const t = await freshTenant();
+    const insertVersion = (version: number | null): Promise<unknown> =>
+      rows(
+        `INSERT INTO security_events (tenant_id, event_id, scope, action, risk, reason, source, actor_kind, actor_ref, correlation_id, occurred_at${version === null ? "" : ", schema_version"})
+         VALUES ($1, $2, 'org', 'class_d.deny', 'low', 'other', 'policy_gateway', 'person', 'p-1', $3, now()${version === null ? "" : ", " + String(version)})`,
+        [t, uuid(), `c-${uuid().slice(-8)}`]
+      );
+    await expect(insertVersion(null)).resolves.toBeDefined();
+    await expect(insertVersion(1)).resolves.toBeDefined();
+    for (const bad of [0, 2, 3]) await expect(insertVersion(bad), `schema_version ${bad}`).rejects.toThrow(/security_events_schema_version_ck/);
+  });
+
+  it("tenant_id har en fremmednøkkel mot tenants i begge tabeller, uten CASCADE: en ukjent tenant avvises, og sletting av en tenant med rader avvises som et FK-brudd (ikke som en kaskade), uten å røre radene (A M95-M98)", async () => {
+    const admin = rig.db.adminPool;
+    const eventFor = (tenant: string): Promise<unknown> =>
+      admin.query(
+        `INSERT INTO security_events (tenant_id, event_id, scope, action, risk, reason, source, actor_kind, actor_ref, correlation_id, occurred_at)
+         VALUES ($1, $2, 'org', 'class_d.deny', 'low', 'other', 'policy_gateway', 'person', 'p-1', $3, now())`,
+        [tenant, uuid(), `c-${uuid().slice(-8)}`]
+      );
+    const alertFor = (tenant: string): Promise<unknown> =>
+      admin.query(
+        `INSERT INTO security_alerts (tenant_id, alert_id, scope, rule_id, dedupe_key, severity, first_event_id, event_count, window_start, window_end, minimum_response)
+         VALUES ($1, $2, 'org', 'tenant_escape_attempt', $3, 'high', $4, 1, now(), now(), ARRAY['notify_owner']::text[])`,
+        [tenant, uuid(), `tenant_escape_attempt:${uuid()}`, uuid()]
+      );
+    const ghost = `t-gap-ghost-${uuid().slice(-8)}`;
+    await expect(eventFor(ghost)).rejects.toThrow(/violates foreign key constraint "security_events_tenant_id_fkey"/);
+    await expect(alertFor(ghost)).rejects.toThrow(/violates foreign key constraint "security_alerts_tenant_id_fkey"/);
+    const owned = `t-gap-owned-${uuid().slice(-8)}`;
+    await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [owned]);
+    await eventFor(owned);
+    await alertFor(owned);
+    await expect(admin.query("DELETE FROM tenants WHERE tenant_id = $1", [owned])).rejects.toThrow(/violates foreign key constraint/);
+    expect((await admin.query("SELECT (SELECT count(*) FROM security_events WHERE tenant_id = $1)::int AS e, (SELECT count(*) FROM security_alerts WHERE tenant_id = $1)::int AS a", [owned])).rows[0]).toEqual({ e: 1, a: 1 });
+  });
+});
+
+describe("164 anvendt på nytt ETTER alle andre migrasjoner (en eksisterende database): funksjonene har selv låst search_path, og triggerne er ALWAYS", () => {
+  const MIGRATION = resolve(import.meta.dirname, "../src/db/migrations/164_security_event_plane.sql");
+  const FUNCTIONS = ["security_alerts_forbid_delete", "security_alerts_guard", "security_events_forbid_mutation", "security_events_stamp"];
+
+  it("etter drop og ny anvendelse av 164 alene (migrasjon 290 sin løkke kjører ikke på nytt) har hver funksjon `search_path = pg_catalog, public, pg_temp`, er INVOKER, og alle seks triggere er `tgenabled = A` (A M71-M76)", async () => {
+    const db2 = await startDx1Db("mc13a-fwd");
+    try {
+      const admin = db2.adminPool;
+      await admin.query("DROP TABLE security_alerts, security_events CASCADE");
+      for (const fn of FUNCTIONS) await admin.query(`DROP FUNCTION ${fn}()`);
+      await admin.query(readFileSync(MIGRATION, "utf8"));
+      const fns = (await admin.query("SELECT proname, prosecdef, proconfig FROM pg_proc WHERE proname = ANY($1::text[]) ORDER BY proname", [FUNCTIONS])).rows as Array<{ proname: string; prosecdef: boolean; proconfig: string[] | null }>;
+      expect(fns.map((f) => f.proname)).toEqual(FUNCTIONS);
+      for (const f of fns) {
+        expect(f.prosecdef, f.proname).toBe(false);
+        expect(f.proconfig, f.proname).toEqual(["search_path=pg_catalog, public, pg_temp"]);
+      }
+      const triggers = (await admin.query("SELECT t.tgname, t.tgenabled FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relname IN ('security_events', 'security_alerts') AND NOT t.tgisinternal ORDER BY t.tgname")).rows;
+      expect(triggers).toHaveLength(6);
+      for (const trg of triggers) expect((trg as { tgenabled: string }).tgenabled, (trg as { tgname: string }).tgname).toBe("A");
+    } finally {
+      await db2.stop();
+    }
+  }, 300_000);
 });
 
 describe("flomvern: en undertrykt hendelse beholder intensjonene fra sin egen enkeltregel (A-F3)", () => {
