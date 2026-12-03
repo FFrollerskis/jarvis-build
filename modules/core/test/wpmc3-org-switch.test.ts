@@ -576,6 +576,21 @@ describe("D: medlemskapslisten (K7)", () => {
     for (const forbidden of ["12345", "Fiktivt", "123456789", other.person, cast.person, "org-" + b.tenant, "limits", "registration", "idp", "subject", "membership_epoch", "valid_to", "status"]) expect(text, forbidden).not.toContain(forbidden);
   });
 
+  it("kun Day-1-rollene vises (owner/viewer_auditor/system): en rolle som er modellert men ikke aktivert (finance) lekker aldri ut, og en tom typet liste gir kun eldre `owner`-rolle som typet owner", async () => {
+    const svc = services();
+    const cast = await newCast();
+    const a = await addOrg(cast, { profile: { relation: "owner_controlled" } });
+    await admin.query("UPDATE person_tenants SET org_roles = ARRAY['owner', 'finance', 'system'] WHERE person_id = $1 AND tenant_id = $2", [cast.person, a.tenant]);
+    const legacy = await addOrg(cast, { profile: { relation: "owner_controlled" } });
+    await admin.query("UPDATE person_tenants SET role = 'owner' WHERE person_id = $1 AND tenant_id = $2", [cast.person, legacy.tenant]);
+    const none = await addOrg(cast, { profile: { relation: "owner_controlled" } });
+    const src = await sourceGrant(svc, cast, a);
+    const byTenant = new Map((await svc.orgs.listMemberships(src.identity)).map((m) => [m.tenant_id, m] as const));
+    expect(byTenant.get(a.tenant)?.roles).toEqual(["owner", "system"]);
+    expect(byTenant.get(legacy.tenant)?.roles).toEqual(["owner"]);
+    expect(byTenant.get(none.tenant)?.roles).toEqual([]);
+  });
+
   it("kun personens EGNE medlemskap: en annen persons organisasjoner vises ikke, og to personer i samme tenant ser hver sitt", async () => {
     const svc = services();
     const cast = await newCast();

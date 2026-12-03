@@ -143,6 +143,24 @@ describe("C: flagg PÅ", () => {
     expect(Object.keys(api)).toEqual(["orgSessions"]);
   });
 
+  it("rutedelens tjeneste bruker Tool Gateway sin step-up-regel (`ownerStepUpDenial`): `active` nektes mot en ekstern organisasjon, `signed` fra en eier-kanal passerer (og stopper først på enhetssteget), `signed` fra en ikke-eier-kanal nektes", async () => {
+    const [person, home, ext] = ["p-mc3-st-w", "t-mc3-st-home", "t-mc3-st-ext"];
+    await admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1)", [person]);
+    for (const t of [home, ext]) {
+      await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [t]);
+      await admin.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2)", [person, t]);
+    }
+    await admin.query("INSERT INTO organizations (org_id, tenant_id, name, ownership_relation) VALUES ('org-mc3-st-ext', $1, 'Ekstern', 'external')", [ext]);
+    const rt = await startOrgSessions({ pool: app, env: ON, log: () => undefined });
+    const service = rt.api({ devices: new DeviceService(app), sessions: new SessionService(app), identity: new IdentityService(app, { membershipV2: true }), grants: new SessionGrantService(app, rt.grants) }).orgSessions?.service;
+    expect(service).toBeDefined();
+    const grant = (strength: "active" | "signed") => ({ tenant_id: home, person_id: person, device_id: "d-x", session_id: "s-x", memory_space: "business", channel: "web", auth_strength: strength, expires_at_ms: Date.now() + 60_000, device_key_fingerprint: "ab".repeat(32) }) as never;
+    const identity = (strength: "active" | "signed", channel: "web" | "voice") => ({ person_id: person, tenant_id: home, memory_space_id: "business", session_id: "s-x", device_id: "d-x", channel, auth_strength: strength }) as never;
+    expect(await service?.switchOrg({ identity: identity("active", "web"), grant: grant("active"), target_tenant_id: ext })).toEqual({ ok: false, code: "step_up_required" });
+    expect(await service?.switchOrg({ identity: identity("signed", "web"), grant: grant("signed"), target_tenant_id: ext })).toEqual({ ok: false, code: "target_device_not_enrolled" });
+    expect(await service?.switchOrg({ identity: identity("signed", "voice"), grant: grant("signed"), target_tenant_id: ext })).toEqual({ ok: false, code: "step_up_required" });
+  });
+
   it("en injisert IdP-helsekilde (porten) gir seg til grants-valget; uten den er porten standard `healthy`", async () => {
     const source = { current: () => "degraded_short" as const };
     const rt = await startOrgSessions({ pool: app, env: ON, idpHealth: source, log: () => undefined });

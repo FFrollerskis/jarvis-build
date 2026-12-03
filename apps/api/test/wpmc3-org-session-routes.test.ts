@@ -53,7 +53,7 @@ interface Harness {
   seen: Array<{ identity: Record<string, unknown>; action: string }>;
 }
 
-async function startHarness(opts: { orgSessions: boolean; idp?: IdpHealthState; authLimit?: number }): Promise<Harness> {
+async function startHarness(opts: { orgSessions: boolean; idp?: IdpHealthState; authLimit?: number; apiOff?: boolean }): Promise<Harness> {
   const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: { consume: async () => true }, killSwitch: new KillSwitch() });
   const trace = new MemoryTraceSink();
   const gateway = new ModelGateway({ pool: appPool, trace, providers: [new ScriptedAdapter(() => "ok")] });
@@ -76,7 +76,8 @@ async function startHarness(opts: { orgSessions: boolean; idp?: IdpHealthState; 
     policy, worker,
     tasks: new TaskService(appPool, queue, policy),
     conversation: new ConversationEngine({ messages: new MessageStore(appPool), context: new ContextBuilder(appPool), gateway, tasks: new TaskService(appPool, queue, policy), worker, trace }),
-    ...(opts.orgSessions ? { orgSessions: { service: orgs } } : {})
+    // `apiOff`: grant-tjenesten er org-bundet, men api-delen (ruter, identitetsfelt) er AV: differensialkontroll for `resolveFromGrant`.
+    ...(opts.orgSessions && opts.apiOff !== true ? { orgSessions: { service: orgs } } : {})
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, server, devices, grants, seen };
@@ -197,6 +198,22 @@ describe("A: flagg AV = main", () => {
     expect((await query(off, tokenOf(authorized))).status).toBe(200);
     expect(Object.keys(off.seen[0]?.identity ?? {}).sort()).toEqual(["auth_strength", "channel", "device_id", "memory_space_id", "person_id", "session_id", "tenant_id"]);
     expect((await adminPool.query("SELECT membership_epoch, policy_version FROM session_grants WHERE grant_id = $1", [(await import("@jarvis/core")).grantIdFromToken(tokenOf(authorized))])).rows[0]).toEqual({ membership_epoch: null, policy_version: null });
+  });
+});
+
+describe("A2: org-feltene på identiteten følger api-delen (`deps.orgSessions`), ikke bare at grantet bærer en epoke", () => {
+  it("en org-bundet grant-tjeneste UTEN api-delen: identiteten har ingen epoke/policyversjon, og ruten finnes ikke (differensial mot main)", async () => {
+    const mixed = await startHarness({ orgSessions: true, apiOff: true });
+    try {
+      const token = tokenOf(await authorize(mixed, T_A, D_A));
+      expect((await adminPool.query("SELECT membership_epoch FROM session_grants WHERE grant_id = $1", [(await import("@jarvis/core")).grantIdFromToken(token)])).rows[0].membership_epoch).not.toBeNull();
+      mixed.seen.length = 0;
+      expect((await query(mixed, token)).status).toBe(200);
+      expect(Object.keys(mixed.seen[0]?.identity ?? {}).sort()).toEqual(["auth_strength", "channel", "device_id", "memory_space_id", "person_id", "session_id", "tenant_id"]);
+      expect((await switchTo(mixed, token, T_B)).status).toBe(404);
+    } finally {
+      await new Promise<void>((resolve) => mixed.server.close(() => resolve()));
+    }
   });
 });
 
