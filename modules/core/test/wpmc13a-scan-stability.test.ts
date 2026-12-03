@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   MINIMUM_RESPONSE_INTENTS, SECURITY_ACTOR_KINDS, SECURITY_ALERT_REASON_CODES, SECURITY_DETAIL_CHANNELS, SECURITY_DETAIL_TARGET_KINDS, SECURITY_EVENT_ACTIONS, SECURITY_EVENT_REASONS, SECURITY_EVENT_SOURCES,
-  SECURITY_RATE_LIMIT_CLASSES, SECURITY_RISK_LEVELS, SECURITY_RULE_IDS, SecurityEventSchema, type SecurityEvent
+  SECURITY_RATE_LIMIT_CLASSES, SECURITY_RISK_LEVELS, SECURITY_RULE_IDS, SecurityEventSchema, securityRefRunLengthOk, type SecurityEvent
 } from "@jarvis/contracts";
 import { clipRedacted, scanForSecrets, scanStructuredForSecrets } from "../src/index.ts";
 
@@ -28,10 +28,17 @@ describe("lukkede vokabularer er skanner-stabile", () => {
 });
 
 describe("gyldige referanser, tider og detalj er skanner-stabile", () => {
-  const refs = ["p-0001", "d-0001", "t-org-a", "service_x", "tenant.a:b", "9f8e7d6c-1111-4222-8333-444455556666", "0af7651916cd43dd8448eb211c80319c", "task:abc.1", "corr-0001", "a".repeat(100), "p-secretresolutionanomaly", "audit-verifier"];
+  const refs = ["p-0001", "d-0001", "t-org-a", "service_x", "tenant.a:b", "9f8e7d6c-1111-4222-8333-444455556666", "0af7651916cd43dd8448eb211c80319c", "task:abc.1", "corr-0001", "p-secretresolutionanomaly", "audit-verifier"];
   it("referanser og korrelasjons-id-er", () => {
-    for (const r of refs) stable(r);
-    for (const r of ["a".repeat(128), `${"b".repeat(60)}-${"c".repeat(60)}`]) stable(r);
+    for (const r of refs) {
+      stable(r);
+      expect(securityRefRunLengthOk(r), r).toBe(true); // og kontrakten godtar dem (kjørelengde-regelen)
+    }
+    // lange rekker: skanneren tar dem ikke (ingen falsk positiv), men kontrakten avviser dem (kjørelengde-regelen er en egen, uavhengig sperre)
+    for (const r of ["a".repeat(100), "a".repeat(128), `${"b".repeat(60)}-${"c".repeat(60)}`]) {
+      stable(r);
+      expect(securityRefRunLengthOk(r), r.slice(0, 8)).toBe(false);
+    }
   });
 
   it("tidspunkt, UUID og valuta", () => {
@@ -64,7 +71,8 @@ describe("kontroll: ekte token-former i et referansefelt fanges (skanneren er vi
     for (const token of tokens) {
       expect(scanForSecrets(token).findings.length, token.slice(0, 6)).toBeGreaterThan(0);
       const event = { schema_version: 1, event_id: "11111111-1111-4111-8111-111111111111", scope: { kind: "org", tenant_id: "t" }, actor: { kind: "person", ref: token }, action: "class_d.deny", risk: "low", reason: "other", source: "policy_gateway", occurred_at: "2026-12-03T06:00:00.000Z", correlation_id: "c" };
-      expect(SecurityEventSchema.safeParse(event).success).toBe(true); // formen er gyldig: det er skanneren som stopper den
+      // to uavhengige stopp: kjørelengde-regelen i kontrakten (lange rekker avvises) og skanneren (kjente token-former). Et kort token (AKIA..., xoxb-...) har gyldig form, og det er skanneren som stopper det.
+      expect(SecurityEventSchema.safeParse(event).success, `form ${token.slice(0, 6)}`).toBe(securityRefRunLengthOk(token));
       expect(scanStructuredForSecrets(event).findings.length, token.slice(0, 6)).toBeGreaterThan(0);
     }
   });

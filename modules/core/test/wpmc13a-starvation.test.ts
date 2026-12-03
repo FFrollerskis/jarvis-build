@@ -68,7 +68,7 @@ describe("B HIGH-1: 30 lavalvor-varsler fra én tenant og et kritisk varsel i en
 
 describe("A R20/R7b: varselstorm - 30 ofre x 5 innloggingsfeil (150 hendelser) fra én tenant", () => {
   it("gir høyst 5 per-aktør-varsler og ETT oppsummerende alert_storm-varsel (ikke ett varsel og én sending per aktør), og et kritisk varsel i en annen tenant leveres", async () => {
-    await rig.safeBucket(600_000);
+    await rig.safeBucket(600_000, 150_000); // 150 hendelser en etter en kan ta minuttlengder på en travel maskin: god margin til bøttegrensen (ellers to storm-varsler, ett per bøtte)
     const [noisy, victim] = [await rig.freshTenant(), await rig.freshTenant()];
     const { rec, transport, critical } = channelRig();
     for (let actor = 0; actor < 30; actor += 1) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Selvtest av den uavhengige varslingskanalen (WP-MC13a, HF3 MC-13 del a) - ÉN kommando fra repoets rot:
-#   ops/nas/security-channel-selftest.sh status                      # er kanalen konfigurert? Leser kun miljøet, sender ingenting
+#   ops/nas/security-channel-selftest.sh status                      # er kanalen konfigurert? Leser miljøet og hemmelighetsleverandøren (Infisical, hvis satt opp), sender ingenting
 #   ops/nas/security-channel-selftest.sh send                        # tørrkjøring (ingenting sendt)
 #   ops/nas/security-channel-selftest.sh send --confirm send-test    # sender ÉT fast testvarsel til mottakeren og skriver resultatet (ok/feil, aldri innhold)
 # Kjør den FØR JARVIS_MC_SECEVENTS slås på og etter hver endring av mottaker eller nøkkel (JARVIS_SECEVENTS_* i .env). Kommandoen kjører i `api`-tjenesten (den har kanalens miljø; ingen databasetilgang trengs).

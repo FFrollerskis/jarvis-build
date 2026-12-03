@@ -1,6 +1,15 @@
 import type { SecurityActor, SecurityAlertReasonCode, SecurityEvent } from "@jarvis/contracts";
-import { SecurityEventRecorder, type AlertDeliveryResult, type AlertSink, type SecurityAlertNotification, type SecurityDeliverySummary, type SecurityRecordResult } from "@jarvis/core";
+import {
+  SecurityEventRecorder, type AlertDeliveryResult, type AlertSink, type SecurityAlertNotification, type SecurityAlertTriageAuthority, type SecurityDeliverySummary, type SecurityRecordResult
+} from "@jarvis/core";
 import { seedDx1Tenants, startDx1Db, type Dx1Db } from "./dx1-db.ts";
+
+/** Beviset testautoriteten godtar for en person (`proof:<ref>`): den enkleste mulige «verifiserte eierbevis»-erstatningen i tester. */
+export const ownerProofFor = (actor: Pick<SecurityActor, "ref">): string => `proof:${actor.ref}`;
+/** En injisert godkjenner: godtar kun et bevis som tilhører aktøren (`proof:<ref>`), og svarer med personen beviset gjelder. Alt annet er en nekt. */
+export const testTriageAuthority: SecurityAlertTriageAuthority = Object.freeze<SecurityAlertTriageAuthority>({
+  authorize: (request) => (request.proof === ownerProofFor(request.actor) ? { allow: true as const, person_ref: request.actor.ref } : { allow: false as const, code: "bad_proof" })
+});
 
 /**
  * WP-MC13a: felles rigg for DB-testene mot Security Event Plane (ekte embedded Postgres 16, runtime-rollen). Ingen produksjonskode: kun hjelpere for tenants, hendelser, en styrbar sink og en recorder-innpakning som binder tenanten fra hendelsen
@@ -55,7 +64,9 @@ export class FakeSink implements AlertSink {
   }
 }
 
-export type RigRecorderOptions = Partial<ConstructorParameters<typeof SecurityEventRecorder>[0]>;
+type RecorderConstructorOptions = ConstructorParameters<typeof SecurityEventRecorder>[0];
+/** Alle valg er valgfrie og kan settes til `undefined` med vilje (f.eks. «ingen systemtenant»). */
+export type RigRecorderOptions = { [K in keyof RecorderConstructorOptions]?: RecorderConstructorOptions[K] | undefined };
 
 /** Innpakning: `record(event)` binder tenanten fra hendelsen (org: scope.tenant_id; plattform: systemtenanten), og leverer innebygd (`inline`) med mindre noe annet er bedt om. */
 export interface RigRecorder {
@@ -63,8 +74,9 @@ export interface RigRecorder {
   record(event: unknown, over?: { boundTenantId?: string; delivery?: "deferred" | "inline"; deliveryTimeoutMs?: number }): Promise<SecurityRecordResult>;
   dispatchPending: SecurityEventRecorder["dispatchPending"];
   flushDeliveries(): Promise<void>;
-  acknowledgeAlert(tenantId: string, alertId: string, actor: SecurityActor, reason: SecurityAlertReasonCode, proof?: unknown): Promise<unknown>;
-  resolveAlert(tenantId: string, alertId: string, actor: SecurityActor, reason: SecurityAlertReasonCode, proof?: unknown): Promise<unknown>;
+  /** `proof` utelatt: `proof:<ref>` (den injiserte testautoriteten godtar det). */
+  acknowledgeAlert(tenantId: string, alertId: string, actor: SecurityActor, reason: SecurityAlertReasonCode, proof?: unknown): ReturnType<SecurityEventRecorder["acknowledgeAlert"]>;
+  resolveAlert(tenantId: string, alertId: string, actor: SecurityActor, reason: SecurityAlertReasonCode, proof?: unknown): ReturnType<SecurityEventRecorder["resolveAlert"]>;
 }
 
 export interface Mc13aRig {
@@ -137,18 +149,18 @@ export function createMc13aRig(dbPrefix: string, uuidPrefix: string): Mc13aRig {
       };
     },
     make(sink = new FakeSink(), extra = {}): RigRecorder {
-      const raw = new SecurityEventRecorder({ pool: need().appPool, ...(sink === null ? {} : { sink }), platformTenantId: systemTenant, log: () => undefined, ...extra } as ConstructorParameters<typeof SecurityEventRecorder>[0]);
+      const raw = new SecurityEventRecorder({ pool: need().appPool, ...(sink === null ? {} : { sink }), platformTenantId: systemTenant, triageAuthority: testTriageAuthority, log: () => undefined, ...extra } as ConstructorParameters<typeof SecurityEventRecorder>[0]);
       const tenantOf = (event: unknown): string => {
         const scope = (event as { scope?: { kind?: string; tenant_id?: string } } | null)?.scope;
         return scope?.kind === "org" && typeof scope.tenant_id === "string" ? scope.tenant_id : systemTenant;
       };
       return {
         raw,
-        record: (event, over = {}) => (raw.record as (e: unknown, o: unknown) => Promise<SecurityRecordResult>)(event, { boundTenantId: tenantOf(event), delivery: "inline", ...over }),
+        record: (event, over = {}) => raw.record(event, { boundTenantId: tenantOf(event), delivery: "inline", ...over }),
         dispatchPending: (options) => raw.dispatchPending(options),
-        flushDeliveries: () => (raw as unknown as { flushDeliveries?: () => Promise<void> }).flushDeliveries?.() ?? Promise.resolve(),
-        acknowledgeAlert: (tenantId, alertId, actor, reason, proof) => (raw.acknowledgeAlert as (...a: unknown[]) => Promise<unknown>)(tenantId, alertId, actor, reason, proof),
-        resolveAlert: (tenantId, alertId, actor, reason, proof) => (raw.resolveAlert as (...a: unknown[]) => Promise<unknown>)(tenantId, alertId, actor, reason, proof)
+        flushDeliveries: () => raw.flushDeliveries(),
+        acknowledgeAlert: (tenantId, alertId, actor, reason, proof = ownerProofFor(actor)) => raw.acknowledgeAlert(tenantId, alertId, actor, reason, proof),
+        resolveAlert: (tenantId, alertId, actor, reason, proof = ownerProofFor(actor)) => raw.resolveAlert(tenantId, alertId, actor, reason, proof)
       };
     },
     async rows(text, params = []): Promise<Record<string, unknown>[]> {

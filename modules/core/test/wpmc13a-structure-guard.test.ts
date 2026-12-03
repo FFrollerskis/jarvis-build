@@ -1,47 +1,121 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
-import { stripComments } from "./support/sink-guard.ts";
+import {
+  PLANE_DIR, ROOT, allSourceFiles, callGraph, exportedFunctionNames, importRecords, importsBySpecifier, normalizeSql, parseSnippet, parseTs, sqlWrites, stringExprs, tokensOf, tsFilesIn, type SqlWrite
+} from "./support/mc13a-ast.ts";
 
 /**
- * WP-MC13a K3: STRUKTURVAKT. Regelmotoren og lagrings-/varselkoden skal aldri kunne nå en modell, en LLM eller en embedding, og det skal ikke finnes noen vei til å slette, omskrive eller undertrykke en hendelse eller et varsel utenom den vaktede
- * `acknowledge`/`resolve`-overgangen. Vakten er en snubletråd for review, ikke et bevis for alle fremtidige veier: den FELLER ved et nytt import og ved en ny skriving, slik at en endring må gjøres bevisst (flytt raden i listene under og forklar den).
- *  1. importgrafen (transitivt gjennom relative import) holder seg innenfor en lukket liste, og ingen sti/pakke nevner modellgateway, LLM, embedding eller leverandørkode;
- *  2. regelmotoren og flomreglene er RENE (ingen klokke, tilfeldighet, I/O, async);
- *  3. SQL: ingen DELETE/TRUNCATE/DROP/ALTER, ingen skriving til `security_events` utenom ÉN INSERT, og hver `UPDATE security_alerts` er en av de fem forventede med pinnede kolonner (tilstand kun endret av acknowledge og resolve);
- *  4. ingen omgåelse (`jarvis.erasure_in_progress`, `session_replication_role`, `DISABLE TRIGGER`).
+ * WP-MC13a K3 + fix-runde 1 (review B MEDIUM-2): STRUKTURVAKT, bygget på EKTE AST (TypeScript-kompilatoren), ikke regex over tekst. Regelmotoren og lagrings-/varselkoden skal aldri kunne nå en modell, en LLM eller en embedding, og det skal ikke finnes
+ * noen vei til å slette, omskrive eller undertrykke en hendelse eller et varsel utenom de vaktede skrivefunksjonene. Vakten er en snubletråd for review, ikke et sandkassebevis (den virkelige grensen er databasens triggere, grants og RLS): den FELLER ved et nytt
+ * import, en ny skriving eller et forbudt uttrykk, slik at en endring må gjøres bevisst (flytt raden i listene under og forklar den). Den dekker omgåelsene review B fant: dynamisk `import()` (med malstreng og variabel), alias av `eval`/`globalThis`/`fetch`,
+ * `performance`/`globalThis["Date"]` som klokke, skjemakvalifisert SQL (`UPDATE public.security_alerts`), og et nytt NAVNGITT import fra en tillatt pakke (spesifikatoren er den samme).
+ *  1. importgrafen: NAVNGITTE importer per fil er pinnet, ingen dynamisk import/require, transitiv graf og forbudsmønster;
+ *  2. forbudte uttrykk per fil (en policytabell: rene filer, lagring, orkestrering, kanal, rate-limit), og kontroll av at finneren selv fanger omgåelsene;
+ *  3. skrivevakten: nøyaktig de pinnede SQL-skrivingene (funksjon, verb, kolonner og forutsetninger), ingen annen verb eller DDL, ingen skriving utenfor mappen;
+ *  4. kallsted-vakten: kun `recorder.ts` kaller skrivefunksjonene; barrelen eksporterer ingen av dem (også ikke ved kjøring);
+ *  5. ingen nettverk, filsystem eller prosess i kjernen (kanalen er en port).
  */
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const DIR = join(ROOT, "modules/core/src/security-events");
 const CONTRACT = join(ROOT, "packages/contracts/src/security-event.ts");
-
-const IMPORT = /(?:^|[\s;])(?:import|export)\s+(?:type\s+)?(?:[^'"`;]*?\sfrom\s+)?["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']\s*\)|\brequire\(\s*["']([^"']+)["']\s*\)/g;
-const code = (file: string): string => stripComments(readFileSync(file, "utf8"));
-function specifiers(text: string): string[] {
-  const out = new Set<string>();
-  for (const m of text.matchAll(IMPORT)) out.add((m[1] ?? m[2] ?? m[3]) as string);
-  return [...out].sort();
-}
-const sourceFiles = (): string[] => readdirSync(DIR).filter((f) => f.endsWith(".ts")).sort();
-
-/** PINNET: nøyaktig importene per fil. Et nytt import feller testen og må føres hit bevisst. */
-const PINNED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
-  "alert-sink.ts": ["@jarvis/contracts"],
-  "alerts.ts": ["./rules.ts", "./store.ts", "@jarvis/contracts", "pg"],
-  "channel.ts": ["./alert-sink.ts", "@jarvis/contracts"],
-  "flood.ts": ["@jarvis/contracts", "node:crypto"],
-  "rate-limit.ts": ["@jarvis/contracts", "node:crypto"],
-  "recorder.ts": ["../db/pool.ts", "../services/tenant-catalog.ts", "./alert-sink.ts", "./alerts.ts", "./flood.ts", "./rules.ts", "./store.ts", "@jarvis/contracts", "node:crypto", "pg"],
-  "rules.ts": ["@jarvis/contracts"],
-  "store.ts": ["../services/secret-scan-structured.ts", "../services/secret-scan.ts", "@jarvis/contracts", "pg"]
-};
-/** Barrelen har ingen egne importer utover re-eksporter av filene over. */
 const BARREL = "index.ts";
+const sourceFiles = (): string[] => tsFilesIn(PLANE_DIR);
+
+/** PINNET: nøyaktig NAVNGITTE importer per fil (`type X` er et typeimport). Et nytt import, også et nytt navn fra en tillatt pakke, feller testen og må føres hit bevisst. */
+const PINNED_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "alert-sink.ts": {
+    "@jarvis/contracts": ["type MinimumResponseIntent", "type SecurityEventScope", "type SecurityRisk", "type SecurityRuleId"]
+  },
+  "alerts.ts": {
+    "./rules.ts": ["type SecurityAlertCandidate"],
+    "./store.ts": ["SecurityEventRejectedError", "SecurityEventStoreError", "assertNoSecrets", "assertNoSecretsInComposedKey"],
+    "@jarvis/contracts": [
+      "MINIMUM_RESPONSE_INTENTS", "SecurityActorSchema", "SecurityAlertReasonCodeSchema", "SecurityAlertSchema", "maxSecurityRisk", "type MinimumResponseIntent", "type SecurityActor", "type SecurityAlert", "type SecurityAlertReasonCode",
+      "type SecurityAlertState", "type SecurityEventScope", "type SecurityRisk", "type SecurityRuleId"
+    ],
+    "pg": ["type default as pg"]
+  },
+  "channel.ts": {
+    "./alert-sink.ts": ["type AlertDeliveryOptions", "type AlertDeliveryResult", "type AlertSink", "type SecurityAlertNotification"],
+    "@jarvis/contracts": ["SECURITY_CORRELATION_PATTERN", "SECURITY_RISK_LEVELS", "SECURITY_RULE_IDS", "SecurityInstantSchema", "type SecurityRisk", "type SecurityRuleId"],
+    "node:crypto": ["createHash"]
+  },
+  "delivery.ts": {
+    "@jarvis/contracts": ["type MinimumResponseIntent", "type SecurityRisk"]
+  },
+  "flood.ts": {
+    "@jarvis/contracts": ["type SecurityRisk"],
+    "node:crypto": ["createHash"]
+  },
+  "index.ts": {
+    "./alert-sink.ts": ["*"],
+    "./alerts.ts": [
+      "SecurityAlertTransitionError", "findSecurityAlertsByDedupeKeys", "getSecurityAlert", "listDeliverableSecurityAlerts", "listSecurityAlerts", "listStalledSecurityAlerts", "storedAlertScope", "toSecurityAlert", "type AlertUpsertOptions",
+      "type AlertUpsertOutcome", "type DeliveryClaimLimits", "type SecurityAlertTransitionCode", "type StalledAlertGroup", "type StoredSecurityAlert"
+    ],
+    "./channel.ts": ["*"],
+    "./delivery.ts": ["*"],
+    "./flood.ts": ["*"],
+    "./rate-limit.ts": ["*"],
+    "./recorder.ts": ["*"],
+    "./rules.ts": ["*"],
+    "./store.ts": [
+      "SecurityEventRejectedError", "SecurityEventStoreError", "asSecurityStoreError", "assertNoSecrets", "assertNoSecretsInComposedKey", "loadRecentSecurityEventActions", "loadSecurityEventById", "loadSecurityEventCorrelation",
+      "loadSecurityEventWindow", "loadUnknownActionEvents", "sameSecurityEventContent", "type SecurityEventRejectCode", "type StoredSecurityEvent"
+    ],
+    "./triage.ts": ["*"]
+  },
+  "rate-limit.ts": {
+    "@jarvis/contracts": [
+      "SECURITY_RATE_LIMIT_CLASSES", "SecurityActorSchema", "SecurityEventSchema", "SecurityEventScopeSchema", "type SecurityActor", "type SecurityEvent", "type SecurityEventScope", "type SecurityRateLimitClass", "type SecurityRisk"
+    ],
+    "node:crypto": ["createHash"]
+  },
+  "recorder.ts": {
+    "../db/pool.ts": ["withTenantTransaction"],
+    "../services/tenant-catalog.ts": ["listAllTenantIds"],
+    "./alert-sink.ts": ["type AlertDeliveryResult", "type AlertSink", "type SecurityAlertNotification"],
+    "./alerts.ts": [
+      "SecurityAlertTransitionError", "abandonStaleSecurityAlerts", "acknowledgeSecurityAlert", "claimSecurityAlertDelivery", "deferSecurityAlertDelivery", "findSecurityAlertsByDedupeKeys", "listDeliverableSecurityAlerts",
+      "listStalledSecurityAlerts", "markSecurityAlertNotified", "markSecurityAlertNotifyFailed", "resolveSecurityAlert", "storedAlertScope", "toSecurityAlert", "type AlertUpsertOutcome", "type StoredSecurityAlert", "upsertSecurityAlert"
+    ],
+    "./delivery.ts": ["DEFERRAL_CODE", "deliveryIntents", "resolveSecurityDeliveryConfig", "securityAlertNeverAbandoned", "securityDeliveryRank", "type SecurityDeliveryConfig"],
+    "./flood.ts": ["decideSecurityFlood", "resolveSecurityFloodConfig", "securityFloodHardCap", "securityFloodMarkerId", "type SecurityFloodConfig"],
+    "./rules.ts": [
+      "SECURITY_RULES", "SECURITY_RULE_EFFECTIVE_SKEW_MS", "SECURITY_RULE_FUTURE_SKEW_MS", "SECURITY_RULE_MAX_EVENTS", "SECURITY_ZERO_EVENT_ID", "evaluateSecurityRules", "resolveSecurityRuleConfig", "securityScopeKey",
+      "type ResolvedSecurityRuleConfig", "type SecurityAlertCandidate", "type SecurityRuleConfig", "type WindowedSecurityRuleId"
+    ],
+    "./store.ts": [
+      "SecurityEventRejectedError", "asSecurityStoreError", "insertSecurityEvent", "loadRecentSecurityEventActions", "loadSecurityEventById", "loadSecurityEventCorrelation", "loadSecurityEventWindow", "loadUnknownActionEvents",
+      "sameSecurityEventContent"
+    ],
+    "./triage.ts": ["DENY_ALL_SECURITY_ALERT_TRIAGE_AUTHORITY", "type SecurityAlertTriageAuthority"],
+    "@jarvis/contracts": [
+      "MINIMUM_RESPONSE_INTENTS", "SECURITY_EVENT_RESERVED_ACTIONS", "SECURITY_REF_PATTERN", "SecurityActorSchema", "SecurityAlertReasonCodeSchema", "SecurityEventSchema", "maxSecurityRisk", "securityRiskRank", "type MinimumResponseIntent",
+      "type SecurityActor", "type SecurityAlert", "type SecurityAlertReasonCode", "type SecurityAlertState", "type SecurityEvent", "type SecurityEventAction", "type SecurityEventScope", "type SecurityRisk", "type SecurityRuleId"
+    ],
+    "node:crypto": ["randomUUID"],
+    "pg": ["type default as pg"]
+  },
+  "rules.ts": {
+    "@jarvis/contracts": [
+      "MINIMUM_RESPONSE_INTENTS", "SECURITY_EVENT_ACTIONS", "SecurityEventSchema", "SecurityEventScopeSchema", "maxSecurityRisk", "securityRiskRank", "type MinimumResponseIntent", "type SecurityEvent", "type SecurityEventAction",
+      "type SecurityEventScope", "type SecurityRisk", "type SecurityRuleId"
+    ]
+  },
+  "store.ts": {
+    "../services/secret-scan-structured.ts": ["scanStructuredForSecrets"],
+    "../services/secret-scan.ts": ["scanForSecrets"],
+    "@jarvis/contracts": ["SECURITY_EVENT_ACTIONS", "SECURITY_EVENT_RESERVED_ACTIONS", "type SecurityEvent", "type SecurityEventAction"],
+    "pg": ["type default as pg"]
+  },
+  "triage.ts": {
+    "@jarvis/contracts": ["type SecurityActor", "type SecurityAlertReasonCode"]
+  }
+};
 
 /** Bare pakker hele grafen (transitivt) har lov til å nå. */
 const ALLOWED_BARE: ReadonlySet<string> = new Set(["@jarvis/contracts", "pg", "node:crypto", "zod"]);
-const FORBIDDEN = /model-gateway|model_gateway|modelgateway|embedding|\bllm\b|openai|anthropic|ollama|provider-adapters|langfuse|@jarvis\/(memory|knowledge|tasks|tool-gateway|comms|executive|situations|expertise|context|self-modification|incidents|watchdog|policy)|node:(fs|net|http|https|child_process|dns|worker_threads|tls|dgram)|undici|node-fetch|axios/i;
+const FORBIDDEN = /model-gateway|model_gateway|modelgateway|embedding|\bllm\b|openai|anthropic|ollama|provider-adapters|langfuse|@jarvis\/(memory|knowledge|tasks|tool-gateway|comms|executive|situations|expertise|context|self-modification|incidents|watchdog|policy)|node:(fs|net|http|https|child_process|dns|worker_threads|tls|dgram|vm)|undici|node-fetch|axios/i;
 
 function closure(entry: string): { files: Set<string>; bare: Set<string>; all: Set<string> } {
   const files = new Set<string>();
@@ -52,13 +126,13 @@ function closure(entry: string): { files: Set<string>; bare: Set<string>; all: S
     const file = queue.pop() as string;
     if (files.has(file)) continue;
     files.add(file);
-    for (const spec of specifiers(code(file))) {
-      all.add(spec);
-      if (spec.startsWith(".")) {
-        const next = resolve(dirname(file), spec);
+    for (const record of importRecords(parseTs(file))) {
+      all.add(record.spec);
+      if (record.spec.startsWith(".")) {
+        const next = resolve(dirname(file), record.spec);
         if (existsSync(next)) queue.push(next);
       } else {
-        bare.add(spec);
+        bare.add(record.spec);
       }
     }
   }
@@ -67,26 +141,39 @@ function closure(entry: string): { files: Set<string>; bare: Set<string>; all: S
 
 describe("1: importgrafen (K3: aldri modell, LLM eller embedding)", () => {
   it("hver fil i security-events er kjent: ingen ny fil uten at importene er pinnet her", () => {
-    expect(sourceFiles().filter((f) => f !== BARREL && !(f in PINNED_IMPORTS)), "en ny fil i security-events: pinn importene i PINNED_IMPORTS").toEqual([]);
+    expect(sourceFiles().filter((f) => !(f in PINNED_IMPORTS)), "en ny fil i security-events: pinn importene i PINNED_IMPORTS og sett en policy i FILE_POLICY").toEqual([]);
+    expect(Object.keys(PINNED_IMPORTS).filter((f) => !sourceFiles().includes(f)), "pinnet fil som ikke finnes").toEqual([]);
   });
 
-  it("importene per fil er NØYAKTIG de pinnede (et nytt import feller testen)", () => {
+  it("NAVNGITTE importer per fil er NØYAKTIG de pinnede (et nytt import, også et nytt navn fra en tillatt pakke, feller testen)", () => {
     for (const file of sourceFiles()) {
-      if (file === BARREL) continue;
       const pinned = PINNED_IMPORTS[file];
       if (pinned === undefined) continue; // dekket av testen over
-      expect(specifiers(code(join(DIR, file))), file).toEqual([...pinned].sort());
+      const actual = importsBySpecifier(parseTs(join(PLANE_DIR, file)));
+      const expected = Object.fromEntries(Object.entries(pinned).map(([spec, names]) => [spec, [...names].sort()]));
+      expect(actual, file).toEqual(Object.fromEntries(Object.entries(expected).sort(([a], [b]) => (a < b ? -1 : 1))));
     }
   });
 
-  it("barrelen eksporterer bare filene i mappen (ingen import utenfor mappen)", () => {
-    const spec = specifiers(code(join(DIR, BARREL)));
-    expect(spec.filter((s) => !s.startsWith("./"))).toEqual([]);
-    for (const s of spec) expect(sourceFiles(), s).toContain(s.slice(2));
+  it("ingen dynamisk import, require, import-type eller import = require i noen fil (alle importformer er statiske og pinnet)", () => {
+    for (const file of [...sourceFiles().map((f) => join(PLANE_DIR, f)), CONTRACT]) {
+      const nonStatic = importRecords(parseTs(file)).filter((r) => r.form !== "import" && r.form !== "export-from");
+      expect(nonStatic, file).toEqual([]);
+    }
   });
 
-  it("den TRANSITIVE importgrafen fra hver fil (gjennom relative import, også ../services og ../db) når kun @jarvis/contracts, pg og node:crypto", () => {
-    for (const file of [...sourceFiles().map((f) => join(DIR, f)), CONTRACT]) {
+  it("barrelen har kun re-eksporter fra filene i mappen; `export *` bare fra filer uten skriving, og aldri fra alerts.ts eller store.ts", () => {
+    const records = importRecords(parseTs(join(PLANE_DIR, BARREL)));
+    for (const r of records) {
+      expect(r.form, r.spec).toBe("export-from");
+      expect(r.spec.startsWith("./"), r.spec).toBe(true);
+      expect(sourceFiles(), r.spec).toContain(r.spec.slice(2));
+      if (r.spec === "./alerts.ts" || r.spec === "./store.ts") expect(r.bindings.filter((b) => b === "*" || b.startsWith("* as ")), `${r.spec}: export * skjuler hvilke navn som slippes ut`).toEqual([]);
+    }
+  });
+
+  it("den TRANSITIVE importgrafen fra hver fil (gjennom relative import, også ../services og ../db) når kun @jarvis/contracts, pg, node:crypto og zod", () => {
+    for (const file of [...sourceFiles().map((f) => join(PLANE_DIR, f)), CONTRACT]) {
       const { bare, files } = closure(file);
       const extra = [...bare].filter((b) => !ALLOWED_BARE.has(b));
       expect(extra, `${file}: nye pakker i importgrafen`).toEqual([]);
@@ -95,147 +182,417 @@ describe("1: importgrafen (K3: aldri modell, LLM eller embedding)", () => {
   });
 
   it("ingen sti eller pakke i grafen nevner modellgateway, LLM, embedding, leverandørkode, filsystem, nettverk eller underprosess", () => {
-    for (const file of [...sourceFiles().map((f) => join(DIR, f)), CONTRACT]) {
+    for (const file of [...sourceFiles().map((f) => join(PLANE_DIR, f)), CONTRACT]) {
       const { all } = closure(file);
       expect([...all].filter((s) => FORBIDDEN.test(s)), file).toEqual([]);
     }
   });
 
   it("selve forbudsmønsteret er virksomt (kontroll: det fanger de navnene det skal)", () => {
-    for (const bad of ["@jarvis/model-gateway", "../../model-gateway/src/router.ts", "openai", "@anthropic-ai/sdk", "./embedding-client.ts", "@jarvis/tool-gateway", "node:fs", "node:child_process", "ollama", "@jarvis/memory", "undici"]) {
+    for (const bad of ["@jarvis/model-gateway", "../../model-gateway/src/router.ts", "openai", "@anthropic-ai/sdk", "./embedding-client.ts", "@jarvis/tool-gateway", "node:fs", "node:child_process", "node:vm", "ollama", "@jarvis/memory", "undici"]) {
       expect(FORBIDDEN.test(bad), bad).toBe(true);
     }
     for (const ok of ["@jarvis/contracts", "pg", "node:crypto", "./rules.ts", "../db/pool.ts", "zod"]) expect(FORBIDDEN.test(ok), ok).toBe(false);
   });
 
   it("kontrakten (`security-event.ts`) importerer kun zod", () => {
-    expect(specifiers(code(CONTRACT))).toEqual(["zod"]);
+    expect(Object.keys(importsBySpecifier(parseTs(CONTRACT)))).toEqual(["zod"]);
+  });
+
+  it("kontroll: importfinneren fanger alle importformer (statisk, side-effekt, navngitt alias, namespace, export-from, import(), require, import-type)", () => {
+    const sf = parseSnippet(
+      [
+        'import a, { b as c, type D } from "m1";',
+        'import type { E } from "m2";',
+        'import * as ns from "m3";',
+        'import "m4";',
+        'export { f } from "m5";',
+        'export * from "m6";',
+        "void import(`m7`);",
+        "const mod = 'x'; void import(mod);",
+        'const r = require("m8");',
+        'type T = import("m9").X;'
+      ].join("\n")
+    );
+    const by = importsBySpecifier(sf);
+    expect(by["m1"]).toEqual(["b as c", "default as a", "type D"]);
+    expect(by["m2"]).toEqual(["type E"]);
+    expect(by["m3"]).toEqual(["* as ns"]);
+    expect(by["m4"]).toEqual(["(side-effect)"]);
+    expect(by["m5"]).toEqual(["f"]);
+    expect(by["m6"]).toEqual(["*"]);
+    expect(by["m7#dynamic"]).toEqual(["(dynamic)"]);
+    expect(by["<dynamic>#dynamic"]).toEqual(["(dynamic)"]);
+    expect(by["m8#require"]).toEqual(["(require)"]);
+    expect(by["m9#import-type"]).toEqual(["(import-type)"]);
   });
 });
 
-describe("2: regelmotoren og flomreglene er rene (ingen klokke, tilfeldighet, I/O, async)", () => {
-  const IMPURE: Array<[string, RegExp]> = [
-    ["Date.now", /\bDate\.now\s*\(/],
-    ["new Date()", /\bnew Date\(\s*\)/],
-    ["Math.random", /\bMath\.random\s*\(/],
-    ["randomUUID", /\brandomUUID\b/],
-    ["process", /\bprocess\b/],
-    ["async", /\basync\b/],
-    ["await", /\bawait\b/],
-    ["Promise", /\bPromise\b/],
-    ["setTimeout/setInterval", /\bset(?:Timeout|Interval|Immediate)\b/],
-    ["fetch", /\bfetch\s*\(/],
-    ["console", /\bconsole\./],
-    ["pg", /\bpg\b/]
-  ];
-  for (const file of ["rules.ts", "flood.ts"]) {
-    it(`${file}: ingen av de urene konstruksjonene finnes i koden (kommentarer ikke medregnet)`, () => {
-      const text = code(join(DIR, file));
-      for (const [name, re] of IMPURE) {
-        // `pg`/`node:crypto` i flood.ts er et import for sha256 (rent): `pg` skal ikke finnes i noen av dem
-        expect(re.test(text.replace(/"[^"\n]*"/g, '""')), `${file}: ${name}`).toBe(false);
-      }
+/** Uttrykk som er forbudt overalt i kjernen: dynamisk kode, globalt objekt/klokke/tilfeldighet-lekkasje, nettverk, filsystem, underprosess og omgåelser via `constructor`. */
+const ALWAYS: readonly string[] = [
+  "globalThis", "global", "performance", "eval", "Function", "getRandomValues", "require", "fetch", "guardedFetch", "XMLHttpRequest", "WebSocket", "spawn", "exec", "execFile", "execSync", "readFile", "readFileSync", "writeFile", "writeFileSync",
+  "Proxy", "Reflect", "import()", "import.meta", ".constructor", "process.env", "process.binding", "process.nextTick", "Object.constructor", '"constructor"', '"eval"', '"Function"', '"globalThis"', '"child_process"', '"node:child_process"',
+  '"node:fs"', '"fs"', '"node:vm"', '"vm"', '"node:worker_threads"', '"worker_threads"', '"__proto__"'
+];
+const NO_IO: readonly string[] = ["process", "console", "setTimeout", "setInterval", "setImmediate", "queueMicrotask", "randomUUID", "randomBytes", "randomInt", "AbortController"];
+const NO_CLOCK: readonly string[] = ["Date.now", "Math.random", "new Date()", "Date()"];
+/** RENE filer: regelmotor, flomregler, leveringsregler og triageporten: ingen klokke, tilfeldighet, I/O, async eller tidtaker. */
+const PURE: readonly string[] = [...ALWAYS, ...NO_IO, ...NO_CLOCK, "await", "async", "Promise"];
+/** Lagringslaget: SQL er databasens klokke (`now()`); ingen klokke, tilfeldighet eller I/O i koden. Async er lov (pg). */
+const STORAGE: readonly string[] = [...ALWAYS, ...NO_IO, ...NO_CLOCK];
+
+/**
+ * Policytabellen: hva hver fil IKKE kan inneholde (utover ALWAYS). `recorder.ts` er orkestratoren (async, klokke til å stemple og tidtaker til leveringsfristen, UUID til id-er); `channel.ts` har klokken sin injisert (standard `Date.now`) men ingen prosess/konsoll;
+ * `rate-limit.ts` er et minne-telleverk med injisert klokke.
+ */
+const FILE_POLICY: Readonly<Record<string, readonly string[]>> = {
+  "alert-sink.ts": PURE.filter((t) => t !== "Promise"),
+  "alerts.ts": STORAGE,
+  "channel.ts": [...ALWAYS, "process", "console", "randomUUID", "randomBytes", "randomInt", "Math.random", "setImmediate", "queueMicrotask"],
+  "delivery.ts": PURE,
+  "flood.ts": PURE,
+  "index.ts": PURE,
+  "rate-limit.ts": [...ALWAYS, "console", "randomUUID", "randomBytes", "randomInt", "Math.random", "setTimeout", "setInterval", "setImmediate", "queueMicrotask"],
+  "recorder.ts": [...ALWAYS, "process", "Math.random"],
+  "rules.ts": PURE,
+  "store.ts": STORAGE,
+  // porten har en async metode (`authorize` returnerer et løfte): `Promise` som TYPE er lov, men ingen `async`/`await` og ingen klokke
+  "triage.ts": PURE.filter((t) => t !== "Promise")
+};
+const tokenNames = (sf: ReturnType<typeof parseTs>): string[] => tokensOf(sf).map((t) => t.slice(0, t.lastIndexOf("@")));
+
+describe("2: forbudte uttrykk per fil (AST: ikke tekstsøk)", () => {
+  it("hver fil har en policy", () => {
+    expect(sourceFiles().filter((f) => !(f in FILE_POLICY))).toEqual([]);
+  });
+
+  for (const file of Object.keys(FILE_POLICY)) {
+    it(`${file}: ingen av de forbudte uttrykkene (kommentarer og vanlige strenger medregnes ikke; navn som egenskap er ikke en referanse)`, () => {
+      const banned = new Set(FILE_POLICY[file]);
+      const found = tokensOf(parseTs(join(PLANE_DIR, file))).filter((t) => banned.has(t.slice(0, t.lastIndexOf("@"))));
+      expect(found, `${file}: forbudt uttrykk`).toEqual([]);
     });
   }
+
+  it("regelmotoren, flomreglene, leveringsreglene og triageporten er RENE: ingen klokke, tilfeldighet, async, tidtaker, prosess eller konsoll (B MEDIUM-2: også `performance`, `globalThis` og `Date.now` via alias)", () => {
+    for (const file of ["rules.ts", "flood.ts", "delivery.ts", "triage.ts"]) {
+      const names = new Set(tokenNames(parseTs(join(PLANE_DIR, file))));
+      for (const forbidden of ["Date.now", "new Date()", "Date()", "Math.random", "performance", "globalThis", "process", "async", "await", "setTimeout", "console", "randomUUID", "eval", "Function", "import()"]) {
+        expect(names.has(forbidden), `${file}: ${forbidden}`).toBe(false);
+      }
+      if (file !== "triage.ts") expect(names.has("Promise"), `${file}: Promise`).toBe(false);
+    }
+  });
+
   it("rules.ts importerer KUN @jarvis/contracts; flood.ts kun contracts og node:crypto (sha256 av en fast streng)", () => {
-    expect(specifiers(code(join(DIR, "rules.ts")))).toEqual(["@jarvis/contracts"]);
-    expect(specifiers(code(join(DIR, "flood.ts")))).toEqual(["@jarvis/contracts", "node:crypto"]);
+    expect(Object.keys(importsBySpecifier(parseTs(join(PLANE_DIR, "rules.ts"))))).toEqual(["@jarvis/contracts"]);
+    expect(Object.keys(importsBySpecifier(parseTs(join(PLANE_DIR, "flood.ts"))))).toEqual(["@jarvis/contracts", "node:crypto"]);
+  });
+
+  it("kontroll: finneren fanger omgåelsene review B fant (eval-alias, globalThis-oppslag, dynamisk import, performance, constructor-kjede, getRandomValues)", () => {
+    const control: Array<[string, string, string]> = [
+      ["eval-alias", "const e = eval; void e;", "eval"],
+      ["globalThis-oppslag", 'const t = globalThis["Date"]["now"]();', "globalThis"],
+      ["globalThis.fetch-alias", "const f = globalThis.fetch; void f;", "globalThis"],
+      ["dynamisk import med malstreng", "void import(`@jarvis/model-gateway`);", "import()"],
+      ["dynamisk import med variabel", "const m = ['a', 'b'].join('/'); void import(m);", "import()"],
+      ["performance.now", "const t = performance.now(); void t;", "performance"],
+      ["Function-konstruktør", "const f = new Function('return 1'); void f;", "Function"],
+      ["constructor-kjede", "const g = (() => 1).constructor('return process')(); void g;", ".constructor"],
+      ["constructor via streng", "const g = x['constructor']; void g;", '"constructor"'],
+      ["getRandomValues", "crypto.getRandomValues(new Uint8Array(4));", "getRandomValues"],
+      ["Date.now", "const n = Date.now(); void n;", "Date.now"],
+      ["new Date()", "const n = new Date(); void n;", "new Date()"],
+      ["Date()", "const n = Date(); void n;", "Date()"],
+      ["Math.random", "const r = Math.random(); void r;", "Math.random"],
+      ["process.env", "const v = process.env['X']; void v;", "process.env"],
+      ["require", "const m = require('node:fs'); void m;", "require"],
+      ["await", "async function f() { await g(); }", "await"],
+      ["import.meta", "const u = import.meta.url; void u;", "import.meta"],
+      ["fetch", "void fetch('x');", "fetch"],
+      ["child_process-streng", "const c = 'child_process'; void c;", '"child_process"']
+    ];
+    for (const [name, code, token] of control) expect(tokenNames(parseSnippet(code)), name).toContain(token);
+    // og det rene er ikke flagget: en dato fra et tall, en parse, egenskaper med samme navn som globaler, kommentarer
+    const clean = parseSnippet(
+      [
+        "// eval globalThis performance Date.now() import('x')",
+        "const d = new Date(5); const p = Date.parse('2026-01-01T00:00:00.000Z'); const o = { window: 1, process: 2 }; const q = o.process + Math.floor(1.5);",
+        "class K { constructor(readonly a: number) {} }",
+        "const s = 'plain text with eval and globalThis in it'; void [d, p, q, s, K];"
+      ].join("\n")
+    );
+    expect(tokenNames(clean)).toEqual([]);
   });
 });
 
+const READ_WRITE_VERBS = new Set(["insert", "update"]);
+const writesIn = (file: string): Array<SqlWrite & { file: string; fn: string }> => {
+  const out: Array<SqlWrite & { file: string; fn: string }> = [];
+  for (const expr of stringExprs(parseTs(join(PLANE_DIR, file)))) for (const w of sqlWrites(normalizeSql(expr.text))) out.push({ ...w, file, fn: expr.fn });
+  return out;
+};
+
+interface ExpectedWrite { file: string; fn: string; verb: "insert" | "update"; table: "security_events" | "security_alerts"; columns: readonly string[]; must: readonly string[] }
+/** PINNET: HVER SQL-skriving mot sikkerhetstabellene: funksjon, verb, kolonner og forutsetninger. En ny, endret eller fjernet skriving feller testen og må føres hit bevisst. */
+const EXPECTED_WRITES: readonly ExpectedWrite[] = [
+  {
+    file: "store.ts", fn: "insertSecurityEvent", verb: "insert", table: "security_events",
+    columns: ["tenant_id", "event_id", "scope", "action", "risk", "reason", "source", "actor_kind", "actor_ref", "device_ref", "correlation_id", "occurred_at", "detail", "schema_version"],
+    must: ["on conflict (tenant_id, event_id) do nothing"]
+  },
+  {
+    file: "alerts.ts", fn: "upsertSecurityAlert", verb: "insert", table: "security_alerts",
+    columns: ["tenant_id", "alert_id", "scope", "rule_id", "dedupe_key", "severity", "first_event_id", "event_count", "window_start", "window_end", "minimum_response"],
+    must: ["on conflict (tenant_id, dedupe_key) where state <> 'resolved' do nothing"]
+  },
+  // upsert utvider KUN opp (databasetriggeren avviser alt annet): alvor, antall, vindusslutt og intensjoner
+  { file: "alerts.ts", fn: "upsertSecurityAlert", verb: "update", table: "security_alerts", columns: ["severity", "event_count", "window_end", "minimum_response"], must: ["where tenant_id = $1 and alert_id = $2"] },
+  {
+    file: "alerts.ts", fn: "acknowledgeSecurityAlert", verb: "update", table: "security_alerts", columns: ["state", "acknowledged_at", "acknowledged_by_kind", "acknowledged_by_ref", "acknowledged_reason"],
+    must: ["set state = 'acknowledged'", "where tenant_id = $1 and alert_id = $2 and state = 'open'"]
+  },
+  {
+    file: "alerts.ts", fn: "resolveSecurityAlert", verb: "update", table: "security_alerts", columns: ["state", "resolved_at", "resolved_by_kind", "resolved_by_ref", "resolved_reason"],
+    must: ["set state = 'resolved'", "where tenant_id = $1 and alert_id = $2 and state = 'acknowledged'"]
+  },
+  // lease: ETT claim-uttrykk, kun leasen skrives, og samme «kan sendes nå»-predikat som listingen
+  { file: "alerts.ts", fn: "claimSecurityAlertDelivery", verb: "update", table: "security_alerts", columns: ["notify_lease_until"], must: ["where tenant_id = $1 and alert_id = $2 and ${}", "returning"] },
+  {
+    file: "alerts.ts", fn: "markSecurityAlertNotified", verb: "update", table: "security_alerts",
+    columns: ["notified_at", "notify_attempts", "notify_last_attempt_at", "notify_last_error", "notify_lease_until", "notify_next_attempt_at"],
+    must: ["where tenant_id = $1 and alert_id = $2 and notified_at is null and state <> 'resolved'"]
+  },
+  {
+    file: "alerts.ts", fn: "markSecurityAlertNotifyFailed", verb: "update", table: "security_alerts", columns: ["notify_attempts", "notify_last_attempt_at", "notify_last_error", "notify_lease_until", "notify_next_attempt_at"],
+    must: ["where tenant_id = $1 and alert_id = $2 and notified_at is null and state <> 'resolved'", "least($4::int, (2 ^ least(notify_attempts + 1, 12))::int)"]
+  },
+  // utsettelse er IKKE et forsøk: forsøksteller og pause skrives aldri her
+  {
+    file: "alerts.ts", fn: "deferSecurityAlertDelivery", verb: "update", table: "security_alerts", columns: ["notify_deferred_count", "notify_lease_until", "notify_last_error"],
+    must: ["where tenant_id = $1 and alert_id = $2 and notified_at is null and state <> 'resolved'"]
+  },
+  // oppgivelse: kun åpne lav/medium-varsler, synlig stempel
+  {
+    file: "alerts.ts", fn: "abandonStaleSecurityAlerts", verb: "update", table: "security_alerts", columns: ["notify_abandoned_at", "notify_lease_until"],
+    must: ["state = 'open' and severity in ('low', 'medium')", "where a.tenant_id = $1 and a.alert_id = due.alert_id", "for update skip locked"]
+  }
+];
+
 describe("3: skrivevakten - ingen vei til å slette, omskrive eller undertrykke en hendelse eller et varsel", () => {
-  const sql = (file: string): string => code(join(DIR, file));
-  const all = (): string => sourceFiles().map((f) => sql(f)).join("\n");
+  it("kontroll: skrivefinneren fanger skjemakvalifisert, sitert, aliaset og CTE-skriving, og lar lesing være i fred", () => {
+    const writes: Array<[string, boolean]> = [
+      ["UPDATE public.security_alerts SET severity = 'low' WHERE tenant_id = $1", true],
+      ['UPDATE "public"."security_alerts" SET severity = $1', true],
+      ["UPDATE security_alerts AS a SET severity = $1 FROM due WHERE a.tenant_id = $1", true],
+      ["WITH due AS (SELECT 1) UPDATE security_alerts a SET severity = 'x' FROM due", true],
+      ["INSERT INTO public . security_events (a) VALUES (1)", true],
+      ["DELETE FROM security_events", true],
+      ["DELETE FROM public.security_alerts WHERE true", true],
+      ["TRUNCATE TABLE ONLY security_events", true],
+      ["COPY security_alerts FROM stdin", true],
+      ["MERGE INTO security_alerts USING x ON true", true],
+      ["ALTER TABLE security_alerts DISABLE TRIGGER ALL", true],
+      ["DROP TABLE security_events", true],
+      ["CREATE TRIGGER x BEFORE UPDATE ON security_alerts FOR EACH ROW EXECUTE FUNCTION f()", true],
+      ["GRANT DELETE ON security_events TO jarvis_app", true],
+      ["REVOKE ALL ON TABLE security_alerts FROM jarvis_app", true],
+      ["SELECT * FROM security_alerts WHERE tenant_id = $1 FOR UPDATE", false],
+      ["SELECT count(*) FROM security_events", false],
+      ["SELECT * FROM security_alerts FOR UPDATE OF security_alerts SKIP LOCKED", false],
+      ["UPDATE messages SET x = 1", false]
+    ];
+    for (const [text, expected] of writes) expect(sqlWrites(normalizeSql(text)).length > 0, text).toBe(expected);
+    // kolonnene leses ut også med alias og med funksjonskall i SET
+    const [u] = sqlWrites(normalizeSql("UPDATE public.security_alerts a SET notify_next_attempt_at = now() + make_interval(mins => LEAST($4::int, 2)), severity = 'x' WHERE a.tenant_id = $1"));
+    expect(u?.columns).toEqual(["notify_next_attempt_at", "severity"]);
+    // strengsammensetning og malstreng settes sammen før SQL leses (en skriving kan ikke deles opp for å skjule seg)
+    const split = parseSnippet("const q = 'UPDATE public.' + 'security_' + `alerts SET x = 1`; void q;");
+    expect(stringExprs(split).flatMap((e) => sqlWrites(normalizeSql(e.text))).map((w) => `${w.verb}:${w.table}`)).toEqual(["update:security_alerts"]);
+  });
 
-  it("ingen DELETE, TRUNCATE, DROP, ALTER eller CREATE i noen av filene", () => {
-    // GRANT/REVOKE er store bokstaver i SQL (og «device.revoke» er en hendelseshandling, ikke SQL): kun SQL-formen `GRANT <rettigheter> ON`/`REVOKE <rettigheter> ON` leses som setning.
-    for (const re of [/\bDELETE\s+FROM\b/i, /\bTRUNCATE\b/i, /\bDROP\s+(TABLE|TRIGGER|INDEX|CONSTRAINT|FUNCTION|POLICY)\b/i, /\bALTER\s+(TABLE|FUNCTION|ROLE)\b/i, /\bCREATE\s+(TABLE|TRIGGER|FUNCTION|POLICY)\b/i, /\bGRANT\s+[A-Z][A-Z, ]*\sON\b/, /\bREVOKE\s+[A-Z][A-Z, ]*\sON\b/]) {
-      expect(re.test(all()), String(re)).toBe(false);
+  it("nøyaktig de pinnede skrivingene finnes (funksjon, verb, tabell og kolonner), og ingen annen: en ny, endret eller fjernet skriving feller testen", () => {
+    const found = sourceFiles().flatMap(writesIn).map((w) => ({ file: w.file, fn: w.fn, verb: w.verb, table: w.table, columns: w.columns }));
+    const expected = EXPECTED_WRITES.map((w) => ({ file: w.file, fn: w.fn, verb: w.verb, table: w.table, columns: [...w.columns] }));
+    const key = (w: { file: string; fn: string; verb: string }): string => `${w.file}:${w.fn}:${w.verb}`;
+    expect(found.sort((a, b) => (key(a) < key(b) ? -1 : 1))).toEqual(expected.sort((a, b) => (key(a) < key(b) ? -1 : 1)));
+  });
+
+  it("hver pinnede skriving har sine forutsetninger i samme setning (tenant-avgrensning, riktig tilstand, kun ikke-leverte og ikke-løste)", () => {
+    for (const exp of EXPECTED_WRITES) {
+      const w = writesIn(exp.file).find((x) => x.fn === exp.fn && x.verb === exp.verb);
+      expect(w, `${exp.file}:${exp.fn}:${exp.verb}`).toBeDefined();
+      for (const fragment of exp.must) expect(w!.whole, `${exp.fn}: ${fragment}`).toContain(fragment);
     }
   });
 
-  it("ingen omgåelse: ingen erasure-bryter, ingen session_replication_role, ingen DISABLE TRIGGER, ingen SET ROLE", () => {
-    for (const re of [/erasure_in_progress/i, /session_replication_role/i, /DISABLE\s+TRIGGER/i, /\bSET\s+ROLE\b/i, /\bSET\s+SESSION\s+AUTHORIZATION\b/i, /ENABLE\s+REPLICA/i]) {
-      expect(re.test(all()), String(re)).toBe(false);
+  it("ingen annet verb enn INSERT og UPDATE, ingen DDL og ingen rettighetsendring noe sted i mappen; `ON CONFLICT ... DO UPDATE` finnes ikke", () => {
+    const all = sourceFiles().flatMap(writesIn);
+    expect(all.filter((w) => !READ_WRITE_VERBS.has(w.verb)).map((w) => `${w.file}:${w.fn}:${w.verb}`), "DELETE/TRUNCATE/DROP/ALTER/CREATE/GRANT/REVOKE/COPY/MERGE/LOCK").toEqual([]);
+    const text = sourceFiles().flatMap((f) => stringExprs(parseTs(join(PLANE_DIR, f))).map((e) => normalizeSql(e.text))).join("\n");
+    expect(/\bdo\s+update\b/.test(text), "DO UPDATE").toBe(false);
+    // en skriving med dynamisk tabellnavn kan ikke leses av vakten: forbudt
+    expect(/\b(?:insert\s+into|update|delete\s+from|truncate(?:\s+table)?)\s+\$\{\}/.test(text), "skriving med dynamisk tabellnavn").toBe(false);
+  });
+
+  it("ingen omgåelse i noen streng: ingen erasure-bryter, ingen session_replication_role, ingen DISABLE TRIGGER, ingen SET ROLE, ingen set_config av tenant", () => {
+    const text = sourceFiles().flatMap((f) => stringExprs(parseTs(join(PLANE_DIR, f))).map((e) => normalizeSql(e.text))).join("\n");
+    for (const re of [/erasure_in_progress/, /session_replication_role/, /disable\s+trigger/, /\bset\s+role\b/, /\bset\s+session\s+authorization\b/, /enable\s+replica/, /\bset_config\s*\(/, /\bset\s+local\b/, /\bsecurity\s+definer\b/]) {
+      expect(re.test(text), String(re)).toBe(false);
     }
   });
 
-  it("`security_events` skrives KUN ved INSERT, i store.ts, nøyaktig én gang; aldri UPDATE", () => {
-    for (const file of sourceFiles()) {
-      const inserts = [...sql(file).matchAll(/INSERT\s+INTO\s+security_events\b/gi)].length;
-      expect(inserts, file).toBe(file === "store.ts" ? 1 : 0);
-      expect(/UPDATE\s+security_events\b/i.test(sql(file)), file).toBe(false);
-    }
+  it("`security_events` skrives KUN ved INSERT, i store.ts, nøyaktig én gang; aldri UPDATE; `security_alerts` får nøyaktig én INSERT og åtte UPDATE, alle i alerts.ts", () => {
+    const all = sourceFiles().flatMap(writesIn);
+    const count = (table: string, verb: string, file: string): number => all.filter((w) => w.table === table && w.verb === verb && w.file === file).length;
+    expect(count("security_events", "insert", "store.ts")).toBe(1);
+    expect(all.filter((w) => w.table === "security_events").length).toBe(1);
+    expect(count("security_alerts", "insert", "alerts.ts")).toBe(1);
+    expect(count("security_alerts", "update", "alerts.ts")).toBe(8);
+    expect(all.filter((w) => w.table === "security_alerts").length).toBe(9);
+    expect(all.filter((w) => w.file !== "alerts.ts" && w.file !== "store.ts")).toEqual([]);
   });
 
-  it("`security_alerts` får nøyaktig én INSERT (alerts.ts) og nøyaktig fem UPDATE-setninger med PINNEDE kolonner", () => {
-    for (const file of sourceFiles()) {
-      const text = sql(file);
-      const inserts = [...text.matchAll(/INSERT\s+INTO\s+security_alerts\b/gi)].length;
-      const updates = [...text.matchAll(/UPDATE\s+security_alerts\s+SET\s+([\s\S]*?)\s+WHERE\b/gi)];
-      if (file !== "alerts.ts") {
-        expect(inserts, file).toBe(0);
-        expect(updates, file).toHaveLength(0);
+  it("tilstanden endres KUN av acknowledge (open -> acknowledged) og resolve (acknowledged -> resolved)", () => {
+    const setters = sourceFiles().flatMap(writesIn).filter((w) => w.verb === "update" && w.columns.includes("state"));
+    expect(setters.map((w) => w.fn).sort()).toEqual(["acknowledgeSecurityAlert", "resolveSecurityAlert"]);
+  });
+
+  it("«kan sendes nå»-predikatet holder invariantene: ikke levert, ikke løst, høyt/kritisk gis aldri opp, lease og pause respekteres (samme predikat for claim og listing)", () => {
+    const exprs = stringExprs(parseTs(join(PLANE_DIR, "alerts.ts"))).filter((e) => e.fn === "deliverablePredicate").map((e) => normalizeSql(e.text));
+    expect(exprs).toHaveLength(1);
+    const predicate = exprs[0] as string;
+    for (const fragment of [
+      "notify_required and notified_at is null and state <> 'resolved'",
+      "(state = 'open' or severity in ('high', 'critical'))",
+      "(severity in ('high', 'critical') or (notify_abandoned_at is null and notify_attempts < $${} and created_at > now() - make_interval(secs => $${}::double precision)))",
+      "(notify_lease_until is null or notify_lease_until <= now())",
+      "(notify_next_attempt_at is null or notify_next_attempt_at <= now())"
+    ]) expect(predicate, fragment).toContain(fragment);
+    const callers = sourceFiles().flatMap((f) => [...(callGraph(parseTs(join(PLANE_DIR, f))).entries())].filter(([, called]) => called.has("deliverablePredicate")).map(([from]) => `${f}:${from}`)).sort();
+    expect(callers).toEqual(["alerts.ts:claimSecurityAlertDelivery", "alerts.ts:listDeliverableSecurityAlerts"]);
+  });
+
+  it("ingen modul utenfor security-events skriver til tabellene (AST over ALLE kildefiler i apps, modules, packages og ops: også skjemakvalifisert og sammensatt)", () => {
+    const offenders: string[] = [];
+    for (const file of allSourceFiles()) {
+      if (file.startsWith(PLANE_DIR + sep)) continue;
+      let sf;
+      try {
+        sf = parseTs(file);
+      } catch {
         continue;
       }
-      expect(inserts).toBe(1);
-      const sets = updates.map((u) => [...(u[1] as string).matchAll(/\b([a-z_]+)\s*=/g)].map((m) => m[1] as string).join(","));
-      expect(sets).toEqual([
-        "severity,event_count,window_end,minimum_response", // upsert: kun OPP (databasetriggeren avviser alt annet)
-        "state,acknowledged_at,acknowledged_by_kind,acknowledged_by_ref,acknowledged_reason", // acknowledge
-        "state,resolved_at,resolved_by_kind,resolved_by_ref,resolved_reason", // resolve
-        "notified_at,notify_attempts,notify_last_attempt_at,notify_last_error", // levert
-        "notify_attempts,notify_last_attempt_at,notify_last_error" // feilet
-      ]);
+      for (const expr of stringExprs(sf)) if (sqlWrites(normalizeSql(expr.text)).length > 0) offenders.push(`${file.slice(ROOT.length + 1)}:${expr.line}`);
     }
-  });
-
-  it("tilstanden endres KUN av acknowledge (open -> acknowledged) og resolve (acknowledged -> resolved), med riktig forutsetning i WHERE", () => {
-    const text = sql("alerts.ts");
-    const statements = [...text.matchAll(/UPDATE\s+security_alerts\s+SET\s+([\s\S]*?)(?:RETURNING|`)/gi)].map((m) => (m[0] as string).replace(/\s+/g, " "));
-    const stateSetters = statements.filter((s) => /\bstate\s*=\s*'/.test(s.split("WHERE")[0] as string));
-    expect(stateSetters).toHaveLength(2);
-    const [ack, res] = stateSetters as [string, string];
-    expect(ack).toMatch(/SET state = 'acknowledged'/);
-    expect(ack).toMatch(/WHERE tenant_id = \$1 AND alert_id = \$2 AND state = 'open'/);
-    expect(res).toMatch(/SET state = 'resolved'/);
-    expect(res).toMatch(/WHERE tenant_id = \$1 AND alert_id = \$2 AND state = 'acknowledged'/);
-    // den eneste andre tilstandsreferansen i en UPDATE er et filter, aldri en tilordning
-    expect(statements.filter((s) => !stateSetters.includes(s)).every((s) => !/\bstate\s*=\s*'[a-z]+'\s*,/.test((s.split("WHERE")[0] as string)))).toBe(true);
-  });
-
-  it("alle UPDATE-setningene er avgrenset til én tenant og ett varsel (WHERE tenant_id og alert_id), aldri en bred UPDATE", () => {
-    const text = sql("alerts.ts");
-    for (const m of text.matchAll(/UPDATE\s+security_alerts\s+SET[\s\S]*?(?:RETURNING|`)/gi)) {
-      const stmt = (m[0] as string).replace(/\s+/g, " ");
-      expect(stmt, stmt.slice(0, 60)).toMatch(/WHERE tenant_id = \$1 AND alert_id = \$2/);
-    }
-  });
-
-  it("ingen modul utenfor security-events skriver til tabellene (kun denne mappen eier skrivingene)", () => {
-    const roots = ["apps", "modules", "packages"];
-    const offenders: string[] = [];
-    const walk = (dir: string): void => {
-      for (const name of readdirSync(dir, { withFileTypes: true })) {
-        if (name.name === "node_modules" || name.name === "dist") continue;
-        const full = join(dir, name.name);
-        if (name.isDirectory()) walk(full);
-        else if (name.name.endsWith(".ts") && full.includes(`${join("src")}`) && !full.startsWith(DIR)) {
-          const text = stripComments(readFileSync(full, "utf8"));
-          if (/(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+security_(events|alerts)\b/i.test(text)) offenders.push(full.slice(ROOT.length + 1));
-        }
-      }
-    };
-    for (const r of roots) for (const pkg of readdirSync(join(ROOT, r))) if (existsSync(join(ROOT, r, pkg, "src"))) walk(join(ROOT, r, pkg, "src"));
     expect(offenders, "kun modules/core/src/security-events skal skrive til security_events/security_alerts (produsentene går via recorderen)").toEqual([]);
   });
 });
 
-describe("4: ingen nettverk eller prosess i kjernen (kanalen er en port; leverandørkallet ligger utenfor)", () => {
-  it("ingen fetch, HTTP, socket, filsystem eller underprosess i noen fil", () => {
-    const text = sourceFiles().map((f) => code(join(DIR, f))).join("\n");
-    for (const re of [/\bfetch\s*\(/, /\bguardedFetch\b/, /\bXMLHttpRequest\b/, /\brequire\s*\(/, /\bchild_process\b/, /\bspawn\s*\(/, /\bexecFile?\s*\(/, /\breadFile(Sync)?\s*\(/, /\bwriteFile(Sync)?\s*\(/, /\bprocess\.env\b/]) {
-      expect(re.test(text), String(re)).toBe(false);
+/** Skrivefunksjoner = eksporterte funksjoner i alerts.ts/store.ts som skriver (direkte, eller via en hjelper i samme fil, til fikspunkt). */
+function writerFunctions(file: string): string[] {
+  const sf = parseTs(join(PLANE_DIR, file));
+  const writers = new Set<string>();
+  for (const expr of stringExprs(sf)) if (sqlWrites(normalizeSql(expr.text)).length > 0) writers.add(expr.fn);
+  const graph = callGraph(sf);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [fn, called] of graph) {
+      if (!writers.has(fn) && [...called].some((c) => writers.has(c))) {
+        writers.add(fn);
+        changed = true;
+      }
+    }
+  }
+  return exportedFunctionNames(sf).filter((n) => writers.has(n));
+}
+const WRITERS: readonly string[] = [...writerFunctions("alerts.ts"), ...writerFunctions("store.ts")].sort();
+const strip = (binding: string): string => binding.replace(/^type /, "").replace(/ as .*$/, "");
+
+describe("4: kallsted-vakt - kun recorder.ts kaller skrivefunksjonene", () => {
+  it("skrivefunksjonene er funnet (vakten er ikke stille tom)", () => {
+    expect(WRITERS).toEqual([
+      "abandonStaleSecurityAlerts", "acknowledgeSecurityAlert", "claimSecurityAlertDelivery", "deferSecurityAlertDelivery", "insertSecurityEvent", "markSecurityAlertNotified", "markSecurityAlertNotifyFailed", "resolveSecurityAlert",
+      "upsertSecurityAlert"
+    ]);
+  });
+
+  it("kun recorder.ts importerer en skrivefunksjon, og ingen fil bruker `import *` eller `export *` mot alerts.ts/store.ts (som ville skjult hvilke navn som brukes)", () => {
+    for (const file of sourceFiles()) {
+      for (const r of importRecords(parseTs(join(PLANE_DIR, file)))) {
+        if (r.spec !== "./alerts.ts" && r.spec !== "./store.ts") continue;
+        const names = r.bindings.map(strip);
+        expect(names.filter((n) => n === "*" || r.bindings.some((b) => b.startsWith("* as "))), `${file} -> ${r.spec}: namespace/export *`).toEqual([]);
+        if (file !== "recorder.ts") expect(names.filter((n) => WRITERS.includes(n)), `${file} importerer en skrivefunksjon fra ${r.spec}`).toEqual([]);
+      }
+    }
+    expect(importsBySpecifier(parseTs(join(PLANE_DIR, "recorder.ts")))["./alerts.ts"]?.map(strip)).toEqual(expect.arrayContaining(["upsertSecurityAlert", "claimSecurityAlertDelivery"]));
+  });
+
+  it("recorder.ts har ingen SQL-skriving selv (alle skrivinger går via alerts.ts og store.ts), og store.ts importerer ingen skrivefunksjon fra alerts.ts og omvendt for hendelseslageret", () => {
+    expect(writesIn("recorder.ts")).toEqual([]);
+    const fromStore = importsBySpecifier(parseTs(join(PLANE_DIR, "alerts.ts")))["./store.ts"]?.map(strip) ?? [];
+    expect(fromStore.filter((n) => WRITERS.includes(n))).toEqual([]);
+  });
+
+  it("ingen fil utenfor mappen importerer en enkeltfil i security-events: kun barrelen (index.ts) er inngangen", () => {
+    const offenders: string[] = [];
+    for (const file of allSourceFiles()) {
+      if (file.startsWith(PLANE_DIR + sep)) continue;
+      for (const r of importRecords(parseTs(file))) {
+        if (!r.spec.startsWith(".")) {
+          if (/security-events\/(?!index\.ts)[a-z-]+\.ts/.test(r.spec)) offenders.push(`${file.slice(ROOT.length + 1)} -> ${r.spec}`);
+          continue;
+        }
+        const target = resolve(dirname(file), r.spec);
+        if (target.startsWith(PLANE_DIR + sep) && basename(target) !== BARREL) offenders.push(`${file.slice(ROOT.length + 1)} -> ${r.spec}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("barrelen (security-events/index.ts) og kjernepakkens inngang eksporterer INGEN skrivefunksjon (kjøretidskontroll, ikke bare tekst)", async () => {
+    const barrel = (await import("../src/security-events/index.ts")) as Record<string, unknown>;
+    const core = (await import("../src/index.ts")) as Record<string, unknown>;
+    expect(WRITERS.length).toBeGreaterThan(0);
+    for (const name of WRITERS) {
+      expect(name in barrel, `barrel: ${name}`).toBe(false);
+      expect(name in core, `core: ${name}`).toBe(false);
+    }
+    // og de trygge navnene er der (kontroll at importen ikke var tom)
+    for (const name of ["SecurityEventRecorder", "evaluateSecurityRules", "getSecurityAlert", "listSecurityAlerts", "loadSecurityEventById"]) expect(typeof barrel[name], name).toBe("function");
+  });
+
+  it("kjernepakkens inngang re-eksporterer security-events kun via barrelen", () => {
+    const records = importRecords(parseTs(join(ROOT, "modules/core/src/index.ts"))).filter((r) => r.spec.includes("security-events"));
+    expect(records.map((r) => `${r.form}:${r.spec}:${r.bindings.join(",")}`)).toEqual(["export-from:./security-events/index.ts:*"]);
+  });
+
+  it("kontroll: skrivefinneren på funksjonsnivå fanger en skriving via en hjelper (ikke bare direkte)", () => {
+    const sf = parseSnippet(
+      [
+        "export async function viaHelper(c: unknown) { return doWrite(c); }",
+        "async function doWrite(c: any) { return c.query(`UPDATE public.security_alerts SET severity = 'low' WHERE tenant_id = $1`); }",
+        "export async function reader(c: any) { return c.query('SELECT 1 FROM security_alerts'); }"
+      ].join("\n")
+    );
+    const writers = new Set<string>();
+    for (const e of stringExprs(sf)) if (sqlWrites(normalizeSql(e.text)).length > 0) writers.add(e.fn);
+    const graph = callGraph(sf);
+    for (const [fn, called] of graph) if ([...called].some((c) => writers.has(c))) writers.add(fn);
+    expect(exportedFunctionNames(sf).filter((n) => writers.has(n))).toEqual(["viaHelper"]);
+  });
+});
+
+describe("5: ingen nettverk, filsystem eller prosess i kjernen (kanalen er en port; leverandørkallet ligger utenfor)", () => {
+  it("ingen fil har fetch, HTTP, socket, filsystem, underprosess eller process.env (AST), og importene nevner ingen av dem", () => {
+    for (const file of sourceFiles()) {
+      const names = new Set(tokenNames(parseTs(join(PLANE_DIR, file))));
+      for (const t of ["fetch", "guardedFetch", "XMLHttpRequest", "WebSocket", "require", "spawn", "exec", "execFile", "execSync", "readFile", "readFileSync", "writeFile", "writeFileSync", "process.env", '"child_process"', '"node:fs"']) {
+        expect(names.has(t), `${file}: ${t}`).toBe(false);
+      }
+      for (const spec of Object.keys(importsBySpecifier(parseTs(join(PLANE_DIR, file))))) expect(/^(?:node:)?(fs|net|http|https|child_process|dns|worker_threads|tls|dgram|vm)$/.test(spec), `${file}: ${spec}`).toBe(false);
     }
   });
 });

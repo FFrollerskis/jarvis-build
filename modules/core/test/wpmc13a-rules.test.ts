@@ -3,7 +3,7 @@ import {
   MINIMUM_RESPONSE_INTENTS, SECURITY_EVENT_ACTIONS, SECURITY_RISK_LEVELS, SECURITY_RULE_IDS, type MinimumResponseIntent, type SecurityEvent, type SecurityEventAction, type SecurityRisk, type SecurityRuleId
 } from "@jarvis/contracts";
 import {
-  DEFAULT_SECURITY_RULE_CONFIG, SECURITY_RULES, SECURITY_RULE_FUTURE_SKEW_MS, SECURITY_RULE_MAX_EVENTS, SecurityRuleConfigError, evaluateSecurityRules, resolveSecurityRuleConfig, securityScopeKey,
+  DEFAULT_SECURITY_RULE_CONFIG, SECURITY_RULES, SECURITY_RULE_EFFECTIVE_SKEW_MS, SECURITY_RULE_FUTURE_SKEW_MS, SECURITY_RULE_MAX_EVENTS, SecurityRuleConfigError, evaluateSecurityRules, resolveSecurityRuleConfig, securityScopeKey,
   type SecurityAlertCandidate
 } from "../src/security-events/rules.ts";
 
@@ -13,6 +13,7 @@ import {
  */
 const NOW = Date.parse("2026-12-03T12:00:00.000Z");
 const MIN = 60_000;
+const HOUR = 60 * MIN;
 let counter = 0;
 const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
@@ -74,9 +75,12 @@ describe("regeltabellen: rad for rad mot hendelsestabellen (K3)", () => {
     expect(new Set(SECURITY_RULES.map((r) => r.id)).size).toBe(SECURITY_RULE_IDS.length);
   });
 
-  it("hver hendelseshandling (unntatt hjelpetypene) tilhører minst én regel; ingen handling tilhører to regler av samme slag uten grunn", () => {
+  it("hver hendelseshandling tilhører minst én regel, unntatt den ene revisjonshendelsen som kun lagres; ingen handling tilhører to regler av samme slag uten grunn", () => {
     const covered = new Set(SECURITY_RULES.flatMap((r) => r.actions));
-    for (const action of SECURITY_EVENT_ACTIONS) expect(covered.has(action), action).toBe(true);
+    // `plane.ack_undelivered` er recorderens revisjonshendelse (en person anerkjente et ikke-levert høyt/kritisk varsel): den lagres, men gir ikke et nytt varsel (selve varselet leveres fortsatt)
+    const AUDIT_ONLY: readonly SecurityEventAction[] = ["plane.ack_undelivered"];
+    for (const action of SECURITY_EVENT_ACTIONS) expect(covered.has(action) || AUDIT_ONLY.includes(action), action).toBe(true);
+    for (const action of AUDIT_ONLY) expect(covered.has(action), `${action} har ingen regel`).toBe(false);
     // device.enroll er eneste handling i to regler (hver innrulling for seg + flom av innrullinger).
     const multi = SECURITY_EVENT_ACTIONS.filter((a) => SECURITY_RULES.filter((r) => r.actions.includes(a)).length > 1);
     expect(multi).toEqual(["device.enroll"]);
@@ -87,7 +91,8 @@ describe("regeltabellen: rad for rad mot hendelsestabellen (K3)", () => {
     for (let n = 1; n <= 9; n += 1) expect(rows, `rad ${n}`).toContain(n);
     expect(SECURITY_RULES.filter((r) => r.plan_row === 4).map((r) => r.id).sort()).toEqual(["device_change", "device_enrollment_burst"]);
     expect(SECURITY_RULES.filter((r) => r.plan_row === 5).map((r) => r.id).sort()).toEqual(["org_switch_burst", "tenant_escape_attempt"]);
-    expect(SECURITY_RULES.filter((r) => r.plan_row === null).map((r) => r.id).sort()).toEqual(["channel_failure", "event_flood", "rate_limit_repeated_deny", "unknown_event"]);
+    expect(SECURITY_RULES.filter((r) => r.plan_row === null).map((r) => r.id).sort()).toEqual(["alert_storm", "channel_failure", "event_flood", "rate_limit_repeated_deny", "unknown_event"]);
+    expect(SECURITY_RULES.filter((r) => r.mode === "synthetic").map((r) => r.id)).toEqual(["alert_storm", "unknown_event", "channel_failure"]);
   });
 
   it("standardene er dokumentert: vindu og terskel per terskelregel", () => {
@@ -99,6 +104,7 @@ describe("regeltabellen: rad for rad mot hendelsestabellen (K3)", () => {
     expect(d.rate_limit_repeated_deny).toEqual({ window_ms: 60 * MIN, threshold: 1 });
     expect(d.event_flood).toEqual({ window_ms: 60 * MIN, threshold: 1 });
     expect(Object.keys(d).sort()).toEqual(["auth_failures", "class_d_repeated_deny", "device_enrollment_burst", "event_flood", "org_switch_burst", "rate_limit_repeated_deny"]);
+    expect(DEFAULT_SECURITY_RULE_CONFIG.storm_group_limit).toBe(5);
   });
 });
 
@@ -477,5 +483,244 @@ describe("determinisme, renhet og konfigurasjon", () => {
     expect(Object.isFrozen(DEFAULT_SECURITY_RULE_CONFIG.rules.class_d_repeated_deny)).toBe(true);
     expect(Object.isFrozen(SECURITY_RULES)).toBe(true);
     expect(SECURITY_RULES.every((r) => Object.isFrozen(r) && Object.isFrozen(r.actions) && Object.isFrozen(r.intents))).toBe(true);
+  });
+});
+
+const shuffle = <T,>(xs: T[], seed: number): T[] => {
+  const a = [...xs];
+  let s = seed;
+  for (let i = a.length - 1; i > 0; i -= 1) {
+    s = (s * 1103515245 + 12345) & 0x7fffffff;
+    const j = s % (i + 1);
+    [a[i], a[j]] = [a[j] as T, a[i] as T];
+  }
+  return a;
+};
+
+describe("varselstorm (A-L7): høyst fem enkeltvarsler per regel og scope, resten oppsummeres i ETT varsel", () => {
+  /** `actors` aktører med `per` hendelser hver. Aktør i har NYERE hendelser enn aktør i-1 (krysser terskelen senere), så rekkefølgen på hvem som får enkeltvarsel er bestemt. */
+  const actorEvents = (action: SecurityEventAction, actors: number, per: number, over: (i: number) => Partial<SecurityEvent> = () => ({})): SecurityEvent[] =>
+    Array.from({ length: actors }, (_, i) => Array.from({ length: per }, (_, j) => ev(action, 100_000 - i * 1_000 - j * 10, { actor: { kind: "person", ref: `p-${String(i).padStart(3, "0")}` }, ...over(i) }))).flat();
+  const stormsOf = (events: readonly unknown[], rule: string, config?: Parameters<typeof evaluateSecurityRules>[2]): SecurityAlertCandidate[] =>
+    evaluateSecurityRules(events, NOW, config).alerts.filter((a) => a.rule_id === "alert_storm" && a.dedupe_key.startsWith(`alert_storm:${rule}:`));
+
+  it("fem aktører over terskelen gir fem enkeltvarsler og INGEN storm", () => {
+    const events = actorEvents("org.switch", 5, 6);
+    expect(alertsOf(events, "org_switch_burst")).toHaveLength(5);
+    expect(stormsOf(events, "org_switch_burst")).toHaveLength(0);
+  });
+
+  it("seks aktører gir fem enkeltvarsler og ETT oppsummerende varsel med count = antall oppsummerte aktører og alle deres hendelser", () => {
+    const events = actorEvents("org.switch", 6, 6);
+    const singles = alertsOf(events, "org_switch_burst");
+    expect(singles).toHaveLength(5);
+    expect(singles.map((a) => a.dedupe_key.split(":")[4]).sort()).toEqual(["p-000", "p-001", "p-002", "p-003", "p-004"]); // de som krysset terskelen først
+    const [storm, ...rest] = stormsOf(events, "org_switch_burst");
+    expect(rest).toHaveLength(0);
+    expect(storm).toMatchObject({ rule_id: "alert_storm", severity: "high", count: 1, scope: { kind: "org", tenant_id: "t-a" } });
+    expect(storm!.minimum_response).toEqual(canon(["rate_limit", "notify_owner", "notify_security_channel", "preserve_evidence"]));
+    expect(storm!.dedupe_key).toMatch(/^alert_storm:org_switch_burst:org:t-a:\d+$/);
+    expect(storm!.event_ids).toHaveLength(6);
+    expect(storm!.first_event_id).toBe(storm!.event_ids[0]);
+  });
+
+  it("40 aktører gir fem enkeltvarsler + ETT storm-varsel (count 35), ikke 40 varsler; i alt seks", () => {
+    const events = actorEvents("org.switch", 40, 6);
+    const all = evaluateSecurityRules(events, NOW).alerts.filter((a) => a.rule_id === "org_switch_burst" || a.rule_id === "alert_storm");
+    expect(all).toHaveLength(6);
+    const storm = all.find((a) => a.rule_id === "alert_storm");
+    expect(storm!.count).toBe(35);
+    expect(storm!.event_ids).toHaveLength(35 * 6);
+  });
+
+  it("innloggingsfeil har samme vern (auth_failures grupperes per aktør): 7 aktører gir fem enkeltvarsler og ett storm-varsel", () => {
+    const events = actorEvents("auth.login_failed", 7, 5);
+    expect(alertsOf(events, "auth_failures")).toHaveLength(5);
+    const storms = stormsOf(events, "auth_failures");
+    expect(storms).toHaveLength(1);
+    expect(storms[0]!.count).toBe(2);
+    expect(storms[0]!.dedupe_key).toMatch(/^alert_storm:auth_failures:org:t-a:\d+$/);
+  });
+
+  it("regler som ikke grupperes per aktør kan ikke lage en storm (klasse D-nekt: 30 aktører gir ETT varsel)", () => {
+    const events = actorEvents("class_d.deny", 30, 1);
+    expect(alertsOf(events, "class_d_repeated_deny")).toHaveLength(1);
+    expect(evaluateSecurityRules(events, NOW).alerts.filter((a) => a.rule_id === "alert_storm")).toHaveLength(0);
+  });
+
+  it("stormen er per scope: to tenants med åtte aktører hver gir fem enkeltvarsler og ett storm-varsel i HVER tenant", () => {
+    const events = [
+      ...actorEvents("org.switch", 8, 6, () => ({ scope: { kind: "org", tenant_id: "t-a" } })),
+      ...actorEvents("org.switch", 8, 6, () => ({ scope: { kind: "org", tenant_id: "t-b" } }))
+    ];
+    const storms = stormsOf(events, "org_switch_burst");
+    expect(storms.map((s) => s.scope).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))).toEqual([{ kind: "org", tenant_id: "t-a" }, { kind: "org", tenant_id: "t-b" }]);
+    expect(storms.every((s) => s.count === 3)).toBe(true);
+    expect(alertsOf(events, "org_switch_burst")).toHaveLength(10);
+  });
+
+  it("samme situasjon gir samme storm-nøkkel når flere aktører kommer til (varselet vokser i stedet for å bli nytt)", () => {
+    const a = stormsOf(actorEvents("org.switch", 8, 6), "org_switch_burst");
+    const b = stormsOf(actorEvents("org.switch", 12, 6), "org_switch_burst");
+    expect(a).toHaveLength(1);
+    expect(b).toHaveLength(1);
+    expect(b[0]!.dedupe_key).toBe(a[0]!.dedupe_key);
+    expect(a[0]!.count).toBe(3);
+    expect(b[0]!.count).toBe(7);
+  });
+
+  it("deterministisk: samme input i vilkårlig rekkefølge gir identisk resultat, også med storm", () => {
+    const events = actorEvents("org.switch", 9, 6);
+    const base = JSON.stringify(evaluateSecurityRules(events, NOW));
+    for (let s = 1; s <= 12; s += 1) expect(JSON.stringify(evaluateSecurityRules(shuffle(events, s), NOW)), `seed ${s}`).toBe(base);
+  });
+
+  it("`storm_group_limit` styrer antall enkeltvarsler (1-50); ugyldige verdier avvises", () => {
+    const events = actorEvents("org.switch", 6, 6);
+    expect(alertsOf(events, "org_switch_burst", NOW, { storm_group_limit: 1 })).toHaveLength(1);
+    expect(stormsOf(events, "org_switch_burst", { storm_group_limit: 1 })[0]!.count).toBe(5);
+    expect(alertsOf(events, "org_switch_burst", NOW, { storm_group_limit: 50 })).toHaveLength(6);
+    expect(stormsOf(events, "org_switch_burst", { storm_group_limit: 50 })).toHaveLength(0);
+    for (const bad of [0, 51, -1, 2.5, "5", Number.NaN, null, Infinity]) expect(() => resolveSecurityRuleConfig({ storm_group_limit: bad }), String(bad)).toThrow(SecurityRuleConfigError);
+    expect(resolveSecurityRuleConfig({ storm_group_limit: 5 })).toBe(DEFAULT_SECURITY_RULE_CONFIG);
+  });
+});
+
+describe("konfigurasjonens forholdsgrense og event_flood (B LOW 3)", () => {
+  it("en regel kan ikke gjøres mer enn fire ganger svakere enn standarden (terskel per tid); grensen selv er lovlig", () => {
+    // klasse D-nekt: standard 3 per 10 min. Fire ganger svakere = 12 per 10 min = 6 per 5 min.
+    for (const ok of [{ threshold: 6, window_ms: 5 * MIN }, { threshold: 3, window_ms: 3 * MIN }, { threshold: 1, window_ms: MIN }, { threshold: 10, window_ms: 10 * MIN }, { threshold: 1, window_ms: 60 * MIN }]) {
+      expect(() => resolveSecurityRuleConfig({ rules: { class_d_repeated_deny: ok } }), JSON.stringify(ok)).not.toThrow();
+    }
+    for (const bad of [{ threshold: 7, window_ms: 5 * MIN }, { threshold: 4, window_ms: 3 * MIN }, { threshold: 2, window_ms: MIN }, { threshold: 10, window_ms: MIN }]) {
+      expect(() => resolveSecurityRuleConfig({ rules: { class_d_repeated_deny: bad } }), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: "rate_too_weak", rule: "class_d_repeated_deny" }));
+    }
+    // en overstyring som bare setter ETT felt vurderes mot standarden i det andre (terskel 10 med standardvindu er lov; vindu 1 min med standardterskel 3 er det også)
+    expect(() => resolveSecurityRuleConfig({ rules: { class_d_repeated_deny: { threshold: 10 } } })).not.toThrow();
+    expect(() => resolveSecurityRuleConfig({ rules: { auth_failures: { window_ms: MIN } } })).toThrow(SecurityRuleConfigError); // 5 per 1 min er 10x svakere enn 5 per 10 min
+    // stramme inn er alltid lov
+    expect(() => resolveSecurityRuleConfig({ rules: { auth_failures: { threshold: 2, window_ms: HOUR } } })).not.toThrow();
+  });
+
+  it("event_flood: terskelen er låst til 1 (flomveien lagrer én markør per vindu); vinduet kan stilles, men ikke gjøres mer enn fire ganger svakere", () => {
+    expect(resolveSecurityRuleConfig({ rules: { event_flood: { threshold: 1 } } }).rules.event_flood.threshold).toBe(1);
+    for (const bad of [0, 2, 3, 10, 100]) expect(() => resolveSecurityRuleConfig({ rules: { event_flood: { threshold: bad } } }), `terskel ${bad}`).toThrow(expect.objectContaining({ code: "threshold_out_of_range", rule: "event_flood" }));
+    expect(() => resolveSecurityRuleConfig({ rules: { event_flood: { window_ms: 15 * MIN } } })).not.toThrow(); // nøyaktig fire ganger svakere
+    expect(() => resolveSecurityRuleConfig({ rules: { event_flood: { window_ms: 14 * MIN } } })).toThrow(expect.objectContaining({ code: "rate_too_weak" }));
+    expect(() => resolveSecurityRuleConfig({ rules: { event_flood: { window_ms: 24 * HOUR } } })).not.toThrow();
+    expect(() => resolveSecurityRuleConfig({ rules: { event_flood: { window_ms: 24 * HOUR + 1 } } })).toThrow(expect.objectContaining({ code: "window_ms_out_of_range" }));
+    expect(() => resolveSecurityRuleConfig({ rules: { event_flood: { window_ms: 59_999 } } })).toThrow(SecurityRuleConfigError);
+  });
+});
+
+describe("effektiv tid (A-L5 / B LOW 4): en bakdatert hendelse unngår ikke terskelen", () => {
+  /** Det recorderen gjør: effektiv tid = max(occurred_at, recorded_at - skjevhet). Her er alle hendelsene lagret `recordedAgoMs` før `now`. */
+  const effective = (events: readonly SecurityEvent[], recordedAgoMs: number): ReadonlyMap<string, number> => new Map(events.map((e) => [e.event_id, NOW - recordedAgoMs - SECURITY_RULE_EFFECTIVE_SKEW_MS]));
+  const run = (events: readonly SecurityEvent[], map?: ReadonlyMap<string, number>) => evaluateSecurityRules(events, NOW, undefined, map === undefined ? {} : { effective_ms: map }).alerts;
+
+  it("tre klasse D-nekt datert 11 minutter tilbake (vinduet er 10) gir INGEN varsel uten lagringstid, og ETT varsel når de ble lagret nå", () => {
+    const events = [0, 1, 2].map((i) => ev("class_d.deny", 11 * MIN + i));
+    expect(run(events).filter((a) => a.rule_id === "class_d_repeated_deny")).toHaveLength(0); // bare produsentens tid: utenfor
+    const alerts = run(events, effective(events, 0)).filter((a) => a.rule_id === "class_d_repeated_deny");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]!.count).toBe(3);
+  });
+
+  it("seks mislykkede innlogginger datert seks dager tilbake gir varsel når de ble lagret nå (ikke stille ignorert)", () => {
+    const events = Array.from({ length: 6 }, (_, i) => ev("auth.login_failed", 6 * 24 * 60 * MIN + i));
+    expect(run(events).filter((a) => a.rule_id === "auth_failures")).toHaveLength(0);
+    const alerts = run(events, effective(events, 0)).filter((a) => a.rule_id === "auth_failures");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]!.count).toBe(6);
+  });
+
+  it("hendelser lagret for lenge siden og datert enda lenger siden er fortsatt utenfor vinduet (effektiv tid løfter ikke gamle hendelser)", () => {
+    const events = [0, 1, 2].map((i) => ev("class_d.deny", 3 * 60 * MIN + i));
+    expect(run(events, effective(events, 2 * 60 * MIN)).filter((a) => a.rule_id === "class_d_repeated_deny")).toHaveLength(0);
+  });
+
+  it("effektiv tid er aldri tidligere enn hendelsens egen tid (en ferskere hendelse blir ikke gjort eldre), og et ugyldig tall ignoreres", () => {
+    const events = [0, 1, 2].map((i) => ev("class_d.deny", MIN + i));
+    const tooOld = new Map(events.map((e) => [e.event_id, NOW - 3 * 60 * MIN]));
+    expect(run(events, tooOld).filter((a) => a.rule_id === "class_d_repeated_deny")).toHaveLength(1);
+    const garbage = new Map(events.map((e) => [e.event_id, Number.NaN]));
+    expect(run(events, garbage).filter((a) => a.rule_id === "class_d_repeated_deny")).toHaveLength(1);
+    const unrelated = new Map([["00000000-0000-4000-8000-0000000fffff", NOW]]);
+    expect(run(events, unrelated).filter((a) => a.rule_id === "class_d_repeated_deny")).toHaveLength(1);
+  });
+
+  it("effektiv tid etter `now` klemmes til `now` (en lagringstid frem i tid gir ikke en hendelse fra fremtiden)", () => {
+    const events = [0, 1, 2].map((i) => ev("class_d.deny", 20 * MIN + i));
+    const future = new Map(events.map((e) => [e.event_id, NOW + 10 * 60 * MIN]));
+    const alerts = run(events, future).filter((a) => a.rule_id === "class_d_repeated_deny");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]!.window.end <= new Date(NOW).toISOString()).toBe(true);
+  });
+
+  it("varselets nøkkel følger hendelsens EFFEKTIVE tid for bøtten, mens vinduets start og slutt er produsentens tidspunkter (alltid start <= slutt, også når rekkefølgen etter lagringstid avviker fra produsentens)", () => {
+    const events = [0, 1, 2].map((i) => ev("class_d.deny", 11 * MIN + i)); // events[2] er eldst, events[0] er nyest hos produsenten
+    const [alert] = run(events, effective(events, 0)).filter((a) => a.rule_id === "class_d_repeated_deny");
+    expect(alert!.window.start).toBe(events[2]!.occurred_at);
+    expect(alert!.window.end).toBe(events[0]!.occurred_at);
+    expect(alert!.window.start <= alert!.window.end).toBe(true);
+    expect(alert!.dedupe_key).toBe(`class_d_repeated_deny:org:t-a:${Math.floor((NOW - 5 * MIN) / (10 * MIN))}`);
+    // lagret i SAMME rekkefølge som produsentens tid (events[2], den eldste, først): første hendelse er den med tidligst effektiv tid
+    const inOrder = new Map(events.map((e, i) => [e.event_id, NOW - SECURITY_RULE_EFFECTIVE_SKEW_MS - (i + 1) * 1_000]));
+    const [ordered] = run(events, inOrder).filter((a) => a.rule_id === "class_d_repeated_deny");
+    expect(ordered!.window).toEqual(alert!.window);
+    expect(ordered!.first_event_id).toBe(events[2]!.event_id);
+    // lagret MOT produsentens rekkefølge (events[0], hos produsenten den nyeste, først): vinduet er likevel produsentens minste..største tid. Med «første og siste i effektiv rekkefølge» ville start > slutt, som databasens CHECK avviser.
+    const against = new Map(events.map((e, i) => [e.event_id, NOW - SECURITY_RULE_EFFECTIVE_SKEW_MS - (3 - i) * 1_000]));
+    const [reversed] = run(events, against).filter((a) => a.rule_id === "class_d_repeated_deny");
+    expect(reversed!.first_event_id).toBe(events[0]!.event_id);
+    expect(reversed!.window).toEqual(alert!.window);
+    expect(reversed!.window.start <= reversed!.window.end).toBe(true);
+  });
+});
+
+describe("tak og rekkefølge: de NYESTE beholdes (B LOW 6, R25-R27)", () => {
+  it("R25: en ny kritisk hendelse blant flere enn taket gamle støyhendelser gir fortsatt varsel", () => {
+    const events: SecurityEvent[] = [];
+    for (let i = 0; i < SECURITY_RULE_MAX_EVENTS + 50; i += 1) events.push(ev("finance.threshold", 100_000 + i));
+    const fresh = ev("recovery.request", 1);
+    events.push(fresh);
+    const r = evaluateSecurityRules(events, NOW);
+    expect(r.alerts.some((a) => a.rule_id === "recovery_or_passkey" && a.event_ids.includes(fresh.event_id))).toBe(true);
+    expect(r.alerts.some((a) => a.rule_id === "unknown_event" && a.dedupe_key.includes(":input_too_large:"))).toBe(true);
+  });
+
+  it("over fire ganger taket (20 000) beholdes de NYESTE uansett hvor i listen de står: først, midt eller sist", () => {
+    const noise = Array.from({ length: SECURITY_RULE_MAX_EVENTS * 4 + 100 }, (_, i) => ev("finance.threshold", 200_000 + i));
+    const fresh = ev("recovery.request", 5);
+    const placements: Record<string, SecurityEvent[]> = { først: [fresh, ...noise], midt: [...noise.slice(0, 7_000), fresh, ...noise.slice(7_000)], sist: [...noise, fresh] };
+    for (const [where, input] of Object.entries(placements)) {
+      const r = evaluateSecurityRules(input, NOW);
+      expect(r.alerts.some((a) => a.rule_id === "recovery_or_passkey" && a.event_ids.includes(fresh.event_id)), where).toBe(true);
+      expect(r.alerts.some((a) => a.rule_id === "unknown_event" && a.dedupe_key.includes(":input_too_large:")), where).toBe(true);
+    }
+  });
+
+  it("R26: unionen av intensjoner er i kanonisk rekkefølge på tvers av regler, og hvert varsels egen liste også", () => {
+    const events = [ev("recovery.request", 10), ev("device.enroll", 20), ev("audit.checkpoint_failure", 30), ev("secret.resolution_anomaly", 40), ev("break_glass.start", 50)];
+    const r = evaluateSecurityRules(events, NOW);
+    const idx = r.intents.map((i) => MINIMUM_RESPONSE_INTENTS.indexOf(i));
+    expect(idx).toEqual([...idx].sort((a, b) => a - b));
+    for (const a of r.alerts) {
+      const ai = a.minimum_response.map((i) => MINIMUM_RESPONSE_INTENTS.indexOf(i));
+      expect(ai).toEqual([...ai].sort((x, y) => x - y));
+    }
+  });
+
+  it("R27: hendelser med LIK tid: resultatet er uavhengig av inputrekkefølge (first_event_id og event_ids)", () => {
+    const same = Array.from({ length: 6 }, () => ev("class_d.deny", 5_000));
+    const base = JSON.stringify(evaluateSecurityRules(same, NOW));
+    for (let s = 1; s <= 30; s += 1) expect(JSON.stringify(evaluateSecurityRules(shuffle(same, s), NOW)), `seed ${s}`).toBe(base);
+  });
+
+  it("revisjonshendelsen `plane.ack_undelivered` gir hverken varsel eller ukjent-hendelse-varsel (den lagres kun)", () => {
+    const e = ev("plane.ack_undelivered", 1_000, { source: "security_event_plane", actor: { kind: "service", ref: "security-event-plane" }, risk: "high" });
+    const r = evaluateSecurityRules([e], NOW);
+    expect(r.alerts).toEqual([]);
+    expect(r.invalid).toBe(0);
   });
 });

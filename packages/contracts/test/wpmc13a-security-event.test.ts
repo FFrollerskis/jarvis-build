@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   MC_SECEVENTS_ENV, MINIMUM_RESPONSE_INTENTS, MinimumResponseIntentSchema, NOTIFICATION_INTENTS, SECURITY_ACTOR_KINDS, SECURITY_ALERT_REASON_CODES, SECURITY_ALERT_STATES, SECURITY_ALERT_TRANSITIONS,
-  SECURITY_CORRELATION_PATTERN, SECURITY_DETAIL_CHANNELS, SECURITY_DETAIL_TARGET_KINDS, SECURITY_EVENT_ACTIONS, SECURITY_EVENT_REASONS, SECURITY_EVENT_RESERVED_ACTIONS, SECURITY_EVENT_SCHEMA_VERSION,
-  SECURITY_EVENT_SOURCES, SECURITY_RATE_LIMIT_CLASSES, SECURITY_REF_PATTERN, SECURITY_RISK_LEVELS, SECURITY_RULE_IDS, SecurityActorKindSchema, SecurityAlertClientViewSchema, SecurityAlertReasonCodeSchema,
+  SECURITY_ALERT_TRIAGE_ACTOR_KINDS, SECURITY_CORRELATION_PATTERN, SECURITY_DETAIL_CHANNELS, SECURITY_DETAIL_TARGET_KINDS, SECURITY_EVENT_ACTIONS, SECURITY_EVENT_REASONS, SECURITY_EVENT_RESERVED_ACTIONS, SECURITY_EVENT_SCHEMA_VERSION,
+  SECURITY_EVENT_SOURCES, SECURITY_OPAQUE_RUN_PATTERN, SECURITY_RATE_LIMIT_CLASSES, SECURITY_REF_PATTERN, SECURITY_RISK_LEVELS, SECURITY_RULE_IDS, SecurityActorKindSchema, SecurityAlertClientViewSchema, SecurityAlertReasonCodeSchema,
   SecurityAlertSchema, SecurityAlertStateSchema, SecurityEventActionSchema, SecurityEventClientViewSchema, SecurityEventDetailSchema, SecurityEventReasonSchema, SecurityEventSchema, SecurityEventScopeSchema,
   SecurityEventSourceSchema, SecurityEventsFlagInvalidError, SecurityInstantSchema, SecurityRateLimitClassSchema, SecurityRiskSchema, SecurityRuleIdSchema, canTransitionSecurityAlert, intentsRequireNotification,
-  maxSecurityRisk, securityAlertClientView, securityEventClientView, securityEventsEnabled, securityEventsFlagState, securityRiskRank, type SecurityAlert, type SecurityEvent
+  maxSecurityRisk, securityAlertClientView, securityEventClientView, securityEventsEnabled, securityEventsFlagState, securityRefRunLengthOk, securityRiskRank, type SecurityAlert, type SecurityEvent
 } from "../src/index.ts";
 
 /**
@@ -77,12 +77,15 @@ describe("flagget JARVIS_MC_SECEVENTS (K8): kun eksakt true slår på; ugyldig v
 });
 
 describe("lukkede vokabularer er pinnet (en ny verdi er en bevisst kontraktendring)", () => {
-  it("hendelseshandlinger: 19, dotted, unike; plane.flood er reservert for recorderen", () => {
-    expect(SECURITY_EVENT_ACTIONS).toHaveLength(19);
-    expect(new Set(SECURITY_EVENT_ACTIONS).size).toBe(19);
+  it("hendelseshandlinger: 20, dotted, unike; plane.flood og plane.ack_undelivered er reservert for recorderen", () => {
+    expect(SECURITY_EVENT_ACTIONS).toHaveLength(20);
+    expect(new Set(SECURITY_EVENT_ACTIONS).size).toBe(20);
     for (const a of SECURITY_EVENT_ACTIONS) expect(a).toMatch(/^[a-z_]+\.[a-z_]+$/);
-    expect([...SECURITY_EVENT_RESERVED_ACTIONS]).toEqual(["plane.flood"]);
+    expect([...SECURITY_EVENT_RESERVED_ACTIONS]).toEqual(["plane.flood", "plane.ack_undelivered"]);
     expect(SECURITY_EVENT_ACTIONS).toContain("plane.flood");
+    expect(SECURITY_EVENT_ACTIONS).toContain("plane.ack_undelivered");
+    // reserverte handlinger er en delmengde av vokabularet og kommer aldri fra en produsent
+    for (const reserved of SECURITY_EVENT_RESERVED_ACTIONS) expect(SECURITY_EVENT_ACTIONS as readonly string[]).toContain(reserved);
   });
 
   it("alle ni rader i hendelsestabellen er dekket av minst én handling", () => {
@@ -110,7 +113,7 @@ describe("lukkede vokabularer er pinnet (en ny verdi er en bevisst kontraktendri
     expect(maxSecurityRisk("high", "critical")).toBe("critical");
   });
 
-  it("reason (31), source (12), aktørtyper (3), rate-limit-klasser (6), intensjoner (9), regler (15), tilstander (3), årsakskoder (8)", () => {
+  it("reason (31), source (12), aktørtyper (3), rate-limit-klasser (6), intensjoner (9), regler (16), tilstander (3), årsakskoder (8)", () => {
     expect(SECURITY_EVENT_REASONS).toHaveLength(31);
     expect(new Set(SECURITY_EVENT_REASONS).size).toBe(31);
     expect(SECURITY_EVENT_REASONS).toContain("other");
@@ -119,8 +122,10 @@ describe("lukkede vokabularer er pinnet (en ny verdi er en bevisst kontraktendri
     expect([...SECURITY_ACTOR_KINDS]).toEqual(["person", "system", "service"]);
     expect([...SECURITY_RATE_LIMIT_CLASSES]).toEqual(["org_switch", "recovery", "passkey_enrollment", "class_d", "connection_creation", "secret_sensitive"]);
     expect([...MINIMUM_RESPONSE_INTENTS]).toEqual(["rate_limit", "notify_owner", "notify_security_channel", "pause_class_d", "preserve_evidence", "elevate_risk", "session_review", "deny_scope_mismatch", "health_alert"]);
-    expect(SECURITY_RULE_IDS).toHaveLength(15);
-    expect(new Set(SECURITY_RULE_IDS).size).toBe(15);
+    expect(SECURITY_RULE_IDS).toHaveLength(16);
+    expect(new Set(SECURITY_RULE_IDS).size).toBe(16);
+    expect(SECURITY_RULE_IDS).toContain("alert_storm");
+    expect([...SECURITY_ALERT_TRIAGE_ACTOR_KINDS]).toEqual(["person"]);
     expect([...SECURITY_ALERT_STATES]).toEqual(["open", "acknowledged", "resolved"]);
     expect(SECURITY_ALERT_REASON_CODES).toHaveLength(8);
   });
@@ -222,6 +227,48 @@ describe("SecurityEvent: strict, ingen fritekst, ingen navn", () => {
     for (const ok of ["p-0001", "tenant.a:b", "9f8e7d6c-1111-4222-8333-444455556666", "service_x"]) {
       expect(SecurityEventSchema.safeParse({ ...EVENT, actor: { kind: "service", ref: ok } }).success, ok).toBe(true);
     }
+  });
+
+  it("kjørelengde-regelen (A-L4): ingen rekke på 25+ bokstaver/sifre i en referanse, unntatt en HEL 32-hex-sporings-id; gjelder aktør, enhet, korrelasjon og målreferanse (ikke tenant-id)", () => {
+    expect(SECURITY_OPAQUE_RUN_PATTERN.source).toBe("[A-Za-z0-9]{25,}");
+    const hex32 = "0af7651916cd43dd8448eb211c80319c";
+    const ok = ["a1".repeat(12), hex32, "p-" + "a".repeat(24), "corr-1", "tenant.v2:build-20260101", "11111111-1111-4111-8111-111111111111"];
+    const bad = [
+      "a1".repeat(12) + "b", // 25
+      "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", // 64 hex (SHA-256)
+      "Xk3j9Qw2LmN8pRt5VyB7cDe1FgH4iJoKaS6uZ0xWnMq", // 43 tegn base64url uten skilletegn
+      "correcthorsebatterystaplecorrecthorse", // passfrase uten skilletegn
+      "g".repeat(32), // 32 tegn som ikke er hex
+      hex32.toUpperCase(), // store bokstaver: ikke unntaket
+      `p-${hex32}`, // unntaket gjelder kun en HEL streng
+      hex32 + "0" // 33 hex
+    ];
+    for (const v of ok) {
+      expect(securityRefRunLengthOk(v), v).toBe(true);
+      expect(SecurityEventSchema.safeParse({ ...EVENT, actor: { kind: "service", ref: v } }).success, `actor ${v}`).toBe(true);
+      expect(SecurityEventSchema.safeParse({ ...EVENT, device_ref: v }).success, `device ${v}`).toBe(true);
+      expect(SecurityEventSchema.safeParse({ ...EVENT, correlation_id: v }).success, `corr ${v}`).toBe(true);
+      expect(SecurityEventDetailSchema.safeParse({ target_ref: v }).success, `target ${v}`).toBe(true);
+    }
+    for (const v of bad) {
+      expect(securityRefRunLengthOk(v), v).toBe(false);
+      expect(SecurityEventSchema.safeParse({ ...EVENT, actor: { kind: "service", ref: v } }).success, `actor ${v}`).toBe(false);
+      expect(SecurityEventSchema.safeParse({ ...EVENT, device_ref: v }).success, `device ${v}`).toBe(false);
+      expect(SecurityEventSchema.safeParse({ ...EVENT, correlation_id: v }).success, `corr ${v}`).toBe(false);
+      expect(SecurityEventDetailSchema.safeParse({ target_ref: v }).success, `target ${v}`).toBe(false);
+    }
+    // tenant-id er en eksisterende nøkkel i `tenants`, ikke en fri referanse: kjørelengde-regelen gjelder ikke der (grensen er formen og lengden)
+    expect(SecurityEventSchema.safeParse({ ...EVENT, scope: { kind: "org", tenant_id: "t".repeat(40) } }).success).toBe(true);
+  });
+
+  it("stempler på et varsel: kun en person kan anerkjenne eller løse (service og system avvises), og referansen følger kjørelengde-regelen", () => {
+    const ack = { ...ALERT, state: "acknowledged" as const, acknowledged: STAMP };
+    expect(SecurityAlertSchema.safeParse(ack).success).toBe(true);
+    for (const kind of ["service", "system"]) expect(SecurityAlertSchema.safeParse({ ...ack, acknowledged: { ...STAMP, by: { kind, ref: "svc-1" } } }).success, kind).toBe(false);
+    expect(SecurityAlertSchema.safeParse({ ...ack, acknowledged: { ...STAMP, by: { kind: "person", ref: "a".repeat(40) } } }).success).toBe(false);
+    const res = { ...ack, state: "resolved" as const, resolved: { ...STAMP, reason_code: "mitigated" as const } };
+    expect(SecurityAlertSchema.safeParse(res).success).toBe(true);
+    expect(SecurityAlertSchema.safeParse({ ...res, resolved: { ...res.resolved, by: { kind: "service", ref: "svc-1" } } }).success).toBe(false);
   });
 
   it("korrelasjons-id: påkrevd, inntil 128 tegn, trygge tegn (32-tegns sporings-id og UUID passer)", () => {

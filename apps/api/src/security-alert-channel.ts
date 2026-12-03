@@ -14,7 +14,15 @@ import {
   ChainedAlertChannelConfigSource, EnvAlertChannelConfigSource, ProviderIndependentAlertChannel, SecretProviderAlertChannelConfigSource, type AlertChannelConfigSource, type AlertTransport, type ChannelFailureCode,
   type IndependentChannelKind
 } from "@jarvis/core";
-import { TelegramTransport, isIndeterminateTransportError, isProvenPreSendTransportError, runWithCallSignal } from "@jarvis/tool-gateway";
+import { InfisicalSecretProvider, TelegramTransport, isIndeterminateTransportError, isProvenPreSendTransportError, runWithCallSignal } from "@jarvis/tool-gateway";
+
+/**
+ * Hemmelighetsleverandøren selvtesten bruker som kanalens andre kilde: samme primærkilde som api-prosessen (Infisical, via `INFISICAL_*` i miljøet), uten databasetilgang. Uten `INFISICAL_*` svarer den umiddelbart «finnes ikke» (ingen nettverkskall),
+ * og feil gir `null` (fail-closed: kanalen er da `unconfigured`, aldri en stille suksess).
+ */
+export function createSelfTestSecretProvider(): { get(ref: string): Promise<string | null> } {
+  return new InfisicalSecretProvider();
+}
 
 /** Feil fra et leverandørkall -> kort, lukket kode. Kaster aldri; leser kun feilens FORM (klasse og faste meldingsprefikser), aldri innholdet videre. */
 export function classifyAlertTransportError(err: unknown): ChannelFailureCode {

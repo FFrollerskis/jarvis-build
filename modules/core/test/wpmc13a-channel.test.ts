@@ -6,44 +6,46 @@ import { describe, expect, it } from "vitest";
 import { SECURITY_RISK_LEVELS, SECURITY_RULE_IDS, type SecurityRisk, type SecurityRuleId } from "@jarvis/contracts";
 import {
   CHANNEL_FAILURE_CODES, ChainedAlertChannelConfigSource, EnvAlertChannelConfigSource, INDEPENDENT_CHANNEL_KINDS, IndependentAlertMessageError, IndependentChannelAlertSink, ProviderIndependentAlertChannel, RedactedValue,
-  SECURITY_ALERT_CHANNEL_ENV, SecretProviderAlertChannelConfigSource, parseChannelConfig, renderIndependentAlertText, runChannelSelfTest,
-  type AlertChannelConfigSource, type AlertTransport, type AlertTransportRequest, type ChannelConfigResult, type ChannelFailureCode, type ChannelSelfTestResult, type IndependentAlertChannel, type IndependentAlertMessage,
-  type SecurityAlertNotification
+  SECURITY_ALERT_CHANNEL_ENV, SecretProviderAlertChannelConfigSource, independentAlertRef, parseChannelConfig, renderIndependentAlertText, runChannelSelfTest,
+  type AlertChannelConfigSource, type AlertTransport, type ChannelConfigResult, type ChannelFailureCode, type ChannelSelfTestResult, type IndependentAlertChannel, type IndependentAlertMessage, type SecurityAlertNotification
 } from "../src/index.ts";
+import { FakeTransport as BaseTransport, smsEnv as baseSmsEnv, syntheticAccount, syntheticCredential, syntheticRecipient, syntheticSender, syntheticTelegramCredential } from "./support/mc13a-fixtures.ts";
 import { stripComments } from "./support/sink-guard.ts";
 
 /**
- * WP-MC13a K6 (DV7): den uavhengige varslingskanalen som PORT. Alle verdier (mottaker, avsender, konto, nøkkel) er bygget for testen med fiktive, reserverte mønstre; INGEN ekte leverandør og ingen nettverk: transporten er en fake. Bevist her: formatkontroll av
- * konfigurasjonen med korte feilkoder, kildene (miljø, hemmelighetsleverandør, kjede) og at verdiene aldri gjengis (JSON, streng, inspect, feilresultater), den faste malen (kun alvor, type, tid, korrelasjons-id; GSM-7-trygg; lukkede verdier),
- * kanalens feilkoder og at en feilende kanal alltid er synlig (kode), selvtesten, sinken (timebudsjett, plassfrigjøring, samtidighet) og at kjernefilen ikke kan nå databasen, tilkoblingsregisteret eller en logg.
+ * WP-MC13a K6 (DV7): den uavhengige varslingskanalen som PORT. Alle verdier (mottaker, avsender, konto, nøkkel) er BYGGET VED KJØRING av deler (`support/mc13a-fixtures.ts`): ingen tallstreng som ligner et telefonnummer og ingen nøkkel-lignende literal
+ * står i kildefilen (repoet er offentlig). INGEN ekte leverandør og ingen nettverk: transporten er en fake. Bevist her: formatkontroll av konfigurasjonen med korte feilkoder (nøkkelen i Telegram- og Twilio-formen), kildene (miljø, hemmelighetsleverandør,
+ * kjede) og at verdiene aldri gjengis (JSON, streng, inspect, feilresultater), den faste malen (kun alvor, type, tid og en HASHET sporingsreferanse; GSM-7-trygg; lukkede verdier), kanalens feilkoder og at en feilende kanal alltid er synlig (kode),
+ * selvtesten, sinken (grunnleggende; tiernes og delbudsjettenes oppførsel står i `wpmc13a-sink-budget`) og at kjernefilen ikke kan nå databasen, tilkoblingsregisteret eller en logg.
  */
-const RECIPIENT = "+447700900123"; // reservert fiktivt nummer (britisk drama-område)
-const SENDER = "+447700900456";
-const ACCOUNT = ["AC", "0123456789abcdef0123456789abcdef"].join("");
-const CREDENTIAL = ["fixture", "-credential-", "9a8b7c6d"].join("");
-const CHAT_ID = "-1009876543210";
-const RAW_VALUES = [RECIPIENT, SENDER, ACCOUNT, CREDENTIAL, CHAT_ID];
+const RECIPIENT = syntheticRecipient(1);
+const SENDER = syntheticSender();
+const ACCOUNT = syntheticAccount();
+const CREDENTIAL = syntheticCredential();
+const TG_CREDENTIAL = syntheticTelegramCredential();
+const CHAT_ID = ["-100", "9".repeat(10)].join("");
+const RAW_VALUES = [RECIPIENT, SENDER, ACCOUNT, CREDENTIAL, TG_CREDENTIAL, CHAT_ID];
 const NAMES = SECURITY_ALERT_CHANNEL_ENV;
 const NOW = Date.parse("2026-12-03T06:00:00.000Z");
 const AT = "2026-12-03T06:00:00.000Z";
 
-const smsEnv = (over: Record<string, string | undefined> = {}): Record<string, string | undefined> => ({
-  [NAMES.kind]: "sms", [NAMES.recipient]: RECIPIENT, [NAMES.sender]: SENDER, [NAMES.account]: ACCOUNT, [NAMES.credential]: CREDENTIAL, ...over
-});
+const smsEnv = (over: Record<string, string | undefined> = {}): Record<string, string | undefined> => baseSmsEnv(over);
 const telegramEnv = (over: Record<string, string | undefined> = {}): Record<string, string | undefined> => ({
-  [NAMES.kind]: "telegram", [NAMES.recipient]: CHAT_ID, [NAMES.credential]: CREDENTIAL, ...over
+  [NAMES.kind]: "telegram", [NAMES.recipient]: CHAT_ID, [NAMES.credential]: TG_CREDENTIAL, ...over
 });
 const leaks = (text: string): string[] => RAW_VALUES.filter((v) => text.includes(v));
 
-interface Sent { request: AlertTransportRequest; credential: string }
-class FakeTransport implements AlertTransport {
-  sent: Sent[] = [];
-  next: Array<{ ok: true } | { ok: false; code: ChannelFailureCode } | "throw" | "garbage"> = [];
+type Step = { ok: true } | { ok: false; code: ChannelFailureCode } | "throw" | "garbage";
+/** En transport med styrbare svar (inkludert en som kaster og en som svarer meningsløst), og valgfri latens. */
+class FakeTransport extends BaseTransport {
+  steps: Step[] = [];
   delay = 0;
-  async send(request: AlertTransportRequest, credential: string): Promise<{ ok: true } | { ok: false; code: ChannelFailureCode }> {
-    this.sent.push({ request, credential });
+  override async send(request: Parameters<AlertTransport["send"]>[0], credential: string, options?: Parameters<AlertTransport["send"]>[2]): ReturnType<AlertTransport["send"]> {
+    this.sent.push(request);
+    this.credentials.push(credential);
+    this.signals.push(options?.signal);
     if (this.delay > 0) await new Promise((r) => setTimeout(r, this.delay));
-    const step = this.next.shift() ?? { ok: true as const };
+    const step = this.steps.shift() ?? ({ ok: true } as const);
     if (step === "throw") throw new Error(`transport kastet: ${request.recipient} ${credential}`);
     if (step === "garbage") return undefined as never;
     return step;
@@ -54,6 +56,7 @@ const channelOf = (env: Record<string, string | undefined>, t: Partial<Record<"s
   new ProviderIndependentAlertChannel({ source: source(env), transports: t, now });
 
 const ALERT: IndependentAlertMessage = { kind: "alert", severity: "critical", type: "recovery_or_passkey", occurred_at: AT, correlation_id: "corr-abc-123" };
+const REF = independentAlertRef("corr-abc-123");
 const notification = (over: Partial<SecurityAlertNotification> = {}): SecurityAlertNotification => ({
   alert_id: "a-0001", scope: { kind: "org", tenant_id: "t-secret-tenant" }, rule_id: "recovery_or_passkey", severity: "critical", intents: ["notify_security_channel", "elevate_risk"], correlation_id: "corr-abc-123", occurred_at: AT, ...over
 });
@@ -82,10 +85,14 @@ describe("A: RedactedValue gjengir aldri verdien", () => {
   it("`reveal()` er den eneste veien ut", () => {
     expect(v.reveal()).toBe(hidden);
   });
+  it("eksplisitte kall til toString/valueOf/toJSON/toPrimitive avslører ikke verdien (B C06/C22: mutantene `toString`/`valueOf` overlevde)", () => {
+    for (const out of [v.toString(), String(v.valueOf()), v.toJSON(), String(v[Symbol.toPrimitive]()), inspect(v), `${v}`]) expect(out).toBe("[redacted]");
+  });
 });
 
 describe("B: formatkontroll av konfigurasjonen (kort kode, aldri verdi)", () => {
   const parse = (env: Record<string, string | undefined>): ChannelConfigResult => parseChannelConfig((name) => env[NAMES[name]]);
+  const withoutPlus = RECIPIENT.slice(1);
 
   it("ingen kanalvalg = ikke konfigurert (også blank verdi); ukjent kanal = ugyldig", () => {
     expect(parse({})).toEqual({ status: "unconfigured" });
@@ -114,34 +121,43 @@ describe("B: formatkontroll av konfigurasjonen (kort kode, aldri verdi)", () => 
     if (r.status !== "configured") return;
     expect(r.config.kind).toBe("telegram");
     expect(r.config.recipient.reveal()).toBe(CHAT_ID);
+    expect(r.config.credential.reveal()).toBe(TG_CREDENTIAL);
     expect(r.config.sender).toBeNull();
     expect(r.config.account).toBeNull();
-    expect(parse(telegramEnv({ [NAMES.recipient]: "123456" })).status).toBe("configured");
+    expect(parse(telegramEnv({ [NAMES.recipient]: "12".repeat(3) })).status).toBe("configured");
   });
 
   const cases: Array<[string, Record<string, string | undefined>, string]> = [
     ["SMS: mottaker mangler", smsEnv({ [NAMES.recipient]: undefined }), "recipient_missing"],
-    ["SMS: mottaker uten pluss", smsEnv({ [NAMES.recipient]: "447700900123" }), "recipient_invalid"],
-    ["SMS: mottaker med mellomrom", smsEnv({ [NAMES.recipient]: "+44 7700 900123" }), "recipient_invalid"],
-    ["SMS: mottaker starter på 0 etter plusstegnet", smsEnv({ [NAMES.recipient]: "+0447700900123" }), "recipient_invalid"],
-    ["SMS: mottaker for kort", smsEnv({ [NAMES.recipient]: "+12345" }), "recipient_invalid"],
-    ["SMS: mottaker for lang (16 sifre)", smsEnv({ [NAMES.recipient]: "+1234567890123456" }), "recipient_invalid"],
+    ["SMS: mottaker uten pluss", smsEnv({ [NAMES.recipient]: withoutPlus }), "recipient_invalid"],
+    ["SMS: mottaker med mellomrom", smsEnv({ [NAMES.recipient]: `${RECIPIENT.slice(0, 3)} ${RECIPIENT.slice(3)}` }), "recipient_invalid"],
+    ["SMS: mottaker starter på 0 etter plusstegnet", smsEnv({ [NAMES.recipient]: `+0${withoutPlus}` }), "recipient_invalid"],
+    ["SMS: mottaker for kort", smsEnv({ [NAMES.recipient]: `+${"1".repeat(5)}` }), "recipient_invalid"],
+    ["SMS: mottaker for lang (16 sifre)", smsEnv({ [NAMES.recipient]: `+${"1".repeat(16)}` }), "recipient_invalid"],
     ["SMS: mottaker er en e-postadresse", smsEnv({ [NAMES.recipient]: "someone@example.invalid" }), "recipient_invalid"],
     ["SMS: nøkkel mangler", smsEnv({ [NAMES.credential]: undefined }), "credential_missing"],
     ["SMS: nøkkel for kort", smsEnv({ [NAMES.credential]: "kort" }), "credential_invalid"],
-    ["SMS: nøkkel med mellomrom", smsEnv({ [NAMES.credential]: "to ord her ok" }), "credential_invalid"],
-    ["SMS: nøkkel over flere linjer", smsEnv({ [NAMES.credential]: "forste-linje-ok\nandre-linje-ok" }), "credential_invalid"],
-    ["SMS: nøkkel med ikke-ASCII", smsEnv({ [NAMES.credential]: "nøkkel-med-æøå-123456" }), "credential_invalid"],
-    ["SMS: nøkkel for lang", smsEnv({ [NAMES.credential]: "x".repeat(257) }), "credential_invalid"],
+    ["SMS: nøkkel 19 tegn (under Twilio-formen)", smsEnv({ [NAMES.credential]: "a".repeat(19) }), "credential_invalid"],
+    ["SMS: nøkkel 65 tegn (over Twilio-formen)", smsEnv({ [NAMES.credential]: "a".repeat(65) }), "credential_invalid"],
+    ["SMS: nøkkel med mellomrom", smsEnv({ [NAMES.credential]: "to ord her ok og mer tekst" }), "credential_invalid"],
+    ["SMS: nøkkel med bindestrek (ikke Twilio-formen)", smsEnv({ [NAMES.credential]: "forste-linje-ok-andre-linje-ok" }), "credential_invalid"],
+    ["SMS: nøkkel over flere linjer", smsEnv({ [NAMES.credential]: "forsteLinjeOkOgLang\nandreLinjeOkOgLang" }), "credential_invalid"],
+    ["SMS: nøkkel med ikke-ASCII", smsEnv({ [NAMES.credential]: "nøkkelMedÆøåTegn1234567890" }), "credential_invalid"],
+    ["SMS: nøkkel er en Telegram-nøkkel (feil kanal)", smsEnv({ [NAMES.credential]: TG_CREDENTIAL }), "credential_invalid"],
     ["SMS: avsender mangler", smsEnv({ [NAMES.sender]: undefined }), "sender_missing"],
     ["SMS: avsender ugyldig", smsEnv({ [NAMES.sender]: "JARVIS" }), "sender_invalid"],
     ["SMS: konto mangler", smsEnv({ [NAMES.account]: undefined }), "account_missing"],
     ["SMS: konto for kort", smsEnv({ [NAMES.account]: "AC123" }), "account_invalid"],
-    ["SMS: konto med bindestrek", smsEnv({ [NAMES.account]: "AC0123456789-abcdef" }), "account_invalid"],
+    ["SMS: konto med bindestrek", smsEnv({ [NAMES.account]: `${ACCOUNT.slice(0, 12)}-${ACCOUNT.slice(13)}` }), "account_invalid"],
     ["Telegram: mottaker mangler", telegramEnv({ [NAMES.recipient]: undefined }), "recipient_missing"],
     ["Telegram: chat-id er ikke tall", telegramEnv({ [NAMES.recipient]: "@kanalnavn" }), "recipient_invalid"],
     ["Telegram: chat-id for kort", telegramEnv({ [NAMES.recipient]: "1234" }), "recipient_invalid"],
-    ["Telegram: nøkkel mangler", telegramEnv({ [NAMES.credential]: undefined }), "credential_missing"]
+    ["Telegram: nøkkel mangler", telegramEnv({ [NAMES.credential]: undefined }), "credential_missing"],
+    ["Telegram: nøkkel uten kolon (ikke bot-formen)", telegramEnv({ [NAMES.credential]: CREDENTIAL }), "credential_invalid"],
+    ["Telegram: nøkkel med skråstrek (kunne endret URL-stien)", telegramEnv({ [NAMES.credential]: `${TG_CREDENTIAL.slice(0, 12)}/x${TG_CREDENTIAL.slice(14)}` }), "credential_invalid"],
+    ["Telegram: nøkkel med mellomrom", telegramEnv({ [NAMES.credential]: `${TG_CREDENTIAL} x` }), "credential_invalid"],
+    ["Telegram: nøkkel med spørsmålstegn eller prosent (URL-metategn)", telegramEnv({ [NAMES.credential]: `${TG_CREDENTIAL}?x=%2F` }), "credential_invalid"],
+    ["Telegram: bot-id uten tall", telegramEnv({ [NAMES.credential]: `abcde${TG_CREDENTIAL.slice(5)}` }), "credential_invalid"]
   ];
   for (const [name, env, code] of cases) {
     it(`ugyldig: ${name} -> ${code}; resultatet bærer kun status og kode`, () => {
@@ -178,9 +194,9 @@ describe("C: konfigurasjonskilder (miljø først, så hemmelighetsleverandør)",
     const src = new EnvAlertChannelConfigSource(env);
     const first = await src.resolve();
     expect(first.status).toBe("configured");
-    env[NAMES.recipient] = "+447700900999";
+    env[NAMES.recipient] = syntheticRecipient(2);
     const second = await src.resolve();
-    expect(second.status === "configured" && second.config.recipient.reveal()).toBe("+447700900999");
+    expect(second.status === "configured" && second.config.recipient.reveal()).toBe(syntheticRecipient(2));
     delete env[NAMES.kind];
     expect(await src.resolve()).toEqual({ status: "unconfigured" });
   });
@@ -217,17 +233,18 @@ describe("C: konfigurasjonskilder (miljø først, så hemmelighetsleverandør)",
   const configured = (id: string): AlertChannelConfigSource => ({ resolve: () => Promise.resolve(parseChannelConfig((n) => smsEnv({ [NAMES.recipient]: id })[NAMES[n]])) });
   const fixed = (r: ChannelConfigResult): AlertChannelConfigSource => ({ resolve: () => Promise.resolve(r) });
   const recipientOf = (r: ChannelConfigResult): string | null => (r.status === "configured" ? r.config.recipient.reveal() : null);
+  const [R1, R2, R3] = [syntheticRecipient(1), syntheticRecipient(2), syntheticRecipient(3)];
 
   it("kjeden: første konfigurerte vinner", async () => {
-    const r = await new ChainedAlertChannelConfigSource([fixed({ status: "unconfigured" }), configured("+447700900111"), configured("+447700900222")]).resolve();
-    expect(recipientOf(r)).toBe("+447700900111");
+    const r = await new ChainedAlertChannelConfigSource([fixed({ status: "unconfigured" }), configured(R1), configured(R2)]).resolve();
+    expect(recipientOf(r)).toBe(R1);
   });
   it("kjeden: en UGYLDIG kilde stopper kjeden (en feilkonfigurert kilde skjules ikke av en neste)", async () => {
-    const r = await new ChainedAlertChannelConfigSource([fixed({ status: "invalid", code: "credential_invalid" }), configured("+447700900111")]).resolve();
+    const r = await new ChainedAlertChannelConfigSource([fixed({ status: "invalid", code: "credential_invalid" }), configured(R1)]).resolve();
     expect(r).toEqual({ status: "invalid", code: "credential_invalid" });
   });
   it("kjeden: utilgjengelig eller ikke konfigurert prøver neste; utilgjengelig huskes hvis ingen andre er konfigurert", async () => {
-    expect(recipientOf(await new ChainedAlertChannelConfigSource([fixed({ status: "unavailable", code: "secret_provider_unavailable" }), configured("+447700900333")]).resolve())).toBe("+447700900333");
+    expect(recipientOf(await new ChainedAlertChannelConfigSource([fixed({ status: "unavailable", code: "secret_provider_unavailable" }), configured(R3)]).resolve())).toBe(R3);
     expect(await new ChainedAlertChannelConfigSource([fixed({ status: "unavailable", code: "secret_provider_unavailable" }), fixed({ status: "unconfigured" })]).resolve()).toEqual({ status: "unavailable", code: "secret_provider_unavailable" });
     expect(await new ChainedAlertChannelConfigSource([fixed({ status: "unconfigured" }), fixed({ status: "unconfigured" })]).resolve()).toEqual({ status: "unconfigured" });
     expect(await new ChainedAlertChannelConfigSource([]).resolve()).toEqual({ status: "unconfigured" });
@@ -239,22 +256,31 @@ describe("C: konfigurasjonskilder (miljø først, så hemmelighetsleverandør)",
   });
 });
 
-describe("D: den faste malen (alvor, type, tid, korrelasjons-id; ingenting annet)", () => {
+describe("D: den faste malen (alvor, type, tid, hashet sporingsreferanse; ingenting annet)", () => {
   it("nøyaktig tekst for et varsel og for et testvarsel", () => {
-    expect(renderIndependentAlertText(ALERT)).toBe("JARVIS SIKKERHETSVARSEL; alvor: KRITISK; type: recovery_or_passkey; tid: 2026-12-03T06:00:00Z; ref: corr-abc-123");
+    expect(renderIndependentAlertText(ALERT)).toBe(`JARVIS SIKKERHETSVARSEL; alvor: KRITISK; type: recovery_or_passkey; tid: 2026-12-03T06:00:00Z; ref: ${REF}`);
     expect(renderIndependentAlertText({ kind: "test", occurred_at: AT })).toBe("JARVIS SIKKERHETSVARSEL; TEST av varslingskanalen; tid: 2026-12-03T06:00:00Z; ingen handling kreves");
   });
 
-  it("uten korrelasjon er `ref` bindestrek; en lang id kuttes til 48 tegn", () => {
+  it("ref er de 12 første hex-tegnene av sha256 over korrelasjons-id-en (aldri id-en selv): en domenelignende id når aldri telefonen", () => {
+    expect(REF).toMatch(/^[0-9a-f]{12}$/);
+    expect(independentAlertRef("corr-abc-123")).toBe(REF);
+    expect(independentAlertRef("corr-abc-124")).not.toBe(REF);
+    const text = renderIndependentAlertText({ ...ALERT, correlation_id: "login.evil-bank.example.com" });
+    expect(text).not.toContain("evil-bank");
+    expect(text.endsWith(`; ref: ${independentAlertRef("login.evil-bank.example.com")}`)).toBe(true);
+  });
+
+  it("uten korrelasjon er `ref` bindestrek; en lang id gir fortsatt en kort hash", () => {
     expect(renderIndependentAlertText({ ...ALERT, correlation_id: null })).toMatch(/; ref: -$/);
     const long = `a${"b".repeat(127)}`;
     const text = renderIndependentAlertText({ ...ALERT, correlation_id: long });
-    expect(text.endsWith(`; ref: ${long.slice(0, 48)}`)).toBe(true);
+    expect(text.endsWith(`; ref: ${independentAlertRef(long)}`)).toBe(true);
     expect(text).not.toContain(long);
   });
 
-  it("alle alvorsgrader og alle regler gir en melding i fast form: ren GSM-7-ASCII og inntil 160 tegn", () => {
-    const FORM = /^JARVIS SIKKERHETSVARSEL; alvor: (LAV|MIDDELS|HOY|KRITISK); type: [a-z_]+; tid: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z; ref: [A-Za-z0-9_.:-]+$/;
+  it("alle alvorsgrader og alle regler gir en melding i fast form: ren GSM-7-ASCII og høyst 118 tegn", () => {
+    const FORM = /^JARVIS SIKKERHETSVARSEL; alvor: (LAV|MIDDELS|HOY|KRITISK); type: [a-z_]+; tid: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z; ref: [0-9a-f]{12}$/;
     let longest = 0;
     for (const severity of SECURITY_RISK_LEVELS) {
       for (const type of SECURITY_RULE_IDS) {
@@ -265,7 +291,7 @@ describe("D: den faste malen (alvor, type, tid, korrelasjons-id; ingenting annet
       }
     }
     expect(longest).toBeLessThanOrEqual(160);
-    expect(longest).toBe(154);
+    expect(longest).toBe(118);
   });
 
   it("alvorsetikettene er pinnet per grad", () => {
@@ -317,13 +343,15 @@ describe("E: kanalen (ProviderIndependentAlertChannel) over en fake transport", 
     const t = new FakeTransport();
     const r = await channelOf(smsEnv(), { sms: t }).send(ALERT);
     expect(r).toEqual({ ok: true });
-    expect(t.sent).toEqual([{ request: { recipient: RECIPIENT, sender: SENDER, account: ACCOUNT, text: renderIndependentAlertText(ALERT) }, credential: CREDENTIAL }]);
+    expect(t.sent).toEqual([{ recipient: RECIPIENT, sender: SENDER, account: ACCOUNT, text: renderIndependentAlertText(ALERT) }]);
+    expect(t.credentials).toEqual([CREDENTIAL]);
   });
 
   it("Telegram: mottaker er chat-id; avsender og konto er null", async () => {
     const t = new FakeTransport();
     expect(await channelOf(telegramEnv(), { telegram: t }).send(ALERT)).toEqual({ ok: true });
-    expect(t.sent[0]).toEqual({ request: { recipient: CHAT_ID, sender: null, account: null, text: renderIndependentAlertText(ALERT) }, credential: CREDENTIAL });
+    expect(t.sent[0]).toEqual({ recipient: CHAT_ID, sender: null, account: null, text: renderIndependentAlertText(ALERT) });
+    expect(t.credentials[0]).toBe(TG_CREDENTIAL);
   });
 
   it("valgt kanal bruker KUN sin transport (SMS-konfigurasjon rører aldri Telegram-transporten)", async () => {
@@ -338,10 +366,19 @@ describe("E: kanalen (ProviderIndependentAlertChannel) over en fake transport", 
     const t = new FakeTransport();
     const ch = channelOf(env, { sms: t });
     await ch.send(ALERT);
-    env[NAMES.recipient] = "+447700900888";
-    env[NAMES.credential] = `${CREDENTIAL}-rotert`;
+    env[NAMES.recipient] = syntheticRecipient(3);
+    env[NAMES.credential] = `${CREDENTIAL}Rotert`;
     await ch.send(ALERT);
-    expect(t.sent.map((s) => [s.request.recipient, s.credential])).toEqual([[RECIPIENT, CREDENTIAL], ["+447700900888", `${CREDENTIAL}-rotert`]]);
+    expect(t.sent.map((s, i) => [s.recipient, t.credentials[i]])).toEqual([[RECIPIENT, CREDENTIAL], [syntheticRecipient(3), `${CREDENTIAL}Rotert`]]);
+  });
+
+  it("avbruddssignalet gis videre til transporten (uendret objekt); uten signal får transporten ingen tredje parameter", async () => {
+    const t = new FakeTransport();
+    const ch = channelOf(smsEnv(), { sms: t });
+    const controller = new AbortController();
+    await ch.send(ALERT, { signal: controller.signal });
+    await ch.send(ALERT);
+    expect(t.signals).toEqual([controller.signal, undefined]);
   });
 
   const configCodes: Array<[string, Record<string, string | undefined>, ChannelFailureCode]> = [
@@ -373,7 +410,7 @@ describe("E: kanalen (ProviderIndependentAlertChannel) over en fake transport", 
   it("hver kode transporten kan svare med går uendret videre", async () => {
     for (const code of CHANNEL_FAILURE_CODES) {
       const t = new FakeTransport();
-      t.next = [{ ok: false, code }];
+      t.steps = [{ ok: false, code }];
       expect(await channelOf(smsEnv(), { sms: t }).send(ALERT), code).toEqual({ ok: false, code });
     }
   });
@@ -381,7 +418,7 @@ describe("E: kanalen (ProviderIndependentAlertChannel) over en fake transport", 
   it("en ukjent/fritekst-kode fra transporten blir `transport_error` (leverandørtekst slipper aldri gjennom)", async () => {
     for (const code of [`Twilio sa: ${RECIPIENT} er ugyldig`, "", "TRANSPORT_REJECTED", "transport_rejected ", undefined, 7, null]) {
       const t = new FakeTransport();
-      t.next = [{ ok: false, code: code as ChannelFailureCode }];
+      t.steps = [{ ok: false, code: code as ChannelFailureCode }];
       const r = await channelOf(smsEnv(), { sms: t }).send(ALERT);
       expect(r, String(code)).toEqual({ ok: false, code: "transport_error" });
     }
@@ -390,7 +427,7 @@ describe("E: kanalen (ProviderIndependentAlertChannel) over en fake transport", 
   it("en transport som KASTER (med verdier i feilteksten) gir `transport_error` uten verdier; en meningsløs retur likeså", async () => {
     for (const step of ["throw", "garbage"] as const) {
       const t = new FakeTransport();
-      t.next = [step];
+      t.steps = [step];
       const r = await channelOf(smsEnv(), { sms: t }).send(ALERT);
       expect(r).toEqual({ ok: false, code: "transport_error" });
       expect(leaks(JSON.stringify(r))).toEqual([]);
@@ -436,7 +473,7 @@ describe("E: kanalen (ProviderIndependentAlertChannel) over en fake transport", 
     const ch = channelOf(smsEnv(), { sms: t });
     const types: SecurityRuleId[] = ["recovery_or_passkey", "break_glass", "finance_signal", "tenant_escape_attempt"];
     await Promise.all(types.map((type) => ch.send({ ...ALERT, type })));
-    expect(t.sent.map((s) => /type: ([a-z_]+);/.exec(s.request.text)?.[1]).sort()).toEqual([...types].sort());
+    expect(t.sent.map((s) => /type: ([a-z_]+);/.exec(s.text)?.[1]).sort()).toEqual([...types].sort());
   });
 });
 
@@ -445,13 +482,13 @@ describe("F: selvtest (kanalvalg testes før produksjon; resultat ok/feil, aldri
     const t = new FakeTransport();
     const r = await channelOf(smsEnv(), { sms: t }).selfTest();
     expect(r).toEqual({ ok: true, kind: "sms", code: null, tested_at: AT });
-    expect(t.sent[0]?.request.text).toBe("JARVIS SIKKERHETSVARSEL; TEST av varslingskanalen; tid: 2026-12-03T06:00:00Z; ingen handling kreves");
+    expect(t.sent[0]?.text).toBe("JARVIS SIKKERHETSVARSEL; TEST av varslingskanalen; tid: 2026-12-03T06:00:00Z; ingen handling kreves");
     expect(leaks(JSON.stringify(r))).toEqual([]);
   });
 
   it("feilet: ok false, kanaltype og kode; ikke konfigurert: kanaltype null", async () => {
     const t = new FakeTransport();
-    t.next = [{ ok: false, code: "transport_rejected" }];
+    t.steps = [{ ok: false, code: "transport_rejected" }];
     expect(await channelOf(telegramEnv(), { telegram: t }).selfTest()).toEqual({ ok: false, kind: "telegram", code: "transport_rejected", tested_at: AT });
     expect(await channelOf({}, { sms: t }).selfTest()).toEqual({ ok: false, kind: null, code: "channel_not_configured", tested_at: AT });
     expect(await channelOf(smsEnv({ [NAMES.sender]: "x" }), { sms: t }).selfTest()).toEqual({ ok: false, kind: null, code: "channel_config_invalid", tested_at: AT });
@@ -464,7 +501,7 @@ describe("F: selvtest (kanalvalg testes før produksjon; resultat ok/feil, aldri
 
   it("selvtestresultatet bærer aldri mottaker, konto eller nøkkel, heller ikke når transporten kaster", async () => {
     const t = new FakeTransport();
-    t.next = ["throw"];
+    t.steps = ["throw"];
     const r = await channelOf(smsEnv(), { sms: t }).selfTest();
     expect(r.code).toBe("transport_error");
     expect(leaks(JSON.stringify(r))).toEqual([]);
@@ -484,27 +521,28 @@ describe("F: selvtest (kanalvalg testes før produksjon; resultat ok/feil, aldri
   });
 });
 
-describe("G: sinken (IndependentChannelAlertSink): AlertSink over kanalen", () => {
-  const sinkOf = (t: FakeTransport, extra: { maxPerHour?: number; now?: () => number } = {}): IndependentChannelAlertSink =>
+describe("G: sinken (IndependentChannelAlertSink): AlertSink over kanalen (tak, tiers og delbudsjett: `wpmc13a-sink-budget`)", () => {
+  const sinkOf = (t: FakeTransport, extra: { maxPerHour?: number; highReservePerHour?: number; criticalReservePerHour?: number; perTenantLowPerHour?: number; now?: () => number } = {}): IndependentChannelAlertSink =>
     new IndependentChannelAlertSink({ channel: channelOf(smsEnv(), { sms: t }), now: () => NOW, ...extra });
+  const noReserve = { highReservePerHour: 0, criticalReservePerHour: 0 };
 
-  it("leverer varselet som den faste malen (alvor, regel-type, tid, korrelasjons-id) og ingenting annet", async () => {
+  it("leverer varselet som den faste malen (alvor, regel-type, tid, hashet referanse) og ingenting annet", async () => {
     const t = new FakeTransport();
     expect(await sinkOf(t).deliver(notification())).toEqual({ ok: true });
-    const text = t.sent[0]?.request.text ?? "";
-    expect(text).toBe("JARVIS SIKKERHETSVARSEL; alvor: KRITISK; type: recovery_or_passkey; tid: 2026-12-03T06:00:00Z; ref: corr-abc-123");
-    for (const word of ["t-secret-tenant", "a-0001", "notify_", "elevate", "org"]) expect(text).not.toContain(word);
+    const text = t.sent[0]?.text ?? "";
+    expect(text).toBe(`JARVIS SIKKERHETSVARSEL; alvor: KRITISK; type: recovery_or_passkey; tid: 2026-12-03T06:00:00Z; ref: ${REF}`);
+    for (const word of ["t-secret-tenant", "a-0001", "notify_", "elevate", "org", "corr-abc"]) expect(text).not.toContain(word);
   });
 
   it("en varsling uten korrelasjon sendes med `ref: -`", async () => {
     const t = new FakeTransport();
     await sinkOf(t).deliver(notification({ correlation_id: null }));
-    expect(t.sent[0]?.request.text).toMatch(/; ref: -$/);
+    expect(t.sent[0]?.text).toMatch(/; ref: -$/);
   });
 
   it("en feil fra kanalen går videre som kort kode (recorderen gjør den til `health_alert`)", async () => {
     const t = new FakeTransport();
-    t.next = [{ ok: false, code: "transport_unreachable" }];
+    t.steps = [{ ok: false, code: "transport_unreachable" }];
     expect(await sinkOf(t).deliver(notification())).toEqual({ ok: false, code: "transport_unreachable" });
     expect(await new IndependentChannelAlertSink({ channel: channelOf({}, {}), now: () => NOW }).deliver(notification())).toEqual({ ok: false, code: "channel_not_configured" });
   });
@@ -521,18 +559,18 @@ describe("G: sinken (IndependentChannelAlertSink): AlertSink over kanalen", () =
     expect(t.sent).toEqual([]);
   });
 
-  it("timebudsjett: 30 per time som standard; den 31. avvises med `delivery_rate_limited` uten at transporten kalles", async () => {
+  it("timebudsjett: grunnbudsjettet er 30 per time for middels/lav; den 31. avvises med `delivery_rate_limited` uten at transporten kalles", async () => {
     const t = new FakeTransport();
-    const sink = sinkOf(t);
-    for (let i = 0; i < 30; i += 1) expect((await sink.deliver(notification())).ok, String(i)).toBe(true);
-    expect(await sink.deliver(notification())).toEqual({ ok: false, code: "delivery_rate_limited" });
+    const sink = sinkOf(t, { perTenantLowPerHour: 1_000 });
+    for (let i = 0; i < 30; i += 1) expect((await sink.deliver(notification({ severity: "medium", rule_id: "device_change" }))).ok, String(i)).toBe(true);
+    expect(await sink.deliver(notification({ severity: "medium", rule_id: "device_change" }))).toEqual({ ok: false, code: "delivery_rate_limited" });
     expect(t.sent).toHaveLength(30);
   });
 
   it("vinduet er halvåpent: etter nøyaktig én time er plassen fri; ett millisekund før er den fortsatt tatt", async () => {
     const t = new FakeTransport();
     let now = NOW;
-    const sink = sinkOf(t, { maxPerHour: 1, now: () => now });
+    const sink = sinkOf(t, { maxPerHour: 1, ...noReserve, now: () => now });
     expect((await sink.deliver(notification())).ok).toBe(true);
     now = NOW + 3_599_999;
     expect(await sink.deliver(notification())).toEqual({ ok: false, code: "delivery_rate_limited" });
@@ -542,13 +580,13 @@ describe("G: sinken (IndependentChannelAlertSink): AlertSink over kanalen", () =
 
   it("en mislykket sending frigir plassen (en kanal som er nede spiser ikke timebudsjettet); et UKJENT utfall beholder den", async () => {
     const down = new FakeTransport();
-    down.next = Array.from({ length: 5 }, () => ({ ok: false as const, code: "transport_unreachable" as const }));
-    const sinkDown = sinkOf(down, { maxPerHour: 2 });
+    down.steps = Array.from({ length: 5 }, () => ({ ok: false as const, code: "transport_unreachable" as const }));
+    const sinkDown = sinkOf(down, { maxPerHour: 2, ...noReserve });
     for (let i = 0; i < 5; i += 1) expect(await sinkDown.deliver(notification())).toEqual({ ok: false, code: "transport_unreachable" });
     expect(down.sent).toHaveLength(5);
     const unknown = new FakeTransport();
-    unknown.next = Array.from({ length: 3 }, () => ({ ok: false as const, code: "transport_outcome_unknown" as const }));
-    const sinkUnknown = sinkOf(unknown, { maxPerHour: 2 });
+    unknown.steps = Array.from({ length: 3 }, () => ({ ok: false as const, code: "transport_outcome_unknown" as const }));
+    const sinkUnknown = sinkOf(unknown, { maxPerHour: 2, ...noReserve });
     expect(await sinkUnknown.deliver(notification())).toEqual({ ok: false, code: "transport_outcome_unknown" });
     expect(await sinkUnknown.deliver(notification())).toEqual({ ok: false, code: "transport_outcome_unknown" });
     expect(await sinkUnknown.deliver(notification())).toEqual({ ok: false, code: "delivery_rate_limited" });
@@ -558,7 +596,7 @@ describe("G: sinken (IndependentChannelAlertSink): AlertSink over kanalen", () =
   it("samtidighet: plassene reserveres FØR sendingen, så 10 samtidige mot en treg transport slipper nøyaktig `maxPerHour` gjennom", async () => {
     const t = new FakeTransport();
     t.delay = 10;
-    const sink = sinkOf(t, { maxPerHour: 3 });
+    const sink = sinkOf(t, { maxPerHour: 3, ...noReserve });
     const results = await Promise.all(Array.from({ length: 10 }, () => sink.deliver(notification())));
     expect(results.filter((r) => r.ok)).toHaveLength(3);
     expect(results.filter((r) => !r.ok && r.code === "delivery_rate_limited")).toHaveLength(7);

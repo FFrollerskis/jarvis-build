@@ -8,9 +8,12 @@
 //   send                        tørrkjøring: samme som `status`, sier at ingenting ble sendt
 //   send --confirm send-test    sender ÉT fast testvarsel til mottakeren og skriver resultatet
 //
-// UTDATA: én JSON-linje med lukkede felt (`ok`, `kind`, `code`, `tested_at`). Aldri mottaker, avsender, konto, nøkkel eller meldingstekst (verdiene er `RedactedValue`, feilene korte koder). Avslutningskode: 0 = klar/vellykket,
+// UTDATA: én JSON-linje med lukkede felt (`ok`, `kind`, `code`, `tested_at`, `source`). Aldri mottaker, avsender, konto, nøkkel eller meldingstekst (verdiene er `RedactedValue`, feilene korte koder). Avslutningskode: 0 = klar/vellykket,
 // 1 = ikke klar/mislyktes, 2 = feil bruk. Resultatet lagres ikke i databasen (det finnes ingen databasetilgang her); eieren tar vare på linjen i sin egen go-live-logg.
-import { EnvAlertChannelConfigSource, runChannelSelfTest, type ChannelSelfTestResult, type IndependentAlertChannel } from "@jarvis/core";
+//
+// KILDER (D-497, B INFO): kanalen leser miljøet FØRST og så hemmelighetsleverandøren (som i api-prosessen). Selvtesten dekker begge når kommandoen får en hemmelighetsleverandør (prosess-inngangen gir Infisical, som ikke trenger databasen); `source` i utdata
+// sier hvilken kilde som ble testet (`env`, `secret_provider`, eller `none` når ingen av dem har en kanal). Gis ingen leverandør, dekkes kun miljøet, og `source: "none"` betyr da «ikke funnet i miljøet» (PARTIAL: en kanal som kun ligger i leverandøren vises ikke).
+import { EnvAlertChannelConfigSource, SecretProviderAlertChannelConfigSource, runChannelSelfTest, type ChannelConfigResult, type ChannelSelfTestResult, type IndependentAlertChannel } from "@jarvis/core";
 import { createSecurityAlertChannel } from "./security-alert-channel.ts";
 
 export const SECURITY_CHANNEL_SELFTEST_CONFIRM = "send-test";
@@ -24,6 +27,8 @@ export interface SecurityChannelSelfTestDeps {
   env: Readonly<Record<string, string | undefined>>;
   io: SecurityChannelSelfTestIo;
   now?: () => number;
+  /** Valgfri hemmelighetsleverandør (kanalens andre kilde, brukt kun når miljøet ikke har en kanal). Utelatt: kun miljøet er testet. */
+  secretProvider?: { get(ref: string): Promise<string | null | undefined> };
   /** Kun tester: en egen kanal (ellers den ekte, over de eksisterende adapterne). */
   channel?: IndependentAlertChannel;
 }
@@ -32,6 +37,17 @@ const USAGE = "bruk: security-channel-selftest status | send [--confirm send-tes
 
 function line(value: Record<string, unknown>): string {
   return JSON.stringify(value);
+}
+
+export type SecurityChannelSource = "env" | "secret_provider" | "none";
+
+/** Samme rekkefølge som kanalen selv: miljøet først (en klar eller feilkonfigurert miljøkanal avgjør), så hemmelighetsleverandøren. */
+async function resolveReadiness(deps: SecurityChannelSelfTestDeps): Promise<{ result: ChannelConfigResult; source: SecurityChannelSource }> {
+  const fromEnv = await new EnvAlertChannelConfigSource(deps.env).resolve();
+  if (fromEnv.status === "configured" || fromEnv.status === "invalid") return { result: fromEnv, source: "env" };
+  if (deps.secretProvider === undefined) return { result: fromEnv, source: "none" };
+  const fromProvider = await new SecretProviderAlertChannelConfigSource(deps.secretProvider).resolve();
+  return { result: fromProvider, source: fromProvider.status === "unconfigured" ? "none" : "secret_provider" };
 }
 
 export async function runSecurityChannelSelfTestCli(args: readonly string[], deps: SecurityChannelSelfTestDeps): Promise<number> {
@@ -49,29 +65,33 @@ export async function runSecurityChannelSelfTestCli(args: readonly string[], dep
   }
   if (rest.length === 2) confirm = rest[1];
 
-  // Klar? (kun lesing av miljøet; ingenting sendes).
-  const resolved = await new EnvAlertChannelConfigSource(deps.env).resolve();
+  // Klar? (kun lesing av kildene; ingenting sendes).
+  const { result: resolved, source } = await resolveReadiness(deps);
   if (resolved.status !== "configured") {
-    io.out(line({ security_channel: { ready: false, status: resolved.status, code: "code" in resolved ? resolved.code : null } }));
-    io.err("kanalen er ikke klar: se koden over og docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md");
+    io.out(line({ security_channel: { ready: false, status: resolved.status, code: "code" in resolved ? resolved.code : null, source } }));
+    io.err(deps.secretProvider === undefined
+      ? "kanalen er ikke klar (kun miljøet er sjekket): se koden over og docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md"
+      : "kanalen er ikke klar (miljøet og hemmelighetsleverandøren er sjekket): se koden over og docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md");
     return 1;
   }
   const kind = resolved.config.kind;
   if (command === "status") {
-    io.out(line({ security_channel: { ready: true, status: "configured", kind } }));
+    io.out(line({ security_channel: { ready: true, status: "configured", kind, source } }));
     return 0;
   }
   if (confirm !== SECURITY_CHANNEL_SELFTEST_CONFIRM) {
-    io.out(line({ security_channel_selftest: { dry_run: true, kind, sent: false } }));
+    io.out(line({ security_channel_selftest: { dry_run: true, kind, sent: false, source } }));
     io.err(`ingenting sendt (tørrkjøring). Legg til: --confirm ${SECURITY_CHANNEL_SELFTEST_CONFIRM}`);
     return confirm === undefined ? 0 : 2;
   }
 
-  const channel = deps.channel ?? createSecurityAlertChannel({ env: deps.env, ...(deps.now === undefined ? {} : { now: deps.now }) });
+  const channel =
+    deps.channel ??
+    createSecurityAlertChannel({ env: deps.env, ...(deps.secretProvider === undefined ? {} : { secretProvider: deps.secretProvider }), ...(deps.now === undefined ? {} : { now: deps.now }) });
   const result: ChannelSelfTestResult = await runChannelSelfTest({
     channel,
     record: (r) => {
-      io.out(line({ security_channel_selftest: { ok: r.ok, kind: r.kind, code: r.code, tested_at: r.tested_at } }));
+      io.out(line({ security_channel_selftest: { ok: r.ok, kind: r.kind, code: r.code, tested_at: r.tested_at, source } }));
       return Promise.resolve();
     }
   });

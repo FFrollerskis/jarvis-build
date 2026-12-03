@@ -17,22 +17,24 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "schema_version": "1.0.0",
     "files": [
       "modules/core/src/security-events/alert-sink.ts",
       "modules/core/src/security-events/alerts.ts",
       "modules/core/src/security-events/channel.ts",
+      "modules/core/src/security-events/delivery.ts",
       "modules/core/src/security-events/flood.ts",
       "modules/core/src/security-events/index.ts",
       "modules/core/src/security-events/rate-limit.ts",
       "modules/core/src/security-events/recorder.ts",
       "modules/core/src/security-events/rules.ts",
       "modules/core/src/security-events/store.ts",
+      "modules/core/src/security-events/triage.ts",
       "packages/contracts/src/security-event.ts"
     ],
-    "fingerprint": "sha256:461bae73f3dba3c1dc9f4dbf8e0056f6216896801049d51f20f050c68acdcea0",
-    "changed_at": "2026-12-03T09:37:29.817Z"
+    "fingerprint": "sha256:ca145b8c3f20bf663acc5691099e4f9cbc6df7841443688ee813cdb3c30a618c",
+    "changed_at": "2026-12-03T14:48:27.120Z"
   },
   "code_paths": [
     "apps/api/src/mc-security-events.ts",
@@ -94,7 +96,7 @@
   "pending_work": [
     {
       "wp": "WP-MC13a-hooks",
-      "note": "Produsent-hooks (policy-gateway, enhet, org-bytte, tilkobling, hemmelighet, finans, vakthund) og kobling av rate-limit-biblioteket i rutene er ikke gjort; oppfølger-WP.",
+      "note": "Produsent-hooks (policy-gateway, enhet, org-bytte, tilkobling, hemmelighet, finans, vakthund) og rute-kobling av rate-limit er ikke gjort. Hooken må binde tenanten (boundTenantId) og koble en SecurityAlertTriageAuthority (eierbevis) før noen kan anerkjenne eller løse.",
       "reserved_migrations": []
     },
     {
@@ -108,6 +110,7 @@
   "notes": [
     "Hendelser og varsler er projeksjoner/tillegg til policy-journalen (migrasjon 108) og incident-livssyklusen (096-098), ikke et konkurrerende tredje system.",
     "Plattform-scope-hendelser lagres i eierens systemtenant med scope=platform; et ekte plattformplan er MC9 (DEFERRED).",
-    "Kanalens mottaker og nøkkel ligger utenfor tilkoblingsregisteret (miljø eller hemmelighetsleverandør); selvtesten dekker miljøkilden, ikke en ekte leverandør (NOT VERIFIED)."
+    "Kanalens mottaker og nøkkel ligger utenfor tilkoblingsregisteret (miljø eller hemmelighetsleverandør); selvtesten dekker begge kildene (miljøet først, så Infisical via prosess-inngangen) og sier hvilken i `source`, men ingen ekte leverandør er prøvd (NOT VERIFIED).",
+    "Leveringsmodellen (lease, pause for alle forsøk, høy og kritisk gis aldri opp, utsettelse er ikke et forsøk) og anerkjenning/løsning som fail-closed autoritet (standard nekt alt) står i docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md."
   ]
 }

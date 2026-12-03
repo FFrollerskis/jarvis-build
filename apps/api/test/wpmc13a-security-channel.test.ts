@@ -3,30 +3,33 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderRejectedError } from "@jarvis/comms";
-import { SECURITY_ALERT_CHANNEL_ENV, type AlertTransport, type ChannelSelfTestResult, type IndependentAlertChannel, type IndependentAlertMessage } from "@jarvis/core";
-import { classifyAlertTransportError, createSecurityAlertChannel, createSmsAlertTransport, createTelegramAlertTransport } from "../src/security-alert-channel.ts";
+import { SECURITY_ALERT_CHANNEL_ENV, independentAlertRef, type AlertTransport, type ChannelSelfTestResult, type IndependentAlertChannel, type IndependentAlertMessage } from "@jarvis/core";
+import { syntheticAccount, syntheticCredential, syntheticRecipient, syntheticSender, syntheticTelegramCredential } from "../../../modules/core/test/support/mc13a-fixtures.ts";
+import { classifyAlertTransportError, createSecurityAlertChannel, createSelfTestSecretProvider, createSmsAlertTransport, createTelegramAlertTransport } from "../src/security-alert-channel.ts";
 import { SECURITY_CHANNEL_SELFTEST_CONFIRM, runSecurityChannelSelfTestCli } from "../src/security-channel-selftest-cli.ts";
 
 /**
  * WP-MC13a K6 (DV7): adapterne for den uavhengige varslingskanalen og selvtest-kommandoen. INGEN ekte leverandør og ingen nettverk: den globale `fetch` er byttet ut i hver test (en test uten egen stub feiler høyt), så de EKSISTERENDE adapterne
- * (`TwilioSmsAdapter` og `TelegramTransport`, begge via `guardedFetch`) kjører med sin egen kode, og testen ser nøyaktig hva som ville gått ut. Alle verdier er fiktive og bygget i testen.
+ * (`TwilioSmsAdapter` og `TelegramTransport`, begge via `guardedFetch`) kjører med sin egen kode, og testen ser nøyaktig hva som ville gått ut. Alle verdier er fiktive og BYGGET VED KJØRING (repoet er offentlig: ingen literal som ligner et telefonnummer eller en nøkkel).
  */
 const NAMES = SECURITY_ALERT_CHANNEL_ENV;
-const RECIPIENT = "+447700900123"; // reservert fiktivt nummer (britisk drama-område)
-const SENDER = "+447700900456";
-const ACCOUNT = ["AC", "0123456789abcdef0123456789abcdef"].join("");
-const CREDENTIAL = ["fixture", "-credential-", "9a8b7c6d"].join("");
-const CHAT_ID = "-1009876543210";
-const RAW = [RECIPIENT, SENDER, ACCOUNT, CREDENTIAL, CHAT_ID];
+const RECIPIENT = syntheticRecipient();
+const SENDER = syntheticSender();
+const ACCOUNT = syntheticAccount();
+const CREDENTIAL = syntheticCredential();
+const TG_CREDENTIAL = syntheticTelegramCredential();
+const CHAT_ID = ["-100", "9".repeat(10)].join("");
+const RAW = [RECIPIENT, SENDER, ACCOUNT, CREDENTIAL, TG_CREDENTIAL, CHAT_ID];
 const AT = "2026-12-03T06:00:00.000Z";
 const NOW = Date.parse(AT);
 const ALERT: IndependentAlertMessage = { kind: "alert", severity: "critical", type: "recovery_or_passkey", occurred_at: AT, correlation_id: "corr-abc-123" };
-const TEXT = "JARVIS SIKKERHETSVARSEL; alvor: KRITISK; type: recovery_or_passkey; tid: 2026-12-03T06:00:00Z; ref: corr-abc-123";
+/** `ref` er de 12 første hex-tegnene av sha256 over korrelasjons-id-en (aldri id-en selv). */
+const TEXT = `JARVIS SIKKERHETSVARSEL; alvor: KRITISK; type: recovery_or_passkey; tid: 2026-12-03T06:00:00Z; ref: ${independentAlertRef("corr-abc-123")}`;
 
 const smsEnv = (over: Record<string, string | undefined> = {}): Record<string, string | undefined> => ({
   [NAMES.kind]: "sms", [NAMES.recipient]: RECIPIENT, [NAMES.sender]: SENDER, [NAMES.account]: ACCOUNT, [NAMES.credential]: CREDENTIAL, ...over
 });
-const telegramEnv = (): Record<string, string | undefined> => ({ [NAMES.kind]: "telegram", [NAMES.recipient]: CHAT_ID, [NAMES.credential]: CREDENTIAL });
+const telegramEnv = (): Record<string, string | undefined> => ({ [NAMES.kind]: "telegram", [NAMES.recipient]: CHAT_ID, [NAMES.credential]: TG_CREDENTIAL });
 const leaks = (text: string): string[] => RAW.filter((v) => text.includes(v));
 
 interface FetchCall { url: string; init: RequestInit }
@@ -106,17 +109,49 @@ describe("A: SMS over den eksisterende TwilioSmsAdapter (stubbet fetch)", () => 
     expect(calls).toHaveLength(0);
     expect(leaks(JSON.stringify(r))).toEqual([]);
   });
+
+  it("et avbruddssignal AVBRYTER selve forespørselen (ikke bare ventetiden): fetch ser et avbrutt signal, og resultatet er `transport_outcome_unknown` (forespørselen kan ha nådd leverandøren)", async () => {
+    let seen: AbortSignal | undefined;
+    vi.stubGlobal("fetch", (async (url: unknown, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      seen = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        seen?.addEventListener("abort", () => reject(Object.assign(new Error("avbrutt"), { name: "AbortError" })), { once: true });
+      });
+    }) as typeof fetch);
+    const controller = new AbortController();
+    const pending = createSmsAlertTransport().send({ recipient: RECIPIENT, sender: SENDER, account: ACCOUNT, text: TEXT }, CREDENTIAL, { signal: controller.signal });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(seen?.aborted).toBe(false);
+    controller.abort();
+    expect(await pending).toEqual({ ok: false, code: "transport_outcome_unknown" });
+    expect(seen?.aborted).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("uten signal kjører kallet som før, og et allerede avbrutt signal gir et ukjent utfall uten å vente", async () => {
+    vi.stubGlobal("fetch", respond(201, { sid: "SM0123456789abcdef0123456789abcdef" }));
+    expect(await createSmsAlertTransport().send({ recipient: RECIPIENT, sender: SENDER, account: ACCOUNT, text: TEXT }, CREDENTIAL)).toEqual({ ok: true });
+    const aborted = new AbortController();
+    aborted.abort();
+    vi.stubGlobal("fetch", (async (url: unknown, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      if (init?.signal?.aborted === true) throw Object.assign(new Error("avbrutt"), { name: "AbortError" });
+      return new Response("{}", { status: 201 });
+    }) as typeof fetch);
+    expect(await createSmsAlertTransport().send({ recipient: RECIPIENT, sender: SENDER, account: ACCOUNT, text: TEXT }, CREDENTIAL, { signal: aborted.signal })).toEqual({ ok: false, code: "transport_outcome_unknown" });
+  });
 });
 
 describe("B: Telegram over den eksisterende TelegramTransport (stubbet fetch)", () => {
   it("sender nøyaktig ÉN POST til sendMessage med chat-id og tekst; mottakeren er den konfigurerte (ikke JARVIS_TELEGRAM_CHAT_ID)", async () => {
     vi.stubGlobal("fetch", respond(200, { ok: true, result: { message_id: 42 } }));
     vi.stubEnv("JARVIS_TELEGRAM_CHAT_ID", "999999999");
-    const r = await createTelegramAlertTransport().send({ recipient: CHAT_ID, sender: null, account: null, text: TEXT }, CREDENTIAL);
+    const r = await createTelegramAlertTransport().send({ recipient: CHAT_ID, sender: null, account: null, text: TEXT }, TG_CREDENTIAL);
     vi.unstubAllEnvs();
     expect(r).toEqual({ ok: true });
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.url).toBe(`https://api.telegram.org/bot${CREDENTIAL}/sendMessage`);
+    expect(calls[0]?.url).toBe(`https://api.telegram.org/bot${TG_CREDENTIAL}/sendMessage`);
     expect(calls[0]?.init.method).toBe("POST");
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ chat_id: CHAT_ID, text: TEXT });
   });
@@ -129,12 +164,12 @@ describe("B: Telegram over den eksisterende TelegramTransport (stubbet fetch)", 
     ["2xx med uleselig kropp: utfallet er ukjent", respond(200, "ikke json {"), "transport_outcome_unknown"],
     ["tilkobling nektet: aldri sendt", failWith(networkError("ECONNREFUSED")), "transport_unreachable"],
     ["nullstilt forbindelse: utfallet er ukjent", failWith(networkError("ECONNRESET")), "transport_outcome_unknown"],
-    ["ukjent feil", failWith(new Error(`noe gikk galt med ${CREDENTIAL}`)), "transport_error"]
+    ["ukjent feil", failWith(new Error(`noe gikk galt med ${TG_CREDENTIAL}`)), "transport_error"]
   ];
   for (const [name, stub, code] of failures) {
     it(`${name} -> ${code}; verken URL (med nøkkelen), mottaker eller feiltekst slipper gjennom`, async () => {
       vi.stubGlobal("fetch", stub);
-      const r = await createTelegramAlertTransport().send({ recipient: CHAT_ID, sender: null, account: null, text: TEXT }, CREDENTIAL);
+      const r = await createTelegramAlertTransport().send({ recipient: CHAT_ID, sender: null, account: null, text: TEXT }, TG_CREDENTIAL);
       expect(r).toEqual({ ok: false, code });
       expect(leaks(JSON.stringify(r))).toEqual([]);
     });
@@ -150,6 +185,23 @@ describe("B: Telegram over den eksisterende TelegramTransport (stubbet fetch)", 
     const odd = ["ab/cdef/ghij", "x@evil.example:443/abcdefg", "evil.example?x=1abcdefg", "../zzzzzzzz", "%2e%2e/abcdefgh"];
     for (const value of odd) await createTelegramAlertTransport().send({ recipient: CHAT_ID, sender: null, account: null, text: TEXT }, value);
     expect(calls.map((c) => new URL(c.url).host)).toEqual(odd.map(() => "api.telegram.org"));
+  });
+
+  it("et avbruddssignal AVBRYTER også Telegram-forespørselen, og resultatet er `transport_outcome_unknown`", async () => {
+    let seen: AbortSignal | undefined;
+    vi.stubGlobal("fetch", (async (url: unknown, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      seen = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        seen?.addEventListener("abort", () => reject(Object.assign(new Error("avbrutt"), { name: "AbortError" })), { once: true });
+      });
+    }) as typeof fetch);
+    const controller = new AbortController();
+    const pending = createTelegramAlertTransport().send({ recipient: CHAT_ID, sender: null, account: null, text: TEXT }, TG_CREDENTIAL, { signal: controller.signal });
+    await new Promise((r) => setTimeout(r, 30));
+    controller.abort();
+    expect(await pending).toEqual({ ok: false, code: "transport_outcome_unknown" });
+    expect(seen?.aborted).toBe(true);
   });
 });
 
@@ -198,7 +250,23 @@ describe("D: kanalen satt sammen (miljø først, så hemmelighetsleverandør) me
   it("Telegram: send gir ÉN POST til sendMessage", async () => {
     vi.stubGlobal("fetch", respond(200, { ok: true, result: { message_id: 7 } }));
     expect(await createSecurityAlertChannel({ env: telegramEnv(), now: () => NOW }).send(ALERT)).toEqual({ ok: true });
-    expect(calls[0]?.url).toBe(`https://api.telegram.org/bot${CREDENTIAL}/sendMessage`);
+    expect(calls[0]?.url).toBe(`https://api.telegram.org/bot${TG_CREDENTIAL}/sendMessage`);
+  });
+
+  it("en Twilio-formet nøkkel avvises for Telegram og omvendt (nøkkelens form er per kanal): ingen sending", async () => {
+    vi.stubGlobal("fetch", respond(200, { ok: true, result: { message_id: 7 } }));
+    expect(await createSecurityAlertChannel({ env: { ...telegramEnv(), [NAMES.credential]: CREDENTIAL }, now: () => NOW }).send(ALERT)).toEqual({ ok: false, code: "channel_config_invalid" });
+    expect(await createSecurityAlertChannel({ env: smsEnv({ [NAMES.credential]: TG_CREDENTIAL }), now: () => NOW }).send(ALERT)).toEqual({ ok: false, code: "channel_config_invalid" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("ref i meldingen er hashen av korrelasjons-id-en: en domenelignende id når aldri eierens telefon (B LOW 3)", async () => {
+    vi.stubGlobal("fetch", respond(201, { sid: "SM0123456789abcdef0123456789abcdef" }));
+    const evil: IndependentAlertMessage = { ...ALERT, correlation_id: "evil.example.test" };
+    expect(await createSecurityAlertChannel({ env: smsEnv(), now: () => NOW }).send(evil)).toEqual({ ok: true });
+    const body = new URLSearchParams(String(calls[0]?.init.body)).get("Body") ?? "";
+    expect(body).not.toContain("evil");
+    expect(body).toMatch(/; ref: [0-9a-f]{12}$/);
   });
 
   it("ikke konfigurert: ingen kall og kode `channel_not_configured`", async () => {
@@ -209,10 +277,11 @@ describe("D: kanalen satt sammen (miljø først, så hemmelighetsleverandør) me
   it("hemmelighetsleverandøren brukes KUN når miljøet ikke har noen kanal; miljøet vinner når begge har", async () => {
     vi.stubGlobal("fetch", respond(201, { sid: "SM0123456789abcdef0123456789abcdef" }));
     const asked: string[] = [];
-    const fromProvider = smsEnv({ [NAMES.recipient]: "+447700900777" });
+    const OTHER = syntheticRecipient(2);
+    const fromProvider = smsEnv({ [NAMES.recipient]: OTHER });
     const provider = { get: (ref: string): Promise<string | null> => { asked.push(ref); return Promise.resolve(fromProvider[ref] ?? null); } };
     expect(await createSecurityAlertChannel({ env: {}, secretProvider: provider, now: () => NOW }).send(ALERT)).toEqual({ ok: true });
-    expect(new URLSearchParams(String(calls[0]?.init.body)).get("To")).toBe("+447700900777");
+    expect(new URLSearchParams(String(calls[0]?.init.body)).get("To")).toBe(OTHER);
     expect(asked.length).toBe(5);
     asked.length = 0;
     expect(await createSecurityAlertChannel({ env: smsEnv(), secretProvider: provider, now: () => NOW }).send(ALERT)).toEqual({ ok: true });
@@ -259,27 +328,89 @@ describe("E: selvtest-kommandoen (status, tørrkjøring, bekreftet sending)", ()
     const c = cap();
     const channel = new FakeChannel();
     expect(await runSecurityChannelSelfTestCli(["status"], { env: smsEnv(), io: c.io, channel })).toBe(0);
-    expect(c.out).toEqual(['{"security_channel":{"ready":true,"status":"configured","kind":"sms"}}']);
+    expect(c.out).toEqual(['{"security_channel":{"ready":true,"status":"configured","kind":"sms","source":"env"}}']);
     expect(channel.tests).toBe(0);
     expect(calls).toHaveLength(0);
     expect(leaks(c.out.join("\n") + c.err.join("\n"))).toEqual([]);
   });
 
-  it("status: ikke konfigurert og ugyldig -> exit 1 med status og kode", async () => {
+  it("status: ikke konfigurert og ugyldig -> exit 1 med status og kode; uten leverandør sier meldingen at KUN miljøet er sjekket (PARTIAL er synlig)", async () => {
     const a = cap();
     expect(await runSecurityChannelSelfTestCli(["status"], { env: {}, io: a.io })).toBe(1);
-    expect(a.out).toEqual(['{"security_channel":{"ready":false,"status":"unconfigured","code":null}}']);
+    expect(a.out).toEqual(['{"security_channel":{"ready":false,"status":"unconfigured","code":null,"source":"none"}}']);
+    expect(a.err.join("\n")).toContain("kun miljøet er sjekket");
     const b = cap();
     expect(await runSecurityChannelSelfTestCli(["status"], { env: smsEnv({ [NAMES.credential]: "kort" }), io: b.io })).toBe(1);
-    expect(b.out).toEqual(['{"security_channel":{"ready":false,"status":"invalid","code":"credential_invalid"}}']);
+    expect(b.out).toEqual(['{"security_channel":{"ready":false,"status":"invalid","code":"credential_invalid","source":"env"}}']);
     expect(leaks(b.out.join("\n") + b.err.join("\n"))).toEqual([]);
+  });
+
+  describe("kilder: miljøet først, så hemmelighetsleverandøren (som i api-prosessen)", () => {
+    const providerOf = (values: Record<string, string | undefined>): { get(ref: string): Promise<string | null>; asked: string[] } => {
+      const asked: string[] = [];
+      return { asked, get: (ref: string) => { asked.push(ref); return Promise.resolve(values[ref] ?? null); } };
+    };
+
+    it("en kanal som KUN ligger hos leverandøren er klar, og `source` sier det (ikke en falsk «ikke konfigurert»)", async () => {
+      const p = providerOf(smsEnv());
+      const c = cap();
+      expect(await runSecurityChannelSelfTestCli(["status"], { env: {}, io: c.io, secretProvider: p })).toBe(0);
+      expect(c.out).toEqual(['{"security_channel":{"ready":true,"status":"configured","kind":"sms","source":"secret_provider"}}']);
+      expect(c.err.join("\n")).toBe("");
+      expect(leaks(c.out.join("\n"))).toEqual([]);
+      expect(p.asked.length).toBeGreaterThan(0);
+    });
+
+    it("miljøet vinner når begge har en kanal: leverandøren spørres ikke; en FEILKONFIGURERT miljøkanal stopper (skjules ikke av leverandøren)", async () => {
+      const p = providerOf(smsEnv());
+      const ok = cap();
+      expect(await runSecurityChannelSelfTestCli(["status"], { env: smsEnv(), io: ok.io, secretProvider: p })).toBe(0);
+      expect(ok.out[0]).toContain('"source":"env"');
+      const bad = cap();
+      expect(await runSecurityChannelSelfTestCli(["status"], { env: smsEnv({ [NAMES.credential]: "kort" }), io: bad.io, secretProvider: p })).toBe(1);
+      expect(bad.out).toEqual(['{"security_channel":{"ready":false,"status":"invalid","code":"credential_invalid","source":"env"}}']);
+      expect(p.asked).toEqual([]);
+    });
+
+    it("hverken miljø eller leverandør har en kanal: unconfigured med source none, og meldingen sier at begge er sjekket", async () => {
+      const c = cap();
+      expect(await runSecurityChannelSelfTestCli(["status"], { env: {}, io: c.io, secretProvider: providerOf({}) })).toBe(1);
+      expect(c.out).toEqual(['{"security_channel":{"ready":false,"status":"unconfigured","code":null,"source":"none"}}']);
+      expect(c.err.join("\n")).toContain("miljøet og hemmelighetsleverandøren er sjekket");
+    });
+
+    it("en leverandør som ikke svarer gir `unavailable` med koden (aldri en stille suksess eller en feiltekst), exit 1", async () => {
+      const c = cap();
+      const down = { get: (): Promise<string | null> => Promise.reject(new Error(`nede ${CREDENTIAL}`)) };
+      expect(await runSecurityChannelSelfTestCli(["status"], { env: {}, io: c.io, secretProvider: down })).toBe(1);
+      expect(c.out).toEqual(['{"security_channel":{"ready":false,"status":"unavailable","code":"secret_provider_unavailable","source":"secret_provider"}}']);
+      expect(leaks(c.out.join("\n") + c.err.join("\n"))).toEqual([]);
+    });
+
+    it("send --confirm sender over leverandørens verdier (ende til ende, stubbet fetch) og lekker ingen verdi", async () => {
+      vi.stubGlobal("fetch", respond(201, { sid: "SM0123456789abcdef0123456789abcdef" }));
+      const c = cap();
+      expect(await runSecurityChannelSelfTestCli(["send", "--confirm", "send-test"], { env: {}, io: c.io, secretProvider: providerOf(smsEnv()), now: () => NOW })).toBe(0);
+      expect(calls).toHaveLength(1);
+      expect(new URLSearchParams(String(calls[0]?.init.body)).get("To")).toBe(RECIPIENT);
+      expect(c.out).toEqual([`{"security_channel_selftest":{"ok":true,"kind":"sms","code":null,"tested_at":"${AT}","source":"secret_provider"}}`]);
+      expect(leaks(c.out.join("\n") + c.err.join("\n"))).toEqual([]);
+    });
+
+    it("selvtestens ekte leverandør (Infisical) uten INFISICAL_* i miljøet svarer umiddelbart «finnes ikke» uten nettverkskall (fail-closed)", async () => {
+      for (const name of ["INFISICAL_URL", "INFISICAL_CLIENT_ID", "INFISICAL_CLIENT_SECRET", "INFISICAL_PROJECT_ID"]) vi.stubEnv(name, "");
+      const provider = createSelfTestSecretProvider();
+      expect(await provider.get(NAMES.recipient)).toBeNull();
+      expect(calls).toHaveLength(0);
+      vi.unstubAllEnvs();
+    });
   });
 
   it("send uten bekreftelse er en tørrkjøring: ingenting sendes, exit 0", async () => {
     const c = cap();
     const channel = new FakeChannel();
     expect(await runSecurityChannelSelfTestCli(["send"], { env: smsEnv(), io: c.io, channel })).toBe(0);
-    expect(c.out).toEqual(['{"security_channel_selftest":{"dry_run":true,"kind":"sms","sent":false}}']);
+    expect(c.out).toEqual(['{"security_channel_selftest":{"dry_run":true,"kind":"sms","sent":false,"source":"env"}}']);
     expect(c.err.join("\n")).toContain(`--confirm ${SECURITY_CHANNEL_SELFTEST_CONFIRM}`);
     expect(channel.tests).toBe(0);
     expect(calls).toHaveLength(0);
@@ -298,7 +429,7 @@ describe("E: selvtest-kommandoen (status, tørrkjøring, bekreftet sending)", ()
     const c = cap();
     const channel = new FakeChannel();
     expect(await runSecurityChannelSelfTestCli(["send", "--confirm", "send-test"], { env: smsEnv(), io: c.io, channel })).toBe(0);
-    expect(c.out).toEqual([`{"security_channel_selftest":{"ok":true,"kind":"sms","code":null,"tested_at":"${AT}"}}`]);
+    expect(c.out).toEqual([`{"security_channel_selftest":{"ok":true,"kind":"sms","code":null,"tested_at":"${AT}","source":"env"}}`]);
     expect(channel.tests).toBe(1);
   });
 
@@ -307,7 +438,7 @@ describe("E: selvtest-kommandoen (status, tørrkjøring, bekreftet sending)", ()
     const channel = new FakeChannel();
     channel.result = { ok: false, kind: "sms", code: "transport_rejected", tested_at: AT };
     expect(await runSecurityChannelSelfTestCli(["send", "--confirm", "send-test"], { env: smsEnv(), io: c.io, channel })).toBe(1);
-    expect(c.out).toEqual([`{"security_channel_selftest":{"ok":false,"kind":"sms","code":"transport_rejected","tested_at":"${AT}"}}`]);
+    expect(c.out).toEqual([`{"security_channel_selftest":{"ok":false,"kind":"sms","code":"transport_rejected","tested_at":"${AT}","source":"env"}}`]);
   });
 
   it("ende til ende med de ekte adapterne bak stubbet fetch: ÉN POST med testmalen, ok-linje, exit 0, ingen verdier i utdata", async () => {
@@ -316,7 +447,7 @@ describe("E: selvtest-kommandoen (status, tørrkjøring, bekreftet sending)", ()
     expect(await runSecurityChannelSelfTestCli(["send", "--confirm", "send-test"], { env: smsEnv(), io: c.io, now: () => NOW })).toBe(0);
     expect(calls).toHaveLength(1);
     expect(new URLSearchParams(String(calls[0]?.init.body)).get("Body")).toContain("TEST av varslingskanalen");
-    expect(c.out).toEqual([`{"security_channel_selftest":{"ok":true,"kind":"sms","code":null,"tested_at":"${AT}"}}`]);
+    expect(c.out).toEqual([`{"security_channel_selftest":{"ok":true,"kind":"sms","code":null,"tested_at":"${AT}","source":"env"}}`]);
     expect(leaks(c.out.join("\n") + c.err.join("\n"))).toEqual([]);
   });
 
@@ -324,7 +455,7 @@ describe("E: selvtest-kommandoen (status, tørrkjøring, bekreftet sending)", ()
     vi.stubGlobal("fetch", respond(401, { code: 20003 }));
     const c = cap();
     expect(await runSecurityChannelSelfTestCli(["send", "--confirm", "send-test"], { env: smsEnv(), io: c.io, now: () => NOW })).toBe(1);
-    expect(c.out).toEqual([`{"security_channel_selftest":{"ok":false,"kind":"sms","code":"transport_rejected","tested_at":"${AT}"}}`]);
+    expect(c.out).toEqual([`{"security_channel_selftest":{"ok":false,"kind":"sms","code":"transport_rejected","tested_at":"${AT}","source":"env"}}`]);
   });
 
   it("feil bruk: ingen kommando, ukjent kommando, ekstra argumenter, flagg uten verdi -> exit 2 og bruksmelding", async () => {
@@ -363,8 +494,8 @@ describe("F: kildevakt (adapterne rører hverken database, tilkoblingsregister, 
   });
   it("prosess-inngangen er tynn: normaliserer miljøet, kaller CLI-en med process.env, setter exitCode (ingen annen logikk)", () => {
     const text = read("apps/api/src/security-channel-selftest-main.ts");
-    expect(importsOf(text)).toEqual(["./normalize-env.ts", "./security-channel-selftest-cli.ts"]);
-    expect(text).toMatch(/process\.exitCode = await runSecurityChannelSelfTestCli\(process\.argv\.slice\(2\), \{\s*env: process\.env,/);
+    expect(importsOf(text)).toEqual(["./normalize-env.ts", "./security-alert-channel.ts", "./security-channel-selftest-cli.ts"]);
+    expect(text).toMatch(/process\.exitCode = await runSecurityChannelSelfTestCli\(process\.argv\.slice\(2\), \{\s*env: process\.env,\s*secretProvider: createSelfTestSecretProvider\(\),/);
     expect(text.split("\n").filter((l) => l.trim().length > 0).length).toBeLessThanOrEqual(8);
   });
 });

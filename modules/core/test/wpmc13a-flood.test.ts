@@ -101,24 +101,27 @@ describe("decideSecurityFlood: tak-1 / tak / tak+1 og reserven", () => {
   });
 });
 
-describe("securityFloodMarkerId: deterministisk, tenant- og vindusbundet UUID", () => {
-  it("samme (tenant, vindu) gir samme id; en annen tenant eller et annet vindu gir en annen", () => {
-    const a = securityFloodMarkerId("t-a", 100);
-    expect(securityFloodMarkerId("t-a", 100)).toBe(a);
-    expect(securityFloodMarkerId("t-b", 100)).not.toBe(a);
-    expect(securityFloodMarkerId("t-a", 101)).not.toBe(a);
-    expect(securityFloodMarkerId("t-a", 99)).not.toBe(a);
-    expect(securityFloodMarkerId("t-a:", 100)).not.toBe(securityFloodMarkerId("t-a", 100));
+describe("securityFloodMarkerId: deterministisk, tenant-, scope- og vindusbundet UUID", () => {
+  it("samme (tenant, scope, vindu) gir samme id; en annen tenant, et annet scope eller et annet vindu gir en annen", () => {
+    const a = securityFloodMarkerId("t-a", 100, "org");
+    expect(securityFloodMarkerId("t-a", 100, "org")).toBe(a);
+    expect(securityFloodMarkerId("t-b", 100, "org")).not.toBe(a);
+    expect(securityFloodMarkerId("t-a", 101, "org")).not.toBe(a);
+    expect(securityFloodMarkerId("t-a", 99, "org")).not.toBe(a);
+    expect(securityFloodMarkerId("t-a:", 100, "org")).not.toBe(securityFloodMarkerId("t-a", 100, "org"));
+    // organisasjonens egne hendelser og plattformhendelser i systemtenanten har hver sin markør
+    expect(securityFloodMarkerId("t-a", 100, "platform")).not.toBe(a);
   });
 
   it("formen er en liten-bokstav UUID (passer kontrakten og databasens CHECK)", () => {
     for (const [t, w] of [["t-a", 0], ["t-a", 491_000], ["tenant.with:chars_1", 7], ["x".repeat(100), 1]] as const) {
-      expect(securityFloodMarkerId(t, w)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(securityFloodMarkerId(t, w, "org")).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(securityFloodMarkerId(t, w, "platform")).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
     }
   });
 
   it("id-en avslører ikke tenanten (en hash) og kolliderer ikke på tvers av 1000 vinduer", () => {
-    const ids = new Set(Array.from({ length: 1000 }, (_, i) => securityFloodMarkerId("t-a", i)));
+    const ids = new Set(Array.from({ length: 1000 }, (_, i) => securityFloodMarkerId("t-a", i, "org")));
     expect(ids.size).toBe(1000);
     expect([...ids].some((id) => id.includes("t-a"))).toBe(false);
   });

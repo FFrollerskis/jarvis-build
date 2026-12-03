@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  MINIMUM_RESPONSE_INTENTS, SECURITY_ACTOR_KINDS, SECURITY_ALERT_REASON_CODES, SECURITY_EVENT_ACTIONS, SECURITY_EVENT_REASONS, SECURITY_EVENT_SOURCES, SECURITY_RISK_LEVELS, SECURITY_RULE_IDS
+  MINIMUM_RESPONSE_INTENTS, SECURITY_ACTOR_KINDS, SECURITY_ALERT_REASON_CODES, SECURITY_ALERT_TRIAGE_ACTOR_KINDS, SECURITY_EVENT_ACTIONS, SECURITY_EVENT_REASONS, SECURITY_EVENT_SOURCES, SECURITY_RISK_LEVELS, SECURITY_RULE_IDS, securityRefRunLengthOk
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "@jarvis/core";
 import { seedDx1Tenants, startDx1Db, type Dx1Db } from "./support/dx1-db.ts";
@@ -107,6 +107,46 @@ describe("A: katalogen - klassifisering, RLS, minimale grants, funksjoner med l�
     ]);
   });
 
+  it("ALLE seks triggere er ENABLE ALWAYS (`tgenabled = 'A'`): de gjelder også under session_replication_role = replica (A-I1)", async () => {
+    const trg = await sql("SELECT tgname, tgenabled FROM pg_trigger WHERE NOT tgisinternal AND tgrelid IN ('security_events'::regclass, 'security_alerts'::regclass) ORDER BY 1");
+    expect(trg).toHaveLength(6);
+    for (const t of trg) expect(t["tgenabled"], String(t["tgname"])).toBe("A");
+  });
+
+  it("session_replication_role = replica omgår ikke triggerne for administrator: UPDATE, DELETE og TRUNCATE avvises fortsatt, og en tilstandsovergang som er ulovlig avvises", async () => {
+    const eventId = await insertEvent(db.adminPool, T_A);
+    const alertId = await insertAlert(db.adminPool, T_A);
+    const admin = await db.connect("admin");
+    try {
+      await admin.query("SET session_replication_role = replica");
+      await expect(admin.query("UPDATE security_events SET risk = 'low' WHERE event_id = $1", [eventId])).rejects.toThrow(/append_only_table: security_events tillater ikke UPDATE/);
+      await expect(admin.query("DELETE FROM security_events WHERE event_id = $1", [eventId])).rejects.toThrow(/append_only_table/);
+      await expect(admin.query("TRUNCATE security_events")).rejects.toThrow(/append_only_table/);
+      await expect(admin.query("DELETE FROM security_alerts WHERE alert_id = $1", [alertId])).rejects.toThrow(/append_only_table/);
+      await expect(admin.query("UPDATE security_alerts SET state = 'resolved' WHERE alert_id = $1", [alertId])).rejects.toThrow(/security_alerts_invalid_transition|violates check constraint/);
+    } finally {
+      await admin.end();
+    }
+  });
+
+  it("mutantkontroll: en trigger som ikke er ALWAYS gir seg for replica-rollen (det er derfor ALWAYS er satt)", async () => {
+    await sql("ALTER TABLE security_events ENABLE TRIGGER security_events_no_update_delete"); // origin: virker IKKE under replica (tgenabled = 'O')
+    const [mid] = await sql("SELECT tgenabled FROM pg_trigger WHERE tgname = 'security_events_no_update_delete'");
+    expect(mid!["tgenabled"]).toBe("O");
+    const id = await insertEvent(db.adminPool, T_A);
+    const admin = await db.connect("admin");
+    try {
+      await admin.query("SET session_replication_role = replica");
+      const res = await admin.query("UPDATE security_events SET risk = 'medium' WHERE event_id = $1", [id]);
+      expect(res.rowCount).toBe(1); // omgått: dette er hullet ENABLE ALWAYS lukker
+    } finally {
+      await admin.end();
+      await sql("ALTER TABLE security_events ENABLE ALWAYS TRIGGER security_events_no_update_delete");
+    }
+    const [row] = await sql("SELECT tgenabled FROM pg_trigger WHERE tgname = 'security_events_no_update_delete'");
+    expect(row!["tgenabled"]).toBe("A");
+  });
+
   it("indeksene: tenant først i alle, partiell unik dedupe-indeks for ikke-løste varsler", async () => {
     const idx = await sql("SELECT indexname, indexdef FROM pg_indexes WHERE tablename IN ('security_events', 'security_alerts') ORDER BY 1");
     for (const i of idx) expect(String(i["indexdef"]), String(i["indexname"])).toMatch(/\(tenant_id[,)]/);
@@ -135,8 +175,9 @@ describe("B: CHECK-vokabularene er identiske med kontrakten (kode og skjema kan 
     ["security_alerts", "security_alerts_severity_ck", SECURITY_RISK_LEVELS],
     ["security_alerts", "security_alerts_ack_reason_ck", SECURITY_ALERT_REASON_CODES],
     ["security_alerts", "security_alerts_res_reason_ck", SECURITY_ALERT_REASON_CODES],
-    ["security_alerts", "security_alerts_ack_kind_ck", SECURITY_ACTOR_KINDS],
-    ["security_alerts", "security_alerts_res_kind_ck", SECURITY_ACTOR_KINDS]
+    // en tjeneste eller et system kan aldri anerkjenne eller løse: databasen tillater kun en PERSON (kontrakten har alle tre aktørtyper for hendelser, men kun personer for stempler)
+    ["security_alerts", "security_alerts_ack_kind_ck", SECURITY_ALERT_TRIAGE_ACTOR_KINDS],
+    ["security_alerts", "security_alerts_res_kind_ck", SECURITY_ALERT_TRIAGE_ACTOR_KINDS]
   ];
   for (const [table, constraint, expected] of cases) {
     it(`${constraint} = kontraktlisten (samme verdier, samme rekkefølge)`, async () => {
@@ -146,10 +187,9 @@ describe("B: CHECK-vokabularene er identiske med kontrakten (kode og skjema kan 
 
   it("minimum_response-CHECK har nøyaktig de ni intensjonene, og detail-CHECK nøyaktig de ti nøklene", async () => {
     expect((await checkValues("security_alerts", "security_alerts_minimum_response_ck")).sort()).toEqual([...MINIMUM_RESPONSE_INTENTS].sort());
-    // `'object'::text` er jsonb_typeof-sjekken i samme uttrykk; resten er nøkkellisten.
-    expect((await checkValues("security_events", "security_events_detail_ck")).filter((v) => v !== "object").sort()).toEqual(
-      ["amount_minor", "attempts", "channel", "currency", "device_kind", "limit_class", "suppressed_count", "target_kind", "target_ref", "window_seconds"]
-    );
+    // `'object'::text` er jsonb_typeof-sjekken i samme uttrykk, `target_ref` står også i kjørelengde-regelen (`detail ->> 'target_ref'`) og regexene er ikke nøkler; resten er nøkkellisten.
+    const keys = [...new Set((await checkValues("security_events", "security_events_detail_ck")).filter((v) => /^[a-z_]+$/.test(v) && v !== "object"))].sort();
+    expect(keys).toEqual(["amount_minor", "attempts", "channel", "currency", "device_kind", "limit_class", "suppressed_count", "target_kind", "target_ref", "window_seconds"]);
   });
 
   it("databasen avviser hver verdi utenfor kodelisten (action, risk, reason, source, aktørtype) og hver id/ref/korrelasjon med utrygge tegn", async () => {
@@ -360,6 +400,18 @@ describe("E: tilstandsmaskinen open -> acknowledged -> resolved håndheves av da
     await expect(acknowledge(db.adminPool, T_A, id, ["person", "has space", "mitigated"])).rejects.toThrow(/security_alerts_ack_ref_ck/);
   });
 
+  it("kun en PERSON kan anerkjenne eller løse i databasen: `service` og `system` avvises av CHECK (A-L1: en tjeneste er aldri en menneskelig anerkjennelse)", async () => {
+    const id = await insertAlert(db.adminPool, T_A);
+    for (const kind of ["service", "system"]) {
+      await expect(acknowledge(db.adminPool, T_A, id, [kind, "svc-1", "mitigated"]), `ack ${kind}`).rejects.toThrow(/security_alerts_ack_kind_ck/);
+    }
+    await acknowledge(db.adminPool, T_A, id);
+    for (const kind of ["service", "system"]) {
+      await expect(resolve(db.adminPool, T_A, id, [kind, "svc-1", "mitigated"]), `resolve ${kind}`).rejects.toThrow(/security_alerts_res_kind_ck/);
+    }
+    expect((await sql("SELECT state FROM security_alerts WHERE alert_id = $1", [id]))[0]).toEqual({ state: "acknowledged" });
+  });
+
   it("stempler uten tilstandsendring avvises (open med ack-felt satt), og stempelet kan ikke omskrives etterpå", async () => {
     const id = await insertAlert(db.adminPool, T_A);
     await expect(db.adminPool.query("UPDATE security_alerts SET acknowledged_at = now(), acknowledged_by_kind = 'person', acknowledged_by_ref = 'p', acknowledged_reason = 'duplicate' WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_state_stamps_ck/);
@@ -413,6 +465,12 @@ describe("E: tilstandsmaskinen open -> acknowledged -> resolved håndheves av da
     await expect(db.adminPool.query(
       `INSERT INTO security_alerts (tenant_id, alert_id, scope, rule_id, dedupe_key, severity, first_event_id, event_count, window_start, window_end, minimum_response, notify_attempts)
        VALUES ($1, $2, 'org', 'break_glass', 'ins-3', 'high', $3, 1, now(), now(), ARRAY['notify_owner'], 2)`, [T_A, uuid(), uuid()])).rejects.toThrow(/security_alerts_invalid_insert/);
+    // leveringsmodellens nye felt starter også tomme (lease, pause, utsettelser, oppgivelse)
+    for (const [i, set] of [["notify_lease_until", "now() + interval '1 minute'"], ["notify_next_attempt_at", "now() + interval '1 minute'"], ["notify_deferred_count", "3"], ["notify_abandoned_at", "now()"]].entries()) {
+      await expect(db.adminPool.query(
+        `INSERT INTO security_alerts (tenant_id, alert_id, scope, rule_id, dedupe_key, severity, first_event_id, event_count, window_start, window_end, minimum_response, ${set![0]})
+         VALUES ($1, $2, 'org', 'break_glass', 'ins-n${i}', 'low', $3, 1, now(), now(), ARRAY['notify_owner'], ${set![1]})`, [T_A, uuid(), uuid()]), set![0]).rejects.toThrow(/security_alerts_invalid_insert/);
+    }
   });
 
   it("CHECK-grensene på varselet: minimum_response 1-9 gyldige verdier, vindu start <= slutt, antall >= 1", async () => {
@@ -512,5 +570,150 @@ describe("G: varslingsbokholdet (utboks) og utledet notify_required", () => {
     expect(rows).toEqual([pending]);
     expect(rows).not.toContain(delivered);
     expect(rows).not.toContain(quiet);
+  });
+
+  it("den partielle utboks-indeksen finnes og er delvis på nøyaktig det varslingssveipet søker etter", async () => {
+    const [idx] = await sql("SELECT indexdef FROM pg_indexes WHERE indexname = 'security_alerts_pending_idx'");
+    expect(String(idx!["indexdef"])).toMatch(/\(tenant_id, created_at\)/);
+    expect(String(idx!["indexdef"])).toMatch(/WHERE .*notify_required.*notified_at IS NULL.*state <> 'resolved'::text/);
+  });
+});
+
+/**
+ * H (A-F2/B MEDIUM-3/L4: fix-runde 1): kjørelengde-regelen på opake referanser. Det som lagres i en referansekolonne er en kort, lesbar id (konto-id, enhets-id, korrelasjon, målreferanse) - aldri et token, en nøkkel eller en passfrase.
+ * Regelen: ingen sammenhengende rekke på 25 eller flere bokstaver/sifre, med ett unntak: en hel streng som er nøyaktig 32 små heksadesimale tegn (en W3C-trace-id eller en unntaks-UUID uten bindestrek). Samme regel står i kontrakten
+ * (`securityRefRunLengthOk`), og DATABASEN er siste forsvarslinje (en kompromittert skriver kan ikke lagre et token som et referansefelt).
+ */
+describe("H: kjørelengde-CHECK på referansefeltene (databasen = kontrakten)", () => {
+  const hex = (n: number, c = "a"): string => c.repeat(n);
+  // (verdi, lovlig?) - grensene 24/25, den ene heksadesimale unntaksformen, og de tre lekkasjeformene som ga funn (64 hex = SHA-256/HMAC, 43 base64url-tegn = 32 tilfeldige byte, passfrase uten skilletegn)
+  const vectors: Array<[string, string, boolean]> = [
+    ["24 tegn", "a1".repeat(12), true],
+    ["25 tegn", "a1".repeat(12) + "b", false],
+    ["32 hex (unntaket)", "0123456789abcdef0123456789abcdef", true],
+    ["32 hex der ett tegn er stor bokstav", "0123456789ABCDEF0123456789abcdef", false],
+    ["31 hex", hex(31), false],
+    ["33 hex", hex(33), false],
+    ["64 hex (SHA-256)", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", false],
+    ["43 tegn base64url", "Xk3j9Qw2LmN8pRt5VyB7cDe1FgH4iJoKaS6uZ0xWnMq".slice(0, 43), false],
+    ["passfrase uten skilletegn", "correcthorsebatterystaplecorrecthorse", false],
+    ["passfrase med bindestrek (korte ord)", "correct-horse-battery-staple-xy", true],
+    ["32 tegn som ikke er hex", "g".repeat(32), false],
+    ["tall og punktum", "tenant.v2:build-20260101", true]
+  ];
+
+  it("kontrakten og databasen gir samme dom for hver vektor, i hver av de seks kolonnene + detail.target_ref", async () => {
+    for (const [name, value, ok] of vectors) {
+      expect(securityRefRunLengthOk(value), `kontrakt: ${name}`).toBe(ok);
+      // events: actor_ref, device_ref, correlation_id (maks 100/100/128 tegn: alle vektorene er kortere)
+      for (const field of ["actor_ref", "device_ref", "correlation_id"] as const) {
+        const insert = insertEvent(db.adminPool, T_A, { [field]: value } as EventRow);
+        if (ok) await expect(insert, `${field}: ${name}`).resolves.toBeTypeOf("string");
+        else await expect(insert, `${field}: ${name}`).rejects.toThrow(/violates check constraint/);
+      }
+      const target = insertEvent(db.adminPool, T_A, { detail: { target_ref: value } });
+      if (ok) await expect(target, `target_ref: ${name}`).resolves.toBeTypeOf("string");
+      else await expect(target, `target_ref: ${name}`).rejects.toThrow(/security_events_detail_ck/);
+      // alerts: anerkjent av og løst av
+      const ackId = await insertAlert(db.adminPool, T_A);
+      const ack = acknowledge(db.adminPool, T_A, ackId, ["person", value, "mitigated"]);
+      if (ok) await expect(ack, `ack_ref: ${name}`).resolves.toBeDefined();
+      else await expect(ack, `ack_ref: ${name}`).rejects.toThrow(/security_alerts_ack_ref_ck/);
+      const resId = await insertAlert(db.adminPool, T_A);
+      await acknowledge(db.adminPool, T_A, resId);
+      const res = resolve(db.adminPool, T_A, resId, ["person", value, "mitigated"]);
+      if (ok) await expect(res, `res_ref: ${name}`).resolves.toBeDefined();
+      else await expect(res, `res_ref: ${name}`).rejects.toThrow(/security_alerts_res_ref_ck/);
+    }
+  });
+
+  it("run-lengde-regelen er en sjekk på HELE strengen: en lang rekke midt i en ellers kort id avvises, og 32-hex-unntaket gjelder bare når strengen er nøyaktig 32 hex", async () => {
+    await expect(insertEvent(db.adminPool, T_A, { actor_ref: `p-${hex(30)}-x` })).rejects.toThrow(/security_events_actor_ref_ck/);
+    await expect(insertEvent(db.adminPool, T_A, { actor_ref: `p:${"0123456789abcdef0123456789abcdef"}` })).rejects.toThrow(/security_events_actor_ref_ck/);
+    await expect(insertEvent(db.adminPool, T_A, { correlation_id: `${"0123456789abcdef0123456789abcdef"}-1` })).rejects.toThrow(/security_events_correlation_ck/);
+    await insertEvent(db.adminPool, T_A, { correlation_id: "0123456789abcdef0123456789abcdef" });
+    await insertEvent(db.adminPool, T_A, { device_ref: "0123456789abcdef0123456789abcdef" });
+  });
+
+  it("katalogkontroll: kjørelengde-regelen og 32-hex-unntaket står i hver av de seks referanse-CHECK-ene og i detail-CHECK-en", async () => {
+    for (const [table, constraint] of [["security_events", "security_events_actor_ref_ck"], ["security_events", "security_events_device_ref_ck"], ["security_events", "security_events_correlation_ck"], ["security_events", "security_events_detail_ck"], ["security_alerts", "security_alerts_ack_ref_ck"], ["security_alerts", "security_alerts_res_ref_ck"]] as const) {
+      const [row] = await sql("SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = $1::regclass AND conname = $2", [table, constraint]);
+      const def = String(row!["def"]);
+      expect(def, constraint).toContain("[A-Za-z0-9]{25,}");
+      expect(def, constraint).toContain("[0-9a-f]{32}");
+    }
+  });
+});
+
+/**
+ * I (fix-runde 1, leveringsmodellen): databasen håndhever de nye utboksfeltene selv mot en kompromittert runtime-rolle: lease og pause er begrenset i tid, utsettelsesantallet og forsøksantallet kan ikke senkes, og en OPPGIVELSE
+ * (`notify_abandoned_at`) er synlig, settes én gang, og kan aldri settes på et høyt/kritisk eller et levert varsel (det er det som gjør at et høyt varsel aldri kan «gis opp i det stille»).
+ */
+describe("I: leveringsbokholdets nye felt (lease, pause, utsettelse, oppgivelse)", () => {
+  it("lease, pause og siste forsøk er tidsbegrenset: lease inntil 1 time, pause inntil 2 timer, siste forsøk ikke i fremtiden", async () => {
+    const id = await insertAlert(db.adminPool, T_A, { minimum_response: ["notify_owner"] });
+    await expect(db.adminPool.query("UPDATE security_alerts SET notify_lease_until = now() + interval '61 minutes' WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_notify_bounds/);
+    await expect(db.adminPool.query("UPDATE security_alerts SET notify_next_attempt_at = now() + interval '121 minutes' WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_notify_bounds/);
+    await expect(db.adminPool.query("UPDATE security_alerts SET notify_last_attempt_at = now() + interval '2 minutes' WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_notify_bounds/);
+    await db.adminPool.query("UPDATE security_alerts SET notify_lease_until = now() + interval '59 minutes', notify_next_attempt_at = now() + interval '119 minutes', notify_last_attempt_at = now() WHERE alert_id = $1", [id]);
+    const [row] = await sql("SELECT notify_lease_until IS NOT NULL AS l, notify_next_attempt_at IS NOT NULL AS n FROM security_alerts WHERE alert_id = $1", [id]);
+    expect(row).toEqual({ l: true, n: true });
+  });
+
+  it("utsettelsesantallet er et tall >= 0 og kan ikke senkes; forsøksantallet kan ikke senkes", async () => {
+    const id = await insertAlert(db.adminPool, T_A, { minimum_response: ["notify_owner"] });
+    // vakten (BEFORE-trigger) avviser et negativt tall som en nedgang før CHECK-en rekker å se det; begge er forsvar i dybden
+    await expect(db.adminPool.query("UPDATE security_alerts SET notify_deferred_count = -1 WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_notify_deferred_ck|security_alerts_downgrade/);
+    await db.adminPool.query("UPDATE security_alerts SET notify_deferred_count = 3, notify_attempts = 2 WHERE alert_id = $1", [id]);
+    await expect(db.adminPool.query("UPDATE security_alerts SET notify_deferred_count = 2 WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_downgrade/);
+    await expect(db.adminPool.query("UPDATE security_alerts SET notify_attempts = 1 WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_downgrade/);
+    await db.adminPool.query("UPDATE security_alerts SET notify_deferred_count = 4 WHERE alert_id = $1", [id]);
+  });
+
+  it("oppgivelse: lav/medium kan oppgis ÉN gang (synlig stempel), og stempelet er deretter uforanderlig", async () => {
+    for (const severity of ["low", "medium"]) {
+      const id = await insertAlert(db.adminPool, T_A, { severity, minimum_response: ["notify_owner"] });
+      await db.adminPool.query("UPDATE security_alerts SET notify_abandoned_at = now() WHERE alert_id = $1", [id]);
+      const [row] = await sql("SELECT notify_abandoned_at IS NOT NULL AS a FROM security_alerts WHERE alert_id = $1", [id]);
+      expect(row, severity).toEqual({ a: true });
+      await expect(db.adminPool.query("UPDATE security_alerts SET notify_abandoned_at = NULL WHERE alert_id = $1", [id]), `${severity}: tilbakestille`).rejects.toThrow(/security_alerts_notify_immutable/);
+      await expect(db.adminPool.query("UPDATE security_alerts SET notify_abandoned_at = now() + interval '1 minute' WHERE alert_id = $1", [id]), `${severity}: flytte`).rejects.toThrow(/security_alerts_notify_immutable/);
+    }
+  });
+
+  it("et høyt eller kritisk varsel kan ALDRI oppgis (heller ikke for administrator), og et allerede levert varsel kan ikke oppgis", async () => {
+    for (const severity of ["high", "critical"]) {
+      const id = await insertAlert(db.adminPool, T_A, { severity, minimum_response: ["notify_owner"] });
+      await expect(db.adminPool.query("UPDATE security_alerts SET notify_abandoned_at = now() WHERE alert_id = $1", [id]), severity).rejects.toThrow(/security_alerts_never_abandon_high/);
+    }
+    const delivered = await insertAlert(db.adminPool, T_A, { severity: "low", minimum_response: ["notify_owner"] });
+    await db.adminPool.query("UPDATE security_alerts SET notified_at = now(), notify_attempts = 1 WHERE alert_id = $1", [delivered]);
+    await expect(db.adminPool.query("UPDATE security_alerts SET notify_abandoned_at = now() WHERE alert_id = $1", [delivered])).rejects.toThrow(/security_alerts_notify_immutable/);
+  });
+
+  it("oppgivelse og levering samtidig i én UPDATE (notified_at og notify_abandoned_at) avvises", async () => {
+    const id = await insertAlert(db.adminPool, T_A, { severity: "low", minimum_response: ["notify_owner"] });
+    await expect(db.adminPool.query("UPDATE security_alerts SET notified_at = now(), notify_abandoned_at = now() WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_notify_immutable/);
+  });
+
+  it("en lavalvor-oppgivelse som senere oppgraderes til høy beholder stempelet (det er historikk), men oppgivelsen kan ikke settes på nytt eller flyttes", async () => {
+    const id = await insertAlert(db.adminPool, T_A, { severity: "low", minimum_response: ["notify_owner"] });
+    await db.adminPool.query("UPDATE security_alerts SET notify_abandoned_at = now() WHERE alert_id = $1", [id]);
+    await db.adminPool.query("UPDATE security_alerts SET severity = 'high' WHERE alert_id = $1", [id]);
+    const [row] = await sql("SELECT severity, notify_abandoned_at IS NOT NULL AS a FROM security_alerts WHERE alert_id = $1", [id]);
+    expect(row).toEqual({ severity: "high", a: true });
+    await expect(db.adminPool.query("UPDATE security_alerts SET notify_abandoned_at = NULL WHERE alert_id = $1", [id])).rejects.toThrow(/security_alerts_notify_immutable/);
+  });
+
+  it("runtime-rollen kan skrive de nye feltene (lease, pause, utsettelse) for sin egen tenant og ikke for en annen", async () => {
+    const id = await insertAlert(db.adminPool, T_A, { minimum_response: ["notify_owner"] });
+    await app(T_A, async (c) => {
+      const res = await c.query("UPDATE security_alerts SET notify_lease_until = now() + interval '2 minutes', notify_deferred_count = notify_deferred_count + 1 WHERE tenant_id = $1 AND alert_id = $2", [T_A, id]);
+      expect(res.rowCount).toBe(1);
+    });
+    await app(T_B, async (c) => {
+      const res = await c.query("UPDATE security_alerts SET notify_lease_until = now() + interval '2 minutes' WHERE alert_id = $1", [id]);
+      expect(res.rowCount).toBe(0);
+    });
   });
 });

@@ -242,7 +242,13 @@ function candidate(def: SecurityRuleDefinition, scope: SecurityEventScope, dedup
   for (const v of events) severity = maxSecurityRisk(severity, v.event.risk);
   const intents = new Set<MinimumResponseIntent>([...def.intents, ...extraIntents(def.id, events)]);
   const first = events[0] as Valid;
-  const last = events[events.length - 1] as Valid;
+  // Vinduet er hendelsenes EGNE tidspunkter (minste og største `occurred_at`), ikke første og siste i EFFEKTIV rekkefølge: rekkefølgen etter lagringstid kan avvike fra produsentens tid, og databasen krever vindu start <= slutt.
+  let start = first.event.occurred_at;
+  let end = first.event.occurred_at;
+  for (const v of events) {
+    if (v.event.occurred_at < start) start = v.event.occurred_at;
+    if (v.event.occurred_at > end) end = v.event.occurred_at;
+  }
   return {
     rule_id: def.id,
     scope,
@@ -250,7 +256,7 @@ function candidate(def: SecurityRuleDefinition, scope: SecurityEventScope, dedup
     severity,
     first_event_id: first.event.event_id,
     count: events.length,
-    window: { start: first.event.occurred_at, end: last.event.occurred_at },
+    window: { start, end },
     minimum_response: canonical(intents),
     event_ids: events.map((v) => v.event.event_id)
   };

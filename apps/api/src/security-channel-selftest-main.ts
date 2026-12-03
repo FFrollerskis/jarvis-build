@@ -11,9 +11,11 @@
 // Direkte (utvikling):
 //   node --experimental-transform-types src/security-channel-selftest-main.ts <kommando> [--confirm send-test]
 import "./normalize-env.ts";
+import { createSelfTestSecretProvider } from "./security-alert-channel.ts";
 import { runSecurityChannelSelfTestCli } from "./security-channel-selftest-cli.ts";
 
 process.exitCode = await runSecurityChannelSelfTestCli(process.argv.slice(2), {
   env: process.env,
+  secretProvider: createSelfTestSecretProvider(),
   io: { out: (line) => console.log(line), err: (line) => console.error(line) }
 });

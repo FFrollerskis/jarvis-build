@@ -350,7 +350,11 @@ export const SecurityAlertWindowSchema = z
   .refine((w) => w.start <= w.end, { message: "window_start_after_end" });
 export type SecurityAlertWindow = z.infer<typeof SecurityAlertWindowSchema>;
 
-const AlertActorStampSchema = z.object({ at: SecurityInstantSchema, by: SecurityActorSchema, reason_code: SecurityAlertReasonCodeSchema }).strict();
+/** Hvem som kan anerkjenne eller løse et varsel: KUN en person (en tjeneste eller et system kan aldri gjøre det: databasens CHECK på `acknowledged_by_kind`/`resolved_by_kind` har samme liste). */
+export const SECURITY_ALERT_TRIAGE_ACTOR_KINDS = ["person"] as const;
+const AlertActorStampSchema = z
+  .object({ at: SecurityInstantSchema, by: z.object({ kind: z.enum(SECURITY_ALERT_TRIAGE_ACTOR_KINDS), ref: OpaqueRefSchema }).strict(), reason_code: SecurityAlertReasonCodeSchema })
+  .strict();
 
 /**
  * Et varsel avledet av én regel. `state` følger den lineære maskinen (`SECURITY_ALERT_TRANSITIONS`): `acknowledged` har `acknowledged`-stempelet (aktør, årsakskode), `resolved` har begge. `count` og `window.end` kan bare vokse,

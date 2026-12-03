@@ -8,6 +8,7 @@ import {
   MC_SECURITY_EVENTS_OFF, SECURITY_OUTBOX_SWEEP_MS, SecurityEventsStartupError, assertSecurityEventSchema, mcSecurityEventsOrExit, startMcSecurityEvents, type McSecurityEventsRuntime
 } from "../src/mc-security-events.ts";
 import { seedDx1Tenants, startDx1Db, type Dx1Db } from "../../../modules/core/test/support/dx1-db.ts";
+import { syntheticAccount, syntheticCredential, syntheticRecipient, syntheticSender } from "../../../modules/core/test/support/mc13a-fixtures.ts";
 
 /**
  * WP-MC13a K8 (mot ekte Postgres 16 der det trengs): flagg og oppstart. Bevist her: (A) kildevakter: nøyaktig ÉN oppstartslinje i main.ts (etter runtime-rolle-sjekken og gatewayen, før serveren lytter), worker og server.ts er uendret, og flagget leses i
@@ -19,11 +20,13 @@ const codeOf = (source: string): string => source.split("\n").filter((line) => !
 const read = (rel: string): string => codeOf(readFileSync(resolve(REPO, rel), "utf8"));
 const count = (source: string, re: RegExp): number => (source.match(re) ?? []).length;
 const NAMES = SECURITY_ALERT_CHANNEL_ENV;
-const RECIPIENT = "+447700900123"; // reservert fiktivt nummer (britisk drama-område)
-const SENDER = "+447700900456";
-const ACCOUNT = ["AC", "0123456789abcdef0123456789abcdef"].join("");
-const CREDENTIAL = ["fixture", "-credential-", "9a8b7c6d"].join("");
+// syntetiske verdier BYGGET VED KJØRING (repoet er offentlig: ingen literal som ligner et telefonnummer eller en nøkkel)
+const RECIPIENT = syntheticRecipient();
+const SENDER = syntheticSender();
+const ACCOUNT = syntheticAccount();
+const CREDENTIAL = syntheticCredential();
 const smsEnv = (): Record<string, string> => ({ [NAMES.kind]: "sms", [NAMES.recipient]: RECIPIENT, [NAMES.sender]: SENDER, [NAMES.account]: ACCOUNT, [NAMES.credential]: CREDENTIAL });
+const ZERO = { attempted: 0, delivered: 0, failed: 0, deferred: 0, abandoned: 0, stalled: 0, scheduled: 0, codes: [], intents: [] };
 const ON = { JARVIS_MC_SECEVENTS: "true" };
 const leaks = (text: string): string[] => [RECIPIENT, SENDER, ACCOUNT, CREDENTIAL].filter((v) => text.includes(v));
 
@@ -124,11 +127,13 @@ describe("B: flagg AV er ren main-atferd (differensial: ingen database, ingen ti
     vi.unstubAllGlobals();
   });
 
-  it("no-op-fasaden skriver ingenting og rører ingen database (record, dispatchPending), og endrer-metodene avviser", async () => {
-    const r = await MC_SECURITY_EVENTS_OFF.recorder.record({ vilkårlig: "objekt" });
-    expect(r).toEqual({ status: "disabled", alerts: [], intents: [], delivery: { attempted: 0, delivered: 0, failed: 0, codes: [] } });
-    expect(await MC_SECURITY_EVENTS_OFF.recorder.dispatchPending()).toEqual({ attempted: 0, delivered: 0, failed: 0, codes: [] });
-    await expect(MC_SECURITY_EVENTS_OFF.recorder.acknowledgeAlert("t", "a", { kind: "person", ref: "p" }, "reviewed_benign")).rejects.toThrow(/security_events_disabled/);
+  it("no-op-fasaden skriver ingenting og rører ingen database (record, dispatchPending, flushDeliveries), og endrer-metodene avviser", async () => {
+    const r = await MC_SECURITY_EVENTS_OFF.recorder.record({ vilkårlig: "objekt" }, { boundTenantId: "t" });
+    expect(r).toEqual({ status: "disabled", alerts: [], intents: [], delivery: ZERO });
+    expect(await MC_SECURITY_EVENTS_OFF.recorder.dispatchPending()).toEqual(ZERO);
+    await expect(MC_SECURITY_EVENTS_OFF.recorder.flushDeliveries()).resolves.toBeUndefined();
+    await expect(MC_SECURITY_EVENTS_OFF.recorder.acknowledgeAlert("t", "a", { kind: "person", ref: "p" }, "reviewed_benign", "bevis")).rejects.toThrow(/security_events_disabled/);
+    await expect(MC_SECURITY_EVENTS_OFF.recorder.resolveAlert("t", "a", { kind: "person", ref: "p" }, "reviewed_benign", "bevis")).rejects.toThrow(/security_events_disabled/);
   });
 
   it("mcSecurityEventsOrExit uten flagg avslutter aldri og returnerer det samme no-op-runtime-et", async () => {
@@ -254,14 +259,15 @@ describe("E: flagg PÅ: skjemavakt mot ekte database, recorder + uavhengig kanal
     expect(rt.recorder).not.toBeInstanceOf(NoopSecurityEventRecorder);
     expect(lines).toEqual([{ msg: "mc_security_events_enabled", channel: "configured", channel_kind: "sms" }]);
     expect(leaks(JSON.stringify(lines))).toEqual([]);
-    const res = await rt.recorder.record(recovery("t-st-a"));
+    const res = await rt.recorder.record(recovery("t-st-a"), { boundTenantId: "t-st-a", delivery: "inline" });
     expect(res.status).toBe("recorded");
-    expect(res.delivery).toEqual({ attempted: 1, delivered: 1, failed: 0, codes: [] });
+    expect(res.delivery).toEqual({ ...ZERO, attempted: 1, delivered: 1 });
     expect(f.calls).toHaveLength(1);
     expect(f.calls[0]?.url).toBe(`https://api.twilio.com/2010-04-01/Accounts/${ACCOUNT}/Messages.json`);
     const body = new URLSearchParams(f.calls[0]?.body);
     expect(body.get("To")).toBe(RECIPIENT);
-    expect(body.get("Body")).toMatch(/^JARVIS SIKKERHETSVARSEL; alvor: KRITISK; type: recovery_or_passkey; tid: .*; ref: corr-st-\d+$/);
+    expect(body.get("Body")).toMatch(/^JARVIS SIKKERHETSVARSEL; alvor: KRITISK; type: recovery_or_passkey; tid: .*; ref: [0-9a-f]{12}$/);
+    expect(body.get("Body")).not.toContain("corr-st-"); // korrelasjons-id-en selv når aldri telefonen, kun en hash av den
     const stored = await db.adminPool.query("SELECT count(*)::int AS n FROM security_alerts WHERE tenant_id = 't-st-a' AND notified_at IS NOT NULL");
     expect((stored.rows[0] as { n: number }).n).toBe(1);
   });
@@ -271,10 +277,34 @@ describe("E: flagg PÅ: skjemavakt mot ekte database, recorder + uavhengig kanal
     const rt = await started({ pool: db.appPool, platformTenantId: "t-st-owner", env: ON, log: (l) => lines.push(l), sweepIntervalMs: 3_600_000 });
     expect(lines.map((l) => l["msg"])).toEqual(["mc_security_events_enabled", "mc_security_events_channel_not_ready"]);
     expect(lines[0]).toEqual({ msg: "mc_security_events_enabled", channel: "unconfigured" });
-    const res = await rt.recorder.record(recovery("t-st-a"));
+    // K6/D-497: loggteksten sier det som er sant om leveringsmodellen (høy og kritisk gis aldri opp; lavalvor oppgis synlig), ikke «8 forsøk for alle»
+    const effect = String(lines[1]?.["effect"]);
+    expect(effect).toContain("gis aldri opp");
+    expect(effect).toContain("oppgis synlig");
+    expect(effect).not.toMatch(/gis opp etter 8/);
+    const res = await rt.recorder.record(recovery("t-st-a"), { boundTenantId: "t-st-a", delivery: "inline" });
     expect(res.status).toBe("recorded");
     expect(res.delivery.codes).toEqual(["channel_not_configured"]);
     expect(res.intents).toContain("health_alert");
+  });
+
+  it("PÅ krever en bundet tenant: record uten `boundTenantId` avvises (tenant_binding_missing), og en hendelse for en annen tenant enn den bundne avvises (tenant_mismatch)", async () => {
+    const rt = await started({ pool: db.appPool, platformTenantId: "t-st-owner", env: ON, log: () => undefined, sweepIntervalMs: 3_600_000 });
+    await expect(rt.recorder.record(recovery("t-st-a"), {} as never)).rejects.toMatchObject({ code: "tenant_binding_missing" });
+    await expect(rt.recorder.record(recovery("t-st-a"), { boundTenantId: "t-st-owner", delivery: "inline" })).rejects.toMatchObject({ code: "tenant_mismatch" });
+  });
+
+  it("PÅ: anerkjenning og løsning er nektet som standard (fail-closed autoritet): oppstarten gir ingen godkjenner, så ingen kan anerkjenne et varsel før hook-pakken kobler en", async () => {
+    const f = respond(201, { sid: "SM0123456789abcdef0123456789abcdef" });
+    vi.stubGlobal("fetch", f.fn);
+    const rt = await started({ pool: db.appPool, platformTenantId: "t-st-owner", env: { ...ON, ...smsEnv() }, log: () => undefined, sweepIntervalMs: 3_600_000 });
+    const res = await rt.recorder.record(recovery("t-st-a"), { boundTenantId: "t-st-a", delivery: "inline" });
+    const alertId = res.alerts[0]?.alert_id ?? "";
+    expect(alertId).not.toBe("");
+    await expect(rt.recorder.acknowledgeAlert("t-st-a", alertId, { kind: "person", ref: "p-st-owner" }, "reviewed_benign", "hvilket-som-helst-bevis")).rejects.toMatchObject({ code: "not_authorized" });
+    await expect(rt.recorder.resolveAlert("t-st-a", alertId, { kind: "person", ref: "p-st-owner" }, "mitigated", "hvilket-som-helst-bevis")).rejects.toMatchObject({ code: "not_authorized" });
+    const row = (await db.adminPool.query("SELECT state FROM security_alerts WHERE alert_id = $1", [alertId])).rows[0] as { state: string };
+    expect(row.state).toBe("open");
   });
 
   it("PÅ med ugyldig kanalkonfigurasjon: statuslinjen har koden (ikke verdien)", async () => {
@@ -302,11 +332,13 @@ describe("E: flagg PÅ: skjemavakt mot ekte database, recorder + uavhengig kanal
     const rt = await started({ pool: db.appPool, platformTenantId: "t-st-owner", env: { ...ON, ...smsEnv() }, log: () => undefined, sweepIntervalMs: 50 });
     expect(setSpy).toHaveBeenCalledTimes(1);
     expect(setSpy.mock.calls[0]?.[1]).toBe(50);
-    const first = await rt.recorder.record(recovery(tenant));
+    const first = await rt.recorder.record(recovery(tenant), { boundTenantId: tenant, delivery: "inline" });
     expect(first.delivery.codes).toEqual(["transport_outcome_unknown"]);
+    const row = (await db.adminPool.query("SELECT notify_attempts, notify_next_attempt_at IS NOT NULL AS paused FROM security_alerts WHERE tenant_id = $1 AND rule_id = 'recovery_or_passkey'", [tenant])).rows[0] as { notify_attempts: number; paused: boolean };
+    expect(row).toEqual({ notify_attempts: 1, paused: true }); // et mislykket forsøk gir pause (ikke en umiddelbar ny sending)
     const up = respond(201, { sid: "SM0123456789abcdef0123456789abcdef" });
     vi.stubGlobal("fetch", up.fn);
-    await db.adminPool.query("UPDATE security_alerts SET notify_last_attempt_at = now() - interval '10 minutes' WHERE tenant_id = $1", [tenant]);
+    await db.adminPool.query("UPDATE security_alerts SET notify_last_attempt_at = now() - interval '10 minutes', notify_next_attempt_at = NULL, notify_lease_until = NULL WHERE tenant_id = $1", [tenant]);
     let notified = false;
     for (let i = 0; i < 100 && !notified; i += 1) {
       await new Promise((r) => setTimeout(r, 50));
@@ -328,7 +360,7 @@ describe("E: flagg PÅ: skjemavakt mot ekte database, recorder + uavhengig kanal
       maxActive = Math.max(maxActive, active);
       await new Promise((r) => setTimeout(r, 120));
       active -= 1;
-      return { attempted: 0, delivered: 0, failed: 0, codes: [] };
+      return { ...ZERO, codes: [], intents: [] };
     });
     await started({ pool: db.appPool, platformTenantId: "t-st-owner", env: ON, log: () => undefined, sweepIntervalMs: 10 });
     await new Promise((r) => setTimeout(r, 450));
@@ -350,6 +382,21 @@ describe("E: flagg PÅ: skjemavakt mot ekte database, recorder + uavhengig kanal
     expect(failures.length).toBeGreaterThanOrEqual(2);
     for (const f of failures) expect(f).toEqual({ msg: "security_outbox_sweep_failed", code: "08006" });
     expect(JSON.stringify(lines)).not.toContain("hemmelig-vert");
+  });
+
+  it("sveipet logger KUN når noe skjedde, og da alle tellerne (sendt, levert, feilet, utsatt, oppgitt, fastlåst) med koder og intensjoner, aldri innhold", async () => {
+    const lines: Record<string, unknown>[] = [];
+    let call = 0;
+    vi.spyOn(SecurityEventRecorder.prototype, "dispatchPending").mockImplementation(() => {
+      call += 1;
+      return Promise.resolve(call === 1 ? { ...ZERO, codes: [], intents: [] } : { ...ZERO, attempted: 2, delivered: 1, failed: 1, deferred: 3, abandoned: 1, stalled: 1, codes: ["transport_outcome_unknown"], intents: ["health_alert" as const] });
+    });
+    await started({ pool: db.appPool, platformTenantId: "t-st-owner", env: ON, log: (l) => lines.push(l), sweepIntervalMs: 20 });
+    await new Promise((r) => setTimeout(r, 200));
+    const sweeps = lines.filter((l) => l["msg"] === "security_outbox_sweep");
+    expect(sweeps.length).toBeGreaterThanOrEqual(1);
+    expect(sweeps[0]).toEqual({ msg: "security_outbox_sweep", attempted: 2, delivered: 1, failed: 1, deferred: 3, abandoned: 1, stalled: 1, codes: ["transport_outcome_unknown"], intents: ["health_alert"] });
+    expect(lines.filter((l) => l["msg"] === "security_outbox_sweep" && l["attempted"] === 0)).toEqual([]); // den stille kjøringen (første) ga ingen logglinje
   });
 
   it("standardperioden er 60 sekunder og timeren er unref (holder aldri prosessen i live)", async () => {
