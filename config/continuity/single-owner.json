@@ -1,0 +1,72 @@
+{
+  "schema_version": "1.0.0",
+  "note_no": "Single-owner-porten (HF5 JX-0, D-JX-02/16/17/18). Hver «ett av hvert»-funksjon har NØYAKTIG én kanonisk eierkomponent i programindeksen. En jx.*-skjerv UTVIDER eieren: den eier aldri samme tabell, tjeneste, kodesti, kontraktfil eller hendelse som en eier, og navngir ingen parallell kjerne (NTB-01..05). Endres denne fila, kjør «fingerprint jx.continuity-audit --write» (kontraktfil i indeksen).",
+  "functions": [
+    { "id": "policy_authority", "label_no": "Policy og autoritet (Policy Gateway, klasse A-D)", "plan_ref": "§1, D-JX-02", "owner_component": "core.policy", "owner_gap": null, "proposed_owner": null },
+    { "id": "connections", "label_no": "Connections: koblinger, credentials og connector-register", "plan_ref": "§1, D-JX-02", "owner_component": "core.tool-gateway", "owner_gap": null, "proposed_owner": null },
+    { "id": "tenant_model", "label_no": "Tenantmodell, organisasjon, medlemskap og enheter", "plan_ref": "§1, D-JX-02", "owner_component": "core.identity", "owner_gap": null, "proposed_owner": null },
+    { "id": "memory", "label_no": "Minne (hybridminne med bitemporal historikk)", "plan_ref": "§1, D-JX-02", "owner_component": "core.memory", "owner_gap": null, "proposed_owner": null },
+    { "id": "knowledge", "label_no": "Kunnskap (kilder, dokumenter, påstander)", "plan_ref": "§1, D-JX-02", "owner_component": "ua.knowledge", "owner_gap": null, "proposed_owner": null },
+    { "id": "situation_engine", "label_no": "Situasjonsmotor (signaler, prioritering, varsling)", "plan_ref": "§1, D-JX-02", "owner_component": "ua.situations", "owner_gap": null, "proposed_owner": null },
+    { "id": "voice_gateway", "label_no": "Voice Gateway (tale, STT/TTS, økter)", "plan_ref": "§1, D-JX-02", "owner_component": "core.voice-gateway", "owner_gap": null, "proposed_owner": null },
+    { "id": "comms_hub", "label_no": "Comms Hub (kanaler, identitet, utgående meldinger)", "plan_ref": "§1, D-JX-02", "owner_component": "ua.comms", "owner_gap": null, "proposed_owner": null },
+    { "id": "admin_control_center", "label_no": "Admin-kontrollsenter (kontrollsentrene)", "plan_ref": "§1, D-JX-02", "owner_component": "ua.control-center", "owner_gap": null, "proposed_owner": null },
+    { "id": "self_model", "label_no": "Selvmodell (EV-1: selvdiagnose, begrensninger, SLO)", "plan_ref": "JX-6, D-JX-16", "owner_component": "ev.self-model", "owner_gap": null, "proposed_owner": null },
+    { "id": "goal_hierarchy", "label_no": "Målhierarki (EV-15: eier, business, SLO, oppgaver)", "plan_ref": "JX-6, D-JX-17", "owner_component": null, "owner_gap": "EV-15 har ingen skjerv i programindeksen; foreslått komponent ev.goal-hierarchy (planlagt, HF2)", "proposed_owner": "ev.goal-hierarchy" },
+    { "id": "expert_regime", "label_no": "Ekspertregime (EX-pakker, -register og -ruting, med EV-3, EV-4 og EV-10)", "plan_ref": "JX-7, D-JX-18", "owner_component": "ex.expert-registry", "owner_gap": null, "proposed_owner": null },
+    { "id": "event_transport", "label_no": "Hendelsestransport (konvolutt, utboks, typeregister)", "plan_ref": "§1, D-JX-02", "owner_component": "core.event-transport", "owner_gap": null, "proposed_owner": null }
+  ],
+  "jx_bases": {
+    "jx.commitments": ["ua.conversation-graph"],
+    "jx.continuity-audit": ["program.canonical-index"],
+    "jx.control-center": ["ua.control-center"],
+    "jx.crm-calls": ["ua.business", "ua.comms"],
+    "jx.impact-ledger": ["ua.executive"],
+    "jx.knowledge-gap-workspace": ["ua.knowledge"],
+    "jx.resilience": ["core.tasks", "core.watchdog"]
+  },
+  "global_table_regex": "(^|_)(authorit(y|ies)|polic(y|ies)|tenants?|credentials?|connections?|memor(y|ies)|voices?|dashboards?|self_?models?|goals?|capabilit(y|ies))_?(registr(y|ies)|stores?|engines?)($|_)",
+  "jx_shape": { "forbidden_kinds": ["app", "service"], "forbid_compose_services": true, "action_class_needs_activation_gates": ["B", "C", "D"] },
+  "prohibitions": [
+    {
+      "id": "NTB-01",
+      "label_no": "Ingen ny kjerne, autoritetsmotor, tenantmodell, finansgateway eller minnedatabase",
+      "plan_ref": "§0, D-JX-02",
+      "table_regex": "(^|_)(authorit(y|ies)|polic(y|ies)|tenants?|credentials?|connections?|memor(y|ies)|voices?)_?(registr(y|ies)|stores?|engines?)($|_)|^(tenants?|finance_?gateways?|jarvis_?core|memory_?dbs?)($|_)",
+      "blocked_example": "authority_engine",
+      "allowed_example": "commitments_main"
+    },
+    {
+      "id": "NTB-02",
+      "label_no": "Ingen nytt dashboard-system: nye sentre er tillegg i det eksisterende registeret",
+      "plan_ref": "JX-2, D-JX-02",
+      "table_regex": "(^|_)dashboards?($|_)",
+      "blocked_example": "dashboard_registry",
+      "allowed_example": "impact_event"
+    },
+    {
+      "id": "NTB-03",
+      "label_no": "Ingen ny selvmodell, kapabilitetsregister eller målstabel",
+      "plan_ref": "JX-6, D-JX-16, D-JX-17",
+      "table_regex": "(^|_)(self_?models?|capabilit(y|ies)|goals?)_?(registr(y|ies)|stores?|engines?|stacks?)($|_)|^(goal_?stacks?|self_?models?|goals?)($|_)",
+      "blocked_example": "goal_store",
+      "allowed_example": "identity_profile_versions"
+    },
+    {
+      "id": "NTB-04",
+      "label_no": "Ingen ekspertpakke-tabell, forfremmelsesløype, ekspertlivssyklus eller eget forskningsbudsjett",
+      "plan_ref": "JX-7, D-JX-18",
+      "table_regex": "^experts?(_|$)|expert_?(packs?|registr(y|ies)|versions?|lifecycles?|promotions?)|(^|_)promotion_?(pipelines?|queues?)($|_)|research_?budgets?",
+      "blocked_example": "expert_packs",
+      "allowed_example": "knowledge_gap_request"
+    },
+    {
+      "id": "NTB-05",
+      "label_no": "Aldri blind full CRM-import eller automatisk sammenslåing: først uttrekksrapport og kartlegging",
+      "plan_ref": "JX-4, D-JX-05",
+      "table_regex": "(^|_)(blind|full|auto(matic)?|direct|bulk)_?(imports?|merges?)($|_)",
+      "blocked_example": "crm_blind_import",
+      "allowed_example": "crm_import_runs"
+    }
+  ]
+}

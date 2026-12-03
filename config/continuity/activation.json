@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0.0",
+  "note_no": "FORSLAG til aktiveringsporter per JX-fase (HF5 D-JX-01, PC-1/PC-2). Ingenting her aktiverer noe: alle JX-flagg står AV til eieren har navngitt en D i beslutningsloggen. activation_requires er porter som må stå PASS med gyldig evidens i programindeksen FØR eieren kan vurdere en D (jxActivationVerdict svarer aldri «aktiver», bare «klar for eierens D-beslutning» eller en liste over det som mangler).",
+  "dod_source_no": "HF1-DOD-nn er punkt nn av de 15 DoD-punktene i HF1 kapittel 28, slik de er listet i beslutningsloggen (D-170, avsnitt C). De har ingen maskinlesbar status i indeksen: eieren erklærer dem selv, og en port uten kjent status regnes som ikke oppfylt.",
+  "phases": {
+    "JX0": {
+      "title_no": "Fullføringsrevisjon og baseline",
+      "wps": ["WP-JX0"],
+      "flags": [],
+      "activation_requires": [],
+      "notes_no": ["Ingen kjøretidskode og ingen flagg: kravmatrise, single-owner-vakt, aktiveringsvakt og NAS-baseline."]
+    },
+    "JX1": {
+      "title_no": "Robusthet, autostart og gjeninntreden",
+      "wps": ["WP-JX1a", "WP-JX1b"],
+      "flags": ["JARVIS_PC_WORKER"],
+      "activation_requires": ["G01", "G02", "G05", "G11", "HF1-DOD-14"],
+      "notes_no": ["Noden heter gpu-node (PC-7). Ingen kodejobber eller selvendring på noden før worker-isolasjon (D-32) er bevist."]
+    },
+    "JX2": {
+      "title_no": "Samlet kontrollsenter og selvbetjening for tenanter",
+      "wps": ["WP-JX2a", "WP-JX2b", "WP-JX2c"],
+      "flags": ["JARVIS_CLAIM_FENCE", "JARVIS_CONNECTION_WIZARD"],
+      "activation_requires": ["G01", "G02", "G04", "G05", "HF1-DOD-15"],
+      "notes_no": ["WP-JX2a innfører seks nye JARVIS_CONTROL_CENTER_*-flagg; navnene velges av pakken og føres hit når de finnes (DEFERRED).", "Flerbruker og portefølje er gated av HF3/HF4 (G14): ingen ikke-eier-flater før MC."]
+    },
+    "JX3": {
+      "title_no": "Forpliktelser og påminnelser",
+      "wps": ["WP-JX3a", "WP-JX3b"],
+      "flags": ["JARVIS_COMMITMENTS", "JARVIS_COMMITMENT_REMINDERS"],
+      "activation_requires": ["G01", "G02", "G04", "G05", "HF1-DOD-10", "HF1-DOD-12"],
+      "notes_no": ["Forpliktelsesmotoren eier tilstanden; oppfølginger, åpne løkker, møteforpliktelser og minne blir projeksjoner (PC-3).", "Automatisk opprettelse krever bestått presisjons- og falsk-positiv-port."]
+    },
+    "JX4": {
+      "title_no": "CRM-uttrekk og fullføring av Business Graph",
+      "wps": ["WP-JX4a", "WP-JX4b"],
+      "flags": ["JARVIS_CRM_IMPORT"],
+      "activation_requires": ["G01", "G02", "G04", "G12", "HF1-DOD-06"],
+      "notes_no": ["Ingen blind totalimport eller automatisk sammenslåing: rapport og mapping kommer først (NTB-05)."]
+    },
+    "JX5": {
+      "title_no": "Produksjonstelefoni",
+      "wps": ["WP-JX5a", "WP-JX5b", "WP-JX5c"],
+      "flags": ["JARVIS_CALLS_INBOUND", "JARVIS_CALLS_QUEUE", "JARVIS_VOICE_TELEPHONY"],
+      "activation_requires": ["G01", "G02", "G04", "G05", "G12", "HF1-DOD-10", "HF1-DOD-11"],
+      "notes_no": ["Opptak og transkripsjon forblir AV til §5-porten i personvernvurderingen er passert (PC-5).", "Leverandørvalget går gjennom kjerne-vs-adapter-porten (D-64) før noe velges."]
+    },
+    "JX6": {
+      "title_no": "Selvmodell, mål og effektvisning",
+      "wps": ["WP-JX6a", "WP-JX6b"],
+      "flags": ["JARVIS_IDENTITY_PROFILE", "JARVIS_PRESENCE", "JARVIS_IMPACT_VIEW"],
+      "activation_requires": ["G01", "G02", "G06", "G16", "HF1-DOD-02"],
+      "notes_no": ["Selvmodellen tilhører EV-1 og målhierarkiet EV-15; JX bidrar med profil, tilstedeværelse og visning, ikke egne lagre (NTB-03)."]
+    },
+    "JX7": {
+      "title_no": "Kunnskapshull og adaptivt arbeidsområde",
+      "wps": ["WP-JX7a", "WP-JX7b"],
+      "flags": ["JARVIS_KNOWLEDGE_GAP", "JARVIS_WORKSPACE_ORGANIZER"],
+      "activation_requires": ["G01", "G02", "G07", "G12", "HF1-DOD-05"],
+      "notes_no": ["Standard: ingen brukerkataloger kan flyttes. Ekspertregimet eies av EX/EV (NTB-04)."]
+    },
+    "JX8": {
+      "title_no": "Integrert pilot og avgang",
+      "wps": ["WP-JX8"],
+      "flags": [],
+      "activation_requires": ["G01", "G02", "ORL2"],
+      "notes_no": ["Piloten er en kjøring over kalendertid og et eksternt steg, ikke en kodebryter: den starter først når det integrerte nivået (ORL2) står PASS."]
+    }
+  }
+}

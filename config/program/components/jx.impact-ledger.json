@@ -49,6 +49,14 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
-  "notes": []
+  "pending_work": [
+    {
+      "wp": "WP-JX6b",
+      "note": "Planlagt: effektvisning over EV-11 (hendelser og tidsanslag) med metode og konfidensintervall. Ingen antatte detaljer. Migrasjonsnummer (220-249) tildeles av lead.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "JX utvider ua.executive og EV-11 (eierne av verdirapporten): ingen parallell sannhetskilde for verdi."
+  ]
 }

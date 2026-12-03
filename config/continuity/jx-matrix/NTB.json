@@ -1,0 +1,96 @@
+{
+  "schema_version": "1.0.0",
+  "phase": "NTB",
+  "rows": [
+    {
+      "id": "NTB-01",
+      "label_no": "Ingen ny kjerne, autoritetsmotor, tenantmodell, finansgateway eller minnedatabase",
+      "plan_ref": "§0, D-JX-02",
+      "status": "NOT_TO_BUILD",
+      "owner_component": "jx.continuity-audit",
+      "owner_gap": null,
+      "evidence": [
+        "config/continuity/single-owner.json",
+        "modules/core/test/wpjx0-single-owner.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": null,
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "NTB-02",
+      "label_no": "Ingen nytt dashboard-system: nye sentre er tillegg i det eksisterende registeret",
+      "plan_ref": "JX-2, D-JX-02",
+      "status": "NOT_TO_BUILD",
+      "owner_component": "jx.continuity-audit",
+      "owner_gap": null,
+      "evidence": [
+        "config/continuity/single-owner.json",
+        "modules/core/test/wpjx0-single-owner.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": null,
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "NTB-03",
+      "label_no": "Ingen ny selvmodell, kapabilitetsregister eller målstabel",
+      "plan_ref": "JX-6, D-JX-16, D-JX-17",
+      "status": "NOT_TO_BUILD",
+      "owner_component": "jx.continuity-audit",
+      "owner_gap": null,
+      "evidence": [
+        "config/continuity/single-owner.json",
+        "modules/core/test/wpjx0-single-owner.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": null,
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "NTB-04",
+      "label_no": "Ingen ekspertpakke-tabell, forfremmelsesløype eller eget forskningsbudsjett i JX",
+      "plan_ref": "JX-7, D-JX-18",
+      "status": "NOT_TO_BUILD",
+      "owner_component": "jx.continuity-audit",
+      "owner_gap": null,
+      "evidence": [
+        "config/continuity/single-owner.json",
+        "modules/core/test/wpjx0-single-owner.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": null,
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    },
+    {
+      "id": "NTB-05",
+      "label_no": "Aldri blind full CRM-import eller automatisk sammenslåing: først rapport og kartlegging",
+      "plan_ref": "JX-4, D-JX-05",
+      "status": "NOT_TO_BUILD",
+      "owner_component": "jx.continuity-audit",
+      "owner_gap": null,
+      "evidence": [
+        "config/continuity/single-owner.json",
+        "modules/core/test/wpjx0-single-owner.test.ts"
+      ],
+      "absence_terms": [],
+      "wp": null,
+      "gates": [],
+      "flags": [],
+      "external_steps": [],
+      "pc_refs": []
+    }
+  ]
+}
