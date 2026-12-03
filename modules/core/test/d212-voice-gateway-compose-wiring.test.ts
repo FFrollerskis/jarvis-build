@@ -75,4 +75,8 @@ describe("D-212: voice-gateway-tjenesten finnes i infra/local/docker-compose.yml
     expect(withoutComments).not.toMatch(/voice-debug/);
     expect(withoutComments).not.toMatch(/^\s{4}volumes:/m);
   });
+
+  it("WP-MC5a (K6, D-MC-33): voice-gateway får ALDRI plattformnøkler (INFISICAL_PLATFORM_*, JARVIS_PLATFORM_*) - hverken bryteren eller plattformens databaserolle/hvelvidentitet", () => {
+    expect(withoutComments).not.toMatch(/INFISICAL_PLATFORM_|JARVIS_PLATFORM_/);
+  });
 });

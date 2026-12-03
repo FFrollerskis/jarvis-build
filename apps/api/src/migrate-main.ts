@@ -10,6 +10,7 @@
 import "./normalize-env.ts";
 import { adminConfigFromEnv, configFromEnv, createPool, ensureRuntimeRole, planMigrations, runMigrations } from "@jarvis/core";
 import { ownerConfigOrExit } from "./owner.ts";
+import { bootstrapPlatformRole } from "./platform-vault-wiring.ts";
 import { seedOwner } from "./seed.ts";
 
 // Remediering del 2 (JARVIS-065): eier-identiteten seedes fra validert konfig (fail closed uten) - ingen defaults.
@@ -48,6 +49,10 @@ async function migrateAndBootstrap(): Promise<void> {
       })
     );
   }
+
+  // WP-MC5a (K8): plattformens egen DB-rolle - kun med plattformbryteren på (se platform-vault-wiring.ts; AV = ingenting skjer og ingenting leses). Aldri passordet i loggen.
+  const platformRole = await bootstrapPlatformRole(adminPool, process.env);
+  if (platformRole !== null) console.log(JSON.stringify(platformRole));
 
   console.log(JSON.stringify({ msg: "migrations_complete", owner_seed: "ensured" }));
 }

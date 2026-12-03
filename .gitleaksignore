@@ -237,3 +237,32 @@ f462820901be0433b243204c39f9a03f11a37ffc:modules/core/test/fixtures/secret-scan-
 # WP-MCE0 (2026-12-01): domenekonstanten for aggregat-cache-nøkkelen i modules/empire/src/aggregate-cache.ts er en offentlig
 # domeneseparator (en versjonert etikett), ikke en hemmelighet. Verifisert manuelt: ingen nøkkelmateriale i filen. Historikken kan ikke skrives om.
 c826fa48af460d80c66b600a64f04c05b08e0576:modules/empire/src/aggregate-cache.ts:generic-api-key:59
+
+# WP-MC5a (2026-12-03): syntetiske testfiksturer i plattformregister-/vault-/provider-testene (testider som `prod.f2-skew`, korte påfunnede klienthemmeligheter som `pc-secret-0123456789`,
+# plassholder-passord i CLI-testene). Verifisert linje for linje mot kommitten fingeravtrykket peker på (delta-review B + lead): ingen reelle nøkler, ingen nøkkelmateriale. Historikken kan ikke skrives om.
+ddcb3e76772e0d9d2e82a31052cc02632fafef06:apps/api/test/mc5a-platform-secrets-cli.test.ts:generic-api-key:110
+ddcb3e76772e0d9d2e82a31052cc02632fafef06:apps/api/test/mc5a-platform-secrets-cli.test.ts:generic-api-key:321
+1433cd857fbb0b5e6e6bd9c8cfa3cd196f2d8b71:apps/api/test/mc5a-platform-vault-wiring.test.ts:generic-api-key:323
+a41c96341cbc63fbc16e9878cb6f9b59f7e85726:modules/core/test/mc5a-platform-registry-schema.test.ts:generic-api-key:459
+674d6bf7e434d77606eaeea1a0389b368f27c9d3:modules/core/test/mc5a-platform-registry-schema.test.ts:generic-api-key:651
+674d6bf7e434d77606eaeea1a0389b368f27c9d3:modules/core/test/mc5a-platform-registry-schema.test.ts:generic-api-key:655
+674d6bf7e434d77606eaeea1a0389b368f27c9d3:modules/core/test/mc5a-platform-registry-schema.test.ts:generic-api-key:658
+674d6bf7e434d77606eaeea1a0389b368f27c9d3:modules/core/test/mc5a-platform-registry-schema.test.ts:generic-api-key:732
+e6d0a0e47e3d0151b43b5d414ff354b822c5357f:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:584
+e6d0a0e47e3d0151b43b5d414ff354b822c5357f:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:585
+e6d0a0e47e3d0151b43b5d414ff354b822c5357f:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:600
+e6d0a0e47e3d0151b43b5d414ff354b822c5357f:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:608
+e6d0a0e47e3d0151b43b5d414ff354b822c5357f:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:639
+e6d0a0e47e3d0151b43b5d414ff354b822c5357f:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:658
+e6d0a0e47e3d0151b43b5d414ff354b822c5357f:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:664
+e6d0a0e47e3d0151b43b5d414ff354b822c5357f:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:670
+e6d0a0e47e3d0151b43b5d414ff354b822c5357f:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:694
+4da394edd8cfe4e17cb51453cc09b43e47be4f76:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:787
+4da394edd8cfe4e17cb51453cc09b43e47be4f76:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:834
+336eeea1da4aeadd29b2c34a361efb643ec34d9e:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:848
+336eeea1da4aeadd29b2c34a361efb643ec34d9e:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:850
+4da394edd8cfe4e17cb51453cc09b43e47be4f76:modules/core/test/mc5a-platform-registry.test.ts:generic-api-key:893
+e26f6c796b77167daad6b316ca1905ea4050f442:modules/tool-gateway/test/mc5a-infisical-platform-provider.test.ts:generic-api-key:40
+e26f6c796b77167daad6b316ca1905ea4050f442:modules/tool-gateway/test/mc5a-infisical-platform-provider.test.ts:generic-api-key:46
+e26f6c796b77167daad6b316ca1905ea4050f442:modules/tool-gateway/test/mc5a-infisical-platform-provider.test.ts:generic-api-key:81
+e26f6c796b77167daad6b316ca1905ea4050f442:modules/tool-gateway/test/mc5a-infisical-platform-provider.test.ts:generic-api-key:89
