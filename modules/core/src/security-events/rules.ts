@@ -441,7 +441,10 @@ export function evaluateSecurityRules(events: unknown, now: unknown, config?: un
       const events = summarized.flatMap((q) => q.list).sort(byTime);
       const lastTe = events[events.length - 1] as Valid;
       const storm = candidate(stormDef, events[0]!.event.scope, `alert_storm:${def.id}:${scopeKey}:${Math.floor(lastTe.te / windowMs)}`, events);
-      alerts.push({ ...storm, count: summarized.length });
+      // NF-1: intensjoner kan bare utvides, også for aktørgruppene som oppsummeres. Storm-varselet får storm-intensjonene (via `candidate`) OG den oppsummerte regelens egne (`def.intents`) OG tilleggene som de oppsummerte hendelsene ville gitt som enkeltvarsel
+      // (`extraIntents`, f.eks. `pause_class_d` ved en step-up-feil). Uten dette kunne en angriper velge hvem som mister `pause_class_d`/`session_review` ved å la lokkeaktører krysse terskelen først.
+      const minimumResponse = canonical(new Set<MinimumResponseIntent>([...storm.minimum_response, ...def.intents, ...extraIntents(def.id, events)]));
+      alerts.push({ ...storm, count: summarized.length, minimum_response: minimumResponse });
     }
   }
   return finish(alerts, invalid);

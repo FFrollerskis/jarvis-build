@@ -518,7 +518,8 @@ describe("varselstorm (A-L7): høyst fem enkeltvarsler per regel og scope, reste
     const [storm, ...rest] = stormsOf(events, "org_switch_burst");
     expect(rest).toHaveLength(0);
     expect(storm).toMatchObject({ rule_id: "alert_storm", severity: "high", count: 1, scope: { kind: "org", tenant_id: "t-a" } });
-    expect(storm!.minimum_response).toEqual(canon(["rate_limit", "notify_owner", "notify_security_channel", "preserve_evidence"]));
+    // NF-1: stormen bærer storm-intensjonene OG den oppsummerte regelens egne (elevate_risk og session_review for org-bytte), ikke bare storm-intensjonene
+    expect(storm!.minimum_response).toEqual(canon(["rate_limit", "notify_owner", "notify_security_channel", "preserve_evidence", "elevate_risk", "session_review"]));
     expect(storm!.dedupe_key).toMatch(/^alert_storm:org_switch_burst:org:t-a:\d+$/);
     expect(storm!.event_ids).toHaveLength(6);
     expect(storm!.first_event_id).toBe(storm!.event_ids[0]);
@@ -734,3 +735,156 @@ describe("tak og rekkefølge: de NYESTE beholdes (B LOW 6, R25-R27)", () => {
     expect(r.invalid).toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// NF-1 (delta-review, fiks-runde 2): `alert_storm` mister aldri intensjoner. «Intensjoner kan bare utvides» gjelder også aktørgrupper som oppsummeres: en angriper kan ikke velge hvem som mister `pause_class_d` eller `session_review`.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+describe("NF-1: et storm-varsel bærer unionen av den oppsummerte regelens intensjoner, dens tillegg og storm-intensjonene", () => {
+  const STORM_INTENTS: readonly MinimumResponseIntent[] = ["rate_limit", "notify_owner", "notify_security_channel", "preserve_evidence"];
+  const actorRef = (kind: string, i: number): string => `${kind}-${String(i).padStart(3, "0")}`;
+  /** Én aktørgruppe: `n` hendelser, den siste `lastAgeMs` før `now`, én sekund mellom hver (eldre først i tid). */
+  const group = (action: SecurityEventAction, ref: string, n: number, lastAgeMs: number, over: Partial<SecurityEvent> = {}): SecurityEvent[] =>
+    Array.from({ length: n }, (_, k) => ev(action, lastAgeMs + (n - 1 - k) * 1_000, { actor: { kind: "person", ref }, ...over }));
+  const stormOf = (events: readonly unknown[], rule: string, config?: Parameters<typeof evaluateSecurityRules>[2]): SecurityAlertCandidate | undefined =>
+    evaluateSecurityRules(events, NOW, config).alerts.find((a) => a.rule_id === "alert_storm" && a.dedupe_key.startsWith(`alert_storm:${rule}:`));
+  const has = (xs: readonly MinimumResponseIntent[], ...want: MinimumResponseIntent[]): boolean => want.every((w) => xs.includes(w));
+
+  it("R1 (innloggingsfeil): fem lokkeaktører krysser terskelen først, offeret med step-up-feil oppsummeres: storm-varselet og unionen beholder pause_class_d", () => {
+    const events = [
+      ...Array.from({ length: 5 }, (_, a) => group("auth.login_failed", actorRef("decoy", a), 5, 540_000 - a * 10_000 - 4_000)).flat(),
+      ...group("auth.step_up_failed", "victim", 5, 60_000)
+    ];
+    const out = evaluateSecurityRules(events, NOW);
+    const individual = out.alerts.filter((a) => a.rule_id === "auth_failures");
+    const storm = out.alerts.filter((a) => a.rule_id === "alert_storm");
+    expect(individual).toHaveLength(5);
+    expect(storm).toHaveLength(1);
+    expect(individual.some((a) => a.dedupe_key.includes("victim"))).toBe(false); // offeret ble oppsummert, ikke gitt et enkeltvarsel
+    expect(evaluateSecurityRules(group("auth.step_up_failed", "victim", 5, 60_000), NOW).alerts.find((a) => a.rule_id === "auth_failures")!.minimum_response).toContain("pause_class_d"); // alene ville offeret hatt den
+    expect(storm[0]!.minimum_response).toEqual(canon([...STORM_INTENTS, "pause_class_d"]));
+    expect(out.intents).toContain("pause_class_d");
+  });
+
+  it("R1b (org-bytte): en oppsummert aktør beholder elevate_risk og session_review (regelens egne intensjoner)", () => {
+    const events = Array.from({ length: 6 }, (_, a) => group("org.switch", actorRef("s", a), 6, 540_000 - a * 20_000 - 5_000)).flat();
+    const out = evaluateSecurityRules(events, NOW);
+    expect(out.alerts.filter((a) => a.rule_id === "org_switch_burst")).toHaveLength(5);
+    const storm = out.alerts.filter((a) => a.rule_id === "alert_storm");
+    expect(storm).toHaveLength(1);
+    expect(storm[0]!.minimum_response).toEqual(canon([...STORM_INTENTS, "elevate_risk", "session_review"]));
+    expect(has(out.intents, "elevate_risk", "session_review")).toBe(true);
+  });
+
+  it("stormen bærer nøyaktig unionen: regelens grunnrespons + tilleggene fra de OPPSUMMERTE hendelsene + storm-intensjonene (ikke tilleggene til enkeltvarslene)", () => {
+    // offeret med step-up krysser terskelen FØRST (får et enkeltvarsel med pause_class_d); de oppsummerte er rene innloggingsfeil: stormen skal IKKE påstå pause_class_d
+    const events = [
+      ...group("auth.step_up_failed", "early-victim", 5, 500_000),
+      ...Array.from({ length: 5 }, (_, a) => group("auth.login_failed", actorRef("filler", a), 5, 400_000 - a * 10_000)).flat(),
+      ...group("auth.login_failed", "late-login", 5, 20_000)
+    ];
+    const out = evaluateSecurityRules(events, NOW);
+    const individual = out.alerts.filter((a) => a.rule_id === "auth_failures");
+    expect(individual).toHaveLength(5);
+    expect(individual.find((a) => a.dedupe_key.includes("early-victim"))!.minimum_response).toContain("pause_class_d");
+    const storm = out.alerts.find((a) => a.rule_id === "alert_storm")!;
+    expect(storm.count).toBe(2); // det femte fyllstoffet og den sene innloggingsfeilen
+    expect(storm.minimum_response).toEqual(canon(STORM_INTENTS));
+    expect(storm.minimum_response).not.toContain("pause_class_d");
+    expect(out.intents).toContain("pause_class_d"); // via enkeltvarselet
+    // og motsatt: er det den oppsummerte som har step-up, bærer stormen den
+    const swapped = [
+      ...Array.from({ length: 5 }, (_, a) => group("auth.login_failed", actorRef("filler", a), 5, 400_000 - a * 10_000)).flat(),
+      ...group("auth.step_up_failed", "late-victim", 5, 20_000)
+    ];
+    expect(stormOf(swapped, "auth_failures")!.minimum_response).toEqual(canon([...STORM_INTENTS, "pause_class_d"]));
+  });
+
+  it("storm-varselets alvor er aldri lavere enn den oppsummerte regelens alvorsgulv (medium og high i dag)", () => {
+    const stormRank = securityRiskRankOf(SECURITY_RULES.find((r) => r.id === "alert_storm")!.severity);
+    for (const rule of SECURITY_RULES.filter((r) => r.group === "scope_actor")) expect(stormRank, rule.id).toBeGreaterThanOrEqual(securityRiskRankOf(rule.severity));
+    // en oppsummert hendelse med høyere risiko løfter også storm-varselet (alvor kan bare løftes)
+    const events = [
+      ...Array.from({ length: 5 }, (_, a) => group("org.switch", actorRef("s", a), 6, 540_000 - a * 20_000)).flat(),
+      ...group("org.switch", "risky", 6, 10_000, { risk: "critical" })
+    ];
+    expect(stormOf(events, "org_switch_burst")!.severity).toBe("critical");
+  });
+
+  /** Mulberry32: fast frø gir samme scenarioer hver gang. */
+  const rng = (seed: number): (() => number) => {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+
+  it("egenskapen (60 faste frø, begge aktørregler, 1-14 aktører, grense 1-7, to tenants, blandet step-up): sluttsettet av intensjoner er ALLTID minst det hver aktørgruppe ville gitt alene", () => {
+    const stormShapes = new Set<string>();
+    for (let seed = 1; seed <= 60; seed += 1) {
+      const r = rng(seed * 7919);
+      const rule = seed % 2 === 0 ? "auth_failures" : "org_switch_burst";
+      const threshold = rule === "auth_failures" ? 5 : 6;
+      const limit = 1 + Math.floor(r() * 7);
+      const actors = 1 + Math.floor(r() * 14);
+      const config = { storm_group_limit: limit };
+      const events: SecurityEvent[] = [];
+      const groups: SecurityEvent[][] = [];
+      for (let i = 0; i < actors; i += 1) {
+        const tenant = r() < 0.3 ? "t-b" : "t-a";
+        const n = r() < 0.15 ? threshold - 1 : threshold + Math.floor(r() * 3); // noen få under terskelen: ingen varsel
+        const stepShare = [0, 0.25, 1][Math.floor(r() * 3)] as number;
+        const last = 5_000 + Math.floor(r() * 480_000);
+        const g = Array.from({ length: n }, (_, k) =>
+          ev(rule === "auth_failures" ? (r() < stepShare ? "auth.step_up_failed" : "auth.login_failed") : "org.switch", last + (n - 1 - k) * 1_000, { actor: { kind: "person", ref: actorRef("a", i) }, scope: { kind: "org", tenant_id: tenant } })
+        );
+        groups.push(g);
+        events.push(...g);
+      }
+      const all = evaluateSecurityRules(shuffle(events, seed), NOW, config);
+      const qualifying = groups.filter((g) => g.length >= threshold);
+      const oracle = new Set<MinimumResponseIntent>();
+      for (const g of qualifying) {
+        const alone = evaluateSecurityRules(g, NOW, config);
+        expect(alone.alerts.some((a) => a.rule_id === "alert_storm"), `seed ${seed}: en enkelt gruppe lager aldri en storm`).toBe(false);
+        for (const i of alone.intents) oracle.add(i);
+        const scopeKey = securityScopeKey(g[0]!.scope);
+        const ref = g[0]!.actor.ref;
+        const summarized = !all.alerts.some((a) => a.rule_id === rule && a.dedupe_key.includes(`:person:${ref}:`) && a.dedupe_key.includes(scopeKey));
+        const sameScope = all.alerts.filter((a) => securityScopeKey(a.scope) === scopeKey);
+        const reached = new Set(sameScope.flatMap((a) => a.minimum_response));
+        for (const i of alone.intents) expect(reached.has(i), `seed ${seed}: ${ref} (${summarized ? "oppsummert" : "enkeltvarsel"}) mistet ${i} i ${scopeKey}`).toBe(true);
+        if (summarized) {
+          const storm = sameScope.find((a) => a.rule_id === "alert_storm")!;
+          expect(storm, `seed ${seed}: oppsummert gruppe uten storm-varsel`).toBeDefined();
+          for (const i of alone.intents) expect(storm.minimum_response, `seed ${seed}: storm-varselet mistet ${i}`).toContain(i);
+          stormShapes.add(`${rule}:${limit}:${qualifying.length}`);
+        }
+      }
+      for (const i of oracle) expect(all.intents, `seed ${seed}: sluttsettet mistet ${i}`).toContain(i);
+    }
+    expect(stormShapes.size, "scenarioene dekker mange ulike stormformer").toBeGreaterThanOrEqual(15);
+  });
+
+  it("lokkeaktører kan ikke velge hvem som mister intensjoner: 0 til 12 lokkeaktører som krysser terskelen først gir ALLTID offerets intensjoner i unionen (begge regler)", () => {
+    for (const [rule, action, threshold, wanted] of [
+      ["auth_failures", "auth.step_up_failed", 5, ["pause_class_d"]],
+      ["org_switch_burst", "org.switch", 6, ["elevate_risk", "session_review"]]
+    ] as const) {
+      const victim = group(action, "victim", threshold, 60_000);
+      const baseline = evaluateSecurityRules(victim, NOW).intents;
+      for (const w of wanted) expect(baseline, `${rule} alene`).toContain(w);
+      for (let decoys = 0; decoys <= 12; decoys += 1) {
+        const decoyEvents = Array.from({ length: decoys }, (_, a) => group(rule === "org_switch_burst" ? "org.switch" : "auth.login_failed", actorRef("decoy", a), threshold, 580_000 - a * 20_000)).flat();
+        const out = evaluateSecurityRules([...decoyEvents, ...victim], NOW);
+        for (const i of baseline) expect(out.intents, `${rule}, ${decoys} lokkeaktører: ${i}`).toContain(i);
+      }
+    }
+  });
+});
+
+const securityRiskRankOf = (risk: SecurityRisk): number => SECURITY_RISK_LEVELS.indexOf(risk);
