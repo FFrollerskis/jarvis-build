@@ -4,6 +4,7 @@ import "./normalize-env.ts";
 import { envInt, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
+import { orgSessionsConfigOrExit } from "./org-sessions-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { poolPing, startWatchdogHeartbeat } from "./watchdog-heartbeat.ts";
@@ -106,6 +107,8 @@ try {
 } catch (err) {
   failStartup(err);
 }
+// WP-MC3 (HF3 MC-3): API/worker-parity for konfigurasjonen av org-sesjoner (en ugyldig kombinasjon stopper workeren som api). Kun en ren miljøkontroll (workeren utsteder aldri sesjoner); AV = ingenting.
+orgSessionsConfigOrExit(process.env);
 const queue = new PgTaskQueue(pool);
 const worker = new InProcessWorker(queue);
 

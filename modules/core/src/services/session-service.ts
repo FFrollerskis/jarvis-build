@@ -107,6 +107,31 @@ export class SessionService {
     return { session_id: sessionId, resumed: false, last_channel: channel };
   }
 
+  /**
+   * WP-MC3 (HF3 §9.4, D-MC-19): en org-switch starter et NYTT samtale-/kontekstsegment i måltenanten. Personens aktive sesjon i MÅLTENANTEN lukkes (historikken blir stående, men følger aldri med) og en ny aktiv sesjon opprettes, slik at
+   * den delvise unike indeksen `sessions_one_active_per_person_idx` (063: `(tenant_id, person_id) WHERE status = 'active'`, altså én aktiv sesjon pr person pr ORGANISASJON) fortsatt holder. Kilde-organisasjonens sesjon røres aldri (en annen tenant, en annen
+   * rad). Samme rådgivende lås som `resumeOrCreateOn`, så en samtidig autorisasjon/switch for samme (tenant, person) serialiseres. Kun kalt fra org-switch (flagget `JARVIS_MC_ORG_SESSIONS`); `resumeOrCreateOn` er uendret.
+   */
+  async startSegmentOn(client: pg.PoolClient, principal: SessionPrincipal, channel: Channel): Promise<SessionRef> {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`session:${principal.tenant_id}:${principal.person_id}`]);
+    const closed = await client.query(
+      `UPDATE sessions SET status = 'closed'
+        WHERE tenant_id = $1 AND person_id = $2 AND status = 'active'`,
+      [principal.tenant_id, principal.person_id]
+    );
+    const sessionId = `sess-${randomUUID()}`;
+    await client.query(
+      `INSERT INTO sessions (session_id, tenant_id, person_id, last_channel, last_device_id)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [sessionId, principal.tenant_id, principal.person_id, channel, principal.device_id]
+    );
+    await writeAudit(client, { ...principal, session_id: sessionId }, {
+      type: "session.created",
+      payload: { channel, segment: "org_switch", closed_previous: closed.rowCount ?? 0 }
+    });
+    return { session_id: sessionId, resumed: false, last_channel: channel };
+  }
+
   /** Uendret offentlig API for kallere som ikke eier en egen transaksjon. */
   async resumeOrCreate(principal: SessionPrincipal, channel: Channel): Promise<SessionRef> {
     return withTenantTransaction(this.pool, principal.tenant_id, (client) =>

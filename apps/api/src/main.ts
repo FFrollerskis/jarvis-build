@@ -11,6 +11,7 @@ import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
 import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
+import { orgSessionsOrExit } from "./org-sessions-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
@@ -212,6 +213,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-MC2 (HF3 MC-2): organisasjonsmodellen (medlemskap v2, org-livssyklus som skriveport, vakten mot en ekstern tenant i owner_tenants) - KUN med JARVIS_MC_MEMBERSHIP_V2=true. AV: ingen databaselesing og tre tomme objekter (identisk med main).
   // PÅ: en ekstern tenant i owner_tenants (eller en databasefeil under kontrollen) stopper oppstarten (fail closed).
   const mcMembership = await mcMembershipV2OrExit(pool, ownerTenants);
+  // WP-MC3 (HF3 MC-3): org-sesjoner (epoke-binding på session_grants, POST /session/switch-org, GET /me/memberships) - KUN med JARVIS_MC_ORG_SESSIONS=true, som krever JARVIS_MC_MEMBERSHIP_V2=true og migrasjon 162 (ellers stopper oppstarten).
+  // AV: ingen databaselesing og tomme objekter (identisk med main).
+  const orgSessions = await orgSessionsOrExit(pool, process.env);
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
   assertRequestDigestModeValid(process.env);
   // WP-T1 K5 (JARVIS-103): avstemming av verktøy-ledgeren er AV som standard; kun eksakt `on` slår den på, og en ukjent verdi eller en ugyldig TTL stopper oppstarten (aldri en stille standard).
@@ -298,7 +302,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // autoritets-mønstrene over. `SessionGrantService` er en ren, tilstandsløs
   // `pool`-innpakning ved konstruksjon (ingen side-effekt å flytte tidligere) -
   // ÉN delt instans, ALDRI en duplikat parallell konstruksjon.
-  const grantService = new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode });
+  const grantService = new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode, ...orgSessions.grants });
   // D-104 (UA-5 Production Operations Control Plane v1): global infra-eksekusjonsmodus - EN NY, SNEVRERE bryter enn `killSwitch` over (som forblir
   // strengest/uendret). Gjelder KUN registrerte infra-tool_id-er (`infraToolIds` under). D-438 (JARVIS-025): modusen er DELT med worker-prosessen via
   // `owner_control_state` og leses LIVE av `PolicyGateway` (ingen cache/timer); varige overganger krever eier-autoritet (`ownerControlAuthority`).
@@ -1655,6 +1659,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(process.env["JARVIS_BUSINESS_TENANT_PROVISIONING"] === "true" ? { businessTenants: { pool } } : {}),
     // WP-MC2 (HF3 MC-2): provisjoneringsrutens to ekstra felt (tenant_owner, legal) og vakten mot en ekstern tenant i owner_tenants - tom uten JARVIS_MC_MEMBERSHIP_V2.
     ...mcMembership.api,
+    // WP-MC3 (HF3 MC-3): `POST /session/switch-org` og `GET /me/memberships` finnes KUN med JARVIS_MC_ORG_SESSIONS=true (ellers 404, identisk med main). Tom uten flagget.
+    ...orgSessions.api({ devices: deviceService, sessions: sessionService, identity: identityService, grants: grantService, channelBindingMode: authorityDeps.channelBindingMode }),
     // WP-G3 (D-465): `/vision/*` finnes KUN med JARVIS_VISION_ENABLED=on (ellers 404, identisk med main).
     ...(visionRuntime !== null ? { vision: visionRuntime.api } : {}),
     // WP-G4 fiks-runde (D-466, B-MEDIUM-5): `/situations/signals/*` finnes KUN med JARVIS_SITUATION_SIGNALS=on (ellers 404, identisk med main).

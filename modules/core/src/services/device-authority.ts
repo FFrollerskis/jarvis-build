@@ -4,7 +4,7 @@ import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
 import type { DeviceService } from "./device-service.ts";
 import type { IdentityDenialReason, IdentityService } from "./identity-service.ts";
-import type { IssuedSessionGrant, SessionGrantService } from "./session-grant-service.ts";
+import { OrgSessionIssueDenied, type IssuedSessionGrant, type SessionGrantService } from "./session-grant-service.ts";
 import type { SessionRef, SessionService } from "./session-service.ts";
 
 /**
@@ -87,7 +87,7 @@ export interface ProvenDeviceRequest {
   proven_key_fingerprint: string;
 }
 
-export type DeviceAuthorityDenialReason = IdentityDenialReason | "device_authority_revoked" | "channel_not_allowed_for_device_kind";
+export type DeviceAuthorityDenialReason = IdentityDenialReason | "device_authority_revoked" | "channel_not_allowed_for_device_kind" | "idp_degraded";
 
 export type DeviceAuthorityOutcome =
   | { ok: true; identity: IdentityContext; session: SessionRef; grant: IssuedSessionGrant }
@@ -197,6 +197,12 @@ export async function authorizeProvenDevice(
   } catch (err) {
     if (err instanceof RollbackDenial) {
       await deps.identity.recordDenial(subject, err.reason);
+      return { ok: false, reason: err.reason };
+    }
+    // WP-MC3 (kun med `JARVIS_MC_ORG_SESSIONS`: `issueOn` kaster kun da): utstedelsen ble nektet FØR noe ble skrevet, og transaksjonen (inkl. sesjonsraden over) er rullet tilbake. Klienten får den GROVE grunnen (`unknown_membership` eller `idp_degraded`), den
+    // faste detaljen står kun i revisjonsraden. Uten flagget kaster `issueOn` aldri dette, så main sin sti er uendret.
+    if (err instanceof OrgSessionIssueDenied) {
+      await deps.identity.recordDenial(subject, err.reason, "identity.denied", err.audit);
       return { ok: false, reason: err.reason };
     }
     throw err;

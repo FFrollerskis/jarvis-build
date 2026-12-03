@@ -180,9 +180,15 @@ const EMPIRE_ONLY_TOKENS = /(EmpireGrant|NavigationProof|empire_navigation_proof
  * kontekst og resten av kjernen) er det like forbudt som før, og alle andre tokens er like strenge som før.
  */
 const MEMBERSHIP_EPOCH = /membership_epoch/;
+/**
+ * WP-MC3 (HF3 MC-3, K2): `session_grants.membership_epoch` (migrasjon 162) er org-sesjonens binding til MC-2s epoke (`SessionGrantService` lagrer og sammenligner den; ingen ny teller). Nøyaktig to eierfiler til er derfor unntatt FOR DETTE TOKENET:
+ * migrasjonen og `session-grant-service.ts` (den eneste kjernefilen som leser epoken for grants). Org-switch (`org-session-service.ts`), `identity-service.ts`, policy, tool-gateway, minne, kunnskap og kontekst er like strenge som før.
+ */
 const MEMBERSHIP_EPOCH_OWNERS: ReadonlySet<string> = new Set([
   "modules/core/src/db/migrations/160_org_profile_membership_v2.sql",
-  "modules/core/src/services/membership-service.ts"
+  "modules/core/src/services/membership-service.ts",
+  "modules/core/src/db/migrations/162_session_grant_org_binding.sql",
+  "modules/core/src/services/session-grant-service.ts"
 ]);
 /** Eierfiler som ikke lenger finnes eller ikke lenger bærer `membership_epoch`: unntaket skal da fjernes. */
 function staleMembershipEpochOwners(files: ReadonlyArray<{ readonly path: string; readonly text: string }>): string[] {
@@ -242,8 +248,23 @@ describe("K7(b): Tool Gateway tar kun IdentityContext, og portvokterne kjenner i
     // Et utdatert unntak (eierfilen mangler eller bærer ikke lenger tokenet) meldes.
     const ownerA = "modules/core/src/db/migrations/160_org_profile_membership_v2.sql";
     const ownerB = "modules/core/src/services/membership-service.ts";
-    expect(staleMembershipEpochOwners([{ path: ownerA, text: "membership_epoch" }, { path: ownerB, text: "ingenting her" }])).toEqual([ownerB]);
-    expect(staleMembershipEpochOwners([{ path: ownerB, text: "membership_epoch" }])).toEqual([ownerA]);
-    expect(staleMembershipEpochOwners([{ path: ownerA, text: "membership_epoch" }, { path: ownerB, text: "membership_epoch" }])).toEqual([]);
+    const ownerC = "modules/core/src/db/migrations/162_session_grant_org_binding.sql";
+    const ownerD = "modules/core/src/services/session-grant-service.ts";
+    const all = [ownerA, ownerB, ownerC, ownerD];
+    const bearing = (paths: readonly string[]) => paths.map((path) => ({ path, text: "membership_epoch" }));
+    expect(staleMembershipEpochOwners([{ path: ownerA, text: "membership_epoch" }, { path: ownerB, text: "ingenting her" }, ...bearing([ownerC, ownerD])])).toEqual([ownerB]);
+    expect(staleMembershipEpochOwners(bearing([ownerB, ownerC, ownerD]))).toEqual([ownerA]);
+    expect(staleMembershipEpochOwners(bearing([ownerA, ownerB, ownerD]))).toEqual([ownerC]);
+    expect(staleMembershipEpochOwners(bearing([ownerA, ownerB, ownerC]))).toEqual([ownerD]);
+    expect(staleMembershipEpochOwners(bearing(all))).toEqual([]);
+    // WP-MC3: unntaket gjelder KUN de fire eierfilene; org-switch-tjenesten og identitetstjenesten (som også ligger i kjernen) er fortsatt forbudt for tokenet.
+    expect(boundaryViolations([
+      { path: "modules/core/src/services/org-session-service.ts", text: "membership_epoch" },
+      { path: "modules/core/src/services/identity-service.ts", text: "membership_epoch" },
+      { path: ownerC, text: "ADD COLUMN membership_epoch bigint" },
+      { path: ownerD, text: "SELECT pt.membership_epoch" }
+    ])).toEqual(["modules/core/src/services/org-session-service.ts", "modules/core/src/services/identity-service.ts"]);
+    // ... og en empire-token felles også i eierfilene.
+    expect(boundaryViolations([{ path: ownerD, text: "EmpireGrant" }])).toEqual([ownerD]);
   });
 });
