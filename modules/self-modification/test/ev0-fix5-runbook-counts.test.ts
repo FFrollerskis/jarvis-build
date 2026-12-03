@@ -1,0 +1,214 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import {
+  ConstitutionManifestSchema, E3_ACTION_ENFORCEMENT_PATHS, FORBIDDEN_PATH_PATTERNS, PROTECTED_DIRECTORY_NAMES, PROTECTED_DIRECTORY_ROOTS, REQUIRED_E3_ACTIONS, REQUIRED_PROTECTED_DIRECTORY_PROBES, REQUIRED_PROTECTED_PROBES,
+  type ConstitutionManifest
+} from "../src/index.ts";
+import { checkedInManifest } from "./ev0-draft-fixture.ts";
+import { PINS, STAGES, sha } from "./ev0-floors.ts";
+
+/**
+ * WP-EV0 fix5 (F-3): runbook-tellingene er festet av en test. Uavhengig review av fix4: mutant D01 («162 fil-sonder» -> «161 fil-sonder» i `EV0_CONSTITUTION_SIGNING.md`) overlevde alle DB-frie testfiler, så et feil tall i runbooken (som eieren leser FØR
+ * hen signerer) kunne stå uten at noe feilet. Denne testen LESER tallene fra koden (`REQUIRED_PROTECTED_PROBES`, `REQUIRED_PROTECTED_DIRECTORY_PROBES`, `FORBIDDEN_PATH_PATTERNS`, manifestet, `E3_ACTION_ENFORCEMENT_PATHS`, skjemaets tak og CODEOWNERS-utkastet) og
+ * krever at HVER setning i begge runbooks som nevner dem sier nøyaktig det koden sier. To sikringer:
+ *   1. Hver tallsetning er et FRAGMENT (en eksakt tekstbit med tallene satt inn fra koden) som MÅ finnes i runbooken. Et endret tall (eller en omskrevet setning) gir «fragment mangler».
+ *   2. Etter at alle fragmentene er fjernet, skal INGEN tall igjen stå ved siden av et av begrepene (fil-sonder, katalog-sonder, mønstre, manifestregler, pilformen «a -> b», «n etter fixN» ...): et tall i en setning ingen har festet feiler.
+ * Følsomheten er selv testet (blokk C): å endre ETT tall i ETT fragment i den virkelige runbooken gir minst ett funn, for alle fragmenter. Målte tall (antall sporede filer, filer som skiftet klasse) og historiske tall for andre pakker festes ikke (de foreldes).
+ * Endrer du en setning her, endre runbooken i samme commit (og omvendt). Ren logikk (ingen DB).
+ */
+const read = (p: string): string => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8");
+const HARDENING = "docs/runbooks/WPEV0_AUTHORITY_HARDENING.md";
+const SIGNING = "docs/runbooks/EV0_CONSTITUTION_SIGNING.md";
+const manifest = (): ConstitutionManifest => checkedInManifest() as unknown as ConstitutionManifest;
+
+const S3 = STAGES.fix3;
+const S4 = STAGES.fix4;
+/** Skjemaets tak på antall manifestregler (`protected_paths.max`): lest fra selve skjemaet (200 godtas, 201 avvises), ikke antatt. */
+const schemaCap = (): number => {
+  const withRules = (k: number): unknown => ({ ...manifest(), protected_paths: Array.from({ length: k }, (_, i) => ({ kind: "exact", value: `x${i}` })) });
+  let cap = 0;
+  for (const k of [50, 100, 150, 199, 200, 201, 202, 250]) if (ConstitutionManifestSchema.safeParse(withRules(k)).success) cap = k;
+  return cap;
+};
+const rules = manifest().protected_paths;
+/** Tallene dokumentene omtaler, lest fra koden (aldri skrevet inn her). */
+const n = {
+  probes: REQUIRED_PROTECTED_PROBES.length,
+  dirProbes: REQUIRED_PROTECTED_DIRECTORY_PROBES.length,
+  patterns: FORBIDDEN_PATH_PATTERNS.length,
+  roots: PROTECTED_DIRECTORY_ROOTS.length,
+  names: PROTECTED_DIRECTORY_NAMES.length,
+  regex: FORBIDDEN_PATH_PATTERNS.length - PROTECTED_DIRECTORY_ROOTS.length - PROTECTED_DIRECTORY_NAMES.length,
+  rules: rules.length,
+  e3Actions: REQUIRED_E3_ACTIONS.length,
+  withPaths: Object.keys(E3_ACTION_ENFORCEMENT_PATHS).length,
+  cap: schemaCap()
+};
+
+/** Tellingene pr. fix-runde (differanser mellom stadiene), regnet fra de festede stadietallene og kodens dagens tall. */
+const d4 = {
+  patterns: S4.patterns - S3.patterns, roots: S4.roots - S3.roots, regex: S4.patterns - S3.patterns - (S4.roots - S3.roots),
+  probes: S4.probes - S3.probes, dirs: S4.dirProbes - S3.dirProbes, named: S4.probes - S3.probes - (S4.dirProbes - S3.dirProbes),
+  rules: S4.rules - S3.rules, exact: S4.rules - S3.rules - (S4.dirProbes - S3.dirProbes)
+};
+const d5 = { patterns: n.patterns - S4.patterns, probes: n.probes - S4.probes, rules: n.rules - S4.rules };
+
+/** Fragmentene i `WPEV0_AUTHORITY_HARDENING.md`: eksakte tekstbiter (tallene er satt inn fra koden). */
+const HARDENING_FRAGMENTS: readonly string[] = [
+  // K2-raden: de endelige tallene (fix-runde 5) med stadietallene
+  `**${n.patterns} hardkodede forbudte mønstre** (\`FORBIDDEN_PATH_PATTERNS\`: ${n.regex} regex-oppføringer + ${n.roots} rot-forankrede kataloger + ${n.names} kataloger på alle nivåer; ${S3.patterns} etter fix3, ${S4.patterns} etter fix4 (§1d), de ${d5.patterns} siste fra fix-runde 5 (§1e); alle uavhengige av store/små bokstaver; mot base 15)`,
+  `**${n.probes} fil-sonder** (\`REQUIRED_PROTECTED_PROBES\`; ${S3.probes} etter fix3, ${S4.probes} etter fix4)`,
+  `**${n.dirProbes} katalog-sonder** (\`REQUIRED_PROTECTED_DIRECTORY_PROBES\`: katalogen SELV, uten skråstrek; ${S3.dirProbes} etter fix3, uendret i fix-runde 5)`,
+  `**${n.rules} manifest-regler** (${S3.rules} etter fix3, ${S4.rules} etter fix4) og ${n.e3Actions} påkrevde E3-handlinger, hvorav ${n.withPaths} har sti-dekning`,
+  `**E3-handlinger uten håndhevingsfil (DEFERRED):** ${n.withPaths} av ${n.e3Actions} har sti-dekning`,
+  // §1b (fix-runde 2): historiske tillegg (2 mønstre, 4 sonder, 4 manifestregler for gate-konfig-søsknene): festet som tekst
+  "(alle nivåer; 2 mønstre, 4 sonder, 4 manifestregler)",
+  // §1c (fix-runde 3)
+  `**${S3.probes} fil-sonder, ${S3.dirProbes} katalog-sonder, ${S3.patterns} hardkodede mønstre og ${S3.rules} manifestregler**`,
+  // §1d (fix-runde 4)
+  `${d4.regex} nye forankrede regex-mønstre og ${d4.roots} nye rot-forankrede kataloger SIST i \`policy.ts\` (${S3.patterns} -> ${S4.patterns};`,
+  `${d4.probes} nye fil-sonder SIST (${d4.named} navngitte + ${d4.dirs} representative under katalogene, som for alle eldre kataloger; ${S3.probes} -> ${S4.probes}) og ${d4.dirs} katalog-sonder SIST (${S3.dirProbes} -> ${S4.dirProbes})`,
+  `${d4.exact} \`exact\`-regler + ${d4.dirs} \`prefix\`-regler (med skråstrek) SIST i manifestet (${S3.rules} -> ${S4.rules})`,
+  `(${d4.rules} nye linjer; \`node ops/security/github-governance/codeowners.mjs --write\`)`,
+  `De ${S3.probes}/${S3.dirProbes}/${S3.patterns}/${S3.rules} fra fix1-fix3 står uendret FØRST`,
+  // §1e (fix-runde 5)
+  `${d5.patterns} nye forankrede regex-mønstre SIST i \`policy.ts\` (${S4.patterns} -> ${n.patterns};`,
+  `${d5.probes} nye fil-sonder SIST i \`constitution.ts\` (${S4.probes} -> ${n.probes})`,
+  `${d5.rules} \`exact\`-regler SIST i manifestet (${S4.rules} -> ${n.rules}, ${n.cap - n.rules} under skjemaets tak på ${n.cap})`,
+  `(${d5.rules} nye linjer; \`node ops/security/github-governance/codeowners.mjs --write\`)`,
+  `Katalog-sondene er uendret (${n.dirProbes}).`,
+  `De ${S4.probes}/${S4.dirProbes}/${S4.patterns}/${S4.rules} fra fix1-fix4 står uendret FØRST`,
+  `Det er fortsatt ${n.withPaths} av ${n.e3Actions} handlinger med sti-dekning.`
+];
+
+/** Fragmentene i `EV0_CONSTITUTION_SIGNING.md` (eieren leser dette FØR signering). */
+const SIGNING_FRAGMENTS: readonly string[] = [
+  `Manifestet dekker ${n.probes} fil-sonder og ${n.dirProbes} katalog-sonder (${n.rules} regler;`,
+  `har ${n.rules} linjer, en per manifestregel; ${n.rules - S3.rules} av dem er nye etter at EV0 ble merget (${d4.rules} fra fix-runde 4 og ${d5.rules} fra fix-runde 5)`
+];
+
+/**
+ * Setninger med MÅLTE tall om repoets tilstand (ikke om konstitusjonens lister): antall per-pakke `tsconfig.json` vokser hver gang en pakke kommer til `main`, så tallet festes bevisst ikke her (det foreldes ved design; runbooken sier «etter fix4»).
+ * De er unntatt «ufestet tall»-skanningen, men kun disse ordrette setningene: enhver annen tallsetning må være et fragment.
+ */
+const MEASURED_UNPINNED: readonly string[] = ["(35 ved fix3, 37 etter fix4 fordi `modules/empire` og `modules/expertise` kom til)"];
+
+/**
+ * Tallene ved siden av disse begrepene skal ALLTID stå i et festet fragment. Mellom tallet og begrepet kan det stå opptil tre ord fra en LUKKET liste («20 rot-forankrede kataloger», «13 påkrevde E3-handlinger», «5 nye linjer»); «N linjer», «N regler»
+ * og «N handlinger» er med uten ledd (reviewerens D01-klasse: en NY setning med et tall ved siden av et begrep som ingen har festet). Et tall rett etter en bokstav eller bindestrek (`R7`, `fix3`) er aldri et antall.
+ */
+const COUNT_PATTERNS: readonly RegExp[] = [
+  /(?<![\d./A-Za-z-])(\d+) (?:(?:nye|påkrevde|rot-forankrede|hardkodede|forbudte|navngitte|representative|forankrede|alle) ){0,3}(?:fil-sonder|katalog-sonder|sonder|mønstre|regex-mønstre|regex-oppføringer|manifest-regler|manifestregler|regler|`exact`-regler|`prefix`-regler|kataloger|linjer|handlinger|E3-handlinger)(?![\w-])/g,
+  /(?<![\d./])(\d+) -> (\d+)/g,
+  /(?<![\d./])(\d+) etter fix\d/g,
+  /(?<![\d./])(\d+) av (\d+) (?:handlinger|har sti-dekning)/g,
+  /hvorav (\d+) har sti-dekning/g
+];
+
+/** Funn for en runbook-tekst: fragmenter som mangler, og tall ved siden av begrepene som står utenfor et festet fragment. Tom liste = i orden. */
+function problems(text: string, fragments: readonly string[]): string[] {
+  const out: string[] = [];
+  let rest = text;
+  for (const f of fragments) {
+    if (!text.includes(f)) out.push(`fragment mangler: ${f.slice(0, 120)}`);
+    rest = rest.split(f).join("␟");
+  }
+  for (const m of MEASURED_UNPINNED) rest = rest.split(m).join("␟");
+  for (const rx of COUNT_PATTERNS) {
+    for (const m of rest.matchAll(rx)) out.push(`ufestet tall: «${m[0]}» (…${rest.slice(Math.max(0, (m.index ?? 0) - 40), (m.index ?? 0) + m[0].length + 20).replace(/\n/g, " ")}…)`);
+  }
+  return out;
+}
+
+describe("A: tallene dokumentene omtaler er lest fra koden og stadietallene er festet", () => {
+  it("A1: de endelige tallene (versjon 1): 167 fil-sonder, 23 katalog-sonder, 67 mønstre (44 regex + 20 rot-forankrede kataloger + 3 på alle nivåer), 142 manifestregler (58 under skjemaets tak på 200), 13 E3-handlinger hvorav 8 med sti-dekning", () => {
+    expect(n).toEqual({ probes: 167, dirProbes: 23, patterns: 67, roots: 20, names: 3, regex: 44, rules: 142, e3Actions: 13, withPaths: 8, cap: 200 });
+  });
+
+  it("A2: stadietallene (fix3 og fix4) er de festede prefiksene: lengdene i dokumentene er sha256-festede prefikser av listene i koden", () => {
+    expect(sha(REQUIRED_PROTECTED_PROBES.slice(0, S3.probes))).toBe(PINS.probes127);
+    expect(sha(REQUIRED_PROTECTED_PROBES.slice(0, S4.probes))).toBe(PINS.probes162);
+    expect(sha(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(0, S3.dirProbes))).toBe(PINS.dirProbes19);
+    expect(sha(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(0, S4.dirProbes))).toBe(PINS.dirProbes23);
+    expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, S3.roots))).toBe(PINS.roots16);
+    expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, S4.roots))).toBe(PINS.roots20);
+    expect(sha(FORBIDDEN_PATH_PATTERNS.map(String).slice(0, S3.patterns))).toBe(PINS.patterns53);
+    expect(sha(FORBIDDEN_PATH_PATTERNS.map(String).slice(0, S4.patterns))).toBe(PINS.patterns65);
+    expect(sha(rules.slice(0, S3.rules))).toBe(PINS.rules102);
+    expect(sha(rules.slice(0, S4.rules))).toBe(PINS.rules137);
+    // differansene dokumentene bruker: fix4 = 8 regex + 4 kataloger (12 mønstre), 35 sonder (31 navngitte + 4 representative), 4 katalogsonder, 35 regler (31 exact + 4 prefix); fix5 = 2 mønstre, 5 sonder, 5 regler
+    expect(d4).toEqual({ patterns: 12, roots: 4, regex: 8, probes: 35, dirs: 4, named: 31, rules: 35, exact: 31 });
+    expect(d5).toEqual({ patterns: 2, probes: 5, rules: 5 });
+  });
+
+  it("A3: CODEOWNERS-utkastet har én linje pr. manifestregel (alle mønstrene er unike), og eksemplene i signeringsrunbooken er ekte linjer i utkastet", () => {
+    const draft = read("ops/security/github-governance/CODEOWNERS.draft");
+    const lines = draft.split("\n").filter((l) => l !== "" && !l.startsWith("#"));
+    expect(lines).toHaveLength(n.rules);
+    expect(new Set(lines).size).toBe(n.rules);
+    const signing = read(SIGNING);
+    for (const example of [
+      "/modules/empire/src/", "/modules/core/src/platform-secrets/", "/packages/provider-adapters/src/oidc/", "/modules/core/src/testing/schema-classes/",
+      "/apps/api/src/oidc-routes.ts", "/modules/core/src/services/device-service.ts", "/apps/api/src/watchdog-heartbeat.ts"
+    ]) {
+      expect(lines, example).toContain(`${example} @PLATFORM-OPERATOR`);
+      expect(signing, example).toContain(`\`${example}\``);
+    }
+  });
+});
+
+describe("B: begge runbooks sier nøyaktig det koden sier (F-3)", () => {
+  it("B1: WPEV0_AUTHORITY_HARDENING.md: alle tallsetninger er festede fragmenter, og ingen tall står ufestet ved siden av et begrep", () => {
+    expect(problems(read(HARDENING), HARDENING_FRAGMENTS)).toEqual([]);
+  });
+
+  it("B2: EV0_CONSTITUTION_SIGNING.md: alle tallsetninger er festede fragmenter, og ingen tall står ufestet ved siden av et begrep", () => {
+    expect(problems(read(SIGNING), SIGNING_FRAGMENTS)).toEqual([]);
+  });
+
+  it("B3: ingen av de to runbookene beholder gamle sluttall (162 fil-sonder, 137 regler, 65 mønstre som «endelige»)", () => {
+    for (const doc of [read(HARDENING), read(SIGNING)]) {
+      expect(doc).not.toMatch(/\b162 fil-sonder\b/);
+      expect(doc).not.toMatch(/\(137 regler/);
+      expect(doc).not.toMatch(/\*\*65 hardkodede/);
+      expect(doc).not.toMatch(/\*\*137 manifest-regler/);
+    }
+  });
+});
+
+describe("C: følsomhet: å endre ETT tall i ETT fragment i den virkelige runbooken gir et funn (mutant D01 og alle like)", () => {
+  const cases: Array<[string, string, readonly string[]]> = [[HARDENING, read(HARDENING), HARDENING_FRAGMENTS], [SIGNING, read(SIGNING), SIGNING_FRAGMENTS]];
+
+  it("C1: grunnlinjen er ren for begge dokumentene (ellers er C2 meningsløs)", () => {
+    for (const [name, text, fragments] of cases) expect(problems(text, fragments), name).toEqual([]);
+  });
+
+  it("C2: for HVERT tall i HVERT fragment: tallet økt med 1 i runbooken gir minst ett funn (inkludert D01: «162 fil-sonder» -> «161»)", () => {
+    let mutations = 0;
+    for (const [name, text, fragments] of cases) {
+      for (const fragment of fragments) {
+        const at = text.indexOf(fragment);
+        expect(at, `${name}: ${fragment.slice(0, 60)}`).toBeGreaterThanOrEqual(0);
+        for (const m of fragment.matchAll(/\d+/g)) {
+          for (const delta of [1, -1]) {
+            const value = Number(m[0]) + delta;
+            if (value < 0) continue;
+            const mutatedFragment = `${fragment.slice(0, m.index)}${value}${fragment.slice((m.index ?? 0) + m[0].length)}`;
+            const mutated = `${text.slice(0, at)}${mutatedFragment}${text.slice(at + fragment.length)}`;
+            expect(problems(mutated, fragments).length, `${name}: «${fragment.slice(0, 70)}» tall ${m[0]} -> ${value}`).toBeGreaterThan(0);
+            mutations++;
+          }
+        }
+      }
+    }
+    expect(mutations).toBeGreaterThan(150);
+  });
+
+  it("C3: D01 spesifikt: «167 fil-sonder» -> «166 fil-sonder» i signeringsrunbooken, og et tall lagt til i en ufestet setning, gir funn", () => {
+    const signing = read(SIGNING);
+    expect(signing).toContain(`${n.probes} fil-sonder`);
+    expect(problems(signing.replace(`${n.probes} fil-sonder`, `${n.probes - 1} fil-sonder`), SIGNING_FRAGMENTS).length).toBeGreaterThan(0);
+    expect(problems(`${signing}\nEn ny setning med 99 katalog-sonder.\n`, SIGNING_FRAGMENTS).length).toBeGreaterThan(0);
+    expect(problems(`${signing}\nOg (61 -> 62) pil.\n`, SIGNING_FRAGMENTS).length).toBeGreaterThan(0);
+  });
+});
