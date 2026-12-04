@@ -77,7 +77,8 @@ describe("(a) rettferdig sveiprekkefølge: alvorsrang først, så færrest lever
   }, 120_000);
 
   it("ved lik rang, lik telling OG likt opprettelsestidspunkt avgjør tenant-id (lavest først), uansett i hvilken rekkefølge varslene ble laget og tenantene oppgis", async () => {
-    const [lo, mid, hi] = [await rig.freshTenant(), await rig.freshTenant(), await rig.freshTenant()].sort();
+    const sorted = [await rig.freshTenant(), await rig.freshTenant(), await rig.freshTenant()].sort();
+    const [lo, mid, hi] = [sorted[0] as string, sorted[1] as string, sorted[2] as string];
     for (const t of [hi, lo, mid]) await pending(t, critical(t)); // laget i «feil» rekkefølge
     await sameCreatedAt(lo, mid, hi);
     const sink = new FakeSink();
