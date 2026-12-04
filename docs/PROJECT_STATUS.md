@@ -5,7 +5,7 @@ Statusdokument (ADR-001 nivå 6), ikke et krav; den eneste status-/handoff-filen
 ## Aktiv status: bølge 4 (2026-12-04)
 
 - **`main` = `a9c9602f` (PR #54).** Fire PR-er er MERGET siden bølge 3 (`main` `cecf0304`; docs bølge 3 er PR #50): lead, to-forelder-merge, eksakt HEAD-/base-guard, stående fullmakt D-497. Rettelsene etter siste MERGE-verdikt er IKKE re-reviewet av en agent (lead leste diffen og kjørte tester og mutanter): fiks-runde 5 i «EV0 E3-fullføring», fiks-runde 2 i MC3 (kun tester) og fiks-runde 1 i JX0; tripwire-reparasjonen er aldri gjennomgått av en agent (D-510 til D-513).
-- **Ingenting er `VERIFIED`:** ingen NAS-kjøring, ingen ekte IdP, ingen ekte enhet. Det nye flagget er AV og godtar bare en eksakt verdi. MEN migrasjon 162 (MC3) anvendes av `migrate` også med flagget AV. Ingen CI på GitHub (Actions er av; JARVIS-144): alt testbevis er lokalt (sandkasse som OS-brukeren `postgres`, embedded Postgres og falske kilder).
+- **Ingenting er `VERIFIED`:** ingen NAS-kjøring, ingen ekte IdP, ingen ekte enhet. Det nye flagget `JARVIS_MC_ORG_SESSIONS` er AV og godtar bare eksakt `true` (`JARVIS_MC_SWITCH_STEPUP=always` er en valgfri skjerping). MEN migrasjon 162 (MC3) anvendes av `migrate` også med flagget AV. Ingen CI på GitHub (Actions er av; JARVIS-144): alt testbevis er lokalt (sandkasse som OS-brukeren `postgres`, embedded Postgres og falske kilder).
 
 ### Mergede pakker i bølge 4 (PR → `main`; migrasjon; flagg; sist verifiserte tall fra PR-tekstene)
 
