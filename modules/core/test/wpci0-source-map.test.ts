@@ -13,7 +13,9 @@ import {
   OMISSION_STAGES,
   READONLY_AGENT_PROFILES,
   TASK_FAMILIES,
-  type CiSourceDef
+  type CiSourceDef,
+  type FactOriginDef,
+  type TaskFamilyFactName
 } from "@jarvis/contracts";
 import { collectRepoFacts, loadProgramData } from "../../../packages/contracts/src/program/fs-loader.ts";
 
@@ -138,6 +140,61 @@ describe("kilder: hver tabellkilde finnes i programindeksen hos riktig eier, og 
     expect(definition("situation_signal_log")).toMatch(/facts\s+jsonb/i);
     expect(definition("tool_executions")).toMatch(/before_state/i);
     expect(definition("tasks")).toMatch(/goal\s+text/i);
+  });
+
+  /** Kolonnenavnene som ville gjort et faktum til en KOLONNE i en kilde (F2): finnes en slik kolonne, må kartet si `column`; finnes den ikke, må kartet IKKE si `column`. */
+  const FACT_COLUMN_NAMES: Readonly<Record<TaskFamilyFactName, readonly string[]>> = {
+    job_name: ["job_name"],
+    agent_profile: ["agent_profile"],
+    action_class: ["action_class", "capability_class"],
+    tool_name: ["tool_id", "tool_name"],
+    action: ["action"],
+    situation_stage: ["stage_after", "situation_stage"],
+    memory_space: ["memory_space_id", "memory_space"],
+    data_sensitivity: ["data_sensitivity", "sensitivity", "sensitivity_level", "classification"],
+    restricted: ["restricted"]
+  };
+  /** Opprinnelsespåstandene mot en kildes virkelige kolonner. Tom liste = alle påstander stemmer. */
+  const factOriginProblems = (def: CiSourceDef, columns: readonly string[]): string[] => {
+    const out: string[] = [];
+    const have = new Set(columns);
+    for (const [name, origin] of Object.entries(def.fact_model.origins) as Array<[TaskFamilyFactName, FactOriginDef]>) {
+      const named = FACT_COLUMN_NAMES[name].filter((c) => have.has(c));
+      if (origin.origin === "column") {
+        if (origin.column === undefined || !have.has(origin.column)) out.push(`${def.id}.${name}: påstår kolonnen ${origin.column ?? "(ingen)"}, men den finnes ikke i tabellen`);
+        else if (![...def.scope_columns, ...def.ref_columns, ...def.feature_columns].includes(origin.column)) out.push(`${def.id}.${name}: kolonnen ${origin.column} er ikke klassifisert som scope, ref eller feature (en rå kolonne leses aldri som et faktum)`);
+      } else {
+        if (named.length > 0) out.push(`${def.id}.${name}: kilden HAR kolonnen ${named.join(", ")}, men kartet sier ${origin.origin} (skal være column)`);
+        if (origin.origin === "derived_in_flight" && (origin.column === undefined || !def.raw_columns.includes(origin.column))) out.push(`${def.id}.${name}: derived_in_flight skal peke på en RÅ kolonne i kilden`);
+      }
+    }
+    return out;
+  };
+
+  it("F2: hver kilde har en faktamodell, og opprinnelsespåstandene stemmer med migrasjonene i begge retninger (kolonne finnes og er klassifisert; ingen kolonne finnes bak en producer_supplied-påstand); ingen kilde har en sensitivitetskolonne", () => {
+    for (const s of tableSources) expect(factOriginProblems(s, facts.tables.get(s.ref)?.columns ?? []), s.id).toEqual([]);
+    for (const s of tableSources) {
+      const columns = facts.tables.get(s.ref)?.columns ?? [];
+      for (const c of FACT_COLUMN_NAMES.data_sensitivity) expect(columns, `${s.ref} har en sensitivitetskolonne (${c}): oppdater faktamodellen`).not.toContain(c);
+    }
+    // De tre faktaene som FINNES som kolonner (og bare de): minneområde i signalloggen og hendelsene, restricted i meldingene, verktøy og handling i verktøyutførelsene, trinn i signalloggen, jobbnavn i planleggeren.
+    const columnOrigins = tableSources.flatMap((s) => Object.entries(s.fact_model.origins).filter(([, o]) => o?.origin === "column").map(([name, o]) => `${s.id}.${name}=${o?.column}`)).sort();
+    expect(columnOrigins).toEqual(
+      ["incidents.memory_space=memory_space_id", "messages.restricted=restricted", "scheduler_state.job_name=job_name", "situation_signal_log.memory_space=memory_space_id", "situation_signal_log.situation_stage=stage_after", "tool_executions.action=action", "tool_executions.tool_name=tool_id"].sort()
+    );
+  });
+
+  it("F2 selvtest: en påstand som ikke stemmer med tabellen blir funnet (en ny kolonne for minneområde i messages, en sensitivitetskolonne, en påstått kolonne som ikke finnes, en rå eller uklassifisert kolonne)", () => {
+    const messages = CI_SOURCE_MAP.find((s) => s.id === "messages") as CiSourceDef;
+    const real = facts.tables.get("messages")?.columns ?? [];
+    expect(factOriginProblems(messages, real)).toEqual([]);
+    expect(factOriginProblems(messages, [...real, "memory_space_id"])).toEqual([expect.stringContaining("messages.memory_space: kilden HAR kolonnen memory_space_id")]);
+    expect(factOriginProblems(messages, [...real, "data_sensitivity"])).toEqual([expect.stringContaining("messages.data_sensitivity: kilden HAR kolonnen data_sensitivity")]);
+    expect(factOriginProblems(messages, real.filter((c) => c !== "restricted"))).toEqual([expect.stringContaining("messages.restricted: påstår kolonnen restricted, men den finnes ikke")]);
+    const tasks = CI_SOURCE_MAP.find((s) => s.id === "tasks") as CiSourceDef;
+    expect(factOriginProblems({ ...tasks, raw_columns: tasks.raw_columns.filter((c) => c !== "contract") }, facts.tables.get("tasks")?.columns ?? []).length).toBeGreaterThan(0);
+    const situation = CI_SOURCE_MAP.find((s) => s.id === "situation_signal_log") as CiSourceDef;
+    expect(factOriginProblems({ ...situation, feature_columns: situation.feature_columns.filter((c) => c !== "stage_after") }, facts.tables.get("situation_signal_log")?.columns ?? [])).toEqual([expect.stringContaining("situation_signal_log.situation_stage: kolonnen stage_after er ikke klassifisert")]);
   });
 
   it("ingen rå kolonne er lesbar for HF6 (mayReadColumn), og ingen feature-/ref-kolonne har et navn som røper innhold", () => {
