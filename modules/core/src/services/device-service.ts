@@ -1,9 +1,10 @@
 import { createHash, createPublicKey, randomUUID, verify, type KeyObject } from "node:crypto";
 import type pg from "pg";
-import { DeviceKindSchema, STEP_UP_DEVICE_KINDS, deviceKindFromLegacyLabel, type DeviceKind, type DeviceKindSource, type IdentityContext } from "@jarvis/contracts";
+import { DEVICE_TRUST_AUDIT_TYPES, DeviceKindSchema, STEP_UP_DEVICE_KINDS, deviceKindFromLegacyLabel, type DeviceKind, type DeviceKindSource, type DeviceTrustPolicy, type IdentityContext } from "@jarvis/contracts";
 import type { ApproverDevice, DeviceRegistry } from "@jarvis/policy";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
+import { TrustAuditDedupe, postureEvidenceAggSql, trustCheck } from "./device-trust-gate.ts";
 import { USABLE_MEMBERSHIP_SQL } from "./identity-service.ts";
 
 /**
@@ -452,10 +453,18 @@ export interface PgDeviceRegistryOptions {
    * utløpt eller ikke-startet medlem, og eieren av en organisasjon som ikke tar imot sesjoner, er ikke lenger en gyldig klasse D-godkjenner. Uten opsjonen kjører oppslaget ordrett main-SQL.
    */
   membershipV2?: boolean | undefined;
+  /**
+   * WP-MC7 (HF3 MC-7, lukker MC-4a sin PARTIAL for `approverFor`): enhetens tillit (MC-4a-tabellen, klasse D = en `signed` handling) for en godkjenner. `enforce` = en enhet som ikke tåler klasse D (`limited`, tilbakekalt, posture mangler/foreldet) er ikke
+   * en gyldig godkjenner (`undefined` = ukjent enhet) og avslaget revideres (`device.trust_denied`, overflate `approver`); `observe` = ingen endring, kun `device.trust_would_deny` (høyst én gang pr vindu). Uten opsjonen (flagget `JARVIS_MC_AUTHORITY_V2` AV)
+   * kjører oppslaget ordrett main-SQL. Gjelder v1-godkjenninger; v2 leser tilliten i sitt eget register (`PgApproverRegistryV2`).
+   */
+  approverTrust?: { readonly mode: "observe" | "enforce"; readonly policy: DeviceTrustPolicy } | undefined;
 }
 
 export class PgDeviceRegistry implements DeviceRegistry {
   private readonly membershipV2: boolean;
+  private readonly approverTrust: PgDeviceRegistryOptions["approverTrust"];
+  private readonly trustDedupe = new TrustAuditDedupe();
 
   constructor(
     private readonly pool: pg.Pool,
@@ -463,6 +472,7 @@ export class PgDeviceRegistry implements DeviceRegistry {
     options: PgDeviceRegistryOptions = {}
   ) {
     this.membershipV2 = options.membershipV2 === true;
+    this.approverTrust = options.approverTrust;
   }
 
   /** Bakoverkompatibel no-op: det finnes ingen cache å friske opp. */
@@ -471,9 +481,10 @@ export class PgDeviceRegistry implements DeviceRegistry {
   }
 
   async approverFor(deviceId: string, tenantId: string): Promise<ApproverDevice | undefined> {
+    const trust = this.approverTrust;
     const result = await withTenantTransaction(this.pool, tenantId, (client) =>
       client.query(
-        `SELECT d.public_key_pem, d.tenant_id, d.person_id, (pt.role = 'owner') AS is_owner
+        `SELECT d.public_key_pem, d.tenant_id, d.person_id, (pt.role = 'owner') AS is_owner${trust === undefined ? "" : `, d.trust_state, d.device_kind_source, ${postureEvidenceAggSql("d.tenant_id", "d.device_id")} AS posture_evidence`}
            FROM devices d
            JOIN person_tenants pt ON pt.person_id = d.person_id AND pt.tenant_id = d.tenant_id
           WHERE d.device_id = $1 AND d.tenant_id = $2 AND d.revoked_at IS NULL AND d.public_key_pem IS NOT NULL${this.membershipV2 ? ` AND ${USABLE_MEMBERSHIP_SQL}` : ""}`,
@@ -481,7 +492,7 @@ export class PgDeviceRegistry implements DeviceRegistry {
       )
     );
     const row = result.rows[0] as
-      | { public_key_pem: string; tenant_id: string; person_id: string; is_owner: boolean }
+      | { public_key_pem: string; tenant_id: string; person_id: string; is_owner: boolean; trust_state?: unknown; device_kind_source?: unknown; posture_evidence?: unknown }
       | undefined;
     if (!row) {
       return undefined;
@@ -491,6 +502,26 @@ export class PgDeviceRegistry implements DeviceRegistry {
       key = assertEd25519PublicKeyPem(row.public_key_pem);
     } catch {
       return undefined;
+    }
+    if (trust !== undefined) {
+      // Klasse D = en `signed` handling: tabellen i MC-4a (`limited` signerer aldri D, `revoked` aldri, posture må finnes og være fersk). Fail closed: manglende fakta er `revoked`.
+      const nowMs = Date.now();
+      const check = trustCheck(trust, { state: row.trust_state, device_kind_source: row.device_kind_source, evidence: row.posture_evidence }, "signed", nowMs, "approver");
+      if (!check.allowed) {
+        const enforce = trust.mode === "enforce";
+        if (enforce || this.trustDedupe.shouldWrite(`${tenantId}|${deviceId}|${check.cls}|${check.reason}|approver`, nowMs)) {
+          try {
+            await withTenantTransaction(this.pool, tenantId, (client) =>
+              writeAudit(client, { tenant_id: tenantId, person_id: row.person_id, device_id: deviceId }, {
+                type: enforce ? DEVICE_TRUST_AUDIT_TYPES.denied : DEVICE_TRUST_AUDIT_TYPES.would_deny, decision: enforce ? "DENY" : "ALLOW", reason: check.reason, payload: check.payload
+              })
+            );
+          } catch {
+            // revisjonen er best-effort: en feil her kan aldri endre avgjørelsen (enforce nekter uansett)
+          }
+        }
+        if (enforce) return undefined;
+      }
     }
     return { key, tenant_id: row.tenant_id, person_id: row.person_id, is_owner: row.is_owner };
   }

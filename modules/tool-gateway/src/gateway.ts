@@ -5,7 +5,7 @@ import { clipRedacted, redactForLog, withTenantTransaction, writeAudit, type Org
 import { UnsafeVendorUrlError, guardedFetch } from "./url-safety.ts";
 import { currentCallSignal, detachFromCallSignal, invokeWithCallSignal, toolCallAbortEnabled } from "./call-signal.ts";
 import { currentModelScope, runWithModelScope } from "./model-scope.ts";
-import { assessClassDPipeline, isClassDExempt, isNotFoundError, ownerStepUpDenial, type ClassDNotifier, type ClassDPipelineOptions } from "./class-d-pipeline.ts";
+import { assessClassDPipeline, classDApprovalSummary, isClassDExempt, isNotFoundError, ownerStepUpDenial, type ClassDNotifier, type ClassDPipelineOptions } from "./class-d-pipeline.ts";
 import { CLASS_C_READ_TIMEOUT_MS, isClassCReadAllowed, requestDigestOf, type ClassCMode, type ClassCPipeline } from "./class-c-pipeline.ts";
 import { isIndeterminateTransportError, transportErrorKind } from "./transport-errors.ts";
 import { isPolicyDenied } from "./policy-denied.ts";
@@ -973,6 +973,8 @@ export class ToolGateway {
         parameters: request.parameters
       },
       ...(request.approval !== undefined ? { approval: request.approval } : {}),
+      // WP-MC7: utelatelseslisten til verktøydefinisjonen (T1), så en v2-godkjenning bindes til SAMME `request_digest` som ledgeren. Satt KUN når definisjonen har en liste (uten den er forespørselen ordrett som før), og ignorert av Policy Gateway uten authority v2.
+      ...(definition.digest_exclude_parameters !== undefined ? { digestExcludeParameters: definition.digest_exclude_parameters } : {}),
       // JARVIS-051: noncen forbrukes FØRST rett før handlingen, etter alle ortogonale porter.
       deferNonceConsumption: true,
       // WP-K (JARVIS-054): oppgave-/spor-ID-en følger avgjørelsen, så den kan slås opp sammen med revisjonsraden.
@@ -1778,7 +1780,11 @@ export class ToolGateway {
         tool_id: request.tool_id, action: request.action, outcome: outcome.outcome,
         external_id: outcome.external_id, idempotency_key: request.idempotency_key ?? "",
         recovery: definition.rollback_procedure, at: new Date().toISOString(),
-        ...(summary !== null && summary.length > 0 ? { summary: summary.slice(0, 300) } : {})
+        ...(summary !== null && summary.length > 0 ? { summary: summary.slice(0, 300) } : {}),
+        // WP-MC7: organisasjon/handling/mål/beløp fra godkjenningens binding - KUN med `classDPipeline.approvalSummary` (flagget PÅ); uten det er varselet ordrett som før.
+        ...(this.classDPipeline?.approvalSummary === true
+          ? { approval_summary: classDApprovalSummary({ tenant_id: request.identity.tenant_id, tool_id: request.tool_id, action: request.action, parameters: request.parameters ?? {} }) }
+          : {})
       }));
       notified = true;
     } catch (err) {
