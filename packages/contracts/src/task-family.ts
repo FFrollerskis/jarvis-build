@@ -322,9 +322,10 @@ function gateOf(snap: TaskFamilyFacts, def: TaskFamilyDef | undefined, required:
   } else if (!MemorySpaceSchema.safeParse(snap.memory_space).success) blocks.push("unknown_space");
   else if (has(LEARNING_EXCLUDED_SPACES, snap.memory_space)) blocks.push("restricted_space");
 
-  // Sensitivitet er alltid påkrevd.
-  if (snap.data_sensitivity === undefined) missing.add("data_sensitivity");
-  else {
+  // Sensitivitet er påkrevd for alle kilder (og for en ukjent kilde, `UNIVERSAL_REQUIRED_FACTS`): utelatt = mangler; til stede men ugyldig = sensitivity_unknown; SECRET_RESTRICTED = restricted_sensitivity.
+  if (snap.data_sensitivity === undefined) {
+    if (need("data_sensitivity")) missing.add("data_sensitivity");
+  } else {
     const sensitivity = DataSensitivitySchema.safeParse(snap.data_sensitivity);
     if (!sensitivity.success) blocks.push("sensitivity_unknown");
     else if (sensitivity.data === "SECRET_RESTRICTED") blocks.push("restricted_sensitivity");
