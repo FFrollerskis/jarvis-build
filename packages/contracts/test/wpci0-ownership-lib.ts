@@ -7,11 +7,16 @@ import type { ComponentShard } from "../src/program/schema.ts";
 /**
  * WP-CI0 K7: verktøyene bak de negative eierskaps- og autoritetsvaktene (`wpci0-ownership-guards.test.ts`). Rene funksjoner (unntatt filuttrekket i `ciCodeFiles`/`evCapabilityFiles`): importgrafen leses med TypeScript-PARSEREN (aldri tekstsøk),
  * tabell- og kolonnenavn sjekkes mot navnelister, og `shardProblems` samler skjervreglene. Alt har selvtester; uten dem ville «ingen funn» vært sant også med en ødelagt regel.
+ *
+ * K7b (importgrensen) er en ALLOW-LISTE (fiks-runde 1, F4): læringskode kan bare importere `zod`, `@jarvis/contracts` (rot, kun rene typer og hjelpere), et navngitt, lukket sett fra `@jarvis/core` (`CI_ALLOWED_CORE_NAMES`), et lukket sett
+ * Node-moduler uten prosess, nettverk eller filsystem (`CI_ALLOWED_NODE_BUILTINS`) og relative filer i SAMME pakke. Alt annet er et brudd (lukket feil), også pakker ingen har tenkt på ennå. Utgangs- og kjøringsflater uten import er også brudd:
+ * global `fetch`, `WebSocket`, `XMLHttpRequest`, `EventSource`, `eval`, `new Function`, `createRequire` (og enhver bruk av resultatet), `process.getBuiltinModule`/`binding`/`dlopen` og indirekte `require`.
+ * Vaktene gjelder ALL kode under en `ci.*`-komponent som ikke er `planned` (`built_unwired`, `dormant`, `active` ...); en planlagt komponent har ingen kodestier (PGA-skjemaet forbyr det), så den har ingenting å skanne.
  */
 
 // ------------------------------------------------------------------ importgraf (K7b)
 
-export type ImportKind = "static" | "type" | "side_effect" | "export" | "dynamic" | "require" | "import_equals" | "import_type";
+export type ImportKind = "static" | "type" | "side_effect" | "export" | "dynamic" | "require" | "import_equals" | "import_type" | "reference";
 
 export interface ImportRef {
   /** Den literale spesifikatoren, eller null når den er beregnet (mal med innsetting, variabel, sammenslåing). */
@@ -26,12 +31,26 @@ export interface ImportRef {
 
 const scriptKindOf = (file: string): ts.ScriptKind => (/\.(?:tsx|jsx)$/.test(file) ? ts.ScriptKind.TSX : /\.(?:js|mjs|cjs)$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS);
 
-/** Alle modulreferanser i en kildefil, funnet med TypeScript-parseren: `import`, `import type`, `import "x"`, `export ... from`, `import x = require()`, `import()`, `require()`, `require.resolve()`, `createRequire(...)()`, `import.meta.resolve()`, `import("x").T`. */
+/** Det venstre-ytterste navnet i en entitetsreferanse (`A.B.C` gir `A`). */
+const leftmost = (name: ts.EntityName): string => (ts.isIdentifier(name) ? name.text : leftmost(name.left));
+
+/**
+ * Alle modulreferanser i en kildefil, funnet med TypeScript-parseren: `import`, `import type`, `import "x"`, `export ... from`, `import x = require()`, `import()`, `require()`, `require.resolve()`, `createRequire(...)()`, et kall på en variabel som
+ * er satt fra `createRequire(...)`, `import.meta.resolve()`, `import("x").T` og trippel-skråstrek-direktivene (`/// <reference types="x" />`, `/// <reference path="x" />`).
+ */
 export function importRefs(fileName: string, text: string): ImportRef[] {
   const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(fileName));
   const out: ImportRef[] = [];
   const lineOf = (n: ts.Node): number => source.getLineAndCharacterOfPosition(n.getStart(source)).line + 1;
   const literal = (n: ts.Node | undefined): string | null => (n !== undefined && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null);
+  const isCreateRequireCall = (e: ts.Expression): boolean => ts.isCallExpression(e) && ((ts.isIdentifier(e.expression) && e.expression.text === "createRequire") || (ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "createRequire"));
+  // En variabel satt fra `createRequire(...)` er en `require`-funksjon under et annet navn: kall på den er require-kall (med literal eller beregnet spesifikator).
+  const requireAliases = new Set<string>();
+  const collect = (n: ts.Node): void => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer !== undefined && isCreateRequireCall(n.initializer)) requireAliases.add(n.name.text);
+    ts.forEachChild(n, collect);
+  };
+  collect(source);
   const visit = (n: ts.Node): void => {
     if (ts.isImportDeclaration(n)) {
       const clause = n.importClause;
@@ -51,20 +70,24 @@ export function importRefs(fileName: string, text: string): ImportRef[] {
     } else if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference)) {
       out.push({ specifier: literal(n.moduleReference.expression), kind: "import_equals", names: [], namespace: true, line: lineOf(n) });
     } else if (ts.isImportTypeNode(n)) {
-      out.push({ specifier: ts.isLiteralTypeNode(n.argument) ? literal(n.argument.literal) : null, kind: "import_type", names: [], namespace: true, line: lineOf(n) });
+      const qualifier = n.qualifier;
+      out.push({ specifier: ts.isLiteralTypeNode(n.argument) ? literal(n.argument.literal) : null, kind: "import_type", names: qualifier === undefined ? [] : [leftmost(qualifier)], namespace: qualifier === undefined, line: lineOf(n) });
     } else if (ts.isCallExpression(n)) {
       const callee = n.expression;
       const isImport = callee.kind === ts.SyntaxKind.ImportKeyword;
       const isRequireLike =
         isImport ||
-        (ts.isIdentifier(callee) && callee.text === "require") ||
+        (ts.isIdentifier(callee) && (callee.text === "require" || requireAliases.has(callee.text))) ||
         (ts.isPropertyAccessExpression(callee) && ((ts.isIdentifier(callee.expression) && callee.expression.text === "require") || ts.isMetaProperty(callee.expression) || callee.name.text === "require")) ||
-        (ts.isCallExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "createRequire");
+        isCreateRequireCall(callee);
       if (isRequireLike) out.push({ specifier: literal(n.arguments[0]), kind: isImport ? "dynamic" : "require", names: [], namespace: true, line: lineOf(n) });
     }
     ts.forEachChild(n, visit);
   };
   visit(source);
+  for (const directive of [...source.typeReferenceDirectives, ...source.referencedFiles]) {
+    out.push({ specifier: directive.fileName, kind: "reference", names: [], namespace: true, line: source.getLineAndCharacterOfPosition(directive.pos).line + 1 });
+  }
   return out;
 }
 
@@ -84,6 +107,7 @@ export interface BoundaryViolation {
   specifier: string;
 }
 
+/** De fem autoritets- og leverandørpakkene som har egne, navngitte regler (alle andre `@jarvis/*`-pakker utenfor allow-listen er `package_not_allowed`). */
 const FORBIDDEN_PACKAGES: Readonly<Record<string, string>> = Object.freeze({
   "@jarvis/policy": "policy",
   "@jarvis/owner-controls": "owner_controls",
@@ -91,35 +115,77 @@ const FORBIDDEN_PACKAGES: Readonly<Record<string, string>> = Object.freeze({
   "@jarvis/self-modification": "self_modification",
   "@jarvis/provider-adapters": "provider_adapters"
 });
-/** Kataloger (repo-relative, med avsluttende skråstrek) læringskode aldri importerer fra. Rekkefølgen er prioriteten (en hvelvfil inni tool-gateway er likevel «tool_gateway»). */
+/** Kataloger (repo-relative, små bokstaver, med avsluttende skråstrek) læringskode aldri importerer fra. Rekkefølgen er prioriteten (en hvelvfil inni tool-gateway er likevel «tool_gateway»). Programindeksen (`src/program/`) er egen og kobles aldri til læringskode (BUILT_UNWIRED-regelen). */
 const FORBIDDEN_DIRS: ReadonlyArray<readonly [string, string]> = Object.freeze([
   ["modules/policy/", "policy"],
   ["modules/owner-controls/", "owner_controls"],
   ["modules/tool-gateway/", "tool_gateway"],
   ["modules/self-modification/", "self_modification"],
   ["packages/provider-adapters/", "provider_adapters"],
-  ["modules/core/src/platform-secrets/", "vault_credentials"]
+  ["modules/core/src/platform-secrets/", "vault_credentials"],
+  ["packages/contracts/src/program/", "program_index"]
 ]);
 /** Et stisegment som røper hvelv, credential eller hemmelighetsleverandør. */
 const VAULT_PATH = /(?:^|\/)[^/]*(?:vault|credential|infisical|secret-provider|keychain|token-provider)[^/]*(?:\/|$)/i;
 /** Navn importert fra kjernen som røper hvelv, credential eller hemmelighetsleverandør. */
 const VAULT_NAME = /(?:Vault|Credential|SecretProvider|Infisical|PlatformSecret|KeyRing|SigningKey)/;
-/** Eksterne pakker læringskode kan bruke. Alt annet utenfor Node og `@jarvis/*` er en leverandør-SDK (regel 3: leverandører ligger bak adaptere). */
-const ALLOWED_EXTERNAL: ReadonlySet<string> = new Set(["zod", "pg"]);
+
+/** Eksterne pakker læringskode kan importere (regel 3: leverandører ligger bak adaptere, så ingen SDK og ingen DB-driver direkte). */
+export const CI_ALLOWED_EXTERNAL_PACKAGES: readonly string[] = Object.freeze(["zod"]);
+/** `@jarvis/*`-pakkene læringskode kan importere: kontraktene (kun roten) og kjernen (kun de navngitte navnene under). Ingen annen modul, uansett hva den heter. */
+export const CI_ALLOWED_JARVIS_PACKAGES: readonly string[] = Object.freeze(["@jarvis/contracts", "@jarvis/core"]);
+/** Det LUKKEDE settet navn læringskode kan hente fra `@jarvis/core` (hemmelighetsskanneren er den ene kilden for redaksjon; databasetilgang går via kjernens transaksjonshjelper). Alt annet i kjernens barrel (økter, godkjenninger, enheter, autoritetsbro, tenant-oppsett ...) er et brudd. */
+export const CI_ALLOWED_CORE_NAMES: readonly string[] = Object.freeze(["clipRedacted", "createPool", "redactForLog", "scanForSecrets", "scanStructuredForSecrets", "withTenantTransaction"]);
+/** Node-moduler læringskode kan importere: rene hjelpere uten prosess, nettverk, filsystem, kodekjøring eller modulinnlasting. Utvidelse er en synlig, begrunnet endring her (eller en tillatelse i `CI_IMPORT_ALLOWANCES`). */
+export const CI_ALLOWED_NODE_BUILTINS: readonly string[] = Object.freeze([
+  "assert",
+  "assert/strict",
+  "buffer",
+  "crypto",
+  "events",
+  "path",
+  "path/posix",
+  "perf_hooks",
+  "string_decoder",
+  "timers",
+  "timers/promises",
+  "url",
+  "util"
+]);
+/** Node-moduler som starter prosesser, åpner nettverk eller laster kode: egen regel (`process_or_egress_builtin`) så en melding sier hvorfor. Alt annet utenfor allow-listen er `node_builtin_not_allowed`. */
+const PROCESS_OR_EGRESS_BUILTINS: ReadonlySet<string> = new Set(["child_process", "worker_threads", "cluster", "net", "dgram", "http", "https", "http2", "tls", "dns", "inspector", "repl", "vm", "module"]);
 const BUILTINS: ReadonlySet<string> = new Set(builtinModules);
+
+/** Pakkerotens katalog (`modules/x`, `packages/x`, `apps/x`, ellers toppkatalogen): relative importer må holde seg innenfor den. */
+export const packageRootOf = (path: string): string => {
+  const parts = path.split("/");
+  return ["modules", "packages", "apps"].includes(parts[0] as string) ? parts.slice(0, 2).join("/") : (parts[0] as string);
+};
+
+function builtinRule(spec: string): string | null {
+  const name = spec.startsWith("node:") ? spec.slice(5) : spec;
+  if (CI_ALLOWED_NODE_BUILTINS.includes(name)) return null;
+  return PROCESS_OR_EGRESS_BUILTINS.has(name.split("/")[0] as string) ? "process_or_egress_builtin" : "node_builtin_not_allowed";
+}
 
 function classifySpecifier(file: string, ref: ImportRef): string | null {
   const spec = ref.specifier;
   if (spec === null) return "computed_specifier";
   if (spec.startsWith("/")) return "absolute_path";
+  if (spec.includes("\\")) return "invalid_path";
   if (spec.startsWith(".")) {
     const resolved = posix.normalize(posix.join(posix.dirname(file), spec));
-    if (resolved.startsWith("..")) return null;
-    const dir = FORBIDDEN_DIRS.find(([prefix]) => `${resolved}/`.startsWith(prefix) || resolved.startsWith(prefix));
+    if (resolved.startsWith("..")) return "relative_cross_package";
+    const lower = `${resolved.toLowerCase()}/`;
+    const dir = FORBIDDEN_DIRS.find(([prefix]) => lower.startsWith(prefix));
     if (dir !== undefined) return dir[1];
-    return VAULT_PATH.test(resolved) ? "vault_credentials" : null;
+    if (VAULT_PATH.test(resolved)) return "vault_credentials";
+    // ALLOW-LISTE: en relativ import må ligge i SAMME pakke (ellers omgår den pakke-allow-listen med en sti).
+    return packageRootOf(resolved) === packageRootOf(file) ? null : "relative_cross_package";
   }
-  if (spec.startsWith("node:") || BUILTINS.has(spec.split("/")[0] as string)) return null;
+  // Skjema (`file:`, `data:`, `https:`) er en lastbar adresse, ikke et pakkenavn: Node laster `data:` og `file:` som moduler.
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(spec) && !spec.startsWith("node:")) return "url_specifier";
+  if (spec.startsWith("node:") || BUILTINS.has(spec.split("/")[0] as string)) return builtinRule(spec);
   if (spec.startsWith("@jarvis/")) {
     const [scope, name, ...rest] = spec.split("/");
     const pkg = `${scope}/${name}`;
@@ -129,20 +195,86 @@ function classifySpecifier(file: string, ref: ImportRef): string | null {
     if (pkg === "@jarvis/core") {
       if (sub === "testing" || sub.startsWith("testing/")) return "core_testing";
       if (sub !== "" && VAULT_PATH.test(sub)) return "vault_credentials";
-      if (sub === "") {
-        // Navneromsimport, `export *`, standardimport (kjernens barrel har ingen), `import()` og `require()`: navnene kan ikke kontrolleres, så det er selv et brudd.
-        if (ref.namespace || ref.names.includes("default")) return "core_namespace";
-        if (ref.names.some((n) => VAULT_NAME.test(n))) return "vault_credentials";
-      }
-      return null;
+      // Kun barrelen har et navngitt, lukket sett; en dypimport kan ikke kontrolleres.
+      if (sub !== "") return "core_subpath";
+      // Navneromsimport, `export *`, standardimport, sideeffekt-import, `import()` og `require()`: navnene kan ikke kontrolleres, så det er selv et brudd.
+      if (ref.namespace || ref.names.length === 0 || ref.names.includes("default")) return "core_namespace";
+      if (ref.names.some((n) => VAULT_NAME.test(n))) return "vault_credentials";
+      return ref.names.every((n) => CI_ALLOWED_CORE_NAMES.includes(n)) ? null : "core_name_not_allowed";
     }
-    return sub !== "" && VAULT_PATH.test(sub) ? "vault_credentials" : null;
+    if (pkg === "@jarvis/contracts") return sub === "" ? null : VAULT_PATH.test(sub) ? "vault_credentials" : "contracts_subpath";
+    return sub !== "" && VAULT_PATH.test(sub) ? "vault_credentials" : "package_not_allowed";
   }
   const base = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : (spec.split("/")[0] as string);
-  return ALLOWED_EXTERNAL.has(base) ? null : "vendor_sdk";
+  // `/// <reference types="node" />` er ambiente typer uten kjøretidsflate.
+  if (ref.kind === "reference" && base === "node") return null;
+  return CI_ALLOWED_EXTERNAL_PACKAGES.includes(base) ? null : "vendor_sdk";
 }
 
-/** Brudd på importgrensen i én kildefil (`file` = repo-relativ sti, `/`-adskilt). En eksplisitt tillatelse med begrunnelse slipper en spesifikator igjennom for akkurat den filen. */
+// ------------------------------------------------------------------ utgangs- og kjøringsflater uten import (K7b)
+
+/** Globale navn læringskode aldri bruker: nettverk (`fetch`, `WebSocket`, `XMLHttpRequest`, `EventSource`), kodekjøring (`eval`, `Function`, `importScripts`) og modulinnlasting (`createRequire`). */
+export const CI_FORBIDDEN_GLOBALS: readonly string[] = Object.freeze(["EventSource", "Function", "WebSocket", "XMLHttpRequest", "createRequire", "eval", "fetch", "importScripts"]);
+/** Navn på globalobjektet: `globalThis.fetch`, `window.fetch`, `self.fetch`, `global.fetch` og beregnet tilgang (`globalThis[navn]`) er brudd. */
+const GLOBAL_OBJECTS: ReadonlySet<string> = new Set(["globalThis", "global", "window", "self"]);
+/** Medlemmer av `process` som gir tilgang til Node-moduler eller innfødt kode uten import. */
+export const CI_FORBIDDEN_PROCESS_MEMBERS: readonly string[] = Object.freeze(["_linkedBinding", "binding", "dlopen", "getBuiltinModule", "mainModule"]);
+
+/** Er identifikatoren en BRUK (verdireferanse), ikke en deklarasjon, en egenskapsnøkkel, en typeposisjon eller et importnavn (importer klassifiseres for seg)? */
+function isValueReference(n: ts.Identifier): boolean {
+  const p = n.parent as ts.Node | undefined;
+  if (p === undefined) return true;
+  if (ts.isPropertyAccessExpression(p) && p.name === n) return false;
+  if (ts.isQualifiedName(p) || ts.isTypeReferenceNode(p) || ts.isTypeQueryNode(p) || ts.isTypeParameterDeclaration(p)) return false;
+  if (ts.isImportSpecifier(p) || ts.isExportSpecifier(p) || ts.isImportClause(p) || ts.isNamespaceImport(p) || ts.isNamespaceExport(p) || ts.isImportEqualsDeclaration(p)) return false;
+  if (ts.isLabeledStatement(p) || ts.isBreakStatement(p) || ts.isContinueStatement(p)) return false;
+  if (ts.isBindingElement(p) && p.propertyName === n) return false;
+  const declaring =
+    ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p) || ts.isPropertySignature(p) || ts.isMethodDeclaration(p) || ts.isMethodSignature(p) || ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p) ||
+    ts.isEnumMember(p) || ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isFunctionDeclaration(p) || ts.isClassDeclaration(p) || ts.isFunctionExpression(p) || ts.isClassExpression(p) ||
+    ts.isBindingElement(p) || ts.isInterfaceDeclaration(p) || ts.isTypeAliasDeclaration(p) || ts.isEnumDeclaration(p) || ts.isModuleDeclaration(p);
+  return !(declaring && (p as ts.NamedDeclaration).name === n);
+}
+
+/**
+ * Flater læringskode ikke kan nå uten en import: globale utgangs- og kjøringsnavn (`CI_FORBIDDEN_GLOBALS`), `globalThis.fetch` og beregnet tilgang til globalobjektet eller `process`, `process.getBuiltinModule`/`binding`/`dlopen`/`mainModule`,
+ * og en INDIREKTE `require` (`(0, require)(x)`, `const r = require`, `module.require`). Et direkte `require("x")` er en importreferanse og klassifiseres som den. Kan ikke slippes igjennom med en tillatelse (ingen modul i læringskode har noe med nettverk eller kodekjøring å gjøre).
+ */
+export function forbiddenUsages(file: string, text: string): BoundaryViolation[] {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
+  const out: BoundaryViolation[] = [];
+  const add = (n: ts.Node, rule: string, specifier: string): void => {
+    out.push({ file, line: source.getLineAndCharacterOfPosition(n.getStart(source)).line + 1, rule, specifier });
+  };
+  const visit = (n: ts.Node): void => {
+    if (ts.isIdentifier(n)) {
+      if (CI_FORBIDDEN_GLOBALS.includes(n.text) && isValueReference(n)) add(n, "forbidden_global", n.text);
+      else if (n.text === "require" && isValueReference(n)) {
+        const p = n.parent;
+        const directCall = ts.isCallExpression(p) && p.expression === n;
+        const resolveCall = ts.isPropertyAccessExpression(p) && p.expression === n && p.name.text === "resolve";
+        if (!directCall && !resolveCall) add(n, "computed_specifier", "(indirekte require)");
+      }
+    } else if (ts.isPropertyAccessExpression(n)) {
+      const object = n.expression;
+      if (ts.isIdentifier(object) && GLOBAL_OBJECTS.has(object.text) && CI_FORBIDDEN_GLOBALS.includes(n.name.text)) add(n, "forbidden_global", `${object.text}.${n.name.text}`);
+      else if (ts.isIdentifier(object) && object.text === "process" && CI_FORBIDDEN_PROCESS_MEMBERS.includes(n.name.text)) add(n, "forbidden_global", `process.${n.name.text}`);
+      else if (n.name.text === "require" && !(ts.isCallExpression(n.parent) && n.parent.expression === n)) add(n, "computed_specifier", "(indirekte require)");
+    } else if (ts.isElementAccessExpression(n)) {
+      const object = n.expression;
+      if (ts.isIdentifier(object) && (GLOBAL_OBJECTS.has(object.text) || object.text === "process")) {
+        const key = ts.isStringLiteral(n.argumentExpression) || ts.isNoSubstitutionTemplateLiteral(n.argumentExpression) ? n.argumentExpression.text : null;
+        if (key === null) add(n, "forbidden_global", `${object.text}[(beregnet)]`);
+        else if ((GLOBAL_OBJECTS.has(object.text) && CI_FORBIDDEN_GLOBALS.includes(key)) || (object.text === "process" && CI_FORBIDDEN_PROCESS_MEMBERS.includes(key))) add(n, "forbidden_global", `${object.text}.${key}`);
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(source);
+  return out;
+}
+
+/** Brudd på importgrensen i én kildefil (`file` = repo-relativ sti, `/`-adskilt): importene mot allow-listen, og utgangs-/kjøringsflater uten import. En eksplisitt tillatelse med begrunnelse slipper en IMPORT-spesifikator igjennom for akkurat den filen (aldri en utgangs-/kjøringsflate). */
 export function boundaryViolations(file: string, text: string, allow: readonly Allowance[] = CI_IMPORT_ALLOWANCES): BoundaryViolation[] {
   const out: BoundaryViolation[] = [];
   for (const ref of importRefs(file, text)) {
@@ -151,13 +283,53 @@ export function boundaryViolations(file: string, text: string, allow: readonly A
     if (ref.specifier !== null && allow.some((a) => a.file === file && a.specifier === ref.specifier && a.reason.trim().length > 0)) continue;
     out.push({ file, line: ref.line, rule, specifier: ref.specifier ?? "(beregnet)" });
   }
-  return out;
+  out.push(...forbiddenUsages(file, text));
+  return out.sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule));
+}
+
+/**
+ * Navnene en modul eksporterer (verdier og typer), funnet med parseren: `export` på deklarasjoner, `export { a, b as c }`, `export * from "./x"` (rekursivt, bare relative), `export * as ns from`. `read` gir kildeteksten for en repo-relativ sti.
+ * En `export *` fra en pakke kan ikke utvides her og gir markøren `(*) pakke`. Brukes for å vise at HVER eksport fra kjernens barrel utenom det lukkede settet er et brudd.
+ */
+export function exportedNames(entry: string, read: (path: string) => string, seen: Set<string> = new Set()): Set<string> {
+  const names = new Set<string>();
+  if (seen.has(entry)) return names;
+  seen.add(entry);
+  const source = ts.createSourceFile(entry, read(entry), ts.ScriptTarget.Latest, true, scriptKindOf(entry));
+  const hasExport = (n: ts.Node): boolean => ts.canHaveModifiers(n) && (ts.getModifiers(n) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+  const hasDefault = (n: ts.Node): boolean => ts.canHaveModifiers(n) && (ts.getModifiers(n) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+  const bindingNames = (name: ts.BindingName): string[] => (ts.isIdentifier(name) ? [name.text] : name.elements.flatMap((el) => (ts.isOmittedExpression(el) ? [] : bindingNames(el.name))));
+  for (const statement of source.statements) {
+    if (ts.isExportDeclaration(statement)) {
+      const spec = statement.moduleSpecifier !== undefined && ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier.text : null;
+      const clause = statement.exportClause;
+      if (clause !== undefined && ts.isNamedExports(clause)) for (const el of clause.elements) names.add(el.name.text);
+      else if (clause !== undefined && ts.isNamespaceExport(clause)) names.add(clause.name.text);
+      else if (spec !== null && spec.startsWith(".")) for (const n of exportedNames(posix.normalize(posix.join(posix.dirname(entry), spec)), read, seen)) names.add(n);
+      else if (spec !== null) names.add(`(*) ${spec}`);
+    } else if (ts.isVariableStatement(statement)) {
+      if (hasExport(statement)) for (const d of statement.declarationList.declarations) for (const n of bindingNames(d.name)) names.add(n);
+    } else if (
+      (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement)) &&
+      hasExport(statement)
+    ) {
+      if (hasDefault(statement)) names.add("default");
+      else if (statement.name !== undefined && ts.isIdentifier(statement.name)) names.add(statement.name.text);
+    }
+  }
+  return names;
 }
 
 // ------------------------------------------------------------------ kodefiler under ci.*-komponenter
 
 /** Konvensjonsrøtter læringskode vil bo i. Finnes en av dem, MÅ en ci.*-skjerv ha den som kodesti (ellers er læringskode utenfor vaktene). */
 export const CI_CONVENTION_ROOTS: readonly string[] = Object.freeze(["modules/learning", "modules/ci", "modules/continuous-intelligence", "packages/learning"]);
+
+/** Konvensjonsrøttene som FINNES (`pathExists`) men som ingen `ci.*`-skjerv har som kodesti (eller i en kodesti): læringskode utenfor vaktene. Tom liste = alt er dekket. Ren; filsystemet kommer inn som en funksjon så selvtesten kan prøve en syntetisk verden. */
+export function unclaimedConventionRoots(shards: readonly ComponentShard[], pathExists: (path: string) => boolean, roots: readonly string[] = CI_CONVENTION_ROOTS): string[] {
+  const claimed = shards.filter((c) => c.component_id.startsWith("ci.")).flatMap((c) => c.code_paths.map((p) => p.replace(/\/+$/, "")));
+  return roots.filter((root) => pathExists(root) && !claimed.some((p) => root === p || root.startsWith(`${p}/`) || p.startsWith(`${root}/`)));
+}
 
 const SOURCE_FILE = /\.(?:ts|mts|cts|tsx|js|mjs|cjs|jsx)$/;
 const TEST_PATH = /(?:^|\/)(?:test|tests|__tests__)\/|\.(?:test|spec)\./;

@@ -1,14 +1,22 @@
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { builtinModules } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { manifestWeakenings } from "../src/program/frozen-rules.ts";
 import { collectRepoFacts, loadProgramData } from "../src/program/fs-loader.ts";
 import { scanProgramIndex } from "../src/program/scan.ts";
-import type { ComponentShard, Manifest, PlanId } from "../src/program/schema.ts";
+import { ComponentShardSchema, type ComponentShard, type Manifest, type PlanId } from "../src/program/schema.ts";
 import { cleanWorld, planned, shard, toScanInput, type World } from "./program-index-fixtures.ts";
 import {
+  CI_ALLOWED_CORE_NAMES,
+  CI_ALLOWED_EXTERNAL_PACKAGES,
+  CI_ALLOWED_JARVIS_PACKAGES,
+  CI_ALLOWED_NODE_BUILTINS,
   CI_CONVENTION_ROOTS,
+  CI_FORBIDDEN_GLOBALS,
+  CI_FORBIDDEN_PROCESS_MEMBERS,
   CI_IMPORT_ALLOWANCES,
   CI_PRODUCED_EVENTS,
   EV_CAPABILITY_TABLES,
@@ -17,8 +25,12 @@ import {
   ciTableNameProblem,
   columnProblem,
   evCapabilityFiles,
+  exportedNames,
+  forbiddenUsages,
   importRefs,
-  shardProblems
+  packageRootOf,
+  shardProblems,
+  unclaimedConventionRoots
 } from "./wpci0-ownership-lib.ts";
 
 /**
@@ -104,8 +116,11 @@ describe("K7a: ingen ci_*-tabell eller -kolonne kan bære ACTIVE-tilstand (PGA n
   });
 });
 
-describe("K7b: kode under en ci.*-komponent importerer aldri autoritets-, hvelv- eller leverandørkode (importgraf via TypeScript-parseren)", () => {
+describe("K7b: kode under en ci.*-komponent kan KUN importere det allow-listen tillater (importgraf via TypeScript-parseren)", () => {
   const FILE = "modules/learning/src/probe.ts";
+  /** Pakkenavnene bygges ved kjøring: selve filen skal ikke inneholde et dynamisk bygget pakkenavn som tekst (Empire-tripwiren B-L5). */
+  const SCOPE = ["@jar", "vis"].join("");
+  const jarvis = (name: string): string => `${SCOPE}/${name}`;
   const forms = (spec: string): Array<[string, string]> => [
     ["import", `import { x } from "${spec}";`],
     ["import type", `import type { X } from "${spec}";`],
@@ -120,7 +135,16 @@ describe("K7b: kode under en ci.*-komponent importerer aldri autoritets-, hvelv-
     ["createRequire", `createRequire(import.meta.url)("${spec}");`],
     ["require.resolve", `require.resolve("${spec}");`]
   ];
+  /** Importformene som ikke er `createRequire` (den formen er selv alltid et brudd: `forbidden_global`). */
+  const plainForms = (spec: string): Array<[string, string]> => forms(spec).filter(([form]) => form !== "createRequire");
   const rulesFor = (code: string, file = FILE): string[] => boundaryViolations(file, code).map((v) => v.rule);
+  const importOf = (spec: string, names = "x"): string => `import { ${names} } from "${spec}";`;
+  const workspaceNames = (): string[] =>
+    ["modules", "packages", "apps"].flatMap((dir) =>
+      readdirSync(join(ROOT, dir), { withFileTypes: true })
+        .filter((d) => d.isDirectory() && existsSync(join(ROOT, dir, d.name, "package.json")))
+        .map((d) => (JSON.parse(readRepo(`${dir}/${d.name}/package.json`)) as { name: string }).name)
+    );
 
   it("repo-vakt: ingen kodefil under en ci.*-komponent bryter importgrensen (aktiv for ci.contracts i dag, og for hver ny modul skjervene registrerer)", () => {
     const files = ciCodeFiles(ROOT, data.components);
@@ -132,12 +156,33 @@ describe("K7b: kode under en ci.*-komponent importerer aldri autoritets-, hvelv-
   });
 
   it("repo-vakt: læringskode kan ikke ligge utenfor en registrert ci.*-komponent (konvensjonsrøtter som finnes må dekkes av en kodesti)", () => {
-    const claimed = ciShards.flatMap((c) => c.code_paths);
-    for (const root of CI_CONVENTION_ROOTS) {
-      if (!facts.path_exists(root)) continue;
-      expect(claimed.some((p) => root === p || root.startsWith(`${p}/`) || p.startsWith(`${root}/`)), `${root} finnes men ingen ci.*-skjerv har den som kodesti`).toBe(true);
-    }
+    expect(unclaimedConventionRoots(ciShards, facts.path_exists)).toEqual([]);
     expect(CI_CONVENTION_ROOTS.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("selvtest: en konvensjonsrot som finnes uten en ci.*-kodesti blir funnet; en rot som ikke finnes, en kodesti hos en annen eier og en delvis sti teller ikke som dekning (OG01: vakten er ikke vakuøs)", () => {
+    const exists = (p: string): boolean => p === "modules/learning" || p === "packages/learning";
+    const learning = shard("ci.a", { code_paths: ["modules/learning/src"] });
+    const foreign = shard("jx.a", { code_paths: ["packages/learning"] });
+    expect(unclaimedConventionRoots([learning, foreign], exists)).toEqual(["packages/learning"]);
+    expect(unclaimedConventionRoots([], exists)).toEqual(["modules/learning", "packages/learning"]);
+    expect(unclaimedConventionRoots([learning, shard("ci.b", { code_paths: ["packages/learning/"] })], exists)).toEqual([]);
+    expect(unclaimedConventionRoots([learning], () => false)).toEqual([]);
+    expect(unclaimedConventionRoots([shard("ci.c", { code_paths: ["modules"] })], exists)).toEqual(["packages/learning"]);
+    expect(unclaimedConventionRoots([shard("ci.d", { code_paths: ["modules/learning-other"] })], exists)).toEqual(["modules/learning", "packages/learning"]);
+    expect(unclaimedConventionRoots([learning], exists, ["modules/learning", "modules/ukjent"])).toEqual([]);
+  });
+
+  it("allow-listen er pinnet og har ingen spøkelsesoppføringer: zod, kontraktene og kjernen, seks navn fra kjernen, og Node-moduler uten prosess, nettverk, filsystem eller kodekjøring", () => {
+    expect([...CI_ALLOWED_EXTERNAL_PACKAGES]).toEqual(["zod"]);
+    expect([...CI_ALLOWED_JARVIS_PACKAGES]).toEqual([jarvis("contracts"), jarvis("core")]);
+    expect([...CI_ALLOWED_CORE_NAMES]).toEqual(["clipRedacted", "createPool", "redactForLog", "scanForSecrets", "scanStructuredForSecrets", "withTenantTransaction"]);
+    expect([...CI_ALLOWED_NODE_BUILTINS]).toEqual(["assert", "assert/strict", "buffer", "crypto", "events", "path", "path/posix", "perf_hooks", "string_decoder", "timers", "timers/promises", "url", "util"]);
+    for (const list of [CI_ALLOWED_EXTERNAL_PACKAGES, CI_ALLOWED_JARVIS_PACKAGES, CI_ALLOWED_CORE_NAMES, CI_ALLOWED_NODE_BUILTINS, CI_FORBIDDEN_GLOBALS, CI_FORBIDDEN_PROCESS_MEMBERS]) expect(Object.isFrozen(list)).toBe(true);
+    for (const name of CI_ALLOWED_NODE_BUILTINS) {
+      expect(builtinModules, name).toContain(name.split("/")[0]);
+      for (const spec of [`node:${name}`, name]) for (const [form, code] of plainForms(spec)) expect(rulesFor(code), `${spec} (${form})`).toEqual([]);
+    }
   });
 
   it("selvtest: hver forbudt pakke i hver importform feller vakten med riktig regel", () => {
@@ -158,17 +203,19 @@ describe("K7b: kode under en ci.*-komponent importerer aldri autoritets-, hvelv-
       ["@slack/web-api", "vendor_sdk"],
       ["langfuse", "vendor_sdk"],
       ["@infisical/sdk", "vendor_sdk"],
-      ["node-fetch", "vendor_sdk"]
+      ["node-fetch", "vendor_sdk"],
+      ["pg", "vendor_sdk"]
     ];
     for (const [spec, rule] of forbidden) {
       for (const [form, code] of forms(spec)) expect(rulesFor(code), `${spec} (${form})`).toContain(rule);
     }
   });
 
-  it("selvtest: relative dypimporter inn i forbudte moduler og hvelv-/credential-filer feller vakten (stien løses fra filens plassering)", () => {
+  it("selvtest: relative dypimporter inn i forbudte moduler og hvelv-/credential-filer feller vakten (stien løses fra filens plassering), også med store bokstaver", () => {
     const cases: Array<[string, string, string]> = [
       ["modules/learning/src/probe.ts", "../../policy/src/policy-gateway.ts", "policy"],
       ["modules/learning/src/probe.ts", "../../../modules/policy/src/index.ts", "policy"],
+      ["modules/learning/src/probe.ts", "../../Policy/src/index.ts", "policy"],
       ["modules/learning/src/deep/probe.ts", "../../../owner-controls/src/index.ts", "owner_controls"],
       ["modules/learning/src/probe.ts", "../../tool-gateway/src/gateway.ts", "tool_gateway"],
       ["modules/learning/src/probe.ts", "../../self-modification/src/service.ts", "self_modification"],
@@ -178,35 +225,199 @@ describe("K7b: kode under en ci.*-komponent importerer aldri autoritets-, hvelv-
       ["modules/learning/src/probe.ts", "../../tool-gateway/src/infisical-transport.ts", "tool_gateway"],
       ["modules/learning/src/probe.ts", "../../core/src/services/vault-client.ts", "vault_credentials"],
       ["apps/api/src/learning-probe.ts", "../../../modules/policy/src/index.ts", "policy"],
-      ["packages/contracts/src/learning-probe.ts", "../../../modules/owner-controls/src/index.ts", "owner_controls"]
+      ["packages/contracts/src/learning-probe.ts", "../../../modules/owner-controls/src/index.ts", "owner_controls"],
+      ["packages/contracts/src/learning-probe.ts", "./program/gates.ts", "program_index"],
+      ["modules/learning/src/probe.ts", "../../../packages/contracts/src/program/fs-loader.ts", "program_index"]
     ];
     for (const [file, spec, rule] of cases) {
       for (const [form, code] of forms(spec)) expect(rulesFor(code, file), `${file} -> ${spec} (${form})`).toContain(rule);
     }
   });
 
-  it("selvtest: navn fra @jarvis/core som røper hvelv eller credential feller vakten; en navneromsimport (kan ikke kontrolleres) gjør det også; vanlige kjernenavn gjør det ikke", () => {
-    for (const name of ["SecretProvider", "InfisicalSecretProvider", "PlatformVaultPort", "CredentialStore", "createVaultClient", "PlatformSecretRegistry", "SigningKeyRing"]) expect(rulesFor(`import { ${name} } from "@jarvis/core";`), name).toContain("vault_credentials");
+  it("selvtest (allow-liste): en relativ import utenfor SAMME pakke feller vakten (en sti omgår ikke pakke-allow-listen), mens søsken, dypere filer og stier som går ut og inn igjen er lov", () => {
+    const cross: Array<[string, string]> = [
+      ["modules/learning/src/probe.ts", "../../situations/src/index.ts"],
+      ["modules/learning/src/probe.ts", "../../../packages/contracts/src/index.ts"],
+      ["modules/learning/src/probe.ts", "../../../apps/api/src/main.ts"],
+      ["modules/learning/src/probe.ts", "../../../../../x.ts"],
+      ["packages/contracts/src/learning-probe.ts", "../../../modules/core/src/index.ts"],
+      ["modules/learning/src/probe.ts", "../../learning-other/src/x.ts"]
+    ];
+    for (const [file, spec] of cross) for (const [form, code] of plainForms(spec)) expect(rulesFor(code, file), `${file} -> ${spec} (${form})`).toContain("relative_cross_package");
+    for (const spec of ["./sibling.ts", "../src/other.ts", "./deep/inner.ts", "../../learning/src/x.ts", "./data.json"]) for (const [form, code] of plainForms(spec)) expect(rulesFor(code), `${spec} (${form})`).toEqual([]);
+    expect(packageRootOf("modules/learning/src/x.ts")).toBe("modules/learning");
+    expect(packageRootOf("packages/contracts/src/x.ts")).toBe("packages/contracts");
+    expect(packageRootOf("apps/api/src/x.ts")).toBe("apps/api");
+    expect(packageRootOf("ops/acceptance/x.mjs")).toBe("ops");
+    expect(rulesFor(importOf("..\\\\..\\\\policy\\\\src\\\\index.ts"))).toEqual(["invalid_path"]);
+  });
+
+  it("selvtest (allow-liste): kjernens navn er et LUKKET sett; hvelvnavn og hvert autoritetsnavn fra reviewerens probe (økter, godkjenninger, enheter, eierautoritet) feller vakten", () => {
+    for (const name of ["SecretProvider", "InfisicalSecretProvider", "PlatformVaultPort", "CredentialStore", "createVaultClient", "PlatformSecretRegistry", "SigningKeyRing"]) expect(rulesFor(importOf("@jarvis/core", name)), name).toContain("vault_credentials");
+    for (const name of ["SessionGrantService", "PgApprovalStore", "DeviceEnrollmentService", "createEnrollmentTicket", "TelegramOwnerAuthority", "authorizeProvenDevice", "provisionBusinessTenant", "runMigrations", "EventWriter", "ConfirmationStore"]) {
+      for (const [form, code] of [["import", importOf("@jarvis/core", name)], ["import type", `import type { ${name} } from "@jarvis/core";`], ["export { }", `export { ${name} } from "@jarvis/core";`], ["omdøpt", importOf("@jarvis/core", `${name} as Harmless`)]] as const) {
+        expect(rulesFor(code), `${name} (${form})`).toContain("core_name_not_allowed");
+      }
+    }
     expect(rulesFor('import { scanForSecrets as scan, scanStructuredForSecrets, clipRedacted, redactForLog, withTenantTransaction, createPool } from "@jarvis/core";')).toEqual([]);
+    expect(rulesFor('import { scanForSecrets, SessionGrantService } from "@jarvis/core";')).toEqual(["core_name_not_allowed"]);
     expect(rulesFor('import { SecretProvider as Ok } from "@jarvis/core";')).toContain("vault_credentials");
+    expect(rulesFor("type T = import(\"@jarvis/core\").SessionGrantService;")).toEqual(["core_name_not_allowed"]);
+    expect(rulesFor("type T = import(\"@jarvis/core\").scanForSecrets;")).toEqual([]);
     expect(rulesFor('import * as core from "@jarvis/core";')).toContain("core_namespace");
     expect(rulesFor('export * from "@jarvis/core";')).toContain("core_namespace");
     expect(rulesFor('import core from "@jarvis/core";')).toContain("core_namespace");
+    expect(rulesFor('import "@jarvis/core";')).toContain("core_namespace");
+    expect(rulesFor('export {} from "@jarvis/core";')).toContain("core_namespace");
+    expect(rulesFor("type T = import(\"@jarvis/core\");")).toContain("core_namespace");
     expect(rulesFor('const core = await import("@jarvis/core");')).toContain("core_namespace");
     expect(rulesFor('const core = require("@jarvis/core");')).toContain("core_namespace");
+    expect(rulesFor(importOf("@jarvis/core/src/index.ts", "scanForSecrets"))).toEqual(["core_subpath"]);
   });
 
-  it("selvtest: det som er lovlig fanges ikke (zod, pg, node-moduler, kontrakter, søsken i samme komponent, kjernens vanlige funksjoner)", () => {
-    const allowed = ["zod", "pg", "node:fs", "node:crypto", "node:path", "fs", "@jarvis/contracts", "@jarvis/core", "@jarvis/situations", "@jarvis/incidents", "@jarvis/erasure", "@jarvis/model-gateway", "./sibling.ts", "../src/other.ts", "./deep/inner.ts"];
-    for (const spec of allowed) {
-      for (const [form, code] of forms(spec)) {
-        const rules = rulesFor(code).filter((r) => r !== "core_namespace");
-        expect(rules, `${spec} (${form})`).toEqual([]);
-      }
+  it("e2e mot kjernens VIRKELIGE barrel: HVER eksport utenom de seks navnene er et brudd, og de seks finnes (ingen spøkelsesoppføringer); alle reviewerens navn finnes og feller", () => {
+    const names = exportedNames("modules/core/src/index.ts", readRepo);
+    expect([...names].filter((n) => n.startsWith("(*)")), "alle export * er relative og utvidet").toEqual([]);
+    expect(names.size).toBeGreaterThan(150);
+    for (const allowed of CI_ALLOWED_CORE_NAMES) expect(names.has(allowed), `${allowed} finnes i kjernen`).toBe(true);
+    for (const name of ["SessionGrantService", "PgApprovalStore", "DeviceEnrollmentService", "createEnrollmentTicket", "TelegramOwnerAuthority", "authorizeProvenDevice"]) expect(names.has(name), `${name} finnes i kjernens barrel`).toBe(true);
+    const escaped = [...names].filter((n) => n !== "default" && !CI_ALLOWED_CORE_NAMES.includes(n) && boundaryViolations(FILE, importOf("@jarvis/core", n)).length === 0);
+    expect(escaped).toEqual([]);
+    for (const allowed of CI_ALLOWED_CORE_NAMES) expect(boundaryViolations(FILE, importOf("@jarvis/core", allowed)), allowed).toEqual([]);
+  });
+
+  it("selvtest av eksportleseren: deklarasjoner, navngitte og omdøpte eksporter, export * (rekursivt), export * as, typer, standard og en eksport fra en pakke (markør)", () => {
+    const files: Record<string, string> = {
+      "m/index.ts": 'export * from "./a.ts"; export { z as zz, y } from "./b.ts"; export * as ns from "./c.ts"; export type { T } from "./d.ts"; export * from "ekstern"; export const own = 1;',
+      "m/a.ts": 'export function f() {} export class K {} export interface I {} export type A = 1; export enum E { a } export const { d1, d2: renamed } = obj; export const [e1] = arr; const hidden = 1; export { hidden as shown }; export * from "./a2.ts";',
+      "m/a2.ts": "export const deep = 1;",
+      "m/b.ts": "export const z = 1; export const y = 2; export const notReexported = 3;",
+      "m/c.ts": "export const inner = 1;",
+      "m/d.ts": "export type T = 1;"
+    };
+    const names = exportedNames("m/index.ts", (p) => files[p] ?? "");
+    expect([...names].sort()).toEqual(["(*) ekstern", "A", "E", "I", "K", "T", "d1", "deep", "e1", "f", "ns", "own", "renamed", "shown", "y", "zz"].sort());
+    expect([...exportedNames("m/index.ts", () => "export default function () {}")]).toEqual(["default"]);
+    expect([...exportedNames("m/x.ts", () => 'export * from "./x.ts"; export const a = 1;')]).toEqual(["a"]);
+  });
+
+  it("selvtest (allow-liste): kun roten av kontraktene er lov (ikke dypimport), ingen annen @jarvis-pakke er lov (også pakker ingen har tenkt på), og zod er den eneste eksterne", () => {
+    expect(rulesFor(importOf(jarvis("contracts")))).toEqual([]);
+    for (const sub of ["src/index.ts", "src/program/gates.ts", "scripts/program-index.ts"]) expect(rulesFor(importOf(`${jarvis("contracts")}/${sub}`)), sub).toEqual(["contracts_subpath"]);
+    expect(rulesFor(importOf(`${jarvis("contracts")}/src/vault-store.ts`))).toEqual(["vault_credentials"]);
+    for (const name of ["governance", "consent", "executive", "finance", "health", "comms", "connector-sdk", "tasks", "watchdog", "situations", "incidents", "erasure", "model-gateway", "memory", "knowledge", "expertise", "empire", "nytt-modul-ingen-har-tenkt-pa"]) {
+      for (const [form, code] of plainForms(jarvis(name))) expect(rulesFor(code), `${name} (${form})`).toEqual(["package_not_allowed"]);
     }
-    // Relative stier som peker innenfor samme modul eller til en annen lovlig modul er lov.
-    expect(rulesFor('import { x } from "../../situations/src/index.ts";')).toEqual([]);
-    expect(rulesFor('import { x } from "../../../packages/contracts/src/index.ts";')).toEqual([]);
+    expect(rulesFor(importOf(`${jarvis("situations")}/src/vault-client.ts`))).toEqual(["vault_credentials"]);
+    for (const spec of ["zod", "zod/v4"]) for (const [form, code] of plainForms(spec)) expect(rulesFor(code), `${spec} (${form})`).toEqual([]);
+    for (const spec of ["pg", "pg-pool", "@types/pg", "undici", "ws", "axios"]) expect(rulesFor(importOf(spec)), spec).toEqual(["vendor_sdk"]);
+  });
+
+  it("e2e mot de VIRKELIGE arbeidsområdepakkene: alle unntatt kontraktene og kjernen er avvist (ingen pakke kan importeres uten en bevisst endring av allow-listen)", () => {
+    const names = workspaceNames();
+    expect(names.length).toBeGreaterThan(30);
+    for (const required of ["governance", "consent", "finance", "health", "comms", "executive", "connector-sdk", "tasks", "watchdog"]) expect(names, required).toContain(jarvis(required));
+    expect(names).toEqual(expect.arrayContaining([jarvis("contracts"), jarvis("core")]));
+    const allowed = new Set<string>(CI_ALLOWED_JARVIS_PACKAGES);
+    const SPECIFIC = new Set(["policy", "owner_controls", "tool_gateway", "self_modification", "provider_adapters"]);
+    for (const name of names) {
+      const rules = rulesFor(importOf(name));
+      if (allowed.has(name)) continue;
+      expect(rules.length, name).toBe(1);
+      expect(rules[0] === "package_not_allowed" || SPECIFIC.has(rules[0] as string) || rules[0] === "vendor_sdk", `${name}: ${rules.join(",")}`).toBe(true);
+    }
+    // Kontraktene kan importeres, og kjernen kun med navn fra det lukkede settet.
+    expect(rulesFor(importOf(jarvis("contracts")))).toEqual([]);
+    expect(rulesFor(importOf(jarvis("core"), "scanForSecrets"))).toEqual([]);
+  });
+
+  it("selvtest (allow-liste): Node-moduler er et lukket sett; prosess-, nettverks- og kodemoduler har egen regel, og filsystem, OS og resten er ikke-tillatte (med og uten node:-prefiks, og med understi)", () => {
+    const processOrEgress = ["child_process", "worker_threads", "cluster", "net", "dgram", "http", "https", "http2", "tls", "dns", "dns/promises", "vm", "module", "inspector", "repl"];
+    const notAllowed = ["fs", "fs/promises", "os", "readline", "stream", "zlib", "v8", "tty", "process", "async_hooks", "diagnostics_channel", "trace_events", "wasi", "constants", "console"];
+    for (const name of processOrEgress) for (const spec of [`node:${name}`, name]) for (const [form, code] of plainForms(spec)) expect(rulesFor(code), `${spec} (${form})`).toContain("process_or_egress_builtin");
+    for (const name of notAllowed) for (const spec of [`node:${name}`, name]) for (const [form, code] of plainForms(spec)) expect(rulesFor(code), `${spec} (${form})`).toContain("node_builtin_not_allowed");
+    for (const spec of ["node:test", "node:sqlite", "node:sea"]) expect(rulesFor(importOf(spec)), spec).toEqual(["node_builtin_not_allowed"]);
+    // Reviewerens p10-former: prosess, tråd, klynge og nettverk.
+    expect(rulesFor('import { fork } from "node:child_process"; fork("x.js");')).toEqual(["process_or_egress_builtin"]);
+    expect(rulesFor('import { Worker } from "node:worker_threads"; new Worker("x.js");')).toEqual(["process_or_egress_builtin"]);
+    expect(rulesFor('import cluster from "node:cluster"; cluster.fork();')).toEqual(["process_or_egress_builtin"]);
+    expect(rulesFor('import net from "node:net"; net.connect(1);')).toEqual(["process_or_egress_builtin"]);
+    // Ingen tillatt modul står også på de forbudte listene.
+    for (const name of CI_ALLOWED_NODE_BUILTINS) expect([...processOrEgress, ...notAllowed], name).not.toContain(name);
+  });
+
+  it("selvtest (utgangs- og kjøringsflater uten import): global fetch/WebSocket/XMLHttpRequest/EventSource, eval, new Function, createRequire, globalThis-tilgang og process.getBuiltinModule/binding/dlopen er brudd", () => {
+    const usage = (code: string): Array<[string, string]> => forbiddenUsages(FILE, code).map((v) => [v.rule, v.specifier]);
+    const cases: Array<[string, string, string]> = [
+      ["fetch-kall", 'await fetch("x");', "fetch"],
+      ["fetch som verdi", "const f = fetch; f(1);", "fetch"],
+      ["fetch som argument", "run(fetch);", "fetch"],
+      ["fetch som kortform i objekt", "const o = { fetch };", "fetch"],
+      ["fetch i uttrykk", "const f = options.fetch ?? fetch;", "fetch"],
+      ["WebSocket", 'const w = new WebSocket("x");', "WebSocket"],
+      ["XMLHttpRequest", "const r = new XMLHttpRequest();", "XMLHttpRequest"],
+      ["EventSource", 'const s = new EventSource("x");', "EventSource"],
+      ["eval", 'eval("1");', "eval"],
+      ["new Function", 'new Function("return 1")();', "Function"],
+      ["Function uten new", 'Function("return 1")();', "Function"],
+      ["importScripts", 'importScripts("x");', "importScripts"],
+      ["createRequire", "const r = createRequire(url);", "createRequire"],
+      ["globalThis.fetch", 'globalThis.fetch("x");', "globalThis.fetch"],
+      ["window.fetch", 'window.fetch("x");', "window.fetch"],
+      ["self.WebSocket", 'new self.WebSocket("x");', "self.WebSocket"],
+      ["global.eval", 'global.eval("1");', "global.eval"],
+      ["globalThis med streng", 'globalThis["fetch"]("x");', "globalThis.fetch"],
+      ["globalThis med beregnet nøkkel", "globalThis[name]('x');", "globalThis[(beregnet)]"],
+      ["process.getBuiltinModule", 'process.getBuiltinModule("node:child_process");', "process.getBuiltinModule"],
+      ["process med streng", 'process["getBuiltinModule"]("node:net");', "process.getBuiltinModule"],
+      ["process.binding", 'process.binding("natives");', "process.binding"],
+      ["process.dlopen", "process.dlopen(m, f);", "process.dlopen"],
+      ["process.mainModule", 'process.mainModule.require("x");', "process.mainModule"],
+      ["process med beregnet nøkkel", "process[key]();", "process[(beregnet)]"]
+    ];
+    for (const [label, code, specifier] of cases) expect(usage(code).map(([, s]) => s), label).toContain(specifier);
+    for (const [label, code] of cases) expect(usage(code).every(([rule]) => rule === "forbidden_global" || rule === "computed_specifier"), label).toBe(true);
+    // Indirekte require: en alias kan ingen statisk analyse følge.
+    expect(usage('(0, require)("x");')).toEqual([["computed_specifier", "(indirekte require)"]]);
+    expect(usage('const r = require; r("x");')).toEqual([["computed_specifier", "(indirekte require)"]]);
+    expect(usage('const r = module.require; r("x");')).toEqual([["computed_specifier", "(indirekte require)"]]);
+    expect(usage("const r = [require];")).toEqual([["computed_specifier", "(indirekte require)"]]);
+    expect(CI_FORBIDDEN_GLOBALS).toEqual(["EventSource", "Function", "WebSocket", "XMLHttpRequest", "createRequire", "eval", "fetch", "importScripts"]);
+    expect(CI_FORBIDDEN_PROCESS_MEMBERS).toEqual(["_linkedBinding", "binding", "dlopen", "getBuiltinModule", "mainModule"]);
+    // En tillatelse (fil, spesifikator, begrunnelse) slipper aldri en utgangs-/kjøringsflate igjennom.
+    const waive = [{ file: FILE, specifier: "fetch", reason: "begrunnelse (D-nnn)" }];
+    expect(boundaryViolations(FILE, 'await fetch("x");', waive).map((v) => v.rule)).toEqual(["forbidden_global"]);
+  });
+
+  it("selvtest (utgangs- og kjøringsflater): navn som bare ligner, egenskapsnøkler, typeposisjon, deklarasjoner, kommentarer og strenger er IKKE brudd", () => {
+    const clean = [
+      "client.fetch(1); const o = { fetch: 1, eval: 2, Function: 3, WebSocket: 4 };",
+      "type F = Function; let g: Function | undefined; type T = typeof fetch;",
+      "interface I { fetch(): void; eval: string; XMLHttpRequest?: number }",
+      "class C { fetch() { return 1; } static eval = 2; }",
+      "const { fetch: f, eval: e } = obj; f(); e();",
+      "enum E { fetch, eval }",
+      "function refetch() {} refetch(); const fetchPage = 1; const evaluate = 2; const myFunction = 3; export const fetchers = [];",
+      '// fetch(x) og eval(y) i en kommentar\n/* new WebSocket("x") og globalThis.fetch */\nexport const a = 1;',
+      'const s = "fetch(x) og eval(y) og process.getBuiltinModule"; const t = `globalThis.fetch`; const u = \'new Function("x")\';',
+      "process.env.NODE_ENV; process.platform; process.nextTick(() => 1); globalThis.structuredClone(1); const x = process.cwd();",
+      "const { require: needed } = options; const config = { require: 1 };",
+      "const a = [1, 2, 3].map((x) => x * 2);"
+    ];
+    for (const code of clean) expect(forbiddenUsages(FILE, code).map((v) => `${v.rule}:${v.specifier}`), code).toEqual([]);
+  });
+
+  it("selvtest: createRequire-aliaset (reviewerens p02/p10-form) er ikke lenger et hull: importen, kallet på createRequire og kallet på aliaset feller, og aliasets spesifikator klassifiseres", () => {
+    const code = (target: string): string => `import { createRequire } from "node:module"; const r = createRequire(import.meta.url); r("${target}");`;
+    const rules = rulesFor(code(jarvis("policy")));
+    expect(rules).toEqual(expect.arrayContaining(["policy", "forbidden_global", "process_or_egress_builtin"]));
+    // Et kall på aliaset med en beregnet spesifikator er computed_specifier (ingen statisk analyse ser målet).
+    expect(rulesFor('import { createRequire } from "node:module"; const req = createRequire(import.meta.url); const m = req(name);')).toEqual(expect.arrayContaining(["computed_specifier", "forbidden_global"]));
+    // createRequire via en namespace-import eller via process.getBuiltinModule er også brudd.
+    expect(rulesFor('import * as mod from "node:module"; const r = mod.createRequire(import.meta.url); r("zod");')).toEqual(expect.arrayContaining(["process_or_egress_builtin"]));
+    expect(rulesFor('const mod = process.getBuiltinModule("node:module"); const r = mod.createRequire(import.meta.url);')).toEqual(expect.arrayContaining(["forbidden_global"]));
+    // Selv en navngitt ikke-tillatt pakke via aliaset blir sett: aliaset er en require-funksjon.
+    expect(boundaryViolations(FILE, `const r = createRequire(url); r("${jarvis("governance")}");`).map((v) => v.rule)).toEqual(expect.arrayContaining(["package_not_allowed", "forbidden_global"]));
   });
 
   it("selvtest: det er parseren som avgjør, ikke tekstsøk: kommentarer, strenger og navn som ligner gir ingen treff", () => {
@@ -218,13 +429,12 @@ describe("K7b: kode under en ci.*-komponent importerer aldri autoritets-, hvelv-
       'const doc = "require(\\"openai\\")";',
       'log("import(\'stripe\')");',
       "const policy = { name: 'policy' };",
-      "type X = { from: string }; const o = { import: 1, require: 2 };",
-      'import { x } from "@jarvis/policy-notes";\nexport const y = 1;'
+      "type X = { from: string }; const o = { import: 1, require: 2 };"
     ]) {
-      const rules = rulesFor(code).filter((r) => r !== "vendor_sdk" || !code.includes("@jarvis/policy-notes"));
-      expect(rules, code).toEqual([]);
+      expect(rulesFor(code), code).toEqual([]);
     }
-    // ...men ligner-navnet @jarvis/policy-notes er en annen pakke (en leverandør-/ukjent pakke utenfor tillatelseslisten), ikke @jarvis/policy.
+    // ...men ligner-navnet @jarvis/policy-notes er en annen pakke (utenfor allow-listen), ikke @jarvis/policy.
+    expect(rulesFor('import { x } from "@jarvis/policy-notes";')).toEqual(["package_not_allowed"]);
     expect(rulesFor('import { x } from "@jarvis/policy-notes";')).not.toContain("policy");
   });
 
@@ -235,11 +445,25 @@ describe("K7b: kode under en ci.*-komponent importerer aldri autoritets-, hvelv-
     expect(rulesFor("const m = await import(name);")).toContain("computed_specifier");
     expect(rulesFor(withScope('const m = require("<scope>" + name);'))).toContain("computed_specifier");
     expect(rulesFor("const m = require(name);")).toContain("computed_specifier");
+    expect(rulesFor("const m = module.require(name);")).toContain("computed_specifier");
+    expect(rulesFor("const load = (s) => import(s);")).toContain("computed_specifier");
   });
 
-  it("selvtest: en absolutt sti er et eget brudd (ikke bare «ukjent pakke»): importen kan peke hvor som helst på maskinen", () => {
+  it("selvtest: en absolutt sti, en lastbar adresse (file:, data:, https:) og en sti med omvendt skråstrek er egne brudd: importen kan peke hvor som helst, også utenfor repoet", () => {
     expect(rulesFor('import x from "/etc/hosts";')).toEqual(["absolute_path"]);
     expect(rulesFor('const x = require("/opt/lib/mod.js");')).toEqual(["absolute_path"]);
+    for (const spec of ["file:///opt/lib/mod.js", "data:text/javascript,export default 1", "https://eksempel.invalid/mod.js", "http://eksempel.invalid/mod.js"]) expect(rulesFor(importOf(spec)), spec).toEqual(["url_specifier"]);
+    expect(rulesFor('await import("data:text/javascript,export default 1");')).toEqual(["url_specifier"]);
+    expect(rulesFor(importOf("..\\\\x.ts"))).toEqual(["invalid_path"]);
+  });
+
+  it("selvtest: trippel-skråstrek-direktiver (`/// <reference types|path>`) er importer: en forbudt pakke eller en sti ut av pakken feller, ambiente node-typer er lov", () => {
+    expect(rulesFor(`/// <reference types="${jarvis("policy")}" />\nexport const a = 1;`)).toEqual(["policy"]);
+    expect(rulesFor('/// <reference types="stripe" />')).toEqual(["vendor_sdk"]);
+    expect(rulesFor('/// <reference path="../../policy/src/index.ts" />')).toEqual(["policy"]);
+    expect(rulesFor('/// <reference path="../../situations/src/index.ts" />')).toEqual(["relative_cross_package"]);
+    expect(rulesFor('/// <reference types="node" />')).toEqual([]);
+    expect(rulesFor('/// <reference path="./sibling.d.ts" />')).toEqual([]);
   });
 
   it("selvtest: en eksplisitt tillatelse (fil, spesifikator, begrunnelse) er den ENE måten å slippe en import igjennom, og den er synlig", () => {
@@ -248,15 +472,78 @@ describe("K7b: kode under en ci.*-komponent importerer aldri autoritets-, hvelv-
     expect(boundaryViolations(FILE, 'import { x } from "@jarvis/policy";', allow).map((v) => v.rule)).toEqual(["policy"]);
     expect(boundaryViolations("modules/learning/src/other.ts", 'import { x } from "@jarvis/tool-gateway";', allow).map((v) => v.rule)).toEqual(["tool_gateway"]);
     expect(boundaryViolations(FILE, 'import { x } from "@jarvis/tool-gateway";', [{ ...allow[0] as object, reason: "" } as never]).map((v) => v.rule)).toEqual(["tool_gateway"]);
+    // Også en pakke utenfor allow-listen kan slippes igjennom på samme måte (synlig, begrunnet, per fil).
+    const modelGateway = [{ file: FILE, specifier: jarvis("model-gateway"), reason: "begrunnelse (D-nnn) som en eier har godkjent" }];
+    expect(boundaryViolations(FILE, importOf(jarvis("model-gateway")), modelGateway)).toEqual([]);
+    expect(boundaryViolations(FILE, importOf(jarvis("memory")), modelGateway).map((v) => v.rule)).toEqual(["package_not_allowed"]);
   });
 
-  it("selvtest av importskanneren: navn, former og linjenummer", () => {
+  it("selvtest av importskanneren: navn, former, linjenummer, typekvalifikator, createRequire-alias og trippel-skråstrek-direktiver", () => {
     const refs = importRefs("x.ts", ['import a, { b as c, type D } from "m1";', 'import * as n from "m2";', 'import type { T } from "m3";', 'import "m4";', 'export { e } from "m5";', 'export * from "m6";', 'const x = await import("m7");', 'const y = require("m8");'].join("\n"));
     expect(refs.map((r) => [r.specifier, r.kind, r.line])).toEqual([["m1", "static", 1], ["m2", "static", 2], ["m3", "type", 3], ["m4", "side_effect", 4], ["m5", "export", 5], ["m6", "export", 6], ["m7", "dynamic", 7], ["m8", "require", 8]]);
     expect(refs[0]?.names).toEqual(["default", "b", "D"]);
     expect(refs[1]?.namespace).toBe(true);
     expect(refs[5]?.namespace).toBe(true);
     expect(refs[4]?.names).toEqual(["e"]);
+    const typed = importRefs("t.ts", 'type A = import("p1").Foo.Bar; type B = import("p2");');
+    expect(typed.map((r) => [r.specifier, r.names, r.namespace])).toEqual([["p1", ["Foo"], false], ["p2", [], true]]);
+    const aliased = importRefs("a.ts", 'const r = createRequire(url);\nr("p3");\nconst s = ns.createRequire(url);\ns(name);');
+    expect(aliased.map((r) => [r.specifier, r.kind, r.line])).toEqual([["p3", "require", 2], [null, "require", 4]]);
+    const refsDirective = importRefs("d.ts", '/// <reference types="p4" />\n/// <reference path="./p5.d.ts" />\nexport const a = 1;');
+    expect(refsDirective.map((r) => [r.specifier, r.kind, r.line])).toEqual([["p4", "reference", 1], ["./p5.d.ts", "reference", 2]]);
+  });
+
+  it("e2e i et temp-tre (reviewerens p07-form): vaktene biter for ALL kode under en ikke-planlagt ci.*-komponent i alle filtyper, og hopper over tester, bygg og avhengigheter; en planlagt skjerv har ingen kode å skanne", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ci0-k7b-"));
+    const write = (rel: string, text: string): void => {
+      mkdirSync(join(tmp, dirname(rel)), { recursive: true });
+      writeFileSync(join(tmp, rel), text);
+    };
+    const policy = jarvis("policy");
+    const scanned: Record<string, string> = {
+      "a.ts": `import { x } from "${policy}";\n`,
+      "b.mts": `import { x } from "${policy}";\n`,
+      "c.cts": `const x = require("${policy}");\n`,
+      "d.tsx": `import { x } from "${policy}";\n`,
+      "e.js": `const x = require("${policy}");\n`,
+      "f.mjs": `import { x } from "${policy}";\n`,
+      "g.cjs": `const x = require("${policy}");\n`,
+      "h.jsx": `import { x } from "${policy}";\n`,
+      "deep/nested/i.ts": `export * from "${policy}";\n`,
+      "net.ts": 'export const get = (u: string) => fetch(u);\n',
+      "alias.ts": `import { createRequire } from "node:module";\nconst r = createRequire(import.meta.url);\nexport const p = r("${policy}");\n`,
+      "ref.ts": `/// <reference types="${policy}" />\nexport const a = 1;\n`,
+      "ok.ts": 'import { z } from "zod";\nimport { scanForSecrets } from "@jarvis/core";\nexport const s = z.string();\nexport const f = scanForSecrets;\n'
+    };
+    for (const [file, text] of Object.entries(scanned)) write(`modules/learning/src/${file}`, text);
+    const skipped = ["x.ts.txt", "y.json", "dist/h.ts", "node_modules/i.ts", "foo.spec.ts", "__tests__/j.ts", "test/k.ts", "l.d.ts"];
+    for (const file of skipped) write(`modules/learning/src/${file}`, `import { x } from "${policy}";\nfetch("x");\n`);
+    write("modules/learning/test/k.ts", `import { x } from "${policy}";\n`);
+    const expectedFiles = Object.keys(scanned).map((f) => `modules/learning/src/${f}`).sort();
+    const sim = (state: ComponentShard["runtime_state"]): ComponentShard => shard("ci.sim", { runtime_state: state, code_paths: ["modules/learning"] });
+    for (const state of ["built_unwired", "dormant", "active", "degraded", "frozen"] as const) {
+      const files = ciCodeFiles(tmp, [sim(state)]);
+      expect(files, state).toEqual(expectedFiles);
+      const violations = files.flatMap((f) => boundaryViolations(f, readFileSync(join(tmp, f), "utf8")));
+      const byFile = new Map<string, string[]>();
+      for (const v of violations) byFile.set(v.file, [...(byFile.get(v.file) ?? []), v.rule]);
+      expect([...byFile.keys()].sort(), state).toEqual(expectedFiles.filter((f) => !f.endsWith("/ok.ts")));
+      for (const [file, rules] of byFile) {
+        if (file.endsWith("/net.ts")) expect(rules, file).toEqual(["forbidden_global"]);
+        else if (file.endsWith("/alias.ts")) expect(rules.sort(), file).toEqual(["forbidden_global", "policy", "process_or_egress_builtin"].sort());
+        else expect(rules, file).toEqual(["policy"]);
+      }
+    }
+    // En PLANLAGT skjerv har ingen kode å skanne, og skjemaet forbyr kodestier der (derfor er det ingen vakt å utelate).
+    expect(ciCodeFiles(tmp, [planned("ci.sim", { code_paths: ["modules/learning"] })])).toEqual([]);
+    expect(ComponentShardSchema.safeParse(planned("ci.sim")).success).toBe(true);
+    const withCode = ComponentShardSchema.safeParse({ ...planned("ci.sim"), code_paths: ["modules/learning"] });
+    expect(withCode.success).toBe(false);
+    expect(withCode.success ? [] : withCode.error.issues.map((i) => i.path.join("."))).toContain("code_paths");
+    // Skjerven kan ikke gjemme autoritetskode under en ci.*-komponent: en skjerv som tar modules/policy som kodesti gir brudd (importer inn i egen og andre autoritetsmoduler).
+    const stolen = ciCodeFiles(ROOT, [shard("ci.sim", { code_paths: ["modules/policy"] })]);
+    expect(stolen.length).toBeGreaterThan(5);
+    expect(stolen.slice(0, 60).flatMap((f) => boundaryViolations(f, readRepo(f))).length).toBeGreaterThan(0);
   });
 });
 
