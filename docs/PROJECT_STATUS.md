@@ -23,10 +23,10 @@ Statusdokument (ADR-001 nivå 6), ikke et krav; den eneste status-/handoff-filen
 
 ### Under arbeid (IKKE merget; føres først når merget; D-514 til D-517 er reservert til dem)
 
-- **MC13a** (Security Event Plane-bibliotek; migrasjon 164): bygget; uavhengige gjennomganger og fiks-runde 1 er gjort, delta-gjennomgangen er ferdig, og **fiks-runde 2 pågår**.
-- **CI0** (grensesnittrevisjon; ingen migrasjon og ingen flagg): bygget; **kombinert uavhengig gjennomgang pågår**.
-- **MC4a** (enhetstillit; migrasjon 163; flagget `JARVIS_MC_DEVICE_TRUST`): bygget; **dobbel uavhengig gjennomgang pågår**.
-- **MC7** (authority v2; migrasjon 165 og 166; flagget `JARVIS_MC_AUTHORITY_V2`): **under bygging**, stablet på MC4a.
+- **MC13a** (Security Event Plane-bibliotek): bygget; uavhengige gjennomganger og fiks-runde 1 er gjort, delta-gjennomgangen er ferdig, og **fiks-runde 2 pågår**.
+- **CI0** (grensesnittrevisjon): bygget; **kombinert uavhengig gjennomgang pågår**.
+- **MC4a** (enhetstillit): bygget; **dobbel uavhengig gjennomgang pågår**.
+- **MC7** (authority v2): **under bygging**, stablet på MC4a.
 - Regel for alle fire (D-513 (b)): bygger en pakke noe en JX-matriserad kaller «mangler», MÅ raden og skjerven oppdateres i SAMME PR (`wpjx0-matrix` vakt (f) feller ellers); `main` forward-merges inn og de repo-skannende vaktene kjøres før merge.
 
 ### Blokkeringer
