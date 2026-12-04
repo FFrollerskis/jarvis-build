@@ -98,6 +98,8 @@ export interface World {
   readonly clock: { now: Date };
   gate(mode: Exclude<AuthorityV2Mode, "off">, extra?: Partial<AuthorityV2GateOptions>): AuthorityV2Gate;
   policyGateway(mode: AuthorityV2Mode, extra?: { gate?: Partial<AuthorityV2GateOptions>; gateway?: Partial<PolicyGatewayOptions>; mandates?: ReadonlySet<string> }): PolicyGateway;
+  /** En Policy Gateway rundt en GITT gate (så testen kan lese `gate.stats()`); `undefined` = uten gate (AV). */
+  gatewayWith(gate: AuthorityV2Gate | undefined, extra?: { gateway?: Partial<PolicyGatewayOptions>; mandates?: ReadonlySet<string> }): PolicyGateway;
   /** v1-enhetsregisteret (samme personer/enheter/nøkler) for v1-godkjenninger i differensialtester. */
   readonly v1Devices: InMemoryDeviceRegistry;
   readonly nonces: InMemoryNonceStore;
@@ -201,13 +203,18 @@ export function makeWorld(options: { policyB?: AuthorityPolicy | null; policyBVe
     gate(mode, extra = {}) {
       return new AuthorityV2Gate({ mode, authority: OWNER_CONFIG, facts, registry, consumer, audit, signals, clock: () => clock.now, ...extra });
     },
-    policyGateway(mode, extra = {}) {
-      const gateway = extra.gateway ?? {};
+    gatewayWith(gate, extra = {}) {
       return new PolicyGateway({
         devices: v1Devices, nonces, killSwitch, authority: OWNER_CONFIG, clock: () => clock.now,
         ...(extra.mandates !== undefined ? { mandates: extra.mandates } : {}),
-        ...(mode === "off" ? {} : { authorityV2: world.gate(mode, extra.gate) }),
-        ...gateway
+        ...(gate !== undefined ? { authorityV2: gate } : {}),
+        ...(extra.gateway ?? {})
+      });
+    },
+    policyGateway(mode, extra = {}) {
+      return world.gatewayWith(mode === "off" ? undefined : world.gate(mode, extra.gate), {
+        ...(extra.mandates !== undefined ? { mandates: extra.mandates } : {}),
+        ...(extra.gateway !== undefined ? { gateway: extra.gateway } : {})
       });
     }
   };
@@ -221,3 +228,6 @@ export function makeWorld(options: { policyB?: AuthorityPolicy | null; policyBVe
 
 /** Standardpolicyer som brukes av flere tester. */
 export const POLICIES = { owner: OWNER_DEFAULT_POLICY, external: POLICY_B } as const;
+
+/** Innholdet i en NYERE policyversjon for den eksterne tenanten (en synlig endring: kortere levetidstak). */
+export const POLICY_B_NEXT: AuthorityPolicy = derivePolicy(POLICY_B, (draft) => { draft.approval.max_ttl_ms = 120_000; });

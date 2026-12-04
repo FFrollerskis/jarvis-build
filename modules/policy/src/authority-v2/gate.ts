@@ -155,6 +155,18 @@ export class AuthorityV2Gate {
     return { kind: "continue", grants_class_c: decision.grants_class_c };
   }
 
+  /**
+   * Forespørselen krever en v2-godkjenning, men ingen fulgte med: DENY med kravet som årsak. Dette er det NORMALE første steget i godkjenningsflyten (klienten får «godkjenning kreves», henter en godkjenning og prøver igjen), så det er KUN revisjon
+   * (`authority.denied`, trinn `resolve`, kontrakt `none`): ingen «mistenkelig»-hendelse og ingen teller mot «gjentatte avslag». Kaster aldri; returnerer den lagrede årsaken.
+   */
+  async approvalRequired(request: AuthorizationRequest, identity: IdentityContext, toolCall: ToolCall, context: ApprovalV2Context): Promise<string> {
+    const reason = authorityResolveStoredReason(context.require_reason ?? "policy_approval_only");
+    await this.record(AUTHORITY_AUDIT_TYPES.denied, "DENY", request, identity, toolCall, reason, {
+      stage: "resolve", policy_version: context.policy_version, contract: "none", pc1: context.decision.pc1, reasons: context.decision.reasons as readonly string[]
+    });
+    return reason;
+  }
+
   /** Verifiserer en framlagt v2-godkjenning (steg 1-9). Kaster aldri: en feil i en port er DENY (`unknown_device`-klassen er aldri «ok»). Reviderer og signalerer avslaget. */
   async verifyApproval(request: AuthorizationRequest, identity: IdentityContext, toolCall: ToolCall, context: ApprovalV2Context): Promise<ApprovalV2Check> {
     let check: ApprovalV2Check;

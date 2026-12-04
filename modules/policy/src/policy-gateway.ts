@@ -3,7 +3,6 @@ import {
   IdentityContextSchema,
   ToolCallSchema,
   approvalV2StoredReason,
-  authorityResolveStoredReason,
   type IdentityContext,
   type ToolCall
 } from "@jarvis/contracts";
@@ -359,7 +358,7 @@ export class PolicyGateway {
     context: ApprovalV2Context
   ): Promise<AuthorizationResult> {
     if (request.approval === undefined) {
-      return this.finish(request, "DENY", authorityResolveStoredReason(context.require_reason ?? "policy_approval_only"));
+      return this.finish(request, "DENY", await gate.approvalRequired(request, identity, toolCall, context));
     }
     const check = await gate.verifyApproval(request, identity, toolCall, context);
     if (!check.valid) {
