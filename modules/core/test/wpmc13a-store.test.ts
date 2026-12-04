@@ -364,3 +364,28 @@ describe("E: oppslag - dedupe-nøkler, regelvinduet (effektiv tid) og flomvindue
     expect(await recent("platform")).toEqual(["device.revoke"]);
   });
 });
+
+describe("F: stempelet er det TREDJE forsvarslaget (D84): lagerfunksjonene avviser selv det recorderen og databasens CHECK ellers ville tatt", () => {
+  it("acknowledgeSecurityAlert og resolveSecurityAlert avviser en tjeneste og et system (actor_not_person, ikke en CHECK-feil fra databasen), en ugyldig aktør, en token-lignende referanse og en ukjent årsak; ingenting skrives, og en person går gjennom", async () => {
+    const t = await freshTenant();
+    const alert = await put(t, { severity: "high" });
+    const tokenLike = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+    const bad: Array<[string, unknown, unknown, string]> = [
+      ["tjeneste", { kind: "service", ref: "svc-1" }, "mitigated", "actor_not_person"],
+      ["system", { kind: "system", ref: "sys-1" }, "mitigated", "actor_not_person"],
+      ["ukjent aktørtype", { kind: "robot", ref: "p-1" }, "mitigated", "invalid_actor"],
+      ["ingen aktør", null, "mitigated", "invalid_actor"],
+      ["token-lignende referanse", { kind: "person", ref: tokenLike }, "mitigated", "secret_detected"],
+      ["ukjent årsak", PERSON, "fordi", "invalid_reason"]
+    ];
+    for (const [name, actor, reason, code] of bad) {
+      // ÅPENT varsel: anerkjenn avvises av stempelet (ikke av tilstanden); resolve ville uansett være en ugyldig tilstand, så stempelfeilen må komme først
+      await expect(tx(t, (c) => acknowledgeSecurityAlert(c, t, alert.alert_id, actor as never, reason as never)), `ack: ${name}`).rejects.toMatchObject({ name: "SecurityAlertTransitionError", code });
+      await expect(tx(t, (c) => resolveSecurityAlert(c, t, alert.alert_id, actor as never, reason as never)), `resolve: ${name}`).rejects.toMatchObject({ name: "SecurityAlertTransitionError", code });
+    }
+    expect(await get(t, alert)).toMatchObject({ state: "open", acknowledged: null, resolved: null });
+    const acked = await tx(t, (c) => acknowledgeSecurityAlert(c, t, alert.alert_id, PERSON, "mitigated"));
+    expect(acked).toMatchObject({ state: "acknowledged" });
+    expect(acked.acknowledged).toMatchObject({ by: { kind: "person", ref: "p-1" }, reason_code: "mitigated" });
+  });
+});
