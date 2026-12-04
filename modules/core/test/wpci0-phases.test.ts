@@ -1,5 +1,5 @@
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CI_PHASES, CI_PHASE_IDS, ciPhaseClosure, ciPhaseReadiness, type CiPhaseId } from "@jarvis/contracts";
@@ -7,7 +7,9 @@ import { contractFingerprint } from "../../../packages/contracts/src/program/has
 import { collectRepoFacts, loadProgramData, makeFileReader } from "../../../packages/contracts/src/program/fs-loader.ts";
 import { evaluateGate, makeGateContext } from "../../../packages/contracts/src/program/gates.ts";
 import { satisfiesRange } from "../../../packages/contracts/src/program/semver.ts";
-import { LEARNING_FLAG_NAME, TRUTHY_FLAG_VALUE, compose, dotenv, learningHits, serviceEnv } from "./fixtures/wpci0-flag-scan.ts";
+// @ts-expect-error - .mjs uten typer
+import * as serviceEnvModule from "../../../infra/local/service-env.mjs";
+import { evaluatedServiceEnvViolations, learningFlagViolations, loadFlagSources } from "./fixtures/wpci0-flag-scan.ts";
 
 /**
  * WP-CI0 K6 (repo-vakt): fase- og portvakten mot det VIRKELIGE programmet. (1) Hver G-id og komponent i fasetabellen finnes i indeksen. (2) Hver `ci.*`-skjerv har avhengigheter som dekker fasene den bygger, med minst fasens
@@ -127,82 +129,20 @@ describe("readiness mot de faktiske programdataene (porter og kontraktfingeravtr
   });
 });
 
-describe("læringsflagg står aldri på: ingen JARVIS_LEARNING_*, JARVIS_RELATIONAL_LEARNING_* eller JARVIS_CI_* med true, 1 eller on", () => {
-  const composeFiles = ["infra/local/docker-compose.yml", "infra/backup/docker-compose.backup-status.yml", "infra/job-runner/docker-compose.job-runner.yml"];
+describe("læringsflagg står aldri på: ingen JARVIS_LEARNING_*, JARVIS_RELATIONAL_LEARNING_* eller JARVIS_CI_* med en verdi som ikke er AV (tom, off, false, 0, no, disabled)", () => {
+  const sources = loadFlagSources(ROOT);
 
-  it("compose, service-env.mjs og .env.example har ingen påslåtte læringsflagg", () => {
-    const hits = [
-      ...composeFiles.flatMap((f) => learningHits(compose(read(f), f))),
-      ...learningHits(serviceEnv(read("infra/local/service-env.mjs"), "infra/local/service-env.mjs")),
-      ...learningHits(dotenv(read(".env.example"), ".env.example"))
-    ];
-    expect(hits.map((h) => `${h.file}:${h.line} ${h.name}=${h.value}`)).toEqual([]);
+  it("compose-filene, service-env.mjs (tekst OG evaluerte data) og .env.example har ingen påslåtte, ulesbare eller dynamisk bygde læringsflagg (JX0-nivå: CRLF, enforce, flow, flerlinje, nøstet, tilordning, beregnede nøkler)", () => {
+    expect(sources.map((s) => s.kind).sort()).toEqual(expect.arrayContaining(["compose", "env-example", "service-env"]));
+    expect(learningFlagViolations(sources)).toEqual([]);
+    expect(evaluatedServiceEnvViolations(serviceEnvModule as unknown as Record<string, unknown>)).toEqual([]);
   });
 
-  it("skannerne leser faktisk filene (ikke vakuøse): hundrevis av oppgaver i compose og .env.example, de faste tjenestekoblingene i service-env", () => {
-    expect(compose(read("infra/local/docker-compose.yml"), "c").length).toBeGreaterThan(300);
-    expect(dotenv(read(".env.example"), "e").length).toBeGreaterThan(80);
-    expect(serviceEnv(read("infra/local/service-env.mjs"), "s").map((a) => a.name)).toEqual(expect.arrayContaining(["JARVIS_DB_HOST", "JARVIS_DB_PORT", "JARVIS_TRACE_FILE", "JARVIS_VOICE_URL"]));
-    for (const f of composeFiles) expect(statSync(join(ROOT, f)).isFile(), f).toBe(true);
-    // Alle yml-filer under infra/ er med (en ny compose-fil må føres inn her).
-    const found: string[] = [];
-    const walk = (dir: string): void => {
-      for (const name of readdirSync(dir)) {
-        const full = join(dir, name);
-        if (statSync(full).isDirectory()) walk(full);
-        else if (/\.ya?ml$/.test(name)) found.push(relative(ROOT, full).split("\\").join("/"));
-      }
-    };
-    walk(join(ROOT, "infra"));
-    expect(found.sort()).toEqual([...composeFiles].sort());
-  });
-
-  it("selvtest compose: fanger påslåtte verdier i alle former og lar tomme standardverdier og andre navn være", () => {
-    const hit = (line: string): number => learningHits(compose(`services:\n  api:\n    environment:\n${line}\n`, "t.yml")).length;
-    const on = ["true", '"true"', "'true'", "1", '"1"', "on", "On", '"ON"', "yes", "TRUE", '"${JARVIS_LEARNING_X:-true}"', '"${JARVIS_LEARNING_X:-on}"', '"${JARVIS_LEARNING_X-1}"', '"${JARVIS_LEARNING_X:=true}"', "true # kommentar"];
-    for (const value of on) {
-      for (const name of ["JARVIS_LEARNING_CAPTURE_ENABLED", "JARVIS_RELATIONAL_LEARNING_ENABLED", "JARVIS_CI_PHASE"]) {
-        expect(hit(`      ${name}: ${value}`), `${name}: ${value}`).toBe(1);
-        expect(hit(`      - ${name}=${value.replace(/^"|"$/g, "")}`), `liste ${name}=${value}`).toBe(1);
-      }
-    }
-    expect(hit('      "JARVIS_LEARNING_X": "true"')).toBe(1);
-    for (const value of ['"${JARVIS_LEARNING_X:-}"', '"${JARVIS_LEARNING_X}"', "false", "0", "off", '""', '"${JARVIS_LEARNING_X:-false}"', '"${JARVIS_LEARNING_X:-off}"', "auto", "enforce"]) expect(hit(`      JARVIS_LEARNING_X: ${value}`), value).toBe(0);
-    for (const name of ["JARVIS_LEARNINGX_Y", "JARVIS_CITY", "XJARVIS_CI_X", "JARVIS_EV_VERIFIED_GATES", "JARVIS_LEARN_X", "jarvis_learning_x"]) expect(hit(`      ${name}: "true"`), name).toBe(0);
-    expect(hit("      # JARVIS_LEARNING_X: true")).toBe(0);
-  });
-
-  it("selvtest .env.example: aktive linjer fanges, utkommenterte eksempler (dokumentasjonskonvensjonen) og tomme verdier gjør det ikke", () => {
-    const hit = (line: string): number => learningHits(dotenv(`${line}\n`, ".env.example")).length;
-    for (const value of ["true", "1", "on", "ON", "True", '"true"', "'on'", "yes", "true # kommentar"]) {
-      expect(hit(`JARVIS_LEARNING_CAPTURE_ENABLED=${value}`), value).toBe(1);
-      expect(hit(`export JARVIS_CI_X=${value}`), `export ${value}`).toBe(1);
-      expect(hit(`JARVIS_RELATIONAL_LEARNING_ENABLED = ${value}`), `mellomrom ${value}`).toBe(1);
-    }
-    for (const value of ["", "false", "0", "off", "auto", '""']) expect(hit(`JARVIS_LEARNING_X=${value}`), `«${value}»`).toBe(0);
-    for (const line of ["# JARVIS_LEARNING_X=true", "#JARVIS_LEARNING_X=true", "  # JARVIS_CI_X=on", "JARVIS_EV_X=true", "JARVIS_LEARNINGX_Y=true", "KOMMENTAR JARVIS_LEARNING_X=true"]) expect(hit(line), line).toBe(0);
-  });
-
-  it("selvtest service-env.mjs: litteraler i objekter og to-elements-lister fanges (også sitert nøkkel og beregnet nøkkel); navnelister uten verdi og andre navn gjør det ikke", () => {
-    const hit = (code: string): number => learningHits(serviceEnv(code, "service-env.mjs")).length;
-    expect(hit('export const FIXED_ENV = { api: { JARVIS_LEARNING_X: "true" } };')).toBe(1);
-    expect(hit('export const FIXED_ENV = { api: { JARVIS_LEARNING_X: true } };')).toBe(1);
-    expect(hit('export const FIXED_ENV = { api: { JARVIS_CI_X: 1 } };')).toBe(1);
-    expect(hit('export const FIXED_ENV = { api: { "JARVIS_RELATIONAL_LEARNING_X": "on" } };')).toBe(1);
-    expect(hit('export const FIXED_ENV = { api: { ["JARVIS_LEARNING_X"]: "1" } };')).toBe(1);
-    expect(hit('export const DEFAULTS = [["JARVIS_LEARNING_X", "true"]];')).toBe(1);
-    expect(hit('export const DEFAULTS = [["JARVIS_LEARNING_X", `on`]];')).toBe(1);
-    expect(hit('export const FIXED_ENV = { api: { JARVIS_LEARNING_X: "false", JARVIS_CI_Y: "", JARVIS_LEARNING_Z: 0 } };')).toBe(0);
-    expect(hit('export const SERVICE_ENV = { api: ["JARVIS_LEARNING_X", "JARVIS_CI_Y"] };')).toBe(0);
-    expect(hit('export const FIXED_ENV = { api: { JARVIS_DB_HOST: "true", JARVIS_LEARNINGX: "true" } };')).toBe(0);
-    expect(hit('// JARVIS_LEARNING_X: "true"\nexport const A = 1;')).toBe(0);
-  });
-
-  it("navne- og verdimønstrene er presise", () => {
-    for (const ok of ["JARVIS_LEARNING_A", "JARVIS_RELATIONAL_LEARNING_ENABLED", "JARVIS_CI_X1"]) expect(LEARNING_FLAG_NAME.test(ok), ok).toBe(true);
-    for (const bad of ["JARVIS_LEARNING", "JARVIS_LEARNING_", "JARVIS_CI", "JARVIS_CIX_Y", "JARVIS_LEARNING_a", "XJARVIS_LEARNING_A", "JARVIS_LEARNING_A\n"]) expect(LEARNING_FLAG_NAME.test(bad), JSON.stringify(bad)).toBe(false);
-    for (const t of ["true", "TRUE", "1", "on", "On", "yes", "enabled", "enable", "y"]) expect(TRUTHY_FLAG_VALUE.test(t), t).toBe(true);
-    for (const f of ["", "false", "0", "off", "no", "2", "truee", "ontario", " true"]) expect(TRUTHY_FLAG_VALUE.test(f), JSON.stringify(f)).toBe(false);
+  it("skanneren er ikke vakuøs og er ikke avhengig av den grove navnetesten under: selvtestene per klasse, ikke-tomme gulv og injiserte brudd i de virkelige filene ligger i `wpci0-flag-scan.test.ts`", () => {
+    const own = readFileSync(join(ROOT, "modules/core/test/wpci0-flag-scan.test.ts"), "utf8");
+    for (const required of ["klasse 1", "klasse 3 (CRLF)", "klasse 4 (flow-stil)", "klasse 5 (flerlinjeverdi)", "klasse 6 (nøstet og sammensatt)", "klasse 7 (listeformen", "klasse 8 (dynamisk flaggnavn)", "evaluert lag", "ti ekte-fil-mutanter"]) expect(own, required).toContain(required);
+    // Hvert brudd i en virkelig fil er en forskjell mot en ren fil: den rene fila gir null funn, og den mutérte gir minst ett (selve beviset ligger i den andre testfila).
+    expect(learningFlagViolations(sources.map((s) => ({ ...s, text: `${s.text}\n${s.kind === "env-example" ? "JARVIS_LEARNING_X=enforce" : s.kind === "compose" ? "      JARVIS_LEARNING_X: enforce" : 'export const Z = { JARVIS_LEARNING_X: "enforce" };'}\n` }))).length).toBe(sources.length);
   });
 });
 
