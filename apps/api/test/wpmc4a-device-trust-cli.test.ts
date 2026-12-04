@@ -72,7 +72,9 @@ const grantsLive = async (tenant: string): Promise<number> => (await admin.query
 describe("A: bruksfeil før databasen", () => {
   const bad: Array<[string[], RegExp]> = [
     [[], /kommando mangler/], [["slett"], /ukjent kommando/], [["status"], /--tenant er påkrevd/], [["status", "--tenant"], /mangler verdi/], [["status", "--tenant", "t", "--tenant", "u"], /flere ganger/],
-    [["status", "--tenant", "t", "--x", "1"], /ukjent flagg/], [["status", "tenant"], /uventet argument/], [["status", "--tenant", "a b"], /--tenant må være/], [["status", "--tenant", "t", "--person", "x;y"], /--person må være/],
+    // Fiks-runde 1 (A-M2): tenant/person/enhet er OPPSLAG (som innrullingen godtar dem: ikke-tom); kun den tomme verdien er en bruksfeil.
+    [["status", "--tenant", "t", "--x", "1"], /ukjent flagg/], [["status", "tenant"], /uventet argument/], [["status", "--tenant", ""], /--tenant må være en ikke-tom id/], [["status", "--tenant", "t", "--person", ""], /--person må være en ikke-tom id/],
+    [["set-state", "--tenant", "t", "--device", "", "--to", "limited"], /--device må være en ikke-tom id/],
     [["set-state", "--tenant", "t", "--device", "d"], /--to er påkrevd/], [["set-state", "--tenant", "t", "--device", "d", "--to", "revoked"], /--to må være limited eller trusted/],
     [["set-state", "--tenant", "t", "--device", "d", "--to", "TRUSTED"], /--to må være/],
     [["revoke-all", "--tenant", "t", "--reason", "x"], /--scope er påkrevd/], [["revoke-all", "--tenant", "t", "--scope", "alle", "--reason", "x"], /--scope må være/],
@@ -85,6 +87,13 @@ describe("A: bruksfeil før databasen", () => {
       const r = await cli(argv);
       expect(r.code, JSON.stringify(argv)).toBe(2);
       expect(r.err, JSON.stringify(argv)).toMatch(re);
+    }
+  });
+
+  it("fiks-runde 1 (A-M2): id-er med mellomrom, æøå og over 128 tegn er gyldige oppslag i alle tre flaggene", () => {
+    for (const id of ["a b", "x;y", "æøå", "x".repeat(300)]) {
+      expect(parseDeviceTrustCliArgs(["set-state", "--tenant", id, "--device", id, "--to", "limited"]).flags).toEqual({ tenant: id, device: id, to: "limited" });
+      expect(parseDeviceTrustCliArgs(["status", "--tenant", id, "--person", id]).flags).toEqual({ tenant: id, person: id });
     }
   });
 

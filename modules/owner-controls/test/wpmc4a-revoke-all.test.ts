@@ -338,7 +338,8 @@ describe("E: autoritet og validering (ingenting endres ved avslag)", () => {
     const before = await fingerprintAll([w.t1, w.t2, w.t3, w.t4]);
     const bad: Array<[Partial<RevokeAllDevicesRequest>, string]> = [
       [{ scope: "everything" as never }, "scope_invalid"], [{ scope: undefined as never }, "scope_invalid"],
-      [{ person_id: undefined as never }, "person_invalid"], [{ person_id: "" }, "person_invalid"], [{ person_id: "a b" }, "person_invalid"], [{ person_id: "x;drop" }, "person_invalid"],
+      // Fiks-runde 1 (A-M2): MÅL-personen slås opp som innrullingen godtar den (ikke-tom, uten NUL); en id med mellomrom eller tegnsetting er et gyldig oppslag (PersonNotFoundError under hvis den ikke finnes), ikke en ugyldig forespørsel.
+      [{ person_id: undefined as never }, "person_invalid"], [{ person_id: "" }, "person_invalid"], [{ person_id: `a${String.fromCharCode(0)}b` }, "person_invalid"],
       [{ reason: "" }, "reason_missing"], [{ reason: "   " }, "reason_missing"], [{ reason: undefined as never }, "reason_missing"], [{ reason: 5 as never }, "reason_missing"],
       [{ tenant_id: "" }, "tenant_missing"], [{ tenant_id: undefined as never }, "tenant_missing"],
       [{ correlation: "bad corr" }, "correlation_invalid"], [{ correlation: "x".repeat(65) }, "correlation_invalid"], [{ correlation: "" }, "correlation_invalid"]
@@ -348,6 +349,7 @@ describe("E: autoritet og validering (ingenting endres ved avslag)", () => {
       await expect(service.revokeAllDevices(request(w, patch)), JSON.stringify(patch)).rejects.toMatchObject({ code });
     }
     await expect(service.revokeAllDevices(request(w, { actor_person_id: "x y" }))).rejects.toBeInstanceOf(OwnerControlUnauthorizedError);
+    for (const person_id of ["a b", "x;drop", "æøå", "x".repeat(300)]) await expect(service.revokeAllDevices(request(w, { person_id })), person_id.slice(0, 10)).rejects.toBeInstanceOf(PersonNotFoundError);
     expect(await fingerprintAll([w.t1, w.t2, w.t3, w.t4])).toBe(before);
     expect(new RevokeAllInvalidRequest("x").name).toBe("RevokeAllInvalidRequest");
   });

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type pg from "pg";
-import { DEVICE_TRUST_AUDIT_TYPES, isSafeTrustId } from "@jarvis/contracts";
+import { DEVICE_TRUST_AUDIT_TYPES, isSafeTrustId, isStoredId } from "@jarvis/contracts";
 import { clipRedacted, fingerprintPem, listAllTenantIds, withTenantTransaction, writeAudit, type DeviceService, type SessionGrantService } from "@jarvis/core";
 import { assertOwnerControlAuthorized, type OwnerControlAuthority } from "@jarvis/policy";
 
@@ -20,7 +20,8 @@ import { assertOwnerControlAuthorized, type OwnerControlAuthority } from "@jarvi
  *  2. grants: `SessionGrantService.revokeForDeviceOn` per enhet, PLUSS en sveip over personens (eller tenantens) gjenværende grants (MC-3 I2: et grant for en annen enhet i samme (tenant, person) overlevde før `startSegmentOn`-lukkingen av sesjonen).
  *  3. ventende bekreftelser (`action_confirmations`): `pending`/`approved` uten forbruk settes til `expired` (ikke `rejected`: en avvist bekreftelse blokkerer en ny forespørsel) for personen, for enhetene (opphav og godkjenner) eller, for `tenant`, alle.
  *     Signerte godkjenningsobjekter (klasse D) er strukturelt døde: godkjennerens nøkkel er borte, så `approverFor` gir ingen godkjenner og nonce kan aldri forbrukes.
- *  4. ubrukte innrullingsbilletter (`device_enrollment_tickets`): settes som brukt FØRST (før enhetene låses), så en samtidig innrulling enten er ferdig før enhetene leses (og tilbakekalles) eller feiler på billetten.
+ *  4. ubrukte innrullingsbilletter (`device_enrollment_tickets`): settes som brukt FØRST (før enhetene låses), så en samtidig BILLETT-innrulling enten er ferdig før enhetene leses (og tilbakekalles) eller feiler på billetten. En samtidig `device_proof`-innrulling bruker ingen
+ *    billett og fanges av en annen mekanisme (fiks-runde 1, B-M1): enhetene låses i TO omganger (`lockDevices`), se under.
  * Det finnes ingen push-/enhetstoken-kolonner i skjemaet å tilbakekalle (en strukturvakt låser det; se `wpmc4a-revoke-all-structure.test.ts`); sesjoner (samtalekontinuitet) er ikke autoritet og røres ikke, akkurat som `revoke_device`.
  *
  * Autoritet som i dag: kalleren MÅ være den konfigurerte eieren (`assertOwnerControlAuthorized`).
@@ -67,6 +68,11 @@ export interface RevokeAllDevicesResult {
   totals: RevokeAllCounts;
   /** Tenants der en transaksjon feilet (kun `person_all_orgs`; kjør på nytt, operasjonen er idempotent). Tom ved full gjennomføring. */
   failed_tenants: string[];
+  /**
+   * Fiks-runde 1 (B-L1): `true` når katalogen over tenants nådde taket (`CATALOG_LIMIT`) i `person_all_orgs`: organisasjoner utenfor taket er HVERKEN tilbakekalt eller meldt i `failed_tenants`, så resultatet er ufullstendig (kjør `revoke-all --scope person` mot hver aktuelle
+   * tenant eller en katalog uten tak). Alltid `false` for `person` og `tenant`. CLI-en skriver en advarsel og avslutter med kode 3.
+   */
+  catalog_truncated: boolean;
 }
 
 /** Personen finnes verken som medlem eller med enheter i tenanten: ingen stille nuller (D-175-disiplinen). */
@@ -74,6 +80,14 @@ export class PersonNotFoundError extends Error {
   constructor(readonly personId: string) {
     super(`person_not_found:${personId}`);
     this.name = "PersonNotFoundError";
+  }
+}
+
+/** Fiks-runde 1 (B-L3): omfanget `tenant` mot en tenant som ikke finnes er en feil (kode 3 i CLI-en), aldri et «vellykket» kall med nuller og en permanent revisjonsrad for en ikke-eksisterende tenant. */
+export class TenantNotFoundError extends Error {
+  constructor(readonly tenantId: string) {
+    super(`tenant_not_found:${tenantId}`);
+    this.name = "TenantNotFoundError";
   }
 }
 
@@ -107,6 +121,7 @@ const TICKETS_PERSON_SQL = "UPDATE device_enrollment_tickets SET consumed_at = n
 const TICKETS_TENANT_SQL = "UPDATE device_enrollment_tickets SET consumed_at = now() WHERE tenant_id = $1 AND consumed_at IS NULL AND expires_at > now()";
 const LOCK_PERSON_DEVICES_SQL = "SELECT device_id, (public_key_pem IS NOT NULL) AS keyed, (revoked_at IS NOT NULL) AS revoked FROM devices WHERE tenant_id = $1 AND person_id = $2 ORDER BY device_id FOR UPDATE";
 const LOCK_TENANT_DEVICES_SQL = "SELECT device_id, (public_key_pem IS NOT NULL) AS keyed, (revoked_at IS NOT NULL) AS revoked FROM devices WHERE tenant_id = $1 ORDER BY device_id FOR UPDATE";
+const TENANT_EXISTS_SQL = "SELECT 1 FROM tenants WHERE tenant_id = $1";
 const GRANTS_PERSON_SQL = "UPDATE session_grants SET revoked_at = now() WHERE tenant_id = $1 AND person_id = $2 AND revoked_at IS NULL";
 const GRANTS_TENANT_SQL = "UPDATE session_grants SET revoked_at = now() WHERE tenant_id = $1 AND revoked_at IS NULL";
 const CONFIRMATIONS_PERSON_SQL = `UPDATE action_confirmations SET status = 'expired'
@@ -131,7 +146,8 @@ function validate(request: RevokeAllDevicesRequest): { reason: string; correlati
   if (request.scope === "tenant") {
     if (request.person_id !== undefined) throw new RevokeAllInvalidRequest("person_not_allowed_for_tenant_scope");
   } else {
-    if (request.person_id === undefined || !isSafeTrustId(request.person_id)) throw new RevokeAllInvalidRequest("person_invalid");
+    // Fiks-runde 1 (A-M2): MÅL-personen SLÅS OPP (parametrisert SQL) og valideres som innrullingen (ikke-tom); kun aktøren (`person:<id>` i historikken) har den strenge grammatikken.
+    if (request.person_id === undefined || !isStoredId(request.person_id)) throw new RevokeAllInvalidRequest("person_invalid");
     // Kryss-tenant er kun eierens EGEN person: aldri en fri person i andre organisasjoner (D-175).
     if (request.scope === "person_all_orgs" && request.person_id !== request.actor_person_id) throw new RevokeAllInvalidRequest("all_orgs_only_for_own_person");
   }
@@ -166,14 +182,21 @@ export async function revokeAllDevices(deps: RevokeAllDeps, request: RevokeAllDe
       const known = await client.query(PERSON_KNOWN_SQL, [request.tenant_id, personId]);
       if ((known.rows[0] as { known: boolean } | undefined)?.known !== true) throw new PersonNotFoundError(personId);
       if (request.scope === "person_all_orgs") fingerprints = await personFingerprints(client, request.tenant_id, personId);
+    } else {
+      // B-L3: omfanget `tenant` mot en tenant som ikke finnes feiler (ingen «vellykket» kall med nuller og ingen revisjonsrad for en ikke-eksisterende tenant).
+      const exists = await client.query(TENANT_EXISTS_SQL, [request.tenant_id]);
+      if ((exists.rowCount ?? 0) === 0) throw new TenantNotFoundError(request.tenant_id);
     }
     return revokeInTenant(deps, client, plans[0] as TenantPlan, request, reason, correlation);
   });
   results.push(first);
 
   // 2) Org-omfang: hver ANNEN tenant der personens nøkkel er innrullert, i sin egen transaksjon. En feil i én tenant stopper ikke de andre (en tilbakekalling skal gjøre mest mulig); den meldes og kan kjøres på nytt (idempotent).
+  let catalogTruncated = false;
   if (request.scope === "person_all_orgs" && personId !== null && fingerprints.length > 0) {
     const tenantIds = await listAllTenantIds(deps.pool, CATALOG_LIMIT, { quiet: true });
+    // B-L1: katalogfunksjonen gir aldri mer enn taket; er svaret like stort, kan organisasjoner ha falt utenfor og er verken tilbakekalt eller meldt: resultatet merkes (og CLI-en gir kode 3).
+    catalogTruncated = tenantIds.length >= CATALOG_LIMIT;
     for (const tenantId of tenantIds.filter((t) => t !== request.tenant_id)) {
       try {
         const outcome = await inTenant(deps.pool, tenantId, dryRun, async (client) => {
@@ -190,7 +213,7 @@ export async function revokeAllDevices(deps: RevokeAllDeps, request: RevokeAllDe
 
   const totals = zero();
   for (const r of results) add(totals, r);
-  return { scope: request.scope, correlation, dry_run: dryRun, tenants: results, totals, failed_tenants: failed };
+  return { scope: request.scope, correlation, dry_run: dryRun, tenants: results, totals, failed_tenants: failed, catalog_truncated: catalogTruncated };
 }
 
 /** Sentinel som bærer resultatet ut av en transaksjon som SKAL rulles tilbake (dry-run). */
@@ -227,7 +250,29 @@ async function personFingerprints(client: pg.PoolClient, tenantId: string, perso
   return [...out];
 }
 
-/** Alt i ÉN tenant, på en åpen tenant-transaksjon. Rekkefølgen er sikkerhetskritisk (se filhodet): billetter, enhetslås, nøkler, grants, bekreftelser, revisjon. */
+interface LockedDevice {
+  device_id: string;
+  keyed: boolean;
+  revoked: boolean;
+}
+
+/**
+ * Fiks-runde 1 (B-M1): låser enhetene i omfanget i TO omganger og tar UNIONEN. `SELECT ... FOR UPDATE` i READ COMMITTED gir ÉTT øyeblikksbilde fra setningens start: en rad som committer mens setningen VENTER på en annen rads lås (en samtidig `device_proof`-innrulling
+ * som har låst den autoriserende enheten, satt inn en ny enhet og committer) er verken sett eller låst, og enheten overlevde nødknappen. Den andre omgangen tar et FERSKT øyeblikksbilde: den ser enhetene som ble committet mens den første ventet, og låser dem (i stigende
+ * `device_id`). Senere innrullinger må vente på låsene vi nå holder (den autoriserende enheten er i omfanget) og feiler etterpå fordi nøkkelen er borte. (Alternativ vurdert og forkastet: en delt `pg_advisory_xact_lock` (tenant, person) i innrulling og nødknapp rører den
+ * sikkerhetskritiske innrullingsstien og krever at ALLE skrivere av `devices` kjenner låsen; to omganger endrer ingen annen kode.) Resultatet er sortert stigende på `device_id`.
+ */
+async function lockDevices(client: pg.PoolClient, tenantId: string, personId: string | null): Promise<LockedDevice[]> {
+  const pass = async (): Promise<LockedDevice[]> => (personId === null ? await client.query(LOCK_TENANT_DEVICES_SQL, [tenantId]) : await client.query(LOCK_PERSON_DEVICES_SQL, [tenantId, personId])).rows as LockedDevice[];
+  const firstPass = await pass();
+  const secondPass = await pass();
+  const byId = new Map<string, LockedDevice>();
+  for (const device of firstPass) byId.set(device.device_id, device);
+  for (const device of secondPass) byId.set(device.device_id, device);
+  return [...byId.values()].sort((a, b) => (a.device_id < b.device_id ? -1 : a.device_id > b.device_id ? 1 : 0));
+}
+
+/** Alt i ÉN tenant, på en åpen tenant-transaksjon. Rekkefølgen er sikkerhetskritisk (se filhodet): billetter, enhetslås (to omganger), nøkler, grants, bekreftelser, revisjon. */
 async function revokeInTenant(deps: RevokeAllDeps, client: pg.PoolClient, plan: TenantPlan, request: RevokeAllDevicesRequest, reason: string, correlation: string): Promise<RevokeAllTenantResult> {
   const counts = zero();
   const { tenant_id: tenantId, person_id: personId } = plan;
@@ -237,12 +282,12 @@ async function revokeInTenant(deps: RevokeAllDeps, client: pg.PoolClient, plan: 
   await client.query("SELECT set_config('jarvis.device_trust_actor', $1, true)", [`person:${request.actor_person_id}`]);
   await client.query("SELECT set_config('jarvis.device_trust_correlation', $1, true)", [correlation]);
 
-  // 1. Billetter FØRST: en samtidig innrulling som har brukt en billett har allerede satt inn enheten sin når denne setningen slipper forbi radlåsen, og den leses av låsingen under (ferskt øyeblikksbilde pr setning).
+  // 1. Billetter FØRST: en samtidig BILLETT-innrulling som har brukt en billett har allerede satt inn enheten sin når denne setningen slipper forbi radlåsen, og den leses av låsingen under (ferskt øyeblikksbilde pr setning). Én som ikke har brukt den feiler på billetten.
   const tickets = personId === null ? await client.query(TICKETS_TENANT_SQL, [tenantId]) : await client.query(TICKETS_PERSON_SQL, [tenantId, personId]);
   counts.enrollment_tickets_invalidated = tickets.rowCount ?? 0;
 
   // 2. Lås enhetene (stigende device_id: felles låsrekkefølge, ingen vranglås mot samtidige autorisasjoner/rotasjoner), og tilbakekall nøklene.
-  const locked = (personId === null ? await client.query(LOCK_TENANT_DEVICES_SQL, [tenantId]) : await client.query(LOCK_PERSON_DEVICES_SQL, [tenantId, personId])).rows as Array<{ device_id: string; keyed: boolean; revoked: boolean }>;
+  const locked = await lockDevices(client, tenantId, personId);
   const deviceIds = locked.map((d) => d.device_id);
   for (const device of locked) {
     if (device.revoked) {

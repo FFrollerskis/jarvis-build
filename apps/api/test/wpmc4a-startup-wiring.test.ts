@@ -187,6 +187,18 @@ describe("D: observe/enforce", () => {
   });
 });
 
+describe("W07 (fiks-runde 1): en ukjent verdi er ALDRI `enforce` og aldri en stille `off` ved oppstart", () => {
+  it("den rene modusfunksjonen gir `off` for alt som ikke er eksakt `observe`/`enforce` (aldri `enforce` for `true`, `1`, `on`, `ENFORCE`...), og oppstartskontrollen stopper nettopp disse verdiene før modusen brukes", async () => {
+    const { deviceTrustMode } = await import("@jarvis/contracts");
+    for (const raw of ["true", "1", "on", "yes", "Enforce", "ENFORCE", " enforce", "enforce ", "observe\n", "enable", "enforced", "Observe", "false", "0", "disabled"]) {
+      expect(deviceTrustMode({ [FLAG]: raw }), raw).toBe("off");
+      expect(() => assertDeviceTrustConfig({ [FLAG]: raw }), raw).toThrow(DeviceTrustConfigError);
+      await expect(startDeviceTrust({ pool: { query: () => { throw new Error("skal aldri leses"); } } as unknown as pg.Pool, env: { [FLAG]: raw }, log: () => undefined }), raw).rejects.toBeInstanceOf(DeviceTrustConfigError);
+    }
+    for (const raw of ["observe", "enforce"]) expect(deviceTrustMode({ [FLAG]: raw }), raw).toBe(raw);
+  });
+});
+
 describe("E: miljø og compose", () => {
   it("flagget når KUN api og worker (aldri migrate, voice eller browser), compose har det i begge, .env.example har det kommentert (standarden er AV)", async () => {
     const { SERVICE_ENV } = (await import(pathToFileURL(resolve(REPO, "infra/local/service-env.mjs")).href)) as { SERVICE_ENV: Record<string, readonly string[]> };
