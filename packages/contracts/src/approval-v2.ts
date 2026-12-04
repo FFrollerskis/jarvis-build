@@ -128,8 +128,7 @@ export function approvalV2SecondDeviceBytes(payload: ApprovalV2Payload): Buffer 
 
 /** Nyttelasten uten signaturen. */
 export function approvalV2PayloadOf(approval: SignedApprovalV2): ApprovalV2Payload {
-  const { signature: _signature, ...payload } = approval;
-  return payload;
+  return Object.fromEntries(Object.entries(approval).filter(([key]) => key !== "signature")) as ApprovalV2Payload;
 }
 
 export interface ApprovalV2SignInput {

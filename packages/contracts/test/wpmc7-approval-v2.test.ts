@@ -35,7 +35,6 @@ import { POLICY_VERSION_MAX } from "../src/identity.ts";
 
 const keys = generateKeyPairSync("ed25519");
 const other = generateKeyPairSync("ed25519");
-const HEX_A = "a".repeat(64);
 const HEX_B = "b".repeat(64);
 const NONCE = "nonce-0123456789abcdef";
 
@@ -337,7 +336,6 @@ describe("F: lukket ekstraktor for beløp/valuta/mål (aldri fra klientens påst
 
 describe("G: PC-1 (juridisk-enhet-grensen) er deterministisk og fail closed", () => {
   const params = (p: Record<string, unknown>): Record<string, JsonValue> => p as Record<string, JsonValue>;
-  const LISTED = "finance.transfer_between_entities";
   const assess = (tool: string, action: string, parameters: Record<string, unknown>, extra?: Array<{ tool_id: string; action: string }>) =>
     assessCrossEntity({ tool_id: tool, action, parameters: params(parameters), identity_tenant_id: "tenant-a", ...(extra !== undefined ? { extra_actions: extra } : {}) });
 

@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import {
   IdentityContextSchema,
   ToolCallSchema,
+  approvalV2StoredReason,
+  authorityResolveStoredReason,
   type IdentityContext,
   type ToolCall
 } from "@jarvis/contracts";
 import { verifyApproval } from "./approval-verifier.ts";
 import { resolveAuthorityMode, type AuthorityConfig, type OwnerControls } from "./authority.ts";
+import type { ApprovalV2Context, AuthorityV2Gate } from "./authority-v2/gate.ts";
 import type { DeviceRegistry } from "./device-registry.ts";
 import type { InfraExecutionGate } from "./infra-execution-gate.ts";
 import { KillSwitch } from "./kill-switch.ts";
@@ -51,6 +54,11 @@ export interface AuthorizationRequest {
    * journal og revisjonsrader. Aldri en identitet: dette er korrelasjon, ikke autoritet - ingen avgjørelse leser feltene.
    */
   correlation?: { task_id?: string; trace_id?: string };
+  /**
+   * WP-MC7 (Authority v2, kun `observe`/`enforce`): verktøydefinisjonens per-definisjon-utelatte toppnivåfelt i `request_digest` (`ToolDefinition.digest_exclude_parameters`), så en godkjenning v2 bindes til SAMME digest som verktøy-ledgeren (T1).
+   * Ignoreres uten authority v2. Aldri en identitet eller en autorisasjon: kun et grunnlag for digesten.
+   */
+  digestExcludeParameters?: readonly string[];
 }
 
 /** Audit-hendelse fra Policy Gateway. Append-only sink; ekstern lagring fra fase 2. */
@@ -106,6 +114,11 @@ export interface PolicyGatewayOptions {
    */
   maxInMemoryAudit?: number;
   clock?: () => Date;
+  /**
+   * WP-MC7 (HF3 MC-7, flagget `JARVIS_MC_AUTHORITY_V2`): authority v2-gaten (`observe`/`enforce`). UTEN den (flagget AV) kjører `authorize()` NØYAKTIG som før (ingen databaselesing, ingen ny kode i veien). `observe` reviderer kun «ville nektet»/«ville
+   * krevd godkjenning»; `enforce` håndhever (nekter, krever en signert v2-godkjenning, PC-1). `main.ts`/`worker-main.ts` gir `authorityV2Runtime.policy` (tom uten flagget).
+   */
+  authorityV2?: AuthorityV2Gate | undefined;
 }
 
 /**
@@ -220,6 +233,17 @@ export class PolicyGateway {
     // i Tool Gateway + owner-kontrollene over - ikke av approval-friksjon.
     const mode = resolveAuthorityMode(this.opts?.authority, identity.data);
 
+    // WP-MC7: authority v2 (kun `observe`/`enforce`). Uten gate (flagget AV) er dette et strukturelt no-op: ingenting under kjører, og resten av `authorize()` er ordrett som før. `observe` gir alltid `continue` (kun revisjon); `enforce` kan nekte,
+    // sende forespørselen til v2-godkjenningsstien (PC-1, `approval_only`, kontraktversjon 2) eller (klasse C) la en policy gi rollen autoritet.
+    const authorityV2 = this.opts?.authorityV2;
+    let v2GrantsClassC = false;
+    if (authorityV2 !== undefined) {
+      const verdict = await authorityV2.evaluate({ request, identity: identity.data, toolCall: toolCall.data, legacyMode: mode });
+      if (verdict.kind === "deny") return this.finish(request, "DENY", verdict.reason);
+      if (verdict.kind === "approval_v2") return this.authorizeApprovalV2(request, identity.data, toolCall.data, authorityV2, verdict.context);
+      v2GrantsClassC = verdict.grants_class_c;
+    }
+
     switch (toolCall.data.capability_class) {
       case "A":
         return this.finish(request, "ALLOW", "class_a_read");
@@ -232,6 +256,10 @@ export class PolicyGateway {
       case "C": {
         if (mode === "SOVEREIGN") {
           return this.finish(request, "ALLOW", "class_c_sovereign_authority");
+        }
+        // WP-MC7 (kun `enforce`): policyen ga forespørrerens rolle eksplisitt klasse C-autoritet (`classes.C.execute = roles`): mandatkravet gjelder ikke da.
+        if (v2GrantsClassC) {
+          return this.finish(request, "ALLOW", "class_c_policy_role");
         }
         const mandateKey = `${toolCall.data.tool_id}:${toolCall.data.action}`;
         if (!this.mandates.has(mandateKey)) {
@@ -317,6 +345,50 @@ export class PolicyGateway {
       return this.finish(request, "DENY", consumed.reason);
     }
     return this.finish(request, "ALLOW", "class_d_valid_signed_approval");
+  }
+
+  /**
+   * WP-MC7 (kun `enforce`): godkjenningsstien for kontraktsversjon 2 (klasse D, PC-1 og `approval_only`). Samme form som `authorizeClassD` (verifiser -> forbruk, utsatt forbruk via `commit`), men med verifikator v2 og forbruk v2 (godkjennerens
+   * medlemskap/epoke, enhetens tilstand og policyversjonen kontrolleres på nytt i SAMME setning som engangs-ID-en lagres). Hver avslagsårsak er `class_d_v2_<kode>`; mangler godkjenningen er årsaken `authority_v2_<kravet>`.
+   */
+  private async authorizeApprovalV2(
+    request: AuthorizationRequest,
+    identity: IdentityContext,
+    toolCall: ToolCall,
+    gate: AuthorityV2Gate,
+    context: ApprovalV2Context
+  ): Promise<AuthorizationResult> {
+    if (request.approval === undefined) {
+      return this.finish(request, "DENY", authorityResolveStoredReason(context.require_reason ?? "policy_approval_only"));
+    }
+    const check = await gate.verifyApproval(request, identity, toolCall, context);
+    if (!check.valid) {
+      return this.finish(request, "DENY", approvalV2StoredReason(check.code));
+    }
+    const consume = async (): Promise<{ ok: true } | { ok: false; reason: string }> => {
+      const consumed = await gate.consumeApproval(check, request, identity, toolCall, context);
+      return consumed.ok ? { ok: true } : { ok: false, reason: approvalV2StoredReason(consumed.code) };
+    };
+    if (request.deferNonceConsumption === true) {
+      const decided = this.finish(request, "ALLOW", "class_d_v2_valid_signed_approval_pending_commit");
+      const pending: AuthorizationResult = {
+        ...decided,
+        commit: async () => {
+          const result = await consume();
+          if (!result.ok) {
+            const denied = this.finish(request, "DENY", result.reason);
+            if (denied.decision_id !== undefined) pending.commit_decision_id = denied.decision_id;
+          }
+          return result;
+        }
+      };
+      return pending;
+    }
+    const consumed = await consume();
+    if (!consumed.ok) {
+      return this.finish(request, "DENY", consumed.reason);
+    }
+    return this.finish(request, "ALLOW", "class_d_v2_valid_signed_approval");
   }
 
   private finish(request: AuthorizationRequest, decision: Decision, reason: string): AuthorizationResult {

@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- testene gjør bevisst policyobjekter UGYLDIGE på dypt nestede steder (ukjente nøkler, feil typer) for å bevise at databasevakten og skjemaet avviser dem; typing av hver ugyldig form ville bare duplisere skjemaet. */
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
