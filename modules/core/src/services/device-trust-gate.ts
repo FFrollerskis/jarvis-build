@@ -10,10 +10,10 @@ import {
   type DeviceTrustPolicy,
   type GrantTrustVerdict
 } from "@jarvis/contracts";
-import { writeAudit } from "./audit-writer.ts";
+import { writeAudit, type AuditEntry, type AuditSubject } from "./audit-writer.ts";
 
 /**
- * WP-MC4a (HF3 MC-4 del a): GRENSEN mellom device trust og de stedene som håndhever den (`authorizeProvenDevice`, `SessionGrantService.issueOn`/`verify`, `OrgSessionService.switchOrg`, `PgDeviceRegistry.approverFor`). Alle tar en `DeviceTrustGate`
+ * WP-MC4a (HF3 MC-4 del a): GRENSEN mellom device trust og de stedene som håndhever den (`authorizeProvenDevice`, `SessionGrantService.issueOn`/`verify`, `OrgSessionService.switchOrg`, `DeviceEnrollmentService.enroll` (device_proof), `PgDeviceRegistry.approverFor`: PARTIAL, MC-7). Alle tar en `DeviceTrustGate`
  * (valgfri: UTEN den kjører koden nøyaktig som main, ingen ekstra lesing, ingen ny SQL). `DeviceTrustService` er den eneste implementasjonen i produksjon.
  *
  * Faktaene leses PÅ KALLERENS transaksjonsklient, ETTER at kalleren har låst enhetsraden (`lockDeviceKeyOn`, `FOR UPDATE`): en samtidig endring av tilstanden venter på låsen og kan aldri smette mellom lesingen og skrivingen
@@ -62,7 +62,8 @@ export function gateVerdict(gate: Pick<DeviceTrustGate, "policy">, facts: Device
   return evaluateGrantTrust(facts ?? UNREADABLE_DEVICE_FACTS, authStrength, nowMs, gate.policy);
 }
 
-export type DeviceTrustSurface = "issue" | "verify" | "switch" | "approver";
+/** `enroll` (fiks-runde 1, B-H1): en `device_proof`-innrulling (å vitne for en enhet med en signert utfordring er klasse D). `approver` er reservert for MC-7 (klasse D-godkjenninger). */
+export type DeviceTrustSurface = "issue" | "verify" | "switch" | "enroll" | "approver";
 
 const KNOWN_STATES: readonly string[] = ["trusted", "limited", "revoked"];
 const KNOWN_STRENGTHS: readonly string[] = ["passive", "active", "signed"];
@@ -128,11 +129,47 @@ export async function checkTrustOnIssue(client: pg.PoolClient, gate: DeviceTrust
   const check = trustCheck(gate, facts, subject.auth_strength, nowMs, subject.surface);
   if (check.allowed) return;
   if (gate.mode === "enforce") throw new DeviceTrustIssueDenied(check.reason, check.payload);
-  await writeAudit(
+  await writeTrustObservation(
     client,
     { tenant_id: subject.tenant_id, person_id: subject.person_id, session_id: subject.session_id, device_id: subject.device_id },
     { type: DEVICE_TRUST_AUDIT_TYPES.would_deny, decision: "ALLOW", reason: check.reason, payload: check.payload }
   );
+}
+
+let observationFailures = 0;
+
+/** Antall `observe`-observasjoner (`device.trust_would_deny`) som ikke kunne skrives siden prosessen startet (kun en teller; aldri verdier). Se `writeTrustObservation`. */
+export function trustObservationFailureCount(): number {
+  return observationFailures;
+}
+
+/**
+ * Fiks-runde 1 (B-L2): `observe` skal ikke endre atferd. En observasjonsrad (`device.trust_would_deny`) skrives derfor BEST EFFORT inne i et SAVEPOINT på kallerens transaksjon: en feil i revisjonsskrivingen (trigger, lås, disk) rulles tilbake til savepointet, telles
+ * (`trustObservationFailureCount`) og SVELGES, så utstedelse, `verify` og innrulling gir det samme svaret som med flagget AV. (En feil i en Postgres-transaksjon kan ikke fanges i JS uten savepoint; uten det ville transaksjonen vært ugyldig for resten av kallet.)
+ * Gjelder KUN `observe`-observasjoner: `enforce` skriver `device.trust_denied` uten savepoint (en nektelse som ikke kan revideres skal ikke gi mer tillit; feilen går videre og avviser kallet). Returnerer om raden ble skrevet.
+ */
+export async function writeTrustObservation(client: pg.PoolClient, subject: AuditSubject, entry: AuditEntry): Promise<boolean> {
+  try {
+    await client.query("SAVEPOINT jarvis_trust_observation");
+  } catch {
+    // Transaksjonen er allerede ugyldig (ikke vår feil): la neste setning i kallerens kode feile høyt som før.
+    observationFailures += 1;
+    return false;
+  }
+  try {
+    await writeAudit(client, subject, entry);
+    await client.query("RELEASE SAVEPOINT jarvis_trust_observation");
+    return true;
+  } catch {
+    observationFailures += 1;
+    try {
+      await client.query("ROLLBACK TO SAVEPOINT jarvis_trust_observation");
+      await client.query("RELEASE SAVEPOINT jarvis_trust_observation");
+    } catch {
+      // kan ikke rulle tilbake: transaksjonen er ugyldig, og neste setning feiler høyt (aldri en stille «alt i orden»)
+    }
+    return false;
+  }
 }
 
 /**

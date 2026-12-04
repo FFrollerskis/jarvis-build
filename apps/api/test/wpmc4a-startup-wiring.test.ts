@@ -33,7 +33,9 @@ describe("A: kildevakter", () => {
     expect(count(MAIN, /\.\.\.orgSessions\.grants, \.\.\.deviceTrust\.grants \}\)/g)).toBe(1);
     expect(count(MAIN, /\.\.\.deviceTrust\.tools/g)).toBe(1);
     expect(count(MAIN, /\.length > 0\)\), deviceTrust\.tools\),/g)).toBe(1);
-    expect(count(MAIN, /deviceTrust\./g)).toBe(3);
+    // Fiks-runde 1 (B-H1): `DeviceEnrollmentService` får SAMME gate (`...deviceTrust.grants`), én gang og kun der, etter medlemskaps-valget og før typevalget
+    expect(count(MAIN, /new DeviceEnrollmentService\(\{[^}]*\.\.\.mcMembership\.identity,\s*\.\.\.deviceTrust\.grants,\s*channelBindingMode: stepUpGate\.setting\.mode\s*\}\)/g)).toBe(1);
+    expect(count(MAIN, /deviceTrust\./g)).toBe(4);
     expect(MAIN).not.toContain(FLAG);
   });
 

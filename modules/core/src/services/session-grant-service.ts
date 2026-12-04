@@ -24,7 +24,7 @@ import {
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
 import { fingerprintPem } from "./device-service.ts";
-import { TrustAuditDedupe, checkTrustOnIssue, postureEvidenceAggSql, trustCheck, type DeviceTrustGate } from "./device-trust-gate.ts";
+import { TrustAuditDedupe, checkTrustOnIssue, postureEvidenceAggSql, trustCheck, writeTrustObservation, type DeviceTrustGate } from "./device-trust-gate.ts";
 
 /**
  * D-131 (uavhengig arkitektkontroll av PR #79, funn 1): den server-side
@@ -498,7 +498,8 @@ export class SessionGrantService {
             return deny(check.reason);
           }
           if (this.trustDedupe.shouldWrite(`${tenantId}|${row.device_id}|${check.cls}|${check.reason}`, nowMs)) {
-            await writeAudit(client, subject, { type: DEVICE_TRUST_AUDIT_TYPES.would_deny, decision: "ALLOW", reason: check.reason, payload: check.payload });
+            // Fiks-runde 1 (B-L2): best effort i et savepoint (observe endrer aldri svaret, heller ikke når revisjonsskrivingen feiler).
+            await writeTrustObservation(client, subject, { type: DEVICE_TRUST_AUDIT_TYPES.would_deny, decision: "ALLOW", reason: check.reason, payload: check.payload });
           }
         }
       }
