@@ -93,8 +93,16 @@ export function importsBySpecifier(sf: ts.SourceFile): Record<string, string[]> 
 /** Identifikatorer vakten leter etter som FRIE referanser (ikke som egenskapsnavn: `x.process` er en egenskap, `process.env` er en referanse). */
 const WATCHED_IDENTIFIERS: ReadonlySet<string> = new Set([
   "globalThis", "global", "performance", "eval", "Function", "getRandomValues", "require", "fetch", "guardedFetch", "XMLHttpRequest", "WebSocket", "spawn", "exec", "execFile", "execSync", "readFile", "readFileSync",
-  "writeFile", "writeFileSync", "process", "console", "setTimeout", "setInterval", "setImmediate", "queueMicrotask", "randomUUID", "randomBytes", "randomInt", "AbortController", "Promise", "Proxy", "Reflect"
+  "writeFile", "writeFileSync", "process", "console", "setTimeout", "setInterval", "setImmediate", "queueMicrotask", "randomUUID", "randomBytes", "randomInt", "AbortController", "Promise", "Proxy", "Reflect",
+  // NF-4: verktøy for å BYGGE en streng (et forbudt navn, en SQL-setning, en modulsti) av biter: ingen av dem brukes i kjernen
+  "atob", "btoa", "Buffer", "TextDecoder"
 ]);
+/** NF-4: metodekall som setter sammen eller bygger tekst (`["con", "structor"].join("")`, `"a".concat("b")`, `String.fromCharCode(...)`): ingen av dem finnes i kjernen, og en SQL-setning eller et forbudt navn kan ikke bygges med dem uten at vakten feller. */
+const WATCHED_CALLS: ReadonlySet<string> = new Set(["join", "concat", "repeat", "fromCharCode", "fromCodePoint"]);
+/** NF-4: `Math.<navn>` som ikke teller som alias: de rene funksjonene, og `random` (som har sitt EGET, filbestemte token `Math.random`). `Math` som VERDI (`const M = Math`) er alltid et alias. */
+const SAFE_MATH_MEMBERS: ReadonlySet<string> = new Set(["abs", "ceil", "floor", "max", "min", "round", "trunc", "pow", "sign", "sqrt", "imul", "clz32", "log", "log2", "log10", "exp", "hypot", "fround", "cbrt", "random"]);
+/** NF-4: `Date.<navn>` som ikke teller som alias: å tolke en tekst eller bygge fra deler, og `now` (som har sitt EGET, filbestemte token `Date.now`: recorderen og kanalen har lov til veggklokken som standard). */
+const SAFE_DATE_MEMBERS: ReadonlySet<string> = new Set(["parse", "UTC", "now"]);
 /** Strengliteraler vakten leter etter (en bakdør via oppslag med en streng: `globalThis["Date"]`, `x["constructor"]`). */
 const WATCHED_STRINGS: ReadonlySet<string> = new Set(["constructor", "eval", "Function", "globalThis", "child_process", "node:child_process", "node:fs", "fs", "node:vm", "vm", "node:worker_threads", "worker_threads", "__proto__"]);
 
@@ -110,6 +118,40 @@ const isPropertyName = (n: ts.Identifier): boolean => {
   if (ts.isQualifiedName(p) && p.right === n) return true;
   return false;
 };
+
+const unwrap = (n: ts.Node): ts.Node => {
+  let cur = n;
+  while (ts.isParenthesizedExpression(cur) || ts.isAsExpression(cur) || ts.isNonNullExpression(cur) || ts.isTypeAssertionExpression(cur) || ts.isSatisfiesExpression(cur)) cur = cur.expression;
+  return cur;
+};
+/** Er `Date` brukt på en måte som ikke gir klokke (`Date.parse(...)`, `new Date(arg)`, `x instanceof Date`, en type)? Alt annet (en alias, et argument, en destrukturering) er en verdi som kan gi `Date.now`. */
+function isAllowedDateUse(n: ts.Identifier): boolean {
+  const p = n.parent;
+  if (ts.isPropertyAccessExpression(p) && p.expression === n) return SAFE_DATE_MEMBERS.has(p.name.text);
+  if (ts.isNewExpression(p) && p.expression === n) return (p.arguments?.length ?? 0) >= 1;
+  if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === n) return true;
+  if (ts.isTypeReferenceNode(p) || ts.isExpressionWithTypeArguments(p)) return true;
+  return false;
+}
+/** Er `Math` brukt som `Math.<trygg funksjon>` (aldri `Math.random`, aldri som verdi)? */
+function isAllowedMathUse(n: ts.Identifier): boolean {
+  const p = n.parent;
+  return ts.isPropertyAccessExpression(p) && p.expression === n && SAFE_MATH_MEMBERS.has(p.name.text);
+}
+/** Tekstmetoder som lager en NY tekst av en annen (et nøkkel bygget med dem er bygget, ikke slått opp): ikke `get`, `indexOf` eller andre kall som gir et tall. */
+const TEXT_METHODS: ReadonlySet<string> = new Set(["toString", "slice", "substring", "substr", "replace", "replaceAll", "toLowerCase", "toUpperCase", "trim", "trimStart", "trimEnd", "padStart", "padEnd", "charAt", "normalize"]);
+/** Et oppslagsnøkkel som er BYGGET (ikke en enkel verdi): en `+`-kjede med tekst, en malstreng med innsetting, `String(...)` eller en tekstmetode. Et vanlig kall som gir et tall (`list[map.get(id) as number]`) er et oppslag, ikke en bygging. */
+function isBuiltKey(key: ts.Node): boolean {
+  const k = unwrap(key);
+  if (ts.isTemplateExpression(k)) return true;
+  if (ts.isCallExpression(k)) {
+    const callee = k.expression;
+    if (ts.isIdentifier(callee)) return callee.text === "String";
+    return ts.isPropertyAccessExpression(callee) && TEXT_METHODS.has(callee.name.text);
+  }
+  if (ts.isBinaryExpression(k) && k.operatorToken.kind === ts.SyntaxKind.PlusToken) return hasStringLeaf(k);
+  return false;
+}
 
 /**
  * Alle «tokens» i en fil som vakten kjenner til, som en sortert liste av `token@linje`: frie referanser til overvåkede identifikatorer (`eval`, `globalThis`, `performance` ...), punktformene `Date.now`, `Math.random`, `process.env`,
@@ -127,7 +169,17 @@ export function tokensOf(sf: ts.SourceFile): string[] {
     if (ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression)) {
       const dotted = `${n.expression.text}.${n.name.text}`;
       if (["Date.now", "Math.random", "process.env", "process.hrtime", "process.nextTick", "process.binding", "Object.constructor"].includes(dotted)) out.push(`${dotted}@${at}`);
+      // NF-4: ALLE `process.<navn>` (ikke bare listen over): rate-limit.ts har lov til `process.hrtime` og ingenting annet (`process.getBuiltinModule(...)` ga en underprosess), og `process[...]` merkes under
+      if (n.expression.text === "process" && !["env", "hrtime", "nextTick", "binding"].includes(n.name.text)) out.push(`process.${n.name.text}@${at}`);
     }
+    if (ts.isElementAccessExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "process") out.push(`process[]@${at}`);
+    // NF-4: `Date` og `Math` som VERDI (alias: `const D = Date; D.now()`, `const M = Math; M.random()`, `Reflect.get(Date, ...)`) merkes; tillatte former er `Date.parse`/`Date.UTC`, `new Date(<minst ett argument>)`, `x instanceof Date`, typer og `Math.<trygg funksjon>`
+    if (ts.isIdentifier(n) && n.text === "Date" && !isPropertyName(n) && !isAllowedDateUse(n)) out.push(`Date(alias)@${at}`);
+    if (ts.isIdentifier(n) && n.text === "Math" && !isPropertyName(n) && !isAllowedMathUse(n)) out.push(`Math(alias)@${at}`);
+    // NF-4: metodekall som bygger tekst av biter (`.join("")`, `.concat(...)`, `String.fromCharCode(...)`)
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && WATCHED_CALLS.has(n.expression.name.text)) out.push(`.${n.expression.name.text}()@${at}`);
+    // NF-4: et BEREGNET oppslagsnøkkel bygget av tekst (`x["con" + "structor"]`, `x[`${a}${b}`]`, `x[f()]`): en vanlig variabel, en egenskap eller et tall som nøkkel er greit
+    if (ts.isElementAccessExpression(n) && isBuiltKey(n.argumentExpression)) out.push(`[computed]@${at}`);
     if (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "Date" && (n.arguments === undefined || n.arguments.length === 0)) out.push(`new Date()@${at}`);
     if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "Date") out.push(`Date()@${at}`);
     if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) out.push(`import()@${at}`);
@@ -163,12 +215,26 @@ function enclosingFunctionName(n: ts.Node): string {
 const isPlus = (n: ts.Node): n is ts.BinaryExpression => ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken;
 const isStringLeaf = (n: ts.Node): boolean => ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) || ts.isTemplateExpression(n);
 const hasStringLeaf = (n: ts.Node): boolean => (ts.isParenthesizedExpression(n) ? hasStringLeaf(n.expression) : isPlus(n) ? hasStringLeaf(n.left) || hasStringLeaf(n.right) : isStringLeaf(n));
+/** NF-4: `["UPD", "ATE ..."].join("")`: en tekst satt sammen av en tabell med minst én tekstbit (en SQL-setning kan ikke skjules ved å dele den opp i en liste). */
+const isStringJoin = (n: ts.Node): n is ts.CallExpression => {
+  if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression) || n.expression.name.text !== "join") return false;
+  const arr = unwrap(n.expression.expression);
+  return ts.isArrayLiteralExpression(arr) && arr.elements.some((e) => hasStringLeaf(e));
+};
 
-/** Alle (maksimale) strenguttrykk i en fil: hver enkelt streng, hver malstreng og hver `+`-kjede, hver én gang. */
+/** Alle (maksimale) strenguttrykk i en fil: hver enkelt streng, hver malstreng, hver `+`-kjede og hver `[...].join(...)` av en tekstliste, hver én gang. */
 export function stringExprs(sf: ts.SourceFile): StringExpr[] {
   const out: StringExpr[] = [];
   const consumed = new Set<ts.Node>();
   const textOf = (n: ts.Node): string => {
+    if (isStringJoin(n)) {
+      consumed.add(n);
+      const arr = unwrap((n.expression as ts.PropertyAccessExpression).expression) as ts.ArrayLiteralExpression;
+      const sepArg = n.arguments[0];
+      const sep = sepArg === undefined ? "," : ts.isStringLiteral(sepArg) || ts.isNoSubstitutionTemplateLiteral(sepArg) ? sepArg.text : "";
+      if (sepArg !== undefined) consumed.add(sepArg);
+      return arr.elements.map((e) => textOf(e)).join(sep);
+    }
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) {
       consumed.add(n);
       return n.text;
@@ -188,7 +254,7 @@ export function stringExprs(sf: ts.SourceFile): StringExpr[] {
     return "${}";
   };
   const visit = (n: ts.Node): void => {
-    if (!consumed.has(n) && (isStringLeaf(n) || (isPlus(n) && hasStringLeaf(n)))) out.push({ text: textOf(n), fn: enclosingFunctionName(n), line: lineOf(sf, n) });
+    if (!consumed.has(n) && (isStringLeaf(n) || (isPlus(n) && hasStringLeaf(n)) || isStringJoin(n))) out.push({ text: textOf(n), fn: enclosingFunctionName(n), line: lineOf(sf, n) });
     ts.forEachChild(n, visit);
   };
   visit(sf);
@@ -292,6 +358,47 @@ export function exportedFunctionNames(sf: ts.SourceFile): string[] {
     }
   }
   return names.sort();
+}
+
+/**
+ * NF-10: steder der en `SecurityEventRecorder` lages, eller en autoritet for å anerkjenne/løse varsler gis til en konstruksjon: `new SecurityEventRecorder(...)` (også via importalias eller namespace-import), `createSecurityEventRecorder(...)`,
+ * `class X extends SecurityEventRecorder` og enhver objektegenskap `triageAuthority` (også som streng eller beregnet streng-nøkkel). Hvert funn er `form@linje`. En annen modul med en pool kunne ellers lage en recorder med en allow-all-autoritet.
+ */
+export function recorderConstructionSites(sf: ts.SourceFile): string[] {
+  const recorderNames = new Set<string>(["SecurityEventRecorder"]);
+  const factoryNames = new Set<string>(["createSecurityEventRecorder"]);
+  const namespaces = new Set<string>();
+  walk(sf, (n) => {
+    if (!ts.isImportDeclaration(n)) return;
+    const bindings = n.importClause?.namedBindings;
+    if (bindings === undefined) return;
+    if (ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
+    else {
+      for (const e of bindings.elements) {
+        const imported = e.propertyName?.text ?? e.name.text;
+        if (imported === "SecurityEventRecorder") recorderNames.add(e.name.text);
+        if (imported === "createSecurityEventRecorder") factoryNames.add(e.name.text);
+      }
+    }
+  });
+  const refersTo = (expr: ts.Expression, names: ReadonlySet<string>, member: string): boolean => {
+    const e = unwrap(expr);
+    if (ts.isIdentifier(e)) return names.has(e.text);
+    if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression)) return namespaces.has(e.expression.text) && e.name.text === member;
+    if (ts.isElementAccessExpression(e) && ts.isIdentifier(e.expression) && ts.isStringLiteralLike(e.argumentExpression)) return namespaces.has(e.expression.text) && e.argumentExpression.text === member;
+    return false;
+  };
+  const keyName = (name: ts.PropertyName): string | undefined => (ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : ts.isComputedPropertyName(name) && ts.isStringLiteralLike(name.expression) ? name.expression.text : undefined);
+  const out: string[] = [];
+  walk(sf, (n) => {
+    const at = lineOf(sf, n);
+    if (ts.isNewExpression(n) && refersTo(n.expression, recorderNames, "SecurityEventRecorder")) out.push(`new@${at}`);
+    if (ts.isCallExpression(n) && refersTo(n.expression, factoryNames, "createSecurityEventRecorder")) out.push(`factory@${at}`);
+    if (ts.isHeritageClause(n) && n.token === ts.SyntaxKind.ExtendsKeyword && n.types.some((t) => refersTo(t.expression, recorderNames, "SecurityEventRecorder"))) out.push(`extends@${at}`);
+    if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && keyName(n.name) === "triageAuthority") out.push(`triageAuthority@${at}`);
+    if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) && n.argumentExpression.text === "triageAuthority") out.push(`triageAuthority[]@${at}`);
+  });
+  return out.sort();
 }
 
 export const tsFilesIn = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts")).sort() : []);
