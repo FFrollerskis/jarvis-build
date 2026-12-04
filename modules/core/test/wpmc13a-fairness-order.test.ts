@@ -35,6 +35,15 @@ describe("(a) rettferdig sveiprekkefølge: alvorsrang først, så færrest lever
     const ok = rig.make(new FakeSink());
     for (let i = 0; i < n; i += 1) await ok.record(make(t));
   }
+  /** Kun test: gir ALLE ventende varsler i de oppgitte tenantene nøyaktig samme `created_at` (ett statement, samme `now()`; tidspunktet er uforanderlig for runtime-rollen, så det settes som administrator), så rekkefølgen faller helt ned til tenant-id og varsel-id. */
+  async function sameCreatedAt(...tenants: string[]): Promise<void> {
+    await rig.db.adminPool.query("ALTER TABLE security_alerts DISABLE TRIGGER security_alerts_guard_trg");
+    try {
+      await rig.db.adminPool.query("UPDATE security_alerts SET created_at = date_trunc('second', now()) - interval '10 minutes' WHERE tenant_id = ANY($1::text[]) AND notified_at IS NULL", [tenants]);
+    } finally {
+      await rig.db.adminPool.query("ALTER TABLE security_alerts ENABLE ALWAYS TRIGGER security_alerts_guard_trg");
+    }
+  }
 
   it("innen samme rang går tenanten med færrest leverte siste time først, selv om dens varsel er NYERE (ren eldste-først ga hver frigjorte plass til tenanten med det eldste backloggen)", async () => {
     const [busy, quiet] = [await rig.freshTenant(), await rig.freshTenant()];
@@ -54,6 +63,38 @@ describe("(a) rettferdig sveiprekkefølge: alvorsrang først, så færrest lever
     const sink = new FakeSink();
     await rig.make(sink).dispatchPending({ tenantIds: [a, b, c] });
     expect(orderOf(sink)).toEqual([`${b}:critical`, `${c}:critical`, `${a}:critical`]);
+  }, 120_000);
+
+  it("leveringstellingen er et ANTALL, ikke ja/nei: en tenant med to leverte kritiske går ETTER en tenant med ett levert kritisk, selv om dens ventende varsel er eldst (en ja/nei-telling gir likt og lar eldste varsel avgjøre)", async () => {
+    const [two, one] = [await rig.freshTenant(), await rig.freshTenant()];
+    await delivered(two, 2, critical);
+    await delivered(one, 1, critical);
+    await pending(two, critical(two)); // eldst
+    await pending(one, critical(one)); // nyere
+    const sink = new FakeSink();
+    await rig.make(sink).dispatchPending({ tenantIds: [two, one] });
+    expect(orderOf(sink)).toEqual([`${one}:critical`, `${two}:critical`]);
+  }, 120_000);
+
+  it("ved lik rang, lik telling OG likt opprettelsestidspunkt avgjør tenant-id (lavest først), uansett i hvilken rekkefølge varslene ble laget og tenantene oppgis", async () => {
+    const [lo, mid, hi] = [await rig.freshTenant(), await rig.freshTenant(), await rig.freshTenant()].sort();
+    for (const t of [hi, lo, mid]) await pending(t, critical(t)); // laget i «feil» rekkefølge
+    await sameCreatedAt(lo, mid, hi);
+    const sink = new FakeSink();
+    await rig.make(sink).dispatchPending({ tenantIds: [mid, hi, lo] });
+    expect(orderOf(sink)).toEqual([`${lo}:critical`, `${mid}:critical`, `${hi}:critical`]);
+  }, 120_000);
+
+  it("ved full likhet i samme tenant (rang, telling og opprettelsestidspunkt) avgjør varsel-id (lavest først): rekkefølgen er helt deterministisk", async () => {
+    const t = await rig.freshTenant();
+    await pending(t, critical(t), critical(t)); // to hendelser: to enkeltvarsler (tre ville i tillegg krysset en terskelregel)
+    await sameCreatedAt(t);
+    // (uten kanal lager recorderen i tillegg et kanalfeil-varsel som ikke skal meldes; kun de to kritiske er kandidater)
+    const ids = (await rig.rows("SELECT alert_id FROM security_alerts WHERE tenant_id = $1 AND rule_id = 'recovery_or_passkey' AND notified_at IS NULL", [t])).map((r) => String(r["alert_id"])).sort();
+    expect(ids).toHaveLength(2);
+    const sink = new FakeSink();
+    await rig.make(sink).dispatchPending({ tenantIds: [t] });
+    expect(sink.calls.map((c) => c.alert_id)).toEqual(ids);
   }, 120_000);
 
   it("alvorsrang går ALLTID først: et kritisk varsel i en tenant som har fått mye levert går foran et middels varsel i en tenant som ikke har fått noe", async () => {
