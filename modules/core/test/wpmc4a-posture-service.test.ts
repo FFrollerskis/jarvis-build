@@ -209,12 +209,16 @@ describe("B: person- og tenantisolasjon", () => {
     }
   });
 
-  it("ugyldige id-former avvises før noe leses (subject_invalid)", async () => {
+  it("ugyldige id-former avvises før noe leses (subject_invalid); fiks-runde 1 (A-M2): kun tomme/ikke-tekst/NUL-id-er, aldri en id innrullingen godtar (mellomrom, lange, andre tegnsett gir `device_not_found` hvis den ikke finnes)", async () => {
     const { posture } = services();
     const cast = await fx.newCast();
     const org = await fx.addOrg(cast);
-    for (const patch of [{ tenant_id: "" }, { tenant_id: "a b" }, { person_id: "" }, { person_id: "x;y" }, { device_id: "" }, { device_id: "x".repeat(129) }, { device_id: undefined }]) {
+    for (const patch of [{ tenant_id: "" }, { person_id: "" }, { device_id: "" }, { device_id: undefined }, { tenant_id: 5 }, { device_id: `a${String.fromCharCode(0)}b` }]) {
       expect(await posture.recordClientReport({ ...subject(cast, org), ...patch } as never, { app_version: "2.0.0" }), JSON.stringify(patch)).toEqual({ ok: false, code: "subject_invalid" });
+    }
+    // Id-er utenfor den gamle, strengere grammatikken er gyldige oppslag: de avvises ikke som ugyldige, men gir samme svar som enhver ukjent enhet (ingen orakel)
+    for (const patch of [{ tenant_id: "a b" }, { person_id: "x;y" }, { device_id: "x".repeat(129) }, { device_id: "æøå" }]) {
+      expect(await posture.recordClientReport({ ...subject(cast, org), ...patch } as never, { app_version: "2.0.0" }), JSON.stringify(patch)).toEqual({ ok: false, code: "device_not_found" });
     }
     expect(await posture.recordClientReport(null as never, { app_version: "2.0.0" })).toEqual({ ok: false, code: "subject_invalid" });
     expect(await h.posture(org.tenant, org.device)).toEqual([]);

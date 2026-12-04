@@ -112,7 +112,9 @@ GRANT UPDATE (value, observed_at, expires_at) ON device_posture_evidence TO jarv
 CREATE TABLE device_trust_events (
   event_id    bigint GENERATED ALWAYS AS IDENTITY,
   tenant_id   text        NOT NULL REFERENCES tenants (tenant_id),
-  device_id   text        NOT NULL CHECK (char_length(device_id) BETWEEN 1 AND 200),
+  -- Fiks-runde 1 (A-H1): INGEN ovre lengdegrense. Innrullingen (`DeviceEnrollmentRequestSchema`) godtar enhver ikke-tom `device_id`, og hendelsesskriveren under skriver en rad ved HVER tilbakekalling: en CHECK strengere enn det oppstroms
+  -- skrivere godtar gjor en enhet umulig a tilbakekalle (og velter hele «logg ut alle enheter»-transaksjonen). `wpmc4a-fix1-grammar-drift` sammenligner hver CHECK her mot den oppstroms grammatikken.
+  device_id   text        NOT NULL CHECK (char_length(device_id) >= 1),
   from_state  text        CHECK (from_state IS NULL OR from_state IN ('trusted', 'limited')),
   to_state    text        NOT NULL CHECK (to_state IN ('trusted', 'limited', 'revoked')),
   source      text        NOT NULL CHECK (source IN ('default', 'migration', 'owner', 'posture_policy', 'signal', 'revocation')),
@@ -140,8 +142,10 @@ CREATE TABLE device_trust_events (
     ('revoked', 'revocation', 'legacy_null_key'),
     ('revoked', 'revocation', 'owner_revoked'),
     ('revoked', 'revocation', 'revoke_all'))),
-  -- Kun LOVLIGE kanter (speiler `isLegalTrustTransition`); `revoked` er terminal og en tilstand til seg selv er ingen overgang.
-  CONSTRAINT device_trust_events_edge_ck CHECK (from_state IS NULL OR (from_state || '>' || to_state) IN ('trusted>limited', 'limited>trusted', 'trusted>revoked', 'limited>revoked')),
+  -- Kun LOVLIGE kanter (speiler `isLegalTrustTransition`); `revoked` er terminal og en tilstand til seg selv er ingen overgang. Unntaket er en ny BEGRENSENDE hendelse (eier-nedgradering eller signal) mot en enhet som allerede er `limited`
+  -- (fiks-runde 1, A-M1): tilstanden er den samme, men arsaken er ny og skal ha historikk og revisjon (`limited>limited`, kun kildene `owner` og `signal`; posture kan aldri fornye en begrensning).
+  CONSTRAINT device_trust_events_edge_ck CHECK (from_state IS NULL OR (from_state || '>' || to_state) IN ('trusted>limited', 'limited>trusted', 'trusted>revoked', 'limited>revoked')
+    OR (from_state = 'limited' AND to_state = 'limited' AND source IN ('owner', 'signal'))),
   -- `from_state` er NULL for bakfyllingen og kun for den.
   CONSTRAINT device_trust_events_first_ck CHECK ((from_state IS NULL) = (source = 'migration')),
   -- En eier-handling bærer alltid hvem (en person); øvrige kilder er systemet.
@@ -226,6 +230,9 @@ CREATE TRIGGER devices_trust_insert_guard
 --  * `revoked` er TERMINAL: enhver endring av tillitskolonnene eller `revoked_at` pa en tilbakekalt enhet avvises (ogsa med tillatelse).
 --  * enhver ANNEN endring av tilstand/metadata krever `jarvis.device_trust_change = 'on'` (satt kun av tjenestestien, transaksjonslokalt), er en lovlig kant (`trusted <-> limited`), kommer fra en lovlig kilde (`owner`, `posture_policy`, `signal`; et
 --    signal kan aldri gjenopprette; en eier-endring bærer alltid hvem) og kan ikke bare endre metadata. Tidspunktet settes av serveren.
+--  * unntaket (fiks-runde 1, A-M1): en NY BEGRENSENDE hendelse mot en enhet som allerede er `limited` (`limited -> limited`, kilde `owner` eller `signal`) er en legitim metadata-endring: arsaken fornyes, tidspunktet settes (`clock_timestamp()`, sa hver
+--    hendelse er adskilt) og hendelsesskriveren gir en historikkrad og en revisjonsrad. Posture kan aldri fornye en begrensning (`posture_policy` er ikke en lovlig kilde her), og en gjenoppretting via posture er KUN lovlig nar den navaerende
+--    begrensningen selv skyldes posture (`app_version_below_minimum`/`os_version_below_minimum`): en eier- eller signalbegrensning kan aldri lofes av posture (A-L2).
 CREATE FUNCTION jarvis_devices_trust_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   authorized  boolean := COALESCE(current_setting('jarvis.device_trust_change', true), '') = 'on';
@@ -233,6 +240,7 @@ DECLARE
   state_moved boolean := NEW.trust_state IS DISTINCT FROM OLD.trust_state;
   meta_moved  boolean := (NEW.trust_state_source, NEW.trust_changed_at, NEW.trust_changed_by, NEW.trust_reason_code)
                          IS DISTINCT FROM (OLD.trust_state_source, OLD.trust_changed_at, OLD.trust_changed_by, OLD.trust_reason_code);
+  restating   boolean := OLD.trust_state = 'limited' AND NEW.trust_state = 'limited' AND NEW.trust_state_source IN ('owner', 'signal');
 BEGIN
   IF OLD.revoked_at IS NOT NULL THEN
     RAISE EXCEPTION 'device_trust_revoked_is_terminal: %', OLD.device_id USING ERRCODE = '23514';
@@ -250,10 +258,10 @@ BEGIN
     IF NOT authorized THEN
       RAISE EXCEPTION 'device_trust_change_not_authorized: %', OLD.device_id USING ERRCODE = '23514';
     END IF;
-    IF NOT state_moved THEN
+    IF NOT state_moved AND NOT restating THEN
       RAISE EXCEPTION 'device_trust_meta_only_change: %', OLD.device_id USING ERRCODE = '23514';
     END IF;
-    IF NOT ((OLD.trust_state || '>' || NEW.trust_state) = ANY (ARRAY['trusted>limited', 'limited>trusted'])) THEN
+    IF state_moved AND NOT ((OLD.trust_state || '>' || NEW.trust_state) = ANY (ARRAY['trusted>limited', 'limited>trusted'])) THEN
       RAISE EXCEPTION 'device_trust_transition_illegal: % -> %', OLD.trust_state, NEW.trust_state USING ERRCODE = '23514';
     END IF;
     IF NEW.trust_state_source NOT IN ('owner', 'posture_policy', 'signal') THEN
@@ -262,10 +270,13 @@ BEGIN
     IF NEW.trust_state = 'trusted' AND NEW.trust_state_source = 'signal' THEN
       RAISE EXCEPTION 'device_trust_signal_cannot_restore: %', OLD.device_id USING ERRCODE = '23514';
     END IF;
+    IF NEW.trust_state = 'trusted' AND NEW.trust_state_source = 'posture_policy' AND OLD.trust_reason_code NOT IN ('app_version_below_minimum', 'os_version_below_minimum') THEN
+      RAISE EXCEPTION 'device_trust_posture_cannot_restore: %', OLD.device_id USING ERRCODE = '23514';
+    END IF;
     IF NEW.trust_state_source = 'owner' AND NEW.trust_changed_by IS NULL THEN
       RAISE EXCEPTION 'device_trust_owner_requires_actor: %', OLD.device_id USING ERRCODE = '23514';
     END IF;
-    NEW.trust_changed_at := now();
+    NEW.trust_changed_at := CASE WHEN state_moved THEN now() ELSE clock_timestamp() END;
   END IF;
   RETURN NEW;
 END
@@ -278,7 +289,8 @@ CREATE TRIGGER devices_trust_guard
   EXECUTE FUNCTION jarvis_devices_trust_guard();
 
 -- Hendelsesskriver: HVER endring av `trust_state` far nøyaktig en historikkrad og en revisjonsrad (`device.trust_changed`, kun faste koder, aldri token/nokkel/PII), skrevet etter at raden er oppdatert (innsettingsvakten over ser da den faktiske tilstanden)
--- i SAMME setning, uansett kodevei (ogsa admin-SQL). Revisjonsraden bærer enhetens person (som alle enhetsrader) og aldri aktør-referansen.
+-- i SAMME setning, uansett kodevei (ogsa admin-SQL). Revisjonsraden bærer enhetens person (som alle enhetsrader) og aldri aktør-referansen. Fiks-runde 1 (A-M1): ogsa en fornyet begrensning (`limited -> limited`, tidspunktet `trust_changed_at` er
+-- endret av vakten over) far en historikkrad og en revisjonsrad (`from` = `to` = `limited`): en eier- eller signalbegrensning forsvinner aldri uten spor, selv nar tilstanden allerede var den samme.
 CREATE FUNCTION jarvis_devices_trust_event_writer() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   corr text := NULLIF(current_setting('jarvis.device_trust_correlation', true), '');
@@ -296,7 +308,7 @@ $$;
 CREATE TRIGGER devices_trust_event_writer
   AFTER UPDATE ON devices
   FOR EACH ROW
-  WHEN (OLD.trust_state IS DISTINCT FROM NEW.trust_state)
+  WHEN (OLD.trust_state IS DISTINCT FROM NEW.trust_state OR OLD.trust_changed_at IS DISTINCT FROM NEW.trust_changed_at)
   EXECUTE FUNCTION jarvis_devices_trust_event_writer();
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

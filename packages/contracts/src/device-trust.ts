@@ -535,6 +535,21 @@ export function trustTransitionAllowed(from: unknown, to: unknown, actor: unknow
   }
 }
 
+/** Årsakene som betyr «begrenset av posture» (versjon under minimum). Kun en slik begrensning kan gjenopprettes av posture (`posture_restored`); en eier- eller signalbegrensning aldri (fiks-runde 1, A-M1/A-L2). Speilet av databasevakten (migrasjon 163). */
+export const DEVICE_TRUST_POSTURE_LIMIT_REASONS = ["app_version_below_minimum", "os_version_below_minimum"] as const;
+
+export function isPostureLimitReason(reason: unknown): boolean {
+  return typeof reason === "string" && (DEVICE_TRUST_POSTURE_LIMIT_REASONS as readonly string[]).includes(reason);
+}
+
+/**
+ * Fiks-runde 1 (A-M1): en NY begrensende hendelse (eier-nedgradering eller signal) mot en enhet som ALLEREDE er `limited` er ingen tilstandsendring, men en ny ÅRSAK: den skal ha historikk og revisjon, og den kan aldri løftes av posture-gjenoppretting.
+ * Kun `owner` og `signal` kan fornye en begrensning; posture kan det aldri (en posture-begrensning på en allerede begrenset enhet er innbefattet av den eksisterende årsaken og står i `device.posture_recorded`). Speilet av databasevakten (`restating`).
+ */
+export function trustRestatementAllowed(state: unknown, actor: unknown): boolean {
+  return state === "limited" && (actor === "owner" || actor === "signal");
+}
+
 /** Kilden (`devices.trust_state_source`) en aktør skriver med. Brukes av tjenesten og speilet av databasevakten. */
 export const ACTOR_TRUST_SOURCE: Readonly<Record<Exclude<DeviceTrustActor, "device">, DeviceTrustSource>> = Object.freeze({
   owner: "owner",
@@ -560,17 +575,29 @@ export const SIGNAL_REASON: Readonly<Record<DeviceTrustSignalKind, DeviceTrustRe
 });
 
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+/** Den STRENGE id-grammatikken: kun for verdier som SKRIVES inn i en `person:<id>`-aktørreferanse (`devices.trust_changed_by`, `device_trust_events.actor_ref`; databasen har samme CHECK). Aldri for å SLÅ OPP en enhet, person eller tenant (se `isStoredId`). */
 export function isSafeTrustId(value: unknown): value is string {
   return typeof value === "string" && SAFE_ID_RE.test(value);
 }
 
+/**
+ * Fiks-runde 1 (A-M2): identifikatorene en tillitstjeneste SLÅR OPP (tenant, person, enhet) kommer fra databasen eller fra innrullingen, og innrullingen godtar enhver ikke-tom streng (`DeviceEnrollmentRequestSchema`: `z.string().min(1)`). Grammatikken
+ * for oppslag er derfor ALDRI strengere enn det oppstrøms skrivere godtar: ellers kan en enhet som FINNES aldri nedgraderes (fail-open), og et signal mot en person eller tenant feiler (og ruller tilbake) for HELE omfanget. Verdiene brukes kun som
+ * parametre i parametrisert SQL, så de trenger ingen tegnvask; kun den tomme strengen og NUL-tegnet (Postgres-tekst kan ikke inneholde det, så ingen enhet kan ha det) avvises. En test (`wpmc4a-fix1-grammar-drift`) låser at denne er minst like vid som innrullingen.
+ */
+export function isStoredId(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 1 && !value.includes(String.fromCharCode(0));
+}
+
+const StoredIdSchema = z.string().refine(isStoredId, { message: "id_invalid" });
+
 export const DeviceTrustSignalSchema = z
   .object({
     kind: z.enum(DEVICE_TRUST_SIGNAL_KINDS),
-    tenant_id: z.string().regex(SAFE_ID_RE),
+    tenant_id: StoredIdSchema,
     scope: z.discriminatedUnion("kind", [
-      z.object({ kind: z.literal("device"), device_id: z.string().regex(SAFE_ID_RE) }).strict(),
-      z.object({ kind: z.literal("person"), person_id: z.string().regex(SAFE_ID_RE) }).strict(),
+      z.object({ kind: z.literal("device"), device_id: StoredIdSchema }).strict(),
+      z.object({ kind: z.literal("person"), person_id: StoredIdSchema }).strict(),
       z.object({ kind: z.literal("tenant") }).strict()
     ]),
     correlation: z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/).optional()
@@ -581,10 +608,15 @@ export type DeviceTrustSignal = z.infer<typeof DeviceTrustSignalSchema>;
 export interface DeviceTrustSignalResult {
   /** Enheter som gikk `trusted -> limited`. */
   readonly downgraded: number;
-  /** Enheter som allerede var `limited` (ingen endring). */
+  /** Enheter som allerede var `limited` (ingen tilstandsendring). */
   readonly unchanged: number;
   /** Tilbakekalte enheter: røres aldri. */
   readonly skipped_revoked: number;
+  /**
+   * Fiks-runde 1 (A-M1): av `unchanged`, antall enheter der signalet ble REGISTRERT som en ny begrensende hendelse (historikkrad og revisjonsrad; `limited -> limited` med kilde `signal`), slik at posture aldri kan løfte begrensningen. Utelatt når 0 (formen er som før).
+   * Valgfri så eksisterende implementasjoner av porten (testsinker, MC-4b/MC-13a) forblir gyldige.
+   */
+  readonly restated?: number;
 }
 
 /** Porten eksterne signaler leveres til. Produksjonsimplementasjonen er `DeviceTrustService` (anvender nedgraderingen); testimplementasjonen (`RecordingDeviceTrustSignalSink`) husker signalene. */

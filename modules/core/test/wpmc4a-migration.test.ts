@@ -375,7 +375,11 @@ describe("C: databasevakten på devices (K2)", () => {
 
   it("med tillatelse: nøyaktig de lovlige KANTENE og kildene går gjennom (trusted<->limited), alt annet avvises; hver endring gir én historikkrad og én revisjon med faste koder", async () => {
     // `err`: den vakten som eier avvisningen (meldingen er kontrakten; en bortfalt vakt ville ellers bare fanges av en CHECK med en annen melding).
-    type Case = { from: "trusted" | "limited"; to: "trusted" | "limited"; source: string; reason: string; by: string | null; ok: boolean; err?: RegExp };
+    // `start`: årsaken enheten har FØR forsøket når den er `limited` (standard: eier). Fiks-runde 1 (A-M1/A-L2): en posture-gjenoppretting er kun lovlig når den nåværende begrensningen selv skyldes posture; en fornyet begrensning
+    // (`limited -> limited`) er lovlig kun for kildene eier og signal.
+    type Case = { from: "trusted" | "limited"; to: "trusted" | "limited"; source: string; reason: string; by: string | null; ok: boolean; err?: RegExp; start?: { source: string; reason: string; by: string | null } };
+    const POSTURE_APP = { source: "posture_policy", reason: "app_version_below_minimum", by: null } as const;
+    const POSTURE_OS = { source: "posture_policy", reason: "os_version_below_minimum", by: null } as const;
     const cases: Case[] = [
       { from: "trusted", to: "limited", source: "owner", reason: "owner_downgraded", by: OWNER_REF, ok: true },
       { from: "trusted", to: "limited", source: "posture_policy", reason: "app_version_below_minimum", by: null, ok: true },
@@ -385,7 +389,16 @@ describe("C: databasevakten på devices (K2)", () => {
       { from: "trusted", to: "limited", source: "signal", reason: "stepup_anomaly", by: null, ok: true },
       { from: "trusted", to: "limited", source: "signal", reason: "org_tamper_suspected", by: null, ok: true },
       { from: "limited", to: "trusted", source: "owner", reason: "owner_restored", by: OWNER_REF, ok: true },
-      { from: "limited", to: "trusted", source: "posture_policy", reason: "posture_restored", by: null, ok: true },
+      { from: "limited", to: "trusted", source: "posture_policy", reason: "posture_restored", by: null, ok: true, start: POSTURE_APP },
+      { from: "limited", to: "trusted", source: "posture_policy", reason: "posture_restored", by: null, ok: true, start: POSTURE_OS },
+      { from: "limited", to: "trusted", source: "posture_policy", reason: "posture_restored", by: null, ok: false, err: /device_trust_posture_cannot_restore/ }, // en EIERbegrensning løftes aldri av posture
+      { from: "limited", to: "trusted", source: "posture_policy", reason: "posture_restored", by: null, ok: false, err: /device_trust_posture_cannot_restore/, start: { source: "signal", reason: "login_anomaly", by: null } }, // ... og en signalbegrensning heller ikke
+      { from: "limited", to: "limited", source: "signal", reason: "login_anomaly", by: null, ok: true }, // fornyet begrensning (eier -> signal)
+      { from: "limited", to: "limited", source: "signal", reason: "org_tamper_suspected", by: null, ok: true, start: POSTURE_APP }, // en signalbegrensning erstatter en posture-begrensning (posture kan da aldri gjenopprette)
+      { from: "limited", to: "limited", source: "owner", reason: "owner_downgraded", by: OWNER_REF, ok: true, start: POSTURE_OS },
+      { from: "limited", to: "limited", source: "posture_policy", reason: "app_version_below_minimum", by: null, ok: false, err: /device_trust_meta_only_change/ }, // posture kan aldri fornye en begrensning
+      { from: "limited", to: "limited", source: "owner", reason: "owner_downgraded", by: null, ok: false, err: /device_trust_owner_requires_actor/, start: POSTURE_APP },
+      { from: "limited", to: "limited", source: "revocation", reason: "key_revoked", by: null, ok: false, err: /device_trust_meta_only_change/ },
       { from: "limited", to: "trusted", source: "signal", reason: "login_anomaly", by: null, ok: false, err: /device_trust_signal_cannot_restore/ }, // et signal kan aldri gjenopprette
       { from: "limited", to: "trusted", source: "revocation", reason: "key_revoked", by: null, ok: false, err: /device_trust_source_illegal/ },
       { from: "limited", to: "trusted", source: "default", reason: "initial_enrollment", by: null, ok: false, err: /device_trust_source_illegal/ },
@@ -395,7 +408,10 @@ describe("C: databasevakten på devices (K2)", () => {
     ];
     for (const c of cases) {
       const id = await newDevice(T_A, P2);
-      if (c.from === "limited") await asApp(T_A, async (cl) => { await authorize(cl); await cl.query("UPDATE devices SET trust_state = 'limited', trust_state_source = 'owner', trust_reason_code = 'owner_downgraded', trust_changed_by = $2 WHERE device_id = $1", [id, OWNER_REF]); });
+      if (c.from === "limited") {
+        const start = c.start ?? { source: "owner", reason: "owner_downgraded", by: OWNER_REF };
+        await asApp(T_A, async (cl) => { await authorize(cl); await cl.query("UPDATE devices SET trust_state = 'limited', trust_state_source = $2, trust_reason_code = $3, trust_changed_by = $4 WHERE device_id = $1", [id, start.source, start.reason, start.by]); });
+      }
       const baseEvents = (await events(id)).length;
       const run = (): Promise<unknown> => asApp(T_A, async (cl) => {
         await authorize(cl, { "jarvis.device_trust_correlation": "case_1" });
@@ -552,9 +568,15 @@ describe("D: append-only historikk (også for admin) og innsettingsvakten", () =
     expect(await attempt({ from_state: "limited", to_state: "revoked", source: "revocation", reason_code: "key_revoked" })).toBe(true);
     expect(await attempt({ from_state: null, to_state: "trusted", source: "migration", reason_code: "backfill_active", actor_ref: "system:migration" })).toBe(true);
     expect(await attempt({ from_state: null, to_state: "revoked", source: "migration", reason_code: "backfill_revoked", actor_ref: "system:migration" })).toBe(true);
+    // Fiks-runde 1 (A-M1): en fornyet begrensning (`limited>limited`) er lovlig kun for kildene eier og signal
+    expect(await attempt({ from_state: "limited", to_state: "limited", source: "owner", reason_code: "owner_downgraded" })).toBe(true);
+    expect(await attempt({ from_state: "limited", to_state: "limited", source: "signal", reason_code: "org_tamper_suspected", actor_ref: "system:signal" })).toBe(true);
     for (const bad of [
       { from_state: "revoked", to_state: "trusted", source: "owner", reason_code: "owner_restored" }, { from_state: "trusted", to_state: "trusted", source: "owner", reason_code: "owner_restored" },
-      { from_state: "limited", to_state: "limited", source: "owner", reason_code: "owner_downgraded" }, { from_state: null, to_state: "limited", source: "owner", reason_code: "owner_downgraded" },
+      { from_state: "limited", to_state: "limited", source: "posture_policy", reason_code: "app_version_below_minimum", actor_ref: "system:posture_policy" },
+      { from_state: "limited", to_state: "limited", source: "migration", reason_code: "backfill_active", actor_ref: "system:migration" },
+      { from_state: "revoked", to_state: "revoked", source: "revocation", reason_code: "revoke_all", actor_ref: "system:revocation" }, { from_state: "trusted", to_state: "trusted", source: "signal", reason_code: "login_anomaly", actor_ref: "system:signal" },
+      { from_state: null, to_state: "limited", source: "owner", reason_code: "owner_downgraded" },
       { from_state: "trusted", to_state: "limited", source: "migration", reason_code: "backfill_active" }, { source: "bogus" }, { reason_code: "bogus" }, { to_state: "bogus" }, { from_state: "bogus" },
       { source: "signal", reason_code: "owner_downgraded" }, { to_state: "revoked", source: "owner", reason_code: "owner_downgraded" },
       { actor_ref: "" }, { actor_ref: "p-1" }, { actor_ref: "person:" }, { actor_ref: "system:Owner" }, { actor_ref: null }, { source: "owner", actor_ref: "system:owner" },

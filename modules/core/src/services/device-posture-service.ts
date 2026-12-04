@@ -6,7 +6,7 @@ import {
   POSTURE_SOURCE_NAME_RE,
   assembleDeviceEvidence,
   isDeviceTrustState,
-  isSafeTrustId,
+  isStoredId,
   isValidPostureKindSource,
   normalizePortTimeoutMs,
   postureBelowMinimum,
@@ -47,7 +47,7 @@ export type PostureRecordOutcome =
   | {
       readonly ok: true;
       readonly recorded: readonly PostureEvidenceKind[];
-      /** Antall observasjoner fra en kilde som ble avvist (ugyldig verdi/par/tidspunkt). Alltid 0 for en klient-rapport (en ugyldig rapport avvises i sin helhet). */
+      /** Antall observasjoner som ble avvist: ugyldig verdi/par/tidspunkt fra en kilde, eller ELDRE enn den lagrede observasjonen fra samme kilde (A-L1: beviset er monotont på tid). En ugyldig klient-rapport avvises i sin helhet (`report_invalid`). */
       readonly rejected: number;
       readonly trust_state: DeviceTrustState;
       readonly trust_changed: "limited" | "trusted" | null;
@@ -188,26 +188,34 @@ export class DevicePostureService {
       // Samme svar for «finnes ikke» og «tilhører en annen person»: ingen orakel om andres enheter.
       if (device === undefined || device.person_id !== subject.person_id) return { ok: false, code: "device_not_found" };
       if (device.revoked === true) return { ok: false, code: "device_revoked" };
+      // Fiks-runde 1 (A-L1): beviset er MONOTONT på observasjonstid. En ny rad erstatter den lagrede kun når den ikke er ELDRE (`observed_at` >= lagret); en forsinket levering av en eldre observasjon (en kilde som svarer i feil rekkefølge) gir 0 rader og
+      // telles som avvist, slik at den aldri kan tilbakestille en nyere observasjon (og dermed aldri gjenopprette en enhet på eldre bevis).
+      const applied: Observation[] = [];
+      let stale = 0;
       for (const o of observations) {
         const ttl = this.policy.evidence_ttl_ms[o.kind];
-        await client.query(
+        const written = await client.query(
           `INSERT INTO device_posture_evidence (tenant_id, device_id, evidence_kind, value, source, observed_at, expires_at)
            VALUES ($1, $2, $3, $4, $5, to_timestamp($6 / 1000.0), to_timestamp($7 / 1000.0))
            ON CONFLICT (tenant_id, device_id, evidence_kind, source)
-           DO UPDATE SET value = EXCLUDED.value, observed_at = EXCLUDED.observed_at, expires_at = EXCLUDED.expires_at`,
+           DO UPDATE SET value = EXCLUDED.value, observed_at = EXCLUDED.observed_at, expires_at = EXCLUDED.expires_at
+           WHERE device_posture_evidence.observed_at <= EXCLUDED.observed_at`,
           [subject.tenant_id, subject.device_id, o.kind, o.value, source, o.observedAtMs, o.observedAtMs + ttl]
         );
+        if ((written.rowCount ?? 0) > 0) applied.push(o);
+        else stale += 1;
       }
       const rules = await this.applyRulesOn(client, subject, nowMs, source !== "client_reported");
       const versions: Record<string, string> = {};
-      for (const o of observations) if (o.kind === "app_version" || o.kind === "os_version") versions[o.kind] = o.value;
-      const kinds = [...new Set(observations.map((o) => o.kind))];
+      for (const o of applied) if (o.kind === "app_version" || o.kind === "os_version") versions[o.kind] = o.value;
+      const kinds = [...new Set(applied.map((o) => o.kind))];
+      const rejectedTotal = rejected + stale;
       await writeAudit(client, { tenant_id: subject.tenant_id, person_id: subject.person_id, device_id: subject.device_id }, {
         type: DEVICE_TRUST_AUDIT_TYPES.posture_recorded,
         decision: "ALLOW",
-        payload: { source, kinds, ...versions, rejected, below_minimum: rules.below_minimum, trust_changed: rules.trust_changed }
+        payload: { source, kinds, ...versions, rejected: rejectedTotal, below_minimum: rules.below_minimum, trust_changed: rules.trust_changed }
       });
-      return { ok: true, recorded: kinds, rejected, trust_state: rules.trust_state, trust_changed: rules.trust_changed, below_minimum: rules.below_minimum };
+      return { ok: true, recorded: kinds, rejected: rejectedTotal, trust_state: rules.trust_state, trust_changed: rules.trust_changed, below_minimum: rules.below_minimum };
     });
   }
 
@@ -244,6 +252,7 @@ export class DevicePostureService {
   }
 }
 
+/** Fiks-runde 1 (A-M2): subjektet SLÅS OPP (parametrisert SQL) og valideres som innrullingen (ikke-tom id); en enhet som finnes kan alltid få posture-evidens, uansett tegnsett og lengde. */
 function validSubject(subject: PostureSubject): boolean {
-  return typeof subject === "object" && subject !== null && isSafeTrustId(subject.tenant_id) && isSafeTrustId(subject.person_id) && isSafeTrustId(subject.device_id);
+  return typeof subject === "object" && subject !== null && isStoredId(subject.tenant_id) && isStoredId(subject.person_id) && isStoredId(subject.device_id);
 }
