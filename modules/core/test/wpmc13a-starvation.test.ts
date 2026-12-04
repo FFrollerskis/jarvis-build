@@ -18,15 +18,17 @@ afterAll(async () => {
   await rig.stop();
 }, 120_000);
 
-function channelRig() {
+function channelRig(recorderOptions: Parameters<typeof rig.make>[1] = {}) {
   const clock = { ms: Date.now() };
   const transport = new FakeTransport();
   const channel = new ProviderIndependentAlertChannel({ source: new EnvAlertChannelConfigSource(smsEnv()), transports: { sms: transport }, now: () => clock.ms });
   const sink = new IndependentChannelAlertSink({ channel, now: () => clock.ms });
-  const rec = rig.make(sink);
+  const rec = rig.make(sink, recorderOptions);
   const critical = () => transport.sent.filter((s) => s.text.includes("KRITISK"));
   return { clock, transport, rec, critical };
 }
+/** NF-6: en frossen recorder-klokke to døgn tilbake, midt i en 10-minuttersbøtte (midten av bøtten, så et millisekund fra eller til aldri bytter bøtte). To døgn tilbake betyr at lagringstiden (DB-tiden nå) alltid ligger FORAN den og effektiv tid klemmes til den frosne klokken. */
+const FROZEN_PAST = (): number => Math.floor((Date.now() - 2 * 86_400_000) / 600_000) * 600_000 + 300_000;
 const recovery = (t: string) => rig.evt(t, { action: "recovery.request", reason: "recovery_requested", source: "identity_provider", risk: "critical" });
 const deviceRevoke = (t: string) => rig.evt(t, { action: "device.revoke", reason: "device_revoked_by_owner", source: "device_authority" });
 
@@ -68,11 +70,16 @@ describe("B HIGH-1: 30 lavalvor-varsler fra én tenant og et kritisk varsel i en
 
 describe("A R20/R7b: varselstorm - 30 ofre x 5 innloggingsfeil (150 hendelser) fra én tenant", () => {
   it("gir høyst 5 per-aktør-varsler og ETT oppsummerende alert_storm-varsel (ikke ett varsel og én sending per aktør), og et kritisk varsel i en annen tenant leveres", async () => {
-    await rig.safeBucket(600_000, 150_000); // 150 hendelser en etter en kan ta minuttlengder på en travel maskin: god margin til bøttegrensen (ellers to storm-varsler, ett per bøtte)
+    // NF-6: DETERMINISTISK bøtte. Før ventet testen (`safeBucket(600_000, 150_000)`) til en trygg del av 10-minuttersbøtten på VEGGKLOKKEN og håpet at 150 hendelser en etter en ble ferdige før bøttegrensen: under last (hele wpmc13a-settet med to arbeidere)
+    // tok det lengre, bøtten byttet midt i løpet, og testen fikk to storm-varsler (event_count 5 mot 25). Nå fryses RECORDERENS klokke (to døgn tilbake, midt i en bøtte), og hendelsene dateres relativt til den: effektiv tid klemmes til `now`, så ALLE hendelsene har
+    // den samme effektive tiden uansett hvor lang tid kjøringen tar, og bøtten (`floor(effektiv tid / vindu)`) er konstant. Aktørene har nullstilte numre, så rekkefølgen ved likhet (nøkkelen) er rekkefølgen de lages i.
+    const frozen = FROZEN_PAST();
     const [noisy, victim] = [await rig.freshTenant(), await rig.freshTenant()];
-    const { rec, transport, critical } = channelRig();
+    const { rec, transport, critical } = channelRig({ clock: () => frozen });
     for (let actor = 0; actor < 30; actor += 1) {
-      for (let k = 0; k < 5; k += 1) await rec.record(rig.evt(noisy, { action: "auth.login_failed", reason: "credential_invalid", source: "identity_provider", actor: { kind: "person", ref: `victim-${actor}` } }));
+      for (let k = 0; k < 5; k += 1) {
+        await rec.record(rig.evt(noisy, { action: "auth.login_failed", reason: "credential_invalid", source: "identity_provider", actor: { kind: "person", ref: `victim-${String(actor).padStart(2, "0")}` }, occurred_at: new Date(frozen - 10_000 + actor * 100 + k).toISOString() }));
+      }
     }
     const perActor = await rig.count("security_alerts", noisy, "rule_id = 'auth_failures'");
     expect(perActor).toBe(5);
@@ -80,10 +87,26 @@ describe("A R20/R7b: varselstorm - 30 ofre x 5 innloggingsfeil (150 hendelser) f
     expect(storm).toMatchObject({ event_count: 25, severity: "high", notify_required: true });
     expect(await rig.count("security_alerts", noisy, "rule_id = 'alert_storm'")).toBe(1);
     expect(transport.sent.length).toBeLessThanOrEqual(6); // 5 per-aktør-varsler + ÉN storm-melding
-    const crit = rig.recorded(await rec.record(recovery(victim)));
+    // også det kritiske varselet dateres relativt til den frosne klokken (en kjøring som tar lengre enn 5 minutter ville ellers gitt `occurred_at_out_of_range`)
+    const crit = rig.recorded(await rec.record(rig.evt(victim, { action: "recovery.request", reason: "recovery_requested", source: "identity_provider", risk: "critical", occurred_at: new Date(frozen - 500).toISOString() })));
     expect(crit.delivery.delivered).toBe(1);
     expect(critical()).toHaveLength(1);
   }, 180_000);
+
+  it("NF-6 (deterministisk): samme storm dateres midt i bøtten og resultatet er det samme om kjøringen tar millisekunder eller minutter: den frosne recorder-klokken er det som bestemmer bøtten, ikke veggklokken (nøkkelen inneholder bøtten)", async () => {
+    const frozen = FROZEN_PAST();
+    const noisy = await rig.freshTenant();
+    const { rec } = channelRig({ clock: () => frozen });
+    for (let actor = 0; actor < 7; actor += 1) {
+      for (let k = 0; k < 5; k += 1) await rec.record(rig.evt(noisy, { action: "auth.login_failed", reason: "credential_invalid", source: "identity_provider", actor: { kind: "person", ref: `det-${actor}` }, occurred_at: new Date(frozen - 10_000 + actor * 100 + k).toISOString() }));
+    }
+    const keys = await rig.rows("SELECT dedupe_key, event_count FROM security_alerts WHERE tenant_id = $1 AND rule_id IN ('auth_failures', 'alert_storm') ORDER BY dedupe_key", [noisy]);
+    const bucket = Math.floor(frozen / 600_000);
+    expect(keys.filter((r) => String(r["dedupe_key"]).startsWith("alert_storm:"))).toEqual([{ dedupe_key: `alert_storm:auth_failures:org:${noisy}:${bucket}`, event_count: 2 }]);
+    // de FEM som krysset terskelen først (aktørene lages i rekkefølge, tidene vokser) får hvert sitt varsel; de to siste (det-5, det-6) er det som oppsummeres: rekkefølgen er bestemt av tiden, ikke av veggklokken
+    expect(keys.filter((r) => String(r["dedupe_key"]).startsWith("auth_failures:")).map((r) => String(r["dedupe_key"]))).toEqual([0, 1, 2, 3, 4].map((n) => `auth_failures:org:${noisy}:person:det-${n}:${bucket}`));
+    expect(keys).toHaveLength(6); // 5 per-aktør-varsler + ÉN storm
+  }, 120_000);
 
   it("A R20: 9 timer med storm (hver time en frisk støytenant) lar likevel det kritiske varselet gå ut ved første forsøk, uten å brenne forsøk", async () => {
     const victim = await rig.freshTenant();
