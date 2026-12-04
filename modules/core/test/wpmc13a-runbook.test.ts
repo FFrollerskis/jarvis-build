@@ -80,6 +80,24 @@ describe("struktur og ærlighet", () => {
     const forbidden = new RegExp([["Tob", "ias"], ["tswork", "flow"], ["FFroller", "skis"]].map((parts) => parts.join("")).join("|"));
     expect(doc).not.toMatch(forbidden);
   });
+
+  it("fiks-runde 2 (delta-review) er ført ærlig: stormen beholder intensjonene (NF-1), vakten er en snubletråd og ikke en sikkerhetsgrense (NF-4, NF-10, også i vaktens eget filhode), og NF-3, NF-7, NF-8 og NF-9 står som PARTIAL/DEFERRED med konsekvens", () => {
+    expect(section(4)).toContain("Intensjoner overlever stormen (NF-1)");
+    expect(read("modules/core/src/security-events/rules.ts")).toMatch(/\.\.\.storm\.minimum_response, \.\.\.def\.intents, \.\.\.extraIntents\(def\.id, events\)/);
+    const hooks = section(10);
+    for (const text of ["Kjørelengde-regelen er grov (NF-7)", "ULID", "<prefiks>-<32 hex>", "base64url", "IKKE gjort"]) expect(hooks, text).toContain(text);
+    const guard = section(11);
+    for (const text of ["SNUBLETRÅD", "ikke en sikkerhetsgrense", "Den reelle grensen er databasen", "Vaktens kjente grenser", "Kallsted-vakt for recorderen (NF-10)"]) expect(guard, text).toContain(text);
+    const header = read("modules/core/test/wpmc13a-structure-guard.test.ts");
+    expect(header).toContain("SNUBLETRÅD");
+    expect(header).toContain("IKKE en sikkerhetsgrense");
+    const deferred = section(15);
+    for (const id of ["NF-2", "NF-3", "NF-4", "NF-7", "NF-8", "NF-9", "NF-10"]) expect(deferred, id).toContain(id);
+    expect(deferred).toContain("kritisk varsel i tenant nr. 1001");
+    expect(deferred).toContain("`health_alert`-forbruker");
+    for (const id of ["D-H", "D-I", "D-J", "D-K", "Q-katalog", "Q-varselmelding"]) expect(section(16), id).toContain(id);
+    expect(doc).toContain("Fiks-runde 2 endrer ingen av disse radene og ingen rad i JX-matrisen");
+  });
 });
 
 describe("dokumentet følger koden", () => {
