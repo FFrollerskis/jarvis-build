@@ -328,6 +328,22 @@ describe("D (NF-2): første-varsel-reserven: et tenants første varsler kommer f
     expect(await r.send("critical", "t-y"), "y4-y6 lever til +90 min: y er fortsatt støyende (første-varsel-puljen er ledig)").toEqual(LIMITED);
   });
 
+  it("varsler som legges frem på nytt (sveipet prøver de samme hvert minutt) fornyer regnskapet: tre varsler som står fast holder tenanten støyende så lenge de legges frem", async () => {
+    const r = rig({ maxPerHour: 1, highReservePerHour: 0, criticalReservePerHour: 0, firstAlertReserveCriticalPerHour: 1, perTenantCriticalPerHour: 50 });
+    expect(await r.send("critical", "t-x")).toEqual(OK); // T0: taket (1) fullt
+    r.clock.ms = T0 + 1_000;
+    expect(await r.send("critical", "t-z"), "z bruker første-varsel-puljen").toEqual(OK);
+    r.clock.ms = T0 + 2_000;
+    const first = r.next();
+    for (let i = 0; i < 3; i += 1) expect(await r.send("critical", "t-y"), `y ${i}`).toEqual(LIMITED); // y1-y3 legges frem første gang
+    r.clock.ms = T0 + 50 * MIN;
+    for (let i = 0; i < 3; i += 1) expect(await r.sendAgain("critical", "t-y", first + i), `y ${i} på nytt`).toEqual(LIMITED); // de samme varslene på nytt (fornyer regnskapet)
+    r.clock.ms = T0 + HOUR + 2_000; // x og z er utløpt
+    expect(await r.send("critical", "t-w"), "w tar den ene vanlige plassen").toEqual(OK);
+    r.clock.ms = T0 + 70 * MIN;
+    expect(await r.send("critical", "t-y"), "y1-y3 ble sist lagt frem kl. +50 min (ikke +2 s): y er fortsatt støyende, selv om puljen er ledig").toEqual(LIMITED);
+  });
+
   it("klassene har hvert sitt regnskap: to høye varsler gjør ikke tenanten støyende for kritiske, og omvendt", async () => {
     const r = rig({ maxPerHour: 1, highReservePerHour: 0, criticalReservePerHour: 0 });
     expect(await r.send("critical", "t-x")).toEqual(OK); // taket (1) er fullt for alle klasser
