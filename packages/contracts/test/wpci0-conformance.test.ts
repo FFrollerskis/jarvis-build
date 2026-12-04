@@ -1,4 +1,7 @@
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { ciSkipFindings } from "../../../ops/acceptance/test/ci-skip-guard.mjs";
 import { CorrectionReceivedPayloadSchema, EVENT_REF_KINDS, EVENT_TYPE_REGISTRY, TaskCompletedPayloadSchema } from "../src/event-types.ts";
 import { EventEnvelopeV2Schema, parseEventEnvelopeV2, type EventEnvelopeV2 } from "../src/event-v2.ts";
 import { CI_EVENT_CATALOG, ciEventEntry, parseCiEventFromEnvelope } from "../src/learning-events.ts";
@@ -9,6 +12,7 @@ import { OperationalGateChangedEventSchema } from "../src/program/gate-events.ts
  * Regelen som bevises: ALT en DX1-produsent kan sende gyldig (innenfor realistiske ID-former) kan HF6 lese. Det motsatte (HF6 godtar mer enn DX1 produserer) er ikke et krav.
  * KJENTE GRENSER står som egne tester (ikke skjult): ID-er så lange at `kind:id` overstiger 120 tegn, og dedupe-nøkler som er rene tall, kan DX1 sende men HF6 avviser (lukket feil: aldri en stille avkorting).
  */
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const E1 = "3f2b8f2e-aaaa-4bbb-8ccc-0123456789ab";
 const TRACE = "0af7651916cd43dd8448eb211c80319c";
 const SPAN = "b7ad6b7169203331";
@@ -257,5 +261,11 @@ describe("OperationalGateChanged: katalogen peker på den autoritative kontrakte
     expect(OperationalGateChangedEventSchema.safeParse({ ...reopen, payload: { ...reopen.payload, new_status: "FAIL" } }).success).toBe(false);
     expect(EVENT_TYPE_REGISTRY.ownerOf("OperationalGateChanged")).toBe(entry?.owner_component);
     expect(EVENT_TYPE_REGISTRY.get("OperationalGateChanged")?.kind).toBe("external");
+  });
+});
+
+describe("meta-vakt (L1): ingen CI0-testfil er skippet, utsatt eller betinget", () => {
+  it("ingen wpci0-testfil har describe/it/test med skip, todo, only, fails, skipIf eller runIf (en skippet vakt gir en grønn, tom kjøring); filene vokter hverandre", () => {
+    expect(ciSkipFindings(ROOT)).toEqual([]);
   });
 });

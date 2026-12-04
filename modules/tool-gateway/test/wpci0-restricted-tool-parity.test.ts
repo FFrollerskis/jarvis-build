@@ -5,6 +5,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CI_TOOL_TOKEN_FORMAT, LEARNING_EXCLUDED_TOOL_KEYS, LEARNING_EXCLUDED_TOOL_PREFIXES, classifyTaskFamily } from "@jarvis/contracts";
+import { ciSkipFindings } from "../../../ops/acceptance/test/ci-skip-guard.mjs";
 import { CHAT_ACT_TIER } from "../src/chat-act-tier.ts";
 import { CHAT_DELEGATE_TIER } from "../src/chat-delegate-tier.ts";
 import { CHAT_READ_TIER } from "../src/chat-read-tier.ts";
@@ -229,5 +230,11 @@ describe("SKJEMAET: ekte verktøynavn består CI0s form, og ordinære handlinger
     const others = u.entries.filter((e) => !isSelectionLockedTool(e.tool_id, e.action) && e.sensitivity !== "restricted");
     const blocked = others.filter((e) => classifyTaskFamily(factsFor(e)).learning_blocks.includes("restricted_domain")).map(keyOf);
     expect(blocked).toEqual([]);
+  });
+});
+
+describe("meta-vakt (L1): ingen CI0-testfil er skippet, utsatt eller betinget", () => {
+  it("ingen wpci0-testfil har describe/it/test med skip, todo, only, fails, skipIf eller runIf (en skippet paritetsvakt gir en grønn, tom kjøring); filene vokter hverandre", () => {
+    expect(ciSkipFindings(ROOT)).toEqual([]);
   });
 });

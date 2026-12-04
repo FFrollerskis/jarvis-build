@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CI_PHASES, CI_PHASE_IDS, ciPhaseClosure, ciPhaseReadiness, type CiPhaseId } from "@jarvis/contracts";
+import { ciSkipFindings } from "../../../ops/acceptance/test/ci-skip-guard.mjs";
 import { contractFingerprint } from "../../../packages/contracts/src/program/hash.ts";
 import { collectRepoFacts, loadProgramData, makeFileReader } from "../../../packages/contracts/src/program/fs-loader.ts";
 import { evaluateGate, makeGateContext } from "../../../packages/contracts/src/program/gates.ts";
@@ -151,5 +152,11 @@ describe("programindeksen er ikke svekket av CI0 (repo-fakta)", () => {
     for (const path of ["infra/local/docker-compose.yml", "infra/local/service-env.mjs", ".env.example"]) expect(read(path), path).not.toMatch(/JARVIS_(?:LEARNING|RELATIONAL_LEARNING|CI)_/);
     const facts = collectRepoFacts(ROOT, data.manifest);
     expect(facts.tables.size).toBeGreaterThan(150);
+  });
+});
+
+describe("meta-vakt (L1): ingen CI0-testfil er skippet, utsatt eller betinget", () => {
+  it("ingen wpci0-testfil har describe/it/test med skip, todo, only, fails, skipIf eller runIf (en skippet fasevakt gir en grønn, tom kjøring); filene vokter hverandre", () => {
+    expect(ciSkipFindings(ROOT)).toEqual([]);
   });
 });

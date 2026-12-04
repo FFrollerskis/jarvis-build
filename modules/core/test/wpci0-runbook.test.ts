@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CI_EVENT_CATALOG, CI_PHASES, CI_SOURCE_MAP, TASK_FAMILIES } from "@jarvis/contracts";
+import { ciSkipFindings } from "../../../ops/acceptance/test/ci-skip-guard.mjs";
 import { loadProgramData, makeFileReader } from "../../../packages/contracts/src/program/fs-loader.ts";
 
 /**
@@ -212,5 +213,11 @@ describe("D-CI-alias (§9)", () => {
 
   it("alias-regelen og de beslektede repo-beslutningene står i dokumentet", () => {
     for (const text of ["tildeler aldri et `D-nnn`", "beslektet, ikke identisk", "aldri plantetekst", "D-378", "D-397", "D-496", "D-497"]) expect(doc, text).toContain(text);
+  });
+});
+
+describe("meta-vakt (L1): ingen CI0-testfil er skippet, utsatt eller betinget", () => {
+  it("ingen wpci0-testfil har describe/it/test med skip, todo, only, fails, skipIf eller runIf (en skippet dokumentvakt gir en grønn, tom kjøring); filene vokter hverandre", () => {
+    expect(ciSkipFindings(ROOT)).toEqual([]);
   });
 });

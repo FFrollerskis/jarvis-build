@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { ciSkipFindings } from "../../../ops/acceptance/test/ci-skip-guard.mjs";
 import { manifestWeakenings } from "../src/program/frozen-rules.ts";
 import { collectRepoFacts, loadProgramData } from "../src/program/fs-loader.ts";
 import { scanProgramIndex } from "../src/program/scan.ts";
@@ -734,5 +735,11 @@ describe("hjelpere er ikke vakuøse og leser det virkelige repoet", () => {
     expect(w.manifest.no_active_state).toEqual(data.manifest.no_active_state);
     expect(w.manifest.reserved_prefixes).toEqual(data.manifest.reserved_prefixes);
     expect(w.manifest.exclusive_names).toEqual(data.manifest.exclusive_names);
+  });
+});
+
+describe("meta-vakt (L1): ingen CI0-testfil er skippet, utsatt eller betinget", () => {
+  it("ingen wpci0-testfil har describe/it/test med skip, todo, only, fails, skipIf eller runIf (en skippet eierskapsvakt gir en grønn, tom kjøring); filene vokter hverandre", () => {
+    expect(ciSkipFindings(ROOT)).toEqual([]);
   });
 });
