@@ -42,6 +42,26 @@
       "component_id": "ci.experience-ledger",
       "min": "0.1.0",
       "max": "0.x"
+    },
+    {
+      "component_id": "ev.evolution-gates",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "jx.crm-calls",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ua.comms",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ua.conversation-graph",
+      "min": "0.1.0",
+      "max": "0.x"
     }
   ],
   "risk": {
@@ -57,6 +77,12 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
+  "pending_work": [
+    {
+      "wp": "WP-CI10",
+      "note": "Personskopet læring med stopp og glem, og forslag til personlighetslaget; krever DPIA og en eierflate før noe aktiveres.",
+      "reserved_migrations": []
+    }
+  ],
   "notes": []
 }

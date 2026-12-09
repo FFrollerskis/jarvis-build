@@ -35,8 +35,8 @@
       "packages/contracts/src/sweep-failures.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:d8c026fb1ddb992f42089c1e41955232aae627439f974f82e9c93fd6e03a10cd",
-    "changed_at": "2026-12-03T17:13:59.150Z"
+    "fingerprint": "sha256:d7cdf05e797ec905172a10aacdc7510f1f57c0afcf419bbdaad9bb961c9548e5",
+    "changed_at": "2026-12-03T19:52:55.263Z"
   },
   "code_paths": [
     "packages/contracts"

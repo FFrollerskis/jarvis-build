@@ -41,6 +41,16 @@
       "max": "0.x"
     },
     {
+      "component_id": "core.model-gateway",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.tasks",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "ev.eval-lab",
       "min": "0.1.0",
       "max": "0.x"
@@ -61,6 +71,12 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
+  "pending_work": [
+    {
+      "wp": "WP-CI5",
+      "note": "Datasettsplitt med skjult holdout, tak per kostnadspost med stopp ved budsjett og læringsøkonomi; kun sandkasse.",
+      "reserved_migrations": []
+    }
+  ],
   "notes": []
 }
