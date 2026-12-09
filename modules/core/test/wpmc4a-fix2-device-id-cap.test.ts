@@ -199,6 +199,26 @@ describe("C: DeviceService.registerDeviceOn (alle andre skrivere) avviser en ugy
   });
 });
 
+describe("C2: eierens billett (`createEnrollmentTicket --device`) kan ikke innsnevres til en id innrullingen avviser", () => {
+  it("513 tegn, tom id og NUL kaster InvalidDeviceIdError uten å skrive en billett; 512 tegn og ingen innsnevring virker", async () => {
+    const cast = await fx.newCast();
+    const org = await fx.addOrg(cast);
+    const tickets = async (): Promise<number> => fx.count("SELECT count(*)::int AS n FROM device_enrollment_tickets WHERE tenant_id = $1", [org.tenant]);
+    const before = await tickets();
+    for (const bad of [incompressible(DEVICE_ID_MAX_LENGTH + 1, "t1"), incompressible(2672, "t2"), "", `a${NUL}b`]) {
+      await expect(createEnrollmentTicket(admin, { tenant_id: org.tenant, person_id: cast.person, device_id: bad, device_kind: "iphone" }), `${bad.length}`).rejects.toBeInstanceOf(InvalidDeviceIdError);
+    }
+    expect(await tickets()).toBe(before);
+    const bound = incompressible(DEVICE_ID_MAX_LENGTH, "t-ok");
+    const created = await createEnrollmentTicket(admin, { tenant_id: org.tenant, person_id: cast.person, device_id: bound, device_kind: "iphone" });
+    await createEnrollmentTicket(admin, { tenant_id: org.tenant, person_id: cast.person, device_kind: "iphone" });
+    expect(await tickets()).toBe(before + 2);
+    // en billett innsnevret til en 512-tegns id kan brukes av nettopp den enheten
+    const service = new DeviceEnrollmentService({ pool: app, devices: new DeviceService(app), grants: new SessionGrantService(app), channelBindingMode: "observe" });
+    expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: bound, public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "enrollment_ticket", ticket: created.ticket } })).toMatchObject({ ok: true, device_id: bound });
+  });
+});
+
 describe("D: eldre enheter utover taket (opprettet før fiksen) kan fortsatt nedgraderes, få evidens og tilbakekalles: oppslag har ingen øvre grense", () => {
   // Lengder innenfor det `devices`- og hendelsesindeksene tar (under vinduet); ikke-kompressible, så de er ekte (ikke bare komprimerte) lange id-er.
   for (const length of [513, 700, 1200, 2000, 2600]) {

@@ -28,7 +28,7 @@ function roundBlock(text: string, round: number): string {
   return next < 0 ? text.slice(start) : text.slice(start, start + 3 + next);
 }
 
-for (const round of [1]) {
+for (const round of [1, 2]) {
   describe(`runbook §11: fiks-runde ${round}-mutantene`, () => {
     const block = roundBlock(section11(), round);
     const total = Number(new RegExp(`\\*\\*Fiks-runde ${round}: (\\d+) egne mutanter`).exec(block)?.[1]);
@@ -48,7 +48,7 @@ for (const round of [1]) {
       expect(Number(final?.[1]) + Number(final?.[2])).toBe(total);
       const equivalent = Number(final?.[2]);
       expect(Number(first?.[2]) - equivalent).toBeGreaterThanOrEqual(0);
-      expect(block).toMatch(/EKVIVALENT/);
+      if (equivalent > 0) expect(block).toMatch(/EKVIVALENT/);
       if (Number(first?.[2]) - equivalent > 0) expect(block).toMatch(/TESTHULL/);
     });
   });

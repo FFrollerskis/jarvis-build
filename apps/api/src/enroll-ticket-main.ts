@@ -41,7 +41,7 @@
 // til siden eieren faktisk trenger akkurat da (f.eks. `--path dashboard`),
 // uten en ekstra manuell navigering etter innrullering.
 import { ownerConfigOrExit } from "./owner.ts";
-import { ENROLLABLE_DEVICE_KINDS, EnrollableDeviceKindSchema } from "@jarvis/contracts";
+import { DEVICE_ID_MAX_LENGTH, ENROLLABLE_DEVICE_KINDS, EnrollableDeviceKindSchema, isNewDeviceId } from "@jarvis/contracts";
 import { adminConfigFromEnv, createEnrollmentTicket, createPool } from "@jarvis/core";
 
 function flag(name: string): string | undefined {
@@ -59,6 +59,12 @@ const ttlRaw = flag("ttl-minutes");
 const ttlMinutes = ttlRaw === undefined ? 15 : Number(ttlRaw);
 if (!Number.isFinite(ttlMinutes) || ttlMinutes <= 0 || ttlMinutes > 120) {
   console.error("ugyldig --ttl-minutes (1-120)");
+  process.exit(2);
+}
+
+// N-H1 (MC-4a fiks-runde 2): en billett innsnevret til en enhets-id innrullingen avviser (tom eller over 512 tegn) kunne aldri brukes. Valideres FØR noe kobles til databasen; meldingen bærer aldri verdien.
+if (deviceId !== undefined && !isNewDeviceId(deviceId)) {
+  console.error(`ugyldig --device (1 til ${DEVICE_ID_MAX_LENGTH} tegn)`);
   process.exit(2);
 }
 

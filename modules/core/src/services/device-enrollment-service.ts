@@ -9,6 +9,7 @@ import {
   deviceKindHoldsStepUpChannel,
   deviceKindSourceIsVerified,
   displayKindLabel,
+  isNewDeviceId,
   type DeviceEnrollmentDenialReason,
   type DeviceEnrollmentRequest,
   type DeviceKind,
@@ -21,7 +22,7 @@ import { writeAudit } from "./audit-writer.ts";
 import type { ChannelBindingMode } from "./device-authority.ts";
 import { trustCheck, writeTrustObservation, type DeviceTrustGate } from "./device-trust-gate.ts";
 import {
-  RevokedDeviceKeyError, UnsupportedDeviceKeyError, assertEd25519PublicKeyPem, type DeviceService
+  InvalidDeviceIdError, RevokedDeviceKeyError, UnsupportedDeviceKeyError, assertEd25519PublicKeyPem, type DeviceService
 } from "./device-service.ts";
 import { USABLE_MEMBERSHIP_SQL } from "./identity-service.ts";
 import type { SessionGrantService } from "./session-grant-service.ts";
@@ -516,6 +517,8 @@ export async function createEnrollmentTicket(
   },
   nowMs: number = Date.now()
 ): Promise<CreatedEnrollmentTicket> {
+  // N-H1 (MC-4a fiks-runde 2): en billett innsnevret til en enhets-id som innrullingen avviser (tom, NUL eller over 512 tegn) kunne aldri brukes; avvis den FØR noe skrives (eierens `--device`).
+  if (input.device_id !== undefined && !isNewDeviceId(input.device_id)) throw new InvalidDeviceIdError();
   const kind = input.device_kind === undefined ? "legacy_unknown" : EnrollableDeviceKindSchema.parse(input.device_kind);
   const ticket = `enr_${randomBytes(32).toString("base64url")}`;
   const ttlMinutes = input.ttl_minutes ?? 15;
