@@ -1,3 +1,4 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AUTHORITY_AUDIT_TYPES, AUTHORITY_POLICY_MAX_BYTES, EXTERNAL_TENANT_POLICY_TEMPLATE, OWNER_DEFAULT_POLICY, authorityPolicyDigest, parseAuthorityPolicy, type AuthorityPolicy } from "@jarvis/contracts";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
-import { AuthorityPolicyUsageError, describePolicy, diffPolicies, parseAuthorityPolicyArgs, runAuthorityPolicyCli } from "../src/authority-policy-cli.ts";
+import { AuthorityPolicyUsageError, describePolicy, diffPolicies, parseAuthorityPolicyArgs, policyWarnings, runAuthorityPolicyCli } from "../src/authority-policy-cli.ts";
+import { readPolicyFile, readPolicyStream } from "../src/authority-policy-io.ts";
 
 /**
  * WP-MC7 K9: eier-CLI-en for authority-policyer (`status`, `verify`, `template`, `seed`, `publish`) mot EKTE Postgres med en ADMIN-pool (som `migrate`-tjenesten på NAS): bruksfeil FØR databasen, dry-run som ikke skriver, typet bekreftelse, streng
@@ -45,12 +47,11 @@ async function tenant(relation: "external" | "owner_controlled" | null): Promise
 }
 
 interface Run { code: number; out: string; err: string }
-async function cli(argv: string[], over: { files?: Record<string, string>; stdin?: string; mode?: "off" | "observe" | "enforce"; owner?: string } = {}): Promise<Run> {
+async function cli(argv: string[], over: { files?: Record<string, string>; stdin?: string; owner?: string; ownerTenant?: string } = {}): Promise<Run> {
   const out: string[] = [];
   const err: string[] = [];
   const code = await runAuthorityPolicyCli(argv, {
-    owner: { owner_person_id: over.owner ?? OWNER, owner_tenant_id: "t-eier" }, pool: admin, io: { out: (l) => out.push(l), err: (l) => err.push(l) },
-    authorityV2Mode: over.mode ?? "enforce",
+    owner: { owner_person_id: over.owner ?? OWNER, owner_tenant_id: over.ownerTenant ?? "t-eier" }, pool: admin, io: { out: (l) => out.push(l), err: (l) => err.push(l) },
     readFile: (path) => { const text = over.files?.[path]; if (text === undefined) throw new Error("ENOENT"); return text; },
     readStdin: async () => { if (over.stdin === undefined) throw new Error("no_stdin"); return over.stdin; }
   });
@@ -118,11 +119,27 @@ describe("C: status og verify", () => {
     expect((await cli(["verify", "--tenant", "t-finnes-ikke"])).code).toBe(3);
   });
 
-  it("med AV-flagget står det en tydelig merknad om at policyen ikke håndheves; med observe/enforce står modusen", async () => {
+  it("A-F4/B-L4: modusen er UKJENT her (flagget settes kun i api og worker, ikke i migrate-tjenesten): merkelappen og merknaden sier det ærlig, og ingen utskrift påstår at policyen «ikke håndheves» eller at flagget er AV - uansett hva CLI-prosessens eget miljø inneholder", async () => {
     const t = await tenant("external");
-    expect((await cli(["status", "--tenant", t], { mode: "off" })).out).toContain("JARVIS_MC_AUTHORITY_V2 er AV");
-    expect((await cli(["status", "--tenant", t], { mode: "enforce" })).out).toContain("håndheving: enforce");
-    expect((await cli(["status", "--tenant", t], { mode: "enforce" })).out).not.toContain("er AV");
+    const saved = process.env["JARVIS_MC_AUTHORITY_V2"];
+    try {
+      for (const value of [undefined, "off", "observe", "enforce"]) {
+        if (value === undefined) delete process.env["JARVIS_MC_AUTHORITY_V2"];
+        else process.env["JARVIS_MC_AUTHORITY_V2"] = value;
+        const status = await cli(["status", "--tenant", t]);
+        expect(status.out, String(value)).toContain("håndheving: modus ukjent her: se api/worker");
+        expect(status.out, String(value)).toContain("settes kun i api og worker, ikke i denne tjenesten (migrate): modusen er ukjent her");
+        expect(status.out, String(value)).toContain("håndheves av api/worker når de kjører med enforce");
+        const dry = await cli(["seed", "--tenant", t, "--kind", "external", "--reason", "x"]);
+        expect(dry.out, String(value)).toContain("modusen er ukjent her");
+        for (const text of [status.out, dry.out]) {
+          expect(text, String(value)).not.toMatch(/håndheves ikke|er AV\b|håndheving: (off|observe|enforce)\b/);
+        }
+      }
+    } finally {
+      if (saved === undefined) delete process.env["JARVIS_MC_AUTHORITY_V2"];
+      else process.env["JARVIS_MC_AUTHORITY_V2"] = saved;
+    }
   });
 
   it("verify: alle versjoner leselige = exit 0; en uleselig rad (feil kontrollsum) = exit 3 og versjonen nevnes", async () => {
@@ -302,5 +319,237 @@ describe("F: visningsfunksjonene er rene og deterministiske", () => {
     expect(diffPolicies(EXTERNAL_TENANT_POLICY_TEMPLATE, EXTERNAL_TENANT_POLICY_TEMPLATE)).toEqual([]);
     const changed = derived((p) => { p.approval.contract_min = 1; });
     expect(diffPolicies(EXTERNAL_TENANT_POLICY_TEMPLATE, changed)).toEqual(["approval.contract_min: 2 -> 1"]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// G. advarsler (fiks-runde 1: B-L2, B-L5, B-M2, B-L3)
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+const ownerBase = (patch: (p: AuthorityPolicy) => void): AuthorityPolicy => { const copy = JSON.parse(JSON.stringify(OWNER_DEFAULT_POLICY)) as AuthorityPolicy; patch(copy); return copy; };
+const warnings = (policy: AuthorityPolicy, ownerTenant = false): string[] => policyWarnings(policy, { ownerTenant });
+const hasWarning = (policy: AuthorityPolicy, needle: string | RegExp, ownerTenant = false): boolean => warnings(policy, ownerTenant).some((w) => (typeof needle === "string" ? w.includes(needle) : needle.test(w)));
+
+describe("G: policyWarnings (rene advarsler, aldri en blokkering)", () => {
+  it("standardpolicyene har INGEN advarsler (verken for en eier-tenant eller en ekstern), og hver advarsel starter med `ADVARSEL: `", () => {
+    expect(warnings(OWNER_DEFAULT_POLICY, true)).toEqual([]);
+    expect(warnings(OWNER_DEFAULT_POLICY, false)).toEqual([]);
+    expect(warnings(EXTERNAL_TENANT_POLICY_TEMPLATE, false)).toEqual([]);
+    const loud = ownerBase((p) => {
+      p.classes.D = { authority: "deny", min_auth_strength: "passive" };
+      p.approval.approver_roles = ["finance"];
+      p.approval.distinct_device_always = true;
+      p.cross_entity.extra_actions = [{ tool_id: "crm", action: "share_contact" }];
+    });
+    const all = warnings(loud, true);
+    expect(all.length).toBeGreaterThanOrEqual(4);
+    for (const line of all) expect(line.startsWith("ADVARSEL: ")).toBe(true);
+  });
+
+  it("B-L2: klasse D = legacy og contract_min = 1: egne godkjennerroller, terskler, krav om beløpsgrense og distinkt enhet gjelder KUN v2-godkjenninger (en v1-godkjenning omgår dem); ikke ved contract_min 2, approval_only eller standardverdiene", () => {
+    const needle = "gjelder KUN v2-godkjenninger";
+    expect(hasWarning(ownerBase((p) => { p.approval.approver_roles = ["owner", "system"]; }), needle)).toBe(true);
+    expect(hasWarning(ownerBase((p) => { p.approval.approver_roles = ["system"]; }), needle)).toBe(true);
+    expect(hasWarning(ownerBase((p) => { p.thresholds = [{ currency: "NOK", at_least_minor: 5, approver_roles: ["owner"], require_distinct_device: false }]; }), needle)).toBe(true);
+    expect(hasWarning(ownerBase((p) => { p.approval.require_limit_for_amount = true; }), needle)).toBe(true);
+    expect(hasWarning(ownerBase((p) => { p.approval.distinct_device_always = true; }), needle)).toBe(true);
+    // ingen av de fire: standardverdiene
+    expect(hasWarning(OWNER_DEFAULT_POLICY, needle)).toBe(false);
+    // contract_min 2 eller klasse D = approval_only håndhever reglene (v1 er en nedgradering): ingen advarsel
+    expect(hasWarning(ownerBase((p) => { p.approval.contract_min = 2; p.approval.approver_roles = ["owner", "system"]; p.approval.require_limit_for_amount = true; }), needle)).toBe(false);
+    expect(hasWarning(ownerBase((p) => { p.classes.D = { authority: "approval_only", min_auth_strength: "passive" }; p.approval.approver_roles = ["owner", "system"]; }), needle)).toBe(false);
+    // PC-1 krever alltid v2, så et distinkt-enhet-krav for kryss-enhet alene er ikke omgåelig med v1
+    expect(hasWarning(ownerBase((p) => { p.cross_entity.require_distinct_device = true; }), needle)).toBe(false);
+  });
+
+  it("B-L5: distinkt enhet uten kilde (alltid, i en terskel eller for PC-1) gir advarselen `second_device_unavailable`; uten kravet er den borte", () => {
+    const needle = "second_device_unavailable";
+    expect(hasWarning(ownerBase((p) => { p.approval.distinct_device_always = true; }), needle)).toBe(true);
+    expect(hasWarning(ownerBase((p) => { p.thresholds = [{ currency: "NOK", at_least_minor: 5, approver_roles: ["owner"], require_distinct_device: true }]; }), needle)).toBe(true);
+    expect(hasWarning(ownerBase((p) => { p.cross_entity.require_distinct_device = true; }), needle)).toBe(true);
+    expect(hasWarning(ownerBase((p) => { p.thresholds = [{ currency: "NOK", at_least_minor: 5, approver_roles: ["owner"], require_distinct_device: false }]; }), needle)).toBe(false);
+    expect(hasWarning(OWNER_DEFAULT_POLICY, needle)).toBe(false);
+  });
+
+  it("B-L5: en terskel som ingen rolle kan oppfylle sammen med godkjennerlisten (også kumulativt: ALLE terskler fra beløpet må oppfylles av ÉN rolle) gir en advarsel per terskel; valutaer er uavhengige", () => {
+    const needle = /terskel fra (\d+) (\w+) \(minste enhet\): ingen rolle står både i godkjennerlisten og i alle terskler/;
+    const lines = (p: AuthorityPolicy): string[] => warnings(p).filter((w) => needle.test(w));
+    // disjunkt: godkjennerlisten [owner], terskelen [system]
+    const disjoint = ownerBase((p) => { p.thresholds = [{ currency: "NOK", at_least_minor: 100, approver_roles: ["system"], require_distinct_device: false }]; });
+    expect(lines(disjoint)).toHaveLength(1);
+    expect(lines(disjoint)[0]).toContain("fra 100 NOK");
+    // overlapp: ingen advarsel
+    expect(lines(ownerBase((p) => { p.approval.approver_roles = ["owner", "system"]; p.thresholds = [{ currency: "NOK", at_least_minor: 100, approver_roles: ["system"], require_distinct_device: false }]; }))).toEqual([]);
+    // kumulativt: T1 (fra 100) kan oppfylles av owner, men fra 500 gjelder BEGGE og felles rolle finnes ikke
+    const cumulative = ownerBase((p) => {
+      p.approval.approver_roles = ["owner", "system"];
+      p.thresholds = [
+        { currency: "NOK", at_least_minor: 100, approver_roles: ["owner"], require_distinct_device: false },
+        { currency: "NOK", at_least_minor: 500, approver_roles: ["system"], require_distinct_device: false }
+      ];
+    });
+    expect(lines(cumulative)).toHaveLength(1);
+    expect(lines(cumulative)[0]).toContain("fra 500 NOK");
+    // en annen valuta er uavhengig: terskelen i EUR bryr seg ikke om NOK-terskelen
+    const twoCurrencies = ownerBase((p) => {
+      p.approval.approver_roles = ["owner", "system"];
+      p.thresholds = [
+        { currency: "NOK", at_least_minor: 100, approver_roles: ["owner"], require_distinct_device: false },
+        { currency: "EUR", at_least_minor: 500, approver_roles: ["system"], require_distinct_device: false }
+      ];
+    });
+    expect(lines(twoCurrencies)).toEqual([]);
+  });
+
+  it("B-L5: roller som er modellert men ikke aktivert (MC-2) gir en advarsel per rolle, og en liste uten NOEN aktiv rolle gir en egen advarsel (godkjennerlisten: klasse D via v2 er låst); aktive roller gir ingen", () => {
+    const inactive = (p: AuthorityPolicy, role: string): boolean => warnings(p).some((w) => w.includes(`rollen ${role} er modellert men ikke aktivert`));
+    expect(inactive(ownerBase((p) => { p.approval.approver_roles = ["owner", "finance"]; }), "finance")).toBe(true);
+    expect(hasWarning(ownerBase((p) => { p.approval.approver_roles = ["owner", "finance"]; }), "har ingen aktiv rolle")).toBe(false);
+    const onlyFinance = ownerBase((p) => { p.approval.approver_roles = ["finance"]; });
+    expect(hasWarning(onlyFinance, "godkjennerlisten har ingen aktiv rolle (finance)")).toBe(true);
+    expect(hasWarning(onlyFinance, "klasse D via v2 er låst")).toBe(true);
+    expect(inactive(ownerBase((p) => { p.thresholds = [{ currency: "NOK", at_least_minor: 5, approver_roles: ["owner", "marketing"], require_distinct_device: false }]; }), "marketing")).toBe(true);
+    const roleB = ownerBase((p) => { p.classes.B = { authority: "roles", roles: ["marketing"], min_auth_strength: "active" }; });
+    expect(hasWarning(roleB, "klasse B (roles) har ingen aktiv rolle (marketing)")).toBe(true);
+    expect(hasWarning(ownerBase((p) => { p.classes.C = { authority: "roles", roles: ["developer", "owner"], min_auth_strength: "active" }; }), "klasse C (roles) har ingen aktiv rolle")).toBe(false);
+    expect(inactive(ownerBase((p) => { p.classes.C = { authority: "roles", roles: ["developer", "owner"], min_auth_strength: "active" }; }), "developer")).toBe(true);
+    // aktive roller (owner, system) gir ingen slik advarsel
+    expect(warnings(ownerBase((p) => { p.approval.approver_roles = ["owner", "system"]; p.classes.B = { authority: "roles", roles: ["owner", "system"], min_auth_strength: "active" }; }), false).some((w) => /modellert men ikke aktivert|ingen aktiv rolle/.test(w))).toBe(false);
+    // ingen aktive roller i en `legacy`-regel (roller ignoreres da): ingen advarsel
+    expect(hasWarning(ownerBase((p) => { p.classes.B = { authority: "legacy", roles: [], min_auth_strength: "passive" }; }), /ingen aktiv rolle/)).toBe(false);
+  });
+
+  it("B-M2/B-L5: klasse D = deny/approval_only i en EIER-tenant gir en advarsel som nevner at nødbryterne er unntatt; ikke i en ekstern tenant og ikke for legacy", () => {
+    for (const authority of ["deny", "approval_only"] as const) {
+      const policy = ownerBase((p) => { p.classes.D = { authority, min_auth_strength: "passive" }; });
+      const lines = warnings(policy, true).filter((w) => w.includes("i en eier-tenant"));
+      expect(lines, authority).toHaveLength(1);
+      expect(lines[0], authority).toContain(`klasse D = ${authority}`);
+      expect(lines[0], authority).toContain("Nødbryterne (kill switch og selvgjenoppretting) er unntatt");
+      expect(warnings(policy, false).some((w) => w.includes("i en eier-tenant")), authority).toBe(false);
+    }
+    expect(warnings(ownerBase((p) => { p.classes.D = { authority: "deny", min_auth_strength: "passive" }; }), true)[0]).toContain("nektes alminnelige klasse D-handlinger");
+    expect(warnings(ownerBase((p) => { p.classes.D = { authority: "approval_only", min_auth_strength: "passive" }; }), true).join("\n")).toContain("må ha en v2-godkjenning for alminnelige klasse D-handlinger");
+    expect(warnings(OWNER_DEFAULT_POLICY, true).some((w) => w.includes("i en eier-tenant"))).toBe(false);
+  });
+
+  it("B-L3: PC-1-utvidelsen (`extra_actions`) har en advarsel om målnøkkel og sammendrag; uten utvidelse er den borte", () => {
+    expect(hasWarning(ownerBase((p) => { p.cross_entity.extra_actions = [{ tool_id: "crm", action: "share_contact" }]; }), "PC-1-utvidelsen (extra_actions)")).toBe(true);
+    expect(hasWarning(OWNER_DEFAULT_POLICY, "PC-1-utvidelsen")).toBe(false);
+  });
+});
+
+describe("H: advarslene i selve CLI-utskriften (status, dry-run og bekreftet publisering); de blokkerer aldri", () => {
+  const FILE = "/policy/streng.json";
+
+  it("dry-run og bekreftet publisering på en EIER-tenant (relasjon owner_controlled) med klasse D = deny skriver advarselen FØR «DRY-RUN»/«Utført», exit 0, og policyen lagres", async () => {
+    const t = await tenant("owner_controlled");
+    const strict = ownerBase((p) => { p.classes.D = { authority: "deny", min_auth_strength: "passive" }; });
+    const dry = await cli(["publish", "--tenant", t, "--file", FILE, "--reason", "streng"], { files: { [FILE]: json(strict) } });
+    expect(dry.code).toBe(0);
+    expect(dry.out).toContain("ADVARSEL: klasse D = deny i en eier-tenant");
+    expect(dry.out.indexOf("ADVARSEL:")).toBeLessThan(dry.out.indexOf("DRY-RUN"));
+    expect(await rows(t)).toHaveLength(0);
+    const done = await cli(["publish", "--tenant", t, "--file", FILE, "--reason", "streng", "--confirm", t], { files: { [FILE]: json(strict) } });
+    expect(done.code).toBe(0);
+    expect(done.out).toContain("ADVARSEL: klasse D = deny i en eier-tenant");
+    expect(done.out).toContain("Utført: versjon 1");
+    expect(await rows(t)).toHaveLength(1);
+    // status viser advarselen for den GJELDENDE policyen
+    expect((await cli(["status", "--tenant", t])).out).toContain("ADVARSEL: klasse D = deny i en eier-tenant");
+  });
+
+  it("eierens egen konfigurerte tenant (uten organisasjonsprofil) er også en eier-tenant; en ekstern tenant med samme policy får ikke den advarselen, men v1-advarselen gjelder begge", async () => {
+    const own = await tenant(null);
+    const external = await tenant("external");
+    const strict = ownerBase((p) => { p.classes.D = { authority: "approval_only", min_auth_strength: "passive" }; p.approval.contract_min = 2; });
+    const forOwn = await cli(["publish", "--tenant", own, "--file", FILE, "--reason", "x"], { files: { [FILE]: json(strict) }, ownerTenant: own });
+    expect(forOwn.out).toContain("ADVARSEL: klasse D = approval_only i en eier-tenant");
+    const unprofiled = await cli(["publish", "--tenant", own, "--file", FILE, "--reason", "x"], { files: { [FILE]: json(strict) } });
+    expect(unprofiled.out).not.toContain("i en eier-tenant");
+    const forExternal = await cli(["publish", "--tenant", external, "--file", FILE, "--reason", "x"], { files: { [FILE]: json(strict) } });
+    expect(forExternal.out).not.toContain("i en eier-tenant");
+    const loose = ownerBase((p) => { p.approval.require_limit_for_amount = true; });
+    expect((await cli(["publish", "--tenant", external, "--file", FILE, "--reason", "x"], { files: { [FILE]: json(loose) } })).out).toContain("gjelder KUN v2-godkjenninger");
+  });
+
+  it("seed av standardpolicyene gir ingen advarsler", async () => {
+    for (const [relation, kind] of [["owner_controlled", "owner"], ["external", "external"]] as const) {
+      const t = await tenant(relation);
+      const r = await cli(["seed", "--tenant", t, "--kind", kind, "--reason", "oppstart"]);
+      expect(r.code).toBe(0);
+      expect(r.out).not.toContain("ADVARSEL");
+    }
+  });
+});
+
+describe("I: overlevende mutanter fra reviewene (L04, L07, L13)", () => {
+  it("L04: `seed` over en ULESELIG gjeldende versjon avvises (exit 3, `har allerede en policy (versjon 2)`), og ingenting skrives; `publish` er veien videre", async () => {
+    const t = await tenant("external");
+    await cli(["seed", "--tenant", t, "--kind", "external", "--reason", "oppstart", "--confirm", t]);
+    await admin.query(
+      "INSERT INTO authority_policies (tenant_id, version, policy, policy_digest, created_by, reason, supersedes) VALUES ($1, 2, $2::jsonb, $3, 'system:test_seed', 'korrupt', 1)",
+      [t, JSON.stringify(EXTERNAL_TENANT_POLICY_TEMPLATE), "2".repeat(64)]
+    );
+    const before = await rows(t);
+    const refused = await cli(["seed", "--tenant", t, "--kind", "external", "--reason", "igjen", "--confirm", t]);
+    expect(refused.code).toBe(3);
+    expect(refused.err).toContain("har allerede en policy (versjon 2)");
+    expect(refused.err).toContain("bruk «publish»");
+    expect(refused.out).not.toContain("Utført");
+    expect(await rows(t)).toEqual(before);
+    // også uten --confirm (dry-run) er det et avslag, ikke en «DRY-RUN» som lover noe som ikke kan skje
+    const dry = await cli(["seed", "--tenant", t, "--kind", "external", "--reason", "igjen"]);
+    expect(dry.code).toBe(3);
+    expect(dry.out).not.toContain("DRY-RUN");
+  });
+
+  it("L07: tenant-id har ankre i begge ender (ingen etterfølgende tegn, ingen store bokstaver), 2-64 tegn", () => {
+    const parse = (id: string): string => { try { parseAuthorityPolicyArgs(["status", "--tenant", id]); return "OK"; } catch (err) { return (err as Error).message; } };
+    expect(parse("t-ok")).toBe("OK");
+    expect(parse("ab")).toBe("OK");
+    expect(parse("a".repeat(64))).toBe("OK");
+    for (const bad of ["a", "a".repeat(65), "t-ok\n", "t-ok;drop", "t-okA", "t-ok æ", "t ok", " t-ok", "-t-ok", "_ab", "t-ok/..", `t-ok${String.fromCodePoint(0)}`]) {
+      expect(parse(bad), JSON.stringify(bad)).toMatch(/--tenant må være/);
+    }
+  });
+});
+
+describe("J: policyfil og stdin (grensene i `authority-policy-io.ts`)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "jarvis-policy-io-"));
+  const file = (name: string, content: string | Buffer): string => { const path = join(dir, name); writeFileSync(path, content); return path; };
+
+  it("en vanlig fil innenfor taket leses; en katalog, en enhet, en for stor fil og en manglende fil kastes (L13: filtype og størrelse), og taket er INKLUSIVT", () => {
+    expect(readPolicyFile(file("ok.json", json(OWNER_DEFAULT_POLICY)))).toBe(json(OWNER_DEFAULT_POLICY));
+    expect(readPolicyFile(file("exact.json", Buffer.alloc(AUTHORITY_POLICY_MAX_BYTES, 0x20))).length).toBe(AUTHORITY_POLICY_MAX_BYTES);
+    expect(() => readPolicyFile(file("big.json", Buffer.alloc(AUTHORITY_POLICY_MAX_BYTES + 1, 0x20)))).toThrow("not_a_regular_policy_file");
+    const sub = join(dir, "katalog");
+    mkdirSync(sub);
+    expect(() => readPolicyFile(sub)).toThrow("not_a_regular_policy_file");
+    expect(() => readPolicyFile("/dev/null")).toThrow("not_a_regular_policy_file");
+    expect(() => readPolicyFile("/dev/zero")).toThrow("not_a_regular_policy_file");
+    expect(() => readPolicyFile(join(dir, "finnes-ikke.json"))).toThrow(/ENOENT/);
+  });
+
+  it("stdin: en liten strøm leses ordrett (også tekstbiter); en strøm over taket stoppes etter første bit som passerer taket + 1 (resten leses aldri)", async () => {
+    async function* chunks(parts: Array<Buffer | string>, pulled: { n: number }): AsyncGenerator<Buffer | string> { for (const part of parts) { pulled.n += 1; yield part; } }
+    const small = { n: 0 };
+    expect(await readPolicyStream(chunks(["{\"a\":", Buffer.from("1}"), "\n"], small))).toBe("{\"a\":1}\n");
+    expect(small.n).toBe(3);
+    const big = { n: 0 };
+    const half = Buffer.alloc(AUTHORITY_POLICY_MAX_BYTES / 2 + 1, 0x20);
+    const text = await readPolicyStream(chunks([half, half, half, half], big));
+    expect(Buffer.byteLength(text)).toBe(half.length * 2);
+    expect(Buffer.byteLength(text)).toBeGreaterThan(AUTHORITY_POLICY_MAX_BYTES + 1);
+    expect(big.n).toBe(2);
+    // grensen er «mer enn taket + 1 byte»: taket + 2 byte i første bit stopper lesingen med én gang (CLI-en avviser den som «for stor»), taket + 1 gjør det ikke
+    const over = { n: 0 };
+    const stopped = await readPolicyStream(chunks([Buffer.alloc(AUTHORITY_POLICY_MAX_BYTES + 2, 0x20), Buffer.from("x")], over));
+    expect(stopped.length).toBe(AUTHORITY_POLICY_MAX_BYTES + 2);
+    expect(over.n).toBe(1);
+    const atLimit = { n: 0 };
+    const continued = await readPolicyStream(chunks([Buffer.alloc(AUTHORITY_POLICY_MAX_BYTES + 1, 0x20), Buffer.from("x")], atLimit));
+    expect(atLimit.n).toBe(2);
+    expect(continued.length).toBe(AUTHORITY_POLICY_MAX_BYTES + 2);
   });
 });

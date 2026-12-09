@@ -1,11 +1,11 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
-import { AUTHORITY_POLICY_MAX_BYTES, MC_AUTHORITY_V2_ENV, authorityPolicyDigest, parseAuthorityPolicy, type AuthorityPolicy } from "@jarvis/contracts";
+import { AUTHORITY_POLICY_MAX_BYTES, AUTHORITY_ROLES_ACTIVE, MC_AUTHORITY_V2_ENV, authorityPolicyDigest, parseAuthorityPolicy, type AuthorityPolicy } from "@jarvis/contracts";
 import { AuthorityPolicyService, type AuthorityPolicyStatus } from "@jarvis/core";
 
 /**
  * WP-MC7 (HF3 MC-7, D-497): EIER-CLI for authority-policyer på NAS, skilt fra prosess-inngangen (`authority-policy-main.ts`) slik at den kan testes uten å starte en prosess. Samme autoritet som `org-admin`/`device-trust` (D-131): en EKSPLISITT eier-handling på
- * eierens egen maskin med ADMIN-databasetilgang - ikke en nettverksrute (authority v2 har ingen rute som kan publisere en policy, og runtime-rollen kan kun seede versjon 1: databasevakten i migrasjon 165).
+ * eierens egen maskin med ADMIN-databasetilgang - ikke en nettverksrute (authority v2 har ingen rute som kan publisere en policy, og runtime-rollen har kun SELECT på `authority_policies`: migrasjon 165).
  *
  * Kommandoer (første argument):
  *   status    --tenant <id>                                                         les: tenantens relasjon, gjeldende policy (versjon, kontrollsum, innhold i klartekst) og historikk (skriver aldri)
@@ -16,7 +16,11 @@ import { AuthorityPolicyService, type AuthorityPolicyStatus } from "@jarvis/core
  *
  * Sikkerhet: skrivende kommandoer er en DRY-RUN uten `--confirm`; `--confirm` må være NØYAKTIG tenant-id-en. Ukjente flagg og duplikater avvises. Policyen valideres av `parseAuthorityPolicy` (lukket, strengt format; en kun-lese-rolle kan aldri stå i en
  * autoritetsliste), og databasen kontrollerer versjonen (monoton, hullfri) og rolleordforrådet på nytt. Historikken kan aldri endres eller slettes (append-only). Begrunnelsen skannes for hemmeligheter før lagring og skrives aldri ut igjen her.
- * Med JARVIS_MC_AUTHORITY_V2 AV lagres policyen, men håndheves ikke (kommandoen sier det); en ny versjon gjør utestående godkjenninger v2 under den forrige ugyldige (policy_version_mismatch).
+ * Modusen (JARVIS_MC_AUTHORITY_V2) settes KUN i api og worker, aldri i `migrate`-tjenesten der denne CLI-en kjører: CLI-en leser den derfor ikke og sier ærlig at modusen er ukjent her (fiks-runde 1, A-F4/B-L4). En ny versjon gjør utestående godkjenninger v2 under den
+ * forrige ugyldige (policy_version_mismatch).
+ *
+ * ADVARSLER (`policyWarnings`, kun informasjon: aldri en blokkering): v1-godkjenninger omgår godkjennerreglene når klasse D = legacy og contract_min = 1 (B-L2); policyer som aldri kan oppfylles eller som låser (distinkt enhet uten kilde, terskel-roller uten felles rolle med godkjennerlisten,
+ * modellerte men ikke aktiverte roller, klasse D = deny/approval_only i en eier-tenant; B-L5, B-M2) og PC-1-utvidelsens begrensninger (B-L3).
  */
 export interface AuthorityPolicyIo {
   out(line: string): void;
@@ -26,11 +30,9 @@ export interface AuthorityPolicyIo {
 export interface AuthorityPolicyContext {
   /** Den konfigurerte eieren (aktøren i revisjon og `created_by`). */
   owner: { owner_person_id: string; owner_tenant_id: string };
-  /** ADMIN-pool (omgår RLS; kun admin kan publisere versjon 2 og senere). */
+  /** ADMIN-pool (omgår RLS; KUN admin kan skrive en policy: runtime-rollen har ikke INSERT). */
   pool: pg.Pool;
   io: AuthorityPolicyIo;
-  /** Er JARVIS_MC_AUTHORITY_V2 PÅ (observe/enforce)? Kun informasjon i utskriften. */
-  authorityV2Mode: "off" | "observe" | "enforce";
   /** Leser en policyfil (høyst `AUTHORITY_POLICY_MAX_BYTES` byte). */
   readFile(path: string): string;
   /** Leser policyen fra stdin (høyst `AUTHORITY_POLICY_MAX_BYTES` byte). */
@@ -168,7 +170,90 @@ function effectNote(relation: string | null, status: AuthorityPolicyStatus): str
   return "Ingen policy: eierens egen tenant følger dagens oppførsel (implisitt versjon 0, standardpolicyen for eier).";
 }
 
-const OFF_NOTE = `MERK: ${MC_AUTHORITY_V2_ENV} er AV - policyen lagres, men håndheves ikke før flagget er observe/enforce (docs/runbooks/WPMC7_AUTHORITY_V2.md).`;
+/**
+ * A-F4/B-L4: modusen er ukjent HER. Flagget settes kun i api og worker (aldri i `migrate`-tjenesten der CLI-en kjører), så en utskrift av `process.env` ville alltid sagt «off» også når api/worker kjører `enforce`. Merkelappen og merknaden sier det ærlig og påstår aldri at policyen
+ * «ikke håndheves».
+ */
+const MODE_LABEL = "modus ukjent her: se api/worker";
+const MODE_NOTE = `MERK: ${MC_AUTHORITY_V2_ENV} settes kun i api og worker, ikke i denne tjenesten (migrate): modusen er ukjent her. Policyen håndheves av api/worker når de kjører med enforce (observe reviderer kun; uten flagget gjelder dagens oppførsel). Se docs/runbooks/WPMC7_AUTHORITY_V2.md.`;
+
+export interface PolicyWarningOptions {
+  /** Tenanten er en eier-tenant (organisasjonens relasjon `owner_controlled`, eller eierens egen tenant). */
+  readonly ownerTenant: boolean;
+}
+
+/**
+ * ADVARSLER om en policy (rene, kun informasjon; aldri en blokkering - eieren kan ha en grunn): hver linje starter med `ADVARSEL:` og bærer kun enum/tall/rolle-/id-mønstre fra den validerte policyen.
+ *  - B-L2: klasse D = legacy og contract_min = 1: godkjennerrollene, terskler, krav om beløpsgrense og distinkt enhet gjelder KUN v2-godkjenninger (en v1-godkjenning fra en eier omgår dem).
+ *  - B-L5: distinkt enhet krever en kilde som ikke finnes før MC-4b (hver slik godkjenning avslås: `second_device_unavailable`); en terskel ingen rolle kan oppfylle sammen med godkjennerlisten; roller som er modellert men ikke aktivert (MC-2: `role_not_activated`) og lister uten en aktiv rolle.
+ *  - B-M2/B-L5: klasse D = deny/approval_only i en eier-tenant (nødbryterne er unntatt).
+ *  - B-L3: PC-1-utvidelsen (`extra_actions`) har begrensninger.
+ */
+export function policyWarnings(policy: AuthorityPolicy, options: PolicyWarningOptions): string[] {
+  const warnings: string[] = [];
+  const active: readonly string[] = AUTHORITY_ROLES_ACTIVE;
+  const { approval } = policy;
+  const rolesOf = (list: readonly string[]): string => list.join(",");
+  const warn = (text: string): void => { warnings.push(`ADVARSEL: ${text}`); };
+
+  if (policy.classes.D.authority === "legacy" && approval.contract_min === 1) {
+    const customRoles = rolesOf(approval.approver_roles) !== "owner";
+    if (customRoles || policy.thresholds.length > 0 || approval.require_limit_for_amount || approval.distinct_device_always) {
+      warn("klasse D = legacy og contract_min = 1: godkjennerrollene, terskler, krav om beløpsgrense og distinkt enhet gjelder KUN v2-godkjenninger; en v1-godkjenning fra en eier omgår dem (sett contract_min = 2 eller klasse D = approval_only for å håndheve dem).");
+    }
+  }
+
+  const distinctRequired = approval.distinct_device_always || policy.thresholds.some((t) => t.require_distinct_device) || policy.cross_entity.require_distinct_device;
+  if (distinctRequired) {
+    warn("policyen krever distinkt enhet (andre-enhet-bevis), men produksjonen har ingen kilde for beviset før MC-4b (DEFERRED): hver slik godkjenning avslås med second_device_unavailable (fail closed).");
+  }
+
+  const seenThresholds = new Set<string>();
+  for (const threshold of policy.thresholds) {
+    const key = `${threshold.currency}:${threshold.at_least_minor}`;
+    if (seenThresholds.has(key)) continue;
+    seenThresholds.add(key);
+    // ALLE terskler som gjelder fra dette beløpet må oppfylles av ÉN rolle som også står i godkjennerlisten (`resolveApprover`)
+    const applying = policy.thresholds.filter((other) => other.currency === threshold.currency && other.at_least_minor <= threshold.at_least_minor);
+    const satisfiable = approval.approver_roles.filter((role) => applying.every((other) => other.approver_roles.includes(role)));
+    if (satisfiable.length === 0) {
+      warn(`terskel fra ${threshold.at_least_minor} ${threshold.currency} (minste enhet): ingen rolle står både i godkjennerlisten og i alle terskler som gjelder fra det beløpet; hver godkjenning fra dette beløpet avslås (approver_role_not_permitted).`);
+    }
+  }
+
+  const lists: ReadonlyArray<readonly [string, readonly string[], boolean]> = [
+    ["godkjennerlisten", approval.approver_roles, true],
+    ...policy.thresholds.map((t): readonly [string, readonly string[], boolean] => [`terskelen fra ${t.at_least_minor} ${t.currency}`, t.approver_roles, true]),
+    ["klasse B (roles)", policy.classes.B.roles, policy.classes.B.authority === "roles"],
+    ["klasse C (roles)", policy.classes.C.roles, policy.classes.C.authority === "roles"]
+  ];
+  const inactive = new Set<string>();
+  for (const [name, roles, required] of lists) {
+    if (!required) continue;
+    for (const role of roles) if (!active.includes(role)) inactive.add(role);
+    if (roles.length > 0 && !roles.some((role) => active.includes(role))) {
+      warn(`${name} har ingen aktiv rolle (${rolesOf(roles)}): ingen medlemskap kan holde dem i dag (MC-2: role_not_activated), så ingen kan bruke listen${name === "godkjennerlisten" ? " (klasse D via v2 er låst)" : ""}.`);
+    }
+  }
+  for (const role of [...inactive].sort()) {
+    warn(`rollen ${role} er modellert men ikke aktivert (MC-2: role_not_activated): ingen medlemskap kan holde den før den aktiveres, så den gir ingen autoritet i dag.`);
+  }
+
+  if (options.ownerTenant && (policy.classes.D.authority === "deny" || policy.classes.D.authority === "approval_only")) {
+    const effect = policy.classes.D.authority === "deny" ? "nektes alminnelige klasse D-handlinger" : "må ha en v2-godkjenning for alminnelige klasse D-handlinger";
+    warn(`klasse D = ${policy.classes.D.authority} i en eier-tenant: den suverene eieren ${effect} (D-41: ingen kunstig sperre). Nødbryterne (kill switch og selvgjenoppretting) er unntatt og virker uansett.`);
+  }
+
+  if (policy.cross_entity.extra_actions.length > 0) {
+    warn("PC-1-utvidelsen (extra_actions): en utvidet handling registrert som klasse A uten mål-nøkkel slipper gjennom (lesing), mens B/C/D uten mål nektes (cross_entity_target_missing); eier-varselets sammendrag har ikke mål eller beløp for utvidede handlinger (kun for den reserverte listen).");
+  }
+  return warnings;
+}
+
+/** En eier-tenant: organisasjonens relasjon er `owner_controlled`, eller det er eierens egen (konfigurerte) tenant. */
+function isOwnerTenant(ctx: AuthorityPolicyContext, tenant: string, relation: string | null): boolean {
+  return relation === "owner_controlled" || tenant === ctx.owner.owner_tenant_id;
+}
 
 async function relationOf(pool: pg.Pool, tenant: string): Promise<{ exists: boolean; relation: string | null }> {
   const tenantRow = await pool.query("SELECT 1 FROM tenants WHERE tenant_id = $1", [tenant]);
@@ -188,16 +273,17 @@ async function status(ctx: AuthorityPolicyContext, tenant: string): Promise<numb
   const current = await service.current(tenant);
   io.out("");
   io.out(`Authority-policy for ${tenant}:`);
-  io.out(`  relasjon:   ${info.relation ?? "ingen organisasjonsprofil"}   håndheving: ${ctx.authorityV2Mode}`);
+  io.out(`  relasjon:   ${info.relation ?? "ingen organisasjonsprofil"}   håndheving: ${MODE_LABEL}`);
   io.out(`  ${effectNote(info.relation, current)}`);
   if (current.state === "ok") {
     io.out(`  versjon ${current.record.version}  kontrollsum ${current.record.policy_digest}`);
     for (const line of describePolicy(current.record.policy)) io.out(`    ${line}`);
+    for (const line of policyWarnings(current.record.policy, { ownerTenant: isOwnerTenant(ctx, tenant, info.relation) })) io.out(`  ${line}`);
   }
   const history = await service.history(tenant, 10);
   io.out(`  historikk (${history.length}):`);
   for (const h of history) io.out(`    v${h.version}${h.supersedes !== null ? ` (etter v${h.supersedes})` : ""} ${h.created_at.toISOString()} av ${h.created_by} ${h.readable ? "ok" : "ULESELIG"}`);
-  if (ctx.authorityV2Mode === "off") io.out(`  ${OFF_NOTE}`);
+  io.out(`  ${MODE_NOTE}`);
   io.out("");
   return 0;
 }
@@ -289,7 +375,8 @@ async function write(ctx: AuthorityPolicyContext, args: AuthorityPolicyArgs, mod
     io.out(changes.length === 0 ? "  ingen endring mot gjeldende policy (en ny versjon ugyldiggjør likevel utestående godkjenninger v2)" : `  endringer mot v${current.record.version}:`);
     for (const line of changes) io.out(`    ${line}`);
   }
-  if (ctx.authorityV2Mode === "off") io.out(`  ${OFF_NOTE}`);
+  for (const line of policyWarnings(policy, { ownerTenant: isOwnerTenant(ctx, tenant, info.relation) })) io.out(`  ${line}`);
+  io.out(`  ${MODE_NOTE}`);
   if (confirm === undefined) {
     io.out(`  DRY-RUN: ingenting er skrevet. Kjør igjen med --confirm ${tenant} for å utføre.`);
     io.out("");

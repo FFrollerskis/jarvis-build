@@ -81,6 +81,16 @@ describe("A: kildevakter", () => {
     expect(offenders).toEqual([]);
   });
 
+  it("A-F4 (fiks-runde 1): flagget LESES (authorityV2Mode/authorityV2ConfigProblems) kun i `authority-v2-wiring.ts` (api og worker): policy-CLI-en kjører i migrate-tjenesten der flagget aldri settes, og leser det ikke", () => {
+    const readers = readdirSync(resolve(REPO, "apps/api/src"), { recursive: true, encoding: "utf8" })
+      .filter((f) => f.endsWith(".ts"))
+      .filter((f) => /\bauthorityV2Mode\(|\bauthorityV2ConfigProblems\(/.test(codeOf(readFileSync(resolve(REPO, "apps/api/src", f), "utf8"))));
+    expect(readers).toEqual(["authority-v2-wiring.ts"]);
+    const cli = codeOf(readFileSync(resolve(REPO, "apps/api/src/authority-policy-cli.ts"), "utf8"));
+    const cliMain = codeOf(readFileSync(resolve(REPO, "apps/api/src/authority-policy-main.ts"), "utf8"));
+    for (const source of [cli, cliMain]) expect(source).not.toMatch(/process\.env|authorityV2Mode|authorityV2ConfigProblems/);
+  });
+
   it("ingen ny HTTP-rute for authority v2 i denne pakken (policyer styres kun av eier-CLI-en på NAS; ingen rute kan publisere en policy)", () => {
     const server = codeOf(readFileSync(resolve(REPO, "apps/api/src/server.ts"), "utf8"));
     expect(server).not.toMatch(/\/authority|authority_policies|AuthorityPolicyService|AuthorityV2Gate/);
@@ -235,6 +245,26 @@ describe("D: observe/enforce", () => {
     expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ msg: "mc_authority_v2_startup_failed_refusing_to_start" });
     expect(exit).toHaveBeenCalledWith(1);
   });
+
+  it("fiks-runde 1 (B-L6/W06): hver av de fem oppstartsprobene spør FAKTISK etter riktig tabell og kolonnene migrasjonen innfører, uten å lese rader (en probe byttet til `SELECT 1` ville latt en manglende migrasjon passere)", async () => {
+    const seen: string[] = [];
+    const client = { query: async () => ({ rows: [], rowCount: 0 }), release: () => undefined };
+    const pool = { query: async (sql: string) => { seen.push(sql); return { rows: [], rowCount: 0 }; }, connect: async () => client } as unknown as pg.Pool;
+    await startAuthorityV2({ pool, authority: AUTHORITY, env: { [FLAG]: "observe" }, log: () => undefined });
+    expect(seen).toHaveLength(5);
+    const expected: Array<[RegExp, string[]]> = [
+      [/FROM person_tenants/, ["status", "org_roles", "limits", "valid_from", "valid_to", "membership_epoch"]],
+      [/FROM devices/, ["trust_state", "device_kind_source"]],
+      [/FROM device_posture_evidence/, ["evidence_kind"]],
+      [/FROM authority_policies/, ["tenant_id", "version", "policy", "policy_digest"]],
+      [/FROM approvals/, ["contract_version", "policy_version", "request_digest", "amount_minor", "currency", "target", "approver_epoch"]]
+    ];
+    expected.forEach(([table, columns], index) => {
+      expect(seen[index], `probe ${index + 1}`).toMatch(table);
+      for (const column of columns) expect(seen[index], `probe ${index + 1} ${column}`).toContain(column);
+      expect(seen[index], `probe ${index + 1}`).toMatch(/LIMIT 0$/);
+    });
+  });
 });
 
 describe("E: AU6-vakten (ekstern tenant i owner_tenants)", () => {
@@ -310,7 +340,9 @@ describe("F: wiring ende til ende (to tenants, flere personer)", () => {
       const externalMember = await gateway.authorize({ identity: identity("p-mc7w-other", B), toolCall: call });
       expect(own.reason).toBe("class_b_reversible_internal");
       expect(otherInOwn.reason).toBe("class_b_reversible_internal");
-      expect(externalMember.reason).toBe(mode === "enforce" ? "authority_v2_no_policy_external_tenant" : "class_b_reversible_internal");
+      // utad er v2-avslaget den grove, klientsikre koden (B-M1); den fulle koden står i policy-journalen
+      expect(externalMember.reason).toBe(mode === "enforce" ? "action_not_permitted" : "class_b_reversible_internal");
+      if (mode === "enforce") expect(gateway.auditLog.find((event) => event.decision_id === externalMember.decision_id)?.reason).toBe("authority_v2_no_policy_external_tenant");
     }
   });
 });
