@@ -70,6 +70,9 @@ Kanter: `DISCOVERED -> SANDBOX -> VERIFIED -> APPROVED -> ACTIVE`, og enhver ikk
   (aktøren er det kalleren oppgir); for APPROVED og eierens ACTIVE bevises det av den signerte godkjenningen (§5).
 - Tjenesten sjekker i denne rekkefølgen, og hver avvisning har en lukket årsak og en stabil DX0-kode (`errors.ts`; ingen ny kode er innført): idempotens, finnes skill og versjon, ferskt hode (`expected_prev_hash`), kant/aktør/klasse, godkjenning eller bevis,
   så i én transaksjon under tenantens advisory-lås: alt på nytt mot databasens egen tilstand, engangsbruk, avvikling av forrige ACTIVE, innsetting og revisjon. Et avslått forsøk revideres også (`capability_registry.transition_denied`).
+- **Idempotens** (`idempotency_key`, unik per tenant): en gjentakelse gir den lagrede raden og aldri en ny rad, men KUN for den samme handlingen. En overgang må ha samme skill, versjon, måltilstand og aktør (og samme `approval_ref` når den oppgis);
+  en registrering må ha samme versjon, aktør, spesifikasjon (hash) og skill (slug for en ny skill, id for en ny versjon) og får de LAGREDE klassene tilbake (aldri regnet på nytt mot en katalog som kan ha flyttet seg). Alt annet gir `idempotency_conflict`.
+  Avviklingen av forrige ACTIVE får en avledet nøkkel (`sup.` + 40 tegn av SHA-256 av kallerens nøkkel), så en lang nøkkel aldri sprenger lengdegrensen.
 
 ## 5. Godkjenning (porten `ActivationAuthorityPort`)
 
@@ -143,9 +146,12 @@ Registeret krever en injisert port som VERIFISERER en godkjenning (`verify(ref, 
 Alle tester kjører mot ekte embedded Postgres 16 som runtime-rollen (`jarvis_ev18`, medlem av `jarvis_app`, NOSUPERUSER, NOBYPASSRLS); superbruker brukes kun til å så og til å tukle. Kjør som OS-bruker `postgres`:
 `pnpm exec vitest run --maxWorkers=2 modules/capability-registry/test`.
 
-- Enhet og orakel: `skill`, `risk` (fast seed), `lifecycle` (uavhengig orakel over 2268 kombinasjoner), `errors`, `drift`.
-- Database: skjema, backstop (trigger-matrise og tamper), registrering, overganger, leser, seeding, drift, ekte registre, hendelser.
-- Vakter: importgraf og tripwires (a)-(f).
+- Enhet og orakel: `skill` (46), `risk` (65; fast seed), `lifecycle` (41; uavhengig orakel over 2268 kombinasjoner), `errors` (7), `drift` (15).
+- Database: `wpev18-db-schema` (11), `wpev18-db-backstop` (36; trigger-matrise, tamper), `wpev18-service-register` (28), `wpev18-service-transition` (56; samtidighet, godkjenning, idempotens), `wpev18-reader` (22),
+  `wpev18-seed-drift` (25; også 510 skills over listetaket), `wpev18-seed-real` (15; de ekte registrene), `wpev18-events` (10).
+- Vakter: `wpev18-importgraph` (12) og `wpev18-tripwires` (18; vaktene (a)-(f)).
+- Totalt 15 filer og 407 tester. Mutasjonsbevis (byggerens verktøy, utenfor repoet): 147 mutanter mot sluttkoden (kanttabell, aktør per kant, bevis per kant, godkjenningens binding, replay og utløp, klasseberegning, maks én ACTIVE,
+  hash TS mot SQL, trigger-backstop, `UNIQUE (tenant_id, approval_ref)`, optimistisk samtidighet, seeding og drift, leser mot skriver, importgraf, tenant-RLS, K9-etiketten), alle drept av testene.
 
 `NOT VERIFIED`: ingenting kjørt på NAS eller live; seeding av hele produksjonsmanifestet; konformitet mot den ekte CI0-katalogen; aktiveringsautoritetens ekte signering; samtidighet utover det embedded Postgres viser (to forbindelser mot én instans).
 
