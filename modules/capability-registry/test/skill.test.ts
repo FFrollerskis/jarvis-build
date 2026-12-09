@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { CAPABILITY_ID_FORMAT, CAPABILITY_SLUG_FORMAT } from "@jarvis/contracts";
+import { EvalSuiteSchema, suiteDigest } from "@jarvis/self-modification";
 import { CapabilityRegistryError } from "../src/errors.ts";
 import {
   MAX_SPEC_BYTES, MAX_TOOL_REFS, canonicalSpecText, capabilityIdFromRandomHex, compareVersions, grandfatheredCapabilityId, hashSpecText, parseSkillSpec, parseVersion, slugForTool, specFromStoredText, specHash
@@ -204,5 +205,33 @@ describe("identitet: stabil, opak id og lesbar slug", () => {
     expect(compareVersions("2.0.0", "1.99.99")).toBeGreaterThan(0);
     expect(reasonOf(() => parseVersion("1.0"))).toBe("spec_invalid:version");
     expect(reasonOf(() => parseVersion("1.0.0-rc1"))).toBe("spec_invalid:version");
+  });
+});
+
+describe("eval_suite_ref er i `suiteDigest`-format (EV-4)", () => {
+  const suite = EvalSuiteSchema.parse({
+    suite_id: "golden-suite",
+    version: 1,
+    tasks: [{ id: "t1", category: "norwegian", prompt: "Oppsummer en faktisk, anonymisert driftsoppgave", origin_ref: "issue.1", pass_threshold: 0.8, human_labelled: false }]
+  });
+
+  it("digesten fra den ekte `suiteDigest` (SHA-256, små heksadesimale tegn) godtas som `eval_suite_ref.digest`", () => {
+    const digest = suiteDigest(suite);
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    const spec = parseSkillSpec({ tool_refs: [{ tool_id: "notes", action: "read_notes" }], eval_suite_ref: { suite_id: suite.suite_id, digest } });
+    expect(spec.eval_suite_ref).toEqual({ suite_id: "golden-suite", digest });
+  });
+
+  it("en endret suite gir en annen digest, og registerets referanse følger den (spec_hash endres)", () => {
+    const changed = EvalSuiteSchema.parse({ ...suite, version: 2 });
+    const a = parseSkillSpec({ tool_refs: [{ tool_id: "notes", action: "read_notes" }], eval_suite_ref: { suite_id: suite.suite_id, digest: suiteDigest(suite) } });
+    const b = parseSkillSpec({ tool_refs: [{ tool_id: "notes", action: "read_notes" }], eval_suite_ref: { suite_id: suite.suite_id, digest: suiteDigest(changed) } });
+    expect(suiteDigest(changed)).not.toBe(suiteDigest(suite));
+    expect(hashSpecText(canonicalSpecText(a))).not.toBe(hashSpecText(canonicalSpecText(b)));
+  });
+
+  it("KJENT FORSKJELL (meldt): EV-4 tillater et fritt `suite_id`, registeret krever ID-alfabetet (ingen mellomrom eller norske tegn) fordi ingen fritekst skal inn i registeret", () => {
+    expect(EvalSuiteSchema.safeParse({ ...suite, suite_id: "gull suite æøå" }).success).toBe(true);
+    expect(reasonOf(() => parseSkillSpec({ tool_refs: [{ tool_id: "notes", action: "read_notes" }], eval_suite_ref: { suite_id: "gull suite æøå", digest: SHA_A } }))).toBe("spec_invalid:eval_suite_ref.suite_id");
   });
 });

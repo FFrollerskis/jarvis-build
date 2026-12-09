@@ -11,7 +11,7 @@ import { CapabilityRegistryError, type RegistryReason } from "./errors.ts";
 import { assessEdge, checkApproval, policyRefsFor, validateEvidence, type Evidence } from "./lifecycle.ts";
 import { cryptoIds, type CapabilityEventPublisher, type RegistryClock, type RegistryIds } from "./ports.ts";
 import { resolveRegistrationClasses, toolFacts, type RegistrationClasses, type ToolFacts } from "./risk.ts";
-import { compareVersions, grandfatheredCapabilityId, hashSpecText, parseSkillSpec, specFromStoredText, type SkillSpec } from "./skill.ts";
+import { compareVersions, grandfatheredCapabilityId, hashSpecText, parseSkillSpec, specFromStoredText, specHash, type SkillSpec } from "./skill.ts";
 import {
   exportChain, findSkillById, findSkillBySlug, findTransitionByApproval, findTransitionByIdempotencyKey, findVersionHead, hasGrandfathered, insertSkill, insertTransition, insertVersion, lockTenant, readHead,
   verifyInDatabase, versionHeads
@@ -233,7 +233,7 @@ export class CapabilityLifecycleService {
     return withTenantTransaction(this.pool, p.tenant_id, async (client) => {
       await lockTenant(client, p.tenant_id);
       const replay = await findTransitionByIdempotencyKey(client, p.tenant_id, p.idempotency_key);
-      if (replay !== null) return this.replayOfRegistration(client, p.tenant_id, replay, p.actor, p.version, p.slug, classes);
+      if (replay !== null) return this.replayOfRegistration(client, p.tenant_id, replay, { actor: p.actor, version: p.version, slug: p.slug, ev_capability_id: null, spec_hash: specHash(spec) });
       if ((await findSkillBySlug(client, p.tenant_id, p.slug)) !== null) throw new CapabilityRegistryError("slug_taken");
       const entry = await this.createRows(client, p.tenant_id, {
         newSkill: { id, slug: p.slug, origin }, id, version: p.version, spec, classes, actor: p.actor, to: "DISCOVERED", evidence: { kind: "registration", source_ref: p.source_ref },
@@ -253,7 +253,7 @@ export class CapabilityLifecycleService {
       await lockTenant(client, p.tenant_id);
       const replay = await findTransitionByIdempotencyKey(client, p.tenant_id, p.idempotency_key);
       const skill = await findSkillById(client, p.tenant_id, p.ev_capability_id);
-      if (replay !== null) return this.replayOfRegistration(client, p.tenant_id, replay, p.actor, p.version, skill?.slug ?? null, classes);
+      if (replay !== null) return this.replayOfRegistration(client, p.tenant_id, replay, { actor: p.actor, version: p.version, slug: null, ev_capability_id: p.ev_capability_id, spec_hash: specHash(spec) });
       if (skill === null) throw new CapabilityRegistryError("skill_unknown");
       const existing = await versionHeads(client, p.tenant_id, [p.ev_capability_id]);
       if (existing.some((v) => v.version === p.version)) throw new CapabilityRegistryError("version_exists");
@@ -341,7 +341,7 @@ export class CapabilityLifecycleService {
         for (const other of (await versionHeads(client, tenant, [p.ev_capability_id])).filter((v) => v.version !== p.version && v.state === "ACTIVE")) {
           superseded = await insertTransition(client, tenant, {
             id: p.ev_capability_id, version: other.version, from: "ACTIVE", to: "DEPRECATED", actor_kind: p.actor.kind, actor_ref: p.actor.ref, source: p.source, task_id: p.task_id ?? null,
-            session_id: p.session_id ?? null, approval_ref: null, idempotency_key: `${p.idempotency_key}:supersede`, evidence: { kind: "deprecation", reason_code: "superseded", superseded_by: p.version }
+            session_id: p.session_id ?? null, approval_ref: null, idempotency_key: `sup.${createHash("sha256").update(p.idempotency_key, "utf8").digest("hex").slice(0, 40)}`, evidence: { kind: "deprecation", reason_code: "superseded", superseded_by: p.version }
           });
           await this.auditTransition(client, tenant, superseded, other.risk_class, p.actor, p.task_id, p.session_id);
         }
@@ -373,25 +373,34 @@ export class CapabilityLifecycleService {
     }
   }
 
+  /** En replay er lov kun for SAMME overgang: samme skill, versjon, måltilstand, aktør og (når oppgitt) samme godkjenning. Beviset sammenlignes ikke (det kan være en ny kjøring-ref ved en retry). */
   private replayOfTransition(p: z.output<typeof TransitionInputSchema>, existing: CapabilityTransitionView): TransitionResult {
-    const same = existing.ev_capability_id === p.ev_capability_id && existing.version === p.version && existing.to_state === p.to_state && existing.actor_kind === p.actor.kind && existing.actor_ref === p.actor.ref;
+    const same =
+      existing.ev_capability_id === p.ev_capability_id && existing.version === p.version && existing.to_state === p.to_state && existing.actor_kind === p.actor.kind && existing.actor_ref === p.actor.ref &&
+      (p.approval_ref === undefined || existing.approval_ref === p.approval_ref);
     if (!same) throw new CapabilityRegistryError("idempotency_conflict");
     return { entry: existing, superseded: null, replayed: true, events: [] };
   }
 
+  /**
+   * En replay av en registrering er lov kun for SAMME registrering: samme versjon, aktør, spesifikasjon (hash) og skill (slug for en ny skill, id for en ny versjon). Klassene som returneres er de LAGREDE (aldri regnet på nytt mot en
+   * katalog som kan ha flyttet seg siden).
+   */
   private async replayOfRegistration(
     client: pg.PoolClient,
     tenant: string,
     existing: CapabilityTransitionView,
-    actor: CapabilityActor,
-    version: string,
-    slug: string | null,
-    classes: RegistrationClasses
+    expect: { readonly actor: CapabilityActor; readonly version: string; readonly slug: string | null; readonly ev_capability_id: string | null; readonly spec_hash: string }
   ): Promise<RegisterResult> {
     const skill = await findSkillById(client, tenant, existing.ev_capability_id);
-    const same = existing.from_state === null && existing.to_state === "DISCOVERED" && existing.version === version && existing.actor_kind === actor.kind && existing.actor_ref === actor.ref && (slug === null || skill?.slug === slug);
-    if (!same) throw new CapabilityRegistryError("idempotency_conflict");
-    return { ev_capability_id: existing.ev_capability_id, version: existing.version, entry: existing, classes, replayed: true };
+    const stored = await findVersionHead(client, tenant, existing.ev_capability_id, existing.version);
+    const same =
+      stored !== null && existing.from_state === null && existing.to_state === "DISCOVERED" && existing.version === expect.version && existing.actor_kind === expect.actor.kind && existing.actor_ref === expect.actor.ref &&
+      existing.spec_hash === expect.spec_hash && (expect.slug === null || skill?.slug === expect.slug) && (expect.ev_capability_id === null || existing.ev_capability_id === expect.ev_capability_id);
+    if (!same || stored === null) throw new CapabilityRegistryError("idempotency_conflict");
+    return {
+      ev_capability_id: existing.ev_capability_id, version: existing.version, entry: existing, classes: { risk_class: stored.risk_class, activation_class: stored.activation_class }, replayed: true
+    };
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

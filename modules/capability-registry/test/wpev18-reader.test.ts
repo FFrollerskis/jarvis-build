@@ -180,6 +180,18 @@ describe("transitionsSince og head", () => {
     expect(page.next_seq).toBe(page.entries[1]?.seq);
   });
 
+  it("has_more er falsk når siden akkurat tømmer strømmen, og sann når én rad gjenstår", async () => {
+    const all = (await ctx.reader.transitionsSince(TENANT_B, "0", CAPABILITY_PAGE_MAX)).entries.length;
+    expect(all).toBeGreaterThan(3);
+    expect(all).toBeLessThan(CAPABILITY_PAGE_MAX);
+    const exact = await ctx.reader.transitionsSince(TENANT_B, "0", all);
+    expect(exact.entries).toHaveLength(all);
+    expect(exact.has_more).toBe(false);
+    const oneShort = await ctx.reader.transitionsSince(TENANT_B, "0", all - 1);
+    expect(oneShort.entries).toHaveLength(all - 1);
+    expect(oneShort.has_more).toBe(true);
+  });
+
   it("avviser en ugyldig markør og sidestørrelse", async () => {
     await expectReason(ctx.reader.transitionsSince(TENANT_A, "abc"), "spec_invalid");
     await expectReason(ctx.reader.transitionsSince(TENANT_A, "-1"), "spec_invalid");

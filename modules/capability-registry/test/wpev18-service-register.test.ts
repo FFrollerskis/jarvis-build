@@ -122,6 +122,36 @@ describe("registerSkill: en ny skill starter alltid i DISCOVERED", () => {
     expect(b.replayed).toBe(false);
   });
 
+  it("samme nøkkel med en ANNEN spesifikasjon avvises: en replay er kun lov for samme innhold", async () => {
+    const input = registerInput();
+    await ctx.service.registerSkill(input);
+    await expectReason(ctx.service.registerSkill({ ...input, spec: specInput({ tool_refs: [{ tool_id: "notes", action: "list_notes" }] }) }), "idempotency_conflict");
+  });
+
+  it("en replay gir de LAGREDE klassene, også når katalogen har flyttet seg siden (aldri regnet på nytt)", async () => {
+    const write = { tool_refs: [{ tool_id: "notes", action: "write_note" }] };
+    const input = registerInput({ spec: specInput(write) });
+    const first = await ctx.service.registerSkill(input);
+    expect(first.classes).toEqual({ risk_class: "B", activation_class: "E2" });
+    const before = ctx.catalog.catalogEntries.map((e) => ({ ...e }));
+    try {
+      ctx.catalog.catalogEntries = ctx.catalog.catalogEntries.map((e) => (e.action === "write_note" ? { ...e, risk: "D" as const } : e));
+      const again = await ctx.service.registerSkill(input);
+      expect(again.replayed).toBe(true);
+      expect(again.classes).toEqual({ risk_class: "B", activation_class: "E2" });
+    } finally {
+      ctx.catalog.catalogEntries = before;
+    }
+  });
+
+  it("samtidige registreringer med samme nøkkel gir nøyaktig én skill (resten er replay med samme id)", async () => {
+    const input = registerInput();
+    const runs = await Promise.all(Array.from({ length: 5 }, () => ctx.service.registerSkill(input)));
+    expect(runs.filter((r) => !r.replayed)).toHaveLength(1);
+    expect(new Set(runs.map((r) => r.ev_capability_id)).size).toBe(1);
+    expect(new Set(runs.map((r) => r.entry.entry_hash)).size).toBe(1);
+  });
+
   it("origin er `manual` for en eier og `discovered` ellers", async () => {
     const owner = await ctx.service.registerSkill(registerInput({ actor: OWNER }));
     expect((await ctx.reader.get(TENANT_A, owner.ev_capability_id))?.origin).toBe("manual");
@@ -231,6 +261,16 @@ describe("registerVersion: en ny versjon starter alltid i DISCOVERED og arver in
     expect(again.replayed).toBe(true);
     expect(again.entry.entry_hash).toBe(first.entry.entry_hash);
     await expectReason(ctx.service.registerVersion({ ...input, version: "1.2.0" }), "idempotency_conflict");
+  });
+
+  it("samme nøkkel for en annen skill eller en annen spesifikasjon avvises (en replay er kun lov for samme registrering)", async () => {
+    const a = await register(ctx, TENANT_A);
+    const b = await register(ctx, TENANT_A);
+    const input = versionInput(a.id, "1.1.0");
+    await ctx.service.registerVersion(input);
+    await expectReason(ctx.service.registerVersion({ ...input, ev_capability_id: b.id }), "idempotency_conflict");
+    await expectReason(ctx.service.registerVersion({ ...input, ev_capability_id: "cap_" + "d".repeat(24) }), "idempotency_conflict");
+    await expectReason(ctx.service.registerVersion({ ...input, spec: specInput({ tool_refs: [{ tool_id: "notes", action: "list_notes" }] }) }), "idempotency_conflict");
   });
 
   it("læring kan ikke registrere en versjon", async () => {

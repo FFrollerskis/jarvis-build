@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { CatalogEntry, CatalogGap } from "@jarvis/contracts";
+import { CAPABILITY_PAGE_MAX, type CatalogEntry, type CatalogGap } from "@jarvis/contracts";
 import { computeDrift, detectDrift, reviewRequestsForDrift } from "../src/drift.ts";
 import { baselineDigest } from "../src/service.ts";
 import { grandfatheredCapabilityId } from "../src/skill.ts";
@@ -349,6 +349,13 @@ describe("detectDrift: synlig, aldri stille", () => {
     const drift = await detectDrift(ctx.reader, tenant, ctx.catalog);
     expect(drift.checked_skills).toBe(510);
     expect(drift.findings).toEqual([]);
+    // sidestørrelsen er kappet ved taket også når kalleren ber om mer, og en markør peker videre
+    const capped = await ctx.reader.list(tenant, { limit: 100_000 });
+    expect(capped.skills).toHaveLength(CAPABILITY_PAGE_MAX);
+    expect(capped.next_after).toBe(capped.skills[CAPABILITY_PAGE_MAX - 1]?.ev_capability_id);
+    const rest = await ctx.reader.list(tenant, { limit: 100_000, after: capped.next_after as string });
+    expect(rest.skills).toHaveLength(10);
+    expect(rest.next_after).toBeNull();
     ctx.catalog.catalogEntries = many.slice(0, 509);
     const missing = await detectDrift(ctx.reader, tenant, ctx.catalog);
     expect(missing.findings.map((f) => `${f.kind}:${f.slug}`)).toEqual(["tool_missing:tool509.act509"]);

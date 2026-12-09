@@ -16,7 +16,7 @@ const SEED_TENANT = "tenant-seed";
 const TAMPER_TENANT = "tenant-tamper";
 let ctx: Ctx;
 beforeAll(async () => {
-  ctx = await startCtx("ev18-transition", [TENANT_A, TENANT_B, SEED_TENANT, TAMPER_TENANT, "t-one", "t-two"]);
+  ctx = await startCtx("ev18-transition", [TENANT_A, TENANT_B, SEED_TENANT, TAMPER_TENANT, "t-one", "t-two", "t-conc"]);
 }, 120_000);
 afterAll(async () => {
   await ctx.db.stop();
@@ -322,6 +322,16 @@ describe("godkjenning: bundet, kontrollert på nytt, engangs og med utløp", () 
     expect(await stateOfVersion(ctx, TENANT_A, r.id, r.version)).toBe("APPROVED");
   });
 
+  it("en replay med en ANNEN godkjenning enn den som ble brukt avvises (`idempotency_conflict`), og med samme godkjenning er den en replay", async () => {
+    const r = await needApproval();
+    const idem = key("idem");
+    const first = await step(ctx, TENANT_A, r.id, r.version, "APPROVED", { idempotency_key: idem });
+    await expectReason(attempt(TENANT_A, r.id, r.version, "APPROVED", OWNER, { idempotency_key: idem, approval_ref: "appr.someone-elses" }), "idempotency_conflict");
+    const same = await attempt(TENANT_A, r.id, r.version, "APPROVED", OWNER, { idempotency_key: idem, approval_ref: first.entry.approval_ref });
+    expect(same.replayed).toBe(true);
+    expect(same.entry.entry_hash).toBe(first.entry.entry_hash);
+  });
+
   it("en avvist overgang bruker ikke opp godkjenningen (den kan brukes når overgangen er lovlig)", async () => {
     const r = await needApproval();
     const ref = key("appr");
@@ -443,6 +453,19 @@ describe("maks én ACTIVE per skill", () => {
     const events = eventsFor(r.id);
     expect(events.map((e) => [(e.payload as { capability_version: string }).capability_version, (e.payload as { new_state: string }).new_state])).toEqual([["1.0.0", "DEPRECATED"], ["2.0.0", "ACTIVE"]]);
     expect(done.events.map((e) => e.published)).toEqual([true, true]);
+  });
+
+  it("avviklingen av forrige versjon klarer en idempotensnøkkel på 100 tegn (nøkkelen til avviklingen AVLEDES, den hektes ikke på)", async () => {
+    const r = await register(ctx, TENANT_A);
+    await walkTo(ctx, TENANT_A, r.id, "1.0.0", "ACTIVE");
+    const v2 = await ctx.service.registerVersion({ tenant_id: TENANT_A, actor: DISCOVERY, source: "ev.test", idempotency_key: key("ver"), ev_capability_id: r.id, version: "1.0.1", spec: specInput(), source_ref: "radar.item-7" });
+    await walkTo(ctx, TENANT_A, r.id, v2.version, "APPROVED");
+    const longKey = `k${"x".repeat(99)}`;
+    expect(longKey).toHaveLength(100);
+    const done = await step(ctx, TENANT_A, r.id, v2.version, "ACTIVE", { idempotency_key: longKey });
+    expect(done.superseded?.idempotency_key).toMatch(/^sup\.[0-9a-f]{40}$/);
+    expect(await stateOfVersion(ctx, TENANT_A, r.id, "1.0.0")).toBe("DEPRECATED");
+    expect(await stateOfVersion(ctx, TENANT_A, r.id, v2.version)).toBe("ACTIVE");
   });
 
   it("en skill kan ikke ha to ACTIVE versjoner selv om en kaller prøver (ingen kant APPROVED -> ACTIVE uten supersede)", async () => {
@@ -603,6 +626,24 @@ describe("tenant-isolasjon", () => {
     expect(one[0]?.entry_hash).not.toBe(two[0]?.entry_hash);
     expect((await ctx.service.verifyChain("t-one")).ok).toBe(true);
     expect((await ctx.service.verifyChain("t-two")).ok).toBe(true);
+  });
+});
+
+describe("kjeden under samtidighet", () => {
+  it("samtidige registreringer i samme tenant gir en sammenhengende kjede uten hull (1..n) som verifiseres", async () => {
+    await Promise.all(Array.from({ length: 12 }, () => register(ctx, "t-conc")));
+    const log = (await ctx.reader.transitionsSince("t-conc", "0", 500)).entries;
+    expect(log).toHaveLength(12);
+    expect(log.map((e) => e.seq)).toEqual(log.map((_, i) => String(i + 1)));
+    for (let i = 1; i < log.length; i += 1) expect(log[i]?.prev_hash).toBe(log[i - 1]?.entry_hash);
+    expect((await ctx.service.verifyChain("t-conc")).ok).toBe(true);
+  });
+
+  it("samtidige overganger på ULIKE skills i samme tenant lykkes alle og holder kjeden hel", async () => {
+    const skills = await Promise.all(Array.from({ length: 6 }, () => register(ctx, "t-conc")));
+    const results = await Promise.allSettled(skills.map((s) => step(ctx, "t-conc", s.id, s.version, "SANDBOX")));
+    expect(results.every((x) => x.status === "fulfilled")).toBe(true);
+    expect((await ctx.service.verifyChain("t-conc")).ok).toBe(true);
   });
 });
 
