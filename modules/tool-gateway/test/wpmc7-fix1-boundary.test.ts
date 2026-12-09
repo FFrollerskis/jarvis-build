@@ -161,6 +161,10 @@ describe("C. explainToolFailure: hver av de fem grove kodene har egen veiledning
     for (const code of ["approval_required", "approval_invalid", "approval_not_authorized"]) expect(explainToolFailure(code).message, code).toContain("signert godkjenning");
     expect(explainToolFailure("reauthorization_required").message).toContain("bekrefter på nytt");
     expect(explainToolFailure("action_not_permitted").message).toContain("Sikkerhetspolicyen");
+    // fiks-runde 1 (N11): HVOR eieren retter det (fix_location) er en del av veiledningen: godkjenning -> eierens kontrollsenter, re-autorisering -> en melding til eieren, policyen -> ingen handling modellen kan gjøre
+    for (const code of ["approval_required", "approval_invalid", "approval_not_authorized"]) expect(explainToolFailure(code).fix_location, code).toBe("owner_controls");
+    expect(explainToolFailure("reauthorization_required").fix_location).toBe("owner_message");
+    expect(explainToolFailure("action_not_permitted").fix_location).toBeUndefined();
     // en kode uten egen veiledning faller fortsatt til den generelle forklaringen
     expect(explainToolFailure("a_code_nobody_has_seen").message).toContain("feilet");
   });

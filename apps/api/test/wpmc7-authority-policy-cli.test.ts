@@ -401,6 +401,31 @@ describe("G: policyWarnings (rene advarsler, aldri en blokkering)", () => {
     expect(lines(twoCurrencies)).toEqual([]);
   });
 
+  it("fiks-runde 1 (N75, N79): advarslene er rene funksjoner av policyobjektet også for et objekt skjemaet ville avvist: en duplisert terskel gir EN advarsel (ikke to), og en roller-liste som ikke er i kraft (klasse B/C er ikke `roles`) gir ingen rolleadvarsel", () => {
+    const needle = /terskel fra (\d+) (\w+) \(minste enhet\)/;
+    const duplicated = ownerBase((p) => {
+      p.thresholds = [
+        { currency: "NOK", at_least_minor: 100, approver_roles: ["system"], require_distinct_device: false },
+        { currency: "NOK", at_least_minor: 100, approver_roles: ["system"], require_distinct_device: false }
+      ];
+    });
+    expect(warnings(duplicated).filter((line) => needle.test(line))).toHaveLength(1);
+    // klasse B/C har en roller-liste med en modellert, ikke-aktivert rolle, men reglene er `legacy`/`deny`: listen er ikke i kraft, så ingen rolleadvarsel
+    const notInForce = ownerBase((p) => {
+      p.classes.B = { authority: "legacy", roles: ["support"], min_auth_strength: "passive" };
+      p.classes.C = { authority: "deny", roles: ["marketing"], min_auth_strength: "passive" };
+    });
+    expect(warnings(notInForce).filter((line) => /support|marketing|klasse B \(roles\)|klasse C \(roles\)/.test(line))).toEqual([]);
+    // kontroll: er reglene `roles`, kommer advarslene (listen er i kraft)
+    const inForce = ownerBase((p) => {
+      p.classes.B = { authority: "roles", roles: ["support"], min_auth_strength: "passive" };
+      p.classes.C = { authority: "roles", roles: ["marketing"], min_auth_strength: "passive" };
+    });
+    const loud = warnings(inForce).filter((line) => /support|marketing/.test(line));
+    expect(loud.some((line) => line.includes("support"))).toBe(true);
+    expect(loud.some((line) => line.includes("marketing"))).toBe(true);
+  });
+
   it("B-L5: roller som er modellert men ikke aktivert (MC-2) gir en advarsel per rolle, og en liste uten NOEN aktiv rolle gir en egen advarsel (godkjennerlisten: klasse D via v2 er låst); aktive roller gir ingen", () => {
     const inactive = (p: AuthorityPolicy, role: string): boolean => warnings(p).some((w) => w.includes(`rollen ${role} er modellert men ikke aktivert`));
     expect(inactive(ownerBase((p) => { p.approval.approver_roles = ["owner", "finance"]; }), "finance")).toBe(true);

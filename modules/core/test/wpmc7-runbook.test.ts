@@ -6,7 +6,7 @@ import {
   APPROVAL_BINDING_RULES, APPROVAL_FINANCE_MAX_AMOUNT, APPROVAL_MAX_CLOCK_SKEW_MS, APPROVAL_V2_DENIAL_CODES, APPROVAL_V2_MAX_TTL_MS, AUTHORITY_ALLOW_REASONS, AUTHORITY_APPROVAL_REASONS, AUTHORITY_AUDIT_STAGES,
   AUTHORITY_AUDIT_TYPES, AUTHORITY_CLIENT_REASONS, AUTHORITY_DENY_REASONS, AUTHORITY_POLICY_MAX_BYTES, AUTHORITY_POLICY_MAX_EXTRA_ACTIONS, AUTHORITY_POLICY_MAX_THRESHOLDS, AUTHORITY_REASONS,
   AUTHORITY_READ_ONLY_ROLES, AUTHORITY_ROLES, AUTHORITY_ROLES_ACTIVE, AUTHORITY_SIGNAL_KINDS, AUTHORITY_V2_MODES, EXTERNAL_TENANT_POLICY_TEMPLATE, IMPLICIT_POLICY_VERSION, MC_AUTHORITY_V2_ENV, OWNER_DEFAULT_POLICY,
-  PC1_CROSS_ENTITY_ACTIONS, PC1_TARGET_TENANT_KEYS, POLICY_VERSION_MAX, authorityV2ConfigProblems, authorityV2Mode, clientSafeAuthorityReason, type AuthorityPolicy
+  PC1_CROSS_ENTITY_ACTIONS, PC1_TARGET_TENANT_KEYS, POLICY_VERSION_MAX, SAFETY_SWITCH_ACTIONS, authorityV2ConfigProblems, authorityV2Mode, clientSafeAuthorityReason, type AuthorityPolicy
 } from "@jarvis/contracts";
 
 /**
@@ -382,5 +382,33 @@ describe("dokumentet følger koden", () => {
     const killed = Number(/\*\*(\d+) drept\*\*/.exec(text)?.[1]);
     expect(rows.reduce((sum, r) => sum + Number(r[2]), 0)).toBe(killed);
     for (const t of ["EKVIVALENT", "mutpg.py"]) expect(text, t).toContain(t);
+  });
+
+  it("fiks-runde 1: grensen mot utsiden, sikkerhetsbryterne, v2 som ekstra krav, kontrollsummen, ærlig CLI-modus, JARVIS-150 og backup står i dokumentet og følger koden", () => {
+    const resolver = section(5);
+    for (const t of ["**Grensen mot utsiden (fiks-runde 1, B-M1):**", "**Sikkerhetsbrytere (fiks-runde 1, B-M2).**", "`SAFETY_SWITCH_ACTIONS`", "**PARTIAL:** `infra.pause`", "`wpmc7-fix1-policy-routes`", "`explainToolFailure`"]) expect(resolver, t).toContain(t);
+    expect(SAFETY_SWITCH_ACTIONS).toHaveLength(14);
+    expect(resolver).toContain(`${SAFETY_SWITCH_ACTIONS.length} eksakte nøkler`);
+    expect(section(2)).toContain("**v2-godkjenning som EKSTRA krav for klasse A, B og C (fiks-runde 1, B-M3).**");
+    expect(section(4)).toContain("**Kontrollsummen er INTEGRITET, ikke AUTENTISITET**");
+    const pc1 = section(6);
+    for (const t of ["**Begrensninger (fiks-runde 1, B-L1 og B-L3).**", "`wpmc7-fix1-registry-guard`", "**PARTIAL:** en tenant-utvidet handling"]) expect(pc1, t).toContain(t);
+    expect(section(9)).toContain("tenant-filtrene i setningen");
+    expect(section(12)).toContain("`enforce`: en sikkerhetsbryter (§5)");
+    // modusen: CLI-en leser ikke flagget og sier det ærlig (samme tekst i koden og i dokumentet)
+    const cli = read("apps/api/src/authority-policy-cli.ts");
+    expect(cli).toContain('const MODE_LABEL = "modus ukjent her: se api/worker";');
+    expect(cli).not.toContain("håndheves ikke før flagget");
+    expect(section(13)).toContain("**Policy-CLI-en (`migrate`-tjenesten) leser den IKKE**");
+    const cliSection = section(15);
+    for (const t of ["«modus ukjent her: se api/worker»", "`ADVARSEL:`", "`second_device_unavailable`", "`role_not_activated`", "`apps/api/src/authority-policy-io.ts`"]) expect(cliSection, t).toContain(t);
+    expect(cliSection).not.toContain("håndheves ikke (kommandoen sier det)");
+    const limits = section(18);
+    for (const t of ["**Residual: JARVIS-150 gjelder også v2-godkjenninger**", "**Bevisst (fiks-runde 1, B-M4):**", "**Bevisst (fiks-runde 1, A-F5 og A-F6):**", "`device_trust_events`", "**Informasjon fra de to reviewene (fiks-runde 1):**", "`binding_required`"]) expect(limits, t).toContain(t);
+    expect(read("modules/watchdog/src/backup.ts")).toContain('"tenants", "authority_policies", "people"');
+    // test-fakene er ikke eksportert fra produksjonsflaten
+    expect(read("modules/policy/src/authority-v2/index.ts")).not.toMatch(/in-memory/);
+    expect(existsSync(join(ROOT, "modules/policy/test/support/authority-v2-in-memory.ts"))).toBe(true);
+    expect(existsSync(join(ROOT, "modules/policy/src/authority-v2/in-memory.ts"))).toBe(false);
   });
 });
