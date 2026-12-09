@@ -19,8 +19,13 @@ const PASS_ALL = (): Record<string, string> => Object.fromEntries(Array.from({ l
 const MATCH_ALL = (): Record<string, boolean> => {
   const out: Record<string, boolean> = {};
   for (const p of CI_PHASES) for (const r of p.required_components) out[r.component_id] = true;
+  // Fiks-runde 1 (L6): også fasenes EGNE ci.*-komponenter må ha et fingeravtrykk som stemmer.
+  for (const p of CI_PHASES) for (const own of p.components) out[own] = true;
   return out;
 };
+/** Fasene som har en bygger (en ci.*-komponent): bare de kan være klare. CI-7 og CI-11 har ingen. */
+const BUILT = (): CiPhaseId[] => CI_PHASES.filter((p) => p.components.length > 0).map((p) => p.id);
+const EMPTY_CLOSURE = { phases: [], gates: [], components: [], own_components: [], own_gates: [], unbuilt_phases: [] };
 const ready = (phase: string, gates: unknown = PASS_ALL(), fp: unknown = MATCH_ALL()): CiPhaseReadiness => ciPhaseReadiness(phase, gates, fp);
 
 describe("CI_PHASES: tabellen", () => {
@@ -44,6 +49,27 @@ describe("CI_PHASES: tabellen", () => {
         expect(g, `${p.id} ${g}`).toMatch(/^G(?:0[1-9]|1[0-7])$/);
         expect(g, `${p.id}: en fase kan ikke kreve sin egen port`).not.toBe("G09");
       }
+    }
+  });
+
+  it("L6: own_gate er G09 for fasene som bygges av en komponent bundet til læringslagets egen port, og null for CI-0 (ci.contracts er ikke bundet) og for CI-7 og CI-11 (ingen komponent); en fase krever aldri sin egen port", () => {
+    expect(Object.fromEntries(CI_PHASES.map((p) => [p.id, p.own_gate]))).toEqual({
+      "CI-0": null,
+      "CI-1": "G09",
+      "CI-2": "G09",
+      "CI-3": "G09",
+      "CI-4": "G09",
+      "CI-5": "G09",
+      "CI-6": "G09",
+      "CI-7": null,
+      "CI-8": "G09",
+      "CI-9": "G09",
+      "CI-10": "G09",
+      "CI-11": null
+    });
+    for (const p of CI_PHASES) {
+      expect(p.required_gates, p.id).not.toContain("G09");
+      expect(p.own_gate !== null, p.id).toBe(p.components.length > 0 && p.id !== "CI-0");
     }
   });
 
@@ -91,8 +117,52 @@ describe("CI_PHASES: tabellen", () => {
     expect(c.phases).toEqual(["CI-0", "CI-1", "CI-3", "CI-5", "CI-6"]);
     expect(c.gates).toEqual([...new Set(c.gates)].sort());
     for (const g of ciPhaseDef("CI-0")?.required_gates ?? []) expect(c.gates).toContain(g);
-    expect(ciPhaseClosure("CI-99" as CiPhaseId)).toEqual({ phases: [], gates: [], components: [] });
+    expect(ciPhaseClosure("CI-99" as CiPhaseId)).toEqual(EMPTY_CLOSURE);
     expect(ciPhaseClosure("CI-11").phases).toEqual(["CI-0", "CI-1", "CI-3", "CI-5", "CI-6", "CI-7", "CI-9", "CI-11"]);
+  });
+
+  it("L6: lukkingen bærer også fasenes egne ci.*-komponenter, læringslagets egne porter og fasene uten bygger (unike, sortert, frosset)", () => {
+    expect(ciPhaseClosure("CI-0")).toMatchObject({ own_components: ["ci.contracts"], own_gates: [], unbuilt_phases: [] });
+    expect(ciPhaseClosure("CI-1")).toMatchObject({ own_components: ["ci.contracts", "ci.experience-ledger"], own_gates: ["G09"], unbuilt_phases: [] });
+    expect(ciPhaseClosure("CI-6")).toMatchObject({ own_components: ["ci.contracts", "ci.experience-ledger", "ci.practice", "ci.skill-learning"], own_gates: ["G09"], unbuilt_phases: [] });
+    expect(ciPhaseClosure("CI-7")).toMatchObject({ own_gates: ["G09"], unbuilt_phases: ["CI-7"] });
+    expect(ciPhaseClosure("CI-11")).toMatchObject({
+      own_components: ["ci.contracts", "ci.experience-ledger", "ci.practice", "ci.recall-unlearning", "ci.skill-learning"],
+      own_gates: ["G09"],
+      unbuilt_phases: ["CI-7", "CI-11"]
+    });
+    expect(ciPhaseClosure("CI-10")).toMatchObject({ own_components: ["ci.contracts", "ci.experience-ledger", "ci.relational-learning"], unbuilt_phases: [] });
+    for (const id of CI_PHASE_IDS) {
+      const c = ciPhaseClosure(id);
+      for (const list of [c.own_components, c.own_gates]) {
+        expect(Object.isFrozen(list), id).toBe(true);
+        expect([...list], id).toEqual([...new Set(list)].sort());
+      }
+      // Fasene uten bygger står i fasenes rekkefølge (CI-7 før CI-11), ikke i alfabetisk rekkefølge.
+      expect(Object.isFrozen(c.unbuilt_phases), id).toBe(true);
+      expect(c.unbuilt_phases, id).toEqual(c.phases.filter((p) => ciPhaseDef(p)?.components.length === 0));
+      // Fasens egne komponenter står alltid i lukkingen, og en egen port (G09) står aldri blant de påkrevde oppstrøms-portene.
+      for (const own of ciPhaseDef(id)?.components ?? []) expect(c.own_components, id).toContain(own);
+      expect(c.gates, id).not.toContain("G09");
+    }
+  });
+
+  it("L6: lukkingen over en egen fasetabell regner ut egne komponenter, egne porter og fasene uten bygger fra tabellen (ikke fra den virkelige)", () => {
+    const def = (id: CiPhaseId, requires: CiPhaseId[], components: string[], own_gate: "G09" | null): CiPhaseDef => ({
+      id,
+      title_no: "syntetisk",
+      components,
+      requires_phases: requires,
+      required_gates: ["G01"],
+      own_gate,
+      required_components: [],
+      max_behavior: "none",
+      live_requires_owner_decision: false
+    });
+    const table = [def("CI-0", [], ["x.b", "x.a"], null), def("CI-1", ["CI-0"], [], "G09"), def("CI-2", ["CI-1"], ["x.a", "x.c"], "G09"), def("CI-3", [], [], null)];
+    expect(ciPhaseClosureOver(table, "CI-2")).toMatchObject({ phases: ["CI-0", "CI-1", "CI-2"], own_components: ["x.a", "x.b", "x.c"], own_gates: ["G09"], unbuilt_phases: ["CI-1"] });
+    expect(ciPhaseClosureOver(table, "CI-0")).toMatchObject({ own_components: ["x.a", "x.b"], own_gates: [], unbuilt_phases: [] });
+    expect(ciPhaseClosureOver(table, "CI-3")).toMatchObject({ own_components: [], own_gates: [], unbuilt_phases: ["CI-3"] });
   });
 
   it("fasekravene er PINNET: forutgående faser, oppstrøms-porter og oppstrøms-komponenter (med minsteversjon når den ikke er 0.1.0) står som bestemt; en endring er bevisst og må endres her", () => {
@@ -123,6 +193,7 @@ describe("CI_PHASES: tabellen", () => {
       components: [],
       requires_phases: requires,
       required_gates: ["G01"],
+      own_gate: null,
       required_components: components.map(([component_id, min_contract_version]) => ({ component_id, min_contract_version })),
       max_behavior: "none",
       live_requires_owner_decision: false
@@ -140,26 +211,114 @@ describe("CI_PHASES: tabellen", () => {
     expect(ciPhaseClosureOver(table, "CI-1").phases).toEqual(["CI-0", "CI-1"]);
     expect(ciPhaseClosureOver(table, "CI-1").gates).toEqual(["G01"]);
     // En fase utenfor tabellen, og ikke-streng-id, gir en tom lukking.
-    expect(ciPhaseClosureOver(table, "CI-9")).toEqual({ phases: [], gates: [], components: [] });
-    for (const bad of [null, undefined, 1, {}, "__proto__", "constructor"]) expect(ciPhaseClosureOver(table, bad), String(bad)).toEqual({ phases: [], gates: [], components: [] });
+    expect(ciPhaseClosureOver(table, "CI-9")).toEqual(EMPTY_CLOSURE);
+    for (const bad of [null, undefined, 1, {}, "__proto__", "constructor"]) expect(ciPhaseClosureOver(table, bad), String(bad)).toEqual(EMPTY_CLOSURE);
     // Den virkelige tabellen gir nøyaktig det `ciPhaseClosure` gir.
     for (const id of CI_PHASE_IDS) expect(ciPhaseClosureOver(CI_PHASES, id), id).toEqual(ciPhaseClosure(id));
   });
 });
 
 describe("ciPhaseReadiness: svarer ALLTID activation_decision false", () => {
-  it("alle porter PASS og alle fingeravtrykk stemmer: klar for eierens beslutning, men aldri en aktivering", () => {
+  it("alle porter PASS og alle fingeravtrykk stemmer: fasene med bygde forgjengere er klare for eierens beslutning, CI-7 og CI-11 (ingen bygger) er det ALDRI; ingen aktivering uansett", () => {
+    const withoutBuilder = CI_PHASE_IDS.filter((id) => ciPhaseClosure(id).unbuilt_phases.length > 0);
+    expect(withoutBuilder).toEqual(["CI-7", "CI-11"]);
+    expect(BUILT()).toEqual(["CI-0", "CI-1", "CI-2", "CI-3", "CI-4", "CI-5", "CI-6", "CI-8", "CI-9", "CI-10"]);
     for (const id of CI_PHASE_IDS) {
       const r = ready(id);
       expect(r.activation_decision, id).toBe(false);
-      expect(r.state, id).toBe("READY_FOR_OWNER_DECISION");
       expect(r.missing_gates, id).toEqual([]);
       expect(r.failed_gates, id).toEqual([]);
       expect(r.degraded_components, id).toEqual([]);
       expect(r.unverified_components, id).toEqual([]);
       expect(r.problems, id).toEqual([]);
-      expect(r.note_no, id).toMatch(/eier/i);
+      if (withoutBuilder.includes(id)) {
+        expect(r.state, id).toBe("NOT_READY");
+        expect(r.unbuilt_phases, id).toEqual(ciPhaseClosure(id).unbuilt_phases);
+        expect(r.note_no, id).toMatch(/bygger/);
+      } else {
+        expect(r.state, id).toBe("READY_FOR_OWNER_DECISION");
+        expect(r.unbuilt_phases, id).toEqual([]);
+        expect(r.note_no, id).toMatch(/Rådgivende/);
+        expect(r.note_no, id).toMatch(/eier/i);
+        expect(r.note_no, id).toMatch(/aktiverer aldri/);
+      }
     }
+  });
+
+  it("L6: notene er pinnet ordrett, og READY-noten villeder ikke (den sier «forutsetningene er til stede», er rådgivende og begynner ikke med «Klar»)", () => {
+    const notes = {
+      ready: ready("CI-1").note_no,
+      notReady: ready("CI-1", {}).note_no,
+      blocked: ready("CI-1", { ...PASS_ALL(), G05: "FAIL" }).note_no,
+      degraded: ready("CI-1", PASS_ALL(), { ...MATCH_ALL(), "core.ledgers": false }).note_no
+    };
+    expect(notes.ready).toBe(
+      "Forutsetningene er til stede for hele lukkingen (oppstrøms-porter PASS, fingeravtrykk à jour også for læringslagets egne komponenter, alle faser bygd, ingen FAIL på læringslagets egen port). Rådgivende og ingen anbefaling: akseptansekartets rader og testkvalitet vurderes ikke. Funksjonen aktiverer aldri noe: aktivering er en navngitt eierbeslutning, og live atferd er begrenset til data-/kontekstnivå."
+    );
+    expect(notes.ready.startsWith("Klar")).toBe(false);
+    expect(notes.notReady).toBe("Ikke klar: oppstrøms-porter mangler, fingeravtrykk er ikke bekreftet, eller en fase i lukkingen har ingen bygger. Ingenting aktiveres.");
+    expect(notes.blocked).toBe("Blokkert: minst én påkrevd port, eller læringslagets egen port for en fase i lukkingen, står som FAIL. Ingenting aktiveres.");
+    expect(notes.degraded).toBe("Degradert: en kontrakt er endret etter evidensen. Fasen må re-testes og porten registreres på nytt før den kan vurderes igjen. Ingenting aktiveres.");
+  });
+
+  it("L6: en fase uten bygger er aldri klar, og FAIL vinner over det; CI-11 hviler dessuten på CI-7 (begge listes i fasenes rekkefølge)", () => {
+    expect(ready("CI-7")).toMatchObject({ state: "NOT_READY", unbuilt_phases: ["CI-7"], missing_gates: [], failed_gates: [], activation_decision: false });
+    expect(ready("CI-11")).toMatchObject({ state: "NOT_READY", unbuilt_phases: ["CI-7", "CI-11"], missing_gates: [], failed_gates: [], activation_decision: false });
+    expect(ready("CI-7", { ...PASS_ALL(), G05: "FAIL" })).toMatchObject({ state: "BLOCKED", failed_gates: ["G05"], unbuilt_phases: ["CI-7"] });
+    expect(ready("CI-7", { ...PASS_ALL(), G05: "OPEN" })).toMatchObject({ state: "NOT_READY", missing_gates: ["G05"], unbuilt_phases: ["CI-7"] });
+    // Uten en bygger-fase i lukkingen hjelper det ikke at alt annet er perfekt, heller ikke med degradering: NOT_READY (ikke DEGRADED) rapporterer det strukturelle først.
+    expect(ready("CI-7", PASS_ALL(), { ...MATCH_ALL(), "ci.contracts": false })).toMatchObject({ state: "NOT_READY", degraded_components: ["ci.contracts"], unbuilt_phases: ["CI-7"] });
+    // En fase som kun hviler på bygde faser påvirkes ikke.
+    expect(ready("CI-6").unbuilt_phases).toEqual([]);
+  });
+
+  it("L6: fasenes EGNE ci.*-komponenter må ha fingeravtrykk som stemmer: avvik gir DEGRADED, manglende opplysning gir NOT_READY, også for en FORUTGÅENDE fase og for ci.contracts (CI-0 er forgjenger til alle)", () => {
+    expect(ready("CI-1", PASS_ALL(), { ...MATCH_ALL(), "ci.experience-ledger": false })).toMatchObject({ state: "DEGRADED", degraded_components: ["ci.experience-ledger"], unverified_components: [], activation_decision: false });
+    // Forgjengerens egen komponent (CI-1 sin ledger) degraderer CI-3 og CI-6, men ikke CI-0 og ikke CI-2's forgjenger-uavhengige komponenter (CI-2 hviler også på CI-1).
+    for (const id of ["CI-2", "CI-3", "CI-4", "CI-5", "CI-6", "CI-8", "CI-9", "CI-10"] as const) {
+      expect(ready(id, PASS_ALL(), { ...MATCH_ALL(), "ci.experience-ledger": false }).degraded_components, id).toEqual(["ci.experience-ledger"]);
+    }
+    expect(ready("CI-0", PASS_ALL(), { ...MATCH_ALL(), "ci.experience-ledger": false }).state).toBe("READY_FOR_OWNER_DECISION");
+    // En egen komponent utenfor lukkingen teller ikke: ci.practice (CI-5) angår ikke CI-1 eller CI-3.
+    for (const id of ["CI-1", "CI-3", "CI-8"] as const) expect(ready(id, PASS_ALL(), { ...MATCH_ALL(), "ci.practice": false }).state, id).toBe("READY_FOR_OWNER_DECISION");
+    expect(ready("CI-5", PASS_ALL(), { ...MATCH_ALL(), "ci.practice": false }).degraded_components).toEqual(["ci.practice"]);
+    // ci.contracts hører til CI-0 og er med i ALLE faser.
+    for (const id of BUILT()) expect(ready(id, PASS_ALL(), { ...MATCH_ALL(), "ci.contracts": false }), id).toMatchObject({ state: "DEGRADED", degraded_components: ["ci.contracts"] });
+    // Manglende opplysning (utelatt, ikke boolsk, feil type) om en egen komponent: NOT_READY, og komponenten listes som uverifisert.
+    const without = { ...MATCH_ALL() } as Record<string, unknown>;
+    delete without["ci.skill-learning"];
+    expect(ready("CI-3", PASS_ALL(), without)).toMatchObject({ state: "NOT_READY", unverified_components: ["ci.skill-learning"], degraded_components: [] });
+    expect(ready("CI-1", PASS_ALL(), without).state).toBe("READY_FOR_OWNER_DECISION");
+    for (const bad of ["true", 1, null, {}, "yes", 0]) expect(ready("CI-1", PASS_ALL(), { ...MATCH_ALL(), "ci.experience-ledger": bad }), String(bad)).toMatchObject({ state: "NOT_READY", unverified_components: ["ci.experience-ledger"] });
+    // Oppstrøms og egne komponenter listes sammen, sortert og uten duplikater.
+    const both = ready("CI-1", PASS_ALL(), { ...MATCH_ALL(), "ci.experience-ledger": false, "core.ledgers": false });
+    expect(both.degraded_components).toEqual(["ci.experience-ledger", "core.ledgers"]);
+  });
+
+  it("L6: læringslagets egen port (G09) blokkerer med FAIL for fasene den er knyttet til (og alle som hviler på dem), men kreves aldri som PASS og står aldri som manglende", () => {
+    const fail = { ...PASS_ALL(), G09: "FAIL" };
+    for (const id of CI_PHASE_IDS) {
+      const r = ready(id, fail);
+      if (id === "CI-0") expect(r, id).toMatchObject({ state: "READY_FOR_OWNER_DECISION", failed_gates: [] });
+      else expect(r, id).toMatchObject({ state: "BLOCKED", failed_gates: ["G09"], missing_gates: [], activation_decision: false });
+    }
+    // CI-7 og CI-11 har selv ingen port, men hviler på faser som har den.
+    expect(ready("CI-7", fail).failed_gates).toEqual(["G09"]);
+    expect(ready("CI-11", fail).failed_gates).toEqual(["G09"]);
+    // PASS, OPEN, manglende og skrøpelige verdier på G09 har ingen virkning (kun den eksakte FAIL blokkerer).
+    for (const value of ["PASS", "OPEN", "pass", "fail", "FAIL ", "", null, undefined, 1, true, {}]) {
+      const gates: Record<string, unknown> = { ...PASS_ALL(), G09: value };
+      expect(ready("CI-3", gates), JSON.stringify(value)).toMatchObject({ state: "READY_FOR_OWNER_DECISION", failed_gates: [], missing_gates: [] });
+    }
+    const absent = { ...PASS_ALL() } as Record<string, unknown>;
+    delete absent["G09"];
+    expect(ready("CI-6", absent)).toMatchObject({ state: "READY_FOR_OWNER_DECISION", missing_gates: [], failed_gates: [] });
+    // G09 FAIL og en manglende oppstrøms-port: begge listes, FAIL vinner.
+    expect(ready("CI-3", { ...fail, G06: "OPEN" })).toMatchObject({ state: "BLOCKED", failed_gates: ["G09"], missing_gates: ["G06"] });
+    // En oppstrøms-port som feiler og G09 som feiler: begge i failed, sortert.
+    expect(ready("CI-3", { ...fail, G06: "FAIL" })).toMatchObject({ state: "BLOCKED", failed_gates: ["G06", "G09"] });
+    // G09 i inndata er en egen nøkkel som alle andre: en arvet nøkkel teller ikke.
+    expect(ready("CI-3", Object.create({ ...fail }) as Record<string, string>).failed_gates).toEqual([]);
   });
 
   it("uten porter (tom, manglende, OPEN) er fasen ikke klar og alle manglende porter listes (transitivt, fra forutgående faser også)", () => {
@@ -248,15 +407,17 @@ describe("ciPhaseReadiness: svarer ALLTID activation_decision false", () => {
     }
   });
 
-  it("egenskapstest (5000 tilfeldige tilstander): activation_decision er alltid false, READY betyr alltid at ALLE porter er PASS og ALLE fingeravtrykk stemmer (uavhengig orakel)", () => {
+  it("egenskapstest (5000 tilfeldige tilstander): activation_decision er alltid false, READY betyr nøyaktig at ALLE oppstrøms-porter er PASS, ALLE fingeravtrykk (oppstrøms OG egne) stemmer, ALLE faser i lukkingen har en bygger og læringslagets egen port ikke er FAIL (uavhengig orakel)", () => {
     let s = 99;
     const rnd = (): number => {
       s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
       return s / 2 ** 32;
     };
-    const statuses = ["PASS", "PASS", "PASS", "OPEN", "FAIL", "pass", undefined, null] as const;
+    const statuses = ["PASS", "PASS", "PASS", "PASS", "PASS", "PASS", "PASS", "OPEN", "FAIL", "pass", undefined, null] as const;
     const flags = [true, true, true, false, undefined, "true"] as const;
     let readyCount = 0;
+    let blockedByOwnGate = 0;
+    const states = new Set<string>();
     for (let i = 0; i < 5000; i += 1) {
       const phase = CI_PHASE_IDS[Math.floor(rnd() * CI_PHASE_IDS.length)] as CiPhaseId;
       const gates: Record<string, unknown> = {};
@@ -266,15 +427,24 @@ describe("ciPhaseReadiness: svarer ALLTID activation_decision false", () => {
       }
       const fp: Record<string, unknown> = {};
       for (const p of CI_PHASES) for (const c of p.required_components) fp[c.component_id] = rnd() < 0.985 ? true : flags[Math.floor(rnd() * flags.length)];
+      for (const p of CI_PHASES) for (const c of p.components) fp[c] = rnd() < 0.985 ? true : flags[Math.floor(rnd() * flags.length)];
       const r = ciPhaseReadiness(phase, gates, fp);
+      states.add(r.state);
       expect(r.activation_decision).toBe(false);
       const closure = ciPhaseClosure(phase);
       const allPass = closure.gates.every((g) => gates[g] === "PASS");
-      const allMatch = closure.components.every((c) => fp[c.component_id] === true);
-      expect(r.state === "READY_FOR_OWNER_DECISION", `${phase} ${JSON.stringify(gates)}`).toBe(allPass && allMatch);
+      const allMatch = [...closure.components.map((c) => c.component_id), ...closure.own_components].every((id) => fp[id] === true);
+      const built = closure.phases.every((id) => (CI_PHASES.find((p) => p.id === id)?.components.length ?? 0) > 0);
+      const ownFail = closure.own_gates.some((g) => gates[g] === "FAIL");
+      const upstreamFail = closure.gates.some((g) => gates[g] === "FAIL");
+      expect(r.state === "READY_FOR_OWNER_DECISION", `${phase} ${JSON.stringify(gates)}`).toBe(allPass && allMatch && built && !ownFail);
       if (r.state === "READY_FOR_OWNER_DECISION") readyCount += 1;
-      if (closure.gates.some((g) => gates[g] === "FAIL")) expect(r.state).toBe("BLOCKED");
+      expect(r.state === "BLOCKED", `${phase} ${JSON.stringify(gates)}`).toBe(upstreamFail || ownFail);
+      if (ownFail && !upstreamFail) blockedByOwnGate += 1;
+      if (!built) expect(r.state).not.toBe("READY_FOR_OWNER_DECISION");
     }
     expect(readyCount).toBeGreaterThan(20);
+    expect(blockedByOwnGate).toBeGreaterThan(20);
+    expect([...states].sort()).toEqual(["BLOCKED", "DEGRADED", "NOT_READY", "READY_FOR_OWNER_DECISION"]);
   });
 });

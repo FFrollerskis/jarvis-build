@@ -110,9 +110,27 @@ describe("readiness mot de faktiske programdataene (porter og kontraktfingeravtr
       expect(r.activation_decision, id).toBe(false);
       const closure = ciPhaseClosure(id);
       const allPass = closure.gates.every((g) => effective[g] === "PASS");
-      const allMatch = closure.components.every((c) => fingerprints[c.component_id] === true);
-      expect(r.state === "READY_FOR_OWNER_DECISION", `${id}: ${r.state}`).toBe(allPass && allMatch);
+      const allMatch = [...closure.components.map((c) => c.component_id), ...closure.own_components].every((c) => fingerprints[c] === true);
+      const built = closure.unbuilt_phases.length === 0;
+      const ownFail = closure.own_gates.some((g) => effective[g] === "FAIL");
+      expect(r.state === "READY_FOR_OWNER_DECISION", `${id}: ${r.state}`).toBe(allPass && allMatch && built && !ownFail);
       expect(r.missing_gates, id).toEqual(closure.gates.filter((g) => effective[g] !== "PASS" && effective[g] !== "FAIL"));
+      expect(r.unbuilt_phases, id).toEqual(closure.unbuilt_phases);
+    }
+  });
+
+  it("L6: own_gate stemmer med porten i indeksen: G09 er bundet nøyaktig til skjervene fasene med own_gate bygges av (ci.contracts er ikke bundet), og hver bundet skjerv bygger en fase", () => {
+    const g09 = data.gates.find((g) => g.id === "G09");
+    const bound = new Set(g09?.bound_components ?? []);
+    expect(bound.size).toBeGreaterThanOrEqual(7);
+    expect(bound.has("ci.contracts")).toBe(false);
+    for (const p of CI_PHASES) expect(p.own_gate === "G09", `${p.id}: own_gate ${String(p.own_gate)} mot bundet ${p.components.join(",")}`).toBe(p.components.some((c) => bound.has(c)));
+    const built = new Set(CI_PHASES.flatMap((p) => p.components));
+    for (const c of bound) expect(built.has(c), `${c} er bundet til G09 men bygger ingen fase`).toBe(true);
+    // Fasene uten bygger har ingen egen port, og en egen port er aldri blant de påkrevde oppstrøms-portene.
+    for (const p of CI_PHASES) {
+      expect(p.required_gates, p.id).not.toContain("G09");
+      if (p.components.length === 0) expect(p.own_gate, p.id).toBeNull();
     }
   });
 
@@ -124,9 +142,20 @@ describe("readiness mot de faktiske programdataene (porter og kontraktfingeravtr
 
   it("en kontraktbump i en oppstrøms-komponent degraderer en ellers klar fase (selvtest mot de ekte komponentnavnene)", () => {
     const allPass = Object.fromEntries(data.gates.map((g) => [g.id, "PASS"]));
-    const allMatch = Object.fromEntries(ciPhaseClosure("CI-3").components.map((c) => [c.component_id, true]));
+    const closure = ciPhaseClosure("CI-3");
+    const allMatch = Object.fromEntries([...closure.components.map((c) => c.component_id), ...closure.own_components].map((id) => [id, true]));
     expect(ciPhaseReadiness("CI-3", allPass, allMatch).state).toBe("READY_FOR_OWNER_DECISION");
     expect(ciPhaseReadiness("CI-3", allPass, { ...allMatch, "ev.eval-lab": false })).toMatchObject({ state: "DEGRADED", degraded_components: ["ev.eval-lab"], activation_decision: false });
+    // L6: også de EGNE ci.*-komponentene (ekte navn) degraderer, og G09 FAIL blokkerer fasen (egen port), mens G09 PASS aldri kreves.
+    expect(ciPhaseReadiness("CI-3", allPass, { ...allMatch, "ci.skill-learning": false })).toMatchObject({ state: "DEGRADED", degraded_components: ["ci.skill-learning"] });
+    expect(ciPhaseReadiness("CI-3", { ...allPass, G09: "FAIL" }, allMatch)).toMatchObject({ state: "BLOCKED", failed_gates: ["G09"], activation_decision: false });
+    expect(ciPhaseReadiness("CI-3", { ...allPass, G09: "OPEN" }, allMatch).state).toBe("READY_FOR_OWNER_DECISION");
+    // De uten bygger (CI-7 og CI-11) er aldri klare, selv med alt PASS og alle fingeravtrykk på plass.
+    for (const id of ["CI-7", "CI-11"] as const) {
+      const c = ciPhaseClosure(id);
+      const match = Object.fromEntries([...c.components.map((x) => x.component_id), ...c.own_components].map((x) => [x, true]));
+      expect(ciPhaseReadiness(id, allPass, match), id).toMatchObject({ state: "NOT_READY", activation_decision: false, unbuilt_phases: c.unbuilt_phases });
+    }
   });
 });
 
