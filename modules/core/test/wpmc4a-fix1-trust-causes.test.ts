@@ -11,13 +11,12 @@ import { mc4aHelpers, inRolledBackTenantTx, type Mc4aHelpers } from "./support/w
  * (tjenesten og databasevakten). Dette er de inverterte reviewer-probene S1 og de tilhørende vaktene.
  */
 let db: Mc3Db;
-let admin: pg.Pool;
 let app: pg.Pool;
 let fx: Fixtures;
 let h: Mc4aHelpers;
 let trust: DeviceTrustService;
 let posture: DevicePostureService;
-let clock = Date.now();
+const clock = Date.now();
 const POLICY = parseDeviceTrustPolicy({
   required_evidence: { A: [], B: [], C: ["enrollment_method"], D: ["enrollment_method"] },
   min_source: { A: "client_reported", B: "client_reported", C: "server_observed", D: "server_observed" },
@@ -29,7 +28,6 @@ const POLICY = parseDeviceTrustPolicy({
 
 beforeAll(async () => {
   db = await startMc3Db("wpmc4afix1tc");
-  admin = db.admin;
   app = db.app;
   fx = mc3Fixtures(db, "mc4afix1tc");
   h = mc4aHelpers(db, "mc4afix1tc");
