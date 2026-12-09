@@ -10,7 +10,6 @@ import { mc4aHelpers, type Mc4aHelpers } from "./support/wpmc4a-db.ts";
  * en enhet på eldre bevis. Nå erstatter en ny rad den lagrede kun når `observed_at` ikke er eldre; en eldre observasjon telles som avvist og endrer verken raden eller enhetens tilstand. Dette er den inverterte reviewer-proben F3.
  */
 let db: Mc3Db;
-let admin: pg.Pool;
 let app: pg.Pool;
 let fx: Fixtures;
 let h: Mc4aHelpers;
@@ -26,7 +25,6 @@ const POLICY = parseDeviceTrustPolicy({
 
 beforeAll(async () => {
   db = await startMc3Db("wpmc4afix1po");
-  admin = db.admin;
   app = db.app;
   fx = mc3Fixtures(db, "mc4afix1po");
   h = mc4aHelpers(db, "mc4afix1po");

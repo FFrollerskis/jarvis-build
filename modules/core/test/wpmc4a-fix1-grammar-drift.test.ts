@@ -17,7 +17,7 @@ let admin: pg.Pool;
 let app: pg.Pool;
 let fx: Fixtures;
 let h: Mc4aHelpers;
-let clock = Date.now();
+const clock = Date.now();
 const POLICY = parseDeviceTrustPolicy({
   required_evidence: { A: [], B: [], C: ["enrollment_method"], D: ["enrollment_method"] },
   min_source: { A: "client_reported", B: "client_reported", C: "server_observed", D: "server_observed" },
