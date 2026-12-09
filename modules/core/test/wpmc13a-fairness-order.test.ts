@@ -44,6 +44,15 @@ describe("(a) rettferdig sveiprekkefølge: alvorsrang først, så færrest lever
       await rig.db.adminPool.query("ALTER TABLE security_alerts ENABLE ALWAYS TRIGGER security_alerts_guard_trg");
     }
   }
+  /** Kun test: bakdaterer `notified_at` på tenantens LEVERTE varsler (tidspunktet er uforanderlig for runtime-rollen, så det settes som administrator). Rettferdighetstelleren bruker databasens `now()`, ikke en virtuell klokke: vinduet testes derfor med bakdatering. */
+  async function backdateNotified(t: string, interval: string): Promise<void> {
+    await rig.db.adminPool.query("ALTER TABLE security_alerts DISABLE TRIGGER security_alerts_guard_trg");
+    try {
+      await rig.db.adminPool.query("UPDATE security_alerts SET notified_at = now() - $2::interval WHERE tenant_id = $1 AND notified_at IS NOT NULL", [t, interval]);
+    } finally {
+      await rig.db.adminPool.query("ALTER TABLE security_alerts ENABLE ALWAYS TRIGGER security_alerts_guard_trg");
+    }
+  }
 
   it("innen samme rang går tenanten med færrest leverte siste time først, selv om dens varsel er NYERE (ren eldste-først ga hver frigjorte plass til tenanten med det eldste backloggen)", async () => {
     const [busy, quiet] = [await rig.freshTenant(), await rig.freshTenant()];
@@ -122,18 +131,36 @@ describe("(a) rettferdig sveiprekkefølge: alvorsrang først, så færrest lever
   it("kun varsler levert i den siste timen teller (et varsel levert for mer enn en time siden gir ingen fordel eller ulempe)", async () => {
     const [old, fresh] = [await rig.freshTenant(), await rig.freshTenant()];
     await delivered(old, 3, critical);
-    await rig.db.adminPool.query("ALTER TABLE security_alerts DISABLE TRIGGER security_alerts_guard_trg"); // tidspunktet er uforanderlig for runtime-rollen: bakdateres her som administrator, kun for å teste vinduet
-    try {
-      await rig.db.adminPool.query("UPDATE security_alerts SET notified_at = now() - interval '2 hours' WHERE tenant_id = $1", [old]);
-    } finally {
-      await rig.db.adminPool.query("ALTER TABLE security_alerts ENABLE ALWAYS TRIGGER security_alerts_guard_trg");
-    }
+    await backdateNotified(old, "2 hours");
     await delivered(fresh, 1, critical);
     await pending(fresh, critical(fresh)); // fresh: 1 levert siste time, eldst
     await pending(old, critical(old)); // old: 0 siste time (3 for to timer siden), nyere
     const sink = new FakeSink();
     await rig.make(sink).dispatchPending({ tenantIds: [fresh, old] });
     expect(orderOf(sink)).toEqual([`${old}:critical`, `${fresh}:critical`]);
+  }, 120_000);
+
+  it("NF-14 (R03): vinduet er nøyaktig én time: et varsel levert for 59 minutter siden teller, et levert for 61 minutter siden gjør det ikke (et vindu på 30 minutter eller på 90 minutter feller testen)", async () => {
+    const [inside, outside] = [await rig.freshTenant(), await rig.freshTenant()];
+    await delivered(inside, 1, critical);
+    await backdateNotified(inside, "59 minutes");
+    await delivered(outside, 2, critical);
+    await backdateNotified(outside, "61 minutes");
+    await pending(inside, critical(inside)); // inside: 1 levert siste time (59 min siden), og dens ventende varsel er det ELDSTE
+    await pending(outside, critical(outside)); // outside: 0 siste time (to levert for 61 min siden), nyere
+    const sink = new FakeSink();
+    await rig.make(sink).dispatchPending({ tenantIds: [inside, outside] });
+    expect(orderOf(sink)).toEqual([`${outside}:critical`, `${inside}:critical`]);
+  }, 120_000);
+
+  it("NF-14 (A04): leveringstellingen gjelder også rang 2 (middels og lav): tenanten med færrest leverte middels varsler siste time går først, selv om dens varsel er NYERE", async () => {
+    const [busy, quiet] = [await rig.freshTenant(), await rig.freshTenant()];
+    await delivered(busy, 2, medium); // busy har fått to middels varsler levert siste time
+    await pending(busy, medium(busy)); // busys ventende varsel er det ELDSTE
+    await pending(quiet, medium(quiet)); // quiets er nyere, men quiet har fått ingenting levert
+    const sink = new FakeSink();
+    await rig.make(sink).dispatchPending({ tenantIds: [busy, quiet] });
+    expect(orderOf(sink)).toEqual([`${quiet}:medium`, `${busy}:medium`]);
   }, 120_000);
 
   it("en tenant uten kandidater koster ingen ekstra leveringstelling, og en tenant uten leverte varsler regnes som 0 (ingen feil, ingen NaN i rekkefølgen)", async () => {

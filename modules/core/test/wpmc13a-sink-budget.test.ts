@@ -512,6 +512,27 @@ describe("F (NF-8): et ukjent utfall holder høyst ÉN plass per varsel per vind
     expect(await r.sendAgain("medium", "t-a", id)).toEqual(OK); // nå to plasser i bruk (A holdt + A levert)
     expect(await r.send("medium", "t-b")).toEqual(LIMITED);
   });
+
+  it("NF-14 (S20): forskjellige varsler med ukjent utfall i SAMME tenant holder hvert sin plass (regelen er per VARSEL, ikke per tenant): tre ukjente varsler fra én tenant fyller et tak på 3", async () => {
+    const r = rig({ maxPerHour: 3, highReservePerHour: 0, criticalReservePerHour: 0, perTenantLowPerHour: 10 });
+    r.transport.next = [1, 2, 3].map(() => ({ ok: false as const, code: "transport_outcome_unknown" as const }));
+    for (let k = 0; k < 3; k += 1) expect(await r.send("medium", "t-a"), `varsel ${k}`).toEqual({ ok: false, code: "transport_outcome_unknown" });
+    expect(await r.send("medium", "t-b")).toEqual(LIMITED); // tre holdte plasser (A1, A2, A3) fyller taket: en regel per tenant ville frigitt to av dem
+  });
+
+  it("NF-12 (DOKUMENTERT oppførsel): regnskapet teller PLASSER, ikke kanalkall: ett varsel med ukjent utfall forsøkt fem ganger (recorderens pausetidspunkter 0, 2, 6, 14 og 30 min) gir fem kanalkall, men holder bare én plass", async () => {
+    const r = rig({ maxPerHour: 5, highReservePerHour: 0, criticalReservePerHour: 0, perTenantLowPerHour: 10 });
+    r.transport.next = [1, 2, 3, 4, 5].map(() => ({ ok: false as const, code: "transport_outcome_unknown" as const }));
+    const id = r.next();
+    for (const minutes of [0, 2, 6, 14, 30]) {
+      r.clock.ms = T0 + minutes * MIN;
+      expect(await r.sendAgain("medium", "t-a", id), `etter ${minutes} min`).toEqual({ ok: false, code: "transport_outcome_unknown" });
+    }
+    expect(r.transport.sent, "fem kanalkall for ETT varsel").toHaveLength(5);
+    for (let k = 0; k < 4; k += 1) expect(await r.send("medium", `t-${k}`), `annet varsel ${k}`).toEqual(OK); // plassene: A (én) og fire andre = taket 5
+    expect(await r.send("medium", "t-x")).toEqual(LIMITED);
+    expect(r.transport.sent, "ni kanalkall mot et tak på fem plasser: «maks per time» gjelder regnskapsførte plasser, ikke kanalkall").toHaveLength(9);
+  });
 });
 
 describe("G (NF-8): standardklokken er monoton, ikke veggklokken", () => {
@@ -532,5 +553,62 @@ describe("G (NF-8): standardklokken er monoton, ikke veggklokken", () => {
       spy.mockRestore();
     }
     expect(transport.sent).toHaveLength(1);
+  });
+});
+
+/**
+ * NF-11 (delta-review 2): KARAKTERISERING av en DOKUMENTERT PARTIAL (runbook §6 og §15), ikke et krav. Første-varsel-garantien dekker de to første kritiske (og høye) varslene per tenant og time. Et tredje og senere varsel i samme tenant bruker taket som alle andre og kan under vedvarende
+ * støy fra flere tenants vente på at en plass frigjøres; hvem som får den frigjorte plassen avgjøres av rekkefølgen forsøkene kommer i (sveipet går i rettferdig rekkefølge, `record()`-stiens bakgrunnslevering gjør det ikke). Reviewerens målinger (3 støytenants, ekte Postgres, seedet tilfeldig rekkefølge: varsel 3 til 6 leveres først etter 44 til 47 min, 45 til 160 min
+ * ved høyere støyrate) er IKKE bundet her (de er ikke deterministiske); testene under binder mekanismen med virtuell klokke. Bygges herdingen (forkjørsrett for sveipet til de siste plassene, eller fair-share per tenant; utsatt til MC13b) skal testene og runbooken oppdateres bevisst sammen.
+ */
+describe("H (NF-11, DOKUMENTERT PARTIAL): første-varsel-garantien dekker de to første kritiske varslene per tenant og time; senere varsler bruker taket", () => {
+  /** Støy ved T0: tre tenants fyller kritisk-taket (20 + 20 + 10 = 50). */
+  async function fillCeilingWithNoise(r: ReturnType<typeof rig>): Promise<void> {
+    for (const [tenant, count] of [["n-1", 20], ["n-2", 20], ["n-3", 10]] as const) {
+      for (let k = 0; k < count; k += 1) expect(await r.send("critical", tenant), `${tenant} ${k}`).toEqual(OK);
+    }
+    expect(r.transport.sent).toHaveLength(50);
+  }
+  /** Offerets seks kritiske varsler et minutt senere: de to første går gjennom reserven, de fire neste avvises selv om reserven har ledige plasser (id-ene returneres så de kan prøves på nytt). */
+  async function victimSixAlerts(r: ReturnType<typeof rig>): Promise<number[]> {
+    r.clock.ms = T0 + MIN;
+    const later: number[] = [];
+    for (let k = 1; k <= 6; k += 1) {
+      const id = r.next();
+      const result = await r.send("critical", "victim");
+      if (k <= 2) expect(result, `varsel ${k}: første-varsel-reserven`).toEqual(OK);
+      else {
+        expect(result, `varsel ${k}: ingen reserve (NF-11)`).toEqual(LIMITED);
+        later.push(id);
+      }
+    }
+    return later;
+  }
+
+  it("når støy fyller kritisk-taket får offerets to første varsler plass fra reserven, men det tredje til sjette får IKKE reserve (selv om den har ledige plasser); en annen tenants første varsel kommer fortsatt frem", async () => {
+    const r = rig();
+    await fillCeilingWithNoise(r);
+    expect(await r.send("critical", "n-1"), "støyen selv kommer ikke inn").toEqual(LIMITED);
+    await victimSixAlerts(r);
+    expect(await r.send("critical", "other-tenant"), "reserven har fortsatt plass til en annen tenants første varsel (8 av 10 igjen)").toEqual(OK);
+  });
+
+  it("verst mulig rekkefølge: når støyens plasser utløper en time senere og støyen forsøker FØRST, tar den hver frigjorte plass, og offerets tredje til sjette varsel avvises igjen", async () => {
+    const r = rig();
+    await fillCeilingWithNoise(r);
+    const later = await victimSixAlerts(r);
+    r.clock.ms = T0 + HOUR; // støyens 50 plasser utløper; offerets to reserveplasser (T0 + 1 min) lever ennå
+    for (const [tenant, count] of [["n-1", 20], ["n-2", 20], ["n-3", 8]] as const) {
+      for (let k = 0; k < count; k += 1) expect(await r.send("critical", tenant), `${tenant} ${k} på nytt`).toEqual(OK);
+    }
+    for (const id of later) expect(await r.sendAgain("critical", "victim", id), `offerets varsel ${id} etter støyen`).toEqual(LIMITED);
+  });
+
+  it("rekkefølgen avgjør: forsøker offeret FØRST når støyens plasser utløper, kommer alle de fire gjenværende varslene gjennom (sveipets rettferdige rekkefølge gir offeret forkjørsrett; `record()`-stiens bakgrunnslevering gjør det ikke)", async () => {
+    const r = rig();
+    await fillCeilingWithNoise(r);
+    const later = await victimSixAlerts(r);
+    r.clock.ms = T0 + HOUR;
+    for (const id of later) expect(await r.sendAgain("critical", "victim", id), `offerets varsel ${id} før støyen`).toEqual(OK);
   });
 });

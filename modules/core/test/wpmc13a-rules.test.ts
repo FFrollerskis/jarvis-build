@@ -543,6 +543,26 @@ describe("varselstorm (A-L7): høyst fem enkeltvarsler per regel og scope, reste
     expect(storms[0]!.dedupe_key).toMatch(/^alert_storm:auth_failures:org:t-a:\d+$/);
   });
 
+  it("NF-14 (U10): en storm som spenner to vinduer får dedupe-bøtten til den NYESTE oppsummerte hendelsen, ikke den eldste: to oppsummerte aktører, den ene med alle hendelser før vindusgrensen og den andre på grensen", () => {
+    const WINDOW = 10 * MIN;
+    expect(NOW % WINDOW, "NOW ligger nøyaktig på en vindusgrense: hendelser eldre enn NOW er i forrige bøtte, hendelser på NOW i neste").toBe(0);
+    const actor = (i: number): SecurityEvent["actor"] => ({ kind: "person", ref: `p-${String(i).padStart(3, "0")}` });
+    // p-000 til p-004 krysser terskelen først (fem minutter før grensen) og får hvert sitt enkeltvarsel
+    const early = Array.from({ length: 5 }, (_, i) => Array.from({ length: 5 }, (_, j) => ev("auth.login_failed", 5 * MIN + i * 1_000 - j * 10, { actor: actor(i) }))).flat();
+    // p-005: alle fem hendelsene FØR grensen (forrige bøtte); p-006: alle fem PÅ grensen (neste bøtte). Disse to krysser sist og oppsummeres i stormen.
+    const before = Array.from({ length: 5 }, (_, j) => ev("auth.login_failed", 100_000 - j * 10, { actor: actor(5) }));
+    const onBoundary = Array.from({ length: 5 }, () => ev("auth.login_failed", 0, { actor: actor(6) }));
+    const events = [...early, ...before, ...onBoundary];
+    expect(alertsOf(events, "auth_failures")).toHaveLength(5);
+    const storms = stormsOf(events, "auth_failures");
+    expect(storms).toHaveLength(1);
+    expect(storms[0]!.count).toBe(2);
+    const firstBucket = Math.floor((NOW - 100_000) / WINDOW);
+    const lastBucket = Math.floor(NOW / WINDOW);
+    expect(lastBucket, "stormen spenner to bøtter").toBe(firstBucket + 1);
+    expect(storms[0]!.dedupe_key).toBe(`alert_storm:auth_failures:org:t-a:${lastBucket}`);
+  });
+
   it("regler som ikke grupperes per aktør kan ikke lage en storm (klasse D-nekt: 30 aktører gir ETT varsel)", () => {
     const events = actorEvents("class_d.deny", 30, 1);
     expect(alertsOf(events, "class_d_repeated_deny")).toHaveLength(1);
