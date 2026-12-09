@@ -1,14 +1,16 @@
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEFAULT_DEVICE_TRUST_POLICY, DEVICE_TRUST_AUDIT_TYPES, signApproval, type JsonValue } from "@jarvis/contracts";
-import { PgApprovalStore, PgDeviceRegistry } from "@jarvis/core";
+import { DEFAULT_DEVICE_TRUST_POLICY, DEVICE_TRUST_AUDIT_TYPES, signApproval, type DeviceTrustPolicy, type JsonValue } from "@jarvis/contracts";
+import { PgApprovalStore, PgDeviceRegistry, type DeviceTrustGate } from "@jarvis/core";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
+import { startAuthorityV2 } from "../../../apps/api/src/authority-v2-wiring.ts";
 import { startMc3Db, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
 import { buildMc7World, type Mc7Actor, type Mc7World } from "./support/wpmc7-db.ts";
 
 /**
  * WP-MC7 (lukker MC-4a sin PARTIAL for `approverFor`): enhetens tillit for en v1-godkjenner (klasse D = en `signed` handling). (A) UTEN opsjonen kjører oppslaget ORDRETT main-SQL (differensial mot den bokstavelige setningen), (B) `enforce` nekter en enhet
- * som ikke tåler klasse D og reviderer avslaget, (C) `observe` endrer ingenting og reviderer «ville nektet» (dedupet), (D) hele Policy Gateway. TO tenants og flere personer pr tenant.
+ * som ikke tåler klasse D og reviderer avslaget, (C) `observe` endrer ingenting og reviderer «ville nektet» (dedupet), (D) hele Policy Gateway, (E) produksjonsveien: `startAuthorityV2(...).applyToDevices(registry)` kobler tilliten på det EKTE registeret
+ * (fiks-runde 1, A-F3), (F) `is_owner` er den EFFEKTIVE eieren i `enforce` (fiks-runde 1, B-M4: OS8 gjelder også v1-stien). TO tenants og flere personer pr tenant.
  */
 let db: Mc3Db;
 let w: Mc7World;
@@ -181,26 +183,26 @@ describe("C. observe", () => {
   });
 });
 
-describe("D. v1-godkjenninger gjennom Policy Gateway", () => {
-  const v1For = (approver: Mc7Actor, requester: Mc7Actor, nonce: string) =>
-    signApproval(approver.privateKey, {
-      tool_id: "home-assistant", action: "unlock_front_door", parameters: { door: "front" } as Record<string, JsonValue>, tenant_id: approver.tenant, person_id: requester.person,
-      approver_person_id: approver.person, approving_device_id: approver.device, nonce
-    });
-  const gateway = (mode?: "observe" | "enforce", world: Mc7World = w): PolicyGateway =>
-    new PolicyGateway({
-      devices: registry(mode), nonces: new PgApprovalStore(db.app), killSwitch: new KillSwitch(),
-      authority: { owner_person_id: world.ownerPersonId, owner_tenants: [world.tenantA] }
-    });
-  const call = { tool_id: "home-assistant", action: "unlock_front_door", capability_class: "D", parameters: { door: "front" } } as const;
-  const ask = async (policy: PolicyGateway, requester: Mc7Actor, approver: Mc7Actor, nonce: string): Promise<string> => {
-    const result = await policy.authorize({
-      identity: { person_id: requester.person, tenant_id: requester.tenant, memory_space_id: "home", session_id: `sess-${requester.key}`, device_id: requester.device, channel: "web", auth_strength: "active" },
-      toolCall: call, approval: v1For(approver, requester, nonce)
-    });
-    return `${result.decision} ${result.reason}`;
-  };
+const v1For = (approver: Mc7Actor, requester: Mc7Actor, nonce: string) =>
+  signApproval(approver.privateKey, {
+    tool_id: "home-assistant", action: "unlock_front_door", parameters: { door: "front" } as Record<string, JsonValue>, tenant_id: approver.tenant, person_id: requester.person,
+    approver_person_id: approver.person, approving_device_id: approver.device, nonce
+  });
+const gateway = (mode?: "observe" | "enforce", world: Mc7World = w): PolicyGateway =>
+  new PolicyGateway({
+    devices: registry(mode), nonces: new PgApprovalStore(db.app), killSwitch: new KillSwitch(),
+    authority: { owner_person_id: world.ownerPersonId, owner_tenants: [world.tenantA] }
+  });
+const v1Call = { tool_id: "home-assistant", action: "unlock_front_door", capability_class: "D", parameters: { door: "front" } } as const;
+const ask = async (policy: PolicyGateway, requester: Mc7Actor, approver: Mc7Actor, nonce: string): Promise<string> => {
+  const result = await policy.authorize({
+    identity: { person_id: requester.person, tenant_id: requester.tenant, memory_space_id: "home", session_id: `sess-${requester.key}`, device_id: requester.device, channel: "web", auth_strength: "active" },
+    toolCall: v1Call, approval: v1For(approver, requester, nonce)
+  });
+  return `${result.decision} ${result.reason}`;
+};
 
+describe("D. v1-godkjenninger gjennom Policy Gateway", () => {
   it("scoped klasse D (tenant B): en v1-godkjenning fra en trusted enhet virker; fra en limited enhet nektes den i enforce (unknown_device) men ikke i observe/uten opsjon", async () => {
     // tenant B: bFin har ikke eier-etiketten (`role = member`), så eieren er godkjenneren (v1 krever en eier-enhet)
     const approver = w.actors.bOwner;
@@ -226,5 +228,157 @@ describe("D. v1-godkjenninger gjennom Policy Gateway", () => {
     } finally {
       await w.restore(aOwner);
     }
+  });
+});
+
+describe("E. produksjonsveien (fiks-runde 1, A-F3): startAuthorityV2(...).applyToDevices(registry) kobler tilliten på det EKTE registeret", () => {
+  const STRICT_POLICY: DeviceTrustPolicy = {
+    ...DEFAULT_DEVICE_TRUST_POLICY,
+    required_evidence: { ...DEFAULT_DEVICE_TRUST_POLICY.required_evidence, D: ["attestation"] }
+  };
+  const runtimeFor = (mode: "off" | "observe" | "enforce", trustPolicy?: DeviceTrustPolicy) =>
+    startAuthorityV2({
+      pool: db.app,
+      authority: { owner_person_id: w.ownerPersonId, owner_tenants: [w.tenantA] },
+      env: mode === "off" ? {} : { JARVIS_MC_AUTHORITY_V2: mode },
+      log: () => undefined,
+      ...(trustPolicy !== undefined ? { deviceTrust: { service: { policy: trustPolicy } as unknown as DeviceTrustGate } } : {})
+    });
+  /** Registeret slik api og worker bygger det (konstruktørkallet uten `approverTrust`), deretter oppstartskoblingen. */
+  const wired = async (mode: "off" | "observe" | "enforce", trustPolicy?: DeviceTrustPolicy): Promise<PgDeviceRegistry> => {
+    const registryFromMain = new PgDeviceRegistry(db.app, undefined, { membershipV2: true });
+    (await runtimeFor(mode, trustPolicy)).applyToDevices(registryFromMain);
+    return registryFromMain;
+  };
+
+  it("enforce: en limited enhet er IKKE en godkjenner via registeret koblet av oppstarten (og avslaget revideres); trusted virker; uten koblingen (konstruktøren alene) kan den fortsatt", async () => {
+    const actor = w.actors.bFin;
+    try {
+      const registryFromMain = new PgDeviceRegistry(db.app, undefined, { membershipV2: true });
+      await w.setTrust(actor, "limited");
+      expect((await registryFromMain.approverFor(actor.device, actor.tenant))?.person_id, "uten koblingen").toBe(actor.person);
+      (await runtimeFor("enforce")).applyToDevices(registryFromMain);
+      const before = (await audits(actor.tenant, DEVICE_TRUST_AUDIT_TYPES.denied, actor.device)).length;
+      expect(await registryFromMain.approverFor(actor.device, actor.tenant)).toBeUndefined();
+      expect((await audits(actor.tenant, DEVICE_TRUST_AUDIT_TYPES.denied, actor.device)).length).toBe(before + 1);
+      await w.setTrust(actor, "trusted");
+      expect((await registryFromMain.approverFor(actor.device, actor.tenant))?.person_id).toBe(actor.person);
+    } finally {
+      await w.restore(actor);
+    }
+  });
+
+  it("observe: koblingen endrer ingen avgjørelse (en limited enhet godkjennes fortsatt) og skriver kun `device.trust_would_deny`", async () => {
+    const actor = w.actors.aFin;
+    try {
+      const registryFromMain = await wired("observe");
+      await w.setTrust(actor, "limited");
+      const deniedBefore = (await audits(actor.tenant, DEVICE_TRUST_AUDIT_TYPES.denied, actor.device)).length;
+      const wouldBefore = (await audits(actor.tenant, DEVICE_TRUST_AUDIT_TYPES.would_deny, actor.device)).length;
+      expect((await registryFromMain.approverFor(actor.device, actor.tenant))?.person_id).toBe(actor.person);
+      expect((await audits(actor.tenant, DEVICE_TRUST_AUDIT_TYPES.would_deny, actor.device)).length).toBe(wouldBefore + 1);
+      expect((await audits(actor.tenant, DEVICE_TRUST_AUDIT_TYPES.denied, actor.device)).length).toBe(deniedBefore);
+    } finally {
+      await w.restore(actor);
+    }
+  });
+
+  it("off (flagget AV): applyToDevices er en no-op - en limited enhet godkjennes som på main og INGEN tillitsrevisjon skrives", async () => {
+    const actor = w.actors.aOps;
+    try {
+      const registryFromMain = await wired("off");
+      await w.setTrust(actor, "limited");
+      const total = async (): Promise<number> => (await audits(actor.tenant, DEVICE_TRUST_AUDIT_TYPES.denied, actor.device)).length + (await audits(actor.tenant, DEVICE_TRUST_AUDIT_TYPES.would_deny, actor.device)).length;
+      const before = await total();
+      expect((await registryFromMain.approverFor(actor.device, actor.tenant))?.person_id).toBe(actor.person);
+      expect(await total()).toBe(before);
+    } finally {
+      await w.restore(actor);
+    }
+  });
+
+  it("tillitspolicyen er den MC-4a-tjenesten bruker (`deviceTrust.service.policy`), ikke en kopi: en strengere policy (D krever attestering) nekter en trusted enhet uten attestering, standardpolicyen godtar den", async () => {
+    const actor = w.actors.bOwner;
+    const strict = await wired("enforce", STRICT_POLICY);
+    const standard = await wired("enforce");
+    const before = (await audits(actor.tenant, DEVICE_TRUST_AUDIT_TYPES.denied, actor.device)).length;
+    expect(await strict.approverFor(actor.device, actor.tenant)).toBeUndefined();
+    const rows = await audits(actor.tenant, DEVICE_TRUST_AUDIT_TYPES.denied, actor.device);
+    expect(rows.length).toBe(before + 1);
+    expect(rows.at(-1)?.reason).toBe("device_posture_missing");
+    expect((await standard.approverFor(actor.device, actor.tenant))?.person_id).toBe(actor.person);
+  });
+
+  it("setApproverTrust er den ENE veien: et register uten kall er uberørt, og et kall gjelder for den instansen (ikke globalt)", async () => {
+    const actor = w.actors.bFin;
+    try {
+      await w.setTrust(actor, "limited");
+      const wiredRegistry = await wired("enforce");
+      const untouched = new PgDeviceRegistry(db.app, undefined, { membershipV2: true });
+      expect(await wiredRegistry.approverFor(actor.device, actor.tenant)).toBeUndefined();
+      expect((await untouched.approverFor(actor.device, actor.tenant))?.person_id).toBe(actor.person);
+    } finally {
+      await w.restore(actor);
+    }
+  });
+});
+
+describe("F. B-M4 (fiks-runde 1, OS8 på v1-stien): `is_owner` er den EFFEKTIVE eieren i enforce (typede roller vinner); uten opsjonen og i observe er den ordrett main", () => {
+  /** `legacy` = `(pt.role = 'owner')` (main); `effective` = typede roller vinner, ellers kun den eldre etiketten (`effectiveOrgRoles`). */
+  const CASES: ReadonlyArray<{ label: string; role: string; typed: string[]; legacy: boolean; effective: boolean }> = [
+    { label: "eier-etikett uten typede roller (rad fra før MC-2)", role: "owner", typed: [], legacy: true, effective: true },
+    { label: "eier-etikett + typet owner", role: "owner", typed: ["owner"], legacy: true, effective: true },
+    { label: "eier-etikett + KUN viewer_auditor (reviewerens funn)", role: "owner", typed: ["viewer_auditor"], legacy: true, effective: false },
+    { label: "eier-etikett + admin", role: "owner", typed: ["admin"], legacy: true, effective: false },
+    { label: "eier-etikett + system", role: "owner", typed: ["system"], legacy: true, effective: false },
+    { label: "eier-etikett + admin og owner", role: "owner", typed: ["admin", "owner"], legacy: true, effective: true },
+    { label: "member uten typede roller", role: "member", typed: [], legacy: false, effective: false },
+    { label: "member + typet owner (typede roller vinner)", role: "member", typed: ["owner"], legacy: false, effective: true },
+    { label: "member + viewer_auditor", role: "member", typed: ["viewer_auditor"], legacy: false, effective: false },
+    { label: "delegate uten typede roller", role: "delegate", typed: [], legacy: false, effective: false }
+  ];
+
+  it("tabellen: uten opsjonen og i observe gir `is_owner` den eldre etiketten (main); i enforce de effektive rollene", async () => {
+    let index = 0;
+    for (const c of CASES) {
+      index += 1;
+      const member = await w.addMember(w.tenantA, `f4-${index}`, c.role, c.typed);
+      expect((await registry().approverFor(member.device, member.tenant))?.is_owner, `${c.label}: uten opsjon`).toBe(c.legacy);
+      expect((await registry("observe").approverFor(member.device, member.tenant))?.is_owner, `${c.label}: observe`).toBe(c.legacy);
+      expect((await registry("enforce").approverFor(member.device, member.tenant))?.is_owner, `${c.label}: enforce`).toBe(c.effective);
+    }
+  });
+
+  it("differensial: SQL-en er ordrett main uten opsjonen; i observe kun med tillitskolonner lagt til (samme is_owner-uttrykk); i enforce er KUN is_owner-uttrykket byttet", async () => {
+    const actor = w.actors.aOps;
+    const statement = async (mode?: "observe" | "enforce"): Promise<string> => {
+      const log: string[] = [];
+      expect(await registry(mode, observedPool(db.app, log)).approverFor(actor.device, actor.tenant)).toBeDefined();
+      const select = log.find((text) => text.startsWith("SELECT d.public_key_pem"));
+      expect(select).toBeDefined();
+      return select as string;
+    };
+    const off = await statement();
+    const observe = await statement("observe");
+    const enforce = await statement("enforce");
+    expect(off).toContain(MAIN_APPROVER_SQL);
+    expect(off).not.toMatch(/org_roles|cardinality/);
+    expect(observe).toContain("(pt.role = 'owner') AS is_owner, d.trust_state");
+    expect(observe).not.toMatch(/org_roles|cardinality/);
+    const effective = "('owner' = ANY(pt.org_roles) OR (cardinality(pt.org_roles) = 0 AND pt.role = 'owner'))";
+    expect(enforce).toContain(`${effective} AS is_owner, d.trust_state`);
+    expect(enforce).not.toContain("(pt.role = 'owner') AS is_owner");
+    // utenom is_owner-uttrykket er observe og enforce identiske
+    expect(enforce.replace(effective, "(pt.role = 'owner')")).toBe(observe);
+  });
+
+  it("OS8 hele veien (reviewerens V1 snudd): en person med typede roller [viewer_auditor] og eier-etikett kan IKKE godkjenne en klasse D-handling med en v1-godkjenning i enforce (`approver_not_owner`); i observe og uten opsjonen gjelder main (ALLOW)", async () => {
+    const viewerOwner = await w.addMember(w.tenantA, "f4-viewer", "owner", ["viewer_auditor"]);
+    const requester = w.actors.aFin;
+    expect(await ask(gateway("enforce"), requester, viewerOwner, `nonce-os8-enforce-${Date.now()}-aaaa`)).toBe("DENY class_d_approver_not_owner");
+    expect(await ask(gateway("observe"), requester, viewerOwner, `nonce-os8-observe-${Date.now()}-bbbb`)).toBe("ALLOW class_d_valid_signed_approval");
+    expect(await ask(gateway(), requester, viewerOwner, `nonce-os8-off-${Date.now()}-cccc`)).toBe("ALLOW class_d_valid_signed_approval");
+    // en ekte eier (typet owner) er fortsatt en gyldig v1-godkjenner i enforce
+    expect(await ask(gateway("enforce"), requester, w.actors.aOwner, `nonce-os8-owner-${Date.now()}-dddd`)).toBe("ALLOW class_d_valid_signed_approval");
   });
 });

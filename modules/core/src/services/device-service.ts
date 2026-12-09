@@ -455,8 +455,8 @@ export interface PgDeviceRegistryOptions {
   membershipV2?: boolean | undefined;
   /**
    * WP-MC7 (HF3 MC-7, lukker MC-4a sin PARTIAL for `approverFor`): enhetens tillit (MC-4a-tabellen, klasse D = en `signed` handling) for en godkjenner. `enforce` = en enhet som ikke tåler klasse D (`limited`, tilbakekalt, posture mangler/foreldet) er ikke
-   * en gyldig godkjenner (`undefined` = ukjent enhet) og avslaget revideres (`device.trust_denied`, overflate `approver`); `observe` = ingen endring, kun `device.trust_would_deny` (høyst én gang pr vindu). Uten opsjonen (flagget `JARVIS_MC_AUTHORITY_V2` AV)
-   * kjører oppslaget ordrett main-SQL. Gjelder v1-godkjenninger; v2 leser tilliten i sitt eget register (`PgApproverRegistryV2`).
+   * en gyldig godkjenner (`undefined` = ukjent enhet) og avslaget revideres (`device.trust_denied`, overflate `approver`), og `is_owner` er den EFFEKTIVE eieren (typede roller vinner: en revisor med den eldre `owner`-etiketten er ikke eier; B-M4); `observe` = ingen endring, kun
+   * `device.trust_would_deny` (høyst én gang pr vindu). Uten opsjonen (flagget `JARVIS_MC_AUTHORITY_V2` AV) kjører oppslaget ordrett main-SQL, og i `observe` er kun tillitskolonnene lagt til. Gjelder v1-godkjenninger; v2 leser tilliten i sitt eget register (`PgApproverRegistryV2`).
    */
   approverTrust?: { readonly mode: "observe" | "enforce"; readonly policy: DeviceTrustPolicy } | undefined;
 }
@@ -470,6 +470,14 @@ const APPROVER_TRUST_COLUMNS = `, d.trust_state, d.device_kind_source, ${posture
 function approverTrustFacts(row: Record<string, unknown>): DeviceTrustFacts {
   return { state: row["trust_state"], device_kind_source: row["device_kind_source"], evidence: row["posture_evidence"] };
 }
+
+/** `is_owner` ordrett som main: den eldre rolleetiketten alene. Brukes uten `approverTrust` og i `observe` (ingen atferdsendring). */
+const LEGACY_OWNER_SQL = "(pt.role = 'owner')";
+/**
+ * WP-MC7 fiks-runde 1 (B-M4, OS8 på v1-stien): `is_owner` som EFFEKTIV eier, KUN under `approverTrust` i `enforce`. Typede roller (`org_roles`) VINNER (samme regel som `effectiveOrgRoles` og `OWNER_SQL` i medlemskapstjenesten): en person med
+ * `org_roles = {viewer_auditor}` og den eldre etiketten `role = 'owner'` (standardverdien) er IKKE eier og kan ikke godkjenne via v1-stien (v2 nekter dem allerede). Uten typede roller (tom liste, rader fra før MC-2) gjelder kun den eldre `owner`-etiketten.
+ */
+const EFFECTIVE_OWNER_SQL = "('owner' = ANY(pt.org_roles) OR (cardinality(pt.org_roles) = 0 AND pt.role = 'owner'))";
 
 export class PgDeviceRegistry implements DeviceRegistry {
   private readonly membershipV2: boolean;
@@ -502,7 +510,7 @@ export class PgDeviceRegistry implements DeviceRegistry {
     const trust = this.approverTrust;
     const result = await withTenantTransaction(this.pool, tenantId, (client) =>
       client.query(
-        `SELECT d.public_key_pem, d.tenant_id, d.person_id, (pt.role = 'owner') AS is_owner${trust === undefined ? "" : APPROVER_TRUST_COLUMNS}
+        `SELECT d.public_key_pem, d.tenant_id, d.person_id, ${trust?.mode === "enforce" ? EFFECTIVE_OWNER_SQL : LEGACY_OWNER_SQL} AS is_owner${trust === undefined ? "" : APPROVER_TRUST_COLUMNS}
            FROM devices d
            JOIN person_tenants pt ON pt.person_id = d.person_id AND pt.tenant_id = d.tenant_id
           WHERE d.device_id = $1 AND d.tenant_id = $2 AND d.revoked_at IS NULL AND d.public_key_pem IS NOT NULL${this.membershipV2 ? ` AND ${USABLE_MEMBERSHIP_SQL}` : ""}`,

@@ -51,6 +51,8 @@ export interface Mc7World {
   setLifecycle(tenant: string, state: string | null): Promise<void>;
   /** En EKSTRA enhet (egen nøkkel) for samme person og tenant: til tester som ødelegger enheten (tilbakekalling) uten å røre de felles aktørene. */
   addDevice(base: Mc7Actor, label: string): Promise<Mc7Actor>;
+  /** Et EKSTRA medlem (egen person, enhet og nøkkel) med en GITT eldre rolleetikett (`person_tenants.role`) og GITTE typede roller (`org_roles`; tom liste = en rad fra før MC-2): til tester av hvordan etiketten og de typede rollene tolkes sammen. */
+  addMember(tenant: string, label: string, legacyRole: string, typedRoles: readonly string[]): Promise<Mc7Actor>;
   /** Setter enhetens type og kilde (databasevakten krever tillatelsen; kun admin/test). */
   setDeviceKind(actor: Mc7Actor, kind: string, source: string): Promise<void>;
   /** Gjenoppretter en aktør til utgangstilstanden (aktivt medlemskap med de opprinnelige rollene/grensene, `trusted`, opprinnelig nøkkel). */
@@ -198,6 +200,11 @@ export async function buildMc7World(db: Mc3Db, prefix: string): Promise<Mc7World
         [device, base.tenant, base.person, pem]
       );
       return { ...base, key: `${base.key}-${label}`, device, privateKey: pair.privateKey, pem, fingerprint: fingerprintPem(pem) };
+    },
+    async addMember(tenant, label, legacyRole, typedRoles) {
+      const created = await actor(`m-${label}`, tenant, P(`m-${label}`), typedRoles);
+      await admin.query("UPDATE person_tenants SET role = $3, org_roles = $4::text[] WHERE person_id = $1 AND tenant_id = $2", [created.person, tenant, legacyRole, [...typedRoles]]);
+      return created;
     },
     async setDeviceKind(who, kind, source) {
       const client = await admin.connect();
