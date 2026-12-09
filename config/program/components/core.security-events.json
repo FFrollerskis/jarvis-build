@@ -112,6 +112,6 @@
     "Plattform-scope-hendelser lagres i eierens systemtenant med scope=platform; et ekte plattformplan er MC9 (DEFERRED).",
     "Kanalens mottaker og nøkkel ligger utenfor tilkoblingsregisteret (miljø eller hemmelighetsleverandør); selvtesten dekker begge kildene (miljøet først, så Infisical via prosess-inngangen) og sier hvilken i `source`, men ingen ekte leverandør er prøvd (NOT VERIFIED).",
     "Leveringsmodellen (lease, pause for alle forsøk, høy og kritisk gis aldri opp, utsettelse er ikke et forsøk) og anerkjenning/løsning som fail-closed autoritet (standard nekt alt) står i docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md.",
-    "Fiks-runde 2 (delta-review): hook-pakken må holde sveipets limit per tenant på minst 3 (NF-2), koble en health_alert-forbruker (NF-9), velge id-former som følger kjørelengde-regelen (NF-7), og trenger en katalogfunksjon med markør eller en egen listTenantIds for over 1000 tenanter (NF-3); se runbook §10 og §15."
+    "Fiks-runde 2 og 3 (delta-reviews): hook-pakken bør holde sveipets limit per tenant på minst 3 (NF-2), koble en health_alert-forbruker (NF-9), velge id-former etter kjørelengde-regelen (NF-7), ha en katalog med markør eller egen listTenantIds over 1000 tenanter (NF-3), og vurdere sveip-forkjørsrett og tak på forsøk per varsel (NF-11, NF-12); se runbook §10, §15, §16."
   ]
 }

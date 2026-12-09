@@ -87,7 +87,7 @@ describe("struktur og ærlighet", () => {
     const hooks = section(10);
     for (const text of ["Kjørelengde-regelen er grov (NF-7)", "ULID", "<prefiks>-<32 hex>", "base64url", "IKKE gjort"]) expect(hooks, text).toContain(text);
     const guard = section(11);
-    for (const text of ["SNUBLETRÅD", "ikke en sikkerhetsgrense", "Den reelle grensen er databasen", "Vaktens kjente grenser", "Kallsted-vakt for recorderen (NF-10)"]) expect(guard, text).toContain(text);
+    for (const text of ["SNUBLETRÅD", "ikke en sikkerhetsgrense", "Den reelle grensen er databasen", "Vaktens omfang og kjente grenser", "Kallsted-vakt for recorderen (NF-10)"]) expect(guard, text).toContain(text);
     const header = read("modules/core/test/wpmc13a-structure-guard.test.ts");
     expect(header).toContain("SNUBLETRÅD");
     expect(header).toContain("IKKE en sikkerhetsgrense");
@@ -97,6 +97,31 @@ describe("struktur og ærlighet", () => {
     expect(deferred).toContain("`health_alert`-forbruker");
     for (const id of ["D-H", "D-I", "D-J", "D-K", "Q-katalog", "Q-varselmelding"]) expect(section(16), id).toContain(id);
     expect(doc).toContain("Fiks-runde 2 endrer ingen av disse radene og ingen rad i JX-matrisen");
+  });
+
+  it("fiks-runde 3 (delta-review 2) er ført ærlig: NF-11 (garantien gjelder de to første varslene; senere varsler kan vente ca. 45 til 160 min; herding utsatt), NF-12 («65» er plasser, ikke kanalkall), NF-13 (vaktens omfang er `<pakke>/src`, eksportlisten er pinnet) og INFO-rettelsene (`limit`, per prosess, DB-klokke, ytelse)", () => {
+    const channel = section(6);
+    for (const text of [
+      "DOKUMENTERT PARTIAL", "de TO FØRSTE kritiske og høye varslene per tenant og time", "ca. 45 til 160 min", "44 til 47 min", "136 til 146 min", "Herding, utsatt til hook-pakken (MC13b), PARTIAL", "forkjørsrett til de siste plassene", "fair-share-tak per tenant",
+      "Plasser er ikke kanalkall (NF-12", "200 kanalkall mot 40 plasser", "Det finnes ikke et tak på FAKTISKE kanalkall per time", "regnskapsførte plasser", "flere api-instanser gir hver sitt budsjett", "BØR være minst 3", "ikke bevist nødvendig"
+    ]) expect(channel, text).toContain(text);
+    expect(channel, "påstanden «aldri sulte en annen tenant» gjelder bare første varsel").not.toContain("kan altså aldri sulte en annen tenant");
+    expect(channel).not.toContain("må være minst 3");
+    // karakteriseringstestene dokumentet peker på finnes (F og H i sink-testen) og er merket som karakterisering, ikke krav
+    const sinkTest = read("modules/core/test/wpmc13a-sink-budget.test.ts");
+    for (const title of ["NF-12 (DOKUMENTERT oppførsel)", "H (NF-11, DOKUMENTERT PARTIAL)", "NF-14 (S20)"]) expect(sinkTest, title).toContain(title);
+    const guard = section(11);
+    for (const text of ["`<pakke>/src`", "ops/security/*.mjs", "Eksportlisten per fil", "ENHVER referanse til recorder-klassen", "GR14", "GR15"]) expect(guard, text).toContain(text);
+    const header = read("modules/core/test/wpmc13a-structure-guard.test.ts");
+    for (const text of ["OMFANG (NF-13)", "<pakke>/src", "ops/security/*.mjs", "PINNED_EXPORTS"]) expect(header, text).toContain(text);
+    expect(header, "vakten påstår ikke lenger «alle kildefiler i apps, modules, packages og ops»").not.toMatch(/ALLE kildefiler i apps, modules, packages og ops/);
+    for (const id of ["NF-11", "NF-12", "NF-13"]) expect(section(15), id).toContain(id);
+    expect(section(14)).toContain("NF-11-tallene");
+    expect(section(14)).toContain("Hver sveipkandidat koster claim og defer");
+    expect(section(12)).toContain("databasens `now()`");
+    // selve forslagene (overskriftene), ikke bare en henvisning til dem fra et annet punkt
+    for (const heading of ["- **D-L (NF-11: herding av første-varsel-garantien", "- **Q-forkjørsrett (NF-11):**", "- **Q-kanalkall (NF-12):**"]) expect(section(16), heading).toContain(heading);
+    expect(section(16)).toContain("regnskapsførte plasser per time; faktiske kanalkall kan være opptil ca. fem per varsel");
   });
 });
 
