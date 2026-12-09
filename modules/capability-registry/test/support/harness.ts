@@ -1,5 +1,5 @@
 import type pg from "pg";
-import type { ActivationBinding, CapabilityActor, CapabilityState, CapabilityVersionView } from "@jarvis/contracts";
+import type { ActivationBinding, CapabilityActor, CapabilityCatalogPort, CapabilityState, CapabilityVersionView } from "@jarvis/contracts";
 import { CapabilityRegistryError, type RegistryReason } from "../../src/index.ts";
 import { PgCapabilityRegistryReader } from "../../src/reader.ts";
 import { CapabilityLifecycleService, type TransitionResult } from "../../src/service.ts";
@@ -44,13 +44,14 @@ export async function startCtx(prefix: string, tenants: readonly string[] = [TEN
   return makeCtx(db);
 }
 
-export function makeCtx(db: RegistryDb, catalogEntries = standardCatalogEntries()): Ctx {
+export function makeCtx(db: RegistryDb, catalogEntries = standardCatalogEntries(), port?: CapabilityCatalogPort): Ctx {
   const clock = new ManualClock();
   const authority = new FakeActivationAuthority();
   const catalog = new FakeCatalog(catalogEntries);
   const publisher = new RecordingPublisher();
   const ids = new SequentialIds();
-  const service = new CapabilityLifecycleService({ pool: db.appPool, clock, authority, catalog, ids, events: publisher });
+  // `port` lar en test gi tjenesten en annen katalogport (f.eks. den som leser de ekte registrene) uten å miste den muterbare `ctx.catalog`
+  const service = new CapabilityLifecycleService({ pool: db.appPool, clock, authority, catalog: port ?? catalog, ids, events: publisher });
   const reader = new PgCapabilityRegistryReader(db.appPool, ids);
   return { db, clock, authority, catalog, publisher, ids, service, reader };
 }

@@ -96,6 +96,8 @@ const Sha256 = z.string().regex(CAPABILITY_SHA256_FORMAT);
 const SuiteId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/);
 const Version = z.string().regex(CAPABILITY_VERSION_FORMAT);
 const Iso = z.string().datetime();
+/** Godkjenneren er alltid en PERSON (eieren): `user:<pseudonym>`, aldri en tjeneste. */
+const OwnerRef = CapabilityActorRefSchema.refine((ref) => ref.startsWith("user:"), { message: "approver må være en person (user:)" });
 
 /** Hver bevistype er `.strict()` og består kun av refs, enum, hash og tidsstempel (aldri fritekst). `credential_scope` kan aldri være produksjon. */
 export const EvidenceSchemas = {
@@ -103,7 +105,7 @@ export const EvidenceSchemas = {
   baseline: z.object({ kind: z.literal("baseline"), baseline_digest: Sha256, catalog_ref: Ref }).strict(),
   sandbox_run: z.object({ kind: z.literal("sandbox_run"), run_ref: Ref, credential_scope: z.enum(["none", "sandbox"]) }).strict(),
   eval_result: z.object({ kind: z.literal("eval_result"), run_ref: Ref, suite_id: SuiteId, suite_digest: Sha256, result: z.enum(["pass", "fail"]) }).strict(),
-  owner_approval: z.object({ kind: z.literal("owner_approval"), approval_ref: Ref, approver_ref: CapabilityActorRefSchema, issued_at: Iso, expires_at: Iso }).strict(),
+  owner_approval: z.object({ kind: z.literal("owner_approval"), approval_ref: Ref, approver_ref: OwnerRef, issued_at: Iso, expires_at: Iso }).strict(),
   canary: z.object({ kind: z.literal("canary"), canary_ref: Ref, result: z.enum(["pass", "fail"]) }).strict(),
   deprecation: z.object({ kind: z.literal("deprecation"), reason_code: z.enum(CAPABILITY_DEPRECATION_REASONS), superseded_by: Version.optional() }).strict()
 } as const satisfies Record<CapabilityEvidenceKind, z.ZodTypeAny>;
@@ -155,7 +157,9 @@ export function checkApproval(input: { verdict: ActivationVerdict; expected: Act
   if (!verdict.ok) throw new CapabilityRegistryError("approval_rejected", verdict.reason);
   const parsed = ActivationApprovalSchema.safeParse(verdict.approval);
   if (!parsed.success) {
-    const owner = parsed.error.issues.some((i) => i.path[0] === "approver_kind");
+    // `approver_not_owner` kun når godkjenneren faktisk er oppgitt som noe annet enn eier; et manglende felt er en misdannet godkjenning.
+    const given: unknown = typeof verdict.approval === "object" && verdict.approval !== null ? (verdict.approval as { approver_kind?: unknown }).approver_kind : undefined;
+    const owner = given !== undefined && given !== "owner" && parsed.error.issues.some((i) => i.path[0] === "approver_kind");
     throw new CapabilityRegistryError(owner ? "approver_not_owner" : "approval_malformed", owner ? undefined : parsed.error.issues[0]?.path.map(String).join("."));
   }
   const approval = parsed.data;

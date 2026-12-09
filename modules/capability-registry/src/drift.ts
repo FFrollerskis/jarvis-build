@@ -107,7 +107,9 @@ export function computeDrift(skills: readonly CapabilitySkillView[], catalog: re
       findings.push({ kind: "unregistered_tool", ev_capability_id: null, slug: null, version: null, state: null, tool_ref: keyOf(entry), stored: null, derived: null });
     }
   }
-  findings.sort((a, b) => cmp(a.ev_capability_id ?? "", b.ev_capability_id ?? "") || cmp(a.version ?? "", b.version ?? "") || cmp(a.kind, b.kind) || cmp(a.tool_ref ?? "", b.tool_ref ?? ""));
+  // funn om en skill først (sortert på skill-id og versjon), verktøy uten skill sist: deterministisk og uavhengig av inndatarekkefølgen
+  const unbound = (f: DriftFinding): number => (f.ev_capability_id === null ? 1 : 0);
+  findings.sort((a, b) => unbound(a) - unbound(b) || cmp(a.ev_capability_id ?? "", b.ev_capability_id ?? "") || cmp(a.version ?? "", b.version ?? "") || cmp(a.kind, b.kind) || cmp(a.tool_ref ?? "", b.tool_ref ?? ""));
   return { findings, checked_skills: skills.length, checked_versions: versions, catalog_entries: catalog.length };
 }
 
