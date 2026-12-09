@@ -1,0 +1,617 @@
+import { createHash } from "node:crypto";
+import type pg from "pg";
+import { z } from "zod";
+import {
+  CAPABILITY_REGISTRY_COMPONENT_ID, CAPABILITY_SLUG_FORMAT, CAPABILITY_STATE_CHANGED_EVENT, CapabilityActorSchema, CapabilityIdSchema, CapabilityRefSchema, CapabilitySha256Schema, CapabilitySourceSchema,
+  CapabilityStateChangedPayloadSchema, CapabilityStateSchema, CapabilityVersionSchema, CatalogEntrySchema, CatalogGapSchema, canonicalStringify, verifyCapabilityChain, type ActivationAuthorityPort, type ActivationBinding,
+  type ActivationVerdict, type CapabilityActor, type CapabilityCatalogPort, type CapabilityOrigin, type CapabilityTransitionView, type CatalogEntry, type CatalogGap, type EventEnvelope, type JsonValue
+} from "@jarvis/contracts";
+import { EventWriter, withTenantTransaction, writeAudit } from "@jarvis/core";
+import { CapabilityRegistryError, type RegistryReason } from "./errors.ts";
+import { assessEdge, checkApproval, policyRefsFor, validateEvidence, type Evidence } from "./lifecycle.ts";
+import { cryptoIds, type CapabilityEventPublisher, type RegistryClock, type RegistryIds } from "./ports.ts";
+import { resolveRegistrationClasses, type RegistrationClasses, type ToolFacts } from "./risk.ts";
+import { compareVersions, grandfatheredCapabilityId, parseSkillSpec, slugForTool, specFromStoredText, hashSpecText, type SkillSpec } from "./skill.ts";
+import {
+  exportChain, findSkillById, findSkillBySlug, findTransitionByApproval, findTransitionByIdempotencyKey, findVersionHead, hasGrandfathered, insertSkill, insertTransition, insertVersion, lockTenant, readHead,
+  verifyInDatabase, versionHeads, type SkillRow
+} from "./store.ts";
+
+/**
+ * WP-EV18 K3/K6/K7/K8: SKRIVE-FLATEN (`@jarvis/capability-registry/writer`): livssykluskoden, registrering, seeding og verifisering. Kun listede kallere kan importere den (importgraf-vakten); `modules/{tool-gateway,policy,core}` importerer
+ * aldri pakken. Tjenesten krever `ActivationAuthorityPort`, katalogporten og en injisert `RegistryClock`.
+ *
+ * ÉN OVERGANG, i denne rekkefølgen (hver kontroll feiler lukket med en stabil DX0-kode): (1) idempotens (samme nøkkel gir samme resultat, aldri en ny rad); (2) skillen og versjonen finnes, og `expected_prev_hash` er versjonens hode
+ * (optimistisk samtidighet); (3) den rene vakten `assessEdge` (kant, aktør, klasse); (4) godkjenningen (kanter som krever den) verifiseres mot autoriteten UTENFOR databaselåsen, og HVERT felt sammenlignes på nytt mot det som venter
+ * (tenant, skill, versjon, `spec_hash`, måltilstand), med utløp og at godkjenneren er aktøren; ellers valideres beviset (kun refs/enum/hash, skannet for hemmeligheter); (5) i én transaksjon under tenantens advisory-lås: kontrollene
+ * gjentas mot databasens egen tilstand, godkjenningens engangsbruk sjekkes, en eventuell tidligere ACTIVE versjon avvikles FØRST (maks én ACTIVE), raden(e) settes inn (triggeren er siste skanse og setter seq/hash/tid), og `audit_events`
+ * skrives i samme transaksjon; (6) ETTER commit sendes `CapabilityStateChanged` via `EventWriter` (idempotency_key = entry_hash; en feil her endrer ikke overgangen: `transitionsSince` er den autoritative strømmen).
+ * Avslåtte overganger skrives også til revisjonen (`capability_registry.transition_denied`), så et forsøk på å sette ACTIVE aldri er stille.
+ */
+
+/** Sender hendelsen med den eksisterende, idempotente `EventWriter` (samme-transaksjon-utboks via DX1 er DEFERRED). */
+export class EventWriterPublisher implements CapabilityEventPublisher {
+  private readonly writer: EventWriter;
+
+  constructor(pool: pg.Pool) {
+    this.writer = new EventWriter(pool);
+  }
+
+  async publish(event: EventEnvelope): Promise<void> {
+    await this.writer.append(event);
+  }
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Innganger (strenge: ukjente felt avvises)
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+const Tenant = z.string().min(1).max(128);
+const common = {
+  tenant_id: Tenant,
+  actor: CapabilityActorSchema,
+  source: CapabilitySourceSchema,
+  task_id: CapabilityRefSchema.optional(),
+  session_id: CapabilityRefSchema.optional(),
+  idempotency_key: CapabilityRefSchema
+};
+
+const RegisterSkillInputSchema = z
+  .object({ ...common, slug: z.string().regex(CAPABILITY_SLUG_FORMAT), version: CapabilityVersionSchema.default("1.0.0"), spec: z.unknown(), source_ref: CapabilityRefSchema })
+  .strict();
+export type RegisterSkillInput = z.input<typeof RegisterSkillInputSchema>;
+
+const RegisterVersionInputSchema = z
+  .object({ ...common, ev_capability_id: CapabilityIdSchema, version: CapabilityVersionSchema, spec: z.unknown(), source_ref: CapabilityRefSchema })
+  .strict();
+export type RegisterVersionInput = z.input<typeof RegisterVersionInputSchema>;
+
+const TransitionInputSchema = z
+  .object({
+    ...common,
+    ev_capability_id: CapabilityIdSchema,
+    version: CapabilityVersionSchema,
+    to_state: CapabilityStateSchema,
+    /** `entry_hash` for versjonens siste overgang slik kalleren leste den (`CapabilityVersionView.head_hash`). Uten samsvar vinner nøyaktig én av to samtidige overganger. */
+    expected_prev_hash: CapabilitySha256Schema,
+    /** Bevis for kanter som ikke krever godkjenning (se `lifecycle.ts`); aldri for godkjenningskanter. */
+    evidence: z.unknown().optional(),
+    /** Referansen til godkjenningen hos aktiveringsautoriteten (APPROVED og eierens ACTIVE). */
+    approval_ref: CapabilityRefSchema.optional()
+  })
+  .strict();
+export type TransitionInput = z.input<typeof TransitionInputSchema>;
+
+const SeedInputSchema = z
+  .object({
+    tenant_id: Tenant,
+    source: CapabilitySourceSchema,
+    task_id: CapabilityRefSchema.optional(),
+    session_id: CapabilityRefSchema.optional(),
+    catalog_ref: CapabilityRefSchema.default("catalog.baseline"),
+    discovery_actor_ref: z.string().regex(/^service:[A-Za-z0-9._-]{1,128}$/).default("service:catalog-sync")
+  })
+  .strict();
+export type SeedBaselineInput = z.input<typeof SeedInputSchema>;
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Resultater
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+export interface EventReport {
+  readonly entry_hash: string;
+  readonly published: boolean;
+  /** Feilklassen (aldri meldingen) når utsendingen feilet; null ellers. */
+  readonly error: string | null;
+}
+
+export interface RegisterResult {
+  readonly ev_capability_id: string;
+  readonly version: string;
+  readonly entry: CapabilityTransitionView;
+  readonly classes: RegistrationClasses;
+  readonly replayed: boolean;
+}
+
+export interface TransitionResult {
+  readonly entry: CapabilityTransitionView;
+  /** Den forrige ACTIVE versjonen som ble avviklet i samme transaksjon (kun ved en ny aktivering), ellers null. */
+  readonly superseded: CapabilityTransitionView | null;
+  readonly replayed: boolean;
+  readonly events: readonly EventReport[];
+}
+
+export interface SeedReport {
+  readonly tenant_id: string;
+  readonly baseline_digest: string;
+  readonly entries: number;
+  /** Fantes det allerede en seedet (grandfathered) skill i tenanten? Da er baselinen forseglet: nye oppføringer blir DISCOVERED, aldri ACTIVE. */
+  readonly sealed_before: boolean;
+  readonly seeded_active: number;
+  readonly registered_discovered: number;
+  readonly already_present: number;
+  /** Oppføringer som ikke kunne registreres (E3 etter forseglingen): synlige, aldri stille. */
+  readonly rejected: ReadonlyArray<{ readonly slug: string; readonly reason: RegistryReason }>;
+  /** D-41-gap fra connector-manifestene (DEFERRED/PARTIAL): en avledet projeksjon, ikke lagret. */
+  readonly capability_gaps: readonly CatalogGap[];
+}
+
+export interface ChainReport {
+  readonly ok: boolean;
+  readonly count: number;
+  readonly head: { readonly seq: string; readonly entry_hash: string } | null;
+  readonly db_broken_seq: string | null;
+  readonly ts_broken_seq: string | null;
+  /** Versjoner hvis lagrede tekst ikke er nøyaktig kanonisk eller ikke stemmer med hashen. */
+  readonly spec_problems: readonly string[];
+}
+
+export interface CapabilityLifecycleDeps {
+  readonly pool: pg.Pool;
+  readonly clock: RegistryClock;
+  readonly authority: ActivationAuthorityPort;
+  readonly catalog: CapabilityCatalogPort;
+  readonly ids?: RegistryIds;
+  readonly events?: CapabilityEventPublisher;
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Hjelpere
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+const issuePath = (error: z.ZodError): string => error.issues[0]?.path.map(String).join(".") || "input";
+
+function parseInput<S extends z.ZodTypeAny>(schema: S, input: unknown): z.output<S> {
+  const parsed = schema.safeParse(input);
+  if (!parsed.success) throw new CapabilityRegistryError("spec_invalid", issuePath(parsed.error));
+  return parsed.data as z.output<S>;
+}
+
+/** En person er `user:`; alt annet (pipeline, seed, læring) er `service:`. En feilmerket aktør er ikke tillatt. */
+function assertActorRef(actor: CapabilityActor): void {
+  const isPerson = actor.ref.startsWith("user:");
+  if ((actor.kind === "owner") !== isPerson) throw new CapabilityRegistryError("actor_not_allowed", "actor_ref");
+}
+
+const personOf = (actor: CapabilityActor): string => (actor.ref.startsWith("user:") ? actor.ref.slice("user:".length) : "system");
+const keyOf = (ref: { tool_id: string; action: string }): string => `${ref.tool_id}.${ref.action}`;
+
+/** SHA-256 over de sorterte katalogfaktaene (uten `source`): baseline-digesten som seedet evidens bærer. */
+export function baselineDigest(entries: readonly CatalogEntry[]): string {
+  const stable = [...entries]
+    .map((e) => ({ action: e.action, effect: e.effect, network: e.network, risk: e.risk, sensitivity: e.sensitivity, step_up_required: e.step_up_required, tool_id: e.tool_id }))
+    .sort((a, b) => (keyOf(a) < keyOf(b) ? -1 : keyOf(a) > keyOf(b) ? 1 : 0));
+  return createHash("sha256").update(canonicalStringify(stable as unknown as JsonValue), "utf8").digest("hex");
+}
+
+interface CreateArgs {
+  readonly newSkill: { readonly id: string; readonly slug: string; readonly origin: CapabilityOrigin } | null;
+  readonly id: string;
+  readonly version: string;
+  readonly spec: SkillSpec;
+  readonly classes: RegistrationClasses;
+  readonly actor: CapabilityActor;
+  readonly to: "DISCOVERED" | "ACTIVE";
+  readonly evidence: Evidence;
+  readonly source: string;
+  readonly task_id: string | null;
+  readonly session_id: string | null;
+  readonly idempotency_key: string;
+}
+
+export class CapabilityLifecycleService {
+  private readonly pool: pg.Pool;
+  private readonly clock: RegistryClock;
+  private readonly authority: ActivationAuthorityPort;
+  private readonly catalog: CapabilityCatalogPort;
+  private readonly ids: RegistryIds;
+  private readonly publisher: CapabilityEventPublisher;
+
+  constructor(deps: CapabilityLifecycleDeps) {
+    this.pool = deps.pool;
+    this.clock = deps.clock;
+    this.authority = deps.authority;
+    this.catalog = deps.catalog;
+    this.ids = deps.ids ?? cryptoIds;
+    this.publisher = deps.events ?? new EventWriterPublisher(deps.pool);
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  // Registrering (en ny skill eller en ny versjon: alltid fra DISCOVERED)
+  // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+  /** Registrerer en NY skill med sin første versjon i DISCOVERED. Klassen utledes fra katalogen; en påstått lavere klasse og E3 avvises. */
+  async registerSkill(input: RegisterSkillInput): Promise<RegisterResult> {
+    const p = parseInput(RegisterSkillInputSchema, input);
+    assertActorRef(p.actor);
+    const spec = parseSkillSpec(p.spec);
+    const classes = resolveRegistrationClasses(spec, await this.factsFor(spec));
+    const origin: CapabilityOrigin = p.actor.kind === "owner" ? "manual" : "discovered";
+    const edge = assessEdge({ from: null, to: "DISCOVERED", actor: p.actor.kind, activation_class: classes.activation_class, origin });
+    if (!edge.ok) throw new CapabilityRegistryError(edge.reason);
+    const id = this.ids.newCapabilityId();
+    return withTenantTransaction(this.pool, p.tenant_id, async (client) => {
+      await lockTenant(client, p.tenant_id);
+      const replay = await findTransitionByIdempotencyKey(client, p.tenant_id, p.idempotency_key);
+      if (replay !== null) return this.replayOfRegistration(client, p.tenant_id, replay, p.actor, p.version, p.slug, classes);
+      if ((await findSkillBySlug(client, p.tenant_id, p.slug)) !== null) throw new CapabilityRegistryError("slug_taken");
+      const entry = await this.createRows(client, p.tenant_id, {
+        newSkill: { id, slug: p.slug, origin }, id, version: p.version, spec, classes, actor: p.actor, to: "DISCOVERED", evidence: { kind: "registration", source_ref: p.source_ref },
+        source: p.source, task_id: p.task_id ?? null, session_id: p.session_id ?? null, idempotency_key: p.idempotency_key
+      });
+      return { ev_capability_id: id, version: p.version, entry, classes, replayed: false };
+    });
+  }
+
+  /** Registrerer en NY versjon av en eksisterende skill (strengt høyere enn alle eksisterende), alltid fra DISCOVERED: en tidligere versjons tilstand arves aldri. */
+  async registerVersion(input: RegisterVersionInput): Promise<RegisterResult> {
+    const p = parseInput(RegisterVersionInputSchema, input);
+    assertActorRef(p.actor);
+    const spec = parseSkillSpec(p.spec);
+    const classes = resolveRegistrationClasses(spec, await this.factsFor(spec));
+    return withTenantTransaction(this.pool, p.tenant_id, async (client) => {
+      await lockTenant(client, p.tenant_id);
+      const replay = await findTransitionByIdempotencyKey(client, p.tenant_id, p.idempotency_key);
+      const skill = await findSkillById(client, p.tenant_id, p.ev_capability_id);
+      if (replay !== null) return this.replayOfRegistration(client, p.tenant_id, replay, p.actor, p.version, skill?.slug ?? null, classes);
+      if (skill === null) throw new CapabilityRegistryError("skill_unknown");
+      const existing = await versionHeads(client, p.tenant_id, [p.ev_capability_id]);
+      if (existing.some((v) => v.version === p.version)) throw new CapabilityRegistryError("version_exists");
+      if (existing.some((v) => compareVersions(p.version, v.version) <= 0)) throw new CapabilityRegistryError("version_not_increasing");
+      const edge = assessEdge({ from: null, to: "DISCOVERED", actor: p.actor.kind, activation_class: classes.activation_class, origin: skill.origin });
+      if (!edge.ok) throw new CapabilityRegistryError(edge.reason);
+      const entry = await this.createRows(client, p.tenant_id, {
+        newSkill: null, id: p.ev_capability_id, version: p.version, spec, classes, actor: p.actor, to: "DISCOVERED", evidence: { kind: "registration", source_ref: p.source_ref },
+        source: p.source, task_id: p.task_id ?? null, session_id: p.session_id ?? null, idempotency_key: p.idempotency_key
+      });
+      return { ev_capability_id: p.ev_capability_id, version: p.version, entry, classes, replayed: false };
+    });
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  // Overgang
+  // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+  async transition(input: TransitionInput): Promise<TransitionResult> {
+    const p = parseInput(TransitionInputSchema, input);
+    try {
+      return await this.transitionChecked(p);
+    } catch (error) {
+      if (error instanceof CapabilityRegistryError) await this.auditDenied(p, error);
+      throw error;
+    }
+  }
+
+  private async transitionChecked(p: z.output<typeof TransitionInputSchema>): Promise<TransitionResult> {
+    assertActorRef(p.actor);
+    const tenant = p.tenant_id;
+
+    // (1)-(2): idempotens, finnes målet, og er kalleren fersk? (uten lås)
+    const early = await withTenantTransaction(this.pool, tenant, async (client) => {
+      const skill = await findSkillById(client, tenant, p.ev_capability_id);
+      const target = await findVersionHead(client, tenant, p.ev_capability_id, p.version);
+      // Idempotensnøkkelen leses SIST (READ COMMITTED: hver spørring ser det som er committet så langt): en identisk, samtidig innkalling som committet mellom spørringene gir da replay, aldri en falsk `concurrent_transition`.
+      const replay = await findTransitionByIdempotencyKey(client, tenant, p.idempotency_key);
+      return { replay, skill, target };
+    });
+    if (early.replay !== null) return this.replayOfTransition(p, early.replay);
+    if (early.skill === null) throw new CapabilityRegistryError("skill_unknown");
+    if (early.target === null) throw new CapabilityRegistryError("version_unknown");
+    if (early.target.head_hash !== p.expected_prev_hash) throw new CapabilityRegistryError("concurrent_transition");
+
+    // (3) den rene vakten
+    const edge = assessEdge({ from: early.target.state, to: p.to_state, actor: p.actor.kind, activation_class: early.target.activation_class, origin: early.skill.origin });
+    if (!edge.ok) throw new CapabilityRegistryError(edge.reason);
+    const rule = edge.rule;
+
+    // (4) godkjenning (utenfor databaselåsen) eller bevis
+    let evidence: Evidence;
+    let approvalRef: string | null = null;
+    let expected: ActivationBinding | null = null;
+    let verdict: ActivationVerdict | null = null;
+    if (rule.approval) {
+      if (p.approval_ref === undefined) throw new CapabilityRegistryError("approval_missing");
+      if (p.evidence !== undefined) throw new CapabilityRegistryError("evidence_invalid", "unexpected");
+      expected = { tenant_id: tenant, ev_capability_id: p.ev_capability_id, version: p.version, spec_hash: early.target.spec_hash, target_state: p.to_state as "APPROVED" | "ACTIVE" };
+      verdict = await this.verifyWithAuthority(p.approval_ref, expected);
+      const approval = checkApproval({ verdict, expected, approvalRef: p.approval_ref, actorRef: p.actor.ref, now: this.clock.now() });
+      evidence = { kind: "owner_approval", approval_ref: approval.approval_ref, approver_ref: approval.approver_ref, issued_at: approval.issued_at, expires_at: approval.expires_at };
+      approvalRef = approval.approval_ref;
+    } else {
+      if (p.approval_ref !== undefined) throw new CapabilityRegistryError("approval_not_applicable");
+      const suite = early.target.eval_suite_id !== null && early.target.eval_suite_digest !== null ? { suite_id: early.target.eval_suite_id, digest: early.target.eval_suite_digest } : null;
+      evidence = validateEvidence(rule.evidence, p.evidence, { eval_suite: suite });
+    }
+
+    // (5) skriving: én transaksjon under tenantens advisory-lås
+    const committed = await withTenantTransaction(this.pool, tenant, async (client) => {
+      await lockTenant(client, tenant);
+      const again = await findTransitionByIdempotencyKey(client, tenant, p.idempotency_key);
+      if (again !== null) return { replay: again, entry: null, superseded: null as CapabilityTransitionView | null };
+      const target = await findVersionHead(client, tenant, p.ev_capability_id, p.version);
+      if (target === null) throw new CapabilityRegistryError("version_unknown");
+      // Samme hode betyr samme tilstand: en annen overgang som vant løpet gir et annet hode.
+      if (target.head_hash !== p.expected_prev_hash) throw new CapabilityRegistryError("concurrent_transition");
+      if (verdict !== null && expected !== null && approvalRef !== null) {
+        checkApproval({ verdict, expected, approvalRef, actorRef: p.actor.ref, now: this.clock.now() });
+        if ((await findTransitionByApproval(client, tenant, approvalRef)) !== null) throw new CapabilityRegistryError("approval_replayed");
+      }
+      let superseded: CapabilityTransitionView | null = null;
+      if (p.to_state === "ACTIVE") {
+        for (const other of (await versionHeads(client, tenant, [p.ev_capability_id])).filter((v) => v.version !== p.version && v.state === "ACTIVE")) {
+          superseded = await insertTransition(client, tenant, {
+            id: p.ev_capability_id, version: other.version, from: "ACTIVE", to: "DEPRECATED", actor_kind: p.actor.kind, actor_ref: p.actor.ref, source: p.source, task_id: p.task_id ?? null,
+            session_id: p.session_id ?? null, approval_ref: null, idempotency_key: `${p.idempotency_key}:supersede`, evidence: { kind: "deprecation", reason_code: "superseded", superseded_by: p.version }
+          });
+          await this.auditTransition(client, tenant, superseded, other.risk_class, p.actor, p.task_id, p.session_id);
+        }
+      }
+      const entry = await insertTransition(client, tenant, {
+        id: p.ev_capability_id, version: p.version, from: target.state, to: p.to_state, actor_kind: p.actor.kind, actor_ref: p.actor.ref, source: p.source, task_id: p.task_id ?? null, session_id: p.session_id ?? null,
+        approval_ref: approvalRef, idempotency_key: p.idempotency_key, evidence
+      });
+      await this.auditTransition(client, tenant, entry, target.risk_class, p.actor, p.task_id, p.session_id);
+      return { replay: null, entry, superseded };
+    });
+    if (committed.replay !== null) return this.replayOfTransition(p, committed.replay);
+    const entry = committed.entry as CapabilityTransitionView;
+
+    // (6) hendelsene, ETTER commit
+    const events = await this.publish(tenant, p.actor, p.task_id, p.session_id, [
+      ...(committed.superseded !== null ? [{ entry: committed.superseded, evidence: { kind: "deprecation", reason_code: "superseded", superseded_by: p.version } as Evidence, approval_ref: null }] : []),
+      { entry, evidence, approval_ref: approvalRef }
+    ]);
+    return { entry, superseded: committed.superseded, replayed: false, events };
+  }
+
+  private async verifyWithAuthority(approvalRef: string, expected: ActivationBinding): Promise<ActivationVerdict> {
+    try {
+      return await this.authority.verify(approvalRef, expected);
+    } catch {
+      // En port som kaster er ikke en godkjenning (fail-closed); feilens innhold gjengis aldri.
+      return { ok: false, reason: "unavailable" };
+    }
+  }
+
+  private replayOfTransition(p: z.output<typeof TransitionInputSchema>, existing: CapabilityTransitionView): TransitionResult {
+    const same = existing.ev_capability_id === p.ev_capability_id && existing.version === p.version && existing.to_state === p.to_state && existing.actor_kind === p.actor.kind && existing.actor_ref === p.actor.ref;
+    if (!same) throw new CapabilityRegistryError("idempotency_conflict");
+    return { entry: existing, superseded: null, replayed: true, events: [] };
+  }
+
+  private async replayOfRegistration(
+    client: pg.PoolClient,
+    tenant: string,
+    existing: CapabilityTransitionView,
+    actor: CapabilityActor,
+    version: string,
+    slug: string | null,
+    classes: RegistrationClasses
+  ): Promise<RegisterResult> {
+    const skill = await findSkillById(client, tenant, existing.ev_capability_id);
+    const same = existing.from_state === null && existing.to_state === "DISCOVERED" && existing.version === version && existing.actor_kind === actor.kind && existing.actor_ref === actor.ref && (slug === null || skill?.slug === slug);
+    if (!same) throw new CapabilityRegistryError("idempotency_conflict");
+    return { ev_capability_id: existing.ev_capability_id, version: existing.version, entry: existing, classes, replayed: true };
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  // Seeding av eksisterende verktøy (grandfathered) og nye katalogoppføringer
+  // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+  /**
+   * Seeder baselinen for en tenant fra katalogen (DATA fra verktøyregisteret, `ToolManifestEntry`, `CONNECTOR_REGISTRY` og SDK-manifestene; modulen importerer ingen av dem). ÉN skill per `(tool_id, action)`: den første seedingen gir
+   * `grandfathered` skills i ACTIVE med baseline-digesten som bevis (aktør `system_seed`, én gang per skill; E3-verktøy lagres frosset). Idempotent: en oppføring som allerede finnes røres ikke (samme digest gir ingen rader).
+   * Etter at baselinen er forseglet blir NYE oppføringer registrert som DISCOVERED (aldri ACTIVE; E3 avvises og rapporteres). D-41-gap fra manifestene rapporteres i `capability_gaps` (avledet, ikke lagret).
+   */
+  async seedBaseline(input: SeedBaselineInput): Promise<SeedReport> {
+    const p = parseInput(SeedInputSchema, input);
+    const entries = this.validCatalog(await this.catalog.entries());
+    if (entries.length === 0) throw new CapabilityRegistryError("catalog_empty");
+    const gaps = this.validGaps(await this.catalog.gaps());
+    const digest = baselineDigest(entries);
+    const short = digest.slice(0, 16);
+    const sorted = [...entries].sort((a, b) => (keyOf(a) < keyOf(b) ? -1 : keyOf(a) > keyOf(b) ? 1 : 0));
+    const seedActor: CapabilityActor = { kind: "system_seed", ref: "service:capability-seed" };
+    const discoveryActor: CapabilityActor = { kind: "discovery", ref: p.discovery_actor_ref };
+    return withTenantTransaction(this.pool, p.tenant_id, async (client) => {
+      await lockTenant(client, p.tenant_id);
+      const sealedBefore = await hasGrandfathered(client, p.tenant_id);
+      let seeded = 0;
+      let discovered = 0;
+      let present = 0;
+      const rejected: Array<{ slug: string; reason: RegistryReason }> = [];
+      for (const entry of sorted) {
+        const slug = keyOf(entry);
+        if ((await findSkillBySlug(client, p.tenant_id, slug)) !== null) {
+          present += 1;
+          continue;
+        }
+        const spec = parseSkillSpec({ tool_refs: [{ tool_id: entry.tool_id, action: entry.action }] });
+        const facts: ToolFacts = { tool_id: entry.tool_id, action: entry.action, risk: entry.risk, effect: entry.effect, network: entry.network, sensitivity: entry.sensitivity, step_up_required: entry.step_up_required };
+        if (!sealedBefore) {
+          const id = grandfatheredCapabilityId(slug);
+          await this.createRows(client, p.tenant_id, {
+            newSkill: { id, slug, origin: "grandfathered" }, id, version: "1.0.0", spec, classes: resolveRegistrationClasses(spec, [facts], { allowE3: true }), actor: seedActor, to: "ACTIVE",
+            evidence: { kind: "baseline", baseline_digest: digest, catalog_ref: p.catalog_ref }, source: p.source, task_id: p.task_id ?? null, session_id: p.session_id ?? null,
+            idempotency_key: `seed.${short}.${id.slice(4, 16)}`
+          });
+          seeded += 1;
+          continue;
+        }
+        let classes: RegistrationClasses;
+        try {
+          classes = resolveRegistrationClasses(spec, [facts]);
+        } catch (error) {
+          if (error instanceof CapabilityRegistryError) {
+            rejected.push({ slug, reason: error.reason });
+            continue;
+          }
+          throw error;
+        }
+        const id = this.ids.newCapabilityId();
+        await this.createRows(client, p.tenant_id, {
+          newSkill: { id, slug, origin: "discovered" }, id, version: "1.0.0", spec, classes, actor: discoveryActor, to: "DISCOVERED", evidence: { kind: "registration", source_ref: p.catalog_ref },
+          source: p.source, task_id: p.task_id ?? null, session_id: p.session_id ?? null, idempotency_key: `seed.${short}.${hashSpecText(slug).slice(0, 12)}`
+        });
+        discovered += 1;
+      }
+      return { tenant_id: p.tenant_id, baseline_digest: digest, entries: entries.length, sealed_before: sealedBefore, seeded_active: seeded, registered_discovered: discovered, already_present: present, rejected, capability_gaps: gaps };
+    });
+  }
+
+  private validCatalog(raw: readonly CatalogEntry[]): CatalogEntry[] {
+    const seen = new Set<string>();
+    const out: CatalogEntry[] = [];
+    for (const item of raw) {
+      const parsed = CatalogEntrySchema.safeParse(item);
+      if (!parsed.success) throw new CapabilityRegistryError("catalog_invalid", issuePath(parsed.error));
+      const key = keyOf(parsed.data);
+      if (seen.has(key) || !CAPABILITY_SLUG_FORMAT.test(key)) throw new CapabilityRegistryError("catalog_invalid", seen.has(key) ? "duplicate" : "slug");
+      seen.add(key);
+      out.push(parsed.data);
+    }
+    return out;
+  }
+
+  private validGaps(raw: readonly CatalogGap[]): CatalogGap[] {
+    return raw.map((g) => {
+      const parsed = CatalogGapSchema.safeParse(g);
+      if (!parsed.success) throw new CapabilityRegistryError("catalog_invalid", "gaps");
+      return parsed.data;
+    });
+  }
+
+  /** Katalogfaktaene til hver verktøyreferanse i spesifikasjonen; en ukjent referanse avvises (`tool_ref_unknown`). */
+  private async factsFor(spec: SkillSpec): Promise<ToolFacts[]> {
+    const byKey = new Map<string, CatalogEntry>();
+    for (const e of await this.catalog.entries()) byKey.set(`${e.tool_id}.${e.action}`, e);
+    return spec.tool_refs.map((ref) => {
+      const found = byKey.get(keyOf(ref));
+      if (found === undefined) throw new CapabilityRegistryError("tool_ref_unknown", keyOf(ref));
+      const parsed = CatalogEntrySchema.safeParse(found);
+      if (!parsed.success) throw new CapabilityRegistryError("catalog_invalid", keyOf(ref));
+      const { source: _source, ...facts } = parsed.data;
+      return facts;
+    });
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  // Verifisering
+  // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+  /** Verifiserer tenantens kjede uavhengig to ganger (databasens funksjon og TypeScript) og at hver versjons lagrede tekst er kanonisk og stemmer med hashen. */
+  async verifyChain(tenantId: string): Promise<ChainReport> {
+    return withTenantTransaction(this.pool, tenantId, async (client) => {
+      const rows = await exportChain(client, tenantId);
+      const ts = verifyCapabilityChain(tenantId, rows);
+      const db = await verifyInDatabase(client, tenantId);
+      const problems: string[] = [];
+      for (const v of await versionHeads(client, tenantId)) {
+        try {
+          specFromStoredText(v.spec);
+          if (hashSpecText(v.spec) !== v.spec_hash) problems.push(`${v.ev_capability_id}@${v.version}`);
+        } catch {
+          problems.push(`${v.ev_capability_id}@${v.version}`);
+        }
+      }
+      return { ok: ts.ok && db === null && problems.length === 0, count: rows.length, head: await readHead(client, tenantId), db_broken_seq: db, ts_broken_seq: ts.broken_seq, spec_problems: problems };
+    });
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  // Intern: opprettelse, revisjon og hendelser
+  // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+  private async createRows(client: pg.PoolClient, tenant: string, a: CreateArgs): Promise<CapabilityTransitionView> {
+    if (a.newSkill !== null) await insertSkill(client, tenant, a.newSkill);
+    await insertVersion(client, tenant, { id: a.id, version: a.version, spec: a.spec, activation_class: a.classes.activation_class, risk_class: a.classes.risk_class });
+    const entry = await insertTransition(client, tenant, {
+      id: a.id, version: a.version, from: null, to: a.to, actor_kind: a.actor.kind, actor_ref: a.actor.ref, source: a.source, task_id: a.task_id, session_id: a.session_id, approval_ref: null,
+      idempotency_key: a.idempotency_key, evidence: a.evidence
+    });
+    await this.auditTransition(client, tenant, entry, a.classes.risk_class, a.actor, a.task_id ?? undefined, a.session_id ?? undefined);
+    return entry;
+  }
+
+  /** `audit_events` i SAMME transaksjon som overgangen (merket person, tenant, kilde, task_id og session_id; payload kun refs/enum/hash). */
+  private async auditTransition(client: pg.PoolClient, tenant: string, entry: CapabilityTransitionView, riskClass: string, actor: CapabilityActor, taskId: string | null | undefined, sessionId: string | null | undefined): Promise<void> {
+    await writeAudit(
+      client,
+      { tenant_id: tenant, person_id: personOf(actor), ...(sessionId !== undefined && sessionId !== null ? { session_id: sessionId } : {}) },
+      {
+        type: "capability_registry.transition",
+        decision: "allowed",
+        tool_id: "capability_registry",
+        action: `${entry.from_state ?? "none"}->${entry.to_state}`,
+        capability_class: riskClass,
+        ...(taskId !== undefined && taskId !== null ? { task_id: taskId } : {}),
+        payload: {
+          ev_capability_id: entry.ev_capability_id, version: entry.version, from_state: entry.from_state, to_state: entry.to_state, actor_kind: entry.actor_kind, actor_ref: entry.actor_ref, source: entry.source,
+          seq: entry.seq, entry_hash: entry.entry_hash, spec_hash: entry.spec_hash, approval_ref: entry.approval_ref, evidence_kind: entry.evidence.kind
+        }
+      }
+    );
+  }
+
+  /** Et avslått forsøk er også revisjonsverdig (best effort, egen transaksjon: en feil her maskerer aldri den opprinnelige feilen). */
+  private async auditDenied(p: z.output<typeof TransitionInputSchema>, error: CapabilityRegistryError): Promise<void> {
+    try {
+      await withTenantTransaction(this.pool, p.tenant_id, (client) =>
+        writeAudit(
+          client,
+          { tenant_id: p.tenant_id, person_id: personOf(p.actor), ...(p.session_id !== undefined ? { session_id: p.session_id } : {}) },
+          {
+            type: "capability_registry.transition_denied",
+            decision: "denied",
+            reason: error.reason,
+            tool_id: "capability_registry",
+            action: `->${p.to_state}`,
+            ...(p.task_id !== undefined ? { task_id: p.task_id } : {}),
+            payload: { ev_capability_id: p.ev_capability_id, version: p.version, to_state: p.to_state, actor_kind: p.actor.kind, actor_ref: p.actor.ref, source: p.source, error_code: error.code }
+          }
+        )
+      );
+    } catch (auditError) {
+      console.error(JSON.stringify({ msg: "capability_registry_denial_audit_failed", error: auditError instanceof Error ? auditError.name : "non_error" }));
+    }
+  }
+
+  private async publish(
+    tenant: string,
+    actor: CapabilityActor,
+    taskId: string | undefined,
+    sessionId: string | undefined,
+    items: ReadonlyArray<{ entry: CapabilityTransitionView; evidence: Evidence; approval_ref: string | null }>
+  ): Promise<EventReport[]> {
+    const reports: EventReport[] = [];
+    for (const item of items) {
+      const { entry } = item;
+      if (entry.from_state === null) continue;
+      try {
+        const payload = CapabilityStateChangedPayloadSchema.parse({
+          ev_capability_id: entry.ev_capability_id, prior_state: entry.from_state, new_state: entry.to_state, capability_version: entry.version, policy_refs: policyRefsFor(item.evidence, item.approval_ref)
+        });
+        const envelope: EventEnvelope = {
+          event_id: this.ids.newEventId(),
+          idempotency_key: entry.entry_hash,
+          occurred_at: entry.at,
+          source: CAPABILITY_REGISTRY_COMPONENT_ID,
+          type: CAPABILITY_STATE_CHANGED_EVENT,
+          tenant_id: tenant,
+          ...(actor.ref.startsWith("user:") ? { person_id: personOf(actor) } : {}),
+          ...(sessionId !== undefined ? { session_id: sessionId } : {}),
+          ...(taskId !== undefined ? { task_id: taskId } : {}),
+          trust_level: "internal",
+          payload: payload as unknown as EventEnvelope["payload"]
+        };
+        await this.publisher.publish(envelope);
+        reports.push({ entry_hash: entry.entry_hash, published: true, error: null });
+      } catch (error) {
+        const name = error instanceof Error ? error.name : "non_error";
+        console.error(JSON.stringify({ msg: "capability_registry_event_publish_failed", entry_hash: entry.entry_hash, error: name }));
+        reports.push({ entry_hash: entry.entry_hash, published: false, error: name });
+      }
+    }
+    return reports;
+  }
+}
