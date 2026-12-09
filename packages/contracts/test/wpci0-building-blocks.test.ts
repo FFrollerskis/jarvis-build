@@ -85,6 +85,53 @@ describe("RefSchema: opak ref i ID-alfabetet (maks 120), aldri URL/e-post/telefo
     }
   });
 
+  // Fiks-runde 1 (L5): reviewens overlevende mutanter LE01/LE43/LE44/LE45 viste at bare fem av URL-skjemaene var testet. ALLE skjemaene i listen (de tolv alternativene, femten konkrete skjemaer) testes nå, i tre skrivemåter, og hver nær-miss er en gyldig ref.
+  const URL_SCHEMES = ["http", "https", "ftp", "ftps", "sftp", "ssh", "file", "mailto", "tel", "sms", "data", "javascript", "ws", "wss", "git"] as const;
+
+  it("hvert URL-skjema i listen (http, https, ftp, ftps, sftp, ssh, file, mailto, tel, sms, data, javascript, ws, wss, git) gir url_scheme rett først i en ref, uansett store/små bokstaver", () => {
+    expect(URL_SCHEMES).toHaveLength(15);
+    for (const scheme of URL_SCHEMES) {
+      for (const spelled of [scheme, scheme.toUpperCase(), scheme.charAt(0).toUpperCase() + scheme.slice(1)]) {
+        const value = [spelled, ":", "eksempel.invalid"].join("");
+        expect(refProblem(value), value).toBe("url_scheme");
+        expect(ok(RefSchema, value), value).toBe(false);
+      }
+    }
+    expect(refProblem(["WWW", ".", "eksempel.invalid"].join(""))).toBe("url_scheme");
+    expect(refProblem(["Www", ".", "x"].join(""))).toBe("url_scheme");
+  });
+
+  it("nær-misser er gyldige refs: et annet ord enn skjemaet, skjemaet ikke først, skjemaet uten kolon, og www uten punktum", () => {
+    for (const scheme of URL_SCHEMES) {
+      for (const ok1 of [`${scheme}x:abc`, `x${scheme}:abc`, `${scheme}-1:abc`, `${scheme}.x:abc`, `${scheme}_x`, `a:${scheme}:abc`, `${scheme}`]) {
+        expect(refProblem(ok1), ok1).toBeNull();
+        expect(ok(RefSchema, ok1), ok1).toBe(true);
+      }
+    }
+    for (const value of ["www", "wwwx.eksempel", "xwww.eksempel", "ww.eksempel", "task:www.eksempel"]) expect(refProblem(value), value).toBeNull();
+    // Selve kolonet er en del av skjemaet, og bare rett etter skjemaordet: «git sha:» med mellomrom er allerede utenfor alfabetet.
+    expect(refProblem("git-sha:abc")).toBeNull();
+  });
+
+  it("KJENT GRENSE (ærlig): bare de femten kjente URL-skjemaene avvises; en ref har formen kind:id og ser selv ut som et skjema, så ordene utenfor listen (ldap, redis, postgres, ssh2, ...) er form-gyldige", () => {
+    for (const word of ["ldap", "ldaps", "redis", "postgres", "mongodb", "ssh2", "svn", "irc", "smb", "nfs", "urn", "geo", "magnet", "xmpp", "task", "tool_execution", "kind"]) {
+      expect(refProblem(`${word}:eksempel.invalid`), word).toBeNull();
+      expect(ok(RefSchema, `${word}:abc`), word).toBe(true);
+    }
+  });
+
+  it("grensen for rene tall er sju sifre (numeric_only): seks sifre og sju sifre med en bokstav godtas, sju og åtte sifre avvises, UUID unntatt", () => {
+    expect(refProblem("123456")).toBeNull();
+    expect(refProblem("1234567")).toBe("numeric_only");
+    expect(refProblem("12345678")).toBe("numeric_only");
+    expect(refProblem("a1234567")).toBeNull();
+    expect(refProblem("1234567a")).toBeNull();
+    expect(refProblem("12-34-56")).toBeNull();
+    expect(refProblem("12-34-567")).toBe("numeric_only");
+    expect(refProblem("3f2b8f2e-1234-4aaa-8bbb-0123456789ab")).toBeNull();
+    expect(refProblem("12345678-1234-1234-1234-123456789012")).toBeNull();
+  });
+
   it("hemmelighetsformede verdier med tegn utenfor alfabetet avvises (Bearer, nøkkel=verdi, PEM, lange blobber)", () => {
     for (const bad of [BEARER, KEY_VALUE, PEM_HEAD, ["Zm9v", "YmFy", "+", "/", "=="].join(""), "x".repeat(100) + SLASH, "a=b"]) expect(ok(RefSchema, bad), bad.slice(0, 12)).toBe(false);
   });
@@ -137,6 +184,19 @@ describe("LabelSchema: kort etikett (maks 120, ingen kontrolltegn, ingen URL/e-p
     expect(labelProblem(`ring ${["47", "000", "00", "000"].join(" ")}`)).toBe("long_digit_run");
     expect(labelProblem("kode 123456")).toBeNull();
     expect(labelProblem("x".repeat(121))).toBe("length");
+  });
+
+  it("L5: sifferrekken er sju sifre i ASCII også: seks godtas, sju og åtte avvises, og enkeltstående mellomrom, punktum og bindestrek mellom sifrene teller med (men to mellomrom bryter rekken)", () => {
+    expect(labelProblem("ring 123456")).toBeNull();
+    expect(labelProblem("ring 1234567")).toBe("long_digit_run");
+    expect(labelProblem("ring 12345678")).toBe("long_digit_run");
+    expect(labelProblem("ring 123 4567")).toBe("long_digit_run");
+    expect(labelProblem("ring 123.45.67")).toBe("long_digit_run");
+    expect(labelProblem("ring 123-45-67")).toBe("long_digit_run");
+    expect(labelProblem("ring 12 34 56")).toBeNull();
+    expect(labelProblem("ring 123  4567")).toBeNull();
+    expect(labelProblem("1234567")).toBe("long_digit_run");
+    expect(labelProblem("a1b2c3d4e5f6g7")).toBeNull();
   });
 
   // Fiks-runde 1 (L2): reviewen viste at myk bindestrek, variasjonsvelgere, tag-tegn og fullbredde-@/-sifre besto den første versjonen (usynlig tekst-injeksjon og omgåelse av ASCII-reglene).
