@@ -57,7 +57,7 @@ export interface AuthorityDecision {
   readonly policy_version: number | null;
   /** Policyen vurderingen ble gjort mot (samme øyeblikksbilde som godkjenningen verifiseres mot). `null` når `policy_version` er `null`. */
   readonly policy: AuthorityPolicy | null;
-  /** `true` kun når en policy ga forespørrerens rolle klasse C-autoritet (`classes.C.execute = roles`): kalleren dropper mandatkravet. */
+  /** `true` kun når en policy ga forespørrerens rolle klasse C-autoritet (`classes.C.authority = roles`): kalleren dropper mandatkravet. */
   readonly grants_class_c: boolean;
   /** PC-1: handlingen krysser en juridisk enhet. */
   readonly pc1: boolean;
@@ -161,18 +161,18 @@ export function resolveAuthority(input: AuthorityResolveInput): AuthorityDecisio
       // En delegat arver aldri eierautoritet: roller gir ingen rett (policyens rolleregel er aldri oppfylt).
       const grantRoles = input.delegated ? [] : bearing;
       if (readOnlyOnly) reasons.push("viewer_auditor_read_only");
-      if (rule.execute === "deny") {
+      if (rule.authority === "deny") {
         reasons.push("class_denied_by_policy");
       } else if (cls !== "D") {
         const roleRule = effective.classes[cls as "B" | "C"];
-        if (roleRule.execute === "roles") {
+        if (roleRule.authority === "roles") {
           if (holdsRole(grantRoles, roleRule.roles)) {
             if (cls === "C") grantsC = true;
           } else if (!readOnlyOnly) {
             reasons.push("role_not_permitted");
           }
         }
-      } else if (effective.classes.D.execute === "approval_only") {
+      } else if (effective.classes.D.authority === "approval_only") {
         requireApproval.push("policy_approval_only");
       }
       const have = strengthRank(input.auth_strength) as number;

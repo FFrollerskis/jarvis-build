@@ -114,9 +114,9 @@ describe("C. policyformatet (K4): strengt, versjonert og kontrollert", () => {
 
   it("eier-standarden er nøyaktig dagens oppførsel: legacy overalt, v1 godtas, kun eieren godkjenner, ingen ekstra krav", () => {
     expect(OWNER_DEFAULT_POLICY.classes).toEqual({
-      B: { execute: "legacy", roles: [], min_auth_strength: "passive" },
-      C: { execute: "legacy", roles: [], min_auth_strength: "passive" },
-      D: { execute: "legacy", min_auth_strength: "passive" }
+      B: { authority: "legacy", roles: [], min_auth_strength: "passive" },
+      C: { authority: "legacy", roles: [], min_auth_strength: "passive" },
+      D: { authority: "legacy", min_auth_strength: "passive" }
     });
     expect(OWNER_DEFAULT_POLICY.approval).toEqual({ contract_min: 1, approver_roles: ["owner"], max_ttl_ms: APPROVAL_V2_MAX_TTL_MS, require_limit_for_amount: false, distinct_device_always: false });
     expect(OWNER_DEFAULT_POLICY.thresholds).toEqual([]);
@@ -126,8 +126,8 @@ describe("C. policyformatet (K4): strengt, versjonert og kontrollert", () => {
   it("malen for eksterne organisasjoner er strengere: v2 påkrevd, klasse D alltid med godkjenning, godkjenneren må ha en grense", () => {
     expect(EXTERNAL_TENANT_POLICY_TEMPLATE.approval.contract_min).toBe(2);
     expect(EXTERNAL_TENANT_POLICY_TEMPLATE.approval.require_limit_for_amount).toBe(true);
-    expect(EXTERNAL_TENANT_POLICY_TEMPLATE.classes.D.execute).toBe("approval_only");
-    expect(EXTERNAL_TENANT_POLICY_TEMPLATE.classes.C).toEqual({ execute: "roles", roles: ["owner"], min_auth_strength: "active" });
+    expect(EXTERNAL_TENANT_POLICY_TEMPLATE.classes.D.authority).toBe("approval_only");
+    expect(EXTERNAL_TENANT_POLICY_TEMPLATE.classes.C).toEqual({ authority: "roles", roles: ["owner"], min_auth_strength: "active" });
   });
 
   it("standardene er frosset (kan ikke muteres av en importerende modul)", () => {
@@ -162,16 +162,16 @@ describe("C. policyformatet (K4): strengt, versjonert og kontrollert", () => {
     for (const bad of [0, 2, "1", null]) expect(AuthorityPolicySchema.safeParse({ ...clone(OWNER_DEFAULT_POLICY), policy_format: bad }).success, String(bad)).toBe(false);
   });
 
-  it("klassereglene: `execute`-verdiene er lukket pr klasse", () => {
-    const set = (cls: "B" | "C" | "D", execute: string, roles: string[] = []): boolean => {
+  it("klassereglene: `authority`-verdiene er lukket pr klasse", () => {
+    const set = (cls: "B" | "C" | "D", authority: string, roles: string[] = []): boolean => {
       const policy = clone(OWNER_DEFAULT_POLICY);
-      policy["classes"][cls]["execute"] = execute;
+      policy["classes"][cls]["authority"] = authority;
       if (cls === "B" || cls === "C") policy["classes"][cls]["roles"] = roles;
       return AuthorityPolicySchema.safeParse(policy).success;
     };
     // klasse A (lesing) har ingen policyregel: en `A`-nøkkel avvises (strengt), og klassene B, C og D er påkrevd
     const withA = clone(OWNER_DEFAULT_POLICY);
-    withA["classes"]["A"] = { execute: "legacy", min_auth_strength: "passive" };
+    withA["classes"]["A"] = { authority: "legacy", min_auth_strength: "passive" };
     expect(AuthorityPolicySchema.safeParse(withA).success).toBe(false);
     for (const cls of ["B", "C", "D"]) {
       const without = clone(OWNER_DEFAULT_POLICY);
@@ -191,11 +191,11 @@ describe("C. policyformatet (K4): strengt, versjonert og kontrollert", () => {
     expect(set("D", "roles")).toBe(false);
   });
 
-  it("roles-regelen: roller KUN når execute er `roles`, og da minst én", () => {
+  it("roles-regelen: roller KUN når authority er `roles`, og da minst én", () => {
     for (const cls of ["B", "C"] as const) {
-      const mk = (execute: string, roles: string[]): boolean => {
+      const mk = (authority: string, roles: string[]): boolean => {
         const policy = clone(OWNER_DEFAULT_POLICY);
-        policy["classes"][cls] = { execute, roles, min_auth_strength: "passive" };
+        policy["classes"][cls] = { authority, roles, min_auth_strength: "passive" };
         return AuthorityPolicySchema.safeParse(policy).success;
       };
       expect(mk("roles", ["finance"])).toBe(true);
@@ -208,8 +208,8 @@ describe("C. policyformatet (K4): strengt, versjonert og kontrollert", () => {
 
   it("en kun-lese-rolle (viewer_auditor) kan aldri stå i en autoritetsliste (klasse B/C, godkjennere, terskler)", () => {
     const lists: Array<(policy: Record<string, any>) => void> = [
-      (p) => { p["classes"]["B"] = { execute: "roles", roles: ["viewer_auditor"], min_auth_strength: "active" }; },
-      (p) => { p["classes"]["C"] = { execute: "roles", roles: ["owner", "viewer_auditor"], min_auth_strength: "active" }; },
+      (p) => { p["classes"]["B"] = { authority: "roles", roles: ["viewer_auditor"], min_auth_strength: "active" }; },
+      (p) => { p["classes"]["C"] = { authority: "roles", roles: ["owner", "viewer_auditor"], min_auth_strength: "active" }; },
       (p) => { p["approval"]["approver_roles"] = ["owner", "viewer_auditor"]; },
       (p) => { p["thresholds"] = [{ currency: "NOK", at_least_minor: 100, approver_roles: ["viewer_auditor"], require_distinct_device: false }]; }
     ];

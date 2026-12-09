@@ -256,7 +256,7 @@ export class PolicyGateway {
         if (mode === "SOVEREIGN") {
           return this.finish(request, "ALLOW", "class_c_sovereign_authority");
         }
-        // WP-MC7 (kun `enforce`): policyen ga forespørrerens rolle eksplisitt klasse C-autoritet (`classes.C.execute = roles`): mandatkravet gjelder ikke da.
+        // WP-MC7 (kun `enforce`): policyen ga forespørrerens rolle eksplisitt klasse C-autoritet (`classes.C.authority = roles`): mandatkravet gjelder ikke da.
         if (v2GrantsClassC) {
           return this.finish(request, "ALLOW", "class_c_policy_role");
         }

@@ -214,8 +214,8 @@ describe("C. innsettingsvakten: monoton versjon, lukket rolleordforråd, runtime
 
   it("rolleordforrådet er lukket: ukjent rolle, tom streng, tall, null og kun-lese-rollen avvises i hver autoritetsliste", async () => {
     const lists: Array<[string, (p: Record<string, any>, value: unknown) => void]> = [
-      ["klasse B", (p, v) => { p["classes"]["B"] = { execute: "roles", roles: [v], min_auth_strength: "active" }; }],
-      ["klasse C", (p, v) => { p["classes"]["C"] = { execute: "roles", roles: ["owner", v], min_auth_strength: "active" }; }],
+      ["klasse B", (p, v) => { p["classes"]["B"] = { authority: "roles", roles: [v], min_auth_strength: "active" }; }],
+      ["klasse C", (p, v) => { p["classes"]["C"] = { authority: "roles", roles: ["owner", v], min_auth_strength: "active" }; }],
       ["godkjennere", (p, v) => { p["approval"]["approver_roles"] = [v]; }],
       ["terskler", (p, v) => { p["thresholds"] = [{ currency: "NOK", at_least_minor: 5, approver_roles: [v], require_distinct_device: false }]; }]
     ];

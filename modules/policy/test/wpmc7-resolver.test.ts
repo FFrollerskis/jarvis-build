@@ -87,7 +87,7 @@ describe("A. håndskrevne rader", () => {
   });
 
   it("klasse B/C `roles`-regelen: kun en rolle i listen gir lov; kun-lese, tom rolleliste og ukjente roller gir aldri", () => {
-    const policy = record(asPolicy((p) => { p["classes"]["B"] = { execute: "roles", roles: ["finance"], min_auth_strength: "passive" }; }));
+    const policy = record(asPolicy((p) => { p["classes"]["B"] = { authority: "roles", roles: ["finance"], min_auth_strength: "passive" }; }));
     const ctl = { tenant_control: "other" as const, sovereign: false, capability_class: "B", policy };
     expect(reasons({ ...ctl, requester_roles: ["finance"] })).toEqual(["legacy_default"]);
     expect(reasons({ ...ctl, requester_roles: ["owner"] })).toEqual(["role_not_permitted"]);
@@ -100,7 +100,7 @@ describe("A. håndskrevne rader", () => {
   });
 
   it("klasse C: en policy KAN gi rollen autoritet (`policy_role_grant`, `grants_class_c`), men aldri en delegat eller kun-lese", () => {
-    const policy = record(asPolicy((p) => { p["classes"]["C"] = { execute: "roles", roles: ["owner", "finance"], min_auth_strength: "active" }; }));
+    const policy = record(asPolicy((p) => { p["classes"]["C"] = { authority: "roles", roles: ["owner", "finance"], min_auth_strength: "active" }; }));
     const ctl = { tenant_control: "other" as const, sovereign: false, capability_class: "C", policy };
     const granted = resolveAuthority(base({ ...ctl, requester_roles: ["finance"] }));
     expect(granted.decision).toBe("allow");
@@ -110,7 +110,7 @@ describe("A. håndskrevne rader", () => {
     expect(reasons({ ...ctl, requester_roles: ["finance"], delegated: true })).toEqual(["role_not_permitted"]);
     expect(resolveAuthority(base({ ...ctl, requester_roles: ["finance"], auth_strength: "passive" })).reasons).toEqual(["auth_strength_insufficient"]);
     // klasse B med rolleregel gir aldri et klasse C-tillegg
-    const b = record(asPolicy((p) => { p["classes"]["B"] = { execute: "roles", roles: ["finance"], min_auth_strength: "passive" }; }));
+    const b = record(asPolicy((p) => { p["classes"]["B"] = { authority: "roles", roles: ["finance"], min_auth_strength: "passive" }; }));
     expect(resolveAuthority(base({ ...ctl, capability_class: "B", policy: b, requester_roles: ["finance"] })).grants_class_c).toBe(false);
   });
 
@@ -123,22 +123,22 @@ describe("A. håndskrevne rader", () => {
   });
 
   it("`deny`-regelen nekter klassen uansett rolle; min_auth_strength nekter for svak styrke (også for suveren)", () => {
-    const denied = record(asPolicy((p) => { p["classes"]["B"] = { execute: "deny", roles: [], min_auth_strength: "passive" }; }));
+    const denied = record(asPolicy((p) => { p["classes"]["B"] = { authority: "deny", roles: [], min_auth_strength: "passive" }; }));
     expect(reasons({ capability_class: "B", policy: denied })).toEqual(["class_denied_by_policy"]);
-    const strict = record(asPolicy((p) => { p["classes"]["C"] = { execute: "legacy", roles: [], min_auth_strength: "signed" }; }));
+    const strict = record(asPolicy((p) => { p["classes"]["C"] = { authority: "legacy", roles: [], min_auth_strength: "signed" }; }));
     expect(reasons({ capability_class: "C", policy: strict, auth_strength: "active" })).toEqual(["auth_strength_insufficient"]);
     expect(reasons({ capability_class: "C", policy: strict, auth_strength: "signed" })).toEqual(["legacy_default"]);
     expect(reasons({ capability_class: "C", policy: strict, auth_strength: "passive" })).toEqual(["auth_strength_insufficient"]);
   });
 
   it("flere avslagsårsaker kommer i FAST rekkefølge (kun-lese, klasse, rolle, styrke)", () => {
-    const policy = record(asPolicy((p) => { p["classes"]["B"] = { execute: "roles", roles: ["finance"], min_auth_strength: "signed" }; }));
+    const policy = record(asPolicy((p) => { p["classes"]["B"] = { authority: "roles", roles: ["finance"], min_auth_strength: "signed" }; }));
     expect(reasons({ tenant_control: "other", sovereign: false, capability_class: "B", policy, requester_roles: ["owner"], auth_strength: "passive" })).toEqual(["role_not_permitted", "auth_strength_insufficient"]);
     expect(reasons({ tenant_control: "other", sovereign: false, capability_class: "B", policy, requester_roles: ["viewer_auditor"], auth_strength: "passive" })).toEqual(["viewer_auditor_read_only", "auth_strength_insufficient"]);
   });
 
   it("klasse D `approval_only` krever alltid v2, også for suveren eier (D-41: eierens vanlige D forblir autonom med `legacy`)", () => {
-    const only = record(asPolicy((p) => { p["classes"]["D"] = { execute: "approval_only", min_auth_strength: "passive" }; }));
+    const only = record(asPolicy((p) => { p["classes"]["D"] = { authority: "approval_only", min_auth_strength: "passive" }; }));
     expect(decision({ capability_class: "D", policy: only })).toBe("require_approval_v2");
     expect(reasons({ capability_class: "D", policy: only })).toEqual(["policy_approval_only"]);
     expect(decision({ capability_class: "D" })).toBe("allow");
@@ -192,13 +192,13 @@ describe("A. håndskrevne rader", () => {
   });
 
   it("en v1-godkjenning på en `approval_only`- eller PC-1-handling er alltid nedgradering (også med kontraktversjon 1)", () => {
-    const only = record(asPolicy((p) => { p["classes"]["D"] = { execute: "approval_only", min_auth_strength: "passive" }; }));
+    const only = record(asPolicy((p) => { p["classes"]["D"] = { authority: "approval_only", min_auth_strength: "passive" }; }));
     expect(reasons({ capability_class: "D", policy: only, approval_shape: "v1" })).toEqual(["approval_downgrade"]);
     expect(reasons({ capability_class: "C", tool_id: "memory", action: "copy_to_tenant", parameters: { target_tenant_id: "tenant-b" }, approval_shape: "v1" })).toEqual(["approval_downgrade"]);
   });
 
   it("en pengehandling med v2-godkjenning i spill utleder beløp/valuta/mål av PARAMETRENE; uten gyldig binding er det DENY", () => {
-    const only = record(asPolicy((p) => { p["classes"]["D"] = { execute: "approval_only", min_auth_strength: "passive" }; }));
+    const only = record(asPolicy((p) => { p["classes"]["D"] = { authority: "approval_only", min_auth_strength: "passive" }; }));
     const ok = resolveAuthority(base({ ...PAYMENT, capability_class: "D", policy: only, parameters: goodPayment }));
     expect(ok.decision).toBe("require_approval_v2");
     expect(ok.binding).toEqual({ amount: 12_500, currency: "NOK", target: "b".repeat(64) });
@@ -244,8 +244,8 @@ const POLICIES: Array<{ name: string; policy: AuthorityPolicyRecord | null; unre
   { name: "eier-standard (rad)", policy: record(OWNER_DEFAULT_POLICY), unreadable: false, p: OWNER_DEFAULT_POLICY },
   { name: "ekstern mal", policy: record(EXTERNAL_TENANT_POLICY_TEMPLATE), unreadable: false, p: EXTERNAL_TENANT_POLICY_TEMPLATE },
   { name: "uleselig", policy: null, unreadable: true, p: null },
-  { name: "finance på C, B nektet, kontrakt 2", policy: record(asPolicy((p) => { p["classes"]["C"] = { execute: "roles", roles: ["finance", "system"], min_auth_strength: "active" }; p["classes"]["B"] = { execute: "deny", roles: [], min_auth_strength: "passive" }; p["approval"]["contract_min"] = 2; })), unreadable: false, p: null },
-  { name: "approval_only med signert styrke", policy: record(asPolicy((p) => { p["classes"]["D"] = { execute: "approval_only", min_auth_strength: "signed" }; })), unreadable: false, p: null }
+  { name: "finance på C, B nektet, kontrakt 2", policy: record(asPolicy((p) => { p["classes"]["C"] = { authority: "roles", roles: ["finance", "system"], min_auth_strength: "active" }; p["classes"]["B"] = { authority: "deny", roles: [], min_auth_strength: "passive" }; p["approval"]["contract_min"] = 2; })), unreadable: false, p: null },
+  { name: "approval_only med signert styrke", policy: record(asPolicy((p) => { p["classes"]["D"] = { authority: "approval_only", min_auth_strength: "signed" }; })), unreadable: false, p: null }
 ];
 const PC1_PARAMS = { target_tenant_id: "tenant-b" } as Record<string, JsonValue>;
 
@@ -263,14 +263,14 @@ function oracle(stance: Stance, cls: string, strength: string, roles: string[], 
   const bearing = roles.filter((r) => r !== "viewer_auditor" && ["owner", "system", "admin", "finance", "marketing", "developer", "support", "operator"].includes(r));
   let grantsC = false;
   if (effective !== null && cls !== "A") {
-    const rule: { execute: string; roles?: readonly string[]; min_auth_strength: string } = cls === "B" ? effective.classes.B : cls === "C" ? effective.classes.C : effective.classes.D;
+    const rule: { authority: string; roles?: readonly string[]; min_auth_strength: string } = cls === "B" ? effective.classes.B : cls === "C" ? effective.classes.C : effective.classes.D;
     if (roles.includes("viewer_auditor") && bearing.length === 0) denies.push("viewer_auditor_read_only");
-    if (rule.execute === "deny") denies.push("class_denied_by_policy");
-    else if (rule.execute === "roles") {
+    if (rule.authority === "deny") denies.push("class_denied_by_policy");
+    else if (rule.authority === "roles") {
       const effectiveRoles = stance.delegated ? [] : bearing;
       if (effectiveRoles.some((r) => (rule.roles ?? []).includes(r))) grantsC = cls === "C";
       else if (!(roles.includes("viewer_auditor") && bearing.length === 0)) denies.push("role_not_permitted");
-    } else if (rule.execute === "approval_only") approvals.push("policy_approval_only");
+    } else if (rule.authority === "approval_only") approvals.push("policy_approval_only");
     if ((rank[strength] as number) < (rank[rule.min_auth_strength] as number)) denies.push("auth_strength_insufficient");
   }
   const contractMin = effective?.approval.contract_min ?? 1;
@@ -318,7 +318,7 @@ describe("B. uttømmende kartesisk tabell mot et uavhengig orakel", () => {
   });
 
   it("`grants_class_c` er sant kun for allow på klasse C med rollegrant, og aldri for deny/require", () => {
-    const policy = record(asPolicy((p) => { p["classes"]["C"] = { execute: "roles", roles: ["finance"], min_auth_strength: "passive" }; }));
+    const policy = record(asPolicy((p) => { p["classes"]["C"] = { authority: "roles", roles: ["finance"], min_auth_strength: "passive" }; }));
     for (const shape of ["none", "v1", "v2"] as ApprovalShape[]) {
       for (const pc1 of [false, true]) {
         const r = resolveAuthority(base({ tenant_control: "other", sovereign: false, capability_class: "C", requester_roles: ["finance"], policy, approval_shape: shape, tool_id: pc1 ? "memory" : "notes", action: pc1 ? "copy_to_tenant" : "x", parameters: pc1 ? PC1_PARAMS : {} }));

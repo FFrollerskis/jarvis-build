@@ -94,10 +94,10 @@ const MinAuthStrengthSchema = AuthStrengthSchema;
 
 // Klasse A (lesing) har ingen policyregel: lesing styres av tenant-RLS, minnerom og medlemskap, og en policy kan aldri gjøre lesing til noe mer (kun PC-1 gjelder en handling uansett klasse). B/C/D har regler under.
 const ClassBCRuleSchema = z
-  .object({ execute: z.enum(["legacy", "roles", "deny"]), roles: PolicyRoleListSchema, min_auth_strength: MinAuthStrengthSchema })
+  .object({ authority: z.enum(["legacy", "roles", "deny"]), roles: PolicyRoleListSchema, min_auth_strength: MinAuthStrengthSchema })
   .strict()
-  .refine((rule) => (rule.execute === "roles") === (rule.roles.length > 0), { message: "roller_kun_for_roles_regelen" });
-const ClassDRuleSchema = z.object({ execute: z.enum(["legacy", "approval_only", "deny"]), min_auth_strength: MinAuthStrengthSchema }).strict();
+  .refine((rule) => (rule.authority === "roles") === (rule.roles.length > 0), { message: "roller_kun_for_roles_regelen" });
+const ClassDRuleSchema = z.object({ authority: z.enum(["legacy", "approval_only", "deny"]), min_auth_strength: MinAuthStrengthSchema }).strict();
 
 const ThresholdSchema = z
   .object({
@@ -151,9 +151,9 @@ function freezeDeep<T>(value: T): T {
 export const OWNER_DEFAULT_POLICY: AuthorityPolicy = freezeDeep<AuthorityPolicy>({
   policy_format: AUTHORITY_POLICY_FORMAT,
   classes: {
-    B: { execute: "legacy", roles: [], min_auth_strength: "passive" },
-    C: { execute: "legacy", roles: [], min_auth_strength: "passive" },
-    D: { execute: "legacy", min_auth_strength: "passive" }
+    B: { authority: "legacy", roles: [], min_auth_strength: "passive" },
+    C: { authority: "legacy", roles: [], min_auth_strength: "passive" },
+    D: { authority: "legacy", min_auth_strength: "passive" }
   },
   approval: { contract_min: 1, approver_roles: ["owner"], max_ttl_ms: APPROVAL_V2_MAX_TTL_MS, require_limit_for_amount: false, distinct_device_always: false },
   thresholds: [],
@@ -164,9 +164,9 @@ export const OWNER_DEFAULT_POLICY: AuthorityPolicy = freezeDeep<AuthorityPolicy>
 export const EXTERNAL_TENANT_POLICY_TEMPLATE: AuthorityPolicy = freezeDeep<AuthorityPolicy>({
   policy_format: AUTHORITY_POLICY_FORMAT,
   classes: {
-    B: { execute: "roles", roles: ["owner", "system"], min_auth_strength: "active" },
-    C: { execute: "roles", roles: ["owner"], min_auth_strength: "active" },
-    D: { execute: "approval_only", min_auth_strength: "active" }
+    B: { authority: "roles", roles: ["owner", "system"], min_auth_strength: "active" },
+    C: { authority: "roles", roles: ["owner"], min_auth_strength: "active" },
+    D: { authority: "approval_only", min_auth_strength: "active" }
   },
   approval: { contract_min: 2, approver_roles: ["owner"], max_ttl_ms: APPROVAL_V2_MAX_TTL_MS, require_limit_for_amount: true, distinct_device_always: false },
   thresholds: [],
