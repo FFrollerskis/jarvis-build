@@ -156,8 +156,8 @@ describe("dokumentet følger koden", () => {
 
   it("§4: standardpolicyene er `OWNER_DEFAULT_POLICY` og `EXTERNAL_TENANT_POLICY_TEMPLATE`, celle for celle, og grensene er det koden har", () => {
     const cls = (p: AuthorityPolicy, c: "B" | "C" | "D"): string => {
+      if (c === "D") return `${p.classes.D.authority} / ${p.classes.D.min_auth_strength}`;
       const rule = p.classes[c];
-      if (c === "D") return `${rule.authority} / ${rule.min_auth_strength}`;
       return `${rule.authority} / ${rule.roles.length === 0 ? "-" : rule.roles.join(",")} / ${rule.min_auth_strength}`;
     };
     const expected = (p: AuthorityPolicy): Record<string, string> => ({
