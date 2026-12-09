@@ -39,7 +39,7 @@ afterAll(async () => { await db?.stop(); }, 120_000);
 
 /** Hver CHECK i de nye tabellene (og de nye kolonnene på `devices`) som inneholder en lengde-, intervall- eller regexbegrensning, med den OPPSTRØMS grammatikken den må godta. */
 const KNOWN_BOUNDED_CHECKS: Record<string, string> = {
-  "device_trust_events.device_trust_events_device_id_check": "device_id: innrullingen godtar enhver ikke-tom streng (`DeviceEnrollmentRequestSchema`: `z.string().min(1)`): ingen ovre grense, ingen regex",
+  "device_trust_events.device_trust_events_device_id_check": "device_id: oppslag og eldre rader har ingen øvre grense (`isStoredId`), og NYE id-er er 1 til 512 tegn (`isNewDeviceId`, N-H1, kun ved opprettelse): databasen har bevisst ingen øvre grense og ingen regex, fordi en CHECK evalueres ved hver UPDATE og ville gjenåpne A-H1 for eldre enheter",
   "device_trust_events.device_trust_events_actor_ref_check": "actor_ref: `person:<id>` (id = `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`, `isSafeTrustId`) eller `system:<kilde>`; tjenesten skriver kun disse",
   "device_trust_events.device_trust_events_correlation_check": "correlation: `^[A-Za-z0-9_.:-]{1,64}$` (tjenestene validerer det samme før de skriver)",
   "device_trust_events.device_trust_events_owner_actor_ck": "en eier-hendelse bærer `person:...` (LIKE): tjenesten krever `ACTOR_REF_RE` for aktøren `owner`",
