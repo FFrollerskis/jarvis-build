@@ -157,7 +157,7 @@ describe("hendelsestype-registeret stemmer med programindeksen (config/program/c
 
     // (h) et annet register enn standard (en eksplisitt tom) feller ALT som er deklarert
     const empty = new EventTypeRegistry([] as EventTypeDefInput[]);
-    expect(mismatches(shards, empty, fileExists).length).toBe(11);
+    expect(mismatches(shards, empty, fileExists).length).toBe(12);
   });
 
   // DEFERRED (K4): CI0 (`packages/contracts/src/learning-events.ts`, `CI_EVENT_CATALOG`) er ikke flettet. Den som flettes sist legger til konformitetstesten for TaskCompleted/CorrectionReceived (kontrakt mot konsument-minimum).
