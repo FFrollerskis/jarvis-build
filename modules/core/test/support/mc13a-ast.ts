@@ -95,10 +95,15 @@ const WATCHED_IDENTIFIERS: ReadonlySet<string> = new Set([
   "globalThis", "global", "performance", "eval", "Function", "getRandomValues", "require", "fetch", "guardedFetch", "XMLHttpRequest", "WebSocket", "spawn", "exec", "execFile", "execSync", "readFile", "readFileSync",
   "writeFile", "writeFileSync", "process", "console", "setTimeout", "setInterval", "setImmediate", "queueMicrotask", "randomUUID", "randomBytes", "randomInt", "AbortController", "Promise", "Proxy", "Reflect",
   // NF-4: verktøy for å BYGGE en streng (et forbudt navn, en SQL-setning, en modulsti) av biter: ingen av dem brukes i kjernen
-  "atob", "btoa", "Buffer", "TextDecoder"
+  "atob", "btoa", "Buffer", "TextDecoder",
+  // NF-13 (delta-review 2): `Intl.DateTimeFormat().format()` gir klokken uten at `Date` står skrevet (GR08), og `createRequire` gir en `require` som vakten ikke ser (GR11)
+  "Intl", "createRequire"
 ]);
-/** NF-4: metodekall som setter sammen eller bygger tekst (`["con", "structor"].join("")`, `"a".concat("b")`, `String.fromCharCode(...)`): ingen av dem finnes i kjernen, og en SQL-setning eller et forbudt navn kan ikke bygges med dem uten at vakten feller. */
-const WATCHED_CALLS: ReadonlySet<string> = new Set(["join", "concat", "repeat", "fromCharCode", "fromCodePoint"]);
+/**
+ * NF-4: metodekall som setter sammen eller bygger tekst (`["con", "structor"].join("")`, `"a".concat("b")`, `String.fromCharCode(...)`): ingen av dem finnes i kjernen, og en SQL-setning eller et forbudt navn kan ikke bygges med dem uten at vakten feller.
+ * NF-13 (GR19): også `.replace(...)` og `.replaceAll(...)` (`"UPDAXX ...".replace("XX", "TE")` bygger en SQL-setning som ingen tekstblad viser); ingen av dem finnes i kjernen i dag.
+ */
+const WATCHED_CALLS: ReadonlySet<string> = new Set(["join", "concat", "repeat", "fromCharCode", "fromCodePoint", "replace", "replaceAll"]);
 /** NF-4: `Math.<navn>` som ikke teller som alias: de rene funksjonene, og `random` (som har sitt EGET, filbestemte token `Math.random`). `Math` som VERDI (`const M = Math`) er alltid et alias. */
 const SAFE_MATH_MEMBERS: ReadonlySet<string> = new Set(["abs", "ceil", "floor", "max", "min", "round", "trunc", "pow", "sign", "sqrt", "imul", "clz32", "log", "log2", "log10", "exp", "hypot", "fround", "cbrt", "random"]);
 /** NF-4: `Date.<navn>` som ikke teller som alias: å tolke en tekst eller bygge fra deler, og `now` (som har sitt EGET, filbestemte token `Date.now`: recorderen og kanalen har lov til veggklokken som standard). */
@@ -124,13 +129,17 @@ const unwrap = (n: ts.Node): ts.Node => {
   while (ts.isParenthesizedExpression(cur) || ts.isAsExpression(cur) || ts.isNonNullExpression(cur) || ts.isTypeAssertionExpression(cur) || ts.isSatisfiesExpression(cur)) cur = cur.expression;
   return cur;
 };
-/** Er `Date` brukt på en måte som ikke gir klokke (`Date.parse(...)`, `new Date(arg)`, `x instanceof Date`, en type)? Alt annet (en alias, et argument, en destrukturering) er en verdi som kan gi `Date.now`. */
+/** `new Date(<minst ett argument>)` der det FØRSTE argumentet ikke er en spredning: `new Date(...[])` er `new Date()`, altså klokken (NF-13, GR06). */
+const hasPlainFirstArgument = (n: ts.NewExpression): boolean => n.arguments !== undefined && n.arguments.length >= 1 && !ts.isSpreadElement(n.arguments[0] as ts.Expression);
+/** Er `Date` brukt på en måte som ikke gir klokke (`Date.parse(...)`, `new Date(arg)`, `x instanceof Date`, en type)? Alt annet (en alias, et argument, en destrukturering, en subklasse) er en verdi som kan gi `Date.now`. */
 function isAllowedDateUse(n: ts.Identifier): boolean {
   const p = n.parent;
   if (ts.isPropertyAccessExpression(p) && p.expression === n) return SAFE_DATE_MEMBERS.has(p.name.text);
-  if (ts.isNewExpression(p) && p.expression === n) return (p.arguments?.length ?? 0) >= 1;
+  if (ts.isNewExpression(p) && p.expression === n) return hasPlainFirstArgument(p);
   if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && p.right === n) return true;
-  if (ts.isTypeReferenceNode(p) || ts.isExpressionWithTypeArguments(p)) return true;
+  // NF-13 (GR07): `class X extends Date` gir klokken via `new X()`; `interface X extends Date` og `implements Date` er typer og er greit
+  if (ts.isExpressionWithTypeArguments(p)) return !(ts.isHeritageClause(p.parent) && p.parent.token === ts.SyntaxKind.ExtendsKeyword && ts.isClassLike(p.parent.parent));
+  if (ts.isTypeReferenceNode(p)) return true;
   return false;
 }
 /** Er `Math` brukt som `Math.<trygg funksjon>` (aldri `Math.random`, aldri som verdi)? */
@@ -155,7 +164,7 @@ function isBuiltKey(key: ts.Node): boolean {
 
 /**
  * Alle «tokens» i en fil som vakten kjenner til, som en sortert liste av `token@linje`: frie referanser til overvåkede identifikatorer (`eval`, `globalThis`, `performance` ...), punktformene `Date.now`, `Math.random`, `process.env`,
- * `process.hrtime`, `new Date()` uten argument og `Date()`, `import()`, `import.meta`, `.constructor`, overvåkede strengliteraler, samt `async`/`await`.
+ * `process.hrtime`, `new Date()` uten argument (også `new Date(...spredning)`) og `Date()`, `import()`, `import.meta`, `.constructor`, overvåkede strengliteraler, samt `async`/`await`, `for await` og `await using` (NF-13).
  */
 export function tokensOf(sf: ts.SourceFile): string[] {
   const out: string[] = [];
@@ -180,11 +189,14 @@ export function tokensOf(sf: ts.SourceFile): string[] {
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && WATCHED_CALLS.has(n.expression.name.text)) out.push(`.${n.expression.name.text}()@${at}`);
     // NF-4: et BEREGNET oppslagsnøkkel bygget av tekst (`x["con" + "structor"]`, `x[`${a}${b}`]`, `x[f()]`): en vanlig variabel, en egenskap eller et tall som nøkkel er greit
     if (ts.isElementAccessExpression(n) && isBuiltKey(n.argumentExpression)) out.push(`[computed]@${at}`);
-    if (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "Date" && (n.arguments === undefined || n.arguments.length === 0)) out.push(`new Date()@${at}`);
+    if (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "Date" && !hasPlainFirstArgument(n)) out.push(`new Date()@${at}`);
     if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "Date") out.push(`Date()@${at}`);
     if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) out.push(`import()@${at}`);
     if (ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword) out.push(`import.meta@${at}`);
     if (ts.isAwaitExpression(n)) out.push(`await@${at}`);
+    // NF-13 (GR09): `for await (...)` og `await using` er verken et `await`-uttrykk eller en `async`-modifikator, men venter likevel
+    if (ts.isForOfStatement(n) && n.awaitModifier !== undefined) out.push(`for-await@${at}`);
+    if (ts.isVariableDeclarationList(n) && (n.flags & ts.NodeFlags.AwaitUsing) === ts.NodeFlags.AwaitUsing) out.push(`await-using@${at}`);
     if (ts.canHaveModifiers(n) && ts.getModifiers(n)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) out.push(`async@${at}`);
     if (ts.isStringLiteralLike(n) && WATCHED_STRINGS.has(n.text) && !ts.isImportDeclaration(n.parent) && !ts.isExportDeclaration(n.parent)) out.push(`"${n.text}"@${at}`);
   });
@@ -399,6 +411,51 @@ export function recorderConstructionSites(sf: ts.SourceFile): string[] {
     if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) && n.argumentExpression.text === "triageAuthority") out.push(`triageAuthority[]@${at}`);
   });
   return out.sort();
+}
+
+/**
+ * NF-13 (NF-10 skjerpet; GR12, GR13, GR16, GR17): ALLE referanser til recorder-klassen og fabrikken, i enhver posisjon: importspesifikator (`import`), eksportspesifikator (`export`: `export { createSecurityEventRecorder as x } from ...`), `new` (`new` direkte på navnet),
+ * og alt annet (`ref`: `Reflect.construct(core.SecurityEventRecorder, ...)`, `mixin(SecurityEventRecorder)`, `const { SecurityEventRecorder: R } = await import(...)`, et egenskapsnavn, en typereferanse) samt strengliteraler med navnet (`string`). Hvert funn er `form:navn@linje`.
+ * `NoopSecurityEventRecorder` og `SecurityEventRecorderPort` er andre navn og telles ikke. Kun en bygget tekst (`"Security" + "EventRecorder"`) slipper unna (kjent grense: `[computed]`-regelen feller den i kjernen, ikke utenfor).
+ */
+export function recorderReferenceSites(sf: ts.SourceFile): string[] {
+  const watched: ReadonlySet<string> = new Set(["SecurityEventRecorder", "createSecurityEventRecorder"]);
+  const out: string[] = [];
+  walk(sf, (n) => {
+    if (ts.isIdentifier(n) && watched.has(n.text)) {
+      const p = n.parent;
+      const form = ts.isImportSpecifier(p) ? "import" : ts.isExportSpecifier(p) ? "export" : ts.isNewExpression(p) && p.expression === n ? "new" : "ref";
+      out.push(`${form}:${n.text}@${lineOf(sf, n)}`);
+    } else if (ts.isStringLiteralLike(n) && watched.has(n.text) && !ts.isImportDeclaration(n.parent) && !ts.isExportDeclaration(n.parent)) out.push(`string:${n.text}@${lineOf(sf, n)}`);
+  });
+  return out.sort();
+}
+
+/**
+ * NF-13 (GR01, GR02, GR03, GR04b, GR05): navnene en fil eksporterer som VERDI (funksjon, klasse, variabel og destrukturerte variabler, enum, namespace, `export { a, b as c }`, `export default`, `export * as ns`), sortert; `export * from "x"` gir `*:x`. Typer (`interface`, `type`,
+ * `export type { ... }`) er ikke med: de finnes ikke ved kjøring. En ny eksportert verdi (en innpakning, en bundet kopi, et objekt som bærer en rå skriver, en getter) endrer listen og feller testen som pinner den, også når kjøretidskontrollen (identitet to nivåer dypt) ikke ser den.
+ */
+export function exportedValueNames(sf: ts.SourceFile): string[] {
+  const names: string[] = [];
+  const hasModifier = (n: ts.Node, kind: ts.SyntaxKind): boolean => ts.canHaveModifiers(n) && ts.getModifiers(n)?.some((m) => m.kind === kind) === true;
+  const bindingNames = (name: ts.BindingName, out: string[]): void => {
+    if (ts.isIdentifier(name)) out.push(name.text);
+    else for (const el of name.elements) if (!ts.isOmittedExpression(el)) bindingNames(el.name, out);
+  };
+  for (const stmt of sf.statements) {
+    if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && hasModifier(stmt, ts.SyntaxKind.ExportKeyword)) names.push(hasModifier(stmt, ts.SyntaxKind.DefaultKeyword) ? "default" : (stmt.name?.text ?? "default"));
+    else if (ts.isEnumDeclaration(stmt) && hasModifier(stmt, ts.SyntaxKind.ExportKeyword)) names.push(stmt.name.text);
+    else if (ts.isModuleDeclaration(stmt) && hasModifier(stmt, ts.SyntaxKind.ExportKeyword) && ts.isIdentifier(stmt.name)) names.push(stmt.name.text);
+    else if (ts.isVariableStatement(stmt) && hasModifier(stmt, ts.SyntaxKind.ExportKeyword)) for (const d of stmt.declarationList.declarations) bindingNames(d.name, names);
+    else if (ts.isExportAssignment(stmt)) names.push("default");
+    else if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly) {
+      const clause = stmt.exportClause;
+      if (clause === undefined) names.push(`*:${stmt.moduleSpecifier !== undefined && ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : "?"}`);
+      else if (ts.isNamespaceExport(clause)) names.push(clause.name.text);
+      else for (const e of clause.elements) if (!e.isTypeOnly) names.push(e.name.text);
+    }
+  }
+  return names.sort();
 }
 
 export const tsFilesIn = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts")).sort() : []);

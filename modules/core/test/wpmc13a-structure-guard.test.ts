@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  PLANE_DIR, ROOT, allSourceFiles, callGraph, exportedFunctionNames, importRecords, importsBySpecifier, normalizeSql, parseSnippet, parseTs, recorderConstructionSites, sqlWrites, stringExprs, tokensOf, tsFilesIn, type SqlWrite
+  PLANE_DIR, ROOT, allSourceFiles, callGraph, exportedFunctionNames, exportedValueNames, importRecords, importsBySpecifier, normalizeSql, parseSnippet, parseTs, recorderConstructionSites, recorderReferenceSites, sqlWrites, stringExprs, tokensOf, tsFilesIn,
+  type SqlWrite
 } from "./support/mc13a-ast.ts";
 
 /**
@@ -13,19 +14,25 @@ import {
  * Fiks-runde 2 (delta-review NF-4, NF-10) lukker de billige av de nye omgåelsene: identiteten til ALLE verdier i barrelen og `@jarvis/core` (to nivåer dypt) sammenlignes med de rå skriverne ved kjøring (GN18: et objekt som bærer skriverne under et annet navn),
  * `Date`/`Math` som VERDI (alias: GN02/GN03), tekst bygget av biter (`.join`, `.concat`, `String.fromCharCode`, `atob`, `Buffer`, et beregnet oppslagsnøkkel: GN01), `process.<noe annet enn hrtime>` (GN04), SQL satt sammen av en liste (`[..].join("")`: GN05, GN10),
  * og en kallsted-vakt for `new SecurityEventRecorder(...)`/`triageAuthority` (NF-10). Tellerne for hva som slipper unna står under «KJENTE GRENSER».
+ * Fiks-runde 3 (delta-review 2, NF-13) skjerper vakten uten å endre dens karakter: EKSPORTLISTEN per fil er pinnet (en ny eksportert verdi i `recorder.ts` flyter gjennom `export *` til barrelen, og en bundet kopi, en innpakning, et dypt objekt eller en getter med en skriver felles uansett form: GR01 til GR05),
+ * ALLE referanser til recorder-klassen og fabrikken utenfor `recorder.ts` og oppstartskoblingen er forbudt, og oppstarten har nøyaktig to (importen og én `new`): GR12, GR13, GR16, GR17; og billige tilleggsregler for `new Date(...spredning)`, `extends Date`, `Intl`, `for await`/`await using`, `createRequire`/`node:module` og `.replace`/`.replaceAll`
+ * (GR06 til GR09, GR11, GR19). Omfangspåstandene er rettet til det som faktisk skannes (se «KJENTE GRENSER»).
  *  1. importgrafen: NAVNGITTE importer per fil er pinnet, ingen dynamisk import/require, transitiv graf og forbudsmønster;
  *  2. forbudte uttrykk per fil (en policytabell: rene filer, lagring, orkestrering, kanal, rate-limit), og kontroll av at finneren selv fanger omgåelsene;
  *  3. skrivevakten: nøyaktig de pinnede SQL-skrivingene (funksjon, verb, kolonner og forutsetninger), ingen annen verb eller DDL, ingen skriving utenfor mappen;
  *  4. kallsted-vakten: kun `recorder.ts` kaller skrivefunksjonene; barrelen eksporterer ingen av dem (også ikke ved kjøring, med identitetskontroll);
  *  5. ingen nettverk, filsystem eller prosess i kjernen (kanalen er en port);
- *  6. kallsted-vakten for recorderen: kun oppstartskoblingen lager en `SecurityEventRecorder`, og den gir ingen autoritet (standard nekter alt).
+ *  6. kallsted-vakten for recorderen: kun oppstartskoblingen lager en `SecurityEventRecorder`, og den gir ingen autoritet (standard nekter alt);
+ *  7. eksportlisten per fil er pinnet (NF-13).
  *
  * KJENTE GRENSER (ærlig: dette er en SNUBLETRÅD som feller en utilsiktet eller slurvete endring og tvinger en bevisst og synlig endring, IKKE en sikkerhetsgrense og ikke et sandkassebevis; grensen er databasens triggere, grants og RLS i migrasjon 164):
- *  - tekst kan fortsatt bygges på måter vakten ikke leser (`.replace`, `.split`, `.slice`, `.reverse`, tegnkoder, en variabel som bærer en sammensatt nøkkel som senere brukes som oppslag, `Reflect`-fri refleksjon via andre objekter);
- *  - SQL satt sammen på andre måter enn `+`, malstreng og `.join` av en tekstliste (f.eks. `.concat`, `.replace`, variabler som bærer biter) leses ikke utenfor mappen; innenfor mappen er byggeverktøyene selv forbudt (`.join()`, `.concat()`, `String.fromCharCode` ...);
- *  - en dynamisk `import()`/`require()` med en beregnet sti er forbudt i ALLE kildefiler (i dag finnes ingen), og en dypsti via pakkenavnet løser seg ikke (`exports` i `modules/core/package.json` har kun `.` og `./testing`; egen test);
- *  - K7e (`wpsec2-sink-guard`) leser heller ikke SQL satt sammen med `.join`; den er en annen pakkes vakt;
- *  - identitetskontrollen ved kjøring ser ikke dypere enn to nivåer under en eksport, og ikke verdier bak en getter som kaster.
+ *  - OMFANG (NF-13): «alle kildefiler» betyr filene under `<pakke>/src` i `apps`, `modules`, `packages` og `ops` (`allSourceFiles`), IKKE tester og IKKE filer utenfor `src` som `ops/security/*.mjs`: SQL i en slik fil skannes verken av denne vakten eller av K7e (GR15);
+ *  - tekst kan fortsatt bygges på måter vakten ikke leser (`.split`, `.slice`, `.reverse`, tegnkoder, en variabel som bærer en sammensatt nøkkel som senere brukes som oppslag, refleksjon via andre objekter);
+ *  - SQL satt sammen på andre måter enn `+`, malstreng og `.join` av en tekstliste (f.eks. to variabler som bærer hver sin bit: GR14) leses ikke utenfor mappen; innenfor mappen er byggeverktøyene selv forbudt (`.join()`, `.concat()`, `.replace()`, `String.fromCharCode` ...);
+ *  - en dynamisk `import()`/`require()` med en beregnet sti er forbudt i alle kildefiler under `<pakke>/src` (i dag finnes ingen), ingen av dem importerer `node:module`, og en dypsti via pakkenavnet løser seg ikke (`exports` i `modules/core/package.json` har kun `.` og `./testing`; egen test);
+ *  - K7e (`wpsec2-sink-guard`) leser heller ikke SQL satt sammen med `.join` eller av to variabler; den er en annen pakkes vakt;
+ *  - identitetskontrollen ved kjøring ser ikke dypere enn to nivåer under en eksport og ikke en getter som kaster; eksportlisten (pinnen) er det som fanger en NY eksport uansett form;
+ *  - et navn bygget av tekst (`"Security" + "EventRecorder"`) utenfor kjernen leses ikke av referansevakten.
  */
 const CONTRACT = join(ROOT, "packages/contracts/src/security-event.ts");
 const BARREL = "index.ts";
@@ -246,7 +253,9 @@ const ALWAYS: readonly string[] = [
   "Proxy", "Reflect", "import()", "import.meta", ".constructor", "process.env", "process.binding", "process.nextTick", "Object.constructor", '"constructor"', '"eval"', '"Function"', '"globalThis"', '"child_process"', '"node:child_process"',
   '"node:fs"', '"fs"', '"node:vm"', '"vm"', '"node:worker_threads"', '"worker_threads"', '"__proto__"',
   // NF-4: verktøy for å bygge tekst av biter (et forbudt navn, en SQL-setning, en modulsti), og et beregnet oppslagsnøkkel bygget av tekst
-  ".join()", ".concat()", ".repeat()", ".fromCharCode()", ".fromCodePoint()", "atob", "btoa", "Buffer", "TextDecoder", "[computed]"
+  ".join()", ".concat()", ".repeat()", ".fromCharCode()", ".fromCodePoint()", "atob", "btoa", "Buffer", "TextDecoder", "[computed]",
+  // NF-13 (delta-review 2): `.replace`/`.replaceAll` bygger tekst (GR19), `Intl` gir klokken uten `Date` (GR08), `createRequire` gir en `require` vakten ikke ser (GR11), og `for await`/`await using` venter uten `await`-uttrykk eller `async` (GR09)
+  ".replace()", ".replaceAll()", "Intl", "createRequire", "for-await", "await-using"
 ];
 const NO_IO: readonly string[] = ["process", "console", "setTimeout", "setInterval", "setImmediate", "queueMicrotask", "randomUUID", "randomBytes", "randomInt", "AbortController"];
 /** `Date(alias)` og `Math(alias)` (NF-4): `Date`/`Math` som verdi (`const D = Date; D.now()`) gir klokke/tilfeldighet uten at `Date.now`/`Math.random` står skrevet. */
@@ -350,7 +359,17 @@ describe("2: forbudte uttrykk per fil (AST: ikke tekstsøk)", () => {
       ["beregnet nøkkel av toLowerCase", "const g = x[name.toLowerCase()]; void g;", "[computed]"],
       ["GN04 process.getBuiltinModule", "const m = process.getBuiltinModule('x'); void m;", "process.getBuiltinModule"],
       ["process.dlopen", "process.dlopen(a, b);", "process.dlopen"],
-      ["process[...]", "const m = process['binding']; void m;", "process[]"]
+      ["process[...]", "const m = process['binding']; void m;", "process[]"],
+      // NF-13 (delta-review 2): GR06 til GR09, GR11 og GR19
+      ["GR06 new Date(...spredning) er klokken", "const n = new Date(...args); void n;", "new Date()"],
+      ["GR06 spredningen gir også alias-token", "const n = new Date(...args); void n;", "Date(alias)"],
+      ["GR07 subklasse av Date", "class L extends Date {} const n = new L(); void n;", "Date(alias)"],
+      ["GR08 Intl.DateTimeFormat", "const f = new Intl.DateTimeFormat('en').format(); void f;", "Intl"],
+      ["GR09 for await", "async function f(xs: AsyncIterable<number>) { for await (const x of xs) { void x; } }", "for-await"],
+      ["await using", "async function g() { await using r = getResource(); void r; }", "await-using"],
+      ["GR11 createRequire", "import { createRequire } from 'node:module'; const r = createRequire(import.meta.url); void r;", "createRequire"],
+      ["GR19 replace bygger tekst", "const s = 'UPDAXX x'.replace('XX', 'TE'); void s;", ".replace()"],
+      ["replaceAll bygger tekst", "const s = 'UPDAXX x'.replaceAll('XX', 'TE'); void s;", ".replaceAll()"]
     ];
     for (const [name, code, token] of control) expect(tokenNames(parseSnippet(code)), name).toContain(token);
     // og det rene er ikke flagget: en dato fra et tall, en parse, egenskaper med samme navn som globaler, kommentarer; NF-4: Date/Math i de TILLATTE formene (statiske funksjoner, `new Date(arg)`, `instanceof`, typer), vanlige oppslag (variabel, egenskap, tall, indeks minus én)
@@ -362,7 +381,9 @@ describe("2: forbudte uttrykk per fil (AST: ikke tekstsøk)", () => {
         "const s = 'plain text with eval and globalThis in it'; void [d, p, q, s, K];",
         "const isDate = (v: unknown): v is Date => v instanceof Date; const t: Date | null = null; const u = Date.UTC(2026, 0, 1); const m = Math.max(Math.min(1, 2), Math.abs(-3)) + Math.round(1.4);",
         "const arr = [1, 2, 3]; const last = arr[arr.length - 1]; const k = 'a'; const labels: Record<string, number> = { a: 1 }; const v = labels[k]; const w = labels[o.window as unknown as string]; void [isDate, t, u, m, last, v, w];",
-        "const index = new Map<string, number>(); const row = arr[index.get('a') as number]; const second = arr[Math.floor(1.5)]; void [row, second];"
+        "const index = new Map<string, number>(); const row = arr[index.get('a') as number]; const second = arr[Math.floor(1.5)]; void [row, second];",
+        // NF-13: tillatte former som ikke skal felles: `new Date(tall, ...rest)` (første argument er ikke en spredning), `interface X extends Date` (en type), og en vanlig `for`-løkke og `await` i en kommentar
+        "const e = new Date(2026, ...[0, 1]); interface DateLike extends Date { readonly tag: string } const f = (d: DateLike): number => d.getTime(); for (const x of [1, 2]) { void x; } // for await replace Intl createRequire\nvoid [e, f];"
       ].join("\n")
     );
     expect(tokenNames(clean)).toEqual([]);
@@ -445,7 +466,7 @@ const EXPECTED_WRITES: readonly ExpectedWrite[] = [
   }
 ];
 
-describe("3: skrivevakten - ingen vei til å slette, omskrive eller undertrykke en hendelse eller et varsel", () => {
+describe("3: skrivevakten - ingen KJENT vei til å slette, omskrive eller undertrykke en hendelse eller et varsel (en snubletråd over `<pakke>/src`; den reelle grensen er databasen)", () => {
   it("kontroll: skrivefinneren fanger skjemakvalifisert, sitert, aliaset og CTE-skriving, og lar lesing være i fred", () => {
     const writes: Array<[string, boolean]> = [
       ["UPDATE public.security_alerts SET severity = 'low' WHERE tenant_id = $1", true],
@@ -549,7 +570,7 @@ describe("3: skrivevakten - ingen vei til å slette, omskrive eller undertrykke 
     expect(callers).toEqual(["alerts.ts:claimSecurityAlertDelivery", "alerts.ts:listDeliverableSecurityAlerts"]);
   });
 
-  it("ingen modul utenfor security-events skriver til tabellene (AST over ALLE kildefiler i apps, modules, packages og ops: også skjemakvalifisert og sammensatt)", () => {
+  it("ingen modul utenfor security-events skriver til tabellene (AST over alle kildefiler under `<pakke>/src` i apps, modules, packages og ops, ikke tester og ikke filer utenfor `src` som `ops/security/*.mjs`: også skjemakvalifisert og sammensatt)", () => {
     const offenders: string[] = [];
     for (const file of allSourceFiles()) {
       if (file.startsWith(PLANE_DIR + sep)) continue;
@@ -661,7 +682,7 @@ describe("4: kallsted-vakt - kun recorder.ts kaller skrivefunksjonene", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("NF-4 (GN09): ingen kildefil i apps, modules, packages og ops har en dynamisk `import()` eller `require()` med en IKKE-literal spesifikator (en beregnet sti kan ikke leses av vakten; i dag finnes ingen, så regelen har ingen falske treff)", () => {
+  it("NF-4 (GN09): ingen kildefil under `<pakke>/src` i apps, modules, packages og ops har en dynamisk `import()` eller `require()` med en IKKE-literal spesifikator (en beregnet sti kan ikke leses av vakten; i dag finnes ingen, så regelen har ingen falske treff)", () => {
     const offenders: string[] = [];
     for (const file of allSourceFiles()) {
       let records;
@@ -681,6 +702,25 @@ describe("4: kallsted-vakt - kun recorder.ts kaller skrivefunksjonene", () => {
     expect(form("const name = 'x'; void import(name);")).toEqual(["dynamic:<dynamic>"]);
     expect(form("const m = require(name); void m;")).toEqual(["require:<dynamic>"]);
     expect(form('void import("./lazy.ts");')).toEqual(["dynamic:./lazy.ts"]);
+  });
+
+  it("NF-13 (GR11): ingen kildefil under `<pakke>/src` importerer `node:module` eller `module` (`createRequire` gir en `require` som vakten ikke ser; i dag finnes ingen bruk, så regelen har ingen falske treff), og finneren ser begge formene", () => {
+    const NODE_MODULE_SPEC = /^(?:node:)?module$/;
+    const offenders: string[] = [];
+    for (const file of allSourceFiles()) {
+      let records;
+      try {
+        records = importRecords(parseTs(file));
+      } catch {
+        continue;
+      }
+      for (const r of records) if (NODE_MODULE_SPEC.test(r.spec)) offenders.push(`${file.slice(ROOT.length + 1)} -> ${r.spec}`);
+    }
+    expect(offenders).toEqual([]);
+    const specs = (code: string): string[] => importRecords(parseSnippet(code)).map((r) => r.spec).filter((s) => NODE_MODULE_SPEC.test(s));
+    expect(specs("import { createRequire } from 'node:module'; void createRequire;")).toEqual(["node:module"]);
+    expect(specs("import { createRequire } from 'module'; void createRequire;")).toEqual(["module"]);
+    expect(specs("import { x } from './module.ts'; import y from 'modules'; void [x, y];")).toEqual([]);
   });
 
   it("barrelen (security-events/index.ts) og kjernepakkens inngang eksporterer INGEN skrivefunksjon (kjøretidskontroll, ikke bare tekst)", async () => {
@@ -821,6 +861,95 @@ describe("6 (NF-10): kallsted-vakt for recorderen - kun oppstartskoblingen lager
     expect(sites('const o: any = {}; o["triageAuthority"] = a;')).toEqual(["triageAuthority[]@1"]);
     expect(sites("const m = new Map(); const r = new Recorder(); interface Opts { triageAuthority?: unknown } type T = { triageAuthority: string }; const f = () => triageAuthorityName;")).toEqual([]);
     expect(sites('import { SomethingElse } from "@jarvis/core"; const r = new SomethingElse({ pool });')).toEqual([]);
+  });
+
+  it("NF-13 (GR12, GR13, GR16, GR17): ingen kildefil utenfor recorder.ts og oppstartskoblingen NEVNER recorder-klassen eller fabrikken i noen posisjon (importspesifikator, re-eksport med alias, `Reflect.construct`, mixin, destrukturert dynamisk import, strengnøkkel): `new` er bare én av måtene å lage en recorder på", () => {
+    const offenders: string[] = [];
+    for (const file of allSourceFiles()) {
+      const rel = file.slice(ROOT.length + 1);
+      if (rel === RECORDER || rel === STARTUP) continue;
+      let sf;
+      try {
+        sf = parseTs(file);
+      } catch {
+        continue;
+      }
+      for (const site of recorderReferenceSites(sf)) offenders.push(`${rel}:${site}`);
+    }
+    expect(offenders, "kun recorder.ts og apps/api/src/mc-security-events.ts nevner recorder-klassen og fabrikken").toEqual([]);
+  });
+
+  it("oppstartskoblingen nevner recorder-klassen NØYAKTIG to ganger: importen og den ene `new` (en tredje referanse, som en mixin, en destrukturert dynamisk import eller `Reflect.construct`, feller testen og må føres hit bevisst), og aldri fabrikken", () => {
+    const refs = recorderReferenceSites(parseTs(join(ROOT, STARTUP))).map((s) => s.slice(0, s.lastIndexOf("@")));
+    expect(refs).toEqual(["import:SecurityEventRecorder", "new:SecurityEventRecorder"]);
+  });
+
+  it("NF-13 kontroll: referansefinneren fanger GR12 (`Reflect.construct` på en namespace-egenskap), GR13 (destrukturert dynamisk import), GR16 (re-eksport av fabrikken med alias), GR17 (mixin), en strengnøkkel og en typereferanse, og lar urelaterte navn og kommentarer være i fred", () => {
+    const refs = (code: string): string[] => recorderReferenceSites(parseSnippet(code)).map((s) => s.slice(0, s.lastIndexOf("@")));
+    expect(refs('import * as core from "@jarvis/core"; const r = Reflect.construct(core.SecurityEventRecorder, [{ pool }]);')).toEqual(["ref:SecurityEventRecorder"]);
+    expect(refs('const { SecurityEventRecorder: R } = await import("@jarvis/core"); const r = new R({ pool });')).toEqual(["ref:SecurityEventRecorder"]);
+    expect(refs('export { createSecurityEventRecorder as make } from "@jarvis/core";')).toEqual(["export:createSecurityEventRecorder"]);
+    expect(refs('import { SecurityEventRecorder } from "@jarvis/core"; const mix = (B: new (x: unknown) => unknown) => class extends B {}; const S = mix(SecurityEventRecorder as never);')).toEqual(["import:SecurityEventRecorder", "ref:SecurityEventRecorder"]);
+    expect(refs('import { SecurityEventRecorder } from "@jarvis/core"; const r = new SecurityEventRecorder({ pool }); const t: SecurityEventRecorder | null = null; void [r, t];')).toEqual(["import:SecurityEventRecorder", "new:SecurityEventRecorder", "ref:SecurityEventRecorder"]);
+    expect(refs('const c: any = core; const r = new c["SecurityEventRecorder"]({ pool });')).toEqual(["string:SecurityEventRecorder"]);
+    expect(refs('import { NoopSecurityEventRecorder, type SecurityEventRecorderPort } from "@jarvis/core"; const n = new NoopSecurityEventRecorder(); const p: SecurityEventRecorderPort = n; // SecurityEventRecorder i en kommentar\nvoid p;')).toEqual([]);
+  });
+});
+
+/** PINNET (NF-13): nøyaktig de VERDIENE hver fil i security-events eksporterer (funksjoner, klasser, konstanter, re-eksporter; ikke typer). En ny eksportert verdi i en fil som barrelen re-eksporterer med `export *` (`recorder.ts`, `channel.ts` ...) blir en del av kjernepakkens flate: den må føres hit bevisst. */
+const PINNED_EXPORTS: Readonly<Record<string, readonly string[]>> = {
+  "alert-sink.ts": [],
+  "alerts.ts": [
+    "SecurityAlertTransitionError", "abandonStaleSecurityAlerts", "acknowledgeSecurityAlert", "claimSecurityAlertDelivery", "countRecentlyNotifiedSecurityAlerts", "deferSecurityAlertDelivery", "findSecurityAlertsByDedupeKeys", "getSecurityAlert",
+    "listDeliverableSecurityAlerts", "listSecurityAlerts", "listStalledSecurityAlerts", "markSecurityAlertNotified", "markSecurityAlertNotifyFailed", "resolveSecurityAlert", "storedAlertScope", "toSecurityAlert", "upsertSecurityAlert"
+  ],
+  "channel.ts": [
+    "CHANNEL_FAILURE_CODES", "ChainedAlertChannelConfigSource", "EnvAlertChannelConfigSource", "INDEPENDENT_CHANNEL_KINDS", "IndependentAlertMessageError", "IndependentChannelAlertSink", "ProviderIndependentAlertChannel", "RedactedValue", "SECURITY_ALERT_CHANNEL_ENV",
+    "SecretProviderAlertChannelConfigSource", "independentAlertRef", "parseChannelConfig", "renderIndependentAlertText", "runChannelSelfTest"
+  ],
+  "delivery.ts": [
+    "DEFAULT_SECURITY_DELIVERY_CONFIG", "DEFERRAL_CODE", "SECURITY_DELIVERY_MAX_ATTEMPTS", "SecurityDeliveryConfigError", "deliveryIntents", "resolveSecurityDeliveryConfig", "securityAlertNeverAbandoned", "securityDeliveryBackoffMinutes", "securityDeliveryRank"
+  ],
+  "flood.ts": ["DEFAULT_SECURITY_FLOOD_CONFIG", "SecurityFloodConfigError", "decideSecurityFlood", "resolveSecurityFloodConfig", "securityFloodHardCap", "securityFloodHighCap", "securityFloodMarkerId"],
+  "index.ts": [
+    "*:./alert-sink.ts", "*:./channel.ts", "*:./delivery.ts", "*:./flood.ts", "*:./rate-limit.ts", "*:./recorder.ts", "*:./rules.ts", "*:./triage.ts", "SecurityAlertTransitionError", "SecurityEventRejectedError", "SecurityEventStoreError", "asSecurityStoreError", "assertNoSecrets",
+    "assertNoSecretsInComposedKey", "findSecurityAlertsByDedupeKeys", "getSecurityAlert", "listDeliverableSecurityAlerts", "listSecurityAlerts", "listStalledSecurityAlerts", "loadRecentSecurityEventActions", "loadSecurityEventById", "loadSecurityEventCorrelation",
+    "loadSecurityEventWindow", "loadUnknownActionEvents", "sameSecurityEventContent", "storedAlertScope", "toSecurityAlert"
+  ],
+  "rate-limit.ts": [
+    "DEFAULT_SECURITY_RATE_LIMIT_POLICY", "DENY_SIGNAL_RISK", "SecurityRateLimitConfigError", "SecurityRateLimitInputError", "SecurityRateLimiter", "denySignalToSecurityEvent", "monotonicNowMs", "resolveSecurityRateLimitPolicy", "securityRateLimitKey"
+  ],
+  "recorder.ts": ["NoopSecurityEventRecorder", "SECURITY_EVENT_MAX_AGE_MS", "SecurityEventRecorder", "SecurityEventsDisabledError", "createSecurityEventRecorder"],
+  "rules.ts": [
+    "DEFAULT_SECURITY_RULE_CONFIG", "SECURITY_RULES", "SECURITY_RULE_EFFECTIVE_SKEW_MS", "SECURITY_RULE_FUTURE_SKEW_MS", "SECURITY_RULE_MAX_EVENTS", "SECURITY_ZERO_EVENT_ID", "SecurityRuleConfigError", "evaluateSecurityRules", "resolveSecurityRuleConfig", "securityScopeKey"
+  ],
+  "store.ts": [
+    "SecurityEventRejectedError", "SecurityEventStoreError", "asSecurityStoreError", "assertNoSecrets", "assertNoSecretsInComposedKey", "insertSecurityEvent", "loadRecentSecurityEventActions", "loadSecurityEventById", "loadSecurityEventCorrelation", "loadSecurityEventWindow",
+    "loadUnknownActionEvents", "sameSecurityEventContent"
+  ],
+  "triage.ts": ["DENY_ALL_SECURITY_ALERT_TRIAGE_AUTHORITY"]
+};
+
+describe("7 (NF-13): eksportlisten per fil er pinnet (en ny eksportert verdi, i hvilken som helst form, feller testen)", () => {
+  it("hver fil i security-events eksporterer nøyaktig de pinnede verdiene (en bundet kopi, en innpakning, et dypt objekt eller en getter med en skriver ville endret listen; GR01, GR02, GR03, GR04b, GR05)", () => {
+    expect(Object.keys(PINNED_EXPORTS).sort()).toEqual(sourceFiles());
+    for (const file of sourceFiles()) expect(exportedValueNames(parseTs(join(PLANE_DIR, file))), `${file}: eksporterte verdier`).toEqual([...(PINNED_EXPORTS[file] as readonly string[])].sort());
+  });
+
+  it("ingen pinnet eksport er en rå skrivefunksjon utenfor alerts.ts og store.ts (kun de to filene som definerer dem, og aldri barrelen eller recorder.ts)", () => {
+    for (const file of sourceFiles().filter((f) => f !== "alerts.ts" && f !== "store.ts")) expect((PINNED_EXPORTS[file] as readonly string[]).filter((n) => WRITERS.includes(n)), `${file} eksporterer en skriver`).toEqual([]);
+  });
+
+  it("NF-13 kontroll: eksportfinneren ser funksjon, klasse, variabler (også destrukturert), enum, namespace, eksportliste med alias, default, `export * as` og `export *`, og hopper over typer og ikke-eksporterte navn", () => {
+    const names = (code: string): string[] => exportedValueNames(parseSnippet(code));
+    expect(names("export function f() {} export async function g() {} export class C {} export enum E { A } export namespace N { export const x = 1; }")).toEqual(["C", "E", "N", "f", "g"]);
+    expect(names("export const a = 1, b = 2; export let c = 3; export const { d, e: ee } = obj; export const [h, , i] = arr;")).toEqual(["a", "b", "c", "d", "ee", "h", "i"]);
+    expect(names("const w = 1; const z = 2; export { w, z as y };")).toEqual(["w", "y"]);
+    expect(names('export { insertSecurityEvent as leakedAlias } from "./store.ts"; export * from "./x.ts"; export * as ns from "./y.ts";')).toEqual(["*:./x.ts", "leakedAlias", "ns"]);
+    expect(names("export default function () {} ")).toEqual(["default"]);
+    expect(names("const v = 1; export default v;")).toEqual(["default"]);
+    expect(names("export const leakedBind = insertSecurityEvent.bind(undefined); export const leakedWrap = () => insertSecurityEvent();")).toEqual(["leakedBind", "leakedWrap"]);
+    expect(names("export interface I { a: string } export type T = number; export type { U } from './u.ts'; export { type V } from './v.ts'; const hidden = 1; function inner() {} void [hidden, inner];")).toEqual([]);
   });
 });
 
