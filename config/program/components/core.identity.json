@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.6.0",
+    "version": "0.7.0",
     "schema_version": "0.1.0",
     "files": [
       "modules/core/src/services/business-tenant-provisioning.ts",
@@ -33,8 +33,8 @@
       "modules/core/src/services/tenant-catalog.ts",
       "modules/core/src/services/voice-session-authority.ts"
     ],
-    "fingerprint": "sha256:cb9d0a9fc16ba3f5a9ea84e520c47c8790e81d106cebffb0da9fdad0f029fd8f",
-    "changed_at": "2026-12-09T14:28:15.238Z"
+    "fingerprint": "sha256:1ce9a1ae3befcf792a47084eabf44be0a7aa535e355c8e9f7356406fe396f0e7",
+    "changed_at": "2026-12-09T23:57:01.197Z"
   },
   "code_paths": [
     "modules/core/src/services/business-tenant-provisioning.ts",
@@ -120,7 +120,7 @@
     },
     {
       "wp": "WP-MC4a",
-      "note": "Device trust (HF3 MC-4a): trusted/limited/revoked, posture-evidens og revoke-all (migrasjon 163), DORMANT bak JARVIS_MC_DEVICE_TRUST. approverFor er uendret (MC-7); posture uten api-rute; kilde for minimumsversjoner og ekte attestering/MDM er DEFERRED/EXTERNAL; distinct-device og recovery er MC-4b.",
+      "note": "Device trust (HF3 MC-4a): trusted/limited/revoked, posture-evidens og revoke-all (migrasjon 163), DORMANT bak JARVIS_MC_DEVICE_TRUST. approverFor: tillit og effektiv eier fra MC-7; posture uten api-rute; minimumsversjoner og attestering/MDM DEFERRED/EXTERNAL; distinct-device og recovery er MC-4b.",
       "reserved_migrations": []
     },
     {

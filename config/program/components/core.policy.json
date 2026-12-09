@@ -14,14 +14,20 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.2.0",
+    "version": "0.3.0",
     "schema_version": "0.1.0",
     "files": [
       "modules/core/src/services/authority-v2-store.ts",
+      "modules/policy/src/authority-v2/gate.ts",
+      "modules/policy/src/authority-v2/index.ts",
+      "modules/policy/src/authority-v2/ports.ts",
+      "modules/policy/src/authority-v2/repeat-detector.ts",
+      "modules/policy/src/authority-v2/resolver.ts",
+      "modules/policy/src/authority-v2/verifier.ts",
       "modules/policy/src/index.ts"
     ],
-    "fingerprint": "sha256:bf354b880a463d5e313fd15b279abb83515188b6754c9273cd306d53991e27d2",
-    "changed_at": "2026-12-09T13:28:28.741Z"
+    "fingerprint": "sha256:0c0973faf5922e4aa89df3b10bef280db93e28df1e9326551bf96c33aa1f0aa6",
+    "changed_at": "2026-12-09T23:57:12.597Z"
   },
   "code_paths": [
     "modules/core/src/services/authority-v2-store.ts",
@@ -74,7 +80,7 @@
   "pending_work": [
     {
       "wp": "WP-MC7",
-      "note": "Authority v2 (MC-7): policy- og godkjenning-v2-kontrakter, migrasjon 165/166, DORMANT bak JARVIS_MC_AUTHORITY_V2. Andre enhet er DENY til MC-4b (DEFERRED); signalsinken har ingen mottaker før MC-13b (DEFERRED).",
+      "note": "Authority v2 (MC-7): migrasjon 165/166, DORMANT bak JARVIS_MC_AUTHORITY_V2. Runtime har kun SELECT på authority_policies (seeding via policy-CLI; automatisk seeding DEFERRED). Andre enhet DENY til MC-4b, signalsink uten mottaker til MC-13b (DEFERRED); infra-bryterne utenfor bryterlisten: PARTIAL.",
       "reserved_migrations": []
     }
   ],
