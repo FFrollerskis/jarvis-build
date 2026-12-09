@@ -69,11 +69,12 @@ describe("hendelsestype-registeret stemmer med programindeksen (config/program/c
   const shards = loadShards();
   const fileExists = (p: string): boolean => existsSync(join(ROOT, p));
 
-  it("selve indeksen er lest: skjerver finnes, og de elleve ikke-planlagte hendelsestypene (de åtte eksisterende, de to DX1-eide App B-typene og OperationalGateChanged) er med", () => {
+  it("selve indeksen er lest: skjerver finnes, og de tolv ikke-planlagte hendelsestypene (de åtte eksisterende, de to DX1-eide App B-typene, OperationalGateChanged og CapabilityStateChanged) er med", () => {
     expect(shards.length).toBeGreaterThan(50);
     const nonPlanned = shards.flatMap((s) => s.events_out.filter((e) => e.status !== "planned").map((e) => e.type)).sort();
     expect(nonPlanned).toEqual(
       [
+        "CapabilityStateChanged",
         "CorrectionReceived",
         "OperationalGateChanged",
         "TaskCompleted",

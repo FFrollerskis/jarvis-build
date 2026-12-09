@@ -28,3 +28,5 @@ export * from "./trace-context.ts";
 export * from "./correlation.ts";
 export * from "./event-types.ts";
 export * from "./event-v2.ts";
+// WP-EV18 (HF2 EV-18 del a, HF6 D-CI-19): registeret over lærte evner (livssyklus, porter, lese-grensesnitt, `CapabilityStateChanged` og kjede-hash). Den ENESTE flaten HF6/CI-3 og gateway-hooken importerer; aldri modulen.
+export * from "./capability-registry.ts";
