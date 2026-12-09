@@ -1,6 +1,6 @@
 # PROJECT STATUS
 
-Statusdokument (ADR-001 nivå 6), ikke et krav; den eneste status-/handoff-filen (CLAUDE.md: «kort, overskrives»). Overskrevet 2026-12-04 (docs bølge 4); den forrige bølgen krympet filen fra 2 133 linjer (236 KB) til en kort fil (JARVIS-145). **Historikken er ikke slettet: den ligger i git.** Den siste lange versjonen er `git show 9afb8af7:docs/PROJECT_STATUS.md`; eldre tilstander finnes med `git log -- docs/PROJECT_STATUS.md`. Beslutninger, spørsmål og funn har egne filer (se «Hvor står hva»); her står bare det som gjelder nå, og filen overskrives ved neste bølge.
+Statusdokument (ADR-001 nivå 6), ikke et krav; den eneste status-/handoff-filen (CLAUDE.md: «kort, overskrives»). Overskrevet 2026-12-04 (docs bølge 4; rettet 2026-12-09 etter den uavhengige docs-reviewen); den forrige bølgen krympet filen fra 2 133 linjer (236 KB) til en kort fil (JARVIS-145). **Historikken er ikke slettet: den ligger i git.** Den siste lange versjonen er `git show 9afb8af7:docs/PROJECT_STATUS.md`; eldre tilstander finnes med `git log -- docs/PROJECT_STATUS.md`. Beslutninger, spørsmål og funn har egne filer (se «Hvor står hva»); her står bare det som gjelder nå, og filen overskrives ved neste bølge.
 
 ## Aktiv status: bølge 4 (2026-12-04)
 
@@ -17,15 +17,17 @@ Statusdokument (ADR-001 nivå 6), ikke et krav; den eneste status-/handoff-filen
 
 ### Atferd å kjenne til
 
-- **Alltid på (ingen flagg):** migrasjonene 160, 161, 170 til 173, 250 og 290 fra bølge 3 og nå 162 (ren expand, forover-only; `ADD CONSTRAINT ... CHECK` tar en kort ACCESS EXCLUSIVE-lås på `session_grants`: test og kjør `migrate` i et rolig øyeblikk; 250 skriver om `events`: test først på en kopi av NAS-databasen). HARD1-endringene fra bølge 3 gjelder fortsatt (`docs/OWNER_ACTIONS_HF1_HF2.md` §10).
-- **Uendret:** S1 står i `observe`; AUTH2a og T1 er AV (flaggene), mens SEC2-skanneren, V2-grensene, OPS2a, S1 `observe` og T1 K6 er alltid på (`docs/OWNER_ACTIONS_HF1_HF2.md` §9); **EV0 er ikke signert, men konstitusjon versjon 1 kan nå signeres** (N40); MCE0, DX1a og EX0ac har ingen importør; JX0-dataene leses aldri av kjøretiden. Den genererte Evolution-visningen av takene settes inn i denne filen først ved signering (`docs/runbooks/EV0_CONSTITUTION_SIGNING.md` §6) og står ikke her ennå.
-- **Programindeksen** (`report`) på `a9c9602f`: 39 funn (41 i bølge 3), 78 komponenter alle `NOT_VERIFIED`, ingen port er `PASS` (JARVIS-148).
+- **Alltid på (ingen flagg):** migrasjonene 160, 161, 170 til 173, 250 og 290 fra bølge 3 og nå 162 (ren expand, forover-only; `ADD CONSTRAINT ... CHECK` tar en kort ACCESS EXCLUSIVE-lås på `session_grants`: kjør `migrate` i et rolig øyeblikk, ikke midt i innlogging; 250 skriver om `events`: test først på en kopi av NAS-databasen). HARD1-endringene fra bølge 3 gjelder fortsatt (`docs/OWNER_ACTIONS_HF1_HF2.md` §10).
+- **Uendret:** S1 står i `observe`; AUTH2a og T1 er AV (flaggene), mens SEC2-skanneren, V2-grensene, OPS2a, S1 `observe` og T1 K6 med T1s to avvik fra `main` (`sendTelegram` skriver en rad pr. del, og en ferdigstilling som treffer 0 rader gir `ledger_finalize_failed`; D-489 punkt 8) er alltid på også med flagg AV (`docs/OWNER_ACTIONS_HF1_HF2.md` §9); **EV0 er ikke signert, men konstitusjon versjon 1 kan nå signeres** (N40); MCE0, DX1a og EX0ac har ingen importør; JX0-dataene leses aldri av kjøretiden. Den genererte Evolution-visningen av takene settes inn i denne filen først ved signering (`docs/runbooks/EV0_CONSTITUTION_SIGNING.md` §6) og står ikke her ennå.
+- **Programindeksen** (`report`) på `a9c9602f`: 39 funn (42 på `cecf0304` etter bølge 3; MC3 tok bort tre foreldede fingeravtrykk), 78 komponenter alle `NOT_VERIFIED`, ingen port er `PASS` (JARVIS-148).
 
 ### Under arbeid (IKKE merget; føres først når merget; D-514 til D-517 er reservert til dem)
 
-- **MC13a** (Security Event Plane-bibliotek): bygget; uavhengige gjennomganger og fiks-runde 1 er gjort, delta-gjennomgangen er ferdig, og **fiks-runde 2 pågår**.
-- **CI0** (grensesnittrevisjon): bygget; **kombinert uavhengig gjennomgang pågår**.
-- **MC4a** (enhetstillit): bygget; **dobbel uavhengig gjennomgang pågår**.
+Øyeblikksbilde per 2026-12-09 (rettet etter den uavhengige docs-reviewen); det eldes fort. Gjeldende tilstand står i PR-ene når lead åpner dem, og i D-, Q- og JARVIS-radene først når pakkene er merget.
+
+- **MC13a** (Security Event Plane-bibliotek): bygget; uavhengige gjennomganger, fiks-runde 1 og første delta-gjennomgang er gjort, fiks-runde 2 er ferdig og pushet, og **delta-gjennomgang 2 pågår**.
+- **CI0** (grensesnittrevisjon): bygget; den uavhengige gjennomgangen er ferdig (MERGE ETTER FIKSER), og **fiks-runde 1 pågår**.
+- **MC4a** (enhetstillit): bygget; begge uavhengige gjennomganger er ferdige (MERGE ETTER FIKSER), og **fiks-runde 1 pågår**.
 - **MC7** (authority v2): **under bygging**, stablet på MC4a.
 - Regel for alle fire (D-513 (b)): bygger en pakke noe en JX-matriserad kaller «mangler», MÅ raden og skjerven oppdateres i SAMME PR (`wpjx0-matrix` vakt (f) feller ellers); `main` forward-merges inn og de repo-skannende vaktene kjøres før merge.
 
@@ -36,7 +38,7 @@ Ingen `HARD_EXTERNAL_BLOCKER` stopper byggingen nå. `BLOCKED_EXTERNAL` (venter 
 ### Eierens ordrer og EIER-punkter
 
 - **D-496** (bygg ALT i HF1-HF6, riktig og komplett) og **D-497** (stående fullmakt: lead merger rutinemessige PR-er; `HARD_EXTERNAL_BLOCKER` og de ufravikelige reglene 1-12 er ikke omfattet) er **uendret**.
-- **EIER-punkter som venter** (§9.3, §10.3 og §11.3 i `docs/OWNER_ACTIONS_HF1_HF2.md`; 13 totalt): E1 **konstitusjon versjon 1 kan nå signeres** (N22 og N40); E2 repoet er offentlig (gjør det privat, anbefalt, eller godkjenn sletting av to grener; JX0-historikken har dessuten korte planformuleringer i 18 linjer); E3 to historiske commits; E4 forretnings-e-postadressens standardverdi er hardkodet (i strid med D-34); E5 identitetsleverandør og databehandleravtale før `JARVIS_OIDC`; E6 tailnet-navnet; E7 backup-nøkkelens plassering og skjebnen til `ops/claude-worker`; E8 NAS-verifisering av en ekte kjede; E9 ikke slå `JARVIS_MC_MEMBERSHIP_V2` eller `JARVIS_MC_ORG_SESSIONS` PÅ for eksterne organisasjoner før MC-7 og MC-9; E10 bekreft at en live betalingsnøkkel som ble limt inn i en chat i 2026-09 er rotert; E11 CODEOWNERS-aktivering (40 nye linjer, 142 totalt); E12 eier-unntaket under degradert IdP; E13 NAS-baseline for JX0 og RPO/RTO.
+- **EIER-punkter som venter** (§9.3, §10.3 og §11.3 i `docs/OWNER_ACTIONS_HF1_HF2.md`; 13 totalt): E1 **konstitusjon versjon 1 kan nå signeres** (N22 og N40); E2 repoet er offentlig (gjør det privat, anbefalt, eller godkjenn sletting av to grener; JX0-historikken har dessuten korte planformuleringer i 18 linjer); E3 to historiske commits; E4 forretnings-e-postadressens standardverdi er hardkodet (i strid med D-34); E5 identitetsleverandør og databehandleravtale før `JARVIS_OIDC`; E6 tailnet-navnet; E7 backup-nøkkelens plassering og skjebnen til `ops/claude-worker`; E8 NAS-verifisering av en ekte kjede; E9 ikke slå `JARVIS_MC_MEMBERSHIP_V2` PÅ for eksterne organisasjoner før MC-9, og ikke `JARVIS_MC_ORG_SESSIONS` før MC-7 og MC-9; E10 bekreft at en live betalingsnøkkel som ble limt inn i en chat i 2026-09 er rotert; E11 CODEOWNERS-aktivering (40 nye linjer, 142 totalt); E12 eier-unntaket under degradert IdP; E13 NAS-baseline for JX0 og RPO/RTO.
 
 ### Hvor står hva
 
@@ -53,7 +55,7 @@ Ingen `HARD_EXTERNAL_BLOCKER` stopper byggingen nå. `BLOCKED_EXTERNAL` (venter 
 
 ### Neste
 
-1. **Eier:** `docs/OWNER_ACTIONS_HF1_HF2.md` §11: NAS-oppdatering (`docs/runbooks/NAS_UPDATE_HF1_HF2.md`; migrasjon 162 og 250 først på en kopi), så N42 (JX0-baselinen og RPO/RTO), N40 (signering av konstitusjon versjon 1), N41 (MC3 på en TEST-tenant, etter N37), de seks EIER-punktene og Q-105…Q-107; S1 `enforce` (N23) er forutsetning for `JARVIS_OIDC`.
-2. **Lead:** fullfør MC13a fiks-runde 2, CI0-, MC4a- og MC7-gjennomgangene og kjedeverifiseringen (full c1 til c5, D-513 (a)); docs bølge 5 fører D-514…D-517 når de er merget.
+1. **Eier:** `docs/OWNER_ACTIONS_HF1_HF2.md` §11: NAS-oppdatering (`docs/runbooks/NAS_UPDATE_HF1_HF2.md`; migrasjon 250 først på en kopi av NAS-databasen, og 162 i et rolig øyeblikk), så N42 (JX0-baselinen og RPO/RTO), N40 (signering av konstitusjon versjon 1), N41 (MC3 på en TEST-tenant, etter N37), de seks EIER-punktene og Q-105…Q-107; S1 `enforce` (N23) er forutsetning for `JARVIS_OIDC`.
+2. **Lead:** fullfør MC13a delta-gjennomgang 2, CI0- og MC4a-fiksene og MC7-gjennomgangen, og kjedeverifiseringen (full c1 til c5, D-513 (a)); docs bølge 5 fører D-514…D-517 når de er merget.
 3. **Byggeprogrammet** fortsetter etter D-496 og D-497: DX1b, EX0b og EX1, MC1b, MC-9 og AUTH2b (`class-c-*`-adaptere flatt), og JX-pakkene JX1a, JX3a og JX5a (matrisen sier hvilke rader hver eier); alt nytt er AV og `NOT VERIFIED`.
-4. **Oppfølging:** JARVIS-149…158 (P1 i revisjonen er eierens: E2 og E7); dokumentbloat (resten av JARVIS-145: DECISIONS, OPEN_QUESTIONS, RUNTIME_GATES og IMPLEMENTATION_PLAN er fortsatt store; egen pakke WP-DOC1).
+4. **Oppfølging:** JARVIS-138…158 (P1 er eierens: E2 og E7; åpne P2 fra revisjonen: 140 `owner_control_state` uten RLS, 141 utbetalingsgrense, 142 Home Assistant uten step-up og 144 Actions av, `BLOCKED_EXTERNAL`); dokumentbloat (resten av JARVIS-145: DECISIONS, OPEN_QUESTIONS, RUNTIME_GATES og IMPLEMENTATION_PLAN er fortsatt store; egen pakke WP-DOC1).
