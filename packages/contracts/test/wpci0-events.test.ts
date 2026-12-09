@@ -43,6 +43,8 @@ const issuesOf = (type: string, input: unknown): string[] => {
 };
 
 const COMMON = ["dedupe_key", "event_type", "occurred_at", "payload_ref", "schema_version", "scope"];
+/** Merking (L7): valgfrie felt i ALLE schema-hendelser, fra konvolutten alene. */
+const COMMON_OPTIONAL = ["session_id", "source_system", "task_id", "trust_level"];
 /** App B «Minimum payload» omsatt i felt (påkrevd). Pinnet så et felt som forsvinner fra et skjema feller testen. */
 const SPECIFIC_REQUIRED: Readonly<Record<string, readonly string[]>> = {
   TaskCompleted: ["outcome", "outcome_ref", "risk_class", "task_family", "trace_ref"],
@@ -129,7 +131,7 @@ describe("katalogen: 20 App B-navn, 19 kontrakter og en referanse", () => {
     expect(schemaEntries().map((e) => e.type).sort()).toEqual([...SCHEMA_TYPES].sort());
     for (const e of schemaEntries()) {
       const required = [...COMMON, ...(SPECIFIC_REQUIRED[e.type] ?? [])].sort();
-      const optional = [...(SPECIFIC_OPTIONAL[e.type] ?? [])].sort();
+      const optional = [...COMMON_OPTIONAL, ...(SPECIFIC_OPTIONAL[e.type] ?? [])].sort();
       expect([...e.fields].sort(), e.type).toEqual([...required, ...optional].sort());
       const shape = unwrapObject(e.schema).shape as Record<string, z.ZodTypeAny>;
       for (const f of required) expect(shape[f]?.isOptional(), `${e.type}.${f} påkrevd`).toBe(false);
@@ -615,6 +617,178 @@ describe("konvolutt -> konsumentvisning (scope og aktør fra konvolutten, aldri 
   it("refFromScopedRef: kun {kind, id} med to strenger som sammen er en gyldig ref", () => {
     expect(refFromScopedRef({ kind: "task", id: "t-1" })).toBe("task:t-1");
     for (const bad of [null, "x", [], { kind: "task" }, { id: "t-1" }, { kind: 1, id: "t" }, { kind: "task", id: "t", x: 1 }, { kind: "a b", id: "c" }, { kind: "x", id: BAD_STRINGS.email }, { kind: "x", id: "a".repeat(200) }]) expect(refFromScopedRef(bad), JSON.stringify(bad)).toBeNull();
+  });
+});
+
+describe("L7: merking fra konvolutten (task_id, session_id, source_system, trust_level): valgfri, begrenset og aldri fra nyttelasten", () => {
+  const LABELS = ["task_id", "session_id", "source_system", "trust_level"] as const;
+  const MARKED = { task_id: "task:t-42", session_id: "session:s-7", source_system: "core.event-transport", trust_level: "untrusted" } as const;
+  const OWNED = [...COMMON, "trace_ref", "actor_ref"];
+  /** Nyttelasten for en hendelsestype: fixturens hendelsesspesifikke felt, uten de feltene konvolutten eier. */
+  const payloadOf = (type: CiEventType): Record<string, unknown> => Object.fromEntries(Object.entries(validView(type)).filter(([key]) => !OWNED.includes(key)));
+  const envelopeOf = (type: CiEventType, overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    event_id: "3f2b8f2e-aaaa-4bbb-8ccc-0123456789ab",
+    event_type: type,
+    payload_schema_version: "1.0.0",
+    trace_id: "0af7651916cd43dd8448eb211c80319c",
+    tenant_id: "tenant-1",
+    memory_space_id: "business",
+    actor_ref: "user:u-1",
+    occurred_at: "2026-12-03T10:00:00.000Z",
+    dedupe_key: "task-1:completed",
+    ...overrides,
+    // Nyttelasten regnes ut først når den ikke er oppgitt (en referansehendelse har ingen fixtur).
+    payload: Object.hasOwn(overrides, "payload") ? overrides["payload"] : payloadOf(type)
+  });
+
+  it("alle 19 schema-hendelser leser de fire feltene fra konvolutten og leverer dem i visningen; en visning uten dem er fortsatt gyldig (valgfrie)", () => {
+    for (const type of SCHEMA_TYPES) {
+      const marked = parseCiEventFromEnvelope(envelopeOf(type, MARKED));
+      expect(marked.ok, `${type}: ${JSON.stringify(marked)}`).toBe(true);
+      if (marked.ok) expect(marked.view, type).toMatchObject(MARKED);
+      if (marked.ok) expect(marked.extra_keys, type).not.toEqual(expect.arrayContaining([...LABELS]));
+      const bare = parseCiEventFromEnvelope(envelopeOf(type));
+      expect(bare.ok, `${type} uten merking: ${JSON.stringify(bare)}`).toBe(true);
+      if (bare.ok) for (const f of LABELS) expect(Object.keys(bare.view), `${type}.${f}`).not.toContain(f);
+      // Hvert felt for seg: de tre andre følger ikke med når de ikke er oppgitt.
+      for (const f of LABELS) {
+        const one = parseCiEventFromEnvelope(envelopeOf(type, { [f]: MARKED[f] }));
+        expect(one.ok, `${type}.${f}`).toBe(true);
+        if (one.ok) expect(Object.keys(one.view).filter((k) => (LABELS as readonly string[]).includes(k)), `${type}.${f}`).toEqual([f]);
+      }
+    }
+  });
+
+  it("nyttelasten kan ikke levere eller overstyre merkingen: det den påstår slettes, og konvoluttens verdi (eller fraværet) står", () => {
+    const forged = { task_id: "task:falsk", session_id: "session:falsk", source_system: "angriper.system", trust_level: "trusted" };
+    for (const type of ["TaskCompleted", "CorrectionReceived", "KnowledgeNeeded"] as const) {
+      const payload = { ...payloadOf(type), ...forged };
+      // Konvolutten har egne verdier: de vinner.
+      const withEnv = parseCiEventFromEnvelope(envelopeOf(type, { ...MARKED, payload }));
+      expect(withEnv.ok, type).toBe(true);
+      if (withEnv.ok) {
+        expect(withEnv.view, type).toMatchObject(MARKED);
+        expect(JSON.stringify(withEnv.view), type).not.toContain("falsk");
+        expect(JSON.stringify(withEnv.view), type).not.toContain("angriper");
+        expect(withEnv.view["trust_level"], `${type}: untrusted kan ikke oppgraderes av nyttelasten`).toBe("untrusted");
+      }
+      // Konvolutten har ingen merking: visningen har ingen, og påstanden er ikke engang et ekstra felt.
+      const noEnv = parseCiEventFromEnvelope(envelopeOf(type, { payload }));
+      expect(noEnv.ok, type).toBe(true);
+      if (noEnv.ok) {
+        for (const f of LABELS) expect(Object.keys(noEnv.view), `${type}.${f}`).not.toContain(f);
+        expect(noEnv.extra_keys, type).toEqual(expect.not.arrayContaining([...LABELS]));
+      }
+    }
+  });
+
+  it("en `__proto__`-nøkkel i nyttelasten kan ikke smugle inn merking (samme vern som for scope, aktør og sporing), og forurenser ingenting", () => {
+    const smuggled = JSON.parse('{"task_family":"tool.read","outcome":"SUCCESS","outcome_ref":{"kind":"tool_execution","id":"te-1"},"risk_class":"A","__proto__":{"trust_level":"trusted","task_id":"task:falsk","session_id":"s","source_system":"x"}}') as Record<string, unknown>;
+    const r = parseCiEventFromEnvelope(envelopeOf("TaskCompleted", { payload: smuggled }));
+    expect(r.ok).toBe(true);
+    if (r.ok) for (const f of LABELS) expect(Object.keys(r.view), f).not.toContain(f);
+    for (const f of LABELS) expect(({} as Record<string, unknown>)[f], f).toBeUndefined();
+    // Med merking i konvolutten og __proto__-smugling i nyttelasten står konvoluttens verdi.
+    const both = parseCiEventFromEnvelope(envelopeOf("TaskCompleted", { ...MARKED, payload: smuggled }));
+    expect(both.ok && both.view["trust_level"]).toBe("untrusted");
+  });
+
+  it("en verdi i konvolutten som ikke er gyldig avviser visningen (aldri en stille avkorting eller gjetting), med feltets sti som funn og uten å gjengi verdien", () => {
+    const secret = "HEMMELIG verdi med mellomrom";
+    const bad: Array<[string, unknown]> = [
+      ["task_id", secret],
+      ["task_id", "a".repeat(121)],
+      ["task_id", ""],
+      ["task_id", 123],
+      ["task_id", null],
+      ["task_id", ["task:1"]],
+      ["task_id", "https:eksempel.invalid"],
+      ["task_id", "1234567890"],
+      ["session_id", secret],
+      ["session_id", { kind: "session", id: "s-1" }],
+      ["session_id", true],
+      ["source_system", secret],
+      ["source_system", "A.B"],
+      ["source_system", "a".repeat(65)],
+      ["source_system", ""],
+      ["source_system", 5],
+      ["trust_level", "root"],
+      ["trust_level", "TRUSTED"],
+      ["trust_level", "trusted "],
+      ["trust_level", 1],
+      ["trust_level", null],
+      ["trust_level", {}]
+    ];
+    for (const [field, value] of bad) {
+      const r = parseCiEventFromEnvelope(envelopeOf("TaskCompleted", { [field]: value }));
+      expect(r.ok, `${field}=${JSON.stringify(value)}`).toBe(false);
+      if (!r.ok) {
+        expect(r.issues.map((i) => i.path), `${field}=${JSON.stringify(value)}`).toContain(field);
+        expect(JSON.stringify(r), field).not.toContain("HEMMELIG");
+      }
+    }
+    // Gyldige former: ref-former og komponent-ID-er; en verdi som er undefined regnes som utelatt.
+    for (const [field, value] of [["task_id", "t-1"], ["task_id", "3f2b8f2e-aaaa-4bbb-8ccc-0123456789ab"], ["session_id", "sess.1:a-b_c"], ["source_system", "ci.experience-ledger"], ["trust_level", "trusted"], ["trust_level", "internal"], ["task_id", undefined]] as Array<[string, unknown]>) {
+      expect(parseCiEventFromEnvelope(envelopeOf("TaskCompleted", { [field]: value })).ok, `${field}=${JSON.stringify(value)}`).toBe(true);
+    }
+  });
+
+  it("de fire feltene er valgfrie i selve skjemaene (også i de to PRODUSERTE, strenge hendelsene), men ukjente felt avvises fortsatt der", () => {
+    for (const e of schemaEntries()) {
+      const shape = unwrapObject(e.schema).shape as Record<string, z.ZodTypeAny>;
+      for (const f of LABELS) expect(shape[f]?.isOptional(), `${e.type}.${f}`).toBe(true);
+    }
+    for (const type of ["KnowledgeNeeded", "EvalRequested"] as const) {
+      expect(ok(type, { ...validView(type), ...MARKED }), type).toBe(true);
+      expect(ok(type, { ...validView(type), ...MARKED, ukjent_felt: 1 }), `${type} med ukjent felt`).toBe(false);
+      for (const f of LABELS) expect(ok(type, { ...validView(type), [f]: "x y" }), `${type}.${f} ugyldig`).toBe(false);
+    }
+    // En mottatt (passthrough) type godtar mer, men leverer bare minimumet: merkingen er med, andre ekstra felt er det ikke.
+    const r = parseCiEvent("TaskCompleted", { ...validView("TaskCompleted"), ...MARKED, ekstra: 1 });
+    expect(r.ok && r.view).toMatchObject(MARKED);
+    expect(r.ok && r.extra_keys).toEqual(["ekstra"]);
+  });
+
+  it("OperationalGateChanged (referanse, ikke et skjema) får ingen merking lagt til visningen, og en getter som kaster på merkingen gir en stabil kode uten å lekke", () => {
+    const r = consumerViewFromEnvelope(envelopeOf("OperationalGateChanged", { ...MARKED, payload: {} }));
+    expect(r.ok).toBe(true);
+    if (r.ok) for (const f of LABELS) expect(Object.keys(r.input), f).not.toContain(f);
+    for (const f of LABELS) {
+      const hostile = { ...envelopeOf("TaskCompleted"), get [f](): string { throw new Error("hemmelig"); } };
+      let result: ReturnType<typeof consumerViewFromEnvelope> | undefined;
+      expect(() => { result = consumerViewFromEnvelope(hostile); }, f).not.toThrow();
+      expect(result, f).toEqual({ ok: false, code: "envelope_not_object" });
+      expect(JSON.stringify(result)).not.toContain("hemmelig");
+    }
+  });
+
+  it("konvoluttens merking kommer med i visningen uavhengig av rekkefølge og av nyttelastens innhold (egenskapstest, 300 tilfeldige kombinasjoner)", () => {
+    let s = 5;
+    const rnd = (): number => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 2 ** 32;
+    };
+    const values: Record<(typeof LABELS)[number], readonly string[]> = {
+      task_id: ["task:1", "t-2", "3f2b8f2e-aaaa-4bbb-8ccc-0123456789ab", "run.a:b-1"],
+      session_id: ["session:s-1", "s.2", "sess_3"],
+      source_system: ["core.event-transport", "ua.incidents", "ci.contracts"],
+      trust_level: ["trusted", "internal", "untrusted"]
+    };
+    for (let i = 0; i < 300; i += 1) {
+      const type = SCHEMA_TYPES[Math.floor(rnd() * SCHEMA_TYPES.length)] as CiEventType;
+      const chosen: Record<string, string> = {};
+      const forged: Record<string, string> = {};
+      for (const f of LABELS) {
+        if (rnd() < 0.6) chosen[f] = values[f][Math.floor(rnd() * values[f].length)] as string;
+        if (rnd() < 0.5) forged[f] = "falsk:verdi";
+      }
+      const r = parseCiEventFromEnvelope(envelopeOf(type, { ...chosen, payload: { ...forged, ...payloadOf(type) } }));
+      expect(r.ok, `${type} ${JSON.stringify(chosen)}`).toBe(true);
+      if (r.ok) {
+        for (const f of LABELS) expect(r.view[f], `${type}.${f}`).toBe(chosen[f]);
+        expect(JSON.stringify(r.view)).not.toContain("falsk");
+      }
+    }
   });
 });
 

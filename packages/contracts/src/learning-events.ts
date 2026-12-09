@@ -15,7 +15,7 @@ import { MemorySpaceSchema } from "./identity.ts";
  *
  * INGEN FELT KAN BÆRE RÅ INNHOLD: hvert blad er en ref (`RefSchema`), en kode (`CodeSchema`), en enum, et begrenset tall (endelige grenser), ISO-tid eller en semver. Det finnes ingen ubegrenset streng, ingen fritekst og ingen
  * rå nyttelast; `wpci0-events.test.ts` går gjennom hvert skjema strukturelt (`wpci0-schema-walk.ts`, selvtestet i `wpci0-schema-walk.test.ts`) og feller en ubegrenset streng, en streng som godtar fritekst eller skjulte tegn (også `LabelSchema`, som er forbudt som blad),
- * et tall uten endelige grenser eller en ubegrenset liste. Aktøren, scope og sporing utledes av KONVOLUTTEN (aldri av nyttelasten).
+ * et tall uten endelige grenser eller en ubegrenset liste. Aktøren, scope, sporing og merking (oppgave, økt, avsender og tillitsnivå, L7) utledes av KONVOLUTTEN (aldri av nyttelasten).
  *
  * ÆRLIG GRENSE: kontrakten begrenser FORM (alfabet, lengde, ingen URL/e-post/telefon). Et token som tilfeldigvis består ID-alfabetet er form-gyldig; hemmelighetsdeteksjonen er `scanStructuredForSecrets` (SEC2) i skrivestien og er
  * den ENE kilden (ingen egen skanner her). `OperationalGateChanged` har sin egen kontraktfil (`program/gate-events.ts`): katalogen peker kun dit.
@@ -196,17 +196,28 @@ export const CI_KNOWLEDGE_TRIGGERS = Object.freeze(["capture_gap", "task_failure
 export const CI_IMPACT_LEVELS = Object.freeze(["low", "medium", "high"] as const);
 export const CI_URGENCY_LEVELS = Object.freeze(["routine", "soon", "blocking"] as const);
 export const CI_EVAL_SAFETY_VERDICTS = Object.freeze(["pass", "fail", "unknown"] as const);
+/** Tillitsnivået til innholdet en hendelse stammer fra (regel 7: ubetrodd innhold er data, aldri instruks). Lokal kopi av DX1-konvoluttens `trust_level` (HF6 importerer aldri produsentkoden); paritet mot DX1 er pinnet i `wpci0-conformance.test.ts`. */
+export const CI_TRUST_LEVELS = Object.freeze(["trusted", "internal", "untrusted"] as const);
+export type CiTrustLevel = (typeof CI_TRUST_LEVELS)[number];
+const TrustLevelSchema = z.enum(CI_TRUST_LEVELS);
 
 // ------------------------------------------------------------------ felles felt og skjemaer
 
-/** De felles feltene i konsumentvisningen. `payload_ref` peker på den autoritative posten (aldri innholdet); `dedupe_key` gir «retry gir én erfaring». */
+/**
+ * De felles feltene i konsumentvisningen. `payload_ref` peker på den autoritative posten (aldri innholdet); `dedupe_key` gir «retry gir én erfaring». Merkingen (regel 4 og 7; fiks-runde 1, L7) er valgfri og kommer fra KONVOLUTTEN alene, aldri fra nyttelasten:
+ * `task_id` og `session_id` (hvilken oppgave og økt erfaringen hører til), `source_system` (komponenten som sendte hendelsen) og `trust_level` (tillitsnivået til innholdet), slik at CI1a kan merke erfaringer uten en kontraktbump.
+ */
 const base = <T extends string>(type: T) => ({
   event_type: z.literal(type),
   schema_version: SemverSchema,
   scope: ScopeRefSchema,
   payload_ref: RefSchema,
   occurred_at: IsoTimeSchema,
-  dedupe_key: RefSchema
+  dedupe_key: RefSchema,
+  task_id: RefSchema.optional(),
+  session_id: RefSchema.optional(),
+  source_system: ComponentIdSchema.optional(),
+  trust_level: TrustLevelSchema.optional()
 });
 
 /** De felles feltene i en HF6-PRODUSERT hendelse: skjemaversjonen er låst til katalogens. */
@@ -677,6 +688,11 @@ export interface CiEnvelopeLike {
   readonly tenant_id: string;
   readonly memory_space_id?: string | undefined;
   readonly actor_ref?: string | undefined;
+  /** Merking (L7): oppgaven, økten, komponenten som sendte hendelsen og tillitsnivået. Valgfrie; leses fra konvolutten alene. */
+  readonly task_id?: string | undefined;
+  readonly session_id?: string | undefined;
+  readonly source_system?: string | undefined;
+  readonly trust_level?: string | undefined;
   readonly occurred_at: string;
   readonly dedupe_key: string;
   readonly payload?: Readonly<Record<string, unknown>> | undefined;
@@ -686,7 +702,7 @@ export interface CiEnvelopeLike {
 export type EnvelopeViewResult = { ok: true; type: string; input: Record<string, unknown> } | { ok: false; code: "envelope_not_object" | "event_type_missing" | "payload_not_object" };
 
 /** Felt som ALLTID kommer fra konvolutten (serveravledet), aldri fra nyttelasten: en produsent kan ikke overstyre scope, sporing eller aktør via nyttelasten. */
-const ENVELOPE_OWNED_FIELDS = Object.freeze(["event_type", "schema_version", "scope", "payload_ref", "occurred_at", "dedupe_key", "trace_ref", "actor_ref"] as const);
+const ENVELOPE_OWNED_FIELDS = Object.freeze(["event_type", "schema_version", "scope", "payload_ref", "occurred_at", "dedupe_key", "trace_ref", "actor_ref", "task_id", "session_id", "source_system", "trust_level"] as const);
 
 const normalizeValue = (value: unknown): unknown => {
   // En liste lengre enn katalogens lengste avvises uansett (`oversizeArrayPaths`): den kopieres ikke (200 000 elementer skal ikke koste en kopi).
@@ -722,6 +738,11 @@ export function consumerViewFromEnvelope(envelope: unknown): EnvelopeViewResult 
     const wants = (field: string): boolean => entry !== undefined && entry.kind === "schema" && entry.fields.includes(field);
     if (env.trace_id !== undefined && wants("trace_ref")) input["trace_ref"] = env.trace_id;
     if (env.actor_ref !== undefined && wants("actor_ref")) input["actor_ref"] = env.actor_ref;
+    // Merking (L7, regel 4 og 7): oppgave, økt, avsender og tillitsnivå fra konvolutten alene; det nyttelasten påstår er slettet over (`ENVELOPE_OWNED_FIELDS`). Valgfrie, men en verdi som finnes og ikke er gyldig avviser visningen (aldri en stille avkorting eller gjetting).
+    if (env.task_id !== undefined && wants("task_id")) input["task_id"] = env.task_id;
+    if (env.session_id !== undefined && wants("session_id")) input["session_id"] = env.session_id;
+    if (env.source_system !== undefined && wants("source_system")) input["source_system"] = env.source_system;
+    if (env.trust_level !== undefined && wants("trust_level")) input["trust_level"] = env.trust_level;
     return { ok: true, type: env.event_type, input };
   } catch {
     return { ok: false, code: "envelope_not_object" };

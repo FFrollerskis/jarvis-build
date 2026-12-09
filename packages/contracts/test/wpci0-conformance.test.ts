@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import { ciSkipFindings } from "../../../ops/acceptance/test/ci-skip-guard.mjs";
 import { CorrectionReceivedPayloadSchema, EVENT_REF_KINDS, EVENT_TYPE_REGISTRY, TaskCompletedPayloadSchema } from "../src/event-types.ts";
 import { EventEnvelopeV2Schema, parseEventEnvelopeV2, type EventEnvelopeV2 } from "../src/event-v2.ts";
-import { CI_EVENT_CATALOG, ciEventEntry, parseCiEventFromEnvelope } from "../src/learning-events.ts";
+import { TrustLevelSchema } from "../src/job.ts";
+import { CI_EVENT_CATALOG, CI_TRUST_LEVELS, ciEventEntry, parseCiEvent, parseCiEventFromEnvelope } from "../src/learning-events.ts";
+import { validView } from "./wpci0-fixtures.ts";
 import { OperationalGateChangedEventSchema } from "../src/program/gate-events.ts";
 
 /**
@@ -19,8 +21,8 @@ const SPAN = "b7ad6b7169203331";
 const T0 = "2026-12-03T10:00:00.000Z";
 const T1 = "2026-12-03T10:00:01.000Z";
 
-const envelope = (overrides: Record<string, unknown>): EventEnvelopeV2 => {
-  const candidate = {
+const rawEnvelope = (overrides: Record<string, unknown> = {}): Record<string, unknown> => {
+  return {
     envelope_version: 2,
     event_id: E1,
     event_type: "TaskCompleted",
@@ -40,7 +42,9 @@ const envelope = (overrides: Record<string, unknown>): EventEnvelopeV2 => {
     payload: { task_family: "tool_execution_read", outcome: "SUCCESS", outcome_ref: { kind: "tool_execution", id: "exec-1" }, risk_class: "A", completed_at: T0 },
     ...overrides
   };
-  const parsed = parseEventEnvelopeV2(candidate);
+};
+const envelope = (overrides: Record<string, unknown>): EventEnvelopeV2 => {
+  const parsed = parseEventEnvelopeV2(rawEnvelope(overrides));
   if (!parsed.ok) throw new Error(`fixturen er ikke gyldig for DX1: ${JSON.stringify(parsed.issues)}`);
   return parsed.envelope;
 };
@@ -83,6 +87,11 @@ describe("DX1 -> HF6: TaskCompleted (core.event-transport -> ci.experience-ledge
       occurred_at: T0,
       dedupe_key: "task-1:completed",
       trace_ref: TRACE,
+      // Merking (L7): oppgave, økt, avsender og tillitsnivå følger med fra konvolutten (CI1a merker erfaringer med dem uten en kontraktbump).
+      task_id: "task-1",
+      session_id: "sess-1",
+      source_system: "core.event-transport",
+      trust_level: "internal",
       task_family: "tool_execution_read",
       outcome: "SUCCESS",
       outcome_ref: "tool_execution:exec-1",
@@ -236,13 +245,53 @@ describe("KJENTE GRENSER mellom DX1 og HF6 (ærlig: lukket feil, aldri stille av
     if (!r.ok) expect(r.issues.map((i) => i.path)).toEqual(expect.arrayContaining(["task_family", "outcome", "outcome_ref", "risk_class"]));
   });
 
-  it("trust_level og span-ID følger ikke med i visningen (HF6 leser dem ikke): åpent spørsmål til eieren, ikke en skjult antakelse", () => {
-    const r = parseCiEventFromEnvelope(envelope({ trust_level: "untrusted" }));
+  it("span-ID, forelder-span, observasjonstid og årsaksforelder følger fortsatt IKKE med i visningen (HF6 leser dem ikke): DEFERRED til CI1a sier at de trengs; trust_level, task_id, session_id og source_system følger med (L7)", () => {
+    const r = parseCiEventFromEnvelope(envelope({ trust_level: "untrusted", parent_span_id: "1111111111111111", causal_parent_event_id: uuid(rng(5)) }));
     expect(r.ok).toBe(true);
     if (r.ok) {
-      expect(Object.keys(r.view)).not.toContain("trust_level");
-      expect(Object.keys(r.view)).not.toContain("span_id");
+      for (const absent of ["span_id", "parent_span_id", "observed_at", "causal_parent_event_id", "envelope_version", "event_id", "payload_schema_version", "tenant_id", "memory_space_id"]) expect(Object.keys(r.view), absent).not.toContain(absent);
+      expect(r.view).toMatchObject({ trust_level: "untrusted", task_id: "task-1", session_id: "sess-1", source_system: "core.event-transport" });
+      expect(r.extra_keys).toEqual(["completed_at"]);
     }
+  });
+
+  // Fiks-runde 1 (L7): merkingen fra konvolutten. Paritet mot DX1 pinnes her (HF6-kontrakten er en lokal kopi, aldri en import av produsentkoden).
+  it("L7: tillitsnivåene er nøyaktig DX1s, og source_system har DX1s format (samme korrelasjonskontrakt)", () => {
+    expect([...CI_TRUST_LEVELS]).toEqual([...TrustLevelSchema.options]);
+    expect(CI_TRUST_LEVELS).toHaveLength(3);
+    for (const level of TrustLevelSchema.options) {
+      expect(parseEventEnvelopeV2({ ...rawEnvelope(), trust_level: level }).ok, level).toBe(true);
+      const r = parseCiEventFromEnvelope(envelope({ trust_level: level }));
+      expect(r.ok && r.view["trust_level"], level).toBe(level);
+    }
+    // Alt DX1 godtar som source_system leser HF6, og omvendt (samme mønster).
+    const rr = rng(77);
+    for (let i = 0; i < 200; i += 1) {
+      const candidate = pick(rr, ["core.event-transport", "ci.experience-ledger", word(rr, 1, "abcdefghijklmnopqrstuvwxyz") + word(rr, Math.floor(rr() * 60), "abcdefghijklmnopqrstuvwxyz0123456789.-_"), word(rr, 70), "A.B", "x y", "", "a/b", "a".repeat(65)]);
+      const dx1 = parseEventEnvelopeV2({ ...rawEnvelope(), source_system: candidate }).ok;
+      const hf6 = parseCiEvent("TaskCompleted", { ...validView("TaskCompleted"), source_system: candidate }).ok;
+      expect(hf6, JSON.stringify(candidate)).toBe(dx1);
+    }
+  });
+
+  it("L7: task_id og session_id i realistiske ID-former (UUID, prefiks-UUID, løpenummer, blandet alfabet) leses; KJENT GRENSE: en ID som er rene sifre (7 eller flere) er gyldig for DX1, men avvises av HF6 (lukket feil, produsenten må bruke et prefiks)", () => {
+    const r = rng(20261204);
+    for (let i = 0; i < 200; i += 1) {
+      const env = envelope({ task_id: realisticId(r), session_id: realisticId(r) });
+      const read = parseCiEventFromEnvelope(env);
+      expect(read.ok, `${i}: ${JSON.stringify(read)}`).toBe(true);
+      if (read.ok) expect(read.view).toMatchObject({ task_id: env.task_id, session_id: env.session_id });
+    }
+    const numeric = envelope({ task_id: "1234567890" });
+    expect(parseEventEnvelopeV2(numeric).ok).toBe(true);
+    const read = parseCiEventFromEnvelope(numeric);
+    expect(read.ok).toBe(false);
+    if (!read.ok) expect(read.issues.map((i) => i.path)).toContain("task_id");
+    expect(parseCiEventFromEnvelope(envelope({ task_id: "t1234567890" })).ok).toBe(true);
+    // Uten merking (alle fire utelatt) leses hendelsen fortsatt, og visningen har ingen av dem.
+    const bare = parseCiEventFromEnvelope(envelope({ task_id: undefined, session_id: undefined }));
+    expect(bare.ok).toBe(true);
+    if (bare.ok) for (const f of ["task_id", "session_id"]) expect(Object.keys(bare.view), f).not.toContain(f);
   });
 });
 
