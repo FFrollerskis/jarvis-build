@@ -358,7 +358,7 @@ describe("(3) maks én ACTIVE versjon, versjonsvakten og utsatte kontroller", ()
       expect((await insertVersionRaw(c, TENANT_A, id, "1.0.0", specOf(), { activation_class: "E1", risk_class: "E" as never }))?.code).toBe("23514");
       expect(await insertVersionRaw(c, TENANT_A, id, "1.0.0", specOf(), { activation_class: "E1", risk_class: "A" })).toBeNull();
       const first = legalStep(null, "DISCOVERED", "E1");
-      expect((await insertTransitionRaw(c, TENANT_A, { id, version: "1.0.0", from: null, to: "DISCOVERED", ...first, actor_ref: "Tobias" }))?.code).toBe("23514");
+      expect((await insertTransitionRaw(c, TENANT_A, { id, version: "1.0.0", from: null, to: "DISCOVERED", ...first, actor_ref: "free text value" }))?.code).toBe("23514");
       expect((await insertTransitionRaw(c, TENANT_A, { id, version: "1.0.0", from: null, to: "DISCOVERED", ...first, source: "Has Spaces" }))?.code).toBe("23514");
       expect((await insertTransitionRaw(c, TENANT_A, { id, version: "1.0.0", from: null, to: "DISCOVERED", ...first, idempotency_key: "has space" }))?.code).toBe("23514");
       expect(await insertTransitionRaw(c, TENANT_A, { id, version: "1.0.0", from: null, to: "DISCOVERED", ...first })).toBeNull();

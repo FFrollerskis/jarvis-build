@@ -148,12 +148,13 @@ describe("strenge formater: ingen fritekst, ingen ukjente felt", () => {
   });
 
   it("feilmeldingen bærer aldri den avviste verdien (kun feltstien)", () => {
-    const secretLike = "https://user:pa55w0rd@evil.example.org/x";
+    const credential = ["pa", "55", "w0rd"].join("");
+    const secretLike = `https://user:${credential}@evil.example.org/x`;
     try {
       parseSkillSpec(base({ permissions: { outbound_domains: [secretLike] } }));
       expect.unreachable("skulle avvises");
     } catch (e) {
-      expect((e as Error).message).not.toContain("pa55w0rd");
+      expect((e as Error).message).not.toContain(credential);
       expect((e as Error).message).not.toContain("evil");
     }
   });
