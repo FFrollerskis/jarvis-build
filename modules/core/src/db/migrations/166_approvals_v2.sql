@@ -2,7 +2,7 @@
 -- rader, ingen endring av rettigheter, RLS eller primærnøkkel. `nonce` er fortsatt PRIMARY KEY: én engangs-ID kan brukes ÉN gang uansett kontraktsversjon og tenant (en v1- og en v2-godkjenning kan aldri dele nonce).
 --
 -- HVA: en v2-rad bærer det den signerte godkjenningen var bundet til: kontraktsversjon (alltid 2), `policy_version` (0 = implisitt kode-standard), `request_digest` (SAMME T1-digest som verktøy-ledgeren), beløp i minste enhet + valuta + normalisert mål
--- (null når handlingen ikke har dem), og godkjennerens `membership_epoch` slik den var da engangs-ID-en ble forbrukt (bevis for revisjon; selve kontrollen skjer i samme setning som innsettingen). Parametrene lagres IKKE for v2 (`parameters` er `{}`):
+-- (null når handlingen ikke har dem), og godkjennerens medlemskapsepoke (MC-2) slik den var da engangs-ID-en ble forbrukt (bevis for revisjon; selve kontrollen skjer i samme setning som innsettingen). Parametrene lagres IKKE for v2 (`parameters` er `{}`):
 -- digestene binder dem uten at verdier (som kan være sensitive) havner i tabellen.
 -- v1-rader og v1-koden er uendret: de nye kolonnene er NULL, og INSERT-setningen til v1 er ordrett lik main (kolonnene har ingen standardverdi). En CHECK sørger for at en rad enten er en ren v1-rad (alle NULL) eller en komplett v2-rad.
 --

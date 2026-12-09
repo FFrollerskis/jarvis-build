@@ -14,26 +14,31 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "schema_version": "0.1.0",
     "files": [
+      "modules/core/src/services/authority-v2-store.ts",
       "modules/policy/src/index.ts"
     ],
-    "fingerprint": "sha256:c5522b447de70d15b7e75327480ff8793660f586ffcc5bb573905a97c76dd296",
-    "changed_at": "2026-11-26T19:45:00.000Z"
+    "fingerprint": "sha256:bf354b880a463d5e313fd15b279abb83515188b6754c9273cd306d53991e27d2",
+    "changed_at": "2026-12-09T13:28:28.741Z"
   },
   "code_paths": [
+    "modules/core/src/services/authority-v2-store.ts",
     "modules/policy"
   ],
   "state_store": {
     "tables": [
+      "authority_policies",
       "owner_control_state"
     ],
     "planned_tables": [],
     "runtime_tables": [],
     "migrations": [
       "058_owner_control_authority.sql",
-      "082_owner_control_infra_mode.sql"
+      "082_owner_control_infra_mode.sql",
+      "165_authority_policies.sql",
+      "166_approvals_v2.sql"
     ],
     "services": [],
     "files": []
@@ -66,6 +71,12 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
+  "pending_work": [
+    {
+      "wp": "WP-MC7",
+      "note": "Authority v2 (MC-7): policy- og godkjenning-v2-kontrakter, migrasjon 165/166, DORMANT bak JARVIS_MC_AUTHORITY_V2. Andre enhet er DENY til MC-4b (DEFERRED); signalsinken har ingen mottaker før MC-13b (DEFERRED).",
+      "reserved_migrations": []
+    }
+  ],
   "notes": []
 }

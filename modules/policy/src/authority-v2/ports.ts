@@ -21,7 +21,7 @@ export interface ApproverMembershipFacts {
   readonly started: boolean;
   /** `valid_to` er ikke passert (databasens klokke), eller ikke satt. */
   readonly not_expired: boolean;
-  /** MC-2s server-eide `membership_epoch`. Bindes til forbruket (TOCTOU). */
+  /** MC-2s server-eide medlemskapsepoke. Bindes til forbruket (TOCTOU). */
   readonly epoch: number | null;
   /** Effektive typede roller (`effectiveOrgRoles`: typede roller vinner; ellers kun den eldre `owner`). */
   readonly roles: readonly OrgRole[];
@@ -54,7 +54,7 @@ export interface ApproverRegistryV2 {
 export interface ApprovalV2ConsumeContext {
   readonly approval: SignedApprovalV2;
   readonly tenant_id: string;
-  /** Godkjennerens `membership_epoch` slik verifikatoren leste den. */
+  /** Godkjennerens medlemskapsepoke slik verifikatoren leste den. */
   readonly approver_epoch: number;
   readonly approver_key_fingerprint: string | null;
 }
