@@ -162,12 +162,17 @@ describe("B. omkontroll i SAMME setning som innsettingen", () => {
 
   it("vinduet utløper UTEN at epoken endres (tidens gang): forbruket nekter likevel (USABLE-vilkåret, ikke bare epoken)", async () => {
     const actor = w.actors.aFin;
-    await w.setMembership(actor, { validTo: new Date(Date.now() + 1_500).toISOString() });
+    // Fiks-runde 1 (A-F8): ikke tidsfølsom. Utløpet ligger 6 s frem (romslig mot en belastet maskin), og testen venter til veggklokka er forbi utløpet (+ 300 ms) i stedet for en fast søvn. «Før»-påstanden gjelder kun når det første
+    // forbruket faktisk skjedde før utløpet (en maskin som stoppet i flere sekunder gjør aldri testen rød av feil grunn); «etter»-påstanden gjelder alltid.
+    const expiresAtMs = Date.now() + 6_000;
+    await w.setMembership(actor, { validTo: new Date(expiresAtMs).toISOString() });
     try {
       const approval = unlockApproval(w, actor, w.actors.aOwner, 0);
       const context = await contextFor(w, actor, approval);
-      expect(await consumer().consume({ ...context, approval: unlockApproval(w, actor, w.actors.aOwner, 0) })).toEqual({ ok: true });
-      await sleep(1_900);
+      const beforeResult = await consumer().consume({ ...context, approval: unlockApproval(w, actor, w.actors.aOwner, 0) });
+      const consumedBeforeExpiry = Date.now() < expiresAtMs - 300;
+      if (consumedBeforeExpiry) expect(beforeResult).toEqual({ ok: true });
+      while (Date.now() < expiresAtMs + 300) await sleep(100);
       const late = unlockApproval(w, actor, w.actors.aOwner, 0);
       expect(await consumer().consume({ ...context, approval: late })).toEqual({ ok: false, code: "approver_epoch_changed" });
       expect(await w.approvalRow(late.nonce)).toBeUndefined();
@@ -558,5 +563,64 @@ describe("D3. observe og off mot Postgres: ingen atferdsendring", () => {
       expect(await world.audits(world.tenantB, type)).toHaveLength(0);
     }
     expect(await world.approvalCount()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// E. Tenant-filtrene i SELVE forbruksetningen (fiks-runde 1, A-F8: S03, S05, S13)
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Runtime-poolen er bundet av RLS, så en manglende `tenant_id`-betingelse i setningen ville ikke vist seg der (dybdeforsvar). Disse testene kjører SAMME setning over admin-poolen (superbruker: RLS omgås), så den ENESTE barrieren mot
+ * kryss-tenant-treff er setningens egne filtre: godkjennerens medlemskap (`pt.tenant_id`), enheten (`d.tenant_id`) og policyversjonen (`ap.tenant_id`). Hver test har en ellers GYLDIG godkjenning og en kontroll som viser at den virker i riktig tenant.
+ */
+describe("E. forbruksetningens egne tenant-filtre (RLS omgått)", () => {
+  const adminConsumer = (): PgApprovalConsumerV2 => new PgApprovalConsumerV2(db.admin);
+  const expectNothingWritten = async (world: Mc7World, nonce: string): Promise<void> => expect(await world.approvalRow(nonce)).toBeUndefined();
+
+  it("S03: godkjennerens medlemskap slås opp i RIKTIG tenant: et brukbart medlemskap (samme person, samme epoke) i en ANNEN tenant redder ikke et ubrukbart medlemskap i denne", async () => {
+    const world = await buildMc7World(db, "mc7te");
+    const inA = world.actors.multiA;
+    const inB = world.actors.multiB;
+    const epochB = await world.epochOf(inB);
+    await world.setMembership(inA, { status: "suspended" });
+    const approval = unlockApproval(world, inA, world.actors.aOwner, 0);
+    // epoken i konteksten er tenant B sin, og tenant B-medlemskapet er brukbart: kun `pt.tenant_id = $2` stopper treffet
+    expect(await adminConsumer().consume(await contextFor(world, inA, approval, { approver_epoch: epochB }))).toEqual({ ok: false, code: "approver_epoch_changed" });
+    await expectNothingWritten(world, approval.nonce);
+    // kontroll: med medlemskapet i tenant A brukbart igjen og tenant A sin egen epoke virker den samme godkjenningen
+    await world.setMembership(inA, { status: "active" });
+    expect(await adminConsumer().consume(await contextFor(world, inA, approval))).toEqual({ ok: true });
+    expect(await world.approvalRow(approval.nonce)).toBeDefined();
+  });
+
+  it("S05: enheten slås opp i RIKTIG tenant: en tillitsverdig enhet (samme person, riktig nøkkel) som tilhører en ANNEN tenant godtas ikke som godkjenner i denne", async () => {
+    const world = await buildMc7World(db, "mc7tf2");
+    const inA = world.actors.multiA;
+    const inB = world.actors.multiB;
+    const approval = world.signV2(inA, {
+      tool_id: UNLOCK.tool_id, action: UNLOCK.action, parameters: UNLOCK.parameters as Record<string, JsonValue>, requester: world.actors.aOwner, policy_version: 0, approving_device_id: inB.device
+    });
+    // godkjenneren er riktig (samme person), epoken er tenant A sin, nøkkelavtrykket er enhet B sin: kun `d.tenant_id = $2` stopper treffet
+    expect(await adminConsumer().consume(await contextFor(world, inA, approval, { approver_key_fingerprint: inB.fingerprint }))).toEqual({ ok: false, code: "approver_device_changed" });
+    await expectNothingWritten(world, approval.nonce);
+    // kontroll: enheten i RIKTIG tenant virker
+    const own = unlockApproval(world, inA, world.actors.aOwner, 0);
+    expect(await adminConsumer().consume(await contextFor(world, inA, own))).toEqual({ ok: true });
+  });
+
+  it("S13: policyversjonen leses for RIKTIG tenant: en høyere versjon i en ANNEN tenant får ikke en godkjenning bundet til den versjonen til å passere i en tenant uten policy", async () => {
+    const world = await buildMc7World(db, "mc7tg");
+    // tenant B har v1 fra verdensbyggingen; gjør den globalt høyeste versjonen tydelig høyere enn tenant A sin (A har ingen policyrad = versjon 0)
+    await world.publishPolicy(world.tenantB, (await db.admin.query("SELECT policy FROM authority_policies WHERE tenant_id = $1 AND version = 1", [world.tenantB])).rows[0].policy);
+    const highest = Number((await db.admin.query("SELECT max(version) AS v FROM authority_policies")).rows[0].v);
+    expect(highest).toBeGreaterThanOrEqual(2);
+    expect(Number((await db.admin.query("SELECT count(*) AS n FROM authority_policies WHERE tenant_id = $1", [world.tenantA])).rows[0].n)).toBe(0);
+    const approval = unlockApproval(world, world.actors.aOwner, world.actors.aOwner, highest);
+    expect(await adminConsumer().consume(await contextFor(world, world.actors.aOwner, approval))).toEqual({ ok: false, code: "policy_version_changed" });
+    await expectNothingWritten(world, approval.nonce);
+    // kontroll: tenant A sin egen versjon (0) virker
+    const own = unlockApproval(world, world.actors.aOwner, world.actors.aOwner, 0);
+    expect(await adminConsumer().consume(await contextFor(world, world.actors.aOwner, own))).toEqual({ ok: true });
   });
 });

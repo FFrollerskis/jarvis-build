@@ -357,6 +357,78 @@ describe("D. AuthorityPolicyService", () => {
     expect(chain.every(([version, supersedes]) => supersedes === (version === 1 ? null : (version as number) - 1))).toBe(true);
   });
 
+  it("fiks-runde 1 (A-F8, S31): en utdatert «siste versjon»-lesing (en annen publisering rakk å committe mellom lesingen og innsettingen) gir `version_conflict`, aldri en rå databasefeil, og ingenting skrives eller revideres av den tapende", async () => {
+    const { tenant, owner } = await freshTenantWithOwner("stale");
+    expect((await admin().publish({ tenant_id: tenant, policy: OWNER_DEFAULT_POLICY, reason: "v1", actor_person_id: owner })).ok).toBe(true);
+    let interleaved = 0;
+    // Poolen gir den tapende publiseringen en klient som, rett ETTER lesingen av «siste versjon», lar en ANNEN publisering committe versjon 2 (en ekte kappløpssituasjon uten timing).
+    const racing = {
+      connect: async () => {
+        const client = await db.admin.connect();
+        return new Proxy(client, {
+          get(target, property) {
+            if (property === "query") {
+              return async (...args: unknown[]) => {
+                const result = await (target.query as (...a: unknown[]) => Promise<unknown>)(...args);
+                if (typeof args[0] === "string" && args[0].includes("COALESCE(max(version), 0)::int AS latest") && interleaved === 0) {
+                  interleaved += 1;
+                  expect((await admin().publish({ tenant_id: tenant, policy: EXTERNAL_TENANT_POLICY_TEMPLATE, reason: "den vinnende publiseringen", actor_person_id: owner })).ok).toBe(true);
+                }
+                return result;
+              };
+            }
+            const value = Reflect.get(target, property) as unknown;
+            return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+          }
+        });
+      }
+    } as unknown as pg.Pool;
+    const loser = await new AuthorityPolicyService(racing).publish({ tenant_id: tenant, policy: OWNER_DEFAULT_POLICY, reason: "den tapende publiseringen", actor_person_id: owner });
+    expect(interleaved).toBe(1);
+    expect(loser).toEqual({ ok: false, code: "version_conflict" });
+    const history = await admin().history(tenant, 10);
+    expect(history.map((h) => [h.version, h.supersedes, h.readable])).toEqual([[2, 1, true], [1, null, true]]);
+    expect(history.find((h) => h.version === 2)?.reason).toBe("den vinnende publiseringen");
+    // den tapendes revisjonsrad ble rullet tilbake sammen med innsettingen: kun seeding og vinneren er revidert
+    expect((await w.audits(tenant, AUTHORITY_AUDIT_TYPES.policy_published)).map((row) => row.payload["version"])).toEqual([1, 2]);
+  });
+
+  it("fiks-runde 1 (A-F8, S34): historikkgrensen er høyst 200 rader uansett ønsket grense, minst 1, heltall (desimaler kuttes) og 20 som standard", async () => {
+    const { tenant, owner } = await freshTenantWithOwner("histcap");
+    const client = await db.admin.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenant]);
+      const digest = authorityPolicyDigest(OWNER_DEFAULT_POLICY);
+      for (let version = 1; version <= 205; version += 1) {
+        await client.query(
+          "INSERT INTO authority_policies (tenant_id, version, policy, policy_digest, created_by, reason, supersedes) VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7)",
+          [tenant, version, JSON.stringify(OWNER_DEFAULT_POLICY), digest, `person:${owner}`, `versjon ${version}`, version === 1 ? null : version - 1]
+        );
+      }
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+    const versions = async (limit?: number): Promise<number[]> => (await (limit === undefined ? runtime().history(tenant) : runtime().history(tenant, limit))).map((row) => row.version);
+    const big = await versions(100_000);
+    expect(big).toHaveLength(200);
+    expect(big[0]).toBe(205);
+    expect(big[199]).toBe(6);
+    expect(await versions(Number.POSITIVE_INFINITY)).toHaveLength(200);
+    expect(await versions(201)).toHaveLength(200);
+    expect(await versions(200)).toHaveLength(200);
+    expect(await versions(199)).toHaveLength(199);
+    expect(await versions(7.9)).toEqual([205, 204, 203, 202, 201, 200, 199]);
+    expect(await versions(1)).toEqual([205]);
+    expect(await versions(0)).toEqual([205]);
+    expect(await versions(-5)).toEqual([205]);
+    expect(await versions()).toHaveLength(20);
+  });
+
   it("begrunnelsen skannes for hemmeligheter FØR den kuttes og lagres; policyinnholdet havner aldri i revisjonen", async () => {
     const { tenant, owner } = await freshTenantWithOwner("secret");
     const token = `ghp_${"Ab1".repeat(14)}`;

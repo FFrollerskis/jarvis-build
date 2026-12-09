@@ -249,6 +249,36 @@ describe("C. innsettingsvakten: monoton versjon, lukket rolleordforråd, runtime
     await inTenant(admin, tenant, (c) => insertPolicy(c, tenant, 1));
     await failsWith(admin, tenant, (c) => insertPolicy(c, tenant, 2, { supersedes: null }), /authority_policies_supersedes_ck/);
     await failsWith(admin, tenant, (c) => insertPolicy(c, tenant, 2, { supersedes: 5 }), /authority_policies_supersedes_ck/);
+    // fiks-runde 1 (A-F8, A02): en `supersedes` som er MINDRE enn versjonen men ikke akkurat forrige versjon avvises også (versjon 2 -> 0 og -1; versjon 3 -> 1, i stedet for 2): innsettingsvakten sjekker ikke `supersedes`, kun CHECK-en
+    await failsWith(admin, tenant, (c) => insertPolicy(c, tenant, 2, { supersedes: 0 }), /authority_policies_supersedes_ck/);
+    await failsWith(admin, tenant, (c) => insertPolicy(c, tenant, 2, { supersedes: -1 }), /authority_policies_supersedes_ck/);
+    await inTenant(admin, tenant, (c) => insertPolicy(c, tenant, 2));
+    await failsWith(admin, tenant, (c) => insertPolicy(c, tenant, 3, { supersedes: 1 }), /authority_policies_supersedes_ck/);
+    await failsWith(admin, tenant, (c) => insertPolicy(c, tenant, 3, { supersedes: 0 }), /authority_policies_supersedes_ck/);
+    await inTenant(admin, tenant, (c) => insertPolicy(c, tenant, 3));
+    expect((await admin.query("SELECT version, supersedes FROM authority_policies WHERE tenant_id = $1 ORDER BY version", [tenant])).rows).toEqual([
+      { version: 1, supersedes: null }, { version: 2, supersedes: 1 }, { version: 3, supersedes: 2 }
+    ]);
+  });
+
+  it("fiks-runde 1 (A-F8, A01): versjon < 1 avvises av CHECK-en ALENE (innsettingsvakten er slått av med session_replication_role = replica): 0 og -1, med en supersedes som tilfredsstiller supersedes-CHECK-en", async () => {
+    const tenant = await freshTenant("ver-ck");
+    for (const [version, supersedes] of [[0, -1], [-1, -2]] as const) {
+      const client = await admin.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL session_replication_role = replica");
+        await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenant]);
+        let thrown: unknown;
+        try { await insertPolicy(client, tenant, version, { supersedes }); } catch (err) { thrown = err; }
+        await client.query("ROLLBACK");
+        expect(thrown, `versjon ${version} må avvises`).toBeDefined();
+        expect(String((thrown as Error).message)).toMatch(/authority_policies_version_ck/);
+      } finally {
+        client.release();
+      }
+    }
+    expect((await admin.query("SELECT count(*)::int AS n FROM authority_policies WHERE tenant_id = $1", [tenant])).rows[0].n).toBe(0);
   });
 
   it("rolleordforrådet er lukket: ukjent rolle, tom streng, tall, null og kun-lese-rollen avvises i hver autoritetsliste", async () => {

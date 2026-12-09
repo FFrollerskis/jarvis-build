@@ -65,7 +65,8 @@ describe("A. flagget JARVIS_MC_AUTHORITY_V2 (eksakte strenger)", () => {
   });
 
   it("alt annet (true, 1, on, store bokstaver, mellomrom, skrivefeil) er en OPPSTARTSFEIL, aldri en stille modus", () => {
-    for (const bad of ["true", "1", "on", "Enforce", "ENFORCE", "Observe", " observe", "enforce ", "observ", "enforced", "false", "0", "yes", "OFF", "off ", " "]) {
+    // fiks-runde 1 (A-F8, F05): ALLE store/små-varianter av de tre gyldige verdiene er en oppstartsfeil og aldri en stille modus (også «OBSERVE», «oBSERVE», «Off», «eNFORCE»)
+    for (const bad of ["true", "1", "on", "Enforce", "ENFORCE", "Observe", "OBSERVE", "oBSERVE", "ObServe", "eNFORCE", "Off", "oFF", " observe", "enforce ", "observ", "enforced", "false", "0", "yes", "OFF", "off ", " "]) {
       expect(authorityV2ConfigProblems(env(bad)), JSON.stringify(bad)).toEqual(["authority_v2_mode_invalid"]);
       expect(authorityV2Mode(env(bad)), JSON.stringify(bad)).toBe("off");
     }
