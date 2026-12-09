@@ -11,6 +11,7 @@ import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
 import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
+import { mcSecurityEventsOrExit } from "./mc-security-events.ts";
 import { orgSessionsOrExit } from "./org-sessions-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
@@ -499,6 +500,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // Drive-registreringssjekken (`driveTransportsIfConfigured()` under) måles hvelv-bevisst ÉN gang her, FØR `firstWaveTools()`. API/worker-parity: samme to linjer i worker-main.ts.
   configureGoogleOAuthClientSource(createVaultFirstConfigReader({ vault: infisicalSecretProvider }));
   await primeGoogleDriveCredentialCheck((ref) => readSecretProvider.get(ref));
+  // WP-MC13a (HF3 MC-13 del a): Security Event Plane (hendelser, regelmotor, varsler, uavhengig varslingskanal) - KUN med JARVIS_MC_SECEVENTS=true (eksakt). AV: ingen databaselesing, ingen skriving, ingen timer (identisk med main). Ingen produsent er koblet ennå.
+  await mcSecurityEventsOrExit(pool, owner.tenant_id, readSecretProvider);
   // D-104: egen tjeneste over SAMME runtime-pool, ingen ny motor - gjenbruker
   // DEN SAMME `toolGateway`-instansen (registrert med github under) for
   // recovery-forsøk, ALDRI et direkte transport-kall (se recovery.ts).
