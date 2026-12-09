@@ -29,12 +29,8 @@ const BASELINE: Record<string, string> = {
   "modules/vision/src/fake-source.ts#FakeVisionEventSource": "test-/dev-kilde; IKKE i barrel (importeres direkte i tester)",
   "modules/policy/src/nonce-store.ts#InMemoryNonceStore": "referanseimplementasjon av NonceStore (produksjon bruker Pg-varianten)",
   "modules/policy/src/device-registry.ts#InMemoryDeviceRegistry": "referanseimplementasjon av DeviceRegistry (produksjon bruker Pg-varianten)",
-  // WP-MC7: referanseimplementasjonene av authority v2-portene (`@jarvis/policy` har ingen databaseavhengighet; Pg-variantene ligger i `modules/core/src/services/authority-v2-store.ts`). Bevisst i src/ (som InMemoryNonceStore over): de er delt mellom policy-, gate- og verifikatortestene og
-  // `RecordingAuthority*`-sinkene i samme fil; ingen produksjonskode importerer dem (`authority-v2-wiring.ts` bruker kun Pg-variantene).
-  "modules/policy/src/authority-v2/in-memory.ts#InMemoryApproverRegistryV2": "referanseimplementasjon av ApproverRegistryV2 (produksjon: PgApproverRegistryV2)",
-  "modules/policy/src/authority-v2/in-memory.ts#InMemoryAuthorityFacts": "referanseimplementasjon av AuthorityFactsSource (produksjon: PgAuthorityFacts)",
-  "modules/policy/src/authority-v2/in-memory.ts#InMemoryApprovalConsumerV2": "referanseimplementasjon av ApprovalConsumerV2 (produksjon: PgApprovalConsumerV2, ÉN betinget INSERT)",
-  "modules/policy/src/authority-v2/in-memory.ts#FakeSecondDeviceVerifier": "test-fake for distinct-device-beviset; produksjonen har ingen kilde før MC-4b (DEFERRED), og en policy som krever en andre enhet gir da DENY `second_device_unavailable`",
+  // WP-MC7 fiks-runde 1 (A-F5): ingen rader for authority v2-portenes minneimplementasjoner. De ligger i `modules/policy/test/support/authority-v2-in-memory.ts` (ikke i `src/`, ikke i barrelen): `FakeSecondDeviceVerifier` godtar ALT bevis som standard, så den skal aldri kunne nås
+  // fra produksjonskode (da ville distinct-device kunne omgås). Baselinen er IKKE utvidet for MC-7.
   "modules/tasks/src/coding.ts#ScriptedCodingAgent": "deterministisk kodeagent for tester/dev (produksjon: ClaudeCodeAgent)",
   "modules/tool-gateway/src/integrations.ts#FakeTransport": "test-transport brukt av mange tester via @jarvis/tool-gateway",
   "modules/tool-gateway/src/github-rate-limit-controller.ts#InMemoryGithubRateLimitStore": "prosess-lokal rate-limit-store (default)",

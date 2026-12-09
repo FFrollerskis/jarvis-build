@@ -69,6 +69,52 @@ export function authorityBearingRoles(roles: readonly unknown[]): readonly OrgRo
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Sikkerhetsbrytere (fiks-runde 1, B-M2): nødbrytere og selvgjenoppretting har INGEN unntak å tape på i authority v2
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * De åtte kill-switch-handlingene (`<tool_id>:<action>`): sikkerhetsbrytere som MÅ virke også når alt annet er nede (Tool Gateway sin klasse D-pipeline unntar dem: `CLASS_D_EXEMPT_ACTIONS` i `modules/tool-gateway` AVLEDES herfra, så de to listene aldri kan drive fra hverandre).
+ * Listen bor i kontraktene fordi policy-modulen ikke kan importere tool-gateway (avhengighetsretningen), og authority v2 må kjenne den.
+ */
+export const KILL_SWITCH_ACTIONS: readonly string[] = Object.freeze([
+  "owner_controls:activate_kill_switch",
+  "owner_controls:deactivate_kill_switch",
+  "executive:activate_kill_switch",
+  "executive:deactivate_kill_switch",
+  "executive:enable_finance_kill_switch",
+  "executive:disable_finance_kill_switch",
+  "finance:enable_kill_switch",
+  "finance:disable_kill_switch"
+]);
+
+/**
+ * Selvgjenopprettingshandlingene (`isSelfRecoveryAction` i `modules/policy`: eierens kontrollpanel under lås, D-166/D-176): lese kontrolltilstanden, deaktivere kill switchen og gjenopprette en tilbakekalt credential. En paritetstest låser at
+ * listen er NØYAKTIG det `isSelfRecoveryAction` gir sant for.
+ */
+export const SELF_RECOVERY_ACTIONS: readonly string[] = Object.freeze([
+  "owner_controls:get_control_state",
+  "owner_controls:deactivate_kill_switch",
+  "owner_controls:restore_credential",
+  "executive:get_control_surface_status",
+  "executive:deactivate_kill_switch",
+  "executive:restore_credential",
+  "situations:get_pause_state",
+  "finance:get_kill_switch"
+]);
+
+/**
+ * SIKKERHETSBRYTERE: kill-switch-handlingene + selvgjenopprettingen. I `enforce` hopper authority v2 over klassereglene (klasse B/C/D-reglene i policyen: `class_denied_by_policy`, `role_not_permitted`, `policy_approval_only`, kontraktskravet) OG policyfeil (`policy_unreadable`,
+ * `no_policy_external_tenant`) for disse handlingene: en nødbryter kan aldri nektes av en policy eller av en ødelagt policyrad (D-41: ingen kunstig sperre; sikkerhetsbryter-prinsippet). Det som GJELDER fortsatt: PC-1, `invalid_input`, kun-lese-rollen og policyens
+ * styrkekrav (`min_auth_strength`), og alt legacy-regelverket (kill-switch-sjekken, eier/suverenitet, signert godkjenning for ikke-suveren, step-up i Tool Gateway): oppførselen er da identisk med v1/`off`.
+ */
+export const SAFETY_SWITCH_ACTIONS: readonly string[] = Object.freeze([...new Set([...KILL_SWITCH_ACTIONS, ...SELF_RECOVERY_ACTIONS])]);
+
+/** Er (verktøy, handling) en sikkerhetsbryter? Eksakt treff på `<tool_id>:<action>` (nøklene har nøyaktig ett kolon, så sammenslåingen er entydig). Aldri en prefiks- eller mønstertest. */
+export function isSafetySwitchAction(toolId: string, action: string): boolean {
+  return typeof toolId === "string" && typeof action === "string" && SAFETY_SWITCH_ACTIONS.includes(`${toolId}:${action}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Policyformat (K4): `authority_policies.policy` (jsonb), versjonert og uforanderlig
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -133,7 +179,9 @@ export const AuthorityPolicySchema = z
   .refine((policy) => new Set(policy.thresholds.map((t) => `${t.currency}:${t.at_least_minor}`)).size === policy.thresholds.length, { message: "terskel_duplikat" })
   .refine((policy) => new Set(policy.cross_entity.extra_actions.map((a) => `${a.tool_id}.${a.action}`)).size === policy.cross_entity.extra_actions.length, { message: "kryss_enhet_duplikat" })
   // En pengehandling (spend-binding) kan ikke også være en kryss-enhet-handling: målet i godkjenningen er enten mottakeren eller mål-tenanten, aldri begge.
-  .refine((policy) => policy.cross_entity.extra_actions.every((a) => approvalBindingRule(a.tool_id, a.action)?.kind !== "spend"), { message: "kryss_enhet_kan_ikke_vaere_pengehandling" });
+  .refine((policy) => policy.cross_entity.extra_actions.every((a) => approvalBindingRule(a.tool_id, a.action)?.kind !== "spend"), { message: "kryss_enhet_kan_ikke_vaere_pengehandling" })
+  // En sikkerhetsbryter kan heller ikke være en kryss-enhet-handling (B-M2): PC-1 krever en mål-tenant og en v2-godkjenning, og en nødbryter har ingen av delene, så en slik utvidelse ville låst bryteren. En policy kan aldri nekte en nødbryter.
+  .refine((policy) => policy.cross_entity.extra_actions.every((a) => !isSafetySwitchAction(a.tool_id, a.action)), { message: "kryss_enhet_kan_ikke_vaere_sikkerhetsbryter" });
 export type AuthorityPolicy = z.infer<typeof AuthorityPolicySchema>;
 
 function freezeDeep<T>(value: T): T {
@@ -457,7 +505,7 @@ export type AuthoritySignal = z.infer<typeof AuthoritySignalSchema>;
 
 /**
  * Porten sikkerhetshendelser leveres til (gjentatte klasse D-avslag/replay, PC-1-treff, policy-versjonsbytte, ekstern tenant i owner_tenants). INGEN avhengighet til MC-13a (Security Event Plane er ikke merget): produksjonen har ingen
- * mottaker i denne pakken (kobling er MC-13b/hook-pakken, DEFERRED), og testimplementasjonen (`RecordingAuthoritySignalSink`, `@jarvis/policy`) husker signalene. En sink kan aldri endre en avgjørelse: en feil den kaster telles og ignoreres.
+ * mottaker i denne pakken (kobling er MC-13b/hook-pakken, DEFERRED), og testimplementasjonen (`RecordingAuthoritySignalSink`, policy-modulens testhjelpere; ikke eksportert fra `@jarvis/policy`) husker signalene. En sink kan aldri endre en avgjørelse: en feil den kaster telles og ignoreres.
  */
 export interface AuthoritySignalSink {
   emit(signal: AuthoritySignal): void | Promise<void>;

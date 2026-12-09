@@ -14,19 +14,16 @@ import {
 } from "@jarvis/contracts";
 import {
   AuthorityV2Gate,
-  InMemoryApprovalConsumerV2,
-  InMemoryApproverRegistryV2,
-  InMemoryAuthorityFacts,
   InMemoryDeviceRegistry,
   InMemoryNonceStore,
   KillSwitch,
   PolicyGateway,
-  RecordingAuthorityAuditWriter,
-  RecordingAuthoritySignalSink,
   type AuthorityConfig,
   type AuthorityV2GateOptions,
+  type AuthorizationResult,
   type PolicyGatewayOptions
 } from "@jarvis/policy";
+import { InMemoryApprovalConsumerV2, InMemoryApproverRegistryV2, InMemoryAuthorityFacts, RecordingAuthorityAuditWriter, RecordingAuthoritySignalSink } from "./authority-v2-in-memory.ts";
 
 /**
  * WP-MC7: felles testverden for authority v2 (policy-modulen). TO tenants (`tenant-a` = eierens tenant i `owner_tenants`, `tenant-b` = ekstern organisasjon) og FLERE personer pr tenant, hver med egen enhet og egen nøkkel. Alle nøkler genereres
@@ -224,6 +221,16 @@ export function makeWorld(options: { policyB?: AuthorityPolicy | null; policyBVe
     if (pair !== undefined) v1Devices.register(actor.device, pair.publicKey, { tenant_id: actor.tenant, person_id: actor.person, is_owner: actor.roles.includes("owner") });
   }
   return world;
+}
+
+/**
+ * Den FULLE interne årsaken til en avgjørelse, slått opp i policy-journalen (`auditLog`) med `decision_id`. Fra fiks-runde 1 (B-M1) er `AuthorizationResult.reason` for et authority v2-avslag en av de fem grove, klientsikre kodene; testene som skal bevise HVILKEN intern
+ * regel som avslo leser den fulle koden her (journalen har alltid den), mens grensetestene (`wpmc7-fix1-boundary`) låser at utsiden aldri bærer den.
+ */
+export function internalReason(gateway: PolicyGateway, result: Pick<AuthorizationResult, "decision_id" | "reason">): string {
+  const entry = gateway.auditLog.find((event) => event.decision_id === result.decision_id);
+  if (entry === undefined) throw new Error("decision_missing_in_journal");
+  return entry.reason;
 }
 
 /** Standardpolicyer som brukes av flere tester. */

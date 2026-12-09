@@ -325,14 +325,20 @@ describe("B. uttømmende kartesisk tabell mot et uavhengig orakel", () => {
     expect([...seen].sort()).toEqual(["allow", "deny", "require_approval_v2"]);
   });
 
-  it("`grants_class_c` er sant kun for allow på klasse C med rollegrant, og aldri for deny/require", () => {
+  it("`grants_class_c` er sant for en rolleinnehaver på klasse C når avgjørelsen ikke er deny (allow OG krav om godkjenning: PC-1 er et EKSTRA krav, så klassereglene med rollegranten avgjør etterpå: B-M3), og aldri for deny eller for en rolle policyen ikke gir autoritet", () => {
     const policy = record(asPolicy((p) => { p["classes"]["C"] = { authority: "roles", roles: ["finance"], min_auth_strength: "passive" }; }));
+    const seen = new Set<string>();
     for (const shape of ["none", "v1", "v2"] as ApprovalShape[]) {
       for (const pc1 of [false, true]) {
-        const r = resolveAuthority(base({ tenant_control: "other", sovereign: false, capability_class: "C", requester_roles: ["finance"], policy, approval_shape: shape, tool_id: pc1 ? "memory" : "notes", action: pc1 ? "copy_to_tenant" : "x", parameters: pc1 ? PC1_PARAMS : {} }));
-        expect(r.grants_class_c, `${shape}/${pc1}`).toBe(r.decision === "allow");
+        const input = { tenant_control: "other" as const, sovereign: false, capability_class: "C", policy, approval_shape: shape, tool_id: pc1 ? "memory" : "notes", action: pc1 ? "copy_to_tenant" : "x", parameters: pc1 ? PC1_PARAMS : {} };
+        const holder = resolveAuthority(base({ ...input, requester_roles: ["finance"] }));
+        seen.add(holder.decision);
+        expect(holder.grants_class_c, `${shape}/${pc1}`).toBe(holder.decision !== "deny");
+        // en rolle policyen ikke gir autoritet får aldri en grant, uansett utfall
+        expect(resolveAuthority(base({ ...input, requester_roles: ["support"] })).grants_class_c, `support ${shape}/${pc1}`).toBe(false);
       }
     }
+    expect([...seen].sort()).toEqual(["allow", "deny", "require_approval_v2"]);
   });
 
   it("avgjørelsen er deterministisk og muterer ikke input (samme input gir samme svar, input er uendret)", () => {

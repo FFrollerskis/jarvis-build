@@ -10,7 +10,7 @@ import type {
 
 /**
  * WP-MC7 (HF3 MC-7): PORTENE authority v2 trenger. Ingen leverandør, ingen SDK, ingen databaseimport: `@jarvis/core` implementerer dem mot Postgres (`PgApproverRegistryV2`, `PgApprovalConsumerV2`, `PgAuthorityFacts`), og testene bruker
- * minneimplementasjonene i `in-memory.ts`. En port som kaster er alltid DENY (fail closed): usikkerhet gir aldri ALLOW.
+ * minneimplementasjonene i `modules/policy/test/support/authority-v2-in-memory.ts` (kun tester). En port som kaster er alltid DENY (fail closed): usikkerhet gir aldri ALLOW.
  */
 
 /** Hva registeret vet om godkjennerens medlemskap i forespørselens tenant. `null` i en kolonne = ukjent (behandles som ikke brukbart). */

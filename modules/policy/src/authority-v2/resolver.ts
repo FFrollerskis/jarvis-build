@@ -4,6 +4,7 @@ import {
   approvalBindingRule,
   assessCrossEntity,
   authorityBearingRoles,
+  isSafetySwitchAction,
   type ApprovalBinding,
   type AuthorityDecisionKind,
   type AuthorityPolicy,
@@ -21,6 +22,9 @@ import {
  * v2 er et OVERLEGG på dagens beslutning (SOVEREIGN/SCOPED, mandater, v1-godkjenning): `allow` betyr «v2 har ingen innvending» (dagens beslutning gjelder), `deny` nekter, `require_approval_v2` krever en signert v2-godkjenning. Unntaket
  * som UTVIDER: en policy kan eksplisitt gi en rolle klasse C-autoritet (`grants_class_c`). Fail closed: ukjent klasse/styrke, en uleselig policy og en ekstern tenant uten policy gir DENY; en delegat arver aldri eierautoritet (roller teller ikke).
  * Rekkefølgen av årsakene er FAST: policy -> kryss-enhet (PC-1) -> kun-lese -> klasse -> rolle -> styrke -> nedgradering -> binding.
+ *
+ * SIKKERHETSBRYTERE (fiks-runde 1, B-M2; `isSafetySwitchAction`: kill-switch-handlingene og selvgjenopprettingen): klassereglene (`class_denied_by_policy`, `role_not_permitted`, `policy_approval_only`, kontraktskravet og klasse C-rollegrant) og policyfeilene
+ * (`policy_unreadable`, `no_policy_external_tenant`) hoppes over, så en nødbryter aldri kan nektes av en policy eller en ødelagt policyrad (D-41; oppførselen er da identisk med v1/`off`). PC-1, `invalid_input`, kun-lese-rollen og policyens styrkekrav gjelder som før.
  */
 
 export type TenantControl = "owner_sovereign" | "other";
@@ -57,7 +61,7 @@ export interface AuthorityDecision {
   readonly policy_version: number | null;
   /** Policyen vurderingen ble gjort mot (samme øyeblikksbilde som godkjenningen verifiseres mot). `null` når `policy_version` er `null`. */
   readonly policy: AuthorityPolicy | null;
-  /** `true` kun når en policy ga forespørrerens rolle klasse C-autoritet (`classes.C.authority = roles`): kalleren dropper mandatkravet. */
+  /** `true` kun når en policy ga forespørrerens rolle klasse C-autoritet (`classes.C.authority = roles`): kalleren dropper mandatkravet. Gjelder `allow` OG `require_approval_v2` (en PC-1-handling i klasse C: godkjenningen er et ekstra krav, og klassereglene avgjør deretter), aldri `deny`. */
   readonly grants_class_c: boolean;
   /** PC-1: handlingen krysser en juridisk enhet. */
   readonly pc1: boolean;
@@ -118,12 +122,14 @@ export function resolveAuthority(input: AuthorityResolveInput): AuthorityDecisio
   if (invalidInput(input)) return outcome("deny", ["invalid_input"]);
   const cls = input.capability_class as "A" | "B" | "C" | "D";
   const reasons: AuthorityReason[] = [];
+  // B-M2: en sikkerhetsbryter (kode-eid liste i kontraktene) hoppes over klasseregler og policyfeil. Avgjort av (verktøy, handling) alene, aldri av klienten.
+  const safety = isSafetySwitchAction(input.tool_id, input.action);
 
-  // 1. Policyen som gjelder. Klasse A leser aldri policyen (lesing styres av RLS/rom/medlemskap), så en uleselig policy eller en manglende policy stopper den ikke.
+  // 1. Policyen som gjelder. Klasse A leser aldri policyen (lesing styres av RLS/rom/medlemskap), så en uleselig policy eller en manglende policy stopper den ikke. En sikkerhetsbryter stoppes heller ikke av en policyfeil (ingen policy = ingen klasseregler å anvende).
   let effective: AuthorityPolicy | null = null;
   let version: number | null = null;
   if (input.policy_unreadable && cls !== "A") {
-    reasons.push("policy_unreadable");
+    if (!safety) reasons.push("policy_unreadable");
   } else if (input.policy !== null) {
     effective = input.policy.policy;
     version = input.policy.version;
@@ -131,7 +137,7 @@ export function resolveAuthority(input: AuthorityResolveInput): AuthorityDecisio
     effective = OWNER_DEFAULT_POLICY;
     version = IMPLICIT_POLICY_VERSION;
   } else if (cls !== "A") {
-    reasons.push("no_policy_external_tenant");
+    if (!safety) reasons.push("no_policy_external_tenant");
   }
 
   // 2. PC-1: krysser handlingen en juridisk enhet? Gjelder ALLE klasser og ALLE identiteter (også suveren eier).
@@ -152,7 +158,8 @@ export function resolveAuthority(input: AuthorityResolveInput): AuthorityDecisio
   let grantsC = false;
   let contractMin: 1 | 2 = 1;
   if (effective !== null) {
-    contractMin = effective.approval.contract_min;
+    // B-M2: kontraktskravet (v2 påkrevd) er en klasseregel og gjelder ikke en sikkerhetsbryter.
+    contractMin = safety ? 1 : effective.approval.contract_min;
     if (cls !== "A") {
       const rule = effective.classes[cls];
       const bearing = authorityBearingRoles(input.requester_roles);
@@ -161,7 +168,9 @@ export function resolveAuthority(input: AuthorityResolveInput): AuthorityDecisio
       // En delegat arver aldri eierautoritet: roller gir ingen rett (policyens rolleregel er aldri oppfylt).
       const grantRoles = input.delegated ? [] : bearing;
       if (readOnlyOnly) reasons.push("viewer_auditor_read_only");
-      if (rule.authority === "deny") {
+      if (safety) {
+        // B-M2: ingen klasseregler for en sikkerhetsbryter (verken avslag, rollekrav, `approval_only` eller rollegrant): legacy-regelverket avgjør. Styrkekravet under gjelder fortsatt.
+      } else if (rule.authority === "deny") {
         reasons.push("class_denied_by_policy");
       } else if (cls !== "D") {
         const roleRule = effective.classes[cls as "B" | "C"];
@@ -209,7 +218,8 @@ export function resolveAuthority(input: AuthorityResolveInput): AuthorityDecisio
 
   const common = { policy_version: version, policy: effective, pc1, cross_entity_target: crossTarget, binding_required: bindingRequired, binding: approvalInPlay || pc1 ? binding : null };
   if (reasons.length > 0) return outcome("deny", reasons, { ...common, grants_class_c: false });
-  if (requireApproval.length > 0) return outcome("require_approval_v2", requireApproval, { ...common, grants_class_c: false });
+  // `grants_class_c` følger også med et krav om godkjenning (B-M3: PC-1 på en klasse C-handling er et EKSTRA krav; klasseregelen, inkludert policyens rollegrant, avgjør deretter). Aldri sant for deny.
+  if (requireApproval.length > 0) return outcome("require_approval_v2", requireApproval, { ...common, grants_class_c: grantsC });
   return outcome("allow", [grantsC ? "policy_role_grant" : "legacy_default"], { ...common, grants_class_c: grantsC });
 }
 

@@ -14,12 +14,15 @@ import type {
   AuthorityFactsSource,
   SecondDeviceEvidenceVerifier,
   SecondDeviceVerdict
-} from "./ports.ts";
+} from "../../src/authority-v2/ports.ts";
 import type { AuthorityPolicyRecord, DeviceTrustFacts } from "@jarvis/contracts";
 
 /**
- * WP-MC7: minneimplementasjoner av portene (tester og lokale kjøringer uten database). De speiler Postgres-implementasjonene i `@jarvis/core` (samme avgjørelser: godkjennerens medlemskap/epoke, enhetens tilstand, nøkkelavtrykk og policyversjon
+ * WP-MC7: minneimplementasjoner av portene (KUN tester; ingen produksjonskode importerer dem). De speiler Postgres-implementasjonene i `@jarvis/core` (samme avgjørelser: godkjennerens medlemskap/epoke, enhetens tilstand, nøkkelavtrykk og policyversjon
  * kontrolleres på nytt ved forbruk), så et test mot dem beviser det samme som en databasetest. Alt er muterbart nettopp for å kunne bevise TOCTOU: en test endrer tilstanden MELLOM verifisering og forbruk.
+ *
+ * Fiks-runde 1 (A-F5): filen ligger under `test/support` (var `src/authority-v2/in-memory.ts` og ble eksportert fra produksjons-barrelen `@jarvis/policy`). `FakeSecondDeviceVerifier` godtar ALT bevis som standard (`accept = () => true`), så den skal aldri kunne nås
+ * fra produksjonskode eller barrelen: da ville en senere kobling kunne omgå distinct-device. Fake-eksportvakten (d396) har derfor ingen rader for disse klassene (de ligger ikke i `src/`). Testene importerer via sti.
  */
 
 const fingerprintOf = (key: KeyObject): string => createHash("sha256").update(key.export({ type: "spki", format: "pem" }).toString(), "utf8").digest("hex");

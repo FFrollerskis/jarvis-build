@@ -16,7 +16,7 @@
  *
  * Kill-switch-handlinger er unntatt: de er sikkerhetsbrytere som alltid må kunne brukes (også mens varsler/leverandør er nede).
  */
-import { OWNER_STEP_UP_CHANNELS, approvalBindingRule, type IdentityContext, type JsonValue } from "@jarvis/contracts";
+import { KILL_SWITCH_ACTIONS, OWNER_STEP_UP_CHANNELS, approvalBindingRule, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import type { ToolDefinition, ToolResult } from "./gateway.ts";
 import { clipUtf16Safe } from "@jarvis/core";
 
@@ -91,17 +91,11 @@ export function ownerStepUpDenial(identity: Pick<IdentityContext, "auth_strength
   return undefined;
 }
 
-/** Sikkerhetsbrytere: aldri blokkert av pipeline-kravene (de MÅ virke også når alt annet er nede). */
-export const CLASS_D_EXEMPT_ACTIONS: ReadonlySet<string> = new Set([
-  "owner_controls:activate_kill_switch",
-  "owner_controls:deactivate_kill_switch",
-  "executive:activate_kill_switch",
-  "executive:deactivate_kill_switch",
-  "executive:enable_finance_kill_switch",
-  "executive:disable_finance_kill_switch",
-  "finance:enable_kill_switch",
-  "finance:disable_kill_switch"
-]);
+/**
+ * Sikkerhetsbrytere: aldri blokkert av pipeline-kravene (de MÅ virke også når alt annet er nede). WP-MC7 fiks-runde 1 (B-M2): mengden AVLEDES av den delte, kode-eide listen i `@jarvis/contracts` (`KILL_SWITCH_ACTIONS`), som authority v2 (policy-modulen, som ikke kan importere
+ * tool-gateway) også bruker for å aldri la en policy nekte en nødbryter. Innholdet er uendret (de åtte); en paritetstest låser at de to ikke kan drive fra hverandre.
+ */
+export const CLASS_D_EXEMPT_ACTIONS: ReadonlySet<string> = new Set(KILL_SWITCH_ACTIONS);
 
 export function isClassDExempt(def: Pick<ToolDefinition, "tool_id" | "action">): boolean {
   return CLASS_D_EXEMPT_ACTIONS.has(`${def.tool_id}:${def.action}`);

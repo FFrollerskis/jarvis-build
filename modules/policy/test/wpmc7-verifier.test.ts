@@ -20,7 +20,8 @@ import {
   type JsonValue,
   type SecondDeviceEvidence
 } from "@jarvis/contracts";
-import { FakeSecondDeviceVerifier, verifyApprovalV2, type ApprovalV2Expected, type ApproverFacts, type ApproverRegistryV2, type SecondDeviceEvidenceVerifier } from "../src/index.ts";
+import { verifyApprovalV2, type ApprovalV2Expected, type ApproverFacts, type ApproverRegistryV2, type SecondDeviceEvidenceVerifier } from "../src/index.ts";
+import { FakeSecondDeviceVerifier } from "./support/authority-v2-in-memory.ts";
 import { ACTORS, NOW, PAYMENT, POLICY_B, RECIPIENT, TENANT_A, TENANT_B, derivePolicy, makeWorld, paymentParams, type Actor, type SignInput, type World } from "./support/mc7-harness.ts";
 
 /**

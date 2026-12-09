@@ -3,7 +3,8 @@ import { AUTHORITY_AUDIT_TYPES, type IdentityContext, type JsonValue, type ToolC
 import {
   PgApprovalConsumerV2, PgApprovalStore, PgApproverRegistryV2, PgAuthorityAuditWriter, PgAuthorityFacts, PgDeviceRegistry
 } from "@jarvis/core";
-import { AuthorityV2Gate, KillSwitch, PolicyGateway, RecordingAuthoritySignalSink, type ApprovalV2ConsumeContext, type ApproverFacts, type ApproverRegistryV2, type AuthorizationRequest } from "@jarvis/policy";
+import { AuthorityV2Gate, KillSwitch, PolicyGateway, type ApprovalV2ConsumeContext, type ApproverFacts, type ApproverRegistryV2, type AuthorizationRequest } from "@jarvis/policy";
+import { RecordingAuthoritySignalSink } from "../../policy/test/support/authority-v2-in-memory.ts";
 import { startMc3Db, sleep, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
 import { buildMc7World, type Mc7Actor, type Mc7World } from "./support/wpmc7-db.ts";
 
@@ -364,7 +365,12 @@ function gateway(world: Mc7World, mode: "off" | "observe" | "enforce", wrapRegis
 }
 
 const request = (actor: Mc7Actor, toolCall: ToolCall, approval?: unknown, over: Partial<AuthorizationRequest> = {}): AuthorizationRequest => ({ identity: identityFor(actor), toolCall, ...(approval !== undefined ? { approval } : {}), ...over });
-const outcome = async (g: PolicyGateway, req: AuthorizationRequest): Promise<string> => { const r = await g.authorize(req); return `${r.decision} ${r.reason}`; };
+/** `DECISION <full intern årsak>` fra policy-journalen (utad er et v2-avslag en av de fem grove kodene, fiks-runde 1 / B-M1; grensen låses i policy-modulens `wpmc7-fix1-boundary`). */
+const outcome = async (g: PolicyGateway, req: AuthorizationRequest): Promise<string> => {
+  const r = await g.authorize(req);
+  const journal = g.auditLog.find((event) => event.decision_id === r.decision_id);
+  return `${r.decision} ${journal?.reason ?? r.reason}`;
+};
 
 describe("D. Policy Gateway mot Postgres-adapterne (enforce)", () => {
   it("klasse D i den eksterne tenanten: gyldig v2-godkjenning gir ALLOW og en komplett v2-rad; replay gir DENY med revisjon (trinn consume) og signal", async () => {

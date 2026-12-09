@@ -6,6 +6,7 @@ import {
   authorityAuditPayload,
   authorityResolveStoredReason,
   clientSafeAuthorityReason,
+  isSafetySwitchAction,
   type ApprovalV2DenialCode,
   type AuthorityAuditType,
   type AuthorityPolicy,
@@ -95,6 +96,8 @@ export class AuthorityV2Gate {
     const config = this.options.authority;
     const tenantControl = config !== undefined && config.owner_tenants.includes(identity.tenant_id) ? "owner_sovereign" : "other";
     const shape = approvalShapeOf(request.approval);
+    // B-M2: en sikkerhetsbryter (kill switch, selvgjenoppretting) nektes aldri av en policyfeil; legacy-regelverket avgjør. Klasse A har ingen klasseregler å hoppe over.
+    const safety = cls !== "A" && isSafetySwitchAction(toolCall.tool_id, toolCall.action);
 
     // Fakta leses kun når de trengs: klasse A leser aldri policyen, med mindre en kryss-enhet-handling (PC-1) er i spill (da MÅ policyversjonen være den ekte).
     let facts: AuthorityFacts = { policy: null, policy_unreadable: false, requester_roles: [] };
@@ -104,8 +107,8 @@ export class AuthorityV2Gate {
         facts = await this.options.facts.load(identity.tenant_id, identity.person_id);
       } catch {
         this.factFailures += 1;
-        // Fail closed: faktakilden kunne ikke leses. `enforce` nekter; `observe` observerer og lar dagens beslutning gjelde.
-        if (enforce) {
+        // Fail closed: faktakilden kunne ikke leses. `enforce` nekter (unntatt en sikkerhetsbryter); `observe` observerer og lar dagens beslutning gjelde, og en sikkerhetsbryter i `enforce` gjør det samme (kun en observasjon: v2 kunne ikke vurdere den, v1 avgjør).
+        if (enforce && !safety) {
           await this.record(AUTHORITY_AUDIT_TYPES.denied, "DENY", request, identity, toolCall, authorityResolveStoredReason("policy_unreadable"), { stage: "resolve", policy_version: null, contract: shape, pc1: false, reasons: ["policy_unreadable"] });
           return { kind: "deny", reason: authorityResolveStoredReason("policy_unreadable") };
         }
@@ -132,6 +135,10 @@ export class AuthorityV2Gate {
     if (decision.pc1) await this.signal("pc1_hit", identity, "pc1_cross_entity");
     if (facts.policy !== null) await this.noteVersion(identity, facts.policy.version);
     const common = { stage: "resolve" as const, policy_version: decision.policy_version, contract: shape, pc1: decision.pc1, reasons: decision.reasons as readonly string[] };
+    // B-M2: en sikkerhetsbryter med en uleselig policyrad slipper gjennom (resolveren nekter den ikke), men revisjonen viser at v2 ikke kunne vurdere den (`authority.would_deny`, decision ALLOW).
+    if (enforce && safety && facts.policy_unreadable) {
+      await this.record(AUTHORITY_AUDIT_TYPES.would_deny, "ALLOW", request, identity, toolCall, authorityResolveStoredReason("policy_unreadable"), { stage: "resolve", policy_version: null, contract: shape, pc1: decision.pc1, reasons: ["policy_unreadable"] });
+    }
 
     if (!enforce) {
       // OBSERVE: aldri en atferdsendring. Kun «ville nektet» og «ville krevd godkjenning» (ikke når en v2-godkjenning allerede er framlagt).

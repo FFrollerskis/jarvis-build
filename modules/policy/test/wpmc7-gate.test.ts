@@ -10,7 +10,7 @@ import {
   type ToolCall
 } from "@jarvis/contracts";
 import { InMemoryNonceStore, RepeatDetector, clientSafeStoredReason, type AuthorizationRequest, type PolicyGateway } from "../src/index.ts";
-import { ACTORS, PAYMENT, POLICIES, POLICY_B_NEXT, RECIPIENT, TENANT_A, TENANT_B, derivePolicy, makeWorld, paymentParams, policyRecord, type Actor, type World } from "./support/mc7-harness.ts";
+import { ACTORS, PAYMENT, POLICIES, POLICY_B_NEXT, RECIPIENT, TENANT_A, TENANT_B, derivePolicy, internalReason, makeWorld, paymentParams, policyRecord, type Actor, type World } from "./support/mc7-harness.ts";
 
 /**
  * WP-MC7 K6/K10: gate + Policy Gateway-inngangen. Blokkene: (1) `off` er et strukturelt no-op, (2) `observe` endrer ALDRI en avgjørelse (differensial mot `off` over en stor matrise og mot en uavhengig legacy-orakel), (3) `enforce`: resolver-utfall
@@ -42,9 +42,10 @@ function v2For(world: World, approver: Actor, requester: Actor, toolCall: ToolCa
   return world.sign(approver, { tool_id: toolCall.tool_id, action: toolCall.action, parameters: toolCall.parameters as Record<string, JsonValue>, requester, policy_version: policyVersion, ...binding, ...over });
 }
 
+/** `DECISION <full intern årsak>`: den interne årsaken står i policy-journalen (utad er et v2-avslag en av de fem grove kodene fra fiks-runde 1 / B-M1; grensen låses i `wpmc7-fix1-boundary.test.ts`). */
 async function outcome(gateway: PolicyGateway, request: AuthorizationRequest): Promise<string> {
   const result = await gateway.authorize(request);
-  return `${result.decision} ${result.reason}`;
+  return `${result.decision} ${internalReason(gateway, result)}`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -411,7 +412,8 @@ describe("4. v2-godkjenningsstien (tenant B)", () => {
     // en annen avgjørelse for samme godkjenning: commit feiler
     const second = await gateway.authorize(req(world, ACTORS.bOwner, UNLOCK, approval, { deferNonceConsumption: true }));
     expect(second.reason).toBe("class_d_v2_valid_signed_approval_pending_commit");
-    expect(await second.commit?.()).toEqual({ ok: false, reason: "class_d_v2_nonce_already_used" });
+    // utad (til Tool Gateway, klient og modell) er avslaget den grove koden; journalen har den fulle (B-M1)
+    expect(await second.commit?.()).toEqual({ ok: false, reason: "approval_invalid" });
     expect(second.commit_decision_id).toBeTypeOf("string");
     const journal = gateway.auditLog.find((event) => event.decision_id === second.commit_decision_id);
     expect(journal?.decision).toBe("DENY");
@@ -524,7 +526,8 @@ describe("5. TOCTOU: tilstanden endres mellom verifisering og forbruk", () => {
       const approval = v2For(world, ACTORS.bOwner, ACTORS.bOwner, UNLOCK, 1);
       const results = await Promise.all(Array.from({ length: parallel }, () => gateway.authorize(req(world, ACTORS.bOwner, UNLOCK, approval))));
       expect(results.filter((r) => r.decision === "ALLOW"), `n=${parallel}`).toHaveLength(1);
-      expect(results.filter((r) => r.reason === "class_d_v2_nonce_already_used"), `n=${parallel}`).toHaveLength(parallel - 1);
+      expect(results.filter((r) => internalReason(gateway, r) === "class_d_v2_nonce_already_used"), `n=${parallel}`).toHaveLength(parallel - 1);
+      expect(results.filter((r) => r.decision === "DENY").every((r) => r.reason === "approval_invalid"), `n=${parallel}`).toBe(true);
     }
   });
 
@@ -670,7 +673,12 @@ describe("6. revisjon, signaler og robusthet", () => {
       [ACTORS.bOwner, UNLOCK, v2For(world, ACTORS.bAud, ACTORS.bOwner, UNLOCK, 1)],
       [ACTORS.bOwner, UNLOCK, v2For(world, ACTORS.bOwner, ACTORS.bOwner, UNLOCK, 9)]
     ];
-    for (const [actor, call, approval] of cases) stored.add((await gateway.authorize(req(world, actor, call, approval))).reason);
+    for (const [actor, call, approval] of cases) {
+      const result = await gateway.authorize(req(world, actor, call, approval));
+      stored.add(internalReason(gateway, result));
+      // grensen (B-M1): det som når utsiden ER allerede den grove koden for det lagrede avslaget
+      expect(result.reason).toBe(clientSafeStoredReason(internalReason(gateway, result)));
+    }
     expect(stored.size).toBeGreaterThanOrEqual(5);
     for (const reason of stored) {
       const client = clientSafeStoredReason(reason);
