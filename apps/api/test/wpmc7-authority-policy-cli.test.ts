@@ -45,11 +45,11 @@ async function tenant(relation: "external" | "owner_controlled" | null): Promise
 }
 
 interface Run { code: number; out: string; err: string }
-async function cli(argv: string[], over: { files?: Record<string, string>; stdin?: string; mode?: "off" | "observe" | "enforce" } = {}): Promise<Run> {
+async function cli(argv: string[], over: { files?: Record<string, string>; stdin?: string; mode?: "off" | "observe" | "enforce"; owner?: string } = {}): Promise<Run> {
   const out: string[] = [];
   const err: string[] = [];
   const code = await runAuthorityPolicyCli(argv, {
-    owner: { owner_person_id: OWNER, owner_tenant_id: "t-eier" }, pool: admin, io: { out: (l) => out.push(l), err: (l) => err.push(l) },
+    owner: { owner_person_id: over.owner ?? OWNER, owner_tenant_id: "t-eier" }, pool: admin, io: { out: (l) => out.push(l), err: (l) => err.push(l) },
     authorityV2Mode: over.mode ?? "enforce",
     readFile: (path) => { const text = over.files?.[path]; if (text === undefined) throw new Error("ENOENT"); return text; },
     readStdin: async () => { if (over.stdin === undefined) throw new Error("no_stdin"); return over.stdin; }
@@ -192,6 +192,22 @@ describe("D: seed", () => {
 describe("E: publish", () => {
   const FILE = "/policy/ny.json";
 
+  it("en avvist skriving (aktøren finnes ikke) gir exit 3 og `avvist: actor_invalid`, aldri «Utført», og ingenting skrives", async () => {
+    const t = await tenant("external");
+    const seeded = await cli(["seed", "--tenant", t, "--kind", "external", "--reason", "oppstart", "--confirm", t], { owner: "p-finnes-ikke" });
+    expect(seeded.code).toBe(3);
+    expect(seeded.err).toContain("avvist: actor_invalid");
+    expect(seeded.out).not.toContain("Utført");
+    expect(await rows(t)).toEqual([]);
+    const ok = await cli(["seed", "--tenant", t, "--kind", "external", "--reason", "oppstart", "--confirm", t]);
+    expect(ok.code).toBe(0);
+    const next = derived((p) => { p.approval.max_ttl_ms = 120_000; });
+    const refused = await cli(["publish", "--tenant", t, "--file", FILE, "--reason", "forsøk", "--confirm", t], { files: { [FILE]: json(next) }, owner: "p-finnes-ikke" });
+    expect(refused.code).toBe(3);
+    expect(refused.err).toContain("avvist: actor_invalid");
+    expect((await rows(t)).map((r) => r.version)).toEqual([1]);
+  });
+
   it("neste versjon fra fil: dry-run viser endringene mot gjeldende, bekreftelse skriver versjon 2 (forrige + 1) med kjeden ubrutt", async () => {
     const t = await tenant("external");
     await cli(["seed", "--tenant", t, "--kind", "external", "--reason", "oppstart", "--confirm", t]);
@@ -199,6 +215,7 @@ describe("E: publish", () => {
     const dry = await cli(["publish", "--tenant", t, "--file", FILE, "--reason", "utvid"], { files: { [FILE]: json(next) } });
     expect(dry.code).toBe(0);
     expect(dry.out).toContain("DRY-RUN");
+    expect(dry.out).toMatch(/: versjon 2, kontrollsum [0-9a-f]{64}/);
     expect(dry.out).toContain("endringer mot v1:");
     expect(dry.out).toContain("classes.B.roles");
     expect(dry.out).toContain("approval.approver_roles");

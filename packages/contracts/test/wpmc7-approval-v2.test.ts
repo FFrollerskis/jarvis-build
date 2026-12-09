@@ -402,6 +402,15 @@ describe("G: PC-1 (juridisk-enhet-grensen) er deterministisk og fail closed", ()
     expect(assessCrossEntity({ tool_id: "notes", action: "create", parameters: inherited, identity_tenant_id: "tenant-a" })).toEqual({ kind: "none" });
   });
 
+  it("kryss-enhet-ekstraktoren (direkte): to mål-nøkler som peker på ULIKE tenants gir ingen binding, samme tenant i to nøkler er ett mål", () => {
+    const rule = approvalBindingRule("memory", "copy_to_tenant");
+    expect(rule?.kind).toBe("cross_entity");
+    expect(rule?.extract({ target_tenant_id: "tenant-b", destination_tenant_id: "tenant-c" })).toBeNull();
+    expect(rule?.extract({ target_tenant_id: "tenant-b", to_tenant_id: "tenant-b" })).toEqual({ amount: null, currency: null, target: "tenant-b" });
+    expect(rule?.extract({ target_tenant_id: "tenant-b" })).toEqual({ amount: null, currency: null, target: "tenant-b" });
+    expect(rule?.extract({})).toBeNull();
+  });
+
   it("den lukkede listen er stabil og utvides kun bevisst (6 reserverte navn)", () => {
     expect([...PC1_CROSS_ENTITY_ACTIONS]).toEqual([
       "finance.transfer_between_entities", "finance.submit_intercompany_payment", "memory.copy_to_tenant", "memory.move_to_tenant", "data.export_to_tenant", "data.share_with_tenant"

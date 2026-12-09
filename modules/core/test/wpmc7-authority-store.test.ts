@@ -92,6 +92,19 @@ describe("A. PgApproverRegistryV2", () => {
     expect(await registry().approverFactsFor("d-finnes-ikke", w.tenantA)).toBeUndefined();
   });
 
+  it("oppslaget er tenant-skopet av SQL-en selv, ikke bare av RLS (admin-pool omgår RLS): samme person med ulike roller i to tenants gir alltid rollene til DEN tenanten oppslaget gjelder", async () => {
+    const { multiA, multiB } = w.actors;
+    const bypass = new PgApproverRegistryV2(db.admin);
+    const inB = await bypass.approverFactsFor(multiB.device, w.tenantB);
+    expect(inB?.device_tenant_id).toBe(w.tenantB);
+    expect([...(inB?.membership.roles ?? [])]).toEqual(["viewer_auditor"]);
+    expect(inB?.membership.limits).toEqual({});
+    const inA = await bypass.approverFactsFor(multiA.device, w.tenantA);
+    expect([...(inA?.membership.roles ?? [])]).toEqual(["finance"]);
+    expect(inA?.membership.limits).toEqual({ approval_limit_minor: 50_000, approval_currency: "NOK" });
+    expect(await bypass.approverFactsFor(multiB.device, w.tenantA)).toBeUndefined();
+  });
+
   it("en medlemskapsendring gjelder UMIDDELBART (ingen cache) og øker epoken: status, roller, grenser og vindu", async () => {
     const actor = w.actors.aOps;
     const before = await registry().approverFactsFor(actor.device, actor.tenant);
@@ -284,6 +297,26 @@ describe("D. AuthorityPolicyService", () => {
     expect(current.state === "ok" ? current.record.version : 0).toBe(2);
     const history = await runtime().history(tenant);
     expect(history.map((h) => [h.version, h.supersedes, h.readable, h.created_by])).toEqual([[2, 1, true, `person:${owner}`], [1, null, true, `person:${owner}`]]);
+  });
+
+  it("versjonstaket: ved 2147483647 nektes en ny versjon som `version_limit` (aldri en rå overflyt-feil), og ingenting skrives", async () => {
+    const { tenant, owner } = await freshTenantWithOwner("vlimit");
+    const policy = AuthorityPolicyService.defaultPolicyFor("owner");
+    // tellerens øvre ende nås kun ved å slå av innsettingsvakten ett øyeblikk (admin, test); kjeden ellers er hullfri
+    await db.admin.query("ALTER TABLE authority_policies DISABLE TRIGGER authority_policies_insert_guard");
+    try {
+      await db.admin.query(
+        "INSERT INTO authority_policies (tenant_id, version, policy, policy_digest, created_by, reason, supersedes) VALUES ($1, 2147483647, $2::jsonb, $3, 'system:test_seed', 'test', 2147483646)",
+        [tenant, JSON.stringify(policy), authorityPolicyDigest(policy)]
+      );
+    } finally {
+      await db.admin.query("ALTER TABLE authority_policies ENABLE TRIGGER authority_policies_insert_guard");
+    }
+    expect(await admin().publish({ tenant_id: tenant, policy, reason: "forsøk over taket", actor_person_id: owner })).toEqual({ ok: false, code: "version_limit" });
+    expect(Number((await db.admin.query("SELECT count(*) AS n FROM authority_policies WHERE tenant_id = $1", [tenant])).rows[0].n)).toBe(1);
+    // vakten er på igjen: også databasen avviser en ny versjon over taket (overflyt i `siste + 1`), og ingenting ble skrevet
+    await expect(db.admin.query("INSERT INTO authority_policies (tenant_id, version, policy, policy_digest, created_by, reason, supersedes) VALUES ($1, 5, $2::jsonb, $3, 'system:test_seed', 'test', 4)", [tenant, JSON.stringify(policy), authorityPolicyDigest(policy)])).rejects.toThrow();
+    expect(Number((await db.admin.query("SELECT count(*) AS n FROM authority_policies WHERE tenant_id = $1", [tenant])).rows[0].n)).toBe(1);
   });
 
   it("ugyldig policy, begrunnelse, aktør og tenant avvises FØR noe skrives (lukkede koder)", async () => {

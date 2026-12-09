@@ -131,6 +131,14 @@ describe("A. håndskrevne rader", () => {
     expect(reasons({ capability_class: "C", policy: strict, auth_strength: "passive" })).toEqual(["auth_strength_insufficient"]);
   });
 
+  it("klasse D `deny`-regelen nekter klasse D uansett (suveren eier, framlagt v2-godkjenning), men rører ikke de andre klassene", () => {
+    const denyD = record(asPolicy((p) => { p["classes"]["D"] = { authority: "deny", min_auth_strength: "passive" }; }));
+    expect(reasons({ capability_class: "D", policy: denyD })).toEqual(["class_denied_by_policy"]);
+    expect(reasons({ capability_class: "D", policy: denyD, approval_shape: "v2" })).toEqual(["class_denied_by_policy"]);
+    expect(reasons({ capability_class: "D", policy: denyD, tenant_control: "other", sovereign: false })).toEqual(["class_denied_by_policy"]);
+    for (const cls of ["A", "B", "C"]) expect(decision({ capability_class: cls, policy: denyD }), cls).toBe("allow");
+  });
+
   it("flere avslagsårsaker kommer i FAST rekkefølge (kun-lese, klasse, rolle, styrke)", () => {
     const policy = record(asPolicy((p) => { p["classes"]["B"] = { authority: "roles", roles: ["finance"], min_auth_strength: "signed" }; }));
     expect(reasons({ tenant_control: "other", sovereign: false, capability_class: "B", policy, requester_roles: ["owner"], auth_strength: "passive" })).toEqual(["role_not_permitted", "auth_strength_insufficient"]);

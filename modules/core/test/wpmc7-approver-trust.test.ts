@@ -108,6 +108,19 @@ describe("B. enforce", () => {
     }
   });
 
+  it("enforce: HVER nektelse revideres (ingen dedupe som i observe): tre nektelser av samme enhet gir tre `device.trust_denied`-rader", async () => {
+    const actor = w.actors.bFin;
+    try {
+      await w.setTrust(actor, "limited");
+      const before = (await audits(actor.tenant, DEVICE_TRUST_AUDIT_TYPES.denied, actor.device)).length;
+      const reg = registry("enforce");
+      for (let i = 0; i < 3; i += 1) expect(await reg.approverFor(actor.device, actor.tenant)).toBeUndefined();
+      expect((await audits(actor.tenant, DEVICE_TRUST_AUDIT_TYPES.denied, actor.device)).length).toBe(before + 3);
+    } finally {
+      await w.restore(actor);
+    }
+  });
+
   it("en enhet uten verifisert innrullingsmåte (posture mangler) kan ikke godkjenne klasse D; med innrullingsmåte kan den", async () => {
     const actor = w.actors.aAud;
     try {

@@ -1,0 +1,386 @@
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import {
+  APPROVAL_BINDING_RULES, APPROVAL_FINANCE_MAX_AMOUNT, APPROVAL_MAX_CLOCK_SKEW_MS, APPROVAL_V2_DENIAL_CODES, APPROVAL_V2_MAX_TTL_MS, AUTHORITY_ALLOW_REASONS, AUTHORITY_APPROVAL_REASONS, AUTHORITY_AUDIT_STAGES,
+  AUTHORITY_AUDIT_TYPES, AUTHORITY_CLIENT_REASONS, AUTHORITY_DENY_REASONS, AUTHORITY_POLICY_MAX_BYTES, AUTHORITY_POLICY_MAX_EXTRA_ACTIONS, AUTHORITY_POLICY_MAX_THRESHOLDS, AUTHORITY_REASONS,
+  AUTHORITY_READ_ONLY_ROLES, AUTHORITY_ROLES, AUTHORITY_ROLES_ACTIVE, AUTHORITY_SIGNAL_KINDS, AUTHORITY_V2_MODES, EXTERNAL_TENANT_POLICY_TEMPLATE, IMPLICIT_POLICY_VERSION, MC_AUTHORITY_V2_ENV, OWNER_DEFAULT_POLICY,
+  PC1_CROSS_ENTITY_ACTIONS, PC1_TARGET_TENANT_KEYS, POLICY_VERSION_MAX, authorityV2ConfigProblems, authorityV2Mode, clientSafeAuthorityReason, type AuthorityPolicy
+} from "@jarvis/contracts";
+
+/**
+ * WP-MC7: dokumentvakt for `docs/runbooks/WPMC7_AUTHORITY_V2.md`. Runbooken er en del av leveransen (utrulling AV -> observe -> enforce, policy-CLI på NAS, rollback, ærlig NOT VERIFIED/DEFERRED/PARTIAL) og skal ikke råtne:
+ *  - den har de påkrevde seksjonene i fast rekkefølge, og K1-K12 står med status,
+ *  - hver kode-/skriptsti den nevner finnes, og hver `wpmc7-*`-test den peker på finnes,
+ *  - tabellene (roller, standardpolicyer, årsakskoder, PC-1-listen, bindingene, de 41 avslagskodene, revisjonstyper og signaler) er det koden faktisk har, rad for rad og celle for celle (en ny verdi i koden uten dokumentasjon feiler),
+ *  - flagget, oppstartsmeldingene, CLI-kommandoene og SQL-en i utrullingen finnes i koden/skjemaet,
+ *  - den er ærlig (NOT VERIFIED, DEFERRED/PARTIAL, ingen MC-13a-kode) og har ingen plassholdere, e-postadresser eller personnavn.
+ */
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const doc = readFileSync(join(ROOT, "docs/runbooks/WPMC7_AUTHORITY_V2.md"), "utf8");
+const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
+
+function expandBraces(path: string): string[] {
+  const m = /^(.*)\{([^{}]+)\}(.*)$/.exec(path);
+  return m === null ? [path] : (m[2] as string).split(",").flatMap((alt) => expandBraces(`${m[1]}${alt}${m[3]}`));
+}
+
+function findTest(name: string): boolean {
+  const roots = ["apps", "modules", "packages", "ops"].map((r) => join(ROOT, r));
+  const walk = (dir: string): boolean => {
+    for (const entry of readdirSync(dir)) {
+      if (entry === "node_modules" || entry === ".git") continue;
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) {
+        if (walk(full)) return true;
+      } else if (entry === `${name}.test.ts` || entry === `${name}.test.mjs`) return true;
+    }
+    return false;
+  };
+  return roots.some(walk);
+}
+
+/** Teksten i seksjon `n` (fra overskriften til neste `## `). */
+function section(n: number): string {
+  const start = doc.search(new RegExp(`^## ${n}\\. `, "m"));
+  expect(start, `seksjon ${n} finnes`).toBeGreaterThanOrEqual(0);
+  const rest = doc.slice(start + 3);
+  const next = rest.search(/^## \d+\. /m);
+  return next < 0 ? rest : rest.slice(0, next);
+}
+
+/** Radene i en markdown-tabell som starter med et gitt prefiks, som celler uten backticks (en escapet pipe `\|` i en celle bevares som `|`). */
+function rowsStartingWith(text: string, prefix: RegExp): string[][] {
+  return text
+    .split("\n")
+    .filter((l) => l.startsWith("|") && prefix.test(l))
+    .map((l) => l.replaceAll("\\|", "\u0000").split("|").slice(1, -1).map((c) => c.trim().replaceAll("`", "").replaceAll("\u0000", "|")));
+}
+
+describe("struktur og ærlighet", () => {
+  it("har de påkrevde seksjonene i fast rekkefølge (§16 = Rollback, §17 = Mutanter, §18 = begrensninger/NOT VERIFIED)", () => {
+    const headings = [...doc.matchAll(/^## (\d+)\. (.+)$/gm)].map((m) => [Number(m[1]), m[2] as string] as const);
+    expect(headings.map(([n]) => n)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+    const titles: Array<[number, RegExp]> = [
+      [1, /Status og omfang \(K1-K12\)/], [2, /Modellen: et overlegg som kun kan stramme/], [3, /Roller \(Day-1\)/], [4, /Policyformat, versjoner og standardpolicyer/], [5, /AuthorityResolver: rekkefølge og årsakskoder/],
+      [6, /PC-1: juridisk-enhet-grensen/], [7, /Godkjenning v2: kontrakten og bindingene/], [8, /Verifikator v2: rekkefølge og avslagskoder/], [9, /Engangsforbruket og TOCTOU/], [10, /policy_version-kilden for MC-3/],
+      [11, /AU6-vakten/], [12, /Revisjon og signaler/], [13, /Flagg og oppstart/], [14, /Utrulling AV -> observe -> enforce/], [15, /Policy-CLI på NAS/], [16, /^Rollback$/], [17, /^Mutanter$/], [18, /NOT VERIFIED, PARTIAL og DEFERRED/]
+    ];
+    for (const [n, title] of titles) expect(headings.find(([h]) => h === n)?.[1], `§${n}`).toMatch(title);
+    // migrasjonene peker på runbooken
+    for (const file of ["165_authority_policies.sql", "166_approvals_v2.sql"]) expect(read(`modules/core/src/db/migrations/${file}`), file).toContain("docs/runbooks/WPMC7_AUTHORITY_V2.md");
+  });
+
+  it("er ærlig: status NOT VERIFIED, flagg AV = main, D-64 uten kjernebeslutning, DEFERRED/PARTIAL er navngitt, og ingen plassholdere", () => {
+    expect(doc).toMatch(/IKKE KJØRT MOT NAS-en, INGENTING ER `VERIFIED`/);
+    expect(doc).toContain(`\`${MC_AUTHORITY_V2_ENV}\``);
+    expect(doc).toContain("**flagg AV = main**");
+    expect(doc).toContain("`CORE_DEPENDENCY_DECISION_REQUIRED=false`");
+    expect(doc).toContain("`JARVIS_CANONICAL`");
+    for (const text of [
+      "**DEFERRED: andre enhet (distinct-device) i produksjon.**",
+      "**DEFERRED: mottaker for sikkerhetssignalene.**",
+      "**PARTIAL: klient-UI på signeringsenheten.**",
+      "**PARTIAL: tellerne i gaten**",
+      "**PARTIAL: v1-godkjenninger lever videre**",
+      "**Residual (konsum): snapshot, ikke radlås**",
+      "**Residual: en ny policyversjon ugyldiggjør utestående v2-godkjenninger og versjonsbundne grants**",
+      "**Residual: eldre enheter.**",
+      "**Residual: PC-1-listen er kode-eid og lukket;**",
+      "**Residual: forespørrer og godkjenner kan være samme person**",
+      "INGEN MC-13a-kode er med i denne pakken",
+      "**NOT VERIFIED: INGENTING er kjørt mot NAS-en**",
+      "**EIERHANDLING - ikke slå `enforce` PÅ i produksjon**"
+    ]) expect(doc, text).toContain(text);
+    expect(doc).not.toMatch(/PLASSHOLDER|ERSTATTES|TODO|TBD|FIXME|XXX/);
+    expect(doc.length).toBeGreaterThan(20_000);
+  });
+
+  it("har ingen e-postadresser, telefonnumre, URL-er med brukernavn eller personnavn (offentlig repo)", () => {
+    expect(doc).not.toMatch(/[A-Za-z0-9._-]+@[A-Za-z0-9.-]+\.[a-z]{2,}/);
+    // telefonnumre: gruppert med skilletegn (også landskode) eller et frittstående åttesifret tall (lange tellere som 2147483647 er ingen telefonnumre)
+    expect(doc).not.toMatch(/(?<![\d])(?:\+\d{2}[ -]?)?\d{2}[ -]\d{2}[ -]\d{2}[ -]\d{2}(?![\d])/);
+    expect(doc).not.toMatch(/(?<![\d.])[2-9]\d{7}(?![\d])/);
+    // navnene bygges ved kjøring: selve vakten skal heller ikke skrive dem ut i et offentlig repo
+    const forbidden = new RegExp([["Tob", "ias"], ["tswork", "flow"], ["FFroller", "skis"]].map((parts) => parts.join("")).join("|"));
+    expect(doc).not.toMatch(forbidden);
+  });
+});
+
+describe("dokumentet følger koden", () => {
+  it("hver sti i backticks finnes (klammeutvidelse støttes)", () => {
+    const paths = [...new Set([...doc.matchAll(/`((?:apps|modules|packages|ops|infra|docs|config)\/[A-Za-z0-9_./{},-]+\.[a-z]+)`/g)].map((m) => m[1] as string))].flatMap(expandBraces);
+    expect(paths.length).toBeGreaterThan(25); // sanity: skanneren finner stiene
+    expect(paths.filter((p) => !existsSync(join(ROOT, p)))).toEqual([]);
+  });
+
+  it("hver `wpmc7-*`-test dokumentet peker på finnes", () => {
+    const names = [...new Set([...doc.matchAll(/`(wpmc7-[a-z0-9-]+)`/g)].map((m) => m[1] as string))];
+    expect(names.length).toBeGreaterThanOrEqual(13);
+    expect(names.filter((n) => !findTest(n))).toEqual([]);
+  });
+
+  it("§1: K1-K12 står hver med en status (LUKKET, og DEFERRED/PARTIAL der koden har det), og MC-4a-kravet er lukket bak flagget for begge konsumenter", () => {
+    const rows = rowsStartingWith(section(1), /^\| K\d+ /);
+    expect(rows.map((r) => (r[0] as string).split(" ")[0])).toEqual(["K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8", "K9", "K10", "K11", "K12"]);
+    for (const row of rows) expect(row[1], row[0]).toMatch(/^LUKKET/);
+    expect(rows.find((r) => (r[0] as string).startsWith("K5 "))?.[1]).toContain("DEFERRED");
+    expect(rows.find((r) => (r[0] as string).startsWith("K6 "))?.[1]).toContain("PARTIAL");
+    expect(rows.find((r) => (r[0] as string).startsWith("K10 "))?.[1]).toContain("DEFERRED");
+    expect(rows.find((r) => (r[0] as string).startsWith("K7 "))?.[1]).toContain("kun enforce");
+    for (const text of ["`modules/policy/src/approval-verifier.ts`", "`modules/vision/src/capture.ts`", "`modules/core/src/services/device-service.ts`"]) expect(section(1), text).toContain(text);
+  });
+
+  it("§2: modusene er de tre koden har, og `observe` endrer aldri utfallet", () => {
+    expect(AUTHORITY_V2_MODES).toEqual(["off", "observe", "enforce"]);
+    const rows = rowsStartingWith(section(2), /^\| `(off|observe|enforce)` \|/);
+    expect(rows.map((r) => r[0])).toEqual([...AUTHORITY_V2_MODES]);
+    expect(rows[1]?.[1]).toContain("utfallet endres ALDRI");
+    for (const t of ["v2 er et **overlegg** på dagens beslutning", "`classes.C.authority = roles`", "`class_c_policy_role`", "`require_approval_v2`", "Alt annet strammer kun inn"]) expect(section(2), t).toContain(t);
+  });
+
+  it("§3-tabellen (roller) er MC-2-vokabularet, Day-1-aktive og kun-lese-rollene, rad for rad", () => {
+    const rows = rowsStartingWith(section(3), /^\| `[a-z_]+` \|/);
+    expect(rows.map((r) => r[0])).toEqual([...AUTHORITY_ROLES]);
+    expect(AUTHORITY_ROLES).toHaveLength(9);
+    expect(AUTHORITY_ROLES_ACTIVE).toEqual(["owner", "viewer_auditor", "system"]);
+    for (const row of rows) {
+      const role = row[0] as string;
+      expect(row[1], `${role}: Day-1`).toBe((AUTHORITY_ROLES_ACTIVE as readonly string[]).includes(role) ? "aktiv" : "modellert");
+      expect(row[2], `${role}: autoritetslister`).toBe((AUTHORITY_READ_ONLY_ROLES as readonly string[]).includes(role) ? "aldri" : "ja");
+    }
+    expect([...AUTHORITY_READ_ONLY_ROLES]).toEqual(["viewer_auditor"]);
+    for (const t of ["det finnes ingen rolle `service`", "`role_not_activated`", "En delegat (identitet med `delegation_id`) arver aldri rolleautoritet"]) expect(section(3), t).toContain(t);
+  });
+
+  it("§4: standardpolicyene er `OWNER_DEFAULT_POLICY` og `EXTERNAL_TENANT_POLICY_TEMPLATE`, celle for celle, og grensene er det koden har", () => {
+    const cls = (p: AuthorityPolicy, c: "B" | "C" | "D"): string => {
+      const rule = p.classes[c];
+      if (c === "D") return `${rule.authority} / ${rule.min_auth_strength}`;
+      return `${rule.authority} / ${rule.roles.length === 0 ? "-" : rule.roles.join(",")} / ${rule.min_auth_strength}`;
+    };
+    const expected = (p: AuthorityPolicy): Record<string, string> => ({
+      "classes.B": cls(p, "B"), "classes.C": cls(p, "C"), "classes.D": cls(p, "D"), "approval.contract_min": String(p.approval.contract_min), "approval.approver_roles": p.approval.approver_roles.join(","),
+      "approval.max_ttl_ms": String(p.approval.max_ttl_ms), "approval.require_limit_for_amount": String(p.approval.require_limit_for_amount), "approval.distinct_device_always": String(p.approval.distinct_device_always),
+      "cross_entity.require_distinct_device": String(p.cross_entity.require_distinct_device)
+    });
+    const rows = rowsStartingWith(section(4), /^\| `(classes\.[BCD]|approval\.[a-z_]+|cross_entity\.[a-z_]+)` \|/);
+    expect(rows).toHaveLength(9);
+    const owner = expected(OWNER_DEFAULT_POLICY);
+    const external = expected(EXTERNAL_TENANT_POLICY_TEMPLATE);
+    for (const row of rows) {
+      expect(row[1], `${row[0]}: eier-standard`).toBe(owner[row[0] as string]);
+      expect(row[2], `${row[0]}: ekstern mal`).toBe(external[row[0] as string]);
+    }
+    expect(OWNER_DEFAULT_POLICY.thresholds).toEqual([]);
+    expect(OWNER_DEFAULT_POLICY.cross_entity.extra_actions).toEqual([]);
+    const limits = section(4);
+    expect(limits).toContain(`${AUTHORITY_POLICY_MAX_BYTES} byte`);
+    expect(AUTHORITY_POLICY_MAX_BYTES).toBe(16_384);
+    expect(limits).toMatch(new RegExp(`Terskler \\| høyst ${AUTHORITY_POLICY_MAX_THRESHOLDS} \\|`));
+    expect(limits).toMatch(new RegExp(`Ekstra kryss-enhet-handlinger \\| høyst ${AUTHORITY_POLICY_MAX_EXTRA_ACTIONS} \\|`));
+    expect(limits).toContain(`1000 ms til ${APPROVAL_V2_MAX_TTL_MS} ms (5 minutter)`);
+    expect(APPROVAL_V2_MAX_TTL_MS).toBe(5 * 60 * 1000);
+    expect(limits).toContain(`1..${POLICY_VERSION_MAX}`);
+    expect(IMPLICIT_POLICY_VERSION).toBe(0);
+    for (const t of ["**Versjon 0 er den implisitte kode-standarden**", "`no_policy_external_tenant`", "kan bare **seede versjon 1**", "`policy_unreadable`", "`policy_format` er literalen 1"]) expect(limits, t).toContain(t);
+  });
+
+  it("§5-tabellen (resolverens årsaker) er `AUTHORITY_REASONS` i rekkefølge, med beslutning og klientkode fra koden", () => {
+    const rows = rowsStartingWith(section(5), /^\| `[a-z_0-9]+` \|/);
+    expect(rows.map((r) => r[0])).toEqual([...AUTHORITY_REASONS]);
+    expect(AUTHORITY_REASONS).toHaveLength(17);
+    const decisionOf = (reason: string): string => ((AUTHORITY_ALLOW_REASONS as readonly string[]).includes(reason) ? "allow" : (AUTHORITY_APPROVAL_REASONS as readonly string[]).includes(reason) ? "require_approval_v2" : "deny");
+    for (const row of rows) {
+      const reason = row[0] as string;
+      expect(row[1], `${reason}: beslutning`).toBe(decisionOf(reason));
+      expect(row[2], `${reason}: klientkode`).toBe(clientSafeAuthorityReason(reason));
+    }
+    expect(AUTHORITY_DENY_REASONS).toHaveLength(12);
+    for (const t of ["`authority_v2_<kode>`", "`class_d_v2_<kode>`", "`class_d_v2_valid_signed_approval`", "`class_d_v2_valid_signed_approval_pending_commit`", "`class_c_policy_role`", "policy, kryss-enhet (PC-1), kun-lese, klasse, rolle, styrke, nedgradering, binding"]) {
+      expect(section(5), t).toContain(t);
+    }
+    const gateway = read("modules/policy/src/policy-gateway.ts");
+    for (const stored of ["class_d_v2_valid_signed_approval", "class_d_v2_valid_signed_approval_pending_commit", "class_c_policy_role"]) expect(gateway, stored).toContain(`"${stored}"`);
+  });
+
+  it("§6: PC-1-listen og mål-nøklene er det koden har, og reglene og taket for utvidelsen står der", () => {
+    const text = section(6);
+    const rows = rowsStartingWith(text, /^\| `[a-z_]+\.[a-z_]+` \|/);
+    expect(rows.map((r) => r[0])).toEqual([...PC1_CROSS_ENTITY_ACTIONS]);
+    expect(PC1_CROSS_ENTITY_ACTIONS).toHaveLength(6);
+    expect(PC1_TARGET_TENANT_KEYS).toHaveLength(5);
+    for (const key of PC1_TARGET_TENANT_KEYS) expect(text, key).toContain(`\`${key}\``);
+    for (const t of [`høyst ${AUTHORITY_POLICY_MAX_EXTRA_ACTIONS}`, "`cross_entity_target_invalid`", "`cross_entity_target_missing`", "`cross_entity_not_listed`", "også en suveren eier", "aldri LLM-avgjort", "kan ikke også være en kryss-enhet-handling"]) expect(text, t).toContain(t);
+    expect(text.split("\n").slice(1).filter((line) => /^\d\. /.test(line))).toHaveLength(4);
+  });
+
+  it("§7: bindingene er `APPROVAL_BINDING_RULES`, rad for rad, og tallene og domenene er det koden har", () => {
+    const text = section(7);
+    const rows = rowsStartingWith(text, /^\| `[a-z_]+\.[a-z_]+` \| (spend|cross_entity) \|/);
+    expect(rows.map((r) => r[0])).toEqual(Object.keys(APPROVAL_BINDING_RULES));
+    expect(Object.keys(APPROVAL_BINDING_RULES)).toHaveLength(10);
+    for (const row of rows) {
+      const rule = APPROVAL_BINDING_RULES[row[0] as string];
+      expect(row[1], row[0]).toBe(rule?.kind);
+      expect(row[2], row[0]).toBe(rule?.kind === "spend" ? "beløp, valuta, mottaker-digest" : "mål-tenant (valgfritt beløp og valuta)");
+    }
+    expect(APPROVAL_FINANCE_MAX_AMOUNT).toBe(1_000_000_000_000);
+    expect(text).toContain("høyst 1000000000000");
+    expect(text).toContain(`${APPROVAL_V2_MAX_TTL_MS} ms (5 minutter`);
+    expect(text).toContain(`${APPROVAL_MAX_CLOCK_SKEW_MS} ms frem i tid`);
+    for (const t of ["`jarvis.signed-approval.v2`", "`jarvis.signed-approval.v2.second-device`", "`policy_version`", "`request_digest`", "`second_device_evidence`", "`expected_amount_ore`", "`expected_currency`", "`expected_recipient`", "`binding_unavailable`", "`approval_downgrade`", "`MAX_AMOUNT_MINOR_UNITS`"]) {
+      expect(text, t).toContain(t);
+    }
+    const contract = read("packages/contracts/src/approval-v2.ts");
+    expect(contract).toContain('APPROVAL_V2_SIGNING_DOMAIN = "jarvis.signed-approval.v2"');
+    expect(contract).toContain('APPROVAL_V2_SECOND_DEVICE_DOMAIN = "jarvis.signed-approval.v2.second-device"');
+  });
+
+  it("§8-tabellen (verifikatorens 41 avslagskoder) er `APPROVAL_V2_DENIAL_CODES` i rekkefølge, med steg og klientkode fra koden", () => {
+    const text = section(8);
+    const rows = rowsStartingWith(text, /^\| \d+ \| `[a-z_0-9]+` \|/);
+    expect(rows.map((r) => r[1])).toEqual([...APPROVAL_V2_DENIAL_CODES]);
+    expect(APPROVAL_V2_DENIAL_CODES).toHaveLength(41);
+    const steps: Array<[number, readonly string[]]> = [
+      [1, ["malformed_approval_v2"]], [2, ["unknown_device", "device_tenant_mismatch", "approver_mismatch"]],
+      [3, ["approver_device_limited", "approver_device_revoked", "approver_device_posture_missing", "approver_device_posture_stale"]],
+      [4, ["approver_membership_missing", "approver_membership_not_active", "approver_membership_not_started", "approver_membership_expired", "approver_org_not_active"]],
+      [5, ["approver_role_not_permitted", "approver_limit_missing", "approver_limit_currency_mismatch", "approver_limit_exceeded"]], [6, ["invalid_signature"]],
+      [7, ["tenant_mismatch", "person_mismatch", "tool_mismatch", "action_mismatch", "parameters_mismatch", "request_digest_mismatch", "policy_version_mismatch", "amount_mismatch", "currency_mismatch", "target_mismatch", "binding_missing", "binding_not_applicable"]],
+      [8, ["issued_in_future", "ttl_exceeded", "expired"]], [9, ["second_device_required", "second_device_unavailable", "second_device_invalid"]],
+      [10, ["nonce_already_used", "nonce_store_error", "approver_epoch_changed", "approver_device_changed", "policy_version_changed"]]
+    ];
+    expect(steps.flatMap(([, codes]) => codes)).toEqual([...APPROVAL_V2_DENIAL_CODES]);
+    const stepOf = new Map(steps.flatMap(([step, codes]) => codes.map((code) => [code, step] as const)));
+    for (const row of rows) {
+      const code = row[1] as string;
+      expect(Number(row[0]), `${code}: steg`).toBe(stepOf.get(code));
+      expect(row[2], `${code}: klientkode`).toBe(clientSafeAuthorityReason(code));
+    }
+    expect([...AUTHORITY_CLIENT_REASONS]).toEqual(["approval_required", "approval_invalid", "approval_not_authorized", "reauthorization_required", "action_not_permitted"]);
+    for (const reason of AUTHORITY_CLIENT_REASONS) expect(text, reason).toContain(`\`${reason}\``);
+    for (const t of ["De 41 kodene", "`second_device_unavailable` (DENY)", "MC-4b er DEFERRED", "En ukjent intern kode mapper til `action_not_permitted`", "brenner ikke engangs-ID-en"]) expect(text, t).toContain(t);
+    // klienten får aldri en annen kode enn de fem
+    for (const code of [...APPROVAL_V2_DENIAL_CODES, ...AUTHORITY_REASONS, "ukjent_kode_x"]) expect(AUTHORITY_CLIENT_REASONS as readonly string[], code).toContain(clientSafeAuthorityReason(code));
+  });
+
+  it("§9: forbruket er én setning, kodene og den ærlige garantien står der, og SQL-en i koden har de tre kontrollene", () => {
+    const text = section(9);
+    for (const t of ["ÉN betinget INSERT", "`ON CONFLICT (nonce) DO NOTHING`", "`approver_device_changed`", "`approver_epoch_changed`", "`policy_version_changed`", "`nonce_already_used`", "`nonce_store_error`", "**Ærlig om garantien:**", "`FOR SHARE` krever UPDATE-rettighet", "READ COMMITTED", "samme rekkefølge enhver godkjenning har"]) {
+      expect(text, t).toContain(t);
+    }
+    const store = read("modules/core/src/services/authority-v2-store.ts");
+    for (const t of ["member AS (", "device AS (", "policy AS (", "ON CONFLICT (nonce) DO NOTHING", "d.trust_state = 'trusted'", "pt.membership_epoch = $16::bigint"]) expect(store, t).toContain(t);
+  });
+
+  it("§10: policy_version-kilden gir null uten rad, kaster ved en uleselig rad, og er kun bundet i enforce (kilden finnes i MC-3 med de reasons dokumentet nevner)", () => {
+    const text = section(10);
+    for (const t of ["`PgPolicyVersionSource.current(tenant)`", "`null`", "KASTER", "`policy_version_unavailable`", "Kilden bindes KUN i `enforce`", "`grant_policy_version_changed`"]) expect(text, t).toContain(t);
+    expect(read("modules/core/src/services/session-grant-service.ts")).toContain("policy_version_unavailable");
+    expect(read("packages/contracts/src/session-grant.ts")).toContain("grant_policy_version_changed");
+    const wiring = read("apps/api/src/authority-v2-wiring.ts");
+    expect(wiring).toContain("grants: enforce ? { policyVersion: new PgPolicyVersionSource(args.pool) } : {},");
+  });
+
+  it("§11-§12: AU6-vakten, revisjonstypene, trinnene og de seks signalene er det koden har", () => {
+    const au6 = section(11);
+    for (const t of ["`enforce` **nekter å starte**", "`external_tenant_in_owner_tenants_refusing_to_start`", "`authority_v2_external_tenant_in_owner_tenants_observed`", "`external_tenant_in_owner_tenants`", "`findExternalOwnerTenants`"]) expect(au6, t).toContain(t);
+    const text = section(12);
+    const audit = rowsStartingWith(text, /^\| `authority\.[a-z_]+` \|/);
+    expect(audit.map((r) => r[0])).toEqual(Object.values(AUTHORITY_AUDIT_TYPES));
+    expect(Object.values(AUTHORITY_AUDIT_TYPES)).toHaveLength(4);
+    expect(audit.map((r) => r[1])).toEqual(["ALLOW", "ALLOW", "DENY", "ALLOW"]);
+    for (const stage of AUTHORITY_AUDIT_STAGES) expect(text, stage).toContain(`\`${stage}\``);
+    expect(AUTHORITY_AUDIT_STAGES).toHaveLength(3);
+    for (const field of ["mode", "stage", "class", "policy_version", "contract", "pc1", "reasons"]) expect(text, field).toContain(`\`${field}\``);
+    const signals = rowsStartingWith(text, /^\| `[a-z_0-9]+` \| /).filter((r) => (AUTHORITY_SIGNAL_KINDS as readonly string[]).includes(r[0] as string));
+    expect(signals.map((r) => r[0])).toEqual([...AUTHORITY_SIGNAL_KINDS]);
+    expect(AUTHORITY_SIGNAL_KINDS).toHaveLength(6);
+    expect(signals.find((r) => r[0] === "class_d_denials_repeated")?.[1]).toContain("5 avslag pr 10 minutter");
+    const gate = read("modules/policy/src/authority-v2/gate.ts");
+    expect(gate).toContain("options.repeat?.threshold ?? 5");
+    expect(gate).toContain("options.repeat?.window_ms ?? 10 * 60_000");
+    for (const t of ["`AuthoritySignalSink`", "`authority_signal`", "`RecordingAuthoritySignalSink`"]) expect(text, t).toContain(t);
+  });
+
+  it("§13: flagget er eksakt (usatt/tom/off = AV, observe og enforce eksakte, en ukjent verdi er en oppstartsfeil med kun problemkoden), og meldingene står i dokumentet og i koden", () => {
+    expect(MC_AUTHORITY_V2_ENV).toBe("JARVIS_MC_AUTHORITY_V2");
+    for (const [value, mode] of [[undefined, "off"], ["", "off"], ["off", "off"], ["observe", "observe"], ["enforce", "enforce"], ["Enforce", "off"], [" observe", "off"], ["true", "off"], ["1", "off"]] as const) {
+      expect(authorityV2Mode({ [MC_AUTHORITY_V2_ENV]: value }), String(value)).toBe(mode);
+    }
+    expect(authorityV2ConfigProblems({})).toEqual([]);
+    expect(authorityV2ConfigProblems({ [MC_AUTHORITY_V2_ENV]: "" })).toEqual([]);
+    expect(authorityV2ConfigProblems({ [MC_AUTHORITY_V2_ENV]: "Enforce" })).toEqual(["authority_v2_mode_invalid"]);
+    expect(authorityV2ConfigProblems({ [MC_AUTHORITY_V2_ENV]: "true" })).toEqual(["authority_v2_mode_invalid"]);
+    const text = section(13);
+    const wiring = read("apps/api/src/authority-v2-wiring.ts");
+    const messages = rowsStartingWith(text, /^\| `[a-z_0-9]+` \| /).map((r) => r[0] as string);
+    expect(messages).toEqual(["mc_authority_v2_enabled", "mc_authority_v2_config_invalid_refusing_to_start", "mc_authority_v2_startup_failed_refusing_to_start", "external_tenant_in_owner_tenants_refusing_to_start", "authority_v2_external_tenant_in_owner_tenants_observed", "authority_signal"]);
+    for (const message of messages) expect(wiring, message).toContain(message);
+    for (const t of ["`off`, `observe` eller `enforce`", "**nekter å starte**", "ÉN gang per prosess", "**AV betyr:**", "**PÅ:**", "`authority_v2_mode_invalid`", "migrasjon 160, 163, 165 og 166", "fem `LIMIT 0`-spørringer"]) expect(text, t).toContain(t);
+    expect((wiring.match(/FROM \w+ LIMIT 0"/g) ?? []).length).toBe(5);
+  });
+
+  it("flagget står i .env.example, compose (api og worker) og service-env", () => {
+    expect(read(".env.example")).toContain("# JARVIS_MC_AUTHORITY_V2=observe");
+    const compose = read("infra/local/docker-compose.yml");
+    expect(compose.match(/JARVIS_MC_AUTHORITY_V2: "\$\{JARVIS_MC_AUTHORITY_V2:-\}"/g)).toHaveLength(2);
+    expect(read("infra/local/service-env.mjs")).toContain("JARVIS_MC_AUTHORITY_V2");
+  });
+
+  it("§14: utrullingstrinnene har SQL mot kolonnene som finnes (audit_events.at, ikke occurred_at) og beskriver steg 3 (klassifiser enheter) før observe og enforce", () => {
+    const text = section(14);
+    for (const t of [
+      "SELECT device_kind_source, trust_state, count(*) FROM devices WHERE revoked_at IS NULL GROUP BY 1, 2;", "WHERE type IN ('authority.would_deny', 'authority.would_require_approval')", "FROM audit_events WHERE type = 'authority.denied'",
+      "FROM audit_events WHERE type = 'device.trust_would_deny'", "JARVIS_MC_AUTHORITY_V2=observe", "JARVIS_MC_AUTHORITY_V2=enforce", "Klassifiser enheter FØR `enforce`", "on_missing: deny", "Gå aldri rett til `enforce` i produksjon"
+    ]) {
+      expect(text, t).toContain(t);
+    }
+    expect(text).not.toContain("occurred_at");
+    // kolonnene SQL-en bruker finnes i migrasjonene
+    const audit = read("modules/core/src/db/migrations/004_audit_cost.sql");
+    for (const column of ["at ", "type ", "reason ", "payload "]) expect(audit, column).toContain(`  ${column}`);
+    const trust = read("modules/core/src/db/migrations/163_device_trust.sql");
+    for (const column of ["device_kind_source", "trust_state"]) expect(trust, column).toContain(column);
+    expect(text).toContain("min(at) AS first_at");
+    expect(text.indexOf("Klassifiser enheter FØR `enforce`")).toBeLessThan(text.indexOf("**`observe`:**"));
+    expect(text.indexOf("**`observe`:**")).toBeLessThan(text.indexOf("**`enforce`:**"));
+  });
+
+  it("§15: CLI-kommandoene, exit-kodene og avslagskodene er det koden og skriptet har", () => {
+    const text = section(15);
+    const rows = rowsStartingWith(text, /^\| `(status|verify|template|seed|publish) /);
+    expect(rows.map((r) => (r[0] as string).split(" ")[0])).toEqual(["status", "verify", "template", "seed", "publish"]);
+    const cli = read("apps/api/src/authority-policy-cli.ts");
+    for (const command of ["status:", "verify:", "template:", "seed:", "publish:"]) expect(cli, command).toContain(command);
+    const script = read("ops/nas/authority-policy.sh");
+    expect(script).toContain("status|verify|template|seed|publish");
+    expect(script).toContain("authority-policy-main.ts");
+    expect(cli).toContain("0 = ok/dry-run, 2 = feil bruk/ugyldig input/feil bekreftelse, 3 = avvist av reglene eller databasen");
+    for (const t of ["**DRY-RUN uten `--confirm`**", "Exit-kode **0**", "**2**", "**3**", "`migrate`-tjenesten", "INGEN nettverksrute", "`policy_invalid`", "`reason_invalid`", "`actor_invalid`", "`tenant_not_found`", "`version_conflict`", "`runtime_may_only_seed`", "`role_invalid`", "`version_limit`"]) {
+      expect(text, t).toContain(t);
+    }
+    const store = read("modules/core/src/services/authority-v2-store.ts");
+    for (const code of ["policy_invalid", "reason_invalid", "actor_invalid", "tenant_not_found", "version_conflict", "runtime_may_only_seed", "role_invalid", "version_limit"]) expect(store, code).toContain(`| "${code}"`);
+  });
+
+  it("§16: flagget AV er tilbakerullingen, ingen down-migrasjon, og advarselen står der", () => {
+    const text = section(16);
+    for (const t of ["**Umiddelbar tilbakerulling = flagget AV:**", "Ingen down-migrasjon", "**ADVARSEL:**", "`mc_authority_v2_config_invalid_refusing_to_start`", "Låst ute i `enforce`"]) expect(text, t).toContain(t);
+  });
+
+  it("§17: mutantseksjonen er konsistent: kategoriradene summerer til det totale antallet, og sluttstatusen er forklart", () => {
+    const text = section(17);
+    const total = Number(/\*\*(\d+) mutanter kjørt\*\*/.exec(text)?.[1]);
+    expect(total).toBeGreaterThanOrEqual(80);
+    const rows = rowsStartingWith(text, /^\| [^|]+ \| \d+ \| \d+ \| \d+ \|/);
+    expect(rows.length).toBeGreaterThanOrEqual(8);
+    expect(rows.reduce((sum, r) => sum + Number(r[1]), 0)).toBe(total);
+    for (const row of rows) expect(Number(row[2]) + Number(row[3]) + Number(row[4] ?? 0), row[0]).toBe(Number(row[1]));
+    const killed = Number(/\*\*(\d+) drept\*\*/.exec(text)?.[1]);
+    expect(rows.reduce((sum, r) => sum + Number(r[2]), 0)).toBe(killed);
+    for (const t of ["EKVIVALENT", "mutpg.py"]) expect(text, t).toContain(t);
+  });
+});

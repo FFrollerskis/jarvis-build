@@ -508,4 +508,22 @@ describe("6. tenant- og personskoping", () => {
     s.world.registry.failWith = new Error("db_down");
     await expect(run(s)).rejects.toThrow("db_down");
   });
+
+  it("ugyldig `limits` er fail closed for et beløp også når policyen IKKE krever en grense (aldri tolket som «ingen grense»); et gyldig fravær av grense godtas da", async () => {
+    for (const limits of [{ approval_limit_minor: -1, approval_currency: "NOK" }, { approval_limit_minor: 99_999 }, { approval_limit_minor: 99_999, approval_currency: "NOK", extra: 1 }, "ikke-et-objekt"]) {
+      const s = baseScenario();
+      s.policy = derivePolicy(POLICY_B, (d) => { d.approval.require_limit_for_amount = false; });
+      setMembership(s, { limits: limits as never });
+      expect(await codeOf(s), JSON.stringify(limits)).toBe("approver_limit_missing");
+    }
+    const free = baseScenario();
+    free.policy = derivePolicy(POLICY_B, (d) => { d.approval.require_limit_for_amount = false; });
+    setMembership(free, { limits: {} });
+    expect(await codeOf(free)).toBe("VALID");
+    // en gyldig grense innenfor beløpet er uberørt av policyflagget
+    const within = baseScenario();
+    within.policy = derivePolicy(POLICY_B, (d) => { d.approval.require_limit_for_amount = false; });
+    setMembership(within, { limits: { approval_limit_minor: 12_500, approval_currency: "NOK" } });
+    expect(await codeOf(within)).toBe("VALID");
+  });
 });

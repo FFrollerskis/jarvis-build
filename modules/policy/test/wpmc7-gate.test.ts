@@ -9,7 +9,7 @@ import {
   type SignedApprovalV2,
   type ToolCall
 } from "@jarvis/contracts";
-import { InMemoryNonceStore, clientSafeStoredReason, type AuthorizationRequest, type PolicyGateway } from "../src/index.ts";
+import { InMemoryNonceStore, RepeatDetector, clientSafeStoredReason, type AuthorizationRequest, type PolicyGateway } from "../src/index.ts";
 import { ACTORS, PAYMENT, POLICIES, POLICY_B_NEXT, RECIPIENT, TENANT_A, TENANT_B, derivePolicy, makeWorld, paymentParams, policyRecord, type Actor, type World } from "./support/mc7-harness.ts";
 
 /**
@@ -678,5 +678,90 @@ describe("6. revisjon, signaler og robusthet", () => {
     }
     expect(clientSafeStoredReason("class_d_v2_unheard_of_code")).toBe("action_not_permitted");
     expect(clientSafeStoredReason("")).toBe("action_not_permitted");
+  });
+
+  it("observe: en framlagt v2-godkjenning på en PC-1-handling gir IKKE «ville krevd godkjenning» (kravet er allerede oppfylt), men uten den gir det nøyaktig én rad", async () => {
+    const world = makeWorld();
+    const gateway = world.policyGateway("observe", { mandates: MANDATES });
+    await gateway.authorize(req(world, ACTORS.aOwner, TRANSFER_TO_B, v2For(world, ACTORS.aOwner, ACTORS.aOwner, TRANSFER_TO_B, 0)));
+    expect(world.audit.entries.map((entry) => entry.type)).not.toContain(AUTHORITY_AUDIT_TYPES.would_require_approval);
+    await gateway.authorize(req(world, ACTORS.aOwner, TRANSFER_TO_B));
+    expect(world.audit.entries.filter((entry) => entry.type === AUTHORITY_AUDIT_TYPES.would_require_approval)).toHaveLength(1);
+  });
+
+  it("et avslag på en PC-1-handling teller som et godkjenningsavslag (signal og telling) selv om handlingen er klasse B, men et vanlig rolleavslag på klasse B gjør det ikke", async () => {
+    const world = makeWorld();
+    const gateway = world.policyGateway("enforce", { mandates: MANDATES });
+    const copy = tc("memory", "copy_to_tenant", "B", { target_tenant_id: TENANT_A });
+    expect(await outcome(gateway, req(world, ACTORS.bAud, copy))).toBe("DENY authority_v2_viewer_auditor_read_only");
+    expect(world.signals.signals.filter((signal) => signal.kind === "approval_denied" && signal.code === "viewer_auditor_read_only")).toHaveLength(1);
+    expect(world.signals.kinds()).toContain("pc1_hit");
+    const before = world.signals.signals.length;
+    expect(await outcome(gateway, req(world, ACTORS.bAud, NOTE))).toBe("DENY authority_v2_viewer_auditor_read_only");
+    expect(world.signals.signals).toHaveLength(before);
+  });
+
+  it("forbruksavslaget `policy_version_changed` gir signalet `policy_version_changed` (som verifikatorens `policy_version_mismatch`)", async () => {
+    const world = makeWorld();
+    const gateway = world.policyGateway("enforce", { mandates: MANDATES });
+    const approval = v2For(world, ACTORS.bOwner, ACTORS.bOwner, UNLOCK, 1);
+    let armed = true;
+    world.registry.afterLookup = () => {
+      if (!armed) return;
+      armed = false;
+      world.facts.setPolicy(policyRecord(POLICY_B_NEXT, 2, TENANT_B));
+    };
+    expect(await outcome(gateway, req(world, ACTORS.bOwner, UNLOCK, approval))).toBe("DENY class_d_v2_policy_version_changed");
+    expect(world.signals.signals.filter((signal) => signal.kind === "policy_version_changed" && signal.code === "policy_version_changed")).toHaveLength(1);
+    // verifikatorens variant: godkjenningen er utstedt under en eldre versjon enn den gjeldende
+    const mismatch = makeWorld({ policyBVersion: 2 });
+    const mismatchGateway = mismatch.policyGateway("enforce", { mandates: MANDATES });
+    expect(await outcome(mismatchGateway, req(mismatch, ACTORS.bOwner, UNLOCK, v2For(mismatch, ACTORS.bOwner, ACTORS.bOwner, UNLOCK, 1)))).toBe("DENY class_d_v2_policy_version_mismatch");
+    expect(mismatch.signals.signals.filter((signal) => signal.kind === "policy_version_changed" && signal.code === "policy_version_mismatch")).toHaveLength(1);
+  });
+
+  it("telleren bak «gjentatte avslag» (ren): et tidspunkt som ikke er et endelig tall ignoreres (ingen støy fra en ødelagt klokke), nøkler er uavhengige, og telleren nullstilles ved signalet", () => {
+    const detector = new RepeatDetector({ threshold: 1, window_ms: 1_000 });
+    expect(detector.hit("k", Number.NaN)).toBeNull();
+    expect(detector.hit("k", Number.POSITIVE_INFINITY)).toBeNull();
+    expect(detector.hit("k", Number.NEGATIVE_INFINITY)).toBeNull();
+    expect(detector.size()).toBe(0);
+    expect(detector.hit("k", 10)).toBe(1);
+    const three = new RepeatDetector({ threshold: 3, window_ms: 1_000, max_keys: 2 });
+    expect(three.hit("a", 0)).toBeNull();
+    expect(three.hit("b", 0)).toBeNull();
+    expect(three.hit("a", 100)).toBeNull();
+    expect(three.hit("a", 200)).toBe(3);
+    expect(three.hit("a", 300)).toBeNull();
+    // taket på antall nøkler: den eldste byttes ut
+    three.hit("c", 400);
+    three.hit("d", 400);
+    expect(three.size()).toBeLessThanOrEqual(2);
+  });
+
+  it("«gjentatte avslag»: standardterskelen er 5 pr 10 minutter pr (tenant, enhet, person), og vinduet glir", async () => {
+    const rogue = (world: World): AuthorizationRequest => req(world, ACTORS.bOwner, UNLOCK, v2For(world, ACTORS.bOwner, ACTORS.bOwner, UNLOCK, 1, { signWith: world.keyFor(ACTORS.bFin).privateKey }));
+    const repeated = (world: World): number => world.signals.signals.filter((signal) => signal.kind === "class_d_denials_repeated").length;
+    const world = makeWorld();
+    const gateway = world.policyGateway("enforce", { mandates: MANDATES });
+    for (let i = 0; i < 4; i += 1) await gateway.authorize(rogue(world));
+    expect(repeated(world)).toBe(0);
+    world.clock.now = new Date(world.clock.now.getTime() + 9 * 60_000);
+    await gateway.authorize(rogue(world));
+    expect(repeated(world)).toBe(1);
+    expect(world.signals.signals.find((signal) => signal.kind === "class_d_denials_repeated")?.count).toBe(5);
+    // et annet menneske/en annen enhet deler ikke telleren
+    const other = makeWorld();
+    const otherGateway = other.policyGateway("enforce", { mandates: MANDATES });
+    for (let i = 0; i < 3; i += 1) await otherGateway.authorize(rogue(other));
+    for (let i = 0; i < 3; i += 1) await otherGateway.authorize(req(other, ACTORS.bFin, UNLOCK, v2For(other, ACTORS.bFin, ACTORS.bFin, UNLOCK, 1, { signWith: other.keyFor(ACTORS.bOwner).privateKey })));
+    expect(repeated(other)).toBe(0);
+    // vinduet: fire avslag, så 11 minutter, så ett til: aldri fem i samme vindu
+    const slow = makeWorld();
+    const slowGateway = slow.policyGateway("enforce", { mandates: MANDATES });
+    for (let i = 0; i < 4; i += 1) await slowGateway.authorize(rogue(slow));
+    slow.clock.now = new Date(slow.clock.now.getTime() + 11 * 60_000);
+    await slowGateway.authorize(rogue(slow));
+    expect(repeated(slow)).toBe(0);
   });
 });
