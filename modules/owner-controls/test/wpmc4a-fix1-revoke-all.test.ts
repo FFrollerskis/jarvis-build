@@ -9,7 +9,7 @@ import { DeviceEnrollmentService, DeviceService, SessionGrantService, createPool
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, OwnerControls } from "@jarvis/policy";
 import { OwnerControlsService } from "../src/service.ts";
-import { PersonNotFoundError, TenantNotFoundError } from "../src/revoke-all.ts";
+import { PersonNotFoundError, TenantNotFoundError, revokeAllDevices } from "../src/revoke-all.ts";
 
 /**
  * WP-MC4a fiks-runde 1 (B-M1, testhull B: R04/R05/R07/R15/R23, B-L3). «Logg ut alle enheter» mot EKTE Postgres som runtime-rolle:
@@ -183,7 +183,7 @@ describe("B: låsrekkefølgen er stigende device_id (dreper R04 «FOR UPDATE fje
 });
 
 describe("C: tenant-sveipen, person kjent kun via enhet, feilede tenants, ukjent tenant", () => {
-  it("R07: omfang tenant lar INGEN levende grant stå igjen i tenanten (alle personer, alle enheter, flere grants pr enhet), og en annen tenants grants er urørt. Tenant-sveipen er ekvivalent med enhetsløkken så lenge (tenant, enhet)-FK-en finnes: et grant kan ikke bindes til en enhet utenfor tenanten (mutant R07 er EKVIVALENT, forsvar i dybden)", async () => {
+  it("R07: omfang tenant lar INGEN levende grant stå igjen i tenanten (alle personer, alle enheter, flere grants pr enhet), og en annen tenants grants er urørt. (tenant, enhet)-FK-en gjør at ingen grant kan høre til en enhet utenfor tenanten; at sveipen likevel trengs, bevises av kappløpstesten under", async () => {
     const { t } = await tenantWith([[OWNER, "owner"], [B, "member"]]);
     const other = await tenantWith([[B, "owner"]]);
     await admin.query("INSERT INTO session_grants (grant_id, tenant_id, person_id, device_id, session_id, memory_space, channel, auth_strength, device_key_fingerprint, expires_at) VALUES ($1, $2, $3, $4, $5, 'business', 'web', 'active', 'fp', now() + interval '1 hour')", [`g-extra-${seq}`, t, OWNER, `d-${t}-${OWNER}`, `s-${t}-${OWNER}`]);
@@ -193,6 +193,38 @@ describe("C: tenant-sveipen, person kjent kun via enhet, feilede tenants, ukjent
     expect(result.totals.grants_revoked).toBe(3);
     expect((await admin.query("SELECT count(*)::int AS n FROM session_grants WHERE tenant_id = $1 AND revoked_at IS NULL", [t])).rows[0].n).toBe(0);
     expect((await admin.query("SELECT count(*)::int AS n FROM session_grants WHERE tenant_id = $1 AND revoked_at IS NULL", [other.t])).rows[0].n).toBe(1);
+  });
+
+  it("R07 (kappløp): en enhet og et levende grant som committer ETTER begge låseomgangene og enhetsløkken men FØR tenant-sveipen får grantet tilbakekalt av sveipen; en ny kjøring tar enheten (idempotent). Uten sveipen ville grantet stått levende", async () => {
+    const { t } = await tenantWith([[OWNER, "owner"]]);
+    const lateDevice = `d-${t}-late`;
+    let injected = false;
+    // Kappløpet settes opp deterministisk i den injiserte grants-tjenesten: rett etter den FØRSTE enhetens grants er tilbakekalt (alle låsene er tatt for lengst), committer en annen forbindelse en ny enhet med et levende grant. Låseomgangene og enhetsløkken kan ikke kjenne den;
+    // bare den avsluttende tenant-sveipen (ferskt øyeblikksbilde) ser grantet.
+    const racing = new Proxy(grants, {
+      get(target, prop, receiver): unknown {
+        if (prop !== "revokeForDeviceOn") return Reflect.get(target, prop, receiver);
+        return async (...args: Parameters<SessionGrantService["revokeForDeviceOn"]>): Promise<number> => {
+          const revoked = await target.revokeForDeviceOn(...args);
+          if (!injected) {
+            injected = true;
+            await admin.query("INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem) VALUES ($1, $2, $3, 'web', $4)", [lateDevice, t, OWNER, pemOf(generateKeyPairSync("ed25519"))]);
+            await admin.query("INSERT INTO session_grants (grant_id, tenant_id, person_id, device_id, session_id, memory_space, channel, auth_strength, device_key_fingerprint, expires_at) VALUES ($1, $2, $3, $4, $5, 'business', 'web', 'signed', 'fp', now() + interval '1 hour')", [`g-${lateDevice}`, t, OWNER, lateDevice, `s-${t}-${OWNER}`]);
+          }
+          return revoked;
+        };
+      }
+    });
+    const first = await revokeAllDevices({ pool: app, grants: racing, devices, authority }, { tenant_id: t, scope: "tenant", reason: "kappløp", actor_person_id: OWNER });
+    expect(injected).toBe(true);
+    expect(first.totals.devices_revoked).toBe(1);
+    expect(first.totals.grants_revoked).toBe(2);
+    expect((await admin.query("SELECT count(*)::int AS n FROM session_grants WHERE tenant_id = $1 AND revoked_at IS NULL", [t])).rows[0].n).toBe(0);
+    // den sene enheten ble ikke sett av låseomgangene: den står igjen til en ny kjøring (operasjonen er idempotent og konvergerer)
+    expect(await liveKeyed(t)).toEqual([lateDevice]);
+    const second = await revokeAllDevices({ pool: app, grants, devices, authority }, { tenant_id: t, scope: "tenant", reason: "på nytt", actor_person_id: OWNER });
+    expect(second.totals.devices_revoked).toBe(1);
+    expect(await liveKeyed(t)).toEqual([]);
   });
 
   it("R23: en person som kun er kjent via en enhet i tenanten (ingen medlemskapsrad) kan fortsatt tilbakekalles; en person uten både medlemskap og enheter gir PersonNotFoundError", async () => {
