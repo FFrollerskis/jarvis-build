@@ -283,13 +283,18 @@ describe("D. AuthorityPolicyService", () => {
   const runtime = (): AuthorityPolicyService => new AuthorityPolicyService(db.app);
   const admin = (): AuthorityPolicyService => new AuthorityPolicyService(db.admin);
 
-  it("runtime kan SEEDE versjon 1 (standardpolicy for eier-/ekstern-tenant), men aldri en senere versjon; admin publiserer neste versjon", async () => {
+  it("runtime kan LESE (status, historikk) men IKKE skrive: publish over runtime-poolen er `insufficient_privilege` (hverken seeding eller en senere versjon, og ingen revisjonsrad); admin seeder versjon 1 og publiserer neste versjon", async () => {
     const { tenant, owner } = await freshTenantWithOwner("publish");
     expect(await runtime().current(tenant)).toEqual({ state: "none" });
-    const seeded = await runtime().publish({ tenant_id: tenant, policy: AuthorityPolicyService.defaultPolicyFor("owner"), reason: "seed ved opprettelse", actor_person_id: owner });
+    for (const kind of ["owner", "external"] as const) {
+      expect(await runtime().publish({ tenant_id: tenant, policy: AuthorityPolicyService.defaultPolicyFor(kind), reason: "forsøk fra runtime", actor_person_id: owner })).toEqual({ ok: false, code: "insufficient_privilege" });
+    }
+    expect(await runtime().current(tenant)).toEqual({ state: "none" });
+    expect(await w.audits(tenant, AUTHORITY_AUDIT_TYPES.policy_published)).toEqual([]);
+    const seeded = await admin().publish({ tenant_id: tenant, policy: AuthorityPolicyService.defaultPolicyFor("owner"), reason: "seed ved opprettelse", actor_person_id: owner });
     expect(seeded).toMatchObject({ ok: true, version: 1, supersedes: null });
-    const denied = await runtime().publish({ tenant_id: tenant, policy: AuthorityPolicyService.defaultPolicyFor("external"), reason: "forsøk", actor_person_id: owner });
-    expect(denied).toEqual({ ok: false, code: "runtime_may_only_seed" });
+    // også med en eksisterende versjon 1 kan runtime ikke publisere versjon 2
+    expect(await runtime().publish({ tenant_id: tenant, policy: AuthorityPolicyService.defaultPolicyFor("external"), reason: "forsøk", actor_person_id: owner })).toEqual({ ok: false, code: "insufficient_privilege" });
     const published = await admin().publish({ tenant_id: tenant, policy: AuthorityPolicyService.defaultPolicyFor("external"), reason: "stram inn", actor_person_id: owner });
     expect(published).toMatchObject({ ok: true, version: 2, supersedes: 1 });
     const current = await runtime().current(tenant);
@@ -355,7 +360,7 @@ describe("D. AuthorityPolicyService", () => {
   it("begrunnelsen skannes for hemmeligheter FØR den kuttes og lagres; policyinnholdet havner aldri i revisjonen", async () => {
     const { tenant, owner } = await freshTenantWithOwner("secret");
     const token = `ghp_${"Ab1".repeat(14)}`;
-    const outcome = await runtime().publish({ tenant_id: tenant, policy: OWNER_DEFAULT_POLICY, reason: `rotasjon ${token} gjennomført`, actor_person_id: owner, session_id: "sess-pub" });
+    const outcome = await admin().publish({ tenant_id: tenant, policy: OWNER_DEFAULT_POLICY, reason: `rotasjon ${token} gjennomført`, actor_person_id: owner, session_id: "sess-pub" });
     expect(outcome.ok).toBe(true);
     const stored = (await db.admin.query("SELECT reason FROM authority_policies WHERE tenant_id = $1", [tenant])).rows[0].reason as string;
     expect(stored).not.toContain(token);

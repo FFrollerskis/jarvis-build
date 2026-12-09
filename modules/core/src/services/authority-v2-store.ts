@@ -297,7 +297,7 @@ export type PolicyPublishDenial =
   | "actor_invalid"
   | "tenant_not_found"
   | "version_conflict"
-  | "runtime_may_only_seed"
+  | "insufficient_privilege"
   | "role_invalid"
   | "version_limit";
 
@@ -330,7 +330,7 @@ export interface AuthorityPolicyHistoryRow {
   readonly readable: boolean;
 }
 
-/** Seeding og publisering. Runtime-rollen kan kun seede versjon 1 (databasevakten); en senere versjon krever admin-rollen (CLI/migrate-tjenesten). Append-only: aldri UPDATE/DELETE. */
+/** Seeding og publisering. KUN admin-rollen (CLI/migrate-tjenesten) kan skrive: runtime-rollen har ingen INSERT-rettighet (migrasjon 165), så en publisering over en runtime-pool er `insufficient_privilege`. Lesing (status/historikk) virker for begge. Append-only: aldri UPDATE/DELETE. */
 export class AuthorityPolicyService {
   constructor(private readonly pool: pg.Pool) {}
 
@@ -371,7 +371,7 @@ export class AuthorityPolicyService {
   }
 
   /**
-   * Publiserer neste versjon (forrige + 1; første = seeding). Ett skritt i én transaksjon: validering -> innsetting (databasevakten kontrollerer versjon, roller og runtime-begrensningen) -> `authority.policy_published` (faste felt:
+   * Publiserer neste versjon (forrige + 1; første = seeding). Ett skritt i én transaksjon: validering -> innsetting (databasevakten kontrollerer versjon og roller; runtime-rollen mangler INSERT-rettighet) -> `authority.policy_published` (faste felt:
    * versjon, forrige, kontrollsum, kontraktsmin; aldri policyinnholdet eller begrunnelsen). To samtidige publiseringer av samme versjon: primærnøkkelen lar kun én vinne (`version_conflict`, prøv igjen).
    */
   async publish(input: PolicyPublishInput): Promise<PolicyPublishOutcome> {
@@ -412,7 +412,8 @@ export class AuthorityPolicyService {
       const code = (err as { code?: string }).code;
       const message = err instanceof Error ? err.message : "";
       if (code === "23505" || message.includes("authority_policy_version_not_next")) return { ok: false, code: "version_conflict" };
-      if (message.includes("authority_policy_runtime_may_only_seed")) return { ok: false, code: "runtime_may_only_seed" };
+      // 42501 = en pool uten INSERT-rettighet (runtime-rollen): en lukket kode, aldri en rå databasefeil (som kunne sitert tabell- og rollenavn).
+      if (code === "42501") return { ok: false, code: "insufficient_privilege" };
       if (message.includes("authority_policy_role_invalid")) return { ok: false, code: "role_invalid" };
       if (code === "23503") return { ok: false, code: "tenant_not_found" };
       throw err;

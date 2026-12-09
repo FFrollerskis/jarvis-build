@@ -184,7 +184,7 @@ describe("dokumentet følger koden", () => {
     expect(APPROVAL_V2_MAX_TTL_MS).toBe(5 * 60 * 1000);
     expect(limits).toContain(`1..${POLICY_VERSION_MAX}`);
     expect(IMPLICIT_POLICY_VERSION).toBe(0);
-    for (const t of ["**Versjon 0 er den implisitte kode-standarden**", "`no_policy_external_tenant`", "kan bare **seede versjon 1**", "`policy_unreadable`", "`policy_format` er literalen 1"]) expect(limits, t).toContain(t);
+    for (const t of ["**Versjon 0 er den implisitte kode-standarden**", "`no_policy_external_tenant`", "**Runtime-rollen har KUN SELECT**", "`authority_policies_policy_ck` er NULL-sikker", "**DEFERRED:** en automatisk seeding", "`policy_unreadable`", "`policy_format` er literalen 1"]) expect(limits, t).toContain(t);
   });
 
   it("§5-tabellen (resolverens årsaker) er `AUTHORITY_REASONS` i rekkefølge, med beslutning og klientkode fra koden", () => {
@@ -359,11 +359,11 @@ describe("dokumentet følger koden", () => {
     expect(script).toContain("status|verify|template|seed|publish");
     expect(script).toContain("authority-policy-main.ts");
     expect(cli).toContain("0 = ok/dry-run, 2 = feil bruk/ugyldig input/feil bekreftelse, 3 = avvist av reglene eller databasen");
-    for (const t of ["**DRY-RUN uten `--confirm`**", "Exit-kode **0**", "**2**", "**3**", "`migrate`-tjenesten", "INGEN nettverksrute", "`policy_invalid`", "`reason_invalid`", "`actor_invalid`", "`tenant_not_found`", "`version_conflict`", "`runtime_may_only_seed`", "`role_invalid`", "`version_limit`"]) {
+    for (const t of ["**DRY-RUN uten `--confirm`**", "Exit-kode **0**", "**2**", "**3**", "`migrate`-tjenesten", "INGEN nettverksrute", "`policy_invalid`", "`reason_invalid`", "`actor_invalid`", "`tenant_not_found`", "`version_conflict`", "`insufficient_privilege`", "`role_invalid`", "`version_limit`"]) {
       expect(text, t).toContain(t);
     }
     const store = read("modules/core/src/services/authority-v2-store.ts");
-    for (const code of ["policy_invalid", "reason_invalid", "actor_invalid", "tenant_not_found", "version_conflict", "runtime_may_only_seed", "role_invalid", "version_limit"]) expect(store, code).toContain(`| "${code}"`);
+    for (const code of ["policy_invalid", "reason_invalid", "actor_invalid", "tenant_not_found", "version_conflict", "insufficient_privilege", "role_invalid", "version_limit"]) expect(store, code).toContain(`| "${code}"`);
   });
 
   it("§16: flagget AV er tilbakerullingen, ingen down-migrasjon, og advarselen står der", () => {

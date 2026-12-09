@@ -7,9 +7,10 @@ import { AUTHORITY_ROLES, EXTERNAL_TENANT_POLICY_TEMPLATE, OWNER_DEFAULT_POLICY,
 import { startMc3Db, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
 
 /**
- * WP-MC7 K2: migrasjon 165 (authority_policies) og 166 (approvals v2). Beviser (A) at filene er forover-only/expand-only med låst search_path, (B) skjemaet (RLS FORCE med WITH CHECK, minste privilegium, CHECK-ene),
- * (C) innsettingsvakten (monoton versjon, lukket rolleordforråd, runtime kan kun seede versjon 1), (D) append-only (også for admin), (E) tenant-isolasjon med to tenants og flere personer, (F) samtidige innsettinger, og
- * (G) approvals-utvidelsen (v1-SQL ordrett uendret, v2-radens CHECK-er, enkeltbruk på tvers av versjoner).
+ * WP-MC7 K2: migrasjon 165 (authority_policies) og 166 (approvals v2). Beviser (A) at filene er forover-only/expand-only med låst search_path, (B) skjemaet (RLS FORCE med WITH CHECK, minste privilegium: runtime kun SELECT, CHECK-ene),
+ * (C) innsettingsvakten (monoton versjon, lukket rolleordforråd) og at runtime ikke kan skrive (42501) mens admin-stien virker, (D) append-only (også for admin), (E) tenant-isolasjon med to tenants og flere personer, (F) samtidige innsettinger, og
+ * (G) approvals-utvidelsen (v1-SQL ordrett uendret, v2-radens CHECK-er UTTØMMENDE og NULL-sikre: alle kombinasjoner, enkeltbruk på tvers av versjoner).
+ * Fiks-runde 1 (A-F1, A-F2): CHECK-ene er NULL-sikre, runtime har ikke INSERT på authority_policies, og runtime-grenen i innsettingsvakten er fjernet.
  */
 const MIGRATIONS = fileURLToPath(new URL("../src/db/migrations", import.meta.url));
 const F165 = "165_authority_policies.sql";
@@ -122,6 +123,28 @@ describe("A. migrasjonsfilene (forover-only, expand-only, låst search_path)", (
     const { runMigrations } = await import("@jarvis/core");
     expect(await runMigrations(admin)).toEqual([]);
   });
+
+  it("fiks-runde 1 (A-F2): 165 gir runtime KUN SELECT, har ingen runtime-gren i innsettingsvakten og ingen ekstra indeks; policy_ck har COALESCE rundt HVERT av de ti leddene", () => {
+    const body = code(sql165);
+    expect(body).toMatch(/^GRANT SELECT ON authority_policies TO jarvis_app;$/m);
+    expect([...body.matchAll(/^GRANT\b[^;]*;/gm)].map((m) => m[0])).toEqual(["GRANT SELECT ON authority_policies TO jarvis_app;"]);
+    expect(body).toMatch(/^REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON authority_policies FROM jarvis_app;$/m);
+    expect(body).not.toMatch(/rolsuper|rolbypassrls|runtime_may_only_seed|current_user/i);
+    expect(body).not.toMatch(/CREATE\s+(UNIQUE\s+)?INDEX/i);
+    const check = /CONSTRAINT authority_policies_policy_ck CHECK \(([\s\S]*?)\),\n\s+CONSTRAINT authority_policies_digest_ck/.exec(body)?.[1] ?? "";
+    const legs = check.split(/\bAND\s+(?=COALESCE\()/).map((leg) => leg.trim());
+    expect(legs).toHaveLength(10);
+    for (const leg of legs) expect(leg, leg).toMatch(/^COALESCE\(.+, false\)$/);
+    expect(legs.join(" ")).toContain("policy #> '{classes,B}'");
+    expect(legs.join(" ")).toContain("policy #> '{classes,C}'");
+    expect(legs.join(" ")).toContain("policy #> '{classes,D}'");
+  });
+
+  it("fiks-runde 1 (A-F1): approvals_v2_binding_ck har `contract_version IS NOT NULL AND contract_version = 2` i v2-grenen og alle sju kolonner IS NULL i v1-grenen", () => {
+    const body = code(sql166);
+    expect(body).toContain("OR (contract_version IS NOT NULL AND contract_version = 2 AND policy_version IS NOT NULL AND request_digest IS NOT NULL AND approver_epoch IS NOT NULL)");
+    expect(body).toContain("(contract_version IS NULL AND policy_version IS NULL AND request_digest IS NULL AND amount_minor IS NULL AND currency IS NULL AND target IS NULL AND approver_epoch IS NULL)");
+  });
 });
 
 describe("B. skjemaet: RLS FORCE med WITH CHECK, minste privilegium", () => {
@@ -135,13 +158,29 @@ describe("B. skjemaet: RLS FORCE med WITH CHECK, minste privilegium", () => {
     expect(policies[0].check_expr).toContain("current_setting('jarvis.tenant_id'");
   });
 
-  it("runtime-rollen har KUN SELECT og INSERT (aldri UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER)", async () => {
-    const privilege = async (p: string): Promise<boolean> => (await admin.query("SELECT has_table_privilege('jarvis_app', 'authority_policies', $1) AS ok", [p])).rows[0].ok as boolean;
-    expect(await privilege("SELECT")).toBe(true);
-    expect(await privilege("INSERT")).toBe(true);
-    for (const p of ["UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"]) expect(await privilege(p), p).toBe(false);
-    const columns = (await admin.query("SELECT has_column_privilege('jarvis_app', 'authority_policies', 'policy', 'UPDATE') AS ok")).rows[0].ok as boolean;
-    expect(columns).toBe(false);
+  it("runtime-rollen har KUN SELECT (aldri INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER), heller ikke på kolonnenivå; ingen PUBLIC-rettigheter", async () => {
+    const runtimeRole = (await app.query("SELECT current_user AS u")).rows[0].u as string;
+    expect(runtimeRole).not.toBe("jarvis_app");
+    for (const role of ["jarvis_app", runtimeRole]) {
+      const privilege = async (p: string): Promise<boolean> => (await admin.query("SELECT has_table_privilege($1, 'authority_policies', $2) AS ok", [role, p])).rows[0].ok as boolean;
+      expect(await privilege("SELECT"), `${role} SELECT`).toBe(true);
+      for (const p of ["INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"]) expect(await privilege(p), `${role} ${p}`).toBe(false);
+      for (const column of ["tenant_id", "version", "policy", "policy_digest", "created_by", "reason", "supersedes", "created_at"]) {
+        const columnPrivilege = async (p: string): Promise<boolean> => (await admin.query("SELECT has_column_privilege($1, 'authority_policies', $2, $3) AS ok", [role, column, p])).rows[0].ok as boolean;
+        expect(await columnPrivilege("SELECT"), `${role} ${column} SELECT`).toBe(true);
+        for (const p of ["INSERT", "UPDATE", "REFERENCES"]) expect(await columnPrivilege(p), `${role} ${column} ${p}`).toBe(false);
+      }
+    }
+    // ACL-en i katalogen: ingen PUBLIC-oppføring (grantee 0), og `jarvis_app` har nøyaktig SELECT
+    const acl = (await admin.query("SELECT a.grantee, a.privilege_type FROM pg_class c, aclexplode(c.relacl) a WHERE c.oid = 'authority_policies'::regclass")).rows as Array<{ grantee: string; privilege_type: string }>;
+    expect(acl.filter((entry) => String(entry.grantee) === "0"), "ingen PUBLIC-rettighet").toEqual([]);
+    const appGrantee = (await admin.query("SELECT oid::text AS oid FROM pg_roles WHERE rolname = 'jarvis_app'")).rows[0].oid as string;
+    expect(acl.filter((entry) => String(entry.grantee) === appGrantee).map((entry) => entry.privilege_type)).toEqual(["SELECT"]);
+  });
+
+  it("ingen ekstra indeks: kun primærnøkkelen (tenant_id, version) dekker «siste versjon»", async () => {
+    const indexes = (await admin.query("SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'authority_policies' ORDER BY indexname")).rows.map((r) => r.indexname as string);
+    expect(indexes).toEqual(["authority_policies_pkey"]);
   });
 
   it("kolonnene og CHECK-ene har de forventede navnene; tenant-FK finnes; primærnøkkelen er (tenant_id, version)", async () => {
@@ -236,13 +275,29 @@ describe("C. innsettingsvakten: monoton versjon, lukket rolleordforråd, runtime
     }
   });
 
-  it("runtime-rollen (RLS-bundet) kan kun opprette versjon 1; versjon 2 krever admin (en kompromittert runtime kan aldri svekke en policy)", async () => {
+  it("runtime-rollen (RLS-bundet) kan IKKE skrive: INSERT av hver versjon gir 42501 (også versjon 1: en kompromittert runtime kan aldri seede rotten for autoritet); admin-stien (seed v1, publish v2+) virker og vakten gjelder fortsatt", async () => {
     const tenant = await freshTenant("rt");
-    await inTenant(app, tenant, (c) => insertPolicy(c, tenant, 1));
-    await failsWith(app, tenant, (c) => insertPolicy(c, tenant, 2), /authority_policy_runtime_may_only_seed: 2/);
+    for (const version of [1, 2, 3]) {
+      let thrown: unknown;
+      try { await inTenant(app, tenant, (c) => insertPolicy(c, tenant, version, { supersedes: version === 1 ? null : version - 1 })); } catch (err) { thrown = err; }
+      expect((thrown as { code?: string } | undefined)?.code, `runtime INSERT v${version}`).toBe("42501");
+      expect(String((thrown as Error).message)).toMatch(/permission denied for table authority_policies/);
+    }
+    // heller ikke med ON CONFLICT, INSERT ... SELECT eller COPY-lignende veier (INSERT-rettigheten mangler uansett form)
+    await failsWith(app, tenant, (c) => c.query("INSERT INTO authority_policies SELECT * FROM authority_policies ON CONFLICT DO NOTHING"), /permission denied for table authority_policies/);
+    expect((await admin.query("SELECT count(*)::int AS n FROM authority_policies WHERE tenant_id = $1", [tenant])).rows[0].n).toBe(0);
+    // admin-stien: seeding (v1) og publisering (v2+)
+    await inTenant(admin, tenant, (c) => insertPolicy(c, tenant, 1));
     await inTenant(admin, tenant, (c) => insertPolicy(c, tenant, 2, {}, EXTERNAL_TENANT_POLICY_TEMPLATE));
-    // en ny runtime-seeding av versjon 1 er allerede avvist av monotonien
-    await failsWith(app, tenant, (c) => insertPolicy(c, tenant, 1), /authority_policy_version_not_next/);
+    await inTenant(admin, tenant, (c) => insertPolicy(c, tenant, 3));
+    // vakten er urørt: hullfri teller og lukket rolleordforråd gjelder admin også
+    await failsWith(admin, tenant, (c) => insertPolicy(c, tenant, 5, { supersedes: 4 }), /authority_policy_version_not_next: 5 \(siste er 3\)/);
+    const withBadRole = clone(OWNER_DEFAULT_POLICY);
+    withBadRole["approval"]["approver_roles"] = ["viewer_auditor"];
+    await failsWith(admin, tenant, (c) => insertPolicy(c, tenant, 4, { policy: withBadRole }), /authority_policy_role_invalid/);
+    // runtime LESER raden (RLS), men ser ingen annen tenants rader
+    const seen = await inTenant(app, tenant, (c) => c.query("SELECT version FROM authority_policies ORDER BY version"));
+    expect(seen.rows.map((r) => r.version)).toEqual([1, 2, 3]);
   });
 
   it("raden må ha en gyldig ramme: policy_format 1, riktige toppnivåtyper, digestformat, created_by-format, begrunnelse 1..500, størrelse", async () => {
@@ -255,6 +310,8 @@ describe("C. innsettingsvakten: monoton versjon, lukket rolleordforråd, runtime
     await bad({ policy: { ...base, thresholds: {} } }, /authority_policies_policy_ck/);
     await bad({ policy: { ...base, cross_entity: [] } }, /authority_policies_policy_ck/);
     await bad({ policy: { ...base, padding: "x".repeat(33_000) } }, /authority_policies_policy_ck/);
+    await bad({ policy: { ...base, policy_format: "1" } }, /authority_policies_policy_ck/);
+    await bad({ policy: { ...base, policy_format: null } }, /authority_policies_policy_ck/);
     await bad({ policy_digest: "A".repeat(64) }, /authority_policies_digest_ck/);
     await bad({ policy_digest: "a".repeat(63) }, /authority_policies_digest_ck/);
     await bad({ created_by: "owner" }, /authority_policies_created_by_ck/);
@@ -266,6 +323,37 @@ describe("C. innsettingsvakten: monoton versjon, lukket rolleordforråd, runtime
       const t = await freshTenant("by");
       await inTenant(admin, t, (c) => insertPolicy(c, t, 1, { created_by: ok }));
     }
+  });
+
+  it("NULL-hullet er lukket (fiks-runde 1, A-F2): {}, manglende nøkler og feil typer på HVERT ledd avvises (en CHECK består ellers når uttrykket er NULL), og en gyldig form passerer", async () => {
+    const tenant = await freshTenant("nullhole");
+    const rejected = async (policy: unknown, label: string): Promise<void> => {
+      let thrown: unknown;
+      try { await inTenant(admin, tenant, (c) => insertPolicy(c, tenant, 1, { policy })); } catch (err) { thrown = err; }
+      expect(thrown, label).toBeDefined();
+      expect(String((thrown as Error).message), label).toMatch(/authority_policies_policy_ck/);
+    };
+    const edited = (path: readonly string[], edit: (parent: Record<string, any>, key: string) => void): Record<string, any> => {
+      const draft = clone(OWNER_DEFAULT_POLICY);
+      let node: Record<string, any> = draft;
+      for (const key of path.slice(0, -1)) node = node[key] as Record<string, any>;
+      edit(node, path[path.length - 1] as string);
+      return draft;
+    };
+    // de tre formene reviewer A påviste, og alt som ikke er et objekt
+    for (const [label, policy] of [["tomt objekt", {}], ["kun policy_format", { policy_format: 1 }], ["classes uten B/C/D", { policy_format: 1, classes: {} }], ["liste", []], ["streng", "x"], ["tall", 1], ["bool", true]] as const) await rejected(policy, label);
+    // hver påkrevd nøkkel fjernet (nivå 1 og klasse B/C/D)
+    const paths: ReadonlyArray<readonly string[]> = [["policy_format"], ["classes"], ["classes", "B"], ["classes", "C"], ["classes", "D"], ["approval"], ["thresholds"], ["cross_entity"]];
+    for (const path of paths) await rejected(edited(path, (parent, key) => { delete parent[key]; }), `uten ${path.join(".")}`);
+    // hvert ledd med feil type: null, tall, streng, bool, liste (objekt der en liste kreves)
+    for (const path of [["classes"], ["classes", "B"], ["classes", "C"], ["classes", "D"], ["approval"], ["cross_entity"]] as const) {
+      for (const value of [null, 1, "x", true, []]) await rejected(edited(path, (parent, key) => { parent[key] = value; }), `${path.join(".")} = ${JSON.stringify(value)}`);
+    }
+    for (const value of [null, 1, "x", true, {}]) await rejected(edited(["thresholds"], (parent, key) => { parent[key] = value; }), `thresholds = ${JSON.stringify(value)}`);
+    // kontroll: ingenting av dette ble lagret, og den gyldige formen passerer
+    expect((await admin.query("SELECT count(*)::int AS n FROM authority_policies WHERE tenant_id = $1", [tenant])).rows[0].n).toBe(0);
+    await inTenant(admin, tenant, (c) => insertPolicy(c, tenant, 1));
+    expect((await admin.query("SELECT count(*)::int AS n FROM authority_policies WHERE tenant_id = $1", [tenant])).rows[0].n).toBe(1);
   });
 });
 
@@ -284,25 +372,49 @@ describe("D. append-only (også for admin)", () => {
 });
 
 describe("E. tenant-isolasjon (to tenants)", () => {
-  it("en tenant ser kun egne rader; innsetting for en annen tenant avvises av WITH CHECK; uten kontekst ses ingenting", async () => {
+  it("en tenant ser kun egne rader (runtime leser, admin har seedet); uten kontekst ses ingenting", async () => {
     const a = await freshTenant("iso-a");
     const b = await freshTenant("iso-b");
-    await inTenant(app, a, (c) => insertPolicy(c, a, 1));
-    await inTenant(app, b, (c) => insertPolicy(c, b, 1, {}, EXTERNAL_TENANT_POLICY_TEMPLATE));
+    await inTenant(admin, a, (c) => insertPolicy(c, a, 1));
+    await inTenant(admin, b, (c) => insertPolicy(c, b, 1, {}, EXTERNAL_TENANT_POLICY_TEMPLATE));
     const seenByA = await inTenant(app, a, (c) => c.query("SELECT tenant_id, version FROM authority_policies"));
     expect(seenByA.rows).toEqual([{ tenant_id: a, version: 1 }]);
     const seenByB = await inTenant(app, b, (c) => c.query("SELECT tenant_id, version FROM authority_policies"));
     expect(seenByB.rows).toEqual([{ tenant_id: b, version: 1 }]);
-    await failsWith(app, a, (c) => insertPolicy(c, b, 2), /row-level security|violates|authority_policy/);
     expect((await app.query("SELECT count(*)::int AS n FROM authority_policies")).rows[0].n).toBe(0);
     // radene eksisterer (admin ser dem), så isolasjonen er ikke vakuøs
     expect((await admin.query("SELECT count(*)::int AS n FROM authority_policies WHERE tenant_id IN ($1, $2)", [a, b])).rows[0].n).toBe(2);
   });
 
+  it("WITH CHECK er en ekte barriere også etter at runtime mistet INSERT: en rolle MED INSERT (men uten BYPASSRLS) kan ikke sette inn en rad for en annen tenant enn sesjonens", async () => {
+    // runtime har ikke INSERT lenger, så barrieren bevises mot en midlertidig rolle som har fått rettigheten (forsvar i dybden hvis en senere pakke gir en rolle INSERT)
+    const probeRole = `mc7m_with_check_${Date.now().toString(36)}`;
+    await admin.query(`CREATE ROLE ${probeRole} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+    try {
+      await admin.query(`GRANT SELECT, INSERT ON authority_policies TO ${probeRole}`);
+      await admin.query(`GRANT SELECT ON tenants TO ${probeRole}`);
+      const a = await freshTenant("wc-a");
+      const b = await freshTenant("wc-b");
+      const asProbe = async <T>(tenant: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> => inTenant(admin, tenant, async (c) => {
+        await c.query(`SET LOCAL ROLE ${probeRole}`);
+        return fn(c);
+      });
+      await asProbe(a, (c) => insertPolicy(c, a, 1));
+      let thrown: unknown;
+      try { await asProbe(a, (c) => insertPolicy(c, b, 1)); } catch (err) { thrown = err; }
+      expect(String((thrown as Error | undefined)?.message), "kryss-tenant-innsetting").toMatch(/row-level security/);
+      expect((await admin.query("SELECT count(*)::int AS n FROM authority_policies WHERE tenant_id = $1", [b])).rows[0].n).toBe(0);
+      expect((await admin.query("SELECT count(*)::int AS n FROM authority_policies WHERE tenant_id = $1", [a])).rows[0].n).toBe(1);
+    } finally {
+      await admin.query("DROP OWNED BY " + probeRole).catch(() => undefined);
+      await admin.query(`DROP ROLE IF EXISTS ${probeRole}`);
+    }
+  });
+
   it("en tenant uten policy gir ingen rader (ingen vilkårlig fallback til en annen tenants policy)", async () => {
     const a = await freshTenant("none-a");
     const b = await freshTenant("none-b");
-    await inTenant(app, b, (c) => insertPolicy(c, b, 1));
+    await inTenant(admin, b, (c) => insertPolicy(c, b, 1));
     const rows = await inTenant(app, a, (c) => c.query("SELECT * FROM authority_policies ORDER BY version DESC LIMIT 1"));
     expect(rows.rowCount).toBe(0);
   });
@@ -382,6 +494,49 @@ describe("G. approvals-utvidelsen (166): v1 er ordrett uendret, v2-raden er komp
     await t({ approver_epoch: 0 }, /approvals_v2_epoch_ck/);
     // en v1-rad med KUN noen v2-kolonner er heller ikke lov
     await failsWith(app, T_A, (c) => c.query("INSERT INTO approvals (nonce, tenant_id, action, parameters, approving_device_id, expires_at, policy_version) VALUES ('n-partial-eeeeeeeeeeeeeeee', $1, 'a', '{}', 'd', now() + interval '1 minute', 4)", [T_A]), /approvals_v2_binding_ck/);
+  });
+
+  it("approvals_v2_binding_ck er UTTØMMENDE og NULL-sikker (fiks-runde 1, A-F1): ALLE 128 kombinasjoner av satt/NULL i de sju kolonnene; kun «alle NULL» og «komplett v2» består", async () => {
+    const COLS = ["contract_version", "policy_version", "request_digest", "amount_minor", "currency", "target", "approver_epoch"] as const;
+    const FULL: Record<(typeof COLS)[number], unknown> = { contract_version: 2, policy_version: 4, request_digest: HEX, amount_minor: 100, currency: "NOK", target: HEX, approver_epoch: 2 };
+    const insertRow = (c: pg.PoolClient, nonce: string, row: Record<string, unknown>): Promise<unknown> =>
+      c.query(
+        `INSERT INTO approvals (nonce, tenant_id, action, parameters, approving_device_id, expires_at, tool_id, parameters_hash, requester_person_id, approver_person_id, issued_at, ${COLS.join(", ")})
+         VALUES ($1, $2, 'act', '{}', 'dev-x', now() + interval '1 minute', 'tool', $3, 'p-req', 'p-app', now(), ${COLS.map((_unused, i) => `$${i + 4}`).join(", ")})`,
+        [nonce, T_A, "0".repeat(64), ...COLS.map((col) => row[col] ?? null)]
+      );
+    /** Reglene i klartekst: alle NULL (ren v1), eller komplett v2 (kontraktsversjon, policyversjon, digest og epoke satt; beløp og valuta kommer sammen; målet er valgfritt). */
+    const expectedOk = (set: ReadonlySet<string>): boolean => {
+      if (set.size === 0) return true;
+      const mandatory = ["contract_version", "policy_version", "request_digest", "approver_epoch"].every((col) => set.has(col));
+      return mandatory && set.has("amount_minor") === set.has("currency");
+    };
+    let accepted = 0;
+    for (let mask = 0; mask < 1 << COLS.length; mask += 1) {
+      const set = new Set(COLS.filter((_unused, bit) => (mask & (1 << bit)) !== 0));
+      const row = Object.fromEntries(COLS.map((col) => [col, set.has(col) ? FULL[col] : null]));
+      const label = set.size === 0 ? "alle NULL" : [...set].join("+");
+      const nonce = `n-combo-${mask}-${Date.now()}-hhhhhhhhhhhhhhhh`;
+      let thrown: unknown;
+      try { await inTenant(app, T_A, (c) => insertRow(c, nonce, row)); } catch (err) { thrown = err; }
+      if (expectedOk(set)) {
+        expect(thrown, `${label} skal bestå`).toBeUndefined();
+        accepted += 1;
+      } else {
+        expect(thrown, `${label} skal AVVISES`).toBeDefined();
+        expect(String((thrown as Error).message), label).toMatch(/approvals_v2_binding_ck|approvals_v2_amount_ck/);
+      }
+    }
+    // «alle NULL» + komplett v2 med/uten beløp (2) og med/uten mål (2) = 5
+    expect(accepted).toBe(5);
+    // reviewer A sin probe: `contract_version` NULL, men alle v2-kolonnene (også med beløp og mål) satt
+    await failsWith(app, T_A, (c) => insertRow(c, `n-null-cv-${Date.now()}-iiiiiiiiiiiiiiii`, { ...FULL, contract_version: null }), /approvals_v2_binding_ck/);
+    await failsWith(app, T_A, (c) => insertRow(c, `n-null-cv2-${Date.now()}-jjjjjjjjjjjjjjjj`, { contract_version: null, policy_version: 0, request_digest: HEX, approver_epoch: 1 }), /approvals_v2_binding_ck/);
+    // `contract_version` 1, 3 og andre verdier: avvist uansett hva resten er (også «alle andre NULL»)
+    for (const version of [0, 1, 3, 4, -1, 32_767]) {
+      await failsWith(app, T_A, (c) => insertRow(c, `n-cv-${version}-${Date.now()}-kkkkkkkkkkkkkkkk`, { ...FULL, contract_version: version }), /approvals_contract_version_ck|approvals_v2_binding_ck/);
+      await failsWith(app, T_A, (c) => insertRow(c, `n-cv-only-${version}-${Date.now()}-llllllllllllllll`, { contract_version: version }), /approvals_contract_version_ck|approvals_v2_binding_ck/);
+    }
   });
 
   it("enkeltbruk bevares på tvers av versjoner OG tenants: samme nonce kan kun brukes én gang (primærnøkkelen)", async () => {
