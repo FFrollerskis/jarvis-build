@@ -28,6 +28,7 @@ const REQUIRED_CI_TEST_FILES = [
   "packages/contracts/test/wpci0-conformance.test.ts",
   "packages/contracts/test/wpci0-events.test.ts",
   "packages/contracts/test/wpci0-ownership-guards.test.ts",
+  "packages/contracts/test/wpci0-parse-limits.test.ts",
   "packages/contracts/test/wpci0-phase-readiness.test.ts",
   "packages/contracts/test/wpci0-schema-walk.test.ts",
   "packages/contracts/test/wpci0-task-family.test.ts"

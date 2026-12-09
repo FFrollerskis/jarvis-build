@@ -581,17 +581,58 @@ export type ParseCiEventResult =
 
 const SAFE_KEY_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 const MAX_EXTRA_KEYS = 20;
+/** Høyeste antall funn en avvisning rapporterer (resten avkortes): en kontrakt bærer aldri et ubegrenset antall funn, uansett hvor mange elementer eller nøkler som er ugyldige (fiks-runde 1, L3: 200 000 ugyldige refs ga 400 001 funn). */
+export const CI_MAX_ISSUES = 50;
+/** Lengste liste noe skjema i katalogen tillater (`source_refs` har høyest tak: 100; pinnet mot skjemaene i `wpci0-events.test.ts`). En lengre liste i et DEKLARERT felt avvises FØR Zod ser elementene: Zod parser alle elementer også etter `max`. */
+export const CI_MAX_ARRAY_LENGTH = 100;
+/** Forkontrollen ser høyst så dypt og så mange noder: den er en billig vakt mot oppblåste lister, ikke en validator (Zod gjør resten). */
+const PRECHECK_MAX_DEPTH = 4;
+const PRECHECK_MAX_NODES = 1000;
 
 function issuesOf(error: z.ZodError): CiIssue[] {
   const out: CiIssue[] = [];
   for (const issue of error.issues) {
+    if (out.length >= CI_MAX_ISSUES) break;
     if (issue.code === "unrecognized_keys") {
-      for (const key of issue.keys) out.push({ path: SAFE_KEY_NAME.test(key) ? key : "(ukjent felt)", code: "unrecognized_key" });
+      for (const key of issue.keys) {
+        if (out.length >= CI_MAX_ISSUES) break;
+        out.push({ path: SAFE_KEY_NAME.test(key) ? key : "(ukjent felt)", code: "unrecognized_key" });
+      }
     } else {
       out.push({ path: issue.path.join("."), code: issue.code === "custom" ? issue.message : issue.code });
     }
   }
   return out;
+}
+
+/**
+ * Stiene (`source_refs`, `metrics.0.name`) til lister lengre enn `CI_MAX_ARRAY_LENGTH` i de DEKLARERTE feltene (en ekstra felt i en mottatt type leses aldri). Av en lang liste leses bare `length`, aldri elementene; dybde og antall noder er avgrenset,
+ * og et objekt med mer enn `PRECHECK_MAX_NODES` nøkler gås ikke etter i sømmene. Kaster hvis inndataene er fiendtlige (en getter som kaster): kallerens `try` gjør det til `unreadable_input`.
+ */
+function oversizeArrayPaths(fields: readonly string[], input: unknown): string[] {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return [];
+  const found: string[] = [];
+  const stack: Array<{ value: unknown; path: string; depth: number }> = [];
+  for (const field of fields) stack.push({ value: (input as Record<string, unknown>)[field], path: field, depth: 1 });
+  let budget = PRECHECK_MAX_NODES;
+  while (stack.length > 0 && budget > 0 && found.length < CI_MAX_ISSUES) {
+    budget -= 1;
+    const item = stack.pop() as { value: unknown; path: string; depth: number };
+    const { value } = item;
+    if (typeof value !== "object" || value === null) continue;
+    if (Array.isArray(value)) {
+      if (value.length > CI_MAX_ARRAY_LENGTH) {
+        found.push(item.path);
+        continue;
+      }
+      if (item.depth < PRECHECK_MAX_DEPTH) for (let index = 0; index < value.length; index += 1) stack.push({ value: value[index], path: `${item.path}.${index}`, depth: item.depth + 1 });
+    } else if (item.depth < PRECHECK_MAX_DEPTH) {
+      const keys = Object.keys(value);
+      // Et nøstet feltnavn som ikke ser ut som et feltnavn navngis aldri i stien (aldri en verdi i et funn).
+      if (keys.length <= PRECHECK_MAX_NODES) for (const key of keys) stack.push({ value: (value as Record<string, unknown>)[key], path: `${item.path}.${SAFE_KEY_NAME.test(key) ? key : "(ukjent felt)"}`, depth: item.depth + 1 });
+    }
+  }
+  return found.sort();
 }
 
 /**
@@ -603,6 +644,9 @@ export function parseCiEvent(type: unknown, input: unknown): ParseCiEventResult 
   if (entry === undefined) return { ok: false, issues: [{ path: "event_type", code: "event_type_unknown" }] };
   if (entry.kind === "reference") return { ok: false, issues: [{ path: "event_type", code: "external_contract" }] };
   try {
+    // En for lang liste i et deklarert felt avvises FØR Zod parser elementene (L3): `too_big` på listens sti, uten å lese et eneste element.
+    const oversize = oversizeArrayPaths(entry.fields, input);
+    if (oversize.length > 0) return { ok: false, issues: oversize.map((path) => ({ path, code: "too_big" })) };
     const parsed = entry.schema.safeParse(input);
     if (!parsed.success) return { ok: false, issues: issuesOf(parsed.error) };
     const data = parsed.data as Record<string, unknown>;
@@ -645,7 +689,8 @@ export type EnvelopeViewResult = { ok: true; type: string; input: Record<string,
 const ENVELOPE_OWNED_FIELDS = Object.freeze(["event_type", "schema_version", "scope", "payload_ref", "occurred_at", "dedupe_key", "trace_ref", "actor_ref"] as const);
 
 const normalizeValue = (value: unknown): unknown => {
-  if (Array.isArray(value)) return value.map((item) => refFromScopedRef(item) ?? item);
+  // En liste lengre enn katalogens lengste avvises uansett (`oversizeArrayPaths`): den kopieres ikke (200 000 elementer skal ikke koste en kopi).
+  if (Array.isArray(value)) return value.length > CI_MAX_ARRAY_LENGTH ? value : value.map((item) => refFromScopedRef(item) ?? item);
   return refFromScopedRef(value) ?? value;
 };
 
