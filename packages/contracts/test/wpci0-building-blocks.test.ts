@@ -132,6 +132,35 @@ describe("RefSchema: opak ref i ID-alfabetet (maks 120), aldri URL/e-post/telefo
     expect(refProblem("12345678-1234-1234-1234-123456789012")).toBeNull();
   });
 
+  // Fiks-runde 1 (I1): reviewen viste at `id:` + elleve sifre (fødselsnummerform) og `card:` + kortnummer bestod formkravet. En billig, best-effort skjerping på FORM: prefiks som sier «personlig identifikator» avvises. Ingen innholdsgaranti.
+  const PERSONAL_PREFIXES = ["id", "card", "ssn", "nin", "fnr", "pnr", "iban", "passport", "phone", "mobile", "email", "mail", "name"] as const;
+
+  it("I1: prefiks som sier personlig identifikator (id, card, ssn, nin, fnr, pnr, iban, passport, phone, mobile, email, mail, name) gir personal_prefix i alle skrivemåter, også med lange sifre", () => {
+    expect(PERSONAL_PREFIXES).toHaveLength(13);
+    for (const word of PERSONAL_PREFIXES) {
+      for (const spelled of [word, word.toUpperCase(), word.charAt(0).toUpperCase() + word.slice(1)]) {
+        for (const rest of ["x1y2", "01019912345", "4111111111111111", "a"]) {
+          const value = `${spelled}:${rest}`;
+          expect(refProblem(value), value).toBe("personal_prefix");
+          expect(ok(RefSchema, value), value).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("I1: nær-misser og vanlige prefiks er gyldige (kolon rett etter ordet er kravet), og tall med et vanlig prefiks er fortsatt BEVISST lov; KJENT GRENSE: et annet prefiks omgår regelen", () => {
+    for (const word of PERSONAL_PREFIXES) {
+      for (const near of [`${word}x:abc`, `x${word}:abc`, `${word}-1:abc`, `${word}_x:abc`, `${word}.x:abc`, `a:${word}:abc`, word, `${word}-abc`, `${word}.abc`, `${word}_abc`]) {
+        expect(refProblem(near), near).toBeNull();
+        expect(ok(RefSchema, near), near).toBe(true);
+      }
+    }
+    for (const value of ["task:12345678", "event:20261203103000123", "deploy:1700000000000", "message:m-1", "identity:i-1", "named:n-1", "cardinal:c-1", "namespace:n-1", "evidence:e-9"]) expect(refProblem(value), value).toBeNull();
+    // Ærlig grense: formkontrollen ser bare prefikset; et annet ord foran sifrene (x:01019912345) er form-gyldig.
+    expect(refProblem("x:01019912345")).toBeNull();
+    expect(refProblem("personnr:01019912345")).toBeNull();
+  });
+
   it("hemmelighetsformede verdier med tegn utenfor alfabetet avvises (Bearer, nøkkel=verdi, PEM, lange blobber)", () => {
     for (const bad of [BEARER, KEY_VALUE, PEM_HEAD, ["Zm9v", "YmFy", "+", "/", "=="].join(""), "x".repeat(100) + SLASH, "a=b"]) expect(ok(RefSchema, bad), bad.slice(0, 12)).toBe(false);
   });

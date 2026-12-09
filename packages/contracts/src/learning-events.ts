@@ -39,7 +39,13 @@ const URL_SCHEME_PREFIX = /^(?:https?|ftps?|sftp|ssh|file|mailto|tel|sms|data|ja
 const ACTOR_REF_FORMAT = /^(?:user|service|device):[A-Za-z0-9._-]{1,128}$/;
 const TASK_FAMILY_LABEL_FORMAT = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
 
-export type RefProblem = "not_a_string" | "length" | "alphabet" | "url_scheme" | "numeric_only";
+/**
+ * Prefiks (`kind:`) som sier at refen bærer en personlig identifikator: `id:01019912345`, `card:4111...`, `name:...`, `email:...` (fiks-runde 1, I1: reviewen viste at disse bestod formkravet). BEST-EFFORT på FORM og ingen innholdsgaranti: en produsent kan bruke et annet prefiks,
+ * og tall med et vanlig prefiks (`task:12345678`) er bevisst lov. DX1s ref-slag (`EVENT_REF_KINDS`) er ingen av disse (pinnet i konformitetstesten).
+ */
+const PERSONAL_KIND_PREFIX = /^(?:id|card|ssn|nin|fnr|pnr|iban|passport|phone|mobile|email|mail|name):/i;
+
+export type RefProblem = "not_a_string" | "length" | "alphabet" | "url_scheme" | "personal_prefix" | "numeric_only";
 
 /** Hvorfor en verdi ikke er en gyldig ref (null = gyldig). Ren, kaster aldri, gjengir aldri verdien. */
 export function refProblem(value: unknown): RefProblem | null {
@@ -47,6 +53,7 @@ export function refProblem(value: unknown): RefProblem | null {
   if (value.length === 0 || value.length > CI_REF_MAX_LENGTH) return "length";
   if (!CI_REF_FORMAT.test(value)) return "alphabet";
   if (URL_SCHEME_PREFIX.test(value)) return "url_scheme";
+  if (PERSONAL_KIND_PREFIX.test(value)) return "personal_prefix";
   // Rene tall uten en eneste bokstav kan være et telefonnummer (eller en dato/IP): en ref har alltid et prefiks (`task:123`). En UUID er unntatt.
   if (!/[A-Za-z]/.test(value) && (value.match(/[0-9]/g)?.length ?? 0) >= 7 && !UUID_FORMAT.test(value)) return "numeric_only";
   return null;

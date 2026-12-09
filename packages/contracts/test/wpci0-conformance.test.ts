@@ -5,7 +5,7 @@ import { ciSkipFindings } from "../../../ops/acceptance/test/ci-skip-guard.mjs";
 import { CorrectionReceivedPayloadSchema, EVENT_REF_KINDS, EVENT_TYPE_REGISTRY, TaskCompletedPayloadSchema } from "../src/event-types.ts";
 import { EventEnvelopeV2Schema, parseEventEnvelopeV2, type EventEnvelopeV2 } from "../src/event-v2.ts";
 import { TrustLevelSchema } from "../src/job.ts";
-import { CI_EVENT_CATALOG, CI_TRUST_LEVELS, ciEventEntry, parseCiEvent, parseCiEventFromEnvelope } from "../src/learning-events.ts";
+import { CI_EVENT_CATALOG, CI_TRUST_LEVELS, ciEventEntry, parseCiEvent, parseCiEventFromEnvelope, refFromScopedRef } from "../src/learning-events.ts";
 import { validView } from "./wpci0-fixtures.ts";
 import { OperationalGateChangedEventSchema } from "../src/program/gate-events.ts";
 
@@ -253,6 +253,11 @@ describe("KJENTE GRENSER mellom DX1 og HF6 (ærlig: lukket feil, aldri stille av
       expect(r.view).toMatchObject({ trust_level: "untrusted", task_id: "task-1", session_id: "sess-1", source_system: "core.event-transport" });
       expect(r.extra_keys).toEqual(["completed_at"]);
     }
+  });
+
+  it("I1: DX1s ref-slag er aldri personlige prefiks (hvert slag gir en gyldig ref kind:id), mens et personlig prefiks som slag avvises av refFromScopedRef", () => {
+    for (const kind of EVENT_REF_KINDS) expect(refFromScopedRef({ kind, id: "x-1" }), kind).toBe(`${kind}:x-1`);
+    for (const kind of ["id", "card", "name", "email", "ssn"]) expect(refFromScopedRef({ kind, id: "x-1" }), kind).toBeNull();
   });
 
   // Fiks-runde 1 (L7): merkingen fra konvolutten. Paritet mot DX1 pinnes her (HF6-kontrakten er en lokal kopi, aldri en import av produsentkoden).
