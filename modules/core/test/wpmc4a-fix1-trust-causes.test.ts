@@ -114,6 +114,25 @@ describe("A: et signal eller en eier-nedgradering mot en allerede posture-begren
     expect(await h.audits(org.tenant, "device.trust_changed", org.device)).toHaveLength(3);
   });
 
+  it("en identisk gjentakelse i SAMME transaksjon (transaksjonstidspunktet er det samme) gir likevel sin egen historikkrad: tidspunktet for en fornyelse er `clock_timestamp()`, ikke transaksjonsstart", async () => {
+    const cast = await fx.newCast();
+    const org = await fx.addOrg(cast);
+    const counts = await inRolledBackTenantTx(app, org.tenant, async (client) => {
+      const input = { tenant_id: org.tenant, device_id: org.device, to: "limited", actor: "signal", reason: "org_tamper_suspected" } as const;
+      const outcomes = [await trust.transitionOn(client, input), await trust.transitionOn(client, input), await trust.transitionOn(client, input)];
+      const events = (await client.query("SELECT count(*)::int AS n FROM device_trust_events WHERE device_id = $1", [org.device])).rows[0].n as number;
+      const audits = (await client.query("SELECT count(*)::int AS n FROM audit_events WHERE device_id = $1 AND type = 'device.trust_changed'", [org.device])).rows[0].n as number;
+      return { outcomes, events, audits };
+    });
+    expect(counts.outcomes).toEqual([
+      { ok: true, changed: true, from: "trusted", to: "limited" },
+      { ok: true, changed: false, from: "limited", to: "limited", restated: true },
+      { ok: true, changed: false, from: "limited", to: "limited", restated: true }
+    ]);
+    expect(counts.events).toBe(3);
+    expect(counts.audits).toBe(3);
+  });
+
   it("fornyelsen skjer i samme transaksjon som tjenestekallet: en rullet tilbake fornyelse etterlater ingenting, og tillatelsen lekker ikke videre", async () => {
     const { cast, org } = await postureLimited();
     const outcome = await inRolledBackTenantTx(app, org.tenant, async (client) => {
