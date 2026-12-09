@@ -124,7 +124,7 @@ describe("CI0 meta-vakt: oppdagelse av testfilene", () => {
 describe("CI0 meta-vakt: funn i de oppdagede filene", () => {
   it("en deaktivert, utsatt eller betinget test i en oppdaget fil meldes med fil og linje (og ikke i en ren fil)", () => {
     const root = tree({
-      "modules/core/test/wpci0-clean.test.ts": `describe("a", () => { it("b", () => { expect(1).toBe(1); }); });\n`,
+      "modules/core/test/wpci0-clean.test.ts": `describe("a", () => { it("b", () => { expect(sum(1, 2)).toBe(3); }); });\n`,
       "modules/core/test/wpci0-skip.test.ts": `it("a", () => {});\ndescribe.skip("b", () => {});\n`,
       "packages/contracts/test/wpci0-only.test.ts": `it.only("a", () => {});\n`,
       "packages/contracts/test/wpci0-todo.test.ts": `\n\nit.todo("senere");\n`,
