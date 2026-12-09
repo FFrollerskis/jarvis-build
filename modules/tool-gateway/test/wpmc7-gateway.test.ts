@@ -53,7 +53,7 @@ let adminPool: pg.Pool;
 let appPool: pg.Pool;
 const captured: AuthorizationRequest[] = [];
 let policy: PolicyGateway;
-const identity: IdentityContext = { person_id: "person-tobias", tenant_id: "tenant-a", memory_space_id: "home", session_id: "sess-mc7", device_id: "dev-pc", channel: "api", auth_strength: "active" };
+const identity: IdentityContext = { person_id: "person-owner", tenant_id: "tenant-a", memory_space_id: "home", session_id: "sess-mc7", device_id: "dev-pc", channel: "api", auth_strength: "active" };
 const secrets = { name: "t", get: async () => "cred" };
 
 beforeAll(async () => {
@@ -67,16 +67,16 @@ beforeAll(async () => {
   await adminPool.query("CREATE ROLE jarvis_mc7g LOGIN PASSWORD 'pw2'");
   await adminPool.query("GRANT jarvis_app TO jarvis_mc7g");
   await adminPool.query(`
-    INSERT INTO tenants (tenant_id, name, kind) VALUES ('tenant-a','Tobias','person'), ('tenant-b','Annen','business');
-    INSERT INTO people (person_id, display_name) VALUES ('person-tobias','Tobias'), ('person-annen','Annen');
-    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-tobias','tenant-a'), ('person-annen','tenant-b');
+    INSERT INTO tenants (tenant_id, name, kind) VALUES ('tenant-a','Eier','person'), ('tenant-b','Annen','business');
+    INSERT INTO people (person_id, display_name) VALUES ('person-owner','Eier'), ('person-annen','Annen');
+    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-owner','tenant-a'), ('person-annen','tenant-b');
   `);
   appPool = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_mc7g", password: "pw2" });
   const real = new PolicyGateway({
     devices: { approverFor: async () => undefined },
     nonces: { consume: async () => true },
     killSwitch: new KillSwitch(),
-    authority: { owner_person_id: "person-tobias", owner_tenants: ["tenant-a"] }
+    authority: { owner_person_id: "person-owner", owner_tenants: ["tenant-a"] }
   });
   policy = { authorize: (request: AuthorizationRequest) => { captured.push(request); return real.authorize(request); } } as unknown as PolicyGateway;
 }, 240_000);

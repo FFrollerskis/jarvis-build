@@ -257,6 +257,8 @@ Trinnene er `resolve`, `approval` og `consume`. Signalporten `AuthoritySignalSin
 | `authority_v2_external_tenant_in_owner_tenants_observed` | `observe` med en ekstern tenant i eierlisten |
 | `authority_signal` | signalmottakeren i produksjon |
 
+**Kostnad:** med flagget PÅ leser gaten policyen og forespørrerens roller (to små spørringer i én transaksjon) for HVER klasse B-, C- og D-autorisasjon, uten cache (en endring gjelder umiddelbart i alle prosesser); klasse A leser ingenting (med mindre en kryss-enhet-handling er i spill). Et godkjenningsforbruk er én ekstra setning. Målt kostnad mot en ekte belastning finnes ikke (§18).
+
 Flagget står i `.env.example` (kommentert; standarden er AV), i `infra/local/docker-compose.yml` for api og worker (aldri migrate, voice eller browser) og i `infra/local/service-env.mjs`. Eier-varselets sammendrag (`approval_summary`: organisasjon, handling, mål og beløp i minste enhet, utledet av samme binding som godkjenningen) er grunnlaget mot MFA-utmattelse: eieren ser hva som faktisk signeres.
 
 ## 14. Utrulling AV -> observe -> enforce
@@ -325,7 +327,7 @@ Mutantene kjøres fra repoets rot (`python3 mutpg.py <worktree> <fil> <gammel> <
 
 ## 18. Begrensninger, NOT VERIFIED, PARTIAL og DEFERRED
 
-- **NOT VERIFIED: INGENTING er kjørt mot NAS-en**, en ekte enhet, en ekte organisasjon eller en andre signerende enhet. Alt er testet mot embedded Postgres, med fakes for porter som mangler produksjon.
+- **NOT VERIFIED: INGENTING er kjørt mot NAS-en**, en ekte enhet, en ekte organisasjon eller en andre signerende enhet, og kostnaden under belastning er ikke målt (§13). Alt er testet mot embedded Postgres, med fakes for porter som mangler produksjon.
 - **DEFERRED: andre enhet (distinct-device) i produksjon.** Kontrakten, porten (`SecondDeviceEvidenceVerifier`) og en test-fake finnes; en policy som krever en andre enhet gir `second_device_unavailable` (DENY) til MC-4b leverer en kilde. Standardpolicyene krever den ikke.
 - **DEFERRED: mottaker for sikkerhetssignalene.** `AuthoritySignalSink` har en loggmottaker i produksjon; kobling mot en sikkerhetshendelsesplattform (MC-13b) finnes ikke, og INGEN MC-13a-kode er med i denne pakken.
 - **PARTIAL: klient-UI på signeringsenheten.** Sammendraget (organisasjon, handling, mål, beløp) står i eier-varselet i `enforce`; det finnes ingen skjerm på enheten som viser det før signering i denne pakken.
