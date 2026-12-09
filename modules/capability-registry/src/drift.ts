@@ -4,7 +4,7 @@ import {
   type CapabilitySkillView, type CapabilityState, type CatalogEntry, type JsonValue
 } from "@jarvis/contracts";
 import { CapabilityRegistryError } from "./errors.ts";
-import { deriveClasses, eRank, maxE, maxRisk, riskRank, type ToolFacts } from "./risk.ts";
+import { deriveClasses, eRank, maxE, maxRisk, riskRank, toolFacts, type ToolFacts } from "./risk.ts";
 import { parseSkillSpec } from "./skill.ts";
 
 /**
@@ -58,10 +58,7 @@ function classesNow(spec: ReturnType<typeof parseSkillSpec>, facts: readonly Too
 /** Rent: sammenligner registerets skills (med versjoner) mot katalogens oppføringer. Rekkefølgen på funnene er deterministisk. */
 export function computeDrift(skills: readonly CapabilitySkillView[], catalog: readonly CatalogEntry[]): DriftReport {
   const byKey = new Map<string, ToolFacts>();
-  for (const entry of catalog) {
-    const { source: _source, ...facts } = entry;
-    byKey.set(keyOf(entry), facts);
-  }
+  for (const entry of catalog) byKey.set(keyOf(entry), toolFacts(entry));
   const referenced = new Set<string>();
   const findings: DriftFinding[] = [];
   let versions = 0;

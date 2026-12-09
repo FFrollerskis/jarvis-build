@@ -52,6 +52,11 @@ export const E3_TOOL_NAMESPACES: ReadonlySet<string> = new Set(["owner_controls"
 /** Faktaene en klasse utledes fra: en katalogoppføring uten `source`. */
 export type ToolFacts = Omit<CatalogEntry, "source">;
 
+/** Faktaene i en katalogoppføring (alt unntatt den informative `source`): det ENE stedet oppføring -> fakta skjer. */
+export function toolFacts(entry: CatalogEntry): ToolFacts {
+  return { tool_id: entry.tool_id, action: entry.action, risk: entry.risk, effect: entry.effect, network: entry.network, sensitivity: entry.sensitivity, step_up_required: entry.step_up_required };
+}
+
 const DEFAULT_PERMISSIONS: SkillPermissions = { scopes: [], memory: { read: [], write: [] }, outbound_domains: [], protected_surfaces: [] };
 
 /** Risikoklassen A-D: maks over hver referanses deklarerte risiko, effektens minimum, step-up og skillens egne tilganger. Tom liste gir A. */

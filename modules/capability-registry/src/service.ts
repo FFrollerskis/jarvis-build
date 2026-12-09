@@ -10,11 +10,11 @@ import { EventWriter, withTenantTransaction, writeAudit } from "@jarvis/core";
 import { CapabilityRegistryError, type RegistryReason } from "./errors.ts";
 import { assessEdge, checkApproval, policyRefsFor, validateEvidence, type Evidence } from "./lifecycle.ts";
 import { cryptoIds, type CapabilityEventPublisher, type RegistryClock, type RegistryIds } from "./ports.ts";
-import { resolveRegistrationClasses, type RegistrationClasses, type ToolFacts } from "./risk.ts";
-import { compareVersions, grandfatheredCapabilityId, parseSkillSpec, slugForTool, specFromStoredText, hashSpecText, type SkillSpec } from "./skill.ts";
+import { resolveRegistrationClasses, toolFacts, type RegistrationClasses, type ToolFacts } from "./risk.ts";
+import { compareVersions, grandfatheredCapabilityId, hashSpecText, parseSkillSpec, specFromStoredText, type SkillSpec } from "./skill.ts";
 import {
   exportChain, findSkillById, findSkillBySlug, findTransitionByApproval, findTransitionByIdempotencyKey, findVersionHead, hasGrandfathered, insertSkill, insertTransition, insertVersion, lockTenant, readHead,
-  verifyInDatabase, versionHeads, type SkillRow
+  verifyInDatabase, versionHeads
 } from "./store.ts";
 
 /**
@@ -427,7 +427,7 @@ export class CapabilityLifecycleService {
           continue;
         }
         const spec = parseSkillSpec({ tool_refs: [{ tool_id: entry.tool_id, action: entry.action }] });
-        const facts: ToolFacts = { tool_id: entry.tool_id, action: entry.action, risk: entry.risk, effect: entry.effect, network: entry.network, sensitivity: entry.sensitivity, step_up_required: entry.step_up_required };
+        const facts: ToolFacts = toolFacts(entry);
         if (!sealedBefore) {
           const id = grandfatheredCapabilityId(slug);
           await this.createRows(client, p.tenant_id, {
@@ -490,8 +490,7 @@ export class CapabilityLifecycleService {
       if (found === undefined) throw new CapabilityRegistryError("tool_ref_unknown", keyOf(ref));
       const parsed = CatalogEntrySchema.safeParse(found);
       if (!parsed.success) throw new CapabilityRegistryError("catalog_invalid", keyOf(ref));
-      const { source: _source, ...facts } = parsed.data;
-      return facts;
+      return toolFacts(parsed.data);
     });
   }
 
