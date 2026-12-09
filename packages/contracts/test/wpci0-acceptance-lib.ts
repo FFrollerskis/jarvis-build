@@ -1,15 +1,18 @@
 import ts from "typescript";
 import { z } from "zod";
+import { findSkips } from "../../../ops/acceptance/test/skip-guard.mjs";
 import { labelProblem } from "../src/learning-events.ts";
 import { evidenceWeaknesses, type EvidenceFacts, type EvidenceWeakness } from "../src/program/evidence-header.ts";
+import { normalizeLineEndings } from "../src/program/hash.ts";
 import { REPO_PATH } from "../src/program/ids.ts";
 import { EvidenceRefSchema } from "../src/program/schema.ts";
 
 /**
  * WP-CI0 K8: verktøyet bak vakten for akseptansekartet (`wpci0-acceptance-map.test.ts`). Kartet (`config/learning/acceptance-map.json`) har én rad pr DoD-rad (`DOD-01..22`) og pr App C-rad (`APPC-01..15`) i læringsplanen, med en
- * EGEN kort etikett (aldri plantekst), eier-WP, port (G-id), test_ref (null til eier-WP har levert en test) og status OPEN|PASS|FAIL. En PASS krever evidens etter PGA §6 (`EvidenceRefSchema`): fil under `docs/evidence`, hash som stemmer,
- * ingen svakheter i toppteksten, minst ett bundet komponent-fingeravtrykk, og fingeravtrykkene må fortsatt være de samme (ellers er evidensen foreldet). `acceptanceProblems` er ren og kaster aldri: alt som kan komme fra filsystemet
- * eller programindeksen ligger i `AcceptanceContext`, så selvtestene kan kjøre mot syntetiske verdener og den virkelige kjøringen mot repoet.
+ * EGEN kort etikett (aldri plantekst), eier-WP, port (G-id), test_ref (null til eier-WP har levert en test) og status OPEN|PASS|FAIL. En PASS krever en `test_ref` (en LEVENDE testfil: ingen skip/todo/only, ingen død kode) og evidens etter PGA §6 (`EvidenceRefSchema`): fil under `docs/evidence`,
+ * hash som stemmer, ingen svakheter i toppteksten, minst ett bundet komponent-fingeravtrykk, og fingeravtrykkene må fortsatt være de samme (ellers er evidensen foreldet). Fiks-runde 1 (L4) binder evidensen til RADEN så langt PGA-formatet tillater: git-SHA i toppteksten er den
+ * registrerte, og kommandoen i toppteksten nevner radens testfil. En rad som ikke er PASS kan ikke eies av en levert WP (`COMPLETED_OWNER_WPS`). `acceptanceProblems` er ren og kaster aldri: alt som kan komme fra filsystemet eller programindeksen ligger i `AcceptanceContext`,
+ * så selvtestene kan kjøre mot syntetiske verdener og den virkelige kjøringen mot repoet. ÆRLIG GRENSE: PGA-formatet kan ikke bevise at en evidensfil er ekte (en håndskrevet fil med perfekt topptekst består); vakten er en slurvvakt, ikke en forfalskningsvakt.
  */
 export const ACCEPTANCE_MAP_PATH = "config/learning/acceptance-map.json";
 export const DOD_COUNT = 22;
@@ -36,6 +39,11 @@ export const OWNER_WP_FAMILIES: readonly RegExp[] = Object.freeze([
 export const isKnownWp = (id: unknown): id is string => typeof id === "string" && OWNER_WP_FAMILIES.some((family) => family.test(id));
 /** CI-WP-er med planlagt arbeid i programindeksen (`pending_work` i en `ci.*`-skjerv). WP-CI0 er levert (bygd) og er ikke «ventende». */
 const PENDING_CI_WP = /^WP-CI(?:1a|1b|[2-9]|10|11a|11b)$/;
+/**
+ * WP-er som er LEVERT og lukket: de kan stå som MEDEIER på en rad, men ikke som EIER av en rad som ikke er PASS (fiks-runde 1, L4: en rad eid av en ferdig WP har ingen ansvarlig som kan lukke den). En ny levert WP legges til her (og i rapporten).
+ * Lukket liste, ikke avledet av programindeksen: den har bare `pending_work` for CI-pakkene, ikke for PGA.
+ */
+export const COMPLETED_OWNER_WPS: ReadonlySet<string> = new Set(["WP-CI0", "WP-PGA"]);
 
 const LABEL_MIN = 3;
 const LABEL_MAX = 60;
@@ -84,10 +92,14 @@ export const ACCEPTANCE_PROBLEM_CODES = [
   "test_ref_not_a_test",
   "open_with_evidence",
   "pass_without_evidence",
+  "pass_without_test_ref",
+  "owner_wp_completed",
   "fail_without_note",
   "evidence_file_missing",
   "evidence_hash_mismatch",
   "evidence_weak",
+  "evidence_git_mismatch",
+  "evidence_command_unrelated",
   "evidence_unbound",
   "evidence_component_unknown",
   "evidence_stale"
@@ -112,6 +124,8 @@ export interface AcceptanceContext {
   evidence_sha256: (path: string) => string | null;
   /** Toppteksten i en evidensfil, eller null hvis den ikke kan leses. */
   evidence_facts: (path: string) => EvidenceFacts | null;
+  /** Kommandoen i evidensfilens topptekst (`- **Kommando:** ...`, uten omsluttende backticks), eller null hvis filen ikke kan leses, ikke har en kommandolinje eller utdata er innlimt (`(lest fra stdin)`). */
+  evidence_command: (path: string) => string | null;
   /** Komponentens lagrede kontraktfingeravtrykk; null = komponenten har ingen kontraktfiler; undefined = komponenten finnes ikke. */
   component_fingerprint: (componentId: string) => string | null | undefined;
   /** `wp`-ene som står i `pending_work` i programindeksen, eller null når indeksen ikke er tilgjengelig (regelen hoppes da over). */
@@ -129,15 +143,47 @@ function rootIdentifier(expression: ts.Expression): string | null {
   return null;
 }
 
-/** Har filen et REELT `it(...)`/`test(...)`-kall? Funnet med TypeScript-parseren: en omtale i en kommentar eller en streng teller ikke. */
+const SUITE_ROOTS: ReadonlySet<string> = new Set(["describe", "suite"]);
+const isLoop = (node: ts.Node): node is ts.ForStatement | ts.ForOfStatement | ts.ForInStatement => ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node);
+
+/** Står dette uttrykket som en egen setning på toppnivå, i en `describe`-/`suite`-tilbakekalling (også `describe.each(...)(...)`), eller i en løkke i en slik? Betingelser (`if`, `?:`, `&&`), funksjonserklæringer og alt annet er IKKE levende registrering. */
+function liveStatementPosition(node: ts.Node): boolean {
+  const parent = node.parent;
+  if (ts.isSourceFile(parent)) return true;
+  if (ts.isBlock(parent)) return liveBlock(parent);
+  return isLoop(parent) && liveStatementPosition(parent);
+}
+function liveBlock(block: ts.Block): boolean {
+  const owner = block.parent;
+  if (ts.isArrowFunction(owner) || ts.isFunctionExpression(owner)) return liveCallback(owner);
+  return isLoop(owner) && liveStatementPosition(owner);
+}
+function liveCallback(fn: ts.ArrowFunction | ts.FunctionExpression): boolean {
+  const call = fn.parent;
+  if (!ts.isCallExpression(call)) return false;
+  const root = rootIdentifier(call.expression);
+  return root !== null && SUITE_ROOTS.has(root) && ts.isExpressionStatement(call.parent) && liveStatementPosition(call.parent);
+}
+function liveRegistration(call: ts.CallExpression): boolean {
+  const parent = call.parent;
+  if (ts.isExpressionStatement(parent)) return liveStatementPosition(parent);
+  // `describe("a", () => it("b", () => {}))`: uttrykkskropp.
+  return ts.isArrowFunction(parent) && liveCallback(parent);
+}
+
+/**
+ * Har filen et LEVENDE `it(...)`/`test(...)`-kall (fiks-runde 1, L4)? Funnet med TypeScript-parseren: en omtale i en kommentar eller en streng teller ikke, og det gjør heller ikke `it.skip`/`it.todo`/`it.only`/`x`-varianter eller `skipIf`/`runIf` (selve filen må være fri for dem: samme
+ * skanning som meta-vakten, `findSkips`), eller et kall som aldri registreres (inne i `if (false)`, i en funksjon som ingen kaller, i en betingelse eller i en annen `it`). Kallet må stå på toppnivå, i en `describe`/`suite`-tilbakekalling eller i en løkke i en slik.
+ */
 export function hasTestCalls(text: string): boolean {
+  if (findSkips(text, "test-file.ts").length > 0) return false;
   const source = ts.createSourceFile("test-file.ts", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   let found = false;
   const visit = (node: ts.Node): void => {
     if (found) return;
     if (ts.isCallExpression(node)) {
       const root = rootIdentifier(node.expression);
-      if (root === "it" || root === "test") {
+      if ((root === "it" || root === "test") && liveRegistration(node)) {
         found = true;
         return;
       }
@@ -146,6 +192,30 @@ export function hasTestCalls(text: string): boolean {
   };
   visit(source);
   return found;
+}
+
+const COMMAND_LINE = /^- \*\*Kommando:\*\* (.*)$/;
+const MAX_HEADER_LINES = 30;
+
+/** Kommandoen i evidensfilens faste topptekst (før «## Utdata», høyst 30 linjer; første linje vinner), uten omsluttende backticks; null uten kommandolinje eller når utdata er innlimt (`(lest fra stdin)`). Utdataene under toppteksten er ubetrodd og leses aldri. */
+export function evidenceCommand(text: string): string | null {
+  const lines = normalizeLineEndings(text).split("\n");
+  const end = lines.findIndex((l) => l.startsWith("## Utdata"));
+  const limit = end === -1 ? MAX_HEADER_LINES : Math.min(end, MAX_HEADER_LINES);
+  for (const line of lines.slice(0, limit)) {
+    const m = COMMAND_LINE.exec(line);
+    if (m === null) continue;
+    const raw = (m[1] as string).trim();
+    if (raw === "(lest fra stdin)" || raw === "") return null;
+    return raw.length >= 2 && raw.startsWith("`") && raw.endsWith("`") ? raw.slice(1, -1) : raw;
+  }
+  return null;
+}
+
+/** Nevner kommandoen radens testfil? Et ord (delt på mellomrom og anførselstegn) er filen selv, filen med et prefiks (`./`) eller en hale av stien som starter etter en katalogskille (`test/x.test.ts`, `x.test.ts`): en annen katalog med samme filnavn, en `.bak`-etterfølger eller en lignende fil teller ikke. */
+export function commandMentionsTest(command: string, testRef: string): boolean {
+  for (const word of command.split(/[\s"'`]+/)) if (word === testRef || word.endsWith(`/${testRef}`) || testRef.endsWith(`/${word}`)) return true;
+  return false;
 }
 
 const normalizedLabel = (value: string): string => value.normalize("NFKC").trim().toLowerCase();
@@ -201,6 +271,7 @@ export function acceptanceProblems(raw: unknown, ctx: AcceptanceContext): Accept
     if (r.owner_wp === "") add("owner_missing", id, `${id}: raden har ingen eier-WP`);
     else if (!isKnownWp(r.owner_wp)) add("owner_unknown", id, `${id}: eier-WP ${r.owner_wp} er ikke en kjent WP-id`);
     else if (ctx.pending_wps !== null && PENDING_CI_WP.test(r.owner_wp) && !ctx.pending_wps.has(r.owner_wp)) add("owner_not_in_index", id, `${id}: ${r.owner_wp} har ikke pending_work i noen skjerv i programindeksen`);
+    if (r.status !== "PASS" && COMPLETED_OWNER_WPS.has(r.owner_wp)) add("owner_wp_completed", id, `${id}: eieren ${r.owner_wp} er levert og lukket; en rad som ikke er PASS må eies av en ventende WP (den leverte kan stå som medeier)`);
     const co = new Set<string>();
     for (const wp of r.co_wps) {
       if (!isKnownWp(wp)) add("co_unknown", id, `${id}: medeier ${wp} er ikke en kjent WP-id`);
@@ -215,9 +286,10 @@ export function acceptanceProblems(raw: unknown, ctx: AcceptanceContext): Accept
       if (!ctx.path_exists(r.test_ref)) add("test_ref_missing", id, `${id}: test_ref ${r.test_ref} finnes ikke`);
       else {
         const text = ctx.test_text(r.test_ref);
-        if (!TEST_FILE_PATH.test(r.test_ref) || text === null || !hasTestCalls(text)) add("test_ref_not_a_test", id, `${id}: test_ref ${r.test_ref} er ikke en testfil med it()/test()-kall`);
+        if (!TEST_FILE_PATH.test(r.test_ref) || text === null || !hasTestCalls(text)) add("test_ref_not_a_test", id, `${id}: test_ref ${r.test_ref} er ikke en testfil med levende it()/test()-kall uten skip, todo eller only`);
       }
     }
+    if (r.status === "PASS" && r.test_ref === null) add("pass_without_test_ref", id, `${id}: PASS uten test_ref (en PASS peker på testen som beviser den)`);
 
     const evidence = r.evidence_ref;
     if (r.status === "OPEN") {
@@ -236,6 +308,12 @@ export function acceptanceProblems(raw: unknown, ctx: AcceptanceContext): Accept
       const facts = ctx.evidence_facts(evidence.path);
       const weaknesses: EvidenceWeakness[] = facts === null ? ["evidence_unreadable"] : evidenceWeaknesses(facts, { external: false, verified_at: evidence.verified_at });
       if (weaknesses.length > 0) add("evidence_weak", id, `${id}: svak evidens (${weaknesses.join(", ")})`);
+      // Bindingen til RADEN (så langt PGA-formatet tillater; en håndskrevet fil med perfekt topptekst er fortsatt ikke utelukket): header-SHA må være den registrerte, og kommandoen må nevne radens testfil.
+      if (facts !== null && facts.git_sha !== null && facts.git_sha !== evidence.git_sha) add("evidence_git_mismatch", id, `${id}: git-SHA i evidensfilens topptekst stemmer ikke med evidence_ref.git_sha`);
+      if (r.test_ref !== null) {
+        const command = ctx.evidence_command(evidence.path);
+        if (command === null || !commandMentionsTest(command, r.test_ref)) add("evidence_command_unrelated", id, `${id}: kommandoen i evidensfilen nevner ikke radens test_ref ${r.test_ref}`);
+      }
     }
     const bound = Object.entries(evidence.contract_fingerprints);
     if (bound.length === 0) add("evidence_unbound", id, `${id}: evidensen er ikke bundet til noen komponent (contract_fingerprints er tom), så den kan aldri bli foreldet`);
