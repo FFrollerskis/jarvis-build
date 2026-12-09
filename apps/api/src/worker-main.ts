@@ -5,7 +5,7 @@ import { envInt, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
 import { deviceTrustConfigOrExit } from "./device-trust-wiring.ts";
-import { authorityV2OrExit } from "./authority-v2-wiring.ts";
+import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
 import { orgSessionsConfigOrExit } from "./org-sessions-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
@@ -115,7 +115,7 @@ orgSessionsConfigOrExit(process.env);
 deviceTrustConfigOrExit(process.env);
 // WP-MC7 (HF3 MC-7): API/worker-parity for authority v2. Workeren bygger også en PolicyGateway (planlagte jobber kjører klasse B-D), så gaten MÅ gjelde der som i api - ellers ville en jobb omgått PC-1, rolleregler og godkjenning v2. Samme oppstart som api (en ukjent
 // JARVIS_MC_AUTHORITY_V2 stopper workeren, kun koden i meldingen; PÅ krever migrasjon 160/163/165/166 og enforce nekter en ekstern organisasjon i owner_tenants). AV: ingen databaselesing og tomme objekter (identisk med main).
-const authorityV2 = await authorityV2OrExit(pool, { authority: { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants } });
+const authorityV2 = await authorityV2ForProcess(pool, { owner_person_id: owner.owner_person_id, tenants: ownerTenants });
 const queue = new PgTaskQueue(pool);
 const worker = new InProcessWorker(queue);
 

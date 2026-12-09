@@ -11,7 +11,7 @@ import { PgDeviceRegistry, PgPolicyVersionSource, SessionGrantService, createPoo
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { AuthorityV2Gate, KillSwitch, PolicyGateway, type AuthorityConfig } from "@jarvis/policy";
 import {
-  AUTHORITY_V2_OFF, AuthorityV2ConfigError, assertAuthorityV2Config, authorityV2OrExit, loggingAuthoritySignalSink, startAuthorityV2
+  AUTHORITY_V2_OFF, AuthorityV2ConfigError, assertAuthorityV2Config, authorityV2ForProcess, authorityV2OrExit, loggingAuthoritySignalSink, startAuthorityV2
 } from "../src/authority-v2-wiring.ts";
 
 /**
@@ -36,9 +36,11 @@ const AUTHORITY: AuthorityConfig = { owner_person_id: OWNER, owner_tenants: [A] 
 
 describe("A: kildevakter", () => {
   it("main.ts: ÉN oppstart, etter device trust og FØR SessionGrantService; grants-valget spres inn sist; policy/klasse D-valget spres inn; MC-4a-tilliten kobles på registeret; flagget leses aldri rått", () => {
-    expect(count(MAIN, /const authorityV2 = await authorityV2OrExit\(pool, \{ authority: \{ owner_person_id: owner\.owner_person_id, owner_tenants: ownerTenants \}, deviceTrust \}\);/g)).toBe(1);
-    expect(MAIN.indexOf("const deviceTrust = await deviceTrustOrExit(pool, process.env);")).toBeLessThan(MAIN.indexOf("const authorityV2 = await authorityV2OrExit("));
-    expect(MAIN.indexOf("const authorityV2 = await authorityV2OrExit(")).toBeLessThan(MAIN.indexOf("new SessionGrantService("));
+    // eierlisten gis som `tenants: ownerTenants` (ikke `owner_tenants: ownerTenants`): kildevakten wpd2 teller de to bokstavelige i policy-autoritet og credentialBinding
+    expect(count(MAIN, /const authorityV2 = await authorityV2ForProcess\(pool, \{ owner_person_id: owner\.owner_person_id, tenants: ownerTenants, deviceTrust \}\);/g)).toBe(1);
+    expect(count(MAIN, /owner_tenants:\s*ownerTenants\b/g)).toBe(2);
+    expect(MAIN.indexOf("const deviceTrust = await deviceTrustOrExit(pool, process.env);")).toBeLessThan(MAIN.indexOf("const authorityV2 = await authorityV2ForProcess("));
+    expect(MAIN.indexOf("const authorityV2 = await authorityV2ForProcess(")).toBeLessThan(MAIN.indexOf("new SessionGrantService("));
     expect(count(MAIN, /\.\.\.deviceTrust\.grants, \.\.\.authorityV2\.grants \}\)/g)).toBe(1);
     expect(count(MAIN, /\.\.\.authorityV2\.policy,/g)).toBe(1);
     expect(count(MAIN, /classDPipeline: \{ enforce: true, \.\.\.authorityV2\.classD \}/g)).toBe(1);
@@ -50,8 +52,9 @@ describe("A: kildevakter", () => {
   });
 
   it("worker-main.ts: SAMME oppstart (workeren bygger også en PolicyGateway), etter device trust; delene spres inn; ingen SessionGrantService; flagget leses aldri rått", () => {
-    expect(count(WORKER, /const authorityV2 = await authorityV2OrExit\(pool, \{ authority: \{ owner_person_id: owner\.owner_person_id, owner_tenants: ownerTenants \} \}\);/g)).toBe(1);
-    expect(WORKER.indexOf("deviceTrustConfigOrExit(process.env);")).toBeLessThan(WORKER.indexOf("const authorityV2 = await authorityV2OrExit("));
+    expect(count(WORKER, /const authorityV2 = await authorityV2ForProcess\(pool, \{ owner_person_id: owner\.owner_person_id, tenants: ownerTenants \}\);/g)).toBe(1);
+    expect(count(WORKER, /owner_tenants:\s*ownerTenants\b/g)).toBe(2);
+    expect(WORKER.indexOf("deviceTrustConfigOrExit(process.env);")).toBeLessThan(WORKER.indexOf("const authorityV2 = await authorityV2ForProcess("));
     expect(count(WORKER, /\.\.\.authorityV2\.policy,/g)).toBe(1);
     expect(count(WORKER, /classDPipeline: \{ enforce: true, \.\.\.authorityV2\.classD \}/g)).toBe(1);
     expect(count(WORKER, /authorityV2\.applyToDevices\(deviceRegistry\);/g)).toBe(1);
@@ -246,6 +249,23 @@ describe("E: AU6-vakten (ekstern tenant i owner_tenants)", () => {
     await expect(authorityV2OrExit(app, { authority: withExternal }, { [FLAG]: "enforce" })).rejects.toThrow("exit:1");
     expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ msg: "external_tenant_in_owner_tenants_refusing_to_start", tenants: [B] });
     expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it("prosess-inngangen (`authorityV2ForProcess`, det api og worker kaller) gir eierlisten videre som `owner_tenants`: AU6 nekter en ekstern tenant i listen, og device trust-valget (policy) når `applyToDevices`", async () => {
+    const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => { throw new Error(`exit:${code}`); }) as never);
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(authorityV2ForProcess(app, { owner_person_id: OWNER, tenants: [A, B] }, { [FLAG]: "enforce" })).rejects.toThrow("exit:1");
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ msg: "external_tenant_in_owner_tenants_refusing_to_start", tenants: [B] });
+    expect(exit).toHaveBeenCalledWith(1);
+    // uten flagg: ingenting leses og prosessen avsluttes aldri
+    expect(await authorityV2ForProcess(explode, { owner_person_id: OWNER, tenants: [A, B] }, {})).toBe(AUTHORITY_V2_OFF);
+    // eierlisten uten ekstern tenant og et device trust-valg: PÅ, og tilliten bruker den konfigurerte policyen
+    const custom = { ...DEFAULT_DEVICE_TRUST_POLICY, min_app_version: "8.8.8" };
+    const rt = await authorityV2ForProcess(app, { owner_person_id: OWNER, tenants: [A], deviceTrust: { service: { mode: "enforce", policy: custom, readFactsOn: async () => null } } }, { [FLAG]: "enforce" });
+    expect(rt.enabled).toBe(true);
+    const setApproverTrust = vi.fn();
+    rt.applyToDevices({ setApproverTrust } as unknown as PgDeviceRegistry);
+    expect(setApproverTrust).toHaveBeenCalledWith({ mode: "enforce", policy: custom });
   });
 
   it("observe: starter, men loggfører og sender signalet `external_tenant_in_owner_tenants` for tenanten (kun id og fast kode); en sink som kaster stopper ikke oppstarten", async () => {

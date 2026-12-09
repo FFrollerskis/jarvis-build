@@ -12,7 +12,7 @@ import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, e
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
 import { deviceTrustOrExit } from "./device-trust-wiring.ts";
-import { authorityV2OrExit } from "./authority-v2-wiring.ts";
+import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
 import { orgSessionsOrExit } from "./org-sessions-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
@@ -223,7 +223,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const deviceTrust = await deviceTrustOrExit(pool, process.env);
   // WP-MC7 (HF3 MC-7): authority v2 (AuthorityResolver, signert godkjenning v2, PC-1 og policy_version-kilden for MC-3) - KUN med JARVIS_MC_AUTHORITY_V2=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi stopper oppstarten, kun koden i meldingen).
   // PÅ krever migrasjon 160/163/165/166, og `enforce` nekter å starte med en ekstern organisasjon i owner_tenants (AU6). AV: ingen databaselesing og tomme objekter (identisk med main: ingen gate, ingen ny SQL, ingen policy-lesing).
-  const authorityV2 = await authorityV2OrExit(pool, { authority: { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants }, deviceTrust });
+  const authorityV2 = await authorityV2ForProcess(pool, { owner_person_id: owner.owner_person_id, tenants: ownerTenants, deviceTrust });
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
   assertRequestDigestModeValid(process.env);
   // WP-T1 K5 (JARVIS-103): avstemming av verktøy-ledgeren er AV som standard; kun eksakt `on` slår den på, og en ukjent verdi eller en ugyldig TTL stopper oppstarten (aldri en stille standard).

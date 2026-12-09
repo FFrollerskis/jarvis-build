@@ -244,7 +244,7 @@ Trinnene er `resolve`, `approval` og `consume`. Signalporten `AuthoritySignalSin
 
 ## 13. Flagg og oppstart
 
-ÉN ny miljøvariabel, `JARVIS_MC_AUTHORITY_V2`, leses ÉN gang per prosess (`apps/api/src/authority-v2-wiring.ts`; api OG worker, fordi begge bygger en `PolicyGateway`). Verdiene er EKSAKTE strenger: `off`, `observe` eller `enforce`; usatt og tom streng (compose sender tom streng for en usatt variabel) er `off`. **En ukjent verdi (`true`, `1`, `Enforce`, med blanke) er en oppstartsfeil**: api og worker **nekter å starte** (kode 1) med en melding som kun bærer problemkoden `authority_v2_mode_invalid`, aldri verdien, så en skrivefeil kan aldri ende som en stille `off` eller en stille `enforce`.
+ÉN ny miljøvariabel, `JARVIS_MC_AUTHORITY_V2`, leses ÉN gang per prosess (`apps/api/src/authority-v2-wiring.ts`; api OG worker, fordi begge bygger en `PolicyGateway`). Begge kaller `authorityV2ForProcess` med eierens person og SAMME tenantliste som Policy Gateway og credentialBinding allerede bruker (ingen tredje, uavhengig kopi av eierlisten). Verdiene er EKSAKTE strenger: `off`, `observe` eller `enforce`; usatt og tom streng (compose sender tom streng for en usatt variabel) er `off`. **En ukjent verdi (`true`, `1`, `Enforce`, med blanke) er en oppstartsfeil**: api og worker **nekter å starte** (kode 1) med en melding som kun bærer problemkoden `authority_v2_mode_invalid`, aldri verdien, så en skrivefeil kan aldri ende som en stille `off` eller en stille `enforce`.
 
 **AV betyr:** ingen databaselesing, ingen gate, tomme objekter. **PÅ:** (1) oppstarten kontrollerer at migrasjon 160, 163, 165 og 166 er kjørt (fem `LIMIT 0`-spørringer; en feil stopper oppstarten), (2) AU6-vakten (§11), (3) gaten gis til `PolicyGateway`, (4) `applyToDevices` kobler MC-4a-tilliten for v1-godkjennere (klasse D = `signed`), (5) kun `enforce`: policy_version-kilden (§10) og sammendraget i eier-varselet.
 
@@ -293,7 +293,7 @@ Exit-kode **0** = ok eller dry-run, **2** = feil bruk, ugyldig input eller feil 
 
 Metoden er den samme som i MC-2 til MC-4a: én mutant om gangen med `mutpg.py` (kildeteksten endres på nøyaktig ett sted, de berørte testene kjøres som databasebrukeren med `--bail=1`, og filen gjenopprettes byte for byte etterpå; en mutant teller kun som DREPT ved en ekte assertion-feil, aldri en oppstartsfeil). Mønstrene er skrevet FØR testene ble utvidet mot dem og dekker hvert avslagsvilkår i verifikatoren, rolle-, grense-, vindu- og epokesjekkene, versjonsseparasjonen, bindingene, forbruket mot tilstanden, PC-1, observe/enforce/off, flagget, AU6, policy_version-kilden og CLI-en. I tillegg er verifikatorens rekkefølge bevist med seks mutanter som bytter to naboblokker (ordningen mellom to samtidige feil).
 
-**252 mutanter kjørt**, **243 drept**, 9 EKVIVALENTE, 0 overlevende uforklart. Første runde gav 228 drept og 24 overlevende; 15 av de overlevende var ekte testhull og ble drept av nye tester (de samme mutantene ble kjørt på nytt mot de utvidede testene), 9 er ekvivalente (under).
+**255 mutanter kjørt**, **246 drept**, 9 EKVIVALENTE, 0 overlevende uforklart. Første runde (252 mutanter) gav 228 drept og 24 overlevende; 15 av de overlevende var ekte testhull og ble drept av nye tester (de samme mutantene ble kjørt på nytt mot de utvidede testene), 9 er ekvivalente (under). Da prosess-inngangen ble omformet (`authorityV2ForProcess`, se §13) ble hele oppstartsserien kjørt på nytt og utvidet med tre mutanter (21 i alt), alle drept.
 
 | Kategori | Kjørt | Drept | Ekvivalent | Overlevende |
 | --- | --- | --- | --- | --- |
@@ -306,7 +306,7 @@ Metoden er den samme som i MC-2 til MC-4a: én mutant om gangen med `mutpg.py` (
 | Policy Gateway-inngang | 8 | 8 | 0 | 0 |
 | Postgres-adapterne og engangsforbruket | 34 | 29 | 5 | 0 |
 | migrasjon 165 og 166 | 16 | 16 | 0 | 0 |
-| oppstart og wiring (flagg, AU6, probes, main/worker) | 18 | 18 | 0 | 0 |
+| oppstart og wiring (flagg, AU6, probes, main/worker) | 21 | 21 | 0 | 0 |
 | policy-CLI | 11 | 11 | 0 | 0 |
 | v1-godkjennerens tillit | 7 | 7 | 0 | 0 |
 | Tool Gateway (sammendrag, digest-utelatelser) | 7 | 7 | 0 | 0 |

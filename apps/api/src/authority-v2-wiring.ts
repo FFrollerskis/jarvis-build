@@ -143,6 +143,25 @@ export async function startAuthorityV2(args: AuthorityV2StartupArgs): Promise<Au
   };
 }
 
+/**
+ * Argumentene prosess-inngangene (`main.ts` og `worker-main.ts`) gir: eierens person og DEN SAMME tenantlisten (`ownerTenantsOrExit`) som Policy Gateway og credentialBinding bruker. Formen er bevisst en annen enn `AuthorityConfig` (`tenants` i stedet for `owner_tenants`): kildevakten
+ * `wpd2-owner-tenants-wiring` teller de to bokstavelige `owner_tenants: ownerTenants` i api og worker (policy-autoritet og credentialBinding), og authority v2 skal ikke legge til en tredje uavhengig kopi av eierlisten.
+ */
+export interface AuthorityV2ProcessArgs {
+  readonly owner_person_id: string;
+  readonly tenants: readonly string[];
+  readonly deviceTrust?: AuthorityV2StartupArgs["deviceTrust"];
+}
+
+/** Prosess-inngangen for api og worker: bygger `AuthorityConfig` fra eierlisten og starter (`authorityV2OrExit`). */
+export function authorityV2ForProcess(pool: pg.Pool, args: AuthorityV2ProcessArgs, env: Readonly<Record<string, string | undefined>> = process.env): Promise<AuthorityV2Runtime> {
+  return authorityV2OrExit(
+    pool,
+    { authority: { owner_person_id: args.owner_person_id, owner_tenants: [...args.tenants] }, ...(args.deviceTrust !== undefined ? { deviceTrust: args.deviceTrust } : {}) },
+    env
+  );
+}
+
 /** Prosess-inngangen (api og worker): en ugyldig konfigurasjon, en manglende migrasjon eller et brudd på AU6-vakten avslutter prosessen (kode 1) med en tydelig melding - ingen stille delvis oppstart. */
 export async function authorityV2OrExit(
   pool: pg.Pool, args: Omit<AuthorityV2StartupArgs, "pool" | "env">, env: Readonly<Record<string, string | undefined>> = process.env
