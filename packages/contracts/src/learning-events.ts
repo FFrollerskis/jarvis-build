@@ -13,8 +13,9 @@ import { MemorySpaceSchema } from "./identity.ts";
  * `dedupe_key`) pluss hendelsens egne minimumsfelt. `.passthrough()` på de MOTTATTE typene betyr at en produsent kan sende mer enn minimumet uten å bryte det; `parseCiEvent` leverer likevel KUN minimumsfeltene videre (ekstra felt blir
  * aldri med), og rapporterer bare NAVNENE på de ekstra feltene. De PRODUSERTE typene (HF6 eier dem) er `.strict()`.
  *
- * INGEN FELT KAN BÆRE RÅ INNHOLD: hvert blad er en ref (`RefSchema`), en kode (`CodeSchema`), en enum, et begrenset tall, ISO-tid, en semver eller en kort etikett (`LabelSchema`). Det finnes ingen ubegrenset streng, ingen fritekst og ingen
- * rå nyttelast; `wpci0-events.test.ts` går gjennom hvert skjema strukturelt og feller en ubegrenset streng, et ubegrenset tall eller en ubegrenset liste. Aktøren, scope og sporing utledes av KONVOLUTTEN (aldri av nyttelasten).
+ * INGEN FELT KAN BÆRE RÅ INNHOLD: hvert blad er en ref (`RefSchema`), en kode (`CodeSchema`), en enum, et begrenset tall (endelige grenser), ISO-tid eller en semver. Det finnes ingen ubegrenset streng, ingen fritekst og ingen
+ * rå nyttelast; `wpci0-events.test.ts` går gjennom hvert skjema strukturelt (`wpci0-schema-walk.ts`, selvtestet i `wpci0-schema-walk.test.ts`) og feller en ubegrenset streng, en streng som godtar fritekst eller skjulte tegn (også `LabelSchema`, som er forbudt som blad),
+ * et tall uten endelige grenser eller en ubegrenset liste. Aktøren, scope og sporing utledes av KONVOLUTTEN (aldri av nyttelasten).
  *
  * ÆRLIG GRENSE: kontrakten begrenser FORM (alfabet, lengde, ingen URL/e-post/telefon). Et token som tilfeldigvis består ID-alfabetet er form-gyldig; hemmelighetsdeteksjonen er `scanStructuredForSecrets` (SEC2) i skrivestien og er
  * den ENE kilden (ingen egen skanner her). `OperationalGateChanged` har sin egen kontraktfil (`program/gate-events.ts`): katalogen peker kun dit.
@@ -74,15 +75,31 @@ export function refFromScopedRef(value: unknown): string | null {
 }
 
 export const CI_LABEL_MAX_LENGTH = 120;
-/** Kontroll- og formattegn en etikett aldri kan bære: C0, DEL, C1, null-bredde/retning (U+200B-200F), linje-/avsnittsskille og retningstegn (U+2028-202E), skjulte operatorer og isolater (U+2060-206F), BOM og interlinjære tegn. Bygd av kodepunkter ved kjøring (aldri escape-sekvenser i kilden). */
+/**
+ * Kontroll- og formattegn en etikett aldri kan bære: C0, DEL, C1, myk bindestrek (U+00AD), usynlig sammenføyer og fyllertegn (U+034F, U+061C, U+115F-1160, U+17B4-17B5, U+3164, U+FFA0), mongolske variasjonsvelgere (U+180B-180F), null-bredde/retning (U+200B-200F),
+ * linje-/avsnittsskille og retningstegn (U+2028-202E), skjulte operatorer og isolater (U+2060-206F), det blanke braille-tegnet (U+2800), variasjonsvelgere (U+FE00-FE0F og U+E0100-E01EF), BOM, interlinjære tegn og tag-tegn (U+E0000-E007F, kjent som usynlig tekst-injeksjon). Bygd av kodepunkter ved kjøring
+ * (aldri escape-sekvenser i kilden). Fiks-runde 1 (L2): myk bindestrek, fyllertegn, variasjonsvelgere og tag-tegn kom til etter at reviewen viste at de besto den første versjonen.
+ */
 const FORBIDDEN_LABEL_RANGES: ReadonlyArray<readonly [number, number]> = [
   [0x00, 0x1f],
   [0x7f, 0x9f],
+  [0xad, 0xad],
+  [0x34f, 0x34f],
+  [0x61c, 0x61c],
+  [0x115f, 0x1160],
+  [0x17b4, 0x17b5],
+  [0x180b, 0x180f],
   [0x200b, 0x200f],
   [0x2028, 0x202e],
   [0x2060, 0x206f],
+  [0x2800, 0x2800],
+  [0x3164, 0x3164],
+  [0xfe00, 0xfe0f],
   [0xfeff, 0xfeff],
-  [0xfff9, 0xfffb]
+  [0xffa0, 0xffa0],
+  [0xfff9, 0xfffb],
+  [0xe0000, 0xe007f],
+  [0xe0100, 0xe01ef]
 ];
 const FORBIDDEN_LABEL_CLASS = FORBIDDEN_LABEL_RANGES.map(([from, to]) => `${String.fromCodePoint(from)}-${String.fromCodePoint(to)}`).join("");
 const LABEL_CONTROL_CHAR = new RegExp(`[${FORBIDDEN_LABEL_CLASS}]`, "u");
@@ -97,14 +114,19 @@ export function labelProblem(value: unknown): LabelProblem | null {
   if (value.length === 0 || value.length > CI_LABEL_MAX_LENGTH) return "length";
   if (LABEL_CONTROL_CHAR.test(value)) return "control_or_format_char";
   if (!isStorableText(value)) return "invalid_unicode";
-  if (value.includes("@")) return "email_shape";
-  if (/[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value) || /\bwww\./i.test(value)) return "url_shape";
-  // Sju eller flere sifre, evt. med enkeltstående mellomrom/punktum/bindestrek imellom: ligner et telefonnummer.
-  if (/(?:\d[\s.-]?){7,}/.test(value)) return "long_digit_run";
+  // Formkontrollene går på den NFKC-foldede formen: fullbredde-@, -sifre, -bokstaver og -skilletegn (U+FF20, U+FF10-FF19, ...) ser ut som og leses som e-post, URL og telefonnummer, men består en ren ASCII-sjekk.
+  const folded = value.normalize("NFKC");
+  if (folded.includes("@")) return "email_shape";
+  if (/[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(folded) || /\bwww\./i.test(folded)) return "url_shape";
+  // Sju eller flere sifre (alle skrifters desimalsifre), evt. med enkeltstående mellomrom/punktum/bindestrek imellom: ligner et telefonnummer.
+  if (/(?:\p{Nd}[\s.-]?){7,}/u.test(folded)) return "long_digit_run";
   return null;
 }
 
-/** Kort, lesbar etikett (maks 120, uten kontrolltegn, uten URL/e-post/telefonform). Brukes bare der en menneskelesbar tittel er nødvendig; alt annet er refs, koder og enum. */
+/**
+ * Kort, lesbar etikett (maks 120, uten kontrolltegn, uten URL/e-post/telefonform). En byggekloss som INGEN hendelse bruker: den er 120 tegn FRITEKST, og strukturvakten (`wpci0-schema-walk.ts`) forbyr den som blad i hendelsesskjemaer (fiks-runde 1, L2).
+ * Den kan brukes der en menneskelesbar tittel er nødvendig utenfor hendelsene (for eksempel akseptansekartets tekster); alt i en hendelse er refs, koder og enum.
+ */
 export const LabelSchema = z
   .string()
   .min(1)

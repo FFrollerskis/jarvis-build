@@ -138,6 +138,67 @@ describe("LabelSchema: kort etikett (maks 120, ingen kontrolltegn, ingen URL/e-p
     expect(labelProblem("kode 123456")).toBeNull();
     expect(labelProblem("x".repeat(121))).toBe("length");
   });
+
+  // Fiks-runde 1 (L2): reviewen viste at myk bindestrek, variasjonsvelgere, tag-tegn og fullbredde-@/-sifre besto den første versjonen (usynlig tekst-injeksjon og omgåelse av ASCII-reglene).
+  const HIDDEN_BLOCKS: ReadonlyArray<readonly [name: string, from: number, to: number]> = [
+    ["myk bindestrek", 0xad, 0xad],
+    ["usynlig grafem-sammenføyer", 0x34f, 0x34f],
+    ["arabisk bokstavmerke", 0x61c, 0x61c],
+    ["hangul-fyllere", 0x115f, 0x1160],
+    ["khmer innebygde vokaler", 0x17b4, 0x17b5],
+    ["mongolske variasjonsvelgere", 0x180b, 0x180f],
+    ["blankt braille-tegn", 0x2800, 0x2800],
+    ["hangul-fyller", 0x3164, 0x3164],
+    ["variasjonsvelgere", 0xfe00, 0xfe0f],
+    ["halvbredde hangul-fyller", 0xffa0, 0xffa0],
+    ["tag-tegn", 0xe0000, 0xe007f],
+    ["variasjonsvelgere (tillegg)", 0xe0100, 0xe01ef]
+  ];
+
+  it("avviser usynlige tegn: begge ender og midten av hver blokk er control_or_format_char, og tegnene rett utenfor er lovlige (blokkene er ikke for brede)", () => {
+    for (const [name, from, to] of HIDDEN_BLOCKS) {
+      const middle = from + Math.floor((to - from) / 2);
+      for (const code of [from, middle, to]) {
+        expect(labelProblem(`ab${cp(code)}cd`), `${name} U+${code.toString(16)}`).toBe("control_or_format_char");
+        expect(ok(LabelSchema, `ab${cp(code)}cd`), `${name} U+${code.toString(16)} (skjema)`).toBe(false);
+      }
+      for (const code of [from - 1, to + 1]) {
+        expect(labelProblem(`ab${cp(code)}cd`), `${name} naboen U+${code.toString(16)}`).toBeNull();
+        expect(ok(LabelSchema, `ab${cp(code)}cd`), `${name} naboen U+${code.toString(16)} (skjema)`).toBe(true);
+      }
+    }
+    // Den tidligere listen står uendret (ingen blokk ble svekket): C0-ender, C1-ender og de gamle formattegnene.
+    for (const code of [0x00, 0x1f, 0x7f, 0x9f, 0x200b, 0x200f, 0x2028, 0x202e, 0x2060, 0x206f, 0xfeff, 0xfff9, 0xfffb]) expect(labelProblem(`ab${cp(code)}cd`), `U+${code.toString(16)}`).toBe("control_or_format_char");
+    for (const code of [0x20, 0xa0, 0x200a, 0x2010, 0x202f, 0x2070, 0xfffc]) expect(labelProblem(`ab${cp(code)}cd`), `naboen U+${code.toString(16)}`).toBeNull();
+    // Vanlige norske etiketter er upåvirket.
+    for (const good of ["Fakturaoppfølging", "Møte med leverandør", "Q3 plan", "Ære og åre, øl"]) expect(labelProblem(good), good).toBeNull();
+  });
+
+  it("formkontrollene går på den NFKC-foldede formen: fullbredde-@, -URL, -www og -sifre leses som e-post, URL og telefon (en ren ASCII-sjekk slipper dem gjennom)", () => {
+    const wide = (text: string): string => [...text].map((c) => (c >= "!" && c <= "~" ? cp(c.charCodeAt(0) + 0xfee0) : c)).join("");
+    expect(wide("a:/b")).toBe(cp(0xff41, 0xff1a, 0xff0f, 0xff42));
+    expect(labelProblem(`navn${cp(0xff20)}eksempel.invalid`)).toBe("email_shape");
+    expect(labelProblem(wide(EMAIL))).toBe("email_shape");
+    expect(labelProblem(wide(URL_FULL))).toBe("url_shape");
+    expect(labelProblem(wide(["www", ".", "eksempel", ".invalid"].join("")))).toBe("url_shape");
+    expect(labelProblem(`ring ${wide(PHONE_DIGITS)}`)).toBe("long_digit_run");
+    expect(labelProblem(`ring ${wide("1234567")}`)).toBe("long_digit_run");
+    expect(labelProblem(`kode ${wide("123456")}`)).toBeNull();
+    expect(labelProblem(`${wide("Q3")} plan`)).toBeNull();
+    // Alle skrifters desimalsifre (ikke bare ASCII og fullbredde): arabisk-indiske og devanagari-sifre med skilletegn.
+    const digits = (zero: number, text: string): string => [...text].map((c) => (/[0-9]/.test(c) ? cp(zero + Number(c)) : c)).join("");
+    expect(labelProblem(`ring ${digits(0x660, "47 000 00 000")}`)).toBe("long_digit_run");
+    expect(labelProblem(`ring ${digits(0x966, "4700000000")}`)).toBe("long_digit_run");
+    expect(labelProblem(`kode ${digits(0x660, "123456")}`)).toBeNull();
+    // Samme stoppregel som ASCII: sju sifre er nok, seks er ikke.
+    expect(labelProblem(`x ${digits(0x660, "1234567")}`)).toBe("long_digit_run");
+    expect(labelProblem(`x ${digits(0x660, "12345 67")}`)).toBe("long_digit_run");
+    // Sifre som ikke er desimalsifre i seg selv, men foldes til ASCII-sifre av NFKC: sirkelsifre (U+2460-2468) og hevede sifre (U+00B9, U+00B2, U+00B3, U+2074-2079).
+    expect(labelProblem(`ring ${cp(0x2460, 0x2461, 0x2462, 0x2463, 0x2464, 0x2465, 0x2466)}`)).toBe("long_digit_run");
+    expect(labelProblem(`ring ${cp(0x2460, 0x2461, 0x2462, 0x2463, 0x2464, 0x2465)}`)).toBeNull();
+    expect(labelProblem(`ring ${cp(0xb9, 0xb2, 0xb3, 0x2074, 0x2075, 0x2076, 0x2077)}`)).toBe("long_digit_run");
+    expect(labelProblem(`ring ${cp(0xb9, 0xb2, 0xb3, 0x2074, 0x2075, 0x2076)}`)).toBeNull();
+  });
 });
 
 describe("CodeSchema: snake_case-kode (maks 64), ikke fritekst", () => {

@@ -116,11 +116,15 @@ describe("strukturvakt: LabelSchema (120 tegn fritekst) er forbudt som blad, uan
       expect(probe.length, label).toBeGreaterThan(0);
       expect(LabelSchema.safeParse(probe).success, label).toBe(true);
     }
+    // De skjulte tegnene avvises av selve etiketten (herdet i L2): bare fritekstprøvene er det vakten feller den på.
+    for (const label of ["myk bindestrek", "bare myk bindestrek", "variasjonsvelger", "tag-tegn", "fullbredde-@", "fullbredde-sifre"]) {
+      const probe = FREE_TEXT_PROBES.find(([l]) => l === label)?.[1] ?? "";
+      expect(probe.length, label).toBeGreaterThan(0);
+      expect(LabelSchema.safeParse(probe).success, label).toBe(false);
+    }
     const v = found(strict({ title: LabelSchema }));
     expect(v).toHaveLength(1);
-    expect(v[0]).toContain("fritekst med mellomrom");
-    expect(v[0]).toContain("to ord");
-    expect(v[0]).toContain("ikke-ASCII-bokstaver");
+    expect(v[0]).toBe(`title: ${PROBE_NOTICE}fritekst med mellomrom, to ord, ikke-ASCII-bokstaver]`);
   });
 });
 
@@ -237,6 +241,18 @@ describe("strukturvakt: union-, catchall-, effekt- og ukjente grener har hver si
     expect(found(strict({ a: narrowed }))).toEqual([]);
     expect(found(strict({ a: narrowed.optional() }))).toEqual([]);
     expect(found(strict({ a: z.array(narrowed).max(3) }))).toEqual([]);
+    // Innsnevringen kan sitte UTENFOR valgfri/nullable (effekt -> valgfri -> streng): ytterskjemaet følger med gjennom hvert lag.
+    const wide = z.string().max(40).regex(/.*/);
+    const onlyLower = (value: string | null | undefined): boolean => value === undefined || value === null || /^[a-z]+$/.test(value);
+    expect(found(strict({ a: wide.optional().refine(onlyLower) }))).toEqual([]);
+    expect(found(strict({ a: wide.nullable().refine(onlyLower) }))).toEqual([]);
+    expect(found(strict({ a: wide.nullable().optional().refine(onlyLower) }))).toEqual([]);
+    // ...mens uten innsnevring feller de samme pakkingene bladet.
+    for (const [label, schema] of [["valgfri", wide.optional()], ["nullable", wide.nullable()], ["begge", wide.nullable().optional()]] as Array<[string, z.ZodTypeAny]>) {
+      const v = found(strict({ a: schema }));
+      expect(v, label).toHaveLength(1);
+      expect(v[0], label).toContain(PROBE_NOTICE);
+    }
     // En refine som kaster på prøvene regnes som at skjemaet godtar dem (fail closed).
     const throwing = z.string().max(40).regex(/.*/).superRefine(() => { throw new Error("boom"); });
     const v = found(strict({ a: throwing }));
