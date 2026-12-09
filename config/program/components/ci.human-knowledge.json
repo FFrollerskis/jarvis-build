@@ -47,6 +47,21 @@
       "component_id": "ci.experience-ledger",
       "min": "0.1.0",
       "max": "0.x"
+    },
+    {
+      "component_id": "jx.control-center",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "jx.knowledge-gap-workspace",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "mc.org-authority",
+      "min": "0.1.0",
+      "max": "0.x"
     }
   ],
   "risk": {
@@ -64,6 +79,12 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
+  "pending_work": [
+    {
+      "wp": "WP-CI2",
+      "note": "Konfliktstige uten stille overskriving, menneskelig kunnskap med rettigheter og verifisering, og port for KnowledgeNeeded mot JX.",
+      "reserved_migrations": []
+    }
+  ],
   "notes": []
 }
