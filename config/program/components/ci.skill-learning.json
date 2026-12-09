@@ -60,6 +60,21 @@
       "component_id": "ev.eval-lab",
       "min": "0.1.0",
       "max": "0.x"
+    },
+    {
+      "component_id": "ev.evolution-gates",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ex.expert-registry",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "mc.org-authority",
+      "min": "0.1.0",
+      "max": "0.x"
     }
   ],
   "risk": {
@@ -77,6 +92,22 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
+  "pending_work": [
+    {
+      "wp": "WP-CI3",
+      "note": "Port mot evneregisteret med fake og negativ test (læringslaget kan aldri sette ACTIVE), evidenstabeller og importkarantene over eksisterende soner.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-CI6",
+      "note": "Evaluerings- og promoteringsevidens med risikoklasse og harde stopp, sendt til evneregisteret og autoriteten.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-CI7",
+      "note": "Live gjenbruk med lav risiko: beredskapsvakt og flagg. Kun data- og kontekstnivå, og først etter en navngitt eierbeslutning.",
+      "reserved_migrations": []
+    }
+  ],
   "notes": []
 }
