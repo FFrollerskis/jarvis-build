@@ -34,7 +34,9 @@ describe("A: kildevakter", () => {
     expect(count(MAIN, /\.\.\.orgSessions\.grants, \.\.\.deviceTrust\.grants, \.\.\.authorityV2\.grants \}\)/g)).toBe(1);
     expect(count(MAIN, /\.\.\.deviceTrust\.tools/g)).toBe(1);
     expect(count(MAIN, /\.length > 0\)\), deviceTrust\.tools\),/g)).toBe(1);
-    expect(count(MAIN, /deviceTrust\./g)).toBe(3);
+    // Fiks-runde 1 (B-H1): `DeviceEnrollmentService` får SAMME gate (`...deviceTrust.grants`), én gang og kun der, etter medlemskaps-valget og før typevalget
+    expect(count(MAIN, /new DeviceEnrollmentService\(\{[^}]*\.\.\.mcMembership\.identity,\s*\.\.\.deviceTrust\.grants,\s*channelBindingMode: stepUpGate\.setting\.mode\s*\}\)/g)).toBe(1);
+    expect(count(MAIN, /deviceTrust\./g)).toBe(4);
     expect(MAIN).not.toContain(FLAG);
   });
 
@@ -183,6 +185,18 @@ describe("D: observe/enforce", () => {
     await expect(deviceTrustOrExit(noColumns, { [FLAG]: "enforce" })).rejects.toThrow("exit:1");
     expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ msg: "mc_device_trust_startup_failed_refusing_to_start" });
     expect(exit).toHaveBeenCalledWith(1);
+  });
+});
+
+describe("W07 (fiks-runde 1): en ukjent verdi er ALDRI `enforce` og aldri en stille `off` ved oppstart", () => {
+  it("den rene modusfunksjonen gir `off` for alt som ikke er eksakt `observe`/`enforce` (aldri `enforce` for `true`, `1`, `on`, `ENFORCE`...), og oppstartskontrollen stopper nettopp disse verdiene før modusen brukes", async () => {
+    const { deviceTrustMode } = await import("@jarvis/contracts");
+    for (const raw of ["true", "1", "on", "yes", "Enforce", "ENFORCE", " enforce", "enforce ", "observe\n", "enable", "enforced", "Observe", "false", "0", "disabled"]) {
+      expect(deviceTrustMode({ [FLAG]: raw }), raw).toBe("off");
+      expect(() => assertDeviceTrustConfig({ [FLAG]: raw }), raw).toThrow(DeviceTrustConfigError);
+      await expect(startDeviceTrust({ pool: { query: () => { throw new Error("skal aldri leses"); } } as unknown as pg.Pool, env: { [FLAG]: raw }, log: () => undefined }), raw).rejects.toBeInstanceOf(DeviceTrustConfigError);
+    }
+    for (const raw of ["observe", "enforce"]) expect(deviceTrustMode({ [FLAG]: raw }), raw).toBe(raw);
   });
 });
 

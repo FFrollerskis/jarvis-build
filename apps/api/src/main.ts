@@ -1440,6 +1440,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     grants: grantService,
     // WP-MC2 (M1): tomt objekt med flagget AV; med PÅ må personen ha et brukbart medlemskap for å registrere/rotere en enhet.
     ...mcMembership.identity,
+    // WP-MC4a fiks-runde 1 (B-H1): samme gate som SessionGrantService (tomt objekt med flagget AV = nøyaktig main): en device_proof-innrulling vurderer den autoriserende enhetens tillit (klasse D).
+    ...deviceTrust.grants,
     // WP-S1: samme modus som autoritetene under (enhetstypen settes alltid av serveren; modusen styrer kun om en lavtillits-enhet nektes å re-nøkle en høytillits-enhet).
     channelBindingMode: stepUpGate.setting.mode
   });

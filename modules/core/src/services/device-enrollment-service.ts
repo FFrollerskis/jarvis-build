@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type pg from "pg";
 import {
+  DEVICE_TRUST_AUDIT_TYPES,
   DeviceEnrollmentRequestSchema,
   DeviceKindSchema,
   EnrollableDeviceKindSchema,
@@ -12,11 +13,13 @@ import {
   type DeviceEnrollmentRequest,
   type DeviceKind,
   type DeviceKindSource,
+  type DeviceTrustDenialReason,
   type EnrollableDeviceKind
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
 import type { ChannelBindingMode } from "./device-authority.ts";
+import { trustCheck, writeTrustObservation, type DeviceTrustGate } from "./device-trust-gate.ts";
 import {
   RevokedDeviceKeyError, UnsupportedDeviceKeyError, assertEd25519PublicKeyPem, type DeviceService
 } from "./device-service.ts";
@@ -108,15 +111,27 @@ export interface DeviceEnrollmentDeps {
    * tar imot sesjoner) for å registrere eller rotere en enhet; ellers `unknown_membership` FØR noe skrives. Utelatt = ordrett main (kun medlemskapets eksistens).
    */
   membershipV2?: boolean | undefined;
+  /**
+   * WP-MC4a fiks-runde 1 (B-H1, flagget `JARVIS_MC_DEVICE_TRUST`): `observe`/`enforce`-gaten (SAMME verdi som `SessionGrantService` får; `main.ts` spreder `deviceTrust.grants`). En `device_proof`-innrulling er at en enhet VITNER for en annen (eller for seg selv) med en
+   * signert utfordring: det er klasse D (samme styrke som en `signed` sesjon), og den AUTORISERENDE enhetens tillit vurderes derfor under SAMME radlås som nøkkelen. `enforce`: en `limited` (eller posture-svak) enhet kan ikke vitne (`authorizing_device_proof_invalid`,
+   * transaksjonen rulles tilbake); `observe`: kun `device.trust_would_deny` (flate `enroll`), alt som før. Billett-innrulling (en eier-handling uten autoriserende enhet) vurderes aldri. UTELATT (flagget AV) = nøyaktig dagens kode (ingen ekstra lesing).
+   */
+  deviceTrust?: DeviceTrustGate | undefined;
 }
 
 export type DeviceEnrollmentResult =
   | { ok: true; device_id: string; rotated: boolean; revoked_grants: number }
   | { ok: false; reason: DeviceEnrollmentDenialReason };
 
+/** Den autoriserende enheten som ble nektet på grunn av tillit (kun intern revisjon; klienten får `authorizing_device_proof_invalid`, som for et ugyldig bevis). */
+interface EnrollmentTrustDenial {
+  readonly device_id: string;
+  readonly reason: DeviceTrustDenialReason;
+}
+
 /** Kastes for avslag som først kan avgjøres inne i transaksjonen - tvinger ROLLBACK. */
 class EnrollmentDenial extends Error {
-  constructor(readonly reason: DeviceEnrollmentDenialReason, readonly audit?: Record<string, unknown>) {
+  constructor(readonly reason: DeviceEnrollmentDenialReason, readonly audit?: Record<string, unknown>, readonly trust?: EnrollmentTrustDenial) {
     super(`enrollment_denied: ${reason}`);
     this.name = "EnrollmentDenial";
   }
@@ -272,6 +287,22 @@ export class DeviceEnrollmentService {
           // WP-S1: den autoriserende enhetens type OG kilde leses under SAMME lås som nøkkelen (ingen TOCTOU mot en samtidig typeendring).
           authorizingKind = lockedKey.device_kind;
           authorizingSource = lockedKey.device_kind_source;
+          // WP-MC4a fiks-runde 1 (B-H1): å VITNE for en enhet er klasse D: den autoriserende enhetens tillit vurderes under SAMME radlås (ingen TOCTOU mot en samtidig nedgradering). Uten gate (flagget AV) skjer ingenting her.
+          const trustGate = this.deps.deviceTrust;
+          if (trustGate !== undefined) {
+            const authorizingId = request.enrollment.authorizing_device_id;
+            const facts = await trustGate.readFactsOn(client, { tenant_id: request.tenant_id, device_id: authorizingId });
+            const check = trustCheck(trustGate, facts, "signed", nowMs, "enroll");
+            if (!check.allowed) {
+              // `enforce`: samme avslag som et ugyldig bevis (klienten lærer aldri hvorfor); den interne årsaken står i revisjonen. `observe`: kun en observasjonsrad (best effort), alt annet som før.
+              if (trustGate.mode === "enforce") throw new EnrollmentDenial("authorizing_device_proof_invalid", check.payload, { device_id: authorizingId, reason: check.reason });
+              await writeTrustObservation(
+                client,
+                { tenant_id: request.tenant_id, person_id: request.person_id, device_id: authorizingId },
+                { type: DEVICE_TRUST_AUDIT_TYPES.would_deny, decision: "ALLOW", reason: check.reason, payload: check.payload }
+              );
+            }
+          }
         }
 
         // (b) Billetten konsumeres ATOMISK (test-and-set i én UPDATE), aldri
@@ -422,7 +453,7 @@ export class DeviceEnrollmentService {
         // Transaksjonen er rullet tilbake: ingen billett konsumert, ingen
         // nøkkel skrevet, ingen grant rørt. Avslaget revideres i sin EGEN
         // transaksjon nettopp fordi ingenting annet overlevde.
-        await this.auditDenial(request, err.reason, err.audit);
+        await this.auditDenial(request, err.reason, err.audit, err.trust);
         return { ok: false, reason: err.reason };
       }
       throw err;
@@ -434,7 +465,7 @@ export class DeviceEnrollmentService {
    * et avvist forsøk, og en feilende audit-skriving skal ikke gjøre et avslag
    * om til en 500 (som ville lekket at tenanten ikke finnes).
    */
-  private async auditDenial(request: DeviceEnrollmentRequest, reason: DeviceEnrollmentDenialReason, payload?: Record<string, unknown>): Promise<void> {
+  private async auditDenial(request: DeviceEnrollmentRequest, reason: DeviceEnrollmentDenialReason, payload?: Record<string, unknown>, trust?: EnrollmentTrustDenial): Promise<void> {
     try {
       await withTenantTransaction(this.deps.pool, request.tenant_id, async (client) => {
         await writeAudit(
@@ -442,6 +473,14 @@ export class DeviceEnrollmentService {
           { tenant_id: request.tenant_id, person_id: request.person_id, device_id: request.device.device_id },
           { type: "device.enrollment_denied", decision: "DENY", reason, ...(payload !== undefined ? { payload } : {}) }
         );
+        // B-H1: en nektelse på grunn av den autoriserende enhetens TILLIT er også en `device.trust_denied` (MC-13a-kroken for en nedgradert/tilbakekalt enhet som prøver å bruke seg), på den autoriserende enheten.
+        if (trust !== undefined && payload !== undefined) {
+          await writeAudit(
+            client,
+            { tenant_id: request.tenant_id, person_id: request.person_id, device_id: trust.device_id },
+            { type: DEVICE_TRUST_AUDIT_TYPES.denied, decision: "DENY", reason: trust.reason, payload }
+          );
+        }
       });
     } catch {
       // Bevisst stille: se doc-kommentaren over.

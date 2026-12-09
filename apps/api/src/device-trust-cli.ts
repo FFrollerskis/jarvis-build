@@ -1,9 +1,9 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import { randomBytes } from "node:crypto";
 import type pg from "pg";
-import { MC_DEVICE_TRUST_ENV, isSafeTrustId } from "@jarvis/contracts";
-import { DeviceService, DeviceTrustService, SessionGrantService, postureEvidenceAggSql, withTenantTransaction } from "@jarvis/core";
-import { PersonNotFoundError, REVOKE_ALL_SCOPES, RevokeAllInvalidRequest, revokeAllDevices, type RevokeAllCounts, type RevokeAllDevicesResult, type RevokeAllScope } from "@jarvis/owner-controls";
+import { MC_DEVICE_TRUST_ENV, isStoredId } from "@jarvis/contracts";
+import { DeviceService, DeviceTrustService, SessionGrantService, postureEvidenceAggSql, redactForLog, withTenantTransaction } from "@jarvis/core";
+import { PersonNotFoundError, REVOKE_ALL_SCOPES, RevokeAllInvalidRequest, TenantNotFoundError, revokeAllDevices, type RevokeAllCounts, type RevokeAllDevicesResult, type RevokeAllScope } from "@jarvis/owner-controls";
 
 /**
  * WP-MC4a (HF3 MC-4 del a, K6): EIER-CLI for device trust på NAS, skilt fra prosess-inngangen (`device-trust-main.ts`) slik at den kan testes uten å starte en prosess. Samme autoritet som `org-admin`/`enroll-ticket`: en EKSPLISITT eier-handling på eierens
@@ -70,8 +70,9 @@ export function parseDeviceTrustCliArgs(argv: readonly string[]): DeviceTrustCli
   for (const key of spec.required) {
     if (flags[key] === undefined) throw new DeviceTrustCliUsageError(`--${key} er påkrevd for ${command}`);
   }
+  // Fiks-runde 1 (A-M2): tenant, person og enhet SLÅS OPP og valideres som innrullingen godtar dem (ikke-tom): en enhet som finnes kan alltid nedgraderes (en id med mellomrom, æøå eller over 128 tegn er en gyldig id).
   for (const key of ["tenant", "person", "device"]) {
-    if (flags[key] !== undefined && !isSafeTrustId(flags[key])) throw new DeviceTrustCliUsageError(`--${key} må være bokstaver, tall, punktum, kolon, understrek eller bindestrek (1-128 tegn)`);
+    if (flags[key] !== undefined && !isStoredId(flags[key])) throw new DeviceTrustCliUsageError(`--${key} må være en ikke-tom id`);
   }
   if (command === "set-state" && flags["to"] !== "limited" && flags["to"] !== "trusted") throw new DeviceTrustCliUsageError("--to må være limited eller trusted (en tilbakekalt enhet kan ikke gjenopprettes; bruk revoke-all/ny innrulling)");
   if (command === "revoke-all") {
@@ -86,7 +87,7 @@ export function parseDeviceTrustCliArgs(argv: readonly string[]): DeviceTrustCli
 const iso = (d: Date | null): string => (d === null ? "-" : d.toISOString());
 const NOT_ENFORCED_NOTE = `MERK: tilstanden lagres alltid, men håndheves i utstedelse, verify og org-switch først når api og worker kjører med ${MC_DEVICE_TRUST_ENV}=observe eller enforce (docs/runbooks/WPMC4A_DEVICE_TRUST.md). Tilbakekalling (revoke-all) virker uansett.`;
 
-/** Returnerer prosessens exit-kode: 0 = ok/dry-run, 2 = feil bruk/ugyldig input/feil bekreftelse, 3 = avvist av reglene eller databasen. */
+/** Returnerer prosessens exit-kode: 0 = ok/dry-run, 2 = feil bruk/ugyldig input/feil bekreftelse, 3 = avvist av reglene eller databasen, eller et UFULLSTENDIG resultat (feilede tenants eller avkortet tenantkatalog i `person_all_orgs`; også for en dry-run). */
 export async function runDeviceTrustCli(argv: readonly string[], ctx: DeviceTrustCliContext): Promise<number> {
   const { io } = ctx;
   let args: DeviceTrustCliArgs;
@@ -166,12 +167,14 @@ async function setState(ctx: DeviceTrustCliContext, args: DeviceTrustCliArgs): P
     io.err("vurdering: AVVIST - enheten er tilbakekalt (revoked er terminal; ny innrulling med en ny billett kreves) - ingenting er endret");
     return 3;
   }
-  if (row.trust_state === to) {
+  // Fiks-runde 1 (A-M1): en gjenoppretting av en enhet som allerede er `trusted` er ingen endring, men en NY eier-nedgradering av en enhet som allerede er `limited` (av posture eller et signal) REGISTRERES (historikk og revisjon), så posture aldri kan løfte begrensningen.
+  if (row.trust_state === to && to === "trusted") {
     io.out(`  vurdering: ingen endring (enheten er allerede ${to})`);
     return 0;
   }
   const reason = to === "limited" ? "owner_downgraded" : "owner_restored";
-  io.out(`  vurdering: lovlig (eier-handling, fast årsak ${reason}). ${to === "limited" ? "limited = kun lesing: ingen nye høyrisiko-grants, aldri klasse D/finans/nye tilkoblinger." : "trusted = full tillit igjen (posture kan nedgradere på nytt hvis versjonen fortsatt er for gammel)."}`);
+  const restating = row.trust_state === to;
+  io.out(`  vurdering: lovlig (eier-handling, fast årsak ${reason}${restating ? "; enheten er allerede limited: hendelsen registreres som ny begrensende årsak, og posture kan ikke løfte den" : ""}). ${to === "limited" ? "limited = ingen sesjon (alle enhetsbevis gir `signed`), ingen nye høyrisiko-grants, aldri klasse D/finans/nye tilkoblinger." : "trusted = full tillit igjen (posture kan nedgradere på nytt hvis versjonen fortsatt er for gammel)."}`);
   io.out(`  ${NOT_ENFORCED_NOTE}`);
   if (f["confirm"] === undefined) {
     io.out("");
@@ -189,7 +192,11 @@ async function setState(ctx: DeviceTrustCliContext, args: DeviceTrustCliArgs): P
     io.err(`avvist: ${outcome.code} - ingenting er endret`);
     return 3;
   }
-  io.out(outcome.changed ? `Utført: ${outcome.from} -> ${outcome.to}. Historikk og revisjon (device.trust_changed) er skrevet.` : `Ingen endring: enheten var allerede ${outcome.to}.`);
+  io.out(outcome.changed
+    ? `Utført: ${outcome.from} -> ${outcome.to}. Historikk og revisjon (device.trust_changed) er skrevet.`
+    : outcome.restated === true
+      ? `Registrert: enheten var allerede ${outcome.to}; den nye begrensende årsaken (${reason}) er skrevet til historikk og revisjon (device.trust_changed). Posture kan ikke lenger løfte begrensningen.`
+      : `Ingen endring: enheten var allerede ${outcome.to}.`);
   return 0;
 }
 
@@ -201,7 +208,12 @@ function printResult(io: DeviceTrustCliIo, result: RevokeAllDevicesResult): void
   for (const t of result.tenants) io.out(`  ${t.tenant_id}: ${describeCounts(t)}`);
   io.out(`  sum: ${describeCounts(result.totals)}`);
   if (result.failed_tenants.length > 0) io.out(`  FEILET i ${result.failed_tenants.length} tenant(s): ${result.failed_tenants.join(", ")} - kjør kommandoen på nytt (idempotent)`);
+  // Fiks-runde 1 (B-L1): en avkortet katalog er IKKE en vellykket kjøring: organisasjoner utenfor taket er verken tilbakekalt eller meldt.
+  if (result.catalog_truncated) io.out("  ADVARSEL: tenantkatalogen nådde taket (1000): organisasjoner utenfor taket er HVERKEN tilbakekalt eller meldt som feilet. Kjør revoke-all --scope person mot hver aktuell tenant (resultatet er ufullstendig).");
 }
+
+/** Fiks-runde 1 (B-L1): et ufullstendig resultat (feilede tenants eller avkortet katalog) er aldri kode 0. */
+const incomplete = (result: RevokeAllDevicesResult): boolean => result.failed_tenants.length > 0 || result.catalog_truncated;
 
 async function revokeAll(ctx: DeviceTrustCliContext, args: DeviceTrustCliArgs): Promise<number> {
   const { io, pool, owner } = ctx;
@@ -224,7 +236,7 @@ async function revokeAll(ctx: DeviceTrustCliContext, args: DeviceTrustCliArgs): 
   if (f["confirm"] === undefined) {
     io.out("");
     io.out(`DRY-RUN: ingenting er skrevet. For å utføre, kjør samme kommando med  --confirm ${tenant}`);
-    return 0;
+    return incomplete(planned) ? 3 : 0;
   }
   if (f["confirm"] !== tenant) {
     io.err(`--confirm må være NØYAKTIG tenant-id-en (${tenant}) - ingenting er skrevet`);
@@ -239,7 +251,7 @@ async function revokeAll(ctx: DeviceTrustCliContext, args: DeviceTrustCliArgs): 
   io.out("");
   io.out(`Utført (korrelasjon ${done.correlation}):`);
   printResult(io, done);
-  return done.failed_tenants.length > 0 ? 3 : 0;
+  return incomplete(done) ? 3 : 0;
 }
 
 function refused(io: DeviceTrustCliIo, err: unknown): number {
@@ -247,10 +259,15 @@ function refused(io: DeviceTrustCliIo, err: unknown): number {
     io.err("avvist: personen finnes verken som medlem eller med enheter i tenanten - ingenting er endret");
     return 3;
   }
+  if (err instanceof TenantNotFoundError) {
+    io.err("avvist: tenanten finnes ikke - ingenting er endret");
+    return 3;
+  }
   if (err instanceof RevokeAllInvalidRequest) {
     io.err(`avvist: ${err.code} - ingenting er endret`);
     return 3;
   }
-  io.err(`avvist: ${(err as Error).message.slice(0, 300)} - ingenting er endret`);
+  // Fiks-runde 1 (B-I7): en databasefeil kan bære verdier (en rad, en hemmelighet i en melding): skann FØRST, kutt etterpå (aldri `message.slice`).
+  io.err(`avvist: ${redactForLog(err instanceof Error ? err.message : String(err), 300)} - ingenting er endret`);
   return 3;
 }

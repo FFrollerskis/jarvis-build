@@ -6,8 +6,10 @@ import {
   DeviceTrustSignalSchema,
   SIGNAL_REASON,
   isDeviceTrustState,
-  isSafeTrustId,
+  isPostureLimitReason,
+  isStoredId,
   isValidTrustSourceReason,
+  trustRestatementAllowed,
   trustTransitionAllowed,
   type DeviceTrustFacts,
   type DeviceTrustPolicy,
@@ -50,10 +52,15 @@ export interface TrustTransitionInput {
   readonly non_client_evidence?: boolean;
 }
 
-export type TrustTransitionRefusal = TrustTransitionDenial | "device_not_found" | "input_invalid";
+/** `posture_cannot_restore` (fiks-runde 1, A-M1/A-L2): posture kan kun løfte en begrensning som selv skyldes posture; en eier- eller signalbegrensning løftes kun av eieren. */
+export type TrustTransitionRefusal = TrustTransitionDenial | "device_not_found" | "input_invalid" | "posture_cannot_restore";
 
+/**
+ * `restated: true` (fiks-runde 1, A-M1): ingen tilstandsendring (`changed: false`, enheten var allerede `limited`), men hendelsen (eier-nedgradering eller signal) er REGISTRERT som en ny begrensende årsak: historikkrad og revisjonsrad er skrevet, og posture kan
+ * aldri løfte begrensningen. Utelatt ellers (formen er som før).
+ */
 export type TrustTransitionOutcome =
-  | { readonly ok: true; readonly changed: boolean; readonly from: DeviceTrustState; readonly to: DeviceTrustState }
+  | { readonly ok: true; readonly changed: boolean; readonly from: DeviceTrustState; readonly to: DeviceTrustState; readonly restated?: true }
   | { readonly ok: false; readonly code: TrustTransitionRefusal };
 
 /** Kastes av `handle` for et signal som ikke validerer (ukjent type/omfang/felt). Bærer ingen verdier. */
@@ -91,44 +98,59 @@ export class DeviceTrustService implements DeviceTrustGate, DeviceTrustSignalSin
    */
   async transitionOn(client: pg.PoolClient, input: TrustTransitionInput): Promise<TrustTransitionOutcome> {
     const source = input.actor === "owner" || input.actor === "posture_policy" || input.actor === "signal" ? ACTOR_TRUST_SOURCE[input.actor] : undefined;
+    // Fiks-runde 1 (A-M2): tenant og enhet SLÅS OPP (parametrisert SQL) og valideres som innrullingen (`isStoredId`: ikke-tom); kun `person:<id>`-aktørreferansen som SKRIVES har den strenge grammatikken (`ACTOR_REF_RE`, samme CHECK i databasen).
     if (
-      source === undefined || !isSafeTrustId(input.tenant_id) || !isSafeTrustId(input.device_id) || (input.to !== "limited" && input.to !== "trusted")
+      source === undefined || !isStoredId(input.tenant_id) || !isStoredId(input.device_id) || (input.to !== "limited" && input.to !== "trusted")
       || !isValidTrustSourceReason(source, input.reason) || DEVICE_TRUST_REASON_STATE[input.reason] !== input.to
       || (input.actor === "owner" ? typeof input.actor_ref !== "string" || !ACTOR_REF_RE.test(input.actor_ref) : false)
       || (input.correlation !== undefined && (typeof input.correlation !== "string" || !CORRELATION_RE.test(input.correlation)))
     ) {
       return { ok: false, code: "input_invalid" };
     }
-    const found = await client.query("SELECT trust_state, (revoked_at IS NOT NULL) AS revoked FROM devices WHERE tenant_id = $1 AND device_id = $2 FOR UPDATE", [input.tenant_id, input.device_id]);
-    const row = found.rows[0] as { trust_state: unknown; revoked: boolean } | undefined;
+    const found = await client.query("SELECT trust_state, trust_reason_code, (revoked_at IS NOT NULL) AS revoked FROM devices WHERE tenant_id = $1 AND device_id = $2 FOR UPDATE", [input.tenant_id, input.device_id]);
+    const row = found.rows[0] as { trust_state: unknown; trust_reason_code: unknown; revoked: boolean } | undefined;
     if (row === undefined) return { ok: false, code: "device_not_found" };
     if (row.revoked === true || row.trust_state === "revoked") return { ok: false, code: "revoked_is_terminal" };
     if (!isDeviceTrustState(row.trust_state)) return { ok: false, code: "input_invalid" };
     const from = row.trust_state;
-    if (from === input.to) return { ok: true, changed: false, from, to: input.to };
-    const verdict = trustTransitionAllowed(from, input.to, input.actor, { nonClientEvidence: input.non_client_evidence === true });
-    if (!verdict.ok) return { ok: false, code: verdict.code };
+    // Fiks-runde 1 (A-M1): en ny BEGRENSENDE hendelse (eier-nedgradering eller signal) mot en enhet som allerede er `limited` er ingen tilstandsendring, men en ny ÅRSAK som aldri går tapt: den registreres (historikk + revisjon), og posture kan
+    // dermed aldri løfte den. Alle andre «samme tilstand»-kall (gjenoppretting av en enhet som er `trusted`; posture) er idempotente uten spor, som før.
+    const restating = from === input.to && input.to === "limited" && trustRestatementAllowed(from, input.actor);
+    if (from === input.to && !restating) return { ok: true, changed: false, from, to: input.to };
+    if (!restating) {
+      const verdict = trustTransitionAllowed(from, input.to, input.actor, { nonClientEvidence: input.non_client_evidence === true });
+      if (!verdict.ok) return { ok: false, code: verdict.code };
+      // Posture kan kun løfte en begrensning som selv skyldes posture (speilet av databasevakten): en eier- eller signalbegrensning løftes kun av eieren.
+      if (input.actor === "posture_policy" && input.to === "trusted" && !isPostureLimitReason(row.trust_reason_code)) return { ok: false, code: "posture_cannot_restore" };
+    }
 
     try {
       await client.query("SELECT set_config('jarvis.device_trust_change', 'on', true)");
       if (input.correlation !== undefined) await client.query("SELECT set_config('jarvis.device_trust_correlation', $1, true)", [input.correlation]);
-      const updated = await client.query(
-        `UPDATE devices SET trust_state = $3, trust_state_source = $4, trust_reason_code = $5, trust_changed_by = $6
-          WHERE tenant_id = $1 AND device_id = $2`,
-        [input.tenant_id, input.device_id, input.to, source, input.reason, input.actor === "owner" ? input.actor_ref : null]
-      );
+      // En fornyet begrensning setter `trust_changed_at` eksplisitt (databasevakten overstyrer med `clock_timestamp()`): uten en endret kolonne ville ikke vakten eller hendelsesskriveren kjørt for en identisk gjentakelse.
+      const updated = restating
+        ? await client.query(
+            `UPDATE devices SET trust_state_source = $3, trust_reason_code = $4, trust_changed_by = $5, trust_changed_at = clock_timestamp()
+              WHERE tenant_id = $1 AND device_id = $2 AND trust_state = 'limited'`,
+            [input.tenant_id, input.device_id, source, input.reason, input.actor === "owner" ? input.actor_ref : null]
+          )
+        : await client.query(
+            `UPDATE devices SET trust_state = $3, trust_state_source = $4, trust_reason_code = $5, trust_changed_by = $6
+              WHERE tenant_id = $1 AND device_id = $2`,
+            [input.tenant_id, input.device_id, input.to, source, input.reason, input.actor === "owner" ? input.actor_ref : null]
+          );
       if ((updated.rowCount ?? 0) !== 1) return { ok: false, code: "device_not_found" };
     } finally {
       // Tillatelsen og korrelasjonen er transaksjonslokale og nullstilles likevel straks (S1-mønsteret): ingen senere setning i samme transaksjon arver dem.
       await client.query("SELECT set_config('jarvis.device_trust_change', '', true)").catch(() => undefined);
       await client.query("SELECT set_config('jarvis.device_trust_correlation', '', true)").catch(() => undefined);
     }
-    return { ok: true, changed: true, from, to: input.to };
+    return restating ? { ok: true, changed: false, from, to: input.to, restated: true } : { ok: true, changed: true, from, to: input.to };
   }
 
   /** Som `transitionOn`, i en egen tenant-transaksjon. */
   transition(input: TrustTransitionInput): Promise<TrustTransitionOutcome> {
-    if (!isSafeTrustId(input.tenant_id)) return Promise.resolve({ ok: false, code: "input_invalid" });
+    if (!isStoredId(input.tenant_id)) return Promise.resolve({ ok: false, code: "input_invalid" });
     return withTenantTransaction(this.pool, input.tenant_id, (client) => this.transitionOn(client, input));
   }
 
@@ -148,18 +170,25 @@ export class DeviceTrustService implements DeviceTrustGate, DeviceTrustSignalSin
             : await client.query(SELECT_DEVICES_BY_TENANT, [signal.tenant_id]);
       let downgraded = 0;
       let unchanged = 0;
+      let restated = 0;
       let skippedRevoked = 0;
       for (const device of candidates.rows as Array<{ device_id: string }>) {
         const outcome = await this.transitionOn(client, {
           tenant_id: signal.tenant_id, device_id: device.device_id, to: "limited", actor: "signal", reason: SIGNAL_REASON[signal.kind],
           ...(signal.correlation !== undefined ? { correlation: signal.correlation } : {})
         });
-        if (outcome.ok && outcome.changed) downgraded += 1;
-        else if (outcome.ok) unchanged += 1;
-        else if (outcome.code === "revoked_is_terminal") skippedRevoked += 1;
-        else throw new Error(`device_trust_signal_failed: ${outcome.code}`);
+        if (outcome.ok && outcome.changed) {
+          downgraded += 1;
+        } else if (outcome.ok) {
+          unchanged += 1;
+          if (outcome.restated === true) restated += 1;
+        } else if (outcome.code === "revoked_is_terminal") {
+          skippedRevoked += 1;
+        } else {
+          throw new Error(`device_trust_signal_failed: ${outcome.code}`);
+        }
       }
-      return { downgraded, unchanged, skipped_revoked: skippedRevoked };
+      return { downgraded, unchanged, skipped_revoked: skippedRevoked, ...(restated > 0 ? { restated } : {}) };
     });
   }
 

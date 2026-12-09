@@ -37,9 +37,11 @@ describe("A: flagg og oppstart (K8)", () => {
   });
 
   it("feilmeldingen bærer kun koden, aldri verdien", () => {
-    const secretLooking = "enforce-ghp_0123456789abcdefghijklmnopqrstuvwxyz0123";
+    // Fiks-runde 1 (A-L4): en hemmelighetslignende verdi bygges ved kjøring (aldri en literal som ser ut som et token i repoet; BUILD-RULES §0/§1).
+    const tokenPrefix = ["gh", "p_"].join("");
+    const secretLooking = `enforce-${tokenPrefix}${["0123456789", "abcdefghijklmnopqrstuvwxyz", "0123"].join("")}`;
     const problems = deviceTrustConfigProblems({ JARVIS_MC_DEVICE_TRUST: secretLooking });
-    expect(JSON.stringify(problems)).not.toContain("ghp_");
+    expect(JSON.stringify(problems)).not.toContain(tokenPrefix);
     expect(JSON.stringify(problems)).not.toContain(secretLooking);
   });
 
@@ -469,8 +471,12 @@ describe("H: porter og signaler", () => {
     expect(DeviceTrustSignalSchema.safeParse(ok).success).toBe(true);
     expect(DeviceTrustSignalSchema.safeParse({ ...ok, scope: { kind: "person", person_id: "p-1" }, correlation: "rec_1" }).success).toBe(true);
     expect(DeviceTrustSignalSchema.safeParse({ ...ok, scope: { kind: "tenant" } }).success).toBe(true);
-    for (const bad of [{ ...ok, kind: "other" }, { ...ok, extra: 1 }, { ...ok, tenant_id: "" }, { ...ok, tenant_id: "a b" }, { ...ok, scope: { kind: "tenant", device_id: "x" } }, { ...ok, scope: { kind: "all" } }, { ...ok, scope: { kind: "device" } }, { ...ok, correlation: "a b" }, { ...ok, correlation: "x".repeat(65) }, { ...ok, scope: { kind: "device", device_id: "../x" } }]) {
+    // Fiks-runde 1 (A-M2): tenant/person/enhet er OPPSLAG og godtas som innrullingen godtar dem (ikke-tom, uten NUL); kun korrelasjonen (som SKRIVES) har den strenge grammatikken.
+    for (const bad of [{ ...ok, kind: "other" }, { ...ok, extra: 1 }, { ...ok, tenant_id: "" }, { ...ok, tenant_id: 5 }, { ...ok, scope: { kind: "tenant", device_id: "x" } }, { ...ok, scope: { kind: "all" } }, { ...ok, scope: { kind: "device" } }, { ...ok, scope: { kind: "device", device_id: "" } }, { ...ok, scope: { kind: "person", person_id: "" } }, { ...ok, correlation: "a b" }, { ...ok, correlation: "x".repeat(65) }, { ...ok, tenant_id: `a${String.fromCharCode(0)}` }, { ...ok, scope: { kind: "device", device_id: `x${String.fromCharCode(0)}y` } }]) {
       expect(DeviceTrustSignalSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    for (const wide of [{ ...ok, tenant_id: "a b" }, { ...ok, scope: { kind: "device", device_id: "../x" } }, { ...ok, scope: { kind: "device", device_id: "x".repeat(5000) } }, { ...ok, scope: { kind: "person", person_id: "Min iPhone æøå" } }]) {
+      expect(DeviceTrustSignalSchema.safeParse(wide).success, JSON.stringify(wide).slice(0, 80)).toBe(true);
     }
   });
 

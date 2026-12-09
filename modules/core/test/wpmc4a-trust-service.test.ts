@@ -73,17 +73,26 @@ describe("A: den vaktede tilstandsstien", () => {
     expect(new DeviceTrustService(app, { mode: "enforce" }).mode).toBe("enforce");
   });
 
-  it("samme tilstand er idempotent: changed=false, ingen ny historikk- eller revisjonsrad", async () => {
+  it("samme tilstand er idempotent uten spor, UNNTATT en ny begrensende hendelse (fiks-runde 1, A-M1): en gjentatt posture-/gjenopprettingsforespørsel endrer ingenting, mens en eier-/signalbegrensning på en allerede begrenset enhet REGISTRERES (changed=false, restated=true, historikk + revisjon)", async () => {
     const cast = await fx.newCast();
     const org = await fx.addOrg(cast);
     const input = { tenant_id: org.tenant, device_id: org.device, to: "limited", actor: "signal", reason: "login_anomaly" } as const;
     expect(await svc.transition(input)).toEqual({ ok: true, changed: true, from: "trusted", to: "limited" });
-    expect(await svc.transition(input)).toEqual({ ok: true, changed: false, from: "limited", to: "limited" });
-    // Også en ANNEN aktør som ber om samme tilstand endrer ingenting (kilden til den første endringen består).
-    expect(await svc.transition({ ...input, actor: "owner", reason: "owner_downgraded", actor_ref: ownerRef(cast) })).toEqual({ ok: true, changed: false, from: "limited", to: "limited" });
-    expect(await h.row(org.device)).toMatchObject({ trust_state_source: "signal", trust_reason_code: "login_anomaly" });
+    // posture kan aldri fornye en begrensning: ingen endring, ingen spor (kilden til den første endringen består)
+    expect(await svc.transition({ ...input, actor: "posture_policy", reason: "os_version_below_minimum" })).toEqual({ ok: true, changed: false, from: "limited", to: "limited" });
     expect(await h.events(org.device)).toHaveLength(1);
     expect(await h.audits(org.tenant, "device.trust_changed", org.device)).toHaveLength(1);
+    // et nytt signal og en eier-nedgradering registreres: tilstanden er den samme, men årsaken er ny
+    expect(await svc.transition(input)).toEqual({ ok: true, changed: false, from: "limited", to: "limited", restated: true });
+    expect(await svc.transition({ ...input, actor: "owner", reason: "owner_downgraded", actor_ref: ownerRef(cast) })).toEqual({ ok: true, changed: false, from: "limited", to: "limited", restated: true });
+    expect(await h.row(org.device)).toMatchObject({ trust_state: "limited", trust_state_source: "owner", trust_reason_code: "owner_downgraded", trust_changed_by: ownerRef(cast) });
+    const chain = await h.expectConsistentChain(org.device);
+    expect(chain.map((e) => `${e.from_state}>${e.to_state} ${e.source}/${e.reason_code}`)).toEqual(["trusted>limited signal/login_anomaly", "limited>limited signal/login_anomaly", "limited>limited owner/owner_downgraded"]);
+    expect(await h.audits(org.tenant, "device.trust_changed", org.device)).toHaveLength(3);
+    // en gjenoppretting av en enhet som allerede er trusted er fortsatt idempotent uten spor
+    const other = await h.addDevice(cast, org);
+    expect(await svc.transition({ tenant_id: org.tenant, device_id: other, to: "trusted", actor: "owner", reason: "owner_restored", actor_ref: ownerRef(cast) })).toEqual({ ok: true, changed: false, from: "trusted", to: "trusted" });
+    expect(await h.events(other)).toHaveLength(0);
   });
 
   it("posture-policy kan nedgradere, men en gjenoppretting krever evidens som IKKE er klient-oppgitt", async () => {
@@ -114,9 +123,10 @@ describe("A: den vaktede tilstandsstien", () => {
     const cast = await fx.newCast();
     const org = await fx.addOrg(cast);
     const base = { tenant_id: org.tenant, device_id: org.device, to: "limited", actor: "owner", reason: "owner_downgraded", actor_ref: ownerRef(cast) } as const;
+    // Fiks-runde 1 (A-M2): tenant og enhet SLÅS OPP og valideres som innrullingen (ikke-tom, uten NUL); mellomrom, lange og ikke-ASCII-id-er er gyldige oppslag (de gir `device_not_found` hvis de ikke finnes, se under).
     const bad: Array<Record<string, unknown>> = [
-      { tenant_id: "" }, { tenant_id: "har mellomrom" }, { tenant_id: "x".repeat(129) }, { tenant_id: 123 }, { tenant_id: undefined },
-      { device_id: "" }, { device_id: "a;b" }, { device_id: "../x" }, { device_id: null },
+      { tenant_id: "" }, { tenant_id: 123 }, { tenant_id: undefined }, { tenant_id: `x${String.fromCharCode(0)}` },
+      { device_id: "" }, { device_id: null }, { device_id: `a${String.fromCharCode(0)}b` },
       { to: "revoked" }, { to: "other" }, { to: undefined }, { to: "TRUSTED" },
       { actor: "device" }, { actor: "revocation" }, { actor: "root" }, { actor: undefined },
       { reason: "revoke_all" }, { reason: "owner_restored" }, { reason: "login_anomaly" }, { reason: "x" }, { reason: undefined },
@@ -129,6 +139,9 @@ describe("A: den vaktede tilstandsstien", () => {
     }
     expect(await h.state(org.device)).toBe("trusted");
     expect(await h.events(org.device)).toHaveLength(0);
+    for (const patch of [{ tenant_id: "har mellomrom" }, { tenant_id: "x".repeat(129) }, { device_id: "a;b" }, { device_id: "../x" }, { device_id: "x".repeat(5000) }]) {
+      expect(await svc.transition({ ...base, ...patch }), JSON.stringify(patch).slice(0, 60)).toEqual({ ok: false, code: "device_not_found" });
+    }
   });
 
   it("en tilbakekalt enhet er terminal for ALLE aktører: ingen endring, ingen ny historikk", async () => {
@@ -198,7 +211,7 @@ describe("A: den vaktede tilstandsstien", () => {
     expect(await h.state(org.device)).toBe("trusted");
   });
 
-  it("samtidige endringer: åtte parallelle nedgraderinger gir nøyaktig ÉN endring og en ubrutt historikk", async () => {
+  it("samtidige endringer: åtte parallelle nedgraderinger gir nøyaktig ÉN tilstandsendring og en ubrutt historikk (fiks-runde 1: hver signalhendelse som kommer ETTER den første er registrert som fornyet begrensning; posture-forespørslene er idempotente uten spor)", async () => {
     const cast = await fx.newCast();
     const org = await fx.addOrg(cast);
     const results = await Promise.all(Array.from({ length: 8 }, (_unused, i) => svc.transition({
@@ -206,8 +219,12 @@ describe("A: den vaktede tilstandsstien", () => {
     })));
     expect(results.every((r) => r.ok)).toBe(true);
     expect(results.filter((r) => r.ok && r.changed)).toHaveLength(1);
-    expect(await h.expectConsistentChain(org.device)).toHaveLength(1);
-    expect(await h.audits(org.tenant, "device.trust_changed", org.device)).toHaveLength(1);
+    const restated = results.filter((r) => r.ok && r.restated === true).length;
+    // historikk = ÉN tilstandsendring + én rad pr registrert fornyelse; revisjon = historikk (en rad pr hendelse, aldri flere eller færre)
+    expect(await h.expectConsistentChain(org.device)).toHaveLength(1 + restated);
+    expect(await h.audits(org.tenant, "device.trust_changed", org.device)).toHaveLength(1 + restated);
+    expect(restated).toBeGreaterThanOrEqual(3);
+    expect(restated).toBeLessThanOrEqual(4);
   });
 
   it("samtidig tilbakekalling og endring: utfallet er alltid enten (nedgradert, så tilbakekalt) eller (terminal), og historikken er ubrutt", async () => {
@@ -278,7 +295,8 @@ describe("B: signaler (K4c)", () => {
   it("omfang `person`: alle personens enheter i tenanten (trusted nedgraderes, limited uendret, revoked hoppes over); en annen person i samme tenant og samme person i en annen tenant er urørt", async () => {
     const s = await scene();
     const result = await svc.handle(signal(s.a.tenant, { kind: "person", person_id: s.p.person }, "stepup_anomaly", "corr-b2"));
-    expect(result).toEqual({ downgraded: 2, unchanged: 1, skipped_revoked: 1 });
+    // `restated`: den allerede begrensede enheten (eier) fikk signalet registrert som en ny begrensende årsak (fiks-runde 1, A-M1)
+    expect(result).toEqual({ downgraded: 2, unchanged: 1, skipped_revoked: 1, restated: 1 });
     expect(await h.state(s.pTrusted1)).toBe("limited");
     expect(await h.state(s.pTrusted2)).toBe("limited");
     expect(await h.state(s.pRevoked)).toBe("revoked");
@@ -289,14 +307,15 @@ describe("B: signaler (K4c)", () => {
     expect(await h.state(s.uDevice)).toBe("trusted");
     expect(await h.expectConsistentChain(s.pTrusted1)).toHaveLength(1);
     expect((await h.events(s.pTrusted1))[0]).toMatchObject({ source: "signal", reason_code: "stepup_anomaly", actor_ref: "system:signal", correlation: "corr-b2" });
-    // Den som allerede var `limited` (eier) beholder sin kilde og årsak.
-    expect(await h.row(s.pLimited)).toMatchObject({ trust_state_source: "owner", trust_reason_code: "owner_downgraded" });
+    // Den som allerede var `limited` (eier) er fortsatt limited; signalet er registrert som SISTE begrensende årsak (aldri tapt, så posture kan aldri løfte den), og historikken har både eierens og signalets hendelse.
+    expect(await h.row(s.pLimited)).toMatchObject({ trust_state: "limited", trust_state_source: "signal", trust_reason_code: "stepup_anomaly", trust_changed_by: null });
+    expect((await h.expectConsistentChain(s.pLimited)).map((e) => `${e.from_state}>${e.to_state} ${e.source}/${e.reason_code}`)).toEqual(["trusted>limited owner/owner_downgraded", "limited>limited signal/stepup_anomaly"]);
   });
 
   it("omfang `tenant`: alle enheter i tenanten (alle personer), men ingen i en annen tenant", async () => {
     const s = await scene();
     const result = await svc.handle(signal(s.a.tenant, { kind: "tenant" }, "org_tamper_suspected"));
-    expect(result).toEqual({ downgraded: 4, unchanged: 1, skipped_revoked: 1 });
+    expect(result).toEqual({ downgraded: 4, unchanged: 1, skipped_revoked: 1, restated: 1 });
     for (const device of [s.pTrusted1, s.pTrusted2, s.qDevice1, s.qDevice2]) expect(await h.state(device)).toBe("limited");
     expect(await h.state(s.uDevice)).toBe("trusted");
     // En tenant uten enheter gir null overalt.
@@ -316,12 +335,15 @@ describe("B: signaler (K4c)", () => {
     }
   });
 
-  it("et signal gjenoppretter eller tilbakekaller aldri: en ny runde endrer ingenting, og en `limited` enhet blir aldri `trusted`", async () => {
+  it("et signal gjenoppretter eller tilbakekaller aldri: en ny runde endrer ingen TILSTAND (hver begrenset enhet får signalet registrert, A-M1), og en `limited` enhet blir aldri `trusted`", async () => {
     const s = await scene();
     await svc.handle(signal(s.a.tenant, { kind: "tenant" }));
     const again = await svc.handle(signal(s.a.tenant, { kind: "tenant" }, "recovery_started"));
-    expect(again).toEqual({ downgraded: 0, unchanged: 5, skipped_revoked: 1 });
-    for (const device of [s.pTrusted1, s.pTrusted2, s.pLimited, s.qDevice1, s.qDevice2]) expect(await h.state(device)).toBe("limited");
+    expect(again).toEqual({ downgraded: 0, unchanged: 5, skipped_revoked: 1, restated: 5 });
+    for (const device of [s.pTrusted1, s.pTrusted2, s.pLimited, s.qDevice1, s.qDevice2]) {
+      expect(await h.state(device)).toBe("limited");
+      expect(await h.row(device)).toMatchObject({ trust_state_source: "signal", trust_reason_code: "recovery_started" });
+    }
     expect(await h.state(s.pRevoked)).toBe("revoked");
   });
 
@@ -330,9 +352,9 @@ describe("B: signaler (K4c)", () => {
     const good = signal(s.a.tenant, { kind: "tenant" });
     const bad: unknown[] = [
       null, undefined, "tenant", 42, [], {},
-      { ...good, kind: "unknown_kind" }, { ...good, extra: 1 }, { ...good, tenant_id: "" }, { ...good, tenant_id: "a b" }, { ...good, tenant_id: 5 },
+      { ...good, kind: "unknown_kind" }, { ...good, extra: 1 }, { ...good, tenant_id: "" }, { ...good, tenant_id: `a${String.fromCharCode(0)}b` }, { ...good, tenant_id: 5 },
       { ...good, scope: undefined }, { ...good, scope: { kind: "everything" } }, { ...good, scope: { kind: "device" } }, { ...good, scope: { kind: "person", person_id: "" } },
-      { ...good, scope: { kind: "tenant", extra: true } }, { ...good, scope: { kind: "device", device_id: "x y" } }, { ...good, correlation: "bad corr" }, { ...good, correlation: "x".repeat(65) }
+      { ...good, scope: { kind: "tenant", extra: true } }, { ...good, scope: { kind: "device", device_id: "" } }, { ...good, correlation: "bad corr" }, { ...good, correlation: "x".repeat(65) }
     ];
     for (const raw of bad) {
       await expect(svc.handle(raw), JSON.stringify(raw)).rejects.toBeInstanceOf(DeviceTrustSignalInvalid);
@@ -346,11 +368,18 @@ describe("B: signaler (K4c)", () => {
       i % 2 === 0 ? signal(s.a.tenant, { kind: "tenant" }) : signal(s.a.tenant, { kind: "person", person_id: i % 4 === 1 ? s.p.person : s.q.person })
     )));
     expect(runs).toHaveLength(10);
-    for (const device of [s.pTrusted1, s.pTrusted2, s.qDevice1, s.qDevice2]) {
+    // Fiks-runde 1 (A-M1): hvert signal som treffer en enhet registreres (en tilstandsendring, så fornyet begrensning): P sine enheter treffes av 5 tenant-signaler + 3 person-signaler (8 hendelser), Q sine av 5 + 2 (7). Historikken er ubrutt.
+    for (const device of [s.pTrusted1, s.pTrusted2]) {
       expect(await h.state(device)).toBe("limited");
-      expect(await h.expectConsistentChain(device)).toHaveLength(1);
+      expect(await h.expectConsistentChain(device)).toHaveLength(8);
+    }
+    for (const device of [s.qDevice1, s.qDevice2]) {
+      expect(await h.state(device)).toBe("limited");
+      expect(await h.expectConsistentChain(device)).toHaveLength(7);
     }
     expect(runs.reduce((sum, r) => sum + r.downgraded, 0)).toBe(4);
+    // 2 x 7 (P) + 2 x 6 (Q) fornyelser etter første endring, pluss de 8 treffene på P sin allerede eier-begrensede enhet (`pLimited`: alle registrert)
+    expect(runs.reduce((sum, r) => sum + (r.restated ?? 0), 0)).toBe(2 * 7 + 2 * 6 + 8);
   });
 
   it("signal mot en enhet som tilbakekalles samtidig: aldri en feil, og den tilbakekalte røres ikke", async () => {
