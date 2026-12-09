@@ -45,8 +45,17 @@ describe("switch_ref kan aldri bli et kortnummer", () => {
     for (const digits of ["0000000000000000", "9999999999999999", "1234567890123456"]) expect(newSwitchRef(sequence(digits, "00000000000000ab")), digits).toBe("00000000000000ab");
   });
 
-  it("en referanse med minst ett a-f-tegn returneres UENDRET i første forsøk (ingen unødig omtrekking), og formen er alltid 16 små hex-tegn", () => {
-    for (const hex of ["a000000000000000", "000000000000000f", "4111111111111c11", "deadbeefdeadbeef"]) expect(newSwitchRef(sequence(hex)), hex).toBe(hex);
+  it("en referanse med minst ett a-f-tegn returneres UENDRET i første forsøk (ingen unødig omtrekking: akkurat ÉN trekning), og formen er alltid 16 små hex-tegn", () => {
+    // Trekningene telles: den faste reserveformen (`a` + resten) gir samme tekst som en enslig `a`, så uten telling ville en klasse som forkaster en enslig `a` (og trekker 64 ganger) ikke blitt sett.
+    for (const hex of ["a000000000000000", "000000000000000f", "4111111111111c11", "deadbeefdeadbeef", "0000000b00000000", "000e000000000000"]) {
+      let draws = 0;
+      const random = (): Buffer => {
+        draws += 1;
+        return Buffer.from(hex, "hex");
+      };
+      expect(newSwitchRef(random), hex).toBe(hex);
+      expect(draws, `${hex}: akseptert i første trekning`).toBe(1);
+    }
     for (let i = 0; i < 2_000; i += 1) {
       const ref = newSwitchRef();
       expect(ref).toMatch(/^[0-9a-f]{16}$/);
