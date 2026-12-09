@@ -1,6 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
-import type { OwnerConfig } from "@jarvis/contracts";
+import { isNewDeviceId, type OwnerConfig } from "@jarvis/contracts";
 
 /** `production`/`prod` (uavhengig av store/små bokstaver) regnes som produksjon; alt annet (inkl. uset) er dev. */
 export function isProductionEnv(value: string | undefined): boolean {
@@ -35,6 +35,8 @@ export async function seedOwner(pool: pg.Pool, owner: OwnerConfig): Promise<void
   const person = owner.owner_person_id;
   const name = owner.owner_display_name;
   const voiceDevice = process.env["JARVIS_VOICE_DEVICE_ID"] ?? "jarvis-voice-live";
+  // N-H1 (MC-4a fiks-runde 2): seeden skriver `devices` med rå SQL (ikke via `registerDeviceOn`): en konfigurert id utenfor 1-512 tegn kunne gitt en enhet som ikke kan tilbakekalles. Meldingen bærer aldri verdien.
+  if (!isNewDeviceId(voiceDevice)) throw new Error("JARVIS_VOICE_DEVICE_ID må være en enhets-id på 1 til 512 tegn");
   await pool.query("INSERT INTO tenants (tenant_id,name,kind) VALUES ($1,$2,'person') ON CONFLICT DO NOTHING", [tenant, name]);
   await pool.query("INSERT INTO people (person_id,display_name) VALUES ($1,$2) ON CONFLICT DO NOTHING", [person, name]);
   await pool.query("INSERT INTO person_tenants (person_id,tenant_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [person, tenant]);

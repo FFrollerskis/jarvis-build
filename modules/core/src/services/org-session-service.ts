@@ -43,7 +43,7 @@ import { listAllTenantIds } from "./tenant-catalog.ts";
 /**
  * En tilfeldig referanse for ÉN switch (16 hex = 64 bit fra `crypto.randomBytes`), delt av begge revisjonsradene (og avslagsraden) så de kan korreleres. ALDRI avledet av en tenant-id: en hash av id-en kunne en gjetter bekrefte mot revisjonen.
  * Fiks-runde 1 (MC4a B-I8): en referanse som består av 16 DESIMALSIFRE som i tillegg består Luhn (ca. 5,4e-5 pr referanse) blir redigert av hemmelighetsskannerens kortnummerregel (`secret-scan.ts`, kjører i `writeAudit`) til `[REDACTED:card_number]`, så revisjonen mistet
- * korrelasjonen og `wpmc3-fix1-switch-audit` flaket. Derfor trekkes det på nytt til referansen har minst ETT a-f-tegn (aldri et rent siffer-løp, som aldri kan treffe kortnummerregelen). Entropien synker med under 0,0001 bit; formen er fortsatt `^[0-9a-f]{16}$`.
+ * korrelasjonen og `wpmc3-fix1-switch-audit` flaket. Derfor trekkes det på nytt til referansen har minst ETT a-f-tegn (aldri et rent siffer-løp, som aldri kan treffe kortnummerregelen). Entropien synker med ca. 0,0008 bit (-log2(1 - (10/16)^16): 64 bit blir ca. 63,9992 bit); formen er fortsatt `^[0-9a-f]{16}$`.
  * `random` er injiserbar KUN så testen kan tvinge frem et Luhn-gyldig sifferløp deterministisk.
  */
 export function newSwitchRef(random: (size: number) => Buffer = randomBytes): string {
