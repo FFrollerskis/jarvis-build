@@ -95,6 +95,11 @@ const BASELINE_REASON: Record<string, string> = {
   // WP-MC4a (HF3 MC-4 del a, migrasjon 163): historikken over endringer av `devices.trust_state` er append-only (trigger, også for admin) og inneholder kun faste koder, tilstander og en aktørreferanse (`person:<id>`/`system:<kilde>`), aldri innhold.
   // PRESIS: tabellen er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`; aktørreferansen står i klartekst) - dette er en oppføring i GJELDSREGISTERET, ikke en løsning.
   device_trust_events: "APPEND_ONLY_EVIDENCE",
+  // WP-MC13a (HF3 MC-13 del a, migrasjon 164): sikkerhetshendelser og varsler er append-only evidens (trigger avviser UPDATE/DELETE/TRUNCATE også for administrator; et varsel kan kun gå gjennom tilstandsmaskinen open -> acknowledged -> resolved).
+  // PRESIS: tabellene er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`; `actor_ref` er en pseudonym intern id i klartekst) - dette er en oppføring i GJELDSREGISTERET, ikke en løsning.
+  // HF3 §12.4: tenantsletting skal ikke fjerne sikkerhetsbevis; pseudonymisering ved erasure er en åpen eierbeslutning sammen med `audit_events` (JARVIS-030/074). Tabellene er tomme så lenge `JARVIS_MC_SECEVENTS` er AV.
+  security_alerts: "APPEND_ONLY_EVIDENCE",
+  security_events: "APPEND_ONLY_EVIDENCE",
   tool_executions: "APPEND_ONLY_EVIDENCE",
   // IDENTITY_SCAFFOLD: identitets-/strukturrader som følger tenant-/person-slettingen på høyere nivå (tenants/people), ikke en datainnholds-sletting per scope
   device_enrollment_tickets: "IDENTITY_SCAFFOLD",
