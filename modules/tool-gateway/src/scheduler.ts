@@ -3,6 +3,7 @@ import type pg from "pg";
 import { envHour, scheduledRunCorrelation, type RunCorrelation } from "@jarvis/contracts";
 
 import { clipRedacted, redactForLog } from "@jarvis/core";
+import { runScheduledJob } from "./job-scope.ts";
 /**
  * BO-05: reboot-durabel daglig scheduler. Tilstand i Postgres (scheduler_state):
  * PRIMARY KEY (job_name, run_date) gjoer claim atomisk - ved flere instanser
@@ -126,7 +127,8 @@ export class DailyScheduler {
         const heartbeat = setInterval(() => void this.heartbeat().catch(() => undefined), heartbeatMs);
         heartbeat.unref();
         try {
-          await deliver(run);
+          // WP-MC5b fiks-runde 1 (B-M1): med vault v2 PÅ (observe/enforce) kjører sveipet i `scheduled`-skopet (`job-scope.ts`), og alle verktøykall det gjør arver klassen; med flagget AV er dette en ren gjennomkjøring (identisk med main).
+          await runScheduledJob(this.jobName, () => deliver(run));
           await this.markCompleted();
         } catch (err) {
           // D-393 (JARVIS-027): planlegg retry foer feilen logges av sikkerhetsnettet under (feil i selve markFailed maa ikke skjule originalfeilen).

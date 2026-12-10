@@ -41,10 +41,11 @@
       "packages/contracts/src/speech.ts",
       "packages/contracts/src/succession.ts",
       "packages/contracts/src/sweep-failures.ts",
+      "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:9468309fca6ffa57f4214f5a1d7bfc81929fb86fad5cadf4f3337bf5c9e7c2e2",
-    "changed_at": "2026-12-10T20:50:09.191Z"
+    "fingerprint": "sha256:38dcd57d2607d779b685147486dab850cb51968538787121572dccfc18992057",
+    "changed_at": "2026-12-10T23:30:24.518Z"
   },
   "code_paths": [
     "packages/contracts"

@@ -42,6 +42,8 @@ export * from "./services/telegram-owner-authority.ts";
 export * from "./services/runtime-role.ts";
 export * from "./services/platform-role.ts";
 export * from "./platform-secrets/index.ts";
+// WP-MC5b (HF3 MC-5 del b): per-org `secret_ref`-register og -resolver, miljøvakt og rotasjon (DORMANT bak JARVIS_MC_VAULT_V2).
+export * from "./vault-v2/index.ts";
 export * from "./services/erasure-ledger.ts";
 export * from "./services/operational-retention.ts";
 export * from "./services/policy-audit-sink.ts";

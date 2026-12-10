@@ -29,6 +29,8 @@ export * from "./second-device.ts";
 export * from "./recovery.ts";
 export * from "./recovery-approval.ts";
 export * from "./succession.ts";
+// WP-MC5b (HF3 MC-5 del b): vault v2 (per-org secret_ref-register og -resolver, miljøvakt, job-scopet identitet, rotasjonstabell). DORMANT bak JARVIS_MC_VAULT_V2.
+export * from "./vault-v2.ts";
 export * from "./sweep-failures.ts";
 export * from "./run-correlation.ts";
 export * from "./git-credential.ts";

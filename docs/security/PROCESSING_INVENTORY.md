@@ -263,6 +263,15 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Eksterne mottakere:** Ingen (kun eget system). Selve verdiene bor i en vault eller hos eieren (`host_env`/`offline_escrow`), ikke i disse tabellene.
 - **Tabeller:** `platform_rotation_policy`, `platform_secret_audit`, `platform_secret_registry`
 
+### Per-org hemmelighetsregister: `secret_ref` og historikk (WP-MC5b, migrasjon 174; DORMANT bak `JARVIS_MC_VAULT_V2`)
+
+- **Formål:** Hvilke hemmeligheter en organisasjon (tenant) har i hvelvet: en peker (`orgs/<tenant>/<miljø>/<navn>`, aldri selve verdien), miljø, formål, risikoklasse og rotasjonsfrist, tillatte jobbklasser og status, samt en append-only historikk over statusendringer (rotasjonskrav, start, fullført, mislyktes, tilbakekalt, avviklet). Verdier skal ikke lagres her, men skjemaet kan ikke BEVISE det: det har ingen bytea/json-kolonne, hver tekstkolonne har CHECK (lukket mengde eller smalt mønster med lengdegrense), lokatoren er allowlistet og valideres på nytt ved hvert bruk, og tjenestelaget skanner all tekst med den felles hemmelighetsskanneren (se `docs/runbooks/WPMC5B_VAULT_V2.md` §2 og §15).
+- **Memory space/tenant:** per tenant (klassifisert ORG_OWNED i MC8a; FORCE RLS med ÉN `FOR ALL`-policy per tabell, med USING og WITH CHECK). Runtime-rollen kan kun lese begge tabellene og oppdatere `secret_refs.last_used_at`; registrering og statusendring er en admin-handling (`ops/nas/vault-refs.sh`).
+- **Datakategori:** Tekniske systemdata (ref-id, formål, connector-id, navnet på en statisk credential, lokator-peker, risikoklasse, frister, status, tidsstempler). Eneste persondata er en pseudonym aktør-id (`person:<id>` eller `system:<kilde>`) i `created_by` og i `secret_ref_events.actor`; ingen navn, e-post eller hemmelighetsverdier.
+- **Retensjon:** Et ref slettes aldri (avvikling er status `retired`; DELETE og TRUNCATE avvises av trigger), og historikken er append-only (UPDATE/DELETE/TRUNCATE avvises). Tabellene er tomme til eieren uttrykkelig registrerer et ref (ingen bakfylling) og flagget er på. Personsletting av aktør-id i historikken er ikke vurdert i WP-MC5b (erasure-dekning `IDENTITY_SCAFFOLD` og `APPEND_ONLY_EVIDENCE`).
+- **Eksterne mottakere:** Ingen (kun eget system). Verdiene bor i leverandørens hvelv (D-35) og leses kun i minnet; den sanitære eksporten til staging inneholder ingen av disse to tabellene.
+- **Tabeller:** `secret_ref_events`, `secret_refs`
+
 ## 2. Eksterne behandlere av innhold
 
 ### 2a. Modellleverandører (LLM) - erstatter `TBD`-raden i `PROCESSOR_REGION_MATRIX.md`
