@@ -4,6 +4,8 @@ import "./normalize-env.ts";
 import { envInt, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
+import { deviceTrustConfigOrExit } from "./device-trust-wiring.ts";
+import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
 import { orgSessionsConfigOrExit } from "./org-sessions-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
@@ -109,6 +111,11 @@ try {
 }
 // WP-MC3 (HF3 MC-3): API/worker-parity for konfigurasjonen av org-sesjoner (en ugyldig kombinasjon stopper workeren som api). Kun en ren miljøkontroll (workeren utsteder aldri sesjoner); AV = ingenting.
 orgSessionsConfigOrExit(process.env);
+// WP-MC4a (HF3 MC-4 del a): API/worker-parity for device trust: en ukjent JARVIS_MC_DEVICE_TRUST (typo) stopper workeren som api (kun koden i meldingen, aldri verdien). Kun en ren miljøkontroll (workeren utsteder aldri grants og vurderer ingen tillit); AV/tom = ingenting.
+deviceTrustConfigOrExit(process.env);
+// WP-MC7 (HF3 MC-7): API/worker-parity for authority v2. Workeren bygger også en PolicyGateway (planlagte jobber kjører klasse B-D), så gaten MÅ gjelde der som i api - ellers ville en jobb omgått PC-1, rolleregler og godkjenning v2. Samme oppstart som api (en ukjent
+// JARVIS_MC_AUTHORITY_V2 stopper workeren, kun koden i meldingen; PÅ krever migrasjon 160/163/165/166 og enforce nekter en ekstern organisasjon i owner_tenants). AV: ingen databaselesing og tomme objekter (identisk med main).
+const authorityV2 = await authorityV2ForProcess(pool, { owner_person_id: owner.owner_person_id, tenants: ownerTenants });
 const queue = new PgTaskQueue(pool);
 const worker = new InProcessWorker(queue);
 
@@ -195,6 +202,8 @@ const infraGate = new InfraExecutionGate(undefined, createPgInfraModeStore(pool)
 const infraToolIds = new Set(INFRA_GATED_TOOL_IDS);
 // WP-MC2 (M1): som i main.ts - `{}` med flagget AV (ordrett main-SQL), `{ membershipV2: true }` med PÅ.
 const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id, mcMembership.identity);
+// WP-MC7: MC-4a-tilliten for v1-godkjennere (klasse D = `signed`) - en no-op med flagget AV (API/worker-parity).
+authorityV2.applyToDevices(deviceRegistry);
 // D-222: samme fiks som apps/api/src/main.ts - se den for full begrunnelse.
 await deviceRegistry.refresh().catch((err) => {
   console.error(JSON.stringify({
@@ -220,6 +229,8 @@ const policy = new PolicyGateway({
     owner_person_id: owner.owner_person_id,
     owner_tenants: ownerTenants
   },
+  // WP-MC7: authority v2-gaten (`{}` med flagget AV = identisk med main).
+  ...authorityV2.policy,
   ...(policyAuditSink ? { auditSink: policyAuditSink.write } : {})
 });
 // WP-AUTH2a (JARVIS-014): deterministisk klasse C-behandling, samme kobling som i main.ts (API/worker-parity). Modus AV (standard) sender ingen option = gatewayen er identisk med main.
@@ -248,7 +259,8 @@ const githubAuth = createGitHubAuth({ secrets: baseToolSecretProvider, env: proc
 const toolSecretProvider = githubAuth.secretProvider(baseToolSecretProvider);
 // Del 3 (JARVIS-013/043): samme HÅRDE klasse D-pipeline som API-prosessen (API/worker-parity); varsleren bindes rett under.
 const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerControls, infisicalSecretProvider, {
-  classDPipeline: { enforce: true },
+  // WP-MC7: `...authorityV2.classD` legger organisasjon/mål/beløp til eier-varselet (kun `enforce`; `{}` ellers).
+  classDPipeline: { enforce: true, ...authorityV2.classD },
   credentialBinding: { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants, internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) },
   // WP-MC2: skriveporten (suspendert/under avvikling organisasjon har ikke skrivetilgang) - tom uten JARVIS_MC_MEMBERSHIP_V2 (API/worker-parity).
   ...mcMembership.gateway,

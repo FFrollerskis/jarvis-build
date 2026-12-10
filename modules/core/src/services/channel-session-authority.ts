@@ -106,7 +106,9 @@ export type ChannelAuthorizationDenialReason =
   /** WP-S1 (JARVIS-111): kanalen hører ikke til enhetens type (kun i modus `enforce`; se `device-authority.ts`). */
   | "channel_not_allowed_for_device_kind"
   /** WP-MC3 (kun med `JARVIS_MC_ORG_SESSIONS`): IdP-en er degradert og en NY høyrisiko-sesjon (`signed`) utstedes ikke (HF3 §14.2). Klienten får ingen detaljer; prøv igjen senere. */
-  | "idp_degraded";
+  | "idp_degraded"
+  /** WP-MC4a (kun med `JARVIS_MC_DEVICE_TRUST=enforce`): enhetens tillit (limited/revoked/mangler posture) tillater ikke et grant med denne styrken. ÉN kode mot klienten; den interne årsaken står kun i revisjonsraden `device.trust_denied`. */
+  | "reauthorization_required";
 
 export type ChannelAuthorizationResult =
   | { ok: true; identity: IdentityContext; session: SessionRef; grant: SessionGrant }

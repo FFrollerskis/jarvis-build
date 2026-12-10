@@ -14,26 +14,38 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.4.0",
     "schema_version": "0.1.0",
     "files": [
-      "modules/policy/src/index.ts"
+      "modules/core/src/services/authority-v2-store.ts",
+      "modules/policy/src/authority-v2/gate.ts",
+      "modules/policy/src/authority-v2/index.ts",
+      "modules/policy/src/authority-v2/ports.ts",
+      "modules/policy/src/authority-v2/repeat-detector.ts",
+      "modules/policy/src/authority-v2/resolver.ts",
+      "modules/policy/src/authority-v2/verifier.ts",
+      "modules/policy/src/index.ts",
+      "modules/policy/src/policy-gateway.ts"
     ],
-    "fingerprint": "sha256:c5522b447de70d15b7e75327480ff8793660f586ffcc5bb573905a97c76dd296",
-    "changed_at": "2026-11-26T19:45:00.000Z"
+    "fingerprint": "sha256:3ca717b46d5911524407e592e7ff5a15dbbdbacd6e7dfc0fd84a9b43345e5f67",
+    "changed_at": "2026-12-10T04:53:33.067Z"
   },
   "code_paths": [
+    "modules/core/src/services/authority-v2-store.ts",
     "modules/policy"
   ],
   "state_store": {
     "tables": [
+      "authority_policies",
       "owner_control_state"
     ],
     "planned_tables": [],
     "runtime_tables": [],
     "migrations": [
       "058_owner_control_authority.sql",
-      "082_owner_control_infra_mode.sql"
+      "082_owner_control_infra_mode.sql",
+      "165_authority_policies.sql",
+      "166_approvals_v2.sql"
     ],
     "services": [],
     "files": []
@@ -66,6 +78,12 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
+  "pending_work": [
+    {
+      "wp": "WP-MC7",
+      "note": "Authority v2 (MC-7): migrasjon 165/166, DORMANT bak JARVIS_MC_AUTHORITY_V2. Runtime har kun SELECT på authority_policies (seeding via policy-CLI; automatisk seeding DEFERRED). Andre enhet DENY til MC-4b, signalsink uten mottaker til MC-13b (DEFERRED). incidents.transition er ikke en bryter: PARTIAL.",
+      "reserved_migrations": []
+    }
+  ],
   "notes": []
 }

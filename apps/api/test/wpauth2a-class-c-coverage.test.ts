@@ -44,9 +44,9 @@ describe("A: hver klasse C-handling i produksjonsregisteret har en stilling", ()
     expect(Object.keys(CLASS_C_COVERAGE).sort()).toEqual(classC.map(key).sort());
   });
 
-  it("fordelingen er pinnet (en endring er en bevisst beslutning): 8 dekket, 16 egen kjede, 19 eierens kontrollhandlinger, resten utsatt", () => {
+  it("fordelingen er pinnet (en endring er en bevisst beslutning): 8 dekket, 16 egen kjede, 21 eierens kontrollhandlinger (19 + de to `revoke_all_devices` fra WP-MC4a), resten utsatt", () => {
     const by = (status: string) => Object.values(CLASS_C_COVERAGE).filter((e) => e.status === status).length;
-    expect({ covered: by("covered"), existing_chain: by("existing_chain"), owner_override: by("owner_override"), deferred: by("deferred") }).toEqual({ covered: 8, existing_chain: 16, owner_override: 19, deferred: 66 });
+    expect({ covered: by("covered"), existing_chain: by("existing_chain"), owner_override: by("owner_override"), deferred: by("deferred") }).toEqual({ covered: 8, existing_chain: 16, owner_override: 21, deferred: 66 });
     expect(by("covered")).toBeLessThanOrEqual(AUTH2A_COVERED_CAP);
   });
 });
@@ -71,8 +71,8 @@ describe("C: eierens kontrollhandlinger er aldri blokkerbare", () => {
     expect(classC.filter(isClassCOwnerOverride).map(key).sort()).toEqual(overrides);
     expect(overrides).toEqual([
       "comms.revoke_account",
-      "executive.freeze_connector", "executive.pause_domain", "executive.restore_credential", "executive.resume_domain", "executive.revoke_autonomy_binding", "executive.revoke_credential", "executive.revoke_device", "executive.unfreeze_connector",
-      "owner_controls.freeze_connector", "owner_controls.restore_credential", "owner_controls.revoke_credential", "owner_controls.revoke_device", "owner_controls.set_connector_credential", "owner_controls.unfreeze_connector",
+      "executive.freeze_connector", "executive.pause_domain", "executive.restore_credential", "executive.resume_domain", "executive.revoke_all_devices", "executive.revoke_autonomy_binding", "executive.revoke_credential", "executive.revoke_device", "executive.unfreeze_connector",
+      "owner_controls.freeze_connector", "owner_controls.restore_credential", "owner_controls.revoke_all_devices", "owner_controls.revoke_credential", "owner_controls.revoke_device", "owner_controls.set_connector_credential", "owner_controls.unfreeze_connector",
       "situations.pause_all", "situations.pause_domain", "situations.unpause_all", "situations.unpause_domain"
     ]);
     for (const k of CLASS_C_OWNER_OVERRIDE_ACTIONS) expect(classC.map(key), `${k} finnes som klasse C`).toContain(k);

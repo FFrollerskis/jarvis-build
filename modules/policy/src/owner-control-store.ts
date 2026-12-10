@@ -177,17 +177,17 @@ export const OWNER_CONTROLS_SELF_RECOVERY_ACTIONS: ReadonlySet<string> = new Set
  * dem, kun NÅR; ingen mutasjon er unntatt av dette utover de allerede
  * eksisterende tre navngitte gjenopprettingshandlingene.
  */
-const EXECUTIVE_SELF_RECOVERY_ACTIONS: ReadonlySet<string> = new Set([
+export const EXECUTIVE_SELF_RECOVERY_ACTIONS: ReadonlySet<string> = new Set([
   "get_control_surface_status",
   "deactivate_kill_switch",
   "restore_credential"
 ]);
 
 /** D-176: `get_control_surface_status` sin nøstede lesing av domene-pausetilstand (UA-10) - se D-176 over. */
-const SITUATIONS_SELF_RECOVERY_ACTIONS: ReadonlySet<string> = new Set(["get_pause_state"]);
+export const SITUATIONS_SELF_RECOVERY_ACTIONS: ReadonlySet<string> = new Set(["get_pause_state"]);
 
 /** D-176: `get_control_surface_status` sin nøstede lesing av finans-nødbryter-tilstand - se D-176 over. */
-const FINANCE_SELF_RECOVERY_ACTIONS: ReadonlySet<string> = new Set(["get_kill_switch"]);
+export const FINANCE_SELF_RECOVERY_ACTIONS: ReadonlySet<string> = new Set(["get_kill_switch"]);
 
 export function isSelfRecoveryAction(toolId: string, action: string): boolean {
   if (toolId === "owner_controls") return OWNER_CONTROLS_SELF_RECOVERY_ACTIONS.has(action);

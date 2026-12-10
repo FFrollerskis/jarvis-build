@@ -70,7 +70,7 @@ describe("kildevakt: main.ts kobler avgjørelsen kun med eget flagg + koblet sen
   });
 
   it("ruten kjenner navnet kun som flaggstyrt (og kun når verktøyet er registrert); transporten registrerer det kun med `options.evolutionApproval === true`", () => {
-    expect(SERVER).toMatch(/export const EXECUTIVE_MUTATE_FLAGGED_ACTIONS = \["revoke_autonomy_binding", "run_golden_suite", "record_evolution_decision"\] as const;/);
+    expect(SERVER).toMatch(/export const EXECUTIVE_MUTATE_FLAGGED_ACTIONS = \["revoke_autonomy_binding", "run_golden_suite", "record_evolution_decision", "revoke_all_devices"\] as const;/);
     expect(SERVER).not.toMatch(/export const EXECUTIVE_MUTATE_ACTIONS = \[[^\]]*record_evolution_decision/);
     expect(TRANSPORT).toMatch(/options\.evolutionApproval === true/);
     expect(TRANSPORT.match(/"record_evolution_decision"/g)?.length).toBe(2); // case-etiketten og verktøydefinisjonen

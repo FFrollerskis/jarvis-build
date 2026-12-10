@@ -205,6 +205,10 @@ describe("C: vakt - variabelen når ALLE tjenester som lager en pool", () => {
     "apps/api/src/provision-business-tenant-main.ts": "api",
     // WP-MC2: eier-CLI-en for organisasjonsmodellen kjører i `migrate`-tjenesten (admin-DB), som har variabelen.
     "apps/api/src/org-admin-main.ts": "migrate",
+    // WP-MC4a: eier-CLI-en for device trust (`ops/nas/device-trust.sh` -> `docker compose run migrate`) lager sin EGEN admin-pool; den kjører i migrate-bildet og får dermed migrates miljø.
+    "apps/api/src/device-trust-main.ts": "migrate",
+    // WP-MC7: eier-CLI-en for authority-policyer (`ops/nas/authority-policy.sh` -> `docker compose run migrate`) lager sin EGEN admin-pool (kun admin kan publisere versjon 2 og senere); den kjører i migrate-bildet og får dermed migrates miljø.
+    "apps/api/src/authority-policy-main.ts": "migrate",
     "apps/api/src/worker-main.ts": "worker",
     "apps/api/src/migrate-main.ts": "migrate",
     "modules/core/src/db/migrator.ts": "migrate",

@@ -14,12 +14,15 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.8.0",
+    "version": "0.14.0",
     "schema_version": null,
     "files": [
+      "packages/contracts/src/approval-v2.ts",
       "packages/contracts/src/approval.ts",
+      "packages/contracts/src/authority-v2.ts",
       "packages/contracts/src/canonical.ts",
       "packages/contracts/src/capability.ts",
+      "packages/contracts/src/device-trust.ts",
       "packages/contracts/src/env.ts",
       "packages/contracts/src/git-credential.ts",
       "packages/contracts/src/github-repo.ts",
@@ -35,8 +38,8 @@
       "packages/contracts/src/sweep-failures.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:129bd6afd94abdcbc4d67ef9b1c69e35469109e3f04cdecd5c4c290947dea0b3",
-    "changed_at": "2026-12-09T23:35:38.008Z"
+    "fingerprint": "sha256:d8e89798c5897bdbba2f34f82c74b600193a310f6c02e5a79a6b95d953072724",
+    "changed_at": "2026-12-10T10:42:54.637Z"
   },
   "code_paths": [
     "packages/contracts"

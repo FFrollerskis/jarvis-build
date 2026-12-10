@@ -178,7 +178,8 @@ describe("D: main.ts gir ALDRI rå process.env til de fire flaggfamiliene, og mo
   it("modusen når grant-tjenesten (verify), innrullingen og begge autoritetene (delt authorityDeps): nøyaktig tre steder, og begge autoritetene bruker SAMME authorityDeps", () => {
     expect(count("channelBindingMode: stepUpGate.setting.mode")).toBe(3);
     // WP-MC3: grant-tjenesten får i tillegg org-sesjonsvalgene (`{}` med flagget AV = nøyaktig dagens objekt); modusen er den samme.
-    expect(main).toContain("new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode, ...orgSessions.grants })");
+    // WP-MC4a: og device trust-gaten (`{}` med flagget AV, som for org-sesjonene). WP-MC7: og policy_version-kilden (`{}` uten `enforce`).
+    expect(main).toContain("new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode, ...orgSessions.grants, ...deviceTrust.grants, ...authorityV2.grants })");
     expect(main).toContain("voiceAuthority: new VoiceSessionAuthority(authorityDeps)");
     expect(main).toContain("channelAuthority: new ChannelSessionAuthority(authorityDeps)");
     expect(/enrollmentService = new DeviceEnrollmentService\(\{[^}]*channelBindingMode: stepUpGate\.setting\.mode/s.test(main)).toBe(true);
@@ -253,7 +254,11 @@ describe("F: KUN innrullingsstien setter enhetstype - ingen annen produksjonskod
     expect(filesWith(/INSERT INTO devices/)).toEqual([
       "apps/api/src/seed.ts", "modules/core/src/services/device-service.ts", "modules/executive/scripts/d174-executive-control-surface-live.ts"
     ]);
-    expect(filesWith(/UPDATE devices/)).toEqual(["modules/core/src/services/device-service.ts"]);
+    // WP-MC4a: den vaktede tillitsstien (`DeviceTrustService`) er den eneste andre skriveren, og den oppdaterer KUN tillitskolonnene: aldri `device_kind`/`device_kind_source` (det er `registerDeviceOn` sin ene sti).
+    expect(filesWith(/UPDATE devices/)).toEqual(["modules/core/src/services/device-service.ts", "modules/core/src/services/device-trust-service.ts"]);
+    const trustService = read("modules/core/src/services/device-trust-service.ts");
+    expect(trustService).toContain("UPDATE devices SET trust_state = $3, trust_state_source = $4, trust_reason_code = $5, trust_changed_by = $6");
+    expect(/device_kind\w*\s*=/.test(trustService)).toBe(false);
   });
 
   it("registerDeviceOn/registerDeviceTrusted kalles kun fra DeviceService og DeviceEnrollmentService (den ENESTE nettverksnære veien); billetter lages kun av eier-CLI-en via createEnrollmentTicket", () => {

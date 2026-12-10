@@ -386,6 +386,17 @@ export class ExecutiveService {
     });
   }
 
+  /**
+   * WP-MC4a (K6): rent gjennomslag til `owner_controls.revoke_all_devices` («logg ut alle enheter»). SAMME D-175-disiplin som `revokeDevice`: `identity` videresendes UENDRET, og mål-tenanten er ALDRI et parameter. Verdiene valideres av det
+   * nøstede verktøyets strenge skjema (omfang, person, bokstavelig bekreftelse), ikke her.
+   */
+  async revokeAllDevices(identity: IdentityContext, params: { scope: string; person_id?: string; reason: string; confirm: string }): Promise<ToolResult> {
+    return this.gateway.execute({
+      identity, tool_id: "owner_controls", action: "revoke_all_devices",
+      parameters: { scope: params.scope, ...(params.person_id !== undefined ? { person_id: params.person_id } : {}), reason: params.reason, confirm: params.confirm }
+    });
+  }
+
   // === D-174 (B2): finans-nødbryteren via executive ========================
   // `finance.*` sin EKSISTERENDE transport-konvensjon (UA-6) krever
   // `tenant_id`/`actor_person_id` som EKSPLISITTE parametre (ikke fra

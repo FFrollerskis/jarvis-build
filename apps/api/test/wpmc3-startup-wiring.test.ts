@@ -29,7 +29,8 @@ describe("A: kildevakter", () => {
     expect(count(MAIN, /const orgSessions = await orgSessionsOrExit\(pool, process\.env\);/g)).toBe(1);
     expect(MAIN.indexOf("const mcMembership = await mcMembershipV2OrExit(pool, ownerTenants);")).toBeLessThan(MAIN.indexOf("const orgSessions = await orgSessionsOrExit(pool, process.env);"));
     expect(MAIN.indexOf("const orgSessions = await orgSessionsOrExit(pool, process.env);")).toBeLessThan(MAIN.indexOf("new SessionGrantService("));
-    expect(count(MAIN, /new SessionGrantService\(pool, \{ channelBindingMode: stepUpGate\.setting\.mode, \.\.\.orgSessions\.grants \}\)/g)).toBe(1);
+    // WP-MC4a la til `...deviceTrust.grants` (tomt objekt med flagget AV) sist i den samme opsjonslisten; WP-MC7 la til `...authorityV2.grants` (policy_version-kilden, tomt objekt uten `enforce`) etter den.
+    expect(count(MAIN, /new SessionGrantService\(pool, \{ channelBindingMode: stepUpGate\.setting\.mode, \.\.\.orgSessions\.grants, \.\.\.deviceTrust\.grants, \.\.\.authorityV2\.grants \}\)/g)).toBe(1);
     expect(count(MAIN, /new SessionGrantService\(/g)).toBe(1);
     // org-switch-tjenesten håndhever SAMME kanalbinding som autoritetene (den delte `authorityDeps`-modusen: ingen fjerde, uavhengig lesing av modusen)
     expect(count(MAIN, /\.\.\.orgSessions\.api\(\{ devices: deviceService, sessions: sessionService, identity: identityService, grants: grantService, channelBindingMode: authorityDeps\.channelBindingMode \}\),/g)).toBe(1);

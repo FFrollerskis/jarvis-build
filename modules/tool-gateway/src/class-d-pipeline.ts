@@ -16,9 +16,32 @@
  *
  * Kill-switch-handlinger er unntatt: de er sikkerhetsbrytere som alltid må kunne brukes (også mens varsler/leverandør er nede).
  */
-import { OWNER_STEP_UP_CHANNELS, type IdentityContext, type JsonValue } from "@jarvis/contracts";
+import { KILL_SWITCH_ACTIONS, OWNER_STEP_UP_CHANNELS, approvalBindingRule, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import type { ToolDefinition, ToolResult } from "./gateway.ts";
 import { clipUtf16Safe } from "@jarvis/core";
+
+/**
+ * WP-MC7 (K6, anti-MFA-fatigue-grunnlaget): HVA en klasse D-godkjenning gjelder, utledet av det samme deterministiske grunnlaget godkjenningen er bundet til (`approvalBindingRule`: beløp/valuta/mål fra PARAMETRENE, aldri fra en klientpåstand).
+ * Organisasjonen (tenant), handlingen (`verktøy.handling`), målet (mottaker-digest eller mål-tenant) og beløpet står alltid i samme form, så eieren ser det som faktisk signeres. `null` = parametrene bærer ikke en gyldig binding for handlingen.
+ * Ren og deterministisk; ingen hemmeligheter (målet er en digest eller en tenant-id, aldri et kontonummer).
+ */
+export interface ClassDApprovalSummary {
+  readonly organization: string;
+  readonly action: string;
+  readonly target: string | null;
+  readonly amount_minor: number | null;
+  readonly currency: string | null;
+}
+
+export function classDApprovalSummary(input: { tenant_id: string; tool_id: string; action: string; parameters: Record<string, JsonValue> }): ClassDApprovalSummary {
+  let binding: { amount: number | null; currency: string | null; target: string | null } | null = null;
+  try {
+    binding = approvalBindingRule(input.tool_id, input.action)?.extract(input.parameters) ?? null;
+  } catch {
+    binding = null; // et sammendrag er aldri en grunn til å feile handlingen
+  }
+  return { organization: input.tenant_id, action: `${input.tool_id}.${input.action}`, target: binding?.target ?? null, amount_minor: binding?.amount ?? null, currency: binding?.currency ?? null };
+}
 
 export interface ClassDNotification {
   tenant_id: string;
@@ -33,6 +56,8 @@ export interface ClassDNotification {
   at: string;
   /** WP-F1: kort, redigert sammendrag av hva handlingen gjaldt (beløp/valuta/leverandørtype) - aldri kontonummer/KID/kortdata. */
   summary?: string;
+  /** WP-MC7: organisasjon/handling/mål/beløp utledet av godkjenningens binding. KUN satt når `ClassDPipelineOptions.approvalSummary` er på (flagget `JARVIS_MC_AUTHORITY_V2`); uten den er meldingen uendret. */
+  approval_summary?: ClassDApprovalSummary;
 }
 
 export interface ClassDNotifier {
@@ -44,6 +69,8 @@ export interface ClassDNotifier {
 export interface ClassDPipelineOptions {
   enforce: boolean;
   notifier?: ClassDNotifier;
+  /** WP-MC7: legg organisasjon/handling/mål/beløp (fra godkjenningens binding) til eier-varselet. Uten den (flagget AV) er varselet ordrett som før. */
+  approvalSummary?: boolean;
 }
 
 /**
@@ -64,17 +91,11 @@ export function ownerStepUpDenial(identity: Pick<IdentityContext, "auth_strength
   return undefined;
 }
 
-/** Sikkerhetsbrytere: aldri blokkert av pipeline-kravene (de MÅ virke også når alt annet er nede). */
-export const CLASS_D_EXEMPT_ACTIONS: ReadonlySet<string> = new Set([
-  "owner_controls:activate_kill_switch",
-  "owner_controls:deactivate_kill_switch",
-  "executive:activate_kill_switch",
-  "executive:deactivate_kill_switch",
-  "executive:enable_finance_kill_switch",
-  "executive:disable_finance_kill_switch",
-  "finance:enable_kill_switch",
-  "finance:disable_kill_switch"
-]);
+/**
+ * Sikkerhetsbrytere: aldri blokkert av pipeline-kravene (de MÅ virke også når alt annet er nede). WP-MC7 fiks-runde 1 (B-M2): mengden AVLEDES av den delte, kode-eide listen i `@jarvis/contracts` (`KILL_SWITCH_ACTIONS`), som authority v2 (policy-modulen, som ikke kan importere
+ * tool-gateway) også bruker for å aldri la en policy nekte en nødbryter. Innholdet er uendret (de åtte); en paritetstest låser at de to ikke kan drive fra hverandre.
+ */
+export const CLASS_D_EXEMPT_ACTIONS: ReadonlySet<string> = new Set(KILL_SWITCH_ACTIONS);
 
 export function isClassDExempt(def: Pick<ToolDefinition, "tool_id" | "action">): boolean {
   return CLASS_D_EXEMPT_ACTIONS.has(`${def.tool_id}:${def.action}`);
@@ -124,6 +145,15 @@ function oneLine(value: string, max = MESSAGE_MAX_VALUE): string {
   return points.length > max ? `${points.slice(0, max - 1).join("")}…` : clean;
 }
 
+/** WP-MC7: linjene for organisasjon/mål/beløp (samme `oneLine`-rensing som resten av meldingen). Beløpet står i MINSTE enhet (valutaens desimaler varierer: aldri en gjetting). */
+function approvalSummaryLines(summary: ClassDApprovalSummary): string[] {
+  return [
+    `Organisasjon: ${oneLine(summary.organization)}`,
+    ...(summary.target !== null ? [`Mål: ${oneLine(summary.target)}`] : []),
+    ...(summary.amount_minor !== null && summary.currency !== null ? [`Beløp: ${summary.amount_minor} ${oneLine(summary.currency)} (minste enhet)`] : [])
+  ];
+}
+
 /**
  * Standardvarsler: out-of-band via Telegram (`telegram.notify`, samme ToolGateway-styrte sendevei som resten av systemet).
  * `ready()` krever at bot-token OG eierens chat-id faktisk finnes - ellers er klasse D utilgjengelig (fail-closed).
@@ -146,6 +176,7 @@ export function telegramClassDNotifier(deps: {
       const lines = [
         headline,
         `Verktøy: ${n.tool_id}.${n.action}`,
+        ...(n.approval_summary !== undefined ? approvalSummaryLines(n.approval_summary) : []),
         ...(n.summary ? [`Gjelder: ${oneLine(n.summary)}`] : []),
         n.external_id ? `Ekstern ID: ${oneLine(n.external_id)}` : "Ekstern ID: (ingen)",
         `Referanse: ${oneLine(n.idempotency_key)}`,

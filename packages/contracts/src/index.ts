@@ -4,6 +4,9 @@ export * from "./capability.ts";
 export * from "./canonical.ts";
 export * from "./request-digest.ts";
 export * from "./approval.ts";
+// WP-MC7 (HF3 MC-7): signert godkjenning v2, authority-policyer, Day-1-roller og PC-1. DORMANT bak JARVIS_MC_AUTHORITY_V2. v1 (`approval.ts`) er uendret.
+export * from "./approval-v2.ts";
+export * from "./authority-v2.ts";
 export * from "./job.ts";
 export * from "./event.ts";
 export * from "./model.ts";
@@ -18,6 +21,8 @@ export * from "./owner-config.ts";
 export * from "./organization.ts";
 // WP-MC3 (HF3 MC-3): org-sesjoner (grant + membership-epoke + policy_version), step-up for org-switch og IdP-degradert regel. DORMANT bak JARVIS_MC_ORG_SESSIONS.
 export * from "./org-session.ts";
+// WP-MC4a (HF3 MC-4 del a): device trust (trusted/limited/revoked), posture-evidence, nedgradering og porter. DORMANT bak JARVIS_MC_DEVICE_TRUST.
+export * from "./device-trust.ts";
 export * from "./sweep-failures.ts";
 export * from "./run-correlation.ts";
 export * from "./git-credential.ts";

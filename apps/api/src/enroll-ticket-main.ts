@@ -41,7 +41,7 @@
 // til siden eieren faktisk trenger akkurat da (f.eks. `--path dashboard`),
 // uten en ekstra manuell navigering etter innrullering.
 import { ownerConfigOrExit } from "./owner.ts";
-import { ENROLLABLE_DEVICE_KINDS, EnrollableDeviceKindSchema } from "@jarvis/contracts";
+import { DEVICE_ID_MAX_LENGTH, ENROLLABLE_DEVICE_KINDS, EnrollableDeviceKindSchema, isNewDeviceId } from "@jarvis/contracts";
 import { adminConfigFromEnv, createEnrollmentTicket, createPool } from "@jarvis/core";
 
 function flag(name: string): string | undefined {
@@ -62,6 +62,12 @@ if (!Number.isFinite(ttlMinutes) || ttlMinutes <= 0 || ttlMinutes > 120) {
   process.exit(2);
 }
 
+// N-H1 (MC-4a fiks-runde 2): en billett innsnevret til en enhets-id innrullingen avviser (tom eller over 512 tegn) kunne aldri brukes. Valideres FØR noe kobles til databasen; meldingen bærer aldri verdien.
+if (deviceId !== undefined && !isNewDeviceId(deviceId)) {
+  console.error(`ugyldig --device (1 til ${DEVICE_ID_MAX_LENGTH} tegn)`);
+  process.exit(2);
+}
+
 // WP-S1: enhetstypen er eierens eksplisitte valg (ingen standard). Valideres FØR noe kobles til databasen.
 const kindParsed = EnrollableDeviceKindSchema.safeParse(flag("kind"));
 if (!kindParsed.success) {
@@ -69,6 +75,12 @@ if (!kindParsed.success) {
   process.exit(2);
 }
 const deviceKind = kindParsed.data;
+
+// N2-I5 (MC-4a fiks-runde 3): `/devices/challenge` (server.ts) krever et snevrere id-mønster enn taket på 512 tegn; en billett innsnevret til en id utenfor det kan innrulles, men enheten får aldri en utfordring og kan dermed aldri autentisere. Samme mønster som ruten (en kildevakt i `wpmc4a-fix2-seed` sammenligner). Advarselen bærer aldri verdien, og billetten lages likevel.
+const CHALLENGE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+if (deviceId !== undefined && !CHALLENGE_ID_PATTERN.test(deviceId)) {
+  console.error("advarsel: --device matcher ikke id-mønsteret til /devices/challenge (ASCII-bokstaver og tall, tegnene . _ : -, høyst 128 tegn): enheten kan innrulles, men får aldri en utfordring og kan dermed aldri autentisere. Velg en id som passer mønsteret.");
+}
 
 const adminPool = createPool(adminConfigFromEnv());
 try {

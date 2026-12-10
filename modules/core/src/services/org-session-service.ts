@@ -21,6 +21,7 @@ import {
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
 import type { DeviceService } from "./device-service.ts";
+import { DeviceTrustIssueDenied } from "./device-trust-gate.ts";
 import { USABLE_MEMBERSHIP_SQL, type IdentityService } from "./identity-service.ts";
 import { OrgSessionIssueDenied, type SessionGrantService, type VerifiedSessionGrant } from "./session-grant-service.ts";
 import type { SessionService } from "./session-service.ts";
@@ -39,9 +40,19 @@ import { listAllTenantIds } from "./tenant-catalog.ts";
  * Tenanten utledes ALDRI fra klienten: ingen header, slug eller kropp velger «nåværende» org.
  */
 
-/** En tilfeldig referanse for ÉN switch (16 hex = 64 bit fra `crypto.randomBytes`), delt av begge revisjonsradene (og avslagsraden) så de kan korreleres. ALDRI avledet av en tenant-id: en hash av id-en kunne en gjetter bekrefte mot revisjonen. */
-function newSwitchRef(): string {
-  return randomBytes(8).toString("hex");
+/**
+ * En tilfeldig referanse for ÉN switch (16 hex = 64 bit fra `crypto.randomBytes`), delt av begge revisjonsradene (og avslagsraden) så de kan korreleres. ALDRI avledet av en tenant-id: en hash av id-en kunne en gjetter bekrefte mot revisjonen.
+ * Fiks-runde 1 (MC4a B-I8): en referanse som består av 16 DESIMALSIFRE som i tillegg består Luhn (ca. 5,4e-5 pr referanse) blir redigert av hemmelighetsskannerens kortnummerregel (`secret-scan.ts`, kjører i `writeAudit`) til `[REDACTED:card_number]`, så revisjonen mistet
+ * korrelasjonen og `wpmc3-fix1-switch-audit` flaket. Derfor trekkes det på nytt til referansen har minst ETT a-f-tegn (aldri et rent siffer-løp, som aldri kan treffe kortnummerregelen). Entropien synker med ca. 0,0008 bit (-log2(1 - (10/16)^16): 64 bit blir ca. 63,9992 bit); formen er fortsatt `^[0-9a-f]{16}$`.
+ * `random` er injiserbar KUN så testen kan tvinge frem et Luhn-gyldig sifferløp deterministisk.
+ */
+export function newSwitchRef(random: (size: number) => Buffer = randomBytes): string {
+  for (let attempt = 0; attempt < 64; attempt += 1) {
+    const ref = random(8).toString("hex");
+    if (/[a-f]/.test(ref)) return ref;
+  }
+  // Uoppnåelig med en ekte tilfeldighetskilde (sannsynlighet (10/16)^16 pr forsøk, 64 forsøk på rad); en defekt kilde gir en fast, gyldig form med a-f-tegn framfor en uendelig løkke.
+  return `a${random(8).toString("hex").slice(1)}`;
 }
 
 const LIST_CONCURRENCY = 4;
@@ -297,6 +308,9 @@ export class OrgSessionService {
                   : "target_membership_unusable";
           throw new SwitchDenied(code, err.audit);
         }
+        // WP-MC4a (kun med `JARVIS_MC_DEVICE_TRUST=enforce`: `issueOn` kaster kun da): måltenantens enhet har ikke den tilliten et grant med denne styrken krever (limited/revoked/mangler posture). Alt i måltenanten rulles tilbake; klienten får den
+        // vanlige grove koden (`switch_denied`), og kilde-tenantens revisjonsrad `session.org_switch_denied` bærer den interne årsaken og faste koder (aldri noe klienten kan lese).
+        if (err instanceof DeviceTrustIssueDenied) throw new SwitchDenied("target_authorization_failed", { detail: err.reason, ...err.audit });
         throw err;
       }
       // Fail closed: en grant-tjeneste uten org-binding (flagget AV der) ville utstedt et grant uten epoke: ALT rulles tilbake.

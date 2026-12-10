@@ -2,6 +2,7 @@ import { z } from "zod";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
 import type { JsonValue } from "@jarvis/contracts";
 import { CONNECTOR_REGISTRY, assertSafeVendorUrl, invalidateAllAccessTokenCaches, type ToolDefinition, type ToolGateway, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
+import { REVOKE_ALL_CONFIRM, REVOKE_ALL_SCOPES, type RevokeAllScope } from "./revoke-all.ts";
 import type { OwnerControlsService } from "./service.ts";
 
 /**
@@ -98,6 +99,25 @@ export class OwnerControlsTransport implements ToolTransport {
           requireString(parameters, "reason"),
           actor
         );
+        return { data: result as unknown as JsonValue };
+      }
+      case "revoke_all_devices": {
+        // WP-MC4a (K6, flagget `JARVIS_MC_DEVICE_TRUST`: verktøyet finnes kun da). SAMME D-175-disiplin som `revoke_device`: mål-tenanten er ALLTID `identity.tenant_id` (skjemaet har ingen `tenant_id`), og `person_all_orgs` gjelder kun
+        // eierens EGEN person (tjenesten avviser alt annet). Den bokstavelige bekreftelsen kreves også her (dybdeforsvar: skjemaet håndhever den allerede).
+        if (typeof identity.tenant_id !== "string") {
+          throw new Error("owner_controls_missing_invocation_context");
+        }
+        if (parameters["confirm"] !== REVOKE_ALL_CONFIRM) throw new Error("revoke_all_confirmation_required");
+        const scope = requireString(parameters, "scope");
+        if (!(REVOKE_ALL_SCOPES as readonly string[]).includes(scope)) throw new Error("revoke_all_scope_invalid");
+        const person = parameters["person_id"];
+        const result = await this.service.revokeAllDevices({
+          tenant_id: identity.tenant_id,
+          scope: scope as RevokeAllScope,
+          ...(typeof person === "string" ? { person_id: person } : {}),
+          reason: requireString(parameters, "reason"),
+          actor_person_id: actor
+        });
         return { data: result as unknown as JsonValue };
       }
       case "set_connector_credential": {
@@ -204,7 +224,12 @@ const record = (shape: z.ZodRawShape) => z.object(shape).strict() as unknown as 
  * revoke_credential/restore_credential - en enkelt, navngitt credential-
  * tilstandsendring) og `test_connector` (klasse A - en ren, nøstet lesing).
  */
-export function ownerControlsToolDefinitions(transport: OwnerControlsTransport): ToolDefinition[] {
+export interface OwnerControlsToolOptions {
+  /** WP-MC4a (K6): registrer `revoke_all_devices` («logg ut alle enheter»). KUN med `JARVIS_MC_DEVICE_TRUST` observe/enforce; utelatt = verktøylisten er nøyaktig main sin. */
+  deviceTrust?: boolean | undefined;
+}
+
+export function ownerControlsToolDefinitions(transport: OwnerControlsTransport, options: OwnerControlsToolOptions = {}): ToolDefinition[] {
   const common = {
     credential_ref: BUSINESS_INTERNAL_CREDENTIAL_REF,
     output_trust: "internal" as const,
@@ -212,7 +237,7 @@ export function ownerControlsToolDefinitions(transport: OwnerControlsTransport):
     timeout_ms: 10_000,
     rate_limit_per_minute: 30
   };
-  return [
+  const base: ToolDefinition[] = [
     {
       tool_id: "owner_controls", action: "get_control_state",
       description: "Les samlet eier-kontroll-tilstand: kill switch, frosne connectorer, tilbakekalte credentials",
@@ -284,6 +309,21 @@ export function ownerControlsToolDefinitions(transport: OwnerControlsTransport):
       description: "Test at én navngitt connector faktisk fungerer (nøstet kall mot dens registrerte live_test-lesing) - presence_only-connectorer gir en strukturert 'kan ikke live-testes'-respons, aldri en feil",
       input_schema: record({ connector_id: z.string() }), capability_class: "A", scopes: ["owner_controls.connector_credentials"],
       reversible: true, rollback_procedure: "ingen (lesing)", idempotent_external: true, ...common
+    }
+  ];
+  if (options.deviceTrust !== true) return base;
+  return [
+    ...base,
+    {
+      // WP-MC4a (K6): klasse C, SAMME nivå og scope som `revoke_device` (eierens stopp-/kontrollhandling; sovereign eier utfører umiddelbart, alle andre går gjennom vanlig mandat-/godkjenningslogikk uendret). Den bokstavelige
+      // `confirm` er en del av skjemaet: uten den avvises kallet FØR transporten nås. `reversible: false` er ærlig: enhetene må rulles inn på nytt med en ny billett (NAS).
+      tool_id: "owner_controls", action: "revoke_all_devices",
+      description: "Logg ut ALLE enheter: tilbakekall nøkler, grants, ventende bekreftelser og ubrukte innrullingsbilletter for én person i EGEN tenant (scope person), eierens egen person i alle organisasjoner der samme nøkkel er innrullert (person_all_orgs) eller hele tenanten (tenant). Krever confirm = REVOKE_ALL_DEVICES. Permanent",
+      input_schema: record({ scope: z.enum(REVOKE_ALL_SCOPES), person_id: z.string().optional(), reason: z.string(), confirm: z.literal(REVOKE_ALL_CONFIRM) }),
+      capability_class: "C", scopes: ["owner_controls.device"],
+      reversible: false, rollback_procedure: "enhetene må rulles inn på nytt (ny innrullingsbillett via NAS) - ingen restore", idempotent_external: true, ...common,
+      // Gatewayen krever selv step-up (signert enhetsøkt fra en eier-kanal) og grensen er lav: dette er en nødknapp, ikke en rutinehandling.
+      rate_limit_per_minute: 5, step_up_required: true
     }
   ];
 }

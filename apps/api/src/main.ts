@@ -11,6 +11,8 @@ import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
 import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
 import { ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
+import { deviceTrustOrExit } from "./device-trust-wiring.ts";
+import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
 import { mcSecurityEventsOrExit } from "./mc-security-events.ts";
 import { orgSessionsOrExit } from "./org-sessions-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
@@ -217,6 +219,12 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-MC3 (HF3 MC-3): org-sesjoner (epoke-binding på session_grants, POST /session/switch-org, GET /me/memberships) - KUN med JARVIS_MC_ORG_SESSIONS=true, som krever JARVIS_MC_MEMBERSHIP_V2=true og migrasjon 162 (ellers stopper oppstarten).
   // AV: ingen databaselesing og tomme objekter (identisk med main).
   const orgSessions = await orgSessionsOrExit(pool, process.env);
+  // WP-MC4a (HF3 MC-4 del a): device trust (tilstanden trusted/limited/revoked, posture-evidens og nedgradering) - KUN med JARVIS_MC_DEVICE_TRUST=observe eller enforce (ÉN ny variabel, leses ÉN gang her). En ukjent verdi stopper oppstarten (api og worker; kun koden i meldingen),
+  // og PÅ krever migrasjon 163. AV: ingen databaselesing og tomme objekter (identisk med main: ingen gate, ingen ny SQL i utstedelse eller verify, ingen nye verktøy).
+  const deviceTrust = await deviceTrustOrExit(pool, process.env);
+  // WP-MC7 (HF3 MC-7): authority v2 (AuthorityResolver, signert godkjenning v2, PC-1 og policy_version-kilden for MC-3) - KUN med JARVIS_MC_AUTHORITY_V2=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi stopper oppstarten, kun koden i meldingen).
+  // PÅ krever migrasjon 160/163/165/166, og `enforce` nekter å starte med en ekstern organisasjon i owner_tenants (AU6). AV: ingen databaselesing og tomme objekter (identisk med main: ingen gate, ingen ny SQL, ingen policy-lesing).
+  const authorityV2 = await authorityV2ForProcess(pool, { owner_person_id: owner.owner_person_id, tenants: ownerTenants, deviceTrust });
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
   assertRequestDigestModeValid(process.env);
   // WP-T1 K5 (JARVIS-103): avstemming av verktøy-ledgeren er AV som standard; kun eksakt `on` slår den på, og en ukjent verdi eller en ugyldig TTL stopper oppstarten (aldri en stille standard).
@@ -303,7 +311,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // autoritets-mønstrene over. `SessionGrantService` er en ren, tilstandsløs
   // `pool`-innpakning ved konstruksjon (ingen side-effekt å flytte tidligere) -
   // ÉN delt instans, ALDRI en duplikat parallell konstruksjon.
-  const grantService = new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode, ...orgSessions.grants });
+  const grantService = new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode, ...orgSessions.grants, ...deviceTrust.grants, ...authorityV2.grants });
   // D-104 (UA-5 Production Operations Control Plane v1): global infra-eksekusjonsmodus - EN NY, SNEVRERE bryter enn `killSwitch` over (som forblir
   // strengest/uendret). Gjelder KUN registrerte infra-tool_id-er (`infraToolIds` under). D-438 (JARVIS-025): modusen er DELT med worker-prosessen via
   // `owner_control_state` og leses LIVE av `PolicyGateway` (ingen cache/timer); varige overganger krever eier-autoritet (`ownerControlAuthority`).
@@ -318,6 +326,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // Enhetsregister fra databasen (fase 8): godkjenninger verifiseres mot registrerte enhetsnøkler.
   // WP-MC2 (M1): `mcMembership.identity` er `{}` med flagget AV (ordrett main-SQL) og `{ membershipV2: true }` med flagget PÅ (godkjenneren må ha et brukbart medlemskap).
   const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id, mcMembership.identity);
+  // WP-MC7: MC-4a-tilliten for v1-godkjennere (klasse D = `signed`) - en no-op med flagget AV.
+  authorityV2.applyToDevices(deviceRegistry);
   // D-222: tidligere `.catch(() => undefined)` på begge steder - en vedvarende
   // refresh-feil (DB nede, skjemadrift) ville latt policy-autorisasjon kjøre
   // mot et stille voksende UTDATERT enhetsregister på ubestemt tid, uten NOEN
@@ -356,6 +366,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // for owner gir SOVEREIGN autonom utførelse; sikkerheten ligger i D-pipelinen
     // (preflight/readback/evidens/recovery) + owner-kontrollene, ikke approval.
     authority: ownerAuthority,
+    // WP-MC7: authority v2-gaten (`{}` med flagget AV = identisk med main).
+    ...authorityV2.policy,
     ...(policyAuditSink ? { auditSink: policyAuditSink.write } : {})
   });
   const queue = new PgTaskQueue(pool);
@@ -485,7 +497,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const readSecretProvider = githubAuth.secretProvider(baseSecretProvider);
   // Del 3 (JARVIS-013/043): klasse D-pipelinen er HÅRD i produksjon (nøkkel + full kjede + out-of-band-varsler; varsleren bindes sent under).
   const toolGateway = new ToolGateway(pool, policy, readSecretProvider, ownerControls, infisicalSecretProvider, {
-    classDPipeline: { enforce: true },
+    // WP-MC7: `...authorityV2.classD` legger organisasjon/mål/beløp til eier-varselet (kun `enforce`; `{}` ellers = varselet er ordrett som før).
+    classDPipeline: { enforce: true, ...authorityV2.classD },
     // Del 3 (JARVIS-003/005): eier-tilkoblede leverandør-credentials bindes til den autentiserte eieren i eierens tenant.
     credentialBinding: { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants, internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) },
     // WP-N1 (K6): utførelseslås for finance/finance_* mot skymodeller. Lokalitet fra leverandørregisteret (SAMME `servedByCloudModel` som chattens verktøyskjerm og Finans-senteret); ukjent leverandør regnes som sky (fail-closed).
@@ -1271,7 +1284,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         goldenSuite: goldenSuiteRunner !== undefined,
         autonomyRevoke: flagOn(process.env, CONTROL_FEATURE_FLAGS.autonomyRevoke),
         // WP-B3 (D-475, EV-23): `record_evolution_decision` registreres kun med eget flagg + Evolusjon-senteret (se `evolutionApprovalOn`).
-        evolutionApproval: evolutionApprovalOn
+        evolutionApproval: evolutionApprovalOn,
+        // WP-MC4a (K6): «logg ut alle enheter» (executive.revoke_all_devices) registreres KUN med JARVIS_MC_DEVICE_TRUST=observe eller enforce (`{}` med flagget AV = verktøylisten er main sin).
+        ...deviceTrust.tools
       }),
       // D-174 (B2): tredje konstruktør-argument kobler `owner_controls.revoke_device`
       // til DEN SAMME `pool`/`grantService`/`ownerControlAuthority` som resten
@@ -1286,7 +1301,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         grants: grantService,
         devices: new DeviceService(pool),
         authority: ownerControlAuthority
-      }), toolGateway, (process.env["JARVIS_DESTINATION_HOST_ALLOWLIST"] ?? "").split(",").map((h) => h.trim()).filter((h) => h.length > 0))),
+      }), toolGateway, (process.env["JARVIS_DESTINATION_HOST_ALLOWLIST"] ?? "").split(",").map((h) => h.trim()).filter((h) => h.length > 0)), deviceTrust.tools),
       // UA-11 Executive Mode "K2" (D-64): decision log/scenarios/risk register/
       // goals-OKRs - RENE journalposter over DEN SAMME `pool`-instansen som
       // resten av denne filen (`withMemoryTransaction`, se `GovernanceService`
@@ -1428,6 +1443,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     grants: grantService,
     // WP-MC2 (M1): tomt objekt med flagget AV; med PÅ må personen ha et brukbart medlemskap for å registrere/rotere en enhet.
     ...mcMembership.identity,
+    // WP-MC4a fiks-runde 1 (B-H1): samme gate som SessionGrantService (tomt objekt med flagget AV = nøyaktig main): en device_proof-innrulling vurderer den autoriserende enhetens tillit (klasse D).
+    ...deviceTrust.grants,
     // WP-S1: samme modus som autoritetene under (enhetstypen settes alltid av serveren; modusen styrer kun om en lavtillits-enhet nektes å re-nøkle en høytillits-enhet).
     channelBindingMode: stepUpGate.setting.mode
   });

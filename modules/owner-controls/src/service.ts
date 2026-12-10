@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { writeAudit, withTenantTransaction, type DeviceService, type SessionGrantService } from "@jarvis/core";
 import { assertOwnerControlAuthorized, type KillSwitch, type OwnerControlAuthority, type OwnerControls } from "@jarvis/policy";
+import { revokeAllDevices, type RevokeAllDevicesRequest, type RevokeAllDevicesResult } from "./revoke-all.ts";
 import { DeviceNotFoundError, type DeviceRevocationResult, type FrozenConnectorEntry, type OwnerControlState, type RevokedCredentialEntry } from "./types.ts";
 
 /**
@@ -157,5 +158,15 @@ export class OwnerControlsService {
       );
       return { tenant_id: tenantId, device_id: deviceId, revoked_grants: revokedGrants };
     });
+  }
+
+  /**
+   * WP-MC4a (HF3 MC-4 del a, K6): «logg ut alle enheter» (én person i tenanten, eierens egen person i alle organisasjoner med samme nøkkel, eller hele tenanten): nøkler, grants, sensitive ventende bekreftelser og ubrukte innrullingsbilletter
+   * i ÉN operasjon, per tenant i ÉN transaksjon, idempotent. Fail-CLOSED uten device-avhengighetene (som `revokeDevice`). Eier-autoritet og mål-tenant som `revokeDevice` (D-175): `request.tenant_id` MÅ være den betrodde
+   * `identity.tenant_id`. Se `revoke-all.ts` for omfang og kategorier.
+   */
+  async revokeAllDevices(request: RevokeAllDevicesRequest): Promise<RevokeAllDevicesResult> {
+    if (!this.deviceRevocation) throw new Error("owner_controls_device_revocation_not_configured");
+    return revokeAllDevices(this.deviceRevocation, request);
   }
 }
