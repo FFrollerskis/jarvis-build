@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.13.0",
+    "version": "0.14.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/approval-v2.ts",
@@ -22,6 +22,7 @@
       "packages/contracts/src/authority-v2.ts",
       "packages/contracts/src/canonical.ts",
       "packages/contracts/src/capability.ts",
+      "packages/contracts/src/company-lock.ts",
       "packages/contracts/src/device-trust.ts",
       "packages/contracts/src/env.ts",
       "packages/contracts/src/git-credential.ts",
@@ -33,13 +34,17 @@
       "packages/contracts/src/model.ts",
       "packages/contracts/src/org-session.ts",
       "packages/contracts/src/owner-config.ts",
+      "packages/contracts/src/recovery-approval.ts",
+      "packages/contracts/src/recovery.ts",
+      "packages/contracts/src/second-device.ts",
       "packages/contracts/src/session-grant.ts",
       "packages/contracts/src/speech.ts",
+      "packages/contracts/src/succession.ts",
       "packages/contracts/src/sweep-failures.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:6cc079e05fba2deaaf9f3fe4747a736edba9ae37eb5ddf3ad8d149a3992c5bc8",
-    "changed_at": "2026-12-10T06:57:18.364Z"
+    "fingerprint": "sha256:3f94c1d122dbd309051e292bb7dcd2a2139506419169f6524c97809c3b05a2ea",
+    "changed_at": "2026-12-10T11:56:40.554Z"
   },
   "code_paths": [
     "packages/contracts"

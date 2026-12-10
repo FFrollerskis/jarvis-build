@@ -14,11 +14,14 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.7.0",
+    "version": "0.8.0",
     "schema_version": "0.1.0",
     "files": [
+      "modules/core/src/services/approval-prompt-ledger.ts",
       "modules/core/src/services/business-tenant-provisioning.ts",
       "modules/core/src/services/channel-session-authority.ts",
+      "modules/core/src/services/company-lock-admin-service.ts",
+      "modules/core/src/services/company-lock-service.ts",
       "modules/core/src/services/device-authority.ts",
       "modules/core/src/services/device-enrollment-service.ts",
       "modules/core/src/services/device-posture-service.ts",
@@ -27,18 +30,27 @@
       "modules/core/src/services/device-trust-service.ts",
       "modules/core/src/services/identity-service.ts",
       "modules/core/src/services/org-session-service.ts",
+      "modules/core/src/services/recovery-admin-service.ts",
+      "modules/core/src/services/recovery-contact-service.ts",
+      "modules/core/src/services/recovery-notifier.ts",
+      "modules/core/src/services/recovery-service.ts",
+      "modules/core/src/services/second-device-verifier.ts",
       "modules/core/src/services/session-grant-service.ts",
       "modules/core/src/services/session-service.ts",
+      "modules/core/src/services/succession-service.ts",
       "modules/core/src/services/telegram-owner-authority.ts",
       "modules/core/src/services/tenant-catalog.ts",
       "modules/core/src/services/voice-session-authority.ts"
     ],
-    "fingerprint": "sha256:ec6721e7b853071b27147025548b3d0f701c47a2423df9ef4971e7115b2237c9",
-    "changed_at": "2026-12-10T01:51:02.958Z"
+    "fingerprint": "sha256:2c0c5b0b7ded0df6b1f6213be7578ff02a85f2b6491eda41bc22ca0ba075462b",
+    "changed_at": "2026-12-10T11:56:40.554Z"
   },
   "code_paths": [
+    "modules/core/src/services/approval-prompt-ledger.ts",
     "modules/core/src/services/business-tenant-provisioning.ts",
     "modules/core/src/services/channel-session-authority.ts",
+    "modules/core/src/services/company-lock-admin-service.ts",
+    "modules/core/src/services/company-lock-service.ts",
     "modules/core/src/services/device-authority.ts",
     "modules/core/src/services/device-enrollment-service.ts",
     "modules/core/src/services/device-posture-service.ts",
@@ -47,28 +59,43 @@
     "modules/core/src/services/device-trust-service.ts",
     "modules/core/src/services/identity-service.ts",
     "modules/core/src/services/org-session-service.ts",
+    "modules/core/src/services/recovery-admin-service.ts",
+    "modules/core/src/services/recovery-contact-service.ts",
+    "modules/core/src/services/recovery-notifier.ts",
+    "modules/core/src/services/recovery-service.ts",
+    "modules/core/src/services/second-device-verifier.ts",
     "modules/core/src/services/session-grant-service.ts",
     "modules/core/src/services/session-service.ts",
+    "modules/core/src/services/succession-service.ts",
     "modules/core/src/services/telegram-owner-authority.ts",
     "modules/core/src/services/tenant-catalog.ts",
     "modules/core/src/services/voice-session-authority.ts"
   ],
   "state_store": {
     "tables": [
+      "approval_prompt_events",
       "device_enrollment_tickets",
       "device_posture_evidence",
       "device_trust_events",
       "devices",
       "memory_spaces",
+      "org_lock_policies",
       "organizations",
       "people",
       "person_tenants",
       "projects",
+      "recovery_approvals",
+      "recovery_contacts",
+      "recovery_notifications",
+      "recovery_requests",
       "revoked_device_keys",
       "rooms",
       "session_grants",
       "sessions",
       "sites",
+      "succession_capabilities",
+      "succession_custodians",
+      "succession_tenants",
       "tenants"
     ],
     "planned_tables": [],
@@ -85,7 +112,9 @@
       "073_operational_retention.sql",
       "074_erasure_session_grants_cascade.sql",
       "162_session_grant_org_binding.sql",
-      "163_device_trust.sql"
+      "163_device_trust.sql",
+      "167_recovery_succession.sql",
+      "168_company_lock_prompt_ledger.sql"
     ],
     "services": [],
     "files": []
@@ -121,6 +150,11 @@
     {
       "wp": "WP-MC4a",
       "note": "Device trust (HF3 MC-4a): trusted/limited/revoked, posture-evidens og revoke-all (migrasjon 163), DORMANT bak JARVIS_MC_DEVICE_TRUST. approverFor: tillit og effektiv eier fra MC-7; posture uten api-rute; minimumsversjoner og attestering/MDM DEFERRED/EXTERNAL; distinct-device og recovery er MC-4b.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-MC4b",
+      "note": "Company Lock, distinct-device, prompt-vern, recovery og succession (HF3 MC-4b; migrasjon 167/168), DORMANT bak JARVIS_MC_COMPANY_LOCK og JARVIS_MC_RECOVERY. IdP-reset er BLOCKED_EXTERNAL; hvelv-kontakter og håndheving av succession-capabilities er MC9; UI og push MC11; MC-13a-kroker er en oppfølger.",
       "reserved_migrations": []
     },
     {
