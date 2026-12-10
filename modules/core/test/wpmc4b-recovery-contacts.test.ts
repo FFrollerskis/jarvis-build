@@ -31,6 +31,8 @@ afterAll(async () => {
 const OLD_CHAT = "960000111";
 const NEW_CHAT = "970000222";
 const ATTACKER_CHAT = "980000333";
+/** Et oppdiktet SMS-nummer (bygget ved kjøring; ingen ekte kontaktinfo i repoet). */
+const FAKE_SMS_NUMBER = `+47${"9".repeat(4)}${"0".repeat(4)}`;
 
 interface Scene {
   cast: SigningCast;
@@ -54,7 +56,7 @@ async function scene(opts: { existing?: boolean; platform?: boolean } = {}): Pro
   }
   secrets.set(CONTACT_PATH, "NEW_CHAT", NEW_CHAT);
   secrets.set(CONTACT_PATH, "ATTACKER_CHAT", ATTACKER_CHAT);
-  secrets.set(CONTACT_PATH, "SMS_NUMBER", "+4799990000");
+  secrets.set(CONTACT_PATH, "SMS_NUMBER", FAKE_SMS_NUMBER);
   const channel = new EnvAlertChannelConfigSource(opts.platform === false ? {} : channelEnv());
   const transport = new FakeRecoveryTransport();
   const sink = new RecordingRecoverySignalSink();
@@ -125,7 +127,7 @@ describe("A: første kontakt (pending_test -> active med bekreftet test)", () =>
 
   it("inputvalidering og kilde: ugyldig kanal/sti/nøkkel/aktør, en peker som ikke kan leses, en kanaltype som ikke er plattformkanalens og en plattformkanal som ikke er klar avvises UTEN rad", async () => {
     const s = await scene();
-    for (const bad of [{ kind: "email" as never }, { path: "ikke-en-sti" }, { path: "/a/../b" }, { key: "lowercase" }, { key: "AB" }, { actor: "Tobias" }, { actor: "person:" }]) {
+    for (const bad of [{ kind: "email" as never }, { path: "ikke-en-sti" }, { path: "/a/../b" }, { key: "lowercase" }, { key: "AB" }, { actor: "Free Text Name" }, { actor: "person:" }]) {
       expect(await reg(s, bad), JSON.stringify(bad)).toEqual({ ok: false, code: "input_invalid" });
     }
     expect(await reg(s, { key: "FINNES_IKKE" })).toEqual({ ok: false, code: "contact_unreadable" });
@@ -298,7 +300,7 @@ describe("C: ingen kontaktverdi i noe lager", () => {
       JSON.stringify((await admin.query("SELECT * FROM audit_events WHERE tenant_id = $1", [s.org.tenant])).rows),
       JSON.stringify(s.sink.signals)
     ].join("\n");
-    for (const secret of [OLD_CHAT, NEW_CHAT, ATTACKER_CHAT, BOT_CREDENTIAL, code, "+4799990000"]) expect(stores, secret).not.toContain(secret);
+    for (const secret of [OLD_CHAT, NEW_CHAT, ATTACKER_CHAT, BOT_CREDENTIAL, code, FAKE_SMS_NUMBER]) expect(stores, secret).not.toContain(secret);
     const token = /avbryt-kode: (rct_[0-9a-f]{48})/.exec(s.transport.textsTo(OLD_CHAT)[0] ?? "")?.[1] ?? "";
     expect(stores).not.toContain(token);
   });

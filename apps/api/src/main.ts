@@ -15,6 +15,8 @@ import { deviceTrustOrExit } from "./device-trust-wiring.ts";
 import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
 import { mcSecurityEventsOrExit } from "./mc-security-events.ts";
 import { orgSessionsOrExit } from "./org-sessions-wiring.ts";
+import { companyLockOrExit } from "./company-lock-wiring.ts";
+import { recoveryOrExit } from "./recovery-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
@@ -218,13 +220,16 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const mcMembership = await mcMembershipV2OrExit(pool, ownerTenants);
   // WP-MC3 (HF3 MC-3): org-sesjoner (epoke-binding på session_grants, POST /session/switch-org, GET /me/memberships) - KUN med JARVIS_MC_ORG_SESSIONS=true, som krever JARVIS_MC_MEMBERSHIP_V2=true og migrasjon 162 (ellers stopper oppstarten).
   // AV: ingen databaselesing og tomme objekter (identisk med main).
-  const orgSessions = await orgSessionsOrExit(pool, process.env);
+  // WP-MC4b (HF3 MC-4 del b): Company Lock, prompt-vern og andre-enhet-kilde - KUN med JARVIS_MC_COMPANY_LOCK=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller PÅ uten org-sesjoner stopper oppstarten, api og worker, kun koden i meldingen). PÅ krever migrasjon 168.
+  // Lock-tjenesten er en avhengighet til org-sesjonene og startes derfor først. AV: ingen databaselesing og tomme objekter (identisk med main: ingen ny SQL i utstedelse, verify eller org-switch, ingen prompt-ledger).
+  const companyLock = await companyLockOrExit(pool, process.env);
+  const orgSessions = await orgSessionsOrExit(pool, process.env, undefined, companyLock.service);
   // WP-MC4a (HF3 MC-4 del a): device trust (tilstanden trusted/limited/revoked, posture-evidens og nedgradering) - KUN med JARVIS_MC_DEVICE_TRUST=observe eller enforce (ÉN ny variabel, leses ÉN gang her). En ukjent verdi stopper oppstarten (api og worker; kun koden i meldingen),
   // og PÅ krever migrasjon 163. AV: ingen databaselesing og tomme objekter (identisk med main: ingen gate, ingen ny SQL i utstedelse eller verify, ingen nye verktøy).
   const deviceTrust = await deviceTrustOrExit(pool, process.env);
   // WP-MC7 (HF3 MC-7): authority v2 (AuthorityResolver, signert godkjenning v2, PC-1 og policy_version-kilden for MC-3) - KUN med JARVIS_MC_AUTHORITY_V2=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi stopper oppstarten, kun koden i meldingen).
   // PÅ krever migrasjon 160/163/165/166, og `enforce` nekter å starte med en ekstern organisasjon i owner_tenants (AU6). AV: ingen databaselesing og tomme objekter (identisk med main: ingen gate, ingen ny SQL, ingen policy-lesing).
-  const authorityV2 = await authorityV2ForProcess(pool, { owner_person_id: owner.owner_person_id, tenants: ownerTenants, deviceTrust });
+  const authorityV2 = await authorityV2ForProcess(pool, { owner_person_id: owner.owner_person_id, tenants: ownerTenants, deviceTrust, ...companyLock.secondDevice(deviceTrust.service?.policy) });
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
   assertRequestDigestModeValid(process.env);
   // WP-T1 K5 (JARVIS-103): avstemming av verktøy-ledgeren er AV som standard; kun eksakt `on` slår den på, og en ukjent verdi eller en ugyldig TTL stopper oppstarten (aldri en stille standard).
@@ -311,7 +316,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // autoritets-mønstrene over. `SessionGrantService` er en ren, tilstandsløs
   // `pool`-innpakning ved konstruksjon (ingen side-effekt å flytte tidligere) -
   // ÉN delt instans, ALDRI en duplikat parallell konstruksjon.
-  const grantService = new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode, ...orgSessions.grants, ...deviceTrust.grants, ...authorityV2.grants });
+  const grantService = new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode, ...orgSessions.grants, ...deviceTrust.grants, ...authorityV2.grants, ...companyLock.grants });
   // D-104 (UA-5 Production Operations Control Plane v1): global infra-eksekusjonsmodus - EN NY, SNEVRERE bryter enn `killSwitch` over (som forblir
   // strengest/uendret). Gjelder KUN registrerte infra-tool_id-er (`infraToolIds` under). D-438 (JARVIS-025): modusen er DELT med worker-prosessen via
   // `owner_control_state` og leses LIVE av `PolicyGateway` (ingen cache/timer); varige overganger krever eier-autoritet (`ownerControlAuthority`).
@@ -515,6 +520,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   await primeGoogleDriveCredentialCheck((ref) => readSecretProvider.get(ref));
   // WP-MC13a (HF3 MC-13 del a): Security Event Plane (hendelser, regelmotor, varsler, uavhengig varslingskanal) - KUN med JARVIS_MC_SECEVENTS=true (eksakt). AV: ingen databaselesing, ingen skriving, ingen timer (identisk med main). Ingen produsent er koblet ennå.
   await mcSecurityEventsOrExit(pool, owner.tenant_id, readSecretProvider);
+  // WP-MC4b (HF3 MC-4 del b): recovery (tapt enhet, ny passnøkkel, kontogjenoppretting; uavhengig varsling over MC-13a-transportene; sveip hvert minutt) - KUN med JARVIS_MC_RECOVERY=on (eksakt; ÉN ny variabel, leses ÉN gang her). En ukjent verdi eller PÅ uten medlemskap v2/device trust stopper oppstarten
+  // (api og worker, kun koden i meldingen), og PÅ krever migrasjon 167. AV: ingen databaselesing, ingen timer og ingen rute (identisk med main). Godkjenning, fullføring og succession er ops-CLI (ops/nas/recovery.sh), aldri en rute.
+  const recovery = await recoveryOrExit(pool, deviceTrust, readSecretProvider);
   // D-104: egen tjeneste over SAMME runtime-pool, ingen ny motor - gjenbruker
   // DEN SAMME `toolGateway`-instansen (registrert med github under) for
   // recovery-forsøk, ALDRI et direkte transport-kall (se recovery.ts).
@@ -1366,7 +1374,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // send/pay/delete/control, ingen klasse B/A for utgående handlinger, ingen eier-eksklusive navnerom på en flate.
   const toolManifest = buildToolManifest(toolGateway.list());
   assertManifestInvariants(toolManifest);
-  const confirmationStore = new ConfirmationStore(pool);
+  // WP-MC4b (K4): prompt-ledgeren (anti-MFA-fatigue) er en valgfri vakt FØR en bekreftelse opprettes; `undefined` med JARVIS_MC_COMPANY_LOCK AV (butikken er da nøyaktig som før).
+  const confirmationStore = new ConfirmationStore(pool, undefined, companyLock.promptGuard);
   // WP-D4 (JARVIS-078): rådets forslagsvei - AV som standard (`JARVIS_COUNCIL_PROPOSALS=on` slår den på). Porten har ingen eksekutor: den velger kun ut hvilke handlinger rådet kan foreslå og legger et gyldig forslag frem som en
   // PENDING bekreftelse i den eksisterende veien; utførelsen skjer først når eieren godkjenner kortet via /confirmations.
   const councilProposalsEnabled = parseCouncilProposals(process.env["JARVIS_COUNCIL_PROPOSALS"]);
@@ -1681,6 +1690,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...mcMembership.api,
     // WP-MC3 (HF3 MC-3): `POST /session/switch-org` og `GET /me/memberships` finnes KUN med JARVIS_MC_ORG_SESSIONS=true (ellers 404, identisk med main). Tom uten flagget.
     ...orgSessions.api({ devices: deviceService, sessions: sessionService, identity: identityService, grants: grantService, channelBindingMode: authorityDeps.channelBindingMode }),
+    // WP-MC4b (HF3 MC-4 del b): `POST /recovery/request` og `POST /recovery/cancel` finnes KUN med JARVIS_MC_RECOVERY=on (ellers 404, identisk med main). Tom uten flagget.
+    ...recovery.api(),
     // WP-G3 (D-465): `/vision/*` finnes KUN med JARVIS_VISION_ENABLED=on (ellers 404, identisk med main).
     ...(visionRuntime !== null ? { vision: visionRuntime.api } : {}),
     // WP-G4 fiks-runde (D-466, B-MEDIUM-5): `/situations/signals/*` finnes KUN med JARVIS_SITUATION_SIGNALS=on (ellers 404, identisk med main).

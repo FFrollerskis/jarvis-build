@@ -35,6 +35,7 @@ export * from "./services/recovery-service.ts";
 export * from "./services/recovery-admin-service.ts";
 export * from "./services/recovery-contact-service.ts";
 export * from "./services/succession-service.ts";
+export * from "./services/company-lock-admin-service.ts";
 export * from "./services/voice-session-authority.ts";
 export * from "./services/channel-session-authority.ts";
 export * from "./services/telegram-owner-authority.ts";

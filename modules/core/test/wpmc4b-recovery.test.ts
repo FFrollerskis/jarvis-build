@@ -37,6 +37,8 @@ const SUBJECT_CHAT = "920000222";
 const OWNER_CHAT = "930000333";
 const BOT_CREDENTIAL = `${"7".repeat(9)}:${"Qz".repeat(16)}`;
 const PATH = "/recovery/contacts";
+/** Et oppdiktet SMS-nummer (bygget ved kjøring; ingen ekte kontaktinfo i repoet). */
+const FAKE_SMS_NUMBER = `+47${"9".repeat(8)}`;
 
 interface World {
   cast: SigningCast;
@@ -330,7 +332,7 @@ describe("C: en varsling som feiler er ALDRI stille (blocked_notification, forl�
   it("en kontakt med en annen kanaltype enn plattformkanalen kan ikke leveres (én legitimasjon): blokkert", async () => {
     const w = await world({ subjectContact: false });
     await addActiveContact(db, w.org.tenant, w.cast.person, "sms", PATH, "SUBJECT_SMS");
-    w.secrets.set(PATH, "SUBJECT_SMS", "+4799999999");
+    w.secrets.set(PATH, "SUBJECT_SMS", FAKE_SMS_NUMBER);
     const id = await blockedWith(w, "notification_failed");
     expect((await notificationsOf(w.org.tenant, id)).find((r) => r.target_role === "subject")).toMatchObject({ state: "failed", outcome_code: "channel_config_invalid" });
   });

@@ -7,6 +7,8 @@ import { mcMembershipV2OrExit } from "./mc-membership.ts";
 import { deviceTrustConfigOrExit } from "./device-trust-wiring.ts";
 import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
 import { orgSessionsConfigOrExit } from "./org-sessions-wiring.ts";
+import { companyLockOrExit } from "./company-lock-wiring.ts";
+import { recoveryConfigOrExit } from "./recovery-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { poolPing, startWatchdogHeartbeat } from "./watchdog-heartbeat.ts";
@@ -113,6 +115,11 @@ try {
 orgSessionsConfigOrExit(process.env);
 // WP-MC4a (HF3 MC-4 del a): API/worker-parity for device trust: en ukjent JARVIS_MC_DEVICE_TRUST (typo) stopper workeren som api (kun koden i meldingen, aldri verdien). Kun en ren miljøkontroll (workeren utsteder aldri grants og vurderer ingen tillit); AV/tom = ingenting.
 deviceTrustConfigOrExit(process.env);
+// WP-MC4b (HF3 MC-4 del b): API/worker-parity for recovery (en ukjent JARVIS_MC_RECOVERY, PÅ uten medlemskap v2/device trust eller en ugyldig nedkjøling stopper workeren som api; kun koden i meldingen, aldri verdien). Kun en ren miljøkontroll: workeren har ingen recovery-rute og kjører ikke sveipet. AV/tom = ingenting.
+recoveryConfigOrExit(process.env);
+// WP-MC4b (HF3 MC-4 del b): Company Lock-parity (en ukjent JARVIS_MC_COMPANY_LOCK eller PÅ uten org-sesjoner stopper workeren som api) og prompt-vernet: agent-stien (klasse D-bekreftelser fra planlagte jobber) kjører her og MÅ gå gjennom SAMME ledger som api, ellers ville en jobb omgått
+// anti-MFA-fatigue-vernet. Workeren utsteder aldri grants og har ingen initierende enhet (ingen andre-enhet-kilde, ingen lock-vakt i utstedelse). AV: ingen databaselesing og ingen ledger (identisk med main).
+const companyLock = await companyLockOrExit(pool, process.env, "worker");
 // WP-MC7 (HF3 MC-7): API/worker-parity for authority v2. Workeren bygger også en PolicyGateway (planlagte jobber kjører klasse B-D), så gaten MÅ gjelde der som i api - ellers ville en jobb omgått PC-1, rolleregler og godkjenning v2. Samme oppstart som api (en ukjent
 // JARVIS_MC_AUTHORITY_V2 stopper workeren, kun koden i meldingen; PÅ krever migrasjon 160/163/165/166 og enforce nekter en ekstern organisasjon i owner_tenants). AV: ingen databaselesing og tomme objekter (identisk med main).
 const authorityV2 = await authorityV2ForProcess(pool, { owner_person_id: owner.owner_person_id, tenants: ownerTenants });
@@ -725,7 +732,7 @@ worker.register(
       executorFor: (task, allowed) => new MeshToolExecutor(
         toolGateway, jobIdentityFor(workerIdentity, task.contract), 20_000, [...allowed],
         createTurnContext("background", String((task.contract.input.data as { prompt?: unknown })["prompt"] ?? "")),
-        { manifest: toolManifest, confirmations: new ConfirmationStore(pool), jobContract: task.contract }
+        { manifest: toolManifest, confirmations: new ConfirmationStore(pool, undefined, companyLock.promptGuard), jobContract: task.contract }
       )
     }
   })

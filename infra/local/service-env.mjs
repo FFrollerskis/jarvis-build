@@ -77,6 +77,9 @@ export const CORE_ENV = [
   // WP-MC7 (HF3 MC-7): authority v2 (AuthorityResolver, signert godkjenning v2, PC-1 og policy_version-kilden for MC-3). `off` (standard; tom/usatt = off), `observe` (revisjon uten atferdsendring) eller `enforce`. En ukjent verdi stopper api OG worker
   // (kun koden i meldingen); begge bygger en PolicyGateway, så begge leser samme bryter. KREVER migrasjon 160/163/165/166 (oppstarten sjekker). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_AUTHORITY_V2",
+  // WP-MC4b (HF3 MC-4 del b): Company Lock (tier-baserte låser for org-sesjoner), prompt-vern mot MFA-tretthet og andre-enhet-kilden. `off` (standard; tom/usatt = off), `observe` (revisjon uten atferdsendring) eller `enforce`. En ukjent verdi eller PÅ uten
+  // JARVIS_MC_ORG_SESSIONS=true stopper api OG worker (kun koden i meldingen); begge bygger ConfirmationStore, så begge leser samme bryter. KREVER migrasjon 168 (oppstarten sjekker). Ingen hemmeligheter - kun flagg.
+  "JARVIS_MC_COMPANY_LOCK",
   // WP-MC4a (HF3 MC-4 del a): device trust (trusted/limited/revoked, posture-evidens, nedgradering, «logg ut alle enheter»). `off` (standard; tom/usatt = off), `observe` (revisjon uten atferdsendring) eller `enforce`. En ukjent verdi stopper
   // api OG worker (kun koden i meldingen). KREVER migrasjon 163 (api sjekker). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_DEVICE_TRUST",
@@ -86,6 +89,10 @@ export const CORE_ENV = [
   // WP-MC3 (HF3 MC-3): org-sesjoner = utvidet `session_grants` (epoke-binding), `POST /session/switch-org` og `GET /me/memberships`. AV som standard (kun eksakt `true` slår på; tom/usatt = identisk med main). KREVER `JARVIS_MC_MEMBERSHIP_V2=true` (ellers
   // nekter api og worker å starte). `JARVIS_MC_SWITCH_STEPUP=always` skjerper step-up til HVER org-switch (ukjent verdi stopper oppstarten når flagget er PÅ). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_ORG_SESSIONS",
+  // WP-MC4b (HF3 MC-4 del b): recovery (tapt enhet, ny passnøkkel, kontogjenoppretting, succession) med uavhengig varsling, nedkjøling og godkjenning. `off` (standard; tom/usatt = off) eller `on`. En ukjent verdi, PÅ uten medlemskap v2/device trust eller en ugyldig nedkjøling
+  // (`JARVIS_MC_RECOVERY_COOLING_OFF_S`, 3600 til 2592000) stopper api OG worker (kun koden i meldingen). KREVER migrasjon 167 (api sjekker). Rutene finnes kun i api. Ingen hemmeligheter - kun flagg og et tall.
+  "JARVIS_MC_RECOVERY",
+  "JARVIS_MC_RECOVERY_COOLING_OFF_S",
   "JARVIS_MC_SWITCH_STEPUP",
   "JARVIS_OWNER_EXTRA_TENANTS",
   "JARVIS_OWNER_NAME",

@@ -111,8 +111,8 @@ beforeAll(async () => {
   await adminPool.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2)", [STRANGER, T_F]);
   await adminPool.query("INSERT INTO organizations (org_id, tenant_id, name, ownership_relation) VALUES ('o-a', $1, 'A', 'owner_controlled'), ('o-b', $2, 'B', 'owner_controlled'), ('o-x', $3, 'X', 'external')", [T_A, T_B, T_X]);
   await adminPool.query("INSERT INTO organizations (org_id, tenant_id, name, ownership_relation, lifecycle_state) VALUES ('o-arch', $1, 'ARCH', 'owner_controlled', 'archived')", [T_ARCH]);
-  // En organisasjon med felt som ALDRI skal nå klienten (verdiene er oppdiktede markører, bygget for testen).
-  await adminPool.query("INSERT INTO organizations (org_id, tenant_id, name, ownership_relation, legal_name, registration_id, jurisdiction, security_tier) VALUES ('o-sens', $1, 'SENS', 'owner_controlled', 'Markor Juridisk Navn', 'MARKOR-REG-1', 'NO', 'tier_markor')", [T_SENS]);
+  // En organisasjon med felt som ALDRI skal nå klienten (verdiene er oppdiktede markører, bygget for testen; tieren er en verdi i det lukkede vokabularet fra WP-MC4b, så kanarien er `elevated` + nøkkelnavnet).
+  await adminPool.query("INSERT INTO organizations (org_id, tenant_id, name, ownership_relation, legal_name, registration_id, jurisdiction, security_tier) VALUES ('o-sens', $1, 'SENS', 'owner_controlled', 'Markor Juridisk Navn', 'MARKOR-REG-1', 'NO', 'elevated')", [T_SENS]);
   await adminPool.query("UPDATE person_tenants SET limits = '{\"max_spend\": 987654, \"note\": \"LIMITSMARKOR\"}'::jsonb WHERE person_id = $1 AND tenant_id = $2", [PERSON, T_SENS]);
   appPool = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_fix1h", password: "pw2" });
   h = await startHarness();
@@ -341,7 +341,7 @@ describe("D: medlemskapslisten lekker ingenting", () => {
     const keys = new Set<string>();
     for (const m of list) for (const k of Object.keys(m)) keys.add(k);
     expect([...keys].sort()).toEqual(["current", "display_name", "org_state", "relation", "requires_step_up", "roles", "tenant_id"]);
-    for (const forbidden of ["987654", "LIMITSMARKOR", "MARKOR-REG-1", "Markor Juridisk", "tier_markor", "limits", "legal_name", "registration_id", "jurisdiction", "owner_person_id", "membership_epoch", "status_reason", STRANGER, "o-sens", "public_key", "grant_id"]) {
+    for (const forbidden of ["987654", "LIMITSMARKOR", "MARKOR-REG-1", "Markor Juridisk", "elevated", "security_tier", "limits", "legal_name", "registration_id", "jurisdiction", "owner_person_id", "membership_epoch", "status_reason", STRANGER, "o-sens", "public_key", "grant_id"]) {
       expect(r.text.includes(forbidden), forbidden).toBe(false);
     }
     const ids = list.map((m) => m.tenant_id);

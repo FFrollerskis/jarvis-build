@@ -38,6 +38,7 @@ import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
 import { handleSituationSignalRoute, type SituationSignalApiDeps } from "./situation-signal-routes.ts";
 import { OIDC_LINKS_PATH, OIDC_STRICT_PATHS, handleOidcRoute, type OidcApiDeps } from "./oidc-routes.ts";
 import { MY_MEMBERSHIPS_PATH, ORG_SESSION_STRICT_PATHS, SWITCH_ORG_PATH, handleOrgSessionRoute, type OrgSessionsApiDeps } from "./org-session-routes.ts";
+import { RECOVERY_CANCEL_PATH, RECOVERY_REQUEST_PATH, RECOVERY_STRICT_PATHS, handleRecoveryRoute, type RecoveryApiDeps } from "./recovery-routes.ts";
 import { FINANCE_ACTION_ROUTE_ACTIONS, moneyActionParameters, parseFinanceActionRequest, previewFinanceAction, readReconciliationStatus } from "./finance-actions.ts";
 import { submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
 import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";
@@ -252,6 +253,11 @@ export interface ApiDeps {
    * (krever medlemskap v2). Aldri et modellverktøy: identiteten kommer alltid fra grantet.
    */
   orgSessions?: OrgSessionsApiDeps;
+  /**
+   * WP-MC4b (HF3 MC-4 del b, §4, K9): recovery. `POST /recovery/request` (uautentisert eller med et grant) og `POST /recovery/cancel` (engangskode eller subjektets egen sesjon); se `recovery-routes.ts`. DORMANT: uten verdien finnes ingen av rutene (404, identisk med main)
+   * og ingen av dem er i den strenge per-IP-grensen. Hvert velformet svar er det samme (202) uansett utfall: aldri et konto-orakel. `main.ts` setter den KUN med `JARVIS_MC_RECOVERY=on`. Succession har ingen rute (kun tjeneste og ops-CLI).
+   */
+  recovery?: RecoveryApiDeps;
 }
 
 export interface HealthStatus {
@@ -768,13 +774,15 @@ export function createApiServer(deps?: ApiDeps): Server {
   const oidcStrict: ReadonlySet<string> = deps?.oidc !== undefined ? new Set(OIDC_STRICT_PATHS) : new Set<string>();
   // WP-MC3: `/session/switch-org` og `/me/memberships` får den strenge per-IP-grensen (som `AUTH_ROUTES`) KUN når org-sesjoner er på (uten `deps.orgSessions` er mengden tom: identisk med main).
   const orgSessionStrict: ReadonlySet<string> = deps?.orgSessions !== undefined ? new Set(ORG_SESSION_STRICT_PATHS) : new Set<string>();
+  // WP-MC4b: recovery-rutene er uautentiserte og får den strenge per-IP-grensen KUN når recovery er på (uten `deps.recovery` er mengden tom: identisk med main).
+  const recoveryStrict: ReadonlySet<string> = deps?.recovery !== undefined ? new Set(RECOVERY_STRICT_PATHS) : new Set<string>();
   return createServer((req, res) => {
     const requestId = newRequestId();
     res.setHeader("x-request-id", requestId);
     limiterRegistry.set(res, limiters);
     const peer = clientKey(req);
     const path = normalizedRequestPath(req.url);
-    const allowed = limiters.ip.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || oidcStrict.has(path) || orgSessionStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
+    const allowed = limiters.ip.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || oidcStrict.has(path) || orgSessionStrict.has(path) || recoveryStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
     if (!allowed) {
       req.resume();
       res.setHeader("retry-after", String(limiters.ip.retryAfterSeconds(peer)));
@@ -1117,6 +1125,24 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       },
       json: (status, body, headers) => json(res, status, body, headers),
       requestId: () => requestIdOf(res)
+    });
+    if (handled) return;
+  }
+
+  // WP-MC4b (HF3 MC-4 del b, K9): `POST /recovery/request` og `POST /recovery/cancel` finnes KUN når `deps.recovery` er satt (JARVIS_MC_RECOVERY=on); ellers faller alt til den vanlige 404-en. Ruten svarer det samme uansett utfall (recovery-routes.ts).
+  if (deps.recovery && req.method === "POST" && (url.pathname === RECOVERY_REQUEST_PATH || url.pathname === RECOVERY_CANCEL_PATH)) {
+    const handled = await handleRecoveryRoute(req, url, deps.recovery, {
+      res,
+      readBody: (maxBytes) => readBody(req, maxBytes),
+      // Identiteten fra et verifisert grant; selve grantet følger kun med når org-sesjoner er på, og recovery trenger det ikke (kun medlemskap v2 kreves).
+      resolveGrant: async (token) => {
+        const resolved = await resolveFromGrant(deps, token, res);
+        return resolved.ok ? { ok: true, identity: resolved.identity } : resolved;
+      },
+      clientKey: () => clientKey(req),
+      json: (status, body, headers) => json(res, status, body, headers),
+      requestId: () => requestIdOf(res),
+      log: (line) => console.log(JSON.stringify({ ...line, request_id: requestIdOf(res) }))
     });
     if (handled) return;
   }

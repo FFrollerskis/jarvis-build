@@ -28,15 +28,17 @@ const FLAG = "JARVIS_MC_DEVICE_TRUST";
 describe("A: kildevakter", () => {
   it("main.ts: ÉN oppstart, etter org-sesjoner og FØR SessionGrantService; grants-valget spres inn sist; verktøyvalget til både executive og owner_controls; flagget leses aldri rått", () => {
     expect(count(MAIN, /const deviceTrust = await deviceTrustOrExit\(pool, process\.env\);/g)).toBe(1);
-    expect(MAIN.indexOf("const orgSessions = await orgSessionsOrExit(pool, process.env);")).toBeLessThan(MAIN.indexOf("const deviceTrust = await deviceTrustOrExit(pool, process.env);"));
+    expect(MAIN.indexOf("const orgSessions = await orgSessionsOrExit(pool, process.env, undefined, companyLock.service);")).toBeLessThan(MAIN.indexOf("const deviceTrust = await deviceTrustOrExit(pool, process.env);"));
     expect(MAIN.indexOf("const deviceTrust = await deviceTrustOrExit(pool, process.env);")).toBeLessThan(MAIN.indexOf("new SessionGrantService("));
     // WP-MC7 la til `...authorityV2.grants` (tomt objekt uten `enforce`) etter `...deviceTrust.grants` i den samme opsjonslisten.
-    expect(count(MAIN, /\.\.\.orgSessions\.grants, \.\.\.deviceTrust\.grants, \.\.\.authorityV2\.grants \}\)/g)).toBe(1);
+    // WP-MC4b la til `...companyLock.grants` (tomt objekt uten JARVIS_MC_COMPANY_LOCK) sist i den samme opsjonslisten.
+    expect(count(MAIN, /\.\.\.orgSessions\.grants, \.\.\.deviceTrust\.grants, \.\.\.authorityV2\.grants, \.\.\.companyLock\.grants \}\)/g)).toBe(1);
     expect(count(MAIN, /\.\.\.deviceTrust\.tools/g)).toBe(1);
     expect(count(MAIN, /\.length > 0\)\), deviceTrust\.tools\),/g)).toBe(1);
     // Fiks-runde 1 (B-H1): `DeviceEnrollmentService` får SAMME gate (`...deviceTrust.grants`), én gang og kun der, etter medlemskaps-valget og før typevalget
     expect(count(MAIN, /new DeviceEnrollmentService\(\{[^}]*\.\.\.mcMembership\.identity,\s*\.\.\.deviceTrust\.grants,\s*channelBindingMode: stepUpGate\.setting\.mode\s*\}\)/g)).toBe(1);
-    expect(count(MAIN, /deviceTrust\./g)).toBe(4);
+    // WP-MC4b: `companyLock.secondDevice(deviceTrust.service?.policy)` gir andre-enhet-kilden den SAMME tillitspolicyen som grants-gaten (én referanse til).
+    expect(count(MAIN, /deviceTrust\./g)).toBe(5);
     expect(MAIN).not.toContain(FLAG);
   });
 
