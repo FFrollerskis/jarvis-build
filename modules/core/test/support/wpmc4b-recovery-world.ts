@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { signRecoveryApproval, type RecoveryApprovalPayload, type SignedRecoveryApproval } from "@jarvis/contracts";
-import { DeviceTrustService, EnvAlertChannelConfigSource, PgRecoveryContactSource, RecoveryAdminService, RecoveryNotifier, RecoveryService, type RecoveryServiceOptions } from "@jarvis/core";
+import { DeviceTrustService, EnvAlertChannelConfigSource, PgRecoveryContactSource, RecoveryAdminService, RecoveryNotifier, RecoveryService, SuccessionService, type RecoveryServiceOptions } from "@jarvis/core";
 import { FakeIdentityRecoveryPort, FakeRecoverySecretReader, FakeRecoveryTransport, RecordingRecoverySignalSink } from "@jarvis/core/testing";
 import type { Fixtures, Mc3Db, Org } from "./wpmc3-fix1-db.ts";
 import { newSigningCast, type Mc4aHelpers, type SigningCast } from "./wpmc4a-db.ts";
@@ -80,6 +80,90 @@ export async function toAwaitingApproval(db: Mc3Db, w: RecoveryWorld, kind: "los
   await shiftRecovery(db, w.org.tenant, out.recovery_id, 86_401);
   await w.service.tick();
   return out.recovery_id;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// succession (K7)
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+export const SUCCESSION_PROOF_REF = "attest-2026-001";
+export const CO_OWNER_CHAT = "940000444";
+
+export interface Custodian {
+  cast: SigningCast;
+  device: string;
+}
+
+export interface SuccessionWorld extends RecoveryWorld {
+  succession: SuccessionService;
+  custodians: Custodian[];
+}
+
+export interface SuccessionWorldOptions extends RecoveryWorldOptions {
+  /** Antall custodians som registreres (standard 2). Hver har en egen betrodd enhet med egen nøkkel. */
+  custodians?: number;
+  /** Aktiver succession for tenanten (standard ja). */
+  enabled?: boolean;
+  /** Flagget `JARVIS_MC_RECOVERY=on` for tjenesten (standard ja). */
+  recoveryEnabled?: boolean;
+}
+
+/** Et aktivt medlem med en betrodd enhet (egen nøkkel, eller `pem` for å dele en nøkkel), og (standard) registrert som custodian gjennom tjenesten. */
+export async function addCustodianPerson(db: Mc3Db, h: Mc4aHelpers, w: RecoveryWorld, succession: SuccessionService | null, opts: { deviceKind?: string; pem?: string; register?: boolean } = {}): Promise<Custodian> {
+  const cast = await newSigningCast(db, "mc4bcu");
+  await db.admin.query("INSERT INTO person_tenants (person_id, tenant_id, role, status, org_roles) VALUES ($1, $2, 'member', 'active', '{}'::text[])", [cast.person, w.org.tenant]);
+  const device = await h.addDevice(cast, w.org, { pem: opts.pem ?? cast.pem, deviceKind: opts.deviceKind ?? "iphone" });
+  if (opts.register !== false && succession !== null) {
+    const added = await succession.addCustodian({ tenant_id: w.org.tenant, person_id: cast.person });
+    if (!added.ok) throw new Error(`custodian ble ikke lagt til: ${JSON.stringify(added)}`);
+  }
+  return { cast, device };
+}
+
+/** Et medeier-medlem (org_roles = owner) med en enhet og en aktiv, testet kontakt (`CO_OWNER_CHAT`, om `contact` ikke er false). Subjektet for en succession er `w.owner`. */
+export async function addCoOwner(db: Mc3Db, h: Mc4aHelpers, w: RecoveryWorld, opts: { contact?: boolean } = {}): Promise<{ cast: SigningCast; device: string }> {
+  const cast = await newSigningCast(db, "mc4bco");
+  await db.admin.query("INSERT INTO person_tenants (person_id, tenant_id, role, status, org_roles) VALUES ($1, $2, 'owner', 'active', ARRAY['owner']::text[])", [cast.person, w.org.tenant]);
+  const device = await h.addDevice(cast, w.org, { pem: cast.pem, deviceKind: "iphone" });
+  if (opts.contact !== false) {
+    await addActiveContact(db, w.org.tenant, cast.person, "telegram", CONTACT_PATH, "CO_OWNER_CHAT");
+    w.secrets.set(CONTACT_PATH, "CO_OWNER_CHAT", CO_OWNER_CHAT);
+  }
+  return { cast, device };
+}
+
+export function successionWorldFactory(db: Mc3Db, fx: Fixtures, h: Mc4aHelpers, adminPool: pg.Pool, appPool: pg.Pool) {
+  const recoveryWorld = recoveryWorldFactory(db, fx, h, adminPool, appPool);
+  return async function successionWorld(opts: SuccessionWorldOptions = {}): Promise<SuccessionWorld> {
+    const w = await recoveryWorld(opts);
+    const succession = new SuccessionService({ adminPool, runtime: w.service, recoveryEnabled: opts.recoveryEnabled !== false });
+    if (opts.enabled !== false) {
+      const enabled = await succession.enableTenant({ tenant_id: w.org.tenant });
+      if (!enabled.ok) throw new Error(`aktivering feilet: ${JSON.stringify(enabled)}`);
+    }
+    const custodians: Custodian[] = [];
+    for (let i = 0; i < (opts.custodians ?? 2); i += 1) custodians.push(await addCustodianPerson(db, h, w, succession));
+    return { ...w, succession, custodians };
+  };
+}
+
+/** Starter en succession for `w.owner` (eieren) og bringer den til `awaiting_approval` (nedkjølingen flyttes bakover; `tick` av databasens klokke). Returnerer recovery-id. */
+export async function successionToAwaitingApproval(db: Mc3Db, w: SuccessionWorld, over: { trigger?: string; proof_kind?: string; proof_ref?: string } = {}): Promise<string> {
+  const out = await w.succession.start({ tenant_id: w.org.tenant, subject_person_id: w.owner.person, trigger: over.trigger ?? "owner_unreachable", proof_kind: over.proof_kind ?? "custodian_attestation", proof_ref: over.proof_ref ?? SUCCESSION_PROOF_REF });
+  if (!out.ok || out.state !== "cooling_off") throw new Error(`forventet cooling_off: ${JSON.stringify(out)}`);
+  await shiftRecovery(db, w.org.tenant, out.recovery_id, 259_201);
+  await w.service.tick();
+  return out.recovery_id;
+}
+
+/** En signert custodian-godkjenning for en succession (feltene kan overstyres; standard: custodianens egen enhet og nøkkel, `approve`, gyldig i 5 minutter). */
+export function custodianApproval(w: SuccessionWorld, custodian: Custodian, recoveryId: string, patch: Partial<RecoveryApprovalPayload> = {}, key = custodian.cast.privateKey, nowMs = Date.now()): SignedRecoveryApproval {
+  const payload: RecoveryApprovalPayload = {
+    contract_version: 1, tenant_id: w.org.tenant, recovery_id: recoveryId, subject_person_id: w.owner.person, kind: "succession", approver_person_id: custodian.cast.person, approver_kind: "custodian",
+    approving_device_id: custodian.device, decision: "approve", nonce: `nonce-${Math.random().toString(36).slice(2, 12)}${Math.random().toString(36).slice(2, 8)}`,
+    issued_at: new Date(nowMs - 1_000).toISOString(), expires_at: new Date(nowMs + 300_000).toISOString(), ...patch
+  };
+  return signRecoveryApproval(key, payload);
 }
 
 /** Et signert eier-godkjenning for en recovery (feltene kan overstyres; standard: eierens enhet, `approve`, gyldig i 5 minutter). */

@@ -372,6 +372,15 @@ BEGIN
   IF NEW.state = 'completed' AND (NEW.completion_action IS NULL OR NEW.completion_result IS DISTINCT FROM 'ok') THEN
     RAISE EXCEPTION 'recovery_completion_incomplete' USING ERRCODE = '23514';
   END IF;
+  -- En succession fullføres KUN ved å gi capabilities (og minst én finnes), og en vanlig recovery kan aldri fullføres med en capability-tildeling: handlingen følger kind (K7).
+  IF NEW.state = 'completed' THEN
+    IF (OLD.kind = 'succession') <> (NEW.completion_action = 'grant_succession_capabilities') THEN
+      RAISE EXCEPTION 'recovery_completion_action_kind_mismatch' USING ERRCODE = '23514';
+    END IF;
+    IF OLD.kind = 'succession' AND NOT EXISTS (SELECT 1 FROM succession_capabilities c WHERE c.tenant_id = OLD.tenant_id AND c.recovery_id = OLD.recovery_id) THEN
+      RAISE EXCEPTION 'recovery_succession_without_capabilities' USING ERRCODE = '23514';
+    END IF;
+  END IF;
   IF NEW.state <> 'completed' AND (NEW.completion_action IS DISTINCT FROM OLD.completion_action OR NEW.completion_result IS DISTINCT FROM OLD.completion_result) THEN
     RAISE EXCEPTION 'recovery_completion_early' USING ERRCODE = '23514';
   END IF;
@@ -428,6 +437,40 @@ BEGIN
 END
 $$;
 CREATE TRIGGER recovery_approvals_insert_guard BEFORE INSERT ON recovery_approvals FOR EACH ROW EXECUTE FUNCTION jarvis_recovery_approvals_insert_guard();
+
+-- Capability-vakten (K7): en tildeling kan KUN opprettes mot en GODKJENT succession, til en custodian som faktisk godkjente den og fortsatt er aktiv, og kan etterpå kun tilbakekalles (`revoked_at` settes én gang, av databasens klokke).
+-- Tildelingstidspunktet er databasens; utløpet er uforanderlig (og er alltid satt og høyst 30 døgn: CHECK over). Gjelder ALLE roller: ikke engang admin-banen kan gi en capability utenfor en godkjent succession eller til en som ikke godkjente.
+CREATE FUNCTION jarvis_succession_capabilities_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  req record;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    SELECT r.kind, r.state INTO req FROM recovery_requests r WHERE r.tenant_id = NEW.tenant_id AND r.recovery_id = NEW.recovery_id;
+    IF NOT FOUND OR req.kind IS DISTINCT FROM 'succession' OR req.state IS DISTINCT FROM 'approved' THEN
+      RAISE EXCEPTION 'succession_capability_state_invalid' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.revoked_at IS NOT NULL THEN
+      RAISE EXCEPTION 'succession_capability_insert_revoked' USING ERRCODE = '23514';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM recovery_approvals a WHERE a.tenant_id = NEW.tenant_id AND a.recovery_id = NEW.recovery_id AND a.decision = 'approve' AND a.approver_kind = 'custodian' AND a.approver_ref = 'person:' || NEW.person_id)
+       OR NOT EXISTS (SELECT 1 FROM succession_custodians c WHERE c.tenant_id = NEW.tenant_id AND c.person_id = NEW.person_id AND c.status = 'active') THEN
+      RAISE EXCEPTION 'succession_capability_beneficiary_invalid' USING ERRCODE = '23514';
+    END IF;
+    NEW.granted_at := clock_timestamp();
+    RETURN NEW;
+  END IF;
+  IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.recovery_id IS DISTINCT FROM OLD.recovery_id OR NEW.person_id IS DISTINCT FROM OLD.person_id OR NEW.capability IS DISTINCT FROM OLD.capability
+     OR NEW.granted_at IS DISTINCT FROM OLD.granted_at OR NEW.capability_expires_at IS DISTINCT FROM OLD.capability_expires_at THEN
+    RAISE EXCEPTION 'succession_capability_immutable' USING ERRCODE = '23514';
+  END IF;
+  IF OLD.revoked_at IS NOT NULL OR NEW.revoked_at IS NULL THEN
+    RAISE EXCEPTION 'succession_capability_update_invalid' USING ERRCODE = '23514';
+  END IF;
+  NEW.revoked_at := clock_timestamp();
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER succession_capabilities_guard BEFORE INSERT OR UPDATE ON succession_capabilities FOR EACH ROW EXECUTE FUNCTION jarvis_succession_capabilities_guard();
 
 -- Varsel-radene: kun `queued -> sent|failed` (aldri tilbake, aldri en sendt rad som feiler), og identiteten er uforanderlig.
 CREATE FUNCTION jarvis_recovery_notifications_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$

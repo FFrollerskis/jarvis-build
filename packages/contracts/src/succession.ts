@@ -50,7 +50,7 @@ export function isSuccessionProofRef(value: unknown): value is string {
 }
 
 export type SuccessionStartCode =
-  | "recovery_flag_off" | "tenant_not_enabled" | "trigger_invalid" | "proof_kind_invalid" | "proof_ref_invalid" | "subject_not_owner" | "custodians_insufficient" | "cooling_off_invalid";
+  | "recovery_flag_off" | "tenant_not_enabled" | "trigger_invalid" | "proof_kind_invalid" | "proof_ref_invalid" | "subject_not_owner" | "custodians_insufficient" | "owner_not_notifiable" | "cooling_off_invalid";
 
 export interface SuccessionStartFacts {
   /** `JARVIS_MC_RECOVERY=on` (kun tjenesten som komponerer flagget kan vite det). */
@@ -64,10 +64,13 @@ export interface SuccessionStartFacts {
   readonly subject_is_owner: boolean;
   /** Antall AKTIVE custodians (distinkte personer) som ikke er subjektet. */
   readonly custodians_active: number;
+  /** ALLE org-eiere i tenanten (også subjektet) og hvor mange av dem som har en brukbar kontakt: en succession startes aldri uten at HVER eier kan varsles (en eier uten kontakt kan ikke avbryte). */
+  readonly owners_total: number;
+  readonly owners_notifiable: number;
   readonly cooling_off_s: number | null;
 }
 
-/** Startkontrollen (REN; første brudd vinner): flagget, aktiveringen, triggeren, beviset, at subjektet er en eier og at det finnes nok custodians FØR noe opprettes. */
+/** Startkontrollen (REN; første brudd vinner): flagget, aktiveringen, triggeren, beviset, at subjektet er en eier, at det finnes nok custodians og at ALLE eiere kan varsles FØR noe opprettes. */
 export function evaluateSuccessionStart(facts: SuccessionStartFacts): { readonly ok: true; readonly cooling_off_s: number } | { readonly ok: false; readonly code: SuccessionStartCode } {
   if (!facts.recovery_enabled) return { ok: false, code: "recovery_flag_off" };
   if (!facts.tenant_enabled) return { ok: false, code: "tenant_not_enabled" };
@@ -76,6 +79,7 @@ export function evaluateSuccessionStart(facts: SuccessionStartFacts): { readonly
   if (!isSuccessionProofRef(facts.proof_ref)) return { ok: false, code: "proof_ref_invalid" };
   if (!facts.subject_is_owner) return { ok: false, code: "subject_not_owner" };
   if (!Number.isSafeInteger(facts.custodians_active) || facts.custodians_active < SUCCESSION_MIN_CUSTODIANS) return { ok: false, code: "custodians_insufficient" };
+  if (!Number.isSafeInteger(facts.owners_total) || !Number.isSafeInteger(facts.owners_notifiable) || facts.owners_total < 1 || facts.owners_notifiable !== facts.owners_total) return { ok: false, code: "owner_not_notifiable" };
   const cooling = coolingOffSeconds("succession", facts.cooling_off_s);
   if (!cooling.ok) return { ok: false, code: "cooling_off_invalid" };
   return { ok: true, cooling_off_s: cooling.seconds };
@@ -132,11 +136,10 @@ export interface SuccessionSimulationInput {
   readonly capability_days?: number;
 }
 
+/** Hver kontroll er BLOKKERENDE: svikter én, kan ikke en ekte succession startes (eller fullføres som planlagt). Det finnes ingen «advarsel»: en drift som ikke er klar skal rettes FØR behovet oppstår. */
 export interface SuccessionCheck {
   readonly code: SuccessionCheckCode;
   readonly ok: boolean;
-  /** `blocking`: svikter den kan ikke en ekte succession startes; `warning`: kan startes, men driften bør rettes. */
-  readonly severity: "blocking" | "warning";
 }
 
 export interface SuccessionTimelineEntry {
@@ -156,31 +159,31 @@ export interface SuccessionSimulation {
 }
 
 /**
- * Tørrkjøringen: samme regler som ekte start, uten at noe skrives eller sendes. Hver kontroll er en kode med alvorlighet; `ready` = ingen BLOKKERENDE kontroll svikter. Tidslinjen er deterministisk fra den injiserte klokken (`now_ms`), nedkjølingen
- * (standard 72 t) og godkjenningstiden. En egen kontroll teller at ALLE org-eiere kan varsles (advarsel: en eier uten kontakt får ikke koden for å avbryte).
+ * Tørrkjøringen: samme regler som ekte start, uten at noe skrives eller sendes. Hver kontroll er en kode; `ready` = ALLE kontroller består. Tidslinjen er deterministisk fra den injiserte klokken (`now_ms`), nedkjølingen
+ * (standard 72 t) og godkjenningstiden. En egen kontroll teller at ALLE org-eiere kan varsles (en eier uten kontakt får ikke koden for å avbryte, så en succession starter aldri uten).
  */
 export function simulateSuccession(input: SuccessionSimulationInput): SuccessionSimulation {
   const start = evaluateSuccessionStart({
     recovery_enabled: input.recovery_enabled, tenant_enabled: input.tenant_enabled, trigger: input.trigger, proof_kind: input.proof_kind, proof_ref: input.proof_ref,
-    subject_is_owner: input.subject_is_owner, custodians_active: input.custodians_active, cooling_off_s: input.cooling_off_s
+    subject_is_owner: input.subject_is_owner, custodians_active: input.custodians_active, owners_total: input.owners_total, owners_notifiable: input.owners_notifiable, cooling_off_s: input.cooling_off_s
   });
   const cooling = coolingOffSeconds("succession", input.cooling_off_s);
   const checks: SuccessionCheck[] = [
-    { code: "recovery_flag_on", ok: input.recovery_enabled, severity: "blocking" },
-    { code: "tenant_enabled", ok: input.tenant_enabled, severity: "blocking" },
-    { code: "trigger_valid", ok: isSuccessionTrigger(input.trigger), severity: "blocking" },
-    { code: "proof_valid", ok: isSuccessionProofKind(input.proof_kind) && isSuccessionProofRef(input.proof_ref), severity: "blocking" },
-    { code: "subject_is_owner", ok: input.subject_is_owner, severity: "blocking" },
-    { code: "custodians_min_two", ok: Number.isSafeInteger(input.custodians_active) && input.custodians_active >= SUCCESSION_MIN_CUSTODIANS, severity: "blocking" },
-    { code: "custodian_keys_distinct", ok: Number.isSafeInteger(input.custodian_keys_distinct) && input.custodian_keys_distinct >= SUCCESSION_MIN_CUSTODIANS, severity: "blocking" },
-    { code: "platform_channel_ready", ok: input.platform_channel_ready, severity: "blocking" },
-    { code: "all_owners_notifiable", ok: Number.isSafeInteger(input.owners_total) && input.owners_total >= 1 && input.owners_notifiable === input.owners_total, severity: "warning" },
-    { code: "cooling_off_valid", ok: cooling.ok, severity: "blocking" }
+    { code: "recovery_flag_on", ok: input.recovery_enabled },
+    { code: "tenant_enabled", ok: input.tenant_enabled },
+    { code: "trigger_valid", ok: isSuccessionTrigger(input.trigger) },
+    { code: "proof_valid", ok: isSuccessionProofKind(input.proof_kind) && isSuccessionProofRef(input.proof_ref) },
+    { code: "subject_is_owner", ok: input.subject_is_owner },
+    { code: "custodians_min_two", ok: Number.isSafeInteger(input.custodians_active) && input.custodians_active >= SUCCESSION_MIN_CUSTODIANS },
+    { code: "custodian_keys_distinct", ok: Number.isSafeInteger(input.custodian_keys_distinct) && input.custodian_keys_distinct >= SUCCESSION_MIN_CUSTODIANS },
+    { code: "platform_channel_ready", ok: input.platform_channel_ready },
+    { code: "all_owners_notifiable", ok: Number.isSafeInteger(input.owners_total) && Number.isSafeInteger(input.owners_notifiable) && input.owners_total >= 1 && input.owners_notifiable === input.owners_total },
+    { code: "cooling_off_valid", ok: cooling.ok }
   ];
   const grant = input.capabilities === undefined ? null : evaluateSuccessionCapabilities(input.capabilities, input.capability_days ?? SUCCESSION_CAPABILITY_DEFAULT_DAYS);
-  if (grant !== null) checks.push({ code: "capabilities_valid", ok: grant.ok, severity: "blocking" });
+  if (grant !== null) checks.push({ code: "capabilities_valid", ok: grant.ok });
   const clockOk = Number.isFinite(input.now_ms);
-  const blocked = !checks.every((check) => check.ok || check.severity === "warning") || !start.ok || !cooling.ok || !clockOk;
+  const blocked = !checks.every((check) => check.ok) || !start.ok || !cooling.ok || !clockOk;
   if (blocked) return { ready: false, checks, timeline: [], earliest_completion_ms: null, capabilities_expire_at_ms: null, expires_at_ms: null };
   const approvalsAfter = Number.isFinite(input.approvals_after_cooling_s) && (input.approvals_after_cooling_s as number) >= 0 ? (input.approvals_after_cooling_s as number) : 3_600;
   const coolingEnd = input.now_ms + cooling.seconds * 1000;
@@ -194,7 +197,7 @@ export function simulateSuccession(input: SuccessionSimulationInput): Succession
         { state: "awaiting_approval", at_ms: coolingEnd }, { state: "approved", at_ms: approved }, { state: "completed", at_ms: approved }
       ]
     : [{ state: "requested", at_ms: input.now_ms }, { state: "notifying", at_ms: input.now_ms }, { state: "cooling_off", at_ms: input.now_ms }, { state: "awaiting_approval", at_ms: coolingEnd }, { state: "expired", at_ms: input.now_ms + lifetimeMs }];
-  checks.push({ code: "completion_feasible", ok: feasible, severity: "blocking" });
+  checks.push({ code: "completion_feasible", ok: feasible });
   return {
     ready: feasible,
     checks,

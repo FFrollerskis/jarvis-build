@@ -141,11 +141,14 @@ export class RecoveryService {
     return this.createRequest(input, input.kind);
   }
 
-  /** Delt av `request` og `SuccessionService`: samme sjekker, samme trinn; kind-spesifikke krav (succession) er kalleren sitt ansvar FØR dette. */
-  async createRequest(input: RecoveryRequestInput, kind: RecoveryKind, extra?: { readonly succession?: { readonly trigger: string; readonly proof_kind: string; readonly proof_ref: string } }): Promise<RecoveryRequestOutcome> {
+  /**
+   * Delt av `request` og `SuccessionService`: samme sjekker, samme trinn; kind-spesifikke krav (succession) er kalleren sitt ansvar FØR dette. Nedkjølingen for en succession velges per start (`extra.cooling_off_s`; null = standard 72 t; gulv 24 t) og er
+   * IKKE det samme som den konfigurerte nedkjølingen for vanlig recovery (`JARVIS_MC_RECOVERY_COOLING_OFF_S`, 1 t til 30 døgn): en kort konfigurasjon for vanlig recovery skal aldri gjøre en succession umulig, og aldri forkorte den.
+   */
+  async createRequest(input: RecoveryRequestInput, kind: RecoveryKind, extra?: { readonly succession?: { readonly trigger: string; readonly proof_kind: string; readonly proof_ref: string }; readonly cooling_off_s?: number | null }): Promise<RecoveryRequestOutcome> {
     const { tenant_id: tenantId, person_id: personId } = input;
     const sourceRef = input.source === undefined || input.source === "" ? null : sha256(`${tenantId}|${input.source}`);
-    const cooling = coolingOffSeconds(kind, this.options.coolingOffS ?? null);
+    const cooling = coolingOffSeconds(kind, kind === "succession" ? (extra?.cooling_off_s ?? null) : (this.options.coolingOffS ?? null));
     if (!cooling.ok) return { ok: false, code: "cooling_off_invalid" };
 
     const checks = await withTenantTransaction(this.options.pool, tenantId, async (client) => {

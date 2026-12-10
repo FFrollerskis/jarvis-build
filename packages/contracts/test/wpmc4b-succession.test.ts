@@ -24,7 +24,7 @@ import {
 const NOW = Date.parse("2026-12-03T06:00:00.000Z");
 const DAY = 86_400_000;
 const start = (patch: Partial<SuccessionStartFacts> = {}): SuccessionStartFacts => ({
-  recovery_enabled: true, tenant_enabled: true, trigger: "owner_unreachable", proof_kind: "custodian_attestation", proof_ref: "attest-2026-001", subject_is_owner: true, custodians_active: 2, cooling_off_s: null, ...patch
+  recovery_enabled: true, tenant_enabled: true, trigger: "owner_unreachable", proof_kind: "custodian_attestation", proof_ref: "attest-2026-001", subject_is_owner: true, custodians_active: 2, owners_total: 2, owners_notifiable: 2, cooling_off_s: null, ...patch
 });
 
 describe("A: lukkede lister (håndskrevet)", () => {
@@ -73,6 +73,12 @@ describe("B: startkontrollen (første brudd vinner)", () => {
     expect(evaluateSuccessionStart(start({ custodians_active: 1 }))).toEqual({ ok: false, code: "custodians_insufficient" });
     expect(evaluateSuccessionStart(start({ custodians_active: 0 }))).toEqual({ ok: false, code: "custodians_insufficient" });
     expect(evaluateSuccessionStart(start({ custodians_active: Number.NaN }))).toEqual({ ok: false, code: "custodians_insufficient" });
+    // ALLE eiere må kunne varsles: en eier uten kontakt kan ikke avbryte, så start nektes (også ved ugyldige tall: fail closed)
+    expect(evaluateSuccessionStart(start({ owners_notifiable: 1 }))).toEqual({ ok: false, code: "owner_not_notifiable" });
+    expect(evaluateSuccessionStart(start({ owners_total: 0, owners_notifiable: 0 }))).toEqual({ ok: false, code: "owner_not_notifiable" });
+    expect(evaluateSuccessionStart(start({ owners_total: 3, owners_notifiable: 4 }))).toEqual({ ok: false, code: "owner_not_notifiable" });
+    expect(evaluateSuccessionStart(start({ owners_total: Number.NaN, owners_notifiable: Number.NaN }))).toEqual({ ok: false, code: "owner_not_notifiable" });
+    expect(evaluateSuccessionStart(start({ owners_total: 1, owners_notifiable: 1 })).ok).toBe(true);
     expect(evaluateSuccessionStart(start({ cooling_off_s: 86_399 }))).toEqual({ ok: false, code: "cooling_off_invalid" });
     expect(evaluateSuccessionStart(start({ cooling_off_s: 3_600 }))).toEqual({ ok: false, code: "cooling_off_invalid" });
     expect(evaluateSuccessionStart(start({ cooling_off_s: 2_592_001 }))).toEqual({ ok: false, code: "cooling_off_invalid" });
@@ -156,12 +162,18 @@ describe("D: simulate (tørrkjøring med injisert klokke)", () => {
     }
   });
 
-  it("en eier uten kontakt er en ADVARSEL (ikke blokkerende): klar, men all_owners_notifiable svikter; ingen eiere er også en advarsel", () => {
+  it("en eier uten kontakt BLOKKERER (ingen advarsel): ikke klar, ingen tidslinje, og kun all_owners_notifiable svikter; ingen eiere er også blokkerende", () => {
     const out = simulateSuccession(sim({ owners_notifiable: 1 }));
-    expect(out.ready).toBe(true);
+    expect(out.ready).toBe(false);
     expect(failed(out)).toEqual(["all_owners_notifiable"]);
-    expect(out.checks.find((c) => c.code === "all_owners_notifiable")?.severity).toBe("warning");
+    expect(out.timeline).toEqual([]);
     expect(failed(simulateSuccession(sim({ owners_total: 0, owners_notifiable: 0 })))).toEqual(["all_owners_notifiable"]);
+    expect(simulateSuccession(sim({ owners_total: 3, owners_notifiable: 3 })).ready).toBe(true);
+  });
+
+  it("hver kontroll er bare ok/ikke ok (ingen alvorlighetsgrad som kan nedgradere en feil)", () => {
+    const out = simulateSuccession(sim());
+    for (const check of out.checks) expect(Object.keys(check).sort()).toEqual(["code", "ok"]);
   });
 
   it("en godkjenningstid som ligger etter levetiden er ikke gjennomførbar: expired i tidslinjen, ready=false", () => {
