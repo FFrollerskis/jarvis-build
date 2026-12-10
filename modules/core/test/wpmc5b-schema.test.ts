@@ -319,7 +319,7 @@ describe("C: innsettingsvakten og kravet om hendelse (utsatt)", () => {
     expect(await attempt("rotating", "rotation_required", {}, "rotation_required")).toMatch(/^23514.*(chain_broken|illegal)/); // fra-status passer ikke (raden var active)
     expect(await attempt("active", "revoked", {}, "rotation_required")).toMatch(/^23514.*state_mismatch/); // raden ble satt til noe annet enn hendelsens til-status
     expect(await attempt("active", "rotation_required", { reason: "free text" })).toMatch(/^23514/); // arsakskode utenfor lista
-    expect(await attempt("active", "rotation_required", { actor: "tobias" })).toMatch(/^23514/); // aktor uten prefiks
+    expect(await attempt("active", "rotation_required", { actor: "owner-without-prefix" })).toMatch(/^23514/); // aktor uten prefiks
     expect(await attempt("active", "rotation_required", { correlation: "has space" })).toMatch(/^23514/);
     expect(await attempt("active", "rotation_required", {})).toBe("OK");
     expect((await db.admin.query("SELECT status FROM secret_refs WHERE secret_ref_id = $1", [r.id])).rows[0]!.status).toBe("rotation_required");
