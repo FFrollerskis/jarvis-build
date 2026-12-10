@@ -25,7 +25,10 @@ const TIER1_TABLES = [
   "approvals", "audit_events", "cost_events", "memory_sources", "memory_items",
   "memory_versions", "entities", "relations", "memory_item_entities", "summaries",
   "embeddings", "decisions", "commitments", "deadlines", "tool_executions", "artifacts",
-  "knowledge_documents", "knowledge_embeddings", "erasure_requests", "erasure_fingerprints"
+  "knowledge_documents", "knowledge_embeddings", "erasure_requests", "erasure_fingerprints",
+  // WP-MC4b (HF3 MC-4 del b, migrasjon 167/168): KONFIGURASJONEN som strammer sikkerheten følger med i backup/restore, ellers ville en restore stille løse den: de versjonerte lock-tersklene (`org_lock_policies`; uten dem faller en skjerpet organisasjon tilbake til kode-standarden),
+  // gjenopprettingskontaktene (pekere, aldri verdier) og succession-oppsettet (aktivering og custodians). Selve forløpene (`recovery_requests`, godkjenninger, varsler, `succession_capabilities`, `approval_prompt_events`) er flyktig bevis med revisjonsloggen (`audit_events`) som varig spor: en restore starter uten åpne forløp (fail closed).
+  "org_lock_policies", "recovery_contacts", "succession_tenants", "succession_custodians"
 ];
 
 export class BackupService {
