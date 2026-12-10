@@ -2,44 +2,51 @@ import { createHash } from "node:crypto";
 import type pg from "pg";
 import { z } from "zod";
 import {
-  CAPABILITY_REGISTRY_COMPONENT_ID, CAPABILITY_SLUG_FORMAT, CAPABILITY_STATE_CHANGED_EVENT, CapabilityActorSchema, CapabilityIdSchema, CapabilityRefSchema, CapabilitySha256Schema, CapabilitySourceSchema,
-  CapabilityStateChangedPayloadSchema, CapabilityStateSchema, CapabilityVersionSchema, CatalogEntrySchema, CatalogGapSchema, canonicalStringify, verifyCapabilityChain, type ActivationAuthorityPort, type ActivationBinding,
-  type ActivationVerdict, type CapabilityActor, type CapabilityCatalogPort, type CapabilityOrigin, type CapabilityTransitionView, type CatalogEntry, type CatalogGap, type EventEnvelope, type JsonValue
+  CAPABILITY_REGISTRY_COMPONENT_ID, CAPABILITY_SLUG_FORMAT, CAPABILITY_STATE_CHANGED_EVENT, CAPABILITY_STATE_CHANGED_SCHEMA_VERSION, CapabilityActorSchema, CapabilityIdSchema, CapabilityRefSchema,
+  CapabilitySha256Schema, CapabilitySourceSchema, CapabilityStateChangedPayloadSchema, CapabilityStateSchema, CapabilityTraceRefSchema, CapabilityVersionSchema, CatalogEntrySchema, CatalogGapSchema, capabilityEventVersion,
+  isReservedCapabilityKey, newSpanId, newTraceId, verifyCapabilityChain, type ActivationAuthorityPort, type ActivationBinding, type CapabilityActivationClass, type CapabilityActor,
+  type CapabilityCatalogPort, type CapabilityEClass, type CapabilityOrigin, type CapabilityTransitionView, type CatalogEntry, type CatalogGap
 } from "@jarvis/contracts";
-import { EventWriter, withTenantTransaction, writeAudit } from "@jarvis/core";
+import { appendEventV2, scanStructuredForSecrets, withTenantTransaction, writeAudit } from "@jarvis/core";
 import { CapabilityRegistryError, type RegistryReason } from "./errors.ts";
-import { assessEdge, checkApproval, policyRefsFor, validateEvidence, type Evidence } from "./lifecycle.ts";
-import { cryptoIds, type CapabilityEventPublisher, type RegistryClock, type RegistryIds } from "./ports.ts";
-import { resolveRegistrationClasses, toolFacts, type RegistrationClasses, type ToolFacts } from "./risk.ts";
+import { canonicalJson } from "./json.ts";
+import { assessEdge, checkApproval, policyRefsFor, PortVerdictSchema, validateEvidence, type Evidence, type PortVerdict } from "./lifecycle.ts";
+import { cryptoIds, type CapabilityEventDraft, type CapabilityEventPublisher, type RegistryClock, type RegistryIds } from "./ports.ts";
+import { currentClasses, maxE, maxRisk, resolveRegistrationClasses, toolFacts, type RegistrationClasses, type ToolFacts } from "./risk.ts";
 import { compareVersions, grandfatheredCapabilityId, hashSpecText, parseSkillSpec, specFromStoredText, specHash, type SkillSpec } from "./skill.ts";
 import {
   exportChain, findSkillById, findSkillBySlug, findTransitionByApproval, findTransitionByIdempotencyKey, findVersionHead, hasGrandfathered, insertSkill, insertTransition, insertVersion, lockTenant, readHead,
-  verifyInDatabase, versionHeads
+  verifyInDatabase, versionHeads, type VersionHead
 } from "./store.ts";
 
 /**
  * WP-EV18 K3/K6/K7/K8: SKRIVE-FLATEN (`@jarvis/capability-registry/writer`): livssykluskoden, registrering, seeding og verifisering. Kun listede kallere kan importere den (importgraf-vakten); `modules/{tool-gateway,policy,core}` importerer
  * aldri pakken. Tjenesten krever `ActivationAuthorityPort`, katalogporten og en injisert `RegistryClock`.
  *
- * ÉN OVERGANG, i denne rekkefølgen (hver kontroll feiler lukket med en stabil DX0-kode): (1) idempotens (samme nøkkel gir samme resultat, aldri en ny rad); (2) skillen og versjonen finnes, og `expected_prev_hash` er versjonens hode
- * (optimistisk samtidighet); (3) den rene vakten `assessEdge` (kant, aktør, klasse); (4) godkjenningen (kanter som krever den) verifiseres mot autoriteten UTENFOR databaselåsen, og HVERT felt sammenlignes på nytt mot det som venter
- * (tenant, skill, versjon, `spec_hash`, måltilstand), med utløp og at godkjenneren er aktøren; ellers valideres beviset (kun refs/enum/hash, skannet for hemmeligheter); (5) i én transaksjon under tenantens advisory-lås: kontrollene
- * gjentas mot databasens egen tilstand, godkjenningens engangsbruk sjekkes, en eventuell tidligere ACTIVE versjon avvikles FØRST (maks én ACTIVE), raden(e) settes inn (triggeren er siste skanse og setter seq/hash/tid), og `audit_events`
- * skrives i samme transaksjon; (6) ETTER commit sendes `CapabilityStateChanged` via `EventWriter` (idempotency_key = entry_hash; en feil her endrer ikke overgangen: `transitionsSince` er den autoritative strømmen).
- * Avslåtte overganger skrives også til revisjonen (`capability_registry.transition_denied`), så et forsøk på å sette ACTIVE aldri er stille.
+ * ÉN OVERGANG, i denne rekkefølgen (hver kontroll feiler lukket med en stabil DX0-kode): (1) idempotens (samme nøkkel gir samme resultat, aldri en ny rad; en gjentakelse sender hendelsen på nytt, idempotent); (2) skillen og versjonen finnes, og
+ * `expected_prev_hash` er versjonens hode (optimistisk samtidighet); (3) den rene vakten `assessEdge` (kant, aktør, klasse), og for APPROVED og ACTIVE på nytt med MAKS(lagret klasse, klassen utledet av katalogen NÅ); (4) godkjenningen (kanter
+ * som krever den) verifiseres mot autoriteten UTENFOR databaselåsen, svaret parses STRENGT til en frisk kopi, og HVERT felt sammenlignes på nytt mot det som venter (tenant, skill, versjon, `spec_hash`, måltilstand), med utløp og at
+ * godkjenneren er aktøren; ellers valideres beviset (kun refs/enum/hash, skannet for hemmeligheter); (5) i én transaksjon under tenantens advisory-lås: kontrollene gjentas mot databasens egen tilstand, godkjenningens engangsbruk sjekkes,
+ * en eventuell tidligere ACTIVE versjon avvikles FØRST (maks én ACTIVE), raden(e) settes inn (triggeren er siste skanse og setter seq/hash/tid), og `audit_events` skrives i samme transaksjon; (6) ETTER commit sendes
+ * `CapabilityStateChanged` som en EventEnvelope v2 via `appendEventV2` (dedupe_key = entry_hash; en feil her endrer ikke overgangen: `transitionsSince` er den autoritative strømmen).
+ * Avslåtte overganger og registreringer skrives også til revisjonen (`capability_registry.transition_denied`/`register_denied`, kun faste koder og skannede refs), så et forsøk på å sette ACTIVE eller smugle inn E3 aldri er stille.
  */
 
-/** Sender hendelsen med den eksisterende, idempotente `EventWriter` (samme-transaksjon-utboks via DX1 er DEFERRED). */
+/** Sender hendelsen som en EventEnvelope v2 med DX1s idempotente skriver (`appendEventV2`; samme-transaksjon-utboks er DEFERRED): samme `dedupe_key` og samme innhold gir `duplicate`, aldri en dobbel sending. */
 export class EventWriterPublisher implements CapabilityEventPublisher {
-  private readonly writer: EventWriter;
+  constructor(private readonly pool: pg.Pool) {}
 
-  constructor(pool: pg.Pool) {
-    this.writer = new EventWriter(pool);
+  async publish(event: CapabilityEventDraft): Promise<void> {
+    const result = await appendEventV2(this.pool, event);
+    // Samme nøkkel med ANNET innhold er en konflikt (skal aldri skje: nøkkelen er radens hash); den rapporteres som en feilet utsending, aldri som levert.
+    if (result.status === "conflict") throw new CapabilityRegistryError("idempotency_conflict", "event");
   }
+}
 
-  async publish(event: EventEnvelope): Promise<void> {
-    await this.writer.append(event);
-  }
+/** Verdien, men kun hvis hemmelighetsskanneren ikke finner noe i den: ellers en FAST kode (aldri den rå verdien). Brukes for alt en kaller har bestemt som havner i `audit_events`-kolonner eller nyttelast på avslagsstiene. */
+const REDACTED = "redacted";
+function auditSafe(value: string): string {
+  return scanStructuredForSecrets({ v: value }).findings.length > 0 ? REDACTED : value;
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -51,8 +58,9 @@ const common = {
   tenant_id: Tenant,
   actor: CapabilityActorSchema,
   source: CapabilitySourceSchema,
-  task_id: CapabilityRefSchema.optional(),
-  session_id: CapabilityRefSchema.optional(),
+  // `task_id` og `session_id` havner i hendelsen: de må være refs HF6 kan lese (ikke URL, personlig kategori eller rene tall; `wpev18-events.test.ts` pinner pariteten mot CI0).
+  task_id: CapabilityTraceRefSchema.optional(),
+  session_id: CapabilityTraceRefSchema.optional(),
   idempotency_key: CapabilityRefSchema
 };
 
@@ -86,8 +94,8 @@ const SeedInputSchema = z
   .object({
     tenant_id: Tenant,
     source: CapabilitySourceSchema,
-    task_id: CapabilityRefSchema.optional(),
-    session_id: CapabilityRefSchema.optional(),
+    task_id: CapabilityTraceRefSchema.optional(),
+    session_id: CapabilityTraceRefSchema.optional(),
     catalog_ref: CapabilityRefSchema.default("catalog.baseline"),
     discovery_actor_ref: z.string().regex(/^service:[A-Za-z0-9._-]{1,128}$/).default("service:catalog-sync")
   })
@@ -167,6 +175,16 @@ function parseInput<S extends z.ZodTypeAny>(schema: S, input: unknown): z.output
   return parsed.data as z.output<S>;
 }
 
+/** Nøkler med registerets egne prefikser (`sup.`, `seed.`, `drift.`) er aldri en kallers: en forhåndsbrukt nøkkel kunne ellers blokkert en aktivering eller avbrutt en seeding varig (A-L1/B-L6). */
+function assertCallerKey(key: string): void {
+  if (isReservedCapabilityKey(key)) throw new CapabilityRegistryError("key_reserved");
+}
+
+/** Nøkkelen en aktivering bruker for avviklingen av forrige ACTIVE: avledet (hashet) så en lang kallernøkkel aldri sprenger lengdegrensen, og i registerets eget prefiksrom (`sup.`) så den aldri kolliderer med en kallers. */
+export function supersedeKey(callerKey: string): string {
+  return `sup.${createHash("sha256").update(callerKey, "utf8").digest("hex").slice(0, 40)}`;
+}
+
 /** En person er `user:`; alt annet (pipeline, seed, læring) er `service:`. En feilmerket aktør er ikke tillatt. */
 function assertActorRef(actor: CapabilityActor): void {
   const isPerson = actor.ref.startsWith("user:");
@@ -176,12 +194,26 @@ function assertActorRef(actor: CapabilityActor): void {
 const personOf = (actor: CapabilityActor): string => (actor.ref.startsWith("user:") ? actor.ref.slice("user:".length) : "system");
 const keyOf = (ref: { tool_id: string; action: string }): string => `${ref.tool_id}.${ref.action}`;
 
+/** `tool_id.action` for hver verktøyreferanse i en lagret spesifikasjonstekst; tomt når teksten ikke lar seg lese (tukling kan aldri gi en falsk «finnes»). */
+function toolRefsOfStoredSpec(text: string): string[] {
+  try {
+    const parsed = JSON.parse(text) as { tool_refs?: unknown };
+    if (!Array.isArray(parsed.tool_refs)) return [];
+    return parsed.tool_refs.flatMap((ref: unknown) => {
+      const r = ref as { tool_id?: unknown; action?: unknown } | null;
+      return r !== null && typeof r === "object" && typeof r.tool_id === "string" && typeof r.action === "string" ? [`${r.tool_id}.${r.action}`] : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
 /** SHA-256 over de sorterte katalogfaktaene (uten `source`): baseline-digesten som seedet evidens bærer. */
 export function baselineDigest(entries: readonly CatalogEntry[]): string {
   const stable = [...entries]
     .map((e) => ({ action: e.action, effect: e.effect, network: e.network, risk: e.risk, sensitivity: e.sensitivity, step_up_required: e.step_up_required, tool_id: e.tool_id }))
     .sort((a, b) => (keyOf(a) < keyOf(b) ? -1 : keyOf(a) > keyOf(b) ? 1 : 0));
-  return createHash("sha256").update(canonicalStringify(stable as unknown as JsonValue), "utf8").digest("hex");
+  return createHash("sha256").update(canonicalJson(stable), "utf8").digest("hex");
 }
 
 interface CreateArgs {
@@ -223,9 +255,20 @@ export class CapabilityLifecycleService {
   /** Registrerer en NY skill med sin første versjon i DISCOVERED. Klassen utledes fra katalogen; en påstått lavere klasse og E3 avvises. */
   async registerSkill(input: RegisterSkillInput): Promise<RegisterResult> {
     const p = parseInput(RegisterSkillInputSchema, input);
+    try {
+      return await this.registerSkillChecked(p);
+    } catch (error) {
+      if (error instanceof CapabilityRegistryError) await this.auditRegisterDenied(p, "register_skill", error);
+      throw error;
+    }
+  }
+
+  private async registerSkillChecked(p: z.output<typeof RegisterSkillInputSchema>): Promise<RegisterResult> {
+    assertCallerKey(p.idempotency_key);
     assertActorRef(p.actor);
     const spec = parseSkillSpec(p.spec);
-    const classes = resolveRegistrationClasses(spec, await this.factsFor(spec));
+    const catalog = await this.catalogByKey();
+    const classes = resolveRegistrationClasses(spec, this.factsFrom(catalog, spec));
     const origin: CapabilityOrigin = p.actor.kind === "owner" ? "manual" : "discovered";
     const edge = assessEdge({ from: null, to: "DISCOVERED", actor: p.actor.kind, activation_class: classes.activation_class, origin });
     if (!edge.ok) throw new CapabilityRegistryError(edge.reason);
@@ -234,6 +277,8 @@ export class CapabilityLifecycleService {
       await lockTenant(client, p.tenant_id);
       const replay = await findTransitionByIdempotencyKey(client, p.tenant_id, p.idempotency_key);
       if (replay !== null) return this.replayOfRegistration(client, p.tenant_id, replay, { actor: p.actor, version: p.version, slug: p.slug, ev_capability_id: null, spec_hash: specHash(spec) });
+      // `tool.action` er slug-en til verktøyets EGEN (grandfathered) skill: en annen skill kan ikke ta den, så seeding aldri blokkeres av et navn (A-L5).
+      if (catalog.has(p.slug)) throw new CapabilityRegistryError("slug_reserved");
       if ((await findSkillBySlug(client, p.tenant_id, p.slug)) !== null) throw new CapabilityRegistryError("slug_taken");
       const entry = await this.createRows(client, p.tenant_id, {
         newSkill: { id, slug: p.slug, origin }, id, version: p.version, spec, classes, actor: p.actor, to: "DISCOVERED", evidence: { kind: "registration", source_ref: p.source_ref },
@@ -246,6 +291,16 @@ export class CapabilityLifecycleService {
   /** Registrerer en NY versjon av en eksisterende skill (strengt høyere enn alle eksisterende), alltid fra DISCOVERED: en tidligere versjons tilstand arves aldri. */
   async registerVersion(input: RegisterVersionInput): Promise<RegisterResult> {
     const p = parseInput(RegisterVersionInputSchema, input);
+    try {
+      return await this.registerVersionChecked(p);
+    } catch (error) {
+      if (error instanceof CapabilityRegistryError) await this.auditRegisterDenied(p, "register_version", error);
+      throw error;
+    }
+  }
+
+  private async registerVersionChecked(p: z.output<typeof RegisterVersionInputSchema>): Promise<RegisterResult> {
+    assertCallerKey(p.idempotency_key);
     assertActorRef(p.actor);
     const spec = parseSkillSpec(p.spec);
     const classes = resolveRegistrationClasses(spec, await this.factsFor(spec));
@@ -283,6 +338,7 @@ export class CapabilityLifecycleService {
   }
 
   private async transitionChecked(p: z.output<typeof TransitionInputSchema>): Promise<TransitionResult> {
+    assertCallerKey(p.idempotency_key);
     assertActorRef(p.actor);
     const tenant = p.tenant_id;
 
@@ -299,16 +355,24 @@ export class CapabilityLifecycleService {
     if (early.target === null) throw new CapabilityRegistryError("version_unknown");
     if (early.target.head_hash !== p.expected_prev_hash) throw new CapabilityRegistryError("concurrent_transition");
 
-    // (3) den rene vakten
-    const edge = assessEdge({ from: early.target.state, to: p.to_state, actor: p.actor.kind, activation_class: early.target.activation_class, origin: early.skill.origin });
+    // (3) den rene vakten: kant, aktør og klasse med den LAGREDE klassen; for APPROVED og ACTIVE så på nytt med maks(lagret, utledet av katalogen NÅ), slik at en klasse som er hevet siden registreringen (verktøyet ble D/slette) krever eierens signatur
+    // (B-L2). Et verktøy som er borte fra katalogen ved aktivering er et avslag (`tool_ref_unknown`), aldri en stille bruk av gammel klasse.
+    let edge = assessEdge({ from: early.target.state, to: p.to_state, actor: p.actor.kind, activation_class: early.target.activation_class, origin: early.skill.origin });
     if (!edge.ok) throw new CapabilityRegistryError(edge.reason);
+    let riskClass: string = early.target.risk_class;
+    if (p.to_state === "APPROVED" || p.to_state === "ACTIVE") {
+      const effective = await this.classesForActivation(early.target);
+      riskClass = effective.risk_class;
+      edge = assessEdge({ from: early.target.state, to: p.to_state, actor: p.actor.kind, activation_class: effective.activation_class, origin: early.skill.origin });
+      if (!edge.ok) throw new CapabilityRegistryError(edge.reason);
+    }
     const rule = edge.rule;
 
     // (4) godkjenning (utenfor databaselåsen) eller bevis
     let evidence: Evidence;
     let approvalRef: string | null = null;
     let expected: ActivationBinding | null = null;
-    let verdict: ActivationVerdict | null = null;
+    let verdict: PortVerdict | null = null;
     if (rule.approval) {
       if (p.approval_ref === undefined) throw new CapabilityRegistryError("approval_missing");
       if (p.evidence !== undefined) throw new CapabilityRegistryError("evidence_invalid", "unexpected");
@@ -341,7 +405,7 @@ export class CapabilityLifecycleService {
         for (const other of (await versionHeads(client, tenant, [p.ev_capability_id])).filter((v) => v.version !== p.version && v.state === "ACTIVE")) {
           superseded = await insertTransition(client, tenant, {
             id: p.ev_capability_id, version: other.version, from: "ACTIVE", to: "DEPRECATED", actor_kind: p.actor.kind, actor_ref: p.actor.ref, source: p.source, task_id: p.task_id ?? null,
-            session_id: p.session_id ?? null, approval_ref: null, idempotency_key: `sup.${createHash("sha256").update(p.idempotency_key, "utf8").digest("hex").slice(0, 40)}`, evidence: { kind: "deprecation", reason_code: "superseded", superseded_by: p.version }
+            session_id: p.session_id ?? null, approval_ref: null, idempotency_key: supersedeKey(p.idempotency_key), evidence: { kind: "deprecation", reason_code: "superseded", superseded_by: p.version }
           });
           await this.auditTransition(client, tenant, superseded, other.risk_class, p.actor, p.task_id, p.session_id);
         }
@@ -350,7 +414,7 @@ export class CapabilityLifecycleService {
         id: p.ev_capability_id, version: p.version, from: target.state, to: p.to_state, actor_kind: p.actor.kind, actor_ref: p.actor.ref, source: p.source, task_id: p.task_id ?? null, session_id: p.session_id ?? null,
         approval_ref: approvalRef, idempotency_key: p.idempotency_key, evidence
       });
-      await this.auditTransition(client, tenant, entry, target.risk_class, p.actor, p.task_id, p.session_id);
+      await this.auditTransition(client, tenant, entry, riskClass, p.actor, p.task_id, p.session_id);
       return { replay: null, entry, superseded };
     });
     if (committed.replay !== null) return this.replayOfTransition(p, committed.replay);
@@ -364,22 +428,55 @@ export class CapabilityLifecycleService {
     return { entry, superseded: committed.superseded, replayed: false, events };
   }
 
-  private async verifyWithAuthority(approvalRef: string, expected: ActivationBinding): Promise<ActivationVerdict> {
+  /**
+   * Svaret fra aktiveringsautoriteten er INNDATA fra en annen komponent og er aldri en godkjenning før det er parset STRENGT (B-L1): `ok` er den boolske `true`/`false`, ingen ekstra felt, en komplett godkjenning eller en årsak fra det lukkede ordforrådet.
+   * Parsingen gir en FRISK kopi som leses én gang (en getter som endrer verdi, eller et objekt som endres etterpå, har ingen effekt). Et kast, `undefined`, `null` eller feil form er et strukturert avslag (`approval_rejected`) og revideres; portens
+   * egen tekst ekkoes aldri.
+   */
+  private async verifyWithAuthority(approvalRef: string, expected: ActivationBinding): Promise<PortVerdict> {
+    let raw: unknown;
     try {
-      return await this.authority.verify(approvalRef, expected);
+      raw = await this.authority.verify(approvalRef, expected);
     } catch {
       // En port som kaster er ikke en godkjenning (fail-closed); feilens innhold gjengis aldri.
       return { ok: false, reason: "unavailable" };
     }
+    try {
+      const parsed = PortVerdictSchema.safeParse(raw);
+      return parsed.success ? parsed.data : { ok: false, reason: "malformed" };
+    } catch {
+      // Selv å LESE svaret kan kaste (en getter som kaster): samme avslag.
+      return { ok: false, reason: "malformed" };
+    }
   }
 
-  /** En replay er lov kun for SAMME overgang: samme skill, versjon, måltilstand, aktør og (når oppgitt) samme godkjenning. Beviset sammenlignes ikke (det kan være en ny kjøring-ref ved en retry). */
-  private replayOfTransition(p: z.output<typeof TransitionInputSchema>, existing: CapabilityTransitionView): TransitionResult {
+  /** Klassene en overgang til APPROVED eller ACTIVE gjelder: maks(lagret, utledet av katalogen NÅ). Kaster `tool_ref_unknown` når et verktøy er borte, og feiler lukket (`spec_invalid`/`spec_hash_mismatch`) når den lagrede spesifikasjonen ikke lar seg lese. */
+  private async classesForActivation(target: VersionHead): Promise<{ risk_class: VersionHead["risk_class"]; activation_class: CapabilityActivationClass }> {
+    const spec = specFromStoredText(target.spec);
+    const now = currentClasses(spec, await this.factsFor(spec));
+    return {
+      risk_class: maxRisk(target.risk_class, now.risk_class),
+      activation_class: maxE<CapabilityEClass>(target.activation_class, now.activation_class) as CapabilityActivationClass
+    };
+  }
+
+  /**
+   * En replay er lov kun for SAMME overgang: samme skill, versjon, måltilstand, aktør og (når oppgitt) samme godkjenning. Beviset sammenlignes ikke (det kan være en ny kjøring-ref ved en retry). Hendelsen kan ha gått tapt første gang
+   * (utboksen feilet etter commit): en gjentakelse sender den (og avviklingen av forrige ACTIVE, hvis det var en) på nytt, IDEMPOTENT (`dedupe_key` = `entry_hash` og samme innhold gir `duplicate`), så reparasjonsstien er å kalle på nytt med samme nøkkel (B-L8).
+   */
+  private async replayOfTransition(p: z.output<typeof TransitionInputSchema>, existing: CapabilityTransitionView): Promise<TransitionResult> {
     const same =
       existing.ev_capability_id === p.ev_capability_id && existing.version === p.version && existing.to_state === p.to_state && existing.actor_kind === p.actor.kind && existing.actor_ref === p.actor.ref &&
       (p.approval_ref === undefined || existing.approval_ref === p.approval_ref);
     if (!same) throw new CapabilityRegistryError("idempotency_conflict");
-    return { entry: existing, superseded: null, replayed: true, events: [] };
+    const superseded = await withTenantTransaction(this.pool, p.tenant_id, (client) => findTransitionByIdempotencyKey(client, p.tenant_id, supersedeKey(p.idempotency_key)));
+    const task = existing.task_id ?? undefined;
+    const session = existing.session_id ?? undefined;
+    const events = await this.publish(p.tenant_id, p.actor, task, session, [
+      ...(superseded !== null ? [{ entry: superseded, evidence: superseded.evidence as unknown as Evidence, approval_ref: superseded.approval_ref }] : []),
+      { entry: existing, evidence: existing.evidence as unknown as Evidence, approval_ref: existing.approval_ref }
+    ]);
+    return { entry: existing, superseded, replayed: true, events };
   }
 
   /**
@@ -425,28 +522,29 @@ export class CapabilityLifecycleService {
     return withTenantTransaction(this.pool, p.tenant_id, async (client) => {
       await lockTenant(client, p.tenant_id);
       const sealedBefore = await hasGrandfathered(client, p.tenant_id);
+      // Dedupe på VERKTØYREFERANSEN, ikke på navnet (A-L5): skillen med slug `tool.action` er verktøyets egen hvis en av versjonenes spesifikasjon peker på nøyaktig det verktøyet. En annen skill som har tatt navnet er en synlig konflikt
+      // (`slug_taken` i `rejected`), aldri «finnes fra før».
+      const refsBySkill = new Map<string, Set<string>>();
+      for (const head of await versionHeads(client, p.tenant_id)) {
+        const refs = refsBySkill.get(head.ev_capability_id) ?? new Set<string>();
+        for (const ref of toolRefsOfStoredSpec(head.spec)) refs.add(ref);
+        refsBySkill.set(head.ev_capability_id, refs);
+      }
       let seeded = 0;
       let discovered = 0;
       let present = 0;
       const rejected: Array<{ slug: string; reason: RegistryReason }> = [];
       for (const entry of sorted) {
         const slug = keyOf(entry);
-        if ((await findSkillBySlug(client, p.tenant_id, slug)) !== null) {
-          present += 1;
+        const existing = await findSkillBySlug(client, p.tenant_id, slug);
+        if (existing !== null) {
+          if (refsBySkill.get(existing.ev_capability_id)?.has(slug) === true) present += 1;
+          else rejected.push({ slug, reason: "slug_taken" });
           continue;
         }
         const spec = parseSkillSpec({ tool_refs: [{ tool_id: entry.tool_id, action: entry.action }] });
         const facts: ToolFacts = toolFacts(entry);
-        if (!sealedBefore) {
-          const id = grandfatheredCapabilityId(slug);
-          await this.createRows(client, p.tenant_id, {
-            newSkill: { id, slug, origin: "grandfathered" }, id, version: "1.0.0", spec, classes: resolveRegistrationClasses(spec, [facts], { allowE3: true }), actor: seedActor, to: "ACTIVE",
-            evidence: { kind: "baseline", baseline_digest: digest, catalog_ref: p.catalog_ref }, source: p.source, task_id: p.task_id ?? null, session_id: p.session_id ?? null,
-            idempotency_key: `seed.${short}.${id.slice(4, 16)}`
-          });
-          seeded += 1;
-          continue;
-        }
+        // E3 (authority/credentials) seedes ALDRI som ACTIVE, uansett om dette er tenantens første seeding eller ikke (B-M2/A-L5): det rapporteres synlig i `rejected`. En frosset baseline venter på eierens signerte forsegling (DEFERRED).
         let classes: RegistrationClasses;
         try {
           classes = resolveRegistrationClasses(spec, [facts]);
@@ -456,6 +554,16 @@ export class CapabilityLifecycleService {
             continue;
           }
           throw error;
+        }
+        if (!sealedBefore) {
+          const id = grandfatheredCapabilityId(slug);
+          await this.createRows(client, p.tenant_id, {
+            newSkill: { id, slug, origin: "grandfathered" }, id, version: "1.0.0", spec, classes, actor: seedActor, to: "ACTIVE",
+            evidence: { kind: "baseline", baseline_digest: digest, catalog_ref: p.catalog_ref }, source: p.source, task_id: p.task_id ?? null, session_id: p.session_id ?? null,
+            idempotency_key: `seed.${short}.${id.slice(4, 16)}`
+          });
+          seeded += 1;
+          continue;
         }
         const id = this.ids.newCapabilityId();
         await this.createRows(client, p.tenant_id, {
@@ -490,10 +598,15 @@ export class CapabilityLifecycleService {
     });
   }
 
-  /** Katalogfaktaene til hver verktøyreferanse i spesifikasjonen; en ukjent referanse avvises (`tool_ref_unknown`). */
-  private async factsFor(spec: SkillSpec): Promise<ToolFacts[]> {
+  /** Katalogen slik porten leverer den NÅ, indeksert på `tool_id.action` (alltid hentet på nytt: katalogen kan ha flyttet seg siden registreringen). */
+  private async catalogByKey(): Promise<Map<string, CatalogEntry>> {
     const byKey = new Map<string, CatalogEntry>();
     for (const e of await this.catalog.entries()) byKey.set(`${e.tool_id}.${e.action}`, e);
+    return byKey;
+  }
+
+  /** Katalogfaktaene til hver verktøyreferanse i spesifikasjonen; en ukjent referanse avvises (`tool_ref_unknown`). */
+  private factsFrom(byKey: ReadonlyMap<string, CatalogEntry>, spec: SkillSpec): ToolFacts[] {
     return spec.tool_refs.map((ref) => {
       const found = byKey.get(keyOf(ref));
       if (found === undefined) throw new CapabilityRegistryError("tool_ref_unknown", keyOf(ref));
@@ -501,6 +614,10 @@ export class CapabilityLifecycleService {
       if (!parsed.success) throw new CapabilityRegistryError("catalog_invalid", keyOf(ref));
       return toolFacts(parsed.data);
     });
+  }
+
+  private async factsFor(spec: SkillSpec): Promise<ToolFacts[]> {
+    return this.factsFrom(await this.catalogByKey(), spec);
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -561,21 +678,57 @@ export class CapabilityLifecycleService {
     );
   }
 
-  /** Et avslått forsøk er også revisjonsverdig (best effort, egen transaksjon: en feil her maskerer aldri den opprinnelige feilen). */
+  /**
+   * Et avslått forsøk er også revisjonsverdig (best effort, egen transaksjon: en feil her maskerer aldri den opprinnelige feilen). På avslagsstien har ingenting vært gjennom lagringens hemmelighetsvakt, så HVERT felt en kaller har bestemt
+   * (`task_id`, `session_id`, person, aktørreferanse, kilde) skannes først og erstattes med en FAST kode ved funn: en token-formet verdi havner aldri rått i en `audit_events`-kolonne (A-L3/B-L4).
+   */
   private async auditDenied(p: z.output<typeof TransitionInputSchema>, error: CapabilityRegistryError): Promise<void> {
     try {
       await withTenantTransaction(this.pool, p.tenant_id, (client) =>
         writeAudit(
           client,
-          { tenant_id: p.tenant_id, person_id: personOf(p.actor), ...(p.session_id !== undefined ? { session_id: p.session_id } : {}) },
+          { tenant_id: p.tenant_id, person_id: auditSafe(personOf(p.actor)), ...(p.session_id !== undefined ? { session_id: auditSafe(p.session_id) } : {}) },
           {
             type: "capability_registry.transition_denied",
             decision: "denied",
             reason: error.reason,
             tool_id: "capability_registry",
             action: `->${p.to_state}`,
-            ...(p.task_id !== undefined ? { task_id: p.task_id } : {}),
-            payload: { ev_capability_id: p.ev_capability_id, version: p.version, to_state: p.to_state, actor_kind: p.actor.kind, actor_ref: p.actor.ref, source: p.source, error_code: error.code }
+            ...(p.task_id !== undefined ? { task_id: auditSafe(p.task_id) } : {}),
+            payload: { ev_capability_id: p.ev_capability_id, version: p.version, to_state: p.to_state, actor_kind: p.actor.kind, actor_ref: auditSafe(p.actor.ref), source: auditSafe(p.source), error_code: error.code }
+          }
+        )
+      );
+    } catch (auditError) {
+      console.error(JSON.stringify({ msg: "capability_registry_denial_audit_failed", error: auditError instanceof Error ? auditError.name : "non_error" }));
+    }
+  }
+
+  /**
+   * Et avslått registreringsforsøk (E3 som forsøkes smuglet inn, en senket klasse, et ukjent verktøy, en reservert slug eller nøkkel, ...) er sikkerhetsrelevant og revideres (`capability_registry.register_denied`, B-L5). KUN faste koder og skannede refs:
+   * aldri slug, spesifikasjon eller verktøyreferanser (rå verdier fra en kaller).
+   */
+  private async auditRegisterDenied(
+    p: { tenant_id: string; actor: CapabilityActor; source: string; task_id?: string | undefined; session_id?: string | undefined; version: string; ev_capability_id?: string },
+    action: "register_skill" | "register_version",
+    error: CapabilityRegistryError
+  ): Promise<void> {
+    try {
+      await withTenantTransaction(this.pool, p.tenant_id, (client) =>
+        writeAudit(
+          client,
+          { tenant_id: p.tenant_id, person_id: auditSafe(personOf(p.actor)), ...(p.session_id !== undefined ? { session_id: auditSafe(p.session_id) } : {}) },
+          {
+            type: "capability_registry.register_denied",
+            decision: "denied",
+            reason: error.reason,
+            tool_id: "capability_registry",
+            action,
+            ...(p.task_id !== undefined ? { task_id: auditSafe(p.task_id) } : {}),
+            payload: {
+              version: p.version, actor_kind: p.actor.kind, actor_ref: auditSafe(p.actor.ref), source: auditSafe(p.source), error_code: error.code,
+              ...(p.ev_capability_id !== undefined ? { ev_capability_id: p.ev_capability_id } : {})
+            }
           }
         )
       );
@@ -596,23 +749,27 @@ export class CapabilityLifecycleService {
       const { entry } = item;
       if (entry.from_state === null) continue;
       try {
+        // Versjonen står som `v` + semver i hendelsen (CI0 avviser rene tall med sju sifre eller flere; Q-A), og nyttelasten parses mot kontrakten før den sendes.
         const payload = CapabilityStateChangedPayloadSchema.parse({
-          ev_capability_id: entry.ev_capability_id, prior_state: entry.from_state, new_state: entry.to_state, capability_version: entry.version, policy_refs: policyRefsFor(item.evidence, item.approval_ref)
+          ev_capability_id: entry.ev_capability_id, prior_state: entry.from_state, new_state: entry.to_state, capability_version: capabilityEventVersion(entry.version), policy_refs: policyRefsFor(item.evidence, item.approval_ref)
         });
-        const envelope: EventEnvelope = {
+        const draft: CapabilityEventDraft = {
           event_id: this.ids.newEventId(),
-          idempotency_key: entry.entry_hash,
-          occurred_at: entry.at,
-          source: CAPABILITY_REGISTRY_COMPONENT_ID,
-          type: CAPABILITY_STATE_CHANGED_EVENT,
+          event_type: CAPABILITY_STATE_CHANGED_EVENT,
+          payload_schema_version: CAPABILITY_STATE_CHANGED_SCHEMA_VERSION,
+          trace_id: newTraceId(),
+          span_id: newSpanId(),
           tenant_id: tenant,
-          ...(actor.ref.startsWith("user:") ? { person_id: personOf(actor) } : {}),
-          ...(sessionId !== undefined ? { session_id: sessionId } : {}),
+          actor_ref: actor.ref,
+          source_system: CAPABILITY_REGISTRY_COMPONENT_ID,
           ...(taskId !== undefined ? { task_id: taskId } : {}),
-          trust_level: "internal",
-          payload: payload as unknown as EventEnvelope["payload"]
+          ...(sessionId !== undefined ? { session_id: sessionId } : {}),
+          occurred_at: entry.at,
+          payload,
+          dedupe_key: entry.entry_hash,
+          trust_level: "internal"
         };
-        await this.publisher.publish(envelope);
+        await this.publisher.publish(draft);
         reports.push({ entry_hash: entry.entry_hash, published: true, error: null });
       } catch (error) {
         const name = error instanceof Error ? error.name : "non_error";

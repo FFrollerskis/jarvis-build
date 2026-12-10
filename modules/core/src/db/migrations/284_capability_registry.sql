@@ -14,11 +14,16 @@
 --   * ENGANGSBRUK: `UNIQUE (tenant_id, approval_ref)` (der den finnes). Idempotens: `UNIQUE (tenant_id, idempotency_key)`.
 --   * MAKS ÉN ACTIVE VERSJON per skill (ny aktivering må avvikle forrige FØRST i samme transaksjon).
 --   * `seq`, `prev_hash`, `spec_hash`, `at` og `entry_hash` settes av BEFORE INSERT-triggeren under en advisory-lås PER TENANT: kallere kan ikke velge rekkefølge, tid eller hash, og to samtidige innsettinger gir en entydig kjede.
---     `entry_hash` = SHA-256 over (prev_hash, tenant, seq, ...felt, at) med US (0x1f) som feltskille; formelen er speilet i TypeScript `capabilityChainHash` (paritetstest).
---   * `capability_registry_verify(tenant)` regner kjeden på nytt (også at overgangens `spec_hash` stemmer med versjonen, og at versjonens tekst stemmer med hashen) og returnerer første ødelagte `seq` (NULL = hel kjede).
--- AVGRENSNING (NOT VERIFIED): hash-kjeden beviser at historikken ikke er endret UNDER hodet, men en databaseadministrator som deaktiverer triggerne kan skrive om hele kjeden, og et kuttet HALE (siste rader slettet) er en gyldig, kortere kjede uten et
--- eksternt sjekkpunkt (HF3 MC13b/D-MC-31 er neste slice). Konsumenter (`transitionsSince`) kan oppdage tilbakerulling ved å holde forrige hode. Databasen kan IKKE verifisere godkjenningens signatur (det gjør aktiveringsautoriteten i koden):
--- en skriver med fri SQL kan sette inn en påstått `approval_ref`; tillitsnivået er det samme som for `audit_events` (skrivbar for skrivende rolle, append-only mot endring og sletting).
+--     `entry_hash` = SHA-256 over (prev_hash, tenant, seq, ...felt, at) PLUSS tilstanden i skill- og versjonsraden på overgangstidspunktet (skill-slug, origin og opprettelsestid; versjonens opprettelsestid, risiko- og aktiveringsklasse og
+--     eval-suite-feltene), med US (0x1f) som feltskille: aktiveringsklassen avgjør om eieren må signere, så en stille endring av den (eller av origin, slug, tid og suite) bryter hashen til ALLE overgangene til versjonen.
+--     Formelen er speilet i TypeScript `capabilityChainHash` (paritetstest). Skill- og versjonsradene er uforanderlige, så verdiene er stabile; ingen data fantes da dette ble lagt inn, så ingen omkjeding var nødvendig.
+--   * `capability_registry_verify(tenant)` regner kjeden på nytt over de LAGREDE skill- og versjonsradene (også at overgangens `spec_hash` stemmer med versjonen, og at versjonens tekst stemmer med hashen) og returnerer første ødelagte
+--     `seq` (NULL = hel kjede). En overgang uten skill- eller versjonsrad er et brudd.
+-- AVGRENSNING (NOT VERIFIED): hash-kjeden beviser at historikken ikke er endret UNDER hodet, men en databaseadministrator som deaktiverer triggerne kan skrive om hele kjeden (også med nye hasher), og et kuttet HALE (siste rader slettet) er en gyldig,
+-- kortere kjede uten et eksternt sjekkpunkt (HF3 MC13b/D-MC-31 er neste slice). Konsumenter (`transitionsSince`) kan oppdage tilbakerulling ved å holde forrige hode. Databasen kan IKKE verifisere godkjenningens signatur (det gjør
+-- aktiveringsautoriteten i koden): en skriver med fri SQL kan sette inn en påstått `approval_ref`; tillitsnivået er det samme som for `audit_events` (skrivbar for skrivende rolle, append-only mot endring og sletting). Backstoppen er også svakere enn
+-- kodevakten på noen punkter: den kontrollerer ikke at `owner` har `user:`-ref og andre `service:`-ref, ikke at en ny versjon er høyere enn de forrige, ikke at spesifikasjonen er en gyldig skill (kun gyldig JSON-objekt), og forseglingen av baselinen
+-- (`origin = grandfathered` kun fra seeding) og «E3 kun seedet» er håndhevet i TypeScript. `review_requests` er ikke kjedet.
 --
 -- WP-SHADOW1: HVER funksjon under bærer `SET search_path = pg_catalog, public, pg_temp` selv (migrasjon 290 kjører ikke på nytt på en eksisterende database), og tabellene leses fullt kvalifisert (en TEMP-tabell kan ikke skygge dem).
 -- Rollback: forover-only. Eldre kode ignorerer tabellene; ingenting leser dem uten registeret, som ikke er koblet til noen kjøretid.
@@ -158,14 +163,17 @@ CREATE FUNCTION capability_registry_at_text(p_at timestamptz) RETURNS text LANGU
   SELECT to_char(p_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
 $$;
 
--- Hash-formelen (speilet i TypeScript `capabilityChainHash`): feltene i fast rekkefølge, skilt med US (0x1f); valgfrie felt som tom streng.
+-- Hash-formelen (speilet i TypeScript `capabilityChainHash`): feltene i fast rekkefølge, skilt med US (0x1f); valgfrie felt som tom streng. De åtte siste feltene er tilstanden i skill- og versjonsraden (slug, origin, skillens opprettelsestid,
+-- versjonens opprettelsestid, risiko- og aktiveringsklasse, eval-suite-id og -digest): de binder klassen som avgjør hvem som må signere til hver overgang.
 CREATE FUNCTION capability_registry_entry_hash(
   p_prev text, p_tenant text, p_seq bigint, p_id text, p_version text, p_from text, p_to text, p_actor_kind text, p_actor_ref text, p_source text,
-  p_task text, p_session text, p_spec_hash text, p_approval text, p_idem text, p_evidence text, p_at_text text
+  p_task text, p_session text, p_spec_hash text, p_approval text, p_idem text, p_evidence text, p_at_text text,
+  p_slug text, p_origin text, p_skill_created text, p_version_created text, p_risk text, p_activation text, p_suite_id text, p_suite_digest text
 ) RETURNS text LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public, pg_temp AS $$
   SELECT encode(sha256(convert_to(
     concat_ws(E'\x1f', p_prev, p_tenant, p_seq::text, p_id, p_version, coalesce(p_from, ''), p_to, p_actor_kind, p_actor_ref, p_source,
-              coalesce(p_task, ''), coalesce(p_session, ''), p_spec_hash, coalesce(p_approval, ''), p_idem, p_evidence, p_at_text),
+              coalesce(p_task, ''), coalesce(p_session, ''), p_spec_hash, coalesce(p_approval, ''), p_idem, p_evidence, p_at_text,
+              coalesce(p_slug, ''), coalesce(p_origin, ''), coalesce(p_skill_created, ''), coalesce(p_version_created, ''), coalesce(p_risk, ''), coalesce(p_activation, ''), coalesce(p_suite_id, ''), coalesce(p_suite_digest, '')),
     'UTF8')), 'hex')
 $$;
 
@@ -263,8 +271,12 @@ DECLARE
   last_seq bigint;
   last_hash text;
   skill_origin text;
+  skill_slug text;
+  skill_created text;
   version_spec_hash text;
   version_class text;
+  version_risk text;
+  version_created text;
   version_suite_id text;
   version_suite_digest text;
   current_state text;
@@ -274,8 +286,10 @@ DECLARE
 BEGIN
   PERFORM public.capability_registry_lock(NEW.tenant_id);
 
-  SELECT s.origin INTO skill_origin FROM public.capability_registry_skills s WHERE s.tenant_id = NEW.tenant_id AND s.ev_capability_id = NEW.ev_capability_id;
-  SELECT v.spec_hash, v.activation_class, v.eval_suite_id, v.eval_suite_digest INTO version_spec_hash, version_class, version_suite_id, version_suite_digest
+  SELECT s.origin, s.slug, public.capability_registry_at_text(s.created_at) INTO skill_origin, skill_slug, skill_created
+    FROM public.capability_registry_skills s WHERE s.tenant_id = NEW.tenant_id AND s.ev_capability_id = NEW.ev_capability_id;
+  SELECT v.spec_hash, v.activation_class, v.risk_class, public.capability_registry_at_text(v.created_at), v.eval_suite_id, v.eval_suite_digest
+    INTO version_spec_hash, version_class, version_risk, version_created, version_suite_id, version_suite_digest
     FROM public.capability_registry_versions v WHERE v.tenant_id = NEW.tenant_id AND v.ev_capability_id = NEW.ev_capability_id AND v.version = NEW.version;
   IF skill_origin IS NULL OR version_spec_hash IS NULL THEN
     RAISE EXCEPTION 'capability_registry:version_unknown' USING ERRCODE = 'check_violation';
@@ -368,7 +382,8 @@ BEGIN
   NEW.at := clock_timestamp();
   NEW.entry_hash := public.capability_registry_entry_hash(
     NEW.prev_hash, NEW.tenant_id, NEW.seq, NEW.ev_capability_id, NEW.version, NEW.from_state, NEW.to_state, NEW.actor_kind, NEW.actor_ref, NEW.source,
-    NEW.task_id, NEW.session_id, NEW.spec_hash, NEW.approval_ref, NEW.idempotency_key, NEW.evidence, public.capability_registry_at_text(NEW.at));
+    NEW.task_id, NEW.session_id, NEW.spec_hash, NEW.approval_ref, NEW.idempotency_key, NEW.evidence, public.capability_registry_at_text(NEW.at),
+    skill_slug, skill_origin, skill_created, version_created, version_risk, version_class, version_suite_id, version_suite_digest);
   RETURN NEW;
 END;
 $$;
@@ -402,8 +417,9 @@ CREATE CONSTRAINT TRIGGER capability_registry_skill_needs_version AFTER INSERT O
 CREATE CONSTRAINT TRIGGER capability_registry_version_needs_creation AFTER INSERT ON capability_registry_versions
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION capability_registry_version_needs_creation();
 
--- Regner en tenants kjede på nytt. Returnerer første `seq` der kjeden er ødelagt (hull, feil prev_hash, feil hash, en overgang uten versjon, en overgang hvis `spec_hash` ikke stemmer med versjonen, eller en versjon hvis tekst ikke stemmer med hashen),
--- ellers NULL. Kjørt av en rolle under RLS må tenant-konteksten være tenanten som verifiseres (ellers ville en tom, filtrert mengde gitt et vakuøst «intakt»).
+-- Regner en tenants kjede på nytt over de LAGREDE skill- og versjonsradene. Returnerer første `seq` der kjeden er ødelagt (hull, feil prev_hash, feil hash, en overgang uten versjon eller skill, en overgang hvis `spec_hash` ikke stemmer med
+-- versjonen, en versjon hvis tekst ikke stemmer med hashen, eller en endret klasse/origin/slug/tid/suite i skill- eller versjonsraden: de er med i hashen), ellers NULL. Kjørt av en rolle under RLS må tenant-konteksten være tenanten som
+-- verifiseres (ellers ville en tom, filtrert mengde gitt et vakuøst «intakt»).
 CREATE FUNCTION capability_registry_verify(p_tenant text) RETURNS bigint LANGUAGE plpgsql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   r record;
@@ -414,16 +430,21 @@ BEGIN
     RAISE EXCEPTION 'capability_registry:tenant_context_mismatch' USING ERRCODE = 'insufficient_privilege';
   END IF;
   FOR r IN
-    SELECT t.*, public.capability_registry_at_text(t.at) AS at_text, v.spec AS version_spec, v.spec_hash AS version_spec_hash
+    SELECT t.*, public.capability_registry_at_text(t.at) AS at_text, v.spec AS version_spec, v.spec_hash AS version_spec_hash,
+           s.slug AS skill_slug, s.origin AS skill_origin, public.capability_registry_at_text(s.created_at) AS skill_created,
+           public.capability_registry_at_text(v.created_at) AS version_created, v.risk_class AS version_risk, v.activation_class AS version_class,
+           v.eval_suite_id AS version_suite_id, v.eval_suite_digest AS version_suite_digest
       FROM public.capability_registry_transitions t
       LEFT JOIN public.capability_registry_versions v ON v.tenant_id = t.tenant_id AND v.ev_capability_id = t.ev_capability_id AND v.version = t.version
+      LEFT JOIN public.capability_registry_skills s ON s.tenant_id = t.tenant_id AND s.ev_capability_id = t.ev_capability_id
      WHERE t.tenant_id = p_tenant ORDER BY t.seq
   LOOP
     IF r.seq <> expected_seq OR r.prev_hash <> expected_prev
-       OR r.version_spec IS NULL OR r.spec_hash <> r.version_spec_hash OR r.version_spec_hash <> encode(sha256(convert_to(r.version_spec, 'UTF8')), 'hex')
+       OR r.version_spec IS NULL OR r.skill_slug IS NULL OR r.spec_hash <> r.version_spec_hash OR r.version_spec_hash <> encode(sha256(convert_to(r.version_spec, 'UTF8')), 'hex')
        OR r.entry_hash <> public.capability_registry_entry_hash(
             r.prev_hash, r.tenant_id, r.seq, r.ev_capability_id, r.version, r.from_state, r.to_state, r.actor_kind, r.actor_ref, r.source,
-            r.task_id, r.session_id, r.spec_hash, r.approval_ref, r.idempotency_key, r.evidence, r.at_text) THEN
+            r.task_id, r.session_id, r.spec_hash, r.approval_ref, r.idempotency_key, r.evidence, r.at_text,
+            r.skill_slug, r.skill_origin, r.skill_created, r.version_created, r.version_risk, r.version_class, r.version_suite_id, r.version_suite_digest) THEN
       RETURN r.seq;
     END IF;
     expected_prev := r.entry_hash;
@@ -469,7 +490,7 @@ GRANT SELECT, INSERT ON capability_registry_review_requests TO jarvis_app;
 -- Funksjonene: ingen PUBLIC-EXECUTE; kun den skrivende runtime-rollen kaller dem (trigger-funksjonene kalles aldri direkte).
 REVOKE ALL ON FUNCTION capability_registry_lock(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION capability_registry_at_text(timestamptz) FROM PUBLIC;
-REVOKE ALL ON FUNCTION capability_registry_entry_hash(text, text, bigint, text, text, text, text, text, text, text, text, text, text, text, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION capability_registry_entry_hash(text, text, bigint, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION capability_registry_edge_rule(text, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION capability_registry_verify(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION capability_registry_forbid_mutation() FROM PUBLIC;
@@ -479,6 +500,6 @@ REVOKE ALL ON FUNCTION capability_registry_skill_needs_version() FROM PUBLIC;
 REVOKE ALL ON FUNCTION capability_registry_version_needs_creation() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION capability_registry_lock(text) TO jarvis_app;
 GRANT EXECUTE ON FUNCTION capability_registry_at_text(timestamptz) TO jarvis_app;
-GRANT EXECUTE ON FUNCTION capability_registry_entry_hash(text, text, bigint, text, text, text, text, text, text, text, text, text, text, text, text, text, text) TO jarvis_app;
+GRANT EXECUTE ON FUNCTION capability_registry_entry_hash(text, text, bigint, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text) TO jarvis_app;
 GRANT EXECUTE ON FUNCTION capability_registry_edge_rule(text, text, text, text, text) TO jarvis_app;
 GRANT EXECUTE ON FUNCTION capability_registry_verify(text) TO jarvis_app;

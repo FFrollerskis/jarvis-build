@@ -3,8 +3,8 @@ import type { CapabilityClass, CapabilityEClass, CapabilityMemorySpace, Capabili
 import { CAPABILITY_MEMORY_SPACES, CAPABILITY_TOOL_EFFECTS, CAPABILITY_TOOL_NETWORKS, CAPABILITY_TOOL_SENSITIVITIES } from "@jarvis/contracts";
 import { CapabilityRegistryError } from "../src/errors.ts";
 import {
-  E3_TOOL_NAMESPACES, EFFECT_ACTIVATION_FLOOR, EFFECT_MIN_RISK, NETWORK_ACTIVATION_FLOOR, PRIVATE_MEMORY_SPACES, RISK_ACTIVATION_FLOOR, SENSITIVITY_ACTIVATION_FLOOR, computeRiskClass, deriveClasses, eRank,
-  minimumActivationClass, resolveRegistrationClasses, riskRank, type ToolFacts
+  E3_TOOL_NAMESPACES, EFFECT_ACTIVATION_FLOOR, EFFECT_MIN_RISK, NETWORK_ACTIVATION_FLOOR, PRIVATE_MEMORY_SPACES, RISK_ACTIVATION_FLOOR, SENSITIVITY_ACTIVATION_FLOOR, computeRiskClass, currentClasses, deriveClasses, eRank,
+  isE3ToolNamespace, minimumActivationClass, resolveRegistrationClasses, riskRank, type ToolFacts
 } from "../src/risk.ts";
 import { parseSkillSpec, type SkillPermissions } from "../src/skill.ts";
 
@@ -112,8 +112,32 @@ describe("E3: authority-navnerommene", () => {
     expect(E(facts({ tool_id }))).toBe("E3");
     expect(E(facts({ tool_id, action: "set_state", effect: "control", risk: "D" }))).toBe("E3");
   });
-  it("tilstøtende navnerom er IKKE E3 (kun nøyaktige treff)", () => {
-    for (const tool_id of ["owner_control", "owner_controlsx", "self_modifications", "infisical2", "governance"]) expect(E(facts({ tool_id })), tool_id).not.toBe("E3");
+  it("varianter av et authority-navnerom er E3 (B-L3): bindestrek/understrek, store bokstaver, versjonerte og utvidede navn feiler lukket", () => {
+    for (const tool_id of ["owner-controls", "Owner_Controls", "ownercontrols", "owner_controls_v2", "owner-controls-v2", "self-modification", "selfmodification", "self_modification_x", "infisical_ops", "infisical2", "infisical-vault"]) {
+      expect(E(facts({ tool_id })), tool_id).toBe("E3");
+      expect(isE3ToolNamespace(tool_id), tool_id).toBe(true);
+    }
+  });
+  it("ukjente og urelaterte navnerom er IKKE E3 (kun navnerom som BEGYNNER med et authority-navnerom)", () => {
+    for (const tool_id of ["owner_control", "owner", "controls", "selfmod", "self", "governance", "finance", "finance_wallester", "consent", "docker", "gce", "cloudflare", "langfuse", "postgres_ops", "browser", "home-assistant", "notes"]) {
+      expect(isE3ToolNamespace(tool_id), tool_id).toBe(false);
+    }
+  });
+  it("Q-C: docker, gce, cloudflare, langfuse, postgres_ops og browser er E2 (aldri E3), også for kontroll- og skrivehandlinger", () => {
+    for (const tool_id of ["docker", "gce", "cloudflare", "langfuse", "postgres_ops", "browser"]) {
+      expect(E(facts({ tool_id, effect: "control", risk: "D", step_up_required: true })), tool_id).toBe("E2");
+    }
+  });
+});
+
+describe("currentClasses (B-L2): maks av utledet NÅ og påstått, samme beregning som drift og aktivering", () => {
+  const spec = (over: Record<string, unknown> = {}) => parseSkillSpec({ tool_refs: [{ tool_id: "notes", action: "read_notes" }], ...over });
+  it("følger katalogens nåværende fakta og påstanden (den høyeste vinner)", () => {
+    expect(currentClasses(spec(), [LOWEST])).toEqual({ risk_class: "A", activation_class: "E1" });
+    expect(currentClasses(spec(), [facts({ effect: "delete", risk: "D" })])).toEqual({ risk_class: "D", activation_class: "E2" });
+    expect(currentClasses(spec({ claimed: { activation_class: "E2", risk_class: "B" } }), [LOWEST])).toEqual({ risk_class: "B", activation_class: "E2" });
+    expect(currentClasses(spec({ claimed: { risk_class: "A" } }), [facts({ effect: "write" })])).toEqual({ risk_class: "B", activation_class: "E2" });
+    expect(currentClasses(spec(), [facts({ tool_id: "infisical", effect: "write", risk: "D" })]).activation_class).toBe("E3");
   });
 });
 
@@ -276,10 +300,11 @@ describe("registrering: en skill kan ikke hevde lavere klasse enn utledet", () =
     expect(resolveRegistrationClasses(spec({ claimed: { activation_class: "E2", risk_class: "C" } }), [LOWEST])).toEqual({ risk_class: "C", activation_class: "E2" });
     expect(resolveRegistrationClasses(spec({ claimed: { activation_class: "E2" } }), [facts({ effect: "write" })])).toEqual({ risk_class: "B", activation_class: "E2" });
   });
-  it("utledet E3 avvises ved registrering (e3_rejected), men en baseline-seeding kan lagre den (frosset authority-verktøy)", () => {
+  it("utledet E3 avvises ALLTID ved registrering (e3_rejected): også ved seeding finnes det ingen vei som lagrer den (B-M2/A-L5)", () => {
     const authority = [facts({ tool_id: "owner_controls", action: "set_kill_switch", effect: "control", risk: "D" })];
     expect(reasonOf(() => resolveRegistrationClasses(spec(), authority))).toBe("e3_rejected:");
-    expect(resolveRegistrationClasses(spec(), authority, { allowE3: true })).toEqual({ risk_class: "D", activation_class: "E3" });
+    // et tredje argument (den gamle `allowE3`) finnes ikke lenger: selv om en kaller sender det, avvises E3
+    expect(reasonOf(() => (resolveRegistrationClasses as (...a: unknown[]) => unknown)(spec(), authority, { allowE3: true }))).toBe("e3_rejected:");
     expect(reasonOf(() => resolveRegistrationClasses(spec({ permissions: { protected_surfaces: ["credentials"] } }), [LOWEST]))).toBe("e3_rejected:");
   });
   it("deriveClasses gir de rene utledede klassene (uten påstand)", () => {

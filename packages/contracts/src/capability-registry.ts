@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { canonicalStringify } from "./canonical.ts";
 import { CapabilityClassSchema, type CapabilityClass, type JsonValue } from "./capability.ts";
 
 /**
@@ -7,8 +8,8 @@ import { CapabilityClassSchema, type CapabilityClass, type JsonValue } from "./c
  * modulen `@jarvis/capability-registry` (unngår syklus, og skrive-API-et ligger bevisst ikke her). Filen har derfor kun tilstander, formater, porter, visninger, lese-grensesnittet og hendelsesnyttelasten; ingen
  * kjøretidskode utover ren validering og kjede-hashen.
  *
- * REGISTERET ER EIER (ikke læringen): HF6 kan bevise at en ferdighet er bedre, men kan aldri opprette en konkurrerende skill-autoritet eller sette `ACTIVE`. Lese-grensesnittet (`CapabilityRegistryReader`) har derfor
- * ingen skrivemetode for tilstand: den eneste skrivende metoden er `requestReview`, som bare legger en FORESPØRSEL (en ny rad i en egen, append-only tabell; den endrer aldri en tilstand). En test (`wpev18-tripwires`) leser
+ * EIERSKAP: livssyklusen eies av registeret, ikke av læringslaget. Læringslaget (HF6) leser tilstanden og kan be om en gjennomgang; det kan verken opprette en parallell skill-autoritet eller sette `ACTIVE`. Lese-grensesnittet
+ * (`CapabilityRegistryReader`) har derfor ingen skrivemetode for tilstand: den eneste skrivende metoden er `requestReview`, som bare legger en FORESPØRSEL (en ny rad i en egen, append-only tabell; den endrer aldri en tilstand). En test (`wpev18-tripwires`) leser
  * denne filen med TypeScript-parseren og feller enhver metode som ikke står på den lukkede listen.
  *
  * LIVSSYKLUS (HF2 §25): DISCOVERED -> SANDBOX -> VERIFIED -> APPROVED -> ACTIVE, og enhver ikke-terminal tilstand -> DEPRECATED (terminal; en ny versjon er en ny rad fra DISCOVERED). Tilstanden er PR (skill, versjon).
@@ -123,6 +124,35 @@ export const CAPABILITY_APPROVAL_MAX_CLOCK_SKEW_MS = 30 * 1000;
 export const CAPABILITY_PAGE_MAX = 500;
 
 export const CapabilityRefSchema = z.string().regex(CAPABILITY_REF_FORMAT);
+
+/**
+ * Prefikser registeret selv bruker på AVLEDEDE idempotensnøkler: avvikling av forrige ACTIVE ved en aktivering (`sup.`), seeding (`seed.`) og drift-forespørsler (`drift.`). En kaller kan aldri sende en nøkkel med et av dem (en forhåndsbrukt nøkkel
+ * kunne ellers blokkert en aktivering eller avbrutt en seeding varig, siden loggen er append-only), og avledede nøkler starter alltid med et av dem: nøkkelrommene kan derfor aldri kollidere.
+ */
+export const CAPABILITY_RESERVED_KEY_PREFIXES = Object.freeze(["sup.", "seed.", "drift."] as const);
+export const isReservedCapabilityKey = (key: string): boolean => CAPABILITY_RESERVED_KEY_PREFIXES.some((prefix) => key.startsWith(prefix));
+
+const TRACE_URL_SCHEME = /^(?:https?|ftps?|sftp|ssh|file|mailto|tel|sms|data|javascript|wss?|git):|^www\./i;
+const TRACE_PERSONAL_PREFIX = /^(?:id|card|ssn|nin|fnr|pnr|iban|passport|phone|mobile|email|mail|name):/i;
+const TRACE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export type CapabilityTraceRefProblem = "url_scheme" | "personal_prefix" | "numeric_only";
+
+/**
+ * Hvorfor en sporings-ref (`task_id`, `session_id`) ikke kan sendes videre til læringslaget (HF6 CI0 `RefSchema`): en URL, en personlig kategori (`email:`, `phone:`, `name:` ...) eller rene tall (kan være et telefonnummer) er aldri en ref til en kilde.
+ * Registeret avviser dem ved inngangen i stedet for å sende en hendelse konsumenten må forkaste. Paritet mot CI0s `refProblem` er pinnet av `wpev18-events.test.ts`.
+ */
+export function capabilityTraceRefProblem(value: string): CapabilityTraceRefProblem | null {
+  if (TRACE_URL_SCHEME.test(value)) return "url_scheme";
+  if (TRACE_PERSONAL_PREFIX.test(value)) return "personal_prefix";
+  if (!/[A-Za-z]/.test(value) && (value.match(/[0-9]/g)?.length ?? 0) >= 7 && !TRACE_UUID.test(value)) return "numeric_only";
+  return null;
+}
+
+/** En ref som også er lovlig i hendelsen (`task_id`/`session_id`). */
+export const CapabilityTraceRefSchema = CapabilityRefSchema.superRefine((value, ctx) => {
+  const problem = capabilityTraceRefProblem(value);
+  if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+});
 export const CapabilityActorRefSchema = z.string().regex(CAPABILITY_ACTOR_REF_FORMAT);
 export const CapabilitySourceSchema = z.string().regex(CAPABILITY_SOURCE_FORMAT);
 export const CapabilitySha256Schema = z.string().regex(CAPABILITY_SHA256_FORMAT);
@@ -211,8 +241,17 @@ export type ActivationApproval = z.infer<typeof ActivationApprovalSchema>;
 
 export const ACTIVATION_REJECTION_REASONS = Object.freeze(["unknown_ref", "invalid_signature", "revoked", "malformed", "unavailable"] as const);
 export type ActivationRejectionReason = (typeof ACTIVATION_REJECTION_REASONS)[number];
+export const isActivationRejectionReason = (value: unknown): value is ActivationRejectionReason => typeof value === "string" && (ACTIVATION_REJECTION_REASONS as readonly string[]).includes(value);
 
-export type ActivationVerdict = { readonly ok: true; readonly approval: ActivationApproval } | { readonly ok: false; readonly reason: ActivationRejectionReason };
+/**
+ * Svaret fra aktiveringsautoriteten, STRENGT: `ok` er den boolske `true` (med en komplett godkjenning) eller den boolske `false` (med en årsak fra det lukkede ordforrådet). Alt annet (`ok: "false"`, ekstra felt, `__proto__`, feil typer, `undefined`,
+ * `null`) er IKKE en godkjenning. Registeret parser svaret til en frisk kopi én gang (en getter som endrer verdi, eller et objekt som endres etterpå, får ingen effekt) og ekkoer aldri portens egen tekst.
+ */
+export const ActivationVerdictSchema = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), approval: ActivationApprovalSchema }).strict(),
+  z.object({ ok: z.literal(false), reason: z.enum(ACTIVATION_REJECTION_REASONS) }).strict()
+]);
+export type ActivationVerdict = z.infer<typeof ActivationVerdictSchema>;
 
 /**
  * Porten mot aktiveringsautoriteten (Policy Gateway/owner-controls med enhetssignert step-up; bygges ved kobling i EV18c/EV22). `verify` leser og validerer en referanse mot autoriteten og returnerer de BUNDNE faktaene.
@@ -232,6 +271,15 @@ export const CAPABILITY_STATE_CHANGED_SCHEMA_VERSION = "1.0.0";
 export const CAPABILITY_REGISTRY_COMPONENT_ID = "ev.capability-registry";
 
 /**
+ * Versjonen slik HENDELSEN bærer den: `v` + semver (`v1.0.0`). HF6s `RefSchema` (CI0) avviser en ref med sju sifre eller flere uten en eneste bokstav (den kan være et telefonnummer), mens registerets semver tillater for eksempel `12.34.567`.
+ * `v`-prefikset gjør versjonen til en lovlig ref for ALLE lovlige registerversjoner uten å endre CI0 (egenskapstest i `wpev18-events.test.ts`). Den kanoniske versjonen står uendret i databasen og i `transitionsSince`.
+ */
+export const CAPABILITY_EVENT_VERSION_FORMAT = /^v(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})$/;
+export const capabilityEventVersion = (version: string): string => `v${version}`;
+/** Registerets kanoniske versjon for en hendelsesversjon (`v1.2.3` gir `1.2.3`), eller null når den ikke er en. */
+export const capabilityVersionFromEvent = (eventVersion: string): string | null => (CAPABILITY_EVENT_VERSION_FORMAT.test(eventVersion) ? eventVersion.slice(1) : null);
+
+/**
  * `CapabilityStateChanged` (App B: skill-id, forrige/ny tilstand, versjon og policy-referanser). Sendes KUN ved en ekte tilstandsendring (begge tilstander finnes): opprettelse og seeding har ingen forrige tilstand og leses
  * i stedet via `transitionsSince`, som er den autoritative, kjedede strømmen. Kun refs, enum og versjon: aldri innhold. Scope (tenant), aktør og sporing ligger i konvolutten.
  */
@@ -240,7 +288,7 @@ export const CapabilityStateChangedPayloadSchema = z
     ev_capability_id: CapabilityIdSchema,
     prior_state: CapabilityStateSchema,
     new_state: CapabilityStateSchema,
-    capability_version: CapabilityVersionSchema,
+    capability_version: z.string().regex(CAPABILITY_EVENT_VERSION_FORMAT),
     policy_refs: z.array(z.string().regex(CAPABILITY_POLICY_REF_FORMAT)).max(10)
   })
   .strict()
@@ -250,6 +298,27 @@ export type CapabilityStateChangedPayload = z.infer<typeof CapabilityStateChange
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Visninger og lese-grensesnittet
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Tilstanden i skill- og versjonsraden som `entry_hash` binder til hver overgang: slug, origin og opprettelsestider, risiko- og AKTIVERINGSKLASSE (den avgjør om eieren må signere) og eval-suite-feltene. En konsument trenger dem for å verifisere en side av
+ * kjeden uten databasen (`capabilityChainRowOfView` + `verifyCapabilityChain`); en endring av en av dem i skill- eller versjonsraden bryter hashen til alle overgangene til versjonen.
+ */
+export interface CapabilityBoundState {
+  readonly slug: string;
+  readonly origin: CapabilityOrigin;
+  /** Skillens opprettelsestid (`YYYY-MM-DDTHH:MM:SS.ffffffZ`): nøyaktig teksten som er hashet. */
+  readonly skill_created_at: string;
+  readonly version_created_at: string;
+  readonly risk_class: CapabilityClass;
+  readonly activation_class: CapabilityActivationClass;
+  readonly eval_suite_id: string | null;
+  readonly eval_suite_digest: string | null;
+  /**
+   * Versjonsradens `spec_hash` SLIK DEN STÅR NÅ. Ikke hashet for seg: overgangens egen `spec_hash` er hashet (databasen setter den fra versjonsraden ved innsetting), og `verifyCapabilityChain` krever at de to er like, så en spesifikasjon
+   * (tekst og hash) som er skrevet om i versjonsraden etterpå oppdages også uten databasen (SQL-verify gjør den samme sammenligningen).
+   */
+  readonly version_spec_hash: string;
+}
 
 /** En rad i den kjedede overgangsloggen slik leseren ser den. `seq` er per tenant og strengt økende uten hull; `prev_hash`/`entry_hash` lar en konsument verifisere kjeden (`verifyCapabilityChain`). */
 export interface CapabilityTransitionView {
@@ -269,6 +338,8 @@ export interface CapabilityTransitionView {
   readonly evidence: { readonly kind: CapabilityEvidenceKind } & Readonly<Record<string, JsonValue>>;
   /** Tidspunktet databasen stemplet, ISO 8601 UTC med mikrosekunder (nøyaktig teksten som er hashet). */
   readonly at: string;
+  /** Skill- og versjonstilstanden hashen binder (se `CapabilityBoundState`). */
+  readonly bound: CapabilityBoundState;
   readonly prev_hash: string;
   readonly entry_hash: string;
 }
@@ -345,8 +416,8 @@ export const CapabilityReviewRequestSchema = z
     reason_code: z.enum(CAPABILITY_REVIEW_REASONS),
     evidence_ref: CapabilityRefSchema.optional(),
     source: CapabilitySourceSchema,
-    task_id: CapabilityRefSchema.optional(),
-    session_id: CapabilityRefSchema.optional(),
+    task_id: CapabilityTraceRefSchema.optional(),
+    session_id: CapabilityTraceRefSchema.optional(),
     idempotency_key: CapabilityRefSchema
   })
   .strict();
@@ -403,15 +474,34 @@ export interface CapabilityChainRow {
   readonly evidence: string;
   /** `YYYY-MM-DDTHH:MM:SS.ffffffZ` (UTC): nøyaktig teksten databasen hashet. */
   readonly at_text: string;
+  /** Tilstanden i skill- og versjonsraden på overgangstidspunktet (hashet sammen med raden; aktiveringsklassen avgjør hvem som må signere). */
+  readonly bound: CapabilityBoundState;
 }
 
-/** SHA-256 over feltene i fast rekkefølge, skilt med US; manglende valgfrie felt står som tom streng. Speiler SQL `capability_registry_entry_hash` byte for byte. */
+/**
+ * SHA-256 over feltene i fast rekkefølge, skilt med US; manglende valgfrie felt står som tom streng. Speiler SQL `capability_registry_entry_hash` byte for byte: radens egne felt, så tilstanden i skill- og versjonsraden (slug, origin,
+ * skillens og versjonens opprettelsestid, risiko- og aktiveringsklasse, eval-suite-id og -digest).
+ */
 export function capabilityChainHash(row: CapabilityChainRow): string {
+  const b = row.bound;
   const text = [
     row.prev_hash, row.tenant_id, row.seq, row.ev_capability_id, row.version, row.from_state ?? "", row.to_state, row.actor_kind, row.actor_ref, row.source, row.task_id ?? "", row.session_id ?? "",
-    row.spec_hash, row.approval_ref ?? "", row.idempotency_key, row.evidence, row.at_text
+    row.spec_hash, row.approval_ref ?? "", row.idempotency_key, row.evidence, row.at_text,
+    b.slug, b.origin, b.skill_created_at, b.version_created_at, b.risk_class, b.activation_class, b.eval_suite_id ?? "", b.eval_suite_digest ?? ""
   ].join(FIELD_SEPARATOR);
   return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+/**
+ * Overgangsvisningen (`transitionsSince`) som en kjederad, så en konsument kan verifisere en side uten databasen: `evidence` kanoniseres på nytt (nøkler sortert), og for rader skrevet av registeret er det nøyaktig teksten som er hashet. En rad
+ * en rå skriver har lagret som ikke-kanonisk (gyldig) JSON gir et falskt brudd her, mens SQL- og TypeScript-verifiseringen i modulen (som leser teksten) er enige.
+ */
+export function capabilityChainRowOfView(tenantId: string, view: CapabilityTransitionView): CapabilityChainRow & { readonly entry_hash: string } {
+  return {
+    prev_hash: view.prev_hash, tenant_id: tenantId, seq: view.seq, ev_capability_id: view.ev_capability_id, version: view.version, from_state: view.from_state, to_state: view.to_state, actor_kind: view.actor_kind,
+    actor_ref: view.actor_ref, source: view.source, task_id: view.task_id, session_id: view.session_id, spec_hash: view.spec_hash, approval_ref: view.approval_ref, idempotency_key: view.idempotency_key,
+    evidence: canonicalStringify(view.evidence as unknown as JsonValue), at_text: view.at, bound: view.bound, entry_hash: view.entry_hash
+  };
 }
 
 export interface CapabilityChainVerification {
@@ -425,7 +515,7 @@ export interface CapabilityChainVerification {
 
 /**
  * Verifiserer en rekke (hele kjeden eller en side fra `transitionsSince`) uavhengig av databasen. `startPrevHash` er hashen konsumenten holdt for raden FØR den første (genesis for hele kjeden); `startSeq` er `seq` for
- * første rad (1 for hele kjeden). Alle rader må tilhøre `tenantId` (en rad fra en annen tenant er et brudd).
+ * første rad (1 for hele kjeden). Alle rader må tilhøre `tenantId` (en rad fra en annen tenant er et brudd), og versjonsradens `spec_hash` må være lik overgangens (`CapabilityBoundState.version_spec_hash`).
  */
 export function verifyCapabilityChain(
   tenantId: string,
@@ -436,7 +526,7 @@ export function verifyCapabilityChain(
   let expectedSeq = start.seq;
   for (const row of rows) {
     const { entry_hash, ...rest } = row;
-    if (row.tenant_id !== tenantId || row.seq !== String(expectedSeq) || row.prev_hash !== prev || capabilityChainHash(rest) !== entry_hash) {
+    if (row.tenant_id !== tenantId || row.seq !== String(expectedSeq) || row.prev_hash !== prev || row.bound.version_spec_hash !== row.spec_hash || capabilityChainHash(rest) !== entry_hash) {
       return { ok: false, count: rows.length, broken_seq: row.seq, head_hash: prev };
     }
     prev = entry_hash;

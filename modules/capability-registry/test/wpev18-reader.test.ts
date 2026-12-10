@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CAPABILITY_PAGE_MAX, verifyCapabilityChain, type CapabilityChainRow, type CapabilityReviewRequest } from "@jarvis/contracts";
+import { CAPABILITY_PAGE_MAX, capabilityChainRowOfView, verifyCapabilityChain, type CapabilityReviewRequest } from "@jarvis/contracts";
 import { PgCapabilityRegistryReader } from "../src/reader.ts";
 import { auditRows, countRows, DISCOVERY, expectReason, key, register, specInput, startCtx, stateOfVersion, step, TENANT_A, TENANT_B, walkTo, type Ctx } from "./support/harness.ts";
+import { exportChainRaw } from "./support/raw.ts";
 
 /**
  * WP-EV18 K6: LESE-implementasjonen (`PgCapabilityRegistryReader`) mot ekte Postgres som app-rollen. Leseren har ingen skrivemetode for en tilstand; `requestReview` legger kun en forespørsel i en egen tabell.
@@ -139,8 +140,13 @@ describe("transitionsSince og head", () => {
     const all = (await ctx.reader.transitionsSince(TENANT_B, "0", CAPABILITY_PAGE_MAX)).entries;
     expect(all.length).toBeGreaterThan(5);
     expect(all.map((e) => e.seq)).toEqual(all.map((_, i) => String(i + 1)));
-    const rows = (await ctx.db.adminPool.query("SELECT t.*, capability_registry_at_text(t.at) AS at_text FROM capability_registry_transitions t WHERE tenant_id = $1 ORDER BY seq", [TENANT_B])).rows as Array<CapabilityChainRow & { entry_hash: string }>;
+    // en UAVHENGIG verifikator (rå SQL mot tabellene) og en KONSUMENT (kun visningene fra leseren) er enige: hver rad bærer tilstanden i skill- og versjonsraden som hashen binder, så en side kan verifiseres uten databasen
+    const rows = await exportChainRaw(ctx.db.adminPool, TENANT_B);
     expect(verifyCapabilityChain(TENANT_B, rows).ok).toBe(true);
+    const consumer = all.map((e) => capabilityChainRowOfView(TENANT_B, e));
+    expect(verifyCapabilityChain(TENANT_B, consumer).ok).toBe(true);
+    expect(consumer.map((r) => r.entry_hash)).toEqual(rows.map((r) => r.entry_hash));
+    expect(all[0]?.bound).toEqual(expect.objectContaining({ slug: expect.any(String), origin: "discovered", activation_class: "E1", risk_class: "A" }));
     // side for side: hver side starter med forrige sides siste hash
     let after = "0";
     let prev = "0".repeat(64);

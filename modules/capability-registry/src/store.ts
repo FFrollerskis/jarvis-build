@@ -1,10 +1,10 @@
 import type pg from "pg";
 import {
-  canonicalStringify, type CapabilityActivationClass, type CapabilityActorKind, type CapabilityChainRow, type CapabilityEvidenceKind, type CapabilityOrigin, type CapabilityState, type CapabilityTransitionView,
-  type JsonValue
+  type CapabilityActivationClass, type CapabilityActorKind, type CapabilityChainRow, type CapabilityEvidenceKind, type CapabilityOrigin, type CapabilityState, type CapabilityTransitionView
 } from "@jarvis/contracts";
 import { scanStructuredForSecrets } from "@jarvis/core";
 import { CapabilityRegistryError, reasonFromDatabaseError } from "./errors.ts";
+import { canonicalJson } from "./json.ts";
 import { canonicalSpecText, hashSpecText, type SkillSpec } from "./skill.ts";
 
 /**
@@ -39,8 +39,20 @@ export interface VersionHead extends VersionRow {
 
 const AT = (column: string): string => `capability_registry_at_text(${column})`;
 
+/**
+ * Overgangen med tilstanden i skill- og versjonsraden som hashen binder (A-M1): ALLE lesinger av en overgang går gjennom denne projeksjonen, så visningen alltid bærer det en konsument trenger for å verifisere raden uten databasen.
+ * Utlistinger bruker innerjoin (en visning skal alltid ha en skill og en versjon; en overgang uten dem forsvinner og gir et `seq`-hull som konsumentens verifisering avslører); eksporten til verifisering bruker venstrejoin (`exportChain`).
+ */
 const TRANSITION_COLUMNS = `t.seq::text AS seq, t.ev_capability_id, t.version, t.from_state, t.to_state, t.actor_kind, t.actor_ref, t.source, t.task_id, t.session_id, t.spec_hash, t.approval_ref,
-  t.idempotency_key, t.evidence, ${AT("t.at")} AS at_text, t.prev_hash, t.entry_hash, t.tenant_id`;
+  t.idempotency_key, t.evidence, ${AT("t.at")} AS at_text, t.prev_hash, t.entry_hash, t.tenant_id,
+  s.slug AS skill_slug, s.origin AS skill_origin, ${AT("s.created_at")} AS skill_created_at, ${AT("v.created_at")} AS version_created_at, v.risk_class AS version_risk_class,
+  v.activation_class AS version_activation_class, v.eval_suite_id AS version_eval_suite_id, v.eval_suite_digest AS version_eval_suite_digest, v.spec_hash AS version_spec_hash`;
+
+const TRANSITION_JOINS = `JOIN capability_registry_versions v ON v.tenant_id = t.tenant_id AND v.ev_capability_id = t.ev_capability_id AND v.version = t.version
+  JOIN capability_registry_skills s ON s.tenant_id = t.tenant_id AND s.ev_capability_id = t.ev_capability_id`;
+/** Eksporten til verifisering: en overgang uten skill- eller versjonsrad beholdes (med tomme felt) og oppdages ved SIN seq, ikke ved neste. */
+const TRANSITION_LEFT_JOINS = `LEFT JOIN capability_registry_versions v ON v.tenant_id = t.tenant_id AND v.ev_capability_id = t.ev_capability_id AND v.version = t.version
+  LEFT JOIN capability_registry_skills s ON s.tenant_id = t.tenant_id AND s.ev_capability_id = t.ev_capability_id`;
 
 interface TransitionDbRow {
   seq: string;
@@ -61,7 +73,30 @@ interface TransitionDbRow {
   prev_hash: string;
   entry_hash: string;
   tenant_id: string;
+  /** Skill- og versjonsfeltene er null bare i eksporten (venstrejoin) når raden mangler: tukling, som `boundOf` gjør til tomme felt og dermed en hash som ikke stemmer. */
+  skill_slug: string | null;
+  skill_origin: CapabilityOrigin | null;
+  skill_created_at: string | null;
+  version_created_at: string | null;
+  version_risk_class: CapabilityTransitionView["bound"]["risk_class"] | null;
+  version_activation_class: CapabilityActivationClass | null;
+  version_eval_suite_id: string | null;
+  version_eval_suite_digest: string | null;
+  version_spec_hash: string | null;
 }
+
+/** En manglende skill- eller versjonsrad gir tomme felt (aldri et gyldig mønster): hashen stemmer da aldri med den lagrede, og raden oppdages ved sin egen `seq`. */
+const boundOf = (row: TransitionDbRow): CapabilityTransitionView["bound"] => ({
+  slug: row.skill_slug ?? "",
+  origin: row.skill_origin ?? "manual",
+  skill_created_at: row.skill_created_at ?? "",
+  version_created_at: row.version_created_at ?? "",
+  risk_class: row.version_risk_class ?? "A",
+  activation_class: row.version_activation_class ?? "E1",
+  eval_suite_id: row.version_eval_suite_id,
+  eval_suite_digest: row.version_eval_suite_digest,
+  version_spec_hash: row.version_spec_hash ?? ""
+});
 
 function parseEvidence(text: string): CapabilityTransitionView["evidence"] {
   try {
@@ -90,6 +125,7 @@ export function transitionView(row: TransitionDbRow): CapabilityTransitionView {
     idempotency_key: row.idempotency_key,
     evidence: parseEvidence(row.evidence),
     at: row.at_text,
+    bound: boundOf(row),
     prev_hash: row.prev_hash,
     entry_hash: row.entry_hash
   };
@@ -100,13 +136,13 @@ export function chainRow(row: TransitionDbRow): CapabilityChainRow & { readonly 
   return {
     prev_hash: row.prev_hash, tenant_id: row.tenant_id, seq: row.seq, ev_capability_id: row.ev_capability_id, version: row.version, from_state: row.from_state, to_state: row.to_state, actor_kind: row.actor_kind,
     actor_ref: row.actor_ref, source: row.source, task_id: row.task_id, session_id: row.session_id, spec_hash: row.spec_hash, approval_ref: row.approval_ref, idempotency_key: row.idempotency_key, evidence: row.evidence,
-    at_text: row.at_text, entry_hash: row.entry_hash
+    at_text: row.at_text, bound: boundOf(row), entry_hash: row.entry_hash
   };
 }
 
 /**
- * Oversetter en databasefeil til en lukket registerfeil når den er vår (trigger-melding `capability_registry:<årsak>` eller en kjent begrensning); alt annet kastes uendret videre. Meldingen fra databasen gjengis aldri
- * (den kan bære verdier): kun den lukkede årsaken.
+ * Oversetter en databasefeil til en lukket registerfeil: trigger-melding `capability_registry:<årsak>`, en kjent begrensning, eller (A-L6) `store_error:<SQLSTATE>` for alt annet. Databasens melding, `detail`, tilkoblingsstreng og
+ * verdier gjengis ALDRI (de kan bære kallerens verdier eller infrastruktur): kun den lukkede årsaken og de fem tegnene i SQLSTATE.
  */
 export function mapDatabaseError(error: unknown): unknown {
   if (error instanceof CapabilityRegistryError) return error;
@@ -123,8 +159,10 @@ export function mapDatabaseError(error: unknown): unknown {
   }
   if (e?.code === "23514") return new CapabilityRegistryError("database_constraint");
   if (e?.code === "42501" && typeof e.message === "string" && /row-level security/.test(e.message)) return new CapabilityRegistryError("tenant_mismatch");
-  return error;
+  return new CapabilityRegistryError("store_error", typeof e?.code === "string" && SQLSTATE_FORMAT.test(e.code) ? e.code : "unknown");
 }
+
+const SQLSTATE_FORMAT = /^[0-9A-Z]{5}$/;
 
 async function guard<T>(fn: () => Promise<T>): Promise<T> {
   try {
@@ -180,12 +218,12 @@ export async function findVersionHead(client: pg.PoolClient, tenantId: string, i
 }
 
 export async function findTransitionByIdempotencyKey(client: pg.PoolClient, tenantId: string, key: string): Promise<CapabilityTransitionView | null> {
-  const r = await client.query<TransitionDbRow>(`SELECT ${TRANSITION_COLUMNS} FROM capability_registry_transitions t WHERE t.tenant_id = $1 AND t.idempotency_key = $2`, [tenantId, key]);
+  const r = await client.query<TransitionDbRow>(`SELECT ${TRANSITION_COLUMNS} FROM capability_registry_transitions t ${TRANSITION_JOINS} WHERE t.tenant_id = $1 AND t.idempotency_key = $2`, [tenantId, key]);
   return r.rows[0] === undefined ? null : transitionView(r.rows[0]);
 }
 
 export async function findTransitionByApproval(client: pg.PoolClient, tenantId: string, approvalRef: string): Promise<CapabilityTransitionView | null> {
-  const r = await client.query<TransitionDbRow>(`SELECT ${TRANSITION_COLUMNS} FROM capability_registry_transitions t WHERE t.tenant_id = $1 AND t.approval_ref = $2`, [tenantId, approvalRef]);
+  const r = await client.query<TransitionDbRow>(`SELECT ${TRANSITION_COLUMNS} FROM capability_registry_transitions t ${TRANSITION_JOINS} WHERE t.tenant_id = $1 AND t.approval_ref = $2`, [tenantId, approvalRef]);
   return r.rows[0] === undefined ? null : transitionView(r.rows[0]);
 }
 
@@ -241,15 +279,19 @@ export async function insertTransition(client: pg.PoolClient, tenantId: string, 
     { evidence: input.evidence, actor_ref: input.actor_ref, source: input.source, task_id: input.task_id, session_id: input.session_id, approval_ref: input.approval_ref, idempotency_key: input.idempotency_key },
     "evidence_invalid"
   );
+  // `WITH ins AS (INSERT ... RETURNING *)` så raden leses med den samme projeksjonen som alle andre lesinger (skill- og versjonsraden ligger fra før i transaksjonen).
   const r = await guard(() =>
     client.query<TransitionDbRow>(
-      `INSERT INTO capability_registry_transitions AS t
-         (tenant_id, ev_capability_id, version, from_state, to_state, actor_kind, actor_ref, source, task_id, session_id, approval_ref, idempotency_key, evidence)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-       RETURNING ${TRANSITION_COLUMNS}`,
+      `WITH ins AS (
+         INSERT INTO capability_registry_transitions
+           (tenant_id, ev_capability_id, version, from_state, to_state, actor_kind, actor_ref, source, task_id, session_id, approval_ref, idempotency_key, evidence)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         RETURNING *
+       )
+       SELECT ${TRANSITION_COLUMNS} FROM ins t ${TRANSITION_JOINS}`,
       [
         tenantId, input.id, input.version, input.from, input.to, input.actor_kind, input.actor_ref, input.source, input.task_id, input.session_id, input.approval_ref, input.idempotency_key,
-        canonicalStringify(input.evidence as unknown as JsonValue)
+        canonicalJson(input.evidence)
       ]
     )
   );
@@ -266,13 +308,13 @@ export async function readHead(client: pg.PoolClient, tenantId: string): Promise
 }
 
 export async function readTransitionsSince(client: pg.PoolClient, tenantId: string, afterSeq: string, limit: number): Promise<CapabilityTransitionView[]> {
-  const r = await client.query<TransitionDbRow>(`SELECT ${TRANSITION_COLUMNS} FROM capability_registry_transitions t WHERE t.tenant_id = $1 AND t.seq > $2::bigint ORDER BY t.seq LIMIT $3`, [tenantId, afterSeq, limit]);
+  const r = await client.query<TransitionDbRow>(`SELECT ${TRANSITION_COLUMNS} FROM capability_registry_transitions t ${TRANSITION_JOINS} WHERE t.tenant_id = $1 AND t.seq > $2::bigint ORDER BY t.seq LIMIT $3`, [tenantId, afterSeq, limit]);
   return r.rows.map(transitionView);
 }
 
-/** Hele kjeden til tenanten slik hash-funksjonen ser den (til TypeScript-verifisering). */
+/** Hele kjeden til tenanten slik hash-funksjonen ser den (til TypeScript-verifisering). Venstrejoin: en overgang uten skill- eller versjonsrad beholdes og oppdages ved SIN seq (som i SQL-verify). */
 export async function exportChain(client: pg.PoolClient, tenantId: string): Promise<Array<CapabilityChainRow & { readonly entry_hash: string }>> {
-  const r = await client.query<TransitionDbRow>(`SELECT ${TRANSITION_COLUMNS} FROM capability_registry_transitions t WHERE t.tenant_id = $1 ORDER BY t.seq`, [tenantId]);
+  const r = await client.query<TransitionDbRow>(`SELECT ${TRANSITION_COLUMNS} FROM capability_registry_transitions t ${TRANSITION_LEFT_JOINS} WHERE t.tenant_id = $1 ORDER BY t.seq`, [tenantId]);
   return r.rows.map(chainRow);
 }
 
@@ -296,7 +338,10 @@ export interface ReviewInsert {
   readonly idempotency_key: string;
 }
 
-/** Legger en gjennomgangsforespørsel (append-only; endrer aldri en tilstand). Samme idempotensnøkkel gir ingen ny rad. */
+/**
+ * Legger en gjennomgangsforespørsel (append-only; endrer aldri en tilstand). Samme idempotensnøkkel med NØYAKTIG samme forespørsel (skill, versjon, aktør, grunn og bevis-ref) gir ingen ny rad og den gamle `request_id`; samme nøkkel med en
+ * ANNEN forespørsel er en konflikt (`idempotency_conflict`), aldri en stille svelging (A-L2/B-L7: en forhåndsbrukt nøkkel kunne ellers undertrykt et varsel).
+ */
 export async function insertReviewRequest(client: pg.PoolClient, tenantId: string, input: ReviewInsert): Promise<{ inserted: boolean; request_id: string }> {
   assertNoSecrets(
     { requested_by_ref: input.requested_by_ref, reason_code: input.reason_code, evidence_ref: input.evidence_ref, source: input.source, task_id: input.task_id, session_id: input.session_id, idempotency_key: input.idempotency_key },
@@ -313,6 +358,15 @@ export async function insertReviewRequest(client: pg.PoolClient, tenantId: strin
     )
   );
   if ((r.rowCount ?? 0) > 0) return { inserted: true, request_id: input.request_id };
-  const existing = await client.query<{ request_id: string }>("SELECT request_id FROM capability_registry_review_requests WHERE tenant_id = $1 AND idempotency_key = $2", [tenantId, input.idempotency_key]);
-  return { inserted: false, request_id: existing.rows[0]?.request_id ?? input.request_id };
+  const existing = await client.query<{ request_id: string; ev_capability_id: string; version: string | null; requested_by_kind: string; requested_by_ref: string; reason_code: string; evidence_ref: string | null }>(
+    "SELECT request_id, ev_capability_id, version, requested_by_kind, requested_by_ref, reason_code, evidence_ref FROM capability_registry_review_requests WHERE tenant_id = $1 AND idempotency_key = $2",
+    [tenantId, input.idempotency_key]
+  );
+  const row = existing.rows[0];
+  if (row === undefined) throw new CapabilityRegistryError("concurrent_transition");
+  const same =
+    row.ev_capability_id === input.ev_capability_id && row.version === input.version && row.requested_by_kind === input.requested_by_kind && row.requested_by_ref === input.requested_by_ref &&
+    row.reason_code === input.reason_code && row.evidence_ref === input.evidence_ref;
+  if (!same) throw new CapabilityRegistryError("idempotency_conflict");
+  return { inserted: false, request_id: row.request_id };
 }

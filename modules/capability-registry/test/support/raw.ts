@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { canonicalStringify, type CapabilityActivationClass, type CapabilityActorKind, type CapabilityState, type CapabilityOrigin, type JsonValue } from "@jarvis/contracts";
+import { canonicalStringify, type CapabilityActivationClass, type CapabilityActorKind, type CapabilityChainRow, type CapabilityState, type CapabilityOrigin, type JsonValue } from "@jarvis/contracts";
 import { canonicalSpecText, parseSkillSpec, specHash, type SkillSpec } from "../../src/skill.ts";
 import { tryQuery, type DbFailure } from "./db.ts";
 
@@ -77,6 +77,41 @@ export async function insertTransitionRaw(client: pg.ClientBase, tenant: string,
   };
   const cols = Object.keys(row);
   return tryQuery(client, `INSERT INTO capability_registry_transitions (${cols.join(", ")}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(", ")})`, cols.map((c) => row[c]));
+}
+
+export type ChainExportRow = CapabilityChainRow & { entry_hash: string };
+
+/**
+ * Kjeden slik en UAVHENGIG verifikator ser den: rå SQL (ikke modulens `store.ts`) med en VENSTRE join mot skill- og versjonsradene (en overgang uten skill- eller versjonsrad får tomme felt og dermed en annen hash enn den lagrede, slik at
+ * den oppdages ved samme `seq` som SQL-verify). Brukes av hash-paritetstestene og tamper-testene.
+ */
+export const EXPORT_CHAIN_SQL = `SELECT t.tenant_id, t.seq::text AS seq, t.ev_capability_id, t.version, t.from_state, t.to_state, t.actor_kind, t.actor_ref, t.source, t.task_id, t.session_id, t.spec_hash, t.approval_ref,
+  t.idempotency_key, t.evidence, capability_registry_at_text(t.at) AS at_text, t.prev_hash, t.entry_hash,
+  s.slug AS skill_slug, s.origin AS skill_origin, capability_registry_at_text(s.created_at) AS skill_created_at, capability_registry_at_text(v.created_at) AS version_created_at,
+  v.risk_class AS version_risk_class, v.activation_class AS version_activation_class, v.eval_suite_id AS version_eval_suite_id, v.eval_suite_digest AS version_eval_suite_digest, v.spec_hash AS version_spec_hash
+  FROM capability_registry_transitions t
+  LEFT JOIN capability_registry_versions v ON v.tenant_id = t.tenant_id AND v.ev_capability_id = t.ev_capability_id AND v.version = t.version
+  LEFT JOIN capability_registry_skills s ON s.tenant_id = t.tenant_id AND s.ev_capability_id = t.ev_capability_id
+  WHERE t.tenant_id = $1 ORDER BY t.seq`;
+
+export function chainRowsFrom(rows: ReadonlyArray<Record<string, unknown>>): ChainExportRow[] {
+  return rows.map((r) => ({
+    prev_hash: r["prev_hash"] as string, tenant_id: r["tenant_id"] as string, seq: r["seq"] as string, ev_capability_id: r["ev_capability_id"] as string, version: r["version"] as string,
+    from_state: r["from_state"] as string | null, to_state: r["to_state"] as string, actor_kind: r["actor_kind"] as string, actor_ref: r["actor_ref"] as string, source: r["source"] as string,
+    task_id: r["task_id"] as string | null, session_id: r["session_id"] as string | null, spec_hash: r["spec_hash"] as string, approval_ref: r["approval_ref"] as string | null,
+    idempotency_key: r["idempotency_key"] as string, evidence: r["evidence"] as string, at_text: r["at_text"] as string,
+    bound: {
+      slug: (r["skill_slug"] as string | null) ?? "", origin: ((r["skill_origin"] as string | null) ?? "manual") as CapabilityOrigin, skill_created_at: (r["skill_created_at"] as string | null) ?? "",
+      version_created_at: (r["version_created_at"] as string | null) ?? "", risk_class: ((r["version_risk_class"] as string | null) ?? "A") as "A" | "B" | "C" | "D",
+      activation_class: ((r["version_activation_class"] as string | null) ?? "E1") as CapabilityActivationClass, eval_suite_id: r["version_eval_suite_id"] as string | null,
+      eval_suite_digest: r["version_eval_suite_digest"] as string | null, version_spec_hash: (r["version_spec_hash"] as string | null) ?? ""
+    },
+    entry_hash: r["entry_hash"] as string
+  }));
+}
+
+export async function exportChainRaw(client: pg.Pool | pg.ClientBase, tenant: string): Promise<ChainExportRow[]> {
+  return chainRowsFrom((await client.query(EXPORT_CHAIN_SQL, [tenant])).rows as Array<Record<string, unknown>>);
 }
 
 /** Evidensen og aktøren en LOVLIG overgang bruker (brukes til å nå en tilstand via den lovlige veien, rått). */

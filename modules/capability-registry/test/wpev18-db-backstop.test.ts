@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CAPABILITY_ACTOR_KINDS, CAPABILITY_STATES, capabilityChainHash, verifyCapabilityChain, type CapabilityActivationClass, type CapabilityActorKind, type CapabilityChainRow, type CapabilityOrigin, type CapabilityState } from "@jarvis/contracts";
 import { assessEdge } from "../src/lifecycle.ts";
 import { canonicalSpecText, specHash } from "../src/skill.ts";
-import { SHA, SUITE, createRaw, evidenceOf, insertSkillRaw, insertTransitionRaw, insertVersionRaw, legalStep, nextKey, specOf, type EvidenceKind } from "./support/raw.ts";
+import { SHA, SUITE, createRaw, evidenceOf, exportChainRaw, insertSkillRaw, insertTransitionRaw, insertVersionRaw, legalStep, nextKey, specOf, type ChainExportRow, type EvidenceKind } from "./support/raw.ts";
 import { inTenantTx, seedTenants, startRegistryDb, tryQuery, type DbFailure, type RegistryDb } from "./support/db.ts";
 
 /**
@@ -444,9 +444,7 @@ async function buildChain(tenant: string): Promise<void> {
   }
 }
 
-type ChainRow = CapabilityChainRow & { entry_hash: string };
-const EXPORT_SQL = `SELECT t.tenant_id, t.seq::text AS seq, t.ev_capability_id, t.version, t.from_state, t.to_state, t.actor_kind, t.actor_ref, t.source, t.task_id, t.session_id, t.spec_hash, t.approval_ref,
-  t.idempotency_key, t.evidence, capability_registry_at_text(t.at) AS at_text, t.prev_hash, t.entry_hash FROM capability_registry_transitions t WHERE t.tenant_id = $1 ORDER BY t.seq`;
+type ChainRow = ChainExportRow;
 
 describe("(5) hash-kjeden: TypeScript speiler SQL, og tukling oppdages", () => {
   const CHAIN_TENANT = "ev18-bs-e";
@@ -454,7 +452,7 @@ describe("(5) hash-kjeden: TypeScript speiler SQL, og tukling oppdages", () => {
 
   beforeAll(async () => {
     await buildChain(CHAIN_TENANT);
-    rows = (await db.adminPool.query(EXPORT_SQL, [CHAIN_TENANT])).rows as ChainRow[];
+    rows = await exportChainRaw(db.adminPool, CHAIN_TENANT);
   }, 120_000);
 
   it("kjeden er kontinuerlig (seq 1..n, første prev_hash er genesis), og capabilityChainHash gir NØYAKTIG databasens entry_hash for hver rad", () => {
@@ -488,7 +486,7 @@ describe("(5) hash-kjeden: TypeScript speiler SQL, og tukling oppdages", () => {
 
   it("kjedene er per tenant: en annen tenant med like rader starter på seq 1 med genesis, og hashene er ulike (tenant er med i hashen)", async () => {
     await buildChain("ev18-bs-f");
-    const other = (await db.adminPool.query(EXPORT_SQL, ["ev18-bs-f"])).rows as ChainRow[];
+    const other = await exportChainRaw(db.adminPool, "ev18-bs-f");
     expect(other[0]!.seq).toBe("1");
     expect(other[0]!.prev_hash).toBe("0".repeat(64));
     expect(new Set([...rows, ...other].map((r) => r.entry_hash)).size).toBe(rows.length + other.length);
@@ -504,7 +502,7 @@ describe("(5) hash-kjeden: TypeScript speiler SQL, og tukling oppdages", () => {
       // uten parametre brukes den enkle protokollen (flere setninger tillatt)
       await (params.length > 0 ? admin.query(sql, params) : admin.query(sql));
       const sqlBroken = ((await admin.query("SELECT capability_registry_verify($1)::text AS broken", [tenant])).rows[0] as { broken: string | null }).broken;
-      const exported = (await admin.query(EXPORT_SQL, [tenant])).rows as ChainRow[];
+      const exported = await exportChainRaw(admin, tenant);
       await admin.query("ROLLBACK");
       return { sql: sqlBroken, ts: verifyCapabilityChain(tenant, exported).broken_seq };
     } finally {
@@ -607,7 +605,7 @@ describe("(6) samtidighet: advisory-lås per tenant gir en entydig kjede uten hu
       await c1.end();
       await c2.end();
     }
-    const rows = (await db.adminPool.query(EXPORT_SQL, [tenant])).rows as ChainRow[];
+    const rows = await exportChainRaw(db.adminPool, tenant);
     expect(rows.map((r) => r.seq)).toEqual(["1", "2", "3", "4"]);
     expect(verifyCapabilityChain(tenant, rows).ok).toBe(true);
     expect((await db.adminPool.query("SELECT capability_registry_verify($1) AS broken", [tenant])).rows[0]).toEqual({ broken: null });

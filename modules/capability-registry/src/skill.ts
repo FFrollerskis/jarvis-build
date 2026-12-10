@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   CAPABILITY_ID_FORMAT, CAPABILITY_MEMORY_SPACES, CAPABILITY_MODEL_FLAGS, CAPABILITY_REGISTRABLE_CLASSES, CAPABILITY_SHA256_FORMAT, CAPABILITY_SLUG_FORMAT, CapabilityClassSchema, CapabilityToolRefSchema,
-  canonicalStringify, type CapabilityToolRef, type JsonValue
+  type CapabilityToolRef
 } from "@jarvis/contracts";
 import { CapabilityRegistryError } from "./errors.ts";
+import { canonicalJson } from "./json.ts";
 
 /**
  * WP-EV18 K1: SKILL-MODELLEN. En skill har en stabil, opak identitet (`ev_capability_id`), en lesbar `slug` og en `origin`; den UFORANDERLIGE delen er en VERSJON (semver) med en spesifikasjon (`spec`):
@@ -100,7 +101,7 @@ export function parseSkillSpec(input: unknown): SkillSpec {
 
 /** Den kanoniske teksten som lagres og hashes: nøkler sortert rekursivt. Kaster `spec_invalid:too_large` over taket. */
 export function canonicalSpecText(spec: SkillSpec): string {
-  const text = canonicalStringify(spec as unknown as JsonValue);
+  const text = canonicalJson(spec);
   if (Buffer.byteLength(text, "utf8") > MAX_SPEC_BYTES) throw new CapabilityRegistryError("spec_invalid", "too_large");
   return text;
 }

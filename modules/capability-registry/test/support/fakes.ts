@@ -1,7 +1,7 @@
 import type {
-  ActivationApproval, ActivationBinding, ActivationVerdict, ActivationAuthorityPort, ActivationRejectionReason, CapabilityCatalogPort, CatalogEntry, CatalogGap, EventEnvelope
+  ActivationApproval, ActivationBinding, ActivationVerdict, ActivationAuthorityPort, ActivationRejectionReason, CapabilityCatalogPort, CatalogEntry, CatalogGap
 } from "@jarvis/contracts";
-import type { CapabilityEventPublisher, RegistryClock, RegistryIds } from "../../src/ports.ts";
+import type { CapabilityEventDraft, CapabilityEventPublisher, RegistryClock, RegistryIds } from "../../src/ports.ts";
 
 /**
  * WP-EV18: test-fakes (ligger under test/, aldri i src/). INGEN av dem er en tilgangsbeslutning: `FakeActivationAuthority` returnerer det den er bedt om å returnere, uten å sammenligne bindingen selv, slik at testene beviser at
@@ -53,7 +53,7 @@ export interface IssueOptions {
 
 export class FakeActivationAuthority implements ActivationAuthorityPort {
   readonly calls: Array<{ approvalRef: string; expected: ActivationBinding }> = [];
-  private readonly verdicts = new Map<string, ActivationVerdict>();
+  private readonly verdicts = new Map<string, unknown>();
   /** Når satt, kaster `verify` (en port som er nede). */
   throwOnVerify = false;
 
@@ -76,6 +76,11 @@ export class FakeActivationAuthority implements ActivationAuthorityPort {
     this.verdicts.set(approvalRef, verdict);
   }
 
+  /** Registrerer et RÅTT svar av en hvilken som helst form (`undefined`, `null`, `ok: "false"`, et objekt med getter, ...): slik en ondsinnet eller feil port kan svare. Returneres uendret fra `verify`. */
+  setRaw(approvalRef: string, raw: unknown): void {
+    this.verdicts.set(approvalRef, raw);
+  }
+
   reject(approvalRef: string, reason: ActivationRejectionReason): void {
     this.verdicts.set(approvalRef, { ok: false, reason });
   }
@@ -83,7 +88,7 @@ export class FakeActivationAuthority implements ActivationAuthorityPort {
   async verify(approvalRef: string, expected: ActivationBinding): Promise<ActivationVerdict> {
     this.calls.push({ approvalRef, expected });
     if (this.throwOnVerify) throw new Error("authority_down");
-    return this.verdicts.get(approvalRef) ?? { ok: false, reason: "unknown_ref" };
+    return (this.verdicts.has(approvalRef) ? this.verdicts.get(approvalRef) : { ok: false, reason: "unknown_ref" }) as ActivationVerdict;
   }
 }
 
@@ -103,11 +108,11 @@ export class FakeCatalog implements CapabilityCatalogPort {
 }
 
 export class RecordingPublisher implements CapabilityEventPublisher {
-  readonly events: EventEnvelope[] = [];
+  readonly events: CapabilityEventDraft[] = [];
   /** Når satt, kaster `publish` (en utboks som er nede). */
   failWith: Error | null = null;
 
-  async publish(event: EventEnvelope): Promise<void> {
+  async publish(event: CapabilityEventDraft): Promise<void> {
     if (this.failWith !== null) throw this.failWith;
     this.events.push(event);
   }

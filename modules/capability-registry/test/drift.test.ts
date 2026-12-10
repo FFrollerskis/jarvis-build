@@ -103,7 +103,19 @@ describe("computeDrift", () => {
     const withDeprecated = skill(ID(1), "notes.read_notes", [versionOf(refsOf("notes.read_notes"), "DEPRECATED", CATALOG)]);
     const report = computeDrift([withDeprecated], CATALOG);
     expect(report.findings.filter((f) => f.kind === "unregistered_tool").map((f) => f.tool_ref)).toEqual(["mail.send_mail", "notes.write_note"]);
-    for (const f of report.findings.filter((x) => x.kind === "unregistered_tool")) expect(f).toMatchObject({ ev_capability_id: null, slug: null, version: null, state: null });
+    for (const f of report.findings.filter((x) => x.kind === "unregistered_tool")) expect(f).toMatchObject({ ev_capability_id: null, slug: null, version: null, state: null, stored: null });
+    // `derived` er klassen verktøyet har NÅ (skriving er E2/B, en sending med utgående nett er E2/C): samme beregning som registreringen og aktiveringen
+    const byRef = new Map(report.findings.filter((x) => x.kind === "unregistered_tool").map((f) => [f.tool_ref, f.derived]));
+    expect(byRef.get("notes.write_note")).toEqual({ risk_class: "B", activation_class: "E2" });
+    expect(byRef.get("mail.send_mail")).toEqual({ risk_class: "C", activation_class: "E2" });
+  });
+
+  it("et authority-verktøy uten skill har utledet klasse E3 (av design aldri registrert: forventet og synlig, ikke et avvik å jage)", () => {
+    const authority: CatalogEntry = { tool_id: "owner_controls", action: "kill_switch", risk: "D", effect: "control", network: "none", sensitivity: "restricted", step_up_required: true, source: "tool_manifest" };
+    const report = computeDrift([], [authority]);
+    expect(report.findings).toEqual([
+      { kind: "unregistered_tool", ev_capability_id: null, slug: null, version: null, state: null, tool_ref: "owner_controls.kill_switch", stored: null, derived: { risk_class: "D", activation_class: "E3" } }
+    ]);
   });
 
   it("en uleselig spesifikasjon rapporteres (ikke avviklet) og forstyrrer ikke resten", () => {

@@ -8,8 +8,8 @@ import type { ErrorCode } from "@jarvis/contracts";
  */
 export const REGISTRY_REASONS = [
   // registrering
-  "spec_invalid", "slug_taken", "skill_unknown", "version_unknown", "version_exists", "version_not_increasing", "tool_ref_unknown", "class_understated", "e3_rejected", "e3_frozen", "eval_suite_required",
-  "catalog_invalid", "catalog_empty",
+  "spec_invalid", "slug_taken", "slug_reserved", "key_reserved", "skill_unknown", "version_unknown", "version_exists", "version_not_increasing", "tool_ref_unknown", "class_understated", "e3_rejected", "e3_frozen",
+  "eval_suite_required", "catalog_invalid", "catalog_empty",
   // overgang
   "edge_illegal", "from_state_mismatch", "actor_not_allowed", "learning_cannot_transition", "seed_not_allowed", "e2_requires_owner", "second_active_version",
   // bevis
@@ -18,7 +18,7 @@ export const REGISTRY_REASONS = [
   "approval_missing", "approval_rejected", "approval_malformed", "approval_expired", "approval_not_yet_valid", "approval_binding_mismatch", "approval_replayed", "approval_not_applicable",
   "approver_not_owner", "approver_actor_mismatch", "tenant_mismatch",
   // samtidighet og integritet
-  "concurrent_transition", "idempotency_conflict", "chain_broken", "spec_hash_mismatch", "database_constraint", "tenant_context_mismatch",
+  "concurrent_transition", "idempotency_conflict", "chain_broken", "spec_hash_mismatch", "database_constraint", "tenant_context_mismatch", "store_error",
   // gjennomgangsforespørsler
   "review_actor_not_allowed", "review_target_unknown"
 ] as const;
@@ -27,6 +27,8 @@ export type RegistryReason = (typeof REGISTRY_REASONS)[number];
 export const REGISTRY_ERROR_CODES: Readonly<Record<RegistryReason, ErrorCode>> = Object.freeze({
   spec_invalid: "DB_DATA.CONSTRAINT_VIOLATION",
   slug_taken: "DB_DATA.DUPLICATE_DATA",
+  slug_reserved: "DB_DATA.CONSTRAINT_VIOLATION",
+  key_reserved: "DB_DATA.CONSTRAINT_VIOLATION",
   skill_unknown: "DB_DATA.STALE_DATA",
   version_unknown: "DB_DATA.STALE_DATA",
   version_exists: "DB_DATA.DUPLICATE_DATA",
@@ -69,6 +71,7 @@ export const REGISTRY_ERROR_CODES: Readonly<Record<RegistryReason, ErrorCode>> =
   spec_hash_mismatch: "SECURITY.TAMPER_DETECTED",
   database_constraint: "DB_DATA.CONSTRAINT_VIOLATION",
   tenant_context_mismatch: "DB_DATA.RLS_DENY",
+  store_error: "DB_DATA.CONSTRAINT_VIOLATION",
   review_actor_not_allowed: "AUTH_TENANT.APPROVER_NOT_AUTHORIZED",
   review_target_unknown: "DB_DATA.STALE_DATA"
 });

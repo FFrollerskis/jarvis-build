@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type { EventEnvelope } from "@jarvis/contracts";
+import type { CapabilityStateChangedPayload } from "@jarvis/contracts";
 
 /**
  * WP-EV18: små porter registeret trenger for å være deterministisk testbart (tid, id-er) og for å sende hendelsen etter commit. Selve skriveporten for aktivering (`ActivationAuthorityPort`) og katalogporten
@@ -26,7 +26,28 @@ export const cryptoIds: RegistryIds = Object.freeze({
   newEventId: () => randomUUID()
 });
 
-/** Sender `CapabilityStateChanged` ETTER commit. Standard er `EventWriter` fra `@jarvis/core` (`EventWriterPublisher`); samme-transaksjon-utboks via DX1 er DEFERRED. */
+/**
+ * `CapabilityStateChanged` som en EventEnvelope v2 (DX1): utkastet har alt unntatt `envelope_version` og `observed_at` (skriveren stempler dem). Tenant, aktør, sporing og tillitsnivå står i konvolutten, aldri i nyttelasten;
+ * `dedupe_key` er radens `entry_hash`, så samme overgang aldri gir to hendelser. `payload` er `CapabilityStateChangedPayload` (kun refs, enum og `v`-versjon).
+ */
+export interface CapabilityEventDraft {
+  readonly event_id: string;
+  readonly event_type: string;
+  readonly payload_schema_version: string;
+  readonly trace_id: string;
+  readonly span_id: string;
+  readonly tenant_id: string;
+  readonly actor_ref: string;
+  readonly source_system: string;
+  readonly task_id?: string;
+  readonly session_id?: string;
+  readonly occurred_at: string;
+  readonly payload: CapabilityStateChangedPayload;
+  readonly dedupe_key: string;
+  readonly trust_level: "internal";
+}
+
+/** Sender `CapabilityStateChanged` ETTER commit. Standard er `appendEventV2` fra `@jarvis/core` (`EventWriterPublisher`); samme-transaksjon-utboks via DX1 er DEFERRED. */
 export interface CapabilityEventPublisher {
-  publish(event: EventEnvelope): Promise<void>;
+  publish(event: CapabilityEventDraft): Promise<void>;
 }

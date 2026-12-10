@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import {
-  CAPABILITY_PAGE_MAX, CatalogEntrySchema, canonicalStringify, type CapabilityCatalogPort, type CapabilityClass, type CapabilityEClass, type CapabilityRegistryReader, type CapabilityReviewReason, type CapabilityReviewRequest,
-  type CapabilitySkillView, type CapabilityState, type CatalogEntry, type JsonValue
+  CAPABILITY_PAGE_MAX, CatalogEntrySchema, type CapabilityCatalogPort, type CapabilityClass, type CapabilityEClass, type CapabilityRegistryReader, type CapabilityReviewReason, type CapabilityReviewRequest,
+  type CapabilitySkillView, type CapabilityState, type CatalogEntry
 } from "@jarvis/contracts";
 import { CapabilityRegistryError } from "./errors.ts";
-import { deriveClasses, eRank, maxE, maxRisk, riskRank, toolFacts, type ToolFacts } from "./risk.ts";
+import { canonicalJson } from "./json.ts";
+import { computeRiskClass, currentClasses, eRank, minimumActivationClass, riskRank, toolFacts, type ToolFacts } from "./risk.ts";
 import { parseSkillSpec } from "./skill.ts";
 
 /**
@@ -46,15 +47,6 @@ export interface DriftReport {
 const keyOf = (e: { tool_id: string; action: string }): string => `${e.tool_id}.${e.action}`;
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** Klassen utledet fra katalogens nåværende fakta, slik registreringen regnet den (maks av utledet og påstått), men uten å kaste: drift er en rapport, ikke en avvisning. */
-function classesNow(spec: ReturnType<typeof parseSkillSpec>, facts: readonly ToolFacts[]): DriftClasses {
-  const derived = deriveClasses(spec, facts);
-  return {
-    risk_class: spec.claimed.risk_class === null ? derived.risk_class : maxRisk(derived.risk_class, spec.claimed.risk_class),
-    activation_class: spec.claimed.activation_class === null ? derived.activation_class : maxE(derived.activation_class, spec.claimed.activation_class)
-  };
-}
-
 /** Rent: sammenligner registerets skills (med versjoner) mot katalogens oppføringer. Rekkefølgen på funnene er deterministisk. */
 export function computeDrift(skills: readonly CapabilitySkillView[], catalog: readonly CatalogEntry[]): DriftReport {
   const byKey = new Map<string, ToolFacts>();
@@ -88,7 +80,8 @@ export function computeDrift(skills: readonly CapabilitySkillView[], catalog: re
       }
       // Er ett av verktøyene borte, er resten av utledningen ufullstendig: klasse-drift meldes bare for en skill der ALLE referansene finnes.
       if (present.length !== spec.tool_refs.length) continue;
-      const now = classesNow(spec, present);
+      // Klassen utledet fra katalogens nåværende fakta (maks av utledet og påstått), uten å kaste: drift er en rapport, ikke en avvisning. Samme beregning som aktiveringen bruker (`currentClasses`).
+      const now: DriftClasses = currentClasses(spec, present);
       const raised = riskRank(now.risk_class) > riskRank(v.risk_class) || eRank(now.activation_class) > eRank(v.activation_class);
       const lowered = riskRank(now.risk_class) < riskRank(v.risk_class) || eRank(now.activation_class) < eRank(v.activation_class);
       if (raised || lowered) {
@@ -101,7 +94,12 @@ export function computeDrift(skills: readonly CapabilitySkillView[], catalog: re
   }
   for (const entry of catalog) {
     if (!referenced.has(keyOf(entry))) {
-      findings.push({ kind: "unregistered_tool", ev_capability_id: null, slug: null, version: null, state: null, tool_ref: keyOf(entry), stored: null, derived: null });
+      // `derived` er klassen verktøyet har NÅ: E3 betyr at verktøyet (authority/credentials) av design aldri registreres eller seedes (`e3_rejected`), så funnet er forventet og varig, ikke et avvik å jage.
+      const facts = [toolFacts(entry)];
+      findings.push({
+        kind: "unregistered_tool", ev_capability_id: null, slug: null, version: null, state: null, tool_ref: keyOf(entry), stored: null,
+        derived: { risk_class: computeRiskClass(facts), activation_class: minimumActivationClass(facts) }
+      });
     }
   }
   // funn om en skill først (sortert på skill-id og versjon), verktøy uten skill sist: deterministisk og uavhengig av inndatarekkefølgen
@@ -152,7 +150,7 @@ export function reviewRequestsForDrift(
   const out: CapabilityReviewRequest[] = [];
   for (const f of report.findings) {
     if (f.kind === "unregistered_tool" || f.ev_capability_id === null || f.version === null) continue;
-    const digest = createHash("sha256").update(canonicalStringify({ kind: f.kind, id: f.ev_capability_id, version: f.version, tool: f.tool_ref, derived: f.derived as unknown as JsonValue }), "utf8").digest("hex");
+    const digest = createHash("sha256").update(canonicalJson({ kind: f.kind, id: f.ev_capability_id, version: f.version, tool: f.tool_ref, derived: f.derived }), "utf8").digest("hex");
     out.push({
       tenant_id: tenantId,
       ev_capability_id: f.ev_capability_id,

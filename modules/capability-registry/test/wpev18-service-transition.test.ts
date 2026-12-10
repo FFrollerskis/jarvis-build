@@ -3,7 +3,9 @@ import { CapabilityStateChangedPayloadSchema, type ActivationBinding, type Capab
 import { REGISTRY_ERROR_CODES } from "../src/errors.ts";
 import { CapabilityLifecycleService } from "../src/service.ts";
 import { grandfatheredCapabilityId } from "../src/skill.ts";
+import { inTenantTx } from "./support/db.ts";
 import { FakeActivationAuthority, RecordingPublisher } from "./support/fakes.ts";
+import { evidenceOf, insertSkillRaw, insertTransitionRaw, insertVersionRaw, specOf } from "./support/raw.ts";
 import {
   auditRows, countRows, DISCOVERY, EVOLUTION, expectReason, key, LEARNING, OWNER, RELEASE, SEED, SUITE, register, specInput, startCtx, stateOfVersion, step, TENANT_A, TENANT_B, versionView, walkTo, type Ctx
 } from "./support/harness.ts";
@@ -393,9 +395,34 @@ describe("samtidighet og idempotens", () => {
     const again = await attempt(TENANT_A, r.id, r.version, "SANDBOX", DISCOVERY, { idempotency_key: idem, evidence: { kind: "sandbox_run", run_ref: "run.replay", credential_scope: "none" }, expected_prev_hash: "0".repeat(64) });
     expect(again.replayed).toBe(true);
     expect(again.entry.entry_hash).toBe(first.entry.entry_hash);
-    expect(again.events).toEqual([]);
+    // B-L8: ingen ny RAD, men hendelsen sendes PÅ NYTT (idempotent: samme `dedupe_key` = entry_hash og samme innhold gir `duplicate` hos den ekte skriveren): en tapt hendelse repareres ved å kalle på nytt med samme nøkkel
+    expect(again.events).toEqual([{ entry_hash: first.entry.entry_hash, published: true, error: null }]);
     expect(await countRows(ctx.db.adminPool, "capability_registry_transitions", TENANT_A)).toBe(rows);
-    expect(eventsFor(r.id).length).toBe(published);
+    const sent = eventsFor(r.id);
+    expect(sent.length).toBe(published + 1);
+    expect(sent.slice(-2).map((e) => e.dedupe_key)).toEqual([first.entry.entry_hash, first.entry.entry_hash]);
+    // samme INNHOLD (kun id og sporing er nye), så den ekte skriveren gir `duplicate` og aldri en `conflict`
+    const content = (e: (typeof sent)[number]): unknown => ({ ...e, event_id: "", trace_id: "", span_id: "" });
+    expect(content(sent[sent.length - 1]!)).toEqual(content(sent[sent.length - 2]!));
+  });
+
+  it("B-L8: en hendelse som feilet første gang (utboksen nede) sendes ved en gjentakelse med samme nøkkel; overgangen er den samme raden", async () => {
+    const r = await register(ctx, TENANT_A);
+    const idem = key("idem");
+    ctx.publisher.failWith = new TypeError("utboks nede");
+    let first;
+    try {
+      first = await step(ctx, TENANT_A, r.id, r.version, "SANDBOX", { idempotency_key: idem });
+      expect(first.events).toEqual([{ entry_hash: first.entry.entry_hash, published: false, error: "TypeError" }]);
+    } finally {
+      ctx.publisher.failWith = null;
+    }
+    const before = eventsFor(r.id).length;
+    const again = await attempt(TENANT_A, r.id, r.version, "SANDBOX", DISCOVERY, { idempotency_key: idem, evidence: { kind: "sandbox_run", run_ref: "run.retry", credential_scope: "none" } });
+    expect(again.replayed).toBe(true);
+    expect(again.entry.entry_hash).toBe(first.entry.entry_hash);
+    expect(again.events).toEqual([{ entry_hash: first.entry.entry_hash, published: true, error: null }]);
+    expect(eventsFor(r.id).length).toBe(before + 1);
   });
 
   it("samme nøkkel med annet innhold avvises (`idempotency_conflict`)", async () => {
@@ -451,7 +478,8 @@ describe("maks én ACTIVE per skill", () => {
     expect(view?.active_version).toBe("2.0.0");
     expect(view?.versions.map((v) => [v.version, v.state])).toEqual([["1.0.0", "DEPRECATED"], ["2.0.0", "ACTIVE"]]);
     const events = eventsFor(r.id);
-    expect(events.map((e) => [(e.payload as { capability_version: string }).capability_version, (e.payload as { new_state: string }).new_state])).toEqual([["1.0.0", "DEPRECATED"], ["2.0.0", "ACTIVE"]]);
+    // hendelsen bærer versjonen som `v` + semver (Q-A: CI0 avviser rene tall med sju sifre eller flere)
+    expect(events.map((e) => [(e.payload as { capability_version: string }).capability_version, (e.payload as { new_state: string }).new_state])).toEqual([["v1.0.0", "DEPRECATED"], ["v2.0.0", "ACTIVE"]]);
     expect(done.events.map((e) => e.published)).toEqual([true, true]);
   });
 
@@ -486,17 +514,20 @@ describe("hendelsen (CapabilityStateChanged) etter commit", () => {
     const done = await step(ctx, TENANT_A, r.id, r.version, "SANDBOX", { task_id: "task.evt-1", session_id: "session.evt-1" });
     expect(ctx.publisher.events).toHaveLength(1);
     const e = ctx.publisher.events[0]!;
-    expect(e.type).toBe("CapabilityStateChanged");
-    expect(e.source).toBe("ev.capability-registry");
-    expect(e.idempotency_key).toBe(done.entry.entry_hash);
+    expect(e.event_type).toBe("CapabilityStateChanged");
+    expect(e.payload_schema_version).toBe("1.0.0");
+    expect(e.source_system).toBe("ev.capability-registry");
+    expect(e.dedupe_key).toBe(done.entry.entry_hash);
     expect(e.tenant_id).toBe(TENANT_A);
     expect(e.trust_level).toBe("internal");
     expect(e.task_id).toBe("task.evt-1");
     expect(e.session_id).toBe("session.evt-1");
-    expect(e.person_id).toBeUndefined();
+    expect(e.actor_ref).toBe(DISCOVERY.ref);
     expect(e.occurred_at).toBe(done.entry.at);
+    expect(e.trace_id).toMatch(/^[0-9a-f]{32}$/);
+    expect(e.span_id).toMatch(/^[0-9a-f]{16}$/);
     const payload = CapabilityStateChangedPayloadSchema.parse(e.payload);
-    expect(payload).toEqual({ ev_capability_id: r.id, prior_state: "DISCOVERED", new_state: "SANDBOX", capability_version: "1.0.0", policy_refs: [expect.stringMatching(/^sandbox:run\./)] });
+    expect(payload).toEqual({ ev_capability_id: r.id, prior_state: "DISCOVERED", new_state: "SANDBOX", capability_version: "v1.0.0", policy_refs: [expect.stringMatching(/^sandbox:run\./)] });
     expect(Object.keys(e.payload).sort()).toEqual(["capability_version", "ev_capability_id", "new_state", "policy_refs", "prior_state"]);
   });
 
@@ -506,15 +537,15 @@ describe("hendelsen (CapabilityStateChanged) etter commit", () => {
     ctx.publisher.events.length = 0;
     const done = await step(ctx, TENANT_A, r.id, r.version, "APPROVED");
     const e = ctx.publisher.events[0]!;
-    expect(e.person_id).toBe("owner-1");
+    expect(e.actor_ref).toBe("user:owner-1");
     expect((e.payload as { policy_refs: string[] }).policy_refs).toEqual([`approval:${done.entry.approval_ref}`]);
   });
 
   it("sendes ETTER commit (raden er allerede synlig for en annen forbindelse)", async () => {
     const seen: number[] = [];
     const probe = {
-      async publish(event: { idempotency_key: string }): Promise<void> {
-        const r = await ctx.db.adminPool.query("SELECT 1 FROM capability_registry_transitions WHERE entry_hash = $1", [event.idempotency_key]);
+      async publish(event: { dedupe_key: string }): Promise<void> {
+        const r = await ctx.db.adminPool.query("SELECT 1 FROM capability_registry_transitions WHERE entry_hash = $1", [event.dedupe_key]);
         seen.push(r.rowCount ?? 0);
       }
     };
@@ -572,9 +603,23 @@ describe("revisjon per overgang", () => {
   });
 });
 
-describe("E3 (seedet, frosset)", () => {
+describe("E3 (frosset baseline: kun via databasens seed-vei, aldri via tjenesten)", () => {
   beforeAll(async () => {
-    await ctx.service.seedBaseline({ tenant_id: SEED_TENANT, source: "ev.test" });
+    const report = await ctx.service.seedBaseline({ tenant_id: SEED_TENANT, source: "ev.test" });
+    // tjenesten seeder aldri E3 (B-M2/A-L5): verktøyet rapporteres avvist
+    expect(report.rejected).toEqual([{ slug: "owner_controls.kill_switch", reason: "e3_rejected" }]);
+    // en frosset E3-baseline kan i dag kun lages som databasens `system_seed`-rad (en fremtidig, eier-signert forsegling, EV18c/EV22): her bygges den rått for å bevise at tjenesten behandler den som frosset
+    const app = await ctx.db.connect("app");
+    try {
+      await inTenantTx(app, SEED_TENANT, async () => {
+        const id = grandfatheredCapabilityId("owner_controls.kill_switch");
+        expect(await insertSkillRaw(app, SEED_TENANT, id, "owner_controls.kill_switch", "grandfathered")).toBeNull();
+        expect(await insertVersionRaw(app, SEED_TENANT, id, "1.0.0", specOf({ tool_refs: [{ tool_id: "owner_controls", action: "kill_switch" }], eval_suite_ref: null }), { activation_class: "E3", risk_class: "D" })).toBeNull();
+        expect(await insertTransitionRaw(app, SEED_TENANT, { id, version: "1.0.0", from: null, to: "ACTIVE", actor: "system_seed", evidence: evidenceOf("baseline") })).toBeNull();
+      });
+    } finally {
+      await app.end();
+    }
   });
 
   it("kun eieren kan avvikle en E3; ingen annen overgang finnes", async () => {

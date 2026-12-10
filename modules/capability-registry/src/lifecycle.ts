@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   ActivationApprovalSchema, CAPABILITY_APPROVAL_MAX_CLOCK_SKEW_MS, CAPABILITY_APPROVAL_MAX_TTL_MS, CAPABILITY_DEPRECATION_REASONS, CAPABILITY_REF_FORMAT, CAPABILITY_SHA256_FORMAT, CAPABILITY_VERSION_FORMAT,
-  CapabilityActorRefSchema, type ActivationApproval, type ActivationBinding, type ActivationVerdict, type CapabilityActivationClass, type CapabilityActorKind, type CapabilityEvidenceKind, type CapabilityOrigin,
+  ACTIVATION_REJECTION_REASONS, CapabilityActorRefSchema, isActivationRejectionReason, type ActivationApproval, type ActivationBinding, type ActivationVerdict, type CapabilityActivationClass, type CapabilityActorKind, type CapabilityEvidenceKind, type CapabilityOrigin,
   type CapabilityState
 } from "@jarvis/contracts";
 import { CapabilityRegistryError, type RegistryReason } from "./errors.ts";
@@ -147,14 +147,25 @@ export function validateEvidence(expected: CapabilityEvidenceKind, raw: unknown,
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 /**
+ * Svaret fra porten slik REGISTERET leser det (B-L1): samme strenge form som `ActivationVerdictSchema` (boolsk `ok`, ingen ekstra felt, en komplett godkjenning eller en årsak fra det lukkede ordforrådet), men `approver_kind` er en vilkårlig kort tekst
+ * slik at `checkApproval` kan gi den PRESISE årsaken `approver_not_owner` (godkjenneren er ikke eieren) i stedet for en generell «misdannet». Parsingen gir en frisk kopi som leses én gang.
+ */
+export const PortVerdictSchema = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), approval: ActivationApprovalSchema.extend({ approver_kind: z.string().max(64) }) }).strict(),
+  z.object({ ok: z.literal(false), reason: z.enum(ACTIVATION_REJECTION_REASONS) }).strict()
+]);
+export type PortVerdict = z.infer<typeof PortVerdictSchema>;
+
+/**
  * Sjekker en godkjenning mot det registeret VENTER. Hvert felt sammenlignes på nytt (en port som er feil eller kompromittert kan ikke smugle en godkjenning forbi). Rekkefølgen er fast: porten avviste -> `approval_rejected`;
  * ikke gyldig form -> `approval_malformed` (eller `approver_not_owner` når godkjenneren ikke er eier); feil tenant -> `tenant_mismatch`; annen skill, versjon, hash, måltilstand eller ref -> `approval_binding_mismatch`;
  * godkjenneren er ikke aktøren -> `approver_actor_mismatch`; levetid over taket -> `approval_malformed`; utstedt i fremtiden -> `approval_not_yet_valid`; utløpt -> `approval_expired`.
  * Engangsbruk (`approval_replayed`) avgjøres av databasen (`UNIQUE (tenant_id, approval_ref)`), ikke her.
  */
-export function checkApproval(input: { verdict: ActivationVerdict; expected: ActivationBinding; approvalRef: string; actorRef: string; now: Date }): ActivationApproval {
+export function checkApproval(input: { verdict: ActivationVerdict | PortVerdict; expected: ActivationBinding; approvalRef: string; actorRef: string; now: Date }): ActivationApproval {
   const { verdict, expected, approvalRef, actorRef, now } = input;
-  if (!verdict.ok) throw new CapabilityRegistryError("approval_rejected", verdict.reason);
+  // `ok` må være den boolske `true` (en truthy streng som "false" er ikke en godkjenning), og portens egen årsak ekkoes aldri rått: kun ordet fra det lukkede ordforrådet (ellers `malformed`).
+  if (verdict.ok !== true) throw new CapabilityRegistryError("approval_rejected", isActivationRejectionReason((verdict as { reason?: unknown }).reason) ? (verdict as { reason: string }).reason : "malformed");
   const parsed = ActivationApprovalSchema.safeParse(verdict.approval);
   if (!parsed.success) {
     // `approver_not_owner` kun når godkjenneren faktisk er oppgitt som noe annet enn eier; et manglende felt er en misdannet godkjenning.

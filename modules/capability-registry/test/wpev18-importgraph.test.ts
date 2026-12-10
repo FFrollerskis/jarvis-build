@@ -60,7 +60,7 @@ describe("pakkens inngangspunkter", () => {
   });
 
   it("skrive-flaten eksporterer kun tjenesten, utsenderen og digest-funksjonen", () => {
-    expect(Object.keys(writer).sort()).toEqual(["CapabilityLifecycleService", "EventWriterPublisher", "baselineDigest"]);
+    expect(Object.keys(writer).sort()).toEqual(["CapabilityLifecycleService", "EventWriterPublisher", "baselineDigest", "supersedeKey"]);
   });
 
   it("leseren importerer kun lese-funksjoner (pluss forespørselsinnsettingen) fra SQL-laget", () => {

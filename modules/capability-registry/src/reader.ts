@@ -1,6 +1,6 @@
 import type pg from "pg";
 import {
-  CAPABILITY_PAGE_MAX, CapabilityIdSchema, CapabilityReviewRequestSchema, CapabilityVersionSchema, type CapabilityListOptions, type CapabilityListPage, type CapabilityRegistryReader, type CapabilityReviewRequest,
+  CAPABILITY_PAGE_MAX, CapabilityIdSchema, CapabilityReviewRequestSchema, CapabilityVersionSchema, isReservedCapabilityKey, type CapabilityListOptions, type CapabilityListPage, type CapabilityRegistryReader, type CapabilityReviewRequest,
   type CapabilityReviewResult, type CapabilitySkillSummary, type CapabilitySkillView, type CapabilityState, type CapabilityStateView, type CapabilityTransitionPage, type JsonValue
 } from "@jarvis/contracts";
 import { withTenantTransaction, writeAudit } from "@jarvis/core";
@@ -138,6 +138,10 @@ export class PgCapabilityRegistryReader implements CapabilityRegistryReader {
       throw new CapabilityRegistryError(onKind ? "review_actor_not_allowed" : "spec_invalid", onKind ? undefined : parsed.error.issues[0]?.path.map(String).join("."));
     }
     const r = parsed.data;
+    // Aktøren er KALLERENS påstand (leseflaten har ingen identitet; ekte binding til identitet er konsumentens ansvar), men typen og referansen må henge sammen: en person er `user:`, alt annet er `service:` (A-L2/B-L7).
+    if ((r.requested_by.kind === "owner") !== r.requested_by.ref.startsWith("user:")) throw new CapabilityRegistryError("review_actor_not_allowed", "actor_ref");
+    // Reserverte nøkler (`sup.`, `seed.`) er registerets egne. `drift.` er drift-hjelperens avledede nøkler (`reviewRequestsForDrift`); den svakeste aktøren (læringsprojeksjonen) kan aldri forhåndsbesette dem.
+    if (isReservedCapabilityKey(r.idempotency_key) && !(r.idempotency_key.startsWith("drift.") && r.requested_by.kind !== "learning_projection")) throw new CapabilityRegistryError("key_reserved");
     return withTenantTransaction(this.pool, r.tenant_id, async (client) => {
       const skill = await findSkillById(client, r.tenant_id, r.ev_capability_id);
       if (skill === null) throw new CapabilityRegistryError("review_target_unknown");

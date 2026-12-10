@@ -61,14 +61,24 @@ describe("(a) ingen annen tabell eller modul har et skill-/capability-register",
 });
 
 describe("(b) ingen skill-livssyklus (og ingen ACTIVE-tilstand eller -kolonne) utenfor registeret", () => {
-  it("ordforrådet `DISCOVERED` finnes kun i registerets egne filer (migrasjon, kontrakt, pakke)", () => {
+  // HF6-konsumentens minimumskontrakt (CI0) speiler tilstandsordforrådet i `CapabilityStateChanged` (lese-siden); den eier ingen livssyklus. Kun disse to eksakte filene er unntatt, og unntaket er pinnet under.
+  const CI0_CONSUMER_FILES = ["packages/contracts/src/learning-events.ts", "packages/contracts/test/wpci0-events.test.ts"];
+
+  it("ordforrådet `DISCOVERED` finnes kun i registerets egne filer (migrasjon, kontrakt, pakke) og CI0s konsumentminimum", () => {
     const hits: string[] = [];
     for (const f of readFiles(["modules", "apps", "packages", "ops", "infra"], /\.(ts|tsx|mts|js|mjs|sql|json|ya?ml)$/)) {
-      if (f.path.startsWith("modules/capability-registry/") || f.path === CONTRACT_FILE || f.path.endsWith(`/migrations/${REGISTRY_MIGRATION}`)) continue;
+      if (f.path.startsWith("modules/capability-registry/") || f.path === CONTRACT_FILE || f.path.endsWith(`/migrations/${REGISTRY_MIGRATION}`) || CI0_CONSUMER_FILES.includes(f.path)) continue;
       if (/["'`]DISCOVERED["'`]/.test(f.text)) hits.push(f.path);
     }
     for (const file of MIGRATION_FILES) if (file !== REGISTRY_MIGRATION && /'DISCOVERED'/.test(migrationText(file))) hits.push(`migrations/${file}`);
     expect(hits).toEqual([]);
+  });
+
+  it("CI0-unntaket er snevert: de to filene definerer ingen kanttabell, ingen overgangsfunksjon, ingen registertabell og importerer aldri registeret", () => {
+    for (const path of CI0_CONSUMER_FILES) {
+      const text = stripComments(readFileSync(join(ROOT, path), "utf8"));
+      expect(text, path).not.toMatch(/EDGE_RULES|assessEdge|capability_registry_|@jarvis\/capability-registry/);
+    }
   });
 
   it("ingen migrasjon utenom registerets innfører en kolonne som bærer en skill-tilstand", () => {
@@ -162,7 +172,10 @@ describe("(e) kontraktflaten har ingen skrivemetode for ACTIVE", () => {
   it("ingen eksportert funksjon eller klasse i kontraktfilen har et skrive-/aktiveringsverb", () => {
     const callables = names.filter((n) => /^[a-z]/.test(n));
     for (const n of callables) expect(n, n).not.toMatch(/^(activate|deactivate|approve|promote|transition|register|seed|setActive|deprecate|insert|write|update|delete|set)/i);
-    expect(callables).toEqual(["capabilityChainHash", "verifyCapabilityChain"]);
+    // de eneste kjørbare eksportene: rene funksjoner (kjede-hash og verifisering, visning til kjederad, hendelsesversjon, ref-regel, nøkkelprefiks og årsaks-vakt). Ingen av dem endrer noe, og en ny må legges til BEVISST her.
+    expect([...callables].sort()).toEqual([
+      "capabilityChainHash", "capabilityChainRowOfView", "capabilityEventVersion", "capabilityTraceRefProblem", "capabilityVersionFromEvent", "isActivationRejectionReason", "isReservedCapabilityKey", "verifyCapabilityChain"
+    ]);
   });
 
   it("ingen annen fil i contracts eksporterer en funksjon som aktiverer en skill eller capability", () => {
