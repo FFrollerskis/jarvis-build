@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type pg from "pg";
+import pg from "pg";
 import { RecordingVaultSignalSink } from "../../../modules/core/test/support/vault-v2-fakes.ts";
+import { fillPlaceholders, runbookSql } from "../../../modules/core/test/support/wpmc5b-runbook-sql.ts";
 import { startMc3Db, type Mc3Db } from "../../../modules/core/test/support/wpmc3-fix1-db.ts";
 import { SERVICE_ENV } from "../../../infra/local/service-env.mjs";
 import { runVaultRefsCli, type VaultRefsCliContext } from "../src/vault-refs-cli.ts";
@@ -309,6 +310,104 @@ describe("N-L1: onInvalid-stien (en pool som svarer med fabrikkerte rader: ugyld
     expect(r.code).toBe(3);
     expect(r.out).toContain("0 levende refs treffer filteret");
     expect(r.out).toContain(`  ${BRAKE(1, refId(0), "planen")}`);
+  });
+});
+
+describe("N-L1: eierens reparasjon (runbook-blokken «reparer-rad») er KJORT ordrett, ikke antatt", () => {
+  const REPAIR = runbookSql("reparer-rad");
+  const CHECK = runbookSql("kontroll-tgenabled");
+  const triggers = async (): Promise<Record<string, string>> =>
+    Object.fromEntries(((await db.admin.query(CHECK)).rows as Array<{ tgname: string; tgenabled: string }>).map((r) => [r.tgname, r.tgenabled]));
+  /** Kjorer en blokk med flere setninger (enkel protokoll) og rydder en ev. avbrutt transaksjon. */
+  const run = async (pool: pg.Pool, sql: string): Promise<void> => {
+    const client = await pool.connect();
+    try {
+      await client.query(sql);
+    } finally {
+      await client.query("ROLLBACK").catch(() => undefined);
+      client.release();
+    }
+  };
+  const row = async (id: string): Promise<{ created_at: Date; status_changed_at: Date; first_ev: Date; last_ev: Date }> =>
+    (await db.admin.query(
+      `SELECT s.created_at, s.status_changed_at, (SELECT min(e.occurred_at) FROM secret_ref_events e WHERE e.secret_ref_id = s.secret_ref_id) AS first_ev,
+              (SELECT max(e.occurred_at) FROM secret_ref_events e WHERE e.secret_ref_id = s.secret_ref_id) AS last_ev FROM secret_refs s WHERE s.secret_ref_id = $1`, [id]
+    )).rows[0] as never;
+  const expectedTriggers = (): Record<string, string> => ({
+    secret_ref_events_append_only: "A", secret_ref_events_insert_guard: "O", secret_ref_events_no_truncate: "A", secret_refs_insert_guard: "O", secret_refs_no_delete: "A", secret_refs_no_truncate: "A", secret_refs_requires_event_trg: "O",
+    secret_refs_update_guard: "O"
+  });
+
+  it("som superbruker: kun den ugyldige tiden settes fra hendelseshistorikken, en gyldig verdi star urort, vakten er paa igjen, og de fire ALWAYS-triggerne er urort", async () => {
+    const t = await badTenant("tenant-fix2-repair");
+    // en andre skjult rad der KUN status_changed_at er uleselig (created_at er gyldig og skal staa urort)
+    const second = await register(t.tenant, "bad-second");
+    await bypass("UPDATE secret_refs SET status_changed_at = '-infinity' WHERE secret_ref_id = $1", [second]);
+    const createdBefore = (await row(second)).created_at;
+    // FOR: skjult, og vaktene kan ikke reparere den (DEFERRED paa vaktnivaa): begge kolonnene er avvist selv for en superbruker
+    const before = await cli(["list", "--tenant", t.tenant]);
+    expect(before.out).toContain("IKKE er med i dette resultatet: 2 (ref-id: ");
+    expect(before.out).toContain(t.bad);
+    expect(before.out).toContain(second);
+    expect((await cli(["require-rotation", "--tenant", t.tenant, "--trigger", "leak", "--all"])).code).toBe(3);
+    await expect(db.admin.query("UPDATE secret_refs SET created_at = clock_timestamp() WHERE secret_ref_id = $1", [t.bad])).rejects.toThrow(/secret_ref_registration_is_immutable/);
+    await expect(db.admin.query("UPDATE secret_refs SET status_changed_at = clock_timestamp() WHERE secret_ref_id = $1", [second])).rejects.toThrow(/secret_ref_status_time_is_db_owned/);
+    expect(await triggers()).toEqual(expectedTriggers());
+    // reparasjonen: blokken ordrett, en gang per rad
+    for (const id of [t.bad, second]) await run(db.admin, fillPlaceholders(REPAIR, { tenant: t.tenant, ref: id }));
+    const fixedBad = await row(t.bad);
+    expect(fixedBad.created_at.getTime()).toBe(fixedBad.first_ev.getTime());
+    const fixedSecond = await row(second);
+    expect(fixedSecond.status_changed_at.getTime()).toBe(fixedSecond.last_ev.getTime());
+    expect(fixedSecond.created_at.getTime()).toBe(createdBefore.getTime());
+    // ETTER: raden er lesbar overalt, nodbremsen nar alle (exit 0), show virker, og vakten er paa igjen
+    const after = await cli(["list", "--tenant", t.tenant]);
+    expect(after.out).toContain(`Refs i ${t.tenant} (5):`);
+    expect(after.out).not.toContain("ADVARSEL");
+    expect((await cli(["require-rotation", "--tenant", t.tenant, "--trigger", "leak", "--all"])).code).toBe(0);
+    for (const id of [t.bad, second]) expect((await cli(["show", "--tenant", t.tenant, "--ref", id])).code, id).toBe(0);
+    expect(await triggers()).toEqual(expectedTriggers());
+    await expect(db.admin.query("UPDATE secret_refs SET created_at = clock_timestamp() WHERE secret_ref_id = $1", [t.bad])).rejects.toThrow(/secret_ref_registration_is_immutable/);
+    // en frisk rad gjennom blokken er en no-op (ingen verdi endres)
+    const healthyBefore = await row(t.good1);
+    await run(db.admin, fillPlaceholders(REPAIR, { tenant: t.tenant, ref: t.good1 }));
+    const healthyAfter = await row(t.good1);
+    expect(healthyAfter.created_at.getTime()).toBe(healthyBefore.created_at.getTime());
+    expect(healthyAfter.status_changed_at.getTime()).toBe(healthyBefore.status_changed_at.getTime());
+  });
+
+  it("som en ren eier-rolle (ikke superbruker, FORCE RLS): samme blokk virker, og den tilbakekallingen som var umulig for CLI-en virker etterpa", async () => {
+    const t = await badTenant("tenant-fix2-repair-owner");
+    await db.admin.query("CREATE ROLE rb_owner LOGIN PASSWORD 'pw3' NOSUPERUSER NOBYPASSRLS");
+    await db.admin.query("ALTER TABLE secret_refs OWNER TO rb_owner");
+    await db.admin.query("ALTER TABLE secret_ref_events OWNER TO rb_owner");
+    const owner = new pg.Pool({ host: "127.0.0.1", port: db.port, database: "jarvis_test", user: "rb_owner", password: "pw3", max: 1 });
+    owner.on("error", () => undefined);
+    try {
+      await run(owner, fillPlaceholders(REPAIR, { tenant: t.tenant, ref: t.bad }));
+    } finally {
+      await owner.end();
+      await db.admin.query("ALTER TABLE secret_refs OWNER TO postgres");
+      await db.admin.query("ALTER TABLE secret_ref_events OWNER TO postgres");
+    }
+    const fixed = await row(t.bad);
+    expect(fixed.created_at.getTime()).toBe(fixed.first_ev.getTime());
+    expect(await triggers()).toEqual(expectedTriggers());
+    const list = await cli(["list", "--tenant", t.tenant]);
+    expect(list.out).toContain(`Refs i ${t.tenant} (4):`);
+    expect(list.out).not.toContain("ADVARSEL");
+    // tilbakekallingen av den reparerte raden virker na (exit 0), og nodbremsen nar alle
+    const revoke = await cli(["revoke", "--tenant", t.tenant, "--ref", t.bad, "--reason", "leak", "--confirm", t.bad]);
+    expect(revoke.code, revoke.err + revoke.out).toBe(0);
+    expect(await statusOf(t.bad)).toBe("revoked");
+    expect((await cli(["require-rotation", "--tenant", t.tenant, "--trigger", "leak", "--all", "--confirm", t.tenant])).code).toBe(0);
+  });
+
+  it("runtime-rollen kan IKKE kjore blokken (kun admin/eier): ALTER TABLE ... DISABLE TRIGGER avvises, og raden er uendret", async () => {
+    const t = await badTenant("tenant-fix2-repair-denied");
+    await expect(run(db.app, fillPlaceholders(REPAIR, { tenant: t.tenant, ref: t.bad }))).rejects.toThrow(/must be owner|permission denied/);
+    expect((await cli(["list", "--tenant", t.tenant])).out).toContain("ADVARSEL");
+    expect(await triggers()).toEqual(expectedTriggers());
   });
 });
 

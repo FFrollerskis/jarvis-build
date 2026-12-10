@@ -10,6 +10,8 @@ import { DEFAULT_VAULT_CALL_TIMEOUT_MS, EXPORT_ALLOWLIST, EXPORT_MAX_BYTES, EXPO
 import {
   INFISICAL_ORG_VAULT_CAPABILITIES, ORG_IDENTITY_CACHE_MAX_ENTRIES, ORG_IDENTITY_MAX_TOKEN_MS, ORG_IDENTITY_REVOKED_BACKOFF_MS, ORG_IDENTITY_UNAVAILABLE_BACKOFF_MS
 } from "@jarvis/tool-gateway";
+import { SERVICE_ENV } from "../../../infra/local/service-env.mjs";
+import { runbookSql } from "../../../modules/core/test/support/wpmc5b-runbook-sql.ts";
 import { SANITIZED_EXPORT_COMMANDS } from "../src/sanitized-export-cli.ts";
 import { VAULT_REFS_COMMANDS } from "../src/vault-refs-cli.ts";
 import { VAULT_ROTATION_SWEEP_TIMEOUT_MS } from "../src/vault-v2-wiring.ts";
@@ -71,6 +73,69 @@ describe("fiksrunde 1: tallene og faktaene i runbooken er konstantene og atferde
     for (let i = 10; i <= 14; i += 1) expect(s16, `D-${i}`).toContain(`**D-${i} `);
     const s8 = section("## 8. Sanitert eksport", "## 9.");
     for (const needle of ["`pgcopydb`", "`pgloader`", "`CREATE SUBSCRIPTION`", "`pg_export_snapshot`", "høyst 40 tegn"]) expect(s8, needle).toContain(needle);
+  });
+});
+
+describe("fiksrunde 2: de nye avsnittene og SQL-blokkene (N-L1 til N-L4) er låst mot koden og migrasjonen", () => {
+  const CLI_SOURCE = readFileSync(join(ROOT, "apps/api/src/vault-refs-cli.ts"), "utf8");
+  const MIGRATION_174 = readFileSync(join(ROOT, "modules/core/src/db/migrations/174_secret_refs.sql"), "utf8");
+
+  it("bannerlinjen for fiksrunde 2 nevner N-L1 til N-L4", () => {
+    const head = DOC.split("\n").slice(0, 10).join("\n");
+    expect(head).toContain("**Fiksrunde 2 (2026-12-10, etter delta-reviewen):**");
+    for (const needle of ["N-L1", "N-L2", "N-L3", "N-L4"]) expect(head, needle).toContain(needle);
+  });
+
+  it("«Rad som ikke lar seg tolke» (§2): advarselen og nødbremsens linje står ordrett som i CLI-en, exit 3, reparasjonen og DEFERRED på vaktnivå er beskrevet, og CLI-en peker på avsnittet", () => {
+    const s2 = section("## 2. Modellen", "## 3.");
+    expect(s2).toContain("**Rad som ikke lar seg tolke (fiksrunde 2, N-L1).**");
+    for (const needle of ["`ADVARSEL`", "`NØDBREMSEN HAR IKKE NÅDD ALLE`", "**exit 3**", "`secret_ref_row_invalid`", "`secret_refs_update_guard`", "**DEFERRED på vaktnivå:**", "de fire `ENABLE ALWAYS`-triggerne røres ikke"]) expect(s2, needle).toContain(needle);
+    expect(s2).toContain("-- vault-v2: reparer-rad");
+    // CLI-en bruker NØYAKTIG disse linjene og peker på dette avsnittet
+    for (const needle of ["ADVARSEL: rader som IKKE lot seg tolke og IKKE er med i dette resultatet:", "NØDBREMSEN HAR IKKE NÅDD ALLE: rader som IKKE lot seg tolke", "Rad som ikke lar seg tolke"]) expect(CLI_SOURCE, needle).toContain(needle);
+    const s9 = section("## 9. CLI-er", "## 10.");
+    for (const needle of ["`require-rotation`", "exit 3", "`ADVARSEL`", "«Rad som ikke lar seg tolke» i §2"]) expect(s9, needle).toContain(needle);
+  });
+
+  it("restore-forbeholdet står i §2 og §11, og SQL-blokkene er de samme fire triggerne som migrasjon 174 gjør ENABLE ALWAYS", () => {
+    const s2 = section("## 2. Modellen", "## 3.");
+    for (const needle of ["`pg_dump --data-only --disable-triggers`", "`tgenabled = 'A'`", "`tgenabled = 'O'`", "`BackupService.backup`", "`modules/watchdog/test/wpmc5b-fix2-restore.test.ts`", "`docs/runbooks/WPMC13A_SECURITY_EVENT_PLANE.md`"]) expect(s2, needle).toContain(needle);
+    const s11 = section("## 11. Rollback", "## 12.");
+    for (const needle of ["**Gjenoppretting av databasen (fiksrunde 2, N-L3).**", "`-- vault-v2: kontroll-tgenabled`", "`-- vault-v2: enable-always`", "`--disable-triggers`"]) expect(s11, needle).toContain(needle);
+    const fromMigration = [...MIGRATION_174.matchAll(/ALTER TABLE (\w+) ENABLE ALWAYS TRIGGER (\w+);/g)].map((m) => `${m[1]}.${m[2]}`).sort();
+    const fromRunbook = [...runbookSql("enable-always").matchAll(/ALTER TABLE (\w+) ENABLE ALWAYS TRIGGER (\w+);/g)].map((m) => `${m[1]}.${m[2]}`).sort();
+    expect(fromMigration).toHaveLength(4);
+    expect(fromRunbook).toEqual(fromMigration);
+    // kontrollspørringen leser pg_trigger for NØYAKTIG de to tabellene (ikke interne triggere)
+    const check = runbookSql("kontroll-tgenabled");
+    for (const needle of ["pg_trigger", "tgenabled", "'secret_refs', 'secret_ref_events'", "NOT t.tgisinternal"]) expect(check, needle).toContain(needle);
+  });
+
+  it("reparasjonsblokken slår av og på KUN update-vakten (aldri de fire ALWAYS-triggerne) og rører kun created_at/status_changed_at", () => {
+    const repair = runbookSql("reparer-rad");
+    expect(repair.match(/DISABLE TRIGGER (\w+)/g)).toEqual(["DISABLE TRIGGER secret_refs_update_guard"]);
+    expect(repair.match(/ENABLE TRIGGER (\w+)/g)).toEqual(["ENABLE TRIGGER secret_refs_update_guard"]);
+    expect(repair).not.toMatch(/ENABLE ALWAYS|DISABLE TRIGGER (ALL|USER)|session_replication_role/);
+    expect(repair).toMatch(/SET created_at = [\s\S]*status_changed_at = /);
+    expect(repair).not.toMatch(/\b(status|last_rotated_at|last_used_at) =/);
+    expect(MIGRATION_174).toContain("CREATE TRIGGER secret_refs_update_guard");
+  });
+
+  it("N-L4: jobbklassen er en klassifisering, ikke en tillitsgrense (§3, §13, §15), og Q-F (§16) foreslår skop for løkkene utenfor DailyScheduler", () => {
+    const s3 = section("## 3. Register og resolver", "## 4.");
+    for (const needle of ["`allowed_job_classes=[interactive]` hindrer ikke api-bakgrunnsløkker", "`apps/api/src/follow-up-push.ts`", "`ChatJobs.sweepDeliveries`", "klassifisering, ikke en tillitsgrense", "`jobContract` (og dermed `background_job`) bygges kun av task-løperne", "(Q-F, §16)"]) expect(s3, needle).toContain(needle);
+    expect(s3).not.toContain("det er trygt (fail closed), ikke et hull");
+    const s15 = section("## 15. Begrensninger", "## 16.");
+    for (const needle of ["`allowed_job_classes=[interactive]` hindrer IKKE api-bakgrunnsløkker", "«Fail closed» gjelder kun refs som KUN tillater `scheduled`", "Q-F i §16"]) expect(s15, needle).toContain(needle);
+    expect(section("## 13. ", "## 14.")).toContain("jobbklassen er en klassifisering, ikke en tillitsgrense, N-L4");
+    expect(DOC.slice(DOC.indexOf("## 16. "))).toContain("Q-F (fiksrunde 2, N-L4)");
+    for (const file of ["apps/api/src/follow-up-push.ts", "apps/api/src/chat-jobs.ts"]) expect(existsSync(join(ROOT, file)), file).toBe(true);
+  });
+
+  it("N-L2: §9 sier at migrate-tjenesten får INFISICAL_ENV, og compose-manifestet har den", () => {
+    const s9 = section("## 9. CLI-er", "## 10.");
+    for (const needle of ["`INFISICAL_ENV` fra `.env` (fiksrunde 2, N-L2)", "falsk `vault_infisical_env_missing`"]) expect(s9, needle).toContain(needle);
+    expect(SERVICE_ENV.migrate).toContain("INFISICAL_ENV");
   });
 });
 
