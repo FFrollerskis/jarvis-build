@@ -159,9 +159,13 @@ export type DeviceEnrollmentDenialReason = z.infer<typeof DeviceEnrollmentDenial
  */
 export const DEVICE_ID_MAX_LENGTH = 512;
 
-/** En gyldig NY enhets-id: 1 til `DEVICE_ID_MAX_LENGTH` tegn og ingen NUL (Postgres-tekst kan ikke inneholde det). ENESTE definisjon for innrullingsskjemaet, `DeviceService.registerDeviceOn` og seeden. */
+/**
+ * En gyldig NY enhets-id: 1 til `DEVICE_ID_MAX_LENGTH` UTF-16-enheter (ikke kodepunkter: et supplementært tegn teller to, så taket er høyst 1536 byte i UTF-8), ingen NUL (Postgres-tekst kan ikke inneholde det) og ingen ENSLIG surrogat (N2-I3, fiks-runde 3: ugyldig UTF-16 lagres som U+FFFD, og revisjonsnyttelasten
+ * ble ugyldig JSON, så en billett-innrulling endte som HTTP 500 i stedet for `malformed_request`). ENESTE definisjon for innrullingsskjemaet, `DeviceService.registerDeviceOn`, billetten og seeden.
+ * `String.prototype.isWellFormed` er ES2024 (Node 20+; repoet krever Node 22+, og kun Node-prosesser importerer kontraktpakken); `lib` i tsconfig er ES2022, så metoden types lokalt.
+ */
 export function isNewDeviceId(value: unknown): value is string {
-  return typeof value === "string" && value.length >= 1 && value.length <= DEVICE_ID_MAX_LENGTH && !value.includes(String.fromCharCode(0));
+  return typeof value === "string" && value.length >= 1 && value.length <= DEVICE_ID_MAX_LENGTH && !value.includes(String.fromCharCode(0)) && (value as string & { isWellFormed(): boolean }).isWellFormed();
 }
 
 /** Enhets-id-en i innrullingsforespørselen (både den nye enheten og den autoriserende): `isNewDeviceId`. */

@@ -16,6 +16,7 @@ import { mc4aHelpers, type Mc4aHelpers } from "./support/wpmc4a-db.ts";
  *  C. `registerDeviceOn` (alle andre skrivere) avviser en ugyldig id før noe skrives.
  *  D. eldre enheter utover taket (opprettet før fiksen, rå SQL) kan fortsatt nedgraderes, få evidens, motta signaler og tilbakekalles: oppslag har bevisst ingen øvre grense (A-M2).
  *  E. restrisikoen er ÆRLIG dokumentert og målt: en eldre enhet i det smale vinduet kan ikke tilbakekalles via triggerstien; den manuelle nødveien (hendelsesskriveren slås av i én admin-transaksjon) virker. Kontrollen beviser at hjelperen er inkompressibel.
+ *  F. (fiks-runde 3, N2-I3) en ENSLIG surrogat avvises i alle opprettelsesveier (billett, device_proof ny og autoriserende, `registerDeviceOn`, `registerDeviceTrusted`, `createEnrollmentTicket`) før noe skrives; et gyldig surrogatpar innrulles og kan tilbakekalles.
  */
 const RUNBOOK = fileURLToPath(new URL("../../../docs/runbooks/WPMC4A_DEVICE_TRUST.md", import.meta.url));
 let db: Mc3Db;
@@ -216,6 +217,71 @@ describe("C2: eierens billett (`createEnrollmentTicket --device`) kan ikke innsn
     // en billett innsnevret til en 512-tegns id kan brukes av nettopp den enheten
     const service = new DeviceEnrollmentService({ pool: app, devices: new DeviceService(app), grants: new SessionGrantService(app), channelBindingMode: "observe" });
     expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: bound, public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "enrollment_ticket", ticket: created.ticket } })).toMatchObject({ ok: true, device_id: bound });
+  });
+});
+
+describe("F (N2-I3, fiks-runde 3): en ENSLIG surrogat avvises i ALLE opprettelsesveier før noe skrives (ikke HTTP 500 `invalid input syntax for type json`)", () => {
+  const HIGH = String.fromCharCode(0xd800);
+  const LOW = String.fromCharCode(0xdc00);
+  const PAIR = String.fromCodePoint(0x1f600);
+  const LONE = [`a${HIGH}b`, LOW, `x${LOW}${HIGH}y`, `${PAIR[0] as string}x${PAIR[1] as string}`, `${"q".repeat(511)}${HIGH}`];
+  const counts = async (org: Org): Promise<{ devices: number; audits: number; consumed: number }> => ({
+    devices: await fx.count("SELECT count(*)::int AS n FROM devices WHERE tenant_id = $1", [org.tenant]),
+    audits: await fx.count("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1", [org.tenant]),
+    consumed: await fx.count("SELECT count(*)::int AS n FROM device_enrollment_tickets WHERE tenant_id = $1 AND consumed_at IS NOT NULL", [org.tenant])
+  });
+
+  it("ticket: hver id med en enslig surrogat gir malformed_request uten enhet, uten revisjonsrad og uten å bruke opp billetten; billetten virker fortsatt for et gyldig surrogatpar, som kan tilbakekalles", async () => {
+    const cast = await fx.newCast();
+    const org = await fx.addOrg(cast);
+    const service = new DeviceEnrollmentService({ pool: app, devices: new DeviceService(app), grants: new SessionGrantService(app), channelBindingMode: "observe" });
+    const ticket = await createEnrollmentTicket(admin, { tenant_id: org.tenant, person_id: cast.person, device_kind: "iphone" });
+    const before = await counts(org);
+    for (const bad of LONE) {
+      const out = await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: bad, public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "enrollment_ticket", ticket: ticket.ticket } });
+      expect(out, JSON.stringify(bad)).toEqual({ ok: false, reason: "malformed_request" });
+    }
+    expect(await counts(org)).toEqual(before);
+    const valid = `ok-${PAIR}-${incompressible(20, "f-ok")}`;
+    expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: valid, public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "enrollment_ticket", ticket: ticket.ticket } })).toMatchObject({ ok: true, device_id: valid });
+    await exerciseAllPaths(cast, org, valid);
+  });
+
+  it("device_proof: en enslig surrogat i den NYE id-en eller i den AUTORISERENDE id-en gir malformed_request uten å bruke opp utfordringen og uten revisjon; samme utfordring virker for en gyldig forespørsel", async () => {
+    const cast = await fx.newCast();
+    const org = await fx.addOrg(cast);
+    const first = incompressible(DEVICE_ID_MAX_LENGTH, "f-first");
+    const key = generateKeyPairSync("ed25519");
+    expect(await enrollTicket(cast, org, first, key)).toMatchObject({ ok: true });
+    const deviceService = new DeviceService(app);
+    const service = new DeviceEnrollmentService({ pool: app, devices: deviceService, grants: new SessionGrantService(app), channelBindingMode: "observe" });
+    const challenge = deviceService.issueChallenge(first);
+    const signature = sign(null, Buffer.from(challenge, "utf8"), key.privateKey).toString("base64");
+    const before = await counts(org);
+    for (const bad of LONE) {
+      expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: bad, public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "device_proof", authorizing_device_id: first, challenge, signature } }), `ny ${JSON.stringify(bad)}`).toEqual({ ok: false, reason: "malformed_request" });
+      expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: "f-ny-kort", public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "device_proof", authorizing_device_id: bad, challenge, signature } }), `autoriserende ${JSON.stringify(bad)}`).toEqual({ ok: false, reason: "malformed_request" });
+    }
+    expect(await counts(org)).toEqual(before);
+    expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: "f-ny-kort", public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "device_proof", authorizing_device_id: first, challenge, signature } })).toMatchObject({ ok: true, device_id: "f-ny-kort" });
+  });
+
+  it("registerDeviceOn, registerDeviceTrusted og createEnrollmentTicket (--device) kaster InvalidDeviceIdError uten enhet, uten revisjon og uten billett", async () => {
+    const cast = await fx.newCast();
+    const org = await fx.addOrg(cast);
+    const service = new DeviceService(app);
+    const principal = { tenant_id: org.tenant, person_id: cast.person };
+    const identity = { tenant_id: org.tenant, person_id: cast.person } as unknown as IdentityContext;
+    const tickets = async (): Promise<number> => fx.count("SELECT count(*)::int AS n FROM device_enrollment_tickets WHERE tenant_id = $1", [org.tenant]);
+    const before = await counts(org);
+    const ticketsBefore = await tickets();
+    for (const bad of LONE) {
+      await expect(withTenantTransaction(app, org.tenant, (client) => service.registerDeviceOn(client, principal, { device_id: bad, kind: "web", public_key_pem: pemOf(generateKeyPairSync("ed25519")) })), `registerDeviceOn ${JSON.stringify(bad)}`).rejects.toBeInstanceOf(InvalidDeviceIdError);
+      await expect(service.registerDeviceTrusted(identity, { device_id: bad, kind: "web", public_key_pem: pemOf(generateKeyPairSync("ed25519")) }), `registerDeviceTrusted ${JSON.stringify(bad)}`).rejects.toBeInstanceOf(InvalidDeviceIdError);
+      await expect(createEnrollmentTicket(admin, { tenant_id: org.tenant, person_id: cast.person, device_id: bad, device_kind: "iphone" }), `createEnrollmentTicket ${JSON.stringify(bad)}`).rejects.toBeInstanceOf(InvalidDeviceIdError);
+    }
+    expect(await counts(org)).toEqual(before);
+    expect(await tickets()).toBe(ticketsBefore);
   });
 });
 
