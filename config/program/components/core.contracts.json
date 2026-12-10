@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.11.0",
+    "version": "0.12.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/approval-v2.ts",
@@ -38,8 +38,8 @@
       "packages/contracts/src/sweep-failures.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:23dbd8b66fa95553b054ed778ea4d7ea4c8052d1e5fe51cd362ecf37282a0032",
-    "changed_at": "2026-12-10T01:51:02.341Z"
+    "fingerprint": "sha256:b51004b3a6362e6a0bd4dbcea8c16fb6b47bb7dc17fb78fbb2818441ed486670",
+    "changed_at": "2026-12-10T04:53:33.487Z"
   },
   "code_paths": [
     "packages/contracts"

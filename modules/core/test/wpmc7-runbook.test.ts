@@ -499,6 +499,18 @@ describe("fiks-runde 2 (L-3): HELE ærlighetssetningene er låst (en omformuleri
     expect(JSON.parse(read("config/program/components/core.policy.json")).contract.files).toContain("modules/policy/src/policy-gateway.ts");
   });
 
+  it("§17 (fiks-runde 2): sluttstatusen er forklart: 8 ekvivalente (S19 er IKKE ekvivalent og er drept), reviewernes S20 og S21 er korrigert, RG3 er en dokumentert blindsone, og de to mutantene som overlevde første kjøring er navngitt", () => {
+    const text = section(17);
+    expect(text).toContain("**484 mutanter kjørt**, **476 drept**, 8 EKVIVALENTE, 0 overlevende uforklart.");
+    expect(text).toContain("De 8 EKVIVALENTE mutantene (en endring som ikke kan gi en annen oppførsel; S19, `exists = true` for en enhet uten medlemsrad, var den niende, men er IKKE ekvivalent og er drept av en ny registertest i fiks-runde 2, se under):");
+    expect(text).toContain("**Fiks-runde 2 korrigerer dette for S20 og S21 i review A:** de er IKKE ekvivalente");
+    expect(text).toContain("RG3 (fritt formet objekt-node i et verktøyskjema) er IKKE kjørt på nytt: det er en dokumentert blindsone (§6), ikke et testhull.");
+    expect(text).toContain("To av dem overlevde første kjøring og er drept etter at testene ble skjerpet: F81 (begrunnelsens grense, `BETWEEN 1 AND 499`: 500 tegn var aldri prøvd) og F82 (utskriftsvakten på `out`");
+    // listen over ekvivalente mutanter har nøyaktig de åtte (ingen S19)
+    const equivalents = [...text.matchAll(/^- \*\*([A-Z]\d+):\*\* /gm)].map((m) => m[1]);
+    expect(equivalents).toEqual(["A12", "R15", "V06", "G18", "S05", "S14", "S18", "S20"]);
+  });
+
   it("§5 og §6 (fiks-runde 2): bryterlistene, stramming mot frigjøring, den ærlige kodetabellen, observabiliteten (dB-I3) og blindsonen for fritt formede objekt-noder (dB-I1)", () => {
     const resolver = section(5);
     expect(resolver).toContain("**Hele kodetabellen er pinnet (fiks-runde 2, dB-L4):** alle 58 interne koder (17 resolver-årsaker + 41 godkjenningskoder) med forventet klientkode står håndskrevet i `wpmc7-fix1-boundary` (`FULL_TABLE`, aldri utledet av `clientSafeAuthorityReason`)");
