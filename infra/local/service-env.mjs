@@ -88,7 +88,7 @@ export const CORE_ENV = [
   "JARVIS_MC_ORG_SESSIONS",
   "JARVIS_MC_SWITCH_STEPUP",
   // WP-MC5b (HF3 MC-5 del b): vault v2 (per-org `secret_ref`-resolver, miljøvakt, job-scopet identitet). `off` (standard; tom/usatt = off), `observe` (reviderer `vault.would_deny` uten atferdsendring) eller `enforce`. En ukjent verdi stopper api OG worker (kun koden i meldingen);
-  // PÅ krever et gyldig `JARVIS_ENV` (dev/staging/prod/recovery), og enforce krever at `INFISICAL_ENV` er usatt eller lik `JARVIS_ENV`. KREVER migrasjon 174 (oppstarten sjekker). Ingen hemmeligheter - kun flagg.
+  // PÅ krever et gyldig `JARVIS_ENV` (dev/staging/prod/recovery), og enforce krever at `INFISICAL_ENV` er eksplisitt satt og lik `JARVIS_ENV`. KREVER migrasjon 174 (oppstarten sjekker). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_VAULT_V2",
   "JARVIS_OWNER_EXTRA_TENANTS",
   "JARVIS_OWNER_NAME",
@@ -547,7 +547,9 @@ export const SERVICE_ENV = {
   // WP-MC2: eier-CLI-ene (provision-business-tenant, org-admin) kjører her og trenger flagget og prosessens owner_tenants (vakten mot en ekstern tenant i JARVIS_OWNER_EXTRA_TENANTS). Ingen hemmeligheter.
   migrate: ["JARVIS_DB_ADMIN_USER", "JARVIS_DB_ADMIN_PASSWORD", "JARVIS_DB_USER", "JARVIS_DB_PASSWORD", "JARVIS_DB_CONNECT_TIMEOUT_MS", "JARVIS_ENV", "JARVIS_TENANT_ID", "JARVIS_OWNER_PERSON_ID", "JARVIS_OWNER_NAME", "JARVIS_PLATFORM_VAULT", ...PLATFORM_ENV, "INFISICAL_PROJECT_ID", "INFISICAL_CLIENT_ID", "JARVIS_MC_MEMBERSHIP_V2", "JARVIS_OWNER_EXTRA_TENANTS",
     // WP-MC5b: register-CLI-en (ops/nas/vault-refs.sh) kjører her; flagget leses kun for å vise modusen i `status` (registeret kan forberedes også med flagget AV). Ingen hemmeligheter.
-    "JARVIS_MC_VAULT_V2"],
+    // Fiksrunde 2 (N-L2): + `INFISICAL_ENV` (kun et miljønavn, ingen hemmelighet; klient-id/-hemmelighet for hvelvet er IKKE med). `status` kjører samme konfigurasjonssjekk som api og worker, og uten navnet her viste den
+    // en falsk `vault_infisical_env_missing` med enforce selv om api og worker var riktig satt.
+    "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.
     "JARVIS_VOICE_VAD_ADAPTIVE", "JARVIS_VOICE_PREROLL_MS", "JARVIS_VOICE_FILLER_MS", "JARVIS_VOICE_SPEAK_TOOL_ACTIVITY", "JARVIS_PIPER_SAMPLE_RATE", "JARVIS_WHISPER_THREADS", "JARVIS_WHISPER_PROMPT",
