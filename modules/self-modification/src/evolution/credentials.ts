@@ -71,3 +71,96 @@ const CREDENTIAL_REF = /^[A-Z][A-Z0-9_]{2,80}$/;
 export function isCredentialRef(value: string): boolean {
   return CREDENTIAL_REF.test(value);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// WP-MC5b (K6, HF3 §5.4): MÅLT ALDER (additivt - `assessCredential` over er uendret)
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+/**
+ * Til nå har `expires_at` vært `null` for alle (leverandørene oppgir ikke utløp i connector-registeret: «utløpsdato er IKKE målt»). Der en referanse er REGISTRERT i per-org-registeret (`secret_refs`, migrasjon 174) finnes det en MÅLT alder: tiden siden siste
+ * registrerte rotasjon mot risikoklassens maks-alder (A365/B180/C90/D30; kortere frist vinner). Denne delen er rene typer og funksjoner (ingen database, ingen verdi): kilden (`CredentialAgeSource`) implementeres over registeret i `@jarvis/core`, og `applyMeasuredAge` oversetter
+ * en måling til en `expires_at` slik at `assessCredential` selv (uendret) gir `expiring_soon`/`expired`. En referanse UTEN rad får ingen måling, og `applyMeasuredAge` gir da det uendrede tilstandsobjektet (differensialet i testene). Hva dette IKKE måler: leverandørens egen utløpsdato
+ * (kun alderen siden den registrerte rotasjonen, ikke verifisert mot leverandøren), refs uten rad, andre tenanter enn kontekstens, OAuth-samtykkets levetid og selve rotasjonsutførelsen (DEFERRED i registeret).
+ */
+export const MEASURED_AGE_STATUSES = ["ok", "due_soon", "overdue", "stale", "special"] as const;
+export type MeasuredAgeStatus = (typeof MEASURED_AGE_STATUSES)[number];
+/** Registerets rotasjonsfase: `none` = aktiv; `rotation_required` (hendelse/eier har krevd rotasjon) og `rotating` (pågår) teller som utløpt til rotasjonen er fullført. */
+export const MEASURED_AGE_PHASES = ["none", "rotation_required", "rotating"] as const;
+export type MeasuredAgePhase = (typeof MEASURED_AGE_PHASES)[number];
+export const MEASURED_AGE_RISK_CLASSES = ["A", "B", "C", "D", "special"] as const;
+export type MeasuredAgeRiskClass = (typeof MEASURED_AGE_RISK_CLASSES)[number];
+
+/** Hva kilden spør om: en tilkobling (`ref` = `CredentialState.ref`) og de to nøklene en registrert rad kan treffes på. Aldri en verdi. */
+export interface CredentialAgeSubject {
+  readonly ref: string;
+  readonly connector_id: string;
+  readonly credential_refs: readonly string[];
+}
+
+export interface MeasuredCredentialAge {
+  /** = `CredentialState.ref`. */
+  readonly ref: string;
+  readonly status: MeasuredAgeStatus;
+  readonly phase: MeasuredAgePhase;
+  readonly risk_class: MeasuredAgeRiskClass;
+  /** Hele dager siden siste registrerte rotasjon; `null` = kan ikke måles (baseline mangler/ugyldig) eller `special` (ingen kalender). */
+  readonly age_days: number | null;
+  readonly max_age_days: number | null;
+  /** Fristen (ISO UTC); `null` for `special` og for en baseline som ikke kan måles. */
+  readonly deadline: string | null;
+  /** «Snart»-vinduet i timer før fristen (risikoklassens varselvindu), til `assessCredential(..., soonHours)`. */
+  readonly soon_hours: number;
+  /** Antall levende registrerte rader bak målingen (den verste vinner). */
+  readonly rows: number;
+}
+
+export interface CredentialAgeSource {
+  /** Måler de refene som HAR en levende rad. Refs uten rad står IKKE i svaret (da er EV-17 uendret for dem). Kaster = ikke målt (kallesiden sier det, aldri en fabrikkert alder). */
+  measure(query: { readonly tenant_id: string; readonly subjects: readonly CredentialAgeSubject[]; readonly now: Date }): Promise<ReadonlyMap<string, MeasuredCredentialAge>>;
+}
+
+const isIso = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(Date.parse(value)).toISOString() === value;
+const isIntBetween = (value: unknown, min: number, max: number): value is number => typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+
+/**
+ * Formsjekk av det en kilde svarer (M2 «kjent ≠ ok»: en kilde som svarer feil form gir aldri en fabrikkert alder). Alle felt, lukkede lister og indre konsistens: `special` har ingen kalender (ingen frist, maks eller alder) og omvendt har en kalenderklasse alltid en maks-alder;
+ * en frist mangler kun når baselinen ikke kan måles (`stale`).
+ */
+export function isMeasuredCredentialAge(value: unknown): value is MeasuredCredentialAge {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  if (typeof v["ref"] !== "string" || v["ref"].length < 1 || v["ref"].length > 120) return false;
+  if (!(MEASURED_AGE_STATUSES as readonly unknown[]).includes(v["status"])) return false;
+  if (!(MEASURED_AGE_PHASES as readonly unknown[]).includes(v["phase"])) return false;
+  if (!(MEASURED_AGE_RISK_CLASSES as readonly unknown[]).includes(v["risk_class"])) return false;
+  if (!(v["age_days"] === null || isIntBetween(v["age_days"], 0, 1_000_000))) return false;
+  if (!(v["max_age_days"] === null || isIntBetween(v["max_age_days"], 1, 3650))) return false;
+  if (!(v["deadline"] === null || isIso(v["deadline"]))) return false;
+  if (!isIntBetween(v["soon_hours"], 1, 87_600)) return false;
+  if (!isIntBetween(v["rows"], 1, 100_000)) return false;
+  const special = v["risk_class"] === "special";
+  if (special !== (v["status"] === "special")) return false;
+  if (special) return v["max_age_days"] === null && v["deadline"] === null && v["age_days"] === null;
+  if (v["max_age_days"] === null) return false;
+  if (v["deadline"] === null && v["status"] !== "stale") return false;
+  return true;
+}
+
+/**
+ * Oversetter en måling til tilstanden `assessCredential` forstår. Uten måling (eller med en måling med feil form eller for en annen ref) er resultatet DET UENDREDE tilstandsobjektet og `soon_hours: null` (= standardvinduet, 24 t): ingen endring i EV-17s avgjørelse for refs uten rad.
+ * Med måling: `rotation_required`/`rotating` og `overdue`/`stale` gir `expires_at` ett millisekund FØR `now` (utløpt); `due_soon` gir en frist som aldri ligger før `now` (så grensen alder = maks forblir `expiring_soon`, som i `rotationStatus`); `ok` gir selve fristen
+ * (utenfor «snart»-vinduet); `special` har ingen kalender (`null`). En frist `state` allerede har, beholdes når den er KORTERE (den korteste vinner).
+ */
+export function applyMeasuredAge(state: CredentialState, age: MeasuredCredentialAge | undefined, now: Date): { state: CredentialState; soon_hours: number | null } {
+  if (age === undefined || !isMeasuredCredentialAge(age) || age.ref !== state.ref) return { state, soon_hours: null };
+  const nowMs = now.getTime();
+  const expired = new Date(nowMs - 1).toISOString();
+  let measured: string | null;
+  if (age.phase !== "none") measured = expired;
+  else if (age.status === "special") measured = null;
+  else if (age.status === "overdue" || age.status === "stale" || age.deadline === null) measured = expired;
+  else if (age.status === "due_soon") measured = new Date(Math.max(Date.parse(age.deadline), nowMs + 1)).toISOString();
+  else measured = age.deadline;
+  const own = state.expires_at;
+  const expires = measured === null ? own : own === null ? measured : Date.parse(own) <= Date.parse(measured) ? own : measured;
+  return { state: { ...state, expires_at: expires }, soon_hours: age.soon_hours };
+}

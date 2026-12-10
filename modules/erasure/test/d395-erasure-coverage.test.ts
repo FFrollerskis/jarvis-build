@@ -112,6 +112,10 @@ const BASELINE_REASON: Record<string, string> = {
   // HF3 §12.4: tenantsletting skal ikke fjerne sikkerhetsbevis; pseudonymisering ved erasure er en åpen eierbeslutning sammen med `audit_events` (JARVIS-030/074). Tabellene er tomme så lenge `JARVIS_MC_SECEVENTS` er AV.
   security_alerts: "APPEND_ONLY_EVIDENCE",
   security_events: "APPEND_ONLY_EVIDENCE",
+  // WP-MC5b (HF3 MC-5 del b, migrasjon 174): historikken over `secret_refs`-statusendringer er append-only (trigger, også for admin) og inneholder kun faste koder, statuser, en aktørreferanse (`person:<id>`/`system:<kilde>`) og en korrelasjons-id, aldri
+  // verdi, lokator eller leverandørtekst. PRESIS: tabellen er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`; aktørreferansen står i klartekst) - dette er en oppføring i
+  // GJELDSREGISTERET, ikke en løsning. Sletting av en tenant sammen med revisjonsbevis er en åpen eierbeslutning (sammen med `audit_events`).
+  secret_ref_events: "APPEND_ONLY_EVIDENCE",
   tool_executions: "APPEND_ONLY_EVIDENCE",
   // IDENTITY_SCAFFOLD: identitets-/strukturrader som følger tenant-/person-slettingen på høyere nivå (tenants/people), ikke en datainnholds-sletting per scope
   device_enrollment_tickets: "IDENTITY_SCAFFOLD",
@@ -124,6 +128,9 @@ const BASELINE_REASON: Record<string, string> = {
   // medlemskapet/tenanten fjernes; en REVOKERT kobling er en tombstone (appen har ikke DELETE) som hindrer at en subject koples om til en annen person. Sletting per person er en eierbeslutning sammen med `people`/`person_tenants` (Q-forslag i runbooken).
   identity_provider_links: "IDENTITY_SCAFFOLD",
   memory_spaces: "IDENTITY_SCAFFOLD",
+  // WP-MC5b (migrasjon 174): `secret_refs` er tenantens register over PEKERE til hvelvet (lokator, miljø, klasse, status; aldri en verdi) og følger tenant-slettingen som øvrige strukturrader. Raden slettes aldri av runtime (ingen DELETE-grant,
+  // trigger avviser DELETE også for admin: avvikling er statusen `retired`), og hendelseshistorikken (FK) gjør at en hard `DELETE FROM tenants` først krever en bevisst admin-handling.
+  secret_refs: "IDENTITY_SCAFFOLD",
   organizations: "IDENTITY_SCAFFOLD",
   person_tenants: "IDENTITY_SCAFFOLD",
   projects: "IDENTITY_SCAFFOLD",

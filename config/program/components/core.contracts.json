@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.14.0",
+    "version": "0.15.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/approval-v2.ts",
@@ -36,10 +36,11 @@
       "packages/contracts/src/session-grant.ts",
       "packages/contracts/src/speech.ts",
       "packages/contracts/src/sweep-failures.ts",
+      "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:d8e89798c5897bdbba2f34f82c74b600193a310f6c02e5a79a6b95d953072724",
-    "changed_at": "2026-12-10T10:42:54.637Z"
+    "fingerprint": "sha256:b57f31217a79d6869f53134a6c593e3d7fb0d9f39d3697f40824233f1f95d40e",
+    "changed_at": "2026-12-10T19:21:23.442Z"
   },
   "code_paths": [
     "packages/contracts"

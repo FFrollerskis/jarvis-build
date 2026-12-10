@@ -17,7 +17,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.2.0",
+    "version": "0.3.0",
     "schema_version": null,
     "files": [
       "apps/api/src/evolution-source.ts",
@@ -38,8 +38,8 @@
       "modules/self-modification/src/evolution/security-adaptation.ts",
       "modules/self-modification/src/evolution/supply-chain.ts"
     ],
-    "fingerprint": "sha256:86c0c97a26a199e96ffbf2d7df4d1b6f0e4efed73290380968fd6f1f85d64c76",
-    "changed_at": "2026-12-09T18:30:35.993Z"
+    "fingerprint": "sha256:2bade53a1ecf80f0661069d0aced6547450dd15884348723238ce28740e5af79",
+    "changed_at": "2026-12-10T19:21:23.442Z"
   },
   "code_paths": [
     "apps/api/src/evolution-source.ts",
