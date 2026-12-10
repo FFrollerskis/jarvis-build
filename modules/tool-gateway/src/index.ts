@@ -83,6 +83,8 @@ export * from "./langfuse-tools.ts";
 export * from "./infisical-transport.ts";
 export * from "./infisical-tools.ts";
 export * from "./infisical-platform-provider.ts";
+// WP-MC5b (HF3 MC-5 del b): tenant-sidens hvelv-leser (lokator, miljø- og scope-bundet) og universal-auth-identitet per scope (DORMANT bak JARVIS_MC_VAULT_V2).
+export * from "./infisical-org-vault.ts";
 export * from "./cloud-control-tools.ts";
 export * from "./mcp-zapier-transport.ts";
 export * from "./browser-transport.ts";

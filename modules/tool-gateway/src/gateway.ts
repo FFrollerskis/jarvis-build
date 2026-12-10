@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { z } from "zod";
 import type { CapabilityClass, IdentityContext, JobContract, JsonValue, TrustLevel } from "@jarvis/contracts";
-import { clipRedacted, redactForLog, withTenantTransaction, writeAudit, type OrgWriteGate } from "@jarvis/core";
+import { clipRedacted, redactForLog, withTenantTransaction, writeAudit, type OrgCredentialOutcome, type OrgCredentialResolver, type OrgWriteGate } from "@jarvis/core";
 import { UnsafeVendorUrlError, guardedFetch } from "./url-safety.ts";
 import { currentCallSignal, detachFromCallSignal, invokeWithCallSignal, toolCallAbortEnabled } from "./call-signal.ts";
 import { currentModelScope, runWithModelScope } from "./model-scope.ts";
@@ -676,6 +676,12 @@ export interface ToolGatewayOptions {
    * kunne stoppe og gjenopprette. FAIL-CLOSED: et kast fra porten er en nektelse (`org_write_gate_unavailable`). Utelatt = ingen sjekk og ingen ekstra spørring (identisk med main).
    */
   orgWriteGate?: OrgWriteGate;
+  /**
+   * WP-MC5b (HF3 MC-5 del b; KUN med JARVIS_MC_VAULT_V2=observe|enforce): per-org oppløsning av credential-referansen. Kalles NØYAKTIG der gatewayen ellers leser verdien (`secrets.get`), ETTER eier-bindingen, `credential_ref_resolver`, frys og revokering (alle porter
+   * beholder sin rekkefølge og styrke). `legacy` (uregistrert/observe) = den eldre stien UENDRET; `value` = verdien fra hvelvet (kun i minnet); `denied` = den ene klientsikre koden `credential_unavailable` (ingen orakel for hvorfor). Interne markører (`internalRefs`) har ingen
+   * leverandør-secret og går aldri gjennom den. Utelatt (flagg AV) = ingen ekstra kode og ingen ny lesing: identisk med main.
+   */
+  orgSecrets?: OrgCredentialResolver;
   /** WP-T1 (K3/K4): modus for forespørselsavtrykk og nøkkelkrav. Utelatt = leses fra `JARVIS_TOOL_REQUEST_DIGEST` ved hvert kall (standard `off` = identisk med main). Tester kan sette den eksplisitt. */
   requestDigestMode?: RequestDigestMode;
   /**
@@ -882,6 +888,34 @@ export class ToolGateway {
     } catch (err) {
       return Promise.reject(err); // som før: en feil i kallet er en avvisning, aldri et synkront kast
     }
+  }
+
+  /**
+   * WP-MC5b: per-org oppløsning av credential-referansen (kun når `options.orgSecrets` er satt). Returnerer verdien eller `null` (= `credential_unavailable`, samme kode som en manglende verdi: ingen orakel for om refen finnes, hvilken tenant/miljø den hører til
+   * eller hvorfor den ble nektet). `legacy` = den eldre `secrets.get` UENDRET (uregistrert ref, `observe`). Et kast fra resolveren er `denied` i `enforce` og `legacy` i `observe` (observe endrer aldri atferd). Verdien logges/auditeres aldri. Interne markører (`internalRefs`) har
+   * ingen leverandør-secret og går aldri gjennom resolveren.
+   */
+  private async resolveCredentialV2(
+    resolver: OrgCredentialResolver, credentialRef: string, request: ToolExecuteRequest, binding: CredentialBinding | undefined, corr: { task_id?: string; trace_id?: string }
+  ): Promise<string | null> {
+    if (binding?.internalRefs.has(credentialRef) === true) return this.secrets.get(credentialRef);
+    let outcome: OrgCredentialOutcome;
+    try {
+      outcome = await resolver.resolve({
+        credentialRef,
+        identity: {
+          tenant_id: request.identity.tenant_id, person_id: request.identity.person_id,
+          ...(request.identity.session_id !== undefined ? { session_id: request.identity.session_id } : {}), ...(request.identity.device_id !== undefined ? { device_id: request.identity.device_id } : {})
+        },
+        ...(request.jobContract !== undefined ? { job: { task_id: request.jobContract.task_id } } : {}),
+        tool: { tool_id: request.tool_id, action: request.action },
+        ...(Object.keys(corr).length > 0 ? { correlation: corr } : {})
+      });
+    } catch {
+      outcome = resolver.mode === "enforce" ? { kind: "denied", reason: "credential_unavailable" } : { kind: "legacy" };
+    }
+    if (outcome.kind === "legacy") return this.secrets.get(credentialRef);
+    return outcome.kind === "value" ? outcome.value : null;
   }
 
   private async executeCall(request: ToolExecuteRequest): Promise<ToolResult> {
@@ -1095,7 +1129,10 @@ export class ToolGateway {
     if (!isCredentialRevocationSelfRecovery && (await this.controls?.isRevokedDurable(credentialRef))) {
       return deny("credential_revoked");
     }
-    const credential = await this.secrets.get(credentialRef);
+    // WP-MC5b: uten `orgSecrets` (flagg AV) er dette NØYAKTIG den gamle lesingen; med den går refen gjennom per-org-oppløsningen (`resolveCredentialV2`), der et avslag er `null` og dermed samme `credential_unavailable` som en manglende verdi.
+    const credential = this.options?.orgSecrets === undefined
+      ? await this.secrets.get(credentialRef)
+      : await this.resolveCredentialV2(this.options.orgSecrets, credentialRef, request, binding, corr);
     if (!credential) {
       return deny("credential_unavailable");
     }
