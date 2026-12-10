@@ -23,6 +23,8 @@ export * from "./services/device-trust-gate.ts";
 export * from "./services/device-trust-service.ts";
 export * from "./services/device-posture-service.ts";
 export * from "./services/device-authority.ts";
+// WP-MC7 (HF3 MC-7): authority v2 (godkjennerregister, engangsforbruk v2, policyfakta, revisjon, policytjeneste; DORMANT bak JARVIS_MC_AUTHORITY_V2).
+export * from "./services/authority-v2-store.ts";
 export * from "./services/voice-session-authority.ts";
 export * from "./services/channel-session-authority.ts";
 export * from "./services/telegram-owner-authority.ts";

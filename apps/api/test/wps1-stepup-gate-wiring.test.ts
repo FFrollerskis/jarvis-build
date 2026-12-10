@@ -178,8 +178,8 @@ describe("D: main.ts gir ALDRI rå process.env til de fire flaggfamiliene, og mo
   it("modusen når grant-tjenesten (verify), innrullingen og begge autoritetene (delt authorityDeps): nøyaktig tre steder, og begge autoritetene bruker SAMME authorityDeps", () => {
     expect(count("channelBindingMode: stepUpGate.setting.mode")).toBe(3);
     // WP-MC3: grant-tjenesten får i tillegg org-sesjonsvalgene (`{}` med flagget AV = nøyaktig dagens objekt); modusen er den samme.
-    // WP-MC4a: og device trust-gaten (`{}` med flagget AV, som for org-sesjonene).
-    expect(main).toContain("new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode, ...orgSessions.grants, ...deviceTrust.grants })");
+    // WP-MC4a: og device trust-gaten (`{}` med flagget AV, som for org-sesjonene). WP-MC7: og policy_version-kilden (`{}` uten `enforce`).
+    expect(main).toContain("new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode, ...orgSessions.grants, ...deviceTrust.grants, ...authorityV2.grants })");
     expect(main).toContain("voiceAuthority: new VoiceSessionAuthority(authorityDeps)");
     expect(main).toContain("channelAuthority: new ChannelSessionAuthority(authorityDeps)");
     expect(/enrollmentService = new DeviceEnrollmentService\(\{[^}]*channelBindingMode: stepUpGate\.setting\.mode/s.test(main)).toBe(true);

@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import {
+  APPROVAL_V2_REASON_PREFIX,
+  AUTHORITY_RESOLVE_REASON_PREFIX,
   IdentityContextSchema,
   ToolCallSchema,
+  approvalV2StoredReason,
   type IdentityContext,
   type ToolCall
 } from "@jarvis/contracts";
 import { verifyApproval } from "./approval-verifier.ts";
-import { resolveAuthorityMode, type AuthorityConfig, type OwnerControls } from "./authority.ts";
+import { resolveAuthorityMode, type AuthorityConfig, type AuthorityMode, type OwnerControls } from "./authority.ts";
+import { clientSafeStoredReason, type ApprovalV2Context, type AuthorityV2Gate } from "./authority-v2/gate.ts";
 import type { DeviceRegistry } from "./device-registry.ts";
 import type { InfraExecutionGate } from "./infra-execution-gate.ts";
 import { KillSwitch } from "./kill-switch.ts";
@@ -17,7 +21,10 @@ export type Decision = "ALLOW" | "DENY";
 
 export interface AuthorizationResult {
   decision: Decision;
-  /** Maskinlesbar årsak - logges alltid til audit. */
+  /**
+   * Maskinlesbar årsak - logges alltid til audit (journalen har den FULLE koden). Et avslag fra authority v2 (`authority_v2_*`, `class_d_v2_*`) leveres UTAD som en av de fem grove, klientsikre kodene (`AUTHORITY_CLIENT_REASONS`; fiks-runde 1, B-M1): den
+   * fulle koden finnes kun i policy-journalen (`PolicyAuditEvent.reason`, slått opp med `decision_id`) og i `authority.*`-revisjonen. Alle andre årsaker er som før.
+   */
   reason: string;
   /**
    * Remediering del 2 (JARVIS-051): satt KUN når kalleren ba om utsatt nonce-forbruk
@@ -51,6 +58,11 @@ export interface AuthorizationRequest {
    * journal og revisjonsrader. Aldri en identitet: dette er korrelasjon, ikke autoritet - ingen avgjørelse leser feltene.
    */
   correlation?: { task_id?: string; trace_id?: string };
+  /**
+   * WP-MC7 (Authority v2, kun `observe`/`enforce`): verktøydefinisjonens per-definisjon-utelatte toppnivåfelt i `request_digest` (`ToolDefinition.digest_exclude_parameters`), så en godkjenning v2 bindes til SAMME digest som verktøy-ledgeren (T1).
+   * Ignoreres uten authority v2. Aldri en identitet eller en autorisasjon: kun et grunnlag for digesten.
+   */
+  digestExcludeParameters?: readonly string[];
 }
 
 /** Audit-hendelse fra Policy Gateway. Append-only sink; ekstern lagring fra fase 2. */
@@ -106,6 +118,11 @@ export interface PolicyGatewayOptions {
    */
   maxInMemoryAudit?: number;
   clock?: () => Date;
+  /**
+   * WP-MC7 (HF3 MC-7, flagget `JARVIS_MC_AUTHORITY_V2`): authority v2-gaten (`observe`/`enforce`). UTEN den (flagget AV) kjører `authorize()` NØYAKTIG som før (ingen databaselesing, ingen ny kode i veien). `observe` reviderer kun «ville nektet»/«ville
+   * krevd godkjenning»; `enforce` håndhever (nekter, krever en signert v2-godkjenning, PC-1). `main.ts`/`worker-main.ts` gir `authorityV2Runtime.policy` (tom uten flagget).
+   */
+  authorityV2?: AuthorityV2Gate | undefined;
 }
 
 /**
@@ -220,24 +237,33 @@ export class PolicyGateway {
     // i Tool Gateway + owner-kontrollene over - ikke av approval-friksjon.
     const mode = resolveAuthorityMode(this.opts?.authority, identity.data);
 
+    // WP-MC7: authority v2 (kun `observe`/`enforce`). Uten gate (flagget AV) er dette et strukturelt no-op: ingenting under kjører, og resten av `authorize()` er ordrett som før. `observe` gir alltid `continue` (kun revisjon); `enforce` kan nekte,
+    // sende forespørselen til v2-godkjenningsstien (PC-1, `approval_only`, kontraktversjon 2) eller (klasse C) la en policy gi rollen autoritet.
+    const authorityV2 = this.opts?.authorityV2;
+    let v2GrantsClassC = false;
+    /** Fiks-runde 1 (B-M3): for klasse A/B/C er en v2-godkjenning (PC-1) et EKSTRA krav, ikke en erstatning for klassereglene. Satt kun da. */
+    let extraApproval: { gate: AuthorityV2Gate; context: ApprovalV2Context } | undefined;
+    if (authorityV2 !== undefined) {
+      const verdict = await authorityV2.evaluate({ request, identity: identity.data, toolCall: toolCall.data, legacyMode: mode });
+      if (verdict.kind === "deny") return this.finish(request, "DENY", verdict.reason);
+      if (verdict.kind === "approval_v2") {
+        // Klasse D: godkjenningen ER autorisasjonen (som før). Klasse A/B/C (PC-1): klassereglene gjelder også (aktiv autentisering for B, mandat/rollegrant for C), og godkjenningen kreves i tillegg.
+        if (toolCall.data.capability_class === "D") return this.authorizeApprovalV2(request, identity.data, toolCall.data, authorityV2, verdict.context);
+        extraApproval = { gate: authorityV2, context: verdict.context };
+        v2GrantsClassC = verdict.context.decision.grants_class_c;
+      } else {
+        v2GrantsClassC = verdict.grants_class_c;
+      }
+    }
+
     switch (toolCall.data.capability_class) {
       case "A":
-        return this.finish(request, "ALLOW", "class_a_read");
-      case "B": {
-        if (identity.data.auth_strength === "passive" && mode !== "SOVEREIGN") {
-          return this.finish(request, "DENY", "class_b_requires_active_auth");
-        }
-        return this.finish(request, "ALLOW", "class_b_reversible_internal");
-      }
+      case "B":
       case "C": {
-        if (mode === "SOVEREIGN") {
-          return this.finish(request, "ALLOW", "class_c_sovereign_authority");
-        }
-        const mandateKey = `${toolCall.data.tool_id}:${toolCall.data.action}`;
-        if (!this.mandates.has(mandateKey)) {
-          return this.finish(request, "DENY", "class_c_no_mandate");
-        }
-        return this.finish(request, "ALLOW", "class_c_within_mandate");
+        const legacy = this.legacyClassDecision(toolCall.data.capability_class, toolCall.data, identity.data, mode, v2GrantsClassC);
+        // Klassereglene avgjør FØRST (en godkjenning brennes aldri av en handling klassen likevel nekter); deretter kreves v2-godkjenningen (verifisert og forbrukt) for en PC-1-handling.
+        if (extraApproval === undefined || legacy.decision === "DENY") return this.finish(request, legacy.decision, legacy.reason);
+        return this.authorizeApprovalV2(request, identity.data, toolCall.data, extraApproval.gate, extraApproval.context);
       }
       case "D": {
         if (mode === "SOVEREIGN" && request.approval === undefined) {
@@ -246,6 +272,37 @@ export class PolicyGateway {
         // Approval-systemet beholdes: brukes for scoped tenants/delegater, og
         // valgfritt for owner når en approval faktisk sendes med.
         return this.authorizeClassD(request, toolCall.data);
+      }
+    }
+  }
+
+  /**
+   * Klasse A-C etter legacy-reglene (ren og synkron, ingen revisjon): lesing, aktiv autentisering for B (suveren unntatt), mandat for C (suveren unntatt; i `enforce` kan en policy gi rollen autoritet). Samme regler som alltid; skilt ut så de kan vurderes FØR et
+   * ekstra v2-godkjenningskrav (B-M3) uten å kopiere dem.
+   */
+  private legacyClassDecision(cls: "A" | "B" | "C", toolCall: ToolCall, identity: IdentityContext, mode: AuthorityMode, v2GrantsClassC: boolean): { decision: Decision; reason: string } {
+    switch (cls) {
+      case "A":
+        return { decision: "ALLOW", reason: "class_a_read" };
+      case "B": {
+        if (identity.auth_strength === "passive" && mode !== "SOVEREIGN") {
+          return { decision: "DENY", reason: "class_b_requires_active_auth" };
+        }
+        return { decision: "ALLOW", reason: "class_b_reversible_internal" };
+      }
+      case "C": {
+        if (mode === "SOVEREIGN") {
+          return { decision: "ALLOW", reason: "class_c_sovereign_authority" };
+        }
+        // WP-MC7 (kun `enforce`): policyen ga forespørrerens rolle eksplisitt klasse C-autoritet (`classes.C.authority = roles`): mandatkravet gjelder ikke da.
+        if (v2GrantsClassC) {
+          return { decision: "ALLOW", reason: "class_c_policy_role" };
+        }
+        const mandateKey = `${toolCall.tool_id}:${toolCall.action}`;
+        if (!this.mandates.has(mandateKey)) {
+          return { decision: "DENY", reason: "class_c_no_mandate" };
+        }
+        return { decision: "ALLOW", reason: "class_c_within_mandate" };
       }
     }
   }
@@ -319,6 +376,52 @@ export class PolicyGateway {
     return this.finish(request, "ALLOW", "class_d_valid_signed_approval");
   }
 
+  /**
+   * WP-MC7 (kun `enforce`): godkjenningsstien for kontraktsversjon 2 (klasse D, PC-1 og `approval_only`). Samme form som `authorizeClassD` (verifiser -> forbruk, utsatt forbruk via `commit`), men med verifikator v2 og forbruk v2 (godkjennerens
+   * medlemskap/epoke, enhetens tilstand og policyversjonen kontrolleres på nytt i SAMME setning som engangs-ID-en lagres). Hver avslagsårsak er `class_d_v2_<kode>`; mangler godkjenningen er årsaken `authority_v2_<kravet>`.
+   */
+  private async authorizeApprovalV2(
+    request: AuthorizationRequest,
+    identity: IdentityContext,
+    toolCall: ToolCall,
+    gate: AuthorityV2Gate,
+    context: ApprovalV2Context
+  ): Promise<AuthorizationResult> {
+    if (request.approval === undefined) {
+      return this.finish(request, "DENY", await gate.approvalRequired(request, identity, toolCall, context));
+    }
+    const check = await gate.verifyApproval(request, identity, toolCall, context);
+    if (!check.valid) {
+      return this.finish(request, "DENY", approvalV2StoredReason(check.code));
+    }
+    const consume = async (): Promise<{ ok: true } | { ok: false; reason: string }> => {
+      const consumed = await gate.consumeApproval(check, request, identity, toolCall, context);
+      return consumed.ok ? { ok: true } : { ok: false, reason: approvalV2StoredReason(consumed.code) };
+    };
+    if (request.deferNonceConsumption === true) {
+      const decided = this.finish(request, "ALLOW", "class_d_v2_valid_signed_approval_pending_commit");
+      const pending: AuthorizationResult = {
+        ...decided,
+        commit: async () => {
+          const result = await consume();
+          if (!result.ok) {
+            // Journalen får den FULLE koden; den som kaller `commit()` (Tool Gateway -> klient og modell) får kun den grove, klientsikre (B-M1).
+            const denied = this.finish(request, "DENY", result.reason);
+            if (denied.decision_id !== undefined) pending.commit_decision_id = denied.decision_id;
+            return { ok: false, reason: denied.reason };
+          }
+          return result;
+        }
+      };
+      return pending;
+    }
+    const consumed = await consume();
+    if (!consumed.ok) {
+      return this.finish(request, "DENY", consumed.reason);
+    }
+    return this.finish(request, "ALLOW", "class_d_v2_valid_signed_approval");
+  }
+
   private finish(request: AuthorizationRequest, decision: Decision, reason: string): AuthorizationResult {
     const decisionId = this.newDecisionId();
     const taskId = request.correlation?.task_id;
@@ -337,7 +440,7 @@ export class PolicyGateway {
       action: request.toolCall?.action ?? "unknown",
       capability_class: request.toolCall?.capability_class ?? "unknown"
     });
-    return { decision, reason, decision_id: decisionId };
+    return { decision, reason: decision === "DENY" ? outwardReason(reason) : reason, decision_id: decisionId };
   }
 
   /**
@@ -397,6 +500,15 @@ export class PolicyGateway {
       last_failure: this.lastSinkFailure?.message ?? null
     };
   }
+}
+
+/**
+ * Fiks-runde 1 (B-M1): GRENSEN der en authority v2-avgjørelse forlater policy-laget. Policy-journalen (`PolicyAuditEvent.reason`) og `authority.*`-revisjonen beholder den FULLE interne koden (`authority_v2_<kode>`, `class_d_v2_<kode>`), mens `Decision.reason` (som når
+ * Tool Gateway, API-svar og modellen) er en av de fem grove, klientsikre kodene (`AUTHORITY_CLIENT_REASONS`) for ALLE avslag som oppsto i authority v2. Ingen rolle, grense, medlemskapsstatus, enhetstillit, policyversjon, epoke eller hvilken binding som sviktet lekker dermed. Legacy-avslag (`class_d_*`
+ * fra v1, `class_b_requires_active_auth`, ...) er uendret: de eksisterte før authority v2 og flagget AV/`observe` produserer aldri et v2-avslag.
+ */
+function outwardReason(reason: string): string {
+  return reason.startsWith(AUTHORITY_RESOLVE_REASON_PREFIX) || reason.startsWith(APPROVAL_V2_REASON_PREFIX) ? clientSafeStoredReason(reason) : reason;
 }
 
 /**

@@ -30,7 +30,8 @@ describe("A: kildevakter", () => {
     expect(count(MAIN, /const deviceTrust = await deviceTrustOrExit\(pool, process\.env\);/g)).toBe(1);
     expect(MAIN.indexOf("const orgSessions = await orgSessionsOrExit(pool, process.env);")).toBeLessThan(MAIN.indexOf("const deviceTrust = await deviceTrustOrExit(pool, process.env);"));
     expect(MAIN.indexOf("const deviceTrust = await deviceTrustOrExit(pool, process.env);")).toBeLessThan(MAIN.indexOf("new SessionGrantService("));
-    expect(count(MAIN, /\.\.\.orgSessions\.grants, \.\.\.deviceTrust\.grants \}\)/g)).toBe(1);
+    // WP-MC7 la til `...authorityV2.grants` (tomt objekt uten `enforce`) etter `...deviceTrust.grants` i den samme opsjonslisten.
+    expect(count(MAIN, /\.\.\.orgSessions\.grants, \.\.\.deviceTrust\.grants, \.\.\.authorityV2\.grants \}\)/g)).toBe(1);
     expect(count(MAIN, /\.\.\.deviceTrust\.tools/g)).toBe(1);
     expect(count(MAIN, /\.length > 0\)\), deviceTrust\.tools\),/g)).toBe(1);
     // Fiks-runde 1 (B-H1): `DeviceEnrollmentService` får SAMME gate (`...deviceTrust.grants`), én gang og kun der, etter medlemskaps-valget og før typevalget

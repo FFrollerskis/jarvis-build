@@ -73,11 +73,14 @@ const DEFINITIONS = ["modules/core/src/services/device-service.ts", "modules/cor
  * N-I2: hver produktfil som nevner `public_key_pem` i kode, med rollen. En NY fil må klassifiseres her: den er enten en DEFINISJON (eier nøkkelen), en flate som er COVERED (vurderer tillit) eller PARTIAL (oppgitt i runbooken), en EIERHANDLING (leser kun om en nøkkel finnes, autoriserer ikke) eller et SKJEMA (kun et feltnavn).
  * Merk (ærlig): dette er en tripwire mot en forglemt flate, ikke et bevis for fullstendighet; en flate som slår opp nøkkelen via en annen kolonne eller en annen tjeneste fanges av primitiv-skanningen over, ikke av denne.
  */
-const KEY_MATERIAL: Readonly<Record<string, { role: "DEFINITION" | "COVERED" | "OWNER_ACTION" | "SCHEMA"; why: string }>> = {
+const KEY_MATERIAL: Readonly<Record<string, { role: "DEFINITION" | "COVERED" | "OWNER_ACTION" | "SCHEMA" | "APPROVER_V2"; why: string }>> = {
   "modules/core/src/services/device-service.ts": { role: "DEFINITION", why: "lagrer, leser og tilbakekaller nøkkelen (registerDeviceOn, verifyChallenge, revokeDeviceKeyOn, lockDeviceKeyOn)" },
   "modules/core/src/services/session-grant-service.ts": { role: "DEFINITION", why: "sammenligner nøkkelavtrykket ved utstedelse og verify (gaten sitter her)" },
   "modules/core/src/services/org-session-service.ts": { role: "COVERED", why: "leser nøkkelavtrykket i SQL ved org-switch; utstedelsen går via SessionGrantService.issueOn (surface switch)" },
   "modules/core/src/services/device-enrollment-service.ts": { role: "COVERED", why: "innrullingen: device_proof vurderer den autoriserende enhetens tillit (klasse D, surface enroll)" },
+  // Flettrunden MC-7 (HF3 MC-7, authority v2): godkjenner-registeret og forbruket for v2-godkjenninger LESER nøkkelen og nøkkelavtrykket for å verifisere en signatur. Det er en egen rolle fordi filen verken kaller primitivene (derfor ikke COVERED i flateregisteret) eller er en
+  // definisjon: tillitsfaktaene (`trust_state`, `device_kind_source`, posture-evidens) leses i SAMME oppslag som nøkkelen og vurderes av verifikatoren (steg 3: `approver_device_*`) og forbruket (`approver_device_changed`); v1-oppslaget `approverFor` er PARTIAL ovenfor.
+  "modules/core/src/services/authority-v2-store.ts": { role: "APPROVER_V2", why: "MC-7: godkjenner-registeret og forbruket (v2) leser nøkkelen og avtrykket i samme oppslag som tillitsfaktaene; tilliten vurderes av verifikatoren (approver_device_*) og forbruket (approver_device_changed)" },
   "modules/owner-controls/src/revoke-all.ts": { role: "OWNER_ACTION", why: "leser kun om en enhet HAR en nøkkel (`keyed`) og tilbakekaller den; autoriserer ingenting" },
   "apps/api/src/device-trust-cli.ts": { role: "OWNER_ACTION", why: "eier-CLI: viser kun `has_key` (aldri nøkkelen)" },
   "packages/contracts/src/session-grant.ts": { role: "SCHEMA", why: "innrullingsforespørselens felt `public_key_pem` (validert som Ed25519 før noe skrives)" }

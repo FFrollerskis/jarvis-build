@@ -184,11 +184,16 @@ const MEMBERSHIP_EPOCH = /membership_epoch/;
  * WP-MC3 (HF3 MC-3, K2): `session_grants.membership_epoch` (migrasjon 162) er org-sesjonens binding til MC-2s epoke (`SessionGrantService` lagrer og sammenligner den; ingen ny teller). Nøyaktig to eierfiler til er derfor unntatt FOR DETTE TOKENET:
  * migrasjonen og `session-grant-service.ts` (den eneste kjernefilen som leser epoken for grants). Org-switch (`org-session-service.ts`), `identity-service.ts`, policy, tool-gateway, minne, kunnskap og kontekst er like strenge som før.
  */
+/**
+ * WP-MC7 (HF3 MC-7): godkjenning v2 binder godkjennerens medlemskapsepoke til engangsforbruket (`approver_epoch_changed`): `authority-v2-store.ts` er den ENESTE kjernefilen som leser og sammenligner `person_tenants.membership_epoch` for en godkjenning (ÉN setning mot
+ * øyeblikksbildet; ingen ny teller). Den er derfor unntatt FOR DETTE TOKENET (og kun det); migrasjon 166 og policy-modulen (`modules/policy/src/authority-v2`) nevner det ikke og er like strenge som før.
+ */
 const MEMBERSHIP_EPOCH_OWNERS: ReadonlySet<string> = new Set([
   "modules/core/src/db/migrations/160_org_profile_membership_v2.sql",
   "modules/core/src/services/membership-service.ts",
   "modules/core/src/db/migrations/162_session_grant_org_binding.sql",
-  "modules/core/src/services/session-grant-service.ts"
+  "modules/core/src/services/session-grant-service.ts",
+  "modules/core/src/services/authority-v2-store.ts"
 ]);
 /** Eierfiler som ikke lenger finnes eller ikke lenger bærer `membership_epoch`: unntaket skal da fjernes. */
 function staleMembershipEpochOwners(files: ReadonlyArray<{ readonly path: string; readonly text: string }>): string[] {
@@ -250,21 +255,33 @@ describe("K7(b): Tool Gateway tar kun IdentityContext, og portvokterne kjenner i
     const ownerB = "modules/core/src/services/membership-service.ts";
     const ownerC = "modules/core/src/db/migrations/162_session_grant_org_binding.sql";
     const ownerD = "modules/core/src/services/session-grant-service.ts";
-    const all = [ownerA, ownerB, ownerC, ownerD];
+    // WP-MC7: den femte eierfilen (godkjenning v2 binder godkjennerens medlemskapsepoke til engangsforbruket).
+    const ownerE = "modules/core/src/services/authority-v2-store.ts";
+    const all = [ownerA, ownerB, ownerC, ownerD, ownerE];
     const bearing = (paths: readonly string[]) => paths.map((path) => ({ path, text: "membership_epoch" }));
-    expect(staleMembershipEpochOwners([{ path: ownerA, text: "membership_epoch" }, { path: ownerB, text: "ingenting her" }, ...bearing([ownerC, ownerD])])).toEqual([ownerB]);
-    expect(staleMembershipEpochOwners(bearing([ownerB, ownerC, ownerD]))).toEqual([ownerA]);
-    expect(staleMembershipEpochOwners(bearing([ownerA, ownerB, ownerD]))).toEqual([ownerC]);
-    expect(staleMembershipEpochOwners(bearing([ownerA, ownerB, ownerC]))).toEqual([ownerD]);
+    expect(staleMembershipEpochOwners([{ path: ownerA, text: "membership_epoch" }, { path: ownerB, text: "ingenting her" }, ...bearing([ownerC, ownerD, ownerE])])).toEqual([ownerB]);
+    expect(staleMembershipEpochOwners(bearing([ownerB, ownerC, ownerD, ownerE]))).toEqual([ownerA]);
+    expect(staleMembershipEpochOwners(bearing([ownerA, ownerB, ownerD, ownerE]))).toEqual([ownerC]);
+    expect(staleMembershipEpochOwners(bearing([ownerA, ownerB, ownerC, ownerE]))).toEqual([ownerD]);
+    expect(staleMembershipEpochOwners(bearing([ownerA, ownerB, ownerC, ownerD]))).toEqual([ownerE]);
     expect(staleMembershipEpochOwners(bearing(all))).toEqual([]);
-    // WP-MC3: unntaket gjelder KUN de fire eierfilene; org-switch-tjenesten og identitetstjenesten (som også ligger i kjernen) er fortsatt forbudt for tokenet.
+    // WP-MC3/WP-MC7: unntaket gjelder KUN de fem eierfilene; org-switch-tjenesten og identitetstjenesten (som også ligger i kjernen) er fortsatt forbudt for tokenet, og så er migrasjon 166 og policy-modulen.
     expect(boundaryViolations([
       { path: "modules/core/src/services/org-session-service.ts", text: "membership_epoch" },
       { path: "modules/core/src/services/identity-service.ts", text: "membership_epoch" },
+      { path: "modules/core/src/db/migrations/166_approvals_v2.sql", text: "godkjennerens membership_epoch" },
+      { path: "modules/policy/src/authority-v2/ports.ts", text: "readonly membership_epoch: number" },
       { path: ownerC, text: "ADD COLUMN membership_epoch bigint" },
-      { path: ownerD, text: "SELECT pt.membership_epoch" }
-    ])).toEqual(["modules/core/src/services/org-session-service.ts", "modules/core/src/services/identity-service.ts"]);
+      { path: ownerD, text: "SELECT pt.membership_epoch" },
+      { path: ownerE, text: "AND pt.membership_epoch = $16::bigint" }
+    ])).toEqual([
+      "modules/core/src/services/org-session-service.ts",
+      "modules/core/src/services/identity-service.ts",
+      "modules/core/src/db/migrations/166_approvals_v2.sql",
+      "modules/policy/src/authority-v2/ports.ts"
+    ]);
     // ... og en empire-token felles også i eierfilene.
     expect(boundaryViolations([{ path: ownerD, text: "EmpireGrant" }])).toEqual([ownerD]);
+    expect(boundaryViolations([{ path: ownerE, text: "EmpireGrant" }])).toEqual([ownerE]);
   });
 });

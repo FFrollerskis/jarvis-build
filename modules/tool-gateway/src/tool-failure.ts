@@ -165,6 +165,21 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
       return { message: `Målet for ${svc}${act} finnes ikke (sjekk id/rom/navn med en lese-handling først).`, retry: "with_corrected_parameters" };
     case "confirmation_unavailable":
       return { message: "Bekreftelsesporten er ikke tilgjengelig, så handlingen kan ikke legges til godkjenning. Si det til Tobias; ikke prøv igjen.", retry: "never" };
+    // WP-MC7 fiks-runde 1 (B-M1): authority v2 leverer KUN fem grove, klientsikre koder (`AUTHORITY_CLIENT_REASONS`); rolle, grense, enhetstillit og policy lekker aldri. Modellen får veiledning om hva eieren kan gjøre, ikke årsaken bak.
+    case "approval_required":
+    case "approval_invalid":
+    case "approval_not_authorized":
+      return {
+        message: `${svc}${act} er en kritisk handling som krever en gyldig, signert godkjenning fra eieren (${category}). Forklar det kort for eieren; ikke prøv igjen her.`,
+        retry: "never", fix_location: "owner_controls"
+      };
+    case "reauthorization_required":
+      return {
+        message: `${svc}${act} krever at eieren bekrefter på nytt (sterkere innlogging eller en godkjent enhet; ${category}). Si det kort til eieren; ikke prøv igjen før det er gjort.`,
+        retry: "never", fix_location: "owner_message"
+      };
+    case "action_not_permitted":
+      return { message: `Sikkerhetspolicyen tillater ikke ${svc}${act} (${category}). Si det kort til eieren; ikke prøv igjen.`, retry: "never" };
     default:
       break;
   }

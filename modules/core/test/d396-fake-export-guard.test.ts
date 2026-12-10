@@ -29,6 +29,8 @@ const BASELINE: Record<string, string> = {
   "modules/vision/src/fake-source.ts#FakeVisionEventSource": "test-/dev-kilde; IKKE i barrel (importeres direkte i tester)",
   "modules/policy/src/nonce-store.ts#InMemoryNonceStore": "referanseimplementasjon av NonceStore (produksjon bruker Pg-varianten)",
   "modules/policy/src/device-registry.ts#InMemoryDeviceRegistry": "referanseimplementasjon av DeviceRegistry (produksjon bruker Pg-varianten)",
+  // WP-MC7 fiks-runde 1 (A-F5): ingen rader for authority v2-portenes minneimplementasjoner. De ligger i `modules/policy/test/support/authority-v2-in-memory.ts` (ikke i `src/`, ikke i barrelen): `FakeSecondDeviceVerifier` godtar ALT bevis som standard, så den skal aldri kunne nås
+  // fra produksjonskode (da ville distinct-device kunne omgås). Baselinen er IKKE utvidet for MC-7.
   "modules/tasks/src/coding.ts#ScriptedCodingAgent": "deterministisk kodeagent for tester/dev (produksjon: ClaudeCodeAgent)",
   "modules/tool-gateway/src/integrations.ts#FakeTransport": "test-transport brukt av mange tester via @jarvis/tool-gateway",
   "modules/tool-gateway/src/github-rate-limit-controller.ts#InMemoryGithubRateLimitStore": "prosess-lokal rate-limit-store (default)",

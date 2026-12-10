@@ -14,10 +14,12 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.10.0",
+    "version": "0.13.0",
     "schema_version": null,
     "files": [
+      "packages/contracts/src/approval-v2.ts",
       "packages/contracts/src/approval.ts",
+      "packages/contracts/src/authority-v2.ts",
       "packages/contracts/src/canonical.ts",
       "packages/contracts/src/capability.ts",
       "packages/contracts/src/device-trust.ts",
@@ -36,8 +38,8 @@
       "packages/contracts/src/sweep-failures.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:5f2e7fa30557ed63792e44d3dd2067161794ddaa50fd6a30d7bdd9deb6caa3f7",
-    "changed_at": "2026-12-10T00:14:24.730Z"
+    "fingerprint": "sha256:6cc079e05fba2deaaf9f3fe4747a736edba9ae37eb5ddf3ad8d149a3992c5bc8",
+    "changed_at": "2026-12-10T06:57:18.364Z"
   },
   "code_paths": [
     "packages/contracts"
