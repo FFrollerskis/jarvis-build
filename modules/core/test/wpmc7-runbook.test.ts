@@ -502,7 +502,7 @@ describe("fiks-runde 2 (L-3): HELE ærlighetssetningene er låst (en omformuleri
 
   it("§17 (fiks-runde 2): sluttstatusen er forklart: 8 ekvivalente (S19 er IKKE ekvivalent og er drept), reviewernes S20 og S21 er korrigert, RG3 er en dokumentert blindsone, og de to mutantene som overlevde første kjøring er navngitt", () => {
     const text = section(17);
-    expect(text).toContain("**484 mutanter kjørt**, **476 drept**, 8 EKVIVALENTE, 0 overlevende uforklart.");
+    expect(text).toContain("**560 mutanter kjørt**, **552 drept**, 8 EKVIVALENTE, 0 overlevende uforklart.");
     expect(text).toContain("De 8 EKVIVALENTE mutantene (en endring som ikke kan gi en annen oppførsel; S19, `exists = true` for en enhet uten medlemsrad, var den niende, men er IKKE ekvivalent og er drept av en ny registertest i fiks-runde 2, se under):");
     expect(text).toContain("**Fiks-runde 2 korrigerer dette for S20 og S21 i review A:** de er IKKE ekvivalente");
     expect(text).toContain("RG3 (fritt formet objekt-node i et verktøyskjema) er IKKE kjørt på nytt: det er en dokumentert blindsone (§6), ikke et testhull.");
@@ -603,6 +603,27 @@ describe("fiks-runde 3 (dB2-1, dB2-2, dB2-4, dB2-5, dB2-6): gjennomslaget, step-
     // registervakten har nøyaktig disse seks i sin unntaksliste (kilden til begrunnelsene)
     const guard = read("apps/api/test/wpmc7-fix1-registry-guard.test.ts");
     for (const key of [...six, "finance_wallester:close_card"]) expect(guard, key).toContain(`"${key}":`);
+  });
+
+  it("§17 (fiks-runde 3): 76 mutanter, alle drept i sluttstatus; E04, K01 og K02 kjørt på nytt, G42 overlevde første kjøring og er forklart, og GT2 er en ren støyvakt (ekvivalent for avgjørelsen)", () => {
+    const text = section(17);
+    for (const t of [
+      "**Fiks-runde 3** (delta-review 2, MERGE ETTER FIKSER: 0 HIGH, 1 MEDIUM, 2 LOW, 6 INFO): 76 mutanter, alle drept i sluttstatus, 0 overlevende uforklart.",
+      "(2) 73 NYE mutanter mot det fiks-runde 3 la til eller endret:",
+      "(E04: `sovereign: true` til `false` i CLI-ens eier-orakel; K01 og K02: typevaktene i `isSafetyTighteningAction` og `isSafetySwitchAction`)",
+      "Én mutant overlevde første kjøring: G42 (kategorien til et nytt unntak, `gce:reset_instance`, byttet til en annen begrunnelse; kategoriene var kun sjekket for gyldighet, ikke for riktig tilordning).",
+      "G42 og tre søskenmutanter (G66 til G68) er drept",
+      "GT2 (`cls !== \"A\"` i `gate.ts`, fra fiks-runde 2) er etter dB-L1-fiksen kun en støyvakt i revisjonen: den hindrer en ekstra `authority.would_deny`-rad for en klasse A-lesing og endrer ikke AVGJØRELSEN",
+      "så den er ekvivalent for avgjørelsen; mutanten er drept av en test som låser revisjonsradene, ikke av et utfall."
+    ]) expect(text, t).toContain(t);
+    // tabellradene for fiks-runde 3 summerer til 76 (og totalen 560 = 484 + 76, drepte 552 = 476 + 76)
+    const rows = rowsStartingWith(text, /^\| fiks-runde 3: /);
+    expect(rows.reduce((sum, r) => sum + Number(r[1]), 0)).toBe(76);
+    expect(rows.reduce((sum, r) => sum + Number(r[2]), 0)).toBe(76);
+    expect(560).toBe(484 + 76);
+    expect(552).toBe(476 + 76);
+    // koden gate.ts har fortsatt GT2-vilkåret dokumentet beskriver
+    expect(read("modules/policy/src/authority-v2/gate.ts")).toContain('const safety = cls !== "A" && isSafetySwitchAction(toolCall.tool_id, toolCall.action);');
   });
 
   it("§18 (dB2-6): informasjonen fra delta-review 2 er hele setninger, og `core.ledgers` avviker allerede på main (ikke denne pakkens)", () => {
