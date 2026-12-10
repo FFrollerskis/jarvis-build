@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { SecretRefRow } from "@jarvis/contracts";
+import type { SecretRefRow, VaultSignalSink } from "@jarvis/contracts";
 import { FakeOrgVaultReader, FakeSecretRefReader, InMemoryMachineIdentityProvider, MemoryVaultAuditSink, RecordingVaultSignalSink } from "./support/vault-v2-fakes.ts";
-import { OrgSecretResolver, type OrgCredentialRequest, type SecretRefReader, type VaultAuditSink, type VaultSignalSink } from "../src/index.ts";
+import { OrgSecretResolver, type OrgCredentialRequest, type SecretRefReader, type VaultAuditSink } from "../src/index.ts";
 
 /**
  * WP-MC5b fiksrunde 1 (B-L4, B-M1-grensen i resolveren, testhullene R21 og R31): resolverens awaits (registeroppslag, bruksregistrering, revisjon, signal) er under tidsgrensen (en hengende database er et avslag i `enforce` og `legacy` i `observe`,
