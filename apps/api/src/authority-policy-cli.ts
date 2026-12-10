@@ -110,9 +110,14 @@ export function parseAuthorityPolicyArgs(argv: readonly string[]): AuthorityPoli
 const USAGE = `bruk: authority-policy-main.ts <${Object.keys(SPECS).join("|")}> ... (dry-run uten --confirm; se docs/runbooks/WPMC7_AUTHORITY_V2.md)`;
 
 /** Returnerer prosessens exit-kode: 0 = ok/dry-run, 2 = feil bruk/ugyldig input/feil bekreftelse, 3 = avvist av reglene eller databasen. */
+/** I-7: pakker `io` slik at HVER linje går gjennom `terminalSafe` (MC-4a): styre-, retnings- og usynlige tegn vises som `\u{hex}` i stedet for å nå eierens terminal. */
+export function guardedIo(io: AuthorityPolicyIo): AuthorityPolicyIo {
+  return { out: (line) => io.out(terminalSafe(line)), err: (line) => io.err(terminalSafe(line)) };
+}
+
 export async function runAuthorityPolicyCli(argv: readonly string[], rawCtx: AuthorityPolicyContext): Promise<number> {
   // I-7: HVER linje (også en feilmelding som gjentar et argument med ESC eller retningstegn) går gjennom `terminalSafe`; kun `template` bruker den rå `io` (JSON til en pipe).
-  const ctx: AuthorityPolicyContext = { ...rawCtx, io: { out: (line) => rawCtx.io.out(terminalSafe(line)), err: (line) => rawCtx.io.err(terminalSafe(line)) } };
+  const ctx: AuthorityPolicyContext = { ...rawCtx, io: guardedIo(rawCtx.io) };
   const { io } = ctx;
   let args: AuthorityPolicyArgs;
   try {

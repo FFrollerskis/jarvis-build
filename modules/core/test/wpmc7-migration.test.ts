@@ -355,7 +355,7 @@ describe("C. innsettingsvakten: monoton versjon, lukket rolleordforråd; runtime
     }
   });
 
-  it("fiks-runde 2 (L-5, C04/C07/C09): grensene i innsettingsvakten er EKSAKTE på begge sider: policyens størrelse (32768 byte av jsonb-teksten, for ASCII og flerbyte), `system:`-merkelappen (1..32), `person:`-id-en (1..128) og digesten (nøyaktig 64 tegn)", async () => {
+  it("fiks-runde 2 (L-5, C04/C07/C09): grensene i innsettingsvakten er EKSAKTE på begge sider: policyens størrelse (32768 byte av jsonb-teksten, for ASCII og flerbyte), `system:`-merkelappen (1..32), `person:`-id-en (1..128), begrunnelsen (1..500 tegn) og digesten (nøyaktig 64 tegn)", async () => {
     // størrelsen: lengden måles av databasen selv (jsonb-teksten, ikke JSON.stringify), og polstringen velges så ASCII lander NØYAKTIG på 32768
     for (const [name, ch, width] of [["ASCII", "a", 1], ["to byte", "æ", 2], ["tre byte", "€", 3]] as const) {
       const make = (n: number): AuthorityPolicy => { const p = clone(OWNER_DEFAULT_POLICY); p.approval.pad = ch.repeat(n); return p as AuthorityPolicy; };
@@ -393,6 +393,15 @@ describe("C. innsettingsvakten: monoton versjon, lukket rolleordforråd; runtime
     expect(await by(`person:a${"b".repeat(128)}`)).toBe(false);
     expect(await by("person:a")).toBe(true);
     expect(await by("fritekst")).toBe(false);
+    // begrunnelsen: 1..500 TEGN (`char_length`, ikke byte): 500 godtas (også firebyte-tegn), 501 og tom avvises
+    const emoji = String.fromCodePoint(0x1f600);
+    const reasonOk = (reason: string): Promise<boolean> => accepts({ reason }, /authority_policies_reason_ck/);
+    expect(await reasonOk("x")).toBe(true);
+    expect(await reasonOk("x".repeat(500))).toBe(true);
+    expect(await reasonOk(emoji.repeat(500))).toBe(true);
+    expect(await reasonOk("x".repeat(501))).toBe(false);
+    expect(await reasonOk(emoji.repeat(501))).toBe(false);
+    expect(await reasonOk("")).toBe(false);
     // digest: nøyaktig 64 små heksadesimale tegn
     const digest = (policy_digest: string): Promise<boolean> => accepts({ policy_digest }, /authority_policies_digest_ck/);
     expect(await digest("a".repeat(64))).toBe(true);

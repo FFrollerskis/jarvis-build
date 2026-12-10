@@ -9,7 +9,7 @@ import { APPROVAL_MAX_TTL_MS, APPROVAL_V2_DEFAULT_TTL_MS, AUTHORITY_AUDIT_TYPES,
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { resolveAuthority } from "@jarvis/policy";
-import { AuthorityPolicyUsageError, describePolicy, diffPolicies, parseAuthorityPolicyArgs, policyWarnings, runAuthorityPolicyCli } from "../src/authority-policy-cli.ts";
+import { AuthorityPolicyUsageError, describePolicy, diffPolicies, guardedIo, parseAuthorityPolicyArgs, policyWarnings, runAuthorityPolicyCli } from "../src/authority-policy-cli.ts";
 import { readPolicyFile, readPolicyStream } from "../src/authority-policy-io.ts";
 
 /**
@@ -656,6 +656,17 @@ describe("K (fiks-runde 2, I-7): utskriften går gjennom `terminalSafe` (MC-4a);
       expect(r.err, JSON.stringify(argv)).not.toContain(ESC);
       expect(r.err, JSON.stringify(argv)).not.toContain(RLO);
     }
+  });
+
+  it("`guardedIo` pakker BEGGE kanalene: ESC, retningsstyring og usynlige tegn i en `out`- eller `err`-linje vises som `\\u{hex}` (kildene til `out` er lukkede ordforråd i dag, så vakten er forsvar i dybden og testes direkte), og vanlig tekst (æøå, kolon, parenteser) er uendret", () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const io = guardedIo({ out: (line) => out.push(line), err: (line) => err.push(line) });
+    io.out(`a${ESC}[31mb${RLO}c`);
+    io.err(`x${ESC}y${String.fromCharCode(0x200b)}z`);
+    io.out("Bruk: æøå ÆØÅ (1.0): ok");
+    expect(out).toEqual(["a\\u{1b}[31mb\\u{202e}c", "Bruk: æøå ÆØÅ (1.0): ok"]);
+    expect(err).toEqual(["x\\u{1b}y\\u{200b}z"]);
   });
 
   it("vanlig utskrift er uendret av vakten (æøå, kolon, punktum), og `template` er fortsatt FLERLINJET maskinlesbar JSON (ikke escapet: newline er et styretegn som `terminalSafe` ellers ville vist som `\\u{a}`)", async () => {
