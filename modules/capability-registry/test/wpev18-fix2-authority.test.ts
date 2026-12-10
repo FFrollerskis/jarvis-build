@@ -239,6 +239,21 @@ describe("B-L2: klassen avgjøres på nytt under tenantens lås (TOCTOU)", () =>
     expect((await versionView(ctx, T, s.id, s.version)).state).toBe("APPROVED");
   });
 
+  it("hurtigavvisningen (klassen) kommer FØR beviset: en hevet klasse gir e2_requires_owner selv når canary-beviset er ugyldig, mens samme bevis uten endring i katalogen gir canary_failed", async () => {
+    const s = await e1Approved();
+    const failing = { kind: "canary", canary_ref: key("can"), result: "fail" };
+    const activate = async (): Promise<{ reason: string; detail: string | null }> =>
+      reasonOf(
+        ctx.service.transition({
+          tenant_id: T, actor: RELEASE, source: "ev.test", idempotency_key: key("pipe"), ev_capability_id: s.id, version: s.version, to_state: "ACTIVE", expected_prev_hash: (await versionView(ctx, T, s.id, s.version)).head_hash, evidence: failing
+        } as never)
+      );
+    expect((await activate()).reason).toBe("canary_failed");
+    raise();
+    expect((await activate()).reason).toBe("e2_requires_owner");
+    expect((await versionView(ctx, T, s.id, s.version)).state).toBe("APPROVED");
+  });
+
   const grant = async (s: { id: string; version: string }, target: "APPROVED" | "ACTIVE"): Promise<string> => {
     const v = await versionView(ctx, T, s.id, s.version);
     const ref = key("g");
@@ -279,5 +294,23 @@ describe("B-L2: klassen avgjøres på nytt under tenantens lås (TOCTOU)", () =>
     expect(ctx.authority.calls.length).toBe(calls);
     expect((await versionView(ctx, T, approved.id, approved.version)).state).toBe("VERIFIED");
     expect((await versionView(ctx, T, e2.id, e2.version)).state).toBe("APPROVED");
+  });
+});
+
+describe("B-I1: en port som aldri svarer holder verken en databasetilkobling eller en lås", () => {
+  it("kallet henger (ingen tidsavbrudd, EV18c bør injisere et tak), men ingen klient og ingen advisory-lås holdes, og andre overganger går", async () => {
+    const hangs = await register(ctx, T, { spec: specInput({ tool_refs: [{ tool_id: "notes", action: "read_notes" }] }) });
+    const other = await register(ctx, T, { spec: specInput({ tool_refs: [{ tool_id: "notes", action: "list_notes" }] }) });
+    await walkTo(ctx, T, hangs.id, hangs.version, "VERIFIED");
+    const hanging = mkService({ verify: () => new Promise<never>(() => undefined) } as never);
+    const pending = approveWith(hanging, hangs, key("hang")).then(() => "settled", () => "settled");
+    const raced = await Promise.race([pending, new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 1500))]);
+    expect(raced).toBe("pending");
+    const pool = ctx.db.appPool;
+    expect(pool.totalCount - pool.idleCount, "aktive klienter mens porten henger").toBe(0);
+    expect(Number((await ctx.db.adminPool.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory'")).rows[0]?.n)).toBe(0);
+    await walkTo(ctx, T, other.id, other.version, "SANDBOX");
+    expect((await versionView(ctx, T, other.id, other.version)).state).toBe("SANDBOX");
+    expect((await versionView(ctx, T, hangs.id, hangs.version)).state).toBe("VERIFIED");
   });
 });
