@@ -298,6 +298,14 @@ describe("N-L1: onInvalid-stien (en pool som svarer med fabrikkerte rader: ugyld
     expect(r.out).toContain("  refs i tenant-stub: 0");
   });
 
+  it("grensen er fem: noyaktig fem id-er vises uten «og N til», seks gir «og 1 til»", async () => {
+    const raws = (n: number): Array<Record<string, unknown>> => Array.from({ length: n }, (_unused, i) => ({ ...goodRaw(refId(i)), risk_class: "Z" }));
+    const five = await cli(["list", "--tenant", "tenant-stub"], { pool: stubPool(raws(5)) });
+    expect(five.out).toContain(`  ${WARN(5, [0, 1, 2, 3, 4].map(refId).join(", "))}`);
+    const six = await cli(["list", "--tenant", "tenant-stub"], { pool: stubPool(raws(6)) });
+    expect(six.out).toContain(`  ${WARN(6, `${[0, 1, 2, 3, 4].map(refId).join(", ")} og 1 til`)}`);
+  });
+
   it("styretegn i en rad kommer aldri ut: id-en valideres mot ref-id-formen (ellers «-»), og utskriften gar uansett gjennom terminalSafe", async () => {
     const esc = String.fromCharCode(27);
     const r = await cli(["list", "--tenant", "tenant-stub"], { pool: stubPool([{ ...goodRaw(refId(0)), secret_ref_id: `sref_${esc}[31mrod` }]) });
@@ -434,5 +442,12 @@ describe("N-L2: migrate-tjenesten far INFISICAL_ENV, sa status ikke viser en fal
     expect(without.out).toContain("  konfigurasjonsproblemer: vault_infisical_env_missing");
     const mismatch = await cli(["status"], { env: { JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "prod", INFISICAL_ENV: "dev" } });
     expect(mismatch.out).toContain("  konfigurasjonsproblemer: vault_infisical_env_mismatch");
+  });
+
+  it("den foreldede teksten «usatt eller lik» er borte overalt der enforce-regelen er beskrevet (service-env.mjs, .env.example, runbooken, CLI-en, kontrakten)", () => {
+    for (const file of ["infra/local/service-env.mjs", ".env.example", "docs/runbooks/WPMC5B_VAULT_V2.md", "apps/api/src/vault-refs-cli.ts", "apps/api/src/vault-v2-wiring.ts", "packages/contracts/src/vault-v2.ts"]) {
+      expect(readFileSync(`${ROOT}${file}`, "utf8"), file).not.toMatch(/usatt eller lik/);
+    }
+    expect(readFileSync(`${ROOT}infra/local/service-env.mjs`, "utf8")).toContain("enforce krever at `INFISICAL_ENV` er eksplisitt satt og lik `JARVIS_ENV`");
   });
 });
