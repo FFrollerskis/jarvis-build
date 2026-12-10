@@ -1,0 +1,282 @@
+# WP-MC4b: Company Lock, distinct-device, recovery og succession
+
+Status: **DORMANT**. Alt under er bygget, testet mot ekte Postgres og slått AV som standard. Ingenting endrer atferd før eieren selv setter `JARVIS_MC_COMPANY_LOCK` (observe, så enforce) og/eller `JARVIS_MC_RECOVERY=on` i `.env`, og kjører `ops/nas/company-lock.sh` / `ops/nas/recovery.sh`. Uten flaggene er api og worker identiske med forrige versjon (differensialtester). Migrasjon 167 og 168 er expand-only og kan stå urørt hvis flaggene settes tilbake til `off`.
+
+Dette er en eier-/driftsrunbook (norsk). Beslutninger som trenger eieren står i «Forslag til beslutninger» sist i dokumentet; ingenting er skrevet i de delte dokumentene (beslutningslogg, åpne spørsmål, ledger, statusfiler).
+
+## 1. Hva dette er (og D-64-porten)
+
+HF3 MC-4 del b består av fire ting som deler samme databasemodell og samme flagg-disiplin:
+
+| Del | Hva | Eier av sannheten |
+|---|---|---|
+| Company Lock (K3) | tier-baserte låser på org-sesjoner: åpning, org-bytte, gjenopptakelse (inaktivitet, maks alder, ferskt step-up, risiko) | `JARVIS_CANONICAL` (regler, tabell, policyer) |
+| Distinct-device (K2) | den ekte kilden til en andre signerende enhet for klasse D (godkjenning v2), pluss en servereid vakt «initierende enhet er ikke den andre enheten» | `JARVIS_CANONICAL` |
+| Prompt-vern (K4) | anti-MFA-tretthet: tak per godkjenner, nedkjøling for et avvist prompt, ledger uten parametre | `JARVIS_CANONICAL` |
+| Recovery og succession (K5-K7) | tilstandsmaskin med nedkjøling, uavhengig varsling, signert godkjenning, tidsbegrensede nødtilganger | `JARVIS_CANONICAL`; IdP-passnøkkel-tilbakestilling er `EXTERNAL` bak `IdentityRecoveryPort` |
+
+**D-64 (Core-vs-Adapter): `CORE_DEPENDENCY_DECISION_REQUIRED=false`.** Ingen ny leverandør, ingen SDK, ingen ny avhengighet. Varsling bruker de EKSISTERENDE MC-13a-transportene (SMS via Twilio, Telegram) og samme plattformkanal-konfigurasjon (`JARVIS_SECEVENTS_*`). IdP-delen (nullstille en passnøkkel hos identitetsleverandøren) er en port med en ærlig «ikke koblet»-adapter (`BLOCKED_EXTERNAL`).
+
+**Bygges IKKE her:** UI/onboarding (MC11), IdP-adapter, APNs/push, plattformattestering, MC-13a-produsentkroker, finance org-binding (MC10), endringer i MC-7s policyformat eller gate-logikk, MC-4a-tilstandsmaskinen eller eksisterende signeringsbyter (v1, v2 og andre-enhet-bytene er byte-like som før).
+
+## 2. Flagg, oppstart og paritet
+
+| Variabel | Verdier | Lest av |
+|---|---|---|
+| `JARVIS_MC_COMPANY_LOCK` | `off` (standard; usatt og tom = off), `observe`, `enforce` | api og worker (ÉN gang per prosess) |
+| `JARVIS_MC_RECOVERY` | `off` (standard), `on` | api (rute, sveip) og worker (kun konfigurasjonskontroll) |
+| `JARVIS_MC_RECOVERY_COOLING_OFF_S` | valgfritt heltall 3600 til 2592000 (standard 86400) | api |
+
+Regler (api OG worker nekter å starte, exit 1, melding med KUN kodene, aldri verdien):
+
+- ukjent verdi (`Enforce`, `ON`, `true`, ` observe`): `company_lock_mode_invalid` / `recovery_mode_invalid`. En skrivefeil blir aldri en stille `off` eller en stille `enforce`.
+- `JARVIS_MC_COMPANY_LOCK=observe|enforce` uten `JARVIS_MC_ORG_SESSIONS=true`: `company_lock_requires_org_sessions` (som i sin tur krever medlemskap v2).
+- `JARVIS_MC_RECOVERY=on` uten `JARVIS_MC_MEMBERSHIP_V2=true`, uten `JARVIS_MC_DEVICE_TRUST=observe|enforce` eller med ugyldig nedkjøling: `recovery_requires_membership_v2`, `recovery_requires_device_trust`, `recovery_cooling_off_invalid`.
+- PÅ krever migrasjon 168 (lock) og 167 (recovery); en manglende migrasjon stopper oppstarten (aldri tolket som «alt i orden»).
+- Worker har paritet: lock-konfigurasjonen kontrolleres, og prompt-ledgeren brukes av `ConfirmationStore` også der (agent-stien kjører i workeren: ellers ville en jobb omgått vernet). Workeren utsteder aldri grants og har ingen recovery-rute.
+- Oppstartsmeldingene (strukturerte logglinjer; kun faste koder og tall): `mc_company_lock_enabled`, `mc_company_lock_config_invalid_refusing_to_start`, `mc_company_lock_startup_failed_refusing_to_start`, `mc_recovery_enabled`, `mc_recovery_config_invalid_refusing_to_start`, `mc_recovery_startup_failed_refusing_to_start`; sveipet logger `mc_recovery_sweep` og `mc_recovery_sweep_failed`, og en nektet andre enhet `mc_second_device_denied`.
+
+## 3. Company Lock
+
+### 3.1 Tier
+
+`organizations.security_tier` har et LUKKET vokabular: `standard`, `elevated`, `high` (NULL = standard). En ukjent verdi behandles som `high` (aldri slakkere enn i dag). Migrasjon 168 legger CHECK-en til `NOT VALID` og validerer den bare hvis ingen eksisterende rad bryter den (en `NOT VALID`-CHECK gjelder alle nye radversjoner, så en avvikende rad må rettes med `set-tier` før andre kolonner på den endres); finn evt. avvikere med:
+
+```sql
+SELECT tenant_id, security_tier FROM organizations WHERE security_tier IS NOT NULL AND security_tier NOT IN ('standard', 'elevated', 'high');
+```
+
+**`standard` = dagens regler** (eierens egne tenanter: D-41, ingen ny friksjon; kun én tier-lesing, ingen skriving). Sett tier med `ops/nas/company-lock.sh set-tier --tenant T --tier elevated --confirm T` (dry-run uten `--confirm`). Revisjon: `company_lock.tier_set`.
+
+### 3.2 Standardterskler (kode-standarden; en policy kan KUN stramme)
+
+| Terskel | standard | elevated | high |
+|---|---|---|---|
+| maks sesjonsalder (fra det opprinnelige enhetsbeviset) | ingen | 900 s | 600 s |
+| inaktivitet før lås | ingen | 300 s | 120 s |
+| step-up maks alder (org-bytte og gjenopptakelse) | ingen | 600 s | 300 s |
+| ferskt step-up ved åpning/bytte | nei | ja | ja |
+| klasse D-avslag siste 10 min som eskalerer | ingen | 3 (step-up) | 2 (lås) |
+| `device.trust_would_deny` siste 60 min | ingen | 5 (ved bytte) | 3 (alltid) |
+| «ny enhet» yngre enn | ingen | 24 t (åpning/bytte) | 24 t (alltid) |
+| prompt-tak per godkjenner / vindu / nedkjøling (K4) | 5 / 600 s / 900 s | 5 / 600 s / 900 s | 3 / 600 s / 1800 s |
+
+Verdiene er et FORSLAG (Q-forslag under). `ops/nas/company-lock.sh status --tenant T` skriver tieren (rå og effektiv) og den gjeldende policyen med kontrollsum per versjon; `ops/nas/company-lock.sh template` skriver kode-standarden som JSON.
+
+### 3.3 Vurderingsrekkefølge (første treff vinner; ren funksjon `evaluateCompanyLock`)
+
+1. ugyldig input: `deny` (`invalid_input`). 2. `standard`: `allow`. 3. enhetens tillit (MC-4a): `revoked`/ukjent: `deny`; `limited`: `deny` ved åpning/bytte, `lock` ved gjenopptakelse/pågående. 4. åpen recovery for personen: som `limited`. 5. sesjonsalder `>=` maks: `lock`. 6. inaktivitet `>=` grensen: `lock`. 7. step-up: åpning/bytte krever en signert eier-økt når tieren sier det; styrke under `signed` krever step-up; ved bytte/gjenopptakelse må siste step-up finnes og være yngre enn grensen. 8. risiko (klasse D-avslag, ny enhet, gjentatte trust-avslag). 9. `allow`. Grenser er nådd ved LIK ELLER OVER (`>=`).
+
+Hendelsene er `open` (ny org-sesjon), `switch` (org-bytte), `resume` (en sesjon som har vært ubrukt i minst 60 s) og `request` (pågående rekke); beslutningene er `allow`, `step_up_required`, `lock` og `deny`. Årsakskodene (det eieren ser i revisjonen, aldri klienten):
+
+| Årsak | Betyr |
+|---|---|
+| `standard_tier` | tieren er `standard`: ingen lås |
+| `allowed` | alle kontroller bestått |
+| `invalid_input` | ugyldig input til vurderingen (alltid `deny`) |
+| `device_revoked` | enhetens tillit er tilbakekalt eller ukjent |
+| `device_limited` | enheten er `limited` (MC-4a) |
+| `recovery_open` | personen har en åpen recovery |
+| `max_session_exceeded` | sesjonsalderen har nådd maksgrensen |
+| `idle_exceeded` | inaktiviteten har nådd grensen |
+| `switch_step_up` | åpning/bytte krever en signert eier-økt (step-up) |
+| `auth_strength_insufficient` | autentiseringsstyrken er under `signed` |
+| `step_up_missing` | ingen step-up på rekord ved bytte/gjenopptakelse |
+| `step_up_stale` | siste step-up er eldre enn grensen |
+| `risk_class_d_denials` | for mange nylige klasse D-avslag |
+| `risk_new_device` | enheten er yngre enn «ny enhet»-vinduet |
+| `risk_trust_denials` | gjentatte `device.trust_would_deny` for enheten |
+
+Klienten får kun tre handlingsbare svar (`step_up_required`, `reauthorization_required`, `action_not_permitted`), aldri hvorfor. En låst sesjon låses KUN opp av et nytt enhetsbevis (step-up som i dag), aldri av å vente.
+
+### 3.4 observe og enforce
+
+- `observe`: ingen atferdsendring. Revisjon `company_lock.would_deny` (payload: modus, flate `issue|verify|switch`, hendelse, tier, beslutning, årsak: kun faste koder) for hver vurdering som ville blitt nektet. En feil i lock-koden kan ikke endre en avgjørelse.
+- `enforce`: nekter. Revisjon `company_lock.denied`. `verify` gir `reauthorization_required`, org-bytte `step_up_required` eller `switch_denied` (lås/nekt: `company_locked` internt), utstedelse av en NY org-sesjon nektes før noe skrives.
+- «Sist brukt» (`session_grants.last_seen_at`) skrives høyst én gang per 15 s per grant og kun med flagget PÅ; en låst sesjon rører den aldri.
+- Risikokilden leses på kallerens transaksjon med tidsgrense (250 ms); en kilde som svikter gir null risiko og et signal (`risk_source_unavailable`), aldri et unntak ut av `verify`.
+
+### 3.5 Policy
+
+Versjonert og uforanderlig (`org_lock_policies`; runtime har kun SELECT). Publiser fra eierens maskin:
+
+```
+ops/nas/company-lock.sh template > policy.json          # kode-standarden som utgangspunkt (rediger KUN mot strengere verdier)
+ops/nas/company-lock.sh publish --tenant T --stdin --reason "kortere inaktivitet" --confirm T < policy.json
+```
+
+En policy som er løsere enn standarden avvises (`policy_looser_than_default`), som en med ukjente nøkler eller feil format (`policy_invalid`). Kontrollsummen sjekkes ved HVER lesing; en uleselig rad gir kode-standarden (aldri en slakkere verdi) og signalet `policy_unreadable`. Begrunnelsen skannes for hemmeligheter før lagring. Revisjon `company_lock.policy_published` (versjon, forrige, kontrollsum: aldri innholdet).
+
+## 4. Distinct-device (andre signerende enhet)
+
+Når en policy (MC-7) krever en andre enhet for klasse D, bruker godkjenneren en annen enhet enn den som initierte handlingen. Den ekte kilden (`PgSecondDeviceEvidenceVerifier`) kobles KUN med `JARVIS_MC_COMPANY_LOCK=enforce` og authority v2 PÅ; ellers gir en slik policy fortsatt `second_device_unavailable` (nekt).
+
+Beviset godtas bare når ALLE holder (én lesing, ett øyeblikksbilde; hver betingelse har en egen intern kode, porten svarer utad kun `second_device_invalid`): (a) enheten er registrert i forespørselens tenant og eid av godkjenneren; (b) forskjellig fra hovedenheten på NØKKELnivå; (c) ikke tilbakekalt, `trusted` og nødvendig posture fersk; (d) enhetstypen er tillatt; (e) gyldig Ed25519-signatur over signeringsbytene (eget domene, bærer nonce og `request_digest`); (f) `signed_at` innenfor 30 s klokkeavvik og ikke etter utløpet; (g) bundet til nyttelasten. I tillegg sjekker en servereid vakt at den INITIERENDE enheten (fra grantet, aldri en klientpåstand) ikke er den andre enheten (`initiator_not_distinct`).
+
+De interne kodene (revisjon og logg; aldri utad): `input_invalid`, `binding_mismatch` (bytene bærer en annen tenant, hovedenhet eller godkjenner enn forespørselen), `same_device_as_primary`, `not_registered`, `tenant_mismatch`, `not_owned_by_approver`, `primary_unavailable` (hovedenheten mangler nøkkel: kan ikke sammenlignes, nekt), `no_key`, `same_key_as_primary`, `revoked`, `not_trusted`, `kind_not_allowed`, `bad_signature`, `signed_at_invalid`, `signed_in_future`, `signed_before_issue`, `signed_after_expiry`, `approval_expired`, `initiator_not_distinct`, `lookup_failed` (en lesing feilet: nekt).
+
+**Hva godkjenneren gjør:** åpner godkjenningen på den andre enheten (telefon/klokke), leser sammendraget (organisasjon, handling, mål, beløp og valuta; aldri rå parametre) og signerer. Klientvisningen er MC11 (`DEFERRED`).
+
+**Enhetstyper:** `iphone` og `watch` er primære. `mac`, `windows` og `web_browser` er **INTERIM** (tillatt til en telefon er rullet ut; nøkkelen ligger i en brukerprofil/nettleser og er svakere enn en maskinvarebundet nøkkel). `voice_gateway`, `telegram_gateway`, `api_client`, `service` og `legacy_unknown` kan ALDRI være andre enhet (tjenester, porter og skript er ingen menneskelig bekreftelse).
+
+## 5. Prompt-vern (anti-MFA-tretthet)
+
+En vakt FØR en klasse D-bekreftelse opprettes (påvirker aldri en eksisterende og endrer ikke MC-7s avgjørelseslogikk):
+
+- **agent-stien** (modell, agent, system, kanal) kan nektes: `approval_prompt_rate_limited` (for mange prompts til samme godkjenner i vinduet) eller `approval_prompt_suppressed` (et AVVIST eller ubesvart utløpt prompt for samme verktøy, handling og parameter-hash er ikke kjølt ned). Brukeren får en ærlig melding om at ingen ny forespørsel er sendt.
+- **menneske-stien** (eierens egen autentiserte forespørsel) nektes ALDRI og kan sende et avvist prompt på nytt (D-41: et menneske kan alltid spørre seg selv).
+- **Hva godkjenneren ser** (K4 c): kun organisasjon, handling (`verktøy.handling`), mål, beløp (minste enhet) og valuta, utledet av SAMME deterministiske binding som godkjenningen signeres mot (aldri fra en påstand og aldri råparametre). En handling uten bindingsregel har `null` for mål, beløp og valuta.
+- Ledgeren (`approval_prompt_events`, append-only, DB-eid tidspunkt) har kun id-er, faste koder og SHA-256 av parametrene; aldri parametre, beløp eller mottakere. Hendelsene er `issued`, `approved`, `rejected`, `expired`, `superseded`, `rate_limited` og `suppressed`; stien er `agent` eller `human`. Vinduer og nedkjøling regnes på databasens klokke.
+- `observe` skriver bevisene (`approval_prompt.rate_limited|suppressed`, ALLOW) men slipper prompten gjennom; `enforce` nekter. En feil i ledgeren kan i `observe` aldri endre noe (savepoint); i `enforce` feiler alt lukket.
+
+## 6. Recovery
+
+### 6.1 Tilstandsmaskinen (samme i kode og i databasetriggeren; testet for alle 90 tilstandspar)
+
+Tilstandene er `requested`, `notifying`, `cooling_off`, `awaiting_approval`, `approved`, `completed`, `denied`, `cancelled`, `expired` og `blocked_notification`.
+
+`requested -> notifying -> cooling_off -> awaiting_approval -> approved -> completed`. Hver åpen tilstand kan også gå til `denied`, `cancelled` og `expired`; `notifying` kan gå til `blocked_notification`. 21 lovlige kanter; terminale rader (`completed`, `denied`, `cancelled`, `expired`, `blocked_notification`) er uforanderlige. Typer: `lost_device`, `new_passkey`, `account_recovery` (og `succession`, se 7). Én åpen recovery per (tenant, person) (unik indeks).
+
+Databasen håndhever: nedkjølingens sluttid fra DATABASENS klokke (appen kan aldri velge den), gulv (1 time; succession 24 timer) og tak (30 døgn), en levetid på høyst 60 døgn, at varslene er LEVERT før nedkjølingen starter, at `awaiting_approval` ikke nås før nedkjølingen er utløpt, at `approved` har nok godkjenninger (ingen avslag), at `completed` har en fullføringshandling og resultatet `ok` (handlingen følger typen), at `expired` ikke settes før levetiden er nådd, og at hashen av engangs-tokenet bare kan settes ved `requested -> notifying` (og `cancel_token_used_at` bare ved et avbrudd).
+
+Verifiseringsstegene (`verification_steps`, kun voksende): `subject_contact_notified`, `org_owner_notified`, `platform_notified`, `cooling_off_elapsed`, `approval_recorded`, `custodian_quorum`, `identity_proof_recorded`, `completion_executed`. Årsakskodene (`last_reason_code`): `requested`, `notifications_queued`, `notifications_delivered`, `notification_failed`, `no_recipient`, `cooling_off_elapsed`, `approved`, `completed`, `cancelled_by_subject`, `cancelled_by_token`, `cancelled_by_owner`, `denied_by_owner`, `denied_by_policy`, `expired`, `membership_changed`, `stale_request`. Startkanalen er `authenticated_session`, `unauthenticated_web` eller `operator_cli`. Fullføringshandlingene er `issue_enrollment_ticket`, `reset_passkey`, `issue_ticket_and_reset_passkey` og `grant_succession_capabilities` (kun succession); resultatene `ok`, `ticket_failed`, `idp_unavailable`, `idp_failed`, `membership_changed`.
+
+### 6.2 Forløpet
+
+1. **Start**: `POST /recovery/request` (uautentisert `{tenant_id, person_id, kind}` eller med `Authorization: Bearer <grant>` og kun `{kind}`) eller operatøren (`ops/nas/recovery.sh request`). Uautentisert start krever en AKTIV, testet kontakt (eieren kan alltid varsles). `recovery_started`-signalet nedgraderer subjektets enheter (`limited`, MC-4a) FØR raden opprettes; svikter det, opprettes ingenting (`signal_failed`). Ventende klasse D-bekreftelser for subjektet utløper.
+2. **Varsling** (`advance`): plattformkanalen er PÅKREVD (uten den: `blocked_notification`), subjektets kontakt og de andre org-eierne varsles. Meldingen er en FAST kort mal (ren ASCII, én linje: type, tid, 12-tegns referanse; aldri tenant, person, enhet eller kontakt til plattform/eiere). Subjektet får i tillegg organisasjonen, recovery-id-en og en engangskode (`avbryt-kode: rct_...`). Én feilet levering = `blocked_notification` (aldri stille).
+3. **Nedkjøling** (standard 24 t; konfigurerbar 1 t til 30 døgn). Subjektet kan avbryte når som helst: `POST /recovery/cancel` med koden (`{tenant_id, recovery_id, token}`) eller fra en annen betrodd enhet (Bearer + `{recovery_id}`). Kun SHA-256 av koden lagres; den er engangs.
+4. **Godkjenning** (etter nedkjølingen; levetid nedkjøling + 7 døgn): en org-eier signerer en `RecoveryApproval` (domene `jarvis.recovery-approval.v1`) fra en betrodd enhet av tillatt type (`ops/nas/recovery.sh approve-signed ... --stdin`), eller plattformeierens operatør (`approve`). Aldri subjektet selv. Alt verifiseres i én transaksjon med radlås (rolle, enhet, tillit, signatur, tid). Den signerte nyttelasten er bundet til (tenant, recovery-id, subjekt, type, godkjenner, godkjennerrolle `org_owner` eller `custodian`, enhet, beslutning `approve` eller `deny`, nonce) og har høyst 15 minutters levetid med 30 s klokkeavvik: en godkjenning kan ikke flyttes til en annen recovery, og én godkjenning per person og per nøkkel er unik. De interne avslagskodene (aldri utad): `input_invalid`, `payload_invalid`, `request_mismatch`, `recovery_not_awaiting`, `approver_is_subject`, `approver_role_invalid`, `device_not_registered`, `device_tenant_mismatch`, `device_not_owned_by_approver`, `device_revoked`, `device_not_trusted`, `device_kind_not_allowed`, `bad_signature`, `issued_at_invalid`, `issued_in_future`, `approval_expired`, `ttl_too_long`.
+5. **Fullføring** (`ops/nas/recovery.sh complete`): medlemskapet må fortsatt være brukbart (ellers `cancelled`/`membership_changed`); en innrullingsbillett utstedes via den EKSISTERENDE `createEnrollmentTicket` (`lost_device`, `account_recovery`; hemmeligheten skrives ÉN gang til terminalen, lagres og logges aldri) og/eller IdP-porten ber om passnøkkel-tilbakestilling (`new_passkey`, `account_recovery`: i dag `idp_unavailable`, se 12). En feil lar recoveryen stå `approved` (prøv igjen eller avbryt).
+6. **Sveip** (hvert minutt i api): varsler en `requested`-rad som står (60 s), blokkerer en `notifying`-rad som henger (5 min), flytter utløpt nedkjøling til `awaiting_approval`, utløper åpne rader.
+
+Rategrenser: høyst 3 per subjekt per døgn og 5 per kilde per time (kilden er en SHA-256 av IP/sesjon + tenant, aldri rå IP), og minst 600 s mellom to forsøk for samme subjekt. De uautentiserte rutene har i tillegg en streng per-IP-grense (som `AUTH_ROUTES`). **Ingen konto-orakel**: hvert velformet svar er `202 {"accepted": true}` med minst 800 ms varighet uansett utfall (ukjent konto, ingen kontakt, rategrense, åpen recovery, feil kode, intern feil); utfallet vises kun for kontoens eier via varselet og revisjonen. Misformet kropp (ukjente nøkler, spørringsparametre, ugyldig `kind`, ugyldig id) er `400 malformed_request`; en ugyldig `Authorization`-header gir `401`/`403` som alle grant-ruter (det avslører kun det kallerens eget token, aldri noe om en konto). Rutene finnes KUN med `JARVIS_MC_RECOVERY=on`; ellers er svaret `404`, identisk med forrige versjon.
+
+### 6.3 Gjenopprettingskontakter (K6)
+
+Databasen har kun en PEKER (`secret_path` + `secret_key`, `RECOVERY_CONTACT_<NAVN>`), aldri telefonnummer eller chat-id. Verdien legges i hemmelighetsleverandøren (Infisical) og leses ved utsendelsen. Kontaktens kanaltype MÅ være plattformkanalens (samme legitimasjon). `ops/nas/recovery.sh contact-add`, så `contact-test` (koden står kun i meldingen til kontakten) og `contact-confirm --code`; først da er kontakten aktiv. Tilstandene er `pending_test`, `pending_change`, `active`, `superseded` og `removed` (6 lovlige kanter; `superseded` og `removed` er terminale; databasen tillater kun én aktiv kontakt per person). **Å bytte en kontakt er en høyrisikohandling**: den nye aktiveres først etter 24 timer (databasens klokke) OG bekreftet test, og den GAMLE kontakten varsles med en engangskode for å avbryte byttet.
+
+## 7. Succession (nødarv)
+
+Samme tilstandsmaskin, strengere, og ingen rute (kun tjeneste og `ops/nas/recovery.sh succession-*`). Krever `JARVIS_MC_RECOVERY=on` OG eksplisitt aktivering per tenant (`succession-enable`).
+
+- **Start** krever (kontrollert FØR noe opprettes; fast rekkefølge): flagg, aktivering, trigger fra LUKKET liste (`owner_deceased`, `owner_incapacitated`, `owner_unreachable`, `legal_ownership_transfer`, `continuity_drill`), beviskind (`custodian_attestation`, `legal_document_reference`, `independent_contact_confirmation`) og en KORT beviset-referanse (aldri innholdet), at subjektet er en org-eier, minst to aktive custodians, og at ALLE org-eiere har en brukbar kontakt (de får varselet; subjektet får koden for å avbryte). Standard nedkjøling 72 t (gulv 24 t), velges per start og påvirkes ikke av `JARVIS_MC_RECOVERY_COOLING_OFF_S`; levetiden er nedkjølingen + 14 døgn (aldri over 60 døgn).
+- **Godkjenning**: to distinkte custodians (distinkte PERSONER og distinkte NØKLER; databasen: unik per person og per nøkkel). Operatøren kan aldri godkjenne en succession; subjektet kan ikke godkjenne sin egen.
+- **Fullføring** (`succession-complete --capabilities a,b --days N`): kvorumet kontrolleres på nytt (alle godkjennere fortsatt aktive), og en LUKKET mengde capabilities gis til de to godkjennerne: `tenant_data_export`, `backup_verify`, `backup_restore`, `credential_rotation`, `audit_read`, `device_enrollment`. Aldri en rolle eller «alt». HVER tildeling utløper (`capability_expires_at`, 1 til 30 døgn, standard 14); databasen nekter en tildeling uten utløp, over 30 døgn, utenfor en godkjent succession eller til en som ikke godkjente. Tilbakekall: `succession-revoke`. Håndheving av capabilities er MC9 (`DEFERRED`); her utstedes og leses de (`activeCapabilities`).
+- **Nødstopp**: `succession-disable` avbryter en åpen succession (gitte capabilities er urørt: bruk `succession-revoke`).
+- **Revisjon**: `succession.tenant_enabled|tenant_disabled|custodian_added|custodian_removed|started|completed|capabilities_revoked|simulated` og de generelle `recovery.*`.
+
+### 7.1 Årlig øvelse (`succession-simulate`) og sjekkliste
+
+`ops/nas/recovery.sh succession-simulate --tenant T --subject P [--capabilities audit_read --days 14]` er en TØRRKJØRING: ingen recovery opprettes, ingenting sendes, ingen capability gis; kun en revisjonsrad (`succession.simulated`) og et signal som bevis på at øvelsen ble kjørt. Tidslinjen regnes fra en injisert klokke (`--now`). Alle kontroller er blokkerende: `recovery_flag_on`, `tenant_enabled`, `trigger_valid`, `proof_valid`, `subject_is_owner`, `custodians_min_two`, `custodian_keys_distinct` (to custodians med hver sin betrodde enhet av tillatt type og forskjellig nøkkel), `platform_channel_ready`, `all_owners_notifiable`, `cooling_off_valid`, `capabilities_valid`, `completion_feasible`.
+
+Sjekkliste (hvert år, og etter hver endring i eiere, custodians eller kanal): (1) kjør øvelsen og få `KLAR`; (2) bekreft at hver org-eier har en testet kontakt (`contact-test`/`contact-confirm`); (3) bekreft at hver custodian kan signere fra en betrodd enhet; (4) send testvarselet over plattformkanalen (`ops/nas/security-channel-selftest.sh send`); (5) noter dato og resultat; (6) fjern custodians som ikke lenger skal ha rollen (`succession-custodian-remove`).
+
+## 8. Angrepstre
+
+| Angrep | Hva som stopper det |
+|---|---|
+| Kompromittert sesjon starter en recovery-løkke (nedgradere eierens enheter gjentatte ganger, eller få en godkjenning inn) | Rategrenser (3/døgn per subjekt, 600 s pause, 5/time per kilde), én åpen per subjekt, nedkjøling på databasens klokke, uavhengig varsling til eierens kontakt og plattformen, engangskode for avbrudd, godkjenning kun av org-eier/custodian på betrodd enhet (aldri subjektet), `recovery_open` låser sesjonen (Company Lock). Gjenværende: enhetene forblir `limited` etter en avbrutt recovery til eieren gjenoppretter dem (MC-4a; kjent begrensning, 12). |
+| Kontaktbytte-angrep (angriperen bytter gjenopprettingskontakten for å fange varselet) | Bytte = høyrisikohandling: 24 t på databasens klokke + bekreftet test + den GAMLE kontakten varsles med engangskode; kontaktpekeren er uforanderlig, kun én aktiv per person. |
+| Token-replay / gjetting | `rct_`+192 bit, kun SHA-256 lagret, engangs (`cancel_token_used_at` uforanderlig), likt svar for riktig/feil/brukt kode (ingen orakel), per-IP-grense. |
+| Tidsløp mot tilbakekalling (godkjenner/enhet tilbakekalles mens en godkjenning verifiseres) | Godkjenningen verifiseres i ÉN transaksjon med radlås på recoveryen og `FOR SHARE` på enheten; andre-enhet-kilden leser alt i ÉN setning; fullføring sjekker medlemskap og (succession) kvorum på nytt. Gjenværende: en revokasjon etter konsumering er MC-7s konsumeringsrekkefølge (12). |
+| Konto-enumerering via recovery-endepunktene | Likt svar, lik minstetid, hashet kilde, ingen kontoinformasjon i feilsvar. Avveining: uautentisert start kan nedgradere en annen persons enheter (DoS); begrenset av aktiv kontakt-kravet, rategrenser og varsel. |
+| Custodian-samarbeid (to custodians vil overta) | Krever to distinkte personer OG nøkler, 72 t nedkjøling, varsel til ALLE eiere (subjektet kan avbryte), tidsbegrensede capabilities fra en lukket liste (ingen eierrolle), tilbakekall og nødstopp. |
+| Operatør (plattformeier) misbruker godkjenning | Operatøren kan aldri godkjenne en succession; alt revideres (`via: operator_cli`); en vanlig recovery krever uansett nedkjøling og varsel. Operatøren er plattformeieren selv (samme tillit som resten av admin-banen). |
+| Kompromittert api/worker | Runtime har KUN SELECT på godkjenninger, succession-oppsett, custodians, capabilities og lock-policyer: den kan hverken forfalske en godkjenning, aktivere succession, utstede en capability eller løsne en lås. |
+| Varselkanalen kompromitteres | Plattformkanalen er uavhengig av org-tilkoblinger (MC-13a); per-person-kontakter bruker SAMME legitimasjon og kanaltype (ingen omvei); en feilet levering blokkerer forløpet. |
+
+## 9. Utrulling AV -> observe -> enforce
+
+1. Kjør migrasjonene (`migrate`); begge er expand-only. Flaggene er AV: ingenting skjer.
+2. Sett tier på de eksterne organisasjonene som skal ha lås (`set-tier`), og publiser evt. en strammere policy. Fortsatt ingen effekt (flagget AV).
+3. `JARVIS_MC_COMPANY_LOCK=observe` (api og worker; restart). Gjennomgå minst en uke:
+   ```sql
+   SELECT payload->>'reason' AS reason, payload->>'surface' AS surface, payload->>'tier' AS tier, count(*)
+     FROM audit_events WHERE type = 'company_lock.would_deny' AND at > now() - interval '7 days' GROUP BY 1, 2, 3 ORDER BY 4 DESC;
+   SELECT type, reason, count(*) FROM audit_events WHERE type LIKE 'approval_prompt.%' AND at > now() - interval '7 days' GROUP BY 1, 2;
+   ```
+   Hva du ser: hvor ofte en lås ville slått til og hvorfor (`idle_exceeded`, `max_session_exceeded`, `step_up_stale`, `risk_*`). Juster tier/policy til støyen er akseptabel.
+4. `JARVIS_MC_COMPANY_LOCK=enforce`. Følg `company_lock.denied` og klientfeil de første dagene. `enforce` kobler også inn andre-enhet-kilden (hvis authority v2 er PÅ).
+5. Recovery: sett `JARVIS_MC_RECOVERY=on` først når (a) hver org-eier og hvert subjekt som skal kunne starte recovery uten innlogging har en AKTIV, testet kontakt, (b) plattformkanalen er verifisert, (c) device trust er `observe` eller `enforce`. Test hele løpet mot en testtenant (request, varsel, avbrudd, godkjenning, fullføring) før noen ekte bruk.
+6. Succession: `succession-enable` kun for tenanter som trenger det; legg til custodians; kjør øvelsen til `KLAR`.
+
+**Eierhandlinger på NAS-en (alt er NOT VERIFIED til eieren har gjort det):**
+
+- Hent koden og kjør migreringen (`migrate`-tjenesten) som vanlig; kontroller at begge migrasjonene er kjørt (`ops/nas/company-lock.sh status --tenant T` leser tieren og policyen; recovery krever at tabellene finnes, ellers nekter api å starte med flagget PÅ).
+- Legg kontaktverdiene (telefonnummer eller chat-id) i hemmelighetsleverandøren under navn som starter med `RECOVERY_CONTACT_` (aldri i `.env`, aldri i repoet); registrer kun pekeren: `ops/nas/recovery.sh contact-add --tenant T --person P --kind telegram --secret-key RECOVERY_CONTACT_<NAVN> --confirm T`, deretter `contact-test` og `contact-confirm --code <koden fra testmeldingen>`.
+- Plattformkanalen (`JARVIS_SECEVENTS_CHANNEL`, `JARVIS_SECEVENTS_RECIPIENT`, `JARVIS_SECEVENTS_CREDENTIAL`) må være satt og verifisert (`ops/nas/security-channel-selftest.sh`): uten den blir hver recovery `blocked_notification`.
+- Sett flaggene i `.env` (se 2) og restart `api` og `worker`. Admin-legitimasjonen (`JARVIS_DB_ADMIN_USER`, `JARVIS_DB_ADMIN_PASSWORD`) trengs kun av `ops/nas/recovery.sh` og leses fra skallets miljø eller en enkel `NAVN=verdi`-linje i env-filen; den ligger aldri i compose-filen.
+- Kjør `ops/nas/company-lock.sh` og `ops/nas/recovery.sh` uten `--confirm` først (dry-run viser hva som ville skjedd), og med `--confirm <tenant-id>` for å utføre.
+- Sørg for korrekt klokke på NAS-en (NTP): nedkjøling og vinduer regnes på databasens klokke.
+
+## 10. Rollback
+
+Sett flaggene tilbake til `off` (eller fjern dem) og restart api og worker. Tabellene og kolonnen står urørt (eldre kode ignorerer dem); åpne recovery-forløp står i databasen men har ingen rute og ingen sveip, og en `blocked`/åpen rad påvirker ikke noe (Company Lock leser aldri `recovery_requests` når flagget er AV). Ingen data slettes, ingen migrasjon rulles tilbake (forover-only). `succession-revoke` tilbakekaller gitte capabilities uavhengig av flagget.
+
+## 11. Revisjonskoder og signaler
+
+Revisjon (faste felt; aldri token, kontakt, mottaker, kilde eller policyinnhold): `company_lock.would_deny`, `company_lock.denied`, `company_lock.tier_set`, `company_lock.policy_published`, `approval_prompt.issued|rate_limited|suppressed`, `recovery.requested|notified|cooling_off|awaiting_approval|approved|denied|cancelled|completed|blocked|expired|rate_limited`, `recovery_contact.changed|activated|change_cancelled`, `succession.*`.
+
+Signaler (porter uten MC-13a-avhengighet; produksjon = strukturerte logglinjer `mc_company_lock_signal` / `mc_recovery_signal`): `lock_denied`, `repeated_deny`, `prompt_rate_limited`, `prompt_suppressed`, `org_switch_denied_repeated`, `risk_source_unavailable`, `policy_unreadable`; `recovery_started`, `recovery_cancelled`, `recovery_denied`, `recovery_completed`, `recovery_expired`, `recovery_blocked_notification`, `recovery_rate_limited`, `recovery_conflict`, `recovery_approval_recorded`, `contact_changed`, `contact_change_cancelled`, `succession_started`, `succession_completed`, `succession_simulated`.
+
+**Anbefalte MC-13a-kroker (oppfølger-WP; MC-13a er uendret her):** `recovery_started` og `succession_started` -> regelen `recovery_or_passkey` (kritisk, uavhengig kanal); `recovery_blocked_notification` -> `channel_failure`/`health_alert`; `lock_denied`/`repeated_deny` -> en ny regel for gjentatte låsavslag per (tenant, enhet); `prompt_rate_limited`/`prompt_suppressed` -> en regel for MFA-tretthet; `policy_unreadable` og `risk_source_unavailable` -> `health_alert`; `succession_simulated` med `not_ready` -> en varsel til eieren (en øvelse som feiler skal ikke gå ubemerket).
+
+## 12. Kjente begrensninger, DEFERRED og PARTIAL
+
+- **IdP-passnøkkel-tilbakestilling: `BLOCKED_EXTERNAL`.** Kun port og ærlig «ikke koblet»-adapter (`idp_unavailable`); `new_passkey` og `account_recovery` kan ikke fullføres før en adapter er koblet på (recoveryen står `approved`). `lost_device` fullføres med billett.
+- **Kontaktverdier: flat navnerom i dag (`PARTIAL`).** Pekeren er `(sti, nøkkel)`, men leseren bruker kun nøkkelnavnet (`RECOVERY_CONTACT_*`) mot Infisical/miljø; MC-5a-hvelvets stibaserte oppslag kobles av MC9. Kun `RECOVERY_CONTACT_*`-navn kan leses (en peker i databasen kan aldri lese en vilkårlig hemmelighet).
+- **Plattformnivå (PLATFORM-scope) recovery/succession og tenant-løs recovery: MC9.**
+- **Enheter forblir `limited` etter en avbrutt recovery** (MC-4a: gjenoppretting er en eier-handling); det er prisen for å nedgradere ved start.
+- **Prompt-hendelsen `superseded`** skrives kun av en menneskeinitiert reprompt (agent-stien avløser aldri et eksisterende prompt).
+- **Initiator-vakten** bruker grantets enhet (servereid); selve «godkjenn på en annen enhet»-opplevelsen (UI, push/APNs) er MC11.
+- **Etter-konsumering-sjekk av andre enhet** (en revokasjon mellom verifisering og konsumering) følger MC-7s konsumeringsrekkefølge (uendret).
+- **Succession-capabilities håndheves ikke ennå (MC9):** de utstedes, utløper, tilbakekalles og kan leses.
+- **Nedkjølingens tidsgrunnlag er databasens klokke;** et NAS med feil klokke gir en feil nedkjøling (kjør NTP).
+- **Backup:** `org_lock_policies`, `recovery_contacts`, `succession_tenants` og `succession_custodians` er med i Tier-1-backupen; selve forløpene, godkjenningene, varslene, capabilities og prompt-ledgeren er flyktig bevis (`audit_events` er det varige sporet): en restore starter uten åpne forløp.
+- **Behandling av personopplysninger:** kontaktverdier lagres ikke i databasen; personreferanser er stored ids; se `docs/security/PROCESSING_INVENTORY.md` (seksjonen for WP-MC4b) og sletting (d395).
+
+## 13. NOT VERIFIED
+
+Alt under er testet kun mot embedded Postgres, falske transporter og falske IdP/kontaktkilder; ingenting er verifisert mot virkeligheten:
+
+- kjøring av `ops/nas/company-lock.sh` og `ops/nas/recovery.sh` på en ekte NAS med docker compose (wrapper-testene bruker en falsk `docker`);
+- ekte SMS/Telegram-levering fra recovery (meldingsmalen, tidsavbrudd, flere mottakere, leverandørfeil);
+- ekte hemmelighetsleverandør (Infisical) for kontaktverdier og kanal;
+- ekte iPhone/Watch/mac/windows/web-enheter som signerer andre-enhet-beviset og godkjenninger (nøkkelformat i drift, klokkeavvik);
+- ekte IdP;
+- ytelse og samtidighet under last (ledger, risikokilde, sveip);
+- migrasjonene mot en stor, ekte database (kun mot fixtures);
+- klokkeavvik mellom NAS og enheter.
+
+## 14. Tester
+
+Alt kjøres fra repo-roten (`pnpm exec vitest run <filer>`, maks 2 arbeidere). Testene mot Postgres bruker innebygd Postgres (må kjøres som en vanlig, ikke-privilegert bruker).
+
+| Område | Testfiler |
+|---|---|
+| Kontrakter (rene regler: tabeller rad for rad, grenser ±1) | `wpmc4b-company-lock`, `wpmc4b-second-device`, `wpmc4b-recovery`, `wpmc4b-recovery-approval`, `wpmc4b-succession` (`packages/contracts/test`) |
+| Company Lock (grants, org-bytte, observe/enforce, flagg AV = main) | `wpmc4b-company-lock` (`modules/core/test`), `wpmc4b-company-lock-admin` |
+| Distinct-device (a til g, mot ekte Postgres) | `wpmc4b-second-device` |
+| Prompt-vern og innhold | `wpmc4b-prompt-ledger`, `wpmc4b-prompt-content` |
+| Recovery (tilstandsmaskin, rategrenser, varsling, godkjenning, kontakter) | `wpmc4b-recovery`, `wpmc4b-recovery-admin`, `wpmc4b-recovery-contacts` |
+| Succession | `wpmc4b-succession` (`modules/core/test`) |
+| Skjema (167/168: tilstandspar, RLS, privilegier, triggere, gammel data urørt) | `wpmc4b-migration` |
+| Backup | `wpmc4b-backup-restore` |
+| api: ruter, CLI, oppstart | `wpmc4b-recovery-routes`, `wpmc4b-recovery-cli`, `wpmc4b-company-lock-cli`, `wpmc4b-startup-wiring` (`apps/api/test`), `wpmc4b-recovery` (`ops/nas/test`, NAS-skriptene) |
+| Dette dokumentet | `wpmc4b-runbook` |
+
+Mutanttesting (selvgjenopprettende drivere; hver mutant ødelegger én regel og MÅ felle minst én test): se rapporten for antall drepte og overlevende. Overlevende er enten ekvivalente (forklart) eller testhull (fikset).
+
+## 15. Forslag til beslutninger (IKKE skrevet i delte dokumenter)
+
+**D-forslag:**
+- **DV2** (distinct-device): andre-enhet-kilden er `JARVIS_CANONICAL` (`PgSecondDeviceEvidenceVerifier`), kobles kun med `enforce`; en LUKKET enhetstabell med interim-rader (`mac`, `windows`, `web_browser`) til en telefon er utrullet.
+- **DV4** (Company Lock): tier-vokabular `standard|elevated|high`, standardterskler som i 3.2, kun-stramme-policy, `observe`-først-utrulling; `standard` = dagens regler (D-41).
+- **DV5** (prompt-vern): taket og nedkjølingen i 3.2; agent-stien kan nektes, menneske-stien aldri.
+- **DV6** (recovery): nedkjøling 24 t standard (gulv 1 t), uavhengig varsling over MC-13a-transportene, signert godkjenning av org-eier, engangskode for avbrudd, kontaktbytte som høyrisikohandling.
+- **LG7** (succession): to distinkte custodians (personer og nøkler), 72 t nedkjøling, varsel til alle eiere, lukket capability-sett som alltid utløper (høyst 30 døgn), ingen rute.
+
+**Q-forslag (trenger eieren):** (1) tier-vokabularet og navnene (`standard|elevated|high`) og hvilke eksterne organisasjoner som får hvilken tier; (2) standardtersklene i 3.2 (spesielt 15 min maks sesjon for `elevated`, 10 min for `high`); (3) nedkjølingens varighet (24 t vanlig, 72 t succession); (4) kontakt-PII: er pekere i databasen og verdier i Infisical akseptabelt, eller skal verdiene i et eget hvelv (MC9)?; (5) hvem er custodians, og skal en jurist/tredjepart kunne være det?; (6) skal en uautentisert recovery-start krevre en aktiv kontakt (som nå), eller også tillate operatørstartet uten?
+
+**Ledger-/matriselinjer:** DV2 (distinct-device) = BUILT, DORMANT (testet mot ekte Postgres; interim-enheter); DV4 (Company Lock) = BUILT, DORMANT (observe/enforce); DV5 (prompt-vern) = BUILT, DORMANT; DV6 (recovery) = BUILT, DORMANT, IdP-delen BLOCKED_EXTERNAL; LG7 (succession) = BUILT, DORMANT (ingen rute; capabilities ikke håndhevet før MC9). Alle: NOT VERIFIED mot NAS/ekte enhet/ekte kanal/IdP.
