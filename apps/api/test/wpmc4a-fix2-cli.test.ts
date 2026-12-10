@@ -5,7 +5,7 @@ import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEVICE_ID_MAX_LENGTH } from "@jarvis/contracts";
+import { DEVICE_ID_MAX_LENGTH, MC_DEVICE_TRUST_ENV } from "@jarvis/contracts";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { parseDeviceTrustCliArgs, runDeviceTrustCli, terminalSafe } from "../src/device-trust-cli.ts";
@@ -15,6 +15,8 @@ import { parseDeviceTrustCliArgs, runDeviceTrustCli, terminalSafe } from "../src
  *  - N-L4: DB-hentede id-er med styretegn (ESC, linjeskift, CR, retningsstyring, usynlige tegn, DEL, C1, tag-tegn) forfalsker aldri eierens utskrift: hver linje er fri for slike tegn, ingen ekstra linjer oppstår, og tegnene vises som `\u{hex}` (æøå og emoji vises uendret).
  *  - N-L1: `set-state --to limited` lover ikke lenger «aldri klasse D»: den sier ærlig at signering av klasse D-godkjenninger og bildeopplasting er PARTIAL til MC-7, og anbefaler tilbakekalling for en mistenkt enhet.
  *  - N-H1: `--device` er et OPPSLAG og har ingen øvre grense (en eldre id utover taket på 512 tegn kan nedgraderes); en id på selve taket (512, inkompressibel) virker i `status` og `set-state`.
+ *  - N2-L3 (fiks-runde 3): planteksten og MERK-linjen sier at `limited` håndheves først med `enforce` (observe logger kun), at MC-7-unntaket gjelder også med enforce, og at NAS-CLI kun har revoke-all.
+ *  - N2-I4 (fiks-runde 3): et uventet unntak fra tjenestekallet i `set-state` skrives ut REDIGERT som en avvisning (exit 3), ikke ubeskyttet til Node.
  * Kontrolltegn bygges med `String.fromCharCode`/`fromCodePoint` (ingen rå kontrolltegn i kildekoden).
  */
 const OWNER = "p-fix2cli-owner";
@@ -176,6 +178,66 @@ describe("N-L1: set-state sier ærlig hva `limited` ikke dekker før MC-7", () =
     expect(down.out).not.toMatch(/aldri klasse D/i);
     const up = await cli(["set-state", "--tenant", t, "--device", id, "--to", "trusted"]);
     expect(up.out).not.toContain("UNNTAK til MC-7");
+  });
+});
+
+describe("N2-L3 (fiks-runde 3): `limited` håndheves først med `enforce`; `observe` logger kun; NAS-CLI har kun revoke-all", () => {
+  it("planen for --to limited sier at sesjons- og grant-nektelsen gjelder med enforce, at observe kun logger, at unntaket til MC-7 gjelder også med enforce, og at NAS-CLI kun har revoke-all (ikke en enkelt-enhet-revoke); den gamle ubetingede «limited = ingen sesjon» er borte", async () => {
+    const t = await newTenant();
+    const id = "n2-l3-enhet";
+    await addDevice(t, id);
+    const down = await cli(["set-state", "--tenant", t, "--device", id, "--to", "limited"]);
+    expect(down.code).toBe(0);
+    expect(down.out).toContain("Med enforce gir limited ingen sesjon");
+    expect(down.out).toContain("med observe logges det kun, og ingenting nektes");
+    expect(down.out).toContain("UNNTAK til MC-7 (PARTIAL), også med enforce");
+    expect(down.out).toContain("NAS-CLI har kun revoke-all (alle enheter i omfanget), ikke en enkelt-enhet-revoke");
+    expect(down.out).toContain("verktøyet revoke_device");
+    expect(down.out).not.toMatch(/limited = ingen sesjon/);
+  });
+
+  it("MERK-linjen (i begge retninger) sier at tilstanden håndheves først med enforce og at observe kun logger device.trust_would_deny og nekter ingenting; den gamle «observe eller enforce» er borte", async () => {
+    const t = await newTenant();
+    const id = "n2-l3-merk";
+    await addDevice(t, id);
+    const merk = `håndheves i utstedelse, verify og org-switch først når api og worker kjører med ${MC_DEVICE_TRUST_ENV}=enforce; observe logger kun (device.trust_would_deny) og nekter ingenting`;
+    const plan = await cli(["set-state", "--tenant", t, "--device", id, "--to", "limited"]);
+    expect(plan.out).toContain(merk);
+    expect(plan.out).not.toMatch(/observe eller enforce/);
+    // nedgrader av en ekte, så gjenopprett: planen for --to trusted skriver samme MERK-linje (og ingen MC-7-advarsel)
+    expect((await cli(["set-state", "--tenant", t, "--device", id, "--to", "limited", "--confirm", t])).code).toBe(0);
+    const restore = await cli(["set-state", "--tenant", t, "--device", id, "--to", "trusted"]);
+    expect(restore.out).toContain(merk);
+    expect(restore.out).not.toMatch(/observe eller enforce/);
+    expect(restore.out).not.toContain("UNNTAK til MC-7");
+  });
+});
+
+describe("N2-I4 (fiks-runde 3): et uventet unntak fra tjenestekallet i set-state skrives ut REDIGERT som en avvisning (exit 3), ikke ubeskyttet til Node", () => {
+  it("en databasefeil (trigger) under selve overgangen gir exit 3 med «avvist:», tokenet er borte (skann først, kutt etterpå), og enheten er uendret (transaksjonen er rullet tilbake)", async () => {
+    const t = await newTenant();
+    const id = "n2-i4-enhet";
+    await addDevice(t, id);
+    const token = `${["gh", "p_"].join("")}${["AbCdEfGhIj", "KlMnOpQrSt", "UvWxYz0123", "456789ab"].join("")}`;
+    const message = `${"x".repeat(284)} ${token} slutt`;
+    await admin.query(`CREATE OR REPLACE FUNCTION zz_fix3cli_leak() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.tenant_id = '${t}' THEN RAISE EXCEPTION '%', '${message}'; END IF; RETURN NEW; END $$`);
+    await admin.query("CREATE TRIGGER zz_fix3cli_leak_trg BEFORE INSERT ON audit_events FOR EACH ROW WHEN (NEW.type = 'device.trust_changed') EXECUTE FUNCTION zz_fix3cli_leak()");
+    try {
+      const r = await cli(["set-state", "--tenant", t, "--device", id, "--to", "limited", "--confirm", t]);
+      expect(r.code).toBe(3);
+      expect(r.err).toContain("avvist:");
+      expect(r.err).toContain("ingenting er endret");
+      expect(r.err).not.toContain(token);
+      expect(r.err).not.toContain(token.slice(0, 12));
+      expect(r.err).toMatch(/REDACTED/i);
+      expect(r.out).not.toContain("Utført");
+      expect(await state(id)).toBe("trusted");
+    } finally {
+      await admin.query("DROP TRIGGER zz_fix3cli_leak_trg ON audit_events");
+    }
+    // uten feilen virker samme kommando
+    expect((await cli(["set-state", "--tenant", t, "--device", id, "--to", "limited", "--confirm", t])).code).toBe(0);
+    expect(await state(id)).toBe("limited");
   });
 });
 
