@@ -5,9 +5,10 @@ import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AUTHORITY_AUDIT_TYPES, AUTHORITY_POLICY_MAX_BYTES, EXTERNAL_TENANT_POLICY_TEMPLATE, OWNER_DEFAULT_POLICY, authorityPolicyDigest, parseAuthorityPolicy, type AuthorityPolicy } from "@jarvis/contracts";
+import { APPROVAL_MAX_TTL_MS, APPROVAL_V2_DEFAULT_TTL_MS, AUTHORITY_AUDIT_TYPES, AUTHORITY_POLICY_MAX_BYTES, EXTERNAL_TENANT_POLICY_TEMPLATE, OWNER_DEFAULT_POLICY, authorityPolicyDigest, parseAuthorityPolicy, type AuthorityPolicy } from "@jarvis/contracts";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { resolveAuthority } from "@jarvis/policy";
 import { AuthorityPolicyUsageError, describePolicy, diffPolicies, parseAuthorityPolicyArgs, policyWarnings, runAuthorityPolicyCli } from "../src/authority-policy-cli.ts";
 import { readPolicyFile, readPolicyStream } from "../src/authority-policy-io.ts";
 
@@ -444,13 +445,15 @@ describe("G: policyWarnings (rene advarsler, aldri en blokkering)", () => {
     expect(hasWarning(ownerBase((p) => { p.classes.B = { authority: "legacy", roles: [], min_auth_strength: "passive" }; }), /ingen aktiv rolle/)).toBe(false);
   });
 
-  it("B-M2/B-L5: klasse D = deny/approval_only i en EIER-tenant gir en advarsel som nevner at nødbryterne er unntatt; ikke i en ekstern tenant og ikke for legacy", () => {
+  it("B-M2/B-L5: klasse D = deny/approval_only i en EIER-tenant gir en advarsel som sier ærlig hva som er unntatt (sikkerhetsbryterne er unntatt klassereglene, min_styrke gjelder frigjøring) uten å påstå at nødbryterne «virker uansett»; ikke i en ekstern tenant og ikke for legacy", () => {
     for (const authority of ["deny", "approval_only"] as const) {
       const policy = ownerBase((p) => { p.classes.D = { authority, min_auth_strength: "passive" }; });
       const lines = warnings(policy, true).filter((w) => w.includes("i en eier-tenant"));
       expect(lines, authority).toHaveLength(1);
       expect(lines[0], authority).toContain(`klasse D = ${authority}`);
-      expect(lines[0], authority).toContain("Nødbryterne (kill switch og selvgjenoppretting) er unntatt");
+      expect(lines[0], authority).toContain("Sikkerhetsbryterne (kill switch, selvgjenoppretting, direkte bremser og containment) er unntatt klassereglene");
+      expect(lines[0], authority).toContain("policyens min_styrke gjelder frigjøring og gjenoppretting, ikke stramming");
+      expect(lines[0], authority).not.toContain("virker uansett");
       expect(warnings(policy, false).some((w) => w.includes("i en eier-tenant")), authority).toBe(false);
     }
     expect(warnings(ownerBase((p) => { p.classes.D = { authority: "deny", min_auth_strength: "passive" }; }), true)[0]).toContain("nektes alminnelige klasse D-handlinger");
@@ -461,6 +464,104 @@ describe("G: policyWarnings (rene advarsler, aldri en blokkering)", () => {
   it("B-L3: PC-1-utvidelsen (`extra_actions`) har en advarsel om målnøkkel og sammendrag; uten utvidelse er den borte", () => {
     expect(hasWarning(ownerBase((p) => { p.cross_entity.extra_actions = [{ tool_id: "crm", action: "share_contact" }]; }), "PC-1-utvidelsen (extra_actions)")).toBe(true);
     expect(hasWarning(OWNER_DEFAULT_POLICY, "PC-1-utvidelsen")).toBe(false);
+  });
+
+  it("dB-L3 a: «kun v2»-advarselen trigges også av en strammere `max_ttl_ms` (v1 bruker alltid `APPROVAL_MAX_TTL_MS`): grensen er nøyaktig det globale taket, og advarselen er borte for contract_min 2 og approval_only", () => {
+    const needle = "gjelder KUN v2-godkjenninger";
+    for (const ttl of [1_000, 30_000, APPROVAL_MAX_TTL_MS - 1]) expect(hasWarning(ownerBase((p) => { p.approval.max_ttl_ms = ttl; }), needle), String(ttl)).toBe(true);
+    expect(hasWarning(ownerBase((p) => { p.approval.max_ttl_ms = APPROVAL_MAX_TTL_MS; }), needle)).toBe(false);
+    expect(hasWarning(ownerBase((p) => { p.approval.max_ttl_ms = 30_000; p.approval.contract_min = 2; }), needle)).toBe(false);
+    expect(hasWarning(ownerBase((p) => { p.approval.max_ttl_ms = 30_000; p.classes.D = { authority: "approval_only", min_auth_strength: "passive" }; }), needle)).toBe(false);
+    expect(warnings(ownerBase((p) => { p.approval.max_ttl_ms = 30_000; })).find((w) => w.includes(needle))).toContain("en kortere maks levetid");
+  });
+
+  it("L-1: en for kort `max_ttl_ms` (kortere enn standardlevetiden til en signert v2-godkjenning) gir en advarsel for ALLE tenant-typer, med grensen eksakt `APPROVAL_V2_DEFAULT_TTL_MS`; standardverdiene gir ingen", () => {
+    for (const ownerTenant of [true, false]) {
+      for (const ttl of [1_000, 30_000, APPROVAL_V2_DEFAULT_TTL_MS - 1]) {
+        const lines = warnings(ownerBase((p) => { p.approval.max_ttl_ms = ttl; }), ownerTenant).filter((w) => w.includes("standardlevetiden til en signert v2-godkjenning"));
+        expect(lines, `${ttl} ${ownerTenant}`).toHaveLength(1);
+        expect(lines[0]).toContain(`maks levetid ${ttl / 1000} s`);
+        expect(lines[0]).toContain("ttl_exceeded");
+        expect(lines[0]).toContain(`${APPROVAL_V2_DEFAULT_TTL_MS / 1000} s`);
+      }
+      for (const ttl of [APPROVAL_V2_DEFAULT_TTL_MS, 120_000, APPROVAL_MAX_TTL_MS]) expect(hasWarning(ownerBase((p) => { p.approval.max_ttl_ms = ttl; }), "standardlevetiden", ownerTenant), `${ttl} ${ownerTenant}`).toBe(false);
+    }
+  });
+
+  it("L-1: i en EIER-tenant advares det når B eller C nekter den suverene eieren: `deny` og `roles` uten owner (også med andre roller); ikke med owner i listen, ikke for legacy og ikke i en ekstern tenant", () => {
+    for (const cls of ["B", "C"] as const) {
+      const denied = ownerBase((p) => { p.classes[cls] = { authority: "deny", roles: [], min_auth_strength: "passive" }; });
+      const lines = warnings(denied, true).filter((w) => w.includes("i en eier-tenant"));
+      expect(lines, cls).toHaveLength(1);
+      expect(lines[0]).toContain(`klasse ${cls} = deny i en eier-tenant`);
+      expect(lines[0]).toContain(`nektes alminnelige klasse ${cls}-handlinger`);
+      expect(lines[0]).toContain("class_denied_by_policy");
+      expect(lines[0]).toContain("Sikkerhetsbryterne (kill switch, selvgjenoppretting, direkte bremser og containment) er unntatt klassereglene");
+      expect(warnings(denied, false).some((w) => w.includes("i en eier-tenant")), `${cls} ekstern`).toBe(false);
+      for (const roles of [["system"], ["finance"], ["system", "support"]] as const) {
+        const noOwner = ownerBase((p) => { p.classes[cls] = { authority: "roles", roles: [...roles], min_auth_strength: "passive" }; });
+        const noOwnerLines = warnings(noOwner, true).filter((w) => w.includes("uten owner"));
+        expect(noOwnerLines, `${cls} ${roles.join(",")}`).toHaveLength(1);
+        expect(noOwnerLines[0]).toContain(`klasse ${cls} = roles [${roles.join(",")}] uten owner i en eier-tenant`);
+        expect(noOwnerLines[0]).toContain("role_not_permitted");
+        expect(warnings(noOwner, false).some((w) => w.includes("uten owner")), `${cls} ekstern`).toBe(false);
+      }
+      for (const roles of [["owner"], ["owner", "system"], ["system", "owner"]] as const) {
+        expect(warnings(ownerBase((p) => { p.classes[cls] = { authority: "roles", roles: [...roles], min_auth_strength: "passive" }; }), true).some((w) => w.includes("i en eier-tenant")), `${cls} ${roles.join(",")}`).toBe(false);
+      }
+      expect(warnings(ownerBase((p) => { p.classes[cls] = { authority: "legacy", roles: [], min_auth_strength: "passive" }; }), true)).toEqual([]);
+    }
+  });
+
+  it("L-1: en `min_auth_strength` som en svakere økt ikke oppfyller gir en advarsel per klasse (eier-tenant): `active` nekter passive økter, `signed` nekter passive og aktive; `passive` gir ingen; ikke i en ekstern tenant; teksten sier at stramming er unntatt og frigjøring ikke", () => {
+    for (const cls of ["B", "C", "D"] as const) {
+      const make = (need: "passive" | "active" | "signed") => ownerBase((p) => { (p.classes as Record<string, unknown>)[cls] = { ...p.classes[cls], min_auth_strength: need }; });
+      expect(warnings(make("passive"), true), cls).toEqual([]);
+      const active = warnings(make("active"), true).filter((w) => w.includes("krever min_styrke"));
+      expect(active, cls).toHaveLength(1);
+      expect(active[0]).toContain(`klasse ${cls} krever min_styrke=active: økter med styrke passive nektes (auth_strength_insufficient)`);
+      expect(active[0]).toContain("Strammende sikkerhetsbrytere (kill switch på, pause, frys, tilbakekall) er unntatt; frigjøring og gjenoppretting er det ikke");
+      const signed = warnings(make("signed"), true).filter((w) => w.includes("krever min_styrke"));
+      expect(signed, cls).toHaveLength(1);
+      expect(signed[0]).toContain(`klasse ${cls} krever min_styrke=signed: økter med styrke passive og active nektes (auth_strength_insufficient)`);
+      expect(warnings(make("signed"), false).some((w) => w.includes("krever min_styrke")), `${cls} ekstern`).toBe(false);
+    }
+  });
+
+  it("L-1: ORAKELET: for hver kombinasjon av regel og styrkekrav i klasse B, C og D (51 kombinasjoner) er advarslene det resolveren faktisk gjør for den suverene eieren: klasseadvarsel hvis og bare hvis `resolveAuthority` ikke sier `allow` med en signert økt, og styrkeadvarsel hvis og bare hvis en svakere økt nektes av styrken", () => {
+    const strengths = ["passive", "active", "signed"] as const;
+    const roleSets: Array<string[]> = [["owner"], ["system"], ["owner", "system"], ["finance"], ["support", "owner"]];
+    const variants: Array<{ cls: "B" | "C" | "D"; label: string; rule: (need: (typeof strengths)[number]) => AuthorityPolicy["classes"]["B"] | AuthorityPolicy["classes"]["D"]; expectClassWarning: boolean }> = [];
+    for (const cls of ["B", "C"] as const) {
+      variants.push({ cls, label: "legacy", rule: (need) => ({ authority: "legacy", roles: [], min_auth_strength: need }), expectClassWarning: false });
+      variants.push({ cls, label: "deny", rule: (need) => ({ authority: "deny", roles: [], min_auth_strength: need }), expectClassWarning: true });
+      for (const roles of roleSets) variants.push({ cls, label: `roles ${roles.join(",")}`, rule: (need) => ({ authority: "roles", roles: [...roles], min_auth_strength: need }) as never, expectClassWarning: !roles.includes("owner") });
+    }
+    for (const authority of ["legacy", "deny", "approval_only"] as const) variants.push({ cls: "D", label: authority, rule: (need) => ({ authority, min_auth_strength: need }) as never, expectClassWarning: authority !== "legacy" });
+    let cells = 0;
+    for (const variant of variants) {
+      for (const need of strengths) {
+        const policy = ownerBase((p) => { (p.classes as Record<string, unknown>)[variant.cls] = variant.rule(need); });
+        const label = `${variant.cls} ${variant.label} ${need}`;
+        const record = { tenant_id: "t-orakel", version: 1, policy, policy_digest: authorityPolicyDigest(policy) };
+        const probe = (strength: (typeof strengths)[number]) => resolveAuthority({
+          tenant_id: "t-orakel", tenant_control: "owner_sovereign", sovereign: true, delegated: false, auth_strength: strength, capability_class: variant.cls, tool_id: "orakel", action: "vanlig", parameters: {},
+          requester_roles: ["owner"], policy: record, policy_unreadable: false, approval_shape: "none"
+        });
+        // orakelet (selve resolveren) og den håndskrevne forventningen er enige
+        expect(probe("signed").decision !== "allow", `${label}: orakel`).toBe(variant.expectClassWarning);
+        const lines = warnings(policy, true);
+        expect(lines.some((w) => w.includes("i en eier-tenant")), `${label}: klasseadvarsel`).toBe(variant.expectClassWarning);
+        const weaker = (["passive", "active"] as const).filter((strength) => probe(strength).reasons.includes("auth_strength_insufficient"));
+        expect(weaker, `${label}: orakel (styrke)`).toEqual(strengths.slice(0, strengths.indexOf(need)));
+        expect(lines.some((w) => w.includes("krever min_styrke")), `${label}: styrkeadvarsel`).toBe(weaker.length > 0);
+        if (weaker.length > 0) expect(lines.find((w) => w.includes("krever min_styrke"))).toContain(`økter med styrke ${weaker.join(" og ")} nektes`);
+        // ingen advarsel for en ekstern tenant (eier-reglene gjelder kun en eier-tenant)
+        expect(warnings(policy, false).some((w) => w.includes("i en eier-tenant") || w.includes("krever min_styrke")), `${label}: ekstern`).toBe(false);
+        cells += 1;
+      }
+    }
+    expect(cells).toBe(51);
   });
 });
 
@@ -537,6 +638,36 @@ describe("I: overlevende mutanter fra reviewene (L04, L07, L13)", () => {
     for (const bad of ["a", "a".repeat(65), "t-ok\n", "t-ok;drop", "t-okA", "t-ok æ", "t ok", " t-ok", "-t-ok", "_ab", "t-ok/..", `t-ok${String.fromCodePoint(0)}`]) {
       expect(parse(bad), JSON.stringify(bad)).toMatch(/--tenant må være/);
     }
+  });
+});
+
+describe("K (fiks-runde 2, I-7): utskriften går gjennom `terminalSafe` (MC-4a); kun `template` er rå JSON", () => {
+  const ESC = String.fromCharCode(0x1b);
+  const RLO = String.fromCharCode(0x202e);
+
+  it("argumenter med ESC eller retningsstyring gjentas aldri rått i en feilmelding (ukjent kommando, ukjent flagg, uventet argument): de vises som `\\u{hex}`, og exit-koden er uendret (2)", async () => {
+    const cases: Array<[string[], string]> = [
+      [[`slett${ESC}[2J`], "\\u{1b}"], [["status", "--tenant", "t-x", `--flagg${ESC}[31m`], "\\u{1b}"], [["status", `uventet${RLO}gnp`], "\\u{202e}"], [[`kommando${RLO}`], "\\u{202e}"]
+    ];
+    for (const [argv, shown] of cases) {
+      const r = await cli(argv);
+      expect(r.code, JSON.stringify(argv)).toBe(2);
+      expect(r.err, JSON.stringify(argv)).toContain(shown);
+      expect(r.err, JSON.stringify(argv)).not.toContain(ESC);
+      expect(r.err, JSON.stringify(argv)).not.toContain(RLO);
+    }
+  });
+
+  it("vanlig utskrift er uendret av vakten (æøå, kolon, punktum), og `template` er fortsatt FLERLINJET maskinlesbar JSON (ikke escapet: newline er et styretegn som `terminalSafe` ellers ville vist som `\\u{a}`)", async () => {
+    const t = await tenant("owner_controlled");
+    const status = await cli(["status", "--tenant", t]);
+    expect(status.code).toBe(0);
+    expect(status.out).toContain("Authority-policy for");
+    expect(status.out).not.toContain("\\u{");
+    const template = await cli(["template", "--kind", "owner"]);
+    expect(template.out.split("\n").length).toBeGreaterThan(10);
+    expect(template.out).not.toContain("\\u{");
+    expect(JSON.parse(template.out)).toEqual(JSON.parse(json(OWNER_DEFAULT_POLICY)));
   });
 });
 

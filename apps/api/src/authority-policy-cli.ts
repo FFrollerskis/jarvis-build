@@ -1,7 +1,11 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
-import { AUTHORITY_POLICY_MAX_BYTES, AUTHORITY_ROLES_ACTIVE, MC_AUTHORITY_V2_ENV, authorityPolicyDigest, parseAuthorityPolicy, type AuthorityPolicy } from "@jarvis/contracts";
+import {
+  APPROVAL_MAX_TTL_MS, APPROVAL_V2_DEFAULT_TTL_MS, AUTHORITY_POLICY_MAX_BYTES, AUTHORITY_ROLES_ACTIVE, MC_AUTHORITY_V2_ENV, authorityPolicyDigest, parseAuthorityPolicy, type AuthStrength, type AuthorityPolicy
+} from "@jarvis/contracts";
 import { AuthorityPolicyService, type AuthorityPolicyStatus } from "@jarvis/core";
+import { resolveAuthority, type AuthorityDecision } from "@jarvis/policy";
+import { terminalSafe } from "./device-trust-cli.ts";
 
 /**
  * WP-MC7 (HF3 MC-7, D-497): EIER-CLI for authority-policyer på NAS, skilt fra prosess-inngangen (`authority-policy-main.ts`) slik at den kan testes uten å starte en prosess. Samme autoritet som `org-admin`/`device-trust` (D-131): en EKSPLISITT eier-handling på
@@ -19,8 +23,11 @@ import { AuthorityPolicyService, type AuthorityPolicyStatus } from "@jarvis/core
  * Modusen (JARVIS_MC_AUTHORITY_V2) settes KUN i api og worker, aldri i `migrate`-tjenesten der denne CLI-en kjører: CLI-en leser den derfor ikke og sier ærlig at modusen er ukjent her (fiks-runde 1, A-F4/B-L4). En ny versjon gjør utestående godkjenninger v2 under den
  * forrige ugyldige (policy_version_mismatch).
  *
- * ADVARSLER (`policyWarnings`, kun informasjon: aldri en blokkering): v1-godkjenninger omgår godkjennerreglene når klasse D = legacy og contract_min = 1 (B-L2); policyer som aldri kan oppfylles eller som låser (distinkt enhet uten kilde, terskel-roller uten felles rolle med godkjennerlisten,
- * modellerte men ikke aktiverte roller, klasse D = deny/approval_only i en eier-tenant; B-L5, B-M2) og PC-1-utvidelsens begrensninger (B-L3).
+ * ADVARSLER (`policyWarnings`, kun informasjon: aldri en blokkering): v1-godkjenninger omgår godkjennerreglene og en kortere maks levetid når klasse D = legacy og contract_min = 1 (B-L2, dB-L3 a); policyer som aldri kan oppfylles eller som låser (distinkt enhet uten kilde, terskel-roller uten felles
+ * rolle med godkjennerlisten, modellerte men ikke aktiverte roller, B-L5), policyer som nekter den SUVERENE eieren i en eier-tenant (klasse B/C/D = deny, B/C = roles uten owner, D = approval_only, en min_styrke eieren ikke oppfyller med en svakere økt; B-M2, L-1: avgjort av SELVE resolveren), en maks levetid kortere
+ * enn standardlevetiden til en signert godkjenning, og PC-1-utvidelsens begrensninger (B-L3). Advarslene er IKKE uttømmende: en policy uten advarsel er ikke bevist trygg (se runbook §15).
+ *
+ * UTSKRIFT (I-7): alt som skrives (også feilmeldinger som gjentar argumenter) går gjennom `terminalSafe` (MC-4a), unntatt `template` (maskinlesbar JSON som kan pipes til en fil).
  */
 export interface AuthorityPolicyIo {
   out(line: string): void;
@@ -103,7 +110,9 @@ export function parseAuthorityPolicyArgs(argv: readonly string[]): AuthorityPoli
 const USAGE = `bruk: authority-policy-main.ts <${Object.keys(SPECS).join("|")}> ... (dry-run uten --confirm; se docs/runbooks/WPMC7_AUTHORITY_V2.md)`;
 
 /** Returnerer prosessens exit-kode: 0 = ok/dry-run, 2 = feil bruk/ugyldig input/feil bekreftelse, 3 = avvist av reglene eller databasen. */
-export async function runAuthorityPolicyCli(argv: readonly string[], ctx: AuthorityPolicyContext): Promise<number> {
+export async function runAuthorityPolicyCli(argv: readonly string[], rawCtx: AuthorityPolicyContext): Promise<number> {
+  // I-7: HVER linje (også en feilmelding som gjentar et argument med ESC eller retningstegn) går gjennom `terminalSafe`; kun `template` bruker den rå `io` (JSON til en pipe).
+  const ctx: AuthorityPolicyContext = { ...rawCtx, io: { out: (line) => rawCtx.io.out(terminalSafe(line)), err: (line) => rawCtx.io.err(terminalSafe(line)) } };
   const { io } = ctx;
   let args: AuthorityPolicyArgs;
   try {
@@ -117,7 +126,7 @@ export async function runAuthorityPolicyCli(argv: readonly string[], ctx: Author
   switch (args.command) {
     case "status": return status(ctx, args.flags["tenant"] as string);
     case "verify": return verify(ctx, args.flags["tenant"] as string);
-    case "template": return template(ctx, args.flags["kind"] as "owner" | "external");
+    case "template": return template(rawCtx, args.flags["kind"] as "owner" | "external");
     case "seed": return write(ctx, args, "seed");
     default: return write(ctx, args, "publish");
   }
@@ -183,10 +192,25 @@ export interface PolicyWarningOptions {
 }
 
 /**
- * ADVARSLER om en policy (rene, kun informasjon; aldri en blokkering - eieren kan ha en grunn): hver linje starter med `ADVARSEL:` og bærer kun enum/tall/rolle-/id-mønstre fra den validerte policyen.
- *  - B-L2: klasse D = legacy og contract_min = 1: godkjennerrollene, terskler, krav om beløpsgrense og distinkt enhet gjelder KUN v2-godkjenninger (en v1-godkjenning fra en eier omgår dem).
+ * ORAKELET for eier-advarslene (L-1): den SUVERENE eierens (rolle `owner`, ingen delegering) utfall for en alminnelig handling i klassen med en gitt øktstyrke, avgjort av SELVE resolveren: en advarsel kan aldri si noe annet enn det resolveren faktisk gjør. Handlingen er ikke en sikkerhetsbryter og har ingen
+ * mål-nøkkel eller binding, så kun klassereglene og styrkekravet avgjør.
+ */
+function ownerOutcome(policy: AuthorityPolicy, cls: "B" | "C" | "D", strength: AuthStrength): AuthorityDecision {
+  return resolveAuthority({
+    tenant_id: "warning-probe", tenant_control: "owner_sovereign", sovereign: true, delegated: false, auth_strength: strength, capability_class: cls,
+    tool_id: "warning_probe", action: "ordinary_action", parameters: {}, requester_roles: ["owner"],
+    policy: { tenant_id: "warning-probe", version: 1, policy, policy_digest: authorityPolicyDigest(policy) }, policy_unreadable: false, approval_shape: "none"
+  });
+}
+
+const SWITCH_EXEMPTION = "Sikkerhetsbryterne (kill switch, selvgjenoppretting, direkte bremser og containment) er unntatt klassereglene; policyens min_styrke gjelder frigjøring og gjenoppretting, ikke stramming.";
+
+/**
+ * ADVARSLER om en policy (rene, kun informasjon; aldri en blokkering - eieren kan ha en grunn): hver linje starter med `ADVARSEL:` og bærer kun enum/tall/rolle-/id-mønstre fra den validerte policyen. De er IKKE uttømmende (en policy uten advarsel er ikke bevist trygg).
+ *  - B-L2/dB-L3 a: klasse D = legacy og contract_min = 1: godkjennerrollene, terskler, krav om beløpsgrense, distinkt enhet og en kortere maks levetid gjelder KUN v2-godkjenninger (en v1-godkjenning fra en eier omgår dem; v1 bruker alltid `APPROVAL_MAX_TTL_MS`).
  *  - B-L5: distinkt enhet krever en kilde som ikke finnes før MC-4b (hver slik godkjenning avslås: `second_device_unavailable`); en terskel ingen rolle kan oppfylle sammen med godkjennerlisten; roller som er modellert men ikke aktivert (MC-2: `role_not_activated`) og lister uten en aktiv rolle.
- *  - B-M2/B-L5: klasse D = deny/approval_only i en eier-tenant (nødbryterne er unntatt).
+ *  - B-M2/L-1: i en eier-tenant, når resolveren nekter (eller krever v2-godkjenning for) den suverene eieren i klasse B/C/D (deny, roles uten owner, approval_only), eller nekter en svakere økt (min_styrke); sikkerhetsbryterne er unntatt klassereglene, men ikke styrkekravet for frigjøring.
+ *  - L-1: en maks levetid kortere enn standardlevetiden til en signert v2-godkjenning (`APPROVAL_V2_DEFAULT_TTL_MS`) avslår standardsignerte godkjenninger (`ttl_exceeded`).
  *  - B-L3: PC-1-utvidelsen (`extra_actions`) har begrensninger.
  */
 export function policyWarnings(policy: AuthorityPolicy, options: PolicyWarningOptions): string[] {
@@ -198,9 +222,15 @@ export function policyWarnings(policy: AuthorityPolicy, options: PolicyWarningOp
 
   if (policy.classes.D.authority === "legacy" && approval.contract_min === 1) {
     const customRoles = rolesOf(approval.approver_roles) !== "owner";
-    if (customRoles || policy.thresholds.length > 0 || approval.require_limit_for_amount || approval.distinct_device_always) {
-      warn("klasse D = legacy og contract_min = 1: godkjennerrollene, terskler, krav om beløpsgrense og distinkt enhet gjelder KUN v2-godkjenninger; en v1-godkjenning fra en eier omgår dem (sett contract_min = 2 eller klasse D = approval_only for å håndheve dem).");
+    // dB-L3 a: v1 bruker alltid `APPROVAL_MAX_TTL_MS`, så en strammere maks levetid i policyen gjelder kun v2
+    const tighterTtl = approval.max_ttl_ms < APPROVAL_MAX_TTL_MS;
+    if (customRoles || policy.thresholds.length > 0 || approval.require_limit_for_amount || approval.distinct_device_always || tighterTtl) {
+      warn("klasse D = legacy og contract_min = 1: godkjennerrollene, terskler, krav om beløpsgrense, distinkt enhet og en kortere maks levetid gjelder KUN v2-godkjenninger; en v1-godkjenning fra en eier omgår dem (sett contract_min = 2 eller klasse D = approval_only for å håndheve dem).");
     }
+  }
+
+  if (approval.max_ttl_ms < APPROVAL_V2_DEFAULT_TTL_MS) {
+    warn(`maks levetid ${approval.max_ttl_ms / 1000} s er kortere enn standardlevetiden til en signert v2-godkjenning (${APPROVAL_V2_DEFAULT_TTL_MS / 1000} s): en godkjenning signert med standardlevetid avslås med ttl_exceeded, så klienten må signere med en levetid på høyst ${approval.max_ttl_ms / 1000} s.`);
   }
 
   const distinctRequired = approval.distinct_device_always || policy.thresholds.some((t) => t.require_distinct_device) || policy.cross_entity.require_distinct_device;
@@ -239,9 +269,23 @@ export function policyWarnings(policy: AuthorityPolicy, options: PolicyWarningOp
     warn(`rollen ${role} er modellert men ikke aktivert (MC-2: role_not_activated): ingen medlemskap kan holde den før den aktiveres, så den gir ingen autoritet i dag.`);
   }
 
-  if (options.ownerTenant && (policy.classes.D.authority === "deny" || policy.classes.D.authority === "approval_only")) {
-    const effect = policy.classes.D.authority === "deny" ? "nektes alminnelige klasse D-handlinger" : "må ha en v2-godkjenning for alminnelige klasse D-handlinger";
-    warn(`klasse D = ${policy.classes.D.authority} i en eier-tenant: den suverene eieren ${effect} (D-41: ingen kunstig sperre). Nødbryterne (kill switch og selvgjenoppretting) er unntatt og virker uansett.`);
+  if (options.ownerTenant) {
+    for (const cls of ["B", "C", "D"] as const) {
+      const rule = policy.classes[cls];
+      // klassereglene: den suverene eieren med den STERKESTE økta (så styrkekravet ikke skygger for en regel som nekter uansett)
+      const best = ownerOutcome(policy, cls, "signed");
+      if (best.decision === "deny") {
+        const why = rule.authority === "deny" ? "= deny" : rule.authority === "roles" && "roles" in rule ? `= roles [${rolesOf(rule.roles)}] uten owner` : `= ${rule.authority}`;
+        warn(`klasse ${cls} ${why} i en eier-tenant: den suverene eieren nektes alminnelige klasse ${cls}-handlinger (${best.reasons.join(", ")}; D-41: ingen kunstig sperre). ${SWITCH_EXEMPTION}`);
+      } else if (best.decision === "require_approval_v2") {
+        warn(`klasse ${cls} = ${rule.authority} i en eier-tenant: den suverene eieren må ha en v2-godkjenning for alminnelige klasse ${cls}-handlinger (D-41: ingen kunstig sperre). ${SWITCH_EXEMPTION}`);
+      }
+      // styrkekravet: en svakere økt nektes (også den suverene eieren)
+      const blocked = (["passive", "active"] as const).filter((strength) => ownerOutcome(policy, cls, strength).reasons.includes("auth_strength_insufficient"));
+      if (blocked.length > 0) {
+        warn(`klasse ${cls} krever min_styrke=${rule.min_auth_strength}: økter med styrke ${blocked.join(" og ")} nektes (auth_strength_insufficient), også den suverene eieren. Strammende sikkerhetsbrytere (kill switch på, pause, frys, tilbakekall) er unntatt; frigjøring og gjenoppretting er det ikke.`);
+      }
+    }
   }
 
   if (policy.cross_entity.extra_actions.length > 0) {
