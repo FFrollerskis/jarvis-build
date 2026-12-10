@@ -567,8 +567,14 @@ describe("fiks-runde 3 (dB2-1, dB2-2, dB2-4, dB2-5, dB2-6): gjennomslaget, step-
     ]) expect(resolver, t).toContain(t);
     // den gamle, upresise formuleringen er borte fra dokumentet og fra kontraktene
     expect(doc).not.toContain("legacy step-up i Tool Gateway");
-    expect(read("packages/contracts/src/authority-v2.ts")).not.toContain("step-up i Tool Gateway");
-    expect(read("packages/contracts/src/authority-v2.ts")).toContain("legacy step-up er IKKE generelt et Tool Gateway-krav for bryterne");
+    const contract = read("packages/contracts/src/authority-v2.ts");
+    expect(contract).not.toContain("step-up i Tool Gateway");
+    for (const t of [
+      "legacy step-up er IKKE generelt et Tool Gateway-krav for bryterne",
+      "Tool Gateway har `step_up_required` på selve definisjonen kun for `revoke_all_devices` (begge verktøy) og `revoke_autonomy_binding` blant bryterne.",
+      "13 av de 20 stramminger har IKKE et step-up-unntatt navn",
+      "GJENNOMSLAG (fiks-runde 3, dB2-1): `executive:revoke_autonomy_binding` er et gjennomslag som kaller `situations:list_autonomy_policies` (klasse A) og `situations:clear_autonomy_policy` (klasse C) gjennom Tool Gateway PÅ NYTT"
+    ]) expect(contract, t).toContain(t);
     // kodens side: unntaksmengden leses fra `step-up.ts` (sju navn), og 7 av de 20 stramminger har et unntatt navn
     const stepUp = read("apps/api/src/step-up.ts");
     const setStart = stepUp.indexOf("STEP_UP_EXEMPT_ACTIONS: ReadonlySet<string> = new Set([");
