@@ -20,6 +20,12 @@ type Env = Readonly<Record<string, string | undefined>>;
 export const MC_RECOVERY_ENV = "JARVIS_MC_RECOVERY";
 /** Valgfri: nedkjølingens varighet i sekunder (heltall; aldri under gulvet; ukjent/for lav verdi er en OPPSTARTSFEIL). */
 export const MC_RECOVERY_COOLING_OFF_ENV = "JARVIS_MC_RECOVERY_COOLING_OFF_S";
+/** Valgfri: fristen (sekunder) en UAUTENTISERT start har på seg til kontaktinnehaveren bekrefter, ellers utløper forløpet uten å ha rørt noen enhet (heltall mellom gulvet og taket; ukjent/utenfor området er en OPPSTARTSFEIL). */
+export const MC_RECOVERY_CONFIRM_WINDOW_ENV = "JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S";
+/** Bekreftelsesfristen: standard 24 t, gulv 1 t, tak 7 døgn (databasen har samme tak som CHECK). */
+export const RECOVERY_CONFIRM_WINDOW_DEFAULT_S = 86_400;
+export const RECOVERY_CONFIRM_WINDOW_FLOOR_S = 3_600;
+export const RECOVERY_CONFIRM_WINDOW_MAX_S = 604_800;
 
 export const RECOVERY_MODES = ["off", "on"] as const;
 export type RecoveryMode = (typeof RECOVERY_MODES)[number];
@@ -29,7 +35,9 @@ export function recoveryMode(env: Env = process.env): RecoveryMode {
   return env[MC_RECOVERY_ENV] === "on" ? "on" : "off";
 }
 
-export type RecoveryConfigProblem = "recovery_mode_invalid" | "recovery_requires_membership_v2" | "recovery_requires_device_trust" | "recovery_cooling_off_invalid";
+export type RecoveryConfigProblem = "recovery_mode_invalid" | "recovery_requires_membership_v2" | "recovery_requires_device_trust" | "recovery_cooling_off_invalid" | "recovery_confirm_window_invalid" | "recovery_source_key_invalid";
+/** Valgfri: serverhemmeligheten (minst 32 tegn) som `source_ref` og subjektreferansen i forsøkslageret avledes med (HMAC). Usatt = en tilfeldig nøkkel per prosess (tellerne nullstilles ved omstart). */
+export const MC_RECOVERY_SOURCE_KEY_ENV = "JARVIS_RECOVERY_SOURCE_KEY";
 
 /**
  * Konfigurasjonsfeil som skal stoppe oppstarten (api OG worker). Meldingene bærer aldri verdien. AV: kun selve verdien kontrolleres. PÅ krever medlemskap v2 (en recovery gjelder en organisasjonskontekst) og device trust (`observe` eller `enforce`: `recovery_started` skal nedgradere
@@ -51,7 +59,27 @@ export function recoveryConfigProblems(env: Env = process.env): readonly Recover
       if (seconds < RECOVERY_COOLING_OFF_FLOOR_S || seconds > RECOVERY_COOLING_OFF_MAX_S) problems.push("recovery_cooling_off_invalid");
     }
   }
+  const confirm = env[MC_RECOVERY_CONFIRM_WINDOW_ENV];
+  if (confirm !== undefined && confirm !== "") {
+    if (!/^[0-9]{1,9}$/.test(confirm)) problems.push("recovery_confirm_window_invalid");
+    else if (Number(confirm) < RECOVERY_CONFIRM_WINDOW_FLOOR_S || Number(confirm) > RECOVERY_CONFIRM_WINDOW_MAX_S) problems.push("recovery_confirm_window_invalid");
+  }
+  const sourceKey = env[MC_RECOVERY_SOURCE_KEY_ENV];
+  if (sourceKey !== undefined && sourceKey !== "" && !/^[\x21-\x7e]{32,200}$/.test(sourceKey)) problems.push("recovery_source_key_invalid");
   return problems;
+}
+
+/** Den konfigurerte bekreftelsesfristen (null = standard). Kun gyldig etter at `recoveryConfigProblems` er tom. */
+export function configuredConfirmWindowS(env: Env = process.env): number | null {
+  const raw = env[MC_RECOVERY_CONFIRM_WINDOW_ENV];
+  return raw === undefined || raw === "" || !/^[0-9]{1,9}$/.test(raw) ? null : Number(raw);
+}
+
+/** Bekreftelsesfristen for en uautentisert start: `configured` (null = standard) klemmes aldri; utenfor gulv/tak avvises (aldri en stille endring). */
+export function confirmWindowSeconds(configured: number | null): { readonly ok: true; readonly seconds: number } | { readonly ok: false } {
+  if (configured === null) return { ok: true, seconds: RECOVERY_CONFIRM_WINDOW_DEFAULT_S };
+  if (!Number.isSafeInteger(configured) || configured < RECOVERY_CONFIRM_WINDOW_FLOOR_S || configured > RECOVERY_CONFIRM_WINDOW_MAX_S) return { ok: false };
+  return { ok: true, seconds: configured };
 }
 
 /** Den konfigurerte nedkjølingen (null = standard). Kun gyldig etter at `recoveryConfigProblems` er tom. */
@@ -95,7 +123,7 @@ export type RecoveryInitiationChannel = (typeof RECOVERY_INITIATION_CHANNELS)[nu
 
 /** Verifiseringsstegene (lukket liste; `recovery_requests.verification_steps` kan kun vokse). */
 export const RECOVERY_VERIFICATION_STEPS = [
-  "subject_contact_notified", "org_owner_notified", "platform_notified", "cooling_off_elapsed", "approval_recorded", "custodian_quorum", "identity_proof_recorded", "completion_executed"
+  "subject_contact_notified", "org_owner_notified", "platform_notified", "contact_confirmed", "cooling_off_elapsed", "approval_recorded", "custodian_quorum", "identity_proof_recorded", "completion_executed"
 ] as const;
 export type RecoveryVerificationStep = (typeof RECOVERY_VERIFICATION_STEPS)[number];
 
@@ -104,10 +132,13 @@ export type RecoveryCompletionAction = (typeof RECOVERY_COMPLETION_ACTIONS)[numb
 export const RECOVERY_COMPLETION_RESULTS = ["ok", "ticket_failed", "idp_unavailable", "idp_failed", "membership_changed"] as const;
 export type RecoveryCompletionResult = (typeof RECOVERY_COMPLETION_RESULTS)[number];
 
-/** Årsakskodene på en recovery (`last_reason_code`; aldri fritekst). */
+/**
+ * Årsakskodene på en recovery (`last_reason_code`; aldri fritekst). Fiks-runde 1: `contact_confirmed` (kontaktinnehaveren bekreftet en uautentisert start), `unconfirmed_expired` (ubekreftet innen fristen) og `superseded_by_authenticated`
+ * (en operatør-, succession- eller autentisert start avløste en ubekreftet uautentisert forespørsel). `cancelled_by_subject` er beholdt som kode (eldre rader og revisjon), men ingen kodevei skriver den lenger: det autentiserte avbruddet er fjernet.
+ */
 export const RECOVERY_REASON_CODES = [
-  "requested", "notifications_queued", "notifications_delivered", "notification_failed", "no_recipient", "cooling_off_elapsed", "approved", "completed", "cancelled_by_subject", "cancelled_by_token", "cancelled_by_owner",
-  "denied_by_owner", "denied_by_policy", "expired", "membership_changed", "stale_request"
+  "requested", "notifications_queued", "notifications_delivered", "notification_failed", "no_recipient", "contact_confirmed", "cooling_off_elapsed", "approved", "completed", "cancelled_by_subject", "cancelled_by_token", "cancelled_by_owner",
+  "superseded_by_authenticated", "denied_by_owner", "denied_by_policy", "expired", "unconfirmed_expired", "membership_changed", "stale_request"
 ] as const;
 export type RecoveryReasonCode = (typeof RECOVERY_REASON_CODES)[number];
 
@@ -141,17 +172,32 @@ export function recoveryTransition(from: unknown, to: unknown): { readonly ok: t
   return RECOVERY_TRANSITIONS[source].includes(target) ? { ok: true } : { ok: false, code: "illegal_transition" };
 }
 
-export type RecoveryTransitionCode = RecoveryEdgeCode | "expiry_not_reached" | "notifications_not_delivered" | "cooling_off_not_elapsed" | "approvals_insufficient" | "completion_incomplete";
+export type RecoveryTransitionCode = RecoveryEdgeCode | "expiry_not_reached" | "notifications_not_delivered" | "cooling_off_not_elapsed" | "contact_not_confirmed" | "approvals_insufficient" | "completion_incomplete";
+
+/**
+ * Varslene om opprettelsen (`requested`/`succession_requested`) slik databasetriggeren teller dem. `undelivered` = rader som IKKE er levert (kø eller feilet) UNNTATT subjektets rad for en succession (forsøkt, ikke blokkerende:
+ * et dødt nummer skal ikke gjøre en nødarv umulig). Plattformrad og (uautentisert start) subjektrad MÅ være levert; en succession krever minst ÉN levert eier-varsling i tillegg til plattformen: en annen eiers rad ELLER subjektets (subjektet er selv en eier; en eneeier uten
+ * levert kontakt kan altså ikke arves etter før kontakten er rettet: aldri en nødarv som ingen eier har fått vite om).
+ */
+export interface RecoveryNotificationFacts {
+  readonly undelivered: number;
+  readonly platform_delivered: number;
+  readonly subject_delivered: number;
+  readonly owner_delivered: number;
+}
 
 export interface RecoveryTransitionFacts {
   readonly from: RecoveryState;
   readonly to: RecoveryState;
   readonly kind: RecoveryKind;
+  /** Kanalen forløpet ble startet fra: en `unauthenticated_web`-start må BEKREFTES av kontaktinnehaveren før `awaiting_approval`, og utløper uten bekreftelse ved `confirm_deadline_ms`. */
+  readonly via: RecoveryInitiationChannel;
+  readonly contact_confirmed: boolean;
+  readonly confirm_deadline_ms: number | null;
   readonly now_ms: number;
   readonly expires_at_ms: number;
   readonly cooling_off_until_ms: number | null;
-  /** Varsler om opprettelsen (`requested`/`succession_requested`): antall levert og antall som IKKE er levert (kø eller feilet). */
-  readonly notifications: { readonly delivered: number; readonly undelivered: number };
+  readonly notifications: RecoveryNotificationFacts;
   /** Godkjenningsrader: antall `approve`, antall `deny`, og antall `approve` fra en annen kategori enn custodian (kun relevant for succession). */
   readonly approvals: { readonly approve: number; readonly deny: number; readonly non_custodian_approve: number };
   readonly completion: { readonly action: RecoveryCompletionAction | null; readonly result: RecoveryCompletionResult | null };
@@ -163,20 +209,30 @@ export function approvalsNeeded(kind: RecoveryKind): number {
 }
 
 /**
- * Kanten OG forutsetningene (samme regler som databasetriggeren): utløp kun når utløpstidspunktet er nådd; `cooling_off` kun når varslene er levert (ingen i kø/feilet, minst ett levert); `awaiting_approval` kun når nedkjølingen er utløpt (`>=`);
+ * Kanten OG forutsetningene (samme regler som databasetriggeren): utløp når utløpstidspunktet er nådd, ELLER (en uautentisert start som aldri ble bekreftet) når bekreftelsesfristen er nådd; `cooling_off` kun når varslene er levert (ingen i kø/feilet unntatt en
+ * succession-subjektrad, plattformraden levert, for en uautentisert start også subjektraden og for en succession minst én levert eier-/subjektrad); `awaiting_approval` kun når nedkjølingen er utløpt (`>=`) og (uautentisert start) kontaktinnehaveren har bekreftet;
  * `approved` kun med nok godkjenninger, ingen avslag og (succession) kun custodians; `completed` kun med en fullføringshandling og resultatet `ok`. Ugyldige tall nekter (fail closed).
  */
 export function evaluateRecoveryTransition(facts: RecoveryTransitionFacts): { readonly ok: true } | { readonly ok: false; readonly code: RecoveryTransitionCode } {
   const edge = recoveryTransition(facts.from, facts.to);
   if (!edge.ok) return edge;
   if (!Number.isFinite(facts.now_ms) || !Number.isFinite(facts.expires_at_ms)) return { ok: false, code: "illegal_transition" };
+  const unauthenticated = facts.via === "unauthenticated_web";
   switch (facts.to) {
-    case "expired":
-      return facts.now_ms >= facts.expires_at_ms ? { ok: true } : { ok: false, code: "expiry_not_reached" };
-    case "cooling_off":
-      return facts.notifications.undelivered === 0 && facts.notifications.delivered > 0 ? { ok: true } : { ok: false, code: "notifications_not_delivered" };
-    case "awaiting_approval":
-      return facts.cooling_off_until_ms !== null && Number.isFinite(facts.cooling_off_until_ms) && facts.now_ms >= facts.cooling_off_until_ms ? { ok: true } : { ok: false, code: "cooling_off_not_elapsed" };
+    case "expired": {
+      const lapsed = facts.now_ms >= facts.expires_at_ms;
+      const unconfirmedLapsed = unauthenticated && !facts.contact_confirmed && facts.confirm_deadline_ms !== null && Number.isFinite(facts.confirm_deadline_ms) && facts.now_ms >= facts.confirm_deadline_ms;
+      return lapsed || unconfirmedLapsed ? { ok: true } : { ok: false, code: "expiry_not_reached" };
+    }
+    case "cooling_off": {
+      const n = facts.notifications;
+      const delivered = n.undelivered === 0 && n.platform_delivered > 0 && (!unauthenticated || n.subject_delivered > 0) && (facts.kind !== "succession" || n.owner_delivered + n.subject_delivered > 0);
+      return delivered ? { ok: true } : { ok: false, code: "notifications_not_delivered" };
+    }
+    case "awaiting_approval": {
+      if (!(facts.cooling_off_until_ms !== null && Number.isFinite(facts.cooling_off_until_ms) && facts.now_ms >= facts.cooling_off_until_ms)) return { ok: false, code: "cooling_off_not_elapsed" };
+      return !unauthenticated || facts.contact_confirmed ? { ok: true } : { ok: false, code: "contact_not_confirmed" };
+    }
     case "approved": {
       const needed = approvalsNeeded(facts.kind);
       const enough = facts.approvals.approve >= needed && facts.approvals.deny === 0 && (facts.kind !== "succession" || facts.approvals.non_custodian_approve === 0);
@@ -225,37 +281,82 @@ export function recoveryLifetimeSeconds(kind: RecoveryKind, coolingOffS: number)
 // Rategrenser (K5 ii, K9)
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
+/**
+ * Fiks-runde 1 (A-HIGH-1/B-H1, B-M1, A-L6): HVERT forsøk telles (også `already_open`, `rate_limited`, ukjent subjekt og ingen kontakt) i et avgrenset teller-lager (`recovery_attempts`), og grensene gjelder per KLASSE:
+ *  - uautentisert start: subjekt (3/24 t; kun uautentiserte forsøk), kilde (5/t), tenant (60/t: SMS-kostnad og varselflom), plattform (120/t, kun i prosessen) og gulv-pause (600 s);
+ *  - autentisert sesjon: kilde (5/t per sesjon) og gulv-pause; ingen subjektkvote (kvoten kan ikke brennes av en uautentisert part);
+ *  - operatør (`operator_cli`) og succession: UNNTATT alle grenser (en angriper kan aldri sperre en nødstart; revisjon beholdes).
+ * `record_cap` er det høyeste antallet rader lageret beholder per tenant og klasse i `window_s`: når taket er nådd telles forsøket ikke lenger (grensen er uansett nådd), så lageret aldri vokser uten tak av angriperstyrt input.
+ */
 export interface RecoveryRateLimits {
-  /** Forespørsler per subjekt i vinduet (alle tilstander teller: også avbrutt og avslått). */
+  /** Uautentiserte forsøk per subjekt i vinduet (alle utfall teller: også `already_open`, avbrutt og avslått). */
   readonly per_subject: { readonly max: number; readonly window_s: number };
-  /** Forespørsler per kilde (SHA-256 av kildesesjon eller IP, sammen med tenanten). */
+  /** Forsøk per kilde (HMAC av kildesesjon eller IP, sammen med tenanten), for hver klasse for seg. */
   readonly per_source: { readonly max: number; readonly window_s: number };
-  /** Gulv-pause mellom to forsøk for samme subjekt (en recovery kan ikke startes i en løkke). */
+  /** Uautentiserte forsøk per tenant i vinduet. */
+  readonly per_tenant: { readonly max: number; readonly window_s: number; readonly record_cap: number };
+  /** Uautentiserte starter som faktisk sender varsler, hele plattformen, i vinduet (teller i prosessen: nullstilles ved omstart). */
+  readonly platform: { readonly max: number; readonly window_s: number };
+  /** Gulv-pause mellom to forsøk for samme subjekt og klasse (en recovery kan ikke startes i en løkke). */
   readonly floor_pause_s: number;
 }
 
 export const RECOVERY_RATE_DEFAULTS: RecoveryRateLimits = Object.freeze({
   per_subject: Object.freeze({ max: 3, window_s: 86_400 }),
   per_source: Object.freeze({ max: 5, window_s: 3_600 }),
+  per_tenant: Object.freeze({ max: 60, window_s: 3_600, record_cap: 120 }),
+  platform: Object.freeze({ max: 120, window_s: 3_600 }),
   floor_pause_s: 600
 });
 
+/** Hvilke grenser som gjelder en start (`exempt` = ingen; operatør og succession kan aldri sperres av en uautentisert part). */
+export interface RecoveryRateScope {
+  readonly exempt: boolean;
+  readonly subject: boolean;
+  readonly source: boolean;
+  readonly tenant: boolean;
+  readonly platform: boolean;
+  readonly pause: boolean;
+}
+
+export function recoveryRateScope(via: RecoveryInitiationChannel, kind: RecoveryKind): RecoveryRateScope {
+  if (kind === "succession" || via === "operator_cli") return { exempt: true, subject: false, source: false, tenant: false, platform: false, pause: false };
+  if (via === "unauthenticated_web") return { exempt: false, subject: true, source: true, tenant: true, platform: true, pause: true };
+  return { exempt: false, subject: false, source: true, tenant: false, platform: false, pause: true };
+}
+
 export interface RecoveryRateFacts {
+  /** Uautentiserte forsøk for subjektet i vinduet (alle utfall). */
   readonly subject_recent: number;
+  /** Forsøk av SAMME klasse fra samme kilde i vinduet. */
   readonly source_recent: number;
-  /** Sekunder siden subjektets forrige forsøk (uansett tilstand); `null` = ingen. */
+  /** Uautentiserte forsøk i tenanten i vinduet. */
+  readonly tenant_recent: number;
+  /** Uautentiserte starter som sendte varsler, hele plattformen, i vinduet. */
+  readonly platform_recent: number;
+  /** Sekunder siden subjektets forrige forsøk av SAMME klasse; `null` = ingen. */
   readonly seconds_since_last_subject_attempt: number | null;
 }
 
-export type RecoveryRateCode = "recovery_pause" | "recovery_subject_rate_limited" | "recovery_source_rate_limited";
+export type RecoveryRateCode = "recovery_pause" | "recovery_subject_rate_limited" | "recovery_source_rate_limited" | "recovery_tenant_rate_limited" | "recovery_platform_rate_limited";
 
-/** Grensene er nådd ved LIK ELLER OVER (`>=`); pausen gjelder til `floor_pause_s` er gått (strengt under er pause). Ugyldig input nekter (fail closed). Rekkefølge: pause, subjekt, kilde. */
-export function evaluateRecoveryRateLimits(facts: RecoveryRateFacts, limits: RecoveryRateLimits = RECOVERY_RATE_DEFAULTS): { readonly ok: true } | { readonly ok: false; readonly code: RecoveryRateCode } {
+/**
+ * Grensene er nådd ved LIK ELLER OVER (`>=`); pausen gjelder til `floor_pause_s` er gått (strengt under er pause). Ugyldig input nekter (fail closed). Rekkefølge: pause, subjekt, kilde, tenant, plattform. `scope` (standard: en uautentisert start)
+ * bestemmer hvilke grenser som gjelder; en unntatt start (`exempt`) er aldri begrenset.
+ */
+export function evaluateRecoveryRateLimits(
+  facts: RecoveryRateFacts,
+  limits: RecoveryRateLimits = RECOVERY_RATE_DEFAULTS,
+  scope: RecoveryRateScope = recoveryRateScope("unauthenticated_web", "lost_device")
+): { readonly ok: true } | { readonly ok: false; readonly code: RecoveryRateCode } {
+  if (scope.exempt) return { ok: true };
   const countOk = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
-  if (!countOk(facts.subject_recent) || !countOk(facts.source_recent)) return { ok: false, code: "recovery_subject_rate_limited" };
-  if (facts.seconds_since_last_subject_attempt !== null && (!Number.isFinite(facts.seconds_since_last_subject_attempt) || facts.seconds_since_last_subject_attempt < limits.floor_pause_s)) return { ok: false, code: "recovery_pause" };
-  if (facts.subject_recent >= limits.per_subject.max) return { ok: false, code: "recovery_subject_rate_limited" };
-  if (facts.source_recent >= limits.per_source.max) return { ok: false, code: "recovery_source_rate_limited" };
+  if (!countOk(facts.subject_recent) || !countOk(facts.source_recent) || !countOk(facts.tenant_recent) || !countOk(facts.platform_recent)) return { ok: false, code: "recovery_subject_rate_limited" };
+  if (scope.pause && facts.seconds_since_last_subject_attempt !== null && (!Number.isFinite(facts.seconds_since_last_subject_attempt) || facts.seconds_since_last_subject_attempt < limits.floor_pause_s)) return { ok: false, code: "recovery_pause" };
+  if (scope.subject && facts.subject_recent >= limits.per_subject.max) return { ok: false, code: "recovery_subject_rate_limited" };
+  if (scope.source && facts.source_recent >= limits.per_source.max) return { ok: false, code: "recovery_source_rate_limited" };
+  if (scope.tenant && facts.tenant_recent >= limits.per_tenant.max) return { ok: false, code: "recovery_tenant_rate_limited" };
+  if (scope.platform && facts.platform_recent >= limits.platform.max) return { ok: false, code: "recovery_platform_rate_limited" };
   return { ok: true };
 }
 
@@ -275,6 +376,21 @@ export function hashRecoveryCancelToken(token: unknown): string | null {
   return typeof token === "string" && RECOVERY_CANCEL_TOKEN_RE.test(token) ? createHash("sha256").update(token, "utf8").digest("hex") : null;
 }
 
+/**
+ * Fiks-runde 1 (A-HIGH-1/B-H1): BEKREFTELSESKODEN for en uautentisert start (192 bit, eget prefiks). Den går KUN til subjektets uavhengige kontakt (sammen med avbryt-koden); først når innehaveren sender den inn
+ * (`POST /recovery/confirm`) skjer `recovery_started` (nedgradering av subjektets enheter). Databasen lagrer kun hashen. En avbryt-kode kan aldri brukes som bekreftelse og omvendt (ulikt prefiks og ulik kolonne).
+ */
+export const RECOVERY_CONFIRM_TOKEN_RE = /^rcf_[0-9a-f]{48}$/;
+
+export function newRecoveryConfirmToken(): string {
+  return `rcf_${randomBytes(24).toString("hex")}`;
+}
+
+/** SHA-256 (hex) av bekreftelseskoden: det eneste som lagres. Et ugyldig token gir `null` (kalleren avviser uten å røre databasen). */
+export function hashRecoveryConfirmToken(token: unknown): string | null {
+  return typeof token === "string" && RECOVERY_CONFIRM_TOKEN_RE.test(token) ? createHash("sha256").update(token, "utf8").digest("hex") : null;
+}
+
 /** Tokenet/koden som gjengis i en feilsøking: aldri selve verdien. */
 export const REDACTED_TOKEN = "[redacted]";
 
@@ -284,13 +400,13 @@ export const REDACTED_TOKEN = "[redacted]";
 
 export const RECOVERY_NOTIFICATION_ROLES = ["subject", "org_owner", "platform"] as const;
 export type RecoveryNotificationRole = (typeof RECOVERY_NOTIFICATION_ROLES)[number];
-export const RECOVERY_NOTIFICATION_PURPOSES = ["requested", "cancelled", "approved", "completed", "succession_requested"] as const;
+export const RECOVERY_NOTIFICATION_PURPOSES = ["requested", "confirmed", "cancelled", "approved", "completed", "succession_requested"] as const;
 export type RecoveryNotificationPurpose = (typeof RECOVERY_NOTIFICATION_PURPOSES)[number];
 export const RECOVERY_CHANNEL_KINDS = ["sms", "telegram"] as const;
 export type RecoveryChannelKind = (typeof RECOVERY_CHANNEL_KINDS)[number];
 
 const PURPOSE_LABEL: Readonly<Record<RecoveryNotificationPurpose, string>> = Object.freeze({
-  requested: "STARTET", cancelled: "AVBRUTT", approved: "GODKJENT", completed: "FULLFORT", succession_requested: "ARV STARTET"
+  requested: "STARTET", confirmed: "BEKREFTET", cancelled: "AVBRUTT", approved: "GODKJENT", completed: "FULLFORT", succession_requested: "ARV STARTET"
 });
 const RECOVERY_ID_RE = /^rec-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MESSAGE_TENANT_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
@@ -314,6 +430,8 @@ export interface RecoveryMessageInput {
   readonly occurred_at: string;
   /** KUN til subjektets egen kontakt og kun for `requested`/`succession_requested`; aldri til en annen mottaker. */
   readonly cancel_token?: string | undefined;
+  /** KUN til subjektets egen kontakt og kun for `requested` (en uautentisert start): koden innehaveren bekrefter med («er det deg?»). Aldri for `succession_requested` og aldri til en annen mottaker. */
+  readonly confirm_token?: string | undefined;
 }
 
 /** De 12 første hex-tegnene av sha256 over recovery-id-en: en sporingsreferanse eieren kan slå opp ved å hashe id-en (aldri id-en selv til plattform-/eiermottakere). */
@@ -335,12 +453,15 @@ export function renderRecoveryMessage(input: RecoveryMessageInput): string {
   const head = `JARVIS GJENOPPRETTING; ${PURPOSE_LABEL[input.purpose]}; type: ${input.kind}`;
   const withToken = input.role === "subject" && (input.purpose === "requested" || input.purpose === "succession_requested");
   if (!withToken) {
-    if (input.cancel_token !== undefined) throw new RecoveryMessageError();
+    if (input.cancel_token !== undefined || input.confirm_token !== undefined) throw new RecoveryMessageError();
     return `${head}; tid: ${time}; ref: ${recoveryRef(input.recovery_id)}`;
   }
   if (typeof input.cancel_token !== "string" || !RECOVERY_CANCEL_TOKEN_RE.test(input.cancel_token)) throw new RecoveryMessageError();
   if (typeof input.tenant_id !== "string" || !MESSAGE_TENANT_RE.test(input.tenant_id)) throw new RecoveryMessageError();
-  return `${head}; org: ${input.tenant_id}; ref: ${input.recovery_id}; avbryt-kode: ${input.cancel_token}; tid: ${time}; ikke deg? avbryt na`;
+  if (input.confirm_token === undefined) return `${head}; org: ${input.tenant_id}; ref: ${input.recovery_id}; avbryt-kode: ${input.cancel_token}; tid: ${time}; ikke deg? avbryt na`;
+  // Bekreftelseskoden er kun for en uautentisert start (`requested`): en succession har ingen bekreftelse.
+  if (input.purpose !== "requested" || typeof input.confirm_token !== "string" || !RECOVERY_CONFIRM_TOKEN_RE.test(input.confirm_token)) throw new RecoveryMessageError();
+  return `${head}; org: ${input.tenant_id}; ref: ${input.recovery_id}; bekreft-kode: ${input.confirm_token}; avbryt-kode: ${input.cancel_token}; tid: ${time}; er det deg? bekreft; ikke deg? avbryt na`;
 }
 
 /** Testmeldingen til en ny kontakt (bekreftelseskoden er en engangskode, aldri gjenbrukt): fast mal. */
@@ -350,13 +471,17 @@ export function renderRecoveryContactTestMessage(code: string): string {
   return `JARVIS TEST av gjenopprettingskontakt; bekreftelseskode: ${code}`;
 }
 
-/** Meldingen til den GAMLE kontakten når en kontakt byttes (med engangskode for å avbryte byttet). */
-export function renderRecoveryContactChangeMessage(input: { readonly occurred_at: string; readonly cancel_token: string; readonly contact_id: string }): string {
+/**
+ * Meldingen til den GAMLE kontakten når en kontakt byttes (med engangskode for å avbryte byttet). Fiks-runde 1 (A-MEDIUM-2/B-M2): meldingen bærer organisasjonen og kontakt-id-en, slik at koden kan innløses uten innlogging
+ * (`POST /recovery/contact/cancel { tenant_id, contact_id, token }` eller `ops/nas/recovery.sh contact-cancel-change`).
+ */
+export function renderRecoveryContactChangeMessage(input: { readonly occurred_at: string; readonly cancel_token: string; readonly contact_id: string; readonly tenant_id: string }): string {
   const match = typeof input.occurred_at === "string" ? INSTANT_RE.exec(input.occurred_at) : null;
   if (match === null || Number.isNaN(Date.parse(input.occurred_at))) throw new RecoveryMessageError();
   if (typeof input.cancel_token !== "string" || !RECOVERY_CANCEL_TOKEN_RE.test(input.cancel_token)) throw new RecoveryMessageError();
   if (typeof input.contact_id !== "string" || !RECOVERY_CONTACT_ID_RE.test(input.contact_id)) throw new RecoveryMessageError();
-  return `JARVIS GJENOPPRETTING; KONTAKT ENDRES; ref: ${input.contact_id}; avbryt-kode: ${input.cancel_token}; tid: ${input.occurred_at.slice(0, 19)}Z; ikke deg? avbryt na`;
+  if (typeof input.tenant_id !== "string" || !MESSAGE_TENANT_RE.test(input.tenant_id)) throw new RecoveryMessageError();
+  return `JARVIS GJENOPPRETTING; KONTAKT ENDRES; org: ${input.tenant_id}; ref: ${input.contact_id}; avbryt-kode: ${input.cancel_token}; tid: ${input.occurred_at.slice(0, 19)}Z; ikke deg? avbryt na`;
 }
 
 export const RECOVERY_CONTACT_ID_RE = /^rcn-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -386,6 +511,29 @@ export function recoveryContactTransition(from: unknown, to: unknown): { readonl
 /** Peker mot hemmelighetsleverandøren (aldri verdien). Samme mønstre som databasens CHECK. */
 export const RECOVERY_SECRET_PATH_RE = /^\/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*)?$/;
 export const RECOVERY_SECRET_KEY_RE = /^[A-Z][A-Z0-9_]{2,63}$/;
+/**
+ * Fiks-runde 1 (B-L1/A-INFO/A-L7): kontaktpekerens nøkkelnavn er AVLEDET av (tenant, person) og håndheves likt av databasens CHECK og leseren: `RECOVERY_CONTACT_` + de 16 første tegnene (store heksadesimale) av SHA-256 over `tenant_id || 0x1f || person_id`
+ * (plass 0). To tenanter eller to personer kan dermed aldri dele en nøkkel, og en peker i databasen kan aldri lese en annen hemmelighet enn den som hører til nøyaktig dette subjektet. Eieren legger verdien i hemmelighetsleverandøren under dette navnet
+ * (`ops/nas/recovery.sh contact-add` skriver det ut).
+ *
+ * PLASSENE (1 til 9): ett navn per person ville latt den gamle og den nye kontakten under et BYTTE peke på samme verdi (leseren er flat til MC9: `secret_path` ignoreres), så den gamle kontakten kunne aldri varsles om byttet. Plass `n > 0` tar med `|| 0x1f || n` i hashen:
+ * samme binding til (tenant, person), men en egen hemmelighet per samtidig kontakt (aktiv + ventende bytte). Databasen godtar plass 0 til 9; `contact-add` velger den første plassen som ikke er i bruk og skriver ut navnet.
+ */
+export const RECOVERY_CONTACT_SECRET_KEY_RE = /^RECOVERY_CONTACT_[0-9A-F]{16}$/;
+export const RECOVERY_CONTACT_KEY_SLOTS = 10;
+export function recoveryContactSecretKey(tenantId: string, personId: string, slot = 0): string {
+  const us = String.fromCharCode(31);
+  const input = slot === 0 ? `${tenantId}${us}${personId}` : `${tenantId}${us}${personId}${us}${slot}`;
+  return `RECOVERY_CONTACT_${createHash("sha256").update(input, "utf8").digest("hex").slice(0, 16).toUpperCase()}`;
+}
+/** ALLE avledede navn for (tenant, person), plass 0 til 9 (i rekkefølge). */
+export function recoveryContactSecretKeys(tenantId: string, personId: string): readonly string[] {
+  return Array.from({ length: RECOVERY_CONTACT_KEY_SLOTS }, (_unused, slot) => recoveryContactSecretKey(tenantId, personId, slot));
+}
+/** Hører dette nøkkelnavnet til nøyaktig (tenant, person)? Leserens og tjenestenes siste sperre (databasens CHECK gjør det samme). */
+export function isRecoveryContactSecretKeyFor(tenantId: unknown, personId: unknown, key: unknown): boolean {
+  return typeof tenantId === "string" && typeof personId === "string" && typeof key === "string" && RECOVERY_CONTACT_SECRET_KEY_RE.test(key) && recoveryContactSecretKeys(tenantId, personId).includes(key);
+}
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Revisjon og signaler (K8, K12)
@@ -393,6 +541,7 @@ export const RECOVERY_SECRET_KEY_RE = /^[A-Z][A-Z0-9_]{2,63}$/;
 
 export const RECOVERY_AUDIT_TYPES = Object.freeze({
   requested: "recovery.requested",
+  contact_confirmed: "recovery.contact_confirmed",
   notified: "recovery.notified",
   cooling_off: "recovery.cooling_off",
   awaiting_approval: "recovery.awaiting_approval",
@@ -410,7 +559,7 @@ export const RECOVERY_AUDIT_TYPES = Object.freeze({
 
 /** Hendelsene recovery sender til `RecoverySignalSink` (K8). Kun faste koder og id-er; aldri token, mottaker eller innhold. */
 export const RECOVERY_SIGNAL_KINDS = [
-  "recovery_started", "recovery_cancelled", "recovery_denied", "recovery_completed", "recovery_expired", "recovery_blocked_notification", "recovery_rate_limited", "recovery_conflict", "recovery_approval_recorded",
+  "recovery_started", "recovery_confirmed", "recovery_cancelled", "recovery_denied", "recovery_completed", "recovery_expired", "recovery_blocked_notification", "recovery_rate_limited", "recovery_conflict", "recovery_approval_recorded",
   "contact_changed", "contact_change_cancelled", "succession_started", "succession_completed", "succession_simulated"
 ] as const;
 export type RecoverySignalKind = (typeof RECOVERY_SIGNAL_KINDS)[number];

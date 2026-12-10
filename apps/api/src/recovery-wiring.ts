@@ -1,7 +1,10 @@
 import type pg from "pg";
-import { configuredCoolingOffS, recoveryConfigProblems, recoveryMode, type IdentityRecoveryPort, type RecoveryMode, type RecoverySignal, type RecoverySignalSink } from "@jarvis/contracts";
 import {
-  ChainedAlertChannelConfigSource, EnvAlertChannelConfigSource, PgRecoveryContactSource, RecoveryContactService, RecoveryNotifier, RecoveryService, SecretProviderAlertChannelConfigSource,
+  MC_RECOVERY_SOURCE_KEY_ENV, configuredConfirmWindowS, configuredCoolingOffS, recoveryConfigProblems, recoveryMode,
+  type IdentityRecoveryPort, type RecoveryMode, type RecoverySignal, type RecoverySignalSink
+} from "@jarvis/contracts";
+import {
+  ChainedAlertChannelConfigSource, EnvAlertChannelConfigSource, PgRecoveryContactSource, RecoveryContactService, RecoveryNotifier, RecoveryService, SecretProviderAlertChannelConfigSource, redactForLog,
   type AlertChannelConfigSource, type AlertTransport, type DeviceTrustService, type IndependentChannelKind, type RecoverySecretReader
 } from "@jarvis/core";
 import { createSmsAlertTransport, createTelegramAlertTransport } from "./security-alert-channel.ts";
@@ -13,7 +16,9 @@ import type { RecoveryApiDeps } from "./recovery-routes.ts";
  * AV (usatt, tom streng eller `off`): ingenting skjer - ingen databaselesing, ingen timer, ingen rute, og `api()` er et tomt objekt (som spres inn i `ApiDeps` uten effekt), så prosessen er identisk med main (alle recovery-stier gir den vanlige 404-en).
  * UKJENT verdi (en skrivefeil, `ON`, `true`) eller PÅ uten medlemskap v2, device trust (`observe`/`enforce`) eller med en ugyldig nedkjøling: api OG worker nekter å starte (kode 1), og meldingen bærer kun problemkoden, aldri verdien.
  * PÅ: (1) api sjekker at migrasjon 167 er kjørt; (2) `RecoveryService` over de EKSISTERENDE MC-13a-transportene (SMS og Telegram, plattformkanalen fra miljø og så hemmelighetsleverandøren) og `DeviceTrustService` som `recovery_started`-mottaker (MC-4a; uendret); (3) `RecoveryContactService`
- * (kontakter, test-send og bytte); (4) et sveip hvert minutt (`tick`: varsler en stående forespørsel, blokkerer en hengt utsendelse, flytter utløpt nedkjøling til `awaiting_approval`, utløper, aktiverer et ferdig kontaktbytte). Godkjenning og fullføring er IKKE her (admin-banen: `ops/nas/recovery.sh`).
+ * (kontakter, test-send og bytte); (4) et sveip hvert minutt (`tick`: varsler en stående forespørsel, blokkerer en hengt utsendelse, flytter utløpt nedkjøling til `awaiting_approval`, utløper (også en UBEKREFTET uautentisert start etter bekreftelsesfristen, uten å ha rørt noen enhet), rydder forsøkslageret,
+ * aktiverer et ferdig kontaktbytte og sender bytte-varselet på nytt til den gamle kontakten til det er levert). Godkjenning og fullføring er IKKE her (admin-banen: `ops/nas/recovery.sh`). Fiks-runde 1: `JARVIS_RECOVERY_SOURCE_KEY` (valgfri, minst 32 tegn) er HMAC-nøkkelen for kilde-/subjektreferansene i forsøkslageret,
+ * `JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S` (valgfri, 3600 til 604800, standard 86400) er bekreftelsesfristen for en uautentisert start.
  * Signalmottakeren er en strukturert loggline (kun id-er og faste koder; ingen avhengighet til MC-13a). Succession har ingen rute: den finnes kun som tjeneste og ops-CLI.
  */
 export interface RecoveryRuntime {
@@ -114,8 +119,10 @@ export function composeRecovery(args: RecoveryComposeArgs): { service: RecoveryS
   const secrets: RecoverySecretReader = args.secretProvider !== undefined ? new ProviderRecoverySecretReader(args.secretProvider) : { read: () => Promise.resolve({ status: "missing" as const }) };
   const notifier = new RecoveryNotifier({ channel, transports: args.transports ?? { sms: createSmsAlertTransport(), telegram: createTelegramAlertTransport() } });
   const signals = new LoggingRecoverySignalSink(log);
+  const sourceKey = env[MC_RECOVERY_SOURCE_KEY_ENV];
   const service = new RecoveryService({
-    pool: args.pool, notifier, contacts: new PgRecoveryContactSource({ pool: args.pool, channel, secrets }), trustSignals: args.trust, signals, coolingOffS: configuredCoolingOffS(env)
+    pool: args.pool, notifier, contacts: new PgRecoveryContactSource({ pool: args.pool, channel, secrets }), trustSignals: args.trust, signals, coolingOffS: configuredCoolingOffS(env), confirmWindowS: configuredConfirmWindowS(env),
+    ...(sourceKey !== undefined && sourceKey !== "" ? { sourceKey } : {})
   });
   const contacts = new RecoveryContactService({ pool: args.pool, notifier, secrets, channel, signals });
   return { service, contacts, notifier, channel, secrets, signals };
@@ -144,13 +151,14 @@ export async function startRecovery(args: RecoveryStartupArgs): Promise<Recovery
   const trust = args.deviceTrust.service;
   if (trust === undefined) throw new RecoveryConfigError(["recovery_requires_device_trust"]);
   // Migrasjon 167: tabellene finnes? En feil her (42P01) betyr at `migrate` ikke er kjørt; aldri tolket som «alt i orden».
-  await args.pool.query("SELECT recovery_id, cancel_token_hash FROM recovery_requests LIMIT 0");
+  await args.pool.query("SELECT recovery_id, cancel_token_hash, confirm_token_hash, confirm_deadline FROM recovery_requests LIMIT 0");
+  await args.pool.query("SELECT attempt_id, subject_ref, source_ref FROM recovery_attempts LIMIT 0");
   await args.pool.query("SELECT contact_id, secret_path FROM recovery_contacts LIMIT 0");
   const log = args.log ?? ((line: Record<string, unknown>) => console.log(JSON.stringify(line)));
   const { service, contacts } = composeRecovery({
     pool: args.pool, env, trust, ...(args.secretProvider !== undefined ? { secretProvider: args.secretProvider } : {}), log, ...(args.transports !== undefined ? { transports: args.transports } : {})
   });
-  log({ msg: "mc_recovery_enabled", cooling_off_s: configuredCoolingOffS(env) ?? "default" });
+  log({ msg: "mc_recovery_enabled", cooling_off_s: configuredCoolingOffS(env) ?? "default", confirm_window_s: configuredConfirmWindowS(env) ?? "default" });
 
   let running = false;
   const timer = setInterval(() => {
@@ -158,8 +166,13 @@ export async function startRecovery(args: RecoveryStartupArgs): Promise<Recovery
     running = true;
     Promise.all([service.tick(), contacts.tick()]).then(
       ([summary, contact]) => {
-        if (summary.advanced + summary.blocked + summary.awaiting_approval + summary.expired + contact.activated > 0) {
-          log({ msg: "mc_recovery_sweep", advanced: summary.advanced, blocked: summary.blocked, awaiting_approval: summary.awaiting_approval, expired: summary.expired, contacts_activated: contact.activated });
+        // Et teller-sveip uten annet arbeid (kun rydding) logges ikke hver minutt; `catalog_capped` (tenantkatalogen er kuttet) logges alltid.
+        const worked = summary.advanced + summary.blocked + summary.awaiting_approval + summary.expired + summary.unconfirmed_expired + contact.activated;
+        if (worked > 0 || summary.catalog_capped) {
+          log({
+            msg: "mc_recovery_sweep", advanced: summary.advanced, blocked: summary.blocked, awaiting_approval: summary.awaiting_approval, expired: summary.expired, unconfirmed_expired: summary.unconfirmed_expired,
+            attempts_pruned: summary.attempts_pruned, catalog_capped: summary.catalog_capped, contacts_activated: contact.activated
+          });
         }
       },
       (err: unknown) => log({ msg: "mc_recovery_sweep_failed", code: (err as { code?: unknown } | null)?.code ?? "unknown" })
@@ -168,7 +181,7 @@ export async function startRecovery(args: RecoveryStartupArgs): Promise<Recovery
     });
   }, args.sweepIntervalMs ?? RECOVERY_SWEEP_MS);
   timer.unref();
-  return { mode: "on", enabled: true, service, contacts, api: () => ({ recovery: { service, ...(args.routes ?? {}) } }), stop: () => clearInterval(timer) };
+  return { mode: "on", enabled: true, service, contacts, api: () => ({ recovery: { service, contacts, ...(args.routes ?? {}) } }), stop: () => clearInterval(timer) };
 }
 
 /** Prosess-inngangen (api): en ugyldig konfigurasjon eller en manglende migrasjon avslutter prosessen (kode 1) med en tydelig melding - ingen stille delvis oppstart. */
@@ -184,7 +197,7 @@ export async function recoveryOrExit(
     if (err instanceof RecoveryConfigError) {
       console.error(JSON.stringify({ msg: "mc_recovery_config_invalid_refusing_to_start", problems: err.problems, hint: CONFIG_HINT }));
     } else {
-      console.error(JSON.stringify({ msg: "mc_recovery_startup_failed_refusing_to_start", detail: err instanceof Error ? err.message : String(err), hint: "er migrasjon 167 kjørt? (docs/runbooks/WPMC4B_COMPANY_LOCK_RECOVERY.md)" }));
+      console.error(JSON.stringify({ msg: "mc_recovery_startup_failed_refusing_to_start", detail: redactForLog(err instanceof Error ? err.message : String(err), 200), hint: "er migrasjon 167 kjørt? (docs/runbooks/WPMC4B_COMPANY_LOCK_RECOVERY.md)" }));
     }
     process.exit(1);
   }

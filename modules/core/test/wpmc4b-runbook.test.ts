@@ -6,11 +6,13 @@ import {
   APPROVAL_PROMPT_DENIAL_CODES, APPROVAL_PROMPT_EVENT_KINDS, APPROVAL_PROMPT_PATHS, COMPANY_LOCK_AUDIT_TYPES, COMPANY_LOCK_DECISIONS, COMPANY_LOCK_DEFAULT_THRESHOLDS, COMPANY_LOCK_EVENTS, COMPANY_LOCK_REASONS, COMPANY_LOCK_RESUME_AFTER_S,
   COMPANY_LOCK_SIGNAL_KINDS, COMPANY_LOCK_TOUCH_INTERVAL_S, MC_COMPANY_LOCK_ENV, MC_RECOVERY_COOLING_OFF_ENV, MC_RECOVERY_ENV, RECOVERY_APPROVAL_DENIAL_CODES, RECOVERY_APPROVAL_DOMAIN, RECOVERY_APPROVAL_MAX_CLOCK_SKEW_MS,
   RECOVERY_APPROVAL_MAX_TTL_MS, RECOVERY_APPROVAL_WINDOW_S, RECOVERY_APPROVER_KINDS, RECOVERY_AUDIT_TYPES, RECOVERY_COMPLETION_ACTIONS, RECOVERY_COMPLETION_RESULTS, RECOVERY_CONTACT_CHANGE_COOLING_OFF_S, RECOVERY_CONTACT_STATES,
+  RECOVERY_CONFIRM_WINDOW_DEFAULT_S, RECOVERY_CONFIRM_WINDOW_FLOOR_S, RECOVERY_CONFIRM_WINDOW_MAX_S,
   RECOVERY_COOLING_OFF_DEFAULT_S, RECOVERY_COOLING_OFF_FLOOR_S, RECOVERY_COOLING_OFF_MAX_S, RECOVERY_INITIATION_CHANNELS, RECOVERY_KINDS, RECOVERY_MAX_LIFETIME_S, RECOVERY_RATE_DEFAULTS, RECOVERY_REASON_CODES, RECOVERY_SIGNAL_KINDS,
   RECOVERY_STATES, RECOVERY_TRANSITIONS, RECOVERY_VERIFICATION_STEPS, RISK_CLASS_D_WINDOW_S, RISK_TRUST_WINDOW_S, SECOND_DEVICE_DENIAL_CODES, SECOND_DEVICE_KIND_TABLE, SECOND_DEVICE_MAX_CLOCK_SKEW_MS, SECURITY_TIERS,
   SUCCESSION_APPROVAL_WINDOW_S, SUCCESSION_AUDIT_TYPES, SUCCESSION_CAPABILITIES, SUCCESSION_CAPABILITY_DEFAULT_DAYS, SUCCESSION_CAPABILITY_MAX_DAYS, SUCCESSION_CHECK_CODES, SUCCESSION_COOLING_OFF_DEFAULT_S, SUCCESSION_COOLING_OFF_FLOOR_S,
   SUCCESSION_MIN_CUSTODIANS, SUCCESSION_PROOF_KINDS, SUCCESSION_TRIGGERS, companyLockConfigProblems, companyLockMode, recoveryConfigProblems, recoveryMode
 } from "@jarvis/contracts";
+import { RECOVERY_ATTEMPT_RETENTION_HOURS } from "@jarvis/core";
 
 /**
  * WP-MC4b: dokumentvakt for `docs/runbooks/WPMC4B_COMPANY_LOCK_RECOVERY.md`. Runbooken er en del av leveransen (modell, tabeller, flagg, utrulling AV -> observe -> enforce, NAS-trinn, angrepstre, rollback, ærlig NOT VERIFIED/DEFERRED/PARTIAL) og skal ikke råtne:
@@ -163,7 +165,7 @@ describe("dokumentet følger koden", () => {
     expect(SECOND_DEVICE_DENIAL_CODES).toHaveLength(20);
     expect(RECOVERY_STATES).toHaveLength(10);
     expect(Object.keys(SECOND_DEVICE_KIND_TABLE)).toHaveLength(10);
-    expect(Object.values(RECOVERY_AUDIT_TYPES)).toHaveLength(14);
+    expect(Object.values(RECOVERY_AUDIT_TYPES)).toHaveLength(15);
     expect(RECOVERY_APPROVAL_DENIAL_CODES).toHaveLength(17);
     expect(SUCCESSION_CHECK_CODES).toHaveLength(12);
     // hele revisjonstypene for lock og prompt-vern står uavkortet (de er det eieren søker på i `audit_events.type`)
@@ -267,12 +269,26 @@ describe("dokumentet følger koden", () => {
     expect(text).toContain(`standard ${RECOVERY_COOLING_OFF_DEFAULT_S / 3600} t; konfigurerbar ${RECOVERY_COOLING_OFF_FLOOR_S / 3600} t til ${RECOVERY_COOLING_OFF_MAX_S / DAY_S} døgn`);
     expect(text).toContain(`levetid nedkjøling + ${RECOVERY_APPROVAL_WINDOW_S / DAY_S} døgn`);
     expect(text).toContain(`gulv (${RECOVERY_COOLING_OFF_FLOOR_S / 3600} time; succession ${SUCCESSION_COOLING_OFF_FLOOR_S / 3600} timer) og tak (${RECOVERY_COOLING_OFF_MAX_S / DAY_S} døgn), en levetid på høyst ${RECOVERY_MAX_LIFETIME_S / DAY_S} døgn`);
-    expect(text).toContain(`høyst ${RECOVERY_RATE_DEFAULTS.per_subject.max} per subjekt per døgn og ${RECOVERY_RATE_DEFAULTS.per_source.max} per kilde per time`);
-    expect(RECOVERY_RATE_DEFAULTS.per_subject.window_s).toBe(DAY_S);
-    expect(RECOVERY_RATE_DEFAULTS.per_source.window_s).toBe(3600);
-    expect(text).toContain(`minst ${RECOVERY_RATE_DEFAULTS.floor_pause_s} s mellom to forsøk`);
+    // rategrensene per KLASSE (fiks-runde 1): tabellraden for den uautentiserte klassen er kodens tall celle for celle, og tabellen skiller klassene
+    const limits = RECOVERY_RATE_DEFAULTS;
+    expect(text).toContain(`| uautentisert (\`unauthenticated_web\`) | ${limits.per_subject.max} per døgn (kun uautentiserte forsøk) | ${limits.per_source.max} per time | ${limits.per_tenant.max} per time | ${limits.platform.max} starter per time (i prosessen) | ${limits.floor_pause_s} s |`);
+    expect(text).toContain(`| autentisert sesjon | ingen (kvoten kan ikke brennes av en uautentisert part) | ${limits.per_source.max} per time per sesjon | ingen | ingen | ${limits.floor_pause_s} s |`);
+    expect(text).toContain("| operatør (`operator_cli`) og succession | UNNTATT |");
+    expect(text).toContain(`høyst \`record_cap\` (${limits.per_tenant.record_cap}) rader per tenant og klasse i timen`);
+    expect(text).toContain(`sveipet sletter rader eldre enn ${RECOVERY_ATTEMPT_RETENTION_HOURS} timer`);
+    expect(limits.per_subject.window_s).toBe(DAY_S);
+    expect(limits.per_source.window_s).toBe(3600);
+    expect(limits.per_tenant.window_s).toBe(3600);
+    expect(limits.platform.window_s).toBe(3600);
     expect(text).toContain(`${RECOVERY_CONTACT_CHANGE_COOLING_OFF_S / 3600} timer`);
-    expect(doc).toContain("`rct_`+192 bit");
+    // bekreftelsen (fiks-runde 1): fristen og kodene er kodens
+    expect(text).toContain(`standard ${RECOVERY_CONFIRM_WINDOW_DEFAULT_S / 3600} t`);
+    expect(doc).toContain(`\`JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S\` | valgfritt heltall ${RECOVERY_CONFIRM_WINDOW_FLOOR_S} til ${RECOVERY_CONFIRM_WINDOW_MAX_S} (standard ${RECOVERY_CONFIRM_WINDOW_DEFAULT_S})`);
+    expect(doc).toContain("`avbryt-kode: rct_...`");
+    expect(doc).toContain("`bekreft-kode: rcf_...`");
+    expect(doc).toContain("`POST /recovery/confirm {tenant_id, recovery_id, token}`");
+    expect(text).toContain("INGEN autentisert avbruddsvei");
+    expect(doc).toContain("hver 192 bit");
     expect(text).toContain(`${RECOVERY_APPROVAL_MAX_TTL_MS / 60_000} minutters levetid`);
     expect(text).toContain(`${RECOVERY_APPROVAL_MAX_CLOCK_SKEW_MS / 1000} s klokkeavvik`);
     expect(text).toContain(RECOVERY_APPROVAL_DOMAIN);
@@ -302,7 +318,7 @@ describe("dokumentet følger koden", () => {
     const text = section(8);
     for (const t of [
       "Kompromittert sesjon starter en recovery-løkke", "Kontaktbytte-angrep", "Token-replay / gjetting", "Tidsløp mot tilbakekalling", "Konto-enumerering", "Custodian-samarbeid", "Operatør (plattformeier) misbruker godkjenning", "Kompromittert api/worker",
-      "Varselkanalen kompromitteres", "Gjenværende:", "Avveining:"
+      "Varselkanalen kompromitteres", "Gjenværende:", "Uautentisert tjenestenekt", "nedgraderer og utløper ALDRI noe", "BEKREFTET"
     ]) expect(text, t).toContain(t);
     expect(rowsStartingWith(text, /^\| [A-ZÆØÅ]/).length).toBeGreaterThanOrEqual(9);
   });

@@ -19,12 +19,12 @@ const MIGRATIONS = fileURLToPath(new URL("../src/db/migrations", import.meta.url
 const T_A = "t-mc4b-mig-a";
 const T_B = "t-mc4b-mig-b";
 const NEW_TABLES = [
-  "recovery_requests", "recovery_notifications", "recovery_approvals", "recovery_contacts", "succession_tenants", "succession_custodians", "succession_capabilities", "org_lock_policies", "approval_prompt_events"
+  "recovery_requests", "recovery_notifications", "recovery_attempts", "recovery_approvals", "recovery_contacts", "succession_tenants", "succession_custodians", "succession_capabilities", "org_lock_policies", "approval_prompt_events"
 ] as const;
 const PRIVILEGES = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"] as const;
-/** Runtime-rollens (jarvis_app) rettigheter per tabell: minste privilegium; godkjenninger, succession-oppsett og lock-policyer kan KUN leses. */
+/** Runtime-rollens (jarvis_app) rettigheter per tabell: minste privilegium; godkjenninger, succession-oppsett og lock-policyer kan KUN leses; teller-lageret for forsøk kan telle (INSERT) og ryddes (DELETE), aldri endres. */
 const RUNTIME_GRANTS: Readonly<Record<(typeof NEW_TABLES)[number], readonly string[]>> = {
-  recovery_requests: ["SELECT", "INSERT", "UPDATE"], recovery_notifications: ["SELECT", "INSERT", "UPDATE"], recovery_approvals: ["SELECT"], recovery_contacts: ["SELECT", "INSERT", "UPDATE"],
+  recovery_requests: ["SELECT", "INSERT", "UPDATE"], recovery_notifications: ["SELECT", "INSERT", "UPDATE"], recovery_attempts: ["SELECT", "INSERT", "DELETE"], recovery_approvals: ["SELECT"], recovery_contacts: ["SELECT", "INSERT", "UPDATE"],
   succession_tenants: ["SELECT"], succession_custodians: ["SELECT"], succession_capabilities: ["SELECT"], org_lock_policies: ["SELECT"], approval_prompt_events: ["SELECT", "INSERT"]
 };
 
@@ -102,7 +102,18 @@ let counter = 0;
 const nextPerson = (): string => `p-mc4b-mig-${(counter += 1)}`;
 const newRecoveryId = (): string => `rec-${randomUUID()}`;
 
-interface RawRow { kind?: "lost_device" | "new_passkey" | "account_recovery" | "succession"; lapsed?: boolean; tenant?: string; person?: string }
+interface RawRow {
+  kind?: "lost_device" | "new_passkey" | "account_recovery" | "succession";
+  lapsed?: boolean;
+  tenant?: string;
+  person?: string;
+  /** Kanalen raden er startet fra (standard `operator_cli`). En `unauthenticated_web`-rad har alltid en bekreftelseskode (hash) og en bekreftelsesfrist. */
+  via?: "operator_cli" | "authenticated_session" | "unauthenticated_web";
+  /** Bekreftelsesfristen for en uautentisert rad: `past` (standard; et døgn siden) eller `future` (om et døgn). */
+  deadline?: "past" | "future";
+  /** En uautentisert rad der kontaktinnehaveren allerede har bekreftet. */
+  confirmed?: boolean;
+}
 
 /** En rad direkte i en gitt tilstand (admin med vakten AV): gammel `requested_at`, nedkjølingen utløpt for tilstandene som har startet den, og et levetidsvindu som enten er åpent eller utløpt. */
 async function rawRow(state: RecoveryState, opts: RawRow = {}): Promise<{ tenant: string; id: string; person: string }> {
@@ -110,28 +121,34 @@ async function rawRow(state: RecoveryState, opts: RawRow = {}): Promise<{ tenant
   const person = opts.person ?? nextPerson();
   const id = newRecoveryId();
   const kind = opts.kind ?? "lost_device";
+  const via = opts.via ?? "operator_cli";
+  const unauthenticated = via === "unauthenticated_web";
   const cooled = state === "cooling_off" || state === "awaiting_approval" || state === "approved" || state === "completed";
   await withTriggerOff("recovery_requests", "recovery_requests_guard", (c) =>
     c.query(
-      `INSERT INTO recovery_requests (tenant_id, recovery_id, person_id, kind, state, initiated_via, requested_at, updated_at, cooling_off_s, cooling_off_until, expires_at, correlation, completion_action, completion_result, succession_trigger, proof_kind, proof_ref)
-       VALUES ($1, $2, $3, $4, $5, 'operator_cli', now() - interval '2 days', now() - interval '2 days', $6::integer, ${cooled ? "now() - interval '2 days' + make_interval(secs => $6::integer)" : "NULL"},
-               ${opts.lapsed === true ? "now() - interval '1 day'" : "now() + interval '7 days'"}, $7, $8, $9, $10, $11, $12)`,
+      `INSERT INTO recovery_requests (tenant_id, recovery_id, person_id, kind, state, initiated_via, requested_at, updated_at, cooling_off_s, cooling_off_until, expires_at, correlation, completion_action, completion_result, succession_trigger, proof_kind, proof_ref,
+                                      confirm_token_hash, contact_confirmed_at, confirm_deadline)
+       VALUES ($1, $2, $3, $4, $5, $13, now() - interval '2 days', now() - interval '2 days', $6::integer, ${cooled ? "now() - interval '2 days' + make_interval(secs => $6::integer)" : "NULL"},
+               ${opts.lapsed === true ? "now() - interval '1 day'" : "now() + interval '7 days'"}, $7, $8, $9, $10, $11, $12,
+               ${unauthenticated ? "$14" : "NULL"}, ${unauthenticated && opts.confirmed === true ? "now() - interval '36 hours'" : "NULL"}, ${unauthenticated ? (opts.deadline === "future" ? "now() + interval '1 day'" : "now() - interval '1 day'") : "NULL"})`,
       [
-        tenant, id, person, kind, state, kind === "succession" ? 86_400 : 3_600, `corr-${id.slice(4, 20)}`, state === "completed" ? (kind === "succession" ? "grant_succession_capabilities" : "issue_enrollment_ticket") : null, state === "completed" ? "ok" : null,
-        kind === "succession" ? "owner_unreachable" : null, kind === "succession" ? "custodian_attestation" : null, kind === "succession" ? "attest-2026-001" : null
+        tenant, id, person, kind, state, kind === "succession" ? 86_400 : 3_600, `corr-${id.slice(4, 20)}`, state === "completed" ? COMPLETION_ACTION[kind] : null, state === "completed" ? "ok" : null,
+        kind === "succession" ? "owner_unreachable" : null, kind === "succession" ? "custodian_attestation" : null, kind === "succession" ? "attest-2026-001" : null, via, ...(unauthenticated ? ["b".repeat(64)] : [])
       ]
     )
   );
   return { tenant, id, person };
 }
+/** Fullføringshandlingen per kind (databasen binder handlingen til kind NØYAKTIG). */
+const COMPLETION_ACTION = { lost_device: "issue_enrollment_ticket", new_passkey: "reset_passkey", account_recovery: "issue_ticket_and_reset_passkey", succession: "grant_succession_capabilities" } as const;
 const stateOf = async (tenant: string, id: string): Promise<string> => (await admin.query("SELECT state FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2", [tenant, id])).rows[0].state as string;
 const rowOf = async (tenant: string, id: string): Promise<Record<string, unknown>> => (await admin.query("SELECT * FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2", [tenant, id])).rows[0] as Record<string, unknown>;
 const update = (tenant: string, id: string, set: string, params: unknown[] = []): Promise<pg.QueryResult> =>
   admin.query(`UPDATE recovery_requests SET ${set} WHERE tenant_id = $1 AND recovery_id = $2`, [tenant, id, ...params]);
 
-/** En levert (sendt) varselsrad for en recovery. */
-async function sentNotification(tenant: string, id: string, seq = 1, purpose = "requested"): Promise<void> {
-  await admin.query("INSERT INTO recovery_notifications (tenant_id, recovery_id, seq, target_role, channel_kind, purpose) VALUES ($1, $2, $3, 'platform', 'telegram', $4)", [tenant, id, seq, purpose]);
+/** En levert (sendt) varselsrad for en recovery (standard: plattformens; `role` velger en annen mottaker). */
+async function sentNotification(tenant: string, id: string, seq = 1, purpose = "requested", role: "platform" | "subject" | "org_owner" = "platform"): Promise<void> {
+  await admin.query("INSERT INTO recovery_notifications (tenant_id, recovery_id, seq, target_role, channel_kind, purpose) VALUES ($1, $2, $3, $4, 'telegram', $5)", [tenant, id, seq, role, purpose]);
   await admin.query("UPDATE recovery_notifications SET state = 'sent' WHERE tenant_id = $1 AND recovery_id = $2 AND seq = $3", [tenant, id, seq]);
 }
 
@@ -327,6 +344,8 @@ describe("B: katalogen (RLS, rettigheter, funksjoner, triggere)", () => {
     expect(await triggers("approval_prompt_events")).toEqual(["approval_prompt_events_append_only", "approval_prompt_events_insert_guard", "approval_prompt_events_no_truncate"]);
     expect(await triggers("succession_tenants")).toEqual([]);
     expect(await triggers("succession_custodians")).toEqual([]);
+    // teller-lageret for forsøk er et rydbart tikk-lager (ingen bevisrad): ingen vakter; avgrensningen ligger i tjenesten (record_cap) og tick (rydding)
+    expect(await triggers("recovery_attempts")).toEqual([]);
     const timing = (await admin.query("SELECT DISTINCT (tgtype & 2) = 2 AS before_row FROM pg_trigger WHERE tgname = ANY($1) AND NOT tgisinternal", [["recovery_requests_guard", "recovery_contacts_guard", "succession_capabilities_guard"]])).rows;
     expect(timing).toEqual([{ before_row: true }]);
   });
@@ -528,10 +547,53 @@ describe("C: tilstandsmaskinen for recovery_requests (databasevakten)", () => {
     await sentNotification(ok.tenant, ok.id, 2, "requested");
     await update(ok.tenant, ok.id, "state = 'cooling_off'");
     expect(await stateOf(ok.tenant, ok.id)).toBe("cooling_off");
+    // fiks-runde 1 (A-L7): plattformraden MÅ være levert (en levert eierrad alene er ikke nok)
+    const ownerOnly = await rawRow("notifying");
+    await sentNotification(ownerOnly.tenant, ownerOnly.id, 1, "requested", "org_owner");
+    await expectFail(update(ownerOnly.tenant, ownerOnly.id, "state = 'cooling_off'"), /recovery_notifications_not_delivered/, "23514");
+    await sentNotification(ownerOnly.tenant, ownerOnly.id, 2, "requested", "platform");
+    await update(ownerOnly.tenant, ownerOnly.id, "state = 'cooling_off'");
+    expect(await stateOf(ownerOnly.tenant, ownerOnly.id)).toBe("cooling_off");
+    // en UAUTENTISERT start krever at subjektets rad (den som bærer kodene) er levert, i tillegg til plattformen
+    const unauth = await rawRow("notifying", { via: "unauthenticated_web" });
+    await sentNotification(unauth.tenant, unauth.id, 1, "requested", "platform");
+    await expectFail(update(unauth.tenant, unauth.id, "state = 'cooling_off'"), /recovery_notifications_not_delivered/, "23514");
+    await sentNotification(unauth.tenant, unauth.id, 2, "requested", "org_owner");
+    await expectFail(update(unauth.tenant, unauth.id, "state = 'cooling_off'"), /recovery_notifications_not_delivered/, "23514");
+    await sentNotification(unauth.tenant, unauth.id, 3, "requested", "subject");
+    await update(unauth.tenant, unauth.id, "state = 'cooling_off'");
+    expect(await stateOf(unauth.tenant, unauth.id)).toBe("cooling_off");
+    // en vanlig autentisert/operatør-start trenger ikke subjektraden
+    const authed = await rawRow("notifying", { via: "authenticated_session" });
+    await sentNotification(authed.tenant, authed.id, 1, "requested", "platform");
+    await update(authed.tenant, authed.id, "state = 'cooling_off'");
+    expect(await stateOf(authed.tenant, authed.id)).toBe("cooling_off");
+    // succession: plattformen alene er IKKE nok (en eier må ha fått vite det), men subjektets egen rad er forsøkt-men-ikke-blokkerende og en annen eiers levering eller subjektets egen er nok
     const succession = await rawRow("notifying", { kind: "succession" });
     await sentNotification(succession.tenant, succession.id, 1, "succession_requested");
+    await expectFail(update(succession.tenant, succession.id, "state = 'cooling_off'"), /recovery_notifications_not_delivered/, "23514");
+    await sentNotification(succession.tenant, succession.id, 2, "succession_requested", "org_owner");
     await update(succession.tenant, succession.id, "state = 'cooling_off'");
     expect(await stateOf(succession.tenant, succession.id)).toBe("cooling_off");
+    const subjectDelivered = await rawRow("notifying", { kind: "succession" });
+    await sentNotification(subjectDelivered.tenant, subjectDelivered.id, 1, "succession_requested");
+    await sentNotification(subjectDelivered.tenant, subjectDelivered.id, 2, "succession_requested", "subject");
+    await update(subjectDelivered.tenant, subjectDelivered.id, "state = 'cooling_off'");
+    expect(await stateOf(subjectDelivered.tenant, subjectDelivered.id)).toBe("cooling_off");
+    // et ulevert (feilet) subjektvarsel for en succession blokkerer IKKE (et dødt nummer skal ikke gjøre en nødarv umulig) så lenge en eier-varsling er levert; en feilet ANNEN rad blokkerer
+    const deadSubject = await rawRow("notifying", { kind: "succession" });
+    await sentNotification(deadSubject.tenant, deadSubject.id, 1, "succession_requested");
+    await sentNotification(deadSubject.tenant, deadSubject.id, 2, "succession_requested", "org_owner");
+    await admin.query("INSERT INTO recovery_notifications (tenant_id, recovery_id, seq, target_role, channel_kind, purpose) VALUES ($1, $2, 3, 'subject', 'telegram', 'succession_requested')", [deadSubject.tenant, deadSubject.id]);
+    await admin.query("UPDATE recovery_notifications SET state = 'failed', outcome_code = 'transport_unreachable' WHERE tenant_id = $1 AND recovery_id = $2 AND seq = 3", [deadSubject.tenant, deadSubject.id]);
+    await update(deadSubject.tenant, deadSubject.id, "state = 'cooling_off'");
+    expect(await stateOf(deadSubject.tenant, deadSubject.id)).toBe("cooling_off");
+    const deadOwner = await rawRow("notifying", { kind: "succession" });
+    await sentNotification(deadOwner.tenant, deadOwner.id, 1, "succession_requested");
+    await sentNotification(deadOwner.tenant, deadOwner.id, 2, "succession_requested", "subject");
+    await admin.query("INSERT INTO recovery_notifications (tenant_id, recovery_id, seq, target_role, channel_kind, purpose) VALUES ($1, $2, 3, 'org_owner', 'telegram', 'succession_requested')", [deadOwner.tenant, deadOwner.id]);
+    await admin.query("UPDATE recovery_notifications SET state = 'failed', outcome_code = 'transport_unreachable' WHERE tenant_id = $1 AND recovery_id = $2 AND seq = 3", [deadOwner.tenant, deadOwner.id]);
+    await expectFail(update(deadOwner.tenant, deadOwner.id, "state = 'cooling_off'"), /recovery_notifications_not_delivered/, "23514");
   });
 
   it("approved krever godkjenninger: ingen, et avslag og for få nektes; en operator-godkjenning er nok for en vanlig recovery", async () => {
@@ -588,8 +650,17 @@ describe("C: tilstandsmaskinen for recovery_requests (databasevakten)", () => {
     await expectFail(update(row.tenant, row.id, "state = 'completed', completion_action = 'issue_enrollment_ticket', completion_result = 'ticket_failed'"), /recovery_completion_incomplete/, "23514");
     await expectFail(update(row.tenant, row.id, "state = 'completed', completion_action = 'grant_succession_capabilities', completion_result = 'ok'"), /recovery_completion_action_kind_mismatch/, "23514");
     await expectFail(update(row.tenant, row.id, "state = 'cancelled', completion_action = 'reset_passkey'"), /recovery_completion_early/, "23514");
-    await update(row.tenant, row.id, "state = 'completed', completion_action = 'issue_ticket_and_reset_passkey', completion_result = 'ok'");
-    expect(await rowOf(row.tenant, row.id)).toMatchObject({ state: "completed", completion_action: "issue_ticket_and_reset_passkey", completion_result: "ok" });
+    // fiks-runde 1 (A-L7): handlingen følger kind NØYAKTIG: en tapt enhet fullføres kun med innrullingsbillett, en ny passnøkkel kun med tilbakestilt passnøkkel, kontogjenoppretting kun med begge
+    for (const [kind, right] of [["lost_device", "issue_enrollment_ticket"], ["new_passkey", "reset_passkey"], ["account_recovery", "issue_ticket_and_reset_passkey"]] as const) {
+      const wrongOnes = (["issue_enrollment_ticket", "reset_passkey", "issue_ticket_and_reset_passkey"] as const).filter((action) => action !== right);
+      const candidate = await rawRow("approved", { kind });
+      for (const action of wrongOnes) await expectFail(update(candidate.tenant, candidate.id, "state = 'completed', completion_action = $3, completion_result = 'ok'", [action]), /recovery_completion_action_kind_mismatch/, "23514", `${kind} med ${action}`);
+      expect(await stateOf(candidate.tenant, candidate.id)).toBe("approved");
+      await update(candidate.tenant, candidate.id, "state = 'completed', completion_action = $3, completion_result = 'ok'", [right]);
+      expect(await rowOf(candidate.tenant, candidate.id), kind).toMatchObject({ state: "completed", completion_action: right, completion_result: "ok" });
+    }
+    await update(row.tenant, row.id, "state = 'completed', completion_action = 'issue_enrollment_ticket', completion_result = 'ok'");
+    expect(await rowOf(row.tenant, row.id)).toMatchObject({ state: "completed", completion_action: "issue_enrollment_ticket", completion_result: "ok" });
     const succession = await rawRow("approved", { kind: "succession" });
     for (const action of ["issue_enrollment_ticket", "reset_passkey", "issue_ticket_and_reset_passkey"]) {
       await expectFail(update(succession.tenant, succession.id, "state = 'completed', completion_action = $3, completion_result = 'ok'", [action]), /recovery_completion_action_kind_mismatch/, "23514");
@@ -604,6 +675,170 @@ describe("C: tilstandsmaskinen for recovery_requests (databasevakten)", () => {
     await update(lapsed.tenant, lapsed.id, "state = 'expired'");
     expect(await stateOf(lapsed.tenant, lapsed.id)).toBe("expired");
     await expectFail(update(lapsed.tenant, lapsed.id, "state = 'cancelled'"), /recovery_terminal_state_immutable/, "23514");
+  });
+});
+
+describe("C2: bekreftelsen for en uautentisert start (fiks-runde 1, A-HIGH-1/B-H1): databasen alene stopper forløpet uten kontaktinnehaverens bekreftelse", () => {
+  /** En ekte INNSETTING (innsettingsvakten PÅ) av en uautentisert rad; `over` overstyrer kolonner. Frister er JS-tidspunkter (databasen sammenligner mot sin egen `requested_at`). */
+  const unauthInsert = (over: Record<string, unknown> = {}): Promise<pg.QueryResult> => {
+    const cols: Record<string, unknown> = {
+      tenant_id: T_A, recovery_id: newRecoveryId(), person_id: nextPerson(), kind: "lost_device", initiated_via: "unauthenticated_web", cooling_off_s: 3600, correlation: "corr-mc4b-confirm-1",
+      expires_at: new Date(Date.now() + 7 * 86_400_000), confirm_deadline: new Date(Date.now() + 86_400_000), ...over
+    };
+    const keys = Object.keys(cols);
+    return admin.query(`INSERT INTO recovery_requests (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")})`, keys.map((k) => cols[k]));
+  };
+  /** En ekte uautentisert rad i `notifying` (begge kodene satt av de lovlige kantene), uten å røre vaktene. */
+  async function notifyingUnauth(): Promise<{ tenant: string; id: string }> {
+    const id = newRecoveryId();
+    await unauthInsert({ recovery_id: id });
+    await update(T_A, id, "state = 'notifying', cancel_token_hash = $3, confirm_token_hash = $4", ["c".repeat(64), "d".repeat(64)]);
+    return { tenant: T_A, id };
+  }
+
+  it("CHECK-ene: fristen er påkrevd for en uautentisert rad og KUN for den, høyst 7 døgn og aldri etter levetiden eller før starten; hashen er et SHA-256; kun en uautentisert rad kan ha en kode eller være bekreftet", async () => {
+    await unauthInsert();
+    await expectFail(unauthInsert({ confirm_deadline: null }), /recovery_requests_confirm_deadline_ck/, "23514", "uautentisert uten frist");
+    await expectFail(unauthInsert({ initiated_via: "operator_cli" }), /recovery_requests_confirm_deadline_ck/, "23514", "operatør med frist");
+    await expectFail(unauthInsert({ initiated_via: "authenticated_session" }), /recovery_requests_confirm_deadline_ck/, "23514", "autentisert med frist");
+    await expectFail(unauthInsert({ expires_at: new Date(Date.now() + 30 * 86_400_000), confirm_deadline: new Date(Date.now() + 8 * 86_400_000) }), /recovery_requests_confirm_deadline_ck/, "23514", "over 7 døgn");
+    await expectFail(unauthInsert({ expires_at: new Date(Date.now() + 2 * 86_400_000), confirm_deadline: new Date(Date.now() + 3 * 86_400_000) }), /recovery_requests_confirm_deadline_ck/, "23514", "etter levetiden");
+    await expectFail(unauthInsert({ confirm_deadline: new Date(Date.now() - 3_600_000) }), /recovery_requests_confirm_deadline_ck/, "23514", "før starten");
+    await unauthInsert({ confirm_deadline: new Date(Date.now() + 7 * 86_400_000 - 60_000), expires_at: new Date(Date.now() + 8 * 86_400_000) });
+    // kodens form og hvem som kan ha den (CHECK settes etter BEFORE-vakten: kantene som setter koden er lovlige)
+    const rowId = newRecoveryId();
+    await unauthInsert({ recovery_id: rowId });
+    await expectFail(update(T_A, rowId, "state = 'notifying', cancel_token_hash = $3, confirm_token_hash = $4", ["c".repeat(64), "xyz"]), /recovery_requests_confirm_token_ck/, "23514");
+    const operator = await rawRow("requested");
+    await expectFail(update(operator.tenant, operator.id, "state = 'notifying', cancel_token_hash = $3, confirm_token_hash = $4", ["c".repeat(64), "d".repeat(64)]), /recovery_requests_confirm_token_ck/, "23514");
+    await expectFail(update(operator.tenant, operator.id, "state = 'notifying', cancel_token_hash = $3, contact_confirmed_at = now()", ["c".repeat(64)]), /recovery_confirm_invalid|recovery_requests_confirmed_ck/, "23514");
+  });
+
+  it("INNSETTING: en ferdig bekreftet rad eller en ferdig bekreftelseskode avvises (kun `requested` uten bekreftelse), og en kode kan ikke settes uten at raden går requested -> notifying", async () => {
+    await expectFail(unauthInsert({ confirm_token_hash: "d".repeat(64) }), /recovery_insert_state_invalid/, "23514");
+    await expectFail(unauthInsert({ contact_confirmed_at: new Date() }), /recovery_insert_state_invalid/, "23514");
+    const fresh = await rawRow("requested", { via: "unauthenticated_web" });
+    await expectFail(update(fresh.tenant, fresh.id, "confirm_token_hash = $3", ["e".repeat(64)]), /recovery_confirm_token_immutable/, "23514");
+    const notifying = await notifyingUnauth();
+    await expectFail(update(notifying.tenant, notifying.id, "confirm_token_hash = $3", ["e".repeat(64)]), /recovery_confirm_token_immutable/, "23514");
+    await expectFail(update(notifying.tenant, notifying.id, "confirm_token_hash = NULL"), /recovery_confirm_token_immutable/, "23514");
+    expect((await rowOf(notifying.tenant, notifying.id))["confirm_token_hash"]).toBe("d".repeat(64));
+  });
+
+  it("bekreftelsen: settes ÉN gang (databasens klokke, aldri appens), kun for en uautentisert rad med kode, i notifying/cooling_off og FØR fristen; kan aldri endres eller fjernes", async () => {
+    const early = await rawRow("requested", { via: "unauthenticated_web", deadline: "future" });
+    await expectFail(update(early.tenant, early.id, "contact_confirmed_at = now()"), /recovery_confirm_invalid/, "23514", "requested");
+    const row = await notifyingUnauth();
+    await update(row.tenant, row.id, "contact_confirmed_at = '2000-01-01T00:00:00Z', last_reason_code = 'contact_confirmed'");
+    const stored = (await rowOf(row.tenant, row.id))["contact_confirmed_at"] as Date;
+    expect(Date.now() - stored.getTime()).toBeLessThan(60_000);
+    await expectFail(update(row.tenant, row.id, "contact_confirmed_at = now()"), /recovery_confirm_invalid/, "23514", "andre gang");
+    await expectFail(update(row.tenant, row.id, "contact_confirmed_at = NULL"), /recovery_confirm_invalid/, "23514", "fjerne");
+    // også i cooling_off (bekreftelsen kommer typisk etter at varslene er levert)
+    const cooling = await rawRow("cooling_off", { via: "unauthenticated_web", deadline: "future" });
+    await update(cooling.tenant, cooling.id, "contact_confirmed_at = now()");
+    expect((await rowOf(cooling.tenant, cooling.id))["contact_confirmed_at"]).toBeInstanceOf(Date);
+    // en operatør-/autentisert rad har ingen bekreftelse (vakten, og CHECK som siste skanse)
+    for (const via of ["operator_cli", "authenticated_session"] as const) {
+      const other = await rawRow("cooling_off", { via });
+      await expectFail(update(other.tenant, other.id, "contact_confirmed_at = now()"), /recovery_confirm_invalid/, "23514", via);
+    }
+    // etter fristen (databasens klokke) kan ingen bekrefte, og i en annen tilstand (awaiting_approval) heller ikke
+    const late = await rawRow("cooling_off", { via: "unauthenticated_web", deadline: "past" });
+    await expectFail(update(late.tenant, late.id, "contact_confirmed_at = now()"), /recovery_confirm_invalid/, "23514", "etter fristen");
+    const waiting = await rawRow("awaiting_approval", { via: "unauthenticated_web", deadline: "future", confirmed: true });
+    await expectFail(update(waiting.tenant, waiting.id, "contact_confirmed_at = NULL"), /recovery_confirm_invalid/, "23514", "awaiting");
+    // fristen selv og koden kan ikke røres (identitet)
+    await expectFail(update(cooling.tenant, cooling.id, "confirm_deadline = confirm_deadline + interval '1 hour'"), /recovery_identity_immutable/, "23514");
+  });
+
+  it("awaiting_approval krever bekreftelse for en uautentisert start (kontrakten OG databasen); en bekreftet går, og kantene for andre kanaler er uendret", async () => {
+    const unconfirmed = await rawRow("cooling_off", { via: "unauthenticated_web", deadline: "future" });
+    await expectFail(update(unconfirmed.tenant, unconfirmed.id, "state = 'awaiting_approval'"), /recovery_contact_not_confirmed/, "23514");
+    expect(await stateOf(unconfirmed.tenant, unconfirmed.id)).toBe("cooling_off");
+    // bekreftelsen og kanten i SAMME setning går (det er `confirmWithToken` + tick i to steg, men databasen godtar begge rekkefølger)
+    await update(unconfirmed.tenant, unconfirmed.id, "contact_confirmed_at = now()");
+    await update(unconfirmed.tenant, unconfirmed.id, "state = 'awaiting_approval'");
+    expect(await stateOf(unconfirmed.tenant, unconfirmed.id)).toBe("awaiting_approval");
+    const confirmed = await rawRow("cooling_off", { via: "unauthenticated_web", deadline: "future", confirmed: true });
+    await update(confirmed.tenant, confirmed.id, "state = 'awaiting_approval'");
+    expect(await stateOf(confirmed.tenant, confirmed.id)).toBe("awaiting_approval");
+    for (const via of ["operator_cli", "authenticated_session"] as const) {
+      const other = await rawRow("cooling_off", { via });
+      await update(other.tenant, other.id, "state = 'awaiting_approval'");
+      expect(await stateOf(other.tenant, other.id), via).toBe("awaiting_approval");
+    }
+    // nedkjølingen sjekkes FØR bekreftelsen (en ubekreftet rad med utløpt nedkjøling får bekreftelsesfeilen, en uten utløpt nedkjøling nedkjølingsfeilen)
+    const hot = await rawRow("cooling_off", { via: "unauthenticated_web", deadline: "future", confirmed: true });
+    await withTriggerOff("recovery_requests", "recovery_requests_guard", (c) => c.query("UPDATE recovery_requests SET cooling_off_until = clock_timestamp() + interval '1 hour' WHERE tenant_id = $1 AND recovery_id = $2", [hot.tenant, hot.id]));
+    await expectFail(update(hot.tenant, hot.id, "state = 'awaiting_approval'"), /recovery_cooling_off_not_elapsed/, "23514");
+  });
+
+  it("en UBEKREFTET uautentisert start utløper når bekreftelsesfristen er passert (levetiden er ikke nådd; ingen enhet er rørt); en bekreftet, en med frist igjen og en annen kanal kan ikke det", async () => {
+    for (const state of ["notifying", "cooling_off"] as const) {
+      const lapsed = await rawRow(state, { via: "unauthenticated_web", deadline: "past" });
+      await update(lapsed.tenant, lapsed.id, "state = 'expired', last_reason_code = 'unconfirmed_expired'");
+      expect(await rowOf(lapsed.tenant, lapsed.id), state).toMatchObject({ state: "expired", last_reason_code: "unconfirmed_expired" });
+    }
+    const future = await rawRow("cooling_off", { via: "unauthenticated_web", deadline: "future" });
+    await expectFail(update(future.tenant, future.id, "state = 'expired'"), /recovery_expiry_not_reached/, "23514", "frist igjen");
+    const confirmed = await rawRow("cooling_off", { via: "unauthenticated_web", deadline: "past", confirmed: true });
+    await expectFail(update(confirmed.tenant, confirmed.id, "state = 'expired'"), /recovery_expiry_not_reached/, "23514", "bekreftet");
+    const operator = await rawRow("cooling_off", { via: "operator_cli" });
+    await expectFail(update(operator.tenant, operator.id, "state = 'expired'"), /recovery_expiry_not_reached/, "23514", "operatør");
+    // bekrefte og utløpe i SAMME setning etter fristen er heller ikke mulig
+    const race = await rawRow("cooling_off", { via: "unauthenticated_web", deadline: "past" });
+    await expectFail(update(race.tenant, race.id, "state = 'expired', contact_confirmed_at = now()"), /recovery_confirm_invalid/, "23514");
+  });
+
+  it("årsakskodene for den nye flyten er lukkede: contact_confirmed, superseded_by_authenticated og unconfirmed_expired; en ukjent kode avvises, og steget contact_confirmed er lovlig", async () => {
+    const row = await rawRow("cooling_off", { via: "unauthenticated_web", deadline: "future" });
+    for (const code of ["contact_confirmed", "superseded_by_authenticated", "unconfirmed_expired"]) await update(row.tenant, row.id, "last_reason_code = $3", [code]);
+    await expectFail(update(row.tenant, row.id, "last_reason_code = 'fri_tekst_her'"), /recovery_requests_reason_ck/, "23514");
+    await update(row.tenant, row.id, "verification_steps = ARRAY['contact_confirmed']::text[]");
+    await expectFail(update(row.tenant, row.id, "verification_steps = ARRAY['contact_confirmed', 'ukjent']::text[]"), /recovery_requests_steps_ck/, "23514");
+  });
+});
+
+describe("C3: recovery_attempts (teller-lageret for forsøk; fiks-runde 1, A-L6)", () => {
+  const attempt = (over: Record<string, unknown> = {}, pool: pg.Pool | pg.PoolClient = admin): Promise<pg.QueryResult> => {
+    const cols: Record<string, unknown> = { tenant_id: T_A, attempt_id: `att-${randomUUID()}`, via: "unauthenticated_web", subject_ref: "1".repeat(64), source_ref: "2".repeat(64), outcome: "started", ...over };
+    const keys = Object.keys(cols);
+    return pool.query(`INSERT INTO recovery_attempts (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")})`, keys.map((k) => cols[k]));
+  };
+
+  it("CHECK-ene: id-mønster, kun de to uautentiserte-/autentisert-kanalene, referansene er HMAC-hex (aldri en rå IP eller person-id), lukket utfallsliste, kjent tenant; tidspunktet har en standard", async () => {
+    await attempt();
+    await attempt({ via: "authenticated_session", subject_ref: null, source_ref: null, outcome: "already_open" });
+    for (const outcome of ["started", "already_open", "rate_limited", "no_contact", "membership_unusable", "signal_failed"]) await attempt({ outcome });
+    await expectFail(attempt({ attempt_id: "att-1" }), /recovery_attempts_id_ck/, "23514");
+    await expectFail(attempt({ via: "operator_cli" }), /recovery_attempts_via_ck/, "23514", "operatør telles ikke");
+    await expectFail(attempt({ via: "succession" }), /recovery_attempts_via_ck/, "23514");
+    await expectFail(attempt({ source_ref: "203.0.113.7" }), /recovery_attempts_source_ck/, "23514", "rå IP");
+    await expectFail(attempt({ subject_ref: "person-123" }), /recovery_attempts_subject_ck/, "23514", "rå person-id");
+    await expectFail(attempt({ source_ref: "A".repeat(64) }), /recovery_attempts_source_ck/, "23514", "store bokstaver");
+    await expectFail(attempt({ outcome: "ok" }), /recovery_attempts_outcome_ck/, "23514");
+    await expectFail(attempt({ tenant_id: "t-finnes-ikke-mc4b" }), /recovery_attempts_tenant_id_fkey|violates foreign key/, "23503");
+    const stored = (await admin.query("SELECT at FROM recovery_attempts WHERE tenant_id = $1 ORDER BY at DESC LIMIT 1", [T_A])).rows[0];
+    expect(Date.now() - (stored.at as Date).getTime()).toBeLessThan(60_000);
+  });
+
+  it("runtime-rollen (RLS) kan telle og rydde SINE rader, men aldri endre en, tømme tabellen eller telle for en annen tenant; en annen tenant ser ingenting", async () => {
+    await attempt();
+    await asApp(T_A, async (c) => {
+      await attempt({}, c);
+      expect((await c.query("SELECT count(*)::int AS n FROM recovery_attempts")).rows[0].n).toBeGreaterThan(0);
+      await expectFail(c.query("SAVEPOINT s1").then(() => c.query("UPDATE recovery_attempts SET outcome = 'started'")), /permission denied/, "42501");
+      await c.query("ROLLBACK TO SAVEPOINT s1");
+      await expectFail(c.query("TRUNCATE recovery_attempts"), /permission denied/, "42501");
+    });
+    await asApp(T_A, async (c) => {
+      const id = `att-${randomUUID()}`;
+      await attempt({ attempt_id: id }, c);
+      expect((await c.query("DELETE FROM recovery_attempts WHERE attempt_id = $1", [id])).rowCount).toBe(1);
+    });
+    await expectFail(asApp(T_B, (c) => attempt({ tenant_id: T_A }, c)), /row-level security/, "42501");
+    expect(await asApp(T_B, async (c) => (await c.query("SELECT count(*)::int AS n FROM recovery_attempts WHERE tenant_id = $1", [T_A])).rows[0].n)).toBe(0);
   });
 });
 
@@ -845,7 +1080,7 @@ describe("F: runtime-rollen og tenant-isolasjon (RLS)", () => {
       const other = await asApp(T_B, async (c) => (await c.query(`SELECT count(*)::int AS n FROM ${table} WHERE tenant_id = $1`, [T_A])).rows[0].n as number);
       expect(other, table).toBe(0);
     }
-    for (const table of ["recovery_requests", "recovery_notifications", "recovery_contacts", "succession_tenants", "succession_custodians", "org_lock_policies", "approval_prompt_events"] as const) expect(aRows[table], table).toBeGreaterThan(0);
+    for (const table of ["recovery_requests", "recovery_notifications", "recovery_attempts", "recovery_contacts", "succession_tenants", "succession_custodians", "org_lock_policies", "approval_prompt_events"] as const) expect(aRows[table], table).toBeGreaterThan(0);
     // INSERT mot en annen tenant: RLS WITH CHECK
     await expectFail(asApp(T_B, (c) => c.query("INSERT INTO recovery_requests (tenant_id, recovery_id, person_id, kind, initiated_via, cooling_off_s, expires_at, correlation) VALUES ($1, $2, 'p-x', 'lost_device', 'operator_cli', 3600, now() + interval '7 days', 'corr-mc4b-rls-1')", [T_A, newRecoveryId()])), /row-level security/, "42501");
     await expectFail(asApp(T_B, (c) => insertPrompt(promptRow({ tenant_id: T_A }), c)), /row-level security/, "42501");
@@ -859,7 +1094,7 @@ describe("F: runtime-rollen og tenant-isolasjon (RLS)", () => {
     });
     // rettighetene som ikke er gitt: 42501 (privilegiefeil), ikke en regelfeil
     const denied = [
-      "DELETE FROM recovery_requests", "TRUNCATE recovery_requests", "UPDATE recovery_approvals SET decision = 'deny'", "INSERT INTO recovery_approvals (tenant_id, recovery_id, approval_id, approver_kind, approver_ref, decision) VALUES ('x', 'x', 'x', 'operator', 'system:operator_cli', 'approve')",
+      "DELETE FROM recovery_requests", "TRUNCATE recovery_requests", "UPDATE recovery_attempts SET outcome = 'started'", "TRUNCATE recovery_attempts", "UPDATE recovery_approvals SET decision = 'deny'", "INSERT INTO recovery_approvals (tenant_id, recovery_id, approval_id, approver_kind, approver_ref, decision) VALUES ('x', 'x', 'x', 'operator', 'system:operator_cli', 'approve')",
       "INSERT INTO succession_tenants (tenant_id, enabled, enabled_at, enabled_by) VALUES ('x', true, now(), 'system:x')", "UPDATE succession_custodians SET status = 'removed'", "INSERT INTO succession_capabilities (tenant_id, recovery_id, person_id, capability, capability_expires_at) VALUES ('x', 'x', 'x', 'audit_read', now())",
       "INSERT INTO org_lock_policies (tenant_id, version, policy, policy_digest, created_by, reason) VALUES ('x', 1, '{}'::jsonb, 'x', 'x', 'x')", "UPDATE approval_prompt_events SET reason_code = 'x'", "DELETE FROM approval_prompt_events", "DELETE FROM recovery_contacts", "DELETE FROM recovery_notifications"
     ];

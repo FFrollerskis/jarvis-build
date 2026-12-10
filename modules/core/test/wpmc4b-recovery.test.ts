@@ -1,17 +1,18 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { RECOVERY_AUDIT_TYPES, RECOVERY_CANCEL_TOKEN_RE, type RecoveryInitiationChannel } from "@jarvis/contracts";
+import { RECOVERY_AUDIT_TYPES, RECOVERY_CANCEL_TOKEN_RE, RECOVERY_CONFIRM_TOKEN_RE, RECOVERY_RATE_DEFAULTS, recoveryContactSecretKey, type RecoveryInitiationChannel } from "@jarvis/contracts";
 import { DeviceTrustService, EnvAlertChannelConfigSource, PgRecoveryContactSource, RecoveryNotifier, RecoveryService, withTenantTransaction, type RecoveryServiceOptions } from "@jarvis/core";
 import { FakeRecoverySecretReader, FakeRecoveryTransport, RecordingRecoverySignalSink } from "@jarvis/core/testing";
 import { startMc3Db, mc3Fixtures, type Fixtures, type Mc3Db, type Org } from "./support/wpmc3-fix1-db.ts";
 import { mc4aHelpers, newSigningCast, type Mc4aHelpers, type SigningCast } from "./support/wpmc4a-db.ts";
-import { addActiveContact, auditOf, pinRequestedAt, shiftRecovery } from "./support/wpmc4b-db.ts";
+import { addActiveContact, attemptCount, auditOf, shiftAttempts, shiftRecovery } from "./support/wpmc4b-db.ts";
 
 /**
  * WP-MC4b K5/K6/K8/K9 (DV6, D-MC-14): recovery-tjenesten (runtime-banen) mot EKTE Postgres som runtime-rolle (RLS) og en ekte `DeviceTrustService`.
- *  A. start: `recovery_started` nedgraderer subjektets enheter, ventende bekreftelser utløper, revisjon og signal · B. varsling og nedkjøling (databasens klokke) · C. varsling som feiler er ALDRI stille (`blocked_notification`)
- *  D. rategrenser og én åpen · E. avbrudd (subjekt og engangs-token) · F. tick (nedkjøling utløpt, utløp, gammel notifying) · G. ingen PII/token i noe lager · H. kryss-tenant og tilgangsregler.
+ *  A. start: `recovery_started` nedgraderer subjektets enheter (autentisert start), ventende bekreftelser utløper, revisjon og signal · B. varsling og nedkjøling (databasens klokke) · C. varsling som feiler er ALDRI stille (`blocked_notification`)
+ *  D. rategrenser (teller-lager, alle utfall) og én åpen · E. avbrudd (kun engangs-token; det autentiserte avbruddet er fjernet) · F. tick (nedkjøling utløpt, utløp, gammel notifying) · G. ingen PII/token i noe lager · H. kryss-tenant og tilgangsregler.
+ * Den uautentiserte flyten (bekreftelse, utløp uten effekt, nedgradering først etter bekreftelse) og reviewernes DoS-prober ligger i `wpmc4b-fix1-recovery-confirm.test.ts` (fiks-runde 1, A-HIGH-1/B-H1).
  */
 let db: Mc3Db;
 let app: pg.Pool;
@@ -39,6 +40,11 @@ const BOT_CREDENTIAL = `${"7".repeat(9)}:${"Qz".repeat(16)}`;
 const PATH = "/recovery/contacts";
 /** Et oppdiktet SMS-nummer (bygget ved kjøring; ingen ekte kontaktinfo i repoet). */
 const FAKE_SMS_NUMBER = `+47${"9".repeat(8)}`;
+/** HMAC-nøkkelen kilde-/subjektreferansene avledes med (bygget ved kjøring; kun test). */
+const SOURCE_KEY = ["testkey", "k".repeat(36)].join("-");
+const US = String.fromCharCode(31);
+/** Den forventede referansen: HMAC-SHA256 (hex) av `<domene> US <tenant> US <verdi>` (domene `source` eller `subject`). */
+const hmacRef = (domain: "source" | "subject", tenant: string, value: string): string => createHmac("sha256", Buffer.from(SOURCE_KEY, "utf8")).update(`${domain}${US}${tenant}${US}${value}`, "utf8").digest("hex");
 
 interface World {
   cast: SigningCast;
@@ -79,7 +85,7 @@ async function world(opts: { subjectContact?: boolean; ownerContact?: boolean; p
   // `clock.ms = null` betyr databasens klokke; en test setter en verdi for å flytte «nå» (rategrenser regnes da fra den).
   const service = new RecoveryService({
     pool: app, notifier: new RecoveryNotifier({ channel, transports: { telegram: transport } }), contacts: new PgRecoveryContactSource({ pool: app, channel, secrets }), trustSignals: trust, signals: sink,
-    coolingOffS: opts.coolingOffS ?? null, clock: () => clock.ms as number, ...(opts.service ?? {})
+    coolingOffS: opts.coolingOffS ?? null, clock: () => clock.ms as number, sourceKey: SOURCE_KEY, ...(opts.service ?? {})
   });
   return { cast, owner, org, sink, transport, secrets, service, trust, clock, subjectContact };
 }
@@ -89,6 +95,7 @@ const ask = (w: World, over: Partial<{ via: RecoveryInitiationChannel; source: s
 const rowOf = async (tenant: string, recoveryId: string) => (await admin.query("SELECT * FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2", [tenant, recoveryId])).rows[0] as Record<string, unknown>;
 const notificationsOf = async (tenant: string, recoveryId: string) => (await admin.query("SELECT seq, target_role, contact_ref, channel_kind, purpose, state, outcome_code FROM recovery_notifications WHERE tenant_id = $1 AND recovery_id = $2 ORDER BY seq", [tenant, recoveryId])).rows as Array<{ seq: number; target_role: string; contact_ref: string | null; channel_kind: string; purpose: string; state: string; outcome_code: string | null }>;
 const tokenIn = (text: string): string => /avbryt-kode: (rct_[0-9a-f]{48})/.exec(text)?.[1] ?? "";
+const confirmTokenIn = (text: string): string => /bekreft-kode: (rcf_[0-9a-f]{48})/.exec(text)?.[1] ?? "";
 
 describe("A: start", () => {
   it("en autentisert forespørsel oppretter en `requested`-rad, revisjon med faste koder og signalet recovery_started; subjektets enheter blir `limited` (årsak recovery_started), andres er urørt", async () => {
@@ -160,13 +167,37 @@ describe("A: start", () => {
   });
 
   it("feiler nedgraderingen (recovery_started), opprettes INGENTING og koden er signal_failed", async () => {
-    const w = await world({ service: { trustSignals: { handle: () => Promise.reject(new Error("nede")) } } });
+    const w = await world({ service: { trustSignals: { handleOn: () => Promise.reject(new Error("nede")) } } });
     expect(await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session" })).toEqual({ ok: false, code: "signal_failed" });
     expect((await admin.query("SELECT count(*)::int AS n FROM recovery_requests WHERE tenant_id = $1", [w.org.tenant])).rows[0].n).toBe(0);
     expect(w.sink.kinds()).toEqual(["recovery_blocked_notification"]);
+    // forsøket telles likevel (alle utfall), og INGENTING annet er skrevet: ingen revisjon av en start, ingen nedgradering
+    expect(await attemptCount(db, w.org.tenant, { via: "authenticated_session", outcome: "signal_failed" })).toBe(1);
+    expect(await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.requested)).toEqual([]);
+    expect((await h.row(w.org.device)).trust_state).toBe("trusted");
   });
 
-  it("uautentisert: krever en AKTIV kontakt (ellers `no_contact`, ingen rad, ingen nedgradering); med kontakt godtas den, og kilden lagres kun som hash", async () => {
+  it("signalet går på SAMME transaksjon som raden: et signal som kaster ETTER at nedgraderingen er gjort ruller også nedgraderingen tilbake (aldri en nedgradering uten recovery)", async () => {
+    let usedClient: pg.PoolClient | undefined;
+    const real = new DeviceTrustService(app, { mode: "enforce" });
+    const w = await world({
+      service: {
+        trustSignals: {
+          handleOn: async (client, signal) => {
+            usedClient = client;
+            await real.handleOn(client, signal);
+            throw new Error("nede etter nedgraderingen");
+          }
+        }
+      }
+    });
+    expect(await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session" })).toEqual({ ok: false, code: "signal_failed" });
+    expect(usedClient).toBeDefined();
+    expect((await h.row(w.org.device)).trust_state).toBe("trusted");
+    expect((await admin.query("SELECT count(*)::int AS n FROM recovery_requests WHERE tenant_id = $1", [w.org.tenant])).rows[0].n).toBe(0);
+  });
+
+  it("uautentisert: krever en AKTIV kontakt (ellers `no_contact`, ingen rad, ingen nedgradering); med kontakt godtas den, og kilden lagres kun som HMAC (serverhemmelighet, domene og tenant bundet), aldri som en rå IP eller en enkel hash", async () => {
     const without = await world({ subjectContact: false });
     expect(await ask(without, { via: "unauthenticated_web", source: "203.0.113.7" })).toEqual({ ok: false, code: "no_contact" });
     expect((await h.row(without.org.device)).trust_state).toBe("trusted");
@@ -176,8 +207,15 @@ describe("A: start", () => {
     if (!out.ok) return;
     const row = await rowOf(w.org.tenant, out.recovery_id);
     expect(row["initiated_via"]).toBe("unauthenticated_web");
-    expect(row["source_ref"]).toBe(createHash("sha256").update(`${w.org.tenant}|203.0.113.7`).digest("hex"));
+    expect(row["source_ref"]).toBe(hmacRef("source", w.org.tenant, "203.0.113.7"));
+    // en enkel hash (som en angriper kunne slå opp i en regnbuetabell over IP-er) er det IKKE, og domenet skiller kilde fra subjekt
+    expect(row["source_ref"]).not.toBe(createHash("sha256").update(`${w.org.tenant}|203.0.113.7`).digest("hex"));
+    expect(row["source_ref"]).not.toBe(hmacRef("subject", w.org.tenant, "203.0.113.7"));
+    const attempts = (await admin.query("SELECT via, subject_ref, source_ref, outcome FROM recovery_attempts WHERE tenant_id = $1", [w.org.tenant])).rows;
+    expect(attempts).toEqual([{ via: "unauthenticated_web", subject_ref: hmacRef("subject", w.org.tenant, w.cast.person), source_ref: hmacRef("source", w.org.tenant, "203.0.113.7"), outcome: "started" }]);
     expect(JSON.stringify(await admin.query("SELECT * FROM recovery_requests WHERE tenant_id = $1", [w.org.tenant]).then((r) => r.rows))).not.toContain("203.0.113.7");
+    expect(JSON.stringify(attempts)).not.toContain("203.0.113.7");
+    expect(JSON.stringify(attempts)).not.toContain(w.cast.person);
     // en operatør (admin) og en autentisert sesjon trenger ikke kontakt
     const bare = await world({ subjectContact: false });
     expect(await ask(bare, { via: "operator_cli", source: "" })).toMatchObject({ ok: true });
@@ -355,130 +393,209 @@ describe("C: en varsling som feiler er ALDRI stille (blocked_notification, forl�
   });
 });
 
-describe("D: rategrenser (subjekt, kilde, gulv-pause) og én åpen", () => {
-  const rate = async (w: World, atMs: number | null, source = "sess-a") => {
+describe("D: rategrenser (teller-lager for ALLE utfall, per klasse) og én åpen", () => {
+  /** Ett forsøk (tenanten og subjektet fra verdenen) på det injiserte tidspunktet; lesing OG skriving av teller-lageret følger samme klokke. */
+  const attempt = async (w: World, atMs: number | null, over: Partial<{ via: RecoveryInitiationChannel; source: string; person: string }> = {}) => {
     w.clock.ms = atMs;
-    return w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session", source });
+    return w.service.request({ tenant_id: w.org.tenant, person_id: over.person ?? w.cast.person, kind: "lost_device", via: over.via ?? "authenticated_session", source: over.source ?? "sess-a" });
   };
-  const requestedAtMs = async (id: string): Promise<number> => (await admin.query("SELECT (EXTRACT(EPOCH FROM requested_at) * 1000)::float8 AS ms FROM recovery_requests WHERE recovery_id = $1", [id])).rows[0].ms as number;
+  /** Avslutter en åpen recovery som operatør (admin; avbruddet har ingen autentisert vei lenger), så neste forsøk ikke møter åpen-sperren. */
+  const closeOpen = async (w: World, person = w.cast.person): Promise<void> => {
+    await admin.query("UPDATE recovery_requests SET state = 'cancelled', last_reason_code = 'cancelled_by_owner' WHERE tenant_id = $1 AND person_id = $2 AND state IN ('requested', 'notifying', 'cooling_off', 'awaiting_approval', 'approved')", [w.org.tenant, person]);
+  };
+  const BASE = Math.floor((Date.now() - 20 * 86_400_000) / 1000) * 1000;
+  const HOUR = 3_600_000;
+  const DAY = 86_400_000;
+  const members = async (w: World, n: number): Promise<SigningCast[]> => {
+    const out: SigningCast[] = [];
+    for (let i = 0; i < n; i += 1) {
+      const person = await newSigningCast(db, "mc4brec");
+      await admin.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2)", [person.person, w.org.tenant]);
+      out.push(person);
+    }
+    return out;
+  };
 
-  it("gulv-pausen: en ny forespørsel under 600 s etter den forrige nektes (±1 ms), også etter at den forrige er avsluttet; deretter er den åpen-sperren som gjelder", async () => {
-    const w = await world({ service: { clock: () => w.clock.ms as number } });
-    const first = await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session", source: "s" });
-    if (!first.ok) throw new Error("forventet ok");
-    const at = await requestedAtMs(first.recovery_id);
-    expect(await rate(w, at + 599_999)).toEqual({ ok: false, code: "recovery_pause" });
-    expect(await rate(w, at + 600_001)).toEqual({ ok: false, code: "already_open" });
-    expect(w.sink.kinds().filter((k) => k === "recovery_rate_limited")).toHaveLength(1);
+  it("gulv-pausen (autentisert klasse): en ny forespørsel under 600 s etter forrige FORSØK (alle utfall) nektes, ved nøyaktig 600 s går den; også en nektet forsøk starter pausen på nytt", async () => {
+    const w = await world();
+    let last = BASE;
+    expect(await attempt(w, last)).toMatchObject({ ok: true });
+    // under 600 s etter FORRIGE tikk er det pause, og hvert nektet forsøk er selv et tikk som starter pausen på nytt
+    for (const gap of [599_999, 1, 599_999]) {
+      last += gap;
+      expect(await attempt(w, last), `${gap} ms etter forrige tikk`).toEqual({ ok: false, code: "recovery_pause" });
+    }
+    // nøyaktig 600 s etter forrige tikk er pausen over: da er det åpen-sperren som gjelder (og forsøket telles som already_open)
+    last += 600_000;
+    expect(await attempt(w, last)).toEqual({ ok: false, code: "already_open" });
+    expect(w.sink.kinds().filter((k) => k === "recovery_rate_limited")).toHaveLength(3);
     const limited = await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.rate_limited);
-    expect(limited).toHaveLength(1);
+    expect(limited).toHaveLength(3);
     expect(limited[0]).toMatchObject({ decision: "DENY", reason: "recovery_pause", payload: { code: "recovery_pause" } });
+    expect(await attemptCount(db, w.org.tenant, { via: "authenticated_session" })).toBe(5);
+    expect(await attemptCount(db, w.org.tenant, { outcome: "rate_limited" })).toBe(3);
+    expect(await attemptCount(db, w.org.tenant, { outcome: "already_open" })).toBe(1);
+    expect(await attemptCount(db, w.org.tenant, { outcome: "started" })).toBe(1);
   });
 
-  it("subjekt: 3 forespørsler per døgn (alle tilstander teller); den 4. nektes (±1 ms rundt vinduet)", async () => {
-    const w = await world({ service: { clock: () => w.clock.ms as number } });
-    const ids: string[] = [];
-    for (let i = 0; i < 3; i += 1) {
-      const out = await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session", source: `s${i}` });
-      if (!out.ok) throw new Error(`forespørsel ${i}: ${out.code}`);
-      ids.push(out.recovery_id);
-      expect((await w.service.cancelBySubject({ tenant_id: w.org.tenant, person_id: w.cast.person }, out.recovery_id)).ok).toBe(true);
-      await shiftRecovery(db, w.org.tenant, out.recovery_id, 700);
-    }
-    const newest = await requestedAtMs(ids[2] as string);
-    const oldest = await requestedAtMs(ids[0] as string);
-    expect(await rate(w, newest + 700_000 + 1_000)).toEqual({ ok: false, code: "recovery_subject_rate_limited" });
-    // når den eldste er falt ut av døgnvinduet er det plass igjen (2 igjen i vinduet): ±1 ms
-    expect(await rate(w, oldest + 86_400_000 - 1)).toEqual({ ok: false, code: "recovery_subject_rate_limited" });
-    expect(await rate(w, oldest + 86_400_000 + 1)).toMatchObject({ ok: true });
+  it("subjekt (uautentisert klasse): 3 forsøk per døgn, ALLE utfall teller (også already_open); det 4. nektes, og vinduet er ekskluderende ved likhet (nøyaktig ett døgn gammelt teller ikke)", async () => {
+    const seed = async (): Promise<World> => {
+      const w = await world();
+      expect(await attempt(w, BASE, { via: "unauthenticated_web", source: "ip-1" })).toMatchObject({ ok: true });
+      for (const [i, outcome] of [[1, "already_open"], [2, "already_open"]] as const) {
+        expect(await attempt(w, BASE + i * 700_000, { via: "unauthenticated_web", source: `ip-${i + 1}` }), outcome).toEqual({ ok: false, code: "already_open" });
+      }
+      return w;
+    };
+    const w = await seed();
+    expect(await attemptCount(db, w.org.tenant, { via: "unauthenticated_web" })).toBe(3);
+    expect(await attempt(w, BASE + 3 * 700_000, { via: "unauthenticated_web", source: "ip-4" })).toEqual({ ok: false, code: "recovery_subject_rate_limited" });
+    // 1 ms før det eldste faller ut: fortsatt nådd; nøyaktig ved utløpet: to igjen i vinduet, så det er plass (egen verden: det nektede forsøket over er selv et tikk som starter pausen på nytt)
+    const edge = await seed();
+    expect(await attempt(edge, BASE + DAY - 1, { via: "unauthenticated_web", source: "ip-5" })).toEqual({ ok: false, code: "recovery_subject_rate_limited" });
+    const free = await seed();
+    expect(await attempt(free, BASE + DAY, { via: "unauthenticated_web", source: "ip-6" })).toEqual({ ok: false, code: "already_open" });
+    // kvoten er KUN for den uautentiserte klassen: tre uautentiserte forsøk fra en angriper stopper aldri en autentisert start (eller operatøren) for samme subjekt
+    const victim = await seed();
+    await closeOpen(victim);
+    expect(await attempt(victim, BASE + 4 * 700_000, { via: "authenticated_session", source: "sess-legit" })).toMatchObject({ ok: true });
   });
 
-  it("kilde: 5 forespørsler per time fra samme kilde (på tvers av subjekter i tenanten); den 6. nektes; en annen kilde og en annen tenant (samme kildestreng) påvirkes ikke", async () => {
+  it("kilde: 5 forsøk per time fra samme kilde (på tvers av subjekter i tenanten); det 6. nektes, vinduet er ekskluderende ved likhet; en annen kilde og en annen tenant (samme kildestreng) påvirkes ikke", async () => {
     const w = await world();
-    const members: SigningCast[] = [];
-    for (let i = 0; i < 6; i += 1) {
-      const person = await newSigningCast(db, "mc4brec");
-      await admin.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2)", [person.person, w.org.tenant]);
-      members.push(person);
-    }
-    const from = (index: number, source: string) => w.service.request({ tenant_id: w.org.tenant, person_id: (members[index] as SigningCast).person, kind: "lost_device", via: "authenticated_session", source });
-    for (let i = 0; i < 5; i += 1) expect((await from(i, "samme-kilde")).ok, `forespørsel ${i}`).toBe(true);
-    expect(await from(5, "samme-kilde")).toEqual({ ok: false, code: "recovery_source_rate_limited" });
-    expect((await from(5, "annen-kilde")).ok).toBe(true);
+    const people = await members(w, 8);
+    const from = (index: number, atMs: number, source: string) => attempt(w, atMs, { person: (people[index] as SigningCast).person, source });
+    for (let i = 0; i < 5; i += 1) expect((await from(i, BASE, "samme-kilde")).ok, `forespørsel ${i}`).toBe(true);
+    expect(await from(5, BASE + HOUR - 1, "samme-kilde")).toEqual({ ok: false, code: "recovery_source_rate_limited" });
+    // ved nøyaktig én time er de fem første falt ut av vinduet (kun det nektede forsøket står igjen)
+    expect((await from(6, BASE + HOUR, "samme-kilde")).ok).toBe(true);
+    expect((await from(7, BASE, "annen-kilde")).ok).toBe(true);
     const other = await world();
+    other.clock.ms = BASE;
     expect((await other.service.request({ tenant_id: other.org.tenant, person_id: other.cast.person, kind: "lost_device", via: "authenticated_session", source: "samme-kilde" })).ok).toBe(true);
-    // kilden gjelder bare innen vinduet: 1 ms etter at de første er falt ut (en time) er det plass igjen
-    const first = (await admin.query("SELECT (EXTRACT(EPOCH FROM min(requested_at)) * 1000)::float8 AS ms FROM recovery_requests WHERE tenant_id = $1 AND source_ref = $2", [w.org.tenant, createHash("sha256").update(`${w.org.tenant}|samme-kilde`).digest("hex")])).rows[0].ms as number;
-    w.clock.ms = first + 3_600_000 - 1;
-    expect(await from(5, "samme-kilde")).toEqual({ ok: false, code: "recovery_source_rate_limited" });
-  });
-
-  it("subjektvinduet er EKSKLUDERENDE ved likhet: en forespørsel som er nøyaktig ett døgn gammel teller ikke lenger (tidspunktene er festet til hele sekunder; ±1 ms skiller ikke `>` fra `>=`)", async () => {
-    const w = await world();
-    const base = Math.floor((Date.now() - 20 * 86_400_000) / 1000) * 1000;
-    for (let i = 0; i < 3; i += 1) {
-      const out = await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session", source: `likhet-${i}` });
-      if (!out.ok) throw new Error(`forespørsel ${i}: ${out.code}`);
-      expect((await w.service.cancelBySubject({ tenant_id: w.org.tenant, person_id: w.cast.person }, out.recovery_id)).ok).toBe(true);
-      await pinRequestedAt(db, w.org.tenant, out.recovery_id, base + i * 1000);
-    }
-    // 1 ms før det eldste faller ut: alle tre i vinduet (taket er nådd); nøyaktig ved utløpet: den eldste er ute (to i vinduet), så det er plass
-    expect(await rate(w, base + 86_400_000 - 1)).toEqual({ ok: false, code: "recovery_subject_rate_limited" });
-    expect(await rate(w, base + 86_400_000)).toMatchObject({ ok: true });
-  });
-
-  it("kildevinduet er EKSKLUDERENDE ved likhet: en forespørsel som er nøyaktig én time gammel fra samme kilde teller ikke lenger (festet til hele sekunder)", async () => {
-    const w = await world();
-    const members: SigningCast[] = [];
-    for (let i = 0; i < 6; i += 1) {
-      const person = await newSigningCast(db, "mc4brec");
-      await admin.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2)", [person.person, w.org.tenant]);
-      members.push(person);
-    }
-    const from = (index: number) => w.service.request({ tenant_id: w.org.tenant, person_id: (members[index] as SigningCast).person, kind: "lost_device", via: "authenticated_session", source: "likhet-kilde" });
-    const base = Math.floor((Date.now() - 3 * 3_600_000) / 1000) * 1000;
+    // kilden er skopet per tenant og per klasse: de fem tikkene over er `authenticated_session`, så en uautentisert start fra samme kildestreng er ikke berørt
+    const fresh = await world();
+    fresh.clock.ms = BASE;
     for (let i = 0; i < 5; i += 1) {
-      const out = await from(i);
-      if (!out.ok) throw new Error(`forespørsel ${i}: ${out.code}`);
-      await pinRequestedAt(db, w.org.tenant, out.recovery_id, base + i * 1000);
+      const [person] = await members(fresh, 1);
+      expect((await fresh.service.request({ tenant_id: fresh.org.tenant, person_id: (person as SigningCast).person, kind: "lost_device", via: "authenticated_session", source: "klasse-kilde" })).ok).toBe(true);
     }
-    w.clock.ms = base + 3_600_000 - 1;
-    expect(await from(5)).toEqual({ ok: false, code: "recovery_source_rate_limited" });
-    w.clock.ms = base + 3_600_000;
-    expect((await from(5)).ok).toBe(true);
+    expect(await fresh.service.request({ tenant_id: fresh.org.tenant, person_id: fresh.cast.person, kind: "lost_device", via: "unauthenticated_web", source: "klasse-kilde" })).toMatchObject({ ok: true });
+  });
+
+  it("tenant (uautentisert klasse): taket per time nektes uansett kilde og subjekt, og lageret vokser ALDRI forbi record_cap (taket er nådd, så forsøket telles ikke lenger); en autentisert start og operatøren er upåvirket", async () => {
+    const limits = { ...RECOVERY_RATE_DEFAULTS, per_subject: { max: 1000, window_s: 86_400 }, per_source: { max: 1000, window_s: 3_600 }, per_tenant: { max: 3, window_s: 3_600, record_cap: 5 }, platform: { max: 1000, window_s: 3_600 } };
+    const w = await world({ service: { limits } });
+    const people = await members(w, 8);
+    const unauth = (index: number) => attempt(w, BASE, { via: "unauthenticated_web", person: (people[index] as SigningCast).person, source: `ip-${index}` });
+    // medlemmene har ingen kontakt: `no_contact` er et UTFALL som teller (alle utfall) uten å sende noe
+    for (let i = 0; i < 3; i += 1) expect(await unauth(i), `forsøk ${i}`).toEqual({ ok: false, code: "no_contact" });
+    expect(await unauth(3)).toEqual({ ok: false, code: "recovery_tenant_rate_limited" });
+    expect(await unauth(4)).toEqual({ ok: false, code: "recovery_tenant_rate_limited" });
+    // record_cap = 5: de to nektede er tikk nr. 4 og 5, de neste telles ikke lenger
+    expect(await attemptCount(db, w.org.tenant, { via: "unauthenticated_web" })).toBe(5);
+    for (let i = 5; i < 8; i += 1) expect(await unauth(i)).toEqual({ ok: false, code: "recovery_tenant_rate_limited" });
+    expect(await attemptCount(db, w.org.tenant, { via: "unauthenticated_web" })).toBe(5);
+    expect(w.transport.sent).toEqual([]);
+    // en autentisert start for subjektet er upåvirket av flommen, og operatøren er unntatt
+    expect(await attempt(w, BASE + HOUR, { via: "authenticated_session", source: "sess-legit" })).toMatchObject({ ok: true });
+    expect(await attempt(w, BASE + HOUR, { via: "operator_cli", source: "" })).toMatchObject({ ok: false, code: "already_open" });
+    // vinduet er en time: etter det er det plass igjen
+    expect(await attempt(w, BASE + 2 * HOUR, { via: "unauthenticated_web", person: (people[0] as SigningCast).person, source: "ip-0" })).toEqual({ ok: false, code: "no_contact" });
+  });
+
+  it("plattform (uautentisert klasse, kun i prosessen): startene som faktisk sender varsler er begrenset per time uansett tenant; en autentisert start og operatøren er upåvirket", async () => {
+    const limits = { ...RECOVERY_RATE_DEFAULTS, platform: { max: 2, window_s: 3_600 } };
+    const a = await world({ service: { limits } });
+    // telleren er ÉN instans sin (i prosessen): tre forskjellige personer i ÉN verden, alle med kontakt
+    const people = await members(a, 3);
+    for (const person of people) {
+      const key = recoveryContactSecretKey(a.org.tenant, person.person);
+      await addActiveContact(db, a.org.tenant, person.person, "telegram", PATH, key);
+      a.secrets.set(PATH, key, SUBJECT_CHAT);
+    }
+    const go = (index: number) => attempt(a, BASE, { via: "unauthenticated_web", person: (people[index] as SigningCast).person, source: `ip-${index}` });
+    expect(await go(0)).toMatchObject({ ok: true });
+    expect(await go(1)).toMatchObject({ ok: true });
+    expect(await go(2)).toEqual({ ok: false, code: "recovery_platform_rate_limited" });
+    expect((await attempt(a, BASE + 1_000, { via: "authenticated_session", source: "sess-ok" })).ok).toBe(true);
+    // vinduet er en time: nøyaktig en time etter de to første er plassen frigjort
+    expect(await attempt(a, BASE + HOUR, { via: "unauthenticated_web", person: (people[2] as SigningCast).person, source: "ip-9" })).toMatchObject({ ok: true });
+  });
+
+  it("operatør (operator_cli) er UNNTATT subjekt-, kilde- og pausegrensene (en angriper kan aldri sperre en nødstart) og telles ikke; revisjon beholdes", async () => {
+    const w = await world();
+    // tre uautentiserte forsøk (alle utfall) fyller subjektkvoten og pausen
+    expect(await attempt(w, BASE, { via: "unauthenticated_web", source: "ip-1" })).toMatchObject({ ok: true });
+    expect(await attempt(w, BASE + 700_000, { via: "unauthenticated_web", source: "ip-2" })).toEqual({ ok: false, code: "already_open" });
+    expect(await attempt(w, BASE + 1_400_000, { via: "unauthenticated_web", source: "ip-3" })).toEqual({ ok: false, code: "already_open" });
+    expect(await attempt(w, BASE + 1_400_001, { via: "unauthenticated_web", source: "ip-4" })).toEqual({ ok: false, code: "recovery_pause" });
+    const before = await attemptCount(db, w.org.tenant);
+    // operatøren avløser den ubekreftede forespørselen og går rett gjennom
+    const out = await attempt(w, BASE + 1_400_002, { via: "operator_cli", source: "" });
+    expect(out).toMatchObject({ ok: true });
+    expect(await attemptCount(db, w.org.tenant)).toBe(before);
+    expect(await attemptCount(db, w.org.tenant, { via: "operator_cli" })).toBe(0);
+    expect((await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.requested)).at(-1)).toMatchObject({ payload: { via: "operator_cli" } });
+    // ... og en andre operatørstart rett etter får åpen-sperren (ikke en rategrense)
+    expect(await attempt(w, BASE + 1_400_003, { via: "operator_cli", source: "" })).toEqual({ ok: false, code: "already_open" });
   });
 
   it("én åpen per subjekt: en andre mens en er åpen gir already_open (databasens unike indeks; revisjon og signal), og etter at den første er avsluttet kan en ny startes", async () => {
-    const w = await world({ service: { clock: () => w.clock.ms as number } });
-    const first = await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session", source: "a" });
+    const w = await world();
+    const first = await attempt(w, BASE, { source: "a" });
     if (!first.ok) throw new Error("forventet ok");
-    const at = await requestedAtMs(first.recovery_id);
-    expect(await rate(w, at + 700_000, "b")).toEqual({ ok: false, code: "already_open" });
+    expect(await attempt(w, BASE + 700_000, { source: "b" })).toEqual({ ok: false, code: "already_open" });
     expect((await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.blocked)).at(-1)).toMatchObject({ reason: "already_open", payload: { code: "already_open" } });
     expect(w.sink.kinds()).toContain("recovery_conflict");
-    await w.service.cancelBySubject({ tenant_id: w.org.tenant, person_id: w.cast.person }, first.recovery_id);
-    expect(await rate(w, at + 700_000, "c")).toMatchObject({ ok: true });
+    await closeOpen(w);
+    expect(await attempt(w, BASE + 1_400_000, { source: "c" })).toMatchObject({ ok: true });
     // databasen alene stopper en duplikat selv om koden ikke gjorde det
     await expect(admin.query("INSERT INTO recovery_requests (tenant_id, recovery_id, person_id, kind, initiated_via, cooling_off_s, expires_at, correlation) VALUES ($1, 'rec-00000000-0000-0000-0000-00000000aaaa', $2, 'lost_device', 'operator_cli', 86400, now() + interval '8 days', 'corr-duplikat-1')", [w.org.tenant, w.cast.person])).rejects.toMatchObject({ code: "23505" });
   });
+
+  it("teller-lageret: kun KJENTE tenanter får rader (en ukjent tenant gir aldri en rad), referansene er HMAC (aldri en rå id), og tick rydder rader eldre enn 25 timer og røper ikke antall for andre", async () => {
+    const w = await world();
+    expect(await attempt(w, null, { via: "unauthenticated_web", source: "203.0.113.9" })).toMatchObject({ ok: true });
+    // en ukjent tenant: ingen rad noe sted (FK ville uansett avvist den), og ingen feil ut
+    expect(await w.service.request({ tenant_id: "t-ukjent-mc4b", person_id: w.cast.person, kind: "lost_device", via: "unauthenticated_web", source: "x" })).toEqual({ ok: false, code: "membership_unusable" });
+    expect((await admin.query("SELECT count(*)::int AS n FROM recovery_attempts WHERE tenant_id = 't-ukjent-mc4b'")).rows[0].n).toBe(0);
+    const rows = (await admin.query("SELECT subject_ref, source_ref FROM recovery_attempts WHERE tenant_id = $1", [w.org.tenant])).rows;
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows)).not.toContain(w.cast.person);
+    // rydding: en rad som er 26 timer gammel slettes av tick, en 24 timer gammel står igjen (subjektvinduet er 24 t)
+    await shiftAttempts(db, w.org.tenant, 26 * 3_600);
+    const fresh = await world();
+    expect(await attempt(fresh, null, { via: "unauthenticated_web", source: "203.0.113.10" })).toMatchObject({ ok: true });
+    await shiftAttempts(db, fresh.org.tenant, 24 * 3_600);
+    const summary = await w.service.tick();
+    expect(summary.attempts_pruned).toBeGreaterThanOrEqual(1);
+    expect(await attemptCount(db, w.org.tenant)).toBe(0);
+    expect(await attemptCount(db, fresh.org.tenant)).toBe(1);
+  });
 });
 
-describe("E: avbrudd (subjekt og engangs-token)", () => {
-  it("subjektet avbryter selv: cancelled (cancelled_by_subject), revisjon og signal, org/plattform varsles (cancelled), og en annen persons forsøk finner ingenting", async () => {
+describe("E: avbrudd (KUN engangs-token, operatør og eier; det autentiserte avbruddet er fjernet)", () => {
+  it("det finnes INGEN autentisert avbruddsvei i tjenesten (en `limited` enhets passive grant kunne avbryte offerets legitime recovery): kun token, operatør (admin) og eier", async () => {
+    const w = await world();
+    expect((w.service as unknown as Record<string, unknown>)["cancelBySubject"]).toBeUndefined();
+    const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(w.service)).filter((name) => /cancel/i.test(name)).sort();
+    expect(methods).toEqual(["cancelWhere", "cancelWithToken"]);
+  });
+
+  it("token-avbruddet: cancelled (cancelled_by_token), revisjon og signal, plattformen og org-eier varsles (AVBRUTT, uten kode), og subjektet selv ser aldri en annen kode enn den fra utsendelsen", async () => {
     const w = await world();
     const out = await ask(w);
     if (!out.ok) throw new Error("forventet ok");
+    const token = tokenIn(w.transport.textsTo(SUBJECT_CHAT)[0] ?? "");
     const before = w.transport.sent.length;
-    expect(await w.service.cancelBySubject({ tenant_id: w.org.tenant, person_id: w.owner.person }, out.recovery_id)).toEqual({ ok: false });
-    expect(await w.service.cancelBySubject({ tenant_id: w.org.tenant, person_id: w.cast.person }, out.recovery_id)).toEqual({ ok: true });
-    expect(await rowOf(w.org.tenant, out.recovery_id)).toMatchObject({ state: "cancelled", last_reason_code: "cancelled_by_subject", cancel_token_used_at: null });
-    expect(await w.service.cancelBySubject({ tenant_id: w.org.tenant, person_id: w.cast.person }, out.recovery_id)).toEqual({ ok: false });
-    expect((await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.cancelled))[0]).toMatchObject({ decision: "ALLOW", reason: "cancelled_by_subject", payload: { state: "cancelled", code: "cancelled_by_subject" } });
-    expect(w.sink.signals.find((s) => s.kind === "recovery_cancelled")).toMatchObject({ code: "cancelled_by_subject", recovery_id: out.recovery_id });
+    expect(await w.service.cancelWithToken({ tenant_id: w.org.tenant, recovery_id: out.recovery_id, token })).toEqual({ ok: true });
+    expect(await rowOf(w.org.tenant, out.recovery_id)).toMatchObject({ state: "cancelled", last_reason_code: "cancelled_by_token" });
+    expect((await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.cancelled))[0]).toMatchObject({ decision: "ALLOW", reason: "cancelled_by_token", payload: { state: "cancelled", code: "cancelled_by_token" } });
+    expect(w.sink.signals.find((s) => s.kind === "recovery_cancelled")).toMatchObject({ code: "cancelled_by_token", recovery_id: out.recovery_id });
     const after = w.transport.sent.slice(before).map((s) => s.text);
     expect(after.length).toBeGreaterThanOrEqual(1);
-    for (const text of after) { expect(text).toContain("AVBRUTT"); expect(text).not.toContain("rct_"); }
-    expect((await notificationsOf(w.org.tenant, out.recovery_id)).filter((r) => r.purpose === "cancelled").length).toBe(0);
+    for (const text of after) { expect(text).toContain("AVBRUTT"); expect(text).not.toContain("rct_"); expect(text).not.toContain("rcf_"); }
   });
 
   it("engangs-token: avbryter ÉN gang; replay, feil token, token for en annen recovery/tenant og en terminal recovery gir ALLE det samme svaret (`ok: false`)", async () => {
@@ -563,13 +680,19 @@ describe("F: tick (nedkjøling utløpt, utløp, gammel requested/notifying)", ()
     expect((await rowOf(staged.org.tenant, second.recovery_id))["state"]).toBe("expired");
   });
 
-  it("en `notifying`-rad som står igjen (prosessen døde midt i utsendelsen) blokkeres etter 5 min: utfallet er ukjent og er aldri stille", async () => {
+  it("en `notifying`-rad som står igjen (prosessen døde midt i utsendelsen) blokkeres først etter 15 min (mange mottakere x to forsøk x 10 s kan overstige de gamle fem minuttene): utfallet er ukjent og er aldri stille", async () => {
     const w = await world();
     const out = await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session", source: "s" });
     if (!out.ok) throw new Error("forventet ok");
     await admin.query("UPDATE recovery_requests SET state = 'notifying' WHERE recovery_id = $1", [out.recovery_id]);
     await admin.query("ALTER TABLE recovery_requests DISABLE TRIGGER recovery_requests_guard");
     await admin.query("UPDATE recovery_requests SET updated_at = updated_at - interval '6 minutes' WHERE recovery_id = $1", [out.recovery_id]);
+    await admin.query("ALTER TABLE recovery_requests ENABLE TRIGGER recovery_requests_guard");
+    // 6 minutter: utsendelsen kan fortsatt pågå (en tung kø er ikke en hengt prosess)
+    expect((await w.service.tick()).blocked).toBe(0);
+    expect((await rowOf(w.org.tenant, out.recovery_id))["state"]).toBe("notifying");
+    await admin.query("ALTER TABLE recovery_requests DISABLE TRIGGER recovery_requests_guard");
+    await admin.query("UPDATE recovery_requests SET updated_at = updated_at - interval '10 minutes' WHERE recovery_id = $1", [out.recovery_id]);
     await admin.query("ALTER TABLE recovery_requests ENABLE TRIGGER recovery_requests_guard");
     expect((await w.service.tick()).blocked).toBeGreaterThanOrEqual(1);
     expect(await rowOf(w.org.tenant, out.recovery_id)).toMatchObject({ state: "blocked_notification", last_reason_code: "notification_failed" });
@@ -594,17 +717,30 @@ describe("G: ingen PII, token eller kilde i noe lager", () => {
     const w = await world();
     const out = await ask(w, { via: "unauthenticated_web", source: "198.51.100.23" });
     if (!out.ok) throw new Error("forventet ok");
-    const token = tokenIn(w.transport.textsTo(SUBJECT_CHAT)[0] ?? "");
+    const subjectText = w.transport.textsTo(SUBJECT_CHAT)[0] ?? "";
+    const token = tokenIn(subjectText);
+    const confirmToken = confirmTokenIn(subjectText);
+    expect(confirmToken).toMatch(RECOVERY_CONFIRM_TOKEN_RE);
+    // begge kodene er bekreftet og avbrutt gjennom de ENE veiene (koden fra meldingen), så alle lagre har sett hele flyten
+    await w.service.confirmWithToken({ tenant_id: w.org.tenant, recovery_id: out.recovery_id, token: confirmToken });
     await w.service.cancelWithToken({ tenant_id: w.org.tenant, recovery_id: out.recovery_id, token });
     const stores = [
       JSON.stringify((await admin.query("SELECT * FROM audit_events WHERE tenant_id = $1", [w.org.tenant])).rows),
       JSON.stringify((await admin.query("SELECT * FROM recovery_requests WHERE tenant_id = $1", [w.org.tenant])).rows),
       JSON.stringify((await admin.query("SELECT * FROM recovery_notifications WHERE tenant_id = $1", [w.org.tenant])).rows),
+      JSON.stringify((await admin.query("SELECT * FROM recovery_attempts WHERE tenant_id = $1", [w.org.tenant])).rows),
       JSON.stringify((await admin.query("SELECT * FROM recovery_contacts WHERE tenant_id = $1", [w.org.tenant])).rows),
       JSON.stringify(w.sink.signals)
     ].join("\n");
-    for (const secret of [PLATFORM_CHAT, SUBJECT_CHAT, OWNER_CHAT, BOT_CREDENTIAL, "198.51.100.23", token, `sess-${w.org.session}`]) expect(stores, secret).not.toContain(secret);
+    for (const secret of [PLATFORM_CHAT, SUBJECT_CHAT, OWNER_CHAT, BOT_CREDENTIAL, "198.51.100.23", token, confirmToken, `sess-${w.org.session}`, w.cast.person]) {
+      // personen står i klartekst i revisjonen og recovery-raden (id-ene er pekere); de øvrige hemmelighetene aldri
+      if (secret === w.cast.person) continue;
+      expect(stores, secret).not.toContain(secret);
+    }
     expect(stores).not.toMatch(/rct_[0-9a-f]{8}/);
+    expect(stores).not.toMatch(/rcf_[0-9a-f]{8}/);
+    // teller-lageret har aldri personen eller kilden i klartekst
+    expect(JSON.stringify((await admin.query("SELECT * FROM recovery_attempts WHERE tenant_id = $1", [w.org.tenant])).rows)).not.toContain(w.cast.person);
   });
 
   it("pekeren i recovery_contacts er den ENESTE kontaktinformasjonen databasen har (sti og nøkkelnavn), og tjenestens objekter gjengir aldri en adresse", async () => {

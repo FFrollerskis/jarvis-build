@@ -160,7 +160,7 @@ export class RecoveryContactService {
     const oldAddress = await this.addressOf(previous);
     let notified = false;
     if (oldAddress !== null) {
-      const text = renderRecoveryContactChangeMessage({ occurred_at: new Date().toISOString(), cancel_token: changeToken, contact_id: contactId });
+      const text = renderRecoveryContactChangeMessage({ tenant_id: input.tenant_id, occurred_at: new Date().toISOString(), cancel_token: changeToken, contact_id: contactId });
       notified = (await this.options.notifier.deliver({ role: "subject", contact_id: previous.contact_id, kind: previous.channel_kind, address: oldAddress }, text)).ok;
     }
     if (!notified) {

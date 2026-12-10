@@ -90,8 +90,10 @@ export const CORE_ENV = [
   // nekter api og worker å starte). `JARVIS_MC_SWITCH_STEPUP=always` skjerper step-up til HVER org-switch (ukjent verdi stopper oppstarten når flagget er PÅ). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_ORG_SESSIONS",
   // WP-MC4b (HF3 MC-4 del b): recovery (tapt enhet, ny passnøkkel, kontogjenoppretting, succession) med uavhengig varsling, nedkjøling og godkjenning. `off` (standard; tom/usatt = off) eller `on`. En ukjent verdi, PÅ uten medlemskap v2/device trust eller en ugyldig nedkjøling
-  // (`JARVIS_MC_RECOVERY_COOLING_OFF_S`, 3600 til 2592000) stopper api OG worker (kun koden i meldingen). KREVER migrasjon 167 (api sjekker). Rutene finnes kun i api. Ingen hemmeligheter - kun flagg og et tall.
+  // (`JARVIS_MC_RECOVERY_COOLING_OFF_S`, 3600 til 2592000) eller en ugyldig bekreftelsesfrist (`JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S`, 3600 til 604800) stopper api OG worker (kun koden i meldingen). KREVER migrasjon 167 (api sjekker). Rutene finnes kun i api.
+  // Ingen hemmeligheter - kun flagg og tall (serverhemmeligheten `JARVIS_RECOVERY_SOURCE_KEY` står kun i api, se `SERVICE_ENV.api`).
   "JARVIS_MC_RECOVERY",
+  "JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S",
   "JARVIS_MC_RECOVERY_COOLING_OFF_S",
   "JARVIS_MC_SWITCH_STEPUP",
   "JARVIS_OWNER_EXTRA_TENANTS",
@@ -533,7 +535,10 @@ export const SERVICE_ENV = {
     // WP-MC13a (HF3 MC-13 del a, DV7): Security Event Plane + UAVHENGIG varslingskanal. api-only (workeren er uendret). DORMANT: `JARVIS_MC_SECEVENTS` er bryteren (kun eksakt `true` slår på; tom/usatt/`false` = AV, identisk med main; alt annet
     // nekter oppstart). De fem `JARVIS_SECEVENTS_*` er kanalens kontakt og nøkkel (mottaker, avsender, konto, nøkkel): de ligger BEVISST utenfor tilkoblingsregisteret og leses fra miljøet (eller hemmelighetsleverandøren) ved hver sending, aldri
     // fra databasen. NØKKELEN (`JARVIS_SECEVENTS_CREDENTIAL`) er en hemmelighet og står kun i api (vakt: `wpmc13a-startup-wiring.test.ts`); den gjengis aldri i logg, revisjon eller feilmelding.
-    "JARVIS_MC_SECEVENTS", "JARVIS_SECEVENTS_CHANNEL", "JARVIS_SECEVENTS_RECIPIENT", "JARVIS_SECEVENTS_SENDER", "JARVIS_SECEVENTS_ACCOUNT", "JARVIS_SECEVENTS_CREDENTIAL"],
+    "JARVIS_MC_SECEVENTS", "JARVIS_SECEVENTS_CHANNEL", "JARVIS_SECEVENTS_RECIPIENT", "JARVIS_SECEVENTS_SENDER", "JARVIS_SECEVENTS_ACCOUNT", "JARVIS_SECEVENTS_CREDENTIAL",
+    // WP-MC4b (fiks-runde 1, A-HIGH-1/B-H1, A-L6): HMAC-nøkkelen (minst 32 tegn; valgfri) forsøkslageret avleder kilde-/subjektreferansene med, så ingen rå IP eller id lagres. Api-only (workeren har ingen recovery-rute): en hemmelighet som aldri
+    // gjengis i logg, revisjon eller feilmelding. Usatt = en tilfeldig nøkkel per prosess (tellerne nullstilles ved omstart).
+    "JARVIS_RECOVERY_SOURCE_KEY"],
   worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER", "JARVIS_JOB_IMAGE", "JARVIS_JOB_NETWORK", "JARVIS_JOB_EGRESS_PROXY",
     // WP-C1 (D-32 / Q-45a): vertsside job-runner (JARVIS_JOB_RUNNER=host). Socket-katalogen og tokenfilen monteres inn via infra/job-runner/docker-compose.job-runner.yml
     // (valgfri override) - uten den, og med tomme verdier her, feiler hver kodejobb lukket som før.

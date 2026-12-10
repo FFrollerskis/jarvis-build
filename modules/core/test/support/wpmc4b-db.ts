@@ -111,7 +111,8 @@ export async function shiftRecovery(db: Mc3Db, tenant: string, recoveryId: strin
     await client.query("ALTER TABLE recovery_requests DISABLE TRIGGER recovery_requests_guard");
     await client.query(
       `UPDATE recovery_requests SET requested_at = requested_at - make_interval(secs => $3::int), expires_at = expires_at - make_interval(secs => $3::int),
-         cooling_off_until = cooling_off_until - make_interval(secs => $3::int), updated_at = updated_at - make_interval(secs => $3::int) WHERE tenant_id = $1 AND recovery_id = $2`,
+         cooling_off_until = cooling_off_until - make_interval(secs => $3::int), updated_at = updated_at - make_interval(secs => $3::int),
+         confirm_deadline = confirm_deadline - make_interval(secs => $3::int), contact_confirmed_at = contact_confirmed_at - make_interval(secs => $3::int) WHERE tenant_id = $1 AND recovery_id = $2`,
       [tenant, recoveryId, seconds]
     );
     await client.query("ALTER TABLE recovery_requests ENABLE TRIGGER recovery_requests_guard");
@@ -138,6 +139,7 @@ export async function pinRequestedAt(db: Mc3Db, tenant: string, recoveryId: stri
          expires_at = expires_at + (to_timestamp($3::double precision / 1000.0) - requested_at),
          cooling_off_until = cooling_off_until + (to_timestamp($3::double precision / 1000.0) - requested_at),
          updated_at = updated_at + (to_timestamp($3::double precision / 1000.0) - requested_at),
+         confirm_deadline = confirm_deadline + (to_timestamp($3::double precision / 1000.0) - requested_at),
          requested_at = to_timestamp($3::double precision / 1000.0)
        WHERE tenant_id = $1 AND recovery_id = $2`,
       [tenant, recoveryId, atMs]
@@ -150,6 +152,25 @@ export async function pinRequestedAt(db: Mc3Db, tenant: string, recoveryId: stri
   } finally {
     client.release();
   }
+}
+
+/** Flytter ALLE teller-tikk (`recovery_attempts`) for en tenant `seconds` bakover i tid (som admin; tabellen har ingen vakt). Brukes til å teste vinduene og ryddingen uten å vente. */
+export async function shiftAttempts(db: Mc3Db, tenant: string, seconds: number): Promise<void> {
+  await db.admin.query("UPDATE recovery_attempts SET at = at - make_interval(secs => $2::int) WHERE tenant_id = $1", [tenant, seconds]);
+}
+
+/** Setter tidspunktet for tenantens teller-tikk (eldste først) til NØYAKTIGE epoch-millisekunder (hele sekunder: ingen avrunding), slik at vindusgrensene kan treffes ved LIKHET. Som admin; tabellen har ingen vakt. */
+export async function pinAttempts(db: Mc3Db, tenant: string, atMs: readonly number[]): Promise<void> {
+  const rows = (await db.admin.query("SELECT attempt_id FROM recovery_attempts WHERE tenant_id = $1 ORDER BY at, attempt_id", [tenant])).rows as Array<{ attempt_id: string }>;
+  if (rows.length !== atMs.length) throw new Error(`pinAttempts: ${rows.length} tikk, ${atMs.length} tidspunkter`);
+  for (let i = 0; i < rows.length; i += 1) {
+    await db.admin.query("UPDATE recovery_attempts SET at = to_timestamp($3::double precision / 1000.0) WHERE tenant_id = $1 AND attempt_id = $2", [tenant, (rows[i] as { attempt_id: string }).attempt_id, atMs[i]]);
+  }
+}
+
+/** Antall teller-tikk for en tenant (valgfritt for en kanal og et utfall). */
+export async function attemptCount(db: Mc3Db, tenant: string, filter: { via?: string; outcome?: string } = {}): Promise<number> {
+  return (await db.admin.query("SELECT count(*)::int AS n FROM recovery_attempts WHERE tenant_id = $1 AND ($2::text IS NULL OR via = $2) AND ($3::text IS NULL OR outcome = $3)", [tenant, filter.via ?? null, filter.outcome ?? null])).rows[0].n as number;
 }
 
 /** Flytter bytte-nedkjølingen til en kontakt bakover (som admin, med kontaktvakten midlertidig av): `activate_after` settes `seconds` frem/tilbake i tid. Kun test; vakten settes alltid på igjen. */

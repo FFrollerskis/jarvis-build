@@ -116,7 +116,8 @@ export class PgCompanyLockRiskSource implements CompanyLockRiskSource {
       `SELECT
          (SELECT count(*) FROM audit_events a WHERE a.tenant_id = $1 AND a.person_id = $2 AND a.capability_class = 'D' AND a.decision = 'DENY'
              AND a.type IN ('authority.denied', 'tool.denied') AND COALESCE(a.payload ->> 'contract', '') <> 'none' AND a.at > now() - make_interval(secs => $4::int))::int AS class_d_denials,
-         EXISTS (SELECT 1 FROM recovery_requests r WHERE r.tenant_id = $1 AND r.person_id = $2 AND r.state IN ('requested', 'notifying', 'cooling_off', 'awaiting_approval', 'approved')) AS recovery_open,
+         EXISTS (SELECT 1 FROM recovery_requests r WHERE r.tenant_id = $1 AND r.person_id = $2 AND r.state IN ('requested', 'notifying', 'cooling_off', 'awaiting_approval', 'approved')
+                    AND NOT (r.initiated_via = 'unauthenticated_web' AND r.contact_confirmed_at IS NULL)) AS recovery_open,
          (SELECT EXTRACT(EPOCH FROM (now() - d.created_at))::double precision FROM devices d WHERE d.tenant_id = $1 AND d.device_id = $3) AS device_age_s,
          (SELECT count(*) FROM audit_events a WHERE a.tenant_id = $1 AND a.device_id = $3 AND a.type = 'device.trust_would_deny' AND a.at > now() - make_interval(secs => $5::int))::int AS trust_would_deny`,
       [input.tenant_id, input.person_id, input.device_id, RISK_CLASS_D_WINDOW_S, RISK_TRUST_WINDOW_S]

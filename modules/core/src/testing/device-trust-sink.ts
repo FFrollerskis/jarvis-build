@@ -21,6 +21,11 @@ export class RecordingDeviceTrustSignalSink implements DeviceTrustSignalSink {
     return Promise.resolve({ ...this.result });
   }
 
+  /** Som `handle` (porten recovery bruker: signalet på kallerens transaksjon). Ingen database: klienten røres ikke. */
+  handleOn(_client: unknown, raw: DeviceTrustSignal): Promise<DeviceTrustSignalResult> {
+    return this.handle(raw);
+  }
+
   /** Kopi av signalene i leveringsrekkefølge. */
   get signals(): readonly DeviceTrustSignal[] {
     return [...this.seen];

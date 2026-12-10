@@ -140,7 +140,8 @@ describe("A: signert godkjenning", () => {
     expect(await rowOf(w.org.tenant, id)).toMatchObject({ state: "denied", last_reason_code: "denied_by_owner" });
     expect(await w.admin.recordApproval({ tenant_id: w.org.tenant, recovery_id: id, approval: ownerApproval(w, id) })).toEqual({ ok: false, code: "recovery_not_awaiting" });
     expect((await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.denied)).at(-1)).toMatchObject({ decision: "DENY", reason: "denied_by_owner" });
-    expect(await w.service.cancelBySubject({ tenant_id: w.org.tenant, person_id: w.cast.person }, id)).toEqual({ ok: false });
+    // en avslått (terminal) recovery kan heller ikke avbrytes med en kode (ingen åpen rad)
+    expect(await w.service.cancelWithToken({ tenant_id: w.org.tenant, recovery_id: id, token: `rct_${"0".repeat(48)}` })).toEqual({ ok: false });
   });
 
   it("en godkjenning fra en org-eier i en ANNEN tenant (og en enhet som bare finnes der) avvises: tenant-bundet", async () => {

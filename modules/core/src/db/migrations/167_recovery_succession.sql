@@ -38,6 +38,11 @@ CREATE TABLE recovery_requests (
   -- SHA-256 (hex) av engangs-tokenet subjektet kan avbryte med (aldri tokenet selv).
   cancel_token_hash    text,
   cancel_token_used_at timestamptz,
+  -- Fiks-runde 1 (A-HIGH-1/B-H1): en UAUTENTISERT start (`unauthenticated_web`) nedgraderer ALDRI en enhet ved start; den varsler subjektets uavhengige kontakt med en avbryt-kode OG en bekreftelseskode (kun hashen lagres). Først når innehaveren bekrefter
+  -- (`contact_confirmed_at`, satt av databasens klokke i samme transaksjon som nedgraderingen) kan forløpet gå videre til `awaiting_approval`; uten bekreftelse innen `confirm_deadline` utløper det uten å ha rørt noe. Operatør-, succession- og autentiserte starter har ingen av disse.
+  confirm_token_hash   text,
+  contact_confirmed_at timestamptz,
+  confirm_deadline     timestamptz,
   verification_steps   text[]      NOT NULL DEFAULT '{}',
   completion_action    text,
   completion_result    text,
@@ -58,7 +63,7 @@ CREATE TABLE recovery_requests (
   CONSTRAINT recovery_requests_expiry_ck CHECK (expires_at > requested_at AND expires_at <= requested_at + interval '60 days'),
   CONSTRAINT recovery_requests_cooling_until_ck CHECK (cooling_off_until IS NULL OR cooling_off_until >= requested_at + make_interval(secs => cooling_off_s) - interval '1 second'),
   CONSTRAINT recovery_requests_token_ck CHECK (cancel_token_hash IS NULL OR cancel_token_hash ~ '^[0-9a-f]{64}$'),
-  CONSTRAINT recovery_requests_steps_ck CHECK (verification_steps <@ ARRAY['subject_contact_notified', 'org_owner_notified', 'platform_notified', 'cooling_off_elapsed', 'approval_recorded', 'custodian_quorum', 'identity_proof_recorded', 'completion_executed']::text[]),
+  CONSTRAINT recovery_requests_steps_ck CHECK (verification_steps <@ ARRAY['subject_contact_notified', 'org_owner_notified', 'platform_notified', 'contact_confirmed', 'cooling_off_elapsed', 'approval_recorded', 'custodian_quorum', 'identity_proof_recorded', 'completion_executed']::text[]),
   CONSTRAINT recovery_requests_completion_action_ck CHECK (completion_action IS NULL OR completion_action IN ('issue_enrollment_ticket', 'reset_passkey', 'issue_ticket_and_reset_passkey', 'grant_succession_capabilities')),
   CONSTRAINT recovery_requests_completion_result_ck CHECK (completion_result IS NULL OR completion_result IN ('ok', 'ticket_failed', 'idp_unavailable', 'idp_failed', 'membership_changed')),
   -- Succession (K7): en dokumentert trigger og et rolle-/identitetsbevis fra LUKKEDE lister er påkrevd, og kun succession har dem.
@@ -68,9 +73,14 @@ CREATE TABLE recovery_requests (
   CONSTRAINT recovery_requests_succession_ck CHECK ((kind = 'succession') = (succession_trigger IS NOT NULL AND proof_kind IS NOT NULL AND proof_ref IS NOT NULL) AND (kind = 'succession' OR (succession_trigger IS NULL AND proof_kind IS NULL AND proof_ref IS NULL))),
   CONSTRAINT recovery_requests_correlation_ck CHECK (correlation ~ '^[A-Za-z0-9_.:-]{8,64}$'),
   CONSTRAINT recovery_requests_reason_ck CHECK (last_reason_code IS NULL OR last_reason_code IN (
-    'requested', 'notifications_queued', 'notifications_delivered', 'notification_failed', 'no_recipient', 'cooling_off_elapsed', 'approved', 'completed', 'cancelled_by_subject', 'cancelled_by_token', 'cancelled_by_owner',
-    'denied_by_owner', 'denied_by_policy', 'expired', 'membership_changed', 'stale_request')),
-  CONSTRAINT recovery_requests_cancel_used_ck CHECK (cancel_token_used_at IS NULL OR (cancel_token_hash IS NOT NULL AND state = 'cancelled'))
+    'requested', 'notifications_queued', 'notifications_delivered', 'notification_failed', 'no_recipient', 'contact_confirmed', 'cooling_off_elapsed', 'approved', 'completed', 'cancelled_by_subject', 'cancelled_by_token', 'cancelled_by_owner',
+    'superseded_by_authenticated', 'denied_by_owner', 'denied_by_policy', 'expired', 'unconfirmed_expired', 'membership_changed', 'stale_request')),
+  CONSTRAINT recovery_requests_cancel_used_ck CHECK (cancel_token_used_at IS NULL OR (cancel_token_hash IS NOT NULL AND state = 'cancelled')),
+  -- Bekreftelsen finnes KUN for en uautentisert start: fristen er påkrevd for den (høyst 7 døgn, aldri etter levetiden), hashen er et SHA-256, og bare en uautentisert rad kan være bekreftet.
+  CONSTRAINT recovery_requests_confirm_token_ck CHECK (confirm_token_hash IS NULL OR (confirm_token_hash ~ '^[0-9a-f]{64}$' AND initiated_via = 'unauthenticated_web')),
+  CONSTRAINT recovery_requests_confirm_deadline_ck CHECK ((initiated_via = 'unauthenticated_web') = (confirm_deadline IS NOT NULL)
+    AND (confirm_deadline IS NULL OR (confirm_deadline > requested_at AND confirm_deadline <= requested_at + interval '7 days' AND confirm_deadline <= expires_at))),
+  CONSTRAINT recovery_requests_confirmed_ck CHECK (contact_confirmed_at IS NULL OR (initiated_via = 'unauthenticated_web' AND confirm_token_hash IS NOT NULL))
 );
 -- Én åpen recovery per (tenant, person): å åpne en ny mens en er åpen er en unik-brudd (23505), ikke en stille duplikat.
 CREATE UNIQUE INDEX recovery_requests_one_open_idx ON recovery_requests (tenant_id, person_id) WHERE state IN ('requested', 'notifying', 'cooling_off', 'awaiting_approval', 'approved');
@@ -106,7 +116,7 @@ CREATE TABLE recovery_notifications (
   CONSTRAINT recovery_notifications_tenant_fk FOREIGN KEY (tenant_id) REFERENCES tenants (tenant_id),
   CONSTRAINT recovery_notifications_role_ck CHECK (target_role IN ('subject', 'org_owner', 'platform')),
   CONSTRAINT recovery_notifications_kind_ck CHECK (channel_kind IN ('sms', 'telegram')),
-  CONSTRAINT recovery_notifications_purpose_ck CHECK (purpose IN ('requested', 'cancelled', 'approved', 'completed', 'succession_requested')),
+  CONSTRAINT recovery_notifications_purpose_ck CHECK (purpose IN ('requested', 'confirmed', 'cancelled', 'approved', 'completed', 'succession_requested')),
   CONSTRAINT recovery_notifications_state_ck CHECK (state IN ('queued', 'sent', 'failed')),
   CONSTRAINT recovery_notifications_contact_ck CHECK (contact_ref IS NULL OR (contact_ref ~ '^rcn-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')),
   CONSTRAINT recovery_notifications_code_ck CHECK (outcome_code IS NULL OR outcome_code ~ '^[a-z][a-z0-9_]{1,60}$'),
@@ -121,6 +131,38 @@ CREATE POLICY recovery_notifications_tenant ON recovery_notifications
   WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
 GRANT SELECT, INSERT, UPDATE ON recovery_notifications TO jarvis_app;
 REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON recovery_notifications FROM jarvis_app;
+
+-- jarvis-class: recovery_attempts ORG_OWNED
+-- Fiks-runde 1 (A-HIGH-1/B-H1, B-M1, A-L6): TELLER-LAGERET for forsøk på å starte en recovery (en rad per forsøk, ALLE utfall: også `already_open`, rategrense, ukjent subjekt og ingen kontakt). Det er IKKE bevis (revisjonen er sporet): det er en avgrenset, rydbar tellebasis for rategrensene, så en
+-- restart aldri nullstiller dem. Ingen rå IP, sesjons-id eller person-id: `source_ref` og `subject_ref` er HMAC-er (serverhemmelighet) og aldri reverserbare fra databasen alene. Raden holdes avgrenset av to ting: tjenesten lagrer ikke flere enn `record_cap` rader per tenant og klasse i vinduet (når taket er nådd er
+-- grensen uansett nådd), og `tick()` sletter rader eldre enn 25 timer. Operatør- og succession-starter lagres ikke (de er unntatt grensene). Ingen UPDATE: en rad er et teller-tikk.
+CREATE TABLE recovery_attempts (
+  tenant_id   text        NOT NULL REFERENCES tenants (tenant_id) ON DELETE CASCADE,
+  attempt_id  text        NOT NULL,
+  at          timestamptz NOT NULL DEFAULT clock_timestamp(),
+  via         text        NOT NULL,
+  subject_ref text,
+  source_ref  text,
+  outcome     text        NOT NULL,
+  PRIMARY KEY (tenant_id, attempt_id),
+  CONSTRAINT recovery_attempts_id_ck CHECK (attempt_id ~ '^att-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
+  CONSTRAINT recovery_attempts_via_ck CHECK (via IN ('unauthenticated_web', 'authenticated_session')),
+  CONSTRAINT recovery_attempts_subject_ck CHECK (subject_ref IS NULL OR subject_ref ~ '^[0-9a-f]{64}$'),
+  CONSTRAINT recovery_attempts_source_ck CHECK (source_ref IS NULL OR source_ref ~ '^[0-9a-f]{64}$'),
+  CONSTRAINT recovery_attempts_outcome_ck CHECK (outcome IN ('started', 'already_open', 'rate_limited', 'no_contact', 'membership_unusable', 'signal_failed'))
+);
+CREATE INDEX recovery_attempts_tenant_idx ON recovery_attempts (tenant_id, via, at);
+CREATE INDEX recovery_attempts_subject_idx ON recovery_attempts (tenant_id, via, subject_ref, at) WHERE subject_ref IS NOT NULL;
+CREATE INDEX recovery_attempts_source_idx ON recovery_attempts (tenant_id, via, source_ref, at) WHERE source_ref IS NOT NULL;
+
+ALTER TABLE recovery_attempts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE recovery_attempts FORCE ROW LEVEL SECURITY;
+CREATE POLICY recovery_attempts_tenant ON recovery_attempts
+  USING (tenant_id = current_setting('jarvis.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
+-- Runtime kan telle (INSERT) og rydde (DELETE) sine egne rader; aldri endre en (UPDATE) eller tømme tabellen.
+GRANT SELECT, INSERT, DELETE ON recovery_attempts TO jarvis_app;
+REVOKE UPDATE, TRUNCATE, REFERENCES, TRIGGER ON recovery_attempts FROM jarvis_app;
 
 -- jarvis-class: recovery_approvals ORG_OWNED
 CREATE TABLE recovery_approvals (
@@ -286,11 +328,14 @@ DECLARE
   approved  integer;
   denied    integer;
   undelivered integer;
-  delivered integer;
+  platform_sent integer;
+  subject_sent integer;
+  owner_sent integer;
   wrong_kind integer;
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NEW.state IS DISTINCT FROM 'requested' OR NEW.cooling_off_until IS NOT NULL OR NEW.cancel_token_hash IS NOT NULL OR NEW.cancel_token_used_at IS NOT NULL
+       OR NEW.confirm_token_hash IS NOT NULL OR NEW.contact_confirmed_at IS NOT NULL
        OR NEW.completion_action IS NOT NULL OR NEW.completion_result IS NOT NULL OR cardinality(NEW.verification_steps) <> 0 THEN
       RAISE EXCEPTION 'recovery_insert_state_invalid' USING ERRCODE = '23514';
     END IF;
@@ -304,7 +349,7 @@ BEGIN
   END IF;
   IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.recovery_id IS DISTINCT FROM OLD.recovery_id OR NEW.person_id IS DISTINCT FROM OLD.person_id OR NEW.kind IS DISTINCT FROM OLD.kind
      OR NEW.initiated_via IS DISTINCT FROM OLD.initiated_via OR NEW.source_ref IS DISTINCT FROM OLD.source_ref OR NEW.requested_at IS DISTINCT FROM OLD.requested_at
-     OR NEW.cooling_off_s IS DISTINCT FROM OLD.cooling_off_s OR NEW.expires_at IS DISTINCT FROM OLD.expires_at OR NEW.correlation IS DISTINCT FROM OLD.correlation
+     OR NEW.cooling_off_s IS DISTINCT FROM OLD.cooling_off_s OR NEW.expires_at IS DISTINCT FROM OLD.expires_at OR NEW.confirm_deadline IS DISTINCT FROM OLD.confirm_deadline OR NEW.correlation IS DISTINCT FROM OLD.correlation
      OR NEW.succession_trigger IS DISTINCT FROM OLD.succession_trigger OR NEW.proof_kind IS DISTINCT FROM OLD.proof_kind OR NEW.proof_ref IS DISTINCT FROM OLD.proof_ref THEN
     RAISE EXCEPTION 'recovery_identity_immutable' USING ERRCODE = '23514';
   END IF;
@@ -312,12 +357,23 @@ BEGIN
   IF NOT (NEW.verification_steps @> OLD.verification_steps) THEN
     RAISE EXCEPTION 'recovery_steps_shrink' USING ERRCODE = '23514';
   END IF;
-  -- Engangs-tokenet settes kun ved requested -> notifying og kan aldri byttes eller fjernes.
+  -- Engangs-tokenene (avbryt og bekreft) settes kun ved requested -> notifying og kan aldri byttes eller fjernes.
   IF NEW.cancel_token_hash IS DISTINCT FROM OLD.cancel_token_hash AND NOT (OLD.cancel_token_hash IS NULL AND OLD.state = 'requested' AND NEW.state = 'notifying') THEN
     RAISE EXCEPTION 'recovery_token_immutable' USING ERRCODE = '23514';
   END IF;
+  IF NEW.confirm_token_hash IS DISTINCT FROM OLD.confirm_token_hash AND NOT (OLD.confirm_token_hash IS NULL AND OLD.state = 'requested' AND NEW.state = 'notifying') THEN
+    RAISE EXCEPTION 'recovery_confirm_token_immutable' USING ERRCODE = '23514';
+  END IF;
   IF OLD.cancel_token_used_at IS NOT NULL AND NEW.cancel_token_used_at IS DISTINCT FROM OLD.cancel_token_used_at THEN
     RAISE EXCEPTION 'recovery_token_used_immutable' USING ERRCODE = '23514';
+  END IF;
+  -- Kontaktinnehaverens bekreftelse: kan settes ÉN gang, kun for en uautentisert start som har en bekreftelseskode, mens forløpet er varslet (`notifying`) eller nedkjøles (`cooling_off`) og FØR fristen; tidspunktet er databasens og kan aldri endres eller fjernes.
+  IF NEW.contact_confirmed_at IS DISTINCT FROM OLD.contact_confirmed_at THEN
+    IF OLD.contact_confirmed_at IS NOT NULL OR NEW.contact_confirmed_at IS NULL OR OLD.initiated_via <> 'unauthenticated_web' OR OLD.confirm_token_hash IS NULL
+       OR OLD.state NOT IN ('notifying', 'cooling_off') OR clock_timestamp() >= OLD.confirm_deadline THEN
+      RAISE EXCEPTION 'recovery_confirm_invalid' USING ERRCODE = '23514';
+    END IF;
+    NEW.contact_confirmed_at := clock_timestamp();
   END IF;
 
   IF NEW.state = OLD.state THEN
@@ -341,15 +397,19 @@ BEGIN
     RAISE EXCEPTION 'recovery_illegal_transition: % -> %', OLD.state, NEW.state USING ERRCODE = '23514';
   END IF;
 
-  -- En utløpt forespørsel kan kun merkes utløpt når utløpet faktisk er passert (databasens klokke).
-  IF NEW.state = 'expired' AND clock_timestamp() < OLD.expires_at THEN
+  -- En utløpt forespørsel kan kun merkes utløpt når utløpet faktisk er passert (databasens klokke), ELLER (en uautentisert start som aldri ble bekreftet) når bekreftelsesfristen er passert: da har ingen enhet vært rørt.
+  IF NEW.state = 'expired' AND clock_timestamp() < OLD.expires_at
+     AND NOT (OLD.initiated_via = 'unauthenticated_web' AND OLD.contact_confirmed_at IS NULL AND NEW.contact_confirmed_at IS NULL AND clock_timestamp() >= OLD.confirm_deadline) THEN
     RAISE EXCEPTION 'recovery_expiry_not_reached' USING ERRCODE = '23514';
   END IF;
-  -- Varslingen MÅ være levert før nedkjølingen starter (aldri stille): ingen rad kan stå igjen som ikke-levert, og minst én må være levert.
+  -- Varslingen MÅ være levert før nedkjølingen starter (aldri stille): ingen rad kan stå igjen som ikke-levert (unntatt subjektets rad for en succession: et dødt nummer skal ikke gjøre en nødarv umulig), plattformraden MÅ være levert,
+  -- en uautentisert start krever at subjektets rad er levert (den bærer kodene), og en succession krever minst én levert eier-varsling i tillegg til plattformen (en annen eiers rad eller subjektets: subjektet er selv en eier).
   IF NEW.state = 'cooling_off' THEN
-    SELECT count(*) FILTER (WHERE n.state <> 'sent'), count(*) FILTER (WHERE n.state = 'sent') INTO undelivered, delivered
+    SELECT count(*) FILTER (WHERE n.state <> 'sent' AND NOT (OLD.kind = 'succession' AND n.target_role = 'subject')), count(*) FILTER (WHERE n.state = 'sent' AND n.target_role = 'platform'),
+           count(*) FILTER (WHERE n.state = 'sent' AND n.target_role = 'subject'), count(*) FILTER (WHERE n.state = 'sent' AND n.target_role = 'org_owner')
+      INTO undelivered, platform_sent, subject_sent, owner_sent
       FROM recovery_notifications n WHERE n.tenant_id = OLD.tenant_id AND n.recovery_id = OLD.recovery_id AND n.purpose IN ('requested', 'succession_requested');
-    IF undelivered <> 0 OR delivered = 0 THEN
+    IF undelivered <> 0 OR platform_sent = 0 OR (OLD.initiated_via = 'unauthenticated_web' AND subject_sent = 0) OR (OLD.kind = 'succession' AND owner_sent + subject_sent = 0) THEN
       RAISE EXCEPTION 'recovery_notifications_not_delivered' USING ERRCODE = '23514';
     END IF;
     -- Nedkjølingen starter NÅ og slutter etter den valgte varigheten på databasens klokke; appen kan aldri velge sluttidspunktet.
@@ -359,6 +419,10 @@ BEGIN
   END IF;
   IF NEW.state = 'awaiting_approval' AND (OLD.cooling_off_until IS NULL OR OLD.cooling_off_until > clock_timestamp()) THEN
     RAISE EXCEPTION 'recovery_cooling_off_not_elapsed' USING ERRCODE = '23514';
+  END IF;
+  -- En UAUTENTISERT start kan ikke gå til godkjenning før kontaktinnehaveren har bekreftet (en angriper som kjenner (tenant, person) kan aldri få forløpet videre uten kontakten).
+  IF NEW.state = 'awaiting_approval' AND OLD.initiated_via = 'unauthenticated_web' AND NEW.contact_confirmed_at IS NULL THEN
+    RAISE EXCEPTION 'recovery_contact_not_confirmed' USING ERRCODE = '23514';
   END IF;
   IF NEW.state = 'approved' THEN
     needed := CASE WHEN OLD.kind = 'succession' THEN 2 ELSE 1 END;
@@ -372,9 +436,9 @@ BEGIN
   IF NEW.state = 'completed' AND (NEW.completion_action IS NULL OR NEW.completion_result IS DISTINCT FROM 'ok') THEN
     RAISE EXCEPTION 'recovery_completion_incomplete' USING ERRCODE = '23514';
   END IF;
-  -- En succession fullføres KUN ved å gi capabilities (og minst én finnes), og en vanlig recovery kan aldri fullføres med en capability-tildeling: handlingen følger kind (K7).
+  -- Fullføringshandlingen følger kind NØYAKTIG (K7, A-L7): tapt enhet = innrullingsbillett, ny passnøkkel = tilbakestilt passnøkkel, kontogjenoppretting = begge, succession = capabilities (og minst én finnes).
   IF NEW.state = 'completed' THEN
-    IF (OLD.kind = 'succession') <> (NEW.completion_action = 'grant_succession_capabilities') THEN
+    IF NEW.completion_action IS DISTINCT FROM (CASE OLD.kind WHEN 'lost_device' THEN 'issue_enrollment_ticket' WHEN 'new_passkey' THEN 'reset_passkey' WHEN 'account_recovery' THEN 'issue_ticket_and_reset_passkey' ELSE 'grant_succession_capabilities' END) THEN
       RAISE EXCEPTION 'recovery_completion_action_kind_mismatch' USING ERRCODE = '23514';
     END IF;
     IF OLD.kind = 'succession' AND NOT EXISTS (SELECT 1 FROM succession_capabilities c WHERE c.tenant_id = OLD.tenant_id AND c.recovery_id = OLD.recovery_id) THEN

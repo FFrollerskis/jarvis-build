@@ -4,10 +4,16 @@ import {
   RECOVERY_APPROVAL_WINDOW_S,
   RECOVERY_AUDIT_TYPES,
   RECOVERY_CANCEL_TOKEN_RE,
+  RECOVERY_CONFIRM_TOKEN_RE,
+  RECOVERY_CONFIRM_WINDOW_DEFAULT_S,
+  RECOVERY_CONFIRM_WINDOW_FLOOR_S,
+  RECOVERY_CONFIRM_WINDOW_MAX_S,
   RECOVERY_COOLING_OFF_DEFAULT_S,
   RECOVERY_COOLING_OFF_FLOOR_S,
   RECOVERY_COOLING_OFF_MAX_S,
   RECOVERY_CONTACT_CHANGE_COOLING_OFF_S,
+  RECOVERY_CONTACT_KEY_SLOTS,
+  RECOVERY_CONTACT_SECRET_KEY_RE,
   RECOVERY_CONTACT_STATES,
   RECOVERY_INITIATION_CHANNELS,
   RECOVERY_KINDS,
@@ -21,26 +27,35 @@ import {
   RECOVERY_STATES,
   RECOVERY_TERMINAL_STATES,
   RECOVERY_TRANSITIONS,
+  RECOVERY_VERIFICATION_STEPS,
   RecoveryMessageError,
   SELF_SERVICE_RECOVERY_KINDS,
   SUCCESSION_APPROVAL_WINDOW_S,
   SUCCESSION_COOLING_OFF_DEFAULT_S,
   SUCCESSION_COOLING_OFF_FLOOR_S,
   approvalsNeeded,
+  configuredConfirmWindowS,
   configuredCoolingOffS,
+  confirmWindowSeconds,
   coolingOffSeconds,
   evaluateRecoveryRateLimits,
   evaluateRecoveryTransition,
   hashRecoveryCancelToken,
+  hashRecoveryConfirmToken,
   isRecoveryKind,
   isRecoveryOpenState,
   isSelfServiceRecoveryKind,
   newRecoveryCancelToken,
+  newRecoveryConfirmToken,
   recoveryAuditPayload,
   recoveryConfigProblems,
+  isRecoveryContactSecretKeyFor,
+  recoveryContactSecretKey,
+  recoveryContactSecretKeys,
   recoveryContactTransition,
   recoveryLifetimeSeconds,
   recoveryMode,
+  recoveryRateScope,
   recoveryRef,
   recoverySignalOf,
   recoveryTransition,
@@ -87,6 +102,28 @@ describe("A: flagget JARVIS_MC_RECOVERY (eksakte verdier) og oppstartsregler", (
     // AV leser ikke varigheten (en ugyldig verdi er ikke en feil før recovery slås PÅ).
     expect(recoveryConfigProblems({ JARVIS_MC_RECOVERY: "off", JARVIS_MC_RECOVERY_COOLING_OFF_S: "x" })).toEqual([]);
   });
+
+  it("bekreftelsesfristen for en uautentisert start: heltall mellom gulvet (3600) og taket (604800), standard 86400; ellers oppstartsfeil; AV leser den ikke", () => {
+    const base = { JARVIS_MC_RECOVERY: "on", JARVIS_MC_MEMBERSHIP_V2: "true", JARVIS_MC_DEVICE_TRUST: "enforce" };
+    expect([RECOVERY_CONFIRM_WINDOW_DEFAULT_S, RECOVERY_CONFIRM_WINDOW_FLOOR_S, RECOVERY_CONFIRM_WINDOW_MAX_S]).toEqual([86_400, 3_600, 604_800]);
+    for (const ok of [undefined, "", "3600", "86400", "604800"]) expect(recoveryConfigProblems({ ...base, JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S: ok }), String(ok)).toEqual([]);
+    for (const bad of ["3599", "604801", "0", "-1", "1.5", "abc", " 3600", "3600 ", "9999999999"]) expect(recoveryConfigProblems({ ...base, JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S: bad }), bad).toEqual(["recovery_confirm_window_invalid"]);
+    expect(recoveryConfigProblems({ JARVIS_MC_RECOVERY: "off", JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S: "x" })).toEqual([]);
+    expect(configuredConfirmWindowS({ JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S: "7200" })).toBe(7200);
+    expect(configuredConfirmWindowS({})).toBeNull();
+    expect(confirmWindowSeconds(null)).toEqual({ ok: true, seconds: 86_400 });
+    expect(confirmWindowSeconds(3_600)).toEqual({ ok: true, seconds: 3_600 });
+    expect(confirmWindowSeconds(604_800)).toEqual({ ok: true, seconds: 604_800 });
+    for (const bad of [3_599, 604_801, 0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) expect(confirmWindowSeconds(bad), String(bad)).toEqual({ ok: false });
+  });
+
+  it("serverhemmeligheten til kildereferansen: usatt/tom er ok (tilfeldig nøkkel per prosess); minst 32 synlige tegn, aldri verdien i meldingen", () => {
+    const base = { JARVIS_MC_RECOVERY: "on", JARVIS_MC_MEMBERSHIP_V2: "true", JARVIS_MC_DEVICE_TRUST: "enforce" };
+    for (const ok of [undefined, "", "x".repeat(32), "A".repeat(64) + "-_.", "q".repeat(200)]) expect(recoveryConfigProblems({ ...base, JARVIS_RECOVERY_SOURCE_KEY: ok }), String(ok).slice(0, 8)).toEqual([]);
+    for (const bad of ["x".repeat(31), "x".repeat(201), `${"x".repeat(31)} `, `${"x".repeat(20)} ${"y".repeat(20)}`, `${"x".repeat(40)}\n`]) expect(recoveryConfigProblems({ ...base, JARVIS_RECOVERY_SOURCE_KEY: bad }), bad.slice(0, 8)).toEqual(["recovery_source_key_invalid"]);
+    expect(JSON.stringify(recoveryConfigProblems({ ...base, JARVIS_RECOVERY_SOURCE_KEY: "kort" }))).not.toContain("kort");
+    expect(recoveryConfigProblems({ JARVIS_MC_RECOVERY: "off", JARVIS_RECOVERY_SOURCE_KEY: "kort" })).toEqual([]);
+  });
 });
 
 describe("B: lukkede lister (håndskrevet)", () => {
@@ -98,8 +135,11 @@ describe("B: lukkede lister (håndskrevet)", () => {
     expect([...RECOVERY_TERMINAL_STATES]).toEqual(["completed", "denied", "cancelled", "expired", "blocked_notification"]);
     expect([...RECOVERY_INITIATION_CHANNELS]).toEqual(["authenticated_session", "unauthenticated_web", "operator_cli"]);
     expect([...RECOVERY_NOTIFICATION_ROLES]).toEqual(["subject", "org_owner", "platform"]);
-    expect([...RECOVERY_NOTIFICATION_PURPOSES]).toEqual(["requested", "cancelled", "approved", "completed", "succession_requested"]);
+    expect([...RECOVERY_NOTIFICATION_PURPOSES]).toEqual(["requested", "confirmed", "cancelled", "approved", "completed", "succession_requested"]);
     expect([...RECOVERY_CONTACT_STATES]).toEqual(["pending_test", "pending_change", "active", "superseded", "removed"]);
+    expect([...RECOVERY_VERIFICATION_STEPS]).toEqual([
+      "subject_contact_notified", "org_owner_notified", "platform_notified", "contact_confirmed", "cooling_off_elapsed", "approval_recorded", "custodian_quorum", "identity_proof_recorded", "completion_executed"
+    ]);
   });
 
   it("succession er aldri en selvbetjent kind", () => {
@@ -117,16 +157,20 @@ describe("B: lukkede lister (håndskrevet)", () => {
 
   it("årsakskodene og signalene er lukkede, og alle er `^[a-z0-9_]+$`", () => {
     for (const code of RECOVERY_REASON_CODES) expect(code).toMatch(/^[a-z][a-z0-9_]*$/);
-    expect(RECOVERY_REASON_CODES).toHaveLength(16);
+    expect(RECOVERY_REASON_CODES).toHaveLength(19);
+    expect([...RECOVERY_REASON_CODES]).toEqual([
+      "requested", "notifications_queued", "notifications_delivered", "notification_failed", "no_recipient", "contact_confirmed", "cooling_off_elapsed", "approved", "completed", "cancelled_by_subject", "cancelled_by_token", "cancelled_by_owner",
+      "superseded_by_authenticated", "denied_by_owner", "denied_by_policy", "expired", "unconfirmed_expired", "membership_changed", "stale_request"
+    ]);
     expect([...RECOVERY_SIGNAL_KINDS]).toEqual([
-      "recovery_started", "recovery_cancelled", "recovery_denied", "recovery_completed", "recovery_expired", "recovery_blocked_notification", "recovery_rate_limited", "recovery_conflict", "recovery_approval_recorded",
+      "recovery_started", "recovery_confirmed", "recovery_cancelled", "recovery_denied", "recovery_completed", "recovery_expired", "recovery_blocked_notification", "recovery_rate_limited", "recovery_conflict", "recovery_approval_recorded",
       "contact_changed", "contact_change_cancelled", "succession_started", "succession_completed", "succession_simulated"
     ]);
   });
 
   it("revisjonstypene er faste", () => {
     expect(RECOVERY_AUDIT_TYPES).toEqual({
-      requested: "recovery.requested", notified: "recovery.notified", cooling_off: "recovery.cooling_off", awaiting_approval: "recovery.awaiting_approval", cancelled: "recovery.cancelled", denied: "recovery.denied",
+      requested: "recovery.requested", contact_confirmed: "recovery.contact_confirmed", notified: "recovery.notified", cooling_off: "recovery.cooling_off", awaiting_approval: "recovery.awaiting_approval", cancelled: "recovery.cancelled", denied: "recovery.denied",
       approved: "recovery.approved", completed: "recovery.completed", blocked: "recovery.blocked", expired: "recovery.expired", rate_limited: "recovery.rate_limited",
       contact_changed: "recovery_contact.changed", contact_activated: "recovery_contact.activated", contact_change_cancelled: "recovery_contact.change_cancelled"
     });
@@ -185,9 +229,11 @@ describe("C: tilstandsmaskinen (alle 10 x 10 par, håndskrevet fasit)", () => {
 describe("D: forutsetningene per målets tilstand (samme regler som databasetriggeren)", () => {
   const NOW = Date.parse("2026-12-03T06:00:00.000Z");
   const facts = (patch: Partial<RecoveryTransitionFacts> & { from: RecoveryState; to: RecoveryState }): RecoveryTransitionFacts => ({
-    kind: "lost_device", now_ms: NOW, expires_at_ms: NOW + 10_000, cooling_off_until_ms: NOW - 1, notifications: { delivered: 1, undelivered: 0 },
+    kind: "lost_device", via: "authenticated_session", contact_confirmed: false, confirm_deadline_ms: null, now_ms: NOW, expires_at_ms: NOW + 10_000, cooling_off_until_ms: NOW - 1,
+    notifications: { undelivered: 0, platform_delivered: 1, subject_delivered: 0, owner_delivered: 0 },
     approvals: { approve: 1, deny: 0, non_custodian_approve: 1 }, completion: { action: "issue_enrollment_ticket", result: "ok" }, ...patch
   });
+  const sent = (over: Partial<RecoveryTransitionFacts["notifications"]> = {}): RecoveryTransitionFacts["notifications"] => ({ undelivered: 0, platform_delivered: 1, subject_delivered: 0, owner_delivered: 0, ...over });
 
   it("utløp: kun når utløpstidspunktet er nådd (>=; ±1 ms)", () => {
     expect(evaluateRecoveryTransition(facts({ from: "cooling_off", to: "expired", now_ms: NOW, expires_at_ms: NOW + 1 }))).toEqual({ ok: false, code: "expiry_not_reached" });
@@ -195,11 +241,39 @@ describe("D: forutsetningene per målets tilstand (samme regler som databasetrig
     expect(evaluateRecoveryTransition(facts({ from: "cooling_off", to: "expired", now_ms: NOW, expires_at_ms: NOW - 1 }))).toEqual({ ok: true });
   });
 
-  it("cooling_off: varslene må være levert (ingen i kø/feilet, minst ett levert)", () => {
+  it("utløp uten bekreftelse: en uautentisert start utløper også når bekreftelsesfristen er nådd (>=; ±1 ms), men aldri en bekreftet, en autentisert eller en uten frist", () => {
+    const unconfirmed = { from: "cooling_off", to: "expired", via: "unauthenticated_web", contact_confirmed: false, expires_at_ms: NOW + 86_400_000 } as const;
+    expect(evaluateRecoveryTransition(facts({ ...unconfirmed, confirm_deadline_ms: NOW + 1 }))).toEqual({ ok: false, code: "expiry_not_reached" });
+    expect(evaluateRecoveryTransition(facts({ ...unconfirmed, confirm_deadline_ms: NOW }))).toEqual({ ok: true });
+    expect(evaluateRecoveryTransition(facts({ ...unconfirmed, confirm_deadline_ms: NOW - 1 }))).toEqual({ ok: true });
+    expect(evaluateRecoveryTransition(facts({ ...unconfirmed, confirm_deadline_ms: null }))).toEqual({ ok: false, code: "expiry_not_reached" });
+    expect(evaluateRecoveryTransition(facts({ ...unconfirmed, confirm_deadline_ms: Number.NaN }))).toEqual({ ok: false, code: "expiry_not_reached" });
+    expect(evaluateRecoveryTransition(facts({ ...unconfirmed, confirm_deadline_ms: NOW - 1, contact_confirmed: true }))).toEqual({ ok: false, code: "expiry_not_reached" });
+    expect(evaluateRecoveryTransition(facts({ ...unconfirmed, confirm_deadline_ms: NOW - 1, via: "authenticated_session" }))).toEqual({ ok: false, code: "expiry_not_reached" });
+    expect(evaluateRecoveryTransition(facts({ ...unconfirmed, confirm_deadline_ms: NOW - 1, via: "operator_cli" }))).toEqual({ ok: false, code: "expiry_not_reached" });
+  });
+
+  it("cooling_off: varslene må være levert (ingen i kø/feilet, plattformraden levert)", () => {
     expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off" }))).toEqual({ ok: true });
-    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", notifications: { delivered: 0, undelivered: 0 } }))).toEqual({ ok: false, code: "notifications_not_delivered" });
-    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", notifications: { delivered: 3, undelivered: 1 } }))).toEqual({ ok: false, code: "notifications_not_delivered" });
-    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", notifications: { delivered: 0, undelivered: 2 } }))).toEqual({ ok: false, code: "notifications_not_delivered" });
+    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", notifications: sent({ platform_delivered: 0 }) }))).toEqual({ ok: false, code: "notifications_not_delivered" });
+    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", notifications: sent({ platform_delivered: 0, owner_delivered: 1, subject_delivered: 1 }) }))).toEqual({ ok: false, code: "notifications_not_delivered" });
+    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", notifications: sent({ undelivered: 1, platform_delivered: 3 }) }))).toEqual({ ok: false, code: "notifications_not_delivered" });
+    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", notifications: sent({ undelivered: 2, platform_delivered: 0 }) }))).toEqual({ ok: false, code: "notifications_not_delivered" });
+  });
+
+  it("cooling_off: en UAUTENTISERT start krever at subjektets rad er levert (den bærer kodene); en autentisert start krever det ikke", () => {
+    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", via: "unauthenticated_web", notifications: sent({ subject_delivered: 1 }) }))).toEqual({ ok: true });
+    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", via: "unauthenticated_web", notifications: sent({ subject_delivered: 0, owner_delivered: 2 }) }))).toEqual({ ok: false, code: "notifications_not_delivered" });
+    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", via: "operator_cli", notifications: sent({ subject_delivered: 0 }) }))).toEqual({ ok: true });
+    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", via: "authenticated_session", notifications: sent({ subject_delivered: 0 }) }))).toEqual({ ok: true });
+  });
+
+  it("cooling_off for en succession: minst én levert eier-varsling i tillegg til plattformen (en annen eiers rad ELLER subjektets: subjektet er selv en eier; subjektets rad er forsøkt men ikke blokkerende, og en ulevert subjektrad teller ikke som ulevert i tellingen)", () => {
+    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", kind: "succession", via: "operator_cli", notifications: sent({ owner_delivered: 1 }) }))).toEqual({ ok: true });
+    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", kind: "succession", via: "operator_cli", notifications: sent({ owner_delivered: 0, subject_delivered: 1 }) }))).toEqual({ ok: true });
+    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", kind: "succession", via: "operator_cli", notifications: sent({ owner_delivered: 0, subject_delivered: 0 }) }))).toEqual({ ok: false, code: "notifications_not_delivered" });
+    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", kind: "succession", via: "operator_cli", notifications: sent({ owner_delivered: 2, undelivered: 1 }) }))).toEqual({ ok: false, code: "notifications_not_delivered" });
+    expect(evaluateRecoveryTransition(facts({ from: "notifying", to: "cooling_off", kind: "succession", via: "operator_cli", notifications: sent({ owner_delivered: 1, platform_delivered: 0 }) }))).toEqual({ ok: false, code: "notifications_not_delivered" });
   });
 
   it("awaiting_approval: nedkjølingen må være utløpt (>=; ±1 ms), og en manglende sluttid nekter", () => {
@@ -208,6 +282,14 @@ describe("D: forutsetningene per målets tilstand (samme regler som databasetrig
     expect(evaluateRecoveryTransition(facts({ from: "cooling_off", to: "awaiting_approval", cooling_off_until_ms: NOW - 1 }))).toEqual({ ok: true });
     expect(evaluateRecoveryTransition(facts({ from: "cooling_off", to: "awaiting_approval", cooling_off_until_ms: null }))).toEqual({ ok: false, code: "cooling_off_not_elapsed" });
     expect(evaluateRecoveryTransition(facts({ from: "cooling_off", to: "awaiting_approval", cooling_off_until_ms: Number.NaN }))).toEqual({ ok: false, code: "cooling_off_not_elapsed" });
+  });
+
+  it("awaiting_approval: en UAUTENTISERT start må være bekreftet av kontaktinnehaveren (nedkjølingskoden går først); en autentisert start trenger ingen bekreftelse", () => {
+    const base = { from: "cooling_off", to: "awaiting_approval", via: "unauthenticated_web" } as const;
+    expect(evaluateRecoveryTransition(facts({ ...base, contact_confirmed: false }))).toEqual({ ok: false, code: "contact_not_confirmed" });
+    expect(evaluateRecoveryTransition(facts({ ...base, contact_confirmed: true }))).toEqual({ ok: true });
+    expect(evaluateRecoveryTransition(facts({ ...base, contact_confirmed: false, cooling_off_until_ms: NOW + 1 }))).toEqual({ ok: false, code: "cooling_off_not_elapsed" });
+    for (const via of ["authenticated_session", "operator_cli"] as const) expect(evaluateRecoveryTransition(facts({ ...base, via, contact_confirmed: false })), via).toEqual({ ok: true });
   });
 
   it("approved: vanlig recovery trenger 1, succession 2 distinkte custodians; et avslag blokkerer; succession godtar ikke en godkjenning fra en annen kategori", () => {
@@ -233,7 +315,7 @@ describe("D: forutsetningene per målets tilstand (samme regler som databasetrig
   });
 
   it("avbrutt og avslått har ingen forutsetninger; kanten avgjør først (en ulovlig kant gir kantkoden, ikke forutsetningskoden)", () => {
-    expect(evaluateRecoveryTransition(facts({ from: "cooling_off", to: "cancelled", notifications: { delivered: 0, undelivered: 0 } }))).toEqual({ ok: true });
+    expect(evaluateRecoveryTransition(facts({ from: "cooling_off", to: "cancelled", notifications: sent({ platform_delivered: 0 }) }))).toEqual({ ok: true });
     expect(evaluateRecoveryTransition(facts({ from: "awaiting_approval", to: "denied", approvals: { approve: 0, deny: 0, non_custodian_approve: 0 } }))).toEqual({ ok: true });
     expect(evaluateRecoveryTransition(facts({ from: "requested", to: "completed" }))).toEqual({ ok: false, code: "illegal_transition" });
     expect(evaluateRecoveryTransition(facts({ from: "completed", to: "cancelled" }))).toEqual({ ok: false, code: "terminal_state" });
@@ -287,17 +369,39 @@ describe("E: nedkjølingens gulv og levetid", () => {
 
 describe("F: rategrenser (>= og pause, ±1)", () => {
   const limits = RECOVERY_RATE_DEFAULTS;
-  const facts = (patch: Partial<{ subject_recent: number; source_recent: number; seconds_since_last_subject_attempt: number | null }> = {}) => ({ subject_recent: 0, source_recent: 0, seconds_since_last_subject_attempt: null, ...patch });
+  const facts = (patch: Partial<{ subject_recent: number; source_recent: number; tenant_recent: number; platform_recent: number; seconds_since_last_subject_attempt: number | null }> = {}) =>
+    ({ subject_recent: 0, source_recent: 0, tenant_recent: 0, platform_recent: 0, seconds_since_last_subject_attempt: null, ...patch });
 
-  it("standardene er pinnet (3 per subjekt per døgn, 5 per kilde per time, 600 s pause)", () => {
-    expect(RECOVERY_RATE_DEFAULTS).toEqual({ per_subject: { max: 3, window_s: 86_400 }, per_source: { max: 5, window_s: 3_600 }, floor_pause_s: 600 });
+  it("standardene er pinnet (3 per subjekt per døgn, 5 per kilde per time, 60 per tenant per time med tak 120 på lagrede rader, 120 per plattform per time, 600 s pause)", () => {
+    expect(RECOVERY_RATE_DEFAULTS).toEqual({
+      per_subject: { max: 3, window_s: 86_400 }, per_source: { max: 5, window_s: 3_600 }, per_tenant: { max: 60, window_s: 3_600, record_cap: 120 }, platform: { max: 120, window_s: 3_600 }, floor_pause_s: 600
+    });
   });
 
-  it("subjekt: 2 er ok, 3 er nådd; kilde: 4 er ok, 5 er nådd", () => {
+  it("subjekt: 2 er ok, 3 er nådd; kilde: 4 er ok, 5 er nådd; tenant: 59 er ok, 60 er nådd; plattform: 119 er ok, 120 er nådd", () => {
     expect(evaluateRecoveryRateLimits(facts({ subject_recent: 2 }))).toEqual({ ok: true });
     expect(evaluateRecoveryRateLimits(facts({ subject_recent: 3 }))).toEqual({ ok: false, code: "recovery_subject_rate_limited" });
     expect(evaluateRecoveryRateLimits(facts({ source_recent: 4 }))).toEqual({ ok: true });
     expect(evaluateRecoveryRateLimits(facts({ source_recent: 5 }))).toEqual({ ok: false, code: "recovery_source_rate_limited" });
+    expect(evaluateRecoveryRateLimits(facts({ tenant_recent: 59 }))).toEqual({ ok: true });
+    expect(evaluateRecoveryRateLimits(facts({ tenant_recent: 60 }))).toEqual({ ok: false, code: "recovery_tenant_rate_limited" });
+    expect(evaluateRecoveryRateLimits(facts({ platform_recent: 119 }))).toEqual({ ok: true });
+    expect(evaluateRecoveryRateLimits(facts({ platform_recent: 120 }))).toEqual({ ok: false, code: "recovery_platform_rate_limited" });
+  });
+
+  it("grensene gjelder per KLASSE: uautentisert = alle; autentisert sesjon = kilde og pause (aldri subjektkvote, tenant eller plattform); operatør og succession = INGEN (kan aldri sperres)", () => {
+    expect(recoveryRateScope("unauthenticated_web", "lost_device")).toEqual({ exempt: false, subject: true, source: true, tenant: true, platform: true, pause: true });
+    expect(recoveryRateScope("unauthenticated_web", "account_recovery")).toEqual({ exempt: false, subject: true, source: true, tenant: true, platform: true, pause: true });
+    expect(recoveryRateScope("authenticated_session", "lost_device")).toEqual({ exempt: false, subject: false, source: true, tenant: false, platform: false, pause: true });
+    for (const kind of RECOVERY_KINDS) expect(recoveryRateScope("operator_cli", kind), `operator ${kind}`).toEqual({ exempt: true, subject: false, source: false, tenant: false, platform: false, pause: false });
+    for (const via of RECOVERY_INITIATION_CHANNELS) expect(recoveryRateScope(via, "succession").exempt, `succession ${via}`).toBe(true);
+    const saturated = facts({ subject_recent: 99, source_recent: 99, tenant_recent: 999, platform_recent: 999, seconds_since_last_subject_attempt: 0 });
+    expect(evaluateRecoveryRateLimits(saturated, limits, recoveryRateScope("operator_cli", "lost_device"))).toEqual({ ok: true });
+    expect(evaluateRecoveryRateLimits(saturated, limits, recoveryRateScope("unauthenticated_web", "succession"))).toEqual({ ok: true });
+    const authenticated = recoveryRateScope("authenticated_session", "lost_device");
+    expect(evaluateRecoveryRateLimits(facts({ subject_recent: 99, tenant_recent: 999, platform_recent: 999 }), limits, authenticated)).toEqual({ ok: true });
+    expect(evaluateRecoveryRateLimits(facts({ source_recent: 5 }), limits, authenticated)).toEqual({ ok: false, code: "recovery_source_rate_limited" });
+    expect(evaluateRecoveryRateLimits(facts({ seconds_since_last_subject_attempt: 599 }), limits, authenticated)).toEqual({ ok: false, code: "recovery_pause" });
   });
 
   it("pausen: under 600 s siden forrige forsøk er pause, 600 s og over er ok; ingen forrige er ok", () => {
@@ -307,12 +411,16 @@ describe("F: rategrenser (>= og pause, ±1)", () => {
     expect(evaluateRecoveryRateLimits(facts({ seconds_since_last_subject_attempt: null }))).toEqual({ ok: true });
   });
 
-  it("rekkefølgen er pause, subjekt, kilde; ugyldige tall nekter (fail closed)", () => {
-    expect(evaluateRecoveryRateLimits(facts({ subject_recent: 9, source_recent: 9, seconds_since_last_subject_attempt: 1 }))).toEqual({ ok: false, code: "recovery_pause" });
-    expect(evaluateRecoveryRateLimits(facts({ subject_recent: 9, source_recent: 9 }))).toEqual({ ok: false, code: "recovery_subject_rate_limited" });
+  it("rekkefølgen er pause, subjekt, kilde, tenant, plattform; ugyldige tall nekter (fail closed)", () => {
+    expect(evaluateRecoveryRateLimits(facts({ subject_recent: 9, source_recent: 9, tenant_recent: 99, platform_recent: 999, seconds_since_last_subject_attempt: 1 }))).toEqual({ ok: false, code: "recovery_pause" });
+    expect(evaluateRecoveryRateLimits(facts({ subject_recent: 9, source_recent: 9, tenant_recent: 99, platform_recent: 999 }))).toEqual({ ok: false, code: "recovery_subject_rate_limited" });
+    expect(evaluateRecoveryRateLimits(facts({ source_recent: 9, tenant_recent: 99, platform_recent: 999 }))).toEqual({ ok: false, code: "recovery_source_rate_limited" });
+    expect(evaluateRecoveryRateLimits(facts({ tenant_recent: 99, platform_recent: 999 }))).toEqual({ ok: false, code: "recovery_tenant_rate_limited" });
     for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(evaluateRecoveryRateLimits(facts({ subject_recent: bad })).ok, `subject ${bad}`).toBe(false);
       expect(evaluateRecoveryRateLimits(facts({ source_recent: bad })).ok, `source ${bad}`).toBe(false);
+      expect(evaluateRecoveryRateLimits(facts({ tenant_recent: bad })).ok, `tenant ${bad}`).toBe(false);
+      expect(evaluateRecoveryRateLimits(facts({ platform_recent: bad })).ok, `platform ${bad}`).toBe(false);
     }
     expect(evaluateRecoveryRateLimits(facts({ seconds_since_last_subject_attempt: Number.NaN })).ok).toBe(false);
     expect(evaluateRecoveryRateLimits(facts({ subject_recent: 4 }), { ...limits, per_subject: { max: 5, window_s: 60 } })).toEqual({ ok: true });
@@ -332,6 +440,56 @@ describe("G: engangs-token for avbrudd", () => {
 
   it.each([undefined, null, "", "rct_", `rct_${"a".repeat(47)}`, `rct_${"a".repeat(49)}`, `rct_${"A".repeat(48)}`, `rcx_${"a".repeat(48)}`, ` rct_${"a".repeat(48)}`, `rct_${"a".repeat(48)} `, `rct_${"g".repeat(48)}`, 5, {}])("et ugyldig token (%j) gir ingen hash", (value) => {
     expect(hashRecoveryCancelToken(value)).toBeNull();
+  });
+
+  it("bekreftelseskoden er `rcf_` + 48 hex (192 bit), forskjellig hver gang, hashen er sha256, og en avbryt-kode er aldri en bekreftelseskode (og omvendt)", () => {
+    const a = newRecoveryConfirmToken();
+    const b = newRecoveryConfirmToken();
+    expect(a).toMatch(RECOVERY_CONFIRM_TOKEN_RE);
+    expect(a).toMatch(/^rcf_[0-9a-f]{48}$/);
+    expect(a).not.toBe(b);
+    const fixed = `rcf_${"b2".repeat(24)}`;
+    expect(hashRecoveryConfirmToken(fixed)).toBe(createHash("sha256").update(fixed).digest("hex"));
+    expect(hashRecoveryConfirmToken(a)).not.toBe(hashRecoveryConfirmToken(b));
+    expect(hashRecoveryConfirmToken(TOKEN)).toBeNull();
+    expect(hashRecoveryCancelToken(fixed)).toBeNull();
+    for (const bad of [undefined, null, "", "rcf_", `rcf_${"a".repeat(47)}`, `rcf_${"a".repeat(49)}`, `rcf_${"A".repeat(48)}`, ` rcf_${"a".repeat(48)}`, `rcf_${"a".repeat(48)} `, `rcf_${"g".repeat(48)}`, 5, {}]) {
+      expect(hashRecoveryConfirmToken(bad), JSON.stringify(bad)).toBeNull();
+    }
+  });
+});
+
+describe("G2: kontaktpekerens nøkkelnavn er avledet av (tenant, person)", () => {
+  it("formen er `RECOVERY_CONTACT_` + 16 store hex-tegn av sha256(tenant 0x1f person); to tenanter eller personer deler aldri nøkkel", () => {
+    const expected = (t: string, p: string): string => `RECOVERY_CONTACT_${createHash("sha256").update(`${t}\u001f${p}`).digest("hex").slice(0, 16).toUpperCase()}`;
+    expect(recoveryContactSecretKey("t-org-1", "p-1")).toBe(expected("t-org-1", "p-1"));
+    expect(recoveryContactSecretKey("t-org-1", "p-1")).toMatch(RECOVERY_CONTACT_SECRET_KEY_RE);
+    const keys = new Set([["t-org-1", "p-1"], ["t-org-1", "p-2"], ["t-org-2", "p-1"], ["t-org-", "1p-1"], ["t-org-1p", "-1"]].map(([t, p]) => recoveryContactSecretKey(t as string, p as string)));
+    expect(keys.size).toBe(5);
+    for (const bad of ["RECOVERY_CONTACT_", "RECOVERY_CONTACT_0123456789ABCDE", "RECOVERY_CONTACT_0123456789ABCDEF0", "RECOVERY_CONTACT_0123456789abcdef", "OTHER_0123456789ABCDEF", "SUBJECT_CHAT", ` RECOVERY_CONTACT_0123456789ABCDEF`]) {
+      expect(RECOVERY_CONTACT_SECRET_KEY_RE.test(bad), bad).toBe(false);
+    }
+  });
+
+  it("plassene 1 til 9 (en egen hemmelighet per SAMTIDIG kontakt: aktiv + ventende bytte) er avledet med plassnummeret i hashen; plass 0 er formelen over; alle 10 er forskjellige og bundet til (tenant, person)", () => {
+    const withSlot = (t: string, p: string, n: number): string => `RECOVERY_CONTACT_${createHash("sha256").update(`${t}\u001f${p}\u001f${n}`).digest("hex").slice(0, 16).toUpperCase()}`;
+    expect(recoveryContactSecretKey("t-org-1", "p-1", 0)).toBe(recoveryContactSecretKey("t-org-1", "p-1"));
+    for (let n = 1; n < RECOVERY_CONTACT_KEY_SLOTS; n += 1) expect(recoveryContactSecretKey("t-org-1", "p-1", n), `plass ${n}`).toBe(withSlot("t-org-1", "p-1", n));
+    const all = recoveryContactSecretKeys("t-org-1", "p-1");
+    expect(all).toHaveLength(RECOVERY_CONTACT_KEY_SLOTS);
+    expect(new Set(all).size).toBe(RECOVERY_CONTACT_KEY_SLOTS);
+    for (const key of all) {
+      expect(key).toMatch(RECOVERY_CONTACT_SECRET_KEY_RE);
+      expect(isRecoveryContactSecretKeyFor("t-org-1", "p-1", key)).toBe(true);
+      // aldri en annen persons eller tenants nøkkel
+      expect(isRecoveryContactSecretKeyFor("t-org-1", "p-2", key)).toBe(false);
+      expect(isRecoveryContactSecretKeyFor("t-org-2", "p-1", key)).toBe(false);
+    }
+    // plass 10 finnes ikke, og en ugyldig verdi er aldri en nøkkel
+    expect(isRecoveryContactSecretKeyFor("t-org-1", "p-1", recoveryContactSecretKey("t-org-1", "p-1", RECOVERY_CONTACT_KEY_SLOTS))).toBe(false);
+    for (const bad of [undefined, null, 5, "", "SUBJECT_CHAT", "RECOVERY_CONTACT_0123456789ABCDEF"]) expect(isRecoveryContactSecretKeyFor("t-org-1", "p-1", bad), String(bad)).toBe(false);
+    expect(isRecoveryContactSecretKeyFor(undefined, "p-1", all[0])).toBe(false);
+    expect(isRecoveryContactSecretKeyFor("t-org-1", undefined, all[0])).toBe(false);
   });
 });
 
@@ -361,9 +519,22 @@ describe("H: faste varselmaler (ren ASCII, én linje, ingen detaljer)", () => {
     }
   });
 
+  it("en UAUTENTISERT start: subjektet får bekreftelseskoden OG avbryt-koden (kun ved opprettelse); aldri til en annen mottaker, aldri for en succession eller en annen hendelse", () => {
+    const CONFIRM = `rcf_${"c3".repeat(24)}`;
+    expect(renderRecoveryMessage({ ...base, purpose: "requested", role: "subject", cancel_token: TOKEN, confirm_token: CONFIRM })).toBe(
+      `JARVIS GJENOPPRETTING; STARTET; type: lost_device; org: t-org-1; ref: ${REC}; bekreft-kode: ${CONFIRM}; avbryt-kode: ${TOKEN}; tid: 2026-12-03T06:00:00Z; er det deg? bekreft; ikke deg? avbryt na`
+    );
+    const bad = (patch: Record<string, unknown>) => () => renderRecoveryMessage({ ...base, purpose: "requested", role: "subject", cancel_token: TOKEN, confirm_token: CONFIRM, ...patch } as never);
+    for (const patch of [{ confirm_token: "rcf_kort" }, { confirm_token: TOKEN }, { confirm_token: `${CONFIRM}0` }, { confirm_token: 5 }, { purpose: "succession_requested", kind: "succession" }, { purpose: "cancelled" }, { role: "platform" }, { role: "org_owner" }, { cancel_token: undefined }]) {
+      expect(bad(patch), JSON.stringify(patch)).toThrow(RecoveryMessageError);
+    }
+    expect(renderRecoveryMessage({ ...base, purpose: "requested", role: "subject", cancel_token: TOKEN })).not.toContain("bekreft-kode");
+    expect(() => renderRecoveryMessage({ ...base, purpose: "confirmed", role: "platform", confirm_token: CONFIRM })).toThrow(RecoveryMessageError);
+  });
+
   it("hver hendelse har sin faste etikett", () => {
     const label = (purpose: (typeof RECOVERY_NOTIFICATION_PURPOSES)[number]) => renderRecoveryMessage({ ...base, purpose, role: "platform" }).split("; ")[1];
-    expect(RECOVERY_NOTIFICATION_PURPOSES.map(label)).toEqual(["STARTET", "AVBRUTT", "GODKJENT", "FULLFORT", "ARV STARTET"]);
+    expect(RECOVERY_NOTIFICATION_PURPOSES.map(label)).toEqual(["STARTET", "BEKREFTET", "AVBRUTT", "GODKJENT", "FULLFORT", "ARV STARTET"]);
   });
 
   it("en ugyldig form kaster `RecoveryMessageError` (aldri en melding med rå verdier): id, tidspunkt, token, tenant, kind, rolle og hendelse", () => {
@@ -383,10 +554,24 @@ describe("H: faste varselmaler (ren ASCII, én linje, ingen detaljer)", () => {
     expect(renderRecoveryContactTestMessage("7K3M9QWX2P")).toBe("JARVIS TEST av gjenopprettingskontakt; bekreftelseskode: 7K3M9QWX2P");
     for (const bad of ["", "7k3m9qwx2p", "7K3M9QWX2", "7K3M9QWX2PP", "7K3M9QWX2I", "7K3M9QWX2O", "7K3M9QWX2U", "7K3M9QWX2L"]) expect(() => renderRecoveryContactTestMessage(bad), bad).toThrow(RecoveryMessageError);
     const contact = "rcn-0f0e0d0c-0b0a-0908-0706-050403020100";
-    expect(renderRecoveryContactChangeMessage({ occurred_at: AT, cancel_token: TOKEN, contact_id: contact })).toBe(`JARVIS GJENOPPRETTING; KONTAKT ENDRES; ref: ${contact}; avbryt-kode: ${TOKEN}; tid: 2026-12-03T06:00:00Z; ikke deg? avbryt na`);
-    expect(() => renderRecoveryContactChangeMessage({ occurred_at: AT, cancel_token: "rct_x", contact_id: contact })).toThrow(RecoveryMessageError);
-    expect(() => renderRecoveryContactChangeMessage({ occurred_at: AT, cancel_token: TOKEN, contact_id: "rcn-x" })).toThrow(RecoveryMessageError);
-    expect(() => renderRecoveryContactChangeMessage({ occurred_at: "nope", cancel_token: TOKEN, contact_id: contact })).toThrow(RecoveryMessageError);
+    expect(renderRecoveryContactChangeMessage({ occurred_at: AT, cancel_token: TOKEN, contact_id: contact, tenant_id: "t-org-1" })).toBe(
+      `JARVIS GJENOPPRETTING; KONTAKT ENDRES; org: t-org-1; ref: ${contact}; avbryt-kode: ${TOKEN}; tid: 2026-12-03T06:00:00Z; ikke deg? avbryt na`
+    );
+    expect(() => renderRecoveryContactChangeMessage({ occurred_at: AT, cancel_token: "rct_x", contact_id: contact, tenant_id: "t-org-1" })).toThrow(RecoveryMessageError);
+    expect(() => renderRecoveryContactChangeMessage({ occurred_at: AT, cancel_token: TOKEN, contact_id: "rcn-x", tenant_id: "t-org-1" })).toThrow(RecoveryMessageError);
+    expect(() => renderRecoveryContactChangeMessage({ occurred_at: "nope", cancel_token: TOKEN, contact_id: contact, tenant_id: "t-org-1" })).toThrow(RecoveryMessageError);
+    for (const tenant of ["T-Org", "t org", "x", "", "t-org-1\nfalsk"]) expect(() => renderRecoveryContactChangeMessage({ occurred_at: AT, cancel_token: TOKEN, contact_id: contact, tenant_id: tenant }), tenant).toThrow(RecoveryMessageError);
+  });
+
+  it("hver kode i en fast mal har en innløsningsvei: avbryt-koden til subjektet (`/recovery/cancel`), bekreftelseskoden (`/recovery/confirm`) og kontaktbyttets avbryt-kode (`/recovery/contact/cancel`) er de tre kodene malene kan bære", () => {
+    const texts = [
+      renderRecoveryMessage({ ...base, purpose: "requested", role: "subject", cancel_token: TOKEN, confirm_token: `rcf_${"c3".repeat(24)}` }),
+      renderRecoveryContactChangeMessage({ occurred_at: AT, cancel_token: TOKEN, contact_id: "rcn-0f0e0d0c-0b0a-0908-0706-050403020100", tenant_id: "t-org-1" })
+    ];
+    const labels = new Set(texts.flatMap((t) => [...t.matchAll(/(avbryt-kode|bekreft-kode|bekreftelseskode):/g)].map((m) => m[1] as string)));
+    expect([...labels].sort()).toEqual(["avbryt-kode", "bekreft-kode"]);
+    // testkoden til en ny kontakt (`bekreftelseskode`) innløses av `confirmTest` (tjeneste/CLI); ingen annen kode finnes i noen mal
+    expect(renderRecoveryContactTestMessage("7K3M9QWX2P")).toContain("bekreftelseskode");
   });
 
   it("recoveryRef er de 12 første hex-tegnene av sha256", () => {

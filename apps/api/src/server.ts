@@ -38,7 +38,7 @@ import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
 import { handleSituationSignalRoute, type SituationSignalApiDeps } from "./situation-signal-routes.ts";
 import { OIDC_LINKS_PATH, OIDC_STRICT_PATHS, handleOidcRoute, type OidcApiDeps } from "./oidc-routes.ts";
 import { MY_MEMBERSHIPS_PATH, ORG_SESSION_STRICT_PATHS, SWITCH_ORG_PATH, handleOrgSessionRoute, type OrgSessionsApiDeps } from "./org-session-routes.ts";
-import { RECOVERY_CANCEL_PATH, RECOVERY_REQUEST_PATH, RECOVERY_STRICT_PATHS, handleRecoveryRoute, type RecoveryApiDeps } from "./recovery-routes.ts";
+import { RECOVERY_CANCEL_PATH, RECOVERY_CONFIRM_PATH, RECOVERY_CONTACT_CANCEL_PATH, RECOVERY_REQUEST_PATH, RECOVERY_STRICT_PATHS, handleRecoveryRoute, type RecoveryApiDeps } from "./recovery-routes.ts";
 import { FINANCE_ACTION_ROUTE_ACTIONS, moneyActionParameters, parseFinanceActionRequest, previewFinanceAction, readReconciliationStatus } from "./finance-actions.ts";
 import { submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
 import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";
@@ -775,7 +775,8 @@ export function createApiServer(deps?: ApiDeps): Server {
   // WP-MC3: `/session/switch-org` og `/me/memberships` får den strenge per-IP-grensen (som `AUTH_ROUTES`) KUN når org-sesjoner er på (uten `deps.orgSessions` er mengden tom: identisk med main).
   const orgSessionStrict: ReadonlySet<string> = deps?.orgSessions !== undefined ? new Set(ORG_SESSION_STRICT_PATHS) : new Set<string>();
   // WP-MC4b: recovery-rutene er uautentiserte og får den strenge per-IP-grensen KUN når recovery er på (uten `deps.recovery` er mengden tom: identisk med main).
-  const recoveryStrict: ReadonlySet<string> = deps?.recovery !== undefined ? new Set(RECOVERY_STRICT_PATHS) : new Set<string>();
+  // Kontaktbytte-avbruddet er med KUN når tjenesten er koblet (ellers er stien uvirksom og ikke i den strenge grensen).
+  const recoveryStrict: ReadonlySet<string> = deps?.recovery !== undefined ? new Set(RECOVERY_STRICT_PATHS.filter((p) => p !== RECOVERY_CONTACT_CANCEL_PATH || deps.recovery?.contacts !== undefined)) : new Set<string>();
   return createServer((req, res) => {
     const requestId = newRequestId();
     res.setHeader("x-request-id", requestId);
@@ -1129,8 +1130,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (handled) return;
   }
 
-  // WP-MC4b (HF3 MC-4 del b, K9): `POST /recovery/request` og `POST /recovery/cancel` finnes KUN når `deps.recovery` er satt (JARVIS_MC_RECOVERY=on); ellers faller alt til den vanlige 404-en. Ruten svarer det samme uansett utfall (recovery-routes.ts).
-  if (deps.recovery && req.method === "POST" && (url.pathname === RECOVERY_REQUEST_PATH || url.pathname === RECOVERY_CANCEL_PATH)) {
+  // WP-MC4b (HF3 MC-4 del b, K9): `POST /recovery/request`, `/recovery/confirm`, `/recovery/cancel` (og `/recovery/contact/cancel`) finnes KUN når `deps.recovery` er satt (JARVIS_MC_RECOVERY=on); ellers faller alt til den vanlige 404-en. Ruten svarer det samme uansett utfall (recovery-routes.ts).
+  if (deps.recovery && req.method === "POST" && (url.pathname === RECOVERY_REQUEST_PATH || url.pathname === RECOVERY_CONFIRM_PATH || url.pathname === RECOVERY_CANCEL_PATH || url.pathname === RECOVERY_CONTACT_CANCEL_PATH)) {
     const handled = await handleRecoveryRoute(req, url, deps.recovery, {
       res,
       readBody: (maxBytes) => readBody(req, maxBytes),

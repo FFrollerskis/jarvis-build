@@ -142,6 +142,23 @@ describe("C: ukjent verdi og manglende forutsetninger", () => {
     for (const bad of ["59", "3599", "2592001", "abc", "-1", "1.5"]) expect(() => assertRecoveryConfig({ ...base, JARVIS_MC_RECOVERY_COOLING_OFF_S: bad }), bad).toThrow(/recovery_cooling_off_invalid/);
     expect(() => assertRecoveryConfig({ ...base, JARVIS_MC_RECOVERY_COOLING_OFF_S: "3600" })).not.toThrow();
     expect(() => assertRecoveryConfig({ ...base, JARVIS_MC_DEVICE_TRUST: "off" })).toThrow(/recovery_requires_device_trust/);
+    // fiks-runde 1: bekreftelsesfristen for en uautentisert start (3600 til 604800 s) og serverhemmeligheten (minst 32 synlige tegn) valideres også, med kun koden i meldingen (aldri verdien)
+    for (const bad of ["3599", "604801", "abc", "-1", "1.5", "0", "1e5"]) expect(() => assertRecoveryConfig({ ...base, JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S: bad }), bad).toThrow(/recovery_confirm_window_invalid/);
+    for (const ok of ["3600", "86400", "604800", ""]) expect(() => assertRecoveryConfig({ ...base, JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S: ok }), ok).not.toThrow();
+    const shortKey = "kort-nokkel";
+    let thrown: unknown;
+    try {
+      assertRecoveryConfig({ ...base, JARVIS_RECOVERY_SOURCE_KEY: shortKey });
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(RecoveryConfigError);
+    expect((thrown as RecoveryConfigError).problems).toEqual(["recovery_source_key_invalid"]);
+    expect((thrown as Error).message).not.toContain(shortKey);
+    for (const bad of ["x".repeat(31), `${"x".repeat(32)} med mellomrom`, `${"x".repeat(31)}æ`]) expect(() => assertRecoveryConfig({ ...base, JARVIS_RECOVERY_SOURCE_KEY: bad })).toThrow(/recovery_source_key_invalid/);
+    for (const ok of ["k".repeat(32), "k".repeat(200), ""]) expect(() => assertRecoveryConfig({ ...base, JARVIS_RECOVERY_SOURCE_KEY: ok })).not.toThrow();
+    // AV: begge er uten virkning (en ugyldig verdi stopper aldri en prosess uten recovery)
+    expect(() => assertRecoveryConfig({ JARVIS_RECOVERY_SOURCE_KEY: "x", JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S: "1" })).not.toThrow();
     await expect(startRecovery({ pool: throwingPool(), env: base, deviceTrust: { service: undefined } })).rejects.toBeInstanceOf(RecoveryConfigError);
     await expect(startRecovery({ pool: throwingPool(), env: { JARVIS_MC_RECOVERY: "Maybe" }, deviceTrust: { service: undefined } })).rejects.toBeInstanceOf(RecoveryConfigError);
   });
@@ -215,7 +232,9 @@ describe("D: PÅ mot ekte Postgres", () => {
       expect(runtime.contacts).toBeDefined();
       expect(Object.keys(runtime.api())).toEqual(["recovery"]);
       expect(runtime.api().recovery?.minResponseMs).toBe(0);
-      expect(lines.find((l) => l["msg"] === "mc_recovery_enabled")).toEqual({ msg: "mc_recovery_enabled", cooling_off_s: 7200 });
+      // kontaktbytte-avbruddet (`POST /recovery/contact/cancel`) er koblet til den SAMME tjenesten som sveipet bruker
+      expect(runtime.api().recovery?.contacts).toBe(runtime.contacts);
+      expect(lines.find((l) => l["msg"] === "mc_recovery_enabled")).toEqual({ msg: "mc_recovery_enabled", cooling_off_s: 7200, confirm_window_s: "default" });
     } finally {
       runtime.stop();
     }
@@ -226,14 +245,18 @@ describe("D: PÅ mot ekte Postgres", () => {
 describe("E: compose og miljø", () => {
   it("flaggene når KUN api og worker (aldri migrate, voice eller browser), og er dokumentert som kommenterte linjer i .env.example", async () => {
     const mod = (await import(pathToFileURL(resolve(REPO, "infra/local/service-env.mjs")).href)) as { SERVICE_ENV: Record<string, readonly string[]> };
-    for (const name of ["JARVIS_MC_COMPANY_LOCK", "JARVIS_MC_RECOVERY", "JARVIS_MC_RECOVERY_COOLING_OFF_S"]) {
+    for (const name of ["JARVIS_MC_COMPANY_LOCK", "JARVIS_MC_RECOVERY", "JARVIS_MC_RECOVERY_COOLING_OFF_S", "JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S"]) {
       expect(mod.SERVICE_ENV["api"], name).toContain(name);
       expect(mod.SERVICE_ENV["worker"], name).toContain(name);
       for (const other of ["migrate", "voice", "browser"]) expect(mod.SERVICE_ENV[other], `${other}:${name}`).not.toContain(name);
     }
+    // serverhemmeligheten for kilde-/subjektreferansene (HMAC) er en HEMMELIGHET: kun api (workeren har ingen recovery-rute), aldri migrate, voice eller browser
+    expect(mod.SERVICE_ENV["api"]).toContain("JARVIS_RECOVERY_SOURCE_KEY");
+    for (const other of ["worker", "migrate", "voice", "browser"]) expect(mod.SERVICE_ENV[other], `${other}:JARVIS_RECOVERY_SOURCE_KEY`).not.toContain("JARVIS_RECOVERY_SOURCE_KEY");
     const example = read(".env.example");
-    for (const line of ["# JARVIS_MC_COMPANY_LOCK=observe", "# JARVIS_MC_RECOVERY=on", "# JARVIS_MC_RECOVERY_COOLING_OFF_S=86400"]) expect(example).toContain(line);
+    for (const line of ["# JARVIS_MC_COMPANY_LOCK=observe", "# JARVIS_MC_RECOVERY=on", "# JARVIS_MC_RECOVERY_COOLING_OFF_S=86400", "# JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S=86400", "# JARVIS_RECOVERY_SOURCE_KEY="]) expect(example).toContain(line);
     expect(example).not.toMatch(/^JARVIS_MC_(COMPANY_LOCK|RECOVERY)/m);
+    expect(example).not.toMatch(/^JARVIS_RECOVERY_SOURCE_KEY/m);
   });
 });
 

@@ -25,6 +25,12 @@ function walk(dir: string, out: string[] = []): string[] {
 
 const BASELINE: Record<string, string> = {
   "modules/core/src/services/device-service.ts#FakePushAdapter": "push-adapter uten leverandør (lokal/dev) - bak PushAdapter-grensesnittet",
+  // WP-MC4b fiks-runde 1 (review A, MEDIUM-0): de fire recovery-fakene er TEST-SUPPORT bak underbanen `@jarvis/core/testing` (`modules/core/package.json` eksporterer `./testing`; de er IKKE med i produksjonsbarrelen `src/index.ts`). De deles av core- og apps/api-testene og kan
+  // derfor ikke ligge under `test/` i én pakke. Ingen av dem kan nås fra produksjonskode: oppstarten bruker `UnavailableIdentityRecoveryPort`, `PgRecoveryContactSource`, `ProviderRecoverySecretReader` og de ekte MC-13a-transportene (vakt: `wpmc4b-startup-wiring.test.ts`).
+  "modules/core/src/testing/recovery-fakes.ts#FakeIdentityRecoveryPort": "test-support bak @jarvis/core/testing: IdP-passnøkkelporten (EXTERNAL i produksjon: `UnavailableIdentityRecoveryPort`); ikke i produksjonsbarrelen",
+  "modules/core/src/testing/recovery-fakes.ts#FakeRecoveryContactSource": "test-support bak @jarvis/core/testing: mottakerkilden for recovery-testene (produksjon: `PgRecoveryContactSource`); ikke i produksjonsbarrelen",
+  "modules/core/src/testing/recovery-fakes.ts#FakeRecoverySecretReader": "test-support bak @jarvis/core/testing: hemmelighetsleseren for kontaktpekerne (produksjon: `ProviderRecoverySecretReader`); ikke i produksjonsbarrelen",
+  "modules/core/src/testing/recovery-fakes.ts#FakeRecoveryTransport": "test-support bak @jarvis/core/testing: varslingstransporten for recovery-testene (produksjon: MC-13a-transportene); ikke i produksjonsbarrelen",
   "modules/health/src/fake-source.ts#FakeHealthMetricSource": "test-/dev-kilde; IKKE i barrel (importeres direkte i tester)",
   "modules/vision/src/fake-source.ts#FakeVisionEventSource": "test-/dev-kilde; IKKE i barrel (importeres direkte i tester)",
   "modules/policy/src/nonce-store.ts#InMemoryNonceStore": "referanseimplementasjon av NonceStore (produksjon bruker Pg-varianten)",

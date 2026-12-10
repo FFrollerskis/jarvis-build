@@ -14,6 +14,7 @@ import {
   type DeviceTrustFacts,
   type DeviceTrustPolicy,
   type DeviceTrustReasonCode,
+  type DeviceTrustSignal,
   type DeviceTrustSignalResult,
   type DeviceTrustSignalSink,
   type DeviceTrustState,
@@ -163,33 +164,45 @@ export class DeviceTrustService implements DeviceTrustGate, DeviceTrustSignalSin
     const parsed = DeviceTrustSignalSchema.safeParse(raw);
     if (!parsed.success) throw new DeviceTrustSignalInvalid();
     const signal = parsed.data;
-    return withTenantTransaction(this.pool, signal.tenant_id, async (client) => {
-      const candidates =
-        signal.scope.kind === "device" ? await client.query(SELECT_DEVICES_BY_DEVICE, [signal.tenant_id, signal.scope.device_id])
-          : signal.scope.kind === "person" ? await client.query(SELECT_DEVICES_BY_PERSON, [signal.tenant_id, signal.scope.person_id])
-            : await client.query(SELECT_DEVICES_BY_TENANT, [signal.tenant_id]);
-      let downgraded = 0;
-      let unchanged = 0;
-      let restated = 0;
-      let skippedRevoked = 0;
-      for (const device of candidates.rows as Array<{ device_id: string }>) {
-        const outcome = await this.transitionOn(client, {
-          tenant_id: signal.tenant_id, device_id: device.device_id, to: "limited", actor: "signal", reason: SIGNAL_REASON[signal.kind],
-          ...(signal.correlation !== undefined ? { correlation: signal.correlation } : {})
-        });
-        if (outcome.ok && outcome.changed) {
-          downgraded += 1;
-        } else if (outcome.ok) {
-          unchanged += 1;
-          if (outcome.restated === true) restated += 1;
-        } else if (outcome.code === "revoked_is_terminal") {
-          skippedRevoked += 1;
-        } else {
-          throw new Error(`device_trust_signal_failed: ${outcome.code}`);
-        }
+    return withTenantTransaction(this.pool, signal.tenant_id, (client) => this.applySignalOn(client, signal));
+  }
+
+  /**
+   * Fiks-runde 1 (A-HIGH-1/B-H1): som `handle`, men på kallerens EKSISTERENDE tenant-transaksjon: nedgraderingen og kallerens egne skrivinger committer eller ruller tilbake SAMMEN (recovery skriver aldri en åpen rad uten at nedgraderingen den lover har skjedd,
+   * og et signal som feiler lar ingenting stå igjen). Et signal som ikke validerer kaster `DeviceTrustSignalInvalid` (ingenting er endret).
+   */
+  async handleOn(client: pg.PoolClient, raw: unknown): Promise<DeviceTrustSignalResult> {
+    const parsed = DeviceTrustSignalSchema.safeParse(raw);
+    if (!parsed.success) throw new DeviceTrustSignalInvalid();
+    return this.applySignalOn(client, parsed.data);
+  }
+
+  private async applySignalOn(client: pg.PoolClient, signal: DeviceTrustSignal): Promise<DeviceTrustSignalResult> {
+    const candidates =
+      signal.scope.kind === "device" ? await client.query(SELECT_DEVICES_BY_DEVICE, [signal.tenant_id, signal.scope.device_id])
+        : signal.scope.kind === "person" ? await client.query(SELECT_DEVICES_BY_PERSON, [signal.tenant_id, signal.scope.person_id])
+          : await client.query(SELECT_DEVICES_BY_TENANT, [signal.tenant_id]);
+    let downgraded = 0;
+    let unchanged = 0;
+    let restated = 0;
+    let skippedRevoked = 0;
+    for (const device of candidates.rows as Array<{ device_id: string }>) {
+      const outcome = await this.transitionOn(client, {
+        tenant_id: signal.tenant_id, device_id: device.device_id, to: "limited", actor: "signal", reason: SIGNAL_REASON[signal.kind],
+        ...(signal.correlation !== undefined ? { correlation: signal.correlation } : {})
+      });
+      if (outcome.ok && outcome.changed) {
+        downgraded += 1;
+      } else if (outcome.ok) {
+        unchanged += 1;
+        if (outcome.restated === true) restated += 1;
+      } else if (outcome.code === "revoked_is_terminal") {
+        skippedRevoked += 1;
+      } else {
+        throw new Error(`device_trust_signal_failed: ${outcome.code}`);
       }
-      return { downgraded, unchanged, skipped_revoked: skippedRevoked, ...(restated > 0 ? { restated } : {}) };
-    });
+    }
+    return { downgraded, unchanged, skipped_revoked: skippedRevoked, ...(restated > 0 ? { restated } : {}) };
   }
 
   /** Tilstanden for en enhet slik den står nå (kontrollsenter/test). `null` = finnes ikke. */

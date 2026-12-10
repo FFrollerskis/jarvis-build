@@ -168,6 +168,9 @@ const BASELINE_REASON: Record<string, string> = {
   memory_sources: "OPERATIONAL",
   // WP-MC1a (migrasjon 171): kortlivet innloggingsforsøk (state/nonce/PKCE-verifier som hashes/engangsverdier, TTL 15 minutter, utløpte rader ryddes av `OidcAttemptStore`); inneholder ingen persondata eller innhold.
   oidc_login_attempts: "OPERATIONAL",
+  // WP-MC4b fiks-runde 1 (migrasjon 167, A-L6): TELLER-LAGERET for recovery-forsøk er kortlivet og rydbart (sveipet sletter rader eldre enn 25 timer; tjenesten lagrer høyst `record_cap` rader per tenant og klasse i timen), og er IKKE bevis (revisjonen er sporet). Ingen persondata i klartekst:
+  // `subject_ref` og `source_ref` er HMAC-SHA256 med en serverhemmelighet (aldri reverserbare fra databasen alene). `tenant_id` har `ON DELETE CASCADE`, så tenantsletting aldri blokkeres av tellere.
+  recovery_attempts: "OPERATIONAL",
   situation_autonomy_policies: "OPERATIONAL",
   situation_notification_policies: "OPERATIONAL",
   // WP-G3 (D-465, migrasjon 134): ARBEIDSKØ for sletting av bildeobjekter (kun lagringsnøkler - ingen person-, bilde- eller hendelsesdata). BEVISST ikke i erasure-planen: å slette en gravstein
