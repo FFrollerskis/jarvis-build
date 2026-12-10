@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ActivationApproval, ActivationAuthorityPort, ActivationBinding, ActivationVerdict } from "@jarvis/contracts";
+import { detectDrift } from "../src/drift.ts";
 import { CapabilityRegistryError, REGISTRY_ERROR_CODES } from "../src/errors.ts";
 import type { RegistryClock } from "../src/ports.ts";
 import { CapabilityLifecycleService } from "../src/service.ts";
@@ -255,6 +256,10 @@ describe("B-L2: klassen utledes på nytt mot dagens katalog ved APPROVED og ACTI
         const canary = { kind: "canary", canary_ref: key("canary"), result: "pass" };
         await expectReason(step(ctx, T_CLASS, r.id, r.version, "ACTIVE", { actor: RELEASE, evidence: canary }), "e2_requires_owner");
         expect(await stateOfVersion(ctx, T_CLASS, r.id, r.version)).toBe("APPROVED");
+        // drift og aktivering er KONSISTENTE: driften melder den samme hevede klassen som aktiveringen krevde eierens signatur for
+        const drift = await detectDrift(ctx.reader, T_CLASS, ctx.catalog);
+        const finding = drift.findings.find((f) => f.ev_capability_id === r.id && f.version === r.version);
+        expect(finding).toMatchObject({ kind: "class_raised", state: "APPROVED", stored: { risk_class: "A", activation_class: "E1" }, derived: { risk_class: "C", activation_class: "E2" } });
         // eieren kan, med en signert godkjenning bundet til nøyaktig denne overgangen
         const ref = key("appr");
         const binding: ActivationBinding = { tenant_id: T_CLASS, ev_capability_id: r.id, version: r.version, spec_hash: stored.spec_hash, target_state: "ACTIVE" };
