@@ -238,4 +238,46 @@ describe("B-L2: klassen avgjøres på nytt under tenantens lås (TOCTOU)", () =>
     expect((await reasonOf(pipelineActivate(s.id, s.version))).reason).toBe("e2_requires_owner");
     expect((await versionView(ctx, T, s.id, s.version)).state).toBe("APPROVED");
   });
+
+  const grant = async (s: { id: string; version: string }, target: "APPROVED" | "ACTIVE"): Promise<string> => {
+    const v = await versionView(ctx, T, s.id, s.version);
+    const ref = key("g");
+    ctx.authority.grant(ref, { tenant_id: T, ev_capability_id: s.id, version: s.version, spec_hash: v.spec_hash, target_state: target }, ctx.clock.now());
+    return ref;
+  };
+  const ownerMove = async (s: { id: string; version: string }, to: "APPROVED" | "ACTIVE", ref: string): Promise<unknown> =>
+    ctx.service.transition({
+      tenant_id: T, actor: OWNER, source: "ev.test", idempotency_key: key("om"), ev_capability_id: s.id, version: s.version, to_state: to, expected_prev_hash: (await versionView(ctx, T, s.id, s.version)).head_hash, approval_ref: ref
+    } as never);
+  const removeReadNotes = (): void => {
+    ctx.catalog.catalogEntries = ctx.catalog.catalogEntries.filter((e) => !(e.tool_id === "notes" && e.action === "read_notes"));
+  };
+
+  it("APPROVED: verktøyet forsvinner mens eierens kall venter på låsen: tool_ref_unknown avgjøres under låsen (porten ble spurt FØR køen), og tilstanden er uendret", async () => {
+    const s = await register(ctx, T, { spec: specInput({ tool_refs: [{ tool_id: "notes", action: "read_notes" }] }) });
+    await walkTo(ctx, T, s.id, s.version, "VERIFIED");
+    const ref = await grant(s, "APPROVED");
+    const calls = ctx.authority.calls.length;
+    const outcome = await queuedBehindLock(() => ownerMove(s, "APPROVED", ref), removeReadNotes);
+    expect(outcome.ok).toBe(false);
+    expect(((outcome as { error: CapabilityRegistryError }).error).reason).toBe("tool_ref_unknown");
+    expect(ctx.authority.calls.length).toBe(calls + 1);
+    expect((await versionView(ctx, T, s.id, s.version)).state).toBe("VERIFIED");
+  });
+
+  it("hurtigavvisningen kommer FØR aktiveringsautoriteten: et verktøy som er borte avvises for eierens APPROVED og ACTIVE uten at porten spørres", async () => {
+    const approved = await register(ctx, T, { spec: specInput({ tool_refs: [{ tool_id: "notes", action: "read_notes" }] }) });
+    await walkTo(ctx, T, approved.id, approved.version, "VERIFIED");
+    const refApproved = await grant(approved, "APPROVED");
+    const e2 = await register(ctx, T, { spec: specInput({ tool_refs: [{ tool_id: "notes", action: "write_note" }] }) });
+    await walkTo(ctx, T, e2.id, e2.version, "APPROVED");
+    const refActive = await grant(e2, "ACTIVE");
+    const calls = ctx.authority.calls.length;
+    ctx.catalog.catalogEntries = ctx.catalog.catalogEntries.filter((e) => !(e.tool_id === "notes" && (e.action === "read_notes" || e.action === "write_note")));
+    expect((await reasonOf(ownerMove(approved, "APPROVED", refApproved))).reason).toBe("tool_ref_unknown");
+    expect((await reasonOf(ownerMove(e2, "ACTIVE", refActive))).reason).toBe("tool_ref_unknown");
+    expect(ctx.authority.calls.length).toBe(calls);
+    expect((await versionView(ctx, T, approved.id, approved.version)).state).toBe("VERIFIED");
+    expect((await versionView(ctx, T, e2.id, e2.version)).state).toBe("APPROVED");
+  });
 });

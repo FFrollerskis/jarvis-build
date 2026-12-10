@@ -91,6 +91,13 @@ describe("tenant-id valideres FØR noe annet (ingen database, katalog, port elle
     if (typeof value === "string" && value.length > 3) expect(error.message).not.toContain(value);
   });
 
+  it("en ugyldig tenant-id har forrang også når andre felt er ugyldige (tenant_invalid, ikke spec_invalid), og en gyldig tenant med et ugyldig annet felt er fortsatt spec_invalid", async () => {
+    const svc = untouchable();
+    await expect(svc.registerSkill({ ...(registerInput("tenant a") as object), slug: "BAD SLUG" } as never)).rejects.toMatchObject({ reason: "tenant_invalid" });
+    await expect(svc.transition({ ...(transitionInput("tenant a") as object), to_state: "NOPE" } as never)).rejects.toMatchObject({ reason: "tenant_invalid" });
+    await expect(svc.registerSkill({ ...(registerInput("tenant-a") as object), slug: "BAD SLUG" } as never)).rejects.toMatchObject({ reason: "spec_invalid", detail: "slug" });
+  });
+
   it.each(ENTRIES.flatMap(([entry, call]) => GOOD_IDS.map((id) => ({ entry, call, id }))))("$entry slipper en gyldig tenant-id ($id) forbi valideringen (første berøring er databasen, eller katalogen for seeding)", async ({ call, id }) => {
     const svc = untouchable();
     let thrown: unknown;

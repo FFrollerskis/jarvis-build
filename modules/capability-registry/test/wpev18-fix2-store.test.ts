@@ -1,6 +1,10 @@
+import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CapabilityRegistryError } from "../src/errors.ts";
+import { PgCapabilityRegistryReader } from "../src/reader.ts";
+import { CapabilityLifecycleService } from "../src/service.ts";
 import { inTenant, mapDatabaseError } from "../src/store.ts";
+import { seedTenants } from "./support/db.ts";
 import { DISCOVERY, key, nextSlug, register, specInput, startCtx, type Ctx } from "./support/harness.ts";
 
 /**
@@ -81,6 +85,117 @@ describe("A-L3: inTenant fører hver databasefeil gjennom oversettelsen, men lar
 
   it("en vellykket transaksjon returnerer verdien og committer", async () => {
     expect(await inTenant(ctx.db.appPool, T, async (client) => (await client.query("SELECT 7 AS n")).rows[0]?.n)).toBe(7);
+  });
+});
+
+describe("A-L3: HVER transaksjonsgrense i tjenesten og leseren fører en databasefeil gjennom oversettelsen (den n-te tilkoblingen feiler)", () => {
+  /** En pool som oppfører seg som den ekte, men der den n-te `connect()` feiler som en feil fra serveren (SQLSTATE 57P01) med en tekst som aldri må slippe ut. `nth = null` gir en vanlig pool som bare teller. */
+  function poolFailingOn(nth: number | null): { pool: pg.Pool; connects: () => number } {
+    let n = 0;
+    const pool = new Proxy(ctx.db.appPool, {
+      get(target, prop) {
+        if (prop === "connect") {
+          return (...args: unknown[]): Promise<pg.PoolClient> => {
+            n += 1;
+            if (nth !== null && n === nth) return Promise.reject(Object.assign(new Error(SECRET), { code: "57P01" }));
+            return (target.connect as (...a: unknown[]) => Promise<pg.PoolClient>).apply(target, args);
+          };
+        }
+        const value = Reflect.get(target, prop, target) as unknown;
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      }
+    });
+    return { pool, connects: () => n };
+  }
+
+  type Run = (service: CapabilityLifecycleService, reader: PgCapabilityRegistryReader) => Promise<unknown>;
+  const sandboxInput = async (id: string, version: string, over: Record<string, unknown> = {}): Promise<never> =>
+    ({
+      tenant_id: T, actor: DISCOVERY, source: "ev.test", idempotency_key: key("n"), ev_capability_id: id, version, to_state: "SANDBOX", expected_prev_hash: (await ctx.reader.get(T, id))!.versions[0]!.head_hash,
+      evidence: { kind: "sandbox_run", run_ref: key("run"), credential_scope: "sandbox" }, ...over
+    }) as never;
+  let tenantN = 0;
+
+  const CASES: ReadonlyArray<{ name: string; connects: number; prepare: () => Promise<Run> }> = [
+    { name: "registerSkill (replay-oppslag, så skriving under låsen)", connects: 2, prepare: async () => (s) => s.registerSkill({ tenant_id: T, actor: DISCOVERY, source: "ev.test", idempotency_key: key("n"), slug: nextSlug("n"), spec: specInput(), source_ref: "radar.1" }) },
+    {
+      name: "registerVersion (replay-oppslag, så skriving under låsen)",
+      connects: 2,
+      prepare: async () => {
+        const base = await register(ctx, T);
+        return (s) => s.registerVersion({ tenant_id: T, actor: DISCOVERY, source: "ev.test", idempotency_key: key("n"), ev_capability_id: base.id, version: "2.0.0", spec: specInput(), source_ref: "radar.2" });
+      }
+    },
+    {
+      name: "transition (tidlig lesing, så skriving under låsen)",
+      connects: 2,
+      prepare: async () => {
+        const base = await register(ctx, T);
+        const input = await sandboxInput(base.id, base.version);
+        return (s) => s.transition(input);
+      }
+    },
+    {
+      name: "transition som replay (tidlig lesing, så oppslaget av avviklingen)",
+      connects: 2,
+      prepare: async () => {
+        const base = await register(ctx, T);
+        const input = await sandboxInput(base.id, base.version);
+        await ctx.service.transition(input);
+        return (s) => s.transition(input);
+      }
+    },
+    {
+      name: "seedBaseline",
+      connects: 1,
+      prepare: async () => {
+        tenantN += 1;
+        const tenant = `fx2-store-seed-${tenantN}`;
+        await seedTenants(ctx.db.adminPool, [{ tenant_id: tenant, person_id: "owner-1" }]);
+        return (s) => s.seedBaseline({ tenant_id: tenant, source: "ev.test" });
+      }
+    },
+    { name: "verifyChain", connects: 1, prepare: async () => (s) => s.verifyChain(T) },
+    { name: "leser.get", connects: 1, prepare: async () => { const base = await register(ctx, T); return (_s, r) => r.get(T, base.id); } },
+    { name: "leser.list", connects: 1, prepare: async () => (_s, r) => r.list(T) },
+    { name: "leser.stateOf", connects: 1, prepare: async () => { const base = await register(ctx, T); return (_s, r) => r.stateOf(T, base.id); } },
+    { name: "leser.head", connects: 1, prepare: async () => (_s, r) => r.head(T) },
+    { name: "leser.transitionsSince", connects: 1, prepare: async () => (_s, r) => r.transitionsSince(T, "0") },
+    {
+      name: "leser.requestReview",
+      connects: 1,
+      prepare: async () => {
+        const base = await register(ctx, T);
+        return (_s, r) => r.requestReview({ tenant_id: T, ev_capability_id: base.id, requested_by: { kind: "owner", ref: "user:owner-1" }, reason_code: "owner_attention", source: "ev.test", idempotency_key: key("rr") } as never);
+      }
+    }
+  ];
+
+  const make = (pool: pg.Pool): { service: CapabilityLifecycleService; reader: PgCapabilityRegistryReader } => ({
+    service: new CapabilityLifecycleService({ pool, clock: ctx.clock, authority: ctx.authority, catalog: ctx.catalog, ids: ctx.ids, events: ctx.publisher }),
+    reader: new PgCapabilityRegistryReader(pool, ctx.ids)
+  });
+
+  it.each(CASES.map((c) => ({ ...c })))("$name: på den vellykkede veien brukes nøyaktig $connects tilkoblinger, og hver av dem gir en lukket store_error:57P01 når den feiler", async ({ connects, prepare }) => {
+    const counting = poolFailingOn(null);
+    const ok = await prepare();
+    const used = make(counting.pool);
+    await ok(used.service, used.reader);
+    expect(counting.connects()).toBe(connects);
+    for (let nth = 1; nth <= connects; nth += 1) {
+      const run = await prepare();
+      const failing = poolFailingOn(nth);
+      const made = make(failing.pool);
+      let thrown: unknown;
+      try {
+        await run(made.service, made.reader);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown, `tilkobling ${nth}`).toBeInstanceOf(CapabilityRegistryError);
+      expect((thrown as CapabilityRegistryError).message, `tilkobling ${nth}`).toBe("capability_registry:store_error:57P01");
+      expect((thrown as CapabilityRegistryError).message).not.toContain(SECRET);
+    }
   });
 });
 

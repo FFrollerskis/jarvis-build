@@ -158,6 +158,11 @@ describe("skjulte veier inn: strengliteraler med registerets navn og beregnet la
     expect(escapesIn(["spelling_table"], files, /capability_registry/)).toEqual([]);
   }, 60_000);
 
+  it("skanningen er ikke vakuøs: uten unntak finner den NØYAKTIG de listede fiksturene (og ingen andre) med tabellnavnet som strengliteral", () => {
+    const hits = escapesIn(["spelling_table"], everything, /capability_registry/);
+    expect([...new Set(hits.map((h) => h.split(":")[0]))].sort()).toEqual(Object.keys(TABLE_NAME_MENTIONS).sort());
+  }, 60_000);
+
   it("unntakslisten råtner ikke: hver listet fil finnes og har faktisk treffet den er unntatt for", () => {
     for (const path of Object.keys(TABLE_NAME_MENTIONS)) {
       const file = everything.find((f) => f.path === path);
@@ -207,7 +212,9 @@ const SINGLES: ReadonlyArray<{ name: string; text: string; kinds: readonly Escap
   { name: "bare tabellnavn i en SQL-streng", text: 'export const sql = "SELECT 1 FROM capability_registry_skills";', kinds: ["spelling_table"] },
   { name: "tabellnavn i hodet av en mal", text: "export const t = (x: string) => `capability_registry_${x}`;", kinds: ["spelling_table"] },
   { name: "pakkenavn i en mal uten innsetting", text: "export const p = `@jarvis/capability-registry/writer`;", kinds: ["spelling_package"] },
-  { name: "tabellnavn i halen av en mal", text: "export const t = (x: string) => `${x}_capability_registry`;", kinds: ["spelling_table"] }
+  { name: "tabellnavn i halen av en mal", text: "export const t = (x: string) => `${x}_capability_registry`;", kinds: ["spelling_table"] },
+  { name: "tabellnavn i midten av en mal", text: "export const t = (x: string, y: string) => `a${x}capability_registry${y}b`;", kinds: ["spelling_table"] },
+  { name: "pakkenavn i midten av en mal", text: "export const p = (x: string, y: string) => `a${x}@jarvis/capability-registry${y}b`;", kinds: ["spelling_package"] }
 ];
 
 /** Ting som IKKE er en vei inn og ikke skal felle vakten (modellgatewayens egen `capability-registry.ts`, kommentarer, bokstavelige imports og typeimporter). */

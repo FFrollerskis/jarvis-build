@@ -93,6 +93,19 @@ describe("A-L5: replay av en registrering bruker den LAGREDE raden, aldri katalo
     expect(await reasonOf(ctx.service.registerVersion({ ...(input as Record<string, unknown>), idempotency_key: key("rv"), version: "3.0.0" } as never))).toBe("tool_ref_unknown:notes.read_notes");
   });
 
+  it("registerVersion: samme nøkkel for en ANNEN skill, versjon, spesifikasjon eller aktør er idempotency_conflict (også når katalogen har flyttet seg)", async () => {
+    const base = await ctx.service.registerSkill(registerInput());
+    const other = await ctx.service.registerSkill(registerInput());
+    const input = { tenant_id: T, actor: DISCOVERY, source: "ev.test", idempotency_key: key("rvx"), ev_capability_id: base.ev_capability_id, version: "2.0.0", spec: specInput(), source_ref: "radar.2" } as Record<string, unknown>;
+    await ctx.service.registerVersion(input as never);
+    ctx.catalog.catalogEntries = without("notes", "read_notes");
+    expect(await reasonOf(ctx.service.registerVersion({ ...input, ev_capability_id: other.ev_capability_id } as never))).toBe("idempotency_conflict");
+    expect(await reasonOf(ctx.service.registerVersion({ ...input, version: "3.0.0" } as never))).toBe("idempotency_conflict");
+    expect(await reasonOf(ctx.service.registerVersion({ ...input, spec: specInput({ tool_refs: [{ tool_id: "notes", action: "list_notes" }] }) } as never))).toBe("idempotency_conflict");
+    expect(await reasonOf(ctx.service.registerVersion({ ...input, actor: { kind: "evolution_pipeline", ref: DISCOVERY.ref } } as never))).toBe("idempotency_conflict");
+    expect((await ctx.service.registerVersion(input as never)).replayed).toBe(true);
+  });
+
   it("transition (kontroll): replay returnerer den lagrede raden uavhengig av katalogen, som før", async () => {
     const reg = await ctx.service.registerSkill(registerInput());
     const v = await versionView(ctx, T, reg.ev_capability_id, "1.0.0");

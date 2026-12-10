@@ -396,10 +396,8 @@ export class CapabilityLifecycleService {
     // (B-L2). Et verktøy som er borte fra katalogen ved aktivering er et avslag (`tool_ref_unknown`), aldri en stille bruk av gammel klasse. Dette er en HURTIGAVVISNING utenfor låsen: avgjørelsen tas på nytt under låsen i (5), mot katalogen slik den er DA.
     let edge = assessEdge({ from: early.target.state, to: p.to_state, actor: p.actor.kind, activation_class: early.target.activation_class, origin });
     if (!edge.ok) throw new CapabilityRegistryError(edge.reason);
-    let riskClass: string = early.target.risk_class;
     if (p.to_state === "APPROVED" || p.to_state === "ACTIVE") {
       const effective = await this.classesForActivation(early.target);
-      riskClass = effective.risk_class;
       edge = assessEdge({ from: early.target.state, to: p.to_state, actor: p.actor.kind, activation_class: effective.activation_class, origin });
       if (!edge.ok) throw new CapabilityRegistryError(edge.reason);
     }
@@ -434,8 +432,8 @@ export class CapabilityLifecycleService {
       // Samme hode betyr samme tilstand: en annen overgang som vant løpet gir et annet hode.
       if (target.head_hash !== p.expected_prev_hash) throw new CapabilityRegistryError("concurrent_transition");
       // (B-L2) KLASSEN avgjør om eieren må signere, og katalogen kan ha flyttet seg mens kallet ventet på låsen eller på godkjenningsoppslaget (TOCTOU): samme avgjørelse PÅ NYTT her, under låsen, mot katalogen slik den er nå (maks av lagret og utledet).
-      // Hurtigavvisningen i (3) er kun en optimalisering. Revisjonen bærer den effektive risikoklassen fra denne avgjørelsen.
-      let auditRisk = riskClass;
+      // Hurtigavvisningen i (3) er kun en optimalisering. Revisjonen bærer den effektive risikoklassen fra denne avgjørelsen (ellers versjonens lagrede).
+      let auditRisk: string = target.risk_class;
       if (p.to_state === "APPROVED" || p.to_state === "ACTIVE") {
         const locked = await this.classesForActivation(target);
         const lockedEdge = assessEdge({ from: target.state, to: p.to_state, actor: p.actor.kind, activation_class: locked.activation_class, origin });
@@ -665,22 +663,24 @@ export class CapabilityLifecycleService {
     }
   }
 
+  /** Hver oppføring leses som en FRISK kopi av egne dataegenskaper INNE i omslaget (`plainCopy`): en getter som kaster, en funksjon eller en for dyp verdi blir `catalog_unavailable`, og resten av koden ser aldri portens egne objekter. */
   private listEntries(): Promise<CatalogEntry[]> {
-    return this.fromCatalog(async () => Array.from(await this.catalog.entries()));
+    return this.fromCatalog(async () => Array.from(await this.catalog.entries(), (entry) => plainCopy(entry) as CatalogEntry));
   }
 
   private listGaps(): Promise<CatalogGap[]> {
-    return this.fromCatalog(async () => Array.from(await this.catalog.gaps()));
+    return this.fromCatalog(async () => Array.from(await this.catalog.gaps(), (gap) => plainCopy(gap) as CatalogGap));
   }
 
   /**
    * Katalogen slik porten leverer den NÅ, indeksert på `tool_id.action` (alltid hentet på nytt: katalogen kan ha flyttet seg siden registreringen). Et duplikat (samme `tool_id.action` to ganger) gir en rekkefølgeavhengig klasse, så det
-   * avvises lukket her også (B-L3), akkurat som seeding gjør (`catalog_invalid:duplicate`, uten verdier).
+   * avvises lukket her også (B-L3), akkurat som seeding gjør (`catalog_invalid:duplicate`, uten verdier). En oppføring som ikke er et objekt er `catalog_invalid:shape`.
    */
   private async catalogByKey(): Promise<Map<string, CatalogEntry>> {
-    const listed = await this.fromCatalog(async () => Array.from(await this.catalog.entries(), (entry) => ({ key: keyOf(entry), entry })));
     const byKey = new Map<string, CatalogEntry>();
-    for (const { key, entry } of listed) {
+    for (const entry of await this.listEntries()) {
+      if (typeof entry !== "object" || entry === null) throw new CapabilityRegistryError("catalog_invalid", "shape");
+      const key = keyOf(entry);
       if (byKey.has(key)) throw new CapabilityRegistryError("catalog_invalid", "duplicate");
       byKey.set(key, entry);
     }

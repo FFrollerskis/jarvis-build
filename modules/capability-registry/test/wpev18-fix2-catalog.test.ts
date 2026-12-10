@@ -150,7 +150,7 @@ describe("B-I2: en katalogport som kaster gir en lukket catalog_unavailable (ald
     ["kast av en streng", { entries: async () => { throw MARK; }, gaps: async () => [] }],
     ["ikke en liste", { entries: async () => undefined as never, gaps: async () => [] }],
     ["en getter som kaster i en oppføring", { entries: async () => [{ get tool_id(): string { throw new Error(MARK); }, action: "x" }] as never, gaps: async () => [] }],
-    ["en null-oppføring", { entries: async () => [null] as never, gaps: async () => [] }]
+    ["en funksjon i en oppføring", { entries: async () => [{ tool_id: "notes", action: "read_notes", extra: () => MARK }] as never, gaps: async () => [] }]
   ];
 
   it.each(hostile.map(([name, port]) => ({ name, port })))("$name: registrering, versjon og aktivering avvises lukket og revideres uten portens tekst; tilstanden er uendret", async ({ port }) => {
@@ -179,14 +179,36 @@ describe("B-I2: en katalogport som kaster gir en lukket catalog_unavailable (ald
     expect(Number((await ctx.db.adminPool.query("SELECT count(*)::int AS n FROM audit_events a WHERE row_to_json(a)::text LIKE '%' || $1 || '%'", [MARK])).rows[0]?.n)).toBe(0);
   });
 
-  it("seeding: en port som kaster i entries() eller gaps() gir catalog_unavailable og ingen rader", async () => {
+  it.each(hostile.map(([name, port]) => ({ name, port })))("seeding ($name i entries()): catalog_unavailable og ingen rader", async ({ port }) => {
     const t = await freshTenant();
-    const noEntries = svcWith({ entries: async () => { throw new Error(MARK); }, gaps: async () => [] });
-    const noGaps = svcWith({ entries: async () => [entry("a", "x")], gaps: async () => { throw new Error(MARK); } });
-    for (const svc of [noEntries, noGaps]) {
-      const out = await reasonOf(svc.seedBaseline({ tenant_id: t, source: "ev.test" }));
-      expect(out).toMatchObject({ reason: "catalog_unavailable", message: "capability_registry:catalog_unavailable" });
-    }
+    const out = await reasonOf(svcWith(port).seedBaseline({ tenant_id: t, source: "ev.test" }));
+    expect(out).toMatchObject({ reason: "catalog_unavailable", message: "capability_registry:catalog_unavailable", code: "WORKER_INFRA.STATE_UNKNOWN" });
+    expect(out.message).not.toContain(MARK);
+    expect(await tableCounts(t)).toEqual([0, 0, 0]);
+  });
+
+  it.each([
+    ["async kast", async (): Promise<never> => { throw new Error(MARK); }],
+    ["avvist løfte", (): Promise<never> => Promise.reject(new Error(MARK))],
+    ["ikke en liste", async (): Promise<never> => undefined as never],
+    ["en getter som kaster i et gap", async (): Promise<never> => [{ get connector_id(): string { throw new Error(MARK); } }] as never]
+  ])("seeding (%s i gaps()): catalog_unavailable og ingen rader", async (_name, gaps) => {
+    const t = await freshTenant();
+    const out = await reasonOf(svcWith({ entries: async () => [entry("a", "x")], gaps }).seedBaseline({ tenant_id: t, source: "ev.test" }));
+    expect(out).toMatchObject({ reason: "catalog_unavailable", message: "capability_registry:catalog_unavailable" });
+    expect(await tableCounts(t)).toEqual([0, 0, 0]);
+  });
+
+  it.each([
+    ["en null-oppføring", null],
+    ["en streng som oppføring", "notes.read_notes"],
+    ["et tall som oppføring", 7]
+  ])("%s (leses, men er ikke en oppføring): catalog_invalid i registrering og seeding, ingen rader", async (_name, bad) => {
+    const t = await freshTenant();
+    const port: CapabilityCatalogPort = { entries: async () => [bad] as never, gaps: async () => [] };
+    const reg = await reasonOf(svcWith(port).registerSkill(registerInput(t, ["notes", "read_notes"])));
+    expect(reg).toMatchObject({ reason: "catalog_invalid", detail: "shape" });
+    expect(await reasonOf(svcWith(port).seedBaseline({ tenant_id: t, source: "ev.test" }))).toMatchObject({ reason: "catalog_invalid" });
     expect(await tableCounts(t)).toEqual([0, 0, 0]);
   });
 
