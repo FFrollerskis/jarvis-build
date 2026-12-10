@@ -15,12 +15,12 @@ const ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 /** Gulvet: CI0-testfilene som MÅ finnes (en slettet eller omdøpt fil feller her; en NY fil er vaktet uten å stå her). Utvid listen når en ny CI0-testfil lages. */
 const REQUIRED_CI_TEST_FILES = [
   "modules/core/test/wpci0-catalog-parity.test.ts",
-  "modules/core/test/wpci0-ex-conformance.test.ts",
   "modules/core/test/wpci0-flag-scan.test.ts",
   "modules/core/test/wpci0-phases.test.ts",
   "modules/core/test/wpci0-runbook.test.ts",
   "modules/core/test/wpci0-secret-sink.test.ts",
   "modules/core/test/wpci0-source-map.test.ts",
+  "modules/expertise/test/wpci0-ex-conformance.test.ts",
   "modules/tool-gateway/test/wpci0-restricted-tool-parity.test.ts",
   "ops/acceptance/test/wpci0-skip-guard.test.mjs",
   "packages/contracts/test/wpci0-acceptance-map.test.ts",
