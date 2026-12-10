@@ -2,40 +2,52 @@
   "schema_version": "1.0.0",
   "component_id": "ev.capability-registry",
   "title": "Register for lærte evner",
-  "summary": "Planlagt eneste register for oppdagede og lærte evner med livssyklus og eval-krav; bygger på connector-registeret og SDK-et.",
-  "kind": "planned",
+  "summary": "Eneste register for oppdagede og lærte evner (skills): skill-modell, livssyklus DISCOVERED til DEPRECATED med kodevakt og databasevakt, hash-kjedet logg per tenant, lese-flate for læringsprojeksjonen og seeding av eksisterende verktøy. Bygd, ikke koblet.",
+  "kind": "module",
   "canonical_owner": {
     "plan": "HF2",
     "subsystem": "EV-18",
     "d_refs": []
   },
-  "runtime_state": "planned",
+  "runtime_state": "built_unwired",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": null,
-    "schema_version": null,
-    "files": [],
-    "fingerprint": null,
-    "changed_at": null
+    "version": "0.3.0",
+    "schema_version": "1.0.0",
+    "files": [
+      "modules/capability-registry/src/index.ts",
+      "packages/contracts/src/capability-registry.ts"
+    ],
+    "fingerprint": "sha256:c4a88c1e0610b9fedd467b634ae6f3b6001778fb37e52123183149893a3598da",
+    "changed_at": "2026-12-10T10:36:31.895Z"
   },
-  "code_paths": [],
+  "code_paths": [
+    "modules/capability-registry"
+  ],
   "state_store": {
-    "tables": [],
+    "tables": [
+      "capability_registry_review_requests",
+      "capability_registry_skills",
+      "capability_registry_transitions",
+      "capability_registry_versions"
+    ],
     "planned_tables": [],
     "runtime_tables": [],
-    "migrations": [],
+    "migrations": [
+      "284_capability_registry.sql"
+    ],
     "services": [],
     "files": []
   },
   "events_out": [
     {
       "type": "CapabilityStateChanged",
-      "schema_version": null,
-      "status": "planned",
-      "idempotency": null,
-      "contract_ref": null
+      "schema_version": "1.0.0",
+      "status": "contract_only",
+      "idempotency": "EventEnvelope v2 (appendEventV2): dedupe_key er overgangens entry_hash, så samme overgang gir én hendelse; transitionsSince er den autoritative strømmen",
+      "contract_ref": "packages/contracts/src/capability-registry.ts"
     }
   ],
   "events_in": [],
@@ -49,6 +61,21 @@
       "component_id": "core.connector-sdk",
       "min": "0.1.0",
       "max": "0.x"
+    },
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.event-transport",
+      "min": "0.1.0",
+      "max": "0.x"
     }
   ],
   "risk": {
@@ -60,10 +87,22 @@
   "owner": {
     "role": "owner",
     "escalation": "eier",
-    "runbook": null
+    "runbook": "docs/runbooks/WPEV18_CAPABILITY_REGISTRY.md"
   },
-  "pending_work": [],
+  "pending_work": [
+    {
+      "wp": "WP-EV18b",
+      "note": "Oppdagelse og prototype i sandkasse (bygger på connector-fabrikken). Venter EV-3, EV-6 og I2; ingenting av dette er bygget her.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-EV18c",
+      "note": "Gateway-hook: kun registrerte ACTIVE skills kan kalles for nye skills (eksisterende verktøy er seedet som grandfathered). Venter T1 og AUTH2a/b; ingen kobling i Policy eller gateway er gjort her.",
+      "reserved_migrations": []
+    }
+  ],
   "notes": [
-    "Lukkingsmatrisen og beredskapskoden bruker i dag navnet EV-18 om connector-fabrikken; navnet er uavklart."
+    "Lukkingsmatrisen og beredskapskoden brukte tidligere navnet EV-18 om connector-fabrikken; etiketten er rettet til Capability Registry og Skill Acquisition (fabrikken er forutsetningen, ikke registeret).",
+    "Registeret er JARVIS_CANONICAL (D-64): ingen leverandør; connector-registeret og SDK-manifestene leveres inn som DATA gjennom en katalogport, og modulen importerer dem aldri."
   ]
 }

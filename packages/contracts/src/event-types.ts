@@ -294,7 +294,10 @@ const LEGACY = (type: string, source: "ai_council" | "ai_collaboration"): EventT
   legacy_source: source
 });
 
-/** Seed: de 8 EKSISTERENDE aktive typene, DX1s to App B-typer og `OperationalGateChanged` (PG3-eid; kontraktfilen er autoritativ). */
+/**
+ * Seed: de 8 EKSISTERENDE aktive typene, DX1s to App B-typer, `OperationalGateChanged` (PG3-eid; kontraktfilen er autoritativ) og `CapabilityStateChanged` (WP-EV18, eier ev.capability-registry; kontraktfilen
+ * `capability-registry.ts` er autoritativ, og HF6 leser den som `external`).
+ */
 export const DEFAULT_EVENT_TYPES: readonly EventTypeDefInput[] = Object.freeze([
   LEGACY("council_incomplete", "ai_council"),
   LEGACY("council_round_1", "ai_council"),
@@ -306,7 +309,8 @@ export const DEFAULT_EVENT_TYPES: readonly EventTypeDefInput[] = Object.freeze([
   LEGACY("collaboration_result", "ai_collaboration"),
   { type: "TaskCompleted", owner: "core.event-transport", payload_schema_version: "1.0.0", kind: "typed", retention_class: "full_evidence", payload_schema: TaskCompletedPayloadSchema },
   { type: "CorrectionReceived", owner: "core.event-transport", payload_schema_version: "1.0.0", kind: "typed", retention_class: "full_evidence", payload_schema: CorrectionReceivedPayloadSchema },
-  { type: "OperationalGateChanged", owner: "program.operational-gates", payload_schema_version: "1.0.0", kind: "external", retention_class: "full_evidence", payload_schema: BoundedJsonObjectSchema }
+  { type: "OperationalGateChanged", owner: "program.operational-gates", payload_schema_version: "1.0.0", kind: "external", retention_class: "full_evidence", payload_schema: BoundedJsonObjectSchema },
+  { type: "CapabilityStateChanged", owner: "ev.capability-registry", payload_schema_version: "1.0.0", kind: "external", retention_class: "full_evidence", payload_schema: BoundedJsonObjectSchema }
 ]);
 
 /** Standardregisteret (uforanderlig). */

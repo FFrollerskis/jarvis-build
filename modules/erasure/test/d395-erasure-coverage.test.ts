@@ -78,6 +78,14 @@ const BASELINE_REASON: Record<string, string> = {
   action_confirmations: "APPEND_ONLY_EVIDENCE",
   approvals: "APPEND_ONLY_EVIDENCE",
   audit_events: "APPEND_ONLY_EVIDENCE",
+  // WP-EV18 (migrasjon 284, HF2 EV-18 del a): registeret over lærte evner. Alle fire tabellene er append-only (trigger; `jarvis_app` har kun SELECT og INSERT) og ligger i en hash-kjede per tenant: å slette en rad bryter kjeden
+  // (`capability_registry_verify` og TypeScript-verifiseringen melder bruddet). PRESIS: tabellene er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`) -
+  // dette er en oppføring i GJELDSREGISTERET, ikke en løsning. Ingen personopplysninger: aktør-referansen er et pseudonym (`user:<pseudonym>`/`service:<id>`), aldri et navn, og alle felt har låste formater (ingen fritekst).
+  // Om aktør-refen skal pseudonymiseres ved sletting er en eierbeslutning sammen med `audit_events`; tabellene er tomme til noe kobler registeret (DORMANT).
+  capability_registry_review_requests: "APPEND_ONLY_EVIDENCE",
+  capability_registry_skills: "APPEND_ONLY_EVIDENCE",
+  capability_registry_transitions: "APPEND_ONLY_EVIDENCE",
+  capability_registry_versions: "APPEND_ONLY_EVIDENCE",
   cost_events: "APPEND_ONLY_EVIDENCE",
   connector_maintenance_log: "APPEND_ONLY_EVIDENCE",
   erasure_fingerprints: "APPEND_ONLY_EVIDENCE",
