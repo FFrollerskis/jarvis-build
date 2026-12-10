@@ -431,6 +431,17 @@ describe("C: godkjenning (to distinkte custodians) og fullføring (capabilities 
     expect(await w.admin.cancelByOwner({ tenant_id: w.org.tenant, recovery_id: id })).toEqual({ ok: true });
   });
 
+  it("tidsløpet mot tilbakekalling: en custodians enhet tilbakekalles etter godkjenningen: den godkjenningen teller ikke lenger, kvorumet er tapt (quorum_lost) og ingen capability gis", async () => {
+    const w = await world();
+    const id = await approvedSuccession(w);
+    const first = w.custodians[0] as SuccessionWorld["custodians"][number];
+    await admin.query("UPDATE devices SET revoked_at = now(), revoked_reason = 'test', public_key_pem = NULL WHERE tenant_id = $1 AND device_id = $2", [w.org.tenant, first.device]);
+    expect(await w.succession.complete({ tenant_id: w.org.tenant, recovery_id: id, capabilities: ["audit_read"] })).toEqual({ ok: false, code: "quorum_lost" });
+    expect((await rowOf(w.org.tenant, id))["state"]).toBe("approved");
+    expect(await count("succession_capabilities", w.org.tenant)).toBe(0);
+    expect(await w.admin.cancelByOwner({ tenant_id: w.org.tenant, recovery_id: id })).toEqual({ ok: true });
+  });
+
   it("aktiveringen kontrolleres på nytt ved fullføring (tenant_not_enabled), og en utløpt godkjenning kan ikke fullføres (expired)", async () => {
     const off = await world();
     const offId = await approvedSuccession(off);

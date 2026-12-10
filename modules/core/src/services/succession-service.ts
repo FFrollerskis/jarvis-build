@@ -313,10 +313,11 @@ export class SuccessionService {
         if (!isSuccessionTrigger(row.succession_trigger) || !isSuccessionProofKind(row.proof_kind) || !isSuccessionProofRef(row.proof_ref)) return { ok: false, code: "proof_invalid" };
         const enabled = await client.query("SELECT 1 FROM succession_tenants WHERE tenant_id = $1 AND enabled", [tenantId]);
         if ((enabled.rowCount ?? 0) !== 1) return { ok: false, code: "tenant_not_enabled" };
-        // Kvorumet på nytt: godkjennerne er custodians som fortsatt er AKTIVE, og de er distinkte personer med distinkte nøkler (unike indekser i databasen; her et eksplisitt andre lås).
+        // Kvorumet på nytt: godkjennerne er custodians som fortsatt er AKTIVE og som godkjente fra en enhet som IKKE er tilbakekalt siden (tidsløpet mot tilbakekalling), og de er distinkte personer med distinkte nøkler (unike indekser i databasen; her et eksplisitt andre lås).
         const approvers = (await client.query(
           `SELECT substr(a.approver_ref, 8) AS person_id, a.approver_key_fingerprint AS fingerprint
              FROM recovery_approvals a JOIN succession_custodians c ON c.tenant_id = a.tenant_id AND c.person_id = substr(a.approver_ref, 8) AND c.status = 'active'
+             JOIN devices d ON d.tenant_id = a.tenant_id AND d.device_id = a.approving_device_id AND d.revoked_at IS NULL
             WHERE a.tenant_id = $1 AND a.recovery_id = $2 AND a.decision = 'approve' AND a.approver_kind = 'custodian' ORDER BY a.approver_ref`,
           [tenantId, recoveryId]
         )).rows as Array<{ person_id: string; fingerprint: string | null }>;

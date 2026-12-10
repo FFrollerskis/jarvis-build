@@ -47,7 +47,7 @@ export type OperatorOutcome = { readonly ok: true; readonly state: RecoveryState
 
 export type CompleteOutcome =
   | { readonly ok: true; readonly action: RecoveryCompletionAction; readonly ticket?: { readonly secret: string; readonly expires_at: Date } }
-  | { readonly ok: false; readonly code: "not_found" | "not_approved" | "wrong_kind" | "membership_changed" | "ticket_failed" | "idp_unavailable" | "idp_failed" | "device_kind_required" | "rejected_by_database" };
+  | { readonly ok: false; readonly code: "not_found" | "not_approved" | "wrong_kind" | "membership_changed" | "approver_device_revoked" | "ticket_failed" | "idp_unavailable" | "idp_failed" | "device_kind_required" | "rejected_by_database" };
 
 export interface RecoveryAdminServiceOptions {
   /** ADMIN-poolen (kun ops-CLI). Skriver godkjenninger og fullfører. */
@@ -78,6 +78,9 @@ const ROLE_SQL = `SELECT
    OR EXISTS (SELECT 1 FROM organizations o WHERE o.tenant_id = $1 AND o.owner_person_id = $2)) AS is_owner,
   (EXISTS (SELECT 1 FROM succession_custodians c WHERE c.tenant_id = $1 AND c.person_id = $2 AND c.status = 'active')
    AND EXISTS (SELECT 1 FROM succession_tenants s WHERE s.tenant_id = $1 AND s.enabled)) AS is_custodian`;
+// Tidsløpet mot tilbakekalling (fullføring): en godkjenning teller KUN så lenge godkjennerens enhet fortsatt finnes og ikke er tilbakekalt (operatørens egen NAS-godkjenning har ingen enhet og teller alltid). Tilbakekalles enheten mellom godkjenningen og fullføringen, nektes fullføringen.
+const VALID_APPROVALS_SQL = `SELECT count(*)::int AS valid FROM recovery_approvals a LEFT JOIN devices d ON d.tenant_id = a.tenant_id AND d.device_id = a.approving_device_id
+  WHERE a.tenant_id = $1 AND a.recovery_id = $2 AND a.decision = 'approve' AND (a.approver_kind = 'operator' OR (d.device_id IS NOT NULL AND d.revoked_at IS NULL))`;
 const COUNT_SQL = `SELECT count(*) FILTER (WHERE decision = 'approve')::int AS approve, count(*) FILTER (WHERE decision = 'deny')::int AS deny FROM recovery_approvals WHERE tenant_id = $1 AND recovery_id = $2`;
 const MEMBER_SQL = `SELECT pt.status, (pt.valid_from IS NULL OR pt.valid_from <= now()) AS started, (pt.valid_to IS NULL OR pt.valid_to > now()) AS not_expired, org.lifecycle_state, (org.tenant_id IS NOT NULL) AS has_profile
   FROM person_tenants pt LEFT JOIN organizations org ON org.tenant_id = pt.tenant_id WHERE pt.person_id = $1 AND pt.tenant_id = $2`;
@@ -290,7 +293,8 @@ export class RecoveryAdminService {
       if (row === undefined) return null;
       const member = (await client.query(MEMBER_SQL, [row.person_id, input.tenant_id])).rows[0] as { status: string; started: boolean; not_expired: boolean; lifecycle_state: string | null; has_profile: boolean } | undefined;
       const usable = member !== undefined && membershipUsabilityFromWindow(member.status, member.started === true, member.not_expired === true).usable && (member.has_profile !== true || orgLifecycleCapabilities(String(member.lifecycle_state)).sessions_allowed);
-      return { row, usable };
+      const valid = ((await client.query(VALID_APPROVALS_SQL, [input.tenant_id, input.recovery_id])).rows[0] as { valid: number } | undefined)?.valid ?? 0;
+      return { row, usable, valid };
     });
     if (target === null) return { ok: false, code: "not_found" };
     const { row } = target;
@@ -304,6 +308,14 @@ export class RecoveryAdminService {
       });
       await this.emit("recovery_cancelled", input.tenant_id, "membership_changed", { recovery_id: row.recovery_id, person_id: row.person_id });
       return { ok: false, code: "membership_changed" };
+    }
+    // Godkjennerens enhet er tilbakekalt etter godkjenningen (tidsløpet mot tilbakekalling): ingenting utstedes. Recoveryen står `approved` til den avbrytes, avslås eller utløper; en NY godkjenning kan ikke gis i denne tilstanden.
+    if (Number(target.valid) < 1) {
+      await withTenantTransaction(this.options.adminPool, input.tenant_id, (client) =>
+        writeAudit(client, { tenant_id: input.tenant_id, person_id: row.person_id }, { type: RECOVERY_AUDIT_TYPES.blocked, decision: "DENY", reason: "approver_device_revoked", payload: recoveryAuditPayload({ kind: row.kind, state: "approved", code: "approver_device_revoked", recovery_id: row.recovery_id }) })
+      ).catch(() => undefined);
+      await this.emit("recovery_conflict", input.tenant_id, "approver_device_revoked", { recovery_id: row.recovery_id, person_id: row.person_id });
+      return { ok: false, code: "approver_device_revoked" };
     }
     const needsTicket = row.kind === "lost_device" || row.kind === "account_recovery";
     const needsPasskey = row.kind === "new_passkey" || row.kind === "account_recovery";

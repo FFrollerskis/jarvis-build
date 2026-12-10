@@ -287,6 +287,22 @@ describe("C: fullføring (billett via den EKSISTERENDE createEnrollmentTicket; I
     expect((await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.cancelled)).at(-1)).toMatchObject({ decision: "DENY", reason: "membership_changed" });
   });
 
+  it("tidsløpet mot tilbakekalling: godkjennerens enhet tilbakekalles ETTER godkjenningen og FØR fullføringen: ingenting utstedes (approver_device_revoked), recoveryen står approved, og revisjon og signal er skrevet; en operatørgodkjenning har ingen enhet og teller alltid", async () => {
+    const w = await world();
+    const id = await toAwaitingApproval(db, w);
+    expect((await w.admin.recordApproval({ tenant_id: w.org.tenant, recovery_id: id, approval: ownerApproval(w, id) })).ok).toBe(true);
+    // en godkjenning fra en enhet som fortsatt er gyldig fullføres ikke her; vi tilbakekaller enheten (den ELDRE SQL-en, som `DeviceService`)
+    await admin.query("UPDATE devices SET revoked_at = now(), revoked_reason = 'test', public_key_pem = NULL WHERE tenant_id = $1 AND device_id = $2", [w.org.tenant, w.ownerDevice]);
+    expect(await w.admin.complete({ tenant_id: w.org.tenant, recovery_id: id, device_kind: "iphone" })).toEqual({ ok: false, code: "approver_device_revoked" });
+    expect(await rowOf(w.org.tenant, id)).toMatchObject({ state: "approved", completion_action: null });
+    expect((await admin.query("SELECT count(*)::int AS n FROM device_enrollment_tickets WHERE tenant_id = $1", [w.org.tenant])).rows[0].n).toBe(0);
+    expect((await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.blocked)).at(-1)).toMatchObject({ decision: "DENY", reason: "approver_device_revoked", payload: { state: "approved", code: "approver_device_revoked" } });
+    expect(w.adminSink.signals.at(-1)).toMatchObject({ kind: "recovery_conflict", code: "approver_device_revoked" });
+    expect(w.idp.calls).toEqual([]);
+    // recoveryen kan avbrytes av eieren (aldri en blindvei)
+    expect(await w.admin.cancelByOwner({ tenant_id: w.org.tenant, recovery_id: id })).toEqual({ ok: true });
+  });
+
   it("databasen avviser en fullføring uten handling og uten resultatet ok, og å hoppe over godkjenningen", async () => {
     const w = await world();
     const id = await toAwaitingApproval(db, w);
