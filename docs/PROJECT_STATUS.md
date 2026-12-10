@@ -24,8 +24,8 @@ Statusdokument (ADR-001 nivå 6), ikke et krav; den eneste status-/handoff-filen
 
 Øyeblikksbilde per 2026-12-10; det eldes fort. Gjeldende tilstand står i PR-ene når lead åpner dem, og i D-, Q- og JARVIS-radene først når pakkene er merget. D-520 og D-521 er reservert; ingen D-rad finnes for dem ennå.
 
-- **MC4b** (Company Lock, kilde for «distinkt enhet» (andre enhet) og recovery/succession; migrasjon 167 til 169; flaggene `JARVIS_MC_COMPANY_LOCK` og `JARVIS_MC_RECOVERY`; gren `claude/wp-mc4b-company-lock-recovery`; D-520 reservert): byggefase. Til en kilde for andre enhet er merget, avslår MC7 hvert krav om distinkt enhet med `second_device_unavailable` (JARVIS-167).
-- **MC5b** (vault pr. organisasjon, miljøvakt, rotasjon og sanitert eksport; migrasjon 174 til 176; flagget `JARVIS_MC_VAULT_V2`; gren `claude/wp-mc5b-vault-v2`; D-521 reservert): byggefase.
+- **MC4b** (Company Lock, kilde for «distinkt enhet» (andre enhet) og recovery/succession; migrasjon 167 og 168 (169 ikke brukt); flaggene `JARVIS_MC_COMPANY_LOCK` og `JARVIS_MC_RECOVERY`; gren `claude/wp-mc4b-company-lock-recovery`; D-520 reservert): under bygging. Til en kilde for andre enhet er merget, avslår MC7 hvert krav om distinkt enhet med `second_device_unavailable` (JARVIS-167).
+- **MC5b** (vault pr. organisasjon, miljøvakt, rotasjon og sanitert eksport; migrasjon 174 (175 og 176 ikke brukt); flagget `JARVIS_MC_VAULT_V2`; gren `claude/wp-mc5b-vault-v2`; D-521 reservert): bygget, under uavhengig review.
 - Regel for alle: bygger en pakke noe en JX-matriserad kaller «mangler», MÅ raden og skjerven oppdateres i SAMME PR (D-513 (b)); `main` forward-merges inn, og FULL c1 til c5 kjøres på eksakt hode før merge (D-518); en NY modul må inn i chunk-listene først, og gitleaks-fingeravtrykk legges av lead (D-518 regel (7) og (8)).
 
 ### Blokkeringer
