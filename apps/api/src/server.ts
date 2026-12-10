@@ -511,7 +511,9 @@ export const EXECUTIVE_MUTATE_ACTIONS = [
  * ikke unntatt i `STEP_UP_EXEMPT_ACTIONS`, og gatewayen krever den også selv). KUN en registrering i revisjonssporet (`evolution.owner_decision`) - ingenting utføres, godkjennes i endringsregisteret eller aktiveres (selvendring er frosset, D-397).
  * Samme regler som de to andre: kjent for ruten KUN når verktøyet faktisk er registrert (`JARVIS_CONTROL_EVOLUTION_APPROVAL=on` + Evolusjon-senteret koblet inn); ellers 400 `action_not_allowed` som for ethvert ukjent navn.
  */
-export const EXECUTIVE_MUTATE_FLAGGED_ACTIONS = ["revoke_autonomy_binding", "run_golden_suite", "record_evolution_decision"] as const;
+// WP-MC4a (K6): en FJERDE flaggstyrt handling, `revoke_all_devices` («logg ut alle enheter», klasse C, eier + signert enhet + step-up, gjennomslag til owner_controls.revoke_all_devices; skjemaet krever en bokstavelig bekreftelse). Kjent for ruten KUN når verktøyet faktisk er
+// registrert (JARVIS_MC_DEVICE_TRUST=observe eller enforce); ellers 400 `action_not_allowed` som for ethvert ukjent navn (nøyaktig som main).
+export const EXECUTIVE_MUTATE_FLAGGED_ACTIONS = ["revoke_autonomy_binding", "run_golden_suite", "record_evolution_decision", "revoke_all_devices"] as const;
 
 /**
  * D-475: er `center` et kjent valg for `/control/center`? Masterplanens ti alltid; et TILLEGGSSENTER (Evolusjon) kun når lese-verktøyet er registrert i gatewayen (flagget på og senteret koblet). Med flagget AV er «evolution» et ukjent senter og

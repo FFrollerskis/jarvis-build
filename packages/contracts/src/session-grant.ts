@@ -103,7 +103,15 @@ export const SessionGrantDenialReasonSchema = z.enum([
   /** WP-MC3: organisasjonen har ikke lenger sesjonskapabilitet (`archived`, `delete_pending`, `deleted`, eller en ukjent tilstand). `suspended`/`offboarding` gir fortsatt sesjon (kun lesing). INTERN som over. */
   "grant_org_not_active",
   /** WP-MC3: grantet bærer en `policy_version` (MC-7) som ikke lenger er den gjeldende, eller som ikke kan vurderes (fail closed). INTERN som over. */
-  "grant_policy_version_changed"
+  "grant_policy_version_changed",
+  /**
+   * WP-MC4a (kun med `JARVIS_MC_DEVICE_TRUST=enforce`): enhetens tillit tillater ikke styrken grantet har. `limited` (kun lesing), `revoked` (alltid nektet uansett flagg; her kun som forsvar i dybden), og posture-evidens som mangler (`device_posture_missing`)
+   * eller er utløpt (`device_posture_stale`) for en klasse som krever den. ALLE FIRE ER INTERNE: klienten får `reauthorization_required` (`clientSafeGrantReason`), aldri hvorfor. Speiler `DEVICE_TRUST_DENIAL_REASONS` (en test holder dem like).
+   */
+  "device_trust_limited",
+  "device_trust_revoked",
+  "device_posture_missing",
+  "device_posture_stale"
 ]);
 export type SessionGrantDenialReason = z.infer<typeof SessionGrantDenialReasonSchema>;
 
@@ -143,6 +151,27 @@ export const DeviceEnrollmentDenialReasonSchema = z.enum([
 export type DeviceEnrollmentDenialReason = z.infer<typeof DeviceEnrollmentDenialReasonSchema>;
 
 /**
+ * N-H1 (MC-4a fiks-runde 2): øvre grense for en NY enhets-id: 1 til 512 tegn, uten NUL. Grensen er IKKE kosmetisk: `device_id` står i btree-indekser (`devices`, `session_grants`, hendelseshistorikken `device_trust_events (tenant_id, device_id, event_id)` og evidens-PK-en i migrasjon 163),
+ * og en indeksrad over ca. 2704 byte feiler med `index row size exceeds btree version 4 maximum`. En INKOMPRESSIBEL id på ca. 2669-2676 tegn passerte `devices`-indeksene (kunne innrulles), men feilet hendelsesskriveren ved HVER tilbakekalling og nedgradering: en enhet som ikke kunne tilbakekalles
+ * (og som veltet «logg ut alle enheter» for hele tenanten). Byggerens egne lange testid-er var `x`-gjentakelser, som komprimeres og derfor aldri nådde grensen. 512 tegn er høyst 1536 byte (UTF-8, tre byte pr tegn i BMP), langt under radgrensen også med de bredeste tenant- og person-id-ene; ekte id-er er under 100 tegn.
+ * Grensen gjelder alle veier som OPPRETTER en enhetsrad (innrullingsforespørselen under, `DeviceService.registerDeviceOn`, seeden). Oppslag og handlinger mot EKSISTERENDE rader (nedgradering, posture, signal, tilbakekalling, CLI) har bevisst INGEN øvre grense (`isStoredId`): en enhet som finnes kan alltid
+ * nedgraderes og tilbakekalles, også en eldre id utover grensen. Det er derfor ingen `CHECK (char_length(device_id) <= ...)` på `devices`: en CHECK evalueres ved hver UPDATE av en eksisterende rad og ville gjenåpne A-H1-klassen for allerede innrullede enheter.
+ */
+export const DEVICE_ID_MAX_LENGTH = 512;
+
+/**
+ * En gyldig NY enhets-id: 1 til `DEVICE_ID_MAX_LENGTH` UTF-16-enheter (ikke kodepunkter: et supplementært tegn teller to, så taket er høyst 1536 byte i UTF-8), ingen NUL (Postgres-tekst kan ikke inneholde det) og ingen ENSLIG surrogat (N2-I3, fiks-runde 3: ugyldig UTF-16 lagres som U+FFFD, og revisjonsnyttelasten
+ * ble ugyldig JSON, så en billett-innrulling endte som HTTP 500 i stedet for `malformed_request`). ENESTE definisjon for innrullingsskjemaet, `DeviceService.registerDeviceOn`, billetten og seeden.
+ * `String.prototype.isWellFormed` er ES2024 (Node 20+; repoet krever Node 22+, og kun Node-prosesser importerer kontraktpakken); `lib` i tsconfig er ES2022, så metoden types lokalt.
+ */
+export function isNewDeviceId(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 1 && value.length <= DEVICE_ID_MAX_LENGTH && !value.includes(String.fromCharCode(0)) && (value as string & { isWellFormed(): boolean }).isWellFormed();
+}
+
+/** Enhets-id-en i innrullingsforespørselen (både den nye enheten og den autoriserende): `isNewDeviceId`. */
+const EnrollmentDeviceIdSchema = z.string().refine(isNewDeviceId, { message: "device_id_invalid" });
+
+/**
  * Enhetsbeviset som kan AUTORISERE en innrullering: en fersk challenge/respons
  * fra en enhet som ALLEREDE er innrullert på samme person i samme tenant.
  * Dekker både «legg til ny enhet fra en jeg allerede har» og «roter nøkkelen
@@ -151,8 +180,8 @@ export type DeviceEnrollmentDenialReason = z.infer<typeof DeviceEnrollmentDenial
 export const EnrollmentDeviceProofSchema = z
   .object({
     kind: z.literal("device_proof"),
-    /** Den ALLEREDE innrullerte enheten som står inne for innrulleringen. */
-    authorizing_device_id: z.string().min(1),
+    /** Den ALLEREDE innrullerte enheten som står inne for innrulleringen. N-H1: samme grense som en ny enhets-id (en enhet opprettet etter fiksen har aldri en lengre id). */
+    authorizing_device_id: EnrollmentDeviceIdSchema,
     challenge: z.string().min(1),
     signature: z.string().min(1)
   })
@@ -188,7 +217,8 @@ export const DeviceEnrollmentRequestSchema = z
     person_id: z.string().min(1),
     device: z
       .object({
-        device_id: z.string().min(1),
+        /** N-H1: 1 til 512 tegn (`DEVICE_ID_MAX_LENGTH`); en lengre id avvises her som `malformed_request` FØR noe skrives (ingen billett konsumeres, ingen revisjon). */
+        device_id: EnrollmentDeviceIdSchema,
         /**
          * WP-S1: den KLIENT-PÅSTÅTTE etiketten (eldre klienter sender den fortsatt: `web`, `iphone`, `watch`). Den er ALDRI autoritet: enhetstypen (`devices.device_kind`) bestemmes av serveren fra innrullingsbilletten, og
          * en `device_proof`-innrullering endrer aldri typen. Valgfri, så nye klienter kan utelate den; en avvikende verdi revideres kun (`claimed_kind`, `claimed_kind_matches`).

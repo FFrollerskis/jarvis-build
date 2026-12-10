@@ -362,7 +362,9 @@ describe("I: klientsikre avslag", () => {
 
   it("de seks eldre grunnene står uendret først i kontrakten (additivt)", () => {
     expect(SessionGrantDenialReasonSchema.options.slice(0, 6)).toEqual(["grant_malformed", "grant_not_found", "grant_expired", "grant_revoked", "device_authority_revoked", "channel_not_allowed_for_device_kind"]);
-    expect(SessionGrantDenialReasonSchema.options).toHaveLength(9);
+    // WP-MC4a: fire nye interne grunner (device trust) kommer additivt ETTER de tre fra MC-3 (9 -> 13); en test i wpmc4a-device-trust holder dem like `DEVICE_TRUST_DENIAL_REASONS`.
+    expect(SessionGrantDenialReasonSchema.options.slice(6, 9)).toEqual(["grant_membership_changed", "grant_org_not_active", "grant_policy_version_changed"]);
+    expect(SessionGrantDenialReasonSchema.options).toHaveLength(13);
   });
 
   it("klienten får aldri hvorfor: alle tre nye grunnene blir `reauthorization_required`; alle eldre er uendret", () => {

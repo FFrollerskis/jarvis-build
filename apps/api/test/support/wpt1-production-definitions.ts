@@ -35,5 +35,12 @@ export function productionDefinitions(): ToolDefinition[] {
  * lese-handlingene for hjem-broen (`JARVIS_SITUATION_HOME=on`; klasse A).
  */
 export function conditionalDefinitionsStamped(): ToolDefinition[] {
-  return applyIdempotencyDecisions([...cloudControlToolDefinitions(), ...homeAssistantSituationReadTools({ invoke: async () => ({}) } as never)]);
+  const fakeGw = { list: () => [], health: new Map(), hasSecret: async () => true } as unknown as ToolGateway;
+  return applyIdempotencyDecisions([
+    ...cloudControlToolDefinitions(),
+    ...homeAssistantSituationReadTools({ invoke: async () => ({}) } as never),
+    // WP-MC4a: «logg ut alle enheter» registreres KUN med JARVIS_MC_DEVICE_TRUST=observe|enforce (kun den ene handlingen; resten av familiene står i `productionDefinitions`).
+    ...ownerControlsToolDefinitions(new OwnerControlsTransport({} as never, fakeGw), { deviceTrust: true }).filter((d) => d.action === "revoke_all_devices"),
+    ...executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw)), { deviceTrust: true }).filter((d) => d.action === "revoke_all_devices")
+  ]);
 }

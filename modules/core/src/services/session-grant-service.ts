@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type pg from "pg";
 import {
+  DEVICE_TRUST_AUDIT_TYPES,
   SESSION_GRANT_TTL_MS,
   channelAllowedForDeviceKind,
   derivedGrantExpiryMs,
@@ -23,6 +24,7 @@ import {
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
 import { fingerprintPem } from "./device-service.ts";
+import { TrustAuditDedupe, checkTrustOnIssue, postureEvidenceAggSql, trustCheck, writeTrustObservation, type DeviceTrustGate } from "./device-trust-gate.ts";
 
 /**
  * D-131 (uavhengig arkitektkontroll av PR #79, funn 1): den server-side
@@ -162,6 +164,33 @@ const VERIFY_ORG_SQL = `SELECT g.person_id, g.device_id, g.session_id, g.memory_
            LEFT JOIN organizations o ON o.tenant_id = g.tenant_id
           WHERE g.grant_id = $1`;
 
+/**
+ * WP-MC4a (kun med `deviceTrust`): de to setningene over + enhetens tillit (`trust_state`, hvor typen kom fra) og lagret posture-evidens (ÉN jsonb-liste), i SAMME setning (ett øyeblikksbilde, ett oppslag; verify tar ingen radlås). Eneste forskjell fra
+ * setningene over er de tre ekstra kolonnene rett etter `d.device_kind` (en test låser det); uten `deviceTrust` kjører de uendrede setningene over.
+ */
+const TRUST_COLUMNS = `d.trust_state, d.device_kind_source, ${postureEvidenceAggSql("g.tenant_id", "g.device_id")} AS posture_evidence`;
+const VERIFY_TRUST_SQL = `SELECT g.person_id, g.device_id, g.session_id, g.memory_space, g.channel, g.auth_strength,
+                g.device_key_fingerprint, g.revoked_at,
+                (EXTRACT(EPOCH FROM g.expires_at) * 1000)::bigint AS expires_at_ms,
+                d.public_key_pem, d.device_kind, ${TRUST_COLUMNS}
+           FROM session_grants g
+           LEFT JOIN devices d ON d.device_id = g.device_id AND d.tenant_id = g.tenant_id
+          WHERE g.grant_id = $1`;
+const VERIFY_ORG_TRUST_SQL = `SELECT g.person_id, g.device_id, g.session_id, g.memory_space, g.channel, g.auth_strength,
+                g.device_key_fingerprint, g.revoked_at,
+                (EXTRACT(EPOCH FROM g.expires_at) * 1000)::bigint AS expires_at_ms,
+                d.public_key_pem, d.device_kind, ${TRUST_COLUMNS},
+                g.membership_epoch AS bound_epoch, g.policy_version AS bound_policy_version,
+                (pt.person_id IS NOT NULL) AS member_exists, pt.status AS member_status,
+                (pt.valid_from IS NULL OR pt.valid_from <= now()) AS member_started,
+                (pt.valid_to IS NULL OR pt.valid_to > now()) AS member_not_expired,
+                pt.membership_epoch AS current_epoch, o.lifecycle_state AS org_state
+           FROM session_grants g
+           LEFT JOIN devices d ON d.device_id = g.device_id AND d.tenant_id = g.tenant_id
+           LEFT JOIN person_tenants pt ON pt.person_id = g.person_id AND pt.tenant_id = g.tenant_id
+           LEFT JOIN organizations o ON o.tenant_id = g.tenant_id
+          WHERE g.grant_id = $1`;
+
 export interface SessionGrantServiceOptions {
   /**
    * WP-S1 (JARVIS-111): DYBDEFORSVAR for kanalbindingen. Utstedelsen (`authorizeProvenDevice`) er den primære håndhevelsen; i `enforce` sjekker `verify()` i tillegg at grantets kanal fortsatt hører til enhetens type
@@ -183,11 +212,18 @@ export interface SessionGrantServiceOptions {
    * IdP = `degraded_long`, policy = `policy_version_unavailable`/`grant_policy_version_changed`), så den aldri kan holde transaksjonen, enhetslåsen og forbindelsen åpne. Standard `PORT_TIMEOUT_DEFAULT_MS` (250 ms), kappet til `PORT_TIMEOUT_MAX_MS`.
    */
   portTimeoutMs?: number | undefined;
+  /**
+   * WP-MC4a (HF3 MC-4 del a, flagget `JARVIS_MC_DEVICE_TRUST`): `observe`/`enforce`-gaten (`DeviceTrustService`). Utstedelsen (`issueOn`) og `verify` vurderer enhetens tillit (`trusted`/`limited`/`revoked` + posture-evidens) mot grantets styrke. `enforce` nekter
+   * (internt `device_trust_limited`/`device_trust_revoked`/`device_posture_missing`/`device_posture_stale`; klienten får `reauthorization_required`), `observe` skriver kun `device.trust_would_deny`. UTEN gate (flagget AV) kjører utstedelsen og `verify` med
+   * NØYAKTIG de gamle setningene (ingen ekstra lesing, ingen ny SQL). `main.ts` gir `deviceTrustRuntime.grants` (tom uten flagget).
+   */
+  deviceTrust?: DeviceTrustGate | undefined;
 }
 
 export class SessionGrantService {
   private readonly orgSessions: boolean;
   private readonly portTimeoutMs: number;
+  private readonly trustDedupe = new TrustAuditDedupe();
 
   constructor(
     private readonly pool: pg.Pool,
@@ -282,6 +318,17 @@ export class SessionGrantService {
     input: SessionGrantIssueInput,
     nowMs: number = Date.now()
   ): Promise<IssuedSessionGrant> {
+    // WP-MC4a (kun med `deviceTrust`; ellers INGEN ekstra lesing og ingen ny SQL): enhetens tillit vurderes FØR noe skrives, på samme transaksjon og under radlåsen kalleren allerede har tatt (`lockDeviceKeyOn`). `enforce` kaster
+    // `DeviceTrustIssueDenied` (kalleren ruller tilbake og reviderer); `observe` skriver `device.trust_would_deny` og fortsetter.
+    const trustGate = this.options.deviceTrust;
+    if (trustGate !== undefined) {
+      await checkTrustOnIssue(
+        client,
+        trustGate,
+        { tenant_id: input.tenant_id, person_id: input.person_id, device_id: input.device_id, session_id: input.session_id, auth_strength: input.auth_strength, surface: input.origin === "org_switch" ? "switch" : "issue" },
+        nowMs
+      );
+    }
     // WP-MC3: med flagget AV kjører koden under NØYAKTIG som main (samme INSERT, ingen ekstra lesing).
     if (this.orgSessions) return this.issueOrgBoundOn(client, input, nowMs);
     // 256 bits entropi. Tokenet vises kun her og i svaret til klienten.
@@ -356,8 +403,12 @@ export class SessionGrantService {
     }
 
     return withTenantTransaction(this.pool, tenantId, async (client) => {
+      // WP-MC4a: med `deviceTrust` leses i tillegg enhetens tillit og posture-evidens i SAMME setning (de to trust-variantene over). Uten gate kjører de gamle setningene uendret (ordrett under).
+      const trustGate = this.options.deviceTrust;
       // WP-MC3: med flagget PÅ leses medlemskapet og organisasjonen i SAMME setning (ett øyeblikksbilde; fail closed: en feil her kaster og gir aldri `ok`). AV kjører main sin setning uendret (ordrett under).
-      const result = this.orgSessions
+      const result = trustGate !== undefined
+        ? await client.query(this.orgSessions ? VERIFY_ORG_TRUST_SQL : VERIFY_TRUST_SQL, [grantId])
+        : this.orgSessions
         ? await client.query(VERIFY_ORG_SQL, [grantId])
         : await client.query(
         `SELECT g.person_id, g.device_id, g.session_id, g.memory_space, g.channel, g.auth_strength,
@@ -391,6 +442,10 @@ export class SessionGrantService {
             member_not_expired?: boolean;
             current_epoch?: string | null;
             org_state?: string | null;
+            // WP-MC4a (kun med `deviceTrust`; setningene over leverer dem)
+            trust_state?: unknown;
+            device_kind_source?: unknown;
+            posture_evidence?: unknown;
           }
         | undefined;
       // Kan skje hvis `jarvis_session_grant_tenant()` fant en rad som RLS
@@ -431,6 +486,22 @@ export class SessionGrantService {
       // WP-S1: dybdeforsvar (kun `enforce`): grantets kanal MÅ fortsatt høre til enhetens type slik den står nå. Fail-closed for en type som ikke er i den lukkede listen.
       if (this.options.channelBindingMode === "enforce" && !channelAllowedForDeviceKind(row.device_kind, row.channel)) {
         return deny("channel_not_allowed_for_device_kind");
+      }
+      // WP-MC4a (kun med `deviceTrust`): enhetens tillit slik den står NÅ (ett øyeblikksbilde fra setningen over) mot grantets styrke. Et grant utstedt FØR en nedgradering (eller før `enforce`) lever dermed ikke ut levetiden sin med mer tillit
+      // enn enheten har. Fail closed: manglende/ukjente fakta er `revoked`. `enforce` nekter (`device.trust_denied` + den vanlige `session_grant.denied`); `observe` skriver kun `device.trust_would_deny` (høyst én gang pr vindu pr enhet/klasse/årsak).
+      if (trustGate !== undefined) {
+        const check = trustCheck(trustGate, { state: row.trust_state, device_kind_source: row.device_kind_source, evidence: row.posture_evidence }, row.auth_strength, nowMs, "verify");
+        if (!check.allowed) {
+          const subject = { tenant_id: tenantId, person_id: row.person_id, session_id: row.session_id, device_id: row.device_id };
+          if (trustGate.mode === "enforce") {
+            await writeAudit(client, subject, { type: DEVICE_TRUST_AUDIT_TYPES.denied, decision: "DENY", reason: check.reason, payload: check.payload });
+            return deny(check.reason);
+          }
+          if (this.trustDedupe.shouldWrite(`${tenantId}|${row.device_id}|${check.cls}|${check.reason}`, nowMs)) {
+            // Fiks-runde 1 (B-L2): best effort i et savepoint (observe endrer aldri svaret, heller ikke når revisjonsskrivingen feiler).
+            await writeTrustObservation(client, subject, { type: DEVICE_TRUST_AUDIT_TYPES.would_deny, decision: "ALLOW", reason: check.reason, payload: check.payload });
+          }
+        }
       }
 
       const base = {

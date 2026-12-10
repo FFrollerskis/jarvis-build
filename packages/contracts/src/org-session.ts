@@ -6,6 +6,7 @@
  * (IdP-tilstand kommer inn via porten `IdpHealthSource`; wiring mot en ekte helsekilde er `DEFERRED`, se docs/runbooks/WPMC3_ORG_SESSIONS.md).
  */
 import { z } from "zod";
+import { DEVICE_TRUST_DENIAL_REASONS } from "./device-trust.ts";
 import { AuthStrengthSchema, POLICY_VERSION_MAX } from "./identity.ts";
 import { MC_MEMBERSHIP_V2_ENV, membershipUsabilityFromWindow, orgLifecycleCapabilities } from "./organization.ts";
 
@@ -318,8 +319,20 @@ export const ORG_SESSION_GRANT_DENIAL_REASONS = ["grant_membership_changed", "gr
 /** Det klienten faktisk får: samme grove kode for alle tre (ny autorisasjon kreves). Verken medlemskapsstatus, vindu, epoke, organisasjonstilstand eller policyversjon lekker. Alle andre grunner er uendret (identitet). */
 export const REAUTHORIZATION_REQUIRED = "reauthorization_required";
 
+/**
+ * WP-MC4a (MC3-review I6: `reauthorization_required` fantes i ingen kontrakt-enum): DE GRUNNENE KLIENTEN KAN FÅ fra grant-verifisering (`resolveFromGrant`) og fra autorisasjonen av en NY enhetsøkt, som en lukket liste. De seks eldre
+ * grunnene er uendret; alt som er internt (medlemskapsendring, organisasjonstilstand, policyversjon, enhetens tillit/posture) blir ÉN kode: `reauthorization_required`. `clientSafeGrantReason` av en `SessionGrantDenialReason` gir alltid et medlem
+ * av denne listen (testet over HELE `SessionGrantDenialReasonSchema`, så en ny intern grunn uten mapping feller testen).
+ */
+export const CLIENT_GRANT_DENIAL_REASONS = ["grant_malformed", "grant_not_found", "grant_expired", "grant_revoked", "device_authority_revoked", "channel_not_allowed_for_device_kind", REAUTHORIZATION_REQUIRED] as const;
+export const ClientGrantDenialReasonSchema = z.enum(CLIENT_GRANT_DENIAL_REASONS);
+export type ClientGrantDenialReason = z.infer<typeof ClientGrantDenialReasonSchema>;
+
+/** Interne grunner som klienten aldri får se (org-sesjon fra MC-3 og enhetens tillit fra MC-4a): alle blir `reauthorization_required`. */
+export const INTERNAL_GRANT_DENIAL_REASONS: readonly string[] = Object.freeze([...ORG_SESSION_GRANT_DENIAL_REASONS, ...DEVICE_TRUST_DENIAL_REASONS]);
+
 export function clientSafeGrantReason(reason: string): string {
-  return (ORG_SESSION_GRANT_DENIAL_REASONS as readonly string[]).includes(reason) ? REAUTHORIZATION_REQUIRED : reason;
+  return INTERNAL_GRANT_DENIAL_REASONS.includes(reason) ? REAUTHORIZATION_REQUIRED : reason;
 }
 
 /**

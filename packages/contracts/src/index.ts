@@ -18,6 +18,8 @@ export * from "./owner-config.ts";
 export * from "./organization.ts";
 // WP-MC3 (HF3 MC-3): org-sesjoner (grant + membership-epoke + policy_version), step-up for org-switch og IdP-degradert regel. DORMANT bak JARVIS_MC_ORG_SESSIONS.
 export * from "./org-session.ts";
+// WP-MC4a (HF3 MC-4 del a): device trust (trusted/limited/revoked), posture-evidence, nedgradering og porter. DORMANT bak JARVIS_MC_DEVICE_TRUST.
+export * from "./device-trust.ts";
 export * from "./sweep-failures.ts";
 export * from "./run-correlation.ts";
 export * from "./git-credential.ts";

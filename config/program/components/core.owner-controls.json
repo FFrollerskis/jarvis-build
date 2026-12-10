@@ -16,13 +16,13 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "schema_version": null,
     "files": [
       "modules/owner-controls/src/index.ts"
     ],
-    "fingerprint": "sha256:00d000ae220ab984e66d7a53e10b78caa9439de0c55933e785a775709833ed0b",
-    "changed_at": "2026-11-26T19:45:00.000Z"
+    "fingerprint": "sha256:e8cfe0521a2eddba7f367f5ce761cdb81e7c898c39d7cc3d563f389bf0fbe7ec",
+    "changed_at": "2026-12-03T19:14:21.122Z"
   },
   "code_paths": [
     "modules/owner-controls"
