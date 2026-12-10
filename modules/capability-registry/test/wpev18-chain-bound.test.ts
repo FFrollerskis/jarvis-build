@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { capabilityChainHash, capabilityChainRowOfView, verifyCapabilityChain, type CapabilityChainRow } from "@jarvis/contracts";
 import { startCtx, nextSlug, register, walkTo, specInput, expectReason, RELEASE, OWNER, versionView, step, key, type Ctx } from "./support/harness.ts";
+import { seedTenants } from "./support/db.ts";
 import { exportChainRaw, type ChainExportRow } from "./support/raw.ts";
 
 /**
@@ -240,6 +241,73 @@ describe("(3) ende-til-ende: en stille nedgradering E2 -> E1 oppdages av verifyC
     expect((await ctx.reader.stateOf(T2, victim.id, victim.version))?.state).toBe("APPROVED");
     expect((await versionView(ctx, T2, victim.id, victim.version)).activation_class).toBe("E1");
   }, 120_000);
+});
+
+// ---------------------------------------------------------------------------------------------------- (3b) produksjonens verifyChain
+
+describe("(3b) CapabilityLifecycleService.verifyChain (produksjonskoden) finner de samme bruddene ved SAMME seq i SQL og TypeScript", () => {
+  const SVC_CASES: Array<[string, string]> = [
+    ["aktiveringsklasse E2 -> E1", "UPDATE capability_registry_versions SET activation_class = 'E1' WHERE tenant_id = $1"],
+    ["risikoklasse -> A", "UPDATE capability_registry_versions SET risk_class = 'A' WHERE tenant_id = $1"],
+    ["skillens slug", "UPDATE capability_registry_skills SET slug = 'forged.slug' WHERE tenant_id = $1"],
+    ["skillens origin", "UPDATE capability_registry_skills SET origin = 'grandfathered' WHERE tenant_id = $1"],
+    ["skillens opprettelsestid", "UPDATE capability_registry_skills SET created_at = created_at + interval '1 second' WHERE tenant_id = $1"],
+    ["versjonens opprettelsestid", "UPDATE capability_registry_versions SET created_at = created_at + interval '1 second' WHERE tenant_id = $1"],
+    ["eval-suite-digest", `UPDATE capability_registry_versions SET eval_suite_digest = '${"9".repeat(64)}' WHERE tenant_id = $1`],
+    ["eval-suite-id", "UPDATE capability_registry_versions SET eval_suite_id = 'other-suite' WHERE tenant_id = $1"],
+    ["spesifikasjonen omskrevet KONSISTENT (tekst og spec_hash)", "UPDATE capability_registry_versions SET spec = spec || ' ', spec_hash = encode(sha256(convert_to(spec || ' ', 'UTF8')), 'hex') WHERE tenant_id = $1"],
+    ["skill-raden slettet", "DELETE FROM capability_registry_skills WHERE tenant_id = $1"],
+    ["versjons-raden slettet", "DELETE FROM capability_registry_versions WHERE tenant_id = $1"]
+  ];
+
+  it.each(SVC_CASES.map(([name, sql], i) => ({ name, sql, tenant: `chain-svc-${i}` })))("$name: SQL- og TypeScript-verifiseringen peker på første rad, og kjeden er ikke ok", async ({ sql, tenant }) => {
+    await seedTenants(ctx.db.adminPool, [{ tenant_id: tenant, person_id: "owner-1" }]);
+    const r = await register(ctx, tenant, { spec: specInput({ tool_refs: [{ tool_id: "mail", action: "send_mail" }] }) });
+    await walkTo(ctx, tenant, r.id, r.version, "VERIFIED");
+    expect(await ctx.service.verifyChain(tenant)).toMatchObject({ ok: true, db_broken_seq: null, ts_broken_seq: null, spec_problems: [] });
+    const admin = await ctx.db.connect("admin");
+    try {
+      await admin.query("BEGIN");
+      await admin.query("SET LOCAL session_replication_role = replica");
+      await admin.query(sql, [tenant]);
+      await admin.query("COMMIT");
+    } finally {
+      await admin.end();
+    }
+    const report = await ctx.service.verifyChain(tenant);
+    expect(report.ok).toBe(false);
+    expect(report.db_broken_seq).toBe("1");
+    expect(report.ts_broken_seq).toBe("1");
+  });
+
+  it("SQL- og TypeScript-verifiseringen er UAVHENGIGE: en endret SQL-hashfunksjon bryter kun SQL-verify, og `ok` er likevel falsk (og kjeden er hel igjen når funksjonen er gjenopprettet)", async () => {
+    const tenant = "chain-fn-tamper";
+    await seedTenants(ctx.db.adminPool, [{ tenant_id: tenant, person_id: "owner-1" }]);
+    const r = await register(ctx, tenant);
+    await walkTo(ctx, tenant, r.id, r.version, "SANDBOX");
+    expect(await ctx.service.verifyChain(tenant)).toMatchObject({ ok: true });
+    const admin = await ctx.db.connect("admin");
+    try {
+      const found = await admin.query<{ def: string }>("SELECT pg_get_functiondef(p.oid) AS def FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'capability_registry_entry_hash'");
+      expect(found.rows).toHaveLength(1);
+      const original = found.rows[0]!.def;
+      const tampered = original.replace("E'\\x1f'", "E'\\x1e'");
+      expect(tampered).not.toBe(original);
+      await admin.query(tampered);
+      try {
+        const report = await ctx.service.verifyChain(tenant);
+        expect(report.ts_broken_seq).toBeNull();
+        expect(report.spec_problems).toEqual([]);
+        expect(report.db_broken_seq).toBe("1");
+        expect(report.ok).toBe(false);
+      } finally {
+        await admin.query(original);
+      }
+    } finally {
+      await admin.end();
+    }
+    expect(await ctx.service.verifyChain(tenant)).toMatchObject({ ok: true, db_broken_seq: null, ts_broken_seq: null });
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------- (4) konsumenten

@@ -183,6 +183,19 @@ describe("seedBaseline: første forsegling", () => {
     const again = await ctx.service.seedBaseline({ tenant_id: tenant, source: "ev.test" });
     expect(again).toMatchObject({ seeded_active: 0, registered_discovered: 0, already_present: 2, rejected: [] });
   });
+
+  it("A-L5: en seedet skill som har fått en NY versjon som peker på andre verktøy er fortsatt verktøyets egen (en tidligere versjons referanser teller)", async () => {
+    const tenant = await freshTenant();
+    ctx.catalog.catalogEntries = [entry("notes", "list_notes"), entry("tasks", "list_tasks")];
+    await ctx.service.seedBaseline({ tenant_id: tenant, source: "ev.test" });
+    const id = grandfatheredCapabilityId("notes.list_notes");
+    await ctx.service.registerVersion({
+      tenant_id: tenant, actor: OWNER, source: "ev.test", idempotency_key: key("rv"), ev_capability_id: id, version: "2.0.0", spec: { tool_refs: [{ tool_id: "tasks", action: "list_tasks" }] }, source_ref: "radar.v2"
+    });
+    const again = await ctx.service.seedBaseline({ tenant_id: tenant, source: "ev.test" });
+    expect(again.rejected).toEqual([]);
+    expect(again).toMatchObject({ seeded_active: 0, registered_discovered: 0, already_present: 2 });
+  });
 });
 
 describe("seedBaseline: etter forseglingen", () => {

@@ -425,6 +425,54 @@ describe("samtidighet og idempotens", () => {
     expect(eventsFor(r.id).length).toBe(before + 1);
   });
 
+  it("B-L8: den gjentatte hendelsen bærer den LAGREDE sporingen (task_id og session_id) fra første innkalling, også når gjentakelsen ikke oppgir dem", async () => {
+    const r = await register(ctx, TENANT_A);
+    const idem = key("idem");
+    ctx.publisher.failWith = new TypeError("utboks nede");
+    try {
+      await step(ctx, TENANT_A, r.id, r.version, "SANDBOX", { idempotency_key: idem, task_id: "task.replay-1", session_id: "session.replay-1" });
+    } finally {
+      ctx.publisher.failWith = null;
+    }
+    const before = eventsFor(r.id).length;
+    const again = await attempt(TENANT_A, r.id, r.version, "SANDBOX", DISCOVERY, { idempotency_key: idem, evidence: { kind: "sandbox_run", run_ref: "run.retry", credential_scope: "none" } });
+    expect(again.replayed).toBe(true);
+    const sent = eventsFor(r.id).slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ task_id: "task.replay-1", session_id: "session.replay-1", actor_ref: DISCOVERY.ref });
+  });
+
+  it("B-L8: en gjentatt AKTIVERING sender også avviklingen av forrige ACTIVE (begge hendelsene, i rekkefølge) når begge feilet første gang", async () => {
+    const r = await register(ctx, TENANT_A);
+    await walkTo(ctx, TENANT_A, r.id, r.version, "ACTIVE");
+    await ctx.service.registerVersion({ tenant_id: TENANT_A, actor: DISCOVERY, source: "ev.test", idempotency_key: key("rv"), ev_capability_id: r.id, version: "2.0.0", spec: specInput(), source_ref: "radar.2" });
+    await walkTo(ctx, TENANT_A, r.id, "2.0.0", "APPROVED");
+    const head = await versionView(ctx, TENANT_A, r.id, "2.0.0");
+    const input = {
+      tenant_id: TENANT_A, actor: RELEASE, source: "ev.test", idempotency_key: key("act"), ev_capability_id: r.id, version: "2.0.0", to_state: "ACTIVE", expected_prev_hash: head.head_hash,
+      evidence: { kind: "canary", canary_ref: key("canary"), result: "pass" }
+    } as unknown as TransitionArgs;
+    ctx.publisher.failWith = new TypeError("utboks nede");
+    let first;
+    try {
+      first = await ctx.service.transition(input);
+    } finally {
+      ctx.publisher.failWith = null;
+    }
+    expect(first.events.map((e) => e.published)).toEqual([false, false]);
+    expect(first.superseded?.to_state).toBe("DEPRECATED");
+    const before = eventsFor(r.id).length;
+    const again = await ctx.service.transition(input);
+    expect(again.replayed).toBe(true);
+    expect(again.superseded?.entry_hash).toBe(first.superseded?.entry_hash);
+    expect(again.events.map((e) => [e.entry_hash, e.published])).toEqual([[first.superseded?.entry_hash, true], [first.entry.entry_hash, true]]);
+    const sent = eventsFor(r.id).slice(before);
+    expect(sent.map((e) => [(e.payload as { prior_state: string }).prior_state, (e.payload as { new_state: string }).new_state, (e.payload as { capability_version: string }).capability_version])).toEqual([
+      ["ACTIVE", "DEPRECATED", "v1.0.0"],
+      ["APPROVED", "ACTIVE", "v2.0.0"]
+    ]);
+  });
+
   it("samme nøkkel med annet innhold avvises (`idempotency_conflict`)", async () => {
     const r = await register(ctx, TENANT_A);
     const idem = key("idem");

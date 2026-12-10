@@ -197,7 +197,8 @@ describe("A-L2/B-L7: requestReview skiller replay fra konflikt, og typen henger 
   });
 
   it.each([
-    ["en annen skill", () => ({ ev_capability_id: other, version: undefined })],
+    ["en annen skill (samme versjon)", () => ({ ev_capability_id: other })],
+    ["en annen skill (uten versjon)", () => ({ ev_capability_id: other, version: undefined })],
     ["en annen versjon", () => ({ version: "2.0.0" })],
     ["ingen versjon (hele skillen)", () => ({ version: undefined })],
     ["en annen grunn", () => ({ reason_code: "recalled_evidence" as const })],
@@ -297,6 +298,73 @@ describe("A-L3/B-L4: ingen kallerbestemt verdi havner rått i revisjonen av et a
     const text = await allAuditText(T_AUD);
     for (const token of [slug, source, session, task]) expect(text).not.toContain(token);
     expect(await countRows(ctx.db.adminPool, "capability_registry_skills", T_AUD)).toBeGreaterThan(0); // tenantens andre skills er uberørt
+  });
+});
+
+describe("A-L3/B-L5: en token-formet eier-referanse i en avvist registrering blir «redacted» i person og aktørreferanse", () => {
+  it("registerSkill: person_id og payload.actor_ref er faste koder, og tokenet står ingen steder i revisjonen", async () => {
+    const person = ghLike();
+    const denied0 = (await auditRows(ctx.db.adminPool, T_AUD, "capability_registry.register_denied")).length;
+    const out = await reasonOf(ctx.service.registerSkill({ tenant_id: T_AUD, actor: { kind: "owner", ref: `user:${person}` }, source: "ev.test", idempotency_key: key("reg"), slug: ghLike().toLowerCase(), version: "1.0.0", spec: specInput(), source_ref: "radar.1" }));
+    expect(out).toBe("spec_invalid:secret_shaped");
+    const denials = await auditRows(ctx.db.adminPool, T_AUD, "capability_registry.register_denied");
+    expect(denials.length).toBe(denied0 + 1);
+    const last = denials[denials.length - 1]!;
+    expect(last["person_id"]).toBe("redacted");
+    expect(last["payload"]).toMatchObject({ actor_kind: "owner", actor_ref: "redacted", source: "ev.test" });
+    expect(await allAuditText(T_AUD)).not.toContain(person);
+  });
+
+  it("registerVersion: samme regel (person, aktørreferanse, kilde, oppgave og sesjon)", async () => {
+    const r = await register(ctx, T_AUD);
+    const [person, source, task, session] = [ghLike(), slackLike(), ghLike(), ghLike()];
+    const denied0 = (await auditRows(ctx.db.adminPool, T_AUD, "capability_registry.register_denied")).length;
+    const out = await reasonOf(
+      ctx.service.registerVersion({ tenant_id: T_AUD, actor: { kind: "owner", ref: `user:${person}` }, source, idempotency_key: key("rv"), ev_capability_id: r.id, version: "1.0.0", spec: specInput(), source_ref: "radar.2", task_id: task, session_id: session })
+    );
+    expect(out).toBe("version_exists");
+    const denials = await auditRows(ctx.db.adminPool, T_AUD, "capability_registry.register_denied");
+    expect(denials.length).toBe(denied0 + 1);
+    const last = denials[denials.length - 1]!;
+    expect(last).toMatchObject({ person_id: "redacted", task_id: "redacted", session_id: "redacted", action: "register_version" });
+    expect(last["payload"]).toMatchObject({ actor_ref: "redacted", source: "redacted", ev_capability_id: r.id });
+    const text = await allAuditText(T_AUD);
+    for (const token of [person, source, task, session]) expect(text).not.toContain(token);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------- B-M1: sporings-refs avvises ved inngangen
+
+describe("B-M1: `task_id` og `session_id` som CI0 ville forkastet avvises ved inngangen (spec_invalid), på hvert inngangspunkt", () => {
+  const BAD = ["https:example", "email:person-1", "phone:12345678", "name:x.y", "www.example.org", "1234567", "12.34.567", "id:abc"];
+
+  it.each(BAD)("%s", async (bad) => {
+    const r = await register(ctx, T_KEY);
+    const v = await versionView(ctx, T_KEY, r.id, r.version);
+    for (const field of ["task_id", "session_id"] as const) {
+      const extra = { [field]: bad };
+      const skills0 = await countRows(ctx.db.adminPool, "capability_registry_skills", T_KEY);
+      const e1 = await expectReason(ctx.service.registerSkill({ tenant_id: T_KEY, actor: DISCOVERY, source: "ev.test", idempotency_key: key("reg"), slug: nextSlug("tr"), version: "1.0.0", spec: specInput(), source_ref: "radar.1", ...extra }), "spec_invalid");
+      expect(e1.detail).toBe(field);
+      await expectReason(ctx.service.registerVersion({ tenant_id: T_KEY, actor: DISCOVERY, source: "ev.test", idempotency_key: key("rv"), ev_capability_id: r.id, version: "9.0.0", spec: specInput(), source_ref: "radar.2", ...extra }), "spec_invalid");
+      await expectReason(
+        ctx.service.transition({ tenant_id: T_KEY, actor: DISCOVERY, source: "ev.test", idempotency_key: key("tr"), ev_capability_id: r.id, version: r.version, to_state: "SANDBOX", expected_prev_hash: v.head_hash, evidence: { kind: "sandbox_run", run_ref: "r.1", credential_scope: "none" }, ...extra } as unknown as TIn),
+        "spec_invalid"
+      );
+      await expectReason(ctx.service.seedBaseline({ tenant_id: T_SEED2, source: "ev.seed", ...extra }), "spec_invalid");
+      expect(await countRows(ctx.db.adminPool, "capability_registry_skills", T_KEY)).toBe(skills0);
+    }
+    expect(await stateOfVersion(ctx, T_KEY, r.id, r.version)).toBe("DISCOVERED");
+  });
+
+  it("kontroll: lovlige refs (også UUID og tall med bokstaver) godtas", async () => {
+    const r = await register(ctx, T_KEY);
+    const v = await versionView(ctx, T_KEY, r.id, r.version);
+    const done = await ctx.service.transition({
+      tenant_id: T_KEY, actor: DISCOVERY, source: "ev.test", idempotency_key: key("tr"), ev_capability_id: r.id, version: r.version, to_state: "SANDBOX", expected_prev_hash: v.head_hash,
+      evidence: { kind: "sandbox_run", run_ref: "r.1", credential_scope: "none" }, task_id: "11111111-2222-4333-8444-555555555555", session_id: "s1234567x"
+    } as unknown as TIn);
+    expect(done.entry).toMatchObject({ task_id: "11111111-2222-4333-8444-555555555555", session_id: "s1234567x" });
   });
 });
 

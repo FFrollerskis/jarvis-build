@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  CAPABILITY_ACTOR_KINDS, CAPABILITY_ACTIVATION_CLASSES, CAPABILITY_ORIGINS, CAPABILITY_POLICY_REF_FORMAT, CAPABILITY_STATES, type ActivationBinding, type ActivationVerdict, type CapabilityActivationClass,
-  type CapabilityActorKind, type CapabilityEvidenceKind, type CapabilityOrigin, type CapabilityState
+  ACTIVATION_REJECTION_REASONS, ActivationVerdictSchema, CAPABILITY_ACTOR_KINDS, CAPABILITY_ACTIVATION_CLASSES, CAPABILITY_ORIGINS, CAPABILITY_POLICY_REF_FORMAT, CAPABILITY_STATES, isActivationRejectionReason, type ActivationBinding,
+  type ActivationVerdict, type CapabilityActivationClass, type CapabilityActorKind, type CapabilityEvidenceKind, type CapabilityOrigin, type CapabilityState
 } from "@jarvis/contracts";
 import { CapabilityRegistryError, type RegistryReason } from "../src/errors.ts";
 import { assessEdge, checkApproval, EDGE_RULES, EvidenceSchemas, isEdge, NON_TERMINAL_STATES, policyRefsFor, validateEvidence, type Evidence } from "../src/lifecycle.ts";
@@ -351,6 +351,47 @@ describe("checkApproval: hvert felt sammenlignes på nytt", () => {
     expect(run(good({ issued_at: "2026-12-01T09:59:00.000Z", expires_at: "2026-12-01T10:00:00.001Z" })).approval_ref).toBe("appr.1");
     expect(reasonOf(() => run(good({ issued_at: "2026-12-01T09:58:00.000Z", expires_at: "2026-12-01T10:00:00.000Z" }))).reason).toBe("approval_expired");
     expect(reasonOf(() => run(good(), { now: new Date("2026-12-01T10:02:00.000Z") })).reason).toBe("approval_expired");
+  });
+});
+
+describe("ActivationVerdictSchema (kontrakten): portsvaret er strengt, og ordforrådet for avslag er lukket", () => {
+  const binding = { tenant_id: "tenant-a", ev_capability_id: "cap_" + "a".repeat(24), version: "1.0.0", spec_hash: "d".repeat(64), target_state: "APPROVED" };
+  const approval = { approval_ref: "appr.1", binding, approver_kind: "owner", approver_ref: "user:owner-1", issued_at: "2026-12-01T09:59:00.000Z", expires_at: "2026-12-01T10:02:00.000Z" };
+  const ok = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ ok: true, approval, ...over });
+
+  it("godtar nøyaktig to former: en komplett godkjenning, og et avslag med en årsak fra det lukkede ordforrådet", () => {
+    expect(ActivationVerdictSchema.safeParse(ok()).success).toBe(true);
+    for (const reason of ACTIVATION_REJECTION_REASONS) {
+      expect(ActivationVerdictSchema.safeParse({ ok: false, reason }).success, reason).toBe(true);
+      expect(isActivationRejectionReason(reason), reason).toBe(true);
+    }
+    expect([...ACTIVATION_REJECTION_REASONS]).toEqual(["unknown_ref", "invalid_signature", "revoked", "malformed", "unavailable"]);
+  });
+
+  it.each([
+    ["ok som strengen \"false\" med en gyldig godkjenning", ok({ ok: "false" })],
+    ["ok som strengen \"true\"", ok({ ok: "true" })],
+    ["ok som tall", ok({ ok: 1 })],
+    ["ekstra felt på svaret", ok({ extra: 1 })],
+    ["ekstra felt i godkjenningen", ok({ approval: { ...approval, scope: "all" } })],
+    ["ekstra felt i bindingen", ok({ approval: { ...approval, binding: { ...binding, extra: 1 } } })],
+    ["godkjenner som ikke er eier", ok({ approval: { ...approval, approver_kind: "service" } })],
+    ["manglende godkjenning", { ok: true }],
+    ["avslag uten årsak", { ok: false }],
+    ["avslag med en fritekst-årsak", { ok: false, reason: "free text from the port" }],
+    ["avslag med en årsak i feil kasus", { ok: false, reason: "REVOKED" }],
+    ["avslag med ekstra felt", { ok: false, reason: "revoked", extra: true }],
+    ["avslag med en godkjenning ved siden av", { ok: false, reason: "revoked", approval }],
+    ["tomt objekt", {}],
+    ["null", null],
+    ["undefined", undefined],
+    ["en liste", []]
+  ])("avviser %s", (_name, value) => {
+    expect(ActivationVerdictSchema.safeParse(value).success).toBe(false);
+  });
+
+  it("isActivationRejectionReason er en ekte typevakt (kun strenger fra ordforrådet)", () => {
+    for (const bad of ["", "free text", "REVOKED", null, undefined, 7, {}, ["revoked"]]) expect(isActivationRejectionReason(bad), String(bad)).toBe(false);
   });
 });
 
