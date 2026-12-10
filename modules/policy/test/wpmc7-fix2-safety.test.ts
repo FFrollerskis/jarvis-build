@@ -46,14 +46,14 @@ const DIRECT_LIST = ["infra:pause", "infra:resume", "infra:degrade"];
 const CONTAINMENT_LIST = [
   "owner_controls:freeze_connector", "owner_controls:unfreeze_connector", "owner_controls:revoke_credential", "owner_controls:revoke_device", "owner_controls:revoke_all_devices",
   "executive:freeze_connector", "executive:unfreeze_connector", "executive:revoke_credential", "executive:revoke_device", "executive:revoke_all_devices", "executive:pause_domain", "executive:resume_domain", "executive:revoke_autonomy_binding",
-  "situations:pause_domain", "situations:unpause_domain", "situations:pause_all", "situations:unpause_all",
+  "situations:pause_domain", "situations:unpause_domain", "situations:pause_all", "situations:unpause_all", "situations:clear_autonomy_policy",
   "finance_wallester:freeze_card", "finance_wallester:unfreeze_card"
 ];
 const TIGHTENING_LIST = [
   "owner_controls:activate_kill_switch", "executive:activate_kill_switch", "executive:enable_finance_kill_switch", "finance:enable_kill_switch",
   "infra:pause", "infra:degrade",
   "owner_controls:freeze_connector", "executive:freeze_connector", "owner_controls:revoke_credential", "executive:revoke_credential", "owner_controls:revoke_device", "executive:revoke_device",
-  "owner_controls:revoke_all_devices", "executive:revoke_all_devices", "executive:pause_domain", "situations:pause_domain", "situations:pause_all", "finance_wallester:freeze_card", "executive:revoke_autonomy_binding"
+  "owner_controls:revoke_all_devices", "executive:revoke_all_devices", "executive:pause_domain", "situations:pause_domain", "situations:pause_all", "situations:clear_autonomy_policy", "finance_wallester:freeze_card", "executive:revoke_autonomy_binding"
 ];
 /** FRIGJØRING og gjenoppretting: følger policyens styrkekrav. */
 const RELEASE_LIST = [
@@ -71,7 +71,7 @@ const sorted = (list: readonly string[]): string[] => [...list].sort();
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 describe("fiks-runde 2 (1): de fire navngitte listene pinnes ordrett, og SAFETY_SWITCH_ACTIONS er nøyaktig unionen", () => {
-  it("hver liste er nøyaktig sin håndskrevne rekkefølge (kill switch 8, selvgjenoppretting 8, direkte bremseruter 3, containment 19, stramming 19), og alle er frosne", () => {
+  it("hver liste er nøyaktig sin håndskrevne rekkefølge (kill switch 8, selvgjenoppretting 8, direkte bremseruter 3, containment 20, stramming 20), og alle er frosne", () => {
     expect([...KILL_SWITCH_ACTIONS]).toEqual(KILL_LIST);
     expect([...SELF_RECOVERY_ACTIONS]).toEqual(SELF_RECOVERY_LIST);
     expect([...DIRECT_ROUTE_BRAKES]).toEqual(DIRECT_LIST);
@@ -85,11 +85,11 @@ describe("fiks-runde 2 (1): de fire navngitte listene pinnes ordrett, og SAFETY_
     }
   });
 
-  it("SAFETY_SWITCH_ACTIONS = kill switch ∪ selvgjenoppretting ∪ direkte bremseruter ∪ containment: 36 distinkte nøkler, og de to nøklene som står i to lister (`deactivate_kill_switch` for eier og executive) telles én gang", () => {
+  it("SAFETY_SWITCH_ACTIONS = kill switch ∪ selvgjenoppretting ∪ direkte bremseruter ∪ containment: 37 distinkte nøkler, og de to nøklene som står i to lister (`deactivate_kill_switch` for eier og executive) telles én gang", () => {
     const union = new Set<string>([...KILL_LIST, ...SELF_RECOVERY_LIST, ...DIRECT_LIST, ...CONTAINMENT_LIST]);
-    expect(union.size).toBe(36);
+    expect(union.size).toBe(37);
     expect(sorted(SAFETY_SWITCH_ACTIONS)).toEqual(sorted([...union]));
-    expect(SAFETY_SWITCH_ACTIONS).toHaveLength(36);
+    expect(SAFETY_SWITCH_ACTIONS).toHaveLength(37);
     const overlap = KILL_LIST.filter((key) => SELF_RECOVERY_LIST.includes(key));
     expect(overlap).toEqual(["owner_controls:deactivate_kill_switch", "executive:deactivate_kill_switch"]);
     // de tre øvrige listene overlapper ikke noen av de to første (en direkte rute er aldri et registerverktøy, og containment har egne handlinger)
@@ -103,7 +103,7 @@ describe("fiks-runde 2 (1): de fire navngitte listene pinnes ordrett, og SAFETY_
 
   it("HVER bryter er nøyaktig én av stramming, frigjøring/gjenoppretting eller lesing (håndskrevne lister, parvis disjunkte), og stramming er en delmengde av unionen", () => {
     const parts = [TIGHTENING_LIST, RELEASE_LIST, READ_LIST];
-    expect(TIGHTENING_LIST).toHaveLength(19);
+    expect(TIGHTENING_LIST).toHaveLength(20);
     expect(RELEASE_LIST).toHaveLength(13);
     expect(READ_LIST).toHaveLength(4);
     const merged = parts.flat();
@@ -111,10 +111,10 @@ describe("fiks-runde 2 (1): de fire navngitte listene pinnes ordrett, og SAFETY_
     expect(sorted(merged)).toEqual(sorted(SAFETY_SWITCH_ACTIONS));
     for (const key of SAFETY_TIGHTENING_ACTIONS) expect(SAFETY_SWITCH_ACTIONS, key).toContain(key);
     for (const key of SAFETY_SWITCH_ACTIONS) expect(isSafetyTighteningAction(split(key)[0], split(key)[1]), key).toBe(TIGHTENING_LIST.includes(key));
-    // en lesing er aldri stramming, og enhver `activate_`/`enable_`/`pause`/`freeze`/`revoke`/`degrade` er stramming, aldri frigjøring
+    // en lesing er aldri stramming, og enhver `activate_`/`enable_`/`pause`/`freeze`/`revoke`/`degrade`/`clear_` er stramming, aldri frigjøring (`clear_autonomy_policy` fjerner autonomi-bindingen: fiks-runde 3, dB2-1)
     for (const key of READ_LIST) expect(isSafetyTighteningAction(split(key)[0], split(key)[1]), key).toBe(false);
-    for (const key of RELEASE_LIST) expect(/^(activate_|enable_|pause|freeze|revoke|degrade)/.test(split(key)[1]), key).toBe(false);
-    for (const key of TIGHTENING_LIST) expect(/^(activate_|enable_|pause|freeze|revoke|degrade)/.test(split(key)[1]), key).toBe(true);
+    for (const key of RELEASE_LIST) expect(/^(activate_|enable_|pause|freeze|revoke|degrade|clear_)/.test(split(key)[1]), key).toBe(false);
+    for (const key of TIGHTENING_LIST) expect(/^(activate_|enable_|pause|freeze|revoke|degrade|clear_)/.test(split(key)[1]), key).toBe(true);
   });
 
   it("`isSafetyTighteningAction` er et EKSAKT treff (som `isSafetySwitchAction`): varianter, nære navn, prototype-navn og ikke-strenger er aldri stramming", () => {
@@ -129,6 +129,35 @@ describe("fiks-runde 2 (1): de fire navngitte listene pinnes ordrett, og SAFETY_
     // `incidents:transition` er BEVISST ikke en bryter (lead-beslutning: reversibel hendelseslivssyklus; føres DELVIS i runbook), og eierens `set_connector_credential`/`test_connector` er vanlige handlinger
     for (const [tool, action] of [["incidents", "transition"], ["infra", "attempt_recovery"], ["owner_controls", "set_connector_credential"], ["owner_controls", "test_connector"], ["executive", "cancel_task"]] as const) {
       expect(isSafetySwitchAction(tool, action), `${tool}:${action}`).toBe(false);
+    }
+  });
+
+  it("fiks-runde 3 (dB2-3, K01/K02: reviewerens overlevende mutanter): typevaktene stenger tvang til streng: en liste eller et objekt hvis `toString()` gir et ekte navn er ALDRI en bryter eller en stramming (malstrengen ville ellers satt det sammen til `infra:pause`), mens de samme strengene er det", () => {
+    const lookalike = (text: string): { toString: () => string } => ({ toString: () => text });
+    // kontroll (testen er ikke tom): de ekte strengene er både bryter og stramming
+    expect(isSafetySwitchAction("infra", "pause")).toBe(true);
+    expect(isSafetyTighteningAction("infra", "pause")).toBe(true);
+    const nonStrings: Array<[unknown, unknown]> = [
+      [["infra"], "pause"], ["infra", ["pause"]], [["infra"], ["pause"]],
+      [lookalike("infra"), "pause"], ["infra", lookalike("pause")], [lookalike("infra"), lookalike("pause")]
+    ];
+    for (const [tool, action] of nonStrings) {
+      const label = `${Array.isArray(tool) ? "liste" : typeof tool} / ${Array.isArray(action) ? "liste" : typeof action}`;
+      expect(isSafetySwitchAction(tool as never, action as never), `bryter: ${label}`).toBe(false);
+      expect(isSafetyTighteningAction(tool as never, action as never), `stramming: ${label}`).toBe(false);
+    }
+  });
+
+  it("fiks-runde 3 (dB2-1): `situations:clear_autonomy_policy` er en bryter OG en stramming (det nøstede kallet bak `executive:revoke_autonomy_binding`); opprettelse eller lesing av autonomi-bindinger er det IKKE (`set_autonomy_policy` gir autonomi, `list_autonomy_policies` er en vanlig lesing), og verktøyet er eksakt `situations`", () => {
+    expect(isSafetySwitchAction("situations", "clear_autonomy_policy")).toBe(true);
+    expect(isSafetyTighteningAction("situations", "clear_autonomy_policy")).toBe(true);
+    expect(CONTAINMENT_ACTIONS).toContain("situations:clear_autonomy_policy");
+    for (const [tool, action] of [
+      ["situations", "set_autonomy_policy"], ["situations", "list_autonomy_policies"], ["situations", "clear_autonomy_policies"], ["situations", "clear_autonomy"], ["situations", "release_stuck_act_claim"],
+      ["executive", "clear_autonomy_policy"], ["executive", "set_autonomy_policy"], ["owner_controls", "clear_autonomy_policy"], ["Situations", "clear_autonomy_policy"], ["situations ", "clear_autonomy_policy"]
+    ] as const) {
+      expect(isSafetySwitchAction(tool, action), `${tool}:${action}`).toBe(false);
+      expect(isSafetyTighteningAction(tool, action), `${tool}:${action}`).toBe(false);
     }
   });
 });
@@ -150,7 +179,7 @@ const needing = (need: (typeof STRENGTHS)[number]) => policyRecord(derivePolicy(
 }), 4, TENANT_A);
 
 describe("fiks-runde 2 (4): policyens `min_auth_strength` nekter aldri en STRAMMING, men gjelder frigjøring og gjenoppretting", () => {
-  it("matrise over ALLE 36 brytere x kravet (passive/active/signed) x økta (passive/active/signed) x suveren/ikke-suveren: stramming og lesing er alltid `allow`; frigjøring er `allow` bare når økta er sterk nok, ellers nøyaktig `auth_strength_insufficient`", () => {
+  it("matrise over ALLE 37 brytere x kravet (passive/active/signed) x økta (passive/active/signed) x suveren/ikke-suveren: stramming og lesing er alltid `allow`; frigjøring er `allow` bare når økta er sterk nok, ellers nøyaktig `auth_strength_insufficient`", () => {
     let checked = 0;
     for (const key of SAFETY_SWITCH_ACTIONS) {
       const [tool_id, action] = split(key);
@@ -169,7 +198,7 @@ describe("fiks-runde 2 (4): policyens `min_auth_strength` nekter aldri en STRAMM
         checked += 1;
       }
     }
-    expect(checked).toBe(36 * 3 * 3 * 2);
+    expect(checked).toBe(37 * 3 * 3 * 2);
   });
 
   it("kontroll (matrisen er ikke tom): en VANLIG handling i hver klasse B/C/D med for svak økt er `auth_strength_insufficient`, og en stramming nektes fortsatt av alt annet (PC-1, ugyldig input) selv med svak økt", () => {
@@ -231,7 +260,7 @@ describe("fiks-runde 2 (4): hele Policy Gateway med en policy som krever `signed
         tightened += TIGHTENING_LIST.includes(key) ? 1 : 0;
       }
     }
-    expect(tightened).toBe(19);
+    expect(tightened).toBe(20);
     expect(released).toBe(13);
     // kontroll: en vanlig handling nektes av samme krav
     expect(await enforce.authorize({ identity: world.identity(ACTORS.aOwner, { auth_strength: "active" }), toolCall: tc("gmail", "send_email", "C") })).toMatchObject({ decision: "DENY", reason: "reauthorization_required" });
@@ -289,7 +318,7 @@ describe("fiks-runde 2 (5, dB-L1): PC-1 for en bryter når faktakilden KASTER", 
     expect(world.audit.entries.map((entry) => `${entry.type}:${entry.decision}:${entry.reason}`)).toEqual(["authority.denied:DENY:authority_v2_cross_entity_not_listed", "authority.denied:DENY:authority_v2_policy_unreadable"]);
   });
 
-  it("ALLE 36 brytere (alle klasser) med en fremmed mål-tenant og en faktakilde som kaster: DENY, én `authority.denied`-rad, faktafeilen telles; observe lar legacy avgjøre (ALLOW) med en `would_deny`-rad", async () => {
+  it("ALLE 37 brytere (alle klasser) med en fremmed mål-tenant og en faktakilde som kaster: DENY, én `authority.denied`-rad, faktafeilen telles; observe lar legacy avgjøre (ALLOW) med en `would_deny`-rad", async () => {
     for (const key of SAFETY_SWITCH_ACTIONS) {
       const [tool_id, action] = split(key);
       const toolCall = tc(tool_id, action, classOf(key), { target_tenant_id: TENANT_B });

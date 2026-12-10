@@ -117,6 +117,8 @@ export const DIRECT_ROUTE_BRAKES: readonly string[] = Object.freeze([
  * CONTAINMENT-FAMILIEN (fiks-runde 2, dB-L2 b): eierens bremser for å begrense Jarvis' egen tilgang og autoritet, med både STRAMMING og FRIGJØRING (som kill switch har begge): frys/opphev frys av en connector, tilbakekall av en credential (gjenoppretting står i `SELF_RECOVERY_ACTIONS`),
  * tilbakekall av én enhet eller alle enheter, pause/opphev pause av situasjonsdomener og eierens kontrollsenter, frys/opphev frys av et kort, og tilbakekall av autonomi-bindinger. `incidents:transition` står BEVISST utenfor (eierens hendelseslivssyklus er reversibel og ingen bryter; føres
  * DELVIS i runbook). Hver nøkkel er `<tool_id>:<action>` fra registeret (en registervakt i `apps/api/test` feller en ny handling med bremse-/frigjøringsnavn som ikke er klassifisert).
+ * GJENNOMSLAG (fiks-runde 3, dB2-1): `executive:revoke_autonomy_binding` er et gjennomslag som kaller `situations:list_autonomy_policies` (klasse A) og `situations:clear_autonomy_policy` (klasse C) gjennom Tool Gateway PÅ NYTT, og hvert nøstet kall går gjennom `policy.authorize` på nytt. Derfor står det
+ * nøstede `situations:clear_autonomy_policy` OGSÅ i listen (og i stramminger): ellers ville en restriktiv klasse C-policy nektet det indre kallet i `enforce` og dermed bremsen, strengere enn v1. En kjedevakt i `apps/api/test` låser at hvert nøstet kall i pakkene som eier bryterne er en bryter, en klasse A-lesing eller et begrunnet unntak.
  */
 export const CONTAINMENT_ACTIONS: readonly string[] = Object.freeze([
   "owner_controls:freeze_connector",
@@ -136,6 +138,7 @@ export const CONTAINMENT_ACTIONS: readonly string[] = Object.freeze([
   "situations:unpause_domain",
   "situations:pause_all",
   "situations:unpause_all",
+  "situations:clear_autonomy_policy",
   "finance_wallester:freeze_card",
   "finance_wallester:unfreeze_card"
 ]);
@@ -143,15 +146,17 @@ export const CONTAINMENT_ACTIONS: readonly string[] = Object.freeze([
 /**
  * SIKKERHETSBRYTERE: kill-switch-handlingene, selvgjenopprettingen, de direkte bremserutene og containment-familien (UNIONEN av de fire navngitte listene; en nøkkel som står i flere lister telles én gang). I `enforce` hopper authority v2 over klassereglene (klasse B/C/D-reglene i policyen:
  * `class_denied_by_policy`, `role_not_permitted`, `policy_approval_only`, kontraktskravet) OG policyfeil (`policy_unreadable`, `no_policy_external_tenant`) for disse handlingene: v2 er aldri STRENGERE enn v1 for en bryter (D-41: ingen kunstig sperre). Det som GJELDER fortsatt: PC-1 (en fremmed
- * mål-tenant nektes også når faktakilden feiler), `invalid_input`, kun-lese-rollen, og alt legacy-regelverket (kill-switch-sjekken, eier/suverenitet, signert godkjenning for ikke-suveren, step-up i Tool Gateway). Policyens styrkekrav (`min_auth_strength`) gjelder for FRIGJØRING og gjenoppretting, men
- * IKKE for stramming (`SAFETY_TIGHTENING_ACTIONS`). «Aldri nektes av en policy» gjelder dermed klassereglene og policyfeil, ikke PC-1, kun-lese-rollen eller styrkekravet for frigjøring.
+ * mål-tenant nektes også når faktakilden feiler), `invalid_input`, kun-lese-rollen, og alt legacy-regelverket (kill-switch-sjekken, eier/suverenitet, signert godkjenning for ikke-suveren, og step-up slik legacy krever det: i API-rutene og der verktøydefinisjonen har `step_up_required`, se `SAFETY_TIGHTENING_ACTIONS`).
+ * Policyens styrkekrav (`min_auth_strength`) gjelder for FRIGJØRING og gjenoppretting, men IKKE for stramming (`SAFETY_TIGHTENING_ACTIONS`). «Aldri nektes av en policy» gjelder dermed klassereglene og policyfeil, ikke PC-1, kun-lese-rollen eller styrkekravet for frigjøring.
  */
 export const SAFETY_SWITCH_ACTIONS: readonly string[] = Object.freeze([...new Set([...KILL_SWITCH_ACTIONS, ...SELF_RECOVERY_ACTIONS, ...DIRECT_ROUTE_BRAKES, ...CONTAINMENT_ACTIONS])]);
 
 /**
- * STRAMMING (fiks-runde 2, dB-L3 b): delmengden av `SAFETY_SWITCH_ACTIONS` som STRAMMER (slår en bremse PÅ: kill switch på, infra-modus mot pause/degrade, frys, tilbakekall, pause, autonomi-tilbakekall). Repoets eget bremseprinsipp (`STEP_UP_EXEMPT_ACTIONS` i `apps/api/src/step-up.ts`: «reduserer risiko og må
- * virke selv under stress/redusert autentisering») betyr at policyens `min_auth_strength` ikke kan nekte en slik handling. Frigjøring og gjenoppretting (deaktivere kill switch, opphev frys/pause, gjenopprette en credential, `resume`) står utenfor og følger policyens styrkekrav (og legacy step-up i Tool Gateway,
- * som i dag). En paritets-/dekningstest i `apps/api/test` sammenligner listen med `STEP_UP_EXEMPT_ACTIONS`.
+ * STRAMMING (fiks-runde 2, dB-L3 b): delmengden av `SAFETY_SWITCH_ACTIONS` som STRAMMER (slår en bremse PÅ: kill switch på, infra-modus mot pause/degrade, frys, tilbakekall, pause, autonomi-tilbakekall med det nøstede `situations:clear_autonomy_policy`). Repoets eget bremseprinsipp (`STEP_UP_EXEMPT_ACTIONS` i
+ * `apps/api/src/step-up.ts`: «reduserer risiko og må virke selv under stress/redusert autentisering») betyr at policyens `min_auth_strength` ikke kan nekte en slik handling. Frigjøring og gjenoppretting (deaktivere kill switch, opphev frys/pause, gjenopprette en credential, `resume`) står utenfor og følger policyens styrkekrav.
+ * STEP-UP (presisert i fiks-runde 3, dB2-4): legacy step-up er IKKE generelt et Tool Gateway-krav for bryterne. Det håndheves i API-rutene som kaller verktøyene (`stepUpDenial`, kalt fra `/executive/mutate` og `/owner-controls/connector-credentials` i `apps/api/src/server.ts`, etter handlingsNAVN mot `STEP_UP_EXEMPT_ACTIONS`), og
+ * Tool Gateway har `step_up_required` på selve definisjonen kun for `revoke_all_devices` (begge verktøy) og `revoke_autonomy_binding` blant bryterne. 13 av de 20 stramminger har IKKE et step-up-unntatt navn (en test i `apps/api/test` innrømmer det rad for rad); gjennom disse rutene har unntaket ingen praktisk effekt for dem i dag,
+ * fordi rutene krever en signert enhetsøkt først (det virker kun for kall som når Tool Gateway uten om rutene). En paritets-/dekningstest i `apps/api/test` sammenligner listen med `STEP_UP_EXEMPT_ACTIONS`.
  */
 export const SAFETY_TIGHTENING_ACTIONS: readonly string[] = Object.freeze([
   "owner_controls:activate_kill_switch",
@@ -171,6 +176,7 @@ export const SAFETY_TIGHTENING_ACTIONS: readonly string[] = Object.freeze([
   "executive:pause_domain",
   "situations:pause_domain",
   "situations:pause_all",
+  "situations:clear_autonomy_policy",
   "finance_wallester:freeze_card",
   "executive:revoke_autonomy_binding"
 ]);

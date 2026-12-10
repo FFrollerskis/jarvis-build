@@ -47,7 +47,7 @@ describe("A. paritet: den delte listen er kilden (B-M2)", () => {
       }
     }
     expect(safety).toBe(SAFETY_SWITCH_ACTIONS.length);
-    expect(SAFETY_SWITCH_ACTIONS).toHaveLength(36);
+    expect(SAFETY_SWITCH_ACTIONS).toHaveLength(37);
   });
 
   it("de direkte bremserutene og containment-familien er IKKE unntatt fra klasse D-pipelinen og er ikke selvgjenoppretting (unntaket er kun v2-klasseregler; legacy-pipelinen, step-up og Tool Gateway gjelder som før)", () => {

@@ -34,7 +34,7 @@ import { ACTORS, TENANT_A, TENANT_B, derivePolicy, internalReason, makeWorld, po
 const tc = (tool_id: string, action: string, capability_class: "A" | "B" | "C" | "D", parameters: Record<string, JsonValue> = {}): ToolCall => ({ tool_id, action, capability_class, parameters });
 const split = (key: string): [string, string] => key.split(":") as [string, string];
 /**
- * Klassen bryteren har i produksjonsregisteret (kill switch = D, lesing av tilstand = A, de direkte infra-rutene og kortfrysing = B, resten av containment-familien og `restore_credential` = C). Fiks-runde 2: listen er utvidet fra 14 til 36 nøkler (se `wpmc7-fix2-safety`).
+ * Klassen bryteren har i produksjonsregisteret (kill switch = D, lesing av tilstand = A, de direkte infra-rutene og kortfrysing = B, resten av containment-familien og `restore_credential` = C). Fiks-runde 2: listen er utvidet fra 14 til 37 nøkler (se `wpmc7-fix2-safety`).
  */
 const classOf = (key: string): "A" | "B" | "C" | "D" => {
   const [tool, action] = split(key);
@@ -60,9 +60,9 @@ describe("1. SAFETY_SWITCH_ACTIONS: kode-eid liste og paritet mot isSelfRecovery
       "owner_controls:get_control_state", "owner_controls:deactivate_kill_switch", "owner_controls:restore_credential", "executive:get_control_surface_status",
       "executive:deactivate_kill_switch", "executive:restore_credential", "situations:get_pause_state", "finance:get_kill_switch"
     ]);
-    // fiks-runde 2: unionen er nå FIRE navngitte lister (kill switch 8, selvgjenoppretting 8, direkte bremseruter 3, containment 19; to nøkler står i begge de to første) = 36 distinkte nøkler. De nye listene pinnes ordrett i `wpmc7-fix2-safety`.
-    expect(new Set(SAFETY_SWITCH_ACTIONS).size).toBe(36);
-    expect(SAFETY_SWITCH_ACTIONS.length).toBe(36);
+    // fiks-runde 2: unionen er nå FIRE navngitte lister (kill switch 8, selvgjenoppretting 8, direkte bremseruter 3, containment 20; to nøkler står i begge de to første) = 37 distinkte nøkler. De nye listene pinnes ordrett i `wpmc7-fix2-safety`.
+    expect(new Set(SAFETY_SWITCH_ACTIONS).size).toBe(37);
+    expect(SAFETY_SWITCH_ACTIONS.length).toBe(37);
     for (const key of SAFETY_SWITCH_ACTIONS) expect(key.split(":"), key).toHaveLength(2);
     for (const key of [...KILL_SWITCH_ACTIONS, ...SELF_RECOVERY_ACTIONS]) expect(SAFETY_SWITCH_ACTIONS, key).toContain(key);
   });
@@ -133,7 +133,7 @@ const STATES: State[] = [
 ];
 
 describe("2. resolveren: en sikkerhetsbryter hoppes over klasseregler og policyfeil (men ikke over PC-1, invalid_input, kun-lese og styrke)", () => {
-  it("under HVER policytilstand (D deny/approval_only, C deny, B deny, rollekrav, kontraktskrav, uleselig rad, ekstern uten policy) er hver av de 36 bryterne `allow` i klasse B, C og D, for suveren og ikke-suveren; en vanlig handling i den påvirkede klassen er det ikke", () => {
+  it("under HVER policytilstand (D deny/approval_only, C deny, B deny, rollekrav, kontraktskrav, uleselig rad, ekstern uten policy) er hver av de 37 bryterne `allow` i klasse B, C og D, for suveren og ikke-suveren; en vanlig handling i den påvirkede klassen er det ikke", () => {
     let safetyChecks = 0;
     let controlChecks = 0;
     for (const state of STATES) {
@@ -349,7 +349,7 @@ describe("4. gaten: en uleselig rad eller en faktakilde som feiler stopper ikke 
 describe("5. policyskjemaet: en sikkerhetsbryter kan aldri være en kryss-enhet-handling (PC-1 ville låst den)", () => {
   const withExtra = (tool_id: string, action: string): unknown => derivePolicy(OWNER_DEFAULT_POLICY, (p) => { p.cross_entity.extra_actions = [{ tool_id, action }]; });
 
-  it("hver av de 36 bryterne avvises i `cross_entity.extra_actions` med en egen årsak; en vanlig handling er lov", () => {
+  it("hver av de 37 bryterne avvises i `cross_entity.extra_actions` med en egen årsak; en vanlig handling er lov", () => {
     for (const key of SAFETY_SWITCH_ACTIONS) {
       const [tool_id, action] = split(key);
       expect(parseAuthorityPolicy(withExtra(tool_id, action)), key).toEqual({ ok: false, code: "policy_invalid" });
