@@ -1,0 +1,108 @@
+import { randomUUID } from "node:crypto";
+import type pg from "pg";
+import { DEFAULT_ORG_LOCK_POLICY, orgLockPolicyDigest, type OrgLockPolicy, type SecurityTier, type TierThresholds } from "@jarvis/contracts";
+import type { Mc3Db } from "./wpmc3-fix1-db.ts";
+
+/**
+ * WP-MC4b: felles testhjelpere (Company Lock, prompt-ledger, recovery). Kun testhjelper; alt er sammensatt ved kjøring, ingen faste verdier som ligner hemmeligheter.
+ */
+
+/** En pool som husker hver setning (tekst) som kjøres på en forbindelse tatt fra den (`connect()`), i rekkefølge. Brukes til å låse SQL-formen (flagg AV = main) og kostnaden (antall ekstra setninger). */
+export function spyPool(inner: pg.Pool, log: string[]): pg.Pool {
+  return new Proxy(inner, {
+    get(target, prop) {
+      if (prop === "connect") {
+        return async () => {
+          const client = await target.connect();
+          return new Proxy(client, {
+            get(clientTarget, clientProp) {
+              if (clientProp === "query") {
+                return (...args: unknown[]) => {
+                  log.push(typeof args[0] === "string" ? args[0] : String((args[0] as { text?: string } | undefined)?.text));
+                  return (clientTarget as unknown as { query: (...a: unknown[]) => unknown }).query(...args);
+                };
+              }
+              const value = (clientTarget as unknown as Record<string | symbol, unknown>)[clientProp];
+              return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(clientTarget) : value;
+            }
+          });
+        };
+      }
+      if (prop === "query") {
+        return (...args: unknown[]) => {
+          log.push(typeof args[0] === "string" ? args[0] : String((args[0] as { text?: string } | undefined)?.text));
+          return (target as unknown as { query: (...a: unknown[]) => unknown }).query(...args);
+        };
+      }
+      const value = (target as unknown as Record<string | symbol, unknown>)[prop];
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    }
+  }) as pg.Pool;
+}
+
+/** Whitespace-normalisert setningstekst (formatering endrer aldri hva en setning gjør). */
+export const normalizeSql = (sql: string): string => sql.replace(/\s+/g, " ").trim();
+
+/** Enhetene i en tenant «eldes» (som admin): `risk_new_device` (< 24 timer) skal ikke utløses av fixturene med mindre testen vil det. */
+export async function ageDevices(db: Mc3Db, tenant: string, seconds = 172_800): Promise<void> {
+  await db.admin.query("UPDATE devices SET created_at = now() - make_interval(secs => $2::int) WHERE tenant_id = $1", [tenant, seconds]);
+}
+
+/** Setter «sist brukt» på et grant (som admin) til en injisert tid, så en test slipper en lang rekke forespørsler. */
+export async function setLastSeen(db: Mc3Db, grantTenant: string, deviceId: string, ms: number | null): Promise<void> {
+  await db.admin.query("UPDATE session_grants SET last_seen_at = CASE WHEN $3::double precision IS NULL THEN NULL ELSE to_timestamp($3::double precision / 1000.0) END WHERE tenant_id = $1 AND device_id = $2", [grantTenant, deviceId, ms]);
+}
+
+export async function lastSeenMs(db: Mc3Db, tenant: string, deviceId: string): Promise<number | null> {
+  const row = (await db.admin.query("SELECT (EXTRACT(EPOCH FROM last_seen_at) * 1000)::bigint::float8 AS ms FROM session_grants WHERE tenant_id = $1 AND device_id = $2 ORDER BY issued_at DESC LIMIT 1", [tenant, deviceId])).rows[0] as { ms: number | null } | undefined;
+  return row?.ms ?? null;
+}
+
+/** En policy der KUN én tier får endrede terskler (resten er kode-standarden). */
+export function policyWith(tier: SecurityTier, patch: Partial<TierThresholds>): OrgLockPolicy {
+  return { ...DEFAULT_ORG_LOCK_POLICY, tiers: { ...DEFAULT_ORG_LOCK_POLICY.tiers, [tier]: { ...DEFAULT_ORG_LOCK_POLICY.tiers[tier], ...patch } } } as OrgLockPolicy;
+}
+
+/** Publiserer en policy som admin (runtime har kun SELECT). `digest` kan overstyres for å lage en rad som er tuklet med; `raw` skriver en rå JSON-verdi. Returnerer versjonen. */
+export async function publishLockPolicy(db: Mc3Db, tenant: string, policy: OrgLockPolicy | Record<string, unknown>, opts: { digest?: string; by?: string } = {}): Promise<number> {
+  const prev = (await db.admin.query("SELECT COALESCE(max(version), 0)::int AS v FROM org_lock_policies WHERE tenant_id = $1", [tenant])).rows[0].v as number;
+  const version = prev + 1;
+  const digest = opts.digest ?? orgLockPolicyDigest(policy as OrgLockPolicy);
+  await db.admin.query(
+    "INSERT INTO org_lock_policies (tenant_id, version, policy, policy_digest, created_by, reason, supersedes) VALUES ($1, $2, $3::jsonb, $4, $5, 'test', $6)",
+    [tenant, version, JSON.stringify(policy), digest, opts.by ?? "person:owner-test", prev === 0 ? null : prev]
+  );
+  return version;
+}
+
+/** Revisjonsrader (type, årsak, beslutning, nyttelast) for en tenant og type, eldste først. */
+export async function auditOf(db: Mc3Db, tenant: string, type: string): Promise<Array<{ decision: string | null; reason: string | null; payload: Record<string, unknown>; person_id: string; device_id: string | null; session_id: string | null }>> {
+  return (await db.admin.query("SELECT decision, reason, payload, person_id, device_id, session_id FROM audit_events WHERE tenant_id = $1 AND type = $2 ORDER BY audit_id", [tenant, type])).rows as Array<{ decision: string | null; reason: string | null; payload: Record<string, unknown>; person_id: string; device_id: string | null; session_id: string | null }>;
+}
+
+/** Legger inn `n` klasse D-avslag (authority v2-form) for personen i tenanten, `agoSeconds` sekunder før databasens nå. `contract` styrer `payload.contract` (`none` = «godkjenning kreves», teller ikke). */
+export async function addClassDDenials(db: Mc3Db, tenant: string, person: string, n: number, opts: { agoSeconds?: number; contract?: string; type?: string } = {}): Promise<void> {
+  for (let i = 0; i < n; i += 1) {
+    await db.admin.query(
+      "INSERT INTO audit_events (at, tenant_id, person_id, type, decision, reason, capability_class, payload) VALUES (now() - make_interval(secs => $4::int), $1, $2, $5, 'DENY', 'approval_invalid', 'D', jsonb_build_object('contract', $3::text))",
+      [tenant, person, opts.contract ?? "v2", opts.agoSeconds ?? 5, opts.type ?? "authority.denied"]
+    );
+  }
+}
+
+/** En åpen recovery (`requested`) for personen i tenanten, innsatt som admin (kun for tester av risikosignalet `recovery_open`; selve tjenesten kommer i en egen milepæl). */
+export async function openRecovery(db: Mc3Db, tenant: string, person: string, kind = "lost_device"): Promise<string> {
+  const id = `rec-${randomUUID()}`;
+  await db.admin.query(
+    "INSERT INTO recovery_requests (tenant_id, recovery_id, person_id, kind, initiated_via, cooling_off_s, expires_at, correlation) VALUES ($1, $2, $3, $4, 'authenticated_session', 86400, now() + interval '7 days', $5)",
+    [tenant, id, person, kind, `corr-${id.slice(4, 24)}`]
+  );
+  return id;
+}
+
+/** Legger inn `n` «device.trust_would_deny»-rader for enheten, `agoSeconds` sekunder før databasens nå. */
+export async function addTrustWouldDeny(db: Mc3Db, tenant: string, person: string, deviceId: string, n: number, agoSeconds = 5): Promise<void> {
+  for (let i = 0; i < n; i += 1) {
+    await db.admin.query("INSERT INTO audit_events (at, tenant_id, person_id, device_id, type, decision, reason, payload) VALUES (now() - make_interval(secs => $4::int), $1, $2, $3, 'device.trust_would_deny', 'ALLOW', 'device_trust_limited', '{}'::jsonb)", [tenant, person, deviceId, agoSeconds]);
+  }
+}
