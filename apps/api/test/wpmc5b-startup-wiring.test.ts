@@ -271,6 +271,24 @@ describe("D: observe og enforce", () => {
     expect(exit).toHaveBeenCalledWith(1);
   });
 
+  it("A-L6: en databasefeil med en tilkoblingsstreng eller et token i teksten gjennom loggredaksjonen (skann foerst, kutt sist; en linje; hoyst 200 tegn)", async () => {
+    const password = ["pw", "0123456789abcdef"].join("-");
+    const token = ["ghp", "Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8"].join("_");
+    const hostile = { query: async () => { throw new Error(`connect ECONNREFUSED postgres://jarvis:${password}@db.internal:5432/jarvis\nBearer ${token}\n${"x".repeat(500)}`); } } as never;
+    const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => { throw new Error(`exit:${code}`); }) as never);
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(vaultV2OrExit(hostile, "api", { [FLAG]: "observe", JARVIS_ENV: "dev" })).rejects.toThrow("exit:1");
+    const line = String(log.mock.calls[0]?.[0]);
+    const parsed = JSON.parse(line) as { msg: string; detail: string };
+    expect(parsed.msg).toBe("mc_vault_v2_startup_failed_refusing_to_start");
+    expect(line).not.toContain(password);
+    expect(line).not.toContain(token);
+    expect(parsed.detail.length).toBeLessThanOrEqual(200);
+    expect(parsed.detail).not.toMatch(/[\n\r]/);
+    expect(parsed.detail).toContain("ECONNREFUSED");
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
   it("migrasjonskontrollen sjekker BEGGE tabellene hver for seg: mangler secret_refs eller secret_ref_events, nektes oppstarten", async () => {
     for (const table of ["secret_refs", "secret_ref_events"]) {
       const partial = {

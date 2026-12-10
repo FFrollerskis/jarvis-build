@@ -12,12 +12,17 @@ const ROOT = resolve(import.meta.dirname, "../../..");
 const SKIP = new Set(["node_modules", ".git", "dist", "docs", "test", "tests", "fixtures", "coverage", ".claude", ".vite-temp"]);
 const EXT = /\.(sh|mjs|cjs|js|ts|tsx|sql|yml|yaml|json|ps1|py|toml)$|(^|\/)(Dockerfile[^/]*|Makefile)$/;
 
+/**
+ * Fiksrunde 1 (A-L4): `i`-flagg (`copy t to stdout` i små bokstaver er like ekte), `[^;]{0,200}?` mellom `COPY` og `TO` (et sitert eller skjema-kvalifisert navn, `COPY "min tabell" TO STDOUT`, `COPY public.t (a) TO PROGRAM '...'`, ble tidligere hoppet
+ * over fordi gapet ikke kunne inneholde anførselstegn), og flere kopivei-verktøy: `pgcopydb`, `pgloader`, `CREATE SUBSCRIPTION` (logisk replikering kopierer hele tabeller) og `pg_export_snapshot`. Hver omgått form har en positiv kontroll i selvtesten under.
+ */
 export const COPY_PATTERNS: Readonly<Record<string, RegExp>> = Object.freeze({
-  pg_tools: /\bpg_(?:dump|dumpall|restore|basebackup)\b/,
-  copy_to: /\bCOPY\b[^;'"`]{0,200}?\bTO\b\s+(?:STDOUT|PROGRAM|'|")/,
-  copy_paren: /\bCOPY\s*\(/,
-  backslash_copy: /\\copy\b/,
-  fdw: /\b(?:postgres_fdw|dblink)\b/
+  pg_tools: /\b(?:pg_(?:dump|dumpall|restore|basebackup|export_snapshot)|pgcopydb|pgloader)\b/i,
+  copy_to: /\bCOPY\b[^;]{0,200}?\bTO\b\s*(?:STDOUT|PROGRAM|'|")/i,
+  copy_paren: /\bCOPY\s*\(/i,
+  backslash_copy: /\\copy\b/i,
+  fdw: /\b(?:postgres_fdw|dblink)\b/i,
+  subscription: /\bCREATE\s+SUBSCRIPTION\b/i
 });
 
 export function copyHitsIn(text: string): string[] {
@@ -100,12 +105,24 @@ describe("ingen rå tabellkopi prod -> dev utenom eksport-gatet (strukturvakt)",
     const cases: Array<[string, string, string[]]> = [
       ["pg_dump", "pg_dump -Fc -t tenants jarvis > x.dump", ["pg_tools"]], ["pg_dumpall", "pg_dumpall --globals-only", ["pg_tools"]], ["pg_restore", "pg_restore -d dev x.dump", ["pg_tools"]],
       ["pg_basebackup", "pg_basebackup -D /data", ["pg_tools"]], ["COPY TO STDOUT", "COPY tenants TO STDOUT WITH CSV", ["copy_to"]], ["COPY TO fil", "COPY people (person_id) TO '/tmp/p.csv'", ["copy_to"]],
-      ["COPY TO PROGRAM", "COPY t TO PROGRAM 'cat'", ["copy_to"]], ["COPY (SELECT", "COPY (SELECT * FROM people) TO STDOUT", ["copy_to", "copy_paren"]], ["psql \\copy", "\\copy people to 'p.csv'", ["backslash_copy"]],
-      ["postgres_fdw", "CREATE EXTENSION postgres_fdw;", ["fdw"]], ["dblink", "SELECT * FROM dblink('host=prod', 'select 1')", ["fdw"]]
+      ["COPY TO PROGRAM", "COPY t TO PROGRAM 'cat'", ["copy_to"]], ["COPY (SELECT", "COPY (SELECT * FROM people) TO STDOUT", ["copy_to", "copy_paren"]], ["psql \\copy", "\\copy people to 'p.csv'", ["backslash_copy", "copy_to"]],
+      ["postgres_fdw", "CREATE EXTENSION postgres_fdw;", ["fdw"]], ["dblink", "SELECT * FROM dblink('host=prod', 'select 1')", ["fdw"]],
+      // A-L4: hver omgått form (store/små bokstaver, sitert og skjema-kvalifisert navn, flere verktøy) har en positiv kontroll
+      ["små bokstaver (copy ... to stdout)", "copy tenants to stdout with csv", ["copy_to"]], ["blandede bokstaver", "Copy Tenants To Stdout", ["copy_to"]], ["små bokstaver (pg_dump i stor skrift)", "PG_DUMP -Fc jarvis", ["pg_tools"]],
+      ["sitert identifikator", "COPY \"min tabell\" TO STDOUT", ["copy_to"]], ["sitert identifikator til fil", "COPY \"people\" (\"person_id\") TO '/tmp/p.csv'", ["copy_to"]], ["skjema-kvalifisert navn", "COPY public.people TO STDOUT", ["copy_to"]],
+      ["skjema-kvalifisert og sitert", "COPY \"public\".\"people\" TO PROGRAM 'cat > /tmp/p'", ["copy_to"]], ["flere linjer mellom COPY og TO", "COPY people (\n  person_id,\n  display_name\n)\nTO STDOUT", ["copy_to"]],
+      ["COPY (SELECT i små bokstaver", "copy (select * from people) to stdout", ["copy_to", "copy_paren"]], ["\\COPY i store bokstaver", "\\COPY people TO 'p.csv'", ["backslash_copy", "copy_to"]],
+      ["pgcopydb", "pgcopydb clone --source $PROD --target $DEV", ["pg_tools"]], ["pgloader", "pgloader postgresql://prod/db postgresql://dev/db", ["pg_tools"]],
+      ["CREATE SUBSCRIPTION", "CREATE SUBSCRIPTION s CONNECTION 'host=prod' PUBLICATION p;", ["subscription"]], ["create subscription i små bokstaver", "create   subscription s connection 'x' publication p", ["subscription"]],
+      ["pg_export_snapshot", "SELECT pg_export_snapshot();", ["pg_tools"]]
     ];
     for (const [name, text, kinds] of cases) it(`ser ${name}`, () => expect(copyHitsIn(text).sort()).toEqual([...kinds].sort()));
     it("ignorerer vanlig kode og tekst", () => {
-      for (const text of ["SELECT * FROM people WHERE person_id = $1", "INSERT INTO tenants (tenant_id) VALUES ($1)", "const copy = structuredClone(x); // copy to clipboard", "Copy config.example.json to config.json", "COPY is a keyword", "copy to dev"]) {
+      for (const text of [
+        "SELECT * FROM people WHERE person_id = $1", "INSERT INTO tenants (tenant_id) VALUES ($1)", "const copy = structuredClone(x); // copy to clipboard", "Copy config.example.json to config.json", "COPY is a keyword", "copy to dev",
+        // Dockerfile-/skall-ord og vanlig tekst med nesten-treff
+        "COPY --from=build /app /app", "COPY package.json ./", "cp -r config/ backup/ # copy to the backup folder", "subscription CREATE_TOKEN", "create a subscription plan", "the pg_ prefix", "snapshot export"
+      ]) {
         expect(copyHitsIn(text), text).toEqual([]);
       }
     });

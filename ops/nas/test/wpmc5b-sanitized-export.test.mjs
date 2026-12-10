@@ -20,7 +20,7 @@ function makeWorld() {
   const log = join(dir, "docker-args.log");
   const envFile = join(dir, "env");
   writeFileSync(envFile, `JARVIS_DB_ADMIN_PASSWORD=${SENTINEL}\nJARVIS_OWNER_NAME=Eier\n`);
-  writeFileSync(join(dir, "docker"), `#!/usr/bin/env bash\nprintf '%s\\0' "$@" > "${log}"\ncat > "${log}.stdin"\nif [ -n "\${FAKE_DOCKER_STDOUT:-}" ]; then printf '%s' "$FAKE_DOCKER_STDOUT"; fi\nexit "\${FAKE_DOCKER_EXIT:-0}"\n`);
+  writeFileSync(join(dir, "docker"), `#!/usr/bin/env bash\nprintf '%s\\0' "$@" > "${log}"\ncat > "${log}.stdin"\nif [ -n "\${FAKE_DOCKER_STDERR:-}" ]; then printf '%s' "$FAKE_DOCKER_STDERR" >&2; fi\nif [ -n "\${FAKE_DOCKER_STDOUT:-}" ]; then printf '%s' "$FAKE_DOCKER_STDOUT"; fi\nexit "\${FAKE_DOCKER_EXIT:-0}"\n`);
   chmodSync(join(dir, "docker"), 0o755);
   return { dir, log, envFile };
 }
@@ -82,6 +82,19 @@ describe("ops/nas/sanitized-export.sh", () => {
     expect(r.dockerStdin).toBe("");
     expect(r.stderr).toContain("eksportfilen er skrevet til");
     expect(r.stdout).toBe(""); // terminalen far aldri filen
+  });
+
+  it("H09: stderr fra docker/compose (advarsler, containerlogg) havner ALDRI i eksportfilen: filen er noyaktig stdout, og stderr gar til terminalen", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sanexp-out-"));
+    const out = join(dir, "kun-stdout.json");
+    const warning = "WARN[0000] noe fra docker compose som ikke hører hjemme i en fil";
+    const cli = ["--tenant", "tenant-eksempel", "--target-environment", "staging", "--confirm", "tenant-eksempel"];
+    const r = run(["export", ...cli, "--out", out], { env: { FAKE_DOCKER_STDOUT: ARTIFACT, FAKE_DOCKER_STDERR: warning } });
+    expect(r.status, r.out).toBe(0);
+    expect(readFileSync(out, "utf8")).toBe(ARTIFACT);
+    expect(readFileSync(out, "utf8")).not.toContain("WARN");
+    expect(r.stderr).toContain(warning);
+    expect(r.stdout).toBe("");
   });
 
   it("en eksisterende fil overskrives ALDRI (avvist FOER docker, filen er uendret); manglende mappe avvises", () => {

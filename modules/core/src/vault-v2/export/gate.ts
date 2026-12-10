@@ -6,7 +6,7 @@ import {
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../../db/pool.ts";
 import { writeAudit } from "../../services/audit-writer.ts";
-import { scanForSecrets } from "../../services/secret-scan.ts";
+import { clipRedacted, scanForSecrets } from "../../services/secret-scan.ts";
 import { scanStructuredForSecrets } from "../../services/secret-scan-structured.ts";
 import { EXPORT_ALLOWLIST, EXPORT_ALLOWLIST_VERSION, allowlistDigest, type ExportColumn, type ExportTable } from "./allowlist.ts";
 import { detectPii } from "./pii.ts";
@@ -245,7 +245,8 @@ export function validateSanitizedExport(raw: unknown): SanitizedExport {
   if (typeof tables !== "object" || tables === null || Array.isArray(tables)) return bad("artifact_invalid", "tables");
   const present = Object.keys(tables as Record<string, unknown>);
   for (const name of present) {
-    if (!EXPORT_ALLOWLIST.some((t) => t.table === name)) return bad("table_not_allowlisted", name);
+    // INFO (fiksrunde 1): tabellnavnet kommer fra en UBETRODD fil og er ubegrenset: det skannes FØRST (en hemmelighetsliknende nøkkel redigeres av den ene skanneren), og kun [A-Za-z0-9_] (resten blir `?`), høyst 40 tegn, kommer ut i meldingen (som kolonnenavnet under).
+    if (!EXPORT_ALLOWLIST.some((t) => t.table === name)) return bad("table_not_allowlisted", clipRedacted(name, 200).replace(/[^A-Za-z0-9_]/g, "?").slice(0, 40));
   }
   if (present.length !== EXPORT_ALLOWLIST.length || EXPORT_ALLOWLIST.some((t) => !present.includes(t.table))) return bad("artifact_invalid", "table_set");
   for (const table of EXPORT_ALLOWLIST) {
