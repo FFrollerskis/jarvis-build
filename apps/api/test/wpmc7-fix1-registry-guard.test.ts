@@ -269,6 +269,12 @@ describe("C (fiks-runde 2, dB-L2): hver registrert handling med brems- eller fri
     expect(hits.filter(isSwitchKey)).toEqual(["situations:clear_autonomy_policy"]);
     expect(hits.filter((key) => Object.hasOwn(BRAKE_NAME_EXCEPTIONS, key))).toHaveLength(12);
     expect(hits.filter((key) => isSwitchKey(key) !== !Object.hasOwn(BRAKE_NAME_EXCEPTIONS, key)), "hvert treff er enten bryter eller unntak, aldri begge").toEqual([]);
+    // hvert av de tolv unntakene har den kategorien (begrunnelsen) det ble klassifisert med, håndskrevet: et bytte av kategori (feil begrunnelse på et unntak) feller testen
+    expect(Object.fromEntries(hits.filter((key) => Object.hasOwn(BRAKE_NAME_EXCEPTIONS, key)).map((key) => [key, BRAKE_NAME_EXCEPTIONS[key]]))).toEqual({
+      "business:clear_manual_override": "biz_flow", "business:close_lead": "biz_flow", "business:close_opportunity": "biz_flow", "finance_wallester:close_card": "card_close", "gce:reset_instance": "infra_resource",
+      "growth_googleads:remove_campaign": "ads", "growth_googleads:remove_keyword": "ads", "growth_searchconsole:remove_sitemap": "ads", "situations:remove_subscription": "situation_config",
+      "situations:reset_rule_tuning": "situation_config", "todoist:close_task": "productivity", "trello:close_card": "productivity"
+    });
     // kortlukking er et BEVISST unntak (irreversibelt; den reversible kortbremsen er `freeze_card`/`unfreeze_card`, begge brytere)
     expect(BRAKE_NAME_EXCEPTIONS["finance_wallester:close_card"]).toBe("card_close");
     expect(isSwitchKey("finance_wallester:freeze_card") && isSwitchKey("finance_wallester:unfreeze_card") && !isSwitchKey("finance_wallester:close_card")).toBe(true);
