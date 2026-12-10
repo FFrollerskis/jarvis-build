@@ -28,8 +28,16 @@ export * from "./run-correlation.ts";
 export * from "./git-credential.ts";
 export * from "./github-repo.ts";
 export * from "./error-codes.ts";
+// WP-MC13a (HF3 MC-13 del a): Security Event Plane (lukkede hendelses-, varsel- og responsvokabularer; DORMANT bak JARVIS_MC_SECEVENTS).
+export * from "./security-event.ts";
 // WP-DX1a (HF6 §15/§25.2): sporings-ID (W3C-format uten SDK), korrelasjonskontrakt, hendelsestype-register og EventEnvelope v2. Importerer aldri `src/program/*`.
 export * from "./trace-context.ts";
 export * from "./correlation.ts";
 export * from "./event-types.ts";
 export * from "./event-v2.ts";
+// WP-CI0 (HF6 CI-0): konsument-minimum-kontrakter for læringslaget (hendelseskatalogen, App B). DORMANT: rene Zod-skjemaer, ingen importør. Importerer aldri `src/program/*`.
+export * from "./learning-events.ts";
+// WP-CI0 (HF6 CI-0, E2 #6/#7): baseline-oppgavefamilier (lukket liste, UNKNOWN er gyldig) og kilde-/oppbevaringskartet. DORMANT, rene deler.
+export * from "./task-family.ts";
+// WP-CI0 (HF6 CI-0, §2/§18, H6-CI41): fase- og portvakten (CI-0..CI-11). DORMANT: `ciPhaseReadiness` svarer alltid activation_decision false.
+export * from "./learning-phases.ts";

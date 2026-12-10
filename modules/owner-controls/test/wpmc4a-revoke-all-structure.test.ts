@@ -48,7 +48,8 @@ const NOT_AUTHORITY: Readonly<Record<string, string>> = {
   approvals: "nonce-ledger for FORBRUKTE signerte godkjenninger (replay-vern); en ikke-forbrukt godkjenning er strukturelt død fordi godkjennerens nøkkel er borte (`approverFor`)",
   erasure_requests: "historikk: hvilken enhet som ba om sletting (actor_device_id); ikke en autoritet",
   infra_executions: "append-only journal over kritiske infra-utførelser (aktør-enhet); ikke en autoritet",
-  vision_capture_requests: "ventende opptaksforespørsel (engangs, høyst 15 minutter): opplastingen må være signert med enhetens nøkkel og verifiseres mot enhetsregisteret (`approverFor`); en tilbakekalt enhet har ingen godkjenner, så forespørselen er strukturelt død og utløper av seg selv"
+  vision_capture_requests: "ventende opptaksforespørsel (engangs, høyst 15 minutter): opplastingen må være signert med enhetens nøkkel og verifiseres mot enhetsregisteret (`approverFor`); en tilbakekalt enhet har ingen godkjenner, så forespørselen er strukturelt død og utløper av seg selv",
+  security_events: "append-only sikkerhetshendelser (MC-13a, migrasjon 164): `device_ref` er en ugjennomsiktig referanse til enheten som utløste hendelsen; evidens, ikke en autoritet som revoke-all må endre (tabellen kan heller ikke oppdateres av runtime-rollen)"
 };
 
 describe("strukturvakt: alt enhetsbundet er dekket eller bevisst ikke en autoritet", () => {
@@ -67,6 +68,8 @@ describe("strukturvakt: alt enhetsbundet er dekket eller bevisst ikke en autorit
 
   it("dekningen er ekte: hver `COVERED`-tabell har en kolonne revoke-all faktisk skriver til (revoked_at / status / consumed_at), og tillatelsene tillater det", async () => {
     const writes: Array<[string, string]> = [["devices", "revoked_at"], ["session_grants", "revoked_at"], ["action_confirmations", "status"], ["device_enrollment_tickets", "consumed_at"]];
+    // `COVERED` og skrivekolonnene følger hverandre: en tabell kan ikke flyttes til `COVERED` uten at revoke-all faktisk skriver en kolonne i den (og at runtime-rollen har lov til det)
+    expect(writes.map(([table]) => table).sort(), "COVERED må være nøyaktig tabellene revoke-all skriver til").toEqual(Object.keys(COVERED).sort());
     for (const [table, column] of writes) {
       const exists = await admin.query("SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2", [table, column]);
       expect(exists.rowCount, `${table}.${column}`).toBe(1);

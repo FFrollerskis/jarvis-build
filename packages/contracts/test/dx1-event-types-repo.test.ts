@@ -159,6 +159,6 @@ describe("hendelsestype-registeret stemmer med programindeksen (config/program/c
     expect(mismatches(shards, empty, fileExists).length).toBe(11);
   });
 
-  // DEFERRED (K4): CI0 (`packages/contracts/src/learning-events.ts`, `CI_EVENT_CATALOG`) er ikke flettet. Den som flettes sist legger til konformitetstesten for TaskCompleted/CorrectionReceived (kontrakt mot konsument-minimum).
-  it.todo("CI0-konformitet: TaskCompleted/CorrectionReceived mot CI_EVENT_CATALOG (DEFERRED til CI0 er flettet)");
+  // K4 er lukket: CI0 (`packages/contracts/src/learning-events.ts`, `CI_EVENT_CATALOG`) er flettet, og konformiteten TaskCompleted/CorrectionReceived mot konsument-minimum bevises i `packages/contracts/test/wpci0-conformance.test.ts`
+  // (en utsatt `it.todo` her var ingen assertion og ble fjernet, L1).
 });

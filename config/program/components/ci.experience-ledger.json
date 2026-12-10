@@ -63,12 +63,52 @@
   ],
   "dependencies": [
     {
+      "component_id": "core.conversation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "core.event-contracts",
       "min": "0.1.0",
       "max": "0.x"
     },
     {
+      "component_id": "core.event-transport",
+      "min": "0.2.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.ledgers",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.tasks",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "core.tool-gateway",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "dx.correlation",
+      "min": "0.2.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "jx.commitments",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "jx.crm-calls",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "mc.org-authority",
       "min": "0.1.0",
       "max": "0.x"
     },
@@ -98,7 +138,18 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
+  "pending_work": [
+    {
+      "wp": "WP-CI1a",
+      "note": "Migrasjon, RLS, sletteflate og behandlingsinventar for de fire erfaringstabellene, bygget mot kontraktene i ci.contracts; uforanderlig og versjonert.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-CI1b",
+      "note": "Passiv projektor over kildetabellene i kildekartet (task-family.ts) med UNKNOWN-regler og oppgavefamilie-klassifisering; ingen kobling før flagg og eierbeslutning.",
+      "reserved_migrations": []
+    }
+  ],
   "notes": [
     "Helse, økonomi og gjesterom er utelatt fra læring som standard."
   ]

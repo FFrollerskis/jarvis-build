@@ -83,8 +83,8 @@ afterAll(async () => {
 }, 120_000);
 
 describe("A. migrasjonsfilene (forover-only, expand-only, låst search_path)", () => {
-  it("165 og 166 er de to tildelte migrasjonene (164 er ubrukt, 167-169 er ubrukt)", () => {
-    const names = readdirSync(MIGRATIONS).filter((n) => /^16[4-9]_/.test(n)).sort();
+  it("165 og 166 er pakkens to migrasjoner: nøyaktig én fil på hvert av de to numrene (andre pakkers migrasjoner på andre numre, som 164 fra MC-13a, har ingen betydning her)", () => {
+    const names = readdirSync(MIGRATIONS).filter((n) => /^16[56]_/.test(n)).sort();
     expect(names).toEqual([F165, F166]);
   });
 

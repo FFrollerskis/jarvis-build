@@ -365,8 +365,10 @@ export interface DeviceTrustEvaluation {
 }
 
 /**
- * Tilstand x klasse (UTEN posture): `trusted` har full tillit; `limited` er kun lesing (klasse A er `allow_limited`; B, C og D nektes: aldri klasse D, aldri finans, aldri nye connections; eier-initiert gjenoppretting er ikke en
+ * Tilstand x klasse (UTEN posture): `trusted` har full tillit; `limited` er kun lesing (klasse A er `allow_limited`; B, C og D nektes I TABELLEN; eier-initiert gjenoppretting er ikke en
  * handlingsklasse, men en eier-handling på enheten); `revoked` nektes alltid. Tabellen leses rad for rad av `wpmc4a-device-trust.test.ts` (håndskrevet), og er den eneste kilden: MC-7 forbruker den.
+ * ÆRLIG (N-L1, fiks-runde 2): tabellen håndheves i utstedelse, `verify`, org-switch og `device_proof`-innrulling. `approverFor` (signering av klasse D-godkjenninger og bildeopplasting) leser den IKKE før MC-7 (`JARVIS_MC_AUTHORITY_V2`): en `limited` enhet kan til da fortsatt signere dem (PARTIAL).
+ * Mistenker du en eier-rolle-enhet: tilbakekall den, ikke bare nedgrader den.
  */
 export const DEVICE_TRUST_CLASS_TABLE: Readonly<Record<DeviceTrustState, Readonly<Record<ActionRiskClass, { readonly decision: DeviceTrustDecision; readonly reason: DeviceTrustDenialReason | null }>>>> = Object.freeze({
   trusted: Object.freeze({
@@ -581,9 +583,10 @@ export function isSafeTrustId(value: unknown): value is string {
 }
 
 /**
- * Fiks-runde 1 (A-M2): identifikatorene en tillitstjeneste SLÅR OPP (tenant, person, enhet) kommer fra databasen eller fra innrullingen, og innrullingen godtar enhver ikke-tom streng (`DeviceEnrollmentRequestSchema`: `z.string().min(1)`). Grammatikken
- * for oppslag er derfor ALDRI strengere enn det oppstrøms skrivere godtar: ellers kan en enhet som FINNES aldri nedgraderes (fail-open), og et signal mot en person eller tenant feiler (og ruller tilbake) for HELE omfanget. Verdiene brukes kun som
+ * Fiks-runde 1 (A-M2): identifikatorene en tillitstjeneste SLÅR OPP (tenant, person, enhet) kommer fra databasen eller fra innrullingen, og innrullingen godtar enhver ikke-tom streng (inntil fiks-runde 2: `z.string().min(1)`, nå opp til `DEVICE_ID_MAX_LENGTH`). Grammatikken
+ * for oppslag er derfor ALDRI strengere enn det oppstrøms skrivere godtar OG har aldri strengere grense enn det som finnes i databasen: ellers kan en enhet som FINNES aldri nedgraderes (fail-open), og et signal mot en person eller tenant feiler (og ruller tilbake) for HELE omfanget. Verdiene brukes kun som
  * parametre i parametrisert SQL, så de trenger ingen tegnvask; kun den tomme strengen og NUL-tegnet (Postgres-tekst kan ikke inneholde det, så ingen enhet kan ha det) avvises. En test (`wpmc4a-fix1-grammar-drift`) låser at denne er minst like vid som innrullingen.
+ * Fiks-runde 2 (N-H1): lengden på en NY enhets-id er begrenset til `DEVICE_ID_MAX_LENGTH` (`isNewDeviceId`, btree-radgrensen), men HER er det med vilje INGEN øvre grense: en eldre enhet med en id utover grensen skal fortsatt kunne nedgraderes, få evidens og tilbakekalles.
  */
 export function isStoredId(value: unknown): value is string {
   return typeof value === "string" && value.length >= 1 && !value.includes(String.fromCharCode(0));

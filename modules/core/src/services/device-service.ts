@@ -6,6 +6,8 @@ import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
 import { TrustAuditDedupe, postureEvidenceAggSql, trustCheck } from "./device-trust-gate.ts";
 import { USABLE_MEMBERSHIP_SQL } from "./identity-service.ts";
+// N-H1 (fiks-runde 2): egen importlinje (ikke i kontraktimporten over), så en stablet gren som utvider den linjen flettes uten konflikt
+import { isNewDeviceId } from "@jarvis/contracts";
 
 /**
  * D-131b (uavhengig arkitektkontroll av PR #79, HEAD 72c4d0e - TOCTOU-funn):
@@ -28,6 +30,17 @@ export class UnsupportedDeviceKeyError extends Error {
   constructor(readonly keyType: string | undefined) {
     super(`unsupported_key_type:${keyType ?? "unknown"}`);
     this.name = "UnsupportedDeviceKeyError";
+  }
+}
+
+/**
+ * N-H1 (MC-4a fiks-runde 2): kastes av `registerDeviceOn` FØR noe skrives når en NY enhets-id er tom, inneholder NUL eller er lengre enn `DEVICE_ID_MAX_LENGTH` (btree-radgrensen: en lengre inkompressibel id kunne innrulles, men aldri tilbakekalles).
+ * Innrullingsforespørselen avviser det samme som `malformed_request` lenge før; dette er forsvar i dybden for ALLE andre skrivere (`registerDeviceTrusted`, seeding, fremtidige kallere).
+ */
+export class InvalidDeviceIdError extends Error {
+  constructor() {
+    super("device_id_invalid");
+    this.name = "InvalidDeviceIdError";
   }
 }
 
@@ -134,6 +147,7 @@ export class DeviceService {
     principal: { tenant_id: string; person_id: string },
     device: RegisterDeviceInput
   ): Promise<boolean> {
+    if (!isNewDeviceId(device.device_id)) throw new InvalidDeviceIdError(); // N-H1: ingen enhetsrad med en id som ikke kan tilbakekalles (btree-radgrensen), uansett kaller
     assertEd25519PublicKeyPem(device.public_key_pem); // valider PEM OG nøkkeltype før lagring
     if (await this.isKeyRevokedOn(client, principal.tenant_id, device.public_key_pem)) {
       throw new RevokedDeviceKeyError();

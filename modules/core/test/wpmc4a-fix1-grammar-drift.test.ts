@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { DEFAULT_DEVICE_TRUST_POLICY, DeviceEnrollmentRequestSchema, isStoredId, parseDeviceTrustPolicy } from "@jarvis/contracts";
@@ -9,7 +9,8 @@ import { mc4aHelpers, type Mc4aHelpers } from "./support/wpmc4a-db.ts";
 /**
  * WP-MC4a fiks-runde 1 (A-H1, A-M2): DRIFT-VAKT mellom databasevaktene i migrasjon 163 og grammatikken OPPSTRØMS skrivere godtar.
  *  A. katalog: hver CHECK med lengde eller regex i de nye tabellene/kolonnene er kjent og begrunnet; en ny (eller endret) gir en rød test til noen har tatt stilling til oppstrøms grammatikk.
- *  B. oppførsel: enhver enhets-id innrullingen godtar (`z.string().min(1)`) kan nedgraderes av ALLE aktører, få posture-evidens, motta signaler i alle omfang og TILBAKEKALLES (alle kodeveier) uten at en CHECK velter operasjonen.
+ *  B. oppførsel: enhver enhets-id innrullingen godtar (1 til 512 tegn: `DEVICE_ID_MAX_LENGTH`, N-H1) kan nedgraderes av ALLE aktører, få posture-evidens, motta signaler i alle omfang og TILBAKEKALLES (alle kodeveier) uten at en CHECK velter operasjonen.
+ *     Fiks-runde 2 (N-H1): lange id-er her er INKOMPRESSIBLE (SHA-256-blokker i base64url): `x`-gjentakelser komprimeres i indekstuppelen og nådde aldri btree-radgrensen som gjenåpnet A-H1 (se `wpmc4a-fix2-device-id-cap`).
  *  C. hver verdi tjenestene godtar for aktørreferanse og korrelasjon godtas også av databasens CHECK (tjenesten er aldri LØSERE enn databasen).
  */
 let db: Mc3Db;
@@ -38,7 +39,7 @@ afterAll(async () => { await db?.stop(); }, 120_000);
 
 /** Hver CHECK i de nye tabellene (og de nye kolonnene på `devices`) som inneholder en lengde-, intervall- eller regexbegrensning, med den OPPSTRØMS grammatikken den må godta. */
 const KNOWN_BOUNDED_CHECKS: Record<string, string> = {
-  "device_trust_events.device_trust_events_device_id_check": "device_id: innrullingen godtar enhver ikke-tom streng (`DeviceEnrollmentRequestSchema`: `z.string().min(1)`): ingen ovre grense, ingen regex",
+  "device_trust_events.device_trust_events_device_id_check": "device_id: oppslag og eldre rader har ingen øvre grense (`isStoredId`), og NYE id-er er 1 til 512 tegn (`isNewDeviceId`, N-H1, kun ved opprettelse): databasen har bevisst ingen øvre grense og ingen regex, fordi en CHECK evalueres ved hver UPDATE og ville gjenåpne A-H1 for eldre enheter",
   "device_trust_events.device_trust_events_actor_ref_check": "actor_ref: `person:<id>` (id = `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`, `isSafeTrustId`) eller `system:<kilde>`; tjenesten skriver kun disse",
   "device_trust_events.device_trust_events_correlation_check": "correlation: `^[A-Za-z0-9_.:-]{1,64}$` (tjenestene validerer det samme før de skriver)",
   "device_trust_events.device_trust_events_owner_actor_ck": "en eier-hendelse bærer `person:...` (LIKE): tjenesten krever `ACTOR_REF_RE` for aktøren `owner`",
@@ -61,7 +62,7 @@ describe("A: katalogen over lengde- og regex-CHECK-er i migrasjon 163 (en ny CHE
     expect(ours.map((r) => `${r.tbl}.${r.conname}`).sort(), JSON.stringify(ours.map((r) => r.def))).toEqual(Object.keys(KNOWN_BOUNDED_CHECKS).sort());
   });
 
-  it("`device_id` har INGEN øvre grense og ingen regex i noen ny tabell (A-H1): kun `>= 1`", async () => {
+  it("`device_id` har INGEN CHECK med øvre grense og ingen regex i noen ny tabell (A-H1): kun `>= 1`; taket (512 tegn, N-H1) ligger oppstrøms, ikke i en CHECK (en CHECK evalueres ved hver UPDATE og ville gjenåpne A-H1 for eldre enheter)", async () => {
     const def = (await admin.query("SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'device_trust_events'::regclass AND conname = 'device_trust_events_device_id_check'")).rows[0]?.def as string;
     expect(def).toMatch(/char_length\(device_id\) >= 1/);
     expect(def).not.toMatch(/<=|BETWEEN|<\s*[0-9]|~/);
@@ -75,10 +76,27 @@ describe("A: katalogen over lengde- og regex-CHECK-er i migrasjon 163 (en ny CHE
   });
 });
 
-/** Enhets-id-er innrullingen godtar (kontrakten er `z.string().min(1)`): de gamle grensene (maks 128 tegn, ASCII, ingen mellomrom) og de gamle CHECK-grensene (200 tegn) er alle krysset. */
+/** Deterministisk, INKOMPRESSIBEL tekst (SHA-256-blokker i base64url): en `x`-gjentakelse komprimeres i indekstuppelen og når aldri btree-radgrensen (N-H1). */
+function incompressible(length: number, seed: string): string {
+  let out = "";
+  for (let i = 0; out.length < length; i += 1) out += createHash("sha256").update(`${seed}:${i}`).digest("base64url");
+  return out.slice(0, length);
+}
+/** Inkompressible kinesiske tegn: ÉN UTF-16-enhet og TRE byte i UTF-8 pr tegn. */
+function incompressibleWide(length: number, seed: string): string {
+  let out = "";
+  for (let i = 0; out.length < length; i += 1) {
+    const digest = createHash("sha256").update(`${seed}:${i}`).digest();
+    for (let j = 0; j + 1 < digest.length && out.length < length; j += 2) out += String.fromCharCode(0x4e00 + ((((digest[j] as number) << 8) | (digest[j + 1] as number)) % 20_000));
+  }
+  return out;
+}
+
+/** Enhets-id-er innrullingen godtar (1 til 512 tegn): de gamle grensene (maks 128 tegn, ASCII, ingen mellomrom) og de gamle CHECK-grensene (200 tegn) er alle krysset; de lange er inkompressible (taket er 512 tegn, 1536 byte med tre byte pr tegn). */
 const UPSTREAM_DEVICE_IDS: Array<[string, string]> = [
-  ["ett tegn", "x"], ["mellomrom", "Min iPhone"], ["æøå", "telefon-æøå"], ["129 tegn", "x".repeat(129)], ["skråstrek", "a/b"], ["ledende bindestrek", "-startsWithDash"], ["etterfølgende mellomrom", "dev:1 "], ["utenfor ASCII", "devé"],
-  ["200 tegn", "x".repeat(200)], ["201 tegn", "x".repeat(201)], ["5000 tegn", "q".repeat(5000)], ["stiangrep", "../x"], ["anførselstegn", "a'b\"c"]
+  ["ett tegn", "x"], ["mellomrom", "Min iPhone"], ["æøå", "telefon-æøå"], ["129 tegn", incompressible(129, "g129")], ["skråstrek", "a/b"], ["ledende bindestrek", "-startsWithDash"], ["etterfølgende mellomrom", "dev:1 "], ["utenfor ASCII", "devé"],
+  ["200 tegn", incompressible(200, "g200")], ["201 tegn", incompressible(201, "g201")], ["511 tegn", incompressible(511, "g511")], ["512 tegn (taket)", incompressible(512, "g512")], ["512 tegn à tre byte (1536 byte)", incompressibleWide(512, "g512w")],
+  ["stiangrep", "../x"], ["anførselstegn", "a'b\"c"]
 ];
 
 describe("B: enhver id innrullingen godtar er nedgraderbar, får posture og signaler, og kan tilbakekalles", () => {
@@ -123,13 +141,17 @@ describe("B: enhver id innrullingen godtar er nedgraderbar, får posture og sign
     });
   }
 
-  it("en id med 5000 tegn kan også få evidens (device_posture_evidence har ingen grense på device_id) og bakfylles/leses i status-spørringen uten feil", async () => {
+  it("en id på taket (512 inkompressible tegn) kan få evidens (device_posture_evidence har ingen CHECK på device_id), og det samme gjelder en ELDRE id på 2000 inkompressible tegn (rå SQL, utover taket)", async () => {
     const cast = await fx.newCast();
     const org = await fx.addOrg(cast);
-    const id = "z".repeat(5000);
+    const id = incompressible(512, "g-evidence");
     expect(await enroll(cast, org, id)).toMatchObject({ ok: true });
     await admin.query("INSERT INTO device_posture_evidence (tenant_id, device_id, evidence_kind, value, source, observed_at, expires_at) VALUES ($1, $2, 'app_version', '3.1', 'client_reported', now(), now() + interval '1 day')", [org.tenant, id]);
     expect(await h.posture(org.tenant, id)).toHaveLength(1);
+    const legacy = incompressible(2000, "g-evidence-legacy");
+    await admin.query("INSERT INTO devices (device_id, tenant_id, person_id, kind) VALUES ($1, $2, $3, 'web')", [legacy, org.tenant, cast.person]);
+    await admin.query("INSERT INTO device_posture_evidence (tenant_id, device_id, evidence_kind, value, source, observed_at, expires_at) VALUES ($1, $2, 'app_version', '3.1', 'client_reported', now(), now() + interval '1 day')", [org.tenant, legacy]);
+    expect(await h.posture(org.tenant, legacy)).toHaveLength(1);
   });
 });
 

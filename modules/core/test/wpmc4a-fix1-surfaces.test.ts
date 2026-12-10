@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
  * WP-MC4a fiks-runde 1 (B-H1/B-I3): REGISTER over alle flater i produktkoden som AUTORISERER på en enhet (verifiserer et enhetsbevis, låser enhetens nøkkelrad, utsteder et grant eller slår opp en godkjenner). Hver flate er enten `COVERED` (vurderer tillit via
  * `DeviceTrustGate`: direkte eller via `SessionGrantService.issueOn`/`verify`) eller `PARTIAL` (bevisst ikke vurdert i denne pakken, oppgitt i runbooken). En NY flate (en ny fil som kaller en av primitivene) feller testen til den er klassifisert og, hvis PARTIAL, nevnt i
  * runbooken: aldri en stille enhetsautorisasjon uten tillitsvurdering. Reviewer B fant to flater som ikke sto i runbooken (`/devices/register` og `modules/vision/src/capture.ts`); begge er nå registrert.
+ * ÆRLIG GRENSE (fiks-runde 2, N-I2): primitiv-skanningen er en tripwire for `.navn(`-kall i `*.ts` under `src`; den ser ikke `?.(`, `.bind`, destrukturering eller NYE primitiver. Derfor finnes også et register over filene som nevner nøkkelmaterialet (`public_key_pem`) i kode: en flate som leser en enhetsnøkkel
+ * selv uten å kalle en av primitivene feller testen til den er klassifisert. Begge er vakter mot en forglemt flate, ikke bevis for fullstendighet (runbook §5/§12).
  */
 const REPO = resolve(import.meta.dirname, "../../..");
 const ROOTS = ["apps", "modules", "packages"];
@@ -25,24 +27,32 @@ function sourceFiles(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-function callers(): Map<string, Set<string>> {
-  const found = new Map<string, Set<string>>();
+/** Kaller `visit(relativSti, kode)` for hver produktkildefil (kommentarer fjernet). */
+function forEachProductSource(visit: (rel: string, code: string) => void): void {
   for (const root of ROOTS) {
     for (const pkg of readdirSync(join(REPO, root))) {
       const src = join(REPO, root, pkg, "src");
       let isDir = false;
       try { isDir = statSync(src).isDirectory(); } catch { isDir = false; }
       if (!isDir) continue;
-      for (const file of sourceFiles(src)) {
-        const code = codeOf(readFileSync(file, "utf8"));
-        for (const m of code.matchAll(PRIMITIVES)) {
-          const rel = relative(REPO, file);
-          (found.get(rel) ?? found.set(rel, new Set()).get(rel) as Set<string>).add(m[1] as string);
-        }
-      }
+      for (const file of sourceFiles(src)) visit(relative(REPO, file), codeOf(readFileSync(file, "utf8")));
     }
   }
+}
+
+function callers(): Map<string, Set<string>> {
+  const found = new Map<string, Set<string>>();
+  forEachProductSource((rel, code) => {
+    for (const m of code.matchAll(PRIMITIVES)) (found.get(rel) ?? found.set(rel, new Set()).get(rel) as Set<string>).add(m[1] as string);
+  });
   return found;
+}
+
+/** N-I2 (fiks-runde 2): filene som NEVNER nøkkelmaterialet (`public_key_pem`) i kode. Primitiv-skanningen over ser kun `.navn(`-kall (ikke `?.(`, `.bind`, destrukturering eller NYE primitiver); en flate som leser nøkkelen selv ville gli forbi den. */
+function keyMaterialFiles(): string[] {
+  const found: string[] = [];
+  forEachProductSource((rel, code) => { if (code.includes("public_key_pem")) found.push(rel); });
+  return found.sort();
 }
 
 type Status = "COVERED" | "PARTIAL";
@@ -58,6 +68,23 @@ const SURFACES: Readonly<Record<string, { status: Status; calls: readonly string
 };
 /** Filene som DEFINERER primitivene (ikke flater). */
 const DEFINITIONS = ["modules/core/src/services/device-service.ts", "modules/core/src/services/session-grant-service.ts", "modules/policy/src/device-registry.ts"];
+
+/**
+ * N-I2: hver produktfil som nevner `public_key_pem` i kode, med rollen. En NY fil må klassifiseres her: den er enten en DEFINISJON (eier nøkkelen), en flate som er COVERED (vurderer tillit) eller PARTIAL (oppgitt i runbooken), en EIERHANDLING (leser kun om en nøkkel finnes, autoriserer ikke) eller et SKJEMA (kun et feltnavn).
+ * Merk (ærlig): dette er en tripwire mot en forglemt flate, ikke et bevis for fullstendighet; en flate som slår opp nøkkelen via en annen kolonne eller en annen tjeneste fanges av primitiv-skanningen over, ikke av denne.
+ */
+const KEY_MATERIAL: Readonly<Record<string, { role: "DEFINITION" | "COVERED" | "OWNER_ACTION" | "SCHEMA" | "APPROVER_V2"; why: string }>> = {
+  "modules/core/src/services/device-service.ts": { role: "DEFINITION", why: "lagrer, leser og tilbakekaller nøkkelen (registerDeviceOn, verifyChallenge, revokeDeviceKeyOn, lockDeviceKeyOn)" },
+  "modules/core/src/services/session-grant-service.ts": { role: "DEFINITION", why: "sammenligner nøkkelavtrykket ved utstedelse og verify (gaten sitter her)" },
+  "modules/core/src/services/org-session-service.ts": { role: "COVERED", why: "leser nøkkelavtrykket i SQL ved org-switch; utstedelsen går via SessionGrantService.issueOn (surface switch)" },
+  "modules/core/src/services/device-enrollment-service.ts": { role: "COVERED", why: "innrullingen: device_proof vurderer den autoriserende enhetens tillit (klasse D, surface enroll)" },
+  // Flettrunden MC-7 (HF3 MC-7, authority v2): godkjenner-registeret og forbruket for v2-godkjenninger LESER nøkkelen og nøkkelavtrykket for å verifisere en signatur. Det er en egen rolle fordi filen verken kaller primitivene (derfor ikke COVERED i flateregisteret) eller er en
+  // definisjon: tillitsfaktaene (`trust_state`, `device_kind_source`, posture-evidens) leses i SAMME oppslag som nøkkelen og vurderes av verifikatoren (steg 3: `approver_device_*`) og forbruket (`approver_device_changed`); v1-oppslaget `approverFor` er PARTIAL ovenfor.
+  "modules/core/src/services/authority-v2-store.ts": { role: "APPROVER_V2", why: "MC-7: godkjenner-registeret og forbruket (v2) leser nøkkelen og avtrykket i samme oppslag som tillitsfaktaene; tilliten vurderes av verifikatoren (approver_device_*) og forbruket (approver_device_changed)" },
+  "modules/owner-controls/src/revoke-all.ts": { role: "OWNER_ACTION", why: "leser kun om en enhet HAR en nøkkel (`keyed`) og tilbakekaller den; autoriserer ingenting" },
+  "apps/api/src/device-trust-cli.ts": { role: "OWNER_ACTION", why: "eier-CLI: viser kun `has_key` (aldri nøkkelen)" },
+  "packages/contracts/src/session-grant.ts": { role: "SCHEMA", why: "innrullingsforespørselens felt `public_key_pem` (validert som Ed25519 før noe skrives)" }
+};
 
 describe("flateregisteret (B-H1, B-I3)", () => {
   const found = callers();
@@ -83,6 +110,15 @@ describe("flateregisteret (B-H1, B-I3)", () => {
     expect(code("modules/core/src/services/device-authority.ts")).toMatch(/\.issueOn\(/);
     expect(code("modules/core/src/services/org-session-service.ts")).toMatch(/origin: "org_switch"/);
     for (const path of ["modules/core/src/services/channel-session-authority.ts", "modules/core/src/services/voice-session-authority.ts"]) expect(code(path), path).toMatch(/authorizeProvenDevice\(/);
+  });
+
+  it("N-I2: nøyaktig de registrerte filene nevner nøkkelmaterialet (`public_key_pem`) i kode; en NY fil som leser eller skriver en enhetsnøkkel må klassifiseres (DEFINITION/COVERED/OWNER_ACTION/SCHEMA), og COVERED-filene er også registrert som flater", () => {
+    expect(keyMaterialFiles()).toEqual(Object.keys(KEY_MATERIAL).sort());
+    for (const [file, spec] of Object.entries(KEY_MATERIAL)) {
+      expect(spec.why.length, file).toBeGreaterThan(20);
+      if (spec.role === "COVERED") expect(SURFACES[file]?.status, `${file} må også stå i flateregisteret som COVERED`).toBe("COVERED");
+      if (spec.role === "DEFINITION") expect(DEFINITIONS, file).toContain(file);
+    }
   });
 
   it("PARTIAL: hver delvis flate står ved filsti i runbooken (§5 flatetabellen og §12)", () => {

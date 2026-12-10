@@ -673,9 +673,24 @@ describe("F: kildevakter for migrasjonsfilen (expand-only, låst search_path, WI
     expect(migrationSql).toMatch(/^-- jarvis-class: device_trust_events ORG_OWNED$/m);
   });
 
-  it("migrasjonen er det ENE som er nytt i nummerområdet: 163 anvendt, ingen annen fil i 160-189 er lagt til av denne pakken", async () => {
-    // WP-MC7 (stablet oppå MC-4a): 165 og 166 hører til en annen pakke (authority v2); MC-4a eier 163 og ingen annen fil i 163-164.
-    expect(applied.filter((f) => /^16[3-4]_/.test(f))).toEqual([MIGRATION_FILE]);
+  it("migrasjonen er den ENE filen som skaper pakkens egne objekter: nøyaktig én anvendt `163_`-fil (= MIGRATION_FILE), og ingen annen migrasjon oppretter pakkens tabeller, indeks, triggere eller funksjoner (andre pakkers migrasjoner i nummerområdet, som 164, er ikke et løfte denne testen gir)", async () => {
+    // Flettekollisjon funnet etter MC13a (164 er en annen pakkes): testen sier ikke lenger noe om HVILKE andre filer som finnes i 160-189, kun at 163 er én og pakkens og at ingen annen fil skaper pakkens objekter.
+    expect(applied.filter((f) => /^163_/.test(f))).toEqual([MIGRATION_FILE]);
+    const own = [...code().matchAll(/^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:UNIQUE\s+)?(TABLE|INDEX|TRIGGER|FUNCTION)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-z_0-9]+)/gim)].map((m) => ({ kind: (m[1] as string).toUpperCase(), name: m[2] as string }));
+    // 163 er frosset (sjekksum): to tabeller, én indeks, seks triggere og fem funksjoner; en parser som finner færre ville svekket vakten stille
+    expect(own.filter((o) => o.kind === "TABLE").map((o) => o.name).sort()).toEqual(["device_posture_evidence", "device_trust_events"]);
+    expect(own.filter((o) => o.kind === "INDEX")).toHaveLength(1);
+    expect(own.filter((o) => o.kind === "TRIGGER")).toHaveLength(6);
+    expect(own.filter((o) => o.kind === "FUNCTION")).toHaveLength(5);
+    const others = (await readdir(MIGRATIONS)).filter((f) => /^\d{3}_.*\.sql$/.test(f) && f !== MIGRATION_FILE);
+    expect(others.length, "flere migrasjoner enn 163 finnes").toBeGreaterThan(100);
+    for (const file of others) {
+      const sql = (await readFile(join(MIGRATIONS, file), "utf8")).split("\n").filter((l) => !l.trimStart().startsWith("--")).join("\n");
+      for (const o of own) {
+        const creates = new RegExp(`CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:UNIQUE\\s+)?${o.kind}\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?:public\\.)?${o.name}\\b`, "i");
+        expect(sql, `${file} oppretter ${o.kind} ${o.name}, som 163 eier`).not.toMatch(creates);
+      }
+    }
   });
 
   it("alle triggere på devices og historikken finnes med forventede navn og er INVOKER", async () => {

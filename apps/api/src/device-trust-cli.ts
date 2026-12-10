@@ -34,6 +34,32 @@ export interface DeviceTrustCliContext {
 
 export class DeviceTrustCliUsageError extends Error {}
 
+/** Skrives aldri rå til terminalen: styre-, retnings- og usynlige tegn (se `terminalSafe`). Kodepunkter, ikke et regulært uttrykk (ingen kontrolltegn i kildekoden). */
+function isUnsafeCodePoint(cp: number): boolean {
+  return cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp === 0xad || cp === 0x61c || cp === 0x180e || (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x2028 && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x206f) || cp === 0xfeff || (cp >= 0xfff9 && cp <= 0xfffb) || (cp >= 0xe0000 && cp <= 0xe007f);
+}
+
+/**
+ * N-L4 (fiks-runde 2): DB-hentede og bruker-oppgitte tekstverdier (enhets-id, person, tenant, årsak, feilmeldinger) skrives ALDRI rå til eierens terminal. Siden A-M2 kan en innrullet enhet ha enhver ikke-tom id; en id med ESC, linjeskift, retningsstyring (U+202E) eller usynlige
+ * tegn kunne ellers forfalske eierens utskrift (falske linjer, skjult tekst, farger). Slike tegn vises som `\u{hex}`, og en enslig surrogat (ugyldig UTF-16) også; alt annet, også æøå, vises uendret. Brukes på HVER linje CLI-en skriver (`guardedIo`), så ingen utskrift kan omgå den.
+ */
+export function terminalSafe(value: string): string {
+  let out = "";
+  for (let i = 0; i < value.length;) {
+    const cp = value.codePointAt(i) as number;
+    const width = cp > 0xffff ? 2 : 1;
+    const loneSurrogate = cp >= 0xd800 && cp <= 0xdfff;
+    out += isUnsafeCodePoint(cp) || loneSurrogate ? `\\u{${cp.toString(16)}}` : value.slice(i, i + width);
+    i += width;
+  }
+  return out;
+}
+
+/** Pakker `io` slik at HVER linje går gjennom `terminalSafe` (N-L4): en feilmelding, en statusrad og en plan-linje er like utsatt for en id med styretegn. */
+function guardedIo(io: DeviceTrustCliIo): DeviceTrustCliIo {
+  return { out: (line) => io.out(terminalSafe(line)), err: (line) => io.err(terminalSafe(line)) };
+}
+
 interface Spec {
   flags: readonly string[];
   required: readonly string[];
@@ -85,10 +111,13 @@ export function parseDeviceTrustCliArgs(argv: readonly string[]): DeviceTrustCli
 }
 
 const iso = (d: Date | null): string => (d === null ? "-" : d.toISOString());
-const NOT_ENFORCED_NOTE = `MERK: tilstanden lagres alltid, men håndheves i utstedelse, verify og org-switch først når api og worker kjører med ${MC_DEVICE_TRUST_ENV}=observe eller enforce (docs/runbooks/WPMC4A_DEVICE_TRUST.md). Tilbakekalling (revoke-all) virker uansett.`;
+/** N2-L3 (fiks-runde 3): `observe` håndhever ingenting (kun `device.trust_would_deny`); tilstanden håndheves først med `enforce`. */
+const NOT_ENFORCED_NOTE = `MERK: tilstanden lagres alltid, men håndheves i utstedelse, verify og org-switch først når api og worker kjører med ${MC_DEVICE_TRUST_ENV}=enforce; observe logger kun (device.trust_would_deny) og nekter ingenting (docs/runbooks/WPMC4A_DEVICE_TRUST.md). Tilbakekalling (revoke-all) virker uansett.`;
 
 /** Returnerer prosessens exit-kode: 0 = ok/dry-run, 2 = feil bruk/ugyldig input/feil bekreftelse, 3 = avvist av reglene eller databasen, eller et UFULLSTENDIG resultat (feilede tenants eller avkortet tenantkatalog i `person_all_orgs`; også for en dry-run). */
-export async function runDeviceTrustCli(argv: readonly string[], ctx: DeviceTrustCliContext): Promise<number> {
+export async function runDeviceTrustCli(argv: readonly string[], rawCtx: DeviceTrustCliContext): Promise<number> {
+  // N-L4: ALL utskrift (også feilmeldinger og linjer med DB-hentede id-er) går gjennom `terminalSafe`
+  const ctx: DeviceTrustCliContext = { ...rawCtx, io: guardedIo(rawCtx.io) };
   const { io } = ctx;
   let args: DeviceTrustCliArgs;
   try {
@@ -174,7 +203,7 @@ async function setState(ctx: DeviceTrustCliContext, args: DeviceTrustCliArgs): P
   }
   const reason = to === "limited" ? "owner_downgraded" : "owner_restored";
   const restating = row.trust_state === to;
-  io.out(`  vurdering: lovlig (eier-handling, fast årsak ${reason}${restating ? "; enheten er allerede limited: hendelsen registreres som ny begrensende årsak, og posture kan ikke løfte den" : ""}). ${to === "limited" ? "limited = ingen sesjon (alle enhetsbevis gir `signed`), ingen nye høyrisiko-grants, aldri klasse D/finans/nye tilkoblinger." : "trusted = full tillit igjen (posture kan nedgradere på nytt hvis versjonen fortsatt er for gammel)."}`);
+  io.out(`  vurdering: lovlig (eier-handling, fast årsak ${reason}${restating ? "; enheten er allerede limited: hendelsen registreres som ny begrensende årsak, og posture kan ikke løfte den" : ""}). ${to === "limited" ? "Med enforce gir limited ingen sesjon (alle enhetsbevis gir `signed`) og ingen nye høyrisiko-grants; med observe logges det kun, og ingenting nektes. UNNTAK til MC-7 (PARTIAL), også med enforce: enheten kan fortsatt SIGNERE klasse D-godkjenninger og bildeopplasting; mistenker du den, tilbakekall den (revoke-all) i stedet for bare å nedgradere. NAS-CLI har kun revoke-all (alle enheter i omfanget), ikke en enkelt-enhet-revoke; én enhet tilbakekalles med verktøyet revoke_device." : "trusted = full tillit igjen (posture kan nedgradere på nytt hvis versjonen fortsatt er for gammel)."}`);
   io.out(`  ${NOT_ENFORCED_NOTE}`);
   if (f["confirm"] === undefined) {
     io.out("");
@@ -185,9 +214,15 @@ async function setState(ctx: DeviceTrustCliContext, args: DeviceTrustCliArgs): P
     io.err(`--confirm må være NØYAKTIG tenant-id-en (${tenant}) - ingenting er skrevet`);
     return 2;
   }
-  const outcome = await new DeviceTrustService(pool, { mode: "observe" }).transition({
-    tenant_id: tenant, device_id: device, to, actor: "owner", reason, actor_ref: `person:${owner.owner_person_id}`, correlation: `cli_${randomBytes(6).toString("hex")}`
-  });
+  // N2-I4 (fiks-runde 3): et uventet unntak fra tjenesten (en databasefeil, en trigger) skrives ut REDIGERT som en avvisning (exit 3), ikke ubeskyttet til Node; transaksjonen er rullet tilbake
+  let outcome: Awaited<ReturnType<DeviceTrustService["transition"]>>;
+  try {
+    outcome = await new DeviceTrustService(pool, { mode: "observe" }).transition({
+      tenant_id: tenant, device_id: device, to, actor: "owner", reason, actor_ref: `person:${owner.owner_person_id}`, correlation: `cli_${randomBytes(6).toString("hex")}`
+    });
+  } catch (err) {
+    return refused(io, err);
+  }
   if (!outcome.ok) {
     io.err(`avvist: ${outcome.code} - ingenting er endret`);
     return 3;

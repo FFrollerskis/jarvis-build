@@ -45,7 +45,27 @@
       "max": "0.x"
     },
     {
+      "component_id": "core.watchdog",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "dx.diagnostic-index",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ev.evolution-gates",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "jx.impact-ledger",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ua.incidents",
       "min": "0.1.0",
       "max": "0.x"
     }
@@ -65,6 +85,17 @@
     "escalation": "eier",
     "runbook": null
   },
-  "pending_work": [],
+  "pending_work": [
+    {
+      "wp": "WP-CI4",
+      "note": "Hypotesekontrakt og daglig konsolidering der ingen endring er et gyldig resultat; ny jobb i vedlikeholdskatalogen.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-CI8",
+      "note": "Projeksjon fra hendelse til regresjonscase over diagnoseindeksen; læringslaget får aldri reparasjonsmyndighet.",
+      "reserved_migrations": []
+    }
+  ],
   "notes": []
 }

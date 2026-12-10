@@ -48,3 +48,5 @@ export { VERIFIED_LOGIN_TTL_MS, VerifiedLoginError, consumeVerifiedLogin } from 
 export type { VerifiedLogin, VerifiedLoginData, VerifiedLoginFailure } from "./services/verified-login.ts";
 // WP-DX1a (HF6 §15): Postgres-utboks for EventEnvelope v2 (DORMANT, ingen kobling i apps/*).
 export * from "./services/event-outbox.ts";
+// WP-MC13a (HF3 MC-13 del a): Security Event Plane (regelmotor, lager, recorder, rate-limit-policy og uavhengig varslingskanal; DORMANT bak JARVIS_MC_SECEVENTS).
+export * from "./security-events/index.ts";
