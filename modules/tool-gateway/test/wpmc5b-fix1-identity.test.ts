@@ -67,6 +67,18 @@ describe("A: identitetsbufferet ryddes (B-L1)", () => {
     expect(p.cacheSizes()).toEqual({ tokens: 1, negative: 0 });
   });
 
+  it("fornyelsesmarginen er noyaktig 60 s: ett millisekund for marginen gjenbrukes tokenet, ved marginen fornyes det", async () => {
+    const p = provider();
+    const first = await grantFor(p);
+    nowMs = first.expires_at_ms - 60_000 - 1;
+    expect((await grantFor(p)).token()).toBe(first.token());
+    expect(loginRequests()).toBe(1);
+    nowMs = first.expires_at_ms - 60_000;
+    const renewed = await grantFor(p);
+    expect(renewed.token()).not.toBe(first.token());
+    expect(loginRequests()).toBe(2);
+  });
+
   it("utlopte oppforinger fjernes ved innsetting av en ny (en jobb-id pr kall vokser ikke bufferet uten grense)", async () => {
     const p = provider();
     for (let i = 0; i < 20; i += 1) await grantFor(p, scopeOf({ job_id: `job-${i}` }));

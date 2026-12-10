@@ -80,8 +80,9 @@ describe("A-M1 databasevaktene: last_used_at og last_rotated_at er endelige og b
     expect((await db.admin.query("SELECT last_used_at FROM secret_refs WHERE secret_ref_id = $1", [id])).rows[0].last_used_at).toBeNull();
   });
 
-  it("grensen er 5 minutter: 4 minutter frem er ok (klokkeskjev), og et vanlig bruksskriv fungerer fortsatt (touchUse)", async () => {
+  it("grensen er 5 minutter: 4 minutter frem er ok (klokkeskjev), 5 minutter og 30 sekunder er det ikke, og et vanlig bruksskriv fungerer fortsatt (touchUse)", async () => {
     const { id } = await mk();
+    expect(await sqlState(asRuntime((c) => c.query("UPDATE secret_refs SET last_used_at = clock_timestamp() + interval '5 minutes 30 seconds' WHERE secret_ref_id = $1", [id])))).toMatch(/^23514:secret_ref_use_invalid/);
     expect(await sqlState(asRuntime((c) => c.query("UPDATE secret_refs SET last_used_at = clock_timestamp() + interval '4 minutes' WHERE secret_ref_id = $1", [id])))).toBe("NO_ERROR");
     const fresh = await mk();
     expect(await reader.touchUse(A, fresh.id, 0)).toBe(true);
@@ -258,6 +259,30 @@ describe("A-M1 en forgiftet rad felte ikke hele tenanten (registeret, lesing, EV
     const after = (id: string) => db.admin.query("SELECT last_used_at FROM secret_refs WHERE secret_ref_id = $1", [id]).then((r) => r.rows[0].last_used_at as unknown);
     expect(await after(negative)).toBeInstanceOf(Date); // reparert av bruksskrivet
     expect(await after(positive)).toBe(Number.POSITIVE_INFINITY); // en uendelig tid slaar ikke `<=` an: staar (admin reparerer), uten feil
+  });
+
+  it("meldingsmottakeren: gyldige rader gir ingen melding, og en mottaker som kaster velter aldri lesingen", async () => {
+    const good = await mk();
+    const seen: SecretRefInvalidReport[] = [];
+    const quiet = new PgSecretRefReader(db.app, { onInvalid: (r) => seen.push(r) });
+    expect((await quiet.findById(A, good.id))?.secret_ref_id).toBe(good.id);
+    expect(seen).toEqual([]); // ingen melding for en gyldig rad (aldri en tom `time_invalid`)
+    const bad = await mk();
+    await poison(bad.id, "last_used_at = 'infinity'");
+    const throwing = new PgSecretRefReader(db.app, { onInvalid: () => { throw new Error("mottaker nede"); } });
+    expect((await throwing.findById(A, bad.id))?.last_used_at).toBeNull();
+    const throwingRegistry = new SecretRefRegistry(db.admin, { onInvalid: () => { throw new Error("mottaker nede"); } });
+    expect((await throwingRegistry.get(A, bad.id))?.last_used_at).toBeNull();
+    expect((await throwingRegistry.list(A)).some((r) => r.secret_ref_id === bad.id)).toBe(true);
+  });
+
+  it("en ferdig rotasjon paa et ref med UKJENT baseline avvises med rotated_at_invalid for en dato foer 1970 (databasevakten, ikke bare klientkontrollen)", async () => {
+    const { id } = await mk({ last_rotated_at: null });
+    await registry.markRotationRequired(A, id, "leak", SYSTEM);
+    const err = await registry.completeRotation(A, id, new Date("1969-12-31T00:00:00Z"), SYSTEM).catch((e: unknown) => e);
+    expect((err as { code?: string }).code).toBe("rotated_at_invalid");
+    expect((await registry.get(A, id))?.status).toBe("rotation_required");
+    expect((await registry.completeRotation(A, id, new Date(), SYSTEM)).row.status).toBe("active");
   });
 
   it("en tilbakekalling (revoke) av en forgiftet rad virker", async () => {

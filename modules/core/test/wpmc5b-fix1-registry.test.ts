@@ -75,6 +75,22 @@ describe("B-L5: nodbremsen (requireRotationFor) isolerer en rad som ikke lar seg
     expect(await Promise.all(ids.map(status))).toEqual(["rotation_required", "active", "active", "active", "rotation_required"]);
   });
 
+  it("et ref som en annen okt ALLEREDE flyttet til rotation_required (no-op) telles ikke som endret", async () => {
+    const t = await newTenant("noop");
+    const reg = new SecretRefRegistry(db.admin, { now: () => NOW });
+    const mk = async (name: string): Promise<string> => (await reg.register({ ...input({ tenant_id: t }), credential_ref: name, vault_locator: `orgs/${t}/prod/${name}` }, OWNER)).secret_ref_id;
+    const first = await mk("NOOP_1");
+    const second = await mk("NOOP_2");
+    const original = reg.markRotationRequired.bind(reg);
+    (reg as unknown as { markRotationRequired: typeof original }).markRotationRequired = async (tenant, id, trigger, actor, correlation) => {
+      if (id === first) await original(tenant, id, trigger, actor, correlation); // en annen okt er forst
+      return original(tenant, id, trigger, actor, correlation);
+    };
+    expect(await reg.requireRotationFor({ tenant_id: t, trigger: "leak" }, SYSTEM)).toEqual({ matched: 2, changed: 1, skipped: 0, failed: 0 });
+    expect((await reg.get(t, first))?.status).toBe("rotation_required");
+    expect((await reg.get(t, second))?.status).toBe("rotation_required");
+  });
+
   it("et ref som faktisk tilbakekalles ETTER at listen er lest, men FOR det oppdateres, hoppes over uten aa stoppe resten (samme transaksjonsvei som i drift)", async () => {
     const t = await newTenant("race");
     const reg = new SecretRefRegistry(db.admin, { now: () => NOW });
