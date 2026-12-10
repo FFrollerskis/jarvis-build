@@ -30,6 +30,8 @@ export * from "./services/second-device-verifier.ts";
 // WP-MC4b: Company Lock-tjenesten (verify/issue/switch) og risikokilden. DORMANT bak JARVIS_MC_COMPANY_LOCK.
 export * from "./services/company-lock-service.ts";
 export * from "./services/approval-prompt-ledger.ts";
+export * from "./services/recovery-notifier.ts";
+export * from "./services/recovery-service.ts";
 export * from "./services/voice-session-authority.ts";
 export * from "./services/channel-session-authority.ts";
 export * from "./services/telegram-owner-authority.ts";

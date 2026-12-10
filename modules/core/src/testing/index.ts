@@ -15,3 +15,4 @@ export * from "./schema-classes/index.ts";
 export * from "./device-trust-sink.ts";
 // WP-MC4b (HF3 MC-4 del b): testmottakere for Company Lock- og recovery-signaler (ingen database).
 export * from "./company-lock-sinks.ts";
+export * from "./recovery-fakes.ts";

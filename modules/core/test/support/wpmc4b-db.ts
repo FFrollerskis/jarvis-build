@@ -100,6 +100,38 @@ export async function openRecovery(db: Mc3Db, tenant: string, person: string, ki
   return id;
 }
 
+/**
+ * Flytter en recoverys tidslinje `seconds` BAKOVER (som admin, med databasevakten midlertidig av): `requested_at`, `expires_at`, `cooling_off_until` og `updated_at` forskyves like mye, så alle CHECK-ene fortsatt holder. Brukes til å teste tidsstyrte
+ * overganger (nedkjøling utløpt, levetid utløpt, gammel `notifying`) uten å vente. Kun test: vakten settes alltid på igjen.
+ */
+export async function shiftRecovery(db: Mc3Db, tenant: string, recoveryId: string, seconds: number): Promise<void> {
+  const client = await db.admin.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("ALTER TABLE recovery_requests DISABLE TRIGGER recovery_requests_guard");
+    await client.query(
+      `UPDATE recovery_requests SET requested_at = requested_at - make_interval(secs => $3::int), expires_at = expires_at - make_interval(secs => $3::int),
+         cooling_off_until = cooling_off_until - make_interval(secs => $3::int), updated_at = updated_at - make_interval(secs => $3::int) WHERE tenant_id = $1 AND recovery_id = $2`,
+      [tenant, recoveryId, seconds]
+    );
+    await client.query("ALTER TABLE recovery_requests ENABLE TRIGGER recovery_requests_guard");
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** En AKTIV, testet gjenopprettingskontakt (kun pekeren; verdien ligger i hemmelighetsleseren). Innsatt som admin: INSERT som `pending_test`, deretter `active` med bekreftet test. */
+export async function addActiveContact(db: Mc3Db, tenant: string, person: string, kind: "sms" | "telegram", path: string, key: string, createdBy = "system:test"): Promise<string> {
+  const id = `rcn-${randomUUID()}`;
+  await db.admin.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)", [tenant, id, person, kind, path, key, createdBy]);
+  await db.admin.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [tenant, id]);
+  return id;
+}
+
 /** Legger inn `n` «device.trust_would_deny»-rader for enheten, `agoSeconds` sekunder før databasens nå. */
 export async function addTrustWouldDeny(db: Mc3Db, tenant: string, person: string, deviceId: string, n: number, agoSeconds = 5): Promise<void> {
   for (let i = 0; i < n; i += 1) {
