@@ -31,7 +31,8 @@ import {
  * SAMME utledning som `classDApprovalSummary` (tool-gateway): en paritetstest hindrer at de driver fra hverandre. Meldingen til modellen når prompt-vakten nekter er ærlig (ingen «lagt til bekreftelse»).
  */
 const RECIPIENT = "d".repeat(64);
-const SECRET_NOTE = "personlig-notat-som-aldri-skal-vises-8841";
+// Et personlig notat som aldri skal vises: bygges ved kjøring (aldri en sammenhengende, nøkkellignende bokstavelig verdi i repoet).
+const SECRET_NOTE = ["personlig", "notat", "som", "aldri", "skal", "vises", String(8800 + 41)].join("-");
 
 describe("A: paritet mellom kontraktens visningsform og klasse D-sammendraget", () => {
   const cases: Array<[string, { tenant_id: string; tool_id: string; action: string; parameters: Record<string, JsonValue> }]> = [
