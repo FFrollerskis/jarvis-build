@@ -211,6 +211,8 @@ describe("C: vakt - variabelen når ALLE tjenester som lager en pool", () => {
     "apps/api/src/authority-policy-main.ts": "migrate",
     // WP-MC5b: eier-CLI-en for per-org-registeret over hemmelighetsreferanser (`ops/nas/vault-refs.sh` -> `docker compose run migrate`) lager sin EGEN admin-pool (kun admin kan skrive registeret); den kjører i migrate-bildet og får dermed migrates miljø.
     "apps/api/src/vault-refs-main.ts": "migrate",
+    // WP-MC5b (K7): eier-CLI-en for det sanitert eksport-gatet (`ops/nas/sanitized-export.sh` -> `docker compose run migrate`; eksport i prod-stacken, innlasting i staging-stacken) lager sin EGEN admin-pool; den kjører i migrate-bildet og får dermed migrates miljø.
+    "apps/api/src/sanitized-export-main.ts": "migrate",
     "apps/api/src/worker-main.ts": "worker",
     "apps/api/src/migrate-main.ts": "migrate",
     "modules/core/src/db/migrator.ts": "migrate",

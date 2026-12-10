@@ -491,3 +491,24 @@ export type VaultSignal = z.infer<typeof VaultSignalSchema>;
 export interface VaultSignalSink {
   emit(signal: VaultSignal): void | Promise<void>;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Sanitert eksport-gate (K7, VT6, HF3 §6.2): faste koder og miljøer (selve allowlisten og pseudonymiseringen ligger i @jarvis/core)
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/** Versjonert filkontrakt for en sanitert eksport (kun allowlistede, pseudonymiserte felt; se `docs/runbooks/WPMC5B_VAULT_V2.md`). */
+export const SANITIZED_EXPORT_SCHEMA = "sanitized-export/v1";
+/** Eneste kilde: produksjon leses. Eneste mål: staging skrives. Aldri dev, aldri recovery, aldri prod -> prod. */
+export const EXPORT_SOURCE_ENVIRONMENT: VaultEnvironment = "prod";
+export const EXPORT_TARGET_ENVIRONMENT: VaultEnvironment = "staging";
+
+/** Lukket liste over avslagsgrunner (revisjon `vault.export_refused` og signal): aldri fritekst, aldri en verdi, aldri en lokator. */
+export const EXPORT_REFUSAL_CODES = [
+  "source_environment_not_prod", "target_environment_invalid", "import_environment_not_staging", "tenant_not_found", "tenant_not_exportable", "table_not_allowlisted", "column_not_allowlisted", "closed_value_violation",
+  "secret_detected", "pii_detected", "pseudonym_collision", "artifact_invalid", "artifact_environment_mismatch", "allowlist_stale", "row_limit_exceeded", "target_conflict", "io_error"
+] as const;
+export type ExportRefusalCode = (typeof EXPORT_REFUSAL_CODES)[number];
+
+export function isExportRefusalCode(value: unknown): value is ExportRefusalCode {
+  return typeof value === "string" && (EXPORT_REFUSAL_CODES as readonly string[]).includes(value);
+}

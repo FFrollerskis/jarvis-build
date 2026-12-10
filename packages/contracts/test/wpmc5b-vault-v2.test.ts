@@ -4,6 +4,7 @@ import {
   SECRET_REF_TRANSITIONS, VAULT_AUDIT_TYPES, VAULT_CLIENT_DENIAL_REASON, VAULT_ENVIRONMENTS, VAULT_JOB_CLASSES, VAULT_LOCATOR_MAX_LENGTH, VAULT_RISK_CLASSES, VAULT_SIGNAL_KINDS, ResolutionScopeSchema, VaultSignalSchema,
   buildVaultLocator, clientSafeVaultReason, effectiveMaxAgeDays, isResolverDenialCode, isRotationTrigger, isSecretRefId, isSecretRefTransition, normalizeRotationPolicy, parseVaultEnvironment, parseVaultLocator, resolutionScopeKey,
   rotationStatus, secretRefEventTypeFor, validateSecretRefRegistration, vaultLocatorHash, vaultLocatorPath, vaultV2ConfigProblems, vaultV2Mode, vaultV2Warnings,
+  EXPORT_REFUSAL_CODES, EXPORT_SOURCE_ENVIRONMENT, EXPORT_TARGET_ENVIRONMENT, SANITIZED_EXPORT_SCHEMA, isExportRefusalCode,
   type CalendarRiskClass, type SecretRefStatus
 } from "../src/index.ts";
 
@@ -469,5 +470,34 @@ describe("revisjon og signaler (K8)", () => {
   it("aktorreferansen er person:<id> eller system:<kilde>", () => {
     for (const ok of ["person:owner-1", "system:vault_cli", "person:a.b:c-d_e"]) expect(SECRET_REF_ACTOR_RE.test(ok)).toBe(true);
     for (const bad of ["owner-1", "person:", "system:Has Space", "system:UPPER", "person: x", "person:\nx", "x:y", "system:", `person:${"a".repeat(129)}`]) expect(SECRET_REF_ACTOR_RE.test(bad)).toBe(false);
+  });
+});
+
+describe("sanitert eksport-gate: faste koder og miljoer (K7)", () => {
+  it("kilden er prod og malet er staging, og filkontrakten er versjonert", () => {
+    expect(EXPORT_SOURCE_ENVIRONMENT).toBe("prod");
+    expect(EXPORT_TARGET_ENVIRONMENT).toBe("staging");
+    expect(SANITIZED_EXPORT_SCHEMA).toBe("sanitized-export/v1");
+    expect(VAULT_ENVIRONMENTS).toContain(EXPORT_SOURCE_ENVIRONMENT);
+    expect(VAULT_ENVIRONMENTS).toContain(EXPORT_TARGET_ENVIRONMENT);
+    expect(EXPORT_SOURCE_ENVIRONMENT).not.toBe(EXPORT_TARGET_ENVIRONMENT);
+  });
+
+  it("avslagskodene er en lukket liste: unike, kun a-z og _, uten verdi/lokator/fritekst, og isExportRefusalCode kjenner kun dem", () => {
+    expect(new Set(EXPORT_REFUSAL_CODES).size).toBe(EXPORT_REFUSAL_CODES.length);
+    for (const code of EXPORT_REFUSAL_CODES) {
+      expect(code).toMatch(/^[a-z_]{3,40}$/);
+      expect(isExportRefusalCode(code)).toBe(true);
+    }
+    for (const required of ["source_environment_not_prod", "target_environment_invalid", "import_environment_not_staging", "tenant_not_exportable", "secret_detected", "pii_detected", "closed_value_violation", "target_conflict", "allowlist_stale"]) {
+      expect(EXPORT_REFUSAL_CODES as readonly string[]).toContain(required);
+    }
+    for (const bad of ["", "SECRET_DETECTED", "secret detected", "noe_annet", null, undefined, 5, {}]) expect(isExportRefusalCode(bad)).toBe(false);
+  });
+
+  it("eksportrevisjonen og -signalet finnes i de lukkede listene (vault.export_run, vault.export_refused, export_refused)", () => {
+    expect(VAULT_AUDIT_TYPES).toContain("vault.export_run");
+    expect(VAULT_AUDIT_TYPES).toContain("vault.export_refused");
+    expect(VAULT_SIGNAL_KINDS).toContain("export_refused");
   });
 });

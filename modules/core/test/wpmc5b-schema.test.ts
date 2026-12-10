@@ -1,4 +1,3 @@
-import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   RESOLVER_DENIAL_CODES, SECRET_REF_EVENT_TYPES, SECRET_REF_REASON_CODES, SECRET_REF_STATUSES, VAULT_ENVIRONMENTS, VAULT_JOB_CLASSES, VAULT_RISK_CLASSES, secretRefEventTypeFor
