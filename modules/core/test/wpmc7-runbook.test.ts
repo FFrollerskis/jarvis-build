@@ -386,9 +386,12 @@ describe("dokumentet følger koden", () => {
 
   it("fiks-runde 1: grensen mot utsiden, sikkerhetsbryterne, v2 som ekstra krav, kontrollsummen, ærlig CLI-modus, JARVIS-150 og backup står i dokumentet og følger koden", () => {
     const resolver = section(5);
-    for (const t of ["**Grensen mot utsiden (fiks-runde 1, B-M1):**", "**Sikkerhetsbrytere (fiks-runde 1, B-M2).**", "`SAFETY_SWITCH_ACTIONS`", "**PARTIAL:** `infra.pause`", "`wpmc7-fix1-policy-routes`", "`explainToolFailure`"]) expect(resolver, t).toContain(t);
-    expect(SAFETY_SWITCH_ACTIONS).toHaveLength(14);
-    expect(resolver).toContain(`${SAFETY_SWITCH_ACTIONS.length} eksakte nøkler`);
+    for (const t of ["**Grensen mot utsiden (fiks-runde 1, B-M1):**", "**Sikkerhetsbrytere (fiks-runde 1, B-M2; utvidet i fiks-runde 2, dB-L1, dB-L2 og dB-L3).**", "`SAFETY_SWITCH_ACTIONS`", "**PARTIAL:** `incidents.transition`", "`wpmc7-fix1-policy-routes`", "`explainToolFailure`"]) expect(resolver, t).toContain(t);
+    expect(SAFETY_SWITCH_ACTIONS).toHaveLength(36);
+    expect(resolver).toContain(`har ${SAFETY_SWITCH_ACTIONS.length} eksakte nøkler`);
+    // fiks-runde 2: de fire listene og stramming/frigjøring står i dokumentet med riktige tall
+    for (const t of ["UNIONEN av fire navngitte lister", "`DIRECT_ROUTE_BRAKES` (3:", "`CONTAINMENT_ACTIONS` (19:", "`KILL_SWITCH_ACTIONS` (8 ", "`SELF_RECOVERY_ACTIONS` (8;", "`SAFETY_TIGHTENING_ACTIONS` (19,", "nekter aldri en stramming", "men gjelder frigjøring og gjenoppretting", "IKKE PC-1, kun-lese-rollen eller styrkekravet for frigjøring"]) expect(resolver, t).toContain(t);
+    expect(resolver).not.toContain("aldri nektes av en policy eller en ødelagt policyrad");
     expect(section(2)).toContain("**v2-godkjenning som EKSTRA krav for klasse A, B og C (fiks-runde 1, B-M3).**");
     expect(section(4)).toContain("**Kontrollsummen er INTEGRITET, ikke AUTENTISITET**");
     const pc1 = section(6);

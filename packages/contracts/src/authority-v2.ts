@@ -103,15 +103,86 @@ export const SELF_RECOVERY_ACTIONS: readonly string[] = Object.freeze([
 ]);
 
 /**
- * SIKKERHETSBRYTERE: kill-switch-handlingene + selvgjenopprettingen. I `enforce` hopper authority v2 over klassereglene (klasse B/C/D-reglene i policyen: `class_denied_by_policy`, `role_not_permitted`, `policy_approval_only`, kontraktskravet) OG policyfeil (`policy_unreadable`,
- * `no_policy_external_tenant`) for disse handlingene: en nødbryter kan aldri nektes av en policy eller av en ødelagt policyrad (D-41: ingen kunstig sperre; sikkerhetsbryter-prinsippet). Det som GJELDER fortsatt: PC-1, `invalid_input`, kun-lese-rollen og policyens
- * styrkekrav (`min_auth_strength`), og alt legacy-regelverket (kill-switch-sjekken, eier/suverenitet, signert godkjenning for ikke-suveren, step-up i Tool Gateway): oppførselen er da identisk med v1/`off`.
+ * DIREKTE BREMSERUTER (fiks-runde 2, dB-L2 a): `infra:pause`, `infra:resume` og `infra:degrade` er IKKE registerverktøy (`ToolGateway` kjenner dem ikke); de er direkte policy-ruter i `apps/api/src/server.ts` (`POST /infra/pause|resume|degrade`, klasse B) som kaller
+ * `policy.authorize` med akkurat disse (verktøy, handling)-konstantene. Derfor er de en egen, navngitt liste og IKKE en del av paritetstestene mot `CLASS_D_EXEMPT_ACTIONS`/`isSelfRecoveryAction` (som gjelder registerverktøy); en kildevakt i `apps/api/test` låser at de direkte rutene
+ * kaller `authorize` med nøyaktig disse. `pause`/`degrade` STRAMMER (infra-modusen går mot stans), `resume` er frigjøringen.
  */
-export const SAFETY_SWITCH_ACTIONS: readonly string[] = Object.freeze([...new Set([...KILL_SWITCH_ACTIONS, ...SELF_RECOVERY_ACTIONS])]);
+export const DIRECT_ROUTE_BRAKES: readonly string[] = Object.freeze([
+  "infra:pause",
+  "infra:resume",
+  "infra:degrade"
+]);
+
+/**
+ * CONTAINMENT-FAMILIEN (fiks-runde 2, dB-L2 b): eierens bremser for å begrense Jarvis' egen tilgang og autoritet, med både STRAMMING og FRIGJØRING (som kill switch har begge): frys/opphev frys av en connector, tilbakekall av en credential (gjenoppretting står i `SELF_RECOVERY_ACTIONS`),
+ * tilbakekall av én enhet eller alle enheter, pause/opphev pause av situasjonsdomener og eierens kontrollsenter, frys/opphev frys av et kort, og tilbakekall av autonomi-bindinger. `incidents:transition` står BEVISST utenfor (eierens hendelseslivssyklus er reversibel og ingen bryter; føres
+ * DELVIS i runbook). Hver nøkkel er `<tool_id>:<action>` fra registeret (en registervakt i `apps/api/test` feller en ny handling med bremse-/frigjøringsnavn som ikke er klassifisert).
+ */
+export const CONTAINMENT_ACTIONS: readonly string[] = Object.freeze([
+  "owner_controls:freeze_connector",
+  "owner_controls:unfreeze_connector",
+  "owner_controls:revoke_credential",
+  "owner_controls:revoke_device",
+  "owner_controls:revoke_all_devices",
+  "executive:freeze_connector",
+  "executive:unfreeze_connector",
+  "executive:revoke_credential",
+  "executive:revoke_device",
+  "executive:revoke_all_devices",
+  "executive:pause_domain",
+  "executive:resume_domain",
+  "executive:revoke_autonomy_binding",
+  "situations:pause_domain",
+  "situations:unpause_domain",
+  "situations:pause_all",
+  "situations:unpause_all",
+  "finance_wallester:freeze_card",
+  "finance_wallester:unfreeze_card"
+]);
+
+/**
+ * SIKKERHETSBRYTERE: kill-switch-handlingene, selvgjenopprettingen, de direkte bremserutene og containment-familien (UNIONEN av de fire navngitte listene; en nøkkel som står i flere lister telles én gang). I `enforce` hopper authority v2 over klassereglene (klasse B/C/D-reglene i policyen:
+ * `class_denied_by_policy`, `role_not_permitted`, `policy_approval_only`, kontraktskravet) OG policyfeil (`policy_unreadable`, `no_policy_external_tenant`) for disse handlingene: v2 er aldri STRENGERE enn v1 for en bryter (D-41: ingen kunstig sperre). Det som GJELDER fortsatt: PC-1 (en fremmed
+ * mål-tenant nektes også når faktakilden feiler), `invalid_input`, kun-lese-rollen, og alt legacy-regelverket (kill-switch-sjekken, eier/suverenitet, signert godkjenning for ikke-suveren, step-up i Tool Gateway). Policyens styrkekrav (`min_auth_strength`) gjelder for FRIGJØRING og gjenoppretting, men
+ * IKKE for stramming (`SAFETY_TIGHTENING_ACTIONS`). «Aldri nektes av en policy» gjelder dermed klassereglene og policyfeil, ikke PC-1, kun-lese-rollen eller styrkekravet for frigjøring.
+ */
+export const SAFETY_SWITCH_ACTIONS: readonly string[] = Object.freeze([...new Set([...KILL_SWITCH_ACTIONS, ...SELF_RECOVERY_ACTIONS, ...DIRECT_ROUTE_BRAKES, ...CONTAINMENT_ACTIONS])]);
+
+/**
+ * STRAMMING (fiks-runde 2, dB-L3 b): delmengden av `SAFETY_SWITCH_ACTIONS` som STRAMMER (slår en bremse PÅ: kill switch på, infra-modus mot pause/degrade, frys, tilbakekall, pause, autonomi-tilbakekall). Repoets eget bremseprinsipp (`STEP_UP_EXEMPT_ACTIONS` i `apps/api/src/step-up.ts`: «reduserer risiko og må
+ * virke selv under stress/redusert autentisering») betyr at policyens `min_auth_strength` ikke kan nekte en slik handling. Frigjøring og gjenoppretting (deaktivere kill switch, opphev frys/pause, gjenopprette en credential, `resume`) står utenfor og følger policyens styrkekrav (og legacy step-up i Tool Gateway,
+ * som i dag). En paritets-/dekningstest i `apps/api/test` sammenligner listen med `STEP_UP_EXEMPT_ACTIONS`.
+ */
+export const SAFETY_TIGHTENING_ACTIONS: readonly string[] = Object.freeze([
+  "owner_controls:activate_kill_switch",
+  "executive:activate_kill_switch",
+  "executive:enable_finance_kill_switch",
+  "finance:enable_kill_switch",
+  "infra:pause",
+  "infra:degrade",
+  "owner_controls:freeze_connector",
+  "executive:freeze_connector",
+  "owner_controls:revoke_credential",
+  "executive:revoke_credential",
+  "owner_controls:revoke_device",
+  "executive:revoke_device",
+  "owner_controls:revoke_all_devices",
+  "executive:revoke_all_devices",
+  "executive:pause_domain",
+  "situations:pause_domain",
+  "situations:pause_all",
+  "finance_wallester:freeze_card",
+  "executive:revoke_autonomy_binding"
+]);
 
 /** Er (verktøy, handling) en sikkerhetsbryter? Eksakt treff på `<tool_id>:<action>` (nøklene har nøyaktig ett kolon, så sammenslåingen er entydig). Aldri en prefiks- eller mønstertest. */
 export function isSafetySwitchAction(toolId: string, action: string): boolean {
   return typeof toolId === "string" && typeof action === "string" && SAFETY_SWITCH_ACTIONS.includes(`${toolId}:${action}`);
+}
+
+/** Er (verktøy, handling) en STRAMMENDE bryter (`SAFETY_TIGHTENING_ACTIONS`)? Eksakt treff som `isSafetySwitchAction`; en strammende handling er alltid også en sikkerhetsbryter. */
+export function isSafetyTighteningAction(toolId: string, action: string): boolean {
+  return typeof toolId === "string" && typeof action === "string" && SAFETY_TIGHTENING_ACTIONS.includes(`${toolId}:${action}`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

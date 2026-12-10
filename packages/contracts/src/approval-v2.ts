@@ -150,9 +150,15 @@ export interface ApprovalV2SignInput {
   nonce: string;
   issued_at?: string;
   expires_at?: string;
-  /** Brukes bare når `expires_at` ikke er oppgitt. Standard 60 s. */
+  /** Brukes bare når `expires_at` ikke er oppgitt. Standard `APPROVAL_V2_DEFAULT_TTL_MS` (60 s). */
   ttl_ms?: number;
 }
+
+/**
+ * Standard levetid for en signert v2-godkjenning når signeringen ikke oppgir `expires_at` eller `ttl_ms` (60 s). Kontrakten har ingen minimumslevetid utover policyens eget gulv (1000 ms); policy-CLI-en bruker denne som orakel for å advare når en policys `max_ttl_ms` er kortere enn
+ * det en standardsignert godkjenning trenger (fiks-runde 2, L-1): en slik godkjenning avvises som `ttl_exceeded`.
+ */
+export const APPROVAL_V2_DEFAULT_TTL_MS = 60_000;
 
 /**
  * Signerer en v2-godkjenning med en Ed25519-privatnøkkel (tester og server-side verktøy; enheten signerer på samme kanoniske bytes). Den ER IKKE en autorisasjon: verifikasjonen skjer alltid i Policy Gateway. Funksjonen validerer ikke
@@ -179,7 +185,7 @@ export function signApprovalV2(privateKey: KeyObject, input: ApprovalV2SignInput
     target: input.target ?? null,
     second_device_evidence: input.second_device_evidence ?? null,
     issued_at: issuedAt,
-    expires_at: input.expires_at ?? new Date(new Date(issuedAt).getTime() + (input.ttl_ms ?? 60_000)).toISOString(),
+    expires_at: input.expires_at ?? new Date(new Date(issuedAt).getTime() + (input.ttl_ms ?? APPROVAL_V2_DEFAULT_TTL_MS)).toISOString(),
     nonce: input.nonce
   };
   return { ...payload, signature: sign(null, approvalV2SigningBytes(payload), privateKey).toString("base64") };

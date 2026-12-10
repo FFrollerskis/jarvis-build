@@ -107,8 +107,9 @@ export class AuthorityV2Gate {
         facts = await this.options.facts.load(identity.tenant_id, identity.person_id);
       } catch {
         this.factFailures += 1;
-        // Fail closed: faktakilden kunne ikke leses. `enforce` nekter (unntatt en sikkerhetsbryter); `observe` observerer og lar dagens beslutning gjelde, og en sikkerhetsbryter i `enforce` gjør det samme (kun en observasjon: v2 kunne ikke vurdere den, v1 avgjør).
-        if (enforce && !safety) {
+        // Fail closed: faktakilden kunne ikke leses. `enforce` nekter (unntatt en sikkerhetsbryter UTEN PC-1-relevant målnøkkel); `observe` observerer og lar dagens beslutning gjelde, og en sikkerhetsbryter uten målnøkkel i `enforce` gjør det samme (kun en observasjon: v2 kunne ikke vurdere
+        // den, v1 avgjør). Fiks-runde 2 (dB-L1): en bryter MED en målnøkkel (`preAssessment.kind !== "none"`: en fremmed, ugyldig eller tvetydig mål-tenant) krever PC-1, som trenger policyens utvidelser og versjon; uten fakta nektes den lukket.
+        if (enforce && (!safety || preAssessment.kind !== "none")) {
           await this.record(AUTHORITY_AUDIT_TYPES.denied, "DENY", request, identity, toolCall, authorityResolveStoredReason("policy_unreadable"), { stage: "resolve", policy_version: null, contract: shape, pc1: false, reasons: ["policy_unreadable"] });
           return { kind: "deny", reason: authorityResolveStoredReason("policy_unreadable") };
         }

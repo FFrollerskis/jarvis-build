@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AUTHORITY_CLIENT_REASONS, KILL_SWITCH_ACTIONS, SAFETY_SWITCH_ACTIONS, isSafetySwitchAction, type JsonValue } from "@jarvis/contracts";
+import { AUTHORITY_CLIENT_REASONS, CONTAINMENT_ACTIONS, DIRECT_ROUTE_BRAKES, KILL_SWITCH_ACTIONS, SAFETY_SWITCH_ACTIONS, isSafetySwitchAction, type JsonValue } from "@jarvis/contracts";
 import { isSelfRecoveryAction } from "@jarvis/policy";
 import {
   CLASS_D_EXEMPT_ACTIONS,
@@ -31,21 +31,34 @@ describe("A. paritet: den delte listen er kilden (B-M2)", () => {
     for (const key of KILL_SWITCH_ACTIONS) expect(SOURCE, key).not.toContain(`"${key}"`);
   });
 
-  it("(unntatt fra klasse D-pipelinen ELLER selvgjenoppretting) er IDENTISK med `isSafetySwitchAction` for hvert (verktøy, handling) i universet (begge retninger)", () => {
-    const tools = ["owner_controls", "executive", "situations", "finance", "infra", "incidents", "gmail", "notes", "home-assistant"];
+  it("(unntatt fra klasse D-pipelinen ELLER selvgjenoppretting ELLER en direkte bremserute ELLER containment) er IDENTISK med `isSafetySwitchAction` for hvert (verktøy, handling) i universet (begge retninger); paritetene mot `CLASS_D_EXEMPT_ACTIONS` og `isSelfRecoveryAction` gjelder KUN de to første listene (fiks-runde 2, dB-L2)", () => {
+    const tools = ["owner_controls", "executive", "situations", "finance", "finance_wallester", "infra", "incidents", "gmail", "notes", "home-assistant"];
     const actions = new Set<string>([
       ...SAFETY_SWITCH_ACTIONS.map((key) => key.split(":")[1] as string),
-      "freeze_connector", "unfreeze_connector", "revoke_credential", "pause", "resume", "degrade", "transition", "attempt_recovery", "send_email", "create_note", "submit_payment_intent", "unlock_front_door"
+      "freeze_connector", "unfreeze_connector", "revoke_credential", "pause", "resume", "degrade", "transition", "attempt_recovery", "send_email", "create_note", "submit_payment_intent", "unlock_front_door", "set_connector_credential", "test_connector", "cancel_task"
     ]);
     let safety = 0;
     for (const tool of tools) {
       for (const action of actions) {
-        const legacy = isClassDExempt({ tool_id: tool, action }) || isSelfRecoveryAction(tool, action);
-        expect(isSafetySwitchAction(tool, action), `${tool}:${action}`).toBe(legacy);
-        if (legacy) safety += 1;
+        const key = `${tool}:${action}`;
+        const named = isClassDExempt({ tool_id: tool, action }) || isSelfRecoveryAction(tool, action) || DIRECT_ROUTE_BRAKES.includes(key) || CONTAINMENT_ACTIONS.includes(key);
+        expect(isSafetySwitchAction(tool, action), key).toBe(named);
+        if (named) safety += 1;
       }
     }
     expect(safety).toBe(SAFETY_SWITCH_ACTIONS.length);
+    expect(SAFETY_SWITCH_ACTIONS).toHaveLength(36);
+  });
+
+  it("de direkte bremserutene og containment-familien er IKKE unntatt fra klasse D-pipelinen og er ikke selvgjenoppretting (unntaket er kun v2-klasseregler; legacy-pipelinen, step-up og Tool Gateway gjelder som før)", () => {
+    for (const key of [...DIRECT_ROUTE_BRAKES, ...CONTAINMENT_ACTIONS]) {
+      const [tool, action] = key.split(":") as [string, string];
+      expect(isClassDExempt({ tool_id: tool, action }), key).toBe(false);
+      expect(isSelfRecoveryAction(tool, action), key).toBe(false);
+      expect(CLASS_D_EXEMPT_ACTIONS.has(key), key).toBe(false);
+    }
+    // og kill-switch-listen og selvgjenopprettingslisten er fortsatt nøyaktig paritetene
+    for (const key of KILL_SWITCH_ACTIONS) expect(CLASS_D_EXEMPT_ACTIONS.has(key), key).toBe(true);
   });
 });
 

@@ -5,6 +5,7 @@ import {
   assessCrossEntity,
   authorityBearingRoles,
   isSafetySwitchAction,
+  isSafetyTighteningAction,
   type ApprovalBinding,
   type AuthorityDecisionKind,
   type AuthorityPolicy,
@@ -23,8 +24,9 @@ import {
  * som UTVIDER: en policy kan eksplisitt gi en rolle klasse C-autoritet (`grants_class_c`). Fail closed: ukjent klasse/styrke, en uleselig policy og en ekstern tenant uten policy gir DENY; en delegat arver aldri eierautoritet (roller teller ikke).
  * Rekkefølgen av årsakene er FAST: policy -> kryss-enhet (PC-1) -> kun-lese -> klasse -> rolle -> styrke -> nedgradering -> binding.
  *
- * SIKKERHETSBRYTERE (fiks-runde 1, B-M2; `isSafetySwitchAction`: kill-switch-handlingene og selvgjenopprettingen): klassereglene (`class_denied_by_policy`, `role_not_permitted`, `policy_approval_only`, kontraktskravet og klasse C-rollegrant) og policyfeilene
- * (`policy_unreadable`, `no_policy_external_tenant`) hoppes over, så en nødbryter aldri kan nektes av en policy eller en ødelagt policyrad (D-41; oppførselen er da identisk med v1/`off`). PC-1, `invalid_input`, kun-lese-rollen og policyens styrkekrav gjelder som før.
+ * SIKKERHETSBRYTERE (fiks-runde 1, B-M2; fiks-runde 2 utvidet; `isSafetySwitchAction`: kill-switch-handlingene, selvgjenopprettingen, de direkte infra-bremsene og containment-familien): klassereglene (`class_denied_by_policy`, `role_not_permitted`, `policy_approval_only`, kontraktskravet og
+ * klasse C-rollegrant) og policyfeilene (`policy_unreadable`, `no_policy_external_tenant`) hoppes over, så v2 aldri er STRENGERE enn v1 for en bryter (D-41; oppførselen er da identisk med v1/`off`). PC-1, `invalid_input` og kun-lese-rollen gjelder som før. Policyens styrkekrav
+ * (`min_auth_strength`) gjelder for frigjøring og gjenoppretting, men IKKE for stramming (`isSafetyTighteningAction`: repoets bremseprinsipp, en bremse må virke selv med redusert autentisering; fiks-runde 2, dB-L3 b).
  */
 
 export type TenantControl = "owner_sovereign" | "other";
@@ -124,6 +126,8 @@ export function resolveAuthority(input: AuthorityResolveInput): AuthorityDecisio
   const reasons: AuthorityReason[] = [];
   // B-M2: en sikkerhetsbryter (kode-eid liste i kontraktene) hoppes over klasseregler og policyfeil. Avgjort av (verktøy, handling) alene, aldri av klienten.
   const safety = isSafetySwitchAction(input.tool_id, input.action);
+  // Fiks-runde 2 (dB-L3 b): aktivering/stramming av en bremse nektes aldri av policyens styrkekrav (frigjøring og gjenoppretting følger det). En strammende handling er alltid også en sikkerhetsbryter.
+  const tightening = isSafetyTighteningAction(input.tool_id, input.action);
 
   // 1. Policyen som gjelder. Klasse A leser aldri policyen (lesing styres av RLS/rom/medlemskap), så en uleselig policy eller en manglende policy stopper den ikke. En sikkerhetsbryter stoppes heller ikke av en policyfeil (ingen policy = ingen klasseregler å anvende).
   let effective: AuthorityPolicy | null = null;
@@ -169,7 +173,7 @@ export function resolveAuthority(input: AuthorityResolveInput): AuthorityDecisio
       const grantRoles = input.delegated ? [] : bearing;
       if (readOnlyOnly) reasons.push("viewer_auditor_read_only");
       if (safety) {
-        // B-M2: ingen klasseregler for en sikkerhetsbryter (verken avslag, rollekrav, `approval_only` eller rollegrant): legacy-regelverket avgjør. Styrkekravet under gjelder fortsatt.
+        // B-M2: ingen klasseregler for en sikkerhetsbryter (verken avslag, rollekrav, `approval_only` eller rollegrant): legacy-regelverket avgjør. Styrkekravet under gjelder fortsatt, unntatt for stramming (`tightening`).
       } else if (rule.authority === "deny") {
         reasons.push("class_denied_by_policy");
       } else if (cls !== "D") {
@@ -186,7 +190,7 @@ export function resolveAuthority(input: AuthorityResolveInput): AuthorityDecisio
       }
       const have = strengthRank(input.auth_strength) as number;
       const need = strengthRank(rule.min_auth_strength) as number;
-      if (have < need) reasons.push("auth_strength_insufficient");
+      if (have < need && !tightening) reasons.push("auth_strength_insufficient");
     }
   }
 

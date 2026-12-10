@@ -7,6 +7,7 @@ import {
   OWNER_DEFAULT_POLICY,
   PC1_CROSS_ENTITY_ACTIONS,
   SAFETY_SWITCH_ACTIONS,
+  SAFETY_TIGHTENING_ACTIONS,
   SELF_RECOVERY_ACTIONS,
   isSafetySwitchAction,
   parseAuthorityPolicy,
@@ -32,11 +33,15 @@ import { ACTORS, TENANT_A, TENANT_B, derivePolicy, internalReason, makeWorld, po
 
 const tc = (tool_id: string, action: string, capability_class: "A" | "B" | "C" | "D", parameters: Record<string, JsonValue> = {}): ToolCall => ({ tool_id, action, capability_class, parameters });
 const split = (key: string): [string, string] => key.split(":") as [string, string];
-/** Klassen bryteren har i produksjonsregisteret (kill switch = D, gjenoppretting av credential = C, lesing = A). */
-const classOf = (key: string): "A" | "C" | "D" => {
-  const action = split(key)[1];
+/**
+ * Klassen bryteren har i produksjonsregisteret (kill switch = D, lesing av tilstand = A, de direkte infra-rutene og kortfrysing = B, resten av containment-familien og `restore_credential` = C). Fiks-runde 2: listen er utvidet fra 14 til 36 nøkler (se `wpmc7-fix2-safety`).
+ */
+const classOf = (key: string): "A" | "B" | "C" | "D" => {
+  const [tool, action] = split(key);
   if (action.startsWith("get_")) return "A";
-  return action === "restore_credential" ? "C" : "D";
+  if (tool === "infra" || key === "finance_wallester:freeze_card") return "B";
+  if (action.endsWith("kill_switch")) return "D";
+  return "C";
 };
 const SAFETY_CALLS: ToolCall[] = SAFETY_SWITCH_ACTIONS.map((key) => tc(split(key)[0], split(key)[1], classOf(key)));
 const GENERIC = { B: tc("notes", "create_note", "B"), C: tc("gmail", "send_email", "C"), D: tc("home-assistant", "unlock_front_door", "D", { door: "front" }) } as const;
@@ -55,8 +60,9 @@ describe("1. SAFETY_SWITCH_ACTIONS: kode-eid liste og paritet mot isSelfRecovery
       "owner_controls:get_control_state", "owner_controls:deactivate_kill_switch", "owner_controls:restore_credential", "executive:get_control_surface_status",
       "executive:deactivate_kill_switch", "executive:restore_credential", "situations:get_pause_state", "finance:get_kill_switch"
     ]);
-    expect(new Set(SAFETY_SWITCH_ACTIONS).size).toBe(14);
-    expect(SAFETY_SWITCH_ACTIONS.length).toBe(14);
+    // fiks-runde 2: unionen er nå FIRE navngitte lister (kill switch 8, selvgjenoppretting 8, direkte bremseruter 3, containment 19; to nøkler står i begge de to første) = 36 distinkte nøkler. De nye listene pinnes ordrett i `wpmc7-fix2-safety`.
+    expect(new Set(SAFETY_SWITCH_ACTIONS).size).toBe(36);
+    expect(SAFETY_SWITCH_ACTIONS.length).toBe(36);
     for (const key of SAFETY_SWITCH_ACTIONS) expect(key.split(":"), key).toHaveLength(2);
     for (const key of [...KILL_SWITCH_ACTIONS, ...SELF_RECOVERY_ACTIONS]) expect(SAFETY_SWITCH_ACTIONS, key).toContain(key);
   });
@@ -69,7 +75,7 @@ describe("1. SAFETY_SWITCH_ACTIONS: kode-eid liste og paritet mot isSelfRecovery
     for (const key of SAFETY_SWITCH_ACTIONS) expect(isSafetySwitchAction(split(key)[0], split(key)[1]), key).toBe(true);
     for (const [tool, action] of [
       ["owner_controls", "activate_kill_switch_now"], ["owner_controls:activate", "kill_switch"], ["Owner_Controls", "activate_kill_switch"], ["owner_controls", "ACTIVATE_KILL_SWITCH"], ["owner_controls ", "activate_kill_switch"],
-      ["finance", "submit_payment_intent"], ["infra", "resume"], ["infra", "pause"], ["incidents", "transition"], ["", ""], ["owner_controls", ""], ["owner_controls", "freeze_connector"], ["owner_controls", "revoke_credential"], ["constructor", "toString"]
+      ["finance", "submit_payment_intent"], ["infra", "attempt_recovery"], ["infra", "Pause"], ["incidents", "transition"], ["", ""], ["owner_controls", ""], ["owner_controls", "set_connector_credential"], ["owner_controls", "test_connector"], ["constructor", "toString"]
     ] as const) expect(isSafetySwitchAction(tool, action), `${tool}:${action}`).toBe(false);
     expect(isSafetySwitchAction(undefined as unknown as string, "x")).toBe(false);
     expect(isSafetySwitchAction("x", 5 as unknown as string)).toBe(false);
@@ -127,7 +133,7 @@ const STATES: State[] = [
 ];
 
 describe("2. resolveren: en sikkerhetsbryter hoppes over klasseregler og policyfeil (men ikke over PC-1, invalid_input, kun-lese og styrke)", () => {
-  it("under HVER policytilstand (D deny/approval_only, C deny, B deny, rollekrav, kontraktskrav, uleselig rad, ekstern uten policy) er hver av de 14 bryterne `allow` i klasse B, C og D, for suveren og ikke-suveren; en vanlig handling i den påvirkede klassen er det ikke", () => {
+  it("under HVER policytilstand (D deny/approval_only, C deny, B deny, rollekrav, kontraktskrav, uleselig rad, ekstern uten policy) er hver av de 36 bryterne `allow` i klasse B, C og D, for suveren og ikke-suveren; en vanlig handling i den påvirkede klassen er det ikke", () => {
     let safetyChecks = 0;
     let controlChecks = 0;
     for (const state of STATES) {
@@ -182,11 +188,14 @@ describe("2. resolveren: en sikkerhetsbryter hoppes over klasseregler og policyf
       expect(viewer.decision, `${key} viewer`).toBe("deny");
       expect(viewer.reasons, `${key} viewer`).toEqual(["viewer_auditor_read_only"]);
     }
-    // policyens styrkekrav: D krever `signed`; en aktiv økt er for svak for bryteren, en signert er nok
+    // policyens styrkekrav: D krever `signed`. Fiks-runde 2 (dB-L3 b): STRAMMING (kill switch PÅ) nektes aldri av styrkekravet (en bremse må virke selv med redusert autentisering); FRIGJØRING (kill switch AV) følger det: en aktiv økt er for svak, en signert er nok
     const strict = withPolicy((p) => { p.classes.D = { authority: "legacy", min_auth_strength: "signed" }; });
     for (const key of KILL_SWITCH_ACTIONS) {
       const [tool_id, action] = split(key);
-      expect(resolveAuthority(base({ capability_class: "D", tool_id, action, policy: strict, auth_strength: "active" })).reasons, key).toEqual(["auth_strength_insufficient"]);
+      const tightening = SAFETY_TIGHTENING_ACTIONS.includes(key);
+      const active = resolveAuthority(base({ capability_class: "D", tool_id, action, policy: strict, auth_strength: "active" }));
+      if (tightening) expect(active.decision, key).toBe("allow");
+      else expect(active.reasons, key).toEqual(["auth_strength_insufficient"]);
       expect(resolveAuthority(base({ capability_class: "D", tool_id, action, policy: strict, auth_strength: "signed" })).decision, key).toBe("allow");
     }
   });
@@ -340,7 +349,7 @@ describe("4. gaten: en uleselig rad eller en faktakilde som feiler stopper ikke 
 describe("5. policyskjemaet: en sikkerhetsbryter kan aldri være en kryss-enhet-handling (PC-1 ville låst den)", () => {
   const withExtra = (tool_id: string, action: string): unknown => derivePolicy(OWNER_DEFAULT_POLICY, (p) => { p.cross_entity.extra_actions = [{ tool_id, action }]; });
 
-  it("hver av de 14 bryterne avvises i `cross_entity.extra_actions` med en egen årsak; en vanlig handling er lov", () => {
+  it("hver av de 36 bryterne avvises i `cross_entity.extra_actions` med en egen årsak; en vanlig handling er lov", () => {
     for (const key of SAFETY_SWITCH_ACTIONS) {
       const [tool_id, action] = split(key);
       expect(parseAuthorityPolicy(withExtra(tool_id, action)), key).toEqual({ ok: false, code: "policy_invalid" });
@@ -349,7 +358,8 @@ describe("5. policyskjemaet: en sikkerhetsbryter kan aldri være en kryss-enhet-
       expect(JSON.stringify(issues.error?.issues), key).toContain("kryss_enhet_kan_ikke_vaere_sikkerhetsbryter");
     }
     expect(parseAuthorityPolicy(withExtra("crm", "share_contact")).ok).toBe(true);
-    // et nært navn er en vanlig handling (eksakt treff)
-    expect(parseAuthorityPolicy(withExtra("owner_controls", "freeze_connector")).ok).toBe(true);
+    // et nært navn er en vanlig handling (eksakt treff; `freeze_connector` er en bryter fra og med fiks-runde 2, så en annen eier-handling brukes)
+    expect(parseAuthorityPolicy(withExtra("owner_controls", "set_connector_credential")).ok).toBe(true);
+    expect(parseAuthorityPolicy(withExtra("incidents", "transition")).ok).toBe(true);
   });
 });
