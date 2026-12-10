@@ -35,34 +35,61 @@ describe("flagg og miljo (K4/K9)", () => {
   });
 
   it.each(["Enforce", "ENFORCE", " observe", "observe ", "true", "on", "1", "yes", "enforced"])("en ukjent modus %j er en oppstartsfeil (aldri en stille off)", (raw) => {
-    expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: raw, JARVIS_ENV: "prod" })).toEqual(["vault_v2_mode_invalid"]);
+    expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: raw, JARVIS_ENV: "prod" })).toEqual(["vault_mode_invalid"]);
   });
 
   it.each(["observe", "enforce"])("%s krever et lukket JARVIS_ENV", (mode) => {
-    for (const env of VAULT_ENVIRONMENTS) expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: mode, JARVIS_ENV: env })).toEqual([]);
-    expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: mode })).toEqual(["vault_v2_environment_missing"]);
-    expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: mode, JARVIS_ENV: "" })).toEqual(["vault_v2_environment_missing"]);
+    // `INFISICAL_ENV` er satt til prosessmiljoet i hver iterasjon (enforce krever den eksplisitt; observe bryr seg ikke): her males kun JARVIS_ENV-regelen
+    for (const env of VAULT_ENVIRONMENTS) expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: mode, JARVIS_ENV: env, INFISICAL_ENV: env })).toEqual([]);
+    expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: mode })).toEqual(["vault_environment_missing"]);
+    expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: mode, JARVIS_ENV: "" })).toEqual(["vault_environment_missing"]);
     for (const bad of ["Prod", "PROD", "production", " prod", "prod ", "test", "development", "local", "dev\n", "prod\u0000"]) {
-      expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: mode, JARVIS_ENV: bad })).toEqual(["vault_v2_environment_invalid"]);
+      expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: mode, JARVIS_ENV: bad })).toEqual(["vault_environment_invalid"]);
     }
   });
 
-  it("enforce krever at INFISICAL_ENV er usatt eller lik prosessmiljoet; observe advarer kun", () => {
+  it("enforce krever at INFISICAL_ENV er EKSPLISITT satt og lik prosessmiljoet (B-M2); observe advarer kun", () => {
     const base = { JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "prod" };
-    expect(vaultV2ConfigProblems(base)).toEqual([]);
-    expect(vaultV2ConfigProblems({ ...base, INFISICAL_ENV: "" })).toEqual([]);
+    // usatt eller tom: den eldre leseren er `dev` som standard, og enforce ville stille flyttet alle uregistrerte hemmeligheter til et annet miljo
+    expect(vaultV2ConfigProblems(base)).toEqual(["vault_infisical_env_missing"]);
+    expect(vaultV2ConfigProblems({ ...base, INFISICAL_ENV: "" })).toEqual(["vault_infisical_env_missing"]);
     expect(vaultV2ConfigProblems({ ...base, INFISICAL_ENV: "prod" })).toEqual([]);
-    expect(vaultV2ConfigProblems({ ...base, INFISICAL_ENV: "dev" })).toEqual(["vault_v2_infisical_env_mismatch"]);
-    expect(vaultV2ConfigProblems({ ...base, INFISICAL_ENV: "PROD" })).toEqual(["vault_v2_infisical_env_mismatch"]);
-    // ugyldig prosessmiljo + avvikende leverandormiljo: kun miljofeilen (avviket kan ikke avgjores uten et gyldig miljo)
-    expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "x", INFISICAL_ENV: "dev" })).toEqual(["vault_v2_environment_invalid"]);
+    expect(vaultV2ConfigProblems({ ...base, INFISICAL_ENV: "dev" })).toEqual(["vault_infisical_env_mismatch"]);
+    expect(vaultV2ConfigProblems({ ...base, INFISICAL_ENV: "PROD" })).toEqual(["vault_infisical_env_mismatch"]);
+    expect(vaultV2ConfigProblems({ ...base, INFISICAL_ENV: " prod" })).toEqual(["vault_infisical_env_mismatch"]);
+    // hvert av de fire lukkede miljoene: eksplisitt og lik = ok; eksplisitt og annerledes = mismatch; usatt = missing
+    for (const env of VAULT_ENVIRONMENTS) {
+      expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: env, INFISICAL_ENV: env })).toEqual([]);
+      expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: env })).toEqual(["vault_infisical_env_missing"]);
+      const other = VAULT_ENVIRONMENTS.find((e) => e !== env) as string;
+      expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: env, INFISICAL_ENV: other })).toEqual(["vault_infisical_env_mismatch"]);
+    }
+    // ugyldig prosessmiljo + usatt/avvikende leverandormiljo: kun miljofeilen (avviket kan ikke avgjores uten et gyldig miljo)
+    expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "x", INFISICAL_ENV: "dev" })).toEqual(["vault_environment_invalid"]);
+    expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "x" })).toEqual(["vault_environment_invalid"]);
+    expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "enforce" })).toEqual(["vault_environment_missing"]);
+    // observe: aldri en stopp, kun en forhandsvisning (advarsel) av det enforce ville nektet
     const observe = { JARVIS_MC_VAULT_V2: "observe", JARVIS_ENV: "prod", INFISICAL_ENV: "dev" };
     expect(vaultV2ConfigProblems(observe)).toEqual([]);
     expect(vaultV2Warnings(observe)).toEqual(["infisical_env_differs_from_jarvis_env"]);
     expect(vaultV2Warnings({ ...observe, INFISICAL_ENV: "prod" })).toEqual([]);
-    expect(vaultV2Warnings({ ...observe, INFISICAL_ENV: "" })).toEqual([]);
+    expect(vaultV2Warnings({ ...observe, INFISICAL_ENV: "" })).toEqual(["infisical_env_missing_for_enforce"]);
+    expect(vaultV2Warnings({ JARVIS_MC_VAULT_V2: "observe", JARVIS_ENV: "prod" })).toEqual(["infisical_env_missing_for_enforce"]);
+    expect(vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "observe", JARVIS_ENV: "prod" })).toEqual([]);
+    // uten et gyldig prosessmiljo kan ingenting forhandsvises; enforce og AV har ingen advarsler (enforce har problemer, AV har ingenting)
+    expect(vaultV2Warnings({ JARVIS_MC_VAULT_V2: "observe", JARVIS_ENV: "x" })).toEqual([]);
+    expect(vaultV2Warnings({ JARVIS_MC_VAULT_V2: "observe" })).toEqual([]);
     expect(vaultV2Warnings({ JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "prod", INFISICAL_ENV: "dev" })).toEqual([]);
     expect(vaultV2Warnings({ JARVIS_ENV: "prod", INFISICAL_ENV: "dev" })).toEqual([]);
+  });
+
+  it("oppstartskodene har ikke _v2_ i navnet (navnevakten reserverer _v2_ til authority_v2_/class_d_v2_)", () => {
+    const seen = new Set<string>();
+    for (const env of [{ JARVIS_MC_VAULT_V2: "nei" }, { JARVIS_MC_VAULT_V2: "observe" }, { JARVIS_MC_VAULT_V2: "observe", JARVIS_ENV: "x" }, { JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "prod" }, { JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "prod", INFISICAL_ENV: "dev" }]) {
+      for (const code of vaultV2ConfigProblems(env)) seen.add(code);
+    }
+    expect([...seen].sort()).toEqual(["vault_environment_invalid", "vault_environment_missing", "vault_infisical_env_mismatch", "vault_infisical_env_missing", "vault_mode_invalid"]);
+    for (const code of seen) expect(code).not.toContain("_v2_");
   });
 
   it("miljovokabularet er lukket og parses eksakt", () => {

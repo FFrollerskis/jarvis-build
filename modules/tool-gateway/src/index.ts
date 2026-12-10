@@ -9,6 +9,9 @@ export * from "./call-signal.ts";
 // FIX-4 (fiks-runde 1): KUN lesere og typer er offentlig API - setteren (`runWithModelScope`) eksporteres ALDRI herfra, så ingen annen modul kan vaske skopet (`{ cloud: false }`) inne i et skykall.
 export { currentModelScope, currentServingModel, withholdFinanceFromCurrentModel } from "./model-scope.ts";
 export type { ModelScope, ScopedServingModel } from "./model-scope.ts";
+// WP-MC5b fiks-runde 1 (B-M1): ambient jobbklasse for vault v2 (samme mønster). KUN leseren, aktiveringen og typen er offentlig API - setterne (`runWithJobScope`, `runScheduledJob`) brukes kun av `ToolGateway.execute()` og `DailyScheduler.start` (importert direkte), så ingen annen modul kan sette en klasse.
+export { activateScheduledJobScopes, currentJobScope, scheduledJobScopesActive } from "./job-scope.ts";
+export type { JobScope } from "./job-scope.ts";
 // WP-N1b (K2): felles byggeklosser for tilbakehold av finansAVLEDET innhold (nøytralt merke, finanskoblings-/credential-gjenkjenning, situasjonsdomene).
 export * from "./finance-withheld.ts";
 export * from "./transport-errors.ts";

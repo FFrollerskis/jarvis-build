@@ -53,13 +53,16 @@ type Decision = { readonly ok: true; readonly parts: VaultLocatorParts } | { rea
 
 export class OrgSecretResolver implements OrgCredentialResolver {
   readonly mode: "observe" | "enforce";
+  /** ES-`#private` (B-L2): resolveren holder identitetsleverandøren (og dermed klienthemmeligheter) og databasepoolen; ingenting av det skal kunne leses ut via `util.inspect`/`JSON.stringify` av resolveren eller et objekt som holder den. */
+  readonly #deps: OrgSecretResolverDeps;
   private readonly environment: VaultEnvironment;
   private readonly defaultJobClass: VaultJobClass;
   private readonly now: () => number;
   private readonly useIntervalMs: number;
   private readonly timeoutMs: number;
 
-  constructor(private readonly deps: OrgSecretResolverDeps) {
+  constructor(deps: OrgSecretResolverDeps) {
+    this.#deps = deps;
     if (deps.mode !== "observe" && deps.mode !== "enforce") throw new OrgSecretResolverConfigError("mode_invalid");
     if (!isVaultEnvironment(deps.environment)) throw new OrgSecretResolverConfigError("environment_invalid");
     if (!(VAULT_JOB_CLASSES as readonly string[]).includes(deps.defaultJobClass)) throw new OrgSecretResolverConfigError("job_class_invalid");
@@ -71,6 +74,14 @@ export class OrgSecretResolver implements OrgCredentialResolver {
     this.now = deps.now ?? Date.now;
     this.useIntervalMs = deps.useIntervalMs ?? DEFAULT_VAULT_USE_INTERVAL_MS;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_VAULT_CALL_TIMEOUT_MS;
+  }
+
+  toJSON(): { name: string; mode: "observe" | "enforce"; environment: VaultEnvironment } {
+    return { name: "org-secret-resolver", mode: this.mode, environment: this.environment };
+  }
+
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    return `OrgSecretResolver<${this.mode}/${this.environment}>`;
   }
 
   async resolve(request: OrgCredentialRequest): Promise<OrgCredentialOutcome> {
@@ -90,7 +101,8 @@ export class OrgSecretResolver implements OrgCredentialResolver {
     if (!byId && !(typeof ref === "string" && VAULT_CREDENTIAL_REF_RE.test(ref))) return LEGACY;
     let row: SecretRefRow | null;
     try {
-      row = byId ? await this.deps.registry.findById(tenant, ref) : await this.deps.registry.findByCredentialRef(tenant, this.environment, ref);
+      // B-L4: et hengt registeroppslag (databasestopp) er et avslag i `enforce` og `legacy` i `observe` etter tidsgrensen - aldri en hengende credential-lesing.
+      row = await this.bounded(byId ? this.#deps.registry.findById(tenant, ref) : this.#deps.registry.findByCredentialRef(tenant, this.environment, ref));
     } catch {
       return this.mode === "enforce" ? this.deny(request, null, "scope_unavailable", { stage: "registry" }) : LEGACY;
     }
@@ -107,13 +119,24 @@ export class OrgSecretResolver implements OrgCredentialResolver {
     return this.read(request, row, scope, decision.parts);
   }
 
-  /** Scopet: tenant fra den autentiserte identiteten, prosessens miljø, jobbklasse fra jobbkontrakten (ellers prosessens standard). Ugyldig = `null` (aldri en delvis korreksjon). */
+  /**
+   * Jobbklassen og jobb-id-en for kallet (B-M1): det ambiente skopet (`jobScope`: et planlagt sveip, en jobb, også for nøstede kall) går først, så den eldre `job` (task-id fra jobbkontrakten = `background_job`), ellers prosessens standardklasse.
+   * Aldri en bredere klasse enn skopet: gatewayen gir ytterste skop (`job-scope.ts`), og `jobScope` er den ENE kilden når det finnes.
+   */
+  private jobOf(request: OrgCredentialRequest): { readonly job_class: VaultJobClass; readonly job_id?: string } {
+    if (request.jobScope !== undefined) return request.jobScope;
+    if (request.job !== undefined) return { job_class: "background_job", job_id: request.job.task_id };
+    return { job_class: this.defaultJobClass };
+  }
+
+  /** Scopet: tenant fra den autentiserte identiteten, prosessens miljø, jobbklasse fra skopet/jobbkontrakten (ellers prosessens standard). Ugyldig = `null` (aldri en delvis korreksjon). */
   private scopeOf(request: OrgCredentialRequest): ResolutionScope | null {
+    const job = this.jobOf(request);
     const parsed = ResolutionScopeSchema.safeParse({
       tenant_id: request.identity.tenant_id,
       environment: this.environment,
-      job_class: request.job !== undefined ? "background_job" : this.defaultJobClass,
-      ...(request.job !== undefined ? { job_id: request.job.task_id } : {})
+      job_class: job.job_class,
+      ...(job.job_id !== undefined ? { job_id: job.job_id } : {})
     });
     return parsed.success ? parsed.data : null;
   }
@@ -147,7 +170,7 @@ export class OrgSecretResolver implements OrgCredentialResolver {
 
   /** `enforce`: identitet for scopet -> hvelvet -> verdien (kun i minnet). Ingen fallback til en bredere identitet eller til legacy. */
   private async read(request: OrgCredentialRequest, row: SecretRefRow, scope: ResolutionScope, parts: VaultLocatorParts): Promise<OrgCredentialOutcome> {
-    const { identity, vault } = this.deps;
+    const { identity, vault } = this.#deps;
     if (identity === undefined || vault === undefined) return this.deny(request, row, "scope_unavailable", { stage: "unconfigured" }, scope);
     let result: VaultReadResult;
     try {
@@ -189,7 +212,7 @@ export class OrgSecretResolver implements OrgCredentialResolver {
   /** Grov bruksregistrering (høyst én gang per intervall): `last_used_at` + `vault.resolved`. Best effort: en feil her endrer aldri avgjørelsen. */
   private async noteUse(request: OrgCredentialRequest, row: SecretRefRow, scope: ResolutionScope): Promise<void> {
     try {
-      const wrote = await this.deps.registry.touchUse(row.tenant_id, row.secret_ref_id, this.useIntervalMs);
+      const wrote = await this.bounded(this.#deps.registry.touchUse(row.tenant_id, row.secret_ref_id, this.useIntervalMs));
       if (wrote) await this.record(request, row, "vault.resolved", undefined, undefined, { mode: "enforce" }, scope);
     } catch {
       // best effort
@@ -203,7 +226,7 @@ export class OrgSecretResolver implements OrgCredentialResolver {
   ): Promise<void> {
     const ref = request.credentialRef;
     const refId = row?.secret_ref_id ?? (isSecretRefId(ref) ? ref : undefined);
-    const jobClass: VaultJobClass = scope?.job_class ?? (request.job !== undefined ? "background_job" : this.defaultJobClass);
+    const jobClass: VaultJobClass = scope?.job_class ?? this.jobOf(request).job_class;
     const payload: Record<string, unknown> = {
       ...extra,
       ...(code !== undefined ? { code } : {}),
@@ -217,22 +240,22 @@ export class OrgSecretResolver implements OrgCredentialResolver {
     };
     const corr = request.correlation;
     try {
-      await this.deps.audit.record(
+      await this.bounded(this.#deps.audit.record(
         { tenant_id: request.identity.tenant_id, person_id: request.identity.person_id, ...(request.identity.session_id !== undefined ? { session_id: request.identity.session_id } : {}), ...(request.identity.device_id !== undefined ? { device_id: request.identity.device_id } : {}) },
         {
           type, ...(type === "vault.resolved" ? { decision: "ALLOW" as const } : type === "vault.would_deny" ? { decision: "ALLOW" as const } : { decision: "DENY" as const }), ...(code !== undefined ? { reason: code } : {}),
           payload, ...(corr?.task_id !== undefined ? { task_id: corr.task_id } : {}), ...(corr?.trace_id !== undefined ? { trace_id: corr.trace_id } : {})
         }
-      );
+      ));
     } catch {
       // revisjonen er best effort: en feil kan aldri endre en avgjørelse
     }
     if (signalKind === undefined) return;
     try {
-      await this.deps.signals.emit({
+      await this.bounded(Promise.resolve(this.#deps.signals.emit({
         kind: signalKind, tenant_id: request.identity.tenant_id, at_ms: this.now(), ...(code !== undefined ? { code } : {}), ...(refId !== undefined ? { secret_ref_id: refId } : {}), environment: this.environment, job_class: jobClass,
         ...(corr?.task_id !== undefined && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(corr.task_id) ? { correlation: corr.task_id } : {})
-      });
+      })));
     } catch {
       // et signal kan aldri endre en avgjørelse
     }

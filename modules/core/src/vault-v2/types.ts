@@ -9,8 +9,13 @@ import type { ResolutionScope, SecretRefRow, VaultAuditType, VaultEnvironment, V
 export interface OrgCredentialRequest {
   readonly credentialRef: string;
   readonly identity: { readonly tenant_id: string; readonly person_id: string; readonly session_id?: string; readonly device_id?: string };
-  /** Satt når kallet kommer fra en delegert jobb (jobbkontrakten); gir jobbklasse `background_job` og jobb-id. */
+  /** Satt når kallet kommer fra en delegert jobb (jobbkontrakten); gir jobbklasse `background_job` og jobb-id. Den eldre formen: `jobScope` (under) går foran når begge er satt. */
   readonly job?: { readonly task_id: string };
+  /**
+   * B-M1 (fiks-runde 1): den AMBIENTE jobbklassen for kjeden kallet inngår i (et planlagt sveip = `scheduled`; en jobb = `background_job`; også for NØSTEDE kall uten egen jobbkontrakt). Settes av gatewayen fra `currentJobScope()` (aldri fra parametere).
+   * Går foran `job` og prosessens standardklasse; resolveren validerer hele scopet (en ugyldig id er `scope_unavailable`). Utelatt = ingen jobb/sveip i kjeden: `job`, ellers prosessens standard.
+   */
+  readonly jobScope?: { readonly job_class: VaultJobClass; readonly job_id?: string };
   readonly tool?: { readonly tool_id: string; readonly action: string };
   readonly correlation?: { readonly task_id?: string; readonly trace_id?: string; readonly policy_decision_id?: string };
 }

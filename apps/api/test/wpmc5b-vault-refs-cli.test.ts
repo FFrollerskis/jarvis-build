@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ROTATION_TRIGGERS, SECRET_REF_ID_RE } from "@jarvis/contracts";
-import { RecordingVaultSignalSink } from "@jarvis/core/testing";
+import { RecordingVaultSignalSink } from "../../../modules/core/test/support/vault-v2-fakes.ts";
 import { CONNECTOR_REGISTRY } from "@jarvis/tool-gateway";
 import { startMc3Db, type Mc3Db } from "../../../modules/core/test/support/wpmc3-fix1-db.ts";
 import { VAULT_REFS_COMMANDS, VaultRefsCliUsageError, connectorCatalogFrom, jsonTerminalSafe, parseVaultRefsCliArgs, runVaultRefsCli, type VaultRefsCliContext } from "../src/vault-refs-cli.ts";
@@ -247,7 +247,7 @@ describe("les: status, list, show, stale", () => {
   });
 
   it("status viser modus og miljovakt; en ugyldig modus gjentas aldri; uten tenant ingen tellinger", async () => {
-    const modes: Array<[Record<string, string>, string]> = [[{}, "off"], [{ JARVIS_MC_VAULT_V2: "off" }, "off"], [{ JARVIS_MC_VAULT_V2: "observe", JARVIS_ENV: "prod" }, "observe"], [{ JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "dev" }, "enforce"]];
+    const modes: Array<[Record<string, string>, string]> = [[{}, "off"], [{ JARVIS_MC_VAULT_V2: "off" }, "off"], [{ JARVIS_MC_VAULT_V2: "observe", JARVIS_ENV: "prod" }, "observe"], [{ JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "dev", INFISICAL_ENV: "dev" }, "enforce"]];
     for (const [env, mode] of modes) {
       const res = await cli(["status"], { env, pool: explode });
       expect(res.code).toBe(0);
@@ -259,7 +259,15 @@ describe("les: status, list, show, stale", () => {
     expect(invalid.out).not.toContain("Enforce!");
     const noEnv = await cli(["status"], { env: { JARVIS_MC_VAULT_V2: "observe" }, pool: explode });
     expect(noEnv.out).toContain("prosessmiljø (JARVIS_ENV): ikke satt eller ukjent");
-    expect(noEnv.out).toContain("vault_v2_environment_missing");
+    expect(noEnv.out).toContain("vault_environment_missing");
+    expect(noEnv.out).not.toContain("vault_v2_");
+    // B-M2: enforce uten INFISICAL_ENV er et startproblem, og status peker på eierhandlingen (flytt de eldre hemmelighetene FØR enforce)
+    const noInfisicalEnv = await cli(["status"], { env: { JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "prod" }, pool: explode });
+    expect(noInfisicalEnv.out).toContain("konfigurasjonsproblemer: vault_infisical_env_missing");
+    expect(noInfisicalEnv.out).toContain("INFISICAL_ENV: enforce krever den EKSPLISITT og lik JARVIS_ENV");
+    const observeNoEnv = await cli(["status"], { env: { JARVIS_MC_VAULT_V2: "observe", JARVIS_ENV: "prod" }, pool: explode });
+    expect(observeNoEnv.out).toContain("advarsler: infisical_env_missing_for_enforce");
+    expect(observeNoEnv.out).toContain("konfigurasjonsproblemer: ingen");
   });
 
   it("status --tenant teller refs per status, miljo og rotasjon", async () => {
@@ -360,7 +368,12 @@ describe("rotasjon og livssyklus pa ett ref (--confirm = ref-id)", () => {
     const back = await cli(["start-rotation", "--tenant", A, "--ref", id, "--confirm", id]);
     expect(back.code).toBe(3);
     expect(back.err).toContain("transition_illegal");
-    expect((await cli(["retire", "--tenant", A, "--ref", id, "--reason", "superseded", "--confirm", id])).code).toBe(0);
+    // B-L7: avvikling av et ref MED statisk navn frigir navnet til den eldre stien og krever derfor en ekstra, typet bekreftelse (--confirm-name <NAVN>)
+    const noName = await cli(["retire", "--tenant", A, "--ref", id, "--reason", "superseded", "--confirm", id]);
+    expect(noName.code).toBe(2);
+    expect(noName.err).toContain("--confirm-name må være NØYAKTIG LIFECYCLE_REF");
+    expect(await statusOf(id)).toBe("revoked");
+    expect((await cli(["retire", "--tenant", A, "--ref", id, "--reason", "superseded", "--confirm", id, "--confirm-name", "LIFECYCLE_REF"])).code).toBe(0);
     expect(await statusOf(id)).toBe("retired");
     expect((await cli([...baseRegister(["--credential-ref", "LIFECYCLE_REF"]), "--confirm", A])).code).toBe(0);
     const noop = await cli(["retire", "--tenant", A, "--ref", id, "--reason", "superseded", "--confirm", id]);

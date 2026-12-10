@@ -25,7 +25,8 @@ import { terminalSafe } from "./device-trust-cli.ts";
  *   complete-rotation --tenant <id> --ref <id> --rotated-at <ISO> [--confirm <ref>]   ny baseline; refet løses igjen
  *   fail-rotation     --tenant <id> --ref <id> [--confirm <ref>]
  *   revoke            --tenant <id> --ref <id> --reason <owner_decision|utløser> [--confirm <ref>]     løses aldri igjen; navnet faller ALDRI tilbake til den eldre stien
- *   retire            --tenant <id> --ref <id> --reason <owner_decision|superseded|no_longer_needed> [--confirm <ref>]   registreringen er slutt; navnet/lokatoren frigis
+ *   retire            --tenant <id> --ref <id> --reason <owner_decision|superseded|no_longer_needed> [--confirm <ref>] [--confirm-name <NAVN>]   registreringen er slutt; navnet/lokatoren frigis (et ref MED statisk navn krever i tillegg --confirm-name <NAVN>:
+ *                     navnet går tilbake til den eldre stien, og for et tilbakekalt ref er da den lekkede legacy-verdien i bruk igjen)
  *   sweep             --tenant <id> [--confirm <tenant>]                     kalenderforfall: `vault.rotation_overdue` (høyst én gang per døgn per ref); endrer aldri en status
  *
  * Sikkerhet: ALLE skrivende kommandoer er en DRY-RUN uten `--confirm` (selve operasjonen kjøres i en transaksjon som RULLES TILBAKE, så regler og databasevakter er de faktiske; ingenting blir værende, ingen revisjon, ingen signal). `--confirm` må være NØYAKTIG det kommandoen
@@ -110,7 +111,7 @@ const SPECS: Readonly<Record<string, Spec>> = {
   "complete-rotation": { flags: ["tenant", "ref", "rotated-at", "confirm"], required: ["tenant", "ref", "rotated-at"] },
   "fail-rotation": { flags: ["tenant", "ref", "confirm"], required: ["tenant", "ref"] },
   revoke: { flags: ["tenant", "ref", "reason", "confirm"], required: ["tenant", "ref", "reason"] },
-  retire: { flags: ["tenant", "ref", "reason", "confirm"], required: ["tenant", "ref", "reason"] },
+  retire: { flags: ["tenant", "ref", "reason", "confirm", "confirm-name"], required: ["tenant", "ref", "reason"] },
   sweep: { flags: ["tenant", "confirm"], required: ["tenant"] }
 };
 
@@ -204,13 +205,22 @@ const DAY_MS = 86_400_000;
 const ageText = (r: RotationAssessment): string => (r.status === "special" ? "special (ingen kalender)" : r.age_ms === null ? "alder ukjent" : `${Math.floor(r.age_ms / DAY_MS)} d av maks ${r.max_age_days} d`);
 const rotationOf = (row: SecretRefRow, now: Date): RotationAssessment => rotationStatus({ risk_class: row.risk_class, last_rotated_at: row.last_rotated_at, now, row_max_age_days: row.rotation_max_age_days });
 
-/** Dry-run: operasjonen kjøres på den ekte databasen i en transaksjon som RULLES TILBAKE (COMMIT blir ROLLBACK): regler og databasevakter er de faktiske, ingenting blir værende. */
+/**
+ * Dry-run: operasjonen kjøres på den ekte databasen i en transaksjon som RULLES TILBAKE (COMMIT blir ROLLBACK): regler og databasevakter er de faktiske, ingenting blir værende. Fiks-runde 1 (A-L3): FØR tilbakerullingen kjøres `SET CONSTRAINTS ALL IMMEDIATE`, så de UTSATTE
+ * constraint-triggerne (hendelseskravet: «registrering/statusskifte uten hendelse») evalueres nå og en brutt regel gir samme avvisning som en ekte kjøring (exit 3) - uten dette ville dry-run kalt noe «lovlig» som COMMIT ville avvist.
+ */
 function rollbackPool(pool: pg.Pool): pg.Pool {
   return {
     connect: async () => {
       const client = await pool.connect();
       return {
-        query: (text: unknown, values?: unknown) => (typeof text === "string" && text.trim().toUpperCase() === "COMMIT" ? client.query("ROLLBACK") : client.query(text as never, values as never)),
+        query: async (text: unknown, values?: unknown) => {
+          if (typeof text === "string" && text.trim().toUpperCase() === "COMMIT") {
+            await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+            return client.query("ROLLBACK");
+          }
+          return client.query(text as never, values as never);
+        },
         release: () => client.release()
       };
     }
@@ -286,11 +296,14 @@ async function status(ctx: VaultRefsCliContext, args: VaultRefsCliArgs): Promise
   const environment = parseVaultEnvironment(env["JARVIS_ENV"]);
   io.out("");
   io.out("Vault v2 (WP-MC5b): per-org hemmelighetsreferanser");
-  io.out(`  flagg ${MC_VAULT_V2_ENV} (sett fra migrate-tjenesten; api og worker har sin egen): ${problems.includes("vault_v2_mode_invalid") ? "UGYLDIG verdi (api og worker nekter å starte)" : mode}`);
+  io.out(`  flagg ${MC_VAULT_V2_ENV} (sett fra migrate-tjenesten; api og worker har sin egen): ${problems.includes("vault_mode_invalid") ? "UGYLDIG verdi (api og worker nekter å starte)" : mode}`);
   io.out(`  prosessmiljø (JARVIS_ENV): ${environment ?? "ikke satt eller ukjent (dev, staging, prod, recovery)"}`);
   io.out(`  konfigurasjonsproblemer: ${problems.length === 0 ? "ingen" : problems.join(", ")}`);
   const warnings = vaultV2Warnings(env);
   if (warnings.length > 0) io.out(`  advarsler: ${warnings.join(", ")}`);
+  if (problems.includes("vault_infisical_env_missing") || problems.includes("vault_infisical_env_mismatch") || warnings.length > 0) {
+    io.out("  INFISICAL_ENV: enforce krever den EKSPLISITT og lik JARVIS_ENV; flytt/kopier de eldre (uregistrerte) hemmelighetene til Infisical-miljøet = JARVIS_ENV FØR enforce (eierhandling, runbook §10).");
+  }
   io.out(mode === "off" ? "  AV: resolveren kjører ikke; registeret kan likevel vedlikeholdes (rollback = flagget off + restart; registeret blir liggende)." : mode === "observe" ? "  observe: resolveren beregner og reviderer vault.would_deny, men bruker alltid den eldre stien." : "  enforce: styrte refs løses via per-org-hvelvet (uten kilde for maskinidentiteter nektes de: credential_unavailable).");
   const tenant = args.flags["tenant"];
   if (tenant === undefined) {
@@ -394,13 +407,29 @@ async function stale(ctx: VaultRefsCliContext, args: VaultRefsCliArgs, rawIo: Va
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------- skriving
 
-/** Felles slutt for en skrivende kommando: DRY-RUN uten `--confirm`; feil `--confirm` = exit 2; ellers UTFØR. */
+/** En ekstra, typet bekreftelse (B-L7): flagget MÅ oppgis med NØYAKTIG `value` for at kommandoen utføres (dry-run viser hva som må skrives). */
+interface ExtraConfirmation {
+  readonly flag: string;
+  readonly value: string;
+  readonly given: string | undefined;
+}
+
+/** `describe` kan melde en exit-kode (en delvis feilet kjøring er aldri «ok»); en vanlig `io.out(...)` som retur (void, eller tallet en test-`push` gir) er ALDRI en exit-kode. */
+interface CliExit {
+  readonly exit: number;
+}
+const exitOf = (value: unknown): number => (typeof value === "object" && value !== null && typeof (value as CliExit).exit === "number" ? (value as CliExit).exit : 0);
+
+/**
+ * Felles slutt for en skrivende kommando: DRY-RUN uten `--confirm`; feil `--confirm` (eller en påkrevd ekstra bekreftelse) = exit 2; ellers UTFØR. `describe` kan returnere `{ exit }` ulik 0: en plan med feil utføres ikke, og en utført kjøring med feil er exit 3.
+ */
 async function planThenMaybeExecute<T>(
   ctx: VaultRefsCliContext,
   confirmWith: string,
   confirm: string | undefined,
   run: (registry: SecretRefRegistry) => Promise<T>,
-  describe: (result: T, executed: boolean) => void
+  describe: (result: T, executed: boolean) => void | CliExit,
+  extra?: ExtraConfirmation
 ): Promise<number> {
   const { io } = ctx;
   let planned: T;
@@ -409,14 +438,19 @@ async function planThenMaybeExecute<T>(
   } catch (err) {
     return refused(io, err);
   }
-  describe(planned, false);
+  const plannedCode = exitOf(describe(planned, false));
+  if (plannedCode !== 0) return plannedCode;
   if (confirm === undefined) {
     io.out("");
-    io.out(`DRY-RUN: ingenting er skrevet. For å utføre, kjør samme kommando med  --confirm ${confirmWith}`);
+    io.out(`DRY-RUN: ingenting er skrevet. For å utføre, kjør samme kommando med  --confirm ${confirmWith}${extra !== undefined ? ` --${extra.flag} ${extra.value}` : ""}`);
     return 0;
   }
   if (confirm !== confirmWith) {
     io.err(`--confirm må være NØYAKTIG ${confirmWith} - ingenting er skrevet`);
+    return 2;
+  }
+  if (extra !== undefined && extra.given !== extra.value) {
+    io.err(`--${extra.flag} må være NØYAKTIG ${extra.value} (ekstra bekreftelse, se advarselen over) - ingenting er skrevet`);
     return 2;
   }
   let done: T;
@@ -425,8 +459,7 @@ async function planThenMaybeExecute<T>(
   } catch (err) {
     return refused(io, err);
   }
-  describe(done, true);
-  return 0;
+  return exitOf(describe(done, true));
 }
 
 async function register(ctx: VaultRefsCliContext, args: VaultRefsCliArgs, actor: string): Promise<number> {
@@ -489,10 +522,19 @@ async function requireRotation(ctx: VaultRefsCliContext, args: VaultRefsCliArgs,
   const filter = {
     tenant_id: tenant, trigger, ...(f["connector"] !== undefined ? { connector_id: f["connector"] } : {}), ...(f["credential-ref"] !== undefined ? { credential_ref: f["credential-ref"] } : {}), ...(environment !== undefined ? { environment } : {})
   };
-  return planThenMaybeExecute(
+  const code = await planThenMaybeExecute(
     ctx, tenant, f["confirm"], (registry) => registry.requireRotationFor(filter, actor, correlationId),
-    (res, executed) => io.out(executed ? `Utført: ${res.matched} levende refs traff filteret, ${res.changed} endret til rotation_required.` : `  vurdering: ${res.matched} levende refs treffer filteret, ${res.changed} ville bli endret til rotation_required.`)
+    (res, executed) => {
+      // B-L5: en rad som ikke lar seg flytte (allerede avviklet/ulovlig overgang) hoppes over og stopper aldri de andre; en uventet feil på en rad telles som `failed` (og gir exit 3 under) - aldri et stille «alt er gjort».
+      const skipped = res.skipped > 0 ? `, ${res.skipped} hoppet over (ikke lovlig å flytte)` : "";
+      const failed = res.failed > 0 ? `, ${res.failed} FEILET (kjør kommandoen på nytt; ingen ref er stilt som aktivt av en annen rads feil)` : "";
+      io.out(executed
+        ? `Utført: ${res.matched} levende refs traff filteret, ${res.changed} endret til rotation_required${skipped}${failed}.`
+        : `  vurdering: ${res.matched} levende refs treffer filteret, ${res.changed} ville bli endret til rotation_required${skipped}${failed}.`);
+      return res.failed > 0 ? { exit: 3 } : undefined;
+    }
   );
+  return code;
 }
 
 async function sweep(ctx: VaultRefsCliContext, args: VaultRefsCliArgs): Promise<number> {
@@ -530,6 +572,25 @@ async function refOperation(ctx: VaultRefsCliContext, args: VaultRefsCliArgs, ac
   };
   io.out("");
   io.out(`Plan (ingenting er skrevet ennå): ${refId} i ${tenant} (${row.environment}, klasse ${row.risk_class}, status ${row.status}): ${plan[args.command] ?? args.command}`);
+  // B-L8: en tilbakekalling i registeret stopper kun løsningen via per-org-hvelvet. Den eldre verdien (og leverandørens nøkkel) er uendret, og kall som leser navnet direkte (webhook-mottak, klasse D-løypa, watchdog m.fl.; runbook §3) styres ikke av registeret.
+  if (args.command === "revoke" && row.credential_ref !== null) {
+    io.out(`  MERK: dette stopper KUN løsningen via per-org-registeret. Den eldre verdien for navnet ${row.credential_ref} og leverandørens nøkkel er uendret: kall tilbake nøkkelen også (revoke_credential i eierens kontrollsenter for samme navn, og bytt/fjern verdien hos leverandøren/i Infisical).`);
+  }
+  // B-L7: avvikling av et ref med statisk navn frigir navnet til den eldre stien. Er refet tilbakekalt (mistenkt lekkasje), er den lekkede verdien i bruk igjen etter dette: egen advarsel og en ekstra typet bekreftelse.
+  let extra: ExtraConfirmation | undefined;
+  if (args.command === "retire" && row.status !== "retired") {
+    if (row.credential_ref !== null) {
+      extra = { flag: "confirm-name", value: row.credential_ref, given: f["confirm-name"] };
+      io.out(`  ADVARSEL: avviklingen FRIGIR navnet ${row.credential_ref}: det går tilbake til den eldre stien (uregistrert, ikke styrt), og den eldre verdien for navnet blir brukt igjen.`);
+      if (row.status === "revoked") io.out("  ADVARSEL: refet er TILBAKEKALT (mistenkt lekkasje): etter avvikling er den lekkede legacy-verdien i bruk igjen helt til den er byttet eller fjernet (kall tilbake nøkkelen først).");
+      io.out(`  For å utføre kreves ekstra bekreftelse:  --confirm-name ${row.credential_ref}`);
+    } else if (f["confirm-name"] !== undefined) {
+      io.err("--confirm-name gjelder kun et ref med statisk navn (dette refet har ingen) - ingenting er skrevet");
+      return 2;
+    } else if (row.status === "revoked") {
+      io.out("  MERK: refet er tilbakekalt og har ikke et statisk navn: avviklingen frigir ikke noe til den eldre stien.");
+    }
+  }
   const run = (registry: SecretRefRegistry) => {
     switch (args.command) {
       case "start-rotation": return registry.startRotation(tenant, refId, actor, correlationId);
@@ -541,6 +602,7 @@ async function refOperation(ctx: VaultRefsCliContext, args: VaultRefsCliArgs, ac
   };
   return planThenMaybeExecute(
     ctx, refId, f["confirm"], run,
-    (res, executed) => io.out(executed ? (res.changed ? `Utført: ${refId} er nå ${res.row.status}. Hendelse og revisjon er skrevet.` : `Ingen endring: ${refId} var allerede ${res.row.status}.`) : `  vurdering: lovlig (${res.changed ? `${row.status} -> ${res.row.status}` : `ingen endring: allerede ${res.row.status}`})`)
+    (res, executed) => io.out(executed ? (res.changed ? `Utført: ${refId} er nå ${res.row.status}. Hendelse og revisjon er skrevet.` : `Ingen endring: ${refId} var allerede ${res.row.status}.`) : `  vurdering: lovlig (${res.changed ? `${row.status} -> ${res.row.status}` : `ingen endring: allerede ${res.row.status}`})`),
+    extra
   );
 }

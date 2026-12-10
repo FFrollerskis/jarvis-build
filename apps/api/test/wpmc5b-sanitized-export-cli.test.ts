@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { EXPORT_ALLOWLIST, allowlistDigest, validateSanitizedExport } from "@jarvis/core";
-import { RecordingVaultSignalSink } from "@jarvis/core/testing";
+import { RecordingVaultSignalSink } from "../../../modules/core/test/support/vault-v2-fakes.ts";
 import { startMc3Db, type Mc3Db } from "../../../modules/core/test/support/wpmc3-fix1-db.ts";
 import { SANITIZED_EXPORT_COMMANDS, SanitizedExportCliUsageError, parseSanitizedExportCliArgs, runSanitizedExportCli, type SanitizedExportCliContext } from "../src/sanitized-export-cli.ts";
 

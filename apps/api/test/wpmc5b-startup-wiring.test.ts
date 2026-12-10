@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { VAULT_ENVIRONMENTS, vaultV2ConfigProblems } from "@jarvis/contracts";
 import { SecretRefRegistry } from "@jarvis/core";
-import { FakeOrgVaultReader, InMemoryMachineIdentityProvider } from "@jarvis/core/testing";
+import { FakeOrgVaultReader, InMemoryMachineIdentityProvider } from "../../../modules/core/test/support/vault-v2-fakes.ts";
 import { InfisicalOrgVaultReader, InfisicalSecretProvider } from "@jarvis/tool-gateway";
 import { startMc3Db, type Mc3Db } from "../../../modules/core/test/support/wpmc3-fix1-db.ts";
 import { VAULT_V2_OFF, VaultV2ConfigError, assertVaultV2Config, loggingVaultSignalSink, startVaultV2, vaultV2OrExit } from "../src/vault-v2-wiring.ts";
@@ -116,13 +116,16 @@ describe("B: flagg AV", () => {
 describe("C: ugyldig konfigurasjon stopper oppstarten (kun koden)", () => {
   const hostile = "Enforce-pw-0123456789abcdef";
   it.each([
-    [{ [FLAG]: hostile, JARVIS_ENV: "prod" }, ["vault_v2_mode_invalid"]],
-    [{ [FLAG]: "true", JARVIS_ENV: "prod" }, ["vault_v2_mode_invalid"]],
-    [{ [FLAG]: "observe" }, ["vault_v2_environment_missing"]],
-    [{ [FLAG]: "observe", JARVIS_ENV: "" }, ["vault_v2_environment_missing"]],
-    [{ [FLAG]: "enforce", JARVIS_ENV: "production" }, ["vault_v2_environment_invalid"]],
-    [{ [FLAG]: "enforce", JARVIS_ENV: "Prod" }, ["vault_v2_environment_invalid"]],
-    [{ [FLAG]: "enforce", JARVIS_ENV: "prod", INFISICAL_ENV: "dev" }, ["vault_v2_infisical_env_mismatch"]]
+    [{ [FLAG]: hostile, JARVIS_ENV: "prod" }, ["vault_mode_invalid"]],
+    [{ [FLAG]: "true", JARVIS_ENV: "prod" }, ["vault_mode_invalid"]],
+    [{ [FLAG]: "observe" }, ["vault_environment_missing"]],
+    [{ [FLAG]: "observe", JARVIS_ENV: "" }, ["vault_environment_missing"]],
+    [{ [FLAG]: "enforce", JARVIS_ENV: "production" }, ["vault_environment_invalid"]],
+    [{ [FLAG]: "enforce", JARVIS_ENV: "Prod" }, ["vault_environment_invalid"]],
+    [{ [FLAG]: "enforce", JARVIS_ENV: "prod", INFISICAL_ENV: "dev" }, ["vault_infisical_env_mismatch"]],
+    // B-M2: enforce krever en EKSPLISITT INFISICAL_ENV (usatt eller tom = oppstartsproblem; den eldre leseren er ellers `dev`)
+    [{ [FLAG]: "enforce", JARVIS_ENV: "prod" }, ["vault_infisical_env_missing"]],
+    [{ [FLAG]: "enforce", JARVIS_ENV: "prod", INFISICAL_ENV: "" }, ["vault_infisical_env_missing"]]
   ])("%j -> %j", async (env, problems) => {
     expect(vaultV2ConfigProblems(env)).toEqual(problems);
     expect(() => assertVaultV2Config(env)).toThrow(VaultV2ConfigError);
@@ -146,7 +149,56 @@ describe("C: ugyldig konfigurasjon stopper oppstarten (kun koden)", () => {
     const lines: Array<Record<string, unknown>> = [];
     const rt = await startVaultV2({ pool: db.app, processKind: "api", env: { [FLAG]: "observe", JARVIS_ENV: "prod", INFISICAL_ENV: "dev" }, log: (l) => lines.push(l) });
     expect(rt.enabled).toBe(true);
+    rt.dispose();
     expect(lines.some((l) => l["msg"] === "mc_vault_v2_warning" && l["code"] === "infisical_env_differs_from_jarvis_env")).toBe(true);
+  });
+
+  it("B-M2: observe forhåndsviser omkoblingen enforce ville gjort (fra/til, kun miljønavn), uten atferdsendring", async () => {
+    const warnings = async (env: Record<string, string | undefined>): Promise<Array<Record<string, unknown>>> => {
+      const lines: Array<Record<string, unknown>> = [];
+      const rt = await startVaultV2({ pool: db.app, processKind: "api", env: { [FLAG]: "observe", ...env }, log: (l) => lines.push(l) });
+      rt.dispose();
+      return lines.filter((l) => l["msg"] === "mc_vault_v2_warning" && String(l["code"]).startsWith("infisical_env"));
+    };
+    // usatt: den eldre leseren er `dev`; enforce ville nektet å starte (eksplisitt INFISICAL_ENV kreves)
+    expect(await warnings({ JARVIS_ENV: "prod" })).toEqual([{ msg: "mc_vault_v2_warning", code: "infisical_env_missing_for_enforce", legacy_env_from: "dev", legacy_env_to: "prod", effect: "ingen_endring_i_observe" }]);
+    expect(await warnings({ JARVIS_ENV: "prod", INFISICAL_ENV: "" })).toEqual([{ msg: "mc_vault_v2_warning", code: "infisical_env_missing_for_enforce", legacy_env_from: "dev", legacy_env_to: "prod", effect: "ingen_endring_i_observe" }]);
+    // avvikende: leseren er i et annet miljø enn prosessen
+    expect(await warnings({ JARVIS_ENV: "prod", INFISICAL_ENV: "staging" })).toEqual([{ msg: "mc_vault_v2_warning", code: "infisical_env_differs_from_jarvis_env", legacy_env_from: "staging", legacy_env_to: "prod", effect: "ingen_endring_i_observe" }]);
+    // en vilkårlig verdi logges aldri: kun lukkede miljønavn, ellers «annet»
+    const secretish = ["tok", "en-", "abc123"].join("");
+    const odd = await warnings({ JARVIS_ENV: "prod", INFISICAL_ENV: secretish });
+    expect(odd).toEqual([{ msg: "mc_vault_v2_warning", code: "infisical_env_differs_from_jarvis_env", legacy_env_from: "annet", legacy_env_to: "prod", effect: "ingen_endring_i_observe" }]);
+    expect(JSON.stringify(odd)).not.toContain(secretish);
+    // lik: ingen advarsel
+    expect(await warnings({ JARVIS_ENV: "prod", INFISICAL_ENV: "prod" })).toEqual([]);
+    // observe endrer aldri leserens miljø
+    const reader = new InfisicalSecretProvider("http://infisical:8080", "id", "secret", "proj", "dev");
+    const rt = await startVaultV2({ pool: db.app, processKind: "api", env: { [FLAG]: "observe", JARVIS_ENV: "prod" }, log: () => undefined });
+    rt.bindLegacyProvider(reader);
+    rt.dispose();
+    expect(reader.environment).toBe("dev");
+  });
+
+  it("B-M2: enforce logger legacy_env_rebound {from,to} (kun miljønavn) når bindingen endrer leserens miljø, og ingenting når den allerede er lik", async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const rt = await startVaultV2({ pool: db.app, processKind: "api", env: { [FLAG]: "enforce", JARVIS_ENV: "prod", INFISICAL_ENV: "prod" }, log: (l) => lines.push(l) });
+    const moved = new InfisicalSecretProvider("http://infisical:8080", "id", "secret", "proj", "dev");
+    rt.bindLegacyProvider(moved);
+    expect(moved.environment).toBe("prod");
+    expect(lines.filter((l) => l["msg"] === "legacy_env_rebound")).toEqual([{ msg: "legacy_env_rebound", from: "dev", to: "prod" }]);
+    lines.length = 0;
+    const same = new InfisicalSecretProvider("http://infisical:8080", "id", "secret", "proj", "prod");
+    rt.bindLegacyProvider(same);
+    expect(same.environment).toBe("prod");
+    expect(lines.filter((l) => l["msg"] === "legacy_env_rebound")).toEqual([]);
+    // en vilkårlig (ugyldig) leserverdi logges aldri
+    const secretish = ["tok", "en-", "abc123"].join("");
+    lines.length = 0;
+    rt.bindLegacyProvider({ environment: secretish, setEnvironment: () => undefined });
+    expect(lines).toEqual([{ msg: "legacy_env_rebound", from: "annet", to: "prod" }]);
+    expect(JSON.stringify(lines)).not.toContain(secretish);
+    rt.dispose();
   });
 });
 
@@ -157,7 +209,8 @@ describe("D: observe og enforce", () => {
     for (const mode of ["observe", "enforce"] as const) {
       for (const kind of ["api", "worker"] as const) {
         const lines: Array<Record<string, unknown>> = [];
-        const rt = await startVaultV2({ pool: db.app, processKind: kind, env: { [FLAG]: mode, JARVIS_ENV: environment, ...base }, log: (l) => lines.push(l) });
+        const rt = await startVaultV2({ pool: db.app, processKind: kind, env: { [FLAG]: mode, JARVIS_ENV: environment, INFISICAL_ENV: environment, ...base }, log: (l) => lines.push(l) });
+        rt.dispose();
         expect(rt).toMatchObject({ mode, enabled: true, environment });
         expect(rt.resolver?.mode).toBe(mode);
         expect(rt.gateway.orgSecrets).toBe(rt.resolver);
@@ -169,7 +222,8 @@ describe("D: observe og enforce", () => {
 
   it("enforce binder den eldre leseren til det VALIDERTE miljoet (i stedet for INFISICAL_ENV eller dev); observe og AV lar den urort", async () => {
     const bound = new InfisicalSecretProvider("http://infisical:8080", "id", "secret", "proj", "dev");
-    const enforce = await startVaultV2({ pool: db.app, processKind: "api", env: { [FLAG]: "enforce", JARVIS_ENV: "prod", ...base }, log: () => undefined });
+    const enforce = await startVaultV2({ pool: db.app, processKind: "api", env: { [FLAG]: "enforce", JARVIS_ENV: "prod", INFISICAL_ENV: "prod", ...base }, log: () => undefined });
+    enforce.dispose();
     enforce.bindLegacyProvider(bound);
     expect(bound.environment).toBe("prod");
     const observed = new InfisicalSecretProvider("http://infisical:8080", "id", "secret", "proj", "dev");
@@ -188,15 +242,17 @@ describe("D: observe og enforce", () => {
 
   it("uten INFISICAL_URL/-PROJECT_ID starter den fortsatt (en advarsel; styrte refs nektes i enforce), og en injisert leser/identitet brukes", async () => {
     const lines: Array<Record<string, unknown>> = [];
-    const rt = await startVaultV2({ pool: db.app, processKind: "api", env: { [FLAG]: "enforce", JARVIS_ENV: "dev" }, log: (l) => lines.push(l) });
+    const rt = await startVaultV2({ pool: db.app, processKind: "api", env: { [FLAG]: "enforce", JARVIS_ENV: "dev", INFISICAL_ENV: "dev" }, log: (l) => lines.push(l) });
+    rt.dispose();
     expect(lines.filter((l) => l["msg"] === "mc_vault_v2_warning").map((l) => l["code"]).sort()).toEqual(["identity_source_not_configured", "vault_unconfigured"]);
     expect(rt.enabled).toBe(true);
     const lines2: Array<Record<string, unknown>> = [];
-    await startVaultV2({ pool: db.app, processKind: "worker", env: { [FLAG]: "enforce", JARVIS_ENV: "dev" }, vault: new FakeOrgVaultReader("dev"), identity: new InMemoryMachineIdentityProvider(), log: (l) => lines2.push(l) });
+    const worker = await startVaultV2({ pool: db.app, processKind: "worker", env: { [FLAG]: "enforce", JARVIS_ENV: "dev", INFISICAL_ENV: "dev" }, vault: new FakeOrgVaultReader("dev"), identity: new InMemoryMachineIdentityProvider(), log: (l) => lines2.push(l) });
+    worker.dispose();
     expect(lines2.some((l) => l["msg"] === "mc_vault_v2_warning")).toBe(false);
     expect(lines2.find((l) => l["msg"] === "mc_vault_v2_enabled")).toMatchObject({ vault_configured: true, identity_configured: true });
     // leser bundet til et ANNET miljo enn prosessen kan aldri kobles pa
-    await expect(startVaultV2({ pool: db.app, processKind: "api", env: { [FLAG]: "enforce", JARVIS_ENV: "prod" }, vault: new FakeOrgVaultReader("dev"), log: () => undefined })).rejects.toThrow("vault_environment_mismatch");
+    await expect(startVaultV2({ pool: db.app, processKind: "api", env: { [FLAG]: "enforce", JARVIS_ENV: "prod", INFISICAL_ENV: "prod" }, vault: new FakeOrgVaultReader("dev"), log: () => undefined })).rejects.toThrow("vault_environment_mismatch");
   });
 
   it("den ekte leseren bygges med prosessens miljo (aldri INFISICAL_ENV)", async () => {
@@ -240,7 +296,8 @@ describe("D: observe og enforce", () => {
     vault.set(`orgs/${t}/dev/SCHED_ONLY`, fixture);
     vault.set(`orgs/${t}/dev/INTER_ONLY`, fixture);
     const resolveAs = async (kind: "api" | "worker", refId: string): Promise<string> => {
-      const rt = await startVaultV2({ pool: db.app, processKind: kind, env: { [FLAG]: "enforce", JARVIS_ENV: "dev" }, vault, identity: new InMemoryMachineIdentityProvider(), log: () => undefined });
+      const rt = await startVaultV2({ pool: db.app, processKind: kind, env: { [FLAG]: "enforce", JARVIS_ENV: "dev", INFISICAL_ENV: "dev" }, vault, identity: new InMemoryMachineIdentityProvider(), log: () => undefined });
+      rt.dispose();
       return (await rt.resolver!.resolve({ credentialRef: refId, identity: { tenant_id: t, person_id: "person-1" } })).kind;
     };
     expect(await resolveAs("worker", schedulerOnly.secret_ref_id)).toBe("value");

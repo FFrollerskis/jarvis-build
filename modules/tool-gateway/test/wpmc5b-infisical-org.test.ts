@@ -2,7 +2,7 @@ import { inspect } from "node:util";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { resolutionScopeKey, type ResolutionScope, type SecretRefRow, type VaultEnvironment, type VaultLocatorParts } from "@jarvis/contracts";
 import { OrgSecretResolver, type IdentityGrant } from "@jarvis/core";
-import { FakeSecretRefReader, MemoryVaultAuditSink, RecordingVaultSignalSink } from "@jarvis/core/testing";
+import { FakeSecretRefReader, MemoryVaultAuditSink, RecordingVaultSignalSink } from "../../core/test/support/vault-v2-fakes.ts";
 import {
   INFISICAL_ORG_VAULT_CAPABILITIES, InfisicalMachineIdentityProvider, InfisicalOrgVaultReader, ORG_IDENTITY_MAX_TOKEN_MS, StaticIdentityCredentialSource, infisicalOrgVaultConfigFromEnv,
   type IdentityCredentials, type IdentityCredentialSource

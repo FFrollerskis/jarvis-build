@@ -21,8 +21,26 @@ const isoOrNull = (value: unknown): string | null => {
   return new Date(ms).toISOString();
 };
 
-/** Validerer og normaliserer en rad fra databasen. Kaster `secret_ref_row_invalid` ved enhver ukjent verdi. */
-export function toSecretRefRow(raw: Record<string, unknown>): SecretRefRow {
+/**
+ * Tolerant lesing av en NULLBAR tidskolonne (`last_rotated_at`, `last_used_at`): en tid som ikke lar seg tolke (`infinity`, `-infinity`, et ar utenfor det klientene kan tolke) er `null` (= ukjent) og meldes i `diagnostics`, aldri et kast. Databasevaktene (migrasjon 174)
+ * lar ingen forgifte kolonnene, men et register som velter for HELE tenanten pa en eneste rad er en nodbrems som svikter nar den trengs (A-M1): den ugyldige tiden er ukjent (`stale` i rotasjonsmalingen), raden kan fortsatt tilbakekalles og repareres.
+ */
+const tolerantIsoOrNull = (value: unknown, column: "last_rotated_at" | "last_used_at", diagnostics: SecretRefRowDiagnostics | undefined): string | null => {
+  try {
+    return isoOrNull(value);
+  } catch {
+    diagnostics?.invalid_times.push(column);
+    return null;
+  }
+};
+
+/** Hva som var galt med en rad som likevel ble tolket (kun kolonnenavn fra en lukket liste, aldri en verdi). */
+export interface SecretRefRowDiagnostics {
+  readonly invalid_times: Array<"last_rotated_at" | "last_used_at">;
+}
+
+/** Validerer og normaliserer en rad fra databasen. Kaster `secret_ref_row_invalid` ved enhver ukjent verdi; en ugyldig NULLBAR tid (`last_rotated_at`, `last_used_at`) er `null` og meldes i `diagnostics`. */
+export function toSecretRefRow(raw: Record<string, unknown>, diagnostics?: SecretRefRowDiagnostics): SecretRefRow {
   const str = (v: unknown): string => {
     if (typeof v !== "string") throw new Error("secret_ref_row_invalid");
     return v;
@@ -58,20 +76,51 @@ export function toSecretRefRow(raw: Record<string, unknown>): SecretRefRow {
     status: status as SecretRefStatus,
     allowed_job_classes: [...(classes as string[])] as VaultJobClass[],
     created_at: createdAt,
-    last_rotated_at: isoOrNull(raw["last_rotated_at"]),
-    last_used_at: isoOrNull(raw["last_used_at"]),
+    last_rotated_at: tolerantIsoOrNull(raw["last_rotated_at"], "last_rotated_at", diagnostics),
+    last_used_at: tolerantIsoOrNull(raw["last_used_at"], "last_used_at", diagnostics),
     status_changed_at: changedAt
   };
 }
 
+/** Meldingen om en rad som ikke var fullt gyldig (kun id, art og kolonnenavn fra en lukket liste; aldri en verdi). */
+export interface SecretRefInvalidReport {
+  readonly secret_ref_id: string | null;
+  readonly kind: "time_invalid" | "row_invalid";
+  readonly columns: readonly string[];
+}
+export type SecretRefInvalidSink = (report: SecretRefInvalidReport) => void;
+
+/** Meld en ugyldig rad uten at mottakeren kan endre noe (en feil i mottakeren svelges). */
+export function reportInvalidSecretRef(sink: SecretRefInvalidSink | undefined, report: SecretRefInvalidReport): void {
+  if (sink === undefined) return;
+  try {
+    sink(report);
+  } catch {
+    // en teller/logg kan aldri velte en lesing
+  }
+}
+
+/** `toSecretRefRow` med melding til mottakeren nar en nullbar tid var ugyldig (og ble `null`). */
+export function parseSecretRefRow(raw: Record<string, unknown>, sink?: SecretRefInvalidSink): SecretRefRow {
+  const diagnostics: SecretRefRowDiagnostics = { invalid_times: [] };
+  const row = toSecretRefRow(raw, diagnostics);
+  if (diagnostics.invalid_times.length > 0) reportInvalidSecretRef(sink, { secret_ref_id: row.secret_ref_id, kind: "time_invalid", columns: [...diagnostics.invalid_times] });
+  return row;
+}
+
+export interface PgSecretRefReaderOptions {
+  /** Teller/logg for rader med en ugyldig tid (behandlet som ukjent); kun faste koder og id-er. */
+  readonly onInvalid?: SecretRefInvalidSink;
+}
+
 export class PgSecretRefReader implements SecretRefReader {
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(private readonly pool: pg.Pool, private readonly options: PgSecretRefReaderOptions = {}) {}
 
   async findById(tenantId: string, secretRefId: string): Promise<SecretRefRow | null> {
     return withTenantTransaction(this.pool, tenantId, async (client) => {
       const res = await client.query(`SELECT ${SECRET_REF_COLUMNS} FROM secret_refs WHERE secret_ref_id = $1`, [secretRefId]);
       const row = res.rows[0] as Record<string, unknown> | undefined;
-      return row === undefined ? null : toSecretRefRow(row);
+      return row === undefined ? null : parseSecretRefRow(row, this.options.onInvalid);
     });
   }
 
@@ -83,7 +132,7 @@ export class PgSecretRefReader implements SecretRefReader {
         [tenantId, environment, credentialRef]
       );
       const row = res.rows[0] as Record<string, unknown> | undefined;
-      return row === undefined ? null : toSecretRefRow(row);
+      return row === undefined ? null : parseSecretRefRow(row, this.options.onInvalid);
     });
   }
 

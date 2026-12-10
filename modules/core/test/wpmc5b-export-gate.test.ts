@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { EXPORT_REFUSAL_CODES, isExportRefusalCode } from "@jarvis/contracts";
-import { RecordingVaultSignalSink } from "@jarvis/core/testing";
+import { RecordingVaultSignalSink } from "./support/vault-v2-fakes.ts";
 import {
   EXPORT_ALLOWLIST, EXPORT_MAX_ROWS_PER_TABLE, ExportRefusal, PSEUDONYM_FORMATS, PSEUDONYM_KINDS, PseudonymCollisionError, Pseudonymizer, allowlistDigest, assertExportEnvironments, assertImportEnvironment,
   auditExportRefusal, auditExportRun, buildSanitizedExport, canonicalJson, describeAllowlist, detectPii, isSyntheticPseudonym, loadSanitizedExport, scanSanitizedExport, validateSanitizedExport,
@@ -148,7 +148,7 @@ describe("den lukkede allowlisten", () => {
     const dropped = EXPORT_ALLOWLIST.map((t) => (t.table === "tenants" ? { ...t, columns: t.columns.slice(0, 2) } : t));
     expect(allowlistDigest(dropped)).not.toBe(digest);
     expect(allowlistDigest(EXPORT_ALLOWLIST.slice(0, 2))).not.toBe(digest);
-    // HVERT felt i avtrykket er med (en endring i regulaert uttrykk, nullbarhet, type, pseudonymtype, heltallsgrense, erstatning, enum-rekkefolge, vilkaar, sortering eller tabellrekkefolge gir et nytt avtrykk)
+    // HVERT felt i avtrykket er med (en endring i regulaert uttrykk, nullbarhet, type, pseudonymtype, erstatning, enum-rekkefolge, vilkaar, sortering eller tabellrekkefolge gir et nytt avtrykk)
     type Table = (typeof EXPORT_ALLOWLIST)[number];
     type Column = Table["columns"][number];
     const tweak = (table: string, column: string, patch: (c: Column) => Partial<Column>): Table[] =>
@@ -158,7 +158,6 @@ describe("den lukkede allowlisten", () => {
       ["nullbarhet", tweak("organizations", "jurisdiction", (c) => ({ nullable: !c.nullable }))],
       ["kolonnetype", tweak("tenants", "created_at", () => ({ type: "text" }))],
       ["pseudonymtype", tweak("people", "display_name", () => ({ treatment: { t: "pseudonym", kind: "org_name" } }))],
-      ["heltallsgrense", tweak("person_tenants", "membership_epoch", (c) => ({ treatment: { ...c.treatment, max: 999 } as never }))],
       ["erstatning", tweak("person_tenants", "status_reason", () => ({ treatment: { t: "remove", replacement: "[annet]" } }))],
       ["enum-rekkefolge", tweak("person_tenants", "role", () => ({ treatment: { t: "enum", values: ["member", "owner", "delegate"] } }))],
       ["vilkaar", EXPORT_ALLOWLIST.map((t) => (t.table === "organizations" ? { ...t, scope: "tenant_id = $1 AND true" } : t))],
@@ -178,7 +177,7 @@ describe("den lukkede allowlisten", () => {
   });
 
   it("hver tabell og kolonne finnes i det ekte skjemaet med forventet type (ingen drift mellom allowlist og migrasjoner)", async () => {
-    const types: Record<string, string[]> = { text: ["text"], timestamptz: ["timestamp with time zone"], integer: ["bigint", "integer"], "text[]": ["ARRAY"], jsonb: ["jsonb"] };
+    const types: Record<string, string[]> = { text: ["text"], timestamptz: ["timestamp with time zone"], "text[]": ["ARRAY"], jsonb: ["jsonb"] };
     for (const t of EXPORT_ALLOWLIST) {
       const res = await src.admin.query("SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1", [t.table]);
       const byName = new Map((res.rows as Array<{ column_name: string; data_type: string; is_nullable: string }>).map((r) => [r.column_name, r]));
@@ -364,7 +363,8 @@ describe("eksport mot en ekte prod-lignende database", () => {
       if (r["status"] !== "suspended") expect(r["status_reason"]).toBeNull();
       expect(["owner", "member", "delegate"]).toContain(r["role"]);
       expect(Array.isArray(r["org_roles"])).toBe(true);
-      expect(r["membership_epoch"]).toBeTypeOf("number");
+      // epoken er server-eid og eksporteres ALDRI (fiksrunde 1, A-M2b): hverken som kolonne eller som tekst et sted i filen
+      expect(Object.keys(r)).not.toContain("membership_epoch");
       expect(r["valid_from"]).toBeNull();
       expect(String(r["updated_at"])).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     }
@@ -554,7 +554,7 @@ describe("skanneren: siste sperre over hele utdata (hemmelighet og PII)", () => 
     }
     expect(made).toBeGreaterThan(PSEUDONYM_KINDS.length * 500);
     // tidsstempel-kolonner skannes ikke som tekst (en dato ligner ellers et telefonnummer)
-    expect(() => scanSanitizedExport(tablesWith((rows) => { (rows[0] as Record<string, unknown>)["updated_at"] = "2026-12-01T12:00:00.000Z"; (rows[0] as Record<string, unknown>)["membership_epoch"] = 12345678901; }))).not.toThrow();
+    expect(() => scanSanitizedExport(tablesWith((rows) => { (rows[0] as Record<string, unknown>)["updated_at"] = "2026-12-01T12:00:00.000Z"; }))).not.toThrow();
   });
 
   it("hele strukturen skannes (ogsa nøkler): en hemmelighet som ligger i en tabellnøkkel feller eksporten", () => {
@@ -626,8 +626,9 @@ describe("validering av en UBETRODD eksportfil", () => {
     expect(code((a) => { row(a, "person_tenants")["status_reason"] = "ekte begrunnelse"; })).toBe("closed_value_violation");
     expect(code((a) => { row(a, "person_tenants")["limits"] = { a: 1 }; })).toBe("closed_value_violation");
     expect(code((a) => { row(a, "person_tenants")["limits"] = null; })).toBe("closed_value_violation");
-    expect(code((a) => { row(a, "person_tenants")["membership_epoch"] = 0; })).toBe("closed_value_violation");
-    expect(code((a) => { row(a, "person_tenants")["membership_epoch"] = "1"; })).toBe("closed_value_violation");
+    // epoken er IKKE en eksportkolonne: en fil som bærer den avvises (en import kan aldri skrive en server-eid teller)
+    expect(code((a) => { row(a, "person_tenants")["membership_epoch"] = 7; })).toBe("column_not_allowlisted");
+    expect(code((a) => { row(a, "person_tenants")["membership_epoch"] = 0; })).toBe("column_not_allowlisted");
     expect(code((a) => { row(a, "person_tenants")["updated_at"] = "2026-12-01"; })).toBe("closed_value_violation");
     expect(code((a) => { row(a, "person_tenants")["updated_at"] = null; })).toBe("closed_value_violation");
     expect(code((a) => { row(a, "organizations")["jurisdiction"] = "Norge"; })).toBe("closed_value_violation");
@@ -705,6 +706,17 @@ describe("innlasting i staging (egen database): atomisk, uten overskriving, med 
     }
     const pt = (await dst.admin.query("SELECT status, status_reason, limits, org_roles FROM person_tenants WHERE status = 'suspended'")).rows[0];
     expect(pt).toMatchObject({ status_reason: "[fjernet]", limits: {}, org_roles: [] });
+  });
+
+  it("medlemskapets epoke (server-eid teller) skrives ALDRI av en import: kilden har en epoke over 1, filen har ingen, og staging faar databasens standardverdi for hver rad", async () => {
+    const source = (await src.admin.query("SELECT person_id, membership_epoch::int AS e FROM person_tenants WHERE tenant_id = $1 ORDER BY person_id", [SRC_TENANT])).rows as Array<{ person_id: string; e: number }>;
+    expect(Math.max(...source.map((r) => r.e)), "kilderaden som ble endret har en hoyere epoke (databasevakten ker den)").toBeGreaterThan(1);
+    expect(JSON.stringify(artifact)).not.toContain("epoch");
+    // innlastingens faste INSERT-setning bygges av allowlisten og nevner ingen epoke
+    for (const t of EXPORT_ALLOWLIST) for (const c of t.columns) expect(c.name).not.toMatch(/epoch/);
+    const target = (await dst.admin.query("SELECT membership_epoch::int AS e FROM person_tenants")).rows as Array<{ e: number }>;
+    expect(target.length).toBeGreaterThan(0);
+    for (const r of target) expect(r.e).toBe(1);
   });
 
   it("INGEN ekte verdi finnes noe sted i staging-databasen etter innlasting (sok i alle tekstkolonner i alle importerte tabeller)", async () => {

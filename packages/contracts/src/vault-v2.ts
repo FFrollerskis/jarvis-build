@@ -47,33 +47,47 @@ export function vaultV2Mode(env: Env = process.env): VaultV2Mode {
   return raw === "observe" || raw === "enforce" ? raw : "off";
 }
 
-export type VaultV2ConfigProblem = "vault_v2_mode_invalid" | "vault_v2_environment_missing" | "vault_v2_environment_invalid" | "vault_v2_infisical_env_mismatch";
+/**
+ * Oppstartskodene har BEVISST ikke `_v2_` i navnet: `_v2_` er reservert til `authority_v2_`/`class_d_v2_` (navnevakten `wpmc7-fix1-boundary` 5(b)); kodene lagres ikke, men logges (kun koden, aldri verdien).
+ */
+export type VaultV2ConfigProblem = "vault_mode_invalid" | "vault_environment_missing" | "vault_environment_invalid" | "vault_infisical_env_missing" | "vault_infisical_env_mismatch";
 
 /**
- * Konfigurasjonsfeil som skal stoppe oppstarten (api OG worker). Meldingene baerer aldri verdien. AV (usatt, tom, `off`): ingen kontroll av miljoet (default-oppforselen er uendret). PA (observe/enforce): `JARVIS_ENV` MA vaere et lukket miljo,
- * og med `enforce` MA `INFISICAL_ENV` vaere usatt eller lik prosessmiljoet (providerens miljo er da eksplisitt, aldri en stille `dev`). Med `observe` er et avvik en advarsel (`vaultV2Warnings`), ikke en stopp: observe endrer aldri atferd.
+ * Konfigurasjonsfeil som skal stoppe oppstarten (api OG worker). Meldingene baerer aldri verdien. AV (usatt, tom, `off`): ingen kontroll av miljoet (default-oppforselen er uendret). PA (observe/enforce): `JARVIS_ENV` MA vaere et lukket miljo.
+ * Med `enforce` MA `INFISICAL_ENV` vaere EKSPLISITT satt og lik prosessmiljoet (usatt/tom = `vault_infisical_env_missing`, avvik = `vault_infisical_env_mismatch`): den eldre leseren er ellers `dev` som standard, og `enforce` ville stille flyttet ALLE uregistrerte
+ * (legacy) hemmeligheter til et annet Infisical-miljo enn de ligger i (B-M2/A-L5). Med `observe` er det en advarsel (`vaultV2Warnings`), ikke en stopp: observe endrer aldri atferd.
  */
 export function vaultV2ConfigProblems(env: Env = process.env): readonly VaultV2ConfigProblem[] {
   const raw: unknown = env[MC_VAULT_V2_ENV];
   if (raw === undefined || raw === "" || raw === "off") return [];
-  if (raw !== "observe" && raw !== "enforce") return ["vault_v2_mode_invalid"];
+  if (raw !== "observe" && raw !== "enforce") return ["vault_mode_invalid"];
   const problems: VaultV2ConfigProblem[] = [];
   const jarvisEnv = env["JARVIS_ENV"];
   const environment = parseVaultEnvironment(jarvisEnv);
-  if (jarvisEnv === undefined || jarvisEnv === "") problems.push("vault_v2_environment_missing");
-  else if (environment === null) problems.push("vault_v2_environment_invalid");
+  if (jarvisEnv === undefined || jarvisEnv === "") problems.push("vault_environment_missing");
+  else if (environment === null) problems.push("vault_environment_invalid");
   const infisicalEnv = env["INFISICAL_ENV"];
-  if (raw === "enforce" && environment !== null && infisicalEnv !== undefined && infisicalEnv !== "" && infisicalEnv !== environment) problems.push("vault_v2_infisical_env_mismatch");
+  if (raw === "enforce" && environment !== null) {
+    if (infisicalEnv === undefined || infisicalEnv === "") problems.push("vault_infisical_env_missing");
+    else if (infisicalEnv !== environment) problems.push("vault_infisical_env_mismatch");
+  }
   return problems;
 }
 
-/** Advarsler som ikke stopper oppstarten (observe): leverandorens miljo avviker fra prosessmiljoet. Kun koder. */
-export function vaultV2Warnings(env: Env = process.env): readonly "infisical_env_differs_from_jarvis_env"[] {
+export type VaultV2Warning = "infisical_env_differs_from_jarvis_env" | "infisical_env_missing_for_enforce";
+
+/**
+ * Advarsler som ikke stopper oppstarten (observe; ingen atferdsendring): `INFISICAL_ENV` avviker fra prosessmiljoet, eller er IKKE satt (den eldre leseren bruker da `dev`, og `enforce` ville nektet a starte: `vault_infisical_env_missing`).
+ * Advarselen er forhandsvisningen av omkoblingen eieren ellers fikk forst i `enforce`. Kun koder.
+ */
+export function vaultV2Warnings(env: Env = process.env): readonly VaultV2Warning[] {
   const mode = vaultV2Mode(env);
   if (mode !== "observe") return [];
   const environment = parseVaultEnvironment(env["JARVIS_ENV"]);
+  if (environment === null) return [];
   const infisicalEnv = env["INFISICAL_ENV"];
-  return environment !== null && infisicalEnv !== undefined && infisicalEnv !== "" && infisicalEnv !== environment ? ["infisical_env_differs_from_jarvis_env"] : [];
+  if (infisicalEnv === undefined || infisicalEnv === "") return ["infisical_env_missing_for_enforce"];
+  return infisicalEnv !== environment ? ["infisical_env_differs_from_jarvis_env"] : [];
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

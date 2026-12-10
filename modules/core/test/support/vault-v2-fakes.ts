@@ -4,10 +4,11 @@ import {
 } from "@jarvis/contracts";
 import type {
   IdentityAcquireResult, IdentityDenial, IdentityGrant, MachineIdentityProvider, OrgVaultReader, SecretRefReader, VaultAuditEntry, VaultAuditSink, VaultAuditSubject, VaultReadFailure, VaultReadResult
-} from "../vault-v2/types.ts";
+} from "../../src/vault-v2/types.ts";
 
 /**
- * WP-MC5b: testimplementasjoner av portene i vault v2 (ingen database, ingen leverandør). Kun for tester: barrelen `@jarvis/core/testing` er bevisst ikke en del av produksjons-API-et.
+ * WP-MC5b: testimplementasjoner av portene i vault v2 (ingen database, ingen leverandør). KUN for tester: filen ligger under `test/support/` (MC7-presedensen, A-F5), ikke i `src/` og ikke i barrelen `@jarvis/core/testing`, fordi `FakeOrgVaultReader` leverer
+ * verdier og `InMemoryMachineIdentityProvider` utsteder tokens uten noe bevis: en eksportert produksjonsflate med dem kunne omgå hele resolveren. Importeres relativt av testene (som `wpmc3-fix1-db.ts`); d396-vakten (`src/`) har ingen rad for dem.
  */
 
 /** Husker signalene i leveringsrekkefølge; et signal som ikke validerer kastes (som i drift: en sink kan aldri endre en avgjørelse, så avsenderen fanger det). */

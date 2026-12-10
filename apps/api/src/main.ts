@@ -2185,11 +2185,15 @@ porter: se docs/RUNTIME_GATES.md`;
   new DailyScheduler(
     pool, "connector-health-sweep", envHour("JARVIS_CONNECTOR_HEALTH_SWEEP_HOUR", 10)
   ).start(async () => {
-    // WP-MC5b (K6): rotasjonsmålingen rir på dette EKSISTERENDE daglige credential-sveipet (ingen ny planlegger); en no-op med flagget AV, kaster aldri og endrer aldri en status.
-    await vaultV2.rotationSweep(owner.tenant_id);
-    const result = await runConnectorHealthSweep(toolGateway, ownerIdentity);
-    if (result.failed.length > 0) {
-      console.error(JSON.stringify({ msg: "connector_health_sweep_completed_with_failures", failed: result.failed }));
+    // WP-MC5b (K6; fiks-runde 1, A-L9): rotasjonsmålingen rir på dette EKSISTERENDE daglige credential-sveipet (ingen ny planlegger) og kjører ETTER helsesveipet, også når helsesveipet feiler: en hengende måling kan aldri holde helsesveipet. Den er under en tidsgrense i
+    // `vaultV2.rotationSweep`, en no-op med flagget AV, kaster aldri og endrer aldri en status.
+    try {
+      const result = await runConnectorHealthSweep(toolGateway, ownerIdentity);
+      if (result.failed.length > 0) {
+        console.error(JSON.stringify({ msg: "connector_health_sweep_completed_with_failures", failed: result.failed }));
+      }
+    } finally {
+      await vaultV2.rotationSweep(owner.tenant_id);
     }
   });
   // WP-E1 (UA-5, JARVIS-068): deterministiske incident-produsenter - bakgrunnsjobber som gir opp, feilede utrullinger, brutte tjenestemål, sviktende tilkoblinger, mislykkede infra-handlinger og

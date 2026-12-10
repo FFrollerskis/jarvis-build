@@ -9,7 +9,7 @@ import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "../services/audit-writer.ts";
 import { containsSecret } from "../services/secret-scan.ts";
 import { newSecretRefId } from "./id.ts";
-import { SECRET_REF_COLUMNS, toSecretRefRow } from "./store.ts";
+import { SECRET_REF_COLUMNS, parseSecretRefRow, reportInvalidSecretRef, toSecretRefRow, type SecretRefInvalidSink } from "./store.ts";
 
 /**
  * WP-MC5b (K2/K6/K8): SKRIVESIDEN av registeret (`secret_refs` + `secret_ref_events`). Kjøres med ADMIN-pool (migrate-tjenesten/CLI): runtime-rollen har ingen skriverett (kun `last_used_at`), og databasevaktene gjelder uansett. Hver operasjon er EN transaksjon med
@@ -41,9 +41,23 @@ export interface SecretRefRegistryOptions {
   /** Statiske refs som aldri kan overtas (interne markører uten leverandør-secret). */
   readonly reservedCredentialRefs?: ReadonlySet<string>;
   readonly newId?: () => string;
+  /** Teller/logg for rader som ikke var fullt gyldige (en ugyldig tid er `null`; en rad som ikke lar seg tolke hoppes over i lister): kun faste koder og id-er. */
+  readonly onInvalid?: SecretRefInvalidSink;
 }
 
 export type SecretRefChange = { readonly row: SecretRefRow; readonly changed: boolean };
+
+/** Utfallet av en hendelsesutloser over flere refs: `skipped` = et ref som ikke lenger kunne endres (tilbakekalt/avviklet midt i lopa), `failed` = en uventet feil pa ett ref (lopa fortsetter: nodbremsen skal na ALLE refs). */
+export interface RotationRequirementOutcome {
+  readonly matched: number;
+  readonly changed: number;
+  readonly skipped: number;
+  readonly failed: number;
+}
+
+/** Dedupe-vinduet for kalenderforfall (23 t) og toleransen for en `assessed_at` foran nå (5 min): se `sweepOverdue`. */
+export const SWEEP_DEDUPE_MS = 23 * 3_600_000;
+export const SWEEP_FUTURE_SKEW_MS = 5 * 60_000;
 
 /** En lang, ubrutt bokstav-/siffer-rad er aldri et navn eller en slug (rader i navn brytes av `_`, `-`, `.`). */
 const LONG_RUN = /[A-Za-z0-9]{32,}/;
@@ -134,18 +148,30 @@ export class SecretRefRegistry {
     return this.change(tenantId, secretRefId, { to: "rotation_required", reason: trigger, actor, correlation, allowedFrom: ["active", "rotating"], auditType: "vault.rotation_required", signal: "rotation_required", noopIfAlready: true });
   }
 
-  /** Samme utløser for alle levende refs som treffer filteret (tenant-endring og offboarding gjelder ofte hele tenanten, en lekkasje en connector). Hvert ref har sin egen transaksjon. */
-  async requireRotationFor(filter: { tenant_id: string; trigger: RotationTrigger; connector_id?: string; credential_ref?: string; environment?: VaultEnvironment }, actor: string, correlation?: string): Promise<{ matched: number; changed: number }> {
+  /**
+   * Samme utløser for alle levende refs som treffer filteret (tenant-endring og offboarding gjelder ofte hele tenanten, en lekkasje en connector). Hvert ref har sin egen transaksjon. Dette er nødbremsen etter en lekkasje: ETT ref som endres samtidig (tilbakekalt midt i løpa) eller
+   * feiler avbryter aldri resten (`skipped` / `failed` telles), så ingen ref blir stående `active` fordi en annen stoppet løkka (B-L5).
+   */
+  async requireRotationFor(
+    filter: { tenant_id: string; trigger: RotationTrigger; connector_id?: string; credential_ref?: string; environment?: VaultEnvironment }, actor: string, correlation?: string
+  ): Promise<RotationRequirementOutcome> {
     if (!isRotationTrigger(filter.trigger)) throw new SecretRefRegistryError("trigger_invalid");
     const rows = (await this.list(filter.tenant_id, { statuses: ["active", "rotating"] })).filter(
       (r) => (filter.connector_id === undefined || r.connector_id === filter.connector_id) && (filter.credential_ref === undefined || r.credential_ref === filter.credential_ref) && (filter.environment === undefined || r.environment === filter.environment)
     );
     let changed = 0;
+    let skipped = 0;
+    let failed = 0;
     for (const row of rows) {
-      const res = await this.markRotationRequired(filter.tenant_id, row.secret_ref_id, filter.trigger, actor, correlation);
-      if (res.changed) changed += 1;
+      try {
+        const res = await this.markRotationRequired(filter.tenant_id, row.secret_ref_id, filter.trigger, actor, correlation);
+        if (res.changed) changed += 1;
+      } catch (err) {
+        if (err instanceof SecretRefRegistryError && (err.code === "transition_illegal" || err.code === "ref_not_found")) skipped += 1;
+        else failed += 1;
+      }
     }
-    return { matched: rows.length, changed };
+    return { matched: rows.length, changed, skipped, failed };
   }
 
   /** Rotasjonen er startet (`active|rotation_required -> rotating`): refet løses ikke mens verdien byttes. UTFØRELSEN mot leverandøren er DEFERRED (ingen verifisert endepunkt): eieren bytter verdien i hvelvet. */
@@ -182,14 +208,27 @@ export class SecretRefRegistry {
     return withTenantTransaction(this.pool, tenantId, async (client) => {
       const res = await client.query(`SELECT ${SECRET_REF_COLUMNS} FROM secret_refs WHERE tenant_id = $1 AND secret_ref_id = $2`, [tenantId, secretRefId]);
       const row = res.rows[0] as Record<string, unknown> | undefined;
-      return row === undefined ? null : toSecretRefRow(row);
+      return row === undefined ? null : parseSecretRefRow(row, this.options.onInvalid);
     });
   }
 
+  /**
+   * Tenantens refs. EN rad som ikke lar seg tolke hoppes over og meldes (`onInvalid`), den velter aldri hele listen: `assessments`, `sweepOverdue` og nødbremsen `requireRotationFor` bygger på denne, og et register som svikter for hele tenanten
+   * på grunn av én rad svikter når det trengs mest (A-M1). En ugyldig tid er `null` (ukjent) og raden er med.
+   */
   async list(tenantId: string, filter: { statuses?: readonly SecretRefStatus[]; environment?: VaultEnvironment } = {}): Promise<SecretRefRow[]> {
     return withTenantTransaction(this.pool, tenantId, async (client) => {
       const res = await client.query(`SELECT ${SECRET_REF_COLUMNS} FROM secret_refs WHERE tenant_id = $1 ORDER BY created_at, secret_ref_id`, [tenantId]);
-      return (res.rows as Record<string, unknown>[]).map(toSecretRefRow).filter((r) => (filter.statuses === undefined || filter.statuses.includes(r.status)) && (filter.environment === undefined || r.environment === filter.environment));
+      const rows: SecretRefRow[] = [];
+      for (const raw of res.rows as Record<string, unknown>[]) {
+        try {
+          rows.push(parseSecretRefRow(raw, this.options.onInvalid));
+        } catch {
+          const id = raw["secret_ref_id"];
+          reportInvalidSecretRef(this.options.onInvalid, { secret_ref_id: typeof id === "string" && isSecretRefId(id) ? id : null, kind: "row_invalid", columns: [] });
+        }
+      }
+      return rows.filter((r) => (filter.statuses === undefined || filter.statuses.includes(r.status)) && (filter.environment === undefined || r.environment === filter.environment));
     });
   }
 
@@ -214,7 +253,8 @@ export class SecretRefRegistry {
   }
 
   /**
-   * Kalenderforfall: for hvert levende ref som er `overdue` eller `stale` skrives `vault.rotation_overdue` (revisjon) og signalet `rotation_overdue`, høyst én gang per døgn per ref. Endrer ALDRI status (kalenderen er en måling, ikke en sperre: eieren er
+   * Kalenderforfall: for hvert levende ref som er `overdue` eller `stale` skrives `vault.rotation_overdue` (revisjon) og signalet `rotation_overdue`, høyst én gang per 23 timer per ref (terskelen er 23 og ikke 24 t, så et daglig sveip med litt klokkejitter melder hver dag og
+   * ikke annenhver; B-L6). Dedupe leser kun GYLDIGE, ikke-framtidige `assessed_at` (fast ISO-form, høyst 5 minutter foran nå): en forhåndsbesatt rad med en fjern dato slår aldri av meldingen (A-L7). Endrer ALDRI status (kalenderen er en måling, ikke en sperre: eieren er
    * suveren, D-41; en hendelse eller eieren selv setter `rotation_required`). `special` har ingen kalender og meldes aldri.
    */
   async sweepOverdue(tenantId: string, now: Date = this.now()): Promise<{ assessed: number; reported: number; already_reported: number }> {
@@ -224,10 +264,12 @@ export class SecretRefRegistry {
     for (const { ref, rotation } of all) {
       if (rotation.status !== "overdue" && rotation.status !== "stale") continue;
       const fresh = await withTenantTransaction(this.pool, tenantId, async (client) => {
-        // Dedupe pa vurderingsklokken (`assessed_at` i nyttelasten, ISO UTC med fast bredde: tekstsammenligning er tidssammenligning), ikke pa radens databasetid: samme klokke for vurdering og dedupe.
+        // Dedupe pa vurderingsklokken (`assessed_at` i nyttelasten, ISO UTC med fast bredde: tekstsammenligning er tidssammenligning), ikke pa radens databasetid: samme klokke for vurdering og dedupe. Kun den faste ISO-formen og kun tider som ikke ligger mer enn 5 minutter foran nå teller.
         const seen = await client.query(
-          "SELECT 1 FROM audit_events WHERE tenant_id = $1 AND type = 'vault.rotation_overdue' AND payload->>'secret_ref_id' = $2 AND payload->>'assessed_at' > $3 LIMIT 1",
-          [tenantId, ref.secret_ref_id, new Date(now.getTime() - 24 * 3_600_000).toISOString()]
+          `SELECT 1 FROM audit_events
+            WHERE tenant_id = $1 AND type = 'vault.rotation_overdue' AND payload->>'secret_ref_id' = $2
+              AND payload->>'assessed_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$' AND payload->>'assessed_at' > $3 AND payload->>'assessed_at' <= $4 LIMIT 1`,
+          [tenantId, ref.secret_ref_id, new Date(now.getTime() - SWEEP_DEDUPE_MS).toISOString(), new Date(now.getTime() + SWEEP_FUTURE_SKEW_MS).toISOString()]
         );
         if ((seen.rowCount ?? 0) > 0) return false;
         await writeAudit(client, { tenant_id: tenantId, person_id: "system" }, {
@@ -275,7 +317,7 @@ export class SecretRefRegistry {
         const cur = await client.query(`SELECT ${SECRET_REF_COLUMNS} FROM secret_refs WHERE tenant_id = $1 AND secret_ref_id = $2 FOR UPDATE`, [tenantId, secretRefId]);
         const found = cur.rows[0] as Record<string, unknown> | undefined;
         if (found === undefined) throw new SecretRefRegistryError("ref_not_found");
-        const row = toSecretRefRow(found);
+        const row = parseSecretRefRow(found, this.options.onInvalid);
         if (row.status === op.to && op.noopIfAlready === true) return { row, changed: false };
         const type = secretRefEventTypeFor(row.status, op.to);
         if (type === null || !op.allowedFrom.includes(row.status)) throw new SecretRefRegistryError("transition_illegal", [`${row.status}>${op.to}`]);
@@ -313,7 +355,7 @@ export class SecretRefRegistry {
     const message = typeof e.message === "string" ? e.message : "";
     if (e.code === "23505") return new SecretRefRegistryError("conflict");
     if (e.code === "23503") return new SecretRefRegistryError("tenant_not_found");
-    if (e.code === "23514" && /rotation_(goes_backwards|in_future|without_new_baseline)/.test(message)) return new SecretRefRegistryError("rotated_at_invalid");
+    if (e.code === "23514" && /rotation_(goes_backwards|in_future|without_new_baseline|invalid)/.test(message)) return new SecretRefRegistryError("rotated_at_invalid");
     if (e.code === "23514" && /transition_illegal/.test(message)) return new SecretRefRegistryError("transition_illegal");
     if (e.code === "23514") return new SecretRefRegistryError("input_invalid", ["db_check"]);
     // Alt annet (tilkobling, tidsavbrudd, rettigheter) bobler opp uendret: aldri en stille «ok».

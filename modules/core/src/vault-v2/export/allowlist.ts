@@ -4,14 +4,14 @@ import { createHash } from "node:crypto";
  * WP-MC5b (K7, VT6, HF3 §6.2): den LUKKEDE allowlisten for sanitert eksport av en tenants data til staging. ALT som ikke står her kan ikke eksporteres: en NY tabell (eller kolonne) er ikke eksporterbar før noen bevisst har klassifisert den HER, med en behandling per kolonne.
  * Hver kolonne har nøyaktig én behandling:
  *   - `pseudonym`: direkte identifikator (id, navn, e-post, telefon, organisasjonsnummer, kontonummer) -> deterministisk, saltet HMAC per eksport (samme verdi gir samme pseudonym i HELE eksporten, så relasjoner holder; saltet forkastes etter kjøringen);
- *   - `enum` / `enum_array` / `pattern` / `timestamp` / `integer`: ikke-identifiserende, LUKKET form (en verdi utenfor settet er en FEIL, aldri en stille gjennomføring);
+ *   - `enum` / `enum_array` / `pattern` / `timestamp`: ikke-identifiserende, LUKKET form (en verdi utenfor settet er en FEIL, aldri en stille gjennomføring);
  *   - `remove`: fritekst og pekere fjernes (en ikke-null verdi erstattes av `replacement`; null forblir null).
  * Fritekst eksporteres ALDRI (heller ikke «skannet»): navn lar seg ikke oppdage av en skanner, så eneste trygge behandling er fjerning. Skanneren (`scanForSecrets` + PII-detektorene) kjøres likevel over HELE utdata som siste sperre.
  * Rekkefølgen er innsettingsrekkefølgen i staging (fremmednøkler). Allowlisten har en versjon og et avtrykk (`allowlistDigest`); en eksportfil laget under en annen allowlist avvises ved innlasting (`allowlist_stale`).
  */
 export const EXPORT_ALLOWLIST_VERSION = "v1";
 
-export type ExportColumnType = "text" | "timestamptz" | "integer" | "text[]" | "jsonb";
+export type ExportColumnType = "text" | "timestamptz" | "text[]" | "jsonb";
 /** Typer pseudonymer; hver har et fast, gjenkjennelig SYNTETISK format (se `pseudonym.ts`) som aldri kan være en ekte verdi. */
 export const PSEUDONYM_KINDS = ["tenant_id", "person_id", "entity_id", "org_name", "person_name", "unit_name", "org_number", "email", "phone", "account_number"] as const;
 export type PseudonymKind = (typeof PSEUDONYM_KINDS)[number];
@@ -23,7 +23,6 @@ export type ExportTreatment =
   /** Kun for en LITEN, lukket form uten rom for navn (f.eks. landskode `^[A-Z]{2}$`); `max` er et hardt tak på lengden (høyst 8). */
   | { readonly t: "pattern"; readonly re: RegExp; readonly max: number }
   | { readonly t: "timestamp" }
-  | { readonly t: "integer"; readonly min: number; readonly max: number }
   /** Ikke-null verdier erstattes av `replacement` (null er lovlig kun for nullbare kolonner); en null-verdi forblir null. */
   | { readonly t: "remove"; readonly replacement: string | null | Readonly<Record<string, never>> };
 
@@ -79,7 +78,8 @@ export const EXPORT_ALLOWLIST: readonly ExportTable[] = Object.freeze([
       col("limits", "jsonb", false, { t: "remove", replacement: Object.freeze({}) }),
       col("valid_from", "timestamptz", true, TIMESTAMP),
       col("valid_to", "timestamptz", true, TIMESTAMP),
-      col("membership_epoch", "integer", false, { t: "integer", min: 1, max: 1_000_000 }),
+      // Medlemskapets EPOKE (en server-eid teller som databasevakten øker ved hver reell endring; sesjoner binder seg til den) er IKKE en kolonne her: en import skal aldri skrive den, så staging får databasens standardverdi og en egen historikk
+      // (fiksrunde 1, A-M2b). Eksportfilen har ingen epoke, og et heltall finnes ikke lenger som behandling eller kolonnetype i den lukkede ordlisten.
       col("updated_at", "timestamptz", false, TIMESTAMP)
     ])
   }),
@@ -128,7 +128,6 @@ function describeTreatment(t: ExportTreatment): unknown {
     case "enum_array": return { t: t.t, values: [...t.values], max: t.max };
     case "pattern": return { t: t.t, re: t.re.source, max: t.max };
     case "timestamp": return { t: t.t };
-    case "integer": return { t: t.t, min: t.min, max: t.max };
     case "remove": return { t: t.t, replacement: t.replacement };
   }
 }

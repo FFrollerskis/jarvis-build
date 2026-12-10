@@ -133,7 +133,8 @@ REVOKE ALL ON TABLE secret_ref_events FROM PUBLIC;
 REVOKE ALL ON TABLE secret_ref_events FROM jarvis_app, jarvis_definer;
 GRANT SELECT ON secret_ref_events TO jarvis_app;
 
--- Historikken kan aldri endres eller slettes, heller ikke av admin eller en superbruker uten a avsla triggeren eksplisitt.
+-- Historikken kan aldri endres eller slettes, heller ikke av admin: triggerne gjelder OGSA under `session_replication_role = replica` (ENABLE ALWAYS, samme monster som 164: A-I1). `ALTER TABLE ... DISABLE TRIGGER` krever
+-- fortsatt eier/superbruker (DDL) og er synlig i katalogen; `backup.restore` bruker kun INSERT og brytes ikke.
 CREATE FUNCTION jarvis_secret_ref_events_append_only() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   RAISE EXCEPTION 'append_only_table: % tillater ikke %', TG_TABLE_NAME, TG_OP USING ERRCODE = '23514';
@@ -145,6 +146,8 @@ CREATE TRIGGER secret_ref_events_append_only
 CREATE TRIGGER secret_ref_events_no_truncate
   BEFORE TRUNCATE ON secret_ref_events
   FOR EACH STATEMENT EXECUTE FUNCTION jarvis_secret_ref_events_append_only();
+ALTER TABLE secret_ref_events ENABLE ALWAYS TRIGGER secret_ref_events_append_only;
+ALTER TABLE secret_ref_events ENABLE ALWAYS TRIGGER secret_ref_events_no_truncate;
 
 -- Innsettingsvakt (events): tidspunkt og transaksjons-id settes av databasen (ingen baklengs tid, ingen falsk txid); hendelsen MA beskrive refets FAKTISKE tilstand (`to_status` = radens status, sa statusen er endret FOR hendelsen settes inn)
 -- og kjede seg pa forrige hendelse (`from_status` = forrige `to_status`; den forste har NULL). Et ref som ikke finnes avvises av FK rett etter denne vakten, med sin egen feilmelding.
@@ -173,7 +176,8 @@ CREATE TRIGGER secret_ref_events_insert_guard
   BEFORE INSERT ON secret_ref_events
   FOR EACH ROW EXECUTE FUNCTION jarvis_secret_ref_events_insert_guard();
 
--- Innsettingsvakt (secret_refs): et ref registreres ALLTID som `active` uten bruk; tidsstemplene settes av databasen.
+-- Innsettingsvakt (secret_refs): et ref registreres ALLTID som `active` uten bruk; tidsstemplene settes av databasen. Baselinen `last_rotated_at` (den eneste tidskolonnen klienten oppgir ved registrering) MA vaere en endelig, fornuftig tid: ikke `infinity`/`-infinity`,
+-- ikke for 1970 (utenfor det klientene kan tolke) og ikke mer enn 5 minutter frem i tid. En forgiftet tid ville gjort raden uleselig for lagene over (A-M1).
 CREATE FUNCTION jarvis_secret_refs_insert_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF NEW.status IS DISTINCT FROM 'active' THEN
@@ -181,6 +185,9 @@ BEGIN
   END IF;
   IF NEW.last_used_at IS NOT NULL THEN
     RAISE EXCEPTION 'secret_ref_registered_without_use: %', NEW.secret_ref_id USING ERRCODE = '23514';
+  END IF;
+  IF NEW.last_rotated_at IS NOT NULL AND (NOT isfinite(NEW.last_rotated_at) OR NEW.last_rotated_at < timestamptz '1970-01-01 00:00:00+00' OR NEW.last_rotated_at > clock_timestamp() + interval '5 minutes') THEN
+    RAISE EXCEPTION 'secret_ref_rotation_invalid: %', NEW.secret_ref_id USING ERRCODE = '23514';
   END IF;
   NEW.created_at := clock_timestamp();
   NEW.status_changed_at := NEW.created_at;
@@ -193,12 +200,18 @@ CREATE TRIGGER secret_refs_insert_guard
 
 -- Oppdateringsvakt (secret_refs): (1) registreringens identitet (id, tenant, miljo, formal, connector, statisk ref, peker, klasse, frist, jobbklasser, opphav) er UFORANDERLIG for alle: en endring er et NYTT ref; (2) statusen folger de lovlige parene
 -- (speiler `SECRET_REF_TRANSITIONS`), og kun admin kan endre den (runtime har heller ingen UPDATE-grant pa kolonnen); (3) en ferdig rotasjon (rotating/rotation_required > active) MA flytte `last_rotated_at` framover (et ref kan aldri settes tilbake til active uten en ny rotasjon),
--- og `last_rotated_at` endres aldri ellers, aldri bakover og aldri mer enn 5 minutter frem i tid; (4) `last_used_at` kan bare ga framover; (5) et tilbakekalt eller avviklet ref endres ikke (unntatt revoked > retired).
+-- og `last_rotated_at` endres aldri ellers, aldri bakover og aldri mer enn 5 minutter frem i tid; (4) `last_used_at` (den ENE kolonnen runtime kan skrive) kan bare ga framover, MA vaere en endelig tid (aldri `infinity`/`-infinity`, ikke for 1970) og kan ikke ligge mer enn 5 minutter frem
+-- i tid: en forgiftet tid ville gjort raden uleselig for lagene over og kunne ikke repareres (A-M1); (5) `status_changed_at` er databasens (endres kun av et statusskifte); (6) et tilbakekalt eller avviklet ref endres ikke (unntatt revoked > retired).
+-- REPARASJON: en tid som ALLEREDE er ugyldig (satt utenom vaktene, f.eks. mens triggeren var avslatt) kan rettes til NULL eller en gyldig tid; vaktene avviser aldri en reparasjon (kun en ny ugyldig verdi).
 CREATE FUNCTION jarvis_secret_refs_update_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   is_admin boolean;
+  used_poisoned boolean;
+  rotated_poisoned boolean;
 BEGIN
   is_admin := COALESCE((SELECT r.rolsuper OR r.rolbypassrls FROM pg_roles r WHERE r.rolname = current_user), false);
+  used_poisoned := OLD.last_used_at IS NOT NULL AND NOT (isfinite(OLD.last_used_at) AND OLD.last_used_at >= timestamptz '1970-01-01 00:00:00+00' AND OLD.last_used_at <= clock_timestamp() + interval '5 minutes');
+  rotated_poisoned := OLD.last_rotated_at IS NOT NULL AND NOT (isfinite(OLD.last_rotated_at) AND OLD.last_rotated_at >= timestamptz '1970-01-01 00:00:00+00' AND OLD.last_rotated_at <= clock_timestamp() + interval '5 minutes');
   IF (NEW.secret_ref_id, NEW.tenant_id, NEW.environment, NEW.purpose, NEW.connector_id, NEW.credential_ref, NEW.vault_locator, NEW.risk_class, NEW.rotation_max_age_days, NEW.allowed_job_classes, NEW.created_by, NEW.created_at)
      IS DISTINCT FROM
      (OLD.secret_ref_id, OLD.tenant_id, OLD.environment, OLD.purpose, OLD.connector_id, OLD.credential_ref, OLD.vault_locator, OLD.risk_class, OLD.rotation_max_age_days, OLD.allowed_job_classes, OLD.created_by, OLD.created_at) THEN
@@ -217,24 +230,48 @@ BEGIN
       RAISE EXCEPTION 'secret_ref_status_transition_illegal: % -> %', OLD.status, NEW.status USING ERRCODE = '23514';
     END IF;
     NEW.status_changed_at := clock_timestamp();
-  ELSIF OLD.status IN ('revoked', 'retired') AND (NEW.last_rotated_at, NEW.last_used_at) IS DISTINCT FROM (OLD.last_rotated_at, OLD.last_used_at) THEN
+  ELSIF NEW.status_changed_at IS DISTINCT FROM OLD.status_changed_at THEN
+    RAISE EXCEPTION 'secret_ref_status_time_is_db_owned: %', OLD.secret_ref_id USING ERRCODE = '23514';
+  ELSIF OLD.status IN ('revoked', 'retired') AND ((NEW.last_rotated_at IS DISTINCT FROM OLD.last_rotated_at AND NOT rotated_poisoned) OR (NEW.last_used_at IS DISTINCT FROM OLD.last_used_at AND NOT used_poisoned)) THEN
     RAISE EXCEPTION 'secret_ref_dead_is_immutable: %', OLD.secret_ref_id USING ERRCODE = '23514';
   END IF;
   IF NEW.last_rotated_at IS DISTINCT FROM OLD.last_rotated_at THEN
-    IF NOT (NEW.status = 'active' AND OLD.status IN ('rotating', 'rotation_required')) THEN
-      RAISE EXCEPTION 'secret_ref_rotation_baseline_only_on_completion: %', OLD.secret_ref_id USING ERRCODE = '23514';
-    END IF;
-    IF NEW.last_rotated_at IS NULL OR (OLD.last_rotated_at IS NOT NULL AND NEW.last_rotated_at < OLD.last_rotated_at) THEN
-      RAISE EXCEPTION 'secret_ref_rotation_goes_backwards: %', OLD.secret_ref_id USING ERRCODE = '23514';
-    END IF;
-    IF NEW.last_rotated_at > clock_timestamp() + interval '5 minutes' THEN
-      RAISE EXCEPTION 'secret_ref_rotation_in_future: %', OLD.secret_ref_id USING ERRCODE = '23514';
+    IF rotated_poisoned THEN
+      -- reparasjon av en forgiftet baseline: til NULL (ukjent) eller en gyldig tid, aldri til en ny ugyldig verdi
+      IF NEW.last_rotated_at IS NOT NULL AND (NOT isfinite(NEW.last_rotated_at) OR NEW.last_rotated_at < timestamptz '1970-01-01 00:00:00+00' OR NEW.last_rotated_at > clock_timestamp() + interval '5 minutes') THEN
+        RAISE EXCEPTION 'secret_ref_rotation_invalid: %', OLD.secret_ref_id USING ERRCODE = '23514';
+      END IF;
+    ELSE
+      IF NOT (NEW.status = 'active' AND OLD.status IN ('rotating', 'rotation_required')) THEN
+        RAISE EXCEPTION 'secret_ref_rotation_baseline_only_on_completion: %', OLD.secret_ref_id USING ERRCODE = '23514';
+      END IF;
+      IF NEW.last_rotated_at IS NULL OR (OLD.last_rotated_at IS NOT NULL AND NEW.last_rotated_at < OLD.last_rotated_at) THEN
+        RAISE EXCEPTION 'secret_ref_rotation_goes_backwards: %', OLD.secret_ref_id USING ERRCODE = '23514';
+      END IF;
+      IF NOT isfinite(NEW.last_rotated_at) OR NEW.last_rotated_at < timestamptz '1970-01-01 00:00:00+00' THEN
+        RAISE EXCEPTION 'secret_ref_rotation_invalid: %', OLD.secret_ref_id USING ERRCODE = '23514';
+      END IF;
+      IF NEW.last_rotated_at > clock_timestamp() + interval '5 minutes' THEN
+        RAISE EXCEPTION 'secret_ref_rotation_in_future: %', OLD.secret_ref_id USING ERRCODE = '23514';
+      END IF;
     END IF;
   ELSIF NEW.status = 'active' AND OLD.status IN ('rotating', 'rotation_required') THEN
     RAISE EXCEPTION 'secret_ref_rotation_without_new_baseline: %', OLD.secret_ref_id USING ERRCODE = '23514';
   END IF;
-  IF NEW.last_used_at IS DISTINCT FROM OLD.last_used_at AND (NEW.last_used_at IS NULL OR (OLD.last_used_at IS NOT NULL AND NEW.last_used_at < OLD.last_used_at)) THEN
-    RAISE EXCEPTION 'secret_ref_use_goes_backwards: %', OLD.secret_ref_id USING ERRCODE = '23514';
+  IF NEW.last_used_at IS DISTINCT FROM OLD.last_used_at THEN
+    IF NEW.last_used_at IS NULL THEN
+      -- en gyldig bruksmarkering kan aldri slettes (bakover); kun en forgiftet kan repareres til NULL
+      IF NOT used_poisoned THEN
+        RAISE EXCEPTION 'secret_ref_use_goes_backwards: %', OLD.secret_ref_id USING ERRCODE = '23514';
+      END IF;
+    ELSE
+      IF NOT isfinite(NEW.last_used_at) OR NEW.last_used_at < timestamptz '1970-01-01 00:00:00+00' OR NEW.last_used_at > clock_timestamp() + interval '5 minutes' THEN
+        RAISE EXCEPTION 'secret_ref_use_invalid: %', OLD.secret_ref_id USING ERRCODE = '23514';
+      END IF;
+      IF OLD.last_used_at IS NOT NULL AND NOT used_poisoned AND NEW.last_used_at < OLD.last_used_at THEN
+        RAISE EXCEPTION 'secret_ref_use_goes_backwards: %', OLD.secret_ref_id USING ERRCODE = '23514';
+      END IF;
+    END IF;
   END IF;
   RETURN NEW;
 END
@@ -277,3 +314,6 @@ CREATE TRIGGER secret_refs_no_delete
 CREATE TRIGGER secret_refs_no_truncate
   BEFORE TRUNCATE ON secret_refs
   FOR EACH STATEMENT EXECUTE FUNCTION jarvis_secret_refs_no_delete();
+-- Gjelder ogsa under `session_replication_role = replica` (som historikken over og 164): en superbruker kan ikke slette eller tomme registeret ved a sette den rollen.
+ALTER TABLE secret_refs ENABLE ALWAYS TRIGGER secret_refs_no_delete;
+ALTER TABLE secret_refs ENABLE ALWAYS TRIGGER secret_refs_no_truncate;

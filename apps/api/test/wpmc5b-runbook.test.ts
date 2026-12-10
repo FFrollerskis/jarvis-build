@@ -109,12 +109,12 @@ describe("resolveren, miljøvakten og identiteten (§3-§5)", () => {
     const s4 = section("## 4. Miljøvakten", "## 5.");
     const problems = new Set([
       ...vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "Enforce" }), ...vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "observe" }), ...vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "observe", JARVIS_ENV: "production" }),
-      ...vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "prod", INFISICAL_ENV: "dev" })
+      ...vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "prod", INFISICAL_ENV: "dev" }), ...vaultV2ConfigProblems({ JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "prod" })
     ]);
-    expect([...problems].sort()).toEqual(["vault_v2_environment_invalid", "vault_v2_environment_missing", "vault_v2_infisical_env_mismatch", "vault_v2_mode_invalid"]);
+    expect([...problems].sort()).toEqual(["vault_environment_invalid", "vault_environment_missing", "vault_infisical_env_mismatch", "vault_infisical_env_missing", "vault_mode_invalid"]);
     for (const p of problems) expect(s4, p).toContain(`\`${p}\``);
     expect(s4).toContain("**ingen alias: `production` er ugyldig**");
-    for (const w of ["infisical_env_differs_from_jarvis_env", "vault_unconfigured", "identity_source_not_configured"]) expect(s4, w).toContain(`\`${w}\``);
+    for (const w of ["infisical_env_differs_from_jarvis_env", "infisical_env_missing_for_enforce", "vault_unconfigured", "identity_source_not_configured", "legacy_env_rebound"]) expect(s4, w).toContain(`\`${w}\``);
   });
 
   it("identitetens tak (§5) er konstanten i koden (15 minutter) og kilden er BLOCKED_EXTERNAL", () => {
@@ -159,7 +159,6 @@ describe("sanitert eksport (§8) er låst mot allowlisten og avslagskodene", () 
       case "enum_array": return `lukket sett, liste (${t.values.join("|")})`;
       case "pattern": return `lukket form (${t.re.source})`;
       case "timestamp": return "tidsstempel";
-      case "integer": return `heltall ${t.min}-${t.max}`;
       case "remove": return `fjernes (erstattes av ${typeof t.replacement === "object" && t.replacement !== null ? "{}" : t.replacement === null ? "null" : `"${t.replacement}"`})`;
     }
   };

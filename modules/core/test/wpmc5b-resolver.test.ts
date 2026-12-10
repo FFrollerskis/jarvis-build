@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { VAULT_ENVIRONMENTS, VAULT_JOB_CLASSES, clientSafeVaultReason, resolutionScopeKey, type ResolutionScope, type SecretRefRow, type VaultEnvironment, type VaultJobClass } from "@jarvis/contracts";
-import { FakeOrgVaultReader, FakeSecretRefReader, InMemoryMachineIdentityProvider, MemoryVaultAuditSink, RecordingVaultSignalSink } from "@jarvis/core/testing";
+import { FakeOrgVaultReader, FakeSecretRefReader, InMemoryMachineIdentityProvider, MemoryVaultAuditSink, RecordingVaultSignalSink } from "./support/vault-v2-fakes.ts";
 import { OrgSecretResolver, OrgSecretResolverConfigError, type IdentityAcquireResult, type MachineIdentityProvider, type OrgCredentialRequest } from "../src/index.ts";
 
 /**

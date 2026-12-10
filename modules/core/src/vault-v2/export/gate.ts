@@ -101,10 +101,6 @@ function treat(table: ExportTable, column: ExportColumn, raw: unknown, pz: Pseud
       const ms = raw instanceof Date ? raw.getTime() : Number.NaN;
       return Number.isFinite(ms) ? new Date(ms).toISOString() : violation(table, column);
     }
-    case "integer": {
-      const n = typeof raw === "number" ? raw : typeof raw === "string" && /^-?\d{1,15}$/.test(raw) ? Number(raw) : Number.NaN;
-      return Number.isSafeInteger(n) && n >= t.min && n <= t.max ? n : violation(table, column);
-    }
     case "remove": return typeof t.replacement === "object" && t.replacement !== null ? { ...t.replacement } : t.replacement;
   }
 }
@@ -123,7 +119,6 @@ function checkImported(table: ExportTable, column: ExportColumn, value: unknown)
       case "enum_array": return Array.isArray(value) && value.length <= t.max && value.every((v) => typeof v === "string" && t.values.includes(v));
       case "pattern": return typeof value === "string" && value.length <= t.max && t.re.test(value);
       case "timestamp": return typeof value === "string" && ISO_RE.test(value) && Number.isFinite(Date.parse(value));
-      case "integer": return typeof value === "number" && Number.isSafeInteger(value) && value >= t.min && value <= t.max;
       case "remove": return typeof t.replacement === "object" && t.replacement !== null ? typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0 : value === t.replacement;
     }
   })();
@@ -133,7 +128,7 @@ function checkImported(table: ExportTable, column: ExportColumn, value: unknown)
 // ---------------------------------------------------------------------------------------------------------------------------------------------------- skanning
 
 /**
- * Siste sperre over HELE utdata: (1) hele strukturen (nøkler og verdier) mot den ENE hemmelighetsskanneren; (2) hver tekstverdi som IKKE er bevist syntetisk av sin lukkede form mot skanneren og PII-detektorene. Pseudonymer, tidsstempler og heltall er allerede bevist av formen
+ * Siste sperre over HELE utdata: (1) hele strukturen (nøkler og verdier) mot den ENE hemmelighetsskanneren; (2) hver tekstverdi som IKKE er bevist syntetisk av sin lukkede form mot skanneren og PII-detektorene. Pseudonymer og tidsstempler er allerede bevist av formen
  * (en tilfeldig hex-rad i et pseudonym ville ellers kunne ligne et telefonnummer). Kaster `secret_detected`/`pii_detected` med KUN typer og `tabell.kolonne`.
  */
 export function scanSanitizedExport(tables: Record<string, { rows: ExportRow[] }>): void {
@@ -143,7 +138,7 @@ export function scanSanitizedExport(tables: Record<string, { rows: ExportRow[] }
     for (const row of tables[table.table]?.rows ?? []) {
       for (const column of table.columns) {
         const t = column.treatment;
-        if (t.t === "timestamp" || t.t === "integer" || (t.t === "pseudonym" && isSyntheticPseudonym(t.kind, row[column.name]))) continue;
+        if (t.t === "timestamp" || (t.t === "pseudonym" && isSyntheticPseudonym(t.kind, row[column.name]))) continue;
         const values = Array.isArray(row[column.name]) ? (row[column.name] as unknown[]) : [row[column.name]];
         for (const v of values) {
           const text = typeof v === "string" ? v : v !== null && typeof v === "object" ? JSON.stringify(v) : "";
@@ -288,7 +283,7 @@ export interface LoadResult {
   readonly total_rows: number;
 }
 
-const CAST: Readonly<Record<ExportColumn["type"], string>> = Object.freeze({ text: "", timestamptz: "::timestamptz", integer: "::bigint", "text[]": "::text[]", jsonb: "::jsonb" });
+const CAST: Readonly<Record<ExportColumn["type"], string>> = Object.freeze({ text: "", timestamptz: "::timestamptz", "text[]": "::text[]", jsonb: "::jsonb" });
 
 /**
  * Skriver en VALIDERT eksportfil inn i staging i ÉN transaksjon (alt eller ingenting) og skriver revisjonen i samme transaksjon. `dry_run: true` utfører alt og RULLER TILBAKE (tallene er de faktiske). Eksisterende rader overskrives aldri (`target_conflict`).

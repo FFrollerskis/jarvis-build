@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ROTATION_TRIGGERS, SECRET_REF_ID_RE } from "@jarvis/contracts";
-import { FakeOrgVaultReader, InMemoryMachineIdentityProvider, RecordingVaultSignalSink } from "@jarvis/core/testing";
+import { FakeOrgVaultReader, InMemoryMachineIdentityProvider, RecordingVaultSignalSink } from "./support/vault-v2-fakes.ts";
 import { OrgSecretResolver, PgSecretRefReader, PgVaultAuditSink, SecretRefRegistry, SecretRefRegistryError, newSecretRefId, toSecretRefRow, withTenantTransaction } from "../src/index.ts";
 import { startMc3Db, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
 
@@ -236,7 +236,7 @@ describe("hendelsesstyrt rotasjon (K6)", () => {
     const active = await registry.register(input({ tenant_id: t, vault_locator: `orgs/${t}/prod/BULKR_1` }), OWNER);
     const rotating = await registry.register(input({ tenant_id: t, vault_locator: `orgs/${t}/prod/BULKR_2` }), OWNER);
     await registry.startRotation(t, rotating.secret_ref_id, OWNER);
-    expect(await registry.requireRotationFor({ tenant_id: t, trigger: "offboarding" }, SYSTEM)).toEqual({ matched: 2, changed: 2 });
+    expect(await registry.requireRotationFor({ tenant_id: t, trigger: "offboarding" }, SYSTEM)).toEqual({ matched: 2, changed: 2, skipped: 0, failed: 0 });
     expect((await registry.get(t, active.secret_ref_id))!.status).toBe("rotation_required");
     expect((await registry.get(t, rotating.secret_ref_id))!.status).toBe("rotation_required");
     expect((await registry.events(t, rotating.secret_ref_id)).map((e) => e.event_type)).toEqual(["registered", "rotation_started", "rotation_failed"]);
@@ -250,12 +250,12 @@ describe("hendelsesstyrt rotasjon (K6)", () => {
     const v1 = await registry.register(input({ tenant_id: t, vault_locator: `orgs/${t}/prod/BULK_3`, connector_id: "vipps" }), OWNER);
     const dead = await registry.register(input({ tenant_id: t, vault_locator: `orgs/${t}/prod/BULK_4`, connector_id: "stripe" }), OWNER);
     await registry.revoke(t, dead.secret_ref_id, "leak", OWNER);
-    expect(await registry.requireRotationFor({ tenant_id: t, trigger: "leak", connector_id: "stripe" }, SYSTEM)).toEqual({ matched: 2, changed: 2 });
+    expect(await registry.requireRotationFor({ tenant_id: t, trigger: "leak", connector_id: "stripe" }, SYSTEM)).toEqual({ matched: 2, changed: 2, skipped: 0, failed: 0 });
     expect((await registry.get(t, a1.secret_ref_id))!.status).toBe("rotation_required");
     expect((await registry.get(t, a2.secret_ref_id))!.status).toBe("rotation_required");
     expect((await registry.get(t, v1.secret_ref_id))!.status).toBe("active");
     expect((await registry.get(t, dead.secret_ref_id))!.status).toBe("revoked");
-    expect(await registry.requireRotationFor({ tenant_id: t, trigger: "tenant_change" }, SYSTEM)).toEqual({ matched: 1, changed: 1 });
+    expect(await registry.requireRotationFor({ tenant_id: t, trigger: "tenant_change" }, SYSTEM)).toEqual({ matched: 1, changed: 1, skipped: 0, failed: 0 });
     expect(await codeOf(registry.requireRotationFor({ tenant_id: t, trigger: "nope" as never }, SYSTEM))).toBe("trigger_invalid");
   });
 
@@ -330,10 +330,14 @@ describe("rotasjonsvurdering og kalenderforfall (K6, mater EV-17)", () => {
     expect((await auditRows("vault.rotation_overdue", t)).length).toBe(3);
     expect(signals.signals.slice(before).map((s) => [s.kind, s.code])).toEqual([["rotation_overdue", "overdue"], ["rotation_overdue", "stale"], ["rotation_overdue", "stale"]]);
     expect(await registry.sweepOverdue(t, NOW)).toEqual({ assessed: 6, reported: 0, already_reported: 3 });
-    // vinduet er 24 timer pa vurderingsklokken: 23 timer senere er det fortsatt meldt, 25 timer senere meldes det pa nytt
-    expect(await registry.sweepOverdue(t, new Date(NOW.getTime() + 23 * 3_600_000))).toEqual({ assessed: 6, reported: 0, already_reported: 3 });
+    // vinduet er 23 timer pa vurderingsklokken (B-L6: ikke 24, sa et daglig sveip med klokkejitter melder hver dag og ikke annenhver): 23 t minus 1 ms senere er det fortsatt meldt, noyaktig 23 timer senere meldes det pa nytt
+    expect(await registry.sweepOverdue(t, new Date(NOW.getTime() + 23 * 3_600_000 - 1))).toEqual({ assessed: 6, reported: 0, already_reported: 3 });
     expect((await auditRows("vault.rotation_overdue", t)).length).toBe(3);
-    expect(await registry.sweepOverdue(t, new Date(NOW.getTime() + 25 * 3_600_000))).toMatchObject({ reported: 3 });
+    expect(await registry.sweepOverdue(t, new Date(NOW.getTime() + 23 * 3_600_000))).toMatchObject({ reported: 3 });
+    expect((await auditRows("vault.rotation_overdue", t)).length).toBe(6);
+    // to timer etter siste melding er alt dedupet igjen; 23 timer etter den meldes det pa nytt
+    expect(await registry.sweepOverdue(t, new Date(NOW.getTime() + 25 * 3_600_000))).toMatchObject({ reported: 0, already_reported: 3 });
+    expect(await registry.sweepOverdue(t, new Date(NOW.getTime() + 46 * 3_600_000))).toMatchObject({ reported: 3 });
     // kalenderen er en maaling, ikke en sperre: ingen statusendring
     for (const r of [overdue, stale, unknown]) expect((await registry.get(t, r.secret_ref_id))!.status).toBe("active");
     expect(JSON.stringify(await auditRows("vault.rotation_overdue", t))).not.toContain("orgs/");

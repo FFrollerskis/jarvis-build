@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { DEFAULT_ROTATION_POLICY, isCalendarRiskClass, rotationStatus, type SecretRefRow, type VaultEnvironment } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
-import { SECRET_REF_COLUMNS, toSecretRefRow } from "./store.ts";
+import { SECRET_REF_COLUMNS, parseSecretRefRow, type SecretRefInvalidSink } from "./store.ts";
 
 /**
  * WP-MC5b (K6, VT3): KILDEN for MÅLT alder til EV-17 (`modules/self-modification/src/evolution/credentials.ts`, porten `CredentialAgeSource`), implementert over registeret (`secret_refs`). Typene her er STRUKTURELT identiske med EV-17s (core kan ikke importere
@@ -88,6 +88,8 @@ export function measureCredentialAges(rows: readonly SecretRefRow[], subjects: r
 export interface PgCredentialAgeSourceOptions {
   /** Prosessens validerte miljø: kun rader i DETTE miljøet måles (en `staging`-ref er ikke i bruk av en `prod`-prosess). */
   readonly environment: VaultEnvironment;
+  /** Teller/logg for en rad med en ugyldig tid (behandlet som ukjent = `stale`, aldri `ok`): kun faste koder og id-er. En rad som ellers ikke lar seg tolke feller malingen (aldri en stille tolkning). */
+  readonly onInvalid?: SecretRefInvalidSink;
 }
 
 export class PgCredentialAgeSource {
@@ -100,7 +102,7 @@ export class PgCredentialAgeSource {
         `SELECT ${SECRET_REF_COLUMNS} FROM secret_refs WHERE tenant_id = $1 AND environment = $2 AND status IN ('active', 'rotation_required', 'rotating') ORDER BY secret_ref_id LIMIT $3`,
         [query.tenant_id, this.options.environment, EV17_AGE_MAX_ROWS + 1]
       );
-      return (res.rows as Record<string, unknown>[]).map(toSecretRefRow);
+      return (res.rows as Record<string, unknown>[]).map((raw) => parseSecretRefRow(raw, this.options.onInvalid));
     });
     if (rows.length > EV17_AGE_MAX_ROWS) throw new Error("ev17_age_too_many_rows");
     return measureCredentialAges(rows, query.subjects, query.now);

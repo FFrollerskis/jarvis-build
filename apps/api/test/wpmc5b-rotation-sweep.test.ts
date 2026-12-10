@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SecretRefRegistry } from "@jarvis/core";
-import { RecordingVaultSignalSink } from "@jarvis/core/testing";
+import { RecordingVaultSignalSink } from "../../../modules/core/test/support/vault-v2-fakes.ts";
 import type { ConnectorStatus } from "@jarvis/tool-gateway";
 import { startMc3Db, type Mc3Db } from "../../../modules/core/test/support/wpmc3-fix1-db.ts";
 import { credentialsSection, type EvolutionContext, type EvolutionSourceDeps } from "../src/evolution-source.ts";
@@ -133,7 +133,8 @@ describe("rotationSweep", () => {
   });
 
   it("enforce har de samme to delene som observe (malingen er ikke en håndhevelse)", async () => {
-    const runtime = await startVaultV2({ pool: db.app, processKind: "api", env: { JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "prod" }, log: () => undefined });
+    const runtime = await startVaultV2({ pool: db.app, processKind: "api", env: { JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "prod", INFISICAL_ENV: "prod" }, log: () => undefined });
+    runtime.dispose();
     expect(runtime.credentialAges).toBeDefined();
     expect((await runtime.rotationSweep(A)).ran).toBe(true);
   });

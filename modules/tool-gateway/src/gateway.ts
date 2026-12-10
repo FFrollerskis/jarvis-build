@@ -5,6 +5,7 @@ import { clipRedacted, redactForLog, withTenantTransaction, writeAudit, type Org
 import { UnsafeVendorUrlError, guardedFetch } from "./url-safety.ts";
 import { currentCallSignal, detachFromCallSignal, invokeWithCallSignal, toolCallAbortEnabled } from "./call-signal.ts";
 import { currentModelScope, runWithModelScope } from "./model-scope.ts";
+import { currentJobScope, runWithJobScope } from "./job-scope.ts";
 import { assessClassDPipeline, classDApprovalSummary, isClassDExempt, isNotFoundError, ownerStepUpDenial, type ClassDNotifier, type ClassDPipelineOptions } from "./class-d-pipeline.ts";
 import { CLASS_C_READ_TIMEOUT_MS, isClassCReadAllowed, requestDigestOf, type ClassCMode, type ClassCPipeline } from "./class-c-pipeline.ts";
 import { isIndeterminateTransportError, transportErrorKind } from "./transport-errors.ts";
@@ -888,6 +889,19 @@ export class ToolGateway {
    *  - Lokalitetsvedtaket (`cloud`) tas HER, ÉN gang, med den ene regelen (`servedByCloud` -> `FinanceExecutionLock.servedLocally`, i drift `financeLockServedLocally`; fail-closed) og ligger i skopet for alle lesere.
    */
   execute(request: ToolExecuteRequest): Promise<ToolResult> {
+    // WP-MC5b fiks-runde 1 (B-M1): med vault v2 PÅ (en org-resolver er koblet på) og en jobbkontrakt på kallet settes den ambiente jobbklassen (`background_job`, `job_id = task_id`) ÉN gang rundt hele kallet, så NØSTEDE `execute()`-kall (en transport som selv kaller
+    // gatewayen) arver den (`job-scope.ts`). Ytterste skop vinner: er det allerede et skop (et sveip eller en ytre jobb), endres det ikke. Uten resolver (flagg AV) eller uten kontrakt går kallet rett videre, uendret.
+    try {
+      const jobContract = request.jobContract;
+      if (this.options?.orgSecrets === undefined || jobContract === undefined || currentJobScope() !== undefined) return this.executeInModelScope(request);
+      return runWithJobScope({ job_class: "background_job", job_id: jobContract.task_id }, () => this.executeInModelScope(request));
+    } catch (err) {
+      return Promise.reject(err); // som før: en feil i kallet (også en løsrevet `execute` uten `this`) er en avvisning, aldri et synkront kast
+    }
+  }
+
+  /** Den modell-stemplede delen av `execute()` (WP-N1b), uendret; se `execute()` over. */
+  private executeInModelScope(request: ToolExecuteRequest): Promise<ToolResult> {
     // Hele omslaget står i `try`: en feil (også en løsrevet `execute` uten `this`) er en AVVISNING som før N1b (`execute` var `async`), aldri et synkront kast. Vakt AV returnerer fortsatt kroppens eget løfte uendret (ingen `await`, ingen ekstra tick).
     try {
       const lock = this.options?.financeExecutionLock;
@@ -915,6 +929,9 @@ export class ToolGateway {
     if (binding?.internalRefs.has(credentialRef) === true) return this.secrets.get(credentialRef);
     let outcome: OrgCredentialOutcome;
     try {
+      // B-M1: den ambiente jobbklassen (et sveip eller en ytre jobb, også for NØSTEDE kall uten egen kontrakt) gjelder først; ellers kontraktens egen. Aldri bredere enn skopet: ytterste skop vinner (`job-scope.ts`).
+      const ambient = currentJobScope();
+      const jobScope = ambient ?? (request.jobContract !== undefined ? { job_class: "background_job" as const, job_id: request.jobContract.task_id } : undefined);
       outcome = await resolver.resolve({
         credentialRef,
         identity: {
@@ -922,6 +939,7 @@ export class ToolGateway {
           ...(request.identity.session_id !== undefined ? { session_id: request.identity.session_id } : {}), ...(request.identity.device_id !== undefined ? { device_id: request.identity.device_id } : {})
         },
         ...(request.jobContract !== undefined ? { job: { task_id: request.jobContract.task_id } } : {}),
+        ...(jobScope !== undefined ? { jobScope: { job_class: jobScope.job_class, ...(jobScope.job_id !== undefined ? { job_id: jobScope.job_id } : {}) } } : {}),
         tool: { tool_id: request.tool_id, action: request.action },
         ...(Object.keys(corr).length > 0 ? { correlation: corr } : {})
       });

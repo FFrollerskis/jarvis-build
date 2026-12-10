@@ -247,20 +247,22 @@ describe("kildevakt: wiring i main.ts er liten, isolert og uten ny planlegger", 
     expect(MAIN).toContain("...(vaultV2.credentialAges !== undefined ? { credentialAges: vaultV2.credentialAges } : {})");
   });
 
-  it("rotasjonsmalingen rir pa det EKSISTERENDE daglige credential-sveipet: ett kall, for connector-sveipet, i samme callback; ingen ny DailyScheduler", () => {
+  it("rotasjonsmalingen rir pa det EKSISTERENDE daglige credential-sveipet: ett kall, ETTER helsesveipet (i finally: kjorer selv om helsesveipet feiler; A-L9), i samme callback; ingen ny DailyScheduler", () => {
     expect(MAIN.match(/vaultV2\.rotationSweep\(/g)?.length).toBe(1);
     const sweepJob = MAIN.indexOf('"connector-health-sweep"');
     const call = MAIN.indexOf("await vaultV2.rotationSweep(owner.tenant_id);");
     const health = MAIN.indexOf("await runConnectorHealthSweep(toolGateway, ownerIdentity)");
     expect(sweepJob).toBeGreaterThan(-1);
-    expect(call).toBeGreaterThan(sweepJob);
-    expect(health).toBeGreaterThan(call);
-    expect(MAIN.slice(sweepJob, health)).not.toMatch(/new DailyScheduler/);
+    expect(health).toBeGreaterThan(sweepJob);
+    // malingen kommer ETTER helsesveipet, og stoer i en `finally` slik at en feil i helsesveipet ikke hopper over den
+    expect(call).toBeGreaterThan(health);
+    expect(MAIN.slice(health, call)).toMatch(/\}\s*finally\s*\{\s*$/);
+    expect(MAIN.slice(sweepJob, call)).not.toMatch(/new DailyScheduler/);
     expect(MAIN).not.toContain("vault-rotation-sweep"); // ingen ny jobb: oppgavefamilielistene (wpci0) er uendret
   });
 
   it("vault-v2-wiring bygger kilden og sveipet kun for observe/enforce; AV er de frosne no-opene", () => {
     expect(WIRING).toContain("credentialAges: undefined, rotationSweep: async () => SWEEP_OFF");
-    expect(WIRING).toContain("credentialAges: new PgCredentialAgeSource(args.pool, { environment })");
+    expect(WIRING).toContain("credentialAges: new PgCredentialAgeSource(args.pool, { environment, onInvalid })");
   });
 });

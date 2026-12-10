@@ -6,7 +6,8 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { IdentityContext, JobContract, JsonValue, SecretRefRow } from "@jarvis/contracts";
 import { OrgSecretResolver, createPool, runMigrations, type OrgCredentialOutcome, type OrgCredentialRequest, type OrgCredentialResolver } from "@jarvis/core";
-import { FakeOrgVaultReader, FakeSecretRefReader, InMemoryMachineIdentityProvider, MemoryVaultAuditSink, RecordingVaultSignalSink, startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { FakeOrgVaultReader, FakeSecretRefReader, InMemoryMachineIdentityProvider, MemoryVaultAuditSink, RecordingVaultSignalSink } from "../../core/test/support/vault-v2-fakes.ts";
 import { KillSwitch, PolicyGateway, type OwnerControls } from "@jarvis/policy";
 import { ToolGateway, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
 

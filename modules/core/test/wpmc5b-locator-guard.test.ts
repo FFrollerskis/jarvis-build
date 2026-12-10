@@ -70,7 +70,6 @@ describe("K4: ingen lokator- eller stibygging utenom miljosjekken", () => {
     // kontrakten definerer dem; resolveren validerer pa nytt ved bruk; registeret validerer ved registrering; leseren avviser feil miljo/scope FOR nettverk
     expect(callers).toEqual([
       "apps/api/src/vault-refs-cli.ts", // register-CLI-en (kun metadata, ingen leverandorkontakt): bygger lokatoren til REGISTRERING; registeret validerer den pa nytt (miljo og tenant mot raden) og resolveren/leseren sjekker den ved bruk
-      "modules/core/src/testing/vault-v2.ts", // testhvelvet (kun via `@jarvis/core/testing`): bygger via kontrakten og avviser feil miljo som den ekte leseren
       "modules/core/src/vault-v2/registry.ts",
       "modules/core/src/vault-v2/resolver.ts",
       "modules/tool-gateway/src/infisical-org-vault.ts",

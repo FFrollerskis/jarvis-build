@@ -215,11 +215,23 @@ export interface IdentityCredentialSource {
   credentialsFor(scope: ResolutionScope): IdentityCredentials | null;
 }
 
-/** Fast kart (tester og en senere megler): `tenant_id/miljø` -> identitet. Aldri en felles standardidentitet. */
+/**
+ * Fast kart (tester og en senere megler): `tenant_id/miljø` -> identitet. Aldri en felles standardidentitet. Kartet (med klienthemmelighetene) ligger i et ES-`#private` felt (B-L2): `util.inspect` (også med `customInspect: false`/`showHidden`), `JSON.stringify`, `String()` og malstrenger
+ * viser aldri en klienthemmelighet.
+ */
 export class StaticIdentityCredentialSource implements IdentityCredentialSource {
-  constructor(private readonly map: ReadonlyMap<string, IdentityCredentials>) {}
+  readonly #map: ReadonlyMap<string, IdentityCredentials>;
+  constructor(map: ReadonlyMap<string, IdentityCredentials>) {
+    this.#map = map;
+  }
   credentialsFor(scope: ResolutionScope): IdentityCredentials | null {
-    return this.map.get(`${scope.tenant_id}/${scope.environment}`) ?? null;
+    return this.#map.get(`${scope.tenant_id}/${scope.environment}`) ?? null;
+  }
+  toJSON(): { name: string; identities: number } {
+    return { name: "static-identity-source", identities: this.#map.size };
+  }
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    return `StaticIdentityCredentialSource<${this.#map.size}>`;
   }
 }
 
@@ -244,18 +256,33 @@ export interface InfisicalIdentityOptions {
   readonly now?: () => number;
 }
 
+/** Tak på antall bufrede oppføringer (tokens og negative avslag hver for seg): en jobb-id pr kall (`job_id` er del av scope-nøkkelen) ville ellers latt bufferet vokse uten grense (B-L1). Eldste oppføring fjernes først. */
+export const ORG_IDENTITY_CACHE_MAX_ENTRIES = 512;
+/** Negativ cache (B-L3): et avslått innloggingsforsøk huskes pr scope-nøkkel i et vindu, så 25 kall mot en tilbakekalt/utilgjengelig identitet gir høyst ÉTT forsøk pr vindu. Tilbakekalt (400/401/403) 30 s; forbigående feil (nettverk, 5xx, ugyldig svar) 5 s. */
+export const ORG_IDENTITY_REVOKED_BACKOFF_MS = 30_000;
+export const ORG_IDENTITY_UNAVAILABLE_BACKOFF_MS = 5_000;
+
+interface NegativeEntry {
+  readonly code: IdentityDenial;
+  readonly until_ms: number;
+}
+
 /**
  * Universal-auth-innlogging PER SCOPE (verifisert endepunkt, sammendragsnivå): ett token per scope-nøkkel (tenant, miljø, jobbklasse, jobb-id), bufret til utløp (maks 15 minutter, fornyes 60 s før), single-flight per nøkkel, aldri delt mellom scope, kun i minnet. En 401/403/400 fra innloggingen
  * (ugyldig/tilbakekalt identitet) er `identity_revoked`; en nettverks-/5xx-feil `identity_unavailable`; ingen identitet for scopet `identity_unavailable`; et ugyldig scope `scope_invalid`. ALDRI en fallback til en annen identitet.
+ * Fiks-runde 1: bufferet ryddes (utløpt oppføring slettes ved oppslag; utløpte fjernes og antallet kappes ved innsetting, B-L1), et avslått forsøk huskes i et kort vindu (negativ cache, B-L3), og klienthemmeligheten ligger i et `#private` felt (B-L2).
  */
 export class InfisicalMachineIdentityProvider implements MachineIdentityProvider {
   private readonly baseUrl: string;
   private readonly now: () => number;
   private readonly sleep: ((ms: number) => Promise<void>) | undefined;
+  /** ES-`#private` (B-L2): kilden bærer klienthemmelighetene; ingenting skal kunne leses ut av leverandøren via `util.inspect`/`JSON.stringify`. */
+  readonly #source: IdentityCredentialSource;
   private readonly cache = new Map<string, Grant>();
+  private readonly negative = new Map<string, NegativeEntry>();
   private readonly inflight = new Map<string, Promise<IdentityAcquireResult>>();
 
-  constructor(config: { readonly baseUrl: string }, private readonly source: IdentityCredentialSource, options: InfisicalIdentityOptions = {}) {
+  constructor(config: { readonly baseUrl: string }, source: IdentityCredentialSource, options: InfisicalIdentityOptions = {}) {
     let baseUrl = "";
     try {
       baseUrl = normalizeBaseUrl(config?.baseUrl, SERVICE);
@@ -263,6 +290,7 @@ export class InfisicalMachineIdentityProvider implements MachineIdentityProvider
       throw new Error("infisical_org_identity_config_invalid");
     }
     if (!transportAllowed(baseUrl)) throw new Error("infisical_org_identity_config_invalid");
+    this.#source = source;
     this.baseUrl = baseUrl;
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep;
@@ -272,12 +300,30 @@ export class InfisicalMachineIdentityProvider implements MachineIdentityProvider
     return { name: "infisical-org-identity" };
   }
 
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    return "InfisicalMachineIdentityProvider";
+  }
+
+  /** Antall oppføringer akkurat nå (tokens, negative avslag) - for tester av ryddingen; aldri innholdet. */
+  cacheSizes(): { readonly tokens: number; readonly negative: number } {
+    return { tokens: this.cache.size, negative: this.negative.size };
+  }
+
   acquire(scope: ResolutionScope): Promise<IdentityAcquireResult> {
     const parsed = ResolutionScopeSchema.safeParse(scope);
     if (!parsed.success) return Promise.resolve({ status: "denied", code: "scope_invalid" });
     const key = resolutionScopeKey(parsed.data);
+    const now = this.now();
     const cached = this.cache.get(key);
-    if (cached !== undefined && cached.expires_at_ms - TOKEN_MARGIN_MS > this.now()) return Promise.resolve({ status: "granted", grant: cached });
+    if (cached !== undefined) {
+      if (cached.expires_at_ms - TOKEN_MARGIN_MS > now) return Promise.resolve({ status: "granted", grant: cached });
+      this.cache.delete(key); // utløpt (eller innenfor fornyelsesmarginen): fjernes ved oppslag, aldri liggende til evig tid (B-L1)
+    }
+    const refused = this.negative.get(key);
+    if (refused !== undefined) {
+      if (refused.until_ms > now) return Promise.resolve({ status: "denied", code: refused.code });
+      this.negative.delete(key);
+    }
     const pending = this.inflight.get(key);
     if (pending !== undefined) return pending;
     const attempt = this.login(parsed.data, key);
@@ -294,11 +340,29 @@ export class InfisicalMachineIdentityProvider implements MachineIdentityProvider
     if (parsed.success) this.cache.delete(resolutionScopeKey(parsed.data));
   }
 
+  /** Fjerner utløpte oppføringer og kapper antallet FØR en ny settes inn (eldste først; `Map` bevarer innsettingsrekkefølgen). */
+  private prune<T>(map: Map<string, T>, expired: (entry: T) => boolean): void {
+    for (const [key, entry] of map) if (expired(entry)) map.delete(key);
+    while (map.size >= ORG_IDENTITY_CACHE_MAX_ENTRIES) {
+      const oldest = map.keys().next();
+      if (oldest.done === true) break;
+      map.delete(oldest.value);
+    }
+  }
+
+  private remember(key: string, code: IdentityDenial, windowMs: number): IdentityAcquireResult {
+    const now = this.now();
+    this.prune(this.negative, (entry) => entry.until_ms <= now);
+    this.negative.delete(key);
+    this.negative.set(key, { code, until_ms: now + windowMs });
+    return { status: "denied", code };
+  }
+
   private async login(scope: ResolutionScope, key: string): Promise<IdentityAcquireResult> {
     const denied = (code: IdentityDenial): IdentityAcquireResult => ({ status: "denied", code });
     let creds: IdentityCredentials | null;
     try {
-      creds = this.source.credentialsFor(scope);
+      creds = this.#source.credentialsFor(scope);
     } catch {
       return denied("identity_unavailable");
     }
@@ -310,15 +374,19 @@ export class InfisicalMachineIdentityProvider implements MachineIdentityProvider
         secrets: [creds.clientSecret, creds.clientId], acceptStatus: [400, 401, 403], ...(this.sleep ? { sleep: this.sleep } : {})
       });
     } catch {
-      return denied("identity_unavailable");
+      return this.remember(key, "identity_unavailable", ORG_IDENTITY_UNAVAILABLE_BACKOFF_MS);
     }
-    if (!res.ok) return denied("identity_revoked");
+    if (!res.ok) return this.remember(key, "identity_revoked", ORG_IDENTITY_REVOKED_BACKOFF_MS);
     const body = isObj(res.json) ? res.json : {};
     const accessToken = body["accessToken"];
-    if (typeof accessToken !== "string" || !TOKEN_SHAPE.test(accessToken)) return denied("identity_unavailable");
+    if (typeof accessToken !== "string" || !TOKEN_SHAPE.test(accessToken)) return this.remember(key, "identity_unavailable", ORG_IDENTITY_UNAVAILABLE_BACKOFF_MS);
     const expiresIn = numOrNull(body["expiresIn"]);
     const lifetimeMs = Math.min(expiresIn !== null && expiresIn > 0 ? expiresIn * 1000 : DEFAULT_TOKEN_MS, ORG_IDENTITY_MAX_TOKEN_MS);
-    const grant = new Grant(scope, key, this.now() + lifetimeMs, accessToken);
+    const now = this.now();
+    const grant = new Grant(scope, key, now + lifetimeMs, accessToken);
+    this.prune(this.cache, (entry) => entry.expires_at_ms <= now);
+    this.negative.delete(key);
+    this.cache.delete(key);
     this.cache.set(key, grant);
     return { status: "granted", grant };
   }

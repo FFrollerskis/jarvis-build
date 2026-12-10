@@ -2,7 +2,7 @@
  * WP-MC5b (K7): PII-detektorene som siste sperre over sanert utdata (i tillegg til den ENE hemmelighetsskanneren `scanForSecrets`). De gjør INGEN pseudonymisering og er konservative: ethvert treff på en IKKE-syntetisk verdi feller hele eksporten (falske positive gir en avvist
  * eksport, aldri en lekkasje). Navn lar seg ikke oppdage av en skanner: beskyttelsen mot navn er den lukkede allowlisten (navnekolonner er alltid pseudonymisert, fritekst eksporteres aldri), ikke denne filen. Syntetiske verdier (se `pseudonym.ts`) slippes gjennom:
  * e-post på `example.invalid`, telefon med landskode 0, organisasjonsnummer som starter med 0 og kontonummer som starter med 00000 kan aldri være ekte.
- * Rene tall- og tidskolonner (tidsstempler, heltall) skannes ikke her: de valideres på type (en dato som `2026-12-01` ligner ellers et telefonnummer).
+ * Rene tidskolonner (tidsstempler) skannes ikke her: de valideres på type (en dato som `2026-12-01` ligner ellers et telefonnummer).
  */
 export type PiiKind = "email" | "phone" | "org_number" | "national_id_or_account" | "card_number" | "iban";
 
