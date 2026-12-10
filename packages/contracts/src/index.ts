@@ -28,6 +28,7 @@ export * from "./company-lock.ts";
 export * from "./second-device.ts";
 export * from "./recovery.ts";
 export * from "./recovery-approval.ts";
+export * from "./succession.ts";
 export * from "./sweep-failures.ts";
 export * from "./run-correlation.ts";
 export * from "./git-credential.ts";
