@@ -19,7 +19,7 @@ import { SECRET_REF_COLUMNS, toSecretRefRow } from "./store.ts";
  */
 export type SecretRefRegistryErrorCode =
   | "input_invalid" | "value_like" | "actor_invalid" | "correlation_invalid" | "reason_invalid" | "trigger_invalid" | "tenant_not_found" | "ref_not_found" | "transition_illegal"
-  | "connector_unknown" | "credential_ref_reserved" | "conflict" | "rotated_at_invalid";
+  | "connector_unknown" | "connector_ref_mismatch" | "credential_ref_reserved" | "conflict" | "rotated_at_invalid";
 
 export class SecretRefRegistryError extends Error {
   constructor(readonly code: SecretRefRegistryErrorCode, readonly problems: readonly string[] = []) {
@@ -33,6 +33,11 @@ export interface SecretRefRegistryOptions {
   readonly now?: () => Date;
   /** Lukket liste over connector-id-er (connector-registeret) der det finnes; utelatt = kun mønsteret kontrolleres. */
   readonly knownConnectorIds?: ReadonlySet<string>;
+  /**
+   * Lukket liste over hvilke statiske refs (påkrevde og valgfrie) hver connector bruker. Når BÅDE `connector_id` og `credential_ref` oppgis og connectoren står her, MÅ refen være en av dens egne (`connector_ref_mismatch` ellers): en feilregistrering (en ref under feil connector)
+   * gir ellers feil rotasjonsmåling og feil treff i `requireRotationFor`. Utelatt = ingen slik kontroll.
+   */
+  readonly connectorCredentialRefs?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Statiske refs som aldri kan overtas (interne markører uten leverandør-secret). */
   readonly reservedCredentialRefs?: ReadonlySet<string>;
   readonly newId?: () => string;
@@ -89,6 +94,10 @@ export class SecretRefRegistry {
     if (texts.some((t) => t !== "" && valueLike(t))) throw new SecretRefRegistryError("value_like");
     if (v.connector_id !== null && this.options.knownConnectorIds !== undefined && !this.options.knownConnectorIds.has(v.connector_id)) throw new SecretRefRegistryError("connector_unknown");
     if (v.credential_ref !== null && this.options.reservedCredentialRefs?.has(v.credential_ref) === true) throw new SecretRefRegistryError("credential_ref_reserved");
+    if (v.connector_id !== null && v.credential_ref !== null) {
+      const own = this.options.connectorCredentialRefs?.get(v.connector_id);
+      if (own !== undefined && !own.has(v.credential_ref)) throw new SecretRefRegistryError("connector_ref_mismatch");
+    }
     const id = this.newId();
     if (!isSecretRefId(id)) throw new SecretRefRegistryError("input_invalid", ["id_invalid"]);
     try {

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ROTATION_TRIGGERS, SECRET_REF_ID_RE, type SecretRefRow } from "@jarvis/contracts";
+import { ROTATION_TRIGGERS, SECRET_REF_ID_RE } from "@jarvis/contracts";
 import { FakeOrgVaultReader, InMemoryMachineIdentityProvider, RecordingVaultSignalSink } from "@jarvis/core/testing";
 import { OrgSecretResolver, PgSecretRefReader, PgVaultAuditSink, SecretRefRegistry, SecretRefRegistryError, newSecretRefId, toSecretRefRow, withTenantTransaction } from "../src/index.ts";
 import { startMc3Db, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
@@ -47,7 +47,9 @@ beforeAll(async () => {
   db = await startMc3Db("mc5b-reg");
   await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'A', 'business'), ($2, 'B', 'business')", [A, B]);
   signals = new RecordingVaultSignalSink();
-  registry = new SecretRefRegistry(db.admin, { signals, now: () => NOW, knownConnectorIds: new Set(["stripe", "vipps", "fiken"]), reservedCredentialRefs: new Set(["RESERVED_INTERNAL_REF"]) });
+  registry = new SecretRefRegistry(db.admin, {
+    signals, now: () => NOW, knownConnectorIds: new Set(["stripe", "vipps", "fiken"]), reservedCredentialRefs: new Set(["RESERVED_INTERNAL_REF"]), connectorCredentialRefs: new Map([["fiken", new Set(["FIKEN_TOKEN", "FIKEN_COMPANY"])]])
+  });
 }, 240_000);
 
 afterAll(async () => {
@@ -157,6 +159,18 @@ describe("register (K2)", () => {
     expect(await codeOf(registry.register(input({ connector_id: "unknown_conn" }), OWNER))).toBe("connector_unknown");
     expect(await codeOf(registry.register(input({ connector_id: null }), OWNER))).toBe("NO_ERROR");
     expect(await codeOf(registry.register(input({ credential_ref: "RESERVED_INTERNAL_REF" }), OWNER))).toBe("credential_ref_reserved");
+  });
+
+  it("en statisk ref under en connector MA vaere en av connectorens egne (lukket liste); uten connector, uten ref eller uten liste for connectoren er det ingen kontroll", async () => {
+    expect(await codeOf(registry.register(input({ connector_id: "fiken", credential_ref: "STRIPE_TOKEN" }), OWNER))).toBe("connector_ref_mismatch");
+    expect(await codeOf(registry.register(input({ connector_id: "fiken", credential_ref: "FIKEN_TOKEN" }), OWNER))).toBe("NO_ERROR");
+    expect(await codeOf(registry.register(input({ connector_id: "fiken", credential_ref: "FIKEN_COMPANY" }), OWNER))).toBe("NO_ERROR");
+    expect(await codeOf(registry.register(input({ connector_id: "fiken", credential_ref: null }), OWNER))).toBe("NO_ERROR");
+    expect(await codeOf(registry.register(input({ connector_id: null, credential_ref: "STRIPE_TOKEN" }), OWNER))).toBe("NO_ERROR");
+    expect(await codeOf(registry.register(input({ connector_id: "vipps", credential_ref: "ANY_REF_NAME" }), OWNER))).toBe("NO_ERROR");
+    // en avvist registrering etterlater ingen rad
+    const mismatched = await db.admin.query("SELECT 1 FROM secret_refs WHERE tenant_id = $1 AND connector_id = 'fiken' AND credential_ref = 'STRIPE_TOKEN'", [A]);
+    expect(mismatched.rowCount).toBe(0);
   });
 
   it("samme lokator eller statiske navn mens det forste lever er conflict; ukjent tenant er tenant_not_found", async () => {
