@@ -443,6 +443,18 @@ describe("F: versjonerte terskler kan kun stramme", () => {
     expect(parseOrgLockPolicy(p)).toEqual({ ok: false, code: "policy_looser_than_default" });
   });
 
+  // (fiks-runde 1, CL12) `standard` skal ikke kunne få NOEN låsegrense: hver av de sju feltene alene (en `||`-kjede i koden; en mutant som fjernet ett ledd overlevde fordi bare tre av dem var dekket).
+  it.each([
+    ["step_up_max_age_s", 600], ["idle_lock_s", 300], ["max_session_s", 900], ["switch_requires_step_up", true],
+    ["risk_class_d_denials", 3], ["risk_trust_would_deny", 5], ["risk_new_device_window_s", 86_400]
+  ])("standard avviser hver låsegrense for seg (%s = %s) som policy_looser_than_default; resten uendret", (field, value) => {
+    const p = clone();
+    p.tiers["standard"] = { ...p.tiers["standard"], [field]: value };
+    expect(parseOrgLockPolicy(p)).toEqual({ ok: false, code: "policy_looser_than_default" });
+    // Kontroll: akkurat denne ene endringen er årsaken (uten den godtas policyen).
+    expect(parseOrgLockPolicy(clone()).ok).toBe(true);
+  });
+
   it.each([
     ["ukjent nøkkel på toppnivå", (p: ReturnType<typeof clone>) => ({ ...p, extra: 1 })],
     ["ukjent nøkkel i tier", (p: ReturnType<typeof clone>) => { p.tiers["high"] = { ...p.tiers["high"], x: 1 }; return p; }],

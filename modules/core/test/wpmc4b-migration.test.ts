@@ -676,6 +676,19 @@ describe("C: tilstandsmaskinen for recovery_requests (databasevakten)", () => {
     expect(await stateOf(lapsed.tenant, lapsed.id)).toBe("expired");
     await expectFail(update(lapsed.tenant, lapsed.id, "state = 'cancelled'"), /recovery_terminal_state_immutable/, "23514");
   });
+
+  it("(fiks-runde 1, A03) utløpet har INGEN slingringsmonn: 60 s FØR levetiden er nådd avvises, 1 s ETTER tillates; for hver åpen tilstand (store marginer kunne ikke felle en vakt som lot en rad utløpe opptil et døgn for tidlig)", async () => {
+    for (const state of ["requested", "notifying", "cooling_off", "awaiting_approval", "approved"] as const) {
+      const early = await rawRow(state);
+      await withTriggerOff("recovery_requests", "recovery_requests_guard", (c) => c.query("UPDATE recovery_requests SET expires_at = clock_timestamp() + interval '60 seconds' WHERE tenant_id = $1 AND recovery_id = $2", [early.tenant, early.id]));
+      await expectFail(update(early.tenant, early.id, "state = 'expired'"), /recovery_expiry_not_reached/, "23514", `${state}: 60 s før utløpet`);
+      expect(await stateOf(early.tenant, early.id), state).toBe(state);
+      const late = await rawRow(state);
+      await withTriggerOff("recovery_requests", "recovery_requests_guard", (c) => c.query("UPDATE recovery_requests SET expires_at = clock_timestamp() - interval '1 second' WHERE tenant_id = $1 AND recovery_id = $2", [late.tenant, late.id]));
+      await update(late.tenant, late.id, "state = 'expired'");
+      expect(await stateOf(late.tenant, late.id), `${state}: 1 s etter utløpet`).toBe("expired");
+    }
+  });
 });
 
 describe("C2: bekreftelsen for en uautentisert start (fiks-runde 1, A-HIGH-1/B-H1): databasen alene stopper forløpet uten kontaktinnehaverens bekreftelse", () => {

@@ -5,7 +5,7 @@ import { RECOVERY_AUDIT_TYPES, signRecoveryApproval, type RecoveryApprovalPayloa
 import { fingerprintPem } from "@jarvis/core";
 import { startMc3Db, mc3Fixtures, type Fixtures, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
 import { mc4aHelpers, newSigningCast, type Mc4aHelpers } from "./support/wpmc4a-db.ts";
-import { auditOf } from "./support/wpmc4b-db.ts";
+import { auditOf, setOrgLifecycle, shiftRecovery } from "./support/wpmc4b-db.ts";
 import { OWNER_CHAT, PLATFORM_CHAT, SUBJECT_CHAT, ownerApproval, recoveryWorldFactory, toAwaitingApproval, type RecoveryWorld } from "./support/wpmc4b-recovery-world.ts";
 
 /**
@@ -191,6 +191,40 @@ describe("B: operatørens egen beslutning (NAS-CLI)", () => {
     expect(w.adminSink.kinds()).toContain("recovery_cancelled");
     expect(await w.admin.cancelByOwner({ tenant_id: w.org.tenant, recovery_id: out.recovery_id })).toEqual({ ok: false });
   });
+
+  it("(fiks-runde 1, C07) en GODKJENT recovery kan fortsatt avbrytes med offerets engangs-token (varselet om godkjenning er siste sjanse før fullføringen); den kan ikke fullføres etterpå, og tokenet virker kun én gang", async () => {
+    const w = await world();
+    const id = await toAwaitingApproval(db, w);
+    const token = /avbryt-kode: (rct_[0-9a-f]{48})/.exec(w.transport.textsTo(SUBJECT_CHAT)[0] ?? "")?.[1] ?? "";
+    expect(token).toMatch(/^rct_[0-9a-f]{48}$/);
+    expect(await w.admin.operatorDecision({ tenant_id: w.org.tenant, recovery_id: id, decision: "approve" })).toEqual({ ok: true, state: "approved" });
+    expect((await rowOf(w.org.tenant, id))["state"]).toBe("approved");
+    expect(await w.service.cancelWithToken({ tenant_id: w.org.tenant, recovery_id: id, token })).toEqual({ ok: true });
+    const row = await rowOf(w.org.tenant, id);
+    expect(row).toMatchObject({ state: "cancelled", last_reason_code: "cancelled_by_token" });
+    expect(row["cancel_token_used_at"]).not.toBeNull();
+    expect((await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.cancelled)).at(-1)).toMatchObject({ decision: "ALLOW", reason: "cancelled_by_token", payload: { state: "cancelled", code: "cancelled_by_token" } });
+    expect(await w.service.cancelWithToken({ tenant_id: w.org.tenant, recovery_id: id, token })).toEqual({ ok: false });
+    expect(await w.admin.complete({ tenant_id: w.org.tenant, recovery_id: id, device_kind: "iphone" })).toEqual({ ok: false, code: "not_approved" });
+    expect((await admin.query("SELECT count(*)::int AS n FROM device_enrollment_tickets WHERE tenant_id = $1", [w.org.tenant])).rows[0].n).toBe(0);
+  });
+
+  it("(fiks-runde 1, C12) levetiden gjelder også en GODKJENT recovery: tick utløper den (expired, revisjon og signal), den kan ikke fullføres etterpå og ingen billett utstedes", async () => {
+    const w = await world();
+    const id = await toAwaitingApproval(db, w);
+    expect((await w.admin.operatorDecision({ tenant_id: w.org.tenant, recovery_id: id, decision: "approve" })).ok).toBe(true);
+    // før utløpet: tick rører ikke en godkjent rad
+    await w.service.tick();
+    expect((await rowOf(w.org.tenant, id))["state"]).toBe("approved");
+    await shiftRecovery(db, w.org.tenant, id, 9 * 86_400);
+    const summary = await w.service.tick();
+    expect(summary.expired).toBeGreaterThanOrEqual(1);
+    expect(await rowOf(w.org.tenant, id)).toMatchObject({ state: "expired", last_reason_code: "expired" });
+    expect(w.sink.kinds()).toContain("recovery_expired");
+    expect((await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.expired)).at(-1)).toMatchObject({ reason: "expired", payload: { state: "expired" } });
+    expect(await w.admin.complete({ tenant_id: w.org.tenant, recovery_id: id, device_kind: "iphone" })).toEqual({ ok: false, code: "not_approved" });
+    expect((await admin.query("SELECT count(*)::int AS n FROM device_enrollment_tickets WHERE tenant_id = $1", [w.org.tenant])).rows[0].n).toBe(0);
+  });
 });
 
 describe("C: fullføring (billett via den EKSISTERENDE createEnrollmentTicket; IdP-porten er EXTERNAL)", () => {
@@ -286,6 +320,19 @@ describe("C: fullføring (billett via den EKSISTERENDE createEnrollmentTicket; I
     expect(await rowOf(w.org.tenant, id)).toMatchObject({ state: "cancelled", last_reason_code: "membership_changed" });
     expect((await admin.query("SELECT count(*)::int AS n FROM device_enrollment_tickets WHERE tenant_id = $1", [w.org.tenant])).rows[0].n).toBe(0);
     expect((await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.cancelled)).at(-1)).toMatchObject({ decision: "DENY", reason: "membership_changed" });
+  });
+
+  it("(fiks-runde 1, C02) organisasjonens livssyklus teller også ved fullføring: arkivert etter godkjenningen gir membership_changed (recoveryen avbrytes, ingen billett); en suspendert organisasjon har fortsatt økter og fullfører", async () => {
+    const dead = await approved();
+    await setOrgLifecycle(db, dead.w.org.tenant, "active", "offboarding");
+    await setOrgLifecycle(db, dead.w.org.tenant, "offboarding", "archived");
+    expect(await dead.w.admin.complete({ tenant_id: dead.w.org.tenant, recovery_id: dead.id, device_kind: "iphone" })).toEqual({ ok: false, code: "membership_changed" });
+    expect(await rowOf(dead.w.org.tenant, dead.id)).toMatchObject({ state: "cancelled", last_reason_code: "membership_changed" });
+    expect((await admin.query("SELECT count(*)::int AS n FROM device_enrollment_tickets WHERE tenant_id = $1", [dead.w.org.tenant])).rows[0].n).toBe(0);
+    const alive = await approved();
+    await setOrgLifecycle(db, alive.w.org.tenant, "active", "suspended");
+    expect((await alive.w.admin.complete({ tenant_id: alive.w.org.tenant, recovery_id: alive.id, device_kind: "iphone" })).ok).toBe(true);
+    expect((await rowOf(alive.w.org.tenant, alive.id))["state"]).toBe("completed");
   });
 
   it("tidsløpet mot tilbakekalling: godkjennerens enhet tilbakekalles ETTER godkjenningen og FØR fullføringen: ingenting utstedes (approver_device_revoked), recoveryen står approved, og revisjon og signal er skrevet; en operatørgodkjenning har ingen enhet og teller alltid", async () => {

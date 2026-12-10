@@ -8,7 +8,7 @@ import { newSigningCast, type SigningCast } from "./support/wpmc4a-db.ts";
 import { auditOf, policyWith, publishLockPolicy, spyPool } from "./support/wpmc4b-db.ts";
 
 /**
- * WP-MC4b K4 (DV5, §3.4): anti-MFA-fatigue mot EKTE Postgres som runtime-rolle (RLS). Vakten kjører FØR et prompt (en ny bekreftelse) opprettes og er aldri en ny godkjenningsregel.
+ * WP-MC4b K4 (DV5, §3.4): anti-MFA-fatigue mot EKTE Postgres som runtime-rolle (RLS). Vakten sitter foran opprettelsen av en ny bekreftelse og innfører ingen ny regel for hva som kan godkjennes.
  *  A. flagget AV (ingen vakt) = main · B. ratetaket per godkjenner (agent-stien nektes, menneske-stien aldri) · C. nedkjølingen etter avvist/ubesvart prompt · D. observe skriver bevis uten å nekte · E. utfallene i ledgeren
  *  F. innholdet (organisasjon, handling, mål, beløp+valuta; aldri råparametre) · G. feil: enforce feiler lukket, observe aldri endrer noe · H. samtidighet.
  * Tiden er injisert (`clock`) for vinduene; radene stemples alltid av databasen, så grensene regnes fra de lagrede tidspunktene (±1 ms).

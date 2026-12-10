@@ -233,6 +233,25 @@ export async function addActiveContact(db: Mc3Db, tenant: string, person: string
   return id;
 }
 
+/**
+ * Flytter organisasjonens livssyklus (admin): tilstanden og hendelsesraden skrives i SAMME transaksjon (databasen krever begge; overgangen må være lovlig, f.eks. `active` -> `suspended` -> `offboarding`). Returnerer ingenting; kaster om overgangen er ulovlig.
+ * Brukes til å vise at en tjeneste leser organisasjonens livssyklus (suspendert/arkivert gir ingen økter, ingen recovery) uten å gjenskape verdenen.
+ */
+export async function setOrgLifecycle(db: Mc3Db, tenant: string, from: string, to: string): Promise<void> {
+  const client = await db.admin.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("UPDATE organizations SET lifecycle_state = $2 WHERE tenant_id = $1 AND lifecycle_state = $3", [tenant, to, from]);
+    await client.query("INSERT INTO org_lifecycle_events (event_id, tenant_id, from_state, to_state, actor_kind, reason) VALUES ($1, $2, $3, $4, 'system', 'test')", [`ev-mc4b-${randomUUID()}`, tenant, from, to]);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 /** Legger inn `n` «device.trust_would_deny»-rader for enheten, `agoSeconds` sekunder før databasens nå. */
 export async function addTrustWouldDeny(db: Mc3Db, tenant: string, person: string, deviceId: string, n: number, agoSeconds = 5): Promise<void> {
   for (let i = 0; i < n; i += 1) {

@@ -38,7 +38,7 @@ import { TrustAuditDedupe, writeTrustObservation } from "./device-trust-gate.ts"
  * WP-MC4b (HF3 MC-4 del b, DV4, §3.2, K3): COMPANY LOCK-tjenesten. Håndhever (`enforce`) eller kun reviderer (`observe`) `evaluateCompanyLock` ved de tre flatene som slipper en org-sesjon gjennom: `SessionGrantService.issueOn` (hendelse `open`), `SessionGrantService.verify` (`resume`/`request`:
  * inaktivitets- og alderslås) og `OrgSessionService.switchOrg` (`switch`). Alt er DORMANT: uten flagget (`JARVIS_MC_COMPANY_LOCK` `off`) konstrueres ingen instans, og koden som tar en tjeneste kjører NØYAKTIG som main (ingen ekstra lesing, ingen ny SQL, ingen skriving; differensialtester låser det).
  *
- * Frontend-`org_id` er aldri autoritet: tenanten kommer fra det verifiserte grantet (verify), fra grant-bevisets transaksjon (issue) eller fra den allerede validerte måltenanten (switch). En låst sesjon låses KUN opp av et nytt enhetsbevis (step-up som i dag: en signert økt fra en
+ * Tenanten er aldri noe klienten selv påstår: den kommer fra det verifiserte grantet (verify), fra grant-bevisets transaksjon (issue) eller fra den allerede validerte måltenanten (switch). En låst sesjon låses KUN opp av et nytt enhetsbevis (step-up som i dag: en signert økt fra en
  * eier-kanal, `ownerStepUpDenial`), aldri av å vente. `standard` (og en organisasjon uten tier) er alltid `allow`: eierens egne tenanter har ingen ny friksjon (D-41), og for dem leses kun tieren (ÉN setning; ingen risikokilde, ingen skriving).
  */
 

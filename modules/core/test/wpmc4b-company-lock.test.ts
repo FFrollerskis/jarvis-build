@@ -485,6 +485,34 @@ describe("F: org-bytte (hendelsen switch, måltenantens tier)", () => {
     expect(s.sink.count).toBe(0);
   });
 
+  it("(fiks-runde 1, OS02) svaret og revisjonen bærer lockens eget step-up-krav (forsvar i dybden) selv der MC-3s regel ikke krever det: kun i enforce, i observe er det false", async () => {
+    for (const [mode, expected] of [["enforce", true], ["observe", false]] as const) {
+      const t0 = Date.now();
+      const cast = await newSigningCast(db, "mc4bl");
+      // Kilde og mål er eierens egne organisasjoner uten tier: MC-3s regel (`switchRequiresStepUp`) gir FALSE, så kun lockens krav kan gjøre svaret til true.
+      const source = await fx.addOrg(cast, { deviceKind: "web_browser", profile: { relation: "owner_controlled", tier: null } });
+      const target = await fx.addOrg(cast, { deviceKind: "web_browser", profile: { relation: "owner_controlled", tier: null } });
+      await ageDevices(db, source.tenant);
+      await ageDevices(db, target.tenant);
+      const real = new CompanyLockService({ mode, signals: new RecordingCompanyLockSignalSink(), risk: new PgCompanyLockRiskSource(app) });
+      const demanding = Object.create(real) as CompanyLockService;
+      (demanding as { evaluateSwitchOn: CompanyLockService["evaluateSwitchOn"] }).evaluateSwitchOn = async (client, args, nowMs) => {
+        const out = await real.evaluateSwitchOn(client, args, nowMs);
+        return { ...out, thresholds: { ...out.thresholds, switch_requires_step_up: true } };
+      };
+      const svc = fx.services({ orgOpts: { companyLock: demanding } });
+      const src = await fx.sourceGrant(fx.services(), cast, source, "signed", t0);
+      const control = await fx.services().orgs.switchOrg({ identity: src.identity, grant: src.grant, target_tenant_id: target.tenant }, t0 + sec(20));
+      expect(control.ok, `${mode}: kontroll uten lock`).toBe(true);
+      if (control.ok) expect(control.step_up_required, `${mode}: MC-3s regel alene`).toBe(false);
+      const out = await svc.orgs.switchOrg({ identity: src.identity, grant: src.grant, target_tenant_id: target.tenant }, t0 + sec(30));
+      expect(out.ok, mode).toBe(true);
+      if (out.ok) expect(out.step_up_required, mode).toBe(expected);
+      const rows = await auditOf(db, target.tenant, "session.org_switch");
+      expect(rows.at(-1)?.payload, mode).toMatchObject({ direction: "in", step_up_required: expected });
+    }
+  });
+
   it("step-up-alderen på kilden (elevated 600 s): 599 s er ok, 600 s krever nytt bevis; avslaget skriver KUN i kilde-tenanten og rører ikke måltenanten", async () => {
     const t0 = Date.now();
     const ok = await switchScene("elevated");

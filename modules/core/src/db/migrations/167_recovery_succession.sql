@@ -321,7 +321,7 @@ CREATE TABLE succession_capabilities (
   tenant_id             text        NOT NULL REFERENCES tenants (tenant_id),
   recovery_id           text        NOT NULL,
   person_id             text        NOT NULL,
-  -- Det LUKKEDE minimumssettet (HF3 §4.2: kun det som trengs for gjenoppretting/overføring; ALDRI en varig owner-rolle i alle tenants).
+  -- Navnet kommer fra en liten, lukket liste i kontrakten (`SUCCESSION_CAPABILITIES`): en nødarv gir midlertidige, avgrensede rettigheter i denne ene tenanten, aldri en varig eierrolle og aldri noe på tvers av tenanter.
   capability            text        NOT NULL,
   granted_at            timestamptz NOT NULL DEFAULT clock_timestamp(),
   capability_expires_at timestamptz NOT NULL,

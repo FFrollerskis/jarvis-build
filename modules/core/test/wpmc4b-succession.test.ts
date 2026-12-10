@@ -690,6 +690,38 @@ describe("E: databasevaktene (gjelder også admin)", () => {
     await expect(admin.query("INSERT INTO recovery_approvals (tenant_id, recovery_id, approval_id, approver_kind, approver_ref, approver_key_fingerprint, decision) VALUES ($1, $2, 'apr-00000000-0000-0000-0000-0000000000aa', 'custodian', $3, $4, 'approve')", [ordinary.org.tenant, ordinaryId, `person:${(ordinary.custodians[0] as SuccessionWorld["custodians"][number]).cast.person}`, "b".repeat(64)])).rejects.toMatchObject({ message: expect.stringContaining("recovery_custodian_only_for_succession") });
   });
 
+  it("(fiks-runde 1, A25/A24) en FJERNET custodian kan ikke godkjenne (databasen leser statusen selv, uavhengig av tjenestens rollesjekk); en aktiv gjør det; uten aktivert tenant nektes også en aktiv", async () => {
+    const w = await world();
+    const id = await successionToAwaitingApproval(db, w);
+    const [first, second] = w.custodians as [SuccessionWorld["custodians"][number], SuccessionWorld["custodians"][number]];
+    let n = 0;
+    const insert = (ref: string) =>
+      admin.query("INSERT INTO recovery_approvals (tenant_id, recovery_id, approval_id, approver_kind, approver_ref, approver_key_fingerprint, decision) VALUES ($1, $2, $3, 'custodian', $4, $5, 'approve')", [
+        w.org.tenant, id, `apr-00000000-0000-0000-0000-${String((n += 1)).padStart(12, "0")}`, ref, n.toString(16).padStart(64, "0")
+      ]);
+    expect(await w.succession.removeCustodian({ tenant_id: w.org.tenant, person_id: second.cast.person })).toEqual({ ok: true, changed: true });
+    expect((await admin.query("SELECT status FROM succession_custodians WHERE tenant_id = $1 AND person_id = $2", [w.org.tenant, second.cast.person])).rows[0].status).toBe("removed");
+    await expect(insert(`person:${second.cast.person}`)).rejects.toMatchObject({ code: "23514", message: expect.stringContaining("recovery_succession_custodian_required") });
+    expect(await count("recovery_approvals", w.org.tenant)).toBe(0);
+    // kontroll: en aktiv custodian slipper gjennom samme vakt
+    await insert(`person:${first.cast.person}`);
+    expect(await count("recovery_approvals", w.org.tenant)).toBe(1);
+    // aktiveres den fjernede igjen, godtas den (statusen er det som teller, ikke at raden finnes)
+    expect(await w.succession.addCustodian({ tenant_id: w.org.tenant, person_id: second.cast.person })).toEqual({ ok: true, changed: true });
+    await insert(`person:${second.cast.person}`);
+    expect(await count("recovery_approvals", w.org.tenant)).toBe(2);
+    // tenanten deaktivert direkte (admin): en aktiv custodian nektes med den egne koden, og ingenting settes inn
+    const w2 = await world();
+    const id2 = await successionToAwaitingApproval(db, w2);
+    await admin.query("UPDATE succession_tenants SET enabled = false, enabled_at = NULL WHERE tenant_id = $1", [w2.org.tenant]);
+    await expect(
+      admin.query("INSERT INTO recovery_approvals (tenant_id, recovery_id, approval_id, approver_kind, approver_ref, approver_key_fingerprint, decision) VALUES ($1, $2, 'apr-00000000-0000-0000-0000-0000000000f1', 'custodian', $3, $4, 'approve')", [
+        w2.org.tenant, id2, `person:${(w2.custodians[0] as SuccessionWorld["custodians"][number]).cast.person}`, "a".repeat(64)
+      ])
+    ).rejects.toMatchObject({ code: "23514", message: expect.stringContaining("recovery_succession_not_enabled") });
+    expect(await count("recovery_approvals", w2.org.tenant)).toBe(0);
+  });
+
   it("approved kreves to custodian-godkjenninger og ingen avslag: ÉN godkjenning eller en blanding med en annen type er ikke nok (databasen)", async () => {
     const w = await world();
     const id = await successionToAwaitingApproval(db, w);
@@ -732,6 +764,24 @@ describe("F: nødstopp (disableTenant)", () => {
     w.clock.ms = Date.now() + 700_000;
     expect(await w.succession.start(startArgs(w))).toEqual({ ok: false, code: "tenant_not_enabled" });
     expect(await w.succession.disableTenant({ tenant_id: "T ugyldig" })).toEqual({ ok: false, code: "input_invalid" });
+  });
+
+  it("(fiks-runde 1, F05) deaktivering avbryter KUN en succession: en vanlig åpen recovery i samme tenant står uberørt (både i gjenstående tilstand, revisjon og signal)", async () => {
+    const w = await world();
+    const out = await w.succession.start(startArgs(w));
+    if (!out.ok) throw new Error("forventet ok");
+    const ordinaryId = await ordinaryAwaiting(w);
+    expect((await rowOf(w.org.tenant, ordinaryId))["state"]).toBe("awaiting_approval");
+    const cancelledBefore = (await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.cancelled)).length;
+    expect(await w.succession.disableTenant({ tenant_id: w.org.tenant })).toEqual({ ok: true, changed: true });
+    expect(await rowOf(w.org.tenant, out.recovery_id)).toMatchObject({ state: "cancelled", last_reason_code: "cancelled_by_owner" });
+    expect(await rowOf(w.org.tenant, ordinaryId)).toMatchObject({ state: "awaiting_approval", last_reason_code: expect.not.stringMatching(/cancelled_by_owner/) });
+    // nøyaktig ÉN avbrudds-revisjon (succession) og tenant_disabled teller kun den
+    expect((await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.cancelled)).length - cancelledBefore).toBe(1);
+    expect((await auditOf(db, w.org.tenant, SUCCESSION_AUDIT_TYPES.tenant_disabled)).at(-1)).toMatchObject({ payload: { kind: "succession", cancelled: 1 } });
+    // en vanlig recovery kan fortsatt avgjøres av operatøren etter nødstoppen for succession
+    expect((await w.admin.operatorDecision({ tenant_id: w.org.tenant, recovery_id: ordinaryId, decision: "approve" })).ok).toBe(true);
+    expect((await rowOf(w.org.tenant, ordinaryId))["state"]).toBe("approved");
   });
 
   it("allerede gitte capabilities er uberørt av deaktivering (tilbakekall er en egen handling)", async () => {

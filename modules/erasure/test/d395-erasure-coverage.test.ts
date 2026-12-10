@@ -131,7 +131,7 @@ const BASELINE_REASON: Record<string, string> = {
   // WP-MC4a (migrasjon 163): hva serveren vet om en enhet (korte, validerte versjons-/måteverdier, aldri fritekst). Raden har sammensatt FK til `devices` med `ON DELETE CASCADE` og følger dermed enheten/tenanten som øvrige strukturrader.
   device_posture_evidence: "IDENTITY_SCAFFOLD",
   // WP-MC4b (migrasjon 167): gjenopprettingskontaktene er KUN pekere (`secret_path`/`secret_key` til hemmelighetslageret; aldri et nummer, en adresse eller et token i databasen) og tilstandsmaskinen har ingen sletting (en erstattet kontakt blir `superseded`/`removed`);
-  // suksesjons-aktiveringen og kustodiene er eierstyrt konfigurasjon (admin-/CLI-skriving, runtime har kun SELECT). Strukturrader som følger tenant-/personslettingen på høyere nivå. PRESIS: FK mot `tenants` uten `ON DELETE CASCADE`, så en hard sletting av en tenant krever at admin først fjerner radene.
+  // suksesjons-aktiveringen og kustodiene er eierstyrt konfigurasjon (admin-/CLI-skriving, runtime har kun SELECT). Strukturrader som følger tenant-/personslettingen på høyere nivå. PRESIS: FK mot `tenants` uten `ON DELETE CASCADE`, så en hard sletting av en tenant krever at radene først fjernes. `recovery_contacts` har en trigger som avviser DELETE også for administrator (kun en bevisst `DISABLE TRIGGER` fjerner dem); `succession_tenants` og `succession_custodians` har ingen sletting-trigger (en administrator kan fjerne radene).
   recovery_contacts: "IDENTITY_SCAFFOLD",
   succession_tenants: "IDENTITY_SCAFFOLD",
   succession_custodians: "IDENTITY_SCAFFOLD",

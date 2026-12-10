@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { companyLockConfigProblems, companyLockMode, type CompanyLockMode, type CompanyLockSignal, type CompanyLockSignalSink, type DeviceTrustPolicy } from "@jarvis/contracts";
-import { CompanyLockService, PgApprovalPromptLedger, PgCompanyLockRiskSource, PgInitiatorDeviceCheck, PgSecondDeviceEvidenceVerifier, type PromptGuardPort } from "@jarvis/core";
+import { CompanyLockService, PgApprovalPromptLedger, PgCompanyLockRiskSource, PgInitiatorDeviceCheck, PgSecondDeviceEvidenceVerifier, redactForLog, type PromptGuardPort } from "@jarvis/core";
 import type { SecondDeviceWiring } from "./authority-v2-wiring.ts";
 
 /**
@@ -103,7 +103,7 @@ export async function companyLockOrExit(pool: pg.Pool, env: Readonly<Record<stri
     if (err instanceof CompanyLockConfigError) {
       console.error(JSON.stringify({ msg: "mc_company_lock_config_invalid_refusing_to_start", problems: err.problems, hint: CONFIG_HINT }));
     } else {
-      console.error(JSON.stringify({ msg: "mc_company_lock_startup_failed_refusing_to_start", detail: err instanceof Error ? err.message : String(err), hint: "er migrasjon 168 kjørt? (docs/runbooks/WPMC4B_COMPANY_LOCK_RECOVERY.md)" }));
+      console.error(JSON.stringify({ msg: "mc_company_lock_startup_failed_refusing_to_start", detail: redactForLog(err instanceof Error ? err.message : String(err), 200), hint: "er migrasjon 168 kjørt? (docs/runbooks/WPMC4B_COMPANY_LOCK_RECOVERY.md)" }));
     }
     process.exit(1);
   }

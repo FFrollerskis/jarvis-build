@@ -6,7 +6,7 @@ import { DeviceTrustService, EnvAlertChannelConfigSource, PgRecoveryContactSourc
 import { FakeRecoverySecretReader, FakeRecoveryTransport, RecordingRecoverySignalSink } from "@jarvis/core/testing";
 import { startMc3Db, mc3Fixtures, type Fixtures, type Mc3Db, type Org } from "./support/wpmc3-fix1-db.ts";
 import { mc4aHelpers, newSigningCast, type Mc4aHelpers, type SigningCast } from "./support/wpmc4a-db.ts";
-import { addActiveContact, attemptCount, auditOf, shiftAttempts, shiftRecovery } from "./support/wpmc4b-db.ts";
+import { addActiveContact, attemptCount, auditOf, setOrgLifecycle, shiftAttempts, shiftRecovery } from "./support/wpmc4b-db.ts";
 
 /**
  * WP-MC4b K5/K6/K8/K9 (DV6, D-MC-14): recovery-tjenesten (runtime-banen) mot EKTE Postgres som runtime-rolle (RLS) og en ekte `DeviceTrustService`.
@@ -164,6 +164,35 @@ describe("A: start", () => {
     // en person som ikke er medlem av tenanten i det hele tatt gir samme kode (ingen orakel mellom «finnes ikke» og «suspendert»)
     const stranger = await newSigningCast(db, "mc4brec");
     expect(await w.service.request({ tenant_id: w.org.tenant, person_id: stranger.person, kind: "lost_device", via: "unauthenticated_web", source: "x" })).toEqual({ ok: false, code: "membership_unusable" });
+  });
+
+  it("(fiks-runde 1, C02/SV12) organisasjonens livssyklus teller: en suspendert og en offboarding-organisasjon har økter og kan starte recovery (veien tilbake); en arkivert/slettet-ventende har ingen runtime: membership_unusable UTEN rad, nedgradering og signal", async () => {
+    // økter tillatt: suspended og offboarding
+    for (const path of [["suspended"], ["offboarding"]] as const) {
+      const w = await world();
+      let from = "active";
+      for (const to of path) { await setOrgLifecycle(db, w.org.tenant, from, to); from = to; }
+      const out = await ask(w);
+      expect(out, path.join(">")).toMatchObject({ ok: true });
+      expect((await h.row(w.org.device)).trust_state, path.join(">")).toBe("limited");
+    }
+    // ingen økter: archived og delete_pending (begge nås kun via offboarding og archived)
+    const dead = await world();
+    await setOrgLifecycle(db, dead.org.tenant, "active", "offboarding");
+    await setOrgLifecycle(db, dead.org.tenant, "offboarding", "archived");
+    for (const [state, from] of [["archived", "offboarding"], ["delete_pending", "archived"]] as const) {
+      if (state === "delete_pending") await setOrgLifecycle(db, dead.org.tenant, from, state);
+      for (const via of ["authenticated_session", "unauthenticated_web"] as const) {
+        expect(await dead.service.request({ tenant_id: dead.org.tenant, person_id: dead.cast.person, kind: "lost_device", via, source: `src-${state}-${via}` }), `${state}/${via}`).toEqual({ ok: false, code: "membership_unusable" });
+      }
+      expect((await admin.query("SELECT count(*)::int AS n FROM recovery_requests WHERE tenant_id = $1", [dead.org.tenant])).rows[0].n, state).toBe(0);
+      expect((await h.row(dead.org.device)).trust_state, state).toBe("trusted");
+      expect(dead.sink.count, state).toBe(0);
+    }
+    expect(await attemptCount(db, dead.org.tenant, { outcome: "membership_unusable" })).toBe(4);
+    // kontroll: det er livssyklusen alene som nekter (samme person, samme tenant; en aktiv organisasjon godtar)
+    const alive = await world();
+    expect(await ask(alive)).toMatchObject({ ok: true });
   });
 
   it("feiler nedgraderingen (recovery_started), opprettes INGENTING og koden er signal_failed", async () => {

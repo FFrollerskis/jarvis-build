@@ -1,6 +1,7 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  APPROVAL_V2_SECOND_DEVICE_DOMAIN,
   DEVICE_KINDS,
   SECOND_DEVICE_DENIAL_CODES,
   SECOND_DEVICE_KIND_TABLE,
@@ -205,5 +206,23 @@ describe("C: parseSecondDeviceSigningBytes (g)", () => {
     expect(parseSecondDeviceSigningBytes(Buffer.from(text, "utf8"))).toBeNull();
     const mainBytes = Buffer.from(`jarvis.signed-approval.v2\n${JSON.stringify(approvalV2PayloadOf(approval))}`, "utf8");
     expect(parseSecondDeviceSigningBytes(mainBytes)).toBeNull();
+  });
+
+  it("(fiks-runde 1, SD16) et fremmed prefiks av NØYAKTIG samme lengde foran en gyldig nyttelast avvises (prefikset sjekkes, ikke bare lengden)", () => {
+    const body = JSON.stringify(approvalV2PayloadOf(approval));
+    const good = `${APPROVAL_V2_SECOND_DEVICE_DOMAIN}\n${body}`;
+    expect(parseSecondDeviceSigningBytes(Buffer.from(good, "utf8"))).not.toBeNull();
+    // Samme lengde, ett tegn endret i domenet, resten identisk: kun prefikssjekken kan felle disse.
+    const last = APPROVAL_V2_SECOND_DEVICE_DOMAIN.length - 1;
+    const flippedLast = `${APPROVAL_V2_SECOND_DEVICE_DOMAIN.slice(0, last)}${APPROVAL_V2_SECOND_DEVICE_DOMAIN[last] === "x" ? "y" : "x"}\n${body}`;
+    const flippedFirst = `${APPROVAL_V2_SECOND_DEVICE_DOMAIN[0] === "j" ? "k" : "j"}${APPROVAL_V2_SECOND_DEVICE_DOMAIN.slice(1)}\n${body}`;
+    const noNewline = `${APPROVAL_V2_SECOND_DEVICE_DOMAIN} ${body}`;
+    for (const text of [flippedLast, flippedFirst, noNewline]) {
+      expect(text.length).toBe(good.length);
+      expect(parseSecondDeviceSigningBytes(Buffer.from(text, "utf8"))).toBeNull();
+    }
+    // Hovedsignaturens domene med en gyldig bindingsnyttelast bak: skal heller ikke leses som den andre enhetens bytes.
+    const mainDomain = Buffer.from(`${APPROVAL_V2_SECOND_DEVICE_DOMAIN.slice(0, APPROVAL_V2_SECOND_DEVICE_DOMAIN.length - ".second-device".length)}\n${body}`, "utf8");
+    expect(parseSecondDeviceSigningBytes(mainDomain)).toBeNull();
   });
 });
