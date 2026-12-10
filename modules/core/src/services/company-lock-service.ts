@@ -366,6 +366,11 @@ export class CompanyLockService {
     if (count !== null) await this.signal("org_switch_denied_repeated", tenantId, "org_switch_denied_repeated", personId, undefined, count);
   }
 
+  /** Sender et signal til SAMME mottaker som lock-avgjørelsene (brukes av prompt-ledgeren: ÉN mottaker). Kaster aldri. */
+  async emit(kind: CompanyLockSignalKind, tenantId: string, code: string, personId?: string, deviceId?: string, count?: number): Promise<void> {
+    await this.signal(kind, tenantId, code, personId, deviceId, count);
+  }
+
   private async signal(kind: CompanyLockSignalKind, tenantId: string, code: string, personId?: string, deviceId?: string, count?: number): Promise<void> {
     const sink = this.options.signals;
     if (sink === undefined) return;

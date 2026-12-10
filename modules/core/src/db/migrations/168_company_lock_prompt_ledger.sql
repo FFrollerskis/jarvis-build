@@ -118,7 +118,8 @@ CREATE TABLE approval_prompt_events (
   CONSTRAINT approval_prompt_events_kind_ck CHECK (kind IN ('issued', 'approved', 'rejected', 'expired', 'superseded', 'rate_limited', 'suppressed')),
   CONSTRAINT approval_prompt_events_path_ck CHECK (path IN ('agent', 'human')),
   CONSTRAINT approval_prompt_events_persons_ck CHECK (char_length(approver_person_id) BETWEEN 1 AND 256 AND char_length(requester_person_id) BETWEEN 1 AND 256),
-  CONSTRAINT approval_prompt_events_tool_ck CHECK (tool_id ~ '^[a-z][a-z0-9_]{0,63}$' AND action ~ '^[a-z][a-z0-9_]{0,63}$'),
+  -- Verktøy-id-er kan ha bindestrek (`data-erasure`, `home-assistant`); handlinger kan ha punktum. Positivt mønster uten mellomrom: kun en identifikator, aldri fritekst.
+  CONSTRAINT approval_prompt_events_tool_ck CHECK (tool_id ~ '^[a-z][a-z0-9_-]{0,63}$' AND action ~ '^[a-z][a-z0-9_.-]{0,63}$'),
   CONSTRAINT approval_prompt_events_hash_ck CHECK (parameters_hash ~ '^[0-9a-f]{64}$'),
   CONSTRAINT approval_prompt_events_confirmation_ck CHECK (confirmation_id IS NULL OR confirmation_id ~ '^conf-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
   CONSTRAINT approval_prompt_events_expiry_ck CHECK ((kind = 'issued') = (expires_at IS NOT NULL)),

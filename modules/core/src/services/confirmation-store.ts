@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type pg from "pg";
-import { canonicalStringify, type IdentityContext, type JsonValue } from "@jarvis/contracts";
+import { canonicalStringify, type ApprovalPromptDenialCode, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { scanForSecrets } from "./secret-scan.ts";
 import { writeAudit } from "./audit-writer.ts";
+import type { PromptGuardPort } from "./approval-prompt-ledger.ts";
 
 /**
  * Del 3 (JARVIS-002/014): bundne bekreftelsesobjekter (se migrasjon 066). All logikk for hashing, binding, utløp og engangsforbruk bor HER,
@@ -93,11 +94,13 @@ export interface ProposeOptions {
 
 export type ProposeResult =
   | { ok: true; confirmation_id: string; reused: boolean; expires_at: string }
-  | { ok: false; reason: "confirmation_rejected"; confirmation_id: string };
+  | { ok: false; reason: "confirmation_rejected"; confirmation_id: string }
+  /** WP-MC4b (kun med `promptGuard`, flagget `JARVIS_MC_COMPANY_LOCK=enforce`): prompt-vakten nektet et NYTT prompt; INGEN bekreftelse er opprettet (ingen `confirmation_id`). */
+  | { ok: false; reason: ApprovalPromptDenialCode };
 
 export type ConfirmationCheck =
   | { ok: true; confirmation_id: string }
-  | { ok: false; reason: "confirmation_required" | "confirmation_pending" | "confirmation_rejected" | "confirmation_expired" | "confirmation_binding_mismatch"; confirmation_id?: string };
+  | { ok: false; reason: "confirmation_required" | "confirmation_pending" | "confirmation_rejected" | "confirmation_expired" | "confirmation_binding_mismatch" | ApprovalPromptDenialCode; confirmation_id?: string };
 
 /**
  * Det trusted lag utfører etter eierens godkjenning (`approveAndTake`). `taint_reasons` (WP-N1 F2-A1) er grunnene kortet ble opprettet med (ubetrodd output, handlingsnivå, `restricted_turn` fra en LÅST tur); godkjenningsruten leser dem til å
@@ -130,7 +133,11 @@ interface Row {
 }
 
 export class ConfirmationStore {
-  constructor(private readonly pool: pg.Pool, private readonly now: () => Date = () => new Date()) {}
+  /**
+   * `promptGuard` (WP-MC4b K4, flagget `JARVIS_MC_COMPANY_LOCK`): anti-MFA-fatigue-vakten og prompt-ledgeren. UTEN den (flagget AV) kjører butikken NØYAKTIG de gamle setningene og lagrer NØYAKTIG det gamle kortet (ingen ekstra lesing, skriving eller sammendragsfelt).
+   * `checkAndConsume`/`propose` er AGENT-stien (en modell, en agent eller et system utløser kortet) og kan nektes; `requestPending` er MENNESKE-stien (eierens egen autentiserte forespørsel) og nektes aldri.
+   */
+  constructor(private readonly pool: pg.Pool, private readonly now: () => Date = () => new Date(), private readonly promptGuard?: PromptGuardPort) {}
 
   /**
    * Kalles av executoren FØR en tainted handling. Ingen godkjent bekreftelse -> opprett/gjenbruk en PENDING og avvis. En godkjent og
@@ -151,6 +158,7 @@ export class ConfirmationStore {
       if (row) {
         if (row.expires_at.getTime() <= now.getTime()) {
           await client.query("UPDATE action_confirmations SET status = 'expired' WHERE confirmation_id = $1 AND status <> 'consumed'", [row.confirmation_id]);
+          await this.promptGuard?.outcomeOn(client, who.tenant_id, row.confirmation_id, "expired");
         } else if (row.status === "rejected") {
           return { ok: false, reason: "confirmation_rejected", confirmation_id: row.confirmation_id } as const;
         } else if (row.status === "pending") {
@@ -177,17 +185,24 @@ export class ConfirmationStore {
         }
       }
       // Ingen gyldig bekreftelse: opprett en ny PENDING bundet til dette kallet.
+      // WP-MC4b (kun med `promptGuard`): AGENT-stien kan nektes av anti-MFA-fatigue-vakten FØR noe opprettes (rate per godkjenner, nedkjøling etter avvist/ubesvart); ingen bekreftelse finnes da.
+      const guard = this.promptGuard;
+      if (guard !== undefined) {
+        const admitted = await guard.admitOn(client, call, who, "agent");
+        if (!admitted.ok) return { ok: false, reason: admitted.code } as const;
+      }
       const id = `conf-${randomUUID()}`;
       const nonce = randomBytes(16).toString("hex");
       const expires = new Date(now.getTime() + CONFIRMATION_TTL_MS);
       // D-382: selve kallet (scope-bundne parametre fra trusted lag) lagres slik at eierens godkjenning kan UTFØRE det i
       // deterministisk kode (`approveAndTake`). Bindingen over kanonisk kall + utløp + nonce verifiseres på nytt før utførelse.
+      const summary = guard === undefined ? summarizeCall(call, taintReasons) : { ...(summarizeCall(call, taintReasons) as Record<string, JsonValue>), approval: { ...guard.viewOf(call, who) } };
       await client.query(
         `INSERT INTO action_confirmations
            (confirmation_id, tenant_id, person_id, device_id, session_id, tool_id, action, call_fingerprint, binding_hash, nonce, summary, taint_reasons, expires_at, parameters)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
         [id, who.tenant_id, who.person_id, who.device_id ?? null, who.session_id ?? null, call.tool_id, call.action, fingerprint,
-          bindingHash(fingerprint, expires.toISOString(), nonce), nonce, JSON.stringify(summarizeCall(call, taintReasons)), taintReasons, expires,
+          bindingHash(fingerprint, expires.toISOString(), nonce), nonce, JSON.stringify(summary), taintReasons, expires,
           JSON.stringify(call.parameters)]
       );
       await writeAudit(client, { tenant_id: who.tenant_id, person_id: who.person_id, ...(who.session_id ? { session_id: who.session_id } : {}), ...(who.device_id ? { device_id: who.device_id } : {}) }, {
@@ -196,6 +211,7 @@ export class ConfirmationStore {
         action: call.action,
         payload: { confirmation_id: id, taint_reasons: taintReasons }
       });
+      await guard?.issuedOn(client, call, who, "agent", { confirmation_id: id, expires_at: expires });
       return { ok: false, reason: "confirmation_required", confirmation_id: id } as const;
     });
   }
@@ -229,16 +245,26 @@ export class ConfirmationStore {
       if (row) {
         if (row.expires_at.getTime() <= now.getTime()) {
           await client.query("UPDATE action_confirmations SET status = 'expired' WHERE confirmation_id = $1 AND status IN ('pending', 'rejected')", [row.confirmation_id]);
+          await this.promptGuard?.outcomeOn(client, who.tenant_id, row.confirmation_id, "expired");
         } else if (row.status === "rejected") {
           return { ok: false, reason: "confirmation_rejected", confirmation_id: row.confirmation_id } as const;
         } else {
           return { ok: true, confirmation_id: row.confirmation_id, reused: true, expires_at: row.expires_at.toISOString() } as const;
         }
       }
+      // WP-MC4b (kun med `promptGuard`): forslagsveien er AGENT-stien (AI-rådet er en modell) og kan nektes av prompt-vakten FØR noe opprettes.
+      const guard = this.promptGuard;
+      if (guard !== undefined) {
+        const admitted = await guard.admitOn(client, call, who, "agent");
+        if (!admitted.ok) return { ok: false, reason: admitted.code } as const;
+      }
       const id = `conf-${randomUUID()}`;
       const nonce = randomBytes(16).toString("hex");
       const expires = new Date(now.getTime() + ttl);
-      const summary = { ...(summarizeCall(call, taintReasons) as Record<string, JsonValue>), ...(options.context !== undefined ? { context: options.context } : {}) };
+      const summary = {
+        ...(summarizeCall(call, taintReasons) as Record<string, JsonValue>), ...(options.context !== undefined ? { context: options.context } : {}),
+        ...(guard !== undefined ? { approval: { ...guard.viewOf(call, who) } } : {})
+      };
       await client.query(
         `INSERT INTO action_confirmations
            (confirmation_id, tenant_id, person_id, device_id, session_id, tool_id, action, call_fingerprint, binding_hash, nonce, summary, taint_reasons, expires_at, parameters)
@@ -254,6 +280,7 @@ export class ConfirmationStore {
         action: call.action,
         payload: { confirmation_id: id, taint_reasons: taintReasons, proposed: true, ...(typeof origin === "string" ? { source: origin } : {}), ...(typeof councilId === "string" ? { council_id: councilId } : {}) }
       });
+      await guard?.issuedOn(client, call, who, "agent", { confirmation_id: id, expires_at: expires });
       return { ok: true, confirmation_id: id, reused: false, expires_at: expires.toISOString() } as const;
     });
   }
@@ -278,15 +305,21 @@ export class ConfirmationStore {
       );
       const existing = found.rows[0] as { confirmation_id: string; expires_at: Date } | undefined;
       if (existing) return { confirmation_id: existing.confirmation_id, expires_at: existing.expires_at.toISOString(), created: false };
+      // WP-MC4b (kun med `promptGuard`): MENNESKE-stien (eierens egen autentiserte forespørsel) nektes ALDRI av vakten (D-41: et menneske kan alltid spørre seg selv på nytt, også etter en avvisning). Vakten registrerer kun at et
+      // avvist/ubesvart prompt er avløst; resultatet leses bevisst ikke (en slik sti har ingen nektelse).
+      const guard = this.promptGuard;
+      if (guard !== undefined) await guard.admitOn(client, call, who, "human");
       const id = `conf-${randomUUID()}`;
       const nonce = randomBytes(16).toString("hex");
       const expires = new Date(now.getTime() + CONFIRMATION_TTL_MS);
+      const baseSummary = summarizeCall(call, reasons, display);
+      const summary = guard === undefined ? baseSummary : { ...(baseSummary as Record<string, JsonValue>), approval: { ...guard.viewOf(call, who) } };
       await client.query(
         `INSERT INTO action_confirmations
            (confirmation_id, tenant_id, person_id, device_id, session_id, tool_id, action, call_fingerprint, binding_hash, nonce, summary, taint_reasons, expires_at, parameters)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
         [id, who.tenant_id, who.person_id, who.device_id ?? null, who.session_id ?? null, call.tool_id, call.action, fingerprint,
-          bindingHash(fingerprint, expires.toISOString(), nonce), nonce, JSON.stringify(summarizeCall(call, reasons, display)), reasons, expires,
+          bindingHash(fingerprint, expires.toISOString(), nonce), nonce, JSON.stringify(summary), reasons, expires,
           JSON.stringify(call.parameters)]
       );
       await writeAudit(client, { tenant_id: who.tenant_id, person_id: who.person_id, ...(who.session_id ? { session_id: who.session_id } : {}), ...(who.device_id ? { device_id: who.device_id } : {}) }, {
@@ -295,6 +328,7 @@ export class ConfirmationStore {
         action: call.action,
         payload: { confirmation_id: id, taint_reasons: reasons, requested_by: "owner" }
       });
+      await guard?.issuedOn(client, call, who, "human", { confirmation_id: id, expires_at: expires });
       return { confirmation_id: id, expires_at: expires.toISOString(), created: true };
     });
   }
@@ -378,6 +412,7 @@ export class ConfirmationStore {
         action: row.action,
         payload: { confirmation_id: row.confirmation_id, binding_hash: row.binding_hash, executes: true }
       });
+      await this.promptGuard?.outcomeOn(client, decider.tenant_id, row.confirmation_id, "approved");
       return { confirmation_id: row.confirmation_id, tool_id: row.tool_id, action: row.action, parameters: row.parameters, taint_reasons: Array.isArray(row.taint_reasons) ? row.taint_reasons : [] };
     });
   }
@@ -414,6 +449,7 @@ export class ConfirmationStore {
           type: `confirmation.${decision === "approve" ? "approved" : "rejected"}`,
           payload: { confirmation_id: confirmationId }
         });
+        await this.promptGuard?.outcomeOn(client, decider.tenant_id, confirmationId, decision === "approve" ? "approved" : "rejected");
       }
       return ok;
     });

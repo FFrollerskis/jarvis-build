@@ -527,14 +527,18 @@ export class MeshToolExecutor {
           ? await gate.checkAndConsume({ tool_id: mapped.tool_id, action: mapped.action, parameters: parameters as Record<string, JsonValue> }, identity, reasons)
           : ({ ok: false, reason: "confirmation_unavailable" } as { ok: false; reason: string; confirmation_id?: string });
         if (!check.ok) {
+          // WP-MC4b (anti-MFA-fatigue, kun med flagget `JARVIS_MC_COMPANY_LOCK=enforce`): prompt-vakten nektet et NYTT prompt, så INGEN bekreftelse er opprettet. Meldingen sier det som det er (ikke «lagt til bekreftelse»), og modellen skal ikke prøve igjen nå.
+          const promptBlocked = check.reason === "approval_prompt_rate_limited" || check.reason === "approval_prompt_suppressed";
           return {
             tool_call_id: call.tool_call_id, tool_name: call.tool_name, execution_id: "none",
             success: false,
             output: {
-              confirmation_required: true,
+              confirmation_required: !promptBlocked,
               confirmation_id: check.confirmation_id ?? null,
               status: check.reason,
-              message: check.reason === "confirmation_rejected"
+              message: promptBlocked
+                ? "Det er sendt for mange godkjenningsforespørsler nylig (eller denne ble nylig avvist eller ikke besvart), så ingen ny forespørsel er sendt. Ikke prøv igjen nå - spør hva eieren vil i stedet."
+                : check.reason === "confirmation_rejected"
                 ? "Tobias avviste denne handlingen. Ikke prøv igjen - spør hva han vil i stedet."
                 : "Handlingen er lagt til bekreftelse. Forklar Tobias kort hva som vil skje og be ham godkjenne (knapp i chatten/dashbordet). Når han godkjenner, utføres handlingen automatisk - kall IKKE verktøyet på nytt."
             },

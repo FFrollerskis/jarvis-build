@@ -10,6 +10,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { hashApprovalParameters } from "./approval.ts";
+import { approvalBindingRule } from "./approval-v2.ts";
 import { canonicalStringify } from "./canonical.ts";
 import type { JsonValue } from "./capability.ts";
 import { MC_ORG_SESSIONS_ENV, orgSessionsEnabled } from "./org-session.ts";
@@ -512,6 +513,30 @@ export function promptParametersHash(parameters: Record<string, JsonValue>): str
  * listen (en `parameters`-nøkkel eller en annen fritekstnøkkel er et brudd). Brukes av testene som beviser innholdet.
  */
 export const APPROVAL_PROMPT_VIEW_KEYS = ["organization", "action", "target", "amount_minor", "currency"] as const;
+
+export interface ApprovalPromptView {
+  readonly organization: string;
+  readonly action: string;
+  readonly target: string | null;
+  readonly amount_minor: number | null;
+  readonly currency: string | null;
+}
+
+/**
+ * Visningsformen for et prompt (K4 c), utledet av SAMME deterministiske binding som en godkjenning signeres mot (`approvalBindingRule`: beløp/valuta/mål fra PARAMETRENE, aldri fra en påstand). Organisasjonen er tenanten, handlingen er `verktøy.handling`; en handling uten bindingsregel
+ * (eller med parametre som ikke bærer en gyldig binding) har `null` for mål/beløp/valuta. Rå parametre er ALDRI med (kun den utledede bindingen: mål er en digest eller en tenant-id, aldri et kontonummer). Ren og deterministisk; et sammendrag er aldri en grunn til å feile en handling.
+ * Samme form og samme utledning som `classDApprovalSummary` (tool-gateway); en paritetstest låser at de ikke kan drive fra hverandre.
+ */
+export function approvalPromptView(input: { readonly tenant_id: string; readonly tool_id: string; readonly action: string; readonly parameters: Readonly<Record<string, JsonValue>> }): ApprovalPromptView {
+  let binding: { amount: number | null; currency: string | null; target: string | null } | null = null;
+  try {
+    binding = approvalBindingRule(input.tool_id, input.action)?.extract(input.parameters) ?? null;
+  } catch {
+    binding = null;
+  }
+  return { organization: input.tenant_id, action: `${input.tool_id}.${input.action}`, target: binding?.target ?? null, amount_minor: binding?.amount ?? null, currency: binding?.currency ?? null };
+}
+
 export function approvalPromptViewProblems(view: unknown): readonly string[] {
   if (typeof view !== "object" || view === null || Array.isArray(view)) return ["not_an_object"];
   const problems: string[] = [];
