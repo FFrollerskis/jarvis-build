@@ -60,6 +60,13 @@ describe("A: argumentparsing", () => {
       ["contact-cancel-change", "--tenant", TENANT, "--code", CANCEL_CODE], ["contact-add", "--tenant", TENANT, "--person", "p", "--kind", "sms", "--secret-key", "RECOVERY_CONTACT_P1"], ["contact-add", "--tenant", TENANT, "--person", "p", "--kind", "sms", "--secret-key", recoveryContactSecretKey(TENANT, "p").toLowerCase()]
     ];
     for (const argv of bad) expect(() => parseRecoveryCliArgs(argv), argv.join(" ")).toThrow(RecoveryCliUsageError);
+    // fiks-runde 1 (B-L2/F-E): en recovery-billett kan kun bære en ekte brukerenhet; tjeneste-, port- og skriptklienter (og `legacy_unknown`) avvises, ekte brukerenheter går
+    for (const kind of ["service", "api_client", "voice_gateway", "telegram_gateway", "legacy_unknown"]) {
+      expect(() => parseRecoveryCliArgs(["complete", "--tenant", TENANT, "--recovery", RECOVERY, "--device-kind", kind]), kind).toThrow(RecoveryCliUsageError);
+    }
+    for (const kind of ["iphone", "watch", "mac", "windows", "web_browser"]) {
+      expect(parseRecoveryCliArgs(["complete", "--tenant", TENANT, "--recovery", RECOVERY, "--device-kind", kind]).flags["device-kind"], kind).toBe(kind);
+    }
     expect(parseRecoveryCliArgs(["status"]).flags).toEqual({});
     expect(parseRecoveryCliArgs(["approve-signed", "--tenant", TENANT, "--recovery", RECOVERY, "--stdin"]).stdin).toBe(true);
   });

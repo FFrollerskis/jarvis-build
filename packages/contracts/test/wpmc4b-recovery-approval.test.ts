@@ -6,9 +6,13 @@ import {
   RECOVERY_APPROVAL_MAX_CLOCK_SKEW_MS,
   RECOVERY_APPROVAL_MAX_TTL_MS,
   RECOVERY_APPROVER_KINDS,
+  RECOVERY_APPROVER_RECHECK_CODES,
+  RECOVERY_TICKET_DEVICE_KINDS,
   evaluateRecoveryApproval,
+  recheckRecoveryApprover,
   recoveryApprovalPayloadOf,
   recoveryApprovalSigningBytes,
+  recoveryTicketDeviceKindAllowed,
   signRecoveryApproval,
   type RecoveryApprovalPayload,
   type RecoveryApprovalTarget,
@@ -151,5 +155,66 @@ describe("B: vurderingen (fast rekkefølge, første brudd vinner)", () => {
       "input_invalid", "payload_invalid", "request_mismatch", "recovery_not_awaiting", "approver_is_subject", "approver_role_invalid", "device_not_registered", "device_tenant_mismatch", "device_not_owned_by_approver",
       "device_revoked", "device_not_trusted", "device_kind_not_allowed", "bad_signature", "issued_at_invalid", "issued_in_future", "approval_expired", "ttl_too_long"
     ]);
+  });
+});
+
+describe("C: godkjenneren revurderes PÅ FULLFØRINGSTIDSPUNKTET (fiks-runde 1, A-M3/B-L2; fast rekkefølge, første brudd vinner)", () => {
+  const FP = "f".repeat(64);
+  const recheck = (over: { kind?: "lost_device" | "succession"; facts?: RecoveryApproverFacts; fingerprint?: string | null; device?: string; person?: string } = {}): string => {
+    const verdict = recheckRecoveryApprover({
+      kind: over.kind ?? "lost_device", approver_person_id: over.person ?? "p-owner", approving_device_id: over.device ?? "d-owner", approver_key_fingerprint: Object.hasOwn(over, "fingerprint") ? (over.fingerprint as string | null) : FP, facts: over.facts ?? facts(), now_ms: NOW
+    });
+    return verdict.ok ? "ok" : verdict.code;
+  };
+
+  it("en godkjenner som fortsatt har rollen og en tillitsfull, urørt enhet er ok (org-eier for en vanlig recovery, custodian for succession)", () => {
+    expect(recheck()).toBe("ok");
+    expect(recheck({ kind: "succession", facts: facts({}, "custodian") })).toBe("ok");
+    for (const kind of ["iphone", "watch", "mac", "windows", "web_browser"]) expect(recheck({ facts: facts({ device_kind: kind }) }), kind).toBe("ok");
+  });
+
+  it("rollen: en godkjenner som ikke lenger er org-eier (null, custodian) eller custodian (null, org-eier) mister godkjenningen (R5/F-C)", () => {
+    expect(recheck({ facts: facts({}, null) })).toBe("approver_role_lost");
+    expect(recheck({ facts: facts({}, "custodian") })).toBe("approver_role_lost");
+    expect(recheck({ kind: "succession", facts: facts({}, null) })).toBe("approver_role_lost");
+    expect(recheck({ kind: "succession", facts: facts({}, "org_owner") })).toBe("approver_role_lost");
+    // rollen avgjøres FØR enheten: en tilbakekalt enhet hos en som i tillegg har mistet rollen gir rolletapet
+    expect(recheck({ facts: facts({ revoked: true }, null) })).toBe("approver_role_lost");
+  });
+
+  it("enheten: mangler, er en annen enhet eller person, eller har fått en ANNEN nøkkel enn den som signerte, er `approver_device_missing`; tilbakekalt er `approver_device_revoked`", () => {
+    expect(recheck({ facts: facts(null) })).toBe("approver_device_missing");
+    expect(recheck({ facts: facts({ device_id: "d-annen" }) })).toBe("approver_device_missing");
+    expect(recheck({ facts: facts({ person_id: "p-annen" }) })).toBe("approver_device_missing");
+    expect(recheck({ facts: facts({ key_fingerprint: "e".repeat(64) }) })).toBe("approver_device_missing");
+    expect(recheck({ facts: facts({ key_fingerprint: null }) })).toBe("approver_device_missing");
+    expect(recheck({ facts: facts({ revoked: true }) })).toBe("approver_device_revoked");
+    // en godkjenning uten lagret avtrykk (eldre rad) kan ikke sammenlignes: da gjelder kun at enheten har en nøkkel
+    expect(recheck({ fingerprint: null })).toBe("ok");
+    expect(recheck({ fingerprint: null, facts: facts({ key_fingerprint: null }) })).toBe("approver_device_missing");
+  });
+
+  it("tillit: en enhet nedgradert til limited eller tilbakekalt i tillitstilstanden, eller uten tillitsfakta, teller ikke lenger (F-D)", () => {
+    expect(recheck({ facts: facts({ trust: { ...trusted, state: "limited" } }) })).toBe("approver_device_not_trusted");
+    expect(recheck({ facts: facts({ trust: { ...trusted, state: "revoked" } }) })).toBe("approver_device_not_trusted");
+    expect(recheck({ facts: facts({ trust: null }) })).toBe("approver_device_not_trusted");
+  });
+
+  it("enhetstypen: en gateway-, tjeneste-, skript- eller ukjent enhetstype teller ikke (samme lukkede tabell som godkjenningen)", () => {
+    for (const kind of ["voice_gateway", "telegram_gateway", "api_client", "service", "legacy_unknown", "tablet", "", null, undefined, 3]) expect(recheck({ facts: facts({ device_kind: kind }) }), String(kind)).toBe("approver_device_kind_not_allowed");
+  });
+
+  it("rekkefølgen er fast: rolle, enhet funnet, tilbakekalt, nøkkel, tillit, enhetstype", () => {
+    expect(recheck({ facts: facts({ device_id: "d-annen", revoked: true, trust: { ...trusted, state: "limited" }, device_kind: "service" }) })).toBe("approver_device_missing");
+    expect(recheck({ facts: facts({ revoked: true, trust: { ...trusted, state: "limited" }, device_kind: "service" }) })).toBe("approver_device_revoked");
+    expect(recheck({ facts: facts({ trust: { ...trusted, state: "limited" }, device_kind: "service" }) })).toBe("approver_device_not_trusted");
+    expect(recheck({ facts: facts({ device_kind: "service" }) })).toBe("approver_device_kind_not_allowed");
+    expect([...RECOVERY_APPROVER_RECHECK_CODES]).toEqual(["approver_role_lost", "approver_device_missing", "approver_device_revoked", "approver_device_not_trusted", "approver_device_kind_not_allowed"]);
+  });
+
+  it("recovery-billetten kan KUN bære en ekte brukerenhet (samme tabell som andre-enhet), aldri en tjeneste-, port- eller skriptklient og aldri `legacy_unknown`", () => {
+    expect([...RECOVERY_TICKET_DEVICE_KINDS]).toEqual(["iphone", "mac", "windows", "web_browser", "watch"]);
+    for (const kind of RECOVERY_TICKET_DEVICE_KINDS) expect(recoveryTicketDeviceKindAllowed(kind), kind).toBe(true);
+    for (const kind of ["service", "api_client", "voice_gateway", "telegram_gateway", "legacy_unknown", "tablet", "", null, undefined, 3, {}]) expect(recoveryTicketDeviceKindAllowed(kind), String(kind)).toBe(false);
   });
 });

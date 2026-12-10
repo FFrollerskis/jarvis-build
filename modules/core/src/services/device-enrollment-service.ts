@@ -489,6 +489,14 @@ export class DeviceEnrollmentService {
   }
 }
 
+/**
+ * Det som trengs for å skrive en billett: en pool (billetten er en egen transaksjon, som eier-CLI-en) ELLER en klient midt i kallerens transaksjon (fiks-runde 1: recovery-fullføringen skriver billetten og fullføringen ATOMISK, så en feil etter billetten aldri etterlater en
+ * billett uten fullføring). `pg.Pool` og `pg.PoolClient` oppfyller begge.
+ */
+export interface EnrollmentTicketWriter {
+  query(text: string, values: unknown[]): Promise<unknown>;
+}
+
 export interface CreatedEnrollmentTicket {
   /** Vises ÉN gang, på eierens egen terminal. Lagres aldri - databasen har kun SHA-256. */
   ticket: string;
@@ -506,7 +514,7 @@ export interface CreatedEnrollmentTicket {
  * kjørte kommandoen», ikke «du klarte å nå en HTTP-port».
  */
 export async function createEnrollmentTicket(
-  adminPool: pg.Pool,
+  adminPool: EnrollmentTicketWriter,
   input: {
     tenant_id: string; person_id: string; device_id?: string; ttl_minutes?: number;
     /**

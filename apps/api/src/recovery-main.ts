@@ -54,7 +54,7 @@ try {
   const secretProvider = new FallbackSecretProvider(new InfisicalSecretProvider(), new EnvSecretProvider());
   const composed = composeRecovery({ pool, env, trust, secretProvider });
   const admin = new RecoveryAdminService({ adminPool, runtime: composed.service, identity: new UnavailableIdentityRecoveryPort(), signals: composed.signals, trustPolicy: trust.policy });
-  const succession = new SuccessionService({ adminPool, runtime: composed.service, recoveryEnabled: recoveryMode(env) === "on" });
+  const succession = new SuccessionService({ adminPool, runtime: composed.service, recoveryEnabled: recoveryMode(env) === "on", trustPolicy: trust.policy });
   process.exitCode = await runRecoveryCli(process.argv.slice(2), {
     adminPool,
     recovery: composed.service,

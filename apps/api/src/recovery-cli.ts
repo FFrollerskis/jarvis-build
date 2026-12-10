@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
 import {
-  ENROLLABLE_DEVICE_KINDS, RECOVERY_CONTACT_SECRET_KEY_RE, RECOVERY_VERIFICATION_STEPS, SUCCESSION_CAPABILITIES, SUCCESSION_PROOF_KINDS, SUCCESSION_TRIGGERS, isSelfServiceRecoveryKind, isValidTenantIdInput, recoveryContactSecretKeys,
+  RECOVERY_CONTACT_SECRET_KEY_RE, RECOVERY_TICKET_DEVICE_KINDS, RECOVERY_VERIFICATION_STEPS, SUCCESSION_CAPABILITIES, SUCCESSION_PROOF_KINDS, SUCCESSION_TRIGGERS, isSelfServiceRecoveryKind, isValidTenantIdInput, recoveryContactSecretKeys,
   type EnrollableDeviceKind, type RecoveryChannelKind
 } from "@jarvis/contracts";
 import type { RecoveryAdminService, RecoveryContactService, RecoveryService, SuccessionService } from "@jarvis/core";
@@ -139,7 +139,8 @@ export function parseRecoveryCliArgs(argv: readonly string[]): RecoveryCliArgs {
     const known = command.startsWith("contact") ? ["sms", "telegram"] : ["lost_device", "new_passkey", "account_recovery"];
     if (!known.includes(flags["kind"])) throw new RecoveryCliUsageError(`--kind må være ${known.join(", ")}`);
   }
-  if (flags["device-kind"] !== undefined && !(ENROLLABLE_DEVICE_KINDS as readonly string[]).includes(flags["device-kind"])) throw new RecoveryCliUsageError(`--device-kind må være en av ${ENROLLABLE_DEVICE_KINDS.join(", ")}`);
+  // Kun ekte brukerenheter (samme lukkede tabell som andre-enhet): en tjeneste-, port- eller skriptklient kan aldri bli enheten en gjenopprettet person får tilbake.
+  if (flags["device-kind"] !== undefined && !(RECOVERY_TICKET_DEVICE_KINDS as readonly string[]).includes(flags["device-kind"])) throw new RecoveryCliUsageError(`--device-kind må være en av ${RECOVERY_TICKET_DEVICE_KINDS.join(", ")}`);
   if (flags["trigger"] !== undefined && !(SUCCESSION_TRIGGERS as readonly string[]).includes(flags["trigger"])) throw new RecoveryCliUsageError(`--trigger må være en av ${SUCCESSION_TRIGGERS.join(", ")}`);
   if (flags["proof-kind"] !== undefined && !(SUCCESSION_PROOF_KINDS as readonly string[]).includes(flags["proof-kind"])) throw new RecoveryCliUsageError(`--proof-kind må være en av ${SUCCESSION_PROOF_KINDS.join(", ")}`);
   for (const key of ["days", "cooling-off-s", "ttl-minutes"]) {

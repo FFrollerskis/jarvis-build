@@ -14,6 +14,7 @@ import {
   recoveryAuditPayload,
   secondDeviceKindAllowed,
   simulateSuccession,
+  type DeviceTrustPolicy,
   type RecoveryState,
   type SuccessionCapability,
   type SuccessionCapabilityCode,
@@ -24,6 +25,7 @@ import {
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
 import { fingerprintPem } from "./device-service.ts";
+import { recheckStoredApproval } from "./recovery-approver-facts.ts";
 import type { RecoveryRequestDenial, RecoveryService } from "./recovery-service.ts";
 
 /**
@@ -71,6 +73,8 @@ export interface SuccessionServiceOptions {
   readonly recoveryEnabled: boolean;
   /** Millisekunder siden epoke (standard for `simulate`). Injiserbar for test og tørrkjøring. */
   readonly clock?: (() => number) | undefined;
+  /** Tillitspolicyen for revurderingen av custodianenes enheter ved fullføring (standard: den innebygde, samme som godkjenningen). */
+  readonly trustPolicy?: DeviceTrustPolicy | undefined;
 }
 
 const OPEN_STATES = "('requested', 'notifying', 'cooling_off', 'awaiting_approval', 'approved')";
@@ -313,14 +317,18 @@ export class SuccessionService {
         if (!isSuccessionTrigger(row.succession_trigger) || !isSuccessionProofKind(row.proof_kind) || !isSuccessionProofRef(row.proof_ref)) return { ok: false, code: "proof_invalid" };
         const enabled = await client.query("SELECT 1 FROM succession_tenants WHERE tenant_id = $1 AND enabled", [tenantId]);
         if ((enabled.rowCount ?? 0) !== 1) return { ok: false, code: "tenant_not_enabled" };
-        // Kvorumet på nytt: godkjennerne er custodians som fortsatt er AKTIVE og som godkjente fra en enhet som IKKE er tilbakekalt siden (tidsløpet mot tilbakekalling), og de er distinkte personer med distinkte nøkler (unike indekser i databasen; her et eksplisitt andre lås).
-        const approvers = (await client.query(
-          `SELECT substr(a.approver_ref, 8) AS person_id, a.approver_key_fingerprint AS fingerprint
-             FROM recovery_approvals a JOIN succession_custodians c ON c.tenant_id = a.tenant_id AND c.person_id = substr(a.approver_ref, 8) AND c.status = 'active'
-             JOIN devices d ON d.tenant_id = a.tenant_id AND d.device_id = a.approving_device_id AND d.revoked_at IS NULL
-            WHERE a.tenant_id = $1 AND a.recovery_id = $2 AND a.decision = 'approve' AND a.approver_kind = 'custodian' ORDER BY a.approver_ref`,
+        // Kvorumet på nytt (fiks-runde 1, A-M3): godkjennerne REVURDERES NÅ (`recheckRecoveryApprover` via `recheckStoredApproval`; radene låses med `FOR SHARE`, så en samtidig fjerning eller nedgradering venter): personen er FORTSATT en aktiv custodian (og succession er aktivert),
+        // enheten finnes med samme nøkkel, er ikke tilbakekalt og er fortsatt tillitsfull, og typen er en ekte brukerenhet. Så må de være distinkte personer med distinkte nøkler (unike indekser i databasen; her et eksplisitt andre lås).
+        const approvals = (await client.query(
+          "SELECT approver_ref, approver_key_fingerprint, approving_device_id FROM recovery_approvals WHERE tenant_id = $1 AND recovery_id = $2 AND decision = 'approve' AND approver_kind = 'custodian' ORDER BY approver_ref",
           [tenantId, recoveryId]
-        )).rows as Array<{ person_id: string; fingerprint: string | null }>;
+        )).rows as Array<{ approver_ref: string; approver_key_fingerprint: string | null; approving_device_id: string | null }>;
+        const approvers: Array<{ person_id: string; fingerprint: string | null }> = [];
+        const nowMs = this.nowMs();
+        for (const approval of approvals) {
+          const verdict = await recheckStoredApproval(client, { tenant_id: tenantId, kind: "succession", approval, now_ms: nowMs, trustPolicy: this.options.trustPolicy });
+          if (verdict.ok) approvers.push({ person_id: approval.approver_ref.slice("person:".length), fingerprint: approval.approver_key_fingerprint });
+        }
         const persons = [...new Set(approvers.map((a) => a.person_id))];
         const keys = new Set(approvers.map((a) => a.fingerprint).filter((fp): fp is string => fp !== null));
         if (persons.length < SUCCESSION_MIN_CUSTODIANS || keys.size < SUCCESSION_MIN_CUSTODIANS) return { ok: false, code: "quorum_lost" };

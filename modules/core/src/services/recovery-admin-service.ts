@@ -11,12 +11,15 @@ import {
   orgLifecycleCapabilities,
   recoveryApprovalPayloadOf,
   recoveryApprovalSigningBytes,
+  recheckRecoveryApprover,
   recoveryAuditPayload,
   recoverySignalOf,
+  recoveryTicketDeviceKindAllowed,
   type DeviceTrustPolicy,
   type EnrollableDeviceKind,
   type IdentityRecoveryPort,
   type RecoveryApprovalDenialCode,
+  type RecoveryApproverRecheckCode,
   type RecoveryCompletionAction,
   type RecoveryKind,
   type RecoverySignalKind,
@@ -27,8 +30,8 @@ import {
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
 import { assertEd25519PublicKeyPem, fingerprintPem } from "./device-service.ts";
-import { postureEvidenceAggSql } from "./device-trust-gate.ts";
 import { createEnrollmentTicket } from "./device-enrollment-service.ts";
+import { DEVICE_SQL, ROLE_SQL, recheckStoredApproval, type DeviceRow, type RoleFacts } from "./recovery-approver-facts.ts";
 import type { RecoveryService } from "./recovery-service.ts";
 
 /**
@@ -47,7 +50,7 @@ export type OperatorOutcome = { readonly ok: true; readonly state: RecoveryState
 
 export type CompleteOutcome =
   | { readonly ok: true; readonly action: RecoveryCompletionAction; readonly ticket?: { readonly secret: string; readonly expires_at: Date } }
-  | { readonly ok: false; readonly code: "not_found" | "not_approved" | "wrong_kind" | "membership_changed" | "approver_device_revoked" | "ticket_failed" | "idp_unavailable" | "idp_failed" | "device_kind_required" | "rejected_by_database" };
+  | { readonly ok: false; readonly code: "not_found" | "not_approved" | "wrong_kind" | "membership_changed" | RecoveryApproverRecheckCode | "ticket_failed" | "idp_unavailable" | "idp_failed" | "device_kind_required" | "device_kind_not_allowed" | "busy" | "rejected_by_database" };
 
 export interface RecoveryAdminServiceOptions {
   /** ADMIN-poolen (kun ops-CLI). Skriver godkjenninger og fullfører. */
@@ -59,6 +62,8 @@ export interface RecoveryAdminServiceOptions {
   readonly trustPolicy?: DeviceTrustPolicy | undefined;
   /** Millisekunder siden epoke (godkjenningens tidsvindu). Injiserbar for test. */
   readonly clock?: (() => number) | undefined;
+  /** Hvor lenge en fullføring venter på radlåsen til en annen fullføring før den gir `busy` (standard 10 000 ms). */
+  readonly lockTimeoutMs?: number | undefined;
 }
 
 interface TargetRow {
@@ -71,16 +76,9 @@ interface TargetRow {
 }
 
 const TARGET_SQL = "SELECT tenant_id, recovery_id, person_id, kind, state, verification_steps FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2 FOR UPDATE";
-const DEVICE_SQL = `SELECT d.device_id, d.tenant_id, d.person_id, d.device_kind, d.revoked_at, d.public_key_pem, d.trust_state, d.device_kind_source, ${postureEvidenceAggSql("d.tenant_id", "d.device_id")} AS evidence
-  FROM devices d WHERE d.tenant_id = $1 AND d.device_id = $2 FOR SHARE`;
-const ROLE_SQL = `SELECT
-  (EXISTS (SELECT 1 FROM person_tenants pt WHERE pt.tenant_id = $1 AND pt.person_id = $2 AND pt.status = 'active' AND 'owner' = ANY(pt.org_roles))
-   OR EXISTS (SELECT 1 FROM organizations o WHERE o.tenant_id = $1 AND o.owner_person_id = $2)) AS is_owner,
-  (EXISTS (SELECT 1 FROM succession_custodians c WHERE c.tenant_id = $1 AND c.person_id = $2 AND c.status = 'active')
-   AND EXISTS (SELECT 1 FROM succession_tenants s WHERE s.tenant_id = $1 AND s.enabled)) AS is_custodian`;
-// Tidsløpet mot tilbakekalling (fullføring): en godkjenning teller KUN så lenge godkjennerens enhet fortsatt finnes og ikke er tilbakekalt (operatørens egen NAS-godkjenning har ingen enhet og teller alltid). Tilbakekalles enheten mellom godkjenningen og fullføringen, nektes fullføringen.
-const VALID_APPROVALS_SQL = `SELECT count(*)::int AS valid FROM recovery_approvals a LEFT JOIN devices d ON d.tenant_id = a.tenant_id AND d.device_id = a.approving_device_id
-  WHERE a.tenant_id = $1 AND a.recovery_id = $2 AND a.decision = 'approve' AND (a.approver_kind = 'operator' OR (d.device_id IS NOT NULL AND d.revoked_at IS NULL))`;
+// Tidsløpet mot tilbakekalling og endret rolle (fullføring): en godkjenning teller KUN så lenge godkjenneren FORTSATT har rollen og enheten fortsatt finnes, er den samme nøkkelen, ikke er tilbakekalt og fortsatt er tillitsfull (`recheckRecoveryApprover`; operatørens egen NAS-godkjenning har
+// ingen rolle eller enhet og teller alltid). Alle radene som avgjør dette leses med `FOR SHARE` i fullføringens transaksjon, så en samtidig nedgradering venter til fullføringen er ferdig (da skjedde den ETTER fullføringen).
+const APPROVALS_SQL = "SELECT approver_kind, approver_ref, approver_key_fingerprint, approving_device_id FROM recovery_approvals WHERE tenant_id = $1 AND recovery_id = $2 AND decision = 'approve' ORDER BY decided_at, approval_id";
 const COUNT_SQL = `SELECT count(*) FILTER (WHERE decision = 'approve')::int AS approve, count(*) FILTER (WHERE decision = 'deny')::int AS deny FROM recovery_approvals WHERE tenant_id = $1 AND recovery_id = $2`;
 const MEMBER_SQL = `SELECT pt.status, (pt.valid_from IS NULL OR pt.valid_from <= now()) AS started, (pt.valid_to IS NULL OR pt.valid_to > now()) AS not_expired, org.lifecycle_state, (org.tenant_id IS NOT NULL) AS has_profile
   FROM person_tenants pt LEFT JOIN organizations org ON org.tenant_id = pt.tenant_id WHERE pt.person_id = $1 AND pt.tenant_id = $2`;
@@ -131,10 +129,8 @@ export class RecoveryAdminService {
         if (target === undefined) return { ok: false as const, code: "not_found" as const };
         personId = target.person_id;
         kind = target.kind;
-        const device = (await client.query(DEVICE_SQL, [input.tenant_id, approval.approving_device_id])).rows[0] as
-          | { device_id: string; tenant_id: string; person_id: string; device_kind: unknown; revoked_at: Date | null; public_key_pem: string | null; trust_state: unknown; device_kind_source: unknown; evidence: unknown }
-          | undefined;
-        const roles = (await client.query(ROLE_SQL, [input.tenant_id, approval.approver_person_id])).rows[0] as { is_owner: boolean; is_custodian: boolean };
+        const device = (await client.query(DEVICE_SQL, [input.tenant_id, approval.approving_device_id])).rows[0] as DeviceRow | undefined;
+        const roles = (await client.query(ROLE_SQL, [input.tenant_id, approval.approver_person_id])).rows[0] as RoleFacts;
         let fingerprint: string | null = null;
         let signatureOk = false;
         if (device !== undefined && device.public_key_pem !== null) {
@@ -283,73 +279,79 @@ export class RecoveryAdminService {
   // -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
   /**
-   * Fullfører en GODKJENT recovery: sjekker at medlemskapet fortsatt er brukbart (ellers avbrytes den: `membership_changed`), utsteder innrullingsbilletten via den EKSISTERENDE `createEnrollmentTicket` (`lost_device`, `account_recovery`) og/eller ber IdP-porten om en passnøkkel-tilbakestilling
-   * (`new_passkey`, `account_recovery`), og flytter så til `completed` (databasen krever en fullføringshandling og resultatet `ok`). Billettens hemmelighet er i svaret og ingen annen plass. En feil lar recoveryen stå `approved` (prøv igjen eller avbryt). `succession` fullføres av `SuccessionService`.
+   * Fullfører en GODKJENT recovery, ALT i ÉN transaksjon med radlås (`FOR UPDATE`) fra første lesing til siste skriving (fiks-runde 1, A-M3/B-L2): to samtidige fullføringer serialiseres (den andre ser `completed` og får `not_approved`), og ingen billett kan utstedes uten at den
+   * samme transaksjonen fullfører (en feil etter billetten ruller billetten tilbake). Rekkefølgen er fast: tilstand -> medlemskapet er fortsatt brukbart (ellers avbrytes recoveryen: `membership_changed`) -> godkjennerne REVURDERES NÅ (rolle, enhet, nøkkel, tilbakekalling, tillit; `recheckRecoveryApprover`;
+   * ellers `approver_role_lost` | `approver_device_*` og recoveryen står `approved`) -> enhetstypen (kun ekte brukerenheter) -> IdP-porten (`new_passkey`, `account_recovery`; EXTERNAL) -> innrullingsbilletten via den EKSISTERENDE `createEnrollmentTicket` (`lost_device`, `account_recovery`) -> `completed`
+   * (databasen krever en fullføringshandling og resultatet `ok`). Billettens hemmelighet er i svaret og ingen annen plass. En feil lar recoveryen stå `approved` (prøv igjen eller avbryt). `succession` fullføres av `SuccessionService`.
    */
   async complete(input: { readonly tenant_id: string; readonly recovery_id: string; readonly device_kind?: EnrollableDeviceKind | undefined; readonly ttl_minutes?: number | undefined; readonly device_id?: string | undefined }): Promise<CompleteOutcome> {
-    if (!isValidTenantIdInput(input.tenant_id)) return { ok: false, code: "not_found" };
-    const target = await withTenantTransaction(this.options.adminPool, input.tenant_id, async (client) => {
-      const row = (await client.query("SELECT tenant_id, recovery_id, person_id, kind, state FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2", [input.tenant_id, input.recovery_id])).rows[0] as TargetRow | undefined;
-      if (row === undefined) return null;
-      const member = (await client.query(MEMBER_SQL, [row.person_id, input.tenant_id])).rows[0] as { status: string; started: boolean; not_expired: boolean; lifecycle_state: string | null; has_profile: boolean } | undefined;
-      const usable = member !== undefined && membershipUsabilityFromWindow(member.status, member.started === true, member.not_expired === true).usable && (member.has_profile !== true || orgLifecycleCapabilities(String(member.lifecycle_state)).sessions_allowed);
-      const valid = ((await client.query(VALID_APPROVALS_SQL, [input.tenant_id, input.recovery_id])).rows[0] as { valid: number } | undefined)?.valid ?? 0;
-      return { row, usable, valid };
-    });
-    if (target === null) return { ok: false, code: "not_found" };
-    const { row } = target;
-    if (row.state !== "approved") return { ok: false, code: "not_approved" };
-    if (row.kind === "succession") return { ok: false, code: "wrong_kind" };
-    if (!target.usable) {
-      // Medlemskapet er endret siden godkjenningen: recoveryen avbrytes (aldri fullført mot et medlemskap som ikke lenger finnes).
-      await withTenantTransaction(this.options.adminPool, input.tenant_id, async (client) => {
-        const moved = await client.query("UPDATE recovery_requests SET state = 'cancelled', last_reason_code = 'membership_changed' WHERE tenant_id = $1 AND recovery_id = $2 AND state = 'approved'", [input.tenant_id, input.recovery_id]);
-        if ((moved.rowCount ?? 0) === 1) await writeAudit(client, { tenant_id: input.tenant_id, person_id: row.person_id }, { type: RECOVERY_AUDIT_TYPES.cancelled, decision: "DENY", reason: "membership_changed", payload: recoveryAuditPayload({ kind: row.kind, state: "cancelled", code: "membership_changed", recovery_id: row.recovery_id }) });
-      });
-      await this.emit("recovery_cancelled", input.tenant_id, "membership_changed", { recovery_id: row.recovery_id, person_id: row.person_id });
-      return { ok: false, code: "membership_changed" };
-    }
-    // Godkjennerens enhet er tilbakekalt etter godkjenningen (tidsløpet mot tilbakekalling): ingenting utstedes. Recoveryen står `approved` til den avbrytes, avslås eller utløper; en NY godkjenning kan ikke gis i denne tilstanden.
-    if (Number(target.valid) < 1) {
-      await withTenantTransaction(this.options.adminPool, input.tenant_id, (client) =>
-        writeAudit(client, { tenant_id: input.tenant_id, person_id: row.person_id }, { type: RECOVERY_AUDIT_TYPES.blocked, decision: "DENY", reason: "approver_device_revoked", payload: recoveryAuditPayload({ kind: row.kind, state: "approved", code: "approver_device_revoked", recovery_id: row.recovery_id }) })
-      ).catch(() => undefined);
-      await this.emit("recovery_conflict", input.tenant_id, "approver_device_revoked", { recovery_id: row.recovery_id, person_id: row.person_id });
-      return { ok: false, code: "approver_device_revoked" };
-    }
-    const needsTicket = row.kind === "lost_device" || row.kind === "account_recovery";
-    const needsPasskey = row.kind === "new_passkey" || row.kind === "account_recovery";
-    if (needsTicket && input.device_kind === undefined) return { ok: false, code: "device_kind_required" };
-    const action: RecoveryCompletionAction = row.kind === "lost_device" ? "issue_enrollment_ticket" : row.kind === "new_passkey" ? "reset_passkey" : "issue_ticket_and_reset_passkey";
-
-    // IdP først (kan feile uten sideeffekt hos oss); billetten sist (en billett uten fullføring er den mest verdifulle halvferdige tilstanden).
-    if (needsPasskey) {
-      let result: Awaited<ReturnType<IdentityRecoveryPort["resetPasskey"]>>;
-      try {
-        result = await this.options.identity.resetPasskey({ tenant_id: input.tenant_id, person_id: row.person_id, recovery_id: row.recovery_id });
-      } catch {
-        result = { ok: false, code: "idp_failed" };
-      }
-      if (!result.ok) {
-        await this.emit("recovery_blocked_notification", input.tenant_id, result.code, { recovery_id: row.recovery_id, person_id: row.person_id });
-        return { ok: false, code: result.code };
-      }
-    }
-    let ticket: { secret: string; expires_at: Date } | undefined;
-    if (needsTicket) {
-      try {
-        const ttl = input.ttl_minutes === undefined ? 15 : Math.min(60, Math.max(1, Math.floor(input.ttl_minutes)));
-        const created = await createEnrollmentTicket(this.options.adminPool, {
-          tenant_id: input.tenant_id, person_id: row.person_id, ttl_minutes: ttl, device_kind: input.device_kind as EnrollableDeviceKind,
-          ...(input.device_id !== undefined && isStoredId(input.device_id) ? { device_id: input.device_id } : {})
-        });
-        ticket = { secret: created.ticket, expires_at: created.expires_at };
-      } catch {
-        return { ok: false, code: "ticket_failed" };
-      }
-    }
+    if (!isValidTenantIdInput(input.tenant_id) || typeof input.recovery_id !== "string") return { ok: false, code: "not_found" };
+    const nowMs = this.options.clock?.() ?? Date.now();
+    const after: Array<() => Promise<void>> = [];
+    let personId = "";
+    let kind: RecoveryKind = "lost_device";
+    let outcome: CompleteOutcome;
     try {
-      await withTenantTransaction(this.options.adminPool, input.tenant_id, async (client) => {
+      outcome = await withTenantTransaction(this.options.adminPool, input.tenant_id, async (client): Promise<CompleteOutcome> => {
+        // En fullføring som sitter fast (IdP-porten) skal ikke holde en annen fullføring for evig: den andre gir `busy`.
+        await client.query("SELECT set_config('lock_timeout', $1, true)", [`${Math.max(1, Math.floor(this.options.lockTimeoutMs ?? 10_000))}ms`]);
+        const row = (await client.query(TARGET_SQL, [input.tenant_id, input.recovery_id])).rows[0] as TargetRow | undefined;
+        if (row === undefined) return { ok: false, code: "not_found" };
+        personId = row.person_id;
+        kind = row.kind;
+        if (row.state !== "approved") return { ok: false, code: "not_approved" };
+        if (row.kind === "succession") return { ok: false, code: "wrong_kind" };
+        const member = (await client.query(MEMBER_SQL, [row.person_id, input.tenant_id])).rows[0] as { status: string; started: boolean; not_expired: boolean; lifecycle_state: string | null; has_profile: boolean } | undefined;
+        const usable = member !== undefined && membershipUsabilityFromWindow(member.status, member.started === true, member.not_expired === true).usable && (member.has_profile !== true || orgLifecycleCapabilities(String(member.lifecycle_state)).sessions_allowed);
+        if (!usable) {
+          // Medlemskapet er endret siden godkjenningen: recoveryen avbrytes (aldri fullført mot et medlemskap som ikke lenger finnes).
+          const moved = await client.query("UPDATE recovery_requests SET state = 'cancelled', last_reason_code = 'membership_changed' WHERE tenant_id = $1 AND recovery_id = $2 AND state = 'approved'", [input.tenant_id, input.recovery_id]);
+          if ((moved.rowCount ?? 0) === 1) await writeAudit(client, { tenant_id: input.tenant_id, person_id: row.person_id }, { type: RECOVERY_AUDIT_TYPES.cancelled, decision: "DENY", reason: "membership_changed", payload: recoveryAuditPayload({ kind: row.kind, state: "cancelled", code: "membership_changed", recovery_id: row.recovery_id }) });
+          after.push(() => this.emit("recovery_cancelled", input.tenant_id, "membership_changed", { recovery_id: row.recovery_id, person_id: row.person_id }));
+          return { ok: false, code: "membership_changed" };
+        }
+        // Godkjenneren har mistet rollen, enheten er tilbakekalt/byttet/nedgradert etter godkjenningen: ingenting utstedes. Recoveryen står `approved` til den avbrytes, avslås eller utløper; en NY godkjenning kan ikke gis i denne tilstanden.
+        const approvers = await this.recheckApprovers(client, row, nowMs);
+        if (!approvers.ok) {
+          await writeAudit(client, { tenant_id: input.tenant_id, person_id: row.person_id }, { type: RECOVERY_AUDIT_TYPES.blocked, decision: "DENY", reason: approvers.code, payload: recoveryAuditPayload({ kind: row.kind, state: "approved", code: approvers.code, recovery_id: row.recovery_id }) });
+          after.push(() => this.emit("recovery_conflict", input.tenant_id, approvers.code, { recovery_id: row.recovery_id, person_id: row.person_id }));
+          return { ok: false, code: approvers.code };
+        }
+        const needsTicket = row.kind === "lost_device" || row.kind === "account_recovery";
+        const needsPasskey = row.kind === "new_passkey" || row.kind === "account_recovery";
+        if (needsTicket && input.device_kind === undefined) return { ok: false, code: "device_kind_required" };
+        // En tjeneste-, port- eller skriptklient kan aldri bli enheten en gjenopprettet person får tilbake (samme lukkede tabell som andre-enhet).
+        if (needsTicket && !recoveryTicketDeviceKindAllowed(input.device_kind)) return { ok: false, code: "device_kind_not_allowed" };
+        const action: RecoveryCompletionAction = row.kind === "lost_device" ? "issue_enrollment_ticket" : row.kind === "new_passkey" ? "reset_passkey" : "issue_ticket_and_reset_passkey";
+
+        // IdP først (kan feile uten sideeffekt hos oss); billetten sist, i SAMME transaksjon som fullføringen (en billett uten fullføring er den mest verdifulle halvferdige tilstanden).
+        if (needsPasskey) {
+          let result: Awaited<ReturnType<IdentityRecoveryPort["resetPasskey"]>>;
+          try {
+            result = await this.options.identity.resetPasskey({ tenant_id: input.tenant_id, person_id: row.person_id, recovery_id: row.recovery_id });
+          } catch {
+            result = { ok: false, code: "idp_failed" };
+          }
+          if (!result.ok) {
+            const idpCode = result.code;
+            after.push(() => this.emit("recovery_blocked_notification", input.tenant_id, idpCode, { recovery_id: row.recovery_id, person_id: row.person_id }));
+            return { ok: false, code: idpCode };
+          }
+        }
+        let ticket: { secret: string; expires_at: Date } | undefined;
+        if (needsTicket) {
+          try {
+            const ttl = input.ttl_minutes === undefined ? 15 : Math.min(60, Math.max(1, Math.floor(input.ttl_minutes)));
+            const created = await createEnrollmentTicket(client, {
+              tenant_id: input.tenant_id, person_id: row.person_id, ttl_minutes: ttl, device_kind: input.device_kind as EnrollableDeviceKind,
+              ...(input.device_id !== undefined && isStoredId(input.device_id) ? { device_id: input.device_id } : {})
+            });
+            ticket = { secret: created.ticket, expires_at: created.expires_at };
+          } catch {
+            // (en feilet INSERT avbryter transaksjonen: ingenting er skrevet)
+            return { ok: false, code: "ticket_failed" };
+          }
+        }
         const moved = await client.query(
           `UPDATE recovery_requests SET state = 'completed', completion_action = $3, completion_result = 'ok', verification_steps = ARRAY(SELECT DISTINCT s FROM unnest(verification_steps || ARRAY['completion_executed']::text[]) AS s), last_reason_code = 'completed'
             WHERE tenant_id = $1 AND recovery_id = $2 AND state = 'approved'`,
@@ -357,12 +359,37 @@ export class RecoveryAdminService {
         );
         if ((moved.rowCount ?? 0) !== 1) throw new Error("recovery_not_approved");
         await writeAudit(client, { tenant_id: input.tenant_id, person_id: row.person_id }, { type: RECOVERY_AUDIT_TYPES.completed, decision: "ALLOW", reason: "completed", payload: { ...recoveryAuditPayload({ kind: row.kind, state: "completed", code: "completed", recovery_id: row.recovery_id }), action } });
+        return { ok: true, action, ...(ticket !== undefined ? { ticket } : {}) };
       });
-    } catch {
-      return { ok: false, code: "rejected_by_database" };
+    } catch (err) {
+      return { ok: false, code: (err as { code?: string }).code === "55P03" ? "busy" : "rejected_by_database" };
     }
-    await this.emit("recovery_completed", input.tenant_id, "completed", { recovery_id: row.recovery_id, person_id: row.person_id });
-    await this.options.runtime?.notifyEvent(input.tenant_id, row.recovery_id, row.person_id, row.kind, "completed");
-    return { ok: true, action, ...(ticket !== undefined ? { ticket } : {}) };
+    for (const effect of after) await effect();
+    if (outcome.ok) {
+      await this.emit("recovery_completed", input.tenant_id, "completed", { recovery_id: input.recovery_id, person_id: personId });
+      await this.options.runtime?.notifyEvent(input.tenant_id, input.recovery_id, personId, kind, "completed");
+    }
+    return outcome;
+  }
+
+  /**
+   * Revurderer godkjennerne PÅ FULLFØRINGSTIDSPUNKTET (innenfor fullføringens transaksjon; radene som avgjør rollen og enheten låses med `FOR SHARE`): minst `approvalsNeeded(kind)` godkjenninger må fortsatt telle. En operatørgodkjenning teller alltid; en org-eiers godkjenning
+   * teller kun hvis personen FORTSATT er org-eier og enheten fortsatt finnes med samme nøkkel, ikke er tilbakekalt og fortsatt er tillitsfull (`recheckRecoveryApprover`). Første feilkode returneres når for få teller.
+   */
+  private async recheckApprovers(client: pg.PoolClient, row: TargetRow, nowMs: number): Promise<{ readonly ok: true } | { readonly ok: false; readonly code: RecoveryApproverRecheckCode }> {
+    const approvals = (await client.query(APPROVALS_SQL, [row.tenant_id, row.recovery_id])).rows as Array<{ approver_kind: string; approver_ref: string; approver_key_fingerprint: string | null; approving_device_id: string | null }>;
+    let valid = 0;
+    let failure: RecoveryApproverRecheckCode | null = null;
+    for (const approval of approvals) {
+      if (approval.approver_kind === "operator") {
+        valid += 1;
+        continue;
+      }
+      const verdict = await recheckStoredApproval(client, { tenant_id: row.tenant_id, kind: row.kind, approval, now_ms: nowMs, trustPolicy: this.options.trustPolicy });
+      if (verdict.ok) valid += 1;
+      else failure ??= verdict.code;
+    }
+    if (valid >= approvalsNeeded(row.kind)) return { ok: true };
+    return { ok: false, code: failure ?? "approver_device_missing" };
   }
 }

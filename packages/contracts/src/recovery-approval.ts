@@ -8,6 +8,7 @@ import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import { canonicalStringify } from "./canonical.ts";
 import { DEFAULT_DEVICE_TRUST_POLICY, evaluateGrantTrust, type DeviceTrustFacts, type DeviceTrustPolicy } from "./device-trust.ts";
+import { ENROLLABLE_DEVICE_KINDS, type EnrollableDeviceKind } from "./device-kind.ts";
 import { secondDeviceKindAllowed } from "./second-device.ts";
 import { RECOVERY_KINDS, type RecoveryKind, type RecoveryState } from "./recovery.ts";
 
@@ -127,4 +128,45 @@ export function evaluateRecoveryApproval(args: { readonly approval: unknown; rea
   if (issued > args.now_ms + RECOVERY_APPROVAL_MAX_CLOCK_SKEW_MS) return fail("issued_in_future");
   if (args.now_ms >= expires) return fail("approval_expired");
   return { ok: true, approver_kind: expectedRole, decision: approval.decision };
+}
+
+/**
+ * FIKS-RUNDE 1 (A-M3/B-L2): en godkjenning er registrert UNDER en bestemt rolle og tillit, og fullføringen kan komme opptil 7 døgn senere. Her revurderes godkjenneren PÅ FULLFØRINGSTIDSPUNKTET (REN, kaster aldri): har personen FORTSATT rollen (org-eier for en vanlig recovery,
+ * aktiv custodian for succession), finnes enheten fortsatt med SAMME nøkkel som signerte, er den ikke tilbakekalt, er den fortsatt tillitsfull for en signert klasse D-handling og er typen fortsatt en ekte brukerenhet? Fast rekkefølge, første brudd vinner. Operatørens egen godkjenning har ingen rolle eller
+ * enhet og revurderes ikke her (den teller alltid). Samme tabell for tillit og enhetstype som ved selve godkjenningen (`evaluateRecoveryApproval`); signaturen og tiden er avgjort da og revurderes ikke.
+ */
+export const RECOVERY_APPROVER_RECHECK_CODES = ["approver_role_lost", "approver_device_missing", "approver_device_revoked", "approver_device_not_trusted", "approver_device_kind_not_allowed"] as const;
+export type RecoveryApproverRecheckCode = (typeof RECOVERY_APPROVER_RECHECK_CODES)[number];
+export type RecoveryApproverRecheckVerdict = { readonly ok: true } | { readonly ok: false; readonly code: RecoveryApproverRecheckCode };
+
+export function recheckRecoveryApprover(args: {
+  readonly kind: RecoveryKind;
+  readonly approver_person_id: string;
+  /** Enheten og nøkkelavtrykket godkjenningen ble registrert med (fra `recovery_approvals`). */
+  readonly approving_device_id: string;
+  readonly approver_key_fingerprint: string | null;
+  readonly facts: RecoveryApproverFacts;
+  readonly now_ms: number;
+  readonly trustPolicy?: DeviceTrustPolicy | undefined;
+}): RecoveryApproverRecheckVerdict {
+  const expectedRole: RecoveryApproverKind = args.kind === "succession" ? "custodian" : "org_owner";
+  if (args.facts.role !== expectedRole) return { ok: false, code: "approver_role_lost" };
+  const device = args.facts.device;
+  if (device === null || device.device_id !== args.approving_device_id || device.person_id !== args.approver_person_id) return { ok: false, code: "approver_device_missing" };
+  if (device.revoked) return { ok: false, code: "approver_device_revoked" };
+  // Nøkkelen som signerte er ikke lenger enhetens nøkkel: enheten som godkjente finnes ikke lenger (aldri en annen nøkkel i samme enhets-id).
+  if (device.key_fingerprint === null || (args.approver_key_fingerprint !== null && device.key_fingerprint !== args.approver_key_fingerprint)) return { ok: false, code: "approver_device_missing" };
+  const trust = evaluateGrantTrust(device.trust ?? { state: "revoked", device_kind_source: null, evidence: [] }, "signed", args.now_ms, args.trustPolicy ?? DEFAULT_DEVICE_TRUST_POLICY);
+  if (!trust.allowed) return { ok: false, code: "approver_device_not_trusted" };
+  if (!secondDeviceKindAllowed(device.device_kind)) return { ok: false, code: "approver_device_kind_not_allowed" };
+  return { ok: true };
+}
+
+/**
+ * Enhetstypene en recovery-innrullingsbillett kan bære: KUN ekte brukerenheter (samme lukkede tabell som andre-enhet: `iphone`, `watch`, `mac`, `windows`, `web_browser`). En tjeneste-, port- eller skriptklient (`service`, `api_client`, `voice_gateway`, `telegram_gateway`)
+ * kan aldri bli den enheten en gjenopprettet person får tilbake (fiks-runde 1, B-L2/F-E). Aldri `legacy_unknown`: en recovery krever en eksplisitt type.
+ */
+export const RECOVERY_TICKET_DEVICE_KINDS: readonly EnrollableDeviceKind[] = Object.freeze(ENROLLABLE_DEVICE_KINDS.filter((kind) => secondDeviceKindAllowed(kind)));
+export function recoveryTicketDeviceKindAllowed(kind: unknown): kind is EnrollableDeviceKind {
+  return typeof kind === "string" && (RECOVERY_TICKET_DEVICE_KINDS as readonly string[]).includes(kind);
 }
