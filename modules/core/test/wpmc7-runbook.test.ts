@@ -6,7 +6,8 @@ import {
   APPROVAL_BINDING_RULES, APPROVAL_FINANCE_MAX_AMOUNT, APPROVAL_MAX_CLOCK_SKEW_MS, APPROVAL_V2_DENIAL_CODES, APPROVAL_V2_MAX_TTL_MS, AUTHORITY_ALLOW_REASONS, AUTHORITY_APPROVAL_REASONS, AUTHORITY_AUDIT_STAGES,
   AUTHORITY_AUDIT_TYPES, AUTHORITY_CLIENT_REASONS, AUTHORITY_DENY_REASONS, AUTHORITY_POLICY_MAX_BYTES, AUTHORITY_POLICY_MAX_EXTRA_ACTIONS, AUTHORITY_POLICY_MAX_THRESHOLDS, AUTHORITY_REASONS,
   AUTHORITY_READ_ONLY_ROLES, AUTHORITY_ROLES, AUTHORITY_ROLES_ACTIVE, AUTHORITY_SIGNAL_KINDS, AUTHORITY_V2_MODES, EXTERNAL_TENANT_POLICY_TEMPLATE, IMPLICIT_POLICY_VERSION, MC_AUTHORITY_V2_ENV, OWNER_DEFAULT_POLICY,
-  PC1_CROSS_ENTITY_ACTIONS, PC1_TARGET_TENANT_KEYS, POLICY_VERSION_MAX, SAFETY_SWITCH_ACTIONS, authorityV2ConfigProblems, authorityV2Mode, clientSafeAuthorityReason, type AuthorityPolicy
+  CONTAINMENT_ACTIONS, PC1_CROSS_ENTITY_ACTIONS, PC1_TARGET_TENANT_KEYS, POLICY_VERSION_MAX, SAFETY_SWITCH_ACTIONS, SAFETY_TIGHTENING_ACTIONS, authorityV2ConfigProblems, authorityV2Mode, clientSafeAuthorityReason, isSafetySwitchAction,
+  isSafetyTighteningAction, type AuthorityPolicy
 } from "@jarvis/contracts";
 
 /**
@@ -387,10 +388,10 @@ describe("dokumentet følger koden", () => {
   it("fiks-runde 1: grensen mot utsiden, sikkerhetsbryterne, v2 som ekstra krav, kontrollsummen, ærlig CLI-modus, JARVIS-150 og backup står i dokumentet og følger koden", () => {
     const resolver = section(5);
     for (const t of ["**Grensen mot utsiden (fiks-runde 1, B-M1):**", "**Sikkerhetsbrytere (fiks-runde 1, B-M2; utvidet i fiks-runde 2, dB-L1, dB-L2 og dB-L3).**", "`SAFETY_SWITCH_ACTIONS`", "**PARTIAL:** `incidents.transition`", "`wpmc7-fix1-policy-routes`", "`explainToolFailure`"]) expect(resolver, t).toContain(t);
-    expect(SAFETY_SWITCH_ACTIONS).toHaveLength(36);
+    expect(SAFETY_SWITCH_ACTIONS).toHaveLength(37);
     expect(resolver).toContain(`har ${SAFETY_SWITCH_ACTIONS.length} eksakte nøkler`);
-    // fiks-runde 2: de fire listene og stramming/frigjøring står i dokumentet med riktige tall
-    for (const t of ["UNIONEN av fire navngitte lister", "`DIRECT_ROUTE_BRAKES` (3:", "`CONTAINMENT_ACTIONS` (19:", "`KILL_SWITCH_ACTIONS` (8 ", "`SELF_RECOVERY_ACTIONS` (8;", "`SAFETY_TIGHTENING_ACTIONS` (19,", "nekter aldri en stramming", "men gjelder frigjøring og gjenoppretting", "IKKE PC-1, kun-lese-rollen eller styrkekravet for frigjøring"]) expect(resolver, t).toContain(t);
+    // fiks-runde 2: de fire listene og stramming/frigjøring står i dokumentet med riktige tall (fiks-runde 3: containment 20 og stramming 20 med `situations:clear_autonomy_policy`)
+    for (const t of ["UNIONEN av fire navngitte lister", "`DIRECT_ROUTE_BRAKES` (3:", "`CONTAINMENT_ACTIONS` (20:", "`KILL_SWITCH_ACTIONS` (8 ", "`SELF_RECOVERY_ACTIONS` (8;", "`SAFETY_TIGHTENING_ACTIONS` (20,", "nekter aldri en stramming", "men gjelder frigjøring og gjenoppretting", "IKKE PC-1, kun-lese-rollen eller styrkekravet for frigjøring"]) expect(resolver, t).toContain(t);
     expect(resolver).not.toContain("aldri nektes av en policy eller en ødelagt policyrad");
     expect(section(2)).toContain("**v2-godkjenning som EKSTRA krav for klasse A, B og C (fiks-runde 1, B-M3).**");
     expect(section(4)).toContain("**Kontrollsummen er INTEGRITET, ikke AUTENTISITET**");
@@ -520,5 +521,94 @@ describe("fiks-runde 2 (L-3): HELE ærlighetssetningene er låst (en omformuleri
     const pc1 = section(6);
     expect(pc1).toContain("**Blindsone (fiks-runde 2, dB-I1; RG3 i mutantlisten):** 14 verktøy har fritt formede objekt-noder i skjemaet");
     expect(pc1).toContain("en tenant-referanse nøstet i en slik node er usynlig for PC-1 (kun de fem toppnivånøklene) og for registervakten.");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Fiks-runde 3 (D-497, delta-review 2): gjennomslaget, step-up-presiseringen, de bevisste unntakene og GT2 står i dokumentet og følger koden
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+describe("fiks-runde 3 (dB2-1, dB2-2, dB2-4, dB2-5, dB2-6): gjennomslaget, step-up-presiseringen og de bevisste unntakene står i dokumentet og følger koden", () => {
+  it("§5 (dB2-1): `situations:clear_autonomy_policy` er en bryter og en stramming (unionen 37, containment 20, stramming 20), og hele ordlyden om gjennomslaget og kjedevakten er låst", () => {
+    const resolver = section(5);
+    expect(isSafetySwitchAction("situations", "clear_autonomy_policy")).toBe(true);
+    expect(isSafetyTighteningAction("situations", "clear_autonomy_policy")).toBe(true);
+    expect(CONTAINMENT_ACTIONS).toHaveLength(20);
+    expect(SAFETY_TIGHTENING_ACTIONS).toHaveLength(20);
+    expect(SAFETY_SWITCH_ACTIONS).toHaveLength(37);
+    for (const t of [
+      "**Gjennomslag og kjedevakt (fiks-runde 3, dB2-1).**",
+      "`executive:revoke_autonomy_binding` er et GJENNOMSLAG: det kaller `situations:list_autonomy_policies` (klasse A) og `situations:clear_autonomy_policy` (klasse C) gjennom Tool Gateway på nytt, og HVERT nøstet kall går gjennom `policy.authorize` igjen.",
+      "så bremsen var strengere enn i v1 (D-41: ingen kunstig sperre for eieren).",
+      "(unionen 36 -> 37, containment 19 -> 20, stramminger 19 -> 20; frigjøringene er fortsatt 13)",
+      "`wpmc7-fix3-proxy-chain-db`: fem policytilstander x `off`/`observe`/`enforce`",
+      "KJEDEVAKT (`wpmc7-fix1-registry-guard`, blokk E)",
+      "Vakten fant 16 nøstede bryterkall, alle i `modules/executive/src/service.ts`",
+      "3 klasse A-lesinger og 6 begrunnede unntak",
+      "**Kjent grense:** et gjennomslag som går via en injisert funksjon i stedet for `gateway.execute` (ingen i dag) ses ikke av vakten"
+    ]) expect(resolver, t).toContain(t);
+    // de refererte filene finnes, og kjedevakten leser pakkene dokumentet nevner
+    for (const file of ["apps/api/test/wpmc7-fix3-proxy-chain-db.test.ts", "apps/api/test/support/nested-call-ast.ts", "apps/api/test/wpmc7-fix1-registry-guard.test.ts"]) expect(existsSync(join(ROOT, file)), file).toBe(true);
+    const guard = read("apps/api/test/wpmc7-fix1-registry-guard.test.ts");
+    for (const dir of ["modules/executive/src", "modules/owner-controls/src", "modules/situations/src", "modules/finance/src"]) {
+      expect(resolver, dir).toContain(`\`${dir}\``);
+      expect(guard, dir).toContain(`"${dir}"`);
+    }
+  });
+
+  it("§5 (dB2-4): step-up er presisert: ikke generelt et Tool Gateway-krav, men rutene `/executive/mutate` og `/owner-controls/connector-credentials` og `step_up_required` kun på tre definisjoner; 13 av de 20 stramminger mangler et unntatt navn", () => {
+    const resolver = section(5);
+    for (const t of [
+      "**Step-up er presisert (fiks-runde 3, dB2-4):** legacy step-up er IKKE generelt et Tool Gateway-krav for bryterne.",
+      "kalt fra `/executive/mutate` og `/owner-controls/connector-credentials` i `apps/api/src/server.ts`, etter handlingsNAVN",
+      "Tool Gateway har `step_up_required` på selve definisjonen kun for `revoke_all_devices` (begge verktøy) og `revoke_autonomy_binding` blant bryterne.",
+      "13 av de 20 stramminger har IKKE et step-up-unntatt navn (7 har det)",
+      "gjennom disse rutene har unntaket i v2 ingen praktisk effekt for de 13 i dag, fordi rutene krever en signert enhetsøkt først (det virker kun for kall som når Tool Gateway uten om rutene)."
+    ]) expect(resolver, t).toContain(t);
+    // den gamle, upresise formuleringen er borte fra dokumentet og fra kontraktene
+    expect(doc).not.toContain("legacy step-up i Tool Gateway");
+    expect(read("packages/contracts/src/authority-v2.ts")).not.toContain("step-up i Tool Gateway");
+    expect(read("packages/contracts/src/authority-v2.ts")).toContain("legacy step-up er IKKE generelt et Tool Gateway-krav for bryterne");
+    // kodens side: unntaksmengden leses fra `step-up.ts` (sju navn), og 7 av de 20 stramminger har et unntatt navn
+    const stepUp = read("apps/api/src/step-up.ts");
+    const setStart = stepUp.indexOf("STEP_UP_EXEMPT_ACTIONS: ReadonlySet<string> = new Set([");
+    const exemptNames = [...stepUp.slice(setStart, stepUp.indexOf("]);", setStart)).split("\n").filter((line) => !line.trimStart().startsWith("//")).join("\n").matchAll(/"([a-z_]+)"/g)].map((m) => m[1] as string).sort();
+    expect(exemptNames).toEqual(["activate_kill_switch", "cancel_task", "enable_finance_kill_switch", "freeze_connector", "pause_domain", "resolve_situation", "test_connector"]);
+    const exempt = SAFETY_TIGHTENING_ACTIONS.filter((key) => exemptNames.includes(key.split(":")[1] as string));
+    expect(exempt).toHaveLength(7);
+    expect(SAFETY_TIGHTENING_ACTIONS.length - exempt.length).toBe(13);
+  });
+
+  it("§5 (dB2-5): de seks stopp-/avbrytelseshandlingene er BEVISST ikke brytere (en policy skal kunne begrense dem), og `finance_wallester:close_card` er et begrunnet unntak; hele ordlyden er låst", () => {
+    const resolver = section(5);
+    const six = ["comms:revoke_account", "executive:cancel_task", "finance_neonomics:revoke_consent", "finance:revoke_vendor_provider_binding", "finance:cancel_payment_intent", "finance_vipps:cancel_payment"];
+    for (const key of six) {
+      expect(isSafetySwitchAction(...(key.split(":") as [string, string])), `${key} er ikke en bryter`).toBe(false);
+      expect(resolver, key).toContain(`\`${key}\``);
+    }
+    expect(isSafetySwitchAction("finance_wallester", "close_card")).toBe(false);
+    for (const t of [
+      "**Bevisste unntak fra bryterlisten (fiks-runde 3, dB2-5).** Seks handlinger som ligner på en stramming er BEVISST IKKE brytere, og det er et valg, ikke en glipp:",
+      "En policy skal kunne begrense hvem som får stoppe en jobb, avbryte en betaling eller koble fra en konto; en bryterstatus ville gjort policyen virkningsløs for dem",
+      "og legacy-reglene (klasse, eier og suverenitet, kill switch og verktøyets egen eier-sjekk) gjelder for dem uendret.",
+      "Fjerne-/avslutte-familien (`clear`, `close`, `remove`, `reset`, `expire`, `end`) ga 13 nye treff i registervakten (dB2-2): én bryter (`situations:clear_autonomy_policy`) og tolv unntak",
+      "`finance_wallester:close_card` (en irreversibel kortlukking er ingen bremse: kortbremsen er `freeze_card` og `unfreeze_card`, begge brytere)"
+    ]) expect(resolver, t).toContain(t);
+    // registervakten har nøyaktig disse seks i sin unntaksliste (kilden til begrunnelsene)
+    const guard = read("apps/api/test/wpmc7-fix1-registry-guard.test.ts");
+    for (const key of [...six, "finance_wallester:close_card"]) expect(guard, key).toContain(`"${key}":`);
+  });
+
+  it("§18 (dB2-6): informasjonen fra delta-review 2 er hele setninger, og `core.ledgers` avviker allerede på main (ikke denne pakkens)", () => {
+    const text = section(18);
+    for (const sentence of [
+      "**Informasjon fra delta-review 2 (fiks-runde 3):**",
+      "kjedevakten leser kilden i pakkene som eier bryterne og ser ikke et gjennomslag som går via en injisert funksjon i stedet for `gateway.execute`.",
+      "(b) Fingeravtrykket til `core.ledgers` i programindeksen avviker allerede på main (en av de syv kjente `contract_fingerprint_mismatch`-funnene der); det er ikke denne pakkens og er ikke rørt her.",
+      "(c) `finance_wallester:close_card` (irreversibel kortlukking) og de seks stopp-/avbrytelseshandlingene i §5 er begrunnede unntak, ikke brytere (dB2-2 og dB2-5)."
+    ]) expect(text, sentence).toContain(sentence);
+    // pakken har ikke rørt `core.ledgers`-skallet: filene det dekker er ikke i denne pakkens `modules/policy`- eller kontraktfiler
+    const shard = JSON.parse(read("config/program/components/core.ledgers.json")) as { contract: { files: string[] } };
+    expect(shard.contract.files.some((file) => file.startsWith("packages/contracts/src/authority-v2") || file.startsWith("modules/policy/"))).toBe(false);
   });
 });
