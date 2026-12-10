@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { preflightStep } from "./support/wpmc4a-runbook-sql.ts";
 
 /**
- * WP-MC4a fiks-runde 1 og 2: dokumentvakt for tallene i runbook §11 (fiks-rundenes egne mutanter) og for at hver `wpmc4a-fix<N>-*`-test runbooken peker på finnes (og at hver slik test på disk er nevnt). Tallene råtner ellers: gruppene skal summere til totalen,
+ * WP-MC4a fiks-runde 1, 2 og 3: dokumentvakt for tallene i runbook §11 (fiks-rundenes egne mutanter) og for at hver `wpmc4a-fix<N>-*`-test runbooken peker på finnes (og at hver slik test på disk er nevnt). Tallene råtner ellers: gruppene skal summere til totalen,
  * og «drept + ekvivalent» skal være totalen. Byggerens egen mutanttabell (126) vaktes av `wpmc4a-runbook`; denne vakten rører den ikke. Fiks-runde 2 har sin egen blokk med samme form.
  */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -29,13 +29,13 @@ function roundBlock(text: string, round: number): string {
   return next < 0 ? text.slice(start) : text.slice(start, start + 3 + next);
 }
 
-for (const round of [1, 2]) {
+for (const round of [1, 2, 3]) {
   describe(`runbook §11: fiks-runde ${round}-mutantene`, () => {
     const block = roundBlock(section11(), round);
     const total = Number(new RegExp(`\\*\\*Fiks-runde ${round}: (\\d+) egne mutanter`).exec(block)?.[1]);
 
     it("gruppene (punktlisten) summerer til det oppgitte totale antallet", () => {
-      expect(total).toBeGreaterThanOrEqual(round === 1 ? 40 : 10);
+      expect(total).toBeGreaterThanOrEqual(round === 1 ? 40 : round === 2 ? 10 : 20);
       const groups = block.split("\n").filter((l) => l.startsWith("- ")).map((l) => Number(/: (\d+)$/.exec(l.trim())?.[1]));
       expect(groups.length).toBeGreaterThanOrEqual(4);
       for (const n of groups) expect(Number.isInteger(n) && n > 0).toBe(true);

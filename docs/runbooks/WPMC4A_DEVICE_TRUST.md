@@ -289,6 +289,17 @@ Reviewernes overlevende (A: SQL03, SQL06, SQL07, SQL19, SQL20, SQL37, TS04, TS05
 Utfall: **44 ble drept i første kjøring og 0 overlevde.** Ingen mutant er ekvivalent og ingen test måtte skjerpes etter kjøringen (de nye testene var skrevet mot mutantlisten). **Sluttstatus for fiks-runde 2: 44 drept, 0 ekvivalent, 0 overlevende uforklart.**
 Delta-reviewens prober er kjørt mot den rettede koden: `zz-delta-indexsize` (inkompressibel id, lengde 2640-2712) er GRØNN med `STUCK=0` (alle 73 lengder avvist som `malformed_request` før noe skrives); `zz-delta-indexsize-revokeall` og `zz-delta-adminrevoke` feiler nå på forutsetningen («fant ingen ikke-tilbakekallbar lengde»), som er det ønskede utfallet (ingen id kan lenger innrulles uten å kunne tilbakekalles); `zz-delta-causes` (4), `zz-delta-toctou` (2) og `zz-delta-forge` (bekrefter den dokumenterte grensen N-L2) er grønne.
 
+**Fiks-runde 3: 45 egne mutanter mot de nye og berørte kodeveiene, SQL-en og setningene i runbooken** (samme driver og regler som over: én eksakt tekstendring i én fil om gangen, byte-lik gjenoppretting, DB-mutantene som OS-bruker `postgres`; «drept» = minst én test feiler; punktliste, ikke tabellrader). Reviewerens fem overlevende (Q55 til Q59) er med (Q55 som mutanten «kodepunkter i stedet for UTF-16-enheter», samme endring på den endrede linjen):
+- flettekollisjonene etter MC-13a (strukturvakten: raden for `security_events` fjernet og flyttet til `COVERED`; migrasjonsvakten: en annen migrasjon oppretter pakkens tabell eller indeks, og den gamle sjekken satt tilbake): 5
+- taket i UTF-16-enheter (kodepunkter i stedet) og surrogatvakten i `isNewDeviceId` (fjernet og invertert): 3
+- CLI-tekstene for `limited` (enforce mot observe, MC-7-unntaket, NAS-CLI kun `revoke-all`) og unntaksvakten i `set-state` (`throw` og feil exit-kode): 8
+- reviewerens dok-lås-overlevende (Q56 til Q59: N-L1, N-L3, N-L2 og N-I1 snudd tilbake): 4
+- pre-flight i byte og oppskriften FØR 163 (terskelen, tegn i stedet for byte, grants etter enheten, grants ikke fjernet, enheten tilbakekalt i stedet for fjernet, ledger-grunnen, manglende nøkkelkrav, nøkkelavtrykkets format og «nødveien virker her»): 10
+- dok-låsene for fiks-runde 3-setningene (nødveien også før 163, flagg AV ruller tilbake taket i §9 og i statuslinjen, taket gjelder ikke med AV, NAS-CLI har en enkelt-enhet-revoke, utfordringsmønsteret likt taket, linje 181 uten omtale, terskler i tegn i §7 og §9): 9
+- billett-CLI-ens advarsel (N2-I5: av, utvidet lengde, manglende kolon, stdout i stedet for stderr, id-en i meldingen, og exit 2): 6
+
+Utfall: **45 ble drept i første kjøring og 0 overlevde.** Ingen mutant er ekvivalent, og ingen test måtte skjerpes etter kjøringen (testene var skrevet mot mutantlisten; reviewerens fire dok-lås-overlevende var testhullet N2-I2 og er lukket av tekstlåsene). **Sluttstatus for fiks-runde 3: 45 drept, 0 ekvivalent, 0 overlevende uforklart.**
+
 ## 12. Kjente begrensninger, DEFERRED/PARTIAL og NOT VERIFIED
 
 **NOT VERIFIED (alt mot virkeligheten):** INGENTING er kjørt mot NAS-en, en ekte enhet, en ekte nettleser/app, plattformattestering eller en MDM. Alt over er bevist kun mot embedded Postgres og enhetstester. Utrullingen i §7 og revoke-all i §8 er eierhandlinger som ikke er utført. Ytelsen av `verify` med trust-SQL (ett oppslag med en delspørring mot evidensen) er ikke målt under last.
