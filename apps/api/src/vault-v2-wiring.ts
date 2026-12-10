@@ -3,7 +3,10 @@ import {
   parseVaultEnvironment, vaultV2ConfigProblems, vaultV2Mode, vaultV2Warnings,
   type VaultEnvironment, type VaultSignal, type VaultSignalSink, type VaultV2ConfigProblem, type VaultV2Mode
 } from "@jarvis/contracts";
-import { OrgSecretResolver, PgSecretRefReader, PgVaultAuditSink, type MachineIdentityProvider, type OrgCredentialResolver, type OrgVaultReader } from "@jarvis/core";
+import {
+  OrgSecretResolver, PgCredentialAgeSource, PgSecretRefReader, PgVaultAuditSink, SecretRefRegistry,
+  type MachineIdentityProvider, type OrgCredentialResolver, type OrgVaultReader
+} from "@jarvis/core";
 import { InfisicalOrgVaultReader, infisicalOrgVaultConfigFromEnv } from "@jarvis/tool-gateway";
 
 /**
@@ -23,6 +26,15 @@ export interface LegacyEnvironmentBindable {
   setEnvironment(environment: string): void;
 }
 
+/** Utfallet av den daglige rotasjonsmålingen (`rotationSweep`): `ran: false` med flagget AV; `failed` bærer kun feilklassen (aldri meldingstekst). */
+export interface VaultRotationSweepOutcome {
+  readonly ran: boolean;
+  readonly assessed: number;
+  readonly reported: number;
+  readonly already_reported: number;
+  readonly failed: string | null;
+}
+
 export interface VaultV2Runtime {
   readonly mode: VaultV2Mode;
   readonly enabled: boolean;
@@ -32,12 +44,28 @@ export interface VaultV2Runtime {
   readonly resolver: OrgSecretResolver | undefined;
   /** Valg til `new ToolGateway(..., { ...runtime.gateway })`: `{}` med flagget AV. */
   readonly gateway: { orgSecrets?: OrgCredentialResolver };
+  /** EV-17-kilden for MÅLT alder (observe/enforce); `undefined` med flagget AV (EV-17-seksjonen er da uendret). Kun lesing over registeret. */
+  readonly credentialAges: PgCredentialAgeSource | undefined;
+  /**
+   * Daglig rotasjonsmåling for én tenant (WP-MC5b K6): `vault.rotation_overdue` (revisjon, høyst én gang per døgn per ref) og signal for hvert levende ref som er `overdue`/`stale`. Endrer ALDRI en status (kalenderen er en måling, ikke en sperre; D-41). Kaster aldri: en feil logges
+   * med feilklassen og gir `failed`. Kjøres av det EKSISTERENDE daglige tilkoblingssveipet (`connector-health-sweep`), ingen ny planlegger. En no-op med flagget AV.
+   */
+  rotationSweep(tenantId: string): Promise<VaultRotationSweepOutcome>;
   /** Gir den eldre `InfisicalSecretProvider` et EKSPLISITT, validert miljø (kun `enforce`); en no-op ellers. Kalles ÉN gang rett etter at leseren er konstruert, før noe oppslag. */
   bindLegacyProvider(provider: LegacyEnvironmentBindable): void;
 }
 
 const noop = (): void => undefined;
-export const VAULT_V2_OFF: VaultV2Runtime = Object.freeze({ mode: "off", enabled: false, environment: undefined, resolver: undefined, gateway: Object.freeze({}), bindLegacyProvider: noop });
+const SWEEP_OFF: VaultRotationSweepOutcome = Object.freeze({ ran: false, assessed: 0, reported: 0, already_reported: 0, failed: null });
+export const VAULT_V2_OFF: VaultV2Runtime = Object.freeze({
+  mode: "off", enabled: false, environment: undefined, resolver: undefined, gateway: Object.freeze({}), credentialAges: undefined, rotationSweep: async () => SWEEP_OFF, bindLegacyProvider: noop
+});
+
+/** Feilklassen (kun navnet, aldri meldingsteksten) til loggen. */
+const errorName = (err: unknown): string => {
+  const name = typeof err === "object" && err !== null ? (err as { name?: unknown }).name : undefined;
+  return typeof name === "string" && /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(name) ? name : "Error";
+};
 
 /** Kastes ved en ugyldig konfigurasjon. Meldingen bærer kun problemkodene (aldri verdier). */
 export class VaultV2ConfigError extends Error {
@@ -93,13 +121,27 @@ export async function startVaultV2(args: VaultV2StartupArgs): Promise<VaultV2Run
     else log({ msg: "mc_vault_v2_warning", code: "vault_unconfigured", problems: config.problems, effect: mode === "enforce" ? "styrte_refs_nektes" : "ingen" });
   }
   if (mode === "enforce" && args.identity === undefined) log({ msg: "mc_vault_v2_warning", code: "identity_source_not_configured", effect: "styrte_refs_nektes" });
+  const signals = args.signals ?? loggingVaultSignalSink(log);
   const resolver = new OrgSecretResolver({
     mode, environment, defaultJobClass: args.processKind === "api" ? "interactive" : "scheduled", registry: new PgSecretRefReader(args.pool), audit: new PgVaultAuditSink(args.pool),
-    signals: args.signals ?? loggingVaultSignalSink(log), ...(args.identity !== undefined ? { identity: args.identity } : {}), ...(vault !== undefined ? { vault } : {})
+    signals, ...(args.identity !== undefined ? { identity: args.identity } : {}), ...(vault !== undefined ? { vault } : {})
   });
+  // Rotasjonsmålingen skriver kun revisjonsrader (aldri en status): registeret er konstruert med runtime-poolen, hvis rolle uansett ikke har skriverett til `secret_refs` utover `last_used_at`.
+  const registry = new SecretRefRegistry(args.pool, { signals });
   log({ msg: "mc_vault_v2_enabled", mode, environment, process: args.processKind, vault_configured: vault !== undefined, identity_configured: args.identity !== undefined });
   return {
-    mode, enabled: true, environment, resolver, gateway: { orgSecrets: resolver },
+    mode, enabled: true, environment, resolver, gateway: { orgSecrets: resolver }, credentialAges: new PgCredentialAgeSource(args.pool, { environment }),
+    rotationSweep: async (tenantId: string): Promise<VaultRotationSweepOutcome> => {
+      try {
+        const swept = await registry.sweepOverdue(tenantId);
+        if (swept.reported > 0) log({ msg: "vault_rotation_sweep_reported", ...swept });
+        return { ran: true, assessed: swept.assessed, reported: swept.reported, already_reported: swept.already_reported, failed: null };
+      } catch (err) {
+        const failed = errorName(err);
+        log({ msg: "vault_rotation_sweep_failed", error_class: failed });
+        return { ran: true, assessed: 0, reported: 0, already_reported: 0, failed };
+      }
+    },
     bindLegacyProvider: (provider: LegacyEnvironmentBindable) => {
       if (mode === "enforce") provider.setEnvironment(environment);
     }

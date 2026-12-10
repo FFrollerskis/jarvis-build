@@ -291,7 +291,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     mesh: () => gateway.meshStatus(),
     toolSurface: () => modelToolSurface,
     // WP-OPS2a K4 (EV-19-koblingen, kun lesing): samme backup-statuskilde som selvdiagnosen gir `last_run` for backup_status og disaster_recovery_sample_restore (uten kilde er de ikke dekket).
-    ...(backupStatusSource ? { backupStatus: backupStatusSource } : {})
+    ...(backupStatusSource ? { backupStatus: backupStatusSource } : {}),
+    // WP-MC5b (K6): EV-17 får MÅLT alder for refs som er registrert i per-org-registeret (kun med JARVIS_MC_VAULT_V2=observe/enforce; AV = uendret seksjon).
+    ...(vaultV2.credentialAges !== undefined ? { credentialAges: vaultV2.credentialAges } : {})
   };
   const evolutionReports = createEvolutionReportProvider(evolutionSourceDeps);
   const evolutionReadiness = createEvolutionReadinessProvider(evolutionSourceDeps);
@@ -2183,6 +2185,8 @@ porter: se docs/RUNTIME_GATES.md`;
   new DailyScheduler(
     pool, "connector-health-sweep", envHour("JARVIS_CONNECTOR_HEALTH_SWEEP_HOUR", 10)
   ).start(async () => {
+    // WP-MC5b (K6): rotasjonsmålingen rir på dette EKSISTERENDE daglige credential-sveipet (ingen ny planlegger); en no-op med flagget AV, kaster aldri og endrer aldri en status.
+    await vaultV2.rotationSweep(owner.tenant_id);
     const result = await runConnectorHealthSweep(toolGateway, ownerIdentity);
     if (result.failed.length > 0) {
       console.error(JSON.stringify({ msg: "connector_health_sweep_completed_with_failures", failed: result.failed }));
