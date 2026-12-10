@@ -3,15 +3,16 @@ import {
   CAPABILITY_PAGE_MAX, CapabilityIdSchema, CapabilityReviewRequestSchema, CapabilityVersionSchema, isReservedCapabilityKey, type CapabilityListOptions, type CapabilityListPage, type CapabilityRegistryReader, type CapabilityReviewRequest,
   type CapabilityReviewResult, type CapabilitySkillSummary, type CapabilitySkillView, type CapabilityState, type CapabilityStateView, type CapabilityTransitionPage, type JsonValue
 } from "@jarvis/contracts";
-import { withTenantTransaction, writeAudit } from "@jarvis/core";
+import { writeAudit } from "@jarvis/core";
 import { CapabilityRegistryError } from "./errors.ts";
 import { cryptoIds, type RegistryIds } from "./ports.ts";
 import { compareVersions } from "./skill.ts";
-import { findSkillById, insertReviewRequest, listSkills, readHead, readTransitionsSince, versionHeads, type SkillRow, type VersionHead } from "./store.ts";
+import { findSkillById, inTenant, insertReviewRequest, listSkills, readHead, readTransitionsSince, versionHeads, type SkillRow, type VersionHead } from "./store.ts";
 
 /**
  * WP-EV18 K6: LESE-implementasjonen av `CapabilityRegistryReader` (kontrakten i `@jarvis/contracts`). `get`, `list`, `stateOf`, `head` og `transitionsSince` leser kun; `requestReview` legger en FORESPØRSEL i en egen,
- * append-only tabell og endrer aldri en tilstand (ingen overgang, ingen skrivemetode for ACTIVE finnes på denne flaten). Alt kjører i en tenant-transaksjon (RLS FORCE).
+ * append-only tabell og endrer aldri en tilstand (ingen overgang, ingen skrivemetode for ACTIVE finnes på denne flaten). Alt kjører i en tenant-transaksjon (RLS FORCE) via `inTenant`, som fører HVER databasefeil (også en lesing) gjennom
+ * `mapDatabaseError`: en leser ser aldri databasens egen tekst, kun en lukket årsak (A-L3).
  */
 const DEFAULT_PAGE = 100;
 const SEQ = /^\d{1,18}$/;
@@ -66,7 +67,7 @@ export class PgCapabilityRegistryReader implements CapabilityRegistryReader {
 
   async get(tenantId: string, evCapabilityId: string): Promise<CapabilitySkillView | null> {
     if (!CapabilityIdSchema.safeParse(evCapabilityId).success) return null;
-    return withTenantTransaction(this.pool, tenantId, async (client) => {
+    return inTenant(this.pool, tenantId, async (client) => {
       const skill = await findSkillById(client, tenantId, evCapabilityId);
       if (skill === null) return null;
       return viewOf(skill, await versionHeads(client, tenantId, [evCapabilityId]));
@@ -75,7 +76,7 @@ export class PgCapabilityRegistryReader implements CapabilityRegistryReader {
 
   async list(tenantId: string, options: CapabilityListOptions = {}): Promise<CapabilityListPage> {
     const limit = pageLimit(options.limit);
-    return withTenantTransaction(this.pool, tenantId, async (client) => {
+    return inTenant(this.pool, tenantId, async (client) => {
       // sorteres i TypeScript (kodeenhet-rekkefølge) slik at markøren (`after`) betyr det samme uansett databasens kollasjon
       const skills = (await listSkills(client, tenantId)).sort((a, b) => (a.ev_capability_id < b.ev_capability_id ? -1 : a.ev_capability_id > b.ev_capability_id ? 1 : 0));
       const heads = await versionHeads(client, tenantId);
@@ -102,7 +103,7 @@ export class PgCapabilityRegistryReader implements CapabilityRegistryReader {
   async stateOf(tenantId: string, evCapabilityId: string, version?: string): Promise<CapabilityStateView | null> {
     if (!CapabilityIdSchema.safeParse(evCapabilityId).success) return null;
     if (version !== undefined && !CapabilityVersionSchema.safeParse(version).success) return null;
-    return withTenantTransaction(this.pool, tenantId, async (client) => {
+    return inTenant(this.pool, tenantId, async (client) => {
       const versions = await versionHeads(client, tenantId, [evCapabilityId]);
       if (versions.length === 0) return null;
       const active = versions.find((v) => v.state === "ACTIVE");
@@ -113,13 +114,13 @@ export class PgCapabilityRegistryReader implements CapabilityRegistryReader {
   }
 
   async head(tenantId: string): Promise<{ seq: string; entry_hash: string } | null> {
-    return withTenantTransaction(this.pool, tenantId, (client) => readHead(client, tenantId));
+    return inTenant(this.pool, tenantId, (client) => readHead(client, tenantId));
   }
 
   async transitionsSince(tenantId: string, afterSeq: string, limit?: number): Promise<CapabilityTransitionPage> {
     if (typeof afterSeq !== "string" || !SEQ.test(afterSeq)) throw new CapabilityRegistryError("spec_invalid", "after_seq");
     const take = pageLimit(limit);
-    return withTenantTransaction(this.pool, tenantId, async (client) => {
+    return inTenant(this.pool, tenantId, async (client) => {
       const rows = await readTransitionsSince(client, tenantId, afterSeq, take + 1);
       const entries = rows.slice(0, take);
       return {
@@ -142,7 +143,7 @@ export class PgCapabilityRegistryReader implements CapabilityRegistryReader {
     if ((r.requested_by.kind === "owner") !== r.requested_by.ref.startsWith("user:")) throw new CapabilityRegistryError("review_actor_not_allowed", "actor_ref");
     // Reserverte nøkler (`sup.`, `seed.`) er registerets egne. `drift.` er drift-hjelperens avledede nøkler (`reviewRequestsForDrift`); den svakeste aktøren (læringsprojeksjonen) kan aldri forhåndsbesette dem.
     if (isReservedCapabilityKey(r.idempotency_key) && !(r.idempotency_key.startsWith("drift.") && r.requested_by.kind !== "learning_projection")) throw new CapabilityRegistryError("key_reserved");
-    return withTenantTransaction(this.pool, r.tenant_id, async (client) => {
+    return inTenant(this.pool, r.tenant_id, async (client) => {
       const skill = await findSkillById(client, r.tenant_id, r.ev_capability_id);
       if (skill === null) throw new CapabilityRegistryError("review_target_unknown");
       if (r.version !== undefined) {

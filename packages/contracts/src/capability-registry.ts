@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalStringify } from "./canonical.ts";
 import { CapabilityClassSchema, type CapabilityClass, type JsonValue } from "./capability.ts";
+import { CORRELATION_ID_FORMAT } from "./trace-context.ts";
 
 /**
  * WP-EV18 (HF2 EV-18 del a, HF6 §9/D-CI-19): KONTRAKTENE for registeret over lærte evner (skills). Dette er den ENESTE flaten HF6 (læringsprojeksjonen, CI-3) og en senere gateway-hook importerer: de importerer ALDRI
@@ -158,7 +159,8 @@ export const CapabilitySourceSchema = z.string().regex(CAPABILITY_SOURCE_FORMAT)
 export const CapabilitySha256Schema = z.string().regex(CAPABILITY_SHA256_FORMAT);
 export const CapabilityVersionSchema = z.string().regex(CAPABILITY_VERSION_FORMAT);
 export const CapabilityIdSchema = z.string().regex(CAPABILITY_ID_FORMAT);
-const TenantIdSchema = z.string().min(1).max(128);
+/** Samme alfabet som `tenant_id` i EventEnvelope v2 (A-L4/B-I6): en tenant-id utenfor det kan aldri bære en hendelse, og en binding eller gjennomgangsforespørsel for den er aldri gyldig. Hemmelighetsformede ider avvises av registeret selv (kontraktene kjenner ikke skanneren). */
+const TenantIdSchema = z.string().regex(CORRELATION_ID_FORMAT);
 const IsoTimeSchema = z.string().datetime();
 
 /** Aktøren bak en overgang: type + pseudonym-referanse. En person er `user:`, alt annet er `service:` (håndheves av `lifecycle.ts`). */

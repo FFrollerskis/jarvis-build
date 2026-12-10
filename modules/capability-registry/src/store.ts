@@ -2,7 +2,7 @@ import type pg from "pg";
 import {
   type CapabilityActivationClass, type CapabilityActorKind, type CapabilityChainRow, type CapabilityEvidenceKind, type CapabilityOrigin, type CapabilityState, type CapabilityTransitionView
 } from "@jarvis/contracts";
-import { scanStructuredForSecrets } from "@jarvis/core";
+import { scanStructuredForSecrets, withTenantTransaction } from "@jarvis/core";
 import { CapabilityRegistryError, reasonFromDatabaseError } from "./errors.ts";
 import { canonicalJson } from "./json.ts";
 import { canonicalSpecText, hashSpecText, type SkillSpec } from "./skill.ts";
@@ -169,6 +169,22 @@ async function guard<T>(fn: () => Promise<T>): Promise<T> {
     return await fn();
   } catch (error) {
     throw mapDatabaseError(error);
+  }
+}
+
+/** En databasefeil (en SQLSTATE fra serveren eller en Node-kode som `ECONNREFUSED`) bærer alltid en `code`-streng; en programmeringsfeil (`TypeError`, ...) gjør ikke det og skal komme høylytt frem, ikke maskeres som `store_error`. */
+const isDriverError = (error: unknown): boolean => typeof error === "object" && error !== null && typeof (error as { code?: unknown }).code === "string";
+
+/**
+ * Kjører `fn` i en tenant-transaksjon (RLS FORCE) og fører ENHVER databasefeil gjennom `mapDatabaseError` (A-L3): lesing, skriving, `BEGIN`/`COMMIT` og tilkobling. Tidligere dekket `guard()` kun de skrivende spørringene, så en
+ * lesing som feilet (for eksempel `permission denied for table ...`) slapp ut med databasens egen tekst. Alle skrive- og lesestier (tjenesten og leseren) går hit; feilen blir en lukket `CapabilityRegistryError` (kun årsaken og de fem tegnene
+ * i SQLSTATE), og en `CapabilityRegistryError` fra `fn` passerer uendret.
+ */
+export async function inTenant<T>(pool: pg.Pool, tenantId: string, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+  try {
+    return await withTenantTransaction(pool, tenantId, fn);
+  } catch (error) {
+    throw isDriverError(error) ? mapDatabaseError(error) : error;
   }
 }
 

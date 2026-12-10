@@ -365,6 +365,43 @@ describe("(3) maks én ACTIVE versjon, versjonsvakten og utsatte kontroller", ()
     });
   });
 
+  it("A-I2: overgangsraden har EGNE format-CHECK-er på skill-id og versjon (injektiviteten av hash-teksten hviler ikke på fremmednøkkelen alene): avvist selv uten triggere og fremmednøkler", async () => {
+    const admin = await db.connect("admin");
+    try {
+      await admin.query("BEGIN");
+      // replica-modus slår av triggerne OG fremmednøklene (en administrator kan det): kun CHECK-ene står igjen
+      await admin.query("SET LOCAL session_replication_role = replica");
+      let n = 0;
+      const insert = async (id: string, version: string): Promise<DbFailure | null> => {
+        n += 1;
+        return tryQuery(
+          admin,
+          `INSERT INTO capability_registry_transitions (tenant_id, seq, ev_capability_id, version, from_state, to_state, actor_kind, actor_ref, source, spec_hash, idempotency_key, evidence, prev_hash, entry_hash)
+           VALUES ($1, $2, $3, $4, NULL, 'DISCOVERED', 'discovery', 'service:radar-1', 'ev.test', $5, $6, $7, $5, $8)`,
+          [TENANT_A, n, id, version, SHA("a"), `chk.${n}`, '{"kind":"registration","source_ref":"r.1"}', n.toString(16).padStart(64, "0")]
+        );
+      };
+      const goodId = `cap_${"a".repeat(24)}`;
+      expect(await insert(goodId, "1.0.0")).toBeNull();
+      for (const version of ["0.0.0", "999999.999999.999999", "1.10.100"]) expect(await insert(goodId, version), version).toBeNull();
+      const badIds = ["cap_XYZ", `cap_${"g".repeat(24)}`, `CAP_${"a".repeat(24)}`, `cap_${"a".repeat(23)}`, `cap_${"a".repeat(25)}`, `xcap_${"a".repeat(24)}`, `${goodId}x`, "", ` ${goodId}`];
+      for (const id of badIds) {
+        const failure = await insert(id, "1.0.0");
+        expect(failure?.code, JSON.stringify(id)).toBe("23514");
+        expect(failure?.message, JSON.stringify(id)).toContain("capability_registry_transitions_id_ck");
+      }
+      const badVersions = ["1.0", "01.0.0", "1.0.0.0", "1.0.0-rc1", "a.b.c", "1.0.1000000", "1000000.0.0", " 1.0.0", "1.0.0 ", "x1.0.0", "", "1.00.0", "-1.0.0"];
+      for (const version of badVersions) {
+        const failure = await insert(goodId, version);
+        expect(failure?.code, JSON.stringify(version)).toBe("23514");
+        expect(failure?.message, JSON.stringify(version)).toContain("capability_registry_transitions_version_ck");
+      }
+      await admin.query("ROLLBACK");
+    } finally {
+      await admin.end();
+    }
+  });
+
   it("utsatte kontroller ved COMMIT: en skill uten versjon og en versjon uten opprettelsesrad kan ikke committes, men en komplett skill kan", async () => {
     const tenant = "ev18-bs-c";
     const app = await db.connect("app");

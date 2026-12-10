@@ -99,6 +99,9 @@ CREATE TABLE capability_registry_transitions (
   CONSTRAINT capability_registry_transitions_entry_hash_key UNIQUE (tenant_id, entry_hash),
   CONSTRAINT capability_registry_transitions_idempotency_key UNIQUE (tenant_id, idempotency_key),
   CONSTRAINT capability_registry_transitions_seq_ck CHECK (seq >= 1),
+  -- Samme format som skill- og versjonsraden (A-I2): hash-teksten skiller feltene med US (0x1f), og injektiviteten skal ikke hvile på fremmednøkkelen alene (en administrator som deaktiverer triggerne deaktiverer også FK-ene).
+  CONSTRAINT capability_registry_transitions_id_ck CHECK (ev_capability_id ~ '^cap_[0-9a-f]{24}$'),
+  CONSTRAINT capability_registry_transitions_version_ck CHECK (version ~ '^(0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})$'),
   CONSTRAINT capability_registry_transitions_from_ck CHECK (from_state IS NULL OR from_state IN ('DISCOVERED', 'SANDBOX', 'VERIFIED', 'APPROVED', 'ACTIVE', 'DEPRECATED')),
   CONSTRAINT capability_registry_transitions_to_ck CHECK (to_state IN ('DISCOVERED', 'SANDBOX', 'VERIFIED', 'APPROVED', 'ACTIVE', 'DEPRECATED')),
   CONSTRAINT capability_registry_transitions_actor_kind_ck CHECK (actor_kind IN ('discovery', 'evolution_pipeline', 'release_pipeline', 'owner', 'system_seed')),

@@ -1,0 +1,149 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { CapabilityRegistryError } from "../src/errors.ts";
+import { inTenant, mapDatabaseError } from "../src/store.ts";
+import { DISCOVERY, key, nextSlug, register, specInput, startCtx, type Ctx } from "./support/harness.ts";
+
+/**
+ * WP-EV18 fiks-runde 2: DATABASEFEIL gjengis aldri (runbook §9).
+ *  A-L2: SQLSTATE-formatet er pinnet (fem tegn, store bokstaver og tall): en Node-kode som `ECONNREFUSED` eller en for lang/for kort/liten-bokstav-kode blir `store_error:unknown`, aldri tekst fra feilen.
+ *  A-L3: også LESESTIEN går gjennom oversettelsen (`inTenant` på alle skrive- og lesekall i tjenesten og leseren): en lesing som feiler (for eksempel `permission denied for table ...`) gir en lukket `store_error:<SQLSTATE>`, aldri databasens tekst.
+ */
+/** Teksten en databasefeil kunne båret (verdier, vert, tilkobling): en nøytral markør som aldri må dukke opp i en registerfeil. */
+const SECRET = "DB_ECHO_MARKER_5c1e";
+const T = "fx2-store";
+let ctx: Ctx;
+
+beforeAll(async () => {
+  ctx = await startCtx("ev18-fix2-store", [T]);
+}, 180_000);
+afterAll(async () => {
+  await ctx.db.stop();
+});
+
+const messageOf = (e: unknown): string => (e instanceof CapabilityRegistryError ? e.message : `RAW:${String(e)}`);
+
+describe("A-L2: SQLSTATE-formatet er pinnet (mapDatabaseError)", () => {
+  it.each([
+    ["ECONNREFUSED", { code: "ECONNREFUSED", message: `connect ECONNREFUSED ${SECRET}` }],
+    ["ECONNRESET", { code: "ECONNRESET", message: SECRET }],
+    ["for lang kode (40 tegn)", { code: "A".repeat(40), message: SECRET }],
+    ["seks tegn", { code: "123456", message: SECRET }],
+    ["fire tegn", { code: "4000", message: SECRET }],
+    ["liten bokstav", { code: "5xx12", message: SECRET }],
+    ["liten bokstav i en ellers gyldig kode", { code: "22p02", message: SECRET }],
+    ["tom kode", { code: "", message: SECRET }],
+    ["tallet 40001 (ikke en streng)", { code: 40001, message: SECRET }],
+    ["ingen kode", new Error(SECRET)],
+    ["en streng", SECRET],
+    ["null", null]
+  ])("%s gir store_error:unknown, uten feilens tekst", (_name, error) => {
+    const mapped = mapDatabaseError(error);
+    expect(messageOf(mapped)).toBe("capability_registry:store_error:unknown");
+    expect(messageOf(mapped)).not.toContain(SECRET);
+  });
+
+  it.each(["40001", "40P01", "55P03", "57014", "53300", "22P02", "23503", "23502", "0A000", "XX000"])("en gyldig SQLSTATE (%s) gir store_error:<SQLSTATE> og ingenting annet", (code) => {
+    const mapped = mapDatabaseError({ code, message: SECRET, detail: SECRET });
+    expect(messageOf(mapped)).toBe(`capability_registry:store_error:${code}`);
+    expect((mapped as CapabilityRegistryError).detail).toBe(code);
+  });
+
+  it("de kjente begrensningene har fortsatt sine lukkede årsaker (uendret)", () => {
+    const m = (e: unknown): string => (mapDatabaseError(e) as CapabilityRegistryError).reason;
+    expect(m({ code: "23505", constraint: "capability_registry_transitions_approval_once", message: SECRET })).toBe("approval_replayed");
+    expect(m({ code: "23505", constraint: "capability_registry_transitions_idempotency_key", message: SECRET })).toBe("idempotency_conflict");
+    expect(m({ code: "23505", constraint: "capability_registry_skills_slug_key", message: SECRET })).toBe("slug_taken");
+    expect(m({ code: "23505", constraint: "capability_registry_versions_pkey", message: SECRET })).toBe("version_exists");
+    expect(m({ code: "23505", constraint: "other", message: SECRET })).toBe("concurrent_transition");
+    expect(m({ code: "23514", message: SECRET })).toBe("database_constraint");
+    expect(m({ code: "23514", message: "capability_registry:approval_replayed" })).toBe("approval_replayed");
+    expect(m({ code: "42501", message: 'new row violates row-level security policy for table "capability_registry_skills"' })).toBe("tenant_mismatch");
+    expect(m({ code: "42501", message: SECRET })).toBe("store_error");
+  });
+});
+
+describe("A-L3: inTenant fører hver databasefeil gjennom oversettelsen, men lar en programmeringsfeil komme høylytt frem", () => {
+  it("en feil fra en spørring midt i transaksjonen (22012) blir store_error:22012, uten databasens tekst", async () => {
+    await expect(inTenant(ctx.db.appPool, T, async (client) => (await client.query("SELECT 1/0 AS x")).rows)).rejects.toMatchObject({ reason: "store_error", detail: "22012", message: "capability_registry:store_error:22012" });
+  });
+
+  it("et kast med en `code`-streng blir lukket (SQLSTATE eller unknown), og en CapabilityRegistryError passerer uendret", async () => {
+    await expect(inTenant(ctx.db.appPool, T, async () => { throw Object.assign(new Error(SECRET), { code: "40001" }); })).rejects.toMatchObject({ message: "capability_registry:store_error:40001" });
+    await expect(inTenant(ctx.db.appPool, T, async () => { throw Object.assign(new Error(SECRET), { code: "ECONNREFUSED" }); })).rejects.toMatchObject({ message: "capability_registry:store_error:unknown" });
+    const own = new CapabilityRegistryError("slug_taken");
+    await expect(inTenant(ctx.db.appPool, T, async () => { throw own; })).rejects.toBe(own);
+  });
+
+  it("en programmeringsfeil (ingen `code`) maskeres ALDRI som en databasefeil: samme objekt kommer ut", async () => {
+    const bug = new TypeError("cannot read properties of undefined");
+    await expect(inTenant(ctx.db.appPool, T, async () => { throw bug; })).rejects.toBe(bug);
+  });
+
+  it("en vellykket transaksjon returnerer verdien og committer", async () => {
+    expect(await inTenant(ctx.db.appPool, T, async (client) => (await client.query("SELECT 7 AS n")).rows[0]?.n)).toBe(7);
+  });
+});
+
+describe("A-L3: en LESING som feiler gir en lukket feil på alle flater (REVOKE SELECT som runtime-rollen)", () => {
+  const TABLES = ["capability_registry_skills", "capability_registry_versions", "capability_registry_transitions", "capability_registry_review_requests"] as const;
+
+  async function withoutSelect<R>(tables: readonly string[], fn: () => Promise<R>): Promise<R> {
+    for (const t of tables) await ctx.db.adminPool.query(`REVOKE SELECT ON ${t} FROM jarvis_app`);
+    try {
+      return await fn();
+    } finally {
+      for (const t of tables) await ctx.db.adminPool.query(`GRANT SELECT ON ${t} TO jarvis_app`);
+    }
+  }
+
+  const closed = async (p: Promise<unknown>): Promise<string> => {
+    try {
+      await p;
+      return "RESOLVED";
+    } catch (error) {
+      if (!(error instanceof CapabilityRegistryError)) return `RAW:${String((error as Error).message).slice(0, 120)}`;
+      return error.message;
+    }
+  };
+
+  it("tjenesten: registrering, versjon, overgang, seeding og verifisering kaster capability_registry:store_error:42501 (aldri `permission denied for table ...`)", async () => {
+    const reg = await register(ctx, T);
+    const head = (await ctx.reader.get(T, reg.id))!.versions[0]!.head_hash;
+    const out = await withoutSelect(TABLES, async () => ({
+      registerSkill: await closed(ctx.service.registerSkill({ tenant_id: T, actor: DISCOVERY, source: "ev.test", idempotency_key: key("s5"), slug: nextSlug("s5"), spec: specInput(), source_ref: "radar.1" })),
+      registerVersion: await closed(ctx.service.registerVersion({ tenant_id: T, actor: DISCOVERY, source: "ev.test", idempotency_key: key("s5"), ev_capability_id: reg.id, version: "2.0.0", spec: specInput(), source_ref: "radar.2" })),
+      transition: await closed(
+        ctx.service.transition({ tenant_id: T, actor: DISCOVERY, source: "ev.test", idempotency_key: key("s5"), ev_capability_id: reg.id, version: "1.0.0", to_state: "SANDBOX", expected_prev_hash: head, evidence: { kind: "sandbox_run", run_ref: "run.1", credential_scope: "sandbox" } } as never)
+      ),
+      seedBaseline: await closed(ctx.service.seedBaseline({ tenant_id: T, source: "ev.test" })),
+      verifyChain: await closed(ctx.service.verifyChain(T))
+    }));
+    for (const [name, message] of Object.entries(out)) expect(message, name).toBe("capability_registry:store_error:42501");
+    // kontroll: rettighetene er tilbake og ingenting ble endret av de avviste kallene
+    expect((await ctx.reader.get(T, reg.id))!.versions[0]!.state).toBe("DISCOVERED");
+  });
+
+  it("leseren: get, list, stateOf, head, transitionsSince og requestReview kaster den samme lukkede feilen", async () => {
+    const reg = await register(ctx, T);
+    const out = await withoutSelect(TABLES, async () => ({
+      get: await closed(ctx.reader.get(T, reg.id)),
+      list: await closed(ctx.reader.list(T)),
+      stateOf: await closed(ctx.reader.stateOf(T, reg.id)),
+      head: await closed(ctx.reader.head(T)),
+      transitionsSince: await closed(ctx.reader.transitionsSince(T, "0")),
+      requestReview: await closed(ctx.reader.requestReview({ tenant_id: T, ev_capability_id: reg.id, requested_by: { kind: "owner", ref: "user:owner-1" }, reason_code: "owner_attention", source: "ev.test", idempotency_key: key("rr") } as never))
+    }));
+    for (const [name, message] of Object.entries(out)) expect(message, name).toBe("capability_registry:store_error:42501");
+    // og leseren virker igjen når rettighetene er tilbake
+    expect((await ctx.reader.get(T, reg.id))?.ev_capability_id).toBe(reg.id);
+  });
+
+  it("avslagsrevisjonen skrives fortsatt når en LESING feilet (revisjonen bruker en egen transaksjon mot audit_events)", async () => {
+    const before = Number((await ctx.db.adminPool.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'capability_registry.register_denied'", [T])).rows[0]?.n);
+    await withoutSelect(["capability_registry_skills"], () => closed(ctx.service.registerSkill({ tenant_id: T, actor: DISCOVERY, source: "ev.test", idempotency_key: key("s5d"), slug: nextSlug("s5d"), spec: specInput(), source_ref: "radar.1" })));
+    const rows = (await ctx.db.adminPool.query("SELECT reason, payload FROM audit_events WHERE tenant_id = $1 AND type = 'capability_registry.register_denied' ORDER BY audit_id", [T])).rows;
+    expect(rows.length).toBe(before + 1);
+    expect(rows[rows.length - 1]?.reason).toBe("store_error");
+    expect(JSON.stringify(rows[rows.length - 1])).not.toMatch(/permission denied/);
+  });
+});

@@ -2,14 +2,14 @@ import type { ErrorCode } from "@jarvis/contracts";
 
 /**
  * WP-EV18: feil fra registeret. Hver feil har en LUKKET `reason` (aldri fritekst fra en kaller) og en stabil DX0-kode (`packages/contracts/src/error-codes.ts`). Kodene er gjenbrukt fra de eksisterende navnerommene
- * (AUTH_TENANT, LEARNING_EVAL, SECURITY, DB_DATA): ingen ny DX0-kode er innført (en ny kode krever en snapshot-oppdatering hos DX0). Tabellen er TOTAL over `REGISTRY_REASONS` (typesystemet og en test).
+ * (AUTH_TENANT, LEARNING_EVAL, SECURITY, DB_DATA, og WORKER_INFRA for en katalogport som ikke svarer): ingen ny DX0-kode er innført (en ny kode krever en snapshot-oppdatering hos DX0). Tabellen er TOTAL over `REGISTRY_REASONS` (typesystemet og en test).
  *
  * Databasen (migrasjon 284) bruker SAMME `reason`-ord i meldingen `capability_registry:<reason>`, så en trigger-avvisning kan føres tilbake til samme årsak (`reasonFromDatabaseError`).
  */
 export const REGISTRY_REASONS = [
   // registrering
   "spec_invalid", "slug_taken", "slug_reserved", "key_reserved", "skill_unknown", "version_unknown", "version_exists", "version_not_increasing", "tool_ref_unknown", "class_understated", "e3_rejected", "e3_frozen",
-  "eval_suite_required", "catalog_invalid", "catalog_empty",
+  "eval_suite_required", "catalog_invalid", "catalog_empty", "catalog_unavailable", "tenant_invalid",
   // overgang
   "edge_illegal", "from_state_mismatch", "actor_not_allowed", "learning_cannot_transition", "seed_not_allowed", "e2_requires_owner", "second_active_version",
   // bevis
@@ -40,6 +40,9 @@ export const REGISTRY_ERROR_CODES: Readonly<Record<RegistryReason, ErrorCode>> =
   eval_suite_required: "LEARNING_EVAL.BAD_CANDIDATE",
   catalog_invalid: "DB_DATA.CONSTRAINT_VIOLATION",
   catalog_empty: "DB_DATA.CONSTRAINT_VIOLATION",
+  // Katalogporten (en annen komponent) kastet eller svarte ikke lesbart: ukjent er aldri OK (samme kode som `appendEventV2` bruker for en vakt som ikke lar seg vurdere), og et nytt forsøk senere er riktig.
+  catalog_unavailable: "WORKER_INFRA.STATE_UNKNOWN",
+  tenant_invalid: "DB_DATA.CONSTRAINT_VIOLATION",
   edge_illegal: "AUTH_TENANT.POLICY_DENY",
   from_state_mismatch: "DB_DATA.DEADLOCK",
   actor_not_allowed: "AUTH_TENANT.APPROVER_NOT_AUTHORIZED",
