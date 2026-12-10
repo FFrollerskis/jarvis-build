@@ -722,6 +722,18 @@ describe("E: databasevaktene (gjelder også admin)", () => {
     expect(await count("recovery_approvals", w2.org.tenant)).toBe(0);
   });
 
+  it("(fiks-runde 1, AC11) tjenesten avviser en custodian-godkjenning når succession ikke er aktivert i tenanten (rolleavgjørelsen leser aktiveringen selv), FØR databasevakten får se den", async () => {
+    const w = await world();
+    const id = await successionToAwaitingApproval(db, w);
+    await admin.query("UPDATE succession_tenants SET enabled = false, enabled_at = NULL WHERE tenant_id = $1", [w.org.tenant]);
+    const custodian = w.custodians[0] as SuccessionWorld["custodians"][number];
+    expect(await w.admin.recordApproval({ tenant_id: w.org.tenant, recovery_id: id, approval: custodianApproval(w, custodian, id) })).toMatchObject({ ok: false, code: "approver_role_invalid" });
+    expect(await count("recovery_approvals", w.org.tenant)).toBe(0);
+    // aktiveres tenanten igjen, godtas den samme godkjenningen (rollen er et faktum om tenanten NÅ)
+    await admin.query("UPDATE succession_tenants SET enabled = true, enabled_at = now() WHERE tenant_id = $1", [w.org.tenant]);
+    expect((await w.admin.recordApproval({ tenant_id: w.org.tenant, recovery_id: id, approval: custodianApproval(w, custodian, id) })).ok).toBe(true);
+  });
+
   it("approved kreves to custodian-godkjenninger og ingen avslag: ÉN godkjenning eller en blanding med en annen type er ikke nok (databasen)", async () => {
     const w = await world();
     const id = await successionToAwaitingApproval(db, w);

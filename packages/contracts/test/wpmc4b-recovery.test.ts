@@ -459,7 +459,33 @@ describe("G: engangs-token for avbrudd", () => {
   });
 });
 
+describe("G1: kodene har full entropi (fiks-runde 1, TK04)", () => {
+  it("50 avbryt- og 50 bekreftelseskoder er alle forskjellige, og ingen er en kort blokk gjentatt (192 bit, ikke 32 bit repetert): seks blokker à 8 hex-tegn er aldri like, og tegnene er jevnt spredt", () => {
+    for (const make of [newRecoveryCancelToken, newRecoveryConfirmToken]) {
+      const tokens = Array.from({ length: 50 }, () => make());
+      expect(new Set(tokens).size).toBe(50);
+      for (const token of tokens) {
+        const body = token.slice(4);
+        const blocks = body.match(/.{8}/g) ?? [];
+        expect(blocks).toHaveLength(6);
+        expect(new Set(blocks).size).toBeGreaterThan(1);
+        expect(new Set(body).size).toBeGreaterThanOrEqual(8);
+      }
+    }
+  });
+});
+
 describe("G2: kontaktpekerens nøkkelnavn er avledet av (tenant, person)", () => {
+  it("(fiks-runde 1, KD02) det er NØYAKTIG ti plasser (0 til 9): konstanten er 10, plass 9 godtas og plass 10 gjør det aldri (uavhengig av konstanten)", () => {
+    const us = String.fromCharCode(31);
+    const slotKey = (n: number): string => `RECOVERY_CONTACT_${createHash("sha256").update(`t-org-1${us}p-1${us}${n}`).digest("hex").slice(0, 16).toUpperCase()}`;
+    expect(RECOVERY_CONTACT_KEY_SLOTS).toBe(10);
+    expect(recoveryContactSecretKeys("t-org-1", "p-1")).toHaveLength(10);
+    expect(isRecoveryContactSecretKeyFor("t-org-1", "p-1", slotKey(9))).toBe(true);
+    expect(isRecoveryContactSecretKeyFor("t-org-1", "p-1", slotKey(10))).toBe(false);
+    expect(recoveryContactSecretKeys("t-org-1", "p-1")[9]).toBe(slotKey(9));
+  });
+
   it("formen er `RECOVERY_CONTACT_` + 16 store hex-tegn av sha256(tenant 0x1f person); to tenanter eller personer deler aldri nøkkel", () => {
     const expected = (t: string, p: string): string => `RECOVERY_CONTACT_${createHash("sha256").update(`${t}\u001f${p}`).digest("hex").slice(0, 16).toUpperCase()}`;
     expect(recoveryContactSecretKey("t-org-1", "p-1")).toBe(expected("t-org-1", "p-1"));

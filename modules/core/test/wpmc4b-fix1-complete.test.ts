@@ -158,12 +158,35 @@ describe("B: radlås gjennom hele fullføringen, og billetten og fullføringen e
       const started = Date.now();
       expect(await impatient.complete({ tenant_id: w.org.tenant, recovery_id: id, device_kind: "iphone" })).toEqual({ ok: false, code: "busy" });
       expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+      // (fiks-runde 1, AC04) grensen er den som er valgt (300 ms), ikke standarden (10 s): ingen evig venting
+      expect(Date.now() - started).toBeLessThan(5_000);
       expect(await tickets(w.org.tenant)).toBe(0);
     } finally {
       await holder.query("ROLLBACK");
       holder.release();
     }
     expect((await impatient.complete({ tenant_id: w.org.tenant, recovery_id: id, device_kind: "iphone" })).ok).toBe(true);
+  });
+
+  it("(fiks-runde 1, AC03) radlåsen tas ved FØRSTE lesing: mens en annen holder raden gjør en `new_passkey`-fullføring INGENTING (IdP-porten, en ekstern sideeffekt, kalles ikke) og gir `busy`; når låsen er sluppet kalles porten nøyaktig én gang", async () => {
+    const w = await world();
+    const id = await toAwaitingApproval(db, w, "new_passkey");
+    expect((await w.admin.operatorDecision({ tenant_id: w.org.tenant, recovery_id: id, decision: "approve" })).ok).toBe(true);
+    const impatient = new RecoveryAdminService({ adminPool: admin, runtime: w.service, identity: w.idp, signals: w.adminSink, lockTimeoutMs: 300 });
+    const holder = await admin.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2 FOR UPDATE", [w.org.tenant, id]);
+      expect(await impatient.complete({ tenant_id: w.org.tenant, recovery_id: id })).toEqual({ ok: false, code: "busy" });
+      // uten radlås ved første lesing ville porten ha blitt kalt FØR den første skrivingen ventet på låsen
+      expect(w.idp.calls).toEqual([]);
+      expect((await stateOf(w.org.tenant, id)).state).toBe("approved");
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+    expect((await impatient.complete({ tenant_id: w.org.tenant, recovery_id: id })).ok).toBe(true);
+    expect(w.idp.calls).toHaveLength(1);
   });
 
   it("en fullføring som avvises (rolle borte) slipper låsen: en annen fullføring og et avbrudd kommer rett igjennom", async () => {

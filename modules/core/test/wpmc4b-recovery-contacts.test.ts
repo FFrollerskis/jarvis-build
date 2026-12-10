@@ -443,6 +443,19 @@ describe("D2: `remove` + `register` omgår aldri nedkjølingen og varselet (A-L1
     expect((await contactRow(s.org.tenant, s.oldContact as string))["state"]).toBe("removed");
   });
 
+  it("(fiks-runde 1, CS01) en kontakt fjernet for 2 timer siden eller 23 t 59 min siden er fortsatt innenfor 24 timer: den nye registreringen er et BYTTE (tjenestens oppslag og databasevakten bruker samme grense), aldri en avvisning fra databasen", async () => {
+    for (const secondsAgo of [2 * 3_600, 86_340]) {
+      const s = await scene({ existing: true });
+      expect(await s.service.remove(s.org.tenant, s.oldContact as string)).toEqual({ ok: true });
+      await shiftContactTimes(db, s.org.tenant, s.oldContact as string, { removedSecondsAgo: secondsAgo });
+      const out = await reg(s, { slot: SLOT.attacker });
+      expect(out, `fjernet for ${secondsAgo} s siden`).toMatchObject({ ok: true, state: "pending_change" });
+      if (!out.ok) continue;
+      expect(await contactRow(s.org.tenant, out.contact_id)).toMatchObject({ state: "pending_change", supersedes_contact_id: s.oldContact });
+      expect(s.transport.textsTo(OLD_CHAT)).toHaveLength(1);
+    }
+  });
+
   it("databasen avviser en `pending_test` mens en aktiv kontakt er fjernet siste 24 timer (også uten tjenesten), og når fjerningen er over 24 timer gammel er en vanlig første kontakt lov igjen", async () => {
     const s = await scene({ existing: true });
     await s.service.remove(s.org.tenant, s.oldContact as string);

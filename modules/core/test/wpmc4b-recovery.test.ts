@@ -1,4 +1,4 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { RECOVERY_AUDIT_TYPES, RECOVERY_CANCEL_TOKEN_RE, RECOVERY_CONFIRM_TOKEN_RE, RECOVERY_RATE_DEFAULTS, recoveryContactSecretKey, type RecoveryInitiationChannel } from "@jarvis/contracts";
@@ -567,7 +567,55 @@ describe("D: rategrenser (teller-lager for ALLE utfall, per klasse) og én åpen
     expect(await attemptCount(db, w.org.tenant, { via: "operator_cli" })).toBe(0);
     expect((await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.requested)).at(-1)).toMatchObject({ payload: { via: "operator_cli" } });
     // ... og en andre operatørstart rett etter får åpen-sperren (ikke en rategrense)
+    const blockedBefore = (await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.blocked)).length;
     expect(await attempt(w, BASE + 1_400_003, { via: "operator_cli", source: "" })).toEqual({ ok: false, code: "already_open" });
+    // (fiks-runde 1, RL01) revisjonen beholdes også for en unntatt start: det avviste forsøket er en `recovery.blocked`-rad (ingen tikk lagres)
+    const blocked = await auditOf(db, w.org.tenant, RECOVERY_AUDIT_TYPES.blocked);
+    expect(blocked).toHaveLength(blockedBefore + 1);
+    expect(blocked.at(-1)).toMatchObject({ decision: "DENY", reason: "already_open", person_id: w.cast.person, payload: { code: "already_open", via: "operator_cli" } });
+    expect(await attemptCount(db, w.org.tenant, { via: "operator_cli" })).toBe(0);
+  });
+
+  /** Skriver et tikk direkte i teller-lageret (admin) for subjektet i verdenen, `agoMs` før `BASE`; referansene er HMAC som tjenesten selv ville laget. */
+  const seedTick = async (w: World, via: "unauthenticated_web" | "authenticated_session", agoMs: number, over: { person?: string; sourceTag?: string } = {}): Promise<void> => {
+    await admin.query("INSERT INTO recovery_attempts (tenant_id, attempt_id, at, via, subject_ref, source_ref, outcome) VALUES ($1, $2, to_timestamp($3::double precision / 1000.0), $4, $5, $6, 'already_open')", [
+      w.org.tenant, `att-${randomUUID()}`, BASE - agoMs, via, hmacRef("subject", w.org.tenant, over.person ?? w.cast.person), hmacRef("source", w.org.tenant, over.sourceTag ?? `seed-${randomUUID()}`)
+    ]);
+  };
+
+  it("(fiks-runde 1, RL10/RL15) klassene er isolert: autentiserte forsøk for subjektet teller verken mot den uautentiserte subjektkvoten eller pausen, og et uautentisert forsøk starter ingen pause for en autentisert start; samme klasse gir pause", async () => {
+    // (1) tre AUTENTISERTE tikk (eldre enn pausen, innenfor døgnet) fyller ikke den uautentiserte subjektkvoten på 3
+    const quota = await world();
+    for (let i = 0; i < 3; i += 1) await seedTick(quota, "authenticated_session", 3 * HOUR + i);
+    expect(await attempt(quota, BASE, { via: "unauthenticated_web", source: "ip-iso-1" })).toMatchObject({ ok: true });
+    // (2) et autentisert tikk for 60 s siden starter ingen pause for en uautentisert forespørsel
+    const pauseA = await world();
+    await seedTick(pauseA, "authenticated_session", 60_000);
+    expect(await attempt(pauseA, BASE, { via: "unauthenticated_web", source: "ip-iso-2" })).toMatchObject({ ok: true });
+    // (3) og omvendt: et uautentisert tikk for 60 s siden starter ingen pause for en autentisert start
+    const pauseB = await world();
+    await seedTick(pauseB, "unauthenticated_web", 60_000);
+    expect(await attempt(pauseB, BASE, { via: "authenticated_session", source: "sess-iso-3" })).toMatchObject({ ok: true });
+    // kontroll: SAMME klasse gir pause (ellers viste testen over ingenting)
+    const same = await world();
+    await seedTick(same, "unauthenticated_web", 60_000);
+    expect(await attempt(same, BASE, { via: "unauthenticated_web", source: "ip-iso-4" })).toEqual({ ok: false, code: "recovery_pause" });
+    const sameAuth = await world();
+    await seedTick(sameAuth, "authenticated_session", 60_000);
+    expect(await attempt(sameAuth, BASE, { via: "authenticated_session", source: "sess-iso-5" })).toEqual({ ok: false, code: "recovery_pause" });
+  });
+
+  it("(fiks-runde 1, RL13) tenantvinduet er ekskluderende ved likhet: tre uautentiserte tikk som er NØYAKTIG én time gamle teller ikke (taket er 3), ett ms yngre teller", async () => {
+    const limits = { ...RECOVERY_RATE_DEFAULTS, per_subject: { max: 1000, window_s: 86_400 }, per_source: { max: 1000, window_s: 3_600 }, per_tenant: { max: 3, window_s: 3_600, record_cap: 100 }, platform: { max: 1000, window_s: 3_600 } };
+    const run = async (agoMs: number): Promise<unknown> => {
+      const w = await world({ service: { limits } });
+      const [person] = await members(w, 1);
+      for (let i = 0; i < 3; i += 1) await seedTick(w, "unauthenticated_web", agoMs, { person: `p-seed-${i}-${randomUUID()}` });
+      // medlemmet har ingen kontakt: er det ikke rategrensen som stopper, er utfallet `no_contact` (et utfall som teller, uten å sende noe)
+      return attempt(w, BASE, { via: "unauthenticated_web", person: (person as SigningCast).person, source: "ip-edge" });
+    };
+    expect(await run(HOUR)).toEqual({ ok: false, code: "no_contact" });
+    expect(await run(HOUR - 1)).toEqual({ ok: false, code: "recovery_tenant_rate_limited" });
   });
 
   it("én åpen per subjekt: en andre mens en er åpen gir already_open (databasens unike indeks; revisjon og signal), og etter at den første er avsluttet kan en ny startes", async () => {

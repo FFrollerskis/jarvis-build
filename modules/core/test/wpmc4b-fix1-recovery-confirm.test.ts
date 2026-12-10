@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { RECOVERY_AUDIT_TYPES, RECOVERY_CANCEL_TOKEN_RE, RECOVERY_CONFIRM_TOKEN_RE, RECOVERY_RATE_DEFAULTS } from "@jarvis/contracts";
-import { CompanyLockService, PgCompanyLockRiskSource } from "@jarvis/core";
+import { CompanyLockService, DeviceTrustService, PgCompanyLockRiskSource } from "@jarvis/core";
 import { startMc3Db, mc3Fixtures, type Fixtures, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
 import { mc4aHelpers, type Mc4aHelpers } from "./support/wpmc4a-db.ts";
 import { ageDevices, attemptCount, auditOf, shiftAttempts, shiftRecovery } from "./support/wpmc4b-db.ts";
@@ -344,6 +344,43 @@ describe("C: `already_open` rører INGENTING (reviewer B P1c/P1d, A R1): åpen-s
     expect(allTrusted(await trustOf(w.org.tenant, w.cast.person))).toBe(true);
     expect(await trustEvents(w.org.tenant, w.cast.person)).toBe(events);
     expect(w.sink.signals.slice(signals).map((s) => s.kind)).toEqual(["recovery_conflict"]);
+  }, 120_000);
+});
+
+describe("C2: en avvist forespørsel KALLER ALDRI nedgraderingen (fiks-runde 1, FC07/FC08): heller ikke inni en transaksjon som siden ruller tilbake", () => {
+  /** En ekte `DeviceTrustService` som teller hvert kall til `handleOn` (nedgraderingen). */
+  const counting = (): { downgrades: () => number; options: RecoveryWorldOptions } => {
+    const real = new DeviceTrustService(app, { mode: "enforce" });
+    let calls = 0;
+    return { downgrades: () => calls, options: { service: { limits: LOOSE, trustSignals: { handleOn: async (client, signal) => { calls += 1; return real.handleOn(client, signal); } } } } };
+  };
+  const base = Math.floor((Date.now() - 20 * 86_400_000) / 1000) * 1000;
+
+  it("en andre autentisert eller en operatørstart mens en autentisert recovery er åpen er `already_open` uten ETT kall til nedgraderingen (ingen overflødige radlåser på subjektets enheter)", async () => {
+    const spy = counting();
+    const w = await mk(spy.options);
+    w.clock.ms = base;
+    expect((await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session", source: "sess-a" })).ok).toBe(true);
+    expect(spy.downgrades()).toBe(1);
+    w.clock.ms = base + 700_000;
+    expect(await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session", source: "sess-b" })).toEqual({ ok: false, code: "already_open" });
+    expect(await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "operator_cli" })).toEqual({ ok: false, code: "already_open" });
+    expect(spy.downgrades()).toBe(1);
+  }, 120_000);
+
+  it("en autentisert start mens en BEKREFTET uautentisert recovery er åpen avløser den ikke (`already_open`) og kaller ikke nedgraderingen: bekreftelsen er det eneste som nedgraderte", async () => {
+    const spy = counting();
+    const w = await mk(spy.options);
+    w.clock.ms = base;
+    const first = await w.service.requestAndAdvance({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "unauthenticated_web", source: "192.0.2.150" });
+    if (!first.ok) throw new Error("forventet ok");
+    expect(spy.downgrades()).toBe(0);
+    expect(await w.service.confirmWithToken({ tenant_id: w.org.tenant, recovery_id: first.recovery_id, token: confirmCode(subjectText(w)) })).toEqual({ ok: true });
+    expect(spy.downgrades()).toBe(1);
+    w.clock.ms = base + 700_000;
+    expect(await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session", source: "sess-c" })).toEqual({ ok: false, code: "already_open" });
+    expect(spy.downgrades()).toBe(1);
+    expect((await rowOf(w.org.tenant, first.recovery_id))["state"]).toBe("cooling_off");
   }, 120_000);
 });
 
