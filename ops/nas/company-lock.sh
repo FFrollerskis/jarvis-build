@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Company Lock på NAS-en (WP-MC4b, HF3 MC-4 del b) - ÉN kommando fra repoets rot. Skrivende kommandoer er en DRY-RUN uten typet --confirm:
 #   ops/nas/company-lock.sh status --tenant tenant-<slug>                                                        # les: tier (rå og effektiv), gjeldende policy (klartekst) og hver versjons kontrollsum
+#   ops/nas/company-lock.sh list-invalid-tiers                                                                    # les: organisasjoner med en tier utenfor vokabularet (de blokkerer oppdateringer av organisasjonsraden til set-tier retter dem)
 #   ops/nas/company-lock.sh template                                                                              # skriver standardpolicyen som JSON (utgangspunkt; en policy kan KUN stramme)
 #   ops/nas/company-lock.sh set-tier --tenant tenant-<slug> --tier standard|elevated|high|none [--confirm tenant-<slug>]
 #   ops/nas/company-lock.sh publish --tenant tenant-<slug> --stdin --reason "begrunnelse" [--confirm tenant-<slug>] < policy.json
@@ -17,13 +18,13 @@ COMPOSE_FILE="${JARVIS_COMPOSE_FILE:-$ROOT/infra/local/docker-compose.yml}"
 ENV_FILE="${JARVIS_ENV_FILE:-$ROOT/.env}"
 
 usage() {
-  echo 'bruk: ops/nas/company-lock.sh <status|template|set-tier|publish> [--flagg verdi]... (dry-run uten --confirm)' >&2
+  echo 'bruk: ops/nas/company-lock.sh <status|list-invalid-tiers|template|set-tier|publish> [--flagg verdi]... (dry-run uten --confirm)' >&2
   exit 2
 }
 
 [ $# -ge 1 ] || usage
 case "$1" in
-  status|template|set-tier|publish) ;;
+  status|list-invalid-tiers|template|set-tier|publish) ;;
   *) usage ;;
 esac
 

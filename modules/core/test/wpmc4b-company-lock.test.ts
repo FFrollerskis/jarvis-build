@@ -55,6 +55,16 @@ const issue = (s: Scene, nowMs: number, strength: AuthStrength = "signed", viaPl
 const sec = (n: number): number => n * 1000;
 const grantRows = async (tenant: string): Promise<number> => (await admin.query("SELECT count(*)::int AS n FROM session_grants WHERE tenant_id = $1", [tenant])).rows[0].n as number;
 const NONE: CompanyLockRisk = { recent_class_d_denials: 0, recovery_open: false, device_age_s: null, trust_would_deny_count: 0 };
+/**
+ * Fiks-runde 1 (B-M5): et FERSKT signert step-up fjerner risikoårsakene, så risikoen når en `request` KUN når step-up-alderen har nådd grensen (elevated 600 s, high 300 s) og sesjonen ellers er i orden (under maks sesjon, ingen inaktivitet). `STALE_AT` er tidspunktet
+ * (sekunder etter utstedelsen) der step-up er gammelt: 650 s for elevated (maks sesjon 900 s) og 350 s for high (maks sesjon 600 s). Et verify på dette tidspunktet (med «sist brukt» 5 s før) er det risikotestene bruker; et verify rett etter utstedelsen (fersk) er alltid ok.
+ */
+const STALE_AT = { elevated: sec(650), high: sec(350) } as const;
+async function verifyStale(s: { svc: Services; org: Org }, token: string, t0: number, tier: "elevated" | "high"): ReturnType<Services["grants"]["verify"]> {
+  const at = t0 + STALE_AT[tier];
+  await setLastSeen(db, s.org.tenant, s.org.device, at - sec(5));
+  return s.svc.grants.verify(token, at);
+}
 
 describe("A: standard-tier har ingen ny friksjon (D-41) og kun tier-lesingen koster noe", () => {
   it.each([["standard"], [null], ["no_profile"]])("tier %s: utstedelse og verify ved +0/+200/+839 s er ok, uten lock-revisjon, uten «sist brukt», uten signaler (selv med en ny enhet)", async (tier) => {
@@ -226,7 +236,7 @@ describe("C: enforce i verify (elevated og high): hver terskel og hvert risikosi
     expect((await auditOf(db, s.org.tenant, "session_grant.denied")).at(-1)).toMatchObject({ payload: { detail: "recovery_open" } });
   });
 
-  it("klasse D-avslag (elevated 3 -> step-up, high 2 -> lås): N-1 er ok; `contract: none`, eldre enn 10 min og en annen person teller ikke", async () => {
+  it("klasse D-avslag (elevated 3 -> step-up, high 2 -> lås) når en forespørsel med et GAMMELT step-up: N-1 er ok; `contract: none`, eldre enn 10 min og en annen person teller ikke; et FERSKT step-up fjerner risikoen (B-M5)", async () => {
     const e = await scene("elevated");
     const t0 = Date.now();
     const src = await issue(e, t0);
@@ -234,51 +244,56 @@ describe("C: enforce i verify (elevated og high): hver terskel og hvert risikosi
     await addClassDDenials(db, e.org.tenant, e.cast.person, 5, { contract: "none" });
     await addClassDDenials(db, e.org.tenant, e.cast.person, 5, { agoSeconds: 601 });
     await addClassDDenials(db, e.org.tenant, "p-annen-person", 5);
-    expect((await e.svc.grants.verify(src.token, t0 + sec(5))).ok).toBe(true);
+    expect((await verifyStale(e, src.token, t0, "elevated")).ok).toBe(true);
     await addClassDDenials(db, e.org.tenant, e.cast.person, 1, { agoSeconds: 599, type: "tool.denied" });
-    expect(await e.svc.grants.verify(src.token, t0 + sec(6))).toEqual({ ok: false, reason: "grant_company_step_up" });
+    // fersk (5 s etter utstedelsen): risikoen er fjernet av step-up; gammel (650 s): step-up kreves
+    expect((await e.svc.grants.verify(src.token, t0 + sec(5))).ok).toBe(true);
+    expect(await verifyStale(e, src.token, t0, "elevated")).toEqual({ ok: false, reason: "grant_company_step_up" });
     expect((await auditOf(db, e.org.tenant, "session_grant.denied")).at(-1)).toMatchObject({ payload: { detail: "risk_class_d_denials" } });
 
     const hi = await scene("high");
     const src2 = await issue(hi, t0);
     await addClassDDenials(db, hi.org.tenant, hi.cast.person, 1);
-    expect((await hi.svc.grants.verify(src2.token, t0 + sec(5))).ok).toBe(true);
+    expect((await verifyStale(hi, src2.token, t0, "high")).ok).toBe(true);
     await addClassDDenials(db, hi.org.tenant, hi.cast.person, 1);
-    expect(await hi.svc.grants.verify(src2.token, t0 + sec(6))).toEqual({ ok: false, reason: "grant_company_locked" });
+    expect((await hi.svc.grants.verify(src2.token, t0 + sec(6))).ok).toBe(true);
+    expect(await verifyStale(hi, src2.token, t0, "high")).toEqual({ ok: false, reason: "grant_company_locked" });
   });
 
-  it("ny enhet (< 24 t): high eskalerer også ved vanlige forespørsler (±1 s rundt grensen), elevated kun ved åpning/bytte (ikke i verify)", async () => {
+  it("ny enhet (< 24 t): high eskalerer ved forespørsler med et gammelt step-up (±1 s rundt grensen), elevated kun ved åpning/bytte (ikke i verify); et ferskt step-up fjerner den (B-M5)", async () => {
     const hi = await scene("high", "enforce", { aged: false });
     const t0 = Date.now();
     await ageDevices(db, hi.org.tenant, 86_401);
     const src = await issue(hi, t0);
-    expect((await hi.svc.grants.verify(src.token, t0 + sec(5))).ok).toBe(true);
+    expect((await verifyStale(hi, src.token, t0, "high")).ok).toBe(true);
     await ageDevices(db, hi.org.tenant, 86_399);
-    expect(await hi.svc.grants.verify(src.token, t0 + sec(6))).toEqual({ ok: false, reason: "grant_company_step_up" });
+    expect((await hi.svc.grants.verify(src.token, t0 + sec(6))).ok).toBe(true);
+    expect(await verifyStale(hi, src.token, t0, "high")).toEqual({ ok: false, reason: "grant_company_step_up" });
     expect((await auditOf(db, hi.org.tenant, "session_grant.denied")).at(-1)).toMatchObject({ payload: { detail: "risk_new_device" } });
 
     const el = await scene("elevated", "enforce", { aged: false });
     await ageDevices(db, el.org.tenant, 86_401);
     const src2 = await issue(el, t0);
     await ageDevices(db, el.org.tenant, 60);
-    expect((await el.svc.grants.verify(src2.token, t0 + sec(5))).ok).toBe(true);
+    expect((await verifyStale(el, src2.token, t0, "elevated")).ok).toBe(true);
   });
 
-  it("trust-avslag fra MC-4a (high 3 siste time, ellers ikke i verify for elevated): N-1 er ok, N eskalerer; en annen enhets rader teller ikke", async () => {
+  it("trust-avslag fra MC-4a (high 3 siste time, ellers ikke i verify for elevated): N-1 er ok, N eskalerer ved et gammelt step-up (ikke ved et ferskt); en annen enhets rader teller ikke", async () => {
     const hi = await scene("high");
     const t0 = Date.now();
     const src = await issue(hi, t0);
     await addTrustWouldDeny(db, hi.org.tenant, hi.cast.person, "d-en-annen-enhet", 5);
     await addTrustWouldDeny(db, hi.org.tenant, hi.cast.person, hi.org.device, 2);
-    expect((await hi.svc.grants.verify(src.token, t0 + sec(5))).ok).toBe(true);
+    expect((await verifyStale(hi, src.token, t0, "high")).ok).toBe(true);
     await addTrustWouldDeny(db, hi.org.tenant, hi.cast.person, hi.org.device, 1);
-    expect(await hi.svc.grants.verify(src.token, t0 + sec(6))).toEqual({ ok: false, reason: "grant_company_step_up" });
+    expect((await hi.svc.grants.verify(src.token, t0 + sec(6))).ok).toBe(true);
+    expect(await verifyStale(hi, src.token, t0, "high")).toEqual({ ok: false, reason: "grant_company_step_up" });
     expect((await auditOf(db, hi.org.tenant, "session_grant.denied")).at(-1)).toMatchObject({ payload: { detail: "risk_trust_denials" } });
 
     const el = await scene("elevated");
     const src2 = await issue(el, t0);
     await addTrustWouldDeny(db, el.org.tenant, el.cast.person, el.org.device, 9);
-    expect((await el.svc.grants.verify(src2.token, t0 + sec(5))).ok).toBe(true);
+    expect((await verifyStale(el, src2.token, t0, "elevated")).ok).toBe(true);
   });
 
   it("en ukjent tier-verdi (uten vokabular-CHECK) behandles som high, aldri som standard", async () => {
@@ -327,14 +342,23 @@ describe("D: observe skriver kun company_lock.would_deny og endrer aldri svaret"
     expect(await auditOf(db, s.org.tenant, COMPANY_LOCK_AUDIT_TYPES.would_deny)).toHaveLength(2);
   });
 
-  it("observe uten tilstrekkelig styrke: utstedelsen lykkes, grantet finnes, og would_deny (surface issue, event open) er skrevet i samme tenant", async () => {
-    const s = await scene("high", "observe", { aged: false });
+  it("observe: en utstedelse som ville blitt nektet (åpen recovery) lykkes, grantet finnes, og would_deny (surface issue, event open) er skrevet i samme tenant", async () => {
+    const s = await scene("high", "observe");
+    await openRecovery(db, s.org.tenant, s.cast.person);
     const t0 = Date.now();
     const src = await issue(s, t0, "signed");
     expect(src.token).toMatch(/^grt_/);
     const rows = await auditOf(db, s.org.tenant, COMPANY_LOCK_AUDIT_TYPES.would_deny);
     expect(rows.map((r) => r.payload["surface"])).toContain("issue");
-    expect(rows.find((r) => r.payload["surface"] === "issue")).toMatchObject({ reason: "risk_new_device", payload: { event: "open", mode: "observe" } });
+    expect(rows.find((r) => r.payload["surface"] === "issue")).toMatchObject({ reason: "recovery_open", payload: { event: "open", mode: "observe", decision: "deny" } });
+    expect(await grantRows(s.org.tenant)).toBe(1);
+  });
+
+  it("observe: en NY enhet åpner en sesjon med et ferskt signert step-up uten at noe ville blitt nektet (ingen would_deny; B-M5)", async () => {
+    const s = await scene("high", "observe", { aged: false });
+    const src = await issue(s, Date.now(), "signed");
+    expect(src.token).toMatch(/^grt_/);
+    expect(await auditOf(db, s.org.tenant, COMPANY_LOCK_AUDIT_TYPES.would_deny)).toEqual([]);
     expect(await grantRows(s.org.tenant)).toBe(1);
   });
 });
@@ -352,12 +376,23 @@ describe("E: utstedelse (open)", () => {
     }
   });
 
-  it("en NY enhet (< 24 t) avslås ved åpning (`risk_new_device`), FØR noe er skrevet: ingen grant, ingen sesjonsendring", async () => {
-    const s = await scene("elevated", "enforce", { aged: false });
+  it("en NY enhet (< 24 t) med et ferskt signert bevis åpner en sesjon i elevated og high (B-M5: et step-up er oppfyllelsen; ikke lenger utestengt i 24 t), uten lock-revisjon og uten signaler", async () => {
+    for (const tier of ["elevated", "high"]) {
+      const s = await scene(tier, "enforce", { aged: false });
+      expect((await open(s)).grant_token, tier).toMatch(/^grt_/);
+      expect(await grantRows(s.org.tenant)).toBe(1);
+      expect(await auditOf(db, s.org.tenant, COMPANY_LOCK_AUDIT_TYPES.denied)).toEqual([]);
+      expect(s.sink.count).toBe(0);
+    }
+  });
+
+  it("en nektet åpning (åpen recovery) avslås FØR noe er skrevet: ingen grant, ingen sesjonsendring, ett signal", async () => {
+    const s = await scene("elevated");
+    await openRecovery(db, s.org.tenant, s.cast.person);
     const before = (await admin.query("SELECT last_active_at FROM sessions WHERE session_id = $1", [s.org.session])).rows[0];
     const err = await open(s).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(CompanyLockIssueDenied);
-    expect((err as CompanyLockIssueDenied).decision).toMatchObject({ decision: "step_up_required", reason: "risk_new_device" });
+    expect((err as CompanyLockIssueDenied).decision).toMatchObject({ decision: "deny", reason: "recovery_open" });
     expect(await grantRows(s.org.tenant)).toBe(0);
     expect((await admin.query("SELECT last_active_at FROM sessions WHERE session_id = $1", [s.org.session])).rows[0]).toEqual(before);
     expect(s.sink.kinds()).toEqual(["lock_denied"]);
@@ -375,17 +410,18 @@ describe("E: utstedelse (open)", () => {
   });
 
   it("gjennom `authorizeProvenDevice`: klienten får KUN reauthorization_required, og company_lock.denied bærer den faste årsaken (ingen token, ingen nøkkel)", async () => {
-    const s = await scene("elevated", "enforce", { aged: false });
+    const s = await scene("elevated");
+    await openRecovery(db, s.org.tenant, s.cast.person);
     const deps: DeviceAuthorityDeps = { pool: app, sessions: s.svc.sessions, identity: s.svc.identity, grants: s.svc.grants, devices: s.svc.devices };
     const out = await authorizeProvenDevice(deps, { person_id: s.cast.person, tenant_id: s.org.tenant, device_id: s.org.device, memory_space: "business", channel: "web", auth_strength: "signed", proven_key_fingerprint: s.cast.fingerprint });
     expect(out).toEqual({ ok: false, reason: "reauthorization_required" });
     const rows = await auditOf(db, s.org.tenant, COMPANY_LOCK_AUDIT_TYPES.denied);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ decision: "DENY", reason: "risk_new_device", person_id: s.cast.person, device_id: s.org.device });
-    expect(rows[0]?.payload).toEqual({ mode: "enforce", surface: "issue", event: "open", tier: "elevated", tier_unknown: false, decision: "step_up_required", reason: "risk_new_device" });
+    expect(rows[0]).toMatchObject({ decision: "DENY", reason: "recovery_open", person_id: s.cast.person, device_id: s.org.device });
+    expect(rows[0]?.payload).toEqual({ mode: "enforce", surface: "issue", event: "open", tier: "elevated", tier_unknown: false, decision: "deny", reason: "recovery_open" });
     expect(JSON.stringify(rows)).not.toMatch(/grt_|BEGIN|PRIVATE|pem/i);
     expect(await grantRows(s.org.tenant)).toBe(0);
-    // Uten tjeneste (AV) får den samme nye enheten grant.
+    // Uten tjeneste (AV) får den samme personen grant (recovery er ikke Company Lock sin sak når flagget er av).
     const off = await authorizeProvenDevice({ ...deps, grants: s.plain.grants }, { person_id: s.cast.person, tenant_id: s.org.tenant, device_id: s.org.device, memory_space: "business", channel: "web", auth_strength: "signed", proven_key_fingerprint: s.cast.fingerprint });
     expect(off.ok).toBe(true);
   });
@@ -398,10 +434,14 @@ describe("E: utstedelse (open)", () => {
     }
   });
 
-  it("en risikokilde som ikke er satt (ingen kilde) gir ingen risiko-eskalering, men tier-reglene gjelder fortsatt", async () => {
-    const s = await scene("elevated", "enforce", { aged: false, noRisk: true });
-    // Uten kilde finnes ingen enhetsalder fra risikoen; `DEVICE_FACTS_SQL` gir den fra enhetsraden, så en ny enhet er fortsatt «ny».
-    expect(((await open(s).catch((e: unknown) => e)) as CompanyLockIssueDenied).decision).toMatchObject({ reason: "risk_new_device" });
+  it("en risikokilde som ikke er satt (ingen kilde) gir ingen risiko-eskalering (og er ikke `unavailable`), men tier-reglene gjelder fortsatt", async () => {
+    const s = await scene("high", "enforce", { aged: false, noRisk: true });
+    // Uten kilde er risikoen null og IKKE `unavailable`: en ny enhet åpner med et ferskt bevis, også i high (ingen fail closed uten en kilde som kan svikte).
+    expect((await open(s)).grant_token).toMatch(/^grt_/);
+    expect(s.sink.count).toBe(0);
+    // Tier-reglene gjelder fortsatt: en kanal som ikke er en eier-kanal krever step-up.
+    const voice = await scene("elevated", "enforce", { aged: false, noRisk: true });
+    expect(((await open(voice, { channel: "voice" }).catch((e: unknown) => e)) as CompanyLockIssueDenied).decision).toMatchObject({ reason: "switch_step_up" });
   });
 });
 
@@ -469,11 +509,16 @@ describe("F: org-bytte (hendelsen switch, måltenantens tier)", () => {
     expect(await doSwitch(await switchScene("high"), t0, t0 + sec(300))).toEqual({ ok: false, code: "step_up_required" });
   });
 
-  it("en NY enhet i måltenanten (< 24 t) krever step-up (`risk_new_device`); en eldet enhet gjør det ikke", async () => {
+  it("en NY enhet i måltenanten (< 24 t) kan bytte med et ferskt signert step-up fra kilden (B-M5), og en gammel step-up stoppes av step_up_stale FØR risikoen; ingen lock-revisjon ved et ferskt step-up", async () => {
     const t0 = Date.now();
     const fresh = await switchScene("elevated", "enforce", { targetAged: false });
-    expect(await doSwitch(fresh, t0, t0 + sec(5))).toEqual({ ok: false, code: "step_up_required" });
-    expect((await auditOf(db, fresh.source.tenant, COMPANY_LOCK_AUDIT_TYPES.denied)).at(-1)).toMatchObject({ reason: "risk_new_device" });
+    const out = await doSwitch(fresh, t0, t0 + sec(5));
+    expect(out.ok).toBe(true);
+    expect(await auditOf(db, fresh.source.tenant, COMPANY_LOCK_AUDIT_TYPES.denied)).toEqual([]);
+    expect(await auditOf(db, fresh.target.tenant, COMPANY_LOCK_AUDIT_TYPES.denied)).toEqual([]);
+    const stale = await switchScene("elevated", "enforce", { targetAged: false });
+    expect(await doSwitch(stale, t0, t0 + sec(600))).toEqual({ ok: false, code: "step_up_required" });
+    expect((await auditOf(db, stale.source.tenant, COMPANY_LOCK_AUDIT_TYPES.denied)).at(-1)).toMatchObject({ reason: "step_up_stale" });
     expect((await doSwitch(await switchScene("elevated"), t0, t0 + sec(5))).ok).toBe(true);
   });
 
@@ -609,6 +654,40 @@ describe("G: policy (kun skjerping, kontrollsum, versjoner)", () => {
     expect(tampered.sink.kinds()).toContain("policy_unreadable");
   });
 
+  it("B-L3/A-L4: en uleselig SISTE versjon faller til forrige LESBARE versjon (ikke til en løsere kode-standard), `policy_unreadable` signaleres; en nyere lesbar versjon gjelder uten signal; er ingen av dem lesbare, gjelder kode-standarden", async () => {
+    const t0 = Date.now();
+    const s = await scene("elevated");
+    const src = await issue(s, t0);
+    // v1 = idle 60 s (lesbar), v2 = idle 120 s med feil kontrollsum (uleselig): v1 gjelder (60 s), ikke kode-standarden (300 s)
+    expect(await publishLockPolicy(db, s.org.tenant, policyWith("elevated", { idle_lock_s: 60 }))).toBe(1);
+    expect(await publishLockPolicy(db, s.org.tenant, policyWith("elevated", { idle_lock_s: 120 }), { digest: "0".repeat(64) })).toBe(2);
+    await setLastSeen(db, s.org.tenant, s.org.device, t0);
+    expect(await s.svc.grants.verify(src.token, t0 + sec(59) + 999)).toMatchObject({ ok: true });
+    expect(s.sink.signals.filter((x) => x.kind === "policy_unreadable").length).toBeGreaterThanOrEqual(1);
+    await setLastSeen(db, s.org.tenant, s.org.device, t0);
+    expect(await s.svc.grants.verify(src.token, t0 + sec(60))).toEqual({ ok: false, reason: "grant_company_locked" });
+    // to uleselige versjoner øverst (v2, v3) og en lesbar v1 under: v1 gjelder fortsatt
+    expect(await publishLockPolicy(db, s.org.tenant, policyWith("elevated", { idle_lock_s: 90 }), { digest: "1".repeat(64) })).toBe(3);
+    await setLastSeen(db, s.org.tenant, s.org.device, t0);
+    expect(await s.svc.grants.verify(src.token, t0 + sec(60))).toEqual({ ok: false, reason: "grant_company_locked" });
+    // en NYERE lesbar versjon (v4, 200 s) gjelder uten signal for denne vurderingen
+    expect(await publishLockPolicy(db, s.org.tenant, policyWith("elevated", { idle_lock_s: 200 }))).toBe(4);
+    const before = s.sink.signals.filter((x) => x.kind === "policy_unreadable").length;
+    await setLastSeen(db, s.org.tenant, s.org.device, t0);
+    expect(await s.svc.grants.verify(src.token, t0 + sec(199) + 999)).toMatchObject({ ok: true });
+    expect(s.sink.signals.filter((x) => x.kind === "policy_unreadable").length).toBe(before);
+    await setLastSeen(db, s.org.tenant, s.org.device, t0);
+    expect(await s.svc.grants.verify(src.token, t0 + sec(200))).toEqual({ ok: false, reason: "grant_company_locked" });
+
+    // ingen lesbare versjoner: kode-standarden (300 s) gjelder
+    const none = await scene("elevated");
+    const srcNone = await issue(none, t0);
+    await publishLockPolicy(db, none.org.tenant, policyWith("elevated", { idle_lock_s: 60 }), { digest: "2".repeat(64) });
+    await setLastSeen(db, none.org.tenant, none.org.device, t0);
+    expect(await none.svc.grants.verify(srcNone.token, t0 + sec(100))).toMatchObject({ ok: true });
+    expect(none.sink.kinds()).toContain("policy_unreadable");
+  });
+
   it("databasen avviser en policy med feil form (23514) og en versjon som ikke er forrige + 1; runtime kan ikke publisere (kun SELECT)", async () => {
     const s = await scene("elevated");
     await expect(admin.query("INSERT INTO org_lock_policies (tenant_id, version, policy, policy_digest, created_by, reason) VALUES ($1, 1, '{}'::jsonb, $2, 'person:x', 'test')", [s.org.tenant, "a".repeat(64)])).rejects.toMatchObject({ code: "23514" });
@@ -621,7 +700,7 @@ describe("G: policy (kun skjerping, kontrollsum, versjoner)", () => {
 });
 
 describe("H: risikokilden og signalmottakeren kan aldri endre en avgjørelse", () => {
-  it("en risikokilde som kaster gir INGEN eskalering (ok) men et synlig signal og en telling; det samme for en som henger (frist) og en som gir søppel", async () => {
+  it("en risikokilde som kaster gir i ELEVATED INGEN eskalering (ok, fail-open) men et synlig signal og en telling; det samme for en som henger (frist) og en som gir søppel", async () => {
     const kinds: Array<[string, CompanyLockServiceOptions["risk"]]> = [
       ["kaster", { read: () => Promise.reject(new Error("kilden er nede")) }],
       ["henger", { read: () => new Promise<CompanyLockRisk>(() => undefined) }],
@@ -633,18 +712,100 @@ describe("H: risikokilden og signalmottakeren kan aldri endre en avgjørelse", (
       const started = Date.now();
       const src = await issue(s, t0);
       expect((await s.svc.grants.verify(src.token, t0 + sec(5))).ok, label).toBe(true);
+      expect((await verifyStale(s, src.token, t0, "elevated")).ok, `${label} (gammelt step-up)`).toBe(true);
       expect(Date.now() - started, label).toBeLessThan(5_000);
       expect(s.sink.kinds(), label).toContain("risk_source_unavailable");
-      expect(s.lock.stats().risk_failures, label).toBeGreaterThanOrEqual(1);
+      expect(s.lock.stats().risk_failures, label).toBeGreaterThanOrEqual(2);
       expect(JSON.stringify(s.sink.signals), label).not.toContain("kilden er nede");
     }
   });
 
-  it("risikoen kommer fra porten: en kilde som melder 99 klasse D-avslag eskalerer, og en som melder åpen recovery låser", async () => {
+  it("A-M4: en risikokilde som sviktet er FAIL CLOSED i high: step_up_required (`risk_source_unavailable`) uten et ferskt step-up, ok med et ferskt step-up; signalet sendes begge ganger", async () => {
+    const kinds: Array<[string, CompanyLockServiceOptions["risk"]]> = [
+      ["kaster", { read: () => Promise.reject(new Error("kilden er nede")) }],
+      ["henger", { read: () => new Promise<CompanyLockRisk>(() => undefined) }],
+      ["søppel", { read: () => Promise.resolve(null as unknown as CompanyLockRisk) }]
+    ];
+    for (const [label, risk] of kinds) {
+      const s = await scene("high", "enforce", { lock: { risk, portTimeoutMs: 30 } });
+      const t0 = Date.now();
+      const src = await issue(s, t0);
+      expect((await s.svc.grants.verify(src.token, t0 + sec(5))).ok, `${label} fersk`).toBe(true);
+      expect(await verifyStale(s, src.token, t0, "high"), `${label} gammelt`).toEqual({ ok: false, reason: "grant_company_step_up" });
+      expect((await auditOf(db, s.org.tenant, "session_grant.denied")).at(-1), label).toMatchObject({ payload: { detail: "risk_source_unavailable" } });
+      expect((await auditOf(db, s.org.tenant, COMPANY_LOCK_AUDIT_TYPES.denied)).at(-1), label).toMatchObject({ decision: "DENY", reason: "risk_source_unavailable", payload: { tier: "high", decision: "step_up_required", reason: "risk_source_unavailable" } });
+      expect(s.sink.kinds().filter((k) => k === "risk_source_unavailable").length, label).toBeGreaterThanOrEqual(2);
+      expect(JSON.stringify(s.sink.signals), label).not.toContain("kilden er nede");
+    }
+    // en kilde som IKKE er satt (ingen kilde) er ikke en feil: ingen fail closed
+    const none = await scene("high", "enforce", { noRisk: true });
+    const t0 = Date.now();
+    const srcNone = await issue(none, t0);
+    expect((await verifyStale(none, srcNone.token, t0, "high")).ok).toBe(true);
+    expect(none.sink.count).toBe(0);
+  });
+
+  it("A-M4: en risikokilde som er en ekte, men for treg database-spørring avbrytes på fristen (statement_timeout), transaksjonen er frisk etterpå (revisjonen skrives) og fristen lekker ikke videre; high gir step_up_required, elevated går videre med signal", async () => {
+    const source = new PgCompanyLockRiskSource(app);
+    const probe = await scene("high");
+    const input = { tenant_id: probe.org.tenant, person_id: probe.cast.person, device_id: probe.org.device };
+    // (1) en vellykket lesing med frist setter fristen tilbake (ingen lekkasje til de neste setningene), og uten frist er lesingen uendret
+    await withTenantTransaction(app, probe.org.tenant, async (client) => {
+      const before = (await client.query("SHOW statement_timeout")).rows[0].statement_timeout as string;
+      expect(await source.readOn(client, { ...input, timeout_ms: 250 })).toMatchObject({ recent_class_d_denials: 0, recovery_open: false, trust_would_deny_count: 0 });
+      expect((await client.query("SHOW statement_timeout")).rows[0].statement_timeout).toBe(before);
+      expect(await source.readOn(client, input)).toMatchObject({ recent_class_d_denials: 0 });
+    });
+    // (2) en spørring som blokkeres av en tabelllås avbrytes på fristen (57014), og transaksjonen kan brukes videre med fristen satt tilbake
+    const holder = await admin.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("LOCK TABLE audit_events IN ACCESS EXCLUSIVE MODE");
+      await withTenantTransaction(app, probe.org.tenant, async (client) => {
+        const before = (await client.query("SHOW statement_timeout")).rows[0].statement_timeout as string;
+        const started = Date.now();
+        await expect(source.readOn(client, { ...input, timeout_ms: 150 })).rejects.toMatchObject({ code: "57014" });
+        expect(Date.now() - started).toBeLessThan(2_000);
+        expect((await client.query("SELECT 1 AS one")).rows[0].one).toBe(1);
+        expect((await client.query("SHOW statement_timeout")).rows[0].statement_timeout).toBe(before);
+      });
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+    // (3) gjennom tjenesten: high nekter (step_up_required), elevated går videre, begge med signal; tabelllåsen slippes etter 700 ms så revisjonsskrivingen kan fullføres
+    for (const tier of ["high", "elevated"] as const) {
+      const s = await scene(tier, "enforce", { lock: { risk: new PgCompanyLockRiskSource(app), portTimeoutMs: 150 } });
+      const t0 = Date.now();
+      const src = await issue(s, t0);
+      await setLastSeen(db, s.org.tenant, s.org.device, t0 + STALE_AT[tier] - sec(5));
+      const lockHolder = await admin.connect();
+      try {
+        await lockHolder.query("BEGIN");
+        await lockHolder.query("LOCK TABLE audit_events IN ACCESS EXCLUSIVE MODE");
+        const release = setTimeout(() => void lockHolder.query("ROLLBACK").catch(() => undefined), 700);
+        const started = Date.now();
+        const out = await s.svc.grants.verify(src.token, t0 + STALE_AT[tier]);
+        clearTimeout(release);
+        expect(Date.now() - started, tier).toBeLessThan(5_000);
+        if (tier === "high") expect(out, tier).toEqual({ ok: false, reason: "grant_company_step_up" });
+        else expect(out.ok, tier).toBe(true);
+      } finally {
+        await lockHolder.query("ROLLBACK").catch(() => undefined);
+        lockHolder.release();
+      }
+      expect(s.sink.kinds(), tier).toContain("risk_source_unavailable");
+      expect(s.lock.stats().risk_failures, tier).toBe(1);
+      if (tier === "high") expect((await auditOf(db, s.org.tenant, COMPANY_LOCK_AUDIT_TYPES.denied)).at(-1)).toMatchObject({ reason: "risk_source_unavailable" });
+    }
+  });
+
+  it("risikoen kommer fra porten: en kilde som melder 99 klasse D-avslag eskalerer (ved et gammelt step-up; et ferskt fjerner det), og en som melder åpen recovery låser alltid", async () => {
     const t0 = Date.now();
     const d = await scene("elevated", "enforce", { lock: { risk: { read: () => Promise.resolve({ ...NONE, recent_class_d_denials: 99 }) } } });
     const srcD = await fx.sourceGrant(d.plain, d.cast, d.org, "signed", t0);
-    expect(await d.svc.grants.verify(srcD.token, t0 + sec(5))).toEqual({ ok: false, reason: "grant_company_step_up" });
+    expect((await d.svc.grants.verify(srcD.token, t0 + sec(5))).ok).toBe(true);
+    expect(await verifyStale(d, srcD.token, t0, "elevated")).toEqual({ ok: false, reason: "grant_company_step_up" });
     const r = await scene("elevated", "enforce", { lock: { risk: { read: () => Promise.resolve({ ...NONE, recovery_open: true }) } } });
     const srcR = await fx.sourceGrant(r.plain, r.cast, r.org, "signed", t0);
     expect(await r.svc.grants.verify(srcR.token, t0 + sec(5))).toEqual({ ok: false, reason: "grant_company_locked" });
@@ -728,8 +889,12 @@ describe("J: kryss-tenant", () => {
     const src = await fx.sourceGrant(svc, cast, a, "signed", t0);
     await addClassDDenials(db, b.tenant, cast.person, 10);
     await openRecovery(db, b.tenant, cast.person);
-    expect((await svc.grants.verify(src.token, t0 + sec(5))).ok).toBe(true);
+    const staleAt = t0 + STALE_AT.elevated;
+    await setLastSeen(db, a.tenant, a.device, staleAt - sec(5));
+    expect((await svc.grants.verify(src.token, staleAt)).ok).toBe(true);
     await addClassDDenials(db, a.tenant, cast.person, 3);
-    expect((await svc.grants.verify(src.token, t0 + sec(6))).ok).toBe(false);
+    expect((await svc.grants.verify(src.token, staleAt)).ok).toBe(false);
+    // (et ferskt step-up fjerner risikoen også her)
+    expect((await svc.grants.verify(src.token, t0 + sec(6))).ok).toBe(true);
   });
 });

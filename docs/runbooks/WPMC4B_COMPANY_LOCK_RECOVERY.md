@@ -48,6 +48,8 @@ Regler (api OG worker nekter å starte, exit 1, melding med KUN kodene, aldri ve
 SELECT tenant_id, security_tier FROM organizations WHERE security_tier IS NOT NULL AND security_tier NOT IN ('standard', 'elevated', 'high');
 ```
 
+**ADVARSEL (fiks-runde 1, A-L3):** kjør denne spørringen FØR migreringen (eller `ops/nas/company-lock.sh list-invalid-tiers` etterpå, som lister de samme radene uten å endre noe). Hver rad den finner gjør at vokabular-CHECK-en blir stående `NOT VALID`, og da avvises HVER oppdatering av organisasjonsraden (livssyklus, navn, eier, også en uten endring) av databasen til verdien er rettet med `set-tier --tier standard|elevated|high|none`. Ingenting rettes automatisk; i drift behandles en ukjent verdi som `high` (aldri slakkere).
+
 **`standard` = dagens regler** (eierens egne tenanter: D-41, ingen ny friksjon; kun én tier-lesing, ingen skriving). Sett tier med `ops/nas/company-lock.sh set-tier --tenant T --tier elevated --confirm T` (dry-run uten `--confirm`). Revisjon: `company_lock.tier_set`.
 
 ### 3.2 Standardterskler (kode-standarden; en policy kan KUN stramme)
@@ -67,7 +69,7 @@ Verdiene er et FORSLAG (Q-forslag under). `ops/nas/company-lock.sh status --tena
 
 ### 3.3 Vurderingsrekkefølge (første treff vinner; ren funksjon `evaluateCompanyLock`)
 
-1. ugyldig input: `deny` (`invalid_input`). 2. `standard`: `allow`. 3. enhetens tillit (MC-4a): `revoked`/ukjent: `deny`; `limited`: `deny` ved åpning/bytte, `lock` ved gjenopptakelse/pågående. 4. åpen recovery for personen: som `limited` (en UBEKREFTET uautentisert start er ikke «åpen» i denne forstand: den har ikke rørt noe). 5. sesjonsalder `>=` maks: `lock`. 6. inaktivitet `>=` grensen: `lock`. 7. step-up: åpning/bytte krever en signert eier-økt når tieren sier det; styrke under `signed` krever step-up; ved bytte/gjenopptakelse må siste step-up finnes og være yngre enn grensen. 8. risiko (klasse D-avslag, ny enhet, gjentatte trust-avslag). 9. `allow`. Grenser er nådd ved LIK ELLER OVER (`>=`).
+1. ugyldig input: `deny` (`invalid_input`). 2. `standard`: `allow`. 3. enhetens tillit (MC-4a): `revoked`/ukjent: `deny`; `limited`: `deny` ved åpning/bytte, `lock` ved gjenopptakelse/pågående. 4. åpen recovery for personen: som `limited` (en UBEKREFTET uautentisert start er ikke «åpen» i denne forstand: den har ikke rørt noe). 5. sesjonsalder `>=` maks: `lock`. 6. inaktivitet `>=` grensen: `lock`. 7. step-up: åpning/bytte krever en signert eier-økt når tieren sier det; styrke under `signed` krever step-up; ved bytte/gjenopptakelse må siste step-up finnes og være yngre enn grensen. 8. risiko («risikosignal krever step-up», fiks-runde 1): et FERSKT signert step-up (yngre enn step-up-grensen; nøyaktig på grensen er IKKE fersk; ingen grense betyr at et step-up aldri blir gammelt) fjerner ALLE risikoårsakene for åpning, bytte, gjenopptakelse og pågående forespørsler i alle tier: en ny enhet er ikke lenger utestengt i 24 timer, men åpner med et ferskt bevis. Uten et ferskt step-up (en pågående forespørsel med et gammelt step-up, eller en åpning uten bevis) gjelder: risikokilden sviktet i `high` = `step_up_required` (`risk_source_unavailable`; fail closed), klasse D-avslag (`elevated`: step-up, `high`: lås), ny enhet, gjentatte trust-avslag. Konsekvens (bevisst, lead-beslutning): lås ved en serie klasse D-avslag og trust-avslag slår først inn når sesjonens step-up er blitt gammelt (`elevated` 600 s, `high` 300 s). 9. `allow`. Grenser er nådd ved LIK ELLER OVER (`>=`).
 
 Hendelsene er `open` (ny org-sesjon), `switch` (org-bytte), `resume` (en sesjon som har vært ubrukt i minst 60 s) og `request` (pågående rekke); beslutningene er `allow`, `step_up_required`, `lock` og `deny`. Årsakskodene (det eieren ser i revisjonen, aldri klienten):
 
@@ -85,18 +87,19 @@ Hendelsene er `open` (ny org-sesjon), `switch` (org-bytte), `resume` (en sesjon 
 | `auth_strength_insufficient` | autentiseringsstyrken er under `signed` |
 | `step_up_missing` | ingen step-up på rekord ved bytte/gjenopptakelse |
 | `step_up_stale` | siste step-up er eldre enn grensen |
-| `risk_class_d_denials` | for mange nylige klasse D-avslag |
-| `risk_new_device` | enheten er yngre enn «ny enhet»-vinduet |
-| `risk_trust_denials` | gjentatte `device.trust_would_deny` for enheten |
+| `risk_class_d_denials` | for mange nylige klasse D-avslag (kun uten et ferskt step-up) |
+| `risk_new_device` | enheten er yngre enn «ny enhet»-vinduet (kun uten et ferskt step-up) |
+| `risk_trust_denials` | gjentatte `device.trust_would_deny` for enheten (kun uten et ferskt step-up) |
+| `risk_source_unavailable` | risikokilden kunne ikke leses i `high` (feil eller tidsgrense); et ferskt step-up fjerner kravet |
 
-Klienten får kun tre handlingsbare svar (`step_up_required`, `reauthorization_required`, `action_not_permitted`), aldri hvorfor. En låst sesjon låses KUN opp av et nytt enhetsbevis (step-up som i dag), aldri av å vente.
+Klienten får kun tre handlingsbare svar (`step_up_required`, `reauthorization_required`, `action_not_permitted`), aldri hvorfor. En låst sesjon låses opp av et nytt enhetsbevis (step-up som i dag), aldri av å vente; en tilstandsårsak (begrenset enhet, åpen recovery) faller først bort når tilstanden er endret. Risikoårsakene krever et ferskt step-up og fjernes av det.
 
 ### 3.4 observe og enforce
 
 - `observe`: ingen atferdsendring. Revisjon `company_lock.would_deny` (payload: modus, flate `issue|verify|switch`, hendelse, tier, beslutning, årsak: kun faste koder) for hver vurdering som ville blitt nektet. En feil i lock-koden kan ikke endre en avgjørelse.
 - `enforce`: nekter. Revisjon `company_lock.denied`. `verify` gir `reauthorization_required`, org-bytte `step_up_required` eller `switch_denied` (lås/nekt: `company_locked` internt), utstedelse av en NY org-sesjon nektes før noe skrives.
 - «Sist brukt» (`session_grants.last_seen_at`) skrives høyst én gang per 15 s per grant og kun med flagget PÅ; en låst sesjon rører den aldri.
-- Risikokilden leses på kallerens transaksjon med tidsgrense (250 ms); en kilde som svikter gir null risiko og et signal (`risk_source_unavailable`), aldri et unntak ut av `verify`.
+- Risikokilden leses på kallerens transaksjon med tidsgrense (250 ms), og databasespørringen AVBRYTES på fristen (`statement_timeout` i et savepoint som rulles tilbake: transaksjonen er frisk etterpå og fristen lekker ikke videre). To delvise indekser på `audit_events` (`audit_events_class_d_deny_idx`, `audit_events_trust_would_deny_idx`) gjør tellingene proporsjonale med antall MATCHENDE rader (målt: risikotellingen 0,1 ms og verify i `high` 4,6 ms ved 156 000 rader, mot 42 ms uten indeksene). En kilde som svikter er aldri et unntak ut av `verify` og sender alltid signalet `risk_source_unavailable`; i `elevated` gir den null risiko (fail-open), i `high` kreves et ferskt step-up (fail closed: `step_up_required`, årsak `risk_source_unavailable`).
 
 ### 3.5 Policy
 
@@ -107,7 +110,7 @@ ops/nas/company-lock.sh template > policy.json          # kode-standarden som ut
 ops/nas/company-lock.sh publish --tenant T --stdin --reason "kortere inaktivitet" --confirm T < policy.json
 ```
 
-En policy som er løsere enn standarden avvises (`policy_looser_than_default`), som en med ukjente nøkler eller feil format (`policy_invalid`). Kontrollsummen sjekkes ved HVER lesing; en uleselig rad gir kode-standarden (aldri en slakkere verdi) og signalet `policy_unreadable`. Begrunnelsen skannes for hemmeligheter før lagring. Revisjon `company_lock.policy_published` (versjon, forrige, kontrollsum: aldri innholdet).
+En policy som er løsere enn standarden avvises (`policy_looser_than_default`), som en med ukjente nøkler eller feil format (`policy_invalid`). Kontrollsummen sjekkes ved HVER lesing; en uleselig versjon hoppes over: den siste LESBARE versjonen (blant de 20 nyeste) gjelder, så en korrupt siste versjon aldri gir en løsere verdi enn eieren allerede har publisert; er ingen av dem lesbare gjelder kode-standarden. Signalet `policy_unreadable` sendes i begge tilfeller, og `status` viser hvilken versjon som gjelder. Begrunnelsen skannes for hemmeligheter før lagring. Revisjon `company_lock.policy_published` (versjon, forrige, kontrollsum: aldri innholdet).
 
 ## 4. Distinct-device (andre signerende enhet)
 
@@ -125,7 +128,7 @@ De interne kodene (revisjon og logg; aldri utad): `input_invalid`, `binding_mism
 
 En vakt FØR en klasse D-bekreftelse opprettes (påvirker aldri en eksisterende og endrer ikke MC-7s avgjørelseslogikk):
 
-- **agent-stien** (modell, agent, system, kanal) kan nektes: `approval_prompt_rate_limited` (for mange prompts til samme godkjenner i vinduet) eller `approval_prompt_suppressed` (et AVVIST eller ubesvart utløpt prompt for samme verktøy, handling og parameter-hash er ikke kjølt ned). Brukeren får en ærlig melding om at ingen ny forespørsel er sendt.
+- **agent-stien** (modell, agent, system, kanal) kan nektes: `approval_prompt_rate_limited` (for mange prompts til samme godkjenner i vinduet) eller `approval_prompt_suppressed` (et AVVIST eller ubesvart utløpt prompt for samme godkjenner, verktøy og handling er ikke kjølt ned; nedkjølingen er BEVISST uavhengig av parameterne: en agent som endrer en irrelevant nøkkel for å få en ny hash omgår den ikke, fiks-runde 1). Brukeren får en ærlig melding om at ingen ny forespørsel er sendt.
 - **menneske-stien** (eierens egen autentiserte forespørsel) nektes ALDRI og kan sende et avvist prompt på nytt (D-41: et menneske kan alltid spørre seg selv).
 - **Hva godkjenneren ser** (K4 c): kun organisasjon, handling (`verktøy.handling`), mål, beløp (minste enhet) og valuta, utledet av SAMME deterministiske binding som godkjenningen signeres mot (aldri fra en påstand og aldri råparametre). En handling uten bindingsregel har `null` for mål, beløp og valuta.
 - Ledgeren (`approval_prompt_events`, append-only, DB-eid tidspunkt) har kun id-er, faste koder og SHA-256 av parametrene; aldri parametre, beløp eller mottakere. Hendelsene er `issued`, `approved`, `rejected`, `expired`, `superseded`, `rate_limited` og `suppressed`; stien er `agent` eller `human`. Vinduer og nedkjøling regnes på databasens klokke.
@@ -211,7 +214,7 @@ Sjekkliste (hvert år, og etter hver endring i eiere, custodians eller kanal): (
 
 ## 9. Utrulling AV -> observe -> enforce
 
-1. Kjør migrasjonene (`migrate`); begge er expand-only. Flaggene er AV: ingenting skjer.
+1. Kjør migrasjonene (`migrate`); begge er expand-only. Flaggene er AV: ingenting skjer. Migrasjon 168 bygger to delvise indekser på `audit_events`: byggetiden er proporsjonal med tabellen og skriving til `audit_events` venter mens de bygges, så kjør den i et rolig vindu. Sjekk tier-avvikere først (3.1: `list-invalid-tiers`).
 2. Sett tier på de eksterne organisasjonene som skal ha lås (`set-tier`), og publiser evt. en strammere policy. Fortsatt ingen effekt (flagget AV).
 3. `JARVIS_MC_COMPANY_LOCK=observe` (api og worker; restart). Gjennomgå minst en uke:
    ```sql

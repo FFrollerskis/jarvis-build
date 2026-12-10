@@ -6,6 +6,7 @@ import {
   OWNER_STEP_UP_CHANNELS,
   RISK_CLASS_D_WINDOW_S,
   RISK_TRUST_WINDOW_S,
+  UNAVAILABLE_COMPANY_LOCK_RISK,
   companyLockAuditPayload,
   evaluateCompanyLock,
   lockTimesFromGrant,
@@ -70,7 +71,15 @@ export interface RiskInput {
   readonly tenant_id: string;
   readonly person_id: string;
   readonly device_id: string;
+  /** Frist for en risikokilde som leses på kallerens transaksjon (`readOn`): databasekilden avbryter spørringen på fristen (`statement_timeout`), så en treg telling aldri holder transaksjonen (fiks-runde 1, A-M4). */
+  readonly timeout_ms?: number;
 }
+
+/**
+ * Hvor lenge ETTER fristen tjenestens egen tidtaker (`Promise.race`) venter før den gir opp en `readOn`-kilde: databasekilden avbryter spørringen på selve fristen og rydder opp (`ROLLBACK TO SAVEPOINT`) FØR tidtakeren ville ha slått til, så transaksjonen er frisk når
+ * kalleren går videre. En kilde som ikke har sin egen frist (en test-kilde som henger) stoppes av tidtakeren.
+ */
+export const RISK_READ_BACKSTOP_MS = 300;
 
 export interface LockContext {
   /** Råverdien fra `organizations.security_tier` (`null` = ingen tier eller ingen organisasjonsprofil). */
@@ -81,9 +90,12 @@ export interface LockContext {
   readonly policy_unreadable: boolean;
 }
 
+/** De nyeste versjonene som vurderes når den siste er uleselig (fiks-runde 1, B-L3/A-L4): første LESBARE versjon gjelder; er ingen av dem lesbare gjelder kode-standarden. */
+export const LOCK_POLICY_FALLBACK_VERSIONS = 20;
+
 const CONTEXT_SQL = `SELECT o.security_tier,
-       (SELECT jsonb_build_object('tenant_id', p.tenant_id, 'version', p.version, 'policy', p.policy, 'policy_digest', p.policy_digest)
-          FROM org_lock_policies p WHERE p.tenant_id = $1 ORDER BY p.version DESC LIMIT 1) AS policy_row
+       ARRAY(SELECT jsonb_build_object('tenant_id', p.tenant_id, 'version', p.version, 'policy', p.policy, 'policy_digest', p.policy_digest)
+               FROM org_lock_policies p WHERE p.tenant_id = $1 ORDER BY p.version DESC LIMIT ${LOCK_POLICY_FALLBACK_VERSIONS}) AS policy_rows
   FROM (SELECT 1) AS one
   LEFT JOIN organizations o ON o.tenant_id = $1`;
 
@@ -102,6 +114,19 @@ const TOUCH_SQL = `UPDATE session_grants SET last_seen_at = to_timestamp($3 / 10
 
 const nullableSeconds = (value: unknown): number | null => (value === null || value === undefined ? null : Number.isFinite(Number(value)) ? Number(value) : null);
 
+/**
+ * Risikotellingen (parametre: tenant, person, enhet, vindu for klasse D-avslag i sekunder, vindu for trust-avslag i sekunder). Klasse D-avslag: authority v2-avslag og verktøyavslag for klasse D de siste 10 minuttene (en «godkjenning kreves» uten godkjenning, `contract: none`, er det NORMALE første
+ * steget og teller ikke). Predikatene `capability_class = 'D' AND decision = 'DENY'` og `type = 'device.trust_would_deny'` står BOKSTAVELIG likt i de delvise indeksene i migrasjonen (`audit_events_class_d_deny_idx`, `audit_events_trust_would_deny_idx`): en delvis indeks brukes kun når spørringen impliserer
+ * predikatet (en test låser at planen bruker dem). Eksportert slik at planen kan kontrolleres mot NØYAKTIG denne setningen.
+ */
+export const COMPANY_LOCK_RISK_SQL = `SELECT
+         (SELECT count(*) FROM audit_events a WHERE a.tenant_id = $1 AND a.person_id = $2 AND a.capability_class = 'D' AND a.decision = 'DENY'
+             AND a.type IN ('authority.denied', 'tool.denied') AND COALESCE(a.payload ->> 'contract', '') <> 'none' AND a.at > now() - make_interval(secs => $4::int))::int AS class_d_denials,
+         EXISTS (SELECT 1 FROM recovery_requests r WHERE r.tenant_id = $1 AND r.person_id = $2 AND r.state IN ('requested', 'notifying', 'cooling_off', 'awaiting_approval', 'approved')
+                    AND NOT (r.initiated_via = 'unauthenticated_web' AND r.contact_confirmed_at IS NULL)) AS recovery_open,
+         (SELECT EXTRACT(EPOCH FROM (now() - d.created_at))::double precision FROM devices d WHERE d.tenant_id = $1 AND d.device_id = $3) AS device_age_s,
+         (SELECT count(*) FROM audit_events a WHERE a.tenant_id = $1 AND a.device_id = $3 AND a.type = 'device.trust_would_deny' AND a.at > now() - make_interval(secs => $5::int))::int AS trust_would_deny`;
+
 /** Risiko fra Postgres, på kallerens transaksjon. Hvert felt er en billig, indeksert telling; en kilde som ikke kan lese gir `NO_COMPANY_LOCK_RISK` hos kalleren (aldri et unntak ut av `verify`). */
 export class PgCompanyLockRiskSource implements CompanyLockRiskSource {
   constructor(private readonly pool: pg.Pool) {}
@@ -111,17 +136,23 @@ export class PgCompanyLockRiskSource implements CompanyLockRiskSource {
   }
 
   async readOn(client: pg.PoolClient, input: RiskInput): Promise<CompanyLockRisk> {
-    // Klasse D-avslag: authority v2-avslag og verktøyavslag for klasse D de siste 10 minuttene (en «godkjenning kreves» uten godkjenning, `contract: none`, er det NORMALE første steget og teller ikke).
-    const result = await client.query(
-      `SELECT
-         (SELECT count(*) FROM audit_events a WHERE a.tenant_id = $1 AND a.person_id = $2 AND a.capability_class = 'D' AND a.decision = 'DENY'
-             AND a.type IN ('authority.denied', 'tool.denied') AND COALESCE(a.payload ->> 'contract', '') <> 'none' AND a.at > now() - make_interval(secs => $4::int))::int AS class_d_denials,
-         EXISTS (SELECT 1 FROM recovery_requests r WHERE r.tenant_id = $1 AND r.person_id = $2 AND r.state IN ('requested', 'notifying', 'cooling_off', 'awaiting_approval', 'approved')
-                    AND NOT (r.initiated_via = 'unauthenticated_web' AND r.contact_confirmed_at IS NULL)) AS recovery_open,
-         (SELECT EXTRACT(EPOCH FROM (now() - d.created_at))::double precision FROM devices d WHERE d.tenant_id = $1 AND d.device_id = $3) AS device_age_s,
-         (SELECT count(*) FROM audit_events a WHERE a.tenant_id = $1 AND a.device_id = $3 AND a.type = 'device.trust_would_deny' AND a.at > now() - make_interval(secs => $5::int))::int AS trust_would_deny`,
-      [input.tenant_id, input.person_id, input.device_id, RISK_CLASS_D_WINDOW_S, RISK_TRUST_WINDOW_S]
-    );
+    if (input.timeout_ms === undefined || !Number.isFinite(input.timeout_ms) || input.timeout_ms < 1) return this.query(client, input);
+    // Tidsgrense på DATABASESIDEN (fiks-runde 1, A-M4): en tellende spørring som ikke blir ferdig innen fristen avbrytes (`statement_timeout`, kun for denne ene spørringen) og `ROLLBACK TO SAVEPOINT` setter transaksjonen tilbake i en frisk tilstand, så kalleren kan gå videre
+    // (revisjon, «sist brukt») uten at en treg telling holder transaksjonen eller en aborted transaksjon. Rulles også tilbake etter en VELLYKKET lesing: spørringen er ren lesing, og det fjerner `SET LOCAL` (fristen lekker aldri til de neste setningene).
+    const timeoutMs = normalizePortTimeoutMs(input.timeout_ms);
+    await client.query(`SAVEPOINT jarvis_lock_risk; SELECT set_config('statement_timeout', '${timeoutMs}ms', true)`);
+    try {
+      const risk = await this.query(client, input);
+      await client.query("ROLLBACK TO SAVEPOINT jarvis_lock_risk; RELEASE SAVEPOINT jarvis_lock_risk");
+      return risk;
+    } catch (err) {
+      await client.query("ROLLBACK TO SAVEPOINT jarvis_lock_risk; RELEASE SAVEPOINT jarvis_lock_risk").catch(() => undefined);
+      throw err;
+    }
+  }
+
+  private async query(client: pg.PoolClient, input: RiskInput): Promise<CompanyLockRisk> {
+    const result = await client.query(COMPANY_LOCK_RISK_SQL, [input.tenant_id, input.person_id, input.device_id, RISK_CLASS_D_WINDOW_S, RISK_TRUST_WINDOW_S]);
     const row = result.rows[0] as { class_d_denials: number; recovery_open: boolean; device_age_s: number | null; trust_would_deny: number } | undefined;
     if (row === undefined) return NO_COMPANY_LOCK_RISK;
     return {
@@ -189,18 +220,26 @@ export class CompanyLockService {
     return { signal_failures: this.signalFailures, risk_failures: this.riskFailures };
   }
 
-  /** Tier og policy for en tenant, i ÉN setning. En uleselig policyrad gir kode-standarden og et signal. */
+  /**
+   * Tier og policy for en tenant, i ÉN setning. Policyen er den SISTE LESBARE versjonen (format, strammer-bare og kontrollsum verifisert): er den nyeste versjonen uleselig, gjelder forrige lesbare (aldri en løsere kode-standard enn en versjon eieren allerede har publisert), og signalet
+   * `policy_unreadable` sendes. Er INGEN av de nyeste versjonene lesbare, gjelder kode-standarden (og signalet sendes). En tenant uten policyrader har kode-standarden uten signal.
+   */
   async readContextOn(client: pg.PoolClient, tenantId: string): Promise<LockContext> {
     const result = await client.query(CONTEXT_SQL, [tenantId]);
-    const row = result.rows[0] as { security_tier: unknown; policy_row: unknown } | undefined;
+    const row = result.rows[0] as { security_tier: unknown; policy_rows: unknown } | undefined;
     const tierRaw = row?.security_tier ?? null;
-    if (row === undefined || row.policy_row === null || row.policy_row === undefined) return { tier_raw: tierRaw, policy: null, policy_unreadable: false };
-    const record = readOrgLockPolicyRow(row.policy_row as { tenant_id: unknown; version: unknown; policy: unknown; policy_digest: unknown });
-    if (record === null || record.tenant_id !== tenantId) {
-      await this.signal("policy_unreadable", tenantId, "org_lock_policy_unreadable");
-      return { tier_raw: tierRaw, policy: null, policy_unreadable: true };
+    const rows = Array.isArray(row?.policy_rows) ? (row?.policy_rows as unknown[]) : [];
+    let unreadable = false;
+    for (const candidate of rows) {
+      const record = candidate !== null && typeof candidate === "object" ? readOrgLockPolicyRow(candidate as { tenant_id: unknown; version: unknown; policy: unknown; policy_digest: unknown }) : null;
+      if (record !== null && record.tenant_id === tenantId) {
+        if (unreadable) await this.signal("policy_unreadable", tenantId, "org_lock_policy_unreadable");
+        return { tier_raw: tierRaw, policy: record.policy, policy_unreadable: unreadable };
+      }
+      unreadable = true;
     }
-    return { tier_raw: tierRaw, policy: record.policy, policy_unreadable: false };
+    if (unreadable) await this.signal("policy_unreadable", tenantId, "org_lock_policy_unreadable");
+    return { tier_raw: tierRaw, policy: null, policy_unreadable: unreadable };
   }
 
   private async readRisk(client: pg.PoolClient, input: RiskInput): Promise<CompanyLockRisk> {
@@ -208,18 +247,19 @@ export class CompanyLockService {
     if (source === undefined) return NO_COMPANY_LOCK_RISK;
     try {
       const raw: unknown = source.readOn !== undefined
-        ? await readPortWithTimeout(() => source.readOn?.(client, input), this.portTimeoutMs)
+        ? await readPortWithTimeout(() => source.readOn?.(client, { ...input, timeout_ms: this.portTimeoutMs }), this.portTimeoutMs + RISK_READ_BACKSTOP_MS)
         : await readPortWithTimeout(() => source.read(input), this.portTimeoutMs);
       const risk = raw as Partial<CompanyLockRisk> | null;
       if (typeof risk !== "object" || risk === null) throw new Error("risk_invalid");
       return {
-        recent_class_d_denials: Number(risk.recent_class_d_denials ?? 0), recovery_open: risk.recovery_open === true, device_age_s: nullableSeconds(risk.device_age_s), trust_would_deny_count: Number(risk.trust_would_deny_count ?? 0)
+        recent_class_d_denials: Number(risk.recent_class_d_denials ?? 0), recovery_open: risk.recovery_open === true, device_age_s: nullableSeconds(risk.device_age_s), trust_would_deny_count: Number(risk.trust_would_deny_count ?? 0),
+        ...(risk.unavailable === true ? { unavailable: true } : {})
       };
     } catch {
-      // Risiko er en eskalering, aldri den primære beskyttelsen: en kilde som ikke svarer gir ingen risiko, men et synlig signal.
+      // En kilde som ikke svarer (feil eller tidsgrense) er ikke «ingen risiko»: risikoen er null, men `unavailable` er satt og et synlig signal sendes. `high` krever da et ferskt step-up (fail closed), `elevated` fortsetter (fail-open, med signalet).
       this.riskFailures += 1;
       await this.signal("risk_source_unavailable", input.tenant_id, "risk_source_unavailable", input.person_id, input.device_id);
-      return NO_COMPANY_LOCK_RISK;
+      return UNAVAILABLE_COMPANY_LOCK_RISK;
     }
   }
 

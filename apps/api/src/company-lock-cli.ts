@@ -11,6 +11,7 @@ import { terminalSafe } from "./device-trust-cli.ts";
  *
  * Kommandoer (første argument; skrivende er en DRY-RUN uten `--confirm <tenant-id>`):
  *   status --tenant T                          les: tier (rå og effektiv), gjeldende policy (innhold i klartekst), og hver versjons kontrollsum og lesbarhet
+ *   list-invalid-tiers                         les (alle tenanter): organisasjoner med en tier-verdi UTENFOR vokabularet; hver av dem blokkerer ALLE oppdateringer av organisasjonsraden til `set-tier` har rettet verdien (A-L3)
  *   template                                   skriver standardpolicyen som JSON (utgangspunkt for en egen policy; en policy kan KUN stramme)
  *   set-tier --tenant T --tier standard|elevated|high|none
  *   publish --tenant T (--file F | --stdin) --reason TEKST
@@ -24,7 +25,7 @@ export interface CompanyLockCliIo {
 }
 
 export interface CompanyLockCliContext {
-  admin: Pick<CompanyLockAdminService, "setTier" | "publishPolicy" | "status">;
+  admin: Pick<CompanyLockAdminService, "setTier" | "publishPolicy" | "status" | "listInvalidTiers">;
   io: CompanyLockCliIo;
   readStdin(): Promise<string>;
   readFile(path: string): string;
@@ -43,6 +44,7 @@ interface Spec {
 
 const SPECS: Readonly<Record<string, Spec>> = {
   status: { flags: ["tenant"], required: ["tenant"], write: false },
+  "list-invalid-tiers": { flags: [], required: [], write: false },
   template: { flags: [], required: [], write: false },
   "set-tier": { flags: ["tenant", "tier", "confirm"], required: ["tenant", "tier"], write: true },
   publish: { flags: ["tenant", "file", "reason", "confirm"], required: ["tenant", "reason"], write: true, switches: ["stdin"] }
@@ -108,6 +110,16 @@ export async function runCompanyLockCli(argv: readonly string[], ctx: CompanyLoc
     ctx.io.out(JSON.stringify(DEFAULT_ORG_LOCK_POLICY, null, 2));
     return 0;
   }
+  if (command === "list-invalid-tiers") {
+    const invalid = await ctx.admin.listInvalidTiers();
+    io.out(`${invalid.length} organisasjon(er) har en tier-verdi utenfor vokabularet (${SECURITY_TIERS.join(", ")}).`);
+    for (const row of invalid) io.out(`  ${row.tenant_id}: tier «${row.tier_raw}»`);
+    if (invalid.length > 0) {
+      io.out("ADVARSEL: tier-vokabularets CHECK-kontroll er da NOT VALID, og HVER oppdatering av en slik organisasjonsrad (livssyklus, navn, eier) avvises av databasen til verdien er rettet. I drift behandles en ukjent tier som high (aldri slakkere).");
+      io.out("Rett hver med: set-tier --tenant T --tier standard|elevated|high|none --confirm T (ingenting endres automatisk).");
+    }
+    return 0;
+  }
   const tenant = flags["tenant"] as string;
   if (!isValidTenantIdInput(tenant)) {
     io.err("ugyldig tenant-id");
@@ -122,8 +134,8 @@ export async function runCompanyLockCli(argv: readonly string[], ctx: CompanyLoc
     io.out(`MERK: modusen (${MC_COMPANY_LOCK_ENV}) settes kun i api og worker og er ukjent her; tier og policy får virkning først i observe/enforce.`);
     io.out(`Tier: ${status.tier_raw ?? "ingen"} (effektiv: ${status.tier_effective}${status.unknown_tier ? ", UKJENT verdi: behandles som high" : ""}); organisasjonsprofil: ${status.has_organization_profile ? "ja" : "nei"}`);
     io.out(`Policyversjoner: ${status.versions.length === 0 ? "ingen (kode-standarden gjelder)" : status.versions.map((v) => `v${v.version}${v.readable ? "" : " ULESELIG"} (${v.policy_digest.slice(0, 12)}, ${v.created_by})`).join(", ")}`);
-    if (status.versions.some((v) => !v.readable)) io.out("ADVARSEL: en uleselig versjon gir kode-standarden (aldri en slakkere verdi) og et signal i drift; publiser en ny versjon.");
-    io.out(status.policy === null ? "Gjeldende policy: kode-standarden" : `Gjeldende policy: ${JSON.stringify(status.policy)}`);
+    if (status.versions.some((v) => !v.readable)) io.out("ADVARSEL: en uleselig versjon hoppes over i drift: den siste LESBARE versjonen gjelder (kode-standarden kun hvis ingen av de nyeste er lesbare), og et signal sendes; publiser en ny versjon for å erstatte den.");
+    io.out(status.policy === null ? "Gjeldende policy: kode-standarden" : `Gjeldende policy (v${status.policy_version ?? "?"}): ${JSON.stringify(status.policy)}`);
     io.out(`Kode-standarden (elevated): ${JSON.stringify(COMPANY_LOCK_DEFAULT_THRESHOLDS.elevated)}`);
     return 0;
   }

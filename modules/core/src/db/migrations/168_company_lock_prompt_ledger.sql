@@ -9,6 +9,7 @@
 -- 3. `approval_prompt_events`: append-only prompt-ledger (anti-MFA-fatigue, §3.4). Hver klasse D-prompt til en godkjenner registreres (utstedt, utfall, avvist/utløpt, rate-begrenset, undertrykt) med tenant, godkjenner, verktøy/handling og `parameters_hash`
 --    (SHA-256); ALDRI parametre, beløp, mottakere eller hemmeligheter.
 -- 4. `session_grants.last_seen_at`: når et org-sesjons-grant sist ble brukt (kun satt med flagget PÅ; strupet til høyst én skriving per 15 s per grant). Grunnlaget for inaktivitetslåsen. Nullable, ingen standard: eksisterende rader er urørt.
+-- 5. To DELVISE indekser på `audit_events` for risikotellingen (klasse D-avslag per person, `device.trust_would_deny` per enhet): ren indeksbygging, ingen rad endres.
 --
 -- D-64: lock-regler og prompt-ledger er JARVIS_CANONICAL. Ingen leverandør, ingen SDK. Klassifisering (MC8a): begge nye tabeller er ORG_OWNED (RLS FORCE med WITH CHECK). Ingen SECURITY DEFINER; HVER ny triggerfunksjon har `SET search_path = pg_catalog, public, pg_temp`.
 --
@@ -29,6 +30,12 @@ $$;
 
 -- 4. Inaktivitetslåsen: sist brukt.
 ALTER TABLE session_grants ADD COLUMN last_seen_at timestamptz;
+
+-- 5. Risikokilden (fiks-runde 1, A-M4): Company Lock teller på HVER verify i elevated/high (klasse D-avslag per person siste 10 minutter, `device.trust_would_deny` per enhet siste 60 minutter). Uten støttende indekser skanner tellingen tenantens hele hendelsesstrøm i tidsvinduet
+-- (verify gikk fra 1,2 ms til 42 ms ved 150 000 rader). DELVISE indekser gjør tellingen proporsjonal med antallet MATCHENDE rader, og en rad som ikke er et klasse D-avslag eller en trust-observasjon får ingen indeksoppføring (ingen annen skrivevei på `audit_events` bremses).
+-- Predikatene står BOKSTAVELIG likt i `PgCompanyLockRiskSource` (en delvis indeks brukes kun når spørringen impliserer predikatet). Byggetiden er proporsjonal med tabellen og skriving til `audit_events` venter mens indeksene bygges: kjør migreringen i et rolig vindu.
+CREATE INDEX audit_events_class_d_deny_idx ON audit_events (tenant_id, person_id, at) WHERE capability_class = 'D' AND decision = 'DENY';
+CREATE INDEX audit_events_trust_would_deny_idx ON audit_events (tenant_id, device_id, at) WHERE type = 'device.trust_would_deny';
 
 -- 2. Lock-terskler.
 -- jarvis-class: org_lock_policies ORG_OWNED
@@ -125,9 +132,9 @@ CREATE TABLE approval_prompt_events (
   CONSTRAINT approval_prompt_events_expiry_ck CHECK ((kind = 'issued') = (expires_at IS NOT NULL)),
   CONSTRAINT approval_prompt_events_reason_ck CHECK (reason_code IS NULL OR reason_code ~ '^[a-z][a-z0-9_]{1,60}$')
 );
--- Ratevinduet (per godkjenner, nyeste først) og nedkjølingen (per tenant, verktøy, handling og parameter-hash).
+-- Ratevinduet (per godkjenner, nyeste først) og nedkjølingen (per tenant, godkjenner, verktøy og handling; BEVISST uavhengig av parameter-hash: en endret irrelevant parameter gir ikke en ny nedkjøling, fiks-runde 1 B-M3).
 CREATE INDEX approval_prompt_events_approver_idx ON approval_prompt_events (tenant_id, approver_person_id, at DESC);
-CREATE INDEX approval_prompt_events_key_idx ON approval_prompt_events (tenant_id, tool_id, action, parameters_hash, at DESC);
+CREATE INDEX approval_prompt_events_key_idx ON approval_prompt_events (tenant_id, approver_person_id, tool_id, action, at DESC);
 CREATE INDEX approval_prompt_events_prompt_idx ON approval_prompt_events (tenant_id, prompt_id);
 
 ALTER TABLE approval_prompt_events ENABLE ROW LEVEL SECURITY;

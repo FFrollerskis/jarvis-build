@@ -226,7 +226,7 @@ export interface OrgLockPolicyRecord {
   readonly policy_digest: string;
 }
 
-/** En lagret rad -> en verifisert policy (format, strammer-bare og kontrollsum). `null` = uleselig: kalleren bruker kode-standarden OG melder det (aldri en slakkere verdi enn standarden, så fail closed er standarden selv). */
+/** En lagret rad -> en verifisert policy (format, strammer-bare og kontrollsum). `null` = uleselig: kalleren hopper over raden (den siste LESBARE versjonen gjelder; er ingen lesbare gjelder kode-standarden) OG melder det (fiks-runde 1, B-L3). */
 export function readOrgLockPolicyRow(row: { tenant_id: unknown; version: unknown; policy: unknown; policy_digest: unknown }): OrgLockPolicyRecord | null {
   if (typeof row.tenant_id !== "string" || typeof row.policy_digest !== "string") return null;
   const version = typeof row.version === "number" ? row.version : typeof row.version === "string" ? Number(row.version) : NaN;
@@ -258,7 +258,7 @@ export const COMPANY_LOCK_REASONS = [
   "device_revoked", "device_limited", "recovery_open",
   "max_session_exceeded", "idle_exceeded",
   "switch_step_up", "auth_strength_insufficient", "step_up_missing", "step_up_stale",
-  "risk_class_d_denials", "risk_new_device", "risk_trust_denials"
+  "risk_class_d_denials", "risk_new_device", "risk_trust_denials", "risk_source_unavailable"
 ] as const;
 export type CompanyLockReason = (typeof COMPANY_LOCK_REASONS)[number];
 
@@ -274,9 +274,16 @@ export interface CompanyLockRisk {
   readonly device_age_s: number | null;
   /** `device.trust_would_deny` for enheten siste `RISK_TRUST_WINDOW_S`. */
   readonly trust_would_deny_count: number;
+  /**
+   * Risikokilden kunne ikke leses (feil eller tidsgrense; fiks-runde 1, A-M4). Verdiene over er da null og MÅ ikke tolkes som «ingen risiko»: i `high` er det `step_up_required` (fail closed) til et ferskt step-up finnes, i `elevated` ignoreres flagget
+   * (fail-open med signal). Utelatt = `false` (en kilde som ikke finnes er ingen feil: risikoen er null).
+   */
+  readonly unavailable?: boolean;
 }
 
 export const NO_COMPANY_LOCK_RISK: CompanyLockRisk = Object.freeze({ recent_class_d_denials: 0, recovery_open: false, device_age_s: null, trust_would_deny_count: 0 });
+/** Risikoen når kilden SVIKTET (ikke det samme som `NO_COMPANY_LOCK_RISK`, som er «ingen kilde, ingen risiko»). */
+export const UNAVAILABLE_COMPANY_LOCK_RISK: CompanyLockRisk = Object.freeze({ ...NO_COMPANY_LOCK_RISK, unavailable: true });
 
 export interface CompanyLockInput {
   /** Råverdien fra `organizations.security_tier` (normaliseres her). */
@@ -330,9 +337,11 @@ function decide(decision: CompanyLockDecisionKind, reason: CompanyLockReason, ti
  *  5. total sesjonsalder >= `max_session_s` (alt unntatt `open`) -> `lock`;
  *  6. inaktivitet >= `idle_lock_s` (`resume`/`request`) -> `lock`;
  *  7. step-up: `open`/`switch` krever en signert eier-økt når tieren sier det; styrke under `signed` (elevated/high) krever step-up; ved `switch`/`resume` må siste step-up finnes og være yngre enn `step_up_max_age_s`;
- *  8. risiko: klasse D-avslag (`elevated`: step-up, `high`: lås), ny enhet (`elevated`: ved `open`/`switch`, `high`: alltid), gjentatte `device.trust_would_deny` (`elevated`: ved `switch`, `high`: alltid) -> `step_up_required`;
+ *  8. risiko («risikosignal krever step-up», fiks-runde 1, B-M5): et FERSKT signert step-up (`signed` og yngre enn `step_up_max_age_s`; ingen grense = alltid fersk) fjerner ALLE risikoårsakene (for `open`/`switch`/`resume`/`request` i alle tier: et step-up som ikke kan oppfylle kravet
+ *     ville gitt en utestengt bruker, f.eks. en ny enhet i 24 timer). Uten et ferskt step-up: risikokilden sviktet i `high` (`unavailable`) -> `step_up_required` (fail closed; `elevated`: fail-open med signal), klasse D-avslag (`elevated`: step-up, `high`: lås),
+ *     ny enhet (`elevated`: ved `open`/`switch`, `high`: alltid), gjentatte `device.trust_would_deny` (`elevated`: ved `switch`, `high`: alltid) -> `step_up_required`;
  *  9. ellers `allow`.
- * En grense er nådd når verdien er LIK ELLER OVER (`>=`).
+ * En grense er nådd når verdien er LIK ELLER OVER (`>=`): et step-up på nøyaktig `step_up_max_age_s` er IKKE fersk.
  */
 export function evaluateCompanyLock(input: CompanyLockInput): CompanyLockDecision {
   const { tier, unknown } = normalizeSecurityTier((input as { tier?: unknown } | null)?.tier);
@@ -346,6 +355,7 @@ export function evaluateCompanyLock(input: CompanyLockInput): CompanyLockDecisio
   if (!isNullableSeconds(t.step_up_max_age_s) || !isNullableSeconds(t.idle_lock_s) || !isNullableSeconds(t.max_session_s) || !isNullableSeconds(t.risk_new_device_window_s)) return bad();
   if (!(t.risk_class_d_denials === null || isSeconds(t.risk_class_d_denials)) || !(t.risk_trust_would_deny === null || isSeconds(t.risk_trust_would_deny)) || typeof t.switch_requires_step_up !== "boolean") return bad();
   if (!isSeconds(r.recent_class_d_denials) || !isSeconds(r.trust_would_deny_count) || typeof r.recovery_open !== "boolean" || !isNullableSeconds(r.device_age_s) || typeof input.step_up_satisfied !== "boolean") return bad();
+  if (r.unavailable !== undefined && typeof r.unavailable !== "boolean") return bad();
   const event = input.event;
 
   // 2. standard: ingen ny friksjon (D-41). Tieren avgjøres av `tier` (en ukjent verdi er `high`, aldri `standard`).
@@ -370,10 +380,14 @@ export function evaluateCompanyLock(input: CompanyLockInput): CompanyLockDecisio
     if (input.step_up_age_s >= t.step_up_max_age_s) return decide("step_up_required", "step_up_stale", tier, unknown);
   }
 
-  // 8. Risiko.
-  if (t.risk_class_d_denials !== null && r.recent_class_d_denials >= t.risk_class_d_denials) return decide(tier === "high" ? "lock" : "step_up_required", "risk_class_d_denials", tier, unknown);
-  if (t.risk_new_device_window_s !== null && r.device_age_s !== null && r.device_age_s < t.risk_new_device_window_s && (tier === "high" || event === "open" || event === "switch")) return decide("step_up_required", "risk_new_device", tier, unknown);
-  if (t.risk_trust_would_deny !== null && r.trust_would_deny_count >= t.risk_trust_would_deny && (tier === "high" || event === "switch")) return decide("step_up_required", "risk_trust_denials", tier, unknown);
+  // 8. Risiko. Kun uten et FERSKT signert step-up (auth er `signed` her; fersk = yngre enn grensen, og ingen grense betyr at et step-up aldri blir gammelt). Et fersk step-up ER oppfyllelsen av «risikosignal krever step-up».
+  const freshStepUp = input.step_up_age_s !== null && (t.step_up_max_age_s === null || input.step_up_age_s < t.step_up_max_age_s);
+  if (!freshStepUp) {
+    if (r.unavailable === true && tier === "high") return decide("step_up_required", "risk_source_unavailable", tier, unknown);
+    if (t.risk_class_d_denials !== null && r.recent_class_d_denials >= t.risk_class_d_denials) return decide(tier === "high" ? "lock" : "step_up_required", "risk_class_d_denials", tier, unknown);
+    if (t.risk_new_device_window_s !== null && r.device_age_s !== null && r.device_age_s < t.risk_new_device_window_s && (tier === "high" || event === "open" || event === "switch")) return decide("step_up_required", "risk_new_device", tier, unknown);
+    if (t.risk_trust_would_deny !== null && r.trust_would_deny_count >= t.risk_trust_would_deny && (tier === "high" || event === "switch")) return decide("step_up_required", "risk_trust_denials", tier, unknown);
+  }
 
   return decide("allow", "allowed", tier, unknown);
 }
@@ -400,7 +414,10 @@ export function verifyLockEvent(idleS: number): "resume" | "request" {
 // Porter (K3 b, K8): risikokilde og signalmottaker
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-/** Porten risikosignalene kommer inn gjennom (MC-13a kobler en ekte kilde senere). En kilde som kaster eller ikke svarer gir `NO_COMPANY_LOCK_RISK` OG et signal (`risk_source_unavailable`): risikosignaler er en eskalering, aldri den primære beskyttelsen. */
+/**
+ * Porten risikosignalene kommer inn gjennom (MC-13a kobler en ekte kilde senere). En kilde som kaster eller ikke svarer gir `UNAVAILABLE_COMPANY_LOCK_RISK` (nullrisiko med `unavailable: true`) OG et signal (`risk_source_unavailable`): i `elevated` er det fail-open (risikosignaler er en eskalering,
+ * aldri den primære beskyttelsen), i `high` kreves et ferskt step-up (fail closed). Uten en kilde er risikoen null og IKKE `unavailable`.
+ */
 export interface CompanyLockRiskSource {
   read(input: { readonly tenant_id: string; readonly person_id: string; readonly device_id: string }): Promise<CompanyLockRisk>;
 }

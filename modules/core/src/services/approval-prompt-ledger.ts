@@ -17,7 +17,8 @@ import type { CompanyLockService } from "./company-lock-service.ts";
 
 /**
  * WP-MC4b (HF3 MC-4 del b, DV5, §3.4, K4): ANTI-MFA-FATIGUE. `ApprovalPromptLedger` registrerer hvert godkjenningsprompt til en godkjenner (`approval_prompt_events`, append-only) og er en vakt FØR prompten: en ny agent-/modellinitiert bekreftelse nektes når godkjenneren alt har fått
- * for mange prompts i vinduet (`approval_prompt_rate_limited`), eller når et AVVIST eller ubesvart utløpt prompt for SAMME (tenant, verktøy, handling, `parameters_hash`) ikke er kjølt ned (`approval_prompt_suppressed`). Kun en menneskeinitiert sti (eierens egen autentiserte
+ * for mange prompts i vinduet (`approval_prompt_rate_limited`), eller når et AVVIST eller ubesvart utløpt prompt for SAMME (tenant, godkjenner, verktøy, handling) ikke er kjølt ned (`approval_prompt_suppressed`). Nedkjølingen er BEVISST uavhengig av `parameters_hash` (fiks-runde 1, B-M3): en agent som endrer en irrelevant nøkkel i
+ * parametrene for å få en ny hash omgår aldri nedkjølingen; det er (godkjenner, verktøy, handling) som hviler, ikke den ene parameterkombinasjonen. Kun en menneskeinitiert sti (eierens egen autentiserte
  * forespørsel, `requestPending`) kan sende et avvist prompt på nytt og er aldri nektet (D-41: et menneske kan alltid spørre seg selv). Dette er IKKE en ny godkjenningsregel (MC-7s avgjørelseslogikk er uendret): vakten kjører før en bekreftelse opprettes, og den påvirker aldri en eksisterende.
  *
  * Alt skjer på kallerens transaksjon (`...On(client, ...)`): vaktens lesing, kortet og ledger-raden committer eller ruller tilbake sammen. Per godkjenner serialiseres vakten med en rådgivende transaksjonslås, så parallelle prompts ikke kan snike seg forbi taket.
@@ -69,7 +70,7 @@ issued AS (
 latest AS (
   SELECT i.tenant_id, i.prompt_id, i.expires_at
     FROM approval_prompt_events i
-   WHERE i.tenant_id = $1 AND i.kind = 'issued' AND i.tool_id = $3 AND i.action = $4 AND i.parameters_hash = $7
+   WHERE i.tenant_id = $1 AND i.approver_person_id = $2 AND i.kind = 'issued' AND i.tool_id = $3 AND i.action = $4
    ORDER BY i.at DESC, i.event_id DESC LIMIT 1
 ),
 ended AS (
@@ -149,7 +150,7 @@ export class PgApprovalPromptLedger implements PromptGuardPort {
       const thresholds = thresholdsFor(normalizeSecurityTier(context.tier_raw).tier, context.policy);
       const hash = promptParametersHash(call.parameters);
       const nowMs = this.options.clock?.() ?? null;
-      const facts = await client.query(FACTS_SQL, [who.tenant_id, who.person_id, call.tool_id, call.action, thresholds.prompt_rate_window_s, nowMs, hash]);
+      const facts = await client.query(FACTS_SQL, [who.tenant_id, who.person_id, call.tool_id, call.action, thresholds.prompt_rate_window_s, nowMs]);
       const row = facts.rows[0] as { issued_in_window: number | null; ended_prompt_id: string | null; seconds_since_end: number | null } | undefined;
       const since = row?.seconds_since_end === null || row?.seconds_since_end === undefined ? null : Number(row.seconds_since_end);
       const verdict = evaluateApprovalPromptGuard({ path, thresholds, issued_in_window: Number(row?.issued_in_window ?? 0), seconds_since_unanswered_end: since });

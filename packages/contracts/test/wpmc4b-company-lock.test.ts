@@ -305,39 +305,50 @@ describe("D: evaluateCompanyLock, rad for rad", () => {
     });
   });
 
+  /**
+   * 7. risiko (fiks-runde 1, B-M5: «risikosignal krever step-up»): risikoreglene gjelder KUN uten et FERSKT signert step-up (alder under `step_up_max_age_s`; ekskluderende grense). Radene under bruker derfor et step-up som er nøyaktig PÅ grensen (gammelt) for å nå risikoen, og
+   * `switch`/`resume` stoppes av step-up-regelen (`step_up_stale`) før risikoen kan nås. At et ferskt step-up fjerner risikoen er låst i `wpmc4b-fix1-company-lock` (inkl. det uavhengige orakelet).
+   */
   describe("7. risiko", () => {
     const risk = (patch: Partial<CompanyLockInput["risk"]>): CompanyLockInput["risk"] => ({ ...NO_COMPANY_LOCK_RISK, ...patch });
+    /** Step-up-alderen som er NØYAKTIG grensen (600 s elevated, 300 s high): gammelt. */
+    const STALE: Record<string, number> = { elevated: 600, high: 300 };
     it.each([
       ["elevated", 2, "allow", "allowed"], ["elevated", 3, "step_up_required", "risk_class_d_denials"], ["elevated", 4, "step_up_required", "risk_class_d_denials"],
       ["high", 1, "allow", "allowed"], ["high", 2, "lock", "risk_class_d_denials"], ["high", 3, "lock", "risk_class_d_denials"]
-    ] as Array<[string, number, CompanyLockDecisionKind, CompanyLockReason]>)("%s med %i klasse D-avslag er %s", (tier, count, decision, reason) => {
-      expectDecision(input({ tier, risk: risk({ recent_class_d_denials: count }) }), decision, reason);
+    ] as Array<[string, number, CompanyLockDecisionKind, CompanyLockReason]>)("%s med %i klasse D-avslag er %s (gammelt step-up)", (tier, count, decision, reason) => {
+      expectDecision(input({ tier, step_up_age_s: STALE[tier] as number, risk: risk({ recent_class_d_denials: count }) }), decision, reason);
     });
     it.each([
-      ["elevated", "open", 86_399, "step_up_required"], ["elevated", "open", 86_400, "allow"], ["elevated", "switch", 0, "step_up_required"], ["elevated", "request", 0, "allow"], ["elevated", "resume", 0, "allow"],
-      ["high", "request", 86_399, "step_up_required"], ["high", "resume", 0, "step_up_required"], ["high", "request", 86_400, "allow"]
-    ] as Array<[string, CompanyLockEvent, number, string]>)("%s ved %s med enhet %i s gammel er %s", (tier, event, ageS, decision) => {
-      const result = evaluateCompanyLock(input({ tier, event, risk: risk({ device_age_s: ageS }), idle_s: event === "open" ? null : 5, session_age_s: event === "open" ? null : 10, step_up_age_s: 10 }));
-      expect(result.decision).toBe(decision);
-      if (decision !== "allow") expect(result.reason).toBe("risk_new_device");
+      // [tier, hendelse, enhetens alder (s), step-up-alder, forventet]: open når risikoen kun uten step-up-bevis (alder `null`); request når den med et gammelt step-up; switch/resume stoppes av step-up-regelen
+      ["elevated", "open", 86_399, null, "step_up_required/risk_new_device"], ["elevated", "open", 86_400, null, "allow/allowed"], ["elevated", "open", 86_399, 0, "allow/allowed"],
+      ["elevated", "switch", 0, 10, "allow/allowed"], ["elevated", "switch", 0, 600, "step_up_required/step_up_stale"], ["elevated", "request", 0, 600, "allow/allowed"], ["elevated", "resume", 0, 600, "step_up_required/step_up_stale"],
+      ["high", "request", 86_399, 300, "step_up_required/risk_new_device"], ["high", "request", 86_399, 299, "allow/allowed"], ["high", "request", 86_400, 300, "allow/allowed"], ["high", "resume", 0, 10, "allow/allowed"], ["high", "resume", 0, 300, "step_up_required/step_up_stale"]
+    ] as Array<[string, CompanyLockEvent, number, number | null, string]>)("%s ved %s med enhet %i s gammel og step-up-alder %s gir %s", (tier, event, ageS, stepUp, expected) => {
+      const result = evaluateCompanyLock(input({ tier, event, risk: risk({ device_age_s: ageS }), idle_s: event === "open" ? null : 5, session_age_s: event === "open" ? null : 10, step_up_age_s: stepUp }));
+      expect(`${result.decision}/${result.reason}`).toBe(expected);
     });
     it("ukjent enhetsalder (null) er ingen risiko", () => {
-      expectDecision(input({ tier: "high", risk: risk({ device_age_s: null }) }), "allow", "allowed");
+      expectDecision(input({ tier: "high", step_up_age_s: 300, risk: risk({ device_age_s: null }) }), "allow", "allowed");
     });
     it.each([
-      ["elevated", "switch", 4, "allow"], ["elevated", "switch", 5, "step_up_required"], ["elevated", "request", 99, "allow"], ["elevated", "resume", 99, "allow"],
-      ["high", "request", 2, "allow"], ["high", "request", 3, "step_up_required"], ["high", "resume", 3, "step_up_required"]
-    ] as Array<[string, CompanyLockEvent, number, string]>)("%s ved %s med %i trust-avslag er %s", (tier, event, count, decision) => {
-      const result = evaluateCompanyLock(input({ tier, event, risk: risk({ trust_would_deny_count: count }) }));
-      expect(result.decision).toBe(decision);
-      if (decision !== "allow") expect(result.reason).toBe("risk_trust_denials");
+      ["elevated", "switch", 4, 10, "allow/allowed"], ["elevated", "switch", 5, 10, "allow/allowed"], ["elevated", "request", 99, 600, "allow/allowed"], ["elevated", "resume", 99, 10, "allow/allowed"],
+      ["high", "request", 2, 300, "allow/allowed"], ["high", "request", 3, 300, "step_up_required/risk_trust_denials"], ["high", "request", 3, 299, "allow/allowed"], ["high", "resume", 3, 10, "allow/allowed"], ["high", "resume", 3, 300, "step_up_required/step_up_stale"]
+    ] as Array<[string, CompanyLockEvent, number, number, string]>)("%s ved %s med %i trust-avslag og step-up-alder %i gir %s", (tier, event, count, stepUp, expected) => {
+      const result = evaluateCompanyLock(input({ tier, event, step_up_age_s: stepUp, risk: risk({ trust_would_deny_count: count }) }));
+      expect(`${result.decision}/${result.reason}`).toBe(expected);
+    });
+    it("`switch` med trust-avslag når risikoen kun når step-up-alderen ikke er kontrollert (grensen `null`): elevated 5 avslag er step_up_required, 4 er allow", () => {
+      const t = { ...DEFAULT_THRESHOLDS.elevated, step_up_max_age_s: null };
+      expectDecision(input({ event: "switch", thresholds: t, step_up_age_s: null, risk: risk({ trust_would_deny_count: 5 }) }), "step_up_required", "risk_trust_denials");
+      expectDecision(input({ event: "switch", thresholds: t, step_up_age_s: null, risk: risk({ trust_would_deny_count: 4 }) }), "allow", "allowed");
     });
     it("null risikoterskel hopper over", () => {
-      expectDecision(input({ risk: risk({ recent_class_d_denials: 99, trust_would_deny_count: 99, device_age_s: 0 }), thresholds: { ...DEFAULT_THRESHOLDS.elevated, risk_class_d_denials: null, risk_trust_would_deny: null, risk_new_device_window_s: null } }), "allow", "allowed");
+      expectDecision(input({ step_up_age_s: 600, risk: risk({ recent_class_d_denials: 99, trust_would_deny_count: 99, device_age_s: 0 }), thresholds: { ...DEFAULT_THRESHOLDS.elevated, risk_class_d_denials: null, risk_trust_would_deny: null, risk_new_device_window_s: null } }), "allow", "allowed");
     });
     it("rekkefølge: klasse D-avslag går foran ny enhet, som går foran trust-avslag", () => {
-      expectDecision(input({ tier: "high", risk: risk({ recent_class_d_denials: 2, device_age_s: 0, trust_would_deny_count: 9 }) }), "lock", "risk_class_d_denials");
-      expectDecision(input({ tier: "high", risk: risk({ device_age_s: 0, trust_would_deny_count: 9 }) }), "step_up_required", "risk_new_device");
+      expectDecision(input({ tier: "high", step_up_age_s: 300, risk: risk({ recent_class_d_denials: 2, device_age_s: 0, trust_would_deny_count: 9 }) }), "lock", "risk_class_d_denials");
+      expectDecision(input({ tier: "high", step_up_age_s: 300, risk: risk({ device_age_s: 0, trust_would_deny_count: 9 }) }), "step_up_required", "risk_new_device");
     });
   });
 

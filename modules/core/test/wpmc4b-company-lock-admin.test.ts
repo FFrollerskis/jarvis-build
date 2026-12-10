@@ -142,10 +142,48 @@ describe("C: status", () => {
     await admin.query("INSERT INTO org_lock_policies (tenant_id, version, policy, policy_digest, created_by, reason, supersedes) VALUES ($1, 2, $2::jsonb, $3, 'system:test', 'feil kontrollsum', 1)", [o.tenant, JSON.stringify(tightened(90)), "0".repeat(64)]);
     const broken = await service.status(o.tenant);
     expect(broken?.versions.map((v) => [v.version, v.readable])).toEqual([[1, true], [2, false]]);
-    expect(broken?.policy).toBeNull();
+    // (B-L3) den uleselige siste versjonen hoppes over: den siste LESBARE versjonen (v1) gjelder, ikke kode-standarden
+    expect(broken?.policy).toEqual(tightened(120));
+    expect(broken?.policy_version).toBe(1);
+    // ingen lesbare versjoner: kode-standarden
+    const allBroken = await org(true);
+    await admin.query("INSERT INTO org_lock_policies (tenant_id, version, policy, policy_digest, created_by, reason) VALUES ($1, 1, $2::jsonb, $3, 'system:test', 'feil kontrollsum')", [allBroken.tenant, JSON.stringify(tightened(90)), "0".repeat(64)]);
+    expect(await service.status(allBroken.tenant)).toMatchObject({ policy: null, policy_version: null, versions: [{ version: 1, readable: false }] });
     expect(await service.status("t-finnes-ikke")).toBeNull();
     expect(await service.status("T ugyldig")).toBeNull();
     const noProfile = await org(false);
     expect(await service.status(noProfile.tenant)).toMatchObject({ tier_raw: null, tier_effective: "standard", has_organization_profile: false, versions: [], policy: null });
+  });
+});
+
+describe("D: tier utenfor vokabularet (A-L3)", () => {
+  it("`listInvalidTiers` finner organisasjoner med en tier utenfor vokabularet (kun lesing); en NOT VALID vokabular-CHECK avviser ALLE oppdateringer av raden til `setTier` har rettet verdien; deretter er listen tom for tenanten", async () => {
+    const bad = await org(true);
+    const fine = await org(true);
+    await service.setTier({ tenant_id: fine.tenant, tier: "elevated" });
+    const baseline = (await service.listInvalidTiers()).map((r) => r.tenant_id);
+    expect(baseline).not.toContain(bad.tenant);
+    // slik en eksisterende rad med en ukjent tier ville stått etter en migrering der CHECK-en ble stående NOT VALID
+    await admin.query("ALTER TABLE organizations DROP CONSTRAINT organizations_security_tier_vocab_ck");
+    try {
+      await admin.query("UPDATE organizations SET security_tier = $2 WHERE tenant_id = $1", [bad.tenant, "tier_x".padEnd(32, "y")]);
+      await admin.query("ALTER TABLE organizations ADD CONSTRAINT organizations_security_tier_vocab_ck CHECK (security_tier IS NULL OR security_tier IN ('standard', 'elevated', 'high')) NOT VALID");
+      const listed = await service.listInvalidTiers();
+      const row = listed.find((r) => r.tenant_id === bad.tenant);
+      expect(row).toBeDefined();
+      expect(row?.tier_raw).toBe("tier_x".padEnd(32, "y"));
+      expect(listed.some((r) => r.tenant_id === fine.tenant)).toBe(false);
+      expect(await service.status(bad.tenant)).toMatchObject({ unknown_tier: true, tier_effective: "high" });
+      // ALLE oppdateringer av raden avvises (selv en uten endring) til verdien er rettet
+      await expect(admin.query("UPDATE organizations SET lifecycle_state = lifecycle_state WHERE tenant_id = $1", [bad.tenant])).rejects.toMatchObject({ code: "23514", message: expect.stringContaining("organizations_security_tier_vocab_ck") });
+      // set-tier retter den (oppdateringen setter en gyldig verdi), og raden er ikke lenger i listen
+      expect(await service.setTier({ tenant_id: bad.tenant, tier: "high" })).toMatchObject({ ok: true, changed: true, to: "high" });
+      expect((await service.listInvalidTiers()).some((r) => r.tenant_id === bad.tenant)).toBe(false);
+      await admin.query("UPDATE organizations SET lifecycle_state = lifecycle_state WHERE tenant_id = $1", [bad.tenant]);
+    } finally {
+      await admin.query("ALTER TABLE organizations DROP CONSTRAINT IF EXISTS organizations_security_tier_vocab_ck");
+      await admin.query("ALTER TABLE organizations ADD CONSTRAINT organizations_security_tier_vocab_ck CHECK (security_tier IS NULL OR security_tier IN ('standard', 'elevated', 'high')) NOT VALID");
+      await admin.query("ALTER TABLE organizations VALIDATE CONSTRAINT organizations_security_tier_vocab_ck");
+    }
   });
 });

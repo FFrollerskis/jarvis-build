@@ -14,6 +14,7 @@ import {
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
+import { LOCK_POLICY_FALLBACK_VERSIONS } from "./company-lock-service.ts";
 import { clipRedacted } from "./secret-scan.ts";
 
 /**
@@ -39,8 +40,10 @@ export interface LockStatus {
   readonly unknown_tier: boolean;
   readonly has_organization_profile: boolean;
   readonly versions: ReadonlyArray<{ readonly version: number; readonly policy_digest: string; readonly created_by: string; readonly created_at: Date; readonly readable: boolean }>;
-  /** Gjeldende (siste) policy hvis den er lesbar; ellers `null` (kode-standarden gjelder). */
+  /** Gjeldende policy: den siste LESBARE versjonen (en uleselig nyere versjon hoppes over); `null` = ingen lesbar versjon, kode-standarden gjelder. */
   readonly policy: OrgLockPolicy | null;
+  /** Versjonen `policy` kommer fra (`null` når kode-standarden gjelder). */
+  readonly policy_version: number | null;
 }
 
 const ACTOR_RE = /^(person:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}|system:[a-z_]{1,32})$/;
@@ -113,7 +116,18 @@ export class CompanyLockAdminService {
     }
   }
 
-  /** Gjeldende tier og policy med kontrollsum-sjekk for HVER versjon (en uleselig versjon vises; kode-standarden gjelder da). Kun lesing. */
+  /**
+   * Organisasjoner med en tier-verdi UTENFOR vokabularet (fiks-runde 1, A-L3). Vokabular-CHECK-en i migrasjonen er `NOT VALID` når en slik rad fantes ved migreringen: da avvises HVER oppdatering av organisasjonsraden (livssyklus, navn, eier) til `set-tier` har rettet verdien, og koden behandler verdien som `high`.
+   * Kun lesing, på tvers av tenanter (admin-banen); ingen automatisk dataendring. Høyst 200 rader; verdien kuttes (den er en opak tekst fra en eier-handling).
+   */
+  async listInvalidTiers(): Promise<ReadonlyArray<{ readonly tenant_id: string; readonly tier_raw: string }>> {
+    const result = await this.options.adminPool.query(
+      "SELECT tenant_id, left(security_tier, 40) AS tier_raw FROM organizations WHERE security_tier IS NOT NULL AND security_tier NOT IN ('standard', 'elevated', 'high') ORDER BY tenant_id LIMIT 200"
+    );
+    return (result.rows as Array<{ tenant_id: string; tier_raw: string }>).map((row) => ({ tenant_id: row.tenant_id, tier_raw: row.tier_raw }));
+  }
+
+  /** Gjeldende tier og policy med kontrollsum-sjekk for HVER versjon (en uleselig versjon vises; den siste LESBARE versjonen gjelder i drift, kode-standarden kun hvis ingen av de nyeste er lesbare). Kun lesing. */
   async status(tenantId: string): Promise<LockStatus | null> {
     if (!isValidTenantIdInput(tenantId)) return null;
     return withTenantTransaction(this.options.adminPool, tenantId, async (client) => {
@@ -126,9 +140,13 @@ export class CompanyLockAdminService {
         tenant_id: string; version: number; policy: unknown; policy_digest: string; created_by: string; created_at: Date
       }>;
       const versions = rows.map((row) => ({ version: row.version, policy_digest: row.policy_digest, created_by: row.created_by, created_at: row.created_at, readable: readOrgLockPolicyRow(row) !== null }));
-      const last = rows.at(-1);
-      const current = last === undefined ? null : readOrgLockPolicyRow(last);
-      return { tenant_id: tenantId, tier_raw: tierRaw, tier_effective: normalized.tier, unknown_tier: normalized.unknown, has_organization_profile: org.rowCount !== 0, versions, policy: current?.policy ?? null };
+      // Samme regel som tjenesten i drift (`readContextOn`): den siste LESBARE versjonen blant de nyeste gjelder.
+      let current: ReturnType<typeof readOrgLockPolicyRow> = null;
+      for (const row of [...rows].reverse().slice(0, LOCK_POLICY_FALLBACK_VERSIONS)) {
+        current = readOrgLockPolicyRow(row);
+        if (current !== null) break;
+      }
+      return { tenant_id: tenantId, tier_raw: tierRaw, tier_effective: normalized.tier, unknown_tier: normalized.unknown, has_organization_profile: org.rowCount !== 0, versions, policy: current?.policy ?? null, policy_version: current?.version ?? null };
     });
   }
 }

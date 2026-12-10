@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { APPROVAL_PROMPT_VIEW_KEYS, COMPANY_LOCK_AUDIT_TYPES, approvalPromptViewProblems, promptParametersHash } from "@jarvis/contracts";
-import { CompanyLockService, ConfirmationStore, PgApprovalPromptLedger, type CompanyLockServiceOptions, type PromptCall } from "@jarvis/core";
+import { CompanyLockService, ConfirmationStore, PgApprovalPromptLedger, withTenantTransaction, type CompanyLockServiceOptions, type PromptCall } from "@jarvis/core";
 import { RecordingCompanyLockSignalSink } from "@jarvis/core/testing";
 import { startMc3Db, mc3Fixtures, type Fixtures, type Mc3Db, type Org } from "./support/wpmc3-fix1-db.ts";
 import { newSigningCast, type SigningCast } from "./support/wpmc4a-db.ts";
@@ -122,28 +122,31 @@ describe("B: ratetaket per godkjenner (agent-stien nektes, menneske-stien aldri)
     expect((await auditOf(db, s.org.tenant, COMPANY_LOCK_AUDIT_TYPES.prompt_issued))).toHaveLength(5);
   });
 
+  // Vindustestene bruker en EGEN handling per prompt: de ubesvarte promptene utløper (5 min) før vinduet (600 s), og en utløpt ubesvart prompt starter nedkjølingen for SAMME (godkjenner, verktøy, handling) (fiks-runde 1, B-M3). Med distinkte handlinger er det kun taket som binder.
+  const distinct = (i: number): PromptCall => callOf(1, { action: `act_${i}` });
+
   it("vinduet er 600 s fra det eldste utstedte prompten (±1 ms): 1 ms før er fortsatt nektet, 1 ms etter slipper det gjennom", async () => {
     const s = await scene("elevated");
-    for (let i = 0; i < 5; i += 1) await propose(s, callOf(i));
+    for (let i = 0; i < 5; i += 1) await propose(s, distinct(i));
     const oldest = (await eventsOf(s.org.tenant))[0];
     expect(oldest?.kind).toBe("issued");
     s.clock.ms = (oldest?.at_ms ?? 0) + sec(600) - 1;
-    expect(await propose(s, callOf(50))).toEqual({ ok: false, reason: "approval_prompt_rate_limited" });
+    expect(await propose(s, distinct(50))).toEqual({ ok: false, reason: "approval_prompt_rate_limited" });
     s.clock.ms = (oldest?.at_ms ?? 0) + sec(600) + 1;
-    expect((await propose(s, callOf(51))).ok).toBe(true);
+    expect((await propose(s, distinct(51))).ok).toBe(true);
   });
 
   it("vinduet er EKSKLUDERENDE ved likhet: et prompt som er nøyaktig 600 s gammelt teller ikke lenger (tidspunktene er festet til hele sekunder; ±1 ms skiller ikke `>` fra `>=`)", async () => {
     const s = await scene("elevated");
-    for (let i = 0; i < 5; i += 1) expect((await propose(s, callOf(i))).ok, `prompt ${i}`).toBe(true);
+    for (let i = 0; i < 5; i += 1) expect((await propose(s, distinct(i))).ok, `prompt ${i}`).toBe(true);
     const base = Math.floor(Date.now() / 1000) * 1000;
     await pinIssuedAt(s.org.tenant, [0, 1, 2, 3, 4].map((i) => base + sec(i)));
     // 1 ms før det eldste faller ut: alle fem i vinduet (taket er nådd)
     s.clock.ms = base + sec(600) - 1;
-    expect(await propose(s, callOf(50))).toEqual({ ok: false, reason: "approval_prompt_rate_limited" });
+    expect(await propose(s, distinct(50))).toEqual({ ok: false, reason: "approval_prompt_rate_limited" });
     // nøyaktig ved utløpet: det eldste er ute (fire i vinduet), så det er plass
     s.clock.ms = base + sec(600);
-    expect((await propose(s, callOf(51))).ok).toBe(true);
+    expect((await propose(s, distinct(51))).ok).toBe(true);
   });
 
   it("high har et strengere tak (3) og lengre nedkjøling; standard bruker standardtaket (5)", async () => {
@@ -203,7 +206,7 @@ describe("B: ratetaket per godkjenner (agent-stien nektes, menneske-stien aldri)
 });
 
 describe("C: nedkjøling etter et avvist eller ubesvart prompt (kun mennesket kan reprompte)", () => {
-  it("et AVVIST prompt kan ikke sendes på nytt av agent-stien før 900 s etter avvisningen (±1 ms rundt grensen); andre parametre og andre handlinger er ikke berørt", async () => {
+  it("et AVVIST prompt kan ikke sendes på nytt av agent-stien før 900 s etter avvisningen (±1 ms rundt grensen), UAVHENGIG av parametrene (B-M3: samme godkjenner, verktøy og handling); andre handlinger og andre verktøy er ikke berørt", async () => {
     const s = await scene("elevated");
     const first = await propose(s, callOf(1));
     expect(first.ok).toBe(true);
@@ -215,15 +218,33 @@ describe("C: nedkjøling etter et avvist eller ubesvart prompt (kun mennesket ka
     expect(await propose(s, callOf(1))).toMatchObject({ ok: false, reason: "confirmation_rejected" });
     s.clock.ms = (rejected?.at_ms ?? 0) + sec(900) - 1;
     expect(await propose(s, callOf(1))).toEqual({ ok: false, reason: "approval_prompt_suppressed" });
-    expect((await propose(s, callOf(2))).ok).toBe(true);
+    // PG-1 (reviewer B): de samme (godkjenner, verktøy, handling) med ANDRE parametre (en annen verdi, en ekstra irrelevant nøkkel i fire varianter) omgår IKKE nedkjølingen
+    expect(await propose(s, callOf(2))).toEqual({ ok: false, reason: "approval_prompt_suppressed" });
+    for (const [index, parameters] of [{ n: 1, pad: "x" }, { n: 1, pad: "xx" }, { n: 1, ekstra: true }, { pad: "x", n: 1, nested: { a: 1 } }].entries()) {
+      expect(await propose(s, callOf(1, { parameters })), `variant ${index}`).toEqual({ ok: false, reason: "approval_prompt_suppressed" });
+    }
     expect((await propose(s, callOf(1, { action: "act_b" }))).ok).toBe(true);
     expect((await propose(s, callOf(1, { tool_id: "tool_y" }))).ok).toBe(true);
     s.clock.ms = (rejected?.at_ms ?? 0) + sec(900) + 1;
     expect((await propose(s, callOf(1))).ok).toBe(true);
     const audit = await auditOf(db, s.org.tenant, COMPANY_LOCK_AUDIT_TYPES.prompt_suppressed);
-    expect(audit).toHaveLength(1);
+    expect(audit).toHaveLength(6);
     expect(audit[0]).toMatchObject({ decision: "DENY", reason: "approval_prompt_suppressed", payload: { mode: "enforce", path: "agent" } });
-    expect(s.sink.signals.filter((x) => x.kind === "prompt_suppressed")).toHaveLength(1);
+    expect(s.sink.signals.filter((x) => x.kind === "prompt_suppressed")).toHaveLength(6);
+  });
+
+  it("nedkjølingen er per GODKJENNER: en annen godkjenner i samme tenant (samme verktøy og handling) er ikke berørt av at den første avviste", async () => {
+    const s = await scene("elevated");
+    const first = await propose(s, callOf(1));
+    if (!first.ok) throw new Error("forventet ok");
+    await decideAs(s, first.confirmation_id, "reject");
+    expect(await propose(s, callOf(1))).toMatchObject({ ok: false });
+    s.clock.ms += sec(400);
+    // en annen godkjenner i SAMME tenant (ledgeren leser per godkjenner): vakten spørres direkte med en annen person-id
+    const other = { ...s.who, person_id: `${s.who.person_id}-annen` };
+    expect(await withTenantTransaction(app, s.org.tenant, (client) => s.ledger.admitOn(client, callOf(1), other, "agent"))).toEqual({ ok: true });
+    // den første godkjenneren er fortsatt i nedkjøling for den samme handlingen
+    expect(await withTenantTransaction(app, s.org.tenant, (client) => s.ledger.admitOn(client, callOf(1), s.who, "agent"))).toEqual({ ok: false, code: "approval_prompt_suppressed" });
   });
 
   it("et UBESVART utløpt prompt har samme nedkjøling, regnet fra utløpet (±1 ms)", async () => {
@@ -293,10 +314,13 @@ describe("C: nedkjøling etter et avvist eller ubesvart prompt (kun mennesket ka
     const first = await propose(s, callOf(1));
     if (!first.ok) throw new Error("forventet ok");
     await decideAs(s, first.confirmation_id, "reject");
-    for (let i = 10; i < 14; i += 1) expect((await propose(s, callOf(i))).ok).toBe(true);
+    // fire prompts til (andre handlinger: parametrene og handlingen avgjør ikke lenger kun nedkjølingen, den gjelder (godkjenner, verktøy, handling)) fyller taket på 5
+    for (const action of ["act_c", "act_d", "act_e", "act_f"]) expect((await propose(s, callOf(1, { action }))).ok, action).toBe(true);
     s.clock.ms += sec(400);
     expect(await propose(s, callOf(1))).toEqual({ ok: false, reason: "approval_prompt_suppressed" });
-    expect(await propose(s, callOf(99))).toEqual({ ok: false, reason: "approval_prompt_rate_limited" });
+    expect(await propose(s, callOf(99))).toEqual({ ok: false, reason: "approval_prompt_suppressed" });
+    // en handling uten nedkjøling møter kun taket
+    expect(await propose(s, callOf(1, { action: "act_g" }))).toEqual({ ok: false, reason: "approval_prompt_rate_limited" });
   });
 });
 

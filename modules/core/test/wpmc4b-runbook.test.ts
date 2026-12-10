@@ -161,7 +161,8 @@ describe("dokumentet følger koden", () => {
         }
       }
     }
-    expect(COMPANY_LOCK_REASONS).toHaveLength(15);
+    // 15 + `risk_source_unavailable` (fiks-runde 1, A-M4: en sviktet risikokilde i `high` er fail closed)
+    expect(COMPANY_LOCK_REASONS).toHaveLength(16);
     expect(SECOND_DEVICE_DENIAL_CODES).toHaveLength(20);
     expect(RECOVERY_STATES).toHaveLength(10);
     expect(Object.keys(SECOND_DEVICE_KIND_TABLE)).toHaveLength(10);
