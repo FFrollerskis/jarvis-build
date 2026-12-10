@@ -205,6 +205,18 @@ describe("B: hver betingelse a-g har sitt eget avslag", () => {
     expect(await internal(built, primary)).toBe("no_key");
   });
 
+  it("(c) `revoked_at` alene er nok (forsvar i dybden): en rad som er merket tilbakekalt men fortsatt har nøkkel og tillit ser ellers gyldig ut, og avvises likevel som `revoked`", async () => {
+    const primary = w.actors.aOwner;
+    const second = await phone(primary, "revokedat");
+    const built = build({ primary, second });
+    expect(await internal(built, primary)).toBe("ok");
+    await db.admin.query("UPDATE devices SET revoked_at = now() WHERE device_id = $1", [second.device]);
+    const row = (await db.admin.query("SELECT revoked_at, trust_state, public_key_pem IS NOT NULL AS has_key FROM devices WHERE device_id = $1", [second.device])).rows[0];
+    expect(row.revoked_at).toBeInstanceOf(Date);
+    expect(row.has_key).toBe(true);
+    expect(await internal(built, primary)).toBe("revoked");
+  });
+
   it("(c) en limited andre enhet er avvist (kun trusted)", async () => {
     const primary = w.actors.aOwner;
     const second = await phone(primary, "limited");
