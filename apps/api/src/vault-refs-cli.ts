@@ -6,7 +6,7 @@ import {
   buildVaultLocator, isRotationTrigger, isSecretRefId, isVaultEnvironment, parseVaultEnvironment, rotationStatus, vaultLocatorHash, vaultV2ConfigProblems, vaultV2Mode, vaultV2Warnings,
   type RotationAssessment, type RotationTrigger, type SecretRefReasonCode, type SecretRefRow, type SecretRefStatus, type VaultEnvironment, type VaultSignalSink
 } from "@jarvis/contracts";
-import { SecretRefRegistry, SecretRefRegistryError, redactForLog } from "@jarvis/core";
+import { SecretRefRegistry, SecretRefRegistryError, redactForLog, type SecretRefInvalidReport } from "@jarvis/core";
 import { terminalSafe } from "./device-trust-cli.ts";
 
 /**
@@ -28,6 +28,9 @@ import { terminalSafe } from "./device-trust-cli.ts";
  *   retire            --tenant <id> --ref <id> --reason <owner_decision|superseded|no_longer_needed> [--confirm <ref>] [--confirm-name <NAVN>]   registreringen er slutt; navnet/lokatoren frigis (et ref MED statisk navn krever i tillegg --confirm-name <NAVN>:
  *                     navnet går tilbake til den eldre stien, og for et tilbakekalt ref er da den lekkede legacy-verdien i bruk igjen)
  *   sweep             --tenant <id> [--confirm <tenant>]                     kalenderforfall: `vault.rotation_overdue` (høyst én gang per døgn per ref); endrer aldri en status
+ *
+ * Rader som IKKE lar seg tolke (fiksrunde 2, N-L1): en rad der `created_at`/`status_changed_at` ikke er en tid klienten kan lese (kun etter at databasevaktene er omgått) hoppes over av registerlisten og er ikke med i `list`, `stale`, `status`,
+ * `sweep` eller `require-rotation`. Hver av dem skriver da en tydelig ADVARSEL med antallet og ref-id-ene (aldri en verdi), og nødbremsen `require-rotation` gir exit 3 (den har IKKE nådd alle). Se runbooken, «Rad som ikke lar seg tolke».
  *
  * Sikkerhet: ALLE skrivende kommandoer er en DRY-RUN uten `--confirm` (selve operasjonen kjøres i en transaksjon som RULLES TILBAKE, så regler og databasevakter er de faktiske; ingenting blir værende, ingen revisjon, ingen signal). `--confirm` må være NØYAKTIG det kommandoen
  * oppgir (ref-id for operasjoner på ett ref, ellers tenant-id): typet bekreftelse. Ukjente flagg og duplikater avvises. All utskrift går gjennom `terminalSafe` (styre- og retningstegn vises som `\u{hex}`). Ingen verdi eksisterer her: lokatoren er en PEKER.
@@ -246,7 +249,7 @@ function refused(io: VaultRefsCliIo, err: unknown): number {
 
 /** Returnerer prosessens exit-kode: 0 = ok/dry-run, 2 = feil bruk/ugyldig input/feil bekreftelse, 3 = avvist av reglene eller databasen. */
 export async function runVaultRefsCli(argv: readonly string[], rawCtx: VaultRefsCliContext): Promise<number> {
-  const ctx: VaultRefsCliContext = { ...rawCtx, io: guardedIo(rawCtx.io) };
+  const ctx: RunCtx = { ...rawCtx, io: guardedIo(rawCtx.io), unreadable: new UnreadableRows() };
   const { io } = ctx;
   let args: VaultRefsCliArgs;
   try {
@@ -278,10 +281,58 @@ export async function runVaultRefsCli(argv: readonly string[], rawCtx: VaultRefs
   }
 }
 
-function registryFor(ctx: VaultRefsCliContext, pool: pg.Pool, withSignals: boolean): SecretRefRegistry {
+/**
+ * Rader som IKKE lot seg tolke (N-L1, fiksrunde 2). `registry.list` hopper over en rad den ikke kan lese og melder den via `onInvalid`; CLI-en samler meldingene (kun ref-id eller «-», art og kolonnenavn fra en lukket liste; aldri en verdi) så hver
+ * kommando som leser via `list` kan si fra at resultatet IKKE er komplett. En rad med en ugyldig NULLBAR tid (`time_invalid`) er med i resultatet (tiden er ukjent: `alder ukjent`/`stale`) og telles ikke her.
+ */
+class UnreadableRows {
+  private reports: SecretRefInvalidReport[] = [];
+
+  readonly sink = (report: SecretRefInvalidReport): void => {
+    this.reports.push(report);
+  };
+
+  /** Nullstilles FØR hver kjøring mot registeret (plan og utført kjøring leser hver sin liste: samme rad telles aldri to ganger). */
+  reset(): void {
+    this.reports = [];
+  }
+
+  /** Ref-id-ene (eller «-» når id-en selv ikke er en gyldig ref-id) til radene som IKKE er med i det siste resultatet. */
+  skipped(): string[] {
+    return this.reports.filter((r) => r.kind === "row_invalid").map((r) => r.secret_ref_id ?? "-");
+  }
+}
+
+/** Konteksten én kommando kjører i: den offentlige konteksten pluss samleren for rader som ikke lot seg tolke. */
+interface RunCtx extends VaultRefsCliContext {
+  readonly unreadable: UnreadableRows;
+}
+
+const UNREADABLE_SHOWN = 5;
+const unreadableIds = (ids: readonly string[]): string => `${ids.slice(0, UNREADABLE_SHOWN).join(", ")}${ids.length > UNREADABLE_SHOWN ? ` og ${ids.length - UNREADABLE_SHOWN} til` : ""}`;
+const UNREADABLE_HELP = "docs/runbooks/WPMC5B_VAULT_V2.md, «Rad som ikke lar seg tolke»";
+
+/**
+ * Sier fra (én linje, norsk) at rader IKKE lot seg tolke og dermed IKKE er med i resultatet; tom når alle rader ble lest. Maskinlesbar utskrift (`--json`) får linjen på stderr, så stdout fortsatt er gyldig JSON.
+ */
+function warnUnreadable(ctx: RunCtx, toStderr = false): void {
+  const ids = ctx.unreadable.skipped();
+  if (ids.length === 0) return;
+  (toStderr ? ctx.io.err : ctx.io.out)(`  ADVARSEL: rader som IKKE lot seg tolke og IKKE er med i dette resultatet: ${ids.length} (ref-id: ${unreadableIds(ids)}). De kan ikke tilbakekalles, roteres eller vurderes via dette verktøyet; eieren må reparere dem i databasen (${UNREADABLE_HELP}).`);
+}
+
+/** Nødbremsen: en rad som ikke lot seg tolke er IKKE nådd av kjøringen (exit 3 settes av kalleren). */
+function warnBrakeIncomplete(ctx: RunCtx, executed: boolean): void {
+  const ids = ctx.unreadable.skipped();
+  if (ids.length === 0) return;
+  ctx.io.out(`  NØDBREMSEN HAR IKKE NÅDD ALLE: rader som IKKE lot seg tolke og IKKE er med i ${executed ? "kjøringen" : "planen"}: ${ids.length} (ref-id: ${unreadableIds(ids)}). De er ikke endret og kan ikke tilbakekalles eller roteres via dette verktøyet (exit 3); reparer dem i databasen (${UNREADABLE_HELP}) og kjør kommandoen på nytt.`);
+}
+
+function registryFor(ctx: RunCtx, pool: pg.Pool, withSignals: boolean): SecretRefRegistry {
   return new SecretRefRegistry(pool, {
     ...(withSignals && ctx.signals !== undefined ? { signals: ctx.signals } : {}), ...(ctx.now !== undefined ? { now: ctx.now } : {}), ...(ctx.knownConnectorIds !== undefined ? { knownConnectorIds: ctx.knownConnectorIds } : {}),
-    ...(ctx.connectorCredentialRefs !== undefined ? { connectorCredentialRefs: ctx.connectorCredentialRefs } : {}), ...(ctx.reservedCredentialRefs !== undefined ? { reservedCredentialRefs: ctx.reservedCredentialRefs } : {})
+    ...(ctx.connectorCredentialRefs !== undefined ? { connectorCredentialRefs: ctx.connectorCredentialRefs } : {}), ...(ctx.reservedCredentialRefs !== undefined ? { reservedCredentialRefs: ctx.reservedCredentialRefs } : {}),
+    onInvalid: ctx.unreadable.sink
   });
 }
 const nowOf = (ctx: VaultRefsCliContext): Date => (ctx.now ?? (() => new Date()))();
@@ -289,7 +340,7 @@ const correlation = (): string => `cli_${randomBytes(6).toString("hex")}`;
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------- lesing
 
-async function status(ctx: VaultRefsCliContext, args: VaultRefsCliArgs): Promise<number> {
+async function status(ctx: RunCtx, args: VaultRefsCliArgs): Promise<number> {
   const { io, env } = ctx;
   const mode = vaultV2Mode(env);
   const problems = vaultV2ConfigProblems(env);
@@ -326,13 +377,14 @@ async function status(ctx: VaultRefsCliContext, args: VaultRefsCliArgs): Promise
   io.out(`    per status: ${fmt(byStatus, SECRET_REF_STATUSES)}`);
   io.out(`    per miljø: ${fmt(byEnv, VAULT_ENVIRONMENTS)}`);
   io.out(`    levende refs per rotasjonsstatus: ${fmt(rot, ["ok", "due_soon", "overdue", "stale", "special"])}`);
+  warnUnreadable(ctx);
   io.out("");
   return 0;
 }
 
 const LIST_MAX = 200;
 
-async function list(ctx: VaultRefsCliContext, args: VaultRefsCliArgs): Promise<number> {
+async function list(ctx: RunCtx, args: VaultRefsCliArgs): Promise<number> {
   const { io } = ctx;
   const tenant = args.flags["tenant"] as string;
   const environment = args.flags["environment"] as VaultEnvironment | undefined;
@@ -346,11 +398,12 @@ async function list(ctx: VaultRefsCliContext, args: VaultRefsCliArgs): Promise<n
     io.out(`  ${r.secret_ref_id}  ${r.environment}  klasse ${r.risk_class}  ${r.status}  rotasjon=${rot.status} (${ageText(rot)})  connector=${r.connector_id ?? "-"}  statisk ref=${r.credential_ref ?? "-"}  formål=${r.purpose}`);
   }
   if (rows.length > LIST_MAX) io.out(`  ... flere enn ${LIST_MAX}: bruk --environment eller --status for å avgrense`);
+  warnUnreadable(ctx);
   io.out("");
   return 0;
 }
 
-async function show(ctx: VaultRefsCliContext, args: VaultRefsCliArgs): Promise<number> {
+async function show(ctx: RunCtx, args: VaultRefsCliArgs): Promise<number> {
   const { io } = ctx;
   const tenant = args.flags["tenant"] as string;
   const refId = args.flags["ref"] as string;
@@ -375,7 +428,7 @@ async function show(ctx: VaultRefsCliContext, args: VaultRefsCliArgs): Promise<n
   return 0;
 }
 
-async function stale(ctx: VaultRefsCliContext, args: VaultRefsCliArgs, rawIo: VaultRefsCliIo): Promise<number> {
+async function stale(ctx: RunCtx, args: VaultRefsCliArgs, rawIo: VaultRefsCliIo): Promise<number> {
   const { io } = ctx;
   const tenant = args.flags["tenant"] as string;
   const now = nowOf(ctx);
@@ -394,12 +447,14 @@ async function stale(ctx: VaultRefsCliContext, args: VaultRefsCliArgs, rawIo: Va
       }))
     };
     rawIo.out(jsonTerminalSafe(JSON.stringify(report, null, 2)));
+    warnUnreadable(ctx, true);
     return 0;
   }
   io.out("");
   io.out(`Rotasjon i ${tenant}: ${rows.length} levende refs, ${findings.length} trenger oppmerksomhet`);
   for (const { r, rot } of findings) io.out(`  ${r.secret_ref_id}  ${r.environment}  klasse ${r.risk_class}  status=${r.status}  rotasjon=${rot.status} (${ageText(rot)})  connector=${r.connector_id ?? "-"}`);
   if (findings.length === 0) io.out("  ingen");
+  warnUnreadable(ctx);
   io.out("  Kalenderen er en MÅLING (varsling og EV-17), ikke en sperre: eieren er suveren (D-41). Rotasjon utføres av DEG i hvelvet; ingen leverandør-utførelse er bygget (DEFERRED).");
   io.out("");
   return 0;
@@ -424,7 +479,7 @@ const exitOf = (value: unknown): number => (typeof value === "object" && value !
  * Felles slutt for en skrivende kommando: DRY-RUN uten `--confirm`; feil `--confirm` (eller en påkrevd ekstra bekreftelse) = exit 2; ellers UTFØR. `describe` kan returnere `{ exit }` ulik 0: en plan med feil utføres ikke, og en utført kjøring med feil er exit 3.
  */
 async function planThenMaybeExecute<T>(
-  ctx: VaultRefsCliContext,
+  ctx: RunCtx,
   confirmWith: string,
   confirm: string | undefined,
   run: (registry: SecretRefRegistry) => Promise<T>,
@@ -434,6 +489,7 @@ async function planThenMaybeExecute<T>(
   const { io } = ctx;
   let planned: T;
   try {
+    ctx.unreadable.reset();
     planned = await run(registryFor(ctx, rollbackPool(ctx.pool), false));
   } catch (err) {
     return refused(io, err);
@@ -455,6 +511,7 @@ async function planThenMaybeExecute<T>(
   }
   let done: T;
   try {
+    ctx.unreadable.reset();
     done = await run(registryFor(ctx, ctx.pool, true));
   } catch (err) {
     return refused(io, err);
@@ -462,7 +519,7 @@ async function planThenMaybeExecute<T>(
   return exitOf(describe(done, true));
 }
 
-async function register(ctx: VaultRefsCliContext, args: VaultRefsCliArgs, actor: string): Promise<number> {
+async function register(ctx: RunCtx, args: VaultRefsCliArgs, actor: string): Promise<number> {
   const { io } = ctx;
   const f = args.flags;
   const tenant = f["tenant"] as string;
@@ -501,7 +558,7 @@ async function register(ctx: VaultRefsCliContext, args: VaultRefsCliArgs, actor:
   );
 }
 
-async function requireRotation(ctx: VaultRefsCliContext, args: VaultRefsCliArgs, actor: string): Promise<number> {
+async function requireRotation(ctx: RunCtx, args: VaultRefsCliArgs, actor: string): Promise<number> {
   const { io } = ctx;
   const f = args.flags;
   const tenant = f["tenant"] as string;
@@ -531,25 +588,31 @@ async function requireRotation(ctx: VaultRefsCliContext, args: VaultRefsCliArgs,
       io.out(executed
         ? `Utført: ${res.matched} levende refs traff filteret, ${res.changed} endret til rotation_required${skipped}${failed}.`
         : `  vurdering: ${res.matched} levende refs treffer filteret, ${res.changed} ville bli endret til rotation_required${skipped}${failed}.`);
+      // N-L1: en rad som ikke lot seg tolke er IKKE med i listen nødbremsen går gjennom: den har ikke nådd alle (sies i klartekst, og exit 3 under; selve kjøringen for de lesbare radene stoppes ikke). Én linje per kommando: i en utført
+      // kjøring står den under resultatet, ikke også under planen.
+      if (executed || f["confirm"] === undefined) warnBrakeIncomplete(ctx, executed);
       return res.failed > 0 ? { exit: 3 } : undefined;
     }
   );
-  return code;
+  return code === 0 && ctx.unreadable.skipped().length > 0 ? 3 : code;
 }
 
-async function sweep(ctx: VaultRefsCliContext, args: VaultRefsCliArgs): Promise<number> {
+async function sweep(ctx: RunCtx, args: VaultRefsCliArgs): Promise<number> {
   const { io } = ctx;
   const tenant = args.flags["tenant"] as string;
   io.out("");
   io.out(`Plan (ingenting er skrevet ennå): kalenderforfall i ${tenant}: vault.rotation_overdue (revisjon) for levende refs som er overdue/stale, høyst én gang per døgn per ref. Endrer aldri en status.`);
   return planThenMaybeExecute(
     ctx, tenant, args.flags["confirm"], (registry) => registry.sweepOverdue(tenant),
-    (res, executed) => io.out(executed ? `Utført: ${res.assessed} levende refs vurdert, ${res.reported} meldt, ${res.already_reported} allerede meldt siste døgn.` : `  vurdering: ${res.assessed} levende refs, ${res.reported} ville bli meldt, ${res.already_reported} er allerede meldt siste døgn.`)
+    (res, executed) => {
+      io.out(executed ? `Utført: ${res.assessed} levende refs vurdert, ${res.reported} meldt, ${res.already_reported} allerede meldt siste døgn.` : `  vurdering: ${res.assessed} levende refs, ${res.reported} ville bli meldt, ${res.already_reported} er allerede meldt siste døgn.`);
+      if (executed || args.flags["confirm"] === undefined) warnUnreadable(ctx);
+    }
   );
 }
 
 /** Operasjoner på ÉN ref (`--confirm` = ref-id): start-/fullfør-/feil-rotasjon, tilbakekall og avvikling. */
-async function refOperation(ctx: VaultRefsCliContext, args: VaultRefsCliArgs, actor: string): Promise<number> {
+async function refOperation(ctx: RunCtx, args: VaultRefsCliArgs, actor: string): Promise<number> {
   const { io } = ctx;
   const f = args.flags;
   const tenant = f["tenant"] as string;
