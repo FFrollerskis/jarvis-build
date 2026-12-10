@@ -1,0 +1,817 @@
+import { randomUUID } from "node:crypto";
+import { copyFile, mkdtemp, readFile, readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import EmbeddedPostgres from "embedded-postgres";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { RECOVERY_STATES, recoveryContactTransition, recoveryTransition, RECOVERY_CONTACT_STATES, type RecoveryState } from "@jarvis/contracts";
+import { runMigrations } from "@jarvis/core";
+import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+
+/**
+ * WP-MC4b K10: migrasjon 167 (recovery/succession) og 168 (company lock, prompt-ledger) mot EKTE Postgres, uavhengig av tjenestene. Slås opp på NAVN (aldri nummer): (A) oppover fra skjemaet FØR 167 med eksisterende rader som må være uberørt (inkl. tier-vokabularet som kun valideres når ingen rad bryter det),
+ * (B) katalogen (RLS FORCE + policy med WITH CHECK, rettigheter per tabell, låst search_path og ingen SECURITY DEFINER i HVER funksjon, kjente triggere), (C) tilstandsmaskinen UTTØMMENDE (10x10 par mot `recoveryTransition`, 5x5 mot `recoveryContactTransition`) og forutsetningene for hver kant,
+ * (D) godkjenninger, varsler, kontakter, capabilities, (E) lock-policyer og prompt-ledger og (F) tenant-isolasjon som runtime-rolle.
+ */
+const MIGRATIONS = fileURLToPath(new URL("../src/db/migrations", import.meta.url));
+const T_A = "t-mc4b-mig-a";
+const T_B = "t-mc4b-mig-b";
+const NEW_TABLES = [
+  "recovery_requests", "recovery_notifications", "recovery_approvals", "recovery_contacts", "succession_tenants", "succession_custodians", "succession_capabilities", "org_lock_policies", "approval_prompt_events"
+] as const;
+const PRIVILEGES = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"] as const;
+/** Runtime-rollens (jarvis_app) rettigheter per tabell: minste privilegium; godkjenninger, succession-oppsett og lock-policyer kan KUN leses. */
+const RUNTIME_GRANTS: Readonly<Record<(typeof NEW_TABLES)[number], readonly string[]>> = {
+  recovery_requests: ["SELECT", "INSERT", "UPDATE"], recovery_notifications: ["SELECT", "INSERT", "UPDATE"], recovery_approvals: ["SELECT"], recovery_contacts: ["SELECT", "INSERT", "UPDATE"],
+  succession_tenants: ["SELECT"], succession_custodians: ["SELECT"], succession_capabilities: ["SELECT"], org_lock_policies: ["SELECT"], approval_prompt_events: ["SELECT", "INSERT"]
+};
+
+let stop: (() => Promise<void>) | undefined;
+let epg: InstanceType<typeof EmbeddedPostgres>;
+let port = 0;
+let admin: pg.Pool;
+let app: pg.Pool;
+let nv: pg.Pool;
+let files: string[] = [];
+let recoveryFile = "";
+let lockFile = "";
+let recoverySql = "";
+let lockSql = "";
+let applied: string[] = [];
+let legacyOrgs: Array<Record<string, unknown>> = [];
+let legacyGrants: Array<Record<string, unknown>> = [];
+const legacyCounts: Record<string, number> = {};
+
+async function expectFail(promise: Promise<unknown>, pattern: RegExp, code?: string, label = ""): Promise<void> {
+  let thrown: unknown;
+  try {
+    await promise;
+  } catch (err) {
+    thrown = err;
+  }
+  expect(thrown, `${label} forventet feil ${String(pattern)}`).toBeDefined();
+  expect(String((thrown as Error).message), label).toMatch(pattern);
+  if (code !== undefined) expect((thrown as { code?: string }).code, label).toBe(code);
+}
+async function asApp<T>(tenant: string, fn: (c: pg.PoolClient) => Promise<T>, commit = false): Promise<T> {
+  const client = await app.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenant]);
+    const out = await fn(client);
+    await client.query(commit ? "COMMIT" : "ROLLBACK");
+    return out;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+/** Kjører `fn` som admin med en vakt (trigger) midlertidig AV; settes alltid på igjen. */
+async function withTriggerOff<T>(table: string, trigger: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+  const client = await admin.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(`ALTER TABLE ${table} DISABLE TRIGGER ${trigger}`);
+    const out = await fn(client);
+    await client.query(`ALTER TABLE ${table} ENABLE TRIGGER ${trigger}`);
+    await client.query("COMMIT");
+    return out;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** En prompt-ledger-rad med gyldige verdier (verktøy med bindestrek og handling med punktum er lov); `over` overstyrer enkeltfelt. */
+const promptRow = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  tenant_id: T_A, event_id: `ape-${randomUUID()}`, prompt_id: `prm-${randomUUID()}`, kind: "issued", path: "agent", approver_person_id: "p-godkjenner-1", requester_person_id: "p-forespørrer-1", tool_id: "data-erasure", action: "grant.read",
+  parameters_hash: "a".repeat(64), confirmation_id: `conf-${randomUUID()}`, expires_at: "2099-01-01T00:00:00Z", reason_code: null, ...over
+});
+const insertPrompt = (row: Record<string, unknown>, pool: pg.Pool | pg.PoolClient = admin): Promise<pg.QueryResult> => {
+  const keys = Object.keys(row);
+  return pool.query(`INSERT INTO approval_prompt_events (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")})`, keys.map((k) => row[k]));
+};
+
+let counter = 0;
+const nextPerson = (): string => `p-mc4b-mig-${(counter += 1)}`;
+const newRecoveryId = (): string => `rec-${randomUUID()}`;
+
+interface RawRow { kind?: "lost_device" | "new_passkey" | "account_recovery" | "succession"; lapsed?: boolean; tenant?: string; person?: string }
+
+/** En rad direkte i en gitt tilstand (admin med vakten AV): gammel `requested_at`, nedkjølingen utløpt for tilstandene som har startet den, og et levetidsvindu som enten er åpent eller utløpt. */
+async function rawRow(state: RecoveryState, opts: RawRow = {}): Promise<{ tenant: string; id: string; person: string }> {
+  const tenant = opts.tenant ?? T_A;
+  const person = opts.person ?? nextPerson();
+  const id = newRecoveryId();
+  const kind = opts.kind ?? "lost_device";
+  const cooled = state === "cooling_off" || state === "awaiting_approval" || state === "approved" || state === "completed";
+  await withTriggerOff("recovery_requests", "recovery_requests_guard", (c) =>
+    c.query(
+      `INSERT INTO recovery_requests (tenant_id, recovery_id, person_id, kind, state, initiated_via, requested_at, updated_at, cooling_off_s, cooling_off_until, expires_at, correlation, completion_action, completion_result, succession_trigger, proof_kind, proof_ref)
+       VALUES ($1, $2, $3, $4, $5, 'operator_cli', now() - interval '2 days', now() - interval '2 days', $6::integer, ${cooled ? "now() - interval '2 days' + make_interval(secs => $6::integer)" : "NULL"},
+               ${opts.lapsed === true ? "now() - interval '1 day'" : "now() + interval '7 days'"}, $7, $8, $9, $10, $11, $12)`,
+      [
+        tenant, id, person, kind, state, kind === "succession" ? 86_400 : 3_600, `corr-${id.slice(4, 20)}`, state === "completed" ? (kind === "succession" ? "grant_succession_capabilities" : "issue_enrollment_ticket") : null, state === "completed" ? "ok" : null,
+        kind === "succession" ? "owner_unreachable" : null, kind === "succession" ? "custodian_attestation" : null, kind === "succession" ? "attest-2026-001" : null
+      ]
+    )
+  );
+  return { tenant, id, person };
+}
+const stateOf = async (tenant: string, id: string): Promise<string> => (await admin.query("SELECT state FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2", [tenant, id])).rows[0].state as string;
+const rowOf = async (tenant: string, id: string): Promise<Record<string, unknown>> => (await admin.query("SELECT * FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2", [tenant, id])).rows[0] as Record<string, unknown>;
+const update = (tenant: string, id: string, set: string, params: unknown[] = []): Promise<pg.QueryResult> =>
+  admin.query(`UPDATE recovery_requests SET ${set} WHERE tenant_id = $1 AND recovery_id = $2`, [tenant, id, ...params]);
+
+/** En levert (sendt) varselsrad for en recovery. */
+async function sentNotification(tenant: string, id: string, seq = 1, purpose = "requested"): Promise<void> {
+  await admin.query("INSERT INTO recovery_notifications (tenant_id, recovery_id, seq, target_role, channel_kind, purpose) VALUES ($1, $2, $3, 'platform', 'telegram', $4)", [tenant, id, seq, purpose]);
+  await admin.query("UPDATE recovery_notifications SET state = 'sent' WHERE tenant_id = $1 AND recovery_id = $2 AND seq = $3", [tenant, id, seq]);
+}
+
+beforeAll(async () => {
+  files = (await readdir(MIGRATIONS)).filter((f) => /^\d{3}_.*\.sql$/.test(f)).sort();
+  recoveryFile = files.find((f) => /^\d{3}_recovery_succession\.sql$/.test(f)) ?? "";
+  lockFile = files.find((f) => /^\d{3}_company_lock_prompt_ledger\.sql$/.test(f)) ?? "";
+  expect(recoveryFile, "migrasjonen for recovery/succession finnes (slått opp på navn)").not.toBe("");
+  expect(lockFile, "migrasjonen for company lock/prompt-ledger finnes (slått opp på navn)").not.toBe("");
+  recoverySql = await readFile(join(MIGRATIONS, recoveryFile), "utf8");
+  lockSql = await readFile(join(MIGRATIONS, lockFile), "utf8");
+
+  const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-mc4b-mig-"));
+  const leased = await startLeasedEmbeddedPostgres((p) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port: p, persistent: false }));
+  stop = leased.stop;
+  epg = leased.postgres;
+  port = leased.port;
+  await epg.createDatabase("jarvis_test");
+  admin = new pg.Pool({ host: "127.0.0.1", port, database: "jarvis_test", user: "postgres", password: "pw" });
+  admin.on("error", () => undefined);
+
+  // 1) skjemaet FØR de to migrasjonene (kopier i en midlertidig katalog; ingenting slettes)
+  const earlier = await mkdtemp(join(tmpdir(), "jarvis-mig-before-mc4b-"));
+  for (const file of files.filter((f) => f < recoveryFile)) await copyFile(join(MIGRATIONS, file), join(earlier, file));
+  const first = await runMigrations(admin, earlier);
+  expect(first.includes(recoveryFile) || first.includes(lockFile)).toBe(false);
+  await admin.query(`
+    INSERT INTO tenants (tenant_id, name, kind) VALUES ('${T_A}', 'Mig A', 'business'), ('${T_B}', 'Mig B', 'business'), ('t-mc4b-mig-o3', 'Mig O3', 'business'), ('t-mc4b-mig-o4', 'Mig O4', 'business');
+    INSERT INTO people (person_id, display_name) VALUES ('p-mc4b-leg-1', 'En'), ('p-mc4b-leg-2', 'To');
+    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('p-mc4b-leg-1', '${T_A}'), ('p-mc4b-leg-2', '${T_B}');
+    INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ('ms-mc4b-a', '${T_A}', 'business'), ('ms-mc4b-b', '${T_B}', 'business');
+    INSERT INTO organizations (org_id, tenant_id, name, ownership_relation, security_tier, lifecycle_state) VALUES
+      ('org-mc4b-a', '${T_A}', 'Org A', 'owner_controlled', NULL, 'active'), ('org-mc4b-b', '${T_B}', 'Org B', 'external', 'standard', 'active'),
+      ('org-mc4b-o3', 't-mc4b-mig-o3', 'Org 3', 'owner_controlled', 'elevated', 'active'), ('org-mc4b-o4', 't-mc4b-mig-o4', 'Org 4', 'owner_controlled', 'high', 'active');
+    INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem) VALUES ('d-mc4b-leg-1', '${T_A}', 'p-mc4b-leg-1', 'web', 'pem-leg-1'), ('d-mc4b-leg-2', '${T_B}', 'p-mc4b-leg-2', 'web', 'pem-leg-2');
+    INSERT INTO sessions (session_id, tenant_id, person_id, last_channel, last_device_id) VALUES ('s-mc4b-leg-1', '${T_A}', 'p-mc4b-leg-1', 'web', 'd-mc4b-leg-1'), ('s-mc4b-leg-2', '${T_B}', 'p-mc4b-leg-2', 'web', 'd-mc4b-leg-2');
+    INSERT INTO session_grants (grant_id, tenant_id, person_id, device_id, session_id, memory_space, channel, auth_strength, device_key_fingerprint, issued_at, expires_at) VALUES
+      ('g-mc4b-leg-1', '${T_A}', 'p-mc4b-leg-1', 'd-mc4b-leg-1', 's-mc4b-leg-1', 'business', 'web', 'signed', '${"a".repeat(64)}', now(), now() + interval '15 minutes'),
+      ('g-mc4b-leg-2', '${T_B}', 'p-mc4b-leg-2', 'd-mc4b-leg-2', 's-mc4b-leg-2', 'business', 'web', 'active', '${"b".repeat(64)}', now(), now() + interval '15 minutes');`);
+  legacyOrgs = (await admin.query("SELECT * FROM organizations ORDER BY org_id")).rows;
+  legacyGrants = (await admin.query("SELECT * FROM session_grants ORDER BY grant_id")).rows;
+  for (const table of ["tenants", "people", "person_tenants", "devices", "sessions", "memory_spaces"]) legacyCounts[table] = (await admin.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n as number;
+
+  // 2) oppover: begge migrasjonene (og senere)
+  applied = await runMigrations(admin);
+  expect(applied).toContain(recoveryFile);
+  expect(applied).toContain(lockFile);
+  await admin.query("CREATE ROLE jarvis_mc4b_mig_rt LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS");
+  await admin.query("GRANT jarvis_app TO jarvis_mc4b_mig_rt");
+  app = new pg.Pool({ host: "127.0.0.1", port, database: "jarvis_test", user: "jarvis_mc4b_mig_rt", password: "pw2" });
+  app.on("error", () => undefined);
+
+  // 3) en ANNEN database der en eksisterende organisasjon har en tier utenfor vokabularet
+  await epg.createDatabase("jarvis_nv");
+  nv = new pg.Pool({ host: "127.0.0.1", port, database: "jarvis_nv", user: "postgres", password: "pw" });
+  nv.on("error", () => undefined);
+  await runMigrations(nv, earlier);
+  await nv.query(`
+    INSERT INTO tenants (tenant_id, name, kind) VALUES ('t-nv-1', 'NV 1', 'business'), ('t-nv-2', 'NV 2', 'business');
+    INSERT INTO organizations (org_id, tenant_id, name, ownership_relation, security_tier, lifecycle_state) VALUES ('org-nv-1', 't-nv-1', 'Legacy', 'owner_controlled', 'tier_1', 'active'), ('org-nv-2', 't-nv-2', 'Ok', 'owner_controlled', 'high', 'active');`);
+  await runMigrations(nv);
+}, 600_000);
+
+afterAll(async () => {
+  await app?.end();
+  await nv?.end();
+  await admin?.end();
+  await stop?.();
+}, 120_000);
+
+describe("A: oppover fra skjemaet FØR 167/168 (eksisterende rader er uberørt)", () => {
+  it("begge migrasjonene er anvendt i rekkefølge (kun én gang), og en ny kjøring gjør ingenting", async () => {
+    expect(applied.indexOf(recoveryFile)).toBeLessThan(applied.indexOf(lockFile));
+    expect(await runMigrations(admin)).toEqual([]);
+    expect(files.filter((f) => f.slice(0, 3) === recoveryFile.slice(0, 3))).toEqual([recoveryFile]);
+    expect(files.filter((f) => f.slice(0, 3) === lockFile.slice(0, 3))).toEqual([lockFile]);
+  });
+
+  it("organisasjoner og session_grants er BYTE-IDENTISKE med før (kun den nye kolonnen finnes), og ingen annen eksisterende tabell har mistet eller fått rader", async () => {
+    const orgs = (await admin.query("SELECT * FROM organizations ORDER BY org_id")).rows;
+    expect(orgs).toEqual(legacyOrgs);
+    const grants = (await admin.query("SELECT * FROM session_grants ORDER BY grant_id")).rows;
+    expect(grants.map((g) => ({ ...g, last_seen_at: undefined }))).toEqual(legacyGrants.map((g) => ({ ...g, last_seen_at: undefined })));
+    expect(grants.every((g) => g.last_seen_at === null)).toBe(true);
+    for (const [table, n] of Object.entries(legacyCounts)) expect((await admin.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n, table).toBe(n);
+    for (const table of NEW_TABLES) expect((await admin.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n, table).toBe(0);
+  });
+
+  it("session_grants.last_seen_at: nullable timestamptz uten standardverdi (dormant: ingen eksisterende rad er endret)", async () => {
+    const col = (await admin.query("SELECT data_type, is_nullable, column_default FROM information_schema.columns WHERE table_name = 'session_grants' AND column_name = 'last_seen_at'")).rows[0];
+    expect(col).toEqual({ data_type: "timestamp with time zone", is_nullable: "YES", column_default: null });
+  });
+
+  it("tier-vokabularet: CHECK-en er validert når ingen eksisterende rad bryter den, og avviser en ukjent tier (NULL, standard, elevated, high er ok)", async () => {
+    const constraint = (await admin.query("SELECT convalidated, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'organizations_security_tier_vocab_ck'")).rows[0];
+    expect(constraint.convalidated).toBe(true);
+    expect(String(constraint.def)).toContain("standard");
+    for (const tier of [null, "standard", "elevated", "high"]) await admin.query("UPDATE organizations SET security_tier = $2 WHERE tenant_id = $1", [T_A, tier]);
+    for (const tier of ["tier_1", "critical", "High", ""]) await expectFail(admin.query("UPDATE organizations SET security_tier = $2 WHERE tenant_id = $1", [T_A, tier]), /organizations_security_tier_vocab_ck|organizations_security_tier_ck/, "23514");
+    await admin.query("UPDATE organizations SET security_tier = NULL WHERE tenant_id = $1", [T_A]);
+  });
+
+  it("en eksisterende organisasjon med en tier utenfor vokabularet gjør at CHECK-en blir stående NOT VALID: nye og endrede rader nektes, den kan rettes, og så valideres den", async () => {
+    const before = (await nv.query("SELECT convalidated FROM pg_constraint WHERE conname = 'organizations_security_tier_vocab_ck'")).rows[0];
+    expect(before.convalidated).toBe(false);
+    // raden ble ikke omskrevet av migrasjonen
+    expect((await nv.query("SELECT security_tier FROM organizations WHERE org_id = 'org-nv-1'")).rows[0].security_tier).toBe("tier_1");
+    await expectFail(nv.query("INSERT INTO organizations (org_id, tenant_id, name, ownership_relation, security_tier, lifecycle_state) VALUES ('org-nv-3', 't-nv-1', 'Ny', 'owner_controlled', 'tier_9', 'active')"), /organizations_security_tier_vocab_ck/, "23514");
+    await expectFail(nv.query("UPDATE organizations SET name = 'Endret' WHERE org_id = 'org-nv-1'"), /organizations_security_tier_vocab_ck/, "23514");
+    await nv.query("UPDATE organizations SET security_tier = 'high' WHERE org_id = 'org-nv-1'");
+    await nv.query("ALTER TABLE organizations VALIDATE CONSTRAINT organizations_security_tier_vocab_ck");
+    expect((await nv.query("SELECT convalidated FROM pg_constraint WHERE conname = 'organizations_security_tier_vocab_ck'")).rows[0].convalidated).toBe(true);
+    // de øvrige nye tabellene finnes også her (migrasjonene gikk gjennom)
+    for (const table of NEW_TABLES) expect((await nv.query("SELECT to_regclass($1) AS t", [`public.${table}`])).rows[0].t, table).not.toBeNull();
+  });
+
+  it("kildevaktene: expand-only (ingen DROP, RENAME, TRUNCATE-setning eller DELETE/UPDATE av eksisterende data), ingen SECURITY DEFINER, og alle nye tabeller er klassifisert", async () => {
+    for (const [name, text] of [[recoveryFile, recoverySql], [lockFile, lockSql]] as const) {
+      const code = text.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n");
+      expect(code, name).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX|CONSTRAINT|TRIGGER|FUNCTION|POLICY)\b/i);
+      expect(code, name).not.toMatch(/\bRENAME\b/i);
+      expect(code, name).not.toMatch(/^\s*TRUNCATE\b/im);
+      expect(code, name).not.toMatch(/^\s*DELETE\s+FROM\b/im);
+      expect(code, name).not.toMatch(/^\s*UPDATE\s+(?!.*\bSET\b.*search_path)/im);
+      expect(code, name).not.toMatch(/SECURITY\s+DEFINER/i);
+      expect(code, name).not.toMatch(/\bCREATE\s+(EXTENSION|ROLE|USER|SCHEMA)\b/i);
+    }
+    const created = [...(recoverySql + lockSql).matchAll(/^CREATE TABLE (\w+)/gm)].map((m) => m[1] as string).sort();
+    expect(created).toEqual([...NEW_TABLES].sort());
+    const classified = [...(recoverySql + lockSql).matchAll(/^-- jarvis-class: (\w+) ORG_OWNED$/gm)].map((m) => m[1] as string).sort();
+    expect(classified).toEqual([...NEW_TABLES].sort());
+  });
+});
+
+describe("B: katalogen (RLS, rettigheter, funksjoner, triggere)", () => {
+  it("hver ny tabell har RLS aktivert og FORCE, og nøyaktig én policy med tenant-vilkår i både USING og WITH CHECK", async () => {
+    for (const table of NEW_TABLES) {
+      const rel = (await admin.query("SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = to_regclass($1)", [`public.${table}`])).rows[0];
+      expect(rel, table).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
+      const policies = (await admin.query("SELECT polname, polcmd, pg_get_expr(polqual, polrelid) AS using_expr, pg_get_expr(polwithcheck, polrelid) AS check_expr FROM pg_policy WHERE polrelid = to_regclass($1)", [`public.${table}`])).rows;
+      expect(policies, table).toHaveLength(1);
+      expect(policies[0], table).toMatchObject({ polname: `${table}_tenant`, polcmd: "*" });
+      expect(String(policies[0].using_expr), table).toContain("jarvis.tenant_id");
+      expect(String(policies[0].check_expr), table).toContain("jarvis.tenant_id");
+    }
+  });
+
+  it("runtime-rollen (NOSUPERUSER/NOBYPASSRLS) har NØYAKTIG de rettighetene som er gitt per tabell (minste privilegium) og eier ingen av dem", async () => {
+    const role = (await admin.query("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'jarvis_mc4b_mig_rt'")).rows[0];
+    expect(role).toEqual({ rolsuper: false, rolbypassrls: false });
+    for (const table of NEW_TABLES) {
+      const granted: string[] = [];
+      for (const privilege of PRIVILEGES) if ((await admin.query("SELECT has_table_privilege('jarvis_mc4b_mig_rt', $1, $2) AS ok", [`public.${table}`, privilege])).rows[0].ok === true) granted.push(privilege);
+      expect(granted, table).toEqual([...RUNTIME_GRANTS[table]]);
+      expect((await admin.query("SELECT pg_get_userbyid(relowner) AS owner FROM pg_class WHERE oid = to_regclass($1)", [`public.${table}`])).rows[0].owner, table).not.toBe("jarvis_mc4b_mig_rt");
+    }
+  });
+
+  it("HVER funksjon i migrasjonene har låst search_path (pg_catalog, public, pg_temp) i sin egen definisjon og er ikke SECURITY DEFINER", async () => {
+    const names = [...(recoverySql + lockSql).matchAll(/^CREATE FUNCTION (\w+)\(/gm)].map((m) => m[1] as string).sort();
+    expect(names).toEqual([
+      "jarvis_approval_prompt_events_append_only", "jarvis_approval_prompt_events_insert_guard", "jarvis_org_lock_policies_append_only", "jarvis_org_lock_policies_insert_guard", "jarvis_recovery_approvals_insert_guard",
+      "jarvis_recovery_contacts_guard", "jarvis_recovery_no_delete", "jarvis_recovery_notifications_guard", "jarvis_recovery_requests_guard", "jarvis_succession_capabilities_guard"
+    ]);
+    for (const name of names) {
+      const fn = (await admin.query("SELECT prosecdef, proconfig FROM pg_proc WHERE proname = $1", [name])).rows;
+      expect(fn, name).toHaveLength(1);
+      expect(fn[0].prosecdef, name).toBe(false);
+      expect(fn[0].proconfig, name).toEqual(["search_path=pg_catalog, public, pg_temp"]);
+    }
+  });
+
+  it("hver tabell har nøyaktig de vaktene som er forventet (BEFORE, per rad eller per setning)", async () => {
+    const triggers = async (table: string): Promise<string[]> => (await admin.query("SELECT tgname FROM pg_trigger WHERE tgrelid = to_regclass($1) AND NOT tgisinternal ORDER BY tgname", [`public.${table}`])).rows.map((r) => r.tgname as string);
+    expect(await triggers("recovery_requests")).toEqual(["recovery_requests_guard", "recovery_requests_no_delete", "recovery_requests_no_truncate"]);
+    expect(await triggers("recovery_notifications")).toEqual(["recovery_notifications_guard", "recovery_notifications_no_delete", "recovery_notifications_no_truncate"]);
+    expect(await triggers("recovery_approvals")).toEqual(["recovery_approvals_insert_guard", "recovery_approvals_no_delete", "recovery_approvals_no_truncate"]);
+    expect(await triggers("recovery_contacts")).toEqual(["recovery_contacts_guard", "recovery_contacts_no_delete", "recovery_contacts_no_truncate"]);
+    expect(await triggers("succession_capabilities")).toEqual(["succession_capabilities_guard", "succession_capabilities_no_delete", "succession_capabilities_no_truncate"]);
+    expect(await triggers("org_lock_policies")).toEqual(["org_lock_policies_append_only", "org_lock_policies_insert_guard", "org_lock_policies_no_truncate"]);
+    expect(await triggers("approval_prompt_events")).toEqual(["approval_prompt_events_append_only", "approval_prompt_events_insert_guard", "approval_prompt_events_no_truncate"]);
+    expect(await triggers("succession_tenants")).toEqual([]);
+    expect(await triggers("succession_custodians")).toEqual([]);
+    const timing = (await admin.query("SELECT DISTINCT (tgtype & 2) = 2 AS before_row FROM pg_trigger WHERE tgname = ANY($1) AND NOT tgisinternal", [["recovery_requests_guard", "recovery_contacts_guard", "succession_capabilities_guard"]])).rows;
+    expect(timing).toEqual([{ before_row: true }]);
+  });
+
+  it("alle appen-ens tabeller er med i bevisrekken: ingen sletting og ingen tømming på noen av evidenstabellene (heller ikke som admin)", async () => {
+    const person = nextPerson();
+    const { tenant, id } = await rawRow("requested", { person });
+    await sentNotification(tenant, id);
+    await admin.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', 'CONTACT_KEY', 'system:test')", [tenant, `rcn-${randomUUID()}`, person]);
+    for (const table of ["recovery_requests", "recovery_notifications", "recovery_contacts"]) {
+      await expectFail(admin.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenant]), /recovery_evidence_append_only/, "23514");
+      await expectFail(admin.query(`TRUNCATE ${table} CASCADE`), /recovery_evidence_append_only/, "23514");
+    }
+  });
+});
+
+describe("C: tilstandsmaskinen for recovery_requests (databasevakten)", () => {
+  it("INNSETTING: kun `requested` uten nedkjøling, token, fullføring eller steg; tidspunktet er databasens; alle feil gir recovery_insert_state_invalid", async () => {
+    const base = (over: Record<string, string>): Promise<pg.QueryResult> => {
+      const cols: Record<string, string> = { tenant_id: "'" + T_A + "'", recovery_id: `'${newRecoveryId()}'`, person_id: `'${nextPerson()}'`, kind: "'lost_device'", initiated_via: "'operator_cli'", cooling_off_s: "3600", expires_at: "now() + interval '7 days'", correlation: "'corr-mc4b-insert-1'", ...over };
+      return admin.query(`INSERT INTO recovery_requests (${Object.keys(cols).join(", ")}) VALUES (${Object.values(cols).join(", ")})`);
+    };
+    await base({ requested_at: "now() - interval '30 days'", expires_at: "now() + interval '1 day'" });
+    const fresh = (await admin.query("SELECT requested_at, updated_at FROM recovery_requests WHERE correlation = 'corr-mc4b-insert-1' ORDER BY requested_at DESC LIMIT 1")).rows[0];
+    expect(Date.now() - (fresh.requested_at as Date).getTime()).toBeLessThan(60_000);
+    expect((fresh.updated_at as Date).getTime()).toBe((fresh.requested_at as Date).getTime());
+    const bad: Array<Record<string, string>> = [
+      { state: "'notifying'" }, { state: "'completed'" }, { state: "'cancelled'" }, { cooling_off_until: "now() + interval '2 days'" }, { cancel_token_hash: `'${"a".repeat(64)}'` }, { cancel_token_used_at: "now()" },
+      { completion_action: "'issue_enrollment_ticket'" }, { completion_result: "'ok'" }, { verification_steps: "ARRAY['platform_notified']::text[]" }
+    ];
+    for (const over of bad) await expectFail(base(over), /recovery_insert_state_invalid|recovery_requests_cancel_used_ck|recovery_requests_cooling_until_ck/, "23514");
+  });
+
+  it("CHECK-ene: nedkjølingsgulv (1 t / 24 t succession), tak (30 døgn), levetid (høyst 60 døgn), kind, tilstand, kilde, steg, årsakskode og bevisformen for succession", async () => {
+    const insert = (over: Record<string, unknown>): Promise<pg.QueryResult> => {
+      const { _life: life, ...rest } = over;
+      const cols: Record<string, unknown> = {
+        tenant_id: T_A, recovery_id: newRecoveryId(), person_id: nextPerson(), kind: "lost_device", initiated_via: "operator_cli", cooling_off_s: 3600, correlation: "corr-mc4b-check-1", succession_trigger: null, proof_kind: null, proof_ref: null,
+        source_ref: null, last_reason_code: null, ...rest
+      };
+      const keys = Object.keys(cols);
+      return admin.query(`INSERT INTO recovery_requests (${keys.join(", ")}, expires_at) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")}, now() + ${life === undefined ? "interval '7 days'" : String(life)})`, keys.map((k) => cols[k]));
+    };
+    const succession = { kind: "succession", cooling_off_s: 86_400, succession_trigger: "owner_unreachable", proof_kind: "custodian_attestation", proof_ref: "attest-2026-001" };
+    await insert({});
+    await insert({ cooling_off_s: 2_592_000 });
+    await insert({ ...succession });
+    for (const over of [{ cooling_off_s: 3_599 }, { cooling_off_s: 2_592_001 }, { ...succession, cooling_off_s: 86_399 }, { ...succession, cooling_off_s: 2_592_001 }]) await expectFail(insert(over), /recovery_requests_cooling_ck/, "23514");
+    await expectFail(insert({ _life: "interval '61 days'" }), /recovery_requests_expiry_ck/, "23514");
+    await expectFail(insert({ _life: "interval '-1 hour'" }), /recovery_requests_expiry_ck/, "23514");
+    await expectFail(insert({ kind: "other" }), /recovery_requests_kind_ck/, "23514");
+    await expectFail(insert({ initiated_via: "email" }), /recovery_requests_via_ck/, "23514");
+    await expectFail(insert({ source_ref: "10.0.0.1" }), /recovery_requests_source_ck/, "23514");
+    await expectFail(insert({ correlation: "kort" }), /recovery_requests_correlation_ck/, "23514");
+    await expectFail(insert({ last_reason_code: "fri tekst" }), /recovery_requests_reason_ck/, "23514");
+    await expectFail(insert({ person_id: "" }), /recovery_requests_person_ck/, "23514");
+    await expectFail(insert({ recovery_id: "rec-ugyldig" }), /recovery_requests_id_ck/, "23514");
+    // en succession MÅ ha trigger, beviskind og referanse fra de lukkede listene; en vanlig recovery har ingen av dem
+    for (const over of [
+      { ...succession, succession_trigger: null }, { ...succession, proof_kind: null }, { ...succession, proof_ref: null }, { ...succession, succession_trigger: "on_vacation" }, { ...succession, proof_kind: "vibes" },
+      { ...succession, proof_ref: "x".repeat(30) }, { ...succession, proof_ref: "med mellomrom" }, { succession_trigger: "owner_unreachable" }, { proof_kind: "custodian_attestation" }, { proof_ref: "attest-1" }
+    ]) await expectFail(insert(over), /recovery_requests_(succession|trigger|proof_kind|proof_ref)_ck/, "23514");
+  });
+
+  it("én åpen recovery per person: en andre åpen er en unik-brudd (23505), en annen person går, og etter at den første er avsluttet kan en ny åpnes", async () => {
+    const person = nextPerson();
+    const first = await rawRow("requested", { person });
+    await expectFail(rawRow("cooling_off", { person }), /recovery_requests_one_open_idx/, "23505");
+    await rawRow("approved", { person: nextPerson() });
+    await update(first.tenant, first.id, "state = 'cancelled'");
+    const again = await rawRow("awaiting_approval", { person });
+    expect(await stateOf(again.tenant, again.id)).toBe("awaiting_approval");
+    // terminale rader teller ikke
+    await rawRow("completed", { person });
+    await rawRow("denied", { person });
+  });
+
+  it("UTTØMMENDE: alle 90 tilstandspar følger `recoveryTransition` (21 lovlige kanter lykkes med forutsetningene oppfylt, alle andre nektes), og terminale rader er uforanderlige", async () => {
+    let legal = 0;
+    for (const from of RECOVERY_STATES) {
+      for (const to of RECOVERY_STATES) {
+        if (from === to) continue;
+        const row = await rawRow(from, { lapsed: to === "expired" });
+        if (to === "cooling_off") await sentNotification(row.tenant, row.id);
+        if (from === "awaiting_approval" && to === "approved") await admin.query("INSERT INTO recovery_approvals (tenant_id, recovery_id, approval_id, approver_kind, approver_ref, decision) VALUES ($1, $2, $3, 'operator', 'system:operator_cli', 'approve')", [row.tenant, row.id, `apr-${randomUUID()}`]);
+        const expectedLegal = recoveryTransition(from, to).ok;
+        const attempt = update(row.tenant, row.id, to === "completed" ? "state = $3, completion_action = 'issue_enrollment_ticket', completion_result = 'ok'" : "state = $3", [to]);
+        if (expectedLegal) {
+          legal += 1;
+          await attempt;
+          expect(await stateOf(row.tenant, row.id), `${from} -> ${to}`).toBe(to);
+        } else {
+          const terminal = !["requested", "notifying", "cooling_off", "awaiting_approval", "approved"].includes(from);
+          await expectFail(attempt, terminal ? /recovery_terminal_state_immutable/ : /recovery_illegal_transition/, "23514");
+          expect(await stateOf(row.tenant, row.id), `${from} -> ${to}`).toBe(from);
+        }
+      }
+    }
+    expect(legal).toBe(21);
+  });
+
+  it("samme tilstand: en åpen rad kan røres uten at de vaktede kolonnene endres; en endring av nedkjøling, fullføring eller token-bruk er avvist; en terminal rad kan ikke røres", async () => {
+    const open = await rawRow("cooling_off");
+    await update(open.tenant, open.id, "last_reason_code = 'notifications_delivered'");
+    expect((await rowOf(open.tenant, open.id))["last_reason_code"]).toBe("notifications_delivered");
+    await expectFail(update(open.tenant, open.id, "cooling_off_until = cooling_off_until + interval '1 day'"), /recovery_same_state_change_invalid/, "23514");
+    await expectFail(update(open.tenant, open.id, "completion_action = 'reset_passkey'"), /recovery_same_state_change_invalid/, "23514");
+    await expectFail(update(open.tenant, open.id, "completion_result = 'ok'"), /recovery_same_state_change_invalid/, "23514");
+    for (const state of ["completed", "denied", "cancelled", "expired", "blocked_notification"] as const) {
+      const terminal = await rawRow(state);
+      await expectFail(update(terminal.tenant, terminal.id, "last_reason_code = 'expired'"), /recovery_terminal_state_immutable/, "23514");
+    }
+  });
+
+  it("identiteten er uforanderlig (person, kind, kanal, kilde, tidspunkt, nedkjøling, levetid, korrelasjon, trigger og bevis), og fremdriftssporet kan kun vokse", async () => {
+    const succession = await rawRow("requested", { kind: "succession" });
+    const sets: Array<[string, unknown[]]> = [
+      ["person_id = 'p-annen'", []], ["kind = 'lost_device'", []], ["initiated_via = 'unauthenticated_web'", []], ["source_ref = $3", ["c".repeat(64)]], ["requested_at = requested_at + interval '1 day'", []], ["cooling_off_s = 172800", []],
+      ["expires_at = expires_at + interval '1 day'", []], ["correlation = 'corr-endret-1'", []], ["succession_trigger = 'owner_deceased'", []], ["proof_kind = 'legal_document_reference'", []], ["proof_ref = 'attest-endret'", []], ["recovery_id = $3", [newRecoveryId()]]
+    ];
+    for (const [set, params] of sets) await expectFail(update(succession.tenant, succession.id, set, params), /recovery_identity_immutable|recovery_requests_/, "23514");
+    const steps = await rawRow("requested");
+    await update(steps.tenant, steps.id, "verification_steps = ARRAY['platform_notified']::text[]");
+    await update(steps.tenant, steps.id, "verification_steps = ARRAY['platform_notified', 'org_owner_notified']::text[]");
+    await expectFail(update(steps.tenant, steps.id, "verification_steps = ARRAY['platform_notified']::text[]"), /recovery_steps_shrink/, "23514");
+    await expectFail(update(steps.tenant, steps.id, "verification_steps = ARRAY['org_owner_notified']::text[]"), /recovery_steps_shrink/, "23514");
+    await expectFail(update(steps.tenant, steps.id, "verification_steps = ARRAY['platform_notified', 'org_owner_notified', 'ukjent_steg']::text[]"), /recovery_requests_steps_ck/, "23514");
+  });
+
+  it("engangs-tokenet: settes kun ved requested -> notifying, kan aldri byttes eller fjernes, og token-bruk krever en avbrutt rad og er uforanderlig", async () => {
+    const row = await rawRow("requested");
+    const hash = "d".repeat(64);
+    await expectFail(update(row.tenant, row.id, "cancel_token_hash = $3", [hash]), /recovery_token_immutable/, "23514");
+    await update(row.tenant, row.id, "state = 'notifying', cancel_token_hash = $3", [hash]);
+    await expectFail(update(row.tenant, row.id, "cancel_token_hash = $3", ["e".repeat(64)]), /recovery_token_immutable/, "23514");
+    await expectFail(update(row.tenant, row.id, "cancel_token_hash = NULL"), /recovery_token_immutable/, "23514");
+    await expectFail(update(row.tenant, row.id, "cancel_token_used_at = now()"), /recovery_same_state_change_invalid|recovery_requests_cancel_used_ck/, "23514");
+    await update(row.tenant, row.id, "state = 'cancelled', cancel_token_used_at = now()");
+    expect((await rowOf(row.tenant, row.id))["cancel_token_used_at"]).toBeInstanceOf(Date);
+    await expectFail(update(row.tenant, row.id, "cancel_token_used_at = NULL"), /recovery_terminal_state_immutable/, "23514");
+    // en token-bruk uten hash er et CHECK-brudd
+    const bare = await rawRow("requested");
+    await expectFail(update(bare.tenant, bare.id, "state = 'cancelled', cancel_token_used_at = now()"), /recovery_requests_cancel_used_ck/, "23514");
+  });
+
+  it("nedkjølingen er DATABASENS: notifying -> cooling_off setter slutten til databasens klokke + valgt varighet (en verdi fra appen overstyres), og kan aldri endres senere", async () => {
+    const row = await rawRow("notifying");
+    await sentNotification(row.tenant, row.id);
+    await update(row.tenant, row.id, "state = 'cooling_off', cooling_off_until = now() - interval '5 days'");
+    const stored = (await admin.query("SELECT EXTRACT(EPOCH FROM (cooling_off_until - clock_timestamp()))::float8 AS left_s, cooling_off_s FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2", [row.tenant, row.id])).rows[0];
+    expect(Math.abs(stored.left_s - stored.cooling_off_s)).toBeLessThan(10);
+    await expectFail(update(row.tenant, row.id, "state = 'awaiting_approval'"), /recovery_cooling_off_not_elapsed/, "23514");
+    await expectFail(update(row.tenant, row.id, "cooling_off_until = now() - interval '1 day'"), /recovery_same_state_change_invalid/, "23514");
+    await expectFail(update(row.tenant, row.id, "state = 'cancelled', cooling_off_until = now()"), /recovery_cooling_off_immutable/, "23514");
+  });
+
+  it("awaiting_approval krever utløpt nedkjøling (>=, databasens klokke): ikke utløpt og manglende sluttid nektes, utløpt går", async () => {
+    const early = await rawRow("cooling_off");
+    await withTriggerOff("recovery_requests", "recovery_requests_guard", (c) => c.query("UPDATE recovery_requests SET cooling_off_until = clock_timestamp() + interval '2 seconds' WHERE tenant_id = $1 AND recovery_id = $2", [early.tenant, early.id]));
+    await expectFail(update(early.tenant, early.id, "state = 'awaiting_approval'"), /recovery_cooling_off_not_elapsed/, "23514");
+    const none = await rawRow("cooling_off");
+    await withTriggerOff("recovery_requests", "recovery_requests_guard", (c) => c.query("UPDATE recovery_requests SET cooling_off_until = NULL WHERE tenant_id = $1 AND recovery_id = $2", [none.tenant, none.id]));
+    await expectFail(update(none.tenant, none.id, "state = 'awaiting_approval'"), /recovery_cooling_off_not_elapsed/, "23514");
+    const cooled = await rawRow("cooling_off");
+    await update(cooled.tenant, cooled.id, "state = 'awaiting_approval'");
+    expect(await stateOf(cooled.tenant, cooled.id)).toBe("awaiting_approval");
+  });
+
+  it("varslingen MÅ være levert før nedkjølingen starter: ingen rader, køede eller feilede rader og rader med et annet formål teller ikke; alle sendt går", async () => {
+    const none = await rawRow("notifying");
+    await expectFail(update(none.tenant, none.id, "state = 'cooling_off'"), /recovery_notifications_not_delivered/, "23514");
+    const queued = await rawRow("notifying");
+    await admin.query("INSERT INTO recovery_notifications (tenant_id, recovery_id, seq, target_role, channel_kind, purpose) VALUES ($1, $2, 1, 'platform', 'telegram', 'requested')", [queued.tenant, queued.id]);
+    await expectFail(update(queued.tenant, queued.id, "state = 'cooling_off'"), /recovery_notifications_not_delivered/, "23514");
+    const failed = await rawRow("notifying");
+    await sentNotification(failed.tenant, failed.id, 1);
+    await admin.query("INSERT INTO recovery_notifications (tenant_id, recovery_id, seq, target_role, channel_kind, purpose) VALUES ($1, $2, 2, 'subject', 'telegram', 'requested')", [failed.tenant, failed.id]);
+    await admin.query("UPDATE recovery_notifications SET state = 'failed', outcome_code = 'transport_unreachable' WHERE tenant_id = $1 AND recovery_id = $2 AND seq = 2", [failed.tenant, failed.id]);
+    await expectFail(update(failed.tenant, failed.id, "state = 'cooling_off'"), /recovery_notifications_not_delivered/, "23514");
+    const otherPurpose = await rawRow("notifying");
+    await sentNotification(otherPurpose.tenant, otherPurpose.id, 1, "cancelled");
+    await expectFail(update(otherPurpose.tenant, otherPurpose.id, "state = 'cooling_off'"), /recovery_notifications_not_delivered/, "23514");
+    const ok = await rawRow("notifying");
+    await sentNotification(ok.tenant, ok.id, 1);
+    await sentNotification(ok.tenant, ok.id, 2, "requested");
+    await update(ok.tenant, ok.id, "state = 'cooling_off'");
+    expect(await stateOf(ok.tenant, ok.id)).toBe("cooling_off");
+    const succession = await rawRow("notifying", { kind: "succession" });
+    await sentNotification(succession.tenant, succession.id, 1, "succession_requested");
+    await update(succession.tenant, succession.id, "state = 'cooling_off'");
+    expect(await stateOf(succession.tenant, succession.id)).toBe("cooling_off");
+  });
+
+  it("approved krever godkjenninger: ingen, et avslag og for få nektes; en operator-godkjenning er nok for en vanlig recovery", async () => {
+    const none = await rawRow("awaiting_approval");
+    await expectFail(update(none.tenant, none.id, "state = 'approved'"), /recovery_approvals_insufficient/, "23514");
+    const denied = await rawRow("awaiting_approval");
+    await admin.query("INSERT INTO recovery_approvals (tenant_id, recovery_id, approval_id, approver_kind, approver_ref, approver_key_fingerprint, decision) VALUES ($1, $2, $3, 'org_owner', 'person:p-eier-1', $4, 'deny')", [denied.tenant, denied.id, `apr-${randomUUID()}`, "1".repeat(64)]);
+    await expectFail(update(denied.tenant, denied.id, "state = 'approved'"), /recovery_approvals_insufficient/, "23514");
+    const mixed = await rawRow("awaiting_approval");
+    await admin.query("INSERT INTO recovery_approvals (tenant_id, recovery_id, approval_id, approver_kind, approver_ref, approver_key_fingerprint, decision) VALUES ($1, $2, $3, 'org_owner', 'person:p-eier-1', $4, 'approve')", [mixed.tenant, mixed.id, `apr-${randomUUID()}`, "2".repeat(64)]);
+    await admin.query("INSERT INTO recovery_approvals (tenant_id, recovery_id, approval_id, approver_kind, approver_ref, approver_key_fingerprint, decision) VALUES ($1, $2, $3, 'org_owner', 'person:p-eier-2', $4, 'deny')", [mixed.tenant, mixed.id, `apr-${randomUUID()}`, "3".repeat(64)]);
+    await expectFail(update(mixed.tenant, mixed.id, "state = 'approved'"), /recovery_approvals_insufficient/, "23514");
+    const ok = await rawRow("awaiting_approval");
+    await admin.query("INSERT INTO recovery_approvals (tenant_id, recovery_id, approval_id, approver_kind, approver_ref, decision) VALUES ($1, $2, $3, 'operator', 'system:operator_cli', 'approve')", [ok.tenant, ok.id, `apr-${randomUUID()}`]);
+    await update(ok.tenant, ok.id, "state = 'approved'");
+    expect(await stateOf(ok.tenant, ok.id)).toBe("approved");
+  });
+
+  it("completed krever en fullføringshandling og resultatet ok; fullføringsfeltene kan ikke settes før completed; en vanlig recovery kan ikke fullføres som en succession (handling følger kind)", async () => {
+    const row = await rawRow("approved");
+    await expectFail(update(row.tenant, row.id, "state = 'completed'"), /recovery_completion_incomplete/, "23514");
+    await expectFail(update(row.tenant, row.id, "state = 'completed', completion_action = 'issue_enrollment_ticket'"), /recovery_completion_incomplete/, "23514");
+    await expectFail(update(row.tenant, row.id, "state = 'completed', completion_action = 'issue_enrollment_ticket', completion_result = 'ticket_failed'"), /recovery_completion_incomplete/, "23514");
+    await expectFail(update(row.tenant, row.id, "state = 'completed', completion_action = 'grant_succession_capabilities', completion_result = 'ok'"), /recovery_completion_action_kind_mismatch/, "23514");
+    await expectFail(update(row.tenant, row.id, "state = 'cancelled', completion_action = 'reset_passkey'"), /recovery_completion_early/, "23514");
+    await update(row.tenant, row.id, "state = 'completed', completion_action = 'issue_ticket_and_reset_passkey', completion_result = 'ok'");
+    expect(await rowOf(row.tenant, row.id)).toMatchObject({ state: "completed", completion_action: "issue_ticket_and_reset_passkey", completion_result: "ok" });
+    const succession = await rawRow("approved", { kind: "succession" });
+    for (const action of ["issue_enrollment_ticket", "reset_passkey", "issue_ticket_and_reset_passkey"]) {
+      await expectFail(update(succession.tenant, succession.id, "state = 'completed', completion_action = $3, completion_result = 'ok'", [action]), /recovery_completion_action_kind_mismatch/, "23514");
+    }
+    await expectFail(update(succession.tenant, succession.id, "state = 'completed', completion_action = 'grant_succession_capabilities', completion_result = 'ok'"), /recovery_succession_without_capabilities/, "23514");
+  });
+
+  it("expired kun når levetiden er nådd på databasens klokke; en utløpt rad kan ikke gå videre", async () => {
+    const open = await rawRow("awaiting_approval");
+    await expectFail(update(open.tenant, open.id, "state = 'expired'"), /recovery_expiry_not_reached/, "23514");
+    const lapsed = await rawRow("awaiting_approval", { lapsed: true });
+    await update(lapsed.tenant, lapsed.id, "state = 'expired'");
+    expect(await stateOf(lapsed.tenant, lapsed.id)).toBe("expired");
+    await expectFail(update(lapsed.tenant, lapsed.id, "state = 'cancelled'"), /recovery_terminal_state_immutable/, "23514");
+  });
+});
+
+describe("D: godkjenninger, varsler, kontakter og capabilities", () => {
+  it("godkjenninger: kun mot en recovery i awaiting_approval, aldri fra subjektet selv, kun custodian for succession (og aldri for en vanlig recovery); unik per person og nøkkel; uforanderlig; tidspunktet er databasens", async () => {
+    const row = await rawRow("awaiting_approval", { person: "p-mc4b-subj-1" });
+    const insert = (over: Record<string, unknown>, target = row): Promise<pg.QueryResult> => {
+      const cols: Record<string, unknown> = { tenant_id: target.tenant, recovery_id: target.id, approval_id: `apr-${randomUUID()}`, approver_kind: "org_owner", approver_ref: "person:p-eier-1", approver_key_fingerprint: "4".repeat(64), decision: "approve", ...over };
+      const keys = Object.keys(cols);
+      return admin.query(`INSERT INTO recovery_approvals (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")})`, keys.map((k) => cols[k]));
+    };
+    await expectFail(insert({ approver_ref: "person:p-mc4b-subj-1" }), /recovery_self_approval/, "23514");
+    await expectFail(insert({ approver_kind: "custodian" }), /recovery_custodian_only_for_succession/, "23514");
+    await expectFail(insert({ approver_kind: "operator", approver_ref: "system:operator_cli", approver_key_fingerprint: null }, await rawRow("requested")), /recovery_approval_state_invalid/, "23514");
+    await expectFail(insert({ recovery_id: newRecoveryId() }), /recovery_approval_state_invalid|recovery_approvals_recovery_id_fkey|violates foreign key/);
+    // CHECK-ene: operatøren har ingen nøkkel og en eier må ha en; referansen følger mønsteret; avtrykket er hex
+    await expectFail(insert({ approver_kind: "operator", approver_ref: "system:operator_cli" }), /recovery_approvals_key_required_ck/, "23514");
+    await expectFail(insert({ approver_key_fingerprint: null }), /recovery_approvals_key_required_ck/, "23514");
+    await expectFail(insert({ approver_ref: "system:operator_cli" }), /recovery_approvals_operator_ck/, "23514");
+    await expectFail(insert({ approver_ref: "person:med mellomrom" }), /recovery_approvals_ref_ck/, "23514");
+    await expectFail(insert({ approver_key_fingerprint: "xyz" }), /recovery_approvals_fp_ck/, "23514");
+    await expectFail(insert({ decision: "maybe" }), /recovery_approvals_decision_ck/, "23514");
+    await expectFail(insert({ approval_id: "apr-ugyldig" }), /recovery_approvals_id_ck/, "23514");
+    await expectFail(insert({ evidence_digest: "ikke-hex" }), /recovery_approvals_digest_ck/, "23514");
+    await insert({ decided_at: "2000-01-01T00:00:00Z" });
+    const stored = (await admin.query("SELECT decided_at FROM recovery_approvals WHERE tenant_id = $1 AND recovery_id = $2", [row.tenant, row.id])).rows[0];
+    expect(Date.now() - (stored.decided_at as Date).getTime()).toBeLessThan(60_000);
+    // unik per person og per nøkkel
+    await expectFail(insert({ approver_key_fingerprint: "5".repeat(64) }), /recovery_approvals_person_uq/, "23505");
+    await expectFail(insert({ approver_ref: "person:p-eier-2" }), /recovery_approvals_key_uq/, "23505");
+    // uforanderlig og uten sletting
+    await expectFail(admin.query("UPDATE recovery_approvals SET decision = 'deny' WHERE tenant_id = $1 AND recovery_id = $2", [row.tenant, row.id]), /recovery_evidence_append_only/, "23514");
+    await expectFail(admin.query("DELETE FROM recovery_approvals WHERE tenant_id = $1", [row.tenant]), /recovery_evidence_append_only/, "23514");
+    await expectFail(admin.query("TRUNCATE recovery_approvals"), /recovery_evidence_append_only/, "23514");
+  });
+
+  it("varsler: kun `queued` ved innsetting (tidspunktet er databasens), kun queued -> sent|failed (aldri tilbake eller sendt -> feilet), uforanderlig identitet, sent_at settes av databasen og CHECK-ene holder", async () => {
+    const row = await rawRow("notifying");
+    const insert = (over: Record<string, unknown>): Promise<pg.QueryResult> => {
+      const cols: Record<string, unknown> = { tenant_id: row.tenant, recovery_id: row.id, seq: 1, target_role: "platform", channel_kind: "telegram", purpose: "requested", ...over };
+      const keys = Object.keys(cols);
+      return admin.query(`INSERT INTO recovery_notifications (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")})`, keys.map((k) => cols[k]));
+    };
+    await expectFail(insert({ state: "sent" }), /recovery_notification_insert_state_invalid|recovery_notifications_sent_ck/, "23514");
+    await expectFail(insert({ outcome_code: "transport_unreachable" }), /recovery_notification_insert_state_invalid/, "23514");
+    await expectFail(insert({ target_role: "alle" }), /recovery_notifications_role_ck/, "23514");
+    await expectFail(insert({ channel_kind: "email" }), /recovery_notifications_kind_ck/, "23514");
+    await expectFail(insert({ purpose: "annet" }), /recovery_notifications_purpose_ck/, "23514");
+    await expectFail(insert({ contact_ref: "kontakt-1" }), /recovery_notifications_contact_ck/, "23514");
+    await expectFail(insert({ seq: 0 }), /recovery_notifications_seq_ck/, "23514");
+    await expectFail(insert({ seq: 65 }), /recovery_notifications_seq_ck/, "23514");
+    await insert({ queued_at: "2000-01-01T00:00:00Z" });
+    const queued = (await admin.query("SELECT queued_at FROM recovery_notifications WHERE tenant_id = $1 AND recovery_id = $2", [row.tenant, row.id])).rows[0];
+    expect(Date.now() - (queued.queued_at as Date).getTime()).toBeLessThan(60_000);
+    await expectFail(insert({}), /recovery_notifications_pkey/, "23505");
+    for (const set of ["target_role = 'subject'", "purpose = 'cancelled'", "channel_kind = 'sms'", "seq = 2", "queued_at = now() - interval '1 day'", "contact_ref = 'rcn-00000000-0000-4000-8000-000000000001'"]) {
+      await expectFail(admin.query(`UPDATE recovery_notifications SET ${set}, state = 'sent' WHERE tenant_id = $1 AND recovery_id = $2`, [row.tenant, row.id]), /recovery_notification_identity_immutable/, "23514");
+    }
+    await expectFail(admin.query("UPDATE recovery_notifications SET state = 'queued' WHERE tenant_id = $1 AND recovery_id = $2", [row.tenant, row.id]), /recovery_notification_illegal_transition/, "23514");
+    await admin.query("UPDATE recovery_notifications SET state = 'sent', sent_at = '2000-01-01T00:00:00Z' WHERE tenant_id = $1 AND recovery_id = $2", [row.tenant, row.id]);
+    const sent = (await admin.query("SELECT sent_at FROM recovery_notifications WHERE tenant_id = $1 AND recovery_id = $2", [row.tenant, row.id])).rows[0];
+    expect(Date.now() - (sent.sent_at as Date).getTime()).toBeLessThan(60_000);
+    await expectFail(admin.query("UPDATE recovery_notifications SET state = 'failed', outcome_code = 'transport_error' WHERE tenant_id = $1 AND recovery_id = $2", [row.tenant, row.id]), /recovery_notification_illegal_transition|recovery_notifications_sent_ck/, "23514");
+    await expectFail(admin.query("UPDATE recovery_notifications SET state = 'sent' WHERE tenant_id = $1 AND recovery_id = $2", [row.tenant, row.id]), /recovery_notification_illegal_transition/, "23514");
+    await expectFail(admin.query("UPDATE recovery_notifications SET outcome_code = 'Stor Bokstav' WHERE tenant_id = $1 AND recovery_id = $2", [row.tenant, row.id]), /recovery_notification_illegal_transition|recovery_notifications_code_ck/, "23514");
+  });
+
+  it("kontakter: UTTØMMENDE 5x5 mot `recoveryContactTransition`, bytte-nedkjøling fra databasens klokke, én aktiv og én ventende per person, aktiv krever bekreftet test, uforanderlig peker", async () => {
+    const mkContact = async (state: (typeof RECOVERY_CONTACT_STATES)[number]): Promise<{ id: string; person: string }> => {
+      const person = nextPerson();
+      const id = `rcn-${randomUUID()}`;
+      const change = state === "pending_change";
+      await admin.query(
+        "INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, state, supersedes_contact_id, change_token_hash, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', 'CONTACT_KEY', $4, $5, $6, 'system:test')",
+        [T_A, id, person, change ? "pending_change" : "pending_test", change ? `rcn-${randomUUID()}` : null, change ? "f".repeat(64) : null]
+      );
+      if (state === "active" || state === "superseded") await admin.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, id]);
+      if (state === "superseded") await admin.query("UPDATE recovery_contacts SET state = 'superseded' WHERE tenant_id = $1 AND contact_id = $2", [T_A, id]);
+      if (state === "removed") await admin.query("UPDATE recovery_contacts SET state = 'removed' WHERE tenant_id = $1 AND contact_id = $2", [T_A, id]);
+      return { id, person };
+    };
+    const contactState = async (id: string): Promise<string> => (await admin.query("SELECT state FROM recovery_contacts WHERE tenant_id = $1 AND contact_id = $2", [T_A, id])).rows[0].state as string;
+    let legal = 0;
+    for (const from of RECOVERY_CONTACT_STATES) {
+      for (const to of RECOVERY_CONTACT_STATES) {
+        if (from === to) continue;
+        const contact = await mkContact(from);
+        if (from === "pending_change" && to === "active") {
+          await withTriggerOff("recovery_contacts", "recovery_contacts_guard", (c) => c.query("UPDATE recovery_contacts SET activate_after = clock_timestamp() - interval '1 minute' WHERE tenant_id = $1 AND contact_id = $2", [T_A, contact.id]));
+        }
+        const attempt = admin.query(`UPDATE recovery_contacts SET state = $3${to === "active" ? ", test_confirmed_at = COALESCE(test_confirmed_at, now())" : ""} WHERE tenant_id = $1 AND contact_id = $2`, [T_A, contact.id, to]);
+        if (recoveryContactTransition(from, to).ok) {
+          legal += 1;
+          await attempt;
+          expect(await contactState(contact.id), `${from} -> ${to}`).toBe(to);
+        } else {
+          await expectFail(attempt, /recovery_contact_illegal_transition/, "23514");
+          expect(await contactState(contact.id), `${from} -> ${to}`).toBe(from);
+        }
+      }
+    }
+    expect(legal).toBe(6);
+
+    // bytte: nedkjølingen (24 t) er databasens, og aktivering før den er nådd eller uten bekreftet test nektes
+    const change = await mkContact("pending_change");
+    const stored = (await admin.query("SELECT EXTRACT(EPOCH FROM (activate_after - clock_timestamp()))::float8 AS left_s FROM recovery_contacts WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id])).rows[0];
+    expect(Math.abs(stored.left_s - 86_400)).toBeLessThan(10);
+    await expectFail(admin.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]), /recovery_contact_change_not_ready/, "23514");
+    await withTriggerOff("recovery_contacts", "recovery_contacts_guard", (c) => c.query("UPDATE recovery_contacts SET activate_after = clock_timestamp() - interval '1 minute' WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]));
+    await expectFail(admin.query("UPDATE recovery_contacts SET state = 'active' WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]), /recovery_contact_change_not_ready|recovery_contacts_active_tested_ck/, "23514");
+    await expectFail(admin.query("UPDATE recovery_contacts SET activate_after = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]), /recovery_contact_identity_immutable/, "23514");
+    // innsetting: kun pending-tilstander, aldri en bekreftet test eller aktiv
+    const insert = (over: Record<string, unknown>): Promise<pg.QueryResult> => {
+      const cols: Record<string, unknown> = { tenant_id: T_A, contact_id: `rcn-${randomUUID()}`, person_id: nextPerson(), channel_kind: "telegram", secret_path: "/recovery/contacts", secret_key: "CONTACT_KEY", created_by: "system:test", ...over };
+      const keys = Object.keys(cols);
+      return admin.query(`INSERT INTO recovery_contacts (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")})`, keys.map((k) => cols[k]));
+    };
+    await expectFail(insert({ state: "active" }), /recovery_contact_insert_state_invalid|recovery_contacts_active_tested_ck/, "23514");
+    await expectFail(insert({ state: "removed" }), /recovery_contact_insert_state_invalid/, "23514");
+    await expectFail(insert({ test_confirmed_at: new Date().toISOString() }), /recovery_contact_insert_state_invalid/, "23514");
+    await expectFail(insert({ state: "pending_change" }), /recovery_contacts_change_ck/, "23514");
+    // pekeren er en referanse, aldri en verdi: stien og nøkkelnavnet har faste mønstre
+    for (const over of [{ secret_path: "relativ/sti" }, { secret_path: "/" + "a".repeat(30) + "b".repeat(30) }, { secret_key: "liten" }, { secret_key: "A" }, { secret_key: "K".repeat(18) + "1".repeat(20) }, { channel_kind: "email" }, { created_by: "fri tekst" }]) {
+      await expectFail(insert(over), /recovery_contacts_(path|key|kind|created_by)_ck/, "23514");
+    }
+    // én aktiv og én ventende per person
+    const active = await mkContact("active");
+    const pending = (): Promise<pg.QueryResult> =>
+      admin.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, state, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', 'CONTACT_KEY', 'pending_test', 'system:t')", [T_A, `rcn-${randomUUID()}`, active.person]);
+    await pending();
+    await expectFail(pending(), /recovery_contacts_one_pending_idx/, "23505");
+    await expectFail(admin.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND person_id = $2 AND state = 'pending_test'", [T_A, active.person]), /recovery_contacts_one_active_idx/, "23505");
+    // uforanderlig peker, eier og bekreftet test
+    for (const set of ["secret_path = '/recovery/andre'", "secret_key = 'ANNEN_NOKKEL'", "channel_kind = 'sms'", "person_id = 'p-annen'", "created_by = 'system:annet'", "contact_id = $3"]) {
+      await expectFail(admin.query(`UPDATE recovery_contacts SET ${set} WHERE tenant_id = $1 AND contact_id = $2`, [T_A, active.id, ...(set.includes("$3") ? [`rcn-${randomUUID()}`] : [])]), /recovery_contact_identity_immutable/, "23514");
+    }
+    await expectFail(admin.query("UPDATE recovery_contacts SET test_confirmed_at = now() + interval '1 day' WHERE tenant_id = $1 AND contact_id = $2", [T_A, active.id]), /recovery_contact_test_immutable/, "23514");
+  });
+
+  it("succession-oppsettet: en aktivering krever tidspunkt (enabled <=> enabled_at), en custodian har status og tidspunkt i takt, og begge har aktørformat", async () => {
+    const t = "t-mc4b-mig-o3";
+    await expectFail(admin.query("INSERT INTO succession_tenants (tenant_id, enabled, enabled_by) VALUES ($1, true, 'system:operator_cli')", [t]), /succession_tenants_at_ck/, "23514");
+    await expectFail(admin.query("INSERT INTO succession_tenants (tenant_id, enabled, enabled_at, enabled_by) VALUES ($1, false, now(), 'system:operator_cli')", [t]), /succession_tenants_at_ck/, "23514");
+    await expectFail(admin.query("INSERT INTO succession_tenants (tenant_id, enabled, enabled_at, enabled_by) VALUES ($1, true, now(), 'hvem som helst')", [t]), /succession_tenants_by_ck/, "23514");
+    await admin.query("INSERT INTO succession_tenants (tenant_id, enabled, enabled_at, enabled_by) VALUES ($1, true, now(), 'person:p-eier-1')", [t]);
+    await expectFail(admin.query("INSERT INTO succession_tenants (tenant_id, enabled, enabled_at, enabled_by) VALUES ('t-finnes-ikke', false, NULL, 'system:operator_cli')"), /succession_tenants_tenant_id_fkey|foreign key/, "23503");
+    await expectFail(admin.query("INSERT INTO succession_custodians (tenant_id, person_id, status, added_by) VALUES ($1, 'p-c-1', 'removed', 'system:operator_cli')", [t]), /succession_custodians_status_ck/, "23514");
+    await expectFail(admin.query("INSERT INTO succession_custodians (tenant_id, person_id, status, removed_at, added_by) VALUES ($1, 'p-c-1', 'active', now(), 'system:operator_cli')", [t]), /succession_custodians_status_ck/, "23514");
+    await expectFail(admin.query("INSERT INTO succession_custodians (tenant_id, person_id, status, added_by) VALUES ($1, 'p-c-1', 'inaktiv', 'system:operator_cli')", [t]), /succession_custodians_status_ck/, "23514");
+    await expectFail(admin.query("INSERT INTO succession_custodians (tenant_id, person_id, status, added_by) VALUES ($1, '', 'active', 'system:operator_cli')", [t]), /succession_custodians_person_ck/, "23514");
+    await expectFail(admin.query("INSERT INTO succession_custodians (tenant_id, person_id, status, added_by) VALUES ($1, 'p-c-1', 'active', 'fri tekst')", [t]), /succession_custodians_by_ck/, "23514");
+    await admin.query("INSERT INTO succession_custodians (tenant_id, person_id, status, added_by) VALUES ($1, 'p-c-1', 'active', 'system:operator_cli')", [t]);
+    await expectFail(admin.query("INSERT INTO succession_custodians (tenant_id, person_id, status, added_by) VALUES ($1, 'p-c-1', 'active', 'system:operator_cli')", [t]), /succession_custodians_pkey/, "23505");
+  });
+});
+
+describe("E: lock-policyer og prompt-ledger", () => {
+  const validPolicy = {
+    policy_format: 1,
+    tiers: {
+      standard: { step_up_max_age_s: null, idle_lock_s: null, max_session_s: null, switch_requires_step_up: false, risk_class_d_denials: null, risk_trust_would_deny: null, risk_new_device_window_s: null, prompt_rate_max: 5, prompt_rate_window_s: 600, prompt_cooldown_s: 900 },
+      elevated: { step_up_max_age_s: 600, idle_lock_s: 300, max_session_s: 900, switch_requires_step_up: true, risk_class_d_denials: 3, risk_trust_would_deny: 5, risk_new_device_window_s: 86_400, prompt_rate_max: 5, prompt_rate_window_s: 600, prompt_cooldown_s: 900 },
+      high: { step_up_max_age_s: 300, idle_lock_s: 120, max_session_s: 600, switch_requires_step_up: true, risk_class_d_denials: 2, risk_trust_would_deny: 3, risk_new_device_window_s: 86_400, prompt_rate_max: 3, prompt_rate_window_s: 600, prompt_cooldown_s: 1_800 }
+    }
+  };
+  const digest = "9".repeat(64);
+  const policy = (tenant: string, over: Record<string, unknown> = {}): Promise<pg.QueryResult> => {
+    const cols: Record<string, unknown> = { tenant_id: tenant, version: 1, policy: JSON.stringify(validPolicy), policy_digest: digest, created_by: "person:p-eier-1", reason: "test", supersedes: null, ...over };
+    const keys = Object.keys(cols);
+    return admin.query(`INSERT INTO org_lock_policies (${keys.join(", ")}) VALUES (${keys.map((k, i) => (k === "policy" ? `$${i + 1}::jsonb` : `$${i + 1}`)).join(", ")})`, keys.map((k) => cols[k]));
+  };
+
+  it("lock-policyer: versjonen MÅ være forrige + 1 (hullfri og monoton, per tenant), supersedes følger, rammen kontrolleres, tidspunktet er databasens og raden er uforanderlig", async () => {
+    const t = T_B;
+    await expectFail(policy(t, { version: 2, supersedes: 1 }), /org_lock_policy_version_not_next/, "23514");
+    await expectFail(policy(t, { version: 0 }), /org_lock_policy_version_not_next/, "23514");
+    await policy(t, { version: 1, created_at: "2000-01-01T00:00:00Z" });
+    expect(Date.now() - ((await admin.query("SELECT created_at FROM org_lock_policies WHERE tenant_id = $1 AND version = 1", [t])).rows[0].created_at as Date).getTime()).toBeLessThan(60_000);
+    await expectFail(policy(t, { version: 1 }), /org_lock_policy_version_not_next/, "23514");
+    await expectFail(policy(t, { version: 3, supersedes: 2 }), /org_lock_policy_version_not_next/, "23514");
+    await expectFail(policy(t, { version: 2, supersedes: null }), /org_lock_policies_supersedes_ck/, "23514");
+    await expectFail(policy(t, { version: 2, supersedes: 5 }), /org_lock_policies_supersedes_ck/, "23514");
+    await policy(t, { version: 2, supersedes: 1 });
+    // en annen tenant har sin egen teller
+    await policy(T_A, { version: 1 });
+    // rammen: type, format, de tre tierne, størrelse; digest, aktør og begrunnelse
+    const variant = (mutate: (p: { policy_format?: number; tiers?: Record<string, unknown> }) => void): string => {
+      const copy = JSON.parse(JSON.stringify(validPolicy)) as { policy_format?: number; tiers?: Record<string, unknown> };
+      mutate(copy);
+      return JSON.stringify(copy);
+    };
+    for (const [name, over] of [
+      ["ikke et objekt", { policy: JSON.stringify([1, 2]) }], ["format 2", { policy: variant((p) => { p.policy_format = 2; }) }], ["uten tiers", { policy: variant((p) => { delete p.tiers; }) }],
+      ["uten high", { policy: variant((p) => { delete (p.tiers as Record<string, unknown>)["high"]; }) }], ["uten format", { policy: variant((p) => { delete p.policy_format; }) }],
+      ["tier som liste", { policy: variant((p) => { (p.tiers as Record<string, unknown>)["standard"] = []; }) }], ["for stor", { policy: JSON.stringify({ ...validPolicy, pad: "x".repeat(9000) }) }],
+      ["digest", { policy_digest: "ikke-hex" }], ["aktør", { created_by: "hvem som helst" }], ["tom begrunnelse", { reason: "" }], ["for lang begrunnelse", { reason: "x".repeat(501) }]
+    ] as Array<[string, Record<string, unknown>]>) {
+      await expectFail(policy(T_A, { version: 2, supersedes: 1, ...over }), /org_lock_policies_(policy|digest|created_by|reason)_ck/, "23514", name);
+    }
+    await expectFail(admin.query("UPDATE org_lock_policies SET reason = 'endret' WHERE tenant_id = $1", [t]), /append_only_table/, "23514");
+    await expectFail(admin.query("DELETE FROM org_lock_policies WHERE tenant_id = $1", [t]), /append_only_table/, "23514");
+    await expectFail(admin.query("TRUNCATE org_lock_policies"), /append_only_table/, "23514");
+  });
+
+
+  it("prompt-ledgeren: lukkede verdier (kind, path), identifikatorer med bindestrek og punktum er lov, parametrene er KUN en hash, issued <=> utløp, tidspunktet er databasens, og raden er uforanderlig", async () => {
+    await insertPrompt(promptRow({ at: "2000-01-01T00:00:00Z" }));
+    expect(Date.now() - ((await admin.query("SELECT max(at) AS at FROM approval_prompt_events WHERE tenant_id = $1", [T_A])).rows[0].at as Date).getTime()).toBeLessThan(60_000);
+    await insertPrompt(promptRow({ kind: "rejected", expires_at: null, reason_code: "rejected_by_human", path: "human", tool_id: "home-assistant", action: "unlock" }));
+    for (const kind of ["issued", "approved", "rejected", "expired", "superseded", "rate_limited", "suppressed"]) await insertPrompt(promptRow({ kind, expires_at: kind === "issued" ? "2099-01-01T00:00:00Z" : null }));
+    const bad: Array<[string, Record<string, unknown>, RegExp]> = [
+      ["kind", { kind: "annet", expires_at: null }, /approval_prompt_events_kind_ck/], ["path", { path: "api" }, /approval_prompt_events_path_ck/], ["issued uten utløp", { expires_at: null }, /approval_prompt_events_expiry_ck/],
+      ["utfall med utløp", { kind: "approved" }, /approval_prompt_events_expiry_ck/], ["event-id", { event_id: "ape-1" }, /approval_prompt_events_event_ck/], ["prompt-id", { prompt_id: "prm-1" }, /approval_prompt_events_prompt_ck/],
+      ["verktøy med stor bokstav", { tool_id: "Data" }, /approval_prompt_events_tool_ck/], ["verktøy med mellomrom", { tool_id: "data erasure" }, /approval_prompt_events_tool_ck/], ["handling med stor bokstav", { action: "Grant" }, /approval_prompt_events_tool_ck/],
+      ["handling med fritekst", { action: "gi tilgang til alt" }, /approval_prompt_events_tool_ck/], ["hash", { parameters_hash: "abc" }, /approval_prompt_events_hash_ck/], ["bekreftelse", { confirmation_id: "conf-1" }, /approval_prompt_events_confirmation_ck/],
+      ["årsakskode", { reason_code: "Fritekst her" }, /approval_prompt_events_reason_ck/], ["godkjenner", { approver_person_id: "" }, /approval_prompt_events_persons_ck/], ["forespørrer", { requester_person_id: "x".repeat(257) }, /approval_prompt_events_persons_ck/]
+    ];
+    for (const [name, over, pattern] of bad) await expectFail(insertPrompt(promptRow(over)), pattern, "23514", name);
+    await expectFail(admin.query("UPDATE approval_prompt_events SET reason_code = 'endret' WHERE tenant_id = $1", [T_A]), /append_only_table/, "23514");
+    await expectFail(admin.query("DELETE FROM approval_prompt_events WHERE tenant_id = $1", [T_A]), /append_only_table/, "23514");
+    await expectFail(admin.query("TRUNCATE approval_prompt_events"), /append_only_table/, "23514");
+  });
+});
+
+describe("F: runtime-rollen og tenant-isolasjon (RLS)", () => {
+  it("runtime-rollen ser kun egen tenant i HVER ny tabell, og kan ikke skrive til en annen tenant (WITH CHECK) eller bruke rettigheter den ikke har", async () => {
+    // radene finnes i T_A fra de tidligere testene (admin); T_B ser ingen av dem
+    await admin.query("INSERT INTO succession_tenants (tenant_id, enabled, enabled_at, enabled_by) VALUES ($1, true, now(), 'system:operator_cli') ON CONFLICT DO NOTHING", [T_A]);
+    await admin.query("INSERT INTO succession_custodians (tenant_id, person_id, status, added_by) VALUES ($1, 'p-c-rls', 'active', 'system:operator_cli') ON CONFLICT DO NOTHING", [T_A]);
+    const aRows: Record<string, number> = {};
+    for (const table of NEW_TABLES) {
+      aRows[table] = (await asApp(T_A, async (c) => (await c.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n as number));
+      const other = await asApp(T_B, async (c) => (await c.query(`SELECT count(*)::int AS n FROM ${table} WHERE tenant_id = $1`, [T_A])).rows[0].n as number);
+      expect(other, table).toBe(0);
+    }
+    for (const table of ["recovery_requests", "recovery_notifications", "recovery_contacts", "succession_tenants", "succession_custodians", "org_lock_policies", "approval_prompt_events"] as const) expect(aRows[table], table).toBeGreaterThan(0);
+    // INSERT mot en annen tenant: RLS WITH CHECK
+    await expectFail(asApp(T_B, (c) => c.query("INSERT INTO recovery_requests (tenant_id, recovery_id, person_id, kind, initiated_via, cooling_off_s, expires_at, correlation) VALUES ($1, $2, 'p-x', 'lost_device', 'operator_cli', 3600, now() + interval '7 days', 'corr-mc4b-rls-1')", [T_A, newRecoveryId()])), /row-level security/, "42501");
+    await expectFail(asApp(T_B, (c) => insertPrompt(promptRow({ tenant_id: T_A }), c)), /row-level security/, "42501");
+    await expectFail(asApp(T_B, (c) => c.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, 'p-x', 'telegram', '/recovery/contacts', 'CONTACT_KEY', 'system:t')", [T_A, `rcn-${randomUUID()}`])), /row-level security/, "42501");
+    // egen tenant: lov
+    await asApp(T_A, async (c) => {
+      const id = newRecoveryId();
+      await c.query("INSERT INTO recovery_requests (tenant_id, recovery_id, person_id, kind, initiated_via, cooling_off_s, expires_at, correlation) VALUES ($1, $2, $3, 'lost_device', 'operator_cli', 3600, now() + interval '7 days', 'corr-mc4b-rls-2')", [T_A, id, nextPerson()]);
+      await c.query("UPDATE recovery_requests SET state = 'cancelled' WHERE tenant_id = $1 AND recovery_id = $2", [T_A, id]);
+      await insertPrompt(promptRow(), c);
+    });
+    // rettighetene som ikke er gitt: 42501 (privilegiefeil), ikke en regelfeil
+    const denied = [
+      "DELETE FROM recovery_requests", "TRUNCATE recovery_requests", "UPDATE recovery_approvals SET decision = 'deny'", "INSERT INTO recovery_approvals (tenant_id, recovery_id, approval_id, approver_kind, approver_ref, decision) VALUES ('x', 'x', 'x', 'operator', 'system:operator_cli', 'approve')",
+      "INSERT INTO succession_tenants (tenant_id, enabled, enabled_at, enabled_by) VALUES ('x', true, now(), 'system:x')", "UPDATE succession_custodians SET status = 'removed'", "INSERT INTO succession_capabilities (tenant_id, recovery_id, person_id, capability, capability_expires_at) VALUES ('x', 'x', 'x', 'audit_read', now())",
+      "INSERT INTO org_lock_policies (tenant_id, version, policy, policy_digest, created_by, reason) VALUES ('x', 1, '{}'::jsonb, 'x', 'x', 'x')", "UPDATE approval_prompt_events SET reason_code = 'x'", "DELETE FROM approval_prompt_events", "DELETE FROM recovery_contacts", "DELETE FROM recovery_notifications"
+    ];
+    for (const statement of denied) await expectFail(asApp(T_A, (c) => c.query(statement)), /permission denied/, "42501");
+  });
+
+  it("runtime-rollen kan gjøre de LOVLIGE kantene i recovery (requested -> cancelled) men databasevakten gjelder den også: en ulovlig kant er nektet", async () => {
+    await asApp(T_A, async (c) => {
+      const id = newRecoveryId();
+      await c.query("INSERT INTO recovery_requests (tenant_id, recovery_id, person_id, kind, initiated_via, cooling_off_s, expires_at, correlation) VALUES ($1, $2, $3, 'lost_device', 'operator_cli', 3600, now() + interval '7 days', 'corr-mc4b-rls-3')", [T_A, id, nextPerson()]);
+      await expect(c.query("SAVEPOINT s1").then(() => c.query("UPDATE recovery_requests SET state = 'completed', completion_action = 'issue_enrollment_ticket', completion_result = 'ok' WHERE tenant_id = $1 AND recovery_id = $2", [T_A, id]))).rejects.toMatchObject({ code: "23514" });
+      await c.query("ROLLBACK TO SAVEPOINT s1");
+      await c.query("UPDATE recovery_requests SET state = 'notifying', cancel_token_hash = $3 WHERE tenant_id = $1 AND recovery_id = $2", [T_A, id, "7".repeat(64)]);
+      expect((await c.query("SELECT state FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2", [T_A, id])).rows[0].state).toBe("notifying");
+    });
+  });
+});
+
