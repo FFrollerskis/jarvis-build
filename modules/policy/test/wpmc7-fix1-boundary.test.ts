@@ -1,9 +1,15 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   APPROVAL_V2_DENIAL_CODES,
+  APPROVAL_V2_REASON_PREFIX,
   AUTHORITY_APPROVAL_REASONS,
   AUTHORITY_CLIENT_REASONS,
   AUTHORITY_DENY_REASONS,
+  AUTHORITY_REASONS,
+  AUTHORITY_RESOLVE_REASON_PREFIX,
   OWNER_DEFAULT_POLICY,
   approvalV2StoredReason,
   authorityResolveStoredReason,
@@ -19,6 +25,7 @@ import {
   InMemoryNonceStore,
   KillSwitch,
   PolicyGateway,
+  clientSafeStoredReason,
   type ApprovalV2Check,
   type ApprovalV2Context,
   type AuthorityV2Gate,
@@ -30,37 +37,82 @@ import { ACTORS, PAYMENT, RECIPIENT, TENANT_B, internalReason, makeWorld, paymen
 /**
  * WP-MC7 fiks-runde 1 (B-M1): GRENSEN der en authority v2-avgjørelse forlater policy-laget. Journalen (`PolicyAuditEvent.reason`) og `authority.*`-revisjonen har den FULLE interne koden, mens `AuthorizationResult.reason` (som når Tool Gateway, API-svar og modellen) er en av de
  * fem grove, klientsikre kodene for ALLE avslag som oppsto i authority v2. Blokkene: (1) HVER intern kode (17 resolver-årsaker, 3 krav, 41 godkjenningskoder) gjennom et ekte `PolicyGateway` med en skriptet gate, (2) den ekte gaten med flytene reviewer B målte, (3) ALLOW-årsaker og legacy-avslag er
- * uendret, (4) `off`/`observe` produserer aldri et v2-avslag.
+ * uendret, (4) `off`/`observe` produserer aldri et v2-avslag. Fiks-runde 2 (dB-L4, dB-I2): HELE kodetabellen (58 koder) er pinnet håndskrevet i `FULL_TABLE` (ingen sammenligning av tabellen med seg selv), «ingen orakel» for alle `approver_*`-koder, og (5) en prefiks-tripwire.
  */
 
 const FIVE: readonly string[] = AUTHORITY_CLIENT_REASONS;
 const STORED_PREFIX = /^(authority_v2_|class_d_v2_)/;
 
-/** Håndskrevne forventninger (uavhengig av `clientSafeAuthorityReason`): ingen orakel mellom medlemskap, rolle, grense, enhet og policy. */
-const HANDWRITTEN: Record<string, string> = {
-  unknown_device: "approval_not_authorized",
-  approver_device_limited: "approval_not_authorized",
-  approver_limit_exceeded: "approval_not_authorized",
-  approver_role_not_permitted: "approval_not_authorized",
-  invalid_signature: "approval_invalid",
-  amount_mismatch: "approval_invalid",
-  expired: "approval_invalid",
-  nonce_already_used: "approval_invalid",
-  policy_version_mismatch: "reauthorization_required",
-  approver_epoch_changed: "reauthorization_required",
-  second_device_required: "approval_required",
-  policy_approval_only: "approval_required",
+/**
+ * HELE kodetabellen (fiks-runde 2, dB-L4/CT5): ALLE 58 interne koder (17 resolver-årsaker i `AUTHORITY_REASONS` + 41 godkjenningskoder i `APPROVAL_V2_DENIAL_CODES`) med den forventede klientkoden HÅNDSKREVET, aldri utledet av `clientSafeAuthorityReason` (en tabell som sammenlignes med seg selv
+ * fanger ingen endring). Ingen orakel mellom medlemskap, rolle, grense, enhet og policy: hver `approver_*`-kode gir `approval_not_authorized` (unntatt de to som betyr at tilstanden endret seg).
+ */
+const FULL_TABLE: Readonly<Record<string, string>> = Object.freeze({
+  // resolver: allow-årsaker (brukes aldri utad; strengeste svar for sikkerhets skyld)
+  legacy_default: "action_not_permitted",
+  policy_role_grant: "action_not_permitted",
+  // resolver: krav om godkjenning
   pc1_cross_entity: "approval_required",
+  policy_approval_only: "approval_required",
   policy_requires_contract_v2: "approval_required",
-  auth_strength_insufficient: "reauthorization_required",
-  approval_downgrade: "approval_invalid",
-  class_denied_by_policy: "action_not_permitted",
-  no_policy_external_tenant: "action_not_permitted",
+  // resolver: avslag
+  invalid_input: "action_not_permitted",
   policy_unreadable: "action_not_permitted",
-  role_not_permitted: "action_not_permitted",
+  no_policy_external_tenant: "action_not_permitted",
+  class_denied_by_policy: "action_not_permitted",
   viewer_auditor_read_only: "action_not_permitted",
-  cross_entity_not_listed: "action_not_permitted"
-};
+  role_not_permitted: "action_not_permitted",
+  auth_strength_insufficient: "reauthorization_required",
+  cross_entity_target_missing: "action_not_permitted",
+  cross_entity_target_invalid: "action_not_permitted",
+  cross_entity_not_listed: "action_not_permitted",
+  approval_downgrade: "approval_invalid",
+  binding_unavailable: "action_not_permitted",
+  // verifikator og forbruk
+  malformed_approval_v2: "approval_invalid",
+  unknown_device: "approval_not_authorized",
+  device_tenant_mismatch: "approval_not_authorized",
+  approver_mismatch: "approval_not_authorized",
+  approver_device_limited: "approval_not_authorized",
+  approver_device_revoked: "approval_not_authorized",
+  approver_device_posture_missing: "approval_not_authorized",
+  approver_device_posture_stale: "approval_not_authorized",
+  approver_membership_missing: "approval_not_authorized",
+  approver_membership_not_active: "approval_not_authorized",
+  approver_membership_not_started: "approval_not_authorized",
+  approver_membership_expired: "approval_not_authorized",
+  approver_org_not_active: "approval_not_authorized",
+  approver_role_not_permitted: "approval_not_authorized",
+  approver_limit_missing: "approval_not_authorized",
+  approver_limit_currency_mismatch: "approval_not_authorized",
+  approver_limit_exceeded: "approval_not_authorized",
+  invalid_signature: "approval_invalid",
+  tenant_mismatch: "approval_invalid",
+  person_mismatch: "approval_invalid",
+  tool_mismatch: "approval_invalid",
+  action_mismatch: "approval_invalid",
+  parameters_mismatch: "approval_invalid",
+  request_digest_mismatch: "approval_invalid",
+  policy_version_mismatch: "reauthorization_required",
+  amount_mismatch: "approval_invalid",
+  currency_mismatch: "approval_invalid",
+  target_mismatch: "approval_invalid",
+  binding_missing: "approval_invalid",
+  binding_not_applicable: "approval_invalid",
+  issued_in_future: "approval_invalid",
+  ttl_exceeded: "approval_invalid",
+  expired: "approval_invalid",
+  second_device_required: "approval_required",
+  second_device_unavailable: "approval_not_authorized",
+  second_device_invalid: "approval_not_authorized",
+  nonce_already_used: "approval_invalid",
+  nonce_store_error: "approval_invalid",
+  approver_epoch_changed: "reauthorization_required",
+  approver_device_changed: "reauthorization_required",
+  policy_version_changed: "reauthorization_required"
+});
+/** De to `approver_*`-kodene som betyr «tilstanden endret seg mellom beslutning og forbruk» og derfor ber om ny autorisasjon (ikke et medlemskaps-/rolle-/grenseorakel). */
+const APPROVER_REAUTH = ["approver_epoch_changed", "approver_device_changed"];
 
 const identity = (over: Partial<IdentityContext> = {}): IdentityContext =>
   ({ person_id: "p-owner", tenant_id: "tenant-a", memory_space_id: "home", session_id: "sess-1", device_id: "dev-1", channel: "web", auth_strength: "active", ...over }) as IdentityContext;
@@ -103,7 +155,7 @@ describe("1. HVER intern kode leveres utad som en av de fem grove kodene; journa
       const result = await gateway.authorize({ identity: identity(), toolCall: call("B") });
       expect(result.decision, reason).toBe("DENY");
       expect(FIVE, reason).toContain(result.reason);
-      expect(result.reason, reason).toBe(HANDWRITTEN[reason] ?? clientSafeAuthorityReason(reason));
+      expect(result.reason, reason).toBe(FULL_TABLE[reason]);
       expect(result.reason, reason).not.toMatch(STORED_PREFIX);
       expect(journal(gateway, result.decision_id)?.reason, reason).toBe(`authority_v2_${reason}`);
     }
@@ -114,7 +166,7 @@ describe("1. HVER intern kode leveres utad som en av de fem grove kodene; journa
       const gateway = gatewayWith(scripted({ verdict: { kind: "approval_v2", context: context(reason) }, approvalRequired: authorityResolveStoredReason(reason) }));
       const result = await gateway.authorize({ identity: identity(), toolCall: call("D") });
       expect(result, reason).toMatchObject({ decision: "DENY", reason: "approval_required" });
-      expect(HANDWRITTEN[reason], reason).toBe("approval_required");
+      expect(FULL_TABLE[reason], reason).toBe("approval_required");
       expect(journal(gateway, result.decision_id)?.reason, reason).toBe(`authority_v2_${reason}`);
     }
   });
@@ -127,7 +179,7 @@ describe("1. HVER intern kode leveres utad som en av de fem grove kodene; journa
       const result = await gateway.authorize({ identity: identity(), toolCall: call("D"), approval: { any: "thing" } });
       expect(result.decision, code).toBe("DENY");
       expect(FIVE, code).toContain(result.reason);
-      expect(result.reason, code).toBe(HANDWRITTEN[code] ?? clientSafeAuthorityReason(code));
+      expect(result.reason, code).toBe(FULL_TABLE[code]);
       expect(journal(gateway, result.decision_id)?.reason, code).toBe(approvalV2StoredReason(code));
       seen.add(result.reason);
     }
@@ -139,7 +191,7 @@ describe("1. HVER intern kode leveres utad som en av de fem grove kodene; journa
     const approval = { any: "thing" };
     const verified = { valid: true, approval: {}, approver_epoch: 1, approver_key_fingerprint: "f".repeat(64) } as unknown as ApprovalV2Check;
     for (const code of APPROVAL_V2_DENIAL_CODES) {
-      const expected = HANDWRITTEN[code] ?? clientSafeAuthorityReason(code);
+      const expected = FULL_TABLE[code];
       const plain = gatewayWith(scripted({ verdict: { kind: "approval_v2", context: context(null) }, verify: verified, consume: { ok: false, code } }));
       const direct = await plain.authorize({ identity: identity(), toolCall: call("D"), approval });
       expect(direct, code).toMatchObject({ decision: "DENY", reason: expected });
@@ -161,6 +213,46 @@ describe("1. HVER intern kode leveres utad som en av de fem grove kodene; journa
       expect(result, stored).toMatchObject({ decision: "DENY", reason: "action_not_permitted" });
       expect(journal(gateway, result.decision_id)?.reason, stored).toBe(stored);
     }
+  });
+
+  it("HELE kodetabellen er pinnet (fiks-runde 2, dB-L4): 58 koder = 17 + 41 uten overlapp, og `clientSafeAuthorityReason` og `clientSafeStoredReason` gir den HÅNDSKREVNE verdien for HVER kode; alle fem grove koder er i bruk", () => {
+    const all = [...AUTHORITY_REASONS, ...APPROVAL_V2_DENIAL_CODES];
+    expect(AUTHORITY_REASONS).toHaveLength(17);
+    expect(APPROVAL_V2_DENIAL_CODES).toHaveLength(41);
+    expect(new Set(all).size).toBe(58);
+    expect(Object.keys(FULL_TABLE).sort()).toEqual([...all].sort());
+    for (const code of AUTHORITY_REASONS) {
+      expect(clientSafeAuthorityReason(code), code).toBe(FULL_TABLE[code]);
+      expect(clientSafeStoredReason(authorityResolveStoredReason(code)), code).toBe(FULL_TABLE[code]);
+    }
+    for (const code of APPROVAL_V2_DENIAL_CODES) {
+      expect(clientSafeAuthorityReason(code), code).toBe(FULL_TABLE[code]);
+      expect(clientSafeStoredReason(approvalV2StoredReason(code)), code).toBe(FULL_TABLE[code]);
+    }
+    for (const value of Object.values(FULL_TABLE)) expect(FIVE).toContain(value);
+    expect(new Set(Object.values(FULL_TABLE))).toEqual(new Set(FIVE));
+  });
+
+  it("INGEN ORAKEL (CT5): hver `approver_*`-kode (unntatt de to som betyr at tilstanden endret seg) gir `approval_not_authorized` utad fra verifikasjon, forbruk OG commit(); de to gir `reauthorization_required`; medlemskap, rolle, grense, enhet og policy er ikke til å skille", async () => {
+    const approverCodes = APPROVAL_V2_DENIAL_CODES.filter((code) => code.startsWith("approver_"));
+    expect(approverCodes).toHaveLength(16);
+    const verified = { valid: true, approval: {}, approver_epoch: 1, approver_key_fingerprint: "f".repeat(64) } as unknown as ApprovalV2Check;
+    const approval = { any: "thing" };
+    const outwardAt = async (code: ApprovalV2DenialCode): Promise<string[]> => {
+      const fromVerify = await gatewayWith(scripted({ verdict: { kind: "approval_v2", context: context(null) }, verify: { valid: false, code } })).authorize({ identity: identity(), toolCall: call("D"), approval });
+      const fromConsume = await gatewayWith(scripted({ verdict: { kind: "approval_v2", context: context(null) }, verify: verified, consume: { ok: false, code } })).authorize({ identity: identity(), toolCall: call("D"), approval });
+      const pending = await gatewayWith(scripted({ verdict: { kind: "approval_v2", context: context(null) }, verify: verified, consume: { ok: false, code } })).authorize({ identity: identity(), toolCall: call("D"), approval, deferNonceConsumption: true });
+      const fromCommit = await pending.commit?.();
+      return [fromVerify.reason, fromConsume.reason, fromCommit !== undefined && !fromCommit.ok ? fromCommit.reason : "commit_ok"];
+    };
+    for (const code of approverCodes) {
+      const expected = APPROVER_REAUTH.includes(code) ? "reauthorization_required" : "approval_not_authorized";
+      expect(FULL_TABLE[code], code).toBe(expected);
+      expect(await outwardAt(code), code).toEqual([expected, expected, expected]);
+    }
+    expect(approverCodes.filter((code) => !APPROVER_REAUTH.includes(code))).toHaveLength(14);
+    // enhets- og andre-enhets-kodene som ellers kunne røpe HVILKEN sjekk som sviktet gir samme svar som medlemskap/rolle/grense
+    for (const code of ["unknown_device", "device_tenant_mismatch", "second_device_unavailable", "second_device_invalid"] as const) expect(await outwardAt(code), code).toEqual(["approval_not_authorized", "approval_not_authorized", "approval_not_authorized"]);
   });
 
   it("det som når utsiden er ALDRI en intern v2-kode (ingen `authority_v2_`/`class_d_v2_` i noe avslag), og alle fem grove koder er faktisk i bruk", async () => {
@@ -275,5 +367,58 @@ describe("3. ALLOW-årsaker og legacy-avslag er UENDRET (kun avslag som oppsto i
         expect(a.reason).not.toMatch(STORED_PREFIX);
       }
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// 5. dB-I2: grensen er prefiks-gatet (fiks-runde 2: tripwire)
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * `outwardReason` (policy-gateway.ts) grovkorner KUN strenger som starter med `authority_v2_` eller `class_d_v2_`. En fremtidig v2-årsak med et TREDJE prefiks ville gå rå ut av grensen. Tripwiren låser at (a) hver intern kode lagres med nøyaktig ett av de to prefiksene via de to lagringsfunksjonene,
+ * og (b) ingen kilde i policy-laget, Tool Gateway eller kontraktene lager en `<noe>_v2_<noe>`-kode utenom de to prefiksene (en ny familie må da enten få et av prefiksene eller bevisst utvide grensen og denne testen).
+ */
+describe("5. dB-I2: hver lagret kode har ett av de to prefiksene, og ingen kilde lager et tredje", () => {
+  it("(a) alle 58 interne koder lagres som `authority_v2_<kode>` (resolver, 17) eller `class_d_v2_<kode>` (godkjenning, 41), og prefiksene er nøyaktig de to kontraktskonstantene", () => {
+    expect(AUTHORITY_RESOLVE_REASON_PREFIX).toBe("authority_v2_");
+    expect(APPROVAL_V2_REASON_PREFIX).toBe("class_d_v2_");
+    for (const code of AUTHORITY_REASONS) expect(authorityResolveStoredReason(code), code).toBe(`authority_v2_${code}`);
+    for (const code of APPROVAL_V2_DENIAL_CODES) expect(approvalV2StoredReason(code), code).toBe(`class_d_v2_${code}`);
+    const stored = [...AUTHORITY_REASONS.map((code) => authorityResolveStoredReason(code)), ...APPROVAL_V2_DENIAL_CODES.map((code) => approvalV2StoredReason(code))];
+    expect(stored).toHaveLength(58);
+    for (const value of stored) expect(value, value).toMatch(STORED_PREFIX);
+  });
+
+  it("(b) kildevakt: hver `<noe>_v2_<noe>`-kode i `modules/policy/src`, `modules/tool-gateway/src` og `packages/contracts/src` starter med `authority_v2_` eller `class_d_v2_`", () => {
+    const root = fileURLToPath(new URL("../../..", import.meta.url));
+    const files: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) walk(join(dir, entry.name));
+        else if (entry.isFile() && entry.name.endsWith(".ts")) files.push(join(dir, entry.name));
+      }
+    };
+    for (const dir of ["modules/policy/src", "modules/tool-gateway/src", "packages/contracts/src"]) walk(join(root, dir));
+    expect(files.length).toBeGreaterThan(40);
+    const tokens = new Map<string, number>();
+    const offenders: string[] = [];
+    for (const file of files) {
+      for (const match of readFileSync(file, "utf8").matchAll(/[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*_v2_[A-Za-z0-9_]*/g)) {
+        const token = match[0];
+        tokens.set(token, (tokens.get(token) ?? 0) + 1);
+        if (!STORED_PREFIX.test(token)) offenders.push(`${file.slice(root.length)}: ${token}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+    // vakten ser faktisk de to prefiksene (en tom skanning ville vært grønn): begge finnes i kildene
+    expect([...tokens.keys()].some((token) => token.startsWith("authority_v2_"))).toBe(true);
+    expect([...tokens.keys()].some((token) => token.startsWith("class_d_v2_"))).toBe(true);
+  });
+
+  it("detektoren selv: en `device_trust_v2_`-, `approval_v2_`- eller `mc_authority_v2_`-kode i en kilde ville blitt funnet (ikke prefiksene), mens de to prefiksene ikke ville", () => {
+    const pattern = /[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*_v2_[A-Za-z0-9_]*/g;
+    const sample = 'a "device_trust_v2_unknown" b `approval_v2_x` c mc_authority_v2_enabled d "authority_v2_ok" e `class_d_v2_ok` f class_d_v2_valid_signed_approval';
+    const found = [...sample.matchAll(pattern)].map((match) => match[0]);
+    expect(found.filter((token) => !STORED_PREFIX.test(token))).toEqual(["device_trust_v2_unknown", "approval_v2_x", "mc_authority_v2_enabled"]);
   });
 });
