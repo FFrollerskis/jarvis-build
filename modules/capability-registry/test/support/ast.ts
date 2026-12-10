@@ -66,6 +66,55 @@ export function importsOf(text: string, fileName = "file.ts"): ImportRef[] {
   return out;
 }
 
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Skjulte veier inn til registeret (A-L6): alt en kildefil kan gjøre for å nå pakken uten en bokstavelig, synlig `import`
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/** Pakkenavnet og dets understier (`@jarvis/capability-registry`, `capability-registry/writer`), også som DEL av en sammensatt streng (`"@jarvis/capability" + "-registry"` gir `@jarvis/capability` som en av delene). */
+export const PACKAGE_SPELLING = /@jarvis\/capability|capability-registry\//;
+/** Tabell- og revisjonsnavnene (`capability_registry_skills`, `capability_registry.transition`): en fil som skriver dem rått går utenom modulen. (`capability-registry.ts` med bindestrek og punktum er modellgatewayens EGEN fil og er ikke dette.) */
+export const TABLE_SPELLING = /capability_registry/;
+
+export type EscapeKind = "spelling_package" | "spelling_table" | "non_literal_import" | "non_literal_require" | "create_require";
+
+export interface Escape {
+  readonly kind: EscapeKind;
+  readonly line: number;
+  /** Aldri selve strengen (kun hva slags treff det var). */
+  readonly what: string;
+}
+
+/**
+ * Finner veiene en fil kan bruke for å nå registeret ved siden av en synlig `import` (AST, ikke regex): (1) strengliteral (også `NoSubstitutionTemplateLiteral` og delene av en mal) som inneholder en av stavemåtene; (2) `import(x)` og `require(x)`
+ * der `x` ikke er en bokstavelig streng (en beregnet spesifier kan settes sammen av deler som ingen av hver for seg ser ut som pakken); (3) `createRequire` (importert eller kalt): resultatet kan kalles med en hvilken som helst streng.
+ * Dette er en TRIPWIRE, ikke et bevis: en fil kan alltid gjøre noe jeg ikke har tenkt på; den siste kontrollen er review av enhver ny import.
+ */
+export function registryEscapes(text: string, fileName = "file.ts"): Escape[] {
+  const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const out: Escape[] = [];
+  const lineOf = (node: ts.Node): number => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+      if (PACKAGE_SPELLING.test(node.text)) out.push({ kind: "spelling_package", line: lineOf(node), what: "package" });
+      if (TABLE_SPELLING.test(node.text)) out.push({ kind: "spelling_table", line: lineOf(node), what: "table" });
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const arg = node.arguments[0];
+      const literal = arg !== undefined && ts.isStringLiteralLike(arg);
+      if (callee.kind === ts.SyntaxKind.ImportKeyword && !literal) out.push({ kind: "non_literal_import", line: lineOf(node), what: "import()" });
+      if (ts.isIdentifier(callee) && callee.text === "require" && !literal) out.push({ kind: "non_literal_require", line: lineOf(node), what: "require()" });
+      if ((ts.isIdentifier(callee) && callee.text === "createRequire") || (ts.isPropertyAccessExpression(callee) && callee.name.text === "createRequire")) out.push({ kind: "create_require", line: lineOf(node), what: "createRequire()" });
+    }
+    if (ts.isImportDeclaration(node) && node.importClause?.namedBindings !== undefined && ts.isNamedImports(node.importClause.namedBindings)) {
+      for (const el of node.importClause.namedBindings.elements) if ((el.propertyName ?? el.name).text === "createRequire") out.push({ kind: "create_require", line: lineOf(node), what: "import createRequire" });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return out;
+}
+
 const SKIPPED = new Set(["node_modules", "dist", ".git", "var", "coverage"]);
 const TS_FILE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 
