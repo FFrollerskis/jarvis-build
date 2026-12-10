@@ -263,7 +263,7 @@ Alt kjøres fra repo-roten (`pnpm exec vitest run <filer>`, maks 2 arbeidere). T
 | Succession | `wpmc4b-succession` (`modules/core/test`) |
 | Skjema (167/168: tilstandspar, RLS, privilegier, triggere, gammel data urørt) | `wpmc4b-migration` |
 | Backup | `wpmc4b-backup-restore` |
-| api: ruter, CLI, oppstart | `wpmc4b-recovery-routes`, `wpmc4b-recovery-cli`, `wpmc4b-company-lock-cli`, `wpmc4b-startup-wiring` (`apps/api/test`), `wpmc4b-recovery` (`ops/nas/test`, NAS-skriptene) |
+| api: ruter, CLI, oppstart | `wpmc4b-recovery-routes`, `wpmc4b-recovery-cli`, `wpmc4b-recovery-cli-db` (lesekommandoene mot ekte skjema), `wpmc4b-company-lock-cli`, `wpmc4b-startup-wiring` (`apps/api/test`), `wpmc4b-recovery` (`ops/nas/test`, NAS-skriptene) |
 | Dette dokumentet | `wpmc4b-runbook` |
 
 Mutanttesting (selvgjenopprettende drivere; hver mutant ødelegger én regel og MÅ felle minst én test): se rapporten for antall drepte og overlevende. Overlevende er enten ekvivalente (forklart) eller testhull (fikset).
