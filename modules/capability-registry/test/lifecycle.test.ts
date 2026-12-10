@@ -288,6 +288,22 @@ describe("checkApproval: hvert felt sammenlignes på nytt", () => {
     }
   });
 
+  it("B-L1: `ok` må være den boolske `true`: en sann streng (\"false\", \"true\"), et tall eller manglende felt er ikke en godkjenning, selv med en gyldig godkjenning ved siden av", () => {
+    const approval = (good() as { approval: unknown }).approval;
+    for (const ok of ["false", "true", "yes", 1, 2, {}, [], null, undefined]) {
+      expect(reasonOf(() => run({ ok, approval } as never)), String(ok)).toEqual({ reason: "approval_rejected", detail: "malformed" });
+    }
+    expect(reasonOf(() => run({ approval } as never))).toEqual({ reason: "approval_rejected", detail: "malformed" });
+    expect(run({ ok: true, approval } as never).approval_ref).toBe("appr.1");
+  });
+
+  it("B-L1: portens egen årsak ekkoes aldri: kun ord fra det lukkede ordforrådet, ellers `malformed`", () => {
+    for (const reason of ["free text", "token ghp_abc", "", undefined, 7, null, {}, "REVOKED", "revoked "]) {
+      expect(reasonOf(() => run({ ok: false, reason } as never)), String(reason)).toEqual({ reason: "approval_rejected", detail: "malformed" });
+    }
+    expect(reasonOf(() => run({ ok: false } as never))).toEqual({ reason: "approval_rejected", detail: "malformed" });
+  });
+
   it("feil form avvises; en godkjenner som ikke er eier har egen årsak", () => {
     expect(reasonOf(() => run(good({ approval_ref: "" }))).reason).toBe("approval_malformed");
     expect(reasonOf(() => run(good({ approver_kind: "service" }))).reason).toBe("approver_not_owner");

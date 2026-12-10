@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { canonicalStringify, type JsonValue } from "@jarvis/contracts";
 import { CapabilityRegistryError } from "../src/errors.ts";
 import { reviewRequestsForDrift, type DriftReport } from "../src/drift.ts";
 import { isE3ToolNamespace, resolveRegistrationClasses, type ToolFacts } from "../src/risk.ts";
@@ -168,6 +169,20 @@ describe("reviewer A: databasens CHECK-grenser", () => {
     });
   }, 60_000);
 
+  it("S05 (grensen): en spesifikasjon på NØYAKTIG 32768 oktetter godtas av databasen, 32769 avvises (23514)", async () => {
+    await withTx(async (c) => {
+      const id = `cap_${"7".repeat(24)}`;
+      expect(await insertSkillRaw(c, T_RAW, id, "kc.bound", "manual")).toBeNull();
+      const textOf = (octets: number): string => `{"pad":"${"x".repeat(octets - 10)}"}`;
+      const insert = async (version: string, text: string): Promise<string | undefined> =>
+        (await tryQuery(c, "INSERT INTO capability_registry_versions (tenant_id, ev_capability_id, version, spec, spec_hash, activation_class, risk_class) VALUES ($1, $2, $3, $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), 'E1', 'A')", [T_RAW, id, version, text]))?.code;
+      expect(Buffer.byteLength(textOf(32768), "utf8")).toBe(32768);
+      expect(await insert("1.0.0", textOf(32768))).toBeUndefined();
+      expect(await insert("1.0.1", textOf(32769))).toBe("23514");
+      expect(await insert("1.0.2", textOf(32767))).toBeUndefined();
+    });
+  }, 60_000);
+
   it("S11 bevis over 4096 tegn og S37 baseline-bevis med ugyldig digest avvises", async () => {
     await withTx(async (c) => {
       const id = `cap_${"4".repeat(24)}`;
@@ -175,6 +190,17 @@ describe("reviewer A: databasens CHECK-grenser", () => {
       expect(await insertVersionRaw(c, T_RAW, id, "1.0.0", specOf(), { activation_class: "E1", risk_class: "A" })).toBeNull();
       const long = evidenceOf("registration", { pad: "x".repeat(4100) });
       expect((await insertTransitionRaw(c, T_RAW, { id, version: "1.0.0", from: null, to: "DISCOVERED", actor: "discovery", evidence: long }))?.code).toBe("23514");
+      // grensen: kanonisk bevis på NØYAKTIG 4096 tegn godtas, 4097 avvises
+      const sized = (chars: number): Record<string, JsonValue> => {
+        for (let n = 3900; ; n += 1) {
+          const candidate = evidenceOf("registration", { pad: "x".repeat(n) });
+          if (canonicalStringify(candidate).length >= chars) return candidate;
+        }
+      };
+      expect(canonicalStringify(sized(4096)).length).toBe(4096);
+      expect(canonicalStringify(sized(4097)).length).toBe(4097);
+      expect((await insertTransitionRaw(c, T_RAW, { id, version: "1.0.0", from: null, to: "DISCOVERED", actor: "discovery", evidence: sized(4097) }))?.code).toBe("23514");
+      expect(await insertTransitionRaw(c, T_RAW, { id, version: "1.0.0", from: null, to: "DISCOVERED", actor: "discovery", evidence: sized(4096) })).toBeNull();
       const gid = `cap_${"5".repeat(24)}`;
       expect(await insertSkillRaw(c, T_RAW, gid, "kc.base", "grandfathered")).toBeNull();
       expect(await insertVersionRaw(c, T_RAW, gid, "1.0.0", specOf(), { activation_class: "E1", risk_class: "A" })).toBeNull();

@@ -278,13 +278,20 @@ describe("B-L2: klassen utledes på nytt mot dagens katalog ved APPROVED og ACTI
     const r = await register(ctx, T_CLASS, { spec: specInput({ tool_refs: [{ tool_id: "notes", action: "write_note" }] }) });
     await walkTo(ctx, T_CLASS, r.id, r.version, "APPROVED");
     expect((await versionView(ctx, T_CLASS, r.id, r.version)).activation_class).toBe("E2");
+    const stored = await versionView(ctx, T_CLASS, r.id, r.version);
+    expect(stored.risk_class).toBe("B");
     await withCatalog(
       (entries) => entries.map((e) => (e.action === "write_note" ? { ...e, effect: "read" as const, risk: "A" as const } : e)),
       async () => {
         await expectReason(step(ctx, T_CLASS, r.id, r.version, "ACTIVE", { actor: RELEASE, evidence: { kind: "canary", canary_ref: key("canary"), result: "pass" } }), "e2_requires_owner");
+        expect(await stateOfVersion(ctx, T_CLASS, r.id, r.version)).toBe("APPROVED");
+        // eieren kan aktivere (E2), og revisjonen bærer den høyeste risikoen (lagret B), ikke den utledede A
+        const ref = key("appr");
+        ctx.authority.grant(ref, { tenant_id: T_CLASS, ev_capability_id: r.id, version: r.version, spec_hash: stored.spec_hash, target_state: "ACTIVE" }, ctx.clock.now());
+        expect((await ctx.service.transition((await approvalInput(T_CLASS, r.id, r.version, "ACTIVE", ref)) as TIn)).entry.to_state).toBe("ACTIVE");
       }
     );
-    expect(await stateOfVersion(ctx, T_CLASS, r.id, r.version)).toBe("APPROVED");
+    expect(await classAudit(T_CLASS, r.id, "APPROVED->ACTIVE")).toBe("B");
   });
 
   it("et verktøy som er borte fra katalogen: APPROVED og ACTIVE avvises fail-closed (tool_ref_unknown), uten at porten spørres, og tilstanden er uendret", async () => {

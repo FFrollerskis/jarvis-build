@@ -490,6 +490,11 @@ describe("A-L4: canonicalJson (registerets lokale kanoniske tekst) og plainCopy"
       expect(Object.getPrototypeOf((copy["nested"] as Record<string, unknown>))).toBeNull();
       expect(copy).not.toBe(source);
       expect(copy["nested"]).not.toBe(source.nested);
+      const list = (copy["nested"] as Record<string, unknown>)["b"] as unknown[];
+      expect(Array.isArray(list)).toBe(true);
+      expect(list).not.toBe(source.nested.b);
+      expect(list[1]).not.toBe(source.nested.b[1]);
+      expect(Object.getPrototypeOf(list[1])).toBeNull();
     });
 
     it("felt som bare arves fra en prototype følger ikke med, og `__proto__` blir en vanlig nøkkel (ikke en prototype)", () => {

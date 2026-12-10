@@ -3,8 +3,9 @@ import { describe, expect, it } from "vitest";
 import { CAPABILITY_ID_FORMAT, CAPABILITY_SLUG_FORMAT } from "@jarvis/contracts";
 import { EvalSuiteSchema, suiteDigest } from "@jarvis/self-modification";
 import { CapabilityRegistryError } from "../src/errors.ts";
+import { canonicalJson } from "../src/json.ts";
 import {
-  MAX_SPEC_BYTES, MAX_TOOL_REFS, canonicalSpecText, capabilityIdFromRandomHex, compareVersions, grandfatheredCapabilityId, hashSpecText, parseSkillSpec, parseVersion, slugForTool, specFromStoredText, specHash
+  MAX_SPEC_BYTES, MAX_TOOL_REFS, SkillSpecSchema, canonicalSpecText, capabilityIdFromRandomHex, compareVersions, grandfatheredCapabilityId, hashSpecText, parseSkillSpec, parseVersion, slugForTool, specFromStoredText, specHash
 } from "../src/skill.ts";
 
 /**
@@ -169,6 +170,33 @@ describe("strenge formater: ingen fritekst, ingen ukjente felt", () => {
     expect(reasonOf(() => parseSkillSpec(big))).toBe("spec_invalid:too_large");
     // og uten domenene er den samme spesifikasjonen innenfor taket
     expect(reasonOf(() => parseSkillSpec(base({ tool_refs: refs, permissions: { scopes } })))).toBeNull();
+  });
+
+  it("K04 (grensen): en spesifikasjon på NØYAKTIG taket (32768 byte kanonisk tekst) godtas, én byte mer avvises (too_large)", () => {
+    const refs = Array.from({ length: MAX_TOOL_REFS }, (_, i) => ({ tool_id: `t${String(i).padStart(3, "0")}${"q".repeat(30)}`, action: `a${String(i).padStart(3, "0")}${"r".repeat(55)}` }));
+    const domains = Array.from({ length: 50 }, (_, i) => `${"x".repeat(60)}${String(i).padStart(3, "0")}.${"y".repeat(60)}.${"z".repeat(60)}.${"w".repeat(55)}.org`);
+    const scope = (i: number): string => `s${String(i).padStart(2, "0")}${"a".repeat(77)}`;
+    /** Størrelsen på den kanoniske teksten UTEN taket (taket gjelder parseSkillSpec, ikke målingen). */
+    const measure = (spec: Record<string, unknown>): number => Buffer.byteLength(canonicalJson(SkillSpecSchema.parse(spec)), "utf8");
+    const build = (nScopes: number, suiteLen: number): Record<string, unknown> => ({
+      tool_refs: refs,
+      permissions: { scopes: Array.from({ length: nScopes }, (_, i) => scope(i)), outbound_domains: domains },
+      eval_suite_ref: { suite_id: "s".repeat(suiteLen), digest: SHA_A }
+    });
+    /** Bygger en spesifikasjon hvis kanoniske tekst er nøyaktig `target` byte: grovt med scopes à 83 byte, finjustert med lengden på suite_id (1 byte per tegn). */
+    const specAt = (target: number): Record<string, unknown> => {
+      let nScopes = 0;
+      while (target - measure(build(nScopes, 1)) > 83) nScopes += 1;
+      const rest = target - measure(build(nScopes, 1));
+      const spec = build(nScopes, 1 + rest);
+      expect(measure(spec)).toBe(target);
+      return spec;
+    };
+    const atCap = specAt(MAX_SPEC_BYTES);
+    expect(Buffer.byteLength(canonicalSpecText(parseSkillSpec(atCap)), "utf8")).toBe(MAX_SPEC_BYTES);
+    expect(reasonOf(() => parseSkillSpec(atCap))).toBeNull();
+    expect(reasonOf(() => parseSkillSpec(specAt(MAX_SPEC_BYTES + 1)))).toBe("spec_invalid:too_large");
+    expect(reasonOf(() => parseSkillSpec(specAt(MAX_SPEC_BYTES - 1)))).toBeNull();
   });
 
   it("__proto__ og andre ukjente nøkler smugles aldri inn (strict)", () => {
