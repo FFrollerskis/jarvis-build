@@ -271,6 +271,14 @@ describe("D: leserens grenser (testhull I04, I05, I09, I09b, I20, I27)", () => {
     expect(await reader().read(parts, grant)).toEqual({ status: "found", value: VALUE });
   });
 
+  it("I10: en verdi paa NOYAKTIG 65 536 tegn leveres; 65 537 tegn er invalid_value (aldri levert)", async () => {
+    const grant = await grantFor(provider());
+    fx.seed("prod", `/orgs/${T}/prod`, "STRIPE_KEY", "v".repeat(65_536));
+    expect(await reader().read(parts, grant)).toEqual({ status: "found", value: "v".repeat(65_536) });
+    fx.seed("prod", `/orgs/${T}/prod`, "STRIPE_KEY", "v".repeat(65_537));
+    expect(await reader().read(parts, grant)).toEqual({ status: "unavailable", reason: "invalid_value" });
+  });
+
   it("I20: et token under 10 tegn eller over 4096 avvises uten forespørsel (auth_failed); 10 og 4096 tegn passerer formsjekken (serveren avgjør)", async () => {
     const grant = await grantFor(provider());
     fx.requests.length = 0;

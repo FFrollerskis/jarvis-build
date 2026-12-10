@@ -341,6 +341,11 @@ describe("rotasjonstabellen (K6, HF3 §5.4)", () => {
     expect({ ...strict.max_age_days }).toEqual({ A: 100, B: 50, C: 20, D: 10 });
     expect(strict.stale_factor).toBe(3);
     expect(strict.future_skew_ms).toBe(1_000);
+    // klokkeskjevet kan strammes (1 s) men aldri lempes over standarden (5 minutter): en lempet verdi klemmes til standarden (testhull RB-C16)
+    expect(normalizeRotationPolicy({ future_skew_ms: 3_600_000 }).future_skew_ms).toBe(DEFAULT_ROTATION_POLICY.future_skew_ms);
+    expect(normalizeRotationPolicy({ future_skew_ms: DEFAULT_ROTATION_POLICY.future_skew_ms + 1 }).future_skew_ms).toBe(DEFAULT_ROTATION_POLICY.future_skew_ms);
+    expect(normalizeRotationPolicy({ future_skew_ms: DEFAULT_ROTATION_POLICY.future_skew_ms }).future_skew_ms).toBe(DEFAULT_ROTATION_POLICY.future_skew_ms);
+    expect(normalizeRotationPolicy({ future_skew_ms: 0 }).future_skew_ms).toBe(0);
     expect(rotationStatus({ risk_class: "D", last_rotated_at: ago(11 * DAY_MS), now: NOW, policy: strict }).status).toBe("overdue");
     expect(rotationStatus({ risk_class: "D", last_rotated_at: ago(11 * DAY_MS), now: NOW }).status).toBe("ok");
     // ugyldige tall faller tilbake til tabellen

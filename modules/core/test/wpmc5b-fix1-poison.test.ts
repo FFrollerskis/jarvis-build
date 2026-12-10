@@ -394,6 +394,20 @@ describe("A-L2 ENABLE ALWAYS: no-mutate-triggerne gjelder ogsaa under session_re
     for (const ordinary of ["secret_refs_update_guard", "secret_refs_insert_guard", "secret_ref_events_insert_guard"]) expect(state.get(ordinary), ordinary).toBe("O");
   });
 
+  it("S53: alle triggerfunksjonene i migrasjon 174 er INVOKER (aldri SECURITY DEFINER) og har fast search_path (pg_catalog foerst, pg_temp sist)", async () => {
+    const res = await db.admin.query(
+      "SELECT proname, prosecdef, proconfig FROM pg_proc WHERE proname LIKE 'jarvis\\_secret\\_ref%' ORDER BY proname"
+    );
+    const names = (res.rows as Array<{ proname: string }>).map((r) => r.proname);
+    expect(names).toEqual([
+      "jarvis_secret_ref_events_append_only", "jarvis_secret_ref_events_insert_guard", "jarvis_secret_refs_insert_guard", "jarvis_secret_refs_no_delete", "jarvis_secret_refs_requires_event", "jarvis_secret_refs_update_guard"
+    ]);
+    for (const row of res.rows as Array<{ proname: string; prosecdef: boolean; proconfig: string[] | null }>) {
+      expect(row.prosecdef, row.proname).toBe(false);
+      expect(row.proconfig, row.proname).toEqual(["search_path=pg_catalog, public, pg_temp"]);
+    }
+  });
+
   it("UPDATE, DELETE og TRUNCATE av hendelser, og DELETE og TRUNCATE av refs, avvises selv med replica-rollen", async () => {
     const { id } = await mk();
     expect(await underReplica("UPDATE secret_ref_events SET reason_code = 'leak' WHERE secret_ref_id = $1", [id])).toMatch(/^23514:append_only_table/);
