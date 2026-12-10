@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CI_EVENT_CATALOG, parseCiEvent } from "@jarvis/contracts";
-import { RECALL_REASONS } from "../../expertise/src/recall.ts";
+import { RECALL_REASONS } from "../src/recall.ts";
 
 /**
  * WP-CI0 K2 (konformitet mot EKSISTERENDE produsentkode): `ExpertVersionRecalled` (eier `ex.expert-registry`) har ingen produsentkontrakt ennå, men EX0ac har allerede ordforrådet for tilbakekallsårsaker (`RECALL_REASONS` i `modules/expertise`). Konsument-minimumet
