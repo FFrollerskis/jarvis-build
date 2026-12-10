@@ -1,0 +1,185 @@
+{
+ "status": {
+  "code": 0,
+  "out": [
+   "",
+   "Vault v2 (WP-MC5b): per-org hemmelighetsreferanser",
+   "  flagg JARVIS_MC_VAULT_V2 (sett fra migrate-tjenesten; api og worker har sin egen): observe",
+   "  prosessmiljø (JARVIS_ENV): prod",
+   "  konfigurasjonsproblemer: ingen",
+   "  observe: resolveren beregner og reviderer vault.would_deny, men bruker alltid den eldre stien.",
+   "  oppgi --tenant <id> for tellinger.",
+   ""
+  ],
+  "err": []
+ },
+ "statusTenant": {
+  "code": 0,
+  "out": [
+   "",
+   "Vault v2 (WP-MC5b): per-org hemmelighetsreferanser",
+   "  flagg JARVIS_MC_VAULT_V2 (sett fra migrate-tjenesten; api og worker har sin egen): observe",
+   "  prosessmiljø (JARVIS_ENV): prod",
+   "  konfigurasjonsproblemer: ingen",
+   "  observe: resolveren beregner og reviderer vault.would_deny, men bruker alltid den eldre stien.",
+   "  refs i tenant-fix2-ok: 3",
+   "    per status: active=3",
+   "    per miljø: prod=3",
+   "    levende refs per rotasjonsstatus: ok=1, stale=2",
+   ""
+  ],
+  "err": []
+ },
+ "list": {
+  "code": 0,
+  "out": [
+   "",
+   "Refs i tenant-fix2-ok (3):",
+   "  <ref-fresh>  prod  klasse C  active  rotasjon=ok (11 d av maks 90 d)  connector=conn_fresh  statisk ref=OK_FRESH  formål=payments",
+   "  <ref-overdue>  prod  klasse C  active  rotasjon=stale (91 d av maks 30 d)  connector=-  statisk ref=OK_OVERDUE  formål=payments",
+   "  <ref-unknown>  prod  klasse C  active  rotasjon=stale (alder ukjent)  connector=-  statisk ref=OK_UNKNOWN  formål=payments",
+   ""
+  ],
+  "err": []
+ },
+ "listFiltered": {
+  "code": 0,
+  "out": [
+   "",
+   "Refs i tenant-fix2-ok, miljø prod, status active (3):",
+   "  <ref-fresh>  prod  klasse C  active  rotasjon=ok (11 d av maks 90 d)  connector=conn_fresh  statisk ref=OK_FRESH  formål=payments",
+   "  <ref-overdue>  prod  klasse C  active  rotasjon=stale (91 d av maks 30 d)  connector=-  statisk ref=OK_OVERDUE  formål=payments",
+   "  <ref-unknown>  prod  klasse C  active  rotasjon=stale (alder ukjent)  connector=-  statisk ref=OK_UNKNOWN  formål=payments",
+   ""
+  ],
+  "err": []
+ },
+ "stale": {
+  "code": 0,
+  "out": [
+   "",
+   "Rotasjon i tenant-fix2-ok: 3 levende refs, 2 trenger oppmerksomhet",
+   "  <ref-overdue>  prod  klasse C  status=active  rotasjon=stale (91 d av maks 30 d)  connector=-",
+   "  <ref-unknown>  prod  klasse C  status=active  rotasjon=stale (alder ukjent)  connector=-",
+   "  Kalenderen er en MÅLING (varsling og EV-17), ikke en sperre: eieren er suveren (D-41). Rotasjon utføres av DEG i hvelvet; ingen leverandør-utførelse er bygget (DEFERRED).",
+   ""
+  ],
+  "err": []
+ },
+ "staleJson": {
+  "code": 0,
+  "out": [
+   "{",
+   "  \"schema\": \"vault-stale-report/v1\",",
+   "  \"generated_at\": \"2026-12-01T12:00:00.000Z\",",
+   "  \"tenant_id\": \"tenant-fix2-ok\",",
+   "  \"counts\": {",
+   "    \"live\": 3,",
+   "    \"findings\": 2",
+   "  },",
+   "  \"findings\": [",
+   "    {",
+   "      \"secret_ref_id\": \"<ref-overdue>\",",
+   "      \"environment\": \"prod\",",
+   "      \"risk_class\": \"C\",",
+   "      \"connector_id\": null,",
+   "      \"status\": \"active\",",
+   "      \"rotation_status\": \"stale\",",
+   "      \"age_days\": 91,",
+   "      \"max_age_days\": 30,",
+   "      \"deadline\": \"2026-10-01T00:00:00.000Z\"",
+   "    },",
+   "    {",
+   "      \"secret_ref_id\": \"<ref-unknown>\",",
+   "      \"environment\": \"prod\",",
+   "      \"risk_class\": \"C\",",
+   "      \"connector_id\": null,",
+   "      \"status\": \"active\",",
+   "      \"rotation_status\": \"stale\",",
+   "      \"age_days\": null,",
+   "      \"max_age_days\": 90,",
+   "      \"deadline\": null",
+   "    }",
+   "  ]",
+   "}"
+  ],
+  "err": []
+ },
+ "sweepDry": {
+  "code": 0,
+  "out": [
+   "",
+   "Plan (ingenting er skrevet ennå): kalenderforfall i tenant-fix2-ok: vault.rotation_overdue (revisjon) for levende refs som er overdue/stale, høyst én gang per døgn per ref. Endrer aldri en status.",
+   "  vurdering: 3 levende refs, 2 ville bli meldt, 0 er allerede meldt siste døgn.",
+   "",
+   "DRY-RUN: ingenting er skrevet. For å utføre, kjør samme kommando med  --confirm tenant-fix2-ok"
+  ],
+  "err": []
+ },
+ "requireAllDry": {
+  "code": 0,
+  "out": [
+   "",
+   "Plan (ingenting er skrevet ennå): kreve rotasjon (utløser leak) for ALLE levende refs i tenanten i tenant-fix2-ok",
+   "  Effekt: statusen blir rotation_required (revisjon vault.rotation_required, hendelse og signal); refet LØSES IKKE før rotasjonen er fullført (complete-rotation). Allerede rotation_required er en no-op.",
+   "  vurdering: 3 levende refs treffer filteret, 3 ville bli endret til rotation_required.",
+   "",
+   "DRY-RUN: ingenting er skrevet. For å utføre, kjør samme kommando med  --confirm tenant-fix2-ok"
+  ],
+  "err": []
+ },
+ "requireCredDry": {
+  "code": 0,
+  "out": [
+   "",
+   "Plan (ingenting er skrevet ennå): kreve rotasjon (utløser offboarding) for levende refs med statisk ref OK_FRESH i tenant-fix2-ok",
+   "  Effekt: statusen blir rotation_required (revisjon vault.rotation_required, hendelse og signal); refet LØSES IKKE før rotasjonen er fullført (complete-rotation). Allerede rotation_required er en no-op.",
+   "  vurdering: 1 levende refs treffer filteret, 1 ville bli endret til rotation_required.",
+   "",
+   "DRY-RUN: ingenting er skrevet. For å utføre, kjør samme kommando med  --confirm tenant-fix2-ok"
+  ],
+  "err": []
+ },
+ "sweepDo": {
+  "code": 0,
+  "out": [
+   "",
+   "Plan (ingenting er skrevet ennå): kalenderforfall i tenant-fix2-ok2: vault.rotation_overdue (revisjon) for levende refs som er overdue/stale, høyst én gang per døgn per ref. Endrer aldri en status.",
+   "  vurdering: 3 levende refs, 2 ville bli meldt, 0 er allerede meldt siste døgn.",
+   "Utført: 3 levende refs vurdert, 2 meldt, 0 allerede meldt siste døgn."
+  ],
+  "err": []
+ },
+ "sweepDoAgain": {
+  "code": 0,
+  "out": [
+   "",
+   "Plan (ingenting er skrevet ennå): kalenderforfall i tenant-fix2-ok2: vault.rotation_overdue (revisjon) for levende refs som er overdue/stale, høyst én gang per døgn per ref. Endrer aldri en status.",
+   "  vurdering: 3 levende refs, 0 ville bli meldt, 2 er allerede meldt siste døgn.",
+   "Utført: 3 levende refs vurdert, 0 meldt, 2 allerede meldt siste døgn."
+  ],
+  "err": []
+ },
+ "requireAllDo": {
+  "code": 0,
+  "out": [
+   "",
+   "Plan (ingenting er skrevet ennå): kreve rotasjon (utløser leak) for ALLE levende refs i tenanten i tenant-fix2-ok2",
+   "  Effekt: statusen blir rotation_required (revisjon vault.rotation_required, hendelse og signal); refet LØSES IKKE før rotasjonen er fullført (complete-rotation). Allerede rotation_required er en no-op.",
+   "  vurdering: 3 levende refs treffer filteret, 3 ville bli endret til rotation_required.",
+   "Utført: 3 levende refs traff filteret, 3 endret til rotation_required."
+  ],
+  "err": []
+ },
+ "requireAllDoAgain": {
+  "code": 0,
+  "out": [
+   "",
+   "Plan (ingenting er skrevet ennå): kreve rotasjon (utløser leak) for ALLE levende refs i tenanten i tenant-fix2-ok2",
+   "  Effekt: statusen blir rotation_required (revisjon vault.rotation_required, hendelse og signal); refet LØSES IKKE før rotasjonen er fullført (complete-rotation). Allerede rotation_required er en no-op.",
+   "  vurdering: 0 levende refs treffer filteret, 0 ville bli endret til rotation_required.",
+   "Utført: 0 levende refs traff filteret, 0 endret til rotation_required."
+  ],
+  "err": []
+ }
+}
