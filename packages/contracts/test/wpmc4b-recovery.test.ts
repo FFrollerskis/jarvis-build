@@ -7,9 +7,11 @@ import {
   RECOVERY_COOLING_OFF_DEFAULT_S,
   RECOVERY_COOLING_OFF_FLOOR_S,
   RECOVERY_COOLING_OFF_MAX_S,
+  RECOVERY_CONTACT_CHANGE_COOLING_OFF_S,
   RECOVERY_CONTACT_STATES,
   RECOVERY_INITIATION_CHANNELS,
   RECOVERY_KINDS,
+  RECOVERY_MAX_LIFETIME_S,
   RECOVERY_NOTIFICATION_PURPOSES,
   RECOVERY_NOTIFICATION_ROLES,
   RECOVERY_OPEN_STATES,
@@ -269,6 +271,17 @@ describe("E: nedkjølingens gulv og levetid", () => {
     expect(recoveryLifetimeSeconds("succession", 259_200)).toBe(259_200 + 1_209_600);
     expect(recoveryLifetimeSeconds("lost_device", 2_592_000)).toBe(2_592_000 + 604_800);
     for (const kind of RECOVERY_KINDS) expect(recoveryLifetimeSeconds(kind as RecoveryKind, 2_592_000)).toBeLessThanOrEqual(5_184_000);
+  });
+
+  it("taket på 60 døgn er en bokstavelig grense (ikke bare konstanten) og binder for en nedkjøling utenfor det konfigurerbare området; kontaktbyttet er 24 timer", () => {
+    expect(RECOVERY_MAX_LIFETIME_S).toBe(60 * 86_400);
+    expect(RECOVERY_CONTACT_CHANGE_COOLING_OFF_S).toBe(24 * 3_600);
+    // 59 døgn nedkjøling + 7 døgn vindu = 66 døgn > 60: kuttes til nøyaktig 60 døgn (databasens CHECK ville ellers avvise raden)
+    expect(recoveryLifetimeSeconds("lost_device", 59 * 86_400)).toBe(5_184_000);
+    expect(recoveryLifetimeSeconds("succession", 59 * 86_400)).toBe(5_184_000);
+    // rett under taket er uberørt
+    expect(recoveryLifetimeSeconds("lost_device", 53 * 86_400)).toBe(60 * 86_400);
+    expect(recoveryLifetimeSeconds("lost_device", 52 * 86_400)).toBe(59 * 86_400);
   });
 });
 

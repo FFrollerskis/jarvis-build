@@ -136,6 +136,16 @@ describe("B: vurderingen (fast rekkefølge, første brudd vinner)", () => {
     expect(run({ approval: at(10_000, 5_000) })).toBe("issued_at_invalid");
   });
 
+  it("levetidsgrensen er 15 minutter og avviket 30 sekunder (BOKSTAVER, ikke konstantene: en endret konstant feller testen)", () => {
+    expect(RECOVERY_APPROVAL_MAX_TTL_MS).toBe(900_000);
+    expect(RECOVERY_APPROVAL_MAX_CLOCK_SKEW_MS).toBe(30_000);
+    const at = (issuedOffset: number, ttl: number) => signed(payload({ issued_at: new Date(NOW + issuedOffset).toISOString(), expires_at: new Date(NOW + issuedOffset + ttl).toISOString() }));
+    expect(run({ approval: at(-1_000, 900_000) })).toBe("ok");
+    expect(run({ approval: at(-1_000, 900_001) })).toBe("ttl_too_long");
+    expect(run({ approval: at(30_000, 900_000) })).toBe("ok");
+    expect(run({ approval: at(30_001, 900_000) })).toBe("issued_in_future");
+  });
+
   it("alle avslagskodene er i den lukkede listen", () => {
     expect([...RECOVERY_APPROVAL_DENIAL_CODES]).toEqual([
       "input_invalid", "payload_invalid", "request_mismatch", "recovery_not_awaiting", "approver_is_subject", "approver_role_invalid", "device_not_registered", "device_tenant_mismatch", "device_not_owned_by_approver",
