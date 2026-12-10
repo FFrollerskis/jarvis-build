@@ -60,6 +60,13 @@ function incompressibleWide(length: number, seed: string): string {
   return out;
 }
 
+/** Inkompressible SUPPLEMENTÆRE tegn: hvert er ett surrogatpar (to UTF-16-enheter) og fire byte i UTF-8, så `count` tegn er `2 * count` enheter og `4 * count` byte (taket telles i enheter, N2-I1). */
+function incompressibleAstral(count: number, seed: string): string {
+  let out = "";
+  for (let i = 0; i < count; i += 1) out += String.fromCodePoint(0x20000 + (createHash("sha256").update(`${seed}:${i}`).digest().readUInt16BE(0) % 40_000));
+  return out;
+}
+
 async function enrollTicket(cast: Cast, org: Org, deviceId: string, key = generateKeyPairSync("ed25519")): Promise<unknown> {
   const service = new DeviceEnrollmentService({ pool: app, devices: new DeviceService(app), grants: new SessionGrantService(app), channelBindingMode: "observe" });
   const ticket = await createEnrollmentTicket(admin, { tenant_id: org.tenant, person_id: cast.person, device_kind: "iphone" });
@@ -92,7 +99,9 @@ describe("A: en id på maks lengde (512 tegn, inkompressibel) kan innrulles og t
   const CASES: Array<[string, (seed: string) => string]> = [
     ["512 ASCII-tegn (base64url)", (seed) => incompressible(DEVICE_ID_MAX_LENGTH, seed)],
     ["511 ASCII-tegn", (seed) => incompressible(DEVICE_ID_MAX_LENGTH - 1, seed)],
-    ["512 tegn à tre byte (1536 byte i UTF-8)", (seed) => incompressibleWide(DEVICE_ID_MAX_LENGTH, seed)]
+    ["512 tegn à tre byte (1536 byte i UTF-8)", (seed) => incompressibleWide(DEVICE_ID_MAX_LENGTH, seed)],
+    ["256 supplementære tegn (512 UTF-16-enheter, 1024 byte; N2-I1)", (seed) => incompressibleAstral(256, seed)],
+    ["511 CJK-tegn + 1 ASCII (512 enheter, 1534 byte; N2-I1)", (seed) => `${incompressibleWide(511, seed)}a`]
   ];
   for (const [label, make] of CASES) {
     it(`${label}: ekte innrulling (billett), og nedgradering, posture, signal (enhet, person, tenant) og tilbakekalling gjennom den eldre koden virker med historikk og revisjon`, async () => {
@@ -153,6 +162,27 @@ describe("B: over taket avvises innrullingen som malformed_request FØR noe skri
     // billetten er intakt: samme billett virker for en gyldig id (maks lengde)
     const valid = incompressible(DEVICE_ID_MAX_LENGTH, "b-valid");
     expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: valid, public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "enrollment_ticket", ticket: ticket.ticket } })).toMatchObject({ ok: true, device_id: valid });
+  });
+
+  it("N2-I1 (fiks-runde 3): taket telles i UTF-16-ENHETER: 257 supplementære tegn (514 enheter, 1028 byte) og mer avvises som malformed_request FØR noe skrives, mens 256 (512 enheter) godtas med samme billett", async () => {
+    const cast = await fx.newCast();
+    const org = await fx.addOrg(cast);
+    const service = new DeviceEnrollmentService({ pool: app, devices: new DeviceService(app), grants: new SessionGrantService(app), channelBindingMode: "observe" });
+    const ticket = await createEnrollmentTicket(admin, { tenant_id: org.tenant, person_id: cast.person, device_kind: "iphone" });
+    const devicesBefore = await fx.count("SELECT count(*)::int AS n FROM devices WHERE tenant_id = $1", [org.tenant]);
+    const auditsBefore = await fx.count("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1", [org.tenant]);
+    for (const count of [257, 258, 300, 700, 5000]) {
+      const id = incompressibleAstral(count, `b-astral-${count}`);
+      expect(id.length, "to enheter pr tegn").toBe(2 * count);
+      expect(Array.from(id).length, "men bare `count` kodepunkter: et tak i kodepunkter ville sluppet den inn").toBe(count);
+      const out = await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: id, public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "enrollment_ticket", ticket: ticket.ticket } });
+      expect(out, `${count}`).toEqual({ ok: false, reason: "malformed_request" });
+    }
+    expect(await fx.count("SELECT count(*)::int AS n FROM devices WHERE tenant_id = $1", [org.tenant])).toBe(devicesBefore);
+    expect(await fx.count("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1", [org.tenant])).toBe(auditsBefore);
+    expect(await fx.count("SELECT count(*)::int AS n FROM device_enrollment_tickets WHERE tenant_id = $1 AND consumed_at IS NOT NULL", [org.tenant])).toBe(0);
+    const ok = incompressibleAstral(256, "b-astral-ok");
+    expect(await service.enroll({ tenant_id: org.tenant, person_id: cast.person, device: { device_id: ok, public_key_pem: pemOf(generateKeyPairSync("ed25519")) }, enrollment: { kind: "enrollment_ticket", ticket: ticket.ticket } })).toMatchObject({ ok: true, device_id: ok });
   });
 
   it("device_proof: en for lang NY id eller en for lang AUTORISERENDE id gir malformed_request uten å bruke utfordringen opp (nonce) og uten revisjon", async () => {
