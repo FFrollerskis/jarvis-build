@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { RECOVERY_STATES, recoveryContactTransition, recoveryTransition, RECOVERY_CONTACT_STATES, type RecoveryState } from "@jarvis/contracts";
+import { RECOVERY_STATES, recoveryContactTransition, recoveryTransition, RECOVERY_CONTACT_STATES, SECURITY_TIERS, type RecoveryState } from "@jarvis/contracts";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 
@@ -135,6 +135,16 @@ async function sentNotification(tenant: string, id: string, seq = 1, purpose = "
   await admin.query("UPDATE recovery_notifications SET state = 'sent' WHERE tenant_id = $1 AND recovery_id = $2 AND seq = $3", [tenant, id, seq]);
 }
 
+/** En godkjenning direkte (admin, innsettingsvakten midlertidig AV): også en godkjennertype som vakten ellers nekter (operatør eller eier mot en succession) kan settes inn, så kvorumsregelen i tilstandsvakten testes ALENE. */
+async function rawApproval(target: { tenant: string; id: string }, over: { kind: "operator" | "org_owner" | "custodian"; decision?: "approve" | "deny" }): Promise<void> {
+  const operator = over.kind === "operator";
+  await withTriggerOff("recovery_approvals", "recovery_approvals_insert_guard", (c) =>
+    c.query("INSERT INTO recovery_approvals (tenant_id, recovery_id, approval_id, approver_kind, approver_ref, approver_key_fingerprint, decision) VALUES ($1, $2, $3, $4, $5, $6, $7)", [
+      target.tenant, target.id, `apr-${randomUUID()}`, over.kind, operator ? "system:operator_cli" : `person:${nextPerson()}`, operator ? null : randomUUID().replace(/-/g, "").repeat(2), over.decision ?? "approve"
+    ])
+  );
+}
+
 beforeAll(async () => {
   files = (await readdir(MIGRATIONS)).filter((f) => /^\d{3}_.*\.sql$/.test(f)).sort();
   recoveryFile = files.find((f) => /^\d{3}_recovery_succession\.sql$/.test(f)) ?? "";
@@ -229,6 +239,8 @@ describe("A: oppover fra skjemaet FØR 167/168 (eksisterende rader er uberørt)"
     const constraint = (await admin.query("SELECT convalidated, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'organizations_security_tier_vocab_ck'")).rows[0];
     expect(constraint.convalidated).toBe(true);
     expect(String(constraint.def)).toContain("standard");
+    // vokabularet i databasen er NØYAKTIG kontraktens lukkede liste (ingen ekstra verdi kan snike seg inn)
+    expect([...String(constraint.def).matchAll(/'([^']*)'/g)].map((m) => m[1] as string).sort()).toEqual([...SECURITY_TIERS].sort());
     for (const tier of [null, "standard", "elevated", "high"]) await admin.query("UPDATE organizations SET security_tier = $2 WHERE tenant_id = $1", [T_A, tier]);
     for (const tier of ["tier_1", "critical", "High", ""]) await expectFail(admin.query("UPDATE organizations SET security_tier = $2 WHERE tenant_id = $1", [T_A, tier]), /organizations_security_tier_vocab_ck|organizations_security_tier_ck/, "23514");
     await admin.query("UPDATE organizations SET security_tier = NULL WHERE tenant_id = $1", [T_A]);
@@ -392,6 +404,20 @@ describe("C: tilstandsmaskinen for recovery_requests (databasevakten)", () => {
     await rawRow("denied", { person });
   });
 
+  it("én åpen per person gjelder ALLE fem åpne tilstander (hver mot hver), og ingen av de fem terminale tilstandene blokkerer eller blokkeres", async () => {
+    const open = ["requested", "notifying", "cooling_off", "awaiting_approval", "approved"] as const;
+    const terminal = ["completed", "denied", "cancelled", "expired", "blocked_notification"] as const;
+    for (const held of open) {
+      const person = nextPerson();
+      const first = await rawRow(held, { person });
+      for (const other of open) await expectFail(rawRow(other, { person }), /recovery_requests_one_open_idx/, "23505", `${held} blokkerer ${other}`);
+      for (const done of terminal) await rawRow(done, { person });
+      await update(first.tenant, first.id, "state = 'cancelled'");
+      // frigitt: en ny åpen er mulig igjen (uansett tilstand), og de terminale radene som alt finnes står urørt
+      await rawRow(held, { person });
+    }
+  });
+
   it("UTTØMMENDE: alle 90 tilstandspar følger `recoveryTransition` (21 lovlige kanter lykkes med forutsetningene oppfylt, alle andre nektes), og terminale rader er uforanderlige", async () => {
     let legal = 0;
     for (const from of RECOVERY_STATES) {
@@ -524,6 +550,37 @@ describe("C: tilstandsmaskinen for recovery_requests (databasevakten)", () => {
     expect(await stateOf(ok.tenant, ok.id)).toBe("approved");
   });
 
+  it("approved for en SUCCESSION: kvorumet er to custodian-godkjenninger (én er ikke nok), en operatør- eller eier-godkjenning teller aldri med, og et avslag stopper; en vanlig recovery trenger kun én", async () => {
+    const one = await rawRow("awaiting_approval", { kind: "succession" });
+    await rawApproval(one, { kind: "custodian" });
+    await expectFail(update(one.tenant, one.id, "state = 'approved'"), /recovery_approvals_insufficient/, "23514");
+    // den andre godkjenningen kommer fra en annen godkjennertype: to `approve`, men en succession godtar kun custodians
+    for (const other of ["operator", "org_owner"] as const) {
+      const mixed = await rawRow("awaiting_approval", { kind: "succession" });
+      await rawApproval(mixed, { kind: "custodian" });
+      await rawApproval(mixed, { kind: other });
+      await expectFail(update(mixed.tenant, mixed.id, "state = 'approved'"), /recovery_approvals_insufficient/, "23514", other);
+      expect(await stateOf(mixed.tenant, mixed.id)).toBe("awaiting_approval");
+    }
+    // to custodians og et avslag: avslaget stopper
+    const denied = await rawRow("awaiting_approval", { kind: "succession" });
+    await rawApproval(denied, { kind: "custodian" });
+    await rawApproval(denied, { kind: "custodian" });
+    await rawApproval(denied, { kind: "custodian", decision: "deny" });
+    await expectFail(update(denied.tenant, denied.id, "state = 'approved'"), /recovery_approvals_insufficient/, "23514");
+    // to custodians: godkjent
+    const ok = await rawRow("awaiting_approval", { kind: "succession" });
+    await rawApproval(ok, { kind: "custodian" });
+    await rawApproval(ok, { kind: "custodian" });
+    await update(ok.tenant, ok.id, "state = 'approved'");
+    expect(await stateOf(ok.tenant, ok.id)).toBe("approved");
+    // en vanlig recovery har ikke succession-reglene: én eier-godkjenning er nok
+    const ordinary = await rawRow("awaiting_approval");
+    await rawApproval(ordinary, { kind: "org_owner" });
+    await update(ordinary.tenant, ordinary.id, "state = 'approved'");
+    expect(await stateOf(ordinary.tenant, ordinary.id)).toBe("approved");
+  });
+
   it("completed krever en fullføringshandling og resultatet ok; fullføringsfeltene kan ikke settes før completed; en vanlig recovery kan ikke fullføres som en succession (handling følger kind)", async () => {
     const row = await rawRow("approved");
     await expectFail(update(row.tenant, row.id, "state = 'completed'"), /recovery_completion_incomplete/, "23514");
@@ -650,13 +707,19 @@ describe("D: godkjenninger, varsler, kontakter og capabilities", () => {
     }
     expect(legal).toBe(6);
 
+    // en aktiv kontakt MÅ ha en bekreftet test: kantvakten spør ikke etter den for en førstegangs kontakt, så CHECK-en er det siste laget og nekter alene
+    const untested = await mkContact("pending_test");
+    await expectFail(admin.query("UPDATE recovery_contacts SET state = 'active' WHERE tenant_id = $1 AND contact_id = $2", [T_A, untested.id]), /recovery_contacts_active_tested_ck/, "23514");
+    expect(await contactState(untested.id)).toBe("pending_test");
+
     // bytte: nedkjølingen (24 t) er databasens, og aktivering før den er nådd eller uten bekreftet test nektes
     const change = await mkContact("pending_change");
     const stored = (await admin.query("SELECT EXTRACT(EPOCH FROM (activate_after - clock_timestamp()))::float8 AS left_s FROM recovery_contacts WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id])).rows[0];
     expect(Math.abs(stored.left_s - 86_400)).toBeLessThan(10);
     await expectFail(admin.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]), /recovery_contact_change_not_ready/, "23514");
     await withTriggerOff("recovery_contacts", "recovery_contacts_guard", (c) => c.query("UPDATE recovery_contacts SET activate_after = clock_timestamp() - interval '1 minute' WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]));
-    await expectFail(admin.query("UPDATE recovery_contacts SET state = 'active' WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]), /recovery_contact_change_not_ready|recovery_contacts_active_tested_ck/, "23514");
+    // nedkjølingen er utløpt, men testen er ikke bekreftet: KANTVAKTEN nekter med sin egen kode (ikke først CHECK-en bak den)
+    await expectFail(admin.query("UPDATE recovery_contacts SET state = 'active' WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]), /recovery_contact_change_not_ready/, "23514");
     await expectFail(admin.query("UPDATE recovery_contacts SET activate_after = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]), /recovery_contact_identity_immutable/, "23514");
     // innsetting: kun pending-tilstander, aldri en bekreftet test eller aktiv
     const insert = (over: Record<string, unknown>): Promise<pg.QueryResult> => {

@@ -17,7 +17,7 @@ import { InProcessWorker, PgTaskQueue, TaskService } from "@jarvis/tasks";
 import { ConversationEngine } from "../src/conversation.ts";
 import { createApiServer } from "../src/server.ts";
 import { composeRecovery } from "../src/recovery-wiring.ts";
-import { RECOVERY_MIN_RESPONSE_MS } from "../src/recovery-routes.ts";
+import { RECOVERY_MIN_RESPONSE_MS, type RecoveryApiDeps } from "../src/recovery-routes.ts";
 
 /**
  * WP-MC4b K9: `POST /recovery/request` og `POST /recovery/cancel` ENDE-TIL-ENDE mot EKTE `createApiServer()` og EKTE Postgres (runtime-rolle, RLS), med den ekte `RecoveryService` over falske transporter.
@@ -54,7 +54,11 @@ interface Harness {
   server: ReturnType<typeof createApiServer>;
 }
 
-async function startHarness(opts: { recovery: boolean; authLimit?: number }): Promise<Harness> {
+/** En tjeneste som kaster på ALLE fire kallene rutene bruker (en uventet intern feil; teksten skal aldri nå klienten). */
+const boom = (): Promise<never> => Promise.reject(new Error("intern-feil-detalj-som-aldri-skal-lekke"));
+const failingService = { request: boom, advance: boom, cancelWithToken: boom, cancelBySubject: boom } as unknown as RecoveryApiDeps["service"];
+
+async function startHarness(opts: { recovery: boolean; authLimit?: number; service?: RecoveryApiDeps["service"] }): Promise<Harness> {
   const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: { consume: async () => true }, killSwitch: new KillSwitch() });
   const trace = new MemoryTraceSink();
   const gateway = new ModelGateway({ pool: appPool, trace, providers: [new ScriptedAdapter(() => "ok")] });
@@ -79,7 +83,7 @@ async function startHarness(opts: { recovery: boolean; authLimit?: number }): Pr
     policy, worker,
     tasks: new TaskService(appPool, queue, policy),
     conversation: new ConversationEngine({ messages: new MessageStore(appPool), context: new ContextBuilder(appPool), gateway, tasks: new TaskService(appPool, queue, policy), worker, trace }),
-    ...(opts.recovery ? { recovery: { service: composed.service, minResponseMs: MIN_MS, background: (task: () => Promise<unknown>) => { pendingNotifications.push(task()); } } } : {})
+    ...(opts.recovery ? { recovery: { service: opts.service ?? composed.service, minResponseMs: MIN_MS, background: (task: () => Promise<unknown>) => { pendingNotifications.push(task()); } } } : {})
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, server };
@@ -88,6 +92,8 @@ async function startHarness(opts: { recovery: boolean; authLimit?: number }): Pr
 let on: Harness;
 let off: Harness;
 let limited: Harness;
+let broken: Harness;
+let offLimited: Harness;
 
 beforeAll(async () => {
   const databaseDir = await mkdtemp(join(tmpdir(), "jarvis-pg-mc4b-rt-"));
@@ -119,10 +125,12 @@ beforeAll(async () => {
   on = await startHarness({ recovery: true });
   off = await startHarness({ recovery: false });
   limited = await startHarness({ recovery: true, authLimit: 3 });
+  broken = await startHarness({ recovery: true, service: failingService });
+  offLimited = await startHarness({ recovery: false, authLimit: 3 });
 }, 300_000);
 
 afterAll(async () => {
-  for (const h of [on, off, limited]) if (h) await new Promise<void>((resolve) => h.server.close(() => resolve()));
+  for (const h of [on, off, limited, broken, offLimited]) if (h) await new Promise<void>((resolve) => h.server.close(() => resolve()));
   await appPool?.end();
   await adminPool?.end();
   await stop?.();
@@ -230,6 +238,23 @@ describe("B: ingen konto-orakel", () => {
     const weird = await request(on, { tenant_id: "tenant-mc4b-rt", person_id: "p".repeat(200), kind: "lost_device" });
     expect(weird.status === 202 || weird.status === 400).toBe(true);
   });
+
+  it("en INTERN FEIL (tjenesten kaster på alle kallene) gir det samme faste svaret for begge rutene og begge veiene: 202 { accepted: true }, minstetiden holdt, og feilteksten når aldri klienten", async () => {
+    const token = await authorize(broken);
+    const replies: Record<string, Reply> = {
+      requestUnauthenticated: await request(broken, { tenant_id: T, person_id: P_CONTACT, kind: "lost_device" }),
+      cancelUnauthenticated: await cancel(broken, { tenant_id: T, recovery_id: `rec-${crypto.randomUUID()}`, token: `rct_${"1".repeat(48)}` }),
+      requestAuthenticated: await request(broken, { kind: "lost_device" }, { authorization: `Bearer ${token}` }),
+      cancelAuthenticated: await cancel(broken, { recovery_id: `rec-${crypto.randomUUID()}` }, { authorization: `Bearer ${token}` })
+    };
+    for (const [name, reply] of Object.entries(replies)) {
+      expect(reply.status, name).toBe(202);
+      expect(reply.body, name).toEqual({ accepted: true });
+      expect(reply.headers.get("cache-control"), name).toBe("no-store");
+      expect(reply.ms, name).toBeGreaterThanOrEqual(MIN_MS - 15);
+      expect(JSON.stringify(reply.body), name).not.toMatch(/intern-feil|stack|Error/);
+    }
+  });
 });
 
 describe("C: misformede kropper og lukkede lister", () => {
@@ -334,5 +359,18 @@ describe("F: den strenge per-IP-grensen", () => {
     const offResults: number[] = [];
     for (let i = 0; i < 6; i += 1) offResults.push((await call(off, "POST", "/recovery/request", { body: {} })).status);
     expect(new Set(offResults)).toEqual(new Set([404]));
+  });
+
+  it("uten flagget er stiene ALDRI i den strenge grensen, selv når grensen faktisk er streng: kontrollen (en autentiseringsrute) får 429 etter tre kall, mens begge recovery-stiene gir 404 hver eneste gang", async () => {
+    const control: number[] = [];
+    for (let i = 0; i < 5; i += 1) control.push((await call(offLimited, "POST", "/devices/challenge", { body: { device_id: "dev-finnes-ikke" } })).status);
+    expect(control.slice(3)).toEqual([429, 429]);
+    const results: number[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      results.push((await call(offLimited, "POST", "/recovery/request", { body: { kind: "lost_device" } })).status);
+      results.push((await call(offLimited, "POST", "/recovery/cancel", { body: {} })).status);
+    }
+    expect(new Set(results)).toEqual(new Set([404]));
+    expect(results).toHaveLength(12);
   });
 });

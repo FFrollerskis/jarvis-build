@@ -124,6 +124,34 @@ export async function shiftRecovery(db: Mc3Db, tenant: string, recoveryId: strin
   }
 }
 
+/**
+ * Setter en recoverys `requested_at` til et NØYAKTIG tidspunkt (epoch-millisekunder; bruk hele sekunder så ingen avrunding er med) og flytter `expires_at`, `cooling_off_until` og `updated_at` like mye, så alle CHECK-ene holder. Brukes til å teste vindusgrensene ved LIKHET (`>` mot `>=`),
+ * som ikke kan treffes med databasens egen mikrosekund-klokke. Som admin med vakten midlertidig av; kun test: vakten settes alltid på igjen.
+ */
+export async function pinRequestedAt(db: Mc3Db, tenant: string, recoveryId: string, atMs: number): Promise<void> {
+  const client = await db.admin.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("ALTER TABLE recovery_requests DISABLE TRIGGER recovery_requests_guard");
+    await client.query(
+      `UPDATE recovery_requests SET
+         expires_at = expires_at + (to_timestamp($3::double precision / 1000.0) - requested_at),
+         cooling_off_until = cooling_off_until + (to_timestamp($3::double precision / 1000.0) - requested_at),
+         updated_at = updated_at + (to_timestamp($3::double precision / 1000.0) - requested_at),
+         requested_at = to_timestamp($3::double precision / 1000.0)
+       WHERE tenant_id = $1 AND recovery_id = $2`,
+      [tenant, recoveryId, atMs]
+    );
+    await client.query("ALTER TABLE recovery_requests ENABLE TRIGGER recovery_requests_guard");
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 /** Flytter bytte-nedkjølingen til en kontakt bakover (som admin, med kontaktvakten midlertidig av): `activate_after` settes `seconds` frem/tilbake i tid. Kun test; vakten settes alltid på igjen. */
 export async function shiftContactActivation(db: Mc3Db, tenant: string, contactId: string, secondsFromNow: number): Promise<void> {
   const client = await db.admin.connect();

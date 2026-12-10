@@ -6,7 +6,7 @@ import { DeviceTrustService, EnvAlertChannelConfigSource, PgRecoveryContactSourc
 import { FakeRecoverySecretReader, FakeRecoveryTransport, RecordingRecoverySignalSink } from "@jarvis/core/testing";
 import { startMc3Db, mc3Fixtures, type Fixtures, type Mc3Db, type Org } from "./support/wpmc3-fix1-db.ts";
 import { mc4aHelpers, newSigningCast, type Mc4aHelpers, type SigningCast } from "./support/wpmc4a-db.ts";
-import { addActiveContact, auditOf, shiftRecovery } from "./support/wpmc4b-db.ts";
+import { addActiveContact, auditOf, pinRequestedAt, shiftRecovery } from "./support/wpmc4b-db.ts";
 
 /**
  * WP-MC4b K5/K6/K8/K9 (DV6, D-MC-14): recovery-tjenesten (runtime-banen) mot EKTE Postgres som runtime-rolle (RLS) og en ekte `DeviceTrustService`.
@@ -411,6 +411,41 @@ describe("D: rategrenser (subjekt, kilde, gulv-pause) og én åpen", () => {
     const first = (await admin.query("SELECT (EXTRACT(EPOCH FROM min(requested_at)) * 1000)::float8 AS ms FROM recovery_requests WHERE tenant_id = $1 AND source_ref = $2", [w.org.tenant, createHash("sha256").update(`${w.org.tenant}|samme-kilde`).digest("hex")])).rows[0].ms as number;
     w.clock.ms = first + 3_600_000 - 1;
     expect(await from(5, "samme-kilde")).toEqual({ ok: false, code: "recovery_source_rate_limited" });
+  });
+
+  it("subjektvinduet er EKSKLUDERENDE ved likhet: en forespørsel som er nøyaktig ett døgn gammel teller ikke lenger (tidspunktene er festet til hele sekunder; ±1 ms skiller ikke `>` fra `>=`)", async () => {
+    const w = await world();
+    const base = Math.floor((Date.now() - 20 * 86_400_000) / 1000) * 1000;
+    for (let i = 0; i < 3; i += 1) {
+      const out = await w.service.request({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "authenticated_session", source: `likhet-${i}` });
+      if (!out.ok) throw new Error(`forespørsel ${i}: ${out.code}`);
+      expect((await w.service.cancelBySubject({ tenant_id: w.org.tenant, person_id: w.cast.person }, out.recovery_id)).ok).toBe(true);
+      await pinRequestedAt(db, w.org.tenant, out.recovery_id, base + i * 1000);
+    }
+    // 1 ms før det eldste faller ut: alle tre i vinduet (taket er nådd); nøyaktig ved utløpet: den eldste er ute (to i vinduet), så det er plass
+    expect(await rate(w, base + 86_400_000 - 1)).toEqual({ ok: false, code: "recovery_subject_rate_limited" });
+    expect(await rate(w, base + 86_400_000)).toMatchObject({ ok: true });
+  });
+
+  it("kildevinduet er EKSKLUDERENDE ved likhet: en forespørsel som er nøyaktig én time gammel fra samme kilde teller ikke lenger (festet til hele sekunder)", async () => {
+    const w = await world();
+    const members: SigningCast[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const person = await newSigningCast(db, "mc4brec");
+      await admin.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2)", [person.person, w.org.tenant]);
+      members.push(person);
+    }
+    const from = (index: number) => w.service.request({ tenant_id: w.org.tenant, person_id: (members[index] as SigningCast).person, kind: "lost_device", via: "authenticated_session", source: "likhet-kilde" });
+    const base = Math.floor((Date.now() - 3 * 3_600_000) / 1000) * 1000;
+    for (let i = 0; i < 5; i += 1) {
+      const out = await from(i);
+      if (!out.ok) throw new Error(`forespørsel ${i}: ${out.code}`);
+      await pinRequestedAt(db, w.org.tenant, out.recovery_id, base + i * 1000);
+    }
+    w.clock.ms = base + 3_600_000 - 1;
+    expect(await from(5)).toEqual({ ok: false, code: "recovery_source_rate_limited" });
+    w.clock.ms = base + 3_600_000;
+    expect((await from(5)).ok).toBe(true);
   });
 
   it("én åpen per subjekt: en andre mens en er åpen gir already_open (databasens unike indeks; revisjon og signal), og etter at den første er avsluttet kan en ny startes", async () => {

@@ -649,6 +649,10 @@ describe("E: databasevaktene (gjelder også admin)", () => {
     const id2 = await approvedSuccession(w2);
     const person = (w2.custodians[0] as SuccessionWorld["custodians"][number]).cast.person;
     await expect(admin.query("INSERT INTO succession_capabilities (tenant_id, recovery_id, person_id, capability, capability_expires_at) VALUES ($1, $2, $3, 'audit_read', now() + interval '31 days')", [w2.org.tenant, id2, person])).rejects.toMatchObject({ code: "23514" });
+    // grensen er NØYAKTIG 30 døgn (tildelingstidspunktet er databasens og senere enn `now()`): 30 døgn og ett sekund er avvist, 30 døgn er lov
+    await expect(admin.query("INSERT INTO succession_capabilities (tenant_id, recovery_id, person_id, capability, capability_expires_at) VALUES ($1, $2, $3, 'device_enrollment', now() + interval '30 days 1 second')", [w2.org.tenant, id2, person])).rejects.toMatchObject({ code: "23514", message: expect.stringContaining("succession_capabilities_expiry_ck") });
+    await admin.query("INSERT INTO succession_capabilities (tenant_id, recovery_id, person_id, capability, capability_expires_at) VALUES ($1, $2, $3, 'device_enrollment', now() + interval '30 days')", [w2.org.tenant, id2, person]);
+    expect((await capsOf(w2.org.tenant, id2)).map((r) => r.capability)).toEqual(["device_enrollment"]);
     await expect(admin.query("INSERT INTO succession_capabilities (tenant_id, recovery_id, person_id, capability, capability_expires_at) VALUES ($1, $2, $3, 'audit_read', now() - interval '1 minute')", [w2.org.tenant, id2, person])).rejects.toMatchObject({ code: "23514" });
     await expect(admin.query("INSERT INTO succession_capabilities (tenant_id, recovery_id, person_id, capability, capability_expires_at) VALUES ($1, $2, $3, 'owner', now() + interval '1 day')", [w2.org.tenant, id2, person])).rejects.toMatchObject({ code: "23514" });
     await expect(admin.query("INSERT INTO succession_capabilities (tenant_id, recovery_id, person_id, capability) VALUES ($1, $2, $3, 'audit_read')", [w2.org.tenant, id2, person])).rejects.toMatchObject({ code: "23502" });
@@ -690,6 +694,22 @@ describe("E: databasevaktene (gjelder også admin)", () => {
     const w = await world();
     const id = await successionToAwaitingApproval(db, w);
     expect((await w.admin.recordApproval({ tenant_id: w.org.tenant, recovery_id: id, approval: custodianApproval(w, w.custodians[0] as SuccessionWorld["custodians"][number], id) })).ok).toBe(true);
+    await expect(admin.query("UPDATE recovery_requests SET state = 'approved' WHERE tenant_id = $1 AND recovery_id = $2", [w.org.tenant, id])).rejects.toMatchObject({ message: expect.stringContaining("recovery_approvals_insufficient") });
+    expect((await rowOf(w.org.tenant, id))["state"]).toBe("awaiting_approval");
+    // en BLANDING: en operatør-godkjenning gir to `approve`, men en succession godtar kun custodians (innsettingsvakten er midlertidig AV, ellers kunne raden aldri settes inn)
+    const client = await admin.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("ALTER TABLE recovery_approvals DISABLE TRIGGER recovery_approvals_insert_guard");
+      await client.query("INSERT INTO recovery_approvals (tenant_id, recovery_id, approval_id, approver_kind, approver_ref, decision) VALUES ($1, $2, $3, 'operator', 'system:operator_cli', 'approve')", [w.org.tenant, id, `apr-${crypto.randomUUID()}`]);
+      await client.query("ALTER TABLE recovery_approvals ENABLE TRIGGER recovery_approvals_insert_guard");
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
     await expect(admin.query("UPDATE recovery_requests SET state = 'approved' WHERE tenant_id = $1 AND recovery_id = $2", [w.org.tenant, id])).rejects.toMatchObject({ message: expect.stringContaining("recovery_approvals_insufficient") });
     expect((await rowOf(w.org.tenant, id))["state"]).toBe("awaiting_approval");
   });

@@ -60,6 +60,28 @@ const eventsOf = async (tenant: string) => (await admin.query("SELECT kind, path
   kind: string; path: string; reason_code: string | null; confirmation_id: string | null; tool_id: string; action: string; parameters_hash: string; approver_person_id: string; prompt_id: string; at_ms: number;
 }>;
 const kindsOf = async (tenant: string): Promise<string[]> => (await eventsOf(tenant)).map((e) => e.kind);
+/**
+ * Setter `at` for de utstedte radene i en tenant (i tidsrekkefølge) til NØYAKTIGE tidspunkter (epoch-ms, hele sekunder), så vindusgrensene kan treffes ved LIKHET (`>` mot `>=`), som databasens egen mikrosekund-klokke aldri gir. Append-only-vakten er midlertidig AV; kun test, og den settes alltid på igjen.
+ */
+async function pinIssuedAt(tenant: string, atMs: readonly number[]): Promise<void> {
+  const client = await admin.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("ALTER TABLE approval_prompt_events DISABLE TRIGGER approval_prompt_events_append_only");
+    const rows = (await client.query("SELECT event_id FROM approval_prompt_events WHERE tenant_id = $1 AND kind = 'issued' ORDER BY at, event_id", [tenant])).rows as Array<{ event_id: string }>;
+    expect(rows).toHaveLength(atMs.length);
+    for (const [index, row] of rows.entries()) {
+      await client.query("UPDATE approval_prompt_events SET at = to_timestamp($3::double precision / 1000.0) WHERE tenant_id = $1 AND event_id = $2", [tenant, row.event_id, atMs[index]]);
+    }
+    await client.query("ALTER TABLE approval_prompt_events ENABLE TRIGGER approval_prompt_events_append_only");
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
 const cards = async (tenant: string): Promise<number> => (await admin.query("SELECT count(*)::int AS n FROM action_confirmations WHERE tenant_id = $1", [tenant])).rows[0].n as number;
 const propose = (s: Scene, call: PromptCall) => s.store.propose(call, s.who, ["council_proposal"]);
 const decideAs = (s: Scene, id: string, decision: "approve" | "reject") => s.store.decide({ tenant_id: s.org.tenant, person_id: s.cast.person, device_id: s.org.device }, id, decision);
@@ -108,6 +130,19 @@ describe("B: ratetaket per godkjenner (agent-stien nektes, menneske-stien aldri)
     s.clock.ms = (oldest?.at_ms ?? 0) + sec(600) - 1;
     expect(await propose(s, callOf(50))).toEqual({ ok: false, reason: "approval_prompt_rate_limited" });
     s.clock.ms = (oldest?.at_ms ?? 0) + sec(600) + 1;
+    expect((await propose(s, callOf(51))).ok).toBe(true);
+  });
+
+  it("vinduet er EKSKLUDERENDE ved likhet: et prompt som er nøyaktig 600 s gammelt teller ikke lenger (tidspunktene er festet til hele sekunder; ±1 ms skiller ikke `>` fra `>=`)", async () => {
+    const s = await scene("elevated");
+    for (let i = 0; i < 5; i += 1) expect((await propose(s, callOf(i))).ok, `prompt ${i}`).toBe(true);
+    const base = Math.floor(Date.now() / 1000) * 1000;
+    await pinIssuedAt(s.org.tenant, [0, 1, 2, 3, 4].map((i) => base + sec(i)));
+    // 1 ms før det eldste faller ut: alle fem i vinduet (taket er nådd)
+    s.clock.ms = base + sec(600) - 1;
+    expect(await propose(s, callOf(50))).toEqual({ ok: false, reason: "approval_prompt_rate_limited" });
+    // nøyaktig ved utløpet: det eldste er ute (fire i vinduet), så det er plass
+    s.clock.ms = base + sec(600);
     expect((await propose(s, callOf(51))).ok).toBe(true);
   });
 
@@ -202,6 +237,17 @@ describe("C: nedkjøling etter et avvist eller ubesvart prompt (kun mennesket ka
     s.clock.ms = expiresMs + sec(900);
     expect((await propose(s, callOf(1))).ok).toBe(true);
     expect(await kindsOf(s.org.tenant)).toEqual(expect.arrayContaining(["issued", "expired", "suppressed"]));
+  });
+
+  it("et ubesvart prompt regnes som utløpt FRA øyeblikket det utløper: nøyaktig ved utløpet er nedkjølingen i gang (null sekunder siden slutten er under nedkjølingen)", async () => {
+    const s = await scene("elevated");
+    s.clock.ms = Math.floor(s.clock.ms / 1000) * 1000;
+    const first = await propose(s, callOf(1));
+    if (!first.ok) throw new Error("forventet ok");
+    const expiresMs = Date.parse(first.expires_at);
+    expect(expiresMs % 1000).toBe(0);
+    s.clock.ms = expiresMs;
+    expect(await propose(s, callOf(1))).toEqual({ ok: false, reason: "approval_prompt_suppressed" });
   });
 
   it("high har 1800 s nedkjøling (±1 ms)", async () => {
