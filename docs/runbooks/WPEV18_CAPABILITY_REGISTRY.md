@@ -16,6 +16,7 @@ katalogport, og modulen importerer dem aldri. Ingen leverandør, ingen nettverks
 | Beregnet klasse (A-D og E1-E3), ren og monoton | `modules/capability-registry/src/risk.ts` |
 | Livssyklus: kanttabell, aktørmatrise, bevis, godkjenningskontroll | `modules/capability-registry/src/lifecycle.ts` |
 | Feil (lukket årsak, stabil DX0-kode) | `modules/capability-registry/src/errors.ts` |
+| Kanonisk JSON for registerets egen lagring (`canonicalJson`) og ren kopi av portsvar (`plainCopy`) | `modules/capability-registry/src/json.ts` |
 | SQL-laget (eneste sted som skriver) og lese-implementasjonen | `store.ts` (intern), `reader.ts` |
 | Skriving: registrering, overganger, seeding, verifisering | `service.ts` (nås kun via `@jarvis/capability-registry/writer`) |
 | Drift mot katalogen | `drift.ts` |
@@ -206,16 +207,24 @@ Registeret krever en injisert port som VERIFISERER en godkjenning (`verify(ref, 
 Alle tester kjører mot ekte embedded Postgres 16 som runtime-rollen (`jarvis_ev18`, medlem av `jarvis_app`, NOSUPERUSER, NOBYPASSRLS); superbruker brukes kun til å så og til å tukle. Kjør som OS-bruker `postgres`:
 `pnpm exec vitest run --maxWorkers=2 modules/capability-registry/test`.
 
-- Enhet og orakel: `skill` (46), `risk` (65; fast seed), `lifecycle` (41; uavhengig orakel over 2268 kombinasjoner), `errors` (7), `drift` (15).
-- Database: `wpev18-db-schema` (11), `wpev18-db-backstop` (36; trigger-matrise, tamper), `wpev18-service-register` (28), `wpev18-service-transition` (56; samtidighet, godkjenning, idempotens), `wpev18-reader` (22),
-  `wpev18-seed-drift` (25; også 510 skills over listetaket), `wpev18-seed-real` (15; de ekte registrene), `wpev18-events` (10).
-- Vakter: `wpev18-importgraph` (12) og `wpev18-tripwires` (18; vaktene (a)-(f)).
-- Totalt 15 filer og 407 tester. Mutasjonsbevis (byggerens verktøy, utenfor repoet): 147 mutanter mot sluttkoden (kanttabell, aktør per kant, bevis per kant, godkjenningens binding, replay og utløp, klasseberegning, maks én ACTIVE,
-  hash TS mot SQL, trigger-backstop, `UNIQUE (tenant_id, approval_ref)`, optimistisk samtidighet, seeding og drift, leser mot skriver, importgraf, tenant-RLS, K9-etiketten), alle drept av testene.
+- Enhet og orakel: `skill` (47; også grensen på nøyaktig 32768 byte), `risk` (68; fast seed), `lifecycle` (62; uavhengig orakel over 2268 kombinasjoner, strengt portsvar, `ActivationVerdictSchema`), `errors` (7), `drift` (16).
+- Database: `wpev18-db-schema` (11), `wpev18-db-backstop` (36; trigger-matrise, tamper), `wpev18-service-register` (28), `wpev18-service-transition` (59; samtidighet, godkjenning, idempotens, replay-republisering), `wpev18-reader` (22),
+  `wpev18-seed-drift` (29; også 510 skills over listetaket), `wpev18-seed-real` (19; de ekte registrene, invarianter), `wpev18-events` (13; ekte CI0-parser), `wpev18-chain-bound` (63; hash-paritet TS=SQL over hvert felt, tamper, ende-til-ende, konsument),
+  `wpev18-fix1-authority` (38; strengt portsvar, ny utledning av klasse, utløp under låsen), `wpev18-fix1-hygiene` (88; nøkkelrom, `requestReview`, avslagsrevisjon, `canonicalJson`, databasefeil, seeding, inngangsvakt),
+  `wpev18-review-killers` (21; reviewernes drepende tester overtatt, inkl. CHECK-grenser).
+- Vakter: `wpev18-importgraph` (12) og `wpev18-tripwires` (19; vaktene (a)-(f)).
+- Totalt 19 filer og 658 tester.
+- **Mutasjonsbevis** (byggerens verktøy, utenfor repoet; én mutant om gangen med byte-lik gjenoppretting og journal mot en restart): 147 eldre mutanter kjørt PÅ NYTT mot sluttkoden (kanttabell, aktør per kant, bevis per kant, godkjenningens binding, replay og utløp, klasseberegning,
+  maks én ACTIVE, hash TS mot SQL, trigger-backstop, `UNIQUE (tenant_id, approval_ref)`, optimistisk samtidighet, seeding og drift, leser mot skriver, importgraf, tenant-RLS, K9-etiketten): alle 147 drept. 176 NYE mutanter mot fiksrunde 1 (hash-dekning i TypeScript og SQL for hvert felt, SQL-verify,
+  ny utledning av klasse, portvalidering og `plainCopy`, seeding, nøkkelprefikser, `requestReview`-konflikt, avslagsrevisjon og skanning, `canonicalJson`, databasefeilmapping, hendelsene og CI0-konformans, E3-navnerom, drift, kjedens `ok`), inkludert reviewernes 26 overlevere (A: 17, B: 9) tilpasset
+  den nye koden og to egne grensevarianter: 171 drept.
+  Fem overlever som EKVIVALENTE (samme observerbare oppførsel): de tre eksplisitte NULL-kontrollene i `capability_registry_verify` (en manglende skill- eller versjonsrad gir allerede en annen hash, så kontrollene er redundante, men beholdt som lesbar vakt; reviewer A sin S53 er den samme mutanten),
+  `?? row.spec_hash` som reserveverdi for en manglende versjonsrad (hashen avviker uansett), og at TypeScript-vakten bruker kun den utledede aktiveringsklassen i stedet for `maks(lagret, utledet)` (databasens backstop avviser da med nøyaktig samme årsak). Første kjøring avdekket 11 reelle testhull
+  som ble lukket med nye tester og drept ved omkjøring.
 
-`NOT VERIFIED`: ingenting kjørt på NAS eller live; seeding av hele produksjonsmanifestet; konformitet mot den ekte CI0-katalogen; aktiveringsautoritetens ekte signering; samtidighet utover det embedded Postgres viser (to forbindelser mot én instans).
+`NOT VERIFIED`: ingenting kjørt på NAS eller live; seeding av hele produksjonsmanifestet; aktiveringsautoritetens ekte signering; eierens signerte forsegling av baselinen; samtidighet utover det embedded Postgres viser (to forbindelser mot én instans); bevis er selvrapportert (§4); et kuttet hale uten eksternt sjekkpunkt (§6).
 
 ## 13. Forslag (ikke ført; til lead)
 
-Forslag til D-rader (aktørmatrisen, E-klassemappingen, tenant-hash-kjeden, grandfathering, hendelse kun ved ekte tilstandsendring, gap som avledet projeksjon, frosset E3) og Q-rader står i byggerens rapport til lead. Ingen delt dokumentfil (beslutningslogg,
-åpne spørsmål, lukkingsmatrise, status) er endret av denne pakken.
+Forslag til D-rader (aktørmatrisen, E-klassemappingen, tenant-hash-kjeden, grandfathering, hendelse kun ved ekte tilstandsendring, gap som avledet projeksjon; og fra fiksrunde 1: hash over skill- og versjonstilstand, strengt portsvar, ny utledning av klasse ved aktivering, E3 aldri seedet,
+reserverte nøkkelprefikser, revisjon av avslag, `v`-prefiks på hendelsesversjonen) og Q-rader (Q-A, Q-C, Q-F besvart) står i byggerens rapporter til lead. Ingen delt dokumentfil (beslutningslogg, åpne spørsmål, lukkingsmatrise, status) er endret av denne pakken.
