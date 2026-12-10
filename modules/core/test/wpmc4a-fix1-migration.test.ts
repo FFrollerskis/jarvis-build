@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { copyFile, mkdtemp, readdir, readFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { inlineSql, preflightStep, readRunbook } from "./support/wpmc4a-runbook-sql.ts";
 
 /**
  * WP-MC4a fiks-runde 1 (A-H1, F2c) og fiks-runde 2 (N-H1): migrasjon 163 mot en database som ALLEREDE har enheter med lange `device_id`-er (før taket på 512 tegn godtok innrullingen enhver ikke-tom streng). Før fiks-runde 1 feilet bakfyllet av historikken (CHECK maks 200 tegn) og hele 163
@@ -16,9 +17,8 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
  * bruker en bredere indeks. Det er ÆRLIG dokumentert og målt her: migrasjonen feiler og rulles helt tilbake, pre-flight-spørringen i runbooken finner enheten FØR migrasjonen kjøres, og etter at enheten er avklart går 163 gjennom.
  */
 const MIGRATIONS = fileURLToPath(new URL("../src/db/migrations", import.meta.url));
-const RUNBOOK = fileURLToPath(new URL("../../../docs/runbooks/WPMC4A_DEVICE_TRUST.md", import.meta.url));
-/** Pre-flight-spørringen fra runbook §7 steg 1 (ordrett): eldre enheter med en id utover taket på 512 tegn. Forventet: ingen rader. */
-const PREFLIGHT_SQL = "SELECT tenant_id, device_id, char_length(device_id) AS lengde FROM devices WHERE char_length(device_id) > 512 ORDER BY lengde DESC;";
+/** Pre-flight-spørringen leses ORDRETT ut av runbook §7 steg 1 (fiks-runde 3, N2-L2: i BYTE, ikke tegn): eldre enheter med en id utover det en ny id kan være (1536 byte). Forventet: ingen rader. */
+let PREFLIGHT_SQL = "";
 let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
 
@@ -31,6 +31,7 @@ function incompressible(length: number, seed: string): string {
 const pem = (): string => generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
 
 beforeAll(async () => {
+  PREFLIGHT_SQL = inlineSql(preflightStep(await readRunbook()), "SELECT tenant_id, device_id, char_length(device_id) AS tegn");
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-fix1-mig-"));
   const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port, persistent: false }));
   stop = leased.stop;
@@ -49,7 +50,7 @@ afterAll(async () => { await admin?.end(); await stop?.(); }, 120_000);
 
 describe("N-H1: en eldre id i btree-vinduet stopper 163 (dokumentert og målt), og pre-flight-spørringen finner den", () => {
   it("pre-flight-spørringen står ordrett i runbooken; den lengste id-en `devices` tar stopper 163 (rullet helt tilbake, ingen delvis tilstand); etter at enheten er fjernet går pre-flight tom", async () => {
-    expect(await readFile(RUNBOOK, "utf8")).toContain(PREFLIGHT_SQL);
+    expect(PREFLIGHT_SQL, "pre-flight står i runbooken og er i byte").toContain("octet_length(device_id) > 1536");
     expect((await admin.query(PREFLIGHT_SQL)).rows).toEqual([]);
     // finn og sett inn den LENGSTE inkompressible id-en `devices`-indeksene tar (vinduet flytter seg med tenant-id-lengden)
     let stuck = "";
@@ -64,7 +65,7 @@ describe("N-H1: en eldre id i btree-vinduet stopper 163 (dokumentert og målt), 
     }
     expect(stuck.length, "vinduet ligger rundt 2670 tegn").toBeGreaterThanOrEqual(2600);
     // pre-flight finner den FØR migrasjonen kjøres
-    expect((await admin.query(PREFLIGHT_SQL)).rows).toEqual([{ tenant_id: "t-ml", device_id: stuck, lengde: stuck.length }]);
+    expect((await admin.query(PREFLIGHT_SQL)).rows).toEqual([{ tenant_id: "t-ml", device_id: stuck, tegn: stuck.length, byte: Buffer.byteLength(stuck, "utf8") }]);
     await expect(runMigrations(admin)).rejects.toThrow(/Migrasjon 163_device_trust\.sql feilet: .*index row size/);
     // hele 163 er rullet tilbake: ingen tillitskolonner, ingen nye tabeller, ingen migrasjonsrad
     expect((await admin.query("SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'devices' AND column_name = 'trust_state'")).rows[0].n).toBe(0);
@@ -85,8 +86,8 @@ describe("A-H1 / F2c: migrasjon 163 mot eksisterende enheter med lange id-er (in
     for (const [id] of long) await admin.query("INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem) VALUES ($1, 't-ml', 'p-ml', 'web', 'pem')", [id]);
     const revoked = incompressible(2001, "m-revoked");
     await admin.query("INSERT INTO devices (device_id, tenant_id, person_id, kind, revoked_at) VALUES ($1, 't-ml', 'p-ml', 'web', now())", [revoked]);
-    // pre-flight: de eldre id-ene utover taket er synlige (513, 2000, 2001 og 20 000), men ingen av dem stopper 163
-    expect((await admin.query(PREFLIGHT_SQL)).rows.map((r) => r.lengde)).toEqual([20_000, 2001, 2000, 513]);
+    // pre-flight (i byte): id-ene over 1536 byte er synlige (2000, 2001 og 20 000), men ingen av dem stopper 163; en id på 513 ASCII-tegn er over taket i tegn, men under 1536 byte og er ikke flagget (den stopper heller ikke 163)
+    expect((await admin.query(PREFLIGHT_SQL)).rows.map((r) => r.byte)).toEqual([20_000, 2001, 2000]);
     const applied = await runMigrations(admin);
     expect(applied.some((f) => f.startsWith("163_")), applied.join(",")).toBe(true);
     const states = (await admin.query("SELECT device_id, trust_state, trust_state_source FROM devices WHERE tenant_id = 't-ml' ORDER BY char_length(device_id)")).rows as Array<{ device_id: string; trust_state: string; trust_state_source: string }>;
