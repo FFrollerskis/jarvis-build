@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,6 +10,7 @@ import { seedOwner } from "../src/seed.ts";
 /**
  * WP-MC4a fiks-runde 2 (N-H1): to eierveier som skriver eller binder en enhets-id uten innrullingsskjemaet: seeden (under) og eierens billett-CLI (`enroll-ticket-main.ts --device`, nederst). Seeden skriver `devices` med rå SQL (ikke via `DeviceService.registerDeviceOn`). En konfigurert `JARVIS_VOICE_DEVICE_ID` utenfor 1-512 tegn (tom eller over 512 tegn) kunne gitt en seedet enhet som aldri kan tilbakekalles (btree-radgrensen); seeden avviser den FØR noe skrives, og
  * meldingen bærer aldri verdien. En id på nøyaktig 512 tegn og standardverdien går gjennom. Ingen database trengs: poolen er en opptaker.
+ * Fiks-runde 3 (N2-I5): billett-CLI-en advarer (uten å avvise) når `--device` er lovlig mot taket men utenfor mønsteret til `/devices/challenge` (en enhet som aldri kan få en utfordring og dermed aldri autentisere), og en kildevakt holder mønsteret likt rutens.
  */
 const owner = { tenant_id: "tenant-fix2seed", owner_person_id: "person-fix2seed", owner_display_name: "Seed Owner" };
 const before = process.env["JARVIS_VOICE_DEVICE_ID"];
@@ -85,4 +87,34 @@ describe("N-H1: eierens billett-CLI avviser en ugyldig --device FØR databasen r
     expect(r.stderr).not.toContain("ugyldig --device");
     expect(r.stdout).not.toContain("enr_");
   }, 90_000);
+
+  // N2-I5 (fiks-runde 3): `/devices/challenge` krever `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`; en id utenfor mønsteret kan innrulles men aldri få en utfordring
+  const WARNING = "advarsel: --device matcher ikke id-mønsteret til /devices/challenge";
+  for (const [label, id] of [["med mellomrom", "Min iPhone"], ["129 ASCII-tegn", "a".repeat(129)], ["512 tegn (taket)", "c".repeat(DEVICE_ID_MAX_LENGTH)], ["med æøå", "telefon-æøå"], ["med skråstrek", "a/b"], ["starter med bindestrek", "-start"]] as const) {
+    it(`N2-I5: --device ${label} (lovlig mot taket, men utenfor utfordringsmønsteret) skriver en advarsel uten verdien, avviser ikke (aldri kode 2) og lager billetten (feiler her først på den lukkede databaseporten)`, () => {
+      const r = runCli(["--kind", "iphone", "--device", id]);
+      expect(r.stderr).toContain(WARNING);
+      expect(r.stderr).toContain("kan dermed aldri autentisere");
+      expect(r.stderr).not.toContain("ugyldig --device");
+      expect(r.status).not.toBe(2);
+      if (id.length > 12) expect(r.stderr, "advarselen bærer aldri id-en").not.toContain(id.slice(0, 12));
+    }, 90_000);
+  }
+
+  it("N2-I5: en id som passer mønsteret (1 til 128 ASCII-tegn, bokstav eller tall først, deretter . _ : -) får ingen advarsel, og kjøringen uten --device heller ikke", () => {
+    for (const id of ["a", "d".repeat(128), "iphone-1.2_3:4", "Z9"]) {
+      const r = runCli(["--kind", "iphone", "--device", id]);
+      expect(r.stderr, id.slice(0, 10)).not.toContain(WARNING);
+      expect(r.status).not.toBe(2);
+    }
+    expect(runCli(["--kind", "iphone"]).stderr).not.toContain(WARNING);
+  }, 90_000);
+
+  it("N2-I5: kildevakt: mønsteret i billett-CLI-en er TEGN FOR TEGN det samme som i ruten /devices/challenge i server.ts (en endring i ruten uten CLI-en feller testen)", () => {
+    const pattern = "/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/";
+    const server = readFileSync(join(here, "..", "src", "server.ts"), "utf8");
+    const route = server.slice(server.indexOf("url.pathname === \"/devices/challenge\""));
+    expect(route.slice(0, 1800), "ruten bruker mønsteret").toContain(`!${pattern}.test(deviceId)`);
+    expect(readFileSync(script, "utf8")).toContain(`const CHALLENGE_ID_PATTERN = ${pattern};`);
+  });
 });

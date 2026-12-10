@@ -76,6 +76,12 @@ if (!kindParsed.success) {
 }
 const deviceKind = kindParsed.data;
 
+// N2-I5 (MC-4a fiks-runde 3): `/devices/challenge` (server.ts) krever et snevrere id-mønster enn taket på 512 tegn; en billett innsnevret til en id utenfor det kan innrulles, men enheten får aldri en utfordring og kan dermed aldri autentisere. Samme mønster som ruten (en kildevakt i `wpmc4a-fix2-seed` sammenligner). Advarselen bærer aldri verdien, og billetten lages likevel.
+const CHALLENGE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+if (deviceId !== undefined && !CHALLENGE_ID_PATTERN.test(deviceId)) {
+  console.error("advarsel: --device matcher ikke id-mønsteret til /devices/challenge (ASCII-bokstaver og tall, tegnene . _ : -, høyst 128 tegn): enheten kan innrulles, men får aldri en utfordring og kan dermed aldri autentisere. Velg en id som passer mønsteret.");
+}
+
 const adminPool = createPool(adminConfigFromEnv());
 try {
   const created = await createEnrollmentTicket(adminPool, {
