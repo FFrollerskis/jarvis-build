@@ -14,14 +14,14 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "schema_version": "1.0.0",
     "files": [
       "modules/capability-registry/src/index.ts",
       "packages/contracts/src/capability-registry.ts"
     ],
-    "fingerprint": "sha256:b05ee6382023158b31e5396c92300038421ccce2bf5eec4197c5b3fb98453b47",
-    "changed_at": "2026-12-09T18:30:35.993Z"
+    "fingerprint": "sha256:64265efeff777b8fa658eb7b5ca14e6d27ed33d0e8ceaaeb4552e7b32f2d9b29",
+    "changed_at": "2026-12-10T01:53:51.408Z"
   },
   "code_paths": [
     "modules/capability-registry"
@@ -46,7 +46,7 @@
       "type": "CapabilityStateChanged",
       "schema_version": "1.0.0",
       "status": "contract_only",
-      "idempotency": "idempotency_key er overgangens entry_hash: samme overgang gir én hendelse; overgangsloggen (transitionsSince) er den autoritative strømmen",
+      "idempotency": "EventEnvelope v2 (appendEventV2): dedupe_key er overgangens entry_hash, så samme overgang gir én hendelse; transitionsSince er den autoritative strømmen",
       "contract_ref": "packages/contracts/src/capability-registry.ts"
     }
   ],
@@ -69,6 +69,11 @@
     },
     {
       "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.event-transport",
       "min": "0.1.0",
       "max": "0.x"
     }
