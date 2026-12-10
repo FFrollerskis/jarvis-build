@@ -278,3 +278,8 @@ da2faa50d5c9bff33113ddb466f79e55ff2a6a22:modules/core/test/support/mc13a-fixture
 #  - modules/capability-registry/test/wpev18-fix2-store.test.ts (commit 753574b2, linje 12): en markorkonstant kalt «SECRET» med en nøytral testtekst som beviser at en databasefeil aldri gjengis i en registerfeil.
 # Konstanten er omdopt (DB_TEXT) i senere commit (kun den siste tilstanden er ren), men gitleaks skanner hele historikken og den opprinnelige commiten er en del av grenens publiserte historikk (aldri force push).
 753574b243203a31712c4602b346b6d270613927:modules/capability-registry/test/wpev18-fix2-store.test.ts:generic-api-key:12
+
+# WP-MC4b: en VERIFISERT falsk positiv i en testfikstur (regelen generic-api-key). Verifisert manuelt: ingen nokkel, token eller passord her.
+#  - modules/tool-gateway/test/wpmc4b-prompt-content.test.ts (commit 88f27097, linje 34): en konstant kalt «SECRET_NOTE» med en ren norsk testtekst («personlig notat som aldri skal vises») som beviser at prompt-innholdet aldri gjengir et fritt notat.
+# Konstanten er omdopt i senere commit (kun den siste tilstanden er ren), men gitleaks skanner hele historikken og den opprinnelige commiten er en del av grenens publiserte historikk (aldri force push).
+88f270979691be833d1ce7e30e2b58afd2f9be06:modules/tool-gateway/test/wpmc4b-prompt-content.test.ts:generic-api-key:34
