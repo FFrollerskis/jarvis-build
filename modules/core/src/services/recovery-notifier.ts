@@ -1,5 +1,6 @@
 import type pg from "pg";
 import {
+  isRecoveryContactSecretKeyFor,
   isStoredId,
   type RecoveryChannelKind,
   type RecoveryContactSource,
@@ -78,6 +79,8 @@ export class PgRecoveryContactSource implements RecoveryContactSource {
     }
     if (row === undefined) return { status: "none" };
     if (row.channel_kind !== "sms" && row.channel_kind !== "telegram") return { status: "unavailable", code: "contact_invalid" };
+    // Leserens sperre (fiks-runde 1, B-L1; databasens CHECK gjør det samme): nøkkelnavnet MÅ være avledet av nøyaktig (tenant, person), så en peker aldri kan lese en annen persons eller tenants hemmelighet.
+    if (!isRecoveryContactSecretKeyFor(tenantId, personId, row.secret_key)) return { status: "unavailable", code: "contact_invalid" };
     let read: Awaited<ReturnType<RecoverySecretReader["read"]>>;
     try {
       read = await this.options.secrets.read(row.secret_path, row.secret_key);

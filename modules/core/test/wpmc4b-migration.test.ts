@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { RECOVERY_STATES, recoveryContactTransition, recoveryTransition, RECOVERY_CONTACT_STATES, SECURITY_TIERS, type RecoveryState } from "@jarvis/contracts";
+import { RECOVERY_STATES, recoveryContactTransition, recoveryTransition, RECOVERY_CONTACT_KEY_SLOTS, RECOVERY_CONTACT_STATES, SECURITY_TIERS, recoveryContactSecretKey, type RecoveryState } from "@jarvis/contracts";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 
@@ -323,7 +323,7 @@ describe("B: katalogen (RLS, rettigheter, funksjoner, triggere)", () => {
     const names = [...(recoverySql + lockSql).matchAll(/^CREATE FUNCTION (\w+)\(/gm)].map((m) => m[1] as string).sort();
     expect(names).toEqual([
       "jarvis_approval_prompt_events_append_only", "jarvis_approval_prompt_events_insert_guard", "jarvis_org_lock_policies_append_only", "jarvis_org_lock_policies_insert_guard", "jarvis_recovery_approvals_insert_guard",
-      "jarvis_recovery_contacts_guard", "jarvis_recovery_no_delete", "jarvis_recovery_notifications_guard", "jarvis_recovery_requests_guard", "jarvis_succession_capabilities_guard"
+      "jarvis_recovery_contact_key_ok", "jarvis_recovery_contacts_guard", "jarvis_recovery_no_delete", "jarvis_recovery_notifications_guard", "jarvis_recovery_requests_guard", "jarvis_succession_capabilities_guard"
     ]);
     for (const name of names) {
       const fn = (await admin.query("SELECT prosecdef, proconfig FROM pg_proc WHERE proname = $1", [name])).rows;
@@ -354,7 +354,7 @@ describe("B: katalogen (RLS, rettigheter, funksjoner, triggere)", () => {
     const person = nextPerson();
     const { tenant, id } = await rawRow("requested", { person });
     await sentNotification(tenant, id);
-    await admin.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', 'CONTACT_KEY', 'system:test')", [tenant, `rcn-${randomUUID()}`, person]);
+    await admin.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', $4, 'system:test')", [tenant, `rcn-${randomUUID()}`, person, recoveryContactSecretKey(tenant, person)]);
     for (const table of ["recovery_requests", "recovery_notifications", "recovery_contacts"]) {
       await expectFail(admin.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenant]), /recovery_evidence_append_only/, "23514");
       await expectFail(admin.query(`TRUNCATE ${table} CASCADE`), /recovery_evidence_append_only/, "23514");
@@ -843,6 +843,30 @@ describe("C3: recovery_attempts (teller-lageret for forsøk; fiks-runde 1, A-L6)
 });
 
 describe("D: godkjenninger, varsler, kontakter og capabilities", () => {
+  /** En kontakt i en gitt tilstand. Et bytte (`pending_change`) avløser en AKTIV kontakt for samme person (databasen krever det) og bruker neste plass (1); den avløste returneres som `predecessor`. */
+  const mkContact = async (state: (typeof RECOVERY_CONTACT_STATES)[number]): Promise<{ id: string; person: string; predecessor: string | null }> => {
+    const person = nextPerson();
+    const id = `rcn-${randomUUID()}`;
+    const change = state === "pending_change";
+    const predecessor = change ? await mkActiveFor(person) : null;
+    await admin.query(
+      "INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, state, supersedes_contact_id, change_token_hash, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', $4, $5, $6, $7, 'system:test')",
+      [T_A, id, person, recoveryContactSecretKey(T_A, person, change ? 1 : 0), change ? "pending_change" : "pending_test", predecessor, change ? "f".repeat(64) : null]
+    );
+    if (state === "active" || state === "superseded") await admin.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, id]);
+    if (state === "superseded") await admin.query("UPDATE recovery_contacts SET state = 'superseded' WHERE tenant_id = $1 AND contact_id = $2", [T_A, id]);
+    if (state === "removed") await admin.query("UPDATE recovery_contacts SET state = 'removed' WHERE tenant_id = $1 AND contact_id = $2", [T_A, id]);
+    return { id, person, predecessor };
+  };
+  /** En aktiv, testet kontakt (plass 0) for en gitt person. */
+  const mkActiveFor = async (person: string): Promise<string> => {
+    const id = `rcn-${randomUUID()}`;
+    await admin.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', $4, 'system:test')", [T_A, id, person, recoveryContactSecretKey(T_A, person)]);
+    await admin.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, id]);
+    return id;
+  };
+  const contactState = async (id: string): Promise<string> => (await admin.query("SELECT state FROM recovery_contacts WHERE tenant_id = $1 AND contact_id = $2", [T_A, id])).rows[0].state as string;
+
   it("godkjenninger: kun mot en recovery i awaiting_approval, aldri fra subjektet selv, kun custodian for succession (og aldri for en vanlig recovery); unik per person og nøkkel; uforanderlig; tidspunktet er databasens", async () => {
     const row = await rawRow("awaiting_approval", { person: "p-mc4b-subj-1" });
     const insert = (over: Record<string, unknown>, target = row): Promise<pg.QueryResult> => {
@@ -907,27 +931,17 @@ describe("D: godkjenninger, varsler, kontakter og capabilities", () => {
   });
 
   it("kontakter: UTTØMMENDE 5x5 mot `recoveryContactTransition`, bytte-nedkjøling fra databasens klokke, én aktiv og én ventende per person, aktiv krever bekreftet test, uforanderlig peker", async () => {
-    const mkContact = async (state: (typeof RECOVERY_CONTACT_STATES)[number]): Promise<{ id: string; person: string }> => {
-      const person = nextPerson();
-      const id = `rcn-${randomUUID()}`;
-      const change = state === "pending_change";
-      await admin.query(
-        "INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, state, supersedes_contact_id, change_token_hash, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', 'CONTACT_KEY', $4, $5, $6, 'system:test')",
-        [T_A, id, person, change ? "pending_change" : "pending_test", change ? `rcn-${randomUUID()}` : null, change ? "f".repeat(64) : null]
-      );
-      if (state === "active" || state === "superseded") await admin.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, id]);
-      if (state === "superseded") await admin.query("UPDATE recovery_contacts SET state = 'superseded' WHERE tenant_id = $1 AND contact_id = $2", [T_A, id]);
-      if (state === "removed") await admin.query("UPDATE recovery_contacts SET state = 'removed' WHERE tenant_id = $1 AND contact_id = $2", [T_A, id]);
-      return { id, person };
-    };
-    const contactState = async (id: string): Promise<string> => (await admin.query("SELECT state FROM recovery_contacts WHERE tenant_id = $1 AND contact_id = $2", [T_A, id])).rows[0].state as string;
     let legal = 0;
     for (const from of RECOVERY_CONTACT_STATES) {
       for (const to of RECOVERY_CONTACT_STATES) {
         if (from === to) continue;
         const contact = await mkContact(from);
         if (from === "pending_change" && to === "active") {
+          // nedkjølingen er utløpt og varselet til den gamle kontakten er BEVIST (databasens klokke setter beviset): da, og først da, er kanten lovlig
           await withTriggerOff("recovery_contacts", "recovery_contacts_guard", (c) => c.query("UPDATE recovery_contacts SET activate_after = clock_timestamp() - interval '1 minute' WHERE tenant_id = $1 AND contact_id = $2", [T_A, contact.id]));
+          await admin.query("UPDATE recovery_contacts SET old_contact_notified_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, contact.id]);
+          // (som tick(): den gamle avløses først, ellers står to aktive for samme person og den unike indeksen nekter)
+          await admin.query("UPDATE recovery_contacts SET state = 'superseded' WHERE tenant_id = $1 AND contact_id = $2", [T_A, contact.predecessor]);
         }
         const attempt = admin.query(`UPDATE recovery_contacts SET state = $3${to === "active" ? ", test_confirmed_at = COALESCE(test_confirmed_at, now())" : ""} WHERE tenant_id = $1 AND contact_id = $2`, [T_A, contact.id, to]);
         if (recoveryContactTransition(from, to).ok) {
@@ -947,7 +961,7 @@ describe("D: godkjenninger, varsler, kontakter og capabilities", () => {
     await expectFail(admin.query("UPDATE recovery_contacts SET state = 'active' WHERE tenant_id = $1 AND contact_id = $2", [T_A, untested.id]), /recovery_contacts_active_tested_ck/, "23514");
     expect(await contactState(untested.id)).toBe("pending_test");
 
-    // bytte: nedkjølingen (24 t) er databasens, og aktivering før den er nådd eller uten bekreftet test nektes
+    // bytte: nedkjølingen (24 t) er databasens, og aktivering før den er nådd, uten bekreftet test eller uten BEVIST varsel til den gamle kontakten nektes (fiks-runde 1, A-M2 b)
     const change = await mkContact("pending_change");
     const stored = (await admin.query("SELECT EXTRACT(EPOCH FROM (activate_after - clock_timestamp()))::float8 AS left_s FROM recovery_contacts WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id])).rows[0];
     expect(Math.abs(stored.left_s - 86_400)).toBeLessThan(10);
@@ -956,32 +970,136 @@ describe("D: godkjenninger, varsler, kontakter og capabilities", () => {
     // nedkjølingen er utløpt, men testen er ikke bekreftet: KANTVAKTEN nekter med sin egen kode (ikke først CHECK-en bak den)
     await expectFail(admin.query("UPDATE recovery_contacts SET state = 'active' WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]), /recovery_contact_change_not_ready/, "23514");
     await expectFail(admin.query("UPDATE recovery_contacts SET activate_after = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]), /recovery_contact_identity_immutable/, "23514");
-    // innsetting: kun pending-tilstander, aldri en bekreftet test eller aktiv
+    // testen er bekreftet og nedkjølingen ute, men varselet til den gamle kontakten er IKKE bevist (prosessen døde før levering): nektes
+    await admin.query("UPDATE recovery_contacts SET test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]);
+    await expectFail(admin.query("UPDATE recovery_contacts SET state = 'active' WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]), /recovery_contact_change_not_ready/, "23514");
+    // avbrytskoden kan byttes mens varselet ikke er levert (en sending som feilet leverte aldri den forrige), men aldri fjernes eller byttes til en ugyldig verdi
+    await admin.query("UPDATE recovery_contacts SET change_token_hash = $3 WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id, "e".repeat(64)]);
+    await expectFail(admin.query("UPDATE recovery_contacts SET change_token_hash = NULL WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]), /recovery_contact_identity_immutable/, "23514");
+    // beviset settes av DATABASENS klokke (verdien klienten oppgir er uten betydning), kun én gang, og kan aldri fjernes eller flyttes
+    await admin.query("UPDATE recovery_contacts SET old_contact_notified_at = '2000-01-01T00:00:00Z' WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]);
+    const notified = (await admin.query("SELECT old_contact_notified_at FROM recovery_contacts WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id])).rows[0].old_contact_notified_at as Date;
+    expect(Date.now() - notified.getTime()).toBeLessThan(60_000);
+    for (const set of ["old_contact_notified_at = now()", "old_contact_notified_at = NULL"]) {
+      await expectFail(admin.query(`UPDATE recovery_contacts SET ${set} WHERE tenant_id = $1 AND contact_id = $2`, [T_A, change.id]), /recovery_contact_notified_invalid/, "23514");
+    }
+    // etter beviset er koden uforanderlig (en kode som allerede er levert kan ikke byttes ut)
+    await expectFail(admin.query("UPDATE recovery_contacts SET change_token_hash = $3 WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id, "d".repeat(64)]), /recovery_contact_identity_immutable/, "23514");
+    // beviset finnes kun for en rad som avløser en annen, og kun for et ventende bytte (aldri en vanlig førstegangs kontakt eller en aktiv/fjernet rad)
+    const first = await mkContact("pending_test");
+    await expectFail(admin.query("UPDATE recovery_contacts SET old_contact_notified_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, first.id]), /recovery_contact_notified_invalid/, "23514");
+    // alt er klart, men den gamle kontakten står fortsatt aktiv: den unike indeksen nekter to aktive (tick avløser den gamle FØRST)
+    await expectFail(admin.query("UPDATE recovery_contacts SET state = 'active' WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]), /recovery_contacts_one_active_idx/, "23505");
+    await admin.query("UPDATE recovery_contacts SET state = 'superseded' WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.predecessor]);
+    await admin.query("UPDATE recovery_contacts SET state = 'active' WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id]);
+    const activatedRow = (await admin.query("SELECT state, activated_at FROM recovery_contacts WHERE tenant_id = $1 AND contact_id = $2", [T_A, change.id])).rows[0];
+    expect(activatedRow.state).toBe("active");
+    expect(Date.now() - (activatedRow.activated_at as Date).getTime()).toBeLessThan(60_000);
+    // innsetting: kun pending-tilstander, aldri en bekreftet test, et bevis, en aktivering/fjerning eller en teller som ikke står på null
     const insert = (over: Record<string, unknown>): Promise<pg.QueryResult> => {
-      const cols: Record<string, unknown> = { tenant_id: T_A, contact_id: `rcn-${randomUUID()}`, person_id: nextPerson(), channel_kind: "telegram", secret_path: "/recovery/contacts", secret_key: "CONTACT_KEY", created_by: "system:test", ...over };
+      const person = (over["person_id"] as string | undefined) ?? nextPerson();
+      const cols: Record<string, unknown> = { tenant_id: T_A, contact_id: `rcn-${randomUUID()}`, person_id: person, channel_kind: "telegram", secret_path: "/recovery/contacts", secret_key: recoveryContactSecretKey(T_A, person), created_by: "system:test", ...over };
       const keys = Object.keys(cols);
       return admin.query(`INSERT INTO recovery_contacts (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")})`, keys.map((k) => cols[k]));
     };
     await expectFail(insert({ state: "active" }), /recovery_contact_insert_state_invalid|recovery_contacts_active_tested_ck/, "23514");
     await expectFail(insert({ state: "removed" }), /recovery_contact_insert_state_invalid/, "23514");
-    await expectFail(insert({ test_confirmed_at: new Date().toISOString() }), /recovery_contact_insert_state_invalid/, "23514");
-    await expectFail(insert({ state: "pending_change" }), /recovery_contacts_change_ck/, "23514");
-    // pekeren er en referanse, aldri en verdi: stien og nøkkelnavnet har faste mønstre
-    for (const over of [{ secret_path: "relativ/sti" }, { secret_path: "/" + "a".repeat(30) + "b".repeat(30) }, { secret_key: "liten" }, { secret_key: "A" }, { secret_key: "K".repeat(18) + "1".repeat(20) }, { channel_kind: "email" }, { created_by: "fri tekst" }]) {
-      await expectFail(insert(over), /recovery_contacts_(path|key|kind|created_by)_ck/, "23514");
+    for (const over of [
+      { test_confirmed_at: new Date().toISOString() }, { activated_at: new Date().toISOString() }, { removed_at: new Date().toISOString() }, { test_bad_codes: 1, test_bad_in_window: 1 }, { test_sends_in_window: 1 },
+      { test_bad_window_start: new Date().toISOString() }, { test_send_window_start: new Date().toISOString() }
+    ]) {
+      await expectFail(insert(over), /recovery_contact_insert_state_invalid/, "23514");
+    }
+    // et bytte uten en gyldig forgjenger (ingen, en ukjent, en annen persons eller en som aldri var aktiv) avvises; en vanlig kontakt kan ikke bære bytte-feltene
+    await expectFail(insert({ state: "pending_change" }), /recovery_contact_supersedes_invalid/, "23514");
+    await expectFail(insert({ state: "pending_change", supersedes_contact_id: `rcn-${randomUUID()}`, change_token_hash: "e".repeat(64) }), /recovery_contact_supersedes_invalid/, "23514");
+    await expectFail(insert({ state: "pending_change", supersedes_contact_id: first.id, person_id: first.person, secret_key: recoveryContactSecretKey(T_A, first.person, 1), change_token_hash: "e".repeat(64) }), /recovery_contact_supersedes_invalid/, "23514");
+    await expectFail(insert({ state: "pending_change", supersedes_contact_id: change.id, change_token_hash: "e".repeat(64) }), /recovery_contact_supersedes_invalid/, "23514");
+    await expectFail(insert({ supersedes_contact_id: `rcn-${randomUUID()}`, change_token_hash: "e".repeat(64), activate_after: new Date().toISOString() }), /recovery_contacts_change_ck/, "23514");
+    // pekeren er en referanse, aldri en verdi: stien og nøkkelnavnet har faste mønstre; nøkkelnavnet MÅ være avledet av (tenant, person, plass 0 til 9)
+    const longPath = Array.from({ length: 9 }, () => "/" + "a".repeat(24)).join("");
+    expect(longPath.length).toBeGreaterThan(200);
+    for (const over of [
+      { secret_path: "relativ/sti" }, { secret_path: "/" + "a".repeat(30) + "b".repeat(30) }, { secret_path: longPath }, { secret_key: "liten" }, { secret_key: "A" }, { secret_key: "K".repeat(18) + "1".repeat(20) }, { secret_key: "CONTACT_KEY" },
+      { secret_key: recoveryContactSecretKey(T_A, "p-en-annen-person") }, { secret_key: recoveryContactSecretKey("t-en-annen-tenant", "p-mc4b-subj-1"), person_id: "p-mc4b-subj-1" }, { secret_key: recoveryContactSecretKey(T_A, "p-mc4b-subj-1", RECOVERY_CONTACT_KEY_SLOTS), person_id: "p-mc4b-subj-1" },
+      { secret_key: recoveryContactSecretKey(T_A, "p-mc4b-subj-1").toLowerCase(), person_id: "p-mc4b-subj-1" }, { channel_kind: "email" }, { created_by: "fri tekst" }
+    ]) {
+      await expectFail(insert(over), /recovery_contacts_(path|key|kind|created_by)_ck/, "23514", JSON.stringify(over));
     }
     // én aktiv og én ventende per person
     const active = await mkContact("active");
     const pending = (): Promise<pg.QueryResult> =>
-      admin.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, state, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', 'CONTACT_KEY', 'pending_test', 'system:t')", [T_A, `rcn-${randomUUID()}`, active.person]);
+      admin.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, state, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', $4, 'pending_test', 'system:t')", [T_A, `rcn-${randomUUID()}`, active.person, recoveryContactSecretKey(T_A, active.person, 1)]);
     await pending();
     await expectFail(pending(), /recovery_contacts_one_pending_idx/, "23505");
     await expectFail(admin.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND person_id = $2 AND state = 'pending_test'", [T_A, active.person]), /recovery_contacts_one_active_idx/, "23505");
-    // uforanderlig peker, eier og bekreftet test
-    for (const set of ["secret_path = '/recovery/andre'", "secret_key = 'ANNEN_NOKKEL'", "channel_kind = 'sms'", "person_id = 'p-annen'", "created_by = 'system:annet'", "contact_id = $3"]) {
-      await expectFail(admin.query(`UPDATE recovery_contacts SET ${set} WHERE tenant_id = $1 AND contact_id = $2`, [T_A, active.id, ...(set.includes("$3") ? [`rcn-${randomUUID()}`] : [])]), /recovery_contact_identity_immutable/, "23514");
+    // uforanderlig peker, eier, opprettelse og aktiverings-/fjerningstidspunkt, og bekreftet test
+    for (const set of ["secret_path = '/recovery/andre'", "secret_key = 'ANNEN_NOKKEL'", "channel_kind = 'sms'", "person_id = 'p-annen'", "created_by = 'system:annet'", "contact_id = $3", "created_at = created_at - interval '1 day'", "activated_at = now()", "removed_at = now()", "supersedes_contact_id = 'rcn-00000000-0000-4000-8000-000000000001'"]) {
+      await expectFail(admin.query(`UPDATE recovery_contacts SET ${set} WHERE tenant_id = $1 AND contact_id = $2`, [T_A, active.id, ...(set.includes("$3") ? [`rcn-${randomUUID()}`] : [])]), /recovery_contact_identity_immutable/, "23514", set);
     }
     await expectFail(admin.query("UPDATE recovery_contacts SET test_confirmed_at = now() + interval '1 day' WHERE tenant_id = $1 AND contact_id = $2", [T_A, active.id]), /recovery_contact_test_immutable/, "23514");
+  });
+
+  it("kontakter, fiks-runde 1 (A-L1, A-L7): en kontakt som var aktiv og er fjernet siste 24 timer kan kun erstattes ved et BYTTE (grensen er 24 timer på databasens klokke), og tidsstemplene følger tilstanden (CHECK, også uten vakten)", async () => {
+    const person = nextPerson();
+    const active = await mkActiveFor(person);
+    const insertFirst = (key = recoveryContactSecretKey(T_A, person, 1)): Promise<pg.QueryResult> =>
+      admin.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', $4, 'system:test')", [T_A, `rcn-${randomUUID()}`, person, key]);
+    const moveRemoval = (seconds: number): Promise<unknown> =>
+      withTriggerOff("recovery_contacts", "recovery_contacts_guard", (c) => c.query("UPDATE recovery_contacts SET removed_at = clock_timestamp() - make_interval(secs => $3::int) WHERE tenant_id = $1 AND contact_id = $2", [T_A, active, seconds]));
+    await admin.query("UPDATE recovery_contacts SET state = 'removed' WHERE tenant_id = $1 AND contact_id = $2", [T_A, active]);
+    expect(Date.now() - ((await admin.query("SELECT removed_at FROM recovery_contacts WHERE tenant_id = $1 AND contact_id = $2", [T_A, active])).rows[0].removed_at as Date).getTime()).toBeLessThan(60_000);
+    await expectFail(insertFirst(), /recovery_contact_recent_removal/, "23514");
+    await moveRemoval(86_400 - 30);
+    await expectFail(insertFirst(), /recovery_contact_recent_removal/, "23514", "23 t 59 min 30 s siden");
+    await moveRemoval(86_400 + 30);
+    await insertFirst();
+    // et bytte (ikke en vanlig kontakt) kan avløse en fjernet kontakt uansett alder, så lenge den en gang var aktiv
+    const other = nextPerson();
+    const wasActive = await mkActiveFor(other);
+    await admin.query("UPDATE recovery_contacts SET state = 'removed' WHERE tenant_id = $1 AND contact_id = $2", [T_A, wasActive]);
+    await admin.query(
+      "INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, state, supersedes_contact_id, change_token_hash, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', $4, 'pending_change', $5, $6, 'system:test')",
+      [T_A, `rcn-${randomUUID()}`, other, recoveryContactSecretKey(T_A, other, 1), wasActive, "9".repeat(64)]
+    );
+    // tidsstemplene følger tilstanden (vakten AV: CHECK-ene er siste lag): aktiv/avløst har et aktiveringstidspunkt, ventende har ingen, og `removed_at` finnes nøyaktig for en fjernet kontakt
+    const fresh = await mkContact("pending_test");
+    await withTriggerOff("recovery_contacts", "recovery_contacts_guard", async (c) => {
+      await c.query("SAVEPOINT s1");
+      await expectFail(c.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, fresh.id]), /recovery_contacts_activated_ck/, "23514");
+      await c.query("ROLLBACK TO SAVEPOINT s1");
+      await expectFail(c.query("UPDATE recovery_contacts SET state = 'removed' WHERE tenant_id = $1 AND contact_id = $2", [T_A, fresh.id]), /recovery_contacts_removed_ck/, "23514");
+      await c.query("ROLLBACK TO SAVEPOINT s1");
+      await expectFail(c.query("UPDATE recovery_contacts SET removed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, fresh.id]), /recovery_contacts_removed_ck/, "23514");
+      await c.query("ROLLBACK TO SAVEPOINT s1");
+      await expectFail(c.query("UPDATE recovery_contacts SET activated_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, fresh.id]), /recovery_contacts_activated_ck/, "23514");
+      await c.query("ROLLBACK TO SAVEPOINT s1");
+      await expectFail(c.query("UPDATE recovery_contacts SET old_contact_notified_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_A, fresh.id]), /recovery_contacts_notified_ck/, "23514");
+      await c.query("ROLLBACK TO SAVEPOINT s1");
+    });
+  });
+
+  it("nøkkelavledningen: databasens `jarvis_recovery_contact_key_ok` og kontraktenes `recoveryContactSecretKey` er IDENTISKE for plass 0 til 9 (også for ikke-ASCII-tegn), og to (tenant, person) deler aldri en nøkkel", async () => {
+    const pairs: Array<[string, string]> = [[T_A, "p-mc4b-subj-1"], [T_B, "p-mc4b-subj-1"], [T_A, "p-mc4b-subj-2"], [T_A, "p-æøå-1"], ["t-æ", "p-1"], ["t-æ1", "p-"], ["t-", "æ1-p-"]];
+    const seen = new Set<string>();
+    for (const [tenant, person] of pairs) {
+      for (let slot = 0; slot < RECOVERY_CONTACT_KEY_SLOTS; slot += 1) {
+        const key = recoveryContactSecretKey(tenant, person, slot);
+        expect(seen.has(key), `${tenant}|${person}|${slot} kolliderer`).toBe(false);
+        seen.add(key);
+        const ok = (await admin.query("SELECT jarvis_recovery_contact_key_ok($1, $2, $3) AS ok", [tenant, person, key])).rows[0].ok;
+        expect(ok, `${tenant}|${person}|${slot}`).toBe(true);
+      }
+      expect((await admin.query("SELECT jarvis_recovery_contact_key_ok($1, $2, $3) AS ok", [tenant, person, recoveryContactSecretKey(tenant, person, RECOVERY_CONTACT_KEY_SLOTS)])).rows[0].ok).toBe(false);
+      expect((await admin.query("SELECT jarvis_recovery_contact_key_ok($1, $2, $3) AS ok", [tenant, person, recoveryContactSecretKey(tenant, person).toLowerCase()])).rows[0].ok).toBe(false);
+    }
+    expect(seen.size).toBe(pairs.length * RECOVERY_CONTACT_KEY_SLOTS);
+    // en nøkkel fra et annet par, og et navn med riktig form men uten avledning, er aldri ok
+    expect((await admin.query("SELECT jarvis_recovery_contact_key_ok($1, $2, $3) AS ok", [T_A, "p-mc4b-subj-1", recoveryContactSecretKey(T_B, "p-mc4b-subj-1")])).rows[0].ok).toBe(false);
+    expect((await admin.query("SELECT jarvis_recovery_contact_key_ok($1, $2, $3) AS ok", [T_A, "p-mc4b-subj-1", "RECOVERY_CONTACT_0000000000000000"])).rows[0].ok).toBe(false);
+    // funksjonen er IMMUTABLE og STRICT (brukes i en CHECK): NULL inn gir NULL ut (en CHECK slipper NULL igjennom, og kolonnene er NOT NULL)
+    const meta = (await admin.query("SELECT provolatile, proisstrict FROM pg_proc WHERE proname = 'jarvis_recovery_contact_key_ok'")).rows[0];
+    expect(meta).toEqual({ provolatile: "i", proisstrict: true });
   });
 
   it("succession-oppsettet: en aktivering krever tidspunkt (enabled <=> enabled_at), en custodian har status og tidspunkt i takt, og begge har aktørformat", async () => {
@@ -1084,7 +1202,7 @@ describe("F: runtime-rollen og tenant-isolasjon (RLS)", () => {
     // INSERT mot en annen tenant: RLS WITH CHECK
     await expectFail(asApp(T_B, (c) => c.query("INSERT INTO recovery_requests (tenant_id, recovery_id, person_id, kind, initiated_via, cooling_off_s, expires_at, correlation) VALUES ($1, $2, 'p-x', 'lost_device', 'operator_cli', 3600, now() + interval '7 days', 'corr-mc4b-rls-1')", [T_A, newRecoveryId()])), /row-level security/, "42501");
     await expectFail(asApp(T_B, (c) => insertPrompt(promptRow({ tenant_id: T_A }), c)), /row-level security/, "42501");
-    await expectFail(asApp(T_B, (c) => c.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, 'p-x', 'telegram', '/recovery/contacts', 'CONTACT_KEY', 'system:t')", [T_A, `rcn-${randomUUID()}`])), /row-level security/, "42501");
+    await expectFail(asApp(T_B, (c) => c.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, 'p-x', 'telegram', '/recovery/contacts', $3, 'system:t')", [T_A, `rcn-${randomUUID()}`, recoveryContactSecretKey(T_A, "p-x")])), /row-level security/, "42501");
     // egen tenant: lov
     await asApp(T_A, async (c) => {
       const id = newRecoveryId();

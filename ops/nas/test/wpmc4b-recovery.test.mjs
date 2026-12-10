@@ -16,7 +16,7 @@ const DEFAULT_COMPOSE = join(ROOT, "infra/local/docker-compose.yml");
 const SENTINEL = ["ikke", "i", "args", "eller", "utdata"].join("_");
 const LOCK_COMMANDS = ["status", "template", "set-tier", "publish"];
 const RECOVERY_COMMANDS = [
-  "status", "request", "approve", "approve-signed", "deny", "cancel", "complete", "contact-add", "contact-test", "contact-confirm", "contact-remove", "succession-enable", "succession-disable", "succession-custodian-add",
+  "status", "request", "approve", "approve-signed", "deny", "cancel", "complete", "contact-add", "contact-test", "contact-confirm", "contact-remove", "contact-cancel-change", "succession-enable", "succession-disable", "succession-custodian-add",
   "succession-custodian-remove", "succession-start", "succession-complete", "succession-revoke", "succession-simulate", "succession-status"
 ];
 

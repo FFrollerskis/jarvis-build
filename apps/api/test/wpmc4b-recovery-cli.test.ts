@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RECOVERY_CONTACT_KEY_SLOTS, recoveryContactSecretKey, recoveryContactSecretKeys } from "@jarvis/contracts";
 import { RecoveryCliUsageError, parseRecoveryCliArgs, runRecoveryCli, type RecoveryCliContext } from "../src/recovery-cli.ts";
 
 /**
@@ -8,10 +9,12 @@ import { RecoveryCliUsageError, parseRecoveryCliArgs, runRecoveryCli, type Recov
 const TENANT = "tenant-eksempel";
 const RECOVERY = "rec-00000000-0000-4000-8000-000000000001";
 const CONTACT = "rcn-00000000-0000-4000-8000-000000000002";
+const CANCEL_CODE = `rct_${"0123456789abcdef".repeat(3)}`;
 
 interface Calls { name: string; args: unknown[] }
 
-function harness(over: Partial<{ [K in "recovery" | "admin" | "succession" | "contacts"]: Record<string, unknown> }> = {}) {
+/** `usedKeys`: nøkkelnavn som allerede er i bruk av en ventende eller aktiv kontakt for personen (svaret på CLI-ens spørring etter ledige plasser). */
+function harness(over: Partial<{ [K in "recovery" | "admin" | "succession" | "contacts"]: Record<string, unknown> }> = {}, usedKeys: readonly string[] = []) {
   const calls: Calls[] = [];
   const out: string[] = [];
   const err: string[] = [];
@@ -20,7 +23,7 @@ function harness(over: Partial<{ [K in "recovery" | "admin" | "succession" | "co
     return Promise.resolve(result);
   };
   const ctx = {
-    adminPool: { query: (sql: string) => { calls.push({ name: "query", args: [sql] }); return Promise.resolve({ rows: [] }); } },
+    adminPool: { query: (sql: string) => { calls.push({ name: "query", args: [sql] }); return Promise.resolve({ rows: /secret_key FROM recovery_contacts/.test(sql) ? usedKeys.map((secret_key) => ({ secret_key })) : [] }); } },
     recovery: { requestAndAdvance: rec("requestAndAdvance", { ok: true, recovery_id: RECOVERY, kind: "lost_device", state: "cooling_off" }), tick: rec("tick", {}), ...(over.recovery ?? {}) },
     admin: {
       recordApproval: rec("recordApproval", { ok: true, decision: "approve", state: "approved", approvals: 2 }), operatorDecision: rec("operatorDecision", { ok: true, state: "approved" }), cancelByOwner: rec("cancelByOwner", { ok: true }),
@@ -32,7 +35,7 @@ function harness(over: Partial<{ [K in "recovery" | "admin" | "succession" | "co
       simulate: rec("simulate", { ok: true, simulation: { ready: true, checks: [{ code: "tenant_enabled", ok: true }], timeline: [{ state: "requested", at_ms: Date.parse("2026-12-03T06:00:00Z") }], earliest_completion_ms: null, capabilities_expire_at_ms: null, expires_at_ms: null, facts: { tenant_enabled: true, subject_is_owner: true, custodians_active: 2, custodian_keys_distinct: 2, owners_total: 1, owners_notifiable: 1, platform_channel_ready: true } } }),
       activeCapabilities: rec("activeCapabilities", []), ...(over.succession ?? {})
     },
-    contacts: { register: rec("register", { ok: true, contact_id: CONTACT, state: "pending_test" }), sendTest: rec("sendTest", { ok: true }), confirmTest: rec("confirmTest", { ok: true, state: "active" }), remove: rec("remove", { ok: true }), ...(over.contacts ?? {}) },
+    contacts: { register: rec("register", { ok: true, contact_id: CONTACT, state: "pending_test" }), sendTest: rec("sendTest", { ok: true }), confirmTest: rec("confirmTest", { ok: true, state: "active" }), remove: rec("remove", { ok: true }), cancelChange: rec("cancelChange", { ok: true }), ...(over.contacts ?? {}) },
     io: { out: (line: string) => out.push(line), err: (line: string) => err.push(line) },
     readStdin: () => Promise.resolve("{\"a\":1}"),
     readFile: (path: string) => (path === "/finnes" ? "{\"b\":2}" : (() => { throw new Error("nei"); })()),
@@ -51,7 +54,10 @@ describe("A: argumentparsing", () => {
       ["succession-start", "--tenant", TENANT, "--subject", "p", "--trigger", "ferie", "--proof-kind", "custodian_attestation", "--proof-ref", "r1"], ["succession-start", "--tenant", TENANT, "--subject", "p", "--trigger", "owner_unreachable", "--proof-kind", "vibes", "--proof-ref", "r1"],
       ["succession-start", "--tenant", TENANT, "--subject", "p", "--trigger", "owner_unreachable", "--proof-kind", "custodian_attestation", "--proof-ref", "x".repeat(65)], ["succession-complete", "--tenant", TENANT, "--recovery", RECOVERY, "--capabilities", "a", "--days", "tre"],
       ["succession-simulate", "--tenant", TENANT, "--subject", "p", "--now", "ikke-en-dato"], ["complete", "--tenant", TENANT, "--recovery", RECOVERY, "--device-kind", "toaster"], ["approve-signed", "--tenant", TENANT, "--recovery", RECOVERY],
-      ["approve-signed", "--tenant", TENANT, "--recovery", RECOVERY, "--stdin", "--file", "/finnes"]
+      ["approve-signed", "--tenant", TENANT, "--recovery", RECOVERY, "--stdin", "--file", "/finnes"],
+      // fiks-runde 1: avbruddskoden for et kontaktbytte (mangler, feil form, kode med store bokstaver) og et kontaktnavn som ikke har den avledede formen
+      ["contact-cancel-change", "--tenant", TENANT, "--contact", CONTACT], ["contact-cancel-change", "--tenant", TENANT, "--contact", CONTACT, "--code", "rct_kort"], ["contact-cancel-change", "--tenant", TENANT, "--contact", CONTACT, "--code", CANCEL_CODE.toUpperCase()],
+      ["contact-cancel-change", "--tenant", TENANT, "--code", CANCEL_CODE], ["contact-add", "--tenant", TENANT, "--person", "p", "--kind", "sms", "--secret-key", "RECOVERY_CONTACT_P1"], ["contact-add", "--tenant", TENANT, "--person", "p", "--kind", "sms", "--secret-key", recoveryContactSecretKey(TENANT, "p").toLowerCase()]
     ];
     for (const argv of bad) expect(() => parseRecoveryCliArgs(argv), argv.join(" ")).toThrow(RecoveryCliUsageError);
     expect(parseRecoveryCliArgs(["status"]).flags).toEqual({});
@@ -71,8 +77,8 @@ describe("B: dry-run og bekreftelse", () => {
   it("hver skrivende kommando er en DRY-RUN uten --confirm, og feil bekreftelse gir exit 2: ingen tjeneste kalles i noen av tilfellene", async () => {
     const writes: string[][] = [
       ["request", "--tenant", TENANT, "--person", "p1", "--kind", "lost_device"], ["approve", "--tenant", TENANT, "--recovery", RECOVERY], ["deny", "--tenant", TENANT, "--recovery", RECOVERY], ["cancel", "--tenant", TENANT, "--recovery", RECOVERY],
-      ["complete", "--tenant", TENANT, "--recovery", RECOVERY], ["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "sms", "--secret-key", "RECOVERY_CONTACT_P1"], ["contact-test", "--tenant", TENANT, "--contact", CONTACT],
-      ["contact-confirm", "--tenant", TENANT, "--contact", CONTACT, "--code", "ABC"], ["contact-remove", "--tenant", TENANT, "--contact", CONTACT], ["succession-enable", "--tenant", TENANT], ["succession-disable", "--tenant", TENANT],
+      ["complete", "--tenant", TENANT, "--recovery", RECOVERY], ["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "sms", "--secret-key", recoveryContactSecretKey(TENANT, "p1")], ["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "sms"], ["contact-test", "--tenant", TENANT, "--contact", CONTACT],
+      ["contact-confirm", "--tenant", TENANT, "--contact", CONTACT, "--code", "ABC"], ["contact-remove", "--tenant", TENANT, "--contact", CONTACT], ["contact-cancel-change", "--tenant", TENANT, "--contact", CONTACT, "--code", CANCEL_CODE], ["succession-enable", "--tenant", TENANT], ["succession-disable", "--tenant", TENANT],
       ["succession-custodian-add", "--tenant", TENANT, "--person", "p2"], ["succession-custodian-remove", "--tenant", TENANT, "--person", "p2"],
       ["succession-start", "--tenant", TENANT, "--subject", "p1", "--trigger", "owner_unreachable", "--proof-kind", "custodian_attestation", "--proof-ref", "r1"], ["succession-complete", "--tenant", TENANT, "--recovery", RECOVERY, "--capabilities", "audit_read"],
       ["succession-revoke", "--tenant", TENANT, "--recovery", RECOVERY]
@@ -81,7 +87,14 @@ describe("B: dry-run og bekreftelse", () => {
       const dry = harness();
       expect(await runRecoveryCli(argv, dry.ctx), argv[0]).toBe(0);
       expect(dry.out.join("\n"), argv[0]).toContain("DRY-RUN");
-      expect(dry.calls, argv[0]).toEqual([]);
+      if (argv[0] === "contact-add") {
+        // (kun contact-add leser (SELECT) hvilke plasser som er ledige for å skrive ut navnet; aldri en tjeneste, aldri en skriving)
+        expect(dry.calls.filter((c) => c.name !== "query"), argv[0]).toEqual([]);
+        expect(dry.calls.every((c) => /^\s*SELECT/i.test(String(c.args[0]))), argv[0]).toBe(true);
+        expect(dry.out.join("\n")).toContain(`Kontaktnavn: ${recoveryContactSecretKey(TENANT, "p1")}`);
+      } else {
+        expect(dry.calls, argv[0]).toEqual([]);
+      }
       const wrong = harness();
       expect(await runRecoveryCli([...argv, "--confirm", "annen-tenant"], wrong.ctx), argv[0]).toBe(2);
       expect(wrong.calls, argv[0]).toEqual([]);
@@ -112,14 +125,61 @@ describe("C: kommandoene kaller riktig tjeneste med riktige verdier", () => {
 
   it("kontakter: peker (aldri verdi), test-send, bekreftelse med kode og fjerning", async () => {
     const h = harness();
-    expect(await runRecoveryCli(["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "telegram", "--secret-key", "RECOVERY_CONTACT_P1", "--confirm", TENANT], h.ctx)).toBe(0);
-    expect(callsOf(h.calls, "register")[0]?.args).toEqual([{ tenant_id: TENANT, person_id: "p1", kind: "telegram", secret_path: "/recovery/contacts", secret_key: "RECOVERY_CONTACT_P1", actor_ref: "person:eier-1" }]);
+    expect(await runRecoveryCli(["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "telegram", "--secret-key", recoveryContactSecretKey(TENANT, "p1"), "--confirm", TENANT], h.ctx)).toBe(0);
+    expect(callsOf(h.calls, "register")[0]?.args).toEqual([{ tenant_id: TENANT, person_id: "p1", kind: "telegram", secret_path: "/recovery/contacts", secret_key: recoveryContactSecretKey(TENANT, "p1"), actor_ref: "person:eier-1" }]);
     await runRecoveryCli(["contact-test", "--tenant", TENANT, "--contact", CONTACT, "--confirm", TENANT], h.ctx);
     await runRecoveryCli(["contact-confirm", "--tenant", TENANT, "--contact", CONTACT, "--code", "ABCDE12345", "--confirm", TENANT], h.ctx);
     await runRecoveryCli(["contact-remove", "--tenant", TENANT, "--contact", CONTACT, "--confirm", TENANT], h.ctx);
     expect(callsOf(h.calls, "sendTest")[0]?.args).toEqual([TENANT, CONTACT]);
     expect(callsOf(h.calls, "confirmTest")[0]?.args).toEqual([TENANT, CONTACT, "ABCDE12345"]);
     expect(callsOf(h.calls, "remove")[0]?.args).toEqual([TENANT, CONTACT]);
+  });
+
+  it("kontaktnavnet er AVLEDET (fiks-runde 1, B-L1): uten --secret-key velges den første ledige plassen (og navnet skrives ut), et oppgitt navn må være avledet av (tenant, person), og er alle ti plassene i bruk avvises kommandoen", async () => {
+    const keys = recoveryContactSecretKeys(TENANT, "p1");
+    expect(keys).toHaveLength(RECOVERY_CONTACT_KEY_SLOTS);
+    const registeredKey = (h: ReturnType<typeof harness>): unknown => (callsOf(h.calls, "register")[0]?.args[0] as { secret_key?: string } | undefined)?.secret_key;
+    // ingen plasser i bruk: plass 0 (lead-formelen); en aktiv kontakt på plass 0: plass 1 (den gamle kontakten beholder sin verdi og kan varsles om byttet)
+    const first = harness();
+    expect(await runRecoveryCli(["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "telegram", "--confirm", TENANT], first.ctx)).toBe(0);
+    expect(registeredKey(first)).toBe(keys[0]);
+    expect(first.out.join("\n")).toContain(`med navnet ${keys[0]}`);
+    const second = harness({}, [keys[0] as string]);
+    expect(await runRecoveryCli(["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "telegram", "--confirm", TENANT], second.ctx)).toBe(0);
+    expect(registeredKey(second)).toBe(keys[1]);
+    const third = harness({}, [keys[0] as string, keys[1] as string, keys[3] as string]);
+    await runRecoveryCli(["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "telegram", "--confirm", TENANT], third.ctx);
+    expect(registeredKey(third)).toBe(keys[2]);
+    // et oppgitt navn som ikke er avledet av dette subjektet (en annen persons, en annen tenants) avvises FØR noe registreres, også i dry-run
+    for (const foreign of [recoveryContactSecretKey(TENANT, "p2"), recoveryContactSecretKey("annen-tenant", "p1"), recoveryContactSecretKey(TENANT, "p1", RECOVERY_CONTACT_KEY_SLOTS)]) {
+      const h = harness();
+      expect(await runRecoveryCli(["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "telegram", "--secret-key", foreign, "--confirm", TENANT], h.ctx), foreign).toBe(3);
+      expect(h.err).toEqual(["AVVIST: secret_key_not_derived"]);
+      expect(callsOf(h.calls, "register")).toEqual([]);
+      const dry = harness();
+      expect(await runRecoveryCli(["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "telegram", "--secret-key", foreign], dry.ctx)).toBe(3);
+      expect(dry.out).toEqual([]);
+    }
+    // alle ti plasser i bruk: ingen ledig plass
+    const full = harness({}, keys);
+    expect(await runRecoveryCli(["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "telegram", "--confirm", TENANT], full.ctx)).toBe(3);
+    expect(full.err).toEqual(["AVVIST: no_free_contact_slot"]);
+    expect(callsOf(full.calls, "register")).toEqual([]);
+    // et bytte (pending_change) forklares i utskriften
+    const change = harness({ contacts: { register: () => Promise.resolve({ ok: true, contact_id: CONTACT, state: "pending_change" }) } });
+    await runRecoveryCli(["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "telegram", "--confirm", TENANT], change.ctx);
+    expect(change.out.join("\n")).toContain("BYTTE");
+  });
+
+  it("contact-cancel-change (A-M2 a): den gamle kontaktens avbruddskode avbryter et bytte; en avvisning er alltid `not_found` (ingen orakel)", async () => {
+    const h = harness();
+    expect(await runRecoveryCli(["contact-cancel-change", "--tenant", TENANT, "--contact", CONTACT, "--code", CANCEL_CODE, "--confirm", TENANT], h.ctx)).toBe(0);
+    expect(callsOf(h.calls, "cancelChange")[0]?.args).toEqual([{ tenant_id: TENANT, contact_id: CONTACT, token: CANCEL_CODE }]);
+    expect(h.out.join("\n")).toContain("avbrutt");
+    expect(h.text()).not.toContain(CANCEL_CODE);
+    const denied = harness({ contacts: { cancelChange: () => Promise.resolve({ ok: false }) } });
+    expect(await runRecoveryCli(["contact-cancel-change", "--tenant", TENANT, "--contact", CONTACT, "--code", CANCEL_CODE, "--confirm", TENANT], denied.ctx)).toBe(3);
+    expect(denied.err).toEqual(["AVVIST: not_found"]);
   });
 
   it("succession: aktivering, custodians, start, fullføring (lukket liste), tilbakekall og tørrkjøring (ingen --confirm nødvendig)", async () => {

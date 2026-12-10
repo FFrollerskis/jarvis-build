@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { recoveryContactSecretKey } from "@jarvis/contracts";
 import { DeviceTrustService, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import {
@@ -273,21 +274,27 @@ describe("F: signalmottakere og hemmelighetsleser", () => {
     ]);
   });
 
-  it("hemmelighetsleseren leser KUN `RECOVERY_CONTACT_*`-navn (en peker i databasen kan aldri lese en vilkårlig hemmelighet), skiller manglende fra utilgjengelig og trimmer aldri verdien", async () => {
+  it("hemmelighetsleseren leser KUN avledede `RECOVERY_CONTACT_<16 store hex>`-navn (en peker i databasen kan aldri lese en vilkårlig hemmelighet), skiller manglende fra utilgjengelig og trimmer aldri verdien", async () => {
     const asked: string[] = [];
+    const [ok, empty, throws, absent] = [0, 1, 2, 3].map((slot) => recoveryContactSecretKey("t-leser", "p-leser", slot)) as [string, string, string, string];
     const provider = {
       get: (ref: string): Promise<string | null | undefined> => {
         asked.push(ref);
-        if (ref === "RECOVERY_CONTACT_THROWS") return Promise.reject(new Error("nede"));
-        return Promise.resolve(ref === "RECOVERY_CONTACT_OK" ? FAKE_SMS_NUMBER : ref === "RECOVERY_CONTACT_EMPTY" ? "   " : ref === "ANNEN_HEMMELIGHET" ? "hemmelig" : undefined);
+        if (ref === throws) return Promise.reject(new Error("nede"));
+        return Promise.resolve(ref === ok ? FAKE_SMS_NUMBER : ref === empty ? "   " : ref === "ANNEN_HEMMELIGHET" ? "hemmelig" : undefined);
       }
     };
     const reader = new ProviderRecoverySecretReader(provider);
-    expect(await reader.read("/recovery/contacts", "RECOVERY_CONTACT_OK")).toEqual({ status: "found", value: FAKE_SMS_NUMBER });
-    expect(await reader.read("/hvilken-som-helst", "RECOVERY_CONTACT_MISSING")).toEqual({ status: "missing" });
-    expect(await reader.read("/recovery/contacts", "RECOVERY_CONTACT_EMPTY")).toEqual({ status: "missing" });
-    expect(await reader.read("/recovery/contacts", "RECOVERY_CONTACT_THROWS")).toEqual({ status: "unavailable" });
-    for (const key of ["ANNEN_HEMMELIGHET", "JARVIS_DB_PASSWORD", "recovery_contact_ok", "RECOVERY_CONTACT_", "RECOVERY_CONTACT_" + "X".repeat(41)]) expect(await reader.read("/recovery/contacts", key), key).toEqual({ status: "missing" });
+    expect(await reader.read("/recovery/contacts", ok)).toEqual({ status: "found", value: FAKE_SMS_NUMBER });
+    expect(await reader.read("/hvilken-som-helst", absent)).toEqual({ status: "missing" });
+    expect(await reader.read("/recovery/contacts", empty)).toEqual({ status: "missing" });
+    expect(await reader.read("/recovery/contacts", throws)).toEqual({ status: "unavailable" });
+    // alt som ikke er et avledet navn (gamle frie navn, feil lengde, små bokstaver, ikke-hex) er `missing` og slår ALDRI opp i leverandøren
+    const before = asked.length;
+    for (const key of ["ANNEN_HEMMELIGHET", "JARVIS_DB_PASSWORD", "RECOVERY_CONTACT_OK", ok.toLowerCase(), "RECOVERY_CONTACT_", `RECOVERY_CONTACT_${"X".repeat(41)}`, `RECOVERY_CONTACT_${"X".repeat(16)}`, ok.slice(0, -1), `${ok}0`]) {
+      expect(await reader.read("/recovery/contacts", key), key).toEqual({ status: "missing" });
+    }
+    expect(asked.length).toBe(before);
     expect(asked).not.toContain("ANNEN_HEMMELIGHET");
     expect(asked).not.toContain("JARVIS_DB_PASSWORD");
   });

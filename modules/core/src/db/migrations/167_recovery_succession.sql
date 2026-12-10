@@ -203,6 +203,15 @@ CREATE POLICY recovery_approvals_tenant ON recovery_approvals
 GRANT SELECT ON recovery_approvals TO jarvis_app;
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON recovery_approvals FROM jarvis_app;
 
+-- Fiks-runde 1 (B-L1, A-L7): nøkkelnavnet til en kontaktpeker er AVLEDET av (tenant, person) og en plass 0 til 9: `RECOVERY_CONTACT_` + de 16 første store hex-tegnene av SHA-256 over `tenant || chr(31) || person` (plass 0) eller
+-- `tenant || chr(31) || person || chr(31) || plass` (plass 1 til 9; én egen hemmelighet per SAMTIDIG kontakt, så den gamle kontakten under et bytte beholder sin verdi og kan varsles). To tenanter eller personer kan aldri dele et navn, og en peker
+-- kan aldri lese en annen persons hemmelighet. Samme avledning som `recoveryContactSecretKey` i kontraktene (en test låser paritet). IMMUTABLE: brukes i en CHECK.
+CREATE FUNCTION jarvis_recovery_contact_key_ok(p_tenant text, p_person text, p_key text) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT p_key = ANY (ARRAY(
+    SELECT 'RECOVERY_CONTACT_' || upper(substr(encode(sha256(convert_to(p_tenant || chr(31) || p_person || CASE WHEN s = 0 THEN '' ELSE chr(31) || s::text END, 'UTF8')), 'hex'), 1, 16))
+      FROM generate_series(0, 9) AS s))
+$$;
+
 -- jarvis-class: recovery_contacts ORG_OWNED
 CREATE TABLE recovery_contacts (
   tenant_id            text        NOT NULL REFERENCES tenants (tenant_id),
@@ -217,10 +226,21 @@ CREATE TABLE recovery_contacts (
   test_code_hash       text,
   test_sent_at         timestamptz,
   test_confirmed_at    timestamptz,
-  -- Å ENDRE en kontakt er en høyrisikohandling: den nye kontakten blir først aktiv når nedkjølingen er utløpt (databasens klokke) OG testen er bekreftet; den GAMLE kontakten varsles og kan avbryte (engangs-token, kun hash).
+  -- Å ENDRE en kontakt er en høyrisikohandling: den nye kontakten blir først aktiv når nedkjølingen er utløpt (databasens klokke), testen er bekreftet OG den GAMLE kontakten har FÅTT varselet (`old_contact_notified_at`, satt av databasens klokke etter en
+  -- vellykket levering; tick() sender varselet på nytt til det er levert); den gamle kontakten kan avbryte (engangs-token, kun hash; byttes kun mens varselet ikke er levert).
   activate_after       timestamptz,
   supersedes_contact_id text,
   change_token_hash    text,
+  old_contact_notified_at timestamptz,
+  -- Fiks-runde 1 (A-L1): når en kontakt ble aktiv og når den ble fjernet (databasens klokke, uforanderlige): en kontakt som er fjernet siste 24 timer gjør en ny registrering til et BYTTE (aldri en omvei rundt nedkjølingen og varselet).
+  activated_at         timestamptz,
+  removed_at           timestamptz,
+  -- Fiks-runde 1 (A-L8): forsøksgrenser for testkoden (DB-bakte tak, vinduene regnes på databasens klokke): høyst 3 utsendelser og 5 gale koder per time per kontakt; 10 gale koder totalt gjør kontakten terminal (`removed`).
+  test_bad_codes       integer     NOT NULL DEFAULT 0,
+  test_bad_window_start timestamptz,
+  test_bad_in_window   integer     NOT NULL DEFAULT 0,
+  test_send_window_start timestamptz,
+  test_sends_in_window integer     NOT NULL DEFAULT 0,
   created_at           timestamptz NOT NULL DEFAULT clock_timestamp(),
   created_by           text        NOT NULL,
   updated_at           timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -229,14 +249,19 @@ CREATE TABLE recovery_contacts (
   CONSTRAINT recovery_contacts_person_ck CHECK (char_length(person_id) BETWEEN 1 AND 256),
   CONSTRAINT recovery_contacts_kind_ck CHECK (channel_kind IN ('sms', 'telegram')),
   CONSTRAINT recovery_contacts_path_ck CHECK (secret_path ~ '^/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*)?$' AND length(secret_path) <= 200 AND secret_path !~ '[A-Za-z0-9]{25,}'),
-  CONSTRAINT recovery_contacts_key_ck CHECK (secret_key ~ '^[A-Z][A-Z0-9_]{2,63}$' AND secret_key !~ '[A-Z0-9]{17,}'),
+  CONSTRAINT recovery_contacts_key_ck CHECK (jarvis_recovery_contact_key_ok(tenant_id, person_id, secret_key)),
   CONSTRAINT recovery_contacts_state_ck CHECK (state IN ('pending_test', 'pending_change', 'active', 'superseded', 'removed')),
   CONSTRAINT recovery_contacts_code_ck CHECK (test_code_hash IS NULL OR test_code_hash ~ '^[0-9a-f]{64}$'),
   CONSTRAINT recovery_contacts_token_ck CHECK (change_token_hash IS NULL OR change_token_hash ~ '^[0-9a-f]{64}$'),
   CONSTRAINT recovery_contacts_supersedes_ck CHECK (supersedes_contact_id IS NULL OR supersedes_contact_id ~ '^rcn-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
   CONSTRAINT recovery_contacts_created_by_ck CHECK (created_by ~ '^(person:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}|system:[a-z_]{1,32})$'),
   CONSTRAINT recovery_contacts_change_ck CHECK ((state = 'pending_change') = (activate_after IS NOT NULL AND supersedes_contact_id IS NOT NULL AND change_token_hash IS NOT NULL) OR state IN ('active', 'superseded', 'removed')),
-  CONSTRAINT recovery_contacts_active_tested_ck CHECK (state <> 'active' OR test_confirmed_at IS NOT NULL)
+  CONSTRAINT recovery_contacts_active_tested_ck CHECK (state <> 'active' OR test_confirmed_at IS NOT NULL),
+  -- Varselet til den gamle kontakten finnes kun for en rad som avløser en annen; aktivitets- og fjerningstidspunktene følger tilstanden.
+  CONSTRAINT recovery_contacts_notified_ck CHECK (old_contact_notified_at IS NULL OR supersedes_contact_id IS NOT NULL),
+  CONSTRAINT recovery_contacts_activated_ck CHECK ((state IN ('active', 'superseded') AND activated_at IS NOT NULL) OR (state IN ('pending_test', 'pending_change') AND activated_at IS NULL) OR state = 'removed'),
+  CONSTRAINT recovery_contacts_removed_ck CHECK ((removed_at IS NOT NULL) = (state = 'removed')),
+  CONSTRAINT recovery_contacts_attempts_ck CHECK (test_bad_codes BETWEEN 0 AND 10 AND test_bad_in_window BETWEEN 0 AND 5 AND test_sends_in_window BETWEEN 0 AND 3 AND (test_bad_codes < 10 OR state = 'removed'))
 );
 -- Høyst én aktiv kontakt per (tenant, person): en erstatning avløser den gamle i samme transaksjon.
 CREATE UNIQUE INDEX recovery_contacts_one_active_idx ON recovery_contacts (tenant_id, person_id) WHERE state = 'active';
@@ -565,14 +590,24 @@ CREATE TRIGGER recovery_notifications_guard BEFORE INSERT OR UPDATE ON recovery_
 CREATE FUNCTION jarvis_recovery_contacts_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   edge_ok boolean;
+  predecessor record;
 BEGIN
   IF TG_OP = 'INSERT' THEN
-    IF NEW.state NOT IN ('pending_test', 'pending_change') OR NEW.test_confirmed_at IS NOT NULL THEN
+    IF NEW.state NOT IN ('pending_test', 'pending_change') OR NEW.test_confirmed_at IS NOT NULL OR NEW.old_contact_notified_at IS NOT NULL OR NEW.activated_at IS NOT NULL OR NEW.removed_at IS NOT NULL
+       OR NEW.test_bad_codes <> 0 OR NEW.test_bad_in_window <> 0 OR NEW.test_sends_in_window <> 0 OR NEW.test_bad_window_start IS NOT NULL OR NEW.test_send_window_start IS NOT NULL THEN
       RAISE EXCEPTION 'recovery_contact_insert_state_invalid' USING ERRCODE = '23514';
     END IF;
     IF NEW.state = 'pending_change' THEN
+      -- Et bytte avløser en AKTIV kontakt (eller en som er fjernet siste 24 timer, se under) for samme person: aldri en annens og aldri en som aldri var aktiv.
+      SELECT p.state, p.activated_at, p.removed_at INTO predecessor FROM recovery_contacts p WHERE p.tenant_id = NEW.tenant_id AND p.contact_id = NEW.supersedes_contact_id AND p.person_id = NEW.person_id;
+      IF NOT FOUND OR NOT (predecessor.state = 'active' OR (predecessor.state = 'removed' AND predecessor.activated_at IS NOT NULL)) THEN
+        RAISE EXCEPTION 'recovery_contact_supersedes_invalid' USING ERRCODE = '23514';
+      END IF;
       -- Nedkjølingen for en kontaktendring: minst 24 timer fra databasens klokke (en erstatning aktiveres aldri før den gamle kontakten har fått tid til å reagere).
       NEW.activate_after := clock_timestamp() + interval '24 hours';
+    ELSIF EXISTS (SELECT 1 FROM recovery_contacts r WHERE r.tenant_id = NEW.tenant_id AND r.person_id = NEW.person_id AND r.state = 'removed' AND r.activated_at IS NOT NULL AND r.removed_at > clock_timestamp() - interval '24 hours') THEN
+      -- A-L1: en kontakt som var aktiv og er fjernet siste 24 timer kan ikke erstattes av en ny uten bytte-løpet (remove + register omgikk nedkjølingen og varselet).
+      RAISE EXCEPTION 'recovery_contact_recent_removal' USING ERRCODE = '23514';
     END IF;
     NEW.created_at := clock_timestamp();
     NEW.updated_at := NEW.created_at;
@@ -580,11 +615,54 @@ BEGIN
   END IF;
   IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.contact_id IS DISTINCT FROM OLD.contact_id OR NEW.person_id IS DISTINCT FROM OLD.person_id OR NEW.channel_kind IS DISTINCT FROM OLD.channel_kind
      OR NEW.secret_path IS DISTINCT FROM OLD.secret_path OR NEW.secret_key IS DISTINCT FROM OLD.secret_key OR NEW.created_by IS DISTINCT FROM OLD.created_by OR NEW.created_at IS DISTINCT FROM OLD.created_at
-     OR NEW.supersedes_contact_id IS DISTINCT FROM OLD.supersedes_contact_id OR NEW.change_token_hash IS DISTINCT FROM OLD.change_token_hash OR NEW.activate_after IS DISTINCT FROM OLD.activate_after THEN
+     OR NEW.supersedes_contact_id IS DISTINCT FROM OLD.supersedes_contact_id OR NEW.activate_after IS DISTINCT FROM OLD.activate_after
+     OR NEW.activated_at IS DISTINCT FROM OLD.activated_at OR NEW.removed_at IS DISTINCT FROM OLD.removed_at THEN
     RAISE EXCEPTION 'recovery_contact_identity_immutable' USING ERRCODE = '23514';
+  END IF;
+  -- Avbrytskoden til den gamle kontakten kan KUN byttes mens varselet ikke er levert (en sending som feilet leverte aldri den forrige koden); etter levering er den uforanderlig.
+  IF NEW.change_token_hash IS DISTINCT FROM OLD.change_token_hash AND NOT (OLD.state = 'pending_change' AND NEW.state = 'pending_change' AND OLD.old_contact_notified_at IS NULL AND NEW.change_token_hash IS NOT NULL) THEN
+    RAISE EXCEPTION 'recovery_contact_identity_immutable' USING ERRCODE = '23514';
+  END IF;
+  -- Varselet til den gamle kontakten: settes ÉN gang av databasens klokke (etter en vellykket levering), kun for et ventende bytte, og kan aldri endres eller fjernes.
+  IF NEW.old_contact_notified_at IS DISTINCT FROM OLD.old_contact_notified_at THEN
+    IF OLD.old_contact_notified_at IS NOT NULL OR NEW.old_contact_notified_at IS NULL OR OLD.state <> 'pending_change' OR NEW.state <> 'pending_change' THEN
+      RAISE EXCEPTION 'recovery_contact_notified_invalid' USING ERRCODE = '23514';
+    END IF;
+    NEW.old_contact_notified_at := clock_timestamp();
   END IF;
   IF OLD.test_confirmed_at IS NOT NULL AND NEW.test_confirmed_at IS DISTINCT FROM OLD.test_confirmed_at THEN
     RAISE EXCEPTION 'recovery_contact_test_immutable' USING ERRCODE = '23514';
+  END IF;
+  -- Forsøksgrensene (A-L8): tellerne vokser kun i en ventende tilstand, et vindu (1 time, databasens klokke) kan bare startes på nytt når timen er gått, og vinduets teller starter da på 1. Takene (3 utsendelser, 5 gale koder i vinduet,
+  -- 10 gale totalt) står som CHECK; en gal kode teller alltid i både vinduet og totalen.
+  IF NEW.test_bad_codes IS DISTINCT FROM OLD.test_bad_codes OR NEW.test_bad_in_window IS DISTINCT FROM OLD.test_bad_in_window OR NEW.test_bad_window_start IS DISTINCT FROM OLD.test_bad_window_start THEN
+    IF OLD.state NOT IN ('pending_test', 'pending_change') OR NEW.test_bad_codes <> OLD.test_bad_codes + 1 THEN
+      RAISE EXCEPTION 'recovery_contact_attempts_invalid' USING ERRCODE = '23514';
+    END IF;
+    IF OLD.test_bad_window_start IS NOT NULL AND clock_timestamp() - OLD.test_bad_window_start < interval '1 hour' THEN
+      IF NEW.test_bad_in_window <> OLD.test_bad_in_window + 1 OR NEW.test_bad_window_start IS DISTINCT FROM OLD.test_bad_window_start THEN
+        RAISE EXCEPTION 'recovery_contact_attempts_invalid' USING ERRCODE = '23514';
+      END IF;
+    ELSIF NEW.test_bad_in_window <> 1 THEN
+      RAISE EXCEPTION 'recovery_contact_attempts_invalid' USING ERRCODE = '23514';
+    ELSE
+      NEW.test_bad_window_start := clock_timestamp();
+    END IF;
+  END IF;
+  -- En utsendelse kjennes på `test_sent_at` (ikke bare på telleren): en utsendelse som starter et nytt vindu mens telleren allerede stod på 1 endrer ingen teller, men MÅ likevel flytte vinduets start (ellers ville telleren aldri vokse og taket aldri slå inn).
+  IF NEW.test_sends_in_window IS DISTINCT FROM OLD.test_sends_in_window OR NEW.test_send_window_start IS DISTINCT FROM OLD.test_send_window_start OR NEW.test_sent_at IS DISTINCT FROM OLD.test_sent_at THEN
+    IF OLD.state NOT IN ('pending_test', 'pending_change') THEN
+      RAISE EXCEPTION 'recovery_contact_attempts_invalid' USING ERRCODE = '23514';
+    END IF;
+    IF OLD.test_send_window_start IS NOT NULL AND clock_timestamp() - OLD.test_send_window_start < interval '1 hour' THEN
+      IF NEW.test_sends_in_window <> OLD.test_sends_in_window + 1 OR NEW.test_send_window_start IS DISTINCT FROM OLD.test_send_window_start THEN
+        RAISE EXCEPTION 'recovery_contact_attempts_invalid' USING ERRCODE = '23514';
+      END IF;
+    ELSIF NEW.test_sends_in_window <> 1 THEN
+      RAISE EXCEPTION 'recovery_contact_attempts_invalid' USING ERRCODE = '23514';
+    ELSE
+      NEW.test_send_window_start := clock_timestamp();
+    END IF;
   END IF;
   IF NEW.state = OLD.state THEN
     NEW.updated_at := clock_timestamp();
@@ -599,8 +677,15 @@ BEGIN
   IF NOT edge_ok THEN
     RAISE EXCEPTION 'recovery_contact_illegal_transition: % -> %', OLD.state, NEW.state USING ERRCODE = '23514';
   END IF;
-  IF OLD.state = 'pending_change' AND NEW.state = 'active' AND (OLD.activate_after > clock_timestamp() OR NEW.test_confirmed_at IS NULL) THEN
+  -- Et bytte aktiveres først når nedkjølingen er ute (databasens klokke), testen er bekreftet OG den gamle kontakten har fått varselet.
+  IF OLD.state = 'pending_change' AND NEW.state = 'active' AND (OLD.activate_after > clock_timestamp() OR NEW.test_confirmed_at IS NULL OR OLD.old_contact_notified_at IS NULL) THEN
     RAISE EXCEPTION 'recovery_contact_change_not_ready' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.state = 'active' THEN
+    NEW.activated_at := clock_timestamp();
+  END IF;
+  IF NEW.state = 'removed' THEN
+    NEW.removed_at := clock_timestamp();
   END IF;
   NEW.updated_at := clock_timestamp();
   RETURN NEW;

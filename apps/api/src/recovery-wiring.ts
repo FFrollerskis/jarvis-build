@@ -1,6 +1,6 @@
 import type pg from "pg";
 import {
-  MC_RECOVERY_SOURCE_KEY_ENV, configuredConfirmWindowS, configuredCoolingOffS, recoveryConfigProblems, recoveryMode,
+  MC_RECOVERY_SOURCE_KEY_ENV, RECOVERY_CONTACT_SECRET_KEY_RE, configuredConfirmWindowS, configuredCoolingOffS, recoveryConfigProblems, recoveryMode,
   type IdentityRecoveryPort, type RecoveryMode, type RecoverySignal, type RecoverySignalSink
 } from "@jarvis/contracts";
 import {
@@ -76,8 +76,8 @@ export class UnavailableIdentityRecoveryPort implements IdentityRecoveryPort {
   }
 }
 
-/** Navnene en kontaktpeker kan peke på i produksjon: kun `RECOVERY_CONTACT_`-navn (en peker i databasen kan aldri lese en vilkårlig hemmelighet; verdien brukes uansett kun som en adresse etter formkontroll). */
-export const RECOVERY_CONTACT_SECRET_KEY = /^RECOVERY_CONTACT_[A-Z0-9_]{1,40}$/;
+/** Navnene en kontaktpeker kan peke på i produksjon: kun AVLEDEDE `RECOVERY_CONTACT_<16 store hex>`-navn (en peker i databasen kan aldri lese en vilkårlig hemmelighet; bindingen til (tenant, person) håndheves av databasens CHECK og av kontaktkilden; verdien brukes uansett kun som en adresse etter formkontroll). */
+export const RECOVERY_CONTACT_SECRET_KEY = RECOVERY_CONTACT_SECRET_KEY_RE;
 
 /**
  * Leser verdien en kontaktpeker viser til via hemmelighetsleverandøren (Infisical først, så miljø: den samme kjeden som resten av api). MC-5a-hvelvets stibaserte oppslag kobles av MC-9 (`DEFERRED`): i dag er `secret_key` det flate navnet og `secret_path`
@@ -167,11 +167,11 @@ export async function startRecovery(args: RecoveryStartupArgs): Promise<Recovery
     Promise.all([service.tick(), contacts.tick()]).then(
       ([summary, contact]) => {
         // Et teller-sveip uten annet arbeid (kun rydding) logges ikke hver minutt; `catalog_capped` (tenantkatalogen er kuttet) logges alltid.
-        const worked = summary.advanced + summary.blocked + summary.awaiting_approval + summary.expired + summary.unconfirmed_expired + contact.activated;
-        if (worked > 0 || summary.catalog_capped) {
+        const worked = summary.advanced + summary.blocked + summary.awaiting_approval + summary.expired + summary.unconfirmed_expired + contact.activated + contact.notified;
+        if (worked > 0 || summary.catalog_capped || contact.catalog_capped) {
           log({
             msg: "mc_recovery_sweep", advanced: summary.advanced, blocked: summary.blocked, awaiting_approval: summary.awaiting_approval, expired: summary.expired, unconfirmed_expired: summary.unconfirmed_expired,
-            attempts_pruned: summary.attempts_pruned, catalog_capped: summary.catalog_capped, contacts_activated: contact.activated
+            attempts_pruned: summary.attempts_pruned, catalog_capped: summary.catalog_capped || contact.catalog_capped, contacts_activated: contact.activated, contacts_notified: contact.notified
           });
         }
       },

@@ -5,8 +5,10 @@
 #   ops/nas/recovery.sh approve|deny|cancel --tenant T --recovery R [--confirm T]                                  # operatørens beslutning (approve gjelder aldri en succession)
 #   ops/nas/recovery.sh approve-signed --tenant T --recovery R --stdin [--confirm T] < godkjenning.json           # en SIGNERT godkjenning (org-eier / custodian)
 #   ops/nas/recovery.sh complete --tenant T --recovery R [--device-kind iphone|mac|...] [--confirm T]             # fullfører; innrullingsbilletten vises KUN nå
-#   ops/nas/recovery.sh contact-add --tenant T --person P --kind sms|telegram --secret-key RECOVERY_CONTACT_<NAVN> [--confirm T]   # kontaktverdien ligger i hemmelighetsleverandøren, aldri her
+#   ops/nas/recovery.sh contact-add --tenant T --person P --kind sms|telegram [--secret-key RECOVERY_CONTACT_<16 hex>] [--confirm T]   # nøkkelnavnet er AVLEDET av (tenant, person, plass): uten --secret-key velges første ledige plass og navnet SKRIVES UT
+#                                                                                                                          # (også i dry-run; legg verdien hos hemmelighetsleverandøren under det navnet FØR --confirm; verdien ligger aldri her)
 #   ops/nas/recovery.sh contact-test|contact-confirm|contact-remove --tenant T --contact rcn-<uuid> [--code KODE] [--confirm T]
+#   ops/nas/recovery.sh contact-cancel-change --tenant T --contact rcn-<uuid> --code rct_<48 hex> [--confirm T]                  # den GAMLE kontaktens avbruddskode avbryter et pågående bytte
 #   ops/nas/recovery.sh succession-enable|succession-disable --tenant T [--confirm T]
 #   ops/nas/recovery.sh succession-custodian-add|succession-custodian-remove --tenant T --person P [--confirm T]
 #   ops/nas/recovery.sh succession-start --tenant T --subject P --trigger X --proof-kind K --proof-ref R [--cooling-off-s N] [--confirm T]
@@ -27,13 +29,13 @@ COMPOSE_FILE="${JARVIS_COMPOSE_FILE:-$ROOT/infra/local/docker-compose.yml}"
 ENV_FILE="${JARVIS_ENV_FILE:-$ROOT/.env}"
 
 usage() {
-  echo 'bruk: ops/nas/recovery.sh <status|request|approve|approve-signed|deny|cancel|complete|contact-add|contact-test|contact-confirm|contact-remove|succession-enable|succession-disable|succession-custodian-add|succession-custodian-remove|succession-start|succession-complete|succession-revoke|succession-simulate|succession-status> [--flagg verdi]... (dry-run uten --confirm)' >&2
+  echo 'bruk: ops/nas/recovery.sh <status|request|approve|approve-signed|deny|cancel|complete|contact-add|contact-test|contact-confirm|contact-remove|contact-cancel-change|succession-enable|succession-disable|succession-custodian-add|succession-custodian-remove|succession-start|succession-complete|succession-revoke|succession-simulate|succession-status> [--flagg verdi]... (dry-run uten --confirm)' >&2
   exit 2
 }
 
 [ $# -ge 1 ] || usage
 case "$1" in
-  status|request|approve|approve-signed|deny|cancel|complete|contact-add|contact-test|contact-confirm|contact-remove|succession-enable|succession-disable|succession-custodian-add|succession-custodian-remove|succession-start|succession-complete|succession-revoke|succession-simulate|succession-status) ;;
+  status|request|approve|approve-signed|deny|cancel|complete|contact-add|contact-test|contact-confirm|contact-remove|contact-cancel-change|succession-enable|succession-disable|succession-custodian-add|succession-custodian-remove|succession-start|succession-complete|succession-revoke|succession-simulate|succession-status) ;;
   *) usage ;;
 esac
 

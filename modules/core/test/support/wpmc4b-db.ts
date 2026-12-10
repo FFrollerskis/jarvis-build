@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
-import { DEFAULT_ORG_LOCK_POLICY, orgLockPolicyDigest, type OrgLockPolicy, type SecurityTier, type TierThresholds } from "@jarvis/contracts";
+import { DEFAULT_ORG_LOCK_POLICY, orgLockPolicyDigest, recoveryContactSecretKey, type OrgLockPolicy, type SecurityTier, type TierThresholds } from "@jarvis/contracts";
 import type { Mc3Db } from "./wpmc3-fix1-db.ts";
 
 /**
@@ -190,8 +190,43 @@ export async function shiftContactActivation(db: Mc3Db, tenant: string, contactI
   }
 }
 
-/** En AKTIV, testet gjenopprettingskontakt (kun pekeren; verdien ligger i hemmelighetsleseren). Innsatt som admin: INSERT som `pending_test`, deretter `active` med bekreftet test. */
-export async function addActiveContact(db: Mc3Db, tenant: string, person: string, kind: "sms" | "telegram", path: string, key: string, createdBy = "system:test"): Promise<string> {
+/**
+ * Flytter tidsstemplene til en kontakt tilbake i tid (som admin, med kontaktvakten midlertidig av): `created_at` («opprettet for N sekunder siden»), `removed_at` («fjernet for N sekunder siden»), `test_sent_at` («testkoden sendt for N sekunder siden») og starten på vinduene for utsendelser
+ * (`test_send_window_start`) og gale koder (`test_bad_window_start`; kun hvis vinduet er satt). Brukes til å teste tidsstyrte regler (24 timer etter fjerning, ny time i et vindu, 2 minutter før en ny utsendelse) uten å vente. Kun test; vakten settes alltid på igjen.
+ */
+export async function shiftContactTimes(
+  db: Mc3Db, tenant: string, contactId: string,
+  opts: { createdSecondsAgo?: number; removedSecondsAgo?: number; sendWindowSecondsAgo?: number; badWindowSecondsAgo?: number; sentSecondsAgo?: number }
+): Promise<void> {
+  const client = await db.admin.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("ALTER TABLE recovery_contacts DISABLE TRIGGER recovery_contacts_guard");
+    await client.query(
+      `UPDATE recovery_contacts SET
+         created_at = CASE WHEN $3::int IS NULL THEN created_at ELSE clock_timestamp() - make_interval(secs => $3::int) END,
+         removed_at = CASE WHEN $4::int IS NULL OR removed_at IS NULL THEN removed_at ELSE clock_timestamp() - make_interval(secs => $4::int) END,
+         test_send_window_start = CASE WHEN $5::int IS NULL OR test_send_window_start IS NULL THEN test_send_window_start ELSE clock_timestamp() - make_interval(secs => $5::int) END,
+         test_bad_window_start = CASE WHEN $6::int IS NULL OR test_bad_window_start IS NULL THEN test_bad_window_start ELSE clock_timestamp() - make_interval(secs => $6::int) END,
+         test_sent_at = CASE WHEN $7::int IS NULL OR test_sent_at IS NULL THEN test_sent_at ELSE clock_timestamp() - make_interval(secs => $7::int) END
+       WHERE tenant_id = $1 AND contact_id = $2`,
+      [tenant, contactId, opts.createdSecondsAgo ?? null, opts.removedSecondsAgo ?? null, opts.sendWindowSecondsAgo ?? null, opts.badWindowSecondsAgo ?? null, opts.sentSecondsAgo ?? null]
+    );
+    await client.query("ALTER TABLE recovery_contacts ENABLE TRIGGER recovery_contacts_guard");
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * En AKTIV, testet gjenopprettingskontakt (kun pekeren; verdien ligger i hemmelighetsleseren). Innsatt som admin: INSERT som `pending_test`, deretter `active` med bekreftet test. Nøkkelnavnet MÅ være avledet av (tenant, person, plass) (databasens CHECK); standard er plass 0:
+ * `recoveryContactSecretKey(tenant, person)`. Testen legger verdien i hemmelighetsleseren under SAMME navn.
+ */
+export async function addActiveContact(db: Mc3Db, tenant: string, person: string, kind: "sms" | "telegram", path: string, key: string = recoveryContactSecretKey(tenant, person), createdBy = "system:test"): Promise<string> {
   const id = `rcn-${randomUUID()}`;
   await db.admin.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)", [tenant, id, person, kind, path, key, createdBy]);
   await db.admin.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [tenant, id]);

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { COMPANY_LOCK_DEFAULT_THRESHOLDS, DEFAULT_ORG_LOCK_POLICY, orgLockPolicyDigest, parseOrgLockPolicy, readOrgLockPolicyRow, type OrgLockPolicy } from "@jarvis/contracts";
+import { COMPANY_LOCK_DEFAULT_THRESHOLDS, DEFAULT_ORG_LOCK_POLICY, orgLockPolicyDigest, parseOrgLockPolicy, readOrgLockPolicyRow, recoveryContactSecretKey, type OrgLockPolicy } from "@jarvis/contracts";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { BackupService } from "@jarvis/watchdog";
@@ -46,7 +46,7 @@ beforeAll(async () => {
   await policy(A, 2, tightened);
   await policy(B, 1, tightened);
   const contact = async (tenant: string, id: string, person: string): Promise<void> => {
-    await admin.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, 'telegram', $4, 'CONTACT_KEY', 'system:test_seed')", [tenant, id, person, CONTACT_PATH]);
+    await admin.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, 'telegram', $4, $5, 'system:test_seed')", [tenant, id, person, CONTACT_PATH, recoveryContactSecretKey(tenant, person)]);
     await admin.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [tenant, id]);
   };
   await contact(A, "rcn-00000000-0000-4000-8000-0000000000a1", "p-mc4b-bk-1");
@@ -128,11 +128,11 @@ describe("B: restoren er tapsfri og vaktene virker etterpå", () => {
       ).rejects.toThrow(/org_lock_policy_version_not_next/);
       await expect(target.query("DELETE FROM recovery_contacts WHERE tenant_id = $1", [A])).rejects.toThrow(/recovery_evidence_append_only/);
       await expect(
-        target.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, 'rcn-00000000-0000-4000-8000-0000000000a2', 'p-mc4b-bk-1', 'telegram', $2, 'CONTACT_KEY', 'system:test_seed')", [A, CONTACT_PATH])
+        target.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, 'rcn-00000000-0000-4000-8000-0000000000a2', 'p-mc4b-bk-1', 'telegram', $2, $3, 'system:test_seed')", [A, CONTACT_PATH, recoveryContactSecretKey(A, "p-mc4b-bk-1", 1)])
       ).resolves.toBeDefined();
       // en ny kontakt (`pending_test`) kan legges til ved siden av den aktive, men en andre ventende for samme person er ikke tillatt (én ventende per person)
       await expect(
-        target.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, 'rcn-00000000-0000-4000-8000-0000000000a3', 'p-mc4b-bk-1', 'telegram', $2, 'CONTACT_KEY', 'system:test_seed')", [A, CONTACT_PATH])
+        target.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, 'rcn-00000000-0000-4000-8000-0000000000a3', 'p-mc4b-bk-1', 'telegram', $2, $3, 'system:test_seed')", [A, CONTACT_PATH, recoveryContactSecretKey(A, "p-mc4b-bk-1", 2)])
       ).rejects.toMatchObject({ code: "23505" });
       await expect(target.query("UPDATE recovery_contacts SET state = 'active' WHERE tenant_id = $1 AND contact_id = 'rcn-00000000-0000-4000-8000-0000000000a2'", [A])).rejects.toMatchObject({ code: "23514" });
       expect((await target.query("SHOW session_replication_role")).rows[0]).toEqual({ session_replication_role: "origin" });

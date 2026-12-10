@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
 import {
-  ENROLLABLE_DEVICE_KINDS, RECOVERY_VERIFICATION_STEPS, SUCCESSION_CAPABILITIES, SUCCESSION_PROOF_KINDS, SUCCESSION_TRIGGERS, isSelfServiceRecoveryKind, isValidTenantIdInput,
+  ENROLLABLE_DEVICE_KINDS, RECOVERY_CONTACT_SECRET_KEY_RE, RECOVERY_VERIFICATION_STEPS, SUCCESSION_CAPABILITIES, SUCCESSION_PROOF_KINDS, SUCCESSION_TRIGGERS, isSelfServiceRecoveryKind, isValidTenantIdInput, recoveryContactSecretKeys,
   type EnrollableDeviceKind, type RecoveryChannelKind
 } from "@jarvis/contracts";
 import type { RecoveryAdminService, RecoveryContactService, RecoveryService, SuccessionService } from "@jarvis/core";
@@ -18,7 +18,9 @@ import { terminalSafe } from "./device-trust-cli.ts";
  *   approve-signed --tenant T --recovery R (--file F|--stdin)   en SIGNERT godkjenning (org-eier for vanlig recovery, custodian for succession) som JSON; verifiseres mot databasen
  *   deny | cancel --tenant T --recovery R                avslår / avbryter en åpen recovery
  *   complete --tenant T --recovery R [--device-kind K] [--ttl-minutes N]   fullfører en godkjent vanlig recovery (innrullingsbillett via den eksisterende veien; hemmeligheten skrives ÉN gang)
- *   contact-add --tenant T --person P --kind sms|telegram --secret-key RECOVERY_CONTACT_<NAVN> [--secret-path /sti]   registrerer en peker (aldri verdien); contact-test / contact-confirm --code / contact-remove
+ *   contact-add --tenant T --person P --kind sms|telegram [--secret-key RECOVERY_CONTACT_<16 hex>] [--secret-path /sti]   registrerer en peker (aldri verdien). Nøkkelnavnet er AVLEDET av (tenant, person, plass): uten --secret-key velger kommandoen den første ledige plassen og
+ *                                                        SKRIVER UT navnet (også i dry-run), så verdien kan legges hos hemmelighetsleverandøren FØR --confirm; en kontakt under et bytte får alltid en egen plass
+ *   contact-test / contact-confirm --code / contact-remove / contact-cancel-change --contact C --code rct_...   (den GAMLE kontaktens avbruddskode avbryter et pågående bytte)
  *   succession-enable | succession-disable --tenant T    aktiverer / nødstopper succession (disable avbryter en åpen succession)
  *   succession-custodian-add | succession-custodian-remove --tenant T --person P
  *   succession-start --tenant T --subject P --trigger X --proof-kind K --proof-ref R [--cooling-off-s N]
@@ -40,7 +42,7 @@ export interface RecoveryCliContext {
   recovery: Pick<RecoveryService, "requestAndAdvance" | "tick">;
   admin: Pick<RecoveryAdminService, "recordApproval" | "operatorDecision" | "cancelByOwner" | "complete">;
   succession: Pick<SuccessionService, "enableTenant" | "disableTenant" | "addCustodian" | "removeCustodian" | "start" | "complete" | "revokeCapabilities" | "simulate" | "activeCapabilities">;
-  contacts: Pick<RecoveryContactService, "register" | "sendTest" | "confirmTest" | "remove">;
+  contacts: Pick<RecoveryContactService, "register" | "sendTest" | "confirmTest" | "remove" | "cancelChange">;
   io: RecoveryCliIo;
   readStdin(): Promise<string>;
   readFile(path: string): string;
@@ -65,10 +67,11 @@ const SPECS: Readonly<Record<string, Spec>> = {
   deny: { flags: ["tenant", "recovery", "confirm"], required: ["tenant", "recovery"], write: true },
   cancel: { flags: ["tenant", "recovery", "confirm"], required: ["tenant", "recovery"], write: true },
   complete: { flags: ["tenant", "recovery", "device-kind", "ttl-minutes", "confirm"], required: ["tenant", "recovery"], write: true },
-  "contact-add": { flags: ["tenant", "person", "kind", "secret-key", "secret-path", "confirm"], required: ["tenant", "person", "kind", "secret-key"], write: true },
+  "contact-add": { flags: ["tenant", "person", "kind", "secret-key", "secret-path", "confirm"], required: ["tenant", "person", "kind"], write: true },
   "contact-test": { flags: ["tenant", "contact", "confirm"], required: ["tenant", "contact"], write: true },
   "contact-confirm": { flags: ["tenant", "contact", "code", "confirm"], required: ["tenant", "contact", "code"], write: true },
   "contact-remove": { flags: ["tenant", "contact", "confirm"], required: ["tenant", "contact"], write: true },
+  "contact-cancel-change": { flags: ["tenant", "contact", "code", "confirm"], required: ["tenant", "contact", "code"], write: true },
   "succession-enable": { flags: ["tenant", "confirm"], required: ["tenant"], write: true },
   "succession-disable": { flags: ["tenant", "confirm"], required: ["tenant"], write: true },
   "succession-custodian-add": { flags: ["tenant", "person", "confirm"], required: ["tenant", "person"], write: true },
@@ -90,7 +93,8 @@ const TENANT_PATTERN = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const PERSON_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const RECOVERY_PATTERN = /^rec-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CONTACT_PATTERN = /^rcn-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const SECRET_KEY_PATTERN = /^RECOVERY_CONTACT_[A-Z0-9_]{1,40}$/;
+const SECRET_KEY_PATTERN = RECOVERY_CONTACT_SECRET_KEY_RE;
+const CANCEL_CODE_PATTERN = /^rct_[0-9a-f]{48}$/;
 const SECRET_PATH_PATTERN = /^\/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*)?$/;
 const PROOF_REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const SIGNED_APPROVAL_MAX_BYTES = 16_384;
@@ -127,7 +131,8 @@ export function parseRecoveryCliArgs(argv: readonly string[]): RecoveryCliArgs {
   check("subject", PERSON_PATTERN, "ugyldig person-id");
   check("recovery", RECOVERY_PATTERN, "ugyldig recovery-id (rec-<uuid>)");
   check("contact", CONTACT_PATTERN, "ugyldig kontakt-id (rcn-<uuid>)");
-  check("secret-key", SECRET_KEY_PATTERN, "må være RECOVERY_CONTACT_<NAVN> (store bokstaver, tall og understrek)");
+  check("secret-key", SECRET_KEY_PATTERN, "må være det AVLEDEDE navnet RECOVERY_CONTACT_<16 store hex> (utelat flagget, så velger kommandoen og skriver ut navnet)");
+  if (command === "contact-cancel-change") check("code", CANCEL_CODE_PATTERN, "må være avbrytskoden (rct_ og 48 små hex-tegn) fra varselet til den gamle kontakten");
   check("secret-path", SECRET_PATH_PATTERN, "ugyldig sti");
   check("proof-ref", PROOF_REF_PATTERN, "en kort referanse (høyst 64 tegn; aldri selve beviset)");
   if (flags["kind"] !== undefined) {
@@ -174,8 +179,29 @@ export async function runRecoveryCli(argv: readonly string[], rawCtx: RecoveryCl
     return EXIT_USAGE;
   }
 
+  /**
+   * Kontaktnavnet (avledet av (tenant, person, plass)): oppgitt med `--secret-key` (MÅ være et av de ti avledede navnene), ellers den første plassen som ikke er i bruk av en ventende eller aktiv kontakt. En kontakt under et bytte får dermed alltid en EGEN hemmelighet
+   * (den gamle kontakten beholder sin verdi og kan varsles om byttet). `null` = ingen ledig plass; `"invalid"` = oppgitt navn som ikke er avledet av dette subjektet.
+   */
+  const resolveContactKey = async (): Promise<string | null | "invalid"> => {
+    const person = flags["person"] as string;
+    const derived = recoveryContactSecretKeys(tenant as string, person);
+    if (flags["secret-key"] !== undefined) return derived.includes(flags["secret-key"]) ? flags["secret-key"] : "invalid";
+    const used = new Set(((await ctx.adminPool.query("SELECT secret_key FROM recovery_contacts WHERE tenant_id = $1 AND person_id = $2 AND state IN ('pending_test', 'pending_change', 'active')", [tenant, person])).rows as Array<{ secret_key: string }>).map((r) => r.secret_key));
+    return derived.find((key) => !used.has(key)) ?? null;
+  };
+
   if (spec.write) {
     if (flags["confirm"] === undefined) {
+      if (command === "contact-add") {
+        // Dry-run skriver ut navnet verdien skal legges under (hos hemmelighetsleverandøren, FØR --confirm): registreringen krever at verdien er leselig.
+        const key = await resolveContactKey();
+        if (key === null || key === "invalid") {
+          io.err(key === null ? "AVVIST: no_free_contact_slot (alle ti plassene er i bruk av ventende eller aktive kontakter)" : "AVVIST: secret_key_not_derived (navnet er ikke avledet av (tenant, person))");
+          return EXIT_DENIED;
+        }
+        io.out(`Kontaktnavn: ${key}. Legg verdien (telefonnummer eller chat-id) hos hemmelighetsleverandøren under DETTE navnet (aldri i .env eller repoet), og kjør så kommandoen på nytt med --confirm ${tenant ?? "<tenant-id>"}.`);
+      }
       io.out(`DRY-RUN: ${command} ${tenant ?? ""} ville bli utført. Kjør på nytt med --confirm ${tenant ?? "<tenant-id>"} for å utføre.`);
       return EXIT_OK;
     }
@@ -259,10 +285,19 @@ export async function runRecoveryCli(argv: readonly string[], rawCtx: RecoveryCl
       return done(`Fullført (${out.action}). Ingen billett (IdP-passnøkkelen er tilbakestilt). Revisjon: recovery.completed.`);
     }
     case "contact-add": {
+      const key = await resolveContactKey();
+      if (key === null) return denied("no_free_contact_slot");
+      if (key === "invalid") return denied("secret_key_not_derived");
       const out = await ctx.contacts.register({
-        tenant_id: tenantId, person_id: flags["person"] as string, kind: flags["kind"] as RecoveryChannelKind, secret_path: flags["secret-path"] ?? "/recovery/contacts", secret_key: flags["secret-key"] as string, actor_ref: ctx.actor_ref ?? "system:operator_cli"
+        tenant_id: tenantId, person_id: flags["person"] as string, kind: flags["kind"] as RecoveryChannelKind, secret_path: flags["secret-path"] ?? "/recovery/contacts", secret_key: key, actor_ref: ctx.actor_ref ?? "system:operator_cli"
       });
-      return out.ok ? done(`Kontakt ${out.contact_id} registrert (${out.state}). Neste: contact-test og contact-confirm. Verdien (telefon/chat-id) står i hemmelighetsleverandøren under navnet du oppga, aldri i databasen.`) : denied(out.code);
+      return out.ok
+        ? done(`Kontakt ${out.contact_id} registrert (${out.state}) med navnet ${key}. ${out.state === "pending_change" ? "Dette er et BYTTE: den nye kontakten aktiveres tidligst om 24 timer, etter bekreftet test og når den gamle kontakten har fått varselet. " : ""}Neste: contact-test og contact-confirm. Verdien (telefon/chat-id) står i hemmelighetsleverandøren under dette navnet, aldri i databasen.`)
+        : denied(out.code);
+    }
+    case "contact-cancel-change": {
+      const out = await ctx.contacts.cancelChange({ tenant_id: tenantId, contact_id: flags["contact"] as string, token: flags["code"] });
+      return out.ok ? done("Byttet er avbrutt: den nye kontakten er fjernet og den gamle er uendret. Revisjon: recovery_contact.change_cancelled.") : denied("not_found");
     }
     case "contact-test": {
       const out = await ctx.contacts.sendTest(tenantId, flags["contact"] as string);

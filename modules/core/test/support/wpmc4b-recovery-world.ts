@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { signRecoveryApproval, type RecoveryApprovalPayload, type SignedRecoveryApproval } from "@jarvis/contracts";
+import { recoveryContactSecretKey, signRecoveryApproval, type RecoveryApprovalPayload, type SignedRecoveryApproval } from "@jarvis/contracts";
 import { DeviceTrustService, EnvAlertChannelConfigSource, PgRecoveryContactSource, RecoveryAdminService, RecoveryNotifier, RecoveryService, SuccessionService, type RecoveryServiceOptions } from "@jarvis/core";
 import { FakeIdentityRecoveryPort, FakeRecoverySecretReader, FakeRecoveryTransport, RecordingRecoverySignalSink } from "@jarvis/core/testing";
 import type { Fixtures, Mc3Db, Org } from "./wpmc3-fix1-db.ts";
@@ -49,13 +49,14 @@ export function recoveryWorldFactory(db: Mc3Db, fx: Fixtures, h: Mc4aHelpers, ad
     await adminPool.query("UPDATE organizations SET owner_person_id = $2 WHERE tenant_id = $1", [org.tenant, owner.person]);
     const ownerDevice = await h.addDevice(owner, org, { pem: owner.pem, deviceKind: "iphone" });
     const secrets = new FakeRecoverySecretReader();
+    // Nøkkelnavnet er AVLEDET av (tenant, person) (databasens CHECK og leseren håndhever det): verdien ligger under samme navn.
     if (opts.subjectContact !== false) {
-      await addActiveContact(db, org.tenant, cast.person, "telegram", CONTACT_PATH, "SUBJECT_CHAT");
-      secrets.set(CONTACT_PATH, "SUBJECT_CHAT", SUBJECT_CHAT);
+      await addActiveContact(db, org.tenant, cast.person, "telegram", CONTACT_PATH);
+      secrets.set(CONTACT_PATH, recoveryContactSecretKey(org.tenant, cast.person), SUBJECT_CHAT);
     }
     if (opts.ownerContact !== false) {
-      await addActiveContact(db, org.tenant, owner.person, "telegram", CONTACT_PATH, "OWNER_CHAT");
-      secrets.set(CONTACT_PATH, "OWNER_CHAT", OWNER_CHAT);
+      await addActiveContact(db, org.tenant, owner.person, "telegram", CONTACT_PATH);
+      secrets.set(CONTACT_PATH, recoveryContactSecretKey(org.tenant, owner.person), OWNER_CHAT);
     }
     const channel = new EnvAlertChannelConfigSource(channelEnv());
     const transport = new FakeRecoveryTransport();
@@ -126,8 +127,8 @@ export async function addCoOwner(db: Mc3Db, h: Mc4aHelpers, w: RecoveryWorld, op
   await db.admin.query("INSERT INTO person_tenants (person_id, tenant_id, role, status, org_roles) VALUES ($1, $2, 'owner', 'active', ARRAY['owner']::text[])", [cast.person, w.org.tenant]);
   const device = await h.addDevice(cast, w.org, { pem: cast.pem, deviceKind: "iphone" });
   if (opts.contact !== false) {
-    await addActiveContact(db, w.org.tenant, cast.person, "telegram", CONTACT_PATH, "CO_OWNER_CHAT");
-    w.secrets.set(CONTACT_PATH, "CO_OWNER_CHAT", CO_OWNER_CHAT);
+    await addActiveContact(db, w.org.tenant, cast.person, "telegram", CONTACT_PATH);
+    w.secrets.set(CONTACT_PATH, recoveryContactSecretKey(w.org.tenant, cast.person), CO_OWNER_CHAT);
   }
   return { cast, device };
 }

@@ -70,12 +70,12 @@ async function world(opts: { subjectContact?: boolean; ownerContact?: boolean; p
   const secrets = new FakeRecoverySecretReader();
   let subjectContact: string | null = null;
   if (opts.subjectContact !== false) {
-    subjectContact = await addActiveContact(db, org.tenant, cast.person, "telegram", PATH, "SUBJECT_CHAT");
-    secrets.set(PATH, "SUBJECT_CHAT", SUBJECT_CHAT);
+    subjectContact = await addActiveContact(db, org.tenant, cast.person, "telegram", PATH);
+    secrets.set(PATH, recoveryContactSecretKey(org.tenant, cast.person), SUBJECT_CHAT);
   }
   if (opts.ownerContact !== false) {
-    await addActiveContact(db, org.tenant, owner.person, "telegram", PATH, "OWNER_CHAT");
-    secrets.set(PATH, "OWNER_CHAT", OWNER_CHAT);
+    await addActiveContact(db, org.tenant, owner.person, "telegram", PATH);
+    secrets.set(PATH, recoveryContactSecretKey(org.tenant, owner.person), OWNER_CHAT);
   }
   const channel = new EnvAlertChannelConfigSource(opts.platform === false ? {} : channelEnv());
   const transport = new FakeRecoveryTransport();
@@ -354,23 +354,23 @@ describe("C: en varsling som feiler er ALDRI stille (blocked_notification, forl�
 
   it("en kontakt hvis hemmelighet er utilgjengelig eller mangler er en feilet rad (blokkert), ikke en hoppet-over", async () => {
     const down = await world();
-    down.secrets.unavailableFor.add(`${PATH}|SUBJECT_CHAT`);
+    down.secrets.unavailableFor.add(`${PATH}|${recoveryContactSecretKey(down.org.tenant, down.cast.person)}`);
     const id = await blockedWith(down, "notification_failed");
     expect((await notificationsOf(down.org.tenant, id)).find((r) => r.target_role === "subject")).toMatchObject({ state: "failed", outcome_code: "contact_unavailable" });
     const missing = await world();
-    missing.secrets.values.delete(`${PATH}|OWNER_CHAT`);
+    missing.secrets.values.delete(`${PATH}|${recoveryContactSecretKey(missing.org.tenant, missing.owner.person)}`);
     const id2 = await blockedWith(missing, "notification_failed");
     expect((await notificationsOf(missing.org.tenant, id2)).find((r) => r.target_role === "org_owner")).toMatchObject({ state: "failed", outcome_code: "contact_missing" });
     const badShape = await world();
-    badShape.secrets.set(PATH, "SUBJECT_CHAT", "ikke-en-chat-id");
+    badShape.secrets.set(PATH, recoveryContactSecretKey(badShape.org.tenant, badShape.cast.person), "ikke-en-chat-id");
     const id3 = await blockedWith(badShape, "notification_failed");
     expect((await notificationsOf(badShape.org.tenant, id3)).find((r) => r.target_role === "subject")).toMatchObject({ state: "failed", outcome_code: "contact_invalid" });
   });
 
   it("en kontakt med en annen kanaltype enn plattformkanalen kan ikke leveres (én legitimasjon): blokkert", async () => {
     const w = await world({ subjectContact: false });
-    await addActiveContact(db, w.org.tenant, w.cast.person, "sms", PATH, "SUBJECT_SMS");
-    w.secrets.set(PATH, "SUBJECT_SMS", FAKE_SMS_NUMBER);
+    await addActiveContact(db, w.org.tenant, w.cast.person, "sms", PATH);
+    w.secrets.set(PATH, recoveryContactSecretKey(w.org.tenant, w.cast.person), FAKE_SMS_NUMBER);
     const id = await blockedWith(w, "notification_failed");
     expect((await notificationsOf(w.org.tenant, id)).find((r) => r.target_role === "subject")).toMatchObject({ state: "failed", outcome_code: "channel_config_invalid" });
   });
@@ -746,7 +746,9 @@ describe("G: ingen PII, token eller kilde i noe lager", () => {
   it("pekeren i recovery_contacts er den ENESTE kontaktinformasjonen databasen har (sti og nøkkelnavn), og tjenestens objekter gjengir aldri en adresse", async () => {
     const w = await world();
     const contacts = (await admin.query("SELECT * FROM recovery_contacts WHERE tenant_id = $1", [w.org.tenant])).rows as Array<Record<string, unknown>>;
-    expect(contacts.map((c) => [c["secret_path"], c["secret_key"]]).sort()).toEqual([[PATH, "OWNER_CHAT"], [PATH, "SUBJECT_CHAT"]]);
+    // nøkkelnavnet er avledet av (tenant, person): 16 hex av en hash, aldri et navn, en id eller en adresse
+    expect(contacts.map((c) => [c["secret_path"], c["secret_key"]]).sort()).toEqual([[PATH, recoveryContactSecretKey(w.org.tenant, w.cast.person)], [PATH, recoveryContactSecretKey(w.org.tenant, w.owner.person)]].sort());
+    for (const c of contacts) expect(String(c["secret_key"])).toMatch(/^RECOVERY_CONTACT_[0-9A-F]{16}$/);
     const source = new PgRecoveryContactSource({ pool: app, channel: new EnvAlertChannelConfigSource(channelEnv()), secrets: w.secrets });
     const found = await source.forPerson(w.org.tenant, w.cast.person, "subject");
     expect(found.status).toBe("found");
