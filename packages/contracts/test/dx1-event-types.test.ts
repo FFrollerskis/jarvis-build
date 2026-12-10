@@ -58,16 +58,16 @@ const reasonOf = (fn: () => unknown): string => {
   return "no_throw";
 };
 
-describe("seed: de eksisterende typene, DX1-eide App B-typer og OperationalGateChanged", () => {
-  it("nøyaktig 11 typer: 8 eksisterende (council_*/collaboration_*), TaskCompleted, CorrectionReceived og OperationalGateChanged", () => {
+describe("seed: de eksisterende typene, DX1-eide App B-typer, OperationalGateChanged og CapabilityStateChanged", () => {
+  it("nøyaktig 12 typer: 8 eksisterende (council_*/collaboration_*), TaskCompleted, CorrectionReceived, OperationalGateChanged og CapabilityStateChanged (WP-EV18)", () => {
     expect(EVENT_TYPE_REGISTRY.types()).toEqual(
       [
-        "CorrectionReceived", "OperationalGateChanged", "TaskCompleted", "collaboration_contributions", "collaboration_result", "collaboration_role_assignment",
+        "CapabilityStateChanged", "CorrectionReceived", "OperationalGateChanged", "TaskCompleted", "collaboration_contributions", "collaboration_result", "collaboration_role_assignment",
         "council_incomplete", "council_result", "council_round_1", "council_round_2", "council_round_3"
       ].sort()
     );
-    expect(EVENT_TYPE_REGISTRY.size).toBe(11);
-    expect(DEFAULT_EVENT_TYPES).toHaveLength(11);
+    expect(EVENT_TYPE_REGISTRY.size).toBe(12);
+    expect(DEFAULT_EVENT_TYPES).toHaveLength(12);
   });
 
   it("de 8 eksisterende typene er `legacy` med eier core.model-gateway, én eldre kilde per familie og versjon 1.0.0", () => {
@@ -84,6 +84,7 @@ describe("seed: de eksisterende typene, DX1-eide App B-typer og OperationalGateC
       expect(EVENT_TYPE_REGISTRY.get(type)).toMatchObject({ owner: "core.event-transport", kind: "typed", payload_schema_version: "1.0.0", retention_class: "full_evidence", legacy_source: null });
     }
     expect(EVENT_TYPE_REGISTRY.get("OperationalGateChanged")).toMatchObject({ owner: "program.operational-gates", kind: "external", retention_class: "full_evidence" });
+    expect(EVENT_TYPE_REGISTRY.get("CapabilityStateChanged")).toMatchObject({ owner: "ev.capability-registry", kind: "external", retention_class: "full_evidence", payload_schema_version: "1.0.0" });
   });
 
   it("registeret er frosset: definisjonene og listene kan ikke endres av en importerende modul", () => {
@@ -113,7 +114,7 @@ describe("seed: de eksisterende typene, DX1-eide App B-typer og OperationalGateC
   });
 
   it("de planlagte App B-typene som andre pakker eier er IKKE registrert (ukjent type avvises)", () => {
-    for (const planned of ["CommitmentClosed", "ReminderMissed", "CallCompleted", "CRMOutcome", "ObservationDeferred", "KnowledgeNeeded", "EvalRequested", "EvaluationCompleted", "CapabilityStateChanged", "PersonalityProposalDisposition", "ExpertVersionRecalled", "DataDeletionRequired", "ProgramContractMismatch", "IncidentOpened", "DiagnosticBundleReady", "FaultFingerprintMatched", "RuntimeBaselineChanged"]) {
+    for (const planned of ["CommitmentClosed", "ReminderMissed", "CallCompleted", "CRMOutcome", "ObservationDeferred", "KnowledgeNeeded", "EvalRequested", "EvaluationCompleted", "PersonalityProposalDisposition", "ExpertVersionRecalled", "DataDeletionRequired", "ProgramContractMismatch", "IncidentOpened", "DiagnosticBundleReady", "FaultFingerprintMatched", "RuntimeBaselineChanged"]) {
       expect(EVENT_TYPE_REGISTRY.has(planned), planned).toBe(false);
     }
   });

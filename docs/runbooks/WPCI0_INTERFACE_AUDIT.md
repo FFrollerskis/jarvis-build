@@ -38,7 +38,7 @@ Tabellen er generert fra katalogen og programindeksen og leses av `modules/core/
 | `KnowledgeNeeded` | `ci.human-knowledge` | `jx.knowledge-gap-workspace` | produsert (HF6) | planned |
 | `EvalRequested` | `ci.skill-learning` | `ev.eval-lab` | produsert (HF6) | planned |
 | `EvaluationCompleted` | `ev.eval-lab` | `ci.skill-learning` | konsument-minimum | planned |
-| `CapabilityStateChanged` | `ev.capability-registry` | `ci.skill-learning` | konsument-minimum | planned |
+| `CapabilityStateChanged` | `ev.capability-registry` | `ci.skill-learning` | konsument-minimum | contract_only |
 | `PersonalityProposalDisposition` | `ev.evolution-gates` | `ci.relational-learning` | konsument-minimum | planned |
 | `ExpertVersionRecalled` | `ex.expert-registry` | `ci.recall-unlearning` | konsument-minimum | planned |
 | `DataDeletionRequired` | `mc.privacy-erasure` | `ci.recall-unlearning` | konsument-minimum | planned |

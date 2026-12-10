@@ -1,0 +1,92 @@
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import EmbeddedPostgres from "embedded-postgres";
+import pg from "pg";
+import { createPool, runMigrations } from "@jarvis/core";
+import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+
+/**
+ * WP-EV18: ekte embedded Postgres 16 med ALLE migrasjoner (284 inkludert). To pooler: `adminPool` (superbruker: kun for å så tenants og for å observere/tukle; omgår RLS) og `appPool` (en innlogging som er medlem av `jarvis_app`,
+ * NOSUPERUSER/NOBYPASSRLS: slik runtime kjører, så RLS, GRANT og triggerne gjelder). `connect(role)` gir en EKSTRA tilkobling (samtidighetstester).
+ */
+export interface RegistryDb {
+  readonly adminPool: pg.Pool;
+  readonly appPool: pg.Pool;
+  readonly port: number;
+  connect(role: "admin" | "app"): Promise<pg.Client>;
+  stop(): Promise<void>;
+}
+
+const APP_ROLE = "jarvis_ev18";
+
+export async function startRegistryDb(prefix = "ev18"): Promise<RegistryDb> {
+  const databaseDir = await mkdtemp(join(tmpdir(), `jarvis-pg-${prefix}-`));
+  const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir, user: "postgres", password: "pw", port, persistent: false }));
+  await leased.postgres.createDatabase("jarvis_test");
+  const adminPool = new pg.Pool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "postgres", password: "pw" });
+  adminPool.on("error", () => undefined);
+  await runMigrations(adminPool);
+  await adminPool.query(`CREATE ROLE ${APP_ROLE} LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS`);
+  await adminPool.query(`GRANT jarvis_app TO ${APP_ROLE}`);
+  const appPool = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: APP_ROLE, password: "pw2" });
+  appPool.on("error", () => undefined);
+  return {
+    adminPool,
+    appPool,
+    port: leased.port,
+    connect: async (role) => {
+      const client = new pg.Client({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: role === "admin" ? "postgres" : APP_ROLE, password: role === "admin" ? "pw" : "pw2" });
+      client.on("error", () => undefined);
+      await client.connect();
+      return client;
+    },
+    stop: async () => {
+      await appPool.end();
+      await adminPool.end();
+      await leased.stop();
+    }
+  };
+}
+
+/** Tenant, person og tilhørighet. Ingen personnavn: kun nøytrale IDer. */
+export async function seedTenants(adminPool: pg.Pool, tenants: ReadonlyArray<{ tenant_id: string; person_id: string }>): Promise<void> {
+  for (const t of tenants) {
+    await adminPool.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business') ON CONFLICT DO NOTHING", [t.tenant_id]);
+    await adminPool.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1) ON CONFLICT DO NOTHING", [t.person_id]);
+    await adminPool.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, 'owner') ON CONFLICT DO NOTHING", [t.person_id, t.tenant_id]);
+  }
+}
+
+/** Kjører `fn` i en transaksjon med tenant-konteksten satt (`SET LOCAL`), slik `withTenantTransaction` gjør det. */
+export async function inTenantTx<T>(client: pg.ClientBase, tenant: string | null, fn: () => Promise<T>): Promise<T> {
+  await client.query("BEGIN");
+  try {
+    if (tenant !== null) await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenant]);
+    const r = await fn();
+    await client.query("COMMIT");
+    return r;
+  } catch (e) {
+    await client.query("ROLLBACK");
+    throw e;
+  }
+}
+
+export interface DbFailure {
+  readonly code: string | undefined;
+  readonly message: string;
+}
+
+/** Kjører en spørring i et savepoint (en feil forgifter ikke transaksjonen) og returnerer feilen eller null. */
+export async function tryQuery(client: pg.ClientBase, sql: string, params: unknown[] = []): Promise<DbFailure | null> {
+  await client.query("SAVEPOINT attempt");
+  try {
+    await client.query(sql, params);
+    await client.query("RELEASE SAVEPOINT attempt");
+    return null;
+  } catch (e) {
+    await client.query("ROLLBACK TO SAVEPOINT attempt");
+    const err = e as { code?: string; message: string };
+    return { code: err.code, message: err.message };
+  }
+}

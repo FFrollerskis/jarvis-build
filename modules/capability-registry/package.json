@@ -1,0 +1,26 @@
+{
+  "name": "@jarvis/capability-registry",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WP-EV18 (HF2 EV-18 del a): registeret over lærte evner (skills) med livssyklus DISCOVERED..DEPRECATED, kodevakt, hash-kjedet logg per tenant, lese-flate for HF6 og seeding av eksisterende verktøy. DORMANT: ingen importør i apps/*.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./writer": "./src/writer.ts"
+  },
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "dependencies": {
+    "@jarvis/contracts": "workspace:*",
+    "@jarvis/core": "workspace:*",
+    "pg": "^8.16.3",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@jarvis/connector-sdk": "workspace:*",
+    "@jarvis/model-gateway": "workspace:*",
+    "@jarvis/self-modification": "workspace:*",
+    "@jarvis/tool-gateway": "workspace:*",
+    "@types/pg": "^8.15.6",
+    "embedded-postgres": "16.14.0-beta.17"
+  }
+}

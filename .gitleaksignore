@@ -273,3 +273,8 @@ e26f6c796b77167daad6b316ca1905ea4050f442:modules/tool-gateway/test/mc5a-infisica
 # Begge er endret i senere commits (kun den siste tilstanden er ren), men gitleaks skanner hele historikken og de opprinnelige commit-ene er en del av grenens publiserte historikk (aldri force push).
 d821c034999b2726e2be9f1ff12c33710fd5b2f1:modules/core/test/wpmc13a-channel.test.ts:generic-api-key:62
 da2faa50d5c9bff33113ddb466f79e55ff2a6a22:modules/core/test/support/mc13a-fixtures.ts:generic-api-key:18
+
+# WP-EV18 (fiksrunde 2): en VERIFISERT falsk positiv i en testfikstur (regelen generic-api-key). Verifisert manuelt: ingen nokkel, token eller passord her.
+#  - modules/capability-registry/test/wpev18-fix2-store.test.ts (commit 753574b2, linje 12): en markorkonstant kalt «SECRET» med en nøytral testtekst som beviser at en databasefeil aldri gjengis i en registerfeil.
+# Konstanten er omdopt (DB_TEXT) i senere commit (kun den siste tilstanden er ren), men gitleaks skanner hele historikken og den opprinnelige commiten er en del av grenens publiserte historikk (aldri force push).
+753574b243203a31712c4602b346b6d270613927:modules/capability-registry/test/wpev18-fix2-store.test.ts:generic-api-key:12
