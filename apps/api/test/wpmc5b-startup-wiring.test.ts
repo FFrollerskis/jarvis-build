@@ -2,6 +2,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { VAULT_ENVIRONMENTS, vaultV2ConfigProblems } from "@jarvis/contracts";
+import { SecretRefRegistry } from "@jarvis/core";
 import { FakeOrgVaultReader, InMemoryMachineIdentityProvider } from "@jarvis/core/testing";
 import { InfisicalOrgVaultReader, InfisicalSecretProvider } from "@jarvis/tool-gateway";
 import { startMc3Db, type Mc3Db } from "../../../modules/core/test/support/wpmc3-fix1-db.ts";
@@ -91,6 +92,16 @@ describe("B: flagg AV", () => {
       expect(Object.isFrozen(rt)).toBe(true);
       expect(Object.isFrozen(rt.gateway)).toBe(true);
     }
+  });
+
+  it("rotasjonsmalingen er en no-op med flagget AV: ran=false og ingenting er lest eller rapportert (poolen er en bombe)", async () => {
+    const rt = await startVaultV2({ pool: explode, processKind: "api", env: {} });
+    expect(rt).toBe(VAULT_V2_OFF);
+    expect(await rt.rotationSweep("tenant-a")).toEqual({ ran: false, assessed: 0, reported: 0, already_reported: 0, failed: null });
+    expect(rt.credentialAges).toBeUndefined();
+    expect(rt.resolver).toBeUndefined();
+    expect(rt.environment).toBeUndefined();
+    expect(rt.mode).toBe("off");
   });
 
   it("bindLegacyProvider er en no-op med flagget AV: leserens miljo er uendret (differensial mot en ubundet leser)", () => {
@@ -202,6 +213,40 @@ describe("D: observe og enforce", () => {
     await expect(vaultV2OrExit(missing, "api", { [FLAG]: "observe", JARVIS_ENV: "dev" })).rejects.toThrow("exit:1");
     expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ msg: "mc_vault_v2_startup_failed_refusing_to_start", hint: expect.stringContaining("migrasjon 174") });
     expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it("migrasjonskontrollen sjekker BEGGE tabellene hver for seg: mangler secret_refs eller secret_ref_events, nektes oppstarten", async () => {
+    for (const table of ["secret_refs", "secret_ref_events"]) {
+      const partial = {
+        query: async (text: string) => {
+          if (text.includes(`FROM ${table} LIMIT 0`)) throw Object.assign(new Error(`relation "${table}" does not exist`), { code: "42P01" });
+          return { rows: [] };
+        }
+      } as never;
+      await expect(startVaultV2({ pool: partial, processKind: "api", env: { [FLAG]: "observe", JARVIS_ENV: "dev" }, log: () => undefined }), table).rejects.toThrow(`"${table}" does not exist`);
+    }
+  });
+
+  it("prosessens standard jobbklasse: api = interactive og worker = scheduled (et ref som kun tillater scheduled loeses av workeren, aldri av api, og omvendt)", async () => {
+    const t = "tenant-jobclass";
+    await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'JobClass', 'business')", [t]);
+    const registry = new SecretRefRegistry(db.admin);
+    const register = (name: string, classes: string[]) =>
+      registry.register({ tenant_id: t, environment: "dev", purpose: "payments", vault_locator: `orgs/${t}/dev/${name}`, risk_class: "D", allowed_job_classes: classes, last_rotated_at: new Date().toISOString() }, "person:owner-1");
+    const schedulerOnly = await register("SCHED_ONLY", ["scheduled"]);
+    const apiOnly = await register("INTER_ONLY", ["interactive"]);
+    const fixture = ["fx", String(Date.now())].join("-");
+    const vault = new FakeOrgVaultReader("dev");
+    vault.set(`orgs/${t}/dev/SCHED_ONLY`, fixture);
+    vault.set(`orgs/${t}/dev/INTER_ONLY`, fixture);
+    const resolveAs = async (kind: "api" | "worker", refId: string): Promise<string> => {
+      const rt = await startVaultV2({ pool: db.app, processKind: kind, env: { [FLAG]: "enforce", JARVIS_ENV: "dev" }, vault, identity: new InMemoryMachineIdentityProvider(), log: () => undefined });
+      return (await rt.resolver!.resolve({ credentialRef: refId, identity: { tenant_id: t, person_id: "person-1" } })).kind;
+    };
+    expect(await resolveAs("worker", schedulerOnly.secret_ref_id)).toBe("value");
+    expect(await resolveAs("api", schedulerOnly.secret_ref_id)).toBe("denied");
+    expect(await resolveAs("api", apiOnly.secret_ref_id)).toBe("value");
+    expect(await resolveAs("worker", apiOnly.secret_ref_id)).toBe("denied");
   });
 
   it("signalmottakeren i produksjon logger kun faste koder og id-er", () => {

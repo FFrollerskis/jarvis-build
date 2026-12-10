@@ -52,6 +52,9 @@ describe("isMeasuredCredentialAge: strenge former (en kilde som svarer feil gir 
     ["rows 0", age({ rows: 0 })], ["rows for stor", age({ rows: 100_001 })], ["rows ikke heltall", age({ rows: 1.5 })],
     ["special status med kalenderklasse", age({ status: "special", deadline: null, max_age_days: null, age_days: null })],
     ["special klasse med kalenderstatus", age({ risk_class: "special" })],
+    // reglene om klasse <-> status alene (de andre feltene er konsistente med den ENE vinkelen, sa bare klasse/status-regelen kan avvise dem)
+    ["special klasse med kalenderstatus og tomme kalenderfelt", age({ risk_class: "special", status: "ok", max_age_days: null, deadline: null, age_days: null })],
+    ["kalenderklasse med status special og fulle kalenderfelt", age({ status: "special" })],
     ["special med frist", age({ status: "special", risk_class: "special", deadline: iso(NOW.getTime()), max_age_days: null, age_days: null })],
     ["special med maks-alder", age({ status: "special", risk_class: "special", deadline: null, max_age_days: 90, age_days: null })],
     ["special med alder", age({ status: "special", risk_class: "special", deadline: null, max_age_days: null, age_days: 5 })],

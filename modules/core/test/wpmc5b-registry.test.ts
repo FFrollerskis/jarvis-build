@@ -223,6 +223,25 @@ describe("hendelsesstyrt rotasjon (K6)", () => {
     expect(await codeOf(registry.failRotation(A, row.secret_ref_id, OWNER))).toBe("transition_illegal");
   });
 
+  it("en rotasjon kan bare MISLYKKES mens den pagar: failRotation pa et aktivt ref er ulovlig (tilstandsmaskinen alene ville latt active > rotation_required passere)", async () => {
+    const row = await registry.register(input(), OWNER);
+    expect(await codeOf(registry.failRotation(A, row.secret_ref_id, OWNER))).toBe("transition_illegal");
+    expect((await registry.get(A, row.secret_ref_id))!.status).toBe("active");
+    expect((await registry.events(A, row.secret_ref_id)).map((e) => e.event_type)).toEqual(["registered"]);
+  });
+
+  it("requireRotationFor treffer ogsa refs MIDT i en rotasjon (rotating > rotation_required): kravet gjelder den nye verdien", async () => {
+    const t = "tenant-bulk-rotating";
+    await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'BulkRotating', 'business')", [t]);
+    const active = await registry.register(input({ tenant_id: t, vault_locator: `orgs/${t}/prod/BULKR_1` }), OWNER);
+    const rotating = await registry.register(input({ tenant_id: t, vault_locator: `orgs/${t}/prod/BULKR_2` }), OWNER);
+    await registry.startRotation(t, rotating.secret_ref_id, OWNER);
+    expect(await registry.requireRotationFor({ tenant_id: t, trigger: "offboarding" }, SYSTEM)).toEqual({ matched: 2, changed: 2 });
+    expect((await registry.get(t, active.secret_ref_id))!.status).toBe("rotation_required");
+    expect((await registry.get(t, rotating.secret_ref_id))!.status).toBe("rotation_required");
+    expect((await registry.events(t, rotating.secret_ref_id)).map((e) => e.event_type)).toEqual(["registered", "rotation_started", "rotation_failed"]);
+  });
+
   it("requireRotationFor treffer kun levende refs som passer filteret", async () => {
     const t = "tenant-bulk";
     await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'Bulk', 'business')", [t]);
@@ -270,6 +289,11 @@ describe("rotasjonsforlopet og avvikling", () => {
     const row = await registry.register(input({ credential_ref: "GOV_NAME_X" }), OWNER);
     expect(await codeOf(registry.revoke(A, row.secret_ref_id, "no_longer_needed", OWNER))).toBe("reason_invalid");
     expect(await codeOf(registry.revoke(A, row.secret_ref_id, "tekst" as never, OWNER))).toBe("reason_invalid");
+    // eierens egen beslutning er en lovlig arsak til tilbakekalling (ikke bare en utloser), men `superseded` hører til avvikling
+    expect(await codeOf(registry.revoke(A, row.secret_ref_id, "superseded", OWNER))).toBe("reason_invalid");
+    const decided = await registry.register(input(), OWNER);
+    expect((await registry.revoke(A, decided.secret_ref_id, "owner_decision", OWNER)).row.status).toBe("revoked");
+    expect((await registry.events(A, decided.secret_ref_id)).map((e) => e.reason_code)).toEqual(["registered", "owner_decision"]);
     expect((await registry.revoke(A, row.secret_ref_id, "leak", OWNER)).changed).toBe(true);
     expect((await registry.revoke(A, row.secret_ref_id, "leak", OWNER)).changed).toBe(false);
     expect((await auditRows("vault.ref_revoked")).filter((a) => a.payload["secret_ref_id"] === row.secret_ref_id).length).toBe(1);
@@ -306,6 +330,9 @@ describe("rotasjonsvurdering og kalenderforfall (K6, mater EV-17)", () => {
     expect((await auditRows("vault.rotation_overdue", t)).length).toBe(3);
     expect(signals.signals.slice(before).map((s) => [s.kind, s.code])).toEqual([["rotation_overdue", "overdue"], ["rotation_overdue", "stale"], ["rotation_overdue", "stale"]]);
     expect(await registry.sweepOverdue(t, NOW)).toEqual({ assessed: 6, reported: 0, already_reported: 3 });
+    // vinduet er 24 timer pa vurderingsklokken: 23 timer senere er det fortsatt meldt, 25 timer senere meldes det pa nytt
+    expect(await registry.sweepOverdue(t, new Date(NOW.getTime() + 23 * 3_600_000))).toEqual({ assessed: 6, reported: 0, already_reported: 3 });
+    expect((await auditRows("vault.rotation_overdue", t)).length).toBe(3);
     expect(await registry.sweepOverdue(t, new Date(NOW.getTime() + 25 * 3_600_000))).toMatchObject({ reported: 3 });
     // kalenderen er en maaling, ikke en sperre: ingen statusendring
     for (const r of [overdue, stale, unknown]) expect((await registry.get(t, r.secret_ref_id))!.status).toBe("active");

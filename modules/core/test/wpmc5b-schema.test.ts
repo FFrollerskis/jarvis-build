@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import pg from "pg";
 import {
   RESOLVER_DENIAL_CODES, SECRET_REF_EVENT_TYPES, SECRET_REF_REASON_CODES, SECRET_REF_STATUSES, VAULT_ENVIRONMENTS, VAULT_JOB_CLASSES, VAULT_RISK_CLASSES, secretRefEventTypeFor
 } from "@jarvis/contracts";
-import { withTenantTransaction } from "../src/index.ts";
+import { runMigrations, withTenantTransaction } from "../src/index.ts";
 import { startMc3Db, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
 
 /**
@@ -180,6 +181,11 @@ describe("B: CHECK-ene avviser hver ugyldig registrering", () => {
     ["lokator med ..", { locator: "orgs/tenant-a/prod/a..b" }], ["lokator absolutt", { locator: "/orgs/tenant-a/prod/K" }], ["lokator med prosent", { locator: "orgs/tenant-a/prod/%2e" }], ["lokator med blank", { locator: "orgs/tenant-a/prod/a b" }],
     ["lokator for annen tenant", { locator: "orgs/tenant-b/prod/K" }], ["lokator for annet miljo", { locator: "orgs/tenant-a/dev/K" }], ["lokator med feil prefiks", { locator: "org/tenant-a/prod/K" }],
     ["lokator for lang navn", { locator: `orgs/tenant-a/prod/a${"b".repeat(64)}` }], ["lokator med 5 segmenter", { locator: "orgs/tenant-a/prod/K/x" }], ["lokator 3 segmenter", { locator: "orgs/tenant-a/prod" }],
+    // tenant-segmentet: kun smaa bokstaver, siffer, `_` og `-` (to til 64 tegn, forste tegn bokstav/siffer); CHECK-en gjelder uavhengig av om tenanten finnes (CHECK foer fremmednokkel)
+    ["lokator med STOR tenant", { tenant: "Tenant-UP", locator: "orgs/Tenant-UP/prod/K" }], ["lokator med tenant som starter med bindestrek", { tenant: "-ab", locator: "orgs/-ab/prod/K" }],
+    ["lokator med tenant pa ett tegn", { tenant: "a", locator: "orgs/a/prod/K" }], ["lokator med punktum i tenant", { tenant: "tenant.a", locator: "orgs/tenant.a/prod/K" }],
+    ["lokator med navn som starter med punktum", { locator: "orgs/tenant-a/prod/.K" }], ["lokator med navn som starter med bindestrek", { locator: "orgs/tenant-a/prod/-K" }], ["lokator med navn med pluss", { locator: "orgs/tenant-a/prod/a+b" }],
+    ["lokator med navn med omvendt skraastrek", { locator: "orgs/tenant-a/prod/a\\b" }], ["lokator som ikke slutter ved navnet", { locator: "orgs/tenant-a/prod/K\nx" }],
     ["ukjent risikoklasse", { risk: "E" }], ["liten klasse", { risk: "a" }],
     ["D over 30", { risk: "D", maxAge: 31 }], ["C over 90", { risk: "C", maxAge: 91 }], ["B over 180", { risk: "B", maxAge: 181 }], ["A over 365", { risk: "A", maxAge: 366 }],
     ["A uten frist", { risk: "A", maxAge: null }], ["D uten frist", { risk: "D", maxAge: null }], ["frist 0", { risk: "D", maxAge: 0 }], ["special med frist", { risk: "special", maxAge: 365 }],
@@ -268,6 +274,28 @@ describe("C: innsettingsvakten og kravet om hendelse (utsatt)", () => {
       }
     })(), /^23514:.*secret_ref_status_change_without_event/);
     expect((await db.admin.query("SELECT status FROM secret_refs WHERE secret_ref_id = $1", [ok.id])).rows[0]!.status).toBe("active");
+  });
+
+  it("en ELDRE, identisk hendelse (samme fra/til) fra en tidligere transaksjon kan ikke redde et nytt statusskifte uten egen hendelse", async () => {
+    const r = await register();
+    // active > rotation_required > active (med hendelser), slik at en hendelse med fra=active/til=rotation_required allerede finnes i historikken
+    await transition(r, "active", "rotation_required", "", [], { reason: "leak" });
+    await transition(r, "rotation_required", "active", "last_rotated_at = $4", [new Date().toISOString()], { reason: "rotation_done" });
+    expect((await db.admin.query("SELECT count(*)::int AS n FROM secret_ref_events WHERE secret_ref_id = $1 AND from_status = 'active' AND to_status = 'rotation_required'", [r.id])).rows[0]!.n).toBe(1);
+    await failsWith((async () => {
+      const c = await db.admin.connect();
+      try {
+        await c.query("BEGIN");
+        await c.query("UPDATE secret_refs SET status = 'rotation_required' WHERE secret_ref_id = $1", [r.id]);
+        await c.query("COMMIT");
+      } catch (e) {
+        await c.query("ROLLBACK");
+        throw e;
+      } finally {
+        c.release();
+      }
+    })(), /^23514:.*secret_ref_status_change_without_event/);
+    expect((await db.admin.query("SELECT status FROM secret_refs WHERE secret_ref_id = $1", [r.id])).rows[0]!.status).toBe("active");
   });
 
   it("hendelsen MA gjelde nøyaktig overgangen: feil til-status, feil fra-status, feil type og brutt kjede avvises", async () => {
@@ -525,4 +553,34 @@ describe("F: paritet mot kontraktene", () => {
     for (const from of SECRET_REF_STATUSES) for (const to of SECRET_REF_STATUSES) if (secretRefEventTypeFor(from, to) !== null) expected.push(`${from}>${to}`);
     expect(pairs).toEqual(expected.sort());
   });
+});
+
+describe("G: isolasjonen gjenhevdes mot drift FOER migrasjonen (default privileges)", () => {
+  it("en tidligere ALTER DEFAULT PRIVILEGES til jarvis_app/jarvis_definer/PUBLIC gir ingen tilgang utover lesing (og kolonne-UPDATE pa last_used_at) til runtime-rollen", async () => {
+    await db.admin.query("CREATE DATABASE jarvis_prep_mc5b");
+    const prep = new pg.Pool({ host: "127.0.0.1", port: db.port, database: "jarvis_prep_mc5b", user: "postgres", password: "pw", max: 2 });
+    prep.on("error", () => undefined);
+    try {
+      // roller er klyngeglobale (finnes fra den forste databasen); default privileges er per database og gjelder tabeller migrasjonene oppretter etterpa
+      await prep.query("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO jarvis_app, jarvis_definer, PUBLIC");
+      await runMigrations(prep);
+      for (const table of ["secret_refs", "secret_ref_events"]) {
+        for (const grantee of ["jarvis_app", "jarvis_definer"]) {
+          const priv = await prep.query("SELECT has_table_privilege($1, $2::regclass, 'INSERT,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS t, has_table_privilege($1, $2::regclass, 'UPDATE') AS u", [grantee, `public.${table}`]);
+          expect(priv.rows[0], `${grantee} pa ${table}`).toEqual({ t: false, u: false });
+        }
+        const pub = await prep.query("SELECT count(*)::int AS n FROM pg_class c, aclexplode(c.relacl) a WHERE c.oid = $1::regclass AND a.grantee = 0", [`public.${table}`]);
+        expect((pub.rows[0] as { n: number }).n, `PUBLIC pa ${table}`).toBe(0);
+        expect((await prep.query("SELECT has_table_privilege('jarvis_app', $1::regclass, 'SELECT') AS s", [`public.${table}`])).rows[0]!.s, `jarvis_app SELECT pa ${table}`).toBe(true);
+        expect((await prep.query("SELECT has_table_privilege('jarvis_definer', $1::regclass, 'SELECT') AS s", [`public.${table}`])).rows[0]!.s, `jarvis_definer SELECT pa ${table}`).toBe(false);
+        const columns = await prep.query(
+          "SELECT a.attname FROM pg_attribute a WHERE a.attrelid = $1::regclass AND a.attnum > 0 AND NOT a.attisdropped AND (has_column_privilege('jarvis_app', $1::regclass, a.attname, 'UPDATE') OR has_column_privilege('jarvis_app', $1::regclass, a.attname, 'INSERT') OR has_column_privilege('jarvis_app', $1::regclass, a.attname, 'REFERENCES')) ORDER BY 1",
+          [`public.${table}`]
+        );
+        expect(columns.rows.map((r) => r.attname), `kolonnerettigheter for jarvis_app pa ${table}`).toEqual(table === "secret_refs" ? ["last_used_at"] : []);
+      }
+    } finally {
+      await prep.end();
+    }
+  }, 240_000);
 });

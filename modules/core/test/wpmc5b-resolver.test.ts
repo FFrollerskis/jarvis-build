@@ -59,7 +59,8 @@ describe("enforce: styrt ref med verdi (f)", () => {
     expect(out).toEqual({ kind: "value", value: SECRET_VALUE });
     expect(r.vault.calls.length).toBe(1);
     expect(r.vault.calls[0]!.scope_key).toBe(resolutionScopeKey({ tenant_id: A, environment: "prod", job_class: "interactive" }));
-    expect(r.reg.touches).toEqual([{ tenantId: A, secretRefId: idOf(1) }]);
+    // grov bruksregistrering: registeret far minsteintervallet (standard 1 time), slik at `last_used_at` aldri skrives pa hvert kall
+    expect(r.reg.touches).toEqual([{ tenantId: A, secretRefId: idOf(1), minIntervalMs: 3_600_000 }]);
     expect(r.audit.ofType("vault.resolved").length).toBe(1);
     expect(r.signals.signals).toEqual([]);
     // verdien finnes ikke i noe som er revidert eller signalert
@@ -92,6 +93,8 @@ describe("enforce: styrt ref med verdi (f)", () => {
       expect(out).toEqual({ kind: "denied", reason: "credential_unavailable" });
       expect(codeOf(r, "vault.denied")).toEqual(["scope_unavailable"]);
       expect(r.audit.ofType("vault.denied")[0]!.payload["reader_code"]).toBe(failWith);
+      // kun en 401 (auth_failed) gir ET nytt forsok: enhver annen leverandorfeil er endelig etter ETT kall (ingen retry-storm mot hvelvet)
+      expect(r.vault.calls.length).toBe(1);
       expect(JSON.stringify([r.audit.entries, r.signals.signals])).not.toContain(SECRET_VALUE);
     }
     const absent = rig({ rows: [row({ vault_locator: `orgs/${A}/prod/NOT_THERE` })] });
@@ -150,6 +153,16 @@ describe("(a) tenant", () => {
     expect(out).toEqual({ kind: "denied", reason: "credential_unavailable" });
     expect(codeOf(r, "vault.denied")).toEqual(["tenant_mismatch"]);
     expect(r.vault.calls.length).toBe(0);
+  });
+
+  it("regelrekkefolgen: tenant avgjores FOR miljo, status og jobbklasse (en kryss-tenant-rad sier alltid tenant_mismatch, aldri en annen kode som avslorer noe)", async () => {
+    const variants: Array<Partial<SecretRefRow>> = [{ environment: "dev", vault_locator: `orgs/${B}/dev/B_KEY` }, { status: "revoked" }, { allowed_job_classes: ["ci"] }];
+    for (const over of variants) {
+      const r = rig({ leakCrossTenant: true, rows: [row({ tenant_id: B, vault_locator: `orgs/${B}/prod/B_KEY`, ...over })] });
+      expect(await r.resolver.resolve(request())).toEqual({ kind: "denied", reason: "credential_unavailable" });
+      expect(codeOf(r, "vault.denied")).toEqual(["tenant_mismatch"]);
+      expect(r.vault.calls.length).toBe(0);
+    }
   });
 
   it("lokatorens tenant-segment MA vaere radens og identitetens tenant (en rad rort utenom tjenesten)", async () => {
@@ -321,7 +334,28 @@ describe("enforce: infrastrukturfeil er avslag (en resolver som kaster = avslag)
       const r = rig(missing);
       expect(await r.resolver.resolve(request())).toEqual({ kind: "denied", reason: "credential_unavailable" });
       expect(codeOf(r, "vault.denied")).toEqual(["scope_unavailable"]);
+      // manglende konfigurasjon er et EGET trinn i revisjonen (ikke et hvelv- eller identitetsavslag): eieren ser hvorfor det nektes
+      expect(r.audit.ofType("vault.denied")[0]!.payload["stage"]).toBe("unconfigured");
     }
+  });
+
+  it("en ukjent feil UTENFOR registeroppslaget (en rad rort utenom tjenesten, en manglende identitet) er avslag i enforce og legacy i observe: aldri et kast, aldri en apning", async () => {
+    const broken: Array<Partial<SecretRefRow>> = [{ allowed_job_classes: undefined as never }, { allowed_job_classes: null as never }];
+    for (const over of broken) {
+      const enforce = rig({ rows: [row(over)] });
+      await expect(enforce.resolver.resolve(request())).resolves.toEqual({ kind: "denied", reason: "credential_unavailable" });
+      expect(enforce.vault.calls.length).toBe(0);
+      expect(enforce.identity.acquireCalls).toBe(0);
+      const observe = rig({ mode: "observe", rows: [row(over)] });
+      await expect(observe.resolver.resolve(request())).resolves.toEqual({ kind: "legacy" });
+      expect(observe.vault.calls.length).toBe(0);
+    }
+    // en forespørsel uten identitet kan aldri løse noe (kastet ligger FØR registeret og er fanget av ytterste lag)
+    const noIdentity = rig();
+    await expect(noIdentity.resolver.resolve({ credentialRef: idOf(1) } as unknown as OrgCredentialRequest)).resolves.toEqual({ kind: "denied", reason: "credential_unavailable" });
+    const noIdentityObserve = rig({ mode: "observe" });
+    await expect(noIdentityObserve.resolver.resolve({ credentialRef: idOf(1) } as unknown as OrgCredentialRequest)).resolves.toEqual({ kind: "legacy" });
+    expect(noIdentity.vault.calls.length).toBe(0);
   });
 
   it("resolveren kaster aldri: registeret, identiteten, signalet og revisjonen kan alle kaste", async () => {

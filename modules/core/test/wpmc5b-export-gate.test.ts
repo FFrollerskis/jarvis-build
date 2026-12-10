@@ -148,6 +148,25 @@ describe("den lukkede allowlisten", () => {
     const dropped = EXPORT_ALLOWLIST.map((t) => (t.table === "tenants" ? { ...t, columns: t.columns.slice(0, 2) } : t));
     expect(allowlistDigest(dropped)).not.toBe(digest);
     expect(allowlistDigest(EXPORT_ALLOWLIST.slice(0, 2))).not.toBe(digest);
+    // HVERT felt i avtrykket er med (en endring i regulaert uttrykk, nullbarhet, type, pseudonymtype, heltallsgrense, erstatning, enum-rekkefolge, vilkaar, sortering eller tabellrekkefolge gir et nytt avtrykk)
+    type Table = (typeof EXPORT_ALLOWLIST)[number];
+    type Column = Table["columns"][number];
+    const tweak = (table: string, column: string, patch: (c: Column) => Partial<Column>): Table[] =>
+      EXPORT_ALLOWLIST.map((t) => (t.table === table ? { ...t, columns: t.columns.map((c) => (c.name === column ? { ...c, ...patch(c) } : c)) } : t));
+    const variants: Array<[string, readonly Table[]]> = [
+      ["regulaert uttrykk", tweak("organizations", "jurisdiction", (c) => ({ treatment: { ...c.treatment, re: /^[A-Z]{3}$/ } as never }))],
+      ["nullbarhet", tweak("organizations", "jurisdiction", (c) => ({ nullable: !c.nullable }))],
+      ["kolonnetype", tweak("tenants", "created_at", () => ({ type: "text" }))],
+      ["pseudonymtype", tweak("people", "display_name", () => ({ treatment: { t: "pseudonym", kind: "org_name" } }))],
+      ["heltallsgrense", tweak("person_tenants", "membership_epoch", (c) => ({ treatment: { ...c.treatment, max: 999 } as never }))],
+      ["erstatning", tweak("person_tenants", "status_reason", () => ({ treatment: { t: "remove", replacement: "[annet]" } }))],
+      ["enum-rekkefolge", tweak("person_tenants", "role", () => ({ treatment: { t: "enum", values: ["member", "owner", "delegate"] } }))],
+      ["vilkaar", EXPORT_ALLOWLIST.map((t) => (t.table === "organizations" ? { ...t, scope: "tenant_id = $1 AND true" } : t))],
+      ["sortering", EXPORT_ALLOWLIST.map((t) => (t.table === "organizations" ? { ...t, order_by: "name" } : t))],
+      ["tabellrekkefolge", [...EXPORT_ALLOWLIST].reverse()]
+    ];
+    for (const [name, list] of variants) expect(allowlistDigest(list), name).not.toBe(digest);
+    expect(allowlistDigest([...EXPORT_ALLOWLIST])).toBe(digest);
   });
 
   it("describeAllowlist viser hver kolonne og dens behandling (til eierens oversikt), aldri data", () => {
@@ -242,6 +261,19 @@ describe("pseudonymisering", () => {
     expect(() => pz.make("person_id", "p1")).toThrow("pseudonymizer_destroyed");
     pz.destroy(); // idempotent
     expect(() => new Pseudonymizer(SALT_A).make("person_id", "")).toThrow("pseudonym_value_invalid");
+  });
+
+  it("destroy() NULLSTILLER selve noekkelminnet (ikke bare referansen): bufferen som HMAC-en fikk er nuller etterpaa, og kallerens salt er uberort", () => {
+    const callerSalt = Buffer.alloc(32, 9);
+    let seen: Buffer | null = null;
+    const pz = new Pseudonymizer(callerSalt, { digest: (key, kind, value) => { seen = key; return createHash("sha256").update(kind).update(value).digest("hex"); } });
+    pz.make("person_id", "p1");
+    expect(seen).not.toBeNull();
+    expect((seen as unknown as Buffer).some((b) => b !== 0)).toBe(true);
+    expect(seen).not.toBe(callerSalt); // en KOPI: kallerens egen buffer er kallerens ansvar (nullstilles av kallerens finally)
+    pz.destroy();
+    expect((seen as unknown as Buffer).every((b) => b === 0)).toBe(true);
+    expect(callerSalt.every((b) => b === 9)).toBe(true);
   });
 
   it("en kollisjon (to ulike verdier, samme pseudonym) feller hele eksporten i stedet for aa slaa to sammen", () => {
@@ -377,6 +409,15 @@ describe("eksport mot en ekte prod-lignende database", () => {
     expect((await src.admin.query("SELECT (SELECT count(*) FROM audit_events)::int AS a, (SELECT count(*) FROM tenants)::int AS t, (SELECT count(*) FROM people)::int AS p")).rows[0]).toEqual(before);
   });
 
+  it("eksport-id-en har en fast form (exp_ + 32 hex): en annen form avvises FOR noe leses (den havner i filen, revisjonen og import-bekreftelsen)", async () => {
+    for (const bad of ["", "exp_zz", "bad id with spaces", `exp_${"G".repeat(32)}`, `exp_${"a".repeat(31)}`, `exp_${"a".repeat(33)}`, `EXP_${"a".repeat(32)}`]) {
+      const r = await refusal(build({ export_id: bad }));
+      expect(r.code, bad).toBe("artifact_invalid");
+      expect(r.detail, bad).toEqual(["export_id"]);
+    }
+    expect((await build({ export_id: `exp_${"0123456789abcdef".repeat(2)}` })).summary.export_id).toBe(`exp_${"0123456789abcdef".repeat(2)}`);
+  });
+
   it("en personlig tenant og en ukjent tenant kan ikke eksporteres (tenant_not_exportable / tenant_not_found)", async () => {
     expect((await refusal(build({ tenant_id: PERSONAL_TENANT }))).code).toBe("tenant_not_exportable");
     expect((await refusal(build({ tenant_id: "tenant-finnes-ikke" }))).code).toBe("tenant_not_found");
@@ -440,6 +481,24 @@ describe("skanneren: siste sperre over hele utdata (hemmelighet og PII)", () => 
     expect(r?.message).not.toContain(token);
   });
 
+  it("en pseudonymkolonne skannes OGSA nar verdien ikke er et syntetisk pseudonym: en ekte e-post eller et telefonnummer i en id-kolonne feller eksporten; et syntetisk pseudonym gjor det ikke", () => {
+    const real = ["ola", "firma.no"].join("@");
+    const withColumn = (column: string, value: unknown): ExportRefusal | null => {
+      try {
+        scanSanitizedExport(tablesWith((rows) => { (rows[0] as Record<string, unknown>)[column] = value; }));
+        return null;
+      } catch (e) {
+        return e as ExportRefusal;
+      }
+    };
+    expect(withColumn("person_id", real)?.code).toBe("pii_detected");
+    expect(withColumn("person_id", real)?.detail[0]).toBe("person_tenants.person_id");
+    expect(withColumn("tenant_id", "+47 912 34 567")?.code).toBe("pii_detected");
+    expect(withColumn("tenant_id", ["ghp", "abcdefghijklmnopqrstuvwxyz0123456789"].join("_"))?.code).toBe("secret_detected");
+    expect(withColumn("person_id", "person-x0123456789ab")).toBeNull();
+    expect(withColumn("tenant_id", "tenant-x0123456789ab")).toBeNull();
+  });
+
   it("hver PII-type feller eksporten (pii_detected): e-post, telefon, organisasjonsnummer, personnummer/kontonummer, kortnummer og IBAN", () => {
     const cases: Array<[string, string]> = [
       ["email", ["ola", "firma.no"].join("@")], ["phone", "+47 912 34 567"], ["phone2", "912 34 567"], ["org_number", "987654321"], ["national_id_or_account", "01019912345"], ["card_number", "4111 1111 1111 1111"],
@@ -460,6 +519,13 @@ describe("skanneren: siste sperre over hele utdata (hemmelighet og PII)", () => 
     expect(detectPii("+47 912 34 567").map((f) => f.kind)).toEqual(["phone"]);
     expect(detectPii(["ola", "firma.no"].join("@")).map((f) => f.kind)).toEqual(["email"]);
     expect(detectPii("ingenting her, bare 12 og 345").map((f) => f.kind)).toEqual([]);
+    // grensene: 7 sifre er ingenting, 8 og 12 sifre er telefon (9 og 11 sammenhengende er org.nr./personnummer), 13-19 er kortnummer, 20 sifre er igjen en telefon-/tallrad
+    expect(detectPii("1234567").map((f) => f.kind)).toEqual([]);
+    expect(detectPii("12345678").map((f) => f.kind)).toEqual(["phone"]);
+    expect(detectPii("123456789012").map((f) => f.kind)).toEqual(["phone"]);
+    expect(detectPii("1234567890123").map((f) => f.kind)).toEqual(["card_number"]);
+    expect(detectPii("1234567890123456789").map((f) => f.kind)).toEqual(["card_number"]);
+    expect(detectPii("12345678901234567890").map((f) => f.kind)).toEqual(["phone"]);
   });
 
   it("syntetiske verdier og typede kolonner gir IKKE falske positive (selv ikke hex-rader som ligner telefonnumre)", () => {
@@ -471,9 +537,22 @@ describe("skanneren: siste sperre over hele utdata (hemmelighet og PII)", () => 
     expect(detectPii("a@b.example").map((f) => f.kind)).toEqual(["email"]);
     // pseudonymer fra en helt ekte kjoring (flere hundre) har aldri gitt et funn
     const pz = new Pseudonymizer(randomBytes(32));
+    let made = 0;
     for (let i = 0; i < 600; i += 1) {
-      for (const kind of PSEUDONYM_KINDS) expect(isSyntheticPseudonym(kind, pz.make(kind, `verdi-${i}`))).toBe(true);
+      for (const kind of PSEUDONYM_KINDS) {
+        let pseudonym: string;
+        try {
+          pseudonym = pz.make(kind, `verdi-${i}`);
+        } catch (err) {
+          // kontonummer har kun 10^6 mulige pseudonymer (6 frie sifre): 600 tilfeldige verdier kolliderer i ca. 16 % av kjoringene (bursdagsparadokset). En kollisjon er et AVSLAG (aldri en stille sammenslaing, testet separat), ikke et PII-funn: hopp over
+          if (err instanceof PseudonymCollisionError) continue;
+          throw err;
+        }
+        made += 1;
+        expect(isSyntheticPseudonym(kind, pseudonym)).toBe(true);
+      }
     }
+    expect(made).toBeGreaterThan(PSEUDONYM_KINDS.length * 500);
     // tidsstempel-kolonner skannes ikke som tekst (en dato ligner ellers et telefonnummer)
     expect(() => scanSanitizedExport(tablesWith((rows) => { (rows[0] as Record<string, unknown>)["updated_at"] = "2026-12-01T12:00:00.000Z"; (rows[0] as Record<string, unknown>)["membership_epoch"] = 12345678901; }))).not.toThrow();
   });

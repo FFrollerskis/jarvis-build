@@ -78,10 +78,11 @@ ALTER TABLE secret_refs FORCE ROW LEVEL SECURITY;
 CREATE POLICY secret_refs_tenant ON secret_refs
   USING (tenant_id = current_setting('jarvis.tenant_id', true))
   WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
--- Runtime-rollen: SELECT og kolonne-UPDATE KUN pa `last_used_at`. Aldri INSERT/DELETE/TRUNCATE/REFERENCES/TRIGGER (registrering, statusskifte og avvikling er admin-/CLI-handlinger). REVOKE er eksplisitt (og en no-op i dag).
+-- Runtime-rollen: SELECT og kolonne-UPDATE KUN pa `last_used_at`. Aldri INSERT/DELETE/TRUNCATE/REFERENCES/TRIGGER (registrering, statusskifte og avvikling er admin-/CLI-handlinger). Drift-vern (samme monster som MC5a): ALT fjernes fra PUBLIC og fra appens/definer-rollene FOER de to tillatte rettighetene gis, sa en tidligere `ALTER DEFAULT PRIVILEGES` aldri kan gi bredere tilgang (en no-op uten drift).
+REVOKE ALL ON TABLE secret_refs FROM PUBLIC;
+REVOKE ALL ON TABLE secret_refs FROM jarvis_app, jarvis_definer;
 GRANT SELECT ON secret_refs TO jarvis_app;
 GRANT UPDATE (last_used_at) ON secret_refs TO jarvis_app;
-REVOKE INSERT, DELETE, TRUNCATE, REFERENCES, TRIGGER ON secret_refs FROM jarvis_app;
 
 -- jarvis-class: secret_ref_events ORG_OWNED
 CREATE TABLE secret_ref_events (
@@ -127,9 +128,10 @@ ALTER TABLE secret_ref_events FORCE ROW LEVEL SECURITY;
 CREATE POLICY secret_ref_events_tenant ON secret_ref_events
   USING (tenant_id = current_setting('jarvis.tenant_id', true))
   WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
--- Runtime-rollen: KUN lesing. Hendelsene skrives av admin-/CLI-banen i samme transaksjon som statusskiftet.
+-- Runtime-rollen: KUN lesing. Hendelsene skrives av admin-/CLI-banen i samme transaksjon som statusskiftet. Samme drift-vern: ALT fjernes fra PUBLIC og fra appens/definer-rollene FOER lesingen gis.
+REVOKE ALL ON TABLE secret_ref_events FROM PUBLIC;
+REVOKE ALL ON TABLE secret_ref_events FROM jarvis_app, jarvis_definer;
 GRANT SELECT ON secret_ref_events TO jarvis_app;
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON secret_ref_events FROM jarvis_app;
 
 -- Historikken kan aldri endres eller slettes, heller ikke av admin eller en superbruker uten a avsla triggeren eksplisitt.
 CREATE FUNCTION jarvis_secret_ref_events_append_only() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$

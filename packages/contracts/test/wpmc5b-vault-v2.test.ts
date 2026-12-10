@@ -117,6 +117,24 @@ describe("lokator (K2e/K3e)", () => {
     expect(parseVaultLocator(raw)).toEqual({ ok: false, code: "locator_invalid" });
   });
 
+  it("hver ASCII-tegnklasse: kun [A-Za-z0-9._-] er lov i navnet, kun [a-z0-9_-] i tenant-segmentet, og INGEN tegn kan stå inne i miljøsegmentet (ingen enkeltkategori er glemt)", () => {
+    const inName = /[A-Za-z0-9._-]/;
+    const inTenant = /[a-z0-9_-]/;
+    for (let code = 0; code < 128; code += 1) {
+      const c = String.fromCharCode(code);
+      expect(parseVaultLocator(`orgs/tenant-a/prod/a${c}b`).ok, `navn med tegn ${code}`).toBe(inName.test(c));
+      expect(parseVaultLocator(`orgs/tenant${c}a/prod/x`).ok, `tenant med tegn ${code}`).toBe(inTenant.test(c));
+      expect(parseVaultLocator(`orgs/tenant-a/pr${c}od/x`).ok, `miljo med tegn ${code}`).toBe(false);
+      expect(parseVaultLocator(`or${c}gs/tenant-a/prod/x`).ok, `prefiks med tegn ${code}`).toBe(false);
+    }
+    // ikke-ASCII (latin-1, bredt, kombinerende, retningsstyring) er aldri lov, hverken i navn, tenant eller miljo
+    for (const cp of [0xa0, 0xe6, 0xf8, 0x2044, 0xff0f, 0x0301, 0x202e, 0x200b]) {
+      const c = String.fromCodePoint(cp);
+      expect(parseVaultLocator(`orgs/tenant-a/prod/a${c}b`).ok, `navn med kodepunkt ${cp}`).toBe(false);
+      expect(parseVaultLocator(`orgs/tenant${c}a/prod/x`).ok, `tenant med kodepunkt ${cp}`).toBe(false);
+    }
+  });
+
   it("lengdetaket er noyaktig 200 tegn (grense +-1)", () => {
     // `orgs/` (5) + tenant + `/` + miljo + `/` + navn. 5 + 2 + 1 + 3 + 1 = 12 faste; navn kan maks vaere 64, saa 200 nas aldri via navnet alene: bevis taket via en hjelpe-sjekk av konstanten og en lang streng.
     expect(VAULT_LOCATOR_MAX_LENGTH).toBe(200);

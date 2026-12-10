@@ -134,6 +134,13 @@ describe("measureCredentialAges: flere rader bak samme tilkobling (den verste vi
     const idHigh = row({ risk_class: "C", last_rotated_at: ago(100), purpose: "highid", secret_ref_id: "sref_zzzzzzzzzzzzzzzzzzzzzzzzzz" });
     // samme frist og rang: resultatet er det samme uansett rekkefolge (deterministisk)
     expect(measureCredentialAges([idHigh, idLow], [subject("stripe")], NOW).get("stripe")).toEqual(measureCredentialAges([idLow, idHigh], [subject("stripe")], NOW).get("stripe"));
+    // samme rang og samme frist, men ULIKT innhold (klasse A med egen frist pa 30 d mot klasse D): den laveste id-en vinner, uansett rekkefolge (to identiske rader kan ikke vise valget)
+    const a30 = (id: string): SecretRefRow => row({ risk_class: "A", rotation_max_age_days: 30, last_rotated_at: ago(40), secret_ref_id: id });
+    const d30 = (id: string): SecretRefRow => row({ risk_class: "D", last_rotated_at: ago(40), secret_ref_id: id });
+    const lowA = [a30("sref_aaaaaaaaaaaaaaaaaaaaaaaaaa"), d30("sref_zzzzzzzzzzzzzzzzzzzzzzzzzz")];
+    const lowD = [a30("sref_zzzzzzzzzzzzzzzzzzzzzzzzzz"), d30("sref_aaaaaaaaaaaaaaaaaaaaaaaaaa")];
+    for (const rows of [lowA, [...lowA].reverse()]) expect(measureCredentialAges(rows, [subject("stripe")], NOW).get("stripe")).toMatchObject({ risk_class: "A", soon_hours: 720, status: "overdue" });
+    for (const rows of [lowD, [...lowD].reverse()]) expect(measureCredentialAges(rows, [subject("stripe")], NOW).get("stripe")).toMatchObject({ risk_class: "D", soon_hours: 168, status: "overdue" });
   });
 
   it("rows teller ALLE levende rader bak tilkoblingen (ogsa de som treffer pa statisk ref), ikke bare den verste", () => {

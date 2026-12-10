@@ -41,7 +41,7 @@ export class MemoryVaultAuditSink implements VaultAuditSink {
 /** Et register i minnet. `leakCrossTenant` returnerer en rad uansett tenant (simulerer en RLS-feilkonfigurasjon: beviser det andre laget, den eksplisitte tenant-sjekken). */
 export class FakeSecretRefReader implements SecretRefReader {
   readonly rows = new Map<string, SecretRefRow>();
-  readonly touches: Array<{ tenantId: string; secretRefId: string }> = [];
+  readonly touches: Array<{ tenantId: string; secretRefId: string; minIntervalMs: number }> = [];
   lookups = 0;
   failLookups = false;
   touchResult = true;
@@ -66,8 +66,8 @@ export class FakeSecretRefReader implements SecretRefReader {
     }
     return Promise.resolve(null);
   }
-  touchUse(tenantId: string, secretRefId: string): Promise<boolean> {
-    this.touches.push({ tenantId, secretRefId });
+  touchUse(tenantId: string, secretRefId: string, minIntervalMs: number): Promise<boolean> {
+    this.touches.push({ tenantId, secretRefId, minIntervalMs });
     return Promise.resolve(this.touchResult);
   }
 }
