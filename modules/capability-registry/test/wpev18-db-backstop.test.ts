@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CAPABILITY_ACTOR_KINDS, CAPABILITY_STATES, capabilityChainHash, verifyCapabilityChain, type CapabilityActivationClass, type CapabilityActorKind, type CapabilityChainRow, type CapabilityOrigin, type CapabilityState } from "@jarvis/contracts";
+import { CAPABILITY_ACTOR_KINDS, CAPABILITY_STATES, capabilityChainHash, verifyCapabilityChain, type CapabilityActivationClass, type CapabilityActorKind, type CapabilityOrigin, type CapabilityState } from "@jarvis/contracts";
 import { assessEdge } from "../src/lifecycle.ts";
 import { canonicalSpecText, specHash } from "../src/skill.ts";
 import { SHA, SUITE, createRaw, evidenceOf, exportChainRaw, insertSkillRaw, insertTransitionRaw, insertVersionRaw, legalStep, nextKey, specOf, type ChainExportRow, type EvidenceKind } from "./support/raw.ts";

@@ -9,7 +9,7 @@ import type { CapabilityEventDraft, CapabilityEventPublisher } from "../src/port
 import { CapabilityLifecycleService, EventWriterPublisher } from "../src/writer.ts";
 import { FakeCatalog, SequentialIds, standardCatalogEntries } from "./support/fakes.ts";
 import { seedTenants, startRegistryDb } from "./support/db.ts";
-import { OWNER, register, step, walkTo, makeCtx, type Ctx } from "./support/harness.ts";
+import { register, step, walkTo, makeCtx, type Ctx } from "./support/harness.ts";
 
 /**
  * WP-EV18 K7 (fiks-runde 1, B-M1/B-L9/Q-A): hendelsen `CapabilityStateChanged` (HF6 App B) og en ÆRLIG konformitetstest mot det HF6-konsumenten faktisk leser. Kjeden er den ekte: tjenesten -> `EventWriterPublisher` (DX1 `appendEventV2`, en

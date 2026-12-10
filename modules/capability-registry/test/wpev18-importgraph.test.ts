@@ -53,7 +53,7 @@ describe("pakkens inngangspunkter", () => {
 
   it("lese-flaten eksporterer ingen skrive-symboler (kjøretidsnavn)", () => {
     const names = Object.keys(barrel);
-    for (const forbidden of ["CapabilityLifecycleService", "EventWriterPublisher", "baselineDigest"]) expect(names).not.toContain(forbidden);
+    for (const forbidden of ["CapabilityLifecycleService", "EventWriterPublisher", "baselineDigest", "supersedeKey", "chainIsIntact", "seedBaseline", "canonicalJson", "plainCopy", "mapDatabaseError"]) expect(names).not.toContain(forbidden);
     for (const name of names) {
       expect(name).not.toMatch(/Lifecycle|Writer|Publisher|^seed|^insert|^lock|^activate|^approve|^promote/i);
     }
