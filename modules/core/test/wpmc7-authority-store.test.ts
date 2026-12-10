@@ -160,6 +160,20 @@ describe("A. PgApproverRegistryV2", () => {
   it("en databasefeil kastes (gaten gjør den til DENY), aldri et stille «fant ingen»", async () => {
     await expect(new PgApproverRegistryV2(broken).approverFactsFor(w.actors.aOwner.device, w.tenantA)).rejects.toThrow("db_down");
   });
+
+  it("fiks-runde 2 (L-4, S20/S21): en enhet hvis person IKKE har medlemsrad (admin slettet raden; `devices` har ingen FK mot `person_tenants`) gir fakta med `membership.exists = false` og null status/epoke og tomme roller, ALDRI `undefined` (= `unknown_device`); verifikatoren avviser da som `approver_membership_missing`", async () => {
+    const member = await w.addMember(w.tenantA, "nomem", "member", ["finance"]);
+    const before = await registry().approverFactsFor(member.device, member.tenant);
+    expect(before?.membership.exists).toBe(true);
+    expect(before?.membership.status).toBe("active");
+    await db.admin.query("DELETE FROM person_tenants WHERE person_id = $1 AND tenant_id = $2", [member.person, member.tenant]);
+    const after = await registry().approverFactsFor(member.device, member.tenant);
+    expect(after, "enheten finnes fortsatt (ingen FK): fakta skal returneres").toBeDefined();
+    expect(after?.device_person_id).toBe(member.person);
+    expect(after?.membership).toMatchObject({ exists: false, status: null, epoch: null, roles: [] });
+    // en enhet som ikke finnes i det hele tatt er fortsatt `undefined` (kontroll: de to tilfellene er forskjellige)
+    expect(await registry().approverFactsFor(`${member.device}-finnes-ikke`, member.tenant)).toBeUndefined();
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

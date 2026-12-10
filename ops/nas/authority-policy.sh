@@ -6,7 +6,7 @@
 #   ops/nas/authority-policy.sh seed --tenant tenant-<slug> --kind owner|external --reason "begrunnelse" [--confirm tenant-<slug>]   # versjon 1
 #   ops/nas/authority-policy.sh publish --tenant tenant-<slug> --stdin --reason "begrunnelse" [--confirm tenant-<slug>] < policy.json  # neste versjon fra stdin
 #   ops/nas/authority-policy.sh publish --tenant tenant-<slug> --file <sti i containeren> --reason "begrunnelse" [--confirm tenant-<slug>]
-# Hvorfor via `migrate`-tjenesten: kun den har admin-databasetilgangen CLI-en trenger (api/worker har den bevisst IKKE, og runtime-rollen kan kun seede versjon 1: databasevakten i migrasjon 165) - samme argument som ops/nas/org-admin.sh.
+# Hvorfor via `migrate`-tjenesten: kun den har admin-databasetilgangen CLI-en trenger (api/worker har den bevisst IKKE, og runtime-rollen har kun SELECT på authority_policies: både seeding og publisering er admin-/CLI-handlinger, migrasjon 165) - samme argument som ops/nas/org-admin.sh.
 # --confirm må være NØYAKTIG tenant-id-en. Verdiene valideres strengt av CLI-en selv; skriptet sender hvert argument videre som ÉN streng (aldri tolket av skallet). `--stdin` kobler terminalen til containeren (docker compose run -T).
 # En ny versjon gjør utestående godkjenninger v2 under den forrige ugyldige (policy_version_mismatch): publiser når ingen godkjenning venter. Se docs/runbooks/WPMC7_AUTHORITY_V2.md.
 # Valgfritt miljø: JARVIS_ENV_FILE, JARVIS_COMPOSE_FILE.

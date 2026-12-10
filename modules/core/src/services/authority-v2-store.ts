@@ -39,7 +39,7 @@ import { clipRedacted } from "./secret-scan.ts";
  *     ikke av koden rundt. `nonce` er fortsatt PRIMARY KEY: én engangs-ID, én gang, uansett versjon og tenant.
  *   - `PgAuthorityFacts`: policyen (kontrollsum verifisert ved hver lesing) og forespørrerens roller fra et BRUKBART medlemskap.
  *   - `PgAuthorityAuditWriter`: `authority.*`-revisjon (faste felt) via den ene revisjonsskriveren (`writeAudit`: skanning, redaksjon).
- *   - `AuthorityPolicyService`: seeding/publisering av policyversjoner (append-only; runtime kan kun seede versjon 1, senere versjoner er en admin-/CLI-handling) og lesing av status/historikk.
+ *   - `AuthorityPolicyService`: seeding/publisering av policyversjoner (append-only) og lesing av status/historikk. Runtime-rollen har KUN SELECT (migrasjon 165, fiks-runde 1, A-F2): både seeding av versjon 1 og publisering av senere versjoner er en admin-/CLI-handling, og `publish` over runtime-poolen gir `insufficient_privilege`.
  *   - `PgPolicyVersionSource`: kilden MC-3 (`SessionGrantService`) binder grants til (kun i `enforce`).
  */
 

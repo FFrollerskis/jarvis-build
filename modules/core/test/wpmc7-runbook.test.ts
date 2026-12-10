@@ -415,3 +415,98 @@ describe("dokumentet følger koden", () => {
     expect(existsSync(join(ROOT, "modules/policy/src/authority-v2/in-memory.ts"))).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Fiks-runde 2 (D-497): hele ærlighetssetningene låses, og de foreldede seeding-påstandene er borte
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+describe("fiks-runde 2 (L-2): runtime-rollen har KUN SELECT; seeding og publisering er admin-/CLI-handlinger (ingen foreldet påstand om at runtime kan seede versjon 1)", () => {
+  const STALE = /runtime[^.\n]{0,40}kan kun (?:seede|opprette)|kan kun seede versjon 1|kun opprette versjon 1|runtime kan kun opprette/;
+
+  it("de fire stedene som sa det feil sier nå det samme som migrasjonen og runbooken, og ingen av dem har den gamle formuleringen", () => {
+    const store = read("modules/core/src/services/authority-v2-store.ts");
+    const script = read("ops/nas/authority-policy.sh");
+    const inventory = read("docs/security/PROCESSING_INVENTORY.md");
+    const migrationTest = read("modules/core/test/wpmc7-migration.test.ts");
+    expect(store).toContain("Runtime-rollen har KUN SELECT (migrasjon 165, fiks-runde 1, A-F2): både seeding av versjon 1 og publisering av senere versjoner er en admin-/CLI-handling, og `publish` over runtime-poolen gir `insufficient_privilege`.");
+    expect(script).toContain("runtime-rollen har kun SELECT på authority_policies: både seeding og publisering er admin-/CLI-handlinger, migrasjon 165");
+    expect(inventory).toContain("`authority_policies` er append-only (trigger i databasen, også for admin; runtime-rollen har kun SELECT: seeding og publisering er admin-/CLI-handlinger) og slettes aldri");
+    expect(migrationTest).toContain('describe("C. innsettingsvakten: monoton versjon, lukket rolleordforråd; runtime har kun SELECT (seeding og publisering er admin-/CLI-handlinger)"');
+    for (const [name, text] of Object.entries({ store, script, inventory, migrationTest, doc, migration165: read("modules/core/src/db/migrations/165_authority_policies.sql"), cli: read("apps/api/src/authority-policy-cli.ts") })) {
+      expect(text, name).not.toMatch(STALE);
+    }
+    // runbooken sier det samme i §4 og §15
+    expect(section(4)).toContain("**Runtime-rollen har KUN SELECT** (fiks-runde 1, A-F2): seeding (versjon 1) og publisering (versjon 2 og senere) er en admin-handling (policy-CLI-en, §15; `migrate`-tjenestens admin-pool)");
+    expect(section(15)).toContain("runtime-rollen har kun SELECT på `authority_policies`");
+  });
+
+  it("detektoren selv: den gamle formuleringen ville blitt funnet", () => {
+    for (const stale of ["runtime kan kun seede versjon 1", "runtime kan kun opprette versjon 1", "og runtime-rollen kan kun seede versjon 1: databasevakten"]) expect(STALE.test(stale), stale).toBe(true);
+    for (const fine of ["runtime-rollen har kun SELECT", "seeding og publisering er admin-/CLI-handlinger"]) expect(STALE.test(fine), fine).toBe(false);
+  });
+});
+
+describe("fiks-runde 2 (L-3): HELE ærlighetssetningene er låst (en omformulering til det motsatte feller testen)", () => {
+  it("§4: kontrollsummen kan regnes om av den som kan skrive til tabellen (R07), og beskyttelsen er rettighetene, ikke summen", () => {
+    expect(section(4)).toContain(
+      "så den fanger utilsiktet endring og skrivefeil, men beviser ikke hvem som skrev raden: en som kan skrive til tabellen (admin eller superbruker) kan regne ut en gyldig sum og slå av triggerne (append-only kan omgås med `session_replication_role = replica` eller `DISABLE TRIGGER`, som for repoets øvrige append-only-tabeller; runtime-rollen får `42501` på begge). Beskyttelsen mot en forfalsket policy er rettighetene (runtime har KUN SELECT, se under), ikke summen."
+    );
+  });
+
+  it("§9: forbruket sjekker IKKE `expires_at` på nytt (R13)", () => {
+    expect(section(9)).toContain("(1) forbruket sjekker IKKE `expires_at` på nytt (kun verifikatoren gjør det, som i v1; levetiden er høyst 5 minutter);");
+  });
+
+  it("§15: policyfilen må være en vanlig fil på høyst 16384 byte (R06), advarslene er ikke uttømmende, og utskriften går gjennom `terminalSafe`", () => {
+    const text = section(15);
+    expect(text).toContain("Policyfilen må være en vanlig fil på høyst 16384 byte (`apps/api/src/authority-policy-io.ts`; stdin leses med et hardt tak).");
+    expect(text).toContain("**Advarslene er IKKE uttømmende:** en policy uten advarsel er ikke bevist trygg (de dekker de kjente fellene, ikke alle kombinasjoner).");
+    expect(text).toContain("All utskrift (også feilmeldinger som gjentar et argument) går gjennom `terminalSafe` fra MC-4a (ESC, retningsstyring og usynlige tegn vises som `\\u{hex}`), unntatt `template` som er maskinlesbar JSON.");
+    expect(text).toContain("Eier-advarslene (e) og (f) avgjøres av SELVE resolveren (den suverene eierens utfall), så de kan ikke drive fra reglene.");
+    expect(AUTHORITY_POLICY_MAX_BYTES).toBe(16_384);
+  });
+
+  it("§18: JARVIS-150 gjelder også v2-godkjenninger (R03, R11), CHECK-ene uten NOT VALID (R04) og backup-gapet (R14) er hele setninger", () => {
+    const text = section(18);
+    expect(text).toContain("En v2-godkjenning utstedt for et medlemskap som en ADMIN sletter og gjeninnfører innen godkjenningens levetid (høyst 5 minutter, `max_ttl_ms`) kan derfor forbrukes når den nye raden har samme epoke.");
+    expect(text).toContain("Kravet er en admin-handling (sletting og gjeninnsetting av medlemsraden) i et vindu på høyst 5 minutter; en vanlig suspendering, tilbakekalling, rolle-, grense- eller vindusendring øker epoken og er dekket.");
+    expect(text).toContain("Epoken bindes IKKE til radens opprettelsestid her (en varig, aldri-nullstilt teller er en MC-2-endring; ledger-raden JARVIS-150 peker på «MC-2 eller MC-7»).");
+    expect(text).toContain("(a) `166` legger til CHECK-ene uten `NOT VALID`: migrasjonen skanner `approvals` én gang under en kort, streng lås (ingen tabellomskriving; tabellen er liten, retensjon 073); akseptert.");
+    expect(text).toContain(
+      "**Ledger-notat:** `device_trust_events` og `device_posture_evidence` (begge MC-4a, migrasjon 163) står IKKE i backupen (`TIER1_TABLES` i `modules/watchdog/src/backup.ts`); det er et MC-4a-gap og er ikke rørt her (denne pakken fører det kun; forslag til en egen liten pakke: en dekningsvakt som sammenligner `TIER1_TABLES` med tabellene som er klassifisert som varige, så et slikt gap feiler en test)."
+    );
+    // og backupen har faktisk IKKE de to MC-4a-tabellene (dokumentet sier det som er sant; en dag de kommer inn skal setningen oppdateres, ikke stå igjen)
+    const backup = read("modules/watchdog/src/backup.ts");
+    const start = backup.indexOf("const TIER1_TABLES = [");
+    const arrayText = backup.slice(start, backup.indexOf("];", start)).split("\n").filter((line) => !line.trimStart().startsWith("//")).join("\n");
+    const tables = [...arrayText.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
+    expect(tables).toContain("authority_policies");
+    expect(tables).not.toContain("device_trust_events");
+    expect(tables).not.toContain("device_posture_evidence");
+  });
+
+  it("§18 (delta-reviewene): hele setningene for d396-blindsonen (I-3), DB-rammen (I-4), BackupService (I-5), de to append-only-konvensjonene (I-6), den ubrukte tjenesten (I-9) og fingeravtrykket (I-8)", () => {
+    const text = section(18);
+    for (const sentence of [
+      "dekningsvakten `d396` (B) ser kun `export class (Fake|InMemory|...)` i `src/`; `export const FakeX = class {}` ser den ikke (blindsone, identisk med main; I-3)",
+      "DB-rammen er bare en ramme (I-4): `policy_ck` og innsettingsvakten kontrollerer formatets hovedtrekk, ikke alt koden (zod strict) krever, så admin-SQL kan sette inn rader koden avviser",
+      "en slik rad leses som `unreadable` og gir DENY for klasse B-D også i en eier-tenant til policy-CLI-en publiserer en gyldig versjon (kun admin; CLI-en validerer først).",
+      "`BackupService` (alle tabeller, ikke MC-7 alene; I-5) mister µs-presisjonen i tidsstempler (JS `Date`), og `backup()` med en rolle uten BYPASSRLS gir 0 rader uten feil.",
+      "Repoet har nå TO append-only-konvensjoner (I-6): MC-13a bruker `ENABLE ALWAYS TRIGGER` mot `session_replication_role = replica`, mens MC-7 beholder ORIGIN-triggere (bypassbare for en superbruker; runtime-rollen får `42501`), og `BackupService.restore` bygger på `replica`; bevisst, men et D-forslag til lead: velg én konvensjon.",
+      "`authority-v2-wiring.ts` bygger også en `AuthorityPolicyService` på runtime-poolen (I-9): den er ubrukt der, og `publish` gir alltid `insufficient_privilege`.",
+      "`core.policy`-fingeravtrykket dekker nå også `modules/policy/src/policy-gateway.ts` (I-8; B-M1, B-M2 og B-M3 endret den)."
+    ]) expect(text, sentence).toContain(sentence);
+    expect(JSON.parse(read("config/program/components/core.policy.json")).contract.files).toContain("modules/policy/src/policy-gateway.ts");
+  });
+
+  it("§5 og §6 (fiks-runde 2): bryterlistene, stramming mot frigjøring, den ærlige kodetabellen, observabiliteten (dB-I3) og blindsonen for fritt formede objekt-noder (dB-I1)", () => {
+    const resolver = section(5);
+    expect(resolver).toContain("**Hele kodetabellen er pinnet (fiks-runde 2, dB-L4):** alle 58 interne koder (17 resolver-årsaker + 41 godkjenningskoder) med forventet klientkode står håndskrevet i `wpmc7-fix1-boundary` (`FULL_TABLE`, aldri utledet av `clientSafeAuthorityReason`)");
+    expect(resolver).toContain("grensen grovkorner KUN strenger som starter med `authority_v2_` eller `class_d_v2_`.");
+    expect(resolver).toContain("den FULLE koden står kun i `authority.denied`-revisjonen og i `policy_decisions` (sistnevnte kun med `JARVIS_POLICY_AUDIT_SINK=db`, ellers ringbufferen). Det er bevisst (B-M1), men eieren bør vite det; de fem kodene står ikke i feilkoderegisteret (kun de interne).");
+    expect(resolver).toContain("**PARTIAL:** `incidents.transition` (klasse B, eierens hendelseslivssyklus) står BEVISST utenfor listene (lead-beslutning: reversibel og ingen bryter), så en policy med klasse B = roles/deny kan nekte den.");
+    const pc1 = section(6);
+    expect(pc1).toContain("**Blindsone (fiks-runde 2, dB-I1; RG3 i mutantlisten):** 14 verktøy har fritt formede objekt-noder i skjemaet");
+    expect(pc1).toContain("en tenant-referanse nøstet i en slik node er usynlig for PC-1 (kun de fem toppnivånøklene) og for registervakten.");
+  });
+});

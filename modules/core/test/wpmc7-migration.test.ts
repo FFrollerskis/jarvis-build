@@ -203,7 +203,7 @@ describe("B. skjemaet: RLS FORCE med WITH CHECK, minste privilegium", () => {
   });
 });
 
-describe("C. innsettingsvakten: monoton versjon, lukket rolleordforråd, runtime kan kun seede", () => {
+describe("C. innsettingsvakten: monoton versjon, lukket rolleordforråd; runtime har kun SELECT (seeding og publisering er admin-/CLI-handlinger)", () => {
   it("versjon 1 kan settes inn; created_at settes av databasen (ikke av kalleren)", async () => {
     const tenant = await freshTenant("v1");
     await inTenant(admin, tenant, (c) => insertPolicy(c, tenant, 1));
@@ -353,6 +353,51 @@ describe("C. innsettingsvakten: monoton versjon, lukket rolleordforråd, runtime
       const t = await freshTenant("by");
       await inTenant(admin, t, (c) => insertPolicy(c, t, 1, { created_by: ok }));
     }
+  });
+
+  it("fiks-runde 2 (L-5, C04/C07/C09): grensene i innsettingsvakten er EKSAKTE på begge sider: policyens størrelse (32768 byte av jsonb-teksten, for ASCII og flerbyte), `system:`-merkelappen (1..32), `person:`-id-en (1..128) og digesten (nøyaktig 64 tegn)", async () => {
+    // størrelsen: lengden måles av databasen selv (jsonb-teksten, ikke JSON.stringify), og polstringen velges så ASCII lander NØYAKTIG på 32768
+    for (const [name, ch, width] of [["ASCII", "a", 1], ["to byte", "æ", 2], ["tre byte", "€", 3]] as const) {
+      const make = (n: number): AuthorityPolicy => { const p = clone(OWNER_DEFAULT_POLICY); p.approval.pad = ch.repeat(n); return p as AuthorityPolicy; };
+      const lenOf = async (n: number): Promise<number> => Number((await admin.query("SELECT octet_length($1::jsonb::text) AS n", [JSON.stringify(make(n))])).rows[0].n);
+      const base = await lenOf(0);
+      const fit = Math.floor((32_768 - base) / width);
+      const exact = base + fit * width;
+      expect(await lenOf(fit), name).toBe(exact);
+      expect(exact, `${name}: innenfor grensen`).toBeLessThanOrEqual(32_768);
+      expect(exact + width, `${name}: ett tegn over grensen`).toBeGreaterThan(32_768);
+      if (width === 1) expect(exact, "ASCII lander nøyaktig på grensen").toBe(32_768);
+      const inside = await freshTenant("sizein");
+      await inTenant(admin, inside, (c) => insertPolicy(c, inside, 1, { policy: make(fit) }));
+      const over = await freshTenant("sizeover");
+      await failsWith(admin, over, (c) => insertPolicy(c, over, 1, { policy: make(fit + 1) }), /authority_policies_policy_ck/);
+    }
+    // created_by: `system:[a-z_]{1,32}` og `person:<1..128 tegn>`
+    const accepts = async (over: Record<string, unknown>, constraint: RegExp): Promise<boolean> => {
+      const t = await freshTenant("edge");
+      try {
+        await inTenant(admin, t, (c) => insertPolicy(c, t, 1, over));
+        return true;
+      } catch (err) {
+        expect(String((err as Error).message)).toMatch(constraint);
+        return false;
+      }
+    };
+    const by = (created_by: string): Promise<boolean> => accepts({ created_by }, /authority_policies_created_by_ck/);
+    expect(await by(`system:${"a".repeat(32)}`)).toBe(true);
+    expect(await by(`system:${"a".repeat(33)}`)).toBe(false);
+    expect(await by("system:a")).toBe(true);
+    expect(await by("system:")).toBe(false);
+    expect(await by(`system:${"a_".repeat(16)}`)).toBe(true);
+    expect(await by(`person:a${"b".repeat(127)}`)).toBe(true);
+    expect(await by(`person:a${"b".repeat(128)}`)).toBe(false);
+    expect(await by("person:a")).toBe(true);
+    expect(await by("fritekst")).toBe(false);
+    // digest: nøyaktig 64 små heksadesimale tegn
+    const digest = (policy_digest: string): Promise<boolean> => accepts({ policy_digest }, /authority_policies_digest_ck/);
+    expect(await digest("a".repeat(64))).toBe(true);
+    for (const length of [0, 1, 63, 65, 66, 128]) expect(await digest("a".repeat(length)), `digest ${length}`).toBe(false);
+    expect(await digest(`${"a".repeat(63)}\n`)).toBe(false);
   });
 
   it("NULL-hullet er lukket (fiks-runde 1, A-F2): {}, manglende nøkler og feil typer på HVERT ledd avvises (en CHECK består ellers når uttrykket er NULL), og en gyldig form passerer", async () => {
@@ -524,6 +569,36 @@ describe("G. approvals-utvidelsen (166): v1 er ordrett uendret, v2-raden er komp
     await t({ approver_epoch: 0 }, /approvals_v2_epoch_ck/);
     // en v1-rad med KUN noen v2-kolonner er heller ikke lov
     await failsWith(app, T_A, (c) => c.query("INSERT INTO approvals (nonce, tenant_id, action, parameters, approving_device_id, expires_at, policy_version) VALUES ('n-partial-eeeeeeeeeeeeeeee', $1, 'a', '{}', 'd', now() + interval '1 minute', 4)", [T_A]), /approvals_v2_binding_ck/);
+  });
+
+  it("fiks-runde 2 (L-5, D07/D10): grensene i approvals-CHECK-ene er EKSAKTE på begge sider: målet 1..255 tegn (første tegn alfanumerisk), valutaen NØYAKTIG tre store ASCII-bokstaver, digesten NØYAKTIG 64 små heksadesimale tegn", async () => {
+    const outcome = async (over: Record<string, unknown>, constraint: RegExp): Promise<boolean> => {
+      const nonce = `n-edge-${Math.random().toString(36).slice(2)}-${"e".repeat(16)}`;
+      try {
+        await inTenant(app, T_A, (c) => v2Insert(c, T_A, nonce, over));
+        return true;
+      } catch (err) {
+        expect(String((err as Error).message), JSON.stringify(over).slice(0, 60)).toMatch(constraint);
+        return false;
+      }
+    };
+    // mål: `[A-Za-z0-9][A-Za-z0-9:_./+=@-]{0,254}` = 1..255 tegn
+    const target = (value: string): Promise<boolean> => outcome({ target: value }, /approvals_v2_target_ck/);
+    expect(await target("a")).toBe(true);
+    expect(await target("a".repeat(255))).toBe(true);
+    expect(await target("a".repeat(256))).toBe(false);
+    expect(await target("")).toBe(false);
+    expect(await target(`a${":_./+=@-".repeat(31)}`)).toBe(true);
+    for (const bad of ["-abc", "a b", "abc\n", "æ", "a#b"]) expect(await target(bad), JSON.stringify(bad)).toBe(false);
+    // valuta (med et beløp, ellers er paret ugyldig): nøyaktig tre store ASCII-bokstaver
+    const currency = (value: string): Promise<boolean> => outcome({ amount_minor: 1, currency: value }, /approvals_v2_amount_ck/);
+    expect(await currency("NOK")).toBe(true);
+    expect(await currency("USD")).toBe(true);
+    for (const bad of ["NO", "NOKK", "N", "", "nok", "N0K", "NOK\n", "ÆØÅ", "NØK"]) expect(await currency(bad), JSON.stringify(bad)).toBe(false);
+    // digest: nøyaktig 64 små heksadesimale tegn
+    const digest = (value: string): Promise<boolean> => outcome({ request_digest: value }, /approvals_v2_request_digest_ck/);
+    expect(await digest("a".repeat(64))).toBe(true);
+    for (const bad of ["a".repeat(63), "a".repeat(65), "a".repeat(66), "A".repeat(64), "g".repeat(64), `${"a".repeat(64)}\n`, ""]) expect(await digest(bad), JSON.stringify(bad).slice(0, 30)).toBe(false);
   });
 
   it("approvals_v2_binding_ck er UTTØMMENDE og NULL-sikker (fiks-runde 1, A-F1): ALLE 128 kombinasjoner av satt/NULL i de sju kolonnene; kun «alle NULL» og «komplett v2» består", async () => {
