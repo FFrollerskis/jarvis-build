@@ -13,7 +13,7 @@ import { DISCOVERY, key, nextSlug, register, specInput, startCtx, type Ctx } fro
  *  A-L3: også LESESTIEN går gjennom oversettelsen (`inTenant` på alle skrive- og lesekall i tjenesten og leseren): en lesing som feiler (for eksempel `permission denied for table ...`) gir en lukket `store_error:<SQLSTATE>`, aldri databasens tekst.
  */
 /** Teksten en databasefeil kunne båret (verdier, vert, tilkobling): en nøytral markør som aldri må dukke opp i en registerfeil. */
-const SECRET = "DB_ECHO_MARKER_5c1e";
+const DB_TEXT = "DB_ECHO_MARKER_5c1e";
 const T = "fx2-store";
 let ctx: Ctx;
 
@@ -28,41 +28,41 @@ const messageOf = (e: unknown): string => (e instanceof CapabilityRegistryError 
 
 describe("A-L2: SQLSTATE-formatet er pinnet (mapDatabaseError)", () => {
   it.each([
-    ["ECONNREFUSED", { code: "ECONNREFUSED", message: `connect ECONNREFUSED ${SECRET}` }],
-    ["ECONNRESET", { code: "ECONNRESET", message: SECRET }],
-    ["for lang kode (40 tegn)", { code: "A".repeat(40), message: SECRET }],
-    ["seks tegn", { code: "123456", message: SECRET }],
-    ["fire tegn", { code: "4000", message: SECRET }],
-    ["liten bokstav", { code: "5xx12", message: SECRET }],
-    ["liten bokstav i en ellers gyldig kode", { code: "22p02", message: SECRET }],
-    ["tom kode", { code: "", message: SECRET }],
-    ["tallet 40001 (ikke en streng)", { code: 40001, message: SECRET }],
-    ["ingen kode", new Error(SECRET)],
-    ["en streng", SECRET],
+    ["ECONNREFUSED", { code: "ECONNREFUSED", message: `connect ECONNREFUSED ${DB_TEXT}` }],
+    ["ECONNRESET", { code: "ECONNRESET", message: DB_TEXT }],
+    ["for lang kode (40 tegn)", { code: "A".repeat(40), message: DB_TEXT }],
+    ["seks tegn", { code: "123456", message: DB_TEXT }],
+    ["fire tegn", { code: "4000", message: DB_TEXT }],
+    ["liten bokstav", { code: "5xx12", message: DB_TEXT }],
+    ["liten bokstav i en ellers gyldig kode", { code: "22p02", message: DB_TEXT }],
+    ["tom kode", { code: "", message: DB_TEXT }],
+    ["tallet 40001 (ikke en streng)", { code: 40001, message: DB_TEXT }],
+    ["ingen kode", new Error(DB_TEXT)],
+    ["en streng", DB_TEXT],
     ["null", null]
   ])("%s gir store_error:unknown, uten feilens tekst", (_name, error) => {
     const mapped = mapDatabaseError(error);
     expect(messageOf(mapped)).toBe("capability_registry:store_error:unknown");
-    expect(messageOf(mapped)).not.toContain(SECRET);
+    expect(messageOf(mapped)).not.toContain(DB_TEXT);
   });
 
   it.each(["40001", "40P01", "55P03", "57014", "53300", "22P02", "23503", "23502", "0A000", "XX000"])("en gyldig SQLSTATE (%s) gir store_error:<SQLSTATE> og ingenting annet", (code) => {
-    const mapped = mapDatabaseError({ code, message: SECRET, detail: SECRET });
+    const mapped = mapDatabaseError({ code, message: DB_TEXT, detail: DB_TEXT });
     expect(messageOf(mapped)).toBe(`capability_registry:store_error:${code}`);
     expect((mapped as CapabilityRegistryError).detail).toBe(code);
   });
 
   it("de kjente begrensningene har fortsatt sine lukkede årsaker (uendret)", () => {
     const m = (e: unknown): string => (mapDatabaseError(e) as CapabilityRegistryError).reason;
-    expect(m({ code: "23505", constraint: "capability_registry_transitions_approval_once", message: SECRET })).toBe("approval_replayed");
-    expect(m({ code: "23505", constraint: "capability_registry_transitions_idempotency_key", message: SECRET })).toBe("idempotency_conflict");
-    expect(m({ code: "23505", constraint: "capability_registry_skills_slug_key", message: SECRET })).toBe("slug_taken");
-    expect(m({ code: "23505", constraint: "capability_registry_versions_pkey", message: SECRET })).toBe("version_exists");
-    expect(m({ code: "23505", constraint: "other", message: SECRET })).toBe("concurrent_transition");
-    expect(m({ code: "23514", message: SECRET })).toBe("database_constraint");
+    expect(m({ code: "23505", constraint: "capability_registry_transitions_approval_once", message: DB_TEXT })).toBe("approval_replayed");
+    expect(m({ code: "23505", constraint: "capability_registry_transitions_idempotency_key", message: DB_TEXT })).toBe("idempotency_conflict");
+    expect(m({ code: "23505", constraint: "capability_registry_skills_slug_key", message: DB_TEXT })).toBe("slug_taken");
+    expect(m({ code: "23505", constraint: "capability_registry_versions_pkey", message: DB_TEXT })).toBe("version_exists");
+    expect(m({ code: "23505", constraint: "other", message: DB_TEXT })).toBe("concurrent_transition");
+    expect(m({ code: "23514", message: DB_TEXT })).toBe("database_constraint");
     expect(m({ code: "23514", message: "capability_registry:approval_replayed" })).toBe("approval_replayed");
     expect(m({ code: "42501", message: 'new row violates row-level security policy for table "capability_registry_skills"' })).toBe("tenant_mismatch");
-    expect(m({ code: "42501", message: SECRET })).toBe("store_error");
+    expect(m({ code: "42501", message: DB_TEXT })).toBe("store_error");
   });
 });
 
@@ -72,8 +72,8 @@ describe("A-L3: inTenant fører hver databasefeil gjennom oversettelsen, men lar
   });
 
   it("et kast med en `code`-streng blir lukket (SQLSTATE eller unknown), og en CapabilityRegistryError passerer uendret", async () => {
-    await expect(inTenant(ctx.db.appPool, T, async () => { throw Object.assign(new Error(SECRET), { code: "40001" }); })).rejects.toMatchObject({ message: "capability_registry:store_error:40001" });
-    await expect(inTenant(ctx.db.appPool, T, async () => { throw Object.assign(new Error(SECRET), { code: "ECONNREFUSED" }); })).rejects.toMatchObject({ message: "capability_registry:store_error:unknown" });
+    await expect(inTenant(ctx.db.appPool, T, async () => { throw Object.assign(new Error(DB_TEXT), { code: "40001" }); })).rejects.toMatchObject({ message: "capability_registry:store_error:40001" });
+    await expect(inTenant(ctx.db.appPool, T, async () => { throw Object.assign(new Error(DB_TEXT), { code: "ECONNREFUSED" }); })).rejects.toMatchObject({ message: "capability_registry:store_error:unknown" });
     const own = new CapabilityRegistryError("slug_taken");
     await expect(inTenant(ctx.db.appPool, T, async () => { throw own; })).rejects.toBe(own);
   });
@@ -97,7 +97,7 @@ describe("A-L3: HVER transaksjonsgrense i tjenesten og leseren fører en databas
         if (prop === "connect") {
           return (...args: unknown[]): Promise<pg.PoolClient> => {
             n += 1;
-            if (nth !== null && n === nth) return Promise.reject(Object.assign(new Error(SECRET), { code: "57P01" }));
+            if (nth !== null && n === nth) return Promise.reject(Object.assign(new Error(DB_TEXT), { code: "57P01" }));
             return (target.connect as (...a: unknown[]) => Promise<pg.PoolClient>).apply(target, args);
           };
         }
@@ -194,7 +194,7 @@ describe("A-L3: HVER transaksjonsgrense i tjenesten og leseren fører en databas
       }
       expect(thrown, `tilkobling ${nth}`).toBeInstanceOf(CapabilityRegistryError);
       expect((thrown as CapabilityRegistryError).message, `tilkobling ${nth}`).toBe("capability_registry:store_error:57P01");
-      expect((thrown as CapabilityRegistryError).message).not.toContain(SECRET);
+      expect((thrown as CapabilityRegistryError).message).not.toContain(DB_TEXT);
     }
   });
 });

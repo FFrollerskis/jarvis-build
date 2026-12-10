@@ -14,14 +14,14 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.2.0",
+    "version": "0.3.0",
     "schema_version": "1.0.0",
     "files": [
       "modules/capability-registry/src/index.ts",
       "packages/contracts/src/capability-registry.ts"
     ],
-    "fingerprint": "sha256:64265efeff777b8fa658eb7b5ca14e6d27ed33d0e8ceaaeb4552e7b32f2d9b29",
-    "changed_at": "2026-12-10T01:53:51.408Z"
+    "fingerprint": "sha256:c4a88c1e0610b9fedd467b634ae6f3b6001778fb37e52123183149893a3598da",
+    "changed_at": "2026-12-10T10:36:31.895Z"
   },
   "code_paths": [
     "modules/capability-registry"
