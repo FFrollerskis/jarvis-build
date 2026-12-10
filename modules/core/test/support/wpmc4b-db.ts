@@ -124,6 +124,23 @@ export async function shiftRecovery(db: Mc3Db, tenant: string, recoveryId: strin
   }
 }
 
+/** Flytter bytte-nedkjølingen til en kontakt bakover (som admin, med kontaktvakten midlertidig av): `activate_after` settes `seconds` frem/tilbake i tid. Kun test; vakten settes alltid på igjen. */
+export async function shiftContactActivation(db: Mc3Db, tenant: string, contactId: string, secondsFromNow: number): Promise<void> {
+  const client = await db.admin.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("ALTER TABLE recovery_contacts DISABLE TRIGGER recovery_contacts_guard");
+    await client.query("UPDATE recovery_contacts SET activate_after = clock_timestamp() + make_interval(secs => $3::int) WHERE tenant_id = $1 AND contact_id = $2", [tenant, contactId, secondsFromNow]);
+    await client.query("ALTER TABLE recovery_contacts ENABLE TRIGGER recovery_contacts_guard");
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 /** En AKTIV, testet gjenopprettingskontakt (kun pekeren; verdien ligger i hemmelighetsleseren). Innsatt som admin: INSERT som `pending_test`, deretter `active` med bekreftet test. */
 export async function addActiveContact(db: Mc3Db, tenant: string, person: string, kind: "sms" | "telegram", path: string, key: string, createdBy = "system:test"): Promise<string> {
   const id = `rcn-${randomUUID()}`;
