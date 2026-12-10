@@ -17,7 +17,7 @@ import {
   type RecoverySignalSink
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
-import { RedactedValue, type AlertChannelConfigSource } from "../security-events/channel.ts";
+import { RedactedValue, type AlertChannelConfigSource } from "../security-events/index.ts";
 import { writeAudit } from "./audit-writer.ts";
 import { recoveryAddressValid, type RecoveryNotifier, type RecoverySecretReader } from "./recovery-notifier.ts";
 

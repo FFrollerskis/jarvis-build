@@ -9,7 +9,7 @@ import type {
   RecoverySignalSink
 } from "@jarvis/contracts";
 import type { RecoverySecretReader } from "../services/recovery-notifier.ts";
-import type { AlertTransport, AlertTransportRequest, ChannelFailureCode } from "../security-events/channel.ts";
+import type { AlertTransport, AlertTransportRequest, ChannelFailureCode } from "../security-events/index.ts";
 
 /**
  * WP-MC4b (K5/K6/K8): testmottakere og -falske for recovery. Ingen database, ingen leverandør, ingen avhengighet til MC-13a-kode utover transportporten. Kun testhjelpere (eksportert fra `@jarvis/core/testing`).

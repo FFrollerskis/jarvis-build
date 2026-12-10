@@ -407,8 +407,8 @@ describe("B: avslag (fast kode, ingenting i måltenanten, revisjon i kilden)", (
     expect(await svc.grants.verify(outcome.grant.grant_token)).toEqual({ ok: false, reason: "grant_membership_changed" });
   });
 
-  it("alle ti avslagskoder er dekket av en test (inventar mot kontrakten; `policy_version_unavailable` dekkes i `wpmc3-fix1-switch-audit`)", () => {
-    const covered = ["same_tenant", "target_membership_missing", "target_membership_unusable", "target_org_not_active", "step_up_required", "idp_degraded", "target_device_not_enrolled", "target_authorization_failed", "source_grant_expired", "policy_version_unavailable"];
+  it("alle elleve avslagskoder er dekket av en test (inventar mot kontrakten; `policy_version_unavailable` dekkes i `wpmc3-fix1-switch-audit`, `company_locked` (WP-MC4b) i `wpmc4b-company-lock`)", () => {
+    const covered = ["same_tenant", "target_membership_missing", "target_membership_unusable", "target_org_not_active", "step_up_required", "idp_degraded", "target_device_not_enrolled", "target_authorization_failed", "source_grant_expired", "policy_version_unavailable", "company_locked"];
     expect([...ORG_SWITCH_DENIAL_CODES].sort()).toEqual([...covered].sort());
   });
 

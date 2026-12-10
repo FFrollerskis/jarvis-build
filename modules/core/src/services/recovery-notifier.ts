@@ -8,7 +8,7 @@ import {
   type RecoveryRecipientResult
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
-import { CHANNEL_FAILURE_CODES, RedactedValue, type AlertChannelConfigSource, type AlertTransport, type ChannelFailureCode, type IndependentChannelKind } from "../security-events/channel.ts";
+import { CHANNEL_FAILURE_CODES, RedactedValue, type AlertChannelConfigSource, type AlertTransport, type ChannelFailureCode, type IndependentChannelKind } from "../security-events/index.ts";
 
 /**
  * WP-MC4b (HF3 MC-4 del b, K6, §11.2): UAVHENGIG VARSLING av recovery over de EKSISTERENDE MC-13a-transportene (SMS via Twilio og Telegram, bak `AlertTransport`; ingen ny leverandør, ingen e-post, ingen SDK). Mottakerne kommer fra porten `RecoveryContactSource`: plattformmottakeren fra miljø/hemmelighets-
