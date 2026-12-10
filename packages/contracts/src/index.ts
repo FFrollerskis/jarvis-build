@@ -23,6 +23,8 @@ export * from "./organization.ts";
 export * from "./org-session.ts";
 // WP-MC4a (HF3 MC-4 del a): device trust (trusted/limited/revoked), posture-evidence, nedgradering og porter. DORMANT bak JARVIS_MC_DEVICE_TRUST.
 export * from "./device-trust.ts";
+// WP-MC4b (HF3 MC-4 del b): Company Lock (tier-vokabular, evaluateCompanyLock, lock-terskler), prompt-vern, distinct-device (andre enhet) og recovery/succession. DORMANT bak JARVIS_MC_COMPANY_LOCK og JARVIS_MC_RECOVERY.
+export * from "./company-lock.ts";
 export * from "./sweep-failures.ts";
 export * from "./run-correlation.ts";
 export * from "./git-credential.ts";
