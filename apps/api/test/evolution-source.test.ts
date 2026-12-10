@@ -589,7 +589,8 @@ describe("sovende deler: aktiveringsberedskap", () => {
     })));
     const text = s.findings.join("\n");
     // Konstitusjonen er verifisert i denne fixturen, 3 beviste connectorer og connector-fabrikk-porten er erklært → EV-18 er klar.
-    expect(text).toContain("EV-18 Connector-fabrikk: alle tekniske krav er oppfylt");
+    // (WP-EV18 K9: etiketten er rettet fra «Connector-fabrikk»; kravene er uendret.)
+    expect(text).toContain("EV-18 Capability Registry & Skill Acquisition (bygger på Connector Factory): alle tekniske krav er oppfylt");
   });
 });
 

@@ -1,5 +1,5 @@
 /**
- * Aktiveringsberedskap for de SOVENDE Evolution-delene (WP-B, D-452): EV-6 selvkoding, EV-11 utfallslæring, EV-13 personlighetsmotor 2.0 (slidere), EV-14 uttrykkstilstand, EV-15 mål-autonomi, EV-18 connector-fabrikk,
+ * Aktiveringsberedskap for de SOVENDE Evolution-delene (WP-B, D-452): EV-6 selvkoding, EV-11 utfallslæring, EV-13 personlighetsmotor 2.0 (slidere), EV-14 uttrykkstilstand, EV-15 mål-autonomi, EV-18 capability registry og skill-anskaffelse (bygger på connector-fabrikken),
  * EV-20 uavhengig nødtilbakekalling/off-site, og EV-22/EV-23 (bygger på Admin Control Center). Dette er REN logikk: den utfører ingenting og aktiverer ingenting. Den svarer kun på «hva mangler før eieren kan ta en
  * navngitt D-beslutning om aktivering?» ut fra fakta som måles i kjøretiden eller som eieren selv har erklært verifisert (`JARVIS_EV_VERIFIED_GATES`). `activation_decision` er ALLTID false her: ingen kodevei kan
  * gi `ready`-svaret kraft - det er et sjekklistesvar til verifiseringsøkten, ikke en bryter.
@@ -85,7 +85,7 @@ export const READINESS: Readonly<Record<DormantEv, { title_no: string; why_dorma
     requirements: [...BASE, gate("UA-10_LIVE", "Situasjonsmotoren (UA-10) er observert live"), gate("ADMIN_CONTROL_CENTER", "Kontrollsentrene (UA-11) finnes")]
   },
   "EV-18": {
-    title_no: "Connector-fabrikk",
+    title_no: "Capability Registry & Skill Acquisition (bygger på Connector Factory)",
     why_dormant_no: "venter 3–5 beviste connectorer (mønsteret må være bevist før det genereres)",
     requirements: [
       ...BASE,

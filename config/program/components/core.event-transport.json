@@ -14,14 +14,14 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.2.0",
+    "version": "0.3.0",
     "schema_version": "2.0.0",
     "files": [
       "packages/contracts/src/event-types.ts",
       "packages/contracts/src/event-v2.ts"
     ],
-    "fingerprint": "sha256:96dab97beabb5457ba203336131c00203e4446f1eef0d30fda5873b4c7be345c",
-    "changed_at": "2026-12-02T14:01:17.822Z"
+    "fingerprint": "sha256:145145583a183bce56e438775fe79fd662e38bb9e7327c488aca85117c06d980",
+    "changed_at": "2026-12-09T14:35:22.903Z"
   },
   "code_paths": [
     "modules/core/src/services/event-outbox.ts",

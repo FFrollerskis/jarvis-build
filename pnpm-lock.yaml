@@ -244,6 +244,40 @@ importers:
         specifier: 16.14.0-beta.17
         version: 16.14.0-beta.17
 
+  modules/capability-registry:
+    dependencies:
+      '@jarvis/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@jarvis/core':
+        specifier: workspace:*
+        version: link:../core
+      pg:
+        specifier: ^8.16.3
+        version: 8.23.0
+      zod:
+        specifier: ^3.25.76
+        version: 3.25.76
+    devDependencies:
+      '@jarvis/connector-sdk':
+        specifier: workspace:*
+        version: link:../connector-sdk
+      '@jarvis/model-gateway':
+        specifier: workspace:*
+        version: link:../model-gateway
+      '@jarvis/self-modification':
+        specifier: workspace:*
+        version: link:../self-modification
+      '@jarvis/tool-gateway':
+        specifier: workspace:*
+        version: link:../tool-gateway
+      '@types/pg':
+        specifier: ^8.15.6
+        version: 8.21.0
+      embedded-postgres:
+        specifier: 16.14.0-beta.17
+        version: 16.14.0-beta.17
+
   modules/comms:
     dependencies:
       '@jarvis/business':
