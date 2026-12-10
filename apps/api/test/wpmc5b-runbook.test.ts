@@ -6,10 +6,13 @@ import {
   EXPORT_REFUSAL_CODES, MC_VAULT_V2_ENV, RESOLVER_DENIAL_CODES, ROTATION_DUE_SOON_DAYS, ROTATION_MAX_AGE_DAYS, ROTATION_TRIGGERS, SECRET_REF_STATUSES, VAULT_AUDIT_TYPES, VAULT_JOB_CLASSES, VAULT_SIGNAL_KINDS,
   vaultV2ConfigProblems
 } from "@jarvis/contracts";
-import { EXPORT_ALLOWLIST, EXPORT_MAX_BYTES, EXPORT_MAX_ROWS_PER_TABLE, PSEUDONYM_KINDS, scanForSecrets, type ExportTreatment } from "@jarvis/core";
-import { INFISICAL_ORG_VAULT_CAPABILITIES, ORG_IDENTITY_MAX_TOKEN_MS } from "@jarvis/tool-gateway";
+import { DEFAULT_VAULT_CALL_TIMEOUT_MS, EXPORT_ALLOWLIST, EXPORT_MAX_BYTES, EXPORT_MAX_ROWS_PER_TABLE, PSEUDONYM_KINDS, SWEEP_DEDUPE_MS, SWEEP_FUTURE_SKEW_MS, scanForSecrets, type ExportTreatment } from "@jarvis/core";
+import {
+  INFISICAL_ORG_VAULT_CAPABILITIES, ORG_IDENTITY_CACHE_MAX_ENTRIES, ORG_IDENTITY_MAX_TOKEN_MS, ORG_IDENTITY_REVOKED_BACKOFF_MS, ORG_IDENTITY_UNAVAILABLE_BACKOFF_MS
+} from "@jarvis/tool-gateway";
 import { SANITIZED_EXPORT_COMMANDS } from "../src/sanitized-export-cli.ts";
 import { VAULT_REFS_COMMANDS } from "../src/vault-refs-cli.ts";
+import { VAULT_ROTATION_SWEEP_TIMEOUT_MS } from "../src/vault-v2-wiring.ts";
 
 /**
  * WP-MC5b (K11): runbooken `docs/runbooks/WPMC5B_VAULT_V2.md` er et KONTRAKTSDOKUMENT, ikke prosa: kapabilitetsmatrisen, avslagskodene, rotasjonstabellen, eksport-allowlisten, kommandolistene, revisjonskodene og startproblemene er låst mot koden, hver filsti den
@@ -28,6 +31,48 @@ const section = (from: string, to: string): string => {
 const rows = (text: string): string[][] =>
   text.split("\n").filter((l) => l.startsWith("|") && !/^\|[-| ]+\|$/.test(l)).map((l) => l.replace(/\\\|/g, "@@PIPE@@").split("|").slice(1, -1).map((c) => c.trim().replace(/@@PIPE@@/g, "|")));
 const codes = (text: string): string[] => [...text.matchAll(/`([a-z][a-z0-9_]+)`/g)].map((m) => m[1] as string);
+
+describe("fiksrunde 1: tallene og faktaene i runbooken er konstantene og atferden i koden", () => {
+  it("identitetsbuffer (512), negativ cache (30 s / 5 s), tidsgrenser (10 s, 60 s), dedupe (23 t, 5 min), 5-minuttersgrensen og ENABLE ALWAYS står i dokumentet og er lik koden", () => {
+    expect(ORG_IDENTITY_CACHE_MAX_ENTRIES).toBe(512);
+    expect(ORG_IDENTITY_REVOKED_BACKOFF_MS).toBe(30_000);
+    expect(ORG_IDENTITY_UNAVAILABLE_BACKOFF_MS).toBe(5_000);
+    expect(DEFAULT_VAULT_CALL_TIMEOUT_MS).toBe(10_000);
+    expect(VAULT_ROTATION_SWEEP_TIMEOUT_MS).toBe(60_000);
+    expect(SWEEP_DEDUPE_MS).toBe(23 * 3_600_000);
+    expect(SWEEP_FUTURE_SKEW_MS).toBe(5 * 60_000);
+    const s5 = section("## 5. Job-scopet identitet", "## 6.");
+    for (const needle of ["(512, eldste først)", "30 s", "5 s", "høyst ÉTT forsøk pr vindu", "`#private`"]) expect(s5, needle).toContain(needle);
+    const s3 = section("## 3. Register og resolver", "## 4.");
+    for (const needle of ["standard 10 s", "`modules/tool-gateway/src/job-scope.ts`", "Ytterste skop vinner", "PARTIAL (ærlig grense)", "`class-d-pipeline.ts:168`", "`watchdog.ts:95`", "Registerfeil i `enforce` (B-L9)"]) expect(s3, needle).toContain(needle);
+    const s6 = section("## 6. Rotasjon", "## 7.");
+    for (const needle of ["23 timer", "60 s", "`skipped`", "i `finally`"]) expect(s6, needle).toContain(needle);
+    const s2 = section("## 2. Modellen", "## 3.");
+    for (const needle of ["`ENABLE ALWAYS`", "`session_replication_role = replica`", "ÉN `FOR ALL`-policy per tabell", "`secret_ref_use_invalid`", "5 minutter frem i tid"]) expect(s2, needle).toContain(needle);
+    expect(s2).not.toContain("fire policyer");
+  });
+
+  it("utrullingen (§10) og eierhandlingene (§13) sier at de eldre hemmelighetene flyttes til Infisical-miljøet = JARVIS_ENV FØR enforce, og at INFISICAL_ENV er eksplisitt", () => {
+    const s10 = section("## 10. Utrulling", "## 11.");
+    for (const needle of ["flytt/kopier de eldre (uregistrerte) hemmelighetene til Infisical-miljøet = `JARVIS_ENV`", "`infisical_env_missing_for_enforce`", "`legacy_env_from`", "`legacy_env_rebound`", "`vault_infisical_env_missing`", "EKSPLISITT satt"]) expect(s10, needle).toContain(needle);
+    const s13 = section("## 13. ", "## 14.");
+    expect(s13).toContain("Flytt/kopier de eldre (uregistrerte) hemmelighetene til Infisical-miljøet = `JARVIS_ENV` FØR `enforce`");
+    // fiksrunde 1 sier ikke lenger «usatt eller lik»
+    expect(DOC).not.toContain("usatt eller lik `JARVIS_ENV`");
+  });
+
+  it("CLI-en (§9): dry-run evaluerer utsatte vakter, retire av et navn krever --confirm-name, og revoke peker på revoke_credential", () => {
+    const s9 = section("## 9. CLI-er", "## 10.");
+    for (const needle of ["`SET CONSTRAINTS ALL IMMEDIATE`", "`--confirm-name <NAVN>`", "`revoke_credential`"]) expect(s9, needle).toContain(needle);
+  });
+
+  it("§16 har D-10 til D-14 (fiksrunde 1) og strukturvakten (§8) navngir de nye kopiverktøyene", () => {
+    const s16 = DOC.slice(DOC.indexOf("## 16. "));
+    for (let i = 10; i <= 14; i += 1) expect(s16, `D-${i}`).toContain(`**D-${i} `);
+    const s8 = section("## 8. Sanitert eksport", "## 9.");
+    for (const needle of ["`pgcopydb`", "`pgloader`", "`CREATE SUBSCRIPTION`", "`pg_export_snapshot`", "høyst 40 tegn"]) expect(s8, needle).toContain(needle);
+  });
+});
 
 describe("struktur og banner", () => {
   it("har statusbanneret øverst: DORMANT, ikke kjørt mot NAS/ekte Infisical, ingenting VERIFIED, D-64 uten kjerneavhengighet, migrasjon 174, flagget", () => {
