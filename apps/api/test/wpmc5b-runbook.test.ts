@@ -10,6 +10,7 @@ import { DEFAULT_VAULT_CALL_TIMEOUT_MS, EXPORT_ALLOWLIST, EXPORT_MAX_BYTES, EXPO
 import {
   INFISICAL_ORG_VAULT_CAPABILITIES, ORG_IDENTITY_CACHE_MAX_ENTRIES, ORG_IDENTITY_MAX_TOKEN_MS, ORG_IDENTITY_REVOKED_BACKOFF_MS, ORG_IDENTITY_UNAVAILABLE_BACKOFF_MS
 } from "@jarvis/tool-gateway";
+// @ts-expect-error - ren .mjs uten typer (genererer compose-blokkene)
 import { SERVICE_ENV } from "../../../infra/local/service-env.mjs";
 import { runbookSql } from "../../../modules/core/test/support/wpmc5b-runbook-sql.ts";
 import { SANITIZED_EXPORT_COMMANDS } from "../src/sanitized-export-cli.ts";

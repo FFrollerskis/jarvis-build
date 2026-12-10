@@ -5,6 +5,7 @@ import pg from "pg";
 import { RecordingVaultSignalSink } from "../../../modules/core/test/support/vault-v2-fakes.ts";
 import { fillPlaceholders, runbookSql } from "../../../modules/core/test/support/wpmc5b-runbook-sql.ts";
 import { startMc3Db, type Mc3Db } from "../../../modules/core/test/support/wpmc3-fix1-db.ts";
+// @ts-expect-error - ren .mjs uten typer (genererer compose-blokkene)
 import { SERVICE_ENV } from "../../../infra/local/service-env.mjs";
 import { runVaultRefsCli, type VaultRefsCliContext } from "../src/vault-refs-cli.ts";
 
@@ -291,7 +292,7 @@ describe("N-L1: onInvalid-stien (en pool som svarer med fabrikkerte rader: ugyld
   });
 
   it("høyst fem id-er vises, resten er «og N til» (linjen vokser aldri med antallet)", async () => {
-    const raws = Array.from({ length: 8 }, (_unused, i) => ({ ...goodRaw(refId(i)), environment: "ukjent" }));
+    const raws: Array<Record<string, unknown>> = Array.from({ length: 8 }, (_unused, i) => ({ ...goodRaw(refId(i)), environment: "ukjent" }));
     const r = await cli(["status", "--tenant", "tenant-stub"], { pool: stubPool(raws) });
     const ids = raws.map((x) => x["secret_ref_id"] as string);
     expect(r.out).toContain(`  ${WARN(8, `${ids.slice(0, 5).join(", ")} og 3 til`)}`);
