@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.9.0",
+    "version": "0.10.0",
     "schema_version": "0.1.0",
     "files": [
       "modules/core/src/services/approval-prompt-ledger.ts",
@@ -42,8 +42,8 @@
       "modules/core/src/services/tenant-catalog.ts",
       "modules/core/src/services/voice-session-authority.ts"
     ],
-    "fingerprint": "sha256:0d1d05c83d0aa14c940d7d5ee169cfb3bb45296f40b6fefd65e8e9ca5babe892",
-    "changed_at": "2026-12-10T14:27:42.641Z"
+    "fingerprint": "sha256:dd1c4d49e32aa21125c8a10f8c7f15f1befb9ac099aebafa1ec1d7eaf09010eb",
+    "changed_at": "2026-12-10T20:58:14.984Z"
   },
   "code_paths": [
     "modules/core/src/services/approval-prompt-ledger.ts",
@@ -85,6 +85,7 @@
       "person_tenants",
       "projects",
       "recovery_approvals",
+      "recovery_attempts",
       "recovery_contacts",
       "recovery_notifications",
       "recovery_requests",

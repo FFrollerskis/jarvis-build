@@ -37,11 +37,13 @@ describe("(a) ingen annen tabell eller modul har et skill-/capability-register",
     for (const t of matching) expect(t.file).toBe(REGISTRY_MIGRATION);
   });
 
-  it("ingen NY tabell har `skill` eller `capabilit` i navnet (kun de kjente: den eldre `capabilities` og registerets fire)", () => {
+  it("ingen NY tabell har `skill` eller `capabilit` i navnet (kun de kjente: den eldre `capabilities`, registerets fire og MC-4bs `succession_capabilities`)", () => {
     const names = new Set<string>();
     for (const file of MIGRATION_FILES) for (const m of migrationText(file).matchAll(/^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-z_][a-z0-9_]*)/gim)) names.add(m[1]!);
     const related = [...names].filter((n) => /skill|capabilit/.test(n)).sort();
-    expect(related).toEqual(["capabilities", "capability_registry_review_requests", "capability_registry_skills", "capability_registry_transitions", "capability_registry_versions"]);
+    // WP-MC4b (migrasjon 167): `succession_capabilities` er IKKE et skill-/capability-register: den holder de tidsbegrensede nødtilgangene en custodian får etter en godkjent succession (lukket liste, alltid utløpt innen 30 døgn, kun tilbakekall).
+    // Navnet er kjent og vurdert her; en ny tabell med et slikt navn må fortsatt vurderes eksplisitt (lagt til i listen under).
+    expect(related).toEqual(["capabilities", "capability_registry_review_requests", "capability_registry_skills", "capability_registry_transitions", "capability_registry_versions", "succession_capabilities"]);
   });
 
   it("ingen annen modul eksporterer et skill-register, og `CapabilityRegistry` finnes kun som modellprofil-registeret i model-gateway", () => {

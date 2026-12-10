@@ -137,6 +137,7 @@ const num = (v: unknown): v is number => typeof v === "number" && Number.isFinit
 const nnum = (v: unknown): boolean => v === null || num(v);
 
 /** Skrevet fra reglene (runbook 3.3), aldri fra koden: samme resultat som `evaluateCompanyLock` for ALLE inputs, inkludert ugyldige. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- orakelet mottar bevisst ugyldige og ikke-objekt-input (garbage in); å typet hvert felt ville bare duplisert evaluatoren
 function oracle(i: any): { decision: string; reason: string; client: string; tier: string; unknown: boolean } {
   const raw = i?.tier;
   const known = raw === "standard" || raw === "elevated" || raw === "high";

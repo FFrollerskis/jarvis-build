@@ -209,6 +209,10 @@ describe("C: vakt - variabelen når ALLE tjenester som lager en pool", () => {
     "apps/api/src/device-trust-main.ts": "migrate",
     // WP-MC7: eier-CLI-en for authority-policyer (`ops/nas/authority-policy.sh` -> `docker compose run migrate`) lager sin EGEN admin-pool (kun admin kan publisere versjon 2 og senere); den kjører i migrate-bildet og får dermed migrates miljø.
     "apps/api/src/authority-policy-main.ts": "migrate",
+    // WP-MC4b: eier-CLI-en for Company Lock (`ops/nas/company-lock.sh` -> `docker compose run migrate`) lager sin EGEN admin-pool; den kjører i migrate-bildet og får dermed migrates miljø.
+    "apps/api/src/company-lock-main.ts": "migrate",
+    // WP-MC4b: recovery-CLI-en (`ops/nas/recovery.sh` -> `docker compose run api`) lager en admin-pool og en runtime-pool; den kjører i api-bildet og får dermed apis miljø.
+    "apps/api/src/recovery-main.ts": "api",
     "apps/api/src/worker-main.ts": "worker",
     "apps/api/src/migrate-main.ts": "migrate",
     "modules/core/src/db/migrator.ts": "migrate",

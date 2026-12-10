@@ -51,7 +51,6 @@ describe("A-M4: risikotellingen bruker de delvise indeksene ved 150 000 audit-ra
     const scans = [...planJson.matchAll(/"Node Type":"((?:Parallel )?Seq Scan)","[^}]*?"Relation Name":"audit_events"/g)].map((m) => m[1]);
     expect(scans).toEqual([]);
     const executionMs = Number(explained.rows[0]["QUERY PLAN"][0]["Execution Time"]);
-    // eslint-disable-next-line no-console
     console.log(`A-M4 risikotelling ved 156 000 rader: ${executionMs.toFixed(2)} ms (plan med delvise indekser)`);
     expect(executionMs).toBeLessThan(20);
 
@@ -71,7 +70,6 @@ describe("A-M4: risikotellingen bruker de delvise indeksene ved 150 000 audit-ra
       timings.push(performance.now() - started);
       expect(verified.ok, `verify ${i}`).toBe(true);
     }
-    // eslint-disable-next-line no-console
     console.log(`A-M4 verify (high, lås) ved 156 000 rader: median ${median(timings).toFixed(1)} ms, maks ${Math.max(...timings).toFixed(1)} ms`);
     expect(median(timings)).toBeLessThan(40);
     expect(lock.stats().risk_failures).toBe(0);

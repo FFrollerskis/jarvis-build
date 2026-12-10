@@ -11,7 +11,6 @@ import {
   orgLifecycleCapabilities,
   recoveryApprovalPayloadOf,
   recoveryApprovalSigningBytes,
-  recheckRecoveryApprover,
   recoveryAuditPayload,
   recoverySignalOf,
   recoveryTicketDeviceKindAllowed,
