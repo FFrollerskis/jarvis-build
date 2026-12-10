@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AUTHORITY_CLIENT_REASONS } from "@jarvis/contracts";
+import { AUTHORITY_CLIENT_REASONS, DIRECT_ROUTE_BRAKES, isSafetySwitchAction } from "@jarvis/contracts";
 import { ChannelSessionAuthority, ContextBuilder, DeviceService, IdentityService, MessageStore, SessionGrantService, SessionService, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { DeploymentService, DiagnosisService, IncidentService } from "@jarvis/incidents";
@@ -37,6 +37,60 @@ describe("A: kildevakt - server.ts leverer policy-årsaken uendret og vet ingent
     expect(SERVER.match(/reason: decision\.reason \}\);/g)).toHaveLength(4);
     expect(SERVER).not.toMatch(/authority_v2_|class_d_v2_|clientSafeAuthorityReason|clientSafeStoredReason/);
     expect(SERVER).not.toContain("auditLog");
+  });
+
+  /**
+   * Fiks-runde 2 (D-497, dB-L2 a): de direkte bremserutene er IKKE registerverktøy, så registervakten (`wpmc7-fix1-registry-guard`) ser dem ikke. Kildevakten låser derfor (tool, action, klasse) til HVERT direkte `authorize`-kallested i `server.ts` mot en håndskrevet tabell, og at bremseruten kaller `authorize` med `("infra", <stinavn>)` for nøyaktig de tre stiene i `DIRECT_ROUTE_BRAKES`.
+   * En NY direkte rute (eller en ny sti i bremserutens eller-kjede) feller testen til noen har klassifisert den: en bryter inn i `DIRECT_ROUTE_BRAKES`, en vanlig handling inn i `NOT_A_BRAKE` med begrunnelse.
+   */
+  const NOT_A_BRAKE: Record<string, string> = {
+    "demo:critical_demo": "dev-rute bak `enableDevRoutes` (aldri produksjon): klasse D-stubben som beviser at kritiske verktøy blokkeres uten godkjenning",
+    "incidents:transition": "eierens hendelseslivssyklus (reversibel via gjenåpne): bevisst IKKE en bryter (lead-beslutning D-497; PARTIAL i runbook)",
+    "infra:attempt_recovery": "gjenoppretting mot en tjeneste er en skrivehandling mot en leverandør, ikke en bremse"
+  };
+
+  const callSites = (): Array<{ tool: string; action: string; cls: string }> => {
+    const out: Array<{ tool: string; action: string; cls: string }> = [];
+    for (const match of SERVER.matchAll(/deps\.policy\.authorize\(\{/g)) {
+      const window = SERVER.slice(match.index, match.index + 900);
+      const site = /tool_id:\s*("[^"]+"|[A-Za-z_]+)\s*,\s*action(?::\s*("[^"]+"|[A-Za-z_]+))?\s*,\s*capability_class:\s*"([A-D])"/.exec(window);
+      if (site === null) throw new Error(`kallested uten leselig (verktøy, handling, klasse) ved ${match.index}`);
+      const literal = (value: string): string => (value.startsWith('"') ? value.slice(1, -1) : `$${value}`);
+      out.push({ tool: literal(site[1] as string), action: site[2] === undefined ? "$action" : literal(site[2]), cls: site[3] as string });
+    }
+    return out;
+  };
+
+  it("hvert direkte `authorize`-kallested er nøyaktig (verktøy, handling, klasse) fra den håndskrevne tabellen: tre vanlige handlinger og bremseruten (handlingen kommer fra stinavnet)", () => {
+    expect(callSites()).toEqual([
+      { tool: "demo", action: "critical_demo", cls: "D" },
+      { tool: "incidents", action: "transition", cls: "B" },
+      { tool: "infra", action: "attempt_recovery", cls: "B" },
+      { tool: "infra", action: "$action", cls: "B" }
+    ]);
+    for (const [key, why] of Object.entries(NOT_A_BRAKE)) {
+      const [tool, action] = key.split(":") as [string, string];
+      expect(why.length, key).toBeGreaterThan(20);
+      expect(isSafetySwitchAction(tool, action), `${key} er ikke en bryter`).toBe(false);
+      expect(callSites().some((site) => site.tool === tool && site.action === action), `${key} har et kallested`).toBe(true);
+    }
+  });
+
+  it("bremseruten: eller-kjeden har NØYAKTIG stiene `/infra/pause|resume|degrade`, handlingen er stinavnet etter `/infra/`, og (`infra`, handling) er nøyaktig `DIRECT_ROUTE_BRAKES`, alle sikkerhetsbrytere", () => {
+    const routes = [...SERVER.matchAll(/req\.method === "POST" && \(((?:url\.pathname === "\/infra\/[a-z_]+"(?: \|\| )?)+)\)\) \{/g)];
+    expect(routes, "nøyaktig én eller-kjede over /infra/-stier").toHaveLength(1);
+    const paths = [...(routes[0]?.[1] ?? "").matchAll(/"\/infra\/([a-z_]+)"/g)].map((m) => m[1] as string);
+    expect(paths).toEqual(["pause", "resume", "degrade"]);
+    expect(paths.map((name) => `infra:${name}`).sort()).toEqual([...DIRECT_ROUTE_BRAKES].sort());
+    for (const key of DIRECT_ROUTE_BRAKES) expect(isSafetySwitchAction(...(key.split(":") as [string, string])), key).toBe(true);
+    // handlingen utledes KUN av stinavnet i den ene blokken som har kjeden (ingen kropps- eller parameterverdi)
+    const block = SERVER.slice(routes[0]?.index ?? 0, (routes[0]?.index ?? 0) + 700);
+    expect(block).toContain('const action = url.pathname.slice("/infra/".length);');
+    expect(block).toContain('toolCall: { tool_id: "infra", action, capability_class: "B", parameters: {} }');
+    expect(SERVER.match(/url\.pathname\.slice\("\/infra\/"\.length\)/g)).toHaveLength(1);
+    // de øvrige `/infra/`-stiene er lesing, kjøring via gatewayen og gjenoppretting (ingen av dem kaller `authorize` direkte unntatt `recovery/attempt`, som tabellen over klassifiserer som ikke-bryter). En NY sti under `/infra/` feller testen: klassifiser den (en bryter inn i `DIRECT_ROUTE_BRAKES`).
+    const otherInfra = [...SERVER.matchAll(/url\.pathname === "\/infra\/([a-z_/]+)"/g)].map((m) => m[1] as string).filter((name) => !paths.includes(name));
+    expect([...otherInfra].sort()).toEqual(["cloud/mutate", "cloud/read", "execution/get", "execution/mutate", "overview", "recovery/attempt", "status"]);
   });
 });
 
@@ -137,21 +191,45 @@ async function post(mode: "off" | "observe" | "enforce", path: string, body: Rec
 const journalReason = (mode: "enforce", index = -1): string | undefined => running[mode]!.policy.auditLog.at(index)?.reason;
 
 describe("B: kjøretid - enforce + en uleselig policyrad gir 403 med en av de fem grove kodene; observe og off endrer ingenting", () => {
-  it("/infra/pause, /infra/degrade, /infra/resume (klasse B): enforce nekter med `action_not_permitted`; observe og off tillater; journalen har den fulle koden", async () => {
+  it("/infra/pause, /infra/degrade, /infra/resume (klasse B) er DIREKTE BREMSERUTER (fiks-runde 2, dB-L2 a): en uleselig policyrad nekter dem ikke i enforce (200, som uten authority v2), og observe og off tillater som før", async () => {
     facts.setUnreadable(A);
     for (const path of ["/infra/pause", "/infra/degrade", "/infra/resume"]) {
       const res = await post("enforce", path, { reason: "test" });
-      expect(res.status, path).toBe(403);
-      expect(res.body, path).toMatchObject({ decision: "DENY", reason: "action_not_permitted" });
-      expect(FIVE).toContain(res.body["reason"]);
+      expect(res.status, path).toBe(200);
       expect(JSON.stringify(res.body), path).not.toMatch(/authority_v2_|class_d_v2_|policy_unreadable/);
-      expect(journalReason("enforce"), path).toBe("authority_v2_policy_unreadable");
     }
     for (const mode of ["observe", "off"] as const) {
       expect((await post(mode, "/infra/pause", { reason: "test" })).status, mode).toBe(200);
       expect((await post(mode, "/infra/resume", {})).status, mode).toBe(200);
     }
     facts.setUnreadable(A, false);
+  });
+
+  it("en policy som NEKTER klasse B (fiks-runde 2, dB-L2 a): de direkte bremserutene virker fortsatt i enforce (200), mens `/incidents/transition` (klasse B, IKKE en bryter) nektes med `action_not_permitted` (intern `authority_v2_class_denied_by_policy`)", async () => {
+    // hendelsen opprettes gjennom `off`-serveren (en klasse B-rute som ellers ville vært avslått av enforce under denne policyen)
+    const created = await post("off", "/incidents/create", { title: "v2-bremser" });
+    expect(created.status).toBe(200);
+    const incidentId = created.body["incident"].incident_id as string;
+    const { OWNER_DEFAULT_POLICY, authorityPolicyDigest } = await import("@jarvis/contracts");
+    const policy = JSON.parse(JSON.stringify(OWNER_DEFAULT_POLICY)) as typeof OWNER_DEFAULT_POLICY;
+    (policy.classes as { B: unknown }).B = { authority: "deny", roles: [], min_auth_strength: "passive" };
+    facts.setPolicy({ tenant_id: A, version: 2, policy, policy_digest: authorityPolicyDigest(policy) });
+    try {
+      for (const path of ["/infra/pause", "/infra/degrade", "/infra/resume"]) {
+        const res = await post("enforce", path, { reason: "test" });
+        expect(res.status, path).toBe(200);
+        expect(JSON.stringify(res.body), path).not.toMatch(/authority_v2_|class_d_v2_|class_denied/);
+      }
+      const transition = await post("enforce", "/incidents/transition", { incident_id: incidentId, action: "acknowledge", reason: "ser på det" });
+      expect(transition.status).toBe(403);
+      expect(transition.body).toMatchObject({ decision: "DENY", reason: "action_not_permitted" });
+      expect(FIVE).toContain(transition.body["reason"]);
+      expect(journalReason("enforce")).toBe("authority_v2_class_denied_by_policy");
+    } finally {
+      facts.setPolicy(null, A);
+      // uansett utfall står den delte infra-modusen åpen for de øvrige testene
+      await post("off", "/infra/resume", {});
+    }
   });
 
   it("/incidents/transition og /infra/recovery/attempt: samme grense (policy-kallet kommer etter eier-porten og step-up)", async () => {
