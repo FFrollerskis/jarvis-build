@@ -9,7 +9,7 @@ import {
 } from "@jarvis/contracts";
 import { appendEventV2, scanStructuredForSecrets, withTenantTransaction, writeAudit } from "@jarvis/core";
 import { CapabilityRegistryError, type RegistryReason } from "./errors.ts";
-import { canonicalJson } from "./json.ts";
+import { canonicalJson, plainCopy } from "./json.ts";
 import { assessEdge, checkApproval, policyRefsFor, PortVerdictSchema, validateEvidence, type Evidence, type PortVerdict } from "./lifecycle.ts";
 import { cryptoIds, type CapabilityEventDraft, type CapabilityEventPublisher, type RegistryClock, type RegistryIds } from "./ports.ts";
 import { currentClasses, maxE, maxRisk, resolveRegistrationClasses, toolFacts, type RegistrationClasses, type ToolFacts } from "./risk.ts";
@@ -152,6 +152,11 @@ export interface ChainReport {
   readonly ts_broken_seq: string | null;
   /** Versjoner hvis lagrede tekst ikke er nøyaktig kanonisk eller ikke stemmer med hashen. */
   readonly spec_problems: readonly string[];
+}
+
+/** `ChainReport.ok`: de TO uavhengige verifiseringene (databasens funksjon og TypeScript) og spesifikasjonskontrollen må ALLE være rene; hver for seg er nok til å gjøre kjeden «ikke ok». */
+export function chainIsIntact(parts: Pick<ChainReport, "db_broken_seq" | "ts_broken_seq" | "spec_problems">): boolean {
+  return parts.db_broken_seq === null && parts.ts_broken_seq === null && parts.spec_problems.length === 0;
 }
 
 export interface CapabilityLifecycleDeps {
@@ -442,7 +447,8 @@ export class CapabilityLifecycleService {
       return { ok: false, reason: "unavailable" };
     }
     try {
-      const parsed = PortVerdictSchema.safeParse(raw);
+      // Først en ren kopi av EGNE dataegenskaper (en getter leses én gang; arvede felt og `__proto__` følger ikke med), så den strenge parsingen.
+      const parsed = PortVerdictSchema.safeParse(plainCopy(raw));
       return parsed.success ? parsed.data : { ok: false, reason: "malformed" };
     } catch {
       // Selv å LESE svaret kan kaste (en getter som kaster): samme avslag.
@@ -639,7 +645,9 @@ export class CapabilityLifecycleService {
           problems.push(`${v.ev_capability_id}@${v.version}`);
         }
       }
-      return { ok: ts.ok && db === null && problems.length === 0, count: rows.length, head: await readHead(client, tenantId), db_broken_seq: db, ts_broken_seq: ts.broken_seq, spec_problems: problems };
+      return {
+        ok: chainIsIntact({ db_broken_seq: db, ts_broken_seq: ts.broken_seq, spec_problems: problems }), count: rows.length, head: await readHead(client, tenantId), db_broken_seq: db, ts_broken_seq: ts.broken_seq, spec_problems: problems
+      };
     });
   }
 
