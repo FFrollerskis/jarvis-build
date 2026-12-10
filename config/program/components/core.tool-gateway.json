@@ -14,13 +14,13 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "schema_version": "0.1.0",
     "files": [
       "modules/tool-gateway/src/index.ts"
     ],
-    "fingerprint": "sha256:f8fa21b98cab7e330a14980a41c2f3819326a63ee756ca7cc7101a90bf694bf0",
-    "changed_at": "2026-11-26T19:45:00.000Z"
+    "fingerprint": "sha256:81ed4e6b37f5c740ad5129e57d5f9604a5f1ab82cda63b52e0f35f91b7c95d1c",
+    "changed_at": "2026-12-10T11:02:45.916Z"
   },
   "code_paths": [
     "modules/tool-gateway"
@@ -32,6 +32,8 @@
       "github_rate_limit_state",
       "personal_action_journal",
       "scheduler_state",
+      "secret_ref_events",
+      "secret_refs",
       "telegram_poll_state",
       "tool_executions"
     ],
@@ -50,7 +52,8 @@
       "071_scheduler_retry.sql",
       "073_operational_retention.sql",
       "125_personal_action_journal.sql",
-      "144_personal_action_reconcile.sql"
+      "144_personal_action_reconcile.sql",
+      "174_secret_refs.sql"
     ],
     "services": [
       "infisical",
@@ -112,6 +115,11 @@
     "runbook": null
   },
   "pending_work": [
+    {
+      "wp": "WP-MC5b",
+      "note": "Per-org hvelv (secret_refs, resolver, miljøvakt, EV-17-måling, sanitert eksport) er DORMANT bak JARVIS_MC_VAULT_V2; migrasjon 174 brukt. Gjenstår: identitetskilde pr scope (BLOCKED_EXTERNAL/MC9), leverandørprovisjonering og rotasjonsutførelse (DEFERRED), MC6a/MC13a. Ekte Infisical er NOT VERIFIED.",
+      "reserved_migrations": []
+    },
     {
       "wp": "WP-SEC2",
       "note": "Har også endringer i gatewayen (delt hotspot).",
