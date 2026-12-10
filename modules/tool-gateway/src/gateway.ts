@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { z } from "zod";
-import type { CapabilityClass, IdentityContext, JobContract, JsonValue, TrustLevel } from "@jarvis/contracts";
+import { isVaultEnvironment, type CapabilityClass, type IdentityContext, type JobContract, type JsonValue, type TrustLevel } from "@jarvis/contracts";
 import { clipRedacted, redactForLog, withTenantTransaction, writeAudit, type OrgCredentialOutcome, type OrgCredentialResolver, type OrgWriteGate } from "@jarvis/core";
 import { UnsafeVendorUrlError, guardedFetch } from "./url-safety.ts";
 import { currentCallSignal, detachFromCallSignal, invokeWithCallSignal, toolCallAbortEnabled } from "./call-signal.ts";
@@ -147,8 +147,22 @@ export class InfisicalSecretProvider implements SecretProvider {
     // `INFISICAL_ENV=`-linje i .env ga tidligere `environment=""` i alle
     // Infisical-kall i stedet for defaulten "dev". `||` (streng, aldri en
     // gyldig tom verdi) løser det samme her, samme semantikk som ovenfor.
-    private readonly env = process.env["INFISICAL_ENV"] || "dev"
+    private env = process.env["INFISICAL_ENV"] || "dev"
   ) {}
+
+  /**
+   * WP-MC5b (K4, HF3 §6.1): et EKSPLISITT, validert miljø i stedet for `INFISICAL_ENV || "dev"` - kalles KUN av oppstarten med `JARVIS_MC_VAULT_V2=enforce` (prosessens validerte `JARVIS_ENV`). Uten kallet (flagg AV eller observe) er miljøet nøyaktig som før. Et ugyldig
+   * miljø kaster (aldri en stille standard), så en prosess kan aldri lese et annet Infisical-miljø enn et av de fire lukkede.
+   */
+  setEnvironment(environment: string): void {
+    if (!isVaultEnvironment(environment)) throw new Error("infisical_environment_invalid");
+    this.env = environment;
+  }
+
+  /** Miljøet leseren er bundet til nå (for oppstartslogg og tester). */
+  get environment(): string {
+    return this.env;
+  }
 
   available(): boolean {
     return Boolean(this.baseUrl && this.clientId && this.clientSecret && this.projectId);

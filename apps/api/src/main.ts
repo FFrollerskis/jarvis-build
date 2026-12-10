@@ -15,6 +15,7 @@ import { deviceTrustOrExit } from "./device-trust-wiring.ts";
 import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
 import { mcSecurityEventsOrExit } from "./mc-security-events.ts";
 import { orgSessionsOrExit } from "./org-sessions-wiring.ts";
+import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
@@ -225,6 +226,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-MC7 (HF3 MC-7): authority v2 (AuthorityResolver, signert godkjenning v2, PC-1 og policy_version-kilden for MC-3) - KUN med JARVIS_MC_AUTHORITY_V2=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi stopper oppstarten, kun koden i meldingen).
   // PÅ krever migrasjon 160/163/165/166, og `enforce` nekter å starte med en ekstern organisasjon i owner_tenants (AU6). AV: ingen databaselesing og tomme objekter (identisk med main: ingen gate, ingen ny SQL, ingen policy-lesing).
   const authorityV2 = await authorityV2ForProcess(pool, { owner_person_id: owner.owner_person_id, tenants: ownerTenants, deviceTrust });
+  // WP-MC5b (HF3 MC-5 del b): vault v2 (per-org secret_ref-resolver, miljøvakt) - KUN med JARVIS_MC_VAULT_V2=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller et manglende/ukjent JARVIS_ENV stopper oppstarten, kun koden i meldingen).
+  // PÅ krever migrasjon 174. AV: ingen databaselesing og tomme objekter (identisk med main: ingen ny lesing, ingen ny avslagskode, samme SQL).
+  const vaultV2 = await vaultV2OrExit(pool, "api", process.env);
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
   assertRequestDigestModeValid(process.env);
   // WP-T1 K5 (JARVIS-103): avstemming av verktøy-ledgeren er AV som standard; kun eksakt `on` slår den på, og en ukjent verdi eller en ugyldig TTL stopper oppstarten (aldri en stille standard).
@@ -479,6 +483,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // `ToolGateway.setSecret()` skriver via. ALDRI to uavhengige Infisical-
   // tilkoblinger.
   const infisicalSecretProvider = new InfisicalSecretProvider();
+  // WP-MC5b (K4): med enforce får leseren et EKSPLISITT, validert miljø i stedet for INFISICAL_ENV eller dev; AV og observe: no-op (miljøet er som før).
+  vaultV2.bindLegacyProvider(infisicalSecretProvider);
   // WP-AUTH2a (JARVIS-014): deterministisk klasse C-behandling. Modus AV (standard) sender ingen option = gatewayen er identisk med main; samme kobling som i worker-main.ts.
   const classCWiring = createClassCWiring(process.env);
   // Task #121 (D-214): hevet ut til en navngitt konstant (tidligere anonym
@@ -506,6 +512,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(restrictedContextGuard.enabled ? { financeExecutionLock: FINANCE_EXECUTION_LOCK } : {}),
     // WP-MC2: skriveporten (suspendert/under avvikling organisasjon har ikke skrivetilgang) - tom uten JARVIS_MC_MEMBERSHIP_V2.
     ...mcMembership.gateway,
+    // WP-MC5b: per-org credential-oppløsning (kun med JARVIS_MC_VAULT_V2=observe/enforce; tomt objekt ellers).
+    ...vaultV2.gateway,
     ...classCWiring.options
   });
   if (classCWiring.log) (classCWiring.invalid ? console.error : console.log)(JSON.stringify(classCWiring.log));
@@ -1333,7 +1341,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
           langfuse: new LangfuseTransport({ baseUrl: async () => process.env["LANGFUSE_BASE_URL"] ?? null, publicKey: async () => process.env["LANGFUSE_PUBLIC_KEY"] ?? null }),
           infisical: new InfisicalTransport({
             baseUrl: async () => process.env["INFISICAL_URL"] ?? null, clientId: async () => process.env["INFISICAL_CLIENT_ID"] ?? null,
-            projectId: async () => process.env["INFISICAL_PROJECT_ID"] ?? null, environment: async () => process.env["INFISICAL_ENV"] || "dev"
+            // WP-MC5b (K4): samme miljø som den eldre leseren (ÉN kilde): uten JARVIS_MC_VAULT_V2=enforce er det nøyaktig INFISICAL_ENV eller dev som før; med enforce det validerte prosessmiljøet (aldri en stille dev under en prod-prosess).
+            projectId: async () => process.env["INFISICAL_PROJECT_ID"] ?? null, environment: async () => infisicalSecretProvider.environment
           }),
           postgres_ops: new PostgresOpsTransport({ config: postgresOpsConfig })
         },

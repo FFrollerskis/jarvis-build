@@ -1,5 +1,5 @@
 import {
-  ResolutionScopeSchema, VAULT_ENVIRONMENTS, isVaultEnvironment, parseVaultLocator, resolutionScopeKey, vaultLocatorPath,
+  ResolutionScopeSchema, VAULT_ENVIRONMENTS, buildVaultLocator, isVaultEnvironment, parseVaultLocator, resolutionScopeKey, vaultLocatorPath,
   type ResolutionScope, type VaultEnvironment, type VaultLocatorParts
 } from "@jarvis/contracts";
 import type { IdentityAcquireResult, IdentityDenial, IdentityGrant, MachineIdentityProvider, OrgVaultReader, VaultReadFailure, VaultReadResult } from "@jarvis/core";
@@ -147,11 +147,18 @@ export class InfisicalOrgVaultReader implements OrgVaultReader {
   /** `null` = lokatoren og grantet er gyldige for dette miljøet og scopet; ellers feilkoden. Skjer FØR noe nettverkskall (og før tokenet leses). */
   private reject(locator: VaultLocatorParts, grant: IdentityGrant): VaultReadFailure | null {
     if (!isObj(locator) || typeof locator.tenant_id !== "string" || typeof locator.environment !== "string" || typeof locator.name !== "string") return "invalid_locator";
-    const parsed = parseVaultLocator(`orgs/${locator.tenant_id}/${locator.environment}/${locator.name}`);
-    if (!parsed.ok) return "invalid_locator";
-    if (parsed.parts.environment !== this.environment) return "environment_mismatch";
+    // Lokatoren bygges og valideres KUN via kontraktens ene bygger/validator (aldri en egen strengbygging her).
+    let parts: VaultLocatorParts;
+    try {
+      const parsed = parseVaultLocator(buildVaultLocator(locator));
+      if (!parsed.ok) return "invalid_locator";
+      parts = parsed.parts;
+    } catch {
+      return "invalid_locator";
+    }
+    if (parts.environment !== this.environment) return "environment_mismatch";
     if (grant === null || typeof grant !== "object" || typeof grant.token !== "function" || !isObj(grant.scope as unknown)) return "scope_mismatch";
-    if (grant.scope.tenant_id !== parsed.parts.tenant_id || grant.scope.environment !== parsed.parts.environment || grant.scope_key !== resolutionScopeKey(grant.scope)) return "scope_mismatch";
+    if (grant.scope.tenant_id !== parts.tenant_id || grant.scope.environment !== parts.environment || grant.scope_key !== resolutionScopeKey(grant.scope)) return "scope_mismatch";
     if (!(grant.expires_at_ms > this.now())) return "auth_failed";
     return null;
   }

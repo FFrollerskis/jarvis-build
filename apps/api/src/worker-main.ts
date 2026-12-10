@@ -7,6 +7,7 @@ import { mcMembershipV2OrExit } from "./mc-membership.ts";
 import { deviceTrustConfigOrExit } from "./device-trust-wiring.ts";
 import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
 import { orgSessionsConfigOrExit } from "./org-sessions-wiring.ts";
+import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { poolPing, startWatchdogHeartbeat } from "./watchdog-heartbeat.ts";
@@ -116,6 +117,9 @@ deviceTrustConfigOrExit(process.env);
 // WP-MC7 (HF3 MC-7): API/worker-parity for authority v2. Workeren bygger også en PolicyGateway (planlagte jobber kjører klasse B-D), så gaten MÅ gjelde der som i api - ellers ville en jobb omgått PC-1, rolleregler og godkjenning v2. Samme oppstart som api (en ukjent
 // JARVIS_MC_AUTHORITY_V2 stopper workeren, kun koden i meldingen; PÅ krever migrasjon 160/163/165/166 og enforce nekter en ekstern organisasjon i owner_tenants). AV: ingen databaselesing og tomme objekter (identisk med main).
 const authorityV2 = await authorityV2ForProcess(pool, { owner_person_id: owner.owner_person_id, tenants: ownerTenants });
+// WP-MC5b (HF3 MC-5 del b): API/worker-parity for vault v2 (workeren kjører verktøykall og delegerte jobber, så credential-oppløsningen og miljøvakten MÅ gjelde der som i api). Samme oppstart som api: en ukjent JARVIS_MC_VAULT_V2 eller et manglende/ukjent JARVIS_ENV (PÅ) stopper workeren,
+// kun koden i meldingen. Jobbklassen er `scheduled` for kall uten jobbkontrakt og `background_job` med. AV: ingen databaselesing og tomme objekter (identisk med main).
+const vaultV2 = await vaultV2OrExit(pool, "worker", process.env);
 const queue = new PgTaskQueue(pool);
 const worker = new InProcessWorker(queue);
 
@@ -264,9 +268,13 @@ const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerContr
   credentialBinding: { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants, internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) },
   // WP-MC2: skriveporten (suspendert/under avvikling organisasjon har ikke skrivetilgang) - tom uten JARVIS_MC_MEMBERSHIP_V2 (API/worker-parity).
   ...mcMembership.gateway,
+  // WP-MC5b: per-org credential-oppløsning (kun med JARVIS_MC_VAULT_V2=observe/enforce; tomt objekt ellers; API/worker-parity).
+  ...vaultV2.gateway,
   ...classCWiring.options
 });
 if (classCWiring.log) (classCWiring.invalid ? console.error : console.log)(JSON.stringify(classCWiring.log));
+// WP-MC5b (K4): enforce gir den eldre leseren et EKSPLISITT, validert miljø i stedet for INFISICAL_ENV eller dev; AV og observe: no-op (API/worker-parity). Bundet FØR første oppslag (alle oppslag skjer etter denne linjen).
+vaultV2.bindLegacyProvider(infisicalSecretProvider);
 // WP-K (D-471, JARVIS-056): samme hvelv-først-lesing av Google-klientens id/secret som apps/api/src/main.ts (API/worker-parity) - miljøet er en LOGGET-DEPRECATED fallback, og Drive-sjekken
 // (`driveTransportsIfConfigured()` under) måles hvelv-bevisst ÉN gang her, FØR `firstWaveTools()`.
 configureGoogleOAuthClientSource(createVaultFirstConfigReader({ vault: infisicalSecretProvider }));

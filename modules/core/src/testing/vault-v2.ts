@@ -1,5 +1,5 @@
 import {
-  VaultSignalSchema, resolutionScopeKey, vaultLocatorHash,
+  VaultSignalSchema, buildVaultLocator, resolutionScopeKey, vaultLocatorHash,
   type ResolutionScope, type SecretRefRow, type VaultEnvironment, type VaultLocatorParts, type VaultSignal, type VaultSignalSink
 } from "@jarvis/contracts";
 import type {
@@ -157,7 +157,12 @@ export class FakeOrgVaultReader implements OrgVaultReader {
   }
 
   read(locator: VaultLocatorParts, grant: IdentityGrant): Promise<VaultReadResult> {
-    const text = `orgs/${locator.tenant_id}/${locator.environment}/${locator.name}`;
+    let text: string;
+    try {
+      text = buildVaultLocator(locator);
+    } catch {
+      return Promise.resolve({ status: "unavailable", reason: "invalid_locator" });
+    }
     const tokenOk = this.options.acceptsToken === undefined ? true : this.options.acceptsToken(grant.token());
     this.calls.push({ locator_hash: vaultLocatorHash(text), scope_key: grant.scope_key, token_ok: tokenOk });
     if (locator.environment !== this.environment) return Promise.resolve({ status: "unavailable", reason: "environment_mismatch" });
