@@ -126,10 +126,23 @@ describe("A: organisasjonsprofilen", () => {
     }
     const t = await freshTenant();
     await admin.query(
-      "INSERT INTO organizations (org_id, tenant_id, name, legal_name, registration_id, jurisdiction, security_tier, ownership_relation) VALUES ($1, $2, 'x', 'Eksempel AS', '123 456 789', 'NO', 'tier_1', 'external')",
+      "INSERT INTO organizations (org_id, tenant_id, name, legal_name, registration_id, jurisdiction, security_tier, ownership_relation) VALUES ($1, $2, 'x', 'Eksempel AS', '123 456 789', 'NO', 'elevated', 'external')",
       [next("org-sch"), t.tenant]
     );
-    expect((await admin.query("SELECT legal_name, registration_id, jurisdiction, security_tier, ownership_relation FROM organizations WHERE tenant_id = $1", [t.tenant])).rows[0]).toEqual({ legal_name: "Eksempel AS", registration_id: "123 456 789", jurisdiction: "NO", security_tier: "tier_1", ownership_relation: "external" });
+    expect((await admin.query("SELECT legal_name, registration_id, jurisdiction, security_tier, ownership_relation FROM organizations WHERE tenant_id = $1", [t.tenant])).rows[0]).toEqual({ legal_name: "Eksempel AS", registration_id: "123 456 789", jurisdiction: "NO", security_tier: "elevated", ownership_relation: "external" });
+  });
+
+  it("HF3 MC-4 del b (migrasjon 168): sikkerhetsnivået har et LUKKET vokabular (standard/elevated/high, NULL = standard); et ellers velformet navn utenfor listen avvises, og alle tre godtas", async () => {
+    // `tier_1` var gyldig FØR vokabularet ble lukket (kun formatsjekken); det er en bevisst kontraktsendring (migrasjon 168, NOT VALID + VALIDATE).
+    for (const outside of ["tier_1", "tier1", "premium", "standard_plus", "highest"]) {
+      const t = await freshTenant();
+      await expect(admin.query("INSERT INTO organizations (org_id, tenant_id, name, security_tier) VALUES ($1, $2, 'x', $3)", [next("org-sch"), t.tenant, outside]), outside).rejects.toMatchObject(pgError("23514", /organizations_security_tier_vocab_ck/));
+    }
+    for (const tier of ["standard", "elevated", "high"]) {
+      const t = await freshTenant();
+      await admin.query("INSERT INTO organizations (org_id, tenant_id, name, security_tier) VALUES ($1, $2, 'x', $3)", [next("org-sch"), t.tenant, tier]);
+      expect((await admin.query("SELECT security_tier FROM organizations WHERE tenant_id = $1", [t.tenant])).rows[0]).toEqual({ security_tier: tier });
+    }
   });
 
   it("standarder: owner_controlled, active, ingen juridiske felt, sikkerhetsnivå NULL (nullable)", async () => {

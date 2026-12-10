@@ -27,6 +27,8 @@ export * from "./services/device-authority.ts";
 export * from "./services/authority-v2-store.ts";
 // WP-MC4b (HF3 MC-4 del b): distinct-device-kilden (andre signerende enhet) og den servereide initiator-vakten. DORMANT bak JARVIS_MC_COMPANY_LOCK=enforce.
 export * from "./services/second-device-verifier.ts";
+// WP-MC4b: Company Lock-tjenesten (verify/issue/switch) og risikokilden. DORMANT bak JARVIS_MC_COMPANY_LOCK.
+export * from "./services/company-lock-service.ts";
 export * from "./services/voice-session-authority.ts";
 export * from "./services/channel-session-authority.ts";
 export * from "./services/telegram-owner-authority.ts";

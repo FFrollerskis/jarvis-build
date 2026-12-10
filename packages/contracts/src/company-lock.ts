@@ -404,7 +404,7 @@ export interface CompanyLockRiskSource {
   read(input: { readonly tenant_id: string; readonly person_id: string; readonly device_id: string }): Promise<CompanyLockRisk>;
 }
 
-export const COMPANY_LOCK_SIGNAL_KINDS = ["lock_denied", "repeated_deny", "prompt_rate_limited", "prompt_suppressed", "org_switch_denied_repeated", "risk_source_unavailable"] as const;
+export const COMPANY_LOCK_SIGNAL_KINDS = ["lock_denied", "repeated_deny", "prompt_rate_limited", "prompt_suppressed", "org_switch_denied_repeated", "risk_source_unavailable", "policy_unreadable"] as const;
 export type CompanyLockSignalKind = (typeof COMPANY_LOCK_SIGNAL_KINDS)[number];
 
 export interface CompanyLockSignal {

@@ -1,7 +1,8 @@
 import type pg from "pg";
-import { DEVICE_TRUST_AUDIT_TYPES, REAUTHORIZATION_REQUIRED, channelAllowedForDeviceKind, displayKindLabel, type AuthStrength, type Channel, type IdentityContext, type MemorySpace, type StepUpBindingMode } from "@jarvis/contracts";
+import { COMPANY_LOCK_AUDIT_TYPES, DEVICE_TRUST_AUDIT_TYPES, REAUTHORIZATION_REQUIRED, channelAllowedForDeviceKind, displayKindLabel, type AuthStrength, type Channel, type IdentityContext, type MemorySpace, type StepUpBindingMode } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
+import { CompanyLockIssueDenied } from "./company-lock-service.ts";
 import type { DeviceService } from "./device-service.ts";
 import { DeviceTrustIssueDenied } from "./device-trust-gate.ts";
 import type { IdentityDenialReason, IdentityService } from "./identity-service.ts";
@@ -210,6 +211,12 @@ export async function authorizeProvenDevice(
     // `device.trust_denied` bærer den INTERNE årsaken og faste koder; klienten får KUN `reauthorization_required` (aldri hvorfor: ingen orakel for enhetens tilstand eller postureregler). Uten gate kastes dette aldri, så main sin sti er uendret.
     if (err instanceof DeviceTrustIssueDenied) {
       await deps.identity.recordDenial(subject, err.reason, DEVICE_TRUST_AUDIT_TYPES.denied, err.audit);
+      return { ok: false, reason: REAUTHORIZATION_REQUIRED };
+    }
+    // WP-MC4b (kun med `JARVIS_MC_COMPANY_LOCK=enforce`: `issueOn` kaster kun da): organisasjonens tier tillater ikke en NY sesjon nå (åpen recovery, begrenset enhet, svak styrke eller risiko). Alt er rullet tilbake; revisjonsraden `company_lock.denied` bærer den faste
+    // årsaken og kun koder, og klienten får KUN `reauthorization_required` (aldri hvorfor). Uten tjeneste kastes dette aldri, så main sin sti er uendret.
+    if (err instanceof CompanyLockIssueDenied) {
+      await deps.identity.recordDenial(subject, err.decision.reason, COMPANY_LOCK_AUDIT_TYPES.denied, err.audit);
       return { ok: false, reason: REAUTHORIZATION_REQUIRED };
     }
     throw err;

@@ -14,6 +14,7 @@ import {
   type SecondDeviceBinding,
   type SecondDeviceCandidate,
   type SecondDeviceEvidence,
+  type SecondDevicePrimary,
   type SecondDeviceRequest
 } from "../src/index.ts";
 
@@ -63,9 +64,9 @@ const trustedFacts = { state: "trusted", device_kind_source: "enrollment_ticket"
 const candidate = (patch: Partial<SecondDeviceCandidate> = {}): SecondDeviceCandidate => ({
   tenant_id: TENANT, person_id: PERSON, device_id: SECOND, device_kind: "iphone", revoked: false, key_fingerprint: "f".repeat(64), trust: trustedFacts, signature_ok: true, ...patch
 });
-const primary = { device_id: PRIMARY, key_fingerprint: "e".repeat(64) };
+const primary: SecondDevicePrimary = { device_id: PRIMARY, key_fingerprint: "e".repeat(64) };
 
-function evaluate(over: { request?: SecondDeviceRequest; binding?: SecondDeviceBinding | null; candidate?: SecondDeviceCandidate | null; primary?: typeof primary | null; now_ms?: number } = {}): string {
+function evaluate(over: { request?: SecondDeviceRequest; binding?: SecondDeviceBinding | null; candidate?: SecondDeviceCandidate | null; primary?: SecondDevicePrimary | null; now_ms?: number } = {}): string {
   const verdict = evaluateSecondDeviceEvidence({
     request: over.request ?? request(), binding: over.binding === undefined ? binding() : over.binding, candidate: over.candidate === undefined ? candidate() : over.candidate,
     primary: over.primary === undefined ? primary : over.primary, now_ms: over.now_ms ?? NOW

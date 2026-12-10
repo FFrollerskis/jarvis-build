@@ -3,14 +3,22 @@ import {
   APPROVAL_PROMPT_VIEW_KEYS,
   COMPANY_LOCK_AUDIT_TYPES,
   COMPANY_LOCK_DEFAULT_THRESHOLDS,
+  COMPANY_LOCK_GRANT_DENIAL_REASONS,
   COMPANY_LOCK_REASONS,
   COMPANY_LOCK_RESUME_AFTER_S,
+  ClientGrantDenialReasonSchema,
   DEFAULT_ORG_LOCK_POLICY,
+  INTERNAL_GRANT_DENIAL_REASONS,
   NO_COMPANY_LOCK_RISK,
+  ORG_SWITCH_DENIAL_CODES,
+  REAUTHORIZATION_REQUIRED,
   SECURITY_TIERS,
   SESSION_GRANT_TTL_MS,
+  SessionGrantDenialReasonSchema,
   approvalPromptViewProblems,
   clientCodeForLockDecision,
+  clientSafeGrantReason,
+  clientSafeSwitchCode,
   companyLockAuditPayload,
   companyLockConfigProblems,
   companyLockMode,
@@ -524,5 +532,29 @@ describe("H: revisjon", () => {
     const dirty = companyLockAuditPayload({ mode: "observe", surface: "x" as "verify", event: "y" as "open", decision: { decision: "z" as "lock", reason: "hemmelig" as "allowed", client: "allow", tier: "w" as "high", tier_unknown: true } });
     expect(dirty).toEqual({ mode: "observe", surface: "unknown", event: "unknown", tier: "unknown", tier_unknown: true, decision: "unknown", reason: "unknown" });
     expect(JSON.stringify(dirty)).not.toContain("hemmelig");
+  });
+});
+
+describe("I: additive utvidelser av MC-3-kontraktene (lukkede lister, ingen orakel)", () => {
+  it("de to nye interne grant-grunnene står SIST i grant-kontrakten (indeks 13 og 14) og er nøyaktig `COMPANY_LOCK_GRANT_DENIAL_REASONS`", () => {
+    expect([...COMPANY_LOCK_GRANT_DENIAL_REASONS]).toEqual(["grant_company_locked", "grant_company_step_up"]);
+    expect([...SessionGrantDenialReasonSchema.options.slice(13)]).toEqual([...COMPANY_LOCK_GRANT_DENIAL_REASONS]);
+    for (const reason of COMPANY_LOCK_GRANT_DENIAL_REASONS) expect(SessionGrantDenialReasonSchema.safeParse(reason).success, reason).toBe(true);
+  });
+  it("klienten får ALDRI hvorfor: begge grunnene blir `reauthorization_required` (samme som alle andre interne grunner), og ordene røper hverken lås, nivå eller org", () => {
+    for (const reason of COMPANY_LOCK_GRANT_DENIAL_REASONS) {
+      const client = clientSafeGrantReason(reason);
+      expect(client, reason).toBe(REAUTHORIZATION_REQUIRED);
+      expect(client).not.toMatch(/lock|tier|company|step|org/i);
+      expect(ClientGrantDenialReasonSchema.safeParse(client).success, reason).toBe(true);
+      expect(ClientGrantDenialReasonSchema.safeParse(reason).success, reason).toBe(false);
+    }
+    expect(INTERNAL_GRANT_DENIAL_REASONS).toEqual(expect.arrayContaining([...COMPANY_LOCK_GRANT_DENIAL_REASONS]));
+  });
+  it("org-bytte: `company_locked` er en ny intern kode (sist i listen) som klienten ser som den nøytrale `switch_denied` (ingen orakel om at det er en lås); step-up er uendret den eneste handlingsbare", () => {
+    expect([...ORG_SWITCH_DENIAL_CODES].slice(-1)).toEqual(["company_locked"]);
+    expect(clientSafeSwitchCode("company_locked")).toBe("switch_denied");
+    expect(clientSafeSwitchCode("step_up_required")).toBe("step_up_required");
+    expect(clientSafeSwitchCode("idp_degraded")).toBe("idp_degraded");
   });
 });

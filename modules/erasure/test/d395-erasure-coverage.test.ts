@@ -99,6 +99,16 @@ const BASELINE_REASON: Record<string, string> = {
   // (skannet for hemmeligheter). `created_by` bærer `person:<id>`/`system:<kilde>` i klartekst. PRESIS: tabellen er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`) -
   // dette er en oppføring i GJELDSREGISTERET, ikke en løsning: policyhistorikken er revisjonsbevis for hvilken policy som ga lov, og sletting er en eierbeslutning sammen med `audit_events`.
   authority_policies: "APPEND_ONLY_EVIDENCE",
+  // WP-MC4b (HF3 MC-4 del b, migrasjon 167/168; DORMANT bak JARVIS_MC_COMPANY_LOCK / JARVIS_MC_RECOVERY): lock-policyene er versjonerte, uforanderlige rader (append-only trigger, også for admin; runtime har kun SELECT) i et lukket format; prompt-ledgeren er append-only
+  // (kun faste koder, godkjenner-id, verktøy/handling og en SHA-256 av parametrene, aldri innhold); gjenopprettingsforespørslene og varslene er en tilstandsmaskin uten sletting (DELETE/TRUNCATE avvises av trigger, også for admin), og godkjenningene
+  // og suksesjonsfullmaktene er uforanderlige rader. PRESIS: ingen av tabellene er dekket av en erasure-plan eller slettes av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`; person-id-er og `person:<id>`-referanser står i klartekst) -
+  // dette er en oppføring i GJELDSREGISTERET, ikke en løsning: de er revisjonsbevis for hvem som kunne gjenopprette/overta og hvem som ble varslet, og sletting er en eierbeslutning sammen med `audit_events` (JARVIS-030/074).
+  approval_prompt_events: "APPEND_ONLY_EVIDENCE",
+  org_lock_policies: "APPEND_ONLY_EVIDENCE",
+  recovery_requests: "APPEND_ONLY_EVIDENCE",
+  recovery_notifications: "APPEND_ONLY_EVIDENCE",
+  recovery_approvals: "APPEND_ONLY_EVIDENCE",
+  succession_capabilities: "APPEND_ONLY_EVIDENCE",
   // WP-MC13a (HF3 MC-13 del a, migrasjon 164): sikkerhetshendelser og varsler er append-only evidens (trigger avviser UPDATE/DELETE/TRUNCATE også for administrator; et varsel kan kun gå gjennom tilstandsmaskinen open -> acknowledged -> resolved).
   // PRESIS: tabellene er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`; `actor_ref` er en pseudonym intern id i klartekst) - dette er en oppføring i GJELDSREGISTERET, ikke en løsning.
   // HF3 §12.4: tenantsletting skal ikke fjerne sikkerhetsbevis; pseudonymisering ved erasure er en åpen eierbeslutning sammen med `audit_events` (JARVIS-030/074). Tabellene er tomme så lenge `JARVIS_MC_SECEVENTS` er AV.
@@ -112,6 +122,11 @@ const BASELINE_REASON: Record<string, string> = {
   devices: "IDENTITY_SCAFFOLD",
   // WP-MC4a (migrasjon 163): hva serveren vet om en enhet (korte, validerte versjons-/måteverdier, aldri fritekst). Raden har sammensatt FK til `devices` med `ON DELETE CASCADE` og følger dermed enheten/tenanten som øvrige strukturrader.
   device_posture_evidence: "IDENTITY_SCAFFOLD",
+  // WP-MC4b (migrasjon 167): gjenopprettingskontaktene er KUN pekere (`secret_path`/`secret_key` til hemmelighetslageret; aldri et nummer, en adresse eller et token i databasen) og tilstandsmaskinen har ingen sletting (en erstattet kontakt blir `superseded`/`removed`);
+  // suksesjons-aktiveringen og kustodiene er eierstyrt konfigurasjon (admin-/CLI-skriving, runtime har kun SELECT). Strukturrader som følger tenant-/personslettingen på høyere nivå. PRESIS: FK mot `tenants` uten `ON DELETE CASCADE`, så en hard sletting av en tenant krever at admin først fjerner radene.
+  recovery_contacts: "IDENTITY_SCAFFOLD",
+  succession_tenants: "IDENTITY_SCAFFOLD",
+  succession_custodians: "IDENTITY_SCAFFOLD",
   // WP-MC1a (migrasjon 170, HF3 MC-1a): koblingen (issuer, subject) -> person er identitetsstruktur (en pseudonym ekstern identifikator, ikke innhold). ON DELETE CASCADE mot `person_tenants` og `tenants` fjerner den når
   // medlemskapet/tenanten fjernes; en REVOKERT kobling er en tombstone (appen har ikke DELETE) som hindrer at en subject koples om til en annen person. Sletting per person er en eierbeslutning sammen med `people`/`person_tenants` (Q-forslag i runbooken).
   identity_provider_links: "IDENTITY_SCAFFOLD",

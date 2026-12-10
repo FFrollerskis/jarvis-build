@@ -1,0 +1,502 @@
+-- WP-MC4b (HF3 MC-4 del b, DV6/LG7, D-MC-14, §4, §11.2, D-496/D-497): RECOVERY OG SUCCESSION. EXPAND-ONLY (forover-only; ingen DROP/RENAME/TRUNCATE/DELETE av eksisterende data). Flagget `JARVIS_MC_RECOVERY` (off/on) styrer hva KODEN gjør
+-- med tabellene; databasevaktene under gjelder alltid. DORMANT: ingenting skriver disse tabellene før flagget er PÅ.
+--
+-- HVA: `recovery_requests` er en high-assurance recovery (tapt enhet, ny passnøkkel, kontogjenoppretting) eller en succession med en LUKKET tilstandsmaskin
+--   requested -> notifying -> cooling_off -> awaiting_approval -> approved -> completed   (sidegrener: denied | cancelled | expired | blocked_notification; alle fem er terminale)
+-- som databasen selv håndhever (triggeren `jarvis_recovery_requests_guard`: lovlige kanter, terminale rader uforanderlige, `cooling_off_until` settes av DATABASENS klokke ved overgangen notifying -> cooling_off og kan aldri kortes, nedkjølingen må være utløpt
+-- før awaiting_approval, godkjenning krever ekte godkjenningsrader (to distinkte custodians for succession), fullføring krever en fullføringshandling og et ok-resultat, og varslingen må være levert FØR nedkjølingen starter: en feilet varsling er `blocked_notification`,
+-- aldri stillhet). Én åpen recovery per (tenant, person) er en partiell unik indeks.
+-- D-64: tilstandsmaskinen, nedkjølingen, godkjenningsreglene og kontaktene er JARVIS_CANONICAL. Varslingen går over de EKSISTERENDE MC-13a-transportene (SMS, Telegram) uten ny leverandør; selve IdP-passnøkkelen er EXTERNAL bak en port.
+--
+-- PERSONVERN (K6): ingen kontaktverdi (telefonnummer, chat-id) lagres i klartekst her. `recovery_contacts` har kun en PEKER (`secret_path` + `secret_key`, samme form som MC-5a) mot hemmelighetsleverandøren, og en formkontroll på hvert tekstfelt. Varsel-
+-- radene har kun kanalkind, tidspunkt og en lukket utfallskode (aldri mottaker eller innhold).
+--
+-- Klassifisering (MC8a): alle tabellene er ORG_OWNED (tenant-eid, RLS FORCE med WITH CHECK). Tenant-LØS recovery (en person uten organisasjon) er en PLATFORM-sak (egen rolle, MC-9) og er DEFERRED: en recovery gjelder alltid en organisasjonskontekst.
+-- Rettigheter (minste privilegium): runtime-rollen kan opprette og flytte en recovery gjennom de LOVLIGE kantene (INSERT/UPDATE), men har KUN SELECT på godkjenninger (`recovery_approvals`), succession-oppsettet, custodians og capabilities: de skrives av
+-- admin-banen (ops-CLI, `ops/nas/recovery.sh`), så en kompromittert api/worker hverken kan forfalske en godkjenning, aktivere succession, opprette en custodian eller utstede en capability. Selve fullføringen (innrullingsbillett: `createEnrollmentTicket` krever admin) er også admin-banen.
+-- Ingen SECURITY DEFINER; HVER ny triggerfunksjon har `SET search_path = pg_catalog, public, pg_temp` i sin EGEN definisjon (WP-SHADOW1).
+--
+-- Rollback: forover-only (migratoren har ingen ned-migrasjoner). Tabellene kan stå urørt: eldre kode ignorerer dem, og flagget settes tilbake til `off`. Se docs/runbooks/WPMC4B_COMPANY_LOCK_RECOVERY.md.
+
+-- jarvis-class: recovery_requests ORG_OWNED
+CREATE TABLE recovery_requests (
+  tenant_id            text        NOT NULL REFERENCES tenants (tenant_id),
+  recovery_id          text        NOT NULL,
+  -- Subjektet (personen recoveryen gjelder). Ingen FK mot `people`: raden er sporingsbevis og skal ikke blokkere en senere sletting av personen (samme holdning som `device_trust_events`).
+  person_id            text        NOT NULL,
+  kind                 text        NOT NULL,
+  state                text        NOT NULL DEFAULT 'requested',
+  initiated_via        text        NOT NULL,
+  -- SHA-256 (hex) av kildesesjon eller kilde-IP + tenant: nøkkelen til rategrensen per kilde. ALDRI en rå IP eller en sesjons-id.
+  source_ref           text,
+  requested_at         timestamptz NOT NULL DEFAULT clock_timestamp(),
+  updated_at           timestamptz NOT NULL DEFAULT clock_timestamp(),
+  -- Varigheten som ble valgt (gulv: 1 time, succession 24 timer) og tidspunktet nedkjølingen slutter (satt av DATABASENS klokke ved overgangen notifying -> cooling_off; aldri av appen).
+  cooling_off_s        integer     NOT NULL,
+  cooling_off_until    timestamptz,
+  expires_at           timestamptz NOT NULL,
+  -- SHA-256 (hex) av engangs-tokenet subjektet kan avbryte med (aldri tokenet selv).
+  cancel_token_hash    text,
+  cancel_token_used_at timestamptz,
+  verification_steps   text[]      NOT NULL DEFAULT '{}',
+  completion_action    text,
+  completion_result    text,
+  succession_trigger   text,
+  proof_kind           text,
+  proof_ref            text,
+  correlation          text        NOT NULL,
+  last_reason_code     text,
+  PRIMARY KEY (tenant_id, recovery_id),
+  CONSTRAINT recovery_requests_id_ck CHECK (recovery_id ~ '^rec-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
+  CONSTRAINT recovery_requests_person_ck CHECK (char_length(person_id) BETWEEN 1 AND 256),
+  CONSTRAINT recovery_requests_kind_ck CHECK (kind IN ('lost_device', 'new_passkey', 'account_recovery', 'succession')),
+  CONSTRAINT recovery_requests_state_ck CHECK (state IN ('requested', 'notifying', 'cooling_off', 'awaiting_approval', 'approved', 'completed', 'denied', 'cancelled', 'expired', 'blocked_notification')),
+  CONSTRAINT recovery_requests_via_ck CHECK (initiated_via IN ('authenticated_session', 'unauthenticated_web', 'operator_cli')),
+  CONSTRAINT recovery_requests_source_ck CHECK (source_ref IS NULL OR source_ref ~ '^[0-9a-f]{64}$'),
+  -- Gulvet er strukturelt: en vanlig recovery har minst 1 time, en succession minst 24 timer; aldri over 30 døgn. Appen kan velge lengre, aldri kortere.
+  CONSTRAINT recovery_requests_cooling_ck CHECK (cooling_off_s <= 2592000 AND ((kind = 'succession' AND cooling_off_s >= 86400) OR (kind <> 'succession' AND cooling_off_s >= 3600))),
+  CONSTRAINT recovery_requests_expiry_ck CHECK (expires_at > requested_at AND expires_at <= requested_at + interval '60 days'),
+  CONSTRAINT recovery_requests_cooling_until_ck CHECK (cooling_off_until IS NULL OR cooling_off_until >= requested_at + make_interval(secs => cooling_off_s) - interval '1 second'),
+  CONSTRAINT recovery_requests_token_ck CHECK (cancel_token_hash IS NULL OR cancel_token_hash ~ '^[0-9a-f]{64}$'),
+  CONSTRAINT recovery_requests_steps_ck CHECK (verification_steps <@ ARRAY['subject_contact_notified', 'org_owner_notified', 'platform_notified', 'cooling_off_elapsed', 'approval_recorded', 'custodian_quorum', 'identity_proof_recorded', 'completion_executed']::text[]),
+  CONSTRAINT recovery_requests_completion_action_ck CHECK (completion_action IS NULL OR completion_action IN ('issue_enrollment_ticket', 'reset_passkey', 'issue_ticket_and_reset_passkey', 'grant_succession_capabilities')),
+  CONSTRAINT recovery_requests_completion_result_ck CHECK (completion_result IS NULL OR completion_result IN ('ok', 'ticket_failed', 'idp_unavailable', 'idp_failed', 'membership_changed')),
+  -- Succession (K7): en dokumentert trigger og et rolle-/identitetsbevis fra LUKKEDE lister er påkrevd, og kun succession har dem.
+  CONSTRAINT recovery_requests_trigger_ck CHECK (succession_trigger IS NULL OR succession_trigger IN ('owner_deceased', 'owner_incapacitated', 'owner_unreachable', 'legal_ownership_transfer', 'continuity_drill')),
+  CONSTRAINT recovery_requests_proof_kind_ck CHECK (proof_kind IS NULL OR proof_kind IN ('custodian_attestation', 'legal_document_reference', 'independent_contact_confirmation')),
+  CONSTRAINT recovery_requests_proof_ref_ck CHECK (proof_ref IS NULL OR (proof_ref ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$' AND proof_ref !~ '[A-Za-z0-9]{25,}')),
+  CONSTRAINT recovery_requests_succession_ck CHECK ((kind = 'succession') = (succession_trigger IS NOT NULL AND proof_kind IS NOT NULL AND proof_ref IS NOT NULL) AND (kind = 'succession' OR (succession_trigger IS NULL AND proof_kind IS NULL AND proof_ref IS NULL))),
+  CONSTRAINT recovery_requests_correlation_ck CHECK (correlation ~ '^[A-Za-z0-9_.:-]{8,64}$'),
+  CONSTRAINT recovery_requests_reason_ck CHECK (last_reason_code IS NULL OR last_reason_code IN (
+    'requested', 'notifications_queued', 'notifications_delivered', 'notification_failed', 'no_recipient', 'cooling_off_elapsed', 'approved', 'completed', 'cancelled_by_subject', 'cancelled_by_token', 'cancelled_by_owner',
+    'denied_by_owner', 'denied_by_policy', 'expired', 'membership_changed', 'stale_request')),
+  CONSTRAINT recovery_requests_cancel_used_ck CHECK (cancel_token_used_at IS NULL OR (cancel_token_hash IS NOT NULL AND state = 'cancelled'))
+);
+-- Én åpen recovery per (tenant, person): å åpne en ny mens en er åpen er en unik-brudd (23505), ikke en stille duplikat.
+CREATE UNIQUE INDEX recovery_requests_one_open_idx ON recovery_requests (tenant_id, person_id) WHERE state IN ('requested', 'notifying', 'cooling_off', 'awaiting_approval', 'approved');
+CREATE INDEX recovery_requests_person_idx ON recovery_requests (tenant_id, person_id, requested_at DESC);
+CREATE INDEX recovery_requests_source_idx ON recovery_requests (tenant_id, source_ref, requested_at) WHERE source_ref IS NOT NULL;
+CREATE INDEX recovery_requests_open_idx ON recovery_requests (tenant_id, state, expires_at) WHERE state IN ('requested', 'notifying', 'cooling_off', 'awaiting_approval', 'approved');
+
+ALTER TABLE recovery_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE recovery_requests FORCE ROW LEVEL SECURITY;
+CREATE POLICY recovery_requests_tenant ON recovery_requests
+  USING (tenant_id = current_setting('jarvis.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
+GRANT SELECT, INSERT, UPDATE ON recovery_requests TO jarvis_app;
+REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON recovery_requests FROM jarvis_app;
+
+-- jarvis-class: recovery_notifications ORG_OWNED
+CREATE TABLE recovery_notifications (
+  tenant_id    text        NOT NULL,
+  recovery_id  text        NOT NULL,
+  seq          integer     NOT NULL,
+  target_role  text        NOT NULL,
+  -- Referansen til kontakten (`recovery_contacts.contact_id`) for en subjektkontakt; NULL for plattformmottakeren og en org-eier uten registrert kontakt-id. ALDRI en verdi.
+  contact_ref  text,
+  channel_kind text        NOT NULL,
+  purpose      text        NOT NULL,
+  state        text        NOT NULL DEFAULT 'queued',
+  -- En lukket utfallskode (leveringsfeil fra MC-13a-vokabularet pluss kontaktkoder); aldri leverandørtekst, mottaker eller innhold.
+  outcome_code text,
+  queued_at    timestamptz NOT NULL DEFAULT clock_timestamp(),
+  sent_at      timestamptz,
+  PRIMARY KEY (tenant_id, recovery_id, seq),
+  FOREIGN KEY (tenant_id, recovery_id) REFERENCES recovery_requests (tenant_id, recovery_id),
+  CONSTRAINT recovery_notifications_tenant_fk FOREIGN KEY (tenant_id) REFERENCES tenants (tenant_id),
+  CONSTRAINT recovery_notifications_role_ck CHECK (target_role IN ('subject', 'org_owner', 'platform')),
+  CONSTRAINT recovery_notifications_kind_ck CHECK (channel_kind IN ('sms', 'telegram')),
+  CONSTRAINT recovery_notifications_purpose_ck CHECK (purpose IN ('requested', 'cancelled', 'approved', 'completed', 'succession_requested')),
+  CONSTRAINT recovery_notifications_state_ck CHECK (state IN ('queued', 'sent', 'failed')),
+  CONSTRAINT recovery_notifications_contact_ck CHECK (contact_ref IS NULL OR (contact_ref ~ '^rcn-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')),
+  CONSTRAINT recovery_notifications_code_ck CHECK (outcome_code IS NULL OR outcome_code ~ '^[a-z][a-z0-9_]{1,60}$'),
+  CONSTRAINT recovery_notifications_sent_ck CHECK ((state = 'sent') = (sent_at IS NOT NULL)),
+  CONSTRAINT recovery_notifications_seq_ck CHECK (seq BETWEEN 1 AND 64)
+);
+
+ALTER TABLE recovery_notifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE recovery_notifications FORCE ROW LEVEL SECURITY;
+CREATE POLICY recovery_notifications_tenant ON recovery_notifications
+  USING (tenant_id = current_setting('jarvis.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
+GRANT SELECT, INSERT, UPDATE ON recovery_notifications TO jarvis_app;
+REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON recovery_notifications FROM jarvis_app;
+
+-- jarvis-class: recovery_approvals ORG_OWNED
+CREATE TABLE recovery_approvals (
+  tenant_id               text        NOT NULL REFERENCES tenants (tenant_id),
+  recovery_id             text        NOT NULL,
+  approval_id             text        NOT NULL,
+  approver_kind           text        NOT NULL,
+  -- `person:<id>` (org-eier/custodian med signert godkjenning) eller `system:operator_cli` (plattformeierens NAS-handling).
+  approver_ref            text        NOT NULL,
+  -- Nøkkelavtrykket (SHA-256 hex) av enheten som signerte (aldri nøkkelen): to godkjenninger kan aldri komme fra SAMME nøkkel. NULL for operatør-CLI.
+  approver_key_fingerprint text,
+  approving_device_id     text,
+  decision                text        NOT NULL,
+  decided_at              timestamptz NOT NULL DEFAULT clock_timestamp(),
+  -- SHA-256 (hex) av den signerte godkjenningen (sporbarhet; aldri signaturen eller nyttelasten).
+  evidence_digest         text,
+  PRIMARY KEY (tenant_id, recovery_id, approval_id),
+  FOREIGN KEY (tenant_id, recovery_id) REFERENCES recovery_requests (tenant_id, recovery_id),
+  -- Én godkjenning per person og per nøkkel: distinkte personer OG distinkte enheter (K7).
+  CONSTRAINT recovery_approvals_person_uq UNIQUE (tenant_id, recovery_id, approver_ref),
+  CONSTRAINT recovery_approvals_key_uq UNIQUE (tenant_id, recovery_id, approver_key_fingerprint),
+  CONSTRAINT recovery_approvals_id_ck CHECK (approval_id ~ '^apr-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
+  CONSTRAINT recovery_approvals_kind_ck CHECK (approver_kind IN ('org_owner', 'custodian', 'operator')),
+  CONSTRAINT recovery_approvals_ref_ck CHECK (approver_ref ~ '^(person:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}|system:operator_cli)$'),
+  CONSTRAINT recovery_approvals_operator_ck CHECK ((approver_kind = 'operator') = (approver_ref = 'system:operator_cli')),
+  CONSTRAINT recovery_approvals_fp_ck CHECK (approver_key_fingerprint IS NULL OR approver_key_fingerprint ~ '^[0-9a-f]{64}$'),
+  CONSTRAINT recovery_approvals_key_required_ck CHECK ((approver_kind = 'operator') = (approver_key_fingerprint IS NULL)),
+  CONSTRAINT recovery_approvals_decision_ck CHECK (decision IN ('approve', 'deny')),
+  CONSTRAINT recovery_approvals_digest_ck CHECK (evidence_digest IS NULL OR evidence_digest ~ '^[0-9a-f]{64}$')
+);
+
+ALTER TABLE recovery_approvals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE recovery_approvals FORCE ROW LEVEL SECURITY;
+CREATE POLICY recovery_approvals_tenant ON recovery_approvals
+  USING (tenant_id = current_setting('jarvis.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
+-- Runtime kan KUN lese godkjenninger: de skrives av admin-banen etter signaturverifisering (ops-CLI).
+GRANT SELECT ON recovery_approvals TO jarvis_app;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON recovery_approvals FROM jarvis_app;
+
+-- jarvis-class: recovery_contacts ORG_OWNED
+CREATE TABLE recovery_contacts (
+  tenant_id            text        NOT NULL REFERENCES tenants (tenant_id),
+  contact_id           text        NOT NULL,
+  person_id            text        NOT NULL,
+  channel_kind         text        NOT NULL,
+  -- PEKEREN mot hemmelighetsleverandøren (samme form som MC-5a: sti + nøkkelnavn). ALDRI telefonnummeret eller chat-id-en.
+  secret_path          text        NOT NULL,
+  secret_key           text        NOT NULL,
+  state                text        NOT NULL DEFAULT 'pending_test',
+  -- Test-send med bekreftelse: SHA-256 (hex) av koden som ble sendt til kontakten; kontakten er ikke brukbar før koden er bekreftet.
+  test_code_hash       text,
+  test_sent_at         timestamptz,
+  test_confirmed_at    timestamptz,
+  -- Å ENDRE en kontakt er en høyrisikohandling: den nye kontakten blir først aktiv når nedkjølingen er utløpt (databasens klokke) OG testen er bekreftet; den GAMLE kontakten varsles og kan avbryte (engangs-token, kun hash).
+  activate_after       timestamptz,
+  supersedes_contact_id text,
+  change_token_hash    text,
+  created_at           timestamptz NOT NULL DEFAULT clock_timestamp(),
+  created_by           text        NOT NULL,
+  updated_at           timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (tenant_id, contact_id),
+  CONSTRAINT recovery_contacts_id_ck CHECK (contact_id ~ '^rcn-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
+  CONSTRAINT recovery_contacts_person_ck CHECK (char_length(person_id) BETWEEN 1 AND 256),
+  CONSTRAINT recovery_contacts_kind_ck CHECK (channel_kind IN ('sms', 'telegram')),
+  CONSTRAINT recovery_contacts_path_ck CHECK (secret_path ~ '^/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*)?$' AND length(secret_path) <= 200 AND secret_path !~ '[A-Za-z0-9]{25,}'),
+  CONSTRAINT recovery_contacts_key_ck CHECK (secret_key ~ '^[A-Z][A-Z0-9_]{2,63}$' AND secret_key !~ '[A-Z0-9]{17,}'),
+  CONSTRAINT recovery_contacts_state_ck CHECK (state IN ('pending_test', 'pending_change', 'active', 'superseded', 'removed')),
+  CONSTRAINT recovery_contacts_code_ck CHECK (test_code_hash IS NULL OR test_code_hash ~ '^[0-9a-f]{64}$'),
+  CONSTRAINT recovery_contacts_token_ck CHECK (change_token_hash IS NULL OR change_token_hash ~ '^[0-9a-f]{64}$'),
+  CONSTRAINT recovery_contacts_supersedes_ck CHECK (supersedes_contact_id IS NULL OR supersedes_contact_id ~ '^rcn-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
+  CONSTRAINT recovery_contacts_created_by_ck CHECK (created_by ~ '^(person:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}|system:[a-z_]{1,32})$'),
+  CONSTRAINT recovery_contacts_change_ck CHECK ((state = 'pending_change') = (activate_after IS NOT NULL AND supersedes_contact_id IS NOT NULL AND change_token_hash IS NOT NULL) OR state IN ('active', 'superseded', 'removed')),
+  CONSTRAINT recovery_contacts_active_tested_ck CHECK (state <> 'active' OR test_confirmed_at IS NOT NULL)
+);
+-- Høyst én aktiv kontakt per (tenant, person): en erstatning avløser den gamle i samme transaksjon.
+CREATE UNIQUE INDEX recovery_contacts_one_active_idx ON recovery_contacts (tenant_id, person_id) WHERE state = 'active';
+CREATE UNIQUE INDEX recovery_contacts_one_pending_idx ON recovery_contacts (tenant_id, person_id) WHERE state IN ('pending_test', 'pending_change');
+CREATE INDEX recovery_contacts_person_idx ON recovery_contacts (tenant_id, person_id, state);
+
+ALTER TABLE recovery_contacts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE recovery_contacts FORCE ROW LEVEL SECURITY;
+CREATE POLICY recovery_contacts_tenant ON recovery_contacts
+  USING (tenant_id = current_setting('jarvis.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
+GRANT SELECT, INSERT, UPDATE ON recovery_contacts TO jarvis_app;
+REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON recovery_contacts FROM jarvis_app;
+
+-- jarvis-class: succession_tenants ORG_OWNED
+CREATE TABLE succession_tenants (
+  tenant_id  text        PRIMARY KEY REFERENCES tenants (tenant_id),
+  enabled    boolean     NOT NULL DEFAULT false,
+  enabled_at timestamptz,
+  enabled_by text        NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  CONSTRAINT succession_tenants_by_ck CHECK (enabled_by ~ '^(person:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}|system:[a-z_]{1,32})$'),
+  CONSTRAINT succession_tenants_at_ck CHECK (enabled = (enabled_at IS NOT NULL))
+);
+ALTER TABLE succession_tenants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE succession_tenants FORCE ROW LEVEL SECURITY;
+CREATE POLICY succession_tenants_tenant ON succession_tenants
+  USING (tenant_id = current_setting('jarvis.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
+-- Per-tenant aktivering av succession er en eier-handling på admin-banen; runtime kan kun lese.
+GRANT SELECT ON succession_tenants TO jarvis_app;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON succession_tenants FROM jarvis_app;
+
+-- jarvis-class: succession_custodians ORG_OWNED
+CREATE TABLE succession_custodians (
+  tenant_id  text        NOT NULL REFERENCES tenants (tenant_id),
+  person_id  text        NOT NULL,
+  status     text        NOT NULL DEFAULT 'active',
+  added_at   timestamptz NOT NULL DEFAULT clock_timestamp(),
+  added_by   text        NOT NULL,
+  removed_at timestamptz,
+  PRIMARY KEY (tenant_id, person_id),
+  CONSTRAINT succession_custodians_person_ck CHECK (char_length(person_id) BETWEEN 1 AND 256),
+  CONSTRAINT succession_custodians_status_ck CHECK (status IN ('active', 'removed') AND ((status = 'removed') = (removed_at IS NOT NULL))),
+  CONSTRAINT succession_custodians_by_ck CHECK (added_by ~ '^(person:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}|system:[a-z_]{1,32})$')
+);
+ALTER TABLE succession_custodians ENABLE ROW LEVEL SECURITY;
+ALTER TABLE succession_custodians FORCE ROW LEVEL SECURITY;
+CREATE POLICY succession_custodians_tenant ON succession_custodians
+  USING (tenant_id = current_setting('jarvis.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
+GRANT SELECT ON succession_custodians TO jarvis_app;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON succession_custodians FROM jarvis_app;
+
+-- jarvis-class: succession_capabilities ORG_OWNED
+CREATE TABLE succession_capabilities (
+  tenant_id             text        NOT NULL REFERENCES tenants (tenant_id),
+  recovery_id           text        NOT NULL,
+  person_id             text        NOT NULL,
+  -- Det LUKKEDE minimumssettet (HF3 §4.2: kun det som trengs for gjenoppretting/overføring; ALDRI en varig owner-rolle i alle tenants).
+  capability            text        NOT NULL,
+  granted_at            timestamptz NOT NULL DEFAULT clock_timestamp(),
+  capability_expires_at timestamptz NOT NULL,
+  revoked_at            timestamptz,
+  PRIMARY KEY (tenant_id, recovery_id, person_id, capability),
+  FOREIGN KEY (tenant_id, recovery_id) REFERENCES recovery_requests (tenant_id, recovery_id),
+  CONSTRAINT succession_capabilities_cap_ck CHECK (capability IN ('tenant_data_export', 'backup_verify', 'backup_restore', 'credential_rotation', 'audit_read', 'device_enrollment')),
+  -- Aldri varig: utløpet er strengt etter tildelingen og høyst 30 døgn frem.
+  CONSTRAINT succession_capabilities_expiry_ck CHECK (capability_expires_at > granted_at AND capability_expires_at <= granted_at + interval '30 days'),
+  CONSTRAINT succession_capabilities_person_ck CHECK (char_length(person_id) BETWEEN 1 AND 256)
+);
+ALTER TABLE succession_capabilities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE succession_capabilities FORCE ROW LEVEL SECURITY;
+CREATE POLICY succession_capabilities_tenant ON succession_capabilities
+  USING (tenant_id = current_setting('jarvis.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
+GRANT SELECT ON succession_capabilities TO jarvis_app;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON succession_capabilities FROM jarvis_app;
+
+-- ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+-- Vakter
+-- ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+-- Tilstandsmaskinen (K5): lovlige kanter, terminale rader uforanderlige, nedkjøling fra databasens klokke, godkjenning og fullføring krever bevis. Gjelder ALLE roller (også admin): det er maskinen, ikke et rettighetsspørsmål.
+CREATE FUNCTION jarvis_recovery_requests_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  edge_ok   boolean;
+  needed    integer;
+  approved  integer;
+  denied    integer;
+  undelivered integer;
+  delivered integer;
+  wrong_kind integer;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.state IS DISTINCT FROM 'requested' OR NEW.cooling_off_until IS NOT NULL OR NEW.cancel_token_hash IS NOT NULL OR NEW.cancel_token_used_at IS NOT NULL
+       OR NEW.completion_action IS NOT NULL OR NEW.completion_result IS NOT NULL OR cardinality(NEW.verification_steps) <> 0 THEN
+      RAISE EXCEPTION 'recovery_insert_state_invalid' USING ERRCODE = '23514';
+    END IF;
+    NEW.requested_at := clock_timestamp();
+    NEW.updated_at := NEW.requested_at;
+    RETURN NEW;
+  END IF;
+
+  IF OLD.state NOT IN ('requested', 'notifying', 'cooling_off', 'awaiting_approval', 'approved') THEN
+    RAISE EXCEPTION 'recovery_terminal_state_immutable: %', OLD.state USING ERRCODE = '23514';
+  END IF;
+  IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.recovery_id IS DISTINCT FROM OLD.recovery_id OR NEW.person_id IS DISTINCT FROM OLD.person_id OR NEW.kind IS DISTINCT FROM OLD.kind
+     OR NEW.initiated_via IS DISTINCT FROM OLD.initiated_via OR NEW.source_ref IS DISTINCT FROM OLD.source_ref OR NEW.requested_at IS DISTINCT FROM OLD.requested_at
+     OR NEW.cooling_off_s IS DISTINCT FROM OLD.cooling_off_s OR NEW.expires_at IS DISTINCT FROM OLD.expires_at OR NEW.correlation IS DISTINCT FROM OLD.correlation
+     OR NEW.succession_trigger IS DISTINCT FROM OLD.succession_trigger OR NEW.proof_kind IS DISTINCT FROM OLD.proof_kind OR NEW.proof_ref IS DISTINCT FROM OLD.proof_ref THEN
+    RAISE EXCEPTION 'recovery_identity_immutable' USING ERRCODE = '23514';
+  END IF;
+  -- Fremdriftssporet kan kun vokse (aldri fjerne et steg).
+  IF NOT (NEW.verification_steps @> OLD.verification_steps) THEN
+    RAISE EXCEPTION 'recovery_steps_shrink' USING ERRCODE = '23514';
+  END IF;
+  -- Engangs-tokenet settes kun ved requested -> notifying og kan aldri byttes eller fjernes.
+  IF NEW.cancel_token_hash IS DISTINCT FROM OLD.cancel_token_hash AND NOT (OLD.cancel_token_hash IS NULL AND OLD.state = 'requested' AND NEW.state = 'notifying') THEN
+    RAISE EXCEPTION 'recovery_token_immutable' USING ERRCODE = '23514';
+  END IF;
+  IF OLD.cancel_token_used_at IS NOT NULL AND NEW.cancel_token_used_at IS DISTINCT FROM OLD.cancel_token_used_at THEN
+    RAISE EXCEPTION 'recovery_token_used_immutable' USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.state = OLD.state THEN
+    IF NEW.cooling_off_until IS DISTINCT FROM OLD.cooling_off_until OR NEW.completion_action IS DISTINCT FROM OLD.completion_action OR NEW.completion_result IS DISTINCT FROM OLD.completion_result
+       OR NEW.cancel_token_used_at IS DISTINCT FROM OLD.cancel_token_used_at THEN
+      RAISE EXCEPTION 'recovery_same_state_change_invalid' USING ERRCODE = '23514';
+    END IF;
+    NEW.updated_at := clock_timestamp();
+    RETURN NEW;
+  END IF;
+
+  edge_ok := CASE OLD.state
+    WHEN 'requested' THEN NEW.state IN ('notifying', 'cancelled', 'denied', 'expired')
+    WHEN 'notifying' THEN NEW.state IN ('cooling_off', 'blocked_notification', 'cancelled', 'denied', 'expired')
+    WHEN 'cooling_off' THEN NEW.state IN ('awaiting_approval', 'cancelled', 'denied', 'expired')
+    WHEN 'awaiting_approval' THEN NEW.state IN ('approved', 'cancelled', 'denied', 'expired')
+    WHEN 'approved' THEN NEW.state IN ('completed', 'cancelled', 'denied', 'expired')
+    ELSE false
+  END;
+  IF NOT edge_ok THEN
+    RAISE EXCEPTION 'recovery_illegal_transition: % -> %', OLD.state, NEW.state USING ERRCODE = '23514';
+  END IF;
+
+  -- En utløpt forespørsel kan kun merkes utløpt når utløpet faktisk er passert (databasens klokke).
+  IF NEW.state = 'expired' AND clock_timestamp() < OLD.expires_at THEN
+    RAISE EXCEPTION 'recovery_expiry_not_reached' USING ERRCODE = '23514';
+  END IF;
+  -- Varslingen MÅ være levert før nedkjølingen starter (aldri stille): ingen rad kan stå igjen som ikke-levert, og minst én må være levert.
+  IF NEW.state = 'cooling_off' THEN
+    SELECT count(*) FILTER (WHERE n.state <> 'sent'), count(*) FILTER (WHERE n.state = 'sent') INTO undelivered, delivered
+      FROM recovery_notifications n WHERE n.tenant_id = OLD.tenant_id AND n.recovery_id = OLD.recovery_id AND n.purpose IN ('requested', 'succession_requested');
+    IF undelivered <> 0 OR delivered = 0 THEN
+      RAISE EXCEPTION 'recovery_notifications_not_delivered' USING ERRCODE = '23514';
+    END IF;
+    -- Nedkjølingen starter NÅ og slutter etter den valgte varigheten på databasens klokke; appen kan aldri velge sluttidspunktet.
+    NEW.cooling_off_until := clock_timestamp() + make_interval(secs => OLD.cooling_off_s);
+  ELSIF NEW.cooling_off_until IS DISTINCT FROM OLD.cooling_off_until THEN
+    RAISE EXCEPTION 'recovery_cooling_off_immutable' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.state = 'awaiting_approval' AND (OLD.cooling_off_until IS NULL OR OLD.cooling_off_until > clock_timestamp()) THEN
+    RAISE EXCEPTION 'recovery_cooling_off_not_elapsed' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.state = 'approved' THEN
+    needed := CASE WHEN OLD.kind = 'succession' THEN 2 ELSE 1 END;
+    SELECT count(*) FILTER (WHERE a.decision = 'approve'), count(*) FILTER (WHERE a.decision = 'deny'), count(*) FILTER (WHERE a.decision = 'approve' AND a.approver_kind <> 'custodian')
+      INTO approved, denied, wrong_kind
+      FROM recovery_approvals a WHERE a.tenant_id = OLD.tenant_id AND a.recovery_id = OLD.recovery_id;
+    IF approved < needed OR denied > 0 OR (OLD.kind = 'succession' AND wrong_kind > 0) THEN
+      RAISE EXCEPTION 'recovery_approvals_insufficient' USING ERRCODE = '23514';
+    END IF;
+  END IF;
+  IF NEW.state = 'completed' AND (NEW.completion_action IS NULL OR NEW.completion_result IS DISTINCT FROM 'ok') THEN
+    RAISE EXCEPTION 'recovery_completion_incomplete' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.state <> 'completed' AND (NEW.completion_action IS DISTINCT FROM OLD.completion_action OR NEW.completion_result IS DISTINCT FROM OLD.completion_result) THEN
+    RAISE EXCEPTION 'recovery_completion_early' USING ERRCODE = '23514';
+  END IF;
+  NEW.updated_at := clock_timestamp();
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER recovery_requests_guard
+  BEFORE INSERT OR UPDATE ON recovery_requests
+  FOR EACH ROW EXECUTE FUNCTION jarvis_recovery_requests_guard();
+
+-- Ingen sletting av en recovery (heller ikke admin uten å avslå triggeren eksplisitt): sporingsbevis.
+CREATE FUNCTION jarvis_recovery_no_delete() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  RAISE EXCEPTION 'recovery_evidence_append_only: % tillater ikke %', TG_TABLE_NAME, TG_OP USING ERRCODE = '23514';
+END
+$$;
+CREATE TRIGGER recovery_requests_no_delete BEFORE DELETE ON recovery_requests FOR EACH ROW EXECUTE FUNCTION jarvis_recovery_no_delete();
+CREATE TRIGGER recovery_requests_no_truncate BEFORE TRUNCATE ON recovery_requests FOR EACH STATEMENT EXECUTE FUNCTION jarvis_recovery_no_delete();
+CREATE TRIGGER recovery_notifications_no_delete BEFORE DELETE ON recovery_notifications FOR EACH ROW EXECUTE FUNCTION jarvis_recovery_no_delete();
+CREATE TRIGGER recovery_notifications_no_truncate BEFORE TRUNCATE ON recovery_notifications FOR EACH STATEMENT EXECUTE FUNCTION jarvis_recovery_no_delete();
+CREATE TRIGGER recovery_approvals_no_delete BEFORE UPDATE OR DELETE ON recovery_approvals FOR EACH ROW EXECUTE FUNCTION jarvis_recovery_no_delete();
+CREATE TRIGGER recovery_approvals_no_truncate BEFORE TRUNCATE ON recovery_approvals FOR EACH STATEMENT EXECUTE FUNCTION jarvis_recovery_no_delete();
+CREATE TRIGGER recovery_contacts_no_delete BEFORE DELETE ON recovery_contacts FOR EACH ROW EXECUTE FUNCTION jarvis_recovery_no_delete();
+CREATE TRIGGER recovery_contacts_no_truncate BEFORE TRUNCATE ON recovery_contacts FOR EACH STATEMENT EXECUTE FUNCTION jarvis_recovery_no_delete();
+CREATE TRIGGER succession_capabilities_no_delete BEFORE DELETE ON succession_capabilities FOR EACH ROW EXECUTE FUNCTION jarvis_recovery_no_delete();
+CREATE TRIGGER succession_capabilities_no_truncate BEFORE TRUNCATE ON succession_capabilities FOR EACH STATEMENT EXECUTE FUNCTION jarvis_recovery_no_delete();
+
+-- Innsettingsvakt for godkjenninger: recoveryen MÅ være i `awaiting_approval` (nedkjølingen er utløpt), en vanlig recovery godtar ikke en custodian-godkjenning fra subjektet selv, en succession godtar KUN custodians (aktive i tenanten),
+-- og subjektet kan aldri godkjenne sin egen recovery. Tidspunktet settes av databasen.
+CREATE FUNCTION jarvis_recovery_approvals_insert_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  req record;
+BEGIN
+  SELECT r.state, r.kind, r.person_id INTO req FROM recovery_requests r WHERE r.tenant_id = NEW.tenant_id AND r.recovery_id = NEW.recovery_id;
+  IF NOT FOUND OR req.state IS DISTINCT FROM 'awaiting_approval' THEN
+    RAISE EXCEPTION 'recovery_approval_state_invalid' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.approver_ref = 'person:' || req.person_id THEN
+    RAISE EXCEPTION 'recovery_self_approval' USING ERRCODE = '23514';
+  END IF;
+  IF req.kind = 'succession' THEN
+    IF NEW.approver_kind <> 'custodian' OR NOT EXISTS (SELECT 1 FROM succession_custodians c WHERE c.tenant_id = NEW.tenant_id AND c.person_id = substr(NEW.approver_ref, 8) AND c.status = 'active') THEN
+      RAISE EXCEPTION 'recovery_succession_custodian_required' USING ERRCODE = '23514';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM succession_tenants s WHERE s.tenant_id = NEW.tenant_id AND s.enabled) THEN
+      RAISE EXCEPTION 'recovery_succession_not_enabled' USING ERRCODE = '23514';
+    END IF;
+  ELSIF NEW.approver_kind = 'custodian' THEN
+    RAISE EXCEPTION 'recovery_custodian_only_for_succession' USING ERRCODE = '23514';
+  END IF;
+  NEW.decided_at := clock_timestamp();
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER recovery_approvals_insert_guard BEFORE INSERT ON recovery_approvals FOR EACH ROW EXECUTE FUNCTION jarvis_recovery_approvals_insert_guard();
+
+-- Varsel-radene: kun `queued -> sent|failed` (aldri tilbake, aldri en sendt rad som feiler), og identiteten er uforanderlig.
+CREATE FUNCTION jarvis_recovery_notifications_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.state IS DISTINCT FROM 'queued' OR NEW.sent_at IS NOT NULL OR NEW.outcome_code IS NOT NULL THEN
+      RAISE EXCEPTION 'recovery_notification_insert_state_invalid' USING ERRCODE = '23514';
+    END IF;
+    NEW.queued_at := clock_timestamp();
+    RETURN NEW;
+  END IF;
+  IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.recovery_id IS DISTINCT FROM OLD.recovery_id OR NEW.seq IS DISTINCT FROM OLD.seq OR NEW.target_role IS DISTINCT FROM OLD.target_role
+     OR NEW.contact_ref IS DISTINCT FROM OLD.contact_ref OR NEW.channel_kind IS DISTINCT FROM OLD.channel_kind OR NEW.purpose IS DISTINCT FROM OLD.purpose OR NEW.queued_at IS DISTINCT FROM OLD.queued_at THEN
+    RAISE EXCEPTION 'recovery_notification_identity_immutable' USING ERRCODE = '23514';
+  END IF;
+  IF OLD.state <> 'queued' OR NEW.state NOT IN ('sent', 'failed') THEN
+    RAISE EXCEPTION 'recovery_notification_illegal_transition: % -> %', OLD.state, NEW.state USING ERRCODE = '23514';
+  END IF;
+  IF NEW.state = 'sent' THEN
+    NEW.sent_at := clock_timestamp();
+  END IF;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER recovery_notifications_guard BEFORE INSERT OR UPDATE ON recovery_notifications FOR EACH ROW EXECUTE FUNCTION jarvis_recovery_notifications_guard();
+
+-- Kontaktene: lovlige kanter (pending_test -> active|removed, pending_change -> active|removed, active -> superseded|removed), uforanderlig peker og eier, og at en erstatning aldri kan aktiveres før nedkjølingen er utløpt (databasens klokke) og testen er bekreftet.
+CREATE FUNCTION jarvis_recovery_contacts_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  edge_ok boolean;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.state NOT IN ('pending_test', 'pending_change') OR NEW.test_confirmed_at IS NOT NULL THEN
+      RAISE EXCEPTION 'recovery_contact_insert_state_invalid' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.state = 'pending_change' THEN
+      -- Nedkjølingen for en kontaktendring: minst 24 timer fra databasens klokke (en erstatning aktiveres aldri før den gamle kontakten har fått tid til å reagere).
+      NEW.activate_after := clock_timestamp() + interval '24 hours';
+    END IF;
+    NEW.created_at := clock_timestamp();
+    NEW.updated_at := NEW.created_at;
+    RETURN NEW;
+  END IF;
+  IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.contact_id IS DISTINCT FROM OLD.contact_id OR NEW.person_id IS DISTINCT FROM OLD.person_id OR NEW.channel_kind IS DISTINCT FROM OLD.channel_kind
+     OR NEW.secret_path IS DISTINCT FROM OLD.secret_path OR NEW.secret_key IS DISTINCT FROM OLD.secret_key OR NEW.created_by IS DISTINCT FROM OLD.created_by OR NEW.created_at IS DISTINCT FROM OLD.created_at
+     OR NEW.supersedes_contact_id IS DISTINCT FROM OLD.supersedes_contact_id OR NEW.change_token_hash IS DISTINCT FROM OLD.change_token_hash OR NEW.activate_after IS DISTINCT FROM OLD.activate_after THEN
+    RAISE EXCEPTION 'recovery_contact_identity_immutable' USING ERRCODE = '23514';
+  END IF;
+  IF OLD.test_confirmed_at IS NOT NULL AND NEW.test_confirmed_at IS DISTINCT FROM OLD.test_confirmed_at THEN
+    RAISE EXCEPTION 'recovery_contact_test_immutable' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.state = OLD.state THEN
+    NEW.updated_at := clock_timestamp();
+    RETURN NEW;
+  END IF;
+  edge_ok := CASE OLD.state
+    WHEN 'pending_test' THEN NEW.state IN ('active', 'removed')
+    WHEN 'pending_change' THEN NEW.state IN ('active', 'removed')
+    WHEN 'active' THEN NEW.state IN ('superseded', 'removed')
+    ELSE false
+  END;
+  IF NOT edge_ok THEN
+    RAISE EXCEPTION 'recovery_contact_illegal_transition: % -> %', OLD.state, NEW.state USING ERRCODE = '23514';
+  END IF;
+  IF OLD.state = 'pending_change' AND NEW.state = 'active' AND (OLD.activate_after > clock_timestamp() OR NEW.test_confirmed_at IS NULL) THEN
+    RAISE EXCEPTION 'recovery_contact_change_not_ready' USING ERRCODE = '23514';
+  END IF;
+  NEW.updated_at := clock_timestamp();
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER recovery_contacts_guard BEFORE INSERT OR UPDATE ON recovery_contacts FOR EACH ROW EXECUTE FUNCTION jarvis_recovery_contacts_guard();
