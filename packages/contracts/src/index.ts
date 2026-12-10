@@ -26,6 +26,7 @@ export * from "./device-trust.ts";
 // WP-MC4b (HF3 MC-4 del b): Company Lock (tier-vokabular, evaluateCompanyLock, lock-terskler), prompt-vern, distinct-device (andre enhet) og recovery/succession. DORMANT bak JARVIS_MC_COMPANY_LOCK og JARVIS_MC_RECOVERY.
 export * from "./company-lock.ts";
 export * from "./second-device.ts";
+export * from "./recovery.ts";
 export * from "./sweep-failures.ts";
 export * from "./run-correlation.ts";
 export * from "./git-credential.ts";
