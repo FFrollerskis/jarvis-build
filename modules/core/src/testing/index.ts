@@ -13,3 +13,5 @@ export * from "./embedded-postgres.ts";
 export * from "./schema-classes/index.ts";
 // WP-MC4a (HF3 MC-4 del a): testsink for device trust-signaler (ingen database).
 export * from "./device-trust-sink.ts";
+// WP-MC5b (HF3 MC-5 del b): testimplementasjoner av portene i vault v2 (registerleser, revisjon, signaler, maskinidentitet, hvelv).
+export * from "./vault-v2.ts";
