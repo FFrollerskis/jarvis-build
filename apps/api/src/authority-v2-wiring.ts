@@ -12,10 +12,19 @@ import {
   type PolicyVersionSource
 } from "@jarvis/contracts";
 import {
-  AuthorityPolicyService, PgApprovalConsumerV2, PgApproverRegistryV2, PgAuthorityAuditWriter, PgAuthorityFacts, PgPolicyVersionSource, findExternalOwnerTenants,
-  type DeviceTrustGate, type PgDeviceRegistry
+  AuthorityPolicyService, InitiatorAwareAuthorityV2Gate, PgApprovalConsumerV2, PgApproverRegistryV2, PgAuthorityAuditWriter, PgAuthorityFacts, PgPolicyVersionSource, findExternalOwnerTenants,
+  type DeviceTrustGate, type InitiatorDeviceCheck, type PgDeviceRegistry
 } from "@jarvis/core";
-import { AuthorityV2Gate, type AuthorityConfig } from "@jarvis/policy";
+import { AuthorityV2Gate, type AuthorityConfig, type SecondDeviceEvidenceVerifier } from "@jarvis/policy";
+
+/**
+ * WP-MC4b (K2): andre-enhet-kilden (`PgSecondDeviceEvidenceVerifier`) og den servereide initiator-vakten, KUN med `JARVIS_MC_COMPANY_LOCK=enforce` (`company-lock-wiring.ts`). Uten den (flagget AV eller `observe`) er gaten NØYAKTIG MC-7s (`secondDevice` utelatt: en policy som
+ * krever en andre enhet gir fortsatt `second_device_unavailable`).
+ */
+export interface SecondDeviceWiring {
+  readonly verifier: SecondDeviceEvidenceVerifier;
+  readonly initiator: InitiatorDeviceCheck;
+}
 
 /**
  * WP-MC7 (HF3 MC-7, D-497): oppstarten av authority v2 i api- OG worker-prosessen (begge bygger en `PolicyGateway`), KUN med `JARVIS_MC_AUTHORITY_V2=observe` eller `enforce` (eksakt). Flagget leses ÉN gang per prosess, her (og i den rene kontrollen under).
@@ -82,6 +91,8 @@ export interface AuthorityV2StartupArgs {
   env?: Readonly<Record<string, string | undefined>>;
   log?: (line: Record<string, unknown>) => void;
   signals?: AuthoritySignalSink;
+  /** WP-MC4b K2: se `SecondDeviceWiring` (kun `JARVIS_MC_COMPANY_LOCK=enforce`). Utelatt = main. */
+  secondDevice?: SecondDeviceWiring | undefined;
 }
 
 /** Spørringer som beviser at migrasjonene er kjørt (en feil her er aldri tolket som «alt i orden»). `LIMIT 0`: ingen rader leses. */
@@ -119,7 +130,7 @@ export async function startAuthorityV2(args: AuthorityV2StartupArgs): Promise<Au
   }
 
   const trustPolicy: DeviceTrustPolicy = args.deviceTrust?.service?.policy ?? DEFAULT_DEVICE_TRUST_POLICY;
-  const gate = new AuthorityV2Gate({
+  const gateOptions = {
     mode,
     authority: args.authority,
     facts: new PgAuthorityFacts(args.pool),
@@ -128,7 +139,11 @@ export async function startAuthorityV2(args: AuthorityV2StartupArgs): Promise<Au
     audit: new PgAuthorityAuditWriter(args.pool),
     signals,
     trustPolicy
-  });
+  };
+  // WP-MC4b K2: uten `secondDevice` er gaten ordrett MC-7s; med den får gaten kilden og den servereide initiator-vakten (subklasse; MC-7-filene er uendret).
+  const gate = args.secondDevice === undefined
+    ? new AuthorityV2Gate(gateOptions)
+    : new InitiatorAwareAuthorityV2Gate({ ...gateOptions, secondDevice: args.secondDevice.verifier }, { initiator: args.secondDevice.initiator, audit: gateOptions.audit, signals });
   log({ msg: "mc_authority_v2_enabled", mode, owner_tenants: args.authority.owner_tenants.length, external_owner_tenants: external.length });
   const enforce = mode === "enforce";
   return {
@@ -151,13 +166,15 @@ export interface AuthorityV2ProcessArgs {
   readonly owner_person_id: string;
   readonly tenants: readonly string[];
   readonly deviceTrust?: AuthorityV2StartupArgs["deviceTrust"];
+  /** WP-MC4b K2: andre-enhet-kilden (kun `JARVIS_MC_COMPANY_LOCK=enforce`). */
+  readonly secondDevice?: AuthorityV2StartupArgs["secondDevice"];
 }
 
 /** Prosess-inngangen for api og worker: bygger `AuthorityConfig` fra eierlisten og starter (`authorityV2OrExit`). */
 export function authorityV2ForProcess(pool: pg.Pool, args: AuthorityV2ProcessArgs, env: Readonly<Record<string, string | undefined>> = process.env): Promise<AuthorityV2Runtime> {
   return authorityV2OrExit(
     pool,
-    { authority: { owner_person_id: args.owner_person_id, owner_tenants: [...args.tenants] }, ...(args.deviceTrust !== undefined ? { deviceTrust: args.deviceTrust } : {}) },
+    { authority: { owner_person_id: args.owner_person_id, owner_tenants: [...args.tenants] }, ...(args.deviceTrust !== undefined ? { deviceTrust: args.deviceTrust } : {}), ...(args.secondDevice !== undefined ? { secondDevice: args.secondDevice } : {}) },
     env
   );
 }

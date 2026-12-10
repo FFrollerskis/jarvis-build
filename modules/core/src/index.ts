@@ -25,6 +25,8 @@ export * from "./services/device-posture-service.ts";
 export * from "./services/device-authority.ts";
 // WP-MC7 (HF3 MC-7): authority v2 (godkjennerregister, engangsforbruk v2, policyfakta, revisjon, policytjeneste; DORMANT bak JARVIS_MC_AUTHORITY_V2).
 export * from "./services/authority-v2-store.ts";
+// WP-MC4b (HF3 MC-4 del b): distinct-device-kilden (andre signerende enhet) og den servereide initiator-vakten. DORMANT bak JARVIS_MC_COMPANY_LOCK=enforce.
+export * from "./services/second-device-verifier.ts";
 export * from "./services/voice-session-authority.ts";
 export * from "./services/channel-session-authority.ts";
 export * from "./services/telegram-owner-authority.ts";
