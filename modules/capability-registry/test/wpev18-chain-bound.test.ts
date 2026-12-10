@@ -1,3 +1,4 @@
+import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { capabilityChainHash, capabilityChainRowOfView, verifyCapabilityChain, type CapabilityChainRow } from "@jarvis/contracts";
 import { startCtx, nextSlug, register, walkTo, specInput, expectReason, RELEASE, OWNER, versionView, step, key, type Ctx } from "./support/harness.ts";
@@ -133,12 +134,13 @@ describe("(1) capabilityChainHash er byte-lik SQL capability_registry_entry_hash
 // ---------------------------------------------------------------------------------------------------- (2) tamper
 
 /** Tukler som superbruker uten triggere (i en transaksjon som rulles tilbake) og returnerer første brudd i SQL-verify og i TypeScript-verify (over en UAVHENGIG eksport). */
-async function tamper(sql: string, params: unknown[] = [], tenant = T): Promise<{ sql: string | null; ts: string | null }> {
+async function tamper(sql: string, params: unknown[] = [], tenant = T, after?: (admin: pg.Client) => Promise<void>): Promise<{ sql: string | null; ts: string | null }> {
   const admin = await ctx.db.connect("admin");
   try {
     await admin.query("BEGIN");
     await admin.query("SET LOCAL session_replication_role = replica");
     await (params.length > 0 ? admin.query(sql, params) : admin.query(sql));
+    if (after !== undefined) await after(admin);
     const sqlBroken = ((await admin.query("SELECT capability_registry_verify($1)::text AS broken", [tenant])).rows[0] as { broken: string | null }).broken;
     const exported = await exportChainRaw(admin, tenant);
     await admin.query("ROLLBACK");
@@ -211,6 +213,144 @@ describe("(2) en endring av skill- eller versjonsraden bryter hashen til versjon
     const other = await tamper(`UPDATE capability_registry_versions SET activation_class = 'E1' ${V(a.id)}`, [], T2);
     expect(other).toEqual({ sql: null, ts: null });
   });
+});
+
+// ---------------------------------------------------------------------------------------------------- (2b) en forfalsket (rehashet) kjede
+
+/**
+ * Rehasher HELE kjeden i en tenant med SQL-formelen (`capability_registry_entry_hash`), slik en administrator som kan formelen kunne gjort det. En manglende skill- eller versjonsrad gir NULL, som formelen skriver som tom streng (venstrejoin). Må kjøres
+ * i replica-modus i en åpen transaksjon.
+ */
+async function rehashTenantSql(admin: pg.Client, tenant: string): Promise<void> {
+  await admin.query(
+    `DO $do$
+     DECLARE r record; prev text := repeat('0', 64); h text;
+     BEGIN
+       FOR r IN
+         SELECT t.*, public.capability_registry_at_text(t.at) AS at_text, s.slug AS skill_slug, s.origin AS skill_origin, public.capability_registry_at_text(s.created_at) AS skill_created,
+                public.capability_registry_at_text(v.created_at) AS version_created, v.risk_class AS version_risk, v.activation_class AS version_class, v.eval_suite_id AS version_suite_id, v.eval_suite_digest AS version_suite_digest
+           FROM public.capability_registry_transitions t
+           LEFT JOIN public.capability_registry_versions v ON v.tenant_id = t.tenant_id AND v.ev_capability_id = t.ev_capability_id AND v.version = t.version
+           LEFT JOIN public.capability_registry_skills s ON s.tenant_id = t.tenant_id AND s.ev_capability_id = t.ev_capability_id
+          WHERE t.tenant_id = '${tenant.replace(/'/g, "''")}' ORDER BY t.seq
+       LOOP
+         h := public.capability_registry_entry_hash(prev, r.tenant_id, r.seq, r.ev_capability_id, r.version, r.from_state, r.to_state, r.actor_kind, r.actor_ref, r.source, r.task_id, r.session_id, r.spec_hash, r.approval_ref,
+                r.idempotency_key, r.evidence, r.at_text, r.skill_slug, r.skill_origin, r.skill_created, r.version_created, r.version_risk, r.version_class, r.version_suite_id, r.version_suite_digest);
+         UPDATE public.capability_registry_transitions SET prev_hash = prev, entry_hash = h WHERE tenant_id = r.tenant_id AND seq = r.seq;
+         prev := h;
+       END LOOP;
+     END
+     $do$`
+  );
+}
+
+/** Som `rehashTenantSql`, men med TypeScript-speilets reserveverdier for en manglende rad (`boundOf`: `manual`, `A`, `E1`, tomme tekster): en kjede forfalsket slik at TypeScript-hashen stemmer. */
+async function rehashTenantTs(admin: pg.Client, tenant: string): Promise<void> {
+  let prev = "0".repeat(64);
+  for (const row of await exportChainRaw(admin, tenant)) {
+    const next = capabilityChainHash({ ...row, prev_hash: prev } as CapabilityChainRow);
+    await admin.query("UPDATE capability_registry_transitions SET prev_hash = $1, entry_hash = $2 WHERE tenant_id = $3 AND seq = $4::bigint", [prev, next, tenant, row.seq]);
+    prev = next;
+  }
+}
+
+describe("(2b) A-L1: en slettet skill- eller versjonsrad med HELE kjeden rehashet oppdages fortsatt (de defensive kontrollene er ikke ekvivalente)", () => {
+  /**
+   * `skill_slug IS NULL` / `version_spec IS NULL` i SQL-verify og reserveverdiene i `boundOf` (TypeScript) ser overflødige ut, og er det for en kjede som IKKE er rehashet (hashen stemmer ikke). For en kjede som er rehashet med en manglende rad er de
+   * den ENE kontrollen som slår ut: uten NULL-kontrollene regner SQL-verify den samme tomme strengen som rehashen brukte og svarer «intakt», og uten `?? ""` i `boundOf` regner TypeScript med versjonens egen hash.
+   */
+  it("F0 kontroll: rehashing uten annen endring beholder en hel kjede (både SQL-formelen og TypeScript-speilet er riktige rehash)", async () => {
+    expect(await tamper("SELECT 1", [], T, (admin) => rehashTenantSql(admin, T))).toEqual({ sql: null, ts: null });
+    // TypeScript-speilet gir en annen tekst for en manglende rad enn SQL, men er identisk når ingenting mangler
+    expect(await tamper("SELECT 1", [], T, (admin) => rehashTenantTs(admin, T))).toEqual({ sql: null, ts: null });
+  });
+
+  it("F1 skill-raden for b slettet + kjeden rehashet med SQL-formelens tomme felt: SQL-verify flagger ved bs første seq (`skill_slug IS NULL`), TypeScript-verify likeså", async () => {
+    const r = await tamper(`DELETE FROM capability_registry_skills ${V(b.id)}`, [], T, (admin) => rehashTenantSql(admin, T));
+    expect(r.sql).toBe(firstSeq(b.id));
+    expect(r.ts).toBe(firstSeq(b.id));
+  });
+
+  it("F2 versjonsraden for b slettet + rehashet: SQL-verify flagger (`version_spec IS NULL`), TypeScript-verify flagger (versjonens hash er tom, overgangens er ikke det)", async () => {
+    const r = await tamper(`DELETE FROM capability_registry_versions ${V(b.id)}`, [], T, (admin) => rehashTenantSql(admin, T));
+    expect(r.sql).toBe(firstSeq(b.id));
+    expect(r.ts).toBe(firstSeq(b.id));
+  });
+
+  it("F3 begge radene for b slettet + rehashet: begge flagger ved bs første seq", async () => {
+    const r = await tamper(`DELETE FROM capability_registry_skills ${V(b.id)}; DELETE FROM capability_registry_versions ${V(b.id)}`, [], T, (admin) => rehashTenantSql(admin, T));
+    expect(r.sql).toBe(firstSeq(b.id));
+    expect(r.ts).toBe(firstSeq(b.id));
+  });
+
+  it("F1b/F2b: samme sak gjennom PRODUKSJONENS verifyChain (committed): begge sider flagger ved første seq, og kjeden er ikke ok", async () => {
+    for (const [name, table] of [["f1b", "capability_registry_skills"], ["f2b", "capability_registry_versions"]] as const) {
+      const tenant = `chain-bound-${name}`;
+      await seedTenants(ctx.db.adminPool, [{ tenant_id: tenant, person_id: "owner-1" }]);
+      const r = await register(ctx, tenant, { slug: nextSlug(name) });
+      await walkTo(ctx, tenant, r.id, r.version, "SANDBOX");
+      expect(await ctx.service.verifyChain(tenant)).toMatchObject({ ok: true });
+      const first = (await exportChainRaw(ctx.db.adminPool, tenant))[0]!.seq;
+      const admin = await ctx.db.connect("admin");
+      try {
+        await admin.query("BEGIN");
+        await admin.query("SET LOCAL session_replication_role = replica");
+        await admin.query(`DELETE FROM ${table} WHERE tenant_id = $1 AND ev_capability_id = $2`, [tenant, r.id]);
+        await rehashTenantSql(admin, tenant);
+        await admin.query("COMMIT");
+      } finally {
+        await admin.end();
+      }
+      const after = await ctx.service.verifyChain(tenant);
+      expect(after.ok, name).toBe(false);
+      expect(after.db_broken_seq, name).toBe(first);
+      expect(after.ts_broken_seq, name).toBe(first);
+    }
+  }, 120_000);
+
+  it("F2c versjonsraden slettet + rehashet med TYPESCRIPT-speilets reserveverdier (committed): TypeScript-verify flagger KUN fordi `version_spec_hash` er tom (ikke overgangens `spec_hash`), og SQL-verify flagger via NULL-kontrollen", async () => {
+    const tenant = "chain-bound-f2c";
+    await seedTenants(ctx.db.adminPool, [{ tenant_id: tenant, person_id: "owner-1" }]);
+    const r = await register(ctx, tenant, { slug: nextSlug("f2c") });
+    await walkTo(ctx, tenant, r.id, r.version, "SANDBOX");
+    const first = (await exportChainRaw(ctx.db.adminPool, tenant))[0]!.seq;
+    const admin = await ctx.db.connect("admin");
+    try {
+      await admin.query("BEGIN");
+      await admin.query("SET LOCAL session_replication_role = replica");
+      await admin.query("DELETE FROM capability_registry_versions WHERE tenant_id = $1 AND ev_capability_id = $2", [tenant, r.id]);
+      await rehashTenantTs(admin, tenant);
+      await admin.query("COMMIT");
+    } finally {
+      await admin.end();
+    }
+    const after = await ctx.service.verifyChain(tenant);
+    expect(after.ok).toBe(false);
+    expect(after.ts_broken_seq).toBe(first);
+    expect(after.db_broken_seq).toBe(first);
+  }, 120_000);
+
+  it("F1c skill-raden slettet + rehashet med TypeScript-speilets reserveverdier (committed): SQL-verify flagger (den regner med tom origin, speilet med `manual`), TypeScript-verify godtar speilets egen hash", async () => {
+    const tenant = "chain-bound-f1c";
+    await seedTenants(ctx.db.adminPool, [{ tenant_id: tenant, person_id: "owner-1" }]);
+    const r = await register(ctx, tenant, { slug: nextSlug("f1c") });
+    await walkTo(ctx, tenant, r.id, r.version, "SANDBOX");
+    const first = (await exportChainRaw(ctx.db.adminPool, tenant))[0]!.seq;
+    const admin = await ctx.db.connect("admin");
+    try {
+      await admin.query("BEGIN");
+      await admin.query("SET LOCAL session_replication_role = replica");
+      await admin.query("DELETE FROM capability_registry_skills WHERE tenant_id = $1 AND ev_capability_id = $2", [tenant, r.id]);
+      await rehashTenantTs(admin, tenant);
+      await admin.query("COMMIT");
+    } finally {
+      await admin.end();
+    }
+    const after = await ctx.service.verifyChain(tenant);
+    expect(after.ok).toBe(false);
+    expect(after.db_broken_seq).toBe(first);
+    expect(after.ts_broken_seq).toBeNull();
+  }, 120_000);
 });
 
 // ---------------------------------------------------------------------------------------------------- (3) ende-til-ende
