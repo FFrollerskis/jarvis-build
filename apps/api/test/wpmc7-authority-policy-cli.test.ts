@@ -720,3 +720,34 @@ describe("J: policyfil og stdin (grensene i `authority-policy-io.ts`)", () => {
     expect(continued.length).toBe(AUTHORITY_POLICY_MAX_BYTES + 2);
   });
 });
+
+describe("L (fiks-runde 3, dB2-3): E04 - orakelet bak eier-advarslene er den SUVERENE eieren (`ownerOutcome`)", () => {
+  const resolveFor = (policy: AuthorityPolicy, cls: "B" | "C" | "D", sovereign: boolean) => resolveAuthority({
+    tenant_id: "t-e04", tenant_control: "owner_sovereign", sovereign, delegated: false, auth_strength: "signed", capability_class: cls, tool_id: "orakel", action: "vanlig", parameters: {},
+    requester_roles: ["owner"], policy: { tenant_id: "t-e04", version: 1, policy, policy_digest: authorityPolicyDigest(policy) }, policy_unreadable: false, approval_shape: "none"
+  });
+
+  it("E04 (reviewerens overlevende mutant: `sovereign: true` -> `false` i `ownerOutcome`): klasse D = legacy med contract_min = 2 krever IKKE en v2-godkjenning av den suverene eieren (resolveren sier allow), så CLI-en advarer ikke; en ikke-suveren trenger godkjenning (kontroll), og den eksterne malen i en eier-tenant gir advarselen", () => {
+    const policy = ownerBase((p) => { p.approval.contract_min = 2; });
+    expect(resolveFor(policy, "D", true).decision, "den suverene eieren").toBe("allow");
+    expect(resolveFor(policy, "D", false).decision, "kontroll: en ikke-suveren krever godkjenning (orakelet skiller de to)").toBe("require_approval_v2");
+    expect(warnings(policy, true).filter((w) => w.includes("v2-godkjenning")), "ingen falsk alarm for den suverene eieren").toEqual([]);
+    const external = JSON.parse(JSON.stringify(EXTERNAL_TENANT_POLICY_TEMPLATE)) as AuthorityPolicy;
+    expect(resolveFor(external, "D", true).decision).toBe("require_approval_v2");
+    expect(warnings(external, true).some((w) => w.includes("må ha en v2-godkjenning")), "kontroll: advarselen finnes når resolveren faktisk krever godkjenning").toBe(true);
+  });
+
+  it("orakel over contract_min x klasse D-regel (legacy/approval_only/deny, passive/signed): «må ha en v2-godkjenning» hvis og bare hvis resolveren krever en v2-godkjenning av den suverene eieren, og «nektes alminnelige klasse D» hvis og bare hvis den sier deny", () => {
+    let cells = 0;
+    for (const authority of ["legacy", "approval_only", "deny"] as const) for (const contractMin of [1, 2] as const) for (const strength of ["passive", "signed"] as const) {
+      const policy = ownerBase((p) => { p.classes.D = { authority, min_auth_strength: strength }; p.approval.contract_min = contractMin; });
+      const decision = resolveFor(policy, "D", true).decision;
+      const lines = warnings(policy, true);
+      const label = `D=${authority} min=${strength} contract_min=${contractMin} -> ${decision}`;
+      expect(lines.some((w) => w.startsWith("ADVARSEL: klasse D = ") && w.includes("må ha en v2-godkjenning")), label).toBe(decision === "require_approval_v2");
+      expect(lines.some((w) => w.startsWith("ADVARSEL: klasse D ") && w.includes("nektes alminnelige klasse D")), label).toBe(decision === "deny");
+      cells += 1;
+    }
+    expect(cells).toBe(12);
+  });
+});
