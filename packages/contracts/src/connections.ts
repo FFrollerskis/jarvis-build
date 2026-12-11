@@ -646,7 +646,7 @@ export interface ConnectionSweepFacts {
 }
 
 /**
- * Planen for ÉN rad (A5): sveipet kun STRammer inn, aldri løsner (en gjenopptakelse er alltid en eier-handling). Rekkefølgen er fast:
+ * Planen for ÉN rad (A5): sveipet strammer kun inn, aldri løsner (en gjenopptakelse er alltid en eier-handling). Rekkefølgen er fast:
  *  1. `revoked`/`retired`: ingenting.
  *  2. delegert: organisasjonens livssyklus (suspended -> suspender; offboarding -> tilbakekall `org_offboarding`; alt annet enn active -> tilbakekall `org_not_active`), deretter medlemmet (tilbakekalt medlemskap -> tilbakekall; ellers ikke brukbart -> suspender).
  *     En slik begrensende handling er ALENE (ingen måling oppå). Er raden allerede `suspended` og den ville blitt suspendert, gjøres ingenting.

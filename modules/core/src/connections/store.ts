@@ -188,16 +188,26 @@ export function toProviderVerificationRow(raw: Record<string, unknown>): Provide
 /** Maks antall kandidatrader per kall (org-rader for connectoren + personens egne delegerte): over dette er listen ikke til å stole på og kallet er utilgjengelig (fail closed). */
 export const CONNECTION_CANDIDATES_MAX = 50;
 
-const CANDIDATES_SQL = `SELECT ${connectionColumns("c")},
-       pt.status AS member_status,
-       (pt.valid_from IS NULL OR pt.valid_from <= now()) AS member_started,
-       (pt.valid_to IS NULL OR pt.valid_to > now()) AS member_not_expired,
-       o.lifecycle_state AS org_lifecycle_state
-  FROM service_connections c
-  LEFT JOIN person_tenants pt ON pt.person_id = c.delegated_person_id AND pt.tenant_id = c.tenant_id
-  LEFT JOIN organizations o ON o.tenant_id = c.tenant_id
- WHERE c.tenant_id = $1 AND c.environment = $2 AND c.connector_id = ANY($3::text[]) AND (c.mode <> 'delegated_user' OR c.delegated_person_id = $4)
- ORDER BY c.connection_id
+/**
+ * Kandidatene for et kall. Avsluttede rader (`revoked`/`retired`) bærer ingen ny informasjon ut over at de FINNES (de er aldri tilgjengelige, og en avviklet tilkobling forblir i registeret for alltid): derfor leses kun ÉN representant per
+ * avsluttet status (den sist endrede), slik at en connector med lang historikk aldri treffer taket `CONNECTION_CANDIDATES_MAX` og låser seg selv. Levende rader (pending/active/degraded/suspended) leses alle.
+ */
+const CANDIDATES_SQL = `WITH matched AS (
+  SELECT ${connectionColumns("c")},
+         pt.status AS member_status,
+         (pt.valid_from IS NULL OR pt.valid_from <= now()) AS member_started,
+         (pt.valid_to IS NULL OR pt.valid_to > now()) AS member_not_expired,
+         o.lifecycle_state AS org_lifecycle_state,
+         row_number() OVER (PARTITION BY c.status ORDER BY c.status_changed_at DESC, c.connection_id) AS status_rank
+    FROM service_connections c
+    LEFT JOIN person_tenants pt ON pt.person_id = c.delegated_person_id AND pt.tenant_id = c.tenant_id
+    LEFT JOIN organizations o ON o.tenant_id = c.tenant_id
+   WHERE c.tenant_id = $1 AND c.environment = $2 AND c.connector_id = ANY($3::text[]) AND (c.mode <> 'delegated_user' OR c.delegated_person_id = $4)
+)
+SELECT ${CONNECTION_COLUMNS}, member_status, member_started, member_not_expired, org_lifecycle_state
+  FROM matched
+ WHERE status NOT IN ('revoked', 'retired') OR status_rank = 1
+ ORDER BY connection_id
  LIMIT ${CONNECTION_CANDIDATES_MAX + 1}`;
 
 /** Fakta for en delegert rad fra samme spørring: medlemskapet er brukbart kun med status `active` innenfor vinduet (samme avgjørelse som `membershipUsabilityFromWindow`); ukjent status er ikke brukbart. */
