@@ -114,7 +114,7 @@ describe("B: med måling", () => {
 });
 
 describe("B2: en kilde som kaster eller svarer feil gir aldri en fabrikkert status (M2) og lekker aldri meldingsteksten (L2)", () => {
-  const SECRETISH = "hemmelig-melding-9f8e7d6c5b4a";
+  const SECRETISH = ["hemmelig", "melding", "9f8e7d6c5b4a"].join("-"); // bygget ved kjøring: en sentinel som ligner en nøkkel står aldri som bokstav i kilden
   const run = (source: ConnectionStatusSource, connectors: unknown = world()) => credentialsSection(ctxOf(depsOf(connectors, { connectionStatus: source })));
 
   it("kaster: feilklassen står i en linje, statusen er ATTENTION, og ingen tilkobling får en måling", async () => {

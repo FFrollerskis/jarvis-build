@@ -10,6 +10,7 @@ import {
   providerVerificationBlocks, providerVerificationEventTypeFor, providerVerificationReasonAllowed, validateConnectionRegistration,
   type ConnectionActionClass, type ConnectionCandidate, type ConnectionRow, type ConnectionStatus, type ProviderVerificationRow
 } from "../src/index.ts";
+import { CONNECTION_ACCOUNT_LABEL_RE } from "../src/index.ts";
 
 /**
  * WP-MC6a (K1-K6): REN logikk i `packages/contracts/src/connections.ts` - flagg, lukkede lister, overgangstabellene (uten hull), registreringsreglene, katalogregelen (hvilke connectorer et kall treffer), provider-verifiseringens evaluator, tilgangsbeslutningen (sannhetstabell),
@@ -476,5 +477,94 @@ describe("signal, revisjon og navnevakter", () => {
     expect(code).not.toMatch(/_v2_/);
     expect(source).not.toMatch(/process\.env\b.*=/);
     expect(connectionsMode({ JARVIS_MC_CONNECTIONS: "observe" })).toBe("observe");
+  });
+});
+
+describe("pinnede tabeller og grensetilfeller (lukker hull funnet av mutantrunden)", () => {
+  it("årsakstabellene er pinnet ORDRETT (en tilføyd eller fjernet årsak feller testen: kontrakten, databasens par og runbooken følger samme liste)", () => {
+    expect(CONNECTION_EVENT_REASONS).toEqual({
+      registered: ["registered"],
+      activated: ["verified", "owner_decision"],
+      recovered: ["recovered"],
+      degraded: ["rotation_required", "rotation_overdue", "secret_ref_revoked", "verification_failed", "verification_expired"],
+      suspended: ["owner_decision", "incident_suspected", "permission_change", "tenant_change", "org_suspended", "member_unusable"],
+      resumed: ["owner_decision", "recovered"],
+      revoked: ["owner_decision", "leak", "incident_suspected", "permission_change", "offboarding", "owner_change", "tenant_change", "org_offboarding", "org_not_active", "member_unusable"],
+      retired: ["owner_decision", "superseded", "no_longer_needed"],
+      linked: ["secret_ref_linked", "secret_ref_replaced"],
+      verified: ["verified"],
+      verification_failed: ["verification_failed"],
+      verification_expired: ["verification_expired"]
+    });
+    expect(PROVIDER_VERIFICATION_EVENT_REASONS).toEqual({
+      seeded: ["seeded"],
+      started: ["started", "evidence_registered", "owner_decision"],
+      passed: ["evidence_registered", "owner_decision"],
+      failed: ["verification_failed"],
+      expired: ["expired"],
+      waived: ["waived_by_owner"],
+      rerun: ["provider_changed", "region_changed", "data_class_changed", "terms_changed", "owner_decision"]
+    });
+    // en tilbakekalling kan aldri bære en suspenderings- eller verifiseringsårsak, og en avvikling aldri `leak`
+    expect(connectionReasonAllowed("suspended", "leak")).toBe(false);
+    expect(connectionReasonAllowed("retired", "leak")).toBe(false);
+    expect(connectionReasonAllowed("activated", "recovered")).toBe(false);
+    expect(providerVerificationReasonAllowed("failed", "owner_decision")).toBe(false);
+    expect(providerVerificationReasonAllowed("rerun", "owner_decision")).toBe(true);
+  });
+
+  it("etikettformen: kort slug som starter med bokstav (aldri siffer, store bokstaver, @ eller mellomrom), 2-40 tegn, og et telefonnummer (7 siffer på rad) avvises mens 6 siffer passerer", () => {
+    for (const ok of ["main", "a1", "support_inbox", "a-b", `a${"b".repeat(39)}`, "acct-123456"]) expect(CONNECTION_ACCOUNT_LABEL_RE.test(ok), ok).toBe(true);
+    for (const bad of ["1abc", "-ab", "_ab", "Main", "a@b.no", "a b", "a", `a${"b".repeat(40)}`, "", "æøå"]) expect(CONNECTION_ACCOUNT_LABEL_RE.test(bad), bad).toBe(false);
+    const input = (label: string) => ({ tenant_id: T, environment: "prod", mode: "organization_owned", connector_id: "slack", account_label: label, data_class: "BUSINESS_CONFIDENTIAL" });
+    expect(validateConnectionRegistration(input("acct-123456")).ok).toBe(true);
+    expect(validateConnectionRegistration(input("acct-1234567"))).toEqual({ ok: false, problems: ["account_label_invalid"] });
+    expect(validateConnectionRegistration(input("acct-12-34567")).ok).toBe(true);
+    expect(validateConnectionRegistration(input("1abc")).ok).toBe(false);
+  });
+
+  it("avslagskodenes alvorlighet er den dokumenterte (revoked > retired > suspended > org_not_active > member_unusable > provider > pending > ugyldig rad), også når radene har ulike fakta (ren funksjon)", () => {
+    const ctx = { person_id: "p-emp", provider_rows: [], now: NOW };
+    const code = (candidates: ConnectionCandidate[], invalid = 0, action_class: ConnectionActionClass = "B") => {
+      const d = decideConnectionAccess({ ...ctx, candidates, invalid_rows: invalid, action_class });
+      return d.kind === "deny" ? d.code : d.kind;
+    };
+    const d = { mode: "delegated_user" as const, delegated_person_id: "p-emp", data_class: "PRIVATE" as const, connector_id: "gmail" };
+    const memberUnusable: ConnectionCandidate = { row: row({ ...d, connection_id: `conn_${"a".repeat(25)}b` }), facts: { member_usable: false, org_lifecycle_state: "active" } };
+    const orgStopped: ConnectionCandidate = { row: row({ ...d, connection_id: `conn_${"a".repeat(25)}c` }), facts: { member_usable: true, org_lifecycle_state: "suspended" } };
+    expect(code([memberUnusable, orgStopped])).toBe("org_not_active");
+    expect(code([orgStopped, memberUnusable])).toBe("org_not_active");
+    const revoked = { row: row({ status: "revoked" }), facts: null };
+    const retired = { row: row({ status: "retired" }), facts: null };
+    const suspended = { row: row({ status: "suspended" }), facts: null };
+    const pendingWrite = { row: row({ status: "pending" }), facts: null };
+    expect(code([retired, revoked])).toBe("connection_revoked");
+    expect(code([suspended, retired])).toBe("connection_retired");
+    expect(code([orgStopped, suspended])).toBe("connection_suspended");
+    expect(code([pendingWrite, memberUnusable])).toBe("member_unusable");
+    expect(code([pendingWrite], 1)).toBe("connection_pending_write");
+    expect(code([], 1)).toBe("row_invalid");
+    const blocked = row({ mode: "ai_provider", connector_id: "openai", data_class: "PRIVATE", status: "active", secret_ref_id: null });
+    expect(code([{ row: blocked, facts: null }, orgStopped])).toBe("org_not_active");
+    expect(code([{ row: blocked, facts: null }, pendingWrite])).toBe("provider_verification_blocked");
+  });
+
+  it("sveipplanen rører aldri en tilbakekalt eller avviklet rad, selv med utløpt verifisering og forfalt rotasjon (kun levende rader planlegges)", () => {
+    const expired = { verification_status: "verified" as const, verification_expires_at: "2026-12-09T00:00:00.000Z" };
+    for (const status of ["revoked", "retired"] as ConnectionStatus[]) {
+      expect(planConnectionSweep({ row: row({ status, ...expired }), secret_ref_status: "revoked", rotation_status: "overdue", now: NOW })).toEqual([]);
+    }
+    // kontroll: den samme raden som levende planlegger faktisk noe
+    expect(planConnectionSweep({ row: row({ status: "active", ...expired }), secret_ref_status: null, rotation_status: null, now: NOW })).toEqual([{ op: "expire_verification" }, { op: "degrade", reason: "verification_expired" }]);
+  });
+
+  it("katalogregelen: en ukjent ref faller tilbake på connectorene som påstår verktøyet, og en ukjent ref uten påstand treffer ingen", () => {
+    const catalog = buildConnectorCatalog([
+      { id: "home_assistant", category: "home", credential_refs: ["JARVIS_HA_TOKEN"], tool_ids: ["home-assistant", "home_assistant"] },
+      { id: "cloudflare", category: "infra", credential_refs: ["JARVIS_CF_TOKEN"], tool_ids: ["cloudflare"] }
+    ]);
+    expect(connectorIdsForCall(catalog, { tool_id: "home-assistant", credential_ref: "JARVIS_UNKNOWN" })).toEqual(["home_assistant"]);
+    expect(connectorIdsForCall(catalog, { tool_id: "nothing", credential_ref: "JARVIS_UNKNOWN" })).toEqual([]);
+    expect(connectorIdsForCall(catalog, { tool_id: "cloudflare", credential_ref: "JARVIS_CF_TOKEN" })).toEqual(["cloudflare"]);
   });
 });

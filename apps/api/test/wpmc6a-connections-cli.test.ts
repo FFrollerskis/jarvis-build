@@ -4,8 +4,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CONNECTION_ID_RE, PROVIDER_VERIFICATION_ID_RE } from "@jarvis/contracts";
 import { ACTOR, ConnectionsKit } from "../../../modules/core/test/support/connections-db.ts";
 import { testCatalog } from "../../../modules/core/test/support/connections-fakes.ts";
+// @ts-expect-error - .mjs uten typer (delt med ops/security)
 import { SERVICE_ENV } from "../../../infra/local/service-env.mjs";
-import { CONNECTIONS_COMMANDS, ConnectionsCliUsageError, parseConnectionsCliArgs, runConnectionsCli, type ConnectionsCliContext } from "../src/connections-cli.ts";
+import { ConnectionRegistry, withTenantTransaction } from "@jarvis/core";
+import { CONNECTIONS_COMMANDS, ConnectionsCliUsageError, parseConnectionsCliArgs, rollbackPool, runConnectionsCli, type ConnectionsCliContext } from "../src/connections-cli.ts";
 
 /**
  * WP-MC6a (K8): eier-CLI-en for tilkoblingsregisteret mot EKTE Postgres med en ADMIN-pool (som `migrate`-tjenesten pa NAS): bruksfeil FORAN databasen (exit 2, poolen aldri rort), dry-run som aldri skriver (operasjonen rulles tilbake) og som er lik utforelsen, typet
@@ -1001,6 +1003,30 @@ describe("H: rader som ikke lar seg tolke, terminalSafe og ingen verdier", () =>
     expect(all).not.toContain("orgs/");
     expect(all).not.toMatch(/[A-Za-z0-9]{32,}/);
     expect(all).toContain(ref);
+  });
+});
+
+describe("J: dry-run-adapteren (rollbackPool) kjører de UTSATTE databasevaktene før tilbakerullingen", () => {
+  const unevented = (id: string) => (c: Parameters<Parameters<typeof withTenantTransaction>[2]>[0]) => c.query("UPDATE service_connections SET status = 'suspended' WHERE connection_id = $1", [id]);
+
+  it("en statusendring UTEN hendelse feiler ved commit i en vanlig kjøring OG i dry-run (SET CONSTRAINTS ALL IMMEDIATE), og tilstanden er uendret begge ganger", async () => {
+    const t = await freshTenant();
+    const row = await kit.active({ tenant_id: t });
+    await expect(withTenantTransaction(kit.db.admin, t, unevented(row.connection_id))).rejects.toThrow(/status_change_without_event/);
+    expect(await statusOf(row.connection_id)).toBe("active");
+    await expect(withTenantTransaction(rollbackPool(kit.db.admin), t, unevented(row.connection_id))).rejects.toThrow(/status_change_without_event/);
+    expect(await statusOf(row.connection_id)).toBe("active");
+  });
+
+  it("en lovlig endring gjennom adapteren rulles tilbake (ingenting blir værende), og enkeltspørringer går til den ekte poolen (kun lesing)", async () => {
+    const t = await freshTenant();
+    const row = await kit.active({ tenant_id: t });
+    const registry = new ConnectionRegistry(rollbackPool(kit.db.admin), { catalog: testCatalog() });
+    const res = await registry.suspend(t, row.connection_id, "owner_decision", "person:o");
+    expect(res.changed).toBe(true);
+    expect(res.row.status).toBe("suspended");
+    expect(await statusOf(row.connection_id)).toBe("active");
+    expect((await rollbackPool(kit.db.admin).query("SELECT 1 AS one")).rows[0]).toEqual({ one: 1 });
   });
 });
 

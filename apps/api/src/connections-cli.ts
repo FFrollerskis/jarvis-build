@@ -200,7 +200,7 @@ const iso = (d: string | null): string => d ?? "-";
  * Dry-run: operasjonen kjøres på den ekte databasen i en transaksjon som RULLES TILBAKE (COMMIT blir ROLLBACK): regler og databasevakter er de faktiske, ingenting blir værende. FØR tilbakerullingen kjøres `SET CONSTRAINTS ALL IMMEDIATE`, så de UTSATTE constraint-triggerne (hendelseskravet:
  * «endring uten hendelse») evalueres nå og en brutt regel gir samme avvisning som en ekte kjøring (exit 3). `query` (enkeltspørringer som tenantkatalogen i `sweep --all`) går uendret til den ekte poolen: det er kun lesing.
  */
-function rollbackPool(pool: pg.Pool): pg.Pool {
+export function rollbackPool(pool: pg.Pool): pg.Pool {
   return {
     connect: async () => {
       const client = await pool.connect();
