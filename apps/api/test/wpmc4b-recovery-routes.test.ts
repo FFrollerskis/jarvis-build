@@ -579,6 +579,39 @@ describe("G: minstekrav til en autentisert start (A-M2): sesjon over `passive` O
     expect(transport.sent).toEqual([]);
   });
 
+  it("(fail closed) en feil i enhetsoppslaget starter ALDRI recoveryen: med `deviceTrusted` som kaster og `request` som spion kalles `request` aldri og svaret er det faste 202 (ingen 403, ingen feiltekst); kontroll: når oppslaget lykkes kalles `request` nøyaktig én gang", async () => {
+    const strong = await grantFor("g-lookup-fails", "signed", "920000807");
+    const calls: Array<Record<string, unknown>> = [];
+    const spy = (trusted: () => Promise<boolean>): RecoveryApiDeps["service"] => ({
+      request: (input: Record<string, unknown>) => {
+        calls.push(input);
+        return Promise.resolve({ ok: false, code: "membership_unusable" });
+      },
+      advance: boom, cancelWithToken: boom, confirmWithToken: boom, deviceTrusted: trusted
+    }) as unknown as RecoveryApiDeps["service"];
+    const failing = await startHarness({ recovery: true, service: spy(boom) });
+    try {
+      const reply = await request(failing, { kind: "lost_device" }, { authorization: `Bearer ${strong.token}` });
+      await settle();
+      expect(reply.status).toBe(202);
+      expect(reply.body).toEqual({ accepted: true });
+      expect(calls).toEqual([]);
+      expect(await rowsFor(strong.person)).toEqual([]);
+      expect(await trustOf(strong.device)).toBe("trusted");
+    } finally {
+      await new Promise<void>((resolve) => failing.server.close(() => resolve()));
+    }
+    const working = await startHarness({ recovery: true, service: spy(() => Promise.resolve(true)) });
+    try {
+      expect((await request(working, { kind: "lost_device" }, { authorization: `Bearer ${strong.token}` })).status).toBe(202);
+      await settle();
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ tenant_id: T, person_id: strong.person, kind: "lost_device", via: "authenticated_session" });
+    } finally {
+      await new Promise<void>((resolve) => working.server.close(() => resolve()));
+    }
+  });
+
   it("kontrakten for avvisningen: kroppen valideres FØR kravet (en misformet kropp er fortsatt 400), og en ugyldig/ukjent Authorization er uendret 401/403 `identity_denied`", async () => {
     const weak = await grantFor("g-order", "passive", "920000806");
     const malformed = await request(on, { kind: "lost_device", person_id: "p" }, { authorization: `Bearer ${weak.token}` });

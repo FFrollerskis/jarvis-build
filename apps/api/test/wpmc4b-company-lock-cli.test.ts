@@ -106,8 +106,11 @@ describe("company-lock-cli", () => {
     // B-L3: advarselen er ærlig om hva som gjelder i drift (siste LESBARE versjon, aldri en påstand om «aldri slakkere»), og gjeldende policy oppgir versjonen
     expect(text).toContain("den siste LESBARE versjonen gjelder");
     expect(text).not.toContain("aldri en slakkere");
+    // (fiks-runde 2, CLI02) en ADVARSEL (ikke en merknad) på en egen linje, og kun når en versjon er uleselig
+    expect(unreadable.out.filter((line) => line.startsWith("ADVARSEL: en uleselig versjon hoppes over i drift"))).toHaveLength(1);
     const readable = harness();
     expect(await runCompanyLockCli(["status", "--tenant", TENANT], readable.ctx)).toBe(0);
+    expect(readable.out.filter((line) => line.startsWith("ADVARSEL"))).toEqual([]);
     expect(readable.out.join("\n")).toMatch(/Gjeldende policy \(v\?\)|Gjeldende policy \(v\d+\)/);
     const withVersion = harness({ status: () => Promise.resolve({ tenant_id: TENANT, tier_raw: "elevated", tier_effective: "elevated", unknown_tier: false, has_organization_profile: true, versions: [], policy: DEFAULT_ORG_LOCK_POLICY, policy_version: 3 }) });
     await runCompanyLockCli(["status", "--tenant", TENANT], withVersion.ctx);

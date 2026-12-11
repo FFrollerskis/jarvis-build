@@ -7,13 +7,14 @@ import { FakeRecoverySecretReader, RecordingRecoverySignalSink } from "@jarvis/c
 import { startMc3Db, mc3Fixtures, type Fixtures, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
 import { mc4aHelpers, type Mc4aHelpers } from "./support/wpmc4a-db.ts";
 import { shiftContactTimes, shiftRecovery } from "./support/wpmc4b-db.ts";
+import { recheckStoredApproval, type StoredApproval } from "../src/services/recovery-approver-facts.ts";
 import {
   CONTACT_PATH, OWNER_CHAT, SUBJECT_CHAT, channelEnv, custodianApproval, ownerApproval, recoveryWorldFactory, successionToAwaitingApproval, successionWorldFactory, toAwaitingApproval, type RecoveryWorld, type RecoveryWorldOptions, type SuccessionWorld
 } from "./support/wpmc4b-recovery-world.ts";
 
 /**
  * WP-MC4b FIKS-RUNDE 2 (delta-review B): godkjenneren, levetiden, IdP-fristen og kontaktplassene, mot EKTE Postgres som runtime-/admin-rolle.
- *  A. (B-M2, reviewer B ZB-C6 snudd) godkjennerens rolle krever en BRUKBAR medlemsrad (aktiv, startet, ikke utløpt) for begge rollekildene og custodian-grenen, og org-eier-varslene går kun til brukbare eiere
+ *  A. (B-M2, reviewer B ZB-C6 snudd) godkjennerens rolle krever en BRUKBAR medlemsrad (aktiv, startet, ikke utløpt) for begge rollekildene og custodian-grenen, og org-eier-varslene går kun til brukbare eiere; custodianens rad låses `FOR SHARE` (K04)
  *  B. (B-L1, ZB-C2 snudd) en recovery hvis levetid er passert kan verken godkjennes eller fullføres (tjenesten gir `expired`; databasetriggeren er siste vern)
  *  C. (B-L3, ZB-C1 snudd) IdP-porten har en frist: en hengende port gir `idp_unavailable` og slipper radlåsen
  *  D. (B-L2, ZB-K6 snudd) en ny kontakt kan ikke bruke SAMME plass som forgjengeren (aktiv, eller fjernet siste 24 timer).
@@ -153,6 +154,29 @@ describe("A: godkjennerens rolle krever en BRUKBAR medlemsrad (B-M2; reviewer B 
     await memberUpdate(notStarted.org.tenant, notStarted.owner.person, "valid_from = now() + interval '1 day', valid_to = now() + interval '30 days'");
     expect(await owners(notStarted)).toEqual([]);
   });
+
+  it("(K04) `recheckStoredApproval` låser også custodianens rad `FOR SHARE` (succession): en samtidig fjerning/endring av custodianen VENTER til transaksjonen er ferdig", async () => {
+    const w: SuccessionWorld = await successionWorld();
+    const id = await successionToAwaitingApproval(db, w);
+    const custodian = w.custodians[0];
+    if (custodian === undefined) throw new Error("en custodian forventet");
+    expect(await w.admin.recordApproval({ tenant_id: w.org.tenant, recovery_id: id, approval: custodianApproval(w, custodian, id) })).toMatchObject({ ok: true });
+    const stored = (await admin.query("SELECT approver_ref, approver_key_fingerprint, approving_device_id FROM recovery_approvals WHERE tenant_id = $1 AND recovery_id = $2", [w.org.tenant, id])).rows[0] as StoredApproval;
+    const client = await admin.connect();
+    try {
+      await client.query("BEGIN");
+      expect(await recheckStoredApproval(client, { tenant_id: w.org.tenant, kind: "succession", approval: stored, now_ms: Date.now() })).toMatchObject({ ok: true });
+      let finished = false;
+      const writer = admin.query("UPDATE succession_custodians SET status = status WHERE tenant_id = $1 AND person_id = $2", [w.org.tenant, custodian.cast.person]).then(() => { finished = true; }, () => { finished = true; });
+      await sleep(400);
+      expect(finished).toBe(false);
+      await client.query("COMMIT");
+      await writer;
+      expect(finished).toBe(true);
+    } finally {
+      client.release();
+    }
+  });
 });
 
 describe("B: levetiden (B-L1; reviewer B ZB-C2 snudd): en utløpt recovery kan verken godkjennes eller fullføres", () => {
@@ -163,6 +187,10 @@ describe("B: levetiden (B-L1; reviewer B ZB-C2 snudd): en utløpt recovery kan v
     expect(await w.admin.complete({ tenant_id: w.org.tenant, recovery_id: id, device_kind: "iphone" })).toEqual({ ok: false, code: "expired" });
     expect(await tickets(w.org.tenant)).toBe(0);
     expect((await stateOf(w.org.tenant, id)).state).toBe("approved");
+    // en NY godkjenning mot en `approved` rad hvis levetid er passert er også `expired` (ikke en vanlig tilstandsfeil), og ingen rad skrives
+    const approvalsBefore = (await admin.query("SELECT count(*)::int AS n FROM recovery_approvals WHERE tenant_id = $1 AND recovery_id = $2", [w.org.tenant, id])).rows[0].n as number;
+    expect(await w.admin.recordApproval({ tenant_id: w.org.tenant, recovery_id: id, approval: ownerApproval(w, id) })).toEqual({ ok: false, code: "expired" });
+    expect((await admin.query("SELECT count(*)::int AS n FROM recovery_approvals WHERE tenant_id = $1 AND recovery_id = $2", [w.org.tenant, id])).rows[0].n).toBe(approvalsBefore);
     // siste vern: databasen (som superuser; triggeren gjelder alltid) nekter `approved -> completed` etter utløpet
     const direct = await errorOf(() => admin.query("UPDATE recovery_requests SET state = 'completed', completion_action = 'issue_enrollment_ticket', completion_result = 'ok' WHERE tenant_id = $1 AND recovery_id = $2", [w.org.tenant, id]));
     expect(direct).toContain("recovery_expired_cannot_advance");
@@ -190,6 +218,19 @@ describe("B: levetiden (B-L1; reviewer B ZB-C2 snudd): en utløpt recovery kan v
     if (!out.ok) throw new Error("forventet ok");
     await shiftRecovery(db, early.org.tenant, out.recovery_id, 90 * 86_400);
     expect(await early.admin.recordApproval({ tenant_id: early.org.tenant, recovery_id: out.recovery_id, approval: ownerApproval(early, out.recovery_id) })).toEqual({ ok: false, code: "recovery_not_awaiting" });
+  });
+
+  it("grensen går ved `expires_at` på databasens klokke: ti minutter ETTER er recoveryen `expired` (tjenesten og triggeren), ti minutter FØR er den fortsatt åpen og kan fullføres", async () => {
+    const remaining = async (w: RecoveryWorld, id: string): Promise<number> =>
+      Number((await admin.query("SELECT EXTRACT(EPOCH FROM (expires_at - clock_timestamp()))::double precision AS s FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2", [w.org.tenant, id])).rows[0].s);
+    const after = await approvedWorld();
+    await shiftRecovery(db, after.w.org.tenant, after.id, Math.ceil(await remaining(after.w, after.id)) + 600);
+    expect(await after.w.admin.complete({ tenant_id: after.w.org.tenant, recovery_id: after.id, device_kind: "iphone" })).toEqual({ ok: false, code: "expired" });
+    expect(await errorOf(() => admin.query("UPDATE recovery_requests SET state = 'completed', completion_action = 'issue_enrollment_ticket', completion_result = 'ok' WHERE tenant_id = $1 AND recovery_id = $2", [after.w.org.tenant, after.id]))).toContain("recovery_expired_cannot_advance");
+    const before = await approvedWorld();
+    await shiftRecovery(db, before.w.org.tenant, before.id, Math.floor(await remaining(before.w, before.id)) - 600);
+    expect(await remaining(before.w, before.id)).toBeGreaterThan(300);
+    expect(await before.w.admin.complete({ tenant_id: before.w.org.tenant, recovery_id: before.id, device_kind: "iphone" })).toMatchObject({ ok: true });
   });
 });
 

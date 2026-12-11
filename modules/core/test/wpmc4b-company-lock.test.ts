@@ -950,6 +950,26 @@ describe("H2 (fiks-runde 2): risikokildens `unavailable`, repeat-nøkkelen og st
     expect(unreadable()).toBe(2);
     expect(s.sink.signals.filter((x) => x.kind === "policy_unreadable")[0]).toMatchObject({ code: "org_lock_policy_unreadable", tenant_id: s.org.tenant });
   });
+
+  it("(B-INFO c, siste lesbare) en uleselig NYESTE versjon over en lesbar eldre (den eldre gjelder) struper signalet på samme måte: ett per tenant og minutt, så igjen etter et minutt, og den lesbare policyen håndheves hele tiden", async () => {
+    let now = 9_500_000;
+    const s = await scene("elevated", "enforce", { lock: { clock: () => now } });
+    await publishLockPolicy(db, s.org.tenant, policyWith("elevated", { idle_lock_s: 60 }));
+    await publishLockPolicy(db, s.org.tenant, policyWith("elevated", { idle_lock_s: 30 }), { digest: "4".repeat(64) });
+    const t0 = Date.now();
+    const src = await issue(s, t0);
+    const unreadable = (): number => s.sink.signals.filter((x) => x.kind === "policy_unreadable").length;
+    for (let i = 0; i < 4; i += 1) {
+      await setLastSeen(db, s.org.tenant, s.org.device, t0);
+      // den eldre, lesbare policyen (60 s hvile) gjelder: 100 s er over grensen (kode-standarden, 300 s, ville sluppet gjennom)
+      expect(await s.svc.grants.verify(src.token, t0 + sec(100 + i)), `verify ${i}`).toEqual({ ok: false, reason: "grant_company_locked" });
+    }
+    expect(unreadable()).toBe(1);
+    now += 60_000;
+    await setLastSeen(db, s.org.tenant, s.org.device, t0);
+    expect(await s.svc.grants.verify(src.token, t0 + sec(110))).toEqual({ ok: false, reason: "grant_company_locked" });
+    expect(unreadable()).toBe(2);
+  });
 });
 
 describe("I: revisjonsinnholdet (K12): kun faste koder, aldri token, nøkkel eller ukjente verdier", () => {

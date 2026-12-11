@@ -6,13 +6,13 @@ import { EnvAlertChannelConfigSource, PgRecoveryContactSource, RecoveryNotifier,
 import { FakeRecoveryTransport } from "@jarvis/core/testing";
 import { startMc3Db, mc3Fixtures, type Fixtures, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
 import { mc4aHelpers, newSigningCast, type Mc4aHelpers, type SigningCast } from "./support/wpmc4a-db.ts";
-import { addActiveContact, attemptCount, auditOf } from "./support/wpmc4b-db.ts";
+import { addActiveContact, attemptCount, auditOf, shiftRecovery } from "./support/wpmc4b-db.ts";
 import { CONTACT_PATH, OWNER_CHAT, SUBJECT_CHAT, channelEnv, recoveryWorldFactory, type RecoveryWorld, type RecoveryWorldOptions } from "./support/wpmc4b-recovery-world.ts";
 
 /**
  * WP-MC4b FIKS-RUNDE 2 (delta-reviewene A og B): starten av en recovery, rategrensene og de tilhørende testhullene, mot EKTE Postgres som runtime-rolle (RLS).
  *  A. (A-M1; reviewer A N1/N2 med snudd utfall) tenant-taket teller kun utfall mot ekte subjekter: ukjente person-id-er og nektede forsøk kan ikke tømme tenantens uautentiserte kvote, og en flom av dem kan ikke mette lageret for de tellende tikkene (`record_cap` per kategori)
- *  B. (A-L2, reviewer A: X18, X22, X25/X26, X33, X39, X06) testhullene: plattformtelleren, revisjonen følger tikket, kvoter og tak per klasse, serverhemmelighetens minstelengde, `advance` uten subjektkontakt, bekreftelse mens utsendelsen pågår
+ *  B. (A-L2, reviewer A: X18, X22, X25/X26, X33, X39, X06) testhullene: plattformtelleren, revisjonen følger tikket, kvoter og tak per klasse, serverhemmelighetens minstelengde, `advance` uten subjektkontakt, bekreftelse mens utsendelsen pågår, bekreftelsesfristen på selve bekreftelsen
  *  C. (A-L3b) offerets egen uautentiserte start mens en ubekreftet rad fra en angriper er åpen: stille `already_open`, og kodeinnehaveren bekrefter den ÅPNE raden
  *  D. (A-M2, tjenestesiden) `deviceTrusted`: kun en `trusted`, ikke tilbakekalt enhet som tilhører personen.
  */
@@ -141,6 +141,21 @@ describe("A: tenant-taket teller kun utfall mot ekte subjekter (A-M1; reviewer A
     expect(await attemptCount(db, w.org.tenant, { via: "unauthenticated_web" })).toBe(1);
     expect(await attemptCount(db, w.org.tenant, { via: "authenticated_session" })).toBe(3);
   });
+
+  it("`signal_failed` (kun en autentisert start kan gi det) hører til den TELLENDE kategorien for `record_cap`: tikket lagres så lenge DEN kategorien har plass (selv om den andre er full), og lagres ikke når den tellende kategorien er full", async () => {
+    const failing: Partial<RecoveryServiceOptions> = { trustSignals: { handleOn: () => Promise.reject(new Error("nede")) } };
+    const limits = loose({ per_tenant: { max: 3, window_s: 3_600, record_cap: 2 } });
+    // den IKKE-tellende kategorien er full (to tikk), den tellende er tom: tikket lagres
+    const open = await world(limits, failing);
+    for (let i = 0; i < 2; i += 1) await seedTick(open, "authenticated_session", 60_000 + i, { outcome: "membership_unusable" });
+    expect(await attempt(open, BASE, { via: "authenticated_session", source: "sess-sf-a" })).toEqual({ ok: false, code: "signal_failed" });
+    expect(await attemptCount(db, open.org.tenant, { via: "authenticated_session", outcome: "signal_failed" })).toBe(1);
+    // den tellende kategorien er full (to tikk), den ikke-tellende er tom: tikket lagres IKKE (taket er per kategori)
+    const full = await world(limits, failing);
+    for (let i = 0; i < 2; i += 1) await seedTick(full, "authenticated_session", 60_000 + i, { outcome: "already_open" });
+    expect(await attempt(full, BASE, { via: "authenticated_session", source: "sess-sf-b" })).toEqual({ ok: false, code: "signal_failed" });
+    expect(await attemptCount(db, full.org.tenant, { via: "authenticated_session", outcome: "signal_failed" })).toBe(0);
+  });
 });
 
 describe("B: testhull fra reviewer A (X06, X18, X22, X33, X39)", () => {
@@ -231,6 +246,29 @@ describe("B: testhull fra reviewer A (X06, X18, X22, X33, X39)", () => {
     expect(deferred).toHaveLength(1);
     expect((await rowOf(w.org.tenant, out.recovery_id))["contact_confirmed_at"]).toBeInstanceOf(Date);
   });
+
+  it("(X06b) bekreftelsesfristen gjelder selve bekreftelsen (databasens klokke): en kode brukt ETTER fristen avvises og rører ingenting (enhetene står `trusted`, raden ubekreftet) selv om sveipet ikke har utløpt raden ennå, mens samme kode et minutt FØR fristen virker", async () => {
+    const started = async (source: string): Promise<{ w: RecoveryWorld; recoveryId: string; code: string; left: number }> => {
+      const w = await world();
+      const out = await w.service.requestAndAdvance({ tenant_id: w.org.tenant, person_id: w.cast.person, kind: "lost_device", via: "unauthenticated_web", source });
+      if (!out.ok) throw new Error(`forventet ok: ${JSON.stringify(out)}`);
+      const code = confirmCode(w.transport.textsTo(SUBJECT_CHAT)[0] ?? "");
+      expect(code).not.toBe("");
+      const left = Number((await admin.query("SELECT EXTRACT(EPOCH FROM (confirm_deadline - clock_timestamp()))::double precision AS s FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2", [w.org.tenant, out.recovery_id])).rows[0].s);
+      return { w, recoveryId: out.recovery_id, code, left };
+    };
+    // ETTER fristen: en kode som var gyldig er nå avvist, og ingenting er rørt
+    const late = await started("ip-x06b-late");
+    await shiftRecovery(db, late.w.org.tenant, late.recoveryId, Math.ceil(late.left) + 60);
+    expect(await late.w.service.confirmWithToken({ tenant_id: late.w.org.tenant, recovery_id: late.recoveryId, token: late.code })).toEqual({ ok: false });
+    expect((await rowOf(late.w.org.tenant, late.recoveryId))["contact_confirmed_at"]).toBeNull();
+    expect((await trustOf(late.w.org.tenant, late.w.cast.person)).every((d) => d.trust_state === "trusted")).toBe(true);
+    // FØR fristen: samme kode virker
+    const early = await started("ip-x06b-early");
+    await shiftRecovery(db, early.w.org.tenant, early.recoveryId, Math.floor(early.left) - 60);
+    expect(await early.w.service.confirmWithToken({ tenant_id: early.w.org.tenant, recovery_id: early.recoveryId, token: early.code })).toEqual({ ok: true });
+    expect((await rowOf(early.w.org.tenant, early.recoveryId))["contact_confirmed_at"]).toBeInstanceOf(Date);
+  });
 });
 
 describe("C: offerets egen uautentiserte start mens en ubekreftet rad fra en angriper er åpen (A-L3b)", () => {
@@ -277,5 +315,9 @@ describe("D: `deviceTrusted` (A-M2, tjenestesiden): kun en `trusted`, ikke tilba
     // tilbakekalt: nøkkelen er borte og enheten er `revoked`
     await h.revokeLegacy(mine);
     expect(await w.service.deviceTrusted(w.org.tenant, w.cast.person, mine)).toBe(false);
+    // `AND revoked_at IS NULL` i oppslaget er et ANDRE vern, ikke det eneste: databasen (CHECK `devices_trust_revoked_sync_ck`) lar aldri en tilbakekalt enhet stå som `trusted`
+    expect((await h.row(mine)).trust_state).toBe("revoked");
+    await expect(admin.query("UPDATE devices SET trust_state = 'trusted' WHERE tenant_id = $1 AND device_id = $2", [w.org.tenant, mine])).rejects.toThrow();
+    expect((await h.row(mine)).trust_state).toBe("revoked");
   });
 });
