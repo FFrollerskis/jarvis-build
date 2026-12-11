@@ -282,18 +282,19 @@ export function recoveryLifetimeSeconds(kind: RecoveryKind, coolingOffS: number)
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 /**
- * Fiks-runde 1 (A-HIGH-1/B-H1, B-M1, A-L6): HVERT forsøk telles (også `already_open`, `rate_limited`, ukjent subjekt og ingen kontakt) i et avgrenset teller-lager (`recovery_attempts`), og grensene gjelder per KLASSE:
+ * Fiks-runde 1 (A-HIGH-1/B-H1, B-M1, A-L6): HVERT forsøk lagres som et tikk (også `already_open`, `rate_limited`, ukjent subjekt og ingen kontakt) i et avgrenset teller-lager (`recovery_attempts`), og grensene gjelder per KLASSE:
  *  - uautentisert start: subjekt (3/24 t; kun uautentiserte forsøk), kilde (5/t), tenant (60/t: SMS-kostnad og varselflom), plattform (120/t, kun i prosessen) og gulv-pause (600 s);
  *  - autentisert sesjon: kilde (5/t per sesjon) og gulv-pause; ingen subjektkvote (kvoten kan ikke brennes av en uautentisert part);
  *  - operatør (`operator_cli`) og succession: UNNTATT alle grenser (en angriper kan aldri sperre en nødstart; revisjon beholdes).
- * `record_cap` er det høyeste antallet rader lageret beholder per tenant og klasse i `window_s`: når taket er nådd telles forsøket ikke lenger (grensen er uansett nådd), så lageret aldri vokser uten tak av angriperstyrt input.
+ * Fiks-runde 2 (A-M1): subjekt, kilde og pause teller ALLE utfall, men TENANT-taket kun utfall mot ekte, brukbare subjekter (`started`, `already_open`, `no_contact`, `signal_failed`): `membership_unusable` (ukjent person) og `rate_limited` teller ikke, så en tredjepart ikke kan tømme tenantens kvote med ukjente id-er.
+ * `record_cap` er det høyeste antallet rader lageret beholder per tenant, klasse og KATEGORI (de tellende utfallene, og resten) i `window_s`: når taket for en kategori er nådd lagres forsøket ikke lenger, så lageret aldri vokser uten tak av angriperstyrt input og en flom av ukjente id-er aldri kan mette lageret for de tellende tikkene.
  */
 export interface RecoveryRateLimits {
   /** Uautentiserte forsøk per subjekt i vinduet (alle utfall teller: også `already_open`, avbrutt og avslått). */
   readonly per_subject: { readonly max: number; readonly window_s: number };
   /** Forsøk per kilde (HMAC av kildesesjon eller IP, sammen med tenanten), for hver klasse for seg. */
   readonly per_source: { readonly max: number; readonly window_s: number };
-  /** Uautentiserte forsøk per tenant i vinduet. */
+  /** Uautentiserte forsøk mot ekte subjekter per tenant i vinduet (ukjente personer og nektede forsøk teller ikke, A-M1). `record_cap` gjelder per kategori (se over). */
   readonly per_tenant: { readonly max: number; readonly window_s: number; readonly record_cap: number };
   /** Uautentiserte starter som faktisk sender varsler, hele plattformen, i vinduet (teller i prosessen: nullstilles ved omstart). */
   readonly platform: { readonly max: number; readonly window_s: number };
@@ -330,7 +331,7 @@ export interface RecoveryRateFacts {
   readonly subject_recent: number;
   /** Forsøk av SAMME klasse fra samme kilde i vinduet. */
   readonly source_recent: number;
-  /** Uautentiserte forsøk i tenanten i vinduet. */
+  /** Uautentiserte forsøk mot ekte subjekter i tenanten i vinduet (utfallene `started`, `already_open`, `no_contact`, `signal_failed`; A-M1). */
   readonly tenant_recent: number;
   /** Uautentiserte starter som sendte varsler, hele plattformen, i vinduet. */
   readonly platform_recent: number;

@@ -7,17 +7,20 @@ import type { RecoveryContactService, RecoveryService, VerifiedSessionGrant } fr
  *
  *  - `POST /recovery/request`: uten `Authorization` er kroppen `{ tenant_id, person_id, kind }` (uautentisert; en tapt enhet har ingen sesjon). En uautentisert start NEDGRADERER ALDRI noe: den varsler subjektets kontakt med en bekreftelses- og en avbryt-kode (fiks-runde 1, A-HIGH-1/B-H1).
  *    Med `Authorization: Bearer <grant_token>` er kroppen KUN `{ kind }` og identiteten kommer fra det verifiserte grantet (en autentisert start nedgraderer ved start). `kind` er `lost_device`, `new_passkey` eller `account_recovery` (aldri `succession`: den finnes kun som tjeneste og ops-CLI).
+ *    MINSTEKRAV (fiks-runde 2, A-M2): sesjonen må være sterkere enn `passive` (>= `active`) OG enheten grantet tilhører må være `trusted`; ellers `403 { error: "step_up_required" }` (samme svar for begge årsakene, ingen kontoinformasjon: kalleren har et gyldig grant for sin EGEN konto). Et passivt lesegrant på en tapt eller stjålet (`limited`) enhet
+ *    kan dermed ikke nedgradere ALLE subjektets enheter; en person som kun har svake sesjoner bruker den uautentiserte, kontaktbekreftede veien over.
  *  - `POST /recovery/confirm`: kroppen er `{ tenant_id, recovery_id, token }` (bekreftelseskoden fra varselet til kontaktinnehaveren). Først da skjer `recovery_started` (nedgradering av subjektets enheter).
  *  - `POST /recovery/cancel`: kroppen er `{ tenant_id, recovery_id, token }` (avbryt-koden fra varselet). Det finnes INGEN autentisert avbruddsvei (en `limited` enhets passive grant skal ikke kunne avbryte): koden (uavhengig kanal), operatøren (CLI) og eieren er de ene veiene.
  *  - `POST /recovery/contact/cancel`: kroppen er `{ tenant_id, contact_id, token }` (avbryt-koden den GAMLE kontakten fikk da en kontakt ble byttet): fjerner det ventende byttet.
  *    De tre kode-rutene bruker aldri `Authorization` (koden er beviset; en header ignoreres).
  *
  * INGEN KONTO-ORAKEL: hvert velformet svar er det SAMME (`202 { accepted: true }`) uansett utfall (ukjent konto, ingen kontakt, rategrense, åpen recovery fra før, feil kode, intern feil) og tar minst `minResponseMs` (tidsforskjellen mellom en rask avvisning og et utsendt varsel er ikke
- * observerbar). Varslingen utføres i bakgrunnen etter at svaret er avgjort. Utfallet er synlig kun for den som eier kontoen: via varselet til eierens kontakt og revisjonen. En misformet kropp er 400 (ingen kontoinformasjon i svaret).
+ * observerbar). ALL varsling utføres i bakgrunnen etter at svaret er avgjort: startvarselet (`advance`) OG varslene om en bekreftelse eller et avbrudd (fiks-runde 2, A-L1: ellers ville en treg transport gjort svaret til en RIKTIG kode målbart tregere enn svaret til en gal kode).
+ * Utfallet er synlig kun for den som eier kontoen: via varselet til eierens kontakt og revisjonen. En misformet kropp er 400 (ingen kontoinformasjon i svaret).
  * Kroppen er liten (maks 2 KB), ukjente nøkler avvises, og identitetsfelt i en autentisert kropp er forbudt (som alle grant-ruter).
  */
 export interface RecoveryApiDeps {
-  service: Pick<RecoveryService, "request" | "advance" | "cancelWithToken" | "confirmWithToken">;
+  service: Pick<RecoveryService, "request" | "advance" | "cancelWithToken" | "confirmWithToken" | "deviceTrusted">;
   /** Kontaktbytte-avbruddet (`POST /recovery/contact/cancel`). Uten den finnes ikke ruten (404). */
   contacts?: Pick<RecoveryContactService, "cancelChange"> | undefined;
   /** Minste varighet for et svar fra rutene (ms). Standard 800. Injiserbar for test. */
@@ -106,14 +109,16 @@ export async function handleRecoveryRoute(req: IncomingMessage, url: URL, deps: 
     const recoveryId = body["recovery_id"];
     const token = body["token"];
     if (!isValidTenantIdInput(tenantId) || typeof recoveryId !== "string" || !RECOVERY_ID.test(recoveryId) || typeof token !== "string" || token.length > 128 || hasControlOrInvalidUnicode(token)) return malformed(h);
+    // Varslene om utfallet (bekreftet, avbrutt) går i bakgrunnen (`defer`), aldri i svaret (fiks-runde 2, A-L1).
+    const defer = (task: () => Promise<unknown>): void => runInBackground(deps, h, "recovery_event_notification_failed", task);
     if (isConfirm) {
       await settle(deps, h, started, async () => {
-        const outcome = await deps.service.confirmWithToken({ tenant_id: tenantId, recovery_id: recoveryId, token });
+        const outcome = await deps.service.confirmWithToken({ tenant_id: tenantId, recovery_id: recoveryId, token, defer });
         h.log({ msg: "recovery_confirm_with_token", confirmed: outcome.ok });
       });
     } else {
       await settle(deps, h, started, async () => {
-        const outcome = await deps.service.cancelWithToken({ tenant_id: tenantId, recovery_id: recoveryId, token });
+        const outcome = await deps.service.cancelWithToken({ tenant_id: tenantId, recovery_id: recoveryId, token, defer });
         h.log({ msg: "recovery_cancel_with_token", cancelled: outcome.ok });
       });
     }
@@ -152,7 +157,11 @@ export async function handleRecoveryRoute(req: IncomingMessage, url: URL, deps: 
     });
   } else {
     const subject = identity;
+    // Minstekravet til en autentisert start (fiks-runde 2, A-M2): sesjonen over `passive` OG en `trusted` enhet. Avvist = 403 `step_up_required` (kalleren er subjektet selv: ingen kontoinformasjon, og en stille 202 ville latt en person i en nødsituasjon tro at recoveryen er startet).
+    const gate = await authenticatedStartGate(deps, h, subject);
+    if (gate === "denied") return stepUpRequired(h);
     await settle(deps, h, started, async () => {
+      if (gate === "error") return;
       const outcome = await deps.service.request({ tenant_id: subject.tenant_id, person_id: subject.person_id, kind, via: "authenticated_session", source: subject.session_id });
       if (outcome.ok) startNotification(deps, h, subject.tenant_id, outcome.recovery_id);
       else h.log({ msg: "recovery_request_not_started", code: outcome.code });
@@ -194,15 +203,41 @@ async function settle(deps: RecoveryApiDeps, h: RecoveryRouteHelpers, started: n
   h.json(202, { accepted: true }, NO_STORE);
 }
 
-/** Varslingen (`advance`) i bakgrunnen: svaret venter ikke på nettverket. En feil logges som kode; `tick()` plukker opp en rad som står (`requested`) etter 60 sekunder. */
-function startNotification(deps: RecoveryApiDeps, h: RecoveryRouteHelpers, tenantId: string, recoveryId: string): void {
+/** Arbeid i bakgrunnen etter at svaret er avgjort (`deps.background`, ellers fire-and-forget): svaret venter aldri på nettverket. En feil logges som kode (aldri en verdi). */
+function runInBackground(deps: RecoveryApiDeps, h: RecoveryRouteHelpers, failureMessage: string, work: () => Promise<unknown>): void {
   const task = async (): Promise<void> => {
     try {
-      await deps.service.advance(tenantId, recoveryId);
+      await work();
     } catch (err) {
-      h.log({ msg: "recovery_notification_failed", error: err instanceof Error ? err.name : "non_error" });
+      h.log({ msg: failureMessage, error: err instanceof Error ? err.name : "non_error" });
     }
   };
   if (deps.background !== undefined) deps.background(task);
   else void task();
+}
+
+/** Varslingen (`advance`) i bakgrunnen. `tick()` plukker opp en rad som står (`requested`) etter 60 sekunder. */
+function startNotification(deps: RecoveryApiDeps, h: RecoveryRouteHelpers, tenantId: string, recoveryId: string): void {
+  runInBackground(deps, h, "recovery_notification_failed", () => deps.service.advance(tenantId, recoveryId));
+}
+
+/** `allowed`: sesjonen er over `passive` og enheten er `trusted`. `denied`: svakere sesjon eller en enhet som ikke er `trusted` (aldri skilt utad). `error`: oppslaget feilet (en INTERN feil: svares som alle andre med det faste 202-svaret). Kun faste koder i loggen. */
+async function authenticatedStartGate(deps: RecoveryApiDeps, h: RecoveryRouteHelpers, subject: IdentityContext): Promise<"allowed" | "denied" | "error"> {
+  if (subject.auth_strength !== "active" && subject.auth_strength !== "signed") {
+    h.log({ msg: "recovery_authenticated_start_denied", code: "auth_strength_insufficient" });
+    return "denied";
+  }
+  try {
+    if (await deps.service.deviceTrusted(subject.tenant_id, subject.person_id, subject.device_id)) return "allowed";
+  } catch (err) {
+    h.log({ msg: "recovery_route_failed", error: err instanceof Error ? err.name : "non_error" });
+    return "error";
+  }
+  h.log({ msg: "recovery_authenticated_start_denied", code: "device_not_trusted" });
+  return "denied";
+}
+
+function stepUpRequired(h: RecoveryRouteHelpers): true {
+  h.json(403, { error: "step_up_required", request_id: h.requestId() }, NO_STORE);
+  return true;
 }

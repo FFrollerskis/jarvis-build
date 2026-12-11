@@ -8,7 +8,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { recoveryContactSecretKey } from "@jarvis/contracts";
 import {
-  ChannelSessionAuthority, ContextBuilder, DeviceEnrollmentService, DeviceService, DeviceTrustService, IdentityService, MessageStore, SessionGrantService, SessionService, VoiceSessionAuthority, createPool, runMigrations
+  ChannelSessionAuthority, ContextBuilder, DeviceEnrollmentService, DeviceService, DeviceTrustService, IdentityService, MessageStore, SessionGrantService, SessionService, VoiceSessionAuthority, createPool, fingerprintPem, runMigrations, withTenantTransaction
 } from "@jarvis/core";
 import { FakeRecoveryTransport, startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { MemoryTraceSink, ModelGateway } from "@jarvis/model-gateway";
@@ -28,6 +28,8 @@ import { RECOVERY_MIN_RESPONSE_MS, type RecoveryApiDeps } from "../src/recovery-
  *  D. bekreftelse og avbrudd med engangskode (feil kode, gjentakelse og riktig kode gir samme svar); en kode-rute bruker ALDRI Authorization; kontaktbyttets avbruddskode har sin egen rute.
  *  E. autentisert vei (kun `request`): identiteten kommer fra grantet, aldri fra kroppen; ugyldig header/grant avvises; det finnes INGEN autentisert avbruddsvei.
  *  F. den strenge per-IP-grensen (429) gjelder alle rutene når de finnes.
+ *  G. (fiks-runde 2, A-M2) minstekrav til en autentisert start: sesjon over `passive` OG en `trusted` enhet, ellers `403 step_up_required` (samme svar for begge årsaker; reviewer A: N6 med snudd utfall).
+ *  H. (fiks-runde 2, A-L1) varslene om en bekreftelse/avbrudd går i bakgrunnen: en treg transport (1,2 s per melding) gjør ikke svaret til en riktig kode målbart tregere enn svaret til en gal kode.
  * Hver forespørsel får en egen `X-Forwarded-For` (kun fra loopback; den siste verdien er nøkkelen) så kildekvoten (5 forsøk per time per kilde) ikke er en del av det som testes her; F bruker SAMME IP med vilje.
  */
 const T = "tenant-mc4b-rt";
@@ -60,7 +62,7 @@ interface Harness {
 
 /** En tjeneste som kaster på ALLE kallene rutene bruker (en uventet intern feil; teksten skal aldri nå klienten). */
 const boom = (): Promise<never> => Promise.reject(new Error("intern-feil-detalj-som-aldri-skal-lekke"));
-const failingService = { request: boom, advance: boom, cancelWithToken: boom, confirmWithToken: boom } as unknown as RecoveryApiDeps["service"];
+const failingService = { request: boom, advance: boom, cancelWithToken: boom, confirmWithToken: boom, deviceTrusted: boom } as unknown as RecoveryApiDeps["service"];
 const failingContacts = { cancelChange: boom } as unknown as NonNullable<RecoveryApiDeps["contacts"]>;
 
 async function startHarness(opts: { recovery: boolean; authLimit?: number; service?: RecoveryApiDeps["service"]; contacts?: RecoveryApiDeps["contacts"]; noContacts?: boolean }): Promise<Harness> {
@@ -98,11 +100,11 @@ let offLimited: Harness;
 let uncontacted: Harness;
 
 /** Den ekte sammensetningen (SAMME kanal, kontaktkilde og transport som rutene bruker); en test kan lage sin egen instans mot samme database. */
-const compose = (): ReturnType<typeof composeRecovery> => {
+const compose = (via: FakeRecoveryTransport = transport): ReturnType<typeof composeRecovery> => {
   const credential = `${"7".repeat(9)}:${"Qz".repeat(16)}`;
   return composeRecovery({
     pool: appPool, env: { JARVIS_SECEVENTS_CHANNEL: "telegram", JARVIS_SECEVENTS_RECIPIENT: PLATFORM_CHAT, JARVIS_SECEVENTS_CREDENTIAL: credential }, trust: new DeviceTrustService(appPool, { mode: "enforce" }),
-    secretProvider: { get: (ref) => Promise.resolve(contactValues.get(ref) ?? null) }, transports: { telegram: transport }, log: () => undefined
+    secretProvider: { get: (ref) => Promise.resolve(contactValues.get(ref) ?? null) }, transports: { telegram: via }, log: () => undefined
   });
 };
 
@@ -345,22 +347,22 @@ describe("C: misformede kropper og lukkede lister", () => {
   });
 });
 
-describe("D: bekreftelse og avbrudd med engangskode", () => {
-  /** En person med en aktiv kontakt (verdien står hos hemmelighetsleverandøren) og EN betrodd enhet, så nedgraderingen kan måles. */
-  async function personWithContact(label: string, chat: string): Promise<{ person: string; device: string; chat: string }> {
-    const person = `person-mc4b-${label}`;
-    const device = `dev-mc4b-${label}`;
-    await adminPool.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1)", [person]);
-    await adminPool.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2)", [person, T]);
-    await adminPool.query("INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem) VALUES ($1, $2, $3, 'web', $4)", [device, T, person, pem(keyPair)]);
-    contactValues.set(keyOf(person), chat);
-    const id = `rcn-${crypto.randomUUID()}`;
-    await adminPool.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', $4, 'system:test')", [T, id, person, keyOf(person)]);
-    await adminPool.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T, id]);
-    return { person, device, chat };
-  }
-  const trustOf = async (device: string): Promise<string> => (await adminPool.query("SELECT trust_state FROM devices WHERE tenant_id = $1 AND device_id = $2", [T, device])).rows[0].trust_state as string;
+/** En person med en aktiv kontakt (verdien står hos hemmelighetsleverandøren) og EN betrodd enhet, så nedgraderingen kan måles. */
+async function personWithContact(label: string, chat: string): Promise<{ person: string; device: string; chat: string }> {
+  const person = `person-mc4b-${label}`;
+  const device = `dev-mc4b-${label}`;
+  await adminPool.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1)", [person]);
+  await adminPool.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2)", [person, T]);
+  await adminPool.query("INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem) VALUES ($1, $2, $3, 'web', $4)", [device, T, person, pem(keyPair)]);
+  contactValues.set(keyOf(person), chat);
+  const id = `rcn-${crypto.randomUUID()}`;
+  await adminPool.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, 'telegram', '/recovery/contacts', $4, 'system:test')", [T, id, person, keyOf(person)]);
+  await adminPool.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T, id]);
+  return { person, device, chat };
+}
+const trustOf = async (device: string): Promise<string> => (await adminPool.query("SELECT trust_state FROM devices WHERE tenant_id = $1 AND device_id = $2", [T, device])).rows[0].trust_state as string;
 
+describe("D: bekreftelse og avbrudd med engangskode", () => {
   it("bekreftelse (confirm) og avbrudd (cancel) med engangskodene fra meldingen: ALLTID 202 med samme kropp; feil kode og gjentakelse rører ingenting; først en riktig bekreftelse nedgraderer enhetene; avbrudd etter bekreftelse lar dem stå `limited`", async () => {
     const { person, device, chat } = await personWithContact("confirm", "920000555");
     transport.sent.length = 0;
@@ -498,6 +500,152 @@ describe("E: autentisert vei (identiteten fra grantet)", () => {
     }
     expect((await request(on, { kind: "lost_device" }, { authorization: "Bearer grant-finnes-ikke" })).status).toBe(403);
   });
+});
+
+describe("G: minstekrav til en autentisert start (A-M2): sesjon over `passive` OG en `trusted` enhet", () => {
+  /** Et grant med gitt styrke for en NY person (aktiv kontakt, betrodd enhet, sesjon). Grantet utstedes direkte (`issueOn`: en annen styrke enn `signed` har ingen utstedelsesrute i denne harnessen) og verifiseres av den ekte serveren. */
+  async function grantFor(label: string, strength: "passive" | "active" | "signed", chat: string): Promise<{ person: string; device: string; token: string; chat: string }> {
+    const base = await personWithContact(label, chat);
+    const session = `sess-mc4b-${label}`;
+    await adminPool.query("INSERT INTO sessions (session_id, tenant_id, person_id, last_channel, last_device_id) VALUES ($1, $2, $3, 'web', $4)", [session, T, base.person, base.device]);
+    const grants = new SessionGrantService(appPool);
+    const issued = await withTenantTransaction(appPool, T, (client) =>
+      grants.issueOn(client, { tenant_id: T, person_id: base.person, device_id: base.device, session_id: session, memory_space: "business", channel: "web", auth_strength: strength, device_key_fingerprint: fingerprintPem(pem(keyPair)) })
+    );
+    return { ...base, token: issued.grant_token };
+  }
+  /** Nedgraderer en enhet som eieren ville gjort (admin; setter tillatelsen databasevakten krever). */
+  async function limitDevice(device: string): Promise<void> {
+    const client = await adminPool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('jarvis.device_trust_change', 'on', true)");
+      await client.query("UPDATE devices SET trust_state = 'limited', trust_state_source = 'owner', trust_reason_code = 'owner_downgraded', trust_changed_by = 'person:test' WHERE tenant_id = $1 AND device_id = $2", [T, device]);
+      await client.query("COMMIT");
+    } finally {
+      client.release();
+    }
+  }
+  const withoutRequestId = (body: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(body).filter(([key]) => key !== "request_id"));
+
+  it("(N6 snudd) et PASSIVT grant (klasse A: lesing) kan ikke starte en recovery: 403 `step_up_required` med kun `error` og `request_id`, ingen rad, INGEN nedgradering og ingen varsel; den uautentiserte, kontaktbekreftede veien står åpen for personen", async () => {
+    const weak = await grantFor("g-passive", "passive", "920000801");
+    transport.sent.length = 0;
+    const reply = await request(on, { kind: "lost_device" }, { authorization: `Bearer ${weak.token}` });
+    await settle();
+    expect(reply.status).toBe(403);
+    expect(reply.body["error"]).toBe("step_up_required");
+    expect(Object.keys(reply.body).sort()).toEqual(["error", "request_id"]);
+    expect(reply.headers.get("cache-control")).toBe("no-store");
+    expect(await rowsFor(weak.person)).toEqual([]);
+    expect(await trustOf(weak.device)).toBe("trusted");
+    expect(transport.sent).toEqual([]);
+    // personen med kun svake sesjoner bruker den uautentiserte veien (kontaktinnehaveren bekrefter): den virker som før
+    expect((await request(on, { tenant_id: T, person_id: weak.person, kind: "lost_device" })).status).toBe(202);
+    await settle();
+    expect((await rowsFor(weak.person)).map((r) => r.initiated_via)).toEqual(["unauthenticated_web"]);
+    expect(await trustOf(weak.device)).toBe("trusted");
+  });
+
+  it("et `active` og et `signed` grant på en `trusted` enhet starter recovery som før (202, rad, enhetene nedgraderes ved start)", async () => {
+    for (const [label, strength, chat] of [["g-active", "active", "920000802"], ["g-signed", "signed", "920000803"]] as const) {
+      const strong = await grantFor(label, strength, chat);
+      transport.sent.length = 0;
+      const reply = await request(on, { kind: "lost_device" }, { authorization: `Bearer ${strong.token}` });
+      await settle();
+      expect(reply.status, label).toBe(202);
+      expect(reply.body, label).toEqual({ accepted: true });
+      expect((await rowsFor(strong.person)).map((r) => [r.kind, r.initiated_via]), label).toEqual([["lost_device", "authenticated_session"]]);
+      expect(await trustOf(strong.device), label).toBe("limited");
+      expect(transport.textsTo(chat), label).toHaveLength(1);
+    }
+  });
+
+  it("et sterkt grant på en enhet som IKKE er `trusted` (limited: tapt eller stjålet etter en tidligere recovery) kan heller ikke starte: samme 403, samme kropp som for et passivt grant, ingenting rørt", async () => {
+    const strongButLimited = await grantFor("g-limited", "signed", "920000804");
+    await limitDevice(strongButLimited.device);
+    const passive = await grantFor("g-passive2", "passive", "920000805");
+    transport.sent.length = 0;
+    const limited = await request(on, { kind: "lost_device" }, { authorization: `Bearer ${strongButLimited.token}` });
+    const weak = await request(on, { kind: "lost_device" }, { authorization: `Bearer ${passive.token}` });
+    await settle();
+    expect(limited.status).toBe(403);
+    expect(weak.status).toBe(403);
+    // INGEN årsak i svaret: begge svarene er byte-like (bortsett fra den unike `request_id`), så kalleren ikke lærer at en enhet er nedgradert
+    expect(withoutRequestId(limited.body)).toEqual(withoutRequestId(weak.body));
+    expect(await rowsFor(strongButLimited.person)).toEqual([]);
+    expect(await rowsFor(passive.person)).toEqual([]);
+    expect(await trustOf(strongButLimited.device)).toBe("limited");
+    expect(transport.sent).toEqual([]);
+  });
+
+  it("kontrakten for avvisningen: kroppen valideres FØR kravet (en misformet kropp er fortsatt 400), og en ugyldig/ukjent Authorization er uendret 401/403 `identity_denied`", async () => {
+    const weak = await grantFor("g-order", "passive", "920000806");
+    const malformed = await request(on, { kind: "lost_device", person_id: "p" }, { authorization: `Bearer ${weak.token}` });
+    expect(malformed.status).toBe(400);
+    expect(malformed.body["error"]).toBe("malformed_request");
+    expect((await request(on, { kind: "lost_device" }, { authorization: "Bearer grant-finnes-ikke" })).body["error"]).toBe("identity_denied");
+  });
+});
+
+describe("H: varslene om en bekreftelse eller et avbrudd går i bakgrunnen (A-L1): en treg transport gjør ikke svaret til en riktig kode tregere enn svaret til en gal kode", () => {
+  /** En transport med fast forsinkelse per melding (en ekte SMS-/Telegram-leveranse tar sekunder). */
+  class SlowTransport extends FakeRecoveryTransport {
+    override async send(...args: Parameters<FakeRecoveryTransport["send"]>): ReturnType<FakeRecoveryTransport["send"]> {
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+      return super.send(...args);
+    }
+  }
+  const textOf = (via: FakeRecoveryTransport, chat: string, needle: string): string => via.textsTo(chat).find((t) => t.includes(needle)) ?? "";
+
+  it("riktig bekreftelseskode og riktig avbryt-kode svarer innen minstetiden selv med 1,2 s per melding (gal kode og riktig kode er ikke målbart ulike), og varslene om utfallet LEVERES likevel, etter svaret", async () => {
+    const slowTransport = new SlowTransport();
+    const slowComposed = compose(slowTransport);
+    const slow = await startHarness({ recovery: true, service: slowComposed.service, contacts: slowComposed.contacts });
+    try {
+      const { person, chat } = await personWithContact("slow", "920000777");
+      expect((await request(slow, { tenant_id: T, person_id: person, kind: "lost_device" })).status).toBe(202);
+      await settle();
+      const [row] = await rowsFor(person);
+      expect(row?.state).toBe("cooling_off");
+      const startText = textOf(slowTransport, chat, "avbryt-kode");
+      const confirmToken = /bekreft-kode: (rcf_[0-9a-f]{48})/.exec(startText)?.[1] ?? "";
+      const cancelToken = /avbryt-kode: (rct_[0-9a-f]{48})/.exec(startText)?.[1] ?? "";
+      expect(confirmToken).not.toBe("");
+      const recoveryId = row?.recovery_id ?? "";
+      const countSubject = (): number => slowTransport.textsTo(chat).length;
+      expect(countSubject()).toBe(1);
+
+      // bekreftelse: gal kode (sender aldri noe) mot riktig kode (varsler plattformen og subjektet, 1,2 s per melding hvis det skjedde i svaret)
+      const wrong = await confirm(slow, { tenant_id: T, recovery_id: recoveryId, token: `rcf_${"0".repeat(48)}` });
+      const right = await confirm(slow, { tenant_id: T, recovery_id: recoveryId, token: confirmToken });
+      expect(wrong.status).toBe(202);
+      expect(right.status).toBe(202);
+      expect(right.body).toEqual(wrong.body);
+      expect(wrong.ms).toBeGreaterThanOrEqual(MIN_MS - 15);
+      expect(right.ms).toBeGreaterThanOrEqual(MIN_MS - 15);
+      expect(right.ms).toBeLessThan(MIN_MS + 700);
+      expect(right.ms - wrong.ms).toBeLessThan(500);
+      // etterarbeidet er IKKE tapt: BEKREFTET-varslene kommer (plattform og subjekt) når bakgrunnsarbeidet er ferdig
+      await settle();
+      expect((await rowsFor(person))[0]?.contact_confirmed_at).toBeInstanceOf(Date);
+      expect(textOf(slowTransport, PLATFORM_CHAT, "BEKREFTET")).not.toBe("");
+      expect(textOf(slowTransport, chat, "BEKREFTET")).not.toBe("");
+
+      // avbrudd: det samme
+      const wrongCancel = await cancel(slow, { tenant_id: T, recovery_id: recoveryId, token: `rct_${"0".repeat(48)}` });
+      const rightCancel = await cancel(slow, { tenant_id: T, recovery_id: recoveryId, token: cancelToken });
+      expect(rightCancel.body).toEqual(wrongCancel.body);
+      expect(rightCancel.ms).toBeLessThan(MIN_MS + 700);
+      expect(rightCancel.ms - wrongCancel.ms).toBeLessThan(500);
+      await settle();
+      expect((await rowsFor(person))[0]?.state).toBe("cancelled");
+      expect(textOf(slowTransport, PLATFORM_CHAT, "AVBRUTT")).not.toBe("");
+      expect(textOf(slowTransport, chat, "AVBRUTT")).not.toBe("");
+    } finally {
+      await new Promise<void>((resolve) => slow.server.close(() => resolve()));
+    }
+  }, 60_000);
 });
 
 describe("F: den strenge per-IP-grensen", () => {

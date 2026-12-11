@@ -45,9 +45,9 @@ import type { RecoveryNotifier } from "./recovery-notifier.ts";
  *
  * FIKS-RUNDE 1 (A-HIGH-1/B-H1, uavhengig bevist av to reviewere): en UAUTENTISERT start (`POST /recovery/request`; subjektet identifiseres kun av klartekst en angriper kan kjenne) nedgraderer og utløper ALDRI noe ved start. Den oppretter raden, varsler subjektets uavhengige kontakt med TO engangskoder (avbryt og BEKREFT;
  * kun hashene lagres) og venter. Først når kontaktinnehaveren bekrefter (`confirmWithToken`) skjer `recovery_started` (nedgradering av subjektets enheter og utløp av ventende bekreftelser) i SAMME transaksjon som bekreftelsen; en ubekreftet start utløper ved `confirm_deadline` uten å ha rørt noe, og kan aldri gå til
- * godkjenning (kontrakt OG databasetrigger). En operatør-, succession- eller autentisert start er autentisert og nedgraderer ved start, men på SAMME transaksjon som raden: «åpen recovery» leses FØR noe signal (`already_open` rører ingenting), og et signal som feiler ruller raden tilbake (aldri en åpen rad uten nedgraderingen den lover).
- * HVERT forsøk telles (også `already_open`, rategrense, ukjent subjekt og ingen kontakt) i et avgrenset teller-lager med HMAC-nøkler (aldri en rå IP eller id); operatør og succession er unntatt grensene, så en angriper aldri kan sperre en nødstart. Det autentiserte avbruddet (`cancelBySubject`) er FJERNET:
- * en `limited` enhets passive grant kunne avbryte offerets legitime recovery; avbrudd skjer med engangskoden (uavhengig kanal), av operatøren (CLI) eller av eieren.
+ * godkjenning (kontrakt OG databasetrigger). En operatør-, succession- og autentisert (>= `active`, `trusted` enhet; ruten krever det, fiks-runde 2, A-M2) start nedgraderer ved start, men på SAMME transaksjon som raden: «åpen recovery» leses FØR noe signal (`already_open` rører ingenting), og et signal som feiler ruller raden tilbake (aldri en åpen rad uten nedgraderingen den lover).
+ * HVERT forsøk lagres som et tikk (også `already_open`, rategrense, ukjent subjekt og ingen kontakt) i et avgrenset teller-lager med HMAC-nøkler (aldri en rå IP eller id): subjekt, kilde og pause teller alle utfall, mens tenant-taket kun teller utfall mot ekte subjekter (fiks-runde 2, A-M1: ukjente id-er og nektelser teller ikke, så en tredjepart ikke kan tømme tenantens kvote);
+ * operatør og succession er unntatt grensene, så en angriper aldri kan sperre en nødstart. Det autentiserte avbruddet (`cancelBySubject`) er FJERNET: en `limited` enhets passive grant kunne avbryte offerets legitime recovery; avbrudd skjer med engangskoden (uavhengig kanal), av operatøren (CLI) eller av eieren.
  *
  * FAIL CLOSED: en varsling som ikke kan leveres er ALDRI stille (`blocked_notification`, forløpet går ikke videre); en `notifying`-rad som står igjen (prosessen døde midt i utsendelsen) blokkeres av `tick()`. Ingen svar er et orakel for kontoens eksistens: forespørselen svarer det samme uansett utfall (ruten
  * pakker det; tjenesten gir koden til den som har lov å vite den). Token og kontakt gjengis aldri i logg, revisjon eller signal.
@@ -75,6 +75,17 @@ export interface RecoveryRequestInput {
   readonly via: RecoveryInitiationChannel;
   /** Kildesesjonens id eller IP: avledes med HMAC (serverhemmelighet) sammen med tenanten (`source_ref`); aldri lagret eller logget i klartekst. */
   readonly source?: string | undefined;
+}
+
+/** Utfører etterarbeid (varsler) ETTER at kalleren har fått utfallet: ruten gir en bakgrunnsløper; uten den (ops-CLI, test) kjøres arbeidet inline. Aldri en feil ut (arbeidet fanger selv). */
+export type RecoveryDeferred = (task: () => Promise<unknown>) => void;
+
+/** Kroppen til `confirmWithToken` og `cancelWithToken`: koden er en engangshemmelighet (`unknown`: valideres av tjenesten), `defer` (valgfri) flytter varslene om utfallet ut av svaret (A-L1). */
+export interface RecoveryTokenInput {
+  readonly tenant_id: string;
+  readonly recovery_id: string;
+  readonly token: unknown;
+  readonly defer?: RecoveryDeferred | undefined;
 }
 
 /**
@@ -116,21 +127,29 @@ const MEMBER_SQL = `SELECT pt.status, (pt.valid_from IS NULL OR pt.valid_from <=
 const HAS_CONTACT_SQL = "SELECT 1 FROM recovery_contacts WHERE tenant_id = $1 AND person_id = $2 AND state = 'active' LIMIT 1";
 const OPEN_SQL = `SELECT recovery_id, initiated_via, (contact_confirmed_at IS NOT NULL) AS confirmed FROM recovery_requests
   WHERE tenant_id = $1 AND person_id = $2 AND state IN ('requested', 'notifying', 'cooling_off', 'awaiting_approval', 'approved') LIMIT 1`;
-/** Rategrunnlaget fra teller-lageret (alle utfall), for KLASSEN (`via`) forsøket tilhører: subjekt, kilde, tenant og tid siden subjektets forrige forsøk. */
+/**
+ * Utfallene som teller mot TENANT-taket (fiks-runde 2, A-M1): forsøk mot ekte, brukbare subjekter. `membership_unusable` (ukjent eller ubrukbar person) og `rate_limited` (en nektelse er selv ingen start) teller IKKE: en tredjepart kunne ellers tømme tenantens uautentiserte kvote med ukjente
+ * person-id-er (en kjent tenant-slug er nok) eller med nektede forsøk, og dermed sperre ALL uautentisert selvbetjening i tenanten så lenge angrepet pågikk. Tikkene lagres likevel (kilde-, subjekt- og pausetellerne ser dem), men i en EGEN kategori for `record_cap` (se `RECORD_ATTEMPT_SQL`).
+ */
+const TENANT_COUNTED_OUTCOMES_SQL = "('started', 'already_open', 'no_contact', 'signal_failed')";
+/** Rategrunnlaget fra teller-lageret, for KLASSEN (`via`) forsøket tilhører: subjekt, kilde og tid siden subjektets forrige forsøk teller ALLE utfall; tenanten kun de tellende utfallene (`TENANT_COUNTED_OUTCOMES_SQL`). */
 const RATE_SQL = `WITH ref AS (SELECT COALESCE(to_timestamp($1::double precision / 1000.0), clock_timestamp()) AS at)
 SELECT (SELECT count(*)::int FROM recovery_attempts a, ref WHERE a.tenant_id = $2 AND a.via = $3 AND a.subject_ref = $4 AND a.at > ref.at - make_interval(secs => $5::int)) AS subject_recent,
        (SELECT count(*)::int FROM recovery_attempts a, ref WHERE a.tenant_id = $2 AND a.via = $3 AND a.source_ref = $6 AND a.at > ref.at - make_interval(secs => $7::int)) AS source_recent,
-       (SELECT count(*)::int FROM recovery_attempts a, ref WHERE a.tenant_id = $2 AND a.via = $3 AND a.at > ref.at - make_interval(secs => $8::int)) AS tenant_recent,
+       (SELECT count(*)::int FROM recovery_attempts a, ref WHERE a.tenant_id = $2 AND a.via = $3 AND a.outcome IN ${TENANT_COUNTED_OUTCOMES_SQL} AND a.at > ref.at - make_interval(secs => $8::int)) AS tenant_recent,
        (SELECT EXTRACT(EPOCH FROM (ref.at - max(a.at)))::double precision FROM recovery_attempts a, ref WHERE a.tenant_id = $2 AND a.via = $3 AND a.subject_ref = $4 GROUP BY ref.at) AS since_last`;
 /**
- * Et teller-tikk. Lagres kun for en KJENT tenant og kun så lenge tenantens rader for klassen i vinduet er under `record_cap` (lageret vokser aldri uten tak av angriperstyrt input). Tidspunktet er databasens klokke
- * (`$9` = den injiserte klokken i test: lesing og skriving av teller-lageret følger samme «nå»).
+ * Et teller-tikk. Lagres kun for en KJENT tenant og kun så lenge tenantens rader for klassen OG KATEGORIEN i vinduet er under `record_cap` (lageret vokser aldri uten tak av angriperstyrt input). Kategoriene er de tellende utfallene (`TENANT_COUNTED_OUTCOMES_SQL`) og resten (`membership_unusable`, `rate_limited`):
+ * hver har sitt eget tak, så en flom av ukjente person-id-er aldri kan fylle lageret slik at tikkene subjekt-, kilde-, tenant- og pausegrensene hviler på ikke lenger lagres (da ville en angriper først mettet lageret og så gått forbi kvotene). Et mettet tellende lager er alltid også tenant-taket (standard: `record_cap` 120 mot `per_tenant.max` 60).
+ * Tidspunktet er databasens klokke (`$9` = den injiserte klokken i test: lesing og skriving av teller-lageret følger samme «nå»).
  */
 const RECORD_ATTEMPT_SQL = `WITH ref AS (SELECT COALESCE(to_timestamp($9::double precision / 1000.0), clock_timestamp()) AS at)
 INSERT INTO recovery_attempts (tenant_id, attempt_id, at, via, subject_ref, source_ref, outcome)
   SELECT $1, $2, ref.at, $3, $4, $5, $6 FROM ref
    WHERE EXISTS (SELECT 1 FROM tenants t WHERE t.tenant_id = $1)
-     AND (SELECT count(*) FROM recovery_attempts a WHERE a.tenant_id = $1 AND a.via = $3 AND a.at > ref.at - make_interval(secs => $7::int)) < $8::int`;
+     AND (SELECT count(*) FROM recovery_attempts a WHERE a.tenant_id = $1 AND a.via = $3 AND (a.outcome IN ${TENANT_COUNTED_OUTCOMES_SQL}) = ($6::text IN ${TENANT_COUNTED_OUTCOMES_SQL}) AND a.at > ref.at - make_interval(secs => $7::int)) < $8::int`;
+/** Enhetens tillit for en autentisert start (`deviceTrusted`): kun en `trusted`, ikke tilbakekalt enhet som tilhører personen. */
+const DEVICE_TRUST_SQL = "SELECT trust_state FROM devices WHERE tenant_id = $1 AND device_id = $2 AND person_id = $3 AND revoked_at IS NULL";
 const PRUNE_ATTEMPTS_SQL = `DELETE FROM recovery_attempts WHERE tenant_id = $1 AND at < clock_timestamp() - make_interval(hours => ${RECOVERY_ATTEMPT_RETENTION_HOURS})`;
 const EXPIRE_CONFIRMATIONS_SQL = "UPDATE action_confirmations SET status = 'expired' WHERE tenant_id = $1 AND person_id = $2 AND status IN ('pending', 'approved') AND consumed_at IS NULL";
 const INSERT_REQUEST_SQL = `INSERT INTO recovery_requests (tenant_id, recovery_id, person_id, kind, initiated_via, source_ref, cooling_off_s, expires_at, confirm_deadline, correlation, last_reason_code, succession_trigger, proof_kind, proof_ref)
@@ -182,6 +201,30 @@ export class RecoveryService {
   /** Tellere (kun lesing): feil i signalmottakeren. Ingen av dem har endret en avgjørelse. */
   stats(): { signal_failures: number } {
     return { signal_failures: this.signalFailures };
+  }
+
+  /**
+   * Minstekravet til enhetens tillit for en AUTENTISERT start (fiks-runde 2, A-M2; ruten sjekker i tillegg at styrken er over `passive`): enheten grantet tilhører er `trusted`, ikke tilbakekalt og eid av personen. En `limited` enhet (en tapt eller stjålet enhet etter en recovery) har fortsatt lov til å holde et passivt
+   * lesegrant (MC-4a), men kan ikke starte en recovery som nedgraderer ALLE subjektets enheter. En ukjent enhet er aldri `trusted` (fail closed). En databasefeil kastes (ruten svarer da det faste 202-svaret, som for enhver intern feil).
+   */
+  async deviceTrusted(tenantId: string, personId: string, deviceId: string): Promise<boolean> {
+    if (!isValidTenantIdInput(tenantId) || !isStoredId(personId) || !isStoredId(deviceId)) return false;
+    return withTenantTransaction(this.options.pool, tenantId, async (client) => {
+      const row = (await client.query(DEVICE_TRUST_SQL, [tenantId, deviceId, personId])).rows[0] as { trust_state: unknown } | undefined;
+      return row !== undefined && row.trust_state === "trusted";
+    });
+  }
+
+  /**
+   * Etterarbeidet (varslene om en bekreftelse eller et avbrudd) etter at utfallet er avgjort. Fiks-runde 2, A-L1: ruten sender `defer` (bakgrunn), så en treg transport aldri gjør svaret til en RIKTIG kode målbart tregere enn svaret til en gal kode (en feil kode sender aldri noe).
+   * Uten `defer` (ops-CLI og test) kjøres arbeidet inline og er ferdig når kallet returnerer.
+   */
+  private async afterwards(defer: RecoveryDeferred | undefined, task: () => Promise<unknown>): Promise<void> {
+    if (defer === undefined) {
+      await task();
+      return;
+    }
+    defer(task);
   }
 
   private nowMsOrNull(): number | null {
@@ -267,7 +310,7 @@ export class RecoveryService {
       await record("membership_unusable");
       return { ok: false, code: "membership_unusable" };
     }
-    // Rategrensene FØR alt annet arbeid (også før kontaktkontrollen): en flom mot personer uten kontakt skal nektes av kvoten, ikke løpe fritt som `no_contact`. Alle utfall er et tikk.
+    // Rategrensene FØR alt annet arbeid (også før kontaktkontrollen): en flom mot personer uten kontakt skal nektes av kvoten, ikke løpe fritt som `no_contact`. Alle utfall er et tikk (men tenant-taket teller kun utfall mot ekte subjekter: `TENANT_COUNTED_OUTCOMES_SQL`).
     if (!scope.exempt && checks.rate !== null) {
       const nowMs = this.nowMsOrNull() ?? Date.now();
       const verdict = evaluateRecoveryRateLimits(
@@ -505,7 +548,7 @@ export class RecoveryService {
    * Kontaktinnehaveren bekrefter en UAUTENTISERT start («ja, det var meg») med bekreftelseskoden fra varselet. Først NÅ skjer `recovery_started`: subjektets enheter nedgraderes og ventende klasse D-bekreftelser utløper, i SAMME transaksjon som `contact_confirmed_at` settes (databasens klokke). Feiler nedgraderingen,
    * ruller alt tilbake og forespørselen står ubekreftet (aldri en bekreftet recovery uten nedgraderingen den lover). Koden sammenlignes som SHA-256 i databasen; en ukjent kode, en brukt kode (allerede bekreftet), en kode for en annen recovery eller tenant, en terminal eller utløpt forespørsel og en autentisert start gir det SAMME svaret (`ok: false`, ingen orakel).
    */
-  async confirmWithToken(input: { readonly tenant_id: string; readonly recovery_id: string; readonly token: unknown }): Promise<{ readonly ok: boolean }> {
+  async confirmWithToken(input: RecoveryTokenInput): Promise<{ readonly ok: boolean }> {
     const hash = hashRecoveryConfirmToken(input.token);
     if (hash === null || !isValidTenantIdInput(input.tenant_id) || typeof input.recovery_id !== "string" || !/^rec-[0-9a-f-]{36}$/.test(input.recovery_id)) return { ok: false };
     const tenantId = input.tenant_id;
@@ -536,8 +579,9 @@ export class RecoveryService {
       return { ok: false };
     }
     if (confirmed === null) return { ok: false };
-    await this.emit("recovery_confirmed", tenantId, "contact_confirmed", { recovery_id: confirmed.recovery_id, person_id: confirmed.person_id });
-    await this.notifyEvent(tenantId, confirmed.recovery_id, confirmed.person_id, confirmed.kind, "confirmed");
+    const done = confirmed;
+    await this.emit("recovery_confirmed", tenantId, "contact_confirmed", { recovery_id: done.recovery_id, person_id: done.person_id });
+    await this.afterwards(input.defer, () => this.notifyEvent(tenantId, done.recovery_id, done.person_id, done.kind, "confirmed"));
     return { ok: true };
   }
 
@@ -549,13 +593,13 @@ export class RecoveryService {
    * Avbrudd med engangs-token (varselet til subjektets kontakt, uavhengig kanal). Tokenet sammenlignes som SHA-256 i databasen; et brukt token, et feil token og en ikke-åpen recovery gir det SAMME svaret (`ok: false`, ingen orakel). Tokenet er brukt opp ved første vellykkede avbrudd
    * (`cancel_token_used_at`), så et replay finner ingen åpen rad. Dette, operatøren (CLI) og eieren er de ENE avbruddsveiene (det autentiserte avbruddet er fjernet, A-MEDIUM-1/B-M4).
    */
-  async cancelWithToken(input: { readonly tenant_id: string; readonly recovery_id: string; readonly token: unknown }): Promise<{ readonly ok: boolean }> {
+  async cancelWithToken(input: RecoveryTokenInput): Promise<{ readonly ok: boolean }> {
     const hash = hashRecoveryCancelToken(input.token);
     if (hash === null || !isValidTenantIdInput(input.tenant_id) || typeof input.recovery_id !== "string" || !/^rec-[0-9a-f-]{36}$/.test(input.recovery_id)) return { ok: false };
-    return this.cancelWhere(input.tenant_id, "recovery_id = $2 AND cancel_token_hash = $3 AND cancel_token_used_at IS NULL", [input.recovery_id, hash], "cancelled_by_token", true);
+    return this.cancelWhere(input.tenant_id, "recovery_id = $2 AND cancel_token_hash = $3 AND cancel_token_used_at IS NULL", [input.recovery_id, hash], "cancelled_by_token", true, input.defer);
   }
 
-  private async cancelWhere(tenantId: string, where: string, params: readonly unknown[], reason: "cancelled_by_token", markTokenUsed = false): Promise<{ ok: boolean }> {
+  private async cancelWhere(tenantId: string, where: string, params: readonly unknown[], reason: "cancelled_by_token", markTokenUsed = false, defer?: RecoveryDeferred): Promise<{ ok: boolean }> {
     if (!isValidTenantIdInput(tenantId)) return { ok: false };
     const cancelled = await withTenantTransaction(this.options.pool, tenantId, async (client) => {
       const result = await client.query(
@@ -571,7 +615,7 @@ export class RecoveryService {
     });
     if (cancelled === null) return { ok: false };
     await this.emit("recovery_cancelled", tenantId, reason, { recovery_id: cancelled.recovery_id, person_id: cancelled.person_id });
-    await this.notifyEvent(tenantId, cancelled.recovery_id, cancelled.person_id, cancelled.kind, "cancelled");
+    await this.afterwards(defer, () => this.notifyEvent(tenantId, cancelled.recovery_id, cancelled.person_id, cancelled.kind, "cancelled"));
     return { ok: true };
   }
 

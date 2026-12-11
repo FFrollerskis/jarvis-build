@@ -512,19 +512,18 @@ describe("D: rategrenser (teller-lager for ALLE utfall, per klasse) og én åpen
     expect(await fresh.service.request({ tenant_id: fresh.org.tenant, person_id: fresh.cast.person, kind: "lost_device", via: "unauthenticated_web", source: "klasse-kilde" })).toMatchObject({ ok: true });
   });
 
-  it("tenant (uautentisert klasse): taket per time nektes uansett kilde og subjekt, og lageret vokser ALDRI forbi record_cap (taket er nådd, så forsøket telles ikke lenger); en autentisert start og operatøren er upåvirket", async () => {
+  it("tenant (uautentisert klasse): taket per time nektes uansett kilde og subjekt, og lageret vokser ALDRI forbi record_cap, per KATEGORI (tellende utfall for seg, nektede og ukjente for seg: fiks-runde 2, A-M1); en autentisert start og operatøren er upåvirket", async () => {
     const limits = { ...RECOVERY_RATE_DEFAULTS, per_subject: { max: 1000, window_s: 86_400 }, per_source: { max: 1000, window_s: 3_600 }, per_tenant: { max: 3, window_s: 3_600, record_cap: 5 }, platform: { max: 1000, window_s: 3_600 } };
     const w = await world({ service: { limits } });
-    const people = await members(w, 8);
+    const people = await members(w, 10);
     const unauth = (index: number) => attempt(w, BASE, { via: "unauthenticated_web", person: (people[index] as SigningCast).person, source: `ip-${index}` });
-    // medlemmene har ingen kontakt: `no_contact` er et UTFALL som teller (alle utfall) uten å sende noe
+    // medlemmene har ingen kontakt: `no_contact` er et UTFALL mot et ekte subjekt som teller mot tenant-taket (uten å sende noe)
     for (let i = 0; i < 3; i += 1) expect(await unauth(i), `forsøk ${i}`).toEqual({ ok: false, code: "no_contact" });
-    expect(await unauth(3)).toEqual({ ok: false, code: "recovery_tenant_rate_limited" });
-    expect(await unauth(4)).toEqual({ ok: false, code: "recovery_tenant_rate_limited" });
-    // record_cap = 5: de to nektede er tikk nr. 4 og 5, de neste telles ikke lenger
-    expect(await attemptCount(db, w.org.tenant, { via: "unauthenticated_web" })).toBe(5);
-    for (let i = 5; i < 8; i += 1) expect(await unauth(i)).toEqual({ ok: false, code: "recovery_tenant_rate_limited" });
-    expect(await attemptCount(db, w.org.tenant, { via: "unauthenticated_web" })).toBe(5);
+    for (let i = 3; i < 10; i += 1) expect(await unauth(i), `nektet ${i}`).toEqual({ ok: false, code: "recovery_tenant_rate_limited" });
+    // record_cap = 5 per kategori: de tre tellende er lagret, og av de sju nektede (en egen kategori) er kun de fem første lagret
+    expect(await attemptCount(db, w.org.tenant, { via: "unauthenticated_web", outcome: "no_contact" })).toBe(3);
+    expect(await attemptCount(db, w.org.tenant, { via: "unauthenticated_web", outcome: "rate_limited" })).toBe(5);
+    expect(await attemptCount(db, w.org.tenant, { via: "unauthenticated_web" })).toBe(8);
     expect(w.transport.sent).toEqual([]);
     // en autentisert start for subjektet er upåvirket av flommen, og operatøren er unntatt
     expect(await attempt(w, BASE + HOUR, { via: "authenticated_session", source: "sess-legit" })).toMatchObject({ ok: true });
