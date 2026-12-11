@@ -31,9 +31,13 @@
       "capabilities",
       "github_rate_limit_state",
       "personal_action_journal",
+      "provider_verification_events",
+      "provider_verifications",
       "scheduler_state",
       "secret_ref_events",
       "secret_refs",
+      "service_connection_events",
+      "service_connections",
       "telegram_poll_state",
       "tool_executions"
     ],
@@ -53,7 +57,9 @@
       "073_operational_retention.sql",
       "125_personal_action_journal.sql",
       "144_personal_action_reconcile.sql",
-      "174_secret_refs.sql"
+      "174_secret_refs.sql",
+      "175_service_connections.sql",
+      "176_provider_verifications.sql"
     ],
     "services": [
       "infisical",

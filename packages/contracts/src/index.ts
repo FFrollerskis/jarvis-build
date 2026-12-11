@@ -25,6 +25,8 @@ export * from "./org-session.ts";
 export * from "./device-trust.ts";
 // WP-MC5b (HF3 MC-5 del b): vault v2 (per-org secret_ref-register og -resolver, miljøvakt, job-scopet identitet, rotasjonstabell). DORMANT bak JARVIS_MC_VAULT_V2.
 export * from "./vault-v2.ts";
+// WP-MC6a (HF3 MC-6 del a): Connections-register per organisasjon (modus, status, overganger, kall->tilkobling-regel, provider-verifisering). DORMANT bak JARVIS_MC_CONNECTIONS.
+export * from "./connections.ts";
 export * from "./sweep-failures.ts";
 export * from "./run-correlation.ts";
 export * from "./git-credential.ts";

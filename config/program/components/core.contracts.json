@@ -22,6 +22,7 @@
       "packages/contracts/src/authority-v2.ts",
       "packages/contracts/src/canonical.ts",
       "packages/contracts/src/capability.ts",
+      "packages/contracts/src/connections.ts",
       "packages/contracts/src/device-trust.ts",
       "packages/contracts/src/env.ts",
       "packages/contracts/src/git-credential.ts",

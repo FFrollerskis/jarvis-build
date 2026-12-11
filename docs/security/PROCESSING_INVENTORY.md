@@ -263,6 +263,15 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Eksterne mottakere:** Ingen (kun eget system). Verdiene bor i leverandørens hvelv (D-35) og leses kun i minnet; den sanitære eksporten til staging inneholder ingen av disse to tabellene.
 - **Tabeller:** `secret_ref_events`, `secret_refs`
 
+### Connections-register per organisasjon og provider-verifisering (WP-MC6a, migrasjon 175/176; DORMANT bak `JARVIS_MC_CONNECTIONS`)
+
+- **Formål:** Hvilke tilkoblinger til eksterne tjenester en organisasjon (tenant) har: miljø, connector, modus (organisasjonseid, delegert ansatt, begrenset finans, AI-provider), status (pending, active, degraded, suspended, revoked, retired), en peker til hemmeligheten (`secret_ref_id`; aldri en verdi), omfang, datakasse og resultatet av siste verifisering, med en append-only historikk over statusendringer, lenking og verifisering. `provider_verifications` er organisasjonens livssyklus for å godkjenne en ekstern provider (juridisk og teknisk) FØR persondata (S2/S3) går dit: status, en ugjennomsiktig evidensreferanse, hvilke funksjoner som sperres og frister. Selve juridiske fakta (DPA, region, overføringsgrunnlag) er eksterne og registreres kun som referanse.
+- **Memory space/tenant:** per tenant (klassifisert ORG_OWNED i MC8a; FORCE RLS med ÉN `FOR ALL`-policy per tabell, med USING og WITH CHECK). Runtime-rollen kan kun LESE alle fire tabellene; registrering, statusendring, lenking, verifisering og avvikling er en admin-handling (`ops/nas/connections.sh`).
+- **Datakategori:** Tekniske systemdata (tilkoblings-id, connector-id, modus, status, peker til secret_ref, pseudonym label uten e-post/telefon/personnavn, omfang, datakasse, tidsstempler, evidensreferanse). Eneste persondata er en pseudonym aktør-id (`person:<id>` eller `system:<kilde>`) i `created_by`/`actor`, og den delegerte personens interne id (`delegated_person_id`, kun for en delegert ansatt-tilkobling); ingen navn, e-post, telefon eller hemmelighetsverdier.
+- **Retensjon:** En tilkobling og en verifisering slettes aldri (avvikling er status `retired`; DELETE og TRUNCATE avvises av trigger), og historikken er append-only (UPDATE/DELETE/TRUNCATE avvises). Tabellene er tomme til eieren uttrykkelig registrerer en tilkobling (ingen bakfylling). Personsletting av aktør-id og delegert person-id i historikken er ikke vurdert i WP-MC6a (erasure-dekning `IDENTITY_SCAFFOLD` og `APPEND_ONLY_EVIDENCE`; åpent Q-forslag i runbooken).
+- **Eksterne mottakere:** Ingen (kun eget system). Verdiene bor i leverandørens hvelv (D-35) og leses kun i minnet; ingen av de fire tabellene sendes til en ekstern behandler, og de er ikke med i den sanitære eksporten til staging.
+- **Tabeller:** `provider_verification_events`, `provider_verifications`, `service_connection_events`, `service_connections`
+
 ## 2. Eksterne behandlere av innhold
 
 ### 2a. Modellleverandører (LLM) - erstatter `TBD`-raden i `PROCESSOR_REGION_MATRIX.md`

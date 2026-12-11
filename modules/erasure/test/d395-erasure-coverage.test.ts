@@ -116,6 +116,11 @@ const BASELINE_REASON: Record<string, string> = {
   // verdi, lokator eller leverandørtekst. PRESIS: tabellen er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`; aktørreferansen står i klartekst) - dette er en oppføring i
   // GJELDSREGISTERET, ikke en løsning. Sletting av en tenant sammen med revisjonsbevis er en åpen eierbeslutning (sammen med `audit_events`).
   secret_ref_events: "APPEND_ONLY_EVIDENCE",
+  // WP-MC6a (HF3 MC-6 del a, migrasjon 175/176): historikken over tilkoblingers statusendringer (`service_connection_events`) og provider-verifiseringers statusendringer (`provider_verification_events`) er append-only (trigger, også for admin og under replica) og
+  // inneholder kun faste koder, statuser, en aktørreferanse (`person:<id>`/`system:<kilde>`) og en korrelasjons-id, aldri verdi, evidens-innhold eller leverandørtekst. PRESIS: tabellene er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har
+  // FK mot `tenants` uten `ON DELETE CASCADE`; aktørreferansen står i klartekst) - dette er en oppføring i GJELDSREGISTERET, ikke en løsning. Sletting av en tenant sammen med revisjonsbevis er en åpen eierbeslutning (sammen med `audit_events`).
+  service_connection_events: "APPEND_ONLY_EVIDENCE",
+  provider_verification_events: "APPEND_ONLY_EVIDENCE",
   tool_executions: "APPEND_ONLY_EVIDENCE",
   // IDENTITY_SCAFFOLD: identitets-/strukturrader som følger tenant-/person-slettingen på høyere nivå (tenants/people), ikke en datainnholds-sletting per scope
   device_enrollment_tickets: "IDENTITY_SCAFFOLD",
@@ -131,6 +136,11 @@ const BASELINE_REASON: Record<string, string> = {
   // WP-MC5b (migrasjon 174): `secret_refs` er tenantens register over PEKERE til hvelvet (lokator, miljø, klasse, status; aldri en verdi) og følger tenant-slettingen som øvrige strukturrader. Raden slettes aldri av runtime (ingen DELETE-grant,
   // trigger avviser DELETE også for admin: avvikling er statusen `retired`), og hendelseshistorikken (FK) gjør at en hard `DELETE FROM tenants` først krever en bevisst admin-handling.
   secret_refs: "IDENTITY_SCAFFOLD",
+  // WP-MC6a (migrasjon 175/176): `service_connections` er tenantens register over tilkoblinger (miljø, connector, modus, status, peker til et secret_ref, pseudonym label, omfang, datakasse, delegert person-id; aldri en verdi) og `provider_verifications` er
+  // tenantens livssyklus for å godkjenne en provider (status, ugjennomsiktig evidensreferanse, sperreliste, frister). Begge følger tenant-slettingen som øvrige strukturrader. Radene slettes aldri av runtime (kun SELECT-grant; trigger avviser DELETE også for admin:
+  // avvikling er statusen `retired`), og hendelseshistorikken (FK) gjør at en hard `DELETE FROM tenants` først krever en bevisst admin-handling. Den delegerte personen (`delegated_person_id`) er en intern id, ikke et navn; sletting per person er en eierbeslutning sammen med `people`/`person_tenants` (Q-forslag i runbooken).
+  service_connections: "IDENTITY_SCAFFOLD",
+  provider_verifications: "IDENTITY_SCAFFOLD",
   organizations: "IDENTITY_SCAFFOLD",
   person_tenants: "IDENTITY_SCAFFOLD",
   projects: "IDENTITY_SCAFFOLD",

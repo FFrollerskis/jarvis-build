@@ -33,6 +33,8 @@ export * from "./services/platform-role.ts";
 export * from "./platform-secrets/index.ts";
 // WP-MC5b (HF3 MC-5 del b): per-org `secret_ref`-register og -resolver, miljøvakt og rotasjon (DORMANT bak JARVIS_MC_VAULT_V2).
 export * from "./vault-v2/index.ts";
+// WP-MC6a (HF3 MC-6 del a): connections-register per organisasjon (register, tilgangsport for Tool Gateway, invalidering, sveip, provider-verifisering). DORMANT bak JARVIS_MC_CONNECTIONS.
+export * from "./connections/index.ts";
 export * from "./services/erasure-ledger.ts";
 export * from "./services/operational-retention.ts";
 export * from "./services/policy-audit-sink.ts";

@@ -22,7 +22,9 @@ const TIER1_TABLES = [
   // uten policy nektes, men historikken er bevis). `device_trust_events` (MC-4a) er IKKE med her: det er et åpent gap i MC-4a, ikke MC-7s.
   // WP-MC5b (HF3 MC-5 del b, migrasjon 174): `secret_refs` (tenantens register over PEKERE til hvelvet; aldri en verdi) og `secret_ref_events` (append-only historikk) følger med. Uten dem mistet en restore hvilke refs som er registrert og deres rotasjonsbaseline
   // (`last_rotated_at`); `secret_refs` står før hendelsene (fremmednøkkel). Verdiene ligger i hvelvet og er et eget backup-ansvar (Infisical-DB + nøkkeldepot).
-  "tenants", "authority_policies", "people", "person_tenants", "organizations", "org_lifecycle_events", "business_units", "secret_refs", "secret_ref_events", "projects", "sites", "rooms",
+  // WP-MC6a (HF3 MC-6 del a, migrasjon 175/176): tilkoblingsregisteret (`service_connections`: peker til secret_ref og delegert person, aldri en verdi) med append-only historikk, og provider-verifiseringene (`provider_verifications`) med historikk følger med. Uten dem mistet en restore hvilke tilkoblinger
+  // organisasjonen har og deres status/verifisering (en restore uten registeret er stille «uregistrert» = den eldre stien). `service_connections` står etter `secret_refs` og `person_tenants` (fremmednøkler) og før sine hendelser. Verdiene ligger i hvelvet.
+  "tenants", "authority_policies", "people", "person_tenants", "organizations", "org_lifecycle_events", "business_units", "secret_refs", "secret_ref_events", "service_connections", "service_connection_events", "provider_verifications", "provider_verification_events", "projects", "sites", "rooms",
   "devices", "memory_spaces", "sessions", "messages", "events", "tasks", "capabilities",
   "approvals", "audit_events", "cost_events", "memory_sources", "memory_items",
   "memory_versions", "entities", "relations", "memory_item_entities", "summaries",
