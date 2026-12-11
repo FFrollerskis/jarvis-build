@@ -25,8 +25,13 @@ const EXPORT_ID = `exp_${"ab".repeat(16)}`;
 // «Ekte» verdier som ALDRI skal finnes i eksportfilen (markorer, ikke ekte navn).
 const REAL = {
   tenantName: "MARKOR-ORG-NAVN-ALFA", personA: "MARKOR-PERSON-AA", personB: "MARKOR-PERSON-BB", personC: "MARKOR-PERSON-CC", legalName: "MARKOR-JURIDISK-NAVN", regId: "987654321", unitName: "MARKOR-ENHET-NAVN",
-  reason: "MARKOR-ARSAKSTEKST", limitsKey: "markor_grense_nokkel", budget: "markor-budsjett-profil", tier: "markor_tier"
+  reason: "MARKOR-ARSAKSTEKST", limitsKey: "markor_grense_nokkel", budget: "markor-budsjett-profil"
 };
+/**
+ * Sikkerhetsnivået i kilden (integrasjon MC-4b x MC-5b): databasen har et LUKKET vokabular for `organizations.security_tier` (`standard`, `elevated`, `high`; en verdi utenfor avvises av CHECK-en), så nivået kan ikke lenger være en unik markør. «high» er en vokabularverdi som kan stå som lovlig tekst
+ * andre steder, og er derfor IKKE med i markørskanningene (`Object.values(REAL)`). At eksporten aldri bærer nivået bevises STRUKTURELT i stedet: kilden har et ikke-null nivå, kolonnen er `remove` (erstatning null), og INGEN rad i noen tabell i filen har et ikke-null `security_tier`.
+ */
+const SEED_TIER = "high";
 const REAL_IDS = { personA: "p-markor-aa", personB: "p-markor-bb", personC: "p-markor-cc", org: "org-markor-alfa", unit1: "bu-markor-en", unit2: "bu-markor-to" };
 
 let src: Mc3Db;
@@ -44,7 +49,7 @@ async function seed(db: Mc3Db): Promise<void> {
   await q("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ('p-markor-dd', $1, 'owner')", [OTHER_TENANT]);
   await q(
     `INSERT INTO organizations (org_id, tenant_id, name, legal_name, registration_id, jurisdiction, ownership_relation, owner_person_id, security_tier) VALUES ($1, $2, $3, $4, $5, 'NO', 'external', $6, $7)`,
-    [REAL_IDS.org, SRC_TENANT, REAL.tenantName, REAL.legalName, REAL.regId, REAL_IDS.personA, REAL.tier]
+    [REAL_IDS.org, SRC_TENANT, REAL.tenantName, REAL.legalName, REAL.regId, REAL_IDS.personA, SEED_TIER]
   );
   await q("INSERT INTO business_units (business_unit_id, tenant_id, name, budget_profile) VALUES ($1, $2, $3, $4), ($5, $2, $6, NULL)", [REAL_IDS.unit1, SRC_TENANT, REAL.unitName, REAL.budget, REAL_IDS.unit2, `${REAL.unitName}-2`]);
 }
@@ -174,6 +179,21 @@ describe("den lukkede allowlisten", () => {
     expect(lines).toContain("display_name: pseudonym (person_name)");
     expect(lines).toContain("status_reason: fjernes");
     expect(lines).toContain("lukket sett");
+  });
+
+  it("(integrasjon MC-4b x MC-5b) sikkerhetsnivået eksporteres ALDRI: kolonnen er `remove` med erstatning null (nullbar), oversikten sier det, og avtrykket endres hvis behandlingen byttes til et lukket sett (selv det lukkede vokabularet) eller et mønster; ingen annen kolonne bærer nivået", () => {
+    const organizations = EXPORT_ALLOWLIST.find((t) => t.table === "organizations");
+    expect(organizations).toBeDefined();
+    const tier = organizations?.columns.find((c) => c.name === "security_tier");
+    expect(tier).toMatchObject({ name: "security_tier", type: "text", nullable: true, treatment: { t: "remove", replacement: null } });
+    expect(describeAllowlist()).toContain("  security_tier: fjernes (erstattes av null) [kan være null]");
+    // en `remove`-behandling har ingen verdier å slippe gjennom: ingen annen tabell eller kolonne heter (eller peker på) `security_tier`
+    expect(EXPORT_ALLOWLIST.flatMap((t) => t.columns.filter((c) => /tier/.test(c.name)).map((c) => `${t.table}.${c.name}`))).toEqual(["organizations.security_tier"]);
+    const digest = allowlistDigest();
+    const swapped = (treatment: unknown) => EXPORT_ALLOWLIST.map((t) => (t.table === "organizations" ? { ...t, columns: t.columns.map((c) => (c.name === "security_tier" ? { ...c, treatment: treatment as never } : c)) } : t));
+    for (const treatment of [{ t: "enum", values: ["standard", "elevated", "high"] }, { t: "enum", values: [SEED_TIER] }, { t: "pattern", re: /^[a-z]{1,8}$/, max: 8 }, { t: "pseudonym", kind: "entity_id" }, { t: "remove", replacement: "[fjernet]" }]) {
+      expect(allowlistDigest(swapped(treatment)), JSON.stringify(treatment)).not.toBe(digest);
+    }
   });
 
   it("hver tabell og kolonne finnes i det ekte skjemaet med forventet type (ingen drift mellom allowlist og migrasjoner)", async () => {
@@ -322,6 +342,12 @@ describe("eksport mot en ekte prod-lignende database", () => {
     const text = JSON.stringify(artifact);
     const forbidden = [SRC_TENANT, OTHER_TENANT, PERSONAL_TENANT, "MARKOR", "markor", REAL.regId, ...Object.values(REAL), ...Object.values(REAL_IDS), "p-markor-dd", "kilde-alfa", "kilde-beta"];
     for (const v of forbidden) expect(text, v).not.toContain(v);
+    // sikkerhetsnivået er en VOKABULARVERDI (se SEED_TIER), ikke en unik markør, og bevises derfor STRUKTURELT: kilden HAR et ikke-null nivå (ellers beviser et null i filen ingenting), og INGEN rad i NOEN tabell i filen bærer et ikke-null `security_tier`, verken som parset verdi eller som tekst
+    expect((await src.admin.query("SELECT security_tier FROM organizations WHERE org_id = $1", [REAL_IDS.org])).rows[0]).toEqual({ security_tier: SEED_TIER });
+    const withTier = Object.entries(artifact.tables).flatMap(([table, data]) => data.rows.filter((r) => r["security_tier"] !== undefined && r["security_tier"] !== null).map(() => table));
+    expect(withTier).toEqual([]);
+    const tierKeys = [...text.matchAll(/"security_tier":("[^"]*"|[^,}\s]*)/g)].map((m) => m[1] as string);
+    expect(tierKeys).toEqual(["null"]);
     // alle ekte tekstverdier fra de allowlistede tabellene (utenom lukkede enumer): ingen er med
     const real = new Set<string>();
     for (const t of EXPORT_ALLOWLIST) {
@@ -369,7 +395,10 @@ describe("eksport mot en ekte prod-lignende database", () => {
       expect(String(r["updated_at"])).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     }
     const org = artifact.tables["organizations"]?.rows[0] as Record<string, unknown>;
+    // kilden har et ikke-null nivå (SEED_TIER, en vokabularverdi), men eksporten bærer ALDRI nivået: kolonnen er med (alltid null), og verdien er fjernet
+    expect(Object.keys(org)).toContain("security_tier");
     expect(org["security_tier"]).toBeNull();
+    expect(org["security_tier"]).not.toBe(SEED_TIER);
     expect(org["jurisdiction"]).toBe("NO");
     expect(org["ownership_relation"]).toBe("external");
     expect(isSyntheticPseudonym("org_number", org["registration_id"])).toBe(true);
@@ -634,6 +663,8 @@ describe("validering av en UBETRODD eksportfil", () => {
     expect(code((a) => { row(a, "organizations")["jurisdiction"] = "Norge"; })).toBe("closed_value_violation");
     expect(code((a) => { row(a, "organizations")["registration_id"] = "987654321"; })).toBe("closed_value_violation");
     expect(code((a) => { row(a, "organizations")["security_tier"] = "tier_x"; })).toBe("closed_value_violation");
+    // (integrasjon MC-4b x MC-5b) også en lovlig VOKABULARVERDI er en lukket-verdi-feil i en fil: sikkerhetsnivået fjernes alltid (en fil som bærer et ekte nivå er ikke laget av dette gatet)
+    for (const tier of ["standard", "elevated", "high", "High", ""]) expect(code((a) => { row(a, "organizations")["security_tier"] = tier; }), `security_tier = ${JSON.stringify(tier)}`).toBe("closed_value_violation");
     expect(code((a) => { row(a, "business_units")["budget_profile"] = "peker"; })).toBe("closed_value_violation");
   });
 
