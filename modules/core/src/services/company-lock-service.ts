@@ -65,7 +65,15 @@ export interface CompanyLockServiceOptions {
   readonly portTimeoutMs?: number | undefined;
   /** Terskelen for «gjentatte avslag» (standard 5 per 10 minutter per (tenant, enhet, person)). */
   readonly repeat?: { readonly threshold: number; readonly window_ms: number } | undefined;
+  /** Klokken (ms) strupingen av helsesignalene regnes på (standard `Date.now`). Injiserbar for test. */
+  readonly clock?: (() => number) | undefined;
 }
+
+/**
+ * Helsesignalene (`policy_unreadable`, `risk_source_unavailable`) vurderes ved HVER verify i en låst organisasjon: en uleselig policy eller en risikokilde som er nede ville gitt ett signal per forespørsel (en logg- og varselflom for noe eieren trenger å se ÉN gang). Fiks-runde 2 (B-INFO):
+ * høyst ett per tenant og kode per intervall, per prosess. Tellerne (`stats()`) og vurderingene (fail closed i `high`) berøres ikke: kun selve signalet struper.
+ */
+export const COMPANY_LOCK_HEALTH_SIGNAL_INTERVAL_MS = 60_000;
 
 export interface RiskInput {
   readonly tenant_id: string;
@@ -202,6 +210,7 @@ export class CompanyLockService {
   readonly mode: Exclude<CompanyLockMode, "off">;
   private readonly portTimeoutMs: number;
   private readonly dedupe = new TrustAuditDedupe();
+  private readonly healthThrottle = new TrustAuditDedupe(COMPANY_LOCK_HEALTH_SIGNAL_INTERVAL_MS);
   private readonly repeat: RepeatDetector;
   private readonly switchRepeat: RepeatDetector;
   private signalFailures = 0;
@@ -233,12 +242,12 @@ export class CompanyLockService {
     for (const candidate of rows) {
       const record = candidate !== null && typeof candidate === "object" ? readOrgLockPolicyRow(candidate as { tenant_id: unknown; version: unknown; policy: unknown; policy_digest: unknown }) : null;
       if (record !== null && record.tenant_id === tenantId) {
-        if (unreadable) await this.signal("policy_unreadable", tenantId, "org_lock_policy_unreadable");
+        if (unreadable) await this.healthSignal("policy_unreadable", tenantId, "org_lock_policy_unreadable");
         return { tier_raw: tierRaw, policy: record.policy, policy_unreadable: unreadable };
       }
       unreadable = true;
     }
-    if (unreadable) await this.signal("policy_unreadable", tenantId, "org_lock_policy_unreadable");
+    if (unreadable) await this.healthSignal("policy_unreadable", tenantId, "org_lock_policy_unreadable");
     return { tier_raw: tierRaw, policy: null, policy_unreadable: unreadable };
   }
 
@@ -258,7 +267,7 @@ export class CompanyLockService {
     } catch {
       // En kilde som ikke svarer (feil eller tidsgrense) er ikke «ingen risiko»: risikoen er null, men `unavailable` er satt og et synlig signal sendes. `high` krever da et ferskt step-up (fail closed), `elevated` fortsetter (fail-open, med signalet).
       this.riskFailures += 1;
-      await this.signal("risk_source_unavailable", input.tenant_id, "risk_source_unavailable", input.person_id, input.device_id);
+      await this.healthSignal("risk_source_unavailable", input.tenant_id, "risk_source_unavailable", input.person_id, input.device_id);
       return UNAVAILABLE_COMPANY_LOCK_RISK;
     }
   }
@@ -410,6 +419,13 @@ export class CompanyLockService {
   /** Sender et signal til SAMME mottaker som lock-avgjørelsene (brukes av prompt-ledgeren: ÉN mottaker). Kaster aldri. */
   async emit(kind: CompanyLockSignalKind, tenantId: string, code: string, personId?: string, deviceId?: string, count?: number): Promise<void> {
     await this.signal(kind, tenantId, code, personId, deviceId, count);
+  }
+
+  /** Et helsesignal (policy uleselig, risikokilde nede) struper til ÉN per tenant og kode per `COMPANY_LOCK_HEALTH_SIGNAL_INTERVAL_MS` i denne prosessen (B-INFO). */
+  private async healthSignal(kind: CompanyLockSignalKind, tenantId: string, code: string, personId?: string, deviceId?: string): Promise<void> {
+    const now = this.options.clock?.() ?? Date.now();
+    if (!this.healthThrottle.shouldWrite(`${tenantId}|${kind}|${code}`, Number.isFinite(now) ? now : Date.now())) return;
+    await this.signal(kind, tenantId, code, personId, deviceId);
   }
 
   private async signal(kind: CompanyLockSignalKind, tenantId: string, code: string, personId?: string, deviceId?: string, count?: number): Promise<void> {

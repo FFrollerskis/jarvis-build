@@ -522,18 +522,28 @@ export const RECOVERY_SECRET_KEY_RE = /^[A-Z][A-Z0-9_]{2,63}$/;
  */
 export const RECOVERY_CONTACT_SECRET_KEY_RE = /^RECOVERY_CONTACT_[0-9A-F]{16}$/;
 export const RECOVERY_CONTACT_KEY_SLOTS = 10;
+/** Skilletegnet i avledningen (0x1f, «unit separator»). */
+const CONTACT_KEY_SEPARATOR = String.fromCharCode(31);
+/**
+ * Fiks-runde 2 (B-INFO a): avledningen er INJEKTIV kun når hverken tenant eller person inneholder skilletegnet: ellers ga (tenant, `A`, plass 1) og (tenant, `A` 0x1f `1`, plass 0) samme hash (en annen persons navn). En tenant-id eller person-id med 0x1f har ingen avledet nøkkel (avledningen kaster, og
+ * `isRecoveryContactSecretKeyFor` og databasens CHECK avviser den); ingen ekte id har det, så ingen eksisterende nøkkel endres.
+ */
+export function recoveryContactIdentityValid(tenantId: unknown, personId: unknown): boolean {
+  return typeof tenantId === "string" && typeof personId === "string" && !tenantId.includes(CONTACT_KEY_SEPARATOR) && !personId.includes(CONTACT_KEY_SEPARATOR);
+}
 export function recoveryContactSecretKey(tenantId: string, personId: string, slot = 0): string {
-  const us = String.fromCharCode(31);
+  if (!recoveryContactIdentityValid(tenantId, personId)) throw new RangeError("recovery_contact_identity_invalid");
+  const us = CONTACT_KEY_SEPARATOR;
   const input = slot === 0 ? `${tenantId}${us}${personId}` : `${tenantId}${us}${personId}${us}${slot}`;
   return `RECOVERY_CONTACT_${createHash("sha256").update(input, "utf8").digest("hex").slice(0, 16).toUpperCase()}`;
 }
-/** ALLE avledede navn for (tenant, person), plass 0 til 9 (i rekkefølge). */
+/** ALLE avledede navn for (tenant, person), plass 0 til 9 (i rekkefølge). Kaster for en id med skilletegnet (se `recoveryContactIdentityValid`). */
 export function recoveryContactSecretKeys(tenantId: string, personId: string): readonly string[] {
   return Array.from({ length: RECOVERY_CONTACT_KEY_SLOTS }, (_unused, slot) => recoveryContactSecretKey(tenantId, personId, slot));
 }
-/** Hører dette nøkkelnavnet til nøyaktig (tenant, person)? Leserens og tjenestenes siste sperre (databasens CHECK gjør det samme). */
+/** Hører dette nøkkelnavnet til nøyaktig (tenant, person)? Leserens og tjenestenes siste sperre (databasens CHECK gjør det samme). En id med skilletegnet eier aldri en nøkkel. */
 export function isRecoveryContactSecretKeyFor(tenantId: unknown, personId: unknown, key: unknown): boolean {
-  return typeof tenantId === "string" && typeof personId === "string" && typeof key === "string" && RECOVERY_CONTACT_SECRET_KEY_RE.test(key) && recoveryContactSecretKeys(tenantId, personId).includes(key);
+  return typeof tenantId === "string" && typeof personId === "string" && recoveryContactIdentityValid(tenantId, personId) && typeof key === "string" && RECOVERY_CONTACT_SECRET_KEY_RE.test(key) && recoveryContactSecretKeys(tenantId, personId).includes(key);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

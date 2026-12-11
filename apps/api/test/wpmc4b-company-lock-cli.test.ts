@@ -129,6 +129,9 @@ describe("company-lock-cli", () => {
     expect(text).not.toContain("\u001b");
     expect(text).toContain("NOT VALID");
     expect(text).toContain("set-tier --tenant T");
+    // (fiks-runde 2, CLI02) advarselen er en ADVARSEL (ikke en merknad: en eier skal ikke kunne overse at hver oppdatering av organisasjonsraden avvises) og står kun når det finnes funn
+    expect(some.out.filter((line) => line.startsWith("ADVARSEL: tier-vokabularets CHECK-kontroll"))).toHaveLength(1);
+    expect(none.out.filter((line) => line.startsWith("ADVARSEL"))).toEqual([]);
     // kun uten flagg: --tenant og --confirm er ukjente flagg
     for (const argv of [["list-invalid-tiers", "--tenant", TENANT], ["list-invalid-tiers", "--confirm", TENANT], ["list-invalid-tiers", "x"]]) {
       const h = harness();

@@ -8,7 +8,7 @@ import { newSigningCast, type SigningCast } from "./support/wpmc4a-db.ts";
 import { auditOf, policyWith, publishLockPolicy, spyPool } from "./support/wpmc4b-db.ts";
 
 /**
- * WP-MC4b K4 (DV5, §3.4): anti-MFA-fatigue mot EKTE Postgres som runtime-rolle (RLS). Vakten sitter foran opprettelsen av en ny bekreftelse og innfører ingen ny regel for hva som kan godkjennes.
+ * WP-MC4b K4 (DV5): vern mot at en godkjenner overøses med forespørsler, mot EKTE Postgres som runtime-rolle (RLS). Vakten sitter foran opprettelsen av en ny bekreftelse og innfører ingen ny regel for hva som kan godkjennes.
  *  A. flagget AV (ingen vakt) = main · B. ratetaket per godkjenner (agent-stien nektes, menneske-stien aldri) · C. nedkjølingen etter avvist/ubesvart prompt · D. observe skriver bevis uten å nekte · E. utfallene i ledgeren
  *  F. innholdet (organisasjon, handling, mål, beløp+valuta; aldri råparametre) · G. feil: enforce feiler lukket, observe aldri endrer noe · H. samtidighet.
  * Tiden er injisert (`clock`) for vinduene; radene stemples alltid av databasen, så grensene regnes fra de lagrede tidspunktene (±1 ms).
@@ -321,6 +321,35 @@ describe("C: nedkjøling etter et avvist eller ubesvart prompt (kun mennesket ka
     expect(await propose(s, callOf(99))).toEqual({ ok: false, reason: "approval_prompt_suppressed" });
     // en handling uten nedkjøling møter kun taket
     expect(await propose(s, callOf(1, { action: "act_g" }))).toEqual({ ok: false, reason: "approval_prompt_rate_limited" });
+  });
+
+  it("(PL02, fiks-runde 2) nedkjølingen leser det SISTE utstedte prompten for (godkjenner, verktøy, handling): et eldre GODKJENT prompt skjuler ikke et nyere AVVIST", async () => {
+    const s = await scene("elevated");
+    const first = await propose(s, callOf(1));
+    if (!first.ok) throw new Error("forventet ok");
+    expect(await decideAs(s, first.confirmation_id, "approve")).toBe(true);
+    // det eldre er godkjent: ingen nedkjøling, så et nytt prompt (andre parametre) slippes gjennom
+    const second = await propose(s, callOf(2));
+    if (!second.ok) throw new Error("forventet ok");
+    expect(await decideAs(s, second.confirmation_id, "reject")).toBe(true);
+    s.clock.ms += sec(5);
+    // det SISTE (avvist) styrer: nedkjøling for agent-stien, uavhengig av parametrene
+    expect(await propose(s, callOf(3))).toEqual({ ok: false, reason: "approval_prompt_suppressed" });
+    expect(await propose(s, callOf(1))).toEqual({ ok: false, reason: "approval_prompt_suppressed" });
+  });
+
+  it("(PL07, fiks-runde 2) et avvist prompt som er AVLØST (`superseded`) av en menneskeinitiert reprompt har ingen nedkjøling for agent-stien, selv om det ennå ikke finnes et nytt utstedt prompt (kontroll: uten avløsningen er nedkjølingen i gang)", async () => {
+    const s = await scene("elevated");
+    const first = await propose(s, callOf(1));
+    if (!first.ok) throw new Error("forventet ok");
+    expect(await decideAs(s, first.confirmation_id, "reject")).toBe(true);
+    s.clock.ms += sec(400);
+    expect(await propose(s, callOf(1))).toEqual({ ok: false, reason: "approval_prompt_suppressed" });
+    // et menneske ber om det på nytt: vakten avløser det gamle prompten (en `superseded`-rad), men kortet er ikke opprettet
+    await withTenantTransaction(app, s.org.tenant, (client) => s.ledger.admitOn(client, callOf(1), s.who, "human"));
+    expect(await kindsOf(s.org.tenant)).toContain("superseded");
+    // det avløste prompten styrer ikke lenger: agent-stien er ikke nedkjølt
+    expect((await propose(s, callOf(1))).ok).toBe(true);
   });
 });
 

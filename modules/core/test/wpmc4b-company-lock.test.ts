@@ -762,7 +762,9 @@ describe("H: risikokilden og signalmottakeren kan aldri endre en avgjørelse", (
       expect(await verifyStale(s, src.token, t0, "high"), `${label} gammelt`).toEqual({ ok: false, reason: "grant_company_step_up" });
       expect((await auditOf(db, s.org.tenant, "session_grant.denied")).at(-1), label).toMatchObject({ payload: { detail: "risk_source_unavailable" } });
       expect((await auditOf(db, s.org.tenant, COMPANY_LOCK_AUDIT_TYPES.denied)).at(-1), label).toMatchObject({ decision: "DENY", reason: "risk_source_unavailable", payload: { tier: "high", decision: "step_up_required", reason: "risk_source_unavailable" } });
-      expect(s.sink.kinds().filter((k) => k === "risk_source_unavailable").length, label).toBeGreaterThanOrEqual(2);
+      // fiks-runde 2 (B-INFO c): helsesignalet struper til ÉN per tenant og kode per minutt, men HVER vurdering teller (begge gangene traff kilden feilen)
+      expect(s.sink.kinds().filter((k) => k === "risk_source_unavailable").length, label).toBe(1);
+      expect(s.lock.stats().risk_failures, label).toBeGreaterThanOrEqual(2);
       expect(JSON.stringify(s.sink.signals), label).not.toContain("kilden er nede");
     }
     // en kilde som IKKE er satt (ingen kilde) er ikke en feil: ingen fail closed
@@ -860,6 +862,93 @@ describe("H: risikokilden og signalmottakeren kan aldri endre en avgjørelse", (
     const rep = s.sink.signals.filter((x) => x.kind === "repeated_deny");
     expect(rep).toHaveLength(1);
     expect(rep[0]).toMatchObject({ tenant_id: s.org.tenant, person_id: s.cast.person, device_id: s.org.device, count: 5, code: "company_lock_repeated_deny" });
+  });
+});
+
+describe("H2 (fiks-runde 2): risikokildens `unavailable`, repeat-nøkkelen og struping av helsesignalene", () => {
+  it("(LS04) en kilde som SELV melder `unavailable: true` (uten å kaste) er fail closed i high (`step_up_required`/`risk_source_unavailable`) og fail-open i elevated; en kilde uten flagget er en vanlig lesing", async () => {
+    const unavailable: CompanyLockRisk = { ...NONE, unavailable: true };
+    const high = await scene("high", "enforce", { lock: { risk: { read: () => Promise.resolve(unavailable) } } });
+    const t0 = Date.now();
+    const srcHigh = await issue(high, t0);
+    expect(await verifyStale(high, srcHigh.token, t0, "high")).toEqual({ ok: false, reason: "grant_company_step_up" });
+    expect((await auditOf(db, high.org.tenant, COMPANY_LOCK_AUDIT_TYPES.denied)).at(-1)).toMatchObject({ reason: "risk_source_unavailable", payload: { tier: "high", decision: "step_up_required" } });
+    const elevated = await scene("elevated", "enforce", { lock: { risk: { read: () => Promise.resolve(unavailable) } } });
+    const srcElevated = await issue(elevated, t0);
+    expect((await verifyStale(elevated, srcElevated.token, t0, "elevated")).ok).toBe(true);
+    // kontroll: samme kilde uten flagget er ikke «utilgjengelig»
+    const plain = await scene("high", "enforce", { lock: { risk: { read: () => Promise.resolve(NONE) } } });
+    const srcPlain = await issue(plain, t0);
+    expect((await verifyStale(plain, srcPlain.token, t0, "high")).ok).toBe(true);
+  });
+
+  it("(LS13) repeat-nøkkelen er (tenant, enhet, PERSON): to personer med samme enhets-id i samme tenant deler ikke teller (to avslag hver ved terskel 3 gir ingen `repeated_deny`), mens tre avslag for ÉN person gir signalet med antall 3", async () => {
+    const s = await scene("elevated", "enforce", { lock: { repeat: { threshold: 3, window_ms: 600_000 } } });
+    const other = await newSigningCast(db, "mc4bl");
+    /** Et grant uten rad (kan ikke skje i drift): vurderingen er fail closed og går den vanlige avslagsveien (revisjon, signal, repeat-teller). */
+    const deny = (person: string, n: number) => withTenantTransaction(app, s.org.tenant, (client) => s.lock.checkVerifyOn(client, {
+      grant_id: `grt-ls13-${person}-${n}`, tenant_id: s.org.tenant, person_id: person, device_id: s.org.device, session_id: s.org.session, auth_strength: "signed", channel: "web", expires_at_ms: Date.now() + 900_000
+    }, Date.now()));
+    for (let i = 0; i < 2; i += 1) {
+      expect((await deny(s.cast.person, i)).allowed).toBe(false);
+      expect((await deny(other.person, i)).allowed).toBe(false);
+    }
+    expect(s.sink.kinds().filter((k) => k === "repeated_deny")).toEqual([]);
+    expect((await deny(s.cast.person, 2)).allowed).toBe(false);
+    const repeated = s.sink.signals.filter((x) => x.kind === "repeated_deny");
+    expect(repeated).toHaveLength(1);
+    expect(repeated[0]).toMatchObject({ tenant_id: s.org.tenant, person_id: s.cast.person, device_id: s.org.device, count: 3, code: "company_lock_repeated_deny" });
+  });
+
+  it("(B-INFO c) `risk_source_unavailable` sendes høyst ÉN gang per tenant og minutt (tellerne og vurderingene er uberørt); etter et minutt og for en annen tenant sendes det igjen", async () => {
+    let now = 5_000_000;
+    const down = { read: () => Promise.reject(new Error("kilden er nede")) };
+    const a = await scene("high", "enforce", { lock: { risk: down, portTimeoutMs: 30, clock: () => now } });
+    const t0 = Date.now();
+    const srcA = await issue(a, t0);
+    const signalsOf = (s: Scene): number => s.sink.signals.filter((x) => x.kind === "risk_source_unavailable").length;
+    // utstedelsen (hendelsen `open`) leste også kilden: tellingen og signalet er målt fra her
+    const signalsBefore = signalsOf(a);
+    const failuresBefore = a.lock.stats().risk_failures;
+    for (let i = 0; i < 4; i += 1) expect(await verifyStale(a, srcA.token, t0, "high"), `vurdering ${i}`).toEqual({ ok: false, reason: "grant_company_step_up" });
+    expect(signalsOf(a)).toBe(1);
+    expect(signalsBefore).toBeLessThanOrEqual(1);
+    expect(a.lock.stats().risk_failures - failuresBefore).toBe(4);
+    // 59 999 ms senere er fortsatt samme minutt, 60 000 ms senere sendes det igjen
+    now += 59_999;
+    await verifyStale(a, srcA.token, t0, "high");
+    expect(signalsOf(a)).toBe(1);
+    now += 1;
+    await verifyStale(a, srcA.token, t0, "high");
+    expect(signalsOf(a)).toBe(2);
+    // en ANNEN tenant (samme tjenesteinstans) har sin egen teller
+    const b = await scene("high", "enforce", {});
+    b.lock = a.lock;
+    b.sink = a.sink;
+    b.svc = fx.services({ grantOpts: { companyLock: a.lock }, orgOpts: { companyLock: a.lock } });
+    const srcB = await issue(b, t0);
+    await verifyStale(b, srcB.token, t0, "high");
+    expect(signalsOf(a)).toBe(3);
+    expect(a.sink.signals.filter((x) => x.kind === "risk_source_unavailable").map((x) => x.tenant_id).sort()).toEqual([a.org.tenant, a.org.tenant, b.org.tenant].sort());
+  });
+
+  it("(B-INFO c) `policy_unreadable` struper på samme måte (en uleselig policy ville gitt ett signal per verify): ett per tenant og minutt, så igjen etter et minutt; en annen kode eller kilde er en egen teller", async () => {
+    let now = 9_000_000;
+    const s = await scene("elevated", "enforce", { lock: { clock: () => now } });
+    await publishLockPolicy(db, s.org.tenant, policyWith("elevated", { idle_lock_s: 60 }), { digest: "3".repeat(64) });
+    const t0 = Date.now();
+    const src = await issue(s, t0);
+    const unreadable = (): number => s.sink.signals.filter((x) => x.kind === "policy_unreadable").length;
+    for (let i = 0; i < 4; i += 1) {
+      await setLastSeen(db, s.org.tenant, s.org.device, t0);
+      await s.svc.grants.verify(src.token, t0 + sec(100 + i));
+    }
+    expect(unreadable()).toBe(1);
+    now += 60_000;
+    await setLastSeen(db, s.org.tenant, s.org.device, t0);
+    await s.svc.grants.verify(src.token, t0 + sec(110));
+    expect(unreadable()).toBe(2);
+    expect(s.sink.signals.filter((x) => x.kind === "policy_unreadable")[0]).toMatchObject({ code: "org_lock_policy_unreadable", tenant_id: s.org.tenant });
   });
 });
 

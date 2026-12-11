@@ -50,6 +50,7 @@ import {
   recoveryAuditPayload,
   recoveryConfigProblems,
   isRecoveryContactSecretKeyFor,
+  recoveryContactIdentityValid,
   recoveryContactSecretKey,
   recoveryContactSecretKeys,
   recoveryContactTransition,
@@ -516,6 +517,26 @@ describe("G2: kontaktpekerens nøkkelnavn er avledet av (tenant, person)", () =>
     for (const bad of [undefined, null, 5, "", "SUBJECT_CHAT", "RECOVERY_CONTACT_0123456789ABCDEF"]) expect(isRecoveryContactSecretKeyFor("t-org-1", "p-1", bad), String(bad)).toBe(false);
     expect(isRecoveryContactSecretKeyFor(undefined, "p-1", all[0])).toBe(false);
     expect(isRecoveryContactSecretKeyFor("t-org-1", undefined, all[0])).toBe(false);
+  });
+
+  it("(fiks-runde 2, B-INFO a) avledningen er INJEKTIV: (tenant, `A`, plass 1) og (tenant, `A` 0x1f `1`, plass 0) ville gitt samme hash, så en id med skilletegnet (0x1f) har INGEN nøkkel (avledningen kaster; leseren og tjenestene avviser); ellers uendret", () => {
+    const us = String.fromCharCode(31);
+    const keyOfA1 = recoveryContactSecretKey("t-org-1", "A", 1);
+    // den gamle formelen ga NØYAKTIG denne nøkkelen også for personen `A<0x1f>1` på plass 0
+    expect(keyOfA1).toBe(`RECOVERY_CONTACT_${createHash("sha256").update(`t-org-1${us}A${us}1`).digest("hex").slice(0, 16).toUpperCase()}`);
+    expect(() => recoveryContactSecretKey("t-org-1", `A${us}1`, 0)).toThrow(/recovery_contact_identity_invalid/);
+    expect(() => recoveryContactSecretKey("t-org-1", `A${us}1`)).toThrow(RangeError);
+    expect(() => recoveryContactSecretKeys("t-org-1", `A${us}1`)).toThrow(/recovery_contact_identity_invalid/);
+    expect(() => recoveryContactSecretKey(`t${us}org`, "A")).toThrow(/recovery_contact_identity_invalid/);
+    expect(isRecoveryContactSecretKeyFor("t-org-1", `A${us}1`, keyOfA1)).toBe(false);
+    expect(isRecoveryContactSecretKeyFor(`t-org-1${us}A`, "1", keyOfA1)).toBe(false);
+    expect(isRecoveryContactSecretKeyFor("t-org-1", "A", keyOfA1)).toBe(true);
+    // identitetskontrollen: kun to strenger uten skilletegnet
+    for (const [tenant, person, ok] of [["t-org-1", "p-1", true], ["t-org-1", `p${us}`, false], [`${us}t`, "p-1", false], ["t-org-1", 5, false], [undefined, "p-1", false], ["t-org-1", "", true]] as const) {
+      expect(recoveryContactIdentityValid(tenant, person), `${String(tenant)}|${String(person)}`).toBe(ok);
+    }
+    // alle vanlige id-er har uendret nøkkel
+    expect(recoveryContactSecretKey("t-org-1", "p-1")).toBe(`RECOVERY_CONTACT_${createHash("sha256").update(`t-org-1${us}p-1`).digest("hex").slice(0, 16).toUpperCase()}`);
   });
 });
 

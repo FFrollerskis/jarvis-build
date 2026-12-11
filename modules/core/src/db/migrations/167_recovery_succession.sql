@@ -206,8 +206,9 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON recovery_approva
 -- Fiks-runde 1 (B-L1, A-L7): nøkkelnavnet til en kontaktpeker er AVLEDET av (tenant, person) og en plass 0 til 9: `RECOVERY_CONTACT_` + de 16 første store hex-tegnene av SHA-256 over `tenant || chr(31) || person` (plass 0) eller
 -- `tenant || chr(31) || person || chr(31) || plass` (plass 1 til 9; én egen hemmelighet per SAMTIDIG kontakt, så den gamle kontakten under et bytte beholder sin verdi og kan varsles). To tenanter eller personer kan aldri dele et navn, og en peker
 -- kan aldri lese en annen persons hemmelighet. Samme avledning som `recoveryContactSecretKey` i kontraktene (en test låser paritet). IMMUTABLE: brukes i en CHECK.
+-- Fiks-runde 2 (B-INFO a): avledningen er injektiv kun når hverken tenant eller person inneholder skilletegnet (chr(31)); ellers ville (tenant, 'A', plass 1) og (tenant, 'A' || chr(31) || '1', plass 0) fått samme navn. En id med skilletegnet eier ingen nøkkel (samme regel som `recoveryContactIdentityValid`).
 CREATE FUNCTION jarvis_recovery_contact_key_ok(p_tenant text, p_person text, p_key text) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, public, pg_temp AS $$
-  SELECT p_key = ANY (ARRAY(
+  SELECT position(chr(31) in p_tenant) = 0 AND position(chr(31) in p_person) = 0 AND p_key = ANY (ARRAY(
     SELECT 'RECOVERY_CONTACT_' || upper(substr(encode(sha256(convert_to(p_tenant || chr(31) || p_person || CASE WHEN s = 0 THEN '' ELSE chr(31) || s::text END, 'UTF8')), 'hex'), 1, 16))
       FROM generate_series(0, 9) AS s))
 $$;

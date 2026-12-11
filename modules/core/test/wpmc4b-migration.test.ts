@@ -1110,6 +1110,12 @@ describe("D: godkjenninger, varsler, kontakter og capabilities", () => {
     // en nøkkel fra et annet par, og et navn med riktig form men uten avledning, er aldri ok
     expect((await admin.query("SELECT jarvis_recovery_contact_key_ok($1, $2, $3) AS ok", [T_A, "p-mc4b-subj-1", recoveryContactSecretKey(T_B, "p-mc4b-subj-1")])).rows[0].ok).toBe(false);
     expect((await admin.query("SELECT jarvis_recovery_contact_key_ok($1, $2, $3) AS ok", [T_A, "p-mc4b-subj-1", "RECOVERY_CONTACT_0000000000000000"])).rows[0].ok).toBe(false);
+    // (fiks-runde 2, B-INFO a) INJEKTIV: en id med skilletegnet (chr(31)) eier ingen nøkkel. Nøkkelen til (tenant, `A`, plass 1) ville ellers også vært «riktig» for personen `A<chr 31>1` på plass 0 (samme hash).
+    const us = String.fromCharCode(31);
+    const keyOfA1 = recoveryContactSecretKey(T_A, "A", 1);
+    expect((await admin.query("SELECT jarvis_recovery_contact_key_ok($1, $2, $3) AS ok", [T_A, "A", keyOfA1])).rows[0].ok).toBe(true);
+    expect((await admin.query("SELECT jarvis_recovery_contact_key_ok($1, $2, $3) AS ok", [T_A, `A${us}1`, keyOfA1])).rows[0].ok).toBe(false);
+    expect((await admin.query("SELECT jarvis_recovery_contact_key_ok($1, $2, $3) AS ok", [`${T_A}${us}A`, "1", keyOfA1])).rows[0].ok).toBe(false);
     // funksjonen er IMMUTABLE og STRICT (brukes i en CHECK): NULL inn gir NULL ut (en CHECK slipper NULL igjennom, og kolonnene er NOT NULL)
     const meta = (await admin.query("SELECT provolatile, proisstrict FROM pg_proc WHERE proname = 'jarvis_recovery_contact_key_ok'")).rows[0];
     expect(meta).toEqual({ provolatile: "i", proisstrict: true });

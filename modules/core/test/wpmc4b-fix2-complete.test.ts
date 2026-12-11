@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { recoveryContactSecretKey, type IdentityRecoveryPort, type IdentityRecoveryRequest, type IdentityRecoveryResult } from "@jarvis/contracts";
@@ -241,6 +242,33 @@ describe("C: IdP-porten har en frist (B-L3; reviewer B ZB-C1 snudd)", () => {
     expect(w.adminSink.signals.some((s) => s.code === "idp_unavailable")).toBe(true);
   });
 
+  it("(AD14/AD15/AD19) mens fullføringen venter på IdP-porten holder den `FOR SHARE` på godkjennerens enhet, medlemsrad og organisasjonsrad: en samtidig tilbakekalling, rolleendring og eierendring VENTER til fullføringen er ferdig (de skjedde da ETTER)", async () => {
+    const { w, id } = await approvedWorld("new_passkey");
+    const idp = new HangingIdp();
+    const slow = new RecoveryAdminService({ adminPool: admin, runtime: w.service, identity: idp, signals: w.adminSink, idpTimeoutMs: 1_200 });
+    const completing = slow.complete({ tenant_id: w.org.tenant, recovery_id: id });
+    for (let i = 0; i < 100 && idp.calls === 0; i += 1) await sleep(25);
+    expect(idp.calls).toBe(1);
+    /** En samtidig skriving på en egen forbindelse; `done()` er sann når den er ferdig. */
+    const concurrent = async (sql: string, params: unknown[]): Promise<{ done: () => boolean; promise: Promise<unknown> }> => {
+      let finished = false;
+      const client = await admin.connect();
+      const promise = client.query(sql, params).then(() => {
+        finished = true;
+      }).finally(() => client.release());
+      return { done: () => finished, promise };
+    };
+    const revoke = await concurrent("UPDATE devices SET revoked_at = now(), revoked_reason = 'zz' WHERE tenant_id = $1 AND device_id = $2", [w.org.tenant, w.ownerDevice]);
+    const roles = await concurrent("UPDATE person_tenants SET org_roles = '{}'::text[] WHERE tenant_id = $1 AND person_id = $2", [w.org.tenant, w.owner.person]);
+    const owner = await concurrent("UPDATE organizations SET owner_person_id = NULL WHERE tenant_id = $1", [w.org.tenant]);
+    await sleep(400);
+    expect({ revoke: revoke.done(), roles: roles.done(), owner: owner.done() }).toEqual({ revoke: false, roles: false, owner: false });
+    expect(await completing).toEqual({ ok: false, code: "idp_unavailable" });
+    await Promise.all([revoke.promise, roles.promise, owner.promise]);
+    expect({ revoke: revoke.done(), roles: roles.done(), owner: owner.done() }).toEqual({ revoke: true, roles: true, owner: true });
+    idp.open();
+  });
+
   it("en IdP som svarer innen fristen virker som før (`ok`), og en IdP som kaster er `idp_failed` (raden uendret: kan prøves igjen)", async () => {
     const fast = await approvedWorld("new_passkey");
     const quick = new RecoveryAdminService({ adminPool: admin, runtime: fast.w.service, identity: { resetPasskey: async () => { await sleep(100); return { ok: true }; } }, idpTimeoutMs: 5_000 });
@@ -298,5 +326,21 @@ describe("D: en ny kontakt kan ikke bruke SAMME plass som forgjengeren (B-L2; re
     expect(await later.service.remove(later.w.org.tenant, later.oldContact)).toEqual({ ok: true });
     await shiftContactTimes(db, later.w.org.tenant, later.oldContact, { removedSecondsAgo: 25 * 3600 });
     expect(await register(later, 0)).toMatchObject({ ok: true, state: "pending_test" });
+  });
+
+  it("(B-INFO a) en person-id med skilletegnet (0x1f) har ingen nøkkel: `register` gir `input_invalid` selv med navnet som ville kollidert (nøkkelen til (tenant, `A`, plass 1)), og databasens CHECK avviser raden", async () => {
+    const s = await scene();
+    const us = String.fromCharCode(31);
+    const collidingKey = recoveryContactSecretKey(s.w.org.tenant, "A", 1);
+    expect(await s.service.register({ tenant_id: s.w.org.tenant, person_id: `A${us}1`, kind: "telegram", secret_path: CONTACT_PATH, secret_key: collidingKey, actor_ref: "system:test" })).toEqual({ ok: false, code: "input_invalid" });
+    expect(await errorOf(() => admin.query(
+      "INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, 'telegram', $4, $5, 'system:test')",
+      [s.w.org.tenant, `rcn-${randomUUID()}`, `A${us}1`, CONTACT_PATH, collidingKey]
+    ))).toContain("recovery_contacts_key_ck");
+    // kontroll: en vanlig person med samme plass 1 godtas av databasen
+    expect(await errorOf(() => admin.query(
+      "INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, 'telegram', $4, $5, 'system:test')",
+      [s.w.org.tenant, `rcn-${randomUUID()}`, "A", CONTACT_PATH, collidingKey]
+    ))).toBe("OK");
   });
 });
