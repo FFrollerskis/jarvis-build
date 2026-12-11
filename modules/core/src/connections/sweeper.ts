@@ -104,8 +104,10 @@ export class ConnectionSweeper {
     return outcome;
   }
 
-  /** Alle tenanter (bundet av katalogens tak): hver tenant for seg; en feil på én stopper aldri de andre. */
-  async sweepAll(tenantLimit = 200, correlation?: string): Promise<{ readonly tenants: number; readonly outcomes: readonly SweepOutcome[]; readonly failed_tenants: number }> {
+  /**
+   * Alle tenanter (bundet av katalogens tak): hver tenant for seg; en feil på én stopper aldri de andre. `truncated` = katalogen ga akkurat taket (det kan finnes flere tenanter enn de som ble gjennomgått; kjør på nytt med et høyere tak).
+   */
+  async sweepAll(tenantLimit = 200, correlation?: string): Promise<{ readonly tenants: number; readonly outcomes: readonly SweepOutcome[]; readonly failed_tenants: number; readonly truncated: boolean }> {
     const tenantIds = await listAllTenantIds(this.pool, tenantLimit, { quiet: true });
     const outcomes: SweepOutcome[] = [];
     let failedTenants = 0;
@@ -116,7 +118,7 @@ export class ConnectionSweeper {
         failedTenants += 1;
       }
     }
-    return { tenants: tenantIds.length, outcomes, failed_tenants: failedTenants };
+    return { tenants: tenantIds.length, outcomes, failed_tenants: failedTenants, truncated: tenantIds.length >= tenantLimit };
   }
 
   private async apply(tenantId: string, connectionId: string, action: ConnectionSweepAction, correlation: string | undefined): Promise<boolean> {

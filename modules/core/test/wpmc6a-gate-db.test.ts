@@ -315,14 +315,19 @@ describe("E: provider-verifisering sperrer kun AI-provider og delegert med perso
     expect(queries - before).toBe(1);
   });
 
-  it("en provider-rad som ikke lar seg tolke er en SPERRE (fail closed): uten en gyldig rad for provideren er funksjonen sperret", async () => {
+  it("en provider-rad som ikke lar seg tolke er en SPERRE (fail closed, ikke fail open): selv om den ANDRE raden er godkjent, og også når begge er ødelagt", async () => {
     const t = await freshTenant();
     await kit.active({ tenant_id: t, mode: "ai_provider", connector_id: "openai", data_class: "PRIVATE" });
     await kit.passProvider(t, "openai");
     expect((await gate().evaluate(ai(t))).kind).toBe("allow");
-    await kit.txn((cl) => cl.query("UPDATE provider_verifications SET status_changed_at = 'infinity' WHERE tenant_id = $1", [t]), true);
+    await kit.txn((cl) => cl.query("UPDATE provider_verifications SET status_changed_at = 'infinity' WHERE tenant_id = $1 AND kind = 'legal'", [t]), true);
     expect(await gate().evaluate(ai(t))).toEqual(DENY);
     expect((await kit.auditRows(t, "connection.denied")).at(-1)!.reason).toBe("provider_verification_blocked");
+    await kit.txn((cl) => cl.query("UPDATE provider_verifications SET status_changed_at = 'infinity' WHERE tenant_id = $1", [t]), true);
+    expect(await gate().evaluate(ai(t))).toEqual(DENY);
+    // en annen providers rader i samme tenant er uberørt
+    await kit.active({ tenant_id: t, mode: "delegated_user", connector_id: "gmail", delegated_person_id: await kit.member(t), data_class: "PRIVATE" });
+    expect(await kit.providers.blocks(t, "gmail", "delegated_person_data")).toEqual({ blocked: true, reason: "not_started" });
   });
 
   it("delegert med persondata: sperret av delegated_person_data (juridisk/teknisk) selv om medlemskapet er i orden", async () => {

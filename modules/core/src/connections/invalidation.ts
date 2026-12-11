@@ -14,7 +14,8 @@ import type { ConnectionAuditSink, ConnectionInvalidationSink, ConnectionInvalid
  *  1. `ConnectionInvalidator`: kjører sinkene den har (i en prosess som faktisk har cacher) BUNDET i tid, og gir en `InvalidationReport` der en sink som feiler eller ikke svarer i tide gjør resultatet DELVIS (`complete: false`), aldri et stille «ok».
  *  2. `ConnectionInvalidationPoller`: den IDEMPOTENTE HENDELSESKØEN. Hver stopp er allerede en append-only rad i `service_connection_events` (skrevet i samme transaksjon som statusendringen); pollerne i api og worker leser nye begrensende hendelser (runtime-rollen: SELECT, RLS)
  *     og kjører sine sinker. Valgt fremfor et push-kall (ingen ny, autentisert admin-flate mot api; en sink er idempotent og en omstart har tomme cacher). Forsinkelsen er pollintervallet; selve HÅNDHEVELSEN er per kall i gatewayen og er umiddelbar.
- * Poller: overlappende vindu (en transaksjon som commiter sent mistes ikke) med dedupe på (tenant, hendelse); en sink som feiler prøves på nytt (opp til `maxAttempts` ganger), deretter revideres `connection.invalidation_partial` og et signal (synlig delvis). Maks `batch` hendelser per runde.
+ * Poller: overlappende vindu (en transaksjon som commiter sent mistes ikke) med dedupe på (tenant, hendelse); en sink som feiler prøves på nytt (opp til `maxAttempts` ganger), deretter revideres `connection.invalidation_partial` og et signal (synlig delvis). Hver tenant leses side for side
+ * (nøkkelsidering) opp til et sidetak per runde (`backlog` i utfallet når taket nås); vinduet følger klokken, så en stille tenant aldri får sin siste hendelse kjørt om igjen.
  */
 export interface ConnectionInvalidatorOptions {
   /** Tak per sink (standard 2 s): en sink som henger er `timeout`, aldri en hengende revoke. */
@@ -95,7 +96,7 @@ export interface ConnectionInvalidationPollerOptions {
   readonly intervalMs?: number;
   /** Overlapp bakover i tid (standard 60 s): en transaksjon som commiter sent (opptil dette) mistes ikke. */
   readonly overlapMs?: number;
-  /** Maks hendelser per tenant per runde (standard 100). */
+  /** Sidestørrelse per spørring (standard 100): en tenant leses side for side (nøkkelsidering på tid og hendelses-id) opp til `MAX_POLL_PAGES_PER_TENANT` sider per runde. */
   readonly batch?: number;
   /** Maks forsøk per hendelse og sink-sett før den meldes delvis (standard 3). */
   readonly maxAttempts?: number;
@@ -109,6 +110,8 @@ export interface PollRoundOutcome {
   readonly invalidated: number;
   readonly retried: number;
   readonly partial: number;
+  /** Tenanter der sidetaket ble nådd (det kan finnes flere hendelser enn de som ble lest; neste runde fortsetter, aldri et stille tap). */
+  readonly backlog: number;
   readonly failed: boolean;
 }
 
@@ -118,7 +121,24 @@ interface PendingEvent {
   attempts: number;
 }
 
+interface StoppingEvent {
+  readonly event_id: string;
+  readonly connection_id: string;
+  readonly to_status: string;
+  readonly reason_code: string;
+  readonly occurred_at: Date;
+  /** Tidspunktet med full presisjon (mikrosekunder) som tekst: nøkkelen for neste side (en JS-dato har kun millisekunder). */
+  readonly occurred_key: string;
+}
+
 const STOPPING_TYPES = ["suspended", "revoked", "retired"] as const;
+
+/** Maks sider per tenant per runde (taket gjør én runde bundet; 100 sider á `batch` = 10 000 hendelser med standardinnstilling). */
+export const MAX_POLL_PAGES_PER_TENANT = 100;
+/** Hvor langt bak vinduet får bli stående når en tenant ikke lar seg lese (så et vedvarende avbrudd aldri lar vinduet vokse uten grense). */
+export const POLL_FAILURE_LAG_CAP_MS = 10 * 60_000;
+/** Maks antall huskede, ferdige hendelser (dedupe). */
+const DONE_MAX = 20_000;
 
 export class ConnectionInvalidationPoller {
   private readonly now: () => Date;
@@ -131,6 +151,8 @@ export class ConnectionInvalidationPoller {
   /** Hendelser som er fullført (eller meldt delvis) i vinduet: `tenant|event_id` -> når. Begrenset av alder og antall. */
   private readonly done = new Map<string, number>();
   private readonly pending = new Map<string, PendingEvent>();
+  /** Tenanter som nådde sidetaket: hvor neste runde fortsetter (nøkkelen til siste leste hendelse). */
+  private readonly resume = new Map<string, { at: string; id: string }>();
   private cursorMs: number;
   private timer: NodeJS.Timeout | undefined;
   private running = false;
@@ -165,65 +187,95 @@ export class ConnectionInvalidationPoller {
 
   /** En runde: les nye begrensende hendelser (alle tenanter), kjør sinkene, prøv ventende på nytt. Kaster aldri; en feil gir `failed: true`. Overlappende kall er en no-op (én runde om gangen). */
   async pollOnce(): Promise<PollRoundOutcome> {
-    if (this.running) return { tenants: 0, events_seen: 0, invalidated: 0, retried: 0, partial: 0, failed: false };
+    if (this.running) return { tenants: 0, events_seen: 0, invalidated: 0, retried: 0, partial: 0, backlog: 0, failed: false };
     this.running = true;
     let tenants = 0;
     let seen = 0;
     let invalidated = 0;
     let retried = 0;
     let partial = 0;
+    let backlog = 0;
     let failed = false;
     try {
       const nowMs = this.now().getTime();
       const sinceMs = this.cursorMs - this.overlapMs;
       let maxSeenMs = this.cursorMs;
+      // Gjenforsøk gjelder hendelser som feilet i en TIDLIGERE runde (ett pollintervall mellom forsøkene): en hendelse som feiler nå prøves ikke på nytt i samme runde.
+      const earlierPending = [...this.pending.values()];
       const list = this.deps.listTenants ?? (async () => listAllTenantIds(this.deps.pool, this.tenantLimit, { quiet: true }));
       const tenantIds = await list();
       tenants = tenantIds.length;
       for (const tenantId of tenantIds) {
-        let events: Array<{ event_id: string; connection_id: string; to_status: string; reason_code: string; occurred_at: Date }>;
-        try {
-          events = await this.readEvents(tenantId, new Date(sinceMs));
-        } catch {
-          failed = true;
-          continue;
+        // Nøkkelsidering (tid + hendelses-id): hver side starter etter den forrige, så en tenant med mer enn én side hendelser aldri leser de samme første hendelsene om og om igjen (sultet de siste). En tenant som nådde sidetaket
+        // i forrige runde fortsetter der den slapp (ikke fra vinduets start, som ville brukt hele taket på ferdige hendelser igjen).
+        const resumed = this.resume.get(tenantId);
+        let afterAt = resumed?.at ?? new Date(sinceMs).toISOString();
+        let afterId = resumed?.id ?? "";
+        let drained = false;
+        for (let page = 0; page < MAX_POLL_PAGES_PER_TENANT; page += 1) {
+          let events: StoppingEvent[];
+          try {
+            events = await this.readEvents(tenantId, afterAt, afterId);
+          } catch {
+            failed = true;
+            drained = true; // en lesefeil er ikke et sidetak: den meldes som `failed`
+            break;
+          }
+          for (const ev of events) {
+            const key = `${tenantId}|${ev.event_id}`;
+            maxSeenMs = Math.max(maxSeenMs, ev.occurred_at.getTime());
+            if (this.done.has(key) || this.pending.has(key)) continue;
+            seen += 1;
+            const target = await this.targetOf(tenantId, ev);
+            const outcome = await this.process({ key, target, attempts: 0 });
+            if (outcome === "done") invalidated += 1;
+            else if (outcome === "partial") partial += 1;
+          }
+          if (events.length < this.batch) {
+            drained = true;
+            break;
+          }
+          const last = events[events.length - 1] as StoppingEvent;
+          afterAt = last.occurred_key;
+          afterId = last.event_id;
         }
-        for (const ev of events) {
-          const key = `${tenantId}|${ev.event_id}`;
-          maxSeenMs = Math.max(maxSeenMs, ev.occurred_at.getTime());
-          if (this.done.has(key) || this.pending.has(key)) continue;
-          seen += 1;
-          const target = await this.targetOf(tenantId, ev);
-          const outcome = await this.process({ key, target, attempts: 0 });
-          if (outcome === "done") invalidated += 1;
-          else if (outcome === "partial") partial += 1;
+        if (drained) this.resume.delete(tenantId);
+        else {
+          backlog += 1;
+          this.resume.set(tenantId, { at: afterAt, id: afterId });
+          this.deps.log?.({ msg: "connection_invalidation_backlog", pages: MAX_POLL_PAGES_PER_TENANT, batch: this.batch });
         }
       }
-      for (const entry of [...this.pending.values()]) {
+      for (const entry of earlierPending) {
+        if (!this.pending.has(entry.key)) continue;
         retried += 1;
         const outcome = await this.process(entry);
         if (outcome === "done") invalidated += 1;
         else if (outcome === "partial") partial += 1;
       }
-      this.cursorMs = Math.max(this.cursorMs, Math.min(maxSeenMs, nowMs + 5 * 60_000));
+      // Vinduet flytter seg fremover med klokken (aldri bare med hendelser: en stille tenant ville ellers lest og kjørt sin siste hendelse om igjen hvert annet minutt). En lesefeil holder det igjen, men høyst `POLL_FAILURE_LAG_CAP_MS`.
+      const candidate = Math.max(maxSeenMs, nowMs - this.overlapMs);
+      const bound = failed ? nowMs - POLL_FAILURE_LAG_CAP_MS : nowMs + 5 * 60_000;
+      this.cursorMs = Math.max(this.cursorMs, Math.min(candidate, bound));
       this.prune(nowMs);
     } catch {
       failed = true;
     } finally {
       this.running = false;
     }
-    return { tenants, events_seen: seen, invalidated, retried, partial, failed };
+    return { tenants, events_seen: seen, invalidated, retried, partial, backlog, failed };
   }
 
-  private async readEvents(tenantId: string, since: Date): Promise<Array<{ event_id: string; connection_id: string; to_status: string; reason_code: string; occurred_at: Date }>> {
+  private async readEvents(tenantId: string, afterAt: string, afterId: string): Promise<StoppingEvent[]> {
     return withTenantTransaction(this.deps.pool, tenantId, async (client) => {
       const res = await client.query(
-        `SELECT event_id, connection_id, to_status, reason_code, occurred_at FROM service_connection_events
-          WHERE tenant_id = $1 AND occurred_at > $2 AND event_type = ANY($3::text[]) AND from_status IS DISTINCT FROM to_status ORDER BY occurred_at, event_id LIMIT $4`,
-        [tenantId, since.toISOString(), [...STOPPING_TYPES], this.batch]
+        `SELECT event_id, connection_id, to_status, reason_code, occurred_at, occurred_at::text AS occurred_key FROM service_connection_events
+          WHERE tenant_id = $1 AND (occurred_at, event_id) > ($2::timestamptz, $3::text) AND event_type = ANY($4::text[]) AND from_status IS DISTINCT FROM to_status
+          ORDER BY occurred_at, event_id LIMIT $5`,
+        [tenantId, afterAt, afterId, [...STOPPING_TYPES], this.batch]
       );
       return (res.rows as Array<Record<string, unknown>>).map((r) => ({
-        event_id: String(r["event_id"]), connection_id: String(r["connection_id"]), to_status: String(r["to_status"]), reason_code: String(r["reason_code"]), occurred_at: new Date(r["occurred_at"] as string)
+        event_id: String(r["event_id"]), connection_id: String(r["connection_id"]), to_status: String(r["to_status"]), reason_code: String(r["reason_code"]), occurred_at: new Date(r["occurred_at"] as string), occurred_key: String(r["occurred_key"])
       }));
     });
   }
@@ -290,10 +342,11 @@ export class ConnectionInvalidationPoller {
     }
   }
 
+  /** Ferdige hendelser huskes lenger enn vinduet er bredt (to overlapp + et intervall), så en hendelse aldri kjøres om igjen mens den fortsatt står i vinduet. */
   private prune(nowMs: number): void {
-    const cutoff = nowMs - this.overlapMs * 2;
+    const cutoff = nowMs - this.overlapMs * 3;
     for (const [key, at] of this.done) if (at < cutoff) this.done.delete(key);
-    while (this.done.size > 5000) {
+    while (this.done.size > DONE_MAX) {
       const oldest = this.done.keys().next();
       if (oldest.done === true) break;
       this.done.delete(oldest.value);

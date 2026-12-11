@@ -8,7 +8,7 @@ import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "../services/audit-writer.ts";
 import { containsSecret } from "../services/secret-scan.ts";
 import { newProviderVerificationId } from "./id.ts";
-import { PROVIDER_VERIFICATION_COLUMNS, toProviderVerificationRow } from "./store.ts";
+import { PROVIDER_VERIFICATION_COLUMNS, parseProviderRowsForEvaluation, toProviderVerificationRow } from "./store.ts";
 
 /**
  * WP-MC6a (K6; AI5/D-MC-18, HF3 §13.3): provider-verifiseringen som tjeneste. `provider_verifications` STARTER ved organisasjonens opprettelse (idempotent seeding-funksjon, `seedForOrganization`: MC2-livssyklusen kan kalle den; den er IKKE koblet inn i MC2-kode her),
@@ -184,9 +184,16 @@ export class ProviderVerificationService {
     });
   }
 
-  /** Evaluatoren over tenantens rader (rent oppslag + den rene `providerVerificationBlocks`). */
+  /**
+   * Evaluatoren over tenantens rader (oppslag + den rene `providerVerificationBlocks`). En rad som ikke lar seg tolke er en SPERRENDE syntetisk rad (fail closed; samme regel som gatewayens leser): en annen godkjent rad for provideren slipper aldri funksjonen
+   * gjennom på bekostning av en rad som ikke kan leses.
+   */
   async blocks(tenantId: string, provider: string, fn: ProviderGatedFunction, now: Date = this.now()): Promise<ProviderBlockDecision> {
-    return providerVerificationBlocks(await this.list(tenantId, { provider }), { tenant_id: tenantId, provider, fn, now });
+    const rows = await withTenantTransaction(this.pool, tenantId, async (client) => {
+      const res = await client.query(`SELECT ${PROVIDER_VERIFICATION_COLUMNS} FROM provider_verifications WHERE tenant_id = $1 AND provider = $2 ORDER BY kind`, [tenantId, provider]);
+      return parseProviderRowsForEvaluation(tenantId, res.rows as Record<string, unknown>[], [provider]).rows;
+    });
+    return providerVerificationBlocks(rows, { tenant_id: tenantId, provider, fn, now });
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------------------------- internt

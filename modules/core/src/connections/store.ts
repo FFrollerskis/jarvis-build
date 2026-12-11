@@ -1,6 +1,6 @@
 import type pg from "pg";
 import {
-  CONNECTION_CONNECTOR_ID_RE, CONNECTION_ID_RE, CONNECTION_MODES, CONNECTION_STATUSES, CONNECTION_VERIFICATION_STATUSES, DataSensitivitySchema, PROVIDER_SLUG_RE, PROVIDER_VERIFICATION_ID_RE, PROVIDER_VERIFICATION_KINDS,
+  CONNECTION_CONNECTOR_ID_RE, CONNECTION_ID_RE, CONNECTION_MODES, CONNECTION_STATUSES, CONNECTION_VERIFICATION_STATUSES, DataSensitivitySchema, PROVIDER_GATED_FUNCTIONS, PROVIDER_SLUG_RE, PROVIDER_VERIFICATION_ID_RE, PROVIDER_VERIFICATION_KINDS,
   PROVIDER_VERIFICATION_STATUSES, SECRET_REF_ID_RE, VAULT_ENVIRONMENTS, isProviderGatedFunction, type ConnectionCandidate, type ConnectionEnvironment, type ConnectionMode, type ConnectionRow, type ConnectionStatus,
   type ConnectionVerificationStatus, type DelegatedFacts, type ProviderGatedFunction, type ProviderVerificationKind, type ProviderVerificationRow, type ProviderVerificationStatus
 } from "@jarvis/contracts";
@@ -183,6 +183,39 @@ export function toProviderVerificationRow(raw: Record<string, unknown>): Provide
   };
 }
 
+const UNREADABLE_PROVIDER_VERIFICATION_ID = `pver_${"a".repeat(26)}`;
+
+/**
+ * En SYNTETISK, sperrende rad for en verifiseringsrad som ikke lot seg tolke. Uten den ville en rad som er rørt utenom tjenesten bare forsvinne fra evaluatoren, og en ANNEN godkjent rad for samme provider kunne slippe funksjonen gjennom (fail OPEN). Med den ser evaluatoren
+ * alltid en sperre for provideren (`failed`, begge funksjoner), til raden er reparert. Raden er aldri lagret og bærer ingen verdi.
+ */
+export function unreadableProviderVerification(tenantId: string, provider: string): ProviderVerificationRow {
+  return {
+    verification_id: UNREADABLE_PROVIDER_VERIFICATION_ID, tenant_id: tenantId, provider, kind: "legal", status: "failed", evidence_ref: null, blocks: [...PROVIDER_GATED_FUNCTIONS], verified_at: null, expires_at: null,
+    created_by: "system:unreadable", created_at: POISONED_EXPIRY_ISO, status_changed_at: POISONED_EXPIRY_ISO
+  };
+}
+
+/**
+ * Tolker rader fra `provider_verifications` for en EVALUERING: hver rad som ikke lar seg tolke erstattes av en sperrende syntetisk rad for sin provider (se `unreadableProviderVerification`). `unreadable` teller dem. Spørringen er alltid `provider = ANY(forespurte)`, så en rads
+ * `provider` er en av de forespurte; kan den likevel ikke leses, sperres ALLE forespurte providere (verste antakelse).
+ */
+export function parseProviderRowsForEvaluation(tenantId: string, raws: readonly Record<string, unknown>[], requestedProviders: readonly string[]): { rows: ProviderVerificationRow[]; unreadable: number } {
+  const rows: ProviderVerificationRow[] = [];
+  let unreadable = 0;
+  for (const raw of raws) {
+    try {
+      rows.push(toProviderVerificationRow(raw));
+    } catch {
+      unreadable += 1;
+      const provider = raw["provider"];
+      const attributed = typeof provider === "string" && requestedProviders.includes(provider) ? [provider] : [...requestedProviders];
+      for (const p of attributed) rows.push(unreadableProviderVerification(tenantId, p));
+    }
+  }
+  return { rows, unreadable };
+}
+
 // ------------------------------------------------------------------------------------------------------------------------------------------------ leseren gatewayen bruker
 
 /** Maks antall kandidatrader per kall (org-rader for connectoren + personens egne delegerte): over dette er listen ikke til å stole på og kallet er utilgjengelig (fail closed). */
@@ -251,15 +284,8 @@ export class PgConnectionReader implements ConnectionReader {
       const res = await client.query(
         `SELECT ${PROVIDER_VERIFICATION_COLUMNS} FROM provider_verifications WHERE tenant_id = $1 AND provider = ANY($2::text[]) ORDER BY verification_id`, [query.tenant_id, [...query.providers]]
       );
-      const rows: ProviderVerificationRow[] = [];
-      for (const raw of res.rows as Record<string, unknown>[]) {
-        try {
-          rows.push(toProviderVerificationRow(raw));
-        } catch {
-          // En verifiseringsrad som ikke lar seg tolke blir en SPERRE (fail closed): den utelates, og uten en gyldig rad for provideren er funksjonen sperret (`no_verification`).
-        }
-      }
-      return rows;
+      // En verifiseringsrad som ikke lar seg tolke blir en SPERRE (fail closed): en syntetisk, sperrende rad for provideren tar dens plass, så en annen godkjent rad aldri slipper funksjonen gjennom.
+      return parseProviderRowsForEvaluation(query.tenant_id, res.rows as Record<string, unknown>[], query.providers).rows;
     });
   }
 }
