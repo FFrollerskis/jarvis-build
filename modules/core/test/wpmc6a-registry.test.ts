@@ -48,6 +48,28 @@ async function txn<T>(fn: (c: import("pg").PoolClient) => Promise<T>, replica = 
   }
 }
 
+/**
+ * En pool som teller (og kan sabotere) tilkoblinger: `failOn` er de nummererte `connect`-kallene (fra 1) som kaster, og `beforeConnect` kjører før hvert kall (for å endre tilstanden mellom to operasjoner). Alt annet går rett til den ekte databasen.
+ */
+function probePool(failOn: readonly number[] = [], beforeConnect?: (n: number) => Promise<void>): { pool: import("pg").Pool; connects: () => number } {
+  let n = 0;
+  const pool = new Proxy(db.admin, {
+    get(target, prop) {
+      if (prop === "connect") {
+        return async (...args: unknown[]) => {
+          n += 1;
+          if (beforeConnect !== undefined) await beforeConnect(n);
+          if (failOn.includes(n)) throw new Error("db_down");
+          return (target.connect as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+        };
+      }
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    }
+  });
+  return { pool: pool as unknown as import("pg").Pool, connects: () => n };
+}
+
 let personSeq = 0;
 async function member(tenant = A, status = "active"): Promise<string> {
   const person = `p-${++personSeq}`;
@@ -231,6 +253,38 @@ describe("B: lenking og verifisering", () => {
     expect(await code(registry.recordVerification(A, row.connection_id, { outcome: "verified", expires_at: null }, ACTOR))).toBe("transition_illegal");
   });
 
+  it("fristen valideres mot tjenestens EGEN klokke (ikke databasens): nøyaktig klokken er ugyldig, ett millisekund frem er gyldig, og taket er 10 x 366 dager frem fra klokken (inklusiv)", async () => {
+    const year = 366 * 86_400_000;
+    const ahead = new Date(Date.now() + 5 * year);
+    const behind = new Date(Date.now() - 5 * year);
+    const regAhead = new ConnectionRegistry(db.admin, { catalog: testCatalog(), now: () => ahead });
+    const regBehind = new ConnectionRegistry(db.admin, { catalog: testCatalog(), now: () => behind });
+    const row = await newConn();
+    // klokken ligger FORAN databasen: en frist lik klokken er ugyldig (ms <= nå), selv om databasen alene ville godtatt den
+    expect(await code(regAhead.recordVerification(A, row.connection_id, { outcome: "verified", expires_at: new Date(ahead.getTime()) }, ACTOR))).toBe("expiry_invalid");
+    expect((await registry.get(A, row.connection_id))!.verification_status).toBe("unverified");
+    expect(await code(regAhead.recordVerification(A, row.connection_id, { outcome: "verified", expires_at: new Date(ahead.getTime() + 1) }, ACTOR))).toBe("OK");
+    // klokken ligger BAK databasen: taket er klokken + 10 x 366 dager (inklusiv), og ett millisekund over er ugyldig, selv om databasen alene ville godtatt begge
+    expect(await code(regBehind.recordVerification(A, row.connection_id, { outcome: "verified", expires_at: new Date(behind.getTime() + 10 * year + 1) }, ACTOR))).toBe("expiry_invalid");
+    expect((await registry.get(A, row.connection_id))!.verification_expires_at).toBe(new Date(ahead.getTime() + 1).toISOString());
+    expect(await code(regBehind.recordVerification(A, row.connection_id, { outcome: "verified", expires_at: new Date(behind.getTime() + 10 * year) }, ACTOR))).toBe("OK");
+    expect((await registry.get(A, row.connection_id))!.verification_expires_at).toBe(new Date(behind.getTime() + 10 * year).toISOString());
+  });
+
+  it("en TILBAKEKALT tilkobling kan verken lenkes eller verifiseres (databasevakten stopper kun avviklede rader): transition_illegal, og raden og hendelsene er uendret", async () => {
+    const row = await activeConn({ account_label: label() });
+    const other = await secretRef(A, "prod", "slack");
+    await registry.revoke(A, row.connection_id, "owner_decision", ACTOR);
+    const before = await events(row.connection_id);
+    expect(await code(registry.link(A, row.connection_id, other, ACTOR))).toBe("transition_illegal");
+    // også det samme refet som nå (ellers en no-op for en levende rad) er en ulovlig overgang for en tilbakekalt rad
+    expect(await code(registry.link(A, row.connection_id, row.secret_ref_id!, ACTOR))).toBe("transition_illegal");
+    expect(await code(registry.recordVerification(A, row.connection_id, { outcome: "verified", expires_at: null }, ACTOR))).toBe("transition_illegal");
+    expect(await code(registry.recordVerification(A, row.connection_id, { outcome: "failed" }, ACTOR))).toBe("transition_illegal");
+    expect(await events(row.connection_id)).toEqual(before);
+    expect(await registry.get(A, row.connection_id)).toMatchObject({ status: "revoked", secret_ref_id: row.secret_ref_id, verification_status: row.verification_status });
+  });
+
   it("en mislykket verifisering av en AKTIV tilkobling gir i samme transaksjon degraded (måling, aldri en sperre) og et signal", async () => {
     const row = await activeConn({ account_label: label() });
     const before = signals.ofKind("degraded").length;
@@ -270,6 +324,27 @@ describe("C: aktivering, suspendering og gjenopptakelse", () => {
     expect(await code(registry.activate(A, row.connection_id, ACTOR))).toBe("org_not_active");
     await setOrgState(A, "active");
     expect((await registry.activate(A, row.connection_id, ACTOR)).row.status).toBe("active");
+  });
+
+  it("delegert aktivering og gjenopptakelse: medlemskapets VINDU gjelder (utløpt og ikke startet er ikke brukbart), og en ugyldig årsak avvises FØR medlemskapet kontrolleres", async () => {
+    const p = await member(A);
+    const row = await newConn({ mode: "delegated_user", connector_id: "gmail", data_class: "PRIVATE", delegated_person_id: p, account_label: label(), secret_ref_id: await secretRef(A, "prod", "gmail") });
+    await registry.recordVerification(A, row.connection_id, { outcome: "verified", expires_at: null }, ACTOR);
+    const setWindow = (from: string | null, to: string | null): Promise<unknown> =>
+      txn((cl) => cl.query("UPDATE person_tenants SET valid_from = $3, valid_to = $4 WHERE person_id = $1 AND tenant_id = $2", [p, A, from, to]), true);
+    await setWindow(null, "2020-01-01T00:00:00Z");
+    expect(await code(registry.activate(A, row.connection_id, ACTOR))).toBe("member_unusable");
+    await setWindow("2099-01-01T00:00:00Z", null);
+    expect(await code(registry.activate(A, row.connection_id, ACTOR))).toBe("member_unusable");
+    await setWindow("2020-01-01T00:00:00Z", "2099-01-01T00:00:00Z");
+    expect((await registry.activate(A, row.connection_id, ACTOR)).row.status).toBe("active");
+    await registry.suspend(A, row.connection_id, "owner_decision", ACTOR);
+    await setWindow(null, "2020-01-01T00:00:00Z");
+    expect(await code(registry.resume(A, row.connection_id, "owner_decision", ACTOR))).toBe("member_unusable");
+    // feilprioritet: en ugyldig årsak er en avvisning FØR medlemskapet leses
+    expect(await code(registry.resume(A, row.connection_id, "verified" as never, ACTOR))).toBe("reason_invalid");
+    await setWindow(null, null);
+    expect((await registry.resume(A, row.connection_id, "owner_decision", ACTOR)).row.status).toBe("active");
   });
 
   it("suspender: active/pending/degraded -> suspended (org-scopet: kun denne tilkoblingen); allerede suspendert er en no-op uten ny hendelse/signal; gjenoppta går tilbake til det den var", async () => {
@@ -426,6 +501,24 @@ describe("D: tilbakekalling invalidererer det som hviler på tilkoblingen (K5)",
     expect(await code(registry.suspend(A, row.connection_id, "owner_decision", ACTOR))).toBe("transition_illegal");
   });
 
+  it("avvikling (revoked -> retired) er også en BEGRENSENDE endring: avhengige beregnes og cache-sinkene kjøres på nytt med retired; en no-op-avvikling kjører ingenting", async () => {
+    const sink = new RecordingInvalidationSink("identity_cache");
+    const reg = new ConnectionRegistry(db.admin, { catalog: testCatalog(), signals, now: () => now, invalidator: new ConnectionInvalidator([sink]) });
+    const row = await activeConn({ account_label: label() });
+    const revoked = await reg.revoke(A, row.connection_id, "owner_decision", ACTOR);
+    expect(revoked.invalidation).toEqual({ sinks: [{ sink: "identity_cache", outcome: "ok" }], complete: true });
+    const retired = await reg.retire(A, row.connection_id, "superseded", ACTOR);
+    expect(retired).toMatchObject({ changed: true, row: { status: "retired" }, dependents: { tools_mapped: true } });
+    expect(retired.invalidation).toEqual({ sinks: [{ sink: "identity_cache", outcome: "ok" }], complete: true });
+    expect(sink.targets.map((t) => t.to_status)).toEqual(["revoked", "retired"]);
+    const aud = (await audit(A, "connection.retired")).filter((r) => r.payload["connection_id"] === row.connection_id);
+    expect(aud).toHaveLength(1);
+    expect(aud[0]!.payload).toMatchObject({ from_status: "revoked", to_status: "retired", tools_mapped: true });
+    const again = await reg.retire(A, row.connection_id, "superseded", ACTOR);
+    expect(again).toMatchObject({ changed: false, dependents: null, invalidation: null });
+    expect(sink.targets).toHaveLength(2);
+  });
+
   it("samtidige tilbakekallinger: ÉN endrer, den andre er en no-op (raden låses FOR UPDATE), og det finnes nøyaktig ÉN revoked-hendelse", async () => {
     const row = await activeConn();
     const results = await Promise.all([registry.revoke(A, row.connection_id, "owner_decision", ACTOR), registry.revoke(A, row.connection_id, "owner_decision", ACTOR), registry.revoke(A, row.connection_id, "owner_decision", ACTOR)]);
@@ -517,6 +610,42 @@ describe("F: nødbrems for hele organisasjonen og livssyklusfaktum", () => {
     expect(bad).toEqual({ matched: 1, changed: 1, skipped: 0, failed: 0, unreadable: 1 });
     expect((await registry.get(T, f.connection_id))!.status).toBe("revoked");
     expect(await code(registry.applyToOrg({ tenant_id: T, action: "revoke", reason: "verified" }, ACTOR))).toBe("OK");
+  });
+
+  it("applyToOrg: en uventet feil på ÉN tilkobling er failed (aldri skipped) og stopper aldri resten; en rad som ble endret underveis er skipped; en allerede suspendert rad er ikke en del av treffet", async () => {
+    const T = "tenant-bulk2";
+    await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'Bulk2', 'business')", [T]);
+    const rows: ConnectionRow[] = [];
+    for (const l of ["c_one", "c_two", "c_three", "c_four"]) rows.push(await registry.register(regInput({ tenant_id: T, account_label: l }), ACTOR));
+    const parked = await registry.register(regInput({ tenant_id: T, account_label: "c_parked" }), ACTOR);
+    await registry.suspend(T, parked.connection_id, "owner_decision", ACTOR);
+    const parkedEvents = (await registry.events(T, parked.connection_id)).length;
+    // kall 1 = listen; kall 2..5 = én endring per rad i opprettet-rekkefølge: rad 1 feiler (databasen er nede), rad 3 er tilbakekalt av noen andre rett før den endres
+    const probe = probePool([2], async (n) => {
+      if (n === 4) await registry.revoke(T, rows[2]!.connection_id, "owner_decision", ACTOR);
+    });
+    const flaky = new ConnectionRegistry(probe.pool, { catalog: testCatalog(), now: () => now });
+    const out = await flaky.applyToOrg({ tenant_id: T, action: "suspend", reason: "tenant_change" }, ACTOR);
+    expect(out).toEqual({ matched: 4, changed: 2, skipped: 1, failed: 1, unreadable: 0 });
+    expect(probe.connects()).toBe(5);
+    expect((await registry.get(T, rows[0]!.connection_id))!.status).toBe("pending");
+    expect((await registry.get(T, rows[1]!.connection_id))!.status).toBe("suspended");
+    expect((await registry.get(T, rows[2]!.connection_id))!.status).toBe("revoked");
+    expect((await registry.get(T, rows[3]!.connection_id))!.status).toBe("suspended");
+    expect((await registry.events(T, parked.connection_id)).length).toBe(parkedEvents);
+  });
+
+  it("et ugyldig connection_id når aldri databasen: connection_not_found uten en eneste tilkobling, for alle operasjoner", async () => {
+    const probe = probePool();
+    const reg = new ConnectionRegistry(probe.pool, { catalog: testCatalog(), now: () => now });
+    for (const id of ["not-an-id", "", `conn_${"A".repeat(26)}`, "conn_short", `conn_${"z".repeat(27)}`]) {
+      const calls = [
+        reg.link(A, id, srefId(), ACTOR), reg.recordVerification(A, id, { outcome: "failed" }, ACTOR), reg.markVerificationExpired(A, id, ACTOR), reg.activate(A, id, ACTOR), reg.markDegraded(A, id, "verification_failed", ACTOR),
+        reg.markRecovered(A, id, ACTOR), reg.suspend(A, id, "owner_decision", ACTOR), reg.resume(A, id, "owner_decision", ACTOR), reg.revoke(A, id, "owner_decision", ACTOR), reg.retire(A, id, "owner_decision", ACTOR)
+      ];
+      for (const call of calls) expect(await code(call), id).toBe("connection_not_found");
+    }
+    expect(probe.connects()).toBe(0);
   });
 
   it("connectionsRevoked (faktumet `connections_revoked`): sant kun når ingen tilkobling er i bruk eller suspendert og alle rader er lesbare", async () => {

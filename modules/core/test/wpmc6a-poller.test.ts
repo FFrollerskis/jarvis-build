@@ -172,6 +172,27 @@ describe("B: hendelseskøen", () => {
     expect(await poller.pollOnce()).toMatchObject({ events_seen: 0 });
   });
 
+  it("en hendelse med en ukjent til-status behandles som den strengeste (revoked), aldri som en mildere; kjente statuser beholdes (rader fra en etterlignet pool)", async () => {
+    const sink = new RecordingInvalidationSink("cache_a");
+    const stamp = new Date().toISOString();
+    const rawEvent = (n: number, to: string): Record<string, unknown> => ({ event_id: `sce-fake-${n}`, connection_id: `conn_${String.fromCharCode(96 + n).repeat(26)}`, to_status: to, reason_code: "leak", occurred_at: stamp, occurred_key: stamp });
+    const raws = [rawEvent(1, "suspended"), rawEvent(2, "retired"), rawEvent(3, "revoked"), rawEvent(4, "paused")];
+    const fakePool = {
+      connect: async () => ({
+        query: async (sql: string) => (/FROM service_connection_events/.test(sql) ? { rows: raws, rowCount: raws.length } : { rows: [], rowCount: 0 }),
+        release: () => undefined
+      })
+    } as unknown as pg.Pool;
+    const poller = new ConnectionInvalidationPoller(
+      { pool: fakePool, invalidator: new ConnectionInvalidator([sink]), catalog, signals: new RecordingConnectionSignalSink(), processName: "api", listTenants: async () => ["tenant-fake"], audit: { record: async () => undefined }, now: () => new Date(Date.parse(stamp) + 1000) },
+      { overlapMs: 60_000 }
+    );
+    expect(await poller.pollOnce()).toMatchObject({ events_seen: 4, invalidated: 4 });
+    expect(sink.targets.map((t) => t.to_status)).toEqual(["suspended", "retired", "revoked", "revoked"]);
+    // en rad som ikke finnes gir et bredt mål (ukjent connector, ingen verktøy)
+    expect(sink.targets.every((t) => t.connector_id === null && t.tool_ids.length === 0)).toBe(true);
+  });
+
   it("en rad som ikke lar seg tolke: målet har ukjent connector og ingen verktøy (sinkene invaliderer BREDERE, aldri smalere)", async () => {
     const t = await freshTenant();
     const sink = new RecordingInvalidationSink("cache_a");
@@ -297,6 +318,17 @@ describe("D: nøkkelsidering og vindu", () => {
     expect(sink.targets).toHaveLength(0);
   });
 
+  it("hendelser rett FØR oppstart (innenfor overlappet) leses: en kald start leser litt tilbake, så en transaksjon som commiterte like før oppstarten ikke mistes", async () => {
+    const t = await freshTenant();
+    const row = await kit.active({ tenant_id: t });
+    await kit.registry.revoke(t, row.connection_id, "leak", ACTOR);
+    const sink = new RecordingInvalidationSink("cache_a");
+    // pollerens klokke ligger 30 s foran databasen: hendelsen er 30 s FØR oppstarten, og overlappet er 60 s
+    const early = rig([t], [sink], { now: () => new Date(Date.now() + 30_000), overlapMs: 60_000 });
+    expect(await early.poller.pollOnce()).toMatchObject({ events_seen: 1, invalidated: 1 });
+    expect(sink.targets).toHaveLength(1);
+  });
+
   it("vinduet følger klokken: en hendelse kjøres ÉN gang, også etter at dedupe-minnet er utløpt og mens ingen nye hendelser kommer (ingen gjentatt invalidering)", async () => {
     const t = await freshTenant();
     const sink = new RecordingInvalidationSink("cache_a");
@@ -358,6 +390,37 @@ describe("E: feil, samtidighet og livssyklus", () => {
     // tenantkatalogen som feiler: også failed (ingen kast)
     const { poller: broken } = rig(null, [], { pool: new pg.Pool({ host: "127.0.0.1", port: 1, connectionTimeoutMillis: 300 }) });
     expect((await broken.pollOnce()).failed).toBe(true);
+  });
+
+  it("en lesefeil holder vinduet igjen: en hendelse som oppsto under avbruddet leses når tenanten er tilbake, i stedet for å falle utenfor et vindu som fulgte klokken", async () => {
+    const t = await freshTenant();
+    const sink = new RecordingInvalidationSink("cache_a");
+    let down = false;
+    const pool = new Proxy(kit.db.app, {
+      get(target, prop) {
+        if (prop === "connect") {
+          return async (...args: unknown[]) => {
+            if (down) throw new Error("db_down");
+            return (target.connect as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+          };
+        }
+        const value = Reflect.get(target, prop, target) as unknown;
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      }
+    });
+    let clock = Date.now();
+    const { poller } = rig([t], [sink], { pool: pool as unknown as pg.Pool, now: () => new Date(clock), overlapMs: 1000 });
+    const row = await kit.active({ tenant_id: t });
+    await kit.registry.revoke(t, row.connection_id, "leak", ACTOR);
+    // fem minutter senere (pollerens klokke) feiler lesingen: vinduet flyttes IKKE frem forbi hendelsen
+    clock += 5 * 60_000;
+    down = true;
+    expect(await poller.pollOnce()).toMatchObject({ failed: true, events_seen: 0 });
+    // lesingen er tilbake: hendelsen ligger innenfor det holdte vinduet og leses (ingen invalidering gikk tapt)
+    down = false;
+    clock += 10_000;
+    expect(await poller.pollOnce()).toMatchObject({ failed: false, events_seen: 1, invalidated: 1 });
+    expect(sink.targets).toHaveLength(1);
   });
 
   it("to samtidige runder: den andre er en no-op (én runde om gangen), og hendelsen kjøres likevel nøyaktig én gang", async () => {

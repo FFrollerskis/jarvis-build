@@ -152,8 +152,15 @@ export function toProviderVerificationRow(raw: Record<string, unknown>): Provide
   if (!Array.isArray(blocks) || blocks.length === 0 || !blocks.every((b) => isProviderGatedFunction(b))) throw new Error("provider_verification_row_invalid");
   const evidence = raw["evidence_ref"];
   if (evidence !== null && evidence !== undefined && typeof evidence !== "string") throw new Error("provider_verification_row_invalid");
-  const createdAt = isoOrNull(raw["created_at"]);
-  const changedAt = isoOrNull(raw["status_changed_at"]);
+  let createdAt: string | null;
+  let changedAt: string | null;
+  try {
+    createdAt = isoOrNull(raw["created_at"]);
+    changedAt = isoOrNull(raw["status_changed_at"]);
+  } catch {
+    // `isoOrNull` kaster registerets kode: en provider-rad skal alltid gi sin EGEN kode (aldri `connection_row_invalid`)
+    throw new Error("provider_verification_row_invalid");
+  }
   if (createdAt === null || changedAt === null) throw new Error("provider_verification_row_invalid");
   let verifiedAt: string | null = null;
   try {

@@ -232,6 +232,19 @@ describe("D: delegerte tilkoblinger følger medlemskap og organisasjon PER KALL"
     expect(await gate().evaluate(mail(t, "p-not-a-member"))).toEqual({ kind: "legacy" });
   });
 
+  it("leseren leser ALDRI andre personers delegerte rader (SQL-filteret, ikke bare beslutningen): tre personer har hver en delegert rad, og en organisasjonseid rad finnes; hver person ser kun sin egen og den organisasjonseide", async () => {
+    const t = await freshTenant();
+    const [p1, p2, p3, p4] = [await kit.member(t), await kit.member(t), await kit.member(t), await kit.member(t)];
+    const rows = [await delegatedRow(t, p1), await delegatedRow(t, p2), await delegatedRow(t, p3)];
+    const org = await kit.active({ tenant_id: t, connector_id: "gmail" });
+    const read = async (person: string) => (await reader.candidates({ tenant_id: t, environment: "prod", connector_ids: ["gmail"], person_id: person })).candidates.map((c) => c.row.connection_id).sort();
+    expect(await read(p1)).toEqual([org.connection_id, rows[0]!.connection_id].sort());
+    expect(await read(p2)).toEqual([org.connection_id, rows[1]!.connection_id].sort());
+    expect(await read(p3)).toEqual([org.connection_id, rows[2]!.connection_id].sort());
+    expect(await read(p4)).toEqual([org.connection_id]);
+    expect(await read("p-ukjent")).toEqual([org.connection_id]);
+  });
+
   it("medlemskapet endres (suspendert, utløpt, ikke startet, tilbakekalt) og kallet nektes UMIDDELBART mens raden fortsatt står som active; gjeninnsatt gir allow igjen", async () => {
     const t = await freshTenant();
     const p = await kit.member(t);

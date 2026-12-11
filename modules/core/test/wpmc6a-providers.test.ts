@@ -118,6 +118,36 @@ describe("B: tilstandsmaskinen", () => {
     expect(await code(kit.providers.pass(A, legal.verification_id, ACTOR, "doc:1", new Date(kit.clock.getTime() + 10 * 365 * 86_400_000)))).toBe("OK");
   });
 
+  it("fristen valideres mot tjenestens EGEN klokke (ikke databasens): nøyaktig klokken er ugyldig, ett millisekund frem er gyldig, og taket er 10 x 366 dager frem fra klokken (inklusiv)", async () => {
+    const year = 366 * 86_400_000;
+    const ahead = new Date(Date.now() + 5 * year);
+    const behind = new Date(Date.now() - 5 * year);
+    const svcAhead = new ProviderVerificationService(kit.db.admin, { now: () => ahead });
+    const svcBehind = new ProviderVerificationService(kit.db.admin, { now: () => behind });
+    const { legal, technical } = await seeded();
+    await kit.providers.start(A, legal.verification_id, ACTOR, null);
+    await kit.providers.start(A, technical.verification_id, ACTOR, null);
+    // klokken ligger FORAN databasen: en frist lik klokken er ugyldig (ms <= nå), selv om databasen alene ville godtatt den
+    expect(await code(svcAhead.pass(A, legal.verification_id, ACTOR, "doc:1", new Date(ahead.getTime())))).toBe("expiry_invalid");
+    expect((await kit.providers.get(A, legal.verification_id))!.status).toBe("pending");
+    expect(await code(svcAhead.pass(A, legal.verification_id, ACTOR, "doc:1", new Date(ahead.getTime() + 1)))).toBe("OK");
+    // klokken ligger BAK databasen: taket er klokken + 10 x 366 dager (inklusiv), og ett millisekund over er ugyldig, selv om databasen alene ville godtatt begge
+    expect(await code(svcBehind.pass(A, technical.verification_id, ACTOR, "doc:2", new Date(behind.getTime() + 10 * year + 1)))).toBe("expiry_invalid");
+    expect((await kit.providers.get(A, technical.verification_id))!.status).toBe("pending");
+    expect(await code(svcBehind.pass(A, technical.verification_id, ACTOR, "doc:2", new Date(behind.getTime() + 10 * year)))).toBe("OK");
+    expect((await kit.providers.get(A, technical.verification_id))!.expires_at).toBe(new Date(behind.getTime() + 10 * year).toISOString());
+  });
+
+  it("start åpner kun en verifisering som ikke er startet: på en godkjent rad er årsaken «started» ikke en re-kjøringsårsak (reason_invalid), og raden røres ikke (kun rerun åpner den igjen)", async () => {
+    const { legal } = await seeded();
+    await kit.providers.start(A, legal.verification_id, ACTOR, null);
+    await kit.providers.pass(A, legal.verification_id, ACTOR, "doc:1", null);
+    expect(await code(kit.providers.start(A, legal.verification_id, ACTOR, null))).toBe("reason_invalid");
+    expect(await code(kit.providers.start(A, legal.verification_id, ACTOR, "doc:2"))).toBe("reason_invalid");
+    expect((await kit.providers.get(A, legal.verification_id))!.status).toBe("passed");
+    expect((await kit.providers.events(A, legal.verification_id)).map((e) => e.event_type)).toEqual(["seeded", "started", "passed"]);
+  });
+
   it("ulovlige overganger gir transition_illegal (ikke_startet -> godkjent, feilet -> godkjent, utløpt -> godkjent, godkjent -> fritatt), og samme status er en no-op uten ny hendelse", async () => {
     const { legal } = await seeded();
     expect(await code(kit.providers.pass(A, legal.verification_id, ACTOR, "doc:1", null))).toBe("transition_illegal:not_started>passed");
@@ -227,6 +257,17 @@ describe("C: re-kjøring ved endring (D-MC-18)", () => {
     expect(await kit.providers.rerun(A, "no_such_provider", "terms_changed", ACTOR)).toEqual({ matched: 0, changed: 0 });
   });
 
+  it("rerun på en provider som ikke er startet (not_started) er en no-op: ingen overgang, ingen hendelse, ingen revisjon (ikke en feil)", async () => {
+    const { provider, legal, technical } = await seeded();
+    const auditBefore = (await kit.auditRows(A, "provider_verification.changed")).length;
+    expect(await kit.providers.rerun(A, provider, "terms_changed", ACTOR)).toEqual({ matched: 2, changed: 0 });
+    expect(await kit.providers.rerun(A, provider, "terms_changed", ACTOR, "technical")).toEqual({ matched: 1, changed: 0 });
+    expect((await kit.providers.list(A, { provider })).map((r) => r.status)).toEqual(["not_started", "not_started"]);
+    expect((await kit.providers.events(A, legal.verification_id)).map((e) => e.event_type)).toEqual(["seeded"]);
+    expect((await kit.providers.events(A, technical.verification_id)).map((e) => e.event_type)).toEqual(["seeded"]);
+    expect((await kit.auditRows(A, "provider_verification.changed")).length).toBe(auditBefore);
+  });
+
   it("rerun avviser en årsak som ikke er en re-kjøringsårsak, og en ugyldig provider/aktør", async () => {
     const { provider } = await seeded();
     expect(await code(kit.providers.rerun(A, provider, "verified" as never, ACTOR))).toBe("reason_invalid");
@@ -307,6 +348,28 @@ describe("E: tolerant lesing og samtidighet", () => {
     expect((await throwing.list(A, { provider })).map((r) => r.verification_id)).toEqual([technical.verification_id]);
     // uten mottaker skjer ingenting ekstra
     expect((await kit.providers.list(A, { provider })).map((r) => r.verification_id)).toEqual([technical.verification_id]);
+  });
+
+  it("en rad som ikke lar seg tolke meldes uten verdi: kun en GYLDIG verifiserings-id følger med, aldri en vilkårlig tekst eller et annet datatypefelt (rader fra en etterlignet pool)", async () => {
+    const validId = `pver_${"a".repeat(26)}`;
+    const raws: Array<Record<string, unknown>> = [
+      { verification_id: validId, status: "approved" },
+      { verification_id: "ikke-en-id med mellomrom", status: "approved" },
+      { verification_id: `PVER_${"a".repeat(26)}`, status: "approved" },
+      { verification_id: 42, status: "approved" },
+      { status: "approved" }
+    ];
+    const fakePool = {
+      connect: async () => ({
+        query: async (sql: string) => (/FROM provider_verifications/.test(sql) ? { rows: raws, rowCount: raws.length } : { rows: [], rowCount: 0 }),
+        release: () => undefined
+      })
+    } as unknown as import("pg").Pool;
+    const reports: Array<{ verification_id: string | null }> = [];
+    const svc = new ProviderVerificationService(fakePool, { onInvalid: (r) => void reports.push(r) });
+    expect(await svc.list("tenant-fake")).toEqual([]);
+    expect(reports).toEqual([{ verification_id: validId }, { verification_id: null }, { verification_id: null }, { verification_id: null }, { verification_id: null }]);
+    expect(JSON.stringify(reports)).not.toContain("mellomrom");
   });
 
   it("en forgiftet frist leses som utløpt (fail closed)", async () => {

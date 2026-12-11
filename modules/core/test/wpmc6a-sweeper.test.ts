@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConnectionReasonCode } from "@jarvis/contracts";
-import { ConnectionRegistry, ConnectionRegistryError, ConnectionSweeper, type ConnectionChange, type ConnectionInvalidReport, type SweepOutcome } from "../src/index.ts";
+import { ConnectionRegistry, ConnectionRegistryError, ConnectionSweeper, ProviderVerificationService, type ConnectionChange, type ConnectionInvalidReport, type SweepOutcome } from "../src/index.ts";
 import { ACTOR, ConnectionsKit } from "./support/connections-db.ts";
 
 /**
@@ -218,6 +218,63 @@ describe("D: provider-verifiseringer utløper", () => {
   });
 });
 
+describe("D2: fritak og feil ved utløp av provider-verifiseringer", () => {
+  it("fritatt (waived) med passert frist -> expired (utløpt = sperrer igjen), akkurat som godkjent; en frist frem i tid røres ikke", async () => {
+    const t = await freshTenant();
+    await kit.providers.seedForOrganization(t, ["prov_wexp", "prov_wok"], ACTOR);
+    for (const [provider, days] of [["prov_wexp", 1], ["prov_wok", 60]] as const) {
+      for (const row of await kit.providers.list(t, { provider })) await kit.providers.waive(t, row.verification_id, ACTOR, `doc:waiver-${row.kind}`, new Date(kit.clock.getTime() + days * DAY));
+    }
+    expect((await kit.providers.list(t, { provider: "prov_wexp" })).map((r) => r.status)).toEqual(["waived", "waived"]);
+    expect(await kit.providers.blocks(t, "prov_wexp", "ai_data_egress")).toEqual({ blocked: false });
+    const originalClock = kit.clock;
+    kit.clock = new Date(originalClock.getTime() + 2 * DAY);
+    try {
+      expect(outcomeOf(await sweeper.sweepTenant(t))).toEqual({ ...ZERO, scanned: 0, provider_verifications_expired: 2 });
+      expect((await kit.providers.list(t, { provider: "prov_wexp" })).map((r) => r.status)).toEqual(["expired", "expired"]);
+      expect((await kit.providers.list(t, { provider: "prov_wok" })).map((r) => r.status)).toEqual(["waived", "waived"]);
+      expect(await kit.providers.blocks(t, "prov_wexp", "ai_data_egress")).toEqual({ blocked: true, reason: "expired" });
+      expect(outcomeOf(await sweeper.sweepTenant(t))).toEqual({ ...ZERO, scanned: 0 });
+    } finally {
+      kit.clock = originalClock;
+    }
+  });
+
+  it("en feil ved utløp av provider-verifiseringer er SYNLIG: failed telles (én rad som feiler, og en feil ved lesingen), oppsummeringen er DENY med sweep_partial, og de andre radene utløper likevel", async () => {
+    const t = await freshTenant();
+    await kit.providers.seedForOrganization(t, ["prov_f1", "prov_f2"], ACTOR);
+    await kit.passProvider(t, "prov_f1", new Date(kit.clock.getTime() + DAY));
+    await kit.passProvider(t, "prov_f2", new Date(kit.clock.getTime() + DAY));
+    class FlakyExpire extends ProviderVerificationService {
+      override async expire(tenantId: string, verificationId: string, actor: string, correlation?: string) {
+        const row = await this.get(tenantId, verificationId);
+        if (row?.provider === "prov_f1" && row.kind === "legal") throw new Error("boom");
+        return super.expire(tenantId, verificationId, actor, correlation);
+      }
+    }
+    class UnreadableList extends ProviderVerificationService {
+      override async list(): Promise<never> {
+        throw new Error("down");
+      }
+    }
+    const originalClock = kit.clock;
+    kit.clock = new Date(originalClock.getTime() + 2 * DAY);
+    try {
+      const partial = new ConnectionSweeper(kit.db.admin, kit.registry, new FlakyExpire(kit.db.admin, { now: () => kit.clock }), { now: () => kit.clock });
+      expect(outcomeOf(await partial.sweepTenant(t))).toEqual({ ...ZERO, scanned: 0, provider_verifications_expired: 3, failed: 1 });
+      const swept = await kit.auditRows(t, "connection.swept");
+      expect(swept.at(-1)).toMatchObject({ decision: "DENY", reason: "sweep_partial" });
+      expect(swept.at(-1)!.payload).toMatchObject({ provider_verifications_expired: 3, failed: 1 });
+      expect((await kit.providers.list(t, { provider: "prov_f1" })).map((r) => [r.kind, r.status])).toEqual([["legal", "passed"], ["technical", "expired"]]);
+      const unreadable = new ConnectionSweeper(kit.db.admin, kit.registry, new UnreadableList(kit.db.admin), { now: () => kit.clock });
+      expect(outcomeOf(await unreadable.sweepTenant(t))).toEqual({ ...ZERO, scanned: 0, failed: 1 });
+      expect((await kit.auditRows(t, "connection.swept")).at(-1)).toMatchObject({ decision: "DENY", reason: "sweep_partial" });
+    } finally {
+      kit.clock = originalClock;
+    }
+  });
+});
+
 describe("E: avgrensning, ugyldige rader og feil på én rad", () => {
   it("limit avgrenser antall rader per kjøring (truncated) og velger deterministisk de første etter id", async () => {
     const t = await freshTenant();
@@ -245,6 +302,30 @@ describe("E: avgrensning, ugyldige rader og feil på én rad", () => {
     const swept = await kit.auditRows(t, "connection.swept");
     expect(swept[0]).toMatchObject({ decision: "DENY", reason: "swept" });
     expect(swept[0]!.payload).toMatchObject({ unreadable: 1, suspended: 1 });
+  });
+
+  it("en tenant med KUN en uleselig rad (ingen endringer, ingen feil) gir likevel en oppsummering: revisjon DENY og signal, så ikke-nådde rader aldri er stille", async () => {
+    const t = await freshTenant();
+    const bad = await kit.active({ tenant_id: t });
+    await kit.poison(bad.connection_id, "created_at = 'infinity'");
+    const signalsBefore = kit.signals.signals.filter((s) => s.tenant_id === t && s.kind === "swept").length;
+    expect(outcomeOf(await sweeper.sweepTenant(t))).toEqual({ ...ZERO, scanned: 0, unreadable: 1 });
+    const swept = await kit.auditRows(t, "connection.swept");
+    expect(swept).toHaveLength(1);
+    expect(swept[0]).toMatchObject({ decision: "DENY", reason: "swept" });
+    expect(swept[0]!.payload).toMatchObject({ scanned: 0, unreadable: 1, failed: 0 });
+    expect(kit.signals.signals.filter((s) => s.tenant_id === t && s.kind === "swept")).toHaveLength(signalsBefore + 1);
+  });
+
+  it("en ugyldig klokke gir en HØYLYTT feil (RangeError) og ingen endringer, aldri en stille «ok»; sveipet over alle tenanter teller den tenanten som feilet", async () => {
+    const t = await freshTenant();
+    const row = await kit.active({ tenant_id: t });
+    const broken = new ConnectionSweeper(kit.db.admin, kit.registry, kit.providers, { now: () => new Date(Number.NaN) });
+    await expect(broken.sweepTenant(t)).rejects.toThrow(RangeError);
+    expect((await kit.registry.get(t, row.connection_id))!.status).toBe("active");
+    expect(await kit.auditCount(t, "connection.swept")).toBe(0);
+    expect((await broken.sweepAll(200)).failed_tenants).toBeGreaterThanOrEqual(1);
+    expect(outcomeOf(await sweeper.sweepTenant(t))).toEqual({ ...ZERO, scanned: 1 });
   });
 
   it("en uventet feil på ÉN rad stopper aldri de andre (failed telles, oppsummering sweep_partial); en ulovlig overgang er skipped", async () => {
