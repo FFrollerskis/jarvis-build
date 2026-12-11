@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import {
-  CONNECTION_ACTOR_RE, CONNECTION_CORRELATION_RE, PROVIDER_EVIDENCE_REF_RE, PROVIDER_GATED_FUNCTIONS, PROVIDER_SLUG_RE, PROVIDER_VERIFICATION_KINDS, providerVerificationBlocks, providerVerificationEventTypeFor,
+  CONNECTION_ACTOR_RE, CONNECTION_CORRELATION_RE, PROVIDER_EVIDENCE_REF_RE, PROVIDER_GATED_FUNCTIONS, PROVIDER_SLUG_RE, PROVIDER_VERIFICATION_ID_RE, PROVIDER_VERIFICATION_KINDS, providerVerificationBlocks, providerVerificationEventTypeFor,
   providerVerificationReasonAllowed, type ProviderBlockDecision, type ProviderGatedFunction, type ProviderVerificationKind, type ProviderVerificationReasonCode, type ProviderVerificationRow, type ProviderVerificationStatus
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
@@ -70,18 +70,27 @@ export async function seedProviderOnClient(client: pg.PoolClient, input: SeedPro
   return created;
 }
 
+/** Meldingen om en verifiseringsrad som ikke lot seg tolke i en liste (kun id når den selv er en gyldig id; aldri en verdi). */
+export interface ProviderVerificationInvalidReport {
+  readonly verification_id: string | null;
+}
+
 export interface ProviderVerificationServiceOptions {
   readonly now?: () => Date;
   readonly newId?: () => string;
+  /** Kalles for hver rad `list` hoppet over fordi den ikke lot seg tolke (en feil i mottakeren svelges: en teller kan aldri velte en lesing). */
+  readonly onInvalid?: (report: ProviderVerificationInvalidReport) => void;
 }
 
 export type ProviderVerificationChange = { readonly row: ProviderVerificationRow; readonly changed: boolean };
 
 export class ProviderVerificationService {
   private readonly now: () => Date;
+  private readonly onInvalid: ((report: ProviderVerificationInvalidReport) => void) | undefined;
 
   constructor(private readonly pool: pg.Pool, options: ProviderVerificationServiceOptions = {}) {
     this.now = options.now ?? (() => new Date());
+    this.onInvalid = options.onInvalid;
   }
 
   /**
@@ -157,7 +166,8 @@ export class ProviderVerificationService {
           const row = toProviderVerificationRow(raw);
           if (filter.provider === undefined || row.provider === filter.provider) rows.push(row);
         } catch {
-          // en rad som ikke lar seg tolke hoppes over (den velter aldri hele listen); evaluatoren behandler uten gyldig rad provideren som ikke godkjent
+          // en rad som ikke lar seg tolke hoppes over (den velter aldri hele listen) og meldes; evaluatoren behandler den som en SPERRENDE syntetisk rad (`rowsForEvaluation`)
+          this.reportInvalid(raw);
         }
       }
       return rows;
@@ -189,14 +199,31 @@ export class ProviderVerificationService {
    * gjennom på bekostning av en rad som ikke kan leses.
    */
   async blocks(tenantId: string, provider: string, fn: ProviderGatedFunction, now: Date = this.now()): Promise<ProviderBlockDecision> {
-    const rows = await withTenantTransaction(this.pool, tenantId, async (client) => {
-      const res = await client.query(`SELECT ${PROVIDER_VERIFICATION_COLUMNS} FROM provider_verifications WHERE tenant_id = $1 AND provider = $2 ORDER BY kind`, [tenantId, provider]);
-      return parseProviderRowsForEvaluation(tenantId, res.rows as Record<string, unknown>[], [provider]).rows;
-    });
+    const { rows } = await this.rowsForEvaluation(tenantId, provider);
     return providerVerificationBlocks(rows, { tenant_id: tenantId, provider, fn, now });
   }
 
+  /**
+   * Radene en EVALUERING ser for provideren (samme som gatewayens leser): en rad som ikke lar seg tolke er erstattet av en sperrende syntetisk rad, og `unreadable` teller dem. Brukes av `blocks` og av eier-CLI-ens forhåndsvisning av hva gatewayen avgjør.
+   */
+  async rowsForEvaluation(tenantId: string, provider: string): Promise<{ readonly rows: ProviderVerificationRow[]; readonly unreadable: number }> {
+    return withTenantTransaction(this.pool, tenantId, async (client) => {
+      const res = await client.query(`SELECT ${PROVIDER_VERIFICATION_COLUMNS} FROM provider_verifications WHERE tenant_id = $1 AND provider = $2 ORDER BY kind`, [tenantId, provider]);
+      return parseProviderRowsForEvaluation(tenantId, res.rows as Record<string, unknown>[], [provider]);
+    });
+  }
+
   // ---------------------------------------------------------------------------------------------------------------------------------------------- internt
+
+  private reportInvalid(raw: Record<string, unknown>): void {
+    if (this.onInvalid === undefined) return;
+    const id = raw["verification_id"];
+    try {
+      this.onInvalid({ verification_id: typeof id === "string" && PROVIDER_VERIFICATION_ID_RE.test(id) ? id : null });
+    } catch {
+      // en teller/logg kan aldri velte en lesing
+    }
+  }
 
   private checkActor(actor: string, correlation: string | undefined): void {
     if (typeof actor !== "string" || !CONNECTION_ACTOR_RE.test(actor) || valueLike(actor)) throw new ProviderVerificationError("actor_invalid");

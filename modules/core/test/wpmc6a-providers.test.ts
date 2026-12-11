@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PROVIDER_VERIFICATION_STATUSES, PROVIDER_VERIFICATION_TRANSITIONS, type ProviderVerificationRow, type ProviderVerificationStatus } from "@jarvis/contracts";
-import { ProviderVerificationError, seedProviderOnClient, withTenantTransaction } from "../src/index.ts";
+import { ProviderVerificationError, ProviderVerificationService, seedProviderOnClient, withTenantTransaction } from "../src/index.ts";
 import { ACTOR, ConnectionsKit } from "./support/connections-db.ts";
 
 /**
@@ -283,6 +283,30 @@ describe("E: tolerant lesing og samtidighet", () => {
     await kit.passProvider(A, other.provider);
     expect(await kit.providers.blocks(A, other.provider, "ai_data_egress")).toEqual({ blocked: false });
     await expect(kit.providers.get(A, legal.verification_id)).rejects.toThrow();
+  });
+
+  it("rowsForEvaluation gir de SAMME radene som evaluatoren ser (en rad som ikke lar seg tolke er en sperrende syntetisk rad og telles), og list melder hver rad den hoppet over (kun id, aldri en verdi); en mottaker som kaster velter ingenting", async () => {
+    const { provider, legal, technical } = await seeded();
+    await kit.passProvider(A, provider);
+    const clean = await kit.providers.rowsForEvaluation(A, provider);
+    expect(clean.unreadable).toBe(0);
+    expect(clean.rows.map((r) => r.verification_id).sort()).toEqual([legal.verification_id, technical.verification_id].sort());
+    await kit.txn((cl) => cl.query("UPDATE provider_verifications SET status_changed_at = 'infinity' WHERE verification_id = $1", [legal.verification_id]), true);
+    const reports: Array<{ verification_id: string | null }> = [];
+    const reporting = new ProviderVerificationService(kit.db.admin, { now: () => kit.clock, onInvalid: (r) => void reports.push(r) });
+    expect((await reporting.list(A, { provider })).map((r) => r.verification_id)).toEqual([technical.verification_id]);
+    // list leser hele tenantens rader (provider-filteret gjelder etter tolkingen): en rad som ikke lar seg tolke kan ikke avgjøres å høre til en bestemt provider, så ALLE slike rader i tenanten meldes (også fra tidligere tester i samme tenant)
+    expect(reports.map((r) => r.verification_id)).toContain(legal.verification_id);
+    expect(reports.every((r) => r.verification_id === null || /^pver_[a-z2-7]{26}$/.test(r.verification_id))).toBe(true);
+    const broken = await kit.providers.rowsForEvaluation(A, provider);
+    expect(broken.unreadable).toBe(1);
+    expect(broken.rows).toHaveLength(2);
+    expect(broken.rows.filter((r) => r.status === "failed" && r.created_by === "system:unreadable")).toHaveLength(1);
+    // en mottaker som kaster velter aldri en lesing
+    const throwing = new ProviderVerificationService(kit.db.admin, { now: () => kit.clock, onInvalid: () => { throw new Error("sink_down"); } });
+    expect((await throwing.list(A, { provider })).map((r) => r.verification_id)).toEqual([technical.verification_id]);
+    // uten mottaker skjer ingenting ekstra
+    expect((await kit.providers.list(A, { provider })).map((r) => r.verification_id)).toEqual([technical.verification_id]);
   });
 
   it("en forgiftet frist leses som utløpt (fail closed)", async () => {
