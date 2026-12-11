@@ -142,6 +142,16 @@ describe("A: bruksfeil avvises FORAN databasen (exit 2, poolen aldri rort)", () 
     });
   }
 
+  it("et argument uten -- har sin egen melding (uventet argument), og et ukjent flagg gjengis ikke men lister de gyldige", async () => {
+    const stray = await usage(["list", "--tenant", A, "extra"]);
+    expect(stray.code).toBe(2);
+    expect(stray.err).toContain("uventet argument (flagg starter med --)");
+    expect(stray.err).not.toContain("ukjent flagg");
+    const unknownFlag = await usage(["list", "--tenant", A, "--feil", "x"]);
+    expect(unknownFlag.err).toContain("ukjent flagg for list (gyldige:");
+    expect(unknownFlag.err).not.toContain("--feil");
+  });
+
   it("en feil verdi gjentas aldri i meldingen (en verdi-lignende tekst i --label/--connector/--provider/--providers/--evidence/--secret-ref/--person echoes ikke)", async () => {
     for (const flag of ["--label", "--connector", "--provider", "--secret-ref", "--person", "--data-class"]) {
       const argv = base().includes(flag) ? replace(base(), flag, tokenLike) : [...base(), flag, tokenLike];
@@ -547,6 +557,62 @@ describe("D: nodbrems for hele organisasjonen (suspend-all / revoke-all, --confi
   });
 });
 
+describe("D2: en uventet feil på ÉN tilkobling i en nødbrems er aldri «ok» (exit 3), i dry-run og ved utførelse", () => {
+  /** En pool som sabotasjerer de nummererte `connect`-kallene (fra 1; dry-run og utførelse deler telleren): kall 1 = listen, deretter én per tilkobling. */
+  function flakyPool(failOn: readonly number[]): { pool: import("pg").Pool; connects: () => number } {
+    let n = 0;
+    const pool = new Proxy(kit.db.admin, {
+      get(target, prop) {
+        if (prop === "connect") {
+          return async (...args: unknown[]) => {
+            n += 1;
+            if (failOn.includes(n)) throw new Error("db_down");
+            return (target.connect as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+          };
+        }
+        const value = Reflect.get(target, prop, target) as unknown;
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      }
+    });
+    return { pool: pool as unknown as import("pg").Pool, connects: () => n };
+  }
+  const twoPending = async (): Promise<{ tenant: string; ids: string[] }> => {
+    const tenant = await freshTenant();
+    return { tenant, ids: [await registerVia({}, tenant), await registerVia({}, tenant)] };
+  };
+
+  it("dry-run: en rad som feiler gir exit 3 og vurderingen sier FEILET (uten --confirm skrives ingenting uansett)", async () => {
+    const { tenant, ids } = await twoPending();
+    const probe = flakyPool([2]);
+    const res = await cli(["suspend-all", "--tenant", tenant, "--reason", "owner_decision"], { pool: probe.pool });
+    expect(res.code, res.out + res.err).toBe(3);
+    expect(res.out).toContain("1 FEILET");
+    expect(res.out).toContain("vurdering:");
+    for (const id of ids) expect(await statusOf(id)).toBe("pending");
+  });
+
+  it("dry-run som selv feiler stopper utførelsen: exit 3 og INGEN skriving, også med riktig --confirm (en uventet feil i forhåndsvisningen er aldri grunnlag for å utføre)", async () => {
+    const { tenant, ids } = await twoPending();
+    const probe = flakyPool([2]);
+    const res = await cli(["suspend-all", "--tenant", tenant, "--reason", "owner_decision", "--confirm", tenant], { pool: probe.pool });
+    expect(res.code, res.out + res.err).toBe(3);
+    expect(res.out).not.toContain("Utført:");
+    expect(probe.connects()).toBe(3);
+    for (const id of ids) expect(await statusOf(id)).toBe("pending");
+  });
+
+  it("utførelse: en rad som feiler (etter en ren dry-run) gir exit 3 med FEILET i meldingen, og den andre raden er endret (én feil stopper ikke resten)", async () => {
+    const { tenant, ids } = await twoPending();
+    // dry-run: kall 1 (liste), 2 og 3 (rader); utførelse: kall 4 (liste), 5 (første rad feiler) og 6 (andre rad)
+    const probe = flakyPool([5]);
+    const res = await cli(["suspend-all", "--tenant", tenant, "--reason", "owner_decision", "--confirm", tenant], { pool: probe.pool });
+    expect(res.code, res.out + res.err).toBe(3);
+    expect(res.out).toContain("Utført: 2 levende tilkoblinger traff filteret, 1 endret");
+    expect(res.out).toContain("1 FEILET");
+    expect((await Promise.all(ids.map(statusOf))).sort()).toEqual(["pending", "suspended"]);
+  });
+});
+
 describe("E: sveip (periodisk gjennomgang)", () => {
   async function sweepSetup(): Promise<{ t: string; delegatedId: string; degradedId: string }> {
     const t = await freshTenant();
@@ -906,6 +972,16 @@ describe("G: les - status, list og show", () => {
     expect(expired.out).toContain("klasse B (skriving): NEKTET (provider_verification_blocked)");
   });
 
+  it("show for ai_provider med LAV sensitivitet viser ingen provider-verifisering (den er ikke underlagt den), og raden er ikke sperret av manglende verifisering", async () => {
+    const t = await freshTenant();
+    const row = await kit.registry.register({ tenant_id: t, environment: "prod", mode: "ai_provider", connector_id: "openai", account_label: kit.label(), data_class: "PUBLIC_OR_LOW_SENSITIVITY" }, ACTOR);
+    const res = await cli(["show", "--tenant", t, "--connection", row.connection_id]);
+    expect(res.code, res.err).toBe(0);
+    expect(res.out).not.toContain("provider-verifisering for");
+    expect(res.out).not.toContain("INGEN RADER");
+    expect(res.out).toContain("klasse A (lesing): tillatt");
+  });
+
   it("show for en delegert tilkobling sier at tilgangen avhenger av medlemskap og organisasjon (leses per kall) i stedet for a gjette", async () => {
     const t = await freshTenant();
     const person = await kit.member(t);
@@ -980,6 +1056,32 @@ describe("H: rader som ikke lar seg tolke, terminalSafe og ingen verdier", () =>
     const withNul = await cli(["list", "--tenant", `tenant-a${String.fromCharCode(0)}x`]);
     expect(withNul.code).toBe(3);
     for (const line of `${withNul.out}\n${withNul.err}`.split("\n")) expect(hasControlOrBidi(line)).toBe(false);
+    // feilkanalen er like trygg som utskriftskanalen: en bekreftelse som ikke stemmer gjengir den forventede verdien (her en tenant med et retningstegn) renset
+    const wrongConfirm = await cli(["suspend-all", "--tenant", bidi, "--reason", "owner_decision", "--confirm", "feil"]);
+    expect(wrongConfirm.code).toBe(2);
+    expect(wrongConfirm.err).toContain("--confirm må være NØYAKTIG tenant-x\\u{202e}dcba");
+    for (const line of wrongConfirm.err.split("\n")) expect(hasControlOrBidi(line)).toBe(false);
+  });
+
+  it("en uventet databasefeil gjengis kun REDIGERT (en verdi-lignende tekst i feilmeldingen kommer aldri ut), og ingenting er endret", async () => {
+    const t = await freshTenant();
+    const id = await registerVia({}, t);
+    // en token-form sentralen kjenner (GitHub), satt sammen ved kjøring så kildefilen ikke inneholder en hemmelighetslignende tekst
+    const leaky = ["gh", "p_", "Abcdefghijklmnopqrstuvwxyz0123456789"].join("");
+    const failing = new Proxy(kit.db.admin, {
+      get(target, prop) {
+        if (prop === "connect") return async () => { throw new Error(`connection to ${leaky} refused`); };
+        const value = Reflect.get(target, prop, target) as unknown;
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      }
+    }) as unknown as import("pg").Pool;
+    const res = await cli(["suspend", "--tenant", t, "--connection", id, "--reason", "owner_decision"], { pool: failing });
+    expect(res.code).toBe(3);
+    expect(res.err).toContain("avvist:");
+    expect(res.err).toContain("ingenting er endret");
+    expect(`${res.out}\n${res.err}`).not.toContain(leaky);
+    expect(res.err).toContain("[REDACTED:github_token]");
+    expect(await statusOf(id)).toBe("pending");
   });
 
   it("ingen kommando skriver en hemmelighetsverdi, lokator eller leverandortekst: hele utskriften fra en full runde er fri for lokatormonsteret og for verdi-lignende rader", async () => {

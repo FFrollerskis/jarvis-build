@@ -7,6 +7,7 @@ import { ConnectionAccessGate } from "@jarvis/core";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ToolGateway, type ToolDefinition, type ToolTransport } from "@jarvis/tool-gateway";
 import { ACTOR, ConnectionsKit } from "../../../modules/core/test/support/connections-db.ts";
+import { testCatalog } from "../../../modules/core/test/support/connections-fakes.ts";
 import { CONNECTIONS_OFF, ConnectionsConfigError, assertConnectionsConfig, connectionsOrExit, loggingConnectionSignalSink, standardProcessCaches, startConnections } from "../src/connections-wiring.ts";
 
 /**
@@ -193,6 +194,39 @@ describe("D: observe og enforce mot ekte Postgres", () => {
     expect(() => rt.attachCaches(standardProcessCaches({ health: new Map() }))).toThrow("invalidation_sink_duplicate");
   });
 
+  it("en rad som ikke lar seg tolke logges høyst én gang per rad og time (ikke per kall), kun med id, art og kolonnenavn", async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const tenant = "tenant-wire-inv";
+    await kit.addTenant(tenant);
+    const row = await kit.active({ tenant_id: tenant });
+    await kit.poison(row.connection_id, "created_at = 'infinity'");
+    const rt = await startConnections({ pool: kit.db.app, processKind: "api", env: { [FLAG]: "observe", JARVIS_ENV: "prod" }, log: (l) => lines.push(l), catalog: testCatalog() });
+    rt.dispose();
+    const request = { tenant_id: tenant, person_id: "person-1", tool_id: "slack", action: "send", action_class: "B", credential_ref: "JARVIS_SLACK_BOT_TOKEN", correlation: {} };
+    for (let i = 0; i < 3; i += 1) await rt.gateway.connections!.evaluate(request as never);
+    const reported = lines.filter((l) => l["msg"] === "mc_connections_row_invalid" && l["connection_id"] === row.connection_id);
+    expect(reported).toEqual([{ msg: "mc_connections_row_invalid", connection_id: row.connection_id, kind: "row_invalid", columns: [] }]);
+  });
+
+  it("standardloggeren (uten oppgitt log) skriver nøyaktig én strukturert linje uten miljøvariabler", async () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const probeName = "MC6A_WIRING_PROBE";
+    const prior = process.env[probeName];
+    process.env[probeName] = ["probe", "value", "4f3a9c"].join("-");
+    try {
+      const catalog = testCatalog();
+      const rt = await startConnections({ pool: kit.db.app, processKind: "worker", env: { [FLAG]: "observe", JARVIS_ENV: "dev" }, catalog });
+      rt.dispose();
+      expect(spy).toHaveBeenCalledTimes(1);
+      const text = String(spy.mock.calls[0]![0]);
+      expect(JSON.parse(text)).toEqual({ msg: "mc_connections_enabled", mode: "observe", environment: "dev", process: "worker", connectors: catalog.entries.size });
+      expect(text).not.toContain("probe-value");
+    } finally {
+      if (prior === undefined) delete process.env[probeName];
+      else process.env[probeName] = prior;
+    }
+  });
+
   it("signalmottakeren logger kun faste koder og id-er (en strukturert linje per signal), og en feil i den endrer aldri noe", () => {
     const lines: Array<Record<string, unknown>> = [];
     const sink = loggingConnectionSignalSink((l) => lines.push(l));
@@ -253,5 +287,31 @@ describe("E: ende til ende", () => {
     expect(lines.filter((l) => l["msg"] === "connection_signal" && l["kind"] === "would_deny")).toHaveLength(1);
     enforce.rt.dispose();
     observe.rt.dispose();
+  });
+});
+
+// Etter E: hendelsene her ligger i vinduet til en poller som startes senere (E teller hendelser nøyaktig), så denne gruppen står sist.
+describe("F: start() starter køen periodisk, og dispose() stopper den", () => {
+  it("en tilbakekalling nås av cache-sinkene uten at noen kaller pollOnce, og etter dispose() nås ingenting mer", async () => {
+    const calls: Array<[string, string | undefined]> = [];
+    const tenant = `${T}-poll`;
+    await kit.addTenant(tenant);
+    const rt = await startConnections({ pool: kit.db.app, processKind: "api", env: { [FLAG]: "observe", JARVIS_ENV: "prod" }, log: () => undefined, pollIntervalMs: 20 });
+    rt.attachCaches({ identity: { invalidateTenant: (id, environment) => { calls.push([id, environment]); return 0; } } });
+    rt.start();
+    try {
+      const row = await kit.active({ tenant_id: tenant });
+      await kit.registry.revoke(tenant, row.connection_id, "leak", ACTOR);
+      const deadline = Date.now() + 8_000;
+      while (calls.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+      expect(calls).toContainEqual([tenant, "prod"]);
+    } finally {
+      rt.dispose();
+    }
+    const seen = calls.length;
+    const later = await kit.active({ tenant_id: tenant });
+    await kit.registry.revoke(tenant, later.connection_id, "leak", ACTOR);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(calls.length).toBe(seen);
   });
 });

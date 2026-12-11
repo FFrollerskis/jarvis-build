@@ -11,6 +11,16 @@ const target = (over: Partial<ConnectionInvalidationTarget> = {}): ConnectionInv
   tenant_id: "tenant-a", connection_id: "conn_" + "a".repeat(26), environment: "prod", connector_id: "slack", mode: "organization_owned", to_status: "revoked", reason: "leak", tool_ids: ["slack"], secret_ref_id: null, ...over
 });
 
+describe("A0: sinknavnene er en lukket, pinnet liste (de står i revisjon og logg)", () => {
+  it("navnene er nøyaktig disse, og de brukes av hver sin sink", () => {
+    expect([IDENTITY_CACHE_SINK, OAUTH_TOKEN_CACHE_SINK, CONNECTOR_HEALTH_CACHE_SINK, GITHUB_TOKEN_CACHE_SINK]).toEqual(["identity_cache", "oauth_token_cache", "connector_health_cache", "github_token_cache"]);
+    expect(identityCacheSink({ invalidateTenant: () => 0 }).name).toBe("identity_cache");
+    expect(oauthTokenCacheSink(() => 0).name).toBe("oauth_token_cache");
+    expect(connectorHealthCacheSink(new Map()).name).toBe("connector_health_cache");
+    expect(githubTokenCacheSink({ invalidate: () => undefined }).name).toBe("github_token_cache");
+  });
+});
+
 describe("A: hver sink", () => {
   it("identity_cache: tenant og miljø (hele tenanten når miljøet er ukjent), uten returverdi", () => {
     const calls: unknown[][] = [];
