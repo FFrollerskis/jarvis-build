@@ -12,7 +12,7 @@ import {
   SUCCESSION_APPROVAL_WINDOW_S, SUCCESSION_AUDIT_TYPES, SUCCESSION_CAPABILITIES, SUCCESSION_CAPABILITY_DEFAULT_DAYS, SUCCESSION_CAPABILITY_MAX_DAYS, SUCCESSION_CHECK_CODES, SUCCESSION_COOLING_OFF_DEFAULT_S, SUCCESSION_COOLING_OFF_FLOOR_S,
   SUCCESSION_MIN_CUSTODIANS, SUCCESSION_PROOF_KINDS, SUCCESSION_TRIGGERS, companyLockConfigProblems, companyLockMode, recoveryConfigProblems, recoveryMode
 } from "@jarvis/contracts";
-import { RECOVERY_ATTEMPT_RETENTION_HOURS } from "@jarvis/core";
+import { COMPANY_LOCK_HEALTH_SIGNAL_INTERVAL_MS, RECOVERY_ATTEMPT_RETENTION_HOURS, RECOVERY_IDP_TIMEOUT_MS } from "@jarvis/core";
 
 /**
  * WP-MC4b: dokumentvakt for `docs/runbooks/WPMC4B_COMPANY_LOCK_RECOVERY.md`. Runbooken er en del av leveransen (modell, tabeller, flagg, utrulling AV -> observe -> enforce, NAS-trinn, angrepstre, rollback, ærlig NOT VERIFIED/DEFERRED/PARTIAL) og skal ikke råtne:
@@ -275,7 +275,7 @@ describe("dokumentet følger koden", () => {
     expect(text).toContain(`| uautentisert (\`unauthenticated_web\`) | ${limits.per_subject.max} per døgn (kun uautentiserte forsøk) | ${limits.per_source.max} per time | ${limits.per_tenant.max} per time | ${limits.platform.max} starter per time (i prosessen) | ${limits.floor_pause_s} s |`);
     expect(text).toContain(`| autentisert sesjon | ingen (kvoten kan ikke brennes av en uautentisert part) | ${limits.per_source.max} per time per sesjon | ingen | ingen | ${limits.floor_pause_s} s |`);
     expect(text).toContain("| operatør (`operator_cli`) og succession | UNNTATT |");
-    expect(text).toContain(`høyst \`record_cap\` (${limits.per_tenant.record_cap}) rader per tenant og klasse i timen`);
+    expect(text).toContain(`høyst \`record_cap\` (${limits.per_tenant.record_cap}) rader per tenant, klasse og kategori i timen`);
     expect(text).toContain(`sveipet sletter rader eldre enn ${RECOVERY_ATTEMPT_RETENTION_HOURS} timer`);
     expect(limits.per_subject.window_s).toBe(DAY_S);
     expect(limits.per_source.window_s).toBe(3600);
@@ -350,6 +350,39 @@ describe("dokumentet følger koden", () => {
     for (const file of ["packages/contracts/src/company-lock.ts", "packages/contracts/src/recovery.ts", "apps/api/src/company-lock-wiring.ts", "apps/api/src/recovery-wiring.ts"]) {
       expect(read(file), file).not.toMatch(/from "\.\/security-events|from "\.\.\/.*security-event-recorder|SecurityEventRecorder/);
     }
+  });
+
+  it("fiks-runde 2: dokumentet sier det delta-reviewene ba om, og tallene er kodens (minstekrav til autentisert start, ærlig note om uautentisert selvbetjening, SOURCE_KEY som utrullingstrinn, låsrekkefølgen i 168 med forhåndsbygging, døde rader, prompt-vernet også for standard, same_slot, IdP-fristen, struping)", () => {
+    const recovery = section(6);
+    for (const t of [
+      "operatør-, succession- og autentisert (>= `active`, `trusted` enhet) start nedgraderer ved start", "`403 {\"error\": \"step_up_required\"}`", "**Hva kvotene IKKE kan (fiks-runde 2, A-M1, ærlig):**", "kan likevel nektes av en tredjepart som kjenner (tenant, person)",
+      "Offerets egen start mens en ubekreftet rad fra en angriper er åpen", "STILLE `already_open`", "`same_slot`", "ALL varsling går i bakgrunnen", "en SUSPENDERT, ikke startet eller utløpt eier", "`expired`", "FRIST på 10 s"
+    ]) expect(recovery, t).toContain(t);
+    expect(RECOVERY_IDP_TIMEOUT_MS).toBe(10_000);
+    expect(COMPANY_LOCK_HEALTH_SIGNAL_INTERVAL_MS).toBe(60_000);
+    const rollout = section(9);
+    for (const t of [
+      "`JARVIS_RECOVERY_SOURCE_KEY` er satt", "nullstilles effektivt ved HVER omstart", "Plattformtelleren (120 starter per time) er ALLTID kun i prosessen", "Låsrekkefølgen i 168", "CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_events_class_d_deny_idx",
+      "CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_events_trust_would_deny_idx", "`indisvalid = true`", "`migration_checksum_mismatch`", "«lag en NY migrasjon»", "IKKE disse to"
+    ]) expect(rollout, t).toContain(t);
+    // SQL-en i forhåndsbyggingen er NØYAKTIG definisjonene i migrasjonen (ellers hopper migreringen over en indeks med et annet innhold)
+    const lock = readdirSync(join(ROOT, "modules/core/src/db/migrations")).find((f) => /^\d+_company_lock_prompt_ledger\.sql$/.test(f)) as string;
+    const migration = read(`modules/core/src/db/migrations/${lock}`);
+    for (const definition of [
+      "audit_events_class_d_deny_idx ON audit_events (tenant_id, person_id, at) WHERE capability_class = 'D' AND decision = 'DENY';", "audit_events_trust_would_deny_idx ON audit_events (tenant_id, device_id, at) WHERE type = 'device.trust_would_deny';"
+    ]) {
+      expect(migration, definition).toContain(`CREATE INDEX IF NOT EXISTS ${definition}`);
+      expect(rollout, definition).toContain(`CREATE INDEX CONCURRENTLY IF NOT EXISTS ${definition}`);
+    }
+    const lockSection = section(3);
+    for (const t of ["**† Døde rader (fiks-runde 2, B-L4; ingen kodeendring):**", "**Hva risikoreglene faktisk fanger (fiks-runde 2, B-L4;", "En kompromittert ENHETSNØKKEL kan alltid lage et ferskt signert grant", "Prompt-vernet (5) er IKKE en del av Company Lock-friksjonen og gjelder også `standard`"]) expect(lockSection, t).toContain(t);
+    expect(section(5)).toContain("Den gjelder ALLE tier, også `standard` og en organisasjon uten tier");
+    expect(section(11)).toContain("høyst ETT per tenant og kode per minutt");
+    expect(section(12)).toContain("Porten har en frist på 10 s under en fullføring");
+    expect(section(15)).toContain("bør klasse D-avslag telles siden siste step-up i stedet for å nulles av et ferskt step-up?");
+    // arbeidslogg og kommentarer som en reviewer pekte på
+    expect(read("apps/api/src/main.ts")).toContain("de fire recovery-rutene (`POST /recovery/request`, `/recovery/confirm`, `/recovery/cancel` og `/recovery/contact/cancel`)");
+    expect(read("docs/security/PROCESSING_INVENTORY.md")).toContain("to engangskoder: en avbruddskode `rct_` og, for en uautentisert start, en bekreftelseskode `rcf_`");
   });
 
   it("§15: forslagene (D, Q, ledger) står i dokumentet og IKKE i de delte dokumentene (de føres av lead)", () => {

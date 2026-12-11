@@ -1701,7 +1701,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...mcMembership.api,
     // WP-MC3 (HF3 MC-3): `POST /session/switch-org` og `GET /me/memberships` finnes KUN med JARVIS_MC_ORG_SESSIONS=true (ellers 404, identisk med main). Tom uten flagget.
     ...orgSessions.api({ devices: deviceService, sessions: sessionService, identity: identityService, grants: grantService, channelBindingMode: authorityDeps.channelBindingMode }),
-    // WP-MC4b (HF3 MC-4 del b): `POST /recovery/request` og `POST /recovery/cancel` finnes KUN med JARVIS_MC_RECOVERY=on (ellers 404, identisk med main). Tom uten flagget.
+    // WP-MC4b (HF3 MC-4 del b): de fire recovery-rutene (`POST /recovery/request`, `/recovery/confirm`, `/recovery/cancel` og `/recovery/contact/cancel`) finnes KUN med JARVIS_MC_RECOVERY=on (ellers 404, identisk med main). Tom uten flagget.
     ...recovery.api(),
     // WP-G3 (D-465): `/vision/*` finnes KUN med JARVIS_VISION_ENABLED=on (ellers 404, identisk med main).
     ...(visionRuntime !== null ? { vision: visionRuntime.api } : {}),
