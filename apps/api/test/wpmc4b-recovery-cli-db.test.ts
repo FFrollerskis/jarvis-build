@@ -4,6 +4,7 @@ import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { recoveryContactSecretKey } from "@jarvis/contracts";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { runRecoveryCli, type RecoveryCliContext } from "../src/recovery-cli.ts";
@@ -14,6 +15,7 @@ import { runRecoveryCli, type RecoveryCliContext } from "../src/recovery-cli.ts"
  */
 const T_A = "tenant-mc4b-cli-a";
 const T_B = "tenant-mc4b-cli-b";
+const T_C = "tenant-mc4b-cli-c";
 const REC_A = "rec-11111111-1111-4111-8111-111111111111";
 const REC_B = "rec-22222222-2222-4222-8222-222222222222";
 let stop: (() => Promise<void>) | undefined;
@@ -27,7 +29,7 @@ beforeAll(async () => {
   admin = new pg.Pool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "postgres", password: "pw" });
   admin.on("error", () => undefined);
   await runMigrations(admin);
-  for (const tenant of [T_A, T_B]) await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [tenant]);
+  for (const tenant of [T_A, T_B, T_C]) await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [tenant]);
   const insert = "INSERT INTO recovery_requests (tenant_id, recovery_id, person_id, kind, initiated_via, cooling_off_s, expires_at, correlation) VALUES ($1, $2, $3, $4, 'operator_cli', 86400, now() + interval '8 days', 'corr-12345678')";
   await admin.query(insert, [T_A, REC_A, "person-cli-a", "lost_device"]);
   await admin.query(insert, [T_B, REC_B, "person-cli-b", "account_recovery"]);
@@ -132,5 +134,81 @@ describe("succession-status (rå SQL mot ekte skjema)", () => {
     expect(text).toMatch(/person-cust-1 audit_read utløper=\S+ aktiv/);
     expect(text).toMatch(/person-cust-1 backup_verify utløper=\S+ TILBAKEKALT/);
     expect(text).toMatch(/person-cust-2 tenant_data_export utløper=\S+ (aktiv|utløpt)/);
+  });
+});
+
+describe("contact-add: valg av plass (fiks-runde 2, B-L2 og CLI03; rå SQL mot ekte skjema)", () => {
+  const CONTACT_PATH = "/recovery/contacts";
+  let seq = 0;
+  /** En kontakt under plass `slot` for personen i en gitt tilstand (innsatt som admin; databasevaktene gjelder). `removedHoursAgo` flytter fjerningstidspunktet bakover (vakten er av kun mens det gjøres). */
+  async function seed(person: string, slot: number, state: "pending_test" | "active" | "pending_change" | "removed", opts: { activate?: boolean; supersedes?: string; removedHoursAgo?: number } = {}): Promise<string> {
+    seq += 1;
+    const id = `rcn-${String(seq).padStart(8, "0")}-0000-4000-8000-000000000000`;
+    const key = recoveryContactSecretKey(T_C, person, slot);
+    if (state === "pending_change") {
+      await admin.query(
+        "INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, state, supersedes_contact_id, change_token_hash, activate_after, created_by) VALUES ($1, $2, $3, 'telegram', $4, $5, 'pending_change', $6, $7, now() + interval '24 hours', 'system:test')",
+        [T_C, id, person, CONTACT_PATH, key, opts.supersedes, "a".repeat(64)]
+      );
+      return id;
+    }
+    await admin.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, 'telegram', $4, $5, 'system:test')", [T_C, id, person, CONTACT_PATH, key]);
+    if (state === "active" || opts.activate === true) await admin.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_C, id]);
+    if (state === "removed") {
+      await admin.query("UPDATE recovery_contacts SET state = 'removed' WHERE tenant_id = $1 AND contact_id = $2", [T_C, id]);
+      if (opts.removedHoursAgo !== undefined) {
+        const client = await admin.connect();
+        try {
+          await client.query("BEGIN");
+          await client.query("ALTER TABLE recovery_contacts DISABLE TRIGGER recovery_contacts_guard");
+          await client.query("UPDATE recovery_contacts SET removed_at = clock_timestamp() - make_interval(hours => $3::int) WHERE tenant_id = $1 AND contact_id = $2", [T_C, id, opts.removedHoursAgo]);
+          await client.query("ALTER TABLE recovery_contacts ENABLE TRIGGER recovery_contacts_guard");
+          await client.query("COMMIT");
+        } catch (err) {
+          await client.query("ROLLBACK").catch(() => undefined);
+          throw err;
+        } finally {
+          client.release();
+        }
+      }
+    }
+    return id;
+  }
+  /** Plassen (0 til 9) `contact-add` (dry-run) velger for personen, eller `null` når kommandoen avviser. */
+  async function chosenSlot(person: string): Promise<number | null> {
+    const result = await run(["contact-add", "--tenant", T_C, "--person", person, "--kind", "telegram"]);
+    const printed = /Kontaktnavn: (RECOVERY_CONTACT_[0-9A-F]{16})/.exec(result.out.join("\n"))?.[1];
+    if (printed === undefined) return null;
+    for (let slot = 0; slot < 10; slot += 1) if (recoveryContactSecretKey(T_C, person, slot) === printed) return slot;
+    return null;
+  }
+
+  it("første ledige plass: ingen kontakter gir plass 0; en ventende (`pending_test`) og en aktiv kontakt opptar sin plass", async () => {
+    expect(await chosenSlot("person-slot-none")).toBe(0);
+    await seed("person-slot-test", 0, "pending_test");
+    expect(await chosenSlot("person-slot-test")).toBe(1);
+    await seed("person-slot-active", 0, "active");
+    expect(await chosenSlot("person-slot-active")).toBe(1);
+  });
+
+  it("(CLI03) en kontakt under BYTTE (`pending_change`) opptar sin plass: aktiv på plass 0 og et ventende bytte på plass 1 gir plass 2", async () => {
+    const active = await seed("person-slot-change", 0, "active");
+    await seed("person-slot-change", 1, "pending_change", { supersedes: active });
+    expect(await chosenSlot("person-slot-change")).toBe(2);
+  });
+
+  it("(B-L2) en kontakt som var aktiv og er FJERNET siste 24 timer opptar plassen sin (en ny registrering er da et bytte, og tjenesten avviser samme plass); etter 24 timer er plassen fri, og en fjernet kontakt som aldri var aktiv opptar ingenting", async () => {
+    await seed("person-slot-removed", 0, "removed", { activate: true });
+    expect(await chosenSlot("person-slot-removed")).toBe(1);
+    await seed("person-slot-old", 0, "removed", { activate: true, removedHoursAgo: 25 });
+    expect(await chosenSlot("person-slot-old")).toBe(0);
+    await seed("person-slot-never", 0, "removed");
+    expect(await chosenSlot("person-slot-never")).toBe(0);
+  });
+
+  it("dry-run skriver ingenting: ingen kontaktrad opprettes av å velge en plass", async () => {
+    const before = Number((await admin.query("SELECT count(*) AS n FROM recovery_contacts WHERE tenant_id = $1", [T_C])).rows[0].n);
+    expect(await chosenSlot("person-slot-dry")).toBe(0);
+    expect(Number((await admin.query("SELECT count(*) AS n FROM recovery_contacts WHERE tenant_id = $1", [T_C])).rows[0].n)).toBe(before);
   });
 });

@@ -181,14 +181,16 @@ export async function runRecoveryCli(argv: readonly string[], rawCtx: RecoveryCl
   }
 
   /**
-   * Kontaktnavnet (avledet av (tenant, person, plass)): oppgitt med `--secret-key` (MÅ være et av de ti avledede navnene), ellers den første plassen som ikke er i bruk av en ventende eller aktiv kontakt. En kontakt under et bytte får dermed alltid en EGEN hemmelighet
+   * Kontaktnavnet (avledet av (tenant, person, plass)): oppgitt med `--secret-key` (MÅ være et av de ti avledede navnene), ellers den første plassen som ikke er i bruk av en ventende eller aktiv kontakt, ELLER av en kontakt som var aktiv og er fjernet siste 24 timer (fiks-runde 2, B-L2: en ny registrering er da et bytte, og tjenesten avviser samme plass: `same_slot`). En kontakt under et bytte får dermed alltid en EGEN hemmelighet
    * (den gamle kontakten beholder sin verdi og kan varsles om byttet). `null` = ingen ledig plass; `"invalid"` = oppgitt navn som ikke er avledet av dette subjektet.
    */
   const resolveContactKey = async (): Promise<string | null | "invalid"> => {
     const person = flags["person"] as string;
     const derived = recoveryContactSecretKeys(tenant as string, person);
     if (flags["secret-key"] !== undefined) return derived.includes(flags["secret-key"]) ? flags["secret-key"] : "invalid";
-    const used = new Set(((await ctx.adminPool.query("SELECT secret_key FROM recovery_contacts WHERE tenant_id = $1 AND person_id = $2 AND state IN ('pending_test', 'pending_change', 'active')", [tenant, person])).rows as Array<{ secret_key: string }>).map((r) => r.secret_key));
+    const used = new Set(((await ctx.adminPool.query(
+      "SELECT secret_key FROM recovery_contacts WHERE tenant_id = $1 AND person_id = $2 AND (state IN ('pending_test', 'pending_change', 'active') OR (state = 'removed' AND activated_at IS NOT NULL AND removed_at > clock_timestamp() - interval '24 hours'))", [tenant, person]
+    )).rows as Array<{ secret_key: string }>).map((r) => r.secret_key));
     return derived.find((key) => !used.has(key)) ?? null;
   };
 

@@ -9,6 +9,7 @@ import {
   type RecoveryRecipientResult
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
+import { USABLE_MEMBER_PT_SQL } from "./recovery-approver-facts.ts";
 import { CHANNEL_FAILURE_CODES, RedactedValue, type AlertChannelConfigSource, type AlertTransport, type ChannelFailureCode, type IndependentChannelKind } from "../security-events/index.ts";
 
 /**
@@ -39,10 +40,11 @@ interface ContactRow {
 }
 
 const ACTIVE_CONTACT_SQL = `SELECT contact_id, channel_kind, secret_path, secret_key FROM recovery_contacts WHERE tenant_id = $1 AND person_id = $2 AND state = 'active'`;
+/** Org-eierne som varsles (fiks-runde 2, B-M2): kun BRUKBARE medlemmer (aktiv, startet, ikke utløpt), både via `org_roles` og via organisasjonens eierpeker (joinet mot medlemsraden); en suspendert eier mottar ikke eier-varsler. */
 const ORG_OWNERS_SQL = `SELECT person_id FROM (
-    SELECT pt.person_id FROM person_tenants pt WHERE pt.tenant_id = $1 AND pt.status = 'active' AND 'owner' = ANY(pt.org_roles)
+    SELECT pt.person_id FROM person_tenants pt WHERE pt.tenant_id = $1 AND ${USABLE_MEMBER_PT_SQL} AND 'owner' = ANY(pt.org_roles)
     UNION
-    SELECT o.owner_person_id FROM organizations o WHERE o.tenant_id = $1 AND o.owner_person_id IS NOT NULL
+    SELECT o.owner_person_id FROM organizations o JOIN person_tenants pt ON pt.tenant_id = o.tenant_id AND pt.person_id = o.owner_person_id WHERE o.tenant_id = $1 AND ${USABLE_MEMBER_PT_SQL}
   ) owners WHERE person_id <> $2 ORDER BY person_id LIMIT 20`;
 
 export interface PgRecoveryContactSourceOptions {

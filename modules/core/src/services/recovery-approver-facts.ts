@@ -8,12 +8,21 @@ import { postureEvidenceAggSql } from "./device-trust-gate.ts";
  * så en samtidig nedgradering (rolle fjernet, enhet tilbakekalt eller nedgradert) venter til fullføringen er ferdig: da skjedde den ETTER fullføringen. Selve vurderingen er den rene `recheckRecoveryApprover` (tabelltestet i kontraktene).
  */
 
-/** Er personen NÅ org-eier (rollen i `org_roles` eller organisasjonens eier) og/eller en aktiv custodian i en tenant der succession er aktivert? */
+/**
+ * Medlemskapsraden (alias `pt`) er BRUKBAR nå: aktiv, startet og ikke utløpt. Samme krav som plattformens brukbar-eier (`USABLE_OWNER_SQL` i medlemskapstjenesten), men på `clock_timestamp()`: transaksjonen kan ha ventet på en radlås. Fiks-runde 2, B-M2: en godkjenner som er suspendert, ikke startet
+ * eller utløpt har ingen rolle her, uansett hva `org_roles`, eierpekeren eller custodian-raden sier (den vanligste måten å fjerne en eier på er å suspendere medlemskapet; en gjenværende eierpeker skal ikke la nøkkelen godkjenne en recovery).
+ */
+export const USABLE_MEMBER_PT_SQL = "pt.status = 'active' AND (pt.valid_from IS NULL OR pt.valid_from <= clock_timestamp()) AND (pt.valid_to IS NULL OR pt.valid_to > clock_timestamp())";
+
+/**
+ * Er personen NÅ org-eier (rollen i `org_roles`, eller organisasjonens eierpeker) og/eller en aktiv custodian i en tenant der succession er aktivert? BEGGE rollekildene krever en brukbar medlemsrad (`USABLE_MEMBER_PT_SQL`): eierpekeren joines mot den raden, og en custodian må fortsatt være et brukbart medlem.
+ */
 export const ROLE_SQL = `SELECT
-  (EXISTS (SELECT 1 FROM person_tenants pt WHERE pt.tenant_id = $1 AND pt.person_id = $2 AND pt.status = 'active' AND 'owner' = ANY(pt.org_roles))
-   OR EXISTS (SELECT 1 FROM organizations o WHERE o.tenant_id = $1 AND o.owner_person_id = $2)) AS is_owner,
-  (EXISTS (SELECT 1 FROM succession_custodians c WHERE c.tenant_id = $1 AND c.person_id = $2 AND c.status = 'active')
-   AND EXISTS (SELECT 1 FROM succession_tenants s WHERE s.tenant_id = $1 AND s.enabled)) AS is_custodian`;
+  EXISTS (SELECT 1 FROM person_tenants pt WHERE pt.tenant_id = $1 AND pt.person_id = $2 AND ${USABLE_MEMBER_PT_SQL}
+            AND ('owner' = ANY(pt.org_roles) OR EXISTS (SELECT 1 FROM organizations o WHERE o.tenant_id = pt.tenant_id AND o.owner_person_id = pt.person_id))) AS is_owner,
+  EXISTS (SELECT 1 FROM person_tenants pt WHERE pt.tenant_id = $1 AND pt.person_id = $2 AND ${USABLE_MEMBER_PT_SQL}
+            AND EXISTS (SELECT 1 FROM succession_custodians c WHERE c.tenant_id = pt.tenant_id AND c.person_id = pt.person_id AND c.status = 'active')
+            AND EXISTS (SELECT 1 FROM succession_tenants s WHERE s.tenant_id = pt.tenant_id AND s.enabled)) AS is_custodian`;
 
 /** Enheten med tillitsbevisene; `FOR SHARE`: en samtidig tilbakekalling/nedgradering venter. */
 export const DEVICE_SQL = `SELECT d.device_id, d.tenant_id, d.person_id, d.device_kind, d.revoked_at, d.public_key_pem, d.trust_state, d.device_kind_source, ${postureEvidenceAggSql("d.tenant_id", "d.device_id")} AS evidence

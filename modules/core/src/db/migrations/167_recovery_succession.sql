@@ -427,6 +427,10 @@ BEGIN
      AND NOT (OLD.initiated_via = 'unauthenticated_web' AND OLD.contact_confirmed_at IS NULL AND NEW.contact_confirmed_at IS NULL AND clock_timestamp() >= OLD.confirm_deadline) THEN
     RAISE EXCEPTION 'recovery_expiry_not_reached' USING ERRCODE = '23514';
   END IF;
+  -- Fiks-runde 2 (B-L1): en forespørsel hvis levetid er passert (databasens klokke) kan verken godkjennes eller fullføres: den kan kun utløpe, avbrytes eller avslås. Ellers kunne en `approved` rad som sveipet ikke har feid ennå fullføres (billett) eller en utløpt `awaiting_approval` godkjennes.
+  IF NEW.state IN ('approved', 'completed') AND clock_timestamp() >= OLD.expires_at THEN
+    RAISE EXCEPTION 'recovery_expired_cannot_advance' USING ERRCODE = '23514';
+  END IF;
   -- Varslingen MÅ være levert før nedkjølingen starter (aldri stille): ingen rad kan stå igjen som ikke-levert (unntatt subjektets rad for en succession: et dødt nummer skal ikke gjøre en nødarv umulig), plattformraden MÅ være levert,
   -- en uautentisert start krever at subjektets rad er levert (den bærer kodene), og en succession krever minst én levert eier-varsling i tillegg til plattformen (en annen eiers rad eller subjektets: subjektet er selv en eier).
   IF NEW.state = 'cooling_off' THEN

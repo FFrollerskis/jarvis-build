@@ -43,13 +43,16 @@ import type { RecoveryService } from "./recovery-service.ts";
 
 export type RecordApprovalOutcome =
   | { readonly ok: true; readonly decision: "approve" | "deny"; readonly state: RecoveryState; readonly approvals: number }
-  | { readonly ok: false; readonly code: RecoveryApprovalDenialCode | "not_found" | "already_recorded" | "rejected_by_database" };
+  | { readonly ok: false; readonly code: RecoveryApprovalDenialCode | "not_found" | "expired" | "already_recorded" | "rejected_by_database" };
 
 export type OperatorOutcome = { readonly ok: true; readonly state: RecoveryState } | { readonly ok: false; readonly code: "not_found" | "not_open" | "operator_not_allowed" | "already_recorded" | "rejected_by_database" };
 
 export type CompleteOutcome =
   | { readonly ok: true; readonly action: RecoveryCompletionAction; readonly ticket?: { readonly secret: string; readonly expires_at: Date } }
-  | { readonly ok: false; readonly code: "not_found" | "not_approved" | "wrong_kind" | "membership_changed" | RecoveryApproverRecheckCode | "ticket_failed" | "idp_unavailable" | "idp_failed" | "device_kind_required" | "device_kind_not_allowed" | "busy" | "rejected_by_database" };
+  | { readonly ok: false; readonly code: "not_found" | "not_approved" | "wrong_kind" | "expired" | "membership_changed" | RecoveryApproverRecheckCode | "ticket_failed" | "idp_unavailable" | "idp_failed" | "device_kind_required" | "device_kind_not_allowed" | "busy" | "rejected_by_database" };
+
+/** Hvor lenge IdP-porten får svare under en fullføring (standard 10 s): en port som henger skal ikke holde radlåsen og `FOR SHARE`-låsene for evig. */
+export const RECOVERY_IDP_TIMEOUT_MS = 10_000;
 
 export interface RecoveryAdminServiceOptions {
   /** ADMIN-poolen (kun ops-CLI). Skriver godkjenninger og fullfører. */
@@ -63,6 +66,8 @@ export interface RecoveryAdminServiceOptions {
   readonly clock?: (() => number) | undefined;
   /** Hvor lenge en fullføring venter på radlåsen til en annen fullføring før den gir `busy` (standard 10 000 ms). */
   readonly lockTimeoutMs?: number | undefined;
+  /** Hvor lenge en fullføring venter på IdP-porten før den gir `idp_unavailable` og slipper låsene (standard `RECOVERY_IDP_TIMEOUT_MS`). Injiserbar for test. */
+  readonly idpTimeoutMs?: number | undefined;
 }
 
 interface TargetRow {
@@ -72,9 +77,11 @@ interface TargetRow {
   kind: RecoveryKind;
   state: RecoveryState;
   verification_steps: RecoveryVerificationStep[];
+  /** Levetiden (`expires_at`) er passert på DATABASENS klokke (fiks-runde 2, B-L1): en slik forespørsel kan ikke lenger godkjennes eller fullføres, kun utløpe (sveipet). */
+  lapsed: boolean;
 }
 
-const TARGET_SQL = "SELECT tenant_id, recovery_id, person_id, kind, state, verification_steps FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2 FOR UPDATE";
+const TARGET_SQL = "SELECT tenant_id, recovery_id, person_id, kind, state, verification_steps, (expires_at <= clock_timestamp()) AS lapsed FROM recovery_requests WHERE tenant_id = $1 AND recovery_id = $2 FOR UPDATE";
 // Tidsløpet mot tilbakekalling og endret rolle (fullføring): en godkjenning teller KUN så lenge godkjenneren FORTSATT har rollen og enheten fortsatt finnes, er den samme nøkkelen, ikke er tilbakekalt og fortsatt er tillitsfull (`recheckRecoveryApprover`; operatørens egen NAS-godkjenning har
 // ingen rolle eller enhet og teller alltid). Alle radene som avgjør dette leses med `FOR SHARE` i fullføringens transaksjon, så en samtidig nedgradering venter til fullføringen er ferdig (da skjedde den ETTER fullføringen).
 const APPROVALS_SQL = "SELECT approver_kind, approver_ref, approver_key_fingerprint, approving_device_id FROM recovery_approvals WHERE tenant_id = $1 AND recovery_id = $2 AND decision = 'approve' ORDER BY decided_at, approval_id";
@@ -128,6 +135,8 @@ export class RecoveryAdminService {
         if (target === undefined) return { ok: false as const, code: "not_found" as const };
         personId = target.person_id;
         kind = target.kind;
+        // En forespørsel hvis levetid er passert kan ikke godkjennes (databasetriggeren nekter det også; som succession): `expired`, selv om sveipet ikke har merket den ennå (fiks-runde 2, B-L1).
+        if (target.lapsed === true && (target.state === "awaiting_approval" || target.state === "approved")) return { ok: false as const, code: "expired" as const };
         const device = (await client.query(DEVICE_SQL, [input.tenant_id, approval.approving_device_id])).rows[0] as DeviceRow | undefined;
         const roles = (await client.query(ROLE_SQL, [input.tenant_id, approval.approver_person_id])).rows[0] as RoleFacts;
         let fingerprint: string | null = null;
@@ -226,7 +235,8 @@ export class RecoveryAdminService {
           return { ok: true as const, state: "denied" as RecoveryState };
         }
         if (target.kind === "succession") return { ok: false as const, code: "operator_not_allowed" as const };
-        if (target.state !== "awaiting_approval") return { ok: false as const, code: "not_open" as const };
+        // En forespørsel hvis levetid er passert er ikke lenger åpen for godkjenning (fiks-runde 2, B-L1).
+        if (target.state !== "awaiting_approval" || target.lapsed === true) return { ok: false as const, code: "not_open" as const };
         await client.query("SAVEPOINT jarvis_recovery_operator");
         try {
           await client.query(
@@ -300,7 +310,9 @@ export class RecoveryAdminService {
         kind = row.kind;
         if (row.state !== "approved") return { ok: false, code: "not_approved" };
         if (row.kind === "succession") return { ok: false, code: "wrong_kind" };
-        const member = (await client.query(MEMBER_SQL, [row.person_id, input.tenant_id])).rows[0] as { status: string; started: boolean; not_expired: boolean; lifecycle_state: string | null; has_profile: boolean } | undefined;
+        // Levetiden er passert (databasens klokke): ingenting utstedes, som for succession; recoveryen kan kun utløpe (sveipet) eller avbrytes (fiks-runde 2, B-L1).
+        if (row.lapsed === true) return { ok: false, code: "expired" };
+        const member =(await client.query(MEMBER_SQL, [row.person_id, input.tenant_id])).rows[0] as { status: string; started: boolean; not_expired: boolean; lifecycle_state: string | null; has_profile: boolean } | undefined;
         const usable = member !== undefined && membershipUsabilityFromWindow(member.status, member.started === true, member.not_expired === true).usable && (member.has_profile !== true || orgLifecycleCapabilities(String(member.lifecycle_state)).sessions_allowed);
         if (!usable) {
           // Medlemskapet er endret siden godkjenningen: recoveryen avbrytes (aldri fullført mot et medlemskap som ikke lenger finnes).
@@ -324,13 +336,9 @@ export class RecoveryAdminService {
         const action: RecoveryCompletionAction = row.kind === "lost_device" ? "issue_enrollment_ticket" : row.kind === "new_passkey" ? "reset_passkey" : "issue_ticket_and_reset_passkey";
 
         // IdP først (kan feile uten sideeffekt hos oss); billetten sist, i SAMME transaksjon som fullføringen (en billett uten fullføring er den mest verdifulle halvferdige tilstanden).
+        // Porten har en FRIST (fiks-runde 2, B-L3): en port som henger gir `idp_unavailable` og slipper radlåsen og `FOR SHARE`-låsene (raden er uendret), i stedet for å holde dem for evig.
         if (needsPasskey) {
-          let result: Awaited<ReturnType<IdentityRecoveryPort["resetPasskey"]>>;
-          try {
-            result = await this.options.identity.resetPasskey({ tenant_id: input.tenant_id, person_id: row.person_id, recovery_id: row.recovery_id });
-          } catch {
-            result = { ok: false, code: "idp_failed" };
-          }
+          const result = await this.resetPasskeyWithin(input.tenant_id, row);
           if (!result.ok) {
             const idpCode = result.code;
             after.push(() => this.emit("recovery_blocked_notification", input.tenant_id, idpCode, { recovery_id: row.recovery_id, person_id: row.person_id }));
@@ -369,6 +377,28 @@ export class RecoveryAdminService {
       await this.options.runtime?.notifyEvent(input.tenant_id, input.recovery_id, personId, kind, "completed");
     }
     return outcome;
+  }
+
+  /**
+   * IdP-porten (passnøkkel-tilbakestilling) med frist: et unntak er `idp_failed`, ingen svar innen `idpTimeoutMs` er `idp_unavailable` (utfallet hos IdP er da UKJENT: operatøren prøver igjen, tilbakestillingen er idempotent hos leverandøren). Et sent svar etter fristen ignoreres. Fiks-runde 2, B-L3.
+   */
+  private async resetPasskeyWithin(tenantId: string, row: TargetRow): Promise<Awaited<ReturnType<IdentityRecoveryPort["resetPasskey"]>>> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<{ readonly ok: false; readonly code: "idp_unavailable" }>((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false, code: "idp_unavailable" }), Math.max(1, Math.floor(this.options.idpTimeoutMs ?? RECOVERY_IDP_TIMEOUT_MS)));
+    });
+    const call = (async () => {
+      try {
+        return await this.options.identity.resetPasskey({ tenant_id: tenantId, person_id: row.person_id, recovery_id: row.recovery_id });
+      } catch {
+        return { ok: false, code: "idp_failed" } as const;
+      }
+    })();
+    try {
+      return await Promise.race([call, deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**

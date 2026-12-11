@@ -45,8 +45,16 @@ export const RECOVERY_CONTACT_NOTIFY_RETRY_AFTER_S = 120;
 export const RECOVERY_CONTACT_TICK_CATALOG_CAP = 1000;
 
 export type ContactDenial =
-  | "input_invalid" | "contact_unreadable" | "channel_kind_mismatch" | "channel_unavailable" | "pending_exists" | "old_contact_not_notified" | "not_found" | "not_pending" | "send_failed" | "code_invalid" | "code_expired" | "no_test_sent" | "rejected_by_database"
+  | "input_invalid" | "contact_unreadable" | "channel_kind_mismatch" | "channel_unavailable" | "pending_exists" | "same_slot" | "old_contact_not_notified" | "not_found" | "not_pending" | "send_failed" | "code_invalid" | "code_expired" | "no_test_sent" | "rejected_by_database"
   | "rate_limited" | "attempts_exhausted";
+
+/** Kastes inni registreringens transaksjon: den nye kontakten bruker SAMME plass (nøkkelnavn) som forgjengeren, så en ny verdi under navnet ville overskrevet forgjengerens adresse (aldri et bytte uten at den gamle adressen kan varsles). */
+class SameSlot extends Error {
+  constructor() {
+    super("recovery_contact_same_slot");
+    this.name = "SameSlot";
+  }
+}
 
 export type RegisterContactOutcome =
   | { readonly ok: true; readonly contact_id: string; readonly state: "pending_test" | "pending_change" }
@@ -166,6 +174,8 @@ export class RecoveryContactService {
             [input.tenant_id, input.person_id]
           )).rows[0] as ContactRow | undefined;
         const predecessor = active ?? removed;
+        // Fiks-runde 2, B-L2: en NY kontakt MÅ ligge under en ANNEN plass enn forgjengeren (aktiv, eller fjernet siste 24 timer). Hemmelighetsnavnet er plassen: en ny verdi under samme navn ville overskrevet den gamle adressen, og bytte-varselet gikk til den NYE adressen.
+        if (predecessor !== undefined && predecessor.secret_key === input.secret_key) throw new SameSlot();
         if (predecessor === undefined) {
           await client.query("INSERT INTO recovery_contacts (tenant_id, contact_id, person_id, channel_kind, secret_path, secret_key, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)", [input.tenant_id, contactId, input.person_id, input.kind, input.secret_path, input.secret_key, input.actor_ref]);
         } else {
@@ -182,6 +192,7 @@ export class RecoveryContactService {
         return predecessor ?? null;
       });
     } catch (err) {
+      if (err instanceof SameSlot) return { ok: false, code: "same_slot" };
       if ((err as { code?: string }).code === "23505") return { ok: false, code: "pending_exists" };
       return { ok: false, code: "rejected_by_database" };
     }
