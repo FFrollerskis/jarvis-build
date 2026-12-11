@@ -117,6 +117,17 @@ describe("B: et innloggingsforsøk som pågår når tilkoblingen stoppes", () =>
     expect(p.cacheSizes().tokens).toBe(1);
   });
 
+  it("ugyldige kall (tom tenant, ukjent miljø) forbruker aldri invalideringshalen: et pågående forsøk bufres som vanlig selv etter mange slike kall", async () => {
+    const p = provider();
+    const pending = p.acquire(scopeOf());
+    for (let i = 0; i < ORG_IDENTITY_INVALIDATION_MEMORY + 50; i += 1) {
+      expect(p.invalidateTenant("")).toBe(0);
+      expect(p.invalidateTenant(T, "production")).toBe(0);
+    }
+    expect((await pending).status).toBe("granted");
+    expect(p.cacheSizes().tokens).toBe(1);
+  });
+
   it("tellernummeret er uavhengig av klokken: to hendelser i samme millisekund er aldri uavgjort (en invalidering rett etter start hindrer bufring, en rett før gjør det ikke)", async () => {
     const p = provider();
     p.invalidateTenant(T);

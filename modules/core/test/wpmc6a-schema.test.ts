@@ -4,8 +4,9 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pg from "pg";
 import {
-  CONNECTION_EVENT_REASON_PAIRS, CONNECTION_EVENT_TRIPLES, CONNECTION_REASON_CODES, CONNECTION_STATUSES, CONNECTION_TRANSITIONS, CONNECTION_EVENT_TYPES, PROVIDER_VERIFICATION_EVENT_REASON_PAIRS, PROVIDER_VERIFICATION_EVENT_TRIPLES,
-  PROVIDER_VERIFICATION_REASON_CODES, PROVIDER_VERIFICATION_STATUSES, PROVIDER_VERIFICATION_TRANSITIONS, connectionEventTypeFor, providerVerificationEventTypeFor, type ConnectionStatus, type ProviderVerificationStatus
+  CONNECTION_EVENT_REASON_PAIRS, CONNECTION_EVENT_TRIPLES, CONNECTION_REASON_CODES, CONNECTION_STATUSES, CONNECTION_TRANSITIONS, CONNECTION_EVENT_TYPES, CONNECTION_MODES, CONNECTION_VERIFICATION_STATUSES, DataSensitivitySchema,
+  PROVIDER_VERIFICATION_EVENT_REASON_PAIRS, PROVIDER_VERIFICATION_EVENT_TRIPLES, PROVIDER_VERIFICATION_KINDS, PROVIDER_VERIFICATION_REASON_CODES, PROVIDER_VERIFICATION_STATUSES, PROVIDER_VERIFICATION_TRANSITIONS, VAULT_ENVIRONMENTS,
+  connectionEventTypeFor, providerVerificationEventTypeFor, type ConnectionStatus, type ProviderVerificationStatus
 } from "@jarvis/contracts";
 import { runMigrations } from "../src/index.ts";
 import { startMc3Db, type Mc3Db } from "./support/wpmc3-fix1-db.ts";
@@ -245,10 +246,20 @@ describe("B: CHECK-er (inkl. NULL-sikkerhet)", () => {
     await bad({ label: "Support@firma.no" }, /service_connections_label_ck/);
     await bad({ label: "a".repeat(41) }, /service_connections_label_ck/);
     await bad({ label: "telefon_4791234567" }, /service_connections_label_ck/);
+    await bad({ label: "tlf_1234567" }, /service_connections_label_ck/);
     await bad({ label: "1abc" }, /service_connections_label_ck/);
     await bad({ dataClass: "S3" }, /service_connections_data_class_ck/);
     await bad({ createdBy: "Eier" }, /service_connections_created_by_ck/);
     await bad({ createdBy: "person:" }, /service_connections_created_by_ck/);
+  });
+
+  it("grensene er nøyaktige: en sifferrekke på seks i en label er lovlig (sju er avvist), og alle fire miljøer kan registreres", async () => {
+    const six = await register({ label: "tlf_123456" });
+    expect((await db.admin.query("SELECT account_label FROM service_connections WHERE connection_id = $1", [six.id])).rows[0]!.account_label).toBe("tlf_123456");
+    for (const environment of VAULT_ENVIRONMENTS) {
+      const c = await register({ environment });
+      expect((await db.admin.query("SELECT environment FROM service_connections WHERE connection_id = $1", [c.id])).rows[0]!.environment, environment).toBe(environment);
+    }
   });
 
   it("omfang: lukket tegnsett, ingen duplikater, ingen NULL-element, høyst 32, og en NULL-liste er ugyldig (aldri bestått)", async () => {
@@ -588,9 +599,11 @@ describe("G: tidsvakter (verifisering) og reparasjon", () => {
       await cl.query(EVENT_SQL, evParams(A, c.id, "verified", "pending", "pending"));
     });
     const c = await register();
-    for (const bad of ["infinity", "-infinity", "2020-01-01T00:00:00Z", new Date(Date.now() - 1000).toISOString(), new Date(Date.now() + 11 * 366 * 86_400_000).toISOString()]) {
+    for (const bad of ["infinity", "-infinity", "2020-01-01T00:00:00Z", new Date(Date.now() - 1000).toISOString(), new Date(Date.now() + 3655 * 86_400_000).toISOString(), new Date(Date.now() + 11 * 366 * 86_400_000).toISOString()]) {
       await failsWith(verify(c, bad), /service_connection_verification_expiry_invalid|violates check/);
     }
+    // ti år er taket i kalenderen (3653 dager fra nå ligger innenfor): rett under taket godtas
+    await verify(c, new Date(Date.now() + 3650 * 86_400_000).toISOString());
     const future = new Date(Date.now() + 90 * 86_400_000).toISOString();
     await verify(c, future);
     const row = (await db.admin.query("SELECT verification_status, verified_at, verification_expires_at FROM service_connections WHERE connection_id = $1", [c.id])).rows[0]!;
@@ -773,16 +786,48 @@ describe("H: provider_verifications", () => {
     const passed = (await db.admin.query("SELECT verified_at, expires_at, evidence_ref FROM provider_verifications WHERE verification_id = $1", [p.id])).rows[0]!;
     expect(passed.verified_at).not.toBeNull();
     expect(new Date(passed.expires_at).toISOString()).toBe(future);
+    // evidensen på en godkjent rad kan heller ikke byttes uten et statusskifte (CHECK-en tillater en annen verdi, så det er kun vakten som stopper det)
+    await failsWith(db.admin.query("UPDATE provider_verifications SET evidence_ref = 'doc:ev-10' WHERE verification_id = $1", [p.id]), /provider_verification_evidence_changes_with_status/);
     await pvMove(p, "passed", "expired");
     expect((await db.admin.query("SELECT verified_at, expires_at FROM provider_verifications WHERE verification_id = $1", [p.id])).rows[0]).toEqual({ verified_at: passed.verified_at, expires_at: passed.expires_at });
     await pvMove(p, "expired", "pending");
     expect((await db.admin.query("SELECT verified_at, expires_at, evidence_ref FROM provider_verifications WHERE verification_id = $1", [p.id])).rows[0]).toEqual({ verified_at: null, expires_at: null, evidence_ref: null });
   });
 
+  it("status_changed_at settes av databasen ved hvert statusskifte (aldri av klienten) og vokser for hvert", async () => {
+    const p = await seedPv();
+    const at = async (): Promise<number> => Number((await db.admin.query("SELECT EXTRACT(EPOCH FROM status_changed_at)::float8 AS t FROM provider_verifications WHERE verification_id = $1", [p.id])).rows[0]!.t);
+    const seeded = await at();
+    await pvMove(p, "not_started", "pending");
+    const started = await at();
+    expect(started).toBeGreaterThan(seeded);
+    await pvMove(p, "pending", "passed", { evidence: "doc:ev-2", expires: new Date(Date.now() + 86_400_000).toISOString() });
+    expect(await at()).toBeGreaterThan(started);
+  });
+
+  it("en ikke-admin kan ikke endre en verifisering (selv med en UPDATE-grant: vakten krever admin) - kontroll av vakten uavhengig av GRANT", async () => {
+    const p = await seedPv();
+    const user = (await db.app.query("SELECT current_user AS u")).rows[0]!.u as string;
+    await db.admin.query(`GRANT UPDATE ON provider_verifications TO ${user}`);
+    try {
+      const client = await db.app.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [A]);
+        await failsWith(client.query("UPDATE provider_verifications SET status = 'pending' WHERE verification_id = $1", [p.id]), /provider_verification_change_requires_admin/);
+        await client.query("ROLLBACK");
+      } finally {
+        client.release();
+      }
+    } finally {
+      await db.admin.query(`REVOKE UPDATE ON provider_verifications FROM ${user}`);
+    }
+  });
+
   it("fristen: i fremtiden og høyst ti år frem (infinity/fortid/over ti år avvises); en forgiftet frist kan repareres til NULL eller en gyldig tid", async () => {
     const p = await seedPv();
     await pvMove(p, "not_started", "pending");
-    for (const bad of ["infinity", "2020-01-01T00:00:00Z", new Date(Date.now() + 11 * 366 * 86_400_000).toISOString()]) {
+    for (const bad of ["infinity", "2020-01-01T00:00:00Z", new Date(Date.now() + 3655 * 86_400_000).toISOString(), new Date(Date.now() + 11 * 366 * 86_400_000).toISOString()]) {
       await failsWith(pvMove(p, "pending", "passed", { evidence: "doc:1", expires: bad }), /provider_verification_expiry_invalid|violates check/);
     }
     await pvMove(p, "pending", "passed", { evidence: "doc:1", expires: new Date(Date.now() + 86_400_000).toISOString() });
@@ -839,6 +884,14 @@ describe("I: paritet mot kontraktene (TS og SQL holdes i takt)", () => {
     expect(literals(SQL_PROV, "provider_verification_events_type_reason_ck").sort()).toEqual([...PROVIDER_VERIFICATION_EVENT_REASON_PAIRS].sort());
     expect(inList(SQL_PROV, "provider_verifications_status_ck")).toEqual([...PROVIDER_VERIFICATION_STATUSES]);
     expect(inList(SQL_PROV, "provider_verification_events_reason_ck")).toEqual([...PROVIDER_VERIFICATION_REASON_CODES]);
+  });
+
+  it("de lukkede listene i radenes CHECK-er (miljø, modus, datakasse, verifiseringsstatus, art) er nøyaktig kontraktens lister", () => {
+    expect(inList(SQL_CONN, "service_connections_environment_ck")).toEqual([...VAULT_ENVIRONMENTS]);
+    expect(inList(SQL_CONN, "service_connections_mode_ck")).toEqual([...CONNECTION_MODES]);
+    expect(inList(SQL_CONN, "service_connections_data_class_ck")).toEqual([...DataSensitivitySchema.options]);
+    expect(inList(SQL_CONN, "service_connections_verification_ck")).toEqual([...CONNECTION_VERIFICATION_STATUSES]);
+    expect(inList(SQL_PROV, "provider_verifications_kind_ck")).toEqual([...PROVIDER_VERIFICATION_KINDS]);
   });
 
   it("overgangsparene i oppdateringsvaktene er nøyaktig kontraktens tabeller", () => {
