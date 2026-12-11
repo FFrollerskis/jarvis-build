@@ -15,6 +15,17 @@
 --
 -- Rollback: forover-only. Tabellene og kolonnen kan stå urørt (eldre kode ignorerer dem); flagget settes tilbake til `off`. Se docs/runbooks/WPMC4B_COMPANY_LOCK_RECOVERY.md.
 
+-- 5. Risikokilden (fiks-runde 1, A-M4; FØRST i filen: fiks-runde 2, B-M1): Company Lock teller på HVER verify i elevated/high (klasse D-avslag per person siste 10 minutter, `device.trust_would_deny` per enhet siste 60 minutter). Uten støttende indekser skanner tellingen tenantens hele hendelsesstrøm i tidsvinduet
+-- (verify gikk fra 1,2 ms til 42 ms ved 150 000 rader). DELVISE indekser gjør tellingen proporsjonal med antallet MATCHENDE rader, og en rad som ikke er et klasse D-avslag eller en trust-observasjon får ingen indeksoppføring (ingen annen skrivevei på `audit_events` bremses).
+-- Predikatene står BOKSTAVELIG likt i `PgCompanyLockRiskSource` (en delvis indeks brukes kun når spørringen impliserer predikatet).
+-- LÅSREKKEFØLGEN (B-M1): migratoren kjører HELE filen i ÉN transaksjon, og en `ALTER TABLE` holder ACCESS EXCLUSIVE til COMMIT. Stod indeksbyggingen etter `ALTER TABLE organizations` og `ALTER TABLE session_grants`, ble innlogging og verify (som leser begge) blokkert i hele byggetiden, som er proporsjonal med `audit_events`.
+-- Derfor står indeksene HER, før noen `ALTER TABLE`: byggingen holder kun en SHARE-lås på `audit_events` (skriving dit venter), og låsene på de varme tabellene tas først etter at den er ferdig. `IF NOT EXISTS`: en stor tabell kan forhåndsbygges uten skrivelås i et rolig vindu med de SAMME definisjonene
+--   CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_events_class_d_deny_idx ON audit_events (tenant_id, person_id, at) WHERE capability_class = 'D' AND decision = 'DENY';
+--   CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_events_trust_would_deny_idx ON audit_events (tenant_id, device_id, at) WHERE type = 'device.trust_would_deny';
+-- (utenfor en transaksjon; en `CONCURRENTLY`-bygging som feiler etterlater en UGYLDIG indeks som må droppes og bygges på nytt), og migreringen hopper da over bygget (navnet finnes).
+CREATE INDEX IF NOT EXISTS audit_events_class_d_deny_idx ON audit_events (tenant_id, person_id, at) WHERE capability_class = 'D' AND decision = 'DENY';
+CREATE INDEX IF NOT EXISTS audit_events_trust_would_deny_idx ON audit_events (tenant_id, device_id, at) WHERE type = 'device.trust_would_deny';
+
 -- 1. Tier-vokabularet (NOT VALID + betinget VALIDATE).
 ALTER TABLE organizations
   ADD CONSTRAINT organizations_security_tier_vocab_ck CHECK (security_tier IS NULL OR security_tier IN ('standard', 'elevated', 'high')) NOT VALID;
@@ -31,11 +42,7 @@ $$;
 -- 4. Inaktivitetslåsen: sist brukt.
 ALTER TABLE session_grants ADD COLUMN last_seen_at timestamptz;
 
--- 5. Risikokilden (fiks-runde 1, A-M4): Company Lock teller på HVER verify i elevated/high (klasse D-avslag per person siste 10 minutter, `device.trust_would_deny` per enhet siste 60 minutter). Uten støttende indekser skanner tellingen tenantens hele hendelsesstrøm i tidsvinduet
--- (verify gikk fra 1,2 ms til 42 ms ved 150 000 rader). DELVISE indekser gjør tellingen proporsjonal med antallet MATCHENDE rader, og en rad som ikke er et klasse D-avslag eller en trust-observasjon får ingen indeksoppføring (ingen annen skrivevei på `audit_events` bremses).
--- Predikatene står BOKSTAVELIG likt i `PgCompanyLockRiskSource` (en delvis indeks brukes kun når spørringen impliserer predikatet). Byggetiden er proporsjonal med tabellen og skriving til `audit_events` venter mens indeksene bygges: kjør migreringen i et rolig vindu.
-CREATE INDEX audit_events_class_d_deny_idx ON audit_events (tenant_id, person_id, at) WHERE capability_class = 'D' AND decision = 'DENY';
-CREATE INDEX audit_events_trust_would_deny_idx ON audit_events (tenant_id, device_id, at) WHERE type = 'device.trust_would_deny';
+-- (5. De to delvise indeksene på `audit_events` står FØRST i denne filen, se øverst: fiks-runde 2, B-M1.)
 
 -- 2. Lock-terskler.
 -- jarvis-class: org_lock_policies ORG_OWNED
