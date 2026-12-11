@@ -312,7 +312,7 @@ export class RecoveryAdminService {
         if (row.kind === "succession") return { ok: false, code: "wrong_kind" };
         // Levetiden er passert (databasens klokke): ingenting utstedes, som for succession; recoveryen kan kun utløpe (sveipet) eller avbrytes (fiks-runde 2, B-L1).
         if (row.lapsed === true) return { ok: false, code: "expired" };
-        const member =(await client.query(MEMBER_SQL, [row.person_id, input.tenant_id])).rows[0] as { status: string; started: boolean; not_expired: boolean; lifecycle_state: string | null; has_profile: boolean } | undefined;
+        const member = (await client.query(MEMBER_SQL, [row.person_id, input.tenant_id])).rows[0] as { status: string; started: boolean; not_expired: boolean; lifecycle_state: string | null; has_profile: boolean } | undefined;
         const usable = member !== undefined && membershipUsabilityFromWindow(member.status, member.started === true, member.not_expired === true).usable && (member.has_profile !== true || orgLifecycleCapabilities(String(member.lifecycle_state)).sessions_allowed);
         if (!usable) {
           // Medlemskapet er endret siden godkjenningen: recoveryen avbrytes (aldri fullført mot et medlemskap som ikke lenger finnes).
