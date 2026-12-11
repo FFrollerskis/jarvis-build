@@ -16,6 +16,7 @@ import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
 import { mcSecurityEventsOrExit } from "./mc-security-events.ts";
 import { orgSessionsOrExit } from "./org-sessions-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
+import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
@@ -229,6 +230,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-MC5b (HF3 MC-5 del b): vault v2 (per-org secret_ref-resolver, miljøvakt) - KUN med JARVIS_MC_VAULT_V2=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller et manglende/ukjent JARVIS_ENV stopper oppstarten, kun koden i meldingen).
   // PÅ krever migrasjon 174. AV: ingen databaselesing og tomme objekter (identisk med main: ingen ny lesing, ingen ny avslagskode, samme SQL).
   const vaultV2 = await vaultV2OrExit(pool, "api", process.env);
+  // WP-MC6a (HF3 MC-6 del a): tilkoblingsregisteret (org-scopet frys/revoke i Tool Gateway, cache-invalidering via hendelseskøen, EV-17-kilden) - KUN med JARVIS_MC_CONNECTIONS=observe eller enforce (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller et manglende/ukjent JARVIS_ENV stopper oppstarten, kun koden i meldingen).
+  // PÅ krever migrasjon 175/176. AV: ingen databaselesing og tomme objekter (identisk med main: ingen ny lesing, ingen ny avslagskode, samme SQL).
+  const connections = await connectionsOrExit(pool, "api", process.env);
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
   assertRequestDigestModeValid(process.env);
   // WP-T1 K5 (JARVIS-103): avstemming av verktøy-ledgeren er AV som standard; kun eksakt `on` slår den på, og en ukjent verdi eller en ugyldig TTL stopper oppstarten (aldri en stille standard).
@@ -292,6 +296,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     toolSurface: () => modelToolSurface,
     // WP-OPS2a K4 (EV-19-koblingen, kun lesing): samme backup-statuskilde som selvdiagnosen gir `last_run` for backup_status og disaster_recovery_sample_restore (uten kilde er de ikke dekket).
     ...(backupStatusSource ? { backupStatus: backupStatusSource } : {}),
+    // WP-MC6a (K7): EV-17 får tilkoblingsstatus (verifisering utløpt/mislykket, degradert, tilbakekalt uten erstatning) fra SAMME register (kun med JARVIS_MC_CONNECTIONS=observe/enforce; AV = uendret seksjon).
+    ...(connections.connectionStatus !== undefined ? { connectionStatus: connections.connectionStatus } : {}),
     // WP-MC5b (K6): EV-17 får MÅLT alder for refs som er registrert i per-org-registeret (kun med JARVIS_MC_VAULT_V2=observe/enforce; AV = uendret seksjon).
     ...(vaultV2.credentialAges !== undefined ? { credentialAges: vaultV2.credentialAges } : {})
   };
@@ -516,9 +522,14 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...mcMembership.gateway,
     // WP-MC5b: per-org credential-oppløsning (kun med JARVIS_MC_VAULT_V2=observe/enforce; tomt objekt ellers).
     ...vaultV2.gateway,
+    // WP-MC6a: org-scopet frys/revoke mot tilkoblingsregisteret (kun med JARVIS_MC_CONNECTIONS=observe/enforce; tomt objekt ellers).
+    ...connections.gateway,
     ...classCWiring.options
   });
   if (classCWiring.log) (classCWiring.invalid ? console.error : console.log)(JSON.stringify(classCWiring.log));
+  // WP-MC6a (K5): cachene i denne prosessen kobles til invalideringen, og hendelseskøen startes (en no-op med flagget AV).
+  connections.attachCaches(standardProcessCaches({ health: toolGateway.health, github: githubAuth.app }));
+  connections.start();
   // WP-K (D-471, JARVIS-056): Google-klientens id/secret leses hvelv-først (dashbord-lagret/Infisical) med miljøet som LOGGET-DEPRECATED fallback (dagens NAS-oppsett virker uendret);
   // Drive-registreringssjekken (`driveTransportsIfConfigured()` under) måles hvelv-bevisst ÉN gang her, FØR `firstWaveTools()`. API/worker-parity: samme to linjer i worker-main.ts.
   configureGoogleOAuthClientSource(createVaultFirstConfigReader({ vault: infisicalSecretProvider }));

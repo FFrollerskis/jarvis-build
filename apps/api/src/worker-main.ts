@@ -8,6 +8,7 @@ import { deviceTrustConfigOrExit } from "./device-trust-wiring.ts";
 import { authorityV2ForProcess } from "./authority-v2-wiring.ts";
 import { orgSessionsConfigOrExit } from "./org-sessions-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
+import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { poolPing, startWatchdogHeartbeat } from "./watchdog-heartbeat.ts";
@@ -120,6 +121,9 @@ const authorityV2 = await authorityV2ForProcess(pool, { owner_person_id: owner.o
 // WP-MC5b (HF3 MC-5 del b): API/worker-parity for vault v2 (workeren kjører verktøykall og delegerte jobber, så credential-oppløsningen og miljøvakten MÅ gjelde der som i api). Samme oppstart som api: en ukjent JARVIS_MC_VAULT_V2 eller et manglende/ukjent JARVIS_ENV (PÅ) stopper workeren,
 // kun koden i meldingen. Jobbklassen er `scheduled` for kall uten jobbkontrakt og `background_job` med. AV: ingen databaselesing og tomme objekter (identisk med main).
 const vaultV2 = await vaultV2OrExit(pool, "worker", process.env);
+// WP-MC6a (HF3 MC-6 del a): API/worker-parity for tilkoblingsregisteret (workeren kjører verktøykall og delegerte jobber, så org-scopet frys/revoke MÅ gjelde der som i api). Samme oppstart som api: en ukjent JARVIS_MC_CONNECTIONS eller et manglende/ukjent JARVIS_ENV (PÅ) stopper workeren,
+// kun koden i meldingen; PÅ krever migrasjon 175/176. AV: ingen databaselesing og tomme objekter (identisk med main).
+const connections = await connectionsOrExit(pool, "worker", process.env);
 const queue = new PgTaskQueue(pool);
 const worker = new InProcessWorker(queue);
 
@@ -270,9 +274,14 @@ const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerContr
   ...mcMembership.gateway,
   // WP-MC5b: per-org credential-oppløsning (kun med JARVIS_MC_VAULT_V2=observe/enforce; tomt objekt ellers; API/worker-parity).
   ...vaultV2.gateway,
+  // WP-MC6a: org-scopet frys/revoke mot tilkoblingsregisteret (kun med JARVIS_MC_CONNECTIONS=observe/enforce; tomt objekt ellers; API/worker-parity).
+  ...connections.gateway,
   ...classCWiring.options
 });
 if (classCWiring.log) (classCWiring.invalid ? console.error : console.log)(JSON.stringify(classCWiring.log));
+// WP-MC6a (K5): cachene i denne prosessen kobles til invalideringen, og hendelseskøen startes (en no-op med flagget AV; API/worker-parity).
+connections.attachCaches(standardProcessCaches({ health: toolGateway.health, github: githubAuth.app }));
+connections.start();
 // WP-MC5b (K4): enforce gir den eldre leseren et EKSPLISITT, validert miljø i stedet for INFISICAL_ENV eller dev; AV og observe: no-op (API/worker-parity). Bundet FØR første oppslag (alle oppslag skjer etter denne linjen).
 vaultV2.bindLegacyProvider(infisicalSecretProvider);
 // WP-K (D-471, JARVIS-056): samme hvelv-først-lesing av Google-klientens id/secret som apps/api/src/main.ts (API/worker-parity) - miljøet er en LOGGET-DEPRECATED fallback, og Drive-sjekken

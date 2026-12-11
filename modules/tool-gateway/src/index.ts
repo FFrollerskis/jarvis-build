@@ -116,5 +116,8 @@ export * from "./tool-manifest.ts";
 export * from "./autonomy-bindable.ts";
 export * from "./turn-context.ts";
 export * from "./url-safety.ts";
+// WP-MC6a (K4): brokoblingen til tilkoblingsregisteret (porten `ConnectionGate` selv eies av `@jarvis/core`, så kun funksjonen og inndatatypen er offentlig API her).
+export { connectionDenial } from "./connection-gate.ts";
+export type { ConnectionDenialInput } from "./connection-gate.ts";
 // WP-G2 (D-464): personlig-domenet (dormant bak JARVIS_PERSONAL_*-flagg).
 export * from "./personal/index.ts";

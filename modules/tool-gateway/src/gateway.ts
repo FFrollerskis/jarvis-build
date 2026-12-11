@@ -18,6 +18,7 @@ import {
 } from "./request-digest-gate.ts";
 import { LEDGER_FINALIZE_LOST, RESERVED_AT_RETURNING, ledgerReconcileFlagOn, reservedAtGuard, reservedAtOf } from "./ledger-reservation.ts";
 import { isSelfRecoveryAction, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
+import { connectionDenial, type ConnectionGate } from "./connection-gate.ts";
 
 /**
  * Gjennomgang av PR #316 (M-1): helsen til en credential-kilde etter siste oppslag. `unavailable` = kilden svarte ikke / feilet (nettverk, 5xx, auth), `unconfigured` = kilden er ikke i bruk (mangler URL/klient),
@@ -697,6 +698,13 @@ export interface ToolGatewayOptions {
    * leverandør-secret og går aldri gjennom den. Utelatt (flagg AV) = ingen ekstra kode og ingen ny lesing: identisk med main.
    */
   orgSecrets?: OrgCredentialResolver;
+  /**
+   * WP-MC6a (HF3 MC-6 del a; KUN med JARVIS_MC_CONNECTIONS=observe|enforce): ORG-SCOPET frys/revoke. Porten spør tilkoblingsregisteret om kallet treffer en REGISTRERT tilkobling (tenant, prosessens miljø, connector) og om den er tilgjengelig. Plassert ETTER eier-bindingen,
+   * `credential_ref_resolver`, den GLOBALE frysen og tilbakekallingen (`isFrozenDurable`/`isRevokedDurable`, uendret og sjekket først: ingen vei der en org-revoke omgår den globale, og omvendt) og FØR hemmelighetsoppløsningen og godkjenningens nonce (en nektet tilkobling
+   * leser aldri en hemmelighet og brenner aldri en godkjenning). Sjekkes PÅ NYTT rett før leverandørkallet for klasse C/D med pipeline. Uregistrert = den eldre stien UENDRET; `deny` = den ene klientkoden `connection_unavailable` (ingen orakel for hvorfor); `observe` endrer aldri
+   * atferden. Sikkerhetsbryterne og selvgjenopprettingen er unntatt som for `orgWriteGate`. Utelatt (flagg AV) = ingen ekstra kode og ingen ny spørring: identisk med main.
+   */
+  connections?: ConnectionGate;
   /** WP-T1 (K3/K4): modus for forespørselsavtrykk og nøkkelkrav. Utelatt = leses fra `JARVIS_TOOL_REQUEST_DIGEST` ved hvert kall (standard `off` = identisk med main). Tester kan sette den eksplisitt. */
   requestDigestMode?: RequestDigestMode;
   /**
@@ -1161,6 +1169,15 @@ export class ToolGateway {
     if (!isCredentialRevocationSelfRecovery && (await this.controls?.isRevokedDurable(credentialRef))) {
       return deny("credential_revoked");
     }
+    // WP-MC6a (K4): org-scopet frys/revoke mot tilkoblingsregisteret. NØYAKTIG her: etter den globale frysen/tilbakekallingen over (som alltid slår først) og FØR hemmelighetsoppløsningen under og godkjenningens nonce lenger ned (en nektet tilkobling
+    // verken leser en hemmelighet eller brenner en godkjenning). Uten porten (flagg AV) kjører ingenting herfra.
+    if (this.options?.connections !== undefined && !exemptFromAbortGuard) {
+      const connectionDenied = await connectionDenial(this.options.connections, {
+        identity: request.identity, tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class, credential_ref: credentialRef,
+        correlation: { ...corr, ...(policyDecisionId !== undefined ? { policy_decision_id: policyDecisionId } : {}) }
+      });
+      if (connectionDenied !== null) return deny(connectionDenied);
+    }
     // WP-MC5b: uten `orgSecrets` (flagg AV) er dette NØYAKTIG den gamle lesingen; med den går refen gjennom per-org-oppløsningen (`resolveCredentialV2`), der et avslag er `null` og dermed samme `credential_unavailable` som en manglende verdi.
     const credential = this.options?.orgSecrets === undefined
       ? await this.secrets.get(credentialRef)
@@ -1485,6 +1502,17 @@ export class ToolGateway {
       if (classCRun.mode === "enforce" && !classCRun.hasBaseline) {
         if (ledgerKey !== undefined) await this.releaseLedgerReservation(tenantId, ledgerKey, "class_c_preflight_missing", reservation.at);
         return deny("class_c_preflight_missing", classCAudit());
+      }
+    }
+    // WP-MC6a (K4): tilkoblingsregisteret kontrolleres PÅ NYTT rett før leverandørkallet for samme kall som over (klasse D-kjeden og klasse C-pipelinen tar tid; en tilbakekalling skal gjelde helt frem til kallet). Feiler det, frigis reservasjonen uten leverandørkall.
+    if (this.options?.connections !== undefined && !exemptFromAbortGuard && (classCRun !== null || (classDGoverned && ledgerKey !== undefined))) {
+      const connectionDenied = await connectionDenial(this.options.connections, {
+        identity: request.identity, tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class, credential_ref: credentialRef,
+        correlation: { ...corr, ...(policyDecisionId !== undefined ? { policy_decision_id: policyDecisionId } : {}) }
+      });
+      if (connectionDenied !== null) {
+        if (ledgerKey !== undefined) await this.releaseLedgerReservation(tenantId, ledgerKey, `recheck_${connectionDenied}`, reservation.at);
+        return deny(connectionDenied, classCRun !== null ? classCAudit() : undefined);
       }
     }
 

@@ -77,6 +77,9 @@ export const CORE_ENV = [
   // WP-MC7 (HF3 MC-7): authority v2 (AuthorityResolver, signert godkjenning v2, PC-1 og policy_version-kilden for MC-3). `off` (standard; tom/usatt = off), `observe` (revisjon uten atferdsendring) eller `enforce`. En ukjent verdi stopper api OG worker
   // (kun koden i meldingen); begge bygger en PolicyGateway, så begge leser samme bryter. KREVER migrasjon 160/163/165/166 (oppstarten sjekker). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_AUTHORITY_V2",
+  // WP-MC6a (HF3 MC-6 del a): tilkoblingsregisteret (`service_connections`/`provider_verifications`: org-scopet frys/revoke i verktøygatewayen, cache-invalidering via hendelseskøen, EV-17-kilden). `off` (standard; tom/usatt = off), `observe` (reviderer `connection.would_deny`
+  // uten atferdsendring) eller `enforce`. En ukjent verdi stopper api OG worker (kun koden i meldingen); PÅ krever et gyldig `JARVIS_ENV` (dev/staging/prod/recovery) og migrasjon 175/176 (oppstarten sjekker). Ingen hemmeligheter - kun flagg.
+  "JARVIS_MC_CONNECTIONS",
   // WP-MC4a (HF3 MC-4 del a): device trust (trusted/limited/revoked, posture-evidens, nedgradering, «logg ut alle enheter»). `off` (standard; tom/usatt = off), `observe` (revisjon uten atferdsendring) eller `enforce`. En ukjent verdi stopper
   // api OG worker (kun koden i meldingen). KREVER migrasjon 163 (api sjekker). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_DEVICE_TRUST",
@@ -549,6 +552,8 @@ export const SERVICE_ENV = {
     // WP-MC5b: register-CLI-en (ops/nas/vault-refs.sh) kjører her; flagget leses kun for å vise modusen i `status` (registeret kan forberedes også med flagget AV). Ingen hemmeligheter.
     // Fiksrunde 2 (N-L2): + `INFISICAL_ENV` (kun et miljønavn, ingen hemmelighet; klient-id/-hemmelighet for hvelvet er IKKE med). `status` kjører samme konfigurasjonssjekk som api og worker, og uten navnet her viste den
     // en falsk `vault_infisical_env_missing` med enforce selv om api og worker var riktig satt.
+    // WP-MC6a: connections-CLI-en (ops/nas/connections.sh) kjører her; flagget leses kun for å vise modusen og konfigurasjonskontrollen i `status` (registeret kan forberedes også med flagget AV). `JARVIS_ENV` er allerede med. Ingen hemmeligheter.
+    "JARVIS_MC_CONNECTIONS",
     "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.

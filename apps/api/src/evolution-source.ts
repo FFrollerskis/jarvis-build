@@ -9,6 +9,7 @@ import {
   parseDeclaredGates, proposeDedupe, RED_TEAM_CATEGORIES,
   type CostPoint, type CredentialAgeSource, type CredentialAgeSubject, type CredentialState, type FreezeVerdict, type MaintenanceTask, type MeasuredCredentialAge, type MeasuredFact, type MemoryFact, type MemorySourceKind, type ReadinessFacts, type ReadinessVerdict
 } from "@jarvis/self-modification";
+import { applyConnectionStatus, isMeasuredConnectionStatus, type ConnectionStatusSource, type CredentialConnectionSubject, type MeasuredConnectionStatus } from "@jarvis/self-modification";
 import { readSchedulerHealth, type ConnectorStatus, type MeshToolMapping } from "@jarvis/tool-gateway";
 import { FUTURE_SKEW_HOURS, backupMaintenanceLastRun, type BackupStatusRead } from "./backup-status.ts";
 import { monthTrendSamples } from "./cost-trend.ts";
@@ -54,6 +55,11 @@ export interface EvolutionSourceDeps {
    * WP-MC5b (K6): MÅLT alder for refs som er registrert i per-org-registeret (`secret_refs`; kun med `JARVIS_MC_VAULT_V2=observe|enforce`). Utelatt/`undefined` = EV-17-seksjonen er BYTE-FOR-BYTE som før (utløpsdato ikke målt). Kilden spørres kun om connector-id-er og statiske ref-navn - aldri en verdi.
    */
   credentialAges?: CredentialAgeSource | undefined;
+  /**
+   * WP-MC6a (K7): TILKOBLINGSSTATUS fra SAMME register som Connections Center (`service_connections`; kun med `JARVIS_MC_CONNECTIONS=observe|enforce`): verifisering utløpt eller mislykket, degradert eller tilbakekalt uten erstatning. Utelatt/`undefined`, eller en kilde uten rader, = EV-17-seksjonen er
+   * BYTE-FOR-BYTE som før (differensialtest mot en baseline tatt opp fra main). Kilden spørres kun om connector-id-er - aldri en verdi. Ingen rotasjonsutførelse.
+   */
+  connectionStatus?: ConnectionStatusSource | undefined;
   /** Ekstra seksjoner (senere deler): hver leverer sin egen fail-soft seksjon. */
   extraSections?: ReadonlyArray<(ctx: EvolutionContext) => Promise<EvolutionSection>>;
 }
@@ -347,6 +353,55 @@ function describeMeasuredAge(age: MeasuredCredentialAge): string {
   return phase === null ? calendar : `${phase}; ${calendar}`;
 }
 
+interface ConnectionStatuses {
+  /** Gyldige målinger for KONFIGURERTE tilkoblinger (nøkkel = connector-id). */
+  items: Map<string, MeasuredConnectionStatus>;
+  /** Feilklassen når kilden kastet eller svarte feil form (ikke målt for noen); ellers `null`. */
+  failed: string | null;
+  /** Antall svar med ugyldig form (ikke brukt). */
+  rejected: number;
+  /** Målinger for tilkoblinger som ikke er konfigurert i den eldre stien (kun telt). */
+  unconfigured: number;
+}
+
+/**
+ * WP-MC6a (K7): leser tilkoblingsstatus fra registeret via porten. Kilden får KUN connector-id-er. Samme M2-regel som for alder: et svar som kaster eller har feil form gir aldri en fabrikkert status; feilklassen (aldri meldingsteksten) bæres videre, og seksjonen sier at målingen mangler.
+ * Uten kilde (flagget AV) skjer ingenting.
+ */
+async function readConnectionStatuses(ctx: EvolutionContext, connectors: readonly ConnectorStatus[]): Promise<ConnectionStatuses> {
+  const none: ConnectionStatuses = { items: new Map(), failed: null, rejected: 0, unconfigured: 0 };
+  const source = ctx.deps.connectionStatus;
+  if (source === undefined) return none;
+  const subjects: CredentialConnectionSubject[] = connectors.map((c) => ({ ref: c.id, connector_id: c.id }));
+  let raw: unknown;
+  try {
+    raw = await source.measure({ tenant_id: ctx.tenantId, subjects, now: ctx.now });
+  } catch (err) {
+    return { ...none, failed: errorClass(err) };
+  }
+  if (!(raw instanceof Map)) return { ...none, failed: "invalid_answer" };
+  const configuredIds = new Set(connectors.filter((c) => c.configured).map((c) => c.id));
+  const knownIds = new Set(connectors.map((c) => c.id));
+  const out: ConnectionStatuses = { items: new Map(), failed: null, rejected: 0, unconfigured: 0 };
+  for (const [key, value] of raw) {
+    if (typeof key !== "string" || !knownIds.has(key) || !isMeasuredConnectionStatus(value) || value.ref !== key) out.rejected += 1;
+    else if (configuredIds.has(key)) out.items.set(key, value);
+    else out.unconfigured += 1;
+  }
+  return out;
+}
+
+/** Kort norsk beskrivelse av en tilkoblingsmåling (til attention-linjen). Aldri en verdi, aldri en lokator. */
+function describeConnectionStatus(status: MeasuredConnectionStatus): string {
+  const what = {
+    revoked_without_replacement: "tilbakekalt uten erstatning",
+    verification_expired: "verifisering utløpt",
+    verification_failed: "verifisering mislykket",
+    degraded: "degradert (rotasjon eller verifisering)"
+  }[status.measure];
+  return `tilkoblingsregisteret: ${what}, ${status.connections} registrert(e)`;
+}
+
 export async function credentialsSection(ctx: EvolutionContext): Promise<EvolutionSection> {
   const connectors = await ctx.deps.connectors();
   // Registeret lister ALLE kjente tilkoblinger (også ikke-konfigurerte), så et tomt/ugyldig svar betyr at registeret ikke ble lest - ikke «ingen tilkoblinger, ingen feil».
@@ -366,16 +421,24 @@ export async function credentialsSection(ctx: EvolutionContext): Promise<Evoluti
   }));
   // WP-MC5b (K6): der en ref er REGISTRERT finnes en målt alder; `applyMeasuredAge` gir det uendrede tilstandsobjektet for alle uten måling, så `assessCredential` (uendret) avgjør som før for dem.
   const measured = await readMeasuredAges(ctx, connectors);
-  const adjusted = states.map((s) => applyMeasuredAge(s, measured.ages.get(s.ref), ctx.now));
+  // WP-MC6a (K7): tilkoblingsstatus fra SAMME register legges oppå på samme måte; `applyConnectionStatus` gir det uendrede tilstandsobjektet for alle uten måling (uten kilde eller uten rader er resultatet identisk med før).
+  const statuses = await readConnectionStatuses(ctx, connectors);
+  const adjusted = states.map((s) => {
+    const withAge = applyMeasuredAge(s, measured.ages.get(s.ref), ctx.now);
+    const state = applyConnectionStatus(withAge.state, statuses.items.get(s.ref), ctx.now);
+    return state === withAge.state ? withAge : { state, soon_hours: withAge.soon_hours };
+  });
   const assessed = adjusted.map((m) => (m.soon_hours === null ? assessCredential(m.state, ctx.now) : assessCredential(m.state, ctx.now, m.soon_hours)));
   const appliedCount = adjusted.filter((m) => m.soon_hours !== null).length;
   const failing = assessed.filter((a) => a.health !== "ok");
   const notConfigured = connectors.length - configured.length;
   const noHealth = configured.filter((c) => c.health === null).length;
   const unmeasurable = measured.failed !== null || measured.rejected > 0;
+  const statusUnmeasurable = statuses.failed !== null || statuses.rejected > 0;
   const attentionLine = (a: (typeof assessed)[number]): string => {
     const age = measured.ages.get(a.ref);
-    return `${a.ref} (${a.health}${a.needs !== "none" ? `, ${a.needs}` : ""}${age === undefined ? "" : `; ${describeMeasuredAge(age)}`})`;
+    const connection = statuses.items.get(a.ref);
+    return `${a.ref} (${a.health}${a.needs !== "none" ? `, ${a.needs}` : ""}${age === undefined ? "" : `; ${describeMeasuredAge(age)}`}${connection === undefined ? "" : `; ${describeConnectionStatus(connection)}`})`;
   };
   const findings: string[] = [
     `${configured.length} av ${connectors.length} kjente tilkoblinger er konfigurert; ${notConfigured} er ikke konfigurert (ikke en feil - bare ikke koblet til).`,
@@ -388,10 +451,17 @@ export async function credentialsSection(ctx: EvolutionContext): Promise<Evoluti
   if (measured.failed !== null) findings.push(`Registrert alder kunne ikke leses (målingen feilet (${measured.failed})): utløp er ikke målt for noen tilkobling.`);
   if (measured.rejected > 0) findings.push(`${measured.rejected} målinger fra per-org-registeret hadde ugyldig form og er ikke brukt (ukjent, ikke «frisk»).`);
   if (measured.unconfigured > 0) findings.push(`${measured.unconfigured} tilkoblinger har registrerte refs i per-org-registeret, men er ikke konfigurert i den eldre stien (ikke vurdert her).`);
+  // WP-MC6a (K7): linjer om tilkoblingsregisteret legges KUN til når kilden faktisk ga noe å melde (en måling, en feil, ugyldige svar eller tilkoblinger utenfor den eldre stien); ellers er teksten ordrett som før.
+  if (statuses.items.size > 0) findings.push(`Tilkoblingsstatus fra tilkoblingsregisteret (samme register som Connections Center): ${statuses.items.size} av ${configured.length} konfigurerte tilkoblinger har en registrert tilstand som trenger oppmerksomhet (verifisering utløpt eller mislykket, degradert, eller tilbakekalt uten erstatning); resten har ingen registrert avvik. Ingen rotasjon utføres herfra.`);
+  if (statuses.failed !== null) findings.push(`Tilkoblingsstatus kunne ikke leses (målingen feilet (${statuses.failed})): registrerte tilkoblinger er ikke vurdert.`);
+  if (statuses.rejected > 0) findings.push(`${statuses.rejected} svar fra tilkoblingsregisteret hadde ugyldig form og er ikke brukt (ukjent, ikke «frisk»).`);
+  if (statuses.unconfigured > 0) findings.push(`${statuses.unconfigured} tilkoblinger har registrerte tilkoblinger i tilkoblingsregisteret, men er ikke konfigurert i den eldre stien (ikke vurdert her).`);
   return {
-    ev: "EV-17", title_no: "Nøkler og tilkoblinger", mode: "observe", status: failing.length > 0 || unmeasurable ? "ATTENTION" : "OK",
-    summary_no: failing.length > 0 ? `${failing.length} tilkobling(er) trenger oppmerksomhet.` : unmeasurable ? `Registrert alder kunne ikke måles fullt ut (${configured.length} konfigurerte tilkoblinger uten andre kjente feil).` : `${configured.length} konfigurerte tilkoblinger uten kjente feil.`,
-    findings, source: appliedCount === 0 ? "connector-registeret (presence + siste tilstand; aldri verdier)" : "connector-registeret (presence + siste tilstand) og per-org-registeret (målt alder); aldri verdier", observed_at: ctx.now.toISOString()
+    ev: "EV-17", title_no: "Nøkler og tilkoblinger", mode: "observe", status: failing.length > 0 || unmeasurable || statusUnmeasurable ? "ATTENTION" : "OK",
+    summary_no: failing.length > 0 ? `${failing.length} tilkobling(er) trenger oppmerksomhet.` : unmeasurable ? `Registrert alder kunne ikke måles fullt ut (${configured.length} konfigurerte tilkoblinger uten andre kjente feil).` : statusUnmeasurable ? `Tilkoblingsstatus kunne ikke måles fullt ut (${configured.length} konfigurerte tilkoblinger uten andre kjente feil).` : `${configured.length} konfigurerte tilkoblinger uten kjente feil.`,
+    findings,
+    source: (appliedCount === 0 ? "connector-registeret (presence + siste tilstand; aldri verdier)" : "connector-registeret (presence + siste tilstand) og per-org-registeret (målt alder); aldri verdier") + (statuses.items.size > 0 ? "; tilkoblingsstatus fra tilkoblingsregisteret" : ""),
+    observed_at: ctx.now.toISOString()
   };
 }
 
