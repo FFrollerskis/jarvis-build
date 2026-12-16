@@ -596,7 +596,6 @@ export class RetrievalGuard {
   private endOverflowWindow(w: OverflowWindow): void {
     if (w.timer !== undefined) clearTimeout(w.timer);
     if (this.overflowWindow === w) this.overflowWindow = undefined;
-    if (w.total === 0) return;
     console.error(JSON.stringify({ msg: "retrieval_violation_report_overflow_summary", overflowed_reports: w.total, by_code: { ...w.byCode }, window_ms: this.windowMs }));
   }
 

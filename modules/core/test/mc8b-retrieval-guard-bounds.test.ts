@@ -32,6 +32,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("F4: standardverdiene er pinnet (en endring er en bevisst, synlig endring av denne filen)", () => {
+  it("taket på bøtter og vinduer og oppryddingsintervallet", () => {
+    expect(RETRIEVAL_REPORT_DEFAULTS.maxBuckets).toBe(1_024);
+    expect(RETRIEVAL_REPORT_DEFAULTS.maxWindows).toBe(1_024);
+    expect(RETRIEVAL_REPORT_DEFAULTS.evictIntervalMs).toBe(1_000);
+  });
+});
+
 describe("F4: samlede kall (buckets) har et hardt tak", () => {
   it("200 000 distinkte sesjonsnøkler for samme (organisasjon, inngang): bøttene er begrenset av taket, ikke av inndata; alt telles og lesingen er uendret (A sin probe: 200 000 bøtter)", async () => {
     const guard = new RetrievalGuard({ sink: silent });
@@ -97,7 +105,7 @@ describe("F4: samlede kall (buckets) har et hardt tak", () => {
     expect(internals(guard).buckets.size).toBeLessThanOrEqual(4); // 2 x taket
     expect(guard.violations).toBe(18); // alle fjernede rader telles
     expect(guard.overflowed).toBe(12); // t-c..t-f: 4 organisasjoner x 3 kall
-    expect(lines(errors, "retrieval_violation_report_overflow").filter((l) => l["code"] === "bucket_cap_reached")).toHaveLength(1);
+    expect(lines(errors, "retrieval_violation_report_overflow").filter((l) => l["code"] === "bucket_cap_reached")).toEqual([{ msg: "retrieval_violation_report_overflow", code: "bucket_cap_reached", max_buckets: 2 }]);
     await guard.drain();
   });
 
@@ -129,7 +137,7 @@ describe("F4: rate-vinduer (windows) har et hardt tak, og opprydding av utløpte
     expect(guard.violations).toBe(N);
     expect(guard.overflowed).toBe(N - RETRIEVAL_REPORT_DEFAULTS.maxWindows);
     expect(evict.mock.calls.length).toBeLessThanOrEqual(1); // klokken sto stille: høyst én opprydding, ikke én per ny organisasjon
-    expect(lines(errors, "retrieval_violation_report_overflow").filter((l) => l["code"] === "window_cap_reached")).toHaveLength(1); // én linje, ikke 19 000
+    expect(lines(errors, "retrieval_violation_report_overflow").filter((l) => l["code"] === "window_cap_reached")).toEqual([{ msg: "retrieval_violation_report_overflow", code: "window_cap_reached", max_windows: RETRIEVAL_REPORT_DEFAULTS.maxWindows }]); // én linje, ikke 19 000
     await guard.drain();
   }, 60_000);
 
@@ -167,6 +175,21 @@ describe("F4: rate-vinduer (windows) har et hardt tak, og opprydding av utløpte
     expect(internals(guard).windows.size).toBe(1);
     expect(seen.map((s) => s.scope.tenantId)).toContain("fresh");
     expect(guard.overflowed).toBe(1);
+    await guard.drain();
+  });
+
+  it("et vindu som er borte når et samlet kall skal sendes (utløpt, og taket er fullt av andre): rapporten hoppes over og telles, uten feil og uten å endre noe svar", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let now = 60_000_000;
+    const { sink, seen } = collect();
+    const guard = new RetrievalGuard({ sink, now: () => now, maxWindows: 1 });
+    guard.admit(foreign(), scope({ tenantId: "gone" })); // vindu 1; kallet holdes (samlingstid)
+    now += RETRIEVAL_REPORT_DEFAULTS.windowMs + 1; // vindu 1 er utløpt (timerne har ikke gått: klokken er injisert)
+    guard.admit(foreign(), scope({ tenantId: "taker" })); // taket (1) er nådd: det utløpte vinduet ryddes og «taker» får plassen
+    expect(() => guard.flushCalls()).not.toThrow();
+    expect(seen.map((s) => s.scope.tenantId)).toEqual(["taker"]); // rapporten til «gone» er hoppet over: bruddet er telt og raden fjernet
+    expect(guard.overflowed).toBe(1);
+    expect(guard.violations).toBe(2);
     await guard.drain();
   });
 

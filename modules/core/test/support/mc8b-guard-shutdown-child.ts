@@ -6,6 +6,7 @@
 //   signal       : vakt fra `forPool` med en LANG samlingstid (kun nedstengingsdrainen kan sende det som holdes), ett kall som holdes + en rate-grense som gir en ventende oppsummering,
 //                  så et signal til seg selv; prosessen holdes i live av et intervall (som en ekte tjeneste)
 //   idle         : vakt fra `forPool`, ett brudd, og så INGENTING mer: prosessen skal gå ut av seg selv (timerne er `unref`'d)
+//   plain-guards : standardvakt og vakt med egen sink, ett brudd hver; skriver antall SIGTERM-/SIGINT-lyttere på den ekte prosessen (en FERSK prosess uten tidligere registrering: skal være 0 og 0)
 import { appendFileSync } from "node:fs";
 import type pg from "pg";
 import { RetrievalGuard } from "../../src/isolation/retrieval-guard.ts";
@@ -38,6 +39,13 @@ if (mode === "exit-default") {
   const guard = RetrievalGuard.forPool(pool);
   guard.admit(foreign(), scope("tenant-a"));
   stamp("idle_admitted");
+} else if (mode === "plain-guards") {
+  const plain = new RetrievalGuard();
+  plain.admit(foreign(), scope("tenant-a"));
+  const custom = new RetrievalGuard({ sink: { report: () => undefined } });
+  custom.admit(foreign(), scope("tenant-b"));
+  stamp(`listeners:${process.listenerCount("SIGTERM")}:${process.listenerCount("SIGINT")}`);
+  process.exit(0);
 } else if (mode === "signal") {
   const guard = RetrievalGuard.forPool(pool, { coalesceMs: 60_000, maxCoalesceMs: 60_000 });
   // organisasjon A: sju separate kall, hver sendt med en gang -> fem fulle rapporter + to holdt tilbake (oppsummeringen er ventende)

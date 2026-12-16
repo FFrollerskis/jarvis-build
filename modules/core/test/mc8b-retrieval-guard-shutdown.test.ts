@@ -400,6 +400,31 @@ describe("F3 (b): nedstengingsdrain (falsk prosess)", () => {
     custom.admit(foreign(), scope({ tenantId: B }));
     expect([process.listenerCount("SIGTERM"), process.listenerCount("SIGINT")]).toEqual(before);
   });
+
+  it("detach FØR det første bruddet er endelig: en løsnet vakt melder seg aldri på, heller ikke ved sitt første brudd", () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { proc } = fakeProc();
+    const guard = RetrievalGuard.forPool(fakePool().pool, { shutdownProc: proc });
+    guard.detachFromShutdown(); // ingenting å fjerne ennå, men valget gjelder videre
+    guard.admit(foreign(), scope());
+    guard.admit(foreign(), scope({ sessionId: "s2" }));
+    expect(proc.listenerCount("SIGTERM")).toBe(0);
+    expect(proc.listenerCount("SIGINT")).toBe(0);
+  });
+
+  it("registerRetrievalGuardForShutdown to ganger for SAMME vakt og prosess gir ÉN deltakelse: vakten drenes nøyaktig én gang ved signalet", async () => {
+    const { proc, calls } = fakeProc();
+    const guard = new RetrievalGuard();
+    const drained = vi.spyOn(guard, "drain");
+    const off1 = registerRetrievalGuardForShutdown(guard, proc);
+    const off2 = registerRetrievalGuardForShutdown(guard, proc);
+    expect(proc.listenerCount("SIGTERM")).toBe(1);
+    proc.emit("SIGTERM");
+    await vi.waitFor(() => expect(calls).toContain("kill:4242:SIGTERM"), { timeout: 4_000 });
+    expect(drained).toHaveBeenCalledTimes(1);
+    off1();
+    off2(); // trygt etter signalet
+  });
 });
 
 /** EKTE prosess og EKTE signaler (`support/mc8b-guard-shutdown-child.ts`). */
@@ -450,6 +475,13 @@ describe("F3: ekte prosess", () => {
     expect(r.signal).toBe(sig); // standard avslutning etter at signalet er sendt på nytt (uendret exit-status)
     expect(r.events).toContain("ready");
   }, 90_000);
+
+  it("en FERSK prosess: standardvakten og vakten med egen sink melder seg aldri på nedstengingen (0 lyttere på den ekte prosessen etter to brudd); tester i samme prosess kan ikke bevise dette, siden en tidligere forPool-vakt allerede har installert lytterne", async () => {
+    const r = await runChild("plain-guards");
+    expect(r.code).toBe(0);
+    expect(r.events).toEqual(["listeners:0:0"]);
+    expect(violationLines(r.stderr).length).toBeGreaterThanOrEqual(1); // bruddet ble faktisk rapportert (standardvakten skriver sin linje)
+  }, 60_000);
 
   it("ingen timer holder prosessen i live: etter et brudd (og nedstengingsregistreringen) avslutter prosessen selv, raskt (pre-fix-mutant: vindustimeren er 60 s)", async () => {
     const r = await runChild("idle", undefined, 25_000);

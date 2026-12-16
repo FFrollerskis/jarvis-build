@@ -32,7 +32,7 @@ describe("F5: overløpslogg ÉN gang per vindu, og oppsummeringen bærer antalle
       }
     };
     send(150); // vindu 1: 64 startet, 86 over taket
-    expect(lines(errors, "retrieval_violation_report_overflow")).toHaveLength(1);
+    expect(lines(errors, "retrieval_violation_report_overflow")).toEqual([{ msg: "retrieval_violation_report_overflow", code: "pending_cap_reached", max_pending: cap }]);
     expect(guard.overflowed).toBe(150 - cap);
     now += 30_000; // fortsatt vindu 1
     send(10);
@@ -99,6 +99,23 @@ describe("F5: overløpslogg ÉN gang per vindu, og oppsummeringen bærer antalle
     expect(summary).toHaveLength(1);
     expect(summary[0]).toMatchObject({ overflowed_reports: 8, by_code: { pending_cap_reached: 6, window_cap_reached: 2 } });
     expect(guard.overflowed).toBe(8);
+  });
+
+  it("overløpsvinduet roterer NØYAKTIG ved windowMs: ett millisekund før er det samme vindu, ved grensen et nytt", async () => {
+    let now = 11_000_000;
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const guard = new RetrievalGuard({ sink: { report: () => undefined }, maxPending: 0, coalesceMs: 0, maxFullReportsPerWindow: 1_000_000, now: () => now });
+    const hit = (i: number): void => void guard.admit([{ tenant_id: B }], scope({ tenantId: `t-${i}` })); // maxPending 0: hvert kall overløper
+    hit(0);
+    now += RETRIEVAL_REPORT_DEFAULTS.windowMs - 1;
+    hit(1);
+    expect(lines(errors, "retrieval_violation_report_overflow")).toHaveLength(1);
+    expect(lines(errors, "retrieval_violation_report_overflow_summary")).toHaveLength(0);
+    now += 1; // nøyaktig windowMs etter starten av overløpsvinduet
+    hit(2);
+    expect(lines(errors, "retrieval_violation_report_overflow")).toHaveLength(2);
+    expect(lines(errors, "retrieval_violation_report_overflow_summary").map((l) => l["overflowed_reports"])).toEqual([2]);
+    await guard.drain();
   });
 
   it("taket på utestående rapporter og `maxPending: 0` er som før (kun telling), og en linje + oppsummering per vindu", async () => {
