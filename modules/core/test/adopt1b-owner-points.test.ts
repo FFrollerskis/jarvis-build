@@ -154,6 +154,26 @@ describe("eierpunkt-vakt: selvtest (en vakt som aldri feller noe er vakuøs)", (
     expect(citedOwnerPoints("Løs tekst: Q-118 pkt 5 står her.\n").size).toBe(0);
   });
 
+  it("to siteringer på rad leses hver for seg (fiksrunde 2, M-1): «(Q-118 pkt 13) (Q-119 pkt 1)» og «Q-118 pkt 13 og Q-119 pkt 1», og en lang punktliste kuttes ikke", () => {
+    const table = (cell: string): string => `| # | Punkt |\n|---|---|\n| N1 | ${cell} |\n`;
+    for (const cell of ["Se (Q-118 pkt 13) (Q-119 pkt 1).", "Ta Q-118 pkt 13 og Q-119 pkt 1.", "Q-118 pkt 13; Q-119 pkt 1", "Q-118 pkt 13, Q-119 pkt 1"]) {
+      const c = citedOwnerPoints(table(cell));
+      expect([...(c.get("Q-118") ?? [])], cell).toEqual([13]);
+      expect([...(c.get("Q-119") ?? [])], cell).toEqual([1]);
+    }
+    // Punktlisten leses fortsatt hel (komma, «og», «til»), også når den er lengre enn de 40 tegnene den gamle leseren tok, og naboen rett etter leses.
+    const long = citedOwnerPoints(table("Q-118 pkt 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 og 16 og Q-119 pkt 2 til 4"));
+    expect([...(long.get("Q-118") ?? [])]).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    expect([...(long.get("Q-119") ?? [])]).toEqual([2, 3, 4]);
+    // Vakten selv: et eierpunkt som siteres rett etter en annen sitering er dekket (før: falsk rød «står ikke i OWNER_ACTIONS»), og et punkt som ikke siteres felles fortsatt.
+    const questions = "| Q-118 | Syntetisk (1) [eier] a (2) [eier] b | Åpen. Eierens: pkt 1 og 2. |\n| Q-117 | Syntetisk (1) [eier] c | Åpen. Eierens: pkt 1. |";
+    const adjacent = withDoc(withDoc(env, "questions", questions), "owner", table("Ta (Q-118 pkt 1) (Q-117 pkt 1)."));
+    const p = ownerPointProblems(adjacent);
+    expect(mentions(p, "Q-117 pkt 1 er et eierpunkt")).toBe(false);
+    expect(mentions(p, "Q-118 pkt 1 er et eierpunkt")).toBe(false);
+    expect(mentions(p, "Q-118 pkt 2 er et eierpunkt ([eier]), men står ikke i OWNER_ACTIONS")).toBe(true);
+  });
+
   it("Q-114: et eierpunkt uten PCF-rad, og en statuscelle som ikke sier hvilke punkter som er eierens, felles", () => {
     const [k, seg] = need(ownerTagged("Q-114")[0], "et [eier]-punkt i Q-114");
     const broken = mapLine(env, "questions", "| Q-114 |", (l) => l.replace(seg.text, () => seg.text.replace(/PCF-/g, "PCX-")));

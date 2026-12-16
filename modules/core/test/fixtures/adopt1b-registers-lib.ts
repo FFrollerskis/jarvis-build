@@ -451,13 +451,17 @@ function ownerRowId(r: TableRow): string | null {
   return m ? m[0] : null;
 }
 
-/** Punktene som en OWNER_ACTIONS-rad med N-/E-id siterer, per Q-rad: «Q-118 pkt 1, 4 og 16» gir Q-118 → {1, 4, 16}. */
+/**
+ * Punktene som en OWNER_ACTIONS-rad med N-/E-id siterer, per Q-rad: «Q-118 pkt 1, 4 og 16» gir Q-118 → {1, 4, 16}.
+ * Mønsteret tar BARE punktlisten (tall skilt med «,», «og» eller «til», som `pointList`), ikke et fast antall tegn etter «pkt»: en ny sitering rett etter («(Q-118 pkt 13) (Q-119 pkt 1)»,
+ * «Q-118 pkt 13 og Q-119 pkt 1») leses derfor som sin egen (fiksrunde 2, M-1: før ble de neste 40 tegnene svelget, og naboen ble aldri sett), og en lang punktliste kuttes ikke.
+ */
 export function citedOwnerPoints(owner: string): Map<string, Set<number>> {
   const cited = new Map<string, Set<number>>();
   for (const r of tableRows(owner)) {
     if (ownerRowId(r) === null) continue;
     const text = r.cells.join(" | ");
-    for (const m of text.matchAll(/(Q-\d+) pkt (.{0,40})/g)) {
+    for (const m of text.matchAll(/(Q-\d+) pkt \s*(\d+(?:\s*(?:,|og|til)\s*\d+)*)/g)) {
       const set = cited.get(m[1]!) ?? new Set<number>();
       for (const n of pointList(m[2]!)) set.add(n);
       cited.set(m[1]!, set);
