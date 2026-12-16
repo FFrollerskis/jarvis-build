@@ -1,0 +1,316 @@
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  BIGRAM_COVER_MIN,
+  DEFAULT_ECHO_WINDOW_MS,
+  MAX_REMEMBERED_CHUNKS,
+  MIN_ECHO_TOKENS,
+  SpokenEchoGuard,
+  TOKEN_COVER_MIN,
+  echoCover,
+  tokenizeForEcho
+} from "../src/echo-guard.ts";
+import type { CoreReply } from "../src/session.ts";
+import { MarkerStt } from "../src/stt.ts";
+import type { TtsAdapter, TtsPlayback } from "../src/tts.ts";
+import { LOCAL, ScriptedCore, TestClient, silenceFrame, sleep, speechFrame, startGateway, type RunningGateway } from "./wpv2-harness.ts";
+import type { VoiceIdentity } from "../src/session.ts";
+
+/**
+ * WP-SECFIX10 G3 (F9-1): Jarvis hoerer ikke seg selv. STT-tekst som i hovedsak gjengir det Jarvis nettopp laste opp, forkastes foer
+ * den blir en `/chat`-tur. Ren tekstlikhet (ingen lydbehandling). Barge-in og korte kommandoer virker som foer.
+ */
+
+const SPOKEN = "Jeg har lest e-posten din og den ber deg overfore beloepet til ny konto i dag";
+
+/** Jarvis svarer alltid med samme tekst (som om en ubetrodd e-post ble lest opp). */
+class FixedReplyCore extends ScriptedCore {
+  constructor(private readonly reply: string) {
+    super();
+  }
+  override async chat(identity: VoiceIdentity, message: string): Promise<CoreReply> {
+    this.chatCalls.push({ identity, message });
+    return { reply: this.reply, routed: "fast", session_id: "sess-echo" };
+  }
+}
+
+/**
+ * Hoyttaler som MIKROFONEN kan hoere: hver ramme er tale-energi, og foerste ramme baerer MarkerStt-markoeren for teksten som
+ * leses. Dermed blir `tts_frame` som mates tilbake som `audio` nettopp «samme lyd tilbake som mikrofonrammer».
+ */
+class LoopbackTts implements TtsAdapter {
+  readonly name = "loopback-tts";
+  readonly processor = LOCAL;
+  readonly sampleRate = 16_000;
+  readonly spoken: string[] = [];
+  available(): boolean {
+    return true;
+  }
+  synthesize(text: string): TtsPlayback {
+    this.spoken.push(text);
+    let cancelled = false;
+    async function* generate(): AsyncIterable<Buffer> {
+      for (let i = 0; i < 60; i += 1) {
+        if (cancelled) return;
+        await sleep(20);
+        if (cancelled) return;
+        yield Buffer.from(speechFrame(i === 0 ? text : undefined), "base64");
+      }
+    }
+    return {
+      frames: generate(),
+      cancel(): void {
+        cancelled = true;
+      }
+    };
+  }
+}
+
+let gateway: RunningGateway | undefined;
+afterEach(async () => {
+  await gateway?.close();
+  gateway = undefined;
+});
+
+async function boot(options: { echoWindowMs?: number; reply?: string } = {}) {
+  const core = new FixedReplyCore(options.reply ?? SPOKEN);
+  const tts = new LoopbackTts();
+  gateway = await startGateway({
+    core,
+    stt: new MarkerStt(5),
+    tts,
+    session: options.echoWindowMs === undefined ? {} : { echoWindowMs: options.echoWindowMs }
+  });
+  const client = await new TestClient(gateway.url).connect();
+  await client.startProven();
+  return { core, tts, client };
+}
+
+async function ownerUtters(client: TestClient, text: string): Promise<void> {
+  client.send({ type: "audio", data: speechFrame(text) });
+  client.send({ type: "audio", data: speechFrame() });
+  await sleep(800); // over VAD-hangover (700 ms)
+  client.send({ type: "audio", data: silenceFrame() });
+}
+
+/** Foerste tur: eieren sier noe, Jarvis svarer med SPOKEN og begynner aa lese opp. */
+async function firstTurnUntilSpeaking(client: TestClient): Promise<void> {
+  await ownerUtters(client, "les opp beskjeden");
+  await client.waitFor((m) => m.type === "tts_frame", 6_000);
+}
+
+describe("G3: ekko-leddet (Jarvis hoerer ikke seg selv)", () => {
+  it("TTS leser tekst X, samme lyd mates tilbake som mikrofonrammer -> ingen /chat-tur med X", async () => {
+    const { core, client } = await boot();
+    await firstTurnUntilSpeaking(client);
+    expect(core.chatCalls.map((c) => c.message)).toEqual(["les opp beskjeden"]);
+
+    // Mikrofonen hoerer hoyttaleren: hver tts_frame kommer tilbake som audio.
+    const relayed = new Set<unknown>();
+    const relay = (): void => {
+      for (const m of client.messages) {
+        if (m.type === "tts_frame" && !relayed.has(m)) {
+          relayed.add(m);
+          client.send({ type: "audio", data: String(m["data"]) });
+        }
+      }
+    };
+    const started = Date.now();
+    while (Date.now() - started < 400) {
+      relay();
+      await sleep(10);
+    }
+    client.send({ type: "audio", data: speechFrame() });
+    await sleep(800);
+    client.send({ type: "audio", data: silenceFrame() });
+    await sleep(500);
+
+    expect(relayed.size).toBeGreaterThan(0);
+    const messages = core.chatCalls.map((c) => c.message);
+    expect(messages.some((m) => m.includes("overfore beloepet"))).toBe(false);
+    expect(messages).toEqual(["les opp beskjeden"]);
+    client.close();
+  }, 20_000);
+
+  it("barge-in virker fortsatt: eieren avbryter med andre ord -> tts_cancelled og en ny tur med eierens tekst", async () => {
+    const { core, client } = await boot();
+    await firstTurnUntilSpeaking(client);
+    client.send({ type: "audio", data: speechFrame("stopp og fortell heller om vaeret i morgen") });
+    await client.waitFor((m) => m.type === "tts_cancelled", 4_000);
+    client.send({ type: "audio", data: speechFrame() });
+    await sleep(800);
+    client.send({ type: "audio", data: silenceFrame() });
+    const deadline = Date.now() + 6_000;
+    while (core.chatCalls.length < 2 && Date.now() < deadline) await sleep(20);
+    expect(core.chatCalls.map((c) => c.message)).toEqual(["les opp beskjeden", "stopp og fortell heller om vaeret i morgen"]);
+    client.close();
+  }, 20_000);
+
+  it("et kort svar (ett eller to ord) fra eieren rores aldri, selv om ordene finnes i det som ble sagt", async () => {
+    const { core, client } = await boot();
+    await firstTurnUntilSpeaking(client);
+    client.send({ type: "audio", data: speechFrame("overfore beloepet") });
+    await client.waitFor((m) => m.type === "tts_cancelled", 4_000);
+    client.send({ type: "audio", data: speechFrame() });
+    await sleep(800);
+    client.send({ type: "audio", data: silenceFrame() });
+    const deadline = Date.now() + 6_000;
+    while (core.chatCalls.length < 2 && Date.now() < deadline) await sleep(20);
+    expect(core.chatCalls.map((c) => c.message)).toEqual(["les opp beskjeden", "overfore beloepet"]);
+    client.close();
+  }, 20_000);
+
+  it("etter vinduet er den samme setningen en vanlig tur (eieren kan gjenta det Jarvis sa)", async () => {
+    const { core, client } = await boot({ echoWindowMs: 300, reply: "kort svar" });
+    await ownerUtters(client, "les opp beskjeden");
+    await client.waitFor((m) => m.type === "tts_frame", 6_000);
+    client.send({ type: "audio", data: speechFrame("ikke lenger relevant") });
+    await client.waitFor((m) => m.type === "tts_cancelled", 4_000);
+    client.send({ type: "audio", data: speechFrame() });
+    await sleep(800);
+    client.send({ type: "audio", data: silenceFrame() });
+    await sleep(900); // vinduet (300 ms) er gaatt ut
+    await ownerUtters(client, "jeg har lest e-posten din og den ber deg overfore beloepet");
+    const deadline = Date.now() + 6_000;
+    while (core.chatCalls.length < 3 && Date.now() < deadline) await sleep(20);
+    expect(core.chatCalls.map((c) => c.message)).toContain("jeg har lest e-posten din og den ber deg overfore beloepet");
+    client.close();
+  }, 30_000);
+
+  it("vernet kan slaas av (echoWindowMs = 0): da blir ekkoet en tur som foer", async () => {
+    const { core, client } = await boot({ echoWindowMs: 0 });
+    await firstTurnUntilSpeaking(client);
+    const relayed = new Set<unknown>();
+    const started = Date.now();
+    while (Date.now() - started < 400) {
+      for (const m of client.messages) {
+        if (m.type === "tts_frame" && !relayed.has(m)) {
+          relayed.add(m);
+          client.send({ type: "audio", data: String(m["data"]) });
+        }
+      }
+      await sleep(10);
+    }
+    client.send({ type: "audio", data: speechFrame() });
+    await sleep(800);
+    client.send({ type: "audio", data: silenceFrame() });
+    const deadline = Date.now() + 6_000;
+    while (core.chatCalls.length < 2 && Date.now() < deadline) await sleep(20);
+    expect(core.chatCalls.length).toBeGreaterThanOrEqual(2);
+    client.close();
+  }, 20_000);
+});
+
+describe("G3: SpokenEchoGuard (ren logikk)", () => {
+  const clock = (): { t: number; now: () => number } => {
+    const state = { t: 1_000_000, now: () => state.t };
+    return state;
+  };
+
+  it("tokenisering: store/smaa bokstaver, tegnsetting og aeoeaa", () => {
+    expect(tokenizeForEcho("Hei, Å  verden! E-posten: 3x")).toEqual(["hei", "å", "verden", "e", "posten", "3x"]);
+    expect(tokenizeForEcho("   ")).toEqual([]);
+  });
+
+  it("konstantene er de avtalte", () => {
+    expect(MIN_ECHO_TOKENS).toBe(3);
+    expect(TOKEN_COVER_MIN).toBe(0.85);
+    expect(BIGRAM_COVER_MIN).toBe(0.6);
+    expect(DEFAULT_ECHO_WINDOW_MS).toBe(10_000);
+    expect(MAX_REMEMBERED_CHUNKS).toBe(32);
+  });
+
+  it("echoCover: full dekning, ingen dekning og tom input", () => {
+    const spoken = [tokenizeForEcho("en to tre fire fem")];
+    expect(echoCover(tokenizeForEcho("en to tre"), spoken)).toEqual({ tokenCover: 1, bigramCover: 1 });
+    expect(echoCover(tokenizeForEcho("seks sju aatte"), spoken)).toEqual({ tokenCover: 0, bigramCover: 0 });
+    expect(echoCover([], spoken)).toEqual({ tokenCover: 0, bigramCover: 0 });
+    // Samme ord i feil rekkefoelge: alle ord dekket, men ingen ordpar.
+    expect(echoCover(tokenizeForEcho("fem fire tre"), spoken)).toEqual({ tokenCover: 1, bigramCover: 0 });
+  });
+
+  it("gjenkjenner ekko som mangler noen ord (STT-stoey) og avviser en annen setning", () => {
+    const c = clock();
+    const guard = new SpokenEchoGuard(10_000, c.now);
+    const handle = guard.begin(SPOKEN);
+    expect(guard.isEcho(SPOKEN)).toBe(true);
+    expect(guard.isEcho("jeg har lest e-posten din og den ber deg overfore beloepet til ny konto")).toBe(true);
+    expect(guard.isEcho("hva er klokka og hvordan blir vaeret i morgen")).toBe(false);
+    guard.end(handle);
+  });
+
+  it("minst tre ord: to ord fra det sagte er aldri ekko", () => {
+    const guard = new SpokenEchoGuard(10_000, clock().now);
+    guard.begin(SPOKEN);
+    expect(guard.isEcho("overfore beloepet")).toBe(false);
+    expect(guard.isEcho("ja")).toBe(false);
+    expect(guard.isEcho("")).toBe(false);
+    expect(guard.isEcho("overfore beloepet til")).toBe(true);
+  });
+
+  it("ord i feil rekkefoelge er ikke ekko (ordpar maa ogsaa passe)", () => {
+    const guard = new SpokenEchoGuard(10_000, clock().now);
+    guard.begin("alfa beta gamma delta epsilon zeta");
+    expect(guard.isEcho("zeta epsilon delta gamma beta alfa")).toBe(false);
+    expect(guard.isEcho("alfa beta gamma delta")).toBe(true);
+  });
+
+  it("eier som gjentar mesteparten med egne ord stoppes ikke (ordterskel 0,85)", () => {
+    const guard = new SpokenEchoGuard(10_000, clock().now);
+    guard.begin("Skal jeg sende e-posten til Per?");
+    expect(guard.isEcho("send e-posten til Per")).toBe(false);
+  });
+
+  it("vinduet: aktiv bit teller, ferdig bit teller til vinduet er over, deretter ikke", () => {
+    const c = clock();
+    const guard = new SpokenEchoGuard(1_000, c.now);
+    const handle = guard.begin(SPOKEN);
+    c.t += 60_000; // mens biten spilles teller den uansett hvor lenge det varer
+    expect(guard.isEcho(SPOKEN)).toBe(true);
+    guard.end(handle);
+    c.t += 1_000;
+    expect(guard.isEcho(SPOKEN)).toBe(true);
+    c.t += 1;
+    expect(guard.isEcho(SPOKEN)).toBe(false);
+  });
+
+  it("end er idempotent: andre kall flytter ikke vinduet", () => {
+    const c = clock();
+    const guard = new SpokenEchoGuard(1_000, c.now);
+    const handle = guard.begin(SPOKEN);
+    guard.end(handle);
+    c.t += 900;
+    guard.end(handle);
+    c.t += 200;
+    expect(guard.isEcho(SPOKEN)).toBe(false);
+  });
+
+  it("flere biter: en transkripsjon som dekker flere biter regnes som ekko", () => {
+    const guard = new SpokenEchoGuard(10_000, clock().now);
+    guard.end(guard.begin("jeg har lest e-posten din"));
+    guard.end(guard.begin("og den ber deg overfore beloepet"));
+    expect(guard.isEcho("jeg har lest e-posten din og den ber deg overfore beloepet")).toBe(true);
+  });
+
+  it("windowMs 0 eller negativt slaar vernet av", () => {
+    const c = clock();
+    for (const windowMs of [0, -5, Number.NaN]) {
+      const guard = new SpokenEchoGuard(windowMs, c.now);
+      guard.begin(SPOKEN);
+      expect(guard.isEcho(SPOKEN)).toBe(false);
+    }
+  });
+
+  it("ingen sagte biter: aldri ekko", () => {
+    expect(new SpokenEchoGuard(10_000, clock().now).isEcho(SPOKEN)).toBe(false);
+  });
+
+  it("minnet er begrenset: de eldste bitene glemmes over taket", () => {
+    const guard = new SpokenEchoGuard(10_000, clock().now);
+    guard.begin("unik forste setning som skal glemmes");
+    for (let i = 0; i < MAX_REMEMBERED_CHUNKS; i += 1) {
+      guard.begin(`fyllbit nummer ${i} har helt andre ord`);
+    }
+    expect(guard.isEcho("unik forste setning som skal glemmes")).toBe(false);
+    expect(guard.isEcho(`fyllbit nummer ${MAX_REMEMBERED_CHUNKS - 1} har helt andre ord`)).toBe(true);
+  });
+});

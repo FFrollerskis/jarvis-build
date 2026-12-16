@@ -1,5 +1,6 @@
 import "./normalize-env.ts";
 import { envPort } from "@jarvis/contracts";
+import { DEFAULT_ECHO_WINDOW_MS } from "./echo-guard.ts";
 import { VoiceHealth } from "./health.ts";
 import { UtteranceJournal } from "./journal.ts";
 import { DEFAULT_VOICE_LIMITS, ProcessSlots } from "./limits.ts";
@@ -60,7 +61,9 @@ const vad = (): EnergyVad => new EnergyVad(vadThreshold, vadHangoverMs, { adapti
 const sessionOptions = {
   preRollMs: numericEnvOrDefault("JARVIS_VOICE_PREROLL_MS", 300),
   fillerMs: numericEnvOrDefault("JARVIS_VOICE_FILLER_MS", 1500),
-  speakToolActivity: (process.env["JARVIS_VOICE_SPEAK_TOOL_ACTIVITY"] ?? "true") !== "false"
+  speakToolActivity: (process.env["JARVIS_VOICE_SPEAK_TOOL_ACTIVITY"] ?? "true") !== "false",
+  // WP-SECFIX10 G3: ekko-vern (ms). PÅ som standard (10 s); `0` slår av. Tom streng er IKKE usatt (se `numericEnvOrDefault`).
+  echoWindowMs: numericEnvOrDefault("JARVIS_VOICE_ECHO_WINDOW_MS", DEFAULT_ECHO_WINDOW_MS)
 };
 
 // Leverandørvalg skjer i stop/go-porten (D-10/D-29); inntil da brukes første
