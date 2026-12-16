@@ -125,6 +125,19 @@ describe("F5: støtte-inngangen kobler kontakt kun via avsenderen for innkommend
     expect(m.sent).toEqual([]);
   }, 60_000);
 
+  it("utgående melding fra et alias (From er ikke kontoens adresse, men SENT-signal) registrerer ingen motpart og gir ingen svarmulighet til aliaset", async () => {
+    const alias = "alias-ingress@example.test";
+    const m = mailbox([{ id: "m-alias", thread: "th-alias", from: alias, to: "kunde.alias@kunde.test", cc: INBOX, subject: "Fra alias", sent: "true" }]);
+    const t = build(m.transport);
+    await t.business.createContact(TENANT, "business", { name: "Kunde Alias", email: "kunde.alias@kunde.test" });
+    await t.emailService.ingestFromGmail(TENANT, "business", identity);
+    const ticket = await ticketFor("th-alias");
+    const events = await adminPool.query("SELECT event_type, metadata FROM support_ticket_events WHERE ticket_id = $1", [ticket.ticket_id]);
+    expect(events.rows.some((r) => (r as { event_type: string }).event_type === "customer_message")).toBe(false);
+    await expect(t.emailService.reply(TENANT, "business", identity, ticket.ticket_id, { to: alias, subject: "Re", body: "x", idempotency_key: "k-alias" })).rejects.toThrow("support_reply_recipient_not_on_ticket");
+    expect(m.sent).toEqual([]);
+  }, 60_000);
+
   it("utgående (SENT-signal) til kunden med support-innboksen i Cc kobler kontakten via To", async () => {
     const m = mailbox([{ id: "m-out", thread: "th-out", from: ACCOUNT, to: "kunde.ut@kunde.test", cc: INBOX, subject: "Vi svarer", sent: "true" }]);
     const t = build(m.transport);
