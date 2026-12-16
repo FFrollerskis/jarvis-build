@@ -373,9 +373,9 @@ describe("E: policykilden ved switch (egen, fast avslagskode)", () => {
     expect(details).toEqual(["policy_version_invalid", "policy_version_unavailable"]);
   });
 
-  it("alle faste koder er dekket: listen er nøyaktig de ti (ni gamle + en for policykilden), og de gamle årsakene er uendret", () => {
+  it("alle faste koder er dekket: listen er nøyaktig de elleve (ni gamle + en for policykilden + `company_locked` fra WP-MC4b, dekket i `wpmc4b-company-lock`), og de gamle årsakene er uendret", () => {
     expect([...ORG_SWITCH_DENIAL_CODES].sort()).toEqual([
-      "idp_degraded", "policy_version_unavailable", "same_tenant", "source_grant_expired", "step_up_required", "target_authorization_failed", "target_device_not_enrolled", "target_membership_missing", "target_membership_unusable", "target_org_not_active"
+      "company_locked", "idp_degraded", "policy_version_unavailable", "same_tenant", "source_grant_expired", "step_up_required", "target_authorization_failed", "target_device_not_enrolled", "target_membership_missing", "target_membership_unusable", "target_org_not_active"
     ]);
   });
 

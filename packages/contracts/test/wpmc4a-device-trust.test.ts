@@ -494,8 +494,8 @@ describe("I: klientsikre avslag (MC3-review I6)", () => {
     for (const bad of ["grant_membership_changed", "device_trust_limited", "", "x"]) expect(ClientGrantDenialReasonSchema.safeParse(bad).success, bad).toBe(false);
   });
 
-  it("HVER interne grunn (alle 13) gir et medlem av klient-enumen; ingen av dem røper hvorfor", () => {
-    expect(SessionGrantDenialReasonSchema.options).toHaveLength(13);
+  it("HVER interne grunn (alle 15, to av dem fra WP-MC4b) gir et medlem av klient-enumen; ingen av dem røper hvorfor", () => {
+    expect(SessionGrantDenialReasonSchema.options).toHaveLength(15);
     for (const reason of SessionGrantDenialReasonSchema.options) {
       const client = clientSafeGrantReason(reason);
       expect(ClientGrantDenialReasonSchema.safeParse(client).success, `${reason} -> ${client}`).toBe(true);
@@ -507,7 +507,8 @@ describe("I: klientsikre avslag (MC3-review I6)", () => {
   });
 
   it("de fire device-trust-grunnene i grant-kontrakten er nøyaktig `DEVICE_TRUST_DENIAL_REASONS` (additivt, etter MC3-grunnene)", () => {
-    expect([...SessionGrantDenialReasonSchema.options.slice(9)]).toEqual([...DEVICE_TRUST_DENIAL_REASONS]);
+    // WP-MC4b la til to grunner ETTER disse (indeks 13 og 14); de fire device-trust-grunnene er fortsatt nøyaktig indeks 9-12.
+    expect([...SessionGrantDenialReasonSchema.options.slice(9, 13)]).toEqual([...DEVICE_TRUST_DENIAL_REASONS]);
   });
 
   it("talegatewayens strenge svarskjema kjenner `reauthorization_required` (ellers ville et enforce-avslag blitt til «autoriteten utilgjengelig»), og INGEN av de interne device-trust-grunnene står der", () => {

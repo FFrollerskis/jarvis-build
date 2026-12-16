@@ -179,7 +179,7 @@ describe("D: main.ts gir ALDRI rå process.env til de fire flaggfamiliene, og mo
     expect(count("channelBindingMode: stepUpGate.setting.mode")).toBe(3);
     // WP-MC3: grant-tjenesten får i tillegg org-sesjonsvalgene (`{}` med flagget AV = nøyaktig dagens objekt); modusen er den samme.
     // WP-MC4a: og device trust-gaten (`{}` med flagget AV, som for org-sesjonene). WP-MC7: og policy_version-kilden (`{}` uten `enforce`).
-    expect(main).toContain("new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode, ...orgSessions.grants, ...deviceTrust.grants, ...authorityV2.grants })");
+    expect(main).toContain("new SessionGrantService(pool, { channelBindingMode: stepUpGate.setting.mode, ...orgSessions.grants, ...deviceTrust.grants, ...authorityV2.grants, ...companyLock.grants })");
     expect(main).toContain("voiceAuthority: new VoiceSessionAuthority(authorityDeps)");
     expect(main).toContain("channelAuthority: new ChannelSessionAuthority(authorityDeps)");
     expect(/enrollmentService = new DeviceEnrollmentService\(\{[^}]*channelBindingMode: stepUpGate\.setting\.mode/s.test(main)).toBe(true);
@@ -264,7 +264,9 @@ describe("F: KUN innrullingsstien setter enhetstype - ingen annen produksjonskod
   it("registerDeviceOn/registerDeviceTrusted kalles kun fra DeviceService og DeviceEnrollmentService (den ENESTE nettverksnære veien); billetter lages kun av eier-CLI-en via createEnrollmentTicket", () => {
     expect(filesWith(/registerDeviceOn\(/)).toEqual(["modules/core/src/services/device-enrollment-service.ts", "modules/core/src/services/device-service.ts"]);
     expect(filesWith(/registerDeviceTrusted\(/)).toEqual(["modules/core/src/services/device-service.ts"]);
-    expect(filesWith(/createEnrollmentTicket\(/)).toEqual(["apps/api/src/enroll-ticket-main.ts", "modules/core/src/services/device-enrollment-service.ts"]);
+    // WP-MC4b: den fullførte recoveryen (`lost_device`) utsteder innrullingsbilletten via den SAMME funksjonen, men KUN fra admin-banen: `RecoveryAdminService` bygges kun av ops-CLI-en (`recovery-main.ts`, admin-databasetilgang, aldri api/worker), og kallet krever en godkjent, ikke-utløpt recovery.
+    expect(filesWith(/createEnrollmentTicket\(/)).toEqual(["apps/api/src/enroll-ticket-main.ts", "modules/core/src/services/device-enrollment-service.ts", "modules/core/src/services/recovery-admin-service.ts"]);
+    expect(filesWith(/new RecoveryAdminService\(/)).toEqual(["apps/api/src/recovery-main.ts"]);
   });
 
   it("tillatelsen til å endre typen (`jarvis.device_kind_change`) settes av nøyaktig én kodevei: registerDeviceOn", () => {
