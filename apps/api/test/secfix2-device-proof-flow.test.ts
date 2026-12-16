@@ -28,6 +28,7 @@ const RT_PW = `rt-${randomBytes(9).toString("hex")}`;
 const PG_PW = `pg-${randomBytes(9).toString("hex")}`;
 const MODES = ["observe", "enforce"] as const;
 type Mode = (typeof MODES)[number];
+const VOICE_GATEWAY_HOST = "voice.sf2.example:3020";
 
 let stopPg: (() => Promise<void>) | undefined;
 let pgInstance: InstanceType<typeof EmbeddedPostgres>;
@@ -134,6 +135,8 @@ async function bootWorld(mode: Mode, group: string): Promise<World> {
     JARVIS_OWNER_PERSON_ID: person,
     JARVIS_OWNER_NAME: "Flow",
     JARVIS_STEPUP_CHANNEL_BINDING: mode,
+    // F4-4 d: en eksakt, konfigurert gateway-vert i sidenes CSP (ved siden av sidens egen vert); bevises mot den ekte prosessen under (`F4-4 d`).
+    JARVIS_VOICE_GATEWAY_HOSTS: VOICE_GATEWAY_HOST,
     JARVIS_API_PORT: port
   };
   const started = spawnApi(env, await mkdtemp(join(tmpdir(), "jarvis-sf2-")));
@@ -312,6 +315,20 @@ describe.each(MODES)("WP-SECFIX2 flyttest gjennom ekte main.ts (JARVIS_STEPUP_CH
       expect(last).toMatchObject({ authorizing_device_id: null });
       expect(last?.["previous_key_fingerprint"]).toEqual(expect.any(String));
       expect(last?.["new_key_fingerprint"]).toEqual(expect.any(String));
+    });
+
+    it("F4-4 d: den ekte prosessen låser sidenes CSP `connect-src` til sidens egen vert på 3020 og den konfigurerte verten (ingen jokertegn), og sidene bærer de delte skriptene", async () => {
+      for (const path of ["/voice", "/dashboard", "/chat", "/control"]) {
+        const res = await fetch(`${w.baseUrl}${path}`);
+        expect(res.status, path).toBe(200);
+        const csp = res.headers.get("content-security-policy") ?? "";
+        expect(csp, path).toContain(`connect-src 'self' ws://127.0.0.1:3020 wss://127.0.0.1:3020 ws://${VOICE_GATEWAY_HOST} wss://${VOICE_GATEWAY_HOST};`);
+        expect(csp, path).not.toMatch(/\*/);
+        const html = await res.text();
+        expect(html, path).toContain("const JarvisDeviceProof = ");
+        expect(html, path).toContain("const JarvisDeviceKey = ");
+        expect(html, path).not.toContain("<!--JARVIS_DEVICE_KEY_SCRIPT-->");
+      }
     });
 
     it("B4 (til slutt): nettleseren roterer sin EGEN nøkkel (rotated=true); den nye nøkkelen gir en økt, den gamle ikke, og et brukt innrulleringsbevis kan ikke spilles av igjen", async () => {

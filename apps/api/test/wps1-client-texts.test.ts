@@ -55,7 +55,9 @@ describe("B-L4: kanalen klienten ber om hører til typen hintet utsteder (samme 
     const text = read(c.file);
     if (c.file.endsWith("voice.html")) {
       // nettleseren sender enhetsbeviset over WebSocket til talegatewayen, som autoriserer mot kjernen: `/voice/session/authorize` har ingen kanalparameter (serveren autoriserer kanalen `voice`)
-      expect(text, "voice.html signerer en utfordring med enhetsnøkkelen").toContain("/devices/challenge");
+      // WP-SECFIX2: utfordringen hentes og signeres av det delte nøkkelskriptet (`apps/web/device-key.js`), med formålet `voice_session`.
+      expect(text, "voice.html signerer en utfordring med enhetsnøkkelen").toContain('JarvisDeviceKey.signChallenge(privateKey, deviceId, "voice_session")');
+      expect(read("apps/web/device-key.js"), "det delte skriptet henter utfordringen").toContain("/devices/challenge");
       expect(text, "voice.html sender enhetsbeviset til talegatewayen").toContain("device_proof: { challenge, signature }");
       expect(text).toContain("new WebSocket(");
       expect(read("apps/voice-gateway/src/server.ts"), "talegatewayen autoriserer mot kjernens /voice/session/authorize").toContain("/voice/session/authorize");

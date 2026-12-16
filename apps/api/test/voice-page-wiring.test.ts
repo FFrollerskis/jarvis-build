@@ -44,14 +44,24 @@ describe("B: voice.html gjenbruker SAMME enhetsnøkkel-/grant-mekanisme som dash
   const voiceHtml = readSource("../../web/voice.html");
   const dashboardHtml = readSource("../../web/dashboard.html");
 
-  it("bruker samme /devices/challenge + /devices/register-ruter som dashboard.html", () => {
-    expect(voiceHtml).toContain('fetch("/devices/challenge"');
+  const sharedKeyScript = readSource("../../web/device-key.js");
+
+  it("bruker samme /devices/challenge + /devices/register-ruter som dashboard.html (challenge-kallet ligger i det DELTE nøkkelskriptet, WP-SECFIX2)", () => {
+    expect(sharedKeyScript).toContain('fetch("/devices/challenge"');
+    expect(voiceHtml).not.toContain('fetch("/devices/challenge"');
+    expect(dashboardHtml).not.toContain('fetch("/devices/challenge"');
     expect(voiceHtml).toContain('fetch("/devices/register"');
   });
 
-  it("bruker SAMME localStorage-nøkkel for enhetsnøkkel som dashboard.html (samme fysiske enhet)", () => {
-    expect(voiceHtml).toContain('localStorage.getItem("jarvis.devicekey")');
-    expect(dashboardHtml).toContain('localStorage.getItem("jarvis.devicekey")');
+  it("bruker SAMME enhetsnøkkel som dashboard.html (samme fysiske enhet): begge går gjennom det delte nøkkelskriptet, med hvert sitt formål", () => {
+    expect(voiceHtml).toContain("JarvisDeviceKey.loadOrCreate()");
+    expect(dashboardHtml).toContain("JarvisDeviceKey.loadOrCreate()");
+    expect(voiceHtml).toContain('JarvisDeviceKey.signChallenge(privateKey, deviceId, "voice_session")');
+    expect(dashboardHtml).toContain('JarvisDeviceKey.signChallenge(privateKey, deviceId, "session")');
+    // F4-4: ingen side leser eller skriver lenger selve nøkkelen i localStorage (kun det delte skriptet, for flyttingen).
+    expect(voiceHtml).not.toContain("jarvis.devicekey");
+    expect(dashboardHtml).not.toContain("jarvis.devicekey");
+    expect(sharedKeyScript).toContain('LEGACY_STORAGE_KEY = "jarvis.devicekey"');
   });
 
   it("device_proof sendes som {challenge, signature} inn i WS start-meldingen, ikke en oppfunnet form", () => {

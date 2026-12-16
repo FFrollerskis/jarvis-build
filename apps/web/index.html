@@ -201,6 +201,7 @@
     <button>Innrullér</button>
   </form>
 </div>
+<!--JARVIS_DEVICE_KEY_SCRIPT-->
 <script>
   const log = document.getElementById("log");
   const hero = document.getElementById("hero");
@@ -501,53 +502,17 @@
     void decideConfirmation(card, btn.classList.contains("approve") ? "approve" : "reject");
   });
 
-  function base64FromBuffer(buffer) {
-    const bytes = new Uint8Array(buffer);
-    let binary = "";
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-    return btoa(binary);
-  }
-
-  /** SPKI DER → PEM, 64 tegn per linje - speiler EKSAKT DeviceKeys.publicKeyPem() i JarvisClient.swift. */
-  function pemFromSpki(spkiBuffer) {
-    const b64 = base64FromBuffer(spkiBuffer);
-    const lines = b64.match(/.{1,64}/g) || [];
-    return "-----BEGIN PUBLIC KEY-----\n" + lines.join("\n") + "\n-----END PUBLIC KEY-----\n";
-  }
-
   /**
-   * Enhetsnøkkel i localStorage (JWK, Ed25519). JWK for Ed25519 bærer allerede den offentlige komponenten (`x`) sammen
-   * med den private (`d`), så vi kan rekonstruere en offentlig nøkkel fra kun det lagrede private JWK-et.
+   * WP-SECFIX2 (F4-4, F1-5): enhetsnøkkelen er en IKKE-EKSPORTERBAR CryptoKey i IndexedDB (en eldre JWK i localStorage flyttes ved første lasting og slettes først etter bekreftet signering),
+   * og beviset er en signatur over den domeneskilte meldingen for formålet `session`. Begge deler ligger i de delte skriptene serveren setter inn ved stedfortrederen over (`apps/web/device-key.js`); siden har ingen egen kopi.
    */
-  async function loadOrCreateDeviceKey() {
-    const stored = localStorage.getItem("jarvis.devicekey");
-    if (stored) {
-      const jwk = JSON.parse(stored);
-      const privateKey = await crypto.subtle.importKey("jwk", jwk, { name: "Ed25519" }, true, ["sign"]);
-      const publicKey = await crypto.subtle.importKey(
-        "jwk", { kty: "OKP", crv: "Ed25519", x: jwk.x }, { name: "Ed25519" }, true, ["verify"]
-      );
-      return { privateKey, publicKey };
-    }
-    const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
-    const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
-    localStorage.setItem("jarvis.devicekey", JSON.stringify(jwk));
-    return { privateKey: pair.privateKey, publicKey: pair.publicKey };
+  function loadOrCreateDeviceKey() {
+    return JarvisDeviceKey.loadOrCreate();
   }
 
-  /** Signerer en fersk engangs-nonce med enhetsnøkkelen. Gjenbrukt av begge stiene under. */
-  async function signChallenge(privateKey, deviceId) {
-    const res = await fetch("/devices/challenge", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ device_id: deviceId })
-    });
-    if (!res.ok) throw new Error("devices/challenge: " + res.status);
-    const { challenge } = await res.json();
-    const signature = base64FromBuffer(
-      await crypto.subtle.sign({ name: "Ed25519" }, privateKey, new TextEncoder().encode(challenge))
-    );
-    return { challenge, signature };
+  /** Henter en nonce for formålet `session` og signerer den domeneskilte meldingen. Gjenbrukt av begge stiene under. */
+  function signChallenge(privateKey, deviceId) {
+    return JarvisDeviceKey.signChallenge(privateKey, deviceId, "session");
   }
 
   /**
@@ -576,7 +541,7 @@
    * billett fra en lokal eier-handling (`pnpm --filter @jarvis/api enroll-ticket --kind web_browser`). Ingen anonym innrullering.
    */
   async function enrollDevice(privateKey, publicKey, ticket) {
-    const pem = pemFromSpki(await crypto.subtle.exportKey("spki", publicKey));
+    const pem = await JarvisDeviceKey.publicKeyPem(publicKey);
     const enrollment = ticket
       ? { kind: "enrollment_ticket", ticket }
       : (() => { throw new Error("enrollment_authority_required"); })();

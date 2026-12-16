@@ -139,11 +139,14 @@ describe("atferd: autentisering og lesing", () => {
     }
     // Aldri en rute utenfor den lukkede listen.
     for (const call of page.fetchCalls) expect(ALLOWED_PATHS.has(call.path), call.path).toBe(true);
-    // Autentiseringen bruker eier-identiteten fra meta-taggen (ikke hardkodet) og lagrer enhetsnøkkel + enhets-id lokalt.
+    // Autentiseringen bruker eier-identiteten fra meta-taggen (ikke hardkodet). WP-SECFIX2 (F4-4): enhets-id ligger i localStorage, men enhetsnøkkelen er en IKKE-EKSPORTERBAR CryptoKey i IndexedDB og aldri i localStorage.
     const authorize = page.fetchCalls.find((c) => c.path === "/session/authorize")!;
     expect(authorize.body).toMatchObject({ person_id: "person-h0", tenant_id: "tenant-h0", channel: "web" });
-    expect(page.storage.has("jarvis.devicekey")).toBe(true);
+    expect(page.storage.has("jarvis.devicekey")).toBe(false);
+    expect((page.idb.record()?.["privateKey"] as { extractable?: boolean } | undefined)?.extractable).toBe(false);
     expect(page.storage.get("jarvis.deviceid")).toMatch(/^web-/);
+    // Enhetsbeviset ble utstedt FOR formålet `session` (WP-SECFIX2 F1-5).
+    expect(page.fetchCalls.find((c) => c.path === "/devices/challenge")?.body).toEqual({ device_id: page.storage.get("jarvis.deviceid"), purpose: "session" });
   });
 
   it("viser oversikten med status som tekst + symbol, og de ikke-koblede sentrene separat (aldri som «i orden»)", async () => {
@@ -194,6 +197,25 @@ describe("atferd: autentisering og lesing", () => {
     await page.waitFor(() => page.byId("enroll").classList.contains("open"), "innrullering vises");
     expect(page.fetchCalls.some((c) => c.path.startsWith("/control"))).toBe(false);
     expect(page.byId("overview").textContent).toContain("enhet ikke innrullert");
+  });
+
+  it("WP-SECFIX2: åpnet med ?enroll=<billett> innrulleres enheten automatisk (ÉN billett-innrullering) og siden laster etterpå - regresjon: auto-innrulleringen kalte say() før SECRET_LIKE var initialisert, så siden kastet ved lasting", async () => {
+    let registered = false;
+    const page = runPage(SERVED, baseRoute(({ path }) => {
+      if (path === "/devices/register") { registered = true; return { body: { ok: true, registered: "x" } }; }
+      if (path === "/session/authorize" && !registered) return { status: 403, body: { ok: false, reason: "unknown_device" } };
+      return undefined;
+    }), { search: "?enroll=enr_testbillett" });
+    await loaded(page);
+    const register = page.fetchCalls.filter((c) => c.path === "/devices/register");
+    expect(register).toHaveLength(1);
+    expect(register[0]?.body).toMatchObject({ tenant_id: "tenant-h0", person_id: "person-h0", enrollment: { kind: "enrollment_ticket", ticket: "enr_testbillett" } });
+    expect((register[0]?.body["device"] as { public_key_pem?: string }).public_key_pem).toMatch(/^-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+-----END PUBLIC KEY-----\n$/);
+    // Nøkkelen som ble innrullert er den ikke-eksporterbare i IndexedDB; ingenting ligger i localStorage utenom enhets-id.
+    expect(page.idb.record()?.["publicKeyPem"]).toBe((register[0]?.body["device"] as { public_key_pem?: string }).public_key_pem);
+    expect([...page.storage.keys()]).toEqual(["jarvis.deviceid"]);
+    // Siden viste meldingen om automatisk innrullering mens den jobbet (en historikk over alle verdier av #status).
+    expect(page.byId("status").history).toContain("Innrullerer enheten automatisk …");
   });
 
   it("hemmelighetsvask: token-lignende tekst i en rapport vises aldri", async () => {
