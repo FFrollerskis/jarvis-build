@@ -336,7 +336,7 @@
       "owner_wp": "WP-MC8b",
       "status": "PROVEN_HERMETIC",
       "wiring": "WIRED i ops/backup/lib/restore-verify.mjs: isolasjonssteget kjører etter inventar- og radsammenligningen for hver Jarvis-database, og en feil gir ok=false og stage=isolation. Kjøring på NAS eller Docker-runner er NOT VERIFIED.",
-      "proof": "En ekte backup (pg_dump og age) gjenopprettes til en tom scratch-klynge, og post-restore-isolation.sql kjører som scratch-superuser i en transaksjon som rulles tilbake: strukturregler med samme navn som MC8a (FORCE RLS, policy_scope, tenant_fk_missing, runtime_role_unsafe m.fl.) pluss en atferdsprobe som hver runtime-rolle der fremmede rader må være usynlige for to ekte tenanter, en ukjent og en tom kontekst med alle rom åpne. DDL-mutanter på den gjenopprettede databasen og et brudd i KILDEN (BYPASSRLS på runtime-rollen) feller beviset, og en drift-test holder klassifiseringen lik MC8a.",
+      "proof": "En ekte kryptert backup fra jarvis-backup gjenopprettes til en tom scratch-klynge, og post-restore-isolation.sql kjører som scratch-superuser i en transaksjon som rulles tilbake: strukturregler med samme navn som MC8a (FORCE RLS, policy_scope, tenant_fk_missing, runtime_role_unsafe m.fl.) pluss en atferdsprobe som hver runtime-rolle der fremmede rader må være usynlige for to ekte tenanter, en ukjent og en tom kontekst med alle rom åpne. DDL-mutanter på den gjenopprettede databasen og et brudd i KILDEN (BYPASSRLS på runtime-rollen) feller beviset, og en drift-test holder klassifiseringen lik MC8a.",
       "tests": [
         "apps/api/test/mc8b-restore-flow.test.ts",
         "modules/core/test/mc8b-restore-isolation-drift.test.ts",
