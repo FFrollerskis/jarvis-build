@@ -127,7 +127,10 @@ const tts = withLocalTtsReserve(selected.tts, localPiperTts, { health });
 
 // WP-V2 (K5, v2.1 §14): ÉN utterance-journal for hele prosessen - delt av alle sesjoner (før: laget per sesjonsstart).
 const journal = new UtteranceJournal();
-const server = createVoiceGateway({ core: new HttpCoreClient(coreUrl), stt, tts, health, vad, session: sessionOptions, journal });
+// WP-SECFIX10 G1/G2: tillatte opprinnelser for tale-WebSocket (utover sidens egen IP/localhost) og betrodde proxy-adresser. Begge tomme som standard.
+const allowedOrigins = (process.env["JARVIS_VOICE_ALLOWED_ORIGINS"] ?? "").split(",").map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+const trustedProxies = (process.env["JARVIS_VOICE_TRUSTED_PROXIES"] ?? "").split(",").map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+const server = createVoiceGateway({ core: new HttpCoreClient(coreUrl), stt, tts, health, vad, session: sessionOptions, journal, allowedOrigins, trustedProxies });
 // WP-V2 (K1): en feil ved oppstart (typisk EADDRINUSE) skal STOPPE prosessen synlig - `createVoiceGateway` har en `error`-lytter som
 // bare logger, så uten denne ville en mislykket `listen()` gitt en prosess som lever uten å lytte.
 server.on("error", (err: NodeJS.ErrnoException) => {

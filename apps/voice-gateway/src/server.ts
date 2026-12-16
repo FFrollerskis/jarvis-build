@@ -16,7 +16,8 @@ import { classifyFetchFailure } from "./core-errors.ts";
 import { deadlineSignal } from "./deadline.ts";
 import { VoiceHealth } from "./health.ts";
 import { UtteranceJournal } from "./journal.ts";
-import { ClosedPeerBudget, ConnectionTracker, TokenBucket, peerKey, resolveLimits, type VoiceLimits } from "./limits.ts";
+import { ClosedPeerBudget, ConnectionTracker, TokenBucket, parseTrustedProxies, peerKey, resolveLimits, type VoiceLimits } from "./limits.ts";
+import { isOriginAllowed, parseAllowedOrigins } from "./origin-policy.ts";
 import {
   VoiceSession,
   type CoreClient,
@@ -254,6 +255,13 @@ export interface VoiceGatewayOptions {
   vad?: VadAdapter | (() => VadAdapter);
   /** D-390: pre-roll, fyllord og talt verktøystatus per sesjon (se `VoiceSessionOptions`). */
   session?: VoiceSessionOptions;
+  /**
+   * WP-SECFIX10 G1: eksakte opprinnelser (`https://jarvis.example.test`) som i tillegg til sidens egen (samme IP/localhost som `Host`) får
+   * åpne tale-WebSocket. Tom = kun egen opprinnelse og klienter uten `Origin`. Se `origin-policy.ts`.
+   */
+  allowedOrigins?: readonly string[];
+  /** WP-SECFIX10 G2: IP-adresser til proxyer som står foran gatewayen og setter `X-Forwarded-For`. Tom = alltid socket-adressen. */
+  trustedProxies?: readonly string[];
 }
 
 /**
@@ -362,6 +370,7 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
   const limits = resolveLimits(options.limits);
   // WP-V2 (K5): ÉN journal for hele gatewayen (alle sesjoner), aldri per sesjon.
   const journal = options.journal ?? new UtteranceJournal();
+  const trustedProxies = parseTrustedProxies((options.trustedProxies ?? []).join(","));
   const tracker = new ConnectionTracker(limits.maxConnections, limits.maxConnectionsPerPeer, limits.maxUnprovenPerPeer);
   const server = createServer((req, res) => {
     if (req.method === "GET" && req.url === "/health") {
@@ -436,7 +445,23 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
   // uhåndtert `error`-hendelse = uncaughtException = hele gatewayen krasjer. `clientError` dekker ødelagte HTTP-forespørsler FØR oppgradering.
   // FIX-1 (F1): `autoPong: false` - `ws` svarer ellers AUTOMATISK på hver ping, uten grense og før applikasjonen ser rammen. Svaret sendes i stedet
   // i `ws.on("ping")` under, bak en token bucket (RFC 6455 §5.5.3 tillater å svare på kun den siste pingen).
-  const wss = new WebSocketServer({ server, maxPayload: limits.maxPayloadBytes, autoPong: false });
+  // WP-SECFIX10 G1 (F9-2): Origin-kontroll FØR oppgradering. Avvist = 403 (ingen WebSocket, ingen plass i `tracker`, ingen sesjon).
+  // Loggen har kun en kode: Origin-verdien er ubetrodd tekst fra en annen nettside og logges aldri.
+  const allowedOrigins = parseAllowedOrigins((options.allowedOrigins ?? []).join(","));
+  const wss = new WebSocketServer({
+    server,
+    maxPayload: limits.maxPayloadBytes,
+    autoPong: false,
+    verifyClient: (info, done) => {
+      // Rå header (ikke `info.origin`): en TOM Origin-header er ugyldig og skal avvises, ikke regnes som manglende.
+      if (isOriginAllowed(info.req.headers.origin, info.req.headers.host, allowedOrigins)) {
+        done(true);
+        return;
+      }
+      console.error(JSON.stringify({ msg: "voice_origin_rejected" }));
+      done(false, 403, "Forbidden");
+    }
+  });
   wss.on("error", (err) => {
     console.error(JSON.stringify({ msg: "voice_wss_error", code: codeOf(err) }));
   });
@@ -458,7 +483,7 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
       // ws har allerede sendt close-rammen (1007/1002/1009) og avslutter selv socketen ved en mottakerfeil - testet i wpv2-k1 (plassen frigjøres).
     });
 
-    const peer = peerKey(req);
+    const peer = peerKey(req, trustedProxies);
     let socketClosed = false;
     let closing = false;
     /**
