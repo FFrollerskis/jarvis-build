@@ -30,6 +30,8 @@ import { buildJobContainerCreateArgs, isHostRunnerEnvNameAllowed } from "./spec.
  * døde. Verdier dedupes per jobb, og går grensen over avvises forespørselen (400 `env_values_limit_exceeded`) FØR noe registreres. Standard `env_allow` er kun én nøkkel, så grensene merkes ikke i bruk.
  */
 export const MAX_JOB_SECRET_VALUES = 64;
+/** N5: ventetid (ms) mellom ekstra `rm`-kontroller etter en jobb som ble avbrutt mens `docker create` pågikk (daemonen kan fullføre en allerede mottatt forespørsel etter at klienten er drept). */
+export const CREATE_RACE_RECHECK_MS = Object.freeze([250, 750, 1500]);
 export const MAX_JOB_SECRET_BYTES = 256 * 1024;
 
 export class JobManager {
@@ -201,6 +203,8 @@ export class JobManager {
       containerCreated: false,
       cancel: new CancelToken(),
       /** @type {Promise<unknown> | null} */ inflight: null,
+      /** Løftet for `docker create` mens det pågår (N5): ellers `null`. */
+      /** @type {Promise<unknown> | null} */ creating: null,
       secretValues: /** @type {string[]} */ ([])
     };
     this.registerSecrets(job, Object.values(req.env)); // kaster FØR jobben er i oversikten og før noe er registrert (en avvist forespørsel etterlater ingenting)
@@ -236,7 +240,14 @@ export class JobManager {
         ...(req.taskId !== undefined ? { taskId: req.taskId } : {})
       });
       job.containerCreated = true;
-      await this.docker.create(createArgs, req.env, job.cancel);
+      // N5 (I-4): `destroy` må kunne vente på at `docker create` er ferdig FØR containeren fjernes (se destroy).
+      const creating = this.docker.create(createArgs, req.env, job.cancel);
+      job.creating = creating.then(() => undefined, () => undefined);
+      try {
+        await creating;
+      } finally {
+        job.creating = null;
+      }
       await this.docker.start(job.containerName, job.cancel);
       if (job.cancel.cancelled) throw new RunnerError("job_cancelled", 409);
       job.state = "ready";
@@ -453,8 +464,19 @@ export class JobManager {
     if (job.destroying) return job.destroying;
     job.destroying = (async () => {
       job.state = "closing";
+      const creatingAtCancel = job.creating;
       job.cancel.cancel();
-      const gone = job.containerCreated ? await this.docker.remove(job.containerName).catch(() => false) : true;
+      // N5 (I-4): avbrytes en jobb mens `docker create` pågår, må `rm` ikke utstedes før barneprosessen er ferdig: ellers svarer `rm` «no such container» (regnes som borte) mens daemonen
+      // fullfører opprettelsen, og containeren blir stående urørt til neste oppstartsavstemming. Vent (begrenset) på create-kallet, og kontroller deretter noen ganger til at daemonen ikke
+      // har fullført en allerede mottatt forespørsel etter første `rm`.
+      if (creatingAtCancel) await Promise.race([creatingAtCancel, new Promise((resolve) => setTimeout(resolve, 10_000).unref())]);
+      let gone = job.containerCreated ? await this.docker.remove(job.containerName).catch(() => false) : true;
+      if (creatingAtCancel && job.containerCreated) {
+        for (const waitMs of CREATE_RACE_RECHECK_MS) {
+          await new Promise((resolve) => setTimeout(resolve, waitMs).unref());
+          gone = (await this.docker.remove(job.containerName).catch(() => false)) && gone;
+        }
+      }
       if (job.inflight) {
         await Promise.race([job.inflight, new Promise((resolve) => setTimeout(resolve, 10_000).unref())]);
       }

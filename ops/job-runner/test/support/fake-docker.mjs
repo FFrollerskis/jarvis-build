@@ -50,6 +50,14 @@ export function createFakeDocker(options = {}) {
     networkInternal: true,
     daemonDown: false,
     failCreate: false,
+    /** SECFIX11 N5: `docker create` tar så lang tid, og containeren finnes i «daemonen» FØRST når den er ferdig (også om klienten er kansellert i mellomtiden, som en daemon som fullfører en allerede mottatt forespørsel). */
+    createDelayMs: 0,
+    /** `true`: CLI-klienten svarer ikke på avbrudd (create-kallet er ferdig først når daemonen er det): for å bevise rekkefølgen «create ferdig, så rm». */
+    createIgnoresCancel: false,
+    /** Rekkefølgen av `create:end` og `rm` (N5). */
+    order: /** @type {string[]} */ ([]),
+    /** SECFIX11 N2: `enable_icc`-valget på nettverket slik `docker network inspect` viser det (standard `false`, som setup-network.sh oppretter det). */
+    networkIcc: "false",
     failStart: false,
     /** `docker rm` feiler (daemon henger) */
     failRemove: false,
@@ -73,7 +81,9 @@ export function createFakeDocker(options = {}) {
         if (rest[0] !== "inspect") return result(1, "", "unsupported");
         const name = rest[rest.length - 1];
         if (name !== networkName) return result(1, "", `Error: No such network: ${name}`);
-        return result(0, `${state.networkInternal} bridge\n`);
+        // Som den ekte daemonen: kun feltene i `--format`-malen skrives (en mal uten enable_icc ser aldri icc-valget).
+        const template = rest[rest.indexOf("--format") + 1] ?? "";
+        return result(0, `${[String(state.networkInternal), "bridge", ...(template.includes("enable_icc") ? [state.networkIcc] : [])].join(" ")}\n`);
       }
       case "create": {
         if (state.failCreate) return result(1, "", "Error response from daemon: create failed");
@@ -95,7 +105,16 @@ export function createFakeDocker(options = {}) {
           const eq = l.indexOf("=");
           labels[l.slice(0, eq)] = l.slice(eq + 1);
         }
-        containers.set(name, { name, parsed, image: parsed.image, source, target, mounts: mount ? [{ source, target }] : [], env: envResolved, labels, started: false, argv: args });
+        const record = { name, parsed, image: parsed.image, source, target, mounts: mount ? [{ source, target }] : [], env: envResolved, labels, started: false, argv: args };
+        if (state.createDelayMs > 0) {
+          // «Daemonen» fullfører opprettelsen etter `createDelayMs` UANSETT om CLI-klienten er avbrutt (da er klienten drept og svarer `cancelled` med en gang) - slik en allerede mottatt forespørsel fullføres.
+          const daemon = new Promise((resolve) => setTimeout(() => { containers.set(name, record); resolve("done"); }, state.createDelayMs));
+          const clientKilled = new Promise((resolve) => { if (opts.cancel && !state.createIgnoresCancel) opts.cancel.onCancel(() => resolve("cancelled")); });
+          if ((await Promise.race([daemon, clientKilled])) === "cancelled") return { ...result(137), cancelled: true };
+          state.order.push("create:end");
+          return result(0, `${name}-id\n`);
+        }
+        containers.set(name, record);
         return result(0, `${name}-id\n`);
       }
       case "start": {
@@ -151,6 +170,7 @@ export function createFakeDocker(options = {}) {
       }
       case "rm": {
         const name = rest[rest.length - 1] ?? "";
+        state.order.push("rm");
         if (state.failRemove) return result(1, "", "Error response from daemon: cannot remove container: device busy");
         const c = containers.get(name);
         if (!c) return result(1, "", `Error response from daemon: No such container: ${name}`);

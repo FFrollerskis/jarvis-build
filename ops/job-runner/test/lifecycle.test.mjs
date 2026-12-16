@@ -270,6 +270,52 @@ describe("C: kansellering (DELETE) dreper containeren umiddelbart", () => {
     expect((await readdir(h.baseDir)).filter((n) => n !== ".runner")).toEqual([]);
     expect(h.fake.containers.size).toBe(0);
   });
+
+  describe("N5 (I-4): avbrutt `docker create` etterlater ingen container", () => {
+    const ID = "11111111-1111-4111-8111-111111111111";
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const createdCall = (h) => h.fake.calls.some((c) => c.args[0] === "create");
+    const waitForCreate = async (h) => { for (let i = 0; i < 200 && !createdCall(h); i += 1) await sleep(10); expect(createdCall(h)).toBe(true); };
+
+    it("DELETE mens create pågår og daemonen fullfører ETTER at klienten er drept: containeren som dukker opp senere fjernes også (før: orphan til neste oppstart)", async () => {
+      const h = await harness({ testOverrides: { randomId: () => ID } });
+      h.fake.state.createDelayMs = 500;
+      const pending = h.api({ method: "POST", path: "/v1/jobs", body: { repo: "owner/repo" } });
+      await waitForCreate(h);
+      const del = await h.api({ method: "DELETE", path: `/v1/jobs/${ID}` });
+      expect(del.status).toBe(200);
+      const created = await pending;
+      expect(created.status).toBe(409);
+      expect(created.json.error).toBe("job_cancelled");
+      await sleep(1_200); // daemonen fullfører ved ca. 500 ms; rm-kontrollene dekker det
+      expect(h.fake.containers.size).toBe(0);
+      expect(h.service.manager.activeJobs).toBe(0);
+      expect(await exists(join(h.baseDir, ID))).toBe(false);
+    }, 30_000);
+
+    it("rm utstedes ikke før create-kallet er ferdig (barneprosessen som ikke svarer på avbrudd avsluttes først)", async () => {
+      const h = await harness({ testOverrides: { randomId: () => ID } });
+      h.fake.state.createDelayMs = 400;
+      h.fake.state.createIgnoresCancel = true;
+      const pending = h.api({ method: "POST", path: "/v1/jobs", body: { repo: "owner/repo" } });
+      await waitForCreate(h);
+      h.fake.state.order.length = 0;
+      await h.api({ method: "DELETE", path: `/v1/jobs/${ID}` });
+      await pending;
+      const order = h.fake.state.order;
+      expect(order.indexOf("create:end")).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf("rm")).toBeGreaterThan(order.indexOf("create:end"));
+      expect(h.fake.containers.size).toBe(0);
+    }, 30_000);
+
+    it("ingen ekstra rm-kall for vanlige jobber (kun jobber avbrutt midt i create får kontrollene)", async () => {
+      const h = await harness();
+      const job = await h.createJob();
+      const before = h.fake.calls.filter((c) => c.args[0] === "rm").length;
+      await h.api({ method: "DELETE", path: `/v1/jobs/${job.job_id}` });
+      expect(h.fake.calls.filter((c) => c.args[0] === "rm").length - before).toBe(1);
+    });
+  });
 });
 
 describe("D: maks samtidige jobber uten kappløp", () => {
