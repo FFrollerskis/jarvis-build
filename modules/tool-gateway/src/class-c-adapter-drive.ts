@@ -14,12 +14,14 @@
  * ALIAS (B-M1): Drive godtar aliaset `root` der en mappe-id godtas, men `files.get` svarer med den KANONISKE rot-id-en. Forventningene bruker derfor den kanoniske id-en fra preflight-lesingen av målmappen
  * (`context.destination_id` / `context.parent_id`), aldri den rå parameteren (`root` ga ellers falsk `unverified` for en vellykket flytting/opprettelse). IKKE VERIFISERT mot ekte Drive uten nett.
  *
- * FRITEKST (B-L5): filnavn lagres IKKE som fritekst i append-only bevis (`audit_events`/`tool_executions` kan ikke slettes): `state.name` er `{sha256_12, length}`, og sammenligningen er mellom avtrykk.
- * Konsekvens: rollback for `rename` er en MANUELL prosedyre med avtrykket av forrige navn (forrige navn er nettopp teksten som ikke skal lagres) - eieren verifiserer navnet hen setter tilbake mot avtrykket.
+ * FRITEKST (B-L5, F-7): filnavn lagres IKKE som fritekst i append-only bevis (`audit_events`/`tool_executions` kan ikke slettes), og heller ikke som USALTET SHA-256 (et filnavn bærer ofte person- eller firmanavn, og et lite kandidatrom kan hashes og
+ * sammenlignes): `state.name` er det NØKLEDE avtrykket `{hmac_12}` (`class-c-fingerprint.ts`: HMAC-SHA-256 med en tilfeldig nøkkel per prosess, aldri lagret), og sammenligningen er mellom avtrykk innen ÉN kjøring (preflight, mutasjon og readback skjer i
+ * samme `execute()`-kall i samme prosess). Konsekvens: rollback for `rename` er en MANUELL prosedyre UTEN avtrykk av forrige navn (forrige navn er nettopp teksten som ikke skal kunne gjenfinnes fra revisjonsraden); eieren finner det i Drive-aktiviteten.
  */
 import type { JsonValue } from "@jarvis/contracts";
+import { classCKeyedFingerprint } from "./class-c-fingerprint.ts";
 import { fitNote } from "./class-c-note.ts";
-import { textFingerprint, type ClassCAdapter, type ClassCExpectation, type ClassCReads, type ClassCSnapshot } from "./class-c-pipeline.ts";
+import type { ClassCAdapter, ClassCExpectation, ClassCReads, ClassCSnapshot } from "./class-c-pipeline.ts";
 import { encodePathSegment } from "./url-safety.ts";
 
 type Obj = Record<string, JsonValue>;
@@ -61,8 +63,8 @@ const safeId = (value: unknown): boolean => {
   }
 };
 
-/** Tekst som avtrykk (B-L5): aldri selve navnet i bevis. */
-const fingerprintOf = (text: string): Obj => textFingerprint(text) as unknown as Obj;
+/** Filnavn som NØKLET avtrykk (B-L5, F-7): aldri selve navnet i bevis, og ikke et usaltet SHA-256 som kan regnes ut fra en kandidatliste. Fast etikett (domeneseparasjon). */
+const fingerprintOf = (text: string): Obj => classCKeyedFingerprint.value("drive_file_name", text) as unknown as Obj;
 
 const contextOf = (m: DriveMeta): Obj => ({ id: m.id, mime_type: m.mime_type, head_revision_id: m.head_revision_id, modified_time: m.modified_time });
 const metaRead = (id: string, fileId: JsonValue | undefined) => ({ id, action: "get_metadata", parameters: { file_id: fileId ?? null } });
@@ -127,14 +129,13 @@ export const driveRenameAdapter: ClassCAdapter = existingTargetAdapter("drive.re
   state: (m) => ({ name: fingerprintOf(m.name), trashed: m.trashed, parents: m.parents }),
   expect: (p) => [{ path: "name", op: "equals", value: fingerprintOf(String(p["new_name"])) }, { path: "trashed", op: "unchanged" }, { path: "parents", op: "unchanged" }],
   rollback(p, _m, before) {
-    const was = before.state["name"] as { sha256_12?: string; length?: number } | undefined;
     const target = fingerprintOf(String(p["new_name"]));
-    if (JSON.stringify(was) === JSON.stringify(target)) return { kind: "none", steps: [], note: "Navnet var allerede det ønskede; ingenting ble endret." };
-    // Forrige navn lagres ikke i klartekst (B-L5): planen er manuell, med avtrykket så eieren kan kontrollere navnet hen setter tilbake. Notatet holdes under sladdegrensen (200 tegn) slik at avtrykket aldri kuttes.
+    if (JSON.stringify(before.state["name"]) === JSON.stringify(target)) return { kind: "none", steps: [], note: "Navnet var allerede det ønskede; ingenting ble endret." };
+    // Forrige navn lagres ikke i klartekst (B-L5), og avtrykket (nøklet, F-7) kan ikke brukes til å kjenne det igjen: planen er manuell, og navnet finnes i Drive-aktiviteten.
     return {
       kind: "manual",
       steps: [],
-      note: `Gi filen forrige navn (drive.rename). Navnet er ikke lagret i klartekst (personvern); avtrykk SHA-256/12: ${was?.sha256_12 ?? "ukjent"}, ${was?.length ?? "ukjent"} tegn. Finn navnet i Drive-aktiviteten.`
+      note: "Gi filen forrige navn (drive.rename). Navnet er ikke lagret i klartekst (personvern), og det nøklede avtrykket kan ikke brukes til å kjenne det igjen. Finn navnet i Drive-aktiviteten."
     };
   }
 });

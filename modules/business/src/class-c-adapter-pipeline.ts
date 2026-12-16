@@ -10,7 +10,8 @@
  *   - slett (`delete_*`): «borte» uttrykkes UTEN endring av adapter-grensesnittet: `inspect_*` gir `data: null` for en rad som ikke finnes (`{ok: true, data: null}`), etter-snapshotet setter roten til `null` og forventningen er
  *     `absent`; de gamle blad-stiene under roten er dekket av rot-forventningen. I tillegg kreves tjenestens egen bekreftelse (`deleted: true` for riktig id). Sletting er permanent: rollback er MANUELL
  *     (full før-tilstand ligger i `business_change_log.before_state`, `change_id` står i notatet); det finnes ingen kompenserende handling som kan gjenskape fritekst som ikke er lagret her.
- * Innholdet (tittel, neste handling, lukkegrunn) er aldri i bevis: kun avtrykk (`title_sha256_12`) og flagg (`has_close_reason`).
+ * Innholdet (tittel, neste handling, lukkegrunn) er aldri i bevis, og tittelen heller ikke som avtrykk (F-7): lesehandlingens `title_sha256_12` er et USALTET SHA-256 av fritekst som kan regnes ut fra en kandidatliste, og revisjonsraden kan ikke slettes.
+ * Bevis er kun id-en, tilstandsfeltene og flagget `has_close_reason`.
  */
 import type { JsonValue } from "@jarvis/contracts";
 import type { ClassCAdapter, ClassCExpectation, ClassCRead, ClassCReads, ClassCRollbackStep } from "@jarvis/tool-gateway";
@@ -66,9 +67,10 @@ function stateOf(kind: Kind, entity: Obj): Obj {
   };
 }
 
+/** Kun id-en (F-7: ingen tittelavtrykk; lesehandlingen gir et usaltet `title_sha256_12` som aldri kopieres inn i bevis). */
 const contextOf = (kind: Kind, entity: Obj): Obj => {
   const idKey = SPEC[kind].idKey;
-  return { [idKey]: typeof entity[idKey] === "string" ? entity[idKey] : null, title_sha256_12: typeof entity["title_sha256_12"] === "string" ? entity["title_sha256_12"] : null };
+  return { [idKey]: typeof entity[idKey] === "string" ? entity[idKey] : null };
 };
 
 /** Tjenesten avviser tom/for lang grunn og ikke-heltall; her skjer det FØR noe reserveres (tjenesten kontrollerer resten, f.eks. kontrolltegn og øvre grense for beløp). */

@@ -201,7 +201,7 @@ describe("A: github.create_pr mot den ekte GithubTransport", () => {
 });
 
 describe("B: Drive-handlingene mot den ekte GoogleDriveTransport", () => {
-  it("rename: navnet endres, papirkurv/foreldre er uendret; filnavn er avtrykk (aldri fritekst) i bevis, og rollback er en MANUELL prosedyre med avtrykket av forrige navn (B-L5)", async () => {
+  it("rename: navnet endres, papirkurv/foreldre er uendret; filnavn er NØKLEDE avtrykk (aldri fritekst, aldri usaltet SHA-256) i bevis, og rollback er en MANUELL prosedyre uten avtrykk av forrige navn (B-L5, F-7)", async () => {
     const r = rig("enforce");
     const w = await mark();
     const key = "auth2a-dr-1";
@@ -209,18 +209,22 @@ describe("B: Drive-handlingene mot den ekte GoogleDriveTransport", () => {
     expect(drive.files.get("file-1")?.name).toBe("nytt-navn.txt");
     expect(await ledger(key)).toMatchObject({ status: "succeeded" });
     const block = await lastClassC(w);
-    const before = fp("rapport.txt");
-    const after = fp("nytt-navn.txt");
+    // F-7: filnavn er NØKLEDE avtrykk (`{hmac_12}`, tilfeldig nøkkel per prosess), ikke usaltet SHA-256: diffen har kun `name.hmac_12`, og rollback-notatet har ingen avtrykk
     expect(block).toMatchObject({
       verdict: "verified", adapter: "drive.rename",
-      diff: [{ path: "name.length", before: before.length, after: after.length }, { path: "name.sha256_12", before: before.sha256_12, after: after.sha256_12 }],
+      diff: [{ path: "name.hmac_12", before: expect.stringMatching(/^[0-9a-f]{12}$/), after: expect.stringMatching(/^[0-9a-f]{12}$/) }],
       rollback: { kind: "manual", registered: [], steps: [], complete: true }
     });
-    expect(block["rollback"]["note"]).toContain(before.sha256_12);
-    // ingen av filnavnene står som fritekst noe sted i beviset (audit eller ledger)
+    expect(block["diff"][0].before).not.toBe(block["diff"][0].after);
+    expect(block["rollback"]["note"]).toContain("Drive-aktiviteten");
+    expect(block["rollback"]["note"]).not.toContain(block["diff"][0].before);
+    // ingen av filnavnene står som fritekst noe sted i beviset (audit eller ledger), og heller ikke som usaltet avtrykk en angriper kan regne ut
     const everything = JSON.stringify(block) + JSON.stringify((await db.adminPool.query("SELECT before_state, after_state FROM tool_executions WHERE idempotency_key = $1", [key])).rows);
     expect(everything).not.toContain("rapport.txt");
     expect(everything).not.toContain("nytt-navn.txt");
+    expect(everything).not.toContain("sha256_12");
+    expect(everything).not.toContain(fp("rapport.txt").sha256_12);
+    expect(everything).not.toContain(fp("nytt-navn.txt").sha256_12);
     expect(drive.requests.filter((q) => q.startsWith("GET")).length).toBe(2); // én forhåndslesing og én readback - ikke fire (den gamle preflight_action er erstattet)
   });
 
@@ -329,7 +333,7 @@ describe("B: Drive-handlingene mot den ekte GoogleDriveTransport", () => {
     const block = await lastClassC(w);
     expect(block).toMatchObject({
       verdict: "verified", adapter: "drive.create_file", before: { state: { file: null } },
-      after: { state: { file: { id, name: fp("ny.txt"), trashed: false, parents: ["folder-b"] } } },
+      after: { state: { file: { id, name: { hmac_12: expect.stringMatching(/^[0-9a-f]{12}$/) }, trashed: false, parents: ["folder-b"] } } }, // F-7: filnavn er et nøklet avtrykk
       rollback: { kind: "compensating_action", registered: [true], steps: [{ tool_id: "drive", action: "trash", parameters: { file_id: id } }] }
     });
     const undo = block["rollback"].steps[0] as { tool_id: string; action: string; parameters: Record<string, JsonValue> };

@@ -62,6 +62,8 @@ const NOTHING: ClassCMutation = { external_id: null, data: null };
 const AT = "2026-01-01T00:00:00.000Z";
 const SECRETISH = "FRITEKST-som-aldri-skal-i-bevis";
 const fp = (text: string) => classCTextFingerprint(text);
+/** F-7: filnavn står som NØKLET avtrykk (kun 12 hex, ingen lengde); verdien er tilfeldig per prosess, så testene sjekker formen og sammenligner innen én kjøring. */
+const KEYED = { hmac_12: expect.stringMatching(/^[0-9a-f]{12}$/) };
 /** Det USALTEDE avtrykket (SHA-256, første 12 hex) en angriper kan regne ut for enhver kandidat: skal ALDRI stå i bevis for personopplysninger (B-F2). */
 const unsaltedSha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex").slice(0, 12);
 
@@ -715,7 +717,7 @@ describe("drive.create_folder (søsken til drive.create_file)", () => {
     const r = await exec("drive.create_folder", P, { get_metadata: [parent(), FOLDER()] }, M);
     expect(r).toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
     expect(r.audit["rollback"]).toMatchObject({ kind: "compensating_action", steps: [{ tool_id: "drive", action: "trash", parameters: { file_id: "folder-9" } }] });
-    expect(r.audit["after"]).toMatchObject({ state: { file: { name: fp("Prosjektmappe") } } });
+    expect(r.audit["after"]).toMatchObject({ state: { file: { name: KEYED } } });
     expect(r.audit["coverage"]).toMatchObject({ complete: true, unobservable: [] }); // en mappe har intet innhold å erklære uobserverbart (til forskjell fra create_file)
     expect(r.audit["coverage"].checked).toEqual(expect.arrayContaining(["file.id", "file.name", "file.trashed", "file.parents", "file.mime_type"]));
     expect(JSON.stringify(r.audit)).not.toContain("Prosjektmappe");
@@ -1408,8 +1410,9 @@ describe("drive.untrash og rollback for drive.trash", () => {
     const r = await exec("drive.untrash", P, { get_metadata: [FILE(), FILE({ trashed: false })] }, M);
     expect(r).toMatchObject({ block: null, reason: null, audit: { verdict: "verified", violations: [] } });
     expect(r.calls).toEqual([{ action: "get_metadata", parameters: { file_id: "file-1" } }, { action: "get_metadata", parameters: { file_id: "file-1" } }]);
-    expect(r.audit["before"].state).toMatchObject({ trashed: true, name: fp("Rapport.txt"), parents: ["p1"] });
-    expect(r.audit["after"].state).toMatchObject({ trashed: false, name: fp("Rapport.txt"), parents: ["p1"] });
+    expect(r.audit["before"].state).toMatchObject({ trashed: true, name: KEYED, parents: ["p1"] });
+    expect(r.audit["after"].state).toMatchObject({ trashed: false, name: KEYED, parents: ["p1"] });
+    expect(r.audit["after"].state.name).toEqual(r.audit["before"].state.name); // samme navn, samme kjøring, samme nøkkel: avtrykkene er like (det er derfor `unchanged` kan bevises)
     expect(r.audit["rollback"]).toMatchObject({ kind: "compensating_action", complete: true, steps: [{ tool_id: "drive", action: "trash", parameters: { file_id: "file-1" } }] });
     expect(r.audit["preflight"].warnings).toEqual([]); // et mål i papirkurven er FORVENTET her (ingen `target_trashed`-advarsel)
     expect(r.audit["coverage"]).toMatchObject({ complete: true, unobservable: [] });
@@ -1674,5 +1677,107 @@ describe("F-5: alle registrerte adaptere gir en komplett, ukuttet rollback-plan 
     for (const id of [LEAD, OPP, LOOP, EXPERIMENT, CAMPAIGN, VARIANT, TASK, ITEM, CONTRACT]) expect(id.length, id).toBe(43);
     expect(CHANGE).toHaveLength(44);
     expect(RESOURCE.length).toBe(33);
+  });
+
+  it("F-7: ingen rad i tabellen har `title_sha256_12` eller tittelavtrykket fra lesehandlingen i beviset (fiksturene lead()/opp() bærer feltet som INNDATA)", async () => {
+    for (const row of ROWS) {
+      const evidence = JSON.stringify((await exec(row.key, row.params, row.script, row.mutation ?? NOTHING)).audit);
+      expect(evidence, `${row.key}: ${row.label}`).not.toContain("title_sha256_12");
+      expect(evidence, `${row.key}: ${row.label}`).not.toContain("0123456789ab");
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// WP-AUTH2b fiksrunde 1, F-7: usaltede avtrykk av fritekst utenfor kommunikasjon (business: tittel, Drive: filnavn)
+// ---------------------------------------------------------------------------------------------------------------------
+
+describe("F-7: tittelavtrykket fra lesehandlingen står aldri i beviset (business), og Drive-filnavn er nøklede avtrykk, aldri usaltet SHA-256", () => {
+  /** `title_sha256_12` i lead()/opp()-fiksturene er det USALTEDE SHA-256-avtrykket av tittelen som `inspect_lead`/`inspect_opportunity` gir (tjenesten lager det); det skal ikke kopieres inn i det uslettelige beviset. */
+  const TITLE_FP = "0123456789ab";
+  /** Etter en sletting er roten borte: `context` er tjenestens egen kvittering (endrings-id, gjentakelse, detachede/fjernede rader), aldri en tittel. */
+  const DELETED = ["change_id", "replayed", "detached", "removed"];
+  const BUSINESS: Array<[string, Record<string, JsonValue>, Script, ClassCMutation, string, string[]]> = [
+    ["business.update_lead_status", { tenant_id: T, lead_id: "lead-1", status: "converted" }, { inspect_lead: [lead(), lead({ status: "converted", closed_at: AT })] }, NOTHING, "lead_id", ["lead_id"]],
+    ["business.close_lead", { tenant_id: T, lead_id: "lead-1", outcome: "converted" }, { inspect_lead: [lead(), lead({ status: "converted", closed_at: AT })] }, NOTHING, "lead_id", ["lead_id"]],
+    ["business.close_opportunity", { tenant_id: T, opportunity_id: "opp-1", outcome: "won" }, { inspect_opportunity: [opp({ stage: "negotiation" }), opp({ stage: "won", closed_at: AT })] }, NOTHING, "opportunity_id", ["opportunity_id"]],
+    ["business.update_opportunity_stage", { tenant_id: T, opportunity_id: "opp-1", stage: "proposal" }, { inspect_opportunity: [opp(), opp({ stage: "proposal" })] }, NOTHING, "opportunity_id", ["opportunity_id"]],
+    ["business.delete_lead", { tenant_id: T, lead_id: "lead-1" }, { inspect_lead: [lead(), gone] }, { external_id: "lead-1", data: { deleted: true, entity_id: "lead-1", change_id: "biz-chg-1" } }, "lead_id", DELETED],
+    ["business.delete_opportunity", { tenant_id: T, opportunity_id: "opp-1" }, { inspect_opportunity: [opp(), gone] }, { external_id: "opp-1", data: { deleted: true, entity_id: "opp-1", change_id: "biz-chg-1" } }, "opportunity_id", DELETED]
+  ];
+
+  for (const [key, params, script, mutation, idKey, afterKeys] of BUSINESS) {
+    it(`${key}: \`context\` har kun id-en (før; etter: id-en, eller kvitteringen ved sletting), og verken feltet \`title_sha256_12\` eller verdien står noe sted i beviset`, async () => {
+      const r = await exec(key, params, script, mutation);
+      expect(r.audit["verdict"], "scenarioet er gyldig (etterkontrollen kjørte og bekreftet)").toBe("verified");
+      expect(Object.keys(r.audit["before"].context)).toEqual([idKey]);
+      expect(Object.keys(r.audit["after"].context)).toEqual(afterKeys);
+      const evidence = JSON.stringify(r.audit);
+      expect(evidence).not.toContain("title_sha256_12");
+      expect(evidence).not.toContain(TITLE_FP);
+    });
+  }
+
+  const NAME_A = "Kontrakt Syntetisk Person.pdf";
+  const NAME_B = "Faktura Eksempel AS 2026.xlsx";
+  const driveFile = (over: Record<string, JsonValue> = {}): Resp => ({ data: { id: "file-1", name: NAME_A, mimeType: "application/pdf", trashed: false, parents: ["p1"], headRevisionId: "rev-1", modifiedTime: AT, ...over } });
+  const rootFolder = (): Resp => ({ data: { id: "p1", name: "Rot", mimeType: "application/vnd.google-apps.folder", trashed: false, parents: [], headRevisionId: null, modifiedTime: AT } });
+  const DONE: ClassCMutation = { external_id: "file-1", data: null };
+  /** En angripers kandidatliste: SHA-256 (første 12 hex) av navnet slik det er, med små bokstaver og uten omkringliggende mellomrom. */
+  const guesses = (name: string): string[] => [name, name.toLowerCase(), name.trim()].map(unsaltedSha256);
+
+  it("drive.rename: begge filnavnene står som nøklet avtrykk (kun `hmac_12`, forskjellige), uten `sha256_12`/`length`, og INGEN kandidat-hash av navnene finnes i beviset; notatet har ingen avtrykk", async () => {
+    const r = await exec("drive.rename", { file_id: "file-1", new_name: NAME_B }, { get_metadata: [driveFile(), driveFile({ name: NAME_B })] }, DONE);
+    expect(r).toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
+    const before = r.audit["before"].state.name as { hmac_12: string };
+    const after = r.audit["after"].state.name as { hmac_12: string };
+    expect(before).toEqual(KEYED);
+    expect(after).toEqual(KEYED);
+    expect(Object.keys(before)).toEqual(["hmac_12"]);
+    expect(Object.keys(after)).toEqual(["hmac_12"]);
+    expect(before.hmac_12).not.toBe(after.hmac_12);
+    const note = r.audit["rollback"].note as string;
+    expect(note).toContain("Drive-aktiviteten");
+    for (const hex of [before.hmac_12, after.hmac_12]) expect(note).not.toContain(hex);
+    const evidence = JSON.stringify(r.audit);
+    expect(evidence).not.toContain("sha256_12");
+    for (const name of [NAME_A, NAME_B]) {
+      expect(evidence).not.toContain(name);
+      for (const guess of guesses(name)) expect(evidence, `usaltet avtrykk av ${name}`).not.toContain(guess);
+    }
+  });
+
+  it("drive.create_file, drive.trash og drive.untrash: samme form (nøklet, ingen kandidat-hash), og avtrykkene er like innen kjøringen for et uendret navn", async () => {
+    const created = await exec("drive.create_file", { name: NAME_B, content: "x", parent_folder_id: "p1" }, { get_metadata: [rootFolder(), driveFile({ id: "file-9", name: NAME_B })] }, { external_id: "file-9", data: null });
+    expect(created).toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
+    expect(created.audit["after"].state.file.name).toEqual(KEYED);
+    const trashed = await exec("drive.trash", { file_id: "file-1" }, { get_metadata: [driveFile(), driveFile({ trashed: true })] }, DONE);
+    const untrashed = await exec("drive.untrash", { file_id: "file-1" }, { get_metadata: [driveFile({ trashed: true }), driveFile()] }, DONE);
+    for (const r of [trashed, untrashed]) {
+      expect(r.audit["verdict"]).toBe("verified");
+      expect(r.audit["before"].state.name).toEqual(KEYED);
+      expect(r.audit["after"].state.name).toEqual(r.audit["before"].state.name);
+    }
+    for (const r of [created, trashed, untrashed]) {
+      const evidence = JSON.stringify(r.audit);
+      expect(evidence).not.toContain("sha256_12");
+      for (const name of [NAME_A, NAME_B]) for (const guess of guesses(name)) expect(evidence).not.toContain(guess);
+    }
+  });
+
+  it("et navn som leverandøren endrer, eller et opprettet navn som ikke stemmer, er fortsatt brudd (sammenligningen på nøklede avtrykk er like streng som før)", async () => {
+    const changed = await exec("drive.trash", { file_id: "file-1" }, { get_metadata: [driveFile(), driveFile({ trashed: true, name: NAME_B })] }, DONE);
+    expect(changed.reason).toBe("postcondition_mismatch");
+    expect(changed.audit["violations"].map((v: { path: string }) => v.path)).toEqual(["name"]);
+    const wrongName = await exec("drive.create_file", { name: NAME_B, content: "x", parent_folder_id: "p1" }, { get_metadata: [rootFolder(), driveFile({ id: "file-9", name: NAME_A })] }, { external_id: "file-9", data: null });
+    expect(wrongName.reason).toBe("postcondition_mismatch");
+    const notRenamed = await exec("drive.rename", { file_id: "file-1", new_name: NAME_B }, { get_metadata: [driveFile(), driveFile()] }, DONE);
+    expect(notRenamed.reason).toBe("postcondition_mismatch");
+  });
+
+  it("drive.rename til samme navn: rollback `none` (sammenligningen av før-avtrykket og ønsket navn skjer på nøklede avtrykk i samme kjøring)", async () => {
+    const same = await exec("drive.rename", { file_id: "file-1", new_name: NAME_A }, { get_metadata: [driveFile(), driveFile()] }, DONE);
+    expect(same.audit["verdict"]).toBe("verified");
+    expect(same.audit["rollback"]).toMatchObject({ kind: "none" });
   });
 });

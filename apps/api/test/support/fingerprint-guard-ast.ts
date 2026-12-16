@@ -123,4 +123,29 @@ export function scanFingerprints(source: string, fileName: string): FingerprintS
   return { calls, forbiddenImports, keyedCalls, constructedKeyedFingerprinter };
 }
 
+/**
+ * F-7: NAVN på et usaltet tekstavtrykk (`sha256_12`, `title_sha256_12`, `body_sha256_12`, `sha256` ...) brukt som identifikator, egenskapsnavn, typefelt eller HEL strengliteral (f.eks. `lead["title_sha256_12"]`) i KODEN; kommentarer er ikke kode
+ * og fritekst som bare NEVNER SHA-256 (`"avtrykk SHA-256/12: ..."`) er ikke et feltnavn. En adapter skal aldri lese, kopiere eller selv lage et usaltet tekstavtrykk (`{sha256_12, length}`) i `state`/`context`: lesehandlinger som gir et slikt avtrykk
+ * (f.eks. `inspect_lead.title_sha256_12`) må ikke føres videre inn i det uslettelige beviset. Avtrykk lages kun av de delte hjelperne (nøklet: `classCKeyedFingerprint`; usaltet: `textFingerprint`, med inventar). Strukturell, navnebasert sjekk.
+ */
+export interface UnsaltedHashName { line: number; text: string; kind: "identifier" | "string" }
+const HASH_FIELD_NAME = /^[A-Za-z0-9_]*sha_?256[A-Za-z0-9_]*$/i;
+
+const nameLikeText = (node: ts.Node): { text: string; kind: UnsaltedHashName["kind"] } | null => {
+  if (ts.isIdentifier(node)) return { text: node.text, kind: "identifier" };
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) return { text: node.text, kind: "string" };
+  return null;
+};
+
+export function scanUnsaltedHashNames(source: string, fileName: string): UnsaltedHashName[] {
+  const sf = parse(source, fileName);
+  const hits: UnsaltedHashName[] = [];
+  walk(sf, (node) => {
+    const named = nameLikeText(node);
+    if (named === null || !HASH_FIELD_NAME.test(named.text)) return;
+    hits.push({ line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, ...named });
+  });
+  return hits;
+}
+
 export { PII_TOKENS };

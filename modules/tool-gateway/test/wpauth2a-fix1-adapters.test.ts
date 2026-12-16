@@ -258,7 +258,7 @@ describe("B-L3: idempotent PR-treff avhenger IKKE av ordlyden i 422-meldingen (d
   });
 });
 
-describe("B-L5: PR-tittel og Drive-filnavn står aldri som fritekst i audit eller ledger (avtrykk + lengde)", () => {
+describe("B-L5: PR-tittel og Drive-filnavn står aldri som fritekst i audit eller ledger (PR-tittel: avtrykk + lengde; Drive-filnavn: nøklet avtrykk, F-7)", () => {
   it("create_pr, create_file, rename, move og trash: verken tittel eller navn finnes i noen audit-rad eller ledger-kolonne; avtrykkene er de forventede", async () => {
     const r = rig("enforce");
     const w = await mark();
@@ -272,9 +272,11 @@ describe("B-L5: PR-tittel og Drive-filnavn står aldri som fritekst i audit elle
     expect((await r.run("drive", "trash", { file_id: created.external_id })).ok).toBe(true);
     const text = JSON.stringify(await auditSince(w)) + JSON.stringify((await db.adminPool.query("SELECT before_state, after_state, postcondition_reason FROM tool_executions")).rows);
     for (const secretText of [title, name, "Nytt navn Ola.txt", "Kundenavn", "Kari", "Ola"]) expect(text, secretText).not.toContain(secretText);
-    expect(text).toContain(fp(title).sha256_12);
-    expect(text).toContain(fp(name).sha256_12);
-    expect(text).toContain(fp("Nytt navn Ola.txt").sha256_12);
+    expect(text).toContain(fp(title).sha256_12); // PR-tittelen beholder `{sha256_12, length}` (utsatt, DEFERRED: GitHub-adapteren)
+    // F-7: Drive-filnavn er NØKLEDE avtrykk: det usaltede avtrykket en angriper kan regne ut finnes ikke i beviset, men et nøklet avtrykk gjør det
+    expect(text).not.toContain(fp(name).sha256_12);
+    expect(text).not.toContain(fp("Nytt navn Ola.txt").sha256_12);
+    expect(text).toContain("hmac_12");
   });
 
   it("en tittel som ser likt ut men er ulik gir et annet avtrykk: en leverandør som endrer tittelen er mismatch (sammenligning på avtrykk)", async () => {

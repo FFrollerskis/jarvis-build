@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { PII_TOKENS, scanFingerprints } from "./support/fingerprint-guard-ast.ts";
+import { PII_TOKENS, scanFingerprints, scanUnsaltedHashNames } from "./support/fingerprint-guard-ast.ts";
 
 /**
  * WP-AUTH2b fiksrunde 1 (B-F2 = A-M2): vakt som tvinger valget mellom det NØKLEDE avtrykket (personopplysninger med lav entropi) og det vanlige `textFingerprint` (høy-entropi fritekst) i ALLE klasse C-adapterfiler.
@@ -28,16 +28,16 @@ const SCANNED = classCFiles();
 const read = (rel: string): string => readFileSync(`${ROOT}${rel}`, "utf8");
 
 /**
- * INVENTAR over alle USALTEDE avtrykk i klasse C-adapterne (fil -> antall kall, begrunnelse). Alt her er tittel-/filnavn-/kommentartekst med høy entropi (kan ikke regnes ut ved å gå gjennom et lite rom, i motsetning til
- * telefonnumre og e-postadresser); restrisikoen er at en gjettet, eksakt tekst kan BEKREFTES mot raden (ingen utlevering). Personopplysninger (navn på personer, e-post, telefon, organisasjon) har aldri en linje her.
+ * INVENTAR over alle USALTEDE avtrykk i klasse C-adapterne (fil -> antall kall, begrunnelse). F-7: Drive-filnavn er FLYTTET til det nøklede avtrykket (de bærer ofte person-/firmanavn) og står ikke lenger her; det som er igjen er
+ * UTSATT (DEFERRED) med begrunnelse: GitHub-tittelen/kommentarteksten og Vercel-sammendraget (se runbook §12.6). Restrisikoen er at en gjettet, eksakt tekst kan BEKREFTES mot raden (ingen utlevering). Personopplysninger (navn på personer,
+ * e-post, telefon, organisasjon, filnavn) har aldri en linje her.
  */
 const PLAIN_INVENTORY: Readonly<Record<string, { calls: number; why: string }>> = {
-  "modules/tool-gateway/src/class-c-adapter-drive.ts": { calls: 11, why: "filnavn og mappenavn (tittellignende fritekst; 1 hjelperdefinisjon `fingerprintOf` + 10 bruk); rollback-merknaden viser SHA-256/12 + lengde så eieren kan kjenne igjen navnet" },
-  "modules/tool-gateway/src/class-c-adapter-github.ts": { calls: 3, why: "pull request-tittel (to kall) og kommentartekst (ett kall, sammenlignes med transportens `body_fingerprint`)" },
+  "modules/tool-gateway/src/class-c-adapter-github.ts": { calls: 3, why: "pull request-tittel (to kall) og kommentartekst (ett kall, sammenlignes med transportens `body_fingerprint`, som lesehandlingen selv lager usaltet): utsatt (DEFERRED), ikke personopplysninger etter navnene" },
   "modules/tool-gateway/src/class-c-adapter-vercel.ts": { calls: 1, why: "sammendrag av ANDRE nøklers navn/type/mål (konfigurasjonsmetadata, ikke personopplysninger; aldri verdier)" }
 };
-/** Plain-kall som ER personopplysninger etter navnene (kun for filer med inventarlinje over: filnavn heter `name`). */
-const PII_NAMED_PLAIN_ALLOWED = new Set(["modules/tool-gateway/src/class-c-adapter-drive.ts"]);
+/** Plain-kall som ER personopplysninger etter navnene: INGEN fil er lenger godkjent (F-7: Drive-filnavn bruker det nøklede avtrykket). */
+const PII_NAMED_PLAIN_ALLOWED = new Set<string>();
 
 describe("selvtest: vakten feller usaltet avtrykk av personopplysninger (og lar høy-entropi tekst og det nøklede avtrykket passere)", () => {
   const scan = (source: string) => scanFingerprints(source, "synthetic.ts");
@@ -83,6 +83,25 @@ describe("selvtest: vakten feller usaltet avtrykk av personopplysninger (og lar 
     expect(own.constructedKeyedFingerprinter).toEqual([1]);
   });
 
+  it("F-7 NEGATIV: navn på et usaltet tekstavtrykk i KODE feller (egenskap, elementtilgang, egenskapstilgang i mal, typefelt, hjelpernavn, mal uten innsetting); kommentarer og prosa som bare nevner SHA-256 slipper gjennom", () => {
+    const names = (source: string) => scanUnsaltedHashNames(source, "synthetic.ts").map((h) => h.text);
+    const flagged: Record<string, [string, string]> = {
+      property_assignment: ["export const c = (lead: any) => ({ lead_id: lead.lead_id, title_sha256_12: lead.x });", "title_sha256_12"],
+      element_access: ['export const c = (lead: Record<string, unknown>) => lead["title_sha256_12"];', "title_sha256_12"],
+      property_access_in_template: ['export const n = (was: any) => `avtrykk: ${was?.sha256_12 ?? "ukjent"}`;', "sha256_12"],
+      type_field: ["export type Fp = { sha256_12?: string; length?: number };", "sha256_12"],
+      helper_name: ["export const sha256Of = (t: string) => t;", "sha256Of"],
+      template_without_substitution: ["export const key = `body_sha256_12`;", "body_sha256_12"],
+      content_hash_field: ["export const c = (m: any) => m.data.content_sha256;", "content_sha256"],
+      upper_case: ["export const c = (m: any) => m.TITLE_SHA256_12;", "TITLE_SHA256_12"]
+    };
+    for (const [label, [source, expected]] of Object.entries(flagged)) expect(names(source), label).toContain(expected);
+    expect(names("// title_sha256_12 er et usaltet avtrykk\nexport const a = 1; /* sha256_12 */")).toEqual([]);
+    expect(names('export const note = "Navnet er ikke lagret; avtrykk SHA-256/12 finnes ikke her";')).toEqual([]);
+    expect(names("export const t = `Slettingen er permanent (sha256 av teksten er ikke lagret)`;")).toEqual([]);
+    expect(names("export const ok = (c: any) => ({ lead_id: c.lead_id, hmac_12: c.h });")).toEqual([]);
+  });
+
   it("personnavn-mønsteret fanger de vanlige norske og engelske feltnavnene (og ikke nøytrale navn)", () => {
     for (const name of ["email", "emails", "e-mail", "epost", "phone", "phones", "telefon", "mobil", "name", "navn", "display_name", "given_name", "family_name", "organization", "organisation", "org", "company", "firma", "address", "adresse", "contact", "kontakt", "recipient", "mottaker", "sender", "person"]) expect(PII_TOKENS.test(name), name).toBe(true);
     for (const name of ["title", "body", "digest", "lines", "state", "value", "status", "stage", "closed_at", "etag", "comment", "key", "target"]) expect(PII_TOKENS.test(name), name).toBe(false);
@@ -117,7 +136,7 @@ describe("ekte kilder: klasse C-adapterfilene", () => {
     for (const [file, entry] of Object.entries(PLAIN_INVENTORY)) expect(entry.why.length, file).toBeGreaterThan(30);
   });
 
-  it("kall som ligner personopplysninger (navn, e-post, telefon, organisasjon, adresse, kontakt ...) er KUN tillatt i filer som er uttrykkelig godkjent (filnavn), og godkjenningen er i bruk", () => {
+  it("kall som ligner personopplysninger (navn, e-post, telefon, organisasjon, adresse, kontakt ...) er KUN tillatt i filer som er uttrykkelig godkjent (ingen etter F-7: filnavn er nøklet), og en godkjenning er i bruk", () => {
     const flagged: Record<string, number> = {};
     for (const file of SCANNED) {
       const pii = scanFingerprints(read(file), file).calls.filter((c) => c.pii);
@@ -125,6 +144,18 @@ describe("ekte kilder: klasse C-adapterfilene", () => {
     }
     expect(Object.keys(flagged).filter((file) => !PII_NAMED_PLAIN_ALLOWED.has(file)), "personopplysning med usaltet avtrykk").toEqual([]);
     for (const allowed of PII_NAMED_PLAIN_ALLOWED) expect(flagged[allowed] ?? 0, `${allowed}: stale godkjenning`).toBeGreaterThan(0);
+  });
+
+  it("F-7: Drive-adapteren har INGEN usaltede avtrykk og lager filnavn-avtrykket kun med det nøklede avtrykket under den ene faste etiketten `drive_file_name`", () => {
+    const file = "modules/tool-gateway/src/class-c-adapter-drive.ts";
+    const scan = scanFingerprints(read(file), file);
+    expect(scan.calls).toEqual([]);
+    expect(scan.keyedCalls.map((c) => `${c.method}:${c.field}`)).toEqual(["value:drive_file_name"]);
+  });
+
+  it("F-7: INGEN klasse C-adapterfil bruker navnet på et usaltet tekstavtrykk (`sha256_12`, `title_sha256_12`, ...) i kode; verken for å lese, kopiere eller lage det (kommentarer og prosa regnes ikke)", () => {
+    const offenders = SCANNED.flatMap((file) => scanUnsaltedHashNames(read(file), file).map((h) => `${file}:${h.line}:${h.text}`));
+    expect(offenders).toEqual([]);
   });
 
   it("kontaktadapteren (kommunikasjon) har INGEN usaltede avtrykk og bruker det nøklede avtrykket med nøyaktig de fire faste etikettene", () => {

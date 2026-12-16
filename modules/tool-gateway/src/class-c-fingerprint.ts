@@ -12,7 +12,8 @@
  * HVA DET IKKE GIR: avtrykket er IKKE reproduserbart på tvers av prosesser (ny nøkkel etter omstart): lagrede avtrykk fra to ulike kjøringer kan ikke sammenlignes med hverandre, og det finnes ingen kode som gjør det
  * (`reconcile()` returnerer kun lagrede rader til eieren). Det er heller ikke kryptering: det kan ikke dekodes, men heller ikke brukes til å søke i revisjonen etter en kjent verdi. Dette er et valg, ikke en mangel.
  *
- * KUN for personopplysninger med lav entropi. Fritekst med høy entropi (kommentartekst, tittel, filnavn) beholder `textFingerprint` (se vakttesten `wpauth2b-fix1-fingerprint-guard.test.ts`, som tvinger valget).
+ * For personopplysninger med lav entropi OG filnavn (F-7: Drive-filnavn bærer ofte person-/firmanavn; samme avtrykker med fast etikett `drive_file_name`). Tittelen/kommentarteksten i GitHub-adapteren og Vercel-sammendraget beholder
+ * `textFingerprint` (utsatt, DEFERRED; se inventaret i vakttesten `wpauth2b-fix1-fingerprint-guard.test.ts`, som tvinger valget). Business-adapterne har INGEN tittelavtrykk i bevis (F-7).
  */
 import { createHmac, randomBytes } from "node:crypto";
 
