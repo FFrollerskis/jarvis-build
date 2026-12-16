@@ -368,6 +368,6 @@ function removeCoveredSpans(
   out += text.slice(cursor);
   return out
     .replace(/\s+/gu, " ")
-    .replace(/^[\s,.;:!?\-]+/u, "")
+    .replace(/^[\s,.;:!?-]+/u, "")
     .trim();
 }
