@@ -243,6 +243,8 @@ describe("business.resolve_open_loop / defer_open_loop", () => {
   const loop = (over: Record<string, JsonValue> = {}): Resp => ({ data: { open_loop_id: "loop-1", loop_type: "stalled_opportunity", status: "open", due_at: null, resolution_outcome: null, resolution_reason: null, ...over } });
   const RES = { tenant_id: T, open_loop_id: "loop-1", resolution_reason: SECRETISH, outcome: "acted" };
   const DEF = { tenant_id: T, open_loop_id: "loop-1", due_at: "2030-05-01T10:00:00Z" };
+  /** Tjenestens kvittering (F-1): `UPDATE ... RETURNING *` svarer med raden; transporten gir `external_id` og `data` (raden). */
+  const LOOP_ACK: ClassCMutation = { external_id: "loop-1", data: { open_loop_id: "loop-1", status: "resolved" } };
 
   it("validate: begrunnelse kreves for resolve, kjent utfall, og due_at kreves for defer", () => {
     const resolve = adapterOf("business.resolve_open_loop");
@@ -254,12 +256,12 @@ describe("business.resolve_open_loop / defer_open_loop", () => {
   });
 
   it("resolve: løst med oppgitt utfall og grunn-flagg, fristen uendret; teksten er aldri i bevis; rollback manuell", async () => {
-    const r = await exec("business.resolve_open_loop", RES, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: SECRETISH, resolved_at: AT })] }, NOTHING);
+    const r = await exec("business.resolve_open_loop", RES, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: SECRETISH, resolved_at: AT })] }, LOOP_ACK);
     expect(r.audit["verdict"]).toBe("verified");
     expect(JSON.stringify(r.audit)).not.toContain(SECRETISH);
     expect(r.audit["rollback"]).toMatchObject({ kind: "manual" });
-    expect((await exec("business.resolve_open_loop", RES, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "dismissed", resolution_reason: "x" })] }, NOTHING)).reason).toBe("postcondition_mismatch");
-    expect((await exec("business.resolve_open_loop", RES, { read_open_loop: [loop(), loop()] }, NOTHING)).reason).toBe("postcondition_mismatch");
+    expect((await exec("business.resolve_open_loop", RES, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "dismissed", resolution_reason: "x" })] }, LOOP_ACK)).reason).toBe("postcondition_mismatch");
+    expect((await exec("business.resolve_open_loop", RES, { read_open_loop: [loop(), loop()] }, LOOP_ACK)).reason).toBe("postcondition_mismatch");
   });
 
   it("resolve: en ikke-åpen løkke blokkeres (tjenesten ville gitt et stille null), og en løkke som ikke finnes likeså", async () => {
@@ -278,15 +280,15 @@ describe("business.resolve_open_loop / defer_open_loop", () => {
   });
 
   it("defer: fristen er det oppgitte ØYEBLIKKET (sammenlignet som UTC, uansett skrivemåte), status uendret; rollback = forrige frist", async () => {
-    const r = await exec("business.defer_open_loop", { ...DEF, due_at: "2030-05-01T12:00:00+02:00" }, { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: new Date("2030-05-01T10:00:00Z").toISOString() })] }, NOTHING);
+    const r = await exec("business.defer_open_loop", { ...DEF, due_at: "2030-05-01T12:00:00+02:00" }, { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: new Date("2030-05-01T10:00:00Z").toISOString() })] }, LOOP_ACK);
     expect(r.audit["verdict"]).toBe("verified");
     expect(r.audit["rollback"]).toMatchObject({ kind: "compensating_action", steps: [{ action: "defer_open_loop", parameters: { tenant_id: T, open_loop_id: "loop-1", due_at: "2030-01-01T00:00:00.000Z" } }] });
-    expect((await exec("business.defer_open_loop", DEF, { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: "2030-06-01T00:00:00.000Z" })] }, NOTHING)).reason).toBe("postcondition_mismatch");
-    expect((await exec("business.defer_open_loop", DEF, { read_open_loop: [loop(), loop({ due_at: "2030-05-01T10:00:00.000Z", status: "resolved" })] }, NOTHING)).reason).toBe("postcondition_mismatch");
+    expect((await exec("business.defer_open_loop", DEF, { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: "2030-06-01T00:00:00.000Z" })] }, LOOP_ACK)).reason).toBe("postcondition_mismatch");
+    expect((await exec("business.defer_open_loop", DEF, { read_open_loop: [loop(), loop({ due_at: "2030-05-01T10:00:00.000Z", status: "resolved" })] }, LOOP_ACK)).reason).toBe("postcondition_mismatch");
   });
 
   it("defer uten tidssone (A-L6): eksakt øyeblikk kan ikke påstås, så fristen er `unobservable` (unverified, coverage.complete=false) i stedet for en vakuøs bekreftelse; kallet blokkeres ikke (advarsel); uten tidligere frist er rollback manuell", async () => {
-    const r = await exec("business.defer_open_loop", { ...DEF, due_at: "2030-05-01" }, { read_open_loop: [loop(), loop({ due_at: "2030-05-01T00:00:00.000Z" })] }, NOTHING);
+    const r = await exec("business.defer_open_loop", { ...DEF, due_at: "2030-05-01" }, { read_open_loop: [loop(), loop({ due_at: "2030-05-01T00:00:00.000Z" })] }, LOOP_ACK);
     expect(r.audit["preflight"]).toMatchObject({ outcome: "passed", warnings: ["due_at_without_timezone_not_exact"] });
     expect(r).toMatchObject({ block: null, reason: "postcondition_unverified:class_c_unobservable", audit: { verdict: "unverified" } });
     expect(r.audit["violations"]).toEqual([{ path: "due_at", rule: "unobservable", expected: "due_at_without_exact_instant" }]);
@@ -294,13 +296,13 @@ describe("business.resolve_open_loop / defer_open_loop", () => {
     expect(r.audit["coverage"].unobservable).toContain("due_at");
     expect(r.audit["rollback"]).toMatchObject({ kind: "manual" });
     // en løkke som allerede HAR en frist og ikke ble flyttet bestod før (`present`): nå er det ikke lenger `verified`
-    const unmoved = await exec("business.defer_open_loop", { ...DEF, due_at: "2030-05-01" }, { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: "2030-01-01T00:00:00.000Z" })] }, NOTHING);
+    const unmoved = await exec("business.defer_open_loop", { ...DEF, due_at: "2030-05-01" }, { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: "2030-01-01T00:00:00.000Z" })] }, LOOP_ACK);
     expect(unmoved).toMatchObject({ reason: "postcondition_unverified:class_c_unobservable", audit: { verdict: "unverified" } });
     // klokkeslett uten tidssone er heller ikke et eksakt øyeblikk
-    expect((await exec("business.defer_open_loop", { ...DEF, due_at: "2030-05-01T10:00:00" }, { read_open_loop: [loop(), loop({ due_at: "2030-05-01T10:00:00.000Z" })] }, NOTHING)).audit["verdict"]).toBe("unverified");
+    expect((await exec("business.defer_open_loop", { ...DEF, due_at: "2030-05-01T10:00:00" }, { read_open_loop: [loop(), loop({ due_at: "2030-05-01T10:00:00.000Z" })] }, LOOP_ACK)).audit["verdict"]).toBe("unverified");
     // med tidssone (Z, +02:00, -0500) er øyeblikket eksakt og bevist
     for (const due_at of ["2030-05-01T10:00:00Z", "2030-05-01T12:00:00+02:00", "2030-05-01T05:00:00-0500"]) {
-      const exact = await exec("business.defer_open_loop", { ...DEF, due_at }, { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: "2030-05-01T10:00:00.000Z" })] }, NOTHING);
+      const exact = await exec("business.defer_open_loop", { ...DEF, due_at }, { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: "2030-05-01T10:00:00.000Z" })] }, LOOP_ACK);
       expect(exact.audit["verdict"], due_at).toBe("verified");
       expect(exact.audit["coverage"], due_at).toMatchObject({ complete: true });
     }
@@ -313,13 +315,66 @@ describe("business.resolve_open_loop / defer_open_loop", () => {
     expect(resolve.validate({ ...RES, resolution_reason: "" })).toBe("resolution_reason_missing");
     expect(resolve.validate({ ...RES, resolution_reason: 5 })).toBe("resolution_reason_missing");
     expect(resolve.validate({ ...RES, resolution_reason: null })).toBe("resolution_reason_missing");
-    const r = await exec("business.resolve_open_loop", { ...RES, resolution_reason: "   " }, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "   " })] }, NOTHING);
+    const r = await exec("business.resolve_open_loop", { ...RES, resolution_reason: "   " }, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "   " })] }, LOOP_ACK);
     expect(r).toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
     expect(r.audit["after"].state.has_resolution_reason).toBe(true);
     // flagget er presist: en tom streng (eller manglende grunn) i etter-lesingen er IKKE en lagret grunn
-    const emptyAfter = await exec("business.resolve_open_loop", RES, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "" })] }, NOTHING);
+    const emptyAfter = await exec("business.resolve_open_loop", RES, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "" })] }, LOOP_ACK);
     expect(emptyAfter.reason).toBe("postcondition_mismatch");
     expect(emptyAfter.audit["after"].state.has_resolution_reason).toBe(false);
+  });
+
+  it("F-1: tjenestens kvittering kreves - `UPDATE ... WHERE status = 'open'` gir `data: null` når en annen aktør alt har løst løkken (tapt kappløp) og etterlesingen likevel viser riktig sluttilstand: da er verdiktet `mismatch`, aldri `verified` (resolve)", async () => {
+    // før = open, tjenesten svarte null (ingenting skrevet), etter = resolved med SAMME utfall (den andre aktørens skriving): uten kvitteringskravet var dette `verified`
+    const lost = await exec("business.resolve_open_loop", RES, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "den andre aktørens grunn" })] }, NOTHING);
+    expect(lost).toMatchObject({ block: null, reason: "postcondition_mismatch", audit: { verdict: "mismatch" } });
+    expect(lost.audit["violations"]).toEqual([{ path: "service_acknowledged", rule: "expected_equals", expected: true, actual: false }]);
+    expect(lost.audit["after"].state.service_acknowledged).toBe(false);
+    // med tjenestens kvittering for samme løkke er samme etterlesing bekreftet, og kvitteringen er et flagg (aldri raden) i beviset
+    const acked = await exec("business.resolve_open_loop", RES, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "min grunn" })] }, { external_id: "loop-1", data: { open_loop_id: "loop-1", resolution_reason: SECRETISH } });
+    expect(acked).toMatchObject({ reason: null, audit: { verdict: "verified", violations: [] } });
+    expect(acked.audit["after"].state.service_acknowledged).toBe(true);
+    expect(JSON.stringify(acked.audit)).not.toContain(SECRETISH);
+  });
+
+  it("F-1: samme kvitteringskrav for defer (tapt kappløp gir `mismatch`), og en kvittering for en ANNEN løkke eller et objekt uten løkke-id er ingen kvittering", async () => {
+    const script = { read_open_loop: [loop(), loop({ due_at: "2030-05-01T10:00:00.000Z" })] };
+    const lost = await exec("business.defer_open_loop", DEF, script, NOTHING);
+    expect(lost).toMatchObject({ block: null, reason: "postcondition_mismatch", audit: { verdict: "mismatch" } });
+    expect(lost.audit["violations"]).toEqual([{ path: "service_acknowledged", rule: "expected_equals", expected: true, actual: false }]);
+    for (const [label, mutation] of [
+      ["en annen løkke", { external_id: "loop-ANNEN", data: { open_loop_id: "loop-ANNEN" } }],
+      ["objekt uten løkke-id", { external_id: "loop-1", data: { status: "open" } }],
+      ["id som ikke er en streng", { external_id: "loop-1", data: { open_loop_id: 1 } }],
+      ["liste i stedet for rad", { external_id: "loop-1", data: [] }],
+      ["streng i stedet for rad", { external_id: "loop-1", data: "loop-1" }],
+      ["bare external_id uten rad", { external_id: "loop-1", data: null }]
+    ] as Array<[string, ClassCMutation]>) {
+      expect((await exec("business.defer_open_loop", DEF, script, mutation)).reason, `defer: ${label}`).toBe("postcondition_mismatch");
+      expect((await exec("business.resolve_open_loop", RES, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "x" })] }, mutation)).reason, `resolve: ${label}`).toBe("postcondition_mismatch");
+    }
+    expect((await exec("business.defer_open_loop", DEF, script, LOOP_ACK)).audit["verdict"]).toBe("verified");
+  });
+
+  it("F-1: kvitteringen er et rent flagg også direkte mot etter-snapshotet: uten løkke-id i parameterne finnes ingen kvittering, selv om svaret heller ikke har noen id (undefined er ikke lik undefined)", () => {
+    const reads = { loop: { ok: true as const, data: loop().data, external_id: null } };
+    for (const key of ["business.resolve_open_loop", "business.defer_open_loop"]) {
+      const snapshot = (params: Record<string, JsonValue>, mutation: ClassCMutation) => adapterOf(key).after.snapshot(params, mutation, reads, { state: {}, context: {} }).state["service_acknowledged"];
+      expect(snapshot({ tenant_id: T }, { external_id: null, data: {} }), `${key}: ingen id på noen av sidene`).toBe(false);
+      expect(snapshot({ tenant_id: T, open_loop_id: "loop-1" }, LOOP_ACK), `${key}: samme id`).toBe(true);
+      expect(snapshot({ tenant_id: T, open_loop_id: "loop-1" }, NOTHING), `${key}: ingen rad`).toBe(false);
+    }
+  });
+
+  it("F-1: i `observe` endrer et tapt kappløp aldri utfallet (kun revisjonsraden sier `mismatch`), og en finansavledet løkke er `unverified` uansett kvittering (kvitteringen sjekkes ikke når ingenting kan observeres)", async () => {
+    const lost = await exec("business.resolve_open_loop", RES, { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "x" })] }, NOTHING, "observe");
+    expect(lost).toMatchObject({ block: null, reason: null, audit: { verdict: "mismatch" } });
+    const withheld: Resp = { data: { finance_withheld: true, note_no: "Holdt tilbake" } };
+    for (const mutation of [NOTHING, LOOP_ACK]) {
+      const r = await exec("business.resolve_open_loop", RES, { read_open_loop: [withheld, withheld] }, mutation);
+      expect(r, "finansavledet").toMatchObject({ reason: "postcondition_unverified:class_c_unobservable", audit: { verdict: "unverified" } });
+      expect(r.audit["after"].state).toEqual({ observable: false });
+    }
   });
 });
 
@@ -1205,7 +1260,9 @@ describe("A-M3: `memory_space` følger med til lesingene (før og etter) og roll
   const contract = (over: Record<string, JsonValue> = {}): Resp => ({ data: { contract_id: "contract-1", status: "draft", ...over } });
   const loop = (over: Record<string, JsonValue> = {}): Resp => ({ data: { open_loop_id: "loop-1", loop_type: "stalled_opportunity", status: "open", due_at: null, resolution_outcome: null, resolution_reason: null, ...over } });
   const exp = (over: Record<string, JsonValue> = {}): Resp => ({ data: { experiment_id: "exp-1", status: "draft", result_summary: null, started_at: null, ended_at: null, ...over } });
-  interface Case { family: string; key: string; params: Record<string, JsonValue>; script: Script; rollback: "compensating_action" | "manual" }
+  /** Tjenestens kvittering for de to åpne-løkke-handlingene (F-1: uten den er verdiktet `mismatch`); de øvrige familiene krever ingen kvittering. */
+  const LOOP_ACK: ClassCMutation = { external_id: "loop-1", data: { open_loop_id: "loop-1" } };
+  interface Case { family: string; key: string; params: Record<string, JsonValue>; script: Script; rollback: "compensating_action" | "manual"; mutation?: ClassCMutation }
   const CASES: Case[] = [
     { family: "statusmaskin-fabrikken", key: "operations.set_status", params: { tenant_id: T, task_id: "task-1", status: "in_progress" }, script: { get_task: [task(), task({ status: "in_progress" })] }, rollback: "compensating_action" },
     { family: "statusmaskin-fabrikken", key: "product.set_status", params: { tenant_id: T, item_id: "item-1", status: "in_progress" }, script: { get_item: [item({ status: "planned" }), item({ status: "in_progress" })] }, rollback: "compensating_action" },
@@ -1213,15 +1270,15 @@ describe("A-M3: `memory_space` følger med til lesingene (før og etter) og roll
     { family: "forretningspipelinen", key: "business.close_lead", params: { tenant_id: T, lead_id: "lead-1", outcome: "converted" }, script: { inspect_lead: [lead(), lead({ status: "converted", closed_at: AT })] }, rollback: "compensating_action" },
     { family: "forretningspipelinen", key: "business.close_opportunity", params: { tenant_id: T, opportunity_id: "opp-1", outcome: "won" }, script: { inspect_opportunity: [opp(), opp({ stage: "won", closed_at: AT })] }, rollback: "compensating_action" },
     { family: "forretningspipelinen", key: "business.update_opportunity_stage", params: { tenant_id: T, opportunity_id: "opp-1", stage: "proposal" }, script: { inspect_opportunity: [opp(), opp({ stage: "proposal" })] }, rollback: "compensating_action" },
-    { family: "åpne løkker", key: "business.defer_open_loop", params: { tenant_id: T, open_loop_id: "loop-1", due_at: "2030-05-01T10:00:00Z" }, script: { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: "2030-05-01T10:00:00.000Z" })] }, rollback: "compensating_action" },
-    { family: "åpne løkker", key: "business.resolve_open_loop", params: { tenant_id: T, open_loop_id: "loop-1", resolution_reason: "r", outcome: "acted" }, script: { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "r" })] }, rollback: "manual" },
+    { family: "åpne løkker", key: "business.defer_open_loop", params: { tenant_id: T, open_loop_id: "loop-1", due_at: "2030-05-01T10:00:00Z" }, script: { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: "2030-05-01T10:00:00.000Z" })] }, rollback: "compensating_action", mutation: LOOP_ACK },
+    { family: "åpne løkker", key: "business.resolve_open_loop", params: { tenant_id: T, open_loop_id: "loop-1", resolution_reason: "r", outcome: "acted" }, script: { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "r" })] }, rollback: "manual", mutation: LOOP_ACK },
     { family: "vekst-eksperiment", key: "growth.set_experiment_status", params: { tenant_id: T, experiment_id: "exp-1", status: "abandoned" }, script: { get_experiment: [exp(), exp({ status: "abandoned", ended_at: AT })] }, rollback: "compensating_action" },
     { family: "drift-eskalering", key: "operations.escalate_task", params: { tenant_id: T, task_id: "task-1" }, script: { get_task: [task(), task({ escalation_level: 1, escalated_at: AT })] }, rollback: "manual" }
   ];
 
   for (const c of CASES) {
     it(`${c.family}: ${c.key} bærer plassen i begge lesingene og i rollback-trinnene, og utelatt felt gir uendret standard`, async () => {
-      const withSpace = await exec(c.key, { ...c.params, memory_space: SPACE }, c.script, NOTHING);
+      const withSpace = await exec(c.key, { ...c.params, memory_space: SPACE }, c.script, c.mutation ?? NOTHING);
       expect(withSpace, "med plass").toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
       expect(withSpace.calls, "én lesing før og én etter").toHaveLength(2);
       for (const call of withSpace.calls) expect(call.parameters).toMatchObject({ tenant_id: T, memory_space: SPACE });
@@ -1230,7 +1287,7 @@ describe("A-M3: `memory_space` følger med til lesingene (før og etter) og roll
       expect(rollback.steps, "kompenserende handling har nøyaktig ett trinn, manuell ingen").toHaveLength(c.rollback === "compensating_action" ? 1 : 0);
       for (const step of rollback.steps) expect(step.parameters).toMatchObject({ tenant_id: T, memory_space: SPACE });
 
-      const without = await exec(c.key, c.params, c.script, NOTHING);
+      const without = await exec(c.key, c.params, c.script, c.mutation ?? NOTHING);
       expect(without, "uten plass").toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
       expect(without.calls).toHaveLength(2);
       for (const call of without.calls) expect(Object.keys(call.parameters), "ingen memory_space i lesingen").not.toContain("memory_space");

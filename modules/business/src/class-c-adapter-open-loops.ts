@@ -13,9 +13,13 @@
  *
  * FINANSAVLEDEDE LØKKER (WP-N1b): for en sky-/ukjent modell svarer `read_open_loop` KUN med det nøytrale merket `finance_withheld` (ingen felt). Da kan ingenting observeres: preflight fortsetter (ingen kunstig sperre for eieren, D-41),
  * etterkontrollen har forventningen `unobservable` og verdiktet blir `unverified` - aldri en stille suksess og aldri en lekkasje av det som holdes tilbake.
+ *
+ * TJENESTENS KVITTERING (fiksrunde 1, F-1 fra leads produksjonslesing): `UPDATE ... WHERE status = 'open' RETURNING *` gir `null` når løkken ikke lenger var åpen, og transporten kaster ikke på `null`. Uten kvitteringen kunne et tapt
+ * kappløp (en annen aktør løste løkken med samme utfall mellom preflight og vår UPDATE) gi `verified` selv om VÅR skriving aldri skjedde. Etter-tilstanden har derfor `service_acknowledged` (= tjenestens svar er en rad for
+ * nøyaktig denne løkken) og begge adapterne forventer `equals true`, som sletteadapterne i `class-c-adapter-pipeline.ts` gjør med `delete_acknowledged`. For en finansavledet løkke (`unobservable`) er verdiktet `unverified` uansett.
  */
 import type { JsonValue } from "@jarvis/contracts";
-import type { ClassCAdapter, ClassCRead, ClassCReads } from "@jarvis/tool-gateway";
+import type { ClassCAdapter, ClassCMutation, ClassCRead, ClassCReads } from "@jarvis/tool-gateway";
 
 type Obj = Record<string, JsonValue>;
 
@@ -81,13 +85,16 @@ function loopParts() {
   };
 }
 
+/** Tjenestens egen kvittering: svaret er en rad for nøyaktig den løkken kallet gjaldt (`data: null` = ingenting ble skrevet; en annen rad eller et objekt uten id er heller ingen kvittering). */
+const serviceAcknowledged = (p: Record<string, JsonValue>, data: JsonValue | null): boolean => isObj(data) && typeof p["open_loop_id"] === "string" && data["open_loop_id"] === p["open_loop_id"];
+
 const afterParts = {
   reads: (p: Record<string, JsonValue>): ClassCRead[] => readsOf(p),
-  snapshot(_p: Record<string, JsonValue>, _m: unknown, reads: ClassCReads) {
+  snapshot(p: Record<string, JsonValue>, mutation: ClassCMutation, reads: ClassCReads) {
     const seen = seenOf(reads);
     if (seen.kind === "withheld") return { state: { observable: false }, context: { finance_withheld: true } };
     if (seen.kind === "missing") throw new Error("class_c_business_open_loop_unreadable");
-    return { state: stateOf(seen.loop), context: contextOf(seen.loop) };
+    return { state: { ...stateOf(seen.loop), service_acknowledged: serviceAcknowledged(p, mutation.data) }, context: contextOf(seen.loop) };
   }
 };
 
@@ -112,7 +119,8 @@ export const businessResolveOpenLoopAdapter: ClassCAdapter = {
       { path: "status", op: "equals", value: "resolved" },
       { path: "has_resolution_reason", op: "equals", value: true },
       { path: "resolution_outcome", op: "equals", value: typeof p["outcome"] === "string" ? p["outcome"] : null },
-      { path: "due_at", op: "unchanged" }
+      { path: "due_at", op: "unchanged" },
+      { path: "service_acknowledged", op: "equals", value: true }
     ];
   },
   rollback: () => ({
@@ -143,7 +151,8 @@ export const businessDeferOpenLoopAdapter: ClassCAdapter = {
     const exact = exactInstant(String(p["due_at"]));
     return [
       { path: "status", op: "unchanged" },
-      exact !== null ? { path: "due_at", op: "equals", value: exact } : { path: "due_at", op: "unobservable", reason: "due_at_without_exact_instant" }
+      exact !== null ? { path: "due_at", op: "equals", value: exact } : { path: "due_at", op: "unobservable", reason: "due_at_without_exact_instant" },
+      { path: "service_acknowledged", op: "equals", value: true }
     ];
   },
   rollback(p, _m, before) {
