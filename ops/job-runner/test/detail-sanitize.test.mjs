@@ -34,7 +34,7 @@ describe("F2: cleanUntrustedText fjerner usynlige og formaterende kodepunkter et
   /** Ett representativt tegn per gruppe (endepunkter og midtpunkter). `ab` = tegnet er borte og naboene er limt sammen. */
   const GROUPS = /** @type {Array<[string, number[]]>} */ ([
     ["Cc (kontroll): C0, DEL, C1", [0x01, 0x1f, 0x7f, 0x85, 0x9f]],
-    ["Cf (format): soft hyphen, arabiske/syriske tallmerker, musikk-formattegn, språk-/tagtegn", [0xad, 0x600, 0x6dd, 0x70f, 0x110bd, 0x1d173, 0xe0001, 0xe0020, 0xe007f]],
+    ["Cf (format): soft hyphen, arabiske/syriske tallmerker, musikk-formattegn, BOM/ZWNBSP (U+FEFF: usynlig, men `\\s` i JS), språk-/tagtegn", [0xad, 0x600, 0x6dd, 0x70f, 0x110bd, 0x1d173, 0xfeff, 0xe0001, 0xe0020, 0xe007f]],
     ["Co (privat bruk): BMP, plan 15 og plan 16", [0xe000, 0xf8ff, 0xf0000, 0x10fffd]],
     ["Cn (ikke tildelt; ikke-tegn er varig utildelt)", [0xfdd0, 0xfdef, 0xfffe, 0xffff, 0x1fffe, 0x10ffff]],
     ["Cn + Default_Ignorable (reservert, men usynlig)", [0x2065, 0xfff0, 0xfff8, 0xe0000, 0xe0002, 0xe0080]],
@@ -70,7 +70,8 @@ describe("F2: cleanUntrustedText fjerner usynlige og formaterende kodepunkter et
     for (let n = 0; n <= 0x10ffff; n += 1) {
       if (n >= 0xd800 && n <= 0xdfff) continue; // surrogater har egen test under
       const ch = cp(n);
-      if (WHITESPACE.test(ch)) continue; // whitespace blir ETT mellomrom (egen test)
+      // SYNLIG whitespace blir ETT mellomrom (egen test) og hoppes over. SECFIX11-fix2 F4: U+FEFF er `\s` i JS men USYNLIG (Default_Ignorable) og skal FJERNES: den er med her.
+      if (WHITESPACE.test(ch) && !DEFAULT_IGNORABLE.test(ch)) continue;
       const last = /** @type {string[]} */ (chunks[chunks.length - 1]);
       if (last.length >= 60_000) chunks.push([ch]);
       else last.push(ch);
@@ -116,6 +117,17 @@ describe("F2: cleanUntrustedText fjerner usynlige og formaterende kodepunkter et
     expect(cleanUntrustedText(`a${cp(0x34f)}${cp(0x200b)}b`)).toBe("ab");
   });
 
+  it("SECFIX11-fix2 F4: U+FEFF er `\\s` i JS men USYNLIG: den FJERNES (limer sammen) og blir aldri et mellomrom, på alle plasser og ved flere forekomster; synlig whitespace rundt den gir fortsatt ETT mellomrom", () => {
+    const bom = cp(0xfeff);
+    expect(cleanUntrustedText(`a${bom}b`)).toBe("ab");
+    expect(cleanUntrustedText(`${bom}a${bom}b${bom}${bom}c${bom}`)).toBe("abc");
+    expect(cleanUntrustedText(`a ${bom} b`)).toBe("a b");
+    expect(cleanUntrustedText(`a${bom}\n${bom}b`)).toBe("a b");
+    expect(cleanUntrustedText(`a${bom}${cp(0xa0)}${bom}b`)).toBe("a b");
+    expect(cleanUntrustedText(`${bom}${bom}`)).toBe("");
+    expect(cleanUntrustedText(`  ${bom}  a  ${bom}`)).toBe("a");
+  });
+
   it("lengdetaket gjelder ETTER fjerning, på kodepunktgrense (200 som standard), og 0 gir tom streng", () => {
     expect(Array.from(cleanUntrustedText("x".repeat(500)))).toHaveLength(errors.MAX_DETAIL_LENGTH);
     expect(errors.MAX_DETAIL_LENGTH).toBe(200);
@@ -149,7 +161,8 @@ describe("F3: rens -> rediger -> skjul stier -> kutt -> rens igjen (redactedDeta
   /** Tegn som deler en hemmelighet uten å være whitespace (whitespace blir ETT mellomrom og limer ikke). */
   const INVISIBLES = /** @type {Array<[string, string]>} */ ([
     ["SOH (Cc)", cp(0x01)], ["ESC (Cc)", cp(0x1b)], ["NEL (C1)", cp(0x85)], ["ZWSP (Cf)", cp(0x200b)], ["RLO (Cf)", cp(0x202e)],
-    ["tagtegn (Cf)", cp(0xe0041)], ["VS16", cp(0xfe0f)], ["hangul-fyller", cp(0x3164)], ["CGJ", cp(0x34f)], ["privat bruk (Co)", cp(0xf0000)], ["ikke-tegn (Cn)", cp(0xfffe)]
+    ["tagtegn (Cf)", cp(0xe0041)], ["VS16", cp(0xfe0f)], ["hangul-fyller", cp(0x3164)], ["CGJ", cp(0x34f)], ["privat bruk (Co)", cp(0xf0000)], ["ikke-tegn (Cn)", cp(0xfffe)],
+    ["BOM/ZWNBSP (Cf, men `\\s` i JS)", cp(0xfeff)]
   ]);
 
   it("redactedDetail finnes og er den ene veien (eksport fra lib/errors.mjs)", () => {
@@ -163,6 +176,28 @@ describe("F3: rens -> rediger -> skjul stier -> kutt -> rens igjen (redactedDeta
     }
     // delt flere ganger, og to forekomster
     expect(errors.redactedDetail(`${SECRET.slice(0, 5)}${cp(1)}${SECRET.slice(5, 12)}${cp(0x200b)}${SECRET.slice(12)} og ${SECRET}`, { registry })).toBe("[REDACTED] og [REDACTED]");
+  });
+
+  it("SECFIX11-fix2 F4: U+FEFF (usynlig, men `\\s` i JS) limer sammen som de andre usynlige tegnene, alene, flere ganger og blandet med dem; to forekomster er begge maskert", () => {
+    const registry = registryWith(SECRET);
+    const bom = cp(0xfeff);
+    expect(errors.redactedDetail(`fail ${splitBy(bom)} slutt`, { registry })).toBe("fail [REDACTED] slutt");
+    expect(errors.redactedDetail(`${bom}${SECRET.slice(0, 3)}${bom}${bom}${SECRET.slice(3, 9)}${bom}${SECRET.slice(9)}${bom}`, { registry })).toBe("[REDACTED]");
+    expect(errors.redactedDetail(`${SECRET.slice(0, 5)}${cp(1)}${bom}${cp(0x200b)}${SECRET.slice(5)} og ${splitBy(bom)}`, { registry })).toBe("[REDACTED] og [REDACTED]");
+    // med bevisst `registry: null` er det ren rensing: tegnet er borte, og hemmeligheten står igjen sammenhengende (ingenting å maskere med)
+    expect(errors.redactedDetail(`x ${splitBy(bom)} y`, { registry: null })).toBe(`x ${SECRET} y`);
+  });
+
+  it("SECFIX11-fix2 F4: SYNLIG whitespace limes bevisst IKKE sammen (ett mellomrom, ikke fjernet): en hemmelighet delt av den maskeres ikke (PARTIAL (b) i runbooken)", () => {
+    const registry = registryWith(SECRET);
+    const VISIBLE_WHITESPACE = /** @type {Array<[string, string]>} */ ([
+      ["mellomrom", " "], ["tab", "\t"], ["linjeskift", "\n"], ["CRLF", "\r\n"], ["NBSP", cp(0xa0)], ["ogham-mellomrom", cp(0x1680)], ["em-mellomrom", cp(0x2003)],
+      ["linjeskille U+2028", cp(0x2028)], ["avsnittsskille U+2029", cp(0x2029)], ["smalt NBSP", cp(0x202f)], ["matematisk mellomrom", cp(0x205f)], ["ideografisk mellomrom", cp(0x3000)]
+    ]);
+    for (const [name, ch] of VISIBLE_WHITESPACE) {
+      expect(errors.redactedDetail(`x ${splitBy(ch)} y`, { registry }), name).toBe(`x ${SECRET.slice(0, 8)} ${SECRET.slice(8)} y`);
+      expect(cleanUntrustedText(`${SECRET.slice(0, 8)}${ch}${SECRET.slice(8)}`), name).toBe(`${SECRET.slice(0, 8)} ${SECRET.slice(8)}`);
+    }
   });
 
   it("kuttet kommer ETTER redigeringen (S16): en hemmelighet som krysser kuttgrensen etterlater ingen prefiks", () => {
@@ -224,7 +259,7 @@ describe("F3: rens -> rediger -> skjul stier -> kutt -> rens igjen (redactedDeta
   it("rensingen kommer FØR størrelsesgrensen for redigering (100 000): usynlig fyll eller whitespace kan ikke skyve en hemmelighet over grensen", () => {
     expect(errors.MAX_REDACT_INPUT).toBe(100_000);
     const registry = registryWith(SECRET);
-    for (const pad of [cp(0x200b), cp(0xe0041), cp(0x01), " ", "\n"]) {
+    for (const pad of [cp(0x200b), cp(0xe0041), cp(0x01), cp(0xfeff), " ", "\n"]) {
       const text = `${pad.repeat(errors.MAX_REDACT_INPUT * 3)}${SECRET}`;
       expect(errors.redactedDetail(text, { registry }), hex(pad.codePointAt(0) ?? 0)).toBe("[REDACTED]");
     }
@@ -251,7 +286,7 @@ describe("F3: hver detail-vei bruker den felles rekkefølgen (docker, git)", () 
     ["start", (d) => d.start(NAME), "container_start_failed"],
     ["listJobContainers", (d) => d.listJobContainers(), "docker_unavailable"]
   ]);
-  const INVISIBLE_SAMPLE = [cp(0x01), cp(0x200b), cp(0xe0041), cp(0x34f), cp(0xf0000)];
+  const INVISIBLE_SAMPLE = [cp(0x01), cp(0x200b), cp(0xe0041), cp(0x34f), cp(0xf0000), cp(0xfeff)];
 
   for (const [name, call, code] of DOCKER_CALLS) {
     it(`docker ${name}: hemmelighet delt av usynlige tegn i stderr er maskert i detail (rød før fiksen: klartekst)`, async () => {

@@ -159,8 +159,8 @@ describe("F2 (MEDIUM-1a): docker-detaljstien gjennom den ekte komposisjonsroten 
     expect(h.logLines.join("\n")).not.toContain(SECRET);
   });
 
-  it("samme vei for en hemmelighet delt av et usynlig tegn (kontrolltegn, nullbredde): limt sammen og maskert gjennom roten", async () => {
-    for (const ch of [cp(0x01), cp(0x200b)]) {
+  it("samme vei for en hemmelighet delt av et usynlig tegn (kontrolltegn, nullbredde, BOM/U+FEFF): limt sammen og maskert gjennom roten", async () => {
+    for (const ch of [cp(0x01), cp(0x200b), cp(0xfeff), `${cp(0x01)}${cp(0xfeff)}${cp(0x200b)}`]) {
       const h = await harnessWithFailingCreate(() => `Error: ${SECRET.slice(0, 8)}${ch}${SECRET.slice(8)} avvist`);
       const r = await createJob(h);
       expect(r.status, r.text).toBe(502);

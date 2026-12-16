@@ -29,9 +29,17 @@ const STRIP_RE = new RegExp(
   "gu"
 );
 
-/** Rensing uten kutt: whitespace -> ETT mellomrom, usynlige tegn fjernes (limer sammen det de delte), mellomrom som støter sammen slås sammen igjen. */
+/**
+ * SECFIX11-fix2 F4: U+FEFF (BOM/nullbredde-NBSP) er USYNLIG (Cf), men også `\s` i JS, og er det eneste kodepunktet som er begge deler. Whitespace-trinnet gjør
+ * `\s` til et synlig mellomrom FØR fjerningen av usynlige tegn, så U+FEFF må fjernes først: ellers blir den et mellomrom i stedet for å lime sammen det den delte.
+ * Synlig whitespace (mellomrom, tab, linjeskift, NBSP, U+2028/U+2029, U+3000 ...) limes derimot BEVISST ikke sammen: det er ett mellomrom (`PARTIAL`, runbook kap. 16).
+ * Bygges med `String.fromCodePoint` (ingen `\\uXXXX`-literal i kilden); egenskapstesten over hele Unicode feiler om et nytt kodepunkt blir både usynlig og `\s`.
+ */
+const BOM_RE = new RegExp(String.fromCodePoint(0xfeff), "g");
+
+/** Rensing uten kutt: U+FEFF fjernes først, så whitespace -> ETT mellomrom, usynlige tegn fjernes (limer sammen det de delte), mellomrom som støter sammen slås sammen igjen. */
 function normalizeUntrusted(/** @type {unknown} */ value) {
-  return String(value).replace(/\s+/g, " ").replace(STRIP_RE, "").replace(/\s+/g, " ").trim();
+  return String(value).replace(BOM_RE, "").replace(/\s+/g, " ").replace(STRIP_RE, "").replace(/\s+/g, " ").trim();
 }
 
 /** De første `max` KODEPUNKTENE (aldri midt i et surrogatpar), uten å bygge en array av hele teksten. */
