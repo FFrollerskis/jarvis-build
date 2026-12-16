@@ -173,6 +173,18 @@ function digestLine(key: string, value: JsonValue | undefined): { line: string; 
   };
 }
 
+/** F10: en liste i et mottaker-, mål- eller beløpsfelt viser ANTALLET først («51 mottakere: [...]»), så en lang liste aldri kan skjule hvor mange som får handlingen. */
+const LIST_NOUN: Record<0 | 1 | 2, readonly [string, string]> = { 0: ["mottaker", "mottakere"], 1: ["mål", "mål"], 2: ["beløp", "beløp"] };
+
+function renderLine(key: string, value: JsonValue | undefined): string {
+  const shownKey = sanitizeParameterValue(key, 80);
+  const group = groupOf(key);
+  const label = GROUP_LABEL[group];
+  const note = group === 3 ? "" : unusualCharacterNote(value);
+  const count = group !== 3 && Array.isArray(value) ? `${value.length} ${LIST_NOUN[group][value.length === 1 ? 0 : 1]}: ` : "";
+  return `${label !== "" ? `${label} (${shownKey})` : shownKey}: ${count}${valueText(value)}${note}`;
+}
+
 function normalDetail(parameters: Record<string, JsonValue>): BoundDetailResult {
   let serialized: string;
   try {
@@ -184,13 +196,7 @@ function normalDetail(parameters: Record<string, JsonValue>): BoundDetailResult 
   const problem = findCardCharacterProblem(parameters);
   if (problem !== null) return { ok: false, reason: problem };
   const lines: string[] = [];
-  for (const key of orderedParameterKeys(parameters)) {
-    const shownKey = sanitizeParameterValue(key, 80);
-    const group = groupOf(key);
-    const label = GROUP_LABEL[group];
-    const note = group === 3 ? "" : unusualCharacterNote(parameters[key]);
-    lines.push(`${label !== "" ? `${label} (${shownKey})` : shownKey}: ${valueText(parameters[key])}${note}`);
-  }
+  for (const key of orderedParameterKeys(parameters)) lines.push(renderLine(key, parameters[key]));
   const detail = lines.length > 0 ? lines.join("\n") : "(ingen parametere)";
   if (detail.length > BOUND_DETAIL_MAX_CHARS) return { ok: false, reason: "too_large_for_card" };
   return { ok: true, detail, chars: detail.length };
@@ -219,12 +225,7 @@ export function describeBoundCall(parameters: Record<string, JsonValue>, options
   const lines: string[] = [];
   for (const key of orderedParameterKeys(parameters)) {
     const built = digests.get(key);
-    if (built !== undefined) { lines.push(built.line); continue; }
-    const shownKey = sanitizeParameterValue(key, 80);
-    const group = groupOf(key);
-    const label = GROUP_LABEL[group];
-    const note = group === 3 ? "" : unusualCharacterNote(parameters[key]);
-    lines.push(`${label !== "" ? `${label} (${shownKey})` : shownKey}: ${valueText(parameters[key])}${note}`);
+    lines.push(built !== undefined ? built.line : renderLine(key, parameters[key]));
   }
   const detail = lines.join("\n");
   if (detail.length > BOUND_DETAIL_MAX_CHARS) return { ok: false, reason: "too_large_for_card" };

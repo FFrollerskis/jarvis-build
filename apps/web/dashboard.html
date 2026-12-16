@@ -1905,6 +1905,8 @@
   }
 
   const BOUND_DETAIL_FOLD = 200;
+  /** F10: linjer for mottaker, mål, beløp (og masseinnholdets sammendrag) foldes ALDRI: det som sier hvem/hva/hvor mye skal alltid stå i sin helhet. */
+  const BOUND_DETAIL_NOFOLD = /^(Mottaker|Mål|Beløp|Innhold) \(/;
   function fillBoundDetail(container, detail) {
     container.textContent = "";
     String(detail).split("\n").forEach(function (line) {
@@ -1913,7 +1915,7 @@
       row.style.whiteSpace = "pre-wrap";
       const text = document.createElement("span");
       row.appendChild(text);
-      if (line.length > BOUND_DETAIL_FOLD) {
+      if (line.length > BOUND_DETAIL_FOLD && !BOUND_DETAIL_NOFOLD.test(line)) {
         let folded = true;
         const toggle = document.createElement("button");
         toggle.type = "button";

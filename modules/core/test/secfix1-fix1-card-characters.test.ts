@@ -100,6 +100,23 @@ describe("F8: dybde- og nodegrensene har sin egen kode (ikke `hidden_characters`
   });
 });
 
+describe("F10: lister i mottaker-, mål- og beløpsfelt viser antallet FØRST", () => {
+  it("51 mottakere: «51 mottakere: [...]» på linjen, og 1 gir entall", () => {
+    const many = Array.from({ length: 51 }, (_, i) => `u${i}@kunde.no`);
+    const line = show({ to: many }).split("\n")[0]!;
+    expect(line.startsWith("Mottaker (to): 51 mottakere: [u0@kunde.no, ")).toBe(true);
+    expect(line.endsWith("u50@kunde.no]")).toBe(true);
+    expect(show({ to: ["a@kunde.no"] })).toBe("Mottaker (to): 1 mottaker: [a@kunde.no]");
+  });
+
+  it("mål og beløp har egne ord; en ikke-liste får ingen telling; andre felt får aldri telling", () => {
+    expect(show({ repo: ["a/b", "c/d"] })).toBe("Mål (repo): 2 mål: [a/b, c/d]");
+    expect(show({ amount: [1, 2, 3] })).toBe("Beløp (amount): 3 beløp: [1, 2, 3]");
+    expect(show({ to: "a@kunde.no" })).toBe("Mottaker (to): a@kunde.no");
+    expect(show({ tags: ["a", "b"] })).toBe("tags: [a, b]");
+  });
+});
+
 describe("F8: uvanlige tegn i mottaker, mål og beløp gir en fast merknad på SAMME linje", () => {
   it("kyrillisk «а» i en e-postadresse: merknad med kodepunktet og domenet i punycode-form", () => {
     const lookalike = `a@${cp(0x430)}pple.com`;

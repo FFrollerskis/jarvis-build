@@ -57,7 +57,8 @@ describe("describeBoundCall: mottaker, mål og beløp først, deretter ALLE øvr
     const res = describeBoundCall({ to: ["a@x.no", "b@x.no", "c@x.no", "d@x.no", "e@x.no", "f@x.no"], meta: { z: 1, a: ["q", "r"] } });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
-    expect(res.detail).toContain("Mottaker (to): [a@x.no, b@x.no, c@x.no, d@x.no, e@x.no, f@x.no]");
+    // F10: antallet står først i et mottakerfelt
+    expect(res.detail).toContain("Mottaker (to): 6 mottakere: [a@x.no, b@x.no, c@x.no, d@x.no, e@x.no, f@x.no]");
     expect(res.detail).toContain("meta: {a: [q, r], z: 1}");
   });
 

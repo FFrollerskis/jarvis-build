@@ -109,6 +109,18 @@ describe("chat-siden (index.html): kortet viser de bundne detaljene og taint-gru
     expect(detail.textContent).not.toContain(long);
   });
 
+  it("F10: mottaker-, mål- og beløpslinjer foldes ALDRI (heller ikke når de er lange), men en lang meldingslinje foldes fortsatt", () => {
+    const recipients = Array.from({ length: 60 }, (_, i) => `person${i}@kunde.example.test`).join(", ");
+    const lines = [`Mottaker (to): 60 mottakere: [${recipients}]`, `Mål (url): https://example.test/${"s".repeat(400)}`, `Beløp (amount): 1${"0".repeat(300)}`, `Innhold (content): 9000 tegn, sha256 ${"a".repeat(64)}. Første 500 tegn: «${"q".repeat(400)}». RESTEN VISES IKKE PÅ KORTET.`, `message: ${"m".repeat(400)}`];
+    const { card } = run({ confirmation_id: "c-f10", tool: "email.send", status: "x", detail: lines.join("\n") });
+    const detail = (card as unknown as { subs: Record<string, FakeEl> }).subs["detail"]!;
+    for (const line of lines.slice(0, 4)) expect(detail.textContent, line.slice(0, 20)).toContain(line);
+    expect(detail.textContent).toContain(`(${lines[4]!.length} tegn totalt)`);
+    expect(detail.textContent).not.toContain(lines[4]!);
+    expect(detail.find((e) => e.className === "detail-toggle")).toHaveLength(1);
+    expect(detail.textContent).toContain("person59@kunde.example.test");
+  });
+
   it("klikk-håndtereren reagerer kun på Godkjenn/Avvis - ikke på «Vis hele»-knappen", () => {
     expect(index).toContain('e.target.closest(".confirm button.approve, .confirm button.reject")');
     expect(index).not.toContain('e.target.closest(".confirm button")');
@@ -149,6 +161,27 @@ describe("dashbordet (dashboard.html): kortet bygges med DOM-noder og textConten
     expect(text).toContain("kan ikke vises i sin helhet (too_large_for_card)");
     expect(text).toContain("5200 tegn totalt, kuttet");
     expect(text).toContain("ikke godkjenn");
+  });
+
+  it("F10: mottaker-, mål- og beløpslinjer foldes ALDRI på dashbordet heller, men en lang meldingslinje foldes", () => {
+    const recipients = Array.from({ length: 60 }, (_, i) => `person${i}@kunde.example.test`).join(", ");
+    const lines = [`Mottaker (to): 60 mottakere: [${recipients}]`, `Mål (url): https://example.test/${"s".repeat(400)}`, `Beløp (amount): 1${"0".repeat(300)}`, `Innhold (content): 9000 tegn, sha256 ${"a".repeat(64)}. Første 500 tegn: «${"q".repeat(400)}». RESTEN VISES IKKE PÅ KORTET.`, `message: ${"m".repeat(400)}`];
+    const { confirmationsEl } = run([item({ detail: lines.join("\n") })]);
+    for (const line of lines.slice(0, 4)) expect(confirmationsEl.textContent, line.slice(0, 20)).toContain(line);
+    expect(confirmationsEl.textContent).toContain(`(${lines[4]!.length} tegn totalt)`);
+    expect(confirmationsEl.textContent).not.toContain(lines[4]!);
+    expect(confirmationsEl.find((e) => e.textContent === "Vis hele")).toHaveLength(1);
+  });
+
+  it("F10 kildepinne: begge flatene har NØYAKTIG samme «aldri fold»-mønster, og det dekker alle etikettene serveren bruker", () => {
+    const pattern = /const BOUND_DETAIL_NOFOLD = (\/[^\n]*\/);/;
+    const a = pattern.exec(index)?.[1];
+    const b = pattern.exec(dashboard)?.[1];
+    expect(a).toBeDefined();
+    expect(a).toBe(b);
+    const re = new RegExp(a!.slice(1, -1));
+    for (const label of ["Mottaker (to)", "Mål (repo)", "Beløp (amount)", "Innhold (content)"]) expect(re.test(label), label).toBe(true);
+    for (const other of ["body: x", "message: x", "Mottakere: x"]) expect(re.test(other), other).toBe(false);
   });
 
   it("godkjenn-/avvis-knappene beholder data-attributtene den eksisterende klikkhåndtereren leser", () => {
