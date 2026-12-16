@@ -75,6 +75,7 @@
       { "id": "modules/core/src/services/verified-login.ts::<module>.registry", "key": "forseglet objekt" },
       { "id": "modules/core/src/services/signal-drain.ts::<module>.FALLBACK", "key": "prosessobjektet (reserve for koordinatoren; WP-H3)" },
       { "id": "modules/core/src/isolation/retrieval-guard.ts::RetrievalGuard.pending", "key": "løfte (pågående rapportering)" },
+      { "id": "modules/core/src/isolation/retrieval-guard.ts::<module>.SHUTDOWN_ENTRIES", "key": "prosessobjektet (vaktene som drenes ved nedstenging, svake referanser; WP-MC8b F3)" },
       { "id": "modules/empire/src/verify-grant.ts::<module>.verifiedProofs", "key": "bevis-objekt" },
       { "id": "modules/expertise/src/funding.ts::<module>.issued", "key": "utstedt objekt" },
       { "id": "modules/expertise/src/injection-port.ts::<module>.quarantineStore", "key": "håndtak-objekt" },

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
 import { writeAudit } from "../services/audit-writer.ts";
+import { registerSignalDrain, type SignalDrainProc } from "../services/signal-drain.ts";
 import { withTenantTransaction } from "../db/pool.ts";
 
 /**
@@ -130,6 +131,11 @@ export interface RetrievalReportMeta {
   suppressed_violations?: number;
   suppressed_reasons?: Record<string, number>;
   window_ms?: number;
+  /**
+   * Kun `full`: konsolllinjen for denne rapporten er allerede skrevet synkront i `admit` (F3 a), og konsollsinken hopper over den. Revisjonssinken skriver alltid.
+   * Settes aldri hvis det kom flere ledd i kallet ETTER linjen (da skrives den samlede linjen også: ingenting går tapt), og aldri på en oppsummering.
+   */
+  console_written?: boolean;
 }
 
 /**
@@ -150,7 +156,9 @@ export const RETRIEVAL_REPORT_DEFAULTS = {
   /** Tak på antall enkeltovertredelser som holdes for ett kall (resten er telt i `violations`-telleren, ikke i rapporten). */
   maxViolationsPerCall: 1_000,
   /** Tak på samtidige rate-vinduer (organisasjon x inngang); utløpte vinduer ryddes først. */
-  maxWindows: 1_024
+  maxWindows: 1_024,
+  /** Frist (ms) for nedstengingsdrainen (F3 b): lenger enn en normal revisjonsskriving, og kortere enn `docker stop` sin standardfrist (10 s) med god margin for de andre deltakerne. */
+  shutdownDeadlineMs: 2_500
 } as const;
 
 /** `memory:MemoryRetriever.search#final` -> `memory:MemoryRetriever.search`: leddene i ett kall hører til samme inngang. */
@@ -181,6 +189,7 @@ function summaryFields(meta: RetrievalReportMeta): Record<string, unknown> {
 /** Strukturert feillogg (kun koder, tellere og fingeravtrykk - aldri innhold). */
 export const consoleViolationSink: RetrievalViolationSink = {
   report(scope, violations, meta) {
+    if (meta?.console_written === true) return; // linjen ble skrevet synkront i `admit` (F3 a)
     const summary = meta?.kind === "summary";
     console.error(
       JSON.stringify({
@@ -236,6 +245,16 @@ export interface RetrievalGuardOptions {
   maxPending?: number;
   /** Klokke (ms) for vinduene; tester setter den. Standard `Date.now`. */
   now?: () => number;
+  /**
+   * F3 (a): skriv den FØRSTE konsolllinjen per (organisasjon, inngang) og vindu SYNKRONT i `admit`, så en prosess som avsluttes rett etter bruddet likevel har et spor. Standard `true` uten egen sink
+   * (konsollsinken), ellers `false` (en egen sink eier sin egen utskrift). `forPool` setter `true`: konsollen skrives synkront, revisjonsraden forblir samlet og asynkron.
+   */
+  syncConsoleLine?: boolean;
+  /**
+   * F3 (b): prosessen vakten melder seg på (LAZY, ved det første bruddet) for den felles nedstengingsdrainen. Utelatt = vakten melder seg aldri på (standardvakt, egen sink, tester).
+   * `forPool` setter `process`; tester setter en falsk prosess.
+   */
+  shutdownProc?: SignalDrainProc;
 }
 
 /** Brudd samlet for ÉTT kall (alle ledd) til rapporten sendes. */
@@ -244,6 +263,10 @@ interface CallBucket {
   violations: RetrievalViolation[];
   firstAt: number;
   timer: ReturnType<typeof setTimeout> | undefined;
+  /** F3 (a): den første konsolllinjen og plassen i vinduet ble tatt synkront da kallet startet. */
+  reserved: boolean;
+  /** Antall overtredelser linjen over dekket (flere ledd etter linjen gir en samlet linje ved sending). */
+  syncCount: number;
 }
 
 /** Rate-vindu for én (organisasjon, inngang). */
@@ -255,6 +278,8 @@ interface ReportWindow {
   reasons: Record<string, number>;
   scope: RetrievalScope;
   timer: ReturnType<typeof setTimeout> | undefined;
+  /** F3 (a): vinduets første konsolllinje er skrevet (synkront). */
+  lineWritten: boolean;
 }
 
 const NUL = String.fromCharCode(0);
@@ -265,6 +290,9 @@ const NUL = String.fromCharCode(0);
  *  2. RATE-GRENSE: per (organisasjon, inngang) per vindu føres de første `maxFullReportsPerWindow` rapportene fullt ut (det FØRSTE bruddet i et vindu alltid); resten telles og føres som ÉN oppsummering
  *     når vinduet utløper (eller ved `drain()`), uten enkeltrader.
  *  3. TAK: høyst `maxPending` utestående rapporter; overløp telles (`overflowed`) og logges som en kode. Ingenting av dette endrer svaret eller blokkerer en lesing.
+ *  4. INGEN RAPPORT GÅR TAPT VED AVSLUTNING (F3): (a) den FØRSTE konsolllinjen per (organisasjon, inngang) og vindu skrives synkront i `admit` (kun id-er og koder; revisjonsraden forblir samlet og asynkron),
+ *     og (b) en vakt fra `forPool` melder seg (LAZY ved det første bruddet, ÉN gang per prosess) på den felles nedstengingsdrainen (`registerSignalDrain`), så ventende revisjonsrader og oppsummeringer skrives ved SIGTERM/SIGINT.
+ *     `process.exit` uten signal gir ingen drain: da er den synkrone linjen sporet (revisjonsraden er best-effort).
  * `drain()` sender alt som holdes tilbake og venter på alle utestående rapporter (tester og nedstenging). Feiler sinken, logges kun en kode, og de fjernede radene er uansett borte.
  */
 export class RetrievalGuard {
@@ -278,9 +306,13 @@ export class RetrievalGuard {
   private readonly windowMs: number;
   private readonly maxPending: number;
   private readonly now: () => number;
+  private readonly firstLine: boolean;
+  private readonly shutdownProc: SignalDrainProc | undefined;
   private violationTotal = 0;
   private overflowTotal = 0;
   private overflowLogged = false;
+  private shutdownTried = false;
+  private leaveShutdown: (() => void) | undefined;
 
   constructor(options: RetrievalGuardOptions = {}) {
     this.sink = options.sink ?? consoleViolationSink;
@@ -290,12 +322,32 @@ export class RetrievalGuard {
     this.windowMs = options.windowMs ?? RETRIEVAL_REPORT_DEFAULTS.windowMs;
     this.maxPending = options.maxPending ?? RETRIEVAL_REPORT_DEFAULTS.maxPending;
     this.now = options.now ?? Date.now;
+    this.firstLine = options.syncConsoleLine ?? options.sink === undefined;
+    this.shutdownProc = options.shutdownProc;
   }
 
-  /** Standardvakten for en tjeneste med en Pool: konsoll + revisjonsrad. */
-  static forPool(pool: pg.Pool): RetrievalGuard {
+  /**
+   * Standardvakten for en tjeneste med en Pool: konsoll + revisjonsrad. Den første konsolllinjen skrives synkront, og vakten melder seg lazy (ved det første bruddet) på nedstengingsdrainen for `process`
+   * (`options.shutdownProc` overstyrer, for tester). Kallformen `RetrievalGuard.forPool(pool)` er uendret.
+   */
+  static forPool(pool: pg.Pool, options: Omit<RetrievalGuardOptions, "sink" | "syncConsoleLine"> = {}): RetrievalGuard {
     const audit = createAuditViolationSink(pool);
-    return new RetrievalGuard({ sink: { report: async (scope, violations, meta) => { consoleViolationSink.report(scope, violations, meta); await audit.report(scope, violations, meta); } } });
+    return new RetrievalGuard({
+      ...options,
+      shutdownProc: options.shutdownProc ?? process,
+      syncConsoleLine: true,
+      sink: { report: async (scope, violations, meta) => { consoleViolationSink.report(scope, violations, meta); await audit.report(scope, violations, meta); } }
+    });
+  }
+
+  /**
+   * Melder vakten av nedstengingsdrainen (tester og opprydding). Idempotent og endelig: en løsnet vakt melder seg ikke på igjen. Lytterne på prosessen fjernes når den SISTE vakten er løsnet.
+   */
+  detachFromShutdown(): void {
+    this.shutdownTried = true;
+    const leave = this.leaveShutdown;
+    this.leaveShutdown = undefined;
+    leave?.();
   }
 
   /** Antall rader som til nå er fjernet av denne vakten (tester/diagnostikk). Teller ALT, også det rate-grensen og taket holder tilbake fra rapportene. */
@@ -312,9 +364,21 @@ export class RetrievalGuard {
     const checked = validateRetrievedRows(rows, scope, accessors);
     if (checked.violations.length > 0) {
       this.violationTotal += checked.violations.length;
+      this.joinShutdown();
       this.collect(scope, checked.violations);
     }
     return checked.admitted;
+  }
+
+  /** F3 (b): første brudd melder vakten på nedstengingsdrainen (én gang, aldri kast inn i et legitimt kall). Vakter uten `shutdownProc` (standardvakt, egen sink) melder seg aldri på. */
+  private joinShutdown(): void {
+    if (this.shutdownTried || this.shutdownProc === undefined) return;
+    this.shutdownTried = true;
+    try {
+      this.leaveShutdown = registerRetrievalGuardForShutdown(this, this.shutdownProc);
+    } catch {
+      /* uten nedstengingsdrain er vakten som før: den synkrone linjen er fortsatt sporet */
+    }
   }
 
   /** Avslutter kallene som er samlet nå: sender hver samlet rapport med en gang (uten å vente på sinken). Tester og tjenester som vet at et kall er ferdig bruker den. */
@@ -338,11 +402,13 @@ export class RetrievalGuard {
     const tenantKey = [scope.tenantId, baseEntry(scope.entry), scope.sessionId ?? "", scope.taskId ?? ""].join(NUL);
     const at = this.now();
     let bucket = this.buckets.get(tenantKey);
+    const startsCall = bucket === undefined;
     if (bucket === undefined) {
-      bucket = { scope, violations: [], firstAt: at, timer: undefined };
+      bucket = { scope, violations: [], firstAt: at, timer: undefined, reserved: false, syncCount: 0 };
       this.buckets.set(tenantKey, bucket);
     }
     for (const v of violations) if (bucket.violations.length < RETRIEVAL_REPORT_DEFAULTS.maxViolationsPerCall) bucket.violations.push(v);
+    if (startsCall) this.writeFirstLine(bucket, at);
     if (bucket.timer !== undefined) clearTimeout(bucket.timer);
     // coalesceMs <= 0: ingen samling (hvert kall rapporteres med en gang); brukes av tester som vil se hvert ledd for seg.
     if (this.coalesceMs <= 0) {
@@ -354,13 +420,28 @@ export class RetrievalGuard {
     bucket.timer.unref?.();
   }
 
-  private releaseBucket(tenantKey: string): void {
-    const bucket = this.buckets.get(tenantKey);
-    if (bucket === undefined) return;
-    this.buckets.delete(tenantKey);
-    if (bucket.timer !== undefined) clearTimeout(bucket.timer);
-    const tenantWindowKey = [bucket.scope.tenantId, baseEntry(bucket.scope.entry)].join(NUL);
-    const at = this.now();
+  /**
+   * F3 (a): den FØRSTE konsolllinjen per (organisasjon, inngang) og vindu, skrevet synkront når et kall starter (kun id-er og koder, aldri radinnhold). Bruker én av budsjettplassene i vinduet
+   * (rapporten som senere sendes tar ikke en til) og endrer aldri svaret: en feil i utskriften svelges, og rapporten sendes som før (da med sin egen linje).
+   */
+  private writeFirstLine(bucket: CallBucket, at: number): void {
+    if (!this.firstLine) return;
+    const w = this.windowFor(bucket.scope, at);
+    if (w.lineWritten || w.full >= this.maxFull) return;
+    try {
+      consoleViolationSink.report(bucket.scope, bucket.violations, { kind: "full" });
+    } catch {
+      return;
+    }
+    w.lineWritten = true;
+    w.full += 1;
+    bucket.reserved = true;
+    bucket.syncCount = bucket.violations.length;
+  }
+
+  /** Vinduet for (organisasjon, inngang) i `at`: det som løper, eller et nytt (et utløpt vindu avsluttes først og får sin oppsummering). */
+  private windowFor(scope: RetrievalScope, at: number): ReportWindow {
+    const tenantWindowKey = [scope.tenantId, baseEntry(scope.entry)].join(NUL);
     let w = this.windows.get(tenantWindowKey);
     if (w !== undefined && at - w.start >= this.windowMs) {
       this.endWindow(tenantWindowKey, w);
@@ -368,14 +449,28 @@ export class RetrievalGuard {
     }
     if (w === undefined) {
       if (this.windows.size >= RETRIEVAL_REPORT_DEFAULTS.maxWindows) this.evictExpiredWindows(at);
-      w = { start: at, full: 0, suppressedReports: 0, suppressedViolations: 0, reasons: {}, scope: bucket.scope, timer: undefined };
-      const created = w;
+      const created: ReportWindow = { start: at, full: 0, suppressedReports: 0, suppressedViolations: 0, reasons: {}, scope, timer: undefined, lineWritten: false };
       created.timer = setTimeout(() => {
         if (this.windows.get(tenantWindowKey) === created) this.endWindow(tenantWindowKey, created);
       }, this.windowMs);
       created.timer.unref?.();
       this.windows.set(tenantWindowKey, created);
+      w = created;
     }
+    return w;
+  }
+
+  private releaseBucket(tenantKey: string): void {
+    const bucket = this.buckets.get(tenantKey);
+    if (bucket === undefined) return;
+    this.buckets.delete(tenantKey);
+    if (bucket.timer !== undefined) clearTimeout(bucket.timer);
+    if (bucket.reserved) {
+      // Plassen i vinduet og den første konsolllinjen er tatt allerede (F3 a). Kom det flere ledd ETTER linjen, skrives den samlede linjen også: konsollen mister aldri et ledd.
+      this.dispatch(bucket.scope, bucket.violations, bucket.violations.length === bucket.syncCount ? { kind: "full", console_written: true } : { kind: "full" });
+      return;
+    }
+    const w = this.windowFor(bucket.scope, this.now());
     if (w.full < this.maxFull) {
       w.full += 1;
       this.dispatch(bucket.scope, bucket.violations, { kind: "full" });
@@ -430,4 +525,62 @@ export class RetrievalGuard {
     this.pending.add(guarded);
     void guarded.finally(() => this.pending.delete(guarded));
   }
+}
+
+/** Vaktene som drenes av nedstengingen for én prosess (F3 b). Vaktene holdes svakt: en vakt som ikke lenger brukes holdes aldri i live av nedstengingsregistreringen. */
+interface ShutdownEntry {
+  guards: Set<WeakRef<RetrievalGuard>>;
+  unregister: () => void;
+}
+
+const SHUTDOWN_ENTRIES = new WeakMap<object, ShutdownEntry>();
+
+function retireShutdownEntry(proc: object, entry: ShutdownEntry): void {
+  if (SHUTDOWN_ENTRIES.get(proc) === entry) SHUTDOWN_ENTRIES.delete(proc);
+  entry.unregister();
+}
+
+/** Rydder en vakt som er samlet opp av søppeltømmeren: referansen fjernes, og lytterne forsvinner når den siste er borte. */
+const SHUTDOWN_SWEEP = new FinalizationRegistry<{ proc: object; entry: ShutdownEntry; ref: WeakRef<RetrievalGuard> }>(({ proc, entry, ref }) => {
+  entry.guards.delete(ref);
+  if (entry.guards.size === 0) retireShutdownEntry(proc, entry);
+});
+
+/**
+ * F3 (b): melder en vakt på den felles nedstengingsdrainen (`registerSignalDrain`). ÉN deltaker per prosess uansett hvor mange vakter det er (derfor ÉN lytter per signal): ved SIGTERM/SIGINT drenes ALLE registrerte vakter
+ * samtidig, innen `RETRIEVAL_REPORT_DEFAULTS.shutdownDeadlineMs`, før signalet sendes på nytt. Idempotent per (prosess, vakt). Returnerer en funksjon som melder vakten av igjen (idempotent); lytterne fjernes når den siste er av.
+ * `RetrievalGuard.forPool` bruker denne lazy ved det første bruddet; tester gir en falsk prosess.
+ */
+export function registerRetrievalGuardForShutdown(guard: RetrievalGuard, proc: SignalDrainProc = process): () => void {
+  let entry = SHUTDOWN_ENTRIES.get(proc);
+  if (entry === undefined) {
+    const guards = new Set<WeakRef<RetrievalGuard>>();
+    const created: ShutdownEntry = { guards, unregister: () => undefined };
+    created.unregister = registerSignalDrain(
+      {
+        name: "retrieval_guard",
+        deadlineMs: RETRIEVAL_REPORT_DEFAULTS.shutdownDeadlineMs,
+        drain: async () => {
+          await Promise.allSettled([...guards].map((ref) => ref.deref()?.drain()));
+        }
+      },
+      { proc }
+    );
+    SHUTDOWN_ENTRIES.set(proc, created);
+    entry = created;
+  }
+  const joined = entry;
+  let ref = [...joined.guards].find((existing) => existing.deref() === guard);
+  if (ref === undefined) {
+    ref = new WeakRef(guard);
+    joined.guards.add(ref);
+    SHUTDOWN_SWEEP.register(guard, { proc, entry: joined, ref }, ref);
+  }
+  const mine = ref;
+  // Idempotent uten eget flagg: `delete` er det, og `retireShutdownEntry` rører aldri en nyere registrering for samme prosess.
+  return () => {
+    SHUTDOWN_SWEEP.unregister(mine);
+    joined.guards.delete(mine);
+    if (joined.guards.size === 0) retireShutdownEntry(proc, joined);
+  };
 }
