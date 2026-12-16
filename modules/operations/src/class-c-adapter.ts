@@ -93,7 +93,8 @@ export const operationsEscalateTaskAdapter: ClassCAdapter = {
   rollback: (p, _m, before) => ({
     kind: "manual",
     steps: [],
-    note: `Eskaleringen kan ikke angres (nivået er en akkumulerende historikk, aldri tilbakestilt). Oppgave ${String(p["task_id"] ?? "ukjent")} hadde nivå ${typeof before.state["escalation_level"] === "number" ? before.state["escalation_level"] : "ukjent"} før kallet; hendelsen 'escalated' står i operations_task_events.`
+    // F-5: under sladdegrensen (200 tegn) også med en ekte oppgave-id (`ops-tk-<uuid>`, 43 tegn): anvisningen først, forklaringen kort.
+    note: `Eskaleringen kan ikke angres (nivået tilbakestilles aldri). Oppgave ${String(p["task_id"] ?? "ukjent")} hadde nivå ${typeof before.state["escalation_level"] === "number" ? before.state["escalation_level"] : "ukjent"} før kallet; se 'escalated' i operations_task_events.`
   })
 };
 

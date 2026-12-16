@@ -17,6 +17,7 @@
  * Det er kun opplysninger (advarsel/kontekst): verken blokk, forventning eller verdikt avhenger av det (etterkontrollen leser PR-en på det RETURNERTE nummeret). Å legge til et serverside head/base-filter er en endring i transporten (egen vurdering, se runbooken).
  */
 import type { JsonValue } from "@jarvis/contracts";
+import { fitNote } from "./class-c-note.ts";
 import { textFingerprint, type ClassCAdapter, type ClassCExpectation, type ClassCReads, type ClassCSnapshot } from "./class-c-pipeline.ts";
 import { resolveGithubRepo } from "./live-transports.ts";
 import { GITHUB_NUMERIC_ID_PATTERN, assertGithubRepoSlug } from "./url-safety.ts";
@@ -54,8 +55,6 @@ const baseOf = (p: Record<string, JsonValue>): string => (typeof p["base"] === "
 const GITHUB_COMMENT_URL = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/(?:issues|pull)\/([1-9][0-9]{0,9})#issuecomment-([0-9]{1,20})$/;
 const GITHUB_PULL_URL = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/pull\/([1-9][0-9]{0,9})$/;
 const MAX_URL_CHARS = 200;
-/** Rollback-notatet kuttes ved 200 tegn (`class-c-pipeline.ts` `MAX_STRING`; et kuttet notat gir `rollback.complete = false`): valgfri tekst tas bare med når hele notatet er under denne budsjettgrensen (margin for sladding). */
-const NOTE_BUDGET = 190;
 const sameRepoSlug = (owner: string | undefined, name: string | undefined, repo: string | null): boolean => repo !== null && `${owner ?? ""}/${name ?? ""}`.toLowerCase() === repo.toLowerCase();
 
 function commentUrlOf(value: unknown, repo: string | null, issueNumber: unknown, commentId: string | null): string | null {
@@ -289,11 +288,10 @@ export const githubCommentOnIssueAdapter: ClassCAdapter = {
   },
 
   rollback(p, mutation) {
-    // F-4: id-en tas bare med når den er en kommentar-id (som i `after.reads`), og lenken kun når den er kallets egen GitHub-adresse OG notatet fortsatt får plass under sladdegrensen (200 tegn: ellers kuttes selve anvisningen og planen blir ufullstendig).
+    // F-4: id-en tas bare med når den er en kommentar-id (som i `after.reads`), og lenken kun når den er kallets egen GitHub-adresse OG notatet fortsatt får plass under sladdegrensen (`fitNote`, F-5: ellers kuttes selve anvisningen og planen blir ufullstendig).
     const id = mutation.external_id !== null && COMMENT_ID_PATTERN.test(mutation.external_id) ? mutation.external_id : null;
     const url = commentUrlOf(asObject(mutation.data)?.["html_url"], repoOf(p), p["issue_number"], id);
     const note = (link: string): string => `Fjern kommentar ${id ?? "(ukjent id)"} på issue/PR ${String(p["issue_number"])} i GitHub${link}; Jarvis har ingen slett-handling for kommentarer (DEFERRED).`;
-    const withLink = url === null ? null : note(` (${url})`);
-    return { kind: "manual", steps: [], note: withLink !== null && withLink.length <= NOTE_BUDGET ? withLink : note("") };
+    return { kind: "manual", steps: [], note: fitNote(note(url === null ? "" : ` (${url})`), note("")) };
   }
 };

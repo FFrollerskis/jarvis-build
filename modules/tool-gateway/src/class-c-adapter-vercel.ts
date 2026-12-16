@@ -20,6 +20,7 @@
  * og at leverandøren flytter `updatedAt` ved HVER upsert av en eksisterende nøkkel (også ved uendret verdi): flyttes det ikke, gir en vellykket no-op `mismatch` i `enforce`. Alle fire er Q-forslag i runbooken (verifiseres mot et sandbox-prosjekt).
  */
 import type { JsonValue } from "@jarvis/contracts";
+import { fitNote } from "./class-c-note.ts";
 import { textFingerprint, type ClassCAdapter, type ClassCExpectation, type ClassCReads, type ClassCSnapshot } from "./class-c-pipeline.ts";
 
 type Obj = Record<string, JsonValue>;
@@ -166,17 +167,12 @@ export const vercelUpsertEnvAdapter: ClassCAdapter = {
   rollback(p, _mutation, before) {
     const key = keyOf(p);
     const own = asObject(before.state["key"]);
+    // F-5: anvisningen står først og er lik i begge utgavene; nøkkelnavnet (inntil 128 tegn) tas bare med når notatet fortsatt er under sladdegrensen (`fitNote`), ellers kuttes anvisningen. Navnet står uansett i `context.key_name`.
     if (own?.["present"] === true) {
-      return {
-        kind: "manual",
-        steps: [],
-        note: `Verdien til ${key} før endringen kan ikke leses (Vercel returnerer aldri verdier): gjenopprett den fra den opprinnelige kilden og kjør vercel.upsert_env på nytt.`
-      };
+      const note = (name: string): string => `Gjenopprett verdien${name} fra den opprinnelige kilden og kjør vercel.upsert_env på nytt (forrige verdi kan ikke leses fra Vercel).`;
+      return { kind: "manual", steps: [], note: fitNote(note(` til ${key}`), note("")) };
     }
-    return {
-      kind: "manual",
-      steps: [],
-      note: `${key} fantes ikke før kallet: fjern den for målene ${requestedTargets(p).join(", ")} i Vercel-prosjektet (Jarvis har ingen handling for å slette miljøvariabler: DEFERRED).`
-    };
+    const note = (name: string): string => `Fjern ${name} (${requestedTargets(p).join(", ")}) i Vercel-prosjektet; den fantes ikke før. Jarvis har ingen slett-handling for miljøvariabler (DEFERRED).`;
+    return { kind: "manual", steps: [], note: fitNote(note(key), note("nøkkelen")) };
   }
 };

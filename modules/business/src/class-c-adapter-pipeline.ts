@@ -274,10 +274,11 @@ function deleteAdapter(key: "business.delete_lead" | "business.delete_opportunit
     expect: () => [{ path: kind, op: "absent" }, { path: "delete_acknowledged", op: "equals", value: true }],
     rollback(_p, mutation) {
       const changeId = isObj(mutation.data) && typeof mutation.data["change_id"] === "string" ? mutation.data["change_id"] : null;
+      // F-5: under sladdegrensen (200 tegn; ellers `rollback.complete = false`) også med en ekte endrings-id (`biz-chg-<uuid>`, 44 tegn): anvisningen først. Hva som ble frikoblet/fjernet står i `context.detached`/`context.removed` i etter-snapshotet.
       return {
         kind: "manual",
         steps: [],
-        note: `Slettingen er permanent. Gjenopprett manuelt fra business_change_log.before_state${changeId === null ? "" : ` (change_id ${changeId})`}; detachede rader beholdes, deriverte open loops og score regnes ut på nytt.`
+        note: `Slettingen er permanent: gjenopprett manuelt fra business_change_log.before_state${changeId === null ? "" : ` (change_id ${changeId})`}; open loops og score regnes på nytt.`
       };
     }
   };

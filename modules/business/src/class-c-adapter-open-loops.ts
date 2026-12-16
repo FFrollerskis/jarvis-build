@@ -123,10 +123,11 @@ export const businessResolveOpenLoopAdapter: ClassCAdapter = {
       { path: "service_acknowledged", op: "equals", value: true }
     ];
   },
+  // F-5: kortere (var 194 tegn, nær sladdegrensen på 200): margin slik at en liten endring ikke kutter anvisningen.
   rollback: () => ({
     kind: "manual",
     steps: [],
-    note: "Ikke reverserbar tilstandsovergang: deteksjonen gjenåpner løkken automatisk hvis vilkåret fortsatt er sant. Løsningsgrunnen er fritekst og ligger kun i tjenestens egen rad (business_open_loops)."
+    note: "Kan ikke angres: deteksjonen gjenåpner løkken automatisk hvis vilkåret fortsatt er sant. Løsningsgrunnen er fritekst og står kun i tjenestens egen rad (business_open_loops)."
   })
 };
 

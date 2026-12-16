@@ -18,6 +18,7 @@
  * Konsekvens: rollback for `rename` er en MANUELL prosedyre med avtrykket av forrige navn (forrige navn er nettopp teksten som ikke skal lagres) - eieren verifiserer navnet hen setter tilbake mot avtrykket.
  */
 import type { JsonValue } from "@jarvis/contracts";
+import { fitNote } from "./class-c-note.ts";
 import { textFingerprint, type ClassCAdapter, type ClassCExpectation, type ClassCReads, type ClassCSnapshot } from "./class-c-pipeline.ts";
 import { encodePathSegment } from "./url-safety.ts";
 
@@ -190,12 +191,12 @@ export const driveUpdateContentAdapter: ClassCAdapter = existingTargetAdapter("d
   },
   rollback(_p, _m, before) {
     const revision = before.state["head_revision_id"];
+    // F-5: revisjons-id-en kommer fra leverandøren (ukjent lengde): den tas bare med når notatet er under sladdegrensen (`fitNote`); den står uansett i før-snapshotet (`state.head_revision_id`).
+    const note = (detail: string): string => `Gjenopprett forrige innhold fra Drive-revisjonshistorikken${detail}; det finnes ingen registrert Jarvis-handling for det.`;
     return {
       kind: "manual",
       steps: [],
-      note: typeof revision === "string"
-        ? `Gjenopprett forrige innhold fra Drive-revisjonshistorikken (revisjon ${revision}); det finnes ingen registrert Jarvis-handling for det.`
-        : "Filen har ingen revisjons-ID; gjenopprett forrige innhold fra Drive-historikken manuelt."
+      note: typeof revision === "string" ? fitNote(note(` (revisjon ${revision})`), note("")) : "Filen har ingen revisjons-ID; gjenopprett forrige innhold fra Drive-historikken manuelt."
     };
   }
 });

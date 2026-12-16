@@ -88,12 +88,13 @@ export const growthSetExperimentStatusAdapter: ClassCAdapter = {
   rollback(p, _m, before) {
     const was = before.state["status"];
     const now = String(p["status"]);
-    const summaryNote = typeof p["result_summary"] === "string" ? " Resultatoppsummeringen ble overskrevet; forrige tekst er fritekst som ikke lagres i bevis." : "";
+    // F-5: notatene holdes under sladdegrensen (200 tegn; ellers `rollback.complete = false`) også i det lengste tilfellet (ulovlig overgang + oppsummering): anvisningen står først.
+    const summaryNote = typeof p["result_summary"] === "string" ? " Forrige resultatoppsummering ble overskrevet og lagres ikke i bevis." : "";
     if (was === now && summaryNote === "") return { kind: "none", steps: [], note: "Eksperimentet hadde allerede den ønskede statusen; ingenting ble endret." };
     if (!isStatus(was)) return { kind: "manual", steps: [], note: `Forrige status var ukjent; undersøk eksperimenthistorikken.${summaryNote}` };
     if (was === now) return { kind: "manual", steps: [], note: `Statusen var uendret.${summaryNote}` };
     if (!canTransitionExperiment(now as ExperimentStatus, was)) {
-      return { kind: "manual", steps: [], note: `Overgangen ${now} til ${was} er ikke lovlig i livssyklusen (fra ${now}: ${EXPERIMENT_TRANSITIONS[now as ExperimentStatus]?.join(", ") ?? "ingen"}); bruk en administrativ korreksjon.${summaryNote}` };
+      return { kind: "manual", steps: [], note: `Bruk en administrativ korreksjon: ${now} til ${was} er ikke lovlig (fra ${now}: ${EXPERIMENT_TRANSITIONS[now as ExperimentStatus]?.join(", ") ?? "ingen"}).${summaryNote}` };
     }
     return {
       kind: "compensating_action",
@@ -201,12 +202,13 @@ export const growthConcludeExperimentAdapter: ClassCAdapter = {
     ];
   },
 
-  rollback(p, _m, before) {
+  rollback(_p, _m, before) {
     const was = before.state["status"];
+    // F-5: eksperiment-id-en (`grw-ex-<uuid>`, 43 tegn) står ikke i notatet (den står i `context.experiment_id` i før- og etter-snapshotet og i parameterne), så anvisningen får plass under sladdegrensen (200 tegn) og planen er komplett.
     return {
       kind: "manual",
       steps: [],
-      note: `Utfallsraden er append-only og blir stående. Eksperimentet (${String(p["experiment_id"] ?? "ukjent")}) hadde status ${typeof was === "string" ? was : "ukjent"} før utfallet; et avsluttet eksperiment kan bare gå til draft via growth.set_experiment_status (tenant fra identiteten), og et nytt utfall registreres med en ny conclude_experiment.`
+      note: `Utfallsraden er append-only og blir stående. Status var ${typeof was === "string" ? was : "ukjent"}. Et avsluttet eksperiment kan bare gå til draft (growth.set_experiment_status); nytt utfall = ny conclude_experiment.`
     };
   }
 };

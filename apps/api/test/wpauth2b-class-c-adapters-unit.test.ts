@@ -239,7 +239,9 @@ describe("business.update_opportunity_stage", () => {
 
 describe("business.delete_lead / delete_opportunity: «borte» uten endring av adapter-grensesnittet", () => {
   const P = { tenant_id: T, lead_id: "lead-1" };
-  const ACK: ClassCMutation = { external_id: "lead-1", data: { deleted: true, entity_id: "lead-1", change_id: "chg-1" } };
+  /** Endrings-id i den lengden tjenesten faktisk lager (`biz-chg-<uuid>`, 44 tegn; F-5: en kort id som `chg-1` skjulte at notatet var for langt). */
+  const CHANGE_ID = "biz-chg-3f2b8c1e-5d4a-4e6b-9a7c-1b2d3e4f5a6b";
+  const ACK: ClassCMutation = { external_id: "lead-1", data: { deleted: true, entity_id: "lead-1", change_id: CHANGE_ID } };
 
   it("data:null fra inspect (raden finnes ikke) + tjenestens bekreftelse = verifisert; før-snapshotet har radens tilstand, etter-snapshotet har roten null", async () => {
     const r = await exec("business.delete_lead", P, { inspect_lead: [lead(), gone] }, ACK);
@@ -247,7 +249,9 @@ describe("business.delete_lead / delete_opportunity: «borte» uten endring av a
     expect(r.audit["before"]).toMatchObject({ state: { lead: { status: "new", closed: false } } });
     expect(r.audit["after"]).toMatchObject({ state: { lead: null, delete_acknowledged: true } });
     expect(r.audit["rollback"]).toMatchObject({ kind: "manual", steps: [], complete: true });
-    expect(r.audit["rollback"].note).toContain("chg-1");
+    expect(CHANGE_ID).toHaveLength(44);
+    expect(r.audit["rollback"].note).toContain(CHANGE_ID);
+    expect(r.audit["rollback"].note.startsWith("Slettingen er permanent: gjenopprett manuelt"), "anvisningen står først").toBe(true);
   });
 
   it("raden finnes fortsatt (slettingen virket ikke), eller mangler bekreftelsen, eller bekrefter feil id: mismatch", async () => {
@@ -404,7 +408,7 @@ describe("business.resolve_open_loop / defer_open_loop", () => {
   });
 
   it("F-1: kvitteringen er et rent flagg også direkte mot etter-snapshotet: uten løkke-id i parameterne finnes ingen kvittering, selv om svaret heller ikke har noen id (undefined er ikke lik undefined)", () => {
-    const reads = { loop: { ok: true as const, data: loop().data, external_id: null } };
+    const reads = { loop: { ok: true as const, data: (loop() as { data: JsonValue }).data, external_id: null } };
     for (const key of ["business.resolve_open_loop", "business.defer_open_loop"]) {
       const snapshot = (params: Record<string, JsonValue>, mutation: ClassCMutation) => adapterOf(key).after.snapshot(params, mutation, reads, { state: {}, context: {} }).state["service_acknowledged"];
       expect(snapshot({ tenant_id: T }, { external_id: null, data: {} }), `${key}: ingen id på noen av sidene`).toBe(false);
@@ -1490,5 +1494,175 @@ describe("A-M3: `memory_space` følger med til lesingene (før og etter) og roll
 
   it("tabellen dekker alle fem `readParams`-familiene (en ny familie med egen `readParams` må legges til her)", () => {
     expect(new Set(CASES.map((c) => c.family))).toEqual(new Set(["statusmaskin-fabrikken", "forretningspipelinen", "åpne løkker", "vekst-eksperiment", "drift-eskalering"]));
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// F-5 (fiksrunde 1): rollback-notatene er KOMPLETTE med id-er i den lengden tjenestene faktisk lager
+// ---------------------------------------------------------------------------------------------------------------------
+
+describe("F-5: alle registrerte adaptere gir en komplett, ukuttet rollback-plan med ekte id-lengder (notatet kuttes ved 200 tegn og planen blir da `complete: false`)", () => {
+  /** Sladdegrensen for en streng i bevis er 200 tegn (`class-c-pipeline.ts` `MAX_STRING`, som IKKE er hevet); notatene skal ha margin til den. */
+  const NOTE_BUDGET = 190;
+  const uid = (n: number): string => `3f2b8c1e-5d4a-4e6b-9a7c-${String(n).padStart(12, "0")}`; // UUID-form, 36 tegn
+  // id-er i formene domenetjenestene lager (`biz-ld-`, `biz-op-`, `biz-ol-`, `biz-chg-`, `grw-ex-`, `grw-xv-`, `grw-cm-`, `ops-tk-`, `prd-it-`, `agr-ct-` + UUID): 43-44 tegn
+  const LEAD = `biz-ld-${uid(1)}`;
+  const OPP = `biz-op-${uid(2)}`;
+  const LOOP = `biz-ol-${uid(3)}`;
+  const CHANGE = `biz-chg-${uid(4)}`;
+  const EXPERIMENT = `grw-ex-${uid(5)}`;
+  const CAMPAIGN = `grw-cm-${uid(6)}`;
+  const VARIANT = `grw-xv-${uid(7)}`;
+  const TASK = `ops-tk-${uid(8)}`;
+  const ITEM = `prd-it-${uid(9)}`;
+  const CONTRACT = `agr-ct-${uid(10)}`;
+  const RESOURCE = `people/c${"1".repeat(25)}`; // lengste ressursnavn `RESOURCE_NAME` tillater (`people/c` + 25 siffer)
+  const FILE_ID = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-aBcDe"; // 44 tegn
+  const REVISION = "0B3-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-aBcDeFgHiJkLm"; // 56 tegn
+  const REVISION_LONG = "r".repeat(150); // leverandørens revisjons-id har ukjent lengde: en lang en skal aldri kutte anvisningen
+  const ALL_TARGETS = ["production", "preview", "development"];
+  const KEY_128 = `K${"A".repeat(127)}`;
+  const KEY_REAL = "NEXT_PUBLIC_SUPABASE_ANON_KEY";
+  const OWN_COMMENT = "https://github.com/owner/repo/issues/7#issuecomment-9001";
+
+  const task = (over: Record<string, JsonValue> = {}): Resp => ({ data: { task_id: TASK, status: "open", closed_at: null, escalation_level: 0, escalated_at: null, escalated_to_person_id: null, ...over } });
+  const item = (over: Record<string, JsonValue> = {}): Resp => ({ data: { item_id: ITEM, status: "new", closed_at: null, ...over } });
+  const contract = (over: Record<string, JsonValue> = {}): Resp => ({ data: { contract_id: CONTRACT, status: "draft", ...over } });
+  const campaign = (over: Record<string, JsonValue> = {}): Resp => ({ data: { campaign_id: CAMPAIGN, status: "draft", started_at: null, ended_at: null, budget_amount_ore: null, ...over } });
+  const loop = (over: Record<string, JsonValue> = {}): Resp => ({ data: { open_loop_id: LOOP, loop_type: "stalled_opportunity", status: "open", due_at: null, resolution_outcome: null, resolution_reason: null, ...over } });
+  const experiment = (over: Record<string, JsonValue> = {}): Resp => ({ data: { experiment_id: EXPERIMENT, status: "draft", result_summary: null, started_at: null, ended_at: null, ...over } });
+  const report = (status: string, outcomes: JsonValue[] = []): Resp => ({
+    data: { experiment: { experiment_id: EXPERIMENT, status }, plan: { primary_metric: "ctr", metric_direction: "higher" }, variants: [{ variant_id: VARIANT }, { variant_id: `grw-xv-${uid(8)}` }], evaluation: null, evaluation_digest: "d", recent_outcomes: outcomes }
+  });
+  const file = (over: Record<string, JsonValue> = {}): Resp => ({ data: { id: FILE_ID, name: "Rapport.txt", mimeType: "text/plain", trashed: false, parents: ["p1"], headRevisionId: REVISION, modifiedTime: AT, ...over } });
+  const folder = (id: string, over: Record<string, JsonValue> = {}): Resp => ({ data: { id, name: "Mappe", mimeType: "application/vnd.google-apps.folder", trashed: false, parents: [], headRevisionId: null, modifiedTime: AT, ...over } });
+  const contactRow = (over: Record<string, JsonValue> = {}): Resp => ({ data: { contact: { resource_name: RESOURCE, etag: "etag-1", display_name: "Syntetisk Person", emails: ["syntetisk.person@example.test"], phones: [], organization: null, ...over } } });
+  const envRow = (key: string, over: Record<string, JsonValue> = {}): JsonValue => ({ id: `id-${key}`, key, type: "encrypted", target: ALL_TARGETS, updated_at: AT, ...over });
+  const envs = (...rows: JsonValue[]): Resp => ({ data: { envs: rows } });
+  const OTHERS = [envRow("OTHER_ONE"), envRow("OTHER_TWO")];
+  const pr = (): Resp => ({ data: { number: 123, title: "Endring", state: "open", draft: false, head_ref: "feature/x", head_sha: "s1", base_ref: "main", html_url: "https://github.com/owner/repo/pull/123", merged: false } });
+
+  interface Row { key: string; label: string; params: Record<string, JsonValue>; script: Script; mutation?: ClassCMutation; kind: "compensating_action" | "manual" | "none"; contains?: string }
+  const ROWS: Row[] = [
+    { key: "business.update_lead_status", label: "tilbake til forrige status", params: { tenant_id: T, lead_id: LEAD, status: "converted" }, script: { inspect_lead: [lead({ lead_id: LEAD }), lead({ lead_id: LEAD, status: "converted", closed_at: AT })] }, kind: "compensating_action" },
+    { key: "business.close_lead", label: "tilbake til forrige status", params: { tenant_id: T, lead_id: LEAD, outcome: "converted" }, script: { inspect_lead: [lead({ lead_id: LEAD }), lead({ lead_id: LEAD, status: "converted", closed_at: AT })] }, kind: "compensating_action" },
+    {
+      key: "business.close_opportunity", label: "lengste notat: verdi satt på en mulighet uten verdi (trinn 2)", params: { tenant_id: T, opportunity_id: OPP, outcome: "won", final_value_ore: 250000 },
+      script: { inspect_opportunity: [opp({ opportunity_id: OPP, stage: "negotiation", value_ore: null }), opp({ opportunity_id: OPP, stage: "won", closed_at: AT, value_ore: 250000 })] }, kind: "compensating_action", contains: "Trinn 2"
+    },
+    {
+      key: "business.update_opportunity_stage", label: "verdi satt på en mulighet uten verdi (trinn 2)", params: { tenant_id: T, opportunity_id: OPP, stage: "proposal", value_ore: 5 },
+      script: { inspect_opportunity: [opp({ opportunity_id: OPP, stage: "new", value_ore: null }), opp({ opportunity_id: OPP, stage: "proposal", value_ore: 5 })] }, kind: "compensating_action", contains: "trinn 2"
+    },
+    {
+      key: "business.delete_lead", label: "endrings-id i notatet (44 tegn)", params: { tenant_id: T, lead_id: LEAD }, script: { inspect_lead: [lead({ lead_id: LEAD }), gone] },
+      mutation: { external_id: LEAD, data: { deleted: true, entity_id: LEAD, change_id: CHANGE } }, kind: "manual", contains: CHANGE
+    },
+    {
+      key: "business.delete_opportunity", label: "endrings-id i notatet (44 tegn)", params: { tenant_id: T, opportunity_id: OPP }, script: { inspect_opportunity: [opp({ opportunity_id: OPP }), gone] },
+      mutation: { external_id: OPP, data: { deleted: true, entity_id: OPP, change_id: CHANGE } }, kind: "manual", contains: CHANGE
+    },
+    {
+      key: "business.resolve_open_loop", label: "ikke reverserbar (statisk notat, lå på 194 tegn)", params: { tenant_id: T, open_loop_id: LOOP, resolution_reason: "r", outcome: "acted" },
+      script: { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "r" })] }, mutation: { external_id: LOOP, data: { open_loop_id: LOOP } }, kind: "manual"
+    },
+    {
+      key: "business.defer_open_loop", label: "tilbake til forrige frist", params: { tenant_id: T, open_loop_id: LOOP, due_at: "2030-05-01T10:00:00Z" },
+      script: { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: "2030-05-01T10:00:00.000Z" })] }, mutation: { external_id: LOOP, data: { open_loop_id: LOOP } }, kind: "compensating_action"
+    },
+    { key: "operations.set_status", label: "tilbake til forrige status", params: { tenant_id: T, task_id: TASK, status: "in_progress" }, script: { get_task: [task(), task({ status: "in_progress" })] }, kind: "compensating_action" },
+    {
+      key: "operations.set_status", label: "ulovlig tilbakeovergang (manuell prosedyre med lovlige overganger)", params: { tenant_id: T, task_id: TASK, status: "done" },
+      script: { get_task: [task({ status: "in_progress" }), task({ status: "done", closed_at: AT })] }, kind: "manual", contains: "administrativ korreksjon"
+    },
+    {
+      key: "operations.escalate_task", label: "oppgave-id og nivå i notatet", params: { tenant_id: T, task_id: TASK }, script: { get_task: [task({ escalation_level: 12 }), task({ escalation_level: 13, escalated_at: AT })] },
+      kind: "manual", contains: TASK
+    },
+    { key: "product.set_status", label: "tilbake til forrige status", params: { tenant_id: T, item_id: ITEM, status: "in_progress" }, script: { get_item: [item({ status: "planned" }), item({ status: "in_progress" })] }, kind: "compensating_action" },
+    { key: "contract.set_status", label: "tilbake til forrige status", params: { tenant_id: T, contract_id: CONTRACT, status: "review" }, script: { get_contract: [contract(), contract({ status: "review" })] }, kind: "compensating_action" },
+    { key: "growth.set_campaign_status", label: "ulovlig tilbakeovergang (manuell prosedyre med lovlige overganger)", params: { tenant_id: T, campaign_id: CAMPAIGN, status: "ended" }, script: { get_campaign: [campaign({ status: "active" }), campaign({ status: "ended", ended_at: AT })] }, kind: "manual", contains: "administrativ korreksjon" },
+    {
+      key: "growth.set_experiment_status", label: "tilbake til forrige status", params: { tenant_id: T, experiment_id: EXPERIMENT, status: "abandoned" },
+      script: { get_experiment: [experiment(), experiment({ status: "abandoned", ended_at: AT })] }, kind: "compensating_action"
+    },
+    {
+      key: "growth.set_experiment_status", label: "lengste notat: ulovlig tilbakeovergang + overskrevet resultatoppsummering", params: { tenant_id: T, experiment_id: EXPERIMENT, status: "running", result_summary: "oppsummering" },
+      script: { get_experiment: [experiment(), experiment({ status: "running", started_at: AT, result_summary: "oppsummering" })] }, kind: "manual", contains: "Forrige resultatoppsummering"
+    },
+    {
+      key: "growth.conclude_experiment", label: "utfallsraden blir stående (notatet var 306 tegn)", params: { experiment_id: EXPERIMENT, decided_by: "owner", verdict: "winner", winner_variant_id: VARIANT },
+      script: { get_experiment_report: [report("running"), report("concluded", [{ outcome_id: `grw-xo-${uid(9)}`, verdict: "winner", winner_variant_id: VARIANT, decided_by: "owner" }])] },
+      mutation: { external_id: `grw-xo-${uid(9)}`, data: { outcome: { outcome_id: `grw-xo-${uid(9)}`, verdict: "winner" }, replayed: false, experiment_status: "concluded" } }, kind: "manual", contains: "Utfallsraden er append-only"
+    },
+    { key: "drive.create_file", label: "legg i papirkurven", params: { name: "Rapport.txt", content: "x", parent_folder_id: "p1" }, script: { get_metadata: [folder("p1"), file({ parents: ["p1"] })] }, mutation: { external_id: FILE_ID, data: null }, kind: "compensating_action" },
+    { key: "drive.create_folder", label: "legg i papirkurven", params: { name: "Mappe", parent_folder_id: "p1" }, script: { get_metadata: [folder("p1"), folder(FILE_ID, { name: "Mappe", parents: ["p1"] })] }, mutation: { external_id: FILE_ID, data: null }, kind: "compensating_action" },
+    {
+      key: "drive.update_content", label: "revisjons-id (56 tegn) i notatet", params: { file_id: FILE_ID, content: "x" }, script: { get_metadata: [file(), file({ headRevisionId: `${REVISION}2` })] },
+      mutation: { external_id: FILE_ID, data: { head_revision_id: `${REVISION}2` } }, kind: "manual", contains: REVISION
+    },
+    {
+      key: "drive.update_content", label: "revisjons-id på 150 tegn utelates fra notatet (anvisningen står uavkortet)", params: { file_id: FILE_ID, content: "x" },
+      script: { get_metadata: [file({ headRevisionId: REVISION_LONG }), file({ headRevisionId: `${REVISION_LONG}2` })] }, mutation: { external_id: FILE_ID, data: { head_revision_id: `${REVISION_LONG}2` } }, kind: "manual", contains: "det finnes ingen registrert Jarvis-handling"
+    },
+    { key: "drive.rename", label: "forrige navn kan ikke gjenopprettes automatisk", params: { file_id: FILE_ID, new_name: "Nytt navn.txt" }, script: { get_metadata: [file({ name: "Gammelt navn.txt" }), file({ name: "Nytt navn.txt" })] }, mutation: { external_id: FILE_ID, data: null }, kind: "manual" },
+    { key: "drive.move", label: "flytt tilbake", params: { file_id: FILE_ID, new_parent_folder_id: "dest-1" }, script: { get_metadata: [file({ parents: ["p1"] }), folder("dest-1"), file({ parents: ["dest-1"] })] }, mutation: { external_id: FILE_ID, data: null }, kind: "compensating_action" },
+    { key: "drive.trash", label: "gjenopprett fra papirkurven", params: { file_id: FILE_ID }, script: { get_metadata: [file({ trashed: false }), file({ trashed: true })] }, mutation: { external_id: FILE_ID, data: null }, kind: "compensating_action" },
+    { key: "drive.untrash", label: "legg tilbake i papirkurven", params: { file_id: FILE_ID }, script: { get_metadata: [file({ trashed: true }), file({ trashed: false })] }, mutation: { external_id: FILE_ID, data: null }, kind: "compensating_action" },
+    {
+      key: "github.create_pr", label: "lukk PR-en", params: { repo: "owner/repo", branch: "feature/x", base: "main", title: "Endring" },
+      script: { get_branch: [{ data: { sha: "head-sha" } }, { data: { sha: "base-sha" } }], list_pull_requests: [{ data: { pull_requests: [] } }], get_pull_request: [pr()] }, mutation: { external_id: "123", data: { created: true } }, kind: "compensating_action"
+    },
+    {
+      key: "github.comment_on_issue", label: "egen lenke i notatet", params: { repo: "owner/repo", issue_number: "7", body: "Hei" },
+      script: { get_issue_comment: [{ data: { id: "9001", issue_number: "7", html_url: OWN_COMMENT, body_fingerprint: fp("Hei") }, external_id: "9001" }] }, mutation: { external_id: "9001", data: { id: "9001", html_url: OWN_COMMENT } }, kind: "manual", contains: OWN_COMMENT
+    },
+    {
+      key: "vercel.upsert_env", label: "nøkkelen fantes: ekte nøkkelnavn tas med", params: { project: "prj_synthetic", key: KEY_REAL, value: "v" },
+      script: { list_env: [envs(envRow(KEY_REAL), ...OTHERS), envs(envRow(KEY_REAL, { updated_at: "2026-01-02T00:00:00.000Z" }), ...OTHERS)] }, kind: "manual", contains: KEY_REAL
+    },
+    {
+      key: "vercel.upsert_env", label: "nøkkelen fantes: 128 tegn langt navn utelates fra notatet (anvisningen står uavkortet)", params: { project: "prj_synthetic", key: KEY_128, value: "v" },
+      script: { list_env: [envs(envRow(KEY_128), ...OTHERS), envs(envRow(KEY_128, { updated_at: "2026-01-02T00:00:00.000Z" }), ...OTHERS)] }, kind: "manual", contains: "vercel.upsert_env"
+    },
+    { key: "vercel.upsert_env", label: "nøkkelen fantes ikke: ekte nøkkelnavn tas med", params: { project: "prj_synthetic", key: KEY_REAL, value: "v" }, script: { list_env: [envs(...OTHERS), envs(envRow(KEY_REAL), ...OTHERS)] }, kind: "manual", contains: KEY_REAL },
+    {
+      key: "vercel.upsert_env", label: "nøkkelen fantes ikke: 128 tegn langt navn utelates fra notatet (DEFERRED står uavkortet)", params: { project: "prj_synthetic", key: KEY_128, value: "v" },
+      script: { list_env: [envs(...OTHERS), envs(envRow(KEY_128), ...OTHERS)] }, kind: "manual", contains: "DEFERRED"
+    },
+    { key: "comms.contacts_create", label: "slett den opprettede kontakten", params: { given_name: "Syntetisk", emails: ["syntetisk.person@example.test"] }, script: { contacts_get: [contactRow()] }, mutation: { external_id: RESOURCE, data: null }, kind: "compensating_action" },
+    {
+      key: "comms.contacts_update", label: "notatet var 244 tegn (anvisningen først)", params: { resource_name: RESOURCE, etag: "etag-1", organization: "Ny Org AS" },
+      script: { contacts_get: [contactRow(), contactRow({ etag: "etag-2", organization: "Ny Org AS" })] }, mutation: { external_id: RESOURCE, data: null }, kind: "manual", contains: "Rett kontakten tilbake"
+    },
+    {
+      key: "comms.edit_message", label: "originalteksten er ikke lagret", params: { request_id: "req-edit-0001", channel: "slack", account_ref: "acct-1", recipient: "C0SYNTH01", target_message_id: "1700000000.000100", text: "ny tekst" },
+      script: { check_message_target: [{ data: { exists: true, allowed: true, denial_codes: [] } }, { data: { exists: true, allowed: true, denial_codes: [] } }] },
+      mutation: { external_id: "1700000000.000100", data: { log_id: "log-1", status: "sent", channel: "slack", kind: "edit", content_sha256: "a".repeat(64), ai_disclosure_applied: false } }, kind: "manual"
+    }
+  ];
+
+  for (const row of ROWS) {
+    it(`${row.key}: ${row.label}`, async () => {
+      const r = await exec(row.key, row.params, row.script, row.mutation ?? NOTHING);
+      expect(r.block, "kallet slippes gjennom").toBeNull();
+      expect(r.audit["verdict"], "scenarioet er gyldig (etterkontrollen kjørte og bekreftet)").toBe("verified");
+      const rollback = r.audit["rollback"] as { kind: string; complete: boolean; invalid: string | null; note: string };
+      expect(rollback.kind).toBe(row.kind);
+      expect(rollback.invalid).toBeNull();
+      expect(rollback.complete, "planen er komplett: ingen streng ble kuttet ved 200 tegn eller sladdet").toBe(true);
+      expect(rollback.note.length, "notatet har margin til sladdegrensen").toBeLessThanOrEqual(NOTE_BUDGET);
+      if (row.contains !== undefined) expect(rollback.note).toContain(row.contains);
+    });
+  }
+
+  it("tabellen dekker ALLE registrerte adaptere (en ny adapter uten rad her feiler testen)", () => {
+    expect([...new Set(ROWS.map((r) => r.key))].sort()).toEqual(ALL.map((a) => a.key).sort());
+  });
+
+  it("id-ene i tabellen har den lengden tjenestene faktisk lager (43-44 tegn): en kortere id ville skjult at et notat er for langt", () => {
+    for (const id of [LEAD, OPP, LOOP, EXPERIMENT, CAMPAIGN, VARIANT, TASK, ITEM, CONTRACT]) expect(id.length, id).toBe(43);
+    expect(CHANGE).toHaveLength(44);
+    expect(RESOURCE.length).toBe(33);
   });
 });

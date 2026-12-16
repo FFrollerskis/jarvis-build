@@ -146,10 +146,11 @@ export const commsContactsUpdateAdapter: ClassCAdapter = {
     ];
   },
 
-  rollback: (p) => ({
+  // F-5: anvisningen først og under sladdegrensen (200 tegn; ellers `rollback.complete = false`). Ressursnavnet (`people/c<siffer>`) står ikke i notatet: det står i `state.contact.resource_name` i før- og etter-snapshotet og i parameterne.
+  rollback: () => ({
     kind: "manual",
     steps: [],
-    note: `Forrige verdier er personopplysninger og lagres ikke i bevis. Rett kontakten ${String(p["resource_name"] ?? "ukjent")} tilbake med comms.contacts_update (ny etag) ved å hente forrige verdier fra Google Contacts' egen endringshistorikk eller fra eierens kopi.`
+    note: "Rett kontakten tilbake med comms.contacts_update (ny etag). Forrige verdier er personopplysninger og lagres ikke i bevis: hent dem fra Googles endringshistorikk eller eierens kopi."
   })
 };
 
