@@ -354,3 +354,102 @@ describe("Flagg AV (F4 pkt 5, avvik fra ordren): runbooken sier at transportendr
     expect(section128).toContain("en lesing kan ikke være enforce-styrt");
   });
 });
+
+/**
+ * Fiksrunde 4 (L-A): mutantene X14, X19 og X22 i delta-review 3 viste at en rad i manifestet eller runbooken stille kunne bytte «NOT VERIFIED» med «VERIFIED» eller «bekreftet mot en ekte ...» uten at en vakt feilet.
+ * Her står de tre forbeholdene eksplisitt, og tre generelle vakter (G1 til G3) dekker resten. Reglene (BUILD-RULES): «bekreftet mot dokumentasjonen» og «lest direkte» er IKKE `VERIFIED`; `VERIFIED` betyr kjørt mot en ekte konto, og ingenting er det.
+ */
+/** Et ord `VERIFIED` uten «NOT»/«ikke» rett foran (også inne i en kodeformatering: «ikke `VERIFIED`»). */
+const BARE_VERIFIED_WORD = /(?<!(?:NOT|ikke|IKKE) [«`]?)\bVERIFIED\b/;
+/** «bekreftet/verifisert/VERIFIED mot en ekte ...» uten negasjon rett foran: en PÅSTAND om at noe er kjørt mot en ekte konto, stasjon eller leverandør. */
+const POSITIVE_REAL_ACCOUNT = /(?<!(?:NOT|ikke|IKKE) [«`]?)\b(?:bekreftet|verifisert|VERIFIED)[»`]? mot (?:en )?ekte\b/i;
+/** En definisjonssetning om hva `VERIFIED` betyr er den ENESTE grunnen til et ord `VERIFIED` uten negasjon i en runbook. */
+const DEFINES_VERIFIED = /betyr kjørt mot en ekte konto|er ikke oppnådd|betyr ikke «VERIFIED»|er IKKE `VERIFIED`/;
+/** En linje som hevder en kilde er lest direkte eller bekreftet mot dokumentasjonen skal OGSÅ si at det ikke er `VERIFIED`. */
+const NEGATED_VERIFIED = /NOT VERIFIED|(?:ikke|IKKE) `VERIFIED`/;
+
+describe("Fiksrunde 4 (L-A): forbeholdet NOT VERIFIED kan ikke byttes stille (X14, X19, X22): tre eksplisitte forbehold og tre generelle vakter", () => {
+  const manifest = read(COVERAGE);
+  const runbook = read(RUNBOOK);
+  const entry = (key: string): string => lineStartingWith(manifest, `  "${key}": {`);
+
+  it("X14, X19, X22 (eksplisitt): upsert_env, promote_deployment og Drive-raden sier NOT VERIFIED med akkurat disse ordene", () => {
+    expect(entry("vercel.upsert_env")).toContain("typen og `updated_at`-semantikken er NOT VERIFIED mot en ekte konto");
+    expect(entry("vercel.promote_deployment")).toContain("anbefalingen om webhook fremfor polling er ikke funnet (NOT VERIFIED)");
+    const driveRow = lineStartingWith(runbook, "| `supportsAllDrives` (og `includeItemsFromAllDrives` kun for en mappe-listing i `files.list`) |");
+    expect(driveRow).toContain("`NOT VERIFIED` mot en ekte delt stasjon (ingen finnes i test;");
+  });
+
+  it("G1: hver manifestoppføring og runbook-tabellrad som sier «lest direkte» eller «bekreftet mot dokumentasjonen» sier OGSÅ at det ikke er `VERIFIED` (NOT VERIFIED eller ikke `VERIFIED`)", () => {
+    const claim = /lest direkte|bekreftet mot dokumentasjonen/;
+    const manifestClaims = manifest.split("\n").filter((line) => /^ {2}"[A-Za-z0-9_.]+": \{/.test(line) && claim.test(line));
+    const runbookClaims = runbook.split("\n").filter((line) => line.startsWith("|") && claim.test(line));
+    expect(manifestClaims.length, "vakten må faktisk ha sett manifestoppføringer").toBeGreaterThanOrEqual(10);
+    expect(runbookClaims.length, "vakten må faktisk ha sett tabellrader").toBeGreaterThanOrEqual(15);
+    for (const line of [...manifestClaims, ...runbookClaims]) expect(line, `mangler NOT VERIFIED / ikke \`VERIFIED\`: ${line.slice(0, 80)}`).toMatch(NEGATED_VERIFIED);
+  });
+
+  it("G2: ingen linje i manifestet eller de to runbookene PÅSTÅR «bekreftet/verifisert/VERIFIED mot en ekte ...» uten NOT/ikke rett foran", () => {
+    for (const file of [COVERAGE, RUNBOOK, RUNBOOK_A]) {
+      read(file).split("\n").forEach((line, index) => expect(line, `${file}:${index + 1}`).not.toMatch(POSITIVE_REAL_ACCOUNT));
+    }
+  });
+
+  it("G3: manifestet har aldri et ord `VERIFIED` uten NOT/ikke foran, og i runbookene står det kun i en definisjonssetning om hva `VERIFIED` betyr", () => {
+    manifest.split("\n").forEach((line, index) => expect(line, `${COVERAGE}:${index + 1}`).not.toMatch(BARE_VERIFIED_WORD));
+    for (const file of [RUNBOOK, RUNBOOK_A]) {
+      let definitions = 0;
+      read(file).split("\n").forEach((line, index) => {
+        if (!BARE_VERIFIED_WORD.test(line)) return;
+        definitions += 1;
+        expect(line, `${file}:${index + 1}`).toMatch(DEFINES_VERIFIED);
+      });
+      if (file === RUNBOOK) expect(definitions, "vakten må faktisk ha sett definisjonssetningene").toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it("vaktenes regulære uttrykk selv: de fanger de stille byttene (X14, X19, X22) og slipper de ærlige formuleringene", () => {
+    for (const bad of ["er VERIFIED mot en ekte konto", "bekreftet mot en ekte delt stasjon (ingen finnes i test;", "er verifisert mot en ekte leverandør", "`VERIFIED` mot ekte Vercel", "Bekreftet mot en ekte konto"]) expect(bad, bad).toMatch(POSITIVE_REAL_ACCOUNT);
+    for (const good of ["er NOT VERIFIED mot en ekte konto", "`NOT VERIFIED` mot en ekte delt stasjon", "ikke bekreftet mot en ekte konto", "betyr ikke «verifisert mot en ekte leverandør»", "bekreftet mot dokumentasjonen, ikke mot en ekte konto", "ikke `VERIFIED` mot ekte Vercel"]) expect(good, good).not.toMatch(POSITIVE_REAL_ACCOUNT);
+    for (const bad of ["er ikke funnet (VERIFIED), og", "`VERIFIED` er oppnådd", "typen er VERIFIED mot", "(VERIFIED)"]) expect(bad, bad).toMatch(BARE_VERIFIED_WORD);
+    for (const good of ["(NOT VERIFIED)", "`NOT VERIFIED` mot", "ikke `VERIFIED`", "IKKE `VERIFIED`", "ikke «VERIFIED»", "UNVERIFIED"]) expect(good, good).not.toMatch(BARE_VERIFIED_WORD);
+    for (const bad of ["lest direkte 2026-12-16 og VERIFIED", "lest direkte, bekreftet mot dokumentasjonen"]) expect(bad, bad).not.toMatch(NEGATED_VERIFIED);
+    for (const good of ["lest direkte 2026-12-16; NOT VERIFIED", "lest direkte, ikke `VERIFIED`", "bekreftet mot dokumentasjonen (IKKE `VERIFIED`)"]) expect(good, good).toMatch(NEGATED_VERIFIED);
+  });
+});
+
+describe("Fiksrunde 4 (L-D, L-G): parse none er konservativ (ikke «sendingens standard»), og team-regelen for Secret står i verktøybeskrivelsen", () => {
+  const SLACK_ADAPTER_SOURCE = "modules/comms/src/adapters.ts";
+
+  it("L-D: SlackAdapter-kommentaren kaller `parse: \"none\"` konservativ, sier uttrykkelig at det IKKE er sendingens standard, siterer kilden og lesedato, og sier NOT VERIFIED", () => {
+    const text = read(SLACK_ADAPTER_SOURCE);
+    expect(text).not.toContain("(som sendingens standard");
+    expect(text).toContain("sender `parse: \"none\"` (konservativ: ingen automatisk parsing");
+    expect(text).toContain("Det er IKKE «sendingens standard»");
+    expect(text).toContain("https://docs.slack.dev/reference/methods/chat.postMessage/, lest 2026-12-16");
+    expect(text).toMatch(/en redigering kan miste auto-lenker originalen hadde\. Effekten mot en ekte Slack er `NOT VERIFIED`/);
+  });
+
+  it("L-D: runbooken (§7.4-raden og §12.8) sier det samme: konservativ, ikke sendingens standard, en redigering kan miste auto-lenker originalen hadde, NOT VERIFIED", () => {
+    const runbookText = read(RUNBOOK);
+    const row = lineStartingWith(runbookText, "| `comms.edit_message` | S Slack `chat.update` |");
+    for (const need of ["`parse: \"none\"` er KONSERVATIV", "IKKE «sendingens standard»", "En redigering kan derfor miste auto-lenker originalen hadde", "https://docs.slack.dev/reference/methods/chat.postMessage/", "lest direkte 2026-12-16", "`NOT VERIFIED`"]) expect(row, need).toContain(need);
+    const section128 = runbookText.slice(runbookText.indexOf("### 12.8 Fiksrunde 3"));
+    expect(section128).toContain("`parse: \"none\"` er konservativ (ingen automatisk parsing), ikke «sendingens standard», og en redigering kan miste auto-lenker originalen hadde");
+    expect(runbookText).not.toContain("som sendingens standard: ingen automatisk lenking");
+  });
+
+  it("L-G: verktøybeskrivelsen for upsert_env (det modellen ser) sier at team-regelen kan avvise standardmålene (alle tre) og gi en feilkode, og at `target` kan angis; `encrypted` nevnes fortsatt ikke", () => {
+    const line = read(INTEGRATIONS).split("\n").find((candidate) => candidate.includes('action: "upsert_env"'));
+    expect(line, "linjen med upsert_env finnes").toBeDefined();
+    expect(line).toContain("En valgfri Vercel-teamregel («Separate Production Secret Values») kan avvise standardmålene (alle tre med samme verdi) og gi en feilkode; angi da `target` selv");
+    expect(line).not.toMatch(/encrypted/);
+  });
+
+  it("L-G: runbooken (§7.3-raden) siterer Vercels egen setning om teamregelen (15 ord, kilde-URL, lesedato), kaller regelen valgfri og at et ekte teams svar er NOT VERIFIED", () => {
+    const row = lineStartingWith(read(RUNBOOK), "| `vercel.upsert_env` | S `POST /v10/projects/{idOrName}/env?upsert=true`");
+    const quote = "You cannot assign Production the same secret value as another environment for the same key.";
+    expect(quote.split(" ")).toHaveLength(15);
+    for (const need of [`«${quote}»`, "https://vercel.com/docs/environment-variables/sensitive-environment-variables", "lest direkte 2026-12-16", "VALGFRI teampolicy", "Fiksrunde 4 (L-G)", "NOT VERIFIED"]) expect(row, need).toContain(need);
+  });
+});

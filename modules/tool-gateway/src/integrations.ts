@@ -236,7 +236,7 @@ export function firstWaveTools(
       output_trust: "untrusted", transport: transport("vercel")
     },
     {
-      tool_id: "vercel", action: "upsert_env", description: "Opprett/oppdater en miljøvariabel for et prosjekt (POST /v10/projects/{id}/env?upsert=true) - virker ved neste bygg. Standard lagres verdien som Secret (`type: sensitive`, write-only); `sensitive: false` lagrer en lesbar `plain` Config-verdi",
+      tool_id: "vercel", action: "upsert_env", description: "Opprett/oppdater en miljøvariabel for et prosjekt (POST /v10/projects/{id}/env?upsert=true) - virker ved neste bygg. Standard lagres verdien som Secret (`type: sensitive`, write-only); `sensitive: false` lagrer en lesbar `plain` Config-verdi. En valgfri Vercel-teamregel («Separate Production Secret Values») kan avvise standardmålene (alle tre med samme verdi) og gi en feilkode; angi da `target` selv",
       input_schema: record({
         project: z.string().min(1).max(200), key: z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/), value: z.string().max(65_536),
         target: z.array(z.enum(["production", "preview", "development"])).min(1).optional(), sensitive: z.boolean().optional()
