@@ -26,8 +26,13 @@ const NAME = /^[a-z_][a-z0-9_]{0,62}$/;
 const SIGNATURE = /^[a-z_][a-z0-9_]{0,62}\([a-z0-9_[\],]*\)$/;
 /** Hendelsestriggere som er lov i den gjenopprettede databasen (fiksrunde 1, F4). Pinnet og TOM: ingen er kjent eller ønsket; en ny oppføring krever en endring her og en begrunnelse. */
 export const EVENT_TRIGGER_BASELINE = Object.freeze([]);
-/** Innloggingsroller med BYPASSRLS/superuser utenom oppstartsbrukeren som er lov (fiksrunde 1, F5). Pinnet og TOM. */
+/** Innloggingsroller med BYPASSRLS/superuser utenom oppstartsbrukeren som er lov (fiksrunde 1, F5; gjelder også medlemmer av slike roller, fiksrunde 2 F6 b). Pinnet og TOM. */
 export const PRIVILEGED_LOGIN_BASELINE = Object.freeze([]);
+/**
+ * Rollene beviset stoler på (fiksrunde 2, F6 a): en `true`-policy rettet kun mot dem er ikke et funn, og en SECURITY DEFINER-funksjon utenfor baselinen som de (eller et medlem) eier flagges likevel. SAMME liste som MC8a
+ * `trustedPolicyRoles` (en drift-test i modules/core/test/mc8b-restore-isolation-drift.test.ts feller en avvikende liste). Settes ALLTID eksplisitt i preamblen, aldri overlatt til en omgivelsesinnstilling i databasen.
+ */
+export const TRUSTED_ROLES = Object.freeze(["jarvis_definer"]);
 /** Skriptet avbryter med `JARVIS_RESTORE_ISOLATION_ABORT:<stage>:` før det har lest noe; stagen blir en egen rød dom. */
 const ABORT_STAGE = /JARVIS_RESTORE_ISOLATION_ABORT:([a-z_]{1,40}):/;
 const CLASSES = ["ORG_OWNED", "USER_OWNED", "PLATFORM", "GLOBAL"];
@@ -104,9 +109,13 @@ export function loadIsolationClasses({ manifestPath = SCHEMA_MANIFEST_PATH, migr
   return { classes, exceptions, parentAllowlist, definerAllowlist, tables: byTable.size };
 }
 
-/** `SET jarvis_restore.<navn> = '...'`-linjene som mater SQL-skriptet. Alle verdier er validerte identifikatorer (ingen sitering å lure). */
-export function buildIsolationPreamble({ classes, runtimeRole = "jarvis_app", parentAllowlist = [], definerAllowlist = [], eventTriggerBaseline = EVENT_TRIGGER_BASELINE, privilegedLoginBaseline = PRIVILEGED_LOGIN_BASELINE }) {
+/**
+ * `SET jarvis_restore.<navn> = '...'`-linjene som mater SQL-skriptet. Alle verdier er validerte identifikatorer (ingen sitering å lure). ALLE innstillingene skriptet leser settes her (en test sammenligner listene):
+ * en omgivelsesinnstilling (`ALTER DATABASE .. SET jarvis_restore.<navn>`) i den gjenopprettede databasen kan dermed aldri endre dommen. En tom `trustedRoles` avvises: en tom verdi ville blitt standarden i SQL-et.
+ */
+export function buildIsolationPreamble({ classes, runtimeRole = "jarvis_app", parentAllowlist = [], definerAllowlist = [], eventTriggerBaseline = EVENT_TRIGGER_BASELINE, privilegedLoginBaseline = PRIVILEGED_LOGIN_BASELINE, trustedRoles = TRUSTED_ROLES }) {
   if (!NAME.test(runtimeRole)) throw new IsolationConfigError("ugyldig runtime-rolle");
+  if (!Array.isArray(trustedRoles) || trustedRoles.length === 0) throw new IsolationConfigError("trusted_roles må ha minst én rolle");
   const list = (values) => {
     for (const v of values) if (!NAME.test(v)) throw new IsolationConfigError("ugyldig navn i klassifiseringen");
     return values.join(",");
@@ -122,6 +131,7 @@ export function buildIsolationPreamble({ classes, runtimeRole = "jarvis_app", pa
     `SET jarvis_restore.platform = '${list(classes.PLATFORM)}';`,
     `SET jarvis_restore.global = '${list(classes.GLOBAL)}';`,
     `SET jarvis_restore.parent_allowlist = '${list(parentAllowlist)}';`,
+    `SET jarvis_restore.trusted_roles = '${list(trustedRoles)}';`,
     `SET jarvis_restore.definer_allowlist = '${signatures(definerAllowlist)}';`,
     `SET jarvis_restore.event_trigger_baseline = '${list(eventTriggerBaseline)}';`,
     `SET jarvis_restore.privileged_login_baseline = '${list(privilegedLoginBaseline)}';`,

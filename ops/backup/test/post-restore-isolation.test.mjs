@@ -241,6 +241,27 @@ describe("fiksrunde 1 (F3 til F6): oppsett, rekkefølge og avbrudd", () => {
   });
 });
 
+describe("fiksrunde 2 (F6): preamblen setter ALLE innstillingene skriptet leser", () => {
+  const sql = readFileSync(ISOLATION_SQL_PATH, "utf8");
+  const code = sql.split("\n").filter((l) => !/^\s*--/.test(l)).join("\n");
+  const base = { ORG_OWNED: ["a"], USER_OWNED: [], PLATFORM: [], GLOBAL: [] };
+
+  it("hver `jarvis_restore.<navn>` skriptet leser står som en eksplisitt SET i preamblen: en omgivelsesinnstilling på databasen eller rollen kan aldri endre dommen (D5)", () => {
+    const read = [...new Set([...code.matchAll(/current_setting\('jarvis_restore\.([a-z_]+)'/g)].map((m) => m[1]))].sort();
+    expect(read.length).toBeGreaterThanOrEqual(10);
+    const preamble = buildIsolationPreamble({ classes: base });
+    const set = [...preamble.matchAll(/^SET jarvis_restore\.([a-z_]+) = /gm)].map((m) => m[1]).sort();
+    expect(set).toEqual(read);
+  });
+
+  it("trusted_roles: standarden er jarvis_definer, listen valideres som alle andre navn, og en tom liste avvises (en tom verdi ville blitt standarden i SQL-et)", () => {
+    expect(buildIsolationPreamble({ classes: base })).toContain("SET jarvis_restore.trusted_roles = 'jarvis_definer';");
+    expect(buildIsolationPreamble({ classes: base, trustedRoles: ["jarvis_definer", "mc8b_other"] })).toContain("SET jarvis_restore.trusted_roles = 'jarvis_definer,mc8b_other';");
+    for (const evil of ["x'; --", "Role", "a,b", ""]) expect(() => buildIsolationPreamble({ classes: base, trustedRoles: [evil] }), evil).toThrow(IsolationConfigError);
+    expect(() => buildIsolationPreamble({ classes: base, trustedRoles: [] })).toThrow(IsolationConfigError);
+  });
+});
+
 describe("tolkingen av rapporten (fail-closed)", () => {
   it("nøyaktig én rapportlinje med riktig form gir et objekt; alt annet gir null", () => {
     expect(parseIsolationReport(line(report()))).toMatchObject({ version: 1 });

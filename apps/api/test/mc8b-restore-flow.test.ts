@@ -14,7 +14,7 @@ import { DeterministicEntityExtractor, KnowledgeEntityIndexer, KnowledgeSyncServ
 import { LocalHashEmbedding, MemoryWriter, RuleBasedExtractor, type SourceRef } from "@jarvis/memory";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { runBackup } from "../../../ops/backup/lib/backup.mjs";
-import { loadIsolationClasses, runPostRestoreIsolation, type IsolationResult } from "../../../ops/backup/lib/post-restore-isolation.mjs";
+import { ISOLATION_SQL_PATH, loadIsolationClasses, runPostRestoreIsolation, type IsolationResult } from "../../../ops/backup/lib/post-restore-isolation.mjs";
 import { makeRunner, type PgRunner } from "../../../ops/backup/lib/runner.mjs";
 import { runRestoreVerify, type RestoreVerifyReport } from "../../../ops/backup/lib/restore-verify.mjs";
 import { seedTenant, startVisionDb, type VisionDb } from "../../../modules/vision/test/support/harness.ts";
@@ -407,7 +407,7 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
   });
 });
 
-describe("FIENDTLIGE SETT (fiksrunde 1, F3 til F6): hver ny kontroll feller sitt sett, og feiler hvis kontrollen fjernes", () => {
+describe("FIENDTLIGE SETT (fiksrunde 1: F3 til F6, fiksrunde 2: F6 a til d): hver ny kontroll feller sitt sett, og feiler hvis kontrollen fjernes", () => {
   // `tables` er kun metadata i IsolationClasses (kjøreren leser den ikke); 0 holder minimalkonfigen typekorrekt.
   const MINI = { classes: { ORG_OWNED: ["tenants"], USER_OWNED: [], PLATFORM: [], GLOBAL: [] }, exceptions: new Set<string>(), parentAllowlist: [] as string[], tables: 0 };
   const clean = async (): Promise<IsolationResult> => {
@@ -429,6 +429,16 @@ describe("FIENDTLIGE SETT (fiksrunde 1, F3 til F6): hver ny kontroll feller sitt
     } finally {
       await scratchPool.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
     }
+  }
+  /**
+   * Kjører beviset med ekstra `SET jarvis_restore.<navn>`-linjer FORAN skriptet. Preamblen (som `runPostRestoreIsolation` bygger) setter de pinnede baselinene (tomme) først; en senere SET i samme økt vinner.
+   * Brukes kun for å bevise at en baseline-oppføring faktisk virker (kjøreren tar bevisst ikke imot baselines som parameter: de endres i koden, ikke av kalleren).
+   */
+  async function runWithSettings(settings: Record<string, string>): Promise<IsolationResult> {
+    const original = await readFile(ISOLATION_SQL_PATH, "utf8");
+    const file = join(work, `isolation-${Object.keys(settings).join("-")}.sql`);
+    await writeFile(file, `${Object.entries(settings).map(([name, value]) => `SET jarvis_restore.${name} = '${value}';`).join("\n")}\n${original}`);
+    return runPostRestoreIsolation(scratchRunner, scratchDb, { sqlPath: file });
   }
 
   // ---- F3: SECURITY DEFINER-funksjoner ----
@@ -639,6 +649,237 @@ describe("FIENDTLIGE SETT (fiksrunde 1, F3 til F6): hver ny kontroll feller sitt
       expect(res, JSON.stringify(res.violations)).toMatchObject({ ok: true, violations_total: 0, known_exceptions: KNOWN });
     } finally {
       await exec(["DROP OPERATOR public.= (text, text)", "DROP FUNCTION public.mc8b_shadow_eq(text, text)", "DROP AGGREGATE public.count(*)", "DROP FUNCTION public.mc8b_shadow_sfunc(bigint)"]);
+    }
+    await clean();
+  });
+
+  // ---- fiksrunde 2, F6 (delta-review LOW-3 a/b/d, LOW-5): kontrollene dekker flere funn, og beviset er ikke avhengig av omgivelsene ----
+  it("F6 (a): en DEFINER-funksjon utenfor baselinen som eies av den BETRODDE rollen og kan kjøres av runtime-rollen gir definer_function, også når eieren verken er superuser eller BYPASSRLS (D1: runtime-rollen leste andre tenanters rader gjennom den, og ingen regel så det)", async () => {
+    const had = ((await scratchPool.query("SELECT has_table_privilege('jarvis_definer', 'public.memory_items', 'SELECT') AS yes")).rows[0] as { yes: boolean }).yes;
+    await exec([
+      ...(had ? [] : ["GRANT SELECT ON public.memory_items TO jarvis_definer"]),
+      "CREATE POLICY mc8b_trusted_all ON public.memory_items FOR SELECT TO jarvis_definer USING (true)", // kun rettet mot den betrodde rollen: `policy_true` unntar den, så ingen annen regel ser dette
+      "CREATE FUNCTION public.mc8b_trusted_leak() RETURNS bigint LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$ SELECT count(*) FROM public.memory_items $f$",
+      "ALTER FUNCTION public.mc8b_trusted_leak() OWNER TO jarvis_definer"
+    ]);
+    try {
+      // forutsetningen er målt, ikke antatt: runtime-rollen i tenant A får tallet for BEGGE tenanter gjennom funksjonen
+      const own = ((await scratchPool.query("SELECT count(*)::int AS n FROM public.memory_items WHERE tenant_id = $1", [A])).rows[0] as { n: number }).n;
+      const client = await scratchPool.connect();
+      let leaked = 0;
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE jarvis_app");
+        await client.query("SELECT set_config('jarvis.tenant_id', $1, true), set_config('jarvis.memory_spaces', $2, true)", [A, serializeMemorySpaces(MemorySpaceSchema.options)]);
+        leaked = Number(((await client.query("SELECT public.mc8b_trusted_leak() AS n")).rows[0] as { n: string }).n);
+      } finally {
+        await client.query("ROLLBACK").catch(() => undefined);
+        client.release();
+      }
+      expect(own).toBeGreaterThan(0);
+      expect(leaked).toBeGreaterThan(own);
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok).toBe(false);
+      expect(rulesOf(res)).toEqual(["definer_function"]);
+      expect(res.violations).toContainEqual({ rule: "definer_function", table: null, detail: "public.mc8b_trusted_leak():jarvis_definer" });
+    } finally {
+      await exec(["DROP FUNCTION public.mc8b_trusted_leak()", "DROP POLICY mc8b_trusted_all ON public.memory_items", ...(had ? [] : ["REVOKE SELECT ON public.memory_items FROM jarvis_definer"])]);
+    }
+    await clean();
+  });
+
+  it("F6 (a): det samme gjelder en eier som er MEDLEM av den betrodde rollen og en BYPASSRLS-eier (Q17); en eier uten privilegier og uten tillit er fortsatt ikke et funn", async () => {
+    await exec([
+      "CREATE ROLE mc8b_dm NOLOGIN",
+      "GRANT jarvis_definer TO mc8b_dm",
+      "CREATE ROLE mc8b_bo NOLOGIN BYPASSRLS",
+      "CREATE ROLE mc8b_np NOLOGIN",
+      "CREATE FUNCTION public.mc8b_dm_fn() RETURNS int LANGUAGE sql SECURITY DEFINER AS $f$ SELECT 1 $f$",
+      "ALTER FUNCTION public.mc8b_dm_fn() OWNER TO mc8b_dm",
+      "CREATE FUNCTION public.mc8b_bo_fn() RETURNS int LANGUAGE sql SECURITY DEFINER AS $f$ SELECT 1 $f$",
+      "ALTER FUNCTION public.mc8b_bo_fn() OWNER TO mc8b_bo",
+      "CREATE FUNCTION public.mc8b_np_fn() RETURNS int LANGUAGE sql SECURITY DEFINER AS $f$ SELECT 1 $f$",
+      "ALTER FUNCTION public.mc8b_np_fn() OWNER TO mc8b_np"
+    ]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok).toBe(false);
+      expect(rulesOf(res)).toEqual(["definer_function"]);
+      expect((res.violations ?? []).map((v) => v.detail).sort()).toEqual(["public.mc8b_bo_fn():mc8b_bo", "public.mc8b_dm_fn():mc8b_dm"]);
+    } finally {
+      await exec(["DROP FUNCTION public.mc8b_dm_fn()", "DROP FUNCTION public.mc8b_bo_fn()", "DROP FUNCTION public.mc8b_np_fn()", "DROP ROLE mc8b_dm", "DROP ROLE mc8b_bo", "DROP ROLE mc8b_np"]);
+    }
+    await clean();
+  });
+
+  it("F6 (a): IKKE brudd: en betrodd-eid DEFINER-funksjon uten EXECUTE for runtime-rollen, og en SECURITY INVOKER-funksjon eid av den betrodde rollen", async () => {
+    await exec([
+      "CREATE FUNCTION public.mc8b_tclosed() RETURNS int LANGUAGE sql SECURITY DEFINER AS $f$ SELECT 1 $f$",
+      "ALTER FUNCTION public.mc8b_tclosed() OWNER TO jarvis_definer",
+      "REVOKE EXECUTE ON FUNCTION public.mc8b_tclosed() FROM PUBLIC",
+      "CREATE FUNCTION public.mc8b_tinvoker() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$",
+      "ALTER FUNCTION public.mc8b_tinvoker() OWNER TO jarvis_definer"
+    ]);
+    try {
+      await clean();
+    } finally {
+      await exec(["DROP FUNCTION public.mc8b_tclosed()", "DROP FUNCTION public.mc8b_tinvoker()"]);
+    }
+  });
+
+  it("F6 (a): en DEFINER-funksjon som tilhører en utvidelse er IKKE unntatt (Q16: runbooken sier at utvidelses-eide funksjoner flagges som alle andre)", async () => {
+    await exec(["CREATE FUNCTION public.mc8b_ext_def() RETURNS int LANGUAGE sql SECURITY DEFINER AS $f$ SELECT 1 $f$", "ALTER EXTENSION plpgsql ADD FUNCTION public.mc8b_ext_def()"]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.violations).toContainEqual({ rule: "definer_function", table: null, detail: "public.mc8b_ext_def():postgres" });
+    } finally {
+      await exec(["ALTER EXTENSION plpgsql DROP FUNCTION public.mc8b_ext_def()", "DROP FUNCTION public.mc8b_ext_def()"]);
+    }
+    await clean();
+  });
+
+  it("F6 (a): en omgivelsesinnstilling på databasen (ALTER DATABASE .. SET jarvis_restore.trusted_roles) endrer ikke dommen: preamblen setter innstillingen eksplisitt (D5: en fremmed liste ga falske policy-funn)", async () => {
+    await scratchPool.query(`ALTER DATABASE ${scratchDb} SET jarvis_restore.trusted_roles = 'mc8b_nobody'`);
+    try {
+      const probe = new pg.Client({ host: "127.0.0.1", port: scratch.port, database: scratchDb, user: "postgres", password: "pw" });
+      await probe.connect();
+      try {
+        // innstillingen virker på nye økter: uten denne sjekken kunne testen bestå uten å bevise noe
+        expect(((await probe.query("SELECT current_setting('jarvis_restore.trusted_roles', true) AS v")).rows[0] as { v: string }).v).toBe("mc8b_nobody");
+      } finally {
+        await probe.end();
+      }
+      await clean();
+    } finally {
+      await scratchPool.query(`ALTER DATABASE ${scratchDb} RESET jarvis_restore.trusted_roles`);
+    }
+    await clean();
+  });
+
+  it("F6 (b): en innloggingsrolle som er MEDLEM av en BYPASSRLS- eller superuser-rolle (selv en NOLOGIN, også uten arv og via en mellomrolle) gir privileged_login_role (D2)", async () => {
+    await exec([
+      "CREATE ROLE mc8b_su_parent NOLOGIN SUPERUSER", // opprettet FØR by_parent: rekkefølgen i detaljen (`by` før `su`) skal komme fra sorteringen, ikke fra opprettelsesrekkefølgen
+      "CREATE ROLE mc8b_by_parent NOLOGIN BYPASSRLS",
+      "CREATE ROLE mc8b_mid NOLOGIN",
+      "GRANT mc8b_by_parent TO mc8b_mid",
+      "CREATE ROLE mc8b_login_m1 LOGIN",
+      "GRANT mc8b_by_parent TO mc8b_login_m1",
+      "CREATE ROLE mc8b_login_m2 LOGIN NOINHERIT",
+      "GRANT mc8b_su_parent TO mc8b_login_m2",
+      "CREATE ROLE mc8b_login_m3 LOGIN",
+      "GRANT mc8b_by_parent TO mc8b_login_m3",
+      "GRANT mc8b_su_parent TO mc8b_login_m3",
+      "CREATE ROLE mc8b_login_m4 LOGIN BYPASSRLS",
+      "GRANT mc8b_su_parent TO mc8b_login_m4",
+      "CREATE ROLE mc8b_login_m5 LOGIN",
+      "GRANT mc8b_mid TO mc8b_login_m5"
+    ]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok).toBe(false);
+      expect(rulesOf(res)).toEqual(["privileged_login_role"]);
+      expect((res.violations ?? []).map((v) => v.detail).sort()).toEqual([
+        "mc8b_login_m1:MEMBER_OF=mc8b_by_parent",
+        "mc8b_login_m2:MEMBER_OF=mc8b_su_parent",
+        "mc8b_login_m3:MEMBER_OF=mc8b_by_parent+mc8b_su_parent",
+        "mc8b_login_m4:BYPASSRLS,MEMBER_OF=mc8b_su_parent",
+        "mc8b_login_m5:MEMBER_OF=mc8b_by_parent"
+      ]);
+    } finally {
+      await exec(["m1", "m2", "m3", "m4", "m5"].map((n) => `DROP ROLE mc8b_login_${n}`).concat(["DROP ROLE mc8b_mid", "DROP ROLE mc8b_by_parent", "DROP ROLE mc8b_su_parent"]));
+    }
+    await clean();
+  });
+
+  it("F6 (b): IKKE brudd: en innloggingsrolle som er medlem av en VANLIG rolle, og en NOLOGIN-rolle som er medlem av en BYPASSRLS-rolle (kan ikke koble til)", async () => {
+    await exec([
+      "CREATE ROLE mc8b_plain_parent NOLOGIN",
+      "CREATE ROLE mc8b_by_parent NOLOGIN BYPASSRLS",
+      "CREATE ROLE mc8b_login_plain LOGIN",
+      "GRANT mc8b_plain_parent TO mc8b_login_plain",
+      "CREATE ROLE mc8b_nologin_member NOLOGIN",
+      "GRANT mc8b_by_parent TO mc8b_nologin_member"
+    ]);
+    try {
+      await clean();
+    } finally {
+      await exec(["DROP ROLE mc8b_login_plain", "DROP ROLE mc8b_nologin_member", "DROP ROLE mc8b_plain_parent", "DROP ROLE mc8b_by_parent"]);
+    }
+  });
+
+  it("F6 (b): en innloggingsrolle INNE i runtime-gruppen med BYPASSRLS gir runtime_role_unsafe og IKKE også privileged_login_role (gruppen har egne regler: ingen dobbel rapportering)", async () => {
+    await exec([`ALTER ROLE ${LOGIN} BYPASSRLS`]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok).toBe(false);
+      expect(res.violations).toContainEqual(expect.objectContaining({ rule: "runtime_role_unsafe", detail: `${LOGIN}:BYPASSRLS` }));
+      expect(rulesOf(res)).not.toContain("privileged_login_role");
+    } finally {
+      await exec([`ALTER ROLE ${LOGIN} NOBYPASSRLS`]);
+    }
+    await clean();
+  });
+
+  it("F6 (b): en baseline-oppført innloggingsrolle er unntatt også som medlem, og de andre flagges fortsatt", async () => {
+    await exec(["CREATE ROLE mc8b_by_parent NOLOGIN BYPASSRLS", "CREATE ROLE mc8b_login_a LOGIN", "CREATE ROLE mc8b_login_b LOGIN", "GRANT mc8b_by_parent TO mc8b_login_a", "GRANT mc8b_by_parent TO mc8b_login_b"]);
+    try {
+      const res = await runWithSettings({ privileged_login_baseline: "mc8b_login_a" });
+      expect(res.error, res.error).toBeUndefined();
+      expect((res.violations ?? []).map((v) => v.detail)).toEqual(["mc8b_login_b:MEMBER_OF=mc8b_by_parent"]);
+    } finally {
+      await exec(["DROP ROLE mc8b_login_a", "DROP ROLE mc8b_login_b", "DROP ROLE mc8b_by_parent"]);
+    }
+    await clean();
+  });
+
+  it("F6 (d): search_path på en baseline-funksjon må ha pg_catalog FØRST og pg_temp SIST: `public, pg_temp`, `pg_catalog, public` og `pg_catalog` alene gir definer_search_path (Q07)", async () => {
+    const sig = "public.claim_next_task(text, integer, text[])";
+    const before = (await scratchPool.query(`SELECT proconfig FROM pg_proc WHERE oid = '${sig}'::regprocedure`)).rows[0] as { proconfig: string[] | null };
+    const pinned = (before.proconfig ?? []).find((c) => c.startsWith("search_path="));
+    expect(pinned, "claim_next_task har låst search_path i den gjenopprettede databasen").toBeDefined();
+    try {
+      for (const bad of ["public, pg_temp", "pg_catalog, public", "pg_catalog", "pg_temp, pg_catalog"]) {
+        await exec([`ALTER FUNCTION ${sig} SET search_path = ${bad}`]);
+        const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+        expect(rulesOf(res), bad).toEqual(["definer_search_path"]);
+        expect(res.violations?.[0]?.detail, bad).toBe(`public.claim_next_task(text,integer,text[]):${bad}`);
+      }
+      for (const good of ["pg_catalog, pg_temp", "pg_catalog, public, pg_temp"]) {
+        await exec([`ALTER FUNCTION ${sig} SET search_path = ${good}`]);
+        await clean(); // pg_catalog først og pg_temp sist, med eventuelle skjemaer imellom, er riktig form
+      }
+    } finally {
+      await exec([`ALTER FUNCTION ${sig} SET search_path = ${(pinned ?? "").slice("search_path=".length)}`]);
+    }
+    await clean();
+  });
+
+  it("F6 (c) PINNET OG KJENT: en visning som er medlem av en utvidelse er unntatt fra unmanaged_relation (utvidelser lager egne visninger i public); samme visning uten medlemskap flagges (Q10)", async () => {
+    await exec(["CREATE VIEW public.mc8b_ext_view AS SELECT 1 AS x"]);
+    try {
+      const flagged = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(flagged.violations).toContainEqual(expect.objectContaining({ rule: "unmanaged_relation", table: "mc8b_ext_view" }));
+      await exec(["ALTER EXTENSION plpgsql ADD VIEW public.mc8b_ext_view"]);
+      await clean(); // dagens oppførsel (DEFERRED): utvidelsesmedlemmer er unntatt, se runbooken
+    } finally {
+      await exec(["ALTER EXTENSION plpgsql DROP VIEW public.mc8b_ext_view", "DROP VIEW public.mc8b_ext_view"]);
+    }
+    await clean();
+  });
+
+  it("F6: kanari-tellingen er MÅLT, ikke antatt: en baseline-oppført hendelsestrigger som sluker kanari-INSERT-en gir rollback_canary = 0 (Q11), og uten baseline avbrytes beviset", async () => {
+    await exec([
+      "CREATE FUNCTION public.mc8b_evt_canary() RETURNS event_trigger LANGUAGE plpgsql AS $f$ DECLARE r record; BEGIN FOR r IN SELECT * FROM pg_event_trigger_ddl_commands() LOOP IF r.object_identity = 'public.jarvis_iso_rollback_canary' THEN EXECUTE 'CREATE RULE mc8b_swallow AS ON INSERT TO public.jarvis_iso_rollback_canary DO INSTEAD NOTHING'; END IF; END LOOP; END $f$",
+      "CREATE EVENT TRIGGER mc8b_evt_canary ON ddl_command_end EXECUTE FUNCTION public.mc8b_evt_canary()"
+    ]);
+    try {
+      const blocked = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(blocked).toMatchObject({ ok: false, stage: "event_trigger" });
+      const res = await runWithSettings({ event_trigger_baseline: "mc8b_evt_canary" });
+      expect(res.error, res.error).toBeUndefined();
+      expect((res.counts as Record<string, number>)["rollback_canary"]).toBe(0); // INSERT-en ble svelget: tellingen er det som faktisk ble lest, ikke en konstant
+    } finally {
+      await exec(["DROP EVENT TRIGGER mc8b_evt_canary", "DROP FUNCTION public.mc8b_evt_canary()"]);
     }
     await clean();
   });

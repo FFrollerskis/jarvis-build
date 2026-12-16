@@ -1,7 +1,8 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { analyzeMigrations, loadManifest, readMigrationFiles, resolveClasses } from "@jarvis/core/testing";
-import { loadIsolationClasses } from "../../../ops/backup/lib/post-restore-isolation.mjs";
+import { DEFAULT_LINT_CONFIG, analyzeMigrations, loadManifest, readMigrationFiles, resolveClasses } from "@jarvis/core/testing";
+import { ISOLATION_SQL_PATH, TRUSTED_ROLES, loadIsolationClasses } from "../../../ops/backup/lib/post-restore-isolation.mjs";
 
 /**
  * WP-MC8b DA6 (drift): isolasjonsbeviset etter restore (`ops/backup/lib/post-restore-isolation.*`) kan ikke importere MC8a-lintens TypeScript (ops-skriptene kjører uten bygg på NAS-en),
@@ -27,6 +28,15 @@ describe("DA6 drift: ops/backup leser samme klassifisering som MC8a", () => {
     const mc8a = manifest.exceptions.map((e) => `${e.rule}|${e.table}|${e.detail ?? ""}`).sort();
     expect([...mine.exceptions].sort()).toEqual(mc8a);
     expect(mine.parentAllowlist).toEqual(manifest.runtime_parent_allowlist.map((e) => e.role).sort());
+  });
+
+  it("rollene beviset stoler på (preamblens `trusted_roles`, og standarden i SQL-skriptet for kjøring for hånd) er MC8a sine `trustedPolicyRoles`, og DEFINER-rollen er blant dem", () => {
+    expect([...TRUSTED_ROLES].sort()).toEqual([...DEFAULT_LINT_CONFIG.trustedPolicyRoles].sort());
+    expect(TRUSTED_ROLES).toContain(DEFAULT_LINT_CONFIG.definerRole);
+    const sql = readFileSync(ISOLATION_SQL_PATH, "utf8");
+    const declared = /current_setting\('jarvis_restore\.trusted_roles', true\)[^\n]*?ARRAY\[([^\]]*)\]/.exec(sql);
+    expect(declared, "skriptet må ha en standard for trusted_roles").not.toBeNull();
+    expect([...(declared?.[1] ?? "").matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort()).toEqual([...TRUSTED_ROLES].sort());
   });
 
   it("alle regler et unntak finnes for er regler SQL-skriptet faktisk produserer, eller `tenant_index_missing` (ytelse, ikke isolasjon: bevisst ikke sjekket etter restore)", () => {

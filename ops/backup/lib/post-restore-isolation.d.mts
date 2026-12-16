@@ -44,6 +44,8 @@ export declare function isJarvisDatabase(entry: { tables?: Array<{ table: string
 export declare function loadIsolationClasses(opts?: { manifestPath?: string; migrationsDir?: string }): IsolationClasses;
 export declare const EVENT_TRIGGER_BASELINE: readonly string[];
 export declare const PRIVILEGED_LOGIN_BASELINE: readonly string[];
+/** Rollene beviset stoler på (samme som MC8a `trustedPolicyRoles`). */
+export declare const TRUSTED_ROLES: readonly string[];
 export declare function buildIsolationPreamble(opts: {
   classes: IsolationClasses["classes"];
   runtimeRole?: string;
@@ -51,6 +53,8 @@ export declare function buildIsolationPreamble(opts: {
   definerAllowlist?: string[];
   eventTriggerBaseline?: readonly string[];
   privilegedLoginBaseline?: readonly string[];
+  /** Minst én rolle; standard `TRUSTED_ROLES`. */
+  trustedRoles?: readonly string[];
 }): string;
 export declare function parseIsolationReport(stdout: string): Record<string, unknown> | null;
 export declare function runPostRestoreIsolation(

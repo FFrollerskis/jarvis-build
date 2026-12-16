@@ -11,7 +11,8 @@
 -- Innstillinger (settes av kalleren med `SET jarvis_restore.<navn> = '...'` FØR skriptet; alle valgfrie):
 --     runtime_role      appens gruppe-rolle (default jarvis_app); runtime-rollene = denne + alle medlemmer (rekursivt)
 --     org_owned, user_owned, platform, global   kommaseparerte tabellnavn fra MC8a-manifestet (`schema-classes.baseline.json`)
---     trusted_roles     roller en `true`-policy kan være rettet mot uten brudd (default jarvis_definer; samme som MC8a `trustedPolicyRoles`)
+--     trusted_roles     roller en `true`-policy kan være rettet mot uten brudd, og roller hvis SECURITY DEFINER-funksjoner utenfor baselinen flagges selv uten superuser/BYPASSRLS (default jarvis_definer; samme som MC8a
+--                       `trustedPolicyRoles`). Preamblen setter den ALLTID selv: en omgivelsesinnstilling (`ALTER DATABASE .. SET`) i den gjenopprettede databasen skal aldri kunne endre dommen.
 --     parent_allowlist  roller runtime-rollen har lov til å være medlem av (default ingen; MC8a `runtime_parent_allowlist`)
 --
 -- Regelnavnene er MC8a-lintens (modules/core/src/testing/schema-classes/rules.ts) der regelen finnes der, med samme `table`/`detail`-format, slik at manifestets
@@ -101,11 +102,17 @@ INSERT INTO iso_v SELECT 'runtime_create_in_public', NULL, r.rolname FROM iso_ro
 INSERT INTO iso_v SELECT 'runtime_create_in_database', NULL, r.rolname FROM iso_roles r WHERE NOT r.rolsuper AND has_database_privilege(r.oid, current_database(), 'CREATE');
 
 -- innloggingsroller med BYPASSRLS/superuser UTENFOR runtime-gruppen (fiksrunde 1, F5): de er ikke i `iso_roles` (kun runtime-rollen og medlemmene), så ingen av reglene over ser dem.
--- Unntak: oppstartsbrukeren (oid 10) og en eksplisitt pinnet baseline (`jarvis_restore.privileged_login_baseline`, i dag tom). NOLOGIN-roller er ikke et funn (kan ikke koble til).
+-- Fiksrunde 2 (F6 b): også en innloggingsrolle som er MEDLEM (direkte eller via en mellomrolle, med eller uten arv) av en slik rolle, selv en NOLOGIN-rolle: medlemmet kan bytte til den. Detaljen
+-- navngir de privilegerte foreldrene (`MEMBER_OF=a+b`), og står etter egne attributter (`navn:BYPASSRLS,MEMBER_OF=a`). En superuser regnes av `pg_has_role` som medlem av ALLE roller, så foreldrene
+-- navngis ikke for en superuser (den er allerede maksimalt privilegert; detaljen forblir `navn:SUPERUSER`).
+-- Unntak: oppstartsbrukeren (oid 10) og en eksplisitt pinnet baseline (`jarvis_restore.privileged_login_baseline`, i dag tom). NOLOGIN-roller er ikke et funn selv (kan ikke koble til).
 INSERT INTO iso_v
-SELECT 'privileged_login_role', NULL, r.rolname || ':' || concat_ws(',', CASE WHEN r.rolsuper THEN 'SUPERUSER' END, CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END)
+SELECT 'privileged_login_role', NULL,
+       r.rolname || ':' || concat_ws(',', CASE WHEN r.rolsuper THEN 'SUPERUSER' END, CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END,
+         CASE WHEN NOT r.rolsuper THEN (SELECT 'MEMBER_OF=' || string_agg(p.rolname::text, '+' ORDER BY p.rolname) FROM pg_roles p WHERE (p.rolsuper OR p.rolbypassrls) AND p.oid <> r.oid AND pg_has_role(r.oid, p.oid, 'MEMBER')) END)
 FROM pg_roles r
-WHERE r.rolcanlogin AND (r.rolsuper OR r.rolbypassrls) AND r.oid <> 10::oid AND r.oid NOT IN (SELECT oid FROM iso_roles)
+WHERE r.rolcanlogin AND r.oid <> 10::oid AND r.oid NOT IN (SELECT oid FROM iso_roles)
+  AND (r.rolsuper OR r.rolbypassrls OR EXISTS (SELECT 1 FROM pg_roles p WHERE (p.rolsuper OR p.rolbypassrls) AND p.oid <> r.oid AND pg_has_role(r.oid, p.oid, 'MEMBER')))
   AND r.rolname::text <> ALL (coalesce(string_to_array(nullif(current_setting('jarvis_restore.privileged_login_baseline', true), ''), ','), ARRAY[]::text[]));
 
 -- ---- 2. relasjoner MC8a ikke har en modell for (visning/partisjon/fremmed tabell/annet skjema); tabeller manifestet ikke kjenner ----------------------------------
@@ -161,19 +168,23 @@ WHERE t.cls = 'GLOBAL' AND d.list <> '';
 -- for appen. MC8a-linten har `definer_*`-reglene i katalog-lint, men den kjøres ikke mot en gjenopprettet database. Her: slik funksjon = `definer_function`, MED MINDRE den står på baselinen
 -- (`jarvis_restore.definer_allowlist` = MC8a `definer_allowlist` i schema-classes.baseline.json: SAMME liste, `;`-skilt, `navn(type,type)`, kun i `public`). En baseline-funksjon må fortsatt ha låst
 -- search_path (pg_catalog først, pg_temp sist) - ellers `definer_search_path`. Bare navn/signatur/eier rapporteres, aldri funksjonskroppen.
+-- Fiksrunde 2 (F6 a): en funksjon utenfor baselinen som eies av en BETRODD rolle (`jarvis_restore.trusted_roles`, default jarvis_definer, eller et medlem av den) flagges også: den rollen har bevisst lesetilgang og
+-- trygge `true`-policyer (som `policy_true` unntar), så en NY funksjon der kan gi runtime-rollen den tilgangen uten at noen annen regel ser det. En eier uten privilegier og uten tillit er fortsatt ikke et funn.
+-- Utvidelses-eide funksjoner er IKKE unntatt (ingen `pg_depend`-unntak her).
 CREATE TEMP TABLE iso_def ON COMMIT DROP AS
 SELECT p.oid, n.nspname::text AS sch, p.proname::text AS name, replace(oidvectortypes(p.proargtypes), ', ', ',') AS args, o.rolname::text AS owner,
        (o.rolsuper OR o.rolbypassrls OR EXISTS (SELECT 1 FROM pg_roles pr WHERE (pr.rolsuper OR pr.rolbypassrls) AND pr.oid <> o.oid AND pg_has_role(o.oid, pr.oid, 'MEMBER'))) AS privileged,
+       (o.rolname::text = ANY (cfg.trusted) OR EXISTS (SELECT 1 FROM pg_roles tr WHERE tr.rolname::text = ANY (cfg.trusted) AND tr.oid <> o.oid AND pg_has_role(o.oid, tr.oid, 'MEMBER'))) AS trusted_owner,
        EXISTS (SELECT 1 FROM iso_roles r WHERE NOT r.rolsuper AND has_function_privilege(r.oid, p.oid, 'EXECUTE')) AS rt_exec,
        (SELECT substr(c, length('search_path=') + 1) FROM unnest(coalesce(p.proconfig, ARRAY[]::text[])) c WHERE c LIKE 'search_path=%' LIMIT 1) AS sp
-FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles o ON o.oid = p.proowner
+FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles o ON o.oid = p.proowner CROSS JOIN iso_cfg cfg
 WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%';
 CREATE TEMP TABLE iso_def_ok ON COMMIT DROP AS
 SELECT x AS sig FROM unnest(string_to_array(nullif(current_setting('jarvis_restore.definer_allowlist', true), ''), ';')) x;
 INSERT INTO iso_v
 SELECT 'definer_function', NULL, d.sch || '.' || d.name || '(' || d.args || '):' || d.owner
 FROM iso_def d
-WHERE d.privileged AND d.rt_exec AND NOT (d.sch = 'public' AND EXISTS (SELECT 1 FROM iso_def_ok k WHERE k.sig = d.name || '(' || d.args || ')'));
+WHERE (d.privileged OR d.trusted_owner) AND d.rt_exec AND NOT (d.sch = 'public' AND EXISTS (SELECT 1 FROM iso_def_ok k WHERE k.sig = d.name || '(' || d.args || ')'));
 INSERT INTO iso_v
 SELECT 'definer_search_path', NULL, d.sch || '.' || d.name || '(' || d.args || '):' || coalesce(d.sp, 'ingen')
 FROM iso_def d
