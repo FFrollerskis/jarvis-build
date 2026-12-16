@@ -219,6 +219,39 @@ describe("F1.2 loepsregel, delvis ekko og kort ekko", () => {
     }
   });
 
+  it("delvis ekko med tall i loepet: tallord som er slaatt sammen fjernes helt (ingen rest av «tusen»)", () => {
+    const { guard, c } = guardFor("Overfør femti tusen kroner til konto");
+    const verdict = guard.assess("kan du sjekke saldoen og så ringe meg angående femti tusen kroner til konto", c.t);
+    expect(verdict.kind).toBe("partial");
+    if (verdict.kind !== "partial") return;
+    expect(verdict.rest).toBe("kan du sjekke saldoen og så ringe meg angående");
+    const digits = guard.assess("kan du sjekke saldoen og så ringe meg angående 50 000 kroner til konto", c.t);
+    expect(digits).toMatchObject({ kind: "partial", rest: "kan du sjekke saldoen og så ringe meg angående" });
+  });
+
+  it("delvis ekko: ledende skilletegn etter fjerning av et loep i starten ryddes bort", () => {
+    const { guard, c } = guardFor(READING);
+    const verdict = guard.assess("handler om kontoen din, og så sjekk været i morgen for meg", c.t);
+    expect(verdict).toMatchObject({ kind: "partial", rest: "og så sjekk været i morgen for meg" });
+  });
+
+  it("et loep paa bare tre ord (under RUN_MIN_TOKENS) regnes ikke som gjengitt tekst", () => {
+    const { guard, c } = guardFor(READING);
+    expect(guard.assess("kan du huske møtet i dag nå", c.t)).toEqual({ kind: "none" });
+  });
+
+  it("rest paa akkurat tre ord sendes videre (delvis ekko); loepet er 57 % av det hoerte", () => {
+    const { guard, c } = guardFor("alfa beta gamma delta");
+    expect(guard.assess("alfa beta gamma delta ulv hare rev", c.t)).toMatchObject({ kind: "partial", rest: "ulv hare rev", coveredTokens: 4, heardTokens: 7 });
+  });
+
+  it("sammenligningen er begrenset til MAX_HEARD_TOKENS: et loep rett innenfor taket finnes, et rett utenfor undersoekes ikke", () => {
+    const { guard, c } = guardFor("alfa beta gamma delta");
+    const filler = (n: number): string => Array.from({ length: n }, (_, i) => `ny${i}`).join(" ");
+    expect(guard.assess(`${filler(MAX_HEARD_TOKENS - 5)} alfa beta gamma delta`, c.t)).toMatchObject({ kind: "partial", runs: 1, coveredTokens: 4 });
+    expect(guard.assess(`${filler(MAX_HEARD_TOKENS + 5)} alfa beta gamma delta`, c.t)).toEqual({ kind: "none" });
+  });
+
   it("findRuns og minSubstringEditDistance: smaa rene hjelpere", () => {
     expect(findRuns([1, 2, 3, 4, 9, 1, 2], [1, 2, 3, 4], 4)).toEqual({ covered: [true, true, true, true, false, false, false], runs: 1, coveredTokens: 4 });
     expect(findRuns([], [1], 4).runs).toBe(0);
@@ -249,6 +282,36 @@ describe("F2 vindu paa talestart og samlet opplesning", () => {
     expect(guard.isEcho("første setning om overføring av penger til konto", 50_000)).toBe(true);
     c.t = 50_001;
     expect(guard.isEcho("første setning om overføring av penger til konto", 50_001)).toBe(false);
+  });
+
+  it("gruppering: en bit som begynner akkurat windowMs etter forrige slutt hoerer til samme opplesning; ett ms senere er en ny", () => {
+    for (const [gap, joined] of [[1_000, true], [1_001, false]] as const) {
+      const c = clock(0);
+      const guard = new SpokenEchoGuard(1_000, c.now);
+      guard.end(guard.begin("forste opplesning med helt egne ord her"));
+      c.t = gap;
+      const next = guard.begin("neste opplesning om noe annet enn forrige");
+      c.t = gap + 500;
+      guard.end(next);
+      c.t = gap + 1_500;
+      expect(guard.isEcho("forste opplesning med helt egne ord her", gap + 1_500), `gap ${gap}`).toBe(joined);
+    }
+  });
+
+  it("gruppering: en bit som begynner mens forrige fortsatt spilles hoerer til samme opplesning (forrige kan ende foerst)", () => {
+    const c = clock(0);
+    const guard = new SpokenEchoGuard(1_000, c.now);
+    const first = guard.begin("forste opplesning med helt egne ord her");
+    c.t = 500;
+    const second = guard.begin("andre opplesning om noe annet enn forrige");
+    c.t = 600;
+    guard.end(first);
+    c.t = 20_000; // den andre spilles i lang tid; den foerste ble ferdig for lenge siden
+    guard.end(second);
+    c.t = 21_000;
+    expect(guard.isEcho("forste opplesning med helt egne ord her", 21_000)).toBe(true);
+    c.t = 21_001;
+    expect(guard.isEcho("forste opplesning med helt egne ord her", 21_001)).toBe(false);
   });
 
   it("to opplesninger med hull over vinduet er to grupper: den gamle utloeper uavhengig av den nye", () => {
