@@ -156,6 +156,28 @@ describe("L3 b: mottakeren må allerede stå på saken", () => {
     expect(m.sent).toEqual([]);
   }, 60_000);
 
+  it("kun en innkommende kundemelding gir en tillatt motpart: en annen hendelsestype med samme metadata teller ikke", async () => {
+    const m = mailbox();
+    const t = build(m.transport);
+    const ticket = await t.support.createTicket(TENANT, "business", { subject: uniq("Manuell uten kontakt") });
+    const faked = Object.create(t.support) as SupportService;
+    faked.listEvents = (async () => [{ event_type: "internal_note", metadata: { counterpart_email: CUSTOMER } }]) as never;
+    const emailService = new SupportEmailService(t.gateway, t.business, faked, ACCOUNT, [INBOX]);
+    await expect(emailService.reply(TENANT, "business", identity, ticket.ticket_id, input(CUSTOMER, uniq("k")))).rejects.toThrow("support_reply_recipient_not_on_ticket");
+    expect(m.sent).toEqual([]);
+  }, 60_000);
+
+  it("fail-closed: en feil under oppslaget av hendelser gir avvisning, aldri tillatelse", async () => {
+    const m = mailbox();
+    const t = build(m.transport);
+    const ticket = await t.support.createTicket(TENANT, "business", { subject: uniq("Manuell feil") });
+    const faked = Object.create(t.support) as SupportService;
+    faked.listEvents = (async () => { throw new Error("db nede"); }) as never;
+    const emailService = new SupportEmailService(t.gateway, t.business, faked, ACCOUNT, [INBOX]);
+    await expect(emailService.reply(TENANT, "business", identity, ticket.ticket_id, input(CUSTOMER, uniq("k")))).rejects.toThrow("support_reply_recipient_not_on_ticket");
+    expect(m.sent).toEqual([]);
+  }, 60_000);
+
   it("gjennom verktøyet support.reply (som eier): fremmed mottaker gir feil, email.send kalles aldri; riktig mottaker sendes", async () => {
     const m = mailbox();
     const t = build(m.transport);
