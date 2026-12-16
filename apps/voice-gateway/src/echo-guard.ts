@@ -19,6 +19,9 @@ import { normalizeForEcho, normalizeTokens } from "./echo-normalize.ts";
  *  (c) løpsregelen: sammenhengende løp på minst `RUN_MIN_TOKENS` ord som finnes i det sagte dekker minst `RUN_COVER_MIN` av det hørte,
  *      eller det som står igjen etter at løpene er fjernet er kortere enn `MIN_ECHO_TOKENS`.
  * Finnes løp, men ingen av reglene slår til, er det DELVIS ekko: løpene fjernes og bare resten sendes videre som brukerens tur.
+ * Kontrollord (fiksrunde 2): FØR en forkasting beregnes løp og rest. Er resten 1 til `MAX_CONTROL_REST` ord og første ord står i den
+ * lukkede listen `CONTROL_WORDS` («ja», «nei», «ikke», ...), sendes resten videre som delvis ekko i stedet for at eierens eget svar
+ * forkastes stille sammen med ekkoet. Tallverdier bevares ikke (alle tall er likeverdige i normaliseringen); se runbooken.
  * Ekko på 1-2 ord røres aldri (barge-in og korte kommandoer virker som før; «ja»/«godkjenn» fra en opplesning kan altså komme tilbake).
  *
  * Vinduet måles mot når lyden ble HØRT (talestart), ikke når transkripsjonen ble ferdig, og alle biter i én sammenhengende
@@ -43,6 +46,13 @@ export const MAX_HEARD_TOKENS = 1_000;
  * mangler: transkripsjonen kan komme sent (utterance-kø, treg talegjenkjenning opptil flere titalls sekunder).
  */
 export const STT_LAG_ALLOWANCE_MS = 120_000;
+/**
+ * Eierens egne kontrollord. LUKKET liste: ikke utvid uten begrunnelse (hvert ord her kan overleve som tur når resten av en tur var
+ * ekko). Brukes bare på FØRSTE ord i resten, og bare når resten er 1 til `MAX_CONTROL_REST` ord.
+ */
+export const CONTROL_WORDS: ReadonlySet<string> = new Set(["ja", "nei", "ikke", "stopp", "vent", "avbryt", "ok", "greit"]);
+/** Lengste rest (i normaliserte ord) som kan overleve på grunn av et kontrollord. */
+export const MAX_CONTROL_REST = 3;
 
 /** Små bokstaver, folding og tall som `#` (se `echo-normalize.ts`). Beholdt som navn for kompatibilitet. */
 export function tokenizeForEcho(text: string): string[] {
@@ -259,12 +269,6 @@ export class SpokenEchoGuard {
     }
     const heard = heardNorm.map((t) => t.token);
 
-    // (a) dekningsregelen
-    const cover = echoCover(heard, relevant.map((chunk) => chunk.tokens));
-    if (cover.tokenCover >= TOKEN_COVER_MIN && cover.bigramCover >= BIGRAM_COVER_MIN) {
-      return this.dropped("cover");
-    }
-
     // Felles heltalls-ID-er for sagt (med skille mellom opplesninger) og hørt.
     const ids = new Map<string, number>();
     const spokenIds: number[] = [];
@@ -285,11 +289,36 @@ export class SpokenEchoGuard {
     }
     const heardIds = heard.slice(0, MAX_HEARD_TOKENS).map((token) => ids.get(token) ?? UNKNOWN_ID);
 
+    // Løpene beregnes høyst én gang (kun når en regel slår til eller løpsregelen nås).
+    let analysis: RunAnalysis | undefined;
+    const runsOfHeard = (): RunAnalysis => (analysis ??= findRuns(heardIds, spokenIds, RUN_MIN_TOKENS));
+
+    // Før hver forkasting: står det igjen 1 til MAX_CONTROL_REST ord som begynner med et kontrollord, er det eierens eget svar
+    // («ja», «nei», «ikke» ...) i tillegg til ekkoet. Da sendes resten videre som delvis ekko i stedet for at alt forkastes stille.
+    const drop = (reason: "cover" | "short" | "runs_cover" | "runs_rest"): EchoVerdict => {
+      const found = runsOfHeard();
+      if (found.runs > 0) {
+        const rest = removeCoveredSpans(transcript, heardNorm, found.covered);
+        const restTokens = normalizeTokens(rest);
+        if (restTokens.length >= 1 && restTokens.length <= MAX_CONTROL_REST && CONTROL_WORDS.has(restTokens[0] as string)) {
+          this.stats.partialEchoTurns += 1;
+          return { kind: "partial", rest, runs: found.runs, coveredTokens: found.coveredTokens, heardTokens: n };
+        }
+      }
+      return this.dropped(reason);
+    };
+
+    // (a) dekningsregelen
+    const cover = echoCover(heard, relevant.map((chunk) => chunk.tokens));
+    if (cover.tokenCover >= TOKEN_COVER_MIN && cover.bigramCover >= BIGRAM_COVER_MIN) {
+      return drop("cover");
+    }
+
     // (b) kort ekko med ett feil ord (sammenhengende, riktig rekkefølge)
     if (n <= SHORT_ECHO_MAX_TOKENS) {
       const distance = minSubstringEditDistance(heardIds, spokenIds);
       if (distance === 0 || (distance === 1 && n - 1 >= MIN_ECHO_TOKENS)) {
-        return this.dropped("short");
+        return drop("short");
       }
     }
 
@@ -297,15 +326,15 @@ export class SpokenEchoGuard {
     if (n < RUN_MIN_TOKENS) {
       return { kind: "none" };
     }
-    const runs = findRuns(heardIds, spokenIds, RUN_MIN_TOKENS);
+    const runs = runsOfHeard();
     if (runs.runs === 0) {
       return { kind: "none" };
     }
     if (runs.coveredTokens / n >= RUN_COVER_MIN) {
-      return this.dropped("runs_cover");
+      return drop("runs_cover");
     }
     if (n - runs.coveredTokens < MIN_ECHO_TOKENS) {
-      return this.dropped("runs_rest");
+      return drop("runs_rest");
     }
     const rest = removeCoveredSpans(transcript, heardNorm, runs.covered);
     if (rest.length === 0) {
