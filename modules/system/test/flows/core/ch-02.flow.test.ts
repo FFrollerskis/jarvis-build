@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect } from "vitest";
 import { OwnerDevice, System, defineFlow, readTrace, sleep, until, type ApiHandle, type Row, type TenantSeed } from "../../../src/index.ts";
 
 /**
@@ -65,7 +65,7 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     }
   });
 
-  it(flow.step("fritekst går via ModelGateway til modell-HTTP (OpenAI-kompatibel wire), svaret er det modellen ga"), async () => {
+  flow.step("fritekst går via ModelGateway til modell-HTTP (OpenAI-kompatibel wire), svaret er det modellen ga", async () => {
     const res = await deviceA.chat("hei, hva heter du?");
     expect(res.status).toBe(200);
     const body = res.body as { reply?: string; routed?: string; session_id?: string };
@@ -84,7 +84,7 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     expect(wire.every((r) => r.method === "POST")).toBe(true);
   });
 
-  it(flow.step("svar og samtale er lagret, og kostnaden er bokført i cost_events med leverandør, tokens og formål"), async () => {
+  flow.step("svar og samtale er lagret, og kostnaden er bokført i cost_events med leverandør, tokens og formål", async () => {
     const messages = await system.rows.messages(owner.tenantId);
     expect(messages.map((m) => m["role"])).toEqual(["user", "assistant"]);
     expect(messages[0]).toMatchObject({ content: "hei, hva heter du?", session_id: sessionA, tenant_id: owner.tenantId });
@@ -112,7 +112,7 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     expect(readTrace(api.traceFile).filter((r) => r["kind"] === "fast_route")).toEqual([]);
   });
 
-  it(flow.step("SSE: tokens strømmes fra modell-HTTP (stream=true), done bærer det samlede svaret, kostnad bokføres igjen"), async () => {
+  flow.step("SSE: tokens strømmes fra modell-HTTP (stream=true), done bærer det samlede svaret, kostnad bokføres igjen", async () => {
     const before = system.vendors.model.chatCalls.length;
     system.vendors.model.script({ kind: "reply", text: STREAMED, promptTokens: 200, completionTokens: 11 });
     const res = await deviceA.chat("hva er hovedstaden i Norge?", { sse: true });
@@ -133,7 +133,7 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     expect(costs.at(-1)).toMatchObject({ input_tokens: 200, output_tokens: 11, success: true, provider: "gemma_local" });
   });
 
-  it(flow.negative("uten gyldig grant når forespørselen aldri modellen (ingen kall, ingen kostnad, ingen lagret melding)"), async () => {
+  flow.negative("uten gyldig grant når forespørselen aldri modellen (ingen kall, ingen kostnad, ingen lagret melding)", async () => {
     await settled(system);
     const calls = system.vendors.model.callCount;
     const costs = (await system.rows.cost(owner.tenantId)).length;
@@ -148,7 +148,7 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     expect((await system.rows.messages(owner.tenantId)).length).toBe(messages);
   });
 
-  it(flow.negative("månedsbudsjettets hardgrense (3 000 kr) nekter nye modellkall: svar «blokkert», ingen modellkall, trace budget_hard_blocked"), async () => {
+  flow.negative("månedsbudsjettets hardgrense (3 000 kr) nekter nye modellkall: svar «blokkert», ingen modellkall, trace budget_hard_blocked", async () => {
     const callsBefore = await settled(system);
     const costBefore = (await system.rows.cost(owner.tenantId)).length;
     await system.db.adminPool.query("INSERT INTO cost_events (tenant_id, task_id, session_id, kind, amount_ore, currency) VALUES ($1, 'task-sys-budget', 'sess-sys-budget', 'model:sys-budget-seed', $2, 'NOK')", [owner.tenantId, HARD_LIMIT_ORE]);
@@ -169,7 +169,7 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     expect(after.at(-1)).toMatchObject({ kind: "model:sys-budget-seed", amount_ore: HARD_LIMIT_ORE });
   });
 
-  it(flow.tenantProbe("budsjett og kostnad er per tenant: B svares av modellen mens A er blokkert, og ser aldri A sine kostnadsrader"), async () => {
+  flow.tenantProbe("budsjett og kostnad er per tenant: B svares av modellen mens A er blokkert, og ser aldri A sine kostnadsrader", async () => {
     const callsBefore = system.vendors.model.chatCalls.length;
     system.vendors.model.script({ kind: "reply", text: "Hei fra B (sys-fake).", promptTokens: 50, completionTokens: 6 });
     const res = await deviceB.chat("hei, hva heter du?");
@@ -202,7 +202,7 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     expect(stillBlocked.body).toMatchObject({ routed: "blocked" });
   });
 
-  it(flow.step("ingen uventet utgående trafikk (alt gikk til FakeWorld), ingen hemmeligheter i logg og ingen *_failed"), async () => {
+  flow.step("ingen uventet utgående trafikk (alt gikk til FakeWorld), ingen hemmeligheter i logg og ingen *_failed", async () => {
     await settled(system);
     expect(await system.startupFailures()).toEqual([]);
     // Alle modellkall gikk til FakeWorld sin modell-leverandør (ingen ukjente forespørsler).

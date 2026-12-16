@@ -8,7 +8,8 @@ import { registerAllVendors, VENDOR_REGISTRARS } from "../../src/world/vendors/i
 
 /**
  * Ratchet: antall kjente leverandørverter som fortsatt MANGLER en FakeWorld-fake. Kan kun gå ned (en ny fake setter `vendor` i hosts.ts
- * og senker tallet her i samme commit). Å heve tallet krever en bevisst beslutning.
+ * og senker tallet her i samme commit). Å heve tallet krever en bevisst beslutning. Testen under bruker `toBe`, ikke `<=`: reell fremgang
+ * MÅ senke tallet her, så luften ikke blir stående igjen som plass for en senere regresjon.
  */
 const UNFAKED_HOSTS_MAX = 53;
 
@@ -69,8 +70,8 @@ describe("hosts: FakeWorld-leverandørene og vert-tabellen stemmer", () => {
     ).toEqual([]);
   });
 
-  it("ratchet: antall verter uten fake kan bare gå ned", () => {
+  it("ratchet: antall verter uten fake er nøyaktig det pinnede tallet (kan bare gå ned, og fremgang må senke pinnen)", () => {
     const unfaked = Object.values(VENDOR_HOSTS).filter((h) => h.vendor === null).length;
-    expect(unfaked).toBeLessThanOrEqual(UNFAKED_HOSTS_MAX);
+    expect(unfaked, "antall verter uten fake endret seg: en ny fake MÅ senke UNFAKED_HOSTS_MAX i samme commit; en økning krever en bevisst beslutning").toBe(UNFAKED_HOSTS_MAX);
   });
 });

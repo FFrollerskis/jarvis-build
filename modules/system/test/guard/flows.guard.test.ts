@@ -6,32 +6,38 @@ import { flagName, loadFlows, type FlowRow } from "../../src/flows.ts";
 import { REPO_ROOT, SYSTEM_PKG_DIR } from "../../src/paths.ts";
 import { SERVICE_ENV } from "../../src/profile.ts";
 import { VENDOR_REGISTRARS } from "../../src/world/vendors/index.ts";
+import { analyzeFlowFile } from "../support/flow-file-rules.ts";
 
 /**
- * RATCHET for flytregisteret (`config/system/flows.json`): de PINNEDE tallene står her, i TESTKODEN (samme mønster som baseline-ratchetene i
+ * RATCHET for flytregisteret (`config/system/flows.json`): de PINNEDE verdiene står her, i TESTKODEN (samme mønster som baseline-ratchetene i
  * modules/core), ikke i registerfilen. Registeret validerer seg selv, men den som endrer det kunne ellers senke ambisjonen i samme diff
  * (slette en rad, nedgradere en P1, fjerne klasse D-merket, flytte en `planned`-rad til `blocked_external`, eller sette `tenantProbe: false`)
  * uten at noe ble rødt.
  *
- * Verdiene under er ØVRE GRENSER eller delmengder: å FULLFØRE en flyt (planned -> tested, med testfil og `defineFlow`) trenger ingen endring her.
- * Å endre et tall oppover, eller matrisen (digesten), er en synlig, bevisst endring i diffen som lead/arkitekten MÅ godkjenne; endre dem ikke
- * uten eksplisitt godkjenning. Flytfilene under test/flows/** ligger utenfor standard-suiten (tunge), så vakten under leser dem som tekst.
+ * Tallene er NØYAKTIGE (`toBe`/`toEqual`), ikke `<=`: å FULLFØRE en flyt (planned -> tested, med testfil og `defineFlow`) MÅ senke `plannedMax`
+ * (og `p1PlannedMax` for en P1) i samme commit, og en forbedret rad (en ny negativ test/tenant-probe) MÅ fjernes fra ID-listene under. Da blir ikke
+ * luft stående igjen som plass for en senere regresjon, og en sidelengs endring (ett flagg opp på en rad, ett ned på en annen: samme antall)
+ * fanges, fordi listene er ID-er og digesten dekker alle flaggene. En endring oppover, eller i matrisen, er en synlig, bevisst endring i diffen
+ * som lead/arkitekten MÅ godkjenne; endre ikke verdiene uten eksplisitt godkjenning. Flytfilene under test/flows/** ligger utenfor standard-suiten
+ * (tunge), så vakten under leser dem som syntakstrær (`test/support/flow-file-rules.ts`).
  */
 const PINNED = {
   totalRows: 76,
-  /** SHA-256 over de sorterte linjene `<id>|<prioritet>|<D = klasse D, - = ellers>`: en lagt-til/fjernet rad, endret prioritet eller klasse D gir en ny digest. */
-  rowsDigest: "691b601a5a6d6a9671985dd7cef8e43d431e2a658f9d50f5294286aec5bc736c",
-  /** `planned` kan bare gå ned (en ferdig flyt blir `tested`). */
+  /** SHA-256 over de sorterte linjene `<id>|<prioritet>|<D>|<N>|<T>` (D = klasse D, N = har negativ test, T = har tenant-probe, `-` ellers). */
+  rowsDigest: "599813267c271b6f6cf69d97efb0ef9bff11518abec10e5e9da993b8174907a1",
+  /** Antall `planned`-rader (nøyaktig): en ferdig flyt blir `tested` og senker tallet, i samme commit. */
   plannedMax: 71,
-  /** P1-flyter som fortsatt er `planned`: kan bare gå ned. */
+  /** P1-flyter som fortsatt er `planned` (nøyaktig). */
   p1PlannedMax: 23,
-  /** Kun disse kan stå som `blocked_external` (krever ytre handling, med begrunnelse i `note`); et tak i tillegg så ingen `planned` kan gjemmes her. */
+  /** Kun disse kan stå som `blocked_external` (krever ytre handling, med begrunnelse i `note`). */
   blockedExternalIds: ["MC-07", "VO-02"],
-  /** Disse har en ekte flytfil og kan aldri nedgraderes. `tested` kan bare vokse. */
+  /** Disse har en ekte flytfil og kan aldri nedgraderes; listen er NØYAKTIG settet av `tested`-rader. */
   testedIds: ["CH-01", "CH-02", "XX-01"],
-  /** Flyter uten kryss-tenant-probe (hver med forklaring i `note`) og flyter uten negativ test: kan bare gå ned. */
-  noTenantProbeMax: 12,
-  noNegativeMax: 17
+  /** Flyter uten kryss-tenant-probe (hver med forklaring i `note`) og flyter uten negativ test: NØYAKTIG disse radene (kan bare bli færre). */
+  noTenantProbeIds: ["EV-02", "EV-03", "EV-04", "MC-09", "OP-01", "OP-03", "OP-06", "UI-02", "VO-02", "XX-01", "XX-02", "XX-04"],
+  noNegativeIds: ["BZ-01", "CO-03", "CO-07", "EV-03", "EV-04", "FI-03", "GR-02", "KN-01", "MC-09", "ME-04", "OP-07", "PE-03", "SI-02", "SI-03", "UI-02", "VI-02", "VO-02"],
+  /** Harnessens selvkontroll er den eneste flytfilen som ikke hører til en rad i matrisen (matrisen er planens flyter og er lukket). */
+  selfCheckFile: "modules/system/test/flows/core/sys-selfcheck.flow.test.ts"
 };
 
 /** Forkortelsen i flytmatrisen (`fakes`) -> leverandør-id i FakeWorld. En tested flyt kan bare bruke fakes som finnes. */
@@ -49,7 +55,7 @@ function walk(dir: string): string[] {
   return out;
 }
 
-/** Tekst uten linje- og blokkommentarer (naiv, nok til å se at et kall faktisk står i koden og ikke bare i en kommentar). */
+/** Tekst uten linje- og blokkommentarer (naiv; kun for flagg-sjekken under, der en kommentar som nevner et flagg ikke skal telle). */
 function code(text: string): string {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/\s.*$/gm, "");
 }
@@ -71,26 +77,27 @@ function flowFiles(): FlowFile[] {
 
 const rows = loadFlows().flows;
 const byStatus = (status: FlowRow["status"]): FlowRow[] => rows.filter((r) => r.status === status);
+const idsOf = (list: readonly FlowRow[]): string[] => list.map((r) => r.id).sort();
 
-describe("flytregisteret: ratchet (kan bare bli bedre)", () => {
-  it("matrisen er lukket: 76 rader med fast id, prioritet og klasse D-merke", () => {
+describe("flytregisteret: ratchet (kan bare bli bedre, og fremgang må pinnes)", () => {
+  it("matrisen er lukket: 76 rader med fast id, prioritet, klasse D-merke og negativ-/tenant-probe-merke", () => {
     expect(rows).toHaveLength(PINNED.totalRows);
-    const lines = rows.map((r) => `${r.id}|${r.priority}|${r.classD ? "D" : "-"}`).sort();
+    const lines = rows.map((r) => `${r.id}|${r.priority}|${r.classD ? "D" : "-"}|${r.negative ? "N" : "-"}|${r.tenantProbe ? "T" : "-"}`).sort();
     const digest = createHash("sha256").update(lines.join("\n")).digest("hex");
-    expect(digest, "matrisen over systemflyter er endret (rad lagt til/fjernet, prioritet eller klasse D endret): krever eksplisitt godkjenning, oppdater PINNED i denne filen").toBe(PINNED.rowsDigest);
+    expect(digest, "matrisen over systemflyter er endret (rad lagt til/fjernet, prioritet, klasse D, negativ-eller tenant-probe-merke endret): krever eksplisitt godkjenning, oppdater PINNED i denne filen").toBe(PINNED.rowsDigest);
   });
 
-  it("planned kan bare gå ned og tested bare opp; blocked_external er kun de to kjente", () => {
-    expect(byStatus("planned").length).toBeLessThanOrEqual(PINNED.plannedMax);
-    expect(byStatus("planned").filter((r) => r.priority === "P1").length).toBeLessThanOrEqual(PINNED.p1PlannedMax);
-    for (const row of byStatus("blocked_external")) expect(PINNED.blockedExternalIds, `${row.id} kan ikke flyttes til blocked_external uten godkjenning`).toContain(row.id);
-    for (const id of PINNED.testedIds) expect(rows.find((r) => r.id === id)?.status, `${id} er nedgradert fra tested`).toBe("tested");
+  it("planned er nøyaktig det pinnede tallet (kan bare gå ned, og fremgang må senke pinnen), tested er nøyaktig de pinnede, blocked_external kun de to kjente", () => {
+    expect(byStatus("planned").length, "antall planned-flyter endret seg: å fullføre en flyt MÅ senke plannedMax i samme commit").toBe(PINNED.plannedMax);
+    expect(byStatus("planned").filter((r) => r.priority === "P1").length, "antall planned P1-flyter endret seg: senk p1PlannedMax").toBe(PINNED.p1PlannedMax);
+    expect(idsOf(byStatus("blocked_external"))).toEqual([...PINNED.blockedExternalIds].sort());
+    expect(idsOf(byStatus("tested")), "settet av tested-flyter endret seg: legg den nye flyten til i testedIds (og senk plannedMax)").toEqual([...PINNED.testedIds].sort());
     expect(byStatus("tested").length + byStatus("planned").length + byStatus("blocked_external").length).toBe(rows.length);
   });
 
-  it("antall flyter uten tenant-probe eller uten negativ test kan bare gå ned", () => {
-    expect(rows.filter((r) => !r.tenantProbe).length).toBeLessThanOrEqual(PINNED.noTenantProbeMax);
-    expect(rows.filter((r) => !r.negative).length).toBeLessThanOrEqual(PINNED.noNegativeMax);
+  it("flyter uten tenant-probe og flyter uten negativ test er nøyaktig de pinnede ID-ene (en sidelengs bytte mellom to rader fanges)", () => {
+    expect(idsOf(rows.filter((r) => !r.tenantProbe)), "settet av flyter uten tenant-probe endret seg: en forbedring fjernes fra noTenantProbeIds, en forverring er forbudt").toEqual([...PINNED.noTenantProbeIds].sort());
+    expect(idsOf(rows.filter((r) => !r.negative)), "settet av flyter uten negativ test endret seg: en forbedring fjernes fra noNegativeIds, en forverring er forbudt").toEqual([...PINNED.noNegativeIds].sort());
   });
 
   it("hver rad har tenantProbe satt eksplisitt, og klasse D krever negativ test", () => {
@@ -119,67 +126,55 @@ describe("flytregisteret: ratchet (kan bare bli bedre)", () => {
   });
 });
 
-describe("flytfilene (test/flows/**) følger registeret", () => {
+describe("flytfilene (test/flows/**) følger registeret (syntakstre, ikke regex)", () => {
   const files = flowFiles();
   const testedIds = byStatus("tested").map((r) => r.id);
+  const analyzed = files.map((file) => ({ file, facts: analyzeFlowFile(file.raw, file.rel) }));
 
-  it("hver fil er en `<id>.flow.test.ts` med nøyaktig én defineFlow-literal, og hver tested rad har nøyaktig én fil", () => {
+  it("hver fil er en `<id>.flow.test.ts` med nøyaktig én defineFlow-literal (eller selvkontrollen), og hver tested rad har nøyaktig én fil", () => {
     const defined = new Map<string, string[]>();
-    for (const file of files) {
+    const selfChecks: string[] = [];
+    for (const { file, facts } of analyzed) {
       expect(file.rel, `${file.rel}: kun *.flow.test.ts under test/flows (hjelpekode hører hjemme i src/ eller test/support/)`).toMatch(/\.flow\.test\.ts$/);
-      expect(file.code.match(/\bdefineFlow\(/g)?.length ?? 0, `${file.rel}: nøyaktig én defineFlow(...)`).toBe(1);
-      const match = /const flow = defineFlow\("([A-Z]{2}-\d{2})"\);/.exec(file.code);
-      expect(match, `${file.rel}: «const flow = defineFlow("<ID>");» med bokstavelig id`).not.toBeNull();
-      const id = match?.[1] as string;
+      if (facts.kind === "selfcheck") {
+        selfChecks.push(file.rel);
+        continue;
+      }
+      expect(facts.kind, `${file.rel}: nøyaktig én defineFlow("<ID>") med bokstavelig id`).toBe("flow");
+      const id = facts.flowId as string;
       expect(file.rel.endsWith(`/${id.toLowerCase()}.flow.test.ts`), `${file.rel}: filnavnet skal være ${id.toLowerCase()}.flow.test.ts`).toBe(true);
       defined.set(id, [...(defined.get(id) ?? []), file.rel]);
     }
     for (const id of testedIds) expect(defined.get(id), `${id} er «tested» men har ingen flytfil`).toHaveLength(1);
     for (const id of defined.keys()) expect(testedIds, `${id} har en flytfil men raden er ikke «tested»`).toContain(id);
+    expect(selfChecks, "harnessens selvkontroll: nøyaktig én fil, på den pinnede stien").toEqual([PINNED.selfCheckFile]);
   });
 
-  it("ingen hoppet over, fokusert, todo eller betinget test i flytfilene", () => {
-    const banned = /\b(?:it|test|describe)\.(?:skip|todo|only|skipIf|runIf|fails|concurrent|each|for)\b|\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(|\bctx\.skip\b|\bcontext\.skip\b|\.skip\s*\(/;
-    for (const file of files) expect(banned.test(file.raw), `${file.rel}: skip/only/todo/skipIf/runIf er forbudt i flytfiler`).toBe(false);
+  it("ingen regelbrudd i noen flytfil: alle tester via flow.*, sluttkontrollen som setning i en flyttest, afterAll stopper og kaller assertObligations", () => {
+    for (const { file, facts } of analyzed) expect(facts.violations, `${file.rel}`).toEqual([]);
   });
 
-  it("hver test i en flytfil er navngitt via flow.step/negative/tenantProbe (id i navnet, forpliktelsene telles)", () => {
-    for (const file of files) {
-      const stray = file.code.match(/\b(?:it|test)\s*\((?!\s*flow\.(?:step|negative|tenantProbe)\()/g);
-      expect(stray, `${file.rel}: it(...)/test(...) uten flow.step/negative/tenantProbe`).toBeNull();
-      expect(file.code, `${file.rel}: minst ett flow.step(`).toMatch(/\bflow\.step\(/);
+  it("raden styrer forpliktelsene: negativ test og tenant-probe finnes i filen når raden krever dem (selvkontrollen krever begge)", () => {
+    for (const { file, facts } of analyzed) {
+      if (facts.kind === "selfcheck") {
+        expect(facts.counts.negative, `${file.rel}: selvkontrollen krever flow.negative(`).toBeGreaterThan(0);
+        expect(facts.counts.tenantProbe, `${file.rel}: selvkontrollen krever flow.tenantProbe(`).toBeGreaterThan(0);
+        continue;
+      }
+      const row = rows.find((r) => r.id === facts.flowId) as FlowRow;
+      if (row.negative) expect(facts.counts.negative, `${file.rel}: ${row.id} krever flow.negative(`).toBeGreaterThan(0);
+      if (row.tenantProbe) expect(facts.counts.tenantProbe, `${file.rel}: ${row.id} krever flow.tenantProbe(`).toBeGreaterThan(0);
     }
   });
 
-  it("hver flytfil starter det ekte systemet, stopper det, tar sluttkontrollen og kaller assertObligations", () => {
-    for (const file of files) {
-      expect(file.code, `${file.rel}: System.create(`).toMatch(/\bSystem\.create\(/);
-      expect(file.code, `${file.rel}: startApi(`).toMatch(/\.startApi\(/);
-      expect(file.code, `${file.rel}: await system.stop() i afterAll`).toMatch(/afterAll\([\s\S]*\bawait\s+system\??\.stop\(\)/);
-      expect(file.code, `${file.rel}: await system.assertClean() (ingen uventet egress, ingen hemmeligheter i logg)`).toMatch(/\bawait\s+system\.assertClean\(\)/);
-      expect(file.code, `${file.rel}: await system.startupFailures() er tom`).toMatch(/expect\(await system\.startupFailures\(\)\)\.toEqual\(\[\]\)/);
-      expect(file.code, `${file.rel}: flow.assertObligations() i afterAll`).toMatch(/afterAll\([\s\S]*\bflow\.assertObligations\(\)/);
-    }
-  });
-
-  it("raden styrer forpliktelsene: negativ test og tenant-probe finnes i filen når raden krever dem", () => {
-    for (const file of files) {
-      const id = /defineFlow\("([A-Z]{2}-\d{2})"\)/.exec(file.code)?.[1];
-      const row = rows.find((r) => r.id === id) as FlowRow;
-      if (row.negative) expect(file.code, `${file.rel}: ${row.id} krever flow.negative(`).toMatch(/\bflow\.negative\(/);
-      if (row.tenantProbe) expect(file.code, `${file.rel}: ${row.id} krever flow.tenantProbe(`).toMatch(/\bflow\.tenantProbe\(/);
-    }
-  });
-
-  it("flaggene en flytfil setter er deklarert i radens flagsOn, og filen rører aldri process.env", () => {
-    for (const file of files) {
-      const id = /defineFlow\("([A-Z]{2}-\d{2})"\)/.exec(file.code)?.[1];
-      const row = rows.find((r) => r.id === id) as FlowRow;
+  it("flaggene en flytfil setter er deklarert i radens flagsOn", () => {
+    for (const { file, facts } of analyzed) {
+      if (facts.kind !== "flow") continue;
+      const row = rows.find((r) => r.id === facts.flowId) as FlowRow;
       const declared = new Set(row.flagsOn.map(flagName));
       const used = new Set<string>(file.code.match(/\bJARVIS_[A-Z0-9_]+\b/g) ?? []);
       for (const block of file.code.matchAll(/\bflags:\s*\{([^}]*)\}/g)) for (const key of (block[1] as string).matchAll(/(?:^|[,{\s])([A-Z][A-Z0-9_]+)\s*:/g)) used.add(key[1] as string);
       for (const name of used) expect(declared.has(name), `${file.rel}: flagget ${name} står ikke i flagsOn for ${row.id}`).toBe(true);
-      expect(/\bprocess\.env\b/.test(file.code), `${file.rel}: ingen process.env i en flytfil (ingen omgåelsesvariabler, L4)`).toBe(false);
     }
   });
 });

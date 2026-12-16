@@ -99,4 +99,60 @@ describe("LogScanner", () => {
     expect(lines).toHaveLength(20);
     expect(lines.every((line) => line.length <= 300)).toBe(true);
   });
+
+  it("feilmønsteret dekker produksjonens feilnavn som IKKE ender på _failed (drain_error, pg_pool_idle_client_error, ...) og ingen vanlige meldinger", () => {
+    // Navnene er hentet fra produksjonens `console.error(JSON.stringify({ msg }))`: 60 av 130 slutter ikke på `_failed`.
+    const failing = [
+      "drain_error", "route_unhandled_error", "route_domain_failure", "chat_job_sweep_error", "pg_pool_idle_client_error", "worker_refusing_to_start",
+      "task_unhandled_rejection", "startup_failed", "model_attempt_failed", "connector-sync_error"
+    ];
+    const text = failing.map((msg) => `{"level":"error","msg":"${msg}","detail":"x"}`).join("\n");
+    const lines = new LogScanner().failureLines(text);
+    expect(lines).toHaveLength(failing.length);
+    for (const msg of failing) expect(lines.some((l) => l.includes(`"${msg}"`)), msg).toBe(true);
+    const clean = ["jarvis-api listening", "jarvis-worker started", "restricted_context_guard", "error_budget_ok", "failed_over_but_fine", "errors_seen_total", "drain_complete", "mc_recovery_failure_window"];
+    expect(new LogScanner().failureLines(clean.map((msg) => `{"msg":"${msg}","enabled":false}`).join("\n"))).toEqual([]);
+  });
+
+  describe("failures: ALT på stderr som ikke er tillatt er en feil (uavhengig av navn)", () => {
+    const allow = [{ msg: "ev0_constitution_boot", match: { status: "not_verified", code: "constitution_unsigned" }, reason: "forventet advarsel i dev uten signert konstitusjon" }];
+    const boot = '{"msg":"ev0_constitution_boot","status":"not_verified","code":"constitution_unsigned"}';
+
+    it("tom stderr og kun tillatte linjer er rene", () => {
+      expect(new LogScanner().failures({ all: boot, stderr: "" })).toEqual([]);
+      expect(new LogScanner().failures({ all: boot, stderr: `${boot}\n` }, allow)).toEqual([]);
+    });
+
+    it("en stderr-linje med et navn uten feilsuffiks (xyz_something) og uten tillatelse er en feil", () => {
+      const line = '{"msg":"queue_claim_dropped","reason":"x"}';
+      expect(new LogScanner().failures({ all: line, stderr: line }, allow)).toEqual([line]);
+      // Samme linje på stdout (info) er ikke en feil: kun stderr er kanalen som skal være tom.
+      expect(new LogScanner().failures({ all: line, stderr: "" }, allow)).toEqual([]);
+    });
+
+    it("en regel gjelder bare når ALLE match-feltene er like (samme melding med annen status er en feil)", () => {
+      const other = '{"msg":"ev0_constitution_boot","status":"failed","code":"constitution_unsigned"}';
+      expect(new LogScanner().failures({ all: other, stderr: other }, allow)).toEqual([other]);
+      const wrongCode = '{"msg":"ev0_constitution_boot","status":"not_verified","code":"signature_invalid"}';
+      expect(new LogScanner().failures({ all: wrongCode, stderr: wrongCode }, allow)).toEqual([wrongCode]);
+    });
+
+    it("tekst som ikke er JSON, og JSON uten msg, på stderr er feil (stakker, krasjer, ukjente formater)", () => {
+      const text = ["    at Object.<anonymous> (/x/y.ts:1:1)", '{"level":"error"}', "[1, 2]"].join("\n");
+      expect(new LogScanner().failures({ all: text, stderr: text }, allow)).toHaveLength(3);
+    });
+
+    it("en tillatt linje teller aldri, heller ikke når den matcher feilmønsteret", () => {
+      const line = '{"msg":"pg_pool_idle_client_error","error":"terminating connection"}';
+      expect(new LogScanner().failures({ all: line, stderr: line }, [])).toEqual([line]);
+      expect(new LogScanner().failures({ all: line, stderr: line }, [{ msg: "pg_pool_idle_client_error", reason: "provosert av databaseutfallet i flyten" }])).toEqual([]);
+    });
+
+    it("samme linje i begge kanaler meldes én gang, og taket er 20", () => {
+      const line = '{"msg":"drain_error","error":"x"}';
+      expect(new LogScanner().failures({ all: line, stderr: line })).toEqual([line]);
+      const many = Array.from({ length: 30 }, (_v, i) => `{"msg":"e${i}"}`).join("\n");
+      expect(new LogScanner().failures({ all: many, stderr: many })).toHaveLength(20);
+    });
+  });
 });

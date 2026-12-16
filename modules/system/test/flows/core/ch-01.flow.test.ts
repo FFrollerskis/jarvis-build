@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect } from "vitest";
 import { OwnerDevice, System, defineFlow, readTrace, until, type ApiHandle, type Row, type TenantSeed } from "../../../src/index.ts";
 
 /**
@@ -46,7 +46,7 @@ describe(`${flow.id} enroll, authorize og /chat «status» (rask bane)`, () => {
     }
   });
 
-  it(flow.step("enrollering: billett fra den ekte CLI-en og /devices/register gir en registrert enhet med revisjonsspor"), async () => {
+  flow.step("enrollering: billett fra den ekte CLI-en og /devices/register gir en registrert enhet med revisjonsspor", async () => {
     const audit = await system.rows.audit(owner.tenantId);
     const registered = audit.filter((r) => r["type"] === "device.registered");
     expect(registered).toHaveLength(1);
@@ -58,7 +58,7 @@ describe(`${flow.id} enroll, authorize og /chat «status» (rask bane)`, () => {
     expect(typesOf(audit)).not.toContain("session_grant.issued");
   });
 
-  it(flow.step("challenge, signert svar og /session/authorize gir et grant og en sesjon bundet til enhet, person og tenant"), async () => {
+  flow.step("challenge, signert svar og /session/authorize gir et grant og en sesjon bundet til enhet, person og tenant", async () => {
     const grant = await deviceA.authorize();
     expect(typeof grant).toBe("string");
     expect(grant.length).toBeGreaterThan(20);
@@ -74,7 +74,7 @@ describe(`${flow.id} enroll, authorize og /chat «status» (rask bane)`, () => {
     sessionA = String(created?.["session_id"]);
   });
 
-  it(flow.step("/chat «status» tar rask bane: svar uten modell, med revisjon (policy-styrt verktøykall), meldinger og trace"), async () => {
+  flow.step("/chat «status» tar rask bane: svar uten modell, med revisjon (policy-styrt verktøykall), meldinger og trace", async () => {
     const res = await deviceA.chat("status");
     expect(res.status).toBe(200);
     const body = res.body as { reply?: string; routed?: string; session_id?: string };
@@ -111,7 +111,7 @@ describe(`${flow.id} enroll, authorize og /chat «status» (rask bane)`, () => {
     expect(await system.rows.policyDecisions(owner.tenantId)).toEqual([]);
   });
 
-  it(flow.step("SSE: samme rask bane over text/event-stream (token + done, routed=fast, samme sesjon)"), async () => {
+  flow.step("SSE: samme rask bane over text/event-stream (token + done, routed=fast, samme sesjon)", async () => {
     const res = await deviceA.chat("status", { sse: true });
     expect(res.status).toBe(200);
     expect(res.contentType).toContain("text/event-stream");
@@ -123,7 +123,7 @@ describe(`${flow.id} enroll, authorize og /chat «status» (rask bane)`, () => {
     expect(system.vendors.model.callCount).toBe(0);
   });
 
-  it(flow.negative("uten grant, med ugyldig og med tuklet grant avvises før samtalemotoren (ingenting lagres, ingen trace)"), async () => {
+  flow.negative("uten grant, med ugyldig og med tuklet grant avvises før samtalemotoren (ingenting lagres, ingen trace)", async () => {
     const messagesBefore = (await system.rows.messages(owner.tenantId)).length;
     const traceBefore = readTrace(api.traceFile).length;
     const grant = deviceA.grantToken ?? "";
@@ -140,7 +140,7 @@ describe(`${flow.id} enroll, authorize og /chat «status» (rask bane)`, () => {
     expect(readTrace(api.traceFile).length).toBe(traceBefore);
   });
 
-  it(flow.negative("identitet i kroppen avvises (tenant_id, person_id, device_id, session_id): kun grantet bærer identitet"), async () => {
+  flow.negative("identitet i kroppen avvises (tenant_id, person_id, device_id, session_id): kun grantet bærer identitet", async () => {
     const messagesBefore = (await system.rows.messages(owner.tenantId)).length;
     for (const [field, value] of [["tenant_id", tenantB.tenantId], ["person_id", tenantB.personId], ["device_id", DEVICE_B], ["session_id", sessionA]] as const) {
       const res = await deviceA.post("/chat", { message: "status", grant_token: deviceA.grantToken, [field]: value });
@@ -150,7 +150,7 @@ describe(`${flow.id} enroll, authorize og /chat «status» (rask bane)`, () => {
     expect((await system.rows.messages(owner.tenantId)).length).toBe(messagesBefore);
   });
 
-  it(flow.negative("en uregistrert enhet, en etterligner (samme id, annen nøkkel) og en annen tenants enhet får ikke grant"), async () => {
+  flow.negative("en uregistrert enhet, en etterligner (samme id, annen nøkkel) og en annen tenants enhet får ikke grant", async () => {
     const grantsBefore = (await system.rows.audit(owner.tenantId)).filter((r) => r["type"] === "session_grant.issued").length;
     const stranger = OwnerDevice.unenrolled({ baseUrl: api.baseUrl, tenant: owner, deviceId: "dev-ch01-never-enrolled" });
     const unknown = await stranger.tryAuthorizeAs(owner);
@@ -171,7 +171,7 @@ describe(`${flow.id} enroll, authorize og /chat «status» (rask bane)`, () => {
     expect((await system.rows.audit(tenantB.tenantId)).filter((r) => r["type"] === "session_grant.issued")).toEqual([]);
   });
 
-  it(flow.tenantProbe("tenant B med egen enhet: egne rader, aldri tenant A sine (API-sporet og runtime-rollen under RLS)"), async () => {
+  flow.tenantProbe("tenant B med egen enhet: egne rader, aldri tenant A sine (API-sporet og runtime-rollen under RLS)", async () => {
     await deviceB.authorize();
     const res = await deviceB.chat("status");
     expect(res.status).toBe(200);
@@ -213,7 +213,7 @@ describe(`${flow.id} enroll, authorize og /chat «status» (rask bane)`, () => {
     expect(report.checked.length).toBeGreaterThanOrEqual(100);
   });
 
-  it(flow.step("ingen modellkall, ingen uventet utgående trafikk, ingen hemmeligheter i logg og ingen *_failed"), async () => {
+  flow.step("ingen modellkall, ingen uventet utgående trafikk, ingen hemmeligheter i logg og ingen *_failed", async () => {
     expect(system.vendors.model.callCount).toBe(0);
     expect(await system.startupFailures()).toEqual([]);
     await system.assertClean();

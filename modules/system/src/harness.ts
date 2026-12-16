@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertCleanState } from "./clean.ts";
-import { LogScanner, type LogFinding } from "./log-scanner.ts";
+import { LogScanner, type LogFinding, type StderrAllow } from "./log-scanner.ts";
 import { ManagedProcess, ProcessManager } from "./process-manager.ts";
 import { buildServiceEnv, loadProfile, type Profile } from "./profile.ts";
 import { Rows } from "./rows.ts";
@@ -32,6 +32,20 @@ export interface ApiHandle {
 }
 
 /**
+ * Stderr-linjer en ren kjøring av profilen alltid har (alt annet på stderr er en feil, se `LogScanner.failures`). Tom standard: en profil uten
+ * oppføring tillater ingenting.
+ */
+const PROFILE_STDERR_ALLOW: Readonly<Record<string, readonly StderrAllow[]>> = {
+  baseline: [
+    {
+      msg: "ev0_constitution_boot",
+      match: { status: "not_verified", code: "constitution_unsigned" },
+      reason: "baseline kjører JARVIS_ENV=dev uten signert konstitusjon; oppstarten melder dette som advarsel (stderr), og det er forventet"
+    }
+  ]
+};
+
+/**
  * Et helt testsystem: ekte embedded Postgres (ekte migrering), FakeWorld for alle ytre grenser og de ekte api-/worker-prosessene
  * (`apps/api/src/main.ts`, `worker-main.ts`) startet med nøyaktig env fra `SERVICE_ENV[service]` + profil. Én instans per testfil.
  */
@@ -45,6 +59,7 @@ export class System {
   readonly rows: Rows;
   readonly scanner = new LogScanner();
   readonly timings: Record<string, number> = {};
+  readonly #stderrAllow: StderrAllow[];
   #stopped = false;
 
   private constructor(tmp: string, profile: Profile, world: FakeWorld, vendors: WorldVendors, procs: ProcessManager, db: SystemDb) {
@@ -56,6 +71,22 @@ export class System {
     this.db = db;
     this.rows = new Rows(db);
     this.scanner.addCanary("db_runtime_password", db.runtimePassword);
+    this.#stderrAllow = [...(PROFILE_STDERR_ALLOW[profile.name] ?? [])];
+  }
+
+  /** Reglene som akkurat nå tillater en stderr-linje (profilens faste + de flyten selv har lagt til). */
+  stderrAllowRules(): readonly StderrAllow[] {
+    return [...this.#stderrAllow];
+  }
+
+  /**
+   * En flyt som med vilje utløser en feillinje på stderr (for eksempel et databaseutfall) tillater den her, med årsak. Reglene gjelder fra nå og
+   * ut kjøringen; en flyt bør først vise at linjen faktisk ble sett (`startupFailures()`), så tillatelsen aldri skjuler en tom detektor.
+   */
+  allowStderr(rule: StderrAllow): void {
+    if (rule.msg.trim() === "") throw new Error("stderr_allow_needs_msg");
+    if (rule.reason.trim().length < 12) throw new Error(`stderr_allow_needs_reason:${rule.msg}`);
+    this.#stderrAllow.push(rule);
   }
 
   static async create(options: SystemOptions): Promise<System> {
@@ -129,10 +160,13 @@ export class System {
     return this.scanner.scanFiles(this.procs.list().map((p) => p.logFile));
   }
 
-  /** `*_failed`-/krasjlinjer i alle prosesslogger (oppstart må være ren). */
+  /**
+   * Feillinjer i alle prosesslogger, alle generasjoner (stdout og stderr): feilmønstre i begge kanaler, og ALT på stderr som ikke er tillatt
+   * (se `StderrAllow`). Tom liste = ren kjøring.
+   */
   async startupFailures(): Promise<string[]> {
     for (const p of this.procs.list()) await p.flush();
-    return this.procs.list().flatMap((p) => this.scanner.failureLines(p.output()).map((line) => `${p.spec.name}: ${line}`));
+    return this.procs.list().flatMap((p) => this.scanner.failures({ all: p.allOutput(), stderr: p.allStderr() }, this.#stderrAllow).map((line) => `${p.spec.name}: ${line}`));
   }
 
   /** Flytens sluttkontroll (L4): ingen uventet utgående trafikk, ingen hemmeligheter i prosessloggene. Kaster med detaljer. */

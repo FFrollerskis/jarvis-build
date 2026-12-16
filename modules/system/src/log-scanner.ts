@@ -17,8 +17,41 @@ export interface LogFinding {
   readonly count: number;
 }
 
-/** Linjer som viser at en oppstart/handling feilet: `*_failed` som loggmelding eller `startup_failed`. */
-const FAILURE_LINE = /"msg"\s*:\s*"[a-z0-9_]*_failed"|startup_failed|ToolManifestViolationError|UnhandledPromiseRejection|Uncaught(?:Exception)?\b/;
+/**
+ * Linjer som viser at noe feilet, uansett kanal: loggmeldinger som ender på `_failed`, `_failure`, `_error`, `_unhandled*` eller
+ * `_refusing_to_start`, `startup_failed`, og krasjmønstre. Produksjonskoden logger feil som `console.error(JSON.stringify({ msg }))`, og mange
+ * heter ikke `*_failed` (`drain_error`, `route_unhandled_error`, `pg_pool_idle_client_error`, ...).
+ */
+const FAILURE_LINE = /"msg"\s*:\s*"[a-z0-9_-]*(?:_failed|_failure|_error|_unhandled[a-z_]*|_refusing_to_start)"|startup_failed|ToolManifestViolationError|UnhandledPromiseRejection|Uncaught(?:Exception)?\b/;
+
+/**
+ * En tillatt stderr-linje. Produksjonskoden skriver feil og advarsler som JSON på stderr, og i en ren kjøring skal stderr være TOM: hver linje
+ * som ikke dekkes av en regel her er en feil (en brutt kobling som bare logger `x_something` og går videre er ellers usynlig). Reglene er
+ * smale (melding + nøkkelfelter) og hver har en begrunnelse; en flyt som med vilje utløser en feil tillater den selv, med årsak.
+ */
+export interface StderrAllow {
+  readonly msg: string;
+  /** Alle disse feltene må være like for at regelen gjelder (uten: alle linjer med denne meldingen). */
+  readonly match?: Readonly<Record<string, string | number | boolean | null>>;
+  /** Hvorfor linjen er forventet (minst 12 tegn): leses av de som gjennomgår flyten. */
+  readonly reason: string;
+}
+
+function parseObject(line: string): Record<string, unknown> | undefined {
+  if (!line.startsWith("{")) return undefined;
+  try {
+    const value: unknown = JSON.parse(line);
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function allowed(line: string, rules: readonly StderrAllow[]): boolean {
+  const parsed = parseObject(line);
+  if (parsed === undefined || typeof parsed["msg"] !== "string") return false;
+  return rules.some((rule) => rule.msg === parsed["msg"] && Object.entries(rule.match ?? {}).every(([key, value]) => parsed[key] === value));
+}
 
 export class LogScanner {
   readonly #canaries = new Map<string, string>();
@@ -43,12 +76,29 @@ export class LogScanner {
     return files.filter((f) => existsSync(f)).flatMap((f) => this.scanText(f, readFileSync(f, "utf8")));
   }
 
-  /** `*_failed`-/krasjlinjer i en loggtekst (maks 20, avkortet). */
+  /**
+   * Feillinjer i en prosess' utdata (maks 20, avkortet, uten duplikater): (1) alle linjer (stdout og stderr) som matcher feilmønsteret, og
+   * (2) ALLE linjer på stderr (JSON eller ikke) som ikke dekkes av en tillatelsesregel. Tillatte linjer teller aldri, heller ikke ved mønstertreff.
+   */
+  failures(input: { readonly all: string; readonly stderr: string }, allow: readonly StderrAllow[] = []): string[] {
+    const found: string[] = [];
+    const add = (raw: string): void => {
+      const line = raw.slice(0, 300);
+      if (!found.includes(line)) found.push(line);
+    };
+    for (const raw of input.all.split("\n")) {
+      const line = raw.trim();
+      if (line !== "" && FAILURE_LINE.test(line) && !allowed(line, allow)) add(line);
+    }
+    for (const raw of input.stderr.split("\n")) {
+      const line = raw.trim();
+      if (line !== "" && !allowed(line, allow)) add(line);
+    }
+    return found.slice(0, 20);
+  }
+
+  /** `*_failed`-/krasjlinjer i en loggtekst (kun mønsteret, ingen kanalregel): for kallere som bare har én tekst. */
   failureLines(text: string): string[] {
-    return text
-      .split("\n")
-      .filter((line) => FAILURE_LINE.test(line))
-      .slice(0, 20)
-      .map((line) => line.slice(0, 300));
+    return this.failures({ all: text, stderr: "" });
   }
 }

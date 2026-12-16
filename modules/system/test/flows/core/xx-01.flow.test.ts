@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect } from "vitest";
 import {
   API_SRC_DIR, INFRA_KEYS, NEVER_IN_RUNTIME, REQUIRED_PRELOAD_HOOKS, SERVICE_ENV, System, TEST_ONLY_ENV, allowedKeys, defineFlow, describeRow, extractRouteLiterals, isLoopbackRow,
   listenersOf, liveGroupMembers, probeRoute, procAvailable, routeKey, sleep, tcpSocketsOf, until,
@@ -122,7 +122,7 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
     }
   });
 
-  it(flow.step("api og worker er de ekte inngangene, startet med preload og kun env fra SERVICE_ENV"), () => {
+  flow.step("api og worker er de ekte inngangene, startet med preload og kun env fra SERVICE_ENV", () => {
     expect(api.proc.alive()).toBe(true);
     expect(worker.alive()).toBe(true);
     const checks: Array<[ManagedProcess, ServiceName, string]> = [
@@ -148,7 +148,7 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
     expect(system.profile.name).toBe("baseline");
   });
 
-  it(flow.step("preloaden er aktiv med alle hooks, og api og worker lytter kun på loopback"), () => {
+  flow.step("preloaden er aktiv med alle hooks, og api og worker lytter kun på loopback", () => {
     if (!procAvailable()) throw new Error("proc_unavailable: flyten krever Linux /proc");
     for (const proc of [api.proc, worker]) {
       const events = egressLines(proc);
@@ -168,7 +168,7 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
     expect(egressLines(api.proc).filter((e) => e.type === "listen_rewritten").map((e) => ({ to: e.to, port: e.port }))).toContainEqual({ to: "127.0.0.1", port: api.port });
   });
 
-  it(flow.step("api og worker kobler til databasen som runtime-rollen: ikke superuser, ikke BYPASSRLS, aldri admin"), async () => {
+  flow.step("api og worker kobler til databasen som runtime-rollen: ikke superuser, ikke BYPASSRLS, aldri admin", async () => {
     const admin = system.db.adminPool;
     const runtime = system.db.runtimeUser;
     const role = await admin.query("SELECT rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication FROM pg_roles WHERE rolname = $1", [runtime]);
@@ -186,7 +186,7 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
     }
   });
 
-  it(flow.step("/live, /health og /ready svarer 200 og databasen er ok"), async () => {
+  flow.step("/live, /health og /ready svarer 200 og databasen er ok", async () => {
     const live = await probeRoute(api.baseUrl, { method: "GET", path: "/live" });
     expect(live.status).toBe(200);
     for (const path of ["/health", "/ready"]) {
@@ -199,7 +199,7 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
     }
   });
 
-  it(flow.step("oppstartsloggene viser flagg-AV-atferd lik main og null *_failed"), async () => {
+  flow.step("oppstartsloggene viser flagg-AV-atferd lik main og null feillinjer", async () => {
     expect(await system.startupFailures()).toEqual([]);
     const apiEvents = logEvents(api.proc.output());
     expect(eventOf(apiEvents, "jarvis-api listening")).toMatchObject({ port: api.port, db: true });
@@ -218,7 +218,7 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
     expect(await system.rows.count("audit_events", system.db.owner.tenantId)).toBe(0);
   });
 
-  it(flow.step("rutetabellen er lik main-fixturen: HVER rute i server.ts sonderes uten identitet"), async () => {
+  flow.step("rutetabellen er lik main-fixturen: HVER rute i server.ts sonderes uten identitet", async () => {
     const fixture = readFixture();
     const code = extractRouteLiterals(readFileSync(join(API_SRC_DIR, "server.ts"), "utf8"));
     // Fixturen og koden har nøyaktig samme ruter (en ny rute uten fixture-rad, eller en fjernet rute, feiler her).
@@ -267,7 +267,7 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
     }
   });
 
-  it(flow.negative("identitet i kroppen avvises før grant, og en ukjent rute gir 404 (aldri 500)"), async () => {
+  flow.negative("identitet i kroppen avvises før grant, og en ukjent rute gir 404 (aldri 500)", async () => {
     for (const field of ["tenant_id", "person_id", "device_id", "session_id"]) {
       const res = await fetch(`${api.baseUrl}/executive/query`, {
         method: "POST",
@@ -302,7 +302,7 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
     expect(noGrant.status).toBe(401);
   });
 
-  it(flow.negative("utgående trafikk utenfor FakeWorld blokkeres og logges i de ekte prosessene"), async () => {
+  flow.negative("utgående trafikk utenfor FakeWorld blokkeres og logges i de ekte prosessene", async () => {
     for (const proc of [api.proc, worker]) {
       const result = await proc.selfTest();
       expect(result.ok, `${proc.spec.name}: ${JSON.stringify(result.result)}`).toBe(true);
@@ -332,7 +332,7 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
     }
   });
 
-  it(flow.step("prosessene lever videre, ingen uventet utgående trafikk og ingen hemmeligheter i logg"), async () => {
+  flow.step("prosessene lever videre, ingen uventet utgående trafikk og ingen hemmeligheter i logg", async () => {
     await sleep(2_000);
     expect(api.proc.alive()).toBe(true);
     expect(worker.alive()).toBe(true);

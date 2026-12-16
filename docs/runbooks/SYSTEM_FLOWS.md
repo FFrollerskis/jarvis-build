@@ -36,8 +36,8 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 | `sys-preload.mjs` | `preload/` | `node --import` (kun testmiljø): ruter kjente leverandørverter til FakeWorld, blokkerer og logger alt annet utgående, håndtrykk før oppstart |
 | `FakeWorld` | `world/` | `127.0.0.1:0`, én fil per leverandør i `world/vendors/`, forespørselslogg, skriptbar, `unexpectedEgress()` |
 | `OwnerDevice` | `owner-device.ts` | Ekte Ed25519-enhetsnøkkel, ekte billett-CLI, `/devices/register`, `/session/authorize`, `/chat` (JSON og SSE) |
-| `Rows`, `LogScanner` | `rows.ts`, `log-scanner.ts` | Leser revisjon/kost/meldinger/trace som runtime-rolle under RLS (`isolationReport`); hemmeligheter og `*_failed` i prosesslogger |
-| Flytregister | `flows.ts`, `config/system/flows.json` | 76 rader fra flytmatrisen; `defineFlow(id)` knytter en testfil til en rad |
+| `Rows`, `LogScanner` | `rows.ts`, `log-scanner.ts` | Leser revisjon/kost/meldinger/trace som runtime-rolle under RLS (`isolationReport`); hemmeligheter, feillinjer (`*_failed`, `*_error`, `*_unhandled*`, `startup_failed`, ...) og ALL stderr i prosesslogger (§5, «stderr-regelen») |
+| Flytregister | `flows.ts`, `config/system/flows.json` | 76 rader fra flytmatrisen; `defineFlow(id)` knytter en testfil til en rad og registrerer testene selv; `defineSelfCheck()` er den ene selvkontrollfilen utenfor matrisen |
 
 ## 3. Profiler og flagg
 
@@ -68,14 +68,36 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 
 1. Finn raden i `config/system/flows.json` og sett `status: "tested"`; fyll `flagsOn`, `fakes`, `negative`, `tenantProbe`.
    Klasse D-flyter MÅ ha negativ test; `tenantProbe: false` krever forklaring i `note`.
-2. Lag `modules/system/test/flows/<gruppe>/<id i små bokstaver>.flow.test.ts` (mal: `core/ch-01.flow.test.ts`). Filen starter med
-   `const flow = defineFlow("<ID>");` og bruker `flow.step(...)`, `flow.negative(...)`, `flow.tenantProbe(...)` som testnavn.
+2. Lag `modules/system/test/flows/<gruppe>/<id i små bokstaver>.flow.test.ts` (mal: `core/ch-01.flow.test.ts`). Filen har nøyaktig ett
+   `const flow = defineFlow("<ID>");` (bokstavelig id) og skriver testene som `flow.step("navn", async () => { ... })`,
+   `flow.negative("navn", ...)` og `flow.tenantProbe("navn", ...)`, hver som en ren setning direkte i `describe`-kroppen. Disse kallene
+   REGISTRERER selve testen (og kjører `expect.hasAssertions()` først); en bar `flow.negative("navn")` uten funksjon, `it`/`test`/`skip`/
+   `only`/`todo`, tomme steg og `process.env` er forbudt (se punkt 5).
 3. `beforeAll`: `System.create({ label })` og `startApi()` (eventuelt `startWorker()`); `afterAll`: `await system.stop()` og
-   `flow.assertObligations()`. Siste steg: `expect(await system.startupFailures()).toEqual([])` og `await system.assertClean()`.
+   `flow.assertObligations()`. Forpliktelsene (minst ett steg; negativ test og tenant-probe der raden krever dem) telles KUN fra
+   BESTÅTTE tester; en feilet, hoppet over eller utelatt negativ test teller ikke. Flyten avsluttes med de to setningene
+   `expect(await system.startupFailures()).toEqual([]);` og `await system.assertClean();` direkte i kroppen til en flyttest.
 4. Kryss-tenant: `system.db.addTenant("b")` og en egen `OwnerDevice` for B; bevis at A aldri ser B (`Rows.visibleTo`, `isolationReport`).
-5. Vakten `flows.guard.test.ts` (standard-suiten) håndhever punktene over statisk, siden flytene selv ikke kjører der. `planned`-tallet
-   kan bare gå ned (PINNED i vakten); `skip`/`only`/`todo` er forbudt i flytfiler.
+5. Vaktene i standard-suiten (flytene selv kjører ikke der) håndhever punktene over: `flows.guard.test.ts` (pinnede tall og ID-lister,
+   se under) og `flow-rules.guard.test.ts` (syntaksvakten `test/support/flow-file-rules.ts` leser filene som syntakstre, og hver regel har en
+   negativ kontroll mot en bevisst brutt fil).
 6. Kjør flyten tre ganger på rad; alle tre må være grønne.
+
+**Ratchetene er eksakte.** `planned`-tallet, settet av `tested`/`blocked_external`-rader, listene over rader uten negativ test og uten
+tenant-probe og en digest over (id, status, klasse, N/T-flagg) er pinnet i `flows.guard.test.ts` med `toBe`/`toEqual`; en endring, også
+en forbedring, må skje samtidig i registeret og i vakten, så ingen rad flytter seg stille. Det samme gjelder `UNFAKED_HOSTS_MAX`.
+
+**Selvkontrollen** (`flows/core/sys-selfcheck.flow.test.ts`, `defineSelfCheck()`, ikke en matriserad) beviser at kontrollene selv biter:
+en isolasjonsrapport med positiv kontroll (en bevisst for åpen RLS-policy må gi brudd for begge tenants), logg-skanneren (kanari, feillinjer
+og stderr), `assertClean()` mot en prosess som forsøker utgående trafikk, og `world.unexpectedEgress()`. Hver slik negativ test må feile
+på en ødelagt kontroll; uten dem kan en tom kontroll gi grønt uten at noen ser det.
+
+**stderr-regelen.** I en ren kjøring skal stderr til api og worker være tom, bortsett fra linjer en regel eksplisitt tillater
+(`PROFILE_STDERR_ALLOW` i `harness.ts`, i baseline kun én: konstitusjonen er usignert). `system.startupFailures()` feiler på (a) feillinjer
+på hvilken som helst strøm (`FAILURE_LINE`: navn som ender på `_failed`/`_failure`/`_error`/`_unhandled*`/`_refusing_to_start`, `startup_failed`,
+`ToolManifestViolationError`, `UnhandledPromiseRejection`, `Uncaught...`) og (b) ALLE andre stderr-linjer (også uten `msg`). En flyt som med
+vilje utløser en feillinje (f.eks. DB-nedetid) må først bevise at linjen finnes (`startupFailures()` inneholder den) og deretter tillate den
+med `system.allowStderr({ msg, match?, reason })`; `reason` må være en ekte begrunnelse (minst 12 tegn) og regelen gjelder kun den flyten.
 
 ## 6. Regler
 

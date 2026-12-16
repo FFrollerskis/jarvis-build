@@ -65,11 +65,17 @@ interface Waiter {
 export class ManagedProcess {
   readonly spec: ProcessSpec;
   readonly logFile: string;
+  /** Kun stderr (samme innhold som i `logFile`, uten stdout): produksjonskoden logger feil som JSON på stderr. */
+  readonly stderrFile: string;
   readonly egressFile: string;
   generation = 0;
   #child: ChildProcess | undefined;
   #log = "";
+  /** Kumulativt over ALLE generasjoner (aldri nullstilt): en feil før en restart skal fortsatt telle i sluttkontrollen. */
+  #history = "";
+  #historyStderr = "";
   #logStream: WriteStream | undefined;
+  #stderrStream: WriteStream | undefined;
   #exit: ExitInfo | undefined;
   #exitPromise: Promise<ExitInfo> | undefined;
   #pids: number[] = [];
@@ -88,6 +94,7 @@ export class ManagedProcess {
     this.#world = world;
     this.#logDir = logDir;
     this.logFile = join(logDir, `${spec.name}.log`);
+    this.stderrFile = join(logDir, `${spec.name}.stderr.log`);
     this.egressFile = join(logDir, `${spec.name}.egress.jsonl`);
   }
 
@@ -100,8 +107,19 @@ export class ManagedProcess {
     return this.#pids;
   }
 
+  /** Siste generasjons samlede utdata (stdout + stderr i ankomstrekkefølge). */
   output(): string {
     return this.#log;
+  }
+
+  /** ALLE generasjoners samlede utdata (taket er 4 MB; eldste kuttes). */
+  allOutput(): string {
+    return this.#history;
+  }
+
+  /** ALLE generasjoners stderr alene. */
+  allStderr(): string {
+    return this.#historyStderr;
   }
 
   tail(chars = 3000): string {
@@ -159,13 +177,20 @@ export class ManagedProcess {
     if (child.pid !== undefined) this.#pids.push(child.pid);
     this.#logStream = createWriteStream(this.logFile, { flags: "a" });
     this.#logStream.write(`--- start ${proc} pid=${child.pid} ---\n`);
-    const onData = (buf: Buffer): void => {
+    this.#stderrStream = createWriteStream(this.stderrFile, { flags: "a" });
+    this.#history = (this.#history + `--- start ${proc} ---\n`).slice(-MEMORY_LOG_CAP);
+    const onData = (stderr: boolean) => (buf: Buffer): void => {
       const text = buf.toString("utf8");
       this.#log = (this.#log + text).slice(-MEMORY_LOG_CAP);
+      this.#history = (this.#history + text).slice(-MEMORY_LOG_CAP);
       this.#logStream?.write(text);
+      if (stderr) {
+        this.#historyStderr = (this.#historyStderr + text).slice(-MEMORY_LOG_CAP);
+        this.#stderrStream?.write(text);
+      }
     };
-    child.stdout?.on("data", onData);
-    child.stderr?.on("data", onData);
+    child.stdout?.on("data", onData(false));
+    child.stderr?.on("data", onData(true));
     child.on("message", (message) => this.#onMessage(message as Record<string, unknown>));
     this.#exitPromise = new Promise<ExitInfo>((resolve) => {
       child.once("exit", (code, signal) => {
@@ -298,8 +323,9 @@ export class ManagedProcess {
 
   /** Skriver ventende logg til disk (loggfilen leses av skanneren). */
   async flush(): Promise<void> {
-    const stream = this.#logStream;
-    if (stream !== undefined && !stream.destroyed && !stream.writableEnded) await new Promise<void>((resolve) => stream.write("", () => resolve()));
+    for (const stream of [this.#logStream, this.#stderrStream]) {
+      if (stream !== undefined && !stream.destroyed && !stream.writableEnded) await new Promise<void>((resolve) => stream.write("", () => resolve()));
+    }
   }
 
   async waitForLog(pattern: string | RegExp, timeoutMs: number): Promise<void> {
@@ -348,6 +374,8 @@ export class ManagedProcess {
     this.collectEgress();
     await new Promise<void>((resolve) => (this.#logStream === undefined ? resolve() : this.#logStream.end(resolve)));
     this.#logStream = undefined;
+    await new Promise<void>((resolve) => (this.#stderrStream === undefined ? resolve() : this.#stderrStream.end(resolve)));
+    this.#stderrStream = undefined;
   }
 
   async restart(): Promise<void> {

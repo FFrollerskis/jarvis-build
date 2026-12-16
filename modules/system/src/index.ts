@@ -13,9 +13,12 @@ export { FakeWorld } from "./world/fake-world.ts";
 export { NON_EGRESS_HOSTS, VENDOR_HOSTS } from "./world/hosts.ts";
 export { registerAllVendors, type WorldVendors } from "./world/vendors/index.ts";
 export { OwnerDevice, parseSse, type ChatResult, type HttpResult, type SseEvent } from "./owner-device.ts";
-export { LogScanner, type LogFinding } from "./log-scanner.ts";
+export { LogScanner, type LogFinding, type StderrAllow } from "./log-scanner.ts";
 export { Rows, readTrace, type IsolationReport, type Row } from "./rows.ts";
-export { FLOW_FAKE_IDS, FLOW_PROFILES, FLOW_STATUSES, FlowRowSchema, FlowsFileSchema, defineFlow, flagName, loadFlows, parseFlows, type FlowDefinition, type FlowRow, type FlowsFile } from "./flows.ts";
+export {
+  FLOW_FAKE_IDS, FLOW_PROFILES, FLOW_STATUSES, FlowRowSchema, FlowsFileSchema, SELF_CHECK_ROW, createFlow, defineFlow, defineSelfCheck, flagName, loadFlows, parseFlows, vitestRunner,
+  type FlowDefinition, type FlowKind, type FlowRow, type FlowRunner, type FlowTestFn, type FlowTestResult, type FlowsFile
+} from "./flows.ts";
 export { PREFIX_MODULES, extractRouteLiterals, probeRoute, routeKey, type RouteLiteral, type RouteMethod, type RouteProbeResult } from "./routes.ts";
 export { API_SRC_DIR, REPO_ROOT } from "./paths.ts";
 export { freePort, sleep, until } from "./util.ts";
