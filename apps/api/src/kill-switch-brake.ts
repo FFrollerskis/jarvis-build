@@ -20,7 +20,8 @@ import { withTenantTransaction, writeAudit } from "@jarvis/core";
  * PRINSIPPER (alle låst av tester):
  *   1. Bremsen leses PER FORESPØRSEL/KJØRING fra den DELTE durable kilden (`KillSwitch.isActiveDurable`, samme som gatewayen) - ALDRI en prosess-cache. Bare `effect`, `config` og uregistrert leser den (minst mulig lesing, og én
  *      lesing per forespørsel selv om hooken kalles to ganger).
- *   2. FAIL CLOSED: kan bremsen ikke leses (feil, ugyldig svar, manglende kobling) nektes `effect` med `kill_switch_unreadable`, og planlagte effekt-kjøringer hoppes over.
+ *   2. FAIL CLOSED: kan bremsen ikke leses (feil, ugyldig svar, manglende kobling, ELLER intet svar innen fristen `BRAKE_READ_TIMEOUT_MS`) nektes `effect` med `kill_switch_unreadable`, og planlagte effekt-kjøringer hoppes over.
+ *      Lesingen har alltid en frist: en henger i den durable lesingen skal aldri la en forespørsel henge for alltid eller en planlagt kjøring stå fast uten logglinje.
  *   3. Nektelsen skjer ETTER autentisering (ingen bremsetilstand lekker til uautentiserte) og FØR noen domeneoperasjon. En avvist forespørsel revideres best-effort (`tool.denied`/DENY); en revisjonsfeil endrer ALDRI avgjørelsen.
  *   4. Uten `emergencyBrake`-kobling nektes effekt-ruter (feilkobling = fail closed) men config-ruter får INGEN markør (markøren er kun et brukergrensesnitt-hint; svarene er byte-like som før uten kobling).
  *   5. En planlagt effekt-kjøring som hoppes over FULLFØRER normalt: dagen bokføres som utført og får aldri nytt forsøk (samme konvensjon som `sweep_skipped_owner_pause` for en bevisst pause). Kjøringen tas ikke igjen
@@ -41,6 +42,8 @@ export interface EmergencyBrakeDeps {
   killSwitch: BrakeReader;
   /** Valgfri: brukes kun til å skrive revisjonsraden for en avvist forespørsel (beste innsats). */
   pool?: pg.Pool;
+  /** KUN for tester: fristen for lesingen i ms (standard `BRAKE_READ_TIMEOUT_MS`). Aldri en miljøvariabel; en ugyldig verdi (NaN, 0, negativ, uendelig) faller tilbake til standarden. */
+  readTimeoutMs?: number;
 }
 export type BrakeState = "off" | "active" | "unreadable";
 export type BrakeRefusalReason = "kill_switch_active" | "kill_switch_unreadable";
@@ -128,16 +131,35 @@ export function decideBrake(cls: RouteClass | undefined, method: string, state: 
   return { kind: "refuse", reason: state === "active" ? "kill_switch_active" : "kill_switch_unreadable" };
 }
 
-/** Leser den durable bryteren. Fail closed: en lesefeil, et ikke-boolsk svar eller en manglende leser er `unreadable` (aldri `off`). */
-export async function readBrakeState(reader: BrakeReader | undefined): Promise<BrakeState> {
+/**
+ * Fristen (ms) for lesingen av den durable bryteren. Svarer ikke lesingen innen fristen, er bryteren `unreadable` (fail closed). En NAVNGITT konstant: den kan IKKE settes med en miljøvariabel (en bremse som kan slås av eller
+ * gjøres uendelig med en variabel er ikke en bremse). Tester kan sende en kortere frist som parameter / `EmergencyBrakeDeps.readTimeoutMs` / `underBrake`-valget `readTimeoutMs`.
+ */
+export const BRAKE_READ_TIMEOUT_MS = 3000;
+
+/** Kun en endelig, positiv frist godtas; alt annet (NaN, 0, negativ, uendelig, manglende) gir standarden, slik at fristen aldri kan skrus av. */
+const readDeadlineMs = (timeoutMs: number | undefined): number => (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : BRAKE_READ_TIMEOUT_MS);
+
+/**
+ * Leser den durable bryteren. Fail closed: en lesefeil, et ikke-boolsk svar, en manglende leser eller INTET SVAR innen fristen er `unreadable` (aldri `off`). Et svar som kommer etter fristen ignoreres (avgjørelsen er tatt), tidtakeren
+ * ryddes alltid (`clearTimeout`) og holder ikke prosessen i live (`unref`).
+ */
+export async function readBrakeState(reader: BrakeReader | undefined, timeoutMs?: number): Promise<BrakeState> {
   if (reader === undefined) return "unreadable";
+  let timer: NodeJS.Timeout | undefined;
   try {
-    const active = await reader.isActiveDurable();
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), readDeadlineMs(timeoutMs));
+      timer.unref();
+    });
+    const active = await Promise.race([reader.isActiveDurable(), deadline]);
     if (active === true) return "active";
     if (active === false) return "off";
     return "unreadable";
   } catch {
     return "unreadable";
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -163,7 +185,7 @@ function requestIdOf(res: ServerResponse): string {
 function stateOf(brake: EmergencyBrakeDeps | undefined, res: ServerResponse): Promise<BrakeState> {
   let state = requestStates.get(res);
   if (state === undefined) {
-    state = readBrakeState(brake?.killSwitch);
+    state = readBrakeState(brake?.killSwitch, brake?.readTimeoutMs);
     requestStates.set(res, state);
   }
   return state;
@@ -241,8 +263,8 @@ const lastSkipLog = new Map<string, number>();
  * Planlagt KJØRING (daglig sveip, intervall, engangskick) med effekt utenfor databasen: kjører `run` KUN når bremsen er av. På/ulesbar: `run` kalles ikke, kallet fullfører normalt (en bevisst pause er ikke en feil og gir ikke
  * nytt forsøk, jf. `sweep_skipped_owner_pause`), og én logglinje navngir jobben og årsaken. `logEveryMs` demper loggen for hyppige intervaller (første hopp logges alltid). Feil fra `run` forplanter seg uendret.
  */
-export async function underBrake(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number } = {}): Promise<void> {
-  const state = await readBrakeState(brake);
+export async function underBrake(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number; readTimeoutMs?: number } = {}): Promise<void> {
+  const state = await readBrakeState(brake, options.readTimeoutMs);
   if (state === "off") {
     await run();
     return;
