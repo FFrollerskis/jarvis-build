@@ -174,7 +174,8 @@ describe("M5 (D7): ACTIVE krever en beslutning i loggen (D-nnn), ikke et vilkår
     expect(ids(w)).toEqual(["decision_ref_missing:manifest:HF1:D-998"]);
   });
 
-  it("det virkelige repoet: hver ACTIVE-plan i manifestet har en D-nnn som finnes som rad i beslutningsloggen (i dag ingen)", () => {
+  // ADOPT1 (D-523, 2026-12-16): tittelen sa «i dag ingen»; de seks planene står nå som ACTIVE med decision_ref D-523. Testen er uendret (den itererer ACTIVE-planene), bare tittelen er rettet.
+  it("det virkelige repoet: hver ACTIVE-plan i manifestet har en D-nnn som finnes som rad i beslutningsloggen (etter D-523: alle seks planene)", () => {
     const reader = makeFileReader(ROOT);
     const active = realManifest().plans.filter((p) => p.status === "ACTIVE");
     for (const p of active) {
