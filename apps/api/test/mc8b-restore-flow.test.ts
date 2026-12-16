@@ -408,7 +408,8 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
 });
 
 describe("FIENDTLIGE SETT (fiksrunde 1, F3 til F6): hver ny kontroll feller sitt sett, og feiler hvis kontrollen fjernes", () => {
-  const MINI = { classes: { ORG_OWNED: ["tenants"], USER_OWNED: [], PLATFORM: [], GLOBAL: [] }, exceptions: new Set<string>(), parentAllowlist: [] as string[] };
+  // `tables` er kun metadata i IsolationClasses (kjøreren leser den ikke); 0 holder minimalkonfigen typekorrekt.
+  const MINI = { classes: { ORG_OWNED: ["tenants"], USER_OWNED: [], PLATFORM: [], GLOBAL: [] }, exceptions: new Set<string>(), parentAllowlist: [] as string[], tables: 0 };
   const clean = async (): Promise<IsolationResult> => {
     const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
     expect(res, JSON.stringify(res.violations ?? res.error)).toMatchObject({ ok: true, violations_total: 0, known_exceptions: KNOWN });
