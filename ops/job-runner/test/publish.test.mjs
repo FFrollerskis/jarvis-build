@@ -683,6 +683,26 @@ describe("N6 (I-5): `detail` fra containeren er agentstyrt (UBETRODD) tekst og r
     expect(pub.text).not.toContain("\\u001b"); // heller ikke som JSON-escape
   });
 
+  it("cleanUntrustedText: hver enkelt kontroll-/formateringsgruppe fjernes (endepunkter), vanlige og astrale tegn bevares, og kappingen deler aldri et surrogatpar", async () => {
+    const { cleanUntrustedText } = await import("../lib/errors.mjs");
+    const cp = (/** @type {number} */ n) => String.fromCodePoint(n);
+    const ENDS = [0x00, 0x08, 0x0e, 0x1f, 0x7f, 0x84, 0x86, 0x9f, 0xad, 0x61c, 0x180e, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2064, 0x2066, 0x2069, 0x206f, 0xfeff, 0xfff9, 0xfffa, 0xfffb];
+    // U+FEFF regnes som whitespace av JavaScript (`\s`) og blir derfor ETT mellomrom i stedet for å fjernes; begge deler er usynlig-sikre.
+    for (const n of ENDS) expect(cleanUntrustedText(`a${cp(n)}b`), `U+${n.toString(16)}`).toBe(n === 0xfeff ? "a b" : "ab");
+    // whitespace (inkl. tab, linjeskift, linje-/avsnittsskille) blir ETT mellomrom, ikke fjernet
+    expect(cleanUntrustedText("a\t\n\r\n b")).toBe("a b");
+    expect(cleanUntrustedText(`a${cp(0x2028)}${cp(0x2029)}b`)).toBe("a b");
+    // lesbar tekst, inkl. norske bokstaver og et astralt tegn, beholdes
+    const astral = cp(0x1f600);
+    expect(cleanUntrustedText(`blåbær ${astral} ok`)).toBe(`blåbær ${astral} ok`);
+    // kapping på kodepunkt: ett tegn som krysser grensen deles ikke, og resultatet er velformet
+    const cut = cleanUntrustedText(`${"A".repeat(199)}${astral}${"B".repeat(10)}`, 200);
+    expect(cut).toBe(`${"A".repeat(199)}${astral}`);
+    expect(cut.isWellFormed()).toBe(true);
+    expect(cleanUntrustedText(astral.repeat(300), 160).isWellFormed()).toBe(true);
+    expect(Array.from(cleanUntrustedText(astral.repeat(300), 160))).toHaveLength(160);
+  });
+
   it("RunnerError renser også andre detail-verdier (forsvar i dybden): en feil med agentstyrt tekst når aldri API-svaret med kontrolltegn", async () => {
     const { RunnerError } = await import("../lib/errors.mjs");
     const e = new RunnerError("x", 422, hostile);
