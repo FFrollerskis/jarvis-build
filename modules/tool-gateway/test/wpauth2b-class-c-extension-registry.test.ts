@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_ACT_TIER_KEYS,
   CHAT_READ_TIER_KEYS,
@@ -19,6 +19,9 @@ const FLAG = "JARVIS_CLASS_C_PIPELINE";
 const keys = (defs: readonly ToolDefinition[]): string[] => defs.map((d) => `${d.tool_id}.${d.action}`);
 const EXTENSIONS = ["github.get_issue_comment", "drive.untrash"];
 
+// A-L4 (hermetikk): filen leser `process.env` (`classCExtensionsEnabled()` / `firstWaveTools({})` uten opsjon). Et miljø der `JARVIS_CLASS_C_PIPELINE=observe|enforce` allerede er satt (f.eks. en kjøring med flagget PÅ)
+// skal ikke endre utfallet: hver test starter med flagget tomt (= off) og stubber selv den verdien den vil prøve.
+beforeEach(() => vi.stubEnv(FLAG, ""));
 afterEach(() => vi.unstubAllEnvs());
 
 describe("classCExtensionsEnabled: samme tolkning som createClassCWiring (ukjent verdi er off)", () => {
