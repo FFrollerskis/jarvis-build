@@ -50,16 +50,19 @@ const PROBES: Readonly<Record<string, Probe>> = {
 
 const GRANTS: Record<string, Record<string, string>> = {
   owner: { person_id: "p-owner", tenant_id: "t-1", channel: "web", auth_strength: "signed", session_id: "s-1", memory_space: "home", device_id: "web-owner" },
-  phone: { person_id: "p-owner", tenant_id: "t-1", channel: "mobile", auth_strength: "signed", session_id: "s-2", memory_space: "home", device_id: "dev-1" }
+  phone: { person_id: "p-owner", tenant_id: "t-1", channel: "mobile", auth_strength: "signed", session_id: "s-2", memory_space: "home", device_id: "dev-1" },
+  // F7: en ikke-eier i SAMME tenant (nettleser og telefon): gyldig grant, men ikke eier-personen.
+  member: { person_id: "p-member", tenant_id: "t-1", channel: "web", auth_strength: "signed", session_id: "s-3", memory_space: "home", device_id: "web-member" },
+  "member-phone": { person_id: "p-member", tenant_id: "t-1", channel: "mobile", auth_strength: "signed", session_id: "s-4", memory_space: "home", device_id: "dev-member" }
 };
 
-function depsWith(brake: "wired" | "absent", auditPoolThrows = false): ApiDeps {
+function depsWith(brake: "wired" | "absent", auditPoolThrows = false, withOwnerGate = true): ApiDeps {
   const reader = { isActiveDurable: async (): Promise<boolean> => { state.reads += 1; if (state.mode === "throws") throw new Error("durable_store_down"); return state.mode === "on"; } };
   return {
     grants: { verify: async (token: string) => (GRANTS[token] !== undefined ? { ok: true, grant: GRANTS[token] } : { ok: false, reason: "grant_invalid" }) },
     identity: { resolveIdentity: async (i: Record<string, string>) => ({ ok: true, identity: { ...i, memory_space_id: i["memory_space"] } }) },
     owner: { tenant_id: "t-1", person_id: "p-owner" },
-    ownerGate: (identity: { person_id: string; tenant_id: string }) => identity.person_id === "p-owner" && identity.tenant_id === "t-1",
+    ...(withOwnerGate ? { ownerGate: (identity: { person_id: string; tenant_id: string }) => identity.person_id === "p-owner" && identity.tenant_id === "t-1" } : {}),
     enableDevRoutes: true,
     worker: { drain: async () => { counters.drain += 1; return 3; } },
     ...(brake === "wired"
@@ -107,11 +110,13 @@ async function listen(deps: ApiDeps): Promise<string> {
 let wired = "";
 let wiredBrokenAudit = "";
 let absent = "";
+let noGate = "";
 
 beforeAll(async () => {
   wired = await listen(depsWith("wired"));
   wiredBrokenAudit = await listen(depsWith("wired", true));
   absent = await listen(depsWith("absent"));
+  noGate = await listen(depsWith("wired", false, false));
 });
 afterAll(async () => { for (const c of closers) await c(); });
 
@@ -214,5 +219,60 @@ describe("SECFIX4: bremsen leses per forespørsel (ingen prosesscache) og bare f
     expect(noGrant.status).toBe(401);
     const badGrant = await fetch(`${wired}/vision/capture/request`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_token: "bogus", camera_id: "cam-1" }) });
     expect(badGrant.status).toBe(403);
+  });
+});
+
+describe("SECFIX4 F7: kill_switch-markøren er kun for eieren (samme eier-port som owner_required)", () => {
+  const updateAs = async (token: string, mode: Mode, base: string = wired): Promise<{ status: number; body: Json }> => {
+    state.mode = mode;
+    resetCounters();
+    const res = await fetch(`${base}/vision/cameras/update`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_token: token, camera_id: "cam-1", cooldown_seconds: 60 }) });
+    return { status: res.status, body: (await res.json()) as Json };
+  };
+
+  it("eieren (nettleser og telefon) får markøren: active med bremsen PÅ, unreadable når den ikke kan leses, ingenting med bremsen AV", async () => {
+    for (const token of ["owner", "phone"]) {
+      expect(await updateAs(token, "on"), `${token} på`).toEqual({ status: 200, body: { ok: true, data: { camera_id: "cam-1", cooldown_seconds: 60 }, kill_switch: "active" } });
+      expect(await updateAs(token, "throws"), `${token} ulesbar`).toEqual({ status: 200, body: { ok: true, data: { camera_id: "cam-1", cooldown_seconds: 60 }, kill_switch: "unreadable" } });
+      expect(Object.keys((await updateAs(token, "off")).body), `${token} av`).toEqual(["ok", "data"]);
+    }
+  });
+
+  it("en ikke-eier (nettleser og telefon) får sitt vanlige 403 owner_required UTEN markør, med bremsen PÅ og når den ikke kan leses, og tjenesten nås aldri", async () => {
+    for (const token of ["member", "member-phone"]) {
+      for (const mode of ["on", "throws", "off"] as const) {
+        const res = await updateAs(token, mode);
+        expect(res.status, `${token} ${mode}`).toBe(403);
+        expect(res.body, `${token} ${mode}`).toMatchObject({ error: "owner_required" });
+        expect(Object.keys(res.body).sort(), `${token} ${mode}: ingen markør`).toEqual(["error", "reason", "request_id"]);
+        expect(counters.updateCamera, `${token} ${mode}`).toBe(0);
+      }
+    }
+  });
+
+  it("uten eier-port koblet inn får INGEN identitet markøren (heller ikke eieren): ingen port, ingen markør", async () => {
+    for (const mode of ["on", "throws"] as const) {
+      const res = await updateAs("owner", mode, noGate);
+      expect(res.status, mode).toBe(403);
+      expect(Object.keys(res.body).sort(), mode).toEqual(["error", "reason", "request_id"]);
+    }
+  });
+
+  it("effekt-avvisningen er uendret for en ikke-eier: 503 med nøyaktig error/reason/request_id også med ikke-eier-grant (ikke-eier får 503 før 403); med bremsen AV er det 403 owner_required", async () => {
+    for (const token of ["member", "member-phone"]) {
+      state.mode = "on";
+      resetCounters();
+      const refused = await fetch(`${wired}/vision/capture/request`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_token: token, camera_id: "cam-1", idempotency_key: "k-secfix4-f7-01", ttl_seconds: 120 }) });
+      const body = (await refused.json()) as Json;
+      expect(refused.status, token).toBe(503);
+      expect(body, token).toMatchObject({ error: "effect_blocked", reason: "kill_switch_active" });
+      expect(Object.keys(body).sort(), token).toEqual(["error", "reason", "request_id"]);
+      expect(counters.requestCapture, token).toBe(0);
+      state.mode = "off";
+      const normal = await fetch(`${wired}/vision/capture/request`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_token: token, camera_id: "cam-1", idempotency_key: "k-secfix4-f7-01", ttl_seconds: 120 }) });
+      expect(normal.status, token).toBe(403);
+      expect(((await normal.json()) as Json).error, token).toBe("owner_required");
+      expect(counters.requestCapture, token).toBe(0);
+    }
   });
 });

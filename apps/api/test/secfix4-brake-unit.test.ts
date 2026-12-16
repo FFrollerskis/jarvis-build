@@ -21,6 +21,8 @@ const reader = (state: "off" | "on" | "throws", calls: { n: number } = { n: 0 })
 /** `requestId: null` = ingen x-request-id-header (en default-parameter ville ellers svelge `undefined`). */
 const fakeRes = (requestId: string | null = "req-1"): ServerResponse => ({ getHeader: (name: string) => (name === "x-request-id" && requestId !== null ? requestId : undefined) }) as unknown as ServerResponse;
 const IDENTITY = { tenant_id: "t-1", person_id: "p-1", session_id: "s-1", device_id: "d-1" } as unknown as IdentityContext;
+/** F7: eier-porten (i drift `ApiDeps.ownerGate`); i denne testen er eieren personen `p-1`. */
+const asOwner = (identity: IdentityContext): boolean => identity.person_id === "p-1";
 const recordingPool = (opts: { failConnect?: boolean } = {}): { pool: pg.Pool; queries: Array<{ sql: string; params: unknown[] | undefined }> } => {
   const queries: Array<{ sql: string; params: unknown[] | undefined }> = [];
   const pool = {
@@ -158,10 +160,10 @@ describe("SECFIX4 routeBrake: per forespørsel, aldri en prosess-cache", () => {
   beforeEach(() => { logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined); });
   afterEach(() => { logSpy.mockRestore(); });
 
-  const attempt = async (method: string, path: string, brake: { killSwitch: BrakeReader; pool?: pg.Pool } | undefined, identity?: IdentityContext) => {
+  const attempt = async (method: string, path: string, brake: { killSwitch: BrakeReader; pool?: pg.Pool } | undefined, identity?: IdentityContext, ownerGate?: (identity: IdentityContext) => boolean) => {
     const res = fakeRes();
     registerBrakeRoute(res, method, path);
-    return { res, out: await routeBrake(brake, res, identity) };
+    return { res, out: await routeBrake(brake, res, identity, ownerGate) };
   };
 
   it("effect-rute: AV slipper gjennom, PÅ gir 503 effect_blocked med KUN error/reason/request_id, ulesbar gir 503 kill_switch_unreadable", async () => {
@@ -216,24 +218,24 @@ describe("SECFIX4 routeBrake: per forespørsel, aldri en prosess-cache", () => {
 
   it("config-rute: PÅ gir ingen nekt, men en markør (active) som withBrakeMarker legger på objektsvar; ulesbar gir unreadable; AV legger ingenting på (svaret er det samme OBJEKTET)", async () => {
     const body = { ok: true, data: { n: 1 } };
-    const off = await attempt("POST", "/vision/cameras/register", { killSwitch: reader("off") });
+    const off = await attempt("POST", "/vision/cameras/register", { killSwitch: reader("off") }, IDENTITY, asOwner);
     expect(off.out).toBeUndefined();
     expect(withBrakeMarker(off.res, body)).toBe(body);
-    const on = await attempt("POST", "/vision/cameras/register", { killSwitch: reader("on") });
+    const on = await attempt("POST", "/vision/cameras/register", { killSwitch: reader("on") }, IDENTITY, asOwner);
     expect(on.out).toBeUndefined();
     expect(withBrakeMarker(on.res, body)).toEqual({ ok: true, data: { n: 1 }, kill_switch: "active" });
     expect(body).toEqual({ ok: true, data: { n: 1 } }); // inngangen muteres aldri
-    const broken = await attempt("POST", "/vision/cameras/register", { killSwitch: reader("throws") });
+    const broken = await attempt("POST", "/vision/cameras/register", { killSwitch: reader("throws") }, IDENTITY, asOwner);
     expect(withBrakeMarker(broken.res, { ok: true })).toEqual({ ok: true, kill_switch: "unreadable" });
   });
 
   it("markøren legges KUN på objektsvar fra config-ruter under bremsen: ikke på arrays/tall/null, ikke på effect-nekt, ikke på stop/read-ruter", async () => {
-    const on = await attempt("POST", "/vision/cameras/register", { killSwitch: reader("on") });
+    const on = await attempt("POST", "/vision/cameras/register", { killSwitch: reader("on") }, IDENTITY, asOwner);
     for (const odd of [[1, 2], 7, null, "tekst", undefined]) expect(withBrakeMarker(on.res, odd)).toBe(odd);
-    const refused = await attempt("POST", "/vision/capture/request", { killSwitch: reader("on") });
+    const refused = await attempt("POST", "/vision/capture/request", { killSwitch: reader("on") }, IDENTITY, asOwner);
     expect(withBrakeMarker(refused.res, { error: "x" })).toEqual({ error: "x" });
     for (const path of ["/vision/cameras/remove", "/vision/status"]) {
-      const r = await attempt("POST", path, { killSwitch: reader("on") });
+      const r = await attempt("POST", path, { killSwitch: reader("on") }, IDENTITY, asOwner);
       expect(withBrakeMarker(r.res, { ok: true }), path).toEqual({ ok: true });
     }
     expect(withBrakeMarker(fakeRes(), { ok: true })).toEqual({ ok: true });
@@ -248,7 +250,7 @@ describe("SECFIX4 routeBrake: per forespørsel, aldri en prosess-cache", () => {
   });
 
   it("markøren overstyrer aldri et svar som allerede har en kill_switch-nøkkel (også en eksplisitt tom verdi)", async () => {
-    const on = await attempt("POST", "/vision/cameras/register", { killSwitch: reader("on") });
+    const on = await attempt("POST", "/vision/cameras/register", { killSwitch: reader("on") }, IDENTITY, asOwner);
     expect(withBrakeMarker(on.res, { ok: true, kill_switch: "eget" })).toEqual({ ok: true, kill_switch: "eget" });
     expect(withBrakeMarker(on.res, { ok: true, kill_switch: null })).toEqual({ ok: true, kill_switch: null });
   });
@@ -299,7 +301,7 @@ describe("SECFIX4 F1b brakeExpandingAction: håndterer-bremse for en handling so
   const run = async (brake: { killSwitch: BrakeReader; pool?: pg.Pool } | undefined, method = "POST", path = "/owner/identity-links") => {
     const res = fakeRes();
     registerBrakeRoute(res, method, path);
-    const hook = await routeBrake(brake, res, IDENTITY);
+    const hook = await routeBrake(brake, res, IDENTITY, asOwner); // eieren: kroken setter markøren, og håndterer-bremsen skal fjerne den igjen fra avslaget
     const out = await brakeExpandingAction(brake, res, IDENTITY, "link");
     return { res, hook, out };
   };
@@ -324,7 +326,7 @@ describe("SECFIX4 F1b brakeExpandingAction: håndterer-bremse for en handling so
   it("uten avslag beholdes markøren (forhåndsvisning/tilbakekall/liste virker og bærer kill_switch)", async () => {
     const res = fakeRes();
     registerBrakeRoute(res, "POST", "/owner/identity-links");
-    await routeBrake({ killSwitch: reader("on") }, res, IDENTITY);
+    await routeBrake({ killSwitch: reader("on") }, res, IDENTITY, asOwner);
     expect(withBrakeMarker(res, { ok: true })).toEqual({ ok: true, kill_switch: "active" });
   });
 
@@ -349,6 +351,109 @@ describe("SECFIX4 F1b brakeExpandingAction: håndterer-bremse for en handling so
     expect(calls.n).toBe(0);
     expect((await brakeExpandingAction({ killSwitch: reader("on") }, fakeRes(), IDENTITY, "link"))?.body.reason).toBe("kill_switch_active");
     expect(refusedLogs().at(-1)?.["route"]).toBe("POST (uregistrert)#link");
+  });
+});
+
+describe("SECFIX4 F7: kill_switch-markøren er kun for eieren (porten er ApiDeps.ownerGate; ingen identitet eller ingen port gir ingen markør)", () => {
+  let logSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined); });
+  afterEach(() => { logSpy.mockRestore(); });
+
+  type Gate = (identity: IdentityContext) => boolean;
+  const CONFIG_ROUTE = "/vision/cameras/register";
+  const EFFECT_ROUTE = "/vision/capture/request";
+  const DELEGATED = { ...IDENTITY, delegation_id: "del-1" } as unknown as IdentityContext;
+  const OTHER_PERSON = { ...IDENTITY, person_id: "p-2" } as unknown as IdentityContext;
+  const OTHER_DEVICE = { ...IDENTITY, person_id: "p-2", device_id: "d-2" } as unknown as IdentityContext;
+  /** Som den ekte porten (`resolveAuthorityMode(...) === "SOVEREIGN"`): eier-personen og INGEN delegasjon. */
+  const strictOwner: Gate = (identity) => identity.person_id === "p-1" && identity.delegation_id === undefined;
+
+  const configCall = async (state: "on" | "throws" | "off", identity: IdentityContext | undefined, gate: Gate | undefined) => {
+    const res = fakeRes();
+    registerBrakeRoute(res, "POST", CONFIG_ROUTE);
+    const out = await routeBrake({ killSwitch: reader(state) }, res, identity, gate);
+    return { out, body: withBrakeMarker(res, { ok: true }) as unknown };
+  };
+
+  it("eieren får markøren (active når bremsen er på, unreadable når den ikke kan leses, ingen når den er av), og porten kalles med forespørselens EGEN identitet kun når det finnes noe å merke", async () => {
+    const seen: IdentityContext[] = [];
+    const gate: Gate = (identity) => { seen.push(identity); return strictOwner(identity); };
+    expect((await configCall("on", IDENTITY, gate)).body).toEqual({ ok: true, kill_switch: "active" });
+    expect((await configCall("throws", IDENTITY, gate)).body).toEqual({ ok: true, kill_switch: "unreadable" });
+    expect((await configCall("off", IDENTITY, gate)).body).toEqual({ ok: true });
+    expect(seen).toEqual([IDENTITY, IDENTITY]);
+    expect(seen[0]).toBe(IDENTITY);
+  });
+
+  it("ikke-eier, delegert og en annen persons enhet får INGEN markør (ruten virker likevel: ingen nekt, og svaret er det samme objektet)", async () => {
+    for (const [name, identity] of [["annen person", OTHER_PERSON], ["delegert", DELEGATED], ["annen persons enhet", OTHER_DEVICE]] as const) {
+      for (const state of ["on", "throws"] as const) {
+        const call = await configCall(state, identity, strictOwner);
+        expect(call.out, `${name} ${state}: ruten nektes ikke`).toBeUndefined();
+        expect(call.body, `${name} ${state}: ingen markør`).toEqual({ ok: true });
+        expect(Object.keys(call.body as object), `${name} ${state}`).toEqual(["ok"]);
+      }
+    }
+    const res = fakeRes();
+    registerBrakeRoute(res, "POST", CONFIG_ROUTE);
+    await routeBrake({ killSwitch: reader("on") }, res, OTHER_PERSON, strictOwner);
+    const body = { ok: true };
+    expect(withBrakeMarker(res, body)).toBe(body);
+  });
+
+  it("ingen identitet, ingen port, en port som kaster og en port som ikke svarer nøyaktig true gir INGEN markør og ingen kast (fail closed), og porten kalles ikke uten identitet", async () => {
+    const spy = vi.fn(strictOwner);
+    const noIdentity = await configCall("on", undefined, spy);
+    expect(noIdentity.out).toBeUndefined();
+    expect(noIdentity.body).toEqual({ ok: true });
+    expect(spy).not.toHaveBeenCalled();
+    const cases: Array<[string, Gate | undefined]> = [
+      ["ingen port", undefined],
+      ["porten kaster", () => { throw new Error("gate down"); }],
+      ["porten svarer 1", (() => 1) as unknown as Gate],
+      ["porten svarer «true»", (() => "true") as unknown as Gate],
+      ["porten svarer undefined", (() => undefined) as unknown as Gate],
+      ["porten svarer false", () => false]
+    ];
+    for (const [name, gate] of cases) {
+      for (const state of ["on", "throws"] as const) {
+        const call = await configCall(state, IDENTITY, gate);
+        expect(call.out, `${name} ${state}`).toBeUndefined();
+        expect(call.body, `${name} ${state}`).toEqual({ ok: true });
+      }
+    }
+  });
+
+  it("avslaget på en effekt-rute er UENDRET for alle (eier, ikke-eier, delegert, ingen identitet, ingen port, port som kaster): ikke-eier får 503 før en eventuell 403, og porten brukes aldri på et avslag", async () => {
+    const spy = vi.fn(strictOwner);
+    const cases: Array<[string, IdentityContext | undefined, Gate | undefined]> = [
+      ["eier", IDENTITY, spy],
+      ["annen person", OTHER_PERSON, spy],
+      ["delegert", DELEGATED, spy],
+      ["ingen identitet", undefined, spy],
+      ["ingen port", OTHER_PERSON, undefined],
+      ["porten kaster", OTHER_PERSON, () => { throw new Error("gate down"); }]
+    ];
+    for (const [state, reason] of [["on", "kill_switch_active"], ["throws", "kill_switch_unreadable"]] as const) {
+      for (const [name, identity, gate] of cases) {
+        const res = fakeRes();
+        registerBrakeRoute(res, "POST", EFFECT_ROUTE);
+        const out = await routeBrake({ killSwitch: reader(state) }, res, identity, gate);
+        expect(out, `${name} ${state}`).toEqual({ status: 503, body: { error: "effect_blocked", reason, request_id: "req-1" } });
+        expect(Object.keys(out?.body ?? {}).sort(), `${name} ${state}`).toEqual(["error", "reason", "request_id"]);
+        expect(withBrakeMarker(res, out?.body), `${name} ${state}: avslaget har aldri markør`).toEqual(out?.body);
+      }
+    }
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("stopp-, lese- og styrte ruter får aldri markør, heller ikke for eieren (kun config-ruter merkes)", async () => {
+    for (const path of ["/vision/cameras/remove", "/vision/status", "/tasks/submit", "/webhooks/stripe", "/session/authorize"]) {
+      const res = fakeRes();
+      registerBrakeRoute(res, "POST", path);
+      await routeBrake({ killSwitch: reader("on") }, res, IDENTITY, strictOwner);
+      expect(withBrakeMarker(res, { ok: true }), path).toEqual({ ok: true });
+    }
   });
 });
 

@@ -121,7 +121,8 @@ describe("SECFIX4 F4: rutebremsen (routeBrake/brakeExpandingAction) har samme fr
   it("config-rute og en lesing som aldri svarer: ruten virker og svaret får kill_switch: unreadable", async () => {
     const res = fakeRes();
     registerBrakeRoute(res, "POST", "/incidents/create");
-    expect(await within(500, routeBrake({ killSwitch: never(), readTimeoutMs: DEADLINE_MS }, res, IDENTITY))).toBeUndefined();
+    // F7: markøren settes kun for eieren; porten er den samme som ApiDeps.ownerGate i drift.
+    expect(await within(500, routeBrake({ killSwitch: never(), readTimeoutMs: DEADLINE_MS }, res, IDENTITY, () => true))).toBeUndefined();
     expect(withBrakeMarker(res, { ok: true })).toEqual({ ok: true, kill_switch: "unreadable" });
   });
 

@@ -280,4 +280,21 @@ describe("SECFIX4 F1 E: bremsen PÅ - rene konfig-ruter i familien (lister, hend
     expect(again.status).toBe(200);
     expect(Object.keys(again.body)).not.toContain("kill_switch");
   });
+
+  it("F7: et medlem som ikke er eieren får de samme rutene til å virke med bremsen PÅ, men svaret har INGEN kill_switch-nøkkel (markøren er kun for eieren); ulesbar bryter gir heller ingen markør", async () => {
+    await setBrake(true);
+    const list = await post("/personal/family/list/create", "adult", { name: "Voksenliste" });
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    expect(Object.keys(list.body)).not.toContain("kill_switch");
+    const event = await post("/personal/family/event/create", "adult", { title: "Frokost", starts_at: "2026-12-21T08:00:00.000Z", ends_at: "2026-12-21T09:00:00.000Z" });
+    expect(event.status, JSON.stringify(event.body)).toBe(200);
+    expect(Object.keys(event.body)).not.toContain("kill_switch");
+    const viaUnreadable = await post("/personal/family/list/create", "adult", { name: "Voksenliste to" }, urlUnreadable);
+    expect(viaUnreadable.status, JSON.stringify(viaUnreadable.body)).toBe(200);
+    expect(Object.keys(viaUnreadable.body)).not.toContain("kill_switch");
+    // samme rute, samme bremse, eieren: markøren er der
+    const owner = await post("/personal/family/list/create", "owner", { name: "Eierliste" });
+    expect(owner.body["kill_switch"]).toBe("active");
+    await setBrake(false);
+  });
 });

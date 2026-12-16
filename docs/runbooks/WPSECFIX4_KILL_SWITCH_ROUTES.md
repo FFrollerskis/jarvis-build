@@ -19,14 +19,14 @@ Verktøykall fra oppgavene nektes av Policy Gateway, men modellkall og sandkasse
 | Planlagte kjøringer i api-prosessen | `effect`-kjøringene hoppes over med logglinjen `sweep_skipped_kill_switch` | WIRED | `underBrake` i `apps/api/src/main.ts` og `apps/api/src/comms-wiring.ts` (svar-sveipet) |
 | Worker-containeren (`worker-main.ts`) | drain-løkke, vakthund, kostnadsvarsler | **DEFERRED** (`SECFIX4b`) | IKKE bremset her: køen tømmes hvert 2. sekund uten bremse; verktøykall nektes av Policy Gateway, resten er IKKE verifisert stoppet (§7) |
 | Vakt | vakttest feller en skrive-rute eller en jobb som mangler i registeret, og feller en `effect`-jobb uten `underBrake` | WIRED (CI-port) | `apps/api/test/secfix4-register-guard.test.ts` (NAIV kildeskanning: fanger en uaktsom endring, ikke en bevisst omgåelse) |
-| Flater | `kill_switch`-feltet i `config`-svar er et HINT slik at en flate kan kreve typet bekreftelse | **NOT_BUILT** (flaten) | ingen flate leser feltet ennå; se §7 |
+| Flater | `kill_switch`-feltet i `config`-svar (kun til eieren) er et HINT slik at en flate kan kreve typet bekreftelse | **NOT_BUILT** (flaten) | ingen flate leser feltet ennå; se §7 |
 
 ## 2. Klassene og hva som skjer når bremsen er PÅ
 
 | Klasse | Betydning | Ruter | Jobber |
 |---|---|---|---|
 | `effect` | starter jobb/opptak/utsendelse/leverandørkall utenfor databasen (eller åpner et henteoppdrag for en agent), ELLER utvider tilgang, eksponering eller fullmakt (deling, delegering, medlemskap, nye koblinger) | avvises: `503 {"error":"effect_blocked","reason":"kill_switch_active","request_id":...}` FØR noe skrives eller køes | hoppes over med logg, kjøringen regnes som fullført for dagen (se §5) |
-| `config` | ren konfig/tilstand i Jarvis (kun databasen) som IKKE utvider tilgang, eksponering eller fullmakt | virker; objektsvaret får `kill_switch: "active"` (eller `"unreadable"`) | - |
+| `config` | ren konfig/tilstand i Jarvis (kun databasen) som IKKE utvider tilgang, eksponering eller fullmakt | virker; objektsvaret får `kill_switch: "active"` (eller `"unreadable"`), men KUN når den autentiserte identiteten er eieren | - |
 | `stop` | reduserer risiko (fjerne, trekke tilbake, avslå, slette etter retensjon) | virker alltid, ingen bremseavhengighet | kjører som før |
 | `read` | leser kun | uberørt | kjører som før |
 | `guarded` | håndheves allerede nedstrøms (`ToolGateway.execute`, `policy.authorize` eller egen stoppvakt); `enforced_by` i registeret peker på punktet | uberørt (ingen dobbelthåndtering) | kjører som før |
@@ -39,6 +39,7 @@ Svaret ved avvisning er bevisst klientsikkert: kun `error`, `reason` og `request
 revisjonsfeil endrer ALDRI avgjørelsen. Avvisningen skjer ETTER autentisering (ingen bremsetilstand lekker til uautentiserte) og FØR noen domeneoperasjon, så validering, lagring og køing aldri rekker å kjøre.
 
 `kill_switch`-markøren legges kun på objektsvar fra `config`-ruter (også feilsvar), aldri på lister/tall, aldri på `stop`/`read`/`guarded`, aldri med bremsen AV (svarene er da byte-like som før), og et svar som allerede har en `kill_switch`-nøkkel overstyres aldri.
+Markøren settes KUN når den autentiserte identiteten er eieren, med samme eier-port som `owner_required` (`ApiDeps.ownerGate`): en ikke-eier, en delegert identitet, en annen persons enhet, en forespørsel uten identitet og en drift uten eier-port får aldri markøren, selv om ruten virker likevel. Er portens svar ikke nøyaktig `true` eller kaster den, regnes identiteten som ikke-eier. Avvisningen av `effect`-ruter er uendret og lik for alle.
 
 ## 3. Rutene (alle er POST) - rute, klasse, oppførsel
 
@@ -157,7 +158,7 @@ Jobber der klassen alene kan villede, med det som faktisk skjer:
 Disse trinnene er IKKE kjørt av noen. De bruker kun eierens vanlige kontroll og lesing av containerloggen; ingen verdier skal limes inn i chat.
 1. Slå bremsen PÅ med eierens vanlige kontroll (`/executive/mutate`, handling `activate_kill_switch`, med en begrunnelse). Forventet: 200.
 2. Prøv en `effect`-rute som ufarlig test (krever `JARVIS_VISION_ENABLED=on`; ellers finnes `/vision/*` ikke og ruten gir 404): `/vision/capture/request` skal gi 503 `effect_blocked` (`kill_switch_active`), og `vision_capture_requests` skal ikke få en ny rad.
-3. En `config`-rute (f.eks. `/vision/cameras/update`) skal fortsatt virke og svaret skal ha `kill_switch: "active"`; en `stop`-rute og `/session/authorize` skal virke.
+3. En `config`-rute (f.eks. `/vision/cameras/update`) skal fortsatt virke og svaret skal ha `kill_switch: "active"` når kallet gjøres med eierens egen sesjon; en `stop`-rute og `/session/authorize` skal virke.
 4. Les api-loggen: `effect_route_refused_kill_switch` for avvisningen; med `JARVIS_API_DRAINS_EXECUTIVE=true` kommer `sweep_skipped_kill_switch` med `job: "executive-drain"` innen et par sekunder (deretter høyst hvert 15. minutt).
 5. Slå bremsen AV (`deactivate_kill_switch`, selvgjenoppretting virker under bremsen). Forventet: 200, `effect`-ruten virker igjen og `kill_switch`-feltet er borte.
 6. Daglige sveip: sjekk `sweep_skipped_kill_switch` for jobbnavnet i loggen ved neste planlagte tid mens bremsen er på (en reell sveiptid kan ikke fremprovoseres uten å endre klokkeslett-variablene `JARVIS_*_HOUR`). Etterpå skal selvdiagnosen (`scheduled_jobs`) og kontrollsentrenes jobbvisning vise jobben som hoppet over av nødbremsen (ikke som «fullført» og ikke som feil), og raden i `scheduler_state` skal ha `last_error = 'skipped_kill_switch'`.
@@ -178,7 +179,7 @@ Disse trinnene er IKKE kjørt av noen. De bruker kun eierens vanlige kontroll og
 | innrullering av ny enhet (`exempt`) | **TVIL, eierens beslutning** | den utvider hvilke enheter som kan få en sesjon, men en eier som har mistet enheten må kunne komme inn igjen mens bremsen er på; står som `exempt` med `why` til eieren har bestemt |
 | `/recovery/*` i klasse `exempt` | **TVIL, eierens beslutning** | strengeste regel («tvil er `effect`») ville avvise dem; da kan eieren utestenges mens bremsen er på. Står som `exempt` med `why` til eieren har bestemt |
 | `kill_switch`-feltet i flater | **NOT_BUILT** | ingen flate (nettleser/app) leser feltet og krever typet bekreftelse ennå |
-| en autentisert ikke-eier | merknad | mens bremsen er på får en autentisert ikke-eier 503 `effect_blocked` på en `effect`-rute i stedet for 403 `owner_required` (bremsen leses etter autentisering, før eierportene) |
+| en autentisert ikke-eier | merknad | mens bremsen er på får en autentisert ikke-eier 503 `effect_blocked` på en `effect`-rute i stedet for 403 `owner_required` (bremsen leses etter autentisering, før eierportene). En ikke-eier får aldri `kill_switch`-markøren på en `config`-rute (ikke heller i et 403-svar); markøren er kun for eieren |
 | taksonomien | merknad | registeret bruker 7 klasser; briefen bad om 3 (`effect`/`config`/`stop`). De fire ekstra (`read`, `guarded`, `inbound`, `exempt`) hindrer at ruter som allerede er dekket nedstrøms blir dobbelhåndtert, og er eierens å godkjenne |
 
 ## 8. Tilbakerulling
@@ -192,14 +193,14 @@ Et ønske om at en hoppet daglig sveip skal tas igjen etter frigjøring er en se
 | Test | Hva den viser | Kommando (fra repo-roten) |
 |---|---|---|
 | `apps/api/test/secfix4-register-guard.test.ts` | hver skrive-rute/jobb i kilden står i registeret; hver `effect`-jobb har `underBrake`; `main.ts` og `comms-wiring.ts` kobler bryteren | `pnpm exec vitest run apps/api/test/secfix4-register-guard.test.ts` |
-| `apps/api/test/secfix4-brake-unit.test.ts` | parser, beslutningstabell, fail closed, markør, `underBrake` | samme mønster |
+| `apps/api/test/secfix4-brake-unit.test.ts` | parser, beslutningstabell, fail closed, markør (kun til eieren), `underBrake` | samme mønster |
 | `apps/api/test/secfix4-brake-deadline.test.ts` | fristen på lesingen: en lesing som aldri svarer gir `unreadable` (503 / hoppet kjøring) etter fristen; raske svar er uendret; et sent svar endrer ingenting; ingen hengende tidtaker; ugyldig frist faller tilbake til 3 sekunder | samme mønster |
 | `modules/tool-gateway/test/secfix4-scheduler-skip.test.ts` | en daglig kjøring som returnerer `{ skipped: "kill_switch" }` avsluttes med markøren (fake pool); kun det nøyaktige utfallet gir markør; feil og vanlig kjøring er uendret | samme mønster |
 | `modules/tool-gateway/test/secfix4-scheduler-skip-db.test.ts` | ekte Postgres: hoppet dag har `completed_at` + markør og kalles ikke på nytt; kjørt dag har tom `last_error`; helse-leseren viser `skipped` og aldri feil | samme mønster (DB) |
 | `apps/api/test/secfix4-scheduler-skip-readers.test.ts` | selvdiagnosen (`scheduled_jobs`) viser hoppede jobber som DEGRADED uten å kalle det en feil | samme mønster |
 | `apps/api/test/secfix4-scheduler-skip-control-center.test.ts` | kontrollsentrenes jobbvisning (ekte Postgres): hoppet dag er advarsel, «sist fullført» er den siste vanlige fullføringen, markøren er ikke en feil | samme mønster (DB) |
 | `modules/incidents/test/secfix4-scheduler-skip-producer.test.ts` | en hoppet dag løser aldri en åpen hendelse om en jobb som ga opp | samme mønster |
-| `apps/api/test/secfix4-effect-routes.test.ts` | per `effect`-rute: bremsen PÅ/ulesbar/manglende kobling gir 503 uten bivirkning; bremsen AV gir uendret svar; lesing per forespørsel | samme mønster |
+| `apps/api/test/secfix4-effect-routes.test.ts` | per `effect`-rute: bremsen PÅ/ulesbar/manglende kobling gir 503 uten bivirkning; bremsen AV gir uendret svar; lesing per forespørsel; markøren kun til eieren (ikke-eier og drift uten eier-port får ingen) | samme mønster |
 | `apps/api/test/secfix4-vision-capture-db.test.ts` | ekte Postgres og ekte `KillSwitch`: ingen rad i `vision_capture_requests` med bremsen på | samme mønster (DB) |
 | `apps/api/test/secfix4-family-brake-db.test.ts` | ekte Postgres, ekte `FamilyService` og ekte `KillSwitch`: de seks familieutvidende rutene skriver ingen rad med bremsen på; tilbaketrekking og lesing virker | samme mønster (DB) |
 | `apps/api/test/secfix4-multiplexed-brake.test.ts` | de to rutene med flere handlinger på én sti: bare `link`/`provision` avvises; `preview`/`revoke`/`list` virker; fail closed uten kobling eller ved lesefeil | samme mønster |

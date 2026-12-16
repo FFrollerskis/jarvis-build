@@ -638,7 +638,8 @@ async function resolveFromGrant(
     return { ok: false, reason: "rate_limited", responded: true };
   }
   // WP-SECFIX4: nødbremsen på rutenivå - ETTER autentisering og enhetsgrensen (ingen bremsetilstand lekker til uautentiserte), FØR noen rute har skrevet eller køet noe. `res` er påkrevd: uten den kan ruten ikke slås opp.
-  const braked = await routeBrake(deps.emergencyBrake, res, resolved.identity);
+  // Markøren på konfig-ruter settes kun for eieren (`deps.ownerGate`, samme port som `owner_required`); avslaget på effekt-ruter er det samme for alle.
+  const braked = await routeBrake(deps.emergencyBrake, res, resolved.identity, deps.ownerGate);
   if (braked !== undefined) {
     json(res, braked.status, braked.body);
     return { ok: false, reason: braked.body.reason, responded: true };

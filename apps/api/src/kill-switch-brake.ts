@@ -204,11 +204,25 @@ async function auditRefusal(brake: EmergencyBrakeDeps | undefined, identity: Ide
   }
 }
 
+/** Eier-porten (i drift `ApiDeps.ownerGate`, samme predikat som `owner_required`-portene i `server.ts`): `true` kun for den suverene eieren. */
+export type BrakeOwnerGate = (identity: IdentityContext) => boolean;
+
+/** Fail closed: ingen identitet, ingen port, en port som kaster eller et svar som ikke er nøyaktig `true` er «ikke eier». */
+function isOwner(identity: IdentityContext | undefined, ownerGate: BrakeOwnerGate | undefined): boolean {
+  if (identity === undefined || ownerGate === undefined) return false;
+  try {
+    return ownerGate(identity) === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Hooken som kalles etter vellykket autentisering (og i den grant-løse dev-ruten): `undefined` = fortsett, ellers avslaget som skal sendes (503). `config`-ruter merkes (se `withBrakeMarker`) i stedet for å nektes.
+ * Hooken som kalles etter vellykket autentisering (og i den grant-løse dev-ruten): `undefined` = fortsett, ellers avslaget som skal sendes (503). `config`-ruter merkes (se `withBrakeMarker`) i stedet for å nektes, men KUN når den autentiserte
+ * identiteten er eieren (`ownerGate`): bremsetilstanden skal ikke følge med svar til andre autentiserte (ingen identitet eller ingen port gir ingen markør, og ruten virker likevel). Avslaget på effekt-ruter er det samme for alle.
  * En respons som aldri ble registrert (feilkobling) behandles som en uregistrert POST, dvs. strengeste.
  */
-export async function routeBrake(brake: EmergencyBrakeDeps | undefined, res: ServerResponse, identity?: IdentityContext): Promise<BrakeRefusal | undefined> {
+export async function routeBrake(brake: EmergencyBrakeDeps | undefined, res: ServerResponse, identity?: IdentityContext, ownerGate?: BrakeOwnerGate): Promise<BrakeRefusal | undefined> {
   const route = requestRoutes.get(res) ?? { method: "POST", path: "(uregistrert)" };
   const key = `${route.method} ${route.path}`;
   const cls = brakeRegister().routes.get(key);
@@ -217,7 +231,7 @@ export async function routeBrake(brake: EmergencyBrakeDeps | undefined, res: Ser
   const decision = decideBrake(cls, route.method, await stateOf(brake, res));
   if (decision.kind === "proceed") return undefined;
   if (decision.kind === "mark") {
-    requestMarkers.set(res, decision.state);
+    if (isOwner(identity, ownerGate)) requestMarkers.set(res, decision.state);
     return undefined;
   }
   return refusal(brake, res, identity, key, decision.reason);
@@ -247,8 +261,8 @@ export async function brakeExpandingAction(brake: EmergencyBrakeDeps | undefined
 }
 
 /**
- * Legger `kill_switch: "active" | "unreadable"` på et OBJEKTSVAR fra en config-rute mens bremsen er på (eller ikke kan leses). Alt annet (arrays, tall, avslag, stopp-/lese-ruter, bremsen AV) returneres som SAMME verdi, og et svar som
- * allerede har en `kill_switch`-nøkkel overstyres aldri.
+ * Legger `kill_switch: "active" | "unreadable"` på et OBJEKTSVAR fra en config-rute mens bremsen er på (eller ikke kan leses), og kun når `routeBrake` har funnet at den autentiserte identiteten er eieren. Alt annet (arrays, tall, avslag,
+ * stopp-/lese-ruter, bremsen AV, en ikke-eier) returneres som SAMME verdi, og et svar som allerede har en `kill_switch`-nøkkel overstyres aldri.
  */
 export function withBrakeMarker<T>(res: ServerResponse, body: T): T {
   const state = requestMarkers.get(res);
