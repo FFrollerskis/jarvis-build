@@ -168,8 +168,10 @@ export function extractCounterpartEmails(
  *   To/Cc kan settes av enhver avsender, så en ukjent avsender med en kjent kontakt i Cc fikk tidligere emnet sitt på kundens tidslinje.
  * - From som mangler eller ikke lar seg tolke (flere adresser, kontrolltegn, ukjent form) gir INGEN kandidater.
  * RESTRISIKO (dokumentert i runbooken): From er fortsatt IKKE autentisert for innkommende e-post (ingen SPF/DKIM/DMARC brukes); en forfalsket From = en kjent kontakt gir treff. Lesingen av tidslinjen er `untrusted`.
- * ANTAKELSE `NOT VERIFIED` (dokumentasjonsverter er sperret i byggemiljøet): Gmail setter etiketten SENT på meldinger kontoen selv har sendt og på ingen innkommende melding. Er antakelsen gal, er feilmodusen tapt funksjon
- * (utgående e-post føres ikke på tidslinjen), aldri svekket sikkerhet.
+ * ETIKETTEN SENT (fiksrunde 2, F8): bekreftet mot dokumentasjonen, lest 2026-12-16 (kilder og ordrette sitater i runbooken `WPSECFIX1_INFORMED_CONFIRMATION.md`, avsnitt 5): Gmail setter den automatisk på meldinger sendt med drafts.send eller messages.send
+ * (også på meldinger lagt inn med messages.insert med brukerens adresse i From, og sendt fra weben), og en klient kan ikke sette eller fjerne den. UTLEDET, ikke sitert: at `labelIds` er med i `format=full`-svaret, og at en innkommende e-post ikke får etiketten.
+ * `NOT VERIFIED` mot en ekte konto (aldri `VERIFIED`): selv-sendt, alias, «send som» og import. Mangler etiketten på noe kontoen selv sendte, er feilmodusen tapt funksjon (utgående e-post føres ikke på tidslinjen);
+ * står den på noe kontoen IKKE sendte, gjelder UT-regelen (mottakerne matcher) for akkurat den meldingen.
  */
 export function extractMatchCandidateEmails(
   message: { from?: string; to?: string; cc?: string; sent?: string },

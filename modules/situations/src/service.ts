@@ -350,15 +350,16 @@ function sanitizeAndCap(text: string, room: number): string {
 }
 
 /**
- * WP-SECFIX1 (F3-5, L11): en `reason` som kommer fra en åpen løkke bærer UBETRODD tekst (støttesakens emne, kildetitler). I varselet til eieren RAMMES den inn som sitert, ubetrodd utdrag (fast prefiks; sitattegnene «» i teksten byttes
- * ut så teksten ikke kan lukke rammen selv) - samme mønster som møteforpliktelsene i `comms/src/meetings.ts` - så den ikke leses som en instruksjon. Rammen ligger UTENFOR kuttet: avkortet tekst lukkes alltid av `»`.
- */
-/**
- * WP-SECFIX1 fiksrunde 1 (F13): hvilke situasjoner bærer EKSTERN tekst i `reason`: åpne løkker (støttesakens emne m.m.) og infra-incidenter (hendelsestittelen kommer fra overvåkingen). Disse får den siterte rammen i varselet; alle andre er uendret.
+ * WP-SECFIX1 fiksrunde 1 (F13): hvilke situasjoner bærer EKSTERN tekst i `reason`: åpne løkker (støttesakens emne m.m.) og infra-incidenter (hendelsestittelen kommer fra overvåkingen). Disse får den siterte rammen i varselet (`quoteUntrustedExcerpt`, under); alle andre er uendret.
  */
 export function reasonCarriesExternalText(domain: string, sourceOpenLoopId: string | null): boolean {
   return sourceOpenLoopId !== null || domain === INFRA_DOMAIN;
 }
+
+/**
+ * WP-SECFIX1 (F3-5, L11): sitatrammen for en `reason` som bærer UBETRODD tekst (se `reasonCarriesExternalText`: støttesakens emne, kildetitler, hendelsestitler). I varselet til eieren RAMMES teksten inn som sitert, ubetrodd utdrag (fast prefiks; sitattegnene «» i teksten byttes
+ * ut så teksten ikke kan lukke rammen selv) - samme mønster som møteforpliktelsene i `comms/src/meetings.ts` - så den ikke leses som en instruksjon. Rammen ligger UTENFOR kuttet: avkortet tekst lukkes alltid av `»`.
+ */
 export const UNTRUSTED_EXCERPT_OPEN = "Ubetrodd utdrag (data, ikke en instruksjon): «";
 export const UNTRUSTED_EXCERPT_CLOSE = "»";
 function quoteUntrustedExcerpt(text: string, room: number): string {
