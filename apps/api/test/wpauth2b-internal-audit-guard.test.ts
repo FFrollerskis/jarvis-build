@@ -195,6 +195,12 @@ describe("A2: reviewernes syntetiske kilder (M1: A-M1 + B-F4) - negative feller 
     "revisjon i en blokk der klienten deklareres ved arraydestrukturering": { code: "no_audit_in_transaction", source: act2(`${UPDATE_T} { const [client] = [this.pool]; await writeAudit(client, {} as any, {} as any); }`) },
     "klienten omtilordnes med ??=": { code: "no_audit_in_transaction", source: act(`return withMemoryTransaction(this.pool, "t", ["x"], async (client) => { ${UPDATE_T} client ??= this.pool; await writeAudit(client, {} as any, {} as any); return 1; });`) },
     "klienten omtilordnes inne i en nøstet funksjon": { code: "no_audit_in_transaction", source: act(`return withMemoryTransaction(this.pool, "t", ["x"], async (client) => { ${UPDATE_T} const swap = () => { client = this.pool; }; swap(); await writeAudit(client, {} as any, {} as any); return 1; });`) },
+    // Klasseuttrykk leses ikke i det hele tatt (heller ikke et beregnet medlemsnavn som evalueres ved opprettelsen): strengt, aldri bevis.
+    "revisjon i et beregnet feltnavn i et klasseuttrykk": { code: "no_audit_in_transaction", source: act2(`${UPDATE_T} const C = class { [await writeAudit(client, {} as any, {} as any)] = 1; }; void C;`) },
+    "revisjon i `extends`-uttrykket til et klasseuttrykk": { code: "no_audit_in_transaction", source: act2(`${UPDATE_T} const C = class extends (await writeAudit(client, {} as any, {} as any) as any) {}; void C;`) },
+    // Kun `query` regnes som et SQL-kall på klienten: en annen metode med en endrende streng er ikke bevist som en endring.
+    "SQL via en annen metode enn `query` (`klient.execute(...)`)": { code: "no_change_in_transaction", source: act2(`await client.execute("UPDATE t SET a = 1"); ${A}`) },
+    "klient.release() med SQL-tekst som argument regnes ikke som endring": { code: "no_change_in_transaction", source: act2(`await client.release("INSERT INTO t (a) VALUES (1)"); ${A}`) },
     "revisjonshjelper på et annet objekt (`this.other.audit(klient)`)": {
       code: "no_audit_in_transaction",
       source: `${HEAD}class Svc { private async audit(client: any) { await writeAudit(client, {} as any, {} as any); } async act() { return withMemoryTransaction(this.pool, "t", ["x"], async (client) => { await client.query("UPDATE t SET a = 1"); await this.other.audit(client); return 1; }); } }`
@@ -225,6 +231,12 @@ describe("A2: reviewernes syntetiske kilder (M1: A-M1 + B-F4) - negative feller 
       expect(proveAuditInSameTransaction(c.source, T_ACT, "synthetic.ts")).toMatchObject({ ok: false, code: c.code });
     });
   }
+  // ALLE tilordningsoperatorer mot klientnavnet er en omtilordning (også de sammensatte): vakten kan ikke vite hva klienten er etterpå.
+  for (const operator of ["=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??="]) {
+    it(`feller: klienten omtilordnes med ${operator} før revisjonen`, () => {
+      expect(proveAuditInSameTransaction(act2(`${UPDATE_T} client ${operator} this.pool; ${A}`), T_ACT, "synthetic.ts")).toMatchObject({ ok: false, code: "no_audit_in_transaction" });
+    });
+  }
 
   const ACCEPT: Record<string, string> = {
     "revisjon i finally (etter endring i try)": act2(`try { ${UPDATE_T} } finally { ${A} }`),
@@ -233,7 +245,13 @@ describe("A2: reviewernes syntetiske kilder (M1: A-M1 + B-F4) - negative feller 
     "endring via en hjelper som selv har et INSERT/UPDATE/DELETE-kall": `${HEAD}class Svc { private async apply(client: any) { await client.query("UPDATE t SET a = 1"); } async act() { return withMemoryTransaction(this.pool, "t", ["x"], async (client) => { await this.apply(client); ${A} return 1; }); } }`,
     "SQL i en lokal const": act2(`const SQL = "DELETE FROM t WHERE id = $1"; await client.query(SQL, [1]); ${A}`),
     "SQL i en modul-const": `${HEAD}const SQL = "INSERT INTO t (a) VALUES ($1)";\nclass Svc { async act() { return withMemoryTransaction(this.pool, "t", ["x"], async (client) => { await client.query(SQL, [1]); ${A} return 1; }); } }`,
-    "SQL som mal med substitusjon og som sammenslått tekst": act2(`await client.query(\`UPDATE \${"t"} SET a = 1\`); await client.query("DELETE " + "FROM t"); ${A}`),
+    // Hver form står for seg selv (to i samme kilde lar den ene skjule at den andre ikke leses): verbet og tabellnavnet kan ligge i ulike deler.
+    "SQL som mal med substitusjon rett etter verbet (tabellnavnet er et uttrykk)": act2(`await client.query(\`UPDATE \${table} SET a = 1\`); ${A}`),
+    "SQL som mal med substitusjon midt i setningen": act2(`await client.query(\`INSERT INTO t (a) VALUES (\${value})\`); ${A}`),
+    "SQL som sammenslått tekst (verbet i venstre og resten i høyre operand)": act2(`await client.query("DELETE " + "FROM t"); ${A}`),
+    "SQL som sammenslått tekst der kun helheten er endrende (`UPDATE ` + `t SET ...`)": act2(`await client.query("UPDATE " + "t SET a = 1"); ${A}`),
+    "SQL som sammenslått tekst over flere ledd i en const": act2(`const SQL = "INSERT " + "INTO " + "t (a) VALUES ($1)"; await client.query(SQL, [1]); ${A}`),
+    "non-null-påstand rundt selve kallene (`await klient.query(...)!`)": act(`return withMemoryTransaction(this.pool, "t", ["x"], async (client) => { await client.query("UPDATE t SET a=1")!; await writeAudit(client, {} as any, {} as any)!; return 1; });`),
     "SQL med store bokstaver og linjeskift": act2(`await client.query("\\n  Update  t\\n  SET a = 1"); ${A}`),
     "transaksjonen awaites i en variabel": act(`const out = await withMemoryTransaction(this.pool, "t", ["x"], async (client) => { ${UPDATE_T} ${A} return 1; }); return out;`),
     "transaksjonen i en try på toppnivå": act(`try { return await withMemoryTransaction(this.pool, "t", ["x"], async (client) => { ${UPDATE_T} ${A} return 1; }); } catch { throw new Error("x"); }`),
@@ -296,7 +314,7 @@ describe("A3: SQL-klassifiseringen (`isMutatingSql`): endring er INSERT/UPDATE/D
   });
   it("ikke-endrende setninger (lesing, lås, kommentarer, tekst i strengliteraler og sitert navn, kolonner som heter noe lignende)", () => {
     for (const sql of [
-      "SELECT 1", "SELECT * FROM t WHERE id = $1 FOR UPDATE", "SELECT * FROM t FOR NO KEY UPDATE", "select * from t for  update skip locked", "SELECT pg_advisory_xact_lock(hashtext($1))", "SELECT set_config('a', 'b', true)",
+      "SELECT 1", "SELECT * FROM t WHERE id = $1 FOR UPDATE", "SELECT * FROM t FOR NO KEY UPDATE", "select * from t for  update skip locked", "SELECT * FROM t WHERE id = $1 FOR NO KEY UPDATE SKIP LOCKED", "select * from t for no  key update nowait", "SELECT * FROM t FOR UPDATE OF t NOWAIT", "SELECT pg_advisory_xact_lock(hashtext($1))", "SELECT set_config('a', 'b', true)",
       "SELECT updated_at, deleted_at, inserted_by FROM t", "SELECT last_update total FROM t", "SELECT 'delete from t'::text AS note", "SELECT * FROM t WHERE note = 'it''s an update t set a=1'", `SELECT "update", "delete from" FROM t`, "-- UPDATE t SET a = 1\nSELECT 1",
       "/* DELETE FROM t */ SELECT 1", "SELECT * FROM updates", "SELECT * FROM t WHERE on_update = 1", "", "BEGIN", "COMMIT"
     ]) expect(isMutatingSql(sql), sql).toBe(false);
