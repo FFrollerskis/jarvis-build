@@ -36,7 +36,8 @@
       "005_rls.sql",
       "078_tenant_scope_fk_identity.sql",
       "079_tenant_scope_fk_money.sql",
-      "080_tenant_scope_fk_rest.sql"
+      "080_tenant_scope_fk_rest.sql",
+      "290_trigger_function_search_path.sql"
     ],
     "services": [
       "db-bootstrap",
