@@ -239,6 +239,26 @@ describe("SECFIX4 routeBrake: per forespørsel, aldri en prosess-cache", () => {
     expect(withBrakeMarker(fakeRes(), { ok: true })).toEqual({ ok: true });
   });
 
+  it("config-rute uten emergencyBrake-kobling: ingen nekt og INGEN markør (svarene er byte-like som før); kun effekt- og uregistrerte ruter feiler lukket uten kobling", async () => {
+    const res = fakeRes();
+    registerBrakeRoute(res, "POST", "/vision/cameras/register");
+    expect(await routeBrake(undefined, res)).toBeUndefined();
+    const body = { ok: true };
+    expect(withBrakeMarker(res, body)).toBe(body);
+  });
+
+  it("markøren overstyrer aldri et svar som allerede har en kill_switch-nøkkel (også en eksplisitt tom verdi)", async () => {
+    const on = await attempt("POST", "/vision/cameras/register", { killSwitch: reader("on") });
+    expect(withBrakeMarker(on.res, { ok: true, kill_switch: "eget" })).toEqual({ ok: true, kill_switch: "eget" });
+    expect(withBrakeMarker(on.res, { ok: true, kill_switch: null })).toEqual({ ok: true, kill_switch: null });
+  });
+
+  it("en forespørsel uten kjent metode (registrert som undefined) regnes som skriving: effect-ruten nektes med bremsen på", async () => {
+    const res = fakeRes();
+    registerBrakeRoute(res, undefined, "/vision/capture/request");
+    expect((await routeBrake({ killSwitch: reader("on") }, res))?.body.reason).toBe("kill_switch_active");
+  });
+
   it("request_id følger x-request-id-headeren (ellers «unknown»)", async () => {
     const res = fakeRes(null);
     registerBrakeRoute(res, "POST", "/vision/capture/request");

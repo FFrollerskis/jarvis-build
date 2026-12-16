@@ -170,7 +170,7 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
   const has = (src: string, re: RegExp): boolean => re.test(src);
 
   it("main.ts gir ApiDeps en emergencyBrake med den DELTE durable bryteren (samme killSwitch som gatewayen)", () => {
-    expect(has(code("apps/api/src/main.ts"), /emergencyBrake\s*:\s*\{\s*killSwitch\b/), "main.ts: emergencyBrake: { killSwitch, ... } i ApiDeps").toBe(true);
+    expect(has(code("apps/api/src/main.ts"), /emergencyBrake\s*:\s*\{\s*killSwitch\s*[,}]/), "main.ts: emergencyBrake: { killSwitch, ... } i ApiDeps (selve instansen, ikke en stand-in)").toBe(true);
   });
 
   it("main.ts gir kommunikasjonskjøretiden den DELTE bryteren (uten den har svar-sveipet ingen bremse å lese og hopper alltid over)", () => {
@@ -185,8 +185,9 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     const main = code("apps/api/src/main.ts");
     const jobs = REGISTER.jobs.filter((j) => j.class === "effect" && j.file === "apps/api/src/main.ts").map((j) => j.job);
     expect(jobs.length).toBe(10);
-    for (const job of jobs) expect(has(main, new RegExp(`underBrake\\(\\s*[A-Za-z_.]+\\s*,\\s*"${job}"`)), `main.ts: underBrake(..., "${job}", ...)`).toBe(true);
-    expect(has(code("apps/api/src/comms-wiring.ts"), /underBrake\(\s*[A-Za-z_.]+\s*,\s*"comms-reply-sweep"/), "comms-wiring.ts: underBrake(..., comms-reply-sweep)").toBe(true);
+    // Første argument er NØYAKTIG den delte bryteren (ikke `undefined` eller en lokal stand-in som ville gjort omslutningen til en null-operasjon eller en alltid-hopp)
+    for (const job of jobs) expect(has(main, new RegExp(`underBrake\\(\\s*killSwitch\\s*,\\s*"${job}"`)), `main.ts: underBrake(killSwitch, "${job}", ...)`).toBe(true);
+    expect(has(code("apps/api/src/comms-wiring.ts"), /underBrake\(\s*input\.killSwitch\s*,\s*"comms-reply-sweep"/), "comms-wiring.ts: underBrake(input.killSwitch, comms-reply-sweep)").toBe(true);
   });
 
   it("server.ts: ALLE resolveFromGrant-kall sender res (ellers kan bremsen omgås), og funksjonen kaller routeBrake etter vellykket verifisering", () => {
@@ -200,6 +201,13 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     expect(start, "resolveFromGrant finnes").toBeGreaterThan(0);
     expect(has(body, /routeBrake\(/), "server.ts: resolveFromGrant kaller routeBrake").toBe(true);
     expect(body.indexOf("routeBrake("), "routeBrake kommer ETTER verifisering av grant").toBeGreaterThan(body.indexOf("grants.verify("));
+  });
+
+  it("server.ts: createApiServer leser og validerer registeret ved oppstart (en ugyldig eller manglende fil stopper her, aldri midt i en forespørsel)", () => {
+    const server = code("apps/api/src/server.ts");
+    const start = server.indexOf("export function createApiServer(");
+    expect(start, "createApiServer finnes").toBeGreaterThan(0);
+    expect(has(server.slice(start, start + 300), /brakeRegister\(\)/), "server.ts: brakeRegister() helt først i createApiServer").toBe(true);
   });
 
   it("server.ts: forespørselens rutenøkkel registreres i createServer-løkken, json() legger på markøren, og den grant-løse dev-ruten /worker/tick har sin egen bremsesjekk", () => {

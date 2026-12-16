@@ -1,0 +1,152 @@
+# WP-SECFIX4 - nødbrems (kill switch) på rutenivå og for planlagte kjøringer i api-prosessen
+
+**Status: BYGGET OG KOBLET (`WIRED`) i api-prosessen, IKKE VERIFISERT (`NOT VERIFIED`) på eierens NAS/host.** Alt under er testet mot embedded Postgres og mot den EKTE `apps/api/src/main.ts` startet som egen prosess (flyttest, se §9);
+ingen produksjonskjøring, ingen ekte leverandørkall og ingen ekte enhet er brukt. Ingen nye flagg, ingen migrasjon, ingen ny avhengighet. Hva som IKKE er dekket står i §7 (`DEFERRED`/`PARTIAL`).
+
+## 1. Hva var hullet, og hva er bygget
+
+Policy Gateway nekter alt (unntatt selvgjenoppretting) mens den durable kill switchen er på (`SECURITY_MODEL.md` §8) - men bare for kall som GÅR gjennom `ToolGateway`/`policy.authorize`. Skrive-ruter og planlagte kjøringer som går rett til et domene
+så aldri bremsen. Dette arbeidet gir dem den SAMME bremsen (samme durable kilde, `owner_control_state`, lest per forespørsel/kjøring, aldri en cache).
+
+| Del | Kapabilitet | Status | Merknad |
+|---|---|---|---|
+| Register | `config/security/kill-switch-routes.json`: HVER skrive-rute (POST/PUT/PATCH/DELETE) og HVER planlagt kjøring i api-prosessen med nøyaktig én klasse | WIRED | 134 ruter, 45 jobber; leses og valideres ved oppstart (ugyldig/manglende fil stopper oppstarten: `kill_switch_register_invalid`) |
+| Rutebrems | `effect`-ruter avvises med 503 FØR noe skrives eller køes; `config`-ruter virker og bærer `kill_switch` i svaret; `stop`-ruter virker alltid | WIRED | `apps/api/src/kill-switch-brake.ts`, krokene i `apps/api/src/server.ts` (`resolveFromGrant` og dev-ruten `/worker/tick`) |
+| Fail closed | bryteren kan ikke leses (feil, ugyldig svar) eller er ikke koblet inn: `effect` nektes (`kill_switch_unreadable`), planlagte `effect`-kjøringer hoppes over | WIRED | tvil er alltid `effect`; en skrive-rute som mangler i registeret behandles som `effect` |
+| Planlagte kjøringer | `effect`-kjøringene hoppes over med logglinjen `sweep_skipped_kill_switch` | WIRED | `underBrake` i `apps/api/src/main.ts` og `apps/api/src/comms-wiring.ts` (svar-sveipet) |
+| Vakt | vakttest feller en skrive-rute eller en jobb som mangler i registeret, og feller en `effect`-jobb uten `underBrake` | WIRED (CI-port) | `apps/api/test/secfix4-register-guard.test.ts` (NAIV kildeskanning: fanger en uaktsom endring, ikke en bevisst omgåelse) |
+| Flater | `kill_switch`-feltet i `config`-svar er et HINT slik at en flate kan kreve typet bekreftelse | **NOT_BUILT** (flaten) | ingen flate leser feltet ennå; se §7 |
+
+## 2. Klassene og hva som skjer når bremsen er PÅ
+
+| Klasse | Betydning | Ruter | Jobber |
+|---|---|---|---|
+| `effect` | starter jobb/opptak/utsendelse/leverandørkall utenfor databasen (eller åpner et henteoppdrag for en agent) | avvises: `503 {"error":"effect_blocked","reason":"kill_switch_active","request_id":...}` FØR noe skrives eller køes | hoppes over med logg, kjøringen regnes som fullført for dagen (se §5) |
+| `config` | ren konfig/tilstand i Jarvis (kun databasen) | virker; objektsvaret får `kill_switch: "active"` (eller `"unreadable"`) | - |
+| `stop` | reduserer risiko (fjerne, trekke tilbake, avslå, slette etter retensjon) | virker alltid, ingen bremseavhengighet | kjører som før |
+| `read` | leser kun | uberørt | kjører som før |
+| `guarded` | håndheves allerede nedstrøms (`ToolGateway.execute`, `policy.authorize` eller egen stoppvakt); `enforced_by` i registeret peker på punktet | uberørt (ingen dobbelthåndtering) | kjører som før |
+| `inbound` | leverandørsignert innkommende hendelse (webhook), passivt inntak | svaret endres aldri av bremsen | - |
+| `exempt` | MÅ virke under bremsen for at eieren ikke skal bli utestengt eller overvåkingen slukkes; `why` er obligatorisk | uberørt | kjører som før |
+
+Svaret ved avvisning er bevisst klientsikkert: kun `error`, `reason` og `request_id` (aldri intern tilstand). En avvist forespørsel revideres best-effort (`tool.denied`/`DENY`, `tool_id` `api_route`, handling `<METODE> <sti>`); en
+revisjonsfeil endrer ALDRI avgjørelsen. Avvisningen skjer ETTER autentisering (ingen bremsetilstand lekker til uautentiserte) og FØR noen domeneoperasjon, så validering, lagring og køing aldri rekker å kjøre.
+
+`kill_switch`-markøren legges kun på objektsvar fra `config`-ruter (også feilsvar), aldri på lister/tall, aldri på `stop`/`read`/`guarded`, aldri med bremsen AV (svarene er da byte-like som før), og et svar som allerede har en `kill_switch`-nøkkel overstyres aldri.
+
+## 3. Rutene (alle er POST) - rute, klasse, oppførsel
+
+Registeret er fasit (`config/security/kill-switch-routes.json`, `why` per rute). Under står hver rute på sin klasse; vakttesten `apps/api/test/secfix4-runbook-sync.test.ts` feller at denne listen og registeret går fra hverandre.
+
+### 3.1 `effect` (4): avvises med 503 mens bremsen er på
+
+| Rute | Hvorfor `effect` | Mens bremsen er PÅ |
+|---|---|---|
+| `/vision/capture/request` | åpner et opptaksoppdrag (rad i `vision_capture_requests`) som en enhet henter og utfører | 503 `effect_blocked`; ingen rad skrives, ingen oppdrag finnes for enheten |
+| `/vision/capture/pending` | enhetens hentepunkt for opptaksoppdrag | 503; ingen oppdrag leveres til enheten (køen er frosset) |
+| `/vision/capture/upload` | lagrer bildet og sender det til modellen (klassifisering) | 503; ingenting lagres, ingen modellkall |
+| `/worker/tick` | KUN dev (`enableDevRoutes`): kjører køen én runde uten grant | 503; køen røres ikke (rutesjekken kjører uten grant) |
+
+### 3.2 `config` (25): virker, svaret bærer `kill_switch`
+
+`/owner/business-tenants`, `/owner/identity-links`, `/incidents/create`, `/incidents/evidence/add`, `/incidents/diagnosis/create`, `/vision/cameras/register`, `/vision/cameras/update`, `/vision/retention/set`,
+`/situations/signals/subscriptions/subscribe`, `/situations/signals/subscriptions/set-enabled`, `/situations/signals/quiet-bypass`, `/situations/signals/feedback`, `/situations/signals/rule-tuning/reset`,
+`/tool-ledger/resolve`, `/personal/health/ingest`, `/personal/family/bootstrap`, `/personal/family/invite`, `/personal/family/invitation/accept`, `/personal/family/data-tenant`, `/personal/family/share/grant`,
+`/personal/family/delegation/grant`, `/personal/family/list/create`, `/personal/family/list/item/add`, `/personal/family/list/item/done`, `/personal/family/event/create`.
+Rutene som UTVIDER eksponering eller fullmakt (`/personal/family/share/grant`, `/personal/family/delegation/grant`, `/owner/identity-links`) er de en flate bør kreve typet bekreftelse for når `kill_switch` er satt.
+
+### 3.3 `stop` (9): virker alltid
+
+`/vision/cameras/remove`, `/situations/signals/subscriptions/remove`, `/personal/family/invitation/revoke`, `/personal/family/invitation/decline`, `/personal/family/member/remove`, `/personal/family/leave`,
+`/personal/family/share/revoke`, `/personal/family/delegation/revoke`, `/personal/family/event/cancel`.
+
+### 3.4 `exempt` (9): virker alltid, `why` i registeret
+
+`/session/authorize`, `/voice/session/authorize`, `/devices/challenge`, `/devices/register`, `/session/switch-org` (utestenger eieren hvis de nektes: forutsetning for å få en sesjon og slå bremsen av), og
+`/recovery/request`, `/recovery/confirm`, `/recovery/cancel`, `/recovery/contact/cancel` (gjenoppretting av tapt enhet; **TVIL**, se §7: varselet er en utsendelse over uavhengige alarmkanaler, men å nekte det utestenger eieren).
+
+### 3.5 `inbound` (9): svaret endres aldri
+
+`/webhooks/stripe`, `/webhooks/vipps`, `/webhooks/neonomics`, `/webhooks/wallester`, `/webhooks/product-usage`, `/webhooks/comms/slack`, `/webhooks/comms/meta`, `/webhooks/comms/twilio`, `/webhooks/comms/telnyx`.
+
+### 3.6 `guarded` (31): bremsen håndheves allerede nedstrøms
+
+`/chat`, `/runrate/maintenance`, `/owner-controls/connector-credentials`, `/owner/memory-data`, `/confirmations`, `/finance/actions`, `/memory/proposals`, `/executive/mutate` (inkl. å slå bremsen av/på: selvgjenoppretting virker under bremsen),
+`/governance/mutate`, `/tasks/submit`, `/comms/action`, `/tools/critical-demo`, `/incidents/transition`, `/deployments/ingest/github`, `/incidents/evidence/acquire_logs`, `/incidents/repair`, `/infra/execution/mutate`,
+`/infra/cloud/mutate`, `/growth/mutate`, `/growth/experiments`, `/infra/recovery/attempt`, `/infra/pause`, `/infra/resume`, `/infra/degrade`, `/personal/actions/mutate`, `/personal/actions/reconcile`,
+`/personal/dav/list`, `/personal/dav/get`, `/personal/dav/create`, `/personal/dav/update`, `/personal/dav/delete`.
+
+### 3.7 `read` (47): uberørt
+
+`/chat/jobs`, `/brief`, `/executive/query`, `/control/centers`, `/control/center`, `/runrate/query`, `/value/query`, `/infra/overview`, `/governance/query`, `/comms/preview`, `/incidents/get`, `/incidents/list`,
+`/incidents/correlate`, `/incidents/correlate/db`, `/incidents/diagnosis/list`, `/infra/execution/get`, `/infra/cloud/read`, `/growth/read`, `/growth/writes/list`, `/observability/docker/status`, `/infra/status`,
+`/vision/cameras/list`, `/vision/status`, `/vision/last-seen`, `/vision/inventory`, `/vision/retention/get`, `/situations/signals/subscriptions/list`, `/situations/signals/status`, `/situations/signals/log`,
+`/situations/signals/assessments`, `/situations/signals/simulate`, `/situations/signals/rule-tuning`, `/tool-ledger/queue`, `/personal/actions/preview`, `/personal/actions/read`, `/personal/actions/list`,
+`/personal/finance/read`, `/personal/family/topology`, `/personal/family/circle`, `/personal/family/invitations`, `/personal/family/shares`, `/personal/family/shared/read`, `/personal/family/delegations`,
+`/personal/family/lists`, `/personal/family/list/items`, `/personal/family/events`, `/personal/dav/collections`.
+
+## 4. Planlagte kjøringer i api-prosessen (45)
+
+En `effect`-kjøring går via `underBrake(killSwitch, "<jobb>", ...)`: bremsen leses ved HVER kjøring; PÅ eller ulesbar = kjøringen hoppes over (ingen leverandørkall, ingen skriving), kallet fullfører normalt og én logglinje navngir jobben:
+`{"msg":"sweep_skipped_kill_switch","job":"<jobb>","reason":"kill_switch_active"|"kill_switch_unreadable"}`. Samme konvensjon som `sweep_skipped_owner_pause` (en bevisst pause er ikke en feil, gir ingen eskalering og ingen nytt forsøk).
+
+| Klasse | Jobber |
+|---|---|
+| `effect` (11) | `stripe-payment-sync`, `vipps-payment-sync`, `neonomics-sweep`, `wallester-sweep`, `finance-reconcile-sweep` (leverandørkall uten bremsereferanse før), `memory-retention-sweep`, `memory-reembed-sweep`, `memory-reembed-boot-kick` (modell-/embeddingkall), `evolution-radar-sweep` (eksterne kilder), `executive-drain` (kun med `JARVIS_API_DRAINS_EXECUTIVE=true`; intervall 2 s, loggen dempes til høyst hvert 15. minutt), `comms-reply-sweep` (åpne oppfølginger uten gateway) |
+| `guarded` (10) | `daily-brief`, `business-weekly-brief`, `situation-sweep`, `business-events-sync`, `conversation-graph-sync`, `support-inbox-sync`, `connector-health-sweep`, `follow-up-push`, `telegram-command-poller`, `situation-signals` |
+| `config` (10) | `finance-spend-integrity-sweep`, `business-open-loop-sweep`, `business-scoring-recalc`, `growth-action-recommendation-sweep`, `memory-resensitize-sweep`, `memory-profile-sweep`, `tool-ledger-reconcile`, `chat-job-delivery-sweep`, `incident-producers`, `connections-event-queue` |
+| `stop` (8) | `location-retention-sweep`, `health-retention-sweep`, `vision-retention-sweep`, `vision-maintenance-sweep`, `operational-retention-sweep`, `policy-decision-retention-sweep`, `vision-light-maintenance`, `comms-retention-sweep` |
+| `exempt` (5) | `uptime-heartbeat`, `worker-registry-heartbeat`, `recovery-sweep`, `security-events-outbox`, `claude-budget-alerts` (stillhet er alarmen, så de må fortsette) |
+| `read` (1) | `device-registry-refresh` |
+
+**Kjent begrensning (bevisst):** en daglig sveip som hoppes over fullfører dagen (`scheduler_state.completed_at` settes, `last_error` er tom) og tas IKKE igjen etter at bremsen er slått av før neste planlagte dag.
+`executive-drain` og `comms-reply-sweep` tar derimot igjen ved neste tikk (køen og de idempotente oppfølgingene ligger der fortsatt).
+Den samme konvensjonen gjelder `sweep_skipped_owner_pause`; å legge til en gjentakelse ved frigjøring er et eget valg for eieren (§8).
+
+## 5. Slik holdes registeret riktig (ny rute eller jobb)
+
+1. Legg ruten/jobben i `config/security/kill-switch-routes.json` med nøyaktig én klasse og en kort `why`. **Tvil er `effect`.** `guarded` krever `enforced_by` (punktet som faktisk nekter med bremsen på). En `effect`-jobb krever `"gate": "underBrake"` og et `underBrake(killSwitch, "<jobb>", ...)`-kall.
+2. Legg ruten på samme klasse i listen i §3 (eller jobben i §4): `secfix4-runbook-sync.test.ts` feller avvik.
+3. En `effect`-rute får en rad i `apps/api/test/secfix4-effect-routes.test.ts` (rød probe: bremsen PÅ gir 503 og ingen bivirkning; bremsen AV gir uendret svar).
+4. En skrive-rute som mangler i registeret avvises av bremsen (fail closed) OG feller `secfix4-register-guard.test.ts`. Registeret er en kildeskanning (naiv): en rute bygget dynamisk fra en variabel fanges ikke - hold rutenavn som bokstavelige strenger.
+
+## 6. Slik verifiserer eieren på NAS-en (NOT VERIFIED - utføres av eieren; kun testdata, ingen ekte opptak/utsendelse)
+
+Disse trinnene er IKKE kjørt av noen. De bruker kun eierens vanlige kontroll og lesing av containerloggen; ingen verdier skal limes inn i chat.
+1. Slå bremsen PÅ med eierens vanlige kontroll (`/executive/mutate`, handling `activate_kill_switch`, med en begrunnelse). Forventet: 200.
+2. Prøv en `effect`-rute som ufarlig test (krever `JARVIS_VISION_ENABLED=on`; ellers finnes `/vision/*` ikke og ruten gir 404): `/vision/capture/request` skal gi 503 `effect_blocked` (`kill_switch_active`), og `vision_capture_requests` skal ikke få en ny rad.
+3. En `config`-rute (f.eks. `/vision/cameras/update`) skal fortsatt virke og svaret skal ha `kill_switch: "active"`; en `stop`-rute og `/session/authorize` skal virke.
+4. Les api-loggen: `effect_route_refused_kill_switch` for avvisningen; med `JARVIS_API_DRAINS_EXECUTIVE=true` kommer `sweep_skipped_kill_switch` med `job: "executive-drain"` innen et par sekunder (deretter høyst hvert 15. minutt).
+5. Slå bremsen AV (`deactivate_kill_switch`, selvgjenoppretting virker under bremsen). Forventet: 200, `effect`-ruten virker igjen og `kill_switch`-feltet er borte.
+6. Daglige sveip: sjekk `sweep_skipped_kill_switch` for jobbnavnet i loggen ved neste planlagte tid mens bremsen er på (en reell sveiptid kan ikke fremprovoseres uten å endre klokkeslett-variablene `JARVIS_*_HOUR`).
+
+## 7. Kjente hull og tvil (DEFERRED / PARTIAL / TVIL)
+
+| Hull | Status | Merknad |
+|---|---|---|
+| `apps/api/src/worker-main.ts` (egen prosess: drain-løkke, vakthund, kostnadsvarsler) | **DEFERRED** | utenfor denne pakken (api-rutene og api-prosessens kjøringer); forslag til egen pakke i rapporten |
+| `/chat` selve modellkallet | **PARTIAL** | alle VERKTØYKALL går gjennom gatewayen og nektes; samtalen er med vilje ikke bremset (eieren må kunne snakke med Jarvis for å slå bremsen av) |
+| webhook-utløste leverandørhentinger (`inbound`) | **PARTIAL** | selve mottaket er passivt og endres aldri; en henting som en webhook måtte utløse er ikke kartlagt i denne pakken |
+| `evolution-radar-sweep` og `memory-reembed-boot-kick` | **PARTIAL (bevis)** | `underBrake` er koblet og låst av vakttest + enhetstest; flyttesten viser hopp-loggen for de syv daglige jobbene og `executive-drain`, ikke for disse to (radaren krever konfigurerte kilder, oppstartskicket en ikke-lokal embedding-modell) |
+| `/recovery/*` i klasse `exempt` | **TVIL, eierens beslutning** | strengeste regel («tvil er `effect`») ville avvise dem; da kan eieren utestenges mens bremsen er på. Står som `exempt` med `why` til eieren har bestemt |
+| `kill_switch`-feltet i flater | **NOT_BUILT** | ingen flate (nettleser/app) leser feltet og krever typet bekreftelse ennå |
+| en autentisert ikke-eier | merknad | mens bremsen er på får en autentisert ikke-eier 503 `effect_blocked` på en `effect`-rute i stedet for 403 `owner_required` (bremsen leses etter autentisering, før eierportene) |
+| taksonomien | merknad | registeret bruker 7 klasser; briefen bad om 3 (`effect`/`config`/`stop`). De fire ekstra (`read`, `guarded`, `inbound`, `exempt`) hindrer at ruter som allerede er dekket nedstrøms blir dobbelhåndtert, og er eierens å godkjenne |
+
+## 8. Tilbakerulling
+
+Ingen flagg (bevisst: en bremse som kan slås av med en miljøvariabel er ikke en bremse). Tilbakerulling = revertér pakkens commits; registerfilen leses kun av `apps/api/src/kill-switch-brake.ts`.
+Operativt: `config/` MÅ være med i api-imaget (`COPY config ./config` i `infra/local/api.Dockerfile`); mangler `config/security/kill-switch-routes.json`, stopper api-prosessen ved oppstart med `kill_switch_register_invalid` (fail closed, aldri midt i en forespørsel).
+Et ønske om at en hoppet daglig sveip skal tas igjen etter frigjøring er en separat endring (forslag i rapporten).
+
+## 9. Tester og kommandoer (databasetester kun som OS-brukeren `postgres`, maks 2 arbeidere)
+
+| Test | Hva den viser | Kommando (fra repo-roten) |
+|---|---|---|
+| `apps/api/test/secfix4-register-guard.test.ts` | hver skrive-rute/jobb i kilden står i registeret; hver `effect`-jobb har `underBrake`; `main.ts` og `comms-wiring.ts` kobler bryteren | `pnpm exec vitest run apps/api/test/secfix4-register-guard.test.ts` |
+| `apps/api/test/secfix4-brake-unit.test.ts` | parser, beslutningstabell, fail closed, markør, `underBrake` | samme mønster |
+| `apps/api/test/secfix4-effect-routes.test.ts` | per `effect`-rute: bremsen PÅ/ulesbar/manglende kobling gir 503 uten bivirkning; bremsen AV gir uendret svar; lesing per forespørsel | samme mønster |
+| `apps/api/test/secfix4-vision-capture-db.test.ts` | ekte Postgres og ekte `KillSwitch`: ingen rad i `vision_capture_requests` med bremsen på | samme mønster (DB) |
+| `apps/api/test/secfix4-reply-sweep-brake.test.ts` | svar-sveipet lager ingen oppfølging med bremsen på | samme mønster |
+| `apps/api/test/secfix4-flow-composition.test.ts` | den EKTE `main.ts` som prosess: eieren slår bremsen på via den ekte ruten; opptak avvises; køen er frosset; daglige effektjobber og `executive-drain` hopper over med logg; frigjøring tar igjen | samme mønster (DB, tar ca. 2-3 minutter) |
+| `apps/api/test/secfix4-runbook-sync.test.ts` | denne siden og registeret er enige om hver rute og jobb | samme mønster |
