@@ -1,6 +1,7 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import pg from "pg";
+import { deviceKeyDigestFromPem, signDeviceProof } from "@jarvis/contracts";
 import {
   ChannelSessionAuthority, DeviceEnrollmentService, DeviceService, DeviceTrustService, createEnrollmentTicket, trustObservationFailureCount, type DeviceAuthorityDeps
 } from "@jarvis/core";
@@ -50,8 +51,8 @@ async function world(): Promise<World> {
 
 /** Enhetsbeviset `authorizing` gir for en innrulling av `target` med en ny nøkkel. */
 function vouchRequest(w: World, devices: DeviceService, authorizing: string, signWith: KeyObject, target: string, newPem: string) {
-  const challenge = devices.issueChallenge(authorizing);
-  const signature = sign(null, Buffer.from(challenge, "utf8"), signWith).toString("base64");
+  const challenge = devices.issueChallenge(authorizing, "enroll");
+  const signature = signDeviceProof(signWith, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(newPem) });
   return { tenant_id: w.org.tenant, person_id: w.cast.person, device: { device_id: target, public_key_pem: newPem }, enrollment: { kind: "device_proof" as const, authorizing_device_id: authorizing, challenge, signature } };
 }
 const keyOf = async (deviceId: string): Promise<string | null> => (await admin.query("SELECT public_key_pem FROM devices WHERE device_id = $1", [deviceId])).rows[0]?.public_key_pem ?? null;

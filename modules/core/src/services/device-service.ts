@@ -8,6 +8,8 @@ import { TrustAuditDedupe, postureEvidenceAggSql, trustCheck } from "./device-tr
 import { USABLE_MEMBERSHIP_SQL } from "./identity-service.ts";
 // N-H1 (fiks-runde 2): egen importlinje (ikke i kontraktimporten over), så en stablet gren som utvider den linjen flettes uten konflikt
 import { isNewDeviceId } from "@jarvis/contracts";
+// WP-SECFIX2 (F1-5): egen importlinje for formålsbindingen av enhetsbeviset (ÉN delt meldingsbygger i kontraktene, ingen kopi her)
+import { buildDeviceProofMessage, isDeviceProofPurpose, type DeviceProofPurpose } from "@jarvis/contracts";
 
 /**
  * D-131b (uavhengig arkitektkontroll av PR #79, HEAD 72c4d0e - TOCTOU-funn):
@@ -74,6 +76,23 @@ export class ChallengeLimitError extends Error {
   }
 }
 
+/** WP-SECFIX2 (F1-5): kastes av `issueChallenge()` når formålet mangler eller ikke er i det lukkede settet - en challenge uten formål utstedes aldri (ruten avviser det med 400 før den kommer hit; dette er forsvar i dybden for alle andre kallere). */
+export class DeviceProofPurposeError extends Error {
+  constructor() {
+    super("device_proof_purpose_invalid");
+    this.name = "DeviceProofPurposeError";
+  }
+}
+
+/**
+ * WP-SECFIX2 (F1-5): hva forbrukeren av et enhetsbevis oppgir at beviset er til. `purpose` MÅ være det samme formålet challengen ble utstedt for (`/session/authorize` = `session`, `/voice/session/authorize` = `voice_session`,
+ * innrullering med enhetsbevis = `enroll`). For `enroll` er `enrolled_key_sha256` SHA-256 (SPKI DER) av nøkkelen som skal innrulleres, og signaturen må være laget over nettopp den.
+ */
+export interface DeviceProofBinding {
+  readonly purpose: DeviceProofPurpose;
+  readonly enrolled_key_sha256?: string;
+}
+
 /** Øvre grenser for utestående (ikke-forbrukte, ikke-utløpte) nonces. Minnet er aldri ubegrenset. */
 const MAX_OUTSTANDING_CHALLENGES = 5_000;
 const MAX_OUTSTANDING_CHALLENGES_PER_DEVICE = 10;
@@ -123,7 +142,8 @@ function resolveRegisteredKind(device: RegisterDeviceInput): { device_kind: Devi
 }
 
 export class DeviceService {
-  private readonly challenges = new Map<string, { device_id: string; expires: number }>();
+  /** WP-SECFIX2 (F1-5): `purpose` lagres sammen med challengen. En oppføring uten gyldig formål (kan ikke utstedes av denne koden; forsvar mot en eldre/feilaktig skriver) er ugyldig for ALLE forbrukere. */
+  private readonly challenges = new Map<string, { device_id: string; purpose: DeviceProofPurpose; expires: number }>();
 
   constructor(private readonly pool: pg.Pool) {}
 
@@ -276,8 +296,12 @@ export class DeviceService {
     return (result.rowCount ?? 0) > 0;
   }
 
-  /** Challenge-respons: klienten signerer en engangs-nonce med enhetsnøkkelen. */
-  issueChallenge(deviceId: string): string {
+  /**
+   * Challenge-respons: klienten signerer en engangs-nonce med enhetsnøkkelen. WP-SECFIX2 (F1-5): challengen utstedes FOR ET FORMÅL (`session`, `voice_session` eller `enroll`), som lagres sammen med den; det klienten signerer er den domeneskilte
+   * meldingen (`buildDeviceProofMessage` i kontraktene), ikke den rå strengen. Mangler formålet eller er det ukjent, utstedes ingenting (`DeviceProofPurposeError`).
+   */
+  issueChallenge(deviceId: string, purpose: DeviceProofPurpose): string {
+    if (!isDeviceProofPurpose(purpose)) throw new DeviceProofPurposeError();
     const now = Date.now();
     // Utløpte nonces ryddes FØR grensen sjekkes - ellers ville en rolig periode
     // etter et flom-forsøk fortsatt vært avvist.
@@ -299,7 +323,7 @@ export class DeviceService {
       throw new ChallengeLimitError("global");
     }
     const challenge = `chal-${randomUUID()}`;
-    this.challenges.set(challenge, { device_id: deviceId, expires: now + CHALLENGE_TTL_MS });
+    this.challenges.set(challenge, { device_id: deviceId, purpose, expires: now + CHALLENGE_TTL_MS });
     return challenge;
   }
 
@@ -323,12 +347,17 @@ export class DeviceService {
    * eier. Uten den svarer metoden kun på «holder noen den private nøkkelen til
    * enhet X?», og en kaller som holder sin EGEN registrerte enhetsnøkkel kunne
    * derfor bevise enheten mens den påsto en ANNEN persons `person_id`.
+   *
+   * WP-SECFIX2 (F1-5): `binding` er FORBRUKERENS formål (og for `enroll` nøkkelavtrykket). Challengen forbrukes ved første forsøk fra riktig enhet, og den er kun gyldig for formålet den ble utstedt for: et annet formål (eller en
+   * oppføring uten gyldig lagret formål) gir `null` og brenner challengen. Det som verifiseres er den domeneskilte meldingen (`buildDeviceProofMessage`), aldri den rå strengen: en signatur over bare challengen (gammelt format) er ugyldig.
+   * `binding` står FØR `personId` med vilje: et gammelt kall `(tenant, device, challenge, signature, person)` kompilerer ikke og gir ved kjøring `null` (aldri en stille aksept).
    */
   async verifyChallenge(
     tenantId: string,
     deviceId: string,
     challenge: string,
     signatureB64: string,
+    binding: DeviceProofBinding,
     personId?: string
   ): Promise<string | null> {
     const pending = this.challenges.get(challenge);
@@ -336,12 +365,22 @@ export class DeviceService {
       return null;
     }
     this.challenges.delete(challenge); // engangs - replay av challenge er umulig
+    // F1-5: formålet er bestemt ved utstedelsen. Forbrukeren må oppgi det SAMME; ellers er beviset ikke til dette formålet (og er brent).
+    if (typeof binding !== "object" || binding === null || !isDeviceProofPurpose(pending.purpose) || pending.purpose !== binding.purpose) {
+      return null;
+    }
+    let message: string;
+    try {
+      message = buildDeviceProofMessage({ purpose: pending.purpose, challenge, ...(binding.enrolled_key_sha256 !== undefined ? { enrolled_key_sha256: binding.enrolled_key_sha256 } : {}) });
+    } catch {
+      return null; // en melding som ikke kan bygges entydig (feil nøkkelavtrykk for formålet) er et ugyldig bevis
+    }
     const proven = await this.publicKeyFromDb(tenantId, deviceId, personId);
     if (!proven) {
       return null;
     }
     try {
-      const ok = verify(null, Buffer.from(challenge, "utf8"), proven.key, Buffer.from(signatureB64, "base64"));
+      const ok = verify(null, Buffer.from(message, "utf8"), proven.key, Buffer.from(signatureB64, "base64"));
       return ok ? proven.fingerprint : null;
     } catch {
       return null;

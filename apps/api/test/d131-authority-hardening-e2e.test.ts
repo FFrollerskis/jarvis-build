@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ import {
   runMigrations
 } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
-import type { IdentityContext } from "@jarvis/contracts";
+import { deviceKeyDigestFromPem, signDeviceProof, type DeviceProofPurpose, type IdentityContext } from "@jarvis/contracts";
 import { createApiServer } from "../src/server.ts";
 
 /**
@@ -168,10 +168,11 @@ async function post(path: string, body: unknown): Promise<{ status: number; body
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
-async function proofFor(deviceId: string, pair: KeyPair): Promise<{ challenge: string; signature: string }> {
-  const { body } = await post("/devices/challenge", { device_id: deviceId });
+/** WP-SECFIX2 (F1-5): beviset er bundet til formålet (standard `session`) og, for `enroll`, til SHA-256 av nøkkelen som innrulleres (`deviceKeyDigestFromPem`). */
+async function proofFor(deviceId: string, pair: KeyPair, purpose: DeviceProofPurpose = "session", enrolledKeySha256?: string): Promise<{ challenge: string; signature: string }> {
+  const { body } = await post("/devices/challenge", { device_id: deviceId, purpose });
   const challenge = body["challenge"] as string;
-  return { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), pair.privateKey).toString("base64") };
+  return { challenge, signature: signDeviceProof(pair.privateKey, { purpose, challenge, ...(enrolledKeySha256 !== undefined ? { enrolled_key_sha256: enrolledKeySha256 } : {}) }) };
 }
 
 interface Grant { grant_token: string; session_id: string; device_id: string; channel: string; memory_space: string }
@@ -463,7 +464,7 @@ describe("D (funn 2): innrullering og nøkkelrotasjon krever eksplisitt eier-/bo
       device: { device_id: "d131-enroll", kind: "web", public_key_pem: pem(keys.rotateNew) },
       enrollment: {
         kind: "device_proof", authorizing_device_id: "d131-enroll",
-        ...(await proofFor("d131-enroll", keys.enroll))
+        ...(await proofFor("d131-enroll", keys.enroll, "enroll", deviceKeyDigestFromPem(pem(keys.rotateNew))))
       }
     });
     expect(rotation.status, JSON.stringify(rotation.body)).toBe(200);

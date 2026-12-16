@@ -1,11 +1,11 @@
-import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { signApproval, type ApprovalPayload, type IdentityContext, type JsonValue, type SignedApproval } from "@jarvis/contracts";
+import { signApproval, signDeviceProof, type ApprovalPayload, type IdentityContext, type JsonValue, type SignedApproval } from "@jarvis/contracts";
 import { DeviceService, FakePushAdapter, PgApprovalStore, PgDeviceRegistry, SessionService, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
@@ -99,18 +99,19 @@ describe("Enhetsidentitet: registrering + DB-basert godkjenningsverifisering", (
   });
 
   it("challenge-respons: gyldig signatur bevises; replay og feil nøkkel avvises", async () => {
-    const challenge = devices.issueChallenge("watch-tobias");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), watchKeys.privateKey).toString("base64");
+    const binding = { purpose: "session" } as const;
+    const challenge = devices.issueChallenge("watch-tobias", "session");
+    const signature = signDeviceProof(watchKeys.privateKey, { purpose: "session", challenge });
     // D-131b: `verifyChallenge()` returnerer nå fingerprinten av nøkkelen som
     // FAKTISK verifiserte (ikke lenger en bar boolean) - se device-service.ts.
-    const proven = await devices.verifyChallenge("tenant-a", "watch-tobias", challenge, signature);
+    const proven = await devices.verifyChallenge("tenant-a", "watch-tobias", challenge, signature, binding);
     expect(proven).not.toBeNull();
     expect(proven).toMatch(/^[0-9a-f]{64}$/);
     // engangs: samme challenge igjen => null
-    expect(await devices.verifyChallenge("tenant-a", "watch-tobias", challenge, signature)).toBeNull();
-    const challenge2 = devices.issueChallenge("watch-tobias");
-    const badSig = sign(null, Buffer.from(challenge2, "utf8"), rogueKeys.privateKey).toString("base64");
-    expect(await devices.verifyChallenge("tenant-a", "watch-tobias", challenge2, badSig)).toBeNull();
+    expect(await devices.verifyChallenge("tenant-a", "watch-tobias", challenge, signature, binding)).toBeNull();
+    const challenge2 = devices.issueChallenge("watch-tobias", "session");
+    const badSig = signDeviceProof(rogueKeys.privateKey, { purpose: "session", challenge: challenge2 });
+    expect(await devices.verifyChallenge("tenant-a", "watch-tobias", challenge2, badSig, binding)).toBeNull();
   });
 });
 

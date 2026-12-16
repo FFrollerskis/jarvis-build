@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import {
   SessionGrantService, SessionService, createPool, runMigrations
 } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { signDeviceProof } from "@jarvis/contracts";
 import type { ToolGateway } from "@jarvis/tool-gateway";
 import { createApiServer } from "../src/server.ts";
 
@@ -97,9 +98,9 @@ async function post(path: string, body: unknown): Promise<{ status: number; body
 }
 
 async function validGrant(): Promise<string> {
-  const challengeRes = await post("/devices/challenge", { device_id: DEVICE });
+  const challengeRes = await post("/devices/challenge", { device_id: DEVICE, purpose: "session" });
   const challenge = challengeRes.body["challenge"] as string;
-  const signature = sign(null, Buffer.from(challenge, "utf8"), keys.privateKey).toString("base64");
+  const signature = signDeviceProof(keys.privateKey, { purpose: "session", challenge });
   const authRes = await post("/session/authorize", {
     channel: "web", person_id: OWNER, tenant_id: TENANT_A, device_id: DEVICE, memory_space: "personal", device_proof: { challenge, signature }
   });

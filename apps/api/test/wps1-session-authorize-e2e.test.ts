@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { DeviceKind } from "@jarvis/contracts";
+import { deviceKeyDigestFromPem, signDeviceProof, type DeviceKind } from "@jarvis/contracts";
 import {
   ChannelSessionAuthority, ContextBuilder, DeviceEnrollmentService, DeviceService, IdentityService, MessageStore, SessionGrantService, SessionService, VoiceSessionAuthority,
   createEnrollmentTicket, createPool, runMigrations, type ChannelBindingMode
@@ -105,11 +105,13 @@ async function postJson(h: Harness, path: string, body: unknown): Promise<{ stat
 }
 
 async function authorize(h: Harness, deviceId: string, channel: string, path = "/session/authorize"): Promise<{ status: number; body: Record<string, unknown> }> {
-  const issued = await postJson(h, "/devices/challenge", { device_id: deviceId });
+  // WP-SECFIX2 (F1-5): beviset er bundet til formålet: `voice_session` for taleruten, ellers `session`.
+  const purpose = path === "/voice/session/authorize" ? "voice_session" : "session";
+  const issued = await postJson(h, "/devices/challenge", { device_id: deviceId, purpose });
   const challenge = issued.body["challenge"];
   if (typeof challenge !== "string") throw new Error(`challenge_failed:${issued.status}:${JSON.stringify(issued.body)}`);
   const k = keys.get(deviceId) as ReturnType<typeof generateKeyPairSync>;
-  const evidence = { person_id: PERSON, tenant_id: TENANT, device_id: deviceId, memory_space: "personal", device_proof: { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), k.privateKey).toString("base64") } };
+  const evidence = { person_id: PERSON, tenant_id: TENANT, device_id: deviceId, memory_space: "personal", device_proof: { challenge, signature: signDeviceProof(k.privateKey, { purpose, challenge }) } };
   return postJson(h, path, path === "/voice/session/authorize" ? evidence : { channel, ...evidence });
 }
 
@@ -223,22 +225,23 @@ describe("C: innrulling over HTTP - billetten bærer typen, klienten kan ikke ve
     const smuggled = await postJson(h, "/devices/register", { tenant_id: TENANT, person_id: PERSON, device: { device_id: "x-smug", device_kind: "iphone", public_key_pem: pem(key) }, enrollment: { kind: "enrollment_ticket", ticket: "t" } });
     expect(smuggled.status).toBe(400);
 
-    const proof = async (hh: Harness, authorizing: string) => {
-      const { challenge } = (await postJson(hh, "/devices/challenge", { device_id: authorizing })).body as { challenge: string };
+    // WP-SECFIX2 (F1-5): innrullingsbeviset er bundet til formålet `enroll` OG til nøkkelen som innrulleres.
+    const proof = async (hh: Harness, authorizing: string, enrolled: ReturnType<typeof generateKeyPairSync>) => {
+      const { challenge } = (await postJson(hh, "/devices/challenge", { device_id: authorizing, purpose: "enroll" })).body as { challenge: string };
       const k = keys.get(authorizing) as ReturnType<typeof generateKeyPairSync>;
-      return { kind: "device_proof", authorizing_device_id: authorizing, challenge, signature: sign(null, Buffer.from(challenge, "utf8"), k.privateKey).toString("base64") };
+      return { kind: "device_proof", authorizing_device_id: authorizing, challenge, signature: signDeviceProof(k.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(pem(enrolled)) }) };
     };
     const attackerKey = generateKeyPairSync("ed25519");
-    const denied = await register(h, "x-iphone", attackerKey, await proof(h, "x-watch"));
+    const denied = await register(h, "x-iphone", attackerKey, await proof(h, "x-watch", attackerKey));
     expect(denied).toEqual({ status: 403, body: { ok: false, reason: "authorizing_device_kind_not_allowed" } });
     expect((await adminPool.query("SELECT public_key_pem FROM devices WHERE device_id = 'x-iphone'")).rows[0].public_key_pem.trim()).toBe(pem(keys.get("x-iphone") as ReturnType<typeof generateKeyPairSync>).trim());
   });
 
   it("A-L2 (fiks-runde 1) over HTTP: en Watch kan ikke re-nøkle en nøkkelløs seed-rad (C6), og en `legacy_label`-nettleser kan ikke re-nøkle en VERIFISERT iPhone (C8): enforce gir 403, observe tillater og reviderer", async () => {
-    const proof = async (hh: Harness, authorizing: string) => {
-      const { challenge } = (await postJson(hh, "/devices/challenge", { device_id: authorizing })).body as { challenge: string };
+    const proof = async (hh: Harness, authorizing: string, enrolled: ReturnType<typeof generateKeyPairSync>) => {
+      const { challenge } = (await postJson(hh, "/devices/challenge", { device_id: authorizing, purpose: "enroll" })).body as { challenge: string };
       const k = keys.get(authorizing) as ReturnType<typeof generateKeyPairSync>;
-      return { kind: "device_proof", authorizing_device_id: authorizing, challenge, signature: sign(null, Buffer.from(challenge, "utf8"), k.privateKey).toString("base64") };
+      return { kind: "device_proof", authorizing_device_id: authorizing, challenge, signature: signDeviceProof(k.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(pem(enrolled)) }) };
     };
     const insert = (deviceId: string, kind: DeviceKind, source: string, keyless: boolean): Promise<unknown> => {
       const k = generateKeyPairSync("ed25519");
@@ -255,16 +258,16 @@ describe("C: innrulling over HTTP - billetten bærer typen, klienten kan ikke ve
     await insert("x-phone-verified", "iphone", "enrollment_ticket", false);
     const attackerKey = generateKeyPairSync("ed25519");
     const enforce = harness.enforce;
-    expect(await register(enforce, "x-seed-core", attackerKey, await proof(enforce, "x-watch"))).toEqual(forbidden);
+    expect(await register(enforce, "x-seed-core", attackerKey, await proof(enforce, "x-watch", attackerKey))).toEqual(forbidden);
     expect(await keyOf("x-seed-core")).toBeNull();
     const phoneKey = await keyOf("x-phone-verified");
-    expect(await register(enforce, "x-phone-verified", attackerKey, await proof(enforce, "x-legacyweb"))).toEqual(forbidden);
+    expect(await register(enforce, "x-phone-verified", attackerKey, await proof(enforce, "x-legacyweb", attackerKey))).toEqual(forbidden);
     expect(await keyOf("x-phone-verified")).toBe(phoneKey);
 
     // observe (= main-atferd): begge tillates, og revisjonen sier hvilken regel enforce ville nektet etter
     const observe = harness.observe;
-    expect((await register(observe, "x-seed-core", attackerKey, await proof(observe, "x-watch"))).status).toBe(200);
-    expect((await register(observe, "x-phone-verified", attackerKey, await proof(observe, "x-legacyweb"))).status).toBe(200);
+    expect((await register(observe, "x-seed-core", attackerKey, await proof(observe, "x-watch", attackerKey))).status).toBe(200);
+    expect((await register(observe, "x-phone-verified", attackerKey, await proof(observe, "x-legacyweb", attackerKey))).status).toBe(200);
     expect((await wouldDeny("x-seed-core"))[0]).toMatchObject({ mode: "observe", rule: "authorizer_without_step_up_channel", authorizing_device_kind: "watch", target_device_kind: "service" });
     expect((await wouldDeny("x-phone-verified"))[0]).toMatchObject({ mode: "observe", rule: "authorizer_source_unverified", authorizing_device_kind_source: "legacy_label", target_device_kind: "iphone" });
   });

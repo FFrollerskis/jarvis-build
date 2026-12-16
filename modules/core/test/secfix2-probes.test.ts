@@ -1,11 +1,11 @@
-import { createHash, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { DeviceKind, DeviceKindSource } from "@jarvis/contracts";
+import { signDeviceProof, type DeviceKind, type DeviceKindSource, type DeviceProofPurpose } from "@jarvis/contracts";
 import {
   ChannelSessionAuthority, DeviceEnrollmentService, DeviceService, IdentityService, SessionGrantService, SessionService, VoiceSessionAuthority,
   createEnrollmentTicket, createPool, runMigrations
@@ -55,16 +55,11 @@ const row = async (deviceId: string): Promise<{ public_key_pem: string | null; d
 const audits = async (deviceId: string, type: string): Promise<Array<{ decision: string | null; reason: string | null; payload: Record<string, unknown> }>> =>
   (await adminPool.query("SELECT decision, reason, payload FROM audit_events WHERE device_id = $1 AND type = $2 ORDER BY audit_id", [deviceId, type])).rows;
 
-/** Signerer en utstedt challenge med enhetens nøkkel (formatet bestemmes av `main`/fiksen; probene kaller aldri `sign` selv). */
-function proofFor(deviceId: string, purpose: string, enrolledKeySha256?: string): { challenge: string; signature: string } {
-  const challenge = (devices as unknown as { issueChallenge(id: string, purpose: string): string }).issueChallenge(deviceId, purpose);
+/** Utsteder en challenge for formålet og signerer den med enhetens nøkkel i det delte, domeneseparerte formatet (`signDeviceProof`: samme funksjon som tjener og klienter bruker). */
+function proofFor(deviceId: string, purpose: DeviceProofPurpose, enrolledKeySha256?: string): { challenge: string; signature: string } {
+  const challenge = devices.issueChallenge(deviceId, purpose);
   const k = keys.get(deviceId) as ReturnType<typeof generateKeyPairSync>;
-  return { challenge, signature: signProofMessage(k.privateKey, purpose, challenge, enrolledKeySha256) };
-}
-
-/** Eneste sted proben velger signeringsformat: `main` signerer den rå challenge-strengen. */
-function signProofMessage(privateKey: KeyObject, _purpose: string, challenge: string, _enrolledKeySha256?: string): string {
-  return sign(null, Buffer.from(challenge, "utf8"), privateKey).toString("base64");
+  return { challenge, signature: signDeviceProof(k.privateKey, { purpose, challenge, ...(enrolledKeySha256 !== undefined ? { enrolled_key_sha256: enrolledKeySha256 } : {}) }) };
 }
 
 const enrollRequest = (deviceId: string, newKey: ReturnType<typeof generateKeyPairSync>, enrollment: unknown): unknown => ({

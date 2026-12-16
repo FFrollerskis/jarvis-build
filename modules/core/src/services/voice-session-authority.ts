@@ -110,11 +110,13 @@ export class VoiceSessionAuthority {
     // 1. Proof-of-possession, bundet til person OG tenant. Dekker samtidig
     //    tilbakekalt enhet (ingen registrert nøkkel), utløpt/gjenbrukt
     //    challenge og feil signatur - alle tilstandene primitiven eksponerer.
+    //    WP-SECFIX2 (F1-5): beviset er bundet til formålet `voice_session`. Voice Gateway ser hvert bevis klienten sender og har lavere tillit enn Core; et bevis utstedt for en nettøkt eller innrullering kan derfor aldri gi en taleøkt (og omvendt).
     const proven = await this.deps.devices.verifyChallenge(
       evidence.tenant_id,
       evidence.device_id,
       evidence.device_proof.challenge,
       evidence.device_proof.signature,
+      { purpose: "voice_session" },
       evidence.person_id
     );
     if (!proven) {

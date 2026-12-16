@@ -5,6 +5,7 @@ import {
   DeviceEnrollmentRequestSchema,
   DeviceKindSchema,
   EnrollableDeviceKindSchema,
+  deviceKeyDigestFromPem,
   deviceKindFromLegacyLabel,
   deviceKindHoldsStepUpChannel,
   deviceKindSourceIsVerified,
@@ -239,11 +240,14 @@ export class DeviceEnrollmentService {
     //     videre inn i transaksjonen under, for TOCTOU-lukkingen der.
     let provenAuthorizingFingerprint: string | null = null;
     if (request.enrollment.kind === "device_proof") {
+      // WP-SECFIX2 (F1-5): beviset er bundet til formålet `enroll` OG til nøkkelen som innrulleres (SHA-256 av SPKI DER, regnet ut av tjeneren fra forespørselens egen `public_key_pem`, validert Ed25519 over). Signaturen dekker dermed nettopp denne
+      // nøkkelen: et bevis kan aldri innrullere en annen nøkkel enn den enheten selv signerte for, og et bevis utstedt for en nettøkt eller en taleøkt gir `authorizing_device_proof_invalid`.
       const proven = await this.deps.devices.verifyChallenge(
         request.tenant_id,
         request.enrollment.authorizing_device_id,
         request.enrollment.challenge,
         request.enrollment.signature,
+        { purpose: "enroll", enrolled_key_sha256: deviceKeyDigestFromPem(request.device.public_key_pem) },
         request.person_id
       );
       if (!proven) {

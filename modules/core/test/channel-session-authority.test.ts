@@ -1,11 +1,11 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { IdentityContext } from "@jarvis/contracts";
+import { signDeviceProof, type IdentityContext } from "@jarvis/contracts";
 import {
   ChannelSessionAuthority,
   DeviceService,
@@ -52,9 +52,9 @@ const pem = (keys: { publicKey: KeyObject }): string =>
   keys.publicKey.export({ type: "spki", format: "pem" }).toString();
 
 /** Et gyldig enhetsbevis for `deviceId`, signert med `key`. */
-function proof(deviceId: string, key: Parameters<typeof sign>[2]): { challenge: string; signature: string } {
-  const challenge = devices.issueChallenge(deviceId);
-  return { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), key).toString("base64") };
+function proof(deviceId: string, key: KeyObject): { challenge: string; signature: string } {
+  const challenge = devices.issueChallenge(deviceId, "session");
+  return { challenge, signature: signDeviceProof(key, { purpose: "session", challenge }) };
 }
 
 /** Registrering av tjenesteidentiteten som skriver enheter/audit i seed-fasen. */
@@ -175,8 +175,8 @@ describe("ChannelSessionAuthority: samme betrodde autoritet som D-123, generalis
     // enhet, og autoriseres via `ChannelSessionAuthority` med
     // `channel = "desktop"`. Ingen egen server-side primitiv kreves utover
     // dette - se D-64-vurderingen i sluttrapporten.
-    const challenge = devices.issueChallenge("mac-tobias");
-    const signature = sign(null, Buffer.from(challenge, "utf8"), macKeys.privateKey).toString("base64");
+    const challenge = devices.issueChallenge("mac-tobias", "session");
+    const signature = signDeviceProof(macKeys.privateKey, { purpose: "session", challenge });
 
     const result = await authority.authorize("desktop", {
       person_id: "person-tobias",

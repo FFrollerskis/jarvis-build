@@ -44,6 +44,8 @@ import { FINANCE_ACTION_ROUTE_ACTIONS, moneyActionParameters, parseFinanceAction
 import { submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
 import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";
 import { ExternalTenantInOwnerTenantsError, IdentityContextSchema, clientSafeGrantReason, orgSessionIdentityFields, type IdentityContext, type JsonValue, type StepUpBindingLiveStatus, type StepUpBindingStatus } from "@jarvis/contracts";
+// WP-SECFIX2 (F1-5): enhetsbeviset utstedes for ET formål; ruten krever det og validerer mot det lukkede settet (egen importlinje).
+import { isDeviceProofPurpose } from "@jarvis/contracts";
 import {
   FORBIDDEN_IDENTITY_BODY_KEYS, HttpError, RateLimiter, clientKey, newRequestId, readJsonBody, readRawBodyGuarded, readRawBodyLimited, webhookBodyGuardFor, type WebhookBodyReadConfig
 } from "./http-guard.ts";
@@ -1863,25 +1865,34 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
 
   if (deps.devices && req.method === "POST" && url.pathname === "/devices/challenge") {
     // Engangs-nonce for enhetsbeviset (utstedes KUN her; forbrukes av
-    // `/session/authorize`, `/voice/session/authorize` og `/devices/register`).
+    // `/session/authorize` (formål `session`), `/voice/session/authorize`
+    // (`voice_session`) og `/devices/register` (`enroll`)).
     // JARVIS-063: kroppen valideres, og `DeviceService` begrenser antall
     // utestående nonces (globalt og per enhet) - ruten kan ikke fylle minnet.
+    //
+    // WP-SECFIX2 (F1-5): kroppen er `{ device_id, purpose }` og `purpose` er
+    // OBLIGATORISK (lukket sett: session, voice_session, enroll; ellers 400).
+    // Formålet lagres sammen med nonce-en, og hver forbruker godtar kun sitt
+    // eget formål. Det klienten signerer er en domeneskilt melding
+    // (`buildDeviceProofMessage` i kontraktene), aldri den rå nonce-en.
     //
     // JARVIS-051 (remediering del 2): den gamle `/devices/challenge/verify`-
     // ruten er FJERNET. Den returnerte `auth_strength: "signed"` uten
     // sesjon/grant og var en ALTERNATIV identitetsvei ved siden av
     // `/session/authorize` (som er den eneste veien til et grant).
     const body = await readBody(req);
-    const deviceId = typeof body === "object" && body !== null && !Array.isArray(body)
-      ? (body as Record<string, unknown>)["device_id"] : undefined;
-    if (typeof body !== "object" || body === null || Array.isArray(body)
-      || Object.keys(body).some((key) => key !== "device_id")
-      || typeof deviceId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(deviceId)) {
+    const challengeBody = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
+    const deviceId = challengeBody?.["device_id"];
+    const purpose = challengeBody?.["purpose"];
+    if (challengeBody === undefined
+      || Object.keys(challengeBody).some((key) => key !== "device_id" && key !== "purpose")
+      || typeof deviceId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(deviceId)
+      || !isDeviceProofPurpose(purpose)) {
       // JARVIS-063: enhets-id har et lukket tegnsett (ingen stier/mellomrom/kontrolltegn) og maks 128 tegn.
       return json(res, 400, { error: "malformed_request", request_id: requestIdOf(res) });
     }
     try {
-      return json(res, 200, { challenge: deps.devices.issueChallenge(deviceId) });
+      return json(res, 200, { challenge: deps.devices.issueChallenge(deviceId, purpose) });
     } catch (err) {
       if (err instanceof ChallengeLimitError) {
         return json(res, 429, { error: "rate_limited", request_id: requestIdOf(res) });

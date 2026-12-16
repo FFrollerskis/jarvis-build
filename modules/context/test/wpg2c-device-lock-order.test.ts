@@ -1,10 +1,11 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { deviceKeyDigestFromPem, signDeviceProof } from "@jarvis/contracts";
 import { createPool, DeviceEnrollmentService, DeviceService, fingerprintPem, runMigrations, SessionGrantService, type DeviceEnrollmentResult } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { FamilyService, type FamilyActor } from "../src/index.ts";
@@ -122,10 +123,12 @@ function rig(): { gated: GatedDevices; enrollment: DeviceEnrollmentService } {
 
 /** En `device_proof`-forespørsel: `authorizing` signerer en ferskt utstedt utfordring og autoriserer innrullering/rotasjon av `target` med en NY nøkkel. */
 function proof(gated: GatedDevices, c: Circle, authorizing: Keyed, targetId: string): { tenant_id: string; person_id: string; device: { device_id: string; kind: string; public_key_pem: string }; enrollment: { kind: "device_proof"; authorizing_device_id: string; challenge: string; signature: string } } {
-  const challenge = gated.issueChallenge(authorizing.id);
-  const signature = sign(null, Buffer.from(challenge, "utf8"), authorizing.keys.privateKey).toString("base64");
+  // WP-SECFIX2 (F1-5): innrullingsbeviset er bundet til formålet `enroll` og til nøkkelen som innrulleres.
+  const newPem = pemOf(generateKeyPairSync("ed25519"));
+  const challenge = gated.issueChallenge(authorizing.id, "enroll");
+  const signature = signDeviceProof(authorizing.keys.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(newPem) });
   return {
-    tenant_id: c.tenant, person_id: c.adult, device: { device_id: targetId, kind: "mobile", public_key_pem: pemOf(generateKeyPairSync("ed25519")) },
+    tenant_id: c.tenant, person_id: c.adult, device: { device_id: targetId, kind: "mobile", public_key_pem: newPem },
     enrollment: { kind: "device_proof", authorizing_device_id: authorizing.id, challenge, signature }
   };
 }

@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { IdpHealthState } from "@jarvis/contracts";
+import { signDeviceProof, type IdpHealthState } from "@jarvis/contracts";
 import {
   ChannelSessionAuthority, ContextBuilder, DeviceEnrollmentService, DeviceService, IdentityService, MessageStore, OrgSessionService, SessionGrantService, SessionService, VoiceSessionAuthority,
   createPool, fingerprintPem, runMigrations
@@ -137,10 +137,12 @@ async function call(h: Harness, method: "GET" | "POST", path: string, opts: { bo
 
 /** Ekte enhetsbevis: `/devices/challenge` + signatur -> `/session/authorize` (alltid `signed`). */
 async function authorize(h: Harness, tenant: string, device: string, path = "/session/authorize"): Promise<Reply> {
-  const issued = await call(h, "POST", "/devices/challenge", { body: { device_id: device } });
+  // WP-SECFIX2 (F1-5): beviset er bundet til formålet: `voice_session` for taleruten, ellers `session`.
+  const purpose = path === "/voice/session/authorize" ? "voice_session" : "session";
+  const issued = await call(h, "POST", "/devices/challenge", { body: { device_id: device, purpose } });
   const challenge = issued.body["challenge"];
   if (typeof challenge !== "string") throw new Error(`challenge_failed:${issued.status}`);
-  const evidence = { person_id: PERSON, tenant_id: tenant, device_id: device, memory_space: "business", device_proof: { challenge, signature: sign(null, Buffer.from(challenge, "utf8"), keyPair.privateKey).toString("base64") } };
+  const evidence = { person_id: PERSON, tenant_id: tenant, device_id: device, memory_space: "business", device_proof: { challenge, signature: signDeviceProof(keyPair.privateKey, { purpose, challenge }) } };
   return call(h, "POST", path, { body: path === "/voice/session/authorize" ? evidence : { channel: "web", ...evidence } });
 }
 const tokenOf = (r: Reply): string => (r.body["grant"] as { grant_token: string }).grant_token;

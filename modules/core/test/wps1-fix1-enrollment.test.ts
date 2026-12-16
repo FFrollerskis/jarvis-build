@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { DeviceKind, DeviceKindSource, EnrollableDeviceKind } from "@jarvis/contracts";
+import { deviceKeyDigestFromPem, signDeviceProof, type DeviceKind, type DeviceKindSource, type EnrollableDeviceKind } from "@jarvis/contracts";
 import { DeviceEnrollmentService, DeviceService, SessionGrantService, createEnrollmentTicket, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 
@@ -48,10 +48,14 @@ const row = async (deviceId: string): Promise<{ kind: string; device_kind: strin
 const audits = async (deviceId: string, type: string): Promise<Array<{ decision: string | null; reason: string | null; payload: Record<string, unknown> }>> =>
   (await adminPool.query("SELECT decision, reason, payload FROM audit_events WHERE device_id = $1 AND type = $2 ORDER BY audit_id", [deviceId, type])).rows;
 
-function proofFrom(authorizingId: string): { kind: "device_proof"; authorizing_device_id: string; challenge: string; signature: string } {
-  const challenge = devices.issueChallenge(authorizingId);
-  const k = keys.get(authorizingId) as ReturnType<typeof generateKeyPairSync>;
-  return { kind: "device_proof", authorizing_device_id: authorizingId, challenge, signature: sign(null, Buffer.from(challenge, "utf8"), k.privateKey).toString("base64") };
+/** WP-SECFIX2 (F1-5): et innrullingsbevis er bundet til formålet `enroll` OG til nøkkelen som innrulleres; `request()` kaller funksjonen med SHA-256 av den innrullerte nøkkelens SPKI DER. */
+type EnrollmentFor = (enrolledKeySha256: string) => { kind: "device_proof"; authorizing_device_id: string; challenge: string; signature: string };
+function proofFrom(authorizingId: string): EnrollmentFor {
+  return (enrolledKeySha256) => {
+    const challenge = devices.issueChallenge(authorizingId, "enroll");
+    const k = keys.get(authorizingId) as ReturnType<typeof generateKeyPairSync>;
+    return { kind: "device_proof", authorizing_device_id: authorizingId, challenge, signature: signDeviceProof(k.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: enrolledKeySha256 }) };
+  };
 }
 
 async function ticketFor(kind: EnrollableDeviceKind | undefined, deviceId?: string): Promise<{ kind: "enrollment_ticket"; ticket: string }> {
@@ -62,7 +66,7 @@ async function ticketFor(kind: EnrollableDeviceKind | undefined, deviceId?: stri
 const request = (deviceId: string, key: ReturnType<typeof generateKeyPairSync>, enrollment: unknown, claim?: string): unknown => ({
   tenant_id: TENANT, person_id: PERSON,
   device: { device_id: deviceId, ...(claim !== undefined ? { kind: claim } : {}), public_key_pem: pem(key) },
-  enrollment
+  enrollment: typeof enrollment === "function" ? (enrollment as EnrollmentFor)(deviceKeyDigestFromPem(pem(key))) : enrollment
 });
 
 beforeAll(async () => {
