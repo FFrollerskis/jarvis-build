@@ -63,7 +63,11 @@ function regArgs(over: Record<string, string | null> = {}, tenant = A): string[]
   const base: Record<string, string | null> = { "--tenant": tenant, "--environment": "prod", "--mode": "organization_owned", "--connector": "slack", "--label": kit === undefined ? "acct_static" : kit.label(), "--data-class": "BUSINESS_CONFIDENTIAL" };
   return ["register", ...Object.entries({ ...base, ...over }).filter(([, v]) => v !== null).flatMap(([k, v]) => [k, v as string])];
 }
-const connIdOf = (out: string): string => (out.match(/conn_[a-z2-7]{26}/) as RegExpMatchArray)[0];
+/** Id-en til den NYE raden: «Utført: registrert conn_...». (ADVARSEL-linjene om overlapp (F1) nevner andre rader FØR denne linjen, så første conn_ i utskriften er ikke alltid den nye raden.) */
+const connIdOf = (out: string): string => {
+  const created = /Utført: registrert (conn_[a-z2-7]{26})/.exec(out);
+  return created !== null ? (created[1] as string) : (/conn_[a-z2-7]{26}/.exec(out) as RegExpExecArray)[0];
+};
 async function registerVia(over: Record<string, string | null> = {}, tenant = A): Promise<string> {
   const res = await cli([...regArgs(over, tenant), "--confirm", tenant]);
   expect(res.code, res.err + res.out).toBe(0);
@@ -107,7 +111,7 @@ describe("A: bruksfeil avvises FORAN databasen (exit 2, poolen aldri rort)", () 
     ["connection med 8 og 9 (ikke base32)", ["show", "--tenant", A, "--connection", `conn_${"8".repeat(26)}`]], ["connection med feil prefiks", ["show", "--tenant", A, "--connection", `sref_${"a".repeat(26)}`]],
     ["miljo ukjent", ["list", "--tenant", A, "--environment", "production"]], ["status ukjent", ["list", "--tenant", A, "--status", "alive"]], ["modus ukjent", ["list", "--tenant", A, "--mode", "owner"]],
     ["connector store bokstaver", ["list", "--tenant", A, "--connector", "Slack"]], ["connector for kort", ["list", "--tenant", A, "--connector", "s"]],
-    ["register: etikett med @", replace(base(), "--label", "a@b.no")], ["register: etikett store bokstaver", replace(base(), "--label", "Support")], ["register: etikett for kort", replace(base(), "--label", "a")],
+    ["register: etikett med @", replace(base(), "--label", "person@example.invalid")], ["register: etikett store bokstaver", replace(base(), "--label", "Support")], ["register: etikett for kort", replace(base(), "--label", "a")],
     ["register: etikett starter med siffer", replace(base(), "--label", "1abc")], ["register: etikett med mellomrom", replace(base(), "--label", "a b")], ["register: etikett for lang (41)", replace(base(), "--label", `a${"b".repeat(40)}`)],
     ["register: datakasse ukjent", replace(base(), "--data-class", "S9")], ["register: datakasse med smaa bokstaver", replace(base(), "--data-class", "private")],
     ["register: secret-ref feil form", [...base(), "--secret-ref", "sref_kort"]], ["register: secret-ref med connection-prefiks", [...base(), "--secret-ref", CONN]],
@@ -915,7 +919,8 @@ describe("G: les - status, list og show", () => {
 
   it("show viser raden, hendelsene og hva gatewayen avgjor NA (klasse A og B): pending, active, degraded, suspended og revoked; en annen tenant far «finnes ikke»", async () => {
     const t = await freshTenant();
-    const pending = await kit.register({ tenant_id: t });
+    // hver rad har sin EGEN connector: en tilbakekalt/suspendert rad stopper hele connectoren (deny-wins, F1), så radene ville ellers påvirket hverandre
+    const pending = await kit.register({ tenant_id: t, connector_id: "openai_images" });
     const active = await kit.active({ tenant_id: t, connector_id: "google_calendar" });
     const degraded = await kit.active({ tenant_id: t, connector_id: "google_drive" });
     await kit.registry.markDegraded(t, degraded.connection_id, "rotation_required", ACTOR);

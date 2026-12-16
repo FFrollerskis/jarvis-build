@@ -342,7 +342,12 @@ CREATE TRIGGER service_connections_update_guard
   FOR EACH ROW EXECUTE FUNCTION jarvis_service_connections_update_guard();
 
 -- Hver registrering, hvert statusskifte, hver lenking og hver verifisering MÅ ha en hendelsesrad skrevet i SAMME transaksjon (txid). Utsatt til commit, så rekkefølgen UPDATE/INSERT er likegyldig (samme mønster som 174 og org-livssyklusen, 160).
+-- SISTE ENDRING (fiks-runde 1, L4): hvert statusskifte må ha sin egen hendelse (fra, til), OG når oppdateringen er radens SLUTTTILSTAND i transaksjonen må den siste hendelsen i transaksjonen ende i NØYAKTIG den statusen: en tidligere hendelse
+-- med samme (fra, til) i samme transaksjon kan ikke dekke en senere statusendring uten egen hendelse (A -> B med hendelse, B -> A med hendelse, A -> B uten hendelse).
 CREATE FUNCTION jarvis_service_connections_requires_event() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  cur_status text;
+  last_to    text;
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NOT EXISTS (
@@ -358,6 +363,16 @@ BEGIN
      WHERE e.tenant_id = NEW.tenant_id AND e.connection_id = NEW.connection_id AND e.from_status = OLD.status AND e.to_status = NEW.status AND e.txid = txid_current()
   ) THEN
     RAISE EXCEPTION 'service_connection_status_change_without_event: %', NEW.connection_id USING ERRCODE = '23514';
+  END IF;
+  IF NEW.status IS DISTINCT FROM OLD.status THEN
+    SELECT c.status INTO cur_status FROM service_connections c WHERE c.tenant_id = NEW.tenant_id AND c.connection_id = NEW.connection_id;
+    IF NEW.status IS NOT DISTINCT FROM cur_status THEN
+      SELECT e.to_status INTO last_to FROM service_connection_events e
+       WHERE e.tenant_id = NEW.tenant_id AND e.connection_id = NEW.connection_id AND e.txid = txid_current() ORDER BY e.occurred_at DESC, e.event_id DESC LIMIT 1;
+      IF last_to IS DISTINCT FROM cur_status THEN
+        RAISE EXCEPTION 'service_connection_status_change_without_event: %', NEW.connection_id USING ERRCODE = '23514';
+      END IF;
+    END IF;
   END IF;
   IF NEW.secret_ref_id IS DISTINCT FROM OLD.secret_ref_id AND NOT EXISTS (
     SELECT 1 FROM service_connection_events e

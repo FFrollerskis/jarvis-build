@@ -240,7 +240,11 @@ CREATE TRIGGER provider_verifications_update_guard
   FOR EACH ROW EXECUTE FUNCTION jarvis_provider_verifications_update_guard();
 
 -- Hver seeding og hvert statusskifte MÅ ha en hendelsesrad (fra > til) skrevet i SAMME transaksjon (txid). Utsatt til commit (samme mønster som 174/175).
+-- SISTE ENDRING (fiks-runde 1, L4, samme regel som 175): er oppdateringen radens slutttilstand i transaksjonen, må den siste hendelsen i transaksjonen ende i NØYAKTIG den statusen (en tidligere hendelse med samme (fra, til) dekker ikke en senere endring uten egen hendelse).
 CREATE FUNCTION jarvis_provider_verifications_requires_event() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  cur_status text;
+  last_to    text;
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NOT EXISTS (
@@ -254,6 +258,18 @@ BEGIN
      WHERE e.tenant_id = NEW.tenant_id AND e.verification_id = NEW.verification_id AND e.from_status = OLD.status AND e.to_status = NEW.status AND e.txid = txid_current()
   ) THEN
     RAISE EXCEPTION 'provider_verification_status_change_without_event: %', NEW.verification_id USING ERRCODE = '23514';
+  END IF;
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.status IS DISTINCT FROM OLD.status THEN
+      SELECT v.status INTO cur_status FROM provider_verifications v WHERE v.tenant_id = NEW.tenant_id AND v.verification_id = NEW.verification_id;
+      IF NEW.status IS NOT DISTINCT FROM cur_status THEN
+        SELECT e.to_status INTO last_to FROM provider_verification_events e
+         WHERE e.tenant_id = NEW.tenant_id AND e.verification_id = NEW.verification_id AND e.txid = txid_current() ORDER BY e.occurred_at DESC, e.event_id DESC LIMIT 1;
+        IF last_to IS DISTINCT FROM cur_status THEN
+          RAISE EXCEPTION 'provider_verification_status_change_without_event: %', NEW.verification_id USING ERRCODE = '23514';
+        END IF;
+      END IF;
+    END IF;
   END IF;
   RETURN NULL;
 END

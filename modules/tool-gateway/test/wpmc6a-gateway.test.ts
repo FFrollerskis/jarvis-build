@@ -409,7 +409,10 @@ describe("F: klasse C/D: kontrollen kjøres på nytt rett før leverandørkallet
     expect(notifier.sent).toEqual([]);
     expect(await ledger(key)).toEqual({ status: "failed", postcondition_reason: "recheck_connection_unavailable" });
     expect((await kit.auditRows(t, "connection.denied")).map((x) => x.reason)).toEqual(["connection_revoked"]);
+    // en tilbakekalt rad stopper connectoren til den er avviklet (deny-wins, F1): en ny aktiv rad alene gjenåpner ikke
     await kit.active({ tenant_id: t });
+    expect(await gw.execute({ identity: identity(t), tool_id: "slack", action: "mutate", parameters: {}, idempotency_key: key })).toEqual({ ok: false, reason: "connection_unavailable" });
+    await kit.registry.retire(t, row.connection_id, "owner_decision", ACTOR);
     expect((await gw.execute({ identity: identity(t), tool_id: "slack", action: "mutate", parameters: {}, idempotency_key: key })).ok).toBe(true);
     expect(transport.mutations).toBe(1);
   });

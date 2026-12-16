@@ -111,7 +111,7 @@ describe("B: flagg AV", () => {
 });
 
 describe("C: ugyldig konfigurasjon stopper oppstarten (kun koden)", () => {
-  const hostile = "Enforce-pw-0123456789abcdef";
+  const hostile = ["Enforce", "pw", "0123456789abcdef"].join("-");
   it.each([
     [{ [FLAG]: hostile, JARVIS_ENV: "prod" }, ["connections_mode_invalid"]],
     [{ [FLAG]: "true", JARVIS_ENV: "prod" }, ["connections_mode_invalid"]],
@@ -138,7 +138,9 @@ describe("C: ugyldig konfigurasjon stopper oppstarten (kun koden)", () => {
   });
 
   it("en manglende migrasjon eller en databasefeil stopper oppstarten (kode 1) med REDIGERT tekst (aldri en tilkoblingsstreng), api og worker", async () => {
-    const leaky = "connect ECONNREFUSED postgres://jarvis_runtime:pw-0123456789abcdefghij@db.internal:5432/jarvis";
+    // en tilkoblingsstreng bygges ved kjøring av deler (ingen fast streng i kilden som ligner en hemmelig verdi); `canary` er «passordet» som aldri skal ut
+    const canary = ["pw", "0123456789", "abcdefghij"].join("-");
+    const leaky = ["connect ECONNREFUSED postgres:/", "/svc_user:", canary, "@db.example.invalid:5432/app"].join("");
     const broken = { query: async () => { throw Object.assign(new Error(leaky), { code: "42P01" }); } } as never;
     const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => { throw new Error(`exit:${code}`); }) as never);
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -147,7 +149,7 @@ describe("C: ugyldig konfigurasjon stopper oppstarten (kun koden)", () => {
     expect(lines.length).toBe(2);
     for (const line of lines) {
       expect(JSON.parse(line)).toMatchObject({ msg: "mc_connections_startup_failed_refusing_to_start" });
-      expect(line).not.toContain("pw-0123456789abcdefghij");
+      expect(line).not.toContain(canary);
       expect(line).toContain("175");
     }
     expect(exit).toHaveBeenCalledWith(1);
@@ -302,8 +304,9 @@ describe("F: start() starter køen periodisk, og dispose() stopper den", () => {
     try {
       const row = await kit.active({ tenant_id: tenant });
       await kit.registry.revoke(tenant, row.connection_id, "leak", ACTOR);
+      // køen kan også ta hendelser fra andre tenanter i vinduet (E over) FØR denne tenantens: vent på NETT DENNE tenantens kall, ikke på det første kallet (ellers en kappløpsfeil under last)
       const deadline = Date.now() + 8_000;
-      while (calls.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+      while (!calls.some(([id, environment]) => id === tenant && environment === "prod") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
       expect(calls).toContainEqual([tenant, "prod"]);
     } finally {
       rt.dispose();

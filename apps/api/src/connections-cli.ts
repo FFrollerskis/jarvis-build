@@ -4,12 +4,13 @@ import type pg from "pg";
 import {
   CONNECTION_ACCOUNT_LABEL_RE, CONNECTION_ACTOR_RE, CONNECTION_CONNECTOR_ID_RE, CONNECTION_EVENT_REASONS, CONNECTION_MODES, CONNECTION_PERSON_ID_RE, CONNECTION_SCOPES_MAX, CONNECTION_SCOPE_RE, CONNECTION_STATUSES, DataSensitivitySchema,
   MC_CONNECTIONS_ENV, PROVIDER_EVIDENCE_REF_RE, PROVIDER_SLUG_RE, PROVIDER_VERIFICATION_ID_RE, PROVIDER_VERIFICATION_KINDS, PROVIDER_VERIFICATION_RERUN_REASONS, PROVIDER_VERIFICATION_STATUSES, SECRET_REF_ID_RE, VAULT_ENVIRONMENTS,
-  connectionsConfigProblems, connectionsMode, decideConnectionAccess, isConnectionId, isPersonDataClass, isVaultEnvironment, parseVaultEnvironment,
-  type ConnectionActionClass, type ConnectionMode, type ConnectionReasonCode, type ConnectionRow, type ConnectionSignalSink, type ConnectionStatus, type ConnectorCatalog, type ProviderVerificationKind, type ProviderVerificationReasonCode,
+  connectionsConfigProblems, connectionsMode, isConnectionId, isPersonDataClass, isVaultEnvironment, parseVaultEnvironment,
+  type ConnectionAccessDecision, type ConnectionMode, type ConnectionReasonCode, type ConnectionRow, type ConnectionSignalSink, type ConnectionStatus, type ConnectionWarning, type ConnectorCatalog, type ProviderVerificationKind, type ProviderVerificationReasonCode,
   type ProviderVerificationRow, type ProviderVerificationStatus, type VaultEnvironment
 } from "@jarvis/contracts";
 import {
-  ConnectionRegistry, ConnectionRegistryError, ConnectionSweeper, ProviderVerificationError, ProviderVerificationService, redactForLog, type ConnectionChange, type ConnectionInvalidReport, type ProviderVerificationInvalidReport, type SweepOutcome
+  ConnectionRegistry, ConnectionRegistryError, ConnectionSweeper, PgConnectionReader, ProviderVerificationError, ProviderVerificationService, decideFromRegistryRead, readRegistryForCall, redactForLog,
+  type ConnectionChange, type ConnectionInvalidReport, type OrgWideRowOutcome, type ProviderVerificationInvalidReport, type SweepOutcome
 } from "@jarvis/core";
 import { terminalSafe } from "./device-trust-cli.ts";
 
@@ -433,15 +434,67 @@ async function list(ctx: RunCtx, args: ConnectionsCliArgs): Promise<number> {
   return 0;
 }
 
-/** Hva gatewayen avgjør for tilkoblingen NÅ (klasse A og B), med de samme reglene som per kall. En delegert tilkobling avhenger av medlemskap og organisasjon, som leses per kall (vises ikke her). */
-function accessPreview(row: ConnectionRow, providerRows: readonly ProviderVerificationRow[], now: Date): string[] {
-  if (row.mode === "delegated_user") return ["  tilgang akkurat nå: avhenger av personens medlemskap og organisasjonens livssyklus (leses ved HVERT kall; kan ikke forhåndsvises her)"];
-  const lines: string[] = [];
-  for (const cls of ["A", "B"] as ConnectionActionClass[]) {
-    const decision = decideConnectionAccess({ candidates: [{ row, facts: null }], action_class: cls, person_id: "preview", provider_rows: providerRows, now });
-    lines.push(`  tilgang akkurat nå, klasse ${cls}${cls === "A" ? " (lesing)" : " (skriving)"}: ${decision.kind === "deny" ? `NEKTET (${decision.code})` : "tillatt"}`);
+/**
+ * Hva gatewayen avgjør for connectoren i omfanget (tenant, miljø, connector) - ALLE radene, ikke bare den ene (fiks-runde 1, F2): de leses med SAMME leser og SAMME regler som porten (deny-wins: en tilbakekalt eller suspendert rad stopper connectoren selv om denne raden er aktiv).
+ * `after` er raden slik den ville bli etter en planlagt endring (forhåndsvisning); resten leses som den er.
+ */
+interface AccessOutlook {
+  readonly a: ConnectionAccessDecision;
+  readonly b: ConnectionAccessDecision;
+  /** De ANDRE radene gatewayen ser for connectoren (id og status; aldri en verdi). */
+  readonly siblings: ReadonlyArray<{ readonly connection_id: string; readonly status: ConnectionStatus }>;
+  /** Rader for connectoren som ikke lot seg tolke: utilgjengelige for gatewayen (fail closed). */
+  readonly invalid: number;
+}
+
+async function accessOutlook(ctx: RunCtx, row: ConnectionRow, after?: ConnectionRow): Promise<AccessOutlook> {
+  const subject = after ?? row;
+  // En delegert rad avgjøres for personen den tilhører; ellers en person uten egne delegerte rader (kun organisasjonens rader gjelder).
+  const person = subject.delegated_person_id ?? "preview";
+  const read = await readRegistryForCall(new PgConnectionReader(ctx.pool), {
+    tenant_id: subject.tenant_id, environment: subject.environment, connector_ids: [subject.connector_id], person_id: person, ...(after !== undefined ? { override: after } : {})
+  });
+  // Porten leser kun den SIST endrede tilbakekalte raden: eldre tilbakekalte rader for samme connector stopper den likevel når den synlige avvikles. Forhåndsvisningen tar dem med så en «etter endringen» ikke lover mer enn gatewayen ville gi.
+  const seen = new Set(read.candidates.map((c) => c.row.connection_id));
+  const hidden = (await new ConnectionRegistry(ctx.pool, { catalog: ctx.catalog }).list(subject.tenant_id, { environment: subject.environment, connector_id: subject.connector_id, statuses: ["revoked"] }))
+    .filter((r) => !seen.has(r.connection_id) && r.connection_id !== subject.connection_id && (r.mode !== "delegated_user" || r.delegated_person_id === person));
+  const full = { ...read, candidates: [...read.candidates, ...hidden.map((r) => ({ row: r, facts: null }))] };
+  const now = nowOf(ctx);
+  return {
+    a: decideFromRegistryRead(full, { action_class: "A", person_id: person, now }),
+    b: decideFromRegistryRead(full, { action_class: "B", person_id: person, now }),
+    siblings: full.candidates.filter((c) => c.row.connection_id !== subject.connection_id).map((c) => ({ connection_id: c.row.connection_id, status: c.row.status })),
+    invalid: read.invalid
+  };
+}
+
+const decisionText = (d: ConnectionAccessDecision): string => (d.kind === "deny" ? `NEKTET (${d.code})` : d.kind === "legacy" ? "tillatt (uregistrert: den eldre stien)" : "tillatt");
+const SIBLINGS_SHOWN = 10;
+const siblingText = (siblings: AccessOutlook["siblings"]): string =>
+  `${siblings.slice(0, SIBLINGS_SHOWN).map((s) => `${s.connection_id} (${s.status})`).join(", ")}${siblings.length > SIBLINGS_SHOWN ? ` og ${siblings.length - SIBLINGS_SHOWN} til` : ""}`;
+
+/** Linjene for en forhåndsvisning: utfallet per handlingsklasse (samme format som før), hvilken ANNEN rad som nekter (deny-wins), de andre radene og rader som ikke lot seg tolke. */
+function outlookLines(subject: ConnectionRow, o: AccessOutlook, when: "now" | "after"): string[] {
+  const label = when === "now" ? "tilgang akkurat nå" : "tilgang etter endringen";
+  const lines = [`  ${label}, klasse A (lesing): ${decisionText(o.a)}`, `  ${label}, klasse B (skriving): ${decisionText(o.b)}`];
+  const others = new Map<string, string>();
+  for (const d of [o.a, o.b]) if (d.kind === "deny" && d.connection_id !== null && d.connection_id !== subject.connection_id && !others.has(d.connection_id)) others.set(d.connection_id, d.code);
+  for (const [id, code] of others) {
+    lines.push(`  MERK: ${id} (en ANNEN rad for ${subject.connector_id}) nekter: ${code}. Deny-wins: en tilbakekalt eller suspendert rad stopper connectoren i hele omfanget (tenant, miljø) til den er avviklet (retire) eller gjenopptatt (resume), uansett denne raden.`);
   }
+  if (o.siblings.length > 0) lines.push(`  andre rader for ${subject.connector_id} i omfanget (${o.siblings.length}): ${siblingText(o.siblings)}`);
+  if (o.invalid > 0) lines.push(`  ADVARSEL: ${o.invalid} rad(er) for ${subject.connector_id} lot seg ikke tolke og regnes som utilgjengelige av gatewayen (fail closed); reparer dem i databasen (${UNREADABLE_HELP}).`);
   return lines;
+}
+
+/** Overlappsadvarslene fra registeret (register/link): kun id-er og faste koder, aldri en blokkering. */
+function describeWarnings(io: ConnectionsCliIo, warnings: readonly ConnectionWarning[]): void {
+  for (const w of warnings) {
+    const ids = `${w.connection_ids.slice(0, SIBLINGS_SHOWN).join(", ")}${w.connection_ids.length > SIBLINGS_SHOWN ? ` og ${w.connection_ids.length - SIBLINGS_SHOWN} til` : ""}`;
+    io.out(w.code === "second_live_connection"
+      ? `  ADVARSEL: en annen levende tilkobling finnes allerede for samme connector, miljø og modus (${ids}). To levende rader for samme sak er sjelden meningen; avvikle den som er overflødig (retire). Dette blokkerer ikke.`
+      : `  ADVARSEL: connectoren er STOPPET i dette omfanget av en annen rad (${ids}: tilbakekalt eller suspendert; deny-wins): kall nektes (connection_unavailable) uansett denne raden til den raden er avviklet (retire) eller gjenopptatt (resume).`);
+  }
 }
 
 async function show(ctx: RunCtx, args: ConnectionsCliArgs): Promise<number> {
@@ -462,13 +515,14 @@ async function show(ctx: RunCtx, args: ConnectionsCliArgs): Promise<number> {
   io.out(`  verifisering=${row.verification_status}  verifisert ${iso(row.verified_at)}  frist ${iso(row.verification_expires_at)}`);
   io.out(`  opprettet ${row.created_at} av ${row.created_by}`);
   const gated = (row.mode === "ai_provider" || row.mode === "delegated_user") && isPersonDataClass(row.data_class);
-  let providerRows: readonly ProviderVerificationRow[] = [];
   if (gated) {
-    providerRows = (await providers.rowsForEvaluation(tenant, row.connector_id)).rows;
+    const providerRows: readonly ProviderVerificationRow[] = (await providers.rowsForEvaluation(tenant, row.connector_id)).rows;
     const listed = await providers.list(tenant, { provider: row.connector_id });
     io.out(`  provider-verifisering for ${row.connector_id} (${row.mode === "ai_provider" ? "ai_data_egress" : "delegated_person_data"}): ${providerRows.length === 0 ? "INGEN RADER (sperret: kjør provider-seed)" : listed.map((p) => `${p.kind}=${p.status}`).join(", ") || "ingen lesbare rader (sperret)"}`);
   }
-  for (const line of accessPreview(row, providerRows, nowOf(ctx))) io.out(line);
+  // En delegert tilkobling avhenger i tillegg av personens medlemskap og organisasjonens livssyklus, som gatewayen leser ved HVERT kall; utfallet under er for personen slik det står akkurat nå.
+  if (row.mode === "delegated_user") io.out("  tilgang akkurat nå: avhenger av personens medlemskap og organisasjonens livssyklus (leses ved HVERT kall; utfallet under gjelder personen slik det står nå)");
+  for (const line of outlookLines(row, await accessOutlook(ctx, row), "now")) io.out(line);
   const events = await registry.events(tenant, id);
   io.out(`  hendelser (${events.length}):`);
   for (const e of events.slice(-50)) io.out(`    ${e.occurred_at}  ${e.event_type}  ${e.from_status ?? "-"} -> ${e.to_status}  årsak=${e.reason_code}  aktør=${e.actor}${e.correlation !== null ? `  korrelasjon=${e.correlation}` : ""}`);
@@ -540,18 +594,20 @@ async function register(ctx: RunCtx, args: ConnectionsCliArgs, actor: string): P
     scopes: f["scopes"] === undefined ? [] : f["scopes"].split(","), secret_ref_id: f["secret-ref"] ?? null, delegated_person_id: f["person"] ?? null
   };
   const correlationId = correlation();
-  return planThenMaybeExecute(ctx, tenant, f["confirm"], (s) => s.registry.register(input, actor, correlationId), (row) => {
+  return planThenMaybeExecute(ctx, tenant, f["confirm"], (s) => s.registry.registerWithWarnings(input, actor, correlationId), ({ row, warnings }) => {
     io.out(`Plan (ingenting er skrevet ennå): registrer en tilkobling i ${tenant}: miljø ${row.environment}, modus ${row.mode}, connector ${row.connector_id}, etikett ${row.account_label}, datakasse ${row.data_class}, ${row.scopes.length} omfang`);
     io.out(`  secret_ref=${row.secret_ref_id ?? "ikke knyttet (bruk link)"}${row.delegated_person_id !== null ? `, person=${row.delegated_person_id}` : ""}; id genereres ved utførelse. Statusen blir pending (kun ren lesing slipper gjennom) og verifiseringen unverified.`);
     if ((row.mode === "ai_provider" || row.mode === "delegated_user") && isPersonDataClass(row.data_class)) {
       io.out(`  MERK: provider-verifiseringen for ${row.connector_id} startes (juridisk og teknisk, not_started) og SPERRER ${row.mode === "ai_provider" ? "AI-utsending av persondata" : "delegert persondata"} til den er godkjent eller fritatt (provider-set).`);
     }
-  }, (row, executed) => {
+    describeWarnings(io, warnings);
+  }, ({ row, warnings }, executed) => {
     if (!executed) {
       io.out("  vurdering: lovlig.");
       return;
     }
     io.out(`Utført: registrert ${row.connection_id} (pending, unverified; revisjon connection.registered og hendelse skrevet).`);
+    describeWarnings(io, warnings);
     io.out("  Neste: verify (registrer et kontrollresultat), deretter activate. Uregistrerte tilkoblinger (alle dine eksisterende connectors) er den eldre stien UENDRET.");
   });
 }
@@ -563,9 +619,10 @@ async function link(ctx: RunCtx, args: ConnectionsCliArgs, actor: string): Promi
   const id = f["connection"] as string;
   const correlationId = correlation();
   return planThenMaybeExecute(ctx, id, f["confirm"], (s) => s.registry.link(tenant, id, f["secret-ref"] as string, actor, correlationId), () => {
-    io.out(`Plan (ingenting er skrevet ennå): knytt ${id} i ${tenant} til ${f["secret-ref"]} (samme tenant, levende, samme miljø og connector; aldri fjernet, kun byttet).`);
+    io.out(`Plan (ingenting er skrevet ennå): knytt ${id} i ${tenant} til ${f["secret-ref"]} (samme tenant, levende, samme miljø og connector; aldri fjernet, kun byttet). Å BYTTE et secret_ref på en verifisert tilkobling utløper verifiseringen (den må gjøres på nytt med verify før activate).`);
   }, (res, executed) => {
     io.out(executed ? (res.changed ? `Utført: ${id} er knyttet til ${f["secret-ref"]} (hendelse linked).` : `Ingen endring: ${id} var allerede knyttet til ${f["secret-ref"]}.`) : `  vurdering: lovlig (${res.changed ? "endrer secret_ref" : "ingen endring: samme secret_ref"})`);
+    describeWarnings(io, res.warnings);
   });
 }
 
@@ -617,24 +674,39 @@ async function statusChange(ctx: RunCtx, args: ConnectionsCliArgs, actor: string
     revoke: "TILBAKEKALLING (endestasjon for bruk: kommer aldri tilbake, kun retire). Ventende bekreftelser for connectorens verktøy utløper og berørte jobber nektes ved neste kall",
     retire: "avvikling (terminal): registreringen er slutt og etiketten/personen frigis til en ny registrering. Sletter aldri en verdi"
   };
-  const run = (s: Services): Promise<ConnectionChange> => {
+  // Endringen OG hva gatewayen avgjør for connectoren etterpå (alle radene, deny-wins; F2): leses i samme kjøring, både i dry-run (de andre radene slik de er, denne raden slik den ville bli) og ved utførelse.
+  const run = async (s: Services): Promise<{ change: ConnectionChange; outlook: AccessOutlook }> => {
+    let change: ConnectionChange;
     switch (args.command) {
-      case "suspend": return s.registry.suspend(tenant, id, reason, actor, correlationId);
-      case "resume": return s.registry.resume(tenant, id, reason, actor, correlationId);
-      case "revoke": return s.registry.revoke(tenant, id, reason, actor, correlationId);
-      default: return s.registry.retire(tenant, id, reason, actor, correlationId);
+      case "suspend": change = await s.registry.suspend(tenant, id, reason, actor, correlationId); break;
+      case "resume": change = await s.registry.resume(tenant, id, reason, actor, correlationId); break;
+      case "revoke": change = await s.registry.revoke(tenant, id, reason, actor, correlationId); break;
+      default: change = await s.registry.retire(tenant, id, reason, actor, correlationId);
     }
+    return { change, outlook: await accessOutlook(ctx, row, change.row) };
   };
   return planThenMaybeExecute(ctx, id, f["confirm"], run, () => {
     io.out(`Plan (ingenting er skrevet ennå): ${id} i ${tenant} (${row.environment}, ${row.mode}, ${row.connector_id}, status ${row.status}): ${what[args.command] ?? args.command} (årsak ${reason})`);
     if ((args.command === "revoke" || args.command === "suspend") && row.secret_ref_id !== null) {
       io.out("  MERK: dette stopper kall via tilkoblingsregisteret. Leverandørens nøkkel er uendret: kall tilbake nøkkelen også hos leverandøren (og i hvelvet via vault-refs revoke) om den kan være kompromittert.");
     }
-  }, (change, executed) => {
+  }, ({ change, outlook }, executed) => {
     io.out(executed ? (change.changed ? `Utført: ${id} er nå ${change.row.status}. Hendelse og revisjon er skrevet.` : `Ingen endring: ${id} var allerede ${change.row.status}.`) : `  vurdering: lovlig (${change.changed ? `${row.status} -> ${change.row.status}` : `ingen endring: allerede ${change.row.status}`})`);
     describeDependents(io, change, executed);
+    if ((args.command === "revoke" || args.command === "suspend") && change.row.status === (args.command === "revoke" ? "revoked" : "suspended")) io.out(stopEffectText(change.row, args.command, outlook));
+    for (const line of outlookLines(change.row, outlook, "after")) io.out(line);
     if (executed && change.changed && args.command !== "resume") io.out(INVALIDATION_HINT);
   });
+}
+
+/**
+ * Hva en tilbakekalling/suspendering faktisk gjør (deny-wins, F1/F2): raden stopper connectoren i HELE omfanget så lenge den står i den statusen, også når en annen rad for samme connector er aktiv. De andre radene listes (id og status; aldri en verdi).
+ */
+function stopEffectText(row: ConnectionRow, command: "revoke" | "suspend", outlook: AccessOutlook): string {
+  const others = outlook.siblings.filter((s) => s.status !== "retired");
+  const scope = row.mode === "delegated_user" ? `for personen ${row.delegated_person_id ?? "-"} (tenant ${row.tenant_id}, miljø ${row.environment})` : `for HELE omfanget (tenant ${row.tenant_id}, miljø ${row.environment}; også en persons delegerte tilkoblinger)`;
+  const open = command === "revoke" ? "Connectoren åpnes igjen først når denne raden er avviklet (retire); en tilbakekalt rad kommer aldri tilbake." : "Connectoren åpnes igjen med resume (eller retire).";
+  return `  EFFEKT (deny-wins): connectoren ${row.connector_id} er STOPPET ${scope} så lenge ${row.connection_id} er ${command === "revoke" ? "tilbakekalt" : "suspendert"}, også for andre rader for samme connector: ${others.length === 0 ? "ingen andre rader finnes nå" : `${siblingText(others)} er berørt`}. ${open}`;
 }
 
 /** Nødbrems for hele organisasjonen: suspend-all/revoke-all (`--confirm` = tenant-id). */
@@ -650,18 +722,40 @@ async function orgWide(ctx: RunCtx, args: ConnectionsCliArgs, actor: string): Pr
   };
   const scope = [f["environment"] !== undefined ? `miljø ${f["environment"]}` : null, f["connector"] !== undefined ? `connector ${f["connector"]}` : null, f["mode"] !== undefined ? `modus ${f["mode"]}` : null].filter((x) => x !== null).join(", ");
   const correlationId = correlation();
-  const code = await planThenMaybeExecute(ctx, tenant, f["confirm"], (s) => s.registry.applyToOrg(filter, actor, correlationId), () => {
+  // Hvilke id-er kjøringen traff og hvordan (kun id-er): grunnlaget for fallbacken «én og én» når dry-run eller kjøringen feiler på en rad. Nullstilles per kjøring (dry-run og utførelse er hver sin).
+  let touched: Array<{ id: string; outcome: OrgWideRowOutcome }> = [];
+  const code = await planThenMaybeExecute(ctx, tenant, f["confirm"], (s) => {
+    touched = [];
+    return s.registry.applyToOrg(filter, actor, correlationId, (id, outcome) => {
+      touched.push({ id, outcome });
+    });
+  }, () => {
     io.out(`Plan (ingenting er skrevet ennå): ${action === "suspend" ? "SUSPENDER" : "TILBAKEKALL"} ALLE levende tilkoblinger i ${tenant}${scope !== "" ? ` (${scope})` : ""} (årsak ${reason}).`);
     io.out(action === "suspend" ? "  Effekt: kall som treffer dem nektes umiddelbart (connection_unavailable); hver kan gjenopptas for seg med resume." : "  Effekt: kall nektes umiddelbart og tilkoblingene kommer ALDRI tilbake til bruk (kun retire); ventende bekreftelser utløper og berørte jobber nektes.");
   }, (res, executed) => {
     const skipped = res.skipped > 0 ? `, ${res.skipped} hoppet over (allerede stoppet eller avviklet)` : "";
     const failed = res.failed > 0 ? `, ${res.failed} FEILET (kjør kommandoen på nytt; ingen tilkobling står igjen som aktiv fordi en annen feilet)` : "";
     io.out(executed ? `Utført: ${res.matched} levende tilkoblinger traff filteret, ${res.changed} endret${skipped}${failed}.` : `  vurdering: ${res.matched} levende tilkoblinger treffer filteret, ${res.changed} ville bli endret${skipped}${failed}.`);
+    if (res.failed > 0) describeOrgFallback(io, { tenant, action, reason }, executed, touched);
     warnIncomplete(ctx, executed);
     if (executed && res.changed > 0) io.out(INVALIDATION_HINT);
     return res.failed > 0 ? { exit: 3 } : undefined;
   });
   return code === 0 && ctx.unreadable.any() ? 3 : code;
+}
+
+const FALLBACK_SHOWN = 200;
+
+/**
+ * Nødbremsen feilet på en rad: en plan med feil UTFØRES ikke (bevisst: aldri en halvferdig nødbrems uten at eieren ser det), så i en nødsituasjon må tilkoblingene tas én og én. Her står kommandoen per tilkobling (kun id-er og faste koder, aldri en verdi).
+ * Dry-run: ALLE rader kjøringen ville ha rørt (ingen er endret ennå). Utført kjøring: kun de som FEILET (resten er endret).
+ */
+function describeOrgFallback(io: ConnectionsCliIo, scope: { tenant: string; action: "suspend" | "revoke"; reason: string }, executed: boolean, touched: ReadonlyArray<{ id: string; outcome: OrgWideRowOutcome }>): void {
+  const ids = touched.filter((t) => (executed ? t.outcome === "failed" : t.outcome === "changed" || t.outcome === "unchanged" || t.outcome === "failed")).map((t) => t.id).sort();
+  if (ids.length === 0) return;
+  io.out(`  FALLBACK: ${executed ? "tilkoblingene som FEILET" : "ingen tilkobling er endret fordi planen feilet; ta tilkoblingene én og én"} (${ids.length}); kjør per tilkobling:`);
+  for (const id of ids.slice(0, FALLBACK_SHOWN)) io.out(`    ${scope.action} --tenant ${scope.tenant} --connection ${id} --reason ${scope.reason} --confirm ${id}`);
+  if (ids.length > FALLBACK_SHOWN) io.out(`    ... og ${ids.length - FALLBACK_SHOWN} til (list --tenant ${scope.tenant} --status active for resten)`);
 }
 
 function describeSweep(io: ConnectionsCliIo, o: SweepOutcome, executed: boolean): void {

@@ -282,9 +282,13 @@ export class ProviderVerificationService {
   }
 
   private mapDbError(err: unknown): ProviderVerificationError {
-    const e = err as { code?: unknown; message?: unknown };
+    const e = err as { code?: unknown; message?: unknown; constraint?: unknown };
     const message = typeof e.message === "string" ? e.message : "";
-    if (e.code === "23505") return new ProviderVerificationError("conflict");
+    if (e.code === "23505") {
+      // M1: kun (tenant, provider, art)-unikheten er en reell konflikt; ethvert annet unikhetsbrudd (f.eks. `audit_events_pkey` etter en restore) bobler opp med KUN kode og navn på begrensningen (aldri en verdi).
+      if (e.constraint === "provider_verifications_tenant_id_provider_kind_key") return new ProviderVerificationError("conflict");
+      throw new Error(`provider_verification_db_error:23505:${typeof e.constraint === "string" && /^[a-z0-9_]{1,63}$/.test(e.constraint) ? e.constraint : "unknown"}`);
+    }
     if (e.code === "23503") return new ProviderVerificationError("tenant_not_found");
     if (e.code === "23514" && /expiry_invalid/.test(message)) return new ProviderVerificationError("expiry_invalid");
     if (e.code === "23514" && /transition_illegal/.test(message)) return new ProviderVerificationError("transition_illegal");

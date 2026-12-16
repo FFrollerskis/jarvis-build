@@ -243,7 +243,7 @@ describe("B: CHECK-er (inkl. NULL-sikkerhet)", () => {
     await bad({ mode: "owner" }, /service_connections_mode_ck/);
     await bad({ connector: "Open-AI" }, /service_connections_connector_ck/);
     await bad({ connector: "a" }, /service_connections_connector_ck/);
-    await bad({ label: "Support@firma.no" }, /service_connections_label_ck/);
+    await bad({ label: "Support@example.invalid" }, /service_connections_label_ck/);
     await bad({ label: "a".repeat(41) }, /service_connections_label_ck/);
     await bad({ label: "telefon_4791234567" }, /service_connections_label_ck/);
     await bad({ label: "tlf_1234567" }, /service_connections_label_ck/);
@@ -550,7 +550,7 @@ describe("E: utsatt hendelseskrav og hendelsesvakter", () => {
     const c = await register();
     await failsWith(txn(async (cl) => {
       await cl.query("UPDATE service_connections SET status = 'suspended' WHERE connection_id = $1", [c.id]);
-      await cl.query(EVENT_SQL, evParams(A, c.id, "suspended", "pending", "suspended", { actor: "Tobias" }));
+      await cl.query(EVENT_SQL, evParams(A, c.id, "suspended", "pending", "suspended", { actor: "Eier" }));
     }), /service_connection_events_actor_ck/);
     await failsWith(txn(async (cl) => {
       await cl.query("UPDATE service_connections SET status = 'suspended' WHERE connection_id = $1", [c.id]);

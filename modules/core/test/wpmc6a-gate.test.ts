@@ -150,13 +150,18 @@ describe("C: enforce og observe", () => {
     }
   });
 
-  it("flere rader: NOEN tilgjengelig gir allow; ellers den mest alvorlige koden (revoked > retired > suspended), og ved likhet den laveste id", async () => {
+  it("flere rader: en stoppet (tilbakekalt/suspendert) rad nekter selv om en annen er tilgjengelig (deny-wins, F1), en AVVIKLET rad stopper ikke (A10); ellers den mest alvorlige koden (revoked > retired > suspended), og ved likhet den laveste id", async () => {
     const r = rig();
     const dead = connectionRow({ status: "revoked" });
     const live = connectionRow({ status: "active" });
     r.reader.put(dead, live);
-    expect(await r.gate.evaluate(req())).toEqual({ kind: "allow", connection_ids: [live.connection_id] });
-    expect(r.audit.entries).toHaveLength(0);
+    expect(await r.gate.evaluate(req())).toEqual(DENY);
+    expect(r.audit.entries[0]!.entry.reason).toBe("connection_revoked");
+    expect(r.audit.entries[0]!.entry.payload["connection_id"]).toBe(dead.connection_id);
+    const old = rig();
+    old.reader.put(connectionRow({ status: "retired" }), live);
+    expect(await old.gate.evaluate(req())).toEqual({ kind: "allow", connection_ids: [live.connection_id] });
+    expect(old.audit.entries).toHaveLength(0);
 
     const r2 = rig();
     const suspended = connectionRow({ status: "suspended" });

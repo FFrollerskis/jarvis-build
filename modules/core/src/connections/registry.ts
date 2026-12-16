@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import {
-  CONNECTION_ACTOR_RE, CONNECTION_CORRELATION_RE, CONNECTION_LIVE_STATUSES, connectionEventTypeFor, connectionReasonAllowed, connectorToolIds, isConnectionId, isPersonDataClass, validateConnectionRegistration,
-  type ConnectionEnvironment, type ConnectionEventType, type ConnectionMode, type ConnectionReasonCode, type ConnectionRow, type ConnectionSignalKind, type ConnectionSignalSink, type ConnectionStatus, type ConnectorCatalog
+  CONNECTION_ACTOR_RE, CONNECTION_CORRELATION_RE, CONNECTION_LIVE_STATUSES, connectionEventTypeFor, connectionOverlapWarnings, connectionReasonAllowed, connectionVerificationExpired, connectorToolIds, isConnectionId, isPersonDataClass,
+  validateConnectionRegistration,
+  type ConnectionEnvironment, type ConnectionEventType, type ConnectionMode, type ConnectionReasonCode, type ConnectionRow, type ConnectionSignalKind, type ConnectionSignalSink, type ConnectionStatus, type ConnectionWarning, type ConnectorCatalog
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "../services/audit-writer.ts";
@@ -44,6 +45,12 @@ export interface ConnectionRegistryOptions {
   readonly invalidator?: ConnectionInvalidator;
 }
 
+/** Resultatet av en registrering/lenking: raden og ADVARSLER (kun faste koder og id-er; aldri en sperre) når en annen rad for samme connector gjør at deny-wins stopper connectoren eller to rader konkurrerer. */
+export interface ConnectionRegistration {
+  readonly row: ConnectionRow;
+  readonly warnings: readonly ConnectionWarning[];
+}
+
 export interface ConnectionChange {
   readonly row: ConnectionRow;
   readonly changed: boolean;
@@ -61,6 +68,9 @@ export interface OrgWideOutcome {
   readonly failed: number;
   readonly unreadable: number;
 }
+
+/** Hva som skjedde med ÉN rad i en org-bred handling (kun til synlighet via `observe`). */
+export type OrgWideRowOutcome = "changed" | "unchanged" | "skipped" | "failed";
 
 export type ConnectionVerificationResult = { readonly outcome: "verified"; readonly expires_at: Date | null } | { readonly outcome: "failed" };
 
@@ -110,6 +120,14 @@ export class ConnectionRegistry {
    * (`conflict`) så lenge den første lever.
    */
   async register(input: unknown, actor: string, correlation?: string): Promise<ConnectionRow> {
+    return (await this.registerWithWarnings(input, actor, correlation)).row;
+  }
+
+  /**
+   * `register` + ADVARSLER (F1, deny-wins): finnes det allerede en annen levende rad for samme (tenant, miljø, connector, modus), eller en `revoked`/`suspended` rad som stopper connectoren i dette omfanget, melder resultatet det (`warnings`; aldri en blokkering, og
+   * aldri noe annet enn faste koder og id-er). CLI-en skriver dem som ADVARSEL.
+   */
+  async registerWithWarnings(input: unknown, actor: string, correlation?: string): Promise<ConnectionRegistration> {
     this.checkActor(actor, correlation);
     const validated = validateConnectionRegistration(input, this.options.catalog);
     if (!validated.ok) {
@@ -141,7 +159,8 @@ export class ConnectionRegistry {
           }
         });
         const res = await client.query(`SELECT ${CONNECTION_COLUMNS} FROM service_connections WHERE tenant_id = $1 AND connection_id = $2`, [v.tenant_id, id]);
-        return toConnectionRow(res.rows[0] as Record<string, unknown>);
+        const row = toConnectionRow(res.rows[0] as Record<string, unknown>);
+        return { row, warnings: await this.overlapWarnings(client, row) };
       });
     } catch (err) {
       throw err instanceof ConnectionRegistryError ? err : this.mapDbError(err);
@@ -151,26 +170,42 @@ export class ConnectionRegistry {
   /**
    * Knytter tilkoblingen til et secret_ref (MC5b) i SAMME tenant: settes første gang (`secret_ref_linked`) eller byttes (`secret_ref_replaced`); aldri fjernes. Databasevakten krever at refet er levende (aldri tilbakekalt/avviklet), i samme miljø og, når det oppgir en connector,
    * for SAMME connector. Samme ref som nå er en no-op. Gjelder kun ikke-terminale tilkoblinger. Rotasjonsstatusen speiles som `degraded` KUN som måling av sveipet (aldri en sperre).
+   * BYTTE av ref (`secret_ref_replaced`, L1): et nytt ref er aldri verifisert, så en `verified` verifisering settes til `expired` (samme transaksjon, egen hendelse `verification_expired`); den må gjøres på nytt (`verify`). `unverified` kan databasevakten aldri sette tilbake til, og
+   * `expired` krever uendrede tider; derfor `expired`. Det er en måling (sveipet degraderer en aktiv rad), aldri en sperre. `warnings` følger `registerWithWarnings`.
    */
-  async link(tenantId: string, connectionId: string, secretRefId: string, actor: string, correlation?: string): Promise<{ readonly row: ConnectionRow; readonly changed: boolean }> {
+  async link(
+    tenantId: string, connectionId: string, secretRefId: string, actor: string, correlation?: string
+  ): Promise<{ readonly row: ConnectionRow; readonly changed: boolean; readonly warnings: readonly ConnectionWarning[] }> {
     this.checkActor(actor, correlation);
     if (!isConnectionId(connectionId)) throw new ConnectionRegistryError("connection_not_found");
+    let outcome: { readonly row: ConnectionRow; readonly changed: boolean; readonly warnings: readonly ConnectionWarning[]; readonly verificationExpired: boolean };
     try {
-      return await withTenantTransaction(this.pool, tenantId, async (client) => {
+      outcome = await withTenantTransaction(this.pool, tenantId, async (client) => {
         const row = await this.lockRow(client, tenantId, connectionId);
         if (!CONNECTION_LIVE_STATUSES.includes(row.status)) throw new ConnectionRegistryError("transition_illegal", [`${row.status}>linked`]);
-        if (row.secret_ref_id === secretRefId) return { row, changed: false };
+        if (row.secret_ref_id === secretRefId) return { row, changed: false, warnings: [], verificationExpired: false };
         const reason: ConnectionReasonCode = row.secret_ref_id === null ? "secret_ref_linked" : "secret_ref_replaced";
-        await client.query("UPDATE service_connections SET secret_ref_id = $1 WHERE tenant_id = $2 AND connection_id = $3", [secretRefId, tenantId, connectionId]);
+        const expireVerification = reason === "secret_ref_replaced" && row.verification_status === "verified";
+        await client.query(
+          expireVerification
+            ? "UPDATE service_connections SET secret_ref_id = $1, verification_status = 'expired' WHERE tenant_id = $2 AND connection_id = $3"
+            : "UPDATE service_connections SET secret_ref_id = $1 WHERE tenant_id = $2 AND connection_id = $3",
+          [secretRefId, tenantId, connectionId]
+        );
         await this.insertEvent(client, tenantId, connectionId, "linked", row.status, row.status, reason, actor, correlation);
+        if (expireVerification) await this.insertEvent(client, tenantId, connectionId, "verification_expired", row.status, row.status, "verification_expired", actor, correlation);
         await writeAudit(client, { tenant_id: tenantId, person_id: auditPersonOf(actor) }, {
-          type: "connection.linked", decision: "ALLOW", reason, payload: { connection_id: connectionId, environment: row.environment, connector_id: row.connector_id, secret_ref_id: secretRefId, replaced: row.secret_ref_id !== null, actor }
+          type: "connection.linked", decision: "ALLOW", reason,
+          payload: { connection_id: connectionId, environment: row.environment, connector_id: row.connector_id, secret_ref_id: secretRefId, replaced: row.secret_ref_id !== null, verification_expired: expireVerification, actor }
         });
-        return { row: await this.reload(client, tenantId, connectionId), changed: true };
+        const after = await this.reload(client, tenantId, connectionId);
+        return { row: after, changed: true, warnings: await this.overlapWarnings(client, after), verificationExpired: expireVerification };
       });
     } catch (err) {
       throw err instanceof ConnectionRegistryError ? err : this.mapDbError(err);
     }
+    if (outcome.verificationExpired) await this.emit("verification_expired", outcome.row, "secret_ref_replaced");
+    return { row: outcome.row, changed: outcome.changed, warnings: outcome.warnings };
   }
 
   /**
@@ -230,7 +265,8 @@ export class ConnectionRegistry {
       to: "active", reason: allowUnverified ? "owner_decision" : "verified", actor, correlation, allowedFrom: ["pending"], auditType: "connection.activated",
       beforeChange: async (client, row) => {
         if (row.secret_ref_id === null && row.mode !== "ai_provider") throw new ConnectionRegistryError("secret_ref_required");
-        if (!allowUnverified && row.verification_status !== "verified") throw new ConnectionRegistryError("not_verified");
+        // L1: en verifisering med passert frist er ikke lenger en verifisering (sveipet har kanskje ikke gått ennå); kun eierens uttrykkelige `allowUnverified` (D-41) aktiverer uten gyldig verifisering.
+        if (!allowUnverified && (row.verification_status !== "verified" || connectionVerificationExpired(row, this.now()))) throw new ConnectionRegistryError("not_verified");
         if (row.mode === "delegated_user") await this.assertDelegatedUsable(client, row);
       }
     });
@@ -266,6 +302,7 @@ export class ConnectionRegistry {
       },
       beforeChange: async (client, row) => {
         if (row.mode === "delegated_user") await this.assertDelegatedUsable(client, row);
+        await this.assertSecretRefLive(client, row);
       }
     });
   }
@@ -313,7 +350,8 @@ export class ConnectionRegistry {
    * (`skipped`/`failed` telles), så ingen tilkobling blir stående aktiv fordi en annen stoppet løkka. Rader som ikke lot seg tolke er IKKE nådd (`unreadable`): kalleren skal si det tydelig og gi en egen exit-kode.
    */
   async applyToOrg(
-    filter: { tenant_id: string; action: "suspend" | "revoke"; reason: ConnectionReasonCode; environment?: ConnectionEnvironment; connector_id?: string; mode?: ConnectionMode }, actor: string, correlation?: string
+    filter: { tenant_id: string; action: "suspend" | "revoke"; reason: ConnectionReasonCode; environment?: ConnectionEnvironment; connector_id?: string; mode?: ConnectionMode }, actor: string, correlation?: string,
+    observe?: (connection_id: string, outcome: OrgWideRowOutcome) => void
   ): Promise<OrgWideOutcome> {
     this.checkActor(actor, correlation);
     let unreadable = 0;
@@ -323,6 +361,14 @@ export class ConnectionRegistry {
     const matching = rows.filter(
       (r) => (filter.environment === undefined || r.environment === filter.environment) && (filter.connector_id === undefined || r.connector_id === filter.connector_id) && (filter.mode === undefined || r.mode === filter.mode)
     );
+    // `observe` er kun til synlighet (CLI: hvilke id-er en nødbrems som feilet må tas én og én): en feil i den kan aldri stoppe løkka.
+    const note = (connectionId: string, outcome: OrgWideRowOutcome): void => {
+      try {
+        observe?.(connectionId, outcome);
+      } catch {
+        // kun synlighet
+      }
+    };
     let changed = 0;
     let skipped = 0;
     let failed = 0;
@@ -332,9 +378,15 @@ export class ConnectionRegistry {
           ? await this.suspend(filter.tenant_id, row.connection_id, filter.reason, actor, correlation)
           : await this.revoke(filter.tenant_id, row.connection_id, filter.reason, actor, correlation);
         if (res.changed) changed += 1;
+        note(row.connection_id, res.changed ? "changed" : "unchanged");
       } catch (err) {
-        if (err instanceof ConnectionRegistryError && (err.code === "transition_illegal" || err.code === "connection_not_found")) skipped += 1;
-        else failed += 1;
+        if (err instanceof ConnectionRegistryError && (err.code === "transition_illegal" || err.code === "connection_not_found")) {
+          skipped += 1;
+          note(row.connection_id, "skipped");
+        } else {
+          failed += 1;
+          note(row.connection_id, "failed");
+        }
       }
     }
     return { matched: matching.length, changed, skipped, failed, unreadable };
@@ -423,6 +475,23 @@ export class ConnectionRegistry {
     return toConnectionRow(after.rows[0] as Record<string, unknown>);
   }
 
+  /** Advarslene (F1) for `row` mot de ANDRE ikke-avviklede radene for samme (tenant, miljø, connector), i transaksjonens øyeblikksbilde. En rad som ikke lar seg tolke hoppes over (gaten behandler den som `row_invalid`); advarsler er veiledning og kan aldri velte en registrering. */
+  private async overlapWarnings(client: pg.PoolClient, row: ConnectionRow): Promise<readonly ConnectionWarning[]> {
+    const res = await client.query(
+      `SELECT ${CONNECTION_COLUMNS} FROM service_connections WHERE tenant_id = $1 AND environment = $2 AND connector_id = $3 AND connection_id <> $4 AND status <> 'retired' ORDER BY connection_id`,
+      [row.tenant_id, row.environment, row.connector_id, row.connection_id]
+    );
+    const others: ConnectionRow[] = [];
+    for (const raw of res.rows as Record<string, unknown>[]) {
+      try {
+        others.push(toConnectionRow(raw));
+      } catch {
+        // en rad som ikke lar seg tolke kan ikke vurderes her
+      }
+    }
+    return connectionOverlapWarnings(row, others);
+  }
+
   private async insertEvent(
     client: pg.PoolClient, tenantId: string, connectionId: string, type: ConnectionEventType, from: ConnectionStatus | null, to: ConnectionStatus, reason: ConnectionReasonCode, actor: string, correlation: string | undefined
   ): Promise<void> {
@@ -431,6 +500,18 @@ export class ConnectionRegistry {
       `INSERT INTO service_connection_events (event_id, tenant_id, connection_id, event_type, from_status, to_status, reason_code, actor, correlation) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [`cev-${randomUUID()}`, tenantId, connectionId, type, from, to, reason, actor, correlation ?? null]
     );
+  }
+
+  /**
+   * L2: det lenkede secret_ref-et må fortsatt være levende (`active`/`rotation_required`/`rotating`) NÅR en suspendert tilkobling gjenopptas. Databasevakten kontrollerer ref-et kun når `secret_ref_id` endres, så et ref som er tilbakekalt/avviklet mens tilkoblingen var suspendert
+   * ville ellers gi en `active` rad med dødt ref. En tilkobling uten ref (ai_provider, ventende) har ingenting å kontrollere. Faste koder: `secret_ref_not_live` / `secret_ref_not_found`.
+   */
+  private async assertSecretRefLive(client: pg.PoolClient, row: ConnectionRow): Promise<void> {
+    if (row.secret_ref_id === null) return;
+    const res = await client.query("SELECT status FROM secret_refs WHERE tenant_id = $1 AND secret_ref_id = $2", [row.tenant_id, row.secret_ref_id]);
+    const status = (res.rows[0] as { status?: unknown } | undefined)?.status;
+    if (status === undefined) throw new ConnectionRegistryError("secret_ref_not_found");
+    if (status !== "active" && status !== "rotation_required" && status !== "rotating") throw new ConnectionRegistryError("secret_ref_not_live");
   }
 
   /** Er den delegerte personens medlemskap brukbart NÅ (status active, innenfor vinduet) og organisasjonen aktiv (eller ikke org-styrt)? Ellers `member_unusable`/`org_not_active`. */
@@ -540,7 +621,12 @@ export class ConnectionRegistry {
   private mapDbError(err: unknown): ConnectionRegistryError {
     const e = err as { code?: unknown; message?: unknown; constraint?: unknown };
     const message = typeof e.message === "string" ? e.message : "";
-    if (e.code === "23505") return new ConnectionRegistryError("conflict");
+    if (e.code === "23505") {
+      // M1: KUN de to navngitte «levende label/person»-indeksene er en reell konflikt. Alle andre unikhetsbrudd (f.eks. `audit_events_pkey` etter en restore med sekvens bak radene) er en annen feil og må ikke mislabels som `conflict`:
+      // de boble opp med KUN kode og navn på begrensningen (et katalognavn, aldri en verdi fra raden).
+      if (e.constraint === "service_connections_live_label_uq" || e.constraint === "service_connections_live_delegated_uq") return new ConnectionRegistryError("conflict");
+      throw new Error(`connection_registry_db_error:23505:${typeof e.constraint === "string" && /^[a-z0-9_]{1,63}$/.test(e.constraint) ? e.constraint : "unknown"}`);
+    }
     if (e.code === "23503") {
       if (e.constraint === "service_connections_secret_ref_fk" || /secret_ref_not_found/.test(message)) return new ConnectionRegistryError("secret_ref_not_found");
       if (e.constraint === "service_connections_delegated_member_fk") return new ConnectionRegistryError("member_unusable");

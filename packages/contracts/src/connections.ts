@@ -551,30 +551,85 @@ const DENIAL_SEVERITY: readonly ConnectionDenialCode[] = [
   "connection_revoked", "connection_retired", "connection_suspended", "org_not_active", "member_unusable", "provider_verification_blocked", "connection_pending_write", "row_invalid", "gate_unavailable"
 ];
 
+/** Kodene for en rad som STOPPER connectoren så lenge den finnes (deny-wins, F1): tilbakekalt eller suspendert. Alle andre koder (avviklet, ventende, medlem/organisasjon, provider, ugyldig) nekter kun når INGEN rad er tilgjengelig. */
+export const CONNECTION_STOPPING_DENIAL_CODES: readonly ConnectionDenialCode[] = Object.freeze(["connection_revoked", "connection_suspended"] as const);
+
 /**
- * Avgjør et kall mot de registrerte tilkoblingene for dets connector(e). Reglene (A2-A4):
+ * Avgjør et kall mot de registrerte tilkoblingene for dets connector(e). Reglene (A2-A4, fiks-runde 1 F1/F2):
  *  - ingen anvendbar rad (og ingen rad som ikke lot seg tolke): `legacy` (uregistrert = den eldre stien UENDRET for alltid; en delegert rad er kun anvendbar for sin egen person);
  *  - en anvendbar rad er TILGJENGELIG når: status `active`/`degraded` (eller `pending` kun for ren lesing, klasse A: proben som verifiserer den), og - for `delegated_user` - personens medlemskap er brukbart og organisasjonen `active` (eller ikke org-styrt),
  *    og - for `ai_provider` og `delegated_user` med persondata - provider-verifiseringen ikke sperrer funksjonen (§13.3);
- *  - er NOEN anvendbar rad tilgjengelig: `allow`. Ellers `deny` med den mest alvorlige koden (revoked > retired > suspended > org/medlem > provider > pending > ugyldig rad), og ved likhet den laveste connection_id.
+ *  - DENY-WINS per connector (F1): er NOEN anvendbar rad for connectoren `revoked` eller `suspended`, er connectoren STOPPET i dette omfanget (tenant, miljø, personens egne rader) og kallet nektes, også når en annen rad er tilgjengelig.
+ *    Å reaktivere (`resume`) eller avvikle (`retire`) den stoppede raden er det som åpner connectoren igjen. `retired`/ventende/ikke-brukbart medlem/provider nekter alene IKKE når en annen rad er tilgjengelig (A10: en ny rad slår en avviklet);
+ *  - er INGEN rad stoppet og NOEN tilgjengelig: `allow`. Ellers `deny` med den mest alvorlige koden (revoked > retired > suspended > org/medlem > provider > pending > ugyldig rad), og ved likhet den laveste connection_id;
+ *  - et kall som treffer FLERE connectorer (delt ref + ukjent verktøy, D2) vurderes per connector og nektes når NOEN av dem nektes (fail closed); en connector uten registrerte rader er legacy og nekter aldri. En rad som ikke lot seg tolke (`invalid_rows`) er utilgjengelig
+ *    men stopper ikke alene når en lesbar rad er tilgjengelig (PARTIAL, runbook §15: en ulesbar rad kan ikke kjennes som tilbakekalt).
  * `restricted_finance` svekkes aldri: dette er KUN en ekstra sperre; Finance Gateway og klasse D kjører uendret rundt den.
  */
 export function decideConnectionAccess(input: ConnectionAccessInput): ConnectionAccessDecision {
   const invalid = input.invalid_rows ?? 0;
   const applicable = input.candidates.filter((c) => c.row.mode !== "delegated_user" || c.row.delegated_person_id === input.person_id);
   if (applicable.length === 0 && invalid === 0) return { kind: "legacy" };
-  const available: string[] = [];
+  const byConnector = new Map<string, ConnectionCandidate[]>();
+  for (const candidate of applicable) byConnector.set(candidate.row.connector_id, [...(byConnector.get(candidate.row.connector_id) ?? []), candidate]);
+  const allowed: string[] = [];
   const denials: Array<{ code: ConnectionDenialCode; connection_id: string | null }> = [];
-  for (const candidate of applicable) {
-    const code = unavailableCode(candidate, input);
-    if (code === null) available.push(candidate.row.connection_id);
-    else denials.push({ code, connection_id: candidate.row.connection_id });
+  for (const group of byConnector.values()) {
+    const available: string[] = [];
+    const own: Array<{ code: ConnectionDenialCode; connection_id: string | null }> = [];
+    for (const candidate of group) {
+      const code = unavailableCode(candidate, input);
+      if (code === null) available.push(candidate.row.connection_id);
+      else own.push({ code, connection_id: candidate.row.connection_id });
+    }
+    if (available.length === 0) {
+      denials.push(...own);
+      continue;
+    }
+    const stopped = own.filter((d) => CONNECTION_STOPPING_DENIAL_CODES.includes(d.code));
+    if (stopped.length > 0) denials.push(...stopped);
+    else allowed.push(...available);
   }
-  if (available.length > 0) return { kind: "allow", connection_ids: available.sort() };
+  if (denials.length === 0 && allowed.length > 0) return { kind: "allow", connection_ids: allowed.sort() };
   for (let i = 0; i < invalid; i += 1) denials.push({ code: "row_invalid", connection_id: null });
   denials.sort((a, b) => DENIAL_SEVERITY.indexOf(a.code) - DENIAL_SEVERITY.indexOf(b.code) || (a.connection_id ?? "").localeCompare(b.connection_id ?? ""));
   const first = denials[0] as { code: ConnectionDenialCode; connection_id: string | null };
   return { kind: "deny", code: first.code, connection_id: first.connection_id };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Advarsler ved overlapp (F1 deny-wins): register/link av en rad ved siden av en annen for samme connector
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Faste advarselskoder (aldri en sperre, kun synlighet; CLI-utskrift og `warnings` i tjenestens resultat):
+ *  - `second_live_connection`: en ANNEN levende rad (ventende/aktiv/degradert/suspendert) finnes for samme tenant, miljø, connector og modus (og samme person for en delegert rad): to rader for samme sak;
+ *  - `connector_stopped_by_other_row`: en annen rad for samme connector er `revoked`/`suspended`: deny-wins gjør at connectoren er stoppet i dette omfanget til den raden er avviklet (`retire`) eller gjenopptatt (`resume`), uansett denne raden.
+ */
+export const CONNECTION_WARNING_CODES = ["second_live_connection", "connector_stopped_by_other_row"] as const;
+export type ConnectionWarningCode = (typeof CONNECTION_WARNING_CODES)[number];
+
+export interface ConnectionWarning {
+  readonly code: ConnectionWarningCode;
+  /** De ANDRE radenes id-er (sortert, aldri verdier). */
+  readonly connection_ids: readonly string[];
+}
+
+/**
+ * Ren: advarslene for `subject` gitt radene i samme tenant/miljø/connector (`others` kan inneholde subject selv og avviklede rader; begge ignoreres). En annen persons delegerte rad er ikke anvendbar for subject (og omvendt) og teller ikke.
+ */
+export function connectionOverlapWarnings(subject: ConnectionRow, others: readonly ConnectionRow[]): readonly ConnectionWarning[] {
+  const relevant = others.filter(
+    (o) => o.connection_id !== subject.connection_id && o.tenant_id === subject.tenant_id && o.environment === subject.environment && o.connector_id === subject.connector_id && o.status !== "retired" &&
+      (subject.mode === "delegated_user" ? o.mode !== "delegated_user" || o.delegated_person_id === subject.delegated_person_id : o.mode !== "delegated_user")
+  );
+  const idsOf = (rows: readonly ConnectionRow[]): string[] => rows.map((o) => o.connection_id).sort();
+  const second = idsOf(relevant.filter((o) => o.mode === subject.mode && CONNECTION_LIVE_STATUSES.includes(o.status)));
+  const stopping = idsOf(relevant.filter((o) => o.status === "revoked" || o.status === "suspended"));
+  return [
+    ...(second.length > 0 ? [{ code: "second_live_connection" as const, connection_ids: second }] : []),
+    ...(stopping.length > 0 ? [{ code: "connector_stopped_by_other_row" as const, connection_ids: stopping }] : [])
+  ];
 }
 
 function unavailableCode(candidate: ConnectionCandidate, input: ConnectionAccessInput): ConnectionDenialCode | null {

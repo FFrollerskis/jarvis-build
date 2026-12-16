@@ -33,6 +33,31 @@ const TIER1_TABLES = [
   "knowledge_documents", "knowledge_embeddings", "erasure_requests", "erasure_fingerprints"
 ];
 
+/** Navn fra katalogen/den faste tabelllisten: kun enkle identifikatorer interpoleres i SQL (aldri data fra backupfilene). */
+const SIMPLE_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
+
+/**
+ * WP-MC6a fiksrunde 1 (A-M1): `INSERT ... OVERRIDING SYSTEM VALUE` skriver de gjenopprettede identitetsverdiene (f.eks. `audit_events.audit_id`) uten å røre sekvensen, så sekvensen står på 1 etter en restore og den NESTE vanlige INSERT-en (revisjonsraden til en
+ * `revoke`) kolliderer med en gjenopprettet rad (`audit_events_pkey`). Etter lasting settes derfor hver sekvens som hører til en gjenopprettet identitets-/serial-kolonne til den STØRSTE verdien i kolonnen (en tom tabell: neste verdi er 1).
+ * Kjøres i samme transaksjon, KUN for tabeller som faktisk ble gjenopprettet, og etter at alle rader er lastet (en feil før dette rører ingen sekvens: `setval` rulles ikke tilbake). Kolonnenavnene kommer fra katalogen, aldri fra dataene.
+ */
+export async function resetRestoredSequences(client: pg.PoolClient, restoredTables: readonly string[]): Promise<void> {
+  if (restoredTables.length === 0) return;
+  const owned = await client.query(
+    `SELECT table_name, column_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = ANY($1::text[]) AND (is_identity = 'YES' OR column_default LIKE 'nextval(%')
+      ORDER BY table_name, column_name`,
+    [restoredTables]
+  );
+  for (const { table_name: table, column_name: column } of owned.rows as Array<{ table_name: string; column_name: string }>) {
+    if (!SIMPLE_IDENTIFIER.test(table) || !SIMPLE_IDENTIFIER.test(column)) throw new Error("backup_restore_identifier_invalid");
+    await client.query(
+      `SELECT setval(pg_get_serial_sequence($1, $2), GREATEST(COALESCE(m.v, 1), 1), m.v IS NOT NULL) FROM (SELECT max(${column}) AS v FROM ${table}) m`,
+      [`public.${table}`, column]
+    );
+  }
+}
+
 export class BackupService {
   constructor(private readonly adminPool: pg.Pool) {}
 
@@ -84,6 +109,7 @@ export class BackupService {
           rows += 1;
         }
       }
+      await resetRestoredSequences(client, TIER1_TABLES.filter((table) => files.includes(`${table}.ndjson`)));
       await client.query("COMMIT");
     } catch (err) {
       await client.query("ROLLBACK");

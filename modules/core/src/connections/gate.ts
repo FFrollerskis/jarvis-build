@@ -1,8 +1,44 @@
 import {
   CONNECTION_CORRELATION_RE, connectorIdsForCall, decideConnectionAccess, isPersonDataClass, isVaultEnvironment,
-  type ConnectionAccessDecision, type ConnectionAuditType, type ConnectionCandidate, type ConnectionDenialCode, type ConnectionSignalKind, type ConnectionSignalSink, type ConnectorCatalog, type VaultEnvironment
+  type ConnectionAccessDecision, type ConnectionActionClass, type ConnectionAuditType, type ConnectionCandidate, type ConnectionDenialCode, type ConnectionRow, type ConnectionSignalKind, type ConnectionSignalSink, type ConnectorCatalog,
+  type ProviderVerificationRow, type VaultEnvironment
 } from "@jarvis/contracts";
 import type { ConnectionAuditSink, ConnectionGate, ConnectionGateOutcome, ConnectionGateRequest, ConnectionReader } from "./types.ts";
+
+/**
+ * Hva registeret sier om en connector i et omfang, lest med SAMME leser og SAMME regler som porten (fiks-runde 1, F2: eierens CLI-forhåndsvisning skal vise det gatewayen faktisk avgjør, ikke bare den ene raden). `override` er KUN til forhåndsvisning
+ * (en rad som erstatter raden med samme id: hva som ville gjelde etter en endring); porten setter den aldri.
+ */
+export interface RegistryReadQuery {
+  readonly tenant_id: string;
+  readonly environment: VaultEnvironment;
+  readonly connector_ids: readonly string[];
+  readonly person_id: string;
+  readonly override?: ConnectionRow;
+}
+
+export interface RegistryRead {
+  readonly candidates: readonly ConnectionCandidate[];
+  readonly invalid: number;
+  readonly providerRows: readonly ProviderVerificationRow[];
+}
+
+/** Leser kandidatradene (delegerte kun for personen selv) og, KUN når en kandidat er en AI-provider/delegert tilkobling med persondata (§13.3), provider-verifiseringene. `wrap` bærer tidsgrensen (porten); standard er ingen. */
+export async function readRegistryForCall(reader: ConnectionReader, query: RegistryReadQuery, wrap: <T>(promise: Promise<T>) => Promise<T> = (promise) => promise): Promise<RegistryRead> {
+  const found = await wrap(reader.candidates({ tenant_id: query.tenant_id, environment: query.environment, connector_ids: query.connector_ids, person_id: query.person_id }));
+  const override = query.override;
+  const candidates = override === undefined ? found.candidates : found.candidates.map((c) => (c.row.connection_id === override.connection_id ? { ...c, row: override } : c));
+  const providers = [...new Set(candidates.filter((c) => needsProviderCheck(c)).map((c) => c.row.connector_id))].sort();
+  const providerRows = providers.length === 0 ? [] : await wrap(reader.providerRows({ tenant_id: query.tenant_id, providers }));
+  return { candidates, invalid: found.invalid, providerRows };
+}
+
+/** Ren: avgjørelsen for en lesing (`decideConnectionAccess`). Én lesing kan avgjøres for begge handlingsklasser uten å lese på nytt. */
+export function decideFromRegistryRead(read: RegistryRead, input: { readonly action_class: ConnectionActionClass; readonly person_id: string; readonly now: Date }): ConnectionAccessDecision {
+  return decideConnectionAccess({
+    candidates: read.candidates, invalid_rows: read.invalid, action_class: input.action_class, person_id: input.person_id, provider_rows: read.providerRows, now: input.now
+  });
+}
 
 /**
  * WP-MC6a (K4, K6; HF3 §8.1 pkt. 6, §13.2/§13.3, D-MC-15/D-MC-18): `ConnectionAccessGate` - ORG-SCOPET frys/revoke i Tool Gateway. Avgjørelsen er den rene `decideConnectionAccess` (contracts); denne klassen er limet: finn hvilke connectorer kallet treffer
@@ -80,14 +116,10 @@ export class ConnectionAccessGate implements ConnectionGate {
     // (1) Hvilke connectorer treffer kallet? Ingen = ingen tilkobling styrer det (intern/ukatalogisert vei): ingen databaselesing, atferden er byte-lik main.
     const connectorIds = connectorIdsForCall(catalog, { tool_id: request.tool_id, credential_ref: request.credential_ref });
     if (connectorIds.length === 0) return LEGACY;
-    // (2) De registrerte radene for (tenant, prosessens miljø, connectorer); delegerte rader kun for personen selv.
-    const found = await this.bounded(reader.candidates({ tenant_id: request.tenant_id, environment: this.environment, connector_ids: connectorIds, person_id: request.person_id }));
-    // (3) Provider-verifiseringer leses KUN når en kandidat er en AI-provider/delegert tilkobling med persondata (§13.3); ellers ingen ekstra spørring.
-    const providers = [...new Set(found.candidates.filter((c) => needsProviderCheck(c)).map((c) => c.row.connector_id))].sort();
-    const providerRows = providers.length === 0 ? [] : await this.bounded(reader.providerRows({ tenant_id: request.tenant_id, providers }));
-    const decision = decideConnectionAccess({
-      candidates: found.candidates, invalid_rows: found.invalid, action_class: request.action_class, person_id: request.person_id, provider_rows: providerRows, now: this.now()
-    });
+    // (2) De registrerte radene for (tenant, prosessens miljø, connectorer); delegerte rader kun for personen selv. (3) Provider-verifiseringer leses KUN når en kandidat er en AI-provider/delegert tilkobling med persondata (§13.3); ellers ingen ekstra spørring.
+    const read = await readRegistryForCall(reader, { tenant_id: request.tenant_id, environment: this.environment, connector_ids: connectorIds, person_id: request.person_id }, (promise) => this.bounded(promise));
+    // (4) Avgjørelsen er deny-wins per connector (en stoppet rad stopper connectoren) og nekter når NOEN av connectorene kallet treffer nektes.
+    const decision = decideFromRegistryRead(read, { action_class: request.action_class, person_id: request.person_id, now: this.now() });
     return this.finish(request, decision, connectorIds);
   }
 

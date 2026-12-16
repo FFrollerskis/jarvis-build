@@ -4,9 +4,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   CONNECTION_AUDIT_TYPES, CONNECTION_DENIAL_CODES, CONNECTION_ENVIRONMENTS, CONNECTION_EVENT_REASONS, CONNECTION_EVENT_REASON_PAIRS, CONNECTION_EVENT_TRIPLES, CONNECTION_EVENT_TYPES, CONNECTION_MODES, CONNECTION_REASON_CODES,
-  CONNECTION_STATUSES, CONNECTION_TRANSITIONS, PROVIDER_GATED_FUNCTIONS, PROVIDER_VERIFICATION_EVENT_REASONS, PROVIDER_VERIFICATION_EVENT_TRIPLES, PROVIDER_VERIFICATION_EVENT_TYPES, PROVIDER_VERIFICATION_STATUSES,
+  CONNECTION_STATUSES, CONNECTION_STOPPING_DENIAL_CODES, CONNECTION_TRANSITIONS, PROVIDER_GATED_FUNCTIONS, PROVIDER_VERIFICATION_EVENT_REASONS, PROVIDER_VERIFICATION_EVENT_TRIPLES, PROVIDER_VERIFICATION_EVENT_TYPES, PROVIDER_VERIFICATION_STATUSES,
   PROVIDER_VERIFICATION_TRANSITIONS, ConnectionSignalSchema, buildConnectorCatalog, clientSafeConnectionReason, connectionDegradeReasonFromSecretRef, connectionEventTypeFor, connectionReasonAllowed, connectionVerificationExpired,
-  connectionsConfigProblems, connectionsMode, connectorIdsForCall, connectorToolIds, decideConnectionAccess, effectiveVerificationStatus, isConnectionTransition, isPersonDataClass, isProviderVerificationTransition, planConnectionSweep,
+  connectionOverlapWarnings, connectionsConfigProblems, connectionsMode, connectorIdsForCall, connectorToolIds, decideConnectionAccess, effectiveVerificationStatus, isConnectionTransition, isPersonDataClass, isProviderVerificationTransition, planConnectionSweep,
   providerVerificationBlocks, providerVerificationEventTypeFor, providerVerificationReasonAllowed, validateConnectionRegistration,
   type ConnectionActionClass, type ConnectionCandidate, type ConnectionRow, type ConnectionStatus, type ProviderVerificationRow
 } from "../src/index.ts";
@@ -38,7 +38,7 @@ describe("flagg (K9): eksakt off|observe|enforce", () => {
     expect(connectionsMode({ JARVIS_MC_CONNECTIONS: "off" })).toBe("off");
     expect(connectionsMode({ JARVIS_MC_CONNECTIONS: "observe" })).toBe("observe");
     expect(connectionsMode({ JARVIS_MC_CONNECTIONS: "enforce" })).toBe("enforce");
-    for (const bad of ["Observe", "ENFORCE", " observe", "observe ", "true", "1", "on", "enforced", "observe,enforce", "enable"]) {
+    for (const bad of ["Observe", "ENFORCE", " observe", "observe ", "true", "1", "on", "enforced", "observe,enforce", "enable", "OFF", "Off", " off", "off ", "false", "0", "disabled"]) {
       expect(connectionsMode({ JARVIS_MC_CONNECTIONS: bad }), bad).toBe("off");
       expect(connectionsConfigProblems({ JARVIS_MC_CONNECTIONS: bad, JARVIS_ENV: "prod" }), bad).toEqual(["connections_mode_invalid"]);
     }
@@ -162,7 +162,7 @@ describe("registrering (K2/K3): ren validering", () => {
     };
     expect(p({ ...base, bogus: 1 })).toEqual(["input_invalid"]);
     expect(p({ ...base, environment: "production" })).toEqual(["input_invalid"]);
-    expect(p({ ...base, account_label: "Ola@firma.no" })).toEqual(["input_invalid"]);
+    expect(p({ ...base, account_label: "Person@example.invalid" })).toEqual(["input_invalid"]);
     expect(p({ ...base, account_label: "telefon_4791234567" })).toEqual(["account_label_invalid"]);
     expect(p({ ...base, scopes: ["a", "a"] })).toEqual(["scopes_duplicate"]);
     expect(p({ ...base, scopes: ["bad scope"] })).toEqual(["input_invalid"]);
@@ -303,7 +303,7 @@ describe("tilgangsbeslutningen (K4): sannhetstabell", () => {
     }
   });
 
-  it("flere kandidater: NOEN tilgjengelig tillater (en nyere aktiv tilkobling gjenåpner connectoren selv om en eldre er avviklet); ellers den mest alvorlige koden, deretter laveste id", () => {
+  it("flere kandidater: en nyere aktiv tilkobling gjenåpner connectoren når den eldre er AVVIKLET (A10), men en stoppet (suspendert/tilbakekalt) rad stopper connectoren selv om en annen er aktiv (deny-wins, F1); ellers den mest alvorlige koden, deretter laveste id", () => {
     const retired = c({ status: "retired", connection_id: "conn_" + "a".repeat(26) });
     const active = c({ status: "active", connection_id: "conn_" + "b".repeat(26) });
     expect(decideConnectionAccess(input([retired, active]))).toEqual({ kind: "allow", connection_ids: [active.row.connection_id] });
@@ -314,14 +314,18 @@ describe("tilgangsbeslutningen (K4): sannhetstabell", () => {
     const r1 = c({ status: "suspended", connection_id: "conn_" + "z".repeat(26) });
     const r2 = c({ status: "suspended", connection_id: "conn_" + "y".repeat(26) });
     expect(decideConnectionAccess(input([r1, r2]))).toEqual({ kind: "deny", code: "connection_suspended", connection_id: r2.row.connection_id });
-    expect(decideConnectionAccess(input([active, suspended]))).toEqual({ kind: "allow", connection_ids: [active.row.connection_id] });
+    // F1: tidligere tillot NOEN tilgjengelig rad; nå nekter en suspendert/tilbakekalt rad uansett (koden er den samme som en stoppet rad alene ville gitt)
+    expect(decideConnectionAccess(input([active, suspended]))).toEqual({ kind: "deny", code: "connection_suspended", connection_id: suspended.row.connection_id });
+    expect(decideConnectionAccess(input([active, revoked]))).toEqual({ kind: "deny", code: "connection_revoked", connection_id: revoked.row.connection_id });
   });
 
-  it("allow-listen er sortert og inneholder kun tilgjengelige rader", () => {
+  it("allow-listen er sortert og inneholder kun tilgjengelige rader (en avviklet rad ved siden av stopper ikke)", () => {
     const a = c({ status: "active", connection_id: "conn_" + "q".repeat(26) });
     const b = c({ status: "degraded", connection_id: "conn_" + "b".repeat(26) });
-    const s = c({ status: "suspended", connection_id: "conn_" + "a".repeat(26) });
+    const s = c({ status: "retired", connection_id: "conn_" + "a".repeat(26) });
     expect(decideConnectionAccess(input([a, s, b]))).toEqual({ kind: "allow", connection_ids: [b.row.connection_id, a.row.connection_id] });
+    const stopped = c({ status: "suspended", connection_id: "conn_" + "a".repeat(26) });
+    expect(decideConnectionAccess(input([a, stopped, b]))).toEqual({ kind: "deny", code: "connection_suspended", connection_id: stopped.row.connection_id });
   });
 
   it("rader som ikke lot seg tolke er utilgjengelige (aldri legacy): alene er de deny row_invalid, men en tilgjengelig rad tillater", () => {
@@ -376,6 +380,167 @@ describe("tilgangsbeslutningen (K4): sannhetstabell", () => {
 
   it("klientkoden er ÉN fast streng uansett intern kode (ingen orakel)", () => {
     for (const code of [...CONNECTION_DENIAL_CODES, "ukjent", undefined, null, 42]) expect(clientSafeConnectionReason(code)).toBe("connection_unavailable");
+  });
+});
+
+describe("deny-wins per connector (fiks-runde 1, F1/D2): sannhetstabell mot et uavhengig orakel", () => {
+  const IDS = ["conn_" + "a".repeat(26), "conn_" + "b".repeat(26), "conn_" + "c".repeat(26)];
+  const USABLE = (status: ConnectionStatus, cls: ConnectionActionClass): boolean => status === "active" || status === "degraded" || (status === "pending" && cls === "A");
+
+  /** Orakelet er skrevet fra reglene i brief/plan, ikke fra implementasjonen: en stoppet rad (tilbakekalt/suspendert) nekter alltid; uten stoppet rad tillater en tilgjengelig; uten tilgjengelig nektes den mest alvorlige. */
+  function oracle(statuses: readonly ConnectionStatus[], cls: ConnectionActionClass): { kind: "legacy" } | { kind: "allow"; ids: string[] } | { kind: "deny"; code: string; id: string } {
+    if (statuses.length === 0) return { kind: "legacy" };
+    const idOf = (wanted: ConnectionStatus): string => IDS.filter((_, i) => statuses[i] === wanted).sort()[0] as string;
+    const has = (wanted: ConnectionStatus): boolean => statuses.includes(wanted);
+    const usable = statuses.some((s) => USABLE(s, cls));
+    if (usable) {
+      if (has("revoked")) return { kind: "deny", code: "connection_revoked", id: idOf("revoked") };
+      if (has("suspended")) return { kind: "deny", code: "connection_suspended", id: idOf("suspended") };
+      return { kind: "allow", ids: IDS.filter((_, i) => statuses[i] !== undefined && USABLE(statuses[i] as ConnectionStatus, cls)).sort() };
+    }
+    if (has("revoked")) return { kind: "deny", code: "connection_revoked", id: idOf("revoked") };
+    if (has("retired")) return { kind: "deny", code: "connection_retired", id: idOf("retired") };
+    if (has("suspended")) return { kind: "deny", code: "connection_suspended", id: idOf("suspended") };
+    return { kind: "deny", code: "connection_pending_write", id: idOf("pending") };
+  }
+
+  type Variant = { name: string; over: Partial<ConnectionRow>; facts: ConnectionCandidate["facts"]; person: string; providers: ProviderVerificationRow[] };
+  const VARIANTS: Variant[] = [
+    { name: "organization_owned", over: {}, facts: undefined, person: "p-owner", providers: [] },
+    { name: "restricted_finance", over: { mode: "restricted_finance", connector_id: "stripe" }, facts: undefined, person: "p-owner", providers: [] },
+    { name: "ai_provider (lav sensitivitet)", over: { mode: "ai_provider", connector_id: "openai", data_class: "PUBLIC_OR_LOW_SENSITIVITY" }, facts: undefined, person: "p-owner", providers: [] },
+    { name: "delegated_user (brukbart medlem, godkjent provider)", over: { mode: "delegated_user", delegated_person_id: "p-emp", connector_id: "gmail", data_class: "PRIVATE" }, facts: { member_usable: true, org_lifecycle_state: "active" }, person: "p-emp", providers: [pv({ provider: "gmail", status: "passed" })] }
+  ];
+
+  it("ALLE rekkefølger av 1-3 rader (6 statuser) × handlingsklasse A/B × modus gir nøyaktig orakelets svar", () => {
+    const statuses = [...CONNECTION_STATUSES];
+    const sequences: ConnectionStatus[][] = [];
+    for (const a of statuses) {
+      sequences.push([a]);
+      for (const b of statuses) {
+        sequences.push([a, b]);
+        for (const c3 of statuses) sequences.push([a, b, c3]);
+      }
+    }
+    expect(sequences.length).toBe(6 + 36 + 216);
+    let checked = 0;
+    for (const variant of VARIANTS) for (const cls of ["A", "B"] as ConnectionActionClass[]) for (const seqOfStatuses of sequences) {
+      const candidates: ConnectionCandidate[] = seqOfStatuses.map((status, i) => ({ row: row({ ...variant.over, status, connection_id: IDS[i] as string }), facts: variant.facts }));
+      const got = decideConnectionAccess({ candidates, action_class: cls, person_id: variant.person, provider_rows: variant.providers, now: NOW });
+      const want = oracle(seqOfStatuses, cls);
+      const label = `${variant.name} ${cls} [${seqOfStatuses.join(",")}]`;
+      if (want.kind === "allow") expect(got, label).toEqual({ kind: "allow", connection_ids: want.ids });
+      else if (want.kind === "deny") expect(got, label).toEqual({ kind: "deny", code: want.code, connection_id: want.id });
+      else expect(got, label).toEqual({ kind: "legacy" });
+      checked += 1;
+    }
+    expect(checked).toBe(VARIANTS.length * 2 * 258);
+  });
+
+  it("A3-RESULT/A3-SHARED: en tilbakekalt eller suspendert rad stopper connectoren selv når en annen rad er aktiv (frem og tilbake: avvikling åpner igjen)", () => {
+    const active = { row: row({ status: "active", connection_id: IDS[0] as string }), facts: undefined };
+    const revoked = { row: row({ status: "revoked", connection_id: IDS[1] as string }), facts: undefined };
+    const decide = (cands: ConnectionCandidate[]) => decideConnectionAccess({ candidates: cands, action_class: "B", person_id: "p-owner", provider_rows: [], now: NOW });
+    expect(decide([active, revoked])).toEqual({ kind: "deny", code: "connection_revoked", connection_id: IDS[1] });
+    expect(decide([revoked, active])).toEqual({ kind: "deny", code: "connection_revoked", connection_id: IDS[1] });
+    const retiredNow = { row: row({ status: "retired", connection_id: IDS[1] as string }), facts: undefined };
+    expect(decide([active, retiredNow])).toEqual({ kind: "allow", connection_ids: [IDS[0]] });
+  });
+
+  it("A3-PENDING: en ventende rad ved siden av en stoppet rad nekter også ren lesing (klasse A); pending alene tillater lesing", () => {
+    const pending = { row: row({ status: "pending", connection_id: IDS[0] as string }), facts: undefined };
+    const suspended = { row: row({ status: "suspended", connection_id: IDS[1] as string }), facts: undefined };
+    const decide = (cands: ConnectionCandidate[], cls: ConnectionActionClass) => decideConnectionAccess({ candidates: cands, action_class: cls, person_id: "p-owner", provider_rows: [], now: NOW });
+    expect(decide([pending, suspended], "A")).toEqual({ kind: "deny", code: "connection_suspended", connection_id: IDS[1] });
+    expect(decide([pending], "A")).toEqual({ kind: "allow", connection_ids: [IDS[0]] });
+  });
+
+  it("sekundære nektelser stopper IKKE alene når en annen rad er tilgjengelig: ikke-brukbart medlem, organisasjon ikke aktiv, provider sperret og ventende skriving (kun revoked/suspended stopper)", () => {
+    const org = { row: row({ status: "active", connection_id: IDS[0] as string, connector_id: "gmail" }), facts: undefined };
+    const delegated = (facts: ConnectionCandidate["facts"], status: ConnectionStatus = "active"): ConnectionCandidate => ({
+      row: row({ mode: "delegated_user", delegated_person_id: "p-emp", connector_id: "gmail", data_class: "PRIVATE", status, connection_id: IDS[1] as string }), facts
+    });
+    const decide = (cands: ConnectionCandidate[], providers: ProviderVerificationRow[] = [pv({ provider: "gmail", status: "passed" })]) => decideConnectionAccess({ candidates: cands, action_class: "B", person_id: "p-emp", provider_rows: providers, now: NOW });
+    expect(decide([org, delegated({ member_usable: false, org_lifecycle_state: "active" })])).toEqual({ kind: "allow", connection_ids: [IDS[0]] });
+    expect(decide([org, delegated({ member_usable: true, org_lifecycle_state: "suspended" })])).toEqual({ kind: "allow", connection_ids: [IDS[0]] });
+    expect(decide([org, delegated({ member_usable: true, org_lifecycle_state: "active" })], [pv({ provider: "gmail", status: "pending" })])).toEqual({ kind: "allow", connection_ids: [IDS[0]] });
+    expect(decide([org, delegated({ member_usable: true, org_lifecycle_state: "active" }, "pending")])).toEqual({ kind: "allow", connection_ids: [IDS[0]] });
+    // men en SUSPENDERT delegert rad stopper personens kall, mens en annen persons kall ikke berøres
+    const stopped = delegated({ member_usable: true, org_lifecycle_state: "active" }, "suspended");
+    expect(decide([org, stopped])).toEqual({ kind: "deny", code: "connection_suspended", connection_id: IDS[1] });
+    expect(decideConnectionAccess({ candidates: [org, stopped], action_class: "B", person_id: "p-other", provider_rows: [], now: NOW })).toEqual({ kind: "allow", connection_ids: [IDS[0]] });
+    // en tilbakekalt organisasjonsrad stopper også en delegert persons kall
+    const revokedOrg = { row: row({ status: "revoked", connection_id: IDS[2] as string, connector_id: "gmail" }), facts: undefined };
+    expect(decide([delegated({ member_usable: true, org_lifecycle_state: "active" }), revokedOrg])).toEqual({ kind: "deny", code: "connection_revoked", connection_id: IDS[2] });
+  });
+
+  it("D2 (delt ref / ukjent verktøy): kandidater for FLERE connectorer vurderes hver for seg og kallet nektes når NOEN nektes; en connector uten rader (uregistrert) er legacy og nekter aldri", () => {
+    const cal = (status: ConnectionStatus, id: string): ConnectionCandidate => ({ row: row({ connector_id: "google_calendar", status, connection_id: id }), facts: undefined });
+    const drive = (status: ConnectionStatus, id: string): ConnectionCandidate => ({ row: row({ connector_id: "google_drive", status, connection_id: id }), facts: undefined });
+    const decide = (cands: ConnectionCandidate[], extra: Partial<Parameters<typeof decideConnectionAccess>[0]> = {}) => decideConnectionAccess({ candidates: cands, action_class: "B", person_id: "p-owner", provider_rows: [], now: NOW, ...extra });
+    // begge tilgjengelige: tillat (begge id-er, sortert)
+    expect(decide([drive("active", IDS[1] as string), cal("active", IDS[0] as string)])).toEqual({ kind: "allow", connection_ids: [IDS[0], IDS[1]] });
+    // den ene stoppet, den andre aktiv: nekt (D2: aldri «den aktive vinner»)
+    expect(decide([cal("active", IDS[0] as string), drive("revoked", IDS[1] as string)])).toEqual({ kind: "deny", code: "connection_revoked", connection_id: IDS[1] });
+    expect(decide([cal("suspended", IDS[0] as string), drive("active", IDS[1] as string)])).toEqual({ kind: "deny", code: "connection_suspended", connection_id: IDS[0] });
+    // uregistrert drive (ingen rader) + aktiv kalender: tillat kun kalenderraden; uregistrert drive + stoppet kalender: nekt
+    expect(decide([cal("active", IDS[0] as string)])).toEqual({ kind: "allow", connection_ids: [IDS[0]] });
+    expect(decide([cal("revoked", IDS[0] as string)])).toEqual({ kind: "deny", code: "connection_revoked", connection_id: IDS[0] });
+    // en AVVIKLET connector uten tilgjengelig rad nekter (registrert og ikke i bruk), også med en aktiv annen connector
+    expect(decide([cal("retired", IDS[0] as string), drive("active", IDS[1] as string)])).toEqual({ kind: "deny", code: "connection_retired", connection_id: IDS[0] });
+    // en nyere aktiv rad for kalenderen åpner kalenderen igjen (A10) selv om en eldre er avviklet, og drive er aktiv: tillat
+    expect(decide([cal("retired", IDS[0] as string), cal("active", IDS[2] as string), drive("active", IDS[1] as string)])).toEqual({ kind: "allow", connection_ids: [IDS[1], IDS[2]] });
+    // ventende: lesing (A) tillatt for begge, skriving (B) nektet for den ventende connectoren
+    expect(decide([cal("pending", IDS[0] as string), drive("active", IDS[1] as string)], { action_class: "A" })).toEqual({ kind: "allow", connection_ids: [IDS[0], IDS[1]] });
+    expect(decide([cal("pending", IDS[0] as string), drive("active", IDS[1] as string)])).toEqual({ kind: "deny", code: "connection_pending_write", connection_id: IDS[0] });
+    // ugyldige rader: utilgjengelige men stopper ikke alene (PARTIAL: en ulesbar rad kan ikke kjennes som tilbakekalt)
+    expect(decide([cal("active", IDS[0] as string), drive("active", IDS[1] as string)], { invalid_rows: 1 })).toEqual({ kind: "allow", connection_ids: [IDS[0], IDS[1]] });
+    expect(decide([cal("active", IDS[0] as string), drive("revoked", IDS[1] as string)], { invalid_rows: 1 })).toEqual({ kind: "deny", code: "connection_revoked", connection_id: IDS[1] });
+    expect(decide([], { invalid_rows: 1 })).toEqual({ kind: "deny", code: "row_invalid", connection_id: null });
+  });
+
+  it("de stoppende kodene er nøyaktig revoked og suspended (listen er frosset)", () => {
+    expect([...CONNECTION_STOPPING_DENIAL_CODES]).toEqual(["connection_revoked", "connection_suspended"]);
+    expect(Object.isFrozen(CONNECTION_STOPPING_DENIAL_CODES)).toBe(true);
+  });
+});
+
+describe("overlappsadvarsler (fiks-runde 1, F1): register/link av en rad ved siden av en annen for samme connector", () => {
+  const IDS = ["conn_" + "a".repeat(26), "conn_" + "b".repeat(26), "conn_" + "c".repeat(26), "conn_" + "d".repeat(26)];
+  const subject = row({ connection_id: IDS[0] as string, status: "pending" });
+  const other = (over: Partial<ConnectionRow>): ConnectionRow => row({ connector_id: subject.connector_id, ...over });
+
+  it("ingen andre rader (eller kun subjekt og avviklede rader) gir ingen advarsel", () => {
+    expect(connectionOverlapWarnings(subject, [])).toEqual([]);
+    expect(connectionOverlapWarnings(subject, [subject])).toEqual([]);
+    expect(connectionOverlapWarnings(subject, [other({ status: "retired", connection_id: IDS[1] as string })])).toEqual([]);
+  });
+
+  it("en annen levende rad (pending/active/degraded/suspended) med samme modus = second_live_connection (id-ene sortert); en stoppet rad gir i tillegg connector_stopped_by_other_row", () => {
+    const warns = connectionOverlapWarnings(subject, [other({ status: "active", connection_id: IDS[2] as string }), other({ status: "degraded", connection_id: IDS[1] as string }), other({ status: "suspended", connection_id: IDS[3] as string })]);
+    expect(warns).toEqual([
+      { code: "second_live_connection", connection_ids: [IDS[1], IDS[2], IDS[3]] },
+      { code: "connector_stopped_by_other_row", connection_ids: [IDS[3]] }
+    ]);
+    expect(connectionOverlapWarnings(subject, [other({ status: "revoked", connection_id: IDS[1] as string })])).toEqual([{ code: "connector_stopped_by_other_row", connection_ids: [IDS[1]] }]);
+  });
+
+  it("rader i et ANNET miljø, en annen tenant eller en annen connector teller ikke; en annen modus gir kun stoppvarselet (ikke second_live)", () => {
+    expect(connectionOverlapWarnings(subject, [other({ environment: "dev", status: "active", connection_id: IDS[1] as string })])).toEqual([]);
+    expect(connectionOverlapWarnings(subject, [other({ tenant_id: "tenant-b", status: "active", connection_id: IDS[1] as string })])).toEqual([]);
+    expect(connectionOverlapWarnings(subject, [other({ connector_id: "google_drive", status: "revoked", connection_id: IDS[1] as string })])).toEqual([]);
+    expect(connectionOverlapWarnings(subject, [other({ mode: "restricted_finance", status: "active", connection_id: IDS[1] as string })])).toEqual([]);
+    expect(connectionOverlapWarnings(subject, [other({ mode: "restricted_finance", status: "revoked", connection_id: IDS[1] as string })])).toEqual([{ code: "connector_stopped_by_other_row", connection_ids: [IDS[1]] }]);
+  });
+
+  it("delegert: kun SAMME persons delegerte rader og organisasjonens rader er anvendbare; en annen persons delegerte rad teller ikke, og en delegert rad teller ikke for en organisasjonsrad", () => {
+    const mine = row({ connection_id: IDS[0] as string, mode: "delegated_user", delegated_person_id: "p-emp", connector_id: "gmail", data_class: "PRIVATE", status: "pending" });
+    const sameConnector = (over: Partial<ConnectionRow>): ConnectionRow => row({ connector_id: "gmail", ...over });
+    expect(connectionOverlapWarnings(mine, [sameConnector({ mode: "delegated_user", delegated_person_id: "p-other", data_class: "PRIVATE", status: "revoked", connection_id: IDS[1] as string })])).toEqual([]);
+    expect(connectionOverlapWarnings(mine, [sameConnector({ mode: "delegated_user", delegated_person_id: "p-emp", data_class: "PRIVATE", status: "active", connection_id: IDS[1] as string })])).toEqual([{ code: "second_live_connection", connection_ids: [IDS[1]] }]);
+    expect(connectionOverlapWarnings(mine, [sameConnector({ status: "revoked", connection_id: IDS[1] as string })])).toEqual([{ code: "connector_stopped_by_other_row", connection_ids: [IDS[1]] }]);
+    const org = row({ connection_id: IDS[0] as string, connector_id: "gmail", status: "pending" });
+    expect(connectionOverlapWarnings(org, [sameConnector({ mode: "delegated_user", delegated_person_id: "p-emp", data_class: "PRIVATE", status: "revoked", connection_id: IDS[1] as string })])).toEqual([]);
   });
 });
 
@@ -515,7 +680,7 @@ describe("pinnede tabeller og grensetilfeller (lukker hull funnet av mutantrunde
 
   it("etikettformen: kort slug som starter med bokstav (aldri siffer, store bokstaver, @ eller mellomrom), 2-40 tegn, og et telefonnummer (7 siffer på rad) avvises mens 6 siffer passerer", () => {
     for (const ok of ["main", "a1", "support_inbox", "a-b", `a${"b".repeat(39)}`, "acct-123456"]) expect(CONNECTION_ACCOUNT_LABEL_RE.test(ok), ok).toBe(true);
-    for (const bad of ["1abc", "-ab", "_ab", "Main", "a@b.no", "a b", "a", `a${"b".repeat(40)}`, "", "æøå"]) expect(CONNECTION_ACCOUNT_LABEL_RE.test(bad), bad).toBe(false);
+    for (const bad of ["1abc", "-ab", "_ab", "Main", "a@b.invalid", "a b", "a", `a${"b".repeat(40)}`, "", "æøå"]) expect(CONNECTION_ACCOUNT_LABEL_RE.test(bad), bad).toBe(false);
     const input = (label: string) => ({ tenant_id: T, environment: "prod", mode: "organization_owned", connector_id: "slack", account_label: label, data_class: "BUSINESS_CONFIDENTIAL" });
     expect(validateConnectionRegistration(input("acct-123456")).ok).toBe(true);
     expect(validateConnectionRegistration(input("acct-1234567"))).toEqual({ ok: false, problems: ["account_label_invalid"] });

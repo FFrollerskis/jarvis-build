@@ -190,7 +190,7 @@ describe("B: hver status gir riktig svar UMIDDELBART", () => {
 });
 
 describe("C: avsluttede rader presses sammen, og taket er fail closed", () => {
-  it("en connector med lang historikk (60 avviklet + 60 tilbakekalt) leses som to representanter og låser seg aldri; en ny aktiv rad gir allow", async () => {
+  it("en connector med lang historikk (60 avviklet + 60 tilbakekalt) leses som to representanter og låser seg aldri; en ny aktiv rad gir allow når de tilbakekalte er avviklet (deny-wins, F1: til da stopper de connectoren)", async () => {
     const t = await freshTenant();
     for (let i = 0; i < 60; i += 1) {
       const retired = await kit.register({ tenant_id: t });
@@ -207,6 +207,9 @@ describe("C: avsluttede rader presses sammen, og taket er fail closed", () => {
     expect(await gate().evaluate(slack(t))).toEqual(DENY);
     expect((await kit.auditRows(t, "connection.denied"))[0]!.reason).toBe("connection_revoked");
     await kit.active({ tenant_id: t });
+    // deny-wins (F1): de tilbakekalte radene stopper connectoren selv om en ny rad er aktiv, til eieren har avviklet dem (retire); porten leser kun den sist endrede tilbakekalte raden, så hver avvikling avslører neste
+    expect(await gate().evaluate(slack(t))).toEqual(DENY);
+    for (const stopped of await kit.registry.list(t, { statuses: ["revoked"] })) await kit.registry.retire(t, stopped.connection_id, "owner_decision", ACTOR);
     expect((await gate().evaluate(slack(t))).kind).toBe("allow");
   }, 120_000);
 
