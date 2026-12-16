@@ -250,6 +250,25 @@ describe("revoke-all/suspend-all: feiler en rad, står fallbacken «én og én»
     for (const r of rows.filter((x) => x.connection_id !== (failed[0] as { id: string }).id)) expect(res.out).not.toContain(`--connection ${r.connection_id}`);
   });
 
+  it("fallbacken er begrenset til 200 kommandoer (id-ene sortert) og sier hvor mange som står igjen: 203 rader der ALLE feiler i dry-run", async () => {
+    const t = await freshTenant();
+    const ids: string[] = [];
+    for (let i = 0; i < 203; i += 1) ids.push((await kit.active({ tenant_id: t })).connection_id);
+    // kall 1 = listen; kall 2..204 = de 203 radene i dry-run (alle feiler)
+    const res = await cli(["revoke-all", "--tenant", t, "--reason", "leak", "--confirm", t], { pool: flakyPool(Array.from({ length: 203 }, (_, i) => i + 2)) });
+    expect(res.code, res.err).toBe(3);
+    expect(res.out).not.toContain("Utført:");
+    expect(res.out).toContain("FALLBACK: ingen tilkobling er endret fordi planen feilet; ta tilkoblingene én og én (203); kjør per tilkobling:");
+    const lines = res.out.split("\n").filter((l) => l.startsWith(`    revoke --tenant ${t} --connection `));
+    expect(lines).toHaveLength(200);
+    const sorted = [...ids].sort();
+    expect(lines.map((l) => (/--connection (conn_[a-z2-7]{26}) /.exec(l) as RegExpExecArray)[1])).toEqual(sorted.slice(0, 200));
+    expect(res.out).toContain(`    ... og 3 til (list --tenant ${t} --status active for resten)`);
+    for (const id of sorted.slice(200)) expect(res.out).not.toContain(`--connection ${id}`);
+    // dry-run: ingenting er endret, så resten kan tas med en ny liste
+    expect((await kit.db.admin.query("SELECT count(*)::int AS n FROM service_connections WHERE tenant_id = $1 AND status = 'active'", [t])).rows[0].n).toBe(203);
+  }, 240_000);
+
   it("en kjøring uten feil skriver ingen FALLBACK", async () => {
     const t = await freshTenant();
     await kit.active({ tenant_id: t });
