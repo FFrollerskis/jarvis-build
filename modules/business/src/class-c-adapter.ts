@@ -9,6 +9,8 @@
  */
 import type { JsonValue } from "@jarvis/contracts";
 import type { ClassCAdapter, ClassCReads } from "@jarvis/tool-gateway";
+import { businessOpenLoopClassCAdapters } from "./class-c-adapter-open-loops.ts";
+import { businessPipelineClassCAdapters } from "./class-c-adapter-pipeline.ts";
 import { LEAD_STATUSES, LEAD_TERMINAL } from "./pipeline-service.ts";
 
 type Obj = Record<string, JsonValue>;
@@ -73,4 +75,5 @@ export const businessUpdateLeadStatusAdapter: ClassCAdapter = {
   }
 };
 
-export const businessClassCAdapters = (): ClassCAdapter[] => [businessUpdateLeadStatusAdapter];
+/** WP-AUTH2b: adapterne for resten av pipelinen (lukk, slett, stadium) og open loops ligger i egne filer; denne fabrikken er fortsatt det ENE settet apps/api kobler inn. */
+export const businessClassCAdapters = (): ClassCAdapter[] => [businessUpdateLeadStatusAdapter, ...businessPipelineClassCAdapters(), ...businessOpenLoopClassCAdapters()];

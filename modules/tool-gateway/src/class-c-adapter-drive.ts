@@ -3,6 +3,7 @@
  * `id`, `name`, `mimeType`, `trashed`, `parents`, `headRevisionId`, `modifiedTime` (`GoogleDriveTransport.getMetadata`).
  *
  *   - `drive.create_file`: forelder (om oppgitt og ikke-tom) finnes og er en mappe; etterpå finnes filen med riktig navn, ikke i papirkurven og (om forelder er oppgitt) kun i den mappen. Rollback: legg den opprettede filen i papirkurven.
+ *   - `drive.create_folder` (WP-AUTH2b): som `create_file`, men resultatet må være en mappe (mappetypen) og det er ingen innhold å erklære uobserverbart. Rollback: legg mappen i papirkurven.
  *   - `drive.update_content`: fil finnes; `expected_head_revision_id` (om oppgitt) stemmer; etterpå er `headRevisionId` endret (og lik den transporten returnerte), og navn/papirkurv/foreldre er uendret.
  *     Har filen ingen `headRevisionId` (Google-egne dokumenttyper), KAN innholdsendringen ikke observeres: verdiktet er da `unverified`, aldri `verified`. Rollback: gjenopprett forrige revisjon fra Drive-historikken (manuelt).
  *   - `drive.rename`: etterpå er navnet det ønskede, mens papirkurv og foreldre er uendret. Rollback: MANUELL (se under: forrige navn lagres ikke i klartekst).
@@ -253,4 +254,36 @@ export const driveCreateFileAdapter: ClassCAdapter = {
   }
 };
 
-export const driveClassCAdapters = (): ClassCAdapter[] => [driveCreateFileAdapter, driveUpdateContentAdapter, driveRenameAdapter, driveMoveAdapter, driveTrashAdapter];
+/**
+ * WP-AUTH2b: `drive.create_folder` er samme form som `drive.create_file` (forelder leses kun når den er oppgitt og skal være en mappe; etterpå finnes mappen med riktig navn, ikke i papirkurven og kun i den mappen), men resultatet MÅ være en
+ * mappe (`mimeType` = Drives mappetype) og det finnes ikke noe innhold å erklære som uobserverbart. Valideringen og før-delen er `create_file`s egne (samme objekt: ingen kopi som kan drifte); `create_file` er uendret.
+ * Rollback: legg den opprettede mappen i papirkurven (innholdet følger med; `drive.untrash` mangler, se runbook).
+ */
+export const driveCreateFolderAdapter: ClassCAdapter = {
+  key: "drive.create_folder",
+  unobservable: [],
+  validate: driveCreateFileAdapter.validate,
+  before: driveCreateFileAdapter.before,
+  after: {
+    reads: driveCreateFileAdapter.after.reads,
+    snapshot(_p, _m, reads) {
+      const meta = metaOf(reads, "file");
+      if (meta === null) throw new Error("class_c_drive_metadata_unreadable");
+      return {
+        state: { file: { id: meta.id, name: fingerprintOf(meta.name), trashed: meta.trashed, parents: meta.parents, mime_type: meta.mime_type } },
+        context: { head_revision_id: meta.head_revision_id, modified_time: meta.modified_time }
+      };
+    }
+  },
+  expect: (p, mutation, before) => [...driveCreateFileAdapter.expect(p, mutation, before), { path: "file.mime_type", op: "equals", value: GOOGLE_FOLDER_MIME }],
+  rollback(_p, mutation) {
+    if (mutation.external_id === null) return { kind: "manual", steps: [], note: "Ingen mappe-ID ble returnert; undersøk i Drive." };
+    return {
+      kind: "compensating_action",
+      steps: [{ tool_id: "drive", action: "trash", parameters: { file_id: mutation.external_id } }],
+      note: "Legg den opprettede mappen i papirkurven (innholdet følger med)."
+    };
+  }
+};
+
+export const driveClassCAdapters = (): ClassCAdapter[] => [driveCreateFileAdapter, driveCreateFolderAdapter, driveUpdateContentAdapter, driveRenameAdapter, driveMoveAdapter, driveTrashAdapter];
