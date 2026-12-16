@@ -118,6 +118,18 @@ describe("G1.1 formattegn (Cf) deler ikke ord", () => {
     expect(tokens.map((t) => text.slice(t.start, t.end))).toEqual(["Ov" + zwsp + "erfør", "kroner", zwsp + "til"]);
   });
 
+  it("et formattegn ETTER ordets siste bokstav hører også til ordet, så delvis ekko ikke etterlater noe usynlig i resten", () => {
+    const zwsp = cp(0x200b);
+    const text = "send" + zwsp + " alle" + zwsp;
+    const tokens = normalizeForEcho(text);
+    expect(tokens.map((t) => t.token)).toEqual(["send", "alle"]);
+    expect(tokens.map((t) => text.slice(t.start, t.end))).toEqual(["send" + zwsp, "alle" + zwsp]);
+    // Skjulte tegn bak ordene i løpet fjernes sammen med ordene.
+    const { guard, c } = guardFor("Skal jeg sende e-posten til Per?");
+    const verdict = guard.assess(`Ja, send e-posten${zwsp} til${zwsp} Per${zwsp}`, c.t);
+    expect(verdict).toMatchObject({ kind: "partial", rest: "Ja, send" });
+  });
+
   it("delvis ekko med skjulte tegn: løpet fjernes og resten er et utsnitt av ORIGINALEN (skjulte tegn i resten beholdes)", () => {
     const { guard, c } = guardFor("alfa beta gamma delta");
     const zwsp = cp(0x200b);
@@ -431,6 +443,17 @@ describe("G1.3 forvekslingstabell (kyrillisk/gresk til latinsk), HJELPEMIDDEL og
     expect(guard.assess("hva er været i morgen og hvem ringte meg i dag", c.t)).toEqual({ kind: "none" });
     expect(normalizeTokens(cp(0x441, 0x43e))).toEqual(["co"]);
     expect(normalizeTokens("cat")).not.toEqual(normalizeTokens("dog"));
+  });
+});
+
+describe("G1.4 token-regexen: en tallgruppe direkte etterfulgt av bokstaver gir tallet og ordet hver for seg", () => {
+  it("benevning limt til tall med skilletegn inni beholdes som eget ord (samme som før fiksrunde 2)", () => {
+    expect(normalizeTokens("12.5kg")).toEqual([NUMBER_TOKEN, "kg"]);
+    expect(normalizeTokens("14:30uhr")).toEqual([NUMBER_TOKEN, "uhr"]);
+    expect(normalizeTokens("50 000kr")).toEqual([NUMBER_TOKEN, "kroner"]);
+    expect(normalizeTokens("3,5m")).toEqual([NUMBER_TOKEN, "m"]);
+    // Uten skilletegn er det ett ord med både siffer og bokstaver, som før.
+    expect(normalizeTokens("12kg")).toEqual(["12kg"]);
   });
 });
 

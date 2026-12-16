@@ -198,6 +198,16 @@ describe("G2 kontrollord overlever når resten av en tur var ekko (reviewerens m
     expect(show(short.guard.assess("hei e-posten til Per", short.c.t))).toBe("DROP(short)");
   });
 
+  it("et eksakt ekko på 3 ord som BEGYNNER med et kontrollord har ingen løp (under 4 ord) og forkastes helt, aldri sendt videre som «rest»", () => {
+    // Uten løp er «resten» hele transkripsjonen, altså selve ekkoet: det skal aldri bli en tur.
+    for (const word of ["ja", "nei", "ikke", "stopp", "vent", "avbryt", "ok", "greit"]) {
+      const { guard, c } = guardFor(`${word} alfa beta gamma delta`);
+      expect(show(guard.assess(`${word} alfa beta`, c.t)), word).toBe("DROP(cover)");
+      expect(guard.stats.droppedTurns, word).toBe(1);
+      expect(guard.stats.partialEchoTurns, word).toBe(0);
+    }
+  });
+
   it("resten er en ordrett delsekvens av transkripsjonen (skilletegn og store bokstaver beholdes)", () => {
     const { guard, c } = guardFor("Skal jeg sende e-posten til Per?");
     const verdict = guard.assess("Nei, ikke send e-posten til Per", c.t);
