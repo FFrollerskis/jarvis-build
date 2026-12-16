@@ -20,6 +20,8 @@ import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
 import { startUptimeHeartbeat } from "./heartbeat-sender.ts";
+import { PgWorkerRegistry } from "@jarvis/core";
+import { installWorkerRegistryDrain, newApiWorkerId, startWorkerRegistry, workerRegistryConfigOrExit } from "./worker-registry-wiring.ts";
 import {
   ChannelSessionAuthority,
   ContextBuilder,
@@ -193,6 +195,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const owner = ownerConfigOrExit();
   // WP-D2 (Q-44/Q-48 C): standard `[JARVIS_TENANT_ID]`; `JARVIS_OWNER_EXTRA_TENANTS` er en dormant, eier-satt utvidelse (kun eierens person-id; aldri `system`/delegat/andre personer - men planlagte jobber som kjører som eieren, f.eks. brief og situasjonssveip, er suverene der som i primær-tenanten, PR #326 F1).
   const ownerTenants = ownerTenantsOrExit(owner);
+  // WP-H3 (HF1-rest, Q-64 pkt 8): worker-registeret (hjerteslag per prosess, migrasjon 300) - KUN med JARVIS_WORKER_REGISTRY=on (eksakt). AV: `null`, ingen tabell leses eller skrives, ingen timer, ingen observatør og ingen ny loggline (identisk med main).
+  // PÅ med en ugyldig verdi (intervall, disk-sti, bygg-id) stopper oppstarten (fail closed; kun problemkodene i meldingen).
+  const workerRegistryConfig = workerRegistryConfigOrExit(process.env);
   // WP-E1 (UA-5, JARVIS-068): incident-produsentene (AV som standard) - parses tidlig, fordi driftsstatus-verktøyet (`executive.get_infra_status`) og produsent-løkka begge leser den.
   const incidentProducerConfig = parseIncidentProducerConfig(process.env);
   process.env["JARVIS_PROCESS"] ??= "api"; // D-394 (JARVIS-054): audit-rader merkes med hvilken prosess som skrev dem
@@ -884,6 +889,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     return executiveRef.service;
   };
   const goldenSuiteRunner = flagOn(process.env, CONTROL_FEATURE_FLAGS.goldenSuite) ? createGoldenSuiteRunner({ surface: () => modelToolSurface }) : undefined;
+  // WP-H3: ÉN registerinstans for hjerteslagene (skriving) og kontrollsentrene (lesing); `undefined` med flagget AV.
+  const workerRegistry = workerRegistryConfig === null ? undefined : new PgWorkerRegistry(pool);
   const processStartedAt = new Date(Date.now() - Math.round(process.uptime() * 1000));
   // WP-G3b (D-485): Syn-kortet i Personvern-senteret leser kjøretidens helsebilde gjennom en LAT funksjon (kjøretiden bygges lenger ned, som ExecutiveService over). Kilden gis KUN med JARVIS_VISION_ENABLED=on;
   // uten den er senteret byte-identisk med main. Kjøretiden fylles i `visionControlRef` rett etter at den er bygget; før det (eller om den mangler) gir kortet ærlig «utilgjengelig», aldri en kastet feil ut av senteret.
@@ -910,7 +917,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         }
       : {}),
     // WP-N1b fiks-runde 1 (FIX-1): Sikkerhet-senteret holder finanskoblinger/-credentials ute for en skymodell KUN med begrenset-vakten på (flagg AV: nøkkelen settes ikke = H2-oppførselen som på main).
-    ...(restrictedContextGuard.enabled ? { financeGuard: true as const } : {})
+    ...(restrictedContextGuard.enabled ? { financeGuard: true as const } : {}),
+    // WP-H3: Drift-, Agent- og Sikkerhet-senteret leser worker-registeret KUN med flagget PÅ (AV: nøkkelen settes ikke = main).
+    ...(workerRegistry ? { workerRegistry } : {})
   });
   // WP-D3 (UA-4 Growth, D-459): skrivehandlinger mot annonse-/analyseplattformene + eksperimentregisteret. ALT er AV som standard: uten `JARVIS_GROWTH_WRITE_PLATFORMS` registreres INGEN skriveverktøy, og uten
   // `JARVIS_GROWTH_EXPERIMENTS=on` ingen eksperimentverktøy - verktøylister, utvalg og rate-grenser er da identiske med main, og `deps.growthWrites` (rutene) finnes ikke (404). Skriving krever dessuten
@@ -2223,6 +2232,11 @@ porter: se docs/RUNTIME_GATES.md`;
   // WP-C2 (OPS-RUNTIME): ekstern oppetids-heartbeat (dead man's switch). AV uten JARVIS_UPTIME_HEARTBEAT_URL; pinger KUN mens en lokal selvsjekk
   // (databasen + api-prosessen svarer på /health) består - stillhet er alarmen hos eierens monitor. Kun status, aldri innhold; kan ikke velte API-et.
   startUptimeHeartbeat({ port });
+  // WP-H3: api-prosessens hjerteslag (rolle api) til worker-registeret - KUN med JARVIS_WORKER_REGISTRY=on. Starter her (sammensetningen er ferdig), kan ikke velte prosessen (alle feil fanges), og et siste slag med status stopping sendes ved SIGTERM/SIGINT.
+  // Uavhengig av oppetids-heartbeaten over (den eksterne dead-man's switchen er uendret): registeret er en intern oversikt per prosess.
+  if (workerRegistryConfig !== null && workerRegistry !== undefined) {
+    installWorkerRegistryDrain(startWorkerRegistry({ registry: workerRegistry, role: "api", workerId: newApiWorkerId(), tenants: ownerTenants, config: workerRegistryConfig }));
+  }
   return deps;
 }
 

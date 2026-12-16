@@ -495,6 +495,10 @@ export const SERVICE_ENV = {
     "JARVIS_GROWTH_WRITE_PLATFORMS", "JARVIS_GROWTH_WRITE_TARGETS", "JARVIS_GROWTH_CREATIVE_URL_HOSTS", "JARVIS_GROWTH_EXPERIMENTS",
     // WP-B3 (D-475, EV-22/EV-23): tilleggssenteret Evolusjon og eierens avgjørelse om et endringsforslag (kun en registrering, ingen virkning). Begge AV som standard; kun eksakt «on», api-only, ingen hemmeligheter.
     "JARVIS_CONTROL_CENTER_EVOLUTION", "JARVIS_CONTROL_EVOLUTION_APPROVAL",
+    // WP-H3 (HF1-rest, Q-64 pkt 8): worker-registeret (hjerteslag per prosess; migrasjon 300). `JARVIS_WORKER_REGISTRY` er bryteren (AV som standard; kun eksakt «on»); de tre andre er valgfri, ikke-hemmelig konfigurasjon:
+    // hjerteslag-intervall (ms) og diskmålinger (`etikett=/sti,...`; kun etiketten lagres). Bygg-/commit-feltet i registeret leses fra den EKSISTERENDE `JARVIS_BUILD_SHA` (ingen ny bygg-variabel; worker får den også, se worker-listen).
+    // Både api og worker (samme verdier; API/worker-parity). Vakt: `wph3-worker-registry-env.test.ts`.
+    "JARVIS_WORKER_REGISTRY", "JARVIS_WORKER_REGISTRY_INTERVAL_MS", "JARVIS_DISK_PROBE_PATHS",
     // WP-G2 (D-464, UA-8 Personal Twin): kritiske hjem-/bilhandlinger, familie/delte rom, helse-inntak, Apple CalDAV/CardDAV, personlig økonomi-lesing og kontekstmotor. ALLE AV som standard (kun eksakt «on»; tom/manglende
     // liste = ingenting tillatt), api-only (worker/bakgrunn er read-only). Ikke-hemmelig konfigurasjon (eierens EGNE entitets-/kjøretøy-id-er, settle-tid, konto-referanser) + vault-referanser (alarmkode, iCloud-bruker og
     // app-spesifikt passord - verdiene leses via `SecretProvider`, aldri her). Uten disse linjene når en verdi i `.env` aldri containeren og flaggene ville vært stille virkningsløse (vakt: `wpg2-flags-wiring.test.ts`).
@@ -538,7 +542,9 @@ export const SERVICE_ENV = {
     "JARVIS_KNOWLEDGE_SOURCES", "JARVIS_KNOWLEDGE_FS_ROOTS", "JARVIS_KNOWLEDGE_ENTITY_LLM",
     // WP-OPS2a (K3): ekstern dead man's switch for VAKTHUNDEN - worker pinger eierens EGEN monitor kun mens siste fullførte vakthund-tikk er ferskt og databasen svarer (stillhet = alarm). AV uten URL. Worker-only
     // (vakthunden kjører kun i worker; api har sin egen JARVIS_UPTIME_HEARTBEAT_URL). URL-en er en kapabilitet (nøkkelen står ofte i stien) og logges aldri. Se docs/runbooks/WPOPS2A_WATCHDOG.md.
-    "JARVIS_WATCHDOG_HEARTBEAT_URL", "JARVIS_WATCHDOG_HEARTBEAT_INTERVAL_SEC"],
+    "JARVIS_WATCHDOG_HEARTBEAT_URL", "JARVIS_WATCHDOG_HEARTBEAT_INTERVAL_SEC",
+    // WP-H3 (HF1-rest): worker-registeret - samme variabler som i api (API/worker-parity) + `JARVIS_BUILD_SHA` (bygg-/commit-feltet i registeret; api har den fra før). AV som standard; ingen hemmeligheter.
+    "JARVIS_WORKER_REGISTRY", "JARVIS_WORKER_REGISTRY_INTERVAL_MS", "JARVIS_DISK_PROBE_PATHS", "JARVIS_BUILD_SHA"],
   // migrate: engangs-jobb med ADMIN-rollen (CREATE ROLE/EXTENSION/RLS) - IKKE en runtime-tjeneste. Får den distinkte
   // runtime-rollens passord for å opprette rollen, men ingen connector-/modellnøkler.
   // WP-MC5a: + bryteren og plattformens EGNE nøkler (`PLATFORM_ENV`) - kun her, aldri i en runtime-tjeneste. Uten `JARVIS_PLATFORM_VAULT=on` gjør migrate ingenting av det og leser ingen av nøklene.

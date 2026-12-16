@@ -169,6 +169,11 @@ const BASELINE_REASON: Record<string, string> = {
   // BEVISST ikke i erasure-planen: å slette en markør ville fått konsumenten til å spille av hele historikken på nytt, og `jarvis_app` har ingen DELETE-grant. `events` (nye kolonner `actor_ref`/`person_id` i klartekst) er allerede
   // APPEND_ONLY_EVIDENCE over: pseudonymisering ved sletting er en åpen eierbeslutning sammen med `audit_events`.
   event_consumer_cursors: "OPERATIONAL",
+  // WP-H3 (HF1-rest, migrasjon 300): worker-registeret (ett hjerteslag per prosess og eier-tenant) og måletabellen (hjerteslag-bøtter og prosess-tellere) er ren DRIFTSTILSTAND: prosess-id (`worker-<hex>`/`api-<hex>`), rolle, bygg-merke, intervall, tidsstempler,
+  // antall og diskmålinger (etikett og tall, aldri sti) - ingen person-, bilde- eller innholdsdata og ingen fritekst (formatsjekker i migrasjonen). Registeret rydder selv radene (7 og 8 døgn). PRESIS: tabellene er IKKE dekket av noen erasure-plan og slettes IKKE
+  // av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`) - dette er en oppføring i GJELDSREGISTERET, ikke en løsning; de er tomme til en prosess startes med JARVIS_WORKER_REGISTRY=on (DORMANT).
+  worker_measurements: "OPERATIONAL",
+  worker_registry: "OPERATIONAL",
   tasks: "OPERATIONAL",
 };
 

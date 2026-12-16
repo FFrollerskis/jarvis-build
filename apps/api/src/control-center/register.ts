@@ -1,6 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type { IdentityContext } from "@jarvis/contracts";
-import { scanForSecrets } from "@jarvis/core";
+import { scanForSecrets, type WorkerRegistryReader } from "@jarvis/core";
 import { ControlCenterRegistry, type ControlRiskClass, type GoldenSuiteControl, type InfraStatusReport, type ValueReport } from "@jarvis/executive";
 import { claudeBudgetConfigFromEnv, type ClaudeBudgetConfig } from "@jarvis/model-gateway";
 import { resolveAuthorityMode, type AuthorityConfig } from "@jarvis/policy";
@@ -9,6 +9,7 @@ import type { BackupStatusRead } from "../backup-status.ts";
 import type { Ev0BootStatus } from "../ev0-boot.ts";
 import { actionRequiresStepUp } from "../step-up.ts";
 import { visionFlagsFromEnv } from "../vision-flags.ts";
+import { WORKER_REGISTRY_FLAG } from "../worker-registry-wiring.ts";
 import { createAgentCenter } from "./agent.ts";
 import { createAiCenter, type AiCenterDeps } from "./ai.ts";
 import { createAuthorityCenter, type AuthorityCenterDeps } from "./authority.ts";
@@ -131,6 +132,11 @@ export interface ControlCenterWiring {
    * Utelatt (vakten AV) = nøyaktig H2-oppførselen (main) - nøkkelen settes ikke engang.
    */
   financeGuard?: true;
+  /**
+   * WP-H3 (HF1-rest): worker-registeret (kun lesing; migrasjon 300). `main.ts` gir det KUN med `JARVIS_WORKER_REGISTRY=on`, og `registerControlCenters` sjekker flagget en gang til (samme mønster som `vision`): uten begge er Drift-, Agent- og
+   * Sikkerhet-senteret byte-identiske med main (de gamle «IKKE målt»-elementene står urørt).
+   */
+  workerRegistry?: WorkerRegistryReader;
 }
 
 /** Lat oppslag av klassen til en registrert executive-handling: `undefined` når verktøyet ikke (ennå/lenger) er registrert i gatewayen - aldri en gjettet klasse. Kaster aldri. */
@@ -159,6 +165,8 @@ export function claudeBudgetFromEnv(env: Readonly<Record<string, string | undefi
 export function registerControlCenters(registry: ControlCenterRegistry, wiring: ControlCenterWiring): void {
   // Sentrene registreres her, ett per linje, etterhvert som de bygges. Et senter uten sine avhengigheter registreres IKKE (ærlig «ikke koblet inn», aldri en tom OK).
   const claudeBudget = claudeBudgetFromEnv(wiring.env);
+  // WP-H3: registeret når sentrene KUN med flagget eksakt `on` OG en lesekilde (ellers `{}`: ingen ny nøkkel i avhengighetene = main).
+  const workerRegistry = flagOn(wiring.env, WORKER_REGISTRY_FLAG) && wiring.workerRegistry !== undefined ? { workerRegistry: wiring.workerRegistry } : {};
   if (wiring.toolGateway && wiring.ownerControls) {
     registry.register(createIntegrationCenter({
       pool: wiring.pool, toolGateway: wiring.toolGateway, ownerControls: wiring.ownerControls,
@@ -188,14 +196,15 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
   // WP-H1: Finans, Minne og Agenter - hver bak sitt flagg (AV som standard), kun lesing av eksisterende tabeller. Uten verktøyregisteret (risikoklasse for knappene) registreres ikke Finans/Agenter.
   if (flagOn(wiring.env, CONTROL_CENTER_FLAGS.finance) && wiring.toolGateway) registry.register(createFinanceCenter({ pool: wiring.pool, toolGateway: wiring.toolGateway }));
   if (flagOn(wiring.env, CONTROL_CENTER_FLAGS.memory)) registry.register(createMemoryCenter({ pool: wiring.pool, env: wiring.env }));
-  if (flagOn(wiring.env, CONTROL_CENTER_FLAGS.agent) && wiring.toolGateway) registry.register(createAgentCenter({ pool: wiring.pool, toolGateway: wiring.toolGateway }));
+  if (flagOn(wiring.env, CONTROL_CENTER_FLAGS.agent) && wiring.toolGateway) registry.register(createAgentCenter({ pool: wiring.pool, toolGateway: wiring.toolGateway, ...workerRegistry }));
   // WP-H2: Drift, Verdi, Personvern og Sikkerhet - hver bak sitt flagg (AV som standard), kun lesing av eksisterende kilder. Et senter uten sine avhengigheter registreres IKKE (ærlig «ikke koblet inn»).
   if (flagOn(wiring.env, CONTROL_CENTER_FLAGS.operations) && wiring.infraStatus) {
     registry.register(createOperationsCenter({
       pool: wiring.pool, infraStatus: wiring.infraStatus,
       ...(wiring.backupStatus ? { backupStatus: wiring.backupStatus } : {}),
       ...(wiring.processStartedAt ? { processStartedAt: wiring.processStartedAt } : {}),
-      ...(wiring.maxActiveJobs !== undefined ? { maxActiveJobs: wiring.maxActiveJobs } : {})
+      ...(wiring.maxActiveJobs !== undefined ? { maxActiveJobs: wiring.maxActiveJobs } : {}),
+      ...workerRegistry
     }));
   }
   if (flagOn(wiring.env, CONTROL_CENTER_FLAGS.value) && wiring.valueReport) registry.register(createValueCenter({ valueReport: wiring.valueReport }));
@@ -210,7 +219,8 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
     registry.register(createSecurityCenter({
       pool: wiring.pool, toolGateway: wiring.toolGateway, ownerControls: wiring.ownerControls, killSwitch: wiring.killSwitch,
       ...(wiring.financeGuard === true ? { financeGuard: true } : {}),
-      ...(flagOn(wiring.env, CONTROL_FEATURE_FLAGS.goldenSuite) && wiring.goldenSuite ? { goldenSuite: wiring.goldenSuite } : {})
+      ...(flagOn(wiring.env, CONTROL_FEATURE_FLAGS.goldenSuite) && wiring.goldenSuite ? { goldenSuite: wiring.goldenSuite } : {}),
+      ...workerRegistry
     }));
   }
   // WP-B3 (D-475, EV-22): Evolusjon (tilleggssenter utenfor de ti) bak eget flagg (AV som standard). Uten evolusjonsrapporten (portstatus) registreres det IKKE (ærlig «ikke koblet inn»); kun lesing av eksisterende kilder.

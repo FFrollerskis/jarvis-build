@@ -1,0 +1,443 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { WORKER_PRUNE_EVERY_BEATS, WorkerCounters, scanForSecrets, setSecretScanObserver, type WorkerBeat, type WorkerCounterDelta, type WorkerRegistryPort } from "@jarvis/core";
+import type { ToolCallRequest, ToolResultMessage } from "@jarvis/provider-adapters";
+import { cloudScreenedExecutor, setCloudScreenObserver } from "../src/cloud-tool-screen.ts";
+import {
+  DISK_PROBE_EVERY_MS, WORKER_EXPECTED_ROLES, WORKER_REGISTRY_ENV, WORKER_REGISTRY_FLAG, WorkerRegistryConfigError, installWorkerRegistryDrain, parseDiskTargets, probeDisks,
+  startWorkerRegistry, workerRegistryConfigFromEnv, workerRegistryConfigOrExit, type DiskProbe, type StartWorkerRegistryOptions, type WorkerRegistryConfig, type WorkerRegistryTimers
+} from "../src/worker-registry-wiring.ts";
+
+// Hemmelighetslignende fikstur bygges SAMMENSATT ved kjøring (aldri en ferdig nøkkelform i kilden): samme prinsipp som modules/core/test/support/secret-fixtures.ts.
+const ALPHABET = "Zx3Qk9Lm2Vb7Nc4Rt8Wy1Hd5Fs6Jg0PaTnXeUiOqAzCvBhEjIkMlSw";
+const tok = {
+  github: (seed = 0): string => ["gh", "p_"].join("") + Array.from({ length: 36 }, (_, i) => ALPHABET[(i * 7 + seed * 13) % ALPHABET.length]).join("")
+};
+
+/**
+ * WP-H3: koblingen mellom registeret og prosessene. Ingen database og ingen sanntidsklokke: klokke, tidtakere, disk-probe og registerporten er injisert. Flagget AV gir null konfig (ingenting startes).
+ */
+const T0 = Date.UTC(2026, 11, 16, 12, 0, 0);
+const CONFIG: WorkerRegistryConfig = { intervalMs: 30_000, diskTargets: [{ label: "root", path: "/" }], build: "unknown" };
+
+interface Calls {
+  beats: Array<{ tenant: string; beat: WorkerBeat }>;
+  counters: Array<{ tenant: string; role: string; deltas: readonly WorkerCounterDelta[] }>;
+  prunes: string[];
+}
+
+function fakeRegistry(opts: { failBeat?: (tenant: string, n: number) => boolean; failCounters?: boolean; hang?: boolean } = {}): { port: WorkerRegistryPort; calls: Calls; release: () => void } {
+  const calls: Calls = { beats: [], counters: [], prunes: [] };
+  const perTenantBeats = new Map<string, number>();
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const port: WorkerRegistryPort = {
+    async beat(tenant, beat) {
+      calls.beats.push({ tenant, beat });
+      if (opts.hang) await gate;
+      const n = (perTenantBeats.get(tenant) ?? 0) + 1;
+      perTenantBeats.set(tenant, n);
+      if (opts.failBeat?.(tenant, n)) throw Object.assign(new Error("db nede: postgres://bruker:hemmelig@vert/db"), { code: "ECONNREFUSED" });
+      return { beats: n };
+    },
+    async addCounters(tenant, role, deltas) {
+      if (opts.failCounters) throw new Error("teller feilet");
+      calls.counters.push({ tenant, role, deltas: deltas.map((d) => ({ ...d })) });
+    },
+    async prune(tenant) {
+      calls.prunes.push(tenant);
+      return { workers_removed: 0, measurements_removed: 0 };
+    }
+  };
+  return { port, calls, release };
+}
+
+function fakeTimers(): { timers: WorkerRegistryTimers; tick: () => void; cleared: unknown[]; scheduled: Array<{ ms: number }> } {
+  let cb: (() => void) | undefined;
+  const cleared: unknown[] = [];
+  const scheduled: Array<{ ms: number }> = [];
+  const handle = { unref: () => handle };
+  return {
+    timers: { setInterval: (fn, ms) => { cb = fn; scheduled.push({ ms }); return handle; }, clearInterval: (h) => { cleared.push(h); cb = undefined; } },
+    tick: () => cb?.(),
+    cleared,
+    scheduled
+  };
+}
+
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+};
+
+let clockMs = T0;
+const base = (over: Partial<StartWorkerRegistryOptions> & Pick<StartWorkerRegistryOptions, "registry">): StartWorkerRegistryOptions => ({
+  role: "worker", workerId: "worker-aaaa0001", tenants: ["t-h3"], config: CONFIG, now: () => new Date(clockMs), startedAt: new Date(T0 - 1_000), probe: async () => ({ free_bytes: 25, total_bytes: 100 }),
+  log: () => undefined, ...over
+});
+
+afterEach(() => {
+  setSecretScanObserver(undefined);
+  setCloudScreenObserver(undefined);
+  clockMs = T0;
+});
+
+describe("konfigurasjon: AV som standard, strengt PÅ, fail closed ved ugyldig verdi", () => {
+  it("kun den eksakte verdien `on` slår registeret på (true/1/ON/blank er AV): ingen konfig = ingen timer, ingen skriving", () => {
+    for (const v of [undefined, "", "true", "1", "ON", "On", "yes", " on", "on "]) expect(workerRegistryConfigFromEnv({ [WORKER_REGISTRY_FLAG]: v }), String(v)).toBeNull();
+    expect(workerRegistryConfigFromEnv({})).toBeNull();
+    // selv med gyldige tilleggsvariabler og en ugyldig verdi: AV kaster aldri
+    expect(workerRegistryConfigFromEnv({ [WORKER_REGISTRY_ENV.intervalMs]: "bad", [WORKER_REGISTRY_ENV.diskPaths]: "bad" })).toBeNull();
+  });
+
+  it("PÅ med standarder: 30 s, én rotmåling og bygg `unknown`", () => {
+    expect(workerRegistryConfigFromEnv({ [WORKER_REGISTRY_FLAG]: "on" })).toEqual({ intervalMs: 30_000, diskTargets: [{ label: "root", path: "/" }], build: "unknown" });
+  });
+
+  it("PÅ med verdier: intervall 1000..120000, disk-mål og bygg-id", () => {
+    const cfg = workerRegistryConfigFromEnv({ [WORKER_REGISTRY_FLAG]: "on", [WORKER_REGISTRY_ENV.intervalMs]: "1000", [WORKER_REGISTRY_ENV.diskPaths]: "root=/,backup=/backups", [WORKER_REGISTRY_ENV.build]: "abc1234" });
+    expect(cfg).toEqual({ intervalMs: 1_000, diskTargets: [{ label: "root", path: "/" }, { label: "backup", path: "/backups" }], build: "abc1234" });
+    expect(workerRegistryConfigFromEnv({ [WORKER_REGISTRY_FLAG]: "on", [WORKER_REGISTRY_ENV.intervalMs]: "120000" })?.intervalMs).toBe(120_000);
+  });
+
+  it("PÅ med ugyldig intervall, disk-sti eller bygg-id kaster med KUN problemkodene (aldri verdiene)", () => {
+    const attempts: Array<[Record<string, string>, string]> = [
+      [{ [WORKER_REGISTRY_ENV.intervalMs]: "999" }, "interval_ms"],
+      [{ [WORKER_REGISTRY_ENV.intervalMs]: "120001" }, "interval_ms"],
+      [{ [WORKER_REGISTRY_ENV.intervalMs]: "abc" }, "interval_ms"],
+      [{ [WORKER_REGISTRY_ENV.intervalMs]: "30.5" }, "interval_ms"],
+      [{ [WORKER_REGISTRY_ENV.diskPaths]: "root=relative/path" }, "disk_path"],
+      [{ [WORKER_REGISTRY_ENV.diskPaths]: "/uten-etikett" }, "disk_label"],
+      [{ [WORKER_REGISTRY_ENV.diskPaths]: "Root=/" }, "disk_label"],
+      [{ [WORKER_REGISTRY_ENV.diskPaths]: "a=/,a=/b" }, "disk_label"],
+      [{ [WORKER_REGISTRY_ENV.build]: "has space SECRETVALUE" }, "build_id"]
+    ];
+    for (const [env, code] of attempts) {
+      let caught: unknown;
+      try {
+        workerRegistryConfigFromEnv({ [WORKER_REGISTRY_FLAG]: "on", ...env });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught, JSON.stringify(env)).toBeInstanceOf(WorkerRegistryConfigError);
+      expect((caught as WorkerRegistryConfigError).problems).toContain(code);
+      expect((caught as Error).message).not.toMatch(/SECRETVALUE|relative|uten-etikett|abc/);
+    }
+  });
+
+  it("for mange disk-mål avvises (høyst 8)", () => {
+    const many = Array.from({ length: 9 }, (_, i) => `d${i}=/p${i}`).join(",");
+    expect(() => parseDiskTargets(many)).toThrow(/disk_targets_max/);
+    expect(parseDiskTargets(Array.from({ length: 8 }, (_, i) => `d${i}=/p${i}`).join(","))).toHaveLength(8);
+  });
+
+  it("OrExit: AV gir null uten å stoppe; ugyldig PÅ stopper prosessen (exit 1) og logger kun koden", () => {
+    const exits: number[] = [];
+    const proc = { exit: (code: number): never => { exits.push(code); throw new Error("exit"); } };
+    expect(workerRegistryConfigOrExit({}, proc)).toBeNull();
+    expect(exits).toEqual([]);
+    const logged: string[] = [];
+    const orig = console.error;
+    console.error = (line: unknown) => { logged.push(String(line)); };
+    try {
+      expect(() => workerRegistryConfigOrExit({ [WORKER_REGISTRY_FLAG]: "on", [WORKER_REGISTRY_ENV.intervalMs]: "xyz-secret" }, proc)).toThrow("exit");
+    } finally {
+      console.error = orig;
+    }
+    expect(exits).toEqual([1]);
+    expect(logged.join("\n")).toContain("worker_registry_config_invalid: interval_ms");
+    expect(logged.join("\n")).not.toContain("xyz-secret");
+  });
+
+  it("forventede roller er api og worker", () => {
+    expect(WORKER_EXPECTED_ROLES).toEqual(["api", "worker"]);
+  });
+});
+
+describe("diskmåling: lukket form, aldri sti eller feilmelding", () => {
+  const at = new Date(T0);
+  it("vellykket måling, feil, ugyldige tall og tidsavbrudd", async () => {
+    const targets = [{ label: "root", path: "/" }, { label: "bad", path: "/bad" }, { label: "weird", path: "/weird" }, { label: "slow", path: "/slow" }];
+    const probe: DiskProbe = async (path) => {
+      if (path === "/") return { free_bytes: 10.4, total_bytes: 100 };
+      if (path === "/bad") throw new Error("ENOENT: /bad finnes ikke");
+      if (path === "/weird") return { free_bytes: 200, total_bytes: 100 };
+      return new Promise(() => undefined); // henger
+    };
+    const out = await probeDisks(targets, probe, at, 5);
+    expect(out).toEqual([
+      { label: "root", free_bytes: 10, total_bytes: 100, measured_at: at.toISOString() },
+      { label: "bad", free_bytes: null, total_bytes: null, measured_at: at.toISOString(), error: "probe_failed" },
+      { label: "weird", free_bytes: null, total_bytes: null, measured_at: at.toISOString(), error: "probe_failed" },
+      { label: "slow", free_bytes: null, total_bytes: null, measured_at: at.toISOString(), error: "probe_timeout" }
+    ]);
+    expect(JSON.stringify(out)).not.toMatch(/ENOENT|\/bad|\/weird|\/slow/);
+  });
+});
+
+describe("hjerteslag-løkken (injisert klokke, tidtakere og register)", () => {
+  it("sender første slag straks med riktig rolle, id, bygg, intervall, status og diskmåling - for hver eier-tenant", async () => {
+    const reg = fakeRegistry();
+    const t = fakeTimers();
+    const logs: Array<Record<string, unknown>> = [];
+    startWorkerRegistry(base({ registry: reg.port, tenants: ["t-a", "t-b"], timers: t.timers, log: (l) => logs.push(l) }));
+    await settle();
+    expect(reg.calls.beats.map((b) => b.tenant)).toEqual(["t-a", "t-b"]);
+    expect(reg.calls.beats[0]?.beat).toMatchObject({
+      worker_id: "worker-aaaa0001", role: "worker", build: "unknown", contract_version: 1, capabilities: [], status: "running", interval_ms: 30_000,
+      disk: [{ label: "root", free_bytes: 25, total_bytes: 100, measured_at: new Date(T0).toISOString() }]
+    });
+    expect(reg.calls.beats[0]?.beat.started_at.getTime()).toBe(T0 - 1_000);
+    expect(t.scheduled).toEqual([{ ms: 30_000 }]);
+    expect(logs).toEqual([{ msg: "worker_registry_started", role: "worker", worker_id: "worker-aaaa0001", interval_ms: 30_000, tenants: 2, disk_targets: ["root"] }]);
+  });
+
+  it("tidtakeren gir nye slag; disken måles høyst hvert 5. minutt (injisert klokke), og målingens alder er den opprinnelige", async () => {
+    const reg = fakeRegistry();
+    const t = fakeTimers();
+    let probes = 0;
+    startWorkerRegistry(base({ registry: reg.port, timers: t.timers, probe: async () => { probes += 1; return { free_bytes: probes, total_bytes: 100 }; } }));
+    await settle();
+    clockMs = T0 + 30_000;
+    t.tick();
+    await settle();
+    clockMs = T0 + DISK_PROBE_EVERY_MS - 1;
+    t.tick();
+    await settle();
+    expect(probes).toBe(1);
+    expect(reg.calls.beats).toHaveLength(3);
+    expect(reg.calls.beats[2]?.beat.disk?.[0]).toMatchObject({ free_bytes: 1, measured_at: new Date(T0).toISOString() }); // gammel måling beholder sin egen tid
+    clockMs = T0 + DISK_PROBE_EVERY_MS;
+    t.tick();
+    await settle();
+    expect(probes).toBe(2);
+    expect(reg.calls.beats[3]?.beat.disk?.[0]).toMatchObject({ free_bytes: 2, measured_at: new Date(T0 + DISK_PROBE_EVERY_MS).toISOString() });
+  });
+
+  it("rydder (prune) ved første slag og så hvert N-te slag, per tenant", async () => {
+    const reg = fakeRegistry();
+    const t = fakeTimers();
+    startWorkerRegistry(base({ registry: reg.port, timers: t.timers }));
+    await settle();
+    expect(reg.calls.prunes).toEqual(["t-h3"]);
+    for (let i = 2; i <= WORKER_PRUNE_EVERY_BEATS + 1; i += 1) {
+      t.tick();
+      await settle();
+    }
+    expect(reg.calls.prunes).toEqual(["t-h3", "t-h3"]); // slag 1 og slag N
+  });
+
+  it("aldri overlappende slag: mens et slag pågår, startes ikke et nytt (ingen opphopning mot en treg database)", async () => {
+    const reg = fakeRegistry({ hang: true });
+    const t = fakeTimers();
+    const handle = startWorkerRegistry(base({ registry: reg.port, timers: t.timers }));
+    await settle();
+    t.tick();
+    t.tick();
+    expect(await handle.beatNow()).toBe(false);
+    await settle();
+    expect(reg.calls.beats).toHaveLength(1);
+    reg.release();
+    await settle();
+    expect(await handle.beatNow()).toBe(true);
+    expect(reg.calls.beats).toHaveLength(2);
+  });
+
+  it("feil velter aldri prosessen: beatNow gir false, feilen logges som kode kun første gang og hvert 20. (aldri melding/URL), og en vellykket runde nullstiller", async () => {
+    let failing = true;
+    const reg = fakeRegistry({ failBeat: () => failing });
+    const t = fakeTimers();
+    const logs: Array<Record<string, unknown>> = [];
+    const handle = startWorkerRegistry(base({ registry: reg.port, timers: t.timers, log: (l) => logs.push(l) }));
+    await settle();
+    for (let i = 0; i < 24; i += 1) expect(await handle.beatNow()).toBe(false);
+    const failures = logs.filter((l) => l["msg"] === "worker_registry_beat_failed");
+    expect(failures.map((l) => l["consecutive_failures"])).toEqual([1, 20]);
+    expect(failures[0]).toMatchObject({ role: "worker", error: "ECONNREFUSED" });
+    expect(JSON.stringify(logs)).not.toMatch(/hemmelig|postgres:/);
+    failing = false;
+    expect(await handle.beatNow()).toBe(true);
+    failing = true;
+    expect(await handle.beatNow()).toBe(false);
+    expect(logs.filter((l) => l["msg"] === "worker_registry_beat_failed").map((l) => l["consecutive_failures"])).toEqual([1, 20, 1]);
+  });
+
+  it("en feil for én tenant stopper ikke de andre", async () => {
+    const reg = fakeRegistry({ failBeat: (tenant) => tenant === "t-a" });
+    const t = fakeTimers();
+    const handle = startWorkerRegistry(base({ registry: reg.port, tenants: ["t-a", "t-b"], timers: t.timers }));
+    await settle();
+    expect(await handle.beatNow()).toBe(false);
+    expect(reg.calls.beats.map((b) => b.tenant)).toEqual(["t-a", "t-b", "t-a", "t-b"]);
+  });
+
+  it("uten eier-tenanter kan registeret ikke startes (konfigurasjonsfeil, ikke en stille ingenting)", () => {
+    expect(() => startWorkerRegistry(base({ registry: fakeRegistry().port, tenants: [] }))).toThrow(WorkerRegistryConfigError);
+  });
+});
+
+describe("tellerne flushes sammen med hjerteslaget", () => {
+  it("skannerens fjerninger og skyskjermens tilbakeholdelser telles og skrives per tenant med rollen; ingen innhold", async () => {
+    const reg = fakeRegistry();
+    const t = fakeTimers();
+    const handle = startWorkerRegistry(base({ registry: reg.port, role: "api", workerId: "api-0001aaaa", tenants: ["t-a", "t-b"], timers: t.timers }));
+    await settle();
+    reg.calls.counters.length = 0;
+    const secret = tok.github();
+    scanForSecrets(`bruk ${secret} og ${tok.github(2)}`);
+    scanForSecrets("ingenting her");
+    await cloudScreenedExecutor({ execute: async () => ({ tool_call_id: "c", tool_name: "search_my_memory", execution_id: "e", success: true, source: "memory.search", at: "2026-10-08T12:00:00.000Z",
+      output: [{ memory_item_id: "a", kind: "item", subject: "s", content: "c", type: "semantic", space: "personal", sensitivity: "special" }] }) as ToolResultMessage } as never)
+      .execute({ tool_call_id: "c", tool_name: "search_my_memory", arguments: {}, provider: "anthropic", model: "m" } as ToolCallRequest, { tenant_id: "t", idempotency_key: "k" } as never);
+    expect(await handle.beatNow()).toBe(true);
+    expect(reg.calls.counters).toEqual([
+      { tenant: "t-a", role: "api", deltas: [{ kind: "secret_scan_redactions", count: 2 }, { kind: "cloud_screen_withheld", count: 1 }] },
+      { tenant: "t-b", role: "api", deltas: [{ kind: "secret_scan_redactions", count: 2 }, { kind: "cloud_screen_withheld", count: 1 }] }
+    ]);
+    expect(JSON.stringify(reg.calls.counters)).not.toContain(secret);
+    // neste slag har ingenting nytt å flushe
+    reg.calls.counters.length = 0;
+    expect(await handle.beatNow()).toBe(true);
+    expect(reg.calls.counters).toEqual([]);
+  });
+
+  it("mislykket flush legger tellingen tilbake (ingen tap), og neste slag sender den", async () => {
+    const reg = fakeRegistry({ failCounters: true });
+    const counters = new WorkerCounters();
+    const t = fakeTimers();
+    const handle = startWorkerRegistry(base({ registry: reg.port, counters, timers: t.timers }));
+    await settle();
+    counters.add("secret_scan_redactions", 3);
+    expect(await handle.beatNow()).toBe(false);
+    expect(counters.drain()).toEqual([{ kind: "secret_scan_redactions", count: 3 }]);
+  });
+
+  it("observeCounters=false kobler ingen observatører", async () => {
+    const reg = fakeRegistry();
+    const t = fakeTimers();
+    const handle = startWorkerRegistry(base({ registry: reg.port, timers: t.timers, observeCounters: false }));
+    await settle();
+    scanForSecrets(`x ${tok.github()}`);
+    await handle.beatNow();
+    expect(reg.calls.counters).toEqual([]);
+  });
+});
+
+describe("ryddig stopp", () => {
+  it("stop sender et siste slag med status stopping, stopper timeren, fjerner observatørene, og er idempotent", async () => {
+    const reg = fakeRegistry();
+    const t = fakeTimers();
+    const handle = startWorkerRegistry(base({ registry: reg.port, timers: t.timers }));
+    await settle();
+    expect(await handle.stop()).toBe(true);
+    expect(reg.calls.beats.map((b) => b.beat.status)).toEqual(["running", "stopping"]);
+    expect(t.cleared).toHaveLength(1);
+    reg.calls.counters.length = 0;
+    scanForSecrets(`x ${tok.github()}`); // observatøren er fjernet
+    expect(await handle.stop()).toBe(true);
+    expect(reg.calls.beats).toHaveLength(2);
+    expect(reg.calls.counters).toEqual([]);
+  });
+
+  it("stop mot en database som henger gir false innen fristen (aldri en hengende nedstenging)", async () => {
+    const reg = fakeRegistry({ hang: true });
+    const t = fakeTimers();
+    const handle = startWorkerRegistry(base({ registry: reg.port, timers: t.timers, stopTimeoutMs: 10 }));
+    await settle();
+    expect(await handle.stop()).toBe(false);
+    reg.release();
+  });
+
+  it("markRunning setter running etter en tidlig start (starting)", async () => {
+    const reg = fakeRegistry();
+    const t = fakeTimers();
+    const handle = startWorkerRegistry(base({ registry: reg.port, timers: t.timers, initialStatus: "starting" }));
+    await settle();
+    expect(await handle.markRunning()).toBe(true);
+    expect(reg.calls.beats.map((b) => b.beat.status)).toEqual(["starting", "running"]);
+  });
+});
+
+describe("signalhåndtering (SIGTERM/SIGINT) følger policy-journalens mønster", () => {
+  function fakeProc(killThrows = false): { proc: Parameters<typeof installWorkerRegistryDrain>[1] extends infer O ? NonNullable<O extends { proc?: infer P } ? P : never> : never; fire: (s: NodeJS.Signals) => void; kills: Array<[number, string]>; exits: number[]; listeners: Map<string, () => void> } {
+    const listeners = new Map<string, () => void>();
+    const kills: Array<[number, string]> = [];
+    const exits: number[] = [];
+    const proc = {
+      pid: 4242,
+      once: (signal: NodeJS.Signals, fn: () => void) => { listeners.set(signal, fn); return proc; },
+      off: (signal: NodeJS.Signals) => { listeners.delete(signal); return proc; },
+      kill: (pid: number, signal: string) => { if (killThrows) throw new Error("kill feilet"); kills.push([pid, signal]); return true; },
+      exit: (code?: number) => { exits.push(code ?? 0); }
+    };
+    return { proc: proc as never, fire: (s) => listeners.get(s)?.(), kills, exits, listeners };
+  }
+
+  it("ved SIGTERM: stopper registeret, så sendes signalet på nytt (standard avslutning og exit-status uendret); lytterne fjernes", async () => {
+    const f = fakeProc();
+    let stops = 0;
+    const remove = installWorkerRegistryDrain({ stop: async () => { stops += 1; return true; } }, { proc: f.proc });
+    expect([...f.listeners.keys()].sort()).toEqual(["SIGINT", "SIGTERM"]);
+    f.fire("SIGTERM");
+    await settle();
+    expect(stops).toBe(1);
+    expect(f.kills).toEqual([[4242, "SIGTERM"]]);
+    expect(f.listeners.size).toBe(0);
+    remove();
+  });
+
+  it("en stopp som avvises hindrer ikke avslutningen; en kill som kaster gir exit 143 (SIGTERM) / 130 (SIGINT)", async () => {
+    const f1 = fakeProc();
+    installWorkerRegistryDrain({ stop: async () => { throw new Error("nei"); } }, { proc: f1.proc });
+    f1.fire("SIGINT");
+    await settle();
+    expect(f1.kills).toEqual([[4242, "SIGINT"]]);
+    const f2 = fakeProc(true);
+    installWorkerRegistryDrain({ stop: async () => true }, { proc: f2.proc });
+    f2.fire("SIGTERM");
+    await settle();
+    expect(f2.exits).toEqual([143]);
+    const f3 = fakeProc(true);
+    installWorkerRegistryDrain({ stop: async () => true }, { proc: f3.proc });
+    f3.fire("SIGINT");
+    await settle();
+    expect(f3.exits).toEqual([130]);
+  });
+
+  it("remove-funksjonen fjerner lytterne uten å stoppe noe", () => {
+    const f = fakeProc();
+    let stops = 0;
+    const remove = installWorkerRegistryDrain({ stop: async () => { stops += 1; return true; } }, { proc: f.proc });
+    remove();
+    expect(f.listeners.size).toBe(0);
+    expect(stops).toBe(0);
+  });
+});
+
+describe("skyskjermens observatør (kun antall, aldri innhold)", () => {
+  const call = { tool_call_id: "c1", tool_name: "search_my_memory", arguments: {}, provider: "anthropic", model: "m" } as ToolCallRequest;
+  const memory = (items: unknown[]): ToolResultMessage => ({ tool_call_id: "c1", tool_name: "search_my_memory", execution_id: "e1", success: true, output: items, at: "2026-10-08T12:00:00.000Z", source: "memory.search" });
+  const item = (id: string, sensitivity: string): Record<string, unknown> => ({ memory_item_id: id, kind: "item", subject: "s", content: "HEMMELIG-INNHOLD", type: "semantic", space: "personal", sensitivity });
+
+  it("kalles kun når noe ble holdt tilbake, før onWithheld, og en kastende observatør endrer ikke resultatet", async () => {
+    const order: string[] = [];
+    setCloudScreenObserver((info) => order.push(`obs:${info.tool}:${info.withheld}`));
+    const exec = cloudScreenedExecutor({ execute: async () => memory([item("a", "normal"), item("b", "special")]) } as never, () => order.push("onWithheld"));
+    const out = await exec.execute(call, { tenant_id: "t", idempotency_key: "k" } as never);
+    expect(order).toEqual(["obs:memory.search:1", "onWithheld"]);
+    expect(JSON.stringify(out.output)).not.toContain("\"b\"");
+    order.length = 0;
+    await cloudScreenedExecutor({ execute: async () => memory([item("a", "normal")]) } as never).execute(call, { tenant_id: "t", idempotency_key: "k" } as never);
+    expect(order).toEqual([]);
+    setCloudScreenObserver(() => { throw new Error("telling feilet"); });
+    const again = await cloudScreenedExecutor({ execute: async () => memory([item("a", "normal"), item("b", "special")]) } as never).execute(call, { tenant_id: "t", idempotency_key: "k" } as never);
+    expect(JSON.stringify(again.output)).toContain("\"a\"");
+  });
+
+  it("uten observatør er oppførselen identisk med main (kun onWithheld)", async () => {
+    const reports: unknown[] = [];
+    const out = await cloudScreenedExecutor({ execute: async () => memory([item("b", "special")]) } as never, (r) => reports.push(r)).execute(call, { tenant_id: "t", idempotency_key: "k" } as never);
+    expect(reports).toEqual([{ tool: "memory.search", withheld: 1 }]);
+    expect(out.success).toBe(true);
+  });
+});

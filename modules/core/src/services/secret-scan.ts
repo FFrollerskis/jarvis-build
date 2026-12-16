@@ -657,10 +657,29 @@ export function mergeSecretSpans(spans: readonly SecretSpan[]): SecretSpan[] {
   return merged;
 }
 
+/**
+ * WP-H3 (Q-64 pkt 8): en valgfri, prosess-lokal observatør som kalles med ANTALL fjernede forekomster hver gang en tekst faktisk ble redigert (aldri med innhold). Brukes av worker-registeret til å telle skannerens fjerninger. Ikke satt = ingenting
+ * skjer (identisk med før). Observatøren kan aldri påvirke skanningen: et unntak svelges, og den kalles etter at resultatet er bestemt.
+ */
+export type SecretScanObserver = (info: { redactions: number }) => void;
+let secretScanObserver: SecretScanObserver | undefined;
+
+/** Setter (eller fjerner med `undefined`) den ene prosess-observatøren. */
+export function setSecretScanObserver(observer: SecretScanObserver | undefined): void {
+  secretScanObserver = observer;
+}
+
 /** Bytter hvert (sammenslått) spenn i `input` med `[REDACTED:<type>]` og teller funn per type (i prioritetsrekkefølge). */
 export function applySecretSpans(input: string, spans: readonly SecretSpan[]): SecretScanResult {
   const merged = mergeSecretSpans(spans);
   if (merged.length === 0) return { text: input, findings: [] };
+  if (secretScanObserver !== undefined) {
+    try {
+      secretScanObserver({ redactions: merged.length });
+    } catch {
+      /* telling skal aldri kunne påvirke redigeringen */
+    }
+  }
   const parts: string[] = [];
   const counts = new Map<string, { count: number; order: number }>();
   let last = 0;

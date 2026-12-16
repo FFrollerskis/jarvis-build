@@ -164,6 +164,16 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Merknad (WP-DX1a):** nye kolonner på `events`: `envelope_version`, `trace_id`, `span_id`, `parent_span_id`, `observed_at`, `payload_schema_version`, `actor_ref`, `payload_ref`, `causal_parent_event_id`, `memory_space_id`, `component_id`, `content_digest`, `seq`, `tx_id` (alle NULL for eldre rader bortsett fra `seq`/`tx_id`, som databasen fyller). Se runbooken docs/runbooks/WPDX1_EVENT_ENVELOPE_OUTBOX.md.
 - **Tabeller:** `event_consumer_cursors`
 
+### Worker-register og målinger for permanent-ukjente (WP-H3, migrasjon 300; DORMANT bak `JARVIS_WORKER_REGISTRY=on`, `NOT VERIFIED`)
+
+- **Formål:** Ett felles register over prosessene (api og worker): ett hjerteslag per prosess og eier-tenant (rolle, bygg-/commit-merke, kontraktsversjon, kapabiliteter (tom liste), sist sett, status) og en liten måletabell (hjerteslag-bøtter per 5 minutter og prosess-tellere per time). Gir kontrollsentrene (Drift, Agenter, Sikkerhet) målt helse per rolle, tilgjengelighet i prosent, ledig diskplass og tellerne for hemmelighetsskanneren og skyskjermen i stedet for «IKKE målt» (Q-64 pkt 8). Se `docs/runbooks/WPH3_MEMORY_CENTER.md`.
+- **Memory space/tenant:** tenant-skopet (ORG_OWNED) med FORCE RLS (ett policy per tabell med USING og WITH CHECK mot `jarvis.tenant_id`); `jarvis_app` har SELECT, INSERT, UPDATE og DELETE (registeret rydder egne gamle rader). Skrives per eier-tenant i hver sin RLS-transaksjon; sentrene leser kun identitetens egen tenant.
+- **Datakategori:** Ren driftstilstand, ingen persondata og ingen fritekst: prosess-id (`worker-<hex>`/`api-<hex>`), rolle, bygg-merke, intervall, tidsstempler, antall og diskmålinger (etikett og tall; stien lagres aldri). Alle felt har formatsjekker i migrasjonen, og `detail` er et begrenset JSON-objekt (maks 4 KB).
+- **Retensjon:** Registeret rydder selv: rader for prosesser som ikke er sett på 7 døgn og målinger eldre enn 8 døgn slettes (første hjerteslag og så hvert 120.). Tabellene er IKKE dekket av noen erasure-plan (OPERATIONAL-gjeld i `d395-erasure-coverage.test.ts`); de inneholder ingen personopplysninger.
+- **Eksterne mottakere:** Ingen (ingen ekstern sondering eller tjeneste; hjerteslagene går kun til egen database).
+- **DPIA-trigger (§3):** ingen treffes (ingen særlige kategorier, ingen innhold, ingen automatisert beslutning); ingen DPIA-endring nødvendig.
+- **Tabeller:** `worker_measurements`, `worker_registry`
+
 ### Register for lærte evner: skills, versjoner og overgangslogg (WP-EV18, migrasjon 284; DORMANT, ingen importør i apps/*)
 
 - **Formål:** Eneste register for oppdagede og lærte evner (skills; HF2 EV-18 del a): identitet og uforanderlige versjoner, en kjedet overgangslogg per tenant (DISCOVERED til DEPRECATED) som viser hvem eller hva som flyttet en evne og med hvilket bevis, og forespørsler om gjennomgang fra læring og oppdagelse. Læringen (HF6) leser tilstanden og kan aldri sette den. Se `docs/runbooks/WPEV18_CAPABILITY_REGISTRY.md`.
