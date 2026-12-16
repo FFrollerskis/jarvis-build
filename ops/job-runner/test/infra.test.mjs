@@ -1,11 +1,13 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { chmod, mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkDockerfile } from "../../security/check-containment.mjs";
 import { NETWORK_GUARD_CHECK_INTERVAL_S, NETWORK_GUARD_MAX_AGE_FLOOR_S, validateConfig } from "../lib/config.mjs";
+import { GUARD_MAGIC } from "../lib/netguard.mjs";
 import { NON_STRING_GUARD_VALUES, guardPathCases } from "./support/guard-path-cases.mjs";
 import { snapshotRealGuardDir } from "./support/run-guard.mjs";
 import { makeTempDir } from "./support/tmp.mjs";
@@ -26,6 +28,7 @@ const read = (rel) => readFile(join(ROOT, rel), "utf8");
 const readSync = (rel) => readFileSync(join(ROOT, rel), "utf8");
 const BASH = ["/usr/bin/bash", "/bin/bash"].find((p) => existsSync(p)) ?? "bash";
 const FAKE_TOOL = join(HERE, "support/fake-host-tool.mjs");
+const SETUP_SCRIPT = join(INFRA, "setup-network.sh");
 
 /** INI-lignende parser for systemd-enheter: { Seksjon: [[Nøkkel, Verdi], ...] } (kommentarer og tomme linjer hoppes over). */
 function parseUnit(text) {
@@ -394,6 +397,7 @@ describe("D: eksempelkonfigen", () => {
 
 const NEEDED = ["sh", "bash", "dirname", "cat", "grep", "sed", "awk", "cut", "head", "tail", "tr", "env", "date", "mktemp", "rm", "install", "find", "chmod", "chown", "stat", "mkdir", "cp", "ls", "uname", "sleep", "sort", "wc", "mv"];
 let toolbox = "";
+let toolboxWithoutNode = "";
 /**
  * SECFIX11-fix1: nettet under alle testverdener. Ingen test i denne filen skal røre den EKTE vaktkatalogen `/run/jarvis-network-guard` (verdenene bruker stier under
  * os.tmpdir()); hvis den likevel er endret når filen er ferdig, feiler suiten her (se support/run-guard.mjs for hva som sammenlignes).
@@ -414,9 +418,21 @@ beforeAll(async () => {
     if (real) await symlink(real, join(toolbox, name));
   }
   await symlink(process.execPath, join(toolbox, "node"));
+  // Samme systemverktøy, men UTEN node (F4: «node finnes ikke» skal ikke hindre opprydding av vaktfilen).
+  toolboxWithoutNode = await makeTempDir("wpc1-toolbox-nonode-");
+  for (const name of NEEDED) {
+    const real = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map((d) => join(d, name)).find((p) => existsSync(p));
+    if (real) await symlink(real, join(toolboxWithoutNode, name));
+  }
 });
 
-/** Lager en isolert testverden: falsk bin med valgt sett verktøy + tilstandskatalog. */
+/**
+ * Lager en isolert testverden: falsk bin med valgt sett verktøy + tilstandskatalog.
+ *
+ * SECFIX11-fix1 F4: scriptet rydder STANDARDPLASSERINGEN av vaktfilen (`DEFAULT_GUARD_FILE`) når konfigen ikke kan leses. Testene kjører derfor en KOPI av scriptet der akkurat den ene linjen
+ * er flyttet inn i verdenen, så ingen kjøring noensinne kan nå den ekte `/run/jarvis-network-guard`, uansett hvem som kjører testene (en egen test viser at kopien er identisk ellers).
+ * `run()` bytter selv ut `setup-network.sh` med kopien; andre skript kjøres uendret.
+ */
 async function makeWorld({ tools = ["docker", "iptables", "iptables-restore"], uid = 0 } = {}) {
   const root = await makeTempDir("wpc1-infra-");
   const bin = join(root, "bin");
@@ -428,11 +444,17 @@ async function makeWorld({ tools = ["docker", "iptables", "iptables-restore"], u
   }
   await writeFile(join(bin, "id"), `#!/bin/sh\nif [ "$1" = "-u" ]; then echo ${uid}; else exec /usr/bin/id "$@"; fi\n`, { mode: 0o755 });
   const env = { PATH: `${bin}:${toolbox}`, HOME: root, LANG: "C.UTF-8", FAKE_STATE: state };
+  const defaultGuardFile = join(root, "default-guard", "job-network.ok");
+  const original = await readFile(SETUP_SCRIPT, "utf8");
+  const needle = 'DEFAULT_GUARD_FILE="/run/jarvis-network-guard/job-network.ok"';
+  const redirected = original.split(needle).length === 2;
+  const patchedScript = join(root, "setup-network.sh");
+  await writeFile(patchedScript, redirected ? original.replace(needle, `DEFAULT_GUARD_FILE="${defaultGuardFile}"`) : original, { mode: 0o755 });
   const run = (script, args = [], extraEnv = {}) =>
-    spawnSync(BASH, [script, ...args], { encoding: "utf8", env: { ...env, ...extraEnv }, timeout: 60_000 });
+    spawnSync(BASH, [script === SETUP_SCRIPT ? patchedScript : script, ...args], { encoding: "utf8", env: { ...env, ...extraEnv }, timeout: 60_000 });
   const calls = async () => (existsSync(join(state, "calls.log")) ? (await readFile(join(state, "calls.log"), "utf8")).split("\n").filter(Boolean) : []);
   const iptables = async () => JSON.parse(await readFile(join(state, "iptables.json"), "utf8"));
-  return { root, bin, state, env, run, calls, iptables };
+  return { root, bin, state, env, run, calls, iptables, patchedScript, defaultGuardFile, redirected };
 }
 
 async function writeConfig(root, overrides = {}) {
@@ -449,7 +471,7 @@ async function writeConfig(root, overrides = {}) {
 }
 
 describe("E: setup-network.sh (kjørt for ekte mot falsk docker/iptables)", () => {
-  const SCRIPT = join(INFRA, "setup-network.sh");
+  const SCRIPT = SETUP_SCRIPT;
   const CREATE = "docker network create --driver bridge --internal --subnet 172.30.77.0/24 --gateway 172.30.77.1 --opt com.docker.network.bridge.name=br-jarvis-jobs --opt com.docker.network.bridge.enable_icc=false jarvis-jobs";
 
   it("første kjøring: oppretter et INTERNT nettverk uten kommunikasjon mellom containere, og en INPUT-kjede som slipper KUN tcp gateway:port inn", async () => {
@@ -609,6 +631,308 @@ describe("E: setup-network.sh (kjørt for ekte mot falsk docker/iptables)", () =
       // SECFIX11-fix1 F5/F4: standarden står på ÉN plass i scriptet (`DEFAULT_GUARD_FILE`), som både `node`-parseren og opprydding ved avbrudd bruker, og ikke som en egen kopi av strengen
       expect(sh.split(networkGuardFile).length - 1, "antall forekomster av standardstien i setup-network.sh").toBe(1);
       expect(sh).toContain(`DEFAULT_GUARD_FILE="${networkGuardFile}"`);
+    });
+
+    describe("F4 (B-LOW-1): vaktfilen fjernes ved HVER avslutning som ikke er en vellykket kjøring (tidlige exit, set -e, signaler)", () => {
+      const MAGIC = GUARD_MAGIC;
+      const freshLine = () => `${MAGIC} ${Math.floor(Date.now() / 1000)} jarvis-jobs\n`;
+      const configuredGuard = (w) => join(w.root, "guard", "job-network.ok");
+      /** En fersk, gyldig vaktfil i en katalog scriptet godtar (eid av testbrukeren, 0755), slik en vellykket kjøring ville etterlatt den. */
+      const seed = async (file, text = freshLine()) => {
+        await mkdir(dirname(file), { recursive: true, mode: 0o755 });
+        await chmod(dirname(file), 0o755);
+        await writeFile(file, text, { mode: 0o644 });
+        await chmod(file, 0o644);
+      };
+      const writeRawConfig = async (w, text) => {
+        const path = join(w.root, "job-runner.json");
+        await writeFile(path, text);
+        return path;
+      };
+
+      it("testverdenens kopi av scriptet er identisk bortsett fra ÉN linje: standardplasseringen er flyttet inn i verdenen (ingen kjøring kan nå den ekte /run)", async () => {
+        const w = await makeWorld();
+        expect(w.redirected, "DEFAULT_GUARD_FILE-linjen finnes nøyaktig én gang").toBe(true);
+        const original = (await read("infra/job-runner/setup-network.sh")).split("\n");
+        const copy = (await readFile(w.patchedScript, "utf8")).split("\n");
+        expect(copy).toHaveLength(original.length);
+        expect(copy.map((line, i) => [line, original[i]]).filter(([a, b]) => a !== b)).toEqual([
+          [`DEFAULT_GUARD_FILE="${w.defaultGuardFile}"`, 'DEFAULT_GUARD_FILE="/run/jarvis-network-guard/job-network.ok"']
+        ]);
+        expect(w.defaultGuardFile.startsWith(`${w.root}/`)).toBe(true);
+      });
+
+      it("scriptets vaktmagi er DEN runneren krever, definert på ÉN plass og brukt både ved skriving og ved opprydding", async () => {
+        const sh = await read("infra/job-runner/setup-network.sh");
+        expect(sh).toContain(`GUARD_MAGIC="${GUARD_MAGIC}"`);
+        expect(sh.split(GUARD_MAGIC).length - 1, "antall forekomster av magien i setup-network.sh").toBe(1);
+        expect(sh.split('"$GUARD_MAGIC"').length - 1, "skriving").toBe(1);
+        expect(sh.split('"$GUARD_MAGIC "*').length - 1, "opprydding sammenligner mot magien og et mellomrom").toBe(1);
+      });
+
+      // Stien til vaktfilen er KJENT (lest og validert fra konfigen) når disse stansene inntreffer: akkurat den filen skal bort.
+      const KNOWN_PATH = [
+        { name: "docker finnes ikke", world: { tools: ["iptables", "iptables-restore"] }, status: 2, stderr: /docker finnes ikke/ },
+        { name: "iptables finnes ikke", world: { tools: ["docker"] }, status: 2, stderr: /iptables finnes ikke/ },
+        { name: "ugyldig nettverksnavn", overrides: { runner: { network: "A;rm" } }, status: 2, stderr: /ugyldig nettverksnavn/ },
+        { name: "nettverket er `host`", overrides: { runner: { network: "host" } }, status: 2, stderr: /dedikert jobbnettverk/ },
+        { name: "listen_host er 0.0.0.0", overrides: { egress_proxy: { listen_host: "0.0.0.0" } }, status: 2, stderr: /0\.0\.0\.0/ },
+        { name: "ugyldig listen_host", overrides: { egress_proxy: { listen_host: "ikke-en-ip" } }, status: 2, stderr: /ugyldig gateway/ },
+        { name: "ugyldig port", overrides: { egress_proxy: { listen_port: "3128;x" } }, status: 2, stderr: /ugyldig port/ },
+        { name: "ugyldig subnett", overrides: { egress_proxy: { allowed_client_cidrs: ["172.30.77.0"] } }, status: 2, stderr: /ugyldig subnett/ }
+      ];
+      for (const c of KNOWN_PATH) {
+        for (const args of [[], ["--check"]]) {
+          it(`${c.name}${args.length > 0 ? " (--check)" : ""}: exit ${c.status}, og en eksisterende vaktfil på den KONFIGURERTE stien er borte (standardplasseringen røres ikke)`, async () => {
+            const w = await makeWorld(c.world);
+            const config = await writeConfig(w.root, c.overrides);
+            await seed(configuredGuard(w));
+            await seed(w.defaultGuardFile);
+            const r = w.run(SCRIPT, args, { JARVIS_JOB_RUNNER_CONFIG: config });
+            expect(r.status, r.stderr).toBe(c.status);
+            expect(r.stderr).toMatch(c.stderr);
+            expect(existsSync(configuredGuard(w)), "vaktfilen på den konfigurerte stien").toBe(false);
+            expect(existsSync(w.defaultGuardFile), "scriptet rydder kun filen konfigen peker på, ikke standardplasseringen").toBe(true);
+            expect((await w.calls()).some((call) => call.startsWith("docker network create") || call.startsWith("iptables-restore"))).toBe(false);
+          });
+        }
+      }
+
+      // Stien KAN IKKE kjennes (konfigen er ikke lest/gyldig ennå): kun standardplasseringen ryddes (PARTIAL: en egendefinert sti blir liggende til den eldes ut, runbook kap. 10).
+      const UNKNOWN_PATH = [
+        { name: "ikke root", world: { uid: 1000 }, status: 2, stderr: /må kjøres som root/ },
+        { name: "node finnes ikke", env: (w) => ({ PATH: `${w.bin}:${toolboxWithoutNode}` }), status: 2, stderr: /node finnes ikke/ },
+        { name: "konfigen finnes ikke", config: (w) => join(w.root, "finnes-ikke.json"), status: 2, stderr: /kan ikke lese/ },
+        { name: "konfigen er ikke JSON", config: (w) => writeRawConfig(w, "{ikke json"), status: 2, stderr: /kunne ikke lese policy/ },
+        { name: "konfigen mangler egress_proxy-seksjonen", config: (w) => writeRawConfig(w, JSON.stringify({ runner: {} })), status: 2, stderr: /kunne ikke lese policy/ },
+        { name: "network_guard_file er ugyldig (relativ)", overrides: { runner: { network_guard_file: "relative/guard.ok" } }, status: 2, stderr: /ugyldig network_guard_file/ },
+        { name: "network_guard_file er ikke tekst", overrides: { runner: { network_guard_file: 123 } }, status: 2, stderr: /tekststreng/ }
+      ];
+      for (const c of UNKNOWN_PATH) {
+        for (const args of [[], ["--check"]]) {
+          it(`${c.name}${args.length > 0 ? " (--check)" : ""}: exit ${c.status}, og en eksisterende vaktfil på STANDARDplasseringen (den eneste stien som kan kjennes) er borte`, async () => {
+            const w = await makeWorld(c.world);
+            expect(w.redirected, "standardplasseringen er flyttet inn i testverdenen").toBe(true);
+            const config = c.config ? await c.config(w) : await writeConfig(w.root, c.overrides);
+            await seed(w.defaultGuardFile);
+            const r = w.run(SCRIPT, args, { JARVIS_JOB_RUNNER_CONFIG: config, ...(c.env ? c.env(w) : {}) });
+            expect(r.status, r.stderr).toBe(c.status);
+            expect(r.stderr).toMatch(c.stderr);
+            expect(existsSync(w.defaultGuardFile), "vaktfilen på standardplasseringen").toBe(false);
+          });
+        }
+      }
+
+      it("utelatt network_guard_file betyr standardplasseringen også for opprydding (det er den ENE konstanten `DEFAULT_GUARD_FILE` både parseren og trap-en bruker)", async () => {
+        const w = await makeWorld();
+        expect(w.redirected).toBe(true);
+        const config = await writeConfig(w.root, { runner: { network: "A;rm", network_guard_file: undefined } });
+        await seed(w.defaultGuardFile);
+        const r = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config });
+        expect(r.status, r.stderr).toBe(2);
+        expect(r.stderr).toContain("ugyldig nettverksnavn");
+        expect(existsSync(w.defaultGuardFile)).toBe(false);
+        // og en vellykket kjøring uten nøkkelen skriver filen dit (omdirigert inn i verdenen)
+        const good = await writeConfig(w.root, { runner: { network_guard_file: undefined } });
+        const ok = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: good });
+        expect(ok.status, ok.stderr + ok.stdout).toBe(0);
+        expect(GUARD_LINE.test(await readFile(w.defaultGuardFile, "utf8"))).toBe(true);
+      });
+
+      // set -e-avbrudd: kommandoen feiler UTENFOR `fail()`-stien, så scriptet avbrytes midt i oppsettet (exit 1, ingen «klar»-melding).
+      for (const c of [
+        { name: "docker network create feiler", env: { FAKE_FAIL: "docker" }, stderr: /fake docker: feiler/ },
+        { name: "iptables-restore feiler", env: { FAKE_FAIL: "iptables-restore" }, stderr: /fake iptables-restore: feiler/ }
+      ]) {
+        it(`set -e-avbrudd (${c.name}): exit 1 uten «klar»-melding, og vaktfilen er borte`, async () => {
+          const w = await makeWorld();
+          const config = await writeConfig(w.root);
+          await seed(configuredGuard(w));
+          const r = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config, ...c.env });
+          expect(r.status, r.stderr).toBe(1);
+          expect(r.stderr).toMatch(c.stderr);
+          expect(r.stdout).not.toContain("jobbnettverket er klart");
+          expect(existsSync(configuredGuard(w))).toBe(false);
+        });
+      }
+
+      it("en docker som henger og drepes (systemd sender SIGTERM til hele prosessgruppen ved TimeoutStartSec; også SIGINT/SIGHUP): scriptet avslutter via trap og vaktfilen er borte", async () => {
+        for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130], ["SIGHUP", 129]]) {
+          const w = await makeWorld();
+          const config = await writeConfig(w.root);
+          await seed(configuredGuard(w));
+          // detached = egen prosessgruppe, som en systemd-enhet har sin egen cgroup: signalet går til scriptet OG den hengende docker-prosessen samtidig
+          const child = spawn(BASH, [w.patchedScript, "--check"], { env: { ...w.env, JARVIS_JOB_RUNNER_CONFIG: config, FAKE_HANG: "docker" }, detached: true, stdio: "ignore" });
+          const exited = new Promise((resolve) => {
+            const timer = setTimeout(() => resolve("timeout"), 20_000);
+            child.once("exit", (exitCode, exitSignal) => {
+              clearTimeout(timer);
+              resolve({ code: exitCode, signal: exitSignal });
+            });
+          });
+          try {
+            for (let i = 0; i < 200 && !(await w.calls()).some((call) => call.startsWith("docker network inspect")); i += 1) await sleep(50);
+            expect((await w.calls()).some((call) => call.startsWith("docker network inspect")), `${signal}: scriptet står fast i docker`).toBe(true);
+            expect(existsSync(configuredGuard(w)), `${signal}: kontroll - filen ligger der så lenge scriptet henger`).toBe(true);
+            process.kill(-child.pid, signal);
+            expect(await exited, signal).toEqual({ code, signal: null });
+          } finally {
+            try {
+              process.kill(-child.pid, "SIGKILL");
+            } catch {
+              // gruppen er borte: det er meningen
+            }
+          }
+          expect(existsSync(configuredGuard(w)), `${signal}: vaktfilen er fjernet`).toBe(false);
+        }
+      }, 120_000);
+
+      it("rører ALDRI noe scriptet ikke har skrevet: symlenke, fil uten vaktmagi, katalog, fil i en katalog andre kan skrive i, symlenke-katalog", async () => {
+        /** `iptables` mangler: scriptet stanser (exit 2) ETTER at stien er lest, og trap-en kjører. */
+        const failingRun = async (prepare) => {
+          const w = await makeWorld({ tools: ["docker"] });
+          const config = await writeConfig(w.root);
+          const probe = await prepare(w);
+          const r = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config });
+          expect(r.status, r.stderr).toBe(2);
+          expect(r.stderr).toContain("iptables finnes ikke");
+          return { w, probe };
+        };
+        // (a) en symlenke til en fil med gyldig vaktfil-innhold
+        {
+          const { w, probe } = await failingRun(async (world) => {
+            const victim = join(world.root, "victim", "target");
+            await seed(victim);
+            await mkdir(join(world.root, "guard"), { mode: 0o755 });
+            await symlink(victim, configuredGuard(world));
+            return victim;
+          });
+          expect((await lstat(configuredGuard(w))).isSymbolicLink(), "symlenken står").toBe(true);
+          expect(await readFile(probe, "utf8"), "målet er urørt").toMatch(MAGIC);
+        }
+        // (b) en vanlig fil som ikke starter med vaktmagien (heller ikke når magien står uten mellomrom etterpå, eller etter blanke tegn først: formatet er «<magi> <epoch> <nettverk>» fra første tegn)
+        for (const text of ["dette er ikke en vaktfil\n", `${MAGIC}x 1 jarvis-jobs\n`, `\t${MAGIC} 1 jarvis-jobs\n`, ` ${MAGIC} 1 jarvis-jobs\n`, ""]) {
+          const { w } = await failingRun((world) => seed(configuredGuard(world), text));
+          expect(await readFile(configuredGuard(w), "utf8")).toBe(text);
+        }
+        // (c) stien er en katalog
+        {
+          const { w } = await failingRun(async (world) => {
+            await mkdir(configuredGuard(world), { recursive: true, mode: 0o755 });
+          });
+          expect((await lstat(configuredGuard(w))).isDirectory()).toBe(true);
+        }
+        // (d) vaktkatalogen er skrivbar for gruppen og/eller andre: runneren nekter den uansett (dir_writable_by_others), og scriptet tar ikke i filen
+        for (const mode of [0o777, 0o775, 0o757]) {
+          const { w } = await failingRun(async (world) => {
+            await seed(configuredGuard(world));
+            await chmod(join(world.root, "guard"), mode);
+          });
+          expect(await readFile(configuredGuard(w), "utf8"), `katalogmodus ${mode.toString(8)}`).toMatch(MAGIC);
+        }
+        // (e) vaktkatalogen er en symlenke til en annen katalog med en gyldig fil
+        {
+          const { w, probe } = await failingRun(async (world) => {
+            await seed(join(world.root, "elsewhere", "job-network.ok"));
+            await symlink(join(world.root, "elsewhere"), join(world.root, "guard"));
+            return join(world.root, "elsewhere", "job-network.ok");
+          });
+          expect(await readFile(probe, "utf8")).toMatch(MAGIC);
+          expect((await lstat(join(w.root, "guard"))).isSymbolicLink()).toBe(true);
+        }
+        // (f) stien er en navngitt pipe: scriptet åpner den ikke (en lesing ville blokkert for alltid; kjøringen har en tidsgrense på 60 s)
+        {
+          const { w } = await failingRun(async (world) => {
+            await mkdir(join(world.root, "guard"), { mode: 0o755 });
+            const made = spawnSync("mkfifo", [configuredGuard(world)], { encoding: "utf8" });
+            expect(made.status, made.stderr).toBe(0);
+          });
+          expect((await lstat(configuredGuard(w))).isFIFO(), "pipen står").toBe(true);
+        }
+      });
+
+      it("en vaktkatalog som tilhører en ANNEN bruker enn den som kjører scriptet røres ikke (eier-sjekken gjelder også opprydding); uten den falske stat-en fjernes filen", async () => {
+        // `stat -c %u` melder en fremmed eier uavhengig av hvem som kjører testen (en ekte chown krever root). Alle andre stat-kall går videre til det ekte verktøyet.
+        const foreignOwner = `#!/bin/sh\nif [ "$1" = "-c" ] && [ "$2" = "%u" ]; then echo 4242; exit 0; fi\nexec '${toolbox}/stat' "$@"\n`;
+        const passthrough = `#!/bin/sh\nexec '${toolbox}/stat' "$@"\n`;
+        const w = await makeWorld({ tools: ["docker"] });
+        const config = await writeConfig(w.root);
+        await seed(configuredGuard(w));
+        await writeFile(join(w.bin, "stat"), foreignOwner, { mode: 0o755 });
+        const first = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config });
+        expect(first.status, first.stderr).toBe(2);
+        expect(first.stderr).toContain("iptables finnes ikke");
+        expect(await readFile(configuredGuard(w), "utf8"), "fremmed eier: filen står").toMatch(MAGIC);
+        await writeFile(join(w.bin, "stat"), passthrough, { mode: 0o755 });
+        const second = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config });
+        expect(second.status, second.stderr).toBe(2);
+        expect(existsSync(configuredGuard(w)), "samme verden uten den falske eieren: filen fjernes").toBe(false);
+      });
+
+      it("en fjerning som ikke lar seg gjøre (rm feiler) endrer aldri exit-statusen scriptet avsluttet med, og avbryter ikke opprydding midtveis (set -e)", async () => {
+        const w = await makeWorld({ tools: ["docker"] });
+        const config = await writeConfig(w.root);
+        await seed(configuredGuard(w));
+        await writeFile(join(w.bin, "rm"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+        const r = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config });
+        expect(r.status, r.stderr).toBe(2);
+        expect(r.stderr).toContain("iptables finnes ikke");
+        expect(existsSync(configuredGuard(w)), "rm feilet, så filen står").toBe(true);
+      });
+
+      // chmod 000 stopper ikke root, så denne (og bare denne) sjekken forutsetter en vanlig bruker; kjøres testene som root, hoppes den over.
+      it.skipIf(process.getuid?.() === 0)("en vaktfil scriptet ikke får lest er ikke bevist å være dens egen: den røres ikke, og exit-statusen er den scriptet avsluttet med (set -u i opprydding)", async () => {
+        const w = await makeWorld({ tools: ["docker"] });
+        const config = await writeConfig(w.root);
+        await seed(configuredGuard(w));
+        await chmod(configuredGuard(w), 0o000);
+        const r = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config });
+        expect(r.status, r.stderr).toBe(2);
+        expect(r.stderr).toContain("iptables finnes ikke");
+        expect(r.stderr).not.toContain("unbound variable");
+        expect(existsSync(configuredGuard(w))).toBe(true);
+      });
+
+      it("vaktkatalogen er en vanlig fil (ikke en katalog): filen skrives IKKE og scriptet feiler med den tydelige meldingen (exit 1)", async () => {
+        const w = await makeWorld();
+        const config = await writeConfig(w.root);
+        await writeFile(join(w.root, "guard"), "ingen katalog\n", { mode: 0o644 });
+        const r = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config });
+        expect(r.status, r.stderr).toBe(1);
+        expect(r.stderr).toContain("vaktfilen skrives IKKE");
+        expect(r.stderr).not.toContain("mktemp");
+        expect(await readFile(join(w.root, "guard"), "utf8")).toBe("ingen katalog\n");
+      });
+
+      it("et feil argument er en bruksfeil før noen kontroll er startet: filen røres ikke (exit 2)", async () => {
+        const w = await makeWorld();
+        const config = await writeConfig(w.root);
+        await seed(configuredGuard(w));
+        await seed(w.defaultGuardFile);
+        const r = w.run(SCRIPT, ["--rm-rf"], { JARVIS_JOB_RUNNER_CONFIG: config });
+        expect(r.status).toBe(2);
+        expect(r.stderr).toContain("ukjent argument");
+        expect(existsSync(configuredGuard(w))).toBe(true);
+        expect(existsSync(w.defaultGuardFile)).toBe(true);
+      });
+
+      it("en vellykket kjøring beholder (og fornyer) filen, også rett etter et avbrutt forsøk: trap-en fjerner aldri en fil etter suksess", async () => {
+        const w = await makeWorld();
+        const config = await writeConfig(w.root);
+        await seed(configuredGuard(w), `${MAGIC} 1000 jarvis-jobs\n`);
+        const aborted = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config, FAKE_FAIL: "docker" });
+        expect(aborted.status).toBe(1);
+        expect(existsSync(configuredGuard(w))).toBe(false);
+        const before = Math.floor(Date.now() / 1000);
+        const ok = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config });
+        expect(ok.status, ok.stderr).toBe(0);
+        const match = GUARD_LINE.exec(await guardText(w));
+        expect(match).not.toBeNull();
+        expect(Number(match[1])).toBeGreaterThanOrEqual(before);
+        const check = w.run(SCRIPT, ["--check"], { JARVIS_JOB_RUNNER_CONFIG: config });
+        expect(check.status, check.stderr).toBe(0);
+        expect(GUARD_LINE.test(await guardText(w))).toBe(true);
+      });
     });
   });
 

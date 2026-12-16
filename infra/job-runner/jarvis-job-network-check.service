@@ -4,6 +4,9 @@
 # Installeres til /etc/systemd/system/ av infra/job-runner/install-host.sh.
 #
 # `--check` endrer verken Docker-nettverk eller brannmurregler; den eneste skrivingen er vaktfilen (se setup-network.sh).
+# SECFIX11-fix1 F4: skriptet fjerner vaktfilen ved HVER avslutning som ikke er en vellykket kjøring, også ved SIGTERM (trap) som systemd
+# sender ved TimeoutStartSec=120 eller stopp. Standard KillMode (control-group) er antatt, ikke bevist (NOT VERIFIED). SIGKILL kan ikke fanges:
+# da blir filen stående til den utløper av alder (network_guard_max_age_s).
 # Enheten kjører som root fordi docker/iptables krever det; derfor holdes herdingen modest, og den er IKKE verifisert på en ekte vert
 # (NOT VERIFIED: systemd-analyze security / en faktisk kjøring på NAS er eierens handling, se docs/runbooks/JOB_RUNNER.md).
 # ProtectSystem=full (ikke strict): iptables -w skriver /run/xtables.lock, og det må være mulig.
