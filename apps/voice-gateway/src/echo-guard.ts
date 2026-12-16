@@ -46,6 +46,8 @@ export const MAX_HEARD_TOKENS = 1_000;
  * mangler: transkripsjonen kan komme sent (utterance-kø, treg talegjenkjenning opptil flere titalls sekunder).
  */
 export const STT_LAG_ALLOWANCE_MS = 120_000;
+/** Øvre grense for hvor langt fram i tid en beregnet avspillingsslutt (`end(handle, audibleUntil)`) kan flytte vinduet (30 min). */
+export const MAX_AUDIBLE_AHEAD_MS = 30 * 60_000;
 /**
  * Eierens egne kontrollord. LUKKET liste: ikke utvid uten begrunnelse (hvert ord her kan overleve som tur når resten av en tur var
  * ekko). Brukes bare på FØRSTE ord i resten, og bare når resten er 1 til `MAX_CONTROL_REST` ord.
@@ -230,15 +232,21 @@ export class SpokenEchoGuard {
     return chunk;
   }
 
-  /** Biten er ferdig, avbrutt eller feilet: vinduet begynner å løpe fra nå (for hele opplesningen). Idempotent. */
-  end(handle: SpokenHandle): void {
+  /**
+   * Biten er ferdig, avbrutt eller feilet: vinduet begynner å løpe fra nå (for hele opplesningen), eller fra `audibleUntil` når
+   * den er senere (G3: lyden som er sendt til klienten kan spilles lenge etter at syntesen er ferdig). `audibleUntil` kan aldri
+   * forkorte vinduet (bakover i tid, `undefined`, `NaN` og ±Infinity gir «nå») og klemmes til `MAX_AUDIBLE_AHEAD_MS` fra nå. Idempotent.
+   */
+  end(handle: SpokenHandle, audibleUntil?: number): void {
     const chunk = handle as SpokenChunk;
     if (chunk.ended) {
       return;
     }
     chunk.ended = true;
     chunk.group.active = Math.max(0, chunk.group.active - 1);
-    chunk.group.lastEndAt = this.now();
+    const now = this.now();
+    const until = typeof audibleUntil === "number" && Number.isFinite(audibleUntil) ? Math.min(audibleUntil, now + MAX_AUDIBLE_AHEAD_MS) : now;
+    chunk.group.lastEndAt = Math.max(now, until);
   }
 
   /** Forkast-beslutning (ren boolsk): `true` når hele transkripsjonen skal forkastes som ekko. Delvis ekko er IKKE «ekko» her. */

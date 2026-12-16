@@ -13,11 +13,19 @@ import { errorCode, withDeadline } from "./deadline.ts";
 import { UtteranceJournal, journalKey } from "./journal.ts";
 import { DEFAULT_ECHO_WINDOW_MS, SpokenEchoGuard } from "./echo-guard.ts";
 import { DEFAULT_VOICE_LIMITS, VoiceBusyError } from "./limits.ts";
+import { PlaybackClock } from "./playback-clock.ts";
 import type { SpeechCallContext } from "./speech-context.ts";
 import { sanitizeForSpeech } from "./text-sanitize.ts";
 import type { VoiceHealth } from "./health.ts";
 import type { SttAdapter, SttStream } from "./stt.ts";
-import { DEFAULT_VOICE_SETTINGS, sanitizeVoiceSettings, type TtsAdapter, type TtsPlayback, type VoiceSettings } from "./tts.ts";
+import {
+  DEFAULT_TTS_SAMPLE_RATE,
+  DEFAULT_VOICE_SETTINGS,
+  sanitizeVoiceSettings,
+  type TtsAdapter,
+  type TtsPlayback,
+  type VoiceSettings
+} from "./tts.ts";
 
 // WP-V2 (K5): journalen bor i journal.ts (prosess-delt, claim-før-Core, LRU+TTL). Re-eksport så eksisterende importer virker.
 export { UtteranceJournal } from "./journal.ts";
@@ -264,6 +272,11 @@ export class VoiceSession {
   private readonly maxQueuedTtsChunks: number;
   /** G3: husker hva Jarvis nettopp sa, så STT-tekst som er ekko av det forkastes (se `echo-guard.ts`). */
   private readonly echoGuard: SpokenEchoGuard;
+  /**
+   * SECFIX10 fiksrunde 2 (G3): regnskap over lyden som er SENDT til klienten, så ekkovinduet teller fra BEREGNET slutt på avspillingen
+   * og ikke fra slutten av syntesen (rask syntese er ferdig lenge før klienten er ferdig med å spille). Se `playback-clock.ts`.
+   */
+  private readonly playbackClock = new PlaybackClock();
   /** D-390: ringbuffer med lyd fra FØR turen (se `VoiceSessionOptions.preRollMs`). */
   private preRoll: Buffer[] = [];
   private preRollBytes = 0;
@@ -929,6 +942,8 @@ export class VoiceSession {
           first = false;
         }
         this.events.onTtsFrame(frame);
+        // G3: rammen er sendt; klienten spiller den etter alt som allerede står i kø. Samme rate som klienten får beskjed om.
+        this.playbackClock.noteFrame(frame.length, this.ttsAdapter.sampleRate ?? DEFAULT_TTS_SAMPLE_RATE);
       }
       this.health?.recordSuccess("tts");
     } catch (err) {
@@ -943,7 +958,8 @@ export class VoiceSession {
         this.events.onError("tts_error");
       }
     } finally {
-      this.echoGuard.end(spokenHandle);
+      // G3: vinduet teller fra beregnet slutt på avspillingen (siste SENDTE ramme pluss beregnet spilletid), ikke fra nå.
+      this.echoGuard.end(spokenHandle, this.playbackClock.audibleUntil());
       if (this.playback === playback) {
         this.playback = null;
       }
@@ -973,6 +989,9 @@ export class VoiceSession {
     if (this.playback) {
       this.playback.cancel();
       this.playback = null;
+      // G3: kun her sender vi `tts_cancelled`, og det er det eneste som får klienten til å stoppe lyden; da er det som ikke ble
+      // spilt ikke lenger i kø. Uten pågående avspilling (ferdig syntetisert, klienten spiller fortsatt) står klokka urørt.
+      this.playbackClock.reset();
       const afterMs = Date.now() - atMs;
       if (this.metrics) {
         this.metrics.barge_in_ms = afterMs;
