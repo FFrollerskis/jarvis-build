@@ -19,6 +19,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          # WP-MC6a (A-M3): differensialvakten `modules/tool-gateway/test/wpmc6a-main-diff.test.ts` sammenligner mot `git merge-base HEAD origin/main` og trenger full historikk; en grunn klon har ingen flettebase, og vakten FEILER i CI når den mangler (den hoppes aldri over i stillhet).
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
         # Versjon leses fra packageManager-feltet i package.json
