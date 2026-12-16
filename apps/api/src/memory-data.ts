@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type pg from "pg";
 import { MemorySpaceSchema, type IdentityContext, type MemorySpace } from "@jarvis/contracts";
 import { findErasureRequest, withTenantTransaction, writeAudit } from "@jarvis/core";
-import { buildErasurePlanView, erasureScopeView, scopeSummary, type ErasurePlanView, type ErasureScope, type ErasureService } from "@jarvis/erasure";
+import { ERASURE_PLAN_CHANGED, buildErasurePlanView, erasureScopeView, scopeSummary, type ErasurePlanView, type ErasureScope, type ErasureService } from "@jarvis/erasure";
 import type { MemoryExport, MemoryExportScope, MemoryJsonExporter } from "@jarvis/memory";
 
 /**
@@ -14,9 +14,14 @@ import type { MemoryExport, MemoryExportScope, MemoryJsonExporter } from "@jarvi
  *  - `export`: strukturert JSON i svaret (`MemoryJsonExporter`, ingen fil på disk). Revisjonsraden `memory_data.exported` (kun tellere) skrives FØR dataene returneres; kan den ikke skrives, returneres ingenting (fail-closed).
  *  - `erasure_plan`: tørrkjøring (`ErasureService.previewErasure`, kun tellinger) + fast katalog over det som beholdes og hvorfor + `plan_digest`. Skriver ingenting.
  *  - `erase`: utfører slettingen KUN når `confirm === true` OG `confirm_plan_digest` er NØYAKTIG digesten til en FERSK plan (en blind `confirm: true` er ikke nok, og endret data mellom plan og bekreftelse gir `plan_changed`).
+ *    HVA SOM ER BUNDET til det eieren bekreftet (fiksrunde 1, review A-M2/B-2): (1) omfanget, (2) ANTALL rader per tabell og katalogversjonen (begge inngår i digesten), og (3) selve slettingen: de EKSAKTE slette-antallene sammenlignes med de
+ *    bekreftede ETTER slettingen og FØR COMMIT (`expectedCounts` i `ErasureService.executeErasure`); avviker en tabell, rulles transaksjonen tilbake (ingenting er slettet), kvitteringen settes til `failed` med den faste koden `plan_changed`,
+ *    og svaret er 409 `plan_changed` med en fersk plan. HVA SOM IKKE ER BUNDET (PARTIAL, bevisst, se runbooken): HVILKE rader. Settes én rad inn og én annen fjernes mellom plan og sletting i samme omfang (samme antall per tabell), oppdages det ikke.
  *    Klasse D håndheves av `ErasureService` selv (`PolicyGateway.authorize`: kill switch, frys, suveren eier eller signert godkjenning) - ruten legger til eier + signert enhet (step-up) FØR dette. `idempotency_key` fra klienten
- *    gir en stabil, tenant-skopet kvitterings-id (`erasure_requests`): samme nøkkel igjen gir den LAGREDE kvitteringen uten ny sletting; en samtidig lik forespørsel avvises (`request_in_progress`) av en Postgres-advisory-lås, slik at to
- *    kall aldri kolliderer i kvitteringsradens primærnøkkel (`failErasureRequest` ville ellers kunne snu en fullført kvittering til «feilet»). Revisjon: `memory_data.erase_requested` (før), `memory_data.erase_completed|erase_failed` (etter) - kun tellere og koder.
+ *    gir en stabil, tenant-skopet kvitterings-id (`erasure_requests`): samme nøkkel + samme omfang etter en FULLFØRT kvittering gir den LAGREDE kvitteringen uten ny sletting; SAMME nøkkel med et ANNET omfang gir 409 `idempotency_key_scope_mismatch`
+ *    uansett kvitteringens status (også etter en feilet forsøk: ellers ville kvitteringen vist et annet omfang enn det som ble slettet); etter en `failed` kvittering med samme omfang utføres et NYTT forsøk. En samtidig lik forespørsel avvises
+ *    (`request_in_progress`) av en Postgres-advisory-lås, slik at to kall aldri kolliderer i kvitteringsradens primærnøkkel (`failErasureRequest` ville ellers kunne snu en fullført kvittering til «feilet»), og høyst ÉN sletting kjører om gangen
+ *    per prosess (429 `erase_in_progress`). Revisjon: `memory_data.erase_requested` (før; en INTENSJONSRAD skrevet med decision ALLOW før policy-avgjørelsen, ikke et bevis på at noe ble slettet), `memory_data.erase_completed|erase_failed` (etter) - kun tellere og koder.
  */
 
 export const MEMORY_DATA_SCOPE_KINDS = ["person", "tenant", "memory_space"] as const;
@@ -97,7 +102,7 @@ function toExportScope(input: MemoryDataScopeInput): MemoryExportScope | null {
 
 const sumCounts = (counts: Readonly<Record<string, unknown>>): number => Object.values(counts).reduce<number>((a, n) => a + (typeof n === "number" && Number.isFinite(n) ? n : 0), 0);
 
-/** Innhold i kvitteringens `scope_summary` er det samme som scope-objektet: sammenlignes kanonisk (nøkler sortert) for å fange en gjenbrukt nøkkel med et annet omfang. */
+/** Innhold i kvitteringens `scope_summary` er det samme som scope-objektet: sammenlignes kanonisk (nøkler sortert) for å fange en gjenbrukt nøkkel med et annet omfang (gjelder ALLE statuser: fullført, feilet og ventende). */
 function sameScopeSummary(stored: unknown, scope: ErasureScope): boolean {
   const canon = (v: unknown): string => {
     if (v === null || typeof v !== "object") return JSON.stringify(v);
@@ -130,6 +135,8 @@ async function withRequestLock<T>(pool: pg.Pool, key: string, fn: () => Promise<
 export class MemoryDataService {
   /** Én eksport om gangen per prosess: en eksport leser mange rader og bygger hele svaret i minnet, så en samtidig andre (dobbeltklikk, skript i løkke) avvises i stedet for å multiplisere belastningen. */
   private exportInFlight = false;
+  /** Høyst ÉN sletting om gangen per prosess (review B-4): se `erase`. */
+  private eraseInFlight = false;
 
   constructor(private readonly deps: MemoryDataServiceDeps) {}
 
@@ -168,16 +175,29 @@ export class MemoryDataService {
   async erase(identity: IdentityContext, input: MemoryDataScopeInput, params: { idempotencyKey: string; confirm: boolean; confirmPlanDigest: string | undefined }): Promise<MemoryDataResult<MemoryDataErased>> {
     const scope = toErasureScope(identity, input);
     if (scope === null) return { ok: false, status: 400, error: "malformed_request", reason: "space" };
+    // Review B-4 (D4): høyst ÉN sletting om gangen per prosess, og det avgjøres FØR en databasetilkobling hentes (en sletting holder to tilkoblinger: advisory-låsen og selve slette-transaksjonen; to samtidige mot en liten pool
+    // ville ellers stått og ventet på hverandres tilkobling). Samme mønster som `exportInFlight`; frigjøres alltid i `finally`, også når slettingen kaster.
+    if (this.eraseInFlight) return { ok: false, status: 429, error: "erase_in_progress" };
+    this.eraseInFlight = true;
+    try {
+      return await this.eraseExclusive(identity, scope, params);
+    } finally {
+      this.eraseInFlight = false;
+    }
+  }
+
+  private async eraseExclusive(identity: IdentityContext, scope: ErasureScope, params: { idempotencyKey: string; confirm: boolean; confirmPlanDigest: string | undefined }): Promise<MemoryDataResult<MemoryDataErased>> {
     const ledgerId = memoryDataLedgerId(identity.tenant_id, params.idempotencyKey);
     const locked = await withRequestLock(this.deps.pool, ledgerId, async (): Promise<MemoryDataResult<MemoryDataErased>> => {
-      // 1) Samme nøkkel igjen: er kvitteringen allerede fullført, returneres den (ingen ny sletting, ingen bekreftelse nødvendig - ingenting utføres).
+      // 1) Samme nøkkel igjen. UANSETT status må omfanget være det samme (review A-M2/B-2): en `failed` kvittering beholder det FØRSTE forsøkets omfang, og et nytt forsøk med et annet omfang ville ellers slettet noe annet enn
+      //    kvitteringen sier. Er kvitteringen allerede fullført, returneres den (ingen ny sletting, ingen bekreftelse nødvendig - ingenting utføres); en `failed` kvittering med samme omfang gir et NYTT forsøk under.
       const existing = await withTenantTransaction(this.deps.pool, identity.tenant_id, (client) => findErasureRequest(client, identity.tenant_id, ledgerId));
+      if (existing !== undefined && !sameScopeSummary(existing.scope_summary, scope)) return { ok: false, status: 409, error: "idempotency_key_scope_mismatch" };
       if (existing?.status === "completed") {
-        if (!sameScopeSummary(existing.scope_summary, scope)) return { ok: false, status: 409, error: "idempotency_key_scope_mismatch" };
         return { ok: true, data: { status: "completed", idempotency_key: params.idempotencyKey, idempotent_replay: true, scope: erasureScopeView(scope), record_counts: existing.record_counts, rows_deleted: sumCounts(existing.record_counts), plan_digest: null, note_no: "Slettingen var allerede utført med denne nøkkelen; kvitteringen er returnert uten ny sletting." } };
       }
-      // 2) FERSK plan + typet bekreftelse: det eieren bekrefter er det som slettes.
-      const plan = await this.currentPlan(scope);
+      // 2) FERSK plan + typet bekreftelse. Bundet er omfang + antall per tabell + katalogversjon (digesten), og selve slettingen avbrytes hvis de eksakte slette-antallene avviker fra dem (`expectedCounts`, steg 4). IKKE bundet: hvilke rader (PARTIAL).
+      const { view: plan, counts } = await this.currentPlanWithCounts(scope);
       if (params.confirm !== true || params.confirmPlanDigest === undefined) return { ok: false, status: 409, error: "confirmation_required", plan };
       if (params.confirmPlanDigest !== plan.plan_digest) return { ok: false, status: 409, error: "plan_changed", plan };
       // 3) Intensjonen revideres FØR noe slettes (kan raden ikke skrives, slettes ingenting).
@@ -189,10 +209,15 @@ export class MemoryDataService {
         return { ok: false, status: 503, error: "audit_unavailable" };
       }
       // 4) Selve slettingen: klasse D håndheves av ErasureService (PolicyGateway) - ingen godkjenning sendes (suveren eier); en annen avgjørelse enn ALLOW gir `policy_denied`.
-      const result = await this.deps.erasure.executeErasure({ scope, requestId: ledgerId, identity });
+      //    `expectedCounts` = tellingene digesten ble bygget fra: avviker de eksakte slette-antallene, rulles alt tilbake (ingenting slettet) og svaret er 409 `plan_changed` (review A-M2/B-2, TOCTOU).
+      const result = await this.deps.erasure.executeErasure({ scope, requestId: ledgerId, identity, expectedCounts: counts });
       if (result.status !== "completed") {
         const denied = typeof result.error === "string" && result.error.startsWith("policy_denied:");
-        await this.auditBestEffort(identity, MEMORY_DATA_AUDIT_TYPES.eraseFailed, "erase", { ...base, error_code: denied ? "policy_denied" : result.error === "cross_tenant_purge_denied" ? "cross_tenant_purge_denied" : "execution_failed" });
+        const changed = result.error === ERASURE_PLAN_CHANGED;
+        await this.auditBestEffort(identity, MEMORY_DATA_AUDIT_TYPES.eraseFailed, "erase", {
+          ...base, error_code: denied ? "policy_denied" : changed ? "plan_changed" : result.error === "cross_tenant_purge_denied" ? "cross_tenant_purge_denied" : "execution_failed"
+        });
+        if (changed) return { ok: false, status: 409, error: "plan_changed", plan: await this.currentPlan(scope) };
         return denied
           ? { ok: false, status: 403, error: "policy_denied", reason: (result.error as string).slice("policy_denied:".length).slice(0, 80) }
           : { ok: false, status: 500, error: "erasure_failed" };
@@ -211,7 +236,13 @@ export class MemoryDataService {
   }
 
   private async currentPlan(scope: ErasureScope): Promise<ErasurePlanView> {
-    return buildErasurePlanView(scope, await this.deps.erasure.previewErasure(scope));
+    return (await this.currentPlanWithCounts(scope)).view;
+  }
+
+  /** Planen eieren ser (`view`, med digest) og de RÅ tellingene den er bygget fra (`counts`: det `executeErasure` kontrollerer slettingen mot). Én `previewErasure`, så de to alltid hører sammen. */
+  private async currentPlanWithCounts(scope: ErasureScope): Promise<{ view: ErasurePlanView; counts: Readonly<Record<string, number>> }> {
+    const preview = await this.deps.erasure.previewErasure(scope);
+    return { view: buildErasurePlanView(scope, preview), counts: { ...preview.affected } };
   }
 
   private async audit(identity: IdentityContext, type: string, action: string, capabilityClass: "A" | "D", payload: Record<string, unknown>): Promise<void> {

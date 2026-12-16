@@ -445,8 +445,9 @@ describe("F5: kill switch via den EKTE eierruten stopper slettingen (klasse D i 
     expect(ok.body["data"]).toMatchObject({ status: "completed", idempotent_replay: false });
     expect(await items(OT, "AND space = 'project'")).toBe(0);
     const memory = await center(api, "memory");
-    // fra revisjonssporet: forespurt 3 (business + to forsøk på project), fullført 2, feilet 1 - og et feilet forsøk gjør elementet «FAIL» (aldri «OK» med en feil i vinduet)
-    expect(itemOf(memory, "erasure", "erase_activity")).toMatchObject({ status: "FAIL", facts: { measured: true, requested: 3, completed: 2, failed: 1, without_outcome: 0 } });
+    // fra revisjonssporet: forespurt 3 (business + to forsøk på project), fullført 2, ett feilet forsøk - som SENERE ble fullført med SAMME nøkkel og derfor ikke lenger teller som åpen feil (D10e: «OK» betyr ingen uløste feil,
+    // ikke ingen feil noen gang; det løste forsøket står som `failed_resolved`, så tallet er fortsatt synlig i faktaene)
+    expect(itemOf(memory, "erasure", "erase_activity")).toMatchObject({ status: "OK", facts: { measured: true, requested: 3, completed: 2, failed: 0, failed_resolved: 1, without_outcome: 0 } });
   });
 });
 

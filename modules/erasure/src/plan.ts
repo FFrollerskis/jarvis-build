@@ -87,6 +87,15 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   const result = empty();
   const tv = [tenantId, space];
   const spaceCol = "space = $2";
+  // WP-H3 fiksrunde 1 (D2b): `business_open_loops` slettes med ti SNEVRE uttrykk (én per nullable kobling, se kommentarene under). En rad som matcher flere (ingen CHECK forbyr to koblinger) slettes av det FØRSTE uttrykket og er borte
+  // for de neste, så slettingen teller den ÉN gang. Tellemodus må gjøre det samme: ellers teller forhåndsvisningen raden flere ganger og avviker fra det som faktisk slettes (og kontrollen mot det bekreftede antallet,
+  // `expectedCounts` i `executeErasure`, ville avvist en helt vanlig sletting).
+  const loopPredicates: string[] = [];
+  const openLoops = async (predicate: string): Promise<void> => {
+    const earlier = mode === "count" ? loopPredicates.map((p) => ` AND NOT (${p})`).join("") : "";
+    add(result, "business_open_loops", await run(client, mode, "business_open_loops", `tenant_id = $1 AND memory_space_id = $2 AND ${predicate}${earlier}`, tv));
+    loopPredicates.push(predicate);
+  };
   // D-386 Minne v2: memory_links (FK-kaskade fra memory_items, slettes likevel eksplisitt først), memory_vectors (polymorf,
   // ingen FK), memory_episodes (verbatim ytringer) og memory_profiles (kompilert profil) - alle (tenant_id, space)-skopet.
   for (const table of [
@@ -135,11 +144,7 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // ville latt Tobias sin eksisterende host-database mangle GRANTen
   // permanent siden `schema_migrations` aldri kjører en anvendt fil om
   // igjen).
-  add(
-    result,
-    "business_open_loops",
-    await run(client, mode, "business_open_loops", "tenant_id = $1 AND memory_space_id = $2 AND ticket_id IS NOT NULL", tv)
-  );
+  await openLoops("ticket_id IS NOT NULL");
   // `support_ticket_events` FØR `support_tickets` (FK -> support_tickets).
   add(result, "support_ticket_events", await run(client, mode, "support_ticket_events", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "support_tickets", await run(client, mode, "support_tickets", "tenant_id = $1 AND memory_space_id = $2", tv));
@@ -148,11 +153,7 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // support_* over - Q-28). En kontrakt-tilknyttet open-loop (samme
   // FK-lærdom som HOST FIX #1/D-67 for `ticket_id`) slettes FØRST, SNEVERT
   // avgrenset til `contract_id IS NOT NULL` (rører aldri andre loop_type-er).
-  add(
-    result,
-    "business_open_loops",
-    await run(client, mode, "business_open_loops", "tenant_id = $1 AND memory_space_id = $2 AND contract_id IS NOT NULL", tv)
-  );
+  await openLoops("contract_id IS NOT NULL");
   // `contract_events`/`contract_obligations`/`contract_versions` FØR
   // `contracts` (alle tre har en direkte FK -> contracts, ingen FK seg imellom).
   add(result, "contract_events", await run(client, mode, "contract_events", "tenant_id = $1 AND memory_space_id = $2", tv));
@@ -164,11 +165,7 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // support_*/contract_* over). En produkt-tilknyttet open-loop slettes
   // FØRST, SNEVERT avgrenset til `product_item_id IS NOT NULL` (rører
   // aldri andre loop_type-er).
-  add(
-    result,
-    "business_open_loops",
-    await run(client, mode, "business_open_loops", "tenant_id = $1 AND memory_space_id = $2 AND product_item_id IS NOT NULL", tv)
-  );
+  await openLoops("product_item_id IS NOT NULL");
   // `product_item_events` FØR `product_items` (FK -> product_items).
   add(result, "product_item_events", await run(client, mode, "product_item_events", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "product_items", await run(client, mode, "product_items", "tenant_id = $1 AND memory_space_id = $2", tv));
@@ -202,11 +199,7 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // En kampanje-tilknyttet open-loop (samme FK-lærdom som HOST FIX #1/D-67
   // for `ticket_id`) slettes FØRST, SNEVERT avgrenset til `campaign_id IS
   // NOT NULL` (rører aldri andre loop_type-er).
-  add(
-    result,
-    "business_open_loops",
-    await run(client, mode, "business_open_loops", "tenant_id = $1 AND memory_space_id = $2 AND campaign_id IS NOT NULL", tv)
-  );
+  await openLoops("campaign_id IS NOT NULL");
   // `marketing_attributions`/`marketing_spend_events`/`marketing_campaign_events`/
   // `marketing_campaign_tracking_tags` (D-82) FØR `marketing_campaigns` (alle
   // fire har en direkte FK -> marketing_campaigns).
@@ -248,16 +241,8 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // OPPRINNELIG plassert FEIL (etter marketing_campaigns) - fanget av
   // `growth-erasure.test.ts` sin schema-drevne FK-audit (ekte
   // `information_schema`-spørring, ikke antatt), IKKE antatt riktig.
-  add(
-    result,
-    "business_open_loops",
-    await run(client, mode, "business_open_loops", "tenant_id = $1 AND memory_space_id = $2 AND finance_spend_record_id IS NOT NULL", tv)
-  );
-  add(
-    result,
-    "business_open_loops",
-    await run(client, mode, "business_open_loops", "tenant_id = $1 AND memory_space_id = $2 AND finance_recurring_commitment_id IS NOT NULL", tv)
-  );
+  await openLoops("finance_spend_record_id IS NOT NULL");
+  await openLoops("finance_recurring_commitment_id IS NOT NULL");
   add(result, "finance_spend_records", await run(client, mode, "finance_spend_records", "tenant_id = $1 AND memory_space_id = $2", tv));
   // D-112 (UA-6 Slice 6, 043_wallester.sql): kortdomenet. MÅ slettes FØR
   // BÅDE `finance_recurring_commitments` OG `marketing_campaigns` under -
@@ -285,11 +270,7 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // `finance_procurement_items` - MÅ derfor slettes FØR, SAMME "barn-FK FØR
   // forelder"-regel/SNEVER avgrensning (rører aldri andre loop_type-er) som
   // `finance_recurring_commitment_id`-blokken over.
-  add(
-    result,
-    "business_open_loops",
-    await run(client, mode, "business_open_loops", "tenant_id = $1 AND memory_space_id = $2 AND finance_procurement_item_id IS NOT NULL", tv)
-  );
+  await openLoops("finance_procurement_item_id IS NOT NULL");
   add(result, "finance_procurement_items", await run(client, mode, "finance_procurement_items", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "marketing_campaigns", await run(client, mode, "marketing_campaigns", "tenant_id = $1 AND memory_space_id = $2", tv));
   // UA-6 Finance & Spend Integrity Gateway (D-107, 038_finance.sql):
@@ -297,11 +278,7 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // registreres her - SAMME FK-lærdom som growth-blokken over. En
   // betalings-tilknyttet open-loop slettes FØRST, SNEVERT avgrenset til
   // `payment_intent_id IS NOT NULL` (rører aldri andre loop_type-er).
-  add(
-    result,
-    "business_open_loops",
-    await run(client, mode, "business_open_loops", "tenant_id = $1 AND memory_space_id = $2 AND payment_intent_id IS NOT NULL", tv)
-  );
+  await openLoops("payment_intent_id IS NOT NULL");
   // `payment_intent_events` har en FK -> payment_intents - MÅ slettes FØR.
   add(result, "payment_intent_events", await run(client, mode, "payment_intent_events", "tenant_id = $1 AND memory_space_id = $2", tv));
   // WP-F1 (D-462, 100_finance_reconciliation.sql): avstemmingsfunn har en FK -> payment_intents OG -> finance_reconciliation_runs -
@@ -424,11 +401,7 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // open-loop (samme FK-lærdom som HOST FIX #1/D-67 for `ticket_id`) slettes
   // FØRST, SNEVERT avgrenset til `operations_task_id IS NOT NULL` (rører
   // aldri andre loop_type-er).
-  add(
-    result,
-    "business_open_loops",
-    await run(client, mode, "business_open_loops", "tenant_id = $1 AND memory_space_id = $2 AND operations_task_id IS NOT NULL", tv)
-  );
+  await openLoops("operations_task_id IS NOT NULL");
   // `operations_task_events` FØR `operations_tasks` (FK -> operations_tasks).
   // `operations_tasks` har FK -> BÅDE `operations_vendors` OG
   // `operations_runbooks` - MÅ derfor slettes FØR begge under (samme "barn-FK
@@ -544,11 +517,7 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // reason bærer tall utledet av dem) og slettes sammen med dem - snevert avgrenset til loop_type = 'customer_churn_risk' (rører aldri andre loops). Plassert ETTER
   // `situations`: `situations.source_open_loop_id` peker (sammensatt FK, 056) til loopen og ville ellers blokkert slettingen. Vurderinger og hendelser har FK -> kontoer
   // (ON DELETE CASCADE) men registreres eksplisitt FØR kontoene; kontoene (pseudonym -> selskap-koblingen) slettes sist.
-  add(
-    result,
-    "business_open_loops",
-    await run(client, mode, "business_open_loops", "tenant_id = $1 AND memory_space_id = $2 AND loop_type = 'customer_churn_risk'", tv)
-  );
+  await openLoops("loop_type = 'customer_churn_risk'");
   add(result, "business_churn_assessments", await run(client, mode, "business_churn_assessments", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "product_usage_events", await run(client, mode, "product_usage_events", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "product_usage_accounts", await run(client, mode, "product_usage_accounts", "tenant_id = $1 AND memory_space_id = $2", tv));
@@ -643,6 +612,13 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     const result = empty();
     const ownedSubquery = "SELECT memory_item_id FROM memory_items WHERE tenant_id = $1 AND owner_person_id = $2";
     const ownedValues = [tenantId, personId];
+    // WP-H3 fiksrunde 1 (D10d, review A-I2): en lenke (`memory_links`) med ETT av personens minner i en av endene slettes av FK-kaskaden (ON DELETE CASCADE på begge endene) når minnet slettes - men sto verken i planen eller i kvitteringen.
+    // Registreres nå eksplisitt FØRST (samme sluttresultat; én lenke telles ÉN gang selv om begge endene er personens). Lenker som ligger i et område utenfor den gjeldende RLS-gruppen ser ikke denne spørringen (de slettes fortsatt av kaskaden).
+    add(
+      result,
+      "memory_links",
+      await run(client, mode, "memory_links", `tenant_id = $1 AND (from_item_id IN (${ownedSubquery}) OR to_item_id IN (${ownedSubquery}))`, ownedValues)
+    );
     for (const table of ["memory_versions", "memory_item_entities", "embeddings"]) {
       add(result, table, await run(client, mode, table, `memory_item_id IN (${ownedSubquery})`, ownedValues));
     }

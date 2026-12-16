@@ -106,8 +106,9 @@ export async function completeErasureRequest(
   requestId: string,
   recordCounts: Record<string, number>
 ): Promise<void> {
+  // WP-H3 fiksrunde 1 (review A-L1): `error = NULL` - en kvittering som feilet først og lyktes ved et nytt forsøk med samme nøkkel skal ikke beholde den gamle feilkoden ved siden av `status = completed`.
   await client.query(
-    `UPDATE erasure_requests SET status = 'completed', record_counts = $2, completed_at = now() WHERE request_id = $1`,
+    `UPDATE erasure_requests SET status = 'completed', record_counts = $2, error = NULL, completed_at = now() WHERE request_id = $1`,
     [requestId, JSON.stringify(recordCounts)]
   );
 }

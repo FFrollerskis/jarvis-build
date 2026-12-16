@@ -29,8 +29,9 @@ const W3 = memoryWorld("tenant-ms-3", OWNER, OTHER);
 const W4 = memoryWorld("tenant-ms-4", OWNER, OTHER);
 const W5 = memoryWorld("tenant-ms-5", OWNER, OTHER);
 const W6 = memoryWorld("tenant-ms-6", OWNER, OTHER);
+const W7 = memoryWorld("tenant-ms-7", OWNER, OTHER);
 const FOREIGN = memoryWorld("tenant-ms-x", "person-ms-foreign", "person-ms-foreign2");
-const OWNER_TENANTS = [W1, W2, W3, W4, W5, W6].map((w) => w.tenant);
+const OWNER_TENANTS = [W1, W2, W3, W4, W5, W6, W7].map((w) => w.tenant);
 const NOW = new Date(Date.UTC(2026, 11, 16, 12, 0, 0));
 const idOf = (w: MemoryWorld, person = OWNER, extra: Partial<IdentityContext> = {}): IdentityContext => ({
   person_id: person, tenant_id: w.tenant, memory_space_id: "personal", session_id: "s-ms", device_id: "d-ms", channel: "web", auth_strength: "signed", ...extra
@@ -77,11 +78,11 @@ function auditBlockingPool(pool: pg.Pool, block: { on: boolean }): pg.Pool {
 beforeAll(async () => {
   db = await startH0Db("wph3s");
   const a = db.adminPool;
-  for (const w of [W1, W2, W3, W4, W5, W6, FOREIGN]) await a.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [w.tenant]);
+  for (const w of [W1, W2, W3, W4, W5, W6, W7, FOREIGN]) await a.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [w.tenant]);
   for (const person of [OWNER, OTHER, FOREIGN.owner, FOREIGN.other]) await a.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1)", [person]);
-  for (const w of [W1, W2, W3, W4, W5, W6]) for (const person of [OWNER, OTHER]) await a.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, $3)", [person, w.tenant, person === OWNER ? "owner" : "member"]);
+  for (const w of [W1, W2, W3, W4, W5, W6, W7]) for (const person of [OWNER, OTHER]) await a.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, $3)", [person, w.tenant, person === OWNER ? "owner" : "member"]);
   for (const person of [FOREIGN.owner, FOREIGN.other]) await a.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, 'member')", [person, FOREIGN.tenant]);
-  for (const w of [W1, W2, W3, W4, W5, W6, FOREIGN]) await seedMemoryWorld(a, w);
+  for (const w of [W1, W2, W3, W4, W5, W6, W7, FOREIGN]) await seedMemoryWorld(a, w);
   policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch, authority: { owner_person_id: OWNER, owner_tenants: OWNER_TENANTS } });
   erasure = new ErasureService(db.appPool, policy, new LocalHashEmbedding());
   service = new MemoryDataService({ pool: db.appPool, exporter: new MemoryJsonExporter(db.appPool, { now: () => NOW }), erasure });
@@ -208,7 +209,10 @@ describe("person- og tenant-omfang: planen sier sant om hva som slettes og hva s
   it("person: tabellene planen lover å slette mister nøyaktig det planen teller, den andre personens data er urørt - og gapene katalogen innrømmer er virkelige", async () => {
     const plan = ok(await service.plan(idOf(W6), { kind: "person" }));
     const planned = Object.fromEntries(plan.deleted.map((d) => [d.table, d.count]));
-    expect(Object.keys(planned).sort()).toEqual(["memory_item_entities", "memory_items", "memory_versions", "messages", "sessions"]);
+    // fiksrunde 1 (D10d, review A-I2): lenkene (`memory_links`) som henger på personens minner står NÅ i planen (de ble tidligere bare slettet av FK-kaskaden, uten å stå i plan eller kvittering)
+    expect(Object.keys(planned).sort()).toEqual(["memory_item_entities", "memory_items", "memory_links", "memory_versions", "messages", "sessions"]);
+    expect(planned["memory_links"]).toBe(1);
+    expect(plan.deleted.find((d) => d.table === "memory_links")).toMatchObject({ class: "derived", count: 1 });
     const gaps = ERASURE_RETAINED.find((r) => r.id === "person_scope_memory_gaps");
     expect(gaps).toBeDefined();
     const gapTables = gaps?.tables ?? [];
@@ -225,9 +229,10 @@ describe("person- og tenant-omfang: planen sier sant om hva som slettes og hva s
     expect(await countOf("memory_items", W6.tenant, `AND owner_person_id = '${OTHER}'`)).toBe(1);
     expect(await countOf("sessions", W6.tenant, `AND person_id = '${OTHER}'`)).toBe(1);
     expect(await countOf("sessions", W6.tenant, `AND person_id = '${OWNER}'`)).toBe(0);
-    // lenker mellom minner forsvinner med minnet (kaskade) uten å være talt i planen - derfor står det i avledet-notatet
+    // lenken mellom minnene forsvinner med minnet og er TALT i planen og i kvitteringen (D10d); notatet sier ærlig at en lenke utenfor omfanget bare kan slettes av kaskaden
     expect(before["memory_links"]).toBe(1);
     expect(after["memory_links"]).toBe(0);
+    expect((done as MemoryDataErased).record_counts["memory_links"]).toBe(1);
     expect(plan.derived_note_no).toContain("kaskade");
     // gapet er VIRKELIG: alt katalogen sier beholdes, finnes fortsatt (ingenting er stille slettet eller stille beholdt)
     for (const table of gapTables) expect(after[table], `${table} beholdes av person-omfanget`).toBe(before[table]);
@@ -294,12 +299,14 @@ describe("idempotens", () => {
       executeErasure: async (p: Parameters<ErasureService["executeErasure"]>[0]) => { entered(); await hold; return erasure.executeErasure(p); }
     };
     const svc = new MemoryDataService({ pool: db.appPool, exporter: new MemoryJsonExporter(db.appPool), erasure: slow });
+    // advisory-låsen er DELT mellom prosesser (og tjenesteinstanser): den andre kommer fra en ANNEN instans mot samme database. (En andre forespørsel til SAMME instans avvises av prosess-semaforen: 429 `erase_in_progress`, se wph3-memory-data-erase-protocol-db.)
+    const other = new MemoryDataService({ pool: db.appPool, exporter: new MemoryJsonExporter(db.appPool), erasure });
     const plan = ok(await svc.plan(idOf(W3), SCOPE_BUSINESS));
     const params = { idempotencyKey: KEY(3), confirm: true, confirmPlanDigest: plan.plan_digest };
     const first = svc.erase(idOf(W3), SCOPE_BUSINESS, params);
     await enteredPromise;
     expect(await advisoryLocks()).toBe(1);
-    const second = await svc.erase(idOf(W3), SCOPE_BUSINESS, params);
+    const second = await other.erase(idOf(W3), SCOPE_BUSINESS, params);
     expect(second).toMatchObject({ ok: false, status: 409, error: "request_in_progress" });
     expect(await countOf("memory_items", W3.tenant, "AND space = 'business'")).toBe(1);
     release();
@@ -488,8 +495,9 @@ describe("kontrollsentrene: Minne og Personvern viser ruten og MÅLER bruken", (
     expect(exp1.detail_no).toContain("1 eksporter via appen");
     expect(item(m1, "erasure", "erase_activity")).toMatchObject({ status: "OK", facts: { measured: true, requested: 1, completed: 1, failed: 0, without_outcome: 0 } });
     const m4 = await report("memory", W4, true);
-    // W4: kill-switch-forsøket (requested + failed) og så den vellykkede (requested + completed): én feilet -> FEIL
-    expect(item(m4, "erasure", "erase_activity")).toMatchObject({ status: "FAIL", facts: { requested: 2, completed: 1, failed: 1, without_outcome: 0 } });
+    // W4: kill-switch-forsøket (requested + failed) og så den vellykkede (requested + completed) MED SAMME NØKKEL: det feilede forsøket er LØST av den senere fullføringen (A-I3), ikke lenger en åpen feil
+    expect(item(m4, "erasure", "erase_activity")).toMatchObject({ status: "OK", facts: { requested: 2, completed: 1, failed: 0, failed_resolved: 1, without_outcome: 0 } });
+    expect(item(m4, "erasure", "erase_activity")?.detail_no).toContain("1 feilet forsøk senere fullført med samme nøkkel");
     // en intensjon uten utfall (for eksempel et krasj mellom revisjon og sletting): advarsel, aldri «i orden»
     await db.adminPool.query(
       `INSERT INTO audit_events (tenant_id, person_id, type, decision, tool_id, action, capability_class, payload) VALUES ($1, $2, 'memory_data.erase_requested', 'ALLOW', 'memory_data', 'erase', 'D', '{}'::jsonb)`, [W2.tenant, OWNER]
@@ -497,6 +505,37 @@ describe("kontrollsentrene: Minne og Personvern viser ruten og MÅLER bruken", (
     const m2 = await report("memory", W2, true);
     expect(item(m2, "erasure", "erase_activity")).toMatchObject({ status: "WARN", facts: { requested: 1, completed: 0, failed: 0, without_outcome: 1 } });
     expect(item(m2, "erasure", "erase_activity")?.detail_no).toContain("IKKE bevist fullført");
+  });
+
+  it("et feilet forsøk er en ÅPEN feil (FEIL) til en senere sletting med SAMME nøkkel er fullført; en annen nøkkel, en fullføring FØR feilen og en feil uten nøkkel løser den aldri (A-I3)", async () => {
+    const audit = async (type: string, ledger: string | null): Promise<void> => {
+      await db.adminPool.query(
+        `INSERT INTO audit_events (tenant_id, person_id, type, decision, tool_id, action, capability_class, payload) VALUES ($1, $2, $3, 'ALLOW', 'memory_data', 'erase', 'D', $4::jsonb)`,
+        [W7.tenant, OWNER, type, JSON.stringify(ledger === null ? {} : { ledger_id: ledger })]
+      );
+    };
+    const T = MEMORY_DATA_AUDIT_TYPES;
+    const activity = async (): Promise<NonNullable<ReturnType<typeof item>>> => item(await report("memory", W7, true), "erasure", "erase_activity")!;
+    // 1) kun et feilet forsøk (intensjon + feil): åpen feil
+    await audit(T.eraseRequested, "memdata-l1"); await audit(T.eraseFailed, "memdata-l1");
+    expect(await activity()).toMatchObject({ status: "FAIL", facts: { requested: 1, completed: 0, failed: 1, failed_resolved: 0, without_outcome: 0 } });
+    // 2) nytt forsøk med SAMME nøkkel som lyktes: feilen er løst (historikk, ikke feil), og regnskapet går opp
+    await audit(T.eraseRequested, "memdata-l1"); await audit(T.eraseCompleted, "memdata-l1");
+    const resolved = await activity();
+    expect(resolved).toMatchObject({ status: "OK", facts: { requested: 2, completed: 1, failed: 0, failed_resolved: 1, without_outcome: 0 } });
+    expect(resolved.detail_no).toContain("0 feilet og ikke fullført");
+    expect(resolved.detail_no).toContain("1 feilet forsøk senere fullført med samme nøkkel");
+    // 3) et NYTT feilet forsøk med en annen nøkkel er en åpen feil, og en fullføring for en tredje nøkkel løser den ikke
+    await audit(T.eraseRequested, "memdata-l2"); await audit(T.eraseFailed, "memdata-l2");
+    await audit(T.eraseRequested, "memdata-l9"); await audit(T.eraseCompleted, "memdata-l9");
+    expect(await activity()).toMatchObject({ status: "FAIL", facts: { requested: 4, completed: 2, failed: 1, failed_resolved: 1, without_outcome: 0 } });
+    // 4) en fullføring som kom FØR feilen (lavere audit_id) løser den ikke, og en feil uten nøkkel kan aldri løses
+    await audit(T.eraseCompleted, "memdata-l4"); await audit(T.eraseFailed, "memdata-l4");
+    await audit(T.eraseFailed, null); await audit(T.eraseCompleted, "memdata-l5");
+    expect(await activity()).toMatchObject({ status: "FAIL", facts: { completed: 4, failed: 3, failed_resolved: 1 } });
+    // 5) løses l2 til slutt, er det bare de to siste (l4: fullføring før feil, og feilen uten nøkkel) som står åpne
+    await audit(T.eraseCompleted, "memdata-l2");
+    expect(await activity()).toMatchObject({ status: "FAIL", facts: { completed: 5, failed: 2, failed_resolved: 2 } });
   });
 
   it("eldre enn 30 døgn teller ikke, og en annen tenants bruk er usynlig (tenant-isolasjon)", async () => {

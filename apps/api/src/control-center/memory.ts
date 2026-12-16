@@ -197,22 +197,36 @@ export interface MemoryDataActivityRead {
   erase_requested: { n: number; last_at: string | null };
   erase_completed: { n: number; last_at: string | null };
   erase_failed: { n: number; last_at: string | null };
+  /** Hvor mange av de feilede forsøkene (`erase_failed.n`) som ble LØST av en senere fullført sletting med samme nøkkel (samme `ledger_id`): de er en historikk, ikke en åpen feil. */
+  erase_failed_resolved: number;
 }
 
-/** Kun tellere og tidspunkt for `memory_data.*`-radene (revisjonssporet skriver aldri innhold for dem). Leses KUN med eksport/slett-ruten koblet inn. */
+/**
+ * Kun tellere og tidspunkt for `memory_data.*`-radene (revisjonssporet skriver aldri innhold for dem). Leses KUN med eksport/slett-ruten koblet inn.
+ * Review A-I3 (fiksrunde 1): et feilet forsøk som senere ble fullført med SAMME nøkkel (`payload.ledger_id`; et nytt forsøk er lov etter en feilet kvittering) telles som LØST (`erase_failed_resolved`), ikke som en åpen feil. «Senere» = høyere
+ * `audit_id` (revisjonssporet er append-only og nummerert i skriverekkefølge). En rad uten `ledger_id` løses aldri (konservativt: heller en åpen feil for mye enn en feil som skjules).
+ */
 export async function readMemoryDataActivity(pool: ControlCenterPool, tenantId: string, nowMs: number): Promise<MemoryDataActivityRead> {
   const since = new Date(nowMs - MEMORY_DATA_WINDOW_DAYS * DAY_MS);
   return tenantRead(pool, tenantId, async (query) => {
     const rows = await query(
-      `SELECT type, (count(*))::int AS n, max(at) AS last_at FROM audit_events WHERE tenant_id = $1 AND at >= $2 AND type = ANY($3::text[]) GROUP BY type ORDER BY type`,
-      [tenantId, since, Object.values(MEMORY_DATA_AUDIT_TYPES)]
+      `SELECT a.type, (count(*))::int AS n, max(a.at) AS last_at,
+              (count(*) FILTER (WHERE a.type = $4 AND a.payload ->> 'ledger_id' IS NOT NULL AND EXISTS (
+                 SELECT 1 FROM audit_events c
+                  WHERE c.tenant_id = a.tenant_id AND c.type = $5 AND c.audit_id > a.audit_id AND c.payload ->> 'ledger_id' = a.payload ->> 'ledger_id')))::int AS resolved
+         FROM audit_events a WHERE a.tenant_id = $1 AND a.at >= $2 AND a.type = ANY($3::text[]) GROUP BY a.type ORDER BY a.type`,
+      [tenantId, since, Object.values(MEMORY_DATA_AUDIT_TYPES), MEMORY_DATA_AUDIT_TYPES.eraseFailed, MEMORY_DATA_AUDIT_TYPES.eraseCompleted]
     );
-    const byType = new Map(rows.map((r) => [safeCategory(r["type"]), { n: toInt(r["n"]), last_at: toIso(r["last_at"]) }] as const));
-    const pick = (type: string): { n: number; last_at: string | null } => byType.get(type) ?? { n: 0, last_at: null };
+    const byType = new Map(rows.map((r) => [safeCategory(r["type"]), { n: toInt(r["n"]), last_at: toIso(r["last_at"]), resolved: toInt(r["resolved"]) }] as const));
+    const pick = (type: string): { n: number; last_at: string | null } => {
+      const row = byType.get(type);
+      return row === undefined ? { n: 0, last_at: null } : { n: row.n, last_at: row.last_at };
+    };
     return {
       window_days: MEMORY_DATA_WINDOW_DAYS,
       exported: pick(MEMORY_DATA_AUDIT_TYPES.exported), erase_requested: pick(MEMORY_DATA_AUDIT_TYPES.eraseRequested),
-      erase_completed: pick(MEMORY_DATA_AUDIT_TYPES.eraseCompleted), erase_failed: pick(MEMORY_DATA_AUDIT_TYPES.eraseFailed)
+      erase_completed: pick(MEMORY_DATA_AUDIT_TYPES.eraseCompleted), erase_failed: pick(MEMORY_DATA_AUDIT_TYPES.eraseFailed),
+      erase_failed_resolved: byType.get(MEMORY_DATA_AUDIT_TYPES.eraseFailed)?.resolved ?? 0
     };
   });
 }
@@ -279,15 +293,18 @@ function memoryDataItems(activity: Settled<MemoryDataActivityRead> | null, nowMs
       : `${a.exported.n} eksporter via appen siste ${a.window_days} døgn, siste ${rel(a.exported.last_at)} (målt fra revisjonssporet; kun tellere). Eksport via backupplanen er IKKE målt.`,
     facts: { measured: true, source: "audit_events", window_days: a.window_days, exports: a.exported.n, last_at: a.exported.last_at }
   }));
+  // Hvert forsøk skriver én intensjonsrad og ett utfall (fullført eller feilet): «uten utfall» regnes mot ALLE feilede forsøk, løste og åpne. Kun de ÅPNE feilene (ikke fulgt av en fullført sletting med samme nøkkel) gjør statusen FEIL (A-I3).
   const open = Math.max(0, a.erase_requested.n - a.erase_completed.n - a.erase_failed.n);
-  const eraseStatus: ControlStatus = a.erase_failed.n > 0 ? "FAIL" : open > 0 ? "WARN" : "OK";
+  const failedOpen = Math.max(0, a.erase_failed.n - a.erase_failed_resolved);
+  const eraseStatus: ControlStatus = failedOpen > 0 ? "FAIL" : open > 0 ? "WARN" : "OK";
   const lastErase = [a.erase_requested.last_at, a.erase_completed.last_at, a.erase_failed.last_at].filter((x): x is string => x !== null).sort().pop() ?? null;
+  const resolvedNote = a.erase_failed_resolved > 0 ? ` (${a.erase_failed_resolved} feilet forsøk senere fullført med samme nøkkel)` : "";
   items.push(controlItem({
     id: "erase_activity", label: `Sletting via appen (siste ${a.window_days} døgn)`, status: eraseStatus, observed_at: lastErase,
     detail_no: a.erase_requested.n === 0
       ? `Ingen sletting via appen siste ${a.window_days} døgn (målt fra revisjonssporet).`
-      : `${a.erase_requested.n} forespurt, ${a.erase_completed.n} fullført, ${a.erase_failed.n} feilet siste ${a.window_days} døgn${open > 0 ? `; ${open} uten registrert utfall - sletting er IKKE bevist fullført (se kvitteringene over)` : ""}.`,
-    facts: { measured: true, source: "audit_events", window_days: a.window_days, requested: a.erase_requested.n, completed: a.erase_completed.n, failed: a.erase_failed.n, without_outcome: open, last_at: lastErase }
+      : `${a.erase_requested.n} forespurt, ${a.erase_completed.n} fullført, ${failedOpen} feilet og ikke fullført siste ${a.window_days} døgn${resolvedNote}${open > 0 ? `; ${open} uten registrert utfall - sletting er IKKE bevist fullført (se kvitteringene over)` : ""}.`,
+    facts: { measured: true, source: "audit_events", window_days: a.window_days, requested: a.erase_requested.n, completed: a.erase_completed.n, failed: failedOpen, failed_resolved: a.erase_failed_resolved, without_outcome: open, last_at: lastErase }
   }));
   return items;
 }

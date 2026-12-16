@@ -8,7 +8,10 @@ import type { ErasureScope } from "./scope.ts";
  * dekker er IKKE «slettet», og står her som beholdt med begrunnelse (aldri stille utelatt).
  *
  * `plan_digest` er en SHA-256 over scope + tellinger per tabell + katalogversjon (kanonisk JSON). Eieren må sende den tilbake (`confirm_plan_digest`) for å utføre slettingen: har tellingene endret seg mellom plan og bekreftelse
- * (nytt minne, ny samtale), avvises bekreftelsen (`plan_changed`) og planen må sees på nytt - det eieren bekrefter er det som slettes. Digesten er ikke en hemmelighet og ingen engangsverdi: den beviser at eieren så DENNE planen.
+ * (nytt minne, ny samtale), avvises bekreftelsen (`plan_changed`) og planen må sees på nytt. Digesten er ikke en hemmelighet og ingen engangsverdi: den beviser at eieren så DENNE planen.
+ * HVA SOM ER BUNDET (fiksrunde 1, review A-M2/B-2): omfang + ANTALL rader per tabell + katalogversjon, og selve slettingen avbrytes (ROLLBACK, 409 `plan_changed`) hvis de eksakte slette-antallene per tabell avviker fra de bekreftede
+ * (`expectedCounts` i `ErasureService.executeErasure`, kontrollert etter slettingen og før COMMIT). HVA SOM IKKE ER BUNDET (PARTIAL, bevisst): HVILKE rader. Digesten er ikke en hash av radidentitetene, så en bytting av rader med
+ * samme antall i samme omfang mellom plan og sletting oppdages ikke.
  *
  * Ingen node:fs her, ingen database her: ren funksjon over `ErasurePreview` (testbar uten Postgres).
  */
@@ -135,7 +138,7 @@ const SCOPE_EXPLANATION_NO: Record<ErasureScope["type"], string> = {
   conversation: "Sletter én samtale (økten og meldingene)."
 };
 
-const DERIVED_NOTE_NO = "Avledet data (vektorer, entitetsgrafer, versjonshistorikk, sammendrag, profiler, lenker) står som «avledet» i tabelloversikten der planen teller det, og slettes sammen med radene det er avledet av. Lenker mellom minner slettes også automatisk når et av minnene slettes (kaskade) og telles ikke her. Person-omfanget dekker kun det som henger direkte på personens minner (se «beholdes»). Fulltekstindekser er generert av radene og forsvinner med dem.";
+const DERIVED_NOTE_NO = "Avledet data (vektorer, entitetsgrafer, versjonshistorikk, sammendrag, profiler, lenker) står som «avledet» i tabelloversikten der planen teller det, og slettes sammen med radene det er avledet av. Lenker mellom minner telles som avledet data (også i person-omfanget, der ett av personens minner er den ene enden); en lenke som ligger i et annet område enn minnet den peker på kan i uvanlige tilfeller bare slettes av kaskaden uten å bli telt. Person-omfanget dekker kun det som henger direkte på personens minner (se «beholdes»). Fulltekstindekser er generert av radene og forsvinner med dem.";
 
 /** Kanonisk JSON: nøklene sortert på alle nivåer (stabil digest uavhengig av innsettingsrekkefølge). */
 function canonicalJson(value: unknown): string {
