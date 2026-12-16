@@ -1,7 +1,9 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { guardedSkipFindings } from "../../../ops/acceptance/test/skip-guard.mjs";
+import { collectRepoFacts, loadProgramData } from "../../../packages/contracts/src/program/fs-loader.ts";
 import { runProgramIndex } from "../../../packages/contracts/src/program/run.ts";
+import { scanProgramIndex } from "../../../packages/contracts/src/program/scan.ts";
 import { ROOT, readJsonFile } from "./fixtures/wpjx0-matrix-lib.ts";
 import {
   PINNED_FUNCTIONS, PINNED_PROHIBITIONS, jxRuleViolations, loadShards, loadSingleOwner, multiOwnerFindings, overlapViolations, singleOwnerProblems,
@@ -121,6 +123,28 @@ describe("ingen jx.*-skjerv overlapper en eier (virkelige data) og skanneren mel
     expect(run.counts.migrations_total).toBeGreaterThan(0);
     const involved = new Set([...ownerIds, ...jxIds]);
     expect(multiOwnerFindings(run.findings, involved)).toEqual([]);
+  });
+  it("positiv kontroll (WP-ADOPT1b fiksrunde 2, L-3): en tabell som får en ekstra eier i en KOPI av komponentlisten gir et multi-eier-funn (skanningen og filteret ser et ekte brudd på ekte data)", () => {
+    // 0 funn over er bare et bevis hvis skanningen kan gi funn: tellingene der kommer fra repofakta, ikke fra skanningen. Her kjøres skanningen på de EKTE repofaktaene med en kopi av
+    // komponentlisten der én tabell har fått en eier til. Koblingen runProgramIndex -> scanProgramIndex (at funnene når `run.findings`) er bevist i packages/contracts/test/program-index-loader.test.ts.
+    const data = loadProgramData(ROOT);
+    const repo = collectRepoFacts(ROOT, data.manifest);
+    const involved = new Set([...ownerIds, ...jxIds]);
+    const scan = (components: typeof data.components): string[] => multiOwnerFindings(scanProgramIndex({ manifest: data.manifest, components, repo }), involved);
+    // Uendret kopi: ingen multi-eier-funn (kopieringen i seg selv lager ingen).
+    expect(scan(clone(data.components))).toEqual([]);
+    const copy = clone(data.components);
+    const first = copy.find((c) => ownerIds.has(c.component_id) && c.state_store.tables.length > 0);
+    const second = copy.find((c) => ownerIds.has(c.component_id) && c.component_id !== first?.component_id);
+    expect(first, "en eierkomponent med minst én tabell").toBeDefined();
+    expect(second, "en annen eierkomponent").toBeDefined();
+    const table = first!.state_store.tables[0]!;
+    second!.state_store.tables.push(table);
+    const found = scan(copy);
+    expect(found.length).toBeGreaterThanOrEqual(1);
+    expect(found.some((f) => f.startsWith("table_multi_owner: ") && f.includes(`tabellen ${table} `) && f.includes(first!.component_id) && f.includes(second!.component_id)), found.join(" | ")).toBe(true);
+    // Filteret er ikke det som lager funnet: samme brudd mellom to komponenter utenfor eierne og jx.* plukkes ikke ut.
+    expect(multiOwnerFindings(scanProgramIndex({ manifest: data.manifest, components: copy, repo }), new Set(["finnes.ikke"]))).toEqual([]);
   });
   it("selvtest av funn-filteret: en multi-owner-melding som nevner en eier eller jx.*, og bare den, plukkes ut", () => {
     const f = [
