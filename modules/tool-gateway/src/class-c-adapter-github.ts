@@ -215,7 +215,7 @@ const ISSUE_NUMBER_PATTERN = /^[1-9][0-9]{0,9}$/;
  *   - etterkontroll: den NYE lesehandlingen `github.get_issue_comment` (klasse A, `class-c-extension-tools.ts`) på kommentar-ID-en transporten returnerte: kommentaren finnes, har den returnerte id-en og tilhører det ønskede issue-/PR-nummeret.
  *   - TEKSTEN: aldri tilbake-lest i klartekst (innhold lagres ikke i bevis). Lesehandlingen gir kun avtrykk `{sha256_12, length}`; om det stemmer med den oppgitte teksten står i `context.body_matches_request` (BEVIS, ikke en forventning):
  *     om GitHub normaliserer linjeskift eller blanke er IKKE verifisert, og en falsk uoverensstemmelse ville blokkert en vellykket kommentar i `enforce`. Derfor `unobservable: ["body"]` (`coverage.complete: false`; verdiktet `verified` betyr «kommentaren finnes på riktig issue», aldri «teksten er riktig»).
- *   - rollback: MANUELL (kommentaren fjernes i GitHub; en slett-handling er ikke registrert: DEFERRED, sletting er destruktiv og ville vært klasse D). Planen oppgir id og lenke.
+ *   - rollback: MANUELL (kommentaren fjernes i GitHub; en slett-handling er ikke registrert: DEFERRED. Leverandøren tilbyr den og eieren skal ha den (D-41): klasse D styrer HVORDAN den bygges, ikke OM, så «klasse D» er IKKE et D-41-unntak; Q-forslag C). Planen oppgir id og lenke.
  * IKKE VERIFISERT mot ekte GitHub (kun mot fake-leverandør etter dokumentert form): at `GET /repos/{eier}/{repo}/issues/comments/{id}` er lesbar med samme fine-grained-tillatelse som POST-en (forventet «Issues» eller «Pull requests»: les).
  */
 export const githubCommentOnIssueAdapter: ClassCAdapter = {
