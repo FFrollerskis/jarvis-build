@@ -22,12 +22,19 @@ interface FakeBrowserConfig {
   closeHangs?: boolean;
   /** `page.goto()` som aldri loeses. */
   gotoHangs?: boolean;
+  /** `context.close()` som kaster en vanlig feil. */
+  closeThrows?: boolean;
+  /** `browser.newContext()` bruker saa lang tid (ms). */
+  newContextDelayMs?: number;
 }
 
 function makeFakeBrowser(config: FakeBrowserConfig) {
   const contexts: FakeContext[] = [];
   const browser = {
     async newContext() {
+      if (config.newContextDelayMs !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, config.newContextDelayMs));
+      }
       const state: FakeContext = { closed: false };
       contexts.push(state);
       return {
@@ -52,6 +59,9 @@ function makeFakeBrowser(config: FakeBrowserConfig) {
           state.closed = true;
           if (config.closeHangs === true) {
             return new Promise<never>(() => undefined);
+          }
+          if (config.closeThrows === true) {
+            throw new Error("close failed");
           }
           return undefined;
         }
@@ -132,7 +142,30 @@ describe("G4a: haengende side holder ikke plassen", () => {
     const { engine, contexts } = makeEngine({ title: "ok", gotoHangs: true });
     await expect(engine.healthCheck()).resolves.toBe(false);
     expect(contexts.every((context) => context.closed)).toBe(true);
-  }, 10_000);
+  }, 3_000);
+
+  it("context.close() som kaster en vanlig feil svelges: kallet gir sitt vanlige resultat og plassen frigis", async () => {
+    const { engine } = makeEngine({ title: "ok", closeThrows: true }, { workDeadlineMs: 2_000 });
+    for (let i = 0; i < MAX_CONCURRENT_CONTEXTS + 2; i += 1) {
+      await expect(engine.navigate("https://example.com/")).resolves.toEqual({ url: "https://example.com/", title: "Fake title" });
+    }
+  });
+
+  it("en kontekst som blir ferdig laget ETTER fristen lukkes av den som lagde den (ingen lekkasje)", async () => {
+    const { engine, contexts } = makeEngine({ title: "ok", newContextDelayMs: 150 }, { workDeadlineMs: 40 });
+    await expect(engine.navigate("https://example.com/")).rejects.toMatchObject({ name: "BrowserDeadlineError" });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0]?.closed).toBe(true);
+  });
+
+  it("healthCheck: en kontekst som blir ferdig etter fristen lukkes ogsaa", async () => {
+    const { engine, contexts } = makeEngine({ title: "ok", newContextDelayMs: 150 }, { workDeadlineMs: 40 });
+    await expect(engine.healthCheck()).resolves.toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0]?.closed).toBe(true);
+  });
 });
 
 class CountingEngine implements BrowserEngine {
@@ -181,6 +214,19 @@ describe("G4b: /health caches", () => {
     expect(engine.healthCalls).toBe(1);
     clock.t += HEALTH_CACHE_MS + 1;
     expect((await fetch(`${base}/health`)).status).toBe(200);
+    expect(engine.healthCalls).toBe(2);
+  });
+
+  it("grensen: akkurat HEALTH_CACHE_MS etter forrige sjekk testes paa nytt; ett millisekund foer er det cachet", async () => {
+    const engine = new CountingEngine();
+    const clock = { t: 2_000_000 };
+    const base = await boot(engine, clock);
+    await fetch(`${base}/health`);
+    clock.t += HEALTH_CACHE_MS - 1;
+    await fetch(`${base}/health`);
+    expect(engine.healthCalls).toBe(1);
+    clock.t += 1;
+    await fetch(`${base}/health`);
     expect(engine.healthCalls).toBe(2);
   });
 

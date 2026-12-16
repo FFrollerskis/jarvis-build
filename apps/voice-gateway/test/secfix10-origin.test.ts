@@ -28,7 +28,7 @@ function attempt(url: string, headers: Record<string, string> = {}): Promise<Att
     ws.once("open", () => resolve({ outcome: "open", ws }));
     ws.once("unexpected-response", (_req, res) => {
       res.resume();
-      resolve({ outcome: "rejected", status: res.statusCode });
+      resolve({ outcome: "rejected", status: res.statusCode ?? 0 });
     });
   });
 }
@@ -175,6 +175,12 @@ describe("G2: peerKey stoler ikke blindt paa X-Forwarded-For", () => {
     expect(peerKey(req("100.64.0.9", "1.1.1.1"), trusted)).toBe("100.64.0.9");
     expect(peerKey(req("127.0.0.1"), trusted)).toBe("127.0.0.1");
     expect(peerKey(req("127.0.0.1", " , "), trusted)).toBe("127.0.0.1");
+  });
+
+  it("en betrodd proxy som sender tekst som ikke er en IP-adresse gir ingen egen peer (socket-adressen)", () => {
+    const trusted = parseTrustedProxies("127.0.0.1");
+    expect(peerKey(req("127.0.0.1", "ikke-en-ip, fantasi-peer"), trusted)).toBe("127.0.0.1");
+    expect(peerKey(req("127.0.0.1", "10.0.0.5, <script>"), trusted)).toBe("127.0.0.1");
   });
 
   it("IPv4-mappet IPv6 sammenlignes likt (::ffff:127.0.0.1 = 127.0.0.1)", () => {

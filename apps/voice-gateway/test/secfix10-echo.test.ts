@@ -206,6 +206,28 @@ describe("G3: SpokenEchoGuard (ren logikk)", () => {
     return state;
   };
 
+  it("tokenisering: sammensatt tegn (A + ring) normaliseres til samme ord som det forhaandssammensatte", () => {
+    const decomposed = `A${String.fromCodePoint(0x30a)}pen`;
+    const composed = `${String.fromCodePoint(0xc5)}pen`;
+    expect(tokenizeForEcho(decomposed)).toEqual(tokenizeForEcho(composed));
+    expect(tokenizeForEcho(decomposed)).toEqual([`${String.fromCodePoint(0xe5)}pen`]);
+  });
+
+  it("ett feil ord av sju (ordtreff 0,857, ordpar 0,833) er fortsatt ekko; to feil av sju er det ikke", () => {
+    const guard = new SpokenEchoGuard(10_000, clock().now);
+    guard.begin("alfa beta gamma delta epsilon zeta eta");
+    expect(guard.isEcho("alfa beta gamma delta epsilon zeta feil")).toBe(true);
+    expect(guard.isEcho("alfa beta gamma feil epsilon zeta feil")).toBe(false);
+  });
+
+  it("alle ord dekket men ordparene mest ikke (ordpar 0,14): ikke ekko; terskelen for ordpar virker", () => {
+    const guard = new SpokenEchoGuard(10_000, clock().now);
+    guard.begin("a1 b2 c3 d4 e5 f6 g7 h8");
+    expect(guard.isEcho("a1 c3 b2 d4 e5 g7 f6 h8")).toBe(false);
+    // Kontroll: rekkefoelgen uendret gir ekko.
+    expect(guard.isEcho("a1 b2 c3 d4 e5 f6 g7 h8")).toBe(true);
+  });
+
   it("tokenisering: store/smaa bokstaver, tegnsetting og aeoeaa", () => {
     expect(tokenizeForEcho("Hei, Å  verden! E-posten: 3x")).toEqual(["hei", "å", "verden", "e", "posten", "3x"]);
     expect(tokenizeForEcho("   ")).toEqual([]);
