@@ -27,7 +27,7 @@
 BEGIN;
 SET LOCAL search_path TO pg_catalog, pg_temp;
 
--- ---- 0. HENDELSESTRIGGERE (fiksrunde 1, F4): FØR noe temp-objekt lages eller noe leses. Settet er ubetrodd (samme tillitsgrense som pg_restore som superuser): en hendelsestrigger i den
+-- ---- 0. HENDELSESTRIGGERE (fiksrunde 1, F4): FØR noe temp-objekt lages eller noe leses. Settet er ubetrodd (samme tillitsgrense som selve gjenopprettingen som superbruker): en hendelsestrigger i den
 -- gjenopprettede databasen kjører ved hver DDL-setning under og kunne svelget funnene (`CREATE RULE .. DO INSTEAD NOTHING` på temp-tabellen). Alt som ikke står på den pinnede baselinen
 -- (`jarvis_restore.event_trigger_baseline`, i dag TOM) avbryter skriptet RØDT med egen stage (`event_trigger`): ingen delrapport som kan tolkes som grønn. DO-blokker utløser ikke hendelsestriggere.
 DO $iso$
