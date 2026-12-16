@@ -1,0 +1,262 @@
+import type pg from "pg";
+import { containsSecret, scanStructuredForSecrets, writeAudit } from "@jarvis/core";
+import {
+  canonicalPackJson, compileDraftPack, parseExpertPack, versionIdOf,
+  type CompileReport, type ExpertPack, type QuarantinedText
+} from "./expertise-adapter.ts";
+import { isDriverError, isRegistryError, mapDatabaseError, type RegistryErrorCode } from "./errors.ts";
+import { compileReportDigest, identityDifference, packFacts, projectClaims, projectSources, type PackFacts } from "./projections.ts";
+import type { RegistryClock, ScopeResolver } from "./ports.ts";
+import {
+  findExpert, findTransitionByKey, findVersion, inRegistryTx, insertClaims, insertExpert, insertSources, insertTransition, insertVersion, lockExpert, spaceForScope, versionExistsForExpert,
+  type RegistrySpace
+} from "./store.ts";
+import { actorMetaOf, assertIdempotencyKey, assertTenantId, safeToken, type ActorInput } from "./validate.ts";
+
+/**
+ * WP-EX0b: skrivestien for en ekspertversjon (`registerVersion`). Registeret kompilerer SELV (et «ferdig kompilert»-flagg fra innsenderen finnes ikke), parser med `parseExpertPack`, regner `versionIdOf`, og lagrer `canonicalPackJson` (SAMME bytes som hashes)
+ * pluss projeksjonene i ÉN transaksjon sammen med revisjonen. Ingenting overskrives: en ny versjon er en KANDIDAT (X47). Pakketekst er ubetrodd DATA og havner aldri i en feil, en revisjon eller en logg: resultatet bærer kun lukkede koder, tellere
+ * og avtrykk. Alle databasefeil kommer ut som lukkede `RegistryError`-koder (aldri databasens tekst).
+ */
+export interface RegistryWriteDeps {
+  readonly pool: pg.Pool;
+  readonly scopes: ScopeResolver;
+  readonly clock: RegistryClock;
+}
+
+export const MAX_PACK_BYTES = 2_097_152;
+const EMPIRE_KIND = "empire";
+
+export interface RegisterRequest extends ActorInput {
+  readonly tenant_id: string;
+  /** Utkastet slik det kom (ubetrodd). Kompileres alltid. */
+  readonly draft: unknown;
+  /** Karantenekildene pakken er bygget fra: pakken kan ikke inneholde ordrette utdrag av dem. */
+  readonly quarantined?: readonly QuarantinedText[];
+  /** Valgfri nøkkel for trygg gjentakelse. Standard er `register:<version_id>`. Samme nøkkel med annet innhold er `idempotency_conflict`. */
+  readonly idempotency_key?: string;
+  /** Kun planlegging: samme kontroller, ingen skriving (heller ikke revisjon). */
+  readonly dry_run?: boolean;
+}
+
+export interface CompileSummary {
+  readonly fields_scanned: number;
+  readonly invisible_stripped: number;
+  readonly neutralized_fields: number;
+  readonly rejected_fields: number;
+  readonly security_event: boolean;
+  readonly verbatim_checked: boolean;
+}
+
+export interface RegistrationPlan {
+  readonly expert_id: string;
+  readonly version_id: string;
+  readonly domain: string;
+  readonly new_expert: boolean;
+  readonly previous_version_id: string | null;
+  readonly claim_count: number;
+  readonly source_count: number;
+  readonly scope_kind: string;
+  readonly risk_class: string;
+  readonly memory_space_id: RegistrySpace;
+  readonly canonical_bytes: number;
+  readonly compile: CompileSummary;
+}
+
+export interface ViolationSummary {
+  readonly stage: string;
+  readonly path: string;
+  readonly detail: string;
+}
+
+export type RegisterResult =
+  | { readonly ok: true; readonly outcome: "would_register" | "registered" | "already_registered"; readonly plan: RegistrationPlan }
+  | { readonly ok: false; readonly code: RegistryErrorCode; readonly detail: string | null; readonly violations: readonly ViolationSummary[]; readonly security_event: boolean };
+
+const MAX_VIOLATIONS_REPORTED = 50;
+
+const compileSummary = (report: CompileReport): CompileSummary => ({
+  fields_scanned: report.fields_scanned,
+  invisible_stripped: report.invisible_stripped,
+  neutralized_fields: report.neutralized.length,
+  rejected_fields: report.rejected.length,
+  security_event: report.security_event,
+  verbatim_checked: report.verbatim_checked
+});
+
+/** Intern avvisning. Feltet heter bevisst IKKE `code`: `inRegistryTx` tolker ethvert unntak med en `code`-streng som en databasefeil. */
+class Rejection extends Error {
+  constructor(readonly reason: RegistryErrorCode, readonly detail: string | null, readonly violations: readonly ViolationSummary[] = [], readonly securityEvent = false) {
+    super(reason);
+  }
+}
+
+const reject = (reason: RegistryErrorCode, detail?: string): never => {
+  throw new Rejection(reason, detail === undefined ? null : detail);
+};
+
+interface Prepared {
+  readonly pack: ExpertPack;
+  readonly canonical: string;
+  readonly version_id: string;
+  readonly facts: PackFacts;
+  readonly space: RegistrySpace;
+  readonly report: CompileReport;
+}
+
+/** Ren del (ingen database): hemmelighetsvakt, egen kompilering, parsing, kanonisk tekst, avtrykk og de strukturelle avvisningene. */
+function prepare(draft: unknown, now: Date, quarantined: readonly QuarantinedText[] | undefined): Prepared {
+  let secretFindings: number;
+  try {
+    secretFindings = scanStructuredForSecrets(draft).findings.length;
+  } catch {
+    return reject("invalid_input", "scan_failed");
+  }
+  // Funnet gjengis aldri (hverken type, sti eller verdi): kun at pakken ble avvist.
+  if (secretFindings > 0) return reject("secret_in_pack");
+
+  const compiled = compileDraftPack(draft, quarantined === undefined ? { now } : { now, quarantined });
+  if (!compiled.ok) {
+    const violations = compiled.violations.slice(0, MAX_VIOLATIONS_REPORTED).map((v) => ({ stage: safeToken(v.stage, 24), path: safeToken(v.path, 120), detail: safeToken(v.detail, 80) }));
+    throw new Rejection("compile_rejected", null, violations, compiled.report.security_event);
+  }
+  const parsed = parseExpertPack(compiled.pack);
+  if (!parsed.ok) return reject("compile_rejected", "schema");
+  const pack = parsed.pack;
+  const canonical = canonicalPackJson(pack);
+  if (Buffer.byteLength(canonical, "utf8") > MAX_PACK_BYTES) return reject("pack_too_large");
+  if (containsSecret(canonical)) return reject("secret_in_pack");
+  // `empire` har ingen id-kilde før MCE1/MCE2, og en kilde med `share_ref` er en kryss-organisasjonsdeling som ikke kan løses her: begge avvises lukket (aldri en stille lagring av en referanse som ikke kan bevises).
+  if (pack.expert.scope.kind === EMPIRE_KIND) return reject("scope_unresolvable", "unsupported_kind");
+  if (pack.sources.some((s) => s.share_ref !== null)) return reject("scope_unresolvable", "share_ref");
+  const facts = packFacts(pack);
+  return { pack, canonical, version_id: versionIdOf(pack), facts, space: spaceForScope(facts.scope_kind), report: compiled.report };
+}
+
+const planOf = (p: Prepared, newExpert: boolean): RegistrationPlan => ({
+  expert_id: p.facts.expert_id,
+  version_id: p.version_id,
+  domain: p.facts.domain,
+  new_expert: newExpert,
+  previous_version_id: p.facts.previous_version_id,
+  claim_count: p.facts.claim_count,
+  source_count: p.facts.source_count,
+  scope_kind: p.facts.scope_kind,
+  risk_class: p.facts.risk_class,
+  memory_space_id: p.space,
+  canonical_bytes: Buffer.byteLength(p.canonical, "utf8"),
+  compile: compileSummary(p.report)
+});
+
+const registerKey = (versionId: string): string => `register:${versionId}`;
+
+/**
+ * Registrerer (eller planlegger) en ny ekspertversjon. Rekkefølgen er bevisst: hemmelighetsvakt og kompilering FØR databasen, deretter identitet/forrige-versjon/idempotens under ekspertlåsen, deretter innsettingene og revisjonen i samme transaksjon.
+ * Resultatet er alltid et lukket objekt: forventede avvisninger OG databasefeil gir `ok: false` med en kode fra den lukkede listen (programmeringsfeil kastes).
+ */
+export async function registerVersion(deps: RegistryWriteDeps, request: RegisterRequest): Promise<RegisterResult> {
+  let denied: Rejection;
+  try {
+    assertTenantId(request.tenant_id);
+    const meta = actorMetaOf(request);
+    if (request.idempotency_key !== undefined) assertIdempotencyKey(request.idempotency_key);
+    const prepared = prepare(request.draft, deps.clock.now(), request.quarantined);
+    const scope = await deps.scopes.resolve(request.tenant_id, prepared.pack.expert.scope);
+    if (!scope.ok) return reject("scope_unresolvable");
+    const key = request.idempotency_key ?? registerKey(prepared.version_id);
+
+    return await inRegistryTx(deps.pool, request.tenant_id, [prepared.space], async (client): Promise<RegisterResult> => {
+      const f = prepared.facts;
+      await lockExpert(client, request.tenant_id, f.expert_id);
+
+      // samme nøkkel brukt for annet innhold: konflikt. Samme innhold = samme rad (versjons-ID-en er innholdsadressert), uansett nøkkel.
+      const byKey = await findTransitionByKey(client, request.tenant_id, key);
+      if (byKey !== null && byKey.version_id !== prepared.version_id) return reject("idempotency_conflict");
+      if ((await findVersion(client, request.tenant_id, prepared.version_id)) !== null) return { ok: true, outcome: "already_registered", plan: planOf(prepared, false) };
+
+      const expert = await findExpert(client, request.tenant_id, f.expert_id);
+      if (expert === null) {
+        // første versjon: ingen forgjenger kan finnes
+        if (f.previous_version_id !== null) return reject("previous_not_found");
+      } else {
+        const difference = identityDifference(expert, f, prepared.space);
+        if (difference !== null) return reject("expert_identity_mismatch", difference);
+        if (f.previous_version_id === null) return reject("previous_required");
+        if (!(await versionExistsForExpert(client, request.tenant_id, f.expert_id, f.previous_version_id))) return reject("previous_not_found");
+      }
+      const plan = planOf(prepared, expert === null);
+      if (request.dry_run === true) return { ok: true, outcome: "would_register", plan };
+
+      if (expert === null) await insertExpert(client, request.tenant_id, f, prepared.space, meta);
+      await insertVersion(client, request.tenant_id, { facts: f, version_id: prepared.version_id, canonical_json: prepared.canonical, space: prepared.space, compile_report_digest: compileReportDigest(prepared.report), meta });
+      await insertClaims(client, request.tenant_id, { version_id: prepared.version_id, expert_id: f.expert_id, space: prepared.space, claims: projectClaims(prepared.pack), meta });
+      await insertSources(client, request.tenant_id, { version_id: prepared.version_id, expert_id: f.expert_id, space: prepared.space, sources: projectSources(prepared.pack), meta });
+      const transition = await insertTransition(client, request.tenant_id, { expert_id: f.expert_id, version_id: prepared.version_id, space: prepared.space, kind: "registered", idempotency_key: key, meta });
+      await writeAudit(
+        client,
+        { tenant_id: request.tenant_id, person_id: request.person_id },
+        {
+          type: "expertise.version_registered",
+          decision: "allow",
+          tool_id: "expertise",
+          action: "register_version",
+          capability_class: "B",
+          payload: {
+            expert_id: f.expert_id,
+            version_id: prepared.version_id,
+            previous_version_id: f.previous_version_id,
+            new_expert: expert === null,
+            claim_count: f.claim_count,
+            source_count: f.source_count,
+            scope_kind: f.scope_kind,
+            risk_class: f.risk_class,
+            memory_space_id: prepared.space,
+            compile_report_digest: compileReportDigest(prepared.report),
+            neutralized_fields: prepared.report.neutralized.length,
+            security_event: prepared.report.security_event,
+            transition_seq: transition.seq,
+            entry_hash: transition.entry_hash
+          },
+          ...(meta.task_id === null ? {} : { task_id: meta.task_id })
+        }
+      );
+      return { ok: true, outcome: "registered", plan };
+    });
+  } catch (error) {
+    // en databasefeil fra et port-kall utenfor transaksjonen (f.eks. scope-oppslaget) oversettes også: databasens tekst gjengis aldri
+    const mapped = isDriverError(error) ? mapDatabaseError(error) : error;
+    if (mapped instanceof Rejection) denied = mapped;
+    else if (isRegistryError(mapped)) denied = new Rejection(mapped.code, mapped.detail);
+    else throw error;
+  }
+  if (request.dry_run !== true) await auditDenied(deps, request, denied);
+  return { ok: false, code: denied.reason, detail: denied.detail, violations: denied.violations, security_event: denied.securityEvent };
+}
+
+/**
+ * Revisjon av en avvisning (best effort: en feil i revisjonen skjuler aldri avvisningen). Bærer KUN den lukkede koden, tellere og ev. sikkerhetshendelsesflagget (aldri pakketekst, sti eller funn). Ugyldig tenant/aktør gir ingen revisjon (det er input
+ * som ikke kan merkes), og et funn av hemmelighet gir en revisjon uten noe fra pakken.
+ */
+async function auditDenied(deps: RegistryWriteDeps, request: RegisterRequest, denied: Rejection): Promise<void> {
+  try {
+    assertTenantId(request.tenant_id);
+    actorMetaOf(request);
+    await inRegistryTx(deps.pool, request.tenant_id, ["personal", "business"], async (client) => {
+      await writeAudit(
+        client,
+        { tenant_id: request.tenant_id, person_id: request.person_id },
+        {
+          type: "expertise.import_denied",
+          decision: "deny",
+          reason: denied.reason,
+          tool_id: "expertise",
+          action: "register_version",
+          capability_class: "B",
+          payload: { code: denied.reason, detail: denied.detail, violation_count: denied.violations.length, security_event: denied.securityEvent }
+        }
+      );
+    });
+  } catch {
+    /* revisjonen av en avvisning er best effort */
+  }
+}

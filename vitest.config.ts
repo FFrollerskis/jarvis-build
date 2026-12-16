@@ -25,7 +25,10 @@ export default defineConfig({
       "@jarvis/expertise": fileURLToPath(new URL("./modules/expertise/src/index.ts", import.meta.url)),
       // WP-EV18: subpath-aliaset MAA staa foer det brede (samme grunn som `@jarvis/core/testing`): skrive-flaten `./writer` er en egen inngang, og lese-flaten `.` eksporterer den aldri.
       "@jarvis/capability-registry/writer": fileURLToPath(new URL("./modules/capability-registry/src/writer.ts", import.meta.url)),
-      "@jarvis/capability-registry": fileURLToPath(new URL("./modules/capability-registry/src/index.ts", import.meta.url))
+      "@jarvis/capability-registry": fileURLToPath(new URL("./modules/capability-registry/src/index.ts", import.meta.url)),
+      // WP-EX0b: samme regel som over (`./writer` foer det brede aliaset).
+      "@jarvis/expert-registry/writer": fileURLToPath(new URL("./modules/expert-registry/src/writer.ts", import.meta.url)),
+      "@jarvis/expert-registry": fileURLToPath(new URL("./modules/expert-registry/src/index.ts", import.meta.url))
     }
   },
   test: {
