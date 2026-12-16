@@ -168,3 +168,32 @@ describe("S04: delvis ekko logges med tall, aldri med tekst", () => {
     }
   }, 25_000);
 });
+
+// --- G5: en negativ echoWindowMs er fail-closed i sesjonen -------------------------------------------------------------------
+
+describe("G5: negativ echoWindowMs (dokumentert i runbooken)", () => {
+  it("SpokenEchoGuard alene tolker et vindu på 0 eller mindre som AV", () => {
+    const spoken = "Skal jeg sende e-posten til Per i dag";
+    const off = guardFor(spoken, -1);
+    expect(off.guard.isEcho(spoken, off.c.t)).toBe(false);
+    const on = guardFor(spoken, 10_000);
+    expect(on.guard.isEcho(spoken, on.c.t)).toBe(true);
+  });
+
+  it("sesjonskonfigurasjonen tolker en negativ verdi som ugyldig og bruker standardvinduet: vernet er PÅ og ekkoet gir ingen tur", async () => {
+    const core = new FixedReplyCore(["Skal jeg sende e-posten til Per?", "ok"]);
+    gateway = await startGateway({ core, stt: new MarkerStt(5), tts: new LoopbackTts(), session: { echoWindowMs: -1 } });
+    const client = await new TestClient(gateway.url).connect();
+    await client.startProven();
+    await ownerUtters(client, "les opp beskjeden");
+    await client.waitFor((m) => m.type === "tts_frame", 6_000);
+    client.send({ type: "audio", data: speechFrame("send e-posten til Per") });
+    await client.waitFor((m) => m.type === "tts_cancelled", 4_000);
+    client.send({ type: "audio", data: speechFrame() });
+    await sleep(800);
+    client.send({ type: "audio", data: silenceFrame() });
+    await sleep(2_000);
+    expect(core.chatCalls.map((c) => c.message)).toEqual(["les opp beskjeden"]);
+    client.close();
+  }, 25_000);
+});
