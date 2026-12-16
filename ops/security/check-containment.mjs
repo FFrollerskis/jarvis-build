@@ -232,6 +232,59 @@ export function checkEnvExample(text) {
   return violations;
 }
 
+/** SYS1a: den ene preloaden i repoet (`node --import`, kun i de spawnede testprosessene). Containment kjenner filen og at den bærer sin test-only-merknad. */
+export const SYSTEM_PRELOAD_FILE = "modules/system/src/preload/sys-preload.mjs";
+const HARNESS_REFERENCE = /sys-preload|@jarvis\/system|modules\/system(?![\w-])/;
+const NODE_PRELOAD_FLAG = /NODE_OPTIONS[^\n]*--(?:import|require)\b/;
+
+/**
+ * Systemharnessen (`modules/system`) og preloaden er KUN testmiljø. `files` = produksjonsflaten (label -> tekst): compose, Dockerfiler, appenes
+ * startskript og produksjonskildene. Ingen av dem refererer harnessen/preloaden eller laster en preload via NODE_OPTIONS; preloaden selv må finnes og bære merknaden.
+ */
+export function checkSystemHarness(files) {
+  const violations = [];
+  for (const [label, text] of Object.entries(files)) {
+    if (label === SYSTEM_PRELOAD_FILE) continue;
+    if (HARNESS_REFERENCE.test(text)) {
+      violations.push(`${label}: references the SYS1a system harness/preload (test-only - it must never be wired into compose, Dockerfiles, start scripts or production sources)`);
+    }
+    if (NODE_PRELOAD_FLAG.test(text)) {
+      violations.push(`${label}: loads a node preload via NODE_OPTIONS (--import/--require) - the only preload in the repo is the test-only SYS1a preload, passed on the command line of spawned test processes only`);
+    }
+  }
+  const preload = files[SYSTEM_PRELOAD_FILE];
+  if (!preload) violations.push(`${SYSTEM_PRELOAD_FILE}: missing (containment must know the test-only SYS1a preload)`);
+  else if (!/never wired into compose, Dockerfiles or any start script/.test(preload)) {
+    violations.push(`${SYSTEM_PRELOAD_FILE}: lost its test-only header (it must state that it is never wired into compose, Dockerfiles or any start script)`);
+  }
+  return violations;
+}
+
+/** Alle produksjonskilder (`apps/*, packages/*, modules/*` unntatt `modules/system`) under `src/`, som label -> tekst. */
+function productionSurface(repoRoot) {
+  const out = {};
+  const skip = new Set(["node_modules", "dist", ".next", ".turbo"]);
+  const walk = (dir) => {
+    for (const entry of readdirSync(join(repoRoot, dir), { withFileTypes: true })) {
+      if (skip.has(entry.name)) continue;
+      const rel = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) walk(rel);
+      else if (/\.(?:ts|tsx|mjs|js|cjs)$/.test(entry.name)) out[rel] = readFileSync(join(repoRoot, rel), "utf8");
+    }
+  };
+  for (const group of ["apps", "packages", "modules"]) {
+    if (!existsSync(join(repoRoot, group))) continue;
+    for (const pkg of readdirSync(join(repoRoot, group), { withFileTypes: true })) {
+      if (!pkg.isDirectory() || (group === "modules" && pkg.name === "system")) continue;
+      const pkgDir = `${group}/${pkg.name}`;
+      if (existsSync(join(repoRoot, pkgDir, "src"))) walk(`${pkgDir}/src`);
+      const manifest = `${pkgDir}/package.json`;
+      if (existsSync(join(repoRoot, manifest))) out[manifest] = readFileSync(join(repoRoot, manifest), "utf8");
+    }
+  }
+  return out;
+}
+
 export function checkScratchImageMatchesCompose(composeText, scriptText) {
   const compose = /image:\s*(pgvector\/pgvector:\S+)/.exec(composeText)?.[1];
   const script = /^IMAGE="([^"]+)"/m.exec(scriptText)?.[1];
@@ -257,6 +310,12 @@ export function runChecks(repoRoot) {
   violations.push(...checkEntrypoints(files));
   violations.push(...checkEnvExample(read(".env.example")));
   violations.push(...checkScratchImageMatchesCompose(compose, read("ops/backup/nas-restore-verify.sh")));
+  const surface = { "infra/local/docker-compose.yml": compose, "infra/local/service-env.mjs": read("infra/local/service-env.mjs"), "package.json": read("package.json"), ...productionSurface(repoRoot) };
+  if (existsSync(dockerDir)) {
+    for (const f of readdirSync(dockerDir).filter((n) => n.endsWith(".Dockerfile"))) surface[`infra/local/${f}`] = read(`infra/local/${f}`);
+  }
+  surface[SYSTEM_PRELOAD_FILE] = read(SYSTEM_PRELOAD_FILE);
+  violations.push(...checkSystemHarness(surface));
   return violations;
 }
 

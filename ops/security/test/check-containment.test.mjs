@@ -1,12 +1,16 @@
-import { dirname, resolve } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  SYSTEM_PRELOAD_FILE,
   checkCompose,
   checkDockerfile,
   checkEntrypoints,
   checkEnvExample,
   checkScratchImageMatchesCompose,
+  checkSystemHarness,
   extractCall,
   publishedPorts,
   parseComposeServices,
@@ -133,6 +137,58 @@ describe("entrypoints", () => {
     const bad = { ...good, "apps/api/src/worker-main.ts": good["apps/api/src/worker-main.ts"].replace("executiveHandler({ gateway, tools })", "executiveHandler({ gateway, tools, sandbox: runner })") };
     expect(checkEntrypoints(bad).join("\n")).toContain("passes a sandbox to executiveHandler");
     expect(extractCall("a executiveHandler({ x: f(1) }) b )", "executiveHandler(")).toBe("executiveHandler({ x: f(1) })");
+  });
+});
+
+describe("SYS1a: systemharnessen og preloaden er kun testmiljø", () => {
+  const header = "// SYS1a: test-only preload (never wired into compose, Dockerfiles or any start script)\n";
+  const clean = { "infra/local/docker-compose.yml": "services:\n  api:\n    image: x\n", "apps/api/src/main.ts": "export {};\n", [SYSTEM_PRELOAD_FILE]: header };
+
+  it("ren produksjonsflate med preloaden på plass godtas", () => {
+    expect(checkSystemHarness(clean)).toEqual([]);
+  });
+
+  it("avviser at compose, Dockerfiler, startskript eller produksjonskilder refererer harnessen eller preloaden", () => {
+    for (const [label, text] of [
+      ["infra/local/api.Dockerfile", 'CMD ["node", "--import", "modules/system/src/preload/sys-preload.mjs", "apps/api/src/main.ts"]\n'],
+      ["infra/local/docker-compose.yml", "services:\n  api:\n    command: node --import ./sys-preload.mjs main.ts\n"],
+      ["apps/api/package.json", '{ "scripts": { "start": "node --import ../../modules/system/src/preload/x.mjs main.ts" } }\n'],
+      ["apps/api/src/main.ts", 'import { System } from "@jarvis/system";\n'],
+      ["packages/foo/src/a.ts", 'const p = "modules/system/src/index.ts";\n']
+    ]) {
+      expect(checkSystemHarness({ ...clean, [label]: text }).join("\n"), label).toContain(`${label}: references the SYS1a system harness`);
+    }
+  });
+
+  it("avviser en preload via NODE_OPTIONS i produksjonsflaten, men ikke andre NODE_OPTIONS", () => {
+    expect(checkSystemHarness({ ...clean, "infra/local/docker-compose.yml": '    environment:\n      NODE_OPTIONS: "--import=./x.mjs"\n' }).join("\n")).toContain("loads a node preload via NODE_OPTIONS");
+    expect(checkSystemHarness({ ...clean, "infra/local/docker-compose.yml": '    environment:\n      NODE_OPTIONS: "--require ./y.cjs"\n' })).toHaveLength(1);
+    expect(checkSystemHarness({ ...clean, "infra/local/docker-compose.yml": '    environment:\n      NODE_OPTIONS: "--max-old-space-size=2048"\n' })).toEqual([]);
+  });
+
+  it("krever at preloaden finnes og bærer test-only-merknaden", () => {
+    const without = { ...clean };
+    delete without[SYSTEM_PRELOAD_FILE];
+    expect(checkSystemHarness(without).join("\n")).toContain("missing");
+    expect(checkSystemHarness({ ...clean, [SYSTEM_PRELOAD_FILE]: "export {};\n" }).join("\n")).toContain("lost its test-only header");
+  });
+
+  it("runChecks leser produksjonskildene: en referanse i en appkilde under src/ avvises, og modules/system selv er unntatt", () => {
+    const root = mkdtempSync(join(tmpdir(), "containment-sys-"));
+    try {
+      const put = (rel, text) => {
+        mkdirSync(dirname(join(root, rel)), { recursive: true });
+        writeFileSync(join(root, rel), text);
+      };
+      put(SYSTEM_PRELOAD_FILE, header);
+      put("modules/system/src/index.ts", 'export const x = "modules/system";\n');
+      put("apps/web/src/page.ts", 'import "@jarvis/system";\n');
+      const violations = runChecks(root).filter((v) => v.includes("SYS1a"));
+      expect(violations.some((v) => v.startsWith("apps/web/src/page.ts:"))).toBe(true);
+      expect(violations.some((v) => v.startsWith("modules/system/"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
