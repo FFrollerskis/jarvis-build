@@ -146,7 +146,7 @@ class FakeIdbTransaction {
         if (this.idb.failAdd !== null) { req.error = { name: this.idb.failAdd }; return; }
         const key = keyOf(value);
         if (store.has(key)) req.error = { name: "ConstraintError" };
-        else store.set(key, value);
+        else store.set(key, this.idb.rewriteAdd === null ? value : this.idb.rewriteAdd(value as Record<string, unknown>));
       }),
       put: (value) => request(() => { store.set(keyOf(value), value); })
     };
@@ -162,7 +162,7 @@ class FakeIdbTransaction {
 
 /**
  * Minimal, hermetisk IndexedDB for sidene (WP-SECFIX2): kun det `apps/web/device-key.js` bruker (open/onupgradeneeded/createObjectStore/transaction/get/add/put). Verdier lagres som objekter (ingen strukturert kloning),
- * så en `CryptoKey` beholder sin identitet og `extractable`-flagg. En ekte nettleser bevises i Playwright-testen; dette er logikkbeviset i vm-konteksten. Testkroker: `failOpen`, `failAdd`.
+ * så en `CryptoKey` beholder sin identitet og `extractable`-flagg. En ekte nettleser bevises i Playwright-testen; dette er logikkbeviset i vm-konteksten. Testkroker: `failOpen`, `failAdd`, `rewriteAdd`.
  */
 export class FakeIndexedDb {
   readonly rows = new Map<string, Map<string, unknown>>();
@@ -170,6 +170,8 @@ export class FakeIndexedDb {
   failOpen = false;
   /** Navnet på feilen `add` skal gi (f.eks. `QuotaExceededError`); `null` = normal oppførsel. */
   failAdd: string | null = null;
+  /** En lagring som leverer noe ANNET enn det som ble lagt inn: omskriver posten `add` lagrer (f.eks. en privatnøkkel som ikke passer, eller en annen offentlig nøkkel); `null` = lagres uendret. */
+  rewriteAdd: ((value: Record<string, unknown>) => Record<string, unknown>) | null = null;
   opened = 0;
 
   open(_name: string, _version?: number): FakeIdbRequest {
@@ -211,6 +213,8 @@ export interface PageHarness {
   /** WP-SECFIX2: den falske IndexedDB der enhetsnøkkelen ligger (ikke i `storage`). */
   idb: FakeIndexedDb;
   confirmations: string[];
+  /** Adressene siden har satt med `history.replaceState` (url-argumentet), i rekkefølge. */
+  replacedUrls: string[];
   /** Venter til betingelsen er sann (poller på event-løkken). */
   waitFor(condition: () => boolean, message: string, timeoutMs?: number): Promise<void>;
   byId(id: string): FakeElement;
@@ -226,6 +230,7 @@ export function runPage(html: string, route: FetchRoute, options: { search?: str
   const storage = options.storage ?? new Map<string, string>();
   const idb = options.idb ?? new FakeIndexedDb();
   const confirmations: string[] = [];
+  const replacedUrls: string[] = [];
   const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1] as string);
   if (scripts.length === 0) throw new Error("fant ikke script i siden");
   const fakeFetch = async (path: string, init?: { body?: string }) => {
@@ -240,7 +245,7 @@ export function runPage(html: string, route: FetchRoute, options: { search?: str
     document, fetch: fakeFetch, crypto: webcrypto, TextEncoder, URLSearchParams, Date, JSON, Promise, Map, Set, Array, Object, String, Number, Error, Math, btoa, indexedDB: idb,
     localStorage: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => { storage.set(k, v); }, removeItem: (k: string) => { storage.delete(k); } },
     location: { search: options.search ?? "", pathname: "/control", hash: "" },
-    history: { replaceState: () => undefined },
+    history: { replaceState: (_state: unknown, _title: string, url?: string) => { replacedUrls.push(String(url)); } },
     console,
     window: { confirm: (text: string) => { confirmations.push(text); return options.confirm ? options.confirm(text) : true; } },
     setInterval: () => 0,
@@ -259,5 +264,5 @@ export function runPage(html: string, route: FetchRoute, options: { search?: str
     if (!el) throw new Error(`mangler element ${id}`);
     return el;
   };
-  return { document, fetchCalls, storage, idb, confirmations, waitFor, byId };
+  return { document, fetchCalls, storage, idb, confirmations, replacedUrls, waitFor, byId };
 }

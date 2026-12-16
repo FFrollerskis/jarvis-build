@@ -216,6 +216,9 @@ describe("atferd: autentisering og lesing", () => {
     expect([...page.storage.keys()]).toEqual(["jarvis.deviceid"]);
     // Siden viste meldingen om automatisk innrullering mens den jobbet (en historikk over alle verdier av #status).
     expect(page.byId("status").history).toContain("Innrullerer enheten automatisk …");
+    // Engangsbilletten fjernes fra adresselinjen og historikken (kun stien står igjen) og står aldri i en adresse siden setter.
+    expect(page.replacedUrls).toEqual(["/control"]);
+    expect(page.replacedUrls.join(" ")).not.toContain("enr_testbillett");
   });
 
   it("hemmelighetsvask: token-lignende tekst i en rapport vises aldri", async () => {

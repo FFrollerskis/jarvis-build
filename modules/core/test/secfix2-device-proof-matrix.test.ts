@@ -1,11 +1,12 @@
 import { createHash, generateKeyPairSync, sign as nodeSign, type KeyObject } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEVICE_PROOF_PURPOSES, deviceKeyDigestFromPem, signDeviceProof, type DeviceKind, type DeviceProofPurpose } from "@jarvis/contracts";
+import { DEVICE_PROOF_PURPOSES, STEP_UP_DEVICE_KINDS, deviceKeyDigestFromPem, signDeviceProof, type DeviceKind, type DeviceProofPurpose } from "@jarvis/contracts";
 import {
   ChannelSessionAuthority, DeviceEnrollmentService, DeviceProofPurposeError, DeviceService, IdentityService, SessionGrantService, SessionService, VoiceSessionAuthority,
   createEnrollmentTicket, createPool, runMigrations
@@ -263,6 +264,26 @@ describe("C: issueChallenge og verifyChallenge på tjenestenivå", () => {
     const oldStyle = devices.verifyChallenge as unknown as (...args: unknown[]) => Promise<string | null>;
     expect(await oldStyle.call(devices, TENANT, id, c, signature, PERSON)).toBeNull();
   });
+
+  it("beviset er bundet til den PÅSTÅTTE personen og tenanten, direkte på tjenesten (uavhengig av autoritetens senere radlås): feil person, feil tenant eller en annen persons rad gir null; riktig person gir avtrykket", async () => {
+    const mine = fresh("dev-c-bind-mine");
+    const foreign = fresh("dev-c-bind-foreign");
+    const elsewhere = fresh("dev-c-bind-tenant");
+    const mineKey = await addDevice(mine);
+    const foreignKey = await addDevice(foreign, "web_browser", { person: OTHER_PERSON });
+    await addDevice(elsewhere, "web_browser", { person: OTHER_PERSON, tenant: OTHER_TENANT });
+    const attempt = (deviceId: string, tenant: string, person: string | undefined): Promise<string | null> => {
+      const c = devices.issueChallenge(deviceId, "session");
+      const signature = signDeviceProof((keys.get(deviceId) as KeyPair).privateKey, { purpose: "session", challenge: c });
+      return devices.verifyChallenge(tenant, deviceId, c, signature, { purpose: "session" }, person);
+    };
+    expect(await attempt(foreign, TENANT, PERSON), "enhet hos en annen person, påstått som PERSON").toBeNull();
+    expect(await attempt(foreign, TENANT, OTHER_PERSON), "samme enhet med riktig person").toBe(fingerprint(pem(foreignKey)));
+    expect(await attempt(elsewhere, TENANT, OTHER_PERSON), "enhet i en annen tenant").toBeNull();
+    expect(await attempt(elsewhere, OTHER_TENANT, PERSON), "riktig tenant, men feil person").toBeNull();
+    expect(await attempt(mine, TENANT, OTHER_PERSON), "egen enhet påstått som en annen person").toBeNull();
+    expect(await attempt(mine, TENANT, PERSON), "egen enhet, riktig person").toBe(fingerprint(pem(mineKey)));
+  });
 });
 
 describe("D: F10-1 (E1) - en annen eksisterende rad kan ikke re-nøkles med en signatur, i noen modus", () => {
@@ -455,5 +476,20 @@ describe("E: tellingen før `enforce` (countUnreviewedStepUpDevices) tar med rad
     const attacker = generateKeyPairSync("ed25519");
     expect((await observe.enroll(enrollRequest(web, attacker, { kind: "device_proof", authorizing_device_id: phone, ...proofFor(phone, "enroll", "enroll", attacker) }))).ok).toBe(false);
     expect(await count()).toBe(n0); // avslaget etterlot ingen re-nøklet rad
+  });
+
+  it("SQL-en eieren får i runbooken (§10) kjører mot det ekte skjemaet, og listen over rader en annen enhet har re-nøklet gir sammen med `legacy_label` NØYAKTIG tallet tjenesten gir (ingen drift mellom runbooken og koden)", async () => {
+    const runbook = readFileSync(new URL("../../../docs/runbooks/WPSECFIX2_DEVICE_PROOF_PURPOSE.md", import.meta.url), "utf8");
+    const statements = [...runbook.matchAll(/psql -U postgres -d jarvis -c \\\n\s*"([^"]+)"/g)].map((m) => m[1] as string);
+    expect(statements, "runbooken har tre SQL-kommandoer (to revisjonsspørringer og listen over uvurderte rader)").toHaveLength(3);
+    for (const sql of statements) await adminPool.query(sql);
+    const listing = statements.find((s) => s.includes("FROM devices d")) as string;
+    const reRekeyed = new Set(((await adminPool.query(listing)).rows as Array<{ tenant_id: string; device_id: string }>).filter((r) => r.tenant_id === TENANT).map((r) => r.device_id));
+    const legacy = (await adminPool.query(
+      `SELECT device_id FROM devices WHERE tenant_id = $1 AND revoked_at IS NULL AND device_kind_source = 'legacy_label' AND device_kind = ANY($2::text[])`, [TENANT, [...STEP_UP_DEVICE_KINDS]]
+    )).rows.map((r) => (r as { device_id: string }).device_id);
+    expect(reRekeyed.size, "testen har rader av begge slag, ellers sier sammenligningen ingenting").toBeGreaterThan(0);
+    expect(legacy.length).toBeGreaterThan(0);
+    expect(new Set([...reRekeyed, ...legacy]).size).toBe(await count());
   });
 });

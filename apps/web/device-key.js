@@ -186,7 +186,7 @@ const JarvisDeviceKey = (() => {
     }
   }
 
-  /** Den beskyttede nøkkelen finnes allerede og en gammel kopi ligger igjen: samme nøkkel gir sletting av kopien (etter signeringsprøve), en annen nøkkel gir melding og ingen sletting. */
+  /** Den beskyttede nøkkelen finnes allerede og en gammel kopi ligger igjen: samme nøkkel gir sletting av kopien (etter signeringsprøve), en annen nøkkel gir melding og ingen sletting, og en beskyttet nøkkel som ikke signerer gir at den gamle kopien beholdes og brukes. */
   async function reconcileLegacy(key, legacy) {
     if (legacy.corrupt) {
       showNotice(MESSAGES.legacy_corrupt);
@@ -199,6 +199,11 @@ const JarvisDeviceKey = (() => {
     }
     try {
       await selfTest(key.privateKey, key.publicKey);
+    } catch {
+      // Den beskyttede kopien av SAMME nøkkel signerer ikke: den gamle kopien er den eneste som virker, så den beholdes og BRUKES (aldri stille tap av enheten).
+      return legacyFallback(legacy.jwk, "migration_failed");
+    }
+    try {
       localStorage.removeItem(LEGACY_STORAGE_KEY);
       if (!legacyEntryGone()) throw new Error("legacy_entry_not_removed");
       return { ...key, migrated: true };

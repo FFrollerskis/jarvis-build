@@ -265,6 +265,61 @@ describe("flytting fra localStorage: samme offentlige nøkkel, sletting først e
       expect(tab.idb.record()?.["publicKeyPem"], broken).toBe(loaded.publicKeyPem);
     }
   });
+
+  /** En privatnøkkel i den ytre WebCrypto-verdenen som IKKE hører til noen av de eldre nøklene i testen: lagres i stedet for den riktige for å simulere en lagring som leverer feil post. */
+  async function unrelatedPrivateKey(): Promise<Key> {
+    return webcrypto.subtle.importKey("jwk", JSON.parse(legacyKey().json), { name: "Ed25519" }, false, ["sign"]);
+  }
+
+  it("den LAGREDE nøkkelen leses tilbake og må signere før noe slettes: en lagret privatnøkkel som ikke hører til den offentlige gir INGEN sletting, og den gamle nøkkelen brukes med melding", async () => {
+    const legacy = legacyKey();
+    const idb = new FakeIndexedDb();
+    const wrong = await unrelatedPrivateKey();
+    // Samme offentlige nøkkel og samme PEM som ble lagt inn: kun signeringsprøven av den lagrede nøkkelen kan oppdage feilen.
+    idb.rewriteAdd = (record) => ({ ...record, privateKey: wrong });
+    const tab = openTab({ idb, storage: new Map([[LEGACY, legacy.json]]) });
+    const loaded = await tab.key.loadOrCreate();
+    expect(loaded).toMatchObject({ legacy: true, migrated: false, publicKeyPem: legacy.pem });
+    expect(loaded.notice).toContain("kunne ikke flyttes");
+    expect(tab.storage.get(LEGACY)).toBe(legacy.json);
+    expect(tab.removals).toEqual([]);
+    const proof = await tab.key.signChallenge(loaded.privateKey, "web-1", "session");
+    expect(verifyWith(legacy.keys.publicKey, buildDeviceProofMessage({ purpose: "session", challenge: proof.challenge }), proof.signature)).toBe(true);
+  });
+
+  it("den lagrede posten må være den som ble flyttet: en ANNEN offentlig nøkkel (PEM) etter tilbakelesing gir INGEN sletting, selv når nøkkelparet i posten signerer fint", async () => {
+    const legacy = legacyKey();
+    const idb = new FakeIndexedDb();
+    const otherPem = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+    idb.rewriteAdd = (record) => ({ ...record, publicKeyPem: otherPem });
+    const tab = openTab({ idb, storage: new Map([[LEGACY, legacy.json]]) });
+    const loaded = await tab.key.loadOrCreate();
+    expect(loaded).toMatchObject({ legacy: true, migrated: false, publicKeyPem: legacy.pem });
+    expect(loaded.notice).toContain("kunne ikke flyttes");
+    expect(tab.storage.get(LEGACY)).toBe(legacy.json);
+    expect(tab.removals).toEqual([]);
+  });
+
+  it("en beskyttet nøkkel som ikke signerer, med en gammel kopi av SAMME nøkkel (neste lasting etter en flytting som ga en ubrukelig post): kopien slettes IKKE og er den som brukes, med melding", async () => {
+    const legacy = legacyKey();
+    const idb = new FakeIndexedDb();
+    const wrong = await unrelatedPrivateKey();
+    idb.rewriteAdd = (record) => ({ ...record, privateKey: wrong });
+    const first = openTab({ idb, storage: new Map([[LEGACY, legacy.json]]) });
+    await first.key.loadOrCreate();
+    // Posten ligger nå i IndexedDB med en privatnøkkel som ikke passer; den gamle kopien er fortsatt der.
+    idb.rewriteAdd = null;
+    expect(idb.record()?.["privateKey"]).toBe(wrong);
+    const second = openTab({ idb, storage: first.storage });
+    const loaded = await second.key.loadOrCreate();
+    expect(loaded).toMatchObject({ legacy: true, migrated: false, publicKeyPem: legacy.pem });
+    expect(loaded.notice).toContain("kunne ikke flyttes");
+    expect(second.storage.get(LEGACY)).toBe(legacy.json);
+    expect(second.removals).toEqual([]);
+    // Enheten er ikke mistet: den gamle nøkkelen signerer, og signaturen verifiserer mot den offentlige nøkkelen enheten er innrullert med.
+    const proof = await second.key.signChallenge(loaded.privateKey, "web-1", "session");
+    expect(verifyWith(legacy.keys.publicKey, buildDeviceProofMessage({ purpose: "session", challenge: proof.challenge }), proof.signature)).toBe(true);
+  });
 });
 
 describe("IndexedDB utilgjengelig uten eldre nøkkel: ingen reserve som lagrer en eksporterbar nøkkel", () => {

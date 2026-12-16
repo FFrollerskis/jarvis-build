@@ -139,6 +139,9 @@ describe("W1: `escapeHtml` i hver side er faktisk effektiv (vakten stoler på na
       const out = escapeHtml(hostile);
       expect(out).not.toMatch(/["'<>]/);
       expect(out.replace(/&(?:amp|lt|gt|quot|#39|#96);/g, "")).not.toContain("&");
+      // EKSAKT utdata: en tegntabell som mangler en nøkkel gir teksten «undefined» (ingen rå metategn), som kun en eksakt sammenligning fanger.
+      expect(escapeHtml(`&<>"'`)).toBe("&amp;&lt;&gt;&quot;&#39;");
+      if (file !== "index.html") expect(escapeHtml("`")).toBe("&#96;");
       expect(escapeHtml(42)).toBe("42");
       expect(escapeHtml(null)).toBe("null");
       expect(escapeHtml(undefined)).toBe("undefined");
