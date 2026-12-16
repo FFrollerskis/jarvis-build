@@ -1,23 +1,39 @@
 /**
- * WP-AUTH2b (D-41): klasse C-adapter for Vercel `upsert_env`. Bruker KUN den eksisterende lesehandlingen `vercel.list_env` (klasse A i samme verktøy) og feltene `VercelTransport` allerede returnerer
- * (`envs[]`: `id`, `key`, `type`, `target[]`, `updated_at`). Ingen ny leverandørantakelse utover de som D-388 allerede bygger på (endepunktene `GET /v9/projects/{id}/env` og `POST /v10/projects/{id}/env?upsert=true`).
+ * WP-AUTH2b (D-41): klasse C-adapter for Vercel `upsert_env`. Bruker KUN den eksisterende lesehandlingen `vercel.list_env` (klasse A i samme verktøy) og feltene `VercelTransport` returnerer
+ * (`envs[]`: `id`, `key`, `type`, `visibility`, `target[]`, `updated_at`, og `partial`). Endepunktene (fiksrunde 3, dokumentasjonskontroll 2026-12-16): `GET /v10/projects/{idOrName}/env` (`filterProjectEnvs`) og
+ * `POST /v10/projects/{idOrName}/env?upsert=true` (`createProjectEnv`).
  *
  * `vercel.upsert_env` (klasse C, idempotent hos leverandøren: `upsert=true`):
  *   - mål-/kapabilitetsbevis: prosjekt og nøkkel kun `A-Z a-z 0-9 _ . -` (aldri `.`/`..`: F6), `value` er en streng, `target` (om oppgitt) er en ikke-tom delmengde av production/preview/development, `sensitive` (om oppgitt) er en boolsk;
- *   - preflight: miljøvariabellisten for prosjektet kan leses (et ukjent prosjekt gir `target_not_found`/lesefeil fra lesingen); at nøkkelen finnes fra før er kun en advarsel (`key_exists`: upsert overskriver);
+ *   - preflight: miljøvariabellisten for prosjektet kan leses og er FULLSTENDIG (et ukjent prosjekt gir `target_not_found`/lesefeil fra lesingen; en delvis liste gir `env_list_partial`, se under); at nøkkelen finnes fra før er kun en
+ *     advarsel (`key_exists`: upsert overskriver);
  *   - etterkontroll: samme liste leses på nytt. Nøkkelen finnes, og dens samlede mål dekker de ønskede målene (`key.covers_requested`); ALLE ANDRE nøkler er uendret (antall og et avtrykk over sorterte `nøkkel|type|mål`-linjer:
  *     navnene på andre nøkler lagres ikke i bevis, kun avtrykket). Målmengden til selve nøkkelen er `tolerated`: leverandørens upsert-semantikk for en nøkkel med flere mål er ikke verifisert (flettes eller erstattes), og det
  *     relevante er dekningen, ikke en bestemt rest.
- *   - VERDIEN kan ikke leses tilbake (Vercel returnerer aldri verdier, ikke engang for `plain`): `unobservable: ["value"]`. Verdiktet `verified` betyr derfor «nøkkelen finnes med de ønskede målene og ingen annen nøkkel endret seg»,
- *     ALDRI «verdien er riktig» (`class_c.coverage.complete` er `false` i audit). Verdien lagres aldri i bevis.
+ *   - VERDIEN kan ikke leses tilbake: transporten leser aldri verdier (policy), selv om Vercel selv sender dem i listesvaret (`value` er et påkrevd felt i svaret, og en dekryptert verdi kan hentes med et eget endepunkt som ikke
+ *     brukes for hemmeligheter). `unobservable: ["value"]`. Verdiktet `verified` betyr derfor «nøkkelen finnes med de ønskede målene og ingen annen nøkkel endret seg», ALDRI «verdien er riktig» (`class_c.coverage.complete` er `false`
+ *     i audit). Verdien lagres aldri i bevis.
  *   - rollback: MANUELL (forrige verdi kan ikke leses; en slett-handling for miljøvariabler er ikke registrert: DEFERRED). Planen sier om nøkkelen fantes fra før.
- *   - fiksrunde 1 (F3 = B-F3 + A-I1): to nye bevisbare forhold, begge fra feltene listen allerede gir. (1) LAGRINGSTYPEN: `key.type_class` (`plain`/`protected`/`unknown`/`none` over oppføringene som gjelder de ønskede målene; verste tilfelle
- *     vinner) skal være `protected` når verdien ikke ble bedt `plain` (standard), og `plain` ved `sensitive: false`: en hemmelighet kan ikke stå igjen som lesbar `plain` uten at verdiktet feller det. (2) EFFEKTEN på en EKSISTERENDE nøkkel:
- *     `key.updated_at` (seneste endringstidspunkt blant nøkkelens oppføringer) må ha endret seg, ellers er skrivingen ikke bevist (verdien kan ikke leses, og mål/type kan være like fra før: en uendret no-op er ikke lenger vakuøst `verified`);
- *     mangler tidspunktet FØR, er effekten `unobservable` (`updated_at_missing`: verdiktet `unverified`, aldri en stille suksess). En NY nøkkel trenger ikke tidspunktet (at nøkkelen finnes er beviset).
- * IKKE VERIFISERT mot ekte Vercel (kun mot fake-leverandør som følger de eksisterende svarformene): at `list_env` viser nøkkelen rett etter skrivingen (read-after-write; ett avgrenset readback-forsøk dekker kort forsinkelse), at
- * `target` i listen er den samme mengden som ble sendt, at lagringstypene i listen er `plain`/`encrypted`/`sensitive`/`secret` (og at `encrypted` er riktig type for en beskyttet verdi: transporten sender `encrypted` for `sensitive` ikke `false`),
- * og at leverandøren flytter `updatedAt` ved HVER upsert av en eksisterende nøkkel (også ved uendret verdi): flyttes det ikke, gir en vellykket no-op `mismatch` i `enforce`. Alle fire er Q-forslag i runbooken (verifiseres mot et sandbox-prosjekt).
+ *   - fiksrunde 1 (F3 = B-F3 + A-I1): to bevisbare forhold, begge fra feltene listen allerede gir. (1) LAGRINGSTYPEN: `key.type_class` (over oppføringene som gjelder de ønskede målene) skal være `write_only` når verdien ikke ble bedt
+ *     lesbar (standard), og `readable` ved `sensitive: false`: en hemmelighet kan ikke stå igjen som lesbar uten at verdiktet feller det. (2) EFFEKTEN på en EKSISTERENDE nøkkel: `key.updated_at` (seneste endringstidspunkt blant
+ *     nøkkelens oppføringer) må ha endret seg, ellers er skrivingen ikke bevist (verdien kan ikke leses, og mål/type kan være like fra før: en uendret no-op er ikke lenger vakuøst `verified`); mangler tidspunktet FØR, er effekten
+ *     `unobservable` (`updated_at_missing`: verdiktet `unverified`, aldri en stille suksess). En NY nøkkel trenger ikke tidspunktet (at nøkkelen finnes er beviset).
+ *   - fiksrunde 3 (M1, dokumentasjonskontroll): `encrypted` er IKKE write-only. Vercels dokumentasjon (config-og-secret-siden, sist oppdatert 2026-08-28) sier at Config-verdier forblir lesbare etter lagring og at Secret-verdier er
+ *     write-only, og at en lesbar Config settes med `type: encrypted` (eller `plain`). Typeklassene er derfor `write_only` (`sensitive`/`secret`), `readable` (`encrypted`/`plain`), `unknown` (alt annet, f.eks. `system`), `mixed` (oppføringer
+ *     i ulike klasser for de ønskede målene) og `none`. Transporten sender `type: sensitive` for en hemmelighet. Oppgir leverandøren `visibility` (OpenAPI: «authoritative when set», eldre rader mangler feltet), må den SAMSVARE med typen
+ *     (`secret` + `sensitive`/`secret` = write-only, `config` + `encrypted`/`plain` = lesbar); en motsigelse eller en ukjent verdi er `unknown`: en «beskyttet»-påstand uten dekning er den farlige retningen, en falsk `mismatch` er det ikke.
+ *     En skriving som ga lesbar Config når en hemmelighet ble bedt, er et `mismatch` (aldri `verified`).
+ *   - fiksrunde 3 (L2, paginering): listen er `partial` når Vercel antyder flere sider (`pagination.next` ikke eksplisitt `null`) eller skjuler produksjonsvariabler for tokenet (`hiddenProductionEnvCount` ikke eksplisitt `0`).
+ *     Endepunktet dokumenterer ingen `limit`/`until`-parametere, så de andre sidene kan ikke leses, og en delvis liste kan ikke bevise at «alle andre nøkler er uendret». FØR skriving blokkerer derfor preflight (`env_list_partial`: ingenting
+ *     skrives i `enforce`); ETTER skriving er verdiktet `unverified` (aldri `verified` over en del av listen, aldri `mismatch` fordi nøkkelen kan ligge på en side som ikke ble lest). DEFERRED: å lese flere sider når dokumentasjonen
+ *     beskriver parameterne.
+ * Kilder (lest 2026-12-16): https://vercel.com/docs/environment-variables/sensitive-environment-variables (Config/Secret, sist oppdatert 2026-08-28),
+ * https://vercel.com/docs/rest-api/projects/retrieve-the-environment-variables-of-a-project-by-id-or-name (svarformer, `visibility`, `pagination`) og
+ * https://vercel.com/docs/rest-api/projects/create-one-or-more-environment-variables (forespørselsskjema, `failed[]`). «Bekreftet mot dokumentasjonen» er IKKE `VERIFIED` (ingen ekte konto er brukt).
+ * IKKE VERIFISERT mot ekte Vercel (kun mot fake-leverandør som følger de dokumenterte svarformene): at `list_env` viser nøkkelen rett etter skrivingen (read-after-write; ett avgrenset readback-forsøk dekker kort forsinkelse), at
+ * `target` i listen er den samme mengden som ble sendt, at `type: sensitive` alene (uten `visibility`, som forespørselsskjemaet ikke har) gir en write-only verdi i listen, hva en ekte konto svarer på `sensitive` for et enkelt mål eller
+ * for alle tre (team-regelen «Separate Production Secret Values» kan avvise standardmålene), og at leverandøren flytter `updatedAt` ved HVER upsert av en eksisterende nøkkel (også ved uendret verdi): flyttes det ikke, gir en
+ * vellykket no-op `mismatch` i `enforce`. Alle er Q-forslag i runbooken (verifiseres mot et sandbox-prosjekt).
  */
 import type { JsonValue } from "@jarvis/contracts";
 import { fitNote } from "./class-c-note.ts";
@@ -42,25 +58,35 @@ function isSafeName(value: unknown, max: number): value is string {
 interface EnvEntry {
   key: string;
   type: string | null;
+  /** Leverandørens `visibility` (`config`/`secret`) når den oppgis; eldre rader mangler feltet (`null`). */
+  visibility: string | null;
   target: string[];
   updated_at: string | null;
 }
 
+interface EnvList {
+  entries: EnvEntry[];
+  /** `true` når listen er en DEL av variablene (flere sider, skjulte produksjonsvariabler) eller når feltet ikke er et uttrykkelig `false`; et felt som mangler (skriptede lister) regnes som fullstendig. */
+  partial: boolean;
+}
+
 /** Tolker `list_env`-svaret strengt (samme form som transporten normaliserer); alt annet er `null` (ulesbart). */
-function entriesOf(reads: ClassCReads, id: string): EnvEntry[] | null {
+function listOf(reads: ClassCReads, id: string): EnvList | null {
   const result = reads[id];
   if (result === undefined || !result.ok) return null;
-  const envs = asObject(result.data)?.["envs"];
-  if (!Array.isArray(envs)) return null;
+  const data = asObject(result.data);
+  const envs = data?.["envs"];
+  if (data === null || !Array.isArray(envs)) return null;
   const entries: EnvEntry[] = [];
   for (const raw of envs) {
     const e = asObject(raw);
     if (e === null || typeof e["key"] !== "string" || !Array.isArray(e["target"]) || !e["target"].every((t) => typeof t === "string")) return null;
     entries.push({
-      key: e["key"], type: typeof e["type"] === "string" ? e["type"] : null, target: e["target"] as string[], updated_at: typeof e["updated_at"] === "string" ? e["updated_at"] : null
+      key: e["key"], type: typeof e["type"] === "string" ? e["type"] : null, visibility: typeof e["visibility"] === "string" ? e["visibility"] : null,
+      target: e["target"] as string[], updated_at: typeof e["updated_at"] === "string" ? e["updated_at"] : null
     });
   }
-  return entries;
+  return { entries, partial: data["partial"] !== undefined && data["partial"] !== false };
 }
 
 /** Ønskede mål slik transporten tolker dem: utelatt = alle tre. */
@@ -71,26 +97,32 @@ function requestedTargets(p: Record<string, JsonValue>): string[] {
 const keyOf = (p: Record<string, JsonValue>): string => String(p["key"]);
 
 /**
- * Lagringstypen slik listen viser den, i tre klasser: `plain` (lesbar i klartekst hos leverandøren), `protected` (`encrypted`/`sensitive`/`secret`) og `unknown` (alt annet: påstås aldri). IKKE VERIFISERT mot leverandørens
- * dokumentasjon at disse tre navnene er hele settet eller at `encrypted` er det en «sensitiv» verdi lagres som (se runbooken); kun at en verdi som ble bedt beskyttet ikke kan stå igjen som `plain`.
+ * Lagringstypen slik listen viser den, i tre klasser: `write_only` (`sensitive`/`secret`: Secret, verdien kan ikke leses etter lagring), `readable` (`encrypted`/`plain`: Config, verdien forblir lesbar for medlemmer med tilgang)
+ * og `unknown` (alt annet, inkludert `system` og en `visibility` som ikke samsvarer med typen: påstås aldri). `visibility` er «authoritative when set» i Vercels OpenAPI; vi krever i tillegg at typen samsvarer (se toppkommentaren).
+ * IKKE VERIFISERT mot en ekte konto at disse navnene er hele settet leverandøren bruker.
  */
-type TypeClass = "plain" | "protected" | "unknown";
+type TypeClass = "write_only" | "readable" | "unknown";
 
-function typeClassOf(type: string | null): TypeClass {
-  if (type === "plain") return "plain";
-  return type === "encrypted" || type === "sensitive" || type === "secret" ? "protected" : "unknown";
+function typeClassOf(type: string | null, visibility: string | null): TypeClass {
+  const byType: TypeClass = type === "sensitive" || type === "secret" ? "write_only" : type === "encrypted" || type === "plain" ? "readable" : "unknown";
+  if (visibility === null) return byType;
+  const byVisibility: TypeClass = visibility === "secret" ? "write_only" : visibility === "config" ? "readable" : "unknown";
+  return byVisibility === byType ? byType : "unknown";
 }
 
-/** Samlet klasse for oppføringene som gjelder de ønskede målene: ingen = `none`; én `plain` gjør det hele `plain` (verste tilfelle vinner), deretter `unknown`; ellers `protected`. */
-function combinedTypeClass(entries: readonly EnvEntry[]): TypeClass | "none" {
+/** Samlet klasse for oppføringene som gjelder de ønskede målene: ingen = `none`; samme klasse overalt = den klassen; en blanding av klasser = `mixed` (verken `write_only` eller `readable` kan påstås). */
+function combinedTypeClass(entries: readonly EnvEntry[]): TypeClass | "mixed" | "none" {
   if (entries.length === 0) return "none";
-  const classes = new Set(entries.map((e) => typeClassOf(e.type)));
-  return classes.has("plain") ? "plain" : classes.has("unknown") ? "unknown" : "protected";
+  const classes = new Set(entries.map((e) => typeClassOf(e.type, e.visibility)));
+  return classes.size === 1 ? [...classes][0]! : "mixed";
 }
 
-function snapshotOf(p: Record<string, JsonValue>, reads: ClassCReads): ClassCSnapshot {
-  const entries = entriesOf(reads, "env");
-  if (entries === null) throw new Error("class_c_vercel_env_unreadable");
+/** `allowPartial`: kun `before.snapshot` (en delvis liste blokkeres av `judge` med en egen kode); etter skriving kan en delvis liste ikke brukes til noe verdikt og kaster (verdiktet blir `unverified`). */
+function snapshotOf(p: Record<string, JsonValue>, reads: ClassCReads, allowPartial: boolean): ClassCSnapshot {
+  const list = listOf(reads, "env");
+  if (list === null) throw new Error("class_c_vercel_env_unreadable");
+  if (list.partial && !allowPartial) throw new Error("class_c_vercel_env_partial");
+  const entries = list.entries;
   const key = keyOf(p);
   const own = entries.filter((e) => e.key === key);
   const others = entries.filter((e) => e.key !== key);
@@ -111,7 +143,7 @@ function snapshotOf(p: Record<string, JsonValue>, reads: ClassCReads): ClassCSna
     },
     context: {
       key_name: key, requested_targets: wanted, entries_for_key: own.length,
-      types: [...new Set(own.map((e) => e.type ?? "unknown"))].sort()
+      types: [...new Set(own.map((e) => e.type ?? "unknown"))].sort(), visibilities: [...new Set(own.map((e) => e.visibility ?? "none"))].sort()
     }
   };
 }
@@ -137,16 +169,18 @@ export const vercelUpsertEnvAdapter: ClassCAdapter = {
   before: {
     reads: envRead,
     judge(p, reads) {
-      const entries = entriesOf(reads, "env");
-      if (entries === null) return { block: "env_list_unreadable" };
-      return { block: null, warnings: entries.some((e) => e.key === keyOf(p)) ? ["key_exists"] : [] };
+      const list = listOf(reads, "env");
+      if (list === null) return { block: "env_list_unreadable" };
+      // L2: en delvis liste kan ikke bevise «alle andre nøkler er uendret» (endepunktet kan ikke bla): ingenting skrives i `enforce`.
+      if (list.partial) return { block: "env_list_partial" };
+      return { block: null, warnings: list.entries.some((e) => e.key === keyOf(p)) ? ["key_exists"] : [] };
     },
-    snapshot: (p, reads) => snapshotOf(p, reads)
+    snapshot: (p, reads) => snapshotOf(p, reads, true)
   },
 
   after: {
     reads: envRead,
-    snapshot: (p, _mutation, reads) => snapshotOf(p, reads)
+    snapshot: (p, _mutation, reads) => snapshotOf(p, reads, false)
   },
 
   expect(p, _mutation, before) {
@@ -154,8 +188,8 @@ export const vercelUpsertEnvAdapter: ClassCAdapter = {
     const expectations: ClassCExpectation[] = [
       { path: "key.present", op: "equals", value: true },
       { path: "key.covers_requested", op: "equals", value: true },
-      // F3: en verdi som ikke ble bedt `plain` (standard) skal ikke kunne stå igjen som `plain`; en uttrykkelig `sensitive: false` skal være `plain`.
-      { path: "key.type_class", op: "equals", value: p["sensitive"] === false ? "plain" : "protected" },
+      // F3 + M1: en verdi som ikke ble bedt lesbar (standard) skal stå igjen som write-only (`sensitive`/`secret`), aldri som lesbar Config (`encrypted`/`plain`); en uttrykkelig `sensitive: false` skal være lesbar.
+      { path: "key.type_class", op: "equals", value: p["sensitive"] === false ? "readable" : "write_only" },
       { path: "others.count", op: "unchanged" },
       { path: "others.digest", op: "unchanged" }
     ];

@@ -1395,6 +1395,84 @@ export class SentryTransport implements ToolTransport {
   }
 }
 
+/** Fiksrunde 3 (M1): målene Vercel kjenner (`target`), i kanonisk rekkefølge. */
+const VERCEL_TARGET_ORDER: readonly string[] = ["production", "preview", "development"];
+/** Fiksrunde 3 (M1): en leverandørfeilkode (`error.code`) er kun en KORT KODE: et trygt tegnsett og en kort lengde, aldri fritekst (`message`/`value` kan gjengi den innsendte verdien og leses aldri). */
+const VERCEL_CODE = /^[A-Za-z0-9_.-]{1,60}$/;
+
+const asRecord = (value: JsonValue | undefined): Record<string, JsonValue> | null => (value !== null && value !== undefined && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, JsonValue>) : null);
+
+/**
+ * Fiksrunde 3 (M1): `vercel_error_<status>` og, når leverandørens feilsvar har en `error.code` som er en trygg kode, `:<kode>` (team-regelen «Separate Production Secret Values» kan avvise standardmålene, og årsaken skal stå i klartekst i
+ * feilkoden i stedet for å forsvinne bak en statuskode). Kun KODEN tas med: meldingen (fritekst) kan inneholde den innsendte verdien. En kropp som ikke kan leses gir kun statusen.
+ */
+async function vercelErrorMessage(response: Response): Promise<string> {
+  const base = `vercel_error_${response.status}`;
+  try {
+    const raw = asRecord(asRecord(JSON.parse(await response.text()) as JsonValue)?.["error"])?.["code"];
+    if (typeof raw === "string") return `${base}:${VERCEL_CODE.test(raw) ? raw : "invalid_code"}`;
+  } catch {
+    // ingen lesbar kropp: kun statusen
+  }
+  return base;
+}
+
+interface VercelEnvRow { id: string | null; key: string; type: string | null; visibility: string | null; target: string[]; updated_at: string | null }
+
+/**
+ * Fiksrunde 3 (M1/L2): tolker svaret fra `GET /v10/projects/{idOrName}/env` (OpenAPI `filterProjectEnvs`, lest 2026-12-16). Tre dokumenterte former: en ren liste, `{envs, pagination}` og `{envs, hiddenProductionEnvCount}`; en
+ * `{envs}` uten tilleggsfelt godtas også (den formen eldre kode og tester har brukt). Alt annet er ULESBART (kaster `vercel_env_list_unreadable`): en ukjent form er aldri «ingen variabler». `value` (leverandøren SENDER den i listesvaret) leses
+ * ALDRI; kun `id`, `key`, `type`, `visibility`, `target` og `updatedAt` tas med. Listen er `partial` når leverandøren antyder flere sider (`pagination.next` er ikke eksplisitt `null`) eller skjuler produksjonsvariabler for dette tokenet
+ * (`hiddenProductionEnvCount` er ikke eksplisitt `0`): endepunktet dokumenterer ingen `limit`/`until`-parametere, så de andre sidene kan ikke leses, og en delvis liste kan aldri påstås å være «alle variabler».
+ */
+function parseVercelEnvList(body: JsonValue | null): { envs: VercelEnvRow[]; partial: boolean; partial_reason: string | null } {
+  const unreadable = (): never => { throw new Error("vercel_env_list_unreadable"); };
+  const container = asRecord(body ?? undefined);
+  const rows = Array.isArray(body) ? body : container !== null && Array.isArray(container["envs"]) ? container["envs"] : unreadable();
+  let reason: string | null = null;
+  if (container !== null) {
+    if ("pagination" in container && asRecord(container["pagination"])?.["next"] !== null) reason = "more_pages";
+    else if ("hiddenProductionEnvCount" in container && container["hiddenProductionEnvCount"] !== 0) reason = "hidden_production_envs";
+  }
+  const envs = rows.map((raw): VercelEnvRow => {
+    const e = asRecord(raw) ?? unreadable();
+    const key = e["key"];
+    if (typeof key !== "string") return unreadable();
+    const target = e["target"];
+    const targets = Array.isArray(target) ? (target.every((t) => typeof t === "string") ? (target as string[]) : unreadable()) : typeof target === "string" ? [target] : target === undefined || target === null ? [] : unreadable();
+    const updatedAt = e["updatedAt"];
+    const stamp = typeof updatedAt === "number" && updatedAt > 0 ? new Date(updatedAt) : null;
+    return {
+      id: typeof e["id"] === "string" ? e["id"] : null, key, type: typeof e["type"] === "string" ? e["type"] : null,
+      visibility: typeof e["visibility"] === "string" ? e["visibility"] : null, target: targets,
+      updated_at: stamp !== null && Number.isFinite(stamp.getTime()) ? stamp.toISOString() : null
+    };
+  });
+  return { envs, partial: reason !== null, partial_reason: reason };
+}
+
+/**
+ * Fiksrunde 3 (M1/L1): 201-svaret fra opprettelsen har et PÅKREVD `failed[]` (hver oppføring `{error: {code, message, target?, ...}}`). En ikke-tom liste er en FEIL, med KODER og målnavn i klartekst
+ * (`vercel_upsert_failed:<kode>:<mål>+<mål>,...`, maks fem oppføringer, resten telles): `message` og `value` (som kan gjengi den innsendte verdien) leses aldri. Et `failed` som mangler lar etterlesingen avgjøre (feltet er
+ * påkrevd i skjemaet, men fraværet beviser ikke en feil); et `failed` som ikke er en liste er en ulesbar respons (`vercel_upsert_response_invalid`), aldri en stille suksess.
+ */
+function assertUpsertAccepted(body: JsonValue | null): void {
+  const failed = asRecord(body ?? undefined)?.["failed"];
+  if (failed === undefined) return;
+  if (!Array.isArray(failed)) throw new Error("vercel_upsert_response_invalid");
+  if (failed.length === 0) return;
+  const described = failed.slice(0, 5).map((entry) => {
+    const fields = asRecord(asRecord(entry)?.["error"]) ?? {};
+    const rawCode = fields["code"];
+    const code = typeof rawCode === "string" && VERCEL_CODE.test(rawCode) ? rawCode : "invalid_code";
+    const named = Array.isArray(fields["target"]) ? fields["target"] : [fields["target"]];
+    const targets = VERCEL_TARGET_ORDER.filter((t) => named.includes(t));
+    return targets.length > 0 ? `${code}:${targets.join("+")}` : code;
+  });
+  if (failed.length > 5) described.push(`+${failed.length - 5}_more`);
+  throw new Error(`vercel_upsert_failed:${described.join(",")}`);
+}
+
 /**
  * D-242/D-248 (funnet UAVHENGIG to ganger, samme bug, se D-248 sin egen
  * lærdomskolonne i DECISIONS_AND_ASSUMPTIONS.md): `vercel` har hatt en
@@ -1433,8 +1511,8 @@ export class SentryTransport implements ToolTransport {
  * D-388 (D-41 full kapabilitet for Vercel - den «bredere vurderingen» D-248 utsatte). Endepunkter verifisert
  * 2026-10-04 mot Vercel sin REST-API-dokumentasjon (via Vercel sitt eget dokumentasjonssøk):
  *   - `GET /v6/deployments` (list, `projectId`/`limit`/`teamId`), `GET /v13/deployments/{id}` (én),
- *   - `GET /v9/projects` (list), `GET /v9/projects/{idOrName}/env` (env-nøkler; VERDIER returneres ALDRI til modellen),
- *   - `POST /v10/projects/{idOrName}/env?upsert=true` (opprett/oppdater env, klasse C),
+ *   - `GET /v9/projects` (list), `GET /v10/projects/{idOrName}/env` (env-nøkler; fiksrunde 3, tidligere v9: transporten leser aldri VERDIER, selv om Vercel sender dem i listesvaret),
+ *   - `POST /v10/projects/{idOrName}/env?upsert=true` (opprett/oppdater env, klasse C; `type: sensitive` for en hemmelighet, fiksrunde 3),
  *   - `POST /v10/projects/{projectId}/promote/{deploymentId}` (promoter til produksjon, bygger ikke på nytt, klasse C),
  *   - `POST /v1/projects/{projectId}/rollback/{deploymentId}` (rull tilbake produksjon, klasse C),
  *   - `PATCH /v12/deployments/{id}/cancel` (avbryt pågående bygg, klasse B).
@@ -1452,13 +1530,13 @@ export class VercelTransport implements ToolTransport {
     return `https://api.vercel.com${path}${qs ? `?${qs}` : ""}`;
   }
 
-  private async call(method: "GET" | "POST" | "PATCH", path: string, credential: string, query: Record<string, string> = {}, body?: JsonValue): Promise<JsonValue | null> {
+  private async call(method: "GET" | "POST" | "PATCH", path: string, credential: string, query: Record<string, string> = {}, body?: JsonValue, withErrorCode = false): Promise<JsonValue | null> {
     const response = await guardedFetch(await this.url(path, query), {
       method,
       headers: { authorization: `Bearer ${credential}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {})
     });
-    if (!response.ok) throw new Error(`vercel_error_${response.status}`);
+    if (!response.ok) throw new Error(withErrorCode ? await vercelErrorMessage(response) : `vercel_error_${response.status}`);
     const text = await response.text();
     return text ? (JSON.parse(text) as JsonValue) : null;
   }
@@ -1476,16 +1554,20 @@ export class VercelTransport implements ToolTransport {
     }
     if (action === "list_env") {
       const project = String(parameters["project"]);
-      const body = (await this.call("GET", `/v9/projects/${encodeURIComponent(project)}/env`, credential)) as { envs?: Array<{ id: string; key: string; type?: string; target?: string[] | string; updatedAt?: number }> } | null;
-      // Verdier (også `plain`) returneres ALDRI - kun nøkkel/type/mål (D-41: lesing uten å eksponere hemmeligheter til modellen).
-      return { data: { envs: (body?.envs ?? []).map((e) => ({ id: e.id, key: e.key, type: e.type ?? null, target: Array.isArray(e.target) ? e.target : e.target ? [e.target] : [], updated_at: e.updatedAt ? new Date(e.updatedAt).toISOString() : null })) } };
+      // Fiksrunde 3 (M1/L2): `GET /v10/projects/{idOrName}/env` (`filterProjectEnvs`) med tre dokumenterte svarformer; en ukjent form er ulesbar, en delvis liste er merket `partial`.
+      // VERDIER leses ALDRI av transporten (policy: D-41, lesing uten å eksponere hemmeligheter til modellen): Vercel SELV sender `value` i listesvaret (feltet er påkrevd i skjemaet), og en dekryptert verdi kan hentes med et
+      // eget endepunkt (`GET /v1/projects/{idOrName}/env/{id}`) som IKKE brukes. Kun nøkkel, type, visibility, mål og tidspunkt tas med.
+      return { data: parseVercelEnvList(await this.call("GET", `/v10/projects/${encodeURIComponent(project)}/env`, credential)) as unknown as JsonValue };
     }
     if (action === "upsert_env") {
       const project = String(parameters["project"]);
       const target = Array.isArray(parameters["target"]) ? (parameters["target"] as string[]) : ["production", "preview", "development"];
+      // Fiksrunde 3 (M1/L1): `encrypted` er IKKE write-only (en lesbar Config-verdi), kun `sensitive` er det (Secret). En skriving som ikke ble bedt lesbar sender derfor `sensitive`; `sensitive: false` sender lesbar `plain`.
+      // Ingen `visibility` sendes (forespørselsskjemaet har ikke feltet), og en leverandørnekt (HTTP-feil eller `failed[]`) gir en feil, ALDRI en stille nedgradering til en lesbar type.
       const body = await this.call("POST", `/v10/projects/${encodeURIComponent(project)}/env`, credential, { upsert: "true" }, {
-        key: String(parameters["key"]), value: String(parameters["value"]), type: parameters["sensitive"] === false ? "plain" : "encrypted", target
-      });
+        key: String(parameters["key"]), value: String(parameters["value"]), type: parameters["sensitive"] === false ? "plain" : "sensitive", target
+      }, true);
+      assertUpsertAccepted(body);
       const created = (body as { created?: { id?: string } | Array<{ id?: string }> } | null)?.created;
       const id = Array.isArray(created) ? created[0]?.id : created?.id;
       return { external_id: id ?? `${project}:${String(parameters["key"])}`, data: { key: String(parameters["key"]), target } };

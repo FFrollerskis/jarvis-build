@@ -1215,8 +1215,10 @@ describe("vercel.upsert_env (verdien kan aldri leses tilbake)", () => {
   const VALUE = "VERDI-som-aldri-skal-i-bevis";
   const P = { project: "prj_synthetic", key: "SYNTHETIC_KEY", value: VALUE };
   const ALL_TARGETS = ["production", "preview", "development"];
-  const envRow = (key: string, target: string[] = ALL_TARGETS, over: Record<string, JsonValue> = {}): JsonValue => ({ id: `id-${key}-${target.join("")}`, key, type: "encrypted", target, updated_at: AT, ...over });
+  // Fiksrunde 3 (M1): standardtypen er `sensitive` (write-only Secret). `encrypted` er IKKE write-only (lesbar Config), så den kan ikke lenger være standarden for en rad som skal telle som beskyttet.
+  const envRow = (key: string, target: string[] = ALL_TARGETS, over: Record<string, JsonValue> = {}): JsonValue => ({ id: `id-${key}-${target.join("")}`, key, type: "sensitive", visibility: null, target, updated_at: AT, ...over });
   const list = (...rows: JsonValue[]): Resp => ({ data: { envs: rows } });
+  const partialList = (...rows: JsonValue[]): Resp => ({ data: { envs: rows, partial: true, partial_reason: "more_pages" } });
   const OTHERS = [envRow("OTHER_ONE", ["production"]), envRow("OTHER_TWO")];
 
   it("validate: prosjekt og nøkkel uten blanke/kontrolltegn, verdi er en streng, mål er en ikke-tom delmengde av de tre, `sensitive` er boolsk", () => {
@@ -1281,35 +1283,73 @@ describe("vercel.upsert_env (verdien kan aldri leses tilbake)", () => {
     expect(JSON.stringify(r.audit["rollback"])).toContain("kan ikke leses");
   });
 
-  it("F3 lagringstype (B-F3 + A-I1): en verdi som ikke ble bedt `plain` (standard) kan ikke stå igjen som `plain`; `sensitive: false` skal være `plain`; en ukjent type påstås aldri", async () => {
+  it("F3 + M1 lagringstype: en verdi som ikke ble bedt lesbar (standard) MÅ stå igjen som write-only (`sensitive`/`secret`); `encrypted` og `plain` er lesbar Config (mismatch, aldri «beskyttet»); `sensitive: false` skal være lesbar; en ukjent type påstås aldri", async () => {
     const run = (params: Record<string, JsonValue>, type: string | null) => exec("vercel.upsert_env", params, { list_env: [list(...OTHERS), list(...OTHERS, envRow("SYNTHETIC_KEY", ALL_TARGETS, { type }))] }, NOTHING);
-    for (const type of ["encrypted", "sensitive", "secret"]) expect((await run(P, type)).audit["verdict"], type).toBe("verified");
-    const plain = await run(P, "plain");
-    expect(plain.reason).toBe("postcondition_mismatch");
-    expect(plain.audit["violations"]).toEqual([{ path: "key.type_class", rule: "expected_equals", expected: "protected", actual: "plain" }]);
-    expect(plain.audit["after"].state.key.type_class).toBe("plain");
-    expect((await run({ ...P, sensitive: true }, "plain")).reason).toBe("postcondition_mismatch");
-    for (const type of ["future_type", null]) expect((await run(P, type)).reason, `ukjent type ${String(type)}`).toBe("postcondition_mismatch"); // aldri en stille suksess
-    expect((await run({ ...P, sensitive: false }, "plain")).audit["verdict"]).toBe("verified");
-    const wrong = await run({ ...P, sensitive: false }, "encrypted");
-    expect(wrong.reason).toBe("postcondition_mismatch");
-    expect(wrong.audit["violations"]).toEqual([{ path: "key.type_class", rule: "expected_equals", expected: "plain", actual: "protected" }]);
-    expect((await run(P, "encrypted")).audit["after"].state.key.type_class).toBe("protected");
+    for (const type of ["sensitive", "secret"]) {
+      expect((await run(P, type)).audit["verdict"], type).toBe("verified");
+      expect((await run(P, type)).audit["after"].state.key.type_class, type).toBe("write_only");
+    }
+    // M1: `encrypted` er lesbar Config hos leverandøren (verdien kan leses av prosjektets medlemmer): en skriving som ga `encrypted`/`plain` når en hemmelighet ble bedt, er et mismatch, ikke en beskyttet verdi
+    for (const type of ["encrypted", "plain"]) {
+      const readable = await run(P, type);
+      expect(readable.reason, type).toBe("postcondition_mismatch");
+      expect(readable.audit["verdict"], type).toBe("mismatch");
+      expect(readable.audit["violations"], type).toEqual([{ path: "key.type_class", rule: "expected_equals", expected: "write_only", actual: "readable" }]);
+      expect(readable.audit["after"].state.key.type_class, type).toBe("readable");
+      expect((await run({ ...P, sensitive: true }, type)).reason, `sensitive: true + ${type}`).toBe("postcondition_mismatch");
+    }
+    for (const type of ["future_type", "system", null]) {
+      const unknown = await run(P, type);
+      expect(unknown.reason, `ukjent type ${String(type)}`).toBe("postcondition_mismatch"); // aldri en stille suksess
+      expect(unknown.audit["violations"]).toEqual([{ path: "key.type_class", rule: "expected_equals", expected: "write_only", actual: "unknown" }]);
+    }
+    for (const type of ["plain", "encrypted"]) expect((await run({ ...P, sensitive: false }, type)).audit["verdict"], `sensitive: false + ${type}`).toBe("verified");
+    for (const type of ["sensitive", "secret"]) {
+      const wrong = await run({ ...P, sensitive: false }, type);
+      expect(wrong.reason, type).toBe("postcondition_mismatch");
+      expect(wrong.audit["violations"], type).toEqual([{ path: "key.type_class", rule: "expected_equals", expected: "readable", actual: "write_only" }]);
+    }
+    expect((await run({ ...P, sensitive: false }, "future_type")).audit["violations"]).toEqual([{ path: "key.type_class", rule: "expected_equals", expected: "readable", actual: "unknown" }]);
   });
 
-  it("F3 duplikater (A-I1): to oppføringer for samme nøkkel og mål der én er `plain` gir `plain` (verste tilfelle vinner); en `plain` oppføring for et mål som IKKE ble bedt teller ikke", async () => {
+  it("M1 visibility: oppgir leverandøren `visibility`, må den SAMSVARE med typen (`secret` + sensitive/secret = write-only, `config` + encrypted/plain = lesbar); en motsigelse eller en ukjent verdi er `unknown`, aldri en påstand om beskyttelse; uten `visibility` avgjør typen alene", async () => {
+    const classOf = async (type: string, visibility: string | null): Promise<string> => {
+      const r = await exec("vercel.upsert_env", P, { list_env: [list(...OTHERS), list(...OTHERS, envRow("SYNTHETIC_KEY", ALL_TARGETS, { type, visibility }))] }, NOTHING);
+      return r.audit["after"].state.key.type_class;
+    };
+    const table: Array<[string, string | null, string]> = [
+      ["sensitive", "secret", "write_only"], ["secret", "secret", "write_only"], ["sensitive", null, "write_only"], ["secret", null, "write_only"],
+      ["encrypted", "config", "readable"], ["plain", "config", "readable"], ["encrypted", null, "readable"], ["plain", null, "readable"],
+      ["sensitive", "config", "unknown"], ["secret", "config", "unknown"], ["encrypted", "secret", "unknown"], ["plain", "secret", "unknown"],
+      ["sensitive", "framtidig", "unknown"], ["encrypted", "framtidig", "unknown"], ["system", "secret", "unknown"], ["system", "config", "unknown"], ["system", null, "unknown"], ["future_type", null, "unknown"]
+    ];
+    for (const [type, visibility, expected] of table) expect(await classOf(type, visibility), `${type} + ${String(visibility)}`).toBe(expected);
+    // visibility og de rå typene står i beviset (kun leverandørens enum-verdier, aldri verdien)
+    const r = await exec("vercel.upsert_env", P, { list_env: [list(...OTHERS), list(...OTHERS, envRow("SYNTHETIC_KEY", ["production"], { type: "sensitive", visibility: "secret" }), envRow("SYNTHETIC_KEY", ["preview", "development"], { type: "sensitive", visibility: null }))] }, NOTHING);
+    expect(r.audit["after"].context).toMatchObject({ types: ["sensitive"], visibilities: ["none", "secret"] });
+    expect(r.audit["verdict"]).toBe("verified");
+  });
+
+  it("F3 + M1 duplikater (A-I1): to oppføringer for samme nøkkel og mål der én er lesbar gir `mixed` (ikke write-only: mismatch); en lesbar oppføring for et mål som IKKE ble bedt teller ikke; like klasser med ulike rå typer er den klassen", async () => {
     const sub = { ...P, target: ["production", "preview"] };
     const run = (...rows: JsonValue[]) => exec("vercel.upsert_env", sub, { list_env: [list(...OTHERS), list(...OTHERS, ...rows)] }, NOTHING);
     const twin = await run(envRow("SYNTHETIC_KEY", ["production", "preview"]), envRow("SYNTHETIC_KEY", ["production"], { type: "plain" }));
     expect(twin.reason).toBe("postcondition_mismatch");
-    expect(twin.audit["violations"].map((v: { path: string }) => v.path)).toEqual(["key.type_class"]);
+    expect(twin.audit["violations"]).toEqual([{ path: "key.type_class", rule: "expected_equals", expected: "write_only", actual: "mixed" }]);
     expect(twin.audit["after"].context.entries_for_key).toBe(2);
     const unrelated = await run(envRow("SYNTHETIC_KEY", ["production", "preview"]), envRow("SYNTHETIC_KEY", ["development"], { type: "plain" }));
     expect(unrelated.audit["verdict"]).toBe("verified");
-    expect(unrelated.audit["after"].state.key.type_class).toBe("protected");
-    // flere klasser samtidig: `plain` slår `unknown` (verste tilfelle), og en oppføring som kun DELVIS overlapper de ønskede målene gjelder også
+    expect(unrelated.audit["after"].state.key.type_class).toBe("write_only");
+    // flere klasser samtidig: en blanding gir `mixed` (verken write-only eller lesbar kan påstås), og en oppføring som kun DELVIS overlapper de ønskede målene gjelder også
     const mixed = await run(envRow("SYNTHETIC_KEY", ["production", "preview"], { type: "future_type" }), envRow("SYNTHETIC_KEY", ["production", "development"], { type: "plain" }));
-    expect(mixed.audit["after"].state.key.type_class).toBe("plain");
+    expect(mixed.audit["after"].state.key.type_class).toBe("mixed");
+    expect(mixed.reason).toBe("postcondition_mismatch");
+    // like klasser: ulike rå typer i samme klasse er fortsatt den klassen; kun ukjente typer gir `unknown`
+    expect((await run(envRow("SYNTHETIC_KEY", ["production"], { type: "sensitive" }), envRow("SYNTHETIC_KEY", ["preview"], { type: "secret" }))).audit["after"].state.key.type_class).toBe("write_only");
+    expect((await run(envRow("SYNTHETIC_KEY", ["production"], { type: "future_type" }), envRow("SYNTHETIC_KEY", ["preview"], { type: "system" }))).audit["after"].state.key.type_class).toBe("unknown");
+    const readableTwin = await exec("vercel.upsert_env", { ...sub, sensitive: false }, { list_env: [list(...OTHERS), list(...OTHERS, envRow("SYNTHETIC_KEY", ["production"], { type: "plain" }), envRow("SYNTHETIC_KEY", ["preview"], { type: "encrypted" }))] }, NOTHING);
+    expect(readableTwin.audit["after"].state.key.type_class).toBe("readable");
+    expect(readableTwin.audit["verdict"]).toBe("verified");
     // uten oppføring for de ønskede målene er klassen `none` (og `key.present`/`covers_requested` feller det)
     expect((await run(envRow("SYNTHETIC_KEY", ["development"]))).audit["after"].state.key.type_class).toBe("none");
   });
@@ -1387,6 +1427,25 @@ describe("vercel.upsert_env (verdien kan aldri leses tilbake)", () => {
     expect(a.before.judge(P, { env: { ok: false, error: "x", timed_out: false, not_found: false } })).toEqual({ block: "env_list_unreadable" });
     expect(a.before.judge(P, { env: ok({ envs: [] }) })).toEqual({ block: null, warnings: [] });
     expect(a.before.judge(P, { env: ok({ envs: [envRow("SYNTHETIC_KEY")] }) })).toEqual({ block: null, warnings: ["key_exists"] });
+    // M1 (paginering): en delvis liste kan ikke bevise at «alle andre nøkler er uendret»; kun et uttrykkelig `partial: false` (eller et felt som mangler: skriptede lister) er fullstendig, alt annet er delvis (fail-lukket)
+    expect(a.before.judge(P, { env: ok({ envs: [], partial: false }) })).toEqual({ block: null, warnings: [] });
+    for (const partial of [true, "ja", 1, 0, null, "false"] as const) expect(a.before.judge(P, { env: ok({ envs: [], partial }) }), `partial=${String(partial)}`).toEqual({ block: "env_list_partial" });
+  });
+
+  it("M1 delvis liste (pagination.next ulik null, skjulte produksjonsvariabler): FØR skriving blokkerer preflight med egen kode (ingenting skrives), i observe er det «ville blokkert»; ETTER skriving er verdiktet unverified (aldri verified over en del av listen)", async () => {
+    const before = await exec("vercel.upsert_env", P, { list_env: [partialList(...OTHERS)] }, NOTHING);
+    expect(before.block).toBe("class_c_preflight_invalid:env_list_partial");
+    expect(before.calls).toEqual([{ action: "list_env", parameters: { project: "prj_synthetic" } }]);
+    expect(before.audit["preflight"]).toMatchObject({ outcome: "blocked", reason: "preflight_invalid:env_list_partial" });
+    const observed = await exec("vercel.upsert_env", P, { list_env: [partialList(...OTHERS), list(...OTHERS, envRow("SYNTHETIC_KEY"))] }, NOTHING, "observe");
+    expect(observed.block).toBeNull();
+    expect(observed.audit["would_block"]).toEqual(expect.arrayContaining(["preflight:preflight_invalid:env_list_partial"]));
+    // etter skriving: listen er delvis (selv om den var fullstendig før): ikke «verified», ikke «mismatch» (nøkkelen kan ligge på en side vi ikke leste)
+    const after = await exec("vercel.upsert_env", P, { list_env: [list(...OTHERS), partialList(...OTHERS, envRow("SYNTHETIC_KEY"))] }, NOTHING);
+    expect(after).toMatchObject({ block: null, reason: "postcondition_unverified:predicate_error", audit: { verdict: "unverified" } });
+    expect(after.audit["violations"]).toEqual([]);
+    // fullstendig før og etter (partial: false) er som før
+    expect((await exec("vercel.upsert_env", P, { list_env: [list(...OTHERS), { data: { envs: [...OTHERS, envRow("SYNTHETIC_KEY")], partial: false, partial_reason: null } }] }, NOTHING)).audit["verdict"]).toBe("verified");
   });
 
   it("lesefeil: ukjent prosjekt og tidsavbrudd før skriving blokkerer (ingenting reserveres); en ulesbar liste blokkerer fail-lukket; etter skriving er det unverified", async () => {
@@ -1572,7 +1631,7 @@ describe("F-5: alle registrerte adaptere gir en komplett, ukuttet rollback-plan 
   const file = (over: Record<string, JsonValue> = {}): Resp => ({ data: { id: FILE_ID, name: "Rapport.txt", mimeType: "text/plain", trashed: false, parents: ["p1"], headRevisionId: REVISION, modifiedTime: AT, ...over } });
   const folder = (id: string, over: Record<string, JsonValue> = {}): Resp => ({ data: { id, name: "Mappe", mimeType: "application/vnd.google-apps.folder", trashed: false, parents: [], headRevisionId: null, modifiedTime: AT, ...over } });
   const contactRow = (over: Record<string, JsonValue> = {}): Resp => ({ data: { contact: { resource_name: RESOURCE, etag: "etag-1", display_name: "Syntetisk Person", emails: ["syntetisk.person@example.test"], phones: [], organization: null, ...over } } });
-  const envRow = (key: string, over: Record<string, JsonValue> = {}): JsonValue => ({ id: `id-${key}`, key, type: "encrypted", target: ALL_TARGETS, updated_at: AT, ...over });
+  const envRow = (key: string, over: Record<string, JsonValue> = {}): JsonValue => ({ id: `id-${key}`, key, type: "sensitive", visibility: null, target: ALL_TARGETS, updated_at: AT, ...over }); // M1: `sensitive` (write-only) er standardtypen
   const envs = (...rows: JsonValue[]): Resp => ({ data: { envs: rows } });
   const OTHERS = [envRow("OTHER_ONE"), envRow("OTHER_TWO")];
   const pr = (): Resp => ({ data: { number: 123, title: "Endring", state: "open", draft: false, head_ref: "feature/x", head_sha: "s1", base_ref: "main", html_url: "https://github.com/owner/repo/pull/123", merged: false } });

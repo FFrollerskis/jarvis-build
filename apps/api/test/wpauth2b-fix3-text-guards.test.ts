@@ -1,0 +1,48 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+/**
+ * WP-AUTH2b fiksrunde 3: TEKSTVAKTER mot påstander dokumentasjonskontrollen (2026-12-16) viste er gale. Rene filtester (ingen database, ingen nettverk): de feiler hvis en kommentar, en verktøybeskrivelse eller runbooken igjen
+ * hevder noe leverandørens egen dokumentasjon motsier. Hver vakt har en positiv del (den riktige formuleringen finnes) og en negativ del (den gale er borte), slik at en vakt som aldri kan feile ikke består.
+ */
+const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const read = (relative: string): string => readFileSync(join(ROOT, relative), "utf8");
+
+const VERCEL_ADAPTER = "modules/tool-gateway/src/class-c-adapter-vercel.ts";
+const TRANSPORTS = "modules/tool-gateway/src/live-transports.ts";
+const INTEGRATIONS = "modules/tool-gateway/src/integrations.ts";
+const RUNBOOK = "docs/runbooks/WPAUTH2B_CLASS_C_ADAPTERS.md";
+
+describe("Vercel (M1/L1/L2): «Vercel returnerer aldri verdier» er FEIL - transporten leser dem aldri (policy), men Vercel sender dem i listesvaret", () => {
+  const files = [VERCEL_ADAPTER, TRANSPORTS, INTEGRATIONS, RUNBOOK];
+
+  it("ingen fil hevder at Vercel/endepunktet aldri returnerer verdier (verken i kode-kommentarer, verktøybeskrivelsen eller runbooken)", () => {
+    for (const file of files) {
+      const lines = read(file).split("\n");
+      lines.forEach((line, index) => {
+        expect(line, `${file}:${index + 1}`).not.toMatch(/Vercel returnerer aldri verdier|verdier? returneres? aldri|VERDIER returneres ALDRI|ikke engang for `plain`|verdier droppes \(også `?plain`?\)/i);
+      });
+    }
+  });
+
+  it("den riktige formuleringen finnes: transporten leser aldri verdier (policy), og Vercel selv sender dem i listesvaret", () => {
+    expect(read(VERCEL_ADAPTER)).toContain("transporten leser aldri verdier");
+    expect(read(VERCEL_ADAPTER)).toMatch(/Vercel (selv )?sender (dem|verdiene) i listesvaret/);
+    expect(read(INTEGRATIONS)).toMatch(/transporten leser aldri verdier/);
+    expect(read(RUNBOOK)).toMatch(/transporten leser aldri verdier/i);
+    expect(read(RUNBOOK)).toMatch(/Vercel (selv )?sender (dem|verdiene) i listesvaret/);
+  });
+
+  it("listen leses fra GET /v10/projects/{id}/env: ingen kode, kommentar, beskrivelse eller runbook-rad peker lenger på v9-stien for miljøvariabler (v9 gjelder kun prosjektlisten)", () => {
+    for (const file of files) {
+      read(file).split("\n").forEach((line, index) => {
+        // `DELETE /v9/projects/{idOrName}/env/{id}` (slett miljøvariabel) er det DOKUMENTERTE endepunktet og er et annet kall enn listen.
+        expect(/(?<!DELETE )\/v9\/projects\/[^\s`]*\/env/.test(line) && !/v10/.test(line), `${file}:${index + 1}: ${line.trim().slice(0, 100)}`).toBe(false);
+      });
+    }
+    expect(read(INTEGRATIONS)).toContain("GET /v10/projects/{id}/env");
+    expect(read(RUNBOOK)).toContain("GET /v10/projects/{idOrName}/env");
+  });
+});

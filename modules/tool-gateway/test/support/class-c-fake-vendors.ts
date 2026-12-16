@@ -267,26 +267,50 @@ export class FakeDrive {
 
 export interface FakeEnvVar { id: string; key: string; value: string; type: string; target: string[]; updatedAt: number }
 
+/** De tre dokumenterte svarformene til `GET /v10/projects/{idOrName}/env` (OpenAPI `filterProjectEnvs`, lest 2026-12-16) pluss to former leverandøren ikke dokumenterer (for fail-lukket-testene). */
+export type FakeEnvListShape = "envs_pagination" | "array" | "envs_hidden" | "bare_envs";
+
 /**
- * WP-AUTH2b: en tilstandsfull falsk Vercel (kun `GET /v9/projects/{id}/env` og `POST /v10/projects/{id}/env?upsert=true`, de to endepunktene `VercelTransport` bruker for `list_env`/`upsert_env`). Formen er den
- * transporten tolker (`envs[]` med `id`, `key`, `type`, `target`, `updatedAt`; `created` ved upsert). Listen returnerer BEVISST også `value` (som leverandøren kan gjøre for ikke-sensitive variabler): transporten skal
- * fjerne den, og testene viser at verdien aldri når beviset. Upsert-semantikken er en ANTAKELSE (samme nøkkel erstattes, ellers opprettes en ny): IKKE VERIFISERT mot ekte Vercel.
+ * WP-AUTH2b: en tilstandsfull falsk Vercel (kun `GET /v10/projects/{id}/env` og `POST /v10/projects/{id}/env?upsert=true`, de to endepunktene `VercelTransport` bruker for `list_env`/`upsert_env`). Fiksrunde 3: listen
+ * leses nå fra v10 (v9-stien gir 404, så en regresjon feiler høyt), og svarformen kan velges (`listShape`: de tre dokumenterte formene). Formen er den transporten tolker (`envs[]` med `id`, `key`, `type`, `target`, `updatedAt`;
+ * `created` + `failed` ved upsert). Listen returnerer BEVISST også `value` (leverandøren sender den i listesvaret, og feltet er påkrevd i skjemaet): transporten skal fjerne den, og testene viser at verdien aldri når beviset.
+ * Upsert-semantikken er en ANTAKELSE (samme nøkkel erstattes, ellers opprettes en ny): IKKE VERIFISERT mot ekte Vercel.
  */
 export class FakeVercel {
   readonly projects = new Set<string>(["prj_synthetic"]);
   readonly envs: FakeEnvVar[] = [];
   readonly requests: string[] = [];
+  /** De parsede JSON-kroppene til alle upsert-POST-er (for å vise NØYAKTIG hva transporten sendte: type, mål, ingen `visibility`). */
+  readonly upserts: Array<Record<string, unknown>> = [];
   private seq = 0;
   private clock = 0;
   failures = new Map<string, number>();
   /** Som `failures`, men KUN første treff (forsinket replikering). */
   failOnce = new Map<string, number>();
+  /** Svarformen til listen (standard: `{envs, pagination}` med `next: null`, som leverandøren dokumenterer for en fullstendig liste). */
+  listShape: FakeEnvListShape = "envs_pagination";
+  /** `pagination.next` for formen `envs_pagination` (et tall = flere sider finnes). */
+  paginationNext: number | null = null;
+  /** `hiddenProductionEnvCount` for formen `envs_hidden`. */
+  hiddenProductionEnvCount = 0;
+  /** Overstyrer HELE listesvaret (en ukjent/ødelagt form). `undefined` = bruk `listShape`. */
+  rawListBody: unknown = undefined;
+  /** Radene får feltet `visibility` (`secret` for `sensitive`/`secret`, ellers `config`), som i leverandørens nyere Config/Secret-modell. */
+  withVisibility = false;
+  /** Lar upsert svare 201 men med denne `failed`-listen (og lagre ingenting): en delvis/total avvisning hos leverandøren. `null` = ingen. */
+  failedOnUpsert: unknown[] | null = null;
+  /** Overstyrer HELE 201-svaret til upsert (f.eks. uten `failed`, eller med en `failed` som ikke er en liste). `undefined` = det normale svaret. */
+  rawUpsertBody: unknown = undefined;
+  /** Lar upsert svare med denne HTTP-feilen (og lagre ingenting), med leverandørens feilkode og en fritekst-melding som BEVISST inneholder den innsendte verdien (den skal aldri nå feilkoden). */
+  refuseUpsert: { status: number; code: string } | null = null;
   /** upsert svarer OK men lagrer ingenting (en leverandør som ikke oppfyller kallet). */
   ignoreUpsert = false;
   /** upsert fjerner OGSÅ denne andre nøkkelen (en uventet bivirkning som `others.*` må fange). */
   dropOtherOnUpsert: string | null = null;
   /** upsert lagrer kun det første målet av de ønskede (en leverandør som ikke dekker alle mål). */
   keepFirstTargetOnly = false;
+  /** upsert lagrer denne typen uansett hva som ble bedt (f.eks. `encrypted` = lesbar Config selv om en hemmelighet ble bedt). Overstyrer `storeAsPlain`. */
+  storeAsType: string | null = null;
   /** upsert lagrer `plain` selv om en beskyttet type ble bedt (en leverandør som ikke beskytter verdien): en hemmelighet ville stått lesbar. */
   storeAsPlain = false;
   /** upsert på en EKSISTERENDE nøkkel flytter ikke `updatedAt` (en leverandør som ikke bumper tidsstempelet ved en uendret/ignorert skriving). */
@@ -330,20 +354,33 @@ export class FakeVercel {
     const m = /^\/v(9|10)\/projects\/([^/]+)\/env$/.exec(url.pathname);
     if (m === null) return json(404, { error: { code: `fake_vercel_unhandled ${method} ${url.pathname}` } });
     if (!this.projects.has(decodeURIComponent(m[2]!))) return json(404, { error: { code: "not_found" } });
-    if (method === "GET" && m[1] === "9") {
+    // Fiksrunde 3 (M1): listen leses fra `GET /v10/projects/{id}/env` (`filterProjectEnvs`). v9-stien er IKKE implementert her (404 under), så en transport som fortsatt bruker den feiler høyt.
+    if (method === "GET" && m[1] === "10") {
       if (this.wrote && this.failReadsAfterWrite !== null) return json(this.failReadsAfterWrite, { error: { code: "injected_read_after_write" } });
       if (this.wrote && this.failFirstReadAfterWrite !== null) {
         const status = this.failFirstReadAfterWrite;
         this.failFirstReadAfterWrite = null;
         return json(status, { error: { code: "injected_first_read_after_write" } });
       }
-      return json(200, { envs: this.envs.map((e) => ({ id: e.id, key: e.key, value: e.value, type: e.type, target: e.target, updatedAt: e.updatedAt })) });
+      if (this.rawListBody !== undefined) return json(200, this.rawListBody);
+      const rows = this.envs.map((e) => ({
+        id: e.id, key: e.key, value: e.value, type: e.type, target: e.target, updatedAt: e.updatedAt, securityIssues: [],
+        ...(this.withVisibility ? { visibility: e.type === "sensitive" || e.type === "secret" ? "secret" : "config" } : {})
+      }));
+      if (this.listShape === "array") return json(200, rows);
+      if (this.listShape === "envs_hidden") return json(200, { envs: rows, hiddenProductionEnvCount: this.hiddenProductionEnvCount });
+      if (this.listShape === "bare_envs") return json(200, { envs: rows });
+      return json(200, { envs: rows, pagination: { count: rows.length, next: this.paginationNext, prev: null } });
     }
     if (method === "POST" && m[1] === "10" && url.searchParams.get("upsert") === "true") {
       this.wrote = true;
       const body = JSON.parse(String(init.body)) as { key: string; value: string; type: string; target: string[] };
+      this.upserts.push(body as unknown as Record<string, unknown>);
+      if (this.refuseUpsert !== null) return json(this.refuseUpsert.status, { error: { code: this.refuseUpsert.code, message: `avvist verdi ${body.value}` } });
+      if (this.failedOnUpsert !== null) return json(201, { created: [], failed: this.failedOnUpsert });
+      if (this.rawUpsertBody !== undefined) return json(201, this.rawUpsertBody);
       const target = this.keepFirstTargetOnly ? body.target.slice(0, 1) : body.target;
-      const type = this.storeAsPlain ? "plain" : body.type;
+      const type = this.storeAsType ?? (this.storeAsPlain ? "plain" : body.type);
       let created: FakeEnvVar;
       if (this.ignoreUpsert) {
         created = { id: `env-${(this.seq += 1)}`, key: body.key, value: body.value, type, target, updatedAt: this.stamp() };
@@ -356,7 +393,8 @@ export class FakeVercel {
         const index = this.envs.findIndex((e) => e.key === this.dropOtherOnUpsert);
         if (index >= 0) this.envs.splice(index, 1);
       }
-      return json(201, { created: { id: created.id, key: created.key } });
+      // `failed` er et PÅKREVD felt i 201-svaret (OpenAPI `createProjectEnv`): tom liste = alt gikk bra.
+      return json(201, { created: { id: created.id, key: created.key }, failed: [] });
     }
     return json(404, { error: { code: `fake_vercel_unhandled ${method} ${url.pathname}${url.search}` } });
   }

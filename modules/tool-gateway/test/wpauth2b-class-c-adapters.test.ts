@@ -447,7 +447,8 @@ describe("github.comment_on_issue + github.get_issue_comment (AUTH2b) mot den ek
 describe("vercel.upsert_env (AUTH2b) mot den ekte VercelTransport", () => {
   const VALUE = "verdi-som-aldri-skal-i-bevis";
   const U = { project: "prj_synthetic", key: "NEW_KEY", value: VALUE };
-  const ENV_GET = "GET /v9/projects/prj_synthetic/env";
+  // Fiksrunde 3 (M1): listen leses fra `GET /v10/projects/{id}/env` (den dokumenterte `filterProjectEnvs`), og en hemmelighet sendes som `sensitive` (write-only), ikke `encrypted` (lesbar Config).
+  const ENV_GET = "GET /v10/projects/prj_synthetic/env";
   const ENV_POST = "POST /v10/projects/prj_synthetic/env?upsert=true";
 
   it("enforce: liste før, upsert, liste etter; verifisert (nøkkelen finnes med alle mål, ingen annen nøkkel rørt), men verdien er `unobservable` (coverage.complete=false) og står aldri i bevis, selv om leverandøren returnerer verdier i listen", async () => {
@@ -456,14 +457,15 @@ describe("vercel.upsert_env (AUTH2b) mot den ekte VercelTransport", () => {
     const key = "auth2b-vercel-1";
     expect(await r.run("vercel", "upsert_env", U, key)).toMatchObject({ ok: true });
     expect(vercel.requests).toEqual([ENV_GET, ENV_POST, ENV_GET]);
-    expect(vercel.envs.find((e) => e.key === "NEW_KEY")).toMatchObject({ value: VALUE, type: "encrypted", target: ["production", "preview", "development"] });
+    expect(vercel.envs.find((e) => e.key === "NEW_KEY")).toMatchObject({ value: VALUE, type: "sensitive", target: ["production", "preview", "development"] });
+    expect(vercel.upserts).toEqual([{ key: "NEW_KEY", value: VALUE, type: "sensitive", target: ["production", "preview", "development"] }]);
     expect(await ledger(key)).toMatchObject({ status: "succeeded", postcondition_reason: null });
     const block = await lastClassC(w);
     expect(block).toMatchObject({
       mode: "enforce", adapter: "vercel.upsert_env", verdict: "verified", violations: [], unobservable: ["value"], coverage: { complete: false, unobservable: ["value"] },
       preflight: { outcome: "passed", warnings: [], reads: [{ id: "env", ok: true }] },
       before: { state: { key: { present: false, targets: [], covers_requested: false, type_class: "none", updated_at: null }, others: { count: 2 } } },
-      after: { state: { key: { present: true, targets: ["development", "preview", "production"], covers_requested: true, type_class: "protected" }, others: { count: 2 } } },
+      after: { state: { key: { present: true, targets: ["development", "preview", "production"], covers_requested: true, type_class: "write_only" }, others: { count: 2 } } },
       rollback: { kind: "manual", steps: [] }
     });
     expect(block["before"].state.others.digest).toEqual(block["after"].state.others.digest);
@@ -514,9 +516,62 @@ describe("vercel.upsert_env (AUTH2b) mot den ekte VercelTransport", () => {
     const key = "auth2b-vercel-plain";
     expect(await r.run("vercel", "upsert_env", U, key)).toEqual({ ok: false, reason: "postcondition_mismatch" });
     expect(await ledger(key)).toMatchObject({ status: "unverified", postcondition_reason: "postcondition_mismatch" });
-    expect(await lastClassC(w)).toMatchObject({ verdict: "mismatch", violations: [{ path: "key.type_class", rule: "expected_equals", expected: "protected", actual: "plain" }], after: { state: { key: { type_class: "plain" } } } });
+    expect(await lastClassC(w)).toMatchObject({ verdict: "mismatch", violations: [{ path: "key.type_class", rule: "expected_equals", expected: "write_only", actual: "readable" }], after: { state: { key: { type_class: "readable" } } } });
     expect(vercel.envs.find((e) => e.key === "NEW_KEY")).toMatchObject({ type: "plain" });
     expect(await r.run("vercel", "upsert_env", { ...U, key: "NEW_PLAIN_KEY", sensitive: false })).toMatchObject({ ok: true });
+  });
+
+  it("M1: leverandøren lagrer `encrypted` (lesbar Config) selv om en hemmelighet ble bedt: mismatch (aldri «beskyttet»), også når leverandøren oppgir `visibility`; `sensitive: false` gir `encrypted`/`config` som verified", async () => {
+    vercel.storeAsType = "encrypted";
+    vercel.withVisibility = true;
+    const r = rig("enforce");
+    const w = await mark();
+    const key = "auth2b-vercel-encrypted";
+    expect(await r.run("vercel", "upsert_env", U, key)).toEqual({ ok: false, reason: "postcondition_mismatch" });
+    expect(await ledger(key)).toMatchObject({ status: "unverified", postcondition_reason: "postcondition_mismatch" });
+    expect(await lastClassC(w)).toMatchObject({
+      verdict: "mismatch", violations: [{ path: "key.type_class", rule: "expected_equals", expected: "write_only", actual: "readable" }],
+      after: { state: { key: { type_class: "readable" } }, context: { types: ["encrypted"], visibilities: ["config"] } }
+    });
+    const w2 = await mark();
+    expect(await r.run("vercel", "upsert_env", { ...U, key: "NEW_CONFIG_KEY", sensitive: false })).toMatchObject({ ok: true });
+    expect(await lastClassC(w2)).toMatchObject({ verdict: "verified", after: { state: { key: { type_class: "readable" } } } });
+    expect(vercel.upserts.map((b) => b["type"])).toEqual(["sensitive", "plain"]); // typen som SENDES følger `sensitive`; det er leverandørens svar (`encrypted`) som feller verdiktet
+  });
+
+  it("M1: en `sensitive`-skriving som leverandøren lagrer som `sensitive`/`secret` med `visibility: secret` er verified (write-only), og listeformene array og `{envs, hiddenProductionEnvCount: 0}` gir samme verdikt", async () => {
+    vercel.withVisibility = true;
+    for (const shape of ["envs_pagination", "array", "envs_hidden"] as const) {
+      vercel.listShape = shape;
+      const w = await mark();
+      expect(await rig("enforce").run("vercel", "upsert_env", { ...U, key: `KEY_${shape.toUpperCase()}` })).toMatchObject({ ok: true }); // verktøyets skjema krever store bokstaver i nøkkelen
+      expect(await lastClassC(w), shape).toMatchObject({ verdict: "verified", after: { state: { key: { type_class: "write_only" } }, context: { types: ["sensitive"], visibilities: ["secret"] } } });
+    }
+  });
+
+  it("M1 (L2): en delvis liste (pagination.next ulik null) blokkerer FØR noe skrives (ingen POST, ingen ledger-rad); observe lar skrivingen gå og noterer «ville blokkert»", async () => {
+    vercel.paginationNext = 1_700_000_000_000;
+    const r = rig("enforce");
+    const key = "auth2b-vercel-partial";
+    expect(await r.run("vercel", "upsert_env", U, key)).toEqual({ ok: false, reason: "class_c_preflight_invalid:env_list_partial" });
+    expect(vercel.requests).toEqual([ENV_GET]);
+    expect(await ledger(key)).toBeUndefined();
+    const w = await mark();
+    expect(await rig("observe").run("vercel", "upsert_env", U, "auth2b-vercel-partial-observe")).toMatchObject({ ok: true });
+    expect((await lastClassC(w))["would_block"]).toEqual(expect.arrayContaining(["preflight:preflight_invalid:env_list_partial"]));
+  });
+
+  it("M1 (L1): `failed[]` i 201-svaret er en FEIL med kode og mål (ledger `failed`, ingen etterlesing), og verken meldingen, verdien eller leverandørens fritekst står i svaret, ledgeren eller auditen", async () => {
+    vercel.failedOnUpsert = [{ error: { code: "ENV_CONFLICT", message: `kan ikke lagre ${VALUE}`, target: ["production"], value: VALUE } }];
+    const r = rig("enforce");
+    const w = await mark();
+    const key = "auth2b-vercel-failed";
+    const res = await r.run("vercel", "upsert_env", U, key);
+    expect(res).toEqual({ ok: false, reason: "tool_failed:vercel_upsert_failed:ENV_CONFLICT:production" });
+    expect(vercel.requests).toEqual([ENV_GET, ENV_POST]); // ingen etterlesing etter en feilet skriving
+    expect(await ledger(key)).toMatchObject({ status: "failed" });
+    const text = JSON.stringify(res) + JSON.stringify(await auditSince(w)) + (await stored(key));
+    for (const forbidden of [VALUE, "kan ikke lagre"]) expect(text, forbidden).not.toContain(forbidden);
   });
 
   it("F3 (B-F3b + A-I1): upsert på en EKSISTERENDE nøkkel der leverandøren ikke flytter endringstidspunktet (en vellykket no-op) er ikke bevist: mismatch på key.updated_at; flyttes det, er det verified", async () => {
@@ -536,7 +591,7 @@ describe("vercel.upsert_env (AUTH2b) mot den ekte VercelTransport", () => {
     const r = rig("enforce");
     const key = "auth2b-vercel-404";
     expect(await r.run("vercel", "upsert_env", { ...U, project: "prj_ukjent" }, key)).toEqual({ ok: false, reason: "class_c_target_not_found:env" });
-    expect(vercel.requests).toEqual(["GET /v9/projects/prj_ukjent/env"]);
+    expect(vercel.requests).toEqual(["GET /v10/projects/prj_ukjent/env"]);
     expect(await ledger(key)).toBeUndefined();
     vercel.requests.length = 0;
     expect((await r.run("vercel", "upsert_env", { ...U, target: ["staging"] })).ok).toBe(false);

@@ -229,14 +229,14 @@ export function firstWaveTools(
       output_trust: "untrusted", transport: transport("vercel")
     },
     {
-      tool_id: "vercel", action: "list_env", description: "List miljøvariabel-NØKLER for et prosjekt (GET /v9/projects/{id}/env) - verdier returneres aldri",
+      tool_id: "vercel", action: "list_env", description: "List miljøvariabel-NØKLER, typer og mål for et prosjekt (GET /v10/projects/{id}/env) - transporten leser aldri verdier (policy), selv om Vercel sender dem i listesvaret; `partial: true` betyr en delvis liste",
       input_schema: record({ project: z.string().min(1).max(200) }), capability_class: "A", scopes: ["env:read"],
       reversible: true, rollback_procedure: "ingen (lesing)", idempotent_external: true,
       timeout_ms: 10_000, rate_limit_per_minute: 20, credential_ref: "JARVIS_VERCEL_TOKEN",
       output_trust: "untrusted", transport: transport("vercel")
     },
     {
-      tool_id: "vercel", action: "upsert_env", description: "Opprett/oppdater en miljøvariabel for et prosjekt (POST /v10/projects/{id}/env?upsert=true) - virker ved neste bygg",
+      tool_id: "vercel", action: "upsert_env", description: "Opprett/oppdater en miljøvariabel for et prosjekt (POST /v10/projects/{id}/env?upsert=true) - virker ved neste bygg. Standard lagres verdien som Secret (`type: sensitive`, write-only); `sensitive: false` lagrer en lesbar `plain` Config-verdi",
       input_schema: record({
         project: z.string().min(1).max(200), key: z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/), value: z.string().max(65_536),
         target: z.array(z.enum(["production", "preview", "development"])).min(1).optional(), sensitive: z.boolean().optional()
