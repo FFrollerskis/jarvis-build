@@ -54,21 +54,24 @@ describe(`programindeksen mot repoet (modus: ${run.mode.mode})`, () => {
   });
 
   it("skanningen leser faktisk repoet (en feil rot ville gitt null funn og null dekning): gulv fra første fyll", () => {
-    expect(run.counts.tables_total).toBeGreaterThanOrEqual(182);
-    expect(run.counts.migrations_total).toBeGreaterThanOrEqual(121);
-    expect(run.counts.workspace_dirs).toBeGreaterThanOrEqual(37);
+    // Gulvene er løftet til tallene i treet etter WP-ADOPT1b (PGA-ENFORCE, fiksrunde 1, flettet med MC6a): 215 tabeller, 143 migrasjoner, 40 kataloger, 10 tjenester, 82 komponenter, 28 hendelsestyper.
+    // De løftes i SAMME commit som en bevisst økning (og aldri senkes uten en navngitt beslutning): ellers kan eierskap forsvinne uten at noen test blir rød i report-modus.
+    expect(run.counts.tables_total).toBeGreaterThanOrEqual(215);
+    expect(run.counts.migrations_total).toBeGreaterThanOrEqual(143);
+    expect(run.counts.workspace_dirs).toBeGreaterThanOrEqual(40);
     expect(run.counts.services_total).toBeGreaterThanOrEqual(10);
-    expect(run.counts.components_total).toBeGreaterThanOrEqual(76);
+    expect(run.counts.components_total).toBeGreaterThanOrEqual(82);
     expect(run.counts.event_types).toBeGreaterThanOrEqual(28);
   });
 
   it("eierskapet kan ikke krympe stille, heller ikke i report-modus (fiks 1, M5/D8): gulv for EIDE tabeller, krevde migrasjoner, eide tjenester og dekkede kataloger fra første fyll", () => {
     // `table_orphan` og `migration_unclaimed` er nye funn og feiler ikke i report-modus (report først: parallelle pakker skal få legge til tabeller før eieren er ført). Men en eier som FJERNES fra en skjerv
     // er en regresjon mot første fyll: gulvene under teller bare det som allerede var eid, så nye, uføre tabeller aldri feller dem. Øker tallene bevisst, løftes gulvene i samme commit.
-    expect(run.counts.tables_owned).toBeGreaterThanOrEqual(182);
-    expect(run.counts.migrations_claimed).toBeGreaterThanOrEqual(121);
+    // Løftet i WP-ADOPT1b (fiksrunde 1): etter PGA-ENFORCE har hver tabell, migrasjon og katalog en eier (0 funn), og tallene under er målt i det flettede treet.
+    expect(run.counts.tables_owned).toBeGreaterThanOrEqual(215);
+    expect(run.counts.migrations_claimed).toBeGreaterThanOrEqual(143);
     expect(run.counts.services_owned).toBeGreaterThanOrEqual(10);
-    expect(run.counts.workspace_dirs_covered).toBeGreaterThanOrEqual(37);
+    expect(run.counts.workspace_dirs_covered).toBeGreaterThanOrEqual(40);
   });
 
   it("indeksen er deterministisk: samme digest uansett lesrekkefølge", () => {

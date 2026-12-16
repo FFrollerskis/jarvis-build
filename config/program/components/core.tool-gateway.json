@@ -31,6 +31,9 @@
       "capabilities",
       "github_rate_limit_state",
       "personal_action_journal",
+      "platform_rotation_policy",
+      "platform_secret_audit",
+      "platform_secret_registry",
       "provider_verification_events",
       "provider_verifications",
       "scheduler_state",
@@ -57,6 +60,10 @@
       "073_operational_retention.sql",
       "125_personal_action_journal.sql",
       "144_personal_action_reconcile.sql",
+      "153_tool_executions_request_digest.sql",
+      "154_tool_executions_reconcile.sql",
+      "172_platform_secret_registry.sql",
+      "173_platform_secret_audit.sql",
       "174_secret_refs.sql",
       "175_service_connections.sql",
       "176_provider_verifications.sql"
@@ -133,11 +140,8 @@
     },
     {
       "wp": "WP-T1",
-      "note": "Idempotens-digest og ledger-avstemming i gatewayen; migrasjon 153-154 er tildelt.",
-      "reserved_migrations": [
-        "153",
-        "154"
-      ]
+      "note": "Forespørsels-digest og ledger-avstemming i gatewayen (D-489): migrasjon 153-154 er brukt; flaggene JARVIS_TOOL_REQUEST_DIGEST og JARVIS_TOOL_LEDGER_RECONCILE er AV (DORMANT), alt NOT VERIFIED på NAS og mot ekte kallere.",
+      "reserved_migrations": []
     }
   ],
   "notes": [
