@@ -11,6 +11,9 @@
  *  3. deltakernes `finish` kjøres best effort (f.eks. `sink.close()`), i registreringsrekkefølge, først når ALLE er ferdige eller har gitt opp,
  *  4. signalet sendes på nytt NØYAKTIG ÉN gang (`proc.kill(proc.pid, signal)`), slik at standard avslutning (og exit-status) er uendret. Kaster `kill`, loggføres det (deltakernes `onKillFailed`) og prosessen avsluttes direkte med standard
  *     signal-exitkode (128 + signalnummer: 143/130), slik at en mislykket `kill` aldri gjør at prosessen ignorerer SIGTERM for alltid (lytteren er allerede fjernet).
+ *  5. (fiksrunde 2, delta-review A-F1) etter en VELLYKKET `kill` settes en `unref`'d reserve: er prosessen fortsatt i live `EXIT_FALLBACK_MS` (1500 ms) etterpå, avsluttes den med samme signal-exitkode (143/130). Er node PID 1 (Docker uten `init`),
+ *     leverer kjernen ikke et signal uten behandler til prosessen, så signalet i punkt 4 har INGEN effekt og `docker stop` ventet ut sin frist (10 s) og tok prosessen med SIGKILL (137) mens den fortsatt betjente forespørsler med lukket journal.
+ *     Avslutter signalet prosessen (normalt tilfelle), er prosessen borte lenge før reserven og den utløses aldri; den holder heller aldri prosessen i live (`unref`).
  * INGENTING her kaster ut av løftekjeden (en ubehandlet avvisning ved nedstenging). Med KUN én deltaker er oppførselen den samme som før (utskriving, `finish`, ett signal på nytt) - se differensialtesten i `wph3-signal-drain.test.ts`.
  *
  * KOORDINATOREN ER IKKE ET SIGNAL-RAMMEVERK: den kjenner bare to signaler, ingen prioriteter og ingen avhengigheter mellom deltakere. Den som trenger rekkefølge mellom to deltakere må gjøre det inne i én deltaker.
@@ -31,6 +34,10 @@ export interface SignalDrainParticipant {
 }
 
 const SIGNALS: readonly NodeJS.Signals[] = ["SIGTERM", "SIGINT"];
+/** Hvor lenge etter et vellykket `kill` koordinatoren venter før den avslutter prosessen selv (A-F1, node som PID 1). Kort nok til å rekke `docker stop` sin standardfrist på 10 s, lang nok til at et signal som virker alltid vinner. */
+const EXIT_FALLBACK_MS = 1_500;
+/** Standard signal-exitkode (128 + signalnummer): SIGINT 130, SIGTERM 143. */
+const exitCodeFor = (signal: NodeJS.Signals): number => (signal === "SIGINT" ? 130 : 143);
 /** Nøkkelen koordinatoren ligger under på prosessobjektet. `Symbol.for` = delt selv mellom to innlastede kopier av modulen. Versjonen i navnet skiller mulige fremtidige former. */
 const COORDINATOR_KEY = Symbol.for("jarvis.signal-drain.v1");
 
@@ -99,8 +106,10 @@ async function shutDown(proc: SignalDrainProc, signal: NodeJS.Signals, participa
       participant.finish?.();
     } catch { /* finish er best-effort */ }
   }
+  let killed = false;
   try {
     proc.kill(proc.pid, signal); // standard avslutning (uendret exit-status) nå som alle deltakerne er forsøkt
+    killed = true;
   } catch (err) {
     for (const participant of participants) {
       try {
@@ -108,9 +117,22 @@ async function shutDown(proc: SignalDrainProc, signal: NodeJS.Signals, participa
       } catch { /* logging er best-effort */ }
     }
     try {
-      proc.exit?.(signal === "SIGINT" ? 130 : 143);
+      proc.exit?.(exitCodeFor(signal));
     } catch { /* ingenting mer å gjøre */ }
   }
+  if (killed) scheduleExitFallback(proc, signal);
+}
+
+/** A-F1: reserve for en node-prosess som er PID 1 (signalet over har da ingen effekt). `unref`'d og best effort: kaster aldri, holder aldri prosessen i live, og utløses aldri hvis signalet avsluttet prosessen. */
+function scheduleExitFallback(proc: SignalDrainProc, signal: NodeJS.Signals): void {
+  try {
+    const timer = setTimeout(() => {
+      try {
+        proc.exit?.(exitCodeFor(signal));
+      } catch { /* ingenting mer å gjøre */ }
+    }, EXIT_FALLBACK_MS);
+    timer.unref?.();
+  } catch { /* reserven er best effort */ }
 }
 
 function create(proc: SignalDrainProc): Coordinator {

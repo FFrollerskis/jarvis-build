@@ -4,7 +4,8 @@ import { installPolicyAuditDrain, registerSignalDrain, type SignalDrainParticipa
 
 /**
  * WP-H3 fiksrunde 1 (review A-M1, D1): den delte nedstengingskoordinatoren. Her med injisert prosessobjekt (EventEmitter) og EKTE tid for de tidsbestemte tilfellene (400 ms / 5 ms); den ekte prosessen med ekte signaler er
- * `apps/api/test/wph3-sigterm-real-process.test.ts`. Differensialtesten nederst viser at oppførselen med KUN policy-journalen (registeret AV) er uendret fra main.
+ * `apps/api/test/wph3-sigterm-real-process.test.ts`. Differensialtesten nederst viser at oppførselen med KUN policy-journalen (registeret AV) er uendret fra main - med ett bevisst unntak fra fiksrunde 2 (A-F1): reserve-avslutningen 1500 ms etter et
+ * vellykket `kill`, som kun har noen effekt når signalet ikke avslutter prosessen (node som PID 1). Den er testet for seg i «A-F1»-blokken (differensialens scenarier har ikke `exit` når `kill` lykkes, så reserven kan ikke observeres der).
  */
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -197,6 +198,125 @@ describe("fristene: hver deltaker har sin egen, og journalens er avledet av det 
     expect(calls).toEqual(["rask:done"]);
     await vi.advanceTimersByTimeAsync(1);
     expect(calls).toEqual(["rask:done", "kill:4242:SIGTERM"]);
+  });
+});
+
+describe("A-F1 (fiksrunde 2): node som PID 1 - signalet som sendes på nytt har ingen effekt, så koordinatoren avslutter selv 1500 ms etter et vellykket kill (fake timere)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** Ferdig umiddelbart: `kill` kalles etter noen mikrotasks uten at klokken flytter seg. Egen frist 777 ms (kun for å kunne skille den fra reserven). */
+  const quick = (): SignalDrainParticipant => ({ name: "rask", deadlineMs: 777, drain: async () => undefined });
+
+  /** Alle `setTimeout`-kall (forsinkelse + timerobjekt) mens `body` kjører; den ekte globalen settes alltid tilbake FØR fake-timerne avinstalleres. */
+  async function recordTimers(body: () => Promise<void>): Promise<Array<{ delay: unknown; timer: { hasRef?: () => boolean } | undefined }>> {
+    const fake = globalThis.setTimeout;
+    const seen: Array<{ delay: unknown; timer: { hasRef?: () => boolean } | undefined }> = [];
+    globalThis.setTimeout = ((handler: never, delay?: number, ...args: never[]) => {
+      const timer = (fake as unknown as (...a: unknown[]) => unknown)(handler, delay, ...args);
+      seen.push({ delay, timer: timer as { hasRef?: () => boolean } | undefined });
+      return timer;
+    }) as unknown as typeof setTimeout;
+    try {
+      await body();
+    } finally {
+      globalThis.setTimeout = fake;
+    }
+    return seen;
+  }
+
+  it("SIGTERM: `kill` lykkes uten å avslutte prosessen (som PID 1) -> ingen avslutning før 1500 ms, så exit(143) NØYAKTIG én gang", async () => {
+    vi.useFakeTimers();
+    const { proc, calls } = fakeProc({ exit: true });
+    registerSignalDrain(quick(), { proc });
+    proc.emit("SIGTERM");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual(["kill:4242:SIGTERM"]);
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(calls).toEqual(["kill:4242:SIGTERM"]); // ikke før 1500 ms
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toEqual(["kill:4242:SIGTERM", "exit:143"]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toEqual(["kill:4242:SIGTERM", "exit:143"]); // aldri en andre avslutning
+  });
+
+  it("SIGINT: exit(130) etter 1500 ms, ikke før", async () => {
+    vi.useFakeTimers();
+    const { proc, calls } = fakeProc({ exit: true });
+    registerSignalDrain(quick(), { proc });
+    proc.emit("SIGINT");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(calls).toEqual(["kill:4242:SIGINT"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toEqual(["kill:4242:SIGINT", "exit:130"]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toEqual(["kill:4242:SIGINT", "exit:130"]);
+  });
+
+  it("fristen telles fra det VELLYKKEDE `kill`, ikke fra signalet: en deltaker som bruker hele sin frist (2000 ms) utsetter reserven tilsvarende (exit først ved 3500 ms)", async () => {
+    vi.useFakeTimers();
+    const { proc, calls } = fakeProc({ exit: true });
+    registerSignalDrain({ name: "henger", deadlineMs: 2_000, drain: () => new Promise(() => undefined) }, { proc });
+    proc.emit("SIGTERM");
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(calls).toEqual([]); // verken kill eller reserve før deltakerens frist er ute
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toEqual(["kill:4242:SIGTERM"]);
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(calls).toEqual(["kill:4242:SIGTERM"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toEqual(["kill:4242:SIGTERM", "exit:143"]);
+  });
+
+  it("`kill` som kaster: prosessen avsluttes direkte, ÉN gang (uendret), og reserven settes ikke i tillegg - ingen ny avslutning etter 1500 ms", async () => {
+    for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]] as const) {
+      vi.useFakeTimers();
+      const { proc, calls } = fakeProc({ killThrows: true, exit: true });
+      registerSignalDrain(quick(), { proc });
+      const timers = await recordTimers(async () => {
+        proc.emit(signal);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(calls).toEqual([`kill:4242:${signal}`, `exit:${code}`]);
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(calls).toEqual([`kill:4242:${signal}`, `exit:${code}`]);
+      expect(timers.filter((t) => t.delay === 1_500)).toHaveLength(0);
+      vi.useRealTimers();
+    }
+  });
+
+  it("reserven er `unref`'d (holder aldri prosessen i live) og finnes nøyaktig én gang; deltakerens egen frist er bevisst IKKE `unref`'d (kontroll av at `hasRef` måler noe)", async () => {
+    vi.useFakeTimers();
+    const { proc, calls } = fakeProc({ exit: true });
+    registerSignalDrain(quick(), { proc });
+    const timers = await recordTimers(async () => {
+      proc.emit("SIGTERM");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(calls).toEqual(["kill:4242:SIGTERM"]);
+    const fallback = timers.filter((t) => t.delay === 1_500);
+    expect(fallback).toHaveLength(1);
+    expect(typeof fallback[0]?.timer?.hasRef).toBe("function");
+    expect(fallback[0]?.timer?.hasRef?.()).toBe(false);
+    const deadline = timers.filter((t) => t.delay === 777);
+    expect(deadline).toHaveLength(1);
+    expect(deadline[0]?.timer?.hasRef?.()).toBe(true);
+  });
+
+  it("reserven er best effort: en `exit` som kaster, eller et prosessobjekt uten `exit`, er ikke en feil og gir ingen ny avslutning", async () => {
+    vi.useFakeTimers();
+    const throwing = fakeProc({ exit: true, exitThrows: true });
+    registerSignalDrain(quick(), { proc: throwing.proc });
+    throwing.proc.emit("SIGTERM");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1_500); // kaster ikke ut av timeren
+    expect(throwing.calls).toEqual(["kill:4242:SIGTERM", "exit:143"]);
+    const bare = fakeProc();
+    registerSignalDrain(quick(), { proc: bare.proc });
+    bare.proc.emit("SIGTERM");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(bare.calls).toEqual(["kill:4242:SIGTERM"]);
   });
 });
 
