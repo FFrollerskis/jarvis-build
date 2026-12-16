@@ -547,8 +547,9 @@ export function firstWaveTools(
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), as_of: z.string().optional() }),
       capability_class: "A", scopes: ["business.read"], reversible: true,
       rollback_procedure: "ingen (lesing)", idempotent_external: true,
+      // SECFIX1 fiksrunde 1 (F1): oppfølgingers tittel/neste handling fylles fra svar-sveipets avsenderhint og møtetranskripter (ekstern tekst).
       timeout_ms: 10_000, rate_limit_per_minute: 30, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("business")
+      output_trust: "untrusted", transport: transport("business")
     },
     {
       tool_id: "business", action: "read_metrics", description: "Les grunnleggende drifts-metrikker (åpne leads, aktive muligheter, pipeline-verdi, forfalte oppfoelginger)",
@@ -4313,8 +4314,9 @@ export function firstWaveTools(
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), company_id: z.string() }),
       capability_class: "A", scopes: ["business.read"], reversible: true,
       rollback_procedure: "ingen (lesing)", idempotent_external: true,
+      // SECFIX1 fiksrunde 1 (F1): returnerer aktivitetssammendrag (e-postemne/kalendertittel), åpne løkkers `reason` og oppfølgingers tittel - alle fylt fra ekstern tekst (se `external-text-fields.ts`).
       timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("business")
+      output_trust: "untrusted", transport: transport("business")
     },
     // WP-D2 (UA-3 «churn/product usage», JARVIS-045): churn-oversikt og kalibreringsrapport er ren LESING (klasse A). Oversikten viser selskapsnavn, score og signalene i klartekst -
     // aldri konto-/bruker-pseudonymer (de er ubetrodd innhold fra en webhook og trenger ikke nå modellen). Koblingen konto -> selskap er eierens valg (klasse B, bak bekreftelse).

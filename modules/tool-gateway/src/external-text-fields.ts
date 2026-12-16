@@ -49,13 +49,18 @@ export const EXTERNAL_TEXT_FIELDS: readonly ExternalTextField[] = [
   {
     field: "business_activities.summary",
     origin: "rått e-postemne/kalendertittel skrevet av synken (`business-event-sync.ts`), lagret uten rensing",
-    returned_by: ["business.read_company_timeline", "conversation_graph.read_identity_timeline"]
+    returned_by: ["business.read_company_timeline", "conversation_graph.read_identity_timeline", "business.get_customer_overview"]
+  },
+  {
+    field: "business_followups.title / next_action",
+    origin: "fylles av svar-sveipet (avsenderens visningsnavn i tittelen, `reply-sweep.ts`) og av møtetranskripter (utdrag av transkripttekst, `meetings.ts`)",
+    returned_by: ["business.list_overdue_followups", "business.get_customer_overview"]
   },
   {
     field: "business_open_loops.reason",
     origin: "bygges av støttesakens emne (`Ticket \"<emne>\" ...`) og andre kildetitler i `open-loop-service.ts`",
     returned_by: [
-      "business.list_open_loops", "business.read_open_loop", "business.get_attention_queue", "business.get_business_brief",
+      "business.list_open_loops", "business.read_open_loop", "business.get_attention_queue", "business.get_business_brief", "business.get_customer_overview",
       "conversation_graph.read_cross_channel_commitments", "conversation_graph.read_cross_channel_commitment_view", "conversation_graph.read_cross_channel_attention",
       "executive.get_attention_queue", "executive.get_attention_item", "situations.get_queue"
     ]

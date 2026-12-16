@@ -49,10 +49,20 @@ describe("L8: registeret over ekstern fritekst - ingen `internal` lesing returne
       "conversation_graph.read_cross_channel_commitments", "conversation_graph.read_cross_channel_commitment_view", "conversation_graph.read_cross_channel_attention",
       "executive.get_attention_queue", "executive.get_attention_item", "situations.get_queue", "finance_neonomics.list_bank_transactions",
       "finance_wallester.list_card_transactions", "finance_wallester.list_authorizations", "googleads.list_campaigns", "metaads.list_campaigns",
-      "support.get_ticket", "support.list_tickets", "support.search_tickets", "support.list_events"
+      "support.get_ticket", "support.list_tickets", "support.search_tickets", "support.list_events",
+      // fiksrunde 1 (F1): samlet kundebilde og forfalte oppfølginger returnerer begge eksterne tekstfelt
+      "business.get_customer_overview", "business.list_overdue_followups"
     ]) {
       expect(tools.has(key), key).toBe(true);
       expect(byKey.get(key)?.output_trust, key).toBe("untrusted");
+    }
+  });
+
+  it("fiksrunde 1 (F1): oppfølgingenes tittel og neste handling er registrert som eksternt tekstfelt (fylles fra svar-sveipets avsenderhint og møtetranskripter)", () => {
+    const followups = EXTERNAL_TEXT_FIELDS.find((f) => f.field === "business_followups.title / next_action");
+    expect(followups?.returned_by).toEqual(expect.arrayContaining(["business.get_customer_overview", "business.list_overdue_followups"]));
+    for (const field of ["business_activities.summary", "business_open_loops.reason"]) {
+      expect(EXTERNAL_TEXT_FIELDS.find((f) => f.field === field)?.returned_by, field).toContain("business.get_customer_overview");
     }
   });
 
