@@ -8,7 +8,7 @@ import {
   type MemoryExport
 } from "@jarvis/memory";
 import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
-import { memoryWorld, seedMemoryWorld, type MemoryWorld } from "./support/wph3-memory-world.ts";
+import { memoryWorld, seedMemoryWorld } from "./support/wph3-memory-world.ts";
 
 /**
  * WP-H3 (JARVIS-060): `MemoryJsonExporter` over EKTE Postgres som EKTE app-rolle (RLS gjelder). Beviser: stabil kontrakt (`contract_version`), alle seksjoner med proveniens og merkelapper (person, tenant, område, kilde, sesjon, `task_id: null`),
