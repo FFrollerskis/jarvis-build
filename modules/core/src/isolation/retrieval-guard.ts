@@ -295,13 +295,22 @@ const NUL = String.fromCharCode(0);
 /** Hvorfor en rapport ikke ble startet (F4): taket på utestående rapporter, på samtidige samlinger eller på samtidige rate-vinduer. Alltid en kode, aldri innhold. */
 type OverflowCode = "pending_cap_reached" | "bucket_cap_reached" | "window_cap_reached";
 
+/** Vindu for overløpslogging (F5): første linje per kode, og én oppsummering med antallet når vinduet utløper. Vaktens eget (ikke per organisasjon): overløp er en tilstand i vakten, ikke en organisasjons data. */
+interface OverflowWindow {
+  start: number;
+  total: number;
+  byCode: Partial<Record<OverflowCode, number>>;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
 /**
  * Tjenestenes inngang: `admit(rows, scope)` returnerer KUN de beviselig tilhørende radene og rapporterer resten. Rapporteringen er best-effort og strupet (F2):
  *  1. SAMLING PER KALL: brudd fra leddene i ett kall (samme organisasjon, inngang uten `#ledd`, sesjon og oppgave) holdes til kallet er stille (`coalesceMs`) eller `flushCalls()`/`drain()`, og sendes som ÉN rapport.
  *  2. RATE-GRENSE: per (organisasjon, inngang) per vindu føres de første `maxFullReportsPerWindow` rapportene fullt ut (det FØRSTE bruddet i et vindu alltid); resten telles og føres som ÉN oppsummering
  *     når vinduet utløper (eller ved `drain()`), uten enkeltrader.
  *  3. TAK (hard grense på minne og opprydding, F4): høyst `maxPending` utestående rapporter, `maxBuckets` samlede kall (nye nøkler over taket samles i én delt overløpsbøtte per (organisasjon, inngang) uten sesjon/oppgave;
- *     2 x taket er den absolutte grensen) og `maxWindows` rate-vinduer (et nytt vindu over taket hoppes over). Overløp telles (`overflowed`) og logges som en kode. Ingenting av dette endrer svaret eller blokkerer en lesing.
+ *     2 x taket er den absolutte grensen) og `maxWindows` rate-vinduer (et nytt vindu over taket hoppes over). Overløp telles (`overflowed`) og logges som koder: ÉN første linje per (vindu, kode) og ÉN oppsummering med antallet
+ *     når vinduet utløper (F5). Ingenting av dette endrer svaret eller blokkerer en lesing.
  *  4. INGEN RAPPORT GÅR TAPT VED AVSLUTNING (F3): (a) den FØRSTE konsolllinjen per (organisasjon, inngang) og vindu skrives synkront i `admit` (kun id-er og koder; revisjonsraden forblir samlet og asynkron),
  *     og (b) en vakt fra `forPool` melder seg (LAZY ved det første bruddet, ÉN gang per prosess) på den felles nedstengingsdrainen (`registerSignalDrain`), så ventende revisjonsrader og oppsummeringer skrives ved SIGTERM/SIGINT.
  *     `process.exit` uten signal gir ingen drain: da er den synkrone linjen sporet (revisjonsraden er best-effort).
@@ -324,7 +333,7 @@ export class RetrievalGuard {
   private readonly shutdownProc: SignalDrainProc | undefined;
   private violationTotal = 0;
   private overflowTotal = 0;
-  private overflowLogged: Record<OverflowCode, boolean> = { pending_cap_reached: false, bucket_cap_reached: false, window_cap_reached: false };
+  private overflowWindow: OverflowWindow | undefined;
   private lastEvictAt = Number.NEGATIVE_INFINITY;
   private shutdownTried = false;
   private leaveShutdown: (() => void) | undefined;
@@ -411,8 +420,9 @@ export class RetrievalGuard {
       if (w.timer !== undefined) clearTimeout(w.timer);
       this.windows.delete(key);
     }
+    // Overløpsvinduet avsluttes (og oppsummeres) synkront, FØR det ventes på sinken: en hengende sink skal ikke kunne holde oppsummeringen tilbake.
+    if (this.overflowWindow !== undefined) this.endOverflowWindow(this.overflowWindow);
     while (this.pending.size > 0) await Promise.allSettled([...this.pending]);
-    this.overflowLogged = { pending_cap_reached: false, bucket_cap_reached: false, window_cap_reached: false };
   }
 
   private collect(scope: RetrievalScope, violations: readonly RetrievalViolation[]): void {
@@ -553,12 +563,41 @@ export class RetrievalGuard {
     this.dispatch(w.scope, [], meta);
   }
 
-  /** Teller en rapport som ikke ble startet (aldri et innhold) og logger KODEN første gang per kode (til `drain()`); en logglinje per overløpt kall ville selv vært en flom. */
+  /**
+   * Teller en rapport som ikke ble startet (aldri et innhold). Overløpet logges ÉN gang per (vindu, kode) med en gang (første linje), og når vinduet utløper (timer, neste overløp i et nytt vindu eller `drain()`)
+   * skrives ÉN oppsummering med antallet (`overflowed_reports`, `by_code`): et pågående overløp er synlig uten at hvert overløpt kall skriver en linje (som selv ville vært en flom). Vinduet er vaktens (`windowMs`).
+   */
   private noteOverflow(code: OverflowCode): void {
     this.overflowTotal += 1;
-    if (this.overflowLogged[code]) return;
-    this.overflowLogged[code] = true;
-    console.error(JSON.stringify({ msg: "retrieval_violation_report_overflow", code, ...(code === "pending_cap_reached" ? { max_pending: this.maxPending } : {}) }));
+    const at = this.now();
+    let w = this.overflowWindow;
+    if (w !== undefined && at - w.start >= this.windowMs) {
+      this.endOverflowWindow(w);
+      w = undefined;
+    }
+    if (w === undefined) {
+      const opened: OverflowWindow = { start: at, total: 0, byCode: {}, timer: undefined };
+      opened.timer = setTimeout(() => {
+        if (this.overflowWindow === opened) this.endOverflowWindow(opened);
+      }, this.windowMs);
+      opened.timer.unref?.();
+      this.overflowWindow = opened;
+      w = opened;
+    }
+    w.total += 1;
+    const before = w.byCode[code] ?? 0;
+    w.byCode[code] = before + 1;
+    if (before === 0) {
+      const cap = code === "pending_cap_reached" ? { max_pending: this.maxPending } : code === "bucket_cap_reached" ? { max_buckets: this.maxBuckets } : { max_windows: this.maxWindows };
+      console.error(JSON.stringify({ msg: "retrieval_violation_report_overflow", code, ...cap }));
+    }
+  }
+
+  private endOverflowWindow(w: OverflowWindow): void {
+    if (w.timer !== undefined) clearTimeout(w.timer);
+    if (this.overflowWindow === w) this.overflowWindow = undefined;
+    if (w.total === 0) return;
+    console.error(JSON.stringify({ msg: "retrieval_violation_report_overflow_summary", overflowed_reports: w.total, by_code: { ...w.byCode }, window_ms: this.windowMs }));
   }
 
   private dispatch(scope: RetrievalScope, violations: readonly RetrievalViolation[], meta: RetrievalReportMeta): void {
