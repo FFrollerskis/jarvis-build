@@ -811,7 +811,8 @@ export function firstWaveTools(
       capability_class: "C", scopes: ["support.write", "mail.send"], reversible: false,
       rollback_procedure: "send en oppfølgende korreksjon - selve e-posten kan ikke kalles tilbake", idempotent_external: true,
       timeout_ms: 15_000, rate_limit_per_minute: 10, credential_ref: "JARVIS_EMAIL_TOKEN",
-      output_trust: "internal", transport: transport("support")
+      // WP-SECFIX1 (F1-3, L3 c): transporten nøster `email.send` (klasse D). En suveren eier får ALLOW for klasse D uten godkjenningsobjekt, så denne handlingen er klasse D i praksis og står ikke på noen modellflate.
+      output_trust: "internal", nests_class_d: true, transport: transport("support")
     },
     {
       // Untrusted ingestion-vei (Gmail-normalisert melding) - se

@@ -139,3 +139,16 @@ describe("L10 (F3-4): kortet bærer taint-grunnen når turen er tainted", () => 
     expect((res.output as { taint_note?: string }).taint_note).toBe("Bygger på ubetrodd innhold fra email.read_inbox, slack.read_channel_history");
   });
 });
+
+describe("L3 a (F1-3): support.reply er ikke lenger i chattens handlingsnivå", () => {
+  it("handlingsnivået har ingen support.reply, og modellen får TOOL_NOT_FOUND uten at porten eller gatewayen kalles", async () => {
+    expect(CHAT_ACT_TIER.some((g) => g.tool_id === "support" && g.action === "reply")).toBe(false);
+    expect(actMappings.some((m) => m.tool_id === "support" && m.action === "reply")).toBe(false);
+    const t = setup();
+    const res = await t.executor.execute(t.call("support__reply", { ticket_id: "t-1", to: "ekstern@example.test", subject: "Re", body: "hei", idempotency_key: "k" }), t.ctx());
+    expect(res.success).toBe(false);
+    expect(res.error_category).toBe("TOOL_NOT_FOUND");
+    expect(t.checks).toEqual([]);
+    expect(t.executed).toEqual([]);
+  });
+});
