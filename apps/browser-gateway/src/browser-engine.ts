@@ -31,6 +31,47 @@ export interface BrowserEngine {
 export const MAX_EXTRACTED_TEXT_CHARS = 200_000;
 export const NAVIGATION_TIMEOUT_MS = 15_000;
 export const MAX_CONCURRENT_CONTEXTS = 2;
+/**
+ * WP-SECFIX10 G4: total frist for ALT arbeid i en kontekst (opprettelse, navigasjon og selve handlingen, f.eks. `page.title()`).
+ * Under rutens 30 s-frist (`INVOKE_TIMEOUT_MS`), slik at motoren rydder FØR kalleren har fått 504. Uten den kan en side som
+ * låser hovedtråden etter `load` holde plassen for alltid og gi varig 429.
+ */
+export const WORK_DEADLINE_MS = 25_000;
+/** Øvre grense for `context.close()`: plassen frigis også når selve lukkingen henger. */
+export const CLOSE_DEADLINE_MS = 5_000;
+/** Øvre grense for helsesjekken (en ekte tom side). */
+export const HEALTH_DEADLINE_MS = 8_000;
+
+/** Arbeidet i en kontekst overskred fristen. Ingen intern tekst: kalleren får generisk 504. */
+export class BrowserDeadlineError extends Error {
+  constructor() {
+    super("browser_gateway_deadline");
+    this.name = "BrowserDeadlineError";
+  }
+}
+
+interface ContextSlot {
+  context: import("playwright").BrowserContext | undefined;
+  /** Satt når kallet er ferdig eller fristen er gått: en kontekst som lages senere lukkes av den som lager den. */
+  expired: boolean;
+}
+
+/** Race mot en frist. Et senere avslag fra `work` svelges (ingen uhåndtert rejection); tidtakeren ryddes alltid. */
+async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new BrowserDeadlineError()), ms);
+        timer.unref();
+      })
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    work.catch(() => undefined);
+  }
+}
 
 /** Gjenbrukt syntaktisk validering (ingen DNS) - `EgressBlockedError` ved brudd. */
 export function assertNavigableUrl(rawUrl: unknown): string {
@@ -44,6 +85,12 @@ export interface PlaywrightEngineOptions {
   sandbox?: boolean;
   /** Eksplisitt Chromium-binær (KUN tester/dev; produksjonsimaget bruker Playwrights egen). */
   executablePath?: string;
+  /** Testsøm: erstatter start av Chromium (en falsk nettleser). Produksjon bruker alltid Playwright. */
+  launchBrowser?: () => Promise<import("playwright").Browser>;
+  /** Total frist for arbeid i en kontekst (standard `WORK_DEADLINE_MS`). */
+  workDeadlineMs?: number;
+  /** Frist for `context.close()` (standard `CLOSE_DEADLINE_MS`). */
+  closeDeadlineMs?: number;
 }
 
 export class BrowserBusyError extends Error {
@@ -81,6 +128,9 @@ export class PlaywrightBrowserEngine implements BrowserEngine {
   private async browser(): Promise<import("playwright").Browser> {
     if (!this.browserPromise) {
       this.browserPromise = (async () => {
+        if (this.options.launchBrowser !== undefined) {
+          return this.options.launchBrowser();
+        }
         const { chromium } = await import("playwright");
         const browser = await chromium.launch({
           headless: true,
@@ -108,32 +158,52 @@ export class PlaywrightBrowserEngine implements BrowserEngine {
       throw new BrowserBusyError();
     }
     this.inFlight += 1;
-    let context: import("playwright").BrowserContext | undefined;
+    const slot: ContextSlot = { context: undefined, expired: false };
     try {
-      const browser = await this.browser();
-      context = await browser.newContext({ acceptDownloads: false, serviceWorkers: "block", permissions: [] });
-      // Lag 2: samme syntaktiske sjekk for HVER forespørsel (redirects, subressurser). Lag 3 (proxyen) er autoritativ.
-      await context.route("**/*", async (route) => {
-        try {
-          assertNavigableUrl(route.request().url());
-        } catch {
-          await route.abort("blockedbyclient");
-          return;
-        }
-        await route.continue();
-      });
-      const page = await context.newPage();
-      const response = await page.goto(safeUrl, { waitUntil: "load", timeout: NAVIGATION_TIMEOUT_MS });
-      // En avvisning fra egress-proxyen (intern adresse, redirect til metadata, DNS mot privat IP) er en FEIL -
-      // ikke en side som tilfeldigvis sier «forbidden».
-      if (response?.headers()[EGRESS_DENIED_HEADER] === "1") {
-        throw new EgressBlockedError("blocked_by_egress_proxy");
-      }
-      return await work(page);
+      // G4: ALT arbeid (kontekst, navigasjon, selve handlingen) har en frist. Utløper den, lukkes konteksten under og plassen frigis.
+      return await withDeadline(
+        (async () => {
+          const browser = await this.browser();
+          const context = await browser.newContext({ acceptDownloads: false, serviceWorkers: "block", permissions: [] });
+          slot.context = context;
+          if (slot.expired) {
+            // Fristen gikk ut mens konteksten ble laget: den er allerede «oppgitt», så lukk den her i stedet for å lekke den.
+            await this.closeBounded(context);
+            throw new BrowserDeadlineError();
+          }
+          // Lag 2: samme syntaktiske sjekk for HVER forespørsel (redirects, subressurser). Lag 3 (proxyen) er autoritativ.
+          await context.route("**/*", async (route) => {
+            try {
+              assertNavigableUrl(route.request().url());
+            } catch {
+              await route.abort("blockedbyclient");
+              return;
+            }
+            await route.continue();
+          });
+          const page = await context.newPage();
+          const response = await page.goto(safeUrl, { waitUntil: "load", timeout: NAVIGATION_TIMEOUT_MS });
+          // En avvisning fra egress-proxyen (intern adresse, redirect til metadata, DNS mot privat IP) er en FEIL -
+          // ikke en side som tilfeldigvis sier «forbidden».
+          if (response?.headers()[EGRESS_DENIED_HEADER] === "1") {
+            throw new EgressBlockedError("blocked_by_egress_proxy");
+          }
+          return await work(page);
+        })(),
+        this.options.workDeadlineMs ?? WORK_DEADLINE_MS
+      );
     } finally {
+      slot.expired = true;
+      if (slot.context !== undefined) {
+        await this.closeBounded(slot.context);
+      }
       this.inFlight -= 1;
-      await context?.close().catch(() => undefined);
     }
+  }
+
+  /** `context.close()` med frist: en hengende lukking skal ikke holde plassen (eller kallet) for alltid. */
+  private async closeBounded(context: import("playwright").BrowserContext): Promise<void> {
+    await withDeadline(context.close(), this.options.closeDeadlineMs ?? CLOSE_DEADLINE_MS).catch(() => undefined);
   }
 
   async navigate(url: string): Promise<{ url: string; title: string }> {
@@ -149,17 +219,30 @@ export class PlaywrightBrowserEngine implements BrowserEngine {
   }
 
   async healthCheck(): Promise<boolean> {
-    let context: import("playwright").BrowserContext | undefined;
+    const slot: ContextSlot = { context: undefined, expired: false };
     try {
-      const browser = await this.browser();
-      context = await browser.newContext();
-      const page = await context.newPage();
-      await page.goto("about:blank", { timeout: 5_000 });
-      return true;
+      return await withDeadline(
+        (async () => {
+          const browser = await this.browser();
+          const context = await browser.newContext();
+          slot.context = context;
+          if (slot.expired) {
+            await this.closeBounded(context);
+            return false;
+          }
+          const page = await context.newPage();
+          await page.goto("about:blank", { timeout: 5_000 });
+          return true;
+        })(),
+        Math.min(this.options.workDeadlineMs ?? WORK_DEADLINE_MS, HEALTH_DEADLINE_MS)
+      );
     } catch {
       return false;
     } finally {
-      await context?.close().catch(() => undefined);
+      slot.expired = true;
+      if (slot.context !== undefined) {
+        await this.closeBounded(slot.context);
+      }
     }
   }
 
