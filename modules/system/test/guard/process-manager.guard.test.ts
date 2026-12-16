@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -161,6 +161,34 @@ describe("ProcessManager: loggfilene", () => {
     }
     expect(uncaught.map((error) => (error as { code?: string }).code ?? String(error))).toEqual([]);
   }, 120_000);
+
+  it("stop() lukker begge loggfilene (ingen filbeskrivelse lekker per generasjon), og en ny stop() på en stoppet prosess er trygg", async () => {
+    const p = probe("fd-hygiene", "idle-probe.mjs", [], { readiness: IDLE });
+    // Filbeskrivelsene til testløperen selv (Linux, som resten av harnessen): hvilke av dem peker på denne prosessens to loggfiler?
+    const openLogFiles = (): string[] =>
+      readdirSync("/proc/self/fd")
+        .map((fd) => {
+          try {
+            return readlinkSync(`/proc/self/fd/${fd}`);
+          } catch {
+            return "";
+          }
+        })
+        .filter((target) => target === realpathSync(p.logFile) || target === realpathSync(p.stderrFile))
+        .sort();
+    // Strømmen er ferdig (`finish`, alt på disk) før selve lukkingen av filen er det (`close`, asynkront), så «lukket» avventes med tak.
+    const closed = (label: string): Promise<true> => until(label, () => (openLogFiles().length === 0 ? true : undefined), 3_000, 20);
+    const open = (label: string): Promise<true> => until(label, () => (openLogFiles().length === 2 ? true : undefined), 3_000, 20);
+    await p.start();
+    await open("log_files_open_while_running");
+    await p.stop();
+    await closed("log_files_closed_after_stop");
+    await expect(p.stop()).resolves.toBeUndefined();
+    await p.restart();
+    await open("log_files_open_in_second_generation");
+    await p.stop();
+    await closed("log_files_closed_after_second_generation");
+  }, 60_000);
 
   it("flush() er trygg når ingen strøm finnes (før start og etter stopp)", async () => {
     const p = probe("flush-safe", "idle-probe.mjs", [], { readiness: IDLE });
