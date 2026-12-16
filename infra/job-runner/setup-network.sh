@@ -2,7 +2,8 @@
 # WP-C1 (D-32 port 9): oppretter (idempotent) det INTERNE jobbnettverket og verts-brannmurreglene som gjør nettverket deny-by-default.
 #
 #   sudo infra/job-runner/setup-network.sh            # opprett/verifiser (kalles også av jarvis-egress-proxy.service som ExecStartPre)
-#   sudo infra/job-runner/setup-network.sh --check    # KUN verifiser; endrer ingenting; exit 1 hvis noe mangler/avviker
+#   sudo infra/job-runner/setup-network.sh --check    # KUN verifiser; endrer ikke nettverk/brannmur; exit 1 hvis noe mangler/avviker.
+#                                                     # Skriver (når ALT holder) vaktfilen runner.network_guard_file, fjerner den ellers (N2).
 #
 # Alt leses fra policy-konfigen (JARVIS_JOB_RUNNER_CONFIG, standard /etc/jarvis/job-runner.json) - én kilde til sannhet:
 #   runner.network                       -> nettverksnavn
@@ -44,9 +45,11 @@ PARSED="$("$NODE_BIN" -e '
   if (!r || !p) { console.error("config mangler runner- eller egress_proxy-seksjon"); process.exit(1); }
   const cidr = (p.allowed_client_cidrs || [])[0];
   if (!r.network || !p.listen_host || !cidr) { console.error("config mangler runner.network, egress_proxy.listen_host eller allowed_client_cidrs"); process.exit(1); }
-  console.log([r.network, p.listen_host, p.listen_port || 3128, cidr].join(" "));
+  console.log([r.network, p.listen_host, p.listen_port || 3128, cidr, r.network_guard_file || "/run/jarvis-network-guard/job-network.ok"].join(" "));
 ' "$CONFIG")" || { echo "kunne ikke lese policy fra $CONFIG" >&2; exit 2; }
-read -r NETWORK GATEWAY PORT SUBNET <<<"$PARSED"
+read -r NETWORK GATEWAY PORT SUBNET GUARD_FILE <<<"$PARSED"
+[[ "$GUARD_FILE" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || { echo "ugyldig network_guard_file: $GUARD_FILE" >&2; exit 2; }
+case "$GUARD_FILE" in */|*/../*|*/./*|*/..|*/.) echo "ugyldig network_guard_file: $GUARD_FILE" >&2; exit 2 ;; esac
 [[ "$NETWORK" =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ ]] || { echo "ugyldig nettverksnavn: $NETWORK" >&2; exit 2; }
 case "$NETWORK" in host|bridge|none|default) echo "nettverket må være et dedikert jobbnettverk, ikke $NETWORK" >&2; exit 2 ;; esac
 [[ "$GATEWAY" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "ugyldig gateway/listen_host: $GATEWAY" >&2; exit 2; }
@@ -129,6 +132,36 @@ if command -v ip6tables >/dev/null 2>&1 && command -v ip6tables-restore >/dev/nu
 else
   echo "ADVARSEL: ip6tables/ip6tables-restore finnes ikke: IPv6 fra $BRIDGE mot verten er IKKE filtrert. Nettverket har ikke --ipv6 (J07 observerer IPv6 i containeren, forventet 0), men har verten IPv6 bør ip6tables installeres." >&2
 fi
+
+# --- 4. vaktfilen (SECFIX11 N2): et tidsstemplet bevis for at ALT over holdt akkurat nå. Runneren nekter jobber uten fersk fil (job_network_guard_stale). ---
+# Skrives KUN når alt holdt (FAILED=0), atomisk (tmp i samme katalog + mv), eid av root og ikke skrivbar for andre. Ved feil FJERNES en eksisterende fil, slik at
+# runneren slutter å akseptere jobber med en gang i stedet for å vente til filen eldes ut. Katalogen må være root-eid og ikke skrivbar for andre (ellers kunne
+# tjenestebrukeren byttet filen). `--check` endrer fortsatt ingenting ved nettverk eller brannmur; den eneste skrivingen er vaktfilen.
+GUARD_DIR="$(dirname "$GUARD_FILE")"
+guard_dir_ok() {
+  [ -d "$GUARD_DIR" ] && [ ! -L "$GUARD_DIR" ] || return 1
+  # «Eid av den som kjører scriptet»: scriptet nekter å kjøre uten root (id -u over), så i drift er dette uid 0.
+  [ "$(stat -c '%u' "$GUARD_DIR")" = "$EUID" ] || return 1
+  local mode; mode="$(stat -c '%a' "$GUARD_DIR")"
+  [ $(( 8#$mode & 8#022 )) -eq 0 ]
+}
+remove_guard() { rm -f -- "$GUARD_FILE" 2>/dev/null || true; }
+if [ "$FAILED" = "0" ]; then
+  if [ ! -e "$GUARD_DIR" ] && [ ! -L "$GUARD_DIR" ]; then mkdir -p -m 0755 -- "$GUARD_DIR" || fail "kunne ikke opprette $GUARD_DIR"; fi
+  if ! guard_dir_ok; then fail "$GUARD_DIR må være en katalog eid av root som ikke er skrivbar for andre (og ingen symlenke): vaktfilen skrives IKKE"; fi
+fi
+if [ "$FAILED" = "0" ]; then
+  GUARD_TMP="$(mktemp -- "$GUARD_DIR/.guard.XXXXXX")" || { fail "mktemp i $GUARD_DIR feilet"; GUARD_TMP=""; }
+  if [ -n "$GUARD_TMP" ]; then
+    if printf 'jarvis-job-network-guard v1 %s %s\n' "$(date +%s)" "$NETWORK" > "$GUARD_TMP" && chmod 0644 -- "$GUARD_TMP" && mv -f -- "$GUARD_TMP" "$GUARD_FILE"; then
+      ok "vaktfil skrevet: $GUARD_FILE"
+    else
+      rm -f -- "$GUARD_TMP" 2>/dev/null || true
+      fail "kunne ikke skrive vaktfilen $GUARD_FILE"
+    fi
+  fi
+fi
+if [ "$FAILED" != "0" ]; then remove_guard; fi
 
 if [ "$FAILED" = "0" ]; then echo "jobbnettverket er klart ($NETWORK, bridge $BRIDGE)"; exit 0; fi
 exit 1

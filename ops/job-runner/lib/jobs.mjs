@@ -41,6 +41,7 @@ export class JobManager {
    *   docker: import("./docker.mjs").DockerClient,
    *   git: import("./git.mjs").HostGit,
    *   credentials: import("./credentials.mjs").GitCredentialSource,
+   *   networkGuard: { assertFresh: () => Promise<void> },
    *   logger: ReturnType<typeof import("./log.mjs").createLogger>,
    *   now?: () => number,
    *   randomId?: () => string,
@@ -49,6 +50,9 @@ export class JobManager {
    */
   constructor(options) {
     if (!options.config) throw new ConfigError("runner_config_missing");
+    // SECFIX11 N2: vaktfilen er OBLIGATORISK (ingen bryter, ingen standard «av»): uten den kan ingen jobb opprettes.
+    if (!options.networkGuard) throw new ConfigError("network_guard_missing");
+    this.networkGuard = options.networkGuard;
     this.config = options.config;
     this.docker = options.docker;
     this.git = options.git;
@@ -213,6 +217,8 @@ export class JobManager {
     // Tokenet holdes i hemmelighetsregisteret så lenge forespørselen behandles (logg/feildetaljer redigeres uansett hvem som skriver) og frigjøres i `finally`.
     const releaseToken = req.gitToken !== undefined ? this.logger.registry.hold(req.gitToken) : () => undefined;
     try {
+      // N2: vaktfilen (ferskt, root-eid bevis for at HELE nettverks-/brannmuroppsettet bestod) FØR noe annet; så live-sjekken av nettverket.
+      await this.networkGuard.assertFresh();
       await this.docker.assertNetworkInternal(this.config.policy.network);
       // Credentialen hentes FØR noe opprettes: en manglende/ødelagt PAT eller et ugyldig token skal ikke etterlate en katalog og ikke starte et eneste git- eller docker-kall.
       const token = await this.obtainToken(req.repo, req.gitToken);

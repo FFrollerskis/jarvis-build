@@ -1,0 +1,15 @@
+# SECFIX11 N2 (L-2b): kjører jarvis-job-network-check.service jevnlig. Runnerens standardgrense for vaktfilens alder er 10 minutter
+# (runner.network_guard_max_age_s, 60..3600), så intervallet under holder filen fersk med god margin.
+# Installeres til /etc/systemd/system/ av infra/job-runner/install-host.sh. Aktiveres av eieren: `systemctl enable --now jarvis-job-network-check.timer`.
+[Unit]
+Description=Jarvis jobbnettverk: periodisk verifikasjon (SECFIX11)
+Documentation=https://github.com/FFrollerskis/jarvis-build/blob/main/docs/runbooks/JOB_RUNNER.md
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=2min
+AccuracySec=5s
+Unit=jarvis-job-network-check.service
+
+[Install]
+WantedBy=timers.target

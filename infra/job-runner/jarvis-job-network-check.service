@@ -1,0 +1,42 @@
+# SECFIX11 N2 (L-2b): periodisk verifikasjon av jobbnettverket + verts-brannmuren. Kjører `setup-network.sh --check` som root og skriver
+# (KUN når alt holder) vaktfilen /run/jarvis-network-guard/job-network.ok; feiler sjekken, fjernes filen. Job-runneren nekter nye jobber
+# (job_network_guard_stale) uten en fersk, root-eid vaktfil. Styres av jarvis-job-network-check.timer.
+# Installeres til /etc/systemd/system/ av infra/job-runner/install-host.sh.
+#
+# `--check` endrer verken Docker-nettverk eller brannmurregler; den eneste skrivingen er vaktfilen (se setup-network.sh).
+# Enheten kjører som root fordi docker/iptables krever det; derfor holdes herdingen modest, og den er IKKE verifisert på en ekte vert
+# (NOT VERIFIED: systemd-analyze security / en faktisk kjøring på NAS er eierens handling, se docs/runbooks/JOB_RUNNER.md).
+# ProtectSystem=full (ikke strict): iptables -w skriver /run/xtables.lock, og det må være mulig.
+[Unit]
+Description=Jarvis jobbnettverk: verifiser og skriv vaktfil (SECFIX11)
+Documentation=https://github.com/FFrollerskis/jarvis-build/blob/main/docs/runbooks/JOB_RUNNER.md
+After=docker.service jarvis-egress-proxy.service
+Wants=docker.service
+ConditionPathExists=/etc/jarvis/job-runner.json
+
+[Service]
+Type=oneshot
+Environment=JARVIS_JOB_RUNNER_CONFIG=/etc/jarvis/job-runner.json
+ExecStart=/opt/jarvis-job-runner/infra/job-runner/setup-network.sh --check
+# Katalogen overlever mellom kjøringene (ellers ville systemd fjernet vaktfilen når enheten er ferdig). Root-eid, ikke skrivbar for andre.
+RuntimeDirectory=jarvis-network-guard
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0022
+TimeoutStartSec=120
+LimitCORE=0
+
+# --- modest herding (root-oppgave: docker + iptables) ---
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
