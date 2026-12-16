@@ -231,7 +231,7 @@ Tabellen dekker ALLE 66 handlinger som sto `deferred` på main, pluss den nye `d
 | `comms.meeting_ingest_text` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:59`; K; ingen revisjon; fritekstavledet readback |
 | `contract.set_status` | `sibling_of_covered` | `covered` | `agreements/src/class-c-adapter.ts:13`, `tool-gateway/src/class-c-coverage.ts:61`; U, F, K |
 | `discord.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:62`; K; ingen lesing av levert melding; krever READ_MESSAGE_HISTORY |
-| `drive.create_folder` | `sibling_of_covered` | `covered` | `tool-gateway/src/class-c-adapter-drive.ts:267`, `tool-gateway/src/class-c-coverage.ts:64`; T, TA, U, K |
+| `drive.create_folder` | `sibling_of_covered` | `covered` | `tool-gateway/src/class-c-adapter-drive.ts:283`, `tool-gateway/src/class-c-coverage.ts:64`; T, TA, U, K |
 | `executive.record_evolution_decision` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:71`; AG |
 | `finance_neonomics.revoke_consent` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:78`; K; HARD_EXTERNAL_BLOCKER (pengedomene); NOT VERIFIED |
 | `finance_vipps.cancel_payment` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:79`; K; HARD_EXTERNAL_BLOCKER (betaling); NOT VERIFIED |
@@ -274,7 +274,7 @@ Tabellen dekker ALLE 66 handlinger som sto `deferred` på main, pluss den nye `d
 | `vercel.rollback_deployment` | `effect_not_observable` | `deferred` / `effect_not_observable` | `tool-gateway/src/class-c-coverage.ts:144`; K; som promote |
 | `vercel.upsert_env` | `effect_not_observable` | `covered` | `tool-gateway/src/class-c-adapter-vercel.ts:154`, `tool-gateway/src/class-c-coverage.ts:145`; T, U, K |
 | `whatsapp.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:146`; K; status kun via webhooks; GET NOT VERIFIED |
-| `drive.untrash` | `ny handling` | `covered` | `tool-gateway/src/class-c-adapter-drive.ts:298`, `tool-gateway/src/class-c-coverage.ts:149`; T, U, K |
+| `drive.untrash` | `ny handling` | `covered` | `tool-gateway/src/class-c-adapter-drive.ts:316`, `tool-gateway/src/class-c-coverage.ts:149`; T, U, K |
 
 ## 9. Flagg, utrulling og rollback
 

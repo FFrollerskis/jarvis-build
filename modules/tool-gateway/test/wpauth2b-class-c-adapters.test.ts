@@ -310,6 +310,85 @@ describe("delte stasjoner (fiksrunde 3, M2): supportsAllDrives=true på HVERT ka
   });
 });
 
+describe("kapabiliteter (fiksrunde 3, L7): trash/untrash stopper i preflight når leverandøren sier at brukeren ikke kan, og explicitlyTrashed vises i beviset", () => {
+  const LOCKED = { id: "locked-1", name: "last.txt", mimeType: "text/plain", parents: ["folder-a"] } as const;
+
+  it("emulatoren er ikke vakuøs: uten preflight svarer leverandøren 403 på en trash der canTrash er false, og en untrash der canUntrash er false; filen er uendret", async () => {
+    drive.put({ ...LOCKED, parents: [...LOCKED.parents], capabilities: { canTrash: false } });
+    const trash = await fetch("https://www.googleapis.com/drive/v3/files/locked-1?supportsAllDrives=true", { method: "PATCH", body: JSON.stringify({ trashed: true }) });
+    expect(trash.status).toBe(403);
+    expect(drive.files.get("locked-1")?.trashed).toBe(false);
+    drive.put({ id: "locked-2", name: "last2.txt", mimeType: "text/plain", parents: ["folder-a"], trashed: true, capabilities: { canUntrash: false } });
+    const untrash = await fetch("https://www.googleapis.com/drive/v3/files/locked-2?supportsAllDrives=true", { method: "PATCH", body: JSON.stringify({ trashed: false }) });
+    expect(untrash.status).toBe(403);
+    expect(drive.files.get("locked-2")?.trashed).toBe(true);
+  });
+
+  it("enforce: drive.trash av en fil med canTrash false blokkeres i preflight med egen kode: ingen PATCH sendes, ingen ledger-rad, filen er urørt", async () => {
+    drive.put({ ...LOCKED, parents: [...LOCKED.parents], capabilities: { canTrash: false } });
+    const r = rig("enforce");
+    const w = await mark();
+    const key = "auth2b-cap-trash";
+    drive.requests.length = 0;
+    expect(await r.run("drive", "trash", { file_id: "locked-1" }, key)).toEqual({ ok: false, reason: "class_c_preflight_invalid:capability_cannot_trash" });
+    expect(drive.requests.filter((q) => q.startsWith("PATCH"))).toEqual([]);
+    expect(drive.requests.some((q) => q.startsWith("GET /drive/v3/files/locked-1"))).toBe(true); // forhåndslesingen er gjort, og den ba om kapabilitetene
+    expect(drive.requests.find((q) => q.startsWith("GET /drive/v3/files/locked-1"))).toContain("capabilities");
+    expect(drive.files.get("locked-1")?.trashed).toBe(false);
+    expect(await ledger(key)).toBeUndefined();
+    expect(await lastClassC(w)).toMatchObject({ adapter: "drive.trash", preflight: { outcome: "blocked", reason: "preflight_invalid:capability_cannot_trash" } });
+  });
+
+  it("enforce: drive.untrash av en fil med canUntrash false blokkeres i preflight med egen kode (ikke trash sin); en fil som ikke ligger i papirkurven er fortsatt en no-op selv om canUntrash er false", async () => {
+    drive.put({ id: "locked-2", name: "last2.txt", mimeType: "text/plain", parents: ["folder-a"], trashed: true, capabilities: { canUntrash: false } });
+    drive.put({ id: "live-2", name: "levende.txt", mimeType: "text/plain", parents: ["folder-a"], capabilities: { canUntrash: false } });
+    const r = rig("enforce");
+    drive.requests.length = 0;
+    expect(await r.run("drive", "untrash", { file_id: "locked-2" }, "auth2b-cap-untrash")).toEqual({ ok: false, reason: "class_c_preflight_invalid:capability_cannot_untrash" });
+    expect(drive.requests.filter((q) => q.startsWith("PATCH"))).toEqual([]);
+    expect(drive.files.get("locked-2")?.trashed).toBe(true);
+    const w = await mark();
+    expect(await r.run("drive", "untrash", { file_id: "live-2" }, "auth2b-cap-untrash-noop")).toMatchObject({ ok: true });
+    expect(await lastClassC(w)).toMatchObject({ verdict: "verified", preflight: { warnings: ["not_trashed"] }, rollback: { kind: "none" } });
+  });
+
+  it("observe endrer aldri utfallet: kallet går til leverandøren (som svarer 403) og feiler som uten pipeline; beviset sier would_block med kapabilitetskoden. off gir ingen class_c-blokk og samme feil", async () => {
+    drive.put({ ...LOCKED, parents: [...LOCKED.parents], capabilities: { canTrash: false } });
+    const w = await mark();
+    drive.requests.length = 0;
+    const observed = await rig("observe").run("drive", "trash", { file_id: "locked-1" });
+    expect(observed.ok).toBe(false);
+    expect(drive.requests.filter((q) => q.startsWith("PATCH")).length).toBe(1); // observe stopper aldri: leverandøren fikk kallet
+    expect(drive.files.get("locked-1")?.trashed).toBe(false);
+    expect(((await lastClassC(w))["would_block"] as string[])).toContain("preflight:preflight_invalid:capability_cannot_trash");
+    const w2 = await mark();
+    drive.requests.length = 0;
+    const off = await rig("off").run("drive", "trash", { file_id: "locked-1" });
+    expect(off.ok).toBe(false);
+    expect(JSON.stringify(off)).not.toContain("capability_cannot_trash");
+    expect(drive.requests.filter((q) => q.startsWith("PATCH")).length).toBe(1);
+    expect((await auditSince(w2)).every((a) => a.payload["class_c"] === undefined)).toBe(true);
+  });
+
+  it("enforce: en fil der leverandøren ikke sier noe om kapabilitetene (eller sier true) går som før, og explicitlyTrashed og kapabilitetene vises kun i beviset: trash gir explicitly_trashed false før og true etter, state har ingen nye nøkler", async () => {
+    const r = rig("enforce");
+    const w = await mark();
+    expect(await r.run("drive", "trash", { file_id: "file-1" }, "auth2b-cap-ok")).toMatchObject({ ok: true });
+    const block = await lastClassC(w);
+    expect(block).toMatchObject({ verdict: "verified", violations: [], preflight: { outcome: "passed", warnings: [] }, before: { context: { explicitly_trashed: false } }, after: { context: { explicitly_trashed: true } } });
+    expect(Object.keys(block["before"].state).sort()).toEqual(["name", "parents", "trashed"]);
+    expect(JSON.stringify(block)).not.toContain("canTrash"); // selve kapabilitetene lagres ikke i beviset, kun beslutningen
+  });
+
+  it("enforce: untrash av en fil som ligger i papirkurven bare via en forelder (explicitlyTrashed false) viser det i beviset, og verdiktet er uendret (her gjenoppretter fakeen filen, så verified)", async () => {
+    drive.put({ id: "child-1", name: "barn.txt", mimeType: "text/plain", parents: ["folder-a"], trashed: true, explicitlyTrashed: false });
+    const r = rig("enforce");
+    const w = await mark();
+    expect(await r.run("drive", "untrash", { file_id: "child-1" }, "auth2b-cap-parent")).toMatchObject({ ok: true });
+    expect(await lastClassC(w)).toMatchObject({ verdict: "verified", before: { state: { trashed: true }, context: { explicitly_trashed: false } }, after: { state: { trashed: false } } });
+  });
+});
+
 describe("github.comment_on_issue + github.get_issue_comment (AUTH2b) mot den ekte GithubTransport", () => {
   const BODY = "Syntetisk kommentar som aldri skal i bevis";
   const C = { repo: "owner/repo", issue_number: "7", body: BODY };

@@ -1539,6 +1539,91 @@ describe("drive.untrash og rollback for drive.trash", () => {
 });
 
 /**
+ * Fiksrunde 3 (L7): `get_metadata` leser nå `capabilities(canTrash,canUntrash)` og `explicitlyTrashed` (Drive `files.get`, lest 2026-12-16). Preflight for `drive.trash`/`drive.untrash` blokkerer KUN når den relevante kapabiliteten er
+ * eksplisitt `false` (ukjent, `null`, manglende eller ikke-boolsk blokkerer aldri) og kallet faktisk ville endre noe (en fil som alt ligger i papirkurven gir fortsatt en idempotent no-op ved `trash`, og en fil som ikke ligger der
+ * en no-op ved `untrash`). `explicitlyTrashed` vises kun i diagnostikken (`context`, aldri `state`), og endrer aldri et verdikt. Virkningen av å gjenopprette en fil under en kastet forelder er `NOT VERIFIED`.
+ */
+describe("drive.trash / drive.untrash: kapabiliteter og explicitlyTrashed (fiksrunde 3, L7)", () => {
+  const FILE = (over: Record<string, JsonValue> = {}): Resp => ({ data: { id: "file-1", name: "Rapport.txt", mimeType: "text/plain", trashed: false, parents: ["p1"], headRevisionId: "rev-1", modifiedTime: AT, ...over } });
+  const P = { file_id: "file-1" };
+  const M: ClassCMutation = { external_id: "file-1", data: null };
+  const caps = (canTrash: JsonValue, canUntrash: JsonValue): Record<string, JsonValue> => ({ capabilities: { canTrash, canUntrash } });
+
+  it("trash: canTrash eksplisitt false på en fil som ikke ligger i papirkurven blokkerer i preflight med egen feilkode, FØR noe annet kall (kun forhåndslesingen er gjort)", async () => {
+    const r = await exec("drive.trash", P, { get_metadata: [FILE(caps(false, true))] }, M);
+    expect(r.block).toBe("class_c_preflight_invalid:capability_cannot_trash");
+    expect(r.calls).toEqual([{ action: "get_metadata", parameters: { file_id: "file-1" } }]);
+    expect(r.audit["preflight"]).toMatchObject({ outcome: "blocked", reason: "preflight_invalid:capability_cannot_trash" });
+  });
+
+  it("untrash: canUntrash eksplisitt false på en fil i papirkurven blokkerer i preflight med egen feilkode (en annen enn trash sin)", async () => {
+    const r = await exec("drive.untrash", P, { get_metadata: [FILE({ trashed: true, ...caps(true, false) })] }, M);
+    expect(r.block).toBe("class_c_preflight_invalid:capability_cannot_untrash");
+    expect(r.calls).toEqual([{ action: "get_metadata", parameters: { file_id: "file-1" } }]);
+  });
+
+  it("KUN eksplisitt false blokkerer: manglende, null, tom, ikke-boolsk (streng/tall/liste) og true gir ingen blokk (ukjent er aldri et avslag)", async () => {
+    const unknowns: Array<[string, Record<string, JsonValue>]> = [
+      ["ingen capabilities", {}], ["capabilities null", { capabilities: null }], ["tomt objekt", { capabilities: {} }], ["begge null", caps(null, null)],
+      ["strenger", caps("false", "false")], ["tall", caps(0, 0)], ["liste", { capabilities: [false, false] }], ["streng som capabilities", { capabilities: "false" }], ["begge true", caps(true, true)]
+    ];
+    for (const [label, over] of unknowns) {
+      expect((await exec("drive.trash", P, { get_metadata: [FILE(over), FILE({ ...over, trashed: true })] }, M)).block, `trash: ${label}`).toBeNull();
+      expect((await exec("drive.untrash", P, { get_metadata: [FILE({ ...over, trashed: true }), FILE(over)] }, M)).block, `untrash: ${label}`).toBeNull();
+    }
+  });
+
+  it("kun den relevante retningen teller: trash blokkeres ikke av canUntrash false, og untrash ikke av canTrash false", async () => {
+    const trash = await exec("drive.trash", P, { get_metadata: [FILE(caps(true, false)), FILE({ trashed: true, ...caps(true, false) })] }, M);
+    expect(trash).toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
+    const untrash = await exec("drive.untrash", P, { get_metadata: [FILE({ trashed: true, ...caps(false, true) }), FILE(caps(false, true))] }, M);
+    expect(untrash).toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
+  });
+
+  it("idempotente no-op-stier er uendret: trash av en fil som alt ligger i papirkurven og untrash av en fil som ikke gjør det blokkeres ikke av kapabiliteten (ville ikke endret noe)", async () => {
+    const trashAgain = await exec("drive.trash", P, { get_metadata: [FILE({ trashed: true, ...caps(false, false) }), FILE({ trashed: true, ...caps(false, false) })] }, M);
+    expect(trashAgain).toMatchObject({ block: null, audit: { verdict: "verified", rollback: { kind: "none" } } });
+    expect(trashAgain.audit["preflight"].warnings).toEqual(["target_trashed", "already_trashed"]);
+    const untrashAgain = await exec("drive.untrash", P, { get_metadata: [FILE(caps(false, false)), FILE(caps(false, false))] }, M);
+    expect(untrashAgain).toMatchObject({ block: null, audit: { verdict: "verified", rollback: { kind: "none" } } });
+    expect(untrashAgain.audit["preflight"].warnings).toEqual(["not_trashed"]);
+  });
+
+  it("andre Drive-adaptere påvirkes ikke av kapabilitetene (rename/move/update_content blokkeres ikke av canTrash/canUntrash false), og beviset deres får ikke nye felt", async () => {
+    const both = caps(false, false);
+    const rename = await exec("drive.rename", { file_id: "file-1", new_name: "Nytt.txt" }, { get_metadata: [FILE(both), FILE({ ...both, name: "Nytt.txt" })] }, M);
+    expect(rename).toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
+    expect(Object.keys(rename.audit["before"].context).sort()).toEqual(["head_revision_id", "id", "mime_type", "modified_time"]);
+    const move = await exec("drive.move", { file_id: "file-1", new_parent_folder_id: "dest-1" }, { get_metadata: [FILE(both), FILE({ id: "dest-1", mimeType: "application/vnd.google-apps.folder", parents: [] }), FILE({ ...both, parents: ["dest-1"] })] }, M);
+    expect(move).toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
+  });
+
+  it("explicitlyTrashed står kun i diagnostikken (context før og etter, aldri state) for trash og untrash, med boolean eller null", async () => {
+    const viaParent = await exec("drive.untrash", P, { get_metadata: [FILE({ trashed: true, explicitlyTrashed: false }), FILE({ trashed: false, explicitlyTrashed: false })] }, M);
+    expect(viaParent).toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
+    expect(viaParent.audit["before"].context).toMatchObject({ explicitly_trashed: false });
+    expect(viaParent.audit["after"].context).toMatchObject({ explicitly_trashed: false });
+    expect(Object.keys(viaParent.audit["before"].state).sort()).toEqual(["name", "parents", "trashed"]); // state er uendret: ingen explicitly_trashed der
+    const own = await exec("drive.trash", P, { get_metadata: [FILE({ explicitlyTrashed: false }), FILE({ trashed: true, explicitlyTrashed: true })] }, M);
+    expect(own.audit["before"].context).toMatchObject({ explicitly_trashed: false });
+    expect(own.audit["after"].context).toMatchObject({ explicitly_trashed: true });
+    for (const odd of ["true", 1, null, [true]] as JsonValue[]) {
+      const r = await exec("drive.trash", P, { get_metadata: [FILE({ explicitlyTrashed: odd }), FILE({ trashed: true })] }, M);
+      expect(r.audit["before"].context, JSON.stringify(odd)).toMatchObject({ explicitly_trashed: null });
+    }
+    expect((await exec("drive.trash", P, { get_metadata: [FILE(), FILE({ trashed: true })] }, M)).audit["before"].context).toMatchObject({ explicitly_trashed: null });
+  });
+
+  it("explicitlyTrashed endrer aldri et verdikt: untrash av en fil som ligger i papirkurven bare via en forelder gir fortsatt mismatch på `trashed` (som før), og diagnostikken viser at den IKKE er eksplisitt kastet", async () => {
+    const r = await exec("drive.untrash", P, { get_metadata: [FILE({ trashed: true, explicitlyTrashed: false }), FILE({ trashed: true, explicitlyTrashed: false })] }, M);
+    expect(r.reason).toBe("postcondition_mismatch");
+    expect(r.audit["violations"].map((v: { path: string }) => v.path)).toEqual(["trashed"]);
+    expect(r.audit["after"].context).toMatchObject({ explicitly_trashed: false });
+    expect(r.audit["preflight"].warnings).toEqual([]); // ingen ny advarsel eller blokk fra explicitlyTrashed
+  });
+});
+
+/**
  * A-M3 (fiksrunde 1): `memory_space` er scope-feltet gatewayen binder til identiteten. Adapterne skal lese tilbake i SAMME minneplass som mutasjonen skriver i (ellers kan «bekreftet» bety en annen plass), og et rollback-trinn skal
  * kalle samme handling i samme plass. Seks familier har hver sin `readParams` (statusmaskin-fabrikken, leads, forretningspipelinen, åpne løkker, vekst-eksperiment, drift-eskalering); mønsteret er «B-M2 B05» i `wpauth2a-fix1-adapter.test.ts`
  * (der mot den ekte tjenesten for én familie), her for alle seks uten database. Utelatt felt gir uendret standard (ingen `memory_space` i noen lesing eller noe trinn: tjenesten velger plassen selv).

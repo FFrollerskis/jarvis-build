@@ -581,8 +581,10 @@ export class GoogleCalendarTransport implements ToolTransport {
  *   fra neste vellykkede listing (tombstone-mekanismen i `KnowledgeSyncService`).
  * - `read_document`: Google Docs → text/plain-eksport; tekstlige MIME-typer
  *   leses rått; alt annet kaster `drive_unsupported_content_<mime>`.
- * - `get_metadata`: id/name/parents/trashed/headRevisionId/modifiedTime -
- *   brukes som preflight/konflikt-sjekk FØR mutasjon (se under).
+ * - `get_metadata`: id/name/parents/trashed/headRevisionId/modifiedTime
+ *   (+ fra fiksrunde 3: `explicitlyTrashed` og `capabilities.canTrash/canUntrash`,
+ *   boolean eller `null` = ukjent) - brukes som preflight/konflikt-sjekk FØR
+ *   mutasjon (se under).
  * - `read_permissions`: lister delinger på en fil.
  *
  * Handlinger (skriv, kapabilitetsklasse C - reversible): `create_file`,
@@ -674,7 +676,17 @@ interface DriveMetadata {
   parents: string[];
   headRevisionId: string | null;
   modifiedTime: string | null;
+  /** Fiksrunde 3 (L7): `explicitlyTrashed` (Drive: lagt i papirkurven selv, ikke bare via en forelder). `null` = leverandøren sa ingenting (eller noe som ikke er en boolean). Brukes kun i diagnostikken. */
+  explicitlyTrashed: boolean | null;
+  /** Fiksrunde 3 (L7): `capabilities.canTrash`/`canUntrash` (Drive: kan innlogget bruker legge filen i papirkurven / gjenopprette den). `null` = ukjent (aldri et avslag): kun eksplisitt `false` er et nei. */
+  capabilities: { canTrash: boolean | null; canUntrash: boolean | null };
 }
+
+/** Rå svarform fra `files.get` for feltene `getMetadata` ber om: alt kan mangle, og de to nye feltene tolkes strengt (se `driveBoolean`). */
+type RawDriveMetadata = Partial<Omit<DriveMetadata, "explicitlyTrashed" | "capabilities">> & { explicitlyTrashed?: unknown; capabilities?: unknown };
+
+/** Kun en ekte boolean gis videre; alt annet (streng, tall, objekt, manglende) er `null` = ukjent. */
+const driveBoolean = (value: unknown): boolean | null => (typeof value === "boolean" ? value : null);
 
 /**
  * Fiksrunde 3 (M2): legger `supportsAllDrives=true` på et Drive-kall. Googles guide for delte stasjoner krever parameteren for apper (uten den gir en fil i en delt stasjon 404), og referansen dokumenterer den på
@@ -703,14 +715,16 @@ export class GoogleDriveTransport implements ToolTransport {
 
   private async getMetadata(fileId: string, auth: Record<string, string>): Promise<DriveMetadata> {
     const url = allDrives(new URL(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}`));
-    url.searchParams.set("fields", "id,name,mimeType,trashed,parents,headRevisionId,modifiedTime");
+    url.searchParams.set("fields", "id,name,mimeType,trashed,parents,headRevisionId,modifiedTime,explicitlyTrashed,capabilities(canTrash,canUntrash)");
     const response = await guardedFetch(url, { headers: auth });
     await this.assertOk(response, fileId);
-    const body = (await response.json()) as Partial<DriveMetadata>;
+    const body = (await response.json()) as RawDriveMetadata;
+    const capabilities = typeof body.capabilities === "object" && body.capabilities !== null && !Array.isArray(body.capabilities) ? (body.capabilities as Record<string, unknown>) : {};
     return {
       id: body.id ?? fileId, name: body.name ?? "", mimeType: body.mimeType ?? "",
       trashed: body.trashed ?? false, parents: body.parents ?? [],
-      headRevisionId: body.headRevisionId ?? null, modifiedTime: body.modifiedTime ?? null
+      headRevisionId: body.headRevisionId ?? null, modifiedTime: body.modifiedTime ?? null,
+      explicitlyTrashed: driveBoolean(body.explicitlyTrashed), capabilities: { canTrash: driveBoolean(capabilities["canTrash"]), canUntrash: driveBoolean(capabilities["canUntrash"]) }
     };
   }
 

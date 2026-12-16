@@ -144,8 +144,15 @@ export class FakeGithub {
   }
 }
 
-/** `driveId` satt = filen ligger i en DELT stasjon: leverandøren svarer 404 på et kall uten `supportsAllDrives=true` (Googles guide for delte stasjoner; fiksrunde 3, M2). */
-export interface FakeFile { id: string; name: string; mimeType: string; trashed: boolean; parents: string[]; headRevisionId: string | null; modifiedTime: string; content: string; driveId?: string }
+/**
+ * `driveId` satt = filen ligger i en DELT stasjon: leverandøren svarer 404 på et kall uten `supportsAllDrives=true` (Googles guide for delte stasjoner; fiksrunde 3, M2).
+ * `capabilities` (fiksrunde 3, L7): kun de to feltene Jarvis ber om; utelatt felt = fakeen svarer `true`. Settes et av dem til `false`, svarer fakeen 403 på en `trash`/`untrash` (som leverandøren for en bruker uten rett).
+ * `explicitlyTrashed`: utelatt = lik `trashed`; `false` sammen med `trashed: true` modellerer en fil som ligger i papirkurven KUN fordi en forelder gjør det (Googles beskrivelse av feltet).
+ */
+export interface FakeFile {
+  id: string; name: string; mimeType: string; trashed: boolean; parents: string[]; headRevisionId: string | null; modifiedTime: string; content: string; driveId?: string;
+  capabilities?: { canTrash?: boolean; canUntrash?: boolean }; explicitlyTrashed?: boolean;
+}
 
 /** Den KANONISKE id-en til rotmappen (My Drive). Aliaset `root` aksepteres av leverandøren, men svarene bærer alltid denne. */
 export const FAKE_DRIVE_ROOT_ID = "0Aroot-canonical-id";
@@ -217,7 +224,22 @@ export class FakeDrive {
         return json(status, { error: "injected_failure_once" });
       }
     }
-    const view = (f: FakeFile) => ({ id: f.id, name: f.name, mimeType: f.mimeType, trashed: f.trashed, parents: f.parents, headRevisionId: f.headRevisionId, modifiedTime: f.modifiedTime });
+    /**
+     * Leverandørens delvise svar (`fields`): `explicitlyTrashed` og `capabilities(...)` kommer KUN med når kallet ber om dem (og kun de underfeltene som er bedt om), som hos Drive. De syv grunnfeltene er alltid med (som før).
+     * En fil uten `capabilities` svarer `true` på begge (ukjent hos fakeen), så eksisterende flyter er uendret.
+     */
+    const view = (f: FakeFile) => {
+      const fields = url.searchParams.get("fields") ?? "";
+      const asked = (/capabilities\(([^)]*)\)/.exec(fields)?.[1] ?? "").split(",").filter((x) => x !== "");
+      const capabilities: Record<string, boolean> = {};
+      if (asked.includes("canTrash")) capabilities["canTrash"] = f.capabilities?.canTrash ?? true;
+      if (asked.includes("canUntrash")) capabilities["canUntrash"] = f.capabilities?.canUntrash ?? true;
+      return {
+        id: f.id, name: f.name, mimeType: f.mimeType, trashed: f.trashed, parents: f.parents, headRevisionId: f.headRevisionId, modifiedTime: f.modifiedTime,
+        ...(fields.includes("explicitlyTrashed") ? { explicitlyTrashed: f.explicitlyTrashed ?? f.trashed } : {}),
+        ...(asked.length > 0 ? { capabilities } : {})
+      };
+    };
     /** En fil i en delt stasjon finnes ikke for et kall uten `supportsAllDrives=true` (som hos leverandøren). */
     const hiddenWithoutAllDrives = (file: FakeFile | undefined): boolean => file?.driveId !== undefined && url.searchParams.get("supportsAllDrives") !== "true";
     let m = /^\/drive\/v3\/files\/([^/]+)$/.exec(url.pathname);
@@ -227,6 +249,9 @@ export class FakeDrive {
       if (method === "GET") return json(200, view(file));
       if (method === "PATCH") {
         const body = init.body !== undefined && init.body !== null && init.body !== "" ? (JSON.parse(String(init.body)) as { name?: string; trashed?: boolean }) : {};
+        // L7: en bruker uten rett til å legge i/gjenopprette fra papirkurven får 403 fra leverandøren når kallet ville ENDRE tilstanden (kapabiliteten er `false`), og ingenting endres. At en uendret tilstand (en no-op) går igjennom
+        // er en ANTAKELSE i fakeen (hva ekte Drive svarer er `NOT VERIFIED`).
+        if ((body.trashed === true && !file.trashed && file.capabilities?.canTrash === false) || (body.trashed === false && file.trashed && file.capabilities?.canUntrash === false)) return json(403, { error: { code: 403, status: "PERMISSION_DENIED" } });
         if (body.name !== undefined && !this.ignoreRename) file.name = body.name;
         if (body.trashed !== undefined && !(this.ignoreTrash && body.trashed) && !(this.ignoreUntrash && !body.trashed)) file.trashed = body.trashed;
         if (body.trashed === false && this.moveToRootOnUntrash) file.parents = [FAKE_DRIVE_ROOT_ID];

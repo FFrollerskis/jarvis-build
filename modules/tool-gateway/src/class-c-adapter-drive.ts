@@ -1,6 +1,6 @@
 /**
  * WP-AUTH2a (K3): klasse C-adaptere for Google Drive. Bruker KUN `drive.get_metadata` (den eksisterende lesehandlingen som allerede er `preflight_action` for fire av dem) og feltene den returnerer:
- * `id`, `name`, `mimeType`, `trashed`, `parents`, `headRevisionId`, `modifiedTime` (`GoogleDriveTransport.getMetadata`).
+ * `id`, `name`, `mimeType`, `trashed`, `parents`, `headRevisionId`, `modifiedTime` (`GoogleDriveTransport.getMetadata`), og fra fiksrunde 3 (L7) `explicitlyTrashed` og `capabilities.canTrash`/`canUntrash` (se `drive.trash`/`drive.untrash`).
  *
  *   - `drive.create_file`: forelder (om oppgitt og ikke-tom) finnes og er en mappe; etterpå finnes filen med riktig navn, ikke i papirkurven og (om forelder er oppgitt) kun i den mappen. Rollback: legg den opprettede filen i papirkurven.
  *   - `drive.create_folder` (WP-AUTH2b): som `create_file`, men resultatet må være en mappe (mappetypen) og det er ingen innhold å erklære uobserverbart. Rollback: legg mappen i papirkurven.
@@ -37,6 +37,11 @@ interface DriveMeta {
   parents: string[];
   head_revision_id: string | null;
   modified_time: string | null;
+  /** L7: kun diagnostikk (vises i `context`, påvirker aldri en beslutning). `null` = ukjent. */
+  explicitly_trashed: boolean | null;
+  /** L7: `capabilities.canTrash`/`canUntrash`. `null` = ukjent (manglende, ikke-boolsk): kun et eksplisitt `false` er et nei. */
+  can_trash: boolean | null;
+  can_untrash: boolean | null;
 }
 
 /** Tolker `get_metadata`-svaret strengt; alt som ikke har formen transporten returnerer er `null` (ulesbart). */
@@ -48,11 +53,17 @@ function metaOf(reads: ClassCReads, id: string): DriveMeta | null {
   const o = d as Obj;
   if (typeof o["id"] !== "string" || typeof o["name"] !== "string" || typeof o["trashed"] !== "boolean" || !Array.isArray(o["parents"])) return null;
   if (!o["parents"].every((p) => typeof p === "string")) return null;
+  const capabilities = o["capabilities"] !== null && typeof o["capabilities"] === "object" && !Array.isArray(o["capabilities"]) ? (o["capabilities"] as Obj) : {};
   return {
     id: o["id"], name: o["name"], mime_type: typeof o["mimeType"] === "string" ? o["mimeType"] : "", trashed: o["trashed"], parents: o["parents"] as string[],
-    head_revision_id: typeof o["headRevisionId"] === "string" ? o["headRevisionId"] : null, modified_time: typeof o["modifiedTime"] === "string" ? o["modifiedTime"] : null
+    head_revision_id: typeof o["headRevisionId"] === "string" ? o["headRevisionId"] : null, modified_time: typeof o["modifiedTime"] === "string" ? o["modifiedTime"] : null,
+    explicitly_trashed: typeof o["explicitlyTrashed"] === "boolean" ? o["explicitlyTrashed"] : null,
+    can_trash: typeof capabilities["canTrash"] === "boolean" ? capabilities["canTrash"] : null, can_untrash: typeof capabilities["canUntrash"] === "boolean" ? capabilities["canUntrash"] : null
   };
 }
+
+/** L7: `explicitlyTrashed` som BEVIS (kun `context`, aldri `state`): en fil kan ligge i papirkurven bare fordi en forelder gjør det (da er `trashed` sann og `explicitlyTrashed` usann). Brukes aldri til å avgjøre noe. */
+const explicitlyTrashedContext = (reads: ClassCReads): Obj => ({ explicitly_trashed: metaOf(reads, "file")?.explicitly_trashed ?? null });
 
 const safeId = (value: unknown): boolean => {
   try {
@@ -166,9 +177,14 @@ export const driveMoveAdapter: ClassCAdapter = existingTargetAdapter("drive.move
   }
 });
 
+/**
+ * L7 (fiksrunde 3): preflight blokkerer KUN når leverandøren eksplisitt sier at brukeren ikke kan legge filen i papirkurven (`capabilities.canTrash === false`, kode `capability_cannot_trash`) OG kallet faktisk ville endre noe
+ * (filen ligger ikke i papirkurven fra før): en fil som alt ligger der er fortsatt en idempotent no-op (`already_trashed`), uansett kapabilitet. Ukjent (`null`/manglende/ikke-boolsk) blokkerer aldri. `explicitlyTrashed` er kun bevis (`context`).
+ */
 export const driveTrashAdapter: ClassCAdapter = existingTargetAdapter("drive.trash", {
   validate: (p) => (!safeId(p["file_id"]) ? "file_id_invalid" : null),
-  judge: (_p, _reads, target) => ({ block: null, warnings: target.trashed ? ["already_trashed"] : [] }),
+  judge: (_p, _reads, target) => (!target.trashed && target.can_trash === false ? { block: "capability_cannot_trash" } : { block: null, warnings: target.trashed ? ["already_trashed"] : [] }),
+  extraContext: explicitlyTrashedContext,
   state: (m) => ({ trashed: m.trashed, name: fingerprintOf(m.name), parents: m.parents }),
   expect: () => [{ path: "trashed", op: "equals", value: true }, { path: "name", op: "unchanged" }, { path: "parents", op: "unchanged" }],
   rollback(p, _m, before) {
@@ -294,11 +310,14 @@ export const driveCreateFolderAdapter: ClassCAdapter = {
  * WP-AUTH2b (D-41): `drive.untrash` (ny handling, registrert når klasse C-pipelinen er på) gjenoppretter en fil/mappe fra papirkurven (`trashed: false`). Samme lesehandling og samme målbevis som `trash`, men målet SKAL ligge i
  * papirkurven fra før (ligger det ikke der, er kallet en idempotent no-op: advarsel `not_trashed`, rollback `none`). Etterpå: `trashed` er usann, navn og foreldre uendret. Rollback: `drive.trash` (ferdig kall).
  * IKKE VERIFISERT mot ekte Drive: at foreldrene er uendret etter gjenoppretting når en forelder selv ligger i papirkurven (Drive kan da la filen stå uten gyldig forelder); en slik avvikende virkning gir `unexpected_change` (aldri skjult).
+ * L7 (fiksrunde 3): preflight blokkerer KUN når leverandøren eksplisitt sier at brukeren ikke kan gjenopprette filen (`capabilities.canUntrash === false`, kode `capability_cannot_untrash`) OG filen faktisk ligger i papirkurven; en fil som
+ * ikke gjør det er fortsatt en idempotent no-op (`not_trashed`). Ukjent blokkerer aldri. `explicitlyTrashed` (filen kan ligge der bare via en forelder) vises kun i `context`; virkningen av å gjenopprette den er `NOT VERIFIED`.
  */
 export const driveUntrashAdapter: ClassCAdapter = existingTargetAdapter("drive.untrash", {
   expectTrashed: true,
   validate: (p) => (!safeId(p["file_id"]) ? "file_id_invalid" : null),
-  judge: (_p, _reads, target) => ({ block: null, warnings: target.trashed ? [] : ["not_trashed"] }),
+  judge: (_p, _reads, target) => (target.trashed && target.can_untrash === false ? { block: "capability_cannot_untrash" } : { block: null, warnings: target.trashed ? [] : ["not_trashed"] }),
+  extraContext: explicitlyTrashedContext,
   state: (m) => ({ trashed: m.trashed, name: fingerprintOf(m.name), parents: m.parents }),
   expect: () => [{ path: "trashed", op: "equals", value: false }, { path: "name", op: "unchanged" }, { path: "parents", op: "unchanged" }],
   rollback(p, _m, before) {
