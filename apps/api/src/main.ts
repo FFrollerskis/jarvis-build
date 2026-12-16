@@ -169,7 +169,7 @@ import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { RunRateService, RunRateTransport, runRateToolDefinitions } from "./run-rate.ts";
 import { createControlCenterRegistry, ownerPredicate, registerControlCenters } from "./control-center/register.ts";
 import { CONTROL_FEATURE_FLAGS, controlCentersWithTools, flagOn } from "./control-center/shared.ts";
-import { createAutonomyAudit } from "./autonomy-audit.ts";
+import { autonomyClearAuditInTx, createAutonomyAudit } from "./autonomy-audit.ts";
 import { createGoldenSuiteRunner } from "./golden-suite-runner.ts";
 import { FINANCE_EXECUTION_LOCK, createDeliverySaver, financeLockServedLocally, parseRestrictedContextGuard, withholdsRestrictedJobFromCloud } from "./restricted-context-guard.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
@@ -764,7 +764,11 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const situationDomainPauses = new DomainPauseRegistry(pool, { owner_person_id: ownerIdentity.person_id });
   await situationDomainPauses.restore();
   // WP-G4b K1 (D-484): bindbarhet til autonom ACT er en egenskap på verktøydefinisjonen (default-deny). Bind-tid-vakten slår opp i SAMME register som utfører handlingen (`toolGateway.get`); kjøringstid-vakten bruker gatewayen den får.
-  const situationEngine = new SituationEngine(pool, situationDomainPauses, { owner_person_id: ownerIdentity.person_id }, { definitionLookup: (toolId, action) => toolGateway.get(toolId, action) });
+  // WP-H3 (N6): tilbakekallets revisjonsrad skrives i SAMME transaksjon som slettingen - kun med JARVIS_CONTROL_AUTONOMY_REVOKE=on (flagget AV = motoren er uendret fra main).
+  const situationEngine = new SituationEngine(pool, situationDomainPauses, { owner_person_id: ownerIdentity.person_id }, {
+    definitionLookup: (toolId, action) => toolGateway.get(toolId, action),
+    ...(flagOn(process.env, CONTROL_FEATURE_FLAGS.autonomyRevoke) ? { autonomyClearAudit: autonomyClearAuditInTx } : {})
+  });
   // Task #118 ("Charlie"-minne-verifisering): hevet ut hit (FØR register-
   // løkken) slik at DEN SAMME instansen kan registreres som
   // `memory.search`-verktøyet i `additionalTools` under OG gjenbrukes av

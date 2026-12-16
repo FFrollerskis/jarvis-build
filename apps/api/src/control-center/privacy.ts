@@ -58,6 +58,15 @@ export const RETENTION_JOBS: ReadonlyArray<{ job: string; label: string }> = [
 // ---------------------------------------------------------------------------------------------------------------------
 
 export interface DpiaRow { trigger: string; docs: string[]; approved: boolean }
+/**
+ * WP-H3 (WPH2 N4): øvre grenser for hva én bygging vurderer av DPIA-matrisen (en konstruert inventarfil på 512 KB ga tidligere 31 469 `exists()`-kall på 2,2 s i én bygging). Raden/stiene utover taket
+ * vurderes IKKE, og senteret sier det (`dpia:truncated`) - aldri en stille avkorting. Filstørrelsen er allerede begrenset av `INVENTORY_MAX_BYTES`.
+ */
+export const DPIA_MAX_ROWS = 50;
+export const DPIA_MAX_DOCS_PER_ROW = 10;
+/** WP-H3 (N4): global grense for samtidige filsystemoperasjoner mot den monterte mappen. libuv-poolen har standard 4 tråder som api-et også bruker til annen fil-/DNS-aktivitet: én tråd holdes alltid fri. */
+export const DOC_MAX_CONCURRENT = 3;
+
 export interface InventoryParse {
   status: "draft" | "approved" | "unknown";
   not_approved_by_owner: boolean;
@@ -65,7 +74,12 @@ export interface InventoryParse {
   documented_tables: string[];
   model_providers: { rows: number; unverified: number };
   connectors: { rows: number; unverified: number };
+  /** De første `DPIA_MAX_ROWS` radene (stiene er unike per rad og høyst `DPIA_MAX_DOCS_PER_ROW`). */
   dpia: DpiaRow[];
+  /** Antall DPIA-rader dokumentet har (før taket). */
+  dpia_total: number;
+  /** `true` når radene utover `DPIA_MAX_ROWS` ikke ble tatt med. */
+  dpia_truncated: boolean;
 }
 
 const TABLE_NAME = /^[a-z][a-z0-9_]{0,62}$/;
@@ -141,7 +155,8 @@ export function parseProcessingInventory(markdown: string): InventoryParse {
   const part1 = section(lines, /^## 1\./, /^## 2\./);
   const providers = tableRows(section(lines, /^### 2a\./, /^###? /));
   const connectors = tableRows(section(lines, /^### 2b\./, /^###? /));
-  const dpiaRows = tableRows(section(lines, /^## 3\./, /^## 4\./));
+  const dpiaAll = tableRows(section(lines, /^## 3\./, /^## 4\./)).filter((r) => r.length >= 5);
+  const dpiaRows = dpiaAll.slice(0, DPIA_MAX_ROWS);
   return {
     status,
     not_approved_by_owner: /IKKE\s+(juridisk\s+gjennomgått\s+og\s+IKKE\s+)?godkjent/i.test(head),
@@ -149,11 +164,14 @@ export function parseProcessingInventory(markdown: string): InventoryParse {
     documented_tables: [...tables].sort(),
     model_providers: { rows: providers.length, unverified: providers.filter((r) => r.some((c) => /IKKE VERIFISERT/.test(c))).length },
     connectors: { rows: connectors.length, unverified: connectors.filter((r) => r.some((c) => /IKKE VERIFISERT/.test(c))).length },
-    dpia: dpiaRows.filter((r) => r.length >= 5).map((r) => ({
+    dpia: dpiaRows.map((r) => ({
       trigger: cleanLabel(r[0] as string),
-      docs: [...(r[3] as string).matchAll(/`(docs\/[^`]+)`/g)].map((m) => m[1] as string).filter((p) => DOC_PATH.test(p) && !p.includes("..")),
+      // N3/N4: unike stier per rad (en gjentatt sti er ikke to dokumenter), høyst `DPIA_MAX_DOCS_PER_ROW`
+      docs: [...new Set([...(r[3] as string).matchAll(/`(docs\/[^`]+)`/g)].map((m) => m[1] as string).filter((p) => DOC_PATH.test(p) && !p.includes("..")))].slice(0, DPIA_MAX_DOCS_PER_ROW),
       approved: /^GODKJENT\b/.test((r[4] as string).trim())
-    }))
+    })),
+    dpia_total: dpiaAll.length,
+    dpia_truncated: dpiaAll.length > DPIA_MAX_ROWS
   };
 }
 
@@ -236,9 +254,13 @@ export interface DocReaderOptions {
   /** Injiserbar filoperasjon (tester simulerer en hengt mount med en lesing som aldri avsluttes). Standard: `readPlainFileOnce` med en cache på mtime/størrelse/inode. */
   readOnce?: (root: string, rel: string, maxBytes: number) => Promise<DocRead>;
   existsOnce?: (root: string, rel: string) => Promise<boolean | null>;
+  /** WP-H3 (N4): høyst så mange samtidige filsystemoperasjoner på tvers av ALLE filer (standard `DOC_MAX_CONCURRENT`). */
+  maxConcurrent?: number;
 }
 
-interface GuardState { inflight: boolean; blockedUntil: number; failures: number }
+type Guarded<T> = { kind: "done"; value: T } | { kind: "timeout" };
+interface GuardState { inflight: boolean; blockedUntil: number; failures: number; shared?: Promise<Guarded<unknown>> }
+interface SlotWaiter { grant: () => void }
 
 /**
  * Gjennomgang L4: lesing av dokumenter fra en (eventuelt hengt) montert mappe uten å la libuv-tråder hope seg opp. Et filsystemkall som henger KAN ikke avbrytes - `Promise.race` mot en frist (som før) gir en
@@ -247,6 +269,11 @@ interface GuardState { inflight: boolean; blockedUntil: number; failures: number
  *  - SINGLE-FLIGHT: mens en lesing ikke har avsluttet (også etter fristen), startes IKKE en ny - kallet får `timeout` uten å røre filsystemet. Maks ÉN hengt operasjon per fil, aldri én per bygging.
  *  - BACKOFF: etter en tidsavbrutt lesing svares `timeout` umiddelbart (ingen filsystemkall) til forsinkelsen (30 s, dobles opp til 10 min) er over; en vellykket lesing nullstiller den.
  *  - CACHE: en uendret fil (mtime, størrelse, inode) leses ikke på nytt (se `readPlainFileOnce`).
+ * WP-H3 (WPH2 N3 + N4):
+ *  - DELT UTFALL (N3): et samtidig kall for SAMME nøkkel får utfallet til det første kallet (innenfor dets frist) i stedet for `timeout` fra single-flight-vakten - en duplisert dokumentsti ga tidligere en falsk «ukjent».
+ *    Etter fristen er den hengte operasjonen fortsatt i flukt, og nye kall får `timeout` uten å røre filsystemet (L4-oppførselen er uendret).
+ *  - GLOBAL GRENSE (N4): høyst `maxConcurrent` operasjoner i flukt på tvers av filer. Plassen frigis først når operasjonen FAKTISK har avsluttet (en hengt operasjon holder plassen sin), så en hengt mount kan aldri legge
+ *    beslag på mer enn `maxConcurrent` libuv-tråder uansett hvor mange filer som spørres; en ny fil som ikke får plass innen fristen svares `timeout` (ukjent) uten at filsystemet røres.
  */
 export class DocReader {
   private readonly states = new Map<string, GuardState>();
@@ -258,8 +285,12 @@ export class DocReader {
   private readonly now: () => number;
   private readonly readOnce: (root: string, rel: string, maxBytes: number) => Promise<DocRead>;
   private readonly existsOnce: (root: string, rel: string) => Promise<boolean | null>;
+  private readonly maxConcurrent: number;
+  private active = 0;
+  private readonly waiters: SlotWaiter[] = [];
 
   constructor(options: DocReaderOptions = {}) {
+    this.maxConcurrent = Math.max(1, Math.floor(options.maxConcurrent ?? DOC_MAX_CONCURRENT));
     this.maxBytes = options.maxBytes ?? INVENTORY_MAX_BYTES;
     this.timeoutMs = options.timeoutMs ?? INVENTORY_READ_TIMEOUT_MS;
     this.backoffBaseMs = options.backoffBaseMs ?? DOC_BACKOFF_BASE_MS;
@@ -272,14 +303,59 @@ export class DocReader {
     });
   }
 
-  /** Kjører `op` under frist, single-flight og backoff for `key`. `blocked` = ingen filsystemkall ble gjort (hengt operasjon i flukt eller backoff). */
-  private async guarded<T>(key: string, op: () => Promise<T>): Promise<{ kind: "done"; value: T } | { kind: "timeout" }> {
+  /** N4: vent på en plass i den globale grensen (høyst `timeoutMs`). `false` = ingen plass: filsystemet røres ikke. */
+  private waitForSlot(): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      const waiter: SlotWaiter = { grant: () => { clearTimeout(timer); resolve(true); } };
+      const timer = setTimeout(() => {
+        const at = this.waiters.indexOf(waiter);
+        if (at >= 0) this.waiters.splice(at, 1);
+        resolve(false);
+      }, this.timeoutMs);
+      this.waiters.push(waiter);
+    });
+  }
+
+  /** Plassen går direkte videre til neste i køen (telleren er uendret), ellers frigjøres den. */
+  private giveSlot(): void {
+    const next = this.waiters.shift();
+    if (next !== undefined) next.grant();
+    else this.active -= 1;
+  }
+
+  /** Kjører `op` under frist, single-flight, global grense og backoff for `key`. `timeout` = ingen filsystemkall ble gjort (hengt operasjon i flukt, backoff eller ingen ledig plass) eller fristen gikk ut. */
+  private guarded<T>(key: string, op: () => Promise<T>): Promise<Guarded<T>> {
     const state = this.states.get(key) ?? { inflight: false, blockedUntil: 0, failures: 0 };
     this.states.set(key, state);
-    if (state.inflight || this.now() < state.blockedUntil) return { kind: "timeout" };
+    // N3: samtidige kall for samme nøkkel deler utfallet til det første kallet (som er innenfor sin egen frist).
+    if (state.shared !== undefined) return state.shared as Promise<Guarded<T>>;
+    if (state.inflight || this.now() < state.blockedUntil) return Promise.resolve({ kind: "timeout" });
     state.inflight = true;
+    const outcome = this.run(state, op);
+    state.shared = outcome;
+    const clear = (): void => { if (state.shared === outcome) delete state.shared; };
+    outcome.then(clear, clear);
+    return outcome;
+  }
+
+  /** Er det ledig plass startes operasjonen SYNKRONT (som før); ellers køes kallet til en plass blir ledig eller fristen går ut. */
+  private run<T>(state: GuardState, op: () => Promise<T>): Promise<Guarded<T>> {
+    if (this.active < this.maxConcurrent) {
+      this.active += 1;
+      return this.execute(state, op);
+    }
+    return this.waitForSlot().then((granted): Promise<Guarded<T>> => {
+      if (!granted) {
+        state.inflight = false;
+        return Promise.resolve({ kind: "timeout" });
+      }
+      return this.execute(state, op);
+    });
+  }
+
+  private async execute<T>(state: GuardState, op: () => Promise<T>): Promise<Guarded<T>> {
     // `inflight` slippes først når operasjonen FAKTISK har avsluttet (også en som avsluttes lenge etter fristen) - det er det som hindrer en ny fastsittende tråd.
-    const work = op().finally(() => { state.inflight = false; });
+    const work = (async () => op())().finally(() => { state.inflight = false; this.giveSlot(); });
     work.catch(() => undefined);
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<"expired">((resolve) => { timer = setTimeout(() => resolve("expired"), this.timeoutMs); });
@@ -479,7 +555,10 @@ export function createPrivacyCenter(deps: PrivacyCenterDeps): ControlCenterDefin
       } else if (parsed.dpia.length === 0) {
         sections.push(unknownControlSection("dpia", "DPIA-status", DOC_SOURCE, "ingen DPIA-trigger-rader funnet i dokumentet (§3) - ikke målt"));
       } else {
-        const existence = await Promise.all(parsed.dpia.map(async (d) => Promise.all(d.docs.map((docPath) => docReader.exists(repoRoot, docPath)))));
+        // WP-H3 (N3/N4): hver UNIKE sti vurderes én gang (rader som deler et dokument deler svaret), og leseren har en global grense for samtidige filsystemkall.
+        const uniquePaths = [...new Set(parsed.dpia.flatMap((d) => d.docs))];
+        const existsByPath = new Map<string, boolean | null>(await Promise.all(uniquePaths.map(async (docPath) => [docPath, await docReader.exists(repoRoot, docPath)] as const)));
+        const existence = parsed.dpia.map((d) => d.docs.map((docPath) => existsByPath.get(docPath) ?? null));
         const items: ControlItem[] = parsed.dpia.map((d, index) => {
           const files = existence[index] ?? [];
           const missingFiles = files.filter((e) => e === false).length;
@@ -492,6 +571,14 @@ export function createPrivacyCenter(deps: PrivacyCenterDeps): ControlCenterDefin
             facts: { approved: d.approved, documents: d.docs.length, missing_documents: missingFiles, unknown_documents: unknownFiles, label_filtered: safe.filtered }
           });
         });
+        if (parsed.dpia_truncated) {
+          const omitted = parsed.dpia_total - parsed.dpia.length;
+          items.push(controlItem({
+            id: "dpia:truncated", label: "DPIA-rader utenfor taket", status: "WARN",
+            detail_no: `Dokumentet har ${parsed.dpia_total} DPIA-rader; kun de ${parsed.dpia.length} første er vurdert. ${omitted} rader er IKKE vurdert (tak mot en konstruert eller feilformet fil).`,
+            facts: { total_rows: parsed.dpia_total, shown_rows: parsed.dpia.length, omitted_rows: omitted }
+          }));
+        }
         items.sort(bySeverityThenLabel);
         const approved = parsed.dpia.filter((d) => d.approved).length;
         sections.push(controlSection({
