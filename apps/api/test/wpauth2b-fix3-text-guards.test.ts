@@ -106,3 +106,242 @@ describe("People (L4/L5): `unstructuredName` er IKKE output-only; begrensningen 
     expect(text).toMatch(/NOT VERIFIED[^\n]*(flere navn|mer enn ett navn)/);
   });
 });
+
+const COVERAGE = "modules/tool-gateway/src/class-c-coverage.ts";
+const RUNBOOK_A = "docs/runbooks/WPAUTH2A_CLASS_C.md";
+const DRIVE_ADAPTER = "modules/tool-gateway/src/class-c-adapter-drive.ts";
+
+/** Den ENE linjen i `text` som starter med `prefix`. */
+function lineStartingWith(text: string, prefix: string): string {
+  const hits = text.split("\n").filter((line) => line.startsWith(prefix));
+  expect(hits.length, `forventet nøyaktig én linje som starter med: ${prefix}`).toBe(1);
+  return hits[0]!;
+}
+
+/** «G1, G8 til G15 (merknad) og D1» blir G1, G8, ..., G15, D1. */
+function expandIds(cell: string): string[] {
+  const out: string[] = [];
+  const parts = cell.replace(/\([^)]*\)/g, "").replace(/ og /g, ",").split(",").map((part) => part.trim()).filter((part) => part !== "");
+  for (const part of parts) {
+    const range = /^([A-Z])(\d+) til ([A-Z])(\d+)$/.exec(part);
+    if (range !== null) {
+      for (let n = Number(range[2]); n <= Number(range[4]); n += 1) out.push(`${range[1]}${n}`);
+    } else if (/^[A-Z]\d+$/.test(part)) {
+      out.push(part);
+    }
+  }
+  return out;
+}
+
+/** En `VERIFIED` uten «ikke»/«NOT» foran (en påstand om at noe er kjørt mot en ekte konto). */
+const BARE_VERIFIED = /(?<!(?:ikke|IKKE) )(?<!NOT )`VERIFIED`/;
+
+describe("Dokumentasjonskontrollen (F4 pkt 4d): «NOT VERIFIED (ikke søkt)» er byttet med «bekreftet mot dokumentasjonen» + kilde-URL + lesedato, aldri `VERIFIED`", () => {
+  const runbook = read(RUNBOOK);
+  const rows: Array<{ name: string; prefix: string; needs: string[] }> = [
+    { name: "dispatch", prefix: "| `github.dispatch_workflow` | S `POST .../actions/workflows/{id}/dispatches` |", needs: ["«Actions» repository permissions (write)", "https://docs.github.com/en/rest/actions/workflows?apiVersion=2022-11-28", "2026-12-16"] },
+    { name: "rerun og cancel", prefix: "| `github.rerun_workflow_run`, `github.cancel_workflow_run` | S |", needs: ["«Actions» repository permissions (write)", "https://docs.github.com/en/rest/actions/workflow-runs", "2026-12-16"] },
+    { name: "GitHub tilgangsstyring", prefix: "| tilgangsstyring (samarbeidere, grenbeskyttelse) |", needs: ["«Administration» repository permissions (write)", "https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens", "2026-12-16"] },
+    { name: "files.emptyTrash", prefix: "| tømming av papirkurv (`files.emptyTrash`) |", needs: ["kun scope `drive`", "https://developers.google.com/workspace/drive/api/reference/rest/v3/files/emptyTrash", "2026-12-16", "klasse D"] },
+    { name: "eierskapsoverføring", prefix: "| tilgangsstyring: `drive.read_permissions`", needs: ["`transferOwnership`", "https://developers.google.com/workspace/drive/api/reference/rest/v3/permissions/create", "2026-12-16", "D-41-gap", "`DEFERRED`"] }
+  ];
+  for (const row of rows) {
+    it(`${row.name}: scope, kilde-URL og lesedato står der, og raden hevder verken «ikke søkt» eller VERIFIED`, () => {
+      const line = lineStartingWith(runbook, row.prefix);
+      for (const need of row.needs) expect(line, need).toContain(need);
+      expect(line).toContain("bekreftet mot dokumentasjonen");
+      expect(line).not.toMatch(/ikke søkt/);
+      expect(line).not.toMatch(BARE_VERIFIED);
+    });
+  }
+
+  it("ingen tabellrad i runbooken kaller noe «bekreftet mot dokumentasjonen» og `VERIFIED` uten negasjon (bekreftet mot dokumentasjonen er IKKE `VERIFIED`; definisjonssetningene i prosa er unntatt)", () => {
+    let checked = 0;
+    runbook.split("\n").forEach((line, index) => {
+      if (!line.startsWith("|") || !/bekreftet mot dokumentasjonen/i.test(line)) return;
+      checked += 1;
+      expect(line, `${RUNBOOK}:${index + 1}`).not.toMatch(BARE_VERIFIED);
+    });
+    expect(checked, "vakten må faktisk ha sett tabellrader").toBeGreaterThanOrEqual(15);
+  });
+});
+
+describe("Dokumentasjonskontrollen: manifestet skiller sider lest direkte fra WebSearch-sammendrag (kilden ikke åpnet er NOT VERIFIED)", () => {
+  const manifest = read(COVERAGE);
+  const lines = manifest.split("\n");
+  const entry = (key: string): string => lineStartingWith(manifest, `  "${key}": {`);
+
+  it("ingen oppføring sier «siden ikke lest direkte» eller «ikke søkt»", () => {
+    lines.forEach((line, index) => expect(line, `${COVERAGE}:${index + 1}`).not.toMatch(/siden ikke lest direkte|ikke søkt/));
+  });
+
+  it("hver linje som fortsatt bygger på WebSearch sier at kilden ikke er lest direkte og er NOT VERIFIED; de syv som ble lest uten åpen vert har forbeholdet", () => {
+    for (const line of lines.filter((candidate) => candidate.includes("WebSearch"))) {
+      expect(line.slice(0, 60)).toContain("\": {");
+      expect(line, line.slice(0, 60)).toContain("NOT VERIFIED");
+      expect(line, line.slice(0, 60)).toMatch(/utenfor de åpnede sidene|kilden er ikke åpnet/);
+    }
+    for (const key of ["cloudflare.purge_cache", "discord.notify", "make.run_scenario", "n8n.activate_workflow", "telnyx.notify", "twilio.notify", "whatsapp.notify"]) {
+      expect(entry(key), key).toContain("utenfor de åpnede sidene i dokumentasjonskontrollen 2026-12-16");
+      expect(entry(key), key).toContain("NOT VERIFIED");
+    }
+  });
+
+  it("oppføringene som ble lest direkte har kilde-URL og lesedato i stedet for WebSearch", () => {
+    const direct: Array<[string, string[]]> = [
+      ["github.dispatch_workflow", ["https://docs.github.com/en/rest/actions/workflows?apiVersion=2022-11-28", "«Actions» repository permissions (write)", "lest direkte 2026-12-16", "ikke `VERIFIED`"]],
+      ["slack.notify", ["https://docs.slack.dev/reference/methods/conversations.history/", "lest direkte 2026-12-16", "ikke `VERIFIED`"]],
+      ["vercel.promote_deployment", ["https://vercel.com/docs/rest-api/projects/point-production-traffic-to-a-given-deployment", "lest direkte 2026-12-16", "anbefalingen om webhook fremfor polling er ikke funnet", "ikke bevis for nåværende produksjon"]],
+      ["vercel.rollback_deployment", ["https://vercel.com/docs/deployments/rollback-production-deployment", "Hobby", "forrige produksjonsdeployment"]],
+      ["calendar.create_event", ["https://developers.google.com/workspace/calendar/api/v3/reference/events/insert", "lest direkte 2026-12-16", "UUID-basert base32hex", "409 `duplicate`", "DEFERRED"]]
+    ];
+    for (const [key, needs] of direct) for (const need of needs) expect(entry(key), `${key}: ${need}`).toContain(need);
+    expect(entry("github.dispatch_workflow")).not.toMatch(/WebSearch 2026-12-16, siden/);
+    expect(entry("vercel.promote_deployment")).not.toMatch(/WebSearch av offisiell dokumentasjon/);
+  });
+
+  it("L7: drive.trash og drive.untrash nevner kapabilitetsblokken og `explicitlyTrashed` som diagnostikk, med de samme feilkodene som adapteren", () => {
+    const adapter = read(DRIVE_ADAPTER);
+    expect(adapter).toContain("capability_cannot_trash");
+    expect(adapter).toContain("capability_cannot_untrash");
+    expect(entry("drive.trash")).toContain("capability_cannot_trash");
+    expect(entry("drive.trash")).toContain("explicitlyTrashed");
+    expect(entry("drive.untrash")).toContain("capability_cannot_untrash");
+    expect(entry("drive.untrash")).toContain("explicitlyTrashed");
+    expect(entry("drive.untrash")).toMatch(/under en kastet mappe er NOT VERIFIED/);
+  });
+});
+
+describe("Dokumentasjonskontrollen: runbooken sier hva som er lest direkte og hva som ikke er det, og at bekreftet IKKE er VERIFIED", () => {
+  const runbook = read(RUNBOOK);
+
+  it("den gamle påstanden om at ALLE kilder er WebSearch-sammendrag og at direkte lesing ikke var mulig er borte", () => {
+    for (const old of [
+      "**Kilder (alle lest som WebSearch-sammendrag 2026-12-16):**",
+      "scopes er lest som WebSearch-sammendrag (§7)",
+      "Leverandørdokumentasjonen i §7 er lest som WebSearch-sammendrag",
+      "en direkte sidelesing var ikke mulig (WebFetch ga ENOTFOUND for `developers.google.com`, `docs.github.com` og `vercel.com`; øvrige sider",
+      "**Eneste endring som også gjelder med flagget AV:**"
+    ]) expect(runbook, old).not.toContain(old);
+  });
+
+  it("kontrollen er beskrevet: lesemåte per kilde (S5, S10, S11 og de seks som ikke er åpnet), og «bekreftet mot dokumentasjonen» er IKKE VERIFIED", () => {
+    expect(runbook).toContain("### 7.7 Leverandørpåstander kontrollert mot dokumentasjon 2026-12-16");
+    expect(runbook).toContain("**«Bekreftet mot dokumentasjonen» er IKKE `VERIFIED`:**");
+    expect(runbook).toContain("**Lesemåte per kilde (dokumentasjonskontrollen, lest 2026-12-16):**");
+    expect(runbook).toMatch(/`github\.blog`-endringsloggen ble IKKE åpnet/);
+    expect(runbook).toMatch(/S10 ligger på `docs\.vercel\.com`, utenfor de åpne vertene/);
+    expect(runbook).toMatch(/S11 \(`community\.vercel\.com`\) er et fellesskapsinnlegg \(uoffisiell kilde\) og er IKKE åpnet/);
+    expect(runbook).toMatch(/S15, S17, S18, S19, S20 og S21 .* er IKKE åpnet: kun WebSearch-sammendrag, `NOT VERIFIED`/);
+    expect(runbook).toContain("`VERIFIED` er ikke oppnådd for noe");
+  });
+
+  it("fiksrunden endrer ingen NOT VERIFIED-status for noe som krever ekte konto eller NAS (setningen står i §7.7 og §12.8)", () => {
+    expect(runbook).toContain("**Fiksrunde 3 endrer ingen `NOT VERIFIED`-status for noe som krever en ekte konto eller NAS, og `VERIFIED` er ikke oppnådd for noe.**");
+    expect(runbook).toMatch(/### 12\.8 Fiksrunde 3/);
+  });
+});
+
+describe("Dokumentasjonskontrollen §7.7: tabellen over 66 påstander har riktige tall, og de 16 IKKE FUNNET er NOT VERIFIED med årsak", () => {
+  const runbook = read(RUNBOOK);
+  const outcomeRow = (name: string): { count: number; ids: string[] } => {
+    const cells = lineStartingWith(runbook, `| ${name} | `).replace(/^\| /, "").split(" | ");
+    return { count: Number(cells[1]), ids: expandIds(cells[2]!) };
+  };
+  const outcomes = { BEKREFTET: outcomeRow("BEKREFTET"), MOTSIGES: outcomeRow("MOTSIGES"), DELVIS: outcomeRow("DELVIS"), "IKKE FUNNET": outcomeRow("IKKE FUNNET") };
+
+  it("antallene er 35, 3, 12 og 16 (66), og hver rad lister nøyaktig så mange id-er", () => {
+    expect(Object.values(outcomes).map((o) => o.count)).toEqual([35, 3, 12, 16]);
+    for (const [name, o] of Object.entries(outcomes)) expect(new Set(o.ids).size, name).toBe(o.count);
+    expect(outcomes.MOTSIGES.ids).toEqual(["D10", "V5", "V8"]);
+    const all = Object.values(outcomes).flatMap((o) => o.ids);
+    expect(all).toHaveLength(66);
+    expect(new Set(all).size, "en id står under to utfall").toBe(66);
+  });
+
+  it("de 16 IKKE FUNNET-radene er alle NOT VERIFIED, har en årsak, og er nøyaktig id-ene i utfallsraden", () => {
+    const start = runbook.indexOf("**De 16 som IKKE ble funnet (alle `NOT VERIFIED`).**");
+    const end = runbook.indexOf("**K-listen (sider lest direkte 2026-12-16;");
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const rows = runbook.slice(start, end).split("\n").filter((line) => /^\| [A-Z]\d+ \| /.test(line));
+    expect(rows).toHaveLength(16);
+    for (const row of rows) {
+      const cells = row.replace(/^\| /, "").replace(/ \|$/, "").split(" | ");
+      expect(cells, row).toHaveLength(4);
+      expect(cells[2]!.length, `årsak mangler: ${row}`).toBeGreaterThan(15);
+      expect(cells[3], row).toContain("`NOT VERIFIED`");
+    }
+    expect(rows.map((row) => /^\| ([A-Z]\d+) \| /.exec(row)![1]!).sort()).toEqual([...outcomes["IKKE FUNNET"].ids].sort());
+    // sju gjelder sider som ble lest, ni gjelder kilder som ikke ble åpnet: den ene årsaken «vert utenfor de åpne» gjelder bare de ni
+    const notOpened = rows.filter((row) => /ikke åpnet|utenfor de åpne/.test(row)).length;
+    expect(notOpened).toBe(9);
+  });
+});
+
+describe("Dokumentasjonskontrollen (L9): 422 ved create_pr er ikke dokumentert, og kommentarene sier det", () => {
+  const WRONG = ["GitHubs dokumenterte duplikatsvar", "den dokumenterte (`errors[].message`)", "den dokumenterte formen for bl.a. duplikat-PR", "en 422 med den dokumenterte formen", "gammel eller dokumentert form", "speiler den dokumenterte formen"];
+
+  it("ingen kommentar eller runbook kaller duplikatformen dokumentert", () => {
+    for (const file of [TRANSPORTS, RUNBOOK_A, RUNBOOK]) for (const wrong of WRONG) expect(read(file), `${file}: ${wrong}`).not.toContain(wrong);
+  });
+
+  it("kommentaren og AUTH2a-runbooken siterer det GitHub faktisk dokumenterer for 422 (kilde og lesedato), kaller formen ANTATT og beholder oppslaget på HVER 422", () => {
+    for (const file of [TRANSPORTS, RUNBOOK_A]) {
+      const text = read(file);
+      expect(text, file).toContain("Validation failed, or the endpoint has been spammed.");
+      expect(text, file).toContain("https://docs.github.com/en/rest/pulls/pulls");
+      expect(text, file).toContain("2026-12-16");
+      expect(text, file).toMatch(/ANTATT|ANTATTE|antatt|antatte/);
+      expect(text, file).toContain("NOT VERIFIED");
+    }
+    expect(read(TRANSPORTS)).toMatch(/oppslaget gjøres derfor på HVER 422/);
+    expect(read(TRANSPORTS)).toMatch(/if \(pipeline && err instanceof GithubApiError && err\.httpStatus === 422\)/);
+  });
+});
+
+describe("Dokumentasjonskontrollen (L9, D9, D7, L6): nye D-41-gap og utsatte designpunkter står som DEFERRED, ikke utelatt", () => {
+  const runbook = read(RUNBOOK);
+
+  it("GitHub «Update an issue comment» (PATCH) står i §7.1 som DEFERRED med scope og kilde, og i §10 og Q-forslag C", () => {
+    const line = lineStartingWith(runbook, "| oppdater kommentar (NY i fiksrunde 3, L9) |");
+    for (const need of ["PATCH /repos/{owner}/{repo}/issues/comments/{comment_id}", "«Issues» write ELLER «Pull requests» write", "https://docs.github.com/en/rest/issues/comments", "2026-12-16", "`DEFERRED`", "D-41"]) expect(line, need).toContain(need);
+    expect(runbook).toContain("**oppdater GitHub-kommentar (`PATCH`; nytt i fiksrunde 3, L9)**");
+    expect(runbook).toContain("slett og oppdater GitHub-kommentar");
+  });
+
+  it("Drive eierskapsoverføring og tømming av papirkurv står som DEFERRED i §10 og Q-forslag C", () => {
+    expect(runbook).toContain("**Drive eierskapsoverføring (`transferOwnership`; nytt i fiksrunde 3, D9)**");
+    expect(runbook).toContain("Drive tømming av papirkurv og eierskapsoverføring");
+  });
+
+  it("kalender (L6): UUID-basert base32hex-id og lesing før 409 `duplicate` tolkes som «allerede opprettet» er DEFERRED i §7.5 og §10", () => {
+    const row = lineStartingWith(runbook, "| `calendar.create_event` | S `events.insert` |");
+    for (const need of ["UUID-basert id", "409 `duplicate`", "«allerede opprettet»", "**L6: `DEFERRED`**", "https://developers.google.com/workspace/calendar/api/guides/errors", "2026-12-16"]) expect(row, need).toContain(need);
+    expect(runbook).toContain("UUID-basert base32hex; leverandøren garanterer ikke at en kollisjon oppdages");
+  });
+
+  it("Vercel (L8): Hobby-grensen for rollback og teampolicyen for Secret står i §7.3", () => {
+    expect(runbook).toContain("Begrensning på Hobby (fiksrunde 3, bekreftet mot dokumentasjonen)");
+    expect(runbook).toContain("https://vercel.com/docs/deployments/rollback-production-deployment");
+    expect(runbook).toContain("Separate Production Secret Values");
+  });
+});
+
+describe("Flagg AV (F4 pkt 5, avvik fra ordren): runbooken sier at transportendringene er flagg-uavhengige, og at flagg AV ikke er byte-identisk med main for dem", () => {
+  const runbook = read(RUNBOOK);
+
+  it("toppen, §9 og §12.8 nevner det (og standardverdiene er uendret AV)", () => {
+    const top = runbook.split("\n")[2]!;
+    expect(top).toContain("flagg-uavhengig");
+    expect(top).toContain("IKKE byte-identisk med `main` for disse HTTP-forespørslene");
+    expect(top).toContain("`resetTuning`");
+    const section9 = runbook.slice(runbook.indexOf("## 9. Flagg, utrulling og rollback"), runbook.indexOf("## 10. Kjente hull"));
+    expect(section9).toContain("flagg-uavhengig");
+    expect(section9).toContain("IKKE byte-identisk med `main`");
+    expect(section9).toContain("alle bryteres standardverdi er uendret (AV)");
+    const section128 = runbook.slice(runbook.indexOf("### 12.8 Fiksrunde 3"));
+    expect(section128).toContain("**Flagg AV (avvik fra ordren, bevisst):**");
+    expect(section128).toContain("en lesing kan ikke være enforce-styrt");
+  });
+});

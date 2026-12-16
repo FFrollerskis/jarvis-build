@@ -1664,7 +1664,7 @@ export class GithubApiError extends Error {
 }
 
 /**
- * WP-AUTH2a (B-L3, N-2): `errors[].message` fra GitHubs valideringssvar (`{message: "Validation Failed", errors: [{resource, code, message}]}` - den dokumenterte formen for bl.a. duplikat-PR). KUN til å gjenkjenne duplikater
+ * WP-AUTH2a (B-L3, N-2): `errors[].message` fra GitHubs valideringssvar (`{message: "Validation Failed", errors: [{resource, code, message}]}` - formen som er ANTATT for bl.a. duplikat-PR; IKKE dokumentert, NOT VERIFIED: se kommentaren ved `create_pr`). KUN til å gjenkjenne duplikater
  * i `create_pr` når kallet kommer fra klasse C-pipelinen i `enforce` (`create_branch` bruker fortsatt kun `message`, uendret); teksten er ubetrodd og vises aldri (feilmeldingen `message` er uendret).
  * Lagres i et `WeakMap` ved siden av feilen, IKKE som et felt på `GithubApiError`: feilobjektet har da nøyaktig de samme egenskapene som på main (flagg AV og observe er atferdslikt main, N-2), og uten enforce-konteksten leses ikke
  * engang kroppen for detaljer (se `githubFetchRaw`).
@@ -1687,7 +1687,7 @@ function githubErrorMessages(rawBody: string): string[] {
   }
 }
 
-/** Er dette GitHubs «finnes allerede»-valideringsfeil (422)? Både den gamle formen (i `message`) og den dokumenterte (`errors[].message`) gjenkjennes. */
+/** Er dette GitHubs «finnes allerede»-valideringsfeil (422)? Både den gamle formen (i `message`) og den antatte (`errors[].message`, ikke dokumentert: NOT VERIFIED) gjenkjennes. */
 function isGithubAlreadyExists(err: unknown): boolean {
   return err instanceof GithubApiError && err.httpStatus === 422 && (/already exists/i.test(err.message) || (githubErrorDetails.get(err) ?? []).some((m) => /already exists/i.test(m)));
 }
@@ -2102,8 +2102,8 @@ export class GithubTransport implements ToolTransport {
           // eget `base`-spørreparameter), IKKE bare det første treffet for
           // riktig head. En generisk 422 (annen valideringsfeil) rekastes uendret.
           //
-          // WP-AUTH2a (B-L3, N-2): KUN når kallet kommer fra klasse C-pipelinen i `enforce` (`context.classCPipeline`) avhenger treffet IKKE av ordlyden i feilmeldingen. GitHubs dokumenterte duplikatsvar er
-          // `message: "Validation Failed"` med detaljen i `errors[].message` («A pull request already exists for ...»), så et regex mot `message` alene traff aldri (IKKE VERIFISERT mot ekte GitHub uten nett).
+          // WP-AUTH2a (B-L3, N-2): KUN når kallet kommer fra klasse C-pipelinen i `enforce` (`context.classCPipeline`) avhenger treffet IKKE av ordlyden i feilmeldingen. GitHub dokumenterer for 422 kun «Validation failed, or the endpoint has been spammed.» (`https://docs.github.com/en/rest/pulls/pulls`, lest 2026-12-16): duplikatformen er IKKE dokumentert,
+          // men ANTATT fra praksis (`message: "Validation Failed"` med detaljen i `errors[].message`, «A pull request already exists for ...»; NOT VERIFIED mot ekte GitHub), så et regex mot `message` alene traff aldri, og oppslaget gjøres derfor på HVER 422.
           // Ved HVER 422 på opprettelsen slås en åpen PR for samme head/base opp via liste-API-et: finnes den, er opprettelsen idempotent; ellers rekastes den opprinnelige feilen uendret (et mislykket oppslag
           // på en 422 som IKKE gjenkjennes som «finnes allerede» skjuler aldri den opprinnelige feilen). head kan være kryss-fork-formen `eier:gren` (sendes uendret til GitHub), da brukes den som oppslagsform
           // i stedet for `repoeier:gren`. UTEN enforce-konteksten (flagg AV, `observe` og alle kall utenfor pipelinen) gjelder grenen under, ORDRETT som på main (N-2: flagg AV og observe er atferdslikt main).
