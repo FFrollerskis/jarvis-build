@@ -1,6 +1,6 @@
 # Jarvis – drifts- og deploystrategi
 
-**Status:** Utkast v1.0. Ved motstrid gjelder [CANONICAL_SPEC.md](CANONICAL_SPEC.md).
+**Status:** Utkast v1.0. Ved motstrid gjelder [CANONICAL_SPEC.md](CANONICAL_SPEC.md). Fra 2026-12-16 rangeres planene HF1-HF6 over dette dokumentet (ADR-001 addendum 1 §7.3, D-523); den strengeste sikkerhetsregelen vinner fortsatt (ADR-001 §2.1).
 
 ## 1. Prinsipp: lokal først, målt migrasjon senere
 

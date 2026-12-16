@@ -1,6 +1,6 @@
 # Jarvis – minnearkitektur
 
-**Status:** v2.0 (D-386, 2026-10-04). Ved motstrid gjelder [CANONICAL_SPEC.md](CANONICAL_SPEC.md). Implementasjonen bor i
+**Status:** v2.0 (D-386, 2026-10-04). Ved motstrid gjelder [CANONICAL_SPEC.md](CANONICAL_SPEC.md). Fra 2026-12-16 rangeres planene HF1-HF6 over dette dokumentet (ADR-001 addendum 1 §7.3, D-523); den strengeste sikkerhetsregelen vinner fortsatt (ADR-001 §2.1). Implementasjonen bor i
 `modules/memory/`; skjema i `modules/core/src/db/migrations/008_memory.sql` + `068_memory_v2.sql`. Det som står her som
 «implementert» er bevist av tester i `modules/memory/test/` (ekte embedded Postgres uten pgvector); drift på NAS med pgvector og
 ekte Ollama-embedding er egen verifikasjon (se D-386).
