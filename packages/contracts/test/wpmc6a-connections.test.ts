@@ -632,6 +632,20 @@ describe("signal, revisjon og navnevakter", () => {
     }
   });
 
+  it("F4: suppressed_count er et valgfritt, positivt heltall (aldri 0, negativt, brøk, tekst eller utenfor sikkert heltall); skjemaet er fortsatt strengt", () => {
+    const base = { kind: "denied", tenant_id: T, at_ms: 1, code: "connection_revoked", connection_id: `conn_${code26(1)}`, environment: "prod" };
+    for (const good of [1, 2, 149, Number.MAX_SAFE_INTEGER]) {
+      const parsed = ConnectionSignalSchema.safeParse({ ...base, suppressed_count: good });
+      expect(parsed.success, String(good)).toBe(true);
+      if (parsed.success) expect(parsed.data.suppressed_count).toBe(good);
+    }
+    expect(ConnectionSignalSchema.safeParse(base).success).toBe(true);
+    for (const bad of [0, -1, 1.5, "3", null, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(ConnectionSignalSchema.safeParse({ ...base, suppressed_count: bad }).success, String(bad)).toBe(false);
+    }
+    expect(ConnectionSignalSchema.safeParse({ ...base, suppressed_count: 3, extra: 1 }).success).toBe(false);
+  });
+
   it("revisjonskodene er unike, og kodene bruker ikke det reserverte `_v2_` eller de forbudte stammene (skill/capabilit)", () => {
     expect(new Set(CONNECTION_AUDIT_TYPES).size).toBe(CONNECTION_AUDIT_TYPES.length);
     for (const t of CONNECTION_AUDIT_TYPES) expect(t).toMatch(/^(connection|provider_verification)\.[a-z_]+$/);

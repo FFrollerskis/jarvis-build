@@ -18,15 +18,22 @@ import { connectionColumns, connectionIdOfRaw, parseConnectionRow, reportInvalid
  */
 export interface ConnectionSweeperOptions {
   readonly now?: () => Date;
-  /** Maks tilkoblinger per tenant per kjøring (standard 200). */
+  /** Det TOTALE taket: maks tilkoblinger per tenant per kjøring (standard 5000, lest i omganger over en nøkkelmarkør; `truncated` KUN når taket nås). */
   readonly limit?: number;
+  /** Omgangsstørrelsen for en lesing (standard 200): én spørring per omgang, markøren er siste `connection_id`. */
+  readonly batchSize?: number;
   /** Aktøren i hendelser og revisjon (standard `system:connection_sweep`). */
   readonly actor?: string;
   readonly signals?: ConnectionSignalSink;
   readonly onInvalid?: ConnectionInvalidSink;
 }
 
-export const DEFAULT_SWEEP_LIMIT = 200;
+/**
+ * Fiks-runde 1 (A-L3): sveipet leser nå i omganger over en nøkkelmarkør (`connection_id > siste`) innenfor ÉN kjøring, og taket er det TOTALE antallet rader per tenant (før: de første 200 etter id, hver gang, og rad 201+ ble aldri gjennomgått).
+ * Standardtaket er hevet til 5000 (CLI `--limit` 1-9999 er uendret); `truncated` betyr nå at taket ble nådd mens flere rader fantes.
+ */
+export const DEFAULT_SWEEP_LIMIT = 5_000;
+export const DEFAULT_SWEEP_BATCH_SIZE = 200;
 
 export interface SweepOutcome {
   readonly tenant_id: string;
@@ -57,11 +64,13 @@ interface SweepRow {
 export class ConnectionSweeper {
   private readonly now: () => Date;
   private readonly limit: number;
+  private readonly batchSize: number;
   private readonly actor: string;
 
   constructor(private readonly pool: pg.Pool, private readonly registry: ConnectionRegistry, private readonly providers: ProviderVerificationService, private readonly options: ConnectionSweeperOptions = {}) {
     this.now = options.now ?? (() => new Date());
     this.limit = options.limit ?? DEFAULT_SWEEP_LIMIT;
+    this.batchSize = Number.isSafeInteger(options.batchSize) && (options.batchSize as number) >= 1 ? (options.batchSize as number) : DEFAULT_SWEEP_BATCH_SIZE;
     this.actor = options.actor ?? "system:connection_sweep";
   }
 
@@ -131,26 +140,22 @@ export class ConnectionSweeper {
     }
   }
 
-  /** Levende tilkoblinger med fakta (medlem, organisasjon, secret_ref + rotasjon) i ÉN spørring. En rad som ikke lar seg tolke hoppes over og telles. */
+  /**
+   * Levende tilkoblinger med fakta (medlem, organisasjon, secret_ref + rotasjon). Lest i OMGANGER (`batchSize`, standard 200) over en nøkkelmarkør (`connection_id > siste lest`) innenfor ÉN kjøring, til taket (`limit`, totalt per tenant) er nådd eller radene tar slutt.
+   * `truncated` er `true` KUN når taket ble nådd mens flere rader fantes (ikke bare fordi en omgang var full). En rad som ikke lar seg tolke hoppes over og telles; den teller mot taket og flytter markøren som alle andre.
+   * En ekstra rad leses som «finnes flere?»-probe og forbrukes aldri. Antall omganger er begrenset (taket / omgangsstørrelsen + 1), så en markør som ikke flytter seg aldri kan gi en uendelig løkke.
+   */
   private async readRows(tenantId: string, now: Date, onUnreadable: () => void): Promise<{ rows: SweepRow[]; truncated: boolean }> {
-    return withTenantTransaction(this.pool, tenantId, async (client) => {
-      const res = await client.query(
-        `SELECT ${connectionColumns("c")},
-                pt.status AS member_status, (pt.valid_from IS NULL OR pt.valid_from <= now()) AS member_started, (pt.valid_to IS NULL OR pt.valid_to > now()) AS member_not_expired,
-                o.lifecycle_state AS org_lifecycle_state,
-                s.status AS secret_ref_status, s.risk_class AS secret_ref_risk_class, s.rotation_max_age_days AS secret_ref_max_age, s.last_rotated_at AS secret_ref_last_rotated_at
-           FROM service_connections c
-           LEFT JOIN person_tenants pt ON pt.person_id = c.delegated_person_id AND pt.tenant_id = c.tenant_id
-           LEFT JOIN organizations o ON o.tenant_id = c.tenant_id
-           LEFT JOIN secret_refs s ON s.tenant_id = c.tenant_id AND s.secret_ref_id = c.secret_ref_id
-          WHERE c.tenant_id = $1 AND c.status = ANY($2::text[])
-          ORDER BY c.connection_id LIMIT $3`,
-        [tenantId, [...CONNECTION_LIVE_STATUSES], this.limit + 1]
-      );
-      const raws = res.rows as Record<string, unknown>[];
-      const truncated = raws.length > this.limit;
-      const rows: SweepRow[] = [];
-      for (const raw of raws.slice(0, this.limit)) {
+    const rows: SweepRow[] = [];
+    const maxBatches = Math.ceil(Math.max(this.limit, 0) / this.batchSize) + 1;
+    let consumed = 0;
+    let cursor: string | null = null;
+    for (let batch = 0; batch < maxBatches; batch += 1) {
+      const want = Math.max(0, Math.min(this.batchSize, this.limit - consumed));
+      const raws = await this.readBatch(tenantId, cursor, want + 1);
+      const more = raws.length > want;
+      for (const raw of raws.slice(0, want)) {
+        consumed += 1;
         try {
           const row = parseConnectionRow(raw, this.options.onInvalid);
           const memberStatus = raw["member_status"];
@@ -165,7 +170,32 @@ export class ConnectionSweeper {
           reportInvalidConnection(this.options.onInvalid, { connection_id: connectionIdOfRaw(raw), kind: "row_invalid", columns: [] });
         }
       }
-      return { rows, truncated };
+      if (!more) return { rows, truncated: false };
+      if (consumed >= this.limit) return { rows, truncated: true };
+      const last = raws[want - 1]?.["connection_id"];
+      if (typeof last !== "string" || last.length === 0) break; // en markør som ikke kan flyttes: stopp (aldri en uendelig løkke) og si fra
+      cursor = last;
+    }
+    return { rows, truncated: true };
+  }
+
+  /** Én omgang: maks `fetch` levende rader etter markøren, i `connection_id`-rekkefølge (egen kortlevd tenant-transaksjon). */
+  private async readBatch(tenantId: string, cursor: string | null, fetch: number): Promise<Record<string, unknown>[]> {
+    return withTenantTransaction(this.pool, tenantId, async (client) => {
+      const res = await client.query(
+        `SELECT ${connectionColumns("c")},
+                pt.status AS member_status, (pt.valid_from IS NULL OR pt.valid_from <= now()) AS member_started, (pt.valid_to IS NULL OR pt.valid_to > now()) AS member_not_expired,
+                o.lifecycle_state AS org_lifecycle_state,
+                s.status AS secret_ref_status, s.risk_class AS secret_ref_risk_class, s.rotation_max_age_days AS secret_ref_max_age, s.last_rotated_at AS secret_ref_last_rotated_at
+           FROM service_connections c
+           LEFT JOIN person_tenants pt ON pt.person_id = c.delegated_person_id AND pt.tenant_id = c.tenant_id
+           LEFT JOIN organizations o ON o.tenant_id = c.tenant_id
+           LEFT JOIN secret_refs s ON s.tenant_id = c.tenant_id AND s.secret_ref_id = c.secret_ref_id
+          WHERE c.tenant_id = $1 AND c.status = ANY($2::text[]) AND ($4::text IS NULL OR c.connection_id > $4::text)
+          ORDER BY c.connection_id LIMIT $3`,
+        [tenantId, [...CONNECTION_LIVE_STATUSES], fetch, cursor]
+      );
+      return res.rows as Record<string, unknown>[];
     });
   }
 

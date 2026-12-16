@@ -134,9 +134,9 @@ describe("B: hver status gir riktig svar UMIDDELBART", () => {
     // en NY tilgjengelig rad slår en avviklet (A10)
     const fresh = await kit.active({ tenant_id: t });
     expect(await g.evaluate(slack(t))).toEqual({ kind: "allow", connection_ids: [fresh.connection_id] });
-    // revisjonen: kun faste koder, i runtime-rollens skrivestil
+    // revisjonen: kun faste koder, i runtime-rollens skrivestil. (Fiks-runde 1, F4: de to nektelsene mot den SUSPENDERTE tilkoblingen, klasse B og deretter A, er samme nøkkel (tilkobling, kode) innenfor dedupe-vinduet: ÉN rad; avgjørelsen er nektelse begge ganger, se over.)
     const denied = await kit.auditRows(t, "connection.denied");
-    expect(denied.map((r) => r.reason)).toEqual(["connection_pending_write", "connection_suspended", "connection_suspended", "connection_revoked", "connection_retired"]);
+    expect(denied.map((r) => r.reason)).toEqual(["connection_pending_write", "connection_suspended", "connection_revoked", "connection_retired"]);
     for (const r of denied) {
       expect(r.decision).toBe("DENY");
       expect(r.person_id).toBe("p-caller");
@@ -144,7 +144,7 @@ describe("B: hver status gir riktig svar UMIDDELBART", () => {
       expect(Object.keys(r.payload).sort()).toEqual(["action", "action_class", "code", "connection_id", "connector_ids", "environment", "mode", "tool_id"]);
       expect(JSON.stringify(r.payload)).not.toMatch(/acct_|sref_|JARVIS_/);
     }
-    expect(signals.signals.filter((s) => s.tenant_id === t && s.kind === "denied")).toHaveLength(5);
+    expect(signals.signals.filter((s) => s.tenant_id === t && s.kind === "denied")).toHaveLength(4);
   });
 
   it("observe: samme rader gir legacy og connection.would_deny (ALLOW, would_deny), aldri connection.denied", async () => {

@@ -764,7 +764,9 @@ export const ConnectionSignalSchema = z
     connector_id: z.string().regex(CONNECTION_CONNECTOR_ID_RE).optional(),
     environment: VaultEnvironmentSchema.optional(),
     mode: ConnectionModeSchema.optional(),
-    correlation: z.string().regex(CONNECTION_CORRELATION_RE).optional()
+    correlation: z.string().regex(CONNECTION_CORRELATION_RE).optional(),
+    /** Fiks-runde 1 (F4): antall nektelser porten talte men ikke lagret siden forrige lagrede hendelse for samme nøkkel (kun `would_deny`/`denied`; aldri 0). */
+    suppressed_count: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional()
   })
   .strict();
 export type ConnectionSignal = z.infer<typeof ConnectionSignalSchema>;

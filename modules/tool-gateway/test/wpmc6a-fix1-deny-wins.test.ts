@@ -278,3 +278,36 @@ describe("D2: en delt credential_ref + et ukjent verktøy treffer FLERE connecto
     expect(transport.credentials).toHaveLength(1);
   });
 });
+
+describe("F4 (dedupe): porten sin revisjon mot ekte Postgres og den ekte ToolGateway", () => {
+  it("25 kall mot en tilbakekalt tilkobling nektes ALLE (ingen hemmelighet, ingen transport), Tool Gateway skriver tool.denied per kall, men porten skriver ÉN connection.denied og ÉT signal; etter vinduet bærer neste rad suppressed_count=24 i revisjonen og i signalet", async () => {
+    const t = await freshTenant();
+    const row = await kit.active({ tenant_id: t });
+    await kit.registry.revoke(t, row.connection_id, "leak", ACTOR);
+    const clock = { ms: Date.now() };
+    const sink = new RecordingConnectionSignalSink();
+    const gate = new ConnectionAccessGate({
+      mode: "enforce", environment: "prod", catalog: testCatalog(), reader: new PgConnectionReader(kit.db.app), audit: new PgConnectionAuditSink(kit.db.app), signals: sink, now: () => new Date(clock.ms)
+    });
+    const transport = new CredentialTransport();
+    const reads: string[] = [];
+    const gw = new ToolGateway(kit.db.app, policy, { name: "spy", get: async (ref: string) => { reads.push(ref); return "legacy-value"; } }, undefined, undefined, { connections: gate });
+    gw.register(def({ tool_id: "slack", action: "read", transport }));
+    for (let i = 0; i < 25; i += 1) expect(await gw.execute({ identity: identity(t), tool_id: "slack", action: "read", parameters: {} }), `kall ${i}`).toEqual({ ok: false, reason: "connection_unavailable" });
+    expect(transport.credentials).toEqual([]);
+    expect(reads).toEqual([]);
+    expect(await deniedRows(t)).toHaveLength(1);
+    expect(await kit.auditCount(t, "tool.denied")).toBe(25);
+    expect(sink.ofKind("denied")).toHaveLength(1);
+
+    clock.ms += 60_000;
+    expect(await gw.execute({ identity: identity(t), tool_id: "slack", action: "read", parameters: {} })).toEqual({ ok: false, reason: "connection_unavailable" });
+    const rows = await deniedRows(t);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.payload).not.toHaveProperty("suppressed_count");
+    expect(rows[1]).toMatchObject({ reason: "connection_revoked", payload: { connection_id: row.connection_id, suppressed_count: 24 } });
+    expect(sink.ofKind("denied")).toHaveLength(2);
+    expect(sink.ofKind("denied")[1]).toMatchObject({ connection_id: row.connection_id, code: "connection_revoked", suppressed_count: 24 });
+    expect(await kit.auditCount(t, "tool.denied")).toBe(26);
+  });
+});
