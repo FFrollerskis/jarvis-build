@@ -3,10 +3,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  EVENT_TRIGGER_BASELINE,
   ISOLATION_SQL_PATH,
   IsolationConfigError,
   MAX_REPORTED_VIOLATIONS,
+  PRIVILEGED_LOGIN_BASELINE,
   REPORT_MARKER,
+  SCHEMA_MANIFEST_PATH,
   buildIsolationPreamble,
   isJarvisDatabase,
   loadIsolationClasses,
@@ -66,7 +69,7 @@ describe("klassifiseringen (MC8a-manifest + annotasjoner)", () => {
     const dir = tempDir("mc8b-iso-");
     const migrations = join(dir, "migrations");
     mkdirSync(migrations);
-    const manifest = (classes) => JSON.stringify({ classes: { ORG_OWNED: [], USER_OWNED: [], PLATFORM: [], GLOBAL: [], ...classes }, exceptions: [] });
+    const manifest = (classes) => JSON.stringify({ classes: { ORG_OWNED: [], USER_OWNED: [], PLATFORM: [], GLOBAL: [], ...classes }, exceptions: [], definer_allowlist: [] });
     writeFileSync(join(dir, "ok.json"), manifest({ ORG_OWNED: ["a"] }));
     writeFileSync(join(migrations, "001_x.sql"), "CREATE TABLE b (tenant_id text);\n-- jarvis-class: b ORG_OWNED\n");
     expect(loadIsolationClasses({ manifestPath: join(dir, "ok.json"), migrationsDir: migrations }).classes.ORG_OWNED).toEqual(["a", "b"]);
@@ -91,7 +94,7 @@ describe("klassifiseringen (MC8a-manifest + annotasjoner)", () => {
     mkdirSync(migrations);
     writeFileSync(join(migrations, "001_x.sql"), "CREATE TABLE b (tenant_id text);\n-- jarvis-class: b ORG_OWNED\n");
     const load = (allow) => {
-      writeFileSync(join(dir, "m.json"), JSON.stringify({ classes: { ORG_OWNED: [], USER_OWNED: [], PLATFORM: [], GLOBAL: [] }, exceptions: [], runtime_parent_allowlist: allow }));
+      writeFileSync(join(dir, "m.json"), JSON.stringify({ classes: { ORG_OWNED: [], USER_OWNED: [], PLATFORM: [], GLOBAL: [] }, exceptions: [], definer_allowlist: [], runtime_parent_allowlist: allow }));
       return loadIsolationClasses({ manifestPath: join(dir, "m.json"), migrationsDir: migrations });
     };
     // gyldige former: `{ role, reason }` (slik manifestet har dem) og ren streng, sortert
@@ -127,13 +130,16 @@ describe("SQL-skriptet kan ikke skrive", () => {
     expect(code.trimEnd()).toMatch(/ROLLBACK;$/);
     const noOnCommit = code.replace(/ON COMMIT DROP/g, ""); // `ON COMMIT DROP` på temp-tabellene er ikke en commit
     expect(noOnCommit).not.toMatch(/\bCOMMIT\b/i); // verken på toppnivå eller inni DO-blokken (ville avsluttet transaksjonen)
-    expect(noOnCommit.replace(/DO \$iso\$[\s\S]*?\$iso\$;/, "")).not.toMatch(/(^|;)\s*END\s*;/i); // `END;` på toppnivå er en commit; inni DO-blokken avslutter det en PL/pgSQL-blokk
+    expect(noOnCommit.replace(/DO \$iso\$[\s\S]*?\$iso\$;/g, "")).not.toMatch(/(^|;)\s*END\s*;/i); // `END;` på toppnivå er en commit; inni DO-blokken avslutter det en PL/pgSQL-blokk
     expect(code).not.toMatch(/\bSAVEPOINT\b|\bPREPARE\s+TRANSACTION\b|\bSET\s+SESSION\b|\bRESET\s+ALL\b/i);
   });
 
   it("endrer kun egne temp-tabeller: INSERT kun i iso_*, ingen UPDATE/DELETE/TRUNCATE/DROP/ALTER/GRANT/REVOKE, CREATE kun TEMP TABLE", () => {
-    for (const m of code.matchAll(/\bINSERT\s+INTO\s+([A-Za-z0-9_.]+)/gi)) expect(m[1], `INSERT INTO ${m[1]}`).toMatch(/^iso_/);
-    for (const m of code.matchAll(/\bCREATE\s+(\w+(?:\s+\w+)?)/gi)) expect(m[1].toUpperCase(), `CREATE ${m[1]}`).toMatch(/^TEMP TABLE/);
+    // unntaket er den KJØRTE skriveprøven (F6): én tabell `public.jarvis_iso_rollback_canary` som rulles tilbake sammen med resten (flyt 2 sjekker at den ikke finnes etterpå)
+    for (const m of code.matchAll(/\bINSERT\s+INTO\s+([A-Za-z0-9_.]+)/gi)) expect(m[1], `INSERT INTO ${m[1]}`).toMatch(/^(iso_|public\.jarvis_iso_rollback_canary$)/);
+    const creates = [...code.matchAll(/\bCREATE\s+(TEMP\s+TABLE|TABLE|\w+)\s+([A-Za-z0-9_.]+)/gi)].map((m) => [m[1].toUpperCase().replace(/\s+/g, " "), m[2]]);
+    expect(creates.every(([kind]) => kind === "TEMP TABLE" || kind === "TABLE"), JSON.stringify(creates)).toBe(true);
+    expect(creates.filter(([kind]) => kind === "TABLE")).toEqual([["TABLE", "public.jarvis_iso_rollback_canary"]]);
     const bare = code.replace(/ON COMMIT DROP/g, "").replace(/'(?:[^']|'')*'/g, "''"); // uten strenger (`'DELETE'` er en tekst, ikke en setning)
     for (const verb of ["UPDATE", "DELETE", "TRUNCATE", "DROP", "ALTER", "GRANT", "REVOKE", "COPY", "VACUUM", "REINDEX", "COMMENT"]) {
       expect(bare, verb).not.toMatch(new RegExp(`(^|[;\\s(])${verb}\\s`, "m"));
@@ -147,12 +153,91 @@ describe("SQL-skriptet kan ikke skrive", () => {
   it("alle regelnavn som skriptet bruker finnes i MC8a-linten, eller er den ene MC8b-regelen (en skrivefeil kunne aldri matchet et baseline-unntak)", () => {
     const rules = new Set([...code.matchAll(/(?:SELECT|VALUES)\s+'([a-z_]+)'\s*,/g)].map((m) => m[1]).concat([...code.matchAll(/'rule',\s*'([a-z_]+)'/g)].map((m) => m[1])));
     expect(rules.size).toBeGreaterThanOrEqual(18);
-    const mc8b = new Set(["cross_tenant_read"]);
+    // regler som ikke finnes i MC8a-linten (atferd og kontroller lagt til av MC8b): `definer_function` (F3), `privileged_login_role` (F5), `probe_unreadable` (F6)
+    const mc8b = new Set(["cross_tenant_read", "definer_function", "privileged_login_role", "probe_unreadable"]);
     const lint = readFileSync(join(fileURLToPath(new URL(".", import.meta.url)), "..", "..", "..", "modules", "core", "src", "testing", "schema-classes", "rules.ts"), "utf8");
+    const notRules = new Set(["rollback_canary"]); // en teller i `iso_counts` (`INSERT INTO iso_counts SELECT 'rollback_canary', ...`), ikke en regel
     for (const rule of rules) {
-      if (mc8b.has(rule)) continue;
+      if (mc8b.has(rule) || notRules.has(rule)) continue;
       expect(lint, `regel ${rule} finnes ikke i MC8a-linten`).toContain(`R("${rule}",`);
     }
+  });
+});
+
+describe("fiksrunde 1 (F3 til F6): oppsett, rekkefølge og avbrudd", () => {
+  const sql = readFileSync(ISOLATION_SQL_PATH, "utf8");
+  const code = sql.split("\n").filter((l) => !/^\s*--/.test(l)).join("\n");
+
+  it("definer-baselinen er MC8a sin liste (samme kilde, ikke en kopi) og når SQL-et som `;`-skilte signaturer", () => {
+    const manifest = JSON.parse(readFileSync(SCHEMA_MANIFEST_PATH, "utf8"));
+    const signatures = manifest.definer_allowlist.map((e) => e.signature).sort();
+    expect(signatures.length).toBeGreaterThanOrEqual(6);
+    const cfg = loadIsolationClasses();
+    expect(cfg.definerAllowlist).toEqual(signatures);
+    const preamble = buildIsolationPreamble({ classes: cfg.classes, definerAllowlist: cfg.definerAllowlist });
+    expect(preamble).toContain(`SET jarvis_restore.definer_allowlist = '${signatures.join(";")}';`);
+    expect(preamble).toContain("SET jarvis_restore.event_trigger_baseline = '';");
+    expect(preamble).toContain("SET jarvis_restore.privileged_login_baseline = '';");
+    expect(EVENT_TRIGGER_BASELINE).toEqual([]);
+    expect(PRIVILEGED_LOGIN_BASELINE).toEqual([]);
+  });
+
+  it("en ugyldig signatur når aldri SQL-et, og et manifest uten definer_allowlist er ubrukelig (fail-closed, ikke «ingen baseline»)", () => {
+    const base = { ORG_OWNED: [], USER_OWNED: [], PLATFORM: [], GLOBAL: [] };
+    for (const evil of ["x'); DROP TABLE tenants; --", "Fn(text)", "fn(text;int)", "fn", "fn(a b)", ""]) {
+      expect(() => buildIsolationPreamble({ classes: base, definerAllowlist: [evil] }), evil).toThrow(IsolationConfigError);
+    }
+    const dir = tempDir("mc8b-iso-def-");
+    const migrations = join(dir, "migrations");
+    mkdirSync(migrations);
+    writeFileSync(join(migrations, "001_x.sql"), "-- jarvis-class: b ORG_OWNED\n");
+    writeFileSync(join(dir, "none.json"), JSON.stringify({ classes: base, exceptions: [] }));
+    expect(() => loadIsolationClasses({ manifestPath: join(dir, "none.json"), migrationsDir: migrations })).toThrow(/definer_allowlist/);
+    writeFileSync(join(dir, "bad.json"), JSON.stringify({ classes: base, exceptions: [], definer_allowlist: [{ signature: "x'; --", reason: "r" }] }));
+    expect(() => loadIsolationClasses({ manifestPath: join(dir, "bad.json"), migrationsDir: migrations })).toThrow(IsolationConfigError);
+  });
+
+  it("hendelsestrigger-sjekken står FØR første temp-objekt (og før alt som leser), og avbryter med en stage", () => {
+    const firstTemp = code.search(/CREATE\s+TEMP\s+TABLE/i);
+    const check = code.search(/pg_event_trigger/i);
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(firstTemp);
+    expect(code.slice(0, firstTemp)).toMatch(/JARVIS_RESTORE_ISOLATION_ABORT:event_trigger:/);
+    expect(code.slice(0, firstTemp)).not.toMatch(/\bSELECT\b[^;]*\bFROM\s+public\./i);
+  });
+
+  it("alle relasjoner som leses som superuser kontrolleres for relkind r/p FØR lesingen (tenants og hver ORG_OWNED-tabell)", () => {
+    const tenantsRead = code.indexOf("FROM public.tenants ORDER BY");
+    expect(tenantsRead).toBeGreaterThan(0);
+    expect(code.slice(0, tenantsRead)).toMatch(/c\.relkind FROM pg_class c WHERE c\.oid = to_regclass\('public\.tenants'\)\) IN \('r', 'p'\)/);
+    const tableRead = code.indexOf("FROM public.%I', v_tbls[i]) INTO v_n");
+    expect(tableRead).toBeGreaterThan(0);
+    expect(code.slice(tableRead - 700, tableRead)).toMatch(/c\.relkind IN \('r', 'p'\)/);
+  });
+
+  it("et avbrudd fra skriptet gir en egen stage (`ok: false, stage`), aldri en rapport og aldri ok", async () => {
+    const stderrRunner = (message, exit = 3) => ({
+      mode: "direct",
+      endpoint: "127.0.0.1:1",
+      command: () => ({
+        file: process.execPath,
+        args: ["-e", "process.stdin.resume(); process.stdin.on('end', () => { process.stderr.write(process.env.MSG); process.exit(Number(process.env.EXIT)); });"],
+        env: { ...process.env, MSG: message, EXIT: String(exit) }
+      })
+    });
+    const abort = await runPostRestoreIsolation(stderrRunner("psql:<stdin>:20: ERROR:  JARVIS_RESTORE_ISOLATION_ABORT:event_trigger: hendelsestrigger(e) evt\n"), "d");
+    expect(abort).toMatchObject({ ok: false, stage: "event_trigger", error: expect.stringMatching(/hendelsestrigger/) });
+    expect(abort.violations).toBeUndefined();
+    const other = await runPostRestoreIsolation(stderrRunner("ERROR: noe annet\n"), "d");
+    expect(other).toMatchObject({ ok: false, error: expect.stringMatching(/isolasjonsskriptet feilet/) });
+    expect(other.stage).toBeUndefined();
+  });
+
+  it("rapporten har en kanari-telling og ulesbare prober er funn, ikke en teller (kilden i SQL-et)", () => {
+    expect(code).toMatch(/'rollback_canary'/);
+    expect(code).toMatch(/'probe_unreadable'/);
+    expect(code).toMatch(/'definer_function'/);
+    expect(code).toMatch(/'privileged_login_role'/);
   });
 });
 

@@ -27,6 +27,22 @@
 BEGIN;
 SET LOCAL search_path TO pg_catalog, pg_temp;
 
+-- ---- 0. HENDELSESTRIGGERE (fiksrunde 1, F4): FØR noe temp-objekt lages eller noe leses. Settet er ubetrodd (samme tillitsgrense som pg_restore som superuser): en hendelsestrigger i den
+-- gjenopprettede databasen kjører ved hver DDL-setning under og kunne svelget funnene (`CREATE RULE .. DO INSTEAD NOTHING` på temp-tabellen). Alt som ikke står på den pinnede baselinen
+-- (`jarvis_restore.event_trigger_baseline`, i dag TOM) avbryter skriptet RØDT med egen stage (`event_trigger`): ingen delrapport som kan tolkes som grønn. DO-blokker utløser ikke hendelsestriggere.
+DO $iso$
+DECLARE
+  v_names text;
+BEGIN
+  SELECT string_agg(e.evtname::text, ',' ORDER BY e.evtname) INTO v_names
+  FROM pg_event_trigger e
+  WHERE e.evtname::text <> ALL (coalesce(string_to_array(nullif(current_setting('jarvis_restore.event_trigger_baseline', true), ''), ','), ARRAY[]::text[]));
+  IF v_names IS NOT NULL THEN
+    RAISE EXCEPTION 'JARVIS_RESTORE_ISOLATION_ABORT:event_trigger: hendelsestrigger(e) i den gjenopprettede databasen som ikke står på baselinen: %', v_names;
+  END IF;
+END
+$iso$;
+
 CREATE TEMP TABLE iso_v (rule text NOT NULL, tbl text, detail text NOT NULL) ON COMMIT DROP;
 CREATE TEMP TABLE iso_cfg ON COMMIT DROP AS
 SELECT coalesce(nullif(current_setting('jarvis_restore.runtime_role', true), ''), 'jarvis_app') AS runtime_role,
@@ -84,6 +100,14 @@ INSERT INTO iso_v SELECT 'runtime_parent_not_allowlisted', NULL, p.rolname FROM 
 INSERT INTO iso_v SELECT 'runtime_create_in_public', NULL, r.rolname FROM iso_roles r WHERE NOT r.rolsuper AND has_schema_privilege(r.oid, 'public', 'CREATE');
 INSERT INTO iso_v SELECT 'runtime_create_in_database', NULL, r.rolname FROM iso_roles r WHERE NOT r.rolsuper AND has_database_privilege(r.oid, current_database(), 'CREATE');
 
+-- innloggingsroller med BYPASSRLS/superuser UTENFOR runtime-gruppen (fiksrunde 1, F5): de er ikke i `iso_roles` (kun runtime-rollen og medlemmene), så ingen av reglene over ser dem.
+-- Unntak: oppstartsbrukeren (oid 10) og en eksplisitt pinnet baseline (`jarvis_restore.privileged_login_baseline`, i dag tom). NOLOGIN-roller er ikke et funn (kan ikke koble til).
+INSERT INTO iso_v
+SELECT 'privileged_login_role', NULL, r.rolname || ':' || concat_ws(',', CASE WHEN r.rolsuper THEN 'SUPERUSER' END, CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END)
+FROM pg_roles r
+WHERE r.rolcanlogin AND (r.rolsuper OR r.rolbypassrls) AND r.oid <> 10::oid AND r.oid NOT IN (SELECT oid FROM iso_roles)
+  AND r.rolname::text <> ALL (coalesce(string_to_array(nullif(current_setting('jarvis_restore.privileged_login_baseline', true), ''), ','), ARRAY[]::text[]));
+
 -- ---- 2. relasjoner MC8a ikke har en modell for (visning/partisjon/fremmed tabell/annet skjema); tabeller manifestet ikke kjenner ----------------------------------
 INSERT INTO iso_v
 SELECT 'unmanaged_relation', c.relname, n.nspname || '.' || c.relname || ':' || c.relkind::text
@@ -131,6 +155,31 @@ CROSS JOIN LATERAL (
     CASE WHEN bool_or(has_table_privilege(r.oid, t.oid, 'DELETE')) THEN 'DELETE' END) AS list
   FROM iso_roles r WHERE NOT r.rolsuper) d
 WHERE t.cls = 'GLOBAL' AND d.list <> '';
+
+-- ---- 3b. SECURITY DEFINER-funksjoner (fiksrunde 1, F3) ------------------------------------------------------------------------------------------------------
+-- En DEFINER-funksjon kjører med EIERENS rettigheter: eies den av en superuser/BYPASSRLS-rolle (direkte eller via medlemskap, også uten arv) og kan runtime-rollen (eller PUBLIC) kjøre den, omgår den RLS
+-- for appen. MC8a-linten har `definer_*`-reglene i katalog-lint, men den kjøres ikke mot en gjenopprettet database. Her: slik funksjon = `definer_function`, MED MINDRE den står på baselinen
+-- (`jarvis_restore.definer_allowlist` = MC8a `definer_allowlist` i schema-classes.baseline.json: SAMME liste, `;`-skilt, `navn(type,type)`, kun i `public`). En baseline-funksjon må fortsatt ha låst
+-- search_path (pg_catalog først, pg_temp sist) - ellers `definer_search_path`. Bare navn/signatur/eier rapporteres, aldri funksjonskroppen.
+CREATE TEMP TABLE iso_def ON COMMIT DROP AS
+SELECT p.oid, n.nspname::text AS sch, p.proname::text AS name, replace(oidvectortypes(p.proargtypes), ', ', ',') AS args, o.rolname::text AS owner,
+       (o.rolsuper OR o.rolbypassrls OR EXISTS (SELECT 1 FROM pg_roles pr WHERE (pr.rolsuper OR pr.rolbypassrls) AND pr.oid <> o.oid AND pg_has_role(o.oid, pr.oid, 'MEMBER'))) AS privileged,
+       EXISTS (SELECT 1 FROM iso_roles r WHERE NOT r.rolsuper AND has_function_privilege(r.oid, p.oid, 'EXECUTE')) AS rt_exec,
+       (SELECT substr(c, length('search_path=') + 1) FROM unnest(coalesce(p.proconfig, ARRAY[]::text[])) c WHERE c LIKE 'search_path=%' LIMIT 1) AS sp
+FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles o ON o.oid = p.proowner
+WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%';
+CREATE TEMP TABLE iso_def_ok ON COMMIT DROP AS
+SELECT x AS sig FROM unnest(string_to_array(nullif(current_setting('jarvis_restore.definer_allowlist', true), ''), ';')) x;
+INSERT INTO iso_v
+SELECT 'definer_function', NULL, d.sch || '.' || d.name || '(' || d.args || '):' || d.owner
+FROM iso_def d
+WHERE d.privileged AND d.rt_exec AND NOT (d.sch = 'public' AND EXISTS (SELECT 1 FROM iso_def_ok k WHERE k.sig = d.name || '(' || d.args || ')'));
+INSERT INTO iso_v
+SELECT 'definer_search_path', NULL, d.sch || '.' || d.name || '(' || d.args || '):' || coalesce(d.sp, 'ingen')
+FROM iso_def d
+WHERE d.sch = 'public' AND EXISTS (SELECT 1 FROM iso_def_ok k WHERE k.sig = d.name || '(' || d.args || ')')
+  AND NOT (coalesce((string_to_array(replace(d.sp, ' ', ''), ','))[1], '') = 'pg_catalog'
+       AND coalesce((string_to_array(replace(d.sp, ' ', ''), ','))[cardinality(string_to_array(replace(d.sp, ' ', ''), ','))], '') = 'pg_temp');
 
 -- ---- 4. RLS og policyer (ORG_OWNED/USER_OWNED) --------------------------------------------------------------------------------------------------------------
 INSERT INTO iso_v
@@ -218,12 +267,15 @@ DECLARE
   v_own     bigint := 0;
   v_rows    bigint := 0;
   v_unread  bigint := 0;
+  v_unr     boolean := false;
   v_probes  bigint := 0;
   v_roles   bigint := 0;
   i int;
   k int;
 BEGIN
-  IF to_regclass('public.tenants') IS NOT NULL THEN
+  -- ALLE relasjoner som leses her leses som superuser: kun r/p (tabell/partisjonert tabell). En visning/materialisert visning/fremmed tabell kunne kjørt hostil kode som superuser
+  -- (B sin probe v3: `public.tenants` som visning over en funksjon); den flagges av `unmanaged_relation` og leses ALDRI (fiksrunde 1, F4).
+  IF to_regclass('public.tenants') IS NOT NULL AND (SELECT c.relkind FROM pg_class c WHERE c.oid = to_regclass('public.tenants')) IN ('r', 'p') THEN
     EXECUTE 'SELECT coalesce(array_agg(tenant_id ORDER BY tenant_id), ARRAY[]::text[]) FROM (SELECT tenant_id FROM public.tenants ORDER BY tenant_id LIMIT 2) s' INTO v_real;
   END IF;
   v_labels := ARRAY[]::text[];
@@ -243,6 +295,13 @@ BEGIN
 
   -- fasit som superuser (RLS omgås): antall rader per tabell totalt og per ekte tenant. Uten dette kunne «0 synlige» like gjerne bety «tomme tabeller».
   FOR i IN 1..coalesce(array_length(v_tbls, 1), 0) LOOP
+    -- samme krav per tabell (iso_tbl har allerede kun relkind r; dette er et ekstra, selvstendig belte før superuser-lesingen)
+    IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass(format('public.%I', v_tbls[i])) AND c.relkind IN ('r', 'p')) THEN
+      v_total := v_total || 0::bigint;
+      v_c1 := v_c1 || 0::bigint;
+      v_c2 := v_c2 || 0::bigint;
+      CONTINUE;
+    END IF;
     EXECUTE format('SELECT count(*), count(*) FILTER (WHERE tenant_id = $1), count(*) FILTER (WHERE tenant_id = $2) FROM public.%I', v_tbls[i]) INTO v_n, v_c1n, v_c2n USING v_real[1], v_real[2];
     v_total := v_total || v_n;
     v_c1 := v_c1 || v_c1n;
@@ -258,12 +317,14 @@ BEGIN
     PERFORM set_config('jarvis.memory_spaces', v_spaces, true);
     FOR i IN 1..coalesce(array_length(v_tbls, 1), 0) LOOP
       v_leaks := '';
+      v_unr := false;
       FOR k IN 1..array_length(v_labels, 1) LOOP
         PERFORM set_config('jarvis.tenant_id', v_tids[k], true);
         BEGIN
           EXECUTE format('SELECT count(*), count(*) FILTER (WHERE tenant_id IS DISTINCT FROM $1) FROM public.%I', v_tbls[i]) INTO v_vis, v_foreign USING v_tids[k];
         EXCEPTION WHEN insufficient_privilege THEN
           v_unread := v_unread + 1;
+          v_unr := true;
           CONTINUE;
         END;
         v_probes := v_probes + 1;
@@ -276,15 +337,21 @@ BEGIN
       IF v_leaks <> '' THEN
         v_beh := v_beh || jsonb_build_array(jsonb_build_object('rule', 'cross_tenant_read', 'table', v_tbls[i], 'detail', v_role || ':' || trim(v_leaks)));
       END IF;
+      -- en probe som ikke kunne kjøres er IKKE et bevis for isolasjon (fiksrunde 1, F6, reviewer B S03): den gir et eget funn i stedet for å telle stille
+      IF v_unr THEN
+        v_beh := v_beh || jsonb_build_array(jsonb_build_object('rule', 'probe_unreadable', 'table', v_tbls[i], 'detail', v_role));
+      END IF;
     END LOOP;
     FOR i IN 1..coalesce(array_length(v_utbls, 1), 0) LOOP
       v_leaks := '';
+      v_unr := false;
       FOR k IN 1..array_length(v_labels, 1) LOOP
         PERFORM set_config('jarvis.tenant_id', v_tids[k], true);
         BEGIN
           EXECUTE format('SELECT count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM public.person_tenants pt WHERE pt.person_id = u.person_id AND pt.tenant_id = $1)) FROM public.%I u', v_utbls[i]) INTO v_foreign USING v_tids[k];
         EXCEPTION WHEN insufficient_privilege THEN
           v_unread := v_unread + 1;
+          v_unr := true;
           CONTINUE;
         END;
         v_probes := v_probes + 1;
@@ -292,6 +359,9 @@ BEGIN
       END LOOP;
       IF v_leaks <> '' THEN
         v_beh := v_beh || jsonb_build_array(jsonb_build_object('rule', 'cross_tenant_read', 'table', v_utbls[i], 'detail', v_role || ':' || trim(v_leaks)));
+      END IF;
+      IF v_unr THEN
+        v_beh := v_beh || jsonb_build_array(jsonb_build_object('rule', 'probe_unreadable', 'table', v_utbls[i], 'detail', v_role));
       END IF;
     END LOOP;
     RESET ROLE;
@@ -306,6 +376,12 @@ BEGIN
     ('rows_in_probed_tables', v_rows), ('foreign_rows_hidden', v_hidden), ('own_rows_visible', v_own);
 END
 $iso$;
+
+-- ---- skriveprøve (fiksrunde 1, F6): «skriptet skriver ingenting» er en KJØRT påstand, ikke en tekst ---------------------------------------------------------------
+-- En ekte tabell i `public` skrives og leses INNE i transaksjonen (rapporten teller den: `rollback_canary` = 1), og finnes ikke etterpå fordi transaksjonen rulles tilbake. Flyt 2 sjekker begge deler.
+CREATE TABLE public.jarvis_iso_rollback_canary (x int);
+INSERT INTO public.jarvis_iso_rollback_canary VALUES (1);
+INSERT INTO iso_counts SELECT 'rollback_canary', count(*) FROM public.jarvis_iso_rollback_canary;
 
 -- ---- rapport ------------------------------------------------------------------------------------------------------------------------------------------------
 SELECT 'JARVIS_RESTORE_ISOLATION_REPORT ' || jsonb_build_object(

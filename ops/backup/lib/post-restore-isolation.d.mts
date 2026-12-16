@@ -13,6 +13,8 @@ export interface IsolationClasses {
   /** Baseline-unntak fra MC8a-manifestet som `regel|tabell|detalj`. */
   exceptions: Set<string>;
   parentAllowlist: string[];
+  /** SECURITY DEFINER-signaturer (`navn(type,type)`) fra MC8a `definer_allowlist` (SAMME liste som MC8a-reglene bruker). */
+  definerAllowlist?: string[];
   tables: number;
 }
 export interface IsolationViolation {
@@ -24,6 +26,8 @@ export interface IsolationResult {
   ok: boolean;
   /** Kun når beviset ikke kunne settes opp, kjøres eller leses. */
   error?: string;
+  /** Satt når skriptet avbrøt FØR noe ble lest (egen rød stage), f.eks. `event_trigger`. */
+  stage?: string;
   runtime_role?: string;
   roles_checked?: string[];
   tables_present?: number;
@@ -38,7 +42,16 @@ export interface IsolationResult {
 
 export declare function isJarvisDatabase(entry: { tables?: Array<{ table: string }> } | undefined): boolean;
 export declare function loadIsolationClasses(opts?: { manifestPath?: string; migrationsDir?: string }): IsolationClasses;
-export declare function buildIsolationPreamble(opts: { classes: IsolationClasses["classes"]; runtimeRole?: string; parentAllowlist?: string[] }): string;
+export declare const EVENT_TRIGGER_BASELINE: readonly string[];
+export declare const PRIVILEGED_LOGIN_BASELINE: readonly string[];
+export declare function buildIsolationPreamble(opts: {
+  classes: IsolationClasses["classes"];
+  runtimeRole?: string;
+  parentAllowlist?: string[];
+  definerAllowlist?: string[];
+  eventTriggerBaseline?: readonly string[];
+  privilegedLoginBaseline?: readonly string[];
+}): string;
 export declare function parseIsolationReport(stdout: string): Record<string, unknown> | null;
 export declare function runPostRestoreIsolation(
   scratchRunner: PgRunner,

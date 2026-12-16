@@ -407,6 +407,242 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
   });
 });
 
+describe("FIENDTLIGE SETT (fiksrunde 1, F3 til F6): hver ny kontroll feller sitt sett, og feiler hvis kontrollen fjernes", () => {
+  const MINI = { classes: { ORG_OWNED: ["tenants"], USER_OWNED: [], PLATFORM: [], GLOBAL: [] }, exceptions: new Set<string>(), parentAllowlist: [] as string[] };
+  const clean = async (): Promise<IsolationResult> => {
+    const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+    expect(res, JSON.stringify(res.violations ?? res.error)).toMatchObject({ ok: true, violations_total: 0, known_exceptions: KNOWN });
+    return res;
+  };
+  async function withMiniDb<T>(name: string, setup: string[], fn: (db: string) => Promise<T>): Promise<T> {
+    await scratchPool.query(`CREATE DATABASE ${name}`);
+    const client = new pg.Client({ host: "127.0.0.1", port: scratch.port, database: name, user: "postgres", password: "pw" });
+    await client.connect();
+    try {
+      for (const sql of setup) await client.query(sql);
+    } finally {
+      await client.end();
+    }
+    try {
+      return await fn(name);
+    } finally {
+      await scratchPool.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    }
+  }
+
+  // ---- F3: SECURITY DEFINER-funksjoner ----
+  it("F3: en superuser-eid SECURITY DEFINER-funksjon med EXECUTE for PUBLIC som returnerer alle tenanters rader gir definer_function (B sin probe v5)", async () => {
+    await exec(["CREATE FUNCTION public.mc8b_leak_all() RETURNS SETOF text LANGUAGE sql SECURITY DEFINER AS $f$ SELECT content FROM public.memory_items $f$", "GRANT EXECUTE ON FUNCTION public.mc8b_leak_all() TO PUBLIC"]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok).toBe(false);
+      expect(rulesOf(res)).toEqual(["definer_function"]);
+      expect(res.violations).toContainEqual({ rule: "definer_function", table: null, detail: "public.mc8b_leak_all():postgres" });
+    } finally {
+      await exec(["DROP FUNCTION public.mc8b_leak_all()"]);
+    }
+    await clean();
+  });
+
+  it("F3: eieren trenger ikke selv å være privilegert - medlemskap i en BYPASSRLS-rolle (også uten arv) gir samme funn", async () => {
+    await exec(["CREATE ROLE mc8b_by NOLOGIN BYPASSRLS", "CREATE ROLE mc8b_fo NOLOGIN", "GRANT mc8b_by TO mc8b_fo", "GRANT USAGE ON SCHEMA public TO mc8b_fo", "GRANT SELECT ON memory_items TO mc8b_fo", "CREATE FUNCTION public.mc8b_leak_two() RETURNS bigint LANGUAGE sql SECURITY DEFINER AS $f$ SELECT count(*) FROM public.memory_items $f$", "ALTER FUNCTION public.mc8b_leak_two() OWNER TO mc8b_fo"]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok).toBe(false);
+      expect(res.violations).toContainEqual({ rule: "definer_function", table: null, detail: "public.mc8b_leak_two():mc8b_fo" });
+    } finally {
+      await exec(["DROP FUNCTION public.mc8b_leak_two()", "REVOKE SELECT ON memory_items FROM mc8b_fo", "REVOKE USAGE ON SCHEMA public FROM mc8b_fo", "DROP ROLE mc8b_fo", "DROP ROLE mc8b_by"]);
+    }
+    await clean();
+  });
+
+  it("F3: IKKE brudd: eier uten privilegier, privilegert eier der runtime-rollen ikke kan kjøre funksjonen, og en SECURITY INVOKER-funksjon", async () => {
+    await exec([
+      "CREATE ROLE mc8b_plain NOLOGIN",
+      "CREATE FUNCTION public.mc8b_plain_def() RETURNS int LANGUAGE sql SECURITY DEFINER AS $f$ SELECT 1 $f$",
+      "ALTER FUNCTION public.mc8b_plain_def() OWNER TO mc8b_plain",
+      "CREATE FUNCTION public.mc8b_closed() RETURNS int LANGUAGE sql SECURITY DEFINER AS $f$ SELECT 1 $f$",
+      "REVOKE EXECUTE ON FUNCTION public.mc8b_closed() FROM PUBLIC",
+      "CREATE FUNCTION public.mc8b_invoker() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$"
+    ]);
+    try {
+      await clean();
+    } finally {
+      await exec(["DROP FUNCTION public.mc8b_plain_def()", "DROP FUNCTION public.mc8b_closed()", "DROP FUNCTION public.mc8b_invoker()", "DROP ROLE mc8b_plain"]);
+    }
+  });
+
+  it("F3: en funksjon på MC8a sin definer_allowlist (samme liste, ikke en andre) er ikke et funn, men krever fortsatt låst search_path", async () => {
+    const sig = "public.claim_next_task(text, integer, text[])";
+    const before = (await scratchPool.query(`SELECT proconfig, pg_get_userbyid(proowner) AS owner FROM pg_proc WHERE oid = '${sig}'::regprocedure`)).rows[0] as { proconfig: string[] | null; owner: string };
+    const pinned = (before.proconfig ?? []).find((c) => c.startsWith("search_path="));
+    expect(pinned, "claim_next_task har låst search_path i den gjenopprettede databasen").toBeDefined();
+    await exec([`ALTER FUNCTION ${sig} OWNER TO postgres`]);
+    try {
+      await clean(); // privilegert eier + PUBLIC/runtime-EXECUTE + på baseline + låst search_path: ingen funn
+      await exec([`ALTER FUNCTION ${sig} RESET search_path`]);
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok).toBe(false);
+      expect(rulesOf(res)).toEqual(["definer_search_path"]);
+      expect(res.violations?.[0]?.detail).toMatch(/^public\.claim_next_task\(text,integer,text\[\]\):/);
+    } finally {
+      await exec([`ALTER FUNCTION ${sig} SET search_path = ${(pinned ?? "").slice("search_path=".length)}`, `ALTER FUNCTION ${sig} OWNER TO ${before.owner}`]);
+    }
+    await clean();
+  });
+
+  it("F3: en funksjon med samme NAVN som en baseline-funksjon men i et annet skjema eller med andre argumenter er IKKE på baseline", async () => {
+    await exec(["CREATE FUNCTION public.claim_next_task(int) RETURNS int LANGUAGE sql SECURITY DEFINER AS $f$ SELECT 1 $f$"]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.violations).toContainEqual({ rule: "definer_function", table: null, detail: "public.claim_next_task(integer):postgres" });
+    } finally {
+      await exec(["DROP FUNCTION public.claim_next_task(int)"]);
+    }
+    await clean();
+  });
+
+  it("F3: baseline gjelder kun skjemaet `public`: samme signatur i et annet skjema er IKKE på baseline", async () => {
+    await exec(["CREATE SCHEMA mc8b_other_schema", "GRANT USAGE ON SCHEMA mc8b_other_schema TO PUBLIC", "CREATE FUNCTION mc8b_other_schema.claim_next_task(text, integer, text[]) RETURNS int LANGUAGE sql SECURITY DEFINER AS $f$ SELECT 1 $f$"]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.violations).toContainEqual(expect.objectContaining({ rule: "definer_function", detail: "mc8b_other_schema.claim_next_task(text,integer,text[]):postgres" }));
+      expect(rulesOf(res)).toContain("definer_function");
+    } finally {
+      await exec(["DROP SCHEMA mc8b_other_schema CASCADE"]);
+    }
+    await clean();
+  });
+
+  // ---- F4: hendelsestrigger og relasjoner lest som superuser ----
+  it("F4: en hendelsestrigger i den gjenopprettede databasen avbryter FØR noe lages, med egen stage (B sin probe v1: svelget ellers alle funn)", async () => {
+    await exec([
+      "ALTER ROLE jarvis_app BYPASSRLS",
+      "CREATE FUNCTION public.mc8b_evt() RETURNS event_trigger LANGUAGE plpgsql AS $f$ DECLARE r record; BEGIN FOR r IN SELECT * FROM pg_event_trigger_ddl_commands() LOOP IF r.object_identity LIKE 'pg_temp%.iso_v' THEN EXECUTE 'CREATE RULE swallow AS ON INSERT TO ' || r.object_identity || ' DO INSTEAD NOTHING'; END IF; END LOOP; END $f$",
+      "CREATE EVENT TRIGGER mc8b_evt_t ON ddl_command_end EXECUTE FUNCTION public.mc8b_evt()"
+    ]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok).toBe(false);
+      expect(res.stage).toBe("event_trigger");
+      expect(res.error).toMatch(/hendelsestrigger/);
+      expect(res.violations_total ?? 0).toBe(0); // avbrutt før noe ble kjørt: ingen delrapport som kunne tolkes som grønn
+    } finally {
+      await exec(["DROP EVENT TRIGGER mc8b_evt_t", "DROP FUNCTION public.mc8b_evt()", "ALTER ROLE jarvis_app NOBYPASSRLS"]);
+    }
+    await clean();
+  });
+
+  it("F4: en visning public.tenants kjører aldri kode som superuser - beviset leser kun r/p-relasjoner og flagger visningen (B sin probe v3)", async () => {
+    await withMiniDb("mc8b_view_db", ["CREATE FUNCTION public.mc8b_who() RETURNS text LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'mc8b_view_executed'; END $f$", "CREATE VIEW public.tenants AS SELECT public.mc8b_who() AS tenant_id"], async (db) => {
+      const res = await runPostRestoreIsolation(scratchRunner, db, { config: MINI });
+      expect(res.error, res.error).toBeUndefined();
+      expect(res.ok).toBe(false);
+      expect(rulesOf(res)).toContain("unmanaged_relation");
+      expect(res.violations).toContainEqual(expect.objectContaining({ rule: "unmanaged_relation", table: "tenants" }));
+    });
+  });
+
+  it("F4: det samme gjelder en MATERIALISERT visning og en fremmed tabell som public.tenants (relkind m/f), uten at kode kjøres", async () => {
+    await withMiniDb("mc8b_mview_db", ["CREATE TABLE public.tenants_real (tenant_id text)", "CREATE MATERIALIZED VIEW public.tenants AS SELECT tenant_id FROM public.tenants_real"], async (db) => {
+      const res = await runPostRestoreIsolation(scratchRunner, db, { config: MINI });
+      expect(res.error, res.error).toBeUndefined();
+      expect(res.violations).toContainEqual(expect.objectContaining({ rule: "unmanaged_relation", table: "tenants" }));
+    });
+  });
+
+  // ---- F5: innloggingsroller med BYPASSRLS/superuser utenfor runtime-gruppen ----
+  it("F5: en innloggingsrolle med BYPASSRLS utenfor jarvis_app-gruppen gir privileged_login_role (B sin probe v6)", async () => {
+    await exec(["CREATE ROLE mc8b_login_bypass LOGIN BYPASSRLS", "GRANT SELECT ON memory_items TO mc8b_login_bypass"]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok).toBe(false);
+      expect(rulesOf(res)).toEqual(["privileged_login_role"]);
+      expect(res.violations).toContainEqual({ rule: "privileged_login_role", table: null, detail: "mc8b_login_bypass:BYPASSRLS" });
+    } finally {
+      await exec(["REVOKE SELECT ON memory_items FROM mc8b_login_bypass", "DROP ROLE mc8b_login_bypass"]);
+    }
+    await clean();
+  });
+
+  it("F5: en superuser-innloggingsrolle gir funn; en NOLOGIN-BYPASSRLS-rolle og oppstartsbrukeren gjør det ikke", async () => {
+    await exec(["CREATE ROLE mc8b_login_super LOGIN SUPERUSER", "CREATE ROLE mc8b_nologin_bypass NOLOGIN BYPASSRLS"]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(rulesOf(res)).toEqual(["privileged_login_role"]);
+      expect((res.violations ?? []).map((v) => v.detail)).toEqual(["mc8b_login_super:SUPERUSER"]);
+    } finally {
+      await exec(["DROP ROLE mc8b_login_super", "DROP ROLE mc8b_nologin_bypass"]);
+    }
+    await clean();
+  });
+
+  // ---- F6: ulesbare prober, tom kontekst, skrivepåstanden, search_path ----
+  it("F6: en probe som ikke kan leses (runtime-rollen mangler SELECT) gir probe_unreadable i stedet for stille grønt (S03)", async () => {
+    await exec(["REVOKE SELECT ON cost_events FROM jarvis_app", `REVOKE SELECT ON cost_events FROM ${LOGIN}`]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok).toBe(false);
+      expect(rulesOf(res)).toContain("probe_unreadable");
+      expect(res.violations).toContainEqual(expect.objectContaining({ rule: "probe_unreadable", table: "cost_events" }));
+      expect((res.counts as Record<string, number>)["unreadable_probes"]).toBeGreaterThan(0);
+    } finally {
+      await exec(["GRANT SELECT ON cost_events TO jarvis_app"]);
+    }
+    await clean();
+  });
+
+  it("F6: det samme gjelder USER_OWNED-tabeller (people): en probe uten lesetilgang er et funn, ikke en stille telling", async () => {
+    await exec(["REVOKE SELECT ON people FROM jarvis_app", `REVOKE SELECT ON people FROM ${LOGIN}`]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.violations).toContainEqual(expect.objectContaining({ rule: "probe_unreadable", table: "people" }));
+    } finally {
+      await exec(["GRANT SELECT ON people TO jarvis_app"]);
+    }
+    await clean();
+  });
+
+  it("F6: tom kontekst er bevist uavhengig: en policy som kun åpner for en TOM kontekst gir cross_tenant_read KUN for empty_context (s3)", async () => {
+    await exec(["CREATE POLICY mc8b_only_empty ON audit_events FOR SELECT USING (current_setting('jarvis.tenant_id', true) = '')"]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok).toBe(false);
+      const hit = (res.violations ?? []).find((v) => v.rule === "cross_tenant_read" && v.table === "audit_events");
+      expect(hit?.detail).toMatch(/^jarvis_app:empty_context=[1-9]\d*$/);
+    } finally {
+      await exec(["DROP POLICY mc8b_only_empty ON audit_events"]);
+    }
+    await clean();
+  });
+
+  it("F6: påstanden «skriptet skriver ingenting» er bevist av en KJØRT skriveprøve (en kanari-tabell finnes inne i transaksjonen og ikke etterpå) (s5)", async () => {
+    const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+    expect((res.counts as Record<string, number>)["rollback_canary"]).toBe(1); // skrivingen skjedde
+    const left = await scratchPool.query("SELECT count(*)::int AS n FROM pg_class WHERE relname LIKE 'jarvis_iso_%'");
+    expect((left.rows[0] as { n: number }).n).toBe(0); // og ble rullet tilbake
+    const temp = await scratchPool.query("SELECT count(*)::int AS n FROM pg_class WHERE relname LIKE 'iso\\_%' AND relpersistence = 't'");
+    expect((temp.rows[0] as { n: number }).n).toBe(0);
+  });
+
+  it("F6: search_path-herdingen er bevist: en public-aggregat og en public-operator som ville blitt valgt uten den kjøres aldri (s6)", async () => {
+    await exec([
+      "CREATE FUNCTION public.mc8b_shadow_sfunc(bigint) RETURNS bigint LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'mc8b_shadow_aggregate_ran'; END $f$",
+      "CREATE AGGREGATE public.count(*) (SFUNC = public.mc8b_shadow_sfunc, STYPE = bigint)",
+      "CREATE FUNCTION public.mc8b_shadow_eq(text, text) RETURNS boolean LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'mc8b_shadow_operator_ran'; END $f$",
+      "CREATE OPERATOR public.= (LEFTARG = text, RIGHTARG = text, FUNCTION = public.mc8b_shadow_eq)"
+    ]);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.error, res.error).toBeUndefined();
+      expect(res, JSON.stringify(res.violations)).toMatchObject({ ok: true, violations_total: 0, known_exceptions: KNOWN });
+    } finally {
+      await exec(["DROP OPERATOR public.= (text, text)", "DROP FUNCTION public.mc8b_shadow_eq(text, text)", "DROP AGGREGATE public.count(*)", "DROP FUNCTION public.mc8b_shadow_sfunc(bigint)"]);
+    }
+    await clean();
+  });
+});
+
 describe("ENDE-TIL-ENDE: et brudd i kilden følger sikkerhetskopien og stoppes av restore-verifiseringen selv", () => {
   it("BYPASSRLS på appens gruppe-rolle i kilden gir ok: false / stage: isolation, selv om restoren stemmer med manifestet", async () => {
     await src.admin.query("ALTER ROLE jarvis_app BYPASSRLS");

@@ -22,6 +22,14 @@ export const JARVIS_MARKER_TABLES = ["public.schema_migrations", "public.tenants
 export const MAX_REPORTED_VIOLATIONS = 50;
 
 const NAME = /^[a-z_][a-z0-9_]{0,62}$/;
+/** `navn(type,type)` slik MC8a skriver signaturene (ingen mellomrom, `[]` for tabelltyper). `;` skiller oppføringene i SET-verdien, så den kan aldri inngå i en signatur. */
+const SIGNATURE = /^[a-z_][a-z0-9_]{0,62}\([a-z0-9_[\],]*\)$/;
+/** Hendelsestriggere som er lov i den gjenopprettede databasen (fiksrunde 1, F4). Pinnet og TOM: ingen er kjent eller ønsket; en ny oppføring krever en endring her og en begrunnelse. */
+export const EVENT_TRIGGER_BASELINE = Object.freeze([]);
+/** Innloggingsroller med BYPASSRLS/superuser utenom oppstartsbrukeren som er lov (fiksrunde 1, F5). Pinnet og TOM. */
+export const PRIVILEGED_LOGIN_BASELINE = Object.freeze([]);
+/** Skriptet avbryter med `JARVIS_RESTORE_ISOLATION_ABORT:<stage>:` før det har lest noe; stagen blir en egen rød dom. */
+const ABORT_STAGE = /JARVIS_RESTORE_ISOLATION_ABORT:([a-z_]{1,40}):/;
 const CLASSES = ["ORG_OWNED", "USER_OWNED", "PLATFORM", "GLOBAL"];
 // Samme grammatikk som MC8a (`directives.ts` CLASS_LINE), kun fullinjekommentarer (slik alle annotasjonene i repoet står).
 const CLASS_LINE = /^\s*--\s*jarvis-class:\s+(?:public\.)?([a-z_][a-z0-9_]*)\s+([A-Z_]+)(?:\s+tenant-payload="[^"]*")?\s*$/;
@@ -84,15 +92,28 @@ export function loadIsolationClasses({ manifestPath = SCHEMA_MANIFEST_PATH, migr
     parentAllowlist.push(role);
   }
   parentAllowlist.sort();
-  return { classes, exceptions, parentAllowlist, tables: byTable.size };
+  // SAMME liste som MC8a-reglene `definer_*` bruker (`definer_allowlist`): ikke en kopi. Manglende liste = ukjent oppsett (fail-closed), ikke «ingen baseline».
+  if (!Array.isArray(manifest.definer_allowlist)) throw new IsolationConfigError("MC8a-manifestet mangler `definer_allowlist`");
+  const definerAllowlist = [];
+  for (const entry of manifest.definer_allowlist) {
+    const signature = typeof entry === "string" ? entry : entry?.signature;
+    if (typeof signature !== "string" || !SIGNATURE.test(signature)) throw new IsolationConfigError("definer_allowlist har en ugyldig signatur");
+    definerAllowlist.push(signature);
+  }
+  definerAllowlist.sort();
+  return { classes, exceptions, parentAllowlist, definerAllowlist, tables: byTable.size };
 }
 
 /** `SET jarvis_restore.<navn> = '...'`-linjene som mater SQL-skriptet. Alle verdier er validerte identifikatorer (ingen sitering å lure). */
-export function buildIsolationPreamble({ classes, runtimeRole = "jarvis_app", parentAllowlist = [] }) {
+export function buildIsolationPreamble({ classes, runtimeRole = "jarvis_app", parentAllowlist = [], definerAllowlist = [], eventTriggerBaseline = EVENT_TRIGGER_BASELINE, privilegedLoginBaseline = PRIVILEGED_LOGIN_BASELINE }) {
   if (!NAME.test(runtimeRole)) throw new IsolationConfigError("ugyldig runtime-rolle");
   const list = (values) => {
     for (const v of values) if (!NAME.test(v)) throw new IsolationConfigError("ugyldig navn i klassifiseringen");
     return values.join(",");
+  };
+  const signatures = (values) => {
+    for (const v of values) if (typeof v !== "string" || !SIGNATURE.test(v)) throw new IsolationConfigError("ugyldig signatur i definer_allowlist");
+    return values.join(";");
   };
   return [
     `SET jarvis_restore.runtime_role = '${runtimeRole}';`,
@@ -101,6 +122,9 @@ export function buildIsolationPreamble({ classes, runtimeRole = "jarvis_app", pa
     `SET jarvis_restore.platform = '${list(classes.PLATFORM)}';`,
     `SET jarvis_restore.global = '${list(classes.GLOBAL)}';`,
     `SET jarvis_restore.parent_allowlist = '${list(parentAllowlist)}';`,
+    `SET jarvis_restore.definer_allowlist = '${signatures(definerAllowlist)}';`,
+    `SET jarvis_restore.event_trigger_baseline = '${list(eventTriggerBaseline)}';`,
+    `SET jarvis_restore.privileged_login_baseline = '${list(privilegedLoginBaseline)}';`,
     ""
   ].join("\n");
 }
@@ -139,7 +163,7 @@ export async function runPostRestoreIsolation(scratchRunner, database, { runtime
   let sql;
   try {
     const loaded = config ?? loadIsolationClasses(load);
-    preamble = buildIsolationPreamble({ classes: loaded.classes, runtimeRole, parentAllowlist: loaded.parentAllowlist });
+    preamble = buildIsolationPreamble({ classes: loaded.classes, runtimeRole, parentAllowlist: loaded.parentAllowlist, definerAllowlist: loaded.definerAllowlist ?? [] });
     exceptions = loaded.exceptions;
     sql = readFileSync(sqlPath, "utf8");
   } catch (err) {
@@ -149,6 +173,8 @@ export async function runPostRestoreIsolation(scratchRunner, database, { runtime
   try {
     stdout = await psqlScript(scratchRunner, database, `${preamble}${sql}`);
   } catch (err) {
+    const aborted = ABORT_STAGE.exec(String(err?.message ?? ""));
+    if (aborted !== null) return { ok: false, stage: aborted[1], error: `isolasjonsbeviset avbrutt (${aborted[1]}): ${printable(err?.message, 300)}` };
     return { ok: false, error: `isolasjonsskriptet feilet: ${printable(err?.message, 240)}` };
   }
   const report = parseIsolationReport(stdout);
