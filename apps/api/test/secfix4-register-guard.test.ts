@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -79,11 +79,17 @@ const GET_ONLY = new Set(["/control", "/dashboard", "/health", "/live", "/ready"
 const SUFFIX_ONLY = new Set(["/preview"]);
 /** Ruter hvis sti er en navngitt konstant definert i en annen fil enn håndtereren (MEMORY_DATA_PATH i memory-data.ts, brukt av memory-data-routes.ts). */
 const CONSTANT_PATHS: Record<string, { constant: string; definedIn: string }> = { "/owner/memory-data": { constant: "MEMORY_DATA_PATH", definedIn: "apps/api/src/memory-data.ts" } };
-const PATH_LITERAL = /["'](\/[a-z][a-z0-9_-]*(?:\/[a-z0-9_-]+)*)["']/g;
+/**
+ * VID regex (fiksrunde 1, F2): også stor bokstav, punktum, tilde og prosent tas med, slik at en sti som IKKE kan registreres (rutenøkkelen er a-z0-9_-) likevel SES og feller testen i stedet for å gli forbi.
+ * Kommentarer er strippet av `routeCode`, så omtale av stier i dokumentasjonskommentarer teller ikke.
+ */
+const PATH_LITERAL = /["'](\/[A-Za-z0-9._~%-]+(?:\/[A-Za-z0-9._~%-]+)*)["']/g;
+/** Kode uten kommentarer: hele kommentarlinjer (`code`) OG innlinje-blokkommentarer. */
+const routeCode = (rel: string): string => code(rel).replace(/\/\*[\s\S]*?\*\//g, "");
 const literals = (): Map<string, string[]> => {
   const out = new Map<string, string[]>();
   for (const file of ROUTE_FILES) {
-    for (const m of code(file).matchAll(PATH_LITERAL)) {
+    for (const m of routeCode(file).matchAll(PATH_LITERAL)) {
       const path = m[1] as string;
       out.set(path, [...(out.get(path) ?? []), file]);
     }
@@ -122,6 +128,51 @@ describe("SECFIX4 register: dekning av alle rute-literaler", () => {
   });
 });
 
+/**
+ * Blindsoner i literal-skanningen (fiksrunde 1, F2): en rute-sti som ikke står som en vanlig, hel streng i anførselstegn ser ikke skanningen over. Derfor er de formene FORBUDT i rutefilene (testen feller med forklaring i stedet
+ * for å la stien gli forbi), og prefiksruting er festet til en liste. Skanningen er fortsatt NAIV kildeanalyse (en bevisst omgåelse fanges ikke), jf. runbook §5.
+ */
+describe("SECFIX4 register: former som ville skjult en rute for skanningen er forbudt i rutefilene", () => {
+  /** Prefiks-dispatchere som delegerer til en tabell med EKSAKTE ruter (hver eksakte rute er en egen registeroppføring og fanges av literal-skanningen). En ny prefiksrute må vurderes og legges hit bevisst. */
+  const ALLOWED_PREFIXES = ["/auth/oidc/", "/personal/", "/personal/actions/", "/personal/dav/", "/personal/family/", "/situations/signals/", "/tool-ledger/", "/vision/"];
+
+  it("ingen rute-sti er bygget av en malstreng (backtick) eller satt sammen av strenger - skriv stien som en hel streng i anførselstegn, ellers ser ikke registervakten den", () => {
+    for (const file of ROUTE_FILES) {
+      const src = routeCode(file);
+      expect(src.match(/`\/[A-Za-z0-9._~%-]/g) ?? [], `${file}: malstreng som begynner med en sti`).toEqual([]);
+      expect(src.match(/["'`]\/["'`]\s*\+|\+\s*["'`]\/[A-Za-z0-9._~%-]/g) ?? [], `${file}: sammensatt sti`).toEqual([]);
+    }
+  });
+
+  it("prefiksruting (startsWith med en sti) finnes KUN på den festede listen, og suffiksruting (endsWith) kun for /preview - en ny prefiksrute må vurderes og legges til bevisst", () => {
+    const prefixes = new Set<string>();
+    const suffixes = new Set<string>();
+    for (const file of ROUTE_FILES) {
+      for (const m of routeCode(file).matchAll(/startsWith\(\s*["'`](\/[^"'`]*)["'`]/g)) prefixes.add(m[1] as string);
+      for (const m of routeCode(file).matchAll(/endsWith\(\s*["'`](\/[^"'`]*)["'`]/g)) suffixes.add(m[1] as string);
+    }
+    expect([...prefixes].sort(), "prefiksruter").toEqual(ALLOWED_PREFIXES);
+    expect([...suffixes].sort(), "suffiksruter").toEqual(["/preview"]);
+  });
+
+  it("en sti i GET-mengden står aldri på samme linje som en skrive-metode (en POST-handler på en eksisterende GET-sti). Flerlinjers varianter fanges IKKE av denne naive vakten (PARTIAL, runbook §5)", () => {
+    for (const file of ROUTE_FILES) {
+      for (const line of routeCode(file).split("\n")) {
+        for (const p of GET_ONLY) {
+          if (line.includes(`"${p}"`) || line.includes(`'${p}'`)) expect(/["'](POST|PUT|PATCH|DELETE)["']/.test(line), `${file}: ${p} er en GET-side, men står sammen med en skrive-metode: ${line.trim().slice(0, 120)}`).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("hver rutefil som server.ts importerer en handleXxxRoute fra er med i skanningen (en ny rutefil må inn i ROUTE_FILES)", () => {
+    const imported = [...read("apps/api/src/server.ts").matchAll(/import\s*\{([^}]*)\}\s*from\s*"\.\/([A-Za-z0-9-]+\.ts)"/g)]
+      .filter((m) => /\bhandle[A-Za-z]*Route\b/.test(m[1] as string)).map((m) => `apps/api/src/${m[2] as string}`).sort();
+    expect(imported.length).toBeGreaterThanOrEqual(8);
+    for (const file of imported) expect(ROUTE_FILES, file).toContain(file);
+  });
+});
+
 describe("SECFIX4 register: planlagte kjøringer", () => {
   const dailyNames = (): string[] => [...code("apps/api/src/main.ts").matchAll(/new DailyScheduler\(\s*pool\s*(?:,\s*"([a-z0-9-]+)")?/g)].map((m) => m[1] ?? "daily-brief");
 
@@ -129,36 +180,89 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
     expect(dailyNames().sort()).toEqual(REGISTER.jobs.filter((j) => j.kind === "daily").map((j) => j.job).sort());
   });
 
-  it("HVER setInterval/setTimeout-jobb i api-prosessen er registrert: antall per fil er festet, og registeret har like mange interval/timer-oppføringer per fil", () => {
-    const EXPECTED_INTERVALS: Record<string, number> = {
-      "apps/api/src/main.ts": 4, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 1, "apps/api/src/claude-budget-surfaces.ts": 1, "apps/api/src/recovery-wiring.ts": 1,
-      "apps/api/src/comms-wiring.ts": 1, "apps/api/src/mc-security-events.ts": 1, "apps/api/src/incident-producers.ts": 1, "apps/api/src/worker-registry-wiring.ts": 3
-    };
-    const found: Record<string, number> = {};
+  /**
+   * ALLE .ts-filer under apps/api/src (rekursivt, ikke bare main.ts) unntatt worker-main.ts (egen prosess, DEFERRED i registeret). Jobber som startes INNE i moduler (modules/**) er bare synlige her gjennom api-prosessens egne
+   * start-kall (f.eks. `startVisionPoller` i vision-runtime.ts); modulene skannes ikke (runbook §5).
+   */
+  const apiSources = (): string[] => {
+    const out: string[] = [];
     const walk = (dir: string): void => {
       for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
         const rel = `${dir}/${entry.name}`;
         if (entry.isDirectory()) walk(rel);
-        else if (rel.endsWith(".ts") && !rel.endsWith("worker-main.ts")) {
-          const n = (code(rel).match(/\bsetInterval\(/g) ?? []).length;
-          if (n > 0) found[relative("", rel)] = n;
-        }
+        else if (rel.endsWith(".ts") && !rel.endsWith("worker-main.ts")) out.push(rel);
       }
     };
     walk("apps/api/src");
-    expect(found).toEqual(EXPECTED_INTERVALS);
-    const registered = (file: string): number => REGISTER.jobs.filter((j) => j.file === file && (j.kind === "interval" || j.kind === "timer")).length;
+    return out.sort();
+  };
+  const perFile = (re: RegExp): Record<string, number> => {
+    const out: Record<string, number> = {};
+    for (const rel of apiSources()) {
+      const n = (code(rel).match(re) ?? []).length;
+      if (n > 0) out[rel] = n;
+    }
+    return out;
+  };
+  const registered = (file: string): number => REGISTER.jobs.filter((j) => j.file === file && (j.kind === "interval" || j.kind === "timer")).length;
+
+  it("HVER setInterval-jobb i api-prosessen er registrert: ALLE referanser (også alias som `const every = setInterval`) per fil er festet, og registeret har like mange interval/timer-oppføringer per fil", () => {
+    // Antall REFERANSER til setInterval per fil (kall, alias og typeof). worker-registry-wiring har 3 kall + 2 typereferanser.
+    const EXPECTED_INTERVALS: Record<string, number> = {
+      "apps/api/src/main.ts": 4, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 1, "apps/api/src/claude-budget-surfaces.ts": 1, "apps/api/src/recovery-wiring.ts": 1,
+      "apps/api/src/comms-wiring.ts": 1, "apps/api/src/mc-security-events.ts": 1, "apps/api/src/incident-producers.ts": 1, "apps/api/src/worker-registry-wiring.ts": 5
+    };
+    expect(perFile(/\bsetInterval\b/g)).toEqual(EXPECTED_INTERVALS);
     expect(registered("apps/api/src/main.ts")).toBe(5); // 4 setInterval + 1 setTimeout (boot-kick)
     for (const file of Object.keys(EXPECTED_INTERVALS).filter((f) => f !== "apps/api/src/main.ts" && f !== "apps/api/src/worker-registry-wiring.ts")) expect(registered(file), file).toBeGreaterThanOrEqual(1);
     expect(registered("apps/api/src/worker-registry-wiring.ts")).toBe(1);
-    expect((code("apps/api/src/main.ts").match(/\bsetTimeout\(/g) ?? []).length).toBe(1);
   });
 
-  it("HVER startXxx-starter i main.ts er kjent og dekket av en registeroppføring (en ny starter feller testen)", () => {
-    const starters = [...new Set([...code("apps/api/src/main.ts").matchAll(/\b(start[A-Z][A-Za-z]+)\(/g)].map((m) => m[1] as string))].sort();
-    expect(starters).toEqual(["startApiIncidentProducers", "startFollowUpPush", "startSweeps", "startUptimeHeartbeat", "startWorkerRegistry"]);
+  it("HVER setTimeout i api-prosessen er enten en registrert jobb eller en kjent frist: antall referanser per fil (alle filer under apps/api/src) er festet - en ny setTimeout, også i en NY fil, feller testen til den er klassifisert", () => {
+    // main.ts: 1 = oppstartskicket (registrert jobb memory-reembed-boot-kick). Øvrige: I/O-frister (fetch/guard/avbrudd), første-tikk-forsinkelser INNE i allerede registrerte jobber, og stopp-frister.
+    const EXPECTED_TIMEOUTS: Record<string, number> = {
+      "apps/api/src/backup-status.ts": 1, "apps/api/src/control-center/privacy.ts": 2, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 2, "apps/api/src/http-guard.ts": 1,
+      "apps/api/src/incident-producers.ts": 1, "apps/api/src/local-endpoint-guard.ts": 1, "apps/api/src/main.ts": 1, "apps/api/src/radar-url-guard.ts": 1, "apps/api/src/recovery-routes.ts": 1,
+      "apps/api/src/server.ts": 1, "apps/api/src/vault-v2-wiring.ts": 1, "apps/api/src/watchdog-heartbeat.ts": 1, "apps/api/src/worker-registry-wiring.ts": 4
+    };
+    expect(perFile(/\bsetTimeout\b/g)).toEqual(EXPECTED_TIMEOUTS);
+    expect(REGISTER.jobs.some((j) => j.job === "memory-reembed-boot-kick" && j.kind === "timer" && j.file === "apps/api/src/main.ts")).toBe(true);
+  });
+
+  it("DailyScheduler: `new DailyScheduler(` finnes KUN i main.ts, og ALLE referanser (også alias/import) per fil er festet - en ny daglig jobb i en NY fil feller testen", () => {
+    expect(perFile(/new DailyScheduler\(/g)).toEqual({ "apps/api/src/main.ts": dailyNames().length });
+    expect(perFile(/\bDailyScheduler\b/g)).toEqual({ "apps/api/src/control-center/integration.ts": 2, "apps/api/src/control-center/operations.ts": 3, "apps/api/src/main.ts": dailyNames().length + 1 });
+  });
+
+  it("HVER startXxx(...)-starter i ALLE filer under apps/api/src er kjent per fil (en ny starter, også i en NY fil eller kalt fra en annen fil enn main.ts, feller testen)", () => {
+    const EXPECTED_STARTERS: Record<string, string[]> = {
+      "apps/api/src/authority-v2-wiring.ts": ["startAuthorityV2"], "apps/api/src/claude-budget-surfaces.ts": ["startClaudeBudgetAlerts"], "apps/api/src/comms-wiring.ts": ["startRetentionSweep", "startSweeps"],
+      "apps/api/src/company-lock-wiring.ts": ["startCompanyLock"], "apps/api/src/connections-wiring.ts": ["startConnections"], "apps/api/src/device-trust-wiring.ts": ["startDeviceTrust"],
+      "apps/api/src/follow-up-push.ts": ["startFollowUpPush"], "apps/api/src/heartbeat-sender.ts": ["startUptimeHeartbeat"], "apps/api/src/incident-producers.ts": ["startApiIncidentProducers"],
+      "apps/api/src/main.ts": ["startApiIncidentProducers", "startFollowUpPush", "startSweeps", "startUptimeHeartbeat", "startWorkerRegistry"], "apps/api/src/mc-membership.ts": ["startMcMembershipV2"],
+      "apps/api/src/mc-security-events.ts": ["startMcSecurityEvents"], "apps/api/src/org-sessions-wiring.ts": ["startOrgSessions"],
+      // ikke jobber: en dato-hjelper, et varselsfelt og en CLI-rotasjon
+      "apps/api/src/personal-family-readers.ts": ["startOfLocalDayMs"], "apps/api/src/recovery-routes.ts": ["startNotification"], "apps/api/src/vault-refs-cli.ts": ["startRotation"],
+      "apps/api/src/recovery-wiring.ts": ["startRecovery"], "apps/api/src/vault-v2-wiring.ts": ["startVaultV2"], "apps/api/src/vision-runtime.ts": ["startVisionPoller"],
+      "apps/api/src/watchdog-heartbeat.ts": ["startWatchdogHeartbeat"], "apps/api/src/worker-registry-wiring.ts": ["startWorkerRegistry"]
+    };
+    const found: Record<string, string[]> = {};
+    for (const rel of apiSources()) {
+      const names = [...new Set([...code(rel).matchAll(/\b(start[A-Z][A-Za-z0-9]*)\(/g)].map((m) => m[1] as string))].sort();
+      if (names.length > 0) found[rel] = names;
+    }
+    expect(found).toEqual(EXPECTED_STARTERS);
     const names = new Set(REGISTER.jobs.map((j) => j.job));
-    for (const needed of ["incident-producers", "follow-up-push", "comms-reply-sweep", "comms-retention-sweep", "uptime-heartbeat", "worker-registry-heartbeat", "telegram-command-poller", "situation-signals", "connections-event-queue"]) expect(names.has(needed), needed).toBe(true);
+    for (const needed of ["incident-producers", "follow-up-push", "comms-reply-sweep", "comms-retention-sweep", "uptime-heartbeat", "worker-registry-heartbeat", "telegram-command-poller", "situation-signals", "connections-event-queue", "vision-poller"]) expect(names.has(needed), needed).toBe(true);
+  });
+
+  it("vision-polleren (startet av startVisionPoller i vision-runtime.ts, en setTimeout-kjede INNE i modulen) er registrert som guarded og peker på stoppvakten som faktisk nekter", () => {
+    const job = REGISTER.jobs.find((j) => j.job === "vision-poller");
+    expect(job).toMatchObject({ kind: "timer", class: "guarded", file: "apps/api/src/vision-runtime.ts" });
+    expect(job?.enforced_by ?? "").toContain("createVisionPollerGuard");
+    const runtime = code("apps/api/src/vision-runtime.ts");
+    expect(runtime).toMatch(/guard:\s*createVisionPollerGuard\(/);
+    expect(runtime).toMatch(/killSwitch\.isActiveDurable\(\)[\s\S]{0,200}isFrozenDurable\("home-assistant"\)[\s\S]{0,200}isRevokedDurable\("JARVIS_HA_TOKEN"\)/);
   });
 
   it("worker-main.ts er eksplisitt utenfor omfang og står som DEFERRED i registeret", () => {

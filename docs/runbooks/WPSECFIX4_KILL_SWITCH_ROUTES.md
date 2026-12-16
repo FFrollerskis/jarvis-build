@@ -10,7 +10,7 @@ så aldri bremsen. Dette arbeidet gir dem den SAMME bremsen (samme durable kilde
 
 | Del | Kapabilitet | Status | Merknad |
 |---|---|---|---|
-| Register | `config/security/kill-switch-routes.json`: HVER skrive-rute (POST/PUT/PATCH/DELETE) og HVER planlagt kjøring i api-prosessen med nøyaktig én klasse | WIRED | 134 ruter, 45 jobber; leses og valideres ved oppstart (ugyldig/manglende fil stopper oppstarten: `kill_switch_register_invalid`) |
+| Register | `config/security/kill-switch-routes.json`: HVER skrive-rute (POST/PUT/PATCH/DELETE) og HVER planlagt kjøring i api-prosessen med nøyaktig én klasse | WIRED | 134 ruter, 46 jobber; leses og valideres ved oppstart (ugyldig/manglende fil stopper oppstarten: `kill_switch_register_invalid`) |
 | Rutebrems | `effect`-ruter avvises med 503 FØR noe skrives eller køes; `config`-ruter virker og bærer `kill_switch` i svaret; `stop`-ruter virker alltid | WIRED | `apps/api/src/kill-switch-brake.ts`, krokene i `apps/api/src/server.ts` (`resolveFromGrant` og dev-ruten `/worker/tick`) |
 | Fail closed | bryteren kan ikke leses (feil, ugyldig svar) eller er ikke koblet inn: `effect` nektes (`kill_switch_unreadable`), planlagte `effect`-kjøringer hoppes over | WIRED | tvil er alltid `effect`; en skrive-rute som mangler i registeret behandles som `effect` |
 | Planlagte kjøringer | `effect`-kjøringene hoppes over med logglinjen `sweep_skipped_kill_switch` | WIRED | `underBrake` i `apps/api/src/main.ts` og `apps/api/src/comms-wiring.ts` (svar-sveipet) |
@@ -102,7 +102,7 @@ Innrullering av en ny enhet står i klassen `exempt` (§3.4) og virker også med
 `/personal/finance/read`, `/personal/family/topology`, `/personal/family/circle`, `/personal/family/invitations`, `/personal/family/shares`, `/personal/family/shared/read`, `/personal/family/delegations`,
 `/personal/family/lists`, `/personal/family/list/items`, `/personal/family/events`, `/personal/dav/collections`.
 
-## 4. Planlagte kjøringer i api-prosessen (45)
+## 4. Planlagte kjøringer i api-prosessen (46)
 
 En `effect`-kjøring går via `underBrake(killSwitch, "<jobb>", ...)`: bremsen leses ved HVER kjøring; PÅ eller ulesbar = kjøringen hoppes over (ingen leverandørkall, ingen skriving), kallet fullfører normalt og én logglinje navngir jobben:
 `{"msg":"sweep_skipped_kill_switch","job":"<jobb>","reason":"kill_switch_active"|"kill_switch_unreadable"}`. Samme konvensjon som `sweep_skipped_owner_pause` (en bevisst pause er ikke en feil, gir ingen eskalering og ingen nytt forsøk).
@@ -110,7 +110,7 @@ En `effect`-kjøring går via `underBrake(killSwitch, "<jobb>", ...)`: bremsen l
 | Klasse | Jobber |
 |---|---|
 | `effect` (11) | `stripe-payment-sync`, `vipps-payment-sync`, `neonomics-sweep`, `wallester-sweep`, `finance-reconcile-sweep` (leverandørkall uten bremsereferanse før), `memory-retention-sweep`, `memory-reembed-sweep`, `memory-reembed-boot-kick` (modell-/embeddingkall), `evolution-radar-sweep` (eksterne kilder), `executive-drain` (kun med `JARVIS_API_DRAINS_EXECUTIVE=true`; intervall 2 s, loggen dempes til høyst hvert 15. minutt), `comms-reply-sweep` (åpne oppfølginger uten gateway) |
-| `guarded` (10) | `daily-brief`, `business-weekly-brief`, `situation-sweep`, `business-events-sync`, `conversation-graph-sync`, `support-inbox-sync`, `connector-health-sweep`, `follow-up-push`, `telegram-command-poller`, `situation-signals` |
+| `guarded` (11) | `daily-brief`, `business-weekly-brief`, `situation-sweep`, `business-events-sync`, `conversation-graph-sync`, `support-inbox-sync`, `connector-health-sweep`, `follow-up-push`, `telegram-command-poller`, `situation-signals`, `vision-poller` (Home Assistant-polling, egen vakt før hver polling: bryter, frosset connector, tilbakekalt token) |
 | `config` (10) | `finance-spend-integrity-sweep`, `business-open-loop-sweep`, `business-scoring-recalc`, `growth-action-recommendation-sweep`, `memory-resensitize-sweep`, `memory-profile-sweep`, `tool-ledger-reconcile`, `chat-job-delivery-sweep`, `incident-producers`, `connections-event-queue` |
 | `stop` (8) | `location-retention-sweep`, `health-retention-sweep`, `vision-retention-sweep`, `vision-maintenance-sweep`, `operational-retention-sweep`, `policy-decision-retention-sweep`, `vision-light-maintenance`, `comms-retention-sweep` |
 | `exempt` (5) | `uptime-heartbeat`, `worker-registry-heartbeat`, `recovery-sweep`, `security-events-outbox`, `claude-budget-alerts` (stillhet er alarmen, så de må fortsette) |
@@ -126,6 +126,12 @@ Den samme konvensjonen gjelder `sweep_skipped_owner_pause`; å legge til en gjen
 2. Legg ruten på samme klasse i listen i §3 (eller jobben i §4): `secfix4-runbook-sync.test.ts` feller avvik.
 3. En `effect`-rute får en rad i `apps/api/test/secfix4-effect-routes.test.ts` (rød probe: bremsen PÅ gir 503 og ingen bivirkning; bremsen AV gir uendret svar).
 4. En skrive-rute som mangler i registeret avvises av bremsen (fail closed) OG feller `secfix4-register-guard.test.ts`. Registeret er en kildeskanning (naiv): en rute bygget dynamisk fra en variabel fanges ikke - hold rutenavn som bokstavelige strenger.
+
+**Hva kildeskanningen dekker (og ikke dekker).** Vakten er en CI-port mot uaktsomhet, ikke et bevis mot en bevisst omgåelse.
+- Rutefiler: stiene leses fra `ROUTE_FILES` i vakttesten, og en `handleXxxRoute` som `server.ts` importerer fra en fil utenfor listen feller testen. I disse filene er en rutesti som malstreng (backtick) eller som sammensatte strenger FORBUDT (vakten feller med forklaring), og prefiksruting (`startsWith` med en sti) og suffiksruting er festet til en fast liste som må utvides bevisst. Stiene kan ha stor bokstav, punktum og prosent; en slik sti kan ikke stå i registeret og feller derfor testen i stedet for å gli forbi.
+- En skrive-metode på samme linje som en sti som ellers kun er en GET-side feller testen. Samme kombinasjon fordelt over flere linjer fanges IKKE (**PARTIAL**: den naive skanningen ser kun én linje om gangen).
+- Planlagte kjøringer: ALLE filer under `apps/api/src` skannes (ikke bare `main.ts`; `worker-main.ts` er utenfor omfang, §7). Antall referanser til `setInterval` (også via alias) og `setTimeout`, `new DailyScheduler(` og hver `startXxx(`-starter er festet per fil; en ny forekomst i en annen eller ny fil feller testen til den er vurdert og registrert.
+- Det som IKKE er synlig: en jobb som startes INNE I en modul (`modules/**`) er bare synlig gjennom api-ledningens egne start-kall (listen i testen, f.eks. `startVisionPoller`). Starter en modul en tidtaker uten at api-koden kaller en `startXxx`, ser vakten det ikke (**PARTIAL**).
 
 ## 6. Slik verifiserer eieren på NAS-en (NOT VERIFIED - utføres av eieren; kun testdata, ingen ekte opptak/utsendelse)
 
@@ -165,6 +171,8 @@ Et ønske om at en hoppet daglig sveip skal tas igjen etter frigjøring er en se
 | `apps/api/test/secfix4-brake-unit.test.ts` | parser, beslutningstabell, fail closed, markør, `underBrake` | samme mønster |
 | `apps/api/test/secfix4-effect-routes.test.ts` | per `effect`-rute: bremsen PÅ/ulesbar/manglende kobling gir 503 uten bivirkning; bremsen AV gir uendret svar; lesing per forespørsel | samme mønster |
 | `apps/api/test/secfix4-vision-capture-db.test.ts` | ekte Postgres og ekte `KillSwitch`: ingen rad i `vision_capture_requests` med bremsen på | samme mønster (DB) |
+| `apps/api/test/secfix4-family-brake-db.test.ts` | ekte Postgres, ekte `FamilyService` og ekte `KillSwitch`: de seks familieutvidende rutene skriver ingen rad med bremsen på; tilbaketrekking og lesing virker | samme mønster (DB) |
+| `apps/api/test/secfix4-multiplexed-brake.test.ts` | de to rutene med flere handlinger på én sti: bare `link`/`provision` avvises; `preview`/`revoke`/`list` virker; fail closed uten kobling eller ved lesefeil | samme mønster |
 | `apps/api/test/secfix4-reply-sweep-brake.test.ts` | svar-sveipet lager ingen oppfølging med bremsen på | samme mønster |
 | `apps/api/test/secfix4-flow-composition.test.ts` | den EKTE `main.ts` som prosess: eieren slår bremsen på via den ekte ruten; opptak avvises; køen er frosset; daglige effektjobber og `executive-drain` hopper over med logg; frigjøring tar igjen | samme mønster (DB, tar ca. 2-3 minutter) |
 | `apps/api/test/secfix4-runbook-sync.test.ts` | denne siden og registeret er enige om hver rute og jobb | samme mønster |
