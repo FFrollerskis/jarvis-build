@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -83,10 +84,16 @@ export class SystemDb {
     return this.#dataDir;
   }
 
-  /** Infra-env (kun nøklene compose setter som literaler) til en tjeneste som kobler til denne databasen. */
+  /**
+   * Infra-env (kun nøklene compose setter som literaler) til en tjeneste som kobler til denne databasen. PATH er en TOM mappe eid av harnessen:
+   * barneprosessene får verken curl, docker, git eller shell å finne (preloaden nekter dessuten all prosessstart; dette er andre lag, og et
+   * selvstendig bevis på at ingen flyt trenger en binær fra verten).
+   */
   infraEnv(): Record<string, string> {
+    const bin = join(this.#deps.tmp, "bin");
+    mkdirSync(bin, { recursive: true });
     return {
-      PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+      PATH: bin,
       HOME: join(this.#deps.tmp, "home"),
       JARVIS_DB_HOST: this.host,
       JARVIS_DB_PORT: String(this.port),

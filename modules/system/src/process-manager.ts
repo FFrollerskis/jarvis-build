@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, type WriteStream } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { API_SRC_DIR, NODE_FLAGS, PRELOAD_PATH } from "./paths.ts";
 import { assertEnvAllowed, type ServiceName } from "./profile.ts";
@@ -14,6 +14,13 @@ const HANDSHAKE_TIMEOUT_MS = 20_000;
 const STOP_TERM_WAIT_MS = 8_000;
 const STOP_KILL_WAIT_MS = 5_000;
 const MEMORY_LOG_CAP = 4 * 1024 * 1024;
+
+/**
+ * Hooks preloaden MÅ melde i håndtrykket (`SYS_PRELOAD_ACTIVE.hooks`). Mangler én, avbrytes oppstarten: en delvis installert preload (en node-
+ * oppgradering som endrer en intern, en feil under install) skal aldri gi en prosess som tror den er avskjermet. Hver hook har egne rader i
+ * `test/guard/egress-matrix.guard.test.ts`.
+ */
+export const REQUIRED_PRELOAD_HOOKS: readonly string[] = ["fetch", "net", "unix", "listen", "dns", "dgram", "spawn", "worker", "binding"];
 
 export interface ProcessSpec {
   /** Unikt innen ProcessManager: `api`, `worker`, `migrate`, `enroll-<n>`. */
@@ -36,6 +43,11 @@ export interface ProcessSpec {
   /** Kun vaktene: annen preload-fil / kortere håndtrykkfrist (bevis for at oppstart uten aktiv preload avbrytes). */
   readonly preloadPath?: string;
   readonly handshakeTimeoutMs?: number;
+  /**
+   * Kun vaktenes egne prober-skript (krever `entryPath`): absolutte kommandoer preloaden slipper gjennom å starte. Tom/uten = ingen prosesstart i det
+   * hele tatt, og det er det flytene (api, worker, CLI-er) alltid får: de ekte inngangene kan aldri startes med en tillatelse.
+   */
+  readonly spawnAllow?: readonly string[];
 }
 
 export interface ExitInfo {
@@ -62,6 +74,7 @@ export class ManagedProcess {
   #exitPromise: Promise<ExitInfo> | undefined;
   #pids: number[] = [];
   #active = false;
+  #handshakeError: string | undefined;
   #waiters: Waiter[] = [];
   #nextId = 0;
   #egressConsumed = 0;
@@ -70,6 +83,7 @@ export class ManagedProcess {
 
   constructor(spec: ProcessSpec, world: FakeWorld, logDir: string) {
     assertEnvAllowed(spec.env, spec.service);
+    if (spec.spawnAllow !== undefined && spec.spawnAllow.length > 0 && spec.entryPath === undefined) throw new Error(`spawn_allow_only_for_guard_probes:${spec.name}`);
     this.spec = spec;
     this.#world = world;
     this.#logDir = logDir;
@@ -126,6 +140,7 @@ export class ManagedProcess {
     this.generation += 1;
     this.#exit = undefined;
     this.#active = false;
+    this.#handshakeError = undefined;
     this.#log = "";
     const proc = `${this.spec.name}@${this.generation}`;
     const preload = this.spec.preload !== false;
@@ -134,6 +149,9 @@ export class ManagedProcess {
     loader.searchParams.set("world", this.#world.url);
     loader.searchParams.set("log", this.egressFile);
     loader.searchParams.set("routes", JSON.stringify(this.#world.routes()));
+    // Unix-sokler er kun tillatt under harnessens rotmappe (forelderen til loggmappen = testens tmp): aldri docker.sock eller verts-sokler.
+    loader.searchParams.set("unix", dirname(resolve(this.#logDir)));
+    loader.searchParams.set("spawnAllow", JSON.stringify(this.spec.spawnAllow ?? []));
     const entry = this.spec.entryPath ?? join(API_SRC_DIR, this.spec.entry);
     const argv = [...NODE_FLAGS, ...(preload ? ["--import", loader.href] : []), entry, ...(this.spec.args ?? [])];
     const child = spawn(process.execPath, argv, { env: { ...this.spec.env }, cwd: this.spec.cwd, detached: true, stdio: ["ignore", "pipe", "pipe", "ipc"] });
@@ -166,6 +184,7 @@ export class ManagedProcess {
         await until(
           "preload_handshake",
           () => {
+            if (this.#handshakeError !== undefined) throw new Error(this.#handshakeError);
             if (this.#active) return true;
             if (this.#exit !== undefined) throw new Error(`exit_before_handshake:${this.#exit.code}`);
             return undefined;
@@ -211,7 +230,10 @@ export class ManagedProcess {
   #onMessage(message: Record<string, unknown>): void {
     const type = message["type"];
     if (type === "SYS_PRELOAD_ACTIVE") {
-      this.#active = true;
+      const hooks = Array.isArray(message["hooks"]) ? (message["hooks"] as unknown[]).map(String) : [];
+      const missing = REQUIRED_PRELOAD_HOOKS.filter((hook) => !hooks.includes(hook));
+      if (missing.length > 0) this.#handshakeError = `hooks_missing:${missing.join(",")}`;
+      else this.#active = true;
       return;
     }
     if (type === "SYS_EVENT") {

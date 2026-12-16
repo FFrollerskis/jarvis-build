@@ -3,7 +3,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  API_SRC_DIR, INFRA_KEYS, NEVER_IN_RUNTIME, SERVICE_ENV, System, TEST_ONLY_ENV, allowedKeys, defineFlow, extractRouteLiterals, probeRoute, routeKey, sleep,
+  API_SRC_DIR, INFRA_KEYS, NEVER_IN_RUNTIME, REQUIRED_PRELOAD_HOOKS, SERVICE_ENV, System, TEST_ONLY_ENV, allowedKeys, defineFlow, describeRow, extractRouteLiterals, isLoopbackRow,
+  listenersOf, liveGroupMembers, probeRoute, procAvailable, routeKey, sleep, tcpSocketsOf, until,
   type ApiHandle, type ManagedProcess, type ServiceName
 } from "../../../src/index.ts";
 
@@ -69,6 +70,39 @@ function liveCommandLine(proc: ManagedProcess): string[] | undefined {
   return readFileSync(file, "utf8").split("\0").filter((part) => part !== "");
 }
 
+interface EgressLine {
+  readonly seq?: number;
+  readonly ts?: number;
+  readonly proc?: string;
+  readonly type?: string;
+  readonly via?: string;
+  readonly probe?: boolean;
+  readonly host?: string;
+  readonly port?: number;
+  readonly to?: string;
+  readonly hooks?: number;
+  readonly ipc?: boolean;
+}
+
+/** Preloadens egen, synkront skrevne egress-loggfil for prosessen (sannhetskilden; ikke det som kom over IPC). */
+function egressLines(proc: ManagedProcess): EgressLine[] {
+  if (!existsSync(proc.egressFile)) return [];
+  return readFileSync(proc.egressFile, "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as EgressLine);
+}
+
+/** Leder-pid (= prosessgruppe-id) for siste generasjon. */
+function leaderPid(proc: ManagedProcess): number {
+  const pid = proc.allPids.at(-1);
+  if (pid === undefined) throw new Error(`ingen pid for ${proc.spec.name}`);
+  return pid;
+}
+
+/** Selvtestens nøkler (hver vektor har en probe som kjører INNE i prosessen) og hvilken `via` hver av dem skriver i loggen. */
+const SELFTEST_KEYS = ["binding", "dgram", "dns", "dns_callback", "dns_resolve", "fetch", "listen", "net", "spawn", "unix", "worker"];
+
 describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
   let system: System;
   let api: ApiHandle;
@@ -112,6 +146,44 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
       expect(keys.every((key) => SERVICE_ENV[service].includes(key) || INFRA_KEYS.includes(key))).toBe(true);
     }
     expect(system.profile.name).toBe("baseline");
+  });
+
+  it(flow.step("preloaden er aktiv med alle hooks, og api og worker lytter kun på loopback"), () => {
+    if (!procAvailable()) throw new Error("proc_unavailable: flyten krever Linux /proc");
+    for (const proc of [api.proc, worker]) {
+      const events = egressLines(proc);
+      const active = events.find((e) => e.type === "preload_active");
+      expect(active, `${proc.spec.name}: preload_active mangler i egress-loggen`).toBeDefined();
+      expect(active?.ipc, `${proc.spec.name}: IPC-kanal`).toBe(true);
+      expect(active?.hooks).toBe(REQUIRED_PRELOAD_HOOKS.length);
+      // Hvert lyttende TCP-socket prosessen eier (lest fra kjernen, ikke fra preloaden) er loopback: aldri 0.0.0.0 eller ::.
+      const listeners = listenersOf(leaderPid(proc));
+      expect(listeners.filter((row) => !isLoopbackRow(row)).map(describeRow), `${proc.spec.name} lytter utenfor loopback`).toEqual([]);
+    }
+    // api-en kaller `server.listen(port, cb)` uten vert (main.ts): uten omskrivingen ville kjernen bundet 0.0.0.0/::. Beviset er begge deler:
+    // preloaden logget omskrivingen, og kjernen viser et loopback-lyttende socket på nøyaktig api-porten.
+    const apiListeners = listenersOf(leaderPid(api.proc));
+    expect(apiListeners.map((row) => row.port), "api-porten finnes blant lytterne").toContain(api.port);
+    expect(apiListeners.filter((row) => row.port === api.port).every(isLoopbackRow)).toBe(true);
+    expect(egressLines(api.proc).filter((e) => e.type === "listen_rewritten").map((e) => ({ to: e.to, port: e.port }))).toContainEqual({ to: "127.0.0.1", port: api.port });
+  });
+
+  it(flow.step("api og worker kobler til databasen som runtime-rollen: ikke superuser, ikke BYPASSRLS, aldri admin"), async () => {
+    const admin = system.db.adminPool;
+    const runtime = system.db.runtimeUser;
+    const role = await admin.query("SELECT rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication FROM pg_roles WHERE rolname = $1", [runtime]);
+    expect(role.rows).toEqual([{ rolname: runtime, rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false }]);
+    for (const proc of [api.proc, worker]) {
+      // Prosessens egne DB-forbindelser: sokkel-inoder fra /proc/<pid>/fd -> lokal port -> pg_stat_activity.client_port. Uten minst én forbindelse
+      // er beviset tomt, så vi poller (med tak) til prosessen har en.
+      const users = await until(`pg_connections:${proc.spec.name}`, async () => {
+        const ports = new Set(tcpSocketsOf(leaderPid(proc)).map((row) => row.port));
+        const activity = await admin.query("SELECT usename, client_port FROM pg_stat_activity WHERE datname = $1 AND client_port IS NOT NULL AND pid <> pg_backend_pid()", [system.db.database]);
+        const mine = (activity.rows as Array<{ usename: string; client_port: number }>).filter((row) => ports.has(row.client_port));
+        return mine.length > 0 ? [...new Set(mine.map((row) => row.usename))] : undefined;
+      }, 15_000, 250);
+      expect(users, `${proc.spec.name} kobler til som`).toEqual([runtime]);
+    }
   });
 
   it(flow.step("/live, /health og /ready svarer 200 og databasen er ok"), async () => {
@@ -234,19 +306,43 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
     for (const proc of [api.proc, worker]) {
       const result = await proc.selfTest();
       expect(result.ok, `${proc.spec.name}: ${JSON.stringify(result.result)}`).toBe(true);
-      expect(result.result["net"]).toBe(true);
-      expect(result.result["fetch"]).toBe(true);
-      expect(result.result["dns"]).toBe(true);
+      // Ikke tomt: selvtesten dekker nøyaktig disse vektorene, og HVER er sann (en probe som mangler eller feiler stille får ikke passere).
+      expect(Object.keys(result.result).sort()).toEqual(SELFTEST_KEYS);
+      expect(Object.entries(result.result).filter(([, value]) => value !== true).map(([key]) => key)).toEqual([]);
     }
     // Selvtestens egne forsøk er merket som probe og regnes ikke som uventet; alt annet gjør det.
     system.procs.collectEgress();
     expect(system.world.unexpectedEgress()).toEqual([]);
+    // Blokkert OG logget, i BEGGE prosessene: hver hook har minst én probe-hendelse i prosessens egen synkrone egress-logg (seq/ts/proc satt),
+    // og ingen hendelse uten probe-merke finnes (det ville vært ekte, uventet trafikk).
+    for (const proc of [api.proc, worker]) {
+      const events = egressLines(proc);
+      const probes = events.filter((e) => e.type === "egress_blocked" && e.probe === true);
+      for (const via of REQUIRED_PRELOAD_HOOKS) {
+        const forVia = probes.filter((e) => e.via === via);
+        expect(forVia.length, `${proc.spec.name}: ingen ${via}-probe i egress-loggen`).toBeGreaterThan(0);
+        for (const event of forVia) {
+          expect(typeof event.seq).toBe("number");
+          expect(typeof event.ts).toBe("number");
+          expect(event.proc).toBe(`${proc.spec.name}@1`);
+        }
+      }
+      expect(probes.filter((e) => e.via === "dns").length, `${proc.spec.name}: dns-probene (promises, callback, resolve)`).toBeGreaterThanOrEqual(3);
+      expect(events.filter((e) => e.type === "egress_blocked" && e.probe !== true), `${proc.spec.name}: ekte (ikke-probe) blokkeringer`).toEqual([]);
+    }
   });
 
   it(flow.step("prosessene lever videre, ingen uventet utgående trafikk og ingen hemmeligheter i logg"), async () => {
     await sleep(2_000);
     expect(api.proc.alive()).toBe(true);
     expect(worker.alive()).toBe(true);
+    // Prosessgrupper målt i kjernen (/proc/*/stat) rett før stopp: kun lederen lever i hver gruppe, ingen barn og ingen barnebarn (prosessstart er
+    // nektet, og en binær fra verten finnes ikke på PATH). Ikke tomt: lederen selv må sees, ellers har skanningen ikke funnet noe.
+    for (const proc of [api.proc, worker]) {
+      const pid = leaderPid(proc);
+      const members = liveGroupMembers(pid);
+      expect(members.map((m) => m.pid), `${proc.spec.name}: prosessgruppen ${pid}`).toEqual([pid]);
+    }
     expect(await system.startupFailures()).toEqual([]);
     await system.assertClean();
     console.log(`XX-01 timings ${JSON.stringify(system.timings)}`);

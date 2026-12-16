@@ -53,8 +53,14 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 
 - SYS1a har to leverandører: modell (OpenAI-kompatibel `chat/completions`, med og uten SSE; lokale URL-er peker på `<world>/model/<id>`,
   hostede verter rutes av preloaden) og Telegram Bot API.
-- Alt utgående som ikke er loopback blokkeres og logges av preloaden (fetch, sockets, dns, dgram); en forespørsel mot FakeWorld som
-  ingen leverandør kjenner teller også. **En flyt feiler hvis `world.unexpectedEgress()` ikke er tom** (`await system.assertClean()`).
+- Utgående trafikk fra api og worker blokkeres og logges av preloaden, **per vektor og bevist per vektor** (ikke «alt»): `fetch`, sockets
+  (`net`, TLS, HTTP/2, WebSocket, pg), unix-sokler utenfor harnessens tmp-mappe, dns (`lookup`, `resolve*`, `reverse`, `lookupService`, også
+  `promises` og `Resolver`), dgram (`send`, `connect`), prosessstart (`spawn`/`exec`/`fork`, også de synkrone), `worker_threads`
+  (`eval`/`data:`, og alltid med preloaden), `process.binding` mot nettverks- og prosessmodulene, og `listen` utenfor loopback (en `listen` uten vert
+  skrives om til 127.0.0.1). Hver vektor har egne rader i `test/guard/egress-matrix.guard.test.ts` (blokkert, feilkode, logget med `seq`/`ts`/`proc`,
+  kontroller som skal slippe gjennom) og en selvtest som kjører inne i prosessene (`proc.selfTest()`; probene står i loggene som `probe:true` og
+  teller ikke). Barneprosessene får en TOM `PATH` (en mappe harnessen eier). En forespørsel mot FakeWorld som ingen leverandør kjenner teller også.
+  **En flyt feiler hvis `world.unexpectedEgress()` ikke er tom** (`await system.assertClean()`). Grensene står i §7 «Kjente hull».
 - Ny leverandør: én ny fil i `world/vendors/`, oppføring i `VENDOR_REGISTRARS` og i `world/hosts.ts` (`VENDOR_HOSTS`). Vakten
   `hosts.guard.test.ts` krever at hver ekstern vert i produksjonskoden er klassifisert; antall verter uten fake er en ratchet som bare kan gå ned.
 
@@ -90,9 +96,31 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 - **Mikrofon, kamera, høyttaler og nettleser:** voice-gateway og browser-gateway startes ikke i SYS1a.
 - **Flagg PÅ:** flyter med kapabilitetsflagg (voice, full profil) er `planned`; SYS1a beviser kun baseline (alle flagg AV) pluss modellflagget i CH-02.
 - **Tid:** preloaden har en forberedt tidsflytt og registrerer lange intervaller, men full klokkeakselerasjon er ikke tatt i bruk av noen flyt.
-- **Egress-sperren er i prosessen, ikke i operativsystemet:** preloaden fanger Node-nivå (`fetch`, sockets, dns, dgram) i api- og worker-prosessen
-  selv. Den sendes som `--import` på kommandolinjen (aldri via `NODE_OPTIONS`), så barneprosesser og binærer appene selv starter (for eksempel
-  docker-CLI) arver den ikke, og et native bibliotek som åpner egne sockets ses ikke; det finnes ingen nettverks-namespace. Målt etter oppstart
-  i baseline: hver prosessgruppe har kun node-lederen, ingen barn. En flyt som får appene til å spawne binærer må bruke fake-binærer eller få
-  en sperre på OS-nivå (SYS1b).
+- **Egress-sperren er i prosessen, ikke i operativsystemet.** Preloaden patcher Node-nivå (`fetch`, sockets, dns, dgram, prosessstart, workers,
+  `process.binding`, `listen`) i api- og worker-prosessen selv. Den sendes som `--import` på kommandolinjen (aldri via `NODE_OPTIONS`). Målt
+  etter oppstart i baseline (XX-01, `/proc/*/stat`): hver prosessgruppe har kun node-lederen, ingen barn, og lytter kun på loopback.
+
+### Kjente hull (egress og prosesser)
+
+Ingen av disse er en antakelse; hver er en kjent grense. «Blokkert og logget» gjelder de vektorene matrisevakten viser, ikke alt som er mulig.
+
+- **Ingen sperre på OS-nivå** (nettverks-namespace, `docker --network none`, brannmur): det som går utenom Node sine moduler ses ikke. Et native
+  tillegg (`process.dlopen`/`.node`) kan åpne sokler uten å gå via noen patchet funksjon, og `process.binding` blokkeres kun for navnene
+  `tcp_wrap`, `udp_wrap`, `cares_wrap`, `pipe_wrap`, `tls_wrap`, `process_wrap` og `spawn_sync`. Anbefalt for SYS1b/PROF1: kjør prosessene i
+  `unshare -n` eller `--network none` i tillegg til preloaden (utsatt).
+- **Prosessstart er nektet helt** i api og worker (tom tillatelsesliste); en flyt som trenger en binær må få en fake-binær eller en OS-sperre først.
+  `spawnAllow` finnes kun for vaktenes egne prober-skript (krever `entryPath`) og kan aldri settes for de ekte inngangene.
+- **Barnebarn etter SIGKILL:** vakten mot foreldreløse (`disconnect` gir `exit(143)`) rammer kun lederen. Prosessstart er nektet, så det skal ikke
+  finnes barnebarn, men et barnebarn som likevel ble startet ville overleve en SIGKILL av testløperen (utsatt, ingen OS-sperre).
+- **Unix-sokler** slippes kun gjennom under harnessens tmp-mappe (rotmappen settes av `ProcessManager` i preload-parametrene, ikke fra miljøet);
+  alt annet, `docker.sock` og abstrakte sokler inkludert, er blokkert. En ekte docker-socket-flyt må ha egen sandkasse.
+- **To kjente avvik i hva feilen ser ut som:** HTTP/2-økten rapporterer `connect` rett før `error` (Node pakker en håndtak-løs sokkel), og
+  `WebSocket` (undici) kaster årsaken. Matrisen holder derfor HTTP/2 i ett sekund før den regner økten som tilkoblet, og WebSocket-raden krever
+  kun «ikke tilkoblet» pluss en logget hendelse.
+- **Bevis for rene IPv6-former er klassifikasjon, ikke tilkobling:** sandkassen har ikke IPv6-grensesnitt; `::1`, `[::1]` og `::ffff:127.x` er testet
+  som navn-/adresseklassifisering, ikke som en faktisk IPv6-forbindelse.
+- **Tidshook:** `Date()` uten `new`, `Intl`, `performance.now`, `process.hrtime`, timere og Postgres `now()` følger ikke tidsflyttet. Hooken er
+  forberedt og ingen flyt bruker den; **tidssprang-tester (signatur-/billettutløp) må ikke stole på den ennå** (SYS1b).
+- **Profiler og fakes:** `profile.ts` kjenner kun tjenestene api, worker og migrate; profilene `voice` og `full` finnes ikke (`profile_missing`).
+  Klokkehooken flytter ikke Postgres. SYS1a har kun to fakes (modell, Telegram); resten står som `planned` i registeret.
 - Grønn her betyr `CODE_FIXED`/hermetisk testet. `VERIFIED` krever en kjøring på NAS med ekte oppsett.
