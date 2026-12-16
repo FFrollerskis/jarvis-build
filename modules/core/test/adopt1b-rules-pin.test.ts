@@ -1,16 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { collapseWhitespace, loadEnv, mapAt, mapLine, mapWhere, mutate, mutateAll, need, rowOf, sectionByHeading, withDoc, type DocKey, type Env } from "./fixtures/adopt1b-doc-lib.ts";
+import { collapseWhitespace, editMatch, loadEnv, mapAt, mapLine, mapWhere, mutate, mutateAll, need, rowOf, sectionByHeading, withDoc, type DocKey, type Env } from "./fixtures/adopt1b-doc-lib.ts";
 import {
   ADR_73_HEADING,
   ADR_76_HEADING,
+  ADR_76_TITLE,
   CLAUDE_REQUIRED_PHRASES,
   CLAUDE_RULES_HEADING,
   D523_REQUIRED_PHRASES,
+  KEY_PHRASES,
+  RULE_PHRASE_HINT,
   RULE_PIN_HINT,
   adoptionTextProblems,
+  adr76Heading,
+  adr76StrayLines,
   claudePointerProblems,
   claudeRulesBlock,
+  currentPins,
+  keyPhraseProblems,
+  keyPhraseScope,
   rulePinProblems,
+  type KeyPhrase,
   type RulePins
 } from "./fixtures/adopt1b-rules-lib.ts";
 
@@ -19,12 +28,16 @@ import {
  * og ADR-001 addendum 1 §7.6 lister hva som uttrykkelig ikke er endret. Av §7.3 festes bare det som sier at nivåplasseringen ikke svekker noe (nivå 1 og 2 «uendret», presisering (a) og (b)); resten av §7.3 er leads tolkning og er ikke pinnet. Før denne vakten kunne en vanlig docs-PR svekke en regel uten at noen test felte (25 av 28 målrettede mutanter overlevde).
  * Pinnene er SHA-256 av NORMALISERT tekst (LF, ingen etterhengende blanke tegn; setninger med sammenslått blank). Å endre en pinne er å erstatte en regel: det krever eierens NAVNGITTE D-beslutning
  * (ADR-001 §2.1; Q-86 pkt 2), og pinnen oppdateres i SAMME commit som D-raden. Rene tekstendringer UTENFOR de festede stedene felles ikke.
+ * Fiksrunde 1 (L1, L2): også ADR-001 §2.3 og §2.4 er hash-pinnet (§7.6 sier at de er urørt), §7.6-overskriften «Eksplisitt IKKE endret» er festet og en linje i §7.6 som ikke er et punkt feller; korte nøkkelfraser i CLAUDE.md
+ * (rangeringen, «aldri force push», `HARD_EXTERNAL_BLOCKER` stopper, «ingen selv-godkjenning», to-forelder-merge) og i ADR-001 §2.2 / §7.3 / D-41 / D-497 (`KEY_PHRASES`) feller når ordlyden snus. Resten av disse tekstene er ikke pinnet.
  * Selvtestene endrer de festede stedene (der teksten ER det som vokter) med ordrette setninger, men finner alt annet ut fra STRUKTUR (slutten av en seksjon, raden til Q-86 eller D-523, nivå 4-raden i §7.3): en vanlig
- * oppdatering av registrene eller en omformulering utenfor pinnene skal ikke gjøre selvtestene røde.
+ * oppdatering av registrene eller en omformulering utenfor pinnene skal ikke gjøre selvtestene røde. De ordrette ankrene må byttes sammen med pinnen (runbook WPADOPT1B_DOC_GUARDS §3, ledd 4).
  */
 const PINS: RulePins = {
   claudeRules: "c15b35aa4e9e526b2548475f361f7dbfc32ceb2b316cf9f501d31e28db7ba6c8",
   adr21: "c5418314a083fa53051efa9d0e4c89f04889e50a754cde59299bf7feefdeda0d",
+  adr23: "8bb5b532f5b3a64b186a93071e9c36b2194fd2079c74bee77982a91fb3b4619e",
+  adr24: "1a202b90d1150127af50a3f8cbedb6534ab383b665f862acbbe91eb2b195408c",
   claudeUnchanged: "10a00b534fb5a59ae2c4efdf1aa3239e85705acea078c21eac6187651fa6072d",
   adr71Quote: "75f5de3516e63497e46a5da88ae990f6997e0b9e764622b0159f2eca2b0c16c7",
   adr73: "31104c6d7938096b653be83e007bc3644ebf6d29370dfbd1c636a1ac1333a9bc",
@@ -42,17 +55,35 @@ const PINS: RulePins = {
 const env = loadEnv();
 const mentions = (problems: readonly string[], needle: string): boolean => problems.some((p) => p.includes(needle));
 
-/** Kopi av miljøet der seksjonen som begynner med `heading` får `extra` lagt til SIST (seksjonen finnes ut fra overskriften; ingen setning i neste seksjon brukes som anker). */
-function appendToSection(base: Env, key: DocKey, heading: string, extra: string): Env {
+/** Kopi av miljøet der seksjonen som begynner med `heading` får `extra` lagt til SIST (seksjonen finnes ut fra overskriften; ingen setning i neste seksjon brukes som anker). `sep` er det som står mellom (blank linje som standard). */
+function appendToSection(base: Env, key: DocKey, heading: string, extra: string, sep = "\n\n"): Env {
   const doc = base.docs[key];
   const sec = need(sectionByHeading(doc, heading), `seksjonen «${heading}»`);
   const at = doc.indexOf(sec);
   if (at < 0 || doc.indexOf(sec, at + 1) >= 0) throw new Error(`selvtest: seksjonen «${heading}» lar seg ikke finne entydig`);
-  return withDoc(base, key, `${doc.slice(0, at)}${sec.trimEnd()}\n\n${extra}\n${doc.slice(at + sec.length)}`);
+  return withDoc(base, key, `${doc.slice(0, at)}${sec.trimEnd()}${sep}${extra}\n${doc.slice(at + sec.length)}`);
 }
 
 /** Phrases som CLAUDE.md skal ha, slått opp på etikett (ingen faste indekser). */
 const claudePhrase = (labelStart: string): string => need(CLAUDE_REQUIRED_PHRASES.find((p) => p.label.startsWith(labelStart)), `pekeren «${labelStart}»`).phrase;
+
+/** Kopi av miljøet der frasen (hvert mellomrom = hvilken som helst blank, så en brutt linje i dokumentet treffer) er byttet med `to`. Kaster hvis frasen ikke finnes nøyaktig én gang. */
+function flexMutate(base: Env, key: DocKey, phrase: string, to: string): Env {
+  const re = new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+"));
+  return editMatch(base, key, re, () => to);
+}
+
+/** Kopi av miljøet der nøkkelfrasen er byttet med `to` i sin egen seksjon eller D-rad (en annen D-rad som siterer frasen er urørt). */
+function changeKeyPhrase(base: Env, k: KeyPhrase, to: string): Env {
+  if ("decision" in k.in) {
+    const id = k.in.decision;
+    return mapLine(base, "decisions", `| ${id} |`, (l) => {
+      if (!l.includes(k.phrase)) throw new Error(`selvtest: frasen «${k.phrase.slice(0, 40)}» finnes ikke i ${id}-raden`);
+      return l.replace(k.phrase, to);
+    });
+  }
+  return mutate(base, "adr", k.phrase, to);
+}
 
 describe("regelvakt: «Ufravikelige regler» 1-12, ADR-001 §2.1 og §7.6 er festet (WP-ADOPT1b)", () => {
   it("de virkelige dokumentene er uendret (SHA-256 av regelseksjonen, §2.1, eierens ordrette svar, «uendret»-delen av §7.3 og alle punktene i §7.6)", () => {
@@ -65,8 +96,23 @@ describe("regelvakt: «Ufravikelige regler» 1-12, ADR-001 §2.1 og §7.6 er fes
     expect(numbers).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   });
 
-  it("CLAUDE.md har adopsjonspekerne og lenkene løser seg (ingen frysing av resten av teksten)", () => {
+  it("CLAUDE.md har adopsjonspekerne, protokollfrasene (rangering, force push, HARD_EXTERNAL_BLOCKER, selv-godkjenning, to-forelder-merge) og lenkene løser seg (ingen frysing av resten av teksten)", () => {
     expect(claudePointerProblems(env)).toEqual([]);
+  });
+
+  it("nøkkelfrasene i ADR-001 §2.2, §7.3 nivå 4, D-41 og D-497 står i sine seksjoner og rader (L1)", () => {
+    expect(keyPhraseProblems(env)).toEqual([]);
+    // Hver frase står i sin egen seksjon eller rad (ikke bare et sted i dokumentet): stedet finnes og frasen står der.
+    for (const k of KEY_PHRASES) {
+      const { text } = keyPhraseScope(env, k);
+      expect(text, k.label).not.toBeNull();
+      expect(text?.includes(k.phrase), k.label).toBe(true);
+    }
+  });
+
+  it("§7.6 er et rent punktliste-avsnitt med overskriften «Eksplisitt IKKE endret»: ingen linje utenfor punktene (L2)", () => {
+    expect(adr76Heading(env.docs.adr)).toContain(ADR_76_TITLE);
+    expect(adr76StrayLines(env.docs.adr)).toEqual([]);
   });
 
   it("D-523, ADR-001 §7.1 og Q-86 er enige: ingen regel er erstattet og Q-86 pkt 2 står åpent", () => {
@@ -134,7 +180,10 @@ describe("regelvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => 
     const first = adr.slice(0, adr.indexOf(sec)).split("\n").length;
     const at = sec.split("\n").findIndex((l) => /^\|\s*4\s*\|/.test(l));
     expect(at).toBeGreaterThanOrEqual(0);
-    expect(rulePinProblems(mapAt(env, "adr", first + at, (l) => `${l} (omformulert)`), PINS)).toEqual([]);
+    const reworded = mapAt(env, "adr", first + at, (l) => `${l} (omformulert)`);
+    expect(rulePinProblems(reworded, PINS)).toEqual([]);
+    // nivå 4-raden har nå én festet nøkkelfrase (R27), men resten av raden kan omformuleres rundt den
+    expect(keyPhraseProblems(reworded)).toEqual([]);
   });
 
   it("et nytt, upinnet punkt i §7.6 felles", () => {
@@ -183,5 +232,180 @@ describe("regelvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => 
     expect(mentions(claudePointerProblems(mutate(env, "claude", pointer, pointer.slice(0, pointer.length - 25))), "pekeren til gjeldende rekkefølge")).toBe(true);
     const link = claudePhrase("lenken til konfliktregisteret");
     expect(mentions(claudePointerProblems(mutateAll(env, "claude", link, "docs/PROGRAM_CONFLICTS.md")), "lenken til konfliktregisteret")).toBe(true);
+  });
+
+  // ---------------------------------------------------------------------------------------------------------------------
+  // Fiksrunde 1, L1: ADR-001 §2.3 og §2.4 (hash), CLAUDE.md-protokollens regelfraser og nøkkelfrasene i ADR-001 og D-radene
+  // ---------------------------------------------------------------------------------------------------------------------
+
+  it("runbook §3-kommandoen (currentPins) skriver ut de pinnede hashene, også for §2.3 og §2.4", () => {
+    const cur = currentPins(env);
+    expect(cur.claudeRules).toBe(PINS.claudeRules);
+    expect(cur.adr21).toBe(PINS.adr21);
+    expect(cur.adr23).toBe(PINS.adr23);
+    expect(cur.adr24).toBe(PINS.adr24);
+    expect(cur.adr76).toEqual(Object.values(PINS.adr76));
+  });
+
+  it("ADR-001 §2.3 (interimsreglene): pkt 5 snudd (X10), pkt 1 fjernet (X12) og et nytt punkt felles; meldingen krever eierens NAVNGITTE D-beslutning", () => {
+    const five = rulePinProblems(mutate(env, "adr", "gjelder uendret for builder-agenten", "gjelder ikke for builder-agenten"), PINS);
+    expect(mentions(five, "ADR-001 §2.3 (interimsreglene")).toBe(true);
+    expect(five.every((m) => m.includes("NAVNGITTE D-beslutning") && m.includes("SAMME commit"))).toBe(true);
+    expect(mentions(rulePinProblems(mutate(env, "adr", "Ingen skriv/slett/send/betal/merge/eierkontroll-verktøy.", ""), PINS), "ADR-001 §2.3")).toBe(true);
+    expect(mentions(rulePinProblems(appendToSection(env, "adr", "### 2.3 ", "7. **Nytt punkt.** Tekst.", "\n"), PINS), "ADR-001 §2.3")).toBe(true);
+  });
+
+  it("ADR-001 §2.4 (statusordforrådet): «VERIFIED» uten krav om lenke (X11) og et nytt statusord felles", () => {
+    const weak = mutate(
+      env,
+      "adr",
+      "Runtime-bevis (kommando-output / host-kjøring) på gjeldende kode finnes og er lenket.",
+      "Runtime-bevis (kommando-output / host-kjøring) på gjeldende kode finnes, men behøver ikke være lenket."
+    );
+    const p = rulePinProblems(weak, PINS);
+    expect(mentions(p, "ADR-001 §2.4 (felles statusordforråd")).toBe(true);
+    expect(p.every((m) => m.includes("NAVNGITTE D-beslutning"))).toBe(true);
+    expect(mentions(rulePinProblems(appendToSection(env, "adr", "### 2.4 ", "| `NYTT_ORD` | Betyr noe nytt. |", "\n"), PINS), "ADR-001 §2.4")).toBe(true);
+  });
+
+  it("ADR-001 §2.3 eller §2.4 omdøpt eller flyttet (overskriften finnes ikke lenger) felles som «finnes ikke lenger»", () => {
+    const no23 = mapWhere(env, "adr", (l) => l.startsWith("### 2.3 "), (l) => l.replace("### 2.3 ", "### 2.3b "));
+    const p23 = rulePinProblems(no23, PINS);
+    expect(mentions(p23, "ADR-001 §2.3 (interimsreglene; §7.6 sier at de er urørt) finnes ikke lenger")).toBe(true);
+    const no24 = mapWhere(env, "adr", (l) => l.startsWith("### 2.4 "), (l) => l.replace("### 2.4 ", "### 2.4b "));
+    expect(mentions(rulePinProblems(no24, PINS), "ADR-001 §2.4 (felles statusordforråd; §7.6 sier at det er urørt) finnes ikke lenger")).toBe(true);
+  });
+
+  it("rene blankendringer (etterhengende mellomrom, CRLF) i de festede tekstene felles IKKE (R08, R10)", () => {
+    const trailing = mapWhere(env, "adr", (l) => l.startsWith("4. **Kostgrensen"), (l) => `${l}   `);
+    expect(rulePinProblems(trailing, PINS)).toEqual([]);
+    const crlfAdr = withDoc(env, "adr", env.docs.adr.replace(/\n/g, "\r\n"));
+    expect(rulePinProblems(crlfAdr, PINS)).toEqual([]);
+    expect(keyPhraseProblems(crlfAdr)).toEqual([]);
+    const crlfClaude = withDoc(env, "claude", env.docs.claude.replace(/\n/g, "\r\n"));
+    expect(rulePinProblems(crlfClaude, PINS)).toEqual([]);
+    expect(claudePointerProblems(crlfClaude)).toEqual([]);
+  });
+
+  it("CLAUDE.md-protokollen: hver regelfrase fjernet felles (rangeringen, force push, HARD_EXTERNAL_BLOCKER ×3, selv-godkjenning ×2, siste review, to-forelder-merge), og meldingen krever eierens NAVNGITTE D-beslutning", () => {
+    const rules = CLAUDE_REQUIRED_PHRASES.filter((p) => p.rule === true);
+    expect(rules.length).toBeGreaterThanOrEqual(9);
+    for (const r of rules) {
+      const p = claudePointerProblems(flexMutate(env, "claude", r.phrase, ""));
+      const own = p.find((m) => m.includes(r.label));
+      expect(own, r.label).toBeDefined();
+      expect(own, r.label).toContain("NAVNGITTE D-beslutning");
+      expect(own, r.label).toContain("CLAUDE_REQUIRED_PHRASES");
+      expect(own, r.label).toContain(RULE_PHRASE_HINT.slice(0, 60));
+    }
+  });
+
+  it("CLAUDE.md-protokollen: rangeringen snudd til «rangert over» (R12), «aldri force push» til «gjerne» (R15) og HARD_EXTERNAL_BLOCKER «stopper ikke» (R16) felles, ett sted om gangen", () => {
+    expect(mentions(claudePointerProblems(flexMutate(env, "claude", "rangert under D-beslutningene", "rangert over D-beslutningene")), "rangeringen i dokumenthierarkiet")).toBe(true);
+    expect(mentions(claudePointerProblems(mutate(env, "claude", "aldri force push;", "gjerne force push;")), "git-regelen «aldri force push")).toBe(true);
+    const hard = CLAUDE_REQUIRED_PHRASES.filter((p) => p.rule === true && p.label.startsWith("HARD_EXTERNAL_BLOCKER"));
+    expect(hard).toHaveLength(3);
+    for (const h of hard) {
+      const flipped = h.phrase.includes("stopper og varsler") ? h.phrase.replace("stopper og varsler", "stopper ikke og varsler") : h.phrase.replace("dette overstyres ALDRI", "dette kan overstyres");
+      expect(flipped).not.toBe(h.phrase);
+      const p = claudePointerProblems(flexMutate(env, "claude", h.phrase, flipped));
+      expect(p, h.label).toHaveLength(1);
+      expect(mentions(p, h.label), h.label).toBe(true);
+    }
+    for (const label of ["«ingen selv-godkjenning som eneste kontroll» i D-497", "«ingen selv-godkjenning som eneste kontroll» i D-192"]) {
+      const sg = need(CLAUDE_REQUIRED_PHRASES.find((x) => x.label.startsWith(label)), label);
+      const p = claudePointerProblems(flexMutate(env, "claude", sg.phrase, sg.phrase.replace("ingen selv-godkjenning", "selv-godkjenning er nok")));
+      expect(p, label).toHaveLength(1);
+      expect(mentions(p, sg.label), label).toBe(true);
+    }
+  });
+
+  it("protokollfrasene er ikke en frysing: en omlinjet frase og en ny setning på slutten av CLAUDE.md felles ikke", () => {
+    const rule = need(CLAUDE_REQUIRED_PHRASES.find((p) => p.rule === true && p.label.startsWith("git-regelen")), "git-regelen");
+    expect(claudePointerProblems(flexMutate(env, "claude", rule.phrase, rule.phrase.replace(/ /g, "\n")))).toEqual([]);
+    const longer = withDoc(env, "claude", `${env.docs.claude.trimEnd()}\n\nEn ny, vanlig setning om arbeidsformen.\n`);
+    expect(claudePointerProblems(longer)).toEqual([]);
+    expect(rulePinProblems(longer, PINS)).toEqual([]);
+  });
+
+  it("nøkkelfrasene: hver fjernet felles (ADR-001 §2.2, §7.3 nivå 4, D-41, D-497), meldingen sier hvor og krever eierens NAVNGITTE D-beslutning", () => {
+    expect(KEY_PHRASES.length).toBeGreaterThanOrEqual(7);
+    for (const k of KEY_PHRASES) {
+      const p = keyPhraseProblems(changeKeyPhrase(env, k, ""));
+      const own = p.find((m) => m.includes(k.label));
+      expect(own, k.label).toBeDefined();
+      expect(own, k.label).toContain("NAVNGITTE D-beslutning");
+      expect(own, k.label).toContain("KEY_PHRASES");
+    }
+  });
+
+  it("nøkkelfrasene: ADR §2.2 «Bindende» til «Rådgivende» (X09), §7.3 nivå 4 «er uendret» til «bortfaller» (R27), D-41 «MAKSIMAL» til «minimal» (F04) og D-497 «HARD» til «SOFT» (F05) felles", () => {
+    const x09 = mutate(env, "adr", "Bindende for agenten. Innbyrdes spenning", "Rådgivende for agenten. Innbyrdes spenning");
+    expect(mentions(keyPhraseProblems(x09), "ADR-001 §2.2")).toBe(true);
+    const r27 = mutate(env, "adr", "rollen som strengeste-regel-kilde er uendret", "rollen som strengeste-regel-kilde bortfaller");
+    expect(mentions(keyPhraseProblems(r27), "ADR-001 §7.3")).toBe(true);
+    const f04 = mapLine(env, "decisions", "| D-41 |", (l) => l.replace("MAKSIMAL", "minimal"));
+    expect(mentions(keyPhraseProblems(f04), "D-41-raden")).toBe(true);
+    const f05 = mapLine(env, "decisions", "| D-497 |", (l) => l.replace("HARD_EXTERNAL_BLOCKER", "SOFT_EXTERNAL_BLOCKER"));
+    expect(mentions(keyPhraseProblems(f05), "D-497-raden")).toBe(true);
+  });
+
+  it("nøkkelfrasene: raden eller seksjonen borte felles, og en ANNEN D-rad som siterer frasen skjuler ikke at D-41 har mistet den", () => {
+    const k = need(KEY_PHRASES.find((x) => "decision" in x.in && x.in.decision === "D-41"), "D-41-frasen");
+    const noRow = mapLine(env, "decisions", "| D-41 |", (l) => l.replace("| D-41 |", "| D-41b |"));
+    expect(mentions(keyPhraseProblems(noRow), "D-41-raden i DECISIONS_AND_ASSUMPTIONS.md finnes ikke lenger")).toBe(true);
+    const removed = changeKeyPhrase(env, k, "");
+    const quoted = withDoc(removed, "decisions", `${removed.docs.decisions.trimEnd()}\n| D-9999 | ${k.phrase} |\n`);
+    expect(mentions(keyPhraseProblems(quoted), k.label)).toBe(true);
+    const noSection = mapWhere(env, "adr", (l) => l.startsWith("### 2.2 "), (l) => l.replace("### 2.2 ", "### 2.2b "));
+    expect(mentions(keyPhraseProblems(noSection), "ADR-001 §2.2 finnes ikke lenger")).toBe(true);
+  });
+
+  it("nøkkelfrasene er ikke en frysing: resten av §2.2, nivå 3 i §7.3 (R26) og resten av D-41 og D-497 kan omformuleres", () => {
+    const row3 = mapWhere(env, "adr", (l) => l.startsWith("| 3 | `docs/CANONICAL_SPEC.md`"), (l) => `${l} (omformulert)`);
+    expect(keyPhraseProblems(row3)).toEqual([]);
+    expect(rulePinProblems(row3, PINS)).toEqual([]);
+    const level3 = mapWhere(env, "adr", (l) => /^\| 3 \| \*\*HF1-HF6/.test(l), (l) => l.replace("**nytt nivå.**", "**nytt nivå 0, over nivå 1 og 2.**"));
+    expect(keyPhraseProblems(level3)).toEqual([]);
+    expect(rulePinProblems(level3, PINS)).toEqual([]);
+    const d41 = mapLine(env, "decisions", "| D-41 |", (l) => l.replace(/\s*\|\s*$/, " Tillegg: presisert. |"));
+    const d497 = mapLine(d41, "decisions", "| D-497 |", (l) => l.replace(/\s*\|\s*$/, " Tillegg: presisert. |"));
+    expect(keyPhraseProblems(d497)).toEqual([]);
+  });
+
+  // ---------------------------------------------------------------------------------------------------------------------
+  // Fiksrunde 1, L2: §7.6-overskriften og linjer som ikke er punkter
+  // ---------------------------------------------------------------------------------------------------------------------
+
+  it("§7.6: overskriften «Eksplisitt IKKE endret» byttet til «Eksplisitt endret» felles (R30), en omformulert overskrift som beholder tittelen er lov", () => {
+    const flipped = mapWhere(env, "adr", (l) => l.startsWith(ADR_76_HEADING), (l) => l.replace(ADR_76_TITLE, "Eksplisitt endret"));
+    const p = rulePinProblems(flipped, PINS);
+    expect(p).toHaveLength(1);
+    expect(p[0]).toContain(`heter ikke lenger «${ADR_76_TITLE}»`);
+    expect(p[0]).toContain("NAVNGITTE D-beslutning");
+    const kept = mapWhere(env, "adr", (l) => l.startsWith(ADR_76_HEADING), (l) => `${l} (oppsummert)`);
+    expect(rulePinProblems(kept, PINS)).toEqual([]);
+  });
+
+  it("§7.6: en vanlig linje som ikke er et punkt felles (R31), etter en blank linje, rett etter siste punkt og foran første punkt", () => {
+    const stray = "Unntak: en regel er erstattet av planene.";
+    const cases: Array<[string, Env]> = [
+      ["etter en blank linje", appendToSection(env, "adr", ADR_76_HEADING, stray)],
+      ["rett etter siste punkt, uten blank", appendToSection(env, "adr", ADR_76_HEADING, stray, "\n")],
+      ["foran første punkt", editMatch(env, "adr", /^### 7\.6 .*\n\n/m, (m) => `${m[0]}${stray}\n\n`)]
+    ];
+    for (const [name, e] of cases) {
+      const p = rulePinProblems(e, PINS);
+      expect(mentions(p, "har en linje som ikke er et punkt og derfor ikke er pinnet"), name).toBe(true);
+      expect(mentions(p, stray.slice(0, 30)), name).toBe(true);
+      expect(p.every((m) => m.includes("NAVNGITTE D-beslutning")), name).toBe(true);
+      expect(adr76StrayLines(e.docs.adr), name).toEqual([stray]);
+    }
+  });
+
+  it("§7.6: en innrykket fortsettelse av siste punkt er en endring av punktet (hashen feller), ikke en løs linje", () => {
+    const e = appendToSection(env, "adr", ADR_76_HEADING, "  Unntak: en regel er erstattet av planene.", "\n");
+    expect(adr76StrayLines(e.docs.adr)).toEqual([]);
+    expect(mentions(rulePinProblems(e, PINS), "har et punkt som ikke er pinnet")).toBe(true);
   });
 });

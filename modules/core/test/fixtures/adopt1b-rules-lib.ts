@@ -4,15 +4,27 @@ import { PATHS, bulletItems, collapseWhitespace, normalizeBlock, pointSegments, 
  * WP-ADOPT1b, vakt 1 (regelvakt) og 4e (bannerpekere): adopsjonen D-523 erstatter INGEN regel (ADR-001 addendum 1 §7.3 og §7.6). Reglene som står uendret er festet med SHA-256
  * av normalisert tekst, slik at en endring ikke kan gå stille gjennom en vanlig docs-PR. Å erstatte en regel er eierens NAVNGITTE D-beslutning (ADR-001 §2.1; Q-86 pkt 2): den som
  * gjør det oppdaterer pinnen i SAMME commit som D-raden. Vakten LESER bare; den fester kun det adopsjonen lover ikke å endre, ikke resten av dokumentene.
+ *
+ * Tre grader av feste (fiksrunde 1, L1): (1) hash av en hel seksjon (CLAUDE.md regel 1-12, ADR-001 §2.1, §2.3 og §2.4, §7.1-sitatet, §7.3 (a) og (b), hvert §7.6-punkt); (2) korte NØKKELFRASER som må stå i en
+ * bestemt seksjon eller D-rad (`KEY_PHRASES`) og i CLAUDE.md (`CLAUDE_REQUIRED_PHRASES` med `rule: true`): frasene gjør at en regel-ord-for-ord-endring felles uten å fryse resten av avsnittet eller raden; (3) ingenting
+ * (resten av ADR-001 §2.2 og §7.3, D-radene som helhet): leads og eierens prosa, som får omformuleres.
  */
 export const RULE_PIN_HINT =
   "Dette er en regelendring: den krever eierens NAVNGITTE D-beslutning (ADR-001 §2.1; Q-86 pkt 2; ikke en vanlig docs-PR). Oppdater pinnen i modules/core/test/adopt1b-rules-pin.test.ts til den faktiske hashen i SAMME commit som D-raden som navngir regelen, og begrunn endringen der.";
+
+/** Samme krav som `RULE_PIN_HINT`, for en nøkkelfrase (ikke en hash): frasen ligger i `KEY_PHRASES` eller `CLAUDE_REQUIRED_PHRASES` i dette biblioteket, og selvtestene bruker den ordrett. */
+export const RULE_PHRASE_HINT =
+  "Frasen er en del av det adopsjonen D-523 sier står uendret (ADR-001 addendum 1 §7.3 og §7.6): å endre den er en regelendring som krever eierens NAVNGITTE D-beslutning (ADR-001 §2.1; Q-86 pkt 2; ikke en vanlig docs-PR). Endre frasen i modules/core/test/fixtures/adopt1b-rules-lib.ts (KEY_PHRASES eller CLAUDE_REQUIRED_PHRASES) i SAMME commit som D-raden som navngir regelen, og begrunn endringen der.";
 
 export interface RulePins {
   /** CLAUDE.md-seksjonen «## Ufravikelige regler» (regel 1-12), blokknormalisert. */
   readonly claudeRules: string;
   /** ADR-001 §2.1 (grunnregelen), blokknormalisert. */
   readonly adr21: string;
+  /** ADR-001 §2.3 (interimsreglene), blokknormalisert (§7.6 sier at den er urørt). */
+  readonly adr23: string;
+  /** ADR-001 §2.4 (felles statusordforråd), blokknormalisert (§7.6 sier at den er urørt). */
+  readonly adr24: string;
   /** CLAUDE.md-setningen «Regel 1-12 og ADR-001 §2.1 er UENDRET: … (Q-86 pkt 2).», blank-sammenslått. */
   readonly claudeUnchanged: string;
   /** Eierens ordrette svar i ADR-001 §7.1 (blokksitatet), blank-sammenslått. */
@@ -25,9 +37,14 @@ export interface RulePins {
 
 export const CLAUDE_RULES_HEADING = "## Ufravikelige regler";
 export const ADR_21_HEADING = "### 2.1 ";
+export const ADR_22_HEADING = "### 2.2 ";
+export const ADR_23_HEADING = "### 2.3 ";
+export const ADR_24_HEADING = "### 2.4 ";
 export const ADR_73_HEADING = "### 7.3 ";
 export const ADR_76_HEADING = "### 7.6 ";
 export const ADR_71_HEADING = "### 7.1 ";
+/** Tittelen på §7.6: en overskrift som sier «Eksplisitt endret» snur betydningen av hele listen under (L2: R30). */
+export const ADR_76_TITLE = "Eksplisitt IKKE endret";
 
 export function claudeRulesBlock(claude: string): string | null {
   const s = sectionByHeading(claude, CLAUDE_RULES_HEADING);
@@ -36,6 +53,18 @@ export function claudeRulesBlock(claude: string): string | null {
 
 export function adr21Block(adr: string): string | null {
   const s = sectionByHeading(adr, ADR_21_HEADING);
+  return s === null ? null : normalizeBlock(s);
+}
+
+/** ADR-001 §2.3 (interimsreglene), fra overskriften til neste overskrift; blokknormalisert som §2.1. */
+export function adr23Block(adr: string): string | null {
+  const s = sectionByHeading(adr, ADR_23_HEADING);
+  return s === null ? null : normalizeBlock(s);
+}
+
+/** ADR-001 §2.4 (felles statusordforråd), fra overskriften til neste overskrift; blokknormalisert som §2.1. */
+export function adr24Block(adr: string): string | null {
+  const s = sectionByHeading(adr, ADR_24_HEADING);
   return s === null ? null : normalizeBlock(s);
 }
 
@@ -62,6 +91,32 @@ export function adr76Items(adr: string): string[] | null {
   return s === null ? null : bulletItems(s).map(collapseWhitespace);
 }
 
+/** Overskriftslinjen til ADR-001 §7.6; null hvis seksjonen mangler. */
+export function adr76Heading(adr: string): string | null {
+  const s = sectionByHeading(adr, ADR_76_HEADING);
+  return s === null ? null : (s.split("\n")[0] ?? "");
+}
+
+/**
+ * Ikke-blanke linjer i §7.6 som verken er overskriften, et punkt eller en innrykket fortsettelse av et punkt (L2: R31). Hashene dekker bare punktene, så en vanlig linje etter siste punkt
+ * («Unntak: regel 5 er erstattet.») ville ellers stått i seksjonen uten at noen pinne feller. Samme avgrensning som `bulletItems`: en blank linje avslutter et punkt. Null hvis seksjonen mangler.
+ */
+export function adr76StrayLines(adr: string): string[] | null {
+  const s = sectionByHeading(adr, ADR_76_HEADING);
+  if (s === null) return null;
+  const out: string[] = [];
+  let inItem = false;
+  for (const line of s.split("\n").slice(1)) {
+    if (/^[*-] /.test(line)) inItem = true;
+    else if (inItem && /^\s+\S/.test(line)) continue;
+    else {
+      inItem = false;
+      if (line.trim() !== "") out.push(collapseWhitespace(line));
+    }
+  }
+  return out;
+}
+
 export function claudeUnchangedSentence(claude: string): string | null {
   const m = /Regel 1-12 og ADR-001 §2\.1 er UENDRET:.*?\(Q-86 pkt 2\)\./.exec(collapseWhitespace(claude));
   return m ? m[0] : null;
@@ -84,6 +139,8 @@ export function adr71Quote(adr: string): string | null {
 export function currentPins(env: Env): {
   claudeRules: string | null;
   adr21: string | null;
+  adr23: string | null;
+  adr24: string | null;
   claudeUnchanged: string | null;
   adr71Quote: string | null;
   adr73: string | null;
@@ -94,6 +151,8 @@ export function currentPins(env: Env): {
   return {
     claudeRules: h(claudeRulesBlock(env.docs.claude)),
     adr21: h(adr21Block(env.docs.adr)),
+    adr23: h(adr23Block(env.docs.adr)),
+    adr24: h(adr24Block(env.docs.adr)),
     claudeUnchanged: h(claudeUnchangedSentence(env.docs.claude)),
     adr71Quote: h(adr71Quote(env.docs.adr)),
     adr73: h(adr73Block(env.docs.adr)),
@@ -115,13 +174,20 @@ export function rulePinProblems(env: Env, pins: RulePins): string[] {
   };
   add(pinMismatch("CLAUDE.md «Ufravikelige regler» 1-12 (hele seksjonen)", claudeRulesBlock(env.docs.claude), pins.claudeRules));
   add(pinMismatch("ADR-001 §2.1 (strengeste sikkerhetsregel vinner)", adr21Block(env.docs.adr), pins.adr21));
+  add(pinMismatch("ADR-001 §2.3 (interimsreglene; §7.6 sier at de er urørt)", adr23Block(env.docs.adr), pins.adr23));
+  add(pinMismatch("ADR-001 §2.4 (felles statusordforråd; §7.6 sier at det er urørt)", adr24Block(env.docs.adr), pins.adr24));
   add(pinMismatch("CLAUDE.md-setningen «Regel 1-12 og ADR-001 §2.1 er UENDRET: … (Q-86 pkt 2).»", claudeUnchangedSentence(env.docs.claude), pins.claudeUnchanged));
   add(pinMismatch("Eierens ordrette svar i ADR-001 §7.1 (blokksitatet)", adr71Quote(env.docs.adr), pins.adr71Quote));
   add(pinMismatch("ADR-001 §7.3: nivå 1 og 2 «uendret» og presisering (a) og (b) (en plan overstyrer ingen D-beslutning og ingen av «Ufravikelige regler» 1-12; §2.1 gjelder uendret)", adr73Block(env.docs.adr), pins.adr73));
   const items = adr76Items(env.docs.adr);
   if (items === null) {
-    out.push(`ADR-001 §7.6 «Eksplisitt IKKE endret» finnes ikke lenger. ${RULE_PIN_HINT}`);
+    out.push(`ADR-001 §7.6 «${ADR_76_TITLE}» finnes ikke lenger. ${RULE_PIN_HINT}`);
     return out;
+  }
+  const heading = adr76Heading(env.docs.adr) ?? "";
+  if (!heading.includes(ADR_76_TITLE)) out.push(`ADR-001 §7.6 heter ikke lenger «${ADR_76_TITLE}» (overskriften er «${heading.replace(/^#+\s*/, "").slice(0, 60)}»): listen under sier hva som IKKE er endret, og en annen tittel snur betydningen av hele listen. ${RULE_PIN_HINT}`);
+  for (const stray of adr76StrayLines(env.docs.adr) ?? []) {
+    out.push(`ADR-001 §7.6 har en linje som ikke er et punkt og derfor ikke er pinnet: «${stray.slice(0, 70)}…». Hashene dekker bare punktene; en forklaring eller et unntak hører hjemme i et punkt (som pinnes) eller utenfor §7.6. ${RULE_PIN_HINT}`);
   }
   const byHash = new Map(items.map((i) => [sha256Hex(i), i] as const));
   const pinnedHashes = new Set(Object.values(pins.adr76));
@@ -135,25 +201,131 @@ export function rulePinProblems(env: Env, pins: RulePins): string[] {
   return out;
 }
 
-/** CLAUDE.md skal fortsatt ha adopsjonspekerne (ingen frysing av resten av teksten). */
-export const CLAUDE_REQUIRED_PHRASES: ReadonlyArray<{ label: string; phrase: string }> = [
+export interface ClaudePhrase {
+  readonly label: string;
+  /** Frasen slik den står i CLAUDE.md etter at blank er slått sammen og blokksitat-tegn er fjernet. */
+  readonly phrase: string;
+  /** Sann for en frase som er en REGEL i protokollen (ikke en peker): et brudd er en regelendring med eget krav til D-beslutning (L1). */
+  readonly rule?: true;
+}
+
+/**
+ * CLAUDE.md skal fortsatt ha adopsjonspekerne (ingen frysing av resten av teksten), og de korte nøkkelfrasene fra protokollen og dokumenthierarkiet som adopsjonen lover er uendret (L1: R12, R15, R16): planene er
+ * rangert UNDER D-beslutningene og regel 1-12; «aldri force push»; `HARD_EXTERNAL_BLOCKER` stopper og varsler (alle tre stedene protokollen sier det); «ingen selv-godkjenning» (begge stedene); Claude godkjenner
+ * aldri sitt eget arbeid som siste review; kun to-forelder-merge. Frasene stopper FØR eierens navn (repoet er offentlig) og er bare det som bærer regelen; resten av avsnittene er ikke pinnet.
+ */
+export const CLAUDE_REQUIRED_PHRASES: ReadonlyArray<ClaudePhrase> = [
   {
     label: "pekeren til gjeldende rekkefølge (ADR-001 addendum 1 §7, D-523)",
     phrase: "**Gjeldende rekkefølge** står i [ADR-001 addendum 1](docs/remediation/ADR-001-dokumenthierarki.md) (§7, D-523); listen over er foreldet og beholdes som historikk."
   },
   { label: "adopsjonen (D-523, ADR-001 addendum 1)", phrase: "De er adoptert som governing plansett 2026-12-16 (D-523, ADR-001 addendum 1)" },
   { label: "lenken til konfliktregisteret", phrase: "[docs/PROGRAM_CONFLICTS.md](docs/PROGRAM_CONFLICTS.md) (ingen stille vinner)" },
-  { label: "strengeste regel i Prosjektstatus-blokken", phrase: "Strengeste sikkerhetsregel gjelder inntil en navngitt D-beslutning erstatter den." }
+  { label: "strengeste regel i Prosjektstatus-blokken", phrase: "Strengeste sikkerhetsregel gjelder inntil en navngitt D-beslutning erstatter den." },
+  {
+    label: "rangeringen i dokumenthierarkiet (planene HF1-HF6 er rangert UNDER D-beslutningene og regel 1-12)",
+    phrase: "rangert under D-beslutningene og «Ufravikelige regler» 1-12, over de øvrige docs",
+    rule: true
+  },
+  {
+    label: "git-regelen «aldri force push; aldri git reset --hard; aldri overskrive publisert historikk»",
+    phrase: "aldri force push; aldri `git reset --hard`; aldri overskrive publisert historikk",
+    rule: true
+  },
+  {
+    label: "HARD_EXTERNAL_BLOCKER-setningen i D-497-fullmakten (stopper og varsler)",
+    phrase: "`HARD_EXTERNAL_BLOCKER` (credential som ikke finnes trygt, betaling/kjøp/kontrakt, fysisk handling, juridisk aksept, NAS-kjøringer) stopper og varsler",
+    rule: true
+  },
+  {
+    label: "HARD_EXTERNAL_BLOCKER-setningen i D-192-tillegget (stopper og varsler)",
+    phrase: "`HARD_EXTERNAL_BLOCKER` (credential som ikke finnes trygt, betaling/kjøp, fysisk host-handling, juridisk aksept) stopper og varsler",
+    rule: true
+  },
+  {
+    label: "HARD_EXTERNAL_BLOCKER-punktet i merge-autoriteten (overstyres ALDRI av arkitekt-delegeringen)",
+    phrase: "direkte (`HARD_EXTERNAL_BLOCKER`) - dette overstyres ALDRI av arkitekt-delegeringen",
+    rule: true
+  },
+  {
+    label: "«ingen selv-godkjenning som eneste kontroll» i D-497-fullmakten",
+    phrase: "aldri slette grener eller tagger; ingen selv-godkjenning som eneste kontroll.",
+    rule: true
+  },
+  {
+    label: "«ingen selv-godkjenning som eneste kontroll» i D-192-tillegget",
+    phrase: "ingen selv-godkjenning som eneste kontroll erstattes av",
+    rule: true
+  },
+  {
+    label: "«Claude godkjenner ALDRI sitt eget arbeid» i merge-autoriteten",
+    phrase: "Claude godkjenner ALDRI sitt eget arbeid som siste uavhengige review",
+    rule: true
+  },
+  {
+    label: "«kun to-forelder-merge» i merge-autoriteten (aldri squash/rebase/force)",
+    phrase: "Kun normal two-parent merge (`merge_method=merge`); ALDRI squash/rebase/force/history-omskriving.",
+    rule: true
+  }
 ];
 
 export function claudePointerProblems(env: Env): string[] {
   const flat = collapseWhitespace(env.docs.claude.replace(/^>\s?/gm, ""));
   const out: string[] = [];
-  for (const { label, phrase } of CLAUDE_REQUIRED_PHRASES) {
-    if (!flat.includes(phrase)) out.push(`CLAUDE.md har mistet ${label}: «${phrase.slice(0, 80)}…». Pekerne er det som hindrer at en leser følger den foreldede rekkefølgen (ADR-001 addendum 1 §7.3).`);
+  for (const { label, phrase, rule } of CLAUDE_REQUIRED_PHRASES) {
+    if (flat.includes(phrase)) continue;
+    if (rule === true) out.push(`CLAUDE.md har mistet eller endret ${label}: «${phrase.slice(0, 100)}…». ${RULE_PHRASE_HINT}`);
+    else out.push(`CLAUDE.md har mistet ${label}: «${phrase.slice(0, 80)}…». Pekerne er det som hindrer at en leser følger den foreldede rekkefølgen (ADR-001 addendum 1 §7.3).`);
   }
   for (const rel of ["docs/remediation/ADR-001-dokumenthierarki.md", "docs/PROGRAM_CONFLICTS.md"]) {
     if (!env.exists(rel)) out.push(`CLAUDE.md peker på ${rel}, men filen finnes ikke.`);
+  }
+  return out;
+}
+
+export interface KeyPhrase {
+  readonly label: string;
+  /** Hvor frasen skal stå: ADR-001-seksjonen hvis overskrift begynner slik, eller D-raden med denne id-en. */
+  readonly in: { readonly adr: string } | { readonly decision: string };
+  /** Frasen med blank sammenslått (en D-rad og en tabellrad er én linje, en seksjon sammenslås før søket). */
+  readonly phrase: string;
+}
+
+/**
+ * Nøkkelfraser i tekster som IKKE er hash-pinnet (L1): ADR-001 §2.2 nivå 1 og 2 (bindende), §7.3 nivå 4 (arkitekturdokumentene er fortsatt strengeste-regel-kilde), D-41 (maksimal nyttig tilgang; A-D er
+ * risikoklasser) og D-497 pkt 5 (`HARD_EXTERNAL_BLOCKER` stopper og varsler eieren). §7.6 sier at disse er uendret, men de er prosa som får omformuleres rundt: bare frasen som bærer regelen er festet, resten av
+ * seksjonen eller raden er det ikke (D-64, D-397 og resten av §2.2 og §7.3 er heller ikke festet). Frasene stopper før eierens navn (repoet er offentlig).
+ */
+export const KEY_PHRASES: ReadonlyArray<KeyPhrase> = [
+  { label: "nivå 1: D-beslutningene er bindende og nyeste gjelder", in: { adr: ADR_22_HEADING }, phrase: "Bindende. Nyeste gjelder" },
+  { label: "nivå 1: en D-beslutning svekker bare en sikkerhetsinvariant hvis den navngir den", in: { adr: ADR_22_HEADING }, phrase: "svekker bare en sikkerhetsinvariant hvis den navngir den (§2.1)" },
+  { label: "nivå 2: CLAUDE.md-reglene er bindende for agenten", in: { adr: ADR_22_HEADING }, phrase: "Bindende for agenten. Innbyrdes spenning" },
+  { label: "nivå 4: arkitekturdokumentene er fortsatt strengeste-regel-kilde", in: { adr: ADR_73_HEADING }, phrase: "rollen som strengeste-regel-kilde er uendret" },
+  { label: "maksimal nyttig funksjonell tilgang for eierens connectors", in: { decision: "D-41" }, phrase: "Jarvis bygges som hovedregel for MAKSIMAL nyttig funksjonell tilgang" },
+  { label: "A-D er risikoklasser, ikke tilgangsporter", in: { decision: "D-41" }, phrase: "A-D er RISIKOKLASSER, ikke tilgangsporter" },
+  {
+    label: "pkt 5: HARD_EXTERNAL_BLOCKER stopper og varsler eieren",
+    in: { decision: "D-497" },
+    phrase: "`HARD_EXTERNAL_BLOCKER` (credential som ikke finnes trygt, betaling, kjøp eller kontrakt, fysisk handling på verten eller enheter, juridisk aksept, NAS-kjøringer) stopper og varsler eieren"
+  }
+];
+
+/** Stedet en nøkkelfrase skal stå i (sammenslått blank), og navnet på stedet til feilmeldingen. null = stedet finnes ikke. */
+export function keyPhraseScope(env: Env, k: KeyPhrase): { where: string; text: string | null } {
+  if ("adr" in k.in) {
+    const s = sectionByHeading(env.docs.adr, k.in.adr);
+    return { where: `ADR-001 §${k.in.adr.replace(/^#+\s*/, "").trim()}`, text: s === null ? null : collapseWhitespace(s) };
+  }
+  const row = rowOf(env.docs.decisions, k.in.decision);
+  return { where: `${k.in.decision}-raden i DECISIONS_AND_ASSUMPTIONS.md`, text: row === null ? null : collapseWhitespace(row) };
+}
+
+export function keyPhraseProblems(env: Env): string[] {
+  const out: string[] = [];
+  for (const k of KEY_PHRASES) {
+    const { where, text } = keyPhraseScope(env, k);
+    if (text === null) out.push(`${where} finnes ikke lenger, men adopsjonen D-523 sier at ${k.label} står uendret (ADR-001 addendum 1 §7.6). ${RULE_PHRASE_HINT}`);
+    else if (!text.includes(k.phrase)) out.push(`${where} har mistet eller endret «${k.label}»: «${k.phrase.slice(0, 100)}…». ${RULE_PHRASE_HINT}`);
   }
   return out;
 }

@@ -38,7 +38,7 @@ export function editionsDigest(plans: readonly AdoptedPlan[]): string {
 export const EDITION_HINT =
   "Utgaven av en adoptert plan (versjon, domene eller SHA-256 i ADR-001 §7.2) er endret. En annen utgave er en NY adopsjon og krever en navngitt D-beslutning (ADR-001 §7.2; D-523): oppdater pinnen i modules/core/test/adopt1b-plan-manifest.test.ts sammen med den.";
 export const MODE_HINT =
-  "`guard.mode` er ikke `report`. Å slå på `enforce` er et eget valg som lead avgjør med en navngitt D-rad (D-497; ADR-001 addendum 1 §7.6; Q-115 pkt 1): oppdater vakten i modules/core/test/adopt1b-plan-manifest.test.ts og D-raden i samme commit.";
+  "`guard.mode` er ikke `report`. Å slå på `enforce` er et eget valg som lead avgjør med en navngitt D-rad (D-497; ADR-001 addendum 1 §7.6; Q-115 pkt 1): kravet står i `manifestProblems` (`m.guard?.mode !== \"report\"`) i modules/core/test/fixtures/adopt1b-manifest-lib.ts, og selvtesten «guard.mode enforce felles» står i modules/core/test/adopt1b-plan-manifest.test.ts; oppdater begge og D-raden i samme commit (og pinnen i ADR-001 §7.6-punktet «guard.mode er report», runbook WPADOPT1B_DOC_GUARDS §3).";
 
 export function manifestProblems(env: Env, pinnedEditions: string): string[] {
   const out: string[] = [];

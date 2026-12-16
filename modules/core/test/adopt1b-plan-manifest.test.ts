@@ -6,7 +6,7 @@ import { PLAN_IDS, adrAdoptedPlans, editionsDigest, manifestProblems } from "./f
  * WP-ADOPT1b (D-523 punkt 7(i)): manifestet `config/program/manifest.json` skal føre NØYAKTIG de seks adopterte planene (HF1-HF6), alle `ACTIVE` med `decision_ref` D-523, versjon og domene som i ADR-001 addendum 1 §7.2,
  * høyst én `ACTIVE` per domene, ingen oppføring for en gammel masterplan, og `guard.mode` = `report`. Programindeksens egne tester sjekker bare at `decision_ref` FINNES og at modusen ikke er `enforce`.
  * Utgaven (plan, versjon, domene og SHA-256 av eierens PDF) er pinnet: en annen utgave er en NY adopsjon og krever en navngitt D-beslutning (ADR-001 §7.2). Å slå på `enforce` er et eget valg som lead avgjør
- * (D-497; Q-115 pkt 1): da oppdateres denne vakten og D-raden i samme commit.
+ * (D-497; Q-115 pkt 1): da oppdateres kravet i `manifestProblems` (fixtures/adopt1b-manifest-lib.ts), selvtesten «guard.mode enforce felles» her og D-raden i samme commit.
  */
 const PINNED_EDITIONS = "de05499efa326e385384a89f8e51e4c84221bbda50c248dfb813b210a43a6f41";
 
