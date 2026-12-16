@@ -191,6 +191,85 @@ describe("B: nøkkelen (tenant, tilkobling eller connector, kode, modus)", () =>
   });
 });
 
+describe("B2: nøkkelen har også handlingsklassen (fiksrunde 2, F2; delta B LOW-2); verktøy og person er UTE av nøkkelen (bevisst)", () => {
+  // Uten klassen i nøkkelen skjulte et første klasse A-avslag i 60 s en klasse C/D-nektelse (`would_deny` i observe) på samme tilkobling og kode; nå holdes de fire klassene adskilt (høyst fire rader per tilkobling, kode og modus per vindu).
+  const CLASSES = ["A", "B", "C", "D"] as const;
+
+  it("samme tilkobling, kode og modus men ULIK handlingsklasse (A, B, C, D): FIRE lagrede rader (og ingen telt), klassen står i hver rad og hvert signal; i neste vindu lagres hver klasse på nytt, og innenfor vinduet er hver klasse dedupet for seg", async () => {
+    const r = rig();
+    r.reader.put(connectionRow({ status: "revoked" }));
+    for (const cls of CLASSES) expect(await r.gate.evaluate(req({ action_class: cls })), cls).toEqual(DENY);
+    expect(r.audit.entries).toHaveLength(4);
+    expect(r.signals.signals).toHaveLength(4);
+    expect(payloadsOf(r).map((p) => p["action_class"])).toEqual(["A", "B", "C", "D"]);
+    expect(payloadsOf(r).every((p) => p["code"] === "connection_revoked" && !("suppressed_count" in p))).toBe(true);
+    expect(r.signals.signals.every((s) => s.kind === "denied" && !("suppressed_count" in s))).toBe(true);
+    // nytt vindu: hver klasse lagres på nytt, og ingen bærer en teller (ingenting ble talt: ingen kall ble slått sammen)
+    r.clock.t = T0 + WINDOW;
+    for (const cls of CLASSES) await r.gate.evaluate(req({ action_class: cls }));
+    expect(r.audit.entries).toHaveLength(8);
+    expect(payloadsOf(r).slice(4).map((p) => p["action_class"])).toEqual(["A", "B", "C", "D"]);
+    expect(payloadsOf(r).slice(4).every((p) => !("suppressed_count" in p))).toBe(true);
+    // innenfor det nye vinduet er hver klasse dedupet for seg (de fire radene er det høyeste per vindu)
+    for (const cls of CLASSES) await r.gate.evaluate(req({ action_class: cls }));
+    expect(r.audit.entries).toHaveLength(8);
+    expect(r.signals.signals).toHaveLength(8);
+  });
+
+  it("SAMME klasse tre ganger: ÉN lagret og to telt (C: 1 + 2); tellerne føres per klasse (A telt 2, B telt 1) og bæres av neste lagrede hendelse for NETTOPP den klassen", async () => {
+    const solo = rig();
+    solo.reader.put(connectionRow({ status: "suspended" }));
+    for (let i = 0; i < 3; i += 1) await solo.gate.evaluate(req({ action_class: "C" }));
+    expect(solo.audit.entries).toHaveLength(1);
+    expect(solo.signals.signals).toHaveLength(1);
+    solo.clock.t = T0 + WINDOW;
+    await solo.gate.evaluate(req({ action_class: "C" }));
+    expect(payloadsOf(solo)[1]).toMatchObject({ action_class: "C", code: "connection_suspended", suppressed_count: 2 });
+
+    const r = rig();
+    r.reader.put(connectionRow({ status: "revoked" }));
+    // A lagret, A telt, B lagret, A telt, B telt
+    for (const cls of ["A", "A", "B", "A", "B"] as const) await r.gate.evaluate(req({ action_class: cls }));
+    expect(payloadsOf(r).map((p) => p["action_class"])).toEqual(["A", "B"]);
+    expect(payloadsOf(r).every((p) => !("suppressed_count" in p))).toBe(true);
+    r.clock.t = T0 + WINDOW;
+    await r.gate.evaluate(req({ action_class: "B" }));
+    await r.gate.evaluate(req({ action_class: "A" }));
+    expect(payloadsOf(r).slice(2)).toMatchObject([{ action_class: "B", suppressed_count: 1 }, { action_class: "A", suppressed_count: 2 }]);
+    expect(r.signals.signals.slice(2)).toMatchObject([{ suppressed_count: 1 }, { suppressed_count: 2 }]);
+  });
+
+  it("observe: et klasse A-avslag etterfulgt av et klasse C would_deny innenfor vinduet: BEGGE lagres (klasse C skjules ikke lenger bak klasse A), avgjørelsen er legacy hver gang, og samme klasse er fortsatt dedupet", async () => {
+    const r = rig("observe");
+    r.reader.put(connectionRow({ status: "revoked" }));
+    expect(await r.gate.evaluate(req({ action_class: "A" }))).toEqual(LEGACY);
+    r.clock.t = T0 + 5_000;
+    expect(await r.gate.evaluate(req({ action_class: "C" }))).toEqual(LEGACY);
+    expect(r.audit.entries).toHaveLength(2);
+    expect(r.audit.entries.map((e) => e.entry.type)).toEqual(["connection.would_deny", "connection.would_deny"]);
+    expect(payloadsOf(r).map((p) => p["action_class"])).toEqual(["A", "C"]);
+    expect(payloadsOf(r).every((p) => p["would_deny"] === true && p["mode"] === "observe")).toBe(true);
+    expect(r.signals.signals.map((s) => s.kind)).toEqual(["would_deny", "would_deny"]);
+    expect(await r.gate.evaluate(req({ action_class: "C" }))).toEqual(LEGACY);
+    expect(await r.gate.evaluate(req({ action_class: "A" }))).toEqual(LEGACY);
+    expect(r.audit.entries).toHaveLength(2);
+  });
+
+  it("verktøy og person er fortsatt UTE av nøkkelen (bevisst; runbook §15): ulike verktøy, handlinger og personer med samme tilkobling, kode, modus og klasse slås sammen til ÉN rad og telles", async () => {
+    const r = rig();
+    r.reader.put(connectionRow({ status: "revoked" }));
+    await r.gate.evaluate(req());
+    await r.gate.evaluate(req({ person_id: "p-2" }));
+    await r.gate.evaluate(req({ person_id: "p-3", action: "delete_message" }));
+    await r.gate.evaluate(req({ tool_id: "slack_other", action: "list_channels" }));
+    expect(r.audit.entries).toHaveLength(1);
+    expect(r.signals.signals).toHaveLength(1);
+    r.clock.t = T0 + WINDOW;
+    await r.gate.evaluate(req());
+    expect(payloadsOf(r)[1]).toMatchObject({ suppressed_count: 3 });
+  });
+});
+
 describe("C: taket (FIFO) og ingen timer", () => {
   it("6000 ulike nøkler: tabellen holdes på 2048 (de 2048 nyeste vindusstartene beholdes, den eldste kastes først)", async () => {
     expect(DEFAULT_CONNECTION_GATE_DEDUPE_MAX_KEYS).toBe(2048);

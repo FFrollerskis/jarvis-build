@@ -183,8 +183,9 @@ describe("C: enforce", () => {
       for (const action of ["read", "send"]) expect(await call(r.gw, { identity: identity(t), action }), `${stop}:${action}`).toEqual({ ok: false, reason: "connection_unavailable" });
       expect(r.gets.length).toBe(getsBefore);
       expect(r.transport.actions).toEqual(["read"]);
-      // F4 (fiks-runde 1): porten sin egen revisjon er dedupet per (tenant, tilkobling, kode, modus) og vindu, så de to nektelsene (read, send) er ÉN `connection.denied`-rad; Tool Gatewayens eget `tool.denied` er per kall og UENDRET (to).
-      expect(await auditCount(t, "connection.denied")).toBe(1);
+      // F4 (fiks-runde 1) + F2 (fiksrunde 2): porten sin egen revisjon er dedupet per (tenant, tilkobling, kode, modus, handlingsklasse) og vindu; read (klasse A) og send (klasse B) er ulike klasser, så de er TO `connection.denied`-rader (en per klasse); Tool Gatewayens eget `tool.denied` er per kall og UENDRET (to).
+      expect(await auditCount(t, "connection.denied")).toBe(2);
+      expect((await kit.auditRows(t, "connection.denied")).map((x) => x.payload["action_class"])).toEqual(["A", "B"]);
       expect(await auditCount(t, "tool.denied", "connection_unavailable")).toBe(2);
     }
   });

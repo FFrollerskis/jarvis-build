@@ -48,9 +48,10 @@ export function decideFromRegistryRead(read: RegistryRead, input: { readonly act
  * og godkjenningens nonce. Det siste gjelder KUN startsjekken: et kall som nektes ALLEREDE VED START leser ingen hemmelighet og brenner ingen godkjenning. For klasse C og styrt klasse D sjekkes tilkoblingen PÅ NYTT rett før leverandørkallet, og den sjekken
  * ligger ETTER hemmelighetsoppløsningen og `decision.commit` (godkjenningens nonce): en nekting der frigir reservasjonen uten leverandørkall, men hemmeligheten er da lest (kun i minnet) og godkjenningen er brukt (FAIL-SAFE: aldri et leverandørkall, aldri en gjenbrukt godkjenning).
  *
- * Revisjonsvolum (fiks-runde 1, F4): en travel løkke mot en stoppet tilkobling skal ikke skrive én revisjonsrad og ett signal per kall. Porten holder en BEGRENSET dedupe i minnet (per prosess, ingen timer): første nekting per (tenant, tilkobling eller connector, kode, modus)
- * og vindu revideres og signaleres, gjentakelser innenfor vinduet telles, og neste LAGREDE hendelse for samme nøkkel bærer `suppressed_count`. Vinduet starter ved den sist lagrede hendelsen (en vedvarende nekting gir dermed én rad per vindu, aldri null), standard 60 s, og
- * nøkkeltabellen har et FIFO-tak (2048). Det er PARTIAL med vilje: tellerne ligger kun i minnet (de går tapt ved prosessdød og ved utkastelse fra taket), og ulike verktøy/personer på samme tilkobling og kode slås sammen innenfor vinduet. Selve avgjørelsen berøres aldri (hvert kall nektes).
+ * Revisjonsvolum (fiks-runde 1, F4; fiksrunde 2, F2): en travel løkke mot en stoppet tilkobling skal ikke skrive én revisjonsrad og ett signal per kall. Porten holder en BEGRENSET dedupe i minnet (per prosess, ingen timer): første nekting per (tenant, tilkobling eller connector, kode, modus,
+ * handlingsklasse) og vindu revideres og signaleres, gjentakelser innenfor vinduet telles, og neste LAGREDE hendelse for samme nøkkel bærer `suppressed_count`. Vinduet starter ved den sist lagrede hendelsen (en vedvarende nekting gir dermed én rad per vindu, aldri null), standard 60 s, og
+ * nøkkeltabellen har et FIFO-tak (2048). Handlingsklassen er med i nøkkelen så et klasse A-avslag aldri skjuler en klasse C/D-nektelse (høyst fire rader per tilkobling, kode og modus per vindu). Det er PARTIAL med vilje: tellerne ligger kun i minnet (de går tapt ved prosessdød og ved utkastelse fra taket),
+ * og ulike verktøy/personer på samme tilkobling, kode og klasse slås sammen innenfor vinduet (verktøy og person er BEVISST utenfor nøkkelen). Selve avgjørelsen berøres aldri (hvert kall nektes).
  *
  * Eier-suverenitet (D-41): kun REGISTRERTE tilkoblinger styres. Et kall som ikke treffer noen registrert rad (de aller fleste, og ALLE eierens eksisterende connectors) er `legacy`: den eldre stien UENDRET, og atferden er byte-lik main. `observe` beregner alt og
  * reviderer `connection.would_deny` (+ signal), men returnerer alltid `legacy`/`allow`. `enforce` nekter (`connection.denied`) med ÉN fast klientkode. En intern feil (databasen, et kast) er `deny` i `enforce` og `legacy` i `observe`: porten kaster aldri.
@@ -175,10 +176,11 @@ export class ConnectionAccessGate implements ConnectionGate {
   }
 
   /**
-   * Dedupe-avgjørelsen for ÉN nektelse (F4). SYNKRON (ingen `await` mellom lesing og oppdatering: samtidige kall kan ikke begge bli «første»). Nøkkelen er (tenant, tilkobling eller, uten tilkobling, connectorene, kode, modus) som en JSON-liste (entydig, ingen skilletegn å forveksle).
+   * Dedupe-avgjørelsen for ÉN nektelse (F4; fiksrunde 2, F2). SYNKRON (ingen `await` mellom lesing og oppdatering: samtidige kall kan ikke begge bli «første»). Nøkkelen er (tenant, tilkobling eller, uten tilkobling, connectorene, kode, modus, handlingsklasse) som en JSON-liste (entydig, ingen skilletegn å forveksle).
+   * Verktøy og person er BEVISST ikke med i nøkkelen (volumet skal holdes nede; en travel løkke fra mange personer skal ikke gi én rad per person); handlingsklassen ER med så et klasse A-avslag ikke skjuler en klasse C/D-nektelse på samme tilkobling og kode.
    * Innenfor vinduet (regnet fra den sist LAGREDE hendelsen) telles nektelsen og lagres ikke; ellers lagres den og bærer de talte gjentakelsene. En klokke som går bakover eller en feilende klokke gir alltid lagring (aldri færre rader enn uten dedupe, bortsett fra de talte gjentakelsene).
    */
-  private admit(tenantId: string, connectionId: string | null, connectorIds: readonly string[], code: ConnectionDenialCode): DedupeAdmission {
+  private admit(tenantId: string, connectionId: string | null, connectorIds: readonly string[], code: ConnectionDenialCode, actionClass: ConnectionActionClass): DedupeAdmission {
     if (this.#dedupeWindowMs === 0) return { store: true, carried: 0, entry: null };
     let nowMs: number;
     try {
@@ -186,7 +188,7 @@ export class ConnectionAccessGate implements ConnectionGate {
     } catch {
       return { store: true, carried: 0, entry: null };
     }
-    const key = JSON.stringify([tenantId, connectionId !== null ? ["connection", connectionId] : ["connectors", [...connectorIds].sort()], code, this.mode]);
+    const key = JSON.stringify([tenantId, connectionId !== null ? ["connection", connectionId] : ["connectors", [...connectorIds].sort()], code, this.mode, actionClass]);
     const existing = this.#dedupe.get(key);
     if (existing !== undefined) {
       const age = nowMs - existing.stored_at_ms;
@@ -218,7 +220,7 @@ export class ConnectionAccessGate implements ConnectionGate {
   private async record(
     request: ConnectionGateRequest, code: ConnectionDenialCode, connectionId: string | null, connectorIds: readonly string[], type: ConnectionAuditType, signalKind: ConnectionSignalKind
   ): Promise<void> {
-    const admission = this.admit(request.tenant_id, connectionId, connectorIds, code);
+    const admission = this.admit(request.tenant_id, connectionId, connectorIds, code, request.action_class);
     if (!admission.store) return;
     const carried = admission.carried;
     const corr = request.correlation;

@@ -198,6 +198,15 @@ describe("gate, invalidering, sveip og provider-verifisering (§3, §5, §6, §7
       "(A-L7", "(A-I2)", "(A-I8)", "A-L6"
     ]) expect(s15, needle).toContain(needle);
   });
+
+  it("§3 og §15 (fiksrunde 2, F2): dedupe-nøkkelen har handlingsklassen, mens verktøy og person bevisst er utenfor (høyst fire rader per tilkobling, kode og modus per vindu)", () => {
+    const s3 = section("## 3. Gate i Tool Gateway", "## 4.");
+    for (const needle of ["(tenant, tilkobling eller connector, kode, modus, handlingsklasse)", "samme tilkobling, kode og handlingsklasse slås sammen innenfor vinduet", "høyst fire rader per tilkobling, kode og modus per vindu"]) expect(s3, needle).toContain(needle);
+    // den gamle formuleringen (verktøy og personer slås sammen uten klassen) skal ikke finnes igjen
+    expect(s3).not.toContain("(tenant, tilkobling eller connector, kode, modus) revideres");
+    const s15 = section("## 15. Begrensninger", "## 16.");
+    for (const needle of ["handlingsklassene (A, B, C, D) holdes adskilt", "verktøy og person er bevisst utenfor nøkkelen", "høyst fire rader per tilkobling, kode og modus per vindu"]) expect(s15, needle).toContain(needle);
+  });
 });
 
 describe("CLI (§9) og oppstart (§10) er last mot koden", () => {
