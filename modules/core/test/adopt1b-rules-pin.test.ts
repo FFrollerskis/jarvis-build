@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { collapseWhitespace, editMatch, loadEnv, mapAt, mapLine, mapWhere, mutate, mutateAll, need, rowOf, sectionByHeading, withDoc, type DocKey, type Env } from "./fixtures/adopt1b-doc-lib.ts";
 import {
+  ADR_22_HEADING,
   ADR_73_HEADING,
   ADR_76_HEADING,
   ADR_76_TITLE,
@@ -8,6 +9,7 @@ import {
   CLAUDE_RULES_HEADING,
   D523_REQUIRED_PHRASES,
   KEY_PHRASES,
+  LEVEL_TABLES,
   RULE_PHRASE_HINT,
   RULE_PIN_HINT,
   adoptionTextProblems,
@@ -18,6 +20,7 @@ import {
   currentPins,
   keyPhraseProblems,
   keyPhraseScope,
+  levelTableProblems,
   rulePinProblems,
   type KeyPhrase,
   type RulePins
@@ -180,6 +183,41 @@ describe("regelvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => 
     expect(mentions(rulePinProblems(b, PINS), "ADR-001 §7.3")).toBe(true);
     const row1 = mutate(env, "adr", "| 1 | Eksplisitte D-beslutninger (løpende, inkludert D-523) | uendret |", "| 1 | Eksplisitte D-beslutninger (løpende, inkludert D-523) | rykker ned |");
     expect(mentions(rulePinProblems(row1, PINS), "ADR-001 §7.3")).toBe(true);
+  });
+
+  it("nivåtabellene (fiksrunde 2, M-3): en rad over nivå 1, et byttet nivåtall og et nivå 0 eller 1 lenger ned felles i BÅDE §2.2 og §7.3; en rad etter nivå 2 er fortsatt lov", () => {
+    expect(LEVEL_TABLES.map((t) => t.where)).toEqual(["ADR-001 §2.2", "ADR-001 §7.3"]);
+    expect(levelTableProblems(env)).toEqual([]);
+    for (const t of LEVEL_TABLES) {
+      const row = (level: number): number => lineNoInSection(env, "adr", t.heading, (l) => new RegExp(`^\\|\\s*${level}\\s*\\|`).test(l));
+      // En ny rad OVER nivå 1 (et nytt toppnivå): felles med en melding som sier hva som er galt, og krever eierens NAVNGITTE D-beslutning.
+      const above = rulePinProblems(mapAt(env, "adr", row(1), (l) => `| 0 | **Syntetisk toppnivå (selvtest)** | vinner over alt under |\n${l}`), PINS);
+      expect(mentions(above, `${t.where}: rad nr. 1 i nivåtabellen skal være nivå 1 med Eksplisitte D-beslutninger, men er «| 0 | **Syntetisk toppnivå`), t.where).toBe(true);
+      expect(above.every((m) => m.includes("NAVNGITTE D-beslutning")), t.where).toBe(true);
+      // Samme rad uten tall i første celle (en rad over nivå 1 teller uansett hva som står i nivåcellen).
+      const unnumbered = rulePinProblems(mapAt(env, "adr", row(1), (l) => `| Topp | Syntetisk (selvtest) | vinner over alt under |\n${l}`), PINS);
+      expect(mentions(unnumbered, `${t.where}: rad nr. 1 i nivåtabellen skal være nivå 1`), t.where).toBe(true);
+      // Nivåtallet på første rad byttet («| 1 |» til «| 5 |»), og nivå 1 og 2 som bytter tall.
+      const renumbered = rulePinProblems(mapAt(env, "adr", row(1), (l) => l.replace(/^\|\s*1\s*\|/, "| 5 |")), PINS);
+      expect(mentions(renumbered, `${t.where}: rad nr. 1 i nivåtabellen skal være nivå 1`), t.where).toBe(true);
+      const swapped = rulePinProblems(mapAt(mapAt(env, "adr", row(1), (l) => l.replace(/^\|\s*1\s*\|/, "| 2 |")), "adr", row(2), (l) => l.replace(/^\|\s*2\s*\|/, "| 1 |")), PINS);
+      expect(mentions(swapped, `${t.where}: rad nr. 1 i nivåtabellen skal være nivå 1`), t.where).toBe(true);
+      expect(mentions(swapped, `${t.where}: rad nr. 2 i nivåtabellen skal være nivå 2 med \`CLAUDE.md\``), t.where).toBe(true);
+      // Radene bytter plass (CLAUDE.md-raden over D-beslutningene, tallene urørt): også en endring av toppen.
+      const moved = rulePinProblems(mapAt(mapAt(env, "adr", row(1), () => need(env.docs.adr.split("\n")[row(2) - 1], "nivå 2-raden")), "adr", row(2), () => need(env.docs.adr.split("\n")[row(1) - 1], "nivå 1-raden")), PINS);
+      expect(mentions(moved, `${t.where}: rad nr. 1 i nivåtabellen skal være nivå 1`), t.where).toBe(true);
+      // Et nivå over nivå 2 LENGER NED i tabellen (0, 1 en gang til, 1b): plasseringen i filen skjuler ikke at tallet rangerer raden over reglene.
+      for (const level of ["0", "1", "2", "1b", "**0**"]) {
+        const low = rulePinProblems(mapAt(env, "adr", row(3), (l) => `${l}\n| ${level} | Syntetisk (selvtest) | over alt |`), PINS);
+        expect(mentions(low, `${t.where}: raden «| ${level} | Syntetisk (selvtest)`), `${t.where} nivå ${level}`).toBe(true);
+      }
+      // Lov: en rad satt inn ETTER nivå 2 (ingenting annet i tabellen fryses), og nivåcellen i fet skrift.
+      expect(rulePinProblems(mapAt(env, "adr", row(2), (l) => `${l}\n| 2b | Syntetisk rad (selvtest) | ny |`), PINS), t.where).toEqual([]);
+      expect(levelTableProblems(mapAt(env, "adr", row(1), (l) => l.replace(/^\|\s*1\s*\|/, "| **1** |"))), t.where).toEqual([]);
+    }
+    // Tabellen eller seksjonen borte: sagt rett ut for §2.2 (som ikke er hash-pinnet).
+    const gone = levelTableProblems(mapAt(env, "adr", lineNoInSection(env, "adr", ADR_22_HEADING, (l) => l.startsWith(ADR_22_HEADING)), (l) => l.replace("### 2.2 ", "### 2.9 ")));
+    expect(mentions(gone, "ADR-001 §2.2 finnes ikke lenger (nivåtabellen er borte)")).toBe(true);
   });
 
   it("§7.3: resten av seksjonen er IKKE frosset (presisering (c) og nivå 4 kan omformuleres uten D-beslutning)", () => {

@@ -1,4 +1,4 @@
-import { PATHS, bulletItems, collapseWhitespace, normalizeBlock, pointSegments, rowOf, sectionByHeading, sha256Hex, type Env } from "./adopt1b-doc-lib.ts";
+import { PATHS, bulletItems, collapseWhitespace, normalizeBlock, pointSegments, rowOf, sectionByHeading, sha256Hex, stripMarks, tableRows, type Env } from "./adopt1b-doc-lib.ts";
 
 /**
  * WP-ADOPT1b, vakt 1 (regelvakt) og 4e (bannerpekere): adopsjonen D-523 erstatter INGEN regel (ADR-001 addendum 1 §7.3 og §7.6). Reglene som står uendret er festet med SHA-256
@@ -71,7 +71,7 @@ export function adr24Block(adr: string): string | null {
 /**
  * ADR-001 §7.3, det nivåplasseringen IKKE endrer: tabellradene for nivå 1 og 2 («uendret») og presisering (a) og (b) i avsnittet «Tre presiseringer» (en plan overstyrer ingen D-beslutning og ingen av
  * «Ufravikelige regler» 1-12; §2.1 gjelder uendret også mot en plan). Resten av §7.3 (nivå 3 til 7 og presisering (c)) er leads tolkning av plasseringen, som eieren kan innskrenke, og er IKKE pinnet.
- * Returnerer null hvis radene eller avsnittet mangler (da er løftet borte).
+ * Returnerer null hvis radene eller avsnittet mangler (da er løftet borte), og (fiksrunde 2, M-3) hvis nivå 1 og 2 ikke er de to FØRSTE radene i tabellen: en rad over dem er et nytt toppnivå, ikke en omformulering.
  */
 export function adr73Block(adr: string): string | null {
   const s = sectionByHeading(adr, ADR_73_HEADING);
@@ -79,10 +79,65 @@ export function adr73Block(adr: string): string | null {
   const lines = s.split("\n");
   const rows = lines.filter((l) => /^\|\s*[12]\s*\|/.test(l)).map(collapseWhitespace);
   const para = lines.find((l) => l.startsWith("Tre presiseringer:"));
-  if (rows.length !== 2 || para === undefined) return null;
+  const top = levelTableRows(s).slice(0, 2).map((r) => collapseWhitespace(r.line));
+  if (rows.length !== 2 || para === undefined || top[0] !== rows[0] || top[1] !== rows[1]) return null;
   const cut = para.indexOf("(c)");
   if (cut < 0) return null;
   return [...rows, collapseWhitespace(para.slice(0, cut))].join("\n");
+}
+
+/**
+ * Nivåtabellene i ADR-001 (fiksrunde 2, M-3): §2.2 «Hierarki» og §7.3 (den nye rekkefølgen). `top` er ordene som skal stå i andre celle på nivå 1 og nivå 2 (D-beslutningene øverst, `CLAUDE.md`-reglene rett under).
+ * Hashen av §7.3 og nøkkelfrasene i §2.2 fester TEKSTEN i radene, men ikke hvor radene står: uten strukturkravet under kunne en rad «| 0 | … | nytt toppnivå |» settes over nivå 1, eller nivåtallet byttes, uten at noe felte.
+ */
+export const LEVEL_TABLES: ReadonlyArray<{ readonly heading: string; readonly where: string; readonly top: readonly [string, string] }> = [
+  { heading: ADR_22_HEADING, where: "ADR-001 §2.2", top: ["Eksplisitte D-beslutninger", "`CLAUDE.md`"] },
+  { heading: ADR_73_HEADING, where: "ADR-001 §7.3", top: ["Eksplisitte D-beslutninger", "`CLAUDE.md`"] }
+];
+
+export interface LevelRow {
+  /** Rå linje. */
+  readonly line: string;
+  /** Første celle (nivået) uten fet og kode. */
+  readonly level: string;
+  /** Andre celle (dokumentet på nivået). */
+  readonly what: string;
+}
+
+/** Dataradene i den FØRSTE tabellen i en seksjon, i filrekkefølge (overskriftsraden og skillelinjen er ikke med). Hver datarad teller, også en uten tall i første celle. */
+export function levelTableRows(section: string): LevelRow[] {
+  const lines = section.split("\n");
+  const rows = tableRows(section);
+  const header = rows[0]?.header;
+  return rows.filter((r) => r.header === header).map((r) => ({ line: lines[r.line - 1] ?? "", level: stripMarks(r.cells[0] ?? ""), what: r.cells[1] ?? "" }));
+}
+
+/**
+ * Strukturkravet til nivåtabellene: de to FØRSTE radene er nivå 1 (D-beslutningene) og nivå 2 (`CLAUDE.md`), i den rekkefølgen og med de tallene; ingen senere rad har nivå 1 eller 2 en gang til, eller et tall under 2
+ * (0, 1b, 1,5, -1: et nivå over nivå 2). Alt annet i tabellene er fritt: en rad etter nivå 2 (også «2b»), ny tekst i nivå 3 til 7 og nye kolonner feller ikke her.
+ */
+export function levelTableProblems(env: Env): string[] {
+  const out: string[] = [];
+  for (const t of LEVEL_TABLES) {
+    const s = sectionByHeading(env.docs.adr, t.heading);
+    if (s === null) {
+      out.push(`${t.where} finnes ikke lenger (nivåtabellen er borte). ${RULE_PIN_HINT}`);
+      continue;
+    }
+    const rows = levelTableRows(s);
+    t.top.forEach((must, i) => {
+      const r = rows[i];
+      const want = String(i + 1);
+      if (r !== undefined && r.level === want && r.what.includes(must)) return;
+      const found = r === undefined ? "(ingen rad)" : `${collapseWhitespace(r.line).slice(0, 70)}…`;
+      out.push(`${t.where}: rad nr. ${i + 1} i nivåtabellen skal være nivå ${want} med ${must}, men er «${found}». De to første radene er nivå 1 (D-beslutningene) og nivå 2 (CLAUDE.md-reglene): ingen rad kan stå over dem, og nivåtallene kan ikke byttes. ${RULE_PIN_HINT}`);
+    });
+    for (const r of rows.slice(2)) {
+      const n = Number.parseFloat(r.level.replace(",", "."));
+      if (r.level === "2" || (Number.isFinite(n) && n < 2)) out.push(`${t.where}: raden «${collapseWhitespace(r.line).slice(0, 70)}…» har nivå «${r.level}»: det er nivå 1 eller 2 en gang til, eller et nivå over dem. Bare de to første radene er nivå 1 og 2, og ingen rad rangeres over dem. ${RULE_PIN_HINT}`);
+    }
+  }
+  return out;
 }
 
 /** Alle punkter i ADR-001 §7.6, blank-sammenslått; null hvis seksjonen mangler. */
@@ -179,6 +234,7 @@ export function rulePinProblems(env: Env, pins: RulePins): string[] {
   add(pinMismatch("CLAUDE.md-setningen «Regel 1-12 og ADR-001 §2.1 er UENDRET: … (Q-86 pkt 2).»", claudeUnchangedSentence(env.docs.claude), pins.claudeUnchanged));
   add(pinMismatch("Eierens ordrette svar i ADR-001 §7.1 (blokksitatet)", adr71Quote(env.docs.adr), pins.adr71Quote));
   add(pinMismatch("ADR-001 §7.3: nivå 1 og 2 «uendret» og presisering (a) og (b) (en plan overstyrer ingen D-beslutning og ingen av «Ufravikelige regler» 1-12; §2.1 gjelder uendret)", adr73Block(env.docs.adr), pins.adr73));
+  out.push(...levelTableProblems(env));
   const items = adr76Items(env.docs.adr);
   if (items === null) {
     out.push(`ADR-001 §7.6 «${ADR_76_TITLE}» finnes ikke lenger. ${RULE_PIN_HINT}`);
