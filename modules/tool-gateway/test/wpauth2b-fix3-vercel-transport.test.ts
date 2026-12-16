@@ -115,6 +115,16 @@ describe("vercel.list_env: GET /v10 og de tre dokumenterte svarformene (M1/L2)",
     }
   });
 
+  it("fiksrunde 4 (L-C): har svaret BEGGE signaler (flere sider OG skjulte produksjonsvariabler) er `partial_reason` `more_pages` (presedens); er det siste side er den `hidden_production_envs`", async () => {
+    // Svarformen {envs, pagination, hiddenProductionEnvCount} er ikke en dokumentert form, men leseren må ikke avhenge av at leverandøren aldri sender begge: presedensen er en del av kontrakten (V13).
+    vercel.rawListBody = { envs: [], pagination: { count: 0, next: 1_700_000_000_000, prev: null }, hiddenProductionEnvCount: 2 };
+    expect(await list()).toEqual({ envs: [], partial: true, partial_reason: "more_pages" });
+    vercel.rawListBody = { envs: [], pagination: { count: 0, next: null, prev: null }, hiddenProductionEnvCount: 2 };
+    expect(await list()).toEqual({ envs: [], partial: true, partial_reason: "hidden_production_envs" });
+    vercel.rawListBody = { envs: [], pagination: { count: 0, next: null, prev: null }, hiddenProductionEnvCount: 0 };
+    expect(await list()).toEqual({ envs: [], partial: false, partial_reason: null });
+  });
+
   it("en ukjent eller ødelagt svarform er ULESBAR (kaster `vercel_env_list_unreadable`), aldri «ingen variabler»", async () => {
     const bad: unknown[] = [
       "tekst", 42, true, {}, { variables: [] }, { envs: "nei" }, { envs: { a: 1 } }, { envs: null }, [1], [null], ["x"], { envs: [42] },
