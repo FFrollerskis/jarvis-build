@@ -270,6 +270,7 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
   });
 
   it("beslutninger", async () => {
+    const ahead = (ms: number): string => new Date(Date.now() + ms).toISOString();
     const cases: Case[] = [
       ["id", { id: "oex_1" }, "outcome_ledger_decisions_id_ck"],
       ["rom", { memory_space_id: "health" }, "outcome_ledger_decisions_space_ck"],
@@ -290,10 +291,17 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
       ["vindu 0 dager", { expected_window_days: 0 }, "outcome_ledger_decisions_window_ck"],
       ["vindu 367 dager", { expected_window_days: 367 }, "outcome_ledger_decisions_window_ck"],
       ["arm uten eksperiment", { arm: "variant_b" }, "outcome_ledger_decisions_arm_ck"],
-      ["datert i fremtiden", { decided_at: "2999-01-01T00:00:00Z" }, "outcome_ledger_decisions_decided_ck"]
+      ["datert i fremtiden", { decided_at: "2999-01-01T00:00:00Z" }, "outcome_ledger_decisions_decided_ck"],
+      // Toleransen mot klokkeavvik er fem minutter, ikke timer eller år: hvert trinn over den avvises.
+      ["datert 10 minutter frem", { decided_at: ahead(600_000) }, "outcome_ledger_decisions_decided_ck"],
+      ["datert 1 time frem", { decided_at: ahead(3_600_000) }, "outcome_ledger_decisions_decided_ck"],
+      ["datert 1 døgn frem", { decided_at: ahead(86_400_000) }, "outcome_ledger_decisions_decided_ck"],
+      ["datert 1 år frem", { decided_at: ahead(366 * 86_400_000) }, "outcome_ledger_decisions_decided_ck"]
     ];
     await sandbox(admin, async () => {
       expect(await tryInsert(admin, "outcome_ledger_decisions", decisionRow())).toBeNull();
+      expect(await tryInsert(admin, "outcome_ledger_decisions", decisionRow({ decided_at: ahead(120_000) })), "to minutter frem er innenfor klokketoleransen").toBeNull();
+      expect(await tryInsert(admin, "outcome_ledger_decisions", decisionRow({ decided_at: "1999-01-01T00:00:00Z" })), "bakover i tid er alltid tillatt (etterregistrering)").toBeNull();
       for (const [label, over, constraint] of cases) {
         const failure = await tryInsert(admin, "outcome_ledger_decisions", decisionRow(over));
         expect({ label, code: failure?.code }).toEqual({ label, code: "23514" });
@@ -356,6 +364,15 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
         ["uendelig i snitt", controlled({ metric_kind: "mean", treatment_spread: 1, control_spread: 1, control_value: Number.POSITIVE_INFINITY }), "outcome_ledger_observations_finite_ck"],
         ["negativt standardavvik", controlled({ metric_kind: "mean", treatment_spread: -1, control_spread: 1 }), "outcome_ledger_observations_finite_ck"],
         ["uendelig standardavvik", controlled({ metric_kind: "mean", treatment_spread: Number.POSITIVE_INFINITY, control_spread: 1 }), "outcome_ledger_observations_finite_ck"],
+        // Hver av de åtte tallkolonnene og begge grensene: en `<=` i stedet for `<` mot uendelig (eller `>=` mot minus uendelig) ville sluppet disse inn.
+        ["uendelig behandlingsverdi", controlled({ metric_kind: "mean", treatment_spread: 1, control_spread: 1, treatment_value: Number.POSITIVE_INFINITY }), "outcome_ledger_observations_finite_ck"],
+        ["minus uendelig behandlingsverdi", controlled({ metric_kind: "mean", treatment_spread: 1, control_spread: 1, treatment_value: Number.NEGATIVE_INFINITY }), "outcome_ledger_observations_finite_ck"],
+        ["minus uendelig kontrollverdi", controlled({ metric_kind: "mean", treatment_spread: 1, control_spread: 1, control_value: Number.NEGATIVE_INFINITY }), "outcome_ledger_observations_finite_ck"],
+        ["NaN i kontrollverdi", controlled({ metric_kind: "mean", treatment_spread: 1, control_spread: 1, control_value: Number.NaN }), "outcome_ledger_observations_finite_ck"],
+        ["NaN i standardavvik", controlled({ metric_kind: "mean", treatment_spread: Number.NaN, control_spread: 1 }), "outcome_ledger_observations_finite_ck"],
+        ["NaN i kontrollens standardavvik", controlled({ metric_kind: "mean", treatment_spread: 1, control_spread: Number.NaN }), "outcome_ledger_observations_finite_ck"],
+        ["uendelig kontrollstandardavvik", controlled({ metric_kind: "mean", treatment_spread: 1, control_spread: Number.POSITIVE_INFINITY }), "outcome_ledger_observations_finite_ck"],
+        ["negativt kontrollstandardavvik", controlled({ metric_kind: "mean", treatment_spread: 1, control_spread: -1 }), "outcome_ledger_observations_finite_ck"],
         ["kontroll-n uten verdi", controlled({ control_value: null }), "outcome_ledger_observations_control_shape_ck"],
         ["kontrollverdi uten n", controlled({ control_n: null }), ["outcome_ledger_observations_control_shape_ck", "outcome_ledger_observations_confidence_floor_ck"]],
         ["kontrollverdi uten n (lav tillit)", controlled({ control_n: null, causal_confidence: "low" }), "outcome_ledger_observations_control_shape_ck"],
@@ -396,6 +413,43 @@ describe("hver CHECK avvises med sin egen begrensning (SQLSTATE 23514)", () => {
         const failure = await tryInsert(admin, "outcome_ledger_observations", row);
         expect({ label, code: failure?.code }).toEqual({ label, code: "23514" });
         expectFailure(failure, "23514", constraint);
+      }
+      // Kildens tillit: KUN de to tillatte verdiene slipper inn. Alt annet (også navn fra andre vokabularer og skrivefeil) avvises av trust_ck selv, ikke av en annen barriere (lav tillit holder floor_ck utenfor).
+      for (const trust of ["model_inferred", "model_verified", "llm_judged", "trusted", "internal", "untrusted", "unverified", "self_reported", "Deterministic", "deterministic ", ""]) {
+        const failure = await tryInsert(admin, "outcome_ledger_observations", controlled({ source_trust: trust, causal_confidence: "low" }));
+        expect({ trust, code: failure?.code }).toEqual({ trust, code: "23514" });
+        expectFailure(failure, "23514", "outcome_ledger_observations_trust_ck");
+      }
+      for (const trust of ["deterministic", "owner_confirmed"]) {
+        expect(await tryInsert(admin, "outcome_ledger_observations", controlled({ source_trust: trust, verifier_kind: trust === "owner_confirmed" ? "owner" : "rule", causal_confidence: "low" })), trust).toBeNull();
+      }
+      // Gyldige tall på grensene slipper inn (de negative testene over er ikke bare avvist fordi alt avvises): null og store endelige verdier, og et snitt uten kontrollarm.
+      for (const [label, row] of [
+        ["snitt med null-verdier", controlled({ metric_kind: "mean", treatment_spread: 0, control_spread: 0, treatment_value: 0, control_value: 0 })],
+        ["snitt med negative og store endelige verdier", controlled({ metric_kind: "mean", treatment_spread: 1e300, control_spread: 1e-300, treatment_value: -1e300, control_value: 1e300 })]
+      ] as const) {
+        expect(await tryInsert(admin, "outcome_ledger_observations", { ...row, causal_confidence: "low" }), label).toBeNull();
+      }
+    });
+  });
+
+  it("uncontrolled_ck er en BEVISST dobbeltsikring av confidence_floor_ck (samme radmengde): en svekkelse kan ikke observeres via rader, så definisjonene er pinnet", async () => {
+    const defs = await admin.query<{ conname: string; def: string }>(
+      "SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'outcome_ledger_observations'::regclass AND conname IN ('outcome_ledger_observations_uncontrolled_ck', 'outcome_ledger_observations_confidence_floor_ck')"
+    );
+    const byName = new Map(defs.rows.map((r) => [r.conname, r.def]));
+    const tokens = (name: string): string[] => [...(byName.get(name) ?? "").matchAll(/'([^']+)'::text/g)].map((m) => m[1] as string).sort();
+    expect(tokens("outcome_ledger_observations_uncontrolled_ck")).toEqual(["ab_test", "holdout", "low", "none"]);
+    expect(tokens("outcome_ledger_observations_confidence_floor_ck")).toEqual(["ab_test", "deterministic", "high", "holdout", "medium", "ok"]);
+    // Entailment: ingen rad som bryter uncontrolled_ck slipper gjennom floor_ck. Hver ukontrollert metode × hver tillit over `low` avvises, og navnet som rapporteres er det alfabetisk første (floor_ck).
+    await sandbox(admin, async () => {
+      const plain = await mustInsert(admin, "outcome_ledger_decisions", decisionRow());
+      for (const method of ["control_period", "none"]) {
+        for (const confidence of ["medium", "high"]) {
+          const failure = await tryInsert(admin, "outcome_ledger_observations", observationRow(plain, null, null, { method, causal_confidence: confidence }));
+          expect({ method, confidence, code: failure?.code }).toEqual({ method, confidence, code: "23514" });
+          expectFailure(failure, "23514", "outcome_ledger_observations_confidence_floor_ck");
+        }
       }
     });
   });

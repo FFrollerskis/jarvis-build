@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { OUTCOME_REJECT_REASONS, type OutcomeRejectReason, type OutcomeWriteResult } from "@jarvis/contracts";
+import * as store from "../src/store.ts";
 import { OutcomeRecorder } from "../src/writer.ts";
 import { adminCount, seedTenants, startLedgerDb, type LedgerDb } from "./support/db.ts";
 import { PERSON_A, PERSON_B, TENANT_A, TENANT_B, TIMES, actionInput, ctx, decisionInput, experimentInput, observationInput } from "./support/fixtures.ts";
+import { experimentRow, mustInsert, newId } from "./support/raw.ts";
 
 /**
  * WP-EV11 punkt 3 (skriveporten) mot ekte Postgres: positiv kontroll, idempotens (gjentakelse, konflikt, løp), avvisning av hemmeligheter, tillatte kilder, ikke-lærbare rom, forelder-/designsjekk, utledet kausal tillit,
@@ -31,6 +33,16 @@ const total = async (): Promise<number> => (await adminCount(db.adminPool, "outc
 async function auditRows(type: string, tenant = TENANT_A): Promise<Array<{ decision: string | null; reason: string | null; action: string | null; task_id: string | null; person_id: string; payload: Record<string, unknown>; capability_class: string | null }>> {
   const r = await db.adminPool.query("SELECT decision, reason, action, task_id, person_id, payload, capability_class FROM audit_events WHERE tenant_id = $1 AND type = $2 ORDER BY audit_id", [tenant, type]);
   return r.rows;
+}
+
+/** Venter til en annen tilkobling står blokkert på en lås (en innsetting som venter på en ikke-committet like rad). Kaster hvis det aldri skjer. */
+async function waitForLockWait(): Promise<void> {
+  for (let i = 0; i < 400; i += 1) {
+    const waiting = await db.adminPool.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()");
+    if ((waiting.rowCount ?? 0) > 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error("innsettingen ble aldri blokkert av den ikke-committede raden");
 }
 
 /** Eksperiment (lukket, forhåndsregistrert av projektoren) + beslutning for behandlingsarmen. */
@@ -142,6 +154,45 @@ describe("idempotens", () => {
     expect(results.filter((r) => !r.ok && r.reason === "idempotency_conflict").length).toBe(5);
     expect(await adminCount(db.adminPool, "outcome_ledger_experiments", "idempotency_key = $1", [key])).toBe(1);
   });
+
+  it("løp mot en IKKE-committet like rad (deterministisk): taperen får 23505, leser på nytt ÉN gang og får en gjentakelse; en annen digest gir idempotency_conflict", async () => {
+    for (const [label, sameDigest] of [["lik digest", true], ["annen digest", false]] as const) {
+      const key = k("race-hold");
+      const input = experimentInput({ idempotency_key: key });
+      // Digesten er uavhengig av tenant og rom: les den fra en identisk registrering i den andre tenanten.
+      const digest = must(await recorder.registerExperiment(ctx({ tenant_id: TENANT_B, person_id: PERSON_B }), input)).record.content_digest;
+      const holder = await db.connect("admin");
+      try {
+        await holder.query("BEGIN");
+        await mustInsert(holder, "outcome_ledger_experiments", experimentRow({ idempotency_key: key, content_digest: sameDigest ? digest : "b".repeat(64) }));
+        const pending = recorder.registerExperiment(ctx(), input);
+        await waitForLockWait();
+        await holder.query("COMMIT");
+        const result = await pending;
+        if (sameDigest) {
+          expect({ label, ok: result.ok, replayed: result.ok ? result.replayed : null }).toEqual({ label, ok: true, replayed: true });
+          expect(result.ok ? result.record.content_digest : null).toBe(digest);
+        } else {
+          expect({ label, reason: reason(result) }).toEqual({ label, reason: "idempotency_conflict" });
+        }
+        expect(await adminCount(db.adminPool, "outcome_ledger_experiments", "tenant_id = $1 AND idempotency_key = $2", [TENANT_A, key])).toBe(1);
+      } finally {
+        await holder.query("ROLLBACK").catch(() => undefined);
+        await holder.end();
+      }
+    }
+  });
+
+  it("samtidige skrivinger fra en varm pool (åtte ledige tilkoblinger starter i takt): nøyaktig én ny rad og ingen avslag", async () => {
+    const key = k("race-warm");
+    const input = experimentInput({ idempotency_key: key });
+    const clients = await Promise.all(Array.from({ length: 8 }, () => db.appPool.connect()));
+    for (const client of clients) client.release();
+    const results = await Promise.all(Array.from({ length: 8 }, () => recorder.registerExperiment(ctx(), input)));
+    expect(results.map((r) => (r.ok ? "ok" : r.reason))).toEqual(Array.from({ length: 8 }, () => "ok"));
+    expect(results.filter((r) => r.ok && !r.replayed).length).toBe(1);
+    expect(await adminCount(db.adminPool, "outcome_ledger_experiments", "idempotency_key = $1", [key])).toBe(1);
+  });
 });
 
 describe("hemmeligheter avvises, aldri redigeres", () => {
@@ -160,6 +211,59 @@ describe("hemmeligheter avvises, aldri redigeres", () => {
     ];
     for (const [label, attempt] of attempts) expect({ label, reason: reason(await attempt) }).toEqual({ label, reason: "secret_detected" });
     expect(await total()).toBe(before);
+  });
+
+  it("skanningen går FØR idempotenssjekken: et token mot en eksisterende nøkkel gir secret_detected (aldri en gjentakelse eller idempotency_conflict som avslører at nøkkelen finnes)", async () => {
+    const token = tokenLike();
+    const { c } = await closedChain();
+    const key = k("dec");
+    must(await recorder.recordDecision(c, decisionInput(undefined, undefined, { idempotency_key: key })));
+    const before = await total();
+    // annet innhold med token (ville gitt idempotency_conflict uten skanning) og samme innhold med token i konteksten (ville gitt en gjentakelse)
+    expect(reason(await recorder.recordDecision(c, decisionInput(undefined, undefined, { idempotency_key: key, subject_id: token })))).toBe("secret_detected");
+    expect(reason(await recorder.recordDecision(ctx({ task_id: token }), decisionInput(undefined, undefined, { idempotency_key: key })))).toBe("secret_detected");
+    expect(await total()).toBe(before);
+  });
+
+  it("SQL-laget skanner også selv (siste skanse hvis en kaller omgår skriveren): hver innsetting og statusflytting avviser et token, og ingenting skrives", async () => {
+    const token = tokenLike();
+    const scope = { tenant_id: TENANT_A, memory_space_id: "business" as const };
+    const tag = (prefix: string, key: string = k("raw")): store.Tagged => ({
+      id: newId(prefix), tenant_id: TENANT_A, memory_space_id: "business", actor_person_id: PERSON_A, source: "growth_experiment_projector", task_id: "task-ev11-1", session_id: "session-ev11-1", idempotency_key: key, content_digest: "a".repeat(64)
+    });
+    const experiment = (key?: string): store.ExperimentInsert => ({
+      ...tag("oex", key), domain: "ads", method: "ab_test", control_arm_key: "control", treatment_arm_keys: ["variant_b"], control_share_bp: 5000, min_sample_per_arm: 100, primary_metric_key: "ctr", primary_metric_kind: "proportion",
+      expected_direction: "increase", window_start: TIMES.windowStart, window_end: TIMES.windowEnd, registered_at: null, status: "registered"
+    });
+    const decision = (key?: string): store.DecisionInsert => ({
+      ...tag("odc", key), domain: "ads", decision_kind: "ad_variant_test", strategy_key: "creative", subject_kind: "campaign", subject_id: "campaign-1", risk_class: "B", expected_metric_key: "ctr", expected_direction: "increase",
+      expected_window_days: 7, experiment_id: null, arm: null, decided_at: TIMES.decided
+    });
+    const action = (decisionId: string, key?: string): store.ActionInsert => ({ ...tag("oac", key), decision_id: decisionId, action_ref_kind: "tool_execution", action_ref_id: "exec-1", status: "executed", acted_at: TIMES.acted });
+    const observation = (decisionId: string, key?: string): store.ObservationInsert => ({
+      ...tag("oob", key), decision_id: decisionId, experiment_id: null, arm_key: null, metric_key: "ctr", metric_kind: "proportion", treatment: { n: 1000, value: 120 }, control: null, window_start: TIMES.windowStart, window_end: TIMES.windowEnd,
+      measurement_source_kind: "growth_experiment_outcome", measurement_source_id: "outcome-1", source_trust: "deterministic", verifier_kind: "rule", verifier_ref: null, outcome_state: "SUCCESS", data_quality: "ok", confounders: [], method: "none",
+      causal_confidence: "none", supersedes: null
+    });
+    const before = await total();
+    // positiv kontroll: samme kall uten token lykkes (så avslagene under skyldes skanningen)
+    const okDecision = await store.inScope(db.appPool, scope, (client) => store.insertDecision(client, decision()));
+    await store.inScope(db.appPool, scope, (client) => store.insertAction(client, action(okDecision.id)));
+    await store.inScope(db.appPool, scope, (client) => store.insertObservation(client, observation(okDecision.id)));
+    await store.inScope(db.appPool, scope, (client) => store.insertExperiment(client, experiment()));
+    expect(await total()).toBe(before + 4);
+    const attempts: Array<[string, () => Promise<unknown>]> = [
+      ["insertExperiment", () => store.inScope(db.appPool, scope, (client) => store.insertExperiment(client, experiment(token)))],
+      ["insertDecision", () => store.inScope(db.appPool, scope, (client) => store.insertDecision(client, decision(token)))],
+      ["insertAction", () => store.inScope(db.appPool, scope, (client) => store.insertAction(client, action(okDecision.id, token)))],
+      ["insertObservation", () => store.inScope(db.appPool, scope, (client) => store.insertObservation(client, observation(okDecision.id, token)))],
+      ["updateExperimentStatus", () => store.inScope(db.appPool, scope, (client) => store.updateExperimentStatus(client, scope, token, "closed"))]
+    ];
+    for (const [label, attempt] of attempts) {
+      const outcome = await attempt().then(() => "ok", (error: unknown) => (error instanceof Error && "reason" in error ? String((error as { reason: unknown }).reason) : "annen feil"));
+      expect({ label, outcome }).toEqual({ label, outcome: "secret_detected" });
+    }
+    expect(await total()).toBe(before + 4);
   });
 
   it("avslaget revideres uten verdien: person/task med token-form erstattes av en fast kode, aldri lagret", async () => {

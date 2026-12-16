@@ -11,10 +11,14 @@ import { importsOf, isTestPath, ledgerEscapes, PKG, readFiles, rel, ROOT, walk, 
  * endring i listene under (med begrunnelse i PR-en).
  */
 
-/** De ENESTE produksjonsfilene utenfor pakken som får importere skrive-flaten (`@jarvis/outcome-ledger/writer`): koblingen (bygger skriveren og oppbevaringsjobben) og første produsent (projektoren). `main.ts` importerer ALDRI pakken: den når den via koblingen. */
-const ALLOWED_WRITER_IMPORTERS: readonly string[] = ["apps/api/src/outcome-ledger-projector.ts", "apps/api/src/outcome-ledger-wiring.ts"];
-/** De ENESTE produksjonsfilene utenfor pakken som får importere lese-flaten (`@jarvis/outcome-ledger`). */
-const ALLOWED_READER_IMPORTERS: readonly string[] = ["apps/api/src/outcome-ledger-projector.ts", "apps/api/src/outcome-ledger-wiring.ts"];
+/**
+ * Den ENESTE produksjonsfilen utenfor pakken som får importere skrive-flaten (`@jarvis/outcome-ledger/writer`): koblingen, som bygger skriveren og oppbevaringsjobben. Første produsent (projektoren, `apps/api/src/outcome-ledger-projector.ts`) importerer
+ * IKKE pakken: den får skriveren og leseren inn som porter (`OutcomeRecorderPort`, `OutcomeLedgerReader` fra kontrakten) og kan derfor ikke nå SQL-stien. `main.ts` importerer ALDRI pakken: den når den via koblingen. Listen er en LIKHET (ikke en delmengde): en fil som
+ * slutter å importere, eller en ny som begynner, er en synlig endring her.
+ */
+const ALLOWED_WRITER_IMPORTERS: readonly string[] = ["apps/api/src/outcome-ledger-wiring.ts"];
+/** Den ENESTE produksjonsfilen utenfor pakken som får importere lese-flaten (`@jarvis/outcome-ledger`). Likhet, ikke delmengde. */
+const ALLOWED_READER_IMPORTERS: readonly string[] = ["apps/api/src/outcome-ledger-wiring.ts"];
 /** Aldri, uansett liste og også i test: disse delene kan ikke avhenge av lageret (syklus, beslutningsvei eller eierskap til kilden). */
 const NEVER_IMPORT_ROOTS = ["modules/policy", "modules/tool-gateway", "modules/core", "modules/erasure", "modules/growth", "modules/model-gateway", "packages/contracts"];
 
@@ -132,14 +136,21 @@ describe("pakkens egne avhengigheter", () => {
 });
 
 describe("hvem importerer lageret", () => {
-  it("bare listede produksjonsfiler importerer skrive-flaten (`/writer`, recorder, retention, store)", () => {
+  it("NØYAKTIG de listede produksjonsfilene importerer skrive-flaten (`/writer`, recorder, retention, store): ingen flere, og ingen av dem har sluttet", () => {
     const writerImporters = importersOf((h) => isWriterSpecifier(h.specifier), (p) => !isTestPath(p));
-    for (const file of writerImporters) expect(ALLOWED_WRITER_IMPORTERS, `${file} er ikke en listet skriver-importør`).toContain(file);
+    expect(writerImporters).toEqual([...ALLOWED_WRITER_IMPORTERS].sort());
   });
 
-  it("bare listede produksjonsfiler importerer lese-flaten (`@jarvis/outcome-ledger`)", () => {
+  it("NØYAKTIG de listede produksjonsfilene importerer lese-flaten (`@jarvis/outcome-ledger`): ingen flere, og ingen av dem har sluttet", () => {
     const readerImporters = importersOf((h) => !isWriterSpecifier(h.specifier), (p) => !isTestPath(p));
-    for (const file of readerImporters) expect(ALLOWED_READER_IMPORTERS, `${file} er ikke en listet leser-importør`).toContain(file);
+    expect(readerImporters).toEqual([...ALLOWED_READER_IMPORTERS].sort());
+  });
+
+  it("projektoren (første produsent) importerer ikke pakken i det hele tatt: skriveren og leseren kommer inn som porter, så den kan aldri nå SQL-stien", () => {
+    const projector = readFiles(["apps"], /^outcome-ledger-projector\.ts$/);
+    expect(projector.map((f) => f.path)).toEqual(["apps/api/src/outcome-ledger-projector.ts"]);
+    for (const ref of importsOf(projector[0]?.text ?? "", "apps/api/src/outcome-ledger-projector.ts")) expect(ref.specifier ?? "", ref.kind).not.toMatch(/outcome-ledger/);
+    expect(hits.filter((h) => h.file === "apps/api/src/outcome-ledger-projector.ts")).toEqual([]);
   });
 
   it("kun apps/api bruker pakken i produksjonskode (ingen annen modul, pakke eller app, og `main.ts` aldri direkte)", () => {
@@ -175,7 +186,8 @@ const TABLE_NAME_MENTIONS: Readonly<Record<string, string>> = {
   "packages/contracts/src/outcome-ledger.ts": "kontraktens ordforråd: eksportens `kind` og revisjonstypene bærer navnet (kontrakten eier navnene, ingen SQL)",
   "packages/contracts/test/outcome-ledger.test.ts": "kontraktstestene låser ordforrådet (eksportens kind) og avviser ukjente felt",
   "modules/erasure/src/plan.ts": "sletteplanen (Q-20) navngir de fire tabellene: sletting av rom, tenant og person er den ENESTE andre sletteveien (egen sti, barn før foreldre), og erasure kan aldri importere pakken",
-  "modules/erasure/test/wpev11-outcome-ledger-erasure-db.test.ts": "erasure-testen seeder og teller radene med egne SQL-hjelpere mot tabellene (erasure kan aldri importere pakken, så testen kan ikke låne pakkens testhjelpere)"
+  "modules/erasure/test/wpev11-outcome-ledger-erasure-db.test.ts": "erasure-testen seeder og teller radene med egne SQL-hjelpere mot tabellene (erasure kan aldri importere pakken, så testen kan ikke låne pakkens testhjelpere)",
+  "apps/api/test/support/wpev11-db.ts": "DB-testenes felles hjelpere teller og leser lagerets rader med rå SQL via superbrukeren (omgår RLS med vilje): lageret kan ikke selv bevise at noe IKKE ble skrevet, og tenant-isolasjonen må observeres utenfra"
 };
 /** Produksjonskode (`src`) der beregnet dynamisk lasting (`import(x)`, `require(x)`, `createRequire`) aldri er tillatt, fil -> begrunnelse. TOM. */
 const DYNAMIC_LOAD_EXCEPTIONS: Readonly<Record<string, string>> = {};

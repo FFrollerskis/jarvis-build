@@ -1,15 +1,41 @@
 # WP-EV11: Utfalls- og evidenslageret (beslutning, handling, observasjon, kausalitetsvakt)
 
-**Status (etter del 1): BUILT_UNWIRED og `NOT VERIFIED`.** Lageret er bygd og testet med enhetstester og mot ekte embedded Postgres 16 (runtime-rollen: NOSUPERUSER/NOBYPASSRLS, så RLS, GRANT, FK og triggere gjelder). Ingenting er koblet i `apps/*` ennå:
-ingen fil under `apps/*` importerer pakken (flagget `JARVIS_EV_OUTCOME_LEDGER`, rapportseksjonen, den første produsenten og oppbevaringsjobben kommer i del 2, §10). Tabellene er tomme til en skriver kobles. Ingenting er observert på NAS eller live.
+**Status (etter del 2): DORMANT og `NOT VERIFIED`.** Lageret er bygd og koblet i `apps/api` bak flagget `JARVIS_EV_OUTCOME_LEDGER` (AV som standard; kun eksakt `on` slår på). Med flagget AV leses ingenting, ingen jobb registreres (heller ingen rad i `scheduler_state`), rapporten får ingen ekstra seksjon og ingen logglinje skrives: prosessen er identisk med main
+(bevist i `apps/api/test/wpev11-flow-db.test.ts`, gruppe A). Lageret og koblingen er testet med enhetstester, mot ekte embedded Postgres 16 (runtime-rollen: NOSUPERUSER/NOBYPASSRLS, så RLS, GRANT, FK og triggere gjelder) og i en flyttest som kjører den ekte sammensetningen (planlegger, projektor, lager, rapport, sletting). Ingenting er observert på NAS eller live.
 Dette er HF2 EV-11 (PCF-2-04 eierskap, PCF-6-10 påstandsvakt).
 
+| Del | Status |
+| --- | --- |
+| Lager (fire tabeller, migrasjon 285), skriveport, leser, kausalitetsvakt, erfaringsmotor, personvern, eksport, oppbevaring | **BUILT**, testet hermetisk, `NOT VERIFIED` i drift |
+| Flagg og oppstartskontroll, rapportseksjonen EV-11, den nattlige jobben, første produsent (vekst-eksperimenter) | **WIRED bak `JARVIS_EV_OUTCOME_LEDGER=on`, DORMANT som standard, `NOT VERIFIED`** |
+| Sletting (rom-, tenant- og person-scope i erasure-planen) | **WIRED** (alltid aktiv, uavhengig av flagget) |
+| Eierens eksport | **PARTIAL**: funksjon og kontrakt finnes, ingen rute |
+| Øvrige produsenter, all læring og autonomi, CI/JX/EX-projeksjoner, tillatende kryss-rom-policy | **DEFERRED** (§13) |
+
 `CORE_DEPENDENCY_DECISION_REQUIRED=false` (D-64): lageret er `JARVIS_CANONICAL`. Det er Jarvis' egen domenemodell for «hva førte denne beslutningen til». Ingen ekstern leverandør, ingen nettverkstilgang, ingen filtilgang og ingen ny avhengighet:
-pakken avhenger kun av `@jarvis/contracts`, `@jarvis/core`, `pg` og `zod`. Vekstmodulens eksperimentregister er en KILDE som en produsent leser og projiserer inn (del 2), aldri stedet utfallene bor.
+pakken avhenger kun av `@jarvis/contracts`, `@jarvis/core`, `pg` og `zod`. Vekstmodulens eksperimentregister er en KILDE som projektoren leser og projiserer inn, aldri stedet utfallene bor.
 
-**Lageret er EVIDENS, aldri myndighet.** Ingenting her gir en rettighet, et budsjett, et autonominivå eller en modellvei. Utfall kan senke tillit (rådgivende), aldri heve den automatisk; `readiness.ts` og `JARVIS_EV_VERIFIED_GATES` er uendret.
+**Lageret er EVIDENS, aldri myndighet.** Ingenting her gir en rettighet, et budsjett, et autonominivå eller en modellvei. Utfall kan senke tillit (rådgivende), aldri heve den automatisk; `readiness.ts` og `JARVIS_EV_VERIFIED_GATES` er uendret. Ingenting leser lageret som input til en beslutning, og Policy Gateway og verktøy-gatewayen importerer det aldri (importgraf-vakten, §12).
 
-## 1. Filene
+## 1. Hva er koblet og hva er ikke koblet
+
+| Koblet (kun med flagget `on`, kun i api-prosessen) | Hvor |
+| --- | --- |
+| Flagget og oppstartskontrollen (ukjent verdi, ugyldig oppbevaring og manglende migrasjon nekter oppstart) | `apps/api/src/outcome-ledger-wiring.ts` (`outcomeLedgerOrExit`), kalt fra `apps/api/src/main.ts` |
+| Rapportseksjonen EV-11 i Evolusjonsrapporten (kun tellinger per rom) | `outcomeLedgerSection`, gitt til rapporten som `extraSections` |
+| Den nattlige jobben `evolution-outcome-ledger-sweep` (kl. 05, Europe/Oslo): først føring av avgjorte vekst-eksperimenter, så oppbevaring | `DailyScheduler` i `main.ts`, `runSweep` i koblingen |
+| Første produsent: avgjorte vekst-eksperimenter inn i lageret (kun lesing fra vekstregisteret) | `apps/api/src/outcome-ledger-projector.ts` |
+
+| IKKE koblet | Merknad |
+| --- | --- |
+| All læring og autonomi (terskler, budsjetter, autonominivå, modellvei) | lageret er evidens; ingenting aktiverer læring |
+| Øvrige produsenter (salg, koding, modeller, stemme, personlige rom) | venter på UA-3/4/7 og EV12/EV13 |
+| HTTP-rute og eksport via grensesnitt | PARTIAL: `exportOutcomeLedger` og kontrakten finnes |
+| Modellverktøy, ny hendelsestype, endring i Policy Gateway | ingen |
+| CI-/JX-/EX-projeksjoner, historikk som input til leseporten | DEFERRED (§13) |
+| Tillatende kryss-rom-policy | deny-all inntil eieren har besluttet noe annet |
+
+## 2. Filene
 
 | Hva | Fil |
 | --- | --- |
@@ -23,12 +49,14 @@ pakken avhenger kun av `@jarvis/contracts`, `@jarvis/core`, `pg` og `zod`. Vekst
 | Lese-implementasjon (`PgOutcomeLedgerReader`) | `modules/outcome-ledger/src/reader.ts` |
 | Eksport til eier (`exportOutcomeLedger`) | `modules/outcome-ledger/src/export.ts` |
 | Oppbevaringens konfigurasjon (`retentionDaysFromEnv`) | `modules/outcome-ledger/src/retention-config.ts` |
+| Koblingen: flagg, oppstart, rapportseksjon, jobb | `apps/api/src/outcome-ledger-wiring.ts` |
+| Første produsent (vekst-eksperimenter) | `apps/api/src/outcome-ledger-projector.ts` |
 | Erasure (rom, tenant, person) | `modules/erasure/src/plan.ts` |
-| Tester | `modules/outcome-ledger/test/wpev11-*.test.ts`, `packages/contracts/test/outcome-ledger.test.ts`, `modules/erasure/test/wpev11-outcome-ledger-erasure-db.test.ts` |
+| Tester | `modules/outcome-ledger/test/wpev11-*.test.ts`, `packages/contracts/test/outcome-ledger.test.ts`, `modules/erasure/test/wpev11-outcome-ledger-erasure-db.test.ts`, `apps/api/test/wpev11-*.test.ts` |
 
-Pakken har to innganger: `.` (lese-flaten og de rene funksjonene) og `./writer` (skrive-flaten). Skrive-flaten kan bare importeres av de listede kallerne (importgraf-vakten, §8).
+Pakken har to innganger: `.` (lese-flaten og de rene funksjonene) og `./writer` (skrive-flaten). Den ENESTE produksjonsfilen utenfor pakken som importerer den er `apps/api/src/outcome-ledger-wiring.ts` (importgraf-vakten, §12); projektoren importerer ikke pakken i det hele tatt (skriveren og leseren injiseres som kontraktporter).
 
-## 2. Modellen
+## 3. Modellen
 
 Fire tabeller, alle ORG_OWNED med tenant-RLS og en RESTRICTIVE rom-policy (FORCE RLS), sammensatte fremmednøkler uten kaskade:
 
@@ -38,10 +66,10 @@ Fire tabeller, alle ORG_OWNED med tenant-RLS og en RESTRICTIVE rom-policy (FORCE
 - `outcome_ledger_observations`: ÉN behandlingsarm mot kontrollen for ett vindu (tellinger/verdier, kilde, tillit, datakvalitet, konfundere, metode); en observasjon kan erstatte en tidligere i SAMME beslutningstre (`supersedes`).
 
 Regler som databasen håndhever (ikke bare koden): ingen fritekst (alle felt har låste formater og enum-er), rommet må være lærbart (`health` og `guest` avvises av CHECK), `recorded_at` settes av DB-klokka (trigger), radene er uforanderlige (OL001; også TRUNCATE), eksperimentstatus går bare fremover og er det eneste som kan endres (OL002 og kolonne-GRANT), armen i en beslutning eller observasjon må høre til eksperimentet og metoden må stemme (OL003),
-og en kontrollert metode (`ab_test`/`holdout`) krever eksperiment og arm. Idempotens er `UNIQUE (tenant_id, memory_space_id, idempotency_key)`: nøkkelen er per ROM, så et rom aldri kan avsløre at en nøkkel finnes i et annet (avvik fra ordren, se rapporten). Samme nøkkel og samme innhold gir en idempotent gjentakelse; samme nøkkel og annet innhold gir `idempotency_conflict`.
-Id-ene er `oex_`/`odc_`/`oac_`/`oob_` + 32 hex av sha256 over tenant, rom, prefiks og nøkkel (stabile ved gjentakelse). Aktøren (`actor_person_id`) er en person-id eller `system`; `task_id` og `session_id` er rene korrelasjons-id-er UTEN fremmednøkkel.
+og en kontrollert metode (`ab_test`/`holdout`) krever eksperiment og arm. Idempotens er `UNIQUE (tenant_id, memory_space_id, idempotency_key)`: nøkkelen er per ROM, så et rom aldri kan avsløre at en nøkkel finnes i et annet. Samme nøkkel og samme innhold gir en idempotent gjentakelse; samme nøkkel og annet innhold gir `idempotency_conflict`.
+Id-ene er `oex_`/`odc_`/`oac_`/`oob_` + 32 hex av sha256 over tenant, rom, prefiks og nøkkel (stabile ved gjentakelse). Aktøren (`actor_person_id`) er en person-id eller `system`; `task_id` og `session_id` er rene korrelasjons-id-er UTEN fremmednøkkel. Kontrollene `uncontrolled_ck` og `confidence_floor_ck` gir samme radmengde (bevisst dobbeltsikring; definisjonene er pinnet i `wpev11-db-schema.test.ts`).
 
-## 3. Påstandsvakten (PCF-6-10)
+## 4. Påstandsvakten (PCF-6-10)
 
 Påstanden er UTLEDET ved lesing, aldri lagret og aldri oppgitt av en produsent (`classifyClaim`). Den lagrede `causal_confidence` er et skrivetids-øyeblikksbilde som skriveren selv utleder. Stigen faller bare NED:
 
@@ -49,64 +77,161 @@ Påstanden er UTLEDET ved lesing, aldri lagret og aldri oppgitt av en produsent 
 2. Intervall som inkluderer 0 gir `no_detectable_change`. `control_period` og `none` gir aldri mer enn `observed_after`. Alt som ikke oppfyller kravene faller til `observed_after` eller `insufficient_evidence`, med en lukket årsak (`OUTCOME_CLAIM_REASONS`).
 3. Kausal tillit (`none`/`low`/`medium`/`high`) utledes av de samme faktaene; uten en kontrollert metode er den aldri over `low` (CHECK i databasen).
 
-Estimatoren er en fast Wald-test (samme formel som vekstmodulens `twoProportionTest`, kontrollert i en egen krysstest i del 2), uten korreksjon for flere sammenligninger og uten t-test for små utvalg; se §11.
+Estimatoren er en fast Wald-test med usammenslått varians og nivå 95 %. Den er kontrollert mot vekstmodulens egen estimator i `apps/api/test/wpev11-growth-crosscheck.test.ts` (samme differanse og samme intervall på et rutenett over utvalg og treff, og mot `evaluateExperiment`).
+Kjente, dokumenterte forskjeller (ikke feil): vekstmodulen avgjør med en to-utvalgstest med sammenslått varians, lageret med et usammenslått intervall, så de kan være uenige KUN i randsonen |z| ca. 1,4 til 2,4 (begge retninger forekommer; to eksempler er festet i testen); ingen korreksjon for flere sammenligninger eller sekvensiell testing; ingen t-test for små utvalg;
+planens egen `confidence_level` (0,8 til 0,999 i vekst) følger IKKE med: lageret bruker alltid 95 %, så et plannivå over 95 % gjør lageret mildere enn vekst og under 95 % strengere. En påstand er en statistisk påstand fra en forhåndsregistrert test, aldri en tillatelse.
 
-## 4. Erfaringsmotoren (rådgivende)
+## 5. Erfaringsmotoren (rådgivende)
 
 `buildTrackRecord` og `trustSignalOf` teller utfall per (domene, `decision_kind`, `strategy_key`): `lower` ved minst én negativ observasjon (en observert `worsened`-påstand eller en verifikator som sa `FAILED`, også uten kontrollert evidens), `review_candidate` bare ved minst tre KONTROLLERTE `improved` og ingen negative, ellers `hold`. Et dårligere utfall kan derfor bare senke tillit, aldri heve budsjett eller rettigheter, og «improved» uten kontroll telles aldri.
 Ingen produksjonskode utenfor modulen bruker erfaringsmotoren (en repo-bred vakt med TOM unntaksliste, `wpev11-experience.test.ts`); den er et rapport-/lese-grunnlag for senere arbeid, ikke en beslutningsvei.
 
-## 5. Personvern og sletting
+## 6. Personvern og sletting
 
 - **Tverr-rom:** deny-all. Hver lesing tar nøyaktig ett (tenant, rom); `CrossSpaceGuard` avslår alltid, også med en policy-unntaksliste (typet til `allowed: false`). En tillatende policy krever en kontraktendring og en eierbeslutning.
 - **`health`/`guest`:** aldri lærbare (CHECK, skriver, leser, eksport). Ingen rader, ingen lesing.
-- **Hemmelighetsskanner:** `scanStructuredForSecrets` kjøres over HVER rad før lagring og over HVER eksporterte rad (i biter på 200); et funn AVVISER (`secret_detected`), aldri redigering.
-- **Eksport:** `exportOutcomeLedger` gir eieren alle fire tabeller for ÉN tenant og ÉT rom (tak 20 000 rader per tabell, ellers `truncated: true`). PARTIAL: funksjon og kontrakt finnes, men ingen rute (§9).
-- **Oppbevaring:** `runOutcomeRetention` (standard 365 dager, `JARVIS_EV_OUTCOME_RETENTION_DAYS`, 30 til 3650; en ugyldig verdi gir koden `retention_days_invalid` og skal nekte oppstart når koblingen kommer i del 2). Et beslutningstre slettes når beslutningen og ALLE handlinger og observasjoner i treet er eldre enn grensen (den yngste raden avgjør); et eksperiment når det er eldre enn grensen og ingen beslutning peker på det.
-  Biter på 200 beslutninger, hver i sin transaksjon, grensen regnes fra DB-klokka, og hver bit som slettet noe skriver revisjonsraden `outcome_ledger.retention_swept` (kun tall). Kjent og akseptert kant: settes et nytt barn inn mellom utvelgelsen og slettingen av en gammel beslutning, feiler FK-en (`23503`) og HELE bitten for rommet rulles tilbake (`parent_not_found`) og tas på neste kjøring.
-- **Erasure (Q-20):** memory_space-, tenant- og person-scope sletter alle fire tabeller INNENFOR rommets RLS-kontekst, barn før foreldre (observasjoner, handlinger, beslutninger, eksperimenter), og forhåndsvisningen er identisk med det som slettes (bevist med `expectedCounts`). Person-scope sletter BESLUTNINGSTREET som en enhet: en beslutning er med når personen er aktør på selve beslutningen, på en handling eller observasjon i treet, eller på eksperimentet beslutningen hører til;
+- **Hemmelighetsskanner:** `scanStructuredForSecrets` kjøres over HVER rad før lagring (i skriveren FØR idempotenssjekken, så en forespørsel med et token aldri avslører om en nøkkel finnes, og igjen i SQL-laget som siste skanse) og over HVER eksporterte rad (i biter på 200); et funn AVVISER (`secret_detected`), aldri redigering.
+- **Eksport:** `exportOutcomeLedger` gir eieren alle fire tabeller for ÉN tenant og ÉT rom (tak 20 000 rader per tabell, ellers `truncated: true`). PARTIAL: funksjon og kontrakt finnes, men ingen rute (§13).
+- **Oppbevaring:** `runOutcomeRetention` kjøres av jobben (§7.3) per forretnings-tenant (standard 365 dager, `JARVIS_EV_OUTCOME_RETENTION_DAYS`, 30 til 3650). Et beslutningstre slettes når beslutningen og ALLE handlinger og observasjoner i treet er eldre enn grensen (den yngste raden avgjør); et eksperiment når det er eldre enn grensen og ingen beslutning peker på det.
+  Biter på 200 beslutninger, hver i sin transaksjon, grensen regnes fra DB-klokka, og hver bit som slettet noe skriver revisjonsraden `outcome_ledger.retention_swept` (systemaktør, klasse A, kun tall). Kjent og akseptert kant: settes et nytt barn inn mellom utvelgelsen og slettingen av en gammel beslutning, feiler FK-en (`23503`) og HELE bitten for rommet rulles tilbake (`parent_not_found`) og tas på neste kjøring.
+- **Erasure (Q-20):** memory_space-, tenant- og person-scope sletter alle fire tabeller INNENFOR rommets RLS-kontekst, barn før foreldre (observasjoner, handlinger, beslutninger, eksperimenter), og forhåndsvisningen er identisk med det som slettes (bevist med `expectedCounts`). SQL-en er avgrenset til rommet også uten RLS (testet med en superbruker-tilkobling). Person-scope sletter BESLUTNINGSTREET som en enhet: en beslutning er med når personen er aktør på selve beslutningen, på en handling eller observasjon i treet, eller på eksperimentet beslutningen hører til;
   andre aktørers rader i samme tre følger treet ut (FK-ene uten kaskade og erstatningskjedene tillater ikke en delvis sletting, og et tre uten beslutning eller eksperiment har ingen bevisverdi). Personens egne eksperimenter slettes sist. **conversation-scope røres bevisst IKKE:** `session_id` og `task_id` er korrelasjons-id-er uten innhold og uten fremmednøkkel.
-  Lageret står IKKE i `ERASURE_RETAINED` (katalogen over det som består); `ERASURE_CATALOGUE_VERSION` er uendret (1), og det er ingen ny `BASELINE_REASON` i `d395-erasure-coverage.test.ts`.
+  Sletter eieren et rom, slettes også vekstregisterets eksperimenttabeller i rommet (eksisterende erasure-vei), så neste kjøring av jobben ikke fører rommet inn igjen (bevist i flyttesten). Lageret står IKKE i `ERASURE_RETAINED`; `ERASURE_CATALOGUE_VERSION` er uendret (1), og det er ingen ny `BASELINE_REASON` i `d395-erasure-coverage.test.ts`.
 
-## 6. Risikoklasse per handling (til senere produsenter)
+## 7. Koblingen i `apps/api`
+
+### 7.1 Flagget og oppstartskontrollen
+
+`JARVIS_EV_OUTCOME_LEDGER` leses ÉN gang per prosess (api), i `startOutcomeLedger`:
+
+- usatt, tom streng eller `off`: AV. Ingenting skjer (et fryst no-op-runtime: `OUTCOME_LEDGER_OFF`).
+- eksakt `on`: PÅ.
+- alt annet (`On`, `true`, `1`, `yes`, en skrivefeil): api nekter å starte (kode 1). Loggen har `ev11_outcomes_config_invalid_refusing_to_start` med den lukkede koden `ev11_flag_invalid`, aldri verdien.
+- med `on` må `JARVIS_EV_OUTCOME_RETENTION_DAYS` være usatt/tom (standard 365) eller et heltall 30 til 3650 (kun sifre: ingen fortegn, eksponent, heksadesimal eller mellomrom). Ellers nektes oppstart med koden `ev11_retention_days_invalid`. Variabelen kontrolleres KUN når flagget er PÅ.
+- med `on` leser oppstarten lageret én gang (en tenant som ikke finnes gir 0 rader). Mangler tabellene (migrasjon 285 er ikke kjørt), nektes oppstart med `ev11_outcomes_startup_failed_refusing_to_start` og en fast kode (aldri en feiltekst), i stedet for en halv oppstart.
+- med `on` og gyldig konfigurasjon logges `ev11_outcomes_enabled` (prosess og oppbevaringsdager).
+
+Begge variablene står kun i `SERVICE_ENV.api` (`infra/local/service-env.mjs`; workeren bruker dem ikke), compose er regenerert (`JARVIS_EV_OUTCOME_LEDGER` og `JARVIS_EV_OUTCOME_RETENTION_DAYS`, standard tom), og `.env.example` har en utkommentert blokk. Ingen hemmeligheter. Vakt: `apps/api/test/wpev11-env.test.ts`.
+
+### 7.2 Rapportseksjonen EV-11
+
+Seksjonen («Utfallslager», `mode: observe`) kommer fra `outcomeLedgerSection` og gis til Evolusjonsrapporten som `extraSections`. Den leser KUN tellinger: ett `counts()`-kall per lærbart rom (`personal`, `business`, `project`, `home`, `shared`), aldri summert eller sammenlignet på tvers av rom, aldri radinnhold, nøkler eller id-er.
+Tallene gjelder rapportens egen tenant; første produsent fører under forretnings-tenanter, så en annen tenant står uten rader. Statusen er `OK`, eller `ATTENTION` når påstandstellingen er avkortet til de nyeste observasjonene i et rom.
+Den gjengitte rapporten viser bare de første fire linjene per seksjon, så rekkefølgen er bevisst: rom med rader, påstandslinjene (høyst 24, resten i én sluttlinje), en linje om rommene uten rader (eller «Ingen rader ennå i noe lærbart rom (...)»), og deretter faste merknader (tenant-omfang, oppbevaring, kryss-rom nektet, «Læring er IKKE aktivert»).
+Feiler lageret under lesingen, gjør rapporten seksjonen til UNKNOWN (`EV-extra-1`, «Ikke målt: målingen feilet») uten feilteksten: aldri en fabrikkert null. Med flagget AV finnes ingen seksjon og rapporten er uendret.
+
+### 7.3 Jobben `evolution-outcome-ledger-sweep`
+
+Registreres i `main.ts` KUN med flagget PÅ: `new DailyScheduler(pool, "evolution-outcome-ledger-sweep", 5)`, altså første tick etter kl. 05 Europe/Oslo, og ingen ny variabel for klokkeslettet. Planleggeren claimer dagen atomisk i `scheduler_state` (PRIMARY KEY (job_name, run_date)), gir høyst 4 forsøk per dag med backoff (1, 5 og 15 minutter) og tar over en hengt claim etter 15 minutter.
+`failOnSweepFailures` gjør at ENHVER tenantfeil feiler kjøringen (planleggeren prøver igjen), mens hver tenant er isolert (en feil stopper aldri de andre og samles). Jobbnavnet er klassifisert i `MAINTENANCE_JOBS` (`packages/contracts/src/task-family.ts`).
+Per forretnings-tenant (`listBusinessTenantIds`, høyst 200 per kjøring) kjøres to steg: (1) føring av avgjorte vekst-eksperimenter (§7.4), (2) oppbevaring (§6). Kjøringen er idempotent: en gjentakelse gir 0 nye rader.
+Loggen har kun tall og lukkede koder: `ev11_outcomes_sweep_completed` (tenanter, feilede tenanter, kandidater, førte, tak nådd, ikke-representerbare observasjoner, hoppede per lukket årsak, nye rader per slag, slettede rader, `retention_more_pending`), og ved feil `ev11_outcomes_projection_failed`/`ev11_outcomes_retention_failed` med en fast kode. Kjøringens `task_id` og `session_id` kommer fra planleggerens korrelasjon (`scheduledRunCorrelation`) og står på radene.
+
+### 7.4 Første produsent: vekst-eksperimenter
+
+`buildProjection` er ren (ingen modell, tilfeldighet eller klokke). `readGrowthSources` leser (kun SELECT, med tenant OG rommet `business` satt) siste utfall per eksperiment innenfor oppbevaringsgrensen, med plan, varianter og kildetypene til observasjonsradene; aldri hypotese, navn eller annen fritekst. Skriving går KUN via skriveporten; det skrives aldri tilbake til vekst-tabellene.
+
+| Vekstregisteret | Lageret |
+| --- | --- |
+| Eksperiment med et utfall | ett lager-eksperiment (metode `ab_test`, domene `ads`, nøkkel `grw-exp:<id>`), ført som `running` og flyttet FREMOVER til `closed` (concluded) eller `aborted` (abandoned) |
+| Hver behandlingsvariant | en beslutning (`ad_variant_test`, `strategy_key` = variantslag, subjekt = variant-id, risikoklasse `C` for budsjett- og bud-varianter, ellers `B`, `decided_at` = variantens opprettelse) og en observasjon med OPPSUMMERTE tall |
+| Metrikk `ctr`/`cvr` | `proportion` (visninger og klikk, eller klikk og konverteringer, hentet fra utfallets egen lagrede evaluering, aldri regnet om fra levende data) |
+| Metrikk `cpc`/`cpa`/`roas` | `ratio_of_sums`, som vakten ikke støtter: `insufficient_evidence` (`metric_unsupported`) |
+| Kildetillit | `deterministic` KUN når regelen (ikke eieren) avgjorde OG alle observasjonsrader i vinduet er maskinkilder (`provider_sync`, `derived_from_campaign`); ellers `owner_confirmed` (påstanden blir da aldri mer enn `observed_after`) |
+| Utfallstilstand | beskriver MÅLINGEN: `ABORTED` (forlatt), `UNKNOWN` (ikke avgjort), ellers `SUCCESS` |
+| Registreringstid | den SENESTE av planens `updated_at` og variantenes `created_at`, så en omskrevet plan aldri står som forhåndsregistrert |
+
+Hoppe-årsaker er en lukket liste (`SKIP_REASONS`): `plan_missing`, `evidence_unreadable`, `evidence_mismatch`, `no_control`, `no_treatment`, `too_many_arms`, `variant_missing`, `id_unusable`, `min_sample_out_of_range`, `design_changed` (designet er endret etter at det ble ført: ingenting føres på nytt), `status_conflict`; lagerets egne avslag telles som `rejected_<grunn>`.
+Produsenten oppgir aldri kausal tillit og kan ikke heve en påstand; tall den ikke kan representere (klikk over visninger) føres ikke. Høyst 200 eksperimenter per tenant per kjøring (de nyeste først; taket er synlig i oppsummeringen, aldri stille). Ingen handlingsrader føres. `control_share_bp` er nominell (`floor(10000 / (behandlinger + 1))`, vakten bruker den ikke).
+
+## 8. Aktivering (kontrollert, ingenting gjøres av seg selv)
+
+Migrasjon 285 er kjørt av `migrate`-tjenesten ved første utrulling av denne versjonen (tabellene finnes og er tomme også med flagget AV). Slik slås lageret på:
+
+1. Kontroller at tabellene finnes (`outcome_ledger_experiments`, `outcome_ledger_decisions`, `outcome_ledger_actions`, `outcome_ledger_observations`) og at `jarvis_app` har SELECT/INSERT/DELETE (eksperimenter i tillegg UPDATE på kolonnene `status` og `status_changed_at`).
+2. Beslutt oppbevaringen (standard 365 dager) og sett eventuelt `JARVIS_EV_OUTCOME_RETENTION_DAYS` (30 til 3650).
+3. Sett `JARVIS_EV_OUTCOME_LEDGER=on` i api-miljøet og start KUN api på nytt (workeren røres ikke).
+4. Kontroller loggen: `ev11_outcomes_enabled` med `process: "api"` og riktig oppbevaring; ingen `ev11_outcomes_config_invalid_refusing_to_start` eller `ev11_outcomes_startup_failed_refusing_to_start`.
+5. Første jobb kommer neste dag etter kl. 05 (Europe/Oslo). Kontroller `scheduler_state` for `evolution-outcome-ledger-sweep` (fullført, `attempts` 1) og loggen `ev11_outcomes_sweep_completed` (`failed_tenants: 0`).
+6. Kontroller seksjonen EV-11 i Evolusjonsrapporten: tellinger per rom og «Læring er IKKE aktivert».
+7. Brukes en test-tenant først: ingen produksjonsdata trengs for å se at jobben, seksjonen og slettingen virker.
+
+Ingenting av dette er gjort på NAS eller live (§14).
+
+## 9. Tilbakerulling
+
+Sett `JARVIS_EV_OUTCOME_LEDGER=off` (eller fjern den) og start api på nytt: ingen seksjon, ingen jobb, ingen lesing og ingen logglinje; prosessen er identisk med før. Radene som er skrevet står som inerte, uforanderlige bevis og påvirker ingenting; de kan slettes via erasure (rom, tenant, person) eller oppbevaringen (hvis flagget slås på igjen).
+Migrasjon 285 er forward-only (tabellene kan stå tomme eller fulle). En feil under oppstart med flagget PÅ stopper api i stedet for å starte halvt: sett flagget AV for å komme opp igjen.
+
+## 10. Risikoklasse per handling (til senere produsenter)
 
 A-D styrer HVORDAN en handling utføres, aldri OM eieren har kapabiliteten (D-41). Registrering av et eksperiment, en beslutning, en handling eller en observasjon: klasse A, intern, idempotent og bare i modulens egne tabeller. Eksport: lesing for eier (ingen sideeffekt). Oppbevaring: klasse A, en systemoppgave med revisjonsrad, eierens egen konfigurerte grense.
 Sletting: den eksisterende erasure-veien (klasse D, uendret). En ny produsent MÅ selv vurdere risikoklassen til handlingen den beskriver (`risk_class` på beslutningen); lageret gir aldri en tillatelse.
 
-## 7. Idempotens, samtidighet og klokker
+## 11. Idempotens, samtidighet og klokker
 
-Samtidige skrivere med samme nøkkel gir én rad og én gjentakelse: UNIQUE-begrensningen er det siste forsvaret, og taperen av kappløpet (SQLSTATE `23505`) slår opp raden på nytt ÉN gang og får da en gjentakelse (samme innhold) eller `idempotency_conflict` (annet innhold). `recorded_at` er DB-tid ved innsetting, ikke commit-rekkefølge; en forbruker av `listByCursor` må være idempotent og kan lese på nytt fra en sikkerhetsmargin.
-`registered_at` kan KUN oppgis av kilden `growth_experiment_projector` (en deterministisk produsent som gjengir kildens eget registreringstidspunkt, aldri senere enn `recorded_at`); alle andre får DB-klokka. Å stole på en kildes klokke er en egen åpen risiko (§11).
+Samtidige skrivere med samme nøkkel gir én rad og én gjentakelse: UNIQUE-begrensningen er det siste forsvaret, og taperen av kappløpet (SQLSTATE `23505`) slår opp raden på nytt ÉN gang og får da en gjentakelse (samme innhold) eller `idempotency_conflict` (annet innhold); begge utfall er festet deterministisk i `wpev11-recorder-db.test.ts` (mot en ikke-committet like rad).
+`recorded_at` er DB-tid ved innsetting, ikke commit-rekkefølge; en forbruker av `listByCursor` må være idempotent og kan lese på nytt fra en sikkerhetsmargin. `registered_at` kan KUN oppgis av kilden `growth_experiment_projector` (en deterministisk produsent som gjengir kildens eget registreringstidspunkt, aldri senere enn `recorded_at`); alle andre får DB-klokka.
+Å stole på en kildes klokke er en egen åpen risiko (§14). En avbrutt jobb fortsetter uten duplikater (festet ved hvert skrivepunkt i `wpev11-projector-db.test.ts`).
 
-## 8. Sikkerhetsflater endret (til reviewer)
+## 12. Sikkerhetsflater endret (til reviewer)
 
-- **Enkelt-eier (`config/continuity/single-owner.json`):** ny funksjon `outcome_evidence` med eier `ev.outcome-ledger`; `jx.impact-ledger` har `ev.outcome-ledger` som grunnlag. Pinnene (`wpjx0-owner-lib.ts`, `wpjx0-single-owner.test.ts`) er oppdatert bevisst: 13 til 14 funksjoner (ordrens «12 til 13» er antall med eier).
-- **Manifest-regel (`config/program/manifest.json`):** `single-outcome-ledger` (navnemønsteret for utfallstabeller har kun `ev.outcome-ledger` som eier); `ci_outcome_evidence` er fjernet fra `ci.experience-ledger` (leser via leseporten).
+- **Enkelt-eier (`config/continuity/single-owner.json`):** ny funksjon `outcome_evidence` med eier `ev.outcome-ledger`; `jx.impact-ledger` har `ev.outcome-ledger` som grunnlag. Pinnene (`wpjx0-owner-lib.ts`, `wpjx0-single-owner.test.ts`) er oppdatert bevisst: 13 til 14 funksjoner (antall med eier; `goal_hierarchy` er et dokumentert gap).
+- **Manifest-regel (`config/program/manifest.json`):** `single-outcome-ledger` (navnemønsteret for utfallstabeller har kun `ev.outcome-ledger` som eier); `ci_outcome_evidence` er fjernet fra `ci.experience-ledger` (leser via leseporten), og gulvet for planlagte `ci_`-tabeller i `packages/contracts/test/wpci0-ownership-guards.test.ts` er senket bevisst fra 14 til 13 (med `not.toContain("ci_outcome_evidence")`).
+- **Programindeksen:** `ev.outcome-ledger` står som `dormant` med to filer i `apps/api/src` som `code_paths`, avhengigheter `core.memory` og `ua.growth`; `core.api` har avhengigheten `ev.outcome-ledger`; fingeravtrykkene er skrevet med `--write` (aldri `--bump`), også for `ci.contracts` fordi `packages/contracts/src/task-family.ts` er en av dens kontraktfiler.
 - **Hemmelighets-sink-baseline (`modules/core/test/fixtures/secret-sink-baseline.json`):** fire verifiserte rader (`store.ts`; eksperimenter har to skrivinger: INSERT og UPDATE av status).
 - **Behandlingsoversikt (`docs/security/PROCESSING_INVENTORY.md`):** ny seksjon (d420-vakten).
 - **Erasure-planen (`modules/erasure/src/plan.ts`):** fire tabeller i rom-/tenant-scope og i person-scope (beslutningstreet som enhet). d395 og H3-vaktene er grønne UTEN endring.
-- **Importgraf-vakten (`wpev11-importgraph.test.ts`):** lese- og skrive-flaten kan bare importeres av listede filer i `apps/api/src`; `modules/{policy,tool-gateway,core,erasure,growth,model-gateway}` og `packages/contracts` importerer aldri pakken; SQL-stier (INSERT/UPDATE kun i `store.ts`, DELETE kun i `retention.ts` og `plan.ts`, TRUNCATE ingen steder); tabellnavn som strengliteral bare i listede filer.
-- **Ikke endret:** Policy Gateway, verktøy-gatewayen, `readiness.ts`, `JARVIS_EV_VERIFIED_GATES`, `learning-phases.ts`, `MANIFEST_MINIMUMS`, den frosne gulvregelen.
+- **Importgraf-vakten (`wpev11-importgraph.test.ts`):** lese- og skrive-flaten importeres av NØYAKTIG `apps/api/src/outcome-ledger-wiring.ts` (likhet, ikke delmengde); projektoren importerer ikke pakken; `modules/{policy,tool-gateway,core,erasure,growth,model-gateway}` og `packages/contracts` importerer aldri pakken; `main.ts` og `server.ts` importerer den ikke;
+  SQL-stier (INSERT/UPDATE kun i `store.ts`, DELETE kun i `retention.ts` og `plan.ts`, TRUNCATE ingen steder); tabellnavn som strengliteral bare i listede filer.
+- **Miljø og compose:** to nye variabler i `SERVICE_ENV.api` (ingen hemmeligheter, ikke i workeren), compose regenerert, `.env.example` (§7.1).
+- **Jobbklassifisering:** `evolution-outcome-ledger-sweep` i `MAINTENANCE_JOBS` (`packages/contracts/src/task-family.ts`), pinnene 28 til 29 i `modules/core/test/wpci0-source-map.test.ts` og `packages/contracts/test/wpci0-task-family.test.ts`.
+- **Avhengighet:** `@jarvis/outcome-ledger` (workspace) i `apps/api/package.json` og `pnpm-lock.yaml`.
+- **Ikke endret:** Policy Gateway, verktøy-gatewayen, `readiness.ts`, `JARVIS_EV_VERIFIED_GATES`, `learning-phases.ts`, `MANIFEST_MINIMUMS`, den frosne gulvregelen, `apps/api/src/evolution-source.ts`, kontrollsenterets `PORTS`, `apps/api/src/worker-main.ts`. Ingen ny rute, ingen modellverktøy, ingen ny hendelsestype.
 
-## 9. Hva er DEFERRED (aldri stille utelatt)
+## 13. Hva er DEFERRED eller PARTIAL (aldri stille utelatt)
 
-- Produsenter for salg, koding, modeller, stemme og personlige rom (venter på UA-3/4/7 og EV12/EV13); kun vekst-eksperimenter (`ads`) har en produsent (del 2).
-- Historikk som input til leseporten (EV2/EV15), effektvisning for JX6b, EX8, projeksjoner for CI1b/CI4 og endring av `learning-phases.ts`.
-- HTTP-rute og eier-eksport via grensesnitt (PARTIAL: funksjon og kontrakt finnes).
-- Tillatende tverr-rom-policy (L8: deny-all til eieren har besluttet noe annet).
-- Oppføring av oppbevaringsjobben i personvernsenterets `RETENTION_JOBS`, utsending av hendelser (ingen ny hendelsestype), holdout-SET i `ev.eval-lab`, regel i den frosne gulvregelen, aktivering på NAS.
-- Oppbevaring dekker i del 2 kun forretnings-tenanter.
+- **DEFERRED:** produsenter for salg, koding, modeller, stemme og personlige rom (venter på UA-3/4/7 og EV12/EV13); historikk som input til leseporten (EV2/EV15); effektvisning for JX6b; EX8; projeksjoner for CI1b/CI4 og endring av `learning-phases.ts`; tillatende tverr-rom-policy (deny-all til eieren har besluttet noe annet);
+  oppføring av jobben i personvernsenterets `RETENTION_JOBS` og av EV-11 i kontrollsenterets `PORTS`; utsending av hendelser (ingen ny hendelsestype); holdout-SET i `ev.eval-lab`; regel i den frosne gulvregelen; aktivering på NAS.
+- **PARTIAL:** HTTP-rute og eier-eksport via grensesnitt (funksjonen og kontrakten finnes); oppbevaringen dekker kun forretnings-tenanter (`listBusinessTenantIds`, høyst 200 per kjøring); samtidighetskanten i §6 er akseptert, ikke fjernet.
+- **Projektoren:** ingen handlingsrader føres; `control_share_bp` er nominell; `min_sample_per_arm` er planens `min_impressions_per_variant` brukt på metrikkens nevner (`min_conversions_per_variant` kontrolleres ikke på nytt); `cpc`/`cpa`/`roas` gir `insufficient_evidence`; `derived_from_campaign` arver tilliten til Jarvis' egne rader;
+  annonsenivå-synkroniseringen er DEFERRED i vekstmodulen, så en påstand over `observed_after` krever i praksis `derived_from_campaign` eller `provider_sync` og et regelavgjort utfall; høyst 200 eksperimenter per tenant per kjøring uten vannmerke; eksperimenter med `design_changed` hoppes over.
+- **Statistikk (§4):** ingen korreksjon for flere sammenligninger; plan-nivået `confidence_level` følger ikke med (alltid 95 %); randsonen mot vekstmodulens avgjørelse er dokumentert og festet i en test.
 
-## 10. Kobling (del 2)
+## 14. Tester og NOT VERIFIED
 
-IKKE bygd i del 1: flagget `JARVIS_EV_OUTCOME_LEDGER`, rapportseksjonen i evolusjonsrapporten, den første produsenten (vekst-eksperimenter, kun les fra vekstregisteret), den daglige jobben (projeksjon og oppbevaring), flyt-testen og krysstesten mot vekstmodulens estimator. Programindeksen står som `built_unwired` til del 2 er koblet.
+Kommandoer (DB-tester kjøres som en vanlig bruker, ikke root; maks to arbeidere; ingen hele-suite): `npx vitest run modules/outcome-ledger packages/contracts/test/outcome-ledger.test.ts modules/erasure/test/wpev11-outcome-ledger-erasure-db.test.ts apps/api/test/wpev11-env.test.ts apps/api/test/wpev11-flow-db.test.ts apps/api/test/wpev11-growth-crosscheck.test.ts apps/api/test/wpev11-projector-db.test.ts apps/api/test/wpev11-projector.test.ts apps/api/test/wpev11-sweep.test.ts apps/api/test/wpev11-wiring.test.ts apps/api/test/wpev11-runbook.test.ts`.
 
-## 11. Tester og NOT VERIFIED
+Antall tester per fil ved leveransen (et øyeblikksbilde, ikke en vakt):
 
-Kommandoer (DB-tester kjøres som en vanlig bruker, ikke root; ingen hele-suite): `npx vitest run modules/outcome-ledger packages/contracts/test/outcome-ledger.test.ts modules/erasure/test/wpev11-outcome-ledger-erasure-db.test.ts`.
+| Fil | Tester | Slag |
+| --- | --- | --- |
+| `modules/outcome-ledger/test/wpev11-db-schema.test.ts` | 26 | DB, negative: RLS A/B, rom, CHECK, FK, triggere, rettigheter |
+| `modules/outcome-ledger/test/wpev11-recorder-db.test.ts` | 30 | DB: idempotens, løp, hemmeligheter, kilder |
+| `modules/outcome-ledger/test/wpev11-reader-db.test.ts` | 14 | DB |
+| `modules/outcome-ledger/test/wpev11-retention-db.test.ts` | 29 | DB |
+| `modules/outcome-ledger/test/wpev11-export-db.test.ts` | 7 | DB |
+| `modules/outcome-ledger/test/wpev11-privacy-db.test.ts` | 11 | DB, negative: tverr-rom og ikke-lærbare rom |
+| `modules/outcome-ledger/test/wpev11-causality.test.ts` | 28 | enhet |
+| `modules/outcome-ledger/test/wpev11-experience.test.ts` | 34 | enhet |
+| `modules/outcome-ledger/test/wpev11-vocabulary-parity.test.ts` | 45 | enhet |
+| `modules/outcome-ledger/test/wpev11-importgraph.test.ts` | 51 | statiske vakter (negative) |
+| `packages/contracts/test/outcome-ledger.test.ts` | 39 | enhet |
+| `modules/erasure/test/wpev11-outcome-ledger-erasure-db.test.ts` | 13 | DB |
+| `apps/api/test/wpev11-projector.test.ts` | 33 | enhet |
+| `apps/api/test/wpev11-projector-db.test.ts` | 42 | DB, inkl. avbrudd ved hvert skrivepunkt |
+| `apps/api/test/wpev11-wiring.test.ts` | 24 | enhet |
+| `apps/api/test/wpev11-sweep.test.ts` | 8 | enhet |
+| `apps/api/test/wpev11-env.test.ts` | 13 | enhet (miljø og compose) |
+| `apps/api/test/wpev11-growth-crosscheck.test.ts` | 9 | enhet (krysstest mot vekstmodulen) |
+| `apps/api/test/wpev11-flow-db.test.ts` | 16 | DB, flyttest av den ekte sammensetningen |
+| `apps/api/test/wpev11-runbook.test.ts` | 13 | enhet (dokumentvakt for denne runbooken) |
 
-`NOT VERIFIED` (ingenting er kjørt mot NAS eller virkelige utfall): ytelse og volum; at estimatoren er den eieren vil ha (Wald, ikke t-test; ingen korreksjon for sekvensiell testing eller flere sammenligninger); at en kildes `registered_at` er til å stole på; at `recorded_at` (DB-tid ved innsetting) holder som markør uten commit-rekkefølge; DPIA-vurdering av utfallsdata; og at retensjonens samtidighetskant (§5) er akseptabel i drift.
+Mutasjonstesting: 77 egne mutanter (RLS og rom-policy, CHECK-ene, påstandsvakten, tverr-rom-nekt, idempotens, hemmelighetsskann, flagg-tolkning, oppbevaring, sletting, projektorens idempotens og koblingen) ble kjørt hver for seg mot testene (aldri sammen med en commit); de som overlevde første kjøring ble drept med nye tester, og resultatene står i leveringsrapporten, ikke i repoet.
 
-## 12. Rollback, drift og eierhandlinger
+`NOT VERIFIED` (ingenting er kjørt mot NAS eller virkelige utfall): ytelse og volum; at estimatoren er den eieren vil ha (Wald, ikke t-test; ingen korreksjon for sekvensiell testing eller flere sammenligninger); at en kildes `registered_at` er til å stole på; at `recorded_at` (DB-tid ved innsetting) holder som markør uten commit-rekkefølge;
+at jobben kl. 05 passer lasten på NAS; at vekstregisteret i drift har avgjorte utfall med nok maskinkilder til at en påstand blir mer enn `observed_after`; at retensjonens samtidighetskant (§6) er akseptabel i drift; ekte utfall fra UA-3/4/7; og DPIA-vurdering av utfallsdata.
 
-Del 1 har ingen kjøretidsvirkning: pakken importeres ikke i `apps/*`. Migrasjon 285 er forward-only; tabellene er tomme og kan stå. Eier bestemmer (ikke besluttet): oppbevaringstid (standard 365), om tverr-rom-læring skal være tillatt (nå deny-all), om utfallsdata trenger egen DPIA-linje, og når (og om) lageret aktiveres.
+## 15. Eierhandlinger (ikke besluttet)
+
+Eier bestemmer: oppbevaringstid (standard 365 dager), om tverr-rom-læring skal være tillatt (nå deny-all), om utfallsdata trenger egen DPIA-linje, om statistikkmetoden (Wald, 95 %, ingen flerhetskorreksjon) er den eieren vil ha, og når (og om) lageret aktiveres.

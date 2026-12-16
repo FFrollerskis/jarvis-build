@@ -197,6 +197,25 @@ describe("memory_space-scope: alle fire tabeller i rommet, barn før foreldre", 
     expect(await counts(B)).toEqual(PER_SPOT);
   });
 
+  it("selve SQL-en er avgrenset til rommet OGSÅ uten RLS (en superbruker-tilkobling omgår romregelen): den er ikke den eneste barrieren, og forhåndsvisningen er den samme", async () => {
+    const unrestricted = new ErasureService(
+      admin,
+      new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch(), authority: { owner_person_id: OWNER, owner_tenants: [A, B] } }),
+      new LocalHashEmbedding()
+    );
+    const scope: ErasureScope = { type: "memory_space", tenant_id: A, memory_space_id: "business" };
+    const preview = await unrestricted.previewErasure(scope);
+    expect(ledgerOf(preview.affected)).toEqual(PER_SPOT);
+    expect(await counts(A)).toEqual(times(PER_SPOT, 3));
+    const result = await unrestricted.executeErasure({ scope, requestId: `req-ev11-${randomUUID()}`, identity: identity(A), expectedCounts: preview.affected });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe("completed");
+    expect(await counts(A, "business")).toEqual(ZERO);
+    expect(await counts(A, "personal")).toEqual(PER_SPOT);
+    expect(await counts(A, "project")).toEqual(PER_SPOT);
+    expect(await counts(B)).toEqual(PER_SPOT);
+  });
+
   it("rommet `personal` i A: kun det rommet, selv om en beslutning peker på et eksperiment og en observasjon erstatter en annen", async () => {
     await eraseConfirmed({ type: "memory_space", tenant_id: A, memory_space_id: "personal" });
     expect(await counts(A, "personal")).toEqual(ZERO);

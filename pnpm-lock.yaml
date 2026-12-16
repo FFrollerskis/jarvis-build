@@ -89,6 +89,9 @@ importers:
       '@jarvis/operations':
         specifier: workspace:*
         version: link:../../modules/operations
+      '@jarvis/outcome-ledger':
+        specifier: workspace:*
+        version: link:../../modules/outcome-ledger
       '@jarvis/owner-controls':
         specifier: workspace:*
         version: link:../../modules/owner-controls
