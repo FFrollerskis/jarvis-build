@@ -116,30 +116,80 @@ export function validateRetrievedRows<T>(rows: readonly T[], scope: RetrievalSco
 
 /** Mottaker av overtredelser. MÅ ikke kaste inn i det legitime kallet: `RetrievalGuard` fanger alle feil og logger kun en kode. */
 export interface RetrievalViolationSink {
-  report(scope: RetrievalScope, violations: readonly RetrievalViolation[]): void | Promise<void>;
+  report(scope: RetrievalScope, violations: readonly RetrievalViolation[], meta?: RetrievalReportMeta): void | Promise<void>;
 }
 
-function summarize(violations: readonly RetrievalViolation[]): { count: number; reasons: Record<string, number>; foreign_tenant_fingerprints: string[] } {
+/**
+ * Hva slags rapport det er. `full` = brudd fra ETT kall (alle leddene samlet, enkeltradene i `violations`). `summary` = oppsummeringen som erstatter rapportene rate-grensen holdt tilbake i et vindu:
+ * ingen enkeltrader, kun tellere og årsaker (`violations` er tom).
+ */
+export interface RetrievalReportMeta {
+  kind: "full" | "summary";
+  /** Kun `summary`: antall rapporter som ble holdt tilbake, antall overtredelser i dem, årsakene og vinduslengden. */
+  suppressed_reports?: number;
+  suppressed_violations?: number;
+  suppressed_reasons?: Record<string, number>;
+  window_ms?: number;
+}
+
+/**
+ * Standardverdier for rapporteringen (F2): samling per kall, rate-grense per (organisasjon, inngang) per vindu og tak på utestående rapporter. Verdiene er konstanter, ikke konfigurasjon:
+ * de bestemmer hvor mye en feilkonfigurert rolle kan skrive til revisjonssporet, og skal ikke kunne slås av.
+ */
+export const RETRIEVAL_REPORT_DEFAULTS = {
+  /** Stille periode (ms) uten nye brudd for samme (organisasjon, inngang, sesjon, oppgave) før kallets rapport sendes: leddene i ett kall havner i én rapport. */
+  coalesceMs: 100,
+  /** Øvre ventetid (ms) fra første brudd i et kall til rapporten sendes, selv om nye ledd stadig kommer. */
+  maxCoalesceMs: 2_000,
+  /** Fulle rapporter per (organisasjon, inngang) per vindu; resten telles og føres som ÉN oppsummering. */
+  maxFullReportsPerWindow: 5,
+  /** Vindu (ms) for rate-grensen. */
+  windowMs: 60_000,
+  /** Tak på utestående rapporter (ikke ferdige). Overløp telles og blokkerer aldri en lesing. */
+  maxPending: 64,
+  /** Tak på antall enkeltovertredelser som holdes for ett kall (resten er telt i `violations`-telleren, ikke i rapporten). */
+  maxViolationsPerCall: 1_000,
+  /** Tak på samtidige rate-vinduer (organisasjon x inngang); utløpte vinduer ryddes først. */
+  maxWindows: 1_024
+} as const;
+
+/** `memory:MemoryRetriever.search#final` -> `memory:MemoryRetriever.search`: leddene i ett kall hører til samme inngang. */
+const baseEntry = (entry: string): string => entry.split("#")[0] as string;
+
+function summarize(violations: readonly RetrievalViolation[]): { count: number; reasons: Record<string, number>; foreign_tenant_fingerprints: string[]; legs?: string[] } {
   const reasons: Record<string, number> = {};
   const foreign = new Set<string>();
+  const legs = new Set<string>();
   for (const v of violations) {
     reasons[v.reason] = (reasons[v.reason] ?? 0) + 1;
     if (v.foreign_tenant_fingerprint !== undefined) foreign.add(v.foreign_tenant_fingerprint);
+    legs.add(v.entry);
   }
-  return { count: violations.length, reasons, foreign_tenant_fingerprints: [...foreign].sort().slice(0, 10) };
+  return { count: violations.length, reasons, foreign_tenant_fingerprints: [...foreign].sort().slice(0, 10), ...(legs.size > 1 ? { legs: [...legs].sort().slice(0, 20) } : {}) };
+}
+
+/** Tellere for en oppsummering (kun koder og tall, aldri innhold). */
+function summaryFields(meta: RetrievalReportMeta): Record<string, unknown> {
+  return {
+    suppressed_reports: meta.suppressed_reports ?? 0,
+    suppressed_violations: meta.suppressed_violations ?? 0,
+    reasons: meta.suppressed_reasons ?? {},
+    ...(meta.window_ms !== undefined ? { window_ms: meta.window_ms } : {})
+  };
 }
 
 /** Strukturert feillogg (kun koder, tellere og fingeravtrykk - aldri innhold). */
 export const consoleViolationSink: RetrievalViolationSink = {
-  report(scope, violations) {
+  report(scope, violations, meta) {
+    const summary = meta?.kind === "summary";
     console.error(
       JSON.stringify({
-        msg: "retrieval_isolation_violation",
+        msg: summary ? "retrieval_isolation_violation_summary" : "retrieval_isolation_violation",
         entry: scope.entry,
         tenant_id: scope.tenantId,
         ...(scope.sessionId !== undefined ? { session_id: scope.sessionId } : {}),
         ...(scope.taskId !== undefined ? { task_id: scope.taskId } : {}),
-        ...summarize(violations)
+        ...(summary ? summaryFields(meta as RetrievalReportMeta) : summarize(violations))
       })
     );
   }
@@ -152,8 +202,9 @@ export const consoleViolationSink: RetrievalViolationSink = {
  */
 export function createAuditViolationSink(pool: pg.Pool): RetrievalViolationSink {
   return {
-    async report(scope, violations) {
+    async report(scope, violations, meta) {
       if (typeof scope.tenantId !== "string" || scope.tenantId.length === 0) return; // ingen tenant å skrive revisjon for: konsollsinken har allerede varslet
+      const summary = meta?.kind === "summary";
       await withTenantTransaction(pool, scope.tenantId, async (client) => {
         await writeAudit(
           client,
@@ -161,9 +212,9 @@ export function createAuditViolationSink(pool: pg.Pool): RetrievalViolationSink 
           {
             type: "retrieval_isolation_violation",
             decision: "DENY",
-            reason: "rows_dropped_before_return",
+            reason: summary ? "report_rate_limited_summary" : "rows_dropped_before_return",
             ...(scope.taskId !== undefined ? { task_id: scope.taskId } : {}),
-            payload: { entry: scope.entry, ...summarize(violations) }
+            payload: { entry: scope.entry, ...(summary ? { summary: true, count: meta?.suppressed_violations ?? 0, ...summaryFields(meta as RetrievalReportMeta) } : summarize(violations)) }
           }
         );
       });
@@ -173,50 +224,203 @@ export function createAuditViolationSink(pool: pg.Pool): RetrievalViolationSink 
 
 export interface RetrievalGuardOptions {
   sink?: RetrievalViolationSink;
+  /** Stille periode (ms) før et kalls samlede rapport sendes. Standard `RETRIEVAL_REPORT_DEFAULTS.coalesceMs`. */
+  coalesceMs?: number;
+  /** Øvre ventetid (ms) fra første brudd i et kall. */
+  maxCoalesceMs?: number;
+  /** Fulle rapporter per (organisasjon, inngang) per vindu (resten føres som én oppsummering). */
+  maxFullReportsPerWindow?: number;
+  /** Vindu (ms) for rate-grensen. */
+  windowMs?: number;
+  /** Tak på utestående rapporter; overløp telles (`overflowed`) og blokkerer aldri en lesing. */
+  maxPending?: number;
+  /** Klokke (ms) for vinduene; tester setter den. Standard `Date.now`. */
+  now?: () => number;
 }
 
+/** Brudd samlet for ÉTT kall (alle ledd) til rapporten sendes. */
+interface CallBucket {
+  scope: RetrievalScope;
+  violations: RetrievalViolation[];
+  firstAt: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+/** Rate-vindu for én (organisasjon, inngang). */
+interface ReportWindow {
+  start: number;
+  full: number;
+  suppressedReports: number;
+  suppressedViolations: number;
+  reasons: Record<string, number>;
+  scope: RetrievalScope;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+const NUL = String.fromCharCode(0);
+
 /**
- * Tjenestenes inngang: `admit(rows, scope)` returnerer KUN de beviselig tilhørende radene og rapporterer resten (sinken kalles uten å vente; `drain()` venter på alle
- * utestående rapporter og brukes av tester og ved nedstenging). Rapporteringen er best-effort: feiler sinken, logges kun en kode, og de fjernede radene er uansett borte.
+ * Tjenestenes inngang: `admit(rows, scope)` returnerer KUN de beviselig tilhørende radene og rapporterer resten. Rapporteringen er best-effort og strupet (F2):
+ *  1. SAMLING PER KALL: brudd fra leddene i ett kall (samme organisasjon, inngang uten `#ledd`, sesjon og oppgave) holdes til kallet er stille (`coalesceMs`) eller `flushCalls()`/`drain()`, og sendes som ÉN rapport.
+ *  2. RATE-GRENSE: per (organisasjon, inngang) per vindu føres de første `maxFullReportsPerWindow` rapportene fullt ut (det FØRSTE bruddet i et vindu alltid); resten telles og føres som ÉN oppsummering
+ *     når vinduet utløper (eller ved `drain()`), uten enkeltrader.
+ *  3. TAK: høyst `maxPending` utestående rapporter; overløp telles (`overflowed`) og logges som en kode. Ingenting av dette endrer svaret eller blokkerer en lesing.
+ * `drain()` sender alt som holdes tilbake og venter på alle utestående rapporter (tester og nedstenging). Feiler sinken, logges kun en kode, og de fjernede radene er uansett borte.
  */
 export class RetrievalGuard {
   private readonly sink: RetrievalViolationSink;
   private readonly pending = new Set<Promise<void>>();
+  private readonly buckets = new Map<string, CallBucket>();
+  private readonly windows = new Map<string, ReportWindow>();
+  private readonly coalesceMs: number;
+  private readonly maxCoalesceMs: number;
+  private readonly maxFull: number;
+  private readonly windowMs: number;
+  private readonly maxPending: number;
+  private readonly now: () => number;
   private violationTotal = 0;
+  private overflowTotal = 0;
+  private overflowLogged = false;
 
   constructor(options: RetrievalGuardOptions = {}) {
     this.sink = options.sink ?? consoleViolationSink;
+    this.coalesceMs = options.coalesceMs ?? RETRIEVAL_REPORT_DEFAULTS.coalesceMs;
+    this.maxCoalesceMs = options.maxCoalesceMs ?? RETRIEVAL_REPORT_DEFAULTS.maxCoalesceMs;
+    this.maxFull = options.maxFullReportsPerWindow ?? RETRIEVAL_REPORT_DEFAULTS.maxFullReportsPerWindow;
+    this.windowMs = options.windowMs ?? RETRIEVAL_REPORT_DEFAULTS.windowMs;
+    this.maxPending = options.maxPending ?? RETRIEVAL_REPORT_DEFAULTS.maxPending;
+    this.now = options.now ?? Date.now;
   }
 
   /** Standardvakten for en tjeneste med en Pool: konsoll + revisjonsrad. */
   static forPool(pool: pg.Pool): RetrievalGuard {
     const audit = createAuditViolationSink(pool);
-    return new RetrievalGuard({ sink: { report: async (scope, violations) => { consoleViolationSink.report(scope, violations); await audit.report(scope, violations); } } });
+    return new RetrievalGuard({ sink: { report: async (scope, violations, meta) => { consoleViolationSink.report(scope, violations, meta); await audit.report(scope, violations, meta); } } });
   }
 
-  /** Antall rader som til nå er fjernet av denne vakten (tester/diagnostikk). */
+  /** Antall rader som til nå er fjernet av denne vakten (tester/diagnostikk). Teller ALT, også det rate-grensen og taket holder tilbake fra rapportene. */
   get violations(): number {
     return this.violationTotal;
+  }
+
+  /** Antall rapporter som ikke ble startet fordi taket på utestående rapporter var nådd. */
+  get overflowed(): number {
+    return this.overflowTotal;
   }
 
   admit<T>(rows: readonly T[], scope: RetrievalScope, accessors: RowAccessors<T> = {}): T[] {
     const checked = validateRetrievedRows(rows, scope, accessors);
     if (checked.violations.length > 0) {
       this.violationTotal += checked.violations.length;
-      this.track(scope, checked.violations);
+      this.collect(scope, checked.violations);
     }
     return checked.admitted;
   }
 
-  /** Venter på alle utestående rapporter (kaster aldri). */
-  async drain(): Promise<void> {
-    while (this.pending.size > 0) await Promise.allSettled([...this.pending]);
+  /** Avslutter kallene som er samlet nå: sender hver samlet rapport med en gang (uten å vente på sinken). Tester og tjenester som vet at et kall er ferdig bruker den. */
+  flushCalls(): void {
+    for (const key of [...this.buckets.keys()]) this.releaseBucket(key);
   }
 
-  private track(scope: RetrievalScope, violations: readonly RetrievalViolation[]): void {
+  /** Sender alt som holdes tilbake (samlede kall og oppsummeringer) og venter på alle utestående rapporter (kaster aldri). */
+  async drain(): Promise<void> {
+    this.flushCalls();
+    for (const [key, w] of [...this.windows]) {
+      this.emitSummary(w);
+      if (w.timer !== undefined) clearTimeout(w.timer);
+      this.windows.delete(key);
+    }
+    while (this.pending.size > 0) await Promise.allSettled([...this.pending]);
+    this.overflowLogged = false;
+  }
+
+  private collect(scope: RetrievalScope, violations: readonly RetrievalViolation[]): void {
+    const tenantKey = [scope.tenantId, baseEntry(scope.entry), scope.sessionId ?? "", scope.taskId ?? ""].join(NUL);
+    const at = this.now();
+    let bucket = this.buckets.get(tenantKey);
+    if (bucket === undefined) {
+      bucket = { scope, violations: [], firstAt: at, timer: undefined };
+      this.buckets.set(tenantKey, bucket);
+    }
+    for (const v of violations) if (bucket.violations.length < RETRIEVAL_REPORT_DEFAULTS.maxViolationsPerCall) bucket.violations.push(v);
+    if (bucket.timer !== undefined) clearTimeout(bucket.timer);
+    // coalesceMs <= 0: ingen samling (hvert kall rapporteres med en gang); brukes av tester som vil se hvert ledd for seg.
+    if (this.coalesceMs <= 0) {
+      this.releaseBucket(tenantKey);
+      return;
+    }
+    const wait = Math.max(0, Math.min(this.coalesceMs, this.maxCoalesceMs - (at - bucket.firstAt)));
+    bucket.timer = setTimeout(() => this.releaseBucket(tenantKey), wait);
+    bucket.timer.unref?.();
+  }
+
+  private releaseBucket(tenantKey: string): void {
+    const bucket = this.buckets.get(tenantKey);
+    if (bucket === undefined) return;
+    this.buckets.delete(tenantKey);
+    if (bucket.timer !== undefined) clearTimeout(bucket.timer);
+    const tenantWindowKey = [bucket.scope.tenantId, baseEntry(bucket.scope.entry)].join(NUL);
+    const at = this.now();
+    let w = this.windows.get(tenantWindowKey);
+    if (w !== undefined && at - w.start >= this.windowMs) {
+      this.endWindow(tenantWindowKey, w);
+      w = undefined;
+    }
+    if (w === undefined) {
+      if (this.windows.size >= RETRIEVAL_REPORT_DEFAULTS.maxWindows) this.evictExpiredWindows(at);
+      w = { start: at, full: 0, suppressedReports: 0, suppressedViolations: 0, reasons: {}, scope: bucket.scope, timer: undefined };
+      const created = w;
+      created.timer = setTimeout(() => {
+        if (this.windows.get(tenantWindowKey) === created) this.endWindow(tenantWindowKey, created);
+      }, this.windowMs);
+      created.timer.unref?.();
+      this.windows.set(tenantWindowKey, created);
+    }
+    if (w.full < this.maxFull) {
+      w.full += 1;
+      this.dispatch(bucket.scope, bucket.violations, { kind: "full" });
+    } else {
+      w.suppressedReports += 1;
+      w.suppressedViolations += bucket.violations.length;
+      w.scope = bucket.scope;
+      for (const v of bucket.violations) w.reasons[v.reason] = (w.reasons[v.reason] ?? 0) + 1;
+    }
+  }
+
+  private endWindow(wkey: string, w: ReportWindow): void {
+    if (w.timer !== undefined) clearTimeout(w.timer);
+    this.windows.delete(wkey);
+    this.emitSummary(w);
+  }
+
+  private evictExpiredWindows(at: number): void {
+    for (const [key, w] of [...this.windows]) if (at - w.start >= this.windowMs) this.endWindow(key, w);
+  }
+
+  /** Sender ÉN oppsummering for det som ble holdt tilbake i vinduet (og nullstiller tellerne). Ingenting å sende = ingenting sendt. */
+  private emitSummary(w: ReportWindow): void {
+    if (w.suppressedReports === 0) return;
+    const meta: RetrievalReportMeta = {
+      kind: "summary", suppressed_reports: w.suppressedReports, suppressed_violations: w.suppressedViolations, suppressed_reasons: { ...w.reasons }, window_ms: this.windowMs
+    };
+    w.suppressedReports = 0;
+    w.suppressedViolations = 0;
+    w.reasons = {};
+    this.dispatch(w.scope, [], meta);
+  }
+
+  private dispatch(scope: RetrievalScope, violations: readonly RetrievalViolation[], meta: RetrievalReportMeta): void {
+    if (this.pending.size >= this.maxPending) {
+      this.overflowTotal += 1;
+      if (!this.overflowLogged) {
+        this.overflowLogged = true;
+        console.error(JSON.stringify({ msg: "retrieval_violation_report_overflow", code: "pending_cap_reached", max_pending: this.maxPending }));
+      }
+      return;
+    }
     let run: Promise<void>;
     try {
-      run = Promise.resolve(this.sink.report(scope, violations));
+      run = Promise.resolve(this.sink.report(scope, violations, meta));
     } catch {
       run = Promise.reject(new Error("sink_threw"));
     }

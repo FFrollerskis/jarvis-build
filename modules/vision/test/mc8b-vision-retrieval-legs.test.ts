@@ -44,7 +44,7 @@ function scriptedPool(handler: Handler): { pool: pg.Pool; calls: Call[] } {
 function collectingGuard(): { guard: RetrievalGuard; reports: Array<{ entry: string; violations: readonly RetrievalViolation[] }> } {
   const reports: Array<{ entry: string; violations: readonly RetrievalViolation[] }> = [];
   const sink: RetrievalViolationSink = { report: (scope, violations) => void reports.push({ entry: scope.entry, violations }) };
-  return { guard: new RetrievalGuard({ sink }), reports };
+  return { guard: new RetrievalGuard({ sink, coalesceMs: 0 }), reports };
 }
 
 afterEach(() => vi.restoreAllMocks());

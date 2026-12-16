@@ -268,7 +268,7 @@ describe("STANDARDKOBLING (F1): tjenesten bygget UTEN guard-valg på en superuse
       for (const r of results) expect(owned[from]?.has(r.knowledge_document_id), r.knowledge_document_id).toBe(true);
       expect(textOfSearch(results)).not.toContain(TOKEN[to] as string);
       const rows = await waitForViolationRows(admin, from, before);
-      expect(rows.length).toBeGreaterThanOrEqual(1);
+      expect(rows.length).toBe(1); // ÉN revisjonsrad for ÉTT søk (F2)
       for (const row of rows) {
         expect(row.decision).toBe("DENY");
         expect(String(row.payload["entry"])).toMatch(/^knowledge:/);

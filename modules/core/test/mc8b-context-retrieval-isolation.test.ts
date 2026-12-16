@@ -205,7 +205,7 @@ describe("skriptet pool: rader uten tenant og fra en annen tenant fjernes, de eg
   function collecting(): { guard: RetrievalGuard; reports: Array<{ entry: string; violations: readonly RetrievalViolation[] }> } {
     const reports: Array<{ entry: string; violations: readonly RetrievalViolation[] }> = [];
     const sink: RetrievalViolationSink = { report: (scope, violations) => void reports.push({ entry: scope.entry, violations }) };
-    return { guard: new RetrievalGuard({ sink }), reports };
+    return { guard: new RetrievalGuard({ sink, coalesceMs: 0 }), reports };
   }
   const msg = (id: string, tenant: string | undefined) => ({ message_id: id, tenant_id: tenant, role: "user", content: id, created_at: new Date(0), restricted: false });
 
