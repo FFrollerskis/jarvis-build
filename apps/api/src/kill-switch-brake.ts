@@ -261,12 +261,13 @@ const lastSkipLog = new Map<string, number>();
 
 /**
  * Planlagt KJØRING (daglig sveip, intervall, engangskick) med effekt utenfor databasen: kjører `run` KUN når bremsen er av. På/ulesbar: `run` kalles ikke, kallet fullfører normalt (en bevisst pause er ikke en feil og gir ikke
- * nytt forsøk, jf. `sweep_skipped_owner_pause`), og én logglinje navngir jobben og årsaken. `logEveryMs` demper loggen for hyppige intervaller (første hopp logges alltid). Feil fra `run` forplanter seg uendret.
+ * nytt forsøk, jf. `sweep_skipped_owner_pause`), og én logglinje navngir jobben og årsaken. `logEveryMs` demper loggen for hyppige intervaller (første hopp logges alltid; en kjøring som faktisk kjører nullstiller demperen, så en ny pause logges på nytt). Feil fra `run` forplanter seg uendret.
  * Svaret sier om jobben KJØRTE (`true`) eller ble hoppet over (`false`): en daglig sveip som ble hoppet over skal ikke se ut som en vanlig fullføring (`skippedUnlessRan`, `DailyScheduler.start`). Intervall- og kick-jobbene ignorerer svaret.
  */
 export async function underBrake(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number; readTimeoutMs?: number } = {}): Promise<boolean> {
   const state = await readBrakeState(brake, options.readTimeoutMs);
   if (state === "off") {
+    lastSkipLog.delete(job); // en jobb som kjører avslutter pausen: en NY pause innenfor demperens vindu skal logges på nytt, ikke ties
     await run();
     return true;
   }

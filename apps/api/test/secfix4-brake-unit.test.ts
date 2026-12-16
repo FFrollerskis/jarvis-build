@@ -393,24 +393,67 @@ describe("SECFIX4 underBrake: planlagte kjøringer", () => {
     let active = false;
     const killSwitch: BrakeReader = { isActiveDurable: async () => active };
     const trace: string[] = [];
+    const answers: boolean[] = [];
     for (const next of [false, true, false]) {
       active = next;
-      await underBrake(killSwitch, "t-seq", async () => { trace.push("kjørte"); });
+      answers.push(await underBrake(killSwitch, "t-seq", async () => { trace.push("kjørte"); }));
       if (next) trace.push("hoppet");
     }
     expect(trace).toEqual(["kjørte", "hoppet", "kjørte"]);
+    expect(answers).toEqual([true, false, true]);
   });
 
   it("logglinjen kan dempes for hyppige jobber (logEveryMs): første hopp logges, senere hopp innenfor vinduet ikke, og etter vinduet logges det igjen; uten vindu logges hvert hopp", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     const on = reader("on");
-    for (let i = 0; i < 3; i += 1) await underBrake(on, "t-throttled", async () => undefined, { logEveryMs: 60_000 });
+    const answers: boolean[] = [];
+    for (let i = 0; i < 3; i += 1) answers.push(await underBrake(on, "t-throttled", async () => undefined, { logEveryMs: 60_000 }));
     expect(logged().filter((l) => l["job"] === "t-throttled")).toHaveLength(1);
+    expect(answers, "også de dempede hoppene svarer «hoppet» (false)").toEqual([false, false, false]);
     vi.setSystemTime(new Date("2026-01-01T00:01:01Z"));
-    await underBrake(on, "t-throttled", async () => undefined, { logEveryMs: 60_000 });
+    answers.push(await underBrake(on, "t-throttled", async () => undefined, { logEveryMs: 60_000 }));
     expect(logged().filter((l) => l["job"] === "t-throttled")).toHaveLength(2);
-    for (let i = 0; i < 3; i += 1) await underBrake(on, "t-always", async () => undefined);
+    for (let i = 0; i < 3; i += 1) answers.push(await underBrake(on, "t-always", async () => undefined));
     expect(logged().filter((l) => l["job"] === "t-always")).toHaveLength(3);
+    expect(answers).toEqual([false, false, false, false, false, false, false]);
+  });
+
+  it("F6: demperen nullstilles når jobben faktisk kjører (en NY pause logges selv innenfor vinduet), to hopp rett etter hverandre gir én linje, og vinduets grense er eksakt", async () => {
+    vi.useFakeTimers();
+    const T0 = Date.parse("2026-01-01T00:00:00Z");
+    const WINDOW = 900_000; // samme vindu som executive-drain
+    vi.setSystemTime(T0);
+    let active = true;
+    let ran = 0;
+    const killSwitch: BrakeReader = { isActiveDurable: async () => active };
+    const job = "t-f6-window";
+    const call = () => underBrake(killSwitch, job, async () => { ran += 1; }, { logEveryMs: WINDOW });
+    const lines = () => logged().filter((l) => l["job"] === job).length;
+
+    await call(); // PÅ: første hopp logges
+    vi.setSystemTime(T0 + 2_000);
+    await call(); // PÅ igjen rett etter: dempet
+    expect(lines()).toBe(1);
+
+    active = false;
+    vi.setSystemTime(T0 + 4_000);
+    await expect(call()).resolves.toBe(true); // AV: jobben kjører
+    expect(ran).toBe(1);
+
+    active = true;
+    vi.setSystemTime(T0 + 6_000);
+    await call(); // PÅ igjen, fortsatt innenfor 15 minutter fra første logglinje: den nye pausen logges likevel
+    expect(lines()).toBe(2);
+    await call(); // og to hopp rett etter hverandre gir fortsatt bare én linje
+    expect(lines()).toBe(2);
+
+    vi.setSystemTime(T0 + 6_000 + WINDOW - 1);
+    await call(); // ett millisekund før vinduet er over: dempet
+    expect(lines()).toBe(2);
+    vi.setSystemTime(T0 + 6_000 + WINDOW);
+    await call(); // nøyaktig ett vindu etter siste logglinje: logges
+    expect(lines()).toBe(3);
+    expect(ran).toBe(1);
   });
 });
