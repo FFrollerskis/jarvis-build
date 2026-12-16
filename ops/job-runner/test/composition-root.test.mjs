@@ -1,4 +1,6 @@
 import { statSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHarness } from "./support/harness.mjs";
 
@@ -10,6 +12,7 @@ import { createHarness } from "./support/harness.mjs";
  *
  *  - F1: vaktfilens standard-eier (root) kommer fra `lib/netguard.mjs`, men roten bestemmer om en override sendes videre. Testharnessen sender ALLTID
  *    `guardOwnerUid` (= egen uid), så ingen annen test kjører roten uten den. Her kjøres roten UTEN override, slik produksjonsstien (`main`) gjør.
+ *  - F2: `DockerClient` får `registry` og `scrub` fra roten. Docker-detaljene (stderr fra daemonen) skal være maskert og uten interne stier ut av API-et.
  *
  * `node:fs/promises` er her delvis falsket: for de to vaktstiene (og BARE dem) rapporterer `lstat` og `fstat` en annen EIER-uid enn disken har, slik at roten kan
  * testes mot «root-eid» uten at testprosessen er root (en vanlig bruker kan ikke chown-e til root). Alt annet (stier, modus, innhold, alle andre filer) går
@@ -41,6 +44,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     }
   };
 });
+
+/** Falsk hemmelighet, satt sammen under kjøring (ikke leverandørformet). */
+const SECRET = ["fake", "token", "for", "test", "9z8y7x"].join("-");
+/** Installasjonskatalogen slik roten regner den ut (`resolve(new URL("../../", server.mjs))`); denne filen ligger én katalog dypere. */
+const INSTALL_ROOT = resolve(fileURLToPath(new URL("../../../", import.meta.url)));
+const cp = (n) => String.fromCodePoint(n);
 
 let harnesses = [];
 afterEach(async () => {
@@ -114,5 +123,56 @@ describe("F1 (MEDIUM-1b): standard-eieren av vaktfilen er root i den ekte kompos
   it("kontroll: testharnessens egen `guardOwnerUid` (kun via testOverrides) er det som gir 201 for en vanlig bruker, og konfigfilen har ingen nøkkel som kan sette eieren", async () => {
     await expectCreated(await harness());
     await expect(createHarness({ runner: { network_guard_owner_uid: 0 } })).rejects.toThrow();
+  });
+});
+
+describe("F2 (MEDIUM-1a): docker-detaljstien gjennom den ekte komposisjonsroten (registeret og stiskjulingen er koblet til DockerClient)", () => {
+  const failedCreate = (stderr) => ({ status: 1, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.from(stderr), timedOut: false, truncated: false, cancelled: false });
+
+  /**
+   * Tjenesten med en `dockerExec`-wrapper rundt `h.fake.exec`: `docker create` svarer med status 1 og en gitt stderr, alt annet går til den vanlige fake-dockeren.
+   * Hemmeligheten registreres i tjenestens EGET register (`h.registry`, samme som roten gir DockerClient).
+   */
+  const harnessWithFailingCreate = async (stderrFor) => {
+    let h;
+    const dockerExec = async (args, opts) => (args[0] === "create" ? failedCreate(stderrFor(h)) : h.fake.exec(args, opts));
+    h = await harness({ autoStart: false, dockerExec });
+    h.registry.add(SECRET);
+    await h.service.start();
+    return h;
+  };
+
+  it("create feiler med en registrert hemmelighet og interne stier i stderr: 502 container_create_failed, og detail har verken hemmeligheten, jobbkatalogen eller installasjonskatalogen", async () => {
+    const h = await harnessWithFailingCreate((self) => `Error response from daemon: ${SECRET} invalid mount ${self.baseDir}/job-x/work and ${INSTALL_ROOT}/ops/job-runner/lib/docker.mjs`);
+    const r = await createJob(h);
+    expect(r.status, r.text).toBe(502);
+    expect(r.json.error).toBe("container_create_failed");
+    const detail = String(r.json.detail);
+    expect(detail, "hemmeligheten er maskert (registeret er koblet til DockerClient i roten)").not.toContain(SECRET);
+    expect(detail).toContain("Error response from daemon: [REDACTED] invalid mount");
+    expect(detail, "jobbkatalogen er skjult (scrub er koblet til DockerClient i roten)").not.toContain(h.baseDir);
+    expect(detail).toContain("<jobs>/job-x/work");
+    expect(detail, "installasjonskatalogen er skjult").not.toContain(INSTALL_ROOT);
+    expect(detail).toContain("<runner>/ops/job-runner/lib/docker.mjs");
+    // hele svaret og loggen er rene, ikke bare feltet
+    expect(r.text).not.toContain(SECRET);
+    expect(h.logLines.join("\n")).not.toContain(SECRET);
+  });
+
+  it("samme vei for en hemmelighet delt av et usynlig tegn (kontrolltegn, nullbredde): limt sammen og maskert gjennom roten", async () => {
+    for (const ch of [cp(0x01), cp(0x200b)]) {
+      const h = await harnessWithFailingCreate(() => `Error: ${SECRET.slice(0, 8)}${ch}${SECRET.slice(8)} avvist`);
+      const r = await createJob(h);
+      expect(r.status, r.text).toBe(502);
+      expect(r.json.detail, `U+${ch.codePointAt(0)?.toString(16).toUpperCase()}`).toBe("Error: [REDACTED] avvist");
+    }
+  });
+
+  it("detail er kuttet til 200 tegn også gjennom roten, og en hemmelighet som krysser kuttet etterlater ingen prefiks", async () => {
+    const h = await harnessWithFailingCreate(() => `${"A".repeat(195)}${SECRET}`);
+    const r = await createJob(h);
+    expect(r.status, r.text).toBe(502);
+    expect(r.json.detail).toBe(`${"A".repeat(195)}[REDA`);
+    expect(Array.from(String(r.json.detail))).toHaveLength(200);
   });
 });
