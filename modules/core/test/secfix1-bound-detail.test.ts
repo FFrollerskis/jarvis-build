@@ -76,7 +76,7 @@ describe("describeBoundCall: mottaker, mål og beløp først, deretter ALLE øvr
   });
 
   it("usynlige/styrende tegn (bidi, nullbredde, tag-tegn, kontrolltegn), i verdi OG nøkkel, AVVISES", () => {
-    for (const bad of [cpt(0x202e), cpt(0x200b), cpt(0x2066), cpt(0xe0041), "\u0000", "\u001b"]) {
+    for (const bad of [cpt(0x202e), cpt(0x200b), cpt(0x2066), cpt(0xe0041), cpt(0x0), cpt(0x1b)]) {
       expect(describeBoundCall({ body: `a${bad}b` }), JSON.stringify(bad)).toEqual({ ok: false, reason: "hidden_characters" });
       expect(describeBoundCall({ [`k${bad}`]: "x" }), JSON.stringify(bad)).toEqual({ ok: false, reason: "hidden_characters" });
     }
