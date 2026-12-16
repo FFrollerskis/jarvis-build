@@ -30,6 +30,17 @@ function coverageRows(): Row[] {
 const ROWS = coverageRows();
 const MANIFEST = Object.entries(CLASS_C_COVERAGE);
 
+/** De åtte fra AUTH2a (§5 og §7 her), og de 17 som WP-AUTH2b flyttet fra `sibling_of_covered` til `covered` (kun §7 her, full tabell i AUTH2B-runbooken). */
+const AUTH2A_COVERED = [
+  "business.update_lead_status", "drive.create_file", "drive.move", "drive.rename", "drive.trash", "drive.update_content", "github.create_pr", "growth.set_campaign_status"
+];
+const AUTH2B_COVERED = [
+  "business.close_lead", "business.close_opportunity", "business.defer_open_loop", "business.delete_lead", "business.delete_opportunity", "business.resolve_open_loop",
+  "business.update_opportunity_stage", "comms.contacts_create", "comms.contacts_update", "comms.edit_message", "contract.set_status", "drive.create_folder",
+  "growth.conclude_experiment", "growth.set_experiment_status", "operations.escalate_task", "operations.set_status", "product.set_status"
+];
+const AUTH2B_RUNBOOK = readFileSync(join(ROOT, "docs/runbooks/WPAUTH2B_CLASS_C_ADAPTERS.md"), "utf8");
+
 function lineOf(relativeToModules: string, line: number): string {
   const path = join(ROOT, "modules", relativeToModules);
   expect(existsSync(path), `${relativeToModules} finnes ikke`).toBe(true);
@@ -93,9 +104,7 @@ describe("runbooken er sannhetstro mot dekningsmanifestet (CLASS_C_COVERAGE)", (
 
   it("hver testfil i tabellen finnes, og hver dekket handling har sin adaptertest", () => {
     const covered = ROWS.filter((r) => r.status === "covered");
-    expect(covered.map((r) => r.key).sort()).toEqual([
-      "business.update_lead_status", "drive.create_file", "drive.move", "drive.rename", "drive.trash", "drive.update_content", "github.create_pr", "growth.set_campaign_status"
-    ]);
+    expect(covered.map((r) => r.key).sort()).toEqual([...AUTH2A_COVERED, ...AUTH2B_COVERED].sort());
     for (const row of ROWS) {
       const tests = [...row.tests.matchAll(/`([A-Za-z0-9_./-]+\.test\.ts)`/g)].map((m) => m[1]!);
       expect(tests.length, `${row.key}: ingen testreferanse`).toBeGreaterThanOrEqual(1);
@@ -104,9 +113,13 @@ describe("runbooken er sannhetstro mot dekningsmanifestet (CLASS_C_COVERAGE)", (
     }
   });
 
-  it("de åtte dekkede handlingene står også i adaptertabellen (§5), og runbooken nevner flagget, modusene og at alt er NOT VERIFIED", () => {
-    for (const row of ROWS.filter((r) => r.status === "covered")) {
-      expect(RUNBOOK.split(`| \`${row.key}\` |`).length - 1, `${row.key}: skal stå i både §5 og §7`).toBe(2);
+  it("de åtte AUTH2a-handlingene står også i adaptertabellen (§5), AUTH2b-handlingene kun i §7 og i AUTH2B-runbooken, og runbooken nevner flagget, modusene og at alt er NOT VERIFIED", () => {
+    for (const key of AUTH2A_COVERED) {
+      expect(RUNBOOK.split(`| \`${key}\` |`).length - 1, `${key}: skal stå i både §5 og §7`).toBe(2);
+    }
+    for (const key of AUTH2B_COVERED) {
+      expect(RUNBOOK.split(`| \`${key}\` |`).length - 1, `${key}: AUTH2b-handlingen står kun i §7 her`).toBe(1);
+      expect(AUTH2B_RUNBOOK, `${key}: mangler i AUTH2B-runbooken`).toContain(`| \`${key}\` |`);
     }
     for (const word of ["JARVIS_CLASS_C_PIPELINE", "observe", "enforce", "NOT VERIFIED", "DORMANT", "Rollback", "owner_override", "unobservable"]) expect(RUNBOOK, word).toContain(word);
     expect(RUNBOOK, "uoppløste plassholdere").not.toMatch(/@@[A-Z_]+@@/);

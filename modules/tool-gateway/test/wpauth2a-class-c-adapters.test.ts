@@ -368,8 +368,8 @@ describe("C: ingen hemmeligheter i bevisene, og alle fire status-/replay-egenska
     expect(drive.requests.length).toBe(seen);
   });
 
-  it("adapterne dekker nøyaktig de åtte første handlingene (tool-gateway eier seks; vekst og forretning legges til av sine moduler)", () => {
-    expect(defaultClassCAdapters().map((a: ClassCAdapter) => a.key).sort()).toEqual(["drive.create_file", "drive.move", "drive.rename", "drive.trash", "drive.update_content", "github.create_pr"]);
+  it("adapterne dekker nøyaktig de forventede handlingene (tool-gateway eier de seks fra AUTH2a pluss `drive.create_folder` fra AUTH2b; domenemodulene legger til sine egne)", () => {
+    expect(defaultClassCAdapters().map((a: ClassCAdapter) => a.key).sort()).toEqual(["drive.create_file", "drive.create_folder", "drive.move", "drive.rename", "drive.trash", "drive.update_content", "github.create_pr"]);
   });
 
   it("alle adaptere peker på en handling som faktisk er klasse C i produksjonsregisteret", () => {

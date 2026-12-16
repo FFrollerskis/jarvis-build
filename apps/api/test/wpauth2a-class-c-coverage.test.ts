@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { agreementsClassCAdapters } from "@jarvis/agreements";
 import { businessClassCAdapters } from "@jarvis/business";
+import { commsClassCAdapters } from "@jarvis/comms";
 import { growthClassCAdapters } from "@jarvis/growth";
+import { operationsClassCAdapters } from "@jarvis/operations";
+import { productClassCAdapters } from "@jarvis/product";
 import {
   CLASS_C_COVERAGE,
   CLASS_C_OWNER_OVERRIDE_ACTIONS,
@@ -17,14 +21,18 @@ import { productionClassCUniverse } from "./support/class-c-universe.ts";
 /**
  * WP-AUTH2a (K5/K6): VAKT som tvinger hver klasse C-handling til å ta stilling til dekning (mønster: `part3-tool-manifest.test.ts`). Universet er HELE produksjonsregisteret med alle flaggstyrte sett PÅ
  * (`support/class-c-universe.ts`). En ny klasse C-handling uten oppføring i `CLASS_C_COVERAGE` feller denne testen; det samme gjør en adapter uten stilling, en foreldet oppføring og en utsatt handling uten begrunnelse.
- * AUTH2a-taket er ÅTTE dekkede handlinger (WP-AUTH2b hever det bevisst ved å endre `AUTH2A_COVERED_CAP` med en beslutning).
+ * AUTH2a-taket var ÅTTE dekkede handlinger; WP-AUTH2b hevet det bevisst (de 17 `sibling_of_covered`, se `docs/runbooks/WPAUTH2B_CLASS_C_ADAPTERS.md`) ved å endre `COVERED_CAP`. En ny økning er en ny bevisst beslutning.
  */
-const AUTH2A_COVERED_CAP = 8;
+const AUTH2A_COVERED = 8;
+const COVERED_CAP = 25;
 
 const defs = productionClassCUniverse();
 const classC = defs.filter((d) => d.capability_class === "C");
 const key = (d: Pick<ToolDefinition, "tool_id" | "action">): string => `${d.tool_id}.${d.action}`;
-const allAdapterKeys = [...defaultClassCAdapters(), ...growthClassCAdapters(), ...businessClassCAdapters()].map((a) => a.key);
+const allAdapterKeys = [
+  ...defaultClassCAdapters(), ...growthClassCAdapters(), ...businessClassCAdapters(),
+  ...operationsClassCAdapters(), ...productClassCAdapters(), ...agreementsClassCAdapters(), ...commsClassCAdapters()
+].map((a) => a.key);
 
 describe("A: hver klasse C-handling i produksjonsregisteret har en stilling", () => {
   it("universet er stort nok til å være ekte (alle flaggstyrte sett er med), og klasse C-listen er den vakten ser", () => {
@@ -44,21 +52,27 @@ describe("A: hver klasse C-handling i produksjonsregisteret har en stilling", ()
     expect(Object.keys(CLASS_C_COVERAGE).sort()).toEqual(classC.map(key).sort());
   });
 
-  it("fordelingen er pinnet (en endring er en bevisst beslutning): 8 dekket, 16 egen kjede, 21 eierens kontrollhandlinger (19 + de to `revoke_all_devices` fra WP-MC4a), resten utsatt", () => {
+  it("fordelingen er pinnet (en endring er en bevisst beslutning): 25 dekket (8 fra AUTH2a + 17 fra AUTH2b), 16 egen kjede, 21 eierens kontrollhandlinger (19 + de to `revoke_all_devices` fra WP-MC4a), resten utsatt", () => {
     const by = (status: string) => Object.values(CLASS_C_COVERAGE).filter((e) => e.status === status).length;
-    expect({ covered: by("covered"), existing_chain: by("existing_chain"), owner_override: by("owner_override"), deferred: by("deferred") }).toEqual({ covered: 8, existing_chain: 16, owner_override: 21, deferred: 66 });
-    expect(by("covered")).toBeLessThanOrEqual(AUTH2A_COVERED_CAP);
+    expect({ covered: by("covered"), existing_chain: by("existing_chain"), owner_override: by("owner_override"), deferred: by("deferred") }).toEqual({ covered: 25, existing_chain: 16, owner_override: 21, deferred: 49 });
+    expect(by("covered")).toBeLessThanOrEqual(COVERED_CAP);
+    expect(by("covered")).toBeGreaterThan(AUTH2A_COVERED);
   });
 });
 
-describe("B: de åtte dekkede handlingene er nøyaktig adapterne som kobles inn", () => {
+describe("B: de dekkede handlingene er nøyaktig adapterne som kobles inn", () => {
   const covered = Object.entries(CLASS_C_COVERAGE).filter(([, e]) => e.status === "covered").map(([k]) => k).sort();
   it("tabellen og adapterne er samme sett, og produksjonskoblingen (api/worker) registrerer dem alle", () => {
     expect(covered).toEqual([...allAdapterKeys].sort());
     expect(createClassCWiring({ JARVIS_CLASS_C_PIPELINE: "enforce" }).options.classCPipeline?.adapterKeys()).toEqual(covered);
     expect(covered).toEqual([
-      "business.update_lead_status", "drive.create_file", "drive.move", "drive.rename", "drive.trash", "drive.update_content", "github.create_pr", "growth.set_campaign_status"
-    ]);
+      // AUTH2a (8)
+      "business.update_lead_status", "drive.create_file", "drive.move", "drive.rename", "drive.trash", "drive.update_content", "github.create_pr", "growth.set_campaign_status",
+      // AUTH2b del 1 (17, tidligere `sibling_of_covered`)
+      "business.close_lead", "business.close_opportunity", "business.defer_open_loop", "business.delete_lead", "business.delete_opportunity", "business.resolve_open_loop", "business.update_opportunity_stage",
+      "comms.contacts_create", "comms.contacts_update", "comms.edit_message", "contract.set_status", "drive.create_folder",
+      "growth.conclude_experiment", "growth.set_experiment_status", "operations.escalate_task", "operations.set_status", "product.set_status"
+    ].sort());
   });
   it("hver dekket handling er klasse C i registeret", () => {
     for (const k of covered) expect(classC.map(key), k).toContain(k);
@@ -102,9 +116,10 @@ describe("D: handlinger med egen kjede har den fortsatt (ingen stille forvitring
 describe("E: utsatte handlinger er begrunnet (kategori + konkret tekst), aldri tomme", () => {
   const deferred = Object.entries(CLASS_C_COVERAGE).filter(([, e]) => e.status === "deferred");
   it("hver har en kjent kategori og en begrunnelse på minst 40 tegn", () => {
-    expect(deferred.length).toBe(66);
+    expect(deferred.length).toBe(49);
     const categories = new Set(deferred.map(([, e]) => e.category));
-    expect([...categories].sort()).toEqual(["async_effect", "effect_not_observable", "finance_owner_gated", "internal_registration", "no_live_write_transport", "no_readback_action", "sibling_of_covered"]);
+    // `sibling_of_covered` er tom etter WP-AUTH2b (alle 17 er `covered`); kategorien finnes fortsatt som type, men ingen handling kan stå igjen der uten at denne testen sier fra.
+    expect([...categories].sort()).toEqual(["async_effect", "effect_not_observable", "finance_owner_gated", "internal_registration", "no_live_write_transport", "no_readback_action"]);
     for (const [k, e] of deferred) expect(e.reason.trim().length, k).toBeGreaterThanOrEqual(40);
   });
   it("de tre handlingene eieren pekte på er utsatt av DOKUMENTERTE grunner: kalender (ingen live skriving), produksjonsdeploy (uobserverbar pekeren) og cache-purge (ingen lesing av cache)", () => {
