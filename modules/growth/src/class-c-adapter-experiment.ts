@@ -5,7 +5,8 @@
  *     (første-bølgens `GrowthTransport`, tenant fra parameteren). Før: eksperimentet finnes og overgangen er lovlig (ellers `invalid_transition:<fra>_to_<til>` FØR noe reserveres). Etter: ønsket status; en oppgitt
  *     resultatoppsummering gir `has_result_summary` (selve teksten er fritekst og lagres aldri i bevis); uten oppsummering er den uendret. `started_at`/`ended_at` er tjenestens bivirkning og står i `context`.
  *   - `growth.conclude_experiment` (eksperimentregister v2, `JARVIS_GROWTH_EXPERIMENTS=on`): identiteten (tenant, memory space, aktør) kommer fra den autentiserte konteksten, ikke fra parametere, og lesingen er den EKSISTERENDE klasse A-handlingen
- *     `growth.get_experiment_report` i samme verktøy. Før: eksperimentet finnes og er åpent (`assertOpen` avviser concluded/abandoned), og en eier-valgt vinner må være en variant i eksperimentet. Etter: utfallsraden (id fra mutasjonen) finnes i
+ *     `growth.get_experiment_report` i samme verktøy. Før: eksperimentet finnes og er åpent (`assertOpen` avviser concluded/abandoned), og en eier-valgt vinner (`decided_by = owner`) må være en variant i eksperimentet; i regelmodus ignorerer
+ *     tjenesten en oppgitt vinner, så den brukes verken i preflight eller som forventning (utfallsraden sammenlignes med tjenestens kvittering; fiksrunde 1, F-3). Etter: utfallsraden (id fra mutasjonen) finnes i
  *     rapporten med det forventede verdiktet, og eksperimentstatusen er den tjenesten rapporterte (winner/no_winner gir `concluded`, abandoned gir `abandoned`, inconclusive lar status stå). Rapportens fritekst (hypotese, begrunnelse,
  *     etiketter) leses aldri inn i bevis.
  * Rollback: `set_experiment_status` setter tilbake via samme handling når tilstandsmaskinen tillater overgangen (ellers manuell prosedyre med lovlige overganger). `conclude_experiment` er MANUELL: utfallsraden er append-only og blir stående;
@@ -133,6 +134,18 @@ function statusAfter(verdict: string | null, wasStatus: JsonValue | undefined, m
   return isObj(mutation.data) && typeof mutation.data["experiment_status"] === "string" ? mutation.data["experiment_status"] : null;
 }
 
+/**
+ * Vinneren utfallsraden skal ha (fiksrunde 1, F-3). `decided_by = owner`: tjenesten bruker den oppgitte vinneren (kun for dommen `winner`, og den må være en variant). `decided_by = rule`: tjenesten IGNORERER en oppgitt vinner
+ * (`registry-service.ts`: `winnerId = evaluation.winner_variant_id`), så en oppgitt id verken skal blokkere i preflight eller være forventningen (da ble et korrekt kall falskt `mismatch`). I regelmodus sammenlignes utfallsraden i stedet
+ * med tjenestens egen kvittering (`mutation.data.outcome.winner_variant_id`, `null` = ingen vinner); mangler kvitteringen feltet, er vinneren tolerert som før.
+ */
+function winnerExpectation(p: Record<string, JsonValue>, mutation: { data: JsonValue | null }): ClassCExpectation[] {
+  if (p["decided_by"] === "owner") return typeof p["winner_variant_id"] === "string" ? [{ path: "outcome_winner", op: "equals", value: p["winner_variant_id"] }] : [];
+  const receipt = isObj(mutation.data) ? mutation.data["outcome"] : null;
+  if (!isObj(receipt) || receipt["winner_variant_id"] === undefined) return [];
+  return [{ path: "outcome_winner", op: "equals", value: stringOrNull(receipt["winner_variant_id"]) }];
+}
+
 export const growthConcludeExperimentAdapter: ClassCAdapter = {
   key: "growth.conclude_experiment",
   tolerated: ["outcome_winner"],
@@ -141,7 +154,7 @@ export const growthConcludeExperimentAdapter: ClassCAdapter = {
     !nonEmpty(p["experiment_id"]) ? "experiment_id_missing"
     : p["decided_by"] !== "owner" && p["decided_by"] !== "rule" ? "decided_by_unknown"
     : p["verdict"] !== undefined && !(VERDICTS as readonly string[]).includes(String(p["verdict"])) ? "verdict_unknown"
-    : p["winner_variant_id"] !== undefined && !nonEmpty(p["winner_variant_id"]) ? "winner_variant_id_invalid"
+    : p["decided_by"] === "owner" && p["winner_variant_id"] !== undefined && !nonEmpty(p["winner_variant_id"]) ? "winner_variant_id_invalid" // regelmodus ignorerer en oppgitt vinner (F-3), så den kan heller ikke være ugyldig
     : null,
 
   before: {
@@ -154,7 +167,8 @@ export const growthConcludeExperimentAdapter: ClassCAdapter = {
       if (CLOSED.has(status)) return { block: `experiment_closed:${status}` };
       // Registeret evaluerer ALLTID mot planen før et utfall registreres (også `abandoned`): uten plan feiler tjenesten med `experiment_plan_missing`, så kallet blokkeres her i stedet for å feile etter reservasjon.
       if (report.plan === null) return { block: "experiment_plan_missing" };
-      if (typeof p["winner_variant_id"] === "string" && !report.variants.some((v) => v["variant_id"] === p["winner_variant_id"])) return { block: "winner_not_in_experiment" };
+      // Kun eiermodus bruker den oppgitte vinneren (F-3): i regelmodus ignorerer tjenesten den, så en id utenfor eksperimentet er ingen grunn til å blokkere.
+      if (p["decided_by"] === "owner" && typeof p["winner_variant_id"] === "string" && !report.variants.some((v) => v["variant_id"] === p["winner_variant_id"])) return { block: "winner_not_in_experiment" };
       return { block: null };
     },
     snapshot(_p, reads) {
@@ -183,7 +197,7 @@ export const growthConcludeExperimentAdapter: ClassCAdapter = {
       status === null ? { path: "status", op: "unobservable", reason: "verdict_and_status_unknown" } : { path: "status", op: "equals", value: status },
       { path: "outcome_recorded", op: "equals", value: true },
       verdict === null ? { path: "outcome_verdict", op: "present" } : { path: "outcome_verdict", op: "equals", value: verdict },
-      ...(typeof p["winner_variant_id"] === "string" ? [{ path: "outcome_winner", op: "equals", value: p["winner_variant_id"] } as ClassCExpectation] : [])
+      ...winnerExpectation(p, mutation)
     ];
   },
 

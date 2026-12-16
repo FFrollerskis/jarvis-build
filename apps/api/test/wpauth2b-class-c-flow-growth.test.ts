@@ -222,6 +222,20 @@ describe("growth.conclude_experiment: enforce mot det ekte eksperimentregisteret
     expect(await lastBlock(w)).toMatchObject({ verdict: "verified", after: { state: { status: "abandoned", outcome_verdict: "abandoned" } } });
   });
 
+  it("F-3: regelmodus med en oppgitt vinner (tjenesten ignorerer den): en id utenfor eksperimentet (flyt A) og en variant evalueringen ikke kårer (flyt B) gir begge `ok` og `verified` mot det ekte registeret; raden har evalueringens vinner", async () => {
+    const r = rig("enforce");
+    const a = await newRunningExperiment();
+    const wa = await mark();
+    expect(await r.run("growth", "conclude_experiment", { experiment_id: a.experimentId, decided_by: "rule", winner_variant_id: "grw-xv-ikke-med" })).toMatchObject({ ok: true });
+    expect(await lastBlock(wa)).toMatchObject({ verdict: "verified", violations: [], after: { state: { outcome_recorded: true, outcome_winner: null } } });
+    const b = await newRunningExperiment();
+    const wb = await mark();
+    expect(await r.run("growth", "conclude_experiment", { experiment_id: b.experimentId, decided_by: "rule", winner_variant_id: b.challenger })).toMatchObject({ ok: true });
+    expect(await lastBlock(wb)).toMatchObject({ verdict: "verified", violations: [], after: { state: { outcome_recorded: true, outcome_winner: null } } });
+    // tjenestens rad: evalueringens vinner (ingen observasjoner = ingen vinner), aldri den oppgitte
+    expect((await admin.query("SELECT winner_variant_id, decided_by FROM marketing_experiment_outcomes WHERE experiment_id = $1", [b.experimentId])).rows).toEqual([{ winner_variant_id: null, decided_by: "rule" }]);
+  });
+
   it("observe: samme utfall som uten pipeline, `class_c` med `verified`; AV: ingen class_c-blokk og eksperimentet avsluttes som på main", async () => {
     const a = await newRunningExperiment();
     const w = await mark();

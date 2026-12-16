@@ -660,6 +660,45 @@ describe("growth.set_experiment_status / conclude_experiment", () => {
     const byRule = await exec("growth.conclude_experiment", { experiment_id: "exp-1", decided_by: "rule" }, { get_experiment_report: [report("running"), report("concluded", [outcome({ decided_by: "rule", verdict: "winner", winner_variant_id: "var-2" })])] }, { external_id: "out-1", data: { outcome: { verdict: "winner" }, experiment_status: "concluded" } });
     expect(byRule.audit["verdict"]).toBe("verified");
   });
+
+  /** Tjenestens kvittering i regelmodus: utfallsraden den skrev (`recordOutcome` gir `outcome`, `replayed` og `experiment_status`). */
+  const receipt = (verdict: string, winner: string | null, status = "concluded"): ClassCMutation => ({ external_id: "out-1", data: { outcome: { outcome_id: "out-1", verdict, winner_variant_id: winner }, replayed: false, experiment_status: status } });
+  const RULE = { experiment_id: "exp-1", decided_by: "rule" };
+
+  it("F-3 flyt A: i regelmodus ignorerer tjenesten en oppgitt vinner, så en id som ikke er en variant blokkerer IKKE (tidligere falsk `winner_not_in_experiment`); eiermodus blokkerer fortsatt", async () => {
+    const run = (params: Record<string, JsonValue>) => exec("growth.conclude_experiment", params, { get_experiment_report: [report("running"), report("concluded", [outcome({ decided_by: "rule", verdict: "winner", winner_variant_id: "var-1" })])] }, receipt("winner", "var-1"));
+    const rule = await run({ ...RULE, winner_variant_id: "var-9" });
+    expect(rule).toMatchObject({ block: null, reason: null, audit: { verdict: "verified", violations: [] } });
+    expect(rule.audit["after"]).toMatchObject({ state: { outcome_winner: "var-1" } });
+    expect((await run({ ...RULE, verdict: "winner", winner_variant_id: "var-9" })).audit["verdict"], "rule med oppgitt dom").toBe("verified");
+    expect((await run({ ...RULE, decided_by: "owner", verdict: "winner", winner_variant_id: "var-9" })).block, "owner").toBe("class_c_preflight_invalid:winner_not_in_experiment");
+  });
+
+  it("F-3 flyt B: i regelmodus er forventet vinner tjenestens egen (kvitteringen), ikke den oppgitte: en oppgitt vinner som avviker fra evalueringen gir `verified`, ikke `mismatch`; kvitteringen og utfallsraden må likevel stemme", async () => {
+    const rows = (winner: string | null, verdict = winner === null ? "no_winner" : "winner") => ({ get_experiment_report: [report("running"), report("concluded", [outcome({ decided_by: "rule", verdict, winner_variant_id: winner })])] });
+    // evalueringen kårer var-1 (eller ingen) mens kallet oppga var-2: tjenesten lagrer evalueringens
+    expect((await exec("growth.conclude_experiment", { ...RULE, winner_variant_id: "var-2" }, rows("var-1"), receipt("winner", "var-1"))).audit["verdict"]).toBe("verified");
+    expect((await exec("growth.conclude_experiment", { ...RULE, winner_variant_id: "var-2" }, rows(null), receipt("no_winner", null))).audit["verdict"]).toBe("verified");
+    // uten oppgitt vinner er forventningen den samme (tidligere kun tolerert): raden må ha kvitteringens vinner
+    expect((await exec("growth.conclude_experiment", RULE, rows("var-1"), receipt("winner", "var-1"))).audit["verdict"]).toBe("verified");
+    const wrongRow = await exec("growth.conclude_experiment", { ...RULE, winner_variant_id: "var-2" }, rows("var-2"), receipt("winner", "var-1"));
+    expect(wrongRow).toMatchObject({ reason: "postcondition_mismatch", audit: { verdict: "mismatch" } });
+    expect(wrongRow.audit["violations"]).toEqual([{ path: "outcome_winner", rule: "expected_equals", expected: "var-1", actual: "var-2" }]);
+    const winnerFromNowhere = await exec("growth.conclude_experiment", RULE, rows("var-2", "no_winner"), receipt("no_winner", null));
+    expect(winnerFromNowhere.audit["violations"]).toEqual([{ path: "outcome_winner", rule: "expected_equals", expected: null, actual: "var-2" }]);
+    // kvitteringen har ikke vinnerfeltet (eldre form): vinneren er tolerert som før, og dommen følger fortsatt kvitteringen
+    expect((await exec("growth.conclude_experiment", RULE, rows("var-2"), { external_id: "out-1", data: { outcome: { verdict: "winner" }, experiment_status: "concluded" } })).audit["verdict"]).toBe("verified");
+    // eiermodus er uendret: den oppgitte vinneren ER forventningen
+    expect((await exec("growth.conclude_experiment", { ...C, winner_variant_id: "var-2" }, rows("var-1"), M)).reason).toBe("postcondition_mismatch");
+  });
+
+  it("F-3: `winner_variant_id` valideres bare i eiermodus (regelmodus ignorerer den): blank/tom id er ugyldig for owner men ikke for rule", () => {
+    const a = adapterOf("growth.conclude_experiment");
+    expect(a.validate({ ...RULE, winner_variant_id: "" })).toBeNull();
+    expect(a.validate({ ...RULE, winner_variant_id: "   " })).toBeNull();
+    expect(a.validate({ ...C, winner_variant_id: "   " })).toBe("winner_variant_id_invalid");
+    expect(a.validate({ ...C, winner_variant_id: "" })).toBe("winner_variant_id_invalid");
+  });
 });
 
 describe("drive.create_folder (søsken til drive.create_file)", () => {
