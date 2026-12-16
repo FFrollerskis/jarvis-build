@@ -144,7 +144,8 @@ export class FakeGithub {
   }
 }
 
-export interface FakeFile { id: string; name: string; mimeType: string; trashed: boolean; parents: string[]; headRevisionId: string | null; modifiedTime: string; content: string }
+/** `driveId` satt = filen ligger i en DELT stasjon: leverandøren svarer 404 på et kall uten `supportsAllDrives=true` (Googles guide for delte stasjoner; fiksrunde 3, M2). */
+export interface FakeFile { id: string; name: string; mimeType: string; trashed: boolean; parents: string[]; headRevisionId: string | null; modifiedTime: string; content: string; driveId?: string }
 
 /** Den KANONISKE id-en til rotmappen (My Drive). Aliaset `root` aksepteres av leverandøren, men svarene bærer alltid denne. */
 export const FAKE_DRIVE_ROOT_ID = "0Aroot-canonical-id";
@@ -217,10 +218,12 @@ export class FakeDrive {
       }
     }
     const view = (f: FakeFile) => ({ id: f.id, name: f.name, mimeType: f.mimeType, trashed: f.trashed, parents: f.parents, headRevisionId: f.headRevisionId, modifiedTime: f.modifiedTime });
+    /** En fil i en delt stasjon finnes ikke for et kall uten `supportsAllDrives=true` (som hos leverandøren). */
+    const hiddenWithoutAllDrives = (file: FakeFile | undefined): boolean => file?.driveId !== undefined && url.searchParams.get("supportsAllDrives") !== "true";
     let m = /^\/drive\/v3\/files\/([^/]+)$/.exec(url.pathname);
     if (m !== null) {
       const file = this.files.get(this.canonical(decodeURIComponent(m[1]!)));
-      if (file === undefined) return json(404, { error: "not_found" });
+      if (file === undefined || hiddenWithoutAllDrives(file)) return json(404, { error: "not_found" });
       if (method === "GET") return json(200, view(file));
       if (method === "PATCH") {
         const body = init.body !== undefined && init.body !== null && init.body !== "" ? (JSON.parse(String(init.body)) as { name?: string; trashed?: boolean }) : {};
@@ -240,7 +243,7 @@ export class FakeDrive {
     m = /^\/upload\/drive\/v3\/files\/([^/]+)$/.exec(url.pathname);
     if (m !== null && method === "PATCH") {
       const file = this.files.get(this.canonical(decodeURIComponent(m[1]!)));
-      if (file === undefined) return json(404, { error: "not_found" });
+      if (file === undefined || hiddenWithoutAllDrives(file)) return json(404, { error: "not_found" });
       file.content = String(init.body ?? "");
       this.touch(file, true);
       return json(200, { id: file.id, name: file.name, headRevisionId: file.headRevisionId });

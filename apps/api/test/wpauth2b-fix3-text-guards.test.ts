@@ -46,3 +46,23 @@ describe("Vercel (M1/L1/L2): «Vercel returnerer aldri verdier» er FEIL - trans
     expect(read(RUNBOOK)).toContain("GET /v10/projects/{idOrName}/env");
   });
 });
+
+describe("Drive (M2): supportsAllDrives er IKKE utfaset og det er INGEN motstrid mellom guiden og referansen (kun supportsTeamDrives er utfaset)", () => {
+  const docs = [RUNBOOK, "docs/runbooks/WPAUTH2A_CLASS_C.md"];
+
+  it("ingen linje om supportsAllDrives hevder motstrid, utfasing eller at transporten ikke sender parameteren", () => {
+    for (const file of docs) {
+      read(file).split("\n").forEach((line, index) => {
+        if (!line.includes("supportsAllDrives")) return;
+        expect(line, `${file}:${index + 1}`).not.toMatch(/(?<!ingen )motstrid|kaller parameteren utfaset|transporten sender den ikke|setter ikke `supportsAllDrives`|sender ikke `supportsAllDrives`/i);
+      });
+    }
+  });
+
+  it("den riktige formuleringen finnes: kun supportsTeamDrives er utfaset, og transporten sender parameteren (unntatt files.export)", () => {
+    const runbook = read(RUNBOOK);
+    expect(runbook).toMatch(/kun `supportsTeamDrives` er utfaset/);
+    expect(runbook).toMatch(/unntatt `files\.export`/);
+    expect(read(TRANSPORTS)).toContain("function allDrives(");
+  });
+});

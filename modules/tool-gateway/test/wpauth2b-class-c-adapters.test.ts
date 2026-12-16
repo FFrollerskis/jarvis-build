@@ -265,6 +265,51 @@ describe("drive.untrash (AUTH2b, ny handling) og rollback for drive.trash mot de
   });
 });
 
+describe("delte stasjoner (fiksrunde 3, M2): supportsAllDrives=true på HVERT kall, og preflight stopper et manglende mål FØR en sletting", () => {
+  const SHARED = { id: "shared-1", name: "delt.txt", mimeType: "text/plain", parents: ["folder-a"], driveId: "drive-1" } as const;
+
+  it("emulatoren er ikke vakuøs: en fil i en delt stasjon gir 404 uten parameteren og 200 med den", async () => {
+    drive.put({ ...SHARED, parents: [...SHARED.parents] });
+    expect((await fetch("https://www.googleapis.com/drive/v3/files/shared-1")).status).toBe(404);
+    expect((await fetch("https://www.googleapis.com/drive/v3/files/shared-1?supportsAllDrives=true")).status).toBe(200);
+  });
+
+  it("drive.trash og drive.untrash av en fil i en delt stasjon: preflight, mutasjon og readback bærer alle supportsAllDrives=true, og verdiktet er verified (uten parameteren hadde preflight fått 404)", async () => {
+    drive.put({ ...SHARED, parents: [...SHARED.parents] });
+    const r = rig("enforce");
+    const w = await mark();
+    expect(await r.run("drive", "trash", { file_id: "shared-1" }, "auth2b-shared-trash")).toMatchObject({ ok: true });
+    expect(drive.files.get("shared-1")?.trashed).toBe(true);
+    expect(await ledger("auth2b-shared-trash")).toMatchObject({ status: "succeeded" });
+    expect(await lastClassC(w)).toMatchObject({ adapter: "drive.trash", verdict: "verified", violations: [] });
+    expect(await r.run("drive", "untrash", { file_id: "shared-1" }, "auth2b-shared-untrash")).toMatchObject({ ok: true });
+    expect(drive.files.get("shared-1")?.trashed).toBe(false);
+    const driveCalls = drive.requests.filter((q) => q.includes("/drive/v3/files/shared-1") || q.includes("/upload/drive/v3/files/shared-1"));
+    expect(driveCalls.length).toBeGreaterThanOrEqual(6); // 3 lesinger/skrivinger per handling
+    for (const call of driveCalls) expect(call, call).toContain("supportsAllDrives=true");
+  });
+
+  it("drive.rename og drive.move av en fil i en delt stasjon går gjennom (klasse C-adapterne leser og skriver med parameteren)", async () => {
+    drive.put({ ...SHARED, parents: [...SHARED.parents] });
+    const r = rig("enforce");
+    expect(await r.run("drive", "rename", { file_id: "shared-1", new_name: "omdøpt.txt" })).toMatchObject({ ok: true });
+    expect(drive.files.get("shared-1")?.name).toBe("omdøpt.txt");
+    expect(await r.run("drive", "move", { file_id: "shared-1", new_parent_folder_id: "folder-b" })).toMatchObject({ ok: true });
+    expect(drive.files.get("shared-1")?.parents).toEqual(["folder-b"]);
+  });
+
+  it("«404 = allerede borte» er beholdt i transporten, men preflight (get_metadata/read_permissions) stopper et manglende mål FØR files.delete / permissions.delete: ingen DELETE sendes", async () => {
+    const r = rig("enforce");
+    drive.requests.length = 0;
+    const permanent = await r.run("drive", "delete_permanent", { file_id: "finnes-ikke" });
+    expect(permanent.ok).toBe(false);
+    const permission = await r.run("drive", "delete_permission", { file_id: "finnes-ikke", permission_id: "perm-1" });
+    expect(permission.ok).toBe(false);
+    expect(drive.requests.some((q) => q.startsWith("GET /drive/v3/files/finnes-ikke"))).toBe(true); // preflight leste målet
+    expect(drive.requests.filter((q) => q.startsWith("DELETE"))).toEqual([]);
+  });
+});
+
 describe("github.comment_on_issue + github.get_issue_comment (AUTH2b) mot den ekte GithubTransport", () => {
   const BODY = "Syntetisk kommentar som aldri skal i bevis";
   const C = { repo: "owner/repo", issue_number: "7", body: BODY };

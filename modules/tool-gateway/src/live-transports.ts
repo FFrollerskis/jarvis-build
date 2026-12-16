@@ -676,6 +676,19 @@ interface DriveMetadata {
   modifiedTime: string | null;
 }
 
+/**
+ * Fiksrunde 3 (M2): legger `supportsAllDrives=true` på et Drive-kall. Googles guide for delte stasjoner krever parameteren for apper (uten den gir en fil i en delt stasjon 404), og referansen dokumenterer den på
+ * `files.get/create/update/delete/copy/list` og `permissions.*` (kun `supportsTeamDrives` er utfaset; lest 2026-12-16). `files.export` (kun `mimeType`) og `files.emptyTrash` (kun `driveId`) har den IKKE og får den ikke.
+ * Hver Drive-URL i transporten går gjennom denne hjelperen, og kildevakten i `wpauth2b-fix3-drive-shared-drives.test.ts` feller en ny URL som ikke gjør det.
+ */
+function allDrives(url: string): string;
+function allDrives(url: URL): URL;
+function allDrives(url: string | URL): string | URL {
+  if (typeof url === "string") return `${url}${url.includes("?") ? "&" : "?"}supportsAllDrives=true`;
+  url.searchParams.set("supportsAllDrives", "true");
+  return url;
+}
+
 export class GoogleDriveTransport implements ToolTransport {
   // D-340: JARVIS_GOOGLE_ACCOUNT="" (tom, men til stede i .env) skal falle til defaulten - se D-340 i DECISIONS_AND_ASSUMPTIONS.md.
   constructor(readonly accountEmail: string = process.env["JARVIS_GOOGLE_ACCOUNT"] || "post@tsworkflow.com") {}
@@ -689,7 +702,7 @@ export class GoogleDriveTransport implements ToolTransport {
   }
 
   private async getMetadata(fileId: string, auth: Record<string, string>): Promise<DriveMetadata> {
-    const url = new URL(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}`);
+    const url = allDrives(new URL(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}`));
     url.searchParams.set("fields", "id,name,mimeType,trashed,parents,headRevisionId,modifiedTime");
     const response = await guardedFetch(url, { headers: auth });
     await this.assertOk(response, fileId);
@@ -758,7 +771,8 @@ export class GoogleDriveTransport implements ToolTransport {
     const folderId = parameters["folder_id"] ? String(parameters["folder_id"]) : undefined;
     const pageToken = parameters["page_token"] ? String(parameters["page_token"]) : undefined;
     const q = folderId ? `'${folderId}' in parents and trashed=false` : "trashed=false";
-    const url = new URL("https://www.googleapis.com/drive/v3/files");
+    const url = allDrives(new URL("https://www.googleapis.com/drive/v3/files"));
+    url.searchParams.set("includeItemsFromAllDrives", "true"); // files.list: kun sammen med supportsAllDrives (delte stasjoner)
     url.searchParams.set("q", q);
     url.searchParams.set("fields", "nextPageToken,files(id,name,mimeType,modifiedTime,size)");
     url.searchParams.set("pageSize", "100");
@@ -803,14 +817,14 @@ export class GoogleDriveTransport implements ToolTransport {
       // Forms/Drawings/binærformater/bilder/PDF - utenfor allowlisten.
       throw new Error(`drive_unsupported_content_${mimeType || "unknown"}`);
     }
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(documentId, "document_id")}?alt=media`, { headers: auth });
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(documentId, "document_id")}?alt=media`), { headers: auth });
     await this.assertOk(response, documentId);
     return { data: { content: await readResponseTextCapped(response, DRIVE_READ_MAX_BYTES), content_type: mimeType } };
   }
 
   private async readPermissions(parameters: Record<string, JsonValue>, auth: Record<string, string>) {
     const fileId = String(parameters["file_id"]);
-    const url = new URL(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions`);
+    const url = allDrives(new URL(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions`));
     url.searchParams.set("fields", "permissions(id,type,role,emailAddress,domain)");
     const response = await guardedFetch(url, { headers: auth });
     await this.assertOk(response, fileId);
@@ -832,7 +846,7 @@ export class GoogleDriveTransport implements ToolTransport {
     const metadata: Record<string, JsonValue> = { name, mimeType, ...(parentFolderId ? { parents: [parentFolderId] } : {}) };
 
     if (isFolder) {
-      const response = await guardedFetch("https://www.googleapis.com/drive/v3/files?fields=id,name,mimeType,parents", {
+      const response = await guardedFetch(allDrives("https://www.googleapis.com/drive/v3/files?fields=id,name,mimeType,parents"), {
         method: "POST",
         headers: { ...auth, "content-type": "application/json" },
         body: JSON.stringify(metadata)
@@ -847,7 +861,7 @@ export class GoogleDriveTransport implements ToolTransport {
       `--${boundary}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
       `--${boundary}\r\ncontent-type: ${mimeType}\r\n\r\n${content}\r\n` +
       `--${boundary}--`;
-    const response = await guardedFetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,headRevisionId", {
+    const response = await guardedFetch(allDrives("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,headRevisionId"), {
       method: "POST",
       headers: { ...auth, "content-type": `multipart/related; boundary=${boundary}` },
       body: multipartBody
@@ -862,7 +876,7 @@ export class GoogleDriveTransport implements ToolTransport {
     await this.assertNotStale(fileId, parameters, auth);
     const content = String(parameters["content"] ?? "");
     const mimeType = String(parameters["mime_type"] ?? "text/plain");
-    const response = await guardedFetch(`https://www.googleapis.com/upload/drive/v3/files/${encodePathSegment(fileId, "file_id")}?uploadType=media&fields=id,name,headRevisionId`, {
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/upload/drive/v3/files/${encodePathSegment(fileId, "file_id")}?uploadType=media&fields=id,name,headRevisionId`), {
       method: "PATCH",
       headers: { ...auth, "content-type": mimeType },
       body: content
@@ -876,7 +890,7 @@ export class GoogleDriveTransport implements ToolTransport {
     const fileId = String(parameters["file_id"]);
     await this.assertNotStale(fileId, parameters, auth);
     const newName = String(parameters["new_name"]);
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}?fields=id,name`, {
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}?fields=id,name`), {
       method: "PATCH",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify({ name: newName })
@@ -891,7 +905,7 @@ export class GoogleDriveTransport implements ToolTransport {
     await this.assertNotStale(fileId, parameters, auth);
     const newParentId = String(parameters["new_parent_folder_id"]);
     const meta = await this.getMetadata(fileId, auth);
-    const url = new URL(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}`);
+    const url = allDrives(new URL(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}`));
     url.searchParams.set("addParents", newParentId);
     if (meta.parents.length > 0) url.searchParams.set("removeParents", meta.parents.join(","));
     url.searchParams.set("fields", "id,name,parents");
@@ -904,7 +918,7 @@ export class GoogleDriveTransport implements ToolTransport {
   private async setTrashed(parameters: Record<string, JsonValue>, auth: Record<string, string>, trashed: boolean) {
     const fileId = String(parameters["file_id"]);
     await this.assertNotStale(fileId, parameters, auth);
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}?fields=id,name,trashed`, {
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}?fields=id,name,trashed`), {
       method: "PATCH",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify({ trashed })
@@ -917,7 +931,7 @@ export class GoogleDriveTransport implements ToolTransport {
   /** `files.delete` er PERMANENT (bekreftet mot Drive API v3-dokumentasjonen) - flytter IKKE til papirkurv. */
   private async deletePermanent(parameters: Record<string, JsonValue>, auth: Record<string, string>) {
     const fileId = String(parameters["file_id"]);
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}`, { method: "DELETE", headers: auth });
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}`), { method: "DELETE", headers: auth });
     if (response.status === 404) {
       // Allerede borte - idempotent utfall for en retry, ikke en feil.
       return { external_id: fileId, data: { id: fileId, already_deleted: "true" } };
@@ -933,7 +947,7 @@ export class GoogleDriveTransport implements ToolTransport {
     const body: Record<string, JsonValue> = { role, type };
     if (parameters["email_address"] !== undefined) body["emailAddress"] = String(parameters["email_address"]);
     if (parameters["domain"] !== undefined) body["domain"] = String(parameters["domain"]);
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions?fields=id,type,role`, {
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions?fields=id,type,role`), {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify(body)
@@ -947,7 +961,7 @@ export class GoogleDriveTransport implements ToolTransport {
     const fileId = String(parameters["file_id"]);
     const permissionId = String(parameters["permission_id"]);
     const role = String(parameters["role"]);
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions/${encodePathSegment(permissionId, "permission_id")}?fields=id,role`, {
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions/${encodePathSegment(permissionId, "permission_id")}?fields=id,role`), {
       method: "PATCH",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify({ role })
@@ -960,7 +974,7 @@ export class GoogleDriveTransport implements ToolTransport {
   private async deletePermission(parameters: Record<string, JsonValue>, auth: Record<string, string>) {
     const fileId = String(parameters["file_id"]);
     const permissionId = String(parameters["permission_id"]);
-    const response = await guardedFetch(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions/${encodePathSegment(permissionId, "permission_id")}`, {
+    const response = await guardedFetch(allDrives(`https://www.googleapis.com/drive/v3/files/${encodePathSegment(fileId, "file_id")}/permissions/${encodePathSegment(permissionId, "permission_id")}`), {
       method: "DELETE", headers: auth
     });
     if (response.status === 404) {
