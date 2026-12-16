@@ -21,8 +21,8 @@
     "files": [
       "modules/growth/src/index.ts"
     ],
-    "fingerprint": "sha256:d00f85cb4273556c0f60393bae562cf1f64c2f1ba49ff394a11aabd04c42a41f",
-    "changed_at": "2026-11-26T19:45:00.000Z"
+    "fingerprint": "sha256:f7ff8695a58bd75fa93c332af76a46e647b91776cdfe86384d454ee326701322",
+    "changed_at": "2026-12-16T14:06:18.692Z"
   },
   "code_paths": [
     "modules/growth"
