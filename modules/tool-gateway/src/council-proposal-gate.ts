@@ -1,6 +1,6 @@
 import type { CapabilityClass, JsonValue } from "@jarvis/contracts";
 import {
-  CARD_PREVIEW_MAX_CHARS, containsHiddenCharacters, describeBoundCall, sanitizeDisplayText, sanitizeParameterValue, scanForSecrets
+  CARD_PREVIEW_MAX_CHARS, describeBoundCall, findCardCharacterProblem, sanitizeDisplayText, sanitizeParameterValue, scanForSecrets
 } from "@jarvis/core";
 import type { ToolDefinition } from "./gateway.ts";
 import { CHAT_ACT_TIER_KEYS } from "./chat-act-tier.ts";
@@ -181,7 +181,8 @@ export class CouncilProposalGate {
 
     if (hasForbiddenKey(proposal.action.arguments)) return deny("invalid_parameters", "forbidden_key");
     // M4: usynlige/styrende tegn (bidi-overstyring, nullbredde, tag-tegn, kontrolltegn) i et argument gjør at det eieren leser ikke er det som utføres. Avvises i stedet for å vises «renset».
-    if (containsHiddenCharacters(proposal.action.arguments)) return deny("invalid_parameters", "hidden_characters");
+    const characterProblem = findCardCharacterProblem(proposal.action.arguments);
+    if (characterProblem !== null) return deny("invalid_parameters", characterProblem);
     let parameters: Record<string, unknown> = { ...proposal.action.arguments };
     if (mapped.scope_bindings && mapped.scope_bindings.length > 0) parameters = bindScopeFields(parameters, mapped.scope_bindings, identity);
     if (mapped.tool_id === "github") {

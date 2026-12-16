@@ -144,6 +144,11 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
         message: `${svc}${act} har for lang tekst til at eieren kan se hele handlingen på godkjenningskortet (grensen er ca. 4000 tegn til sammen), så ingen forespørsel er sendt. Prøv én gang til med kortere tekst, eller del opp i flere handlinger.`,
         retry: "with_corrected_parameters"
       };
+    case "CONFIRMATION_TOO_COMPLEX_FOR_CARD":
+      return {
+        message: `${svc}${act} har en for dypt eller for omfattende struktur til at eieren kan se hele handlingen på godkjenningskortet (over 12 nivåer eller 2000 verdier), så ingen forespørsel er sendt. Prøv én gang til med en flatere og enklere struktur.`,
+        retry: "with_corrected_parameters"
+      };
     case "CONFIRMATION_HIDDEN_CHARACTERS":
       return {
         message: `${svc}${act} inneholder usynlige eller styrende tegn, og da kan ikke eieren se nøyaktig hva som godkjennes, så ingen forespørsel er sendt. Prøv én gang til med ren tekst uten slike tegn.`,

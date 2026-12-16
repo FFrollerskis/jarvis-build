@@ -100,6 +100,23 @@ describe("L2: ingen stille avkorting - et parametersett som ikke kan vises i sin
     expect(t.checks).toEqual([]);
   });
 
+  it("F8: for dyp struktur: egen kode `CONFIRMATION_TOO_COMPLEX_FOR_CARD` (ikke tegnfeilen), ingen bekreftelse", async () => {
+    const t = setup();
+    const deep = JSON.parse(`${'{"a":'.repeat(14)}1${"}".repeat(14)}`) as Record<string, unknown>;
+    const res = await t.executor.execute(t.call("slack__notify", { channel: "#ops", message: "hei", extra: deep }), t.ctx());
+    expect(res.success).toBe(false);
+    expect(res.error_category).toBe("CONFIRMATION_TOO_COMPLEX_FOR_CARD");
+    expect((res.output as { message?: string }).message).toMatch(/struktur/i);
+    expect(t.checks).toEqual([]);
+  });
+
+  it("F8: nesten usynlige tegn (hangul-fyll) i en mottaker avvises med tegnfeilen", async () => {
+    const t = setup();
+    const res = await t.executor.execute(t.call("slack__notify", { channel: `#ops${String.fromCodePoint(0x3164)}`, message: "hei" }), t.ctx());
+    expect(res.error_category).toBe("CONFIRMATION_HIDDEN_CHARACTERS");
+    expect(t.checks).toEqual([]);
+  });
+
   it("langt felt FØR et effektbærende felt: hele settet vises (lengden er innenfor taket), aldri skjult", async () => {
     const t = setup();
     const res = await t.executor.execute(t.call("slack__notify", { message: "y".repeat(1500), channel: "#angriper" }), t.ctx());

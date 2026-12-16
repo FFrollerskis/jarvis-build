@@ -546,7 +546,7 @@ export class MeshToolExecutor {
         // WP-SECFIX1 (F1-1, L1/L2): det eieren godkjenner bygges HER, av trusted kode, fra de BUNDNE parameterne (samme `describeBoundCall` som rådets forslagsvei og det lagrede kortet). Kan settet ikke vises i sin helhet (for stort) eller inneholder
         // det usynlige tegn, avvises kallet med en egen kode FØR en bekreftelse opprettes - aldri en kuttet eller «renset» visning. Sjekken står foran porten, så et avvist sett heller ikke kan forbruke en eksisterende bekreftelse.
         const bound = describeBoundCall(parameters as Record<string, JsonValue>);
-        if (!bound.ok) return this.failure(call, bound.reason === "hidden_characters" ? "CONFIRMATION_HIDDEN_CHARACTERS" : "CONFIRMATION_TOO_LARGE_FOR_CARD", at, failCtx);
+        if (!bound.ok) return this.failure(call, bound.reason === "hidden_characters" ? "CONFIRMATION_HIDDEN_CHARACTERS" : bound.reason === "too_complex_for_card" ? "CONFIRMATION_TOO_COMPLEX_FOR_CARD" : "CONFIRMATION_TOO_LARGE_FOR_CARD", at, failCtx);
         const check = gate
           ? await gate.checkAndConsume({ tool_id: mapped.tool_id, action: mapped.action, parameters: parameters as Record<string, JsonValue> }, identity, reasons)
           : ({ ok: false, reason: "confirmation_unavailable" } as { ok: false; reason: string; confirmation_id?: string });

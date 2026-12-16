@@ -1,3 +1,4 @@
+import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
 import { scanForSecrets } from "./secret-scan.ts";
 
 /**
@@ -131,14 +132,88 @@ const HIDDEN = /[\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\u0000-\u0008\u000b\u000c\u000e-\
  * lengre tekster)? Slike tegn har ingen plass i en parameter et råd foreslår, og de gjør at det eieren leser ikke er det som utføres. Begrenset dybde/antall noder - for stor eller for dyp struktur regnes som «ja» (fail-closed).
  */
 export function containsHiddenCharacters(value: unknown): boolean {
+  return findCardCharacterProblem(value) !== null;
+}
+
+/**
+ * WP-SECFIX1 fiksrunde 1 (F8): tegn som er usynlige eller nesten usynlige uten å ligge i `Cf`: fyll-tegn (hangul U+3164, U+FFA0, U+115F, U+1160), blank braille (U+2800), combining grapheme joiner (U+034F), khmer-vokaler uten visning
+ * (U+17B4, U+17B5), mongolske velgere (U+180B-U+180F) og variasjonsvelgere (U+FE00-U+FE0F, U+E0100-U+E01EF). U+FE0F tillates separat, og bare rett etter et piktogram.
+ */
+const EXTRA_INVISIBLE_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x115f, 0x1160], [0x034f, 0x034f], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x2800, 0x2800], [0x3164, 0x3164], [0xffa0, 0xffa0], [0xfe00, 0xfe0f], [0xe0100, 0xe01ef]
+];
+/** Kodepunktene stå som tall i kilden (aldri som selve tegnene): ingen usynlige tegn i filen. */
+const hasExtraInvisible = (text: string): boolean => {
+  for (const ch of text) {
+    const code = ch.codePointAt(0)!;
+    if (EXTRA_INVISIBLE_RANGES.some(([lo, hi]) => code >= lo && code <= hi)) return true;
+  }
+  return false;
+};
+const UNASSIGNED = /\p{Cn}/u;
+const MARK_RUN_TOO_LONG = /\p{M}{4,}/u;
+const PICTOGRAPH = /^\p{Extended_Pictographic}$/u;
+const ZWJ = 0x200d;
+const VS16 = 0xfe0f;
+const isSkinTone = (code: number): boolean => code >= 0x1f3fb && code <= 0x1f3ff;
+
+export type CardCharacterProblem = "hidden_characters" | "too_complex_for_card";
+
+/**
+ * Er teksten trygg å vise ordrett? ZWJ (U+200D) er lov KUN mellom to piktogrammer (familie-/yrkes-emoji, med VS16 eller hudtone foran) og aldri når `noJoiner` er satt (mottaker-, mål- og beløpsfelt); VS16 er lov bare rett etter et piktogram.
+ * Resten av `Cf` (LRM/RLM, bidi, nullbredde, tag-tegn), kontrolltegn, private-bruk, løse surrogater, linje-/avsnittsskilletegn, `EXTRA_INVISIBLE`, ikke-tilordnede kodepunkter (`Cn`) og mer enn tre kombinerende tegn på rad avvises.
+ * LRM/RLM avvises fortsatt (kjent begrensning: tekst med bare høyre-til-venstre-skrift kan ikke godkjennes via kortet når den trenger dem).
+ */
+function stringIsVisible(text: string, noJoiner: boolean): boolean {
+  const points = Array.from(text, (ch) => ch.codePointAt(0)!);
+  const kept: number[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const code = points[i]!;
+    if (code === ZWJ) {
+      if (noJoiner) return false;
+      let before = i - 1;
+      if (before >= 0 && (points[before] === VS16 || isSkinTone(points[before]!))) before -= 1;
+      const after = points[i + 1];
+      if (before < 0 || after === undefined || !PICTOGRAPH.test(String.fromCodePoint(points[before]!)) || !PICTOGRAPH.test(String.fromCodePoint(after))) return false;
+      continue;
+    }
+    if (code === VS16) {
+      const before = points[i - 1];
+      if (before === undefined || !PICTOGRAPH.test(String.fromCodePoint(before))) return false;
+      continue;
+    }
+    kept.push(code);
+  }
+  const rest = String.fromCodePoint(...kept);
+  return !(HIDDEN.test(rest) || hasExtraInvisible(rest) || UNASSIGNED.test(rest) || MARK_RUN_TOO_LONG.test(rest));
+}
+
+/**
+ * Inneholder verdien (rekursivt, nøkler OG strenger) tegn som gjør at kortet ikke kan vise det som utføres ordrett (`hidden_characters`), eller er strukturen for dyp (over 12 nivåer) eller for stor (over 2000 noder)
+ * (`too_complex_for_card`, egen kode: det er ikke et tegnproblem)? Toppnivånøkler i `CARD_RECIPIENT/TARGET/AMOUNT_KEYS` tillater aldri ZWJ, heller ikke nøstet. Fail-closed.
+ */
+export function findCardCharacterProblem(value: unknown): CardCharacterProblem | null {
   const state = { nodes: 0 };
-  const walk = (v: unknown, depth: number): boolean => {
+  const walk = (v: unknown, depth: number, noJoiner: boolean): CardCharacterProblem | null => {
     state.nodes += 1;
-    if (state.nodes > 2000 || depth > 12) return true;
-    if (typeof v === "string") return HIDDEN.test(v);
-    if (Array.isArray(v)) return v.some((item) => walk(item, depth + 1));
-    if (typeof v === "object" && v !== null) return Object.keys(v).some((k) => HIDDEN.test(k) || walk((v as Record<string, unknown>)[k], depth + 1));
-    return false;
+    if (state.nodes > 2000 || depth > 12) return "too_complex_for_card";
+    if (typeof v === "string") return stringIsVisible(v, noJoiner) ? null : "hidden_characters";
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        const problem = walk(item, depth + 1, noJoiner);
+        if (problem !== null) return problem;
+      }
+      return null;
+    }
+    if (typeof v === "object" && v !== null) {
+      for (const k of Object.keys(v)) {
+        if (!stringIsVisible(k, true)) return "hidden_characters";
+        const strict = noJoiner || (depth === 0 && (CARD_RECIPIENT_KEYS.includes(k) || CARD_TARGET_KEYS.includes(k) || CARD_AMOUNT_KEYS.includes(k)));
+        const problem = walk((v as Record<string, unknown>)[k], depth + 1, strict);
+        if (problem !== null) return problem;
+      }
+    }
+    return null;
   };
-  return walk(value, 0);
+  return walk(value, 0, false);
 }
