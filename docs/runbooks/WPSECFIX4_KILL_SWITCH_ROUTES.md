@@ -112,6 +112,7 @@ Innrullering av en ny enhet står i klassen `exempt` (§3.4) og virker også med
 
 En `effect`-kjøring går via `underBrake(killSwitch, "<jobb>", ...)`: bremsen leses ved HVER kjøring; PÅ eller ulesbar = kjøringen hoppes over (ingen leverandørkall, ingen skriving), kallet fullfører normalt og én logglinje navngir jobben:
 `{"msg":"sweep_skipped_kill_switch","job":"<jobb>","reason":"kill_switch_active"|"kill_switch_unreadable"}`. Samme konvensjon som `sweep_skipped_owner_pause` (en bevisst pause er ikke en feil, gir ingen eskalering og ingen nytt forsøk).
+`underBrake` svarer om jobben kjørte (`true`) eller ble hoppet over (`false`); de åtte DAGLIGE effekt-jobbene bokfører et hopp i `scheduler_state` (se «Kjent begrensning» under), intervall- og kick-jobbene ignorerer svaret.
 
 | Klasse | Jobber |
 |---|---|
@@ -129,9 +130,14 @@ Jobber der klassen alene kan villede, med det som faktisk skjer:
 - `telegram-command-poller` (`guarded`): kommandoene går via samtalemotoren; alle verktøykall nektes med bremsen på, men selve modellkallet er IKKE bremset (**PARTIAL**, samme som `/chat`, §7).
 - `claude-budget-alerts` (`exempt`): startes KUN av `worker-main.ts` (worker-containeren), ikke av api-prosessen. Den står her for fullstendighet og er ikke bremset i denne pakken.
 
-**Kjent begrensning (bevisst):** en daglig sveip som hoppes over fullfører dagen (`scheduler_state.completed_at` settes, `last_error` er tom) og tas IKKE igjen etter at bremsen er slått av før neste planlagte dag.
-`executive-drain` og `comms-reply-sweep` tar derimot igjen ved neste tikk (køen og de idempotente oppfølgingene ligger der fortsatt).
-Den samme konvensjonen gjelder `sweep_skipped_owner_pause`; å legge til en gjentakelse ved frigjøring er et eget valg for eieren (§8).
+**Kjent begrensning (bevisst): en hoppet daglig sveip tas IKKE igjen, men den ser ikke lenger normal ut.** De åtte daglige effekt-jobbene hopper over dagens kjøring når bremsen er på (eller ikke kan leses) ved planlagt tid, og dagen avsluttes uten nytt forsøk. Slås bremsen av senere samme dag, kjører jobben først neste planlagte dag: det finnes ingen automatisk innhenting (å legge til en gjentakelse ved frigjøring er et eget valg for eieren, §8).
+`scheduler_state` får `completed_at` OG den faste markøren `last_error = 'skipped_kill_switch'` (ingen migrasjon); en jobb som kjørte har `last_error` tom. Markøren leses slik:
+- selvdiagnosen (`scheduled_jobs`) nevner jobben som «hoppet over av nødbremsen» og gir DEGRADED (aldri OK; selve hoppet gir ikke DOWN, men en ekte feil gir fortsatt sin egen, strengere status);
+- helse-leseren (`scheduler-health.ts`) har en egen liste `skipped` (jobb, dato, årsak); den hoppede dagen teller ikke som fullført og er aldri `gave_up`, `retry_pending`, `stalled` eller `lost_previous_day`;
+- kontrollsentrenes jobbvisning (integrasjon, minne, personvern, drift) viser en advarsel «hoppet over av nødbremsen», og «sist fullført» er den siste VANLIGE fullføringen;
+- morgenbriefen tar den ikke med (ingen feil å melde; eieren valgte pausen), og hendelsesprodusenten lar en hoppet dag aldri løse en åpen hendelse om en jobb som ga opp (jobben kjørte ikke);
+- verdisenteret og vedlikeholdsplanen (EV-19, `apps/api/src/evolution-source.ts`) bruker bare `connector-health-sweep` og `daily-brief` fra denne tabellen; begge er `guarded`, hoppes aldri over av bremsen og er derfor uendret.
+`executive-drain` og `comms-reply-sweep` tar derimot igjen ved neste tikk (køen og de idempotente oppfølgingene ligger der fortsatt). Den samme konvensjonen (pause er ikke feil, ingen nytt forsøk) gjelder `sweep_skipped_owner_pause`.
 
 ## 5. Slik holdes registeret riktig (ny rute eller jobb)
 
@@ -154,7 +160,7 @@ Disse trinnene er IKKE kjørt av noen. De bruker kun eierens vanlige kontroll og
 3. En `config`-rute (f.eks. `/vision/cameras/update`) skal fortsatt virke og svaret skal ha `kill_switch: "active"`; en `stop`-rute og `/session/authorize` skal virke.
 4. Les api-loggen: `effect_route_refused_kill_switch` for avvisningen; med `JARVIS_API_DRAINS_EXECUTIVE=true` kommer `sweep_skipped_kill_switch` med `job: "executive-drain"` innen et par sekunder (deretter høyst hvert 15. minutt).
 5. Slå bremsen AV (`deactivate_kill_switch`, selvgjenoppretting virker under bremsen). Forventet: 200, `effect`-ruten virker igjen og `kill_switch`-feltet er borte.
-6. Daglige sveip: sjekk `sweep_skipped_kill_switch` for jobbnavnet i loggen ved neste planlagte tid mens bremsen er på (en reell sveiptid kan ikke fremprovoseres uten å endre klokkeslett-variablene `JARVIS_*_HOUR`).
+6. Daglige sveip: sjekk `sweep_skipped_kill_switch` for jobbnavnet i loggen ved neste planlagte tid mens bremsen er på (en reell sveiptid kan ikke fremprovoseres uten å endre klokkeslett-variablene `JARVIS_*_HOUR`). Etterpå skal selvdiagnosen (`scheduled_jobs`) og kontrollsentrenes jobbvisning vise jobben som hoppet over av nødbremsen (ikke som «fullført» og ikke som feil), og raden i `scheduler_state` skal ha `last_error = 'skipped_kill_switch'`.
 
 ## 7. Kjente hull og tvil (DEFERRED / PARTIAL / TVIL)
 
@@ -166,6 +172,7 @@ Disse trinnene er IKKE kjørt av noen. De bruker kun eierens vanlige kontroll og
 | `chat-job-delivery-sweep`: Telegram-varselet | **PARTIAL** | varselet går via gatewayen og nektes med bremsen på; leveringen er merket som utført før varselet sendes, så et nektet varsel går tapt (meldingen i samtalen er lagret) |
 | lesefristen på bremsen (3 sekunder) | merknad | en lesing av den durable bryteren som tar over 3 sekunder (en overbelastet eller hengende database) regnes som ulesbar: `effect`-ruter får 503 `kill_switch_unreadable` og effekt-jobber hoppes over, i stedet for en hengende forespørsel eller en jobb som står fast. Fristen kan ikke endres med en miljøvariabel |
 | retensjonsjobbene (`stop`) kjører under bremsen | bevisst valg | sletting av utløpte data er ikke en utadrettet effekt; eieren kan beslutte annet per jobb (§4) |
+| en hoppet daglig sveip tas ikke igjen | bevisst valg, synlig | dagen står som hoppet over (markør + `completed_at`) og vises som advarsel i selvdiagnosen og kontrollsentrene, ikke som fullført; neste planlagte dag kjører som vanlig. Om en hoppet dag mister data avhenger av leverandørens oppslagsvindu og er **NOT VERIFIED** |
 | webhook-utløste leverandørhentinger (`inbound`) | **PARTIAL** | selve mottaket er passivt og endres aldri; en henting som en webhook måtte utløse er ikke kartlagt i denne pakken |
 | `evolution-radar-sweep` og `memory-reembed-boot-kick` | **PARTIAL (bevis)** | `underBrake` er koblet og låst av vakttest + enhetstest; flyttesten viser hopp-loggen for de syv daglige jobbene og `executive-drain`, ikke for disse to (radaren krever konfigurerte kilder, oppstartskicket en ikke-lokal embedding-modell) |
 | innrullering av ny enhet (`exempt`) | **TVIL, eierens beslutning** | den utvider hvilke enheter som kan få en sesjon, men en eier som har mistet enheten må kunne komme inn igjen mens bremsen er på; står som `exempt` med `why` til eieren har bestemt |
@@ -187,6 +194,11 @@ Et ønske om at en hoppet daglig sveip skal tas igjen etter frigjøring er en se
 | `apps/api/test/secfix4-register-guard.test.ts` | hver skrive-rute/jobb i kilden står i registeret; hver `effect`-jobb har `underBrake`; `main.ts` og `comms-wiring.ts` kobler bryteren | `pnpm exec vitest run apps/api/test/secfix4-register-guard.test.ts` |
 | `apps/api/test/secfix4-brake-unit.test.ts` | parser, beslutningstabell, fail closed, markør, `underBrake` | samme mønster |
 | `apps/api/test/secfix4-brake-deadline.test.ts` | fristen på lesingen: en lesing som aldri svarer gir `unreadable` (503 / hoppet kjøring) etter fristen; raske svar er uendret; et sent svar endrer ingenting; ingen hengende tidtaker; ugyldig frist faller tilbake til 3 sekunder | samme mønster |
+| `modules/tool-gateway/test/secfix4-scheduler-skip.test.ts` | en daglig kjøring som returnerer `{ skipped: "kill_switch" }` avsluttes med markøren (fake pool); kun det nøyaktige utfallet gir markør; feil og vanlig kjøring er uendret | samme mønster |
+| `modules/tool-gateway/test/secfix4-scheduler-skip-db.test.ts` | ekte Postgres: hoppet dag har `completed_at` + markør og kalles ikke på nytt; kjørt dag har tom `last_error`; helse-leseren viser `skipped` og aldri feil | samme mønster (DB) |
+| `apps/api/test/secfix4-scheduler-skip-readers.test.ts` | selvdiagnosen (`scheduled_jobs`) viser hoppede jobber som DEGRADED uten å kalle det en feil | samme mønster |
+| `apps/api/test/secfix4-scheduler-skip-control-center.test.ts` | kontrollsentrenes jobbvisning (ekte Postgres): hoppet dag er advarsel, «sist fullført» er den siste vanlige fullføringen, markøren er ikke en feil | samme mønster (DB) |
+| `modules/incidents/test/secfix4-scheduler-skip-producer.test.ts` | en hoppet dag løser aldri en åpen hendelse om en jobb som ga opp | samme mønster |
 | `apps/api/test/secfix4-effect-routes.test.ts` | per `effect`-rute: bremsen PÅ/ulesbar/manglende kobling gir 503 uten bivirkning; bremsen AV gir uendret svar; lesing per forespørsel | samme mønster |
 | `apps/api/test/secfix4-vision-capture-db.test.ts` | ekte Postgres og ekte `KillSwitch`: ingen rad i `vision_capture_requests` med bremsen på | samme mønster (DB) |
 | `apps/api/test/secfix4-family-brake-db.test.ts` | ekte Postgres, ekte `FamilyService` og ekte `KillSwitch`: de seks familieutvidende rutene skriver ingen rad med bremsen på; tilbaketrekking og lesing virker | samme mønster (DB) |

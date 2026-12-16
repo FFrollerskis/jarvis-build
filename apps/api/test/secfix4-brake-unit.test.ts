@@ -3,7 +3,7 @@ import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  ROUTE_CLASSES, brakeExpandingAction, brakeRegister, classNeedsBrake, decideBrake, parseBrakeRegister, readBrakeState, registerBrakeRoute, routeBrake, underBrake, withBrakeMarker,
+  ROUTE_CLASSES, SKIPPED_BY_BRAKE, brakeExpandingAction, brakeRegister, classNeedsBrake, decideBrake, parseBrakeRegister, readBrakeState, registerBrakeRoute, routeBrake, skippedUnlessRan, underBrake, withBrakeMarker,
   type BrakeReader, type BrakeState, type RouteClass
 } from "../src/kill-switch-brake.ts";
 
@@ -360,25 +360,33 @@ describe("SECFIX4 underBrake: planlagte kjøringer", () => {
 
   it("AV: jobben kjører nøyaktig én gang, resultatet avventes og en feil fra jobben forplanter seg uendret (DailyScheduler sin retry-semantikk er uberørt)", async () => {
     let ran = 0;
-    await underBrake(reader("off"), "t-off", async () => { ran += 1; });
+    // F5: svaret sier om jobben KJØRTE (true) - en DailyScheduler-jobb bruker det til å skille en vanlig fullføring fra en hoppet kjøring.
+    await expect(underBrake(reader("off"), "t-off", async () => { ran += 1; })).resolves.toBe(true);
     expect(ran).toBe(1);
     await expect(underBrake(reader("off"), "t-off-err", async () => { throw new Error("jobb feilet"); })).rejects.toThrow("jobb feilet");
     expect(logged()).toEqual([]);
   });
 
-  it("PÅ: jobben kjører IKKE, kallet fullfører normalt (dagen bokføres som utført, ingen retry) og EN logglinje navngir jobben og årsaken", async () => {
+  it("PÅ: jobben kjører IKKE, kallet fullfører normalt (ingen retry) og svarer false (hoppet), og EN logglinje navngir jobben og årsaken", async () => {
     let ran = 0;
-    await expect(underBrake(reader("on"), "t-on", async () => { ran += 1; })).resolves.toBeUndefined();
+    await expect(underBrake(reader("on"), "t-on", async () => { ran += 1; })).resolves.toBe(false);
     expect(ran).toBe(0);
     expect(logged()).toEqual([{ msg: "sweep_skipped_kill_switch", job: "t-on", reason: "kill_switch_active" }]);
   });
 
-  it("ulesbar bryter eller manglende leser: jobben hoppes over (fail closed), uten å kaste", async () => {
+  it("ulesbar bryter eller manglende leser: jobben hoppes over (fail closed), uten å kaste, og svaret er false", async () => {
     let ran = 0;
-    await expect(underBrake(reader("throws"), "t-unreadable", async () => { ran += 1; })).resolves.toBeUndefined();
-    await expect(underBrake(undefined, "t-undefined", async () => { ran += 1; })).resolves.toBeUndefined();
+    await expect(underBrake(reader("throws"), "t-unreadable", async () => { ran += 1; })).resolves.toBe(false);
+    await expect(underBrake(undefined, "t-undefined", async () => { ran += 1; })).resolves.toBe(false);
     expect(ran).toBe(0);
     expect(logged().map((l) => [l["job"], l["reason"]])).toEqual([["t-unreadable", "kill_switch_unreadable"], ["t-undefined", "kill_switch_unreadable"]]);
+  });
+
+  it("F5 skippedUnlessRan: en jobb som kjørte gir `undefined` (vanlig fullføring), en hoppet jobb gir utfallet scheduleren bokfører som hoppet (aldri som en vanlig fullføring)", () => {
+    expect(skippedUnlessRan(true)).toBeUndefined();
+    expect(skippedUnlessRan(false)).toEqual({ skipped: "kill_switch" });
+    expect(SKIPPED_BY_BRAKE).toEqual({ skipped: "kill_switch" });
+    expect(Object.isFrozen(SKIPPED_BY_BRAKE)).toBe(true);
   });
 
   it("hver kjøring leser bremsen på nytt: AV -> PÅ -> AV gir kjør, hopp over, kjør (ingen cache; frigjøring virker på neste tikk)", async () => {

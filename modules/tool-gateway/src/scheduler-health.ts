@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
 import type { BriefItem, BriefSource } from "./daily-brief.ts";
-import { DAILY_SCHEDULER_CLAIM_LEASE_MINUTES, DAILY_SCHEDULER_MAX_ATTEMPTS } from "./scheduler.ts";
+import { DAILY_SCHEDULER_CLAIM_LEASE_MINUTES, DAILY_SCHEDULER_MAX_ATTEMPTS, SKIPPED_KILL_SWITCH_MARKER } from "./scheduler.ts";
 
 /**
  * D-443 (JARVIS-027, rest av D-442): `DailyScheduler` skriver tilstanden til `scheduler_state` (forsøk, `retry_after`, `last_error`), og D-442 sørger for at
@@ -15,6 +15,9 @@ import { DAILY_SCHEDULER_CLAIM_LEASE_MINUTES, DAILY_SCHEDULER_MAX_ATTEMPTS } fro
  *  - `stalled`: claimet er eldre enn lease uten fullføring (krasj/hengt prosess) - overtas av neste tick.
  * En rad som er claimet nylig uten feil er en jobb som KJØRER og regnes ikke som problem. Jobber uten rad (planlagt klokkeslett ikke nådd) er ikke kjent og
  * telles ikke - «ingen problemer» betyr «ingen kjente problemer», ikke «alle jobber har kjørt».
+ *
+ * WP-SECFIX4 (F5): en daglig kjøring som nødbremsen hoppet over (`SKIPPED_KILL_SWITCH_MARKER` i `last_error` OG `completed_at` satt) er verken et problem eller en vanlig fullføring: den vises som `skipped` (se `SchedulerHealth`),
+ * telles ikke som fullført, og kommer aldri i morgenbriefen (jobben feilet ikke; eieren valgte pausen). `classifySchedulerRow` gir `null` for den som for enhver fullført rad.
  */
 export type SchedulerProblemKind = "lost_previous_day" | "gave_up" | "retry_pending" | "stalled";
 
@@ -38,11 +41,22 @@ export interface SchedulerJobProblem {
   last_error: string | null;
 }
 
+/** WP-SECFIX4 (F5): en daglig kjøring nødbremsen hoppet over. Ikke en feil, ikke en vanlig fullføring, og ingen automatisk innhenting (dagen er avsluttet). */
+export interface SchedulerJobSkip {
+  job_name: string;
+  /** `YYYY-MM-DD` (Europe/Oslo). */
+  run_date: string;
+  reason: "kill_switch";
+}
+
 export interface SchedulerHealth {
   /** Antall jobber med en rad i dag/i går. */
   jobs_seen: number;
+  /** Fullførte kjøringer. En kjøring nødbremsen hoppet over teller IKKE som fullført (se `skipped`). */
   completed: number;
   problems: SchedulerJobProblem[];
+  /** WP-SECFIX4 (F5): kjøringer nødbremsen hoppet over. Nøkkelen finnes KUN når minst én jobb er hoppet over (svaret er ellers byte-likt det som var før). */
+  skipped?: SchedulerJobSkip[];
 }
 
 interface Row {
@@ -86,11 +100,13 @@ export async function readSchedulerHealth(pool: Pick<pg.Pool, "query">): Promise
     [TIME_ZONE, DAILY_SCHEDULER_CLAIM_LEASE_MINUTES]
   );
   const problems: SchedulerJobProblem[] = [];
+  const skipped: SchedulerJobSkip[] = [];
   let completed = 0;
   for (const row of rows) {
     const kind = classifySchedulerRow(row);
     if (kind === null) {
-      if (row.completed_at !== null) completed += 1;
+      if (row.completed_at !== null && row.last_error === SKIPPED_KILL_SWITCH_MARKER) skipped.push({ job_name: row.job_name, run_date: row.run_date, reason: "kill_switch" });
+      else if (row.completed_at !== null) completed += 1;
       continue;
     }
     problems.push({
@@ -105,7 +121,13 @@ export async function readSchedulerHealth(pool: Pick<pg.Pool, "query">): Promise
   }
   const order: Record<SchedulerProblemKind, number> = { gave_up: 0, lost_previous_day: 1, stalled: 2, retry_pending: 3 };
   problems.sort((a, b) => order[a.kind] - order[b.kind] || a.job_name.localeCompare(b.job_name));
-  return { jobs_seen: rows.length, completed, problems };
+  skipped.sort((a, b) => a.job_name.localeCompare(b.job_name));
+  return { jobs_seen: rows.length, completed, problems, ...(skipped.length > 0 ? { skipped } : {}) };
+}
+
+/** Kort norsk beskrivelse av en hoppet kjøring (selvdiagnosen bruker den): en bevisst pause, ikke en feil, og ingen automatisk innhenting. */
+export function describeSchedulerSkip(s: SchedulerJobSkip): string {
+  return `${s.job_name} ble hoppet over ${s.run_date} av nødbremsen (ikke en feil; kjøres ikke igjen automatisk)`;
 }
 
 /** Kort norsk beskrivelse av ett problem (selvdiagnose og brief bruker samme tekst). */

@@ -262,17 +262,30 @@ const lastSkipLog = new Map<string, number>();
 /**
  * Planlagt KJØRING (daglig sveip, intervall, engangskick) med effekt utenfor databasen: kjører `run` KUN når bremsen er av. På/ulesbar: `run` kalles ikke, kallet fullfører normalt (en bevisst pause er ikke en feil og gir ikke
  * nytt forsøk, jf. `sweep_skipped_owner_pause`), og én logglinje navngir jobben og årsaken. `logEveryMs` demper loggen for hyppige intervaller (første hopp logges alltid). Feil fra `run` forplanter seg uendret.
+ * Svaret sier om jobben KJØRTE (`true`) eller ble hoppet over (`false`): en daglig sveip som ble hoppet over skal ikke se ut som en vanlig fullføring (`skippedUnlessRan`, `DailyScheduler.start`). Intervall- og kick-jobbene ignorerer svaret.
  */
-export async function underBrake(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number; readTimeoutMs?: number } = {}): Promise<void> {
+export async function underBrake(brake: BrakeReader | undefined, job: string, run: () => Promise<unknown>, options: { logEveryMs?: number; readTimeoutMs?: number } = {}): Promise<boolean> {
   const state = await readBrakeState(brake, options.readTimeoutMs);
   if (state === "off") {
     await run();
-    return;
+    return true;
   }
   const now = Date.now();
   const every = options.logEveryMs ?? 0;
   const last = lastSkipLog.get(job);
-  if (every > 0 && last !== undefined && now - last < every) return;
+  if (every > 0 && last !== undefined && now - last < every) return false;
   lastSkipLog.set(job, now);
   console.log(JSON.stringify({ msg: "sweep_skipped_kill_switch", job, reason: state === "active" ? "kill_switch_active" : "kill_switch_unreadable" }));
+  return false;
+}
+
+/**
+ * Utfallet en daglig sveip som nødbremsen hoppet over gir til `DailyScheduler.start`. Scheduleren bokfører dagen som HOPPET OVER (fast markør i `scheduler_state`, se `SKIPPED_KILL_SWITCH_MARKER`), ikke som en vanlig fullføring og ikke
+ * som en feil; en jobb som kjørte gir `undefined` som før. Ingen automatisk innhenting: neste dags sveip kjører som vanlig, og en hoppet dag blir stående som hoppet.
+ */
+export const SKIPPED_BY_BRAKE = Object.freeze({ skipped: "kill_switch" as const });
+
+/** `underBrake(...).then(skippedUnlessRan)`: oversetter «kjørte» til vanlig fullføring og «hoppet» til `SKIPPED_BY_BRAKE`. */
+export function skippedUnlessRan(ran: boolean): typeof SKIPPED_BY_BRAKE | undefined {
+  return ran ? undefined : SKIPPED_BY_BRAKE;
 }

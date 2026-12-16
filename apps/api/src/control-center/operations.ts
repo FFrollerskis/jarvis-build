@@ -4,6 +4,7 @@ import {
   controlItem, controlSection, unknownControlSection,
   type ControlCenterBuildContext, type ControlCenterDefinition, type ControlCenterParts, type ControlItem, type ControlSection, type ControlStatus, type InfraStatusReport
 } from "@jarvis/executive";
+import { SKIPPED_KILL_SWITCH_MARKER } from "@jarvis/tool-gateway";
 import { observeBackupStatus, type BackupStatusRead, type BackupStatusSnapshot } from "../backup-status.ts";
 import { JOB_WINDOW_DAYS, jobState, type JobRow } from "./integration.ts";
 import {
@@ -63,19 +64,22 @@ export async function readRunbooks(pool: ControlCenterPool, tenantId: string): P
 export async function readAllJobs(pool: ControlCenterPool): Promise<JobRow[]> {
   const rows = await globalRows(pool,
     `SELECT job_name,
-            max(completed_at) AS last_completed_at,
+            max(completed_at) FILTER (WHERE last_error IS DISTINCT FROM $1::text) AS last_completed_at,
             (array_agg(completed_at IS NULL ORDER BY run_date DESC))[1] AS last_open,
-            (array_agg(last_error IS NOT NULL ORDER BY run_date DESC))[1] AS last_had_error,
+            (array_agg((last_error IS NOT NULL AND last_error <> $1::text) ORDER BY run_date DESC))[1] AS last_had_error,
+            (array_agg((last_error IS NOT DISTINCT FROM $1::text) ORDER BY run_date DESC))[1] AS last_skipped,
             (array_agg(attempts ORDER BY run_date DESC))[1] AS last_attempts
        FROM scheduler_state
       WHERE run_date >= current_date - ${JOB_WINDOW_DAYS}
-      GROUP BY job_name ORDER BY job_name LIMIT ${JOB_LIST_LIMIT}`
+      GROUP BY job_name ORDER BY job_name LIMIT ${JOB_LIST_LIMIT}`,
+    [SKIPPED_KILL_SWITCH_MARKER]
   );
   return rows.map((r) => ({
     job_name: safeCategory(r["job_name"]),
     last_completed_at: toIso(r["last_completed_at"]),
     last_open: r["last_open"] === null || r["last_open"] === undefined ? null : Boolean(r["last_open"]),
     last_had_error: r["last_had_error"] === null || r["last_had_error"] === undefined ? null : Boolean(r["last_had_error"]),
+    last_skipped: r["last_skipped"] === null || r["last_skipped"] === undefined ? null : Boolean(r["last_skipped"]),
     last_attempts: r["last_attempts"] === null || r["last_attempts"] === undefined ? null : toInt(r["last_attempts"])
   }));
 }

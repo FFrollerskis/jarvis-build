@@ -296,6 +296,21 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     expect(has(code("apps/api/src/comms-wiring.ts"), /underBrake\(\s*input\.killSwitch\s*,\s*"comms-reply-sweep"/), "comms-wiring.ts: underBrake(input.killSwitch, comms-reply-sweep)").toBe(true);
   });
 
+  it("F5: HVER daglig effekt-jobb i main.ts oversetter «hoppet» til utfallet scheduleren bokfører som hoppet (`.then(skippedUnlessRan)` som siste ledd), slik at en hoppet dag aldri ser ut som en vanlig fullføring", () => {
+    const main = code("apps/api/src/main.ts");
+    const daily = REGISTER.jobs.filter((j) => j.class === "effect" && j.kind === "daily" && j.file === "apps/api/src/main.ts").map((j) => j.job).sort();
+    expect(daily).toEqual([
+      "evolution-radar-sweep", "finance-reconcile-sweep", "memory-reembed-sweep", "memory-retention-sweep", "neonomics-sweep", "stripe-payment-sync", "vipps-payment-sync", "wallester-sweep"
+    ]);
+    expect(has(main, /import\s*\{[^}]*\bskippedUnlessRan\b[^}]*\}\s*from\s*"\.\/kill-switch-brake\.ts"/), "main.ts importerer skippedUnlessRan fra kill-switch-brake.ts").toBe(true);
+    for (const job of daily) {
+      const at = main.indexOf(`underBrake(killSwitch, "${job}"`);
+      expect(at, `${job}: underBrake-kallet finnes`).toBeGreaterThan(0);
+      const statement = main.slice(at, main.indexOf(";\n", at));
+      expect(statement.endsWith(".then(skippedUnlessRan))"), `${job}: .start(() => underBrake(...).then(skippedUnlessRan))`).toBe(true);
+    }
+  });
+
   it("server.ts: ALLE resolveFromGrant-kall sender res (ellers kan bremsen omgås), og funksjonen kaller routeBrake etter vellykket verifisering", () => {
     const server = code("apps/api/src/server.ts");
     const calls = [...server.matchAll(/(?<!function )resolveFromGrant\(([^)]*)\)/g)].map((m) => (m[1] as string).split(",").map((s) => s.trim()));

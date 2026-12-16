@@ -163,7 +163,7 @@ describe("SECFIX4 F4: planlagte kjøringer (underBrake) har samme frist", () => 
   it("en lesing som aldri svarer: jobben kjører IKKE, kallet fullfører etter fristen og logglinjen sier kill_switch_unreadable", async () => {
     let ran = 0;
     const done = await within(500, underBrake(never(), "dl-hung", async () => { ran += 1; }, { readTimeoutMs: DEADLINE_MS }));
-    expect(done).toBeUndefined();
+    expect(done).toBe(false); // hoppet (ikke kjørt)
     expect(ran).toBe(0);
     expect(skips("dl-hung")).toEqual([{ msg: "sweep_skipped_kill_switch", job: "dl-hung", reason: "kill_switch_unreadable" }]);
   });
