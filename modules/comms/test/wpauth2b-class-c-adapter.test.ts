@@ -195,6 +195,93 @@ describe("comms.contacts_create og comms.contacts_update mot den ekte transporte
   });
 });
 
+/** Skanner ALLE tabeller (som admin, forbi RLS) etter en bokstavelig verdi: personopplysninger kan aldri ligge i revisjon, ledger eller policyjournal. */
+async function tablesContaining(needle: string): Promise<string[]> {
+  const tables = (await db.admin.query("SELECT schemaname, tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema')")).rows as Array<{ schemaname: string; tablename: string }>;
+  const hits: string[] = [];
+  for (const t of tables) {
+    try {
+      const n = (await db.admin.query(`SELECT count(*)::int AS n FROM "${t.schemaname}"."${t.tablename}" x WHERE x::text LIKE $1`, [`%${needle}%`])).rows[0].n as number;
+      if (n > 0) hits.push(`${t.tablename}(${n})`);
+    } catch { /* tabellen kan ikke leses som tekst: hopp over */ }
+  }
+  return hits;
+}
+const PII_NEEDLES = [EMAIL, PHONE, NAME, ORG, "Annetnavn", "kontakt.auth2b", "Auth2b"];
+const JOURNALS = ["audit_events", "tool_executions", "policy_decisions"];
+
+describe("fiksrunde 1: comms.contacts_update (B-F1 navn, e-post, telefon) og ingen personopplysninger i journalene", () => {
+  const stateOf = (resource: string): Record<string, any> => people.get(resource)!; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const created = async (gw: ToolGateway): Promise<string> => {
+    const res = await run(gw, "contacts_create", CREATE);
+    expect(res, JSON.stringify(res)).toMatchObject({ ok: true });
+    return (res as { external_id: string }).external_id;
+  };
+
+  it("B-F1: leverandøren IGNORERER en navneendring (kun navn oppgitt): enforce gir IKKE ok/verified, ledger `unverified`, coverage.complete=false med navnet i `unobservable`", async () => {
+    const gw = gateway("enforce");
+    const resource = await created(gw);
+    ignorePatch = true;
+    const idem = key("ct-upd-name-ignored");
+    const w = await mark();
+    const res = await run(gw, "contacts_update", { resource_name: resource, etag: stateOf(resource)["etag"] as string, given_name: "Annetnavn" }, idem);
+    expect(res).toEqual({ ok: false, reason: "postcondition_unverified:class_c_unobservable" });
+    expect(await ledger(idem)).toMatchObject({ status: "unverified" });
+    expect(stateOf(resource)["names"][0].givenName, "leverandøren endret ingenting").toBe(NAME);
+    expect(await block(w)).toMatchObject({ adapter: "comms.contacts_update", mode: "enforce", verdict: "unverified", coverage: { complete: false, unobservable: ["contact.name"] }, violations: [{ path: "contact.name", rule: "unobservable" }] });
+  }, 120_000);
+
+  it("B-F1: leverandøren UTFØRER navneendringen: fortsatt ikke `verified` (visningsnavnet er Googles beregning, så endringen kan ikke bevises), men heller ikke `mismatch`; observe lar kallet lykkes; AV gir ingen class_c-blokk", async () => {
+    const gw = gateway("enforce");
+    const resource = await created(gw);
+    const idem = key("ct-upd-name-done");
+    const w = await mark();
+    const res = await run(gw, "contacts_update", { resource_name: resource, etag: stateOf(resource)["etag"] as string, given_name: "Annetnavn" }, idem);
+    expect(res).toEqual({ ok: false, reason: "postcondition_unverified:class_c_unobservable" });
+    expect(await ledger(idem)).toMatchObject({ status: "unverified" });
+    expect(stateOf(resource)["names"][0].givenName, "leverandøren utførte endringen").toBe("Annetnavn");
+    expect(await block(w)).toMatchObject({ verdict: "unverified", coverage: { complete: false } });
+    // observe: utfallet endres aldri (ok), men verdiktet står i revisjonen
+    const w2 = await mark();
+    expect((await run(gateway("observe"), "contacts_update", { resource_name: resource, etag: stateOf(resource)["etag"] as string, given_name: "Tredjenavn" })).ok).toBe(true);
+    expect(await block(w2)).toMatchObject({ mode: "observe", verdict: "unverified", coverage: { complete: false } });
+    const w3 = await mark();
+    expect((await run(gateway("off"), "contacts_update", { resource_name: resource, etag: stateOf(resource)["etag"] as string, given_name: "Fjerdenavn" })).ok).toBe(true);
+    expect(Object.keys(await block(w3))).toEqual([]);
+  }, 120_000);
+
+  it("e-post og telefon: utført endring er `verified` (avtrykk, lest tilbake via contacts_get), ignorert endring er `mismatch` (ledger `unverified`); et navn som ikke ble rørt er uendret og dekket", async () => {
+    const gw = gateway("enforce");
+    const resource = await created(gw);
+    const NEW_EMAIL = "ny.adresse.auth2b@example.test";
+    const NEW_PHONE = "+12025550124";
+    const w = await mark();
+    const done = await run(gw, "contacts_update", { resource_name: resource, etag: stateOf(resource)["etag"] as string, emails: [NEW_EMAIL] });
+    expect(done, JSON.stringify(done)).toMatchObject({ ok: true });
+    expect(stateOf(resource)["emailAddresses"]).toEqual([{ value: NEW_EMAIL }]);
+    expect(await block(w)).toMatchObject({ verdict: "verified", violations: [], coverage: { complete: true, checked: expect.arrayContaining(["contact.name", "contact.emails", "contact.phones", "contact.organization"]) } });
+    const w2 = await mark();
+    const phoned = await run(gw, "contacts_update", { resource_name: resource, etag: stateOf(resource)["etag"] as string, phones: [NEW_PHONE] });
+    expect(phoned, JSON.stringify(phoned)).toMatchObject({ ok: true });
+    expect(await block(w2)).toMatchObject({ verdict: "verified", violations: [] });
+    // leverandøren ignorerer e-postendringen: mismatch (ikke maskert av at andre felt er uendret)
+    ignorePatch = true;
+    const idemE = key("ct-upd-email-ignored");
+    expect(await run(gw, "contacts_update", { resource_name: resource, etag: stateOf(resource)["etag"] as string, emails: [EMAIL] }, idemE)).toEqual({ ok: false, reason: "postcondition_mismatch" });
+    expect(await ledger(idemE)).toMatchObject({ status: "unverified" });
+    const idemP = key("ct-upd-phone-ignored");
+    expect(await run(gw, "contacts_update", { resource_name: resource, etag: stateOf(resource)["etag"] as string, phones: [PHONE] }, idemP)).toEqual({ ok: false, reason: "postcondition_mismatch" });
+    expect(await ledger(idemP)).toMatchObject({ status: "unverified" });
+  }, 120_000);
+
+  it("PERSONVERN: etter alle operasjonene over (opprett, navn, e-post, telefon, ignorert, observe) står ingen råverdi (e-post, telefon, navn, organisasjon) i revisjon, ledger eller policyjournal (heltabellskanning)", async () => {
+    for (const needle of PII_NEEDLES) {
+      const hits = await tablesContaining(needle);
+      for (const journal of JOURNALS) expect(hits.some((h) => h.startsWith(`${journal}(`)), `${needle} står i ${journal}`).toBe(false);
+    }
+  }, 120_000);
+});
+
 describe("comms.edit_message mot den ekte funnelen (skriptet Slack-adapter)", () => {
   // hver test bruker en egen mottaker (kanal), fordi policyen har en daglig grense for kalde mottakere
   const baseFor = (recipient: string) => ({ channel: "slack", account_ref: "T0AAAAAAAA", recipient });

@@ -6,8 +6,9 @@
  * flagg og tellinger - aldri selve verdiene. Sammenligningen skjer mellom avtrykk. Rollback for endringer er derfor en MANUELL prosedyre (forrige verdier lagres ikke).
  *
  *   - `contacts_create`: ingen eksisterende mål å lese. Etterpå (`contacts_get` på ressursnavnet transporten returnerte) finnes kontakten, ressursnavnet stemmer, og hvert oppgitt felt har det oppgitte avtrykket (navn: kun at et visningsnavn
- *     finnes, og ved oppdatering at det er uendret når navnet ikke ble rørt - Google beregner visningsformen, så en ny verdi kan ikke forutsies). Ikke funnet rett etter skriving er UKJENT (`unverified`), aldri `mismatch` (forsinket lesing). Rollback: slett kontakten (`comms.contacts_delete`, ressursnavnet fra resultatet).
- *   - `contacts_update`: lese-endre-skriv med etag. Før: kontakten finnes og etag stemmer (ellers `etag_conflict`: tjenesten ville avvist kallet uansett). Etter: oppgitte felt har det oppgitte avtrykket og IKKE oppgitte felt er uendret.
+ *     finnes - Google beregner visningsformen, så den oppgitte verdien kan ikke forutsies; før opprettelsen fantes ingenting, så et visningsnavn er likevel ikke vakuumt). Ikke funnet rett etter skriving er UKJENT (`unverified`), aldri `mismatch` (forsinket lesing). Rollback: slett kontakten (`comms.contacts_delete`, ressursnavnet fra resultatet).
+ *   - `contacts_update`: lese-endre-skriv med etag. Før: kontakten finnes og etag stemmer (ellers `etag_conflict`: tjenesten ville avvist kallet uansett). Etter: oppgitte felt (e-post, telefon, organisasjon) har det oppgitte avtrykket og IKKE oppgitte felt er uendret.
+ *     Navn (B-F1): en oppgitt endring av for-/etternavn er `unobservable` (verdikt `unverified`, `coverage.complete=false`), fordi `contacts_get` kun viser Googles beregnede visningsnavn; et navn som ikke ble rørt må være uendret.
  *   - `edit_message`: lesingen er den EKSISTERENDE `check_message_target` (allerede handlingens `preflight_action`, med den nye teksten så redigeringspolicyen vurderes). Før: meldingen finnes hos leverandøren (ellers `message_not_found`); et
  *     policyavslag er kun en ADVARSEL (trakten er autoriteten og journalfører selv avslaget). Etter: meldingen finnes fortsatt, og leverandøren bekreftet redigeringen av NØYAKTIG denne meldingen (`external_id` = mål-id). Selve teksten kan IKKE leses
  *     tilbake (leverandørlesing av innhold er kun for Discord og bak et eget flagg): `message_text` står i `unobservable` (`coverage.complete: false`), aldri påstått.
@@ -133,7 +134,9 @@ export const commsContactsUpdateAdapter: ClassCAdapter = {
     return [
       { path: "contact.exists", op: "equals", value: true },
       { path: "contact.resource_name", op: "equals", value: String(p["resource_name"] ?? "") },
-      touchesName(f) ? { path: "contact.name", op: "present" } : rest("contact.name"),
+      // B-F1: en endring av for-/etternavn kan IKKE observeres. `contacts_get` viser kun Googles BEREGNEDE visningsnavn (ikke for-/etternavn), og et allerede satt visningsnavn finnes uansett («present» ble derfor sant også når leverandøren
+      // ignorerte endringen). Ærlig svar: navnet står `unobservable` (`coverage.complete=false`, verdikt aldri `verified`); de øvrige feltene bevises som før, og et brudd der gir fortsatt `mismatch`.
+      touchesName(f) ? { path: "contact.name", op: "unobservable", reason: "provider_computed_display_name" } : rest("contact.name"),
       f.emails !== undefined ? { path: "contact.emails", op: "equals", value: listFp(f.emails) } : rest("contact.emails"),
       f.phones !== undefined ? { path: "contact.phones", op: "equals", value: listFp(f.phones) } : rest("contact.phones"),
       f.organization !== undefined ? { path: "contact.organization", op: "equals", value: fp(f.organization) } : rest("contact.organization")

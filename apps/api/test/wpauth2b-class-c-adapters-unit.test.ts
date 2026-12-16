@@ -606,6 +606,73 @@ describe("comms.contacts_create / contacts_update (kun avtrykk av personopplysni
     const P = { resource_name: "people/c100", etag: "etag-1", organization: "Ny Org AS" };
     expect((await exec("comms.contacts_update", P, { contacts_get: [contactRow(), none] }, { external_id: "people/c100", data: null })).reason).toBe("postcondition_unverified:predicate_error");
   });
+
+  // ---- fiksrunde 1 (B-F1): navn kan ikke observeres; e-post og telefon bevises; manglende etag er en advarsel (RJ14) ----
+  const UPD: ClassCMutation = { external_id: "people/c100", data: null };
+  const NAME_PATCH = { resource_name: "people/c100", etag: "etag-1", given_name: "Annetnavn" };
+
+  it("B-F1: en navneendring gir ALDRI `verified` (verdikt `unverified`, coverage.complete=false, navn i `unobservable`), uansett om leverandøren utførte endringen eller ignorerte den; aldri `mismatch`", async () => {
+    // leverandøren IGNORERTE endringen: visningsnavnet er uendret. Før fiksen ga `present` her `verified` med complete=true.
+    const ignored = await exec("comms.contacts_update", NAME_PATCH, { contacts_get: [contactRow(), contactRow()] }, UPD);
+    expect(ignored.reason).toBe("postcondition_unverified:class_c_unobservable");
+    expect(ignored.audit["verdict"]).toBe("unverified");
+    expect(ignored.audit["coverage"]).toMatchObject({ complete: false, unobservable: ["contact.name"] });
+    expect(ignored.audit["coverage"].checked).not.toContain("contact.name");
+    expect(ignored.audit["violations"]).toMatchObject([{ path: "contact.name", rule: "unobservable", expected: "provider_computed_display_name" }]);
+    // leverandøren UTFØRTE endringen (Google beregnet et nytt visningsnavn): fortsatt ikke `verified` - den nye formen kan ikke forutsies - og heller ikke `mismatch`.
+    const honored = await exec("comms.contacts_update", NAME_PATCH, { contacts_get: [contactRow(), contactRow({ etag: "etag-2", display_name: "Annetnavn Person" })] }, UPD);
+    expect(honored.reason).toBe("postcondition_unverified:class_c_unobservable");
+    expect(honored.audit["coverage"]).toMatchObject({ complete: false, unobservable: ["contact.name"] });
+    // etternavn alene er også «navn»; og de andre feltene bevises fortsatt: et brudd der er `mismatch` (ikke maskert av at navnet er ukjent)
+    expect((await exec("comms.contacts_update", { resource_name: "people/c100", etag: "etag-1", family_name: "Annen" }, { contacts_get: [contactRow(), contactRow()] }, UPD)).reason).toBe("postcondition_unverified:class_c_unobservable");
+    const withOrg = { ...NAME_PATCH, organization: "Ny Org AS" };
+    expect((await exec("comms.contacts_update", withOrg, { contacts_get: [contactRow(), contactRow({ etag: "etag-2", display_name: "Annetnavn Person" })] }, UPD)).reason).toBe("postcondition_mismatch");
+    // observe endrer aldri utfallet (kun verdikt og coverage i audit)
+    const observed = await exec("comms.contacts_update", NAME_PATCH, { contacts_get: [contactRow(), contactRow()] }, UPD, "observe");
+    expect(observed.block).toBeNull();
+    expect(observed.reason).toBeNull();
+    expect(observed.audit).toMatchObject({ mode: "observe", verdict: "unverified", coverage: { complete: false } });
+  });
+
+  it("B-F1: et navn som IKKE ble rørt må være uendret (visningsnavnet endret seg likevel = brudd), og et navn uten før-lesing kan ikke bevises uendret", async () => {
+    const P = { resource_name: "people/c100", etag: "etag-1", organization: "Ny Org AS" };
+    const ok = await exec("comms.contacts_update", P, { contacts_get: [contactRow(), contactRow({ etag: "etag-2", organization: "Ny Org AS" })] }, UPD);
+    expect(ok.audit["verdict"]).toBe("verified");
+    expect(ok.audit["coverage"]).toMatchObject({ complete: true });
+    expect(ok.audit["coverage"].checked).toEqual(expect.arrayContaining(["contact.name", "contact.emails", "contact.phones", "contact.organization"]));
+    expect((await exec("comms.contacts_update", P, { contacts_get: [contactRow(), contactRow({ etag: "etag-2", organization: "Ny Org AS", display_name: "Helt Annen" })] }, UPD)).reason).toBe("postcondition_mismatch");
+  });
+
+  it("e-post og telefon: oppgitt liste må stå i kontakten (avtrykk, uavhengig av rekkefølge), ellers `mismatch`; de ANDRE feltene må være uendret (en e-postendring som også rører telefonen er et brudd)", async () => {
+    const NEW_EMAIL = "ny.adresse@example.test";
+    const NEW_PHONE = "+12025550124";
+    const E = { resource_name: "people/c100", etag: "etag-1", emails: [NEW_EMAIL, EMAIL] };
+    // utført (andre rekkefølge i svaret): verifisert, og verken gamle eller nye adresser står i bevis
+    const done = await exec("comms.contacts_update", E, { contacts_get: [contactRow(), contactRow({ etag: "etag-2", emails: [EMAIL, NEW_EMAIL] })] }, UPD);
+    expect(done).toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
+    expect(JSON.stringify(done.audit)).not.toContain("example.test");
+    // ignorert av leverandøren, delvis utført og utført på feil felt er alle brudd
+    expect((await exec("comms.contacts_update", E, { contacts_get: [contactRow(), contactRow()] }, UPD)).reason).toBe("postcondition_mismatch");
+    expect((await exec("comms.contacts_update", E, { contacts_get: [contactRow(), contactRow({ emails: [NEW_EMAIL] })] }, UPD)).reason).toBe("postcondition_mismatch");
+    expect((await exec("comms.contacts_update", E, { contacts_get: [contactRow(), contactRow({ emails: [EMAIL, NEW_EMAIL], phones: [NEW_PHONE] })] }, UPD)).reason).toBe("postcondition_mismatch");
+    const T = { resource_name: "people/c100", etag: "etag-1", phones: [NEW_PHONE] };
+    const phoned = await exec("comms.contacts_update", T, { contacts_get: [contactRow(), contactRow({ etag: "etag-2", phones: [NEW_PHONE] })] }, UPD);
+    expect(phoned).toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
+    expect(JSON.stringify(phoned.audit)).not.toContain("2025550124");
+    expect((await exec("comms.contacts_update", T, { contacts_get: [contactRow(), contactRow()] }, UPD)).reason).toBe("postcondition_mismatch");
+    expect((await exec("comms.contacts_update", T, { contacts_get: [contactRow(), contactRow({ phones: ["+12025550199"] })] }, UPD)).reason).toBe("postcondition_mismatch");
+    expect((await exec("comms.contacts_update", T, { contacts_get: [contactRow(), contactRow({ phones: [NEW_PHONE], emails: ["uventet@example.test"] })] }, UPD)).reason).toBe("postcondition_mismatch");
+  });
+
+  it("etag som ikke kan leses i før-lesingen er en ADVARSEL (`etag_unreadable`), ikke en blokkering og ikke taus (RJ14); en etag som stemmer gir ingen advarsel", async () => {
+    const P = { resource_name: "people/c100", etag: "etag-1", organization: "Ny Org AS" };
+    const noEtag = await exec("comms.contacts_update", P, { contacts_get: [contactRow({ etag: null }), contactRow({ etag: "etag-2", organization: "Ny Org AS" })] }, UPD);
+    expect(noEtag.block).toBeNull();
+    expect(noEtag.audit["preflight"].warnings).toEqual(["etag_unreadable"]);
+    expect(noEtag.audit["verdict"]).toBe("verified");
+    const good = await exec("comms.contacts_update", P, { contacts_get: [contactRow(), contactRow({ etag: "etag-2", organization: "Ny Org AS" })] }, UPD);
+    expect(good.audit["preflight"].warnings).toEqual([]);
+  });
 });
 
 describe("comms.edit_message (kun eksistens og leverandørens bekreftelse kan observeres)", () => {
