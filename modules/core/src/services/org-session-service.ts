@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type pg from "pg";
 import {
+  COMPANY_LOCK_AUDIT_TYPES,
   ORG_ROLES_DAY1_ACTIVE,
   channelAllowedForDeviceKind,
   defaultSwitchMemorySpace,
@@ -10,6 +11,7 @@ import {
   membershipUsabilityFromWindow,
   orgLifecycleCapabilities,
   switchRequiresStepUp,
+  type CompanyLockDecision,
   type IdentityContext,
   type OrgRole,
   type OrgSwitchDenialCode,
@@ -20,6 +22,7 @@ import {
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
+import { ownerStepUpSatisfied, type CompanyLockService } from "./company-lock-service.ts";
 import type { DeviceService } from "./device-service.ts";
 import { DeviceTrustIssueDenied } from "./device-trust-gate.ts";
 import { USABLE_MEMBERSHIP_SQL, type IdentityService } from "./identity-service.ts";
@@ -132,6 +135,11 @@ export interface OrgSessionServiceDeps {
   log?: ((line: Record<string, unknown>) => void) | undefined;
   /** Cachen for medlemskapslistens kandidat-tenants (standard: 5 s, 256 personer). Injiserbar for test. */
   membershipCandidateCache?: MembershipCandidateCache | undefined;
+  /**
+   * WP-MC4b (flagget `JARVIS_MC_COMPANY_LOCK`): Company Lock for hendelsen `switch`. `enforce` nekter en switch måltenantens tier ikke tillater (ferskt step-up kreves: `step_up_required`; lås/nekt: `company_locked`, klienten får `switch_denied`); `observe` skriver kun `company_lock.would_deny`.
+   * Uten tjeneste (flagget AV) er `switchOrg` NØYAKTIG som før (ingen ekstra lesing eller skriving).
+   */
+  companyLock?: CompanyLockService | undefined;
 }
 
 export interface OrgSwitchRequest {
@@ -178,7 +186,7 @@ function assertConsistentRequest(request: OrgSwitchRequest): void {
 
 /** Kastes inne i måltenant-transaksjonen for å rulle ALT tilbake med en fast kode. */
 class SwitchDenied extends Error {
-  constructor(readonly code: OrgSwitchDenialCode, readonly audit: Record<string, unknown> = {}) {
+  constructor(readonly code: OrgSwitchDenialCode, readonly audit: Record<string, unknown> = {}, readonly lock?: CompanyLockDecision) {
     super(`org_switch_denied: ${code}`);
     this.name = "SwitchDenied";
   }
@@ -218,13 +226,17 @@ export class OrgSessionService {
     } catch (err) {
       if (!(err instanceof SwitchDenied)) throw err;
       // Revisjon av avslaget i KILDE-tenanten, i en egen transaksjon (alt i måltenanten er rullet tilbake). Fast kode + en tilfeldig referanse; aldri klientens tekst og aldri noe avledet av den oppgitte måltenanten.
-      await withTenantTransaction(this.deps.pool, source.tenant_id, (client) =>
-        writeAudit(
-          client,
-          { tenant_id: source.tenant_id, person_id: source.person_id, session_id: source.session_id, device_id: source.device_id },
-          { type: "session.org_switch_denied", decision: "DENY", reason: err.code, payload: { switch_ref: switchRef, ...err.audit } }
-        )
-      );
+      const lockService = this.deps.companyLock;
+      await withTenantTransaction(this.deps.pool, source.tenant_id, async (client) => {
+        const subject = { tenant_id: source.tenant_id, person_id: source.person_id, session_id: source.session_id, device_id: source.device_id };
+        await writeAudit(client, subject, { type: "session.org_switch_denied", decision: "DENY", reason: err.code, payload: { switch_ref: switchRef, ...err.audit } });
+        // WP-MC4b (kun med tjeneste): et avslag fra Company Lock har sin egen revisjonsrad (faste koder; aldri måltenantens id).
+        if (lockService !== undefined && err.lock !== undefined) {
+          await writeAudit(client, subject, { type: COMPANY_LOCK_AUDIT_TYPES.denied, decision: "DENY", reason: err.lock.reason, payload: { ...lockService.switchAuditPayload(err.lock), switch_ref: switchRef } });
+        }
+      });
+      // WP-MC4b: opptelling av org-switch-avslag per (tenant, person) -> signalet `org_switch_denied_repeated` (kun med tjeneste; en feil her endrer aldri svaret).
+      if (lockService !== undefined) await lockService.noteSwitchDenied(source.tenant_id, source.person_id, nowMs).catch(() => undefined);
       return { ok: false, code: err.code };
     }
   }
@@ -279,6 +291,20 @@ export class OrgSessionService {
       if (!bindingAllowed && bindingMode === "enforce") {
         throw new SwitchDenied("target_authorization_failed", { detail: "channel_not_allowed_for_device_kind" });
       }
+      // WP-MC4b (kun med `companyLock`): måltenantens tier (Company Lock, hendelse `switch`). Et krav om ferskt step-up er det eksisterende `step_up_required` (eieren signerer på nytt); lås/nekt er `company_locked` (klienten får `switch_denied`). `observe` skriver kun `would_deny`.
+      let lockStepUp = false;
+      const companyLock = this.deps.companyLock;
+      if (companyLock !== undefined) {
+        const lock = await companyLock.evaluateSwitchOn(client, {
+          tenant_id: target, person_id: person, device_id: targetDevice, source_auth_strength: String(request.grant.auth_strength), source_channel: source.channel, source_expires_at_ms: request.grant.expires_at_ms,
+          step_up_satisfied: ownerStepUpSatisfied({ auth_strength: request.grant.auth_strength, channel: source.channel }) && this.stepUpOk(source)
+        }, nowMs);
+        if (lock.enforced) {
+          if (lock.decision.decision === "step_up_required") throw new SwitchDenied("step_up_required", { step_up: true, company_lock: lock.decision.reason }, lock.decision);
+          throw new SwitchDenied("company_locked", { company_lock: lock.decision.reason }, lock.decision);
+        }
+        lockStepUp = companyLock.mode === "enforce" && lock.thresholds.switch_requires_step_up;
+      }
 
       // 4. Fast standard-memory space for måltenanten (aldri overført fra kilden) og den kanoniske person/tenant/enhet/space-sjekken (medlemskap v2).
       const space = defaultSwitchMemorySpace(row.kind);
@@ -327,7 +353,7 @@ export class OrgSessionService {
 
       // 6. Revisjon på BEGGE sider i samme transaksjon (alt-eller-ingenting): måltenanten (innkommende) og kilde-tenanten (utgående). Ingen token, grant-id eller PII; kun faste felt og den tilfeldige, delte `switch_ref` (ingenting avledet av en tenant-id).
       // (Epoken står i den tilhørende `session.org_grant_issued`-raden som `issueOn` skriver i samme transaksjon; den gjentas ikke her.)
-      const facts = { channel: source.channel, memory_space: space, expires_at_ms: issued.expires_at_ms, step_up_required: stepUpRequired, new_segment: true };
+      const facts = { channel: source.channel, memory_space: space, expires_at_ms: issued.expires_at_ms, step_up_required: stepUpRequired || lockStepUp, new_segment: true };
       await writeAudit(client, { tenant_id: target, person_id: person, session_id: segment.session_id, device_id: targetDevice }, { type: "session.org_switch", decision: "ALLOW", payload: { direction: "in", switch_ref: switchRef, ...facts } });
       await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [source.tenant_id]);
       await writeAudit(client, { tenant_id: source.tenant_id, person_id: person, session_id: source.session_id, device_id: source.device_id }, { type: "session.org_switch", decision: "ALLOW", payload: { direction: "out", switch_ref: switchRef, ...facts } });
@@ -349,7 +375,7 @@ export class OrgSessionService {
         },
         session_id: segment.session_id,
         identity,
-        step_up_required: stepUpRequired
+        step_up_required: stepUpRequired || lockStepUp
       };
     });
   }

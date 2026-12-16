@@ -14,13 +14,13 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.7.0",
+    "version": "0.8.0",
     "schema_version": "0.1.0",
     "files": [
       "modules/core/src/index.ts"
     ],
-    "fingerprint": "sha256:4252864e3775d84da9e82ba1e3e13cf8926067c067d3dd3280f6f97e979b5bb3",
-    "changed_at": "2026-12-10T11:02:21.113Z"
+    "fingerprint": "sha256:91c6e61c3ee7cdb12c7406269bc16d118bbbc3d250fae1ba6d85aad71f38693a",
+    "changed_at": "2026-12-10T23:29:33.289Z"
   },
   "code_paths": [
     "infra/local",

@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { orgSessionsConfigProblems, orgSessionsEnabled, switchStepUpMode, type IdpHealthSource, type StepUpBindingMode } from "@jarvis/contracts";
-import { OrgSessionService, type DeviceService, type IdentityService, type SessionGrantService, type SessionService } from "@jarvis/core";
+import { OrgSessionService, type CompanyLockService, type DeviceService, type IdentityService, type SessionGrantService, type SessionService } from "@jarvis/core";
 import { ownerStepUpDenial } from "@jarvis/tool-gateway";
 import type { OrgSessionsApiDeps } from "./org-session-routes.ts";
 
@@ -51,6 +51,8 @@ export interface OrgSessionsStartupArgs {
   env?: Readonly<Record<string, string | undefined>>;
   /** Porten for IdP-helse (standard `healthy`). Wiring mot en ekte helsekilde er `DEFERRED`. */
   idpHealth?: IdpHealthSource;
+  /** WP-MC4b: Company Lock (kun `JARVIS_MC_COMPANY_LOCK=observe|enforce`; `company-lock-wiring.ts`). Utelatt = `OrgSessionService` er NØYAKTIG MC-3s (ingen tier-lesing ved org-switch). */
+  companyLock?: CompanyLockService | undefined;
   log?: (line: Record<string, unknown>) => void;
 }
 
@@ -78,7 +80,8 @@ export async function startOrgSessions(args: OrgSessionsStartupArgs): Promise<Or
           channelBindingMode: services.channelBindingMode,
           switchStepUp: mode,
           // Step-up = signert enhetsøkt fra en eier-kanal: DEN SAMME regelen som gatewayen og kontrollflatene håndhever (`ownerStepUpDenial`; core kan ikke importere Tool Gateway).
-          stepUpSatisfied: (identity) => ownerStepUpDenial(identity) === undefined
+          stepUpSatisfied: (identity) => ownerStepUpDenial(identity) === undefined,
+          ...(args.companyLock !== undefined ? { companyLock: args.companyLock } : {})
         })
       }
     })
@@ -86,9 +89,9 @@ export async function startOrgSessions(args: OrgSessionsStartupArgs): Promise<Or
 }
 
 /** Prosess-inngangen (api): en ugyldig konfigurasjon eller en manglende migrasjon avslutter prosessen (kode 1) med en tydelig melding - ingen stille delvis oppstart. */
-export async function orgSessionsOrExit(pool: pg.Pool, env: Readonly<Record<string, string | undefined>> = process.env, idpHealth?: IdpHealthSource): Promise<OrgSessionsRuntime> {
+export async function orgSessionsOrExit(pool: pg.Pool, env: Readonly<Record<string, string | undefined>> = process.env, idpHealth?: IdpHealthSource, companyLock?: CompanyLockService): Promise<OrgSessionsRuntime> {
   try {
-    return await startOrgSessions({ pool, env, ...(idpHealth !== undefined ? { idpHealth } : {}) });
+    return await startOrgSessions({ pool, env, ...(idpHealth !== undefined ? { idpHealth } : {}), ...(companyLock !== undefined ? { companyLock } : {}) });
   } catch (err) {
     if (err instanceof OrgSessionsConfigError) {
       console.error(JSON.stringify({ msg: "mc_org_sessions_config_invalid_refusing_to_start", problems: err.problems, hint: CONFIG_HINT }));

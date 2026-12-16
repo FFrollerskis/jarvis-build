@@ -49,6 +49,7 @@ const NOT_AUTHORITY: Readonly<Record<string, string>> = {
   erasure_requests: "historikk: hvilken enhet som ba om sletting (actor_device_id); ikke en autoritet",
   infra_executions: "append-only journal over kritiske infra-utførelser (aktør-enhet); ikke en autoritet",
   vision_capture_requests: "ventende opptaksforespørsel (engangs, høyst 15 minutter): opplastingen må være signert med enhetens nøkkel og verifiseres mot enhetsregisteret (`approverFor`); en tilbakekalt enhet har ingen godkjenner, så forespørselen er strukturelt død og utløper av seg selv",
+  recovery_approvals: "append-only bevis for en signert godkjenning (WP-MC4b, migrasjon 167): `approving_device_id` peker kun på enheten som signerte; evidens, ikke en autoritet revoke-all må endre (runtime har kun SELECT). Tilbakekalling etter godkjenningen håndheves ved FULLFØRING: `RecoveryAdminService.complete` (`approver_device_revoked`) og `SuccessionService.complete` (en tilbakekalt enhets godkjenning teller ikke i kvorumet: `quorum_lost`)",
   security_events: "append-only sikkerhetshendelser (MC-13a, migrasjon 164): `device_ref` er en ugjennomsiktig referanse til enheten som utløste hendelsen; evidens, ikke en autoritet som revoke-all må endre (tabellen kan heller ikke oppdateres av runtime-rollen)"
 };
 
