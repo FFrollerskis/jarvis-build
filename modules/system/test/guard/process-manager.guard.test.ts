@@ -229,6 +229,20 @@ describe("ProcessManager: avslutninger harnessen ikke ba om (stille død)", () =
     expect(bad.unexpectedExits()).toHaveLength(1);
   }, 60_000);
 
+  it("en engangskjøring som dør rett etter håndtrykket (før oppstarten er ferdig) telles ved kode ulik 0, men ikke ved kode 0", async () => {
+    const early = (name: string, code: string): ManagedProcess => probe(name, "idle-probe.mjs", [code], { preload: true, preloadPath: join(SUPPORT, "exit-after-handshake-preload.mjs"), handshakeTimeoutMs: 10_000 });
+    const bad = early("ux-early-5", "5");
+    await bad.start();
+    await bad.waitForExit(10_000);
+    expect(bad.unexpectedExits()).toEqual([{ generation: 1, code: 5, signal: null }]);
+    const ok = early("ux-early-0", "0");
+    await ok.start();
+    await ok.waitForExit(10_000);
+    expect(ok.unexpectedExits()).toEqual([]);
+    await bad.stop();
+    await ok.stop();
+  }, 60_000);
+
   it("en tjeneste som avslutter selv med kode 0 etter oppstart er også en stille død (en tjeneste skal aldri avslutte av seg selv)", async () => {
     const p = probe("ux-service-zero", "oneshot-probe.mjs", ["--serve"], { readiness: { phrase: "ONESHOT_SERVING" } });
     await p.start();
