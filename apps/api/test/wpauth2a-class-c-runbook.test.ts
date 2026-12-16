@@ -132,3 +132,78 @@ describe("runbooken er sannhetstro mot dekningsmanifestet (CLASS_C_COVERAGE)", (
     expect(RUNBOOK).not.toMatch(/(?:ghp|gho|sk-[a-z]{2,}|xox[bap])[-_][A-Za-z0-9]{16,}/);
   });
 });
+
+/**
+ * WP-AUTH2b: DRIFT-TEST for før/etter-tabellen (§8) i `docs/runbooks/WPAUTH2B_CLASS_C_ADAPTERS.md`: alle 66 handlinger som sto `deferred` på main (`88791905`) pluss den nye `drive.untrash`. Etter-kolonnen skal være
+ * manifestets status (og kategori for `deferred`), kodereferansene skal peke på linjen som deklarerer handlingen, og testforkortelsene skal være forklart og peke på filer som finnes. Endres manifestet eller en adapter uten at tabellen
+ * regenereres, feiler testen. Ren filtest (ingen database).
+ */
+describe("AUTH2B-runbooken (§8): før/etter-tabellen for alle tidligere utsatte handlinger er sannhetstro mot manifestet", () => {
+  const BEFORE_CATEGORIES = ["sibling_of_covered", "internal_registration", "no_readback_action", "async_effect", "finance_owner_gated", "effect_not_observable", "no_live_write_transport", "ny handling"];
+  interface BeforeRow { key: string; before: string; after: string; segments: string[] }
+  const beforeRows: BeforeRow[] = [];
+  for (const line of AUTH2B_RUNBOOK.split("\n")) {
+    const m = /^\| `([a-z0-9_]+\.[a-z0-9_]+)` \| `([a-z_ ]+)` \| (`[a-z_]+`(?: \/ `[a-z_]+`)?) \| (.+) \|$/.exec(line);
+    if (m !== null && BEFORE_CATEGORIES.includes(m[2]!)) beforeRows.push({ key: m[1]!, before: m[2]!, after: m[3]!.replace(/`/g, ""), segments: m[4]!.split("; ") });
+  }
+  const legend = new Map<string, string>([...AUTH2B_RUNBOOK.matchAll(/\*\*([A-Z]{1,2})\*\* `([A-Za-z0-9_./-]+\.test\.ts)`/g)].map((m) => [m[1]!, m[2]!]));
+
+  it("tabellen har 67 rader (66 utsatte på main + drive.untrash), uten duplikater, og alle står i manifestet", () => {
+    const keys = beforeRows.map((r) => r.key);
+    expect(new Set(keys).size, "duplikate rader").toBe(keys.length);
+    expect(beforeRows).toHaveLength(67);
+    expect(beforeRows.filter((r) => r.before !== "ny handling")).toHaveLength(66);
+    expect(beforeRows.filter((r) => r.before === "ny handling").map((r) => r.key)).toEqual(["drive.untrash"]);
+    for (const row of beforeRows) expect(CLASS_C_COVERAGE[row.key], `${row.key}: står ikke i manifestet`).toBeDefined();
+  });
+
+  it("etter-kolonnen er manifestets status (og kategori for deferred), og ingen tidligere utsatt handling mangler: hver AUTH2b-dekket, internal_audited og deferred står i tabellen", () => {
+    for (const row of beforeRows) {
+      const entry = CLASS_C_COVERAGE[row.key]!;
+      expect(row.after, `${row.key}: etter-kolonnen avviker fra manifestet`).toBe(entry.status === "deferred" ? `deferred / ${entry.category}` : entry.status);
+      expect(["covered", "internal_audited", "deferred"], `${row.key}: en tidligere utsatt handling kan ikke være ${entry.status}`).toContain(entry.status);
+    }
+    const keys = new Set(beforeRows.map((r) => r.key));
+    for (const [key, entry] of MANIFEST) {
+      if (entry.status === "deferred" || entry.status === "internal_audited") expect(keys.has(key), `${key}: ${entry.status} men mangler i §8`).toBe(true);
+    }
+    for (const key of AUTH2B_COVERED) expect(keys.has(key), `${key}: AUTH2b-dekket men mangler i §8`).toBe(true);
+  });
+
+  it("hver kodereferanse peker på linjen som deklarerer handlingen (adapter bare for covered), og hver testforkortelse er forklart og peker på en fil som finnes", () => {
+    expect(legend.size, "forklaringen av testforkortelsene mangler").toBeGreaterThanOrEqual(8);
+    for (const row of beforeRows) {
+      const entry = CLASS_C_COVERAGE[row.key]!;
+      const anchors = [...row.segments[0]!.matchAll(/`([A-Za-z0-9_./-]+):(\d+)`/g)].map((m) => ({ file: m[1]!, line: Number(m[2]) }));
+      let coverage = false;
+      let adapter = false;
+      for (const anchor of anchors) {
+        const text = lineOf(anchor.file, anchor.line);
+        if (anchor.file === "tool-gateway/src/class-c-coverage.ts") {
+          expect(text.startsWith(`  "${row.key}": {`), `${row.key}: ${anchor.file}:${anchor.line} er ikke manifestlinjen`).toBe(true);
+          coverage = true;
+        } else {
+          expect(text, `${row.key}: ${anchor.file}:${anchor.line} er ikke adapterens deklarasjon`).toContain(`"${row.key}"`);
+          adapter = true;
+        }
+      }
+      expect(coverage, `${row.key}: mangler manifestreferansen`).toBe(true);
+      expect(adapter, `${row.key}: adapterreferanse kun for covered`).toBe(entry.status === "covered");
+      const tests = (row.segments[1] ?? "").split(", ");
+      expect(tests.length, `${row.key}: ingen testforkortelse`).toBeGreaterThanOrEqual(1);
+      for (const abbreviation of tests) {
+        const path = legend.get(abbreviation);
+        expect(path, `${row.key}: testforkortelsen ${abbreviation} er ikke forklart i §8`).toBeDefined();
+        expect(existsSync(join(ROOT, path!)), `${row.key}: ${path} finnes ikke`).toBe(true);
+      }
+      if (entry.status === "covered") expect(tests.some((t) => (legend.get(t) ?? "").includes("class-c-adapter")), `${row.key}: adaptertest mangler`).toBe(true);
+    }
+  });
+
+  it("AUTH2B-runbooken har ingen uoppløste plassholdere, ingen hemmelighetslignende verdier og ingen lenker til slettede statusfiler", () => {
+    expect(AUTH2B_RUNBOOK, "uoppløste plassholdere").not.toMatch(/@@[A-Z_]+@@/);
+    expect(AUTH2B_RUNBOOK).not.toMatch(/SESSION_LOG|HANDOFF_REPORT/);
+    expect(AUTH2B_RUNBOOK).not.toMatch(/(?:ghp|gho|sk-[a-z]{2,}|xox[bap])[-_][A-Za-z0-9]{16,}/);
+    for (const word of ["JARVIS_CLASS_C_PIPELINE", "observe", "enforce", "NOT VERIFIED", "DORMANT", "DEFERRED", "PARTIAL", "HARD_EXTERNAL_BLOCKER", "internal_audited", "A-I2", "CORE_DEPENDENCY_DECISION_REQUIRED"]) expect(AUTH2B_RUNBOOK, word).toContain(word);
+  });
+});

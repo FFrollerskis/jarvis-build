@@ -4,6 +4,8 @@
 
 Statusord: `WIRED` (koblet i api og worker) · `DORMANT` (koblet, men AV) · `PARTIAL` · `DEFERRED` · `NOT VERIFIED` (aldri «verifisert» uten kjørt artefakt).
 
+**Etter WP-AUTH2b (2026-12-16):** tallene «åtte dekket» og «66 utsatt» i §1, §5 og §12 er AUTH2a-historikk. Gjeldende dekning står i §7 under (28 `covered`, 6 `internal_audited`, 41 `deferred`) og i [WPAUTH2B_CLASS_C_ADAPTERS.md](WPAUTH2B_CLASS_C_ADAPTERS.md).
+
 ## 1. Hva er bygget (kort)
 
 | Krav | Status | Hvor |
