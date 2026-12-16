@@ -166,8 +166,9 @@ export function editMatch(env: Env, key: DocKey, re: RegExp, fn: (m: RegExpMatch
 }
 
 /**
- * Selvtest-hjelper: kopi av miljøet der teksten er lagt FØRST i dokumentet. Vaktene som leser tellerlinjer («siste D-…», «N totalt», «Q-n er reservert») bruker første treff, så en linje som legges først
- * overstyrer den virkelige uten at selvtesten må kjenne den virkelige ordlyden.
+ * Selvtest-hjelper: kopi av miljøet der teksten er lagt FØRST i dokumentet (som et eget avsnitt). Vaktene som leser tellerlinjer («siste D-…», «N totalt») bruker første treff, så en linje som legges først
+ * overstyrer den virkelige uten at selvtesten må kjenne den virkelige ordlyden. Reservasjoner («D-n er reservert») leses bare fra tellerlinjen (avsnittet med «siste D-…» / «siste Q-…»): en selvtest som
+ * vil reservere en id legger derfor en hel tellerlinje først («siste D-n; D-m er reservert»), ikke bare reservasjonen.
  */
 export function prepend(env: Env, key: DocKey, text: string): Env {
   return { ...env, docs: { ...env.docs, [key]: `${text}\n\n${env.docs[key]}` } };

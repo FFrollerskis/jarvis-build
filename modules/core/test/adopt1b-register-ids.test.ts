@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { collapseWhitespace, editMatch, loadEnv, mapAt, mapLine, mapWhere, mutate, need, prepend, registerRows, sectionByHeading, tableRows, withDoc, type Env, type TableRow } from "./fixtures/adopt1b-doc-lib.ts";
-import { D_ASCENDING_FROM, HEADING_WORDS, KNOWN_D_DUPLICATES, KNOWN_D_GAPS, Q_DESCENDING_FROM, SHAPED_TABLE_DOCS, headingNumber, idProblems, matrixProblems, ownerActionProblems, parseCounters, tableShapeProblems } from "./fixtures/adopt1b-registers-lib.ts";
+import { D_ASCENDING_FROM, HEADING_WORDS, KNOWN_D_DUPLICATES, KNOWN_D_GAPS, Q_DESCENDING_FROM, RESERVED_FORMS_HINT, SHAPED_TABLE_DOCS, counterLine, headingNumber, idProblems, matrixProblems, ownerActionProblems, parseCounters, readReservations, tableShapeProblems } from "./fixtures/adopt1b-registers-lib.ts";
 
 /**
  * WP-ADOPT1b (DOCW7 F14): id-ene og tellerne i de delte registrene er menneskeskrevne og kan drive fra hverandre uten at noe feller. Vaktene teller PÅ NYTT fra registrene:
@@ -88,7 +88,90 @@ describe("idvakt: registrene og tellerne er konsistente (WP-ADOPT1b)", () => {
     expect(c.qLast.length).toBeGreaterThan(0);
     expect(c.jLast.length).toBe(1);
     const s = parseCounters("Hvor står hva: siste D-10 og D-12; D-11 er reservert. siste Q-5; Q-4 er reservert. siste JARVIS-007.");
-    expect(s).toEqual({ dLast: [10, 12], qLast: [5], jLast: [7], dReserved: [11], qReserved: [4] });
+    expect(s).toEqual({ dLast: [10, 12], qLast: [5], jLast: [7], dReserved: [11], qReserved: [4], reservedUnknown: [] });
+    // Dagens tellerlinje er forstått i sin helhet (ingen reservasjon i ukjent form), og hver reservert id mangler faktisk som rad.
+    expect(c.reservedUnknown).toEqual([]);
+    for (const n of c.dReserved) expect(env.docs.decisions.includes(`| D-${n} |`), `D-${n}`).toBe(false);
+    for (const n of c.qReserved) expect(env.docs.questions.includes(`| Q-${n} |`), `Q-${n}`).toBe(false);
+  });
+
+  it("reservasjonene (fiksrunde 2, M-2): oppramsing og område forstås, «var reservert» teller ikke, og en ukjent form havner i listen over det vakten ikke forstår (enhetstester)", () => {
+    expect(readReservations("siste D-541; D-524, D-525 og D-526 er reservert.")).toEqual({ d: [524, 525, 526], q: [], unknown: [] });
+    expect(readReservations("siste D-541; D-524 til D-528 er reservert.")).toEqual({ d: [524, 525, 526, 527, 528], q: [], unknown: [] });
+    expect(readReservations("(siste D-541; D-522, D-524 til D-526 og D-530 er reservert, se under). (siste Q-119; Q-116 er reservert og ubrukt)")).toEqual({ d: [522, 524, 525, 526, 530], q: [116], unknown: [] });
+    expect(readReservations("siste D-541 og D-543; D-542 er reservert. siste Q-119; Q-116 og Q-118 er reservert.")).toEqual({ d: [542], q: [116, 118], unknown: [] });
+    // Fortid teller ikke og er ikke en ukjent form; «ingen er reservert» er forstått; en linje uten reservasjoner gir ingenting.
+    expect(readReservations("siste D-541; D-522 var reservert og er nå ført; D-524 er reservert.")).toEqual({ d: [524], q: [], unknown: [] });
+    expect(readReservations("siste D-541; ingen er reservert.")).toEqual({ d: [], q: [], unknown: [] });
+    expect(readReservations("siste D-541. siste Q-119.")).toEqual({ d: [], q: [], unknown: [] });
+    // Ukjente former: ingenting leses halvt, og hver av dem meldes.
+    for (const bad of [
+      "D-524 samt D-525 er reservert",
+      "D-524, og D-525 er reservert",
+      "D-524–D-528 er reservert",
+      "D-524 står som reservert",
+      "reservert: D-524 og D-525",
+      "D-524 og D-525 er reserverte",
+      "D-528 til D-524 er reservert",
+      "D-524 til Q-528 er reservert"
+    ]) {
+      const r = readReservations(`siste D-541; ${bad}.`);
+      expect(r.unknown.length, bad).toBeGreaterThan(0);
+      expect(r.d, bad).toEqual([]);
+    }
+    // Tellerlinjen er avsnittet eller listepunktet med «siste D-…»: et hardt linjeskift deler den ikke, og et avsnitt foran er ikke med.
+    expect(counterLine("Prosa: D-9 er reservert.\n\n- Beslutninger (siste D-10;\n  D-8 er reservert).\n- Annet punkt: D-7 er reservert.\n", "D")).toBe("- Beslutninger (siste D-10; D-8 er reservert).");
+    expect(counterLine("Ingen teller her.\n", "D")).toBeNull();
+    expect(parseCounters("Prosa: D-9 er reservert.\n\n- Beslutninger (siste D-10;\n  D-8 er reservert).\n- Spørsmål (siste Q-5; Q-4 er reservert).\n- Annet punkt: D-7 er reservert.\n")).toEqual({ dLast: [10], qLast: [5], jLast: [], dReserved: [8], qReserved: [4], reservedUnknown: [] });
+  });
+
+  it("reservasjonene (fiksrunde 2, M-2) i vakten: område og oppramsing på tellerlinjen dekker et hull; prosa foran tellerlinjen og «var reservert» gjør det ikke; en ukjent form feller med et hint som viser de to formene", () => {
+    // Stedet finnes ut fra struktur: den høyeste D-raden flyttes seks id-er opp, så de seks id-ene under den blir et hull uansett hva registeret inneholder i dag.
+    const dn = idNums(env.docs.decisions, "D");
+    const max = top(dn, 1);
+    const hi = max + 6;
+    const hole = [0, 1, 2, 3, 4, 5].map((k) => max + k);
+    const gapped = renumber(env, "decisions", `D-${max}`, `D-${hi}`);
+    // Den syntetiske linjen har både «siste D-…» og «siste Q-…» og er dermed HELE tellerlinjen: den virkelige linjens reservasjoner (som kan ligge i hullet) leses ikke.
+    const counter = (text: string): string => `- Beslutninger (siste D-${hi}; ${text}). Spørsmål (siste Q-${top(idNums(env.docs.questions, "Q"), 1)}).`;
+    const missing = (p: readonly string[]): number[] => hole.filter((n) => mentions(p, `D-${n} mangler (hull i nummereringen)`));
+    const UNKNOWN = "tellerlinjen har en reservasjon i en form vakten ikke forstår";
+    const FORMS = "oppramsing «D-524, D-525 og D-526 er reservert» eller område «D-524 til D-528 er reservert»";
+    expect(RESERVED_FORMS_HINT.includes(FORMS)).toBe(true);
+    // Uten reservasjon: alle seks er hull, og hull-meldingen viser de to formene.
+    const none = idProblems(prepend(gapped, "status", counter("ingen er reservert")));
+    expect(missing(none)).toEqual(hole);
+    expect(mentions(none, `D-${max} mangler (hull i nummereringen)`) && mentions(none, FORMS)).toBe(true);
+    expect(mentions(none, UNKNOWN)).toBe(false);
+    // Område og oppramsing dekker hullet.
+    const asRange = idProblems(prepend(gapped, "status", counter(`D-${max} til D-${hi - 1} er reservert`)));
+    expect(missing(asRange)).toEqual([]);
+    expect(mentions(asRange, UNKNOWN)).toBe(false);
+    const asList = idProblems(prepend(gapped, "status", counter(`${hole.slice(0, -1).map((n) => `D-${n}`).join(", ")} og D-${hi - 1} er reservert`)));
+    expect(missing(asList)).toEqual([]);
+    expect(mentions(asList, UNKNOWN)).toBe(false);
+    // Prosa FORAN tellerlinjen med «D-nnn er reservert» teller ikke (hullet står), og den skygger ikke for tellerlinjens egen reservasjon (før: første treff i filen vant).
+    const proseOnly = idProblems(prepend(prepend(gapped, "status", counter("ingen er reservert")), "status", `Øyeblikksbilde: D-${max} til D-${hi - 1} er reservert.`));
+    expect(missing(proseOnly)).toEqual(hole);
+    const shadow = idProblems(prepend(prepend(gapped, "status", counter(`D-${max} til D-${hi - 1} er reservert`)), "status", `Øyeblikksbilde: pakken venter, og D-${hi - 1} er reservert.`));
+    expect(missing(shadow)).toEqual([]);
+    // «var reservert» teller ikke: id-en er ikke reservert lenger (hullet står), og en id som nå er ført gir ingen «er oppgitt som reservert».
+    const was = idProblems(prepend(gapped, "status", counter(`D-${max} var reservert og er frigitt; D-${max + 1} til D-${hi - 1} er reservert`)));
+    expect(missing(was)).toEqual([max]);
+    expect(mentions(was, UNKNOWN)).toBe(false);
+    const done = idProblems(prepend(gapped, "status", counter(`D-${top(dn, 2)} var reservert og er nå ført; D-${max} til D-${hi - 1} er reservert`)));
+    expect(missing(done)).toEqual([]);
+    expect(mentions(done, `D-${top(dn, 2)} er oppgitt som reservert`)).toBe(false);
+    // En reservert id som finnes som rad felles fortsatt (reservasjonen skal ut i samme PR som raden føres).
+    const used = idProblems(prepend(gapped, "status", counter(`D-${top(dn, 2)}, D-${max} til D-${hi - 1} er reservert`)));
+    expect(mentions(used, `D-${top(dn, 2)} er oppgitt som reservert i PROJECT_STATUS, men finnes som rad`)).toBe(true);
+    // Ukjent form: rød, med de to gyldige formene i meldingen (og ingenting leses halvt: hullet meldes også).
+    for (const bad of [`D-${max} samt D-${max + 1} er reservert`, `D-${max} står som reservert`, `D-${max}–D-${hi - 1} er reservert`, `D-${max}, og D-${max + 1} er reservert`]) {
+      const p = idProblems(prepend(gapped, "status", counter(bad)));
+      expect(mentions(p, UNKNOWN), bad).toBe(true);
+      expect(p.some((x) => x.includes(UNKNOWN) && x.includes(FORMS)), bad).toBe(true);
+      expect(missing(p).includes(max + 1), bad).toBe(true);
+    }
   });
 
   it("de navngitte historiske unntakene (D-166 to ganger; hullet D-492 til D-494) gjelder fortsatt, og er ikke utvidet", () => {
@@ -119,7 +202,8 @@ describe("idvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => {
     const nums = idNums(env.docs.decisions, "D");
     const victim = top(nums, 2);
     const fresh = top(nums, 1) + 1;
-    const p = idProblems(renumber(prepend(env, "status", `D-${fresh} er reservert.`), "decisions", `D-${victim}`, `D-${fresh}`));
+    // Reservasjonen leses bare fra tellerlinjen (M-2): selvtesten legger en hel tellerlinje først, ikke bare reservasjonen.
+    const p = idProblems(renumber(prepend(env, "status", `siste D-${top(nums, 1)}; D-${fresh} er reservert.`), "decisions", `D-${victim}`, `D-${fresh}`));
     expect(mentions(p, `D-${fresh} er oppgitt som reservert`)).toBe(true);
     expect(mentions(p, `D-${victim} mangler`)).toBe(true);
     expect(mentions(p, "SAMME PR")).toBe(true);
@@ -146,7 +230,9 @@ describe("idvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => {
     const twin = top(nums, 3);
     const fresh = top(nums, 1) + 1;
     expect(mentions(idProblems(renumber(env, "questions", `Q-${victim}`, `Q-${twin}`)), `Q-${twin} står 2 ganger`)).toBe(true);
-    const p = idProblems(renumber(prepend(env, "status", `Q-${fresh} er reservert.`), "questions", `Q-${victim}`, `Q-${fresh}`));
+    const p = idProblems(renumber(prepend(env, "status", `siste Q-${top(nums, 1)}; Q-${fresh} er reservert.`), "questions", `Q-${victim}`, `Q-${fresh}`));
+    // Samme reservasjon som løs prosa (uten «siste Q-…») er ikke på tellerlinjen og teller ikke (M-2).
+    expect(mentions(idProblems(renumber(prepend(env, "status", `Q-${fresh} er reservert.`), "questions", `Q-${victim}`, `Q-${fresh}`)), `Q-${fresh} er oppgitt som reservert`)).toBe(false);
     expect(mentions(p, `Q-${fresh} er oppgitt som reservert`)).toBe(true);
     expect(mentions(p, `Q-${victim} mangler`)).toBe(true);
   });

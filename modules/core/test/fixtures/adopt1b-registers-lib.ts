@@ -21,24 +21,113 @@ export interface Counters {
   readonly jLast: number[];
   readonly dReserved: number[];
   readonly qReserved: number[];
+  /** Utdrag fra tellerlinjen som ligner en reservasjon, men ikke har en av de to formene vakten forstår (`RESERVED_FORMS_HINT`). Tom når alt er forstått. */
+  readonly reservedUnknown: string[];
 }
 
 const nums = (s: string, prefix: string): number[] => [...s.matchAll(new RegExp(`${prefix}-(\\d+)`, "g"))].map((m) => Number(m[1]));
 
-/** Tellerlinjen i PROJECT_STATUS: «siste D-… og D-…; D-… er reservert», «siste Q-…; Q-… er reservert», «siste JARVIS-…». */
+/** De to formene en reservasjon skrives i (fiksrunde 2, M-2). Står i meldingen når tellerlinjen har en reservasjon i en annen form, og i hull-meldingen. */
+export const RESERVED_FORMS_HINT =
+  "Reservasjoner leses BARE fra tellerlinjen i PROJECT_STATUS.md (linjen med «siste D-…» / «siste Q-…»), bare i presens, i én av to former: oppramsing «D-524, D-525 og D-526 er reservert» eller område «D-524 til D-528 er reservert» (alle id-ene imellom er med). «var reservert» og reservasjoner nevnt andre steder i filen teller ikke.";
+
+/** PROJECT_STATUS delt i avsnitt, listepunkter, overskrifter og tabellrader (en linje og dens fortsettelseslinjer), hvert blank-sammenslått: et hardt linjeskift midt i tellerlinjen deler den ikke. */
+function statusItems(status: string): string[] {
+  const items: string[] = [];
+  let cur: string[] = [];
+  const flush = (): void => {
+    if (cur.length > 0) items.push(collapseWhitespace(cur.join(" ")));
+    cur = [];
+  };
+  for (const line of status.split("\n")) {
+    if (line.trim() === "") {
+      flush();
+      continue;
+    }
+    if (/^\s*(?:[-*] |#|\||\d+\. )/.test(line)) flush();
+    cur.push(line);
+  }
+  flush();
+  return items;
+}
+
+/** Tellerlinjen for et prefiks: det FØRSTE avsnittet eller listepunktet i PROJECT_STATUS som har «siste D-nnn» (eller «siste Q-nnn»); null hvis det ikke finnes. */
+export function counterLine(status: string, prefix: "D" | "Q"): string | null {
+  const re = new RegExp(`siste ${prefix}-\\d+`);
+  return statusItems(status).find((x) => re.test(x)) ?? null;
+}
+
+export interface Reservations {
+  readonly d: number[];
+  readonly q: number[];
+  readonly unknown: string[];
+}
+
+/**
+ * Reservasjonene på ÉN tellerlinje (fiksrunde 2, M-2). To former, begge i presens: oppramsing («D-524, D-525 og D-526 er reservert») og område («D-524 til D-528 er reservert», utvidet til alle id-ene imellom);
+ * de kan blandes («D-522, D-524 til D-526 og D-530 er reservert»), og D- og Q-id-er fordeles på hvert sitt register. «var reservert» er fortid og teller ikke (id-en er ført eller frigitt), og «ingen er reservert»
+ * er forstått. Alt annet på linjen som ligner en reservasjon havner i `unknown` (og vakten feller med de to formene): ordet «reservert» uten «D-nnn er» foran («står som reservert», «reservert: D-524»,
+ * «er reserverte»), en id og et skilleord vakten ikke forstår rett foran listen («D-524 samt D-525», «D-524, og D-525», «D-524–D-528»), og et område som går baklengs eller mellom to registre.
+ */
+export function readReservations(line: string): Reservations {
+  const d: number[] = [];
+  const q: number[] = [];
+  const unknown: string[] = [];
+  const covered: Array<readonly [number, number]> = [];
+  const excerpt = (from: number, to: number): string => line.slice(Math.max(0, from - 40), Math.min(line.length, to + 20)).trim();
+  for (const m of line.matchAll(/((?:[DQ]-\d+(?:, | og | til ))*[DQ]-\d+) (er|var) reservert\b/g)) {
+    const at = m.index ?? 0;
+    covered.push([at, at + m[0].length]);
+    if (m[2] === "var") continue;
+    // Leddet rett foran listen (etter siste «;», «:», parentes eller setningsslutt): står det en id der, er den skilt fra listen med noe vakten ikke forstår, og listen ville blitt lest halvt.
+    const clause = line.slice(0, at).split(/[;:()]|\.\s/).pop() ?? "";
+    let ok = !/[DQ]-\d+/.test(clause);
+    const ids: Array<{ p: string; n: number }> = [];
+    let range = false;
+    for (const t of m[1]!.split(/(, | og | til )/)) {
+      if (t === " til ") range = true;
+      else if (t === ", " || t === " og ") range = false;
+      else {
+        const p = t.slice(0, 1);
+        const n = Number(t.slice(2));
+        const prev = ids[ids.length - 1];
+        if (!range) ids.push({ p, n });
+        else if (prev === undefined || prev.p !== p || n <= prev.n) ok = false;
+        else for (let k = prev.n + 1; k <= n; k += 1) ids.push({ p, n: k });
+        range = false;
+      }
+    }
+    if (!ok) unknown.push(excerpt(at, at + m[0].length));
+    else for (const { p, n } of ids) (p === "D" ? d : q).push(n);
+  }
+  for (const w of line.matchAll(/\breserver\w*/gi)) {
+    const at = w.index ?? 0;
+    if (covered.some(([a, b]) => at >= a && at < b)) continue;
+    if (/\bingen\b[^;:().]*$/i.test(line.slice(0, at))) continue;
+    unknown.push(excerpt(at, at + w[0].length));
+  }
+  return { d, q, unknown };
+}
+
+/**
+ * Tellerlinjen i PROJECT_STATUS: «siste D-… og D-…; D-… er reservert», «siste Q-…; Q-… er reservert», «siste JARVIS-…». «siste» er første treff i filen. Reservasjonene leses KUN fra tellerlinjen
+ * (avsnittet eller listepunktet med «siste D-…» / «siste Q-…»; står de to på hver sin linje, leses begge), aldri fra første treff i hele filen: en prosasetning om reserverte id-er et annet sted
+ * («Øyeblikksbilde: … D-528 er reservert») verken teller eller skygger for tellerlinjen (fiksrunde 2, M-2).
+ */
 export function parseCounters(status: string): Counters {
   const flat = collapseWhitespace(status);
   const dm = /siste (D-\d+(?: og D-\d+)*)/.exec(flat);
   const qm = /siste (Q-\d+(?: og Q-\d+)*)/.exec(flat);
   const jm = /siste (JARVIS-\d+)/.exec(flat);
-  const dr = /((?:D-\d+(?:, | og )?)+) (?:er|var) reservert/.exec(flat);
-  const qr = /((?:Q-\d+(?:, | og )?)+) (?:er|var) reservert/.exec(flat);
+  const lines = [...new Set([counterLine(status, "D"), counterLine(status, "Q")].filter((x): x is string => x !== null))];
+  const res = lines.map(readReservations);
   return {
     dLast: dm ? nums(dm[1]!, "D") : [],
     qLast: qm ? nums(qm[1]!, "Q") : [],
     jLast: jm ? nums(jm[1]!, "JARVIS") : [],
-    dReserved: dr ? nums(dr[1]!, "D") : [],
-    qReserved: qr ? nums(qr[1]!, "Q") : []
+    dReserved: [...new Set(res.flatMap((r) => r.d))],
+    qReserved: [...new Set(res.flatMap((r) => r.q))],
+    reservedUnknown: res.flatMap((r) => r.unknown)
   };
 }
 
@@ -71,7 +160,7 @@ function sequenceProblems(label: string, prefix: "D" | "Q" | "JARVIS", rows: rea
   }
   for (const n of opts.reserved) if (byNum.has(n)) out.push(`${label}: ${fmt(n)} er oppgitt som reservert i PROJECT_STATUS, men finnes som rad (l.${byNum.get(n)![0]!.line}). ${COUNTER_HINT}`);
   for (let n = opts.gapFrom; n <= max; n += 1) {
-    if (!byNum.has(n) && !opts.reserved.includes(n) && !opts.knownGaps.includes(n)) out.push(`${label}: ${fmt(n)} mangler (hull i nummereringen) og er verken reservert i PROJECT_STATUS eller et navngitt historisk hull. En rad som ble omnummerert eller slettet?`);
+    if (!byNum.has(n) && !opts.reserved.includes(n) && !opts.knownGaps.includes(n)) out.push(`${label}: ${fmt(n)} mangler (hull i nummereringen) og er verken reservert i PROJECT_STATUS eller et navngitt historisk hull. En rad som ble omnummerert eller slettet?${prefix === "JARVIS" ? "" : ` Er id-en tatt av en pakke under arbeid, skal den stå som reservert: ${RESERVED_FORMS_HINT}`}`);
   }
   return out;
 }
@@ -83,6 +172,7 @@ export function idProblems(env: Env): string[] {
   const d = registerRows(env.docs.decisions, "D");
   const q = registerRows(env.docs.questions, "Q");
   const j = registerRows(env.docs.ledger, "JARVIS");
+  for (const u of c.reservedUnknown) out.push(`PROJECT_STATUS: tellerlinjen har en reservasjon i en form vakten ikke forstår («…${u}…»). ${RESERVED_FORMS_HINT}`);
   out.push(...sequenceProblems("D-register", "D", d, { duplicates: KNOWN_D_DUPLICATES, ascendingFrom: D_ASCENDING_FROM, gapFrom: D_ASCENDING_FROM, knownGaps: KNOWN_D_GAPS, reserved: c.dReserved, last: c.dLast }));
   out.push(...sequenceProblems("Q-register", "Q", q, { duplicates: [], ascendingFrom: null, gapFrom: 1, knownGaps: [], reserved: c.qReserved, last: c.qLast }));
   out.push(...sequenceProblems("JARVIS-register", "JARVIS", j, { duplicates: [], ascendingFrom: 1, gapFrom: 1, knownGaps: [], reserved: [], last: c.jLast }));
