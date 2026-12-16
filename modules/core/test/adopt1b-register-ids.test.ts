@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { collapseWhitespace, editMatch, loadEnv, mapAt, mapLine, mapWhere, mutate, need, prepend, registerRows, sectionByHeading, tableRows, withDoc, type Env } from "./fixtures/adopt1b-doc-lib.ts";
-import { D_ASCENDING_FROM, HEADING_WORDS, KNOWN_D_DUPLICATES, KNOWN_D_GAPS, Q_DESCENDING_FROM, SHAPED_TABLE_DOCS, idProblems, matrixProblems, ownerActionProblems, parseCounters, tableShapeProblems } from "./fixtures/adopt1b-registers-lib.ts";
+import { collapseWhitespace, editMatch, loadEnv, mapAt, mapLine, mapWhere, mutate, need, prepend, registerRows, sectionByHeading, tableRows, withDoc, type Env, type TableRow } from "./fixtures/adopt1b-doc-lib.ts";
+import { D_ASCENDING_FROM, HEADING_WORDS, KNOWN_D_DUPLICATES, KNOWN_D_GAPS, Q_DESCENDING_FROM, SHAPED_TABLE_DOCS, headingNumber, idProblems, matrixProblems, ownerActionProblems, parseCounters, tableShapeProblems } from "./fixtures/adopt1b-registers-lib.ts";
 
 /**
  * WP-ADOPT1b (DOCW7 F14): id-ene og tellerne i de delte registrene er menneskeskrevne og kan drive fra hverandre uten at noe feller. Vaktene teller PÅ NYTT fra registrene:
@@ -31,6 +31,51 @@ const top = (nums: readonly number[], k: number): number => need(nums[nums.lengt
 const jid = (n: number): string => `JARVIS-${String(n).padStart(3, "0")}`;
 /** Raden `| <id> |` i et register får en ny id (første forekomst i linjen, altså id-cellen). */
 const renumber = (base: Env, key: "decisions" | "questions" | "ledger", from: string, to: string): Env => mapLine(base, key, `| ${from} |`, (l) => l.replace(from, to));
+
+/** Cellen med E-id-en i en EIER-rad: kolonnen «Id» når tabellen har den, ellers første celle (§9.3 har E-id-en først). */
+const idCellOf = (r: TableRow): number => (r.header.indexOf("Id") >= 0 ? r.header.indexOf("Id") : 0);
+/** EIER-radene (tabeller med «#» først) som har en E-id, med tallet. Samme E-id står i flere seksjoner (gjentatt eller utvidet), så en id kan ha flere rader. */
+const eRowsIn = (base: Env): Array<{ n: number; row: TableRow }> =>
+  tableRows(base.docs.owner)
+    .filter((r) => (r.header[0] ?? "") === "#")
+    .map((row) => ({ row, m: /^E(\d+)/.exec(row.cells[idCellOf(row)] ?? "") }))
+    .filter((x): x is { row: TableRow; m: RegExpExecArray } => x.m !== null)
+    .map((x) => ({ n: Number(x.m[1]), row: x.row }));
+/** E-id-ene i EIER-tabellene, distinkte og stigende. */
+const eIdsIn = (base: Env): number[] => [...new Set(eRowsIn(base).map((x) => x.n))].sort((a, b) => a - b);
+
+/**
+ * Kopi av miljøet der OWNER_ACTIONS har en NY seksjon (`## <sec>.`) med én N-rad og en EIER-tabell med `count` nye E-id-er under overskriften `### <sec>.3 <heading>`, og der PROJECT_STATUS er flyttet tilsvarende
+ * («n totalt», E-listen og «§<sec>: Nx til Nx og <ref>»). Stedet finnes ut fra strukturen (høyeste seksjon, N-id og E-id), aldri fra faste tall: lead fører nye bølger i hver pakke.
+ */
+function withOwnerSection(base: Env, heading: string, count: number, ref?: string): Env {
+  const md = base.docs.owner;
+  const sec = Math.max(...[...md.matchAll(/^## (\d+)\./gm)].map((m) => Number(m[1]))) + 1;
+  const n = Math.max(...tableRows(md).map((r) => /^N(\d+)$/.exec(r.cells[0] ?? "")).filter((x): x is RegExpExecArray => x !== null).map((x) => Number(x[1]))) + 1;
+  const maxE = Math.max(...eIdsIn(base));
+  const flat = collapseWhitespace(base.docs.status);
+  const total = Number(need(/(\d+) totalt/.exec(flat.slice(flat.indexOf("EIER-punkter som venter"), flat.indexOf("EIER-punkter som venter") + 700)), "«n totalt» i PROJECT_STATUS")[1]);
+  const newIds = Array.from({ length: count }, (_, i) => maxE + 1 + i);
+  const eRows = newIds.map((e, i) => `| ${i + 1} | **Syntetisk eierpunkt** | E${e} (ny) | Syntetisk. |`).join("\n");
+  const section = `\n## ${sec}. Syntetisk bølge (selvtest)\n\n### ${sec}.2 Eier må gjøre\n\n| # | Handling | Type | Låser opp |\n|---|---|---|---|\n| N${n} | **Syntetisk** | Syntetisk | Syntetisk |\n\n### ${sec}.3 ${heading} (selvtest)\n\n| # | Punkt | Id | Anbefaling |\n|---|---|---|---|\n${eRows}\n`;
+  const line = `- **EIER-punkter som venter** (§${sec}.3; ${total + count} totalt): ${newIds.map((e) => `E${e}`).join(", ")}. §${sec}: N${n} til N${n}${ref === undefined ? "" : ` og ${ref}`}.`;
+  return prepend(withDoc(base, "owner", `${md.trimEnd()}\n${section}`), "status", line);
+}
+
+/** Kopi av miljøet der den første E-raden for `n` har fått `mark` bak E-id-en i id-cellen (cellene deles på «|» som ikke er «\|»). */
+function markE(base: Env, n: number, mark: string): Env {
+  const { row } = need(eRowsIn(base).find((x) => x.n === n), `E${n}-raden`);
+  const col = idCellOf(row);
+  return mapAt(base, "owner", row.line, (l) => {
+    const parts = l.split(/(?<!\\)\|/);
+    parts[col + 1] = `${parts[col + 1]!.trimEnd()} ${mark} `;
+    return parts.join("|");
+  });
+}
+
+/** «n totalt» i PROJECT_STATUS-linjen «EIER-punkter som venter» flyttet med `by`. */
+const shiftTotal = (base: Env, by: number): Env =>
+  mapWhere(base, "status", (l) => l.includes("EIER-punkter som venter"), (l) => l.replace(/(\d+) totalt/, (_a, d: string) => `${Number(d) + by} totalt`));
 
 describe("idvakt: registrene og tellerne er konsistente (WP-ADOPT1b)", () => {
   it("D-, Q- og JARVIS-id-er er unike, hull er forklart, og tellerlinjen og ledgerens tittel er lik høyeste id", () => {
@@ -168,6 +213,87 @@ describe("idvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => {
     expect(mentions(ownerActionProblems(heading), `overskriften sier ${wrong[0].toLowerCase()} (${wrong[1]}) EIER-punkter, men tabellen har ${real} rader`)).toBe(true);
     const total = ownerActionProblems(prepend(env, "status", "EIER-punkter som venter (999 totalt)."));
     expect(mentions(total, "sier «999 totalt» EIER-punkter, men OWNER_ACTIONS har")).toBe(true);
+  });
+
+  it("OWNER_ACTIONS (M2): «Ett EIER-punkt» (entall), feil bøyning, «En»/«Én»/sifre og 11 eller flere punkter (Elleve, 12, Tjue) regnes riktig, og et riktig ført E-punkt gir ingen «n totalt»-feil", () => {
+    const ok = (heading: string, count: number, ref?: string): string[] => ownerActionProblems(withOwnerSection(env, heading, count, ref));
+    expect(ok("Ett EIER-punkt", 1, "ett EIER-punkt"), "entall").toEqual([]);
+    expect(ok("Ett EIER-punkter", 1, "ett EIER-punkter"), "feil bøyning").toEqual([]);
+    expect(ok("En EIER-punkt", 1, "ett EIER-punkt"), "en = ett").toEqual([]);
+    expect(ok("Én EIER-punkt", 1), "én").toEqual([]);
+    expect(ok("1 EIER-punkt", 1, "1 EIER-punkt"), "siffer").toEqual([]);
+    expect(ok("Elleve EIER-punkter", 11, "elleve EIER-punkter"), "elleve").toEqual([]);
+    expect(ok("12 EIER-punkter", 12, "12 EIER-punkter"), "12").toEqual([]);
+    expect(ok("Tjue EIER-punkter", 20, "tjue EIER-punkter"), "tjue").toEqual([]);
+    expect(HEADING_WORDS.Ett).toBe(1);
+    expect(HEADING_WORDS.Tjue).toBe(20);
+    expect(headingNumber("ELLEVE")).toBe(11);
+    expect(headingNumber("23")).toBe(23);
+    expect(headingNumber("Femogtyve")).toBeUndefined();
+  });
+
+  it("OWNER_ACTIONS (M2): feil tall i overskriften, et ukjent tallord og en overskrift uten tallord felles med en melding som sier hva som er galt (ikke «23 totalt» mot 22)", () => {
+    const wrongCount = ownerActionProblems(withOwnerSection(env, "To EIER-punkter", 1));
+    expect(mentions(wrongCount, "overskriften sier to (2) EIER-punkter, men tabellen har 1 rader")).toBe(true);
+    const unknown = ownerActionProblems(withOwnerSection(env, "Femogtyve EIER-punkter", 1));
+    expect(mentions(unknown, "«Femogtyve» er ikke et kjent tallord (utvid HEADING_WORDS i adopt1b-registers-lib.ts, eller skriv tallet med sifre)")).toBe(true);
+    // En EIER-overskrift som ikke har formen telles aldri: vakten sier det rett ut i stedet for å la «n totalt» virke feil (E-id-ene i seksjonen ble aldri talt).
+    const shapeless = ownerActionProblems(withOwnerSection(env, "EIER-punkt", 1));
+    expect(mentions(shapeless, "ser ut som en EIER-seksjon, men overskriften har ikke formen «### n.m <tallord eller tall> EIER-punkt(er)»")).toBe(true);
+    expect(mentions(shapeless, "EIER-punkt(er)»")).toBe(true);
+    // PROJECT_STATUS-henvisningen «og ett EIER-punkt» som ikke stemmer med overskriften felles også for entall.
+    const refWrong = ownerActionProblems(withOwnerSection(env, "Ett EIER-punkt", 1, "to EIER-punkter"));
+    expect(mentions(refWrong, "PROJECT_STATUS sier «to EIER-punkter» for §")).toBe(true);
+  });
+
+  it("OWNER_ACTIONS (M3): et besvart E-punkt føres uten å redigere vakten (BESVART (D-nnn), raden og E-id-en blir stående, «n totalt» teller bare de som venter)", () => {
+    const d = need(registerRows(env.docs.decisions, "D").pop(), "en D-rad").id;
+    const ids = eIdsIn(env);
+    const n = need(ids.find((e) => e >= 3 && e <= 8) ?? ids[0], "en E-id");
+    // Grønt: besvart og ført riktig, i alle de tolererte skrivemåtene.
+    for (const mark of [`BESVART (${d})`, `BESVART ${d}`, `(BESVART ${d})`, `BESVART av eieren (${d})`]) {
+      expect(ownerActionProblems(shiftTotal(markE(env, n, mark), -1)), mark).toEqual([]);
+    }
+    // Det besvarte punktet trenger ikke stå i listen «venter» (men de andre må), og står det ikke der, er det ikke et funn.
+    const list = (omit: number[]): string => `- **EIER-punkter som venter** (§9.3; ${ids.length - omit.length} totalt): ${ids.filter((e) => !omit.includes(e)).map((e) => `E${e} x`).join("; ")}.\n\n### Hvor står hva\n`;
+    const relevant = (p: string[]): string[] => p.filter((x) => /totalt|står ikke i listen|BESVART|finnes ikke i noen EIER-tabell/.test(x));
+    expect(relevant(ownerActionProblems(withDoc(markE(env, n, `BESVART (${d})`), "status", list([n])))), "besvart og tatt ut av listen").toEqual([]);
+    expect(mentions(ownerActionProblems(withDoc(env, "status", list([n]))), `PROJECT_STATUS: E${n} står ikke i listen over EIER-punkter som venter`), "ikke besvart, men tatt ut av listen").toBe(true);
+    // Rødt: uten D-henvisning, med en D-rad som ikke finnes, og besvart men fortsatt telt som ventende.
+    const noRef = ownerActionProblems(shiftTotal(markE(env, n, "BESVART"), -1));
+    expect(mentions(noRef, `E${n} er merket BESVART uten D-henvisning. Skriv «BESVART (D-nnn)»`)).toBe(true);
+    const noRow = ownerActionProblems(shiftTotal(markE(env, n, "BESVART (D-99999)"), -1));
+    expect(mentions(noRow, `E${n} er BESVART (D-99999), men D-99999 finnes ikke som rad i DECISIONS_AND_ASSUMPTIONS.md`)).toBe(true);
+    const stillCounted = ownerActionProblems(markE(env, n, `BESVART (${d})`));
+    expect(mentions(stillCounted, `har ${ids.length - 1} ventende E-id-er (${ids.length} E-id-er, men E${n} er BESVART og venter ikke)`)).toBe(true);
+    expect(mentions(stillCounted, "«n totalt» er antall distinkte E-id-er i EIER-tabellene som ikke er BESVART")).toBe(true);
+    expect(mentions(stillCounted, "Behold raden (E-id-ene er sammenhengende) og skriv «BESVART (D-nnn)»")).toBe(true);
+  });
+
+  it("OWNER_ACTIONS (M3): en slettet E-rad er et hull i E-id-ene og felles, og meldingen sier at raden skal beholdes og merkes BESVART (D-nnn)", () => {
+    const ids = eIdsIn(env);
+    // En E-id som bare har ÉN rad (E1, E2 og E9 gjentas i flere seksjoner; å slette én av dem etterlater ikke noe hull) og ikke er den siste.
+    const n = need(ids.find((e) => e >= 3 && e < ids[ids.length - 1]! && eRowsIn(env).filter((x) => x.n === e).length === 1), "en E-id med én rad som ikke er den siste");
+    const r = need(eRowsIn(env).find((x) => x.n === n), `E${n}-raden`).row;
+    const gone = withDoc(env, "owner", env.docs.owner.split("\n").filter((_, i) => i !== r.line - 1).join("\n"));
+    expect(gone.docs.owner).not.toBe(env.docs.owner);
+    const p = ownerActionProblems(shiftTotal(gone, -1));
+    expect(mentions(p, `OWNER_ACTIONS: E${n} finnes ikke i noen EIER-tabell (E-id-ene er sammenhengende 1 til ${ids[ids.length - 1]})`)).toBe(true);
+    expect(mentions(p, "Behold raden (E-id-ene er sammenhengende) og skriv «BESVART (D-nnn)» i den")).toBe(true);
+  });
+
+  it("lukkingsmatrisen (L8): en siste bølge uten radetiketter og runbook er vakuøs og feller med en melding som sier formatet (^WP-<x> <ETIKETT> og docs/runbooks/WP<X>_*.md)", () => {
+    const heads = env.docs.matrix.split("\n").map((l, i) => ({ l, i })).filter((x) => /^## \d+\. /.test(x.l));
+    const lastLine = need(heads[heads.length - 1], "en siste seksjon").i + 1;
+    // Radetikettene i siste bølge byttes med det eldre radformatet «WP-x (…)» (uten etikett): ingenting kan sjekkes mot en runbook.
+    const old = withDoc(env, "matrix", env.docs.matrix.split("\n").map((l, i) => (i + 1 > lastLine ? l.replace(/^\| (WP-[A-Za-z0-9]+) [A-Z]{2,3}\d+(?:\/[A-Z]{2,3}\d+)* \(/, "| $1 (") : l)).join("\n"));
+    expect(old.docs.matrix).not.toBe(env.docs.matrix);
+    const p = matrixProblems(old);
+    expect(mentions(p, "ingen rad i siste bølge ble sjekket mot en runbook (vakten er vakuøs)")).toBe(true);
+    expect(mentions(p, "«WP-<x> <ETIKETT> (…)»")).toBe(true);
+    expect(mentions(p, "^WP-<x> <ETIKETT>")).toBe(true);
+    expect(mentions(p, "docs/runbooks/WP<X>_*.md")).toBe(true);
+    expect(mentions(p, "WPADOPT1B_DOC_GUARDS §4")).toBe(true);
   });
 
   it("OWNER_ACTIONS: «§n: Nx til Ny» i PROJECT_STATUS som ikke stemmer med seksjonen felles", () => {

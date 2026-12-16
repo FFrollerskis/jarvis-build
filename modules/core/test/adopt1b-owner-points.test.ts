@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { loadEnv, mapLine, need, pointSegments, registerRows, rowOf, withDoc, type Env } from "./fixtures/adopt1b-doc-lib.ts";
+import { loadEnv, mapLine, need, pointList, pointSegments, registerRows, rowOf, withDoc, type Env } from "./fixtures/adopt1b-doc-lib.ts";
 import { OWNER_POINT_ROWS, OWNER_POINT_ROWS_FROM, citedOwnerPoints, enforceReferenceProblems, ownerPointProblems, statedOwnerPoints } from "./fixtures/adopt1b-registers-lib.ts";
 
 /**
  * WP-ADOPT1b (DOCW7 F13 og F15): eieren ser bare OWNER_ACTIONS. Et punkt i Q-114, Q-115, Q-117 eller Q-118 som er merket `[eier]` (eierens eget valg), men ikke står i en OWNER_ACTIONS-rad med N- eller E-id,
  * blir aldri sett; og en Q-rad der merkene (`[eier]` mot `[lead-avgjort (D-497)]`) og statuscellen («Eierens: pkt …») sier to ulike ting er et eierpunkt som tilsynelatende er flyttet uten at noen valgte det.
  * Vakten er mekanisk: merkene mot statuscellen, hvert `[eier]`-punkt mot en OWNER_ACTIONS-rad som siterer «Q-nnn pkt n» (Q-114: mot en PCF-rad i PROGRAM_CONFLICTS), og runbook-kryssreferansen til Q-115 pkt 1.
- * En ny Q-rad (fra Q-114) med slike merker som ikke står i listen over rader (OWNER_POINT_ROWS) felles også, så en ny eierrad ikke kan slippe unna vakten.
+ * En ny Q-rad (fra Q-114) med slike merker som ikke står i listen over rader (OWNER_POINT_ROWS) felles også, så en ny eierrad ikke kan slippe unna vakten; meldingen sier hva man gjør, og listen er ordnet, unik og låser bare de fire første
+ * (en lovlig utvidelse gjør ikke testen rød). Når eieren har svart føres punktet `[besvart (D-nnn)]` (D-raden må finnes; punktet er ikke lenger eierens): ingen generell tilstandsmaskin.
  * Selvtestene finner punktene ut fra STRUKTUR (første `[eier]`-punkt i hver rad, første punkt som ikke siteres), aldri ut fra et fast punktnummer: eieren svarer på punkter og lead flytter merker i registeret, og en vanlig oppdatering
  * skal ikke gjøre selvtestene røde.
  */
@@ -37,7 +38,7 @@ describe("eierpunkt-vakt: [eier]-punktene er synlige for eieren (WP-ADOPT1b)", (
     expect(ownerPointProblems(env)).toEqual([]);
   });
 
-  it("vakten ser siteringene (den er ikke vakuøs): OWNER_ACTIONS siterer punkter, og listen over rader er de fire D-497-radene", () => {
+  it("vakten ser siteringene (den er ikke vakuøs): OWNER_ACTIONS siterer punkter, og hvert [eier]-punkt i listen over rader står i en rad der", () => {
     expect([...cited.values()].reduce((n, set) => n + set.size, 0)).toBeGreaterThan(0);
     let owner = 0;
     for (const qid of OWNER_POINT_ROWS.filter((q) => q !== "Q-114")) {
@@ -47,7 +48,15 @@ describe("eierpunkt-vakt: [eier]-punktene er synlige for eieren (WP-ADOPT1b)", (
       }
     }
     expect(owner).toBeGreaterThan(0);
-    expect([...OWNER_POINT_ROWS]).toEqual(["Q-114", "Q-115", "Q-117", "Q-118"]);
+  });
+
+  it("listen over rader (OWNER_POINT_ROWS) er ordnet og unik, hver rad finnes i OPEN_QUESTIONS.md, og de fire D-497-radene står først: en ny Q-rad legges til SIST, en rad tas ikke ut uten en D-henvisning", () => {
+    // Listen vokser når lead fører en ny Q-rad med eierpunkter (runbook §4 «Ny Q-rad»): testen låser de fire kjente, ikke hele listen, så en lovlig utvidelse ikke gjør den rød.
+    expect(OWNER_POINT_ROWS.slice(0, 4)).toEqual(["Q-114", "Q-115", "Q-117", "Q-118"]);
+    const nums = OWNER_POINT_ROWS.map((q) => Number(/^Q-(\d+)$/.exec(q)?.[1] ?? Number.NaN));
+    expect(nums.every((n) => Number.isInteger(n)), "hver oppføring har formen Q-nnn").toBe(true);
+    expect(nums.every((n, i) => i === 0 || n > nums[i - 1]!), `listen er stigende og uten duplikater: ${OWNER_POINT_ROWS.join(", ")}`).toBe(true);
+    for (const qid of OWNER_POINT_ROWS) expect(rowOf(env.docs.questions, qid), `${qid} finnes som rad i OPEN_QUESTIONS.md`).not.toBeNull();
     expect(OWNER_POINT_ROWS_FROM).toBe(114);
   });
 
@@ -64,6 +73,16 @@ describe("eierpunkt-vakt: statuscellen forstås (enhetstester)", () => {
     expect(statedOwnerPoints("Eierens: pkt 1, 4, 5, 13 og 16. Lead-avgjort: pkt 2, 3.", [])).toEqual([1, 4, 5, 13, 16]);
     expect(statedOwnerPoints("Pkt 1 og 3 er leads; pkt 2 er eierens (repoinnstilling) og haster.", [1, 2, 3])).toEqual([2]);
     expect(statedOwnerPoints("Pkt 1 og 3 er leads.", [1, 3])).toBeNull();
+  });
+
+  it("en rad der ingen punkter er eierens (alle lead-avgjort eller besvart) sier det uten punkttall: «Eierens: ingen», «ingen er eierens», «Alle punkter er lead-avgjort»", () => {
+    expect(statedOwnerPoints("Åpen. Eierens: ingen. Lead-avgjort under D-497: pkt 1 og 2.", [1, 2])).toEqual([]);
+    expect(statedOwnerPoints("Åpen. Alle punkter er lead-avgjort under D-497; ingen er eierens.", [1, 2])).toEqual([]);
+    expect(statedOwnerPoints("Åpen. Ingen av punktene er eierens (anbefalingen følges).", [1, 2])).toEqual([]);
+    expect(statedOwnerPoints("Åpen. Alle punkter er lead-avgjort (D-497).", [1, 2])).toEqual([]);
+    // Punktlisten vinner når raden har både (en rad med eierpunkter sier ikke «ingen»), og en rad uten noen oppgitt eierandel gir fortsatt null.
+    expect(statedOwnerPoints("Åpen. Eierens: pkt 2. Ingen av de andre er eierens.", [1, 2])).toEqual([2]);
+    expect(statedOwnerPoints("Åpen. Ingenting blokkerer.", [1, 2])).toBeNull();
   });
 });
 
@@ -83,6 +102,7 @@ describe("eierpunkt-vakt: selvtest (en vakt som aldri feller noe er vakuøs)", (
     let uncited = 0;
     let alreadyCited = 0;
     for (const qid of OWNER_POINT_ROWS) {
+      // En rad uten [eier]-punkt (bare lead-avgjorte) sier «ingen er eierens» i statuscellen; et punkt som vendes til [eier] skal felle i den raden også, så raden hoppes ikke over.
       for (const [k] of leadTagged(qid)) {
         const p = ownerPointProblems(retag(env, qid, k, "eier"));
         expect(mentions(p, `${qid}: statuscellen sier at eierens punkter er`), `${qid} pkt ${k}`).toBe(true);
@@ -159,12 +179,62 @@ describe("eierpunkt-vakt: selvtest (en vakt som aldri feller noe er vakuøs)", (
     expect(mentions(ownerPointProblems(gone), `${lastRow} finnes ikke som rad i OPEN_QUESTIONS.md`)).toBe(true);
   });
 
-  it("en ny Q-rad (fra Q-114) med eierpunkter som ikke står i listen over rader felles, og en rad uten D-497-merker gjør det ikke", () => {
+  it("en ny Q-rad (fra Q-114) med eierpunkter ELLER bare lead-avgjorte punkter som ikke står i listen over rader felles, og meldingen sier hva man gjør; en rad uten D-497-merker gjør det ikke", () => {
     const fresh = `Q-${Math.max(...registerRows(env.docs.questions, "Q").map((r) => r.num)) + 1}`;
-    const withOwnerPoints = withDoc(env, "questions", `${env.docs.questions}\n| ${fresh} | Nytt spørsmål (1) [eier] Velg noe. | Åpen. Eierens: pkt 1. |\n`);
-    expect(mentions(ownerPointProblems(withOwnerPoints), `${fresh}: raden har [eier]- eller [lead-avgjort (D-497)]-punkter, men er ikke med i OWNER_POINT_ROWS`)).toBe(true);
-    const plain = withDoc(env, "questions", `${env.docs.questions}\n| ${fresh} | Nytt spørsmål uten merkede punkter. | Åpen. |\n`);
+    const append = (row: string): Env => withDoc(env, "questions", `${env.docs.questions}\n${row}\n`);
+    const withOwnerPoints = append(`| ${fresh} | Nytt spørsmål (1) [eier] Velg noe. | Åpen. Eierens: pkt 1. |`);
+    const p = ownerPointProblems(withOwnerPoints);
+    expect(mentions(p, `${fresh}: raden har [eier]- eller [lead-avgjort (D-497)]-punkter, men er ikke med i OWNER_POINT_ROWS`)).toBe(true);
+    // Meldingen sier hva man gjør (S10/S12): hvilken id, hvilken liste og hvilken fil (runbook §4 «Ny Q-rad»).
+    expect(mentions(p, `Legg «${fresh}» SIST i OWNER_POINT_ROWS i modules/core/test/fixtures/adopt1b-registers-lib.ts`)).toBe(true);
+    const leadOnly = ownerPointProblems(append(`| ${fresh} | Nytt spørsmål (1) [lead-avgjort (D-497)] Anbefalingen følges. | Åpen. Alle punkter er lead-avgjort under D-497; ingen er eierens. |`));
+    expect(mentions(leadOnly, `${fresh}: raden har [eier]- eller [lead-avgjort (D-497)]-punkter, men er ikke med i OWNER_POINT_ROWS`)).toBe(true);
+    const plain = append(`| ${fresh} | Nytt spørsmål uten merkede punkter. | Åpen. |`);
     expect(ownerPointProblems(plain)).toEqual([]);
+  });
+
+  it("en rad med bare lead-avgjorte punkter er lov i listen når statuscellen sier at ingen er eierens (uansett ordlyd), og feller når den sier noe annet", () => {
+    const pointsOnly = "Syntetisk (1) [lead-avgjort (D-497)] a (2) [lead-avgjort (D-497)] b";
+    const only = (status: string): string[] => ownerPointProblems(mapLine(env, "questions", "| Q-118 |", () => `| Q-118 | ${pointsOnly} | ${status} |`)).filter((x) => x.startsWith("Q-118"));
+    for (const status of ["Åpen. Eierens: ingen.", "Åpen. Alle punkter er lead-avgjort under D-497; ingen er eierens.", "Åpen. Ingen av punktene er eierens.", "Åpen. Alle punkter er lead-avgjort (D-497)."]) {
+      expect(only(status), status).toEqual([]);
+    }
+    // Statuscellen sier at et punkt er eierens, men ingen er merket [eier]: felles, og meldingen sier «ingen» (ikke en tom liste).
+    expect(mentions(only("Åpen. Eierens: pkt 1."), "Q-118: statuscellen sier at eierens punkter er «1», men merkene [eier] står på «ingen»")).toBe(true);
+    // Statuscellen sier ingenting om eierens punkter: felles.
+    expect(mentions(only("Åpen."), "Q-118: statuscellen sier ikke hvilke punkter som er eierens")).toBe(true);
+  });
+
+  it("besvart (M3): [besvart (D-nnn)] på et punkt er lov når D-raden finnes og statuscellen ikke lenger sier at punktet er eierens; uten D-henvisning, med en D-rad som ikke finnes, eller fortsatt oppført som eierens, felles", () => {
+    const dRow = need(registerRows(env.docs.decisions, "D").pop(), "en D-rad");
+    const d = dRow.id;
+    const synth = (points: string, status: string): string[] => ownerPointProblems(mapLine(env, "questions", "| Q-118 |", () => `| Q-118 | Syntetisk ${points} | ${status} |`)).filter((x) => x.startsWith("Q-118"));
+    const lead = "(2) [lead-avgjort (D-497)] b";
+    // Grønt: besvart punkt står ikke i OWNER_ACTIONS og ikke som eierens (begge navneformer).
+    expect(synth(`(1) [besvart (${d})] a ${lead}`, "Åpen. Eierens: ingen."), "besvart (D-nnn)").toEqual([]);
+    expect(synth(`(1) [besvart av eieren (${d})] a ${lead}`, "Åpen. Eierens: ingen."), "besvart av eieren (D-nnn)").toEqual([]);
+    // Et eierpunkt som venter ved siden av et besvart punkt: bare det som venter må stå i OWNER_ACTIONS og i statuscellen.
+    expect(mentions(synth(`(1) [besvart (${d})] a (2) [eier] b`, "Åpen. Eierens: pkt 2."), "Q-118 pkt 2 er et eierpunkt ([eier]), men står ikke i OWNER_ACTIONS")).toBe(true);
+    expect(mentions(synth(`(1) [besvart (${d})] a (2) [eier] b`, "Åpen. Eierens: pkt 2."), "Q-118 pkt 1")).toBe(false);
+    // Rødt: uten D-henvisning, med en D-rad som ikke finnes, og fortsatt oppført som eierens.
+    expect(mentions(synth(`(1) [besvart] a ${lead}`, "Åpen. Eierens: ingen."), "Q-118 pkt 1: merket «[besvart]» mangler D-henvisningen. Skriv «[besvart (D-nnn)]»")).toBe(true);
+    expect(mentions(synth(`(1) [besvart (D-99999)] a ${lead}`, "Åpen. Eierens: ingen."), "Q-118 pkt 1: merket «[besvart (D-99999)]» peker på D-99999, som ikke finnes som rad")).toBe(true);
+    const stale = synth(`(1) [besvart (${d})] a ${lead}`, "Åpen. Eierens: pkt 1.");
+    expect(mentions(stale, "Q-118: statuscellen sier at eierens punkter er «1», men merkene [eier] står på «ingen»")).toBe(true);
+    expect(mentions(stale, "Pkt 1 er besvart (merket [besvart (D-nnn)]) og skal ikke stå som eierens i statuscellen")).toBe(true);
+  });
+
+  it("besvart (M3) på en virkelig rad: det første [eier]-punktet i den siste raden besvart og tatt ut av statuscellen er grønt; uten at statuscellen følger med er det rødt", () => {
+    const d = need(registerRows(env.docs.decisions, "D").pop(), "en D-rad").id;
+    const qid = need([...OWNER_POINT_ROWS].reverse().find((q) => q !== "Q-114" && ownerTagged(q).length >= 2), "en Q-rad (ikke Q-114) med minst to [eier]-punkter");
+    const k = need(ownerTagged(qid)[0], `et [eier]-punkt i ${qid}`)[0];
+    const fmt = (ns: number[]): string => (ns.length <= 1 ? ns.join("") : `${ns.slice(0, -1).join(", ")} og ${ns[ns.length - 1]}`);
+    const answeredTag = retag(env, qid, k, `besvart (${d})`);
+    const fixedStatus = mapLine(answeredTag, "questions", `| ${qid} |`, (l) => l.replace(/Eierens: pkt ([^.]*)\./, (_all, list: string) => `Eierens: pkt ${fmt(pointList(list).filter((x) => x !== k))}.`));
+    expect(ownerPointProblems(fixedStatus), `${qid} pkt ${k} besvart (${d})`).toEqual([]);
+    const p = ownerPointProblems(answeredTag);
+    expect(mentions(p, `${qid}: statuscellen sier at eierens punkter er`)).toBe(true);
+    expect(mentions(p, `Pkt ${k} er besvart`)).toBe(true);
   });
 
   it("runbook-kryssreferansen: «Q-115 pkt 1» byttet med «Q-86 pkt 1», uten «enforce», og Q-115 pkt 1 som ikke handler om enforce, felles", () => {

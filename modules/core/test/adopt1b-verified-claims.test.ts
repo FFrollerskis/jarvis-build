@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { EVIDENCE_RE, loadEnv, mapAt, need, prepend, tableRows, withDoc } from "./fixtures/adopt1b-doc-lib.ts";
-import { LEDGER_STATUSES, verifiedClaims, verifiedProblems } from "./fixtures/adopt1b-registers-lib.ts";
+import { LEDGER_STATUSES, unevidencedClaims, verifiedClaims, verifiedProblems } from "./fixtures/adopt1b-registers-lib.ts";
 
 /**
  * WP-ADOPT1b (DOCW7 F14; ADR-001 §2.4): `VERIFIED` betyr runtime-bevis på gjeldende kode, lenket. Lukkingsmatrisen har en vakt for dette (wpj-closure-matrix); funnregisteret, OWNER_ACTIONS, PROJECT_STATUS,
  * PROGRAM_CONFLICTS, CLAUDE.md og de nyeste D-radene hadde ingen, så «Ingenting er VERIFIED» kunne bli «Alt er VERIFIED» uten at noe feller. Vakten feller en PÅSTAND om `VERIFIED` (en statuscelle, eller
- * «<noe> er/blir/var VERIFIED») som ikke er avkreftet («Ingenting er VERIFIED», «NOT VERIFIED», «ikke VERIFIED») og ikke har et artefakt i samme linje (docs/evidence/ eller en https-lenke).
+ * «<noe> er/blir/var VERIFIED», «markert VERIFIED», «Status: VERIFIED») som ikke er avkreftet («Ingenting er VERIFIED», «NOT VERIFIED», «ikke VERIFIED») og ikke har et artefakt (docs/evidence/ eller en https-lenke) i SAMME SETNING
+ * (en statuscelle: i raden). En lenke et annet sted i raden, eller i en annen celle, dekker ikke påstanden.
  * Funnregisteret får i tillegg et lukket statusordforråd, artefakt i «Runtime-bevis» for en VERIFIED-rad og kodebevis for en CODE_FIXED-rad.
  * Selvtestene legger påstandene FØRST i en kopi av dokumentet, eller bytter en celle i en rad de finner ut fra strukturen (første rad med et gitt statusord), aldri ut fra en fast setning eller en fast JARVIS-id:
  * lead flytter statusene i funnregisteret i hver pakke, og en vanlig oppdatering skal ikke gjøre selvtestene røde.
@@ -58,6 +59,41 @@ describe("VERIFIED-vakt: hva er en påstand (enhetstester av skanneren)", () => 
     expect(claims("ikke deployet, men alt er VERIFIED")).toBe(1);
     expect(claims("| JARVIS-900 | P2 | funn | Del 1 | `VERIFIED` | kode | test | — | PR | Rest |")).toBe(1);
   });
+
+  it("kolonformen (V02): «Status: VERIFIED», «- **Status:** VERIFIED» og «Status: `VERIFIED`» er påstander; «Status: NOT VERIFIED» og «Status: ikke VERIFIED» er det ikke", () => {
+    expect(claims("- Status: VERIFIED")).toBe(1);
+    expect(claims("- **Status:** VERIFIED")).toBe(1);
+    expect(claims("Statusen: `VERIFIED` etter NAS-kjøringen")).toBe(1);
+    expect(claims("Status: NOT VERIFIED")).toBe(0);
+    expect(claims("Status: ikke VERIFIED ennå")).toBe(0);
+    expect(claims("Status: DEFERRED (ikke VERIFIED)")).toBe(0);
+  });
+
+  it("«markert VERIFIED» (V03): «er markert VERIFIED», «markert som VERIFIED» og «merket VERIFIED» er påstander; «ikke markert VERIFIED» og regelen «blir markert VERIFIED først når …» er det ikke", () => {
+    expect(claims("NAS-kjøringen er markert VERIFIED.")).toBe(1);
+    expect(claims("Raden er markert som `VERIFIED` i ledgeren.")).toBe(1);
+    expect(claims("Funnet er merket VERIFIED.")).toBe(1);
+    expect(claims("Funnet er ikke markert VERIFIED.")).toBe(0);
+    expect(claims("En rad blir markert `VERIFIED` først når en evidensfil er lenket.")).toBe(0);
+    expect(claims("Ingenting er markert som VERIFIED.")).toBe(0);
+  });
+
+  it("beviset må stå i SAMME SETNING som påstanden (V06): en lenke et annet sted i raden, eller i en annen celle, dekker ikke", () => {
+    const e = "docs/evidence/nas-2026-12-20.md";
+    // Lenke i en annen setning i samme celle: ikke dekket (tidligere fritok den hele raden).
+    expect(unevidencedClaims(`| D-900 | **Tittel** | Se https://example.org/x for bakgrunn. Alt er \`VERIFIED\`. |`)).toHaveLength(1);
+    // Lenke i en annen celle: ikke dekket.
+    expect(unevidencedClaims(`| D-900 | https://example.org/x | Alt er \`VERIFIED\` |`)).toHaveLength(1);
+    // Lenke i samme setning: dekket (stien har punktum, men et punktum uten blank etter skiller ikke).
+    expect(unevidencedClaims(`| D-900 | Tittel | Alt er \`VERIFIED\` (${e}). |`)).toHaveLength(0);
+    expect(unevidencedClaims(`| D-900 | Tittel | Se https://example.org/x. Alt er \`VERIFIED\` (https://example.org/y). |`)).toHaveLength(0);
+    expect(unevidencedClaims(`- Alt er \`VERIFIED\`: ${e}`)).toHaveLength(0);
+    // En statuscelle `VERIFIED` har beviset i en annen celle i raden (Runtime-bevis): raden er rekkevidden.
+    expect(unevidencedClaims(`| JARVIS-900 | P2 | funn | Del 1 | \`VERIFIED\` | kode | test | ${e} | PR | Rest |`)).toHaveLength(0);
+    expect(unevidencedClaims("| JARVIS-900 | P2 | funn | Del 1 | `VERIFIED` | kode | test | — | PR | Rest |")).toHaveLength(1);
+    // verifiedClaims teller påstandene uavhengig av bevis (som før).
+    expect(verifiedClaims(`| D-900 | https://example.org/x | Alt er \`VERIFIED\` |`)).toHaveLength(1);
+  });
 });
 
 describe("VERIFIED-vakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => {
@@ -88,6 +124,32 @@ describe("VERIFIED-vakt: selvtest (en vakt som aldri feller noe er vakuøs)", ()
     const row = need(lines.map((l, i) => ({ l, i })).filter((x) => /^\| D-(\d+) \|/.test(x.l) && Number(/^\| D-(\d+) \|/.exec(x.l)![1]) >= 496 && !EVIDENCE_RE.test(x.l)).pop(), "en D-rad (D-496 eller nyere) uten evidenslenke");
     const claimed = mapAt(env, "decisions", row.i + 1, (l) => `${l} Alt er \`VERIFIED\`.`);
     expect(mentions(verifiedProblems(claimed), "DECISIONS (D-496 og nyere)")).toBe(true);
+  });
+
+  it("V06: en D-rad (fra D-496) som HAR en evidenslenke i en annen setning får en ny påstand: felles; med lenken i SAMME setning er den lov", () => {
+    const row = need(
+      env.docs.decisions
+        .split("\n")
+        .map((l, i) => ({ l, i, m: /^\| D-(\d+) \|/.exec(l) }))
+        .filter((x) => x.m !== null && Number(x.m[1]) >= 496)
+        .pop(),
+      "en D-rad (D-496 eller nyere)"
+    );
+    // En egen setning med en lenke settes først, så påstanden kommer i en ANNEN setning i samme rad og samme celle (setningen med lenken er ikke påstandens). Alt settes inn før den avsluttende «|».
+    const claim = (text: string): Env => mapAt(env, "decisions", row.i + 1, (l) => l.replace(/\s*\|\s*$/, ` Kjøringen er beskrevet i https://example.org/kjoring-1. ${text} |`));
+    const p = verifiedProblems(claim("Alt er `VERIFIED`."));
+    expect(mentions(p, "DECISIONS (D-496 og nyere)")).toBe(true);
+    expect(mentions(p, "påstår VERIFIED uten artefakt i samme setning")).toBe(true);
+    expect(verifiedProblems(claim("Alt er `VERIFIED` (docs/evidence/nas-2026-12-20.md).")).filter((x) => x.startsWith("DECISIONS"))).toEqual([]);
+    expect(verifiedProblems(claim("Alt er `VERIFIED` (https://example.org/kjoring).")).filter((x) => x.startsWith("DECISIONS"))).toEqual([]);
+  });
+
+  it("V02 og V03: kolonformen «- Status: VERIFIED» og «markert VERIFIED» felles som ny linje i OWNER_ACTIONS, PROJECT_STATUS og CLAUDE.md", () => {
+    for (const [key, label] of [["owner", "OWNER_ACTIONS"], ["status", "PROJECT_STATUS"], ["claude", "CLAUDE.md"]] as const) {
+      expect(mentions(verifiedProblems(prepend(env, key, "- Status: VERIFIED")), `${label} l.1:`), `${label}: kolonform`).toBe(true);
+      expect(mentions(verifiedProblems(prepend(env, key, "NAS-kjøringen er markert VERIFIED.")), `${label} l.1:`), `${label}: markert`).toBe(true);
+      expect(mentions(verifiedProblems(prepend(env, key, "- Status: NOT VERIFIED")), `${label} l.1:`), `${label}: NOT VERIFIED er lov`).toBe(false);
+    }
   });
 
   it("funnregisteret: en rad byttet til VERIFIED (uten artefakt) felles, og med artefakt må toppteksten endres", () => {
