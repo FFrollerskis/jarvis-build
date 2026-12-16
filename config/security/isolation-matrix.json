@@ -1,0 +1,389 @@
+{
+  "schema": "jarvis.isolation-matrix/1",
+  "wp": "WP-MC8b",
+  "description": "Maskinlesbar isolasjonsmatrise (HF3 MC-8 del b): én rad per ISOLASJONSFLATE, altså et sted der data fra én organisasjon kunne havnet hos en annen. Hver flate har status, bevis, tester og kjente hull. PROVEN_HERMETIC betyr bevist i hermetiske tester (embedded Postgres, ingen ekte leverandør, ingen NAS) og er IKKE verifisert i drift: det som krever et ekte miljø står i not_verified. PARTIAL betyr at deler av flaten ikke er koblet eller bevist (se gaps). NOT_BUILT betyr at flaten ikke finnes. Vakttesten modules/core/test/mc8b-isolation-matrix.test.ts feller en manglende testfil, en retrieval-inngang, cache eller retrieval-tabell uten kobling til en flate, og en status som ikke stemmer med registrene.",
+  "statuses": ["PROVEN_HERMETIC", "PARTIAL", "NOT_BUILT"],
+  "surfaces": [
+    {
+      "id": "db_escape",
+      "title": "Database-flukt: RLS, policyer, rettigheter og klassifisering av hver tabell",
+      "owner_wp": "WP-MC8a",
+      "status": "PROVEN_HERMETIC",
+      "wiring": "ALLTID PÅ: håndheves av databasen selv (FORCE RLS og policyer), og linten og matrisen kjører i CI (pnpm check:schema-classes og vitest).",
+      "proof": "Hver tabell har nøyaktig én klasse (ORG_OWNED, USER_OWNED, PLATFORM, GLOBAL). Lint-reglene (rls_not_forced, policy_true, policy_scope, policy_coverage_missing, tenant_fk_missing, runtime_role_unsafe m.fl.) kjøres mot en ekte migrert Postgres, og en dynamisk matrise leser, skriver, flytter og sletter som to tenanter gjennom runtime-rollen for HVER ORG_OWNED-tabell, med en kontroll som viser at egen tenant virker. Mutanttester viser at reglene feller et brudd.",
+      "tests": [
+        "modules/core/test/mc8a-baseline-ratchet.test.ts",
+        "modules/core/test/mc8a-lint-soundness.test.ts",
+        "modules/core/test/mc8a-schema-class-mutants.test.ts",
+        "modules/core/test/mc8a-schema-classes-db.test.ts",
+        "modules/core/test/mc8a-schema-classes-static.test.ts",
+        "modules/core/test/mc8a-tenant-isolation-matrix.test.ts"
+      ],
+      "tables": { "all_org_owned": true },
+      "gaps": [],
+      "limits": [
+        "Baseline-unntakene i modules/core/src/db/schema-classes.baseline.json er frosset og kan bare krympe; tenant_index_missing er ytelse, ikke lekkasje.",
+        "Matrisen seeder en rad per tabell i en fixture-database der CHECK og FK er fjernet for den syntetiserte raden; RLS, policyer og GRANT er uendret (bevist med fingeravtrykk mot den strenge databasen)."
+      ],
+      "not_verified": [
+        "Linten er ikke kjørt mot produksjonsdatabasen (kun hermetisk embedded Postgres); samme sjekk kan kjøres mot en gjenopprettet database via restore-flaten."
+      ]
+    },
+    {
+      "id": "memory_retrieval",
+      "title": "Minne-retrieval (memory) og verktøyene og eier-UI-et som leser det",
+      "owner_wp": "WP-MC8b",
+      "status": "PARTIAL",
+      "wiring": "WIRED i produksjonskoden uten flagg: RetrievalGuard (før-retur-validatoren i @jarvis/core) sitter i MemoryRetriever.search og contextWithMeta; fem lesestier er PARTIAL (se gaps).",
+      "proof": "Tre lag per inngang. (1) Ærlig RLS som runtime-rollen: org A og B i begge retninger over fakta, episoder, sammendrag, fulltekst og vektor. (2) Simulert ødelagt RLS (superuser-pool): fremmede rader fjernes FØR retur og gir en revisjonsrad og en loggkode uten innhold. (3) Skriptet pool: hvert ledd i retrieveren får en fremmed rad på kjent posisjon, så hver spørring beviselig er koblet til validatoren. Flyt 1 kjører ToolGateway (memory.search) mot ekte tjenester og Postgres.",
+      "tests": [
+        "apps/api/test/mc8b-isolation-flow.test.ts",
+        "modules/core/test/mc8b-retrieval-guard.test.ts",
+        "modules/core/test/mc8b-retrieval-register.test.ts",
+        "modules/memory/test/mc8b-memory-retrieval-isolation.test.ts",
+        "modules/memory/test/mc8b-memory-retrieval-legs.test.ts"
+      ],
+      "registers": ["config/security/retrieval-register.json"],
+      "retrieval": {
+        "entry_id_prefixes": ["memory:", "tool:memory.", "app:control-center.memory"],
+        "scan_paths": ["apps/api/src/control-center/memory.ts", "modules/memory/src"]
+      },
+      "tables": {
+        "names": ["commitments", "decisions", "entities", "erasure_fingerprints", "erasure_requests", "knowledge_documents", "memory_episodes", "memory_item_entities", "memory_items", "memory_links", "memory_profiles", "memory_sources", "memory_vectors", "memory_versions", "messages", "relations", "summaries"]
+      },
+      "gaps": [
+        { "ref": "memory:MemoryExporter", "text": "Eierens eksport leser fem tabeller uten eksplisitt tenant-filter i SQL; kun RLS holder raden tilbake, og validatoren er ikke koblet.", "followup": "Tenant og rom i de fem SELECT-ene og RetrievalGuard (retrieval-registeret)." },
+        { "ref": "memory:compileMemoryProfile", "text": "Profilkompilatoren leser med eksplisitte tenant- og romfilter, men raden valideres ikke før den blir tekst (grenen contextWithMeta#profile er WIRED).", "followup": "Koble RetrievalGuard i compileMemoryProfile." },
+        { "ref": "memory:MemoryWriter.listProposals", "text": "Forslagslisten filtrerer eksplisitt på tenant, rom og eier, men raden valideres ikke før retur.", "followup": "Koble RetrievalGuard med eier-kolonnen som person." },
+        { "ref": "tool:memory.list_proposals", "text": "Verktøyet delegerer til MemoryWriter.listProposals (PARTIAL) og er derfor PARTIAL.", "followup": "Følger MemoryWriter.listProposals." },
+        { "ref": "app:control-center.memory", "text": "Eierens Memory Center leser under tenant-RLS uten validering, og lesingene er pinnet av en eldre baseline-test.", "followup": "Koble RetrievalGuard når den pinnede baselinen oppdateres (eierbeslutning)." }
+      ],
+      "limits": [
+        "Validatoren kan bare sjekke feltene raden bærer (tenant, rom, person): en kilde uten tenant-kolonne kan ikke valideres, bare avgrenses av RLS.",
+        "Tabellkoblingen leses fra SQL-literaler i kilden; en tabell som settes inn fra en konstant (FROM med en variabel) eller bygges av tegnkoder sees ikke, så skanneren er en snubletråd og ikke et bevis."
+      ],
+      "not_verified": [
+        "Ikke kjørt mot produksjonsdatabasen eller med ekte ToolGateway-trafikk i drift (kun hermetisk embedded Postgres med syntetiske rader)."
+      ]
+    },
+    {
+      "id": "knowledge_retrieval",
+      "title": "Kunnskaps-retrieval (knowledge) og verktøyene som leser det",
+      "owner_wp": "WP-MC8b",
+      "status": "PARTIAL",
+      "wiring": "WIRED i produksjonskoden uten flagg: RetrievalGuard sitter i KnowledgeRetriever.search og searchHits og i entitetsgrafens to spørringer; påstandsstatusen (getClaim) er PARTIAL.",
+      "proof": "Samme tre lag som minne: ærlig RLS som runtime-rollen (org A og B begge retninger, delte rom, fulltekst og vektor, entitets- og kildefilter), simulert ødelagt RLS der fremmede kandidater fjernes FØR rangering og grense og gir revisjonsrad og loggkode uten innhold, og skriptet pool der hvert ledd (søk, treff, entiteter per treff, grafspørringene) får en fremmed rad. Flyt 1 kjører ToolGateway (knowledge.search) mot ekte tjenester.",
+      "tests": [
+        "apps/api/test/mc8b-isolation-flow.test.ts",
+        "modules/core/test/mc8b-retrieval-guard.test.ts",
+        "modules/core/test/mc8b-retrieval-register.test.ts",
+        "modules/knowledge/test/mc8b-knowledge-retrieval-isolation.test.ts",
+        "modules/knowledge/test/mc8b-knowledge-retrieval-legs.test.ts"
+      ],
+      "registers": ["config/security/retrieval-register.json"],
+      "retrieval": {
+        "entry_id_prefixes": ["knowledge:", "tool:knowledge."],
+        "scan_paths": ["modules/knowledge/src"]
+      },
+      "tables": {
+        "names": ["claim_evidence", "claim_verifications", "entities", "knowledge_documents", "knowledge_embeddings", "knowledge_entities", "knowledge_links"]
+      },
+      "gaps": [
+        { "ref": "knowledge:ClaimVerificationService.getClaim", "text": "Påstandsraden og evidensen leses med eksplisitt tenant- og romfilter, men valideres ikke før retur.", "followup": "Koble RetrievalGuard på getClaim." },
+        { "ref": "tool:knowledge.get_claim_status", "text": "Verktøyet delegerer til ClaimVerificationService.getClaim (PARTIAL) og er derfor PARTIAL.", "followup": "Følger getClaim." }
+      ],
+      "limits": [
+        "Validatoren kan bare sjekke feltene raden bærer (tenant, rom, person).",
+        "Tabellkoblingen leses fra SQL-literaler i kilden og er en snubletråd for en ny tabell, ikke et bevis."
+      ],
+      "not_verified": [
+        "Ikke kjørt mot produksjonsdatabasen eller mot en ekte kunnskapskilde (kun hermetisk embedded Postgres med syntetiske dokumenter)."
+      ]
+    },
+    {
+      "id": "vision_retrieval",
+      "title": "Vision-retrieval: kameraer, rom, hendelser, inventar, sist sett, vektorsøk og bildemetadata",
+      "owner_wp": "WP-MC8b",
+      "status": "PARTIAL",
+      "wiring": "WIRED i produksjonskoden uten flagg: RetrievalGuard sitter i vision-inngangene som er WIRED i retrieval-registeret; ventende opptaksforespørsler (listPending) er PARTIAL.",
+      "proof": "Ærlig RLS som runtime-rollen (org A og B begge retninger, person-, rom- og tenant-grenser, ukjent og tom tenant); simulert ødelagt RLS der vision-SQL-en filtrerer tenant og person eksplisitt men rommet bare holdes av RLS, så vakten fjerner rader fra et annet rom i samme tenant FØR retur; skriptet pool der hver inngang får en fremmed tenant-rad, en annen persons rad og en rad fra et uautorisert rom. Flyt 1 kjører vision-tjenestene mot embedded Postgres.",
+      "tests": [
+        "apps/api/test/mc8b-isolation-flow.test.ts",
+        "modules/core/test/mc8b-retrieval-guard.test.ts",
+        "modules/core/test/mc8b-retrieval-register.test.ts",
+        "modules/vision/test/mc8b-vision-retrieval-isolation.test.ts",
+        "modules/vision/test/mc8b-vision-retrieval-legs.test.ts"
+      ],
+      "registers": ["config/security/retrieval-register.json"],
+      "retrieval": {
+        "entry_id_prefixes": ["vision:"],
+        "scan_paths": ["modules/vision/src"]
+      },
+      "tables": {
+        "names": ["memory_vectors", "vision_cameras", "vision_capture_requests", "vision_event_observations", "vision_inventory_items", "vision_retention_policies", "vision_rooms", "vision_snapshot_tombstones", "vision_snapshots"]
+      },
+      "gaps": [
+        { "ref": "vision:VisionCaptureService.listPending", "text": "Ventende opptaksforespørsler filtreres på tenant, person og enhet i SQL, men rommet holdes bare av RLS, og raden valideres ikke (kun metadata, ingen bilde).", "followup": "Koble RetrievalGuard på listPending (tenant, rom og person)." }
+      ],
+      "limits": [
+        "Bilde-bytes går gjennom lagringsadapteren: nøkkeleierskapet er bare sjekket i VisionSnapshotService.read (se object_storage).",
+        "Tabellkoblingen leses fra SQL-literaler i kilden og er en snubletråd for en ny tabell, ikke et bevis."
+      ],
+      "not_verified": [
+        "Ingen ekte kamera- eller bildeopptak og ingen ekte objektlager-trafikk (hermetisk embedded Postgres med syntetiske bytes)."
+      ]
+    },
+    {
+      "id": "conversation_context_retrieval",
+      "title": "Samtalegraf og kontekstbygging (conversation-graph, context, ContextBuilder, MessageStore)",
+      "owner_wp": "WP-MC8b",
+      "status": "PARTIAL",
+      "wiring": "WIRED i produksjonskoden uten flagg: RetrievalGuard sitter i alle lesningene i ConversationGraphService og i ContextBuilder.build (åpne oppgaver); tre lesestier er PARTIAL (se gaps).",
+      "proof": "Ærlig RLS som runtime-rollen mot ekte Postgres (org A og B begge retninger, også med IDENTISK e-post, telefon og kilde-id i begge tenanter, med den andres identitets-id, i feil rom og med feil eller manglende tenant); simulert ødelagt RLS der en lenke som peker på en annen tenants identitet og en lesing uten romfilter fjernes FØR retur; skriptet pool der hver lesing får fremmede rader; feil kontekst (connection med feil tenant) der kun vakten står mellom A og B. En TRIPWIRE-test fester hullet i MessageStore.history.",
+      "tests": [
+        "apps/api/test/mc8b-isolation-flow.test.ts",
+        "modules/conversation-graph/test/mc8b-conversation-retrieval-isolation.test.ts",
+        "modules/conversation-graph/test/mc8b-conversation-retrieval-legs.test.ts",
+        "modules/core/test/mc8b-context-retrieval-isolation.test.ts",
+        "modules/core/test/mc8b-retrieval-guard.test.ts",
+        "modules/core/test/mc8b-retrieval-register.test.ts"
+      ],
+      "registers": ["config/security/retrieval-register.json"],
+      "retrieval": {
+        "entry_id_prefixes": ["conversation-graph:", "tool:conversation_graph.", "core:", "context:"],
+        "scan_paths": ["modules/context/src", "modules/conversation-graph/src", "modules/core/src/services/context-builder.ts", "modules/core/src/services/message-store.ts"]
+      },
+      "tables": {
+        "names": ["business_activities", "business_contacts", "business_followups", "business_open_loops", "context_observations", "conversation_channel_links", "conversation_identities", "conversation_identity_merges", "device_enrollment_tickets", "devices", "family_delegations", "family_events", "family_invitations", "family_list_items", "family_lists", "family_members", "family_shares", "memory_spaces", "messages", "person_tenants", "sessions", "tasks"]
+      },
+      "gaps": [
+        { "ref": "core:MessageStore.history", "text": "Sesjonshistorikken leses på sesjons-id uten tenant-betingelse, og raden bærer ingen tenant-kolonne; kun RLS holder. SQL-teksten er pinnet som flagg-AV-paritet mot main av en eldre test.", "followup": "Oppdater det pinnede grunnlaget (eierbeslutning) og koble RetrievalGuard med tenant i SELECT; snu TRIPWIRE-testen." },
+        { "ref": "context:ContextEngine.getCurrentContext", "text": "Observasjonsraden hentes med eksplisitt tenant-, person- og romfilter, men valideres ikke før retur.", "followup": "Koble RetrievalGuard på context_observations-lesingen." },
+        { "ref": "context:FamilyService.reads", "text": "De ni familielesingene filtrerer på tenant (og person- og rolleautorisasjon håndheves i kode), men radene valideres ikke. Familiekretsen er innen EN tenant.", "followup": "Egen liten arbeidspakke: koble RetrievalGuard på lesingene." }
+      ],
+      "limits": [
+        "Validatoren kan bare sjekke feltene raden bærer; MessageStore.history har ingen tenant-kolonne og er derfor avgrenset kun av RLS.",
+        "Tabellkoblingen leses fra SQL-literaler i kilden og er en snubletråd for en ny tabell, ikke et bevis."
+      ],
+      "not_verified": [
+        "Ikke kjørt med ekte samtaletrafikk eller mot produksjonsdatabasen (kun hermetisk embedded Postgres)."
+      ]
+    },
+    {
+      "id": "object_storage",
+      "title": "Objektlager: nøkkelpolicy, tidsbegrensede krav og lagrede bilder (vision-snapshots)",
+      "owner_wp": "WP-MC8b",
+      "status": "PARTIAL",
+      "wiring": "BUILT_UNWIRED: ObjectKeyPolicy og claims-porten (modules/core/src/isolation) brukes ikke av noen lagringsadapter ennå. Kun nøkkeleierskapssjekken i VisionSnapshotService.read er koblet (WIRED).",
+      "proof": "ObjectKeyPolicy bygger og validerer nøkler på formen org/<org>/<klasse>/<segment> uten å reparere noe: den avviser traversering, Unicode-triks, store og små bokstaver som kolliderer, prefiks- og org-avvik. Claims-porten binder org, prefiks, operasjon, utløp og task/session og verifiserer over en kanonisk serialisering verifisereren bygger selv (test-signer i testene). Vision: en snapshot-rad som peker på en annen tenants lagringsnøkkel leses aldri (ingen fremmede bytes), kun en kode står i loggen.",
+      "tests": [
+        "modules/core/test/mc8b-object-claims.test.ts",
+        "modules/core/test/mc8b-object-key-policy.test.ts",
+        "modules/vision/test/mc8b-vision-retrieval-isolation.test.ts"
+      ],
+      "gaps": [
+        { "text": "Policy og claims er BUILT_UNWIRED: LocalFsStorageAdapter er ikke tenant-bevisst, og eksisterende vision-nøkler har egen form, så å ta policyen i bruk krever datamigrering og en beslutning om objektlager.", "followup": "Leverandørvalg er en D-64-sak (CORE_DEPENDENCY_DECISION_REQUIRED hvis et objektlager velges); eierbeslutning kreves." },
+        { "text": "reapTombstones sjekker ikke at en tombstone-nøkkel tilhører tenanten før objektet slettes (testenes fixtures bruker vilkårlige nøkler). Frosset som DEFERRED.", "followup": "Nøkkeleierskap i reapTombstones sammen med migrering av fixtures." }
+      ],
+      "limits": [
+        "Signering er en port (ObjectClaimSigner): det finnes ingen signeringsimplementasjon i produksjonskoden, kun en test-signer under test/support.",
+        "Sletting finnes bevisst ikke i claims-kontrakten (destruktive handlinger krever eksplisitt bekreftelse)."
+      ],
+      "not_verified": [
+        "Ingen ekte objektlager-leverandør er koblet til eller prøvd; valg av leverandør er en D-64-sak."
+      ]
+    },
+    {
+      "id": "secret_resolution",
+      "title": "Hemmelighets- og tilkoblingsoppløsning per organisasjon (secret_refs, tilkoblingsregister)",
+      "owner_wp": "WP-MC5b",
+      "status": "PROVEN_HERMETIC",
+      "wiring": "DORMANT: per-org secret_ref-resolver og tilkoblingsregister er AV som standard (JARVIS_MC_VAULT_V2 og JARVIS_MC_CONNECTIONS = observe eller enforce); uten flagg gjelder den eldre veien, som på main.",
+      "proof": "OrgSecretResolver tar tenant fra den autentiserte identiteten og avviser en annen tenants ref uten hvelvkall (ref_not_registered når RLS skjuler raden, tenant_mismatch hvis en fremmed rad likevel kommer); hvelv-lokatoren orgs/<tenant>/<miljø>/... er bundet til radens tenant av en CHECK i databasen og av en strukturell vakt mot å bygge lokatorer utenfor kontrakten. secret_refs og tilkoblingsregisteret har FORCE RLS mot ekte Postgres med to tenanter (annen tenants rad gir 0 rader), og tilkoblingsgaten lar en annen tenants rad aldri påvirke svaret.",
+      "tests": [
+        "modules/core/test/wpmc5b-locator-guard.test.ts",
+        "modules/core/test/wpmc5b-registry.test.ts",
+        "modules/core/test/wpmc5b-resolver.test.ts",
+        "modules/core/test/wpmc5b-schema.test.ts",
+        "modules/core/test/wpmc6a-gate-db.test.ts",
+        "modules/core/test/wpmc6a-registry.test.ts",
+        "modules/core/test/wpmc6a-schema.test.ts"
+      ],
+      "tables": {
+        "names": ["provider_verification_events", "provider_verifications", "secret_ref_events", "secret_refs", "service_connection_events", "service_connections"]
+      },
+      "gaps": [],
+      "limits": [
+        "Hvelvet er en fake i testene (FakeOrgVaultReader); ingen ekte leverandør er kalt.",
+        "Flaggene er AV som standard, så beviset gjelder koden når den er slått på."
+      ],
+      "not_verified": [
+        "Ekte hvelv (Infisical) med to organisasjonsmapper og maskinidentitet per organisasjon.",
+        "Drift med flaggene PÅ (observe eller enforce) mot ekte organisasjoner."
+      ]
+    },
+    {
+      "id": "org_session_tampering",
+      "title": "Org-sesjon: tenant kan ikke byttes eller forfalskes via header, kropp, URL eller gammelt grant",
+      "owner_wp": "WP-MC3",
+      "status": "PROVEN_HERMETIC",
+      "wiring": "DORMANT: POST /session/switch-org og GET /me/memberships finnes bare med JARVIS_MC_ORG_SESSIONS=true (krever JARVIS_MC_MEMBERSHIP_V2=true og migrasjon 162); uten flagg er svaret 404, identisk med main.",
+      "proof": "Identiteten kommer kun fra det signerte grantet: ingen kombinasjon av identitets- og tenantfelt i header, kropp eller URL kan bytte tenant (en spion rundt tjenesten viser at den aldri kalles). Grantet er bundet til medlemskapsepoken, så et endret medlemskap gjør et gammelt grant ugyldig (replay avvises). En switch rører bare personens egne rader i måltenanten og segmenterer konteksten (ingen historikk, vedlegg eller oppgaver krysser org), og en jobb kan ikke startes under en annen tenant enn grantets. Kjørt mot EKTE createApiServer() og EKTE Postgres som runtime-rolle.",
+      "tests": [
+        "apps/api/test/wpmc3-fix1-http.test.ts",
+        "apps/api/test/wpmc3-fix2-http.test.ts",
+        "apps/api/test/wpmc3-org-session-routes.test.ts",
+        "modules/core/test/wpmc3-fix1-switch.test.ts",
+        "modules/core/test/wpmc3-grant-binding.test.ts",
+        "modules/core/test/wpmc3-org-switch.test.ts"
+      ],
+      "tables": {
+        "names": ["organizations", "person_tenants", "session_grants", "sessions"]
+      },
+      "gaps": [],
+      "limits": [
+        "Flagget er AV som standard, så beviset gjelder koden når den er slått på."
+      ],
+      "not_verified": [
+        "Ekte IdP-pålogging og en ekte enhet: testene signerer enhetsbeviset med syntetiske nøkler.",
+        "Drift med flagget PÅ mot ekte organisasjoner."
+      ]
+    },
+    {
+      "id": "cache_keys",
+      "title": "Cache-nøkler: org, dataklasse, policy-versjon og miljø i nøkkelen",
+      "owner_wp": "WP-MC8b",
+      "status": "PARTIAL",
+      "wiring": "WIRED uten flagg: KnowledgeEntityIndexer bruker TenantScopedCache; cache-registeret dekker alle org-avhengige cacher i produksjonskoden, og fem av dem er DEFERRED (se gaps).",
+      "proof": "tenantCacheKey og TenantScopedCache (org, dataklasse, policy-versjon og miljø i nøkkelen, lengdeprefiks mot kollisjon) er bevist med kollisjonstester på tvers av orger, versjoner og miljøer. Cache-registeret er skannet mot kildekoden med AST: hver Map-, WeakMap-, Set- og LRU-lagring er klassifisert som org-avhengig (nøkkel, dataklasse, policy-versjon, miljø, tiltak) eller global med begrunnelse, og en ny uregistrert cache feller vakttesten. Ordliste-cachen i KnowledgeEntityIndexer er flyttet til helperen og bevist mot krysslekkasje.",
+      "tests": [
+        "modules/core/test/mc8b-cache-key.test.ts",
+        "modules/core/test/mc8b-cache-register.test.ts",
+        "modules/knowledge/test/mc8b-entity-indexer-cache.test.ts"
+      ],
+      "registers": ["config/security/cache-register.json"],
+      "gaps": [
+        { "ref": "modules/knowledge/src/sync-runner.ts::KnowledgeSyncRunner.nextDue", "text": "Nøkkelen har ikke tenant. Trygt i dag fordi alle kilder er bundet til eierens tenant ved parsing, men to orger ville delt løperen.", "followup": "Bytt de fire lagringene i KnowledgeSyncRunner til TenantScopedCache når kilder får en eier-org." },
+        { "ref": "modules/knowledge/src/sync-runner.ts::KnowledgeSyncRunner.lastOutcome", "text": "Som nextDue: nøkkelen har ikke tenant, kildene er i dag bundet til eierens tenant.", "followup": "Konverteres sammen med nextDue." },
+        { "ref": "modules/knowledge/src/sync-runner.ts::KnowledgeSyncRunner.inFlight", "text": "Som nextDue: nøkkelen har ikke tenant, kildene er i dag bundet til eierens tenant.", "followup": "Konverteres sammen med nextDue." },
+        { "ref": "modules/knowledge/src/sync-runner.ts::KnowledgeSyncRunner.resumeChecked", "text": "Som nextDue: nøkkelen har ikke tenant, kildene er i dag bundet til eierens tenant.", "followup": "Konverteres sammen med nextDue." },
+        { "ref": "modules/core/src/security-events/rate-limit.ts::SecurityRateLimiter.classes", "text": "De indre nøklene bygges av kalleren. Biblioteket er BUILT_UNWIRED (MC13a), så ingen produsent bruker det ennå, og nøklene må få org først når hook-pakken kobler det.", "followup": "Hook-pakken (MC13d) bygger nøklene med tenant først og flytter raden til CALLER_KEYED med bevis." }
+      ],
+      "limits": [
+        "Skanneren finner klassefelt, modulvariabler og this.felt = new Map(...); lagringer som bare lever i en lukning (en Map opprettet inne i en fabrikkfunksjon) og enkelt-plass-minner (let cached) skannes ikke: den er en snubletråd, ikke et bevis.",
+        "Registerets bevismønstre (scope_regex og evidence) er tekstmønstre mot kilden, ikke en kjøring: de feller at et nøkkeluttrykk mister org, men en feil i selve uttrykket er bare dekket der en dynamisk test finnes (HELPER-radene)."
+      ],
+      "not_verified": [
+        "Ingen cache er prøvd under ekte last eller mot to ekte organisasjoner i drift."
+      ]
+    },
+    {
+      "id": "policy_rules",
+      "title": "Policy og godkjenningsregler per organisasjon (authority v2)",
+      "owner_wp": "WP-MC7",
+      "status": "PROVEN_HERMETIC",
+      "wiring": "DORMANT: authority v2 (AuthorityResolver, signert godkjenning v2, policy per tenant) er AV som standard (JARVIS_MC_AUTHORITY_V2 = observe eller enforce); uten flagg gjelder den eldre policyveien.",
+      "proof": "Policy- og godkjennerfakta leses tenant-skopet i SQL-en selv, ikke bare av RLS: samme person i to tenanter gir ulike roller, enheter og nøkler, en policyrad for en annen tenant vises aldri, og en publisering i én tenant rører aldri en annen. Resolveren og Policy Gateway er bevist med to tenanter og flere personer per tenant (en uttømmende tabell av tenant-type, suverenitet, delegasjon, klasse og styrke mot et uavhengig orakel), og en v2-godkjenning forbrukes én gang globalt og omkontrolleres mot medlemskap, epoke og policy-versjon.",
+      "tests": [
+        "modules/core/test/wpmc7-approval-consume.test.ts",
+        "modules/core/test/wpmc7-authority-store.test.ts",
+        "modules/policy/test/wpmc7-gate.test.ts",
+        "modules/policy/test/wpmc7-resolver.test.ts"
+      ],
+      "tables": {
+        "names": ["authority_policies", "devices", "person_tenants"]
+      },
+      "gaps": [],
+      "limits": [
+        "Flagget er AV som standard, så beviset gjelder koden når den er slått på."
+      ],
+      "not_verified": [
+        "Drift med flagget PÅ (observe eller enforce) mot ekte organisasjoner og ekte enheter."
+      ]
+    },
+    {
+      "id": "logs",
+      "title": "Logger og spor: ingen hemmeligheter eller andre orgers data i konsoll, tabeller og traces",
+      "owner_wp": "WP-MC8b",
+      "status": "PARTIAL",
+      "wiring": "Audit-skriveren og SEC2-redigeringen er alltid på i produksjonskoden; console-sinkene som skriver feiltekst uten redigerer er bare frosset som DEFERRED (DX2), ikke utbedret.",
+      "proof": "Representative flyter med EKTE tjenester mot embedded Postgres og en fanget console: en syntetisk hemmelighetsform og en syntetisk personopplysning i forespørselen, i feilteksten fra en transport og fra en modell-leverandør havner ikke i konsollen, i noen tabell (hver tabell skannes som tekst), i sporene (minne, JSONL, Langfuse-kropp) eller utenfor org A. Audit-radene bærer riktig tenant og B ser ingen av A sine (RLS), og sporene bærer kun kontrollerte felt. Kontrolltester viser at fangsten og tabellskanningen faktisk ser en plantet verdi.",
+      "tests": [
+        "apps/api/test/mc8b-log-proof.test.ts",
+        "modules/core/test/mc8b-log-sinks.test.ts"
+      ],
+      "registers": ["config/security/log-sink-baseline.json"],
+      "tables": {
+        "names": ["audit_events"]
+      },
+      "gaps": [
+        { "ref": "config/security/log-sink-baseline.json", "text": "Rå console-kall som skriver ut feiltekst (.message, .stack eller feilobjekt) uten redigerer i produksjonsfiler er frosset som DEFERRED med en baseline der tallet bare kan gå ned. Et pg-feilobjekt kan inneholde radverdier.", "followup": "DX2: pakk feiltekst i redactLogText eller logg kun err.name og en kode; hotspot-filene krever navngitt tillatelse." },
+        { "text": "Personopplysninger i feiltekst fra en transport fanges av SEC2 bare når de ligner en hemmelighet; en e-postadresse er ingen hemmelighet. Testen låser at de ikke havner i konsollen og kun i rader merket med org A.", "followup": "Egen beslutning om PII-redigering i transportfeil (DX2)." },
+        { "text": "Sikkerhetshendelsesplanen (MC13a) er DORMANT: en violation-sink-hook dit fra retrieval-vakten er ikke koblet.", "followup": "Kobles i hook-pakken (MC13d)." }
+      ],
+      "limits": [
+        "Console-skanneren leser formen på uttrykkene (snubletråd), ikke dataflyt: beviset gjelder de testede stiene.",
+        "SEC2-baselinen dekker lagring i tabeller; sinker utenfor tabeller er bare dekket der testene fanger dem."
+      ],
+      "not_verified": [
+        "Ekte Langfuse-mottak (krever Docker eller NAS): kun kroppen vi sender er bevist."
+      ]
+    },
+    {
+      "id": "restore",
+      "title": "Restore: isolasjonsbevis mot den gjenopprettede databasen (restore-verify)",
+      "owner_wp": "WP-MC8b",
+      "status": "PROVEN_HERMETIC",
+      "wiring": "WIRED i ops/backup/lib/restore-verify.mjs: isolasjonssteget kjører etter inventar- og radsammenligningen for hver Jarvis-database, og en feil gir ok=false og stage=isolation. Kjøring på NAS eller Docker-runner er NOT VERIFIED.",
+      "proof": "En ekte backup (pg_dump og age) gjenopprettes til en tom scratch-klynge, og post-restore-isolation.sql kjører som scratch-superuser i en transaksjon som rulles tilbake: strukturregler med samme navn som MC8a (FORCE RLS, policy_scope, tenant_fk_missing, runtime_role_unsafe m.fl.) pluss en atferdsprobe som hver runtime-rolle der fremmede rader må være usynlige for to ekte tenanter, en ukjent og en tom kontekst med alle rom åpne. DDL-mutanter på den gjenopprettede databasen og et brudd i KILDEN (BYPASSRLS på runtime-rollen) feller beviset, og en drift-test holder klassifiseringen lik MC8a.",
+      "tests": [
+        "apps/api/test/mc8b-restore-flow.test.ts",
+        "modules/core/test/mc8b-restore-isolation-drift.test.ts",
+        "ops/backup/test/post-restore-isolation.test.mjs"
+      ],
+      "tables": { "all_org_owned": true },
+      "gaps": [],
+      "limits": [
+        "tenant_index_missing (ytelse, ikke isolasjon) sjekkes bevisst ikke etter restore.",
+        "Skriveisolasjon bevises bare strukturelt (policyer, WITH CHECK og rettigheter); atferdsproben leser. USER_OWNED (people) sjekkes bare atferdsmessig.",
+        "Scheduleren mapper stage=isolation til den generelle koden verify_failed (ingen egen feilkode), så api-teksten sier ikke at det var isolasjonen som feilet; selve rapporten gjør det."
+      ],
+      "not_verified": [
+        "Kjøring i NAS- eller Docker-runner (nas-restore-verify.sh) mot et ekte backup-sett.",
+        "Beviset er ikke kjørt mot en ekte produksjonsrestore."
+      ]
+    },
+    {
+      "id": "cross_org_shares",
+      "title": "Deling av data mellom organisasjoner (kryss-org-delinger)",
+      "owner_wp": "WP-MC8b",
+      "status": "NOT_BUILT",
+      "wiring": "NOT_BUILT: det finnes ingen kryss-org-deling i koden, og den skal ikke bygges før eieren har besluttet modellen (GATED_BY_PLAN, LG5).",
+      "proof": "Ingen: flaten finnes ikke. Designet er beskrevet i runbooken (avsnittet om kryss-org-deling) som et beslutningsgrunnlag, ikke som implementasjon.",
+      "tests": [],
+      "gaps": [
+        { "text": "Delt data mellom organisasjoner er ikke bygget (GATED_BY_PLAN, LG5). I dag er alle delingsflater innen EN tenant (for eksempel familiekretsen), og ingen lesesti har et eksplisitt, revisjonsmerket unntak fra org-isolasjonen.", "followup": "Eierbeslutning om modell (eksplisitt, tidsbegrenset, revisjonsmerket deling per mottaker) før noe bygges." }
+      ],
+      "limits": [
+        "Så lenge flaten ikke finnes, er riktig atferd at INGEN data krysser organisasjonsgrensen; db_escape og retrieval-flatene beviser det."
+      ],
+      "not_verified": []
+    },
+    {
+      "id": "domain_module_reads",
+      "title": "Lesestier i øvrige domenemoduler (forretning, økonomi, vekst, kontrakter, support m.fl.)",
+      "owner_wp": "WP-MC8b",
+      "status": "NOT_BUILT",
+      "wiring": "NOT_BUILT som applikasjonslag: databasens RLS og romspolicy (db_escape) er eneste lag; RetrievalGuard er bare koblet i modulene som står i retrieval-registeret.",
+      "proof": "Ingen på applikasjonslaget: lesestiene i modulene utenfor retrieval-registeret har ikke en før-retur-validator. Databaselaget er bevist av db_escape.",
+      "tests": [],
+      "gaps": [
+        { "text": "Domenemodulene utenfor minne, kunnskap, vision, samtalegraf og kontekst (blant annet forretning, økonomi, vekst, kontrakter, support og hendelser) leser bare under RLS og romspolicy; ingen andre lag, og lesestiene er ikke kartlagt modul for modul her.", "followup": "Kartlegg lesestiene og koble RetrievalGuard der innholdet kan nå en modell eller en annen org (egen arbeidspakke)." }
+      ],
+      "limits": [
+        "RLS med FORCE og romspolicy er bevist for HVER ORG_OWNED-tabell (db_escape); det som mangler er et andre lag som fanger en feilkonfigurert rolle eller en feil kontekst."
+      ],
+      "not_verified": []
+    }
+  ]
+}
