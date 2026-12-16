@@ -61,6 +61,20 @@ describe("gyldige hilsener", () => {
     expect(reason(hello.subarray(0, hello.length - 1), { maxBytes: hello.length - 1 })).toBe("client_hello_too_large");
     expect(DEFAULT_MAX_CLIENT_HELLO_BYTES).toBe(16384);
   });
+
+  it("SECFIX11-fix1 F6/F7 (A INFO, mutant P11): standardtaket teller TRÅDBYTE inkl. record-hode - 16384 godtas, og alt over avvises client_hello_too_large også når den DEKLARERTE hilsenen er innenfor taket", () => {
+    // fylle-utvidelse av en type parseren ikke tolker; gir en komplett, gyldig hilsen på nøyaktig `wire` byte (én record)
+    const sized = (wire) => {
+      const filler = (n) => extension(0x1234, Buffer.alloc(n));
+      const base = clientHello({ sni: "api.anthropic.com", extensions: [filler(0)] });
+      const hello = clientHello({ sni: "api.anthropic.com", extensions: [filler(wire - base.length)] });
+      expect(hello.length).toBe(wire);
+      return hello;
+    };
+    expect(ok(sized(DEFAULT_MAX_CLIENT_HELLO_BYTES))).toBe("api.anthropic.com");
+    // tråd 16385..16389 = deklarert hilsen 16380..16384, altså innenfor taket, men hodet på 5 byte presser tråden over: avvises (fail-closed, ingen ekte hilsen er i nærheten)
+    for (const wire of [16_385, 16_386, 16_388, 16_389]) expect(reason(sized(wire)), `tråd ${wire}`).toBe("client_hello_too_large");
+  });
 });
 
 describe("SNI-regler", () => {

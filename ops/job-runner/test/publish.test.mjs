@@ -197,6 +197,38 @@ describe("B: grenser og nektede stier (verifisert på verten, ikke stolt på fra
     expect(pub.json).toMatchObject({ error: "path_denied", detail: "submodule_changes_not_allowed" });
   });
 
+  it("SECFIX11-fix1 F6 (A-L5): en gitlink som ALLEREDE ligger i basen kan ikke slettes, byttes ut med en vanlig fil eller endres; urørt står den i veien for ingenting", async () => {
+    const h = await harness({ runner: { max_concurrent_jobs: 6 } }); // fire jobber lever samtidig (standarden er 2)
+    const origin = h.origins["owner/repo"].dir;
+    const GITLINK = "0123456789012345678901234567890123456789";
+    // gitlinken legges inn i ORIGIN (basen) før noen jobb lages: alle N3-testene over legger den til i en agent-commit, som `newMode` fanger. Her er det bare `oldMode` som kan slå til.
+    const seed = await makeTempDir("jr-gitlink-base-");
+    gitSync(seed, ["clone", "--quiet", origin, "."]);
+    gitSync(seed, ["update-index", "--add", "--cacheinfo", `160000,${GITLINK},vendor/sub`]);
+    gitSync(seed, ["commit", "--quiet", "-m", "gitlink i basen"]);
+    gitSync(seed, ["push", "--quiet", origin, "HEAD:main"]);
+    expect(gitSync(origin, ["ls-tree", "main", "vendor/sub"])).toContain("160000 commit");
+    const denied = [
+      ["slettet", "git rm -q --cached vendor/sub && git commit -q -m slett"],
+      ["byttet med en vanlig fil", "rmdir vendor/sub && echo x > vendor/sub && git add vendor/sub && git commit -q -m fil"],
+      ["endret til en annen commit", `git update-index --cacheinfo 160000,${"abcdef0123".repeat(4)},vendor/sub && git commit -q -m endre`]
+    ];
+    for (const [what, script] of denied) {
+      const job = await h.createJob();
+      const edit = await sh(h, job.job_id, script);
+      expect(edit.json.code, `${what}: ${edit.json.stderr}`).toBe(0);
+      const pub = await publish(h, job.job_id, `jarvis/gitlink-${denied.findIndex(([name]) => name === what)}`);
+      expect(pub.status, what).toBe(422);
+      expect(pub.json, what).toMatchObject({ error: "path_denied", detail: "submodule_changes_not_allowed" });
+    }
+    // kontroll: gitlinken i basen hindrer ikke vanlige endringer ved siden av den
+    const plain = await h.createJob();
+    expect((await commitAs(h, plain.job_id, "echo hei > ved-siden-av.txt")).json.code).toBe(0);
+    const ok = await publish(h, plain.job_id, "jarvis/gitlink-urort");
+    expect(ok.status, ok.text).toBe(200);
+    expect(ok.json).toMatchObject({ commits: 1, files_changed: 1 });
+  });
+
   it("symlenker er vanlige tre-oppføringer (ikke fulgt på verten) - en lenke til /etc/passwd publiseres som lenke, ikke som innhold", async () => {
     const h = await harness();
     const job = await h.createJob();
