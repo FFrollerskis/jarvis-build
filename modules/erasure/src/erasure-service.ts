@@ -7,6 +7,7 @@ import {
   clipRedacted,
   completeErasureRequest,
   failErasureRequest,
+  fillMissingErasureActor,
   findErasureRequest,
   insertPendingErasureRequest,
   recordErasureFingerprints
@@ -157,6 +158,10 @@ export class ErasureService {
           personId: identity.person_id,
           deviceId: identity.device_id
         });
+      } else if (existing.status === "failed") {
+        // WP-H3 fiksrunde 2 (delta-review A-F2): et nytt forsøk på en `failed` kvittering (samme nøkkel) skriver ikke en ny rad, så en kvittering som ble skrevet uten aktør ville stå FULLFØRT uten aktør. Manglende aktør fylles
+        // (per kolonne, `COALESCE`) i samme transaksjon som `completeErasureRequest`; en aktør som allerede står der overskrives aldri. Rulles tilbake sammen med resten hvis forsøket feiler.
+        await fillMissingErasureActor(client, requestId, { personId: identity.person_id, deviceId: identity.device_id });
       }
 
       // D-358: lar KUN memory_versions sin append-only-trigger slippe gjennom
@@ -204,7 +209,8 @@ export class ErasureService {
       // transaksjon som selve sletteforsøket og ble rullet tilbake MED den) - en
       // GDPR-sletteforespørsel uten NOE spor i revisjonsloggen. Samme
       // "isolasjon beholdes, feilen gjøres OBSERVERBAR"-mønster som D-218/D-219.
-      await failErasureRequest(this.pool, scope.tenant_id, requestId, scope.type, scopeSummary(scope), message).catch((persistErr) => {
+      // WP-H3 fiksrunde 2 (delta-review A-F2): aktøren følger med, så en `failed` kvittering aldri mangler hvem som ba om slettingen (en eksisterende aktør bevares av `COALESCE` i ledgeren).
+      await failErasureRequest(this.pool, scope.tenant_id, requestId, scope.type, scopeSummary(scope), message, { personId: identity.person_id, deviceId: identity.device_id }).catch((persistErr) => {
         console.error(JSON.stringify({
           msg: "erasure_request_fail_status_persist_failed",
           request_id: requestId,

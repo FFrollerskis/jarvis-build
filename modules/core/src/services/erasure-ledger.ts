@@ -114,11 +114,29 @@ export async function completeErasureRequest(
 }
 
 /**
+ * WP-H3 fiksrunde 2 (delta-review A-F2): fyller `actor_person_id`/`actor_device_id` på en EKSISTERENDE kvittering som mangler dem, og overskriver ALDRI en aktør som allerede står der (hver kolonne for seg, `COALESCE`).
+ * Brukes når en `failed` kvittering (skrevet uten aktør av en eldre kodeversjon) lykkes ved et nytt forsøk med samme nøkkel: ellers ville en FULLFØRT kvittering stå uten aktør. Kjøres i samme transaksjon som `completeErasureRequest`.
+ */
+export async function fillMissingErasureActor(
+  client: pg.PoolClient,
+  requestId: string,
+  actor: { personId?: string; deviceId?: string }
+): Promise<void> {
+  await client.query(
+    `UPDATE erasure_requests SET actor_person_id = COALESCE(actor_person_id, $2), actor_device_id = COALESCE(actor_device_id, $3) WHERE request_id = $1`,
+    [requestId, actor.personId ?? null, actor.deviceId ?? null]
+  );
+}
+
+/**
  * Kjøres UTENFOR den rullede-tilbake transaksjonen (fail-closed §5: hele
  * slettingen - INKLUSIVE den opprinnelige "pending"-raden - rulles tilbake
  * ved feil, så en ren UPDATE ville ikke funnet raden). UPSERT: skriver en
  * NY `failed`-rad hvis "pending"-raden aldri ble committet, ellers
  * oppdaterer en eksisterende rad. Egen tilkobling + egen tenant-RLS-kontekst.
+ *
+ * WP-H3 fiksrunde 2 (delta-review A-F2): valgfri SISTE parameter `actor` (hvem som ba om slettingen). En NY `failed`-rad får aktøren; en eksisterende rad beholder sin aktør
+ * (`COALESCE(eksisterende, ny)` per kolonne: en manglende aktør fylles, en som finnes overskrives aldri). Uten `actor` er oppførselen den samme som før (kolonnene settes ikke).
  */
 export async function failErasureRequest(
   pool: pg.Pool,
@@ -126,17 +144,20 @@ export async function failErasureRequest(
   requestId: string,
   scopeType: string,
   scopeSummary: Record<string, unknown>,
-  safeErrorMessage: string
+  safeErrorMessage: string,
+  actor?: { personId?: string; deviceId?: string }
 ): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenantId]);
     await client.query(
-      `INSERT INTO erasure_requests (request_id, tenant_id, scope_type, scope_summary, status, error, completed_at)
-       VALUES ($1, $2, $3, $4, 'failed', $5, now())
-       ON CONFLICT (request_id) DO UPDATE SET status = 'failed', error = $5, completed_at = now()`,
-      [requestId, tenantId, scopeType, JSON.stringify(scopeSummary), safeErrorMessage.slice(0, 200)]
+      `INSERT INTO erasure_requests (request_id, tenant_id, scope_type, scope_summary, status, error, completed_at, actor_person_id, actor_device_id)
+       VALUES ($1, $2, $3, $4, 'failed', $5, now(), $6, $7)
+       ON CONFLICT (request_id) DO UPDATE SET status = 'failed', error = $5, completed_at = now(),
+         actor_person_id = COALESCE(erasure_requests.actor_person_id, EXCLUDED.actor_person_id),
+         actor_device_id = COALESCE(erasure_requests.actor_device_id, EXCLUDED.actor_device_id)`,
+      [requestId, tenantId, scopeType, JSON.stringify(scopeSummary), safeErrorMessage.slice(0, 200), actor?.personId ?? null, actor?.deviceId ?? null]
     );
     await client.query("COMMIT");
   } catch (err) {
