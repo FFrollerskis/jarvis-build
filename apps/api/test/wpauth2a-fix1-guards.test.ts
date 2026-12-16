@@ -81,7 +81,16 @@ const SAMPLES: Record<string, ClassCAdapterReadSample[]> = {
   "comms.edit_message": [{
     parameters: { request_id: "req-edit-0001", channel: "slack", account_ref: "acct-1", recipient: "C0SYNTH01", target_message_id: "1700000000.000100", text: "Ny tekst" },
     mutation: { external_id: "1700000000.000100", data: { status: "sent" } }
-  }]
+  }],
+  // WP-AUTH2b del 2 (D-41-kapabilitet): tre nye adaptere (alle lesinger er eksisterende klasse A-handlinger i samme verktøy, eller de to utvidelsesverktøyene `github.get_issue_comment` / `drive.untrash` som er klasse A / C)
+  "github.comment_on_issue": [
+    { parameters: { repo: "owner/repo", issue_number: "7", body: "Syntetisk kommentar" }, mutation: { external_id: "9001", data: { id: "9001", html_url: "https://example.invalid/c/9001" } } }
+  ],
+  "vercel.upsert_env": [
+    { parameters: { project: "prj_synthetic", key: "SYNTHETIC_KEY", value: "synthetic-value" }, mutation: { external_id: "env-1", data: null } },
+    { parameters: { project: "prj_synthetic", key: "SYNTHETIC_KEY", value: "synthetic-value", target: ["production", "preview"], sensitive: true }, mutation: { external_id: "env-1", data: null } }
+  ],
+  "drive.untrash": [{ parameters: { file_id: "file-1" }, mutation: { external_id: "file-1", data: null } }]
 };
 
 /** En syntetisk adapter (basert på en ekte) som foretar de oppgitte lesingene. */
@@ -118,6 +127,20 @@ describe("A-L6: ingen adapter kan lese med en handling som ikke er en klasse A-l
     // inspect_lead er IKKE registrert som klasse A: den er handlingens preflight_action (skjult leseaksjon)
     expect(defs.find((d) => d.tool_id === "business" && d.action === "inspect_lead")).toBeUndefined();
     expect(defs.find((d) => d.tool_id === "business" && d.action === "update_lead_status")?.preflight_action).toBe("inspect_lead");
+  });
+
+  it("WP-AUTH2b del 2: de tre D-41-adapterne leser kun de pinnede handlingene (to nye klasse A/C-utvidelsesverktøy er registrert kun bak flagget; vercel leser eksisterende list_env)", () => {
+    const actions = (key: string): string[] => {
+      const adapter = adapters.find((a) => a.key === key)!;
+      return [...new Set(SAMPLES[key]!.flatMap((s) => [...adapter.before.reads(s.parameters), ...(adapter.after.reads(s.parameters, s.mutation ?? { external_id: null, data: null }, { state: {}, context: {} }) ?? [])].map((r) => r.action)))].sort();
+    };
+    expect(actions("github.comment_on_issue")).toEqual(["get_issue_comment"]);
+    expect(actions("vercel.upsert_env")).toEqual(["list_env"]);
+    expect(actions("drive.untrash")).toEqual(["get_metadata"]);
+    // utvidelsesverktøyene finnes i produksjonsuniverset (flagg på) med riktig klasse: lesingen er klasse A, gjenopprettingen klasse C
+    expect(defs.find((d) => `${d.tool_id}.${d.action}` === "github.get_issue_comment")?.capability_class).toBe("A");
+    expect(defs.find((d) => `${d.tool_id}.${d.action}` === "drive.untrash")?.capability_class).toBe("C");
+    expect(defs.find((d) => `${d.tool_id}.${d.action}` === "vercel.list_env")?.capability_class).toBe("A");
   });
 
   it("WP-AUTH2b: de 17 nye adapterne leser kun de pinnede, EKSISTERENDE handlingene (ingen ny registrert lese-handling, ingen endret preflight_action)", () => {

@@ -52,7 +52,7 @@ function rig(mode: ClassCMode): { gw: ToolGateway; run(tool: string, action: str
     credentialBinding: { owner_person_id: "person-owner", owner_tenants: ["tenant-a"], internalRefs: new Set<string>() },
     ...(mode === "off" ? {} : { classCPipeline: createClassCPipeline({ mode, adapters: defaultClassCAdapters(), readbackRetryDelayMs: 1 }) })
   });
-  for (const def of firstWaveTools({ github: new GithubTransport(), drive: new GoogleDriveTransport("owner@example.invalid") })) gw.register(def);
+  for (const def of firstWaveTools({ github: new GithubTransport(), drive: new GoogleDriveTransport("owner@example.invalid") }, { classCExtensions: true })) gw.register(def);
   return {
     gw,
     run: (tool, action, parameters, key = `fix1-ad-${(counter += 1)}-${Math.random().toString(36).slice(2)}`) => gw.execute({ identity: HARNESS_IDENTITY, tool_id: tool, action, parameters, idempotency_key: key })

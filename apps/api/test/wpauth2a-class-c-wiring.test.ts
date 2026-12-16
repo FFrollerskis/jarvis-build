@@ -15,12 +15,13 @@ const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
 const FLAG = "JARVIS_CLASS_C_PIPELINE";
 
-/** AUTH2a (8) + AUTH2b del 1 (17). Pipelinen rapporterer nøklene sortert. */
+/** AUTH2a (8) + AUTH2b del 1 (17) + AUTH2b del 2 (3: `vercel.upsert_env`, `github.comment_on_issue`, `drive.untrash`). Pipelinen rapporterer nøklene sortert. */
 const EIGHT = [
   "business.update_lead_status", "drive.create_file", "drive.move", "drive.rename", "drive.trash", "drive.update_content", "github.create_pr", "growth.set_campaign_status",
   "business.close_lead", "business.close_opportunity", "business.defer_open_loop", "business.delete_lead", "business.delete_opportunity", "business.resolve_open_loop", "business.update_opportunity_stage",
   "comms.contacts_create", "comms.contacts_update", "comms.edit_message", "contract.set_status", "drive.create_folder",
-  "growth.conclude_experiment", "growth.set_experiment_status", "operations.escalate_task", "operations.set_status", "product.set_status"
+  "growth.conclude_experiment", "growth.set_experiment_status", "operations.escalate_task", "operations.set_status", "product.set_status",
+  "vercel.upsert_env", "github.comment_on_issue", "drive.untrash"
 ].sort();
 
 describe("fabrikken: modus -> option", () => {
@@ -40,7 +41,7 @@ describe("fabrikken: modus -> option", () => {
     }
   });
 
-  it("observe/enforce: pipelinen har akkurat de 25 adapterne (8 fra AUTH2a + 17 fra AUTH2b), i riktig modus, og loggen bærer kun navn", () => {
+  it("observe/enforce: pipelinen har akkurat de 28 adapterne (8 fra AUTH2a + 17 + 3 fra AUTH2b), i riktig modus, og loggen bærer kun navn", () => {
     for (const mode of ["observe", "enforce"] as const) {
       const w = createClassCWiring({ [FLAG]: mode });
       expect(w.invalid).toBe(false);

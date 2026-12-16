@@ -41,6 +41,16 @@ export class FakeGithub {
    * `opaque`: en 422 uten noen gjenkjennelig ordlyd (oppslaget via liste-API-et må likevel finne den eksisterende PR-en).
    */
   duplicateStyle: "documented" | "legacy" | "opaque" = "documented";
+  /** WP-AUTH2b: kjente issue-/PR-numre (en kommentar på et ukjent nummer gir 404) og lagrede kommentarer. */
+  readonly issues = new Set<number>([7]);
+  readonly comments = new Map<number, { id: number; issue: number; body: string }>();
+  nextCommentId = 9001;
+  /** WP-AUTH2b: POST svarer 201 med en id, men kommentaren lagres ikke (en leverandør som ikke oppfyller kallet / forsinket replikering uten retry). */
+  ignoreComment = false;
+  /** WP-AUTH2b: kommentaren lagres under et ANNET issue enn det som ble bedt om (en leverandør som lyver om målet). */
+  commentOnIssue: number | null = null;
+  /** WP-AUTH2b: leverandøren normaliserer teksten (CRLF til LF, trimmer): avtrykket av den lagrede teksten er et annet enn av den innsendte. */
+  normalizeBody = false;
 
   handle(url: URL, init: RequestInit): Response | null {
     const m = /^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/.exec(url.pathname);
@@ -97,6 +107,22 @@ export class FakeGithub {
       this.prs.push(pr);
       return json(201, { number: pr.number, html_url: `https://github.example.invalid/pr/${pr.number}` });
     }
+    // WP-AUTH2b: kommentarer (`POST /issues/{n}/comments` skriver, `GET /issues/comments/{id}` leser)
+    b = /^\/issues\/(\d+)\/comments$/.exec(rest);
+    if (b !== null && method === "POST") {
+      const issue = Number(b[1]);
+      if (!this.issues.has(issue)) return json(404, { message: "Not Found" });
+      const text = (JSON.parse(String(init.body)) as { body: string }).body;
+      const id = this.nextCommentId++;
+      if (!this.ignoreComment) this.comments.set(id, { id, issue: this.commentOnIssue ?? issue, body: this.normalizeBody ? text.replace(/\r\n/g, "\n").trim() : text });
+      return json(201, { id, html_url: `https://github.example.invalid/c/${id}` });
+    }
+    b = /^\/issues\/comments\/(\d+)$/.exec(rest);
+    if (b !== null && method === "GET") {
+      const comment = this.comments.get(Number(b[1]));
+      if (comment === undefined) return json(404, { message: "Not Found" });
+      return json(200, { id: comment.id, issue_url: `https://api.github.example.invalid/repos/${repoOwner}/${m[2]}/issues/${comment.issue}`, html_url: `https://github.example.invalid/c/${comment.id}`, body: comment.body });
+    }
     b = /^\/pulls\/(\d+)$/.exec(rest);
     if (b !== null) {
       const pr = this.prs.find((p) => p.number === Number(b![1]));
@@ -136,6 +162,10 @@ export class FakeDrive {
   noRevisions = false;
   /** `files.create` svarer OK, men oppretter en vanlig fil i stedet for en mappe (en leverandør som ikke oppfyller kallet; WP-AUTH2b). */
   ignoreFolderType = false;
+  /** `untrash` (`trashed: false`) svarer OK men gjenoppretter ikke filen (en leverandør som ikke oppfyller kallet; WP-AUTH2b). */
+  ignoreUntrash = false;
+  /** Gjenoppretting flytter OGSÅ filen til rotmappen (en uventet bivirkning som `parents unchanged` må fange; WP-AUTH2b). */
+  moveToRootOnUntrash = false;
 
   constructor() {
     this.put({ id: FAKE_DRIVE_ROOT_ID, name: "Min disk", mimeType: "application/vnd.google-apps.folder", parents: [] });
@@ -190,7 +220,8 @@ export class FakeDrive {
       if (method === "PATCH") {
         const body = init.body !== undefined && init.body !== null && init.body !== "" ? (JSON.parse(String(init.body)) as { name?: string; trashed?: boolean }) : {};
         if (body.name !== undefined && !this.ignoreRename) file.name = body.name;
-        if (body.trashed !== undefined && !(this.ignoreTrash && body.trashed)) file.trashed = body.trashed;
+        if (body.trashed !== undefined && !(this.ignoreTrash && body.trashed) && !(this.ignoreUntrash && !body.trashed)) file.trashed = body.trashed;
+        if (body.trashed === false && this.moveToRootOnUntrash) file.parents = [FAKE_DRIVE_ROOT_ID];
         const add = url.searchParams.get("addParents");
         if (add !== null) {
           const remove = (url.searchParams.get("removeParents") ?? "").split(",").filter((x) => x !== "").map((x) => this.canonical(x));
@@ -229,11 +260,103 @@ export class FakeDrive {
   }
 }
 
+export interface FakeEnvVar { id: string; key: string; value: string; type: string; target: string[]; updatedAt: number }
+
+/**
+ * WP-AUTH2b: en tilstandsfull falsk Vercel (kun `GET /v9/projects/{id}/env` og `POST /v10/projects/{id}/env?upsert=true`, de to endepunktene `VercelTransport` bruker for `list_env`/`upsert_env`). Formen er den
+ * transporten tolker (`envs[]` med `id`, `key`, `type`, `target`, `updatedAt`; `created` ved upsert). Listen returnerer BEVISST også `value` (som leverandøren kan gjøre for ikke-sensitive variabler): transporten skal
+ * fjerne den, og testene viser at verdien aldri når beviset. Upsert-semantikken er en ANTAKELSE (samme nøkkel erstattes, ellers opprettes en ny): IKKE VERIFISERT mot ekte Vercel.
+ */
+export class FakeVercel {
+  readonly projects = new Set<string>(["prj_synthetic"]);
+  readonly envs: FakeEnvVar[] = [];
+  readonly requests: string[] = [];
+  private seq = 0;
+  private clock = 0;
+  failures = new Map<string, number>();
+  /** Som `failures`, men KUN første treff (forsinket replikering). */
+  failOnce = new Map<string, number>();
+  /** upsert svarer OK men lagrer ingenting (en leverandør som ikke oppfyller kallet). */
+  ignoreUpsert = false;
+  /** upsert fjerner OGSÅ denne andre nøkkelen (en uventet bivirkning som `others.*` må fange). */
+  dropOtherOnUpsert: string | null = null;
+  /** upsert lagrer kun det første målet av de ønskede (en leverandør som ikke dekker alle mål). */
+  keepFirstTargetOnly = false;
+  /** Første lesing ETTER en vellykket skriving gir denne statusen (forsinket replikering), deretter går alt som normalt. */
+  failFirstReadAfterWrite: number | null = null;
+  /** ALLE lesinger etter en vellykket skriving gir denne statusen (leverandøren nekter lesing etter skriving). */
+  failReadsAfterWrite: number | null = null;
+  private wrote = false;
+
+  constructor() {
+    this.add("OTHER_ONE", ["production"]);
+    this.add("OTHER_TWO", ["production", "preview", "development"]);
+  }
+
+  add(key: string, target: string[], value = "annen-verdi", type = "encrypted"): FakeEnvVar {
+    const env: FakeEnvVar = { id: `env-${(this.seq += 1)}`, key, value, type, target, updatedAt: this.stamp() };
+    this.envs.push(env);
+    return env;
+  }
+
+  private stamp(): number {
+    return Date.UTC(2026, 0, 1, 0, 0, (this.clock += 1));
+  }
+
+  handle(url: URL, init: RequestInit): Response | null {
+    if (url.host !== "api.vercel.com") return null;
+    const method = (init.method ?? "GET").toUpperCase();
+    this.requests.push(`${method} ${url.pathname}${url.search}`);
+    for (const [key, status] of this.failures) {
+      const [fm, ...frag] = key.split(" ");
+      if (fm === method && `${url.pathname}${url.search}`.includes(frag.join(" "))) return json(status, { error: { code: "injected_failure" } });
+    }
+    for (const [key, status] of this.failOnce) {
+      const [fm, ...frag] = key.split(" ");
+      if (fm === method && `${url.pathname}${url.search}`.includes(frag.join(" "))) {
+        this.failOnce.delete(key);
+        return json(status, { error: { code: "injected_failure_once" } });
+      }
+    }
+    const m = /^\/v(9|10)\/projects\/([^/]+)\/env$/.exec(url.pathname);
+    if (m === null) return json(404, { error: { code: `fake_vercel_unhandled ${method} ${url.pathname}` } });
+    if (!this.projects.has(decodeURIComponent(m[2]!))) return json(404, { error: { code: "not_found" } });
+    if (method === "GET" && m[1] === "9") {
+      if (this.wrote && this.failReadsAfterWrite !== null) return json(this.failReadsAfterWrite, { error: { code: "injected_read_after_write" } });
+      if (this.wrote && this.failFirstReadAfterWrite !== null) {
+        const status = this.failFirstReadAfterWrite;
+        this.failFirstReadAfterWrite = null;
+        return json(status, { error: { code: "injected_first_read_after_write" } });
+      }
+      return json(200, { envs: this.envs.map((e) => ({ id: e.id, key: e.key, value: e.value, type: e.type, target: e.target, updatedAt: e.updatedAt })) });
+    }
+    if (method === "POST" && m[1] === "10" && url.searchParams.get("upsert") === "true") {
+      this.wrote = true;
+      const body = JSON.parse(String(init.body)) as { key: string; value: string; type: string; target: string[] };
+      const target = this.keepFirstTargetOnly ? body.target.slice(0, 1) : body.target;
+      let created: FakeEnvVar;
+      if (this.ignoreUpsert) {
+        created = { id: `env-${(this.seq += 1)}`, key: body.key, value: body.value, type: body.type, target, updatedAt: this.stamp() };
+      } else {
+        const existing = this.envs.find((e) => e.key === body.key);
+        if (existing !== undefined) Object.assign(existing, { value: body.value, type: body.type, target, updatedAt: this.stamp() });
+        created = existing ?? this.add(body.key, target, body.value, body.type);
+      }
+      if (this.dropOtherOnUpsert !== null) {
+        const index = this.envs.findIndex((e) => e.key === this.dropOtherOnUpsert);
+        if (index >= 0) this.envs.splice(index, 1);
+      }
+      return json(201, { created: { id: created.id, key: created.key } });
+    }
+    return json(404, { error: { code: `fake_vercel_unhandled ${method} ${url.pathname}${url.search}` } });
+  }
+}
+
 /** Installerer en global `fetch` som ruter til de falske leverandørene; alt annet er en testfeil (aldri ekte nettverk). Returnerer en funksjon som fjerner stubben. */
-export function installFakeVendors(vendors: { github?: FakeGithub; drive?: FakeDrive }): () => void {
+export function installFakeVendors(vendors: { github?: FakeGithub; drive?: FakeDrive; vercel?: FakeVercel }): () => void {
   vi.stubGlobal("fetch", vi.fn(async (input: string | URL, init: RequestInit = {}) => {
     const url = new URL(String(input));
-    const response = vendors.github?.handle(url, init) ?? vendors.drive?.handle(url, init) ?? null;
+    const response = vendors.github?.handle(url, init) ?? vendors.drive?.handle(url, init) ?? vendors.vercel?.handle(url, init) ?? null;
     if (response === null) throw new Error(`uventet_nettverkskall_i_test:${url.host}`);
     return response;
   }));

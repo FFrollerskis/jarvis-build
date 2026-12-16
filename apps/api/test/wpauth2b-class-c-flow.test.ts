@@ -346,7 +346,7 @@ describe("E: nye klasse C-handlinger uten stilling og uten adapter", () => {
     transport: { invoke: async () => ({ external_id: "zz-1", data: { ok: true } }) }
   };
 
-  it("dekningsvakten feller en NY klasse C-handling uten stilling (mot de ekte adapterne), og hver av de 17 er `covered`", () => {
+  it("dekningsvakten feller en NY klasse C-handling uten stilling (mot de ekte adapterne), og hver av de 28 registrerte adapternøklene er `covered`", () => {
     const defs = productionClassCUniverse();
     const adapterKeys = createClassCWiring({ JARVIS_CLASS_C_PIPELINE: "enforce" }).options.classCPipeline!.adapterKeys();
     expect(assessClassCCoverage(defs, adapterKeys)).toEqual([]);
@@ -354,7 +354,7 @@ describe("E: nye klasse C-handlinger uten stilling og uten adapter", () => {
     expect(violations).toHaveLength(1);
     expect(violations[0]).toContain("zz_ny.gjor_noe: ny klasse C-handling uten dekningsstilling");
     for (const key of adapterKeys) expect(CLASS_C_COVERAGE[key]?.status, key).toBe("covered");
-    expect(adapterKeys).toHaveLength(25);
+    expect(adapterKeys).toHaveLength(28);
   });
 
   it("en klasse C-handling uten adapter berøres ikke av pipelinen i observe/enforce (ingen class_c-blokk, utfallet som før)", async () => {

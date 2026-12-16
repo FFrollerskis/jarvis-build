@@ -1,9 +1,13 @@
+import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { JsonValue } from "@jarvis/contracts";
 import { KillSwitch, OwnerControls, PolicyGateway } from "@jarvis/policy";
 import {
+  GithubTransport,
   GoogleDriveTransport,
   ToolGateway,
+  VercelTransport,
+  classCTextFingerprint,
   createClassCPipeline,
   defaultClassCAdapters,
   firstWaveTools,
@@ -12,16 +16,18 @@ import {
   type ToolResult
 } from "@jarvis/tool-gateway";
 import { HARNESS_IDENTITY } from "./support/class-c-baseline-harness.ts";
-import { FAKE_DRIVE_ROOT_ID, FakeDrive, installFakeVendors } from "./support/class-c-fake-vendors.ts";
+import { FAKE_DRIVE_ROOT_ID, FakeDrive, FakeGithub, FakeVercel, installFakeVendors } from "./support/class-c-fake-vendors.ts";
 import { startClassCTestDb, type ClassCTestDb } from "./support/class-c-test-db.ts";
 
 /**
- * WP-AUTH2b: klasse C-adaptere i tool-gateway-modulen som kom i AUTH2b, mot den EKTE `GoogleDriveTransport`, den EKTE produksjonsdefinisjonen og den EKTE gatewayen med ekte (embedded) Postgres.
- * Leverandøren er en tilstandsfull falsk Drive (`support/class-c-fake-vendors.ts`): ingen nettverk, alt er `NOT VERIFIED` mot ekte Google Drive.
+ * WP-AUTH2b: klasse C-adaptere i tool-gateway-modulen som kom i AUTH2b, mot de EKTE transportene (`GoogleDriveTransport`, `GithubTransport`, `VercelTransport`), de EKTE produksjonsdefinisjonene og den EKTE gatewayen med
+ * ekte (embedded) Postgres. Leverandørene er tilstandsfulle falske (`support/class-c-fake-vendors.ts`): ingen nettverk, alt er `NOT VERIFIED` mot ekte Google Drive, GitHub og Vercel.
  */
 const SECRET = ["tok", "en-", "Z9Y8X7W6V5U4T3"].join("");
 let db: ClassCTestDb;
 let drive: FakeDrive;
+let github: FakeGithub;
+let vercel: FakeVercel;
 let restore: () => void;
 
 beforeAll(async () => {
@@ -32,13 +38,16 @@ beforeAll(async () => {
 afterAll(async () => { await db?.stop(); }, 120_000);
 beforeEach(() => {
   drive = new FakeDrive();
+  github = new FakeGithub();
+  vercel = new FakeVercel();
   resetGoogleAccessTokenCache();
-  restore = installFakeVendors({ drive });
+  restore = installFakeVendors({ drive, github, vercel });
 });
 afterEach(() => restore());
 
 let counter = 0;
-function rig(mode: ClassCMode): { run(tool: string, action: string, parameters: Record<string, JsonValue>, key?: string): Promise<ToolResult> } {
+/** `extensions: false` bygger registeret UTEN utvidelsesverktøyene (flagg-AV-formen) selv om adapterne er på: viser at en manglende rollback-handling er synlig i beviset (`registered: [false]`). */
+function rig(mode: ClassCMode, options: { extensions?: boolean } = {}): { run(tool: string, action: string, parameters: Record<string, JsonValue>, key?: string): Promise<ToolResult> } {
   const killSwitch = new KillSwitch();
   const policy = new PolicyGateway({ devices: { approverFor: async () => undefined }, nonces: { consume: async () => true }, killSwitch, authority: { owner_person_id: "person-owner", owner_tenants: ["tenant-a"] } });
   const gw = new ToolGateway(db.appPool, policy, { name: "t", get: async () => SECRET }, new OwnerControls(killSwitch), undefined, {
@@ -46,9 +55,15 @@ function rig(mode: ClassCMode): { run(tool: string, action: string, parameters: 
     credentialBinding: { owner_person_id: "person-owner", owner_tenants: ["tenant-a"], internalRefs: new Set<string>() },
     classCPipeline: createClassCPipeline({ mode, adapters: defaultClassCAdapters() })
   });
-  for (const def of firstWaveTools({ drive: new GoogleDriveTransport("owner@example.invalid") })) gw.register(def);
+  for (const def of firstWaveTools(
+    { drive: new GoogleDriveTransport("owner@example.invalid"), github: new GithubTransport(), vercel: new VercelTransport() },
+    { classCExtensions: options.extensions ?? true }
+  )) gw.register(def);
   return { run: (tool, action, parameters, key = `auth2b-ad-${(counter += 1)}`) => gw.execute({ identity: HARNESS_IDENTITY, tool_id: tool, action, parameters, idempotency_key: key }) };
 }
+
+/** Avtrykket beregnet UAVHENGIG av produksjonskoden (samme algoritme som den dokumenterte `{sha256_12, length}`). */
+const fpOf = (text: string): { sha256_12: string; length: number } => ({ sha256_12: createHash("sha256").update(text, "utf8").digest("hex").slice(0, 12), length: text.length });
 
 async function mark(): Promise<number> { return Number((await db.adminPool.query("SELECT COALESCE(MAX(audit_id), 0) AS m FROM audit_events")).rows[0].m); }
 async function auditSince(watermark: number): Promise<Array<{ type: string; reason: string | null; payload: Record<string, unknown> }>> {
@@ -149,5 +164,345 @@ describe("drive.create_folder (AUTH2b) mot den ekte GoogleDriveTransport", () =>
     await r.run("drive", "create_folder", { name: "Hemmelighetstest", parent_folder_id: "folder-a" });
     const text = JSON.stringify(await auditSince(w)) + JSON.stringify((await db.adminPool.query("SELECT before_state, after_state FROM tool_executions")).rows);
     for (const secret of [SECRET, "fake-access-token", "client-secret-test", "client-id-test"]) expect(text, secret).not.toContain(secret);
+  });
+});
+
+const stored = async (key: string): Promise<string> => JSON.stringify((await db.adminPool.query("SELECT before_state, after_state FROM tool_executions WHERE idempotency_key = $1", [key])).rows);
+
+describe("drive.untrash (AUTH2b, ny handling) og rollback for drive.trash mot den ekte GoogleDriveTransport", () => {
+  it("enforce: trash gir en rollback-plan med et ferdig, REGISTRERT kall mot drive.untrash; planen utføres gjennom gatewayen, filen er tilbake og gjenopprettingen har egen verifisering", async () => {
+    const r = rig("enforce");
+    const w = await mark();
+    expect(await r.run("drive", "trash", { file_id: "file-1" }, "auth2b-untrash-trash")).toMatchObject({ ok: true });
+    expect(drive.files.get("file-1")?.trashed).toBe(true);
+    const trashBlock = await lastClassC(w);
+    expect(trashBlock).toMatchObject({
+      adapter: "drive.trash", verdict: "verified",
+      rollback: { kind: "compensating_action", complete: true, registered: [true], steps: [{ tool_id: "drive", action: "untrash", parameters: { file_id: "file-1" } }] }
+    });
+    const w2 = await mark();
+    const undo = trashBlock["rollback"].steps[0] as { tool_id: string; action: string; parameters: Record<string, JsonValue> };
+    drive.requests.length = 0;
+    expect(await r.run(undo.tool_id, undo.action, undo.parameters, "auth2b-untrash-undo")).toMatchObject({ ok: true });
+    expect(drive.files.get("file-1")).toMatchObject({ trashed: false, parents: ["folder-a"], name: "rapport.txt" });
+    expect(drive.requests.filter((q) => q.startsWith("PATCH")).length).toBe(1); // nøyaktig ÉN mutasjon (ingen retry/duplikat)
+    expect(await ledger("auth2b-untrash-undo")).toMatchObject({ status: "succeeded", postcondition_reason: null });
+    const restored = await lastClassC(w2);
+    expect(restored).toMatchObject({
+      mode: "enforce", adapter: "drive.untrash", verdict: "verified", violations: [], coverage: { complete: true },
+      preflight: { outcome: "passed", warnings: [], reads: [{ id: "file", ok: true }] },
+      before: { state: { trashed: true, parents: ["folder-a"] } }, after: { state: { trashed: false, parents: ["folder-a"] } },
+      rollback: { kind: "compensating_action", complete: true, registered: [true], steps: [{ tool_id: "drive", action: "trash", parameters: { file_id: "file-1" } }] }
+    });
+    expect(JSON.stringify(restored)).not.toContain("rapport.txt");
+    expect(await stored("auth2b-untrash-undo")).not.toContain("rapport.txt");
+  });
+
+  it("enforce: en fil som ikke ligger i papirkurven er en idempotent no-op (advarsel not_trashed, verifisert, rollback none)", async () => {
+    const r = rig("enforce");
+    const w = await mark();
+    expect(await r.run("drive", "untrash", { file_id: "file-1" })).toMatchObject({ ok: true });
+    expect(await lastClassC(w)).toMatchObject({ verdict: "verified", preflight: { warnings: ["not_trashed"] }, rollback: { kind: "none", steps: [] } });
+    expect(drive.files.get("file-1")?.trashed).toBe(false);
+  });
+
+  it("enforce: en leverandør som svarer ok men ikke gjenoppretter filen gir mismatch på `trashed` (ledger unverified, replay gir samme avslag uten nytt kall); en bivirkning på foreldrene gir mismatch på `parents`", async () => {
+    drive.put({ id: "gone-1", name: "slettet.txt", mimeType: "text/plain", parents: ["folder-a"], trashed: true });
+    drive.ignoreUntrash = true;
+    const r = rig("enforce");
+    const w = await mark();
+    const key = "auth2b-untrash-ignored";
+    expect(await r.run("drive", "untrash", { file_id: "gone-1" }, key)).toEqual({ ok: false, reason: "postcondition_mismatch" });
+    expect(await ledger(key)).toMatchObject({ status: "unverified", postcondition_reason: "postcondition_mismatch" });
+    const block = await lastClassC(w);
+    expect(block).toMatchObject({ verdict: "mismatch" });
+    expect((block["violations"] as Array<{ path: string }>).map((v) => v.path)).toEqual(["trashed"]);
+    const seen = drive.requests.length;
+    expect(await r.run("drive", "untrash", { file_id: "gone-1" }, key)).toEqual({ ok: false, reason: "postcondition_mismatch" });
+    expect(drive.requests.length).toBe(seen);
+
+    drive.ignoreUntrash = false;
+    drive.moveToRootOnUntrash = true;
+    const w2 = await mark();
+    expect(await r.run("drive", "untrash", { file_id: "gone-1" }, "auth2b-untrash-parents")).toEqual({ ok: false, reason: "postcondition_mismatch" });
+    expect(((await lastClassC(w2))["violations"] as Array<{ path: string }>).map((v) => v.path)).toEqual(["parents"]);
+  });
+
+  it("enforce: ukjent fil, foreldet revisjon og ugyldig id blokkerer FØR noe gjøres (ingen mutasjon, ingen ledger-rad)", async () => {
+    drive.put({ id: "gone-2", name: "slettet.txt", mimeType: "text/plain", parents: ["folder-a"], trashed: true });
+    const r = rig("enforce");
+    const key = "auth2b-untrash-block";
+    expect(await r.run("drive", "untrash", { file_id: "finnes-ikke" }, key)).toEqual({ ok: false, reason: "class_c_target_not_found:file" });
+    expect(await r.run("drive", "untrash", { file_id: "gone-2", expected_head_revision_id: "rev-0" })).toEqual({ ok: false, reason: "class_c_preflight_invalid:stale_revision" });
+    expect(await r.run("drive", "untrash", { file_id: "a/b" })).toEqual({ ok: false, reason: "class_c_target_invalid:file_id_invalid" });
+    expect(drive.requests.filter((q) => q.startsWith("PATCH"))).toEqual([]);
+    expect(drive.files.get("gone-2")?.trashed).toBe(true);
+    expect(await ledger(key)).toBeUndefined();
+    // med riktig revisjon går kallet gjennom
+    const head = drive.files.get("gone-2")!.headRevisionId!;
+    expect(await r.run("drive", "untrash", { file_id: "gone-2", expected_head_revision_id: head })).toMatchObject({ ok: true });
+  });
+
+  it("flagg-AV-formen på registeret (uten utvidelsesverktøyene): ingen drive.untrash, og rollback-planen for trash viser at steget IKKE er registrert (`registered: [false]`), aldri stille", async () => {
+    const r = rig("enforce", { extensions: false });
+    const w = await mark();
+    expect(await r.run("drive", "trash", { file_id: "file-1" })).toMatchObject({ ok: true });
+    expect(await lastClassC(w)).toMatchObject({ verdict: "verified", rollback: { kind: "compensating_action", registered: [false], steps: [{ tool_id: "drive", action: "untrash" }] } });
+    expect(await r.run("drive", "untrash", { file_id: "file-1" })).toEqual({ ok: false, reason: "unknown_tool" });
+  });
+
+  it("observe endrer aldri utfallet (leverandør som ignorerer untrash: ok, men verdikt mismatch og would_block); off gir ingen class_c-blokk", async () => {
+    drive.put({ id: "gone-3", name: "slettet.txt", mimeType: "text/plain", parents: ["folder-a"], trashed: true });
+    drive.ignoreUntrash = true;
+    const w = await mark();
+    expect(await rig("observe").run("drive", "untrash", { file_id: "gone-3" })).toMatchObject({ ok: true });
+    const block = await lastClassC(w);
+    expect(block).toMatchObject({ mode: "observe", verdict: "mismatch" });
+    expect((block["would_block"] as string[]).length).toBeGreaterThan(0);
+    const w2 = await mark();
+    expect(await rig("off").run("drive", "untrash", { file_id: "gone-3" })).toMatchObject({ ok: true });
+    expect((await auditSince(w2)).every((a) => a.payload["class_c"] === undefined)).toBe(true);
+  });
+});
+
+describe("github.comment_on_issue + github.get_issue_comment (AUTH2b) mot den ekte GithubTransport", () => {
+  const BODY = "Syntetisk kommentar som aldri skal i bevis";
+  const C = { repo: "owner/repo", issue_number: "7", body: BODY };
+
+  it("enforce: POST, deretter nøyaktig ÉN lesing av kommentaren; verifisert (finnes på riktig issue), avtrykket av teksten stemmer, teksten står aldri i bevis; rollback er manuell", async () => {
+    const r = rig("enforce");
+    const w = await mark();
+    const key = "auth2b-gh-comment-1";
+    const res = await r.run("github", "comment_on_issue", C, key);
+    expect(res).toMatchObject({ ok: true, external_id: "9001" });
+    expect(github.requests).toEqual(["POST /issues/7/comments", "GET /issues/comments/9001"]);
+    expect(github.comments.get(9001)).toMatchObject({ issue: 7, body: BODY });
+    expect(await ledger(key)).toMatchObject({ status: "succeeded", postcondition_reason: null });
+    const block = await lastClassC(w);
+    expect(block).toMatchObject({
+      mode: "enforce", adapter: "github.comment_on_issue", verdict: "verified", violations: [], unobservable: ["body"],
+      coverage: { complete: false, unobservable: ["body"] },
+      preflight: { outcome: "passed", reads: [] },
+      before: { state: { comment: null } },
+      after: { state: { comment: { exists: true, id: "9001", issue_number: "7" } }, context: { html_url: "https://github.example.invalid/c/9001", body_fingerprint: fpOf(BODY), body_matches_request: true } },
+      rollback: { kind: "manual", complete: true, steps: [] }
+    });
+    expect(JSON.stringify(block)).not.toContain(BODY);
+    expect(JSON.stringify(block)).not.toContain("Syntetisk kommentar");
+    expect(await stored(key)).not.toContain("Syntetisk kommentar");
+    expect(JSON.stringify(block["rollback"])).toContain("9001");
+  });
+
+  it("transporten returnerer aldri kommentarteksten (kun id, issue, lenke og avtrykk), og avtrykket er det samme som pipelinens `textFingerprint` (uavhengig regnet)", async () => {
+    const created = await new GithubTransport().invoke("comment_on_issue", C, SECRET);
+    const read = await new GithubTransport().invoke("get_issue_comment", { repo: "owner/repo", comment_id: created.external_id ?? "" }, SECRET);
+    expect(read).toEqual({
+      external_id: "9001",
+      data: { id: "9001", issue_number: "7", html_url: "https://github.example.invalid/c/9001", body_fingerprint: fpOf(BODY) }
+    });
+    expect(JSON.stringify(read)).not.toContain("Syntetisk");
+    expect(classCTextFingerprint(BODY)).toEqual(fpOf(BODY));
+    // flerlinjet tekst med ikke-ASCII-tegn: samme avtrykk begge veier (lengde i UTF-16-enheter, som pipelinen)
+    const odd = "linje én\nlinje to – æøå 🙂";
+    expect(classCTextFingerprint(odd)).toEqual(fpOf(odd));
+  });
+
+  it("GitHub normaliserer teksten (CRLF til LF, trimmer): verdiktet er fortsatt verified, men body_matches_request=false (BEVIS, ikke en forventning som kan blokkere en vellykket kommentar)", async () => {
+    github.normalizeBody = true;
+    const r = rig("enforce");
+    const w = await mark();
+    const body = "første linje\r\nandre linje\r\n";
+    expect(await r.run("github", "comment_on_issue", { ...C, body })).toMatchObject({ ok: true });
+    expect(await lastClassC(w)).toMatchObject({ verdict: "verified", after: { context: { body_matches_request: false, body_fingerprint: fpOf("første linje\nandre linje") } } });
+  });
+
+  it("leverandøren svarer 201 men lagrer ikke kommentaren: ikke funnet rett etter skriving er unverified (target_missing), ALDRI mismatch; ledger unverified og replay gir samme avslag uten ny POST", async () => {
+    github.ignoreComment = true;
+    const r = rig("enforce");
+    const key = "auth2b-gh-comment-ignored";
+    expect(await r.run("github", "comment_on_issue", C, key)).toEqual({ ok: false, reason: "postcondition_unverified:target_missing" });
+    expect(await ledger(key)).toMatchObject({ status: "unverified", postcondition_reason: "postcondition_unverified:target_missing" });
+    expect(github.requests.filter((q) => q.startsWith("POST"))).toHaveLength(1);
+    expect(await r.run("github", "comment_on_issue", C, key)).toEqual({ ok: false, reason: "postcondition_unverified:target_missing" });
+    expect(github.requests.filter((q) => q.startsWith("POST"))).toHaveLength(1); // en kommentar er ikke idempotent hos GitHub: replay-vernet er ledgeren
+  });
+
+  it("forsinket replikering (første lesing gir 404, retry lykkes) gir verified; en permanent 403 på lesingen gir unverified readback_failed", async () => {
+    github.failOnce.set("GET /issues/comments/9001", 404);
+    const r = rig("enforce");
+    expect(await r.run("github", "comment_on_issue", C)).toMatchObject({ ok: true });
+    expect(github.requests.filter((q) => q.startsWith("GET /issues/comments/"))).toHaveLength(2);
+    github.failures.set("GET /issues/comments/", 403);
+    expect(await r.run("github", "comment_on_issue", C)).toEqual({ ok: false, reason: "postcondition_unverified:readback_failed" });
+  });
+
+  it("kommentaren havner på et ANNET issue enn bedt om: mismatch på comment.issue_number (ledger unverified)", async () => {
+    github.issues.add(8);
+    github.commentOnIssue = 8;
+    const r = rig("enforce");
+    const w = await mark();
+    const key = "auth2b-gh-comment-wrong-issue";
+    expect(await r.run("github", "comment_on_issue", C, key)).toEqual({ ok: false, reason: "postcondition_mismatch" });
+    expect(await ledger(key)).toMatchObject({ status: "unverified" });
+    expect(((await lastClassC(w))["violations"] as Array<{ path: string }>).map((v) => v.path)).toEqual(["comment.issue_number"]);
+  });
+
+  it("ukjent issue (404 fra selve POST-en): mutasjonen feiler (ledger failed), ingen lesing gjøres, og ingen kommentar finnes", async () => {
+    const r = rig("enforce");
+    const key = "auth2b-gh-comment-404";
+    const res = await r.run("github", "comment_on_issue", { ...C, issue_number: "99" }, key);
+    expect(res.ok).toBe(false);
+    expect(github.requests).toEqual(["POST /issues/99/comments"]);
+    expect((await ledger(key))?.status).toBe("failed");
+    expect(github.comments.size).toBe(0);
+  });
+
+  it("replay med samme idempotensnøkkel gir deduplicated uten ny POST (en kommentar er ikke idempotent hos leverandøren)", async () => {
+    const r = rig("enforce");
+    const key = "auth2b-gh-comment-replay";
+    expect(await r.run("github", "comment_on_issue", C, key)).toMatchObject({ ok: true });
+    expect(await r.run("github", "comment_on_issue", C, key)).toMatchObject({ ok: true, deduplicated: true });
+    expect(github.comments.size).toBe(1);
+    expect(github.requests.filter((q) => q.startsWith("POST"))).toHaveLength(1);
+  });
+
+  it("ugyldig repo og ugyldig issue-nummer blokkerer før noe sendes (ingen standard-repo for en skrivende handling); tom tekst likeså", async () => {
+    const r = rig("enforce");
+    expect(await r.run("github", "comment_on_issue", { ...C, repo: "ikke-en-slug" })).toEqual({ ok: false, reason: "class_c_target_invalid:repo_invalid" });
+    expect(await r.run("github", "comment_on_issue", { ...C, issue_number: "7/../8" })).toEqual({ ok: false, reason: "class_c_target_invalid:issue_number_invalid" });
+    expect(await r.run("github", "comment_on_issue", { ...C, body: "  " })).toEqual({ ok: false, reason: "class_c_target_invalid:body_missing" });
+    expect(github.requests).toEqual([]);
+  });
+
+  it("observe endrer aldri utfallet (mismatch: ok, men verdikt og would_block i audit); off gir ingen class_c-blokk", async () => {
+    github.issues.add(8);
+    github.commentOnIssue = 8;
+    const w = await mark();
+    expect(await rig("observe").run("github", "comment_on_issue", C)).toMatchObject({ ok: true });
+    const block = await lastClassC(w);
+    expect(block).toMatchObject({ mode: "observe", verdict: "mismatch" });
+    expect((block["would_block"] as string[]).length).toBeGreaterThan(0);
+    const w2 = await mark();
+    expect(await rig("off").run("github", "comment_on_issue", C)).toMatchObject({ ok: true });
+    expect((await auditSince(w2)).every((a) => a.payload["class_c"] === undefined)).toBe(true);
+  });
+
+  it("ingen hemmeligheter (credential) i noe bevis", async () => {
+    const w = await mark();
+    const key = "auth2b-gh-comment-secrets";
+    await rig("enforce").run("github", "comment_on_issue", C, key);
+    expect(JSON.stringify(await auditSince(w)) + (await stored(key))).not.toContain(SECRET);
+  });
+});
+
+describe("vercel.upsert_env (AUTH2b) mot den ekte VercelTransport", () => {
+  const VALUE = "verdi-som-aldri-skal-i-bevis";
+  const U = { project: "prj_synthetic", key: "NEW_KEY", value: VALUE };
+  const ENV_GET = "GET /v9/projects/prj_synthetic/env";
+  const ENV_POST = "POST /v10/projects/prj_synthetic/env?upsert=true";
+
+  it("enforce: liste før, upsert, liste etter; verifisert (nøkkelen finnes med alle mål, ingen annen nøkkel rørt), men verdien er `unobservable` (coverage.complete=false) og står aldri i bevis, selv om leverandøren returnerer verdier i listen", async () => {
+    const r = rig("enforce");
+    const w = await mark();
+    const key = "auth2b-vercel-1";
+    expect(await r.run("vercel", "upsert_env", U, key)).toMatchObject({ ok: true });
+    expect(vercel.requests).toEqual([ENV_GET, ENV_POST, ENV_GET]);
+    expect(vercel.envs.find((e) => e.key === "NEW_KEY")).toMatchObject({ value: VALUE, type: "encrypted", target: ["production", "preview", "development"] });
+    expect(await ledger(key)).toMatchObject({ status: "succeeded", postcondition_reason: null });
+    const block = await lastClassC(w);
+    expect(block).toMatchObject({
+      mode: "enforce", adapter: "vercel.upsert_env", verdict: "verified", violations: [], unobservable: ["value"], coverage: { complete: false, unobservable: ["value"] },
+      preflight: { outcome: "passed", warnings: [], reads: [{ id: "env", ok: true }] },
+      before: { state: { key: { present: false, targets: [], covers_requested: false }, others: { count: 2 } } },
+      after: { state: { key: { present: true, targets: ["development", "preview", "production"], covers_requested: true }, others: { count: 2 } } },
+      rollback: { kind: "manual", steps: [] }
+    });
+    expect(block["before"].state.others.digest).toEqual(block["after"].state.others.digest);
+    const text = JSON.stringify(block) + (await stored(key));
+    for (const secret of [VALUE, "annen-verdi", "OTHER_ONE", "OTHER_TWO", SECRET]) expect(text, secret).not.toContain(secret);
+  });
+
+  it("oppdatering av en eksisterende nøkkel med en delmengde av mål og `sensitive: false`: advarsel key_exists, verifisert, og de andre nøklene er urørt", async () => {
+    const r = rig("enforce");
+    const w = await mark();
+    expect(await r.run("vercel", "upsert_env", { project: "prj_synthetic", key: "OTHER_ONE", value: VALUE, target: ["production", "preview"], sensitive: false })).toMatchObject({ ok: true });
+    expect(vercel.envs.find((e) => e.key === "OTHER_ONE")).toMatchObject({ type: "plain", target: ["production", "preview"] });
+    expect(await lastClassC(w)).toMatchObject({ verdict: "verified", preflight: { warnings: ["key_exists"] }, before: { state: { others: { count: 1 } } }, after: { state: { others: { count: 1 } } } });
+  });
+
+  it("leverandøren svarer ok men lagrer ingenting: nøkkelen finnes ikke etterpå, mismatch på key.present (ledger unverified); replay gir samme avslag uten ny POST", async () => {
+    vercel.ignoreUpsert = true;
+    const r = rig("enforce");
+    const w = await mark();
+    const key = "auth2b-vercel-ignored";
+    expect(await r.run("vercel", "upsert_env", U, key)).toEqual({ ok: false, reason: "postcondition_mismatch" });
+    expect(await ledger(key)).toMatchObject({ status: "unverified", postcondition_reason: "postcondition_mismatch" });
+    expect(((await lastClassC(w))["violations"] as Array<{ path: string }>).map((v) => v.path)).toEqual(expect.arrayContaining(["key.present"]));
+    expect(await r.run("vercel", "upsert_env", U, key)).toEqual({ ok: false, reason: "postcondition_mismatch" });
+    expect(vercel.requests.filter((q) => q.startsWith("POST"))).toHaveLength(1);
+  });
+
+  it("bivirkning: leverandøren fjerner OGSÅ en annen nøkkel: mismatch på others.count og others.digest (en endring utenfor målet fanges)", async () => {
+    vercel.dropOtherOnUpsert = "OTHER_TWO";
+    const r = rig("enforce");
+    const w = await mark();
+    expect(await r.run("vercel", "upsert_env", U)).toEqual({ ok: false, reason: "postcondition_mismatch" });
+    expect(((await lastClassC(w))["violations"] as Array<{ path: string }>).map((v) => v.path).sort()).toEqual(["others.count", "others.digest"]);
+  });
+
+  it("leverandøren lagrer kun ett av de ønskede målene: mismatch på key.covers_requested", async () => {
+    vercel.keepFirstTargetOnly = true;
+    const r = rig("enforce");
+    const w = await mark();
+    expect(await r.run("vercel", "upsert_env", U)).toEqual({ ok: false, reason: "postcondition_mismatch" });
+    expect(((await lastClassC(w))["violations"] as Array<{ path: string }>).map((v) => v.path)).toEqual(["key.covers_requested"]);
+  });
+
+  it("ukjent prosjekt: listen gir 404 FØR noe skrives (ingen POST, ingen ledger-rad); mål utenfor settet avvises av verktøyets skjema uten noen forespørsel", async () => {
+    const r = rig("enforce");
+    const key = "auth2b-vercel-404";
+    expect(await r.run("vercel", "upsert_env", { ...U, project: "prj_ukjent" }, key)).toEqual({ ok: false, reason: "class_c_target_not_found:env" });
+    expect(vercel.requests).toEqual(["GET /v9/projects/prj_ukjent/env"]);
+    expect(await ledger(key)).toBeUndefined();
+    vercel.requests.length = 0;
+    expect((await r.run("vercel", "upsert_env", { ...U, target: ["staging"] })).ok).toBe(false);
+    expect(vercel.requests).toEqual([]);
+  });
+
+  it("forsinket liste etter skriving (første lesing 404) gir verified etter ett retry", async () => {
+    vercel.failFirstReadAfterWrite = 404;
+    const r = rig("enforce");
+    expect(await r.run("vercel", "upsert_env", U)).toMatchObject({ ok: true });
+    expect(vercel.requests.filter((q) => q === ENV_GET)).toHaveLength(3); // før, etter (404), etter (retry)
+  });
+
+  it("permanent nektet lesing etter skriving (403) gir unverified readback_failed (skrivingen er gjort: ledger unverified, replay gir samme avslag uten ny POST)", async () => {
+    vercel.failReadsAfterWrite = 403;
+    const r = rig("enforce");
+    const key = "auth2b-vercel-denied-read";
+    expect(await r.run("vercel", "upsert_env", U, key)).toEqual({ ok: false, reason: "postcondition_unverified:readback_failed" });
+    expect(await ledger(key)).toMatchObject({ status: "unverified", postcondition_reason: "postcondition_unverified:readback_failed" });
+    expect(await r.run("vercel", "upsert_env", U, key)).toEqual({ ok: false, reason: "postcondition_unverified:readback_failed" });
+    expect(vercel.requests.filter((q) => q.startsWith("POST"))).toHaveLength(1);
+  });
+
+  it("replay med samme idempotensnøkkel gir deduplicated uten ny POST", async () => {
+    const r = rig("enforce");
+    const key = "auth2b-vercel-replay";
+    expect(await r.run("vercel", "upsert_env", U, key)).toMatchObject({ ok: true });
+    expect(await r.run("vercel", "upsert_env", U, key)).toMatchObject({ ok: true, deduplicated: true });
+    expect(vercel.requests.filter((q) => q.startsWith("POST"))).toHaveLength(1);
+  });
+
+  it("observe endrer aldri utfallet (mismatch: ok, men verdikt og would_block); off gir ingen class_c-blokk", async () => {
+    vercel.ignoreUpsert = true;
+    const w = await mark();
+    expect(await rig("observe").run("vercel", "upsert_env", U)).toMatchObject({ ok: true });
+    const block = await lastClassC(w);
+    expect(block).toMatchObject({ mode: "observe", verdict: "mismatch" });
+    expect((block["would_block"] as string[]).length).toBeGreaterThan(0);
+    const w2 = await mark();
+    expect(await rig("off").run("vercel", "upsert_env", U)).toMatchObject({ ok: true });
+    expect((await auditSince(w2)).every((a) => a.payload["class_c"] === undefined)).toBe(true);
   });
 });

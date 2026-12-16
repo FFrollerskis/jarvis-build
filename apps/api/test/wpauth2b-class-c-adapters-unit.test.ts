@@ -639,3 +639,268 @@ describe("comms.edit_message (kun eksistens og leverandørens bekreftelse kan ob
     expect(denied.audit["preflight"].warnings).toEqual(["policy_would_deny:quiet_hours.no_consent"]);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// WP-AUTH2b del 2 (D-41-kapabilitet): github.comment_on_issue, vercel.upsert_env, drive.untrash (+ rollback for drive.trash)
+// ---------------------------------------------------------------------------------------------------------------------
+
+describe("del 2: struktur", () => {
+  it("de tre nøklene finnes én gang hver, og ingen av dem er en eierstopp-/kontrollhandling", () => {
+    const keys = ALL.map((a) => a.key);
+    for (const key of ["github.comment_on_issue", "vercel.upsert_env", "drive.untrash"]) expect(keys.filter((k) => k === key), key).toHaveLength(1);
+    expect(adapterOf("github.comment_on_issue").unobservable).toEqual(["body"]);
+    expect(adapterOf("vercel.upsert_env").unobservable).toEqual(["value"]);
+    expect(adapterOf("drive.untrash").unobservable).toBeUndefined();
+  });
+});
+
+describe("github.comment_on_issue (teksten kan aldri leses tilbake, kun avtrykk)", () => {
+  const P = { repo: "owner/repo", issue_number: "7", body: SECRETISH };
+  const M: ClassCMutation = { external_id: "9001", data: { id: "9001", html_url: "https://example.invalid/c/9001" } };
+  const comment = (over: Record<string, JsonValue> = {}): Resp => ({ data: { id: "9001", issue_number: "7", html_url: "https://example.invalid/c/9001", body_fingerprint: fp(SECRETISH), ...over }, external_id: "9001" });
+
+  it("validate: eksplisitt eier/repo (ingen standard-repo), kun sifre i issue-nummeret, ikke-tom tekst", () => {
+    const a = adapterOf("github.comment_on_issue");
+    expect(a.validate(P)).toBeNull();
+    expect(a.validate({ ...P, repo: " owner/repo " })).toBeNull(); // omsluttende blanke trimmes som i transporten
+    for (const repo of ["", "repo", "owner/", "/repo", "a/b/c", "owner/repo?x=1"] as const) expect(a.validate({ ...P, repo }), `repo=${repo}`).toBe("repo_invalid");
+    expect(a.validate({ issue_number: "7", body: "x" })).toBe("repo_invalid"); // mangler repo: en kommentar får aldri standardrepo
+    for (const issue_number of ["", "abc", "-1", "7/../8", "7?x", "12345678901"] as const) expect(a.validate({ ...P, issue_number }), `issue_number=${issue_number}`).toBe("issue_number_invalid");
+    expect(a.validate({ ...P, issue_number: 7 })).toBe("issue_number_invalid"); // et tall er ikke en streng
+    for (const body of ["", "   ", "\n\t"]) expect(a.validate({ ...P, body }), JSON.stringify(body)).toBe("body_missing");
+    expect(a.validate({ repo: P.repo, issue_number: P.issue_number })).toBe("body_missing");
+  });
+
+  it("kommentaren finnes på riktig issue: verifisert, men teksten er `unobservable` (coverage.complete=false), lesingen er nøyaktig én `get_issue_comment` og teksten står aldri i bevis", async () => {
+    const r = await exec("github.comment_on_issue", P, { get_issue_comment: [comment()] }, M);
+    expect(r).toMatchObject({ block: null, reason: null, audit: { verdict: "verified", violations: [] } });
+    expect(r.calls).toEqual([{ action: "get_issue_comment", parameters: { repo: "owner/repo", comment_id: "9001" } }]);
+    expect(r.audit["coverage"]).toMatchObject({ complete: false, unobservable: ["body"] });
+    expect(r.audit["coverage"].checked).toEqual(expect.arrayContaining(["comment.exists", "comment.id", "comment.issue_number"]));
+    expect(r.audit["after"]).toMatchObject({
+      state: { comment: { exists: true, id: "9001", issue_number: "7" } },
+      context: { html_url: "https://example.invalid/c/9001", body_fingerprint: fp(SECRETISH), body_matches_request: true }
+    });
+    expect(JSON.stringify(r.audit)).not.toContain(SECRETISH);
+    expect(JSON.stringify(r.audit)).not.toContain("FRITEKST");
+  });
+
+  it("repoet leses i NORMALISERT form (blanke trimmet), og en annen tekst gir `body_matches_request=false` som BEVIS uten å endre verdiktet (GitHub kan normalisere linjeskift)", async () => {
+    const trimmed = await exec("github.comment_on_issue", { ...P, repo: " owner/repo " }, { get_issue_comment: [comment()] }, M);
+    expect(trimmed.calls[0]!.parameters["repo"]).toBe("owner/repo");
+    const other = await exec("github.comment_on_issue", P, { get_issue_comment: [comment({ body_fingerprint: fp("en helt annen tekst") })] }, M);
+    expect(other).toMatchObject({ reason: null, audit: { verdict: "verified" } });
+    expect(other.audit["after"].context.body_matches_request).toBe(false);
+    const missingFingerprint = await exec("github.comment_on_issue", P, { get_issue_comment: [comment({ body_fingerprint: null })] }, M);
+    expect(missingFingerprint.audit["verdict"]).toBe("verified");
+    expect(missingFingerprint.audit["after"].context.body_matches_request).toBe(false);
+  });
+
+  it("feil kommentar-id, feil issue-nummer og manglende issue-kobling er brudd; en kommentar uten id i svaret er unverified, aldri verified", async () => {
+    expect((await exec("github.comment_on_issue", P, { get_issue_comment: [comment({ id: "9002" })] }, M)).reason).toBe("postcondition_mismatch");
+    expect((await exec("github.comment_on_issue", P, { get_issue_comment: [comment({ issue_number: "8" })] }, M)).reason).toBe("postcondition_mismatch");
+    expect((await exec("github.comment_on_issue", P, { get_issue_comment: [comment({ issue_number: null })] }, M)).reason).toBe("postcondition_mismatch");
+    expect((await exec("github.comment_on_issue", P, { get_issue_comment: [comment({ id: 9001 })] }, M)).reason).toBe("postcondition_unverified:predicate_error");
+    expect((await exec("github.comment_on_issue", P, { get_issue_comment: [{ data: { issue_number: "7" } }] }, M)).reason).toBe("postcondition_unverified:predicate_error");
+    expect((await exec("github.comment_on_issue", P, { get_issue_comment: [{ data: null }] }, M)).reason).toBe("postcondition_unverified:predicate_error");
+    expect((await exec("github.comment_on_issue", P, { get_issue_comment: [{ data: "tekst" }] }, M)).reason).toBe("postcondition_unverified:predicate_error");
+    expect((await exec("github.comment_on_issue", P, { get_issue_comment: [{ data: [] }] }, M)).reason).toBe("postcondition_unverified:predicate_error");
+  });
+
+  it("ikke funnet rett etter skriving og tidsavbrudd er unverified (ett avgrenset retry), aldri mismatch; retryen leser samme kommentar", async () => {
+    const lost = await exec("github.comment_on_issue", P, { get_issue_comment: [new Error("github_not_found (404)"), comment()] }, M);
+    expect(lost).toMatchObject({ reason: null, audit: { verdict: "verified" } });
+    expect(lost.calls).toHaveLength(2); // første lesing 404, retry lyktes
+    expect((await exec("github.comment_on_issue", P, { get_issue_comment: [new Error("github_not_found (404)")] }, M)).reason).toBe("postcondition_unverified:target_missing");
+    expect((await exec("github.comment_on_issue", P, { get_issue_comment: [timeout] }, M)).reason).toBe("postcondition_unverified:readback_failed");
+    expect((await exec("github.comment_on_issue", P, { get_issue_comment: [new Error("github_forbidden (403)")] }, M)).reason).toBe("postcondition_unverified:readback_failed");
+  });
+
+  it("uten brukbar kommentar-id (mangler eller ikke ren sifferstreng) leses ingenting: unverified `class_c_no_readback`, og rollback er manuell med en tydelig merknad", async () => {
+    for (const external_id of [null, "", "abc", "9001/../1", "9001?x=1", "1".repeat(21)]) {
+      const r = await exec("github.comment_on_issue", P, { get_issue_comment: [comment()] }, { external_id, data: null });
+      expect(r.reason, `external_id=${String(external_id)}`).toBe("postcondition_unverified:class_c_no_readback");
+      expect(r.calls, "ingen lesing når id-en ikke er trygg å bruke i en URL").toEqual([]);
+      expect(r.audit["rollback"]).toMatchObject({ kind: "manual", steps: [] });
+    }
+  });
+
+  it("rollback er MANUELL (sletting er destruktiv og har ingen registrert handling): merknaden oppgir kommentar-id, issue og lenke; uten lenke i svaret utelates den", async () => {
+    const r = await exec("github.comment_on_issue", P, { get_issue_comment: [comment()] }, M);
+    expect(r.audit["rollback"]).toMatchObject({ kind: "manual", steps: [], registered: [], invalid: null });
+    expect(JSON.stringify(r.audit["rollback"])).toContain("9001");
+    expect(JSON.stringify(r.audit["rollback"])).toContain("https://example.invalid/c/9001");
+    expect(JSON.stringify(r.audit["rollback"])).toContain("DEFERRED");
+    const noUrl = await exec("github.comment_on_issue", P, { get_issue_comment: [comment()] }, { external_id: "9001", data: { id: "9001" } });
+    expect(JSON.stringify(noUrl.audit["rollback"])).not.toContain("https://");
+  });
+
+  it("observe endrer aldri utfallet: også et brudd gir `postconditionReason: null`, men «ville blokkert» havner i audit", async () => {
+    const r = await exec("github.comment_on_issue", P, { get_issue_comment: [comment({ id: "9002" })] }, M, "observe");
+    expect(r.reason).toBeNull();
+    expect(r.audit["verdict"]).toBe("mismatch");
+    expect(r.audit["would_block"]).toEqual(["verify:postcondition_mismatch"]);
+  });
+});
+
+describe("vercel.upsert_env (verdien kan aldri leses tilbake)", () => {
+  const VALUE = "VERDI-som-aldri-skal-i-bevis";
+  const P = { project: "prj_synthetic", key: "SYNTHETIC_KEY", value: VALUE };
+  const ALL_TARGETS = ["production", "preview", "development"];
+  const envRow = (key: string, target: string[] = ALL_TARGETS, over: Record<string, JsonValue> = {}): JsonValue => ({ id: `id-${key}-${target.join("")}`, key, type: "encrypted", target, updated_at: AT, ...over });
+  const list = (...rows: JsonValue[]): Resp => ({ data: { envs: rows } });
+  const OTHERS = [envRow("OTHER_ONE", ["production"]), envRow("OTHER_TWO")];
+
+  it("validate: prosjekt og nøkkel uten blanke/kontrolltegn, verdi er en streng, mål er en ikke-tom delmengde av de tre, `sensitive` er boolsk", () => {
+    const a = adapterOf("vercel.upsert_env");
+    expect(a.validate(P)).toBeNull();
+    expect(a.validate({ ...P, target: ["production", "preview"], sensitive: true })).toBeNull();
+    expect(a.validate({ ...P, value: "" })).toBeNull(); // tom verdi er en streng (leverandøren avgjør om den godtas)
+    for (const project of ["", "prj synthetic", "prj\tx", "p".repeat(201), 5] as const) expect(a.validate({ ...P, project }), `project=${String(project)}`).toBe("project_invalid");
+    expect(a.validate({ key: "K", value: "v" })).toBe("project_invalid");
+    for (const key of ["", "A B", "K\nX", "k".repeat(129), 7] as const) expect(a.validate({ ...P, key }), `key=${String(key)}`).toBe("key_invalid");
+    for (const value of [7, null, true] as const) expect(a.validate({ ...P, value }), `value=${String(value)}`).toBe("value_missing");
+    expect(a.validate({ project: P.project, key: P.key })).toBe("value_missing");
+    for (const target of [[], ["staging"], ["production", "staging"], "production", [1], null] as const) expect(a.validate({ ...P, target: target as JsonValue }), JSON.stringify(target)).toBe("target_invalid");
+    for (const sensitive of ["yes", 1, null] as const) expect(a.validate({ ...P, sensitive }), `sensitive=${String(sensitive)}`).toBe("sensitive_invalid");
+  });
+
+  it("ny nøkkel: verifisert når nøkkelen finnes med alle mål og ingen annen nøkkel er rørt; verdien og navnene på andre nøkler står ALDRI i bevis; coverage.complete=false", async () => {
+    const r = await exec("vercel.upsert_env", P, { list_env: [list(...OTHERS), list(...OTHERS, envRow("SYNTHETIC_KEY"))] }, NOTHING);
+    expect(r).toMatchObject({ block: null, reason: null, audit: { verdict: "verified", violations: [] } });
+    expect(r.calls).toEqual([{ action: "list_env", parameters: { project: "prj_synthetic" } }, { action: "list_env", parameters: { project: "prj_synthetic" } }]);
+    expect(r.audit["coverage"]).toMatchObject({ complete: false, unobservable: ["value"] });
+    expect(r.audit["coverage"].checked).toEqual(expect.arrayContaining(["key.present", "key.covers_requested", "others.count", "others.digest"]));
+    expect(r.audit["after"].state).toMatchObject({ key: { present: true, targets: ["development", "preview", "production"], covers_requested: true }, others: { count: 2 } });
+    const text = JSON.stringify(r.audit);
+    expect(text).not.toContain(VALUE);
+    expect(text).not.toContain("OTHER_ONE");
+    expect(text).not.toContain("OTHER_TWO");
+    expect(r.audit["rollback"]).toMatchObject({ kind: "manual", steps: [], registered: [], invalid: null });
+    expect(JSON.stringify(r.audit["rollback"])).toContain("fantes ikke før");
+    expect(JSON.stringify(r.audit["rollback"])).toContain("DEFERRED");
+  });
+
+  it("nøkkelen fantes fra før: advarsel `key_exists`, forrige verdi kan ikke leses (rollback-merknaden sier det), og en tidligere `updated_at` på de andre nøklene teller ikke som endring", async () => {
+    const before = list(...OTHERS, envRow("SYNTHETIC_KEY", ["production"]));
+    const after = list(envRow("OTHER_ONE", ["production"], { updated_at: "2027-01-01T00:00:00.000Z" }), envRow("OTHER_TWO"), envRow("SYNTHETIC_KEY"));
+    const r = await exec("vercel.upsert_env", P, { list_env: [before, after] }, NOTHING);
+    expect(r).toMatchObject({ reason: null, audit: { verdict: "verified" } });
+    expect(r.audit["preflight"].warnings).toEqual(["key_exists"]);
+    expect(JSON.stringify(r.audit["rollback"])).toContain("kan ikke leses");
+  });
+
+  it("delmengde av mål: kun de ønskede målene må være dekket; en nøkkel som også har andre mål (flettet) er tolerert, men mangler et ønsket mål er det mismatch", async () => {
+    const sub = { ...P, target: ["production", "preview"] };
+    const only = (targets: string[]) => ({ list_env: [list(...OTHERS), list(...OTHERS, envRow("SYNTHETIC_KEY", targets))] });
+    expect((await exec("vercel.upsert_env", sub, only(["production", "preview"]), NOTHING)).audit["verdict"]).toBe("verified");
+    expect((await exec("vercel.upsert_env", sub, only(ALL_TARGETS), NOTHING)).audit["verdict"]).toBe("verified"); // merget med et ekstra mål: tolerert (key.targets)
+    expect((await exec("vercel.upsert_env", sub, only(["production"]), NOTHING)).reason).toBe("postcondition_mismatch");
+    expect((await exec("vercel.upsert_env", sub, only(["development"]), NOTHING)).reason).toBe("postcondition_mismatch");
+    // utelatt `target` betyr alle tre (som i transporten): mangler ett, er det mismatch
+    expect((await exec("vercel.upsert_env", P, only(["production", "preview"]), NOTHING)).reason).toBe("postcondition_mismatch");
+    // flere oppføringer for samme nøkkel (ett sett mål hver) dekker sammen
+    const split = { list_env: [list(...OTHERS), list(...OTHERS, envRow("SYNTHETIC_KEY", ["production"]), envRow("SYNTHETIC_KEY", ["preview", "development"]))] };
+    const merged = await exec("vercel.upsert_env", P, split, NOTHING);
+    expect(merged.audit["verdict"]).toBe("verified");
+    expect(merged.audit["after"].context.entries_for_key).toBe(2);
+  });
+
+  it("brudd: nøkkelen finnes ikke etterpå; en ANNEN nøkkel ble fjernet, lagt til eller endret mål (selv med lik antall); alt annet i svaret er ikke tolerert", async () => {
+    const mine = envRow("SYNTHETIC_KEY");
+    const run = (after: Resp) => exec("vercel.upsert_env", P, { list_env: [list(...OTHERS), after] }, NOTHING);
+    expect((await run(list(...OTHERS))).reason).toBe("postcondition_mismatch"); // skrivingen ga ingen nøkkel
+    expect((await run(list(OTHERS[0]!, mine))).reason).toBe("postcondition_mismatch"); // OTHER_TWO forsvant
+    expect((await run(list(...OTHERS, envRow("OTHER_THREE"), mine))).reason).toBe("postcondition_mismatch"); // en tredje nøkkel dukket opp
+    expect((await run(list(envRow("OTHER_ONE", ["preview"]), OTHERS[1]!, mine))).reason).toBe("postcondition_mismatch"); // samme antall, endret mål
+    expect((await run(list(envRow("OTHER_ONE", ["production"], { type: "plain" }), OTHERS[1]!, mine))).reason).toBe("postcondition_mismatch"); // endret type
+    const bad = await run(list(OTHERS[0]!, envRow("ANNEN"), mine)); // samme antall, ett annet navn
+    expect(bad.reason).toBe("postcondition_mismatch");
+    expect(bad.audit["violations"].map((v: { path: string }) => v.path)).toEqual(["others.digest"]);
+  });
+
+  it("lesefeil: ukjent prosjekt og tidsavbrudd før skriving blokkerer (ingenting reserveres); en ulesbar liste blokkerer fail-lukket; etter skriving er det unverified", async () => {
+    expect((await exec("vercel.upsert_env", P, { list_env: [new Error("vercel_not_found (404)")] }, NOTHING)).block).toBe("class_c_target_not_found:env");
+    expect((await exec("vercel.upsert_env", P, { list_env: [timeout] }, NOTHING)).block).toBe("class_c_preflight_failed:env:timeout");
+    for (const unreadable of [{ data: null }, { data: { envs: "nei" } }, { data: {} }, { data: { envs: [{ key: "A" }] } }, { data: { envs: [{ key: "A", target: ["production", 1] }] } }, { data: { envs: [42] } }] as Resp[]) {
+      const blocked = await exec("vercel.upsert_env", P, { list_env: [unreadable] }, NOTHING);
+      expect(blocked.block, JSON.stringify(unreadable)).toMatch(/^class_c_preflight_failed:adapter_error:class_c_vercel_env_unread/);
+    }
+    expect((await exec("vercel.upsert_env", P, { list_env: [list(...OTHERS), timeout] }, NOTHING)).reason).toBe("postcondition_unverified:readback_failed");
+    expect((await exec("vercel.upsert_env", P, { list_env: [list(...OTHERS), new Error("vercel_not_found (404)")] }, NOTHING)).reason).toBe("postcondition_unverified:target_missing");
+    expect((await exec("vercel.upsert_env", P, { list_env: [list(...OTHERS), { data: { envs: "nei" } }] }, NOTHING)).reason).toBe("postcondition_unverified:predicate_error");
+    // forsinket liste: første etterlesing mangler nøkkelen, men dette er mismatch (ikke unverified): upsert-kallet lyktes og listen er lesbar
+    expect((await exec("vercel.upsert_env", P, { list_env: [list(...OTHERS), list(...OTHERS)] }, NOTHING)).reason).toBe("postcondition_mismatch");
+  });
+
+  it("observe: et brudd endrer aldri utfallet (kun audit), og ugyldige parametre avvises også i observe uten at en lesing gjøres", async () => {
+    const r = await exec("vercel.upsert_env", P, { list_env: [list(...OTHERS), list(...OTHERS)] }, NOTHING, "observe");
+    expect(r.reason).toBeNull();
+    expect(r.audit["verdict"]).toBe("mismatch");
+    const invalid = await exec("vercel.upsert_env", { ...P, target: ["staging"] }, { list_env: [list(...OTHERS)] }, NOTHING, "observe");
+    expect(invalid.calls).toEqual([]);
+    expect(invalid.audit["preflight"]).toMatchObject({ outcome: "would_block", reason: "target_invalid:target_invalid" });
+  });
+});
+
+describe("drive.untrash og rollback for drive.trash", () => {
+  const FILE = (over: Record<string, JsonValue> = {}): Resp => ({ data: { id: "file-1", name: "Rapport.txt", mimeType: "text/plain", trashed: true, parents: ["p1"], headRevisionId: "rev-1", modifiedTime: AT, ...over } });
+  const P = { file_id: "file-1" };
+  const M: ClassCMutation = { external_id: "file-1", data: null };
+
+  it("validate: file_id uten stitegn; ingen andre parametre kreves", () => {
+    const a = adapterOf("drive.untrash");
+    expect(a.validate(P)).toBeNull();
+    for (const file_id of ["", "a/b", "a\\b", "a?b", "a#b", "..", ".", "a\nb", "x".repeat(513), 5, null] as const) expect(a.validate({ file_id }), `file_id=${JSON.stringify(file_id)}`).toBe("file_id_invalid");
+    expect(a.validate({ file_id: "a b" })).toBeNull(); // mellomrom kodes i stien (encodeURIComponent), ikke et stitegn
+    expect(a.validate({})).toBe("file_id_invalid");
+  });
+
+  it("gjenopprettet: `trashed` er usann, navn (avtrykk) og foreldre uendret; rollback = drive.trash som ferdig kall; navnet står aldri i bevis", async () => {
+    const r = await exec("drive.untrash", P, { get_metadata: [FILE(), FILE({ trashed: false })] }, M);
+    expect(r).toMatchObject({ block: null, reason: null, audit: { verdict: "verified", violations: [] } });
+    expect(r.calls).toEqual([{ action: "get_metadata", parameters: { file_id: "file-1" } }, { action: "get_metadata", parameters: { file_id: "file-1" } }]);
+    expect(r.audit["before"].state).toMatchObject({ trashed: true, name: fp("Rapport.txt"), parents: ["p1"] });
+    expect(r.audit["after"].state).toMatchObject({ trashed: false, name: fp("Rapport.txt"), parents: ["p1"] });
+    expect(r.audit["rollback"]).toMatchObject({ kind: "compensating_action", complete: true, steps: [{ tool_id: "drive", action: "trash", parameters: { file_id: "file-1" } }] });
+    expect(r.audit["preflight"].warnings).toEqual([]); // et mål i papirkurven er FORVENTET her (ingen `target_trashed`-advarsel)
+    expect(JSON.stringify(r.audit)).not.toContain("Rapport");
+  });
+
+  it("filen lå ikke i papirkurven: idempotent no-op (advarsel `not_trashed`, verifisert, rollback `none`)", async () => {
+    const r = await exec("drive.untrash", P, { get_metadata: [FILE({ trashed: false }), FILE({ trashed: false })] }, M);
+    expect(r).toMatchObject({ reason: null, audit: { verdict: "verified" } });
+    expect(r.audit["preflight"].warnings).toEqual(["not_trashed"]);
+    expect(r.audit["rollback"]).toMatchObject({ kind: "none", steps: [] });
+  });
+
+  it("brudd: fortsatt i papirkurven, endret navn eller endrede foreldre (f.eks. forelder i papirkurven) er mismatch; aldri skjult", async () => {
+    expect((await exec("drive.untrash", P, { get_metadata: [FILE(), FILE()] }, M)).reason).toBe("postcondition_mismatch");
+    expect((await exec("drive.untrash", P, { get_metadata: [FILE(), FILE({ trashed: false, name: "Annet.txt" })] }, M)).reason).toBe("postcondition_mismatch");
+    const parents = await exec("drive.untrash", P, { get_metadata: [FILE(), FILE({ trashed: false, parents: [] })] }, M);
+    expect(parents.reason).toBe("postcondition_mismatch");
+    expect(parents.audit["violations"].map((v: { path: string }) => v.path)).toEqual(["parents"]);
+  });
+
+  it("preflight: `expected_head_revision_id` som ikke stemmer blokkerer; fil som ikke finnes og tidsavbrudd blokkerer; etter skriving er ikke funnet/tidsavbrudd unverified", async () => {
+    expect((await exec("drive.untrash", { ...P, expected_head_revision_id: "rev-9" }, { get_metadata: [FILE()] }, M)).block).toBe("class_c_preflight_invalid:stale_revision");
+    expect((await exec("drive.untrash", { ...P, expected_head_revision_id: "rev-1" }, { get_metadata: [FILE(), FILE({ trashed: false })] }, M)).audit["verdict"]).toBe("verified");
+    expect((await exec("drive.untrash", P, { get_metadata: [new Error("not found (404)")] }, M)).block).toBe("class_c_target_not_found:file");
+    expect((await exec("drive.untrash", P, { get_metadata: [timeout] }, M)).block).toBe("class_c_preflight_failed:file:timeout");
+    expect((await exec("drive.untrash", P, { get_metadata: [FILE(), new Error("not found (404)")] }, M)).reason).toBe("postcondition_unverified:target_missing");
+    expect((await exec("drive.untrash", P, { get_metadata: [FILE(), timeout] }, M)).reason).toBe("postcondition_unverified:readback_failed");
+    expect((await exec("drive.untrash", P, { get_metadata: [{ data: { id: "file-1" } }] }, M)).block).toMatch(/^class_c_preflight_failed:adapter_error:class_c_drive_metadata_unre/);
+  });
+
+  it("drive.trash: rollback er nå et ferdig kall mot drive.untrash (var manuell); en fil som alt lå i papirkurven gir `none`; uendret oppførsel ellers", async () => {
+    const live = (over: Record<string, JsonValue> = {}) => FILE({ trashed: false, ...over });
+    const r = await exec("drive.trash", P, { get_metadata: [live(), FILE()] }, M);
+    expect(r).toMatchObject({ reason: null, audit: { verdict: "verified" } });
+    expect(r.audit["rollback"]).toMatchObject({ kind: "compensating_action", complete: true, steps: [{ tool_id: "drive", action: "untrash", parameters: { file_id: "file-1" } }] });
+    expect(r.audit["preflight"].warnings).toEqual([]);
+    const again = await exec("drive.trash", P, { get_metadata: [FILE(), FILE()] }, M);
+    expect(again.audit["preflight"].warnings).toEqual(["target_trashed", "already_trashed"]);
+    expect(again.audit["rollback"]).toMatchObject({ kind: "none", steps: [] });
+    expect((await exec("drive.trash", P, { get_metadata: [live(), live()] }, M)).reason).toBe("postcondition_mismatch");
+  });
+});

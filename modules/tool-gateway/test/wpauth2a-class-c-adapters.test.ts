@@ -54,7 +54,8 @@ function rig(mode: ClassCMode): { gw: ToolGateway; run(tool: string, action: str
     credentialBinding: { owner_person_id: "person-owner", owner_tenants: ["tenant-a"], internalRefs: new Set<string>() },
     classCPipeline: createClassCPipeline({ mode, adapters: defaultClassCAdapters() })
   });
-  for (const def of firstWaveTools({ github: new GithubTransport(), drive: new GoogleDriveTransport("owner@example.invalid") })) gw.register(def);
+  // WP-AUTH2b: utvidelsesverktøyene (`drive.untrash` m.fl.) registreres eksplisitt (rigen sender pipelinen som option, ikke via miljøvariabelen)
+  for (const def of firstWaveTools({ github: new GithubTransport(), drive: new GoogleDriveTransport("owner@example.invalid") }, { classCExtensions: true })) gw.register(def);
   return {
     gw,
     run: (tool, action, parameters, key = `auth2a-ad-${(counter += 1)}`) => gw.execute({ identity: HARNESS_IDENTITY, tool_id: tool, action, parameters, idempotency_key: key })
@@ -279,13 +280,13 @@ describe("B: Drive-handlingene mot den ekte GoogleDriveTransport", () => {
     expect(await r.run("drive", "move", { file_id: "file-1", new_parent_folder_id: "finnes-ikke" })).toEqual({ ok: false, reason: "class_c_target_not_found:destination" });
   });
 
-  it("trash: papirkurv settes; rollback er en manuell prosedyre (ingen registrert gjenopprettingshandling); allerede i papirkurven gir advarsel og rollback none", async () => {
+  it("trash: papirkurv settes; rollback er (AUTH2b) et ferdig kall til `drive.untrash` (registrert); allerede i papirkurven gir advarsel og rollback none", async () => {
     const r = rig("enforce");
     const w = await mark();
     expect((await r.run("drive", "trash", { file_id: "file-1" })).ok).toBe(true);
     expect(drive.files.get("file-1")?.trashed).toBe(true);
     const block = await lastClassC(w);
-    expect(block).toMatchObject({ verdict: "verified", diff: [{ path: "trashed", before: false, after: true }], rollback: { kind: "manual", steps: [] } });
+    expect(block).toMatchObject({ verdict: "verified", diff: [{ path: "trashed", before: false, after: true }], rollback: { kind: "compensating_action", registered: [true], steps: [{ tool_id: "drive", action: "untrash", parameters: { file_id: "file-1" } }] } });
     expect(block["rollback"]["note"]).toMatch(/papirkurven/);
     const w2 = await mark();
     expect((await r.run("drive", "trash", { file_id: "file-1" })).ok).toBe(true);
@@ -368,12 +369,14 @@ describe("C: ingen hemmeligheter i bevisene, og alle fire status-/replay-egenska
     expect(drive.requests.length).toBe(seen);
   });
 
-  it("adapterne dekker nøyaktig de forventede handlingene (tool-gateway eier de seks fra AUTH2a pluss `drive.create_folder` fra AUTH2b; domenemodulene legger til sine egne)", () => {
-    expect(defaultClassCAdapters().map((a: ClassCAdapter) => a.key).sort()).toEqual(["drive.create_file", "drive.create_folder", "drive.move", "drive.rename", "drive.trash", "drive.update_content", "github.create_pr"]);
+  it("adapterne dekker nøyaktig de forventede handlingene (tool-gateway eier de seks fra AUTH2a pluss `drive.create_folder`, `drive.untrash`, `github.comment_on_issue` og `vercel.upsert_env` fra AUTH2b; domenemodulene legger til sine egne)", () => {
+    expect(defaultClassCAdapters().map((a: ClassCAdapter) => a.key).sort()).toEqual([
+      "drive.create_file", "drive.create_folder", "drive.move", "drive.rename", "drive.trash", "drive.untrash", "drive.update_content", "github.comment_on_issue", "github.create_pr", "vercel.upsert_env"
+    ]);
   });
 
   it("alle adaptere peker på en handling som faktisk er klasse C i produksjonsregisteret", () => {
-    const defs = firstWaveTools({ github: new ScriptedTransport("g", {}), drive: new ScriptedTransport("d", {}) });
+    const defs = firstWaveTools({ github: new ScriptedTransport("g", {}), drive: new ScriptedTransport("d", {}), vercel: new ScriptedTransport("v", {}) }, { classCExtensions: true });
     for (const adapter of defaultClassCAdapters()) {
       const def = defs.find((d) => `${d.tool_id}.${d.action}` === adapter.key);
       expect(def?.capability_class, adapter.key).toBe("C");

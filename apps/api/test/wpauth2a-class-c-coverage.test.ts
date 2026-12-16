@@ -24,7 +24,7 @@ import { productionClassCUniverse } from "./support/class-c-universe.ts";
  * AUTH2a-taket var ÅTTE dekkede handlinger; WP-AUTH2b hevet det bevisst (de 17 `sibling_of_covered`, se `docs/runbooks/WPAUTH2B_CLASS_C_ADAPTERS.md`) ved å endre `COVERED_CAP`. En ny økning er en ny bevisst beslutning.
  */
 const AUTH2A_COVERED = 8;
-const COVERED_CAP = 25;
+const COVERED_CAP = 28;
 
 const defs = productionClassCUniverse();
 const classC = defs.filter((d) => d.capability_class === "C");
@@ -52,9 +52,9 @@ describe("A: hver klasse C-handling i produksjonsregisteret har en stilling", ()
     expect(Object.keys(CLASS_C_COVERAGE).sort()).toEqual(classC.map(key).sort());
   });
 
-  it("fordelingen er pinnet (en endring er en bevisst beslutning): 25 dekket (8 fra AUTH2a + 17 fra AUTH2b), 16 egen kjede, 21 eierens kontrollhandlinger (19 + de to `revoke_all_devices` fra WP-MC4a), resten utsatt", () => {
+  it("fordelingen er pinnet (en endring er en bevisst beslutning): 28 dekket (8 fra AUTH2a + 17 + 3 fra AUTH2b), 16 egen kjede, 21 eierens kontrollhandlinger (19 + de to `revoke_all_devices` fra WP-MC4a), 6 internal_audited, resten utsatt (112 totalt: `drive.untrash` er ny)", () => {
     const by = (status: string) => Object.values(CLASS_C_COVERAGE).filter((e) => e.status === status).length;
-    expect({ covered: by("covered"), existing_chain: by("existing_chain"), owner_override: by("owner_override"), deferred: by("deferred") }).toEqual({ covered: 25, existing_chain: 16, owner_override: 21, deferred: 49 });
+    expect({ covered: by("covered"), existing_chain: by("existing_chain"), owner_override: by("owner_override"), internal_audited: by("internal_audited"), deferred: by("deferred") }).toEqual({ covered: 28, existing_chain: 16, owner_override: 21, internal_audited: 6, deferred: 41 });
     expect(by("covered")).toBeLessThanOrEqual(COVERED_CAP);
     expect(by("covered")).toBeGreaterThan(AUTH2A_COVERED);
   });
@@ -71,7 +71,9 @@ describe("B: de dekkede handlingene er nøyaktig adapterne som kobles inn", () =
       // AUTH2b del 1 (17, tidligere `sibling_of_covered`)
       "business.close_lead", "business.close_opportunity", "business.defer_open_loop", "business.delete_lead", "business.delete_opportunity", "business.resolve_open_loop", "business.update_opportunity_stage",
       "comms.contacts_create", "comms.contacts_update", "comms.edit_message", "contract.set_status", "drive.create_folder",
-      "growth.conclude_experiment", "growth.set_experiment_status", "operations.escalate_task", "operations.set_status", "product.set_status"
+      "growth.conclude_experiment", "growth.set_experiment_status", "operations.escalate_task", "operations.set_status", "product.set_status",
+      // AUTH2b del 2 (3: D-41 kapabilitet; `drive.untrash` er en NY handling)
+      "vercel.upsert_env", "github.comment_on_issue", "drive.untrash"
     ].sort());
   });
   it("hver dekket handling er klasse C i registeret", () => {
@@ -116,7 +118,7 @@ describe("D: handlinger med egen kjede har den fortsatt (ingen stille forvitring
 describe("E: utsatte handlinger er begrunnet (kategori + konkret tekst), aldri tomme", () => {
   const deferred = Object.entries(CLASS_C_COVERAGE).filter(([, e]) => e.status === "deferred");
   it("hver har en kjent kategori og en begrunnelse på minst 40 tegn", () => {
-    expect(deferred.length).toBe(49);
+    expect(deferred.length).toBe(41);
     const categories = new Set(deferred.map(([, e]) => e.category));
     // `sibling_of_covered` er tom etter WP-AUTH2b (alle 17 er `covered`); kategorien finnes fortsatt som type, men ingen handling kan stå igjen der uten at denne testen sier fra.
     expect([...categories].sort()).toEqual(["async_effect", "effect_not_observable", "finance_owner_gated", "internal_registration", "no_live_write_transport", "no_readback_action"]);
