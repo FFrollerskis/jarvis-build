@@ -214,7 +214,8 @@ describe("F: tvetydig - motparter som matcher FLERE distinkte selskaper hoppes o
     const fixedEmail = new FakeTransport(() => ({
       data: {
         messages: [{
-          id: "msg-ambiguous-1", from: "person1@ambiguous.no", to: `${ACCOUNT}, person2@ambiguous.no`,
+          // WP-SECFIX1 (L9): kun avsenderen gir treff for INNKOMMENDE e-post, så tvetydigheten må komme fra en UTGÅENDE e-post (From = kontoens egen adresse) til to selskaper - mottakerne matcher som før.
+          id: "msg-ambiguous-1", from: ACCOUNT, to: "person1@ambiguous.no, person2@ambiguous.no",
           subject: "Fellesmøte", at: "2026-08-17T13:00:00Z"
         }]
       }

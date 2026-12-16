@@ -111,6 +111,23 @@ export function extractCounterpartEmails(
 }
 
 /**
+ * WP-SECFIX1 (F3-1, L9): hvem kan gi et KONTAKT-TREFF for en e-post som havner på kundens tidslinje (`business_activities.summary` = emnet, lagret uten rensing)?
+ * - INN (From er ikke konto-eierens egen adresse): KUN avsenderen (From). To/Cc kan settes av enhver avsender, så en ukjent avsender med en kjent kontakt i Cc fikk tidligere emnet sitt på kundens tidslinje.
+ * - UT (From er konto-eierens egen adresse): mottakerne (To/Cc) som før - eieren har selv valgt dem.
+ * - From som mangler eller ikke lar seg tolke gir INGEN kandidater (aldri et treff via To/Cc).
+ */
+export function extractMatchCandidateEmails(
+  message: { from?: string; to?: string; cc?: string },
+  accountEmail: string
+): string[] {
+  const account = accountEmail.trim().toLowerCase();
+  const sender = extractEmailAddress(message.from);
+  if (sender === null) return [];
+  if (sender !== account) return [sender];
+  return extractCounterpartEmails(message, accountEmail);
+}
+
+/**
  * Bounded, kort feilklasse for `syncTenant()` sin per-provider `error`-felt
  * (§9/§17 i HOST FIX #1-ordren) - ALDRI credential/token/authorization-
  * header-innhold. `err.message` her kommer UTELUKKENDE fra
@@ -152,7 +169,8 @@ export class BusinessEventSyncService {
     for (const message of messages) {
       stats.scanned++;
       if (!message.id) continue;
-      const counterparts = extractCounterpartEmails(message, this.accountEmail);
+      // WP-SECFIX1 (L9): kun avsenderen gir treff for innkommende e-post (se `extractMatchCandidateEmails`); utgående e-post (From = konto-eieren) matcher mottakerne som før.
+      const counterparts = extractMatchCandidateEmails(message, this.accountEmail);
       const matched = await this.resolveUniqueContact(tenantId, memorySpace, counterparts);
       if (matched === "ambiguous") { stats.ambiguous++; continue; }
       if (!matched) { stats.unmatched++; continue; }
