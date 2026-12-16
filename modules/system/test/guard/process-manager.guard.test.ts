@@ -138,8 +138,29 @@ describe("ProcessManager: loggfilene", () => {
     await p.start();
     await p.stop();
     // Den slupne prosessen skriver først etter ett og et halvt sekund, altså lenge etter at stop() er ferdig (og strømmene er avsluttet).
-    await until("late_output",() => (p.allStderr().includes("LATE_STDERR") && p.allOutput().includes("LATE_STDOUT") ? true : undefined), 15_000, 50);
+    await until("late_output", () => (p.allStderr().includes("LATE_STDERR") && p.allOutput().includes("LATE_STDOUT") ? true : undefined), 15_000, 50);
   }, 60_000);
+
+  it("utdata som kommer MENS stop() avslutter loggstrømmene (en prosess utenfor gruppen skriver hele tiden) gir ingen ufanget strømfeil", async () => {
+    // En skriving på en strøm som er i ferd med å avsluttes er en ufanget ERR_STREAM_WRITE_AFTER_END (strømmene har ingen feillytter). Vinduet er kort
+    // (fra end() til siste skriving er på disk), så stopp og start gjentas mange ganger mens den slupne prosessen skriver uavbrutt.
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown): void => void uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const p = probe("late-writer", "late-writer-probe.mjs", [], { readiness: { phrase: "LATE_WRITER_READY" } });
+      await p.start();
+      for (let cycle = 0; cycle < 12; cycle += 1) {
+        await sleep(30);
+        await p.restart();
+      }
+      await p.stop();
+      await sleep(300);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+    expect(uncaught.map((error) => (error as { code?: string }).code ?? String(error))).toEqual([]);
+  }, 120_000);
 
   it("flush() er trygg når ingen strøm finnes (før start og etter stopp)", async () => {
     const p = probe("flush-safe", "idle-probe.mjs", [], { readiness: IDLE });

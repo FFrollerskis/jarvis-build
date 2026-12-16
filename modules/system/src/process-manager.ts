@@ -407,10 +407,12 @@ export class ManagedProcess {
     }
     if (this.#exitPromise !== undefined) await Promise.race([this.#exitPromise, sleep(2_000)]);
     this.collectEgress();
-    await new Promise<void>((resolve) => (this.#logStream === undefined ? resolve() : this.#logStream.end(resolve)));
+    // Strømmene tas ut av feltene FØR de avsluttes: en prosess utenfor gruppen (som fortsatt holder rørene) kan skrive mens end() venter på siste skriving
+    // til disk, og en skriving på en strøm som er i ferd med å avsluttes er en ufanget ERR_STREAM_WRITE_AFTER_END. Senere utdata havner kun i minnet.
+    const streams = [this.#logStream, this.#stderrStream];
     this.#logStream = undefined;
-    await new Promise<void>((resolve) => (this.#stderrStream === undefined ? resolve() : this.#stderrStream.end(resolve)));
     this.#stderrStream = undefined;
+    for (const stream of streams) await new Promise<void>((resolve) => (stream === undefined ? resolve() : stream.end(resolve)));
   }
 
   async restart(): Promise<void> {
