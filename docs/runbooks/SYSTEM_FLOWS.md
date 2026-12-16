@@ -158,7 +158,8 @@ Ingen av disse er en antakelse; hver er en kjent grense. «Blokkert og logget» 
   og `::ffff:`-former av «ubundet adresse»:
   - **Native tillegg** (`.node`-filer, `process.dlopen`) kan åpne sokler uten å gå via noen patchet funksjon.
   - **`process.binding` utover de sju navnene:** blokkeres kun for `tcp_wrap`, `udp_wrap`, `cares_wrap`, `pipe_wrap`, `tls_wrap`, `process_wrap` og
-    `spawn_sync`; andre interne bindinger er ikke undersøkt.
+    `spawn_sync`; andre interne bindinger er ikke systematisk undersøkt. Delta-review 2 fant at minst én diagnostikk-binding har nettvirkning og
+    ennå ikke er blokkert (utsatt til SYS1b; ingen kjent bibliotekkode kaller den, kun bevisst omgåelse).
   - **Intet OS-lag** (se over). Anbefalt for SYS1b/PROF1: kjør prosessene i `unshare -n` eller `--network none` i tillegg til preloaden (utsatt).
   - **IPv6 er ikke kjørt** (se «Bevis for rene IPv6-former» under).
 - **Prosessstart er nektet helt** i api og worker (tom tillatelsesliste): `child_process` (spawn, exec, fork, `spawnSync` og de andre), `worker_threads`,
@@ -181,6 +182,14 @@ Ingen av disse er en antakelse; hver er en kjent grense. «Blokkert og logget» 
 - **To kjente avvik i hva feilen ser ut som:** HTTP/2-økten rapporterer `connect` rett før `error` (Node pakker en håndtak-løs sokkel), og
   `WebSocket` (undici) kaster årsaken. Matrisen holder derfor HTTP/2 i ett sekund før den regner økten som tilkoblet, og WebSocket-raden krever
   kun «ikke tilkoblet» pluss en logget hendelse.
+- **Nærliggende argumentformer er ikke dekket (utsatt til SYS1b, delta-review 2):** klassifiseringen av tilkoblings- og bind-argumenter dekker formene ekte
+  biblioteker sender, men ikke alle former Node selv aksepterer (en liste med ekstra egenskaper i stedet for opsjoner, `fd`-verdier som ikke er positive
+  heltall, `path`/`handle` sammen med `port`). En slik form slipper forbi egress-hooken, men bare ved bevisst omgåelse (ingen kjent bibliotekkode sender dem).
+  Motsatt feil: arvede egenskaper på et opsjonsobjekt kan gi en høylytt FALSK RØD (aldri en falsk grønn) under preloaden. SYS1b skal lukke formene og legge
+  dem i egress-matrisen (`test/guard/egress-matrix.guard.test.ts`).
+- **Stille-død-kontrollen har ett kappløp (LOW, utsatt):** et krasj helt rett før `stop()` kan tapes hvis forelderens hendelsesløkke er blokkert; flytene kaller
+  `startupFailures()` lenge etter, så det har ingen praktisk virkning. Et SIGKILL umiddelbart etterfulgt av `flush()` må vente på `waitForExit` først, slik
+  selvkontrollen gjør.
 - **Bevis for rene IPv6-former er klassifikasjon, ikke tilkobling (`NOT VERIFIED`):** sandkassen har ikke IPv6-grensesnitt; `::1`, `[::1]`,
   `::ffff:127.x`, og de ubundne formene `::`, `::0`, `0:0:0:0:0:0:0:0`, `::ffff:0.0.0.0` og `::ffff:0:0` er testet som navn-/adresseklassifisering
   (`test/guard/classify.guard.test.ts`; matriseradene L15-L20 kjører de former som kan kjøres på loopback), ikke som en faktisk IPv6-forbindelse
@@ -239,18 +248,25 @@ minnerom-policyen på `memory_episodes`/`memory_vectors`), færre enn to tenante
   `planned` i `config/system/flows.json` til flyten finnes (ratchetene i `flows.guard.test.ts` pinner det).
 - SYS1a har kun to fakes (modell og Telegram); resten av `world/hosts.ts` står som «uten fake» (ratchet `UNFAKED_HOSTS_MAX`). Klokkehooken flytter ikke Postgres.
 - Ikke gjort her og utsatt: sperre på OS-nivå (se over), tidshook som flytter Postgres, og opprydding av gamle `jarvis-sys-*`-mapper etter en SIGKILL.
+- **Flytfilvakten er navnebasert (utsatt, delta-review 2):** `flow-file-rules.ts` feller de vanlige formene (tidlig eller betinget retur, `try`, hjelper,
+  `afterAll`, to `describe`-blokker, kommentar eller streng i stedet for kall), men ikke en bevisst indirekte bruk av `flow` (alias, destrukturering, `bind`,
+  `flow["step"]`) og heller ikke setninger ETTER sluttkontrollen i samme steg; `allowProcessExit` og `allowStderr` er ikke statisk begrenset. Alt krever bevisst
+  omgåelse. SYS1b: flagg enhver bruk av `flow` utenom `flow.<metode>(...)`-setninger og krev at de to kontrollsetningene er de to siste i siste steg.
+- **To testhull (utsatt):** env-kontrollen på `perAttempt` i `ProcessManager` og port-rotasjonen i `startApi` etter en feilet oppstart har ingen test (det
+  siste krever en ekte portkollisjon eller en injiserbar portvelger).
 
 ### Kjente hull (ruter)
 
 Rutetabellen (`test/fixtures/baseline-routes.json`, 82 ruter) har tre lag, og ingen av dem er total alene:
 
 1. **Trekkeren** (`extractRouteLiterals`, `src/routes.ts`) leser `url.pathname === "<literal>"`/konstant med metoden på samme linje, komms-webhook-kartet og
-   ÉN prøve per delegert rutemodul (vision, situation-signals, oidc, tool-ledger, personal). Andre stiler gir uendret utdata, ikke en feil.
+   ÉN prøve per delegert rutemodul (vision, situation-signals, oidc, tool-ledger, personal; den sjette, minnedata-modulen fra H3, er dormant bak sitt
+   flagg og har ingen egen prøve, men dekkes av literal-sweepen under). Andre stiler gir uendret utdata, ikke en feil.
 2. **Hurtigvakten** (`routes.guard.test.ts`, standard-suiten): trekkeren mot den ekte `server.ts` må gi nøyaktig fixturens ruter, og antall forekomster av
    `pathname`, `req.url` og `COMMS_WEBHOOK_ROUTES` i `server.ts` er pinnet. Gjør du en bevisst ruteendring flytter tallene seg og vakten forteller hva som
    skal oppdateres (fixture og tall). Stilvariantene vakten er prøvd mot (switch, alias, `endsWith`, tabell, regex, `req.url`, `Map.set`, ...) står i testen.
 3. **Literal-sweepen** (XX-01): ALLE sti-lignende strengliteraler i ALLE api-kilder (rekursivt) som ikke står i fixturen sonderes med GET og POST uten
-   identitet og MÅ gi 404 `not_found`. Sweepen tar også rutene i delegerte moduler, men i baseline er alle fem modulene umonterte, så en ny rute der er
+   identitet og MÅ gi 404 `not_found`. Sweepen tar også rutene i delegerte moduler, men i baseline er alle seks modulene umonterte, så en ny rute der er
    usynlig (og ufarlig) før en flyt slår modulens flagg på. Den ser ikke stier med parameter i teksten (`/x/${id}`), stier bygget av biter, regex-ruter,
    andre metoder enn GET/POST, og flagg-AV-ruter bak et flagg et senere flagg-PÅ-oppsett slår på (de må ha sin egen sweep i flyten som slår flagget på).
 
@@ -266,7 +282,9 @@ Unntakene er korte og eksakte: katalogene `docs/`, `modules/system/` og nøstede
 preloaden selv, selve vakten og testen dens (`HARNESS_AWARE_FILES`), samt fire konfigurasjonsfiler som kun navngir pakken i en lint-/vitest-/program-
 indeksoppføring (`HARNESS_CONFIG_FILES`; de sjekkes fortsatt for en preload i `NODE_OPTIONS`). Ikke fanget: referanser bygget av biter
 (`"@jarvis/" + "system"`), indirekte `NODE_OPTIONS` via en variabel (`NODE_OPTIONS="$OPTS"`), og en annen preload enn harnessens
-(`node --import ./annen.mjs` i en CMD) som ikke står i en `NODE_OPTIONS`-verdi.
+(`node --import ./annen.mjs` i en CMD) som ikke står i en `NODE_OPTIONS`-verdi. Delta-review 2 fant i tillegg (utsatt til SYS1b): symlenker leses ikke
+(en lenke til en fil som nevner harnessen slipper forbi), byggemappene over hoppes over på ALLE nivåer og ikke bare på pakkerot, og treet leses fra
+arbeidsmappen i stedet for fra `git ls-files` (en lokal, usporet fil som nevner harnessen feller kontrollen lokalt; CI på et rent uttrekk er upåvirket).
 
 - **Harnessen følger med i produksjonsbildene (utsatt):** `modules/system` kopieres inn i alle tre bildene (`COPY modules ./modules` i api-, browser-gateway- og
   voice-gateway-Dockerfilene), og `.dockerignore` utelater det ikke. Det er døde filer (preload, probe-skript, tester) og ingen nye kjøretidspakker, men
