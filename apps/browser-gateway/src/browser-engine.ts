@@ -138,6 +138,7 @@ export class PlaywrightBrowserEngine implements BrowserEngine {
       const launched: Promise<import("playwright").Browser> = (async () => {
         if (this.options.launchBrowser !== undefined) {
           const fake = await this.options.launchBrowser();
+          fake.on("disconnected", () => this.forgetBrowser(launched));
           this.currentBrowser = fake;
           return fake;
         }
@@ -149,14 +150,7 @@ export class PlaywrightBrowserEngine implements BrowserEngine {
           proxy: { server: this.options.proxyServer, bypass: "<-loopback>" },
           args: [...CHROMIUM_LAUNCH_ARGS]
         });
-        // Krasjet (eller resirkulert) nettleser: glem KUN denne, så neste kall starter en frisk (ikke en cachet feil) - en
-        // eldre nettleser som lukkes etter en resirkulering skal aldri viske ut den nyere.
-        browser.on("disconnected", () => {
-          if (this.browserPromise === launched) {
-            this.browserPromise = undefined;
-            this.currentBrowser = undefined;
-          }
-        });
+        browser.on("disconnected", () => this.forgetBrowser(launched));
         this.currentBrowser = browser;
         return browser;
       })();
@@ -168,6 +162,18 @@ export class PlaywrightBrowserEngine implements BrowserEngine {
       });
     }
     return this.browserPromise;
+  }
+
+  /**
+   * Krasjet (eller resirkulert) nettleser: glem KUN denne, så neste kall starter en frisk (ikke en cachet feil) - en eldre nettleser
+   * som lukkes etter en resirkulering skal aldri viske ut den nyere. Lytteren settes opp likt for ekte Chromium og for testsømmen
+   * `launchBrowser`, slik at en test kan sende `disconnected` og nå identitetssjekken.
+   */
+  private forgetBrowser(launched: Promise<import("playwright").Browser>): void {
+    if (this.browserPromise === launched) {
+      this.browserPromise = undefined;
+      this.currentBrowser = undefined;
+    }
   }
 
   private async withIsolatedPage<T>(url: string, work: (page: import("playwright").Page) => Promise<T>): Promise<T> {
