@@ -140,7 +140,10 @@ describe("katalogen over det som beholdes", () => {
     expect(ids(SPACE_SCOPE)).not.toContain("tenant_row");
     expect(ids(SPACE_SCOPE)).not.toContain("person_scope_knowledge");
     expect(ids(SPACE_SCOPE)).not.toContain("person_scope_memory_gaps");
-    for (const always of ["append_only_evidence", "deletion_ledger", "identity_scaffold", "memory_source_pointers", "tasks_and_tool_state", "external_traces", "backups", "crm_core"]) {
+    for (const always of [
+      "append_only_evidence", "deletion_ledger", "identity_scaffold", "memory_source_pointers", "tasks_and_tool_state", "external_traces", "backups", "crm_core",
+      "identity_links_and_devices", "secret_pointers_and_recovery", "infra_and_deploy_journal", "owner_policies_and_markers", "short_lived_operational_state"
+    ]) {
       for (const scope of [PERSON, TENANT_SCOPE, SPACE_SCOPE]) expect(ids(scope), `${always}/${scope.type}`).toContain(always);
     }
   });

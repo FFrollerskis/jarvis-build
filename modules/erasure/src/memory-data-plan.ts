@@ -6,6 +6,8 @@ import type { ErasureScope } from "./scope.ts";
  * WP-H3 (JARVIS-060): SLETTEPLANEN som eieren ser FØR en bekreftet sletting (`POST /owner/memory-data`, action `erasure_plan`). Bygges av `ErasureService.previewErasure` (kun tellinger per tabell, ingen skriving, aldri innhold) pluss en FAST
  * katalog over det som beholdes og hvorfor (kilden er `docs/DATA_ERASURE.md` §2/§8/§10 og baselinen i `d395-erasure-coverage.test.ts`). Katalogen er ikke utledet av data: den er en bevisst, lukket liste - en tabell som sletteplanen ikke
  * dekker er IKKE «slettet», og står her som beholdt med begrunnelse (aldri stille utelatt).
+ * HÅNDHEVET (fiksrunde 1, review A-L2): dekningsvakten `d395-erasure-coverage.test.ts` (blokk C) feiler hvis en tabell i den begrunnede baselinen hverken står ved navn i en `tables`-liste under, er slettet av FK-kaskaden (CASCADED, bevist mot
+ * databasen: da er den ikke «beholdt») eller hører til den ene, navngitte «ikke uttømmende»-gruppen `append_only_evidence`. Katalogteksten inngår ikke i `plan_digest`: en utvidelse av listen endrer ikke digesten.
  *
  * `plan_digest` er en SHA-256 over scope + tellinger per tabell + katalogversjon (kanonisk JSON). Eieren må sende den tilbake (`confirm_plan_digest`) for å utføre slettingen: har tellingene endret seg mellom plan og bekreftelse
  * (nytt minne, ny samtale), avvises bekreftelsen (`plan_changed`) og planen må sees på nytt. Digesten er ikke en hemmelighet og ingen engangsverdi: den beviser at eieren så DENNE planen.
@@ -29,6 +31,7 @@ export const ERASURE_DERIVED_TABLES: ReadonlySet<string> = new Set([
 
 export type ErasureRetainedId =
   | "append_only_evidence" | "deletion_ledger" | "identity_scaffold" | "memory_source_pointers" | "tasks_and_tool_state" | "external_traces" | "backups" | "crm_core"
+  | "identity_links_and_devices" | "secret_pointers_and_recovery" | "infra_and_deploy_journal" | "owner_policies_and_markers" | "short_lived_operational_state"
   | "person_scope_knowledge" | "person_scope_memory_gaps" | "tenant_row";
 
 export interface ErasureRetainedEntry {
@@ -46,7 +49,7 @@ export interface ErasureRetainedEntry {
 export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
   {
     id: "append_only_evidence", tables: ["audit_events", "events", "approvals", "action_confirmations", "cost_events", "policy_decisions"],
-    reason_no: "Revisjons- og bevisspor er append-only (trigger forbyr endring og sletting, også for administrator). De slettes ikke; nyttelasten kan inneholde identifikatorer. Listen er ikke uttømmende: alle append-only bevistabeller i den begrunnede baselinen i dekningsvakten beholdes. Pseudonymisering ved sletting er en åpen eierbeslutning.",
+    reason_no: "Revisjons- og bevisspor er append-only i bruk: runtime-rollen har ikke DELETE-rettighet på noen av dem (kontrollert i dekningsvakten), og audit_events og events har i tillegg en trigger som forbyr endring og sletting også for administrator; unntaket er policy_decisions, som en egen retensjonsfunksjon rydder etter 90 dager (standard). De slettes ikke av noe omfang; nyttelasten kan inneholde identifikatorer. Listen er ikke uttømmende: dette er den navngitte «ikke uttømmende»-gruppen, og alle append-only bevistabeller i den begrunnede baselinen i dekningsvakten (APPEND_ONLY_EVIDENCE) beholdes. Vakten feiler hvis en baseline-tabell verken står i en liste her eller hører til denne gruppen. Pseudonymisering ved sletting er en åpen eierbeslutning.",
     doc: "docs/DATA_ERASURE.md §2 D; modules/erasure/test/d395-erasure-coverage.test.ts (APPEND_ONLY_EVIDENCE)"
   },
   {
@@ -83,6 +86,33 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
     id: "crm_core", tables: ["business_companies", "business_leads", "business_opportunities", "business_activities", "business_followups", "business_scores"],
     reason_no: "Forretningsgrafen (selskaper, leads, muligheter, aktiviteter) er ikke registrert i sletteplanen (kjent, dokumentert gap fra tidligere pakker). De slettes IKKE av denne slettingen.",
     doc: "modules/erasure/test/d395-erasure-coverage.test.ts (CRM_CORE)"
+  },
+  // Fiksrunde 1 (review A-L2, D9): de fem gruppene under er tabellene i den begrunnede baselinen som katalogen tidligere ikke nevnte. HVER tabell har sin egen korte begrunnelse i teksten (navnet står der; dekningsvakten krever det),
+  // og alle er kontrollert mot migrasjonene og databasen: ingen står i sletteplanen, og ingen fjernes av en FK-kaskade fra en planlagt tabell (blokk C i dekningsvakten). `incident_repair_tasks` står IKKE her: den slettes av kaskaden fra `incidents`.
+  {
+    id: "identity_links_and_devices", tables: ["identity_provider_links", "device_enrollment_tickets", "device_posture_evidence", "business_units"],
+    reason_no: "Identitets- og enhetsstruktur beholdes (hvem og hvilken enhet, ikke innhold): identity_provider_links er koblingen fra en ekstern innlogging (utsteder og subjekt) til personen, og en tilbakekalt kobling står igjen som sperre mot å koble samme subjekt om til en annen person; device_enrollment_tickets er engangsbilletter for enhetsregistrering (kun en hash av hemmeligheten, bundet til person og tenant, med utløpstid); device_posture_evidence er det serveren vet om en enhet (korte, validerte versjons- og måteverdier, aldri fritekst) og følger enheten; business_units er organisasjonens forretningsenheter (navn og status; ingen kode skriver til tabellen ennå). Person- og enhets-id-er kan stå i klartekst. Ingen sletteomfang rører dem.",
+    doc: "docs/DATA_ERASURE.md §2 C; modules/erasure/test/d395-erasure-coverage.test.ts (IDENTITY_SCAFFOLD)"
+  },
+  {
+    id: "secret_pointers_and_recovery", tables: ["secret_refs", "recovery_contacts", "succession_tenants", "succession_custodians"],
+    reason_no: "Pekere og eierstyrt konfigurasjon for hemmeligheter og gjenoppretting beholdes, aldri verdier: secret_refs er tenantens register over pekere til hvelvet (lokator, miljø, klasse og status; aldri en verdi), og en trigger avviser sletting også for administrator (avvikling er statusen retired); recovery_contacts er kun pekere til hemmelighetslageret (aldri et nummer, en adresse eller et token) og en trigger avviser sletting også for administrator; succession_tenants er eierens av/på-bryter for suksesjon og succession_custodians er hvem som kan overta, begge eierstyrt konfigurasjon som runtime-rollen kun kan lese. Person-id-er og aktørreferanser står i klartekst. Ingen sletteomfang rører dem.",
+    doc: "docs/DATA_ERASURE.md §2 C; modules/erasure/test/d395-erasure-coverage.test.ts (IDENTITY_SCAFFOLD)"
+  },
+  {
+    id: "infra_and_deploy_journal", tables: ["deployments", "infra_executions", "infra_recovery_actions", "incident_producer_runs"],
+    reason_no: "Drifts- og infrastrukturjournal uten minneområde-nøkkel, bevisst utenfor sletteplanen: deployments er utrullingsregisteret (repo, commit, referanse, kjøring og status) og infra_recovery_actions er forsøkte gjenopprettinger (verktøy, handling, strategi og status), begge ren infra-revisjon i samme klasse som tool_executions og audit_events; infra_executions er utførte infrastrukturhandlinger (mål, verktøy, handling, før- og etter-tilstand og resultat) og har person-id og enhets-id i klartekst; incident_producer_runs er sist kjørte tilstand per hendelsesprodusent (tellere og en kort, renset feilbeskrivelse). Når en hendelse slettes, settes incident_id til NULL i infra_executions og infra_recovery_actions, og radene beholdes.",
+    doc: "modules/erasure/src/plan.ts (D-104: deployments og infra_recovery_actions bevisst utenfor planen); modules/erasure/test/d395-erasure-coverage.test.ts (OPERATIONAL)"
+  },
+  {
+    id: "owner_policies_and_markers", tables: ["situation_notification_policies", "situation_autonomy_policies", "brief_seen", "event_consumer_cursors"],
+    reason_no: "Eierens konfigurasjon og posisjonsmarkører beholdes, ikke innhold: situation_notification_policies er varslingspolicyen per minneområde (stille timer og demping, og eventuelt aktørens person-id); situation_autonomy_policies er eierens binding av en handling til et domene (verktøy, handling, faste parametre og aktørens person-id); brief_seen er morgenbriefens sett-markører (kun nøkkelen kilde:referanse og tidsstempler, aldri innholdet); event_consumer_cursors er hendelsestransportens leseposisjon per konsument (posisjon og feilklasse; runtime-rollen kan ikke slette dem, og en sletting ville fått konsumenten til å spille av hele historikken på nytt). Aktørens person-id står i klartekst. Ingen sletteomfang rører dem.",
+    doc: "docs/DATA_ERASURE.md §2 C; modules/erasure/src/plan.ts (UA-10: situasjonspolicyene bevisst utelatt); modules/erasure/test/d395-erasure-coverage.test.ts (OPERATIONAL)"
+  },
+  {
+    id: "short_lived_operational_state", tables: ["oidc_login_attempts", "recovery_attempts", "vision_snapshot_tombstones", "worker_registry", "worker_measurements"],
+    reason_no: "Kortlivet driftstilstand og arbeidskøer beholdes, uten innhold og uten persondata i klartekst: oidc_login_attempts er innloggingsforsøk (engangsverdier som utløper etter 15 minutter og ryddes av tjenesten); recovery_attempts er telleren for gjenopprettingsforsøk (kun HMAC-pseudonymer, ryddes etter 25 timer); vision_snapshot_tombstones er arbeidskøen for sletting av bildeobjekter (kun lagringsnøkler; en bildesletting LEGGER TIL rader her til opprydderen har fått bekreftet at objektet er borte); worker_registry og worker_measurements er prosessregisteret og målingene til kontrollsenteret (prosess-id, rolle, bygg-merke, tellere og tidsstempler, aldri sti eller fritekst; registeret rydder selv etter 7 og 8 døgn). Ingen sletting fjerner dem.",
+    doc: "modules/erasure/src/plan.ts (WP-G3: gravsteinene bevisst utenfor planen); modules/erasure/test/d395-erasure-coverage.test.ts (OPERATIONAL)"
   },
   {
     id: "person_scope_knowledge", tables: ["knowledge_documents", "knowledge_embeddings"],
