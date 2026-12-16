@@ -22,8 +22,8 @@ function attackerHashes(candidate: string, fields: readonly string[]): string[] 
   return out;
 }
 
-const FIRST = ["anna", "bjorn", "camilla", "daniel", "eva", "frode", "gro", "henrik", "ida", "jon", "kari", "lars", "mona", "nils", "oda", "per", "randi", "sven", "tone", "ulf"];
-const LAST = ["aas", "berg", "dahl", "eide", "foss", "gran", "hauge", "lie", "moen", "nes", "olsen", "ruud", "solberg", "tveit", "vik", "ødegård", "haugen", "bakke", "lund", "strand"];
+const FIRST = ["alfa", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "my", "ny", "xi", "omikron", "pi", "rho", "sigma", "tau", "ypsilon"];
+const LAST = ["acer", "birk", "cedar", "dill", "elm", "fir", "gran", "hassel", "iris", "jasmin", "klover", "lind", "mynte", "nype", "oliven", "pil", "rogn", "salvie", "timian", "vier"];
 
 describe("nøklet avtrykk: form", () => {
   it("kun `{hmac_12}` med 12 små heksadesimale tegn: ingen `length`, ingen annen metadata, ingen SHA-256-felt; objektet er frosset", () => {
@@ -54,7 +54,7 @@ describe("nøklet avtrykk: kan ikke gjettes ved å hashe kandidater (B-F2)", () 
     const names: string[] = [];
     for (const f of FIRST) for (const l of LAST) { emails.push(`${f}.${l}@example.test`, `${f}${l}@example.test`, `${f}_${l}@example.test`); names.push(`${f} ${l}`, `${f[0]!.toUpperCase()}${f.slice(1)} ${l[0]!.toUpperCase()}${l.slice(1)}`); }
     const attack = new Set([...emails, ...names].flatMap((c) => attackerHashes(c, ["contact_emails", "contact_name", "contact_organization"])));
-    for (const target of ["kari.moen@example.test", "per_olsen@example.test", "Anna Berg", "ida lie"]) {
+    for (const target of ["alfa.birk@example.test", "tau_pil@example.test", "Alfa Birk", "iota lind"]) {
       expect(attack.has(classCTextFingerprint(target).sha256_12), `kontroll: det gamle avtrykket av ${target}`).toBe(true);
       expect(attack.has(classCKeyedFingerprint.value("contact_emails", target).hmac_12)).toBe(false);
       expect(attack.has(classCKeyedFingerprint.value("contact_name", target).hmac_12)).toBe(false);
@@ -73,13 +73,13 @@ describe("nøklet avtrykk: determinisme innen prosessen, og ulike nøkler gir ul
     expect(fp.set("contact_emails", [])).not.toEqual(fp.set("contact_emails", [""]));
     expect(fp.value("contact_name", "x")).not.toEqual(fp.value("contact_name", "y"));
     // normalisering (små bokstaver, E.164, trimming) er KALLERENS ansvar: hjelperen er en ren nøklet hash og foldeer ingenting selv
-    expect(fp.value("contact_name", "Anna")).not.toEqual(fp.value("contact_name", "anna"));
+    expect(fp.value("contact_name", "Alfa")).not.toEqual(fp.value("contact_name", "alfa"));
     expect(fp.set("contact_emails", ["A@example.test"])).not.toEqual(fp.set("contact_emails", ["a@example.test"]));
   });
 
   it("domeneseparasjon: samme tekst under to feltetiketter gir ulike avtrykk, og `value` og `set` av samme tekst er ulike (en verdi kan aldri forveksles med en liste)", () => {
     const fp = classCKeyedFingerprint;
-    expect(fp.value("contact_name", "Anna Berg")).not.toEqual(fp.value("contact_organization", "Anna Berg"));
+    expect(fp.value("contact_name", "alfa beta")).not.toEqual(fp.value("contact_organization", "alfa beta"));
     expect(fp.set("contact_emails", ["a@example.test"])).not.toEqual(fp.set("contact_phones", ["a@example.test"]));
     expect(fp.value("contact_emails", JSON.stringify(["a@example.test"]))).not.toEqual(fp.set("contact_emails", ["a@example.test"]));
     // en verdi med linjeskift/komma kan ikke gli over i naboverdien (JSON-koding av sorterte verdier)
@@ -93,7 +93,7 @@ describe("nøklet avtrykk: determinisme innen prosessen, og ulike nøkler gir ul
   it("to instanser (to tilfeldige nøkler) gir ulike avtrykk for samme verdi, og ulik fra den prosessvide; samme eksplisitte nøkkel gir samme avtrykk (kun test), en annen eksplisitt nøkkel et annet", () => {
     const a = createClassCKeyedFingerprinter();
     const b = createClassCKeyedFingerprinter();
-    for (const [field, text] of [["contact_phones", "+12025550123"], ["contact_name", "Anna Berg"], ["contact_organization", "Syntetisk AS"]] as const) {
+    for (const [field, text] of [["contact_phones", "+12025550123"], ["contact_name", "alfa beta"], ["contact_organization", "Syntetisk AS"]] as const) {
       expect(a.value(field, text)).not.toEqual(b.value(field, text));
       expect(a.value(field, text)).not.toEqual(classCKeyedFingerprint.value(field, text));
       expect(a.value(field, text)).toEqual(a.value(field, text));
@@ -111,9 +111,9 @@ describe("nøklet avtrykk: nøkkelhygiene", () => {
   it("nøkkelen kopieres (en senere endring i kallerens buffer påvirker ikke avtrykkene), må være minst 32 byte, og kan ikke leses ut av objektet", () => {
     const key = Buffer.alloc(32, 0xab);
     const fp = createClassCKeyedFingerprinter(key);
-    const before = fp.value("contact_name", "Anna Berg");
+    const before = fp.value("contact_name", "alfa beta");
     key.fill(0x01);
-    expect(fp.value("contact_name", "Anna Berg")).toEqual(before);
+    expect(fp.value("contact_name", "alfa beta")).toEqual(before);
     expect(() => createClassCKeyedFingerprinter(Buffer.alloc(31))).toThrow("class_c_fingerprint_key_too_short");
     expect(() => createClassCKeyedFingerprinter(new Uint8Array(0))).toThrow("class_c_fingerprint_key_too_short");
     expect(() => createClassCKeyedFingerprinter(randomBytes(32))).not.toThrow();
