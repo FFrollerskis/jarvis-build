@@ -7,8 +7,13 @@ import { GoogleDriveTransport, resetGoogleAccessTokenCache } from "@jarvis/tool-
 
 /**
  * WP-AUTH2b fiksrunde 3 (M2): Drive-kall skal sende `supportsAllDrives=true`, ellers gir filer i DELTE STASJONER 404 (Googles guide for delte stasjoner krever parameteren for apper; i referansen er det kun
- * `supportsTeamDrives` som er utfaset, `supportsAllDrives` er dokumentert på `files.get/create/update/delete/copy/list` og `permissions.*`; lest 2026-12-16). `files.list` trenger i tillegg
- * `includeItemsFromAllDrives=true`. `files.export` (kun `mimeType`) og `files.emptyTrash` (kun `driveId`) har IKKE parameteren og får den ikke.
+ * `supportsTeamDrives` som er utfaset, `supportsAllDrives` er dokumentert på `files.get/create/update/delete/copy/list` og `permissions.*`; lest 2026-12-16). `files.export` (kun `mimeType`) og `files.emptyTrash`
+ * (kun `driveId`) har IKKE parameteren og får den ikke.
+ *
+ * Fiksrunde 4 (M-1): `includeItemsFromAllDrives=true` sendes på `files.list` KUN når kallet har `folder_id` (listingen er da avgrenset av `q` til barna av én mappe, som i en mappe i en delt stasjon). Rot-listingen (ingen
+ * `folder_id`; den kunnskapskilden `whole_drive` bruker) sender `supportsAllDrives=true` men IKKE `includeItemsFromAllDrives`, slik at befolkningen forblir Min disk og det som er delt med brukeren: Googles guide sier at
+ * elementer fra delte stasjoner ellers ikke returneres, og med `true` og standard `corpora=user` blir listen utvidet til delte stasjoner brukeren har åpnet (lest 2026-12-16). En kunnskapskilde som tombstoner det som
+ * er fraværende i en full listing skal ikke få en uprøvd, muligens ustabil befolkning uten et eiervalg; rot-listing av delte stasjoner er `DEFERRED` (krever eksplisitt scope og `corpora=drive` med `driveId`).
  *
  * Her: (1) en TABELL over ALLE handlinger i `GoogleDriveTransport` (metode, sti og forventet parameter, for HVERT kall en handling gjør, også forhåndslesingen i `assertNotStale` og `move`), (2) en dekningskontroll
  * som feller tabellen når en NY handling legges til transporten uten en rad, (3) en kildevakt som feller en NY Drive-URL i kildekoden som verken går gjennom hjelperen `allDrives(` eller står på den eksplisitte unntakslisten
@@ -40,12 +45,12 @@ beforeEach(() => {
 });
 afterEach(() => { global.fetch = originalFetch; });
 
-interface Row { name: string; action: string; params: Record<string, JsonValue>; calls: Array<{ call: string; query?: Record<string, string>; allDrives: boolean }> }
+interface Row { name: string; action: string; params: Record<string, JsonValue>; calls: Array<{ call: string; query?: Record<string, string>; allDrives: boolean; includeItems?: true }> }
 
-/** ÉN rad per handling og variant. `allDrives: false` er KUN `files.export` (dokumentert uten parameteren). */
+/** ÉN rad per handling og variant. `allDrives: false` er KUN `files.export` (dokumentert uten parameteren). `includeItems: true` (`includeItemsFromAllDrives=true`) er KUN mappe-listingen; alle andre kall skal IKKE ha parameteren. */
 const TABLE: Row[] = [
-  { name: "list_files (rot)", action: "list_files", params: {}, calls: [{ call: "GET /drive/v3/files", query: { includeItemsFromAllDrives: "true", spaces: "drive" }, allDrives: true }] },
-  { name: "list_files (mappe + side)", action: "list_files", params: { folder_id: "fold1", page_token: "pt1" }, calls: [{ call: "GET /drive/v3/files", query: { includeItemsFromAllDrives: "true", pageToken: "pt1" }, allDrives: true }] },
+  { name: "list_files (rot)", action: "list_files", params: {}, calls: [{ call: "GET /drive/v3/files", query: { q: "trashed=false", spaces: "drive" }, allDrives: true }] },
+  { name: "list_files (mappe + side)", action: "list_files", params: { folder_id: "fold1", page_token: "pt1" }, calls: [{ call: "GET /drive/v3/files", query: { q: "'fold1' in parents and trashed=false", pageToken: "pt1" }, allDrives: true, includeItems: true }] },
   { name: "get_metadata", action: "get_metadata", params: { file_id: "f1" }, calls: [{ call: "GET /drive/v3/files/f1", allDrives: true }] },
   { name: "read_document (rå tekst, alt=media)", action: "read_document", params: { document_id: "t1", mime_type: "text/plain" }, calls: [{ call: "GET /drive/v3/files/t1", query: { alt: "media" }, allDrives: true }] },
   { name: "read_document (Google-dokument, files.export: ingen parameter)", action: "read_document", params: { document_id: "d1", mime_type: DOC }, calls: [{ call: "GET /drive/v3/files/d1/export", query: { mimeType: "text/plain" }, allDrives: false }] },
@@ -66,24 +71,62 @@ const TABLE: Row[] = [
   { name: "delete_permission", action: "delete_permission", params: { file_id: "f1", permission_id: "perm1" }, calls: [{ call: "DELETE /drive/v3/files/f1/permissions/perm1", allDrives: true }] }
 ];
 
-describe("M2: hvert Drive-kall sender supportsAllDrives=true (unntatt files.export), og files.list også includeItemsFromAllDrives=true", () => {
+describe("M2: hvert Drive-kall sender supportsAllDrives=true (unntatt files.export), og files.list for en MAPPE også includeItemsFromAllDrives=true (M-1: aldri for rot-listingen)", () => {
   it.each(TABLE)("$name", async (row) => {
     await new GoogleDriveTransport("owner@example.invalid").invoke(row.action, row.params, "refresh-token-test");
     expect(seen.map((c) => `${c.method} ${c.url.pathname}`)).toEqual(row.calls.map((c) => c.call));
     row.calls.forEach((expected, index) => {
       const params = seen[index]!.url.searchParams;
       expect(params.getAll("supportsAllDrives"), `${expected.call}: supportsAllDrives (nøyaktig én gang)`).toEqual(expected.allDrives ? ["true"] : []);
+      expect(params.getAll("includeItemsFromAllDrives"), `${expected.call}: includeItemsFromAllDrives (kun mappe-listingen)`).toEqual(expected.includeItems === true ? ["true"] : []);
       for (const [key, value] of Object.entries(expected.query ?? {})) expect(params.get(key), `${expected.call}: ${key}`).toBe(value);
     });
   });
 
-  it("files.list: includeItemsFromAllDrives KUN sammen med supportsAllDrives, og ingen andre kall enn list har den", async () => {
+  it("M-1: rot-listingen (whole_drive) sender supportsAllDrives=true men IKKE includeItemsFromAllDrives (befolkningen forblir Min disk og det som er delt med brukeren), og ingen corpora/driveId", async () => {
     await new GoogleDriveTransport("owner@example.invalid").invoke("list_files", {}, "refresh-token-test");
     expect(seen).toHaveLength(1);
-    expect(seen[0]!.url.searchParams.get("includeItemsFromAllDrives")).toBe("true");
-    seen.length = 0;
-    await new GoogleDriveTransport("owner@example.invalid").invoke("get_metadata", { file_id: "f1" }, "refresh-token-test");
-    expect(seen[0]!.url.searchParams.has("includeItemsFromAllDrives")).toBe(false);
+    const params = seen[0]!.url.searchParams;
+    expect(params.get("supportsAllDrives")).toBe("true");
+    expect(params.has("includeItemsFromAllDrives")).toBe(false);
+    expect(params.get("q")).toBe("trashed=false");
+    expect(params.has("corpora")).toBe(false);
+    expect(params.has("driveId")).toBe(false);
+    expect(seen[0]!.url.toString()).not.toContain("includeItemsFromAllDrives");
+  });
+
+  it("M-1: mappe-listingen (en mappe i en delt stasjon, D-41) sender includeItemsFromAllDrives=true sammen med supportsAllDrives=true, avgrenset av q til barna av ÉN mappe; en side til beholder begge", async () => {
+    const transport = new GoogleDriveTransport("owner@example.invalid");
+    await transport.invoke("list_files", { folder_id: "fold1" }, "refresh-token-test");
+    await transport.invoke("list_files", { folder_id: "fold1", page_token: "pt2" }, "refresh-token-test");
+    expect(seen).toHaveLength(2);
+    for (const call of seen) {
+      expect(call.url.searchParams.get("includeItemsFromAllDrives")).toBe("true");
+      expect(call.url.searchParams.get("supportsAllDrives")).toBe("true");
+      expect(call.url.searchParams.get("q")).toBe("'fold1' in parents and trashed=false");
+      expect(call.url.searchParams.has("corpora")).toBe(false);
+    }
+  });
+
+  it("M-1: parameteren følger NØYAKTIG samme betingelse som mappe-avgrensningen i q: den sendes aldri uten at q er begrenset til barna av én mappe, uansett hva folder_id er (utelatt, tom streng, tom liste, 0, null og false er rot-listinger)", async () => {
+    const transport = new GoogleDriveTransport("owner@example.invalid");
+    const cases: Array<[string, Record<string, JsonValue>, boolean]> = [
+      ["utelatt", {}, false], ["tom streng", { folder_id: "" }, false], ["tom liste (truthy, men gir en tom streng)", { folder_id: [] }, false], ["0", { folder_id: 0 }, false],
+      ["null", { folder_id: null }, false], ["false", { folder_id: false }, false], ["fold1", { folder_id: "fold1" }, true], ["med mellomrom", { folder_id: "a b" }, true], ["tall", { folder_id: 7 }, true]
+    ];
+    for (const [label, parameters, folderScoped] of cases) {
+      seen.length = 0;
+      await transport.invoke("list_files", parameters, "refresh-token-test");
+      const params = seen[0]!.url.searchParams;
+      expect((params.get("q") ?? "").includes("' in parents"), `${label}: q er mappe-avgrenset`).toBe(folderScoped);
+      expect(params.has("includeItemsFromAllDrives"), `${label}: includeItemsFromAllDrives (q=${params.get("q")})`).toBe(folderScoped);
+      expect(params.get("supportsAllDrives"), `${label}: supportsAllDrives`).toBe("true");
+    }
+  });
+
+  it("M-1: ingen annen handling enn mappe-listingen sender includeItemsFromAllDrives (tabellen har nøyaktig ÉN rad med parameteren)", () => {
+    const withInclude = TABLE.filter((row) => row.calls.some((call) => call.includeItems === true));
+    expect(withInclude.map((row) => row.name)).toEqual(["list_files (mappe + side)"]);
   });
 
   it("tabellen dekker NØYAKTIG handlingene i GoogleDriveTransport (en ny handling uten rad feller testen)", () => {

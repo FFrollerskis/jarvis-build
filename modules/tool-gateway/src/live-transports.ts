@@ -786,7 +786,9 @@ export class GoogleDriveTransport implements ToolTransport {
     const pageToken = parameters["page_token"] ? String(parameters["page_token"]) : undefined;
     const q = folderId ? `'${folderId}' in parents and trashed=false` : "trashed=false";
     const url = allDrives(new URL("https://www.googleapis.com/drive/v3/files"));
-    url.searchParams.set("includeItemsFromAllDrives", "true"); // files.list: kun sammen med supportsAllDrives (delte stasjoner)
+    // Fiksrunde 4 (M-1): `includeItemsFromAllDrives` KUN for en mappe-listing (q avgrenser til barna av én mappe, også i en delt stasjon). Rot-listingen (kunnskapskilden `whole_drive`) beholder befolkningen Min disk og det som er delt
+    // med brukeren: uten parameteren returneres ikke elementer fra delte stasjoner (https://developers.google.com/workspace/drive/api/guides/enable-shareddrives, lest 2026-12-16). Rot-listing av delte stasjoner er `DEFERRED`.
+    if (folderId) url.searchParams.set("includeItemsFromAllDrives", "true");
     url.searchParams.set("q", q);
     url.searchParams.set("fields", "nextPageToken,files(id,name,mimeType,modifiedTime,size)");
     url.searchParams.set("pageSize", "100");
