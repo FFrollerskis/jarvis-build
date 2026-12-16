@@ -22,6 +22,7 @@
       "packages/contracts/src/authority-v2.ts",
       "packages/contracts/src/canonical.ts",
       "packages/contracts/src/capability.ts",
+      "packages/contracts/src/company-lock.ts",
       "packages/contracts/src/connections.ts",
       "packages/contracts/src/device-trust.ts",
       "packages/contracts/src/env.ts",
@@ -34,14 +35,18 @@
       "packages/contracts/src/model.ts",
       "packages/contracts/src/org-session.ts",
       "packages/contracts/src/owner-config.ts",
+      "packages/contracts/src/recovery-approval.ts",
+      "packages/contracts/src/recovery.ts",
+      "packages/contracts/src/second-device.ts",
       "packages/contracts/src/session-grant.ts",
       "packages/contracts/src/speech.ts",
+      "packages/contracts/src/succession.ts",
       "packages/contracts/src/sweep-failures.ts",
       "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:ed8cfd6c859fa6dbc0f69a90d1fd076d1a9efe3ddba6ca11fee0684f98dfce40",
-    "changed_at": "2026-12-16T04:17:38.436Z"
+    "fingerprint": "sha256:2ec17d3abbcd7f64717d49923166133cd000d5389d868c37395fd31f55d65845",
+    "changed_at": "2026-12-16T05:39:05.008Z"
   },
   "code_paths": [
     "packages/contracts"

@@ -19,8 +19,8 @@
     "files": [
       "modules/core/src/index.ts"
     ],
-    "fingerprint": "sha256:df880676b53db278e3fd2c5807eaa438f3d24b65bfe708331130b70745a6b06f",
-    "changed_at": "2026-12-16T04:17:38.436Z"
+    "fingerprint": "sha256:686dd953a61074165bded9d0ff93474a01c8956bd9cdb0edc220571aecc257a1",
+    "changed_at": "2026-12-16T05:39:05.008Z"
   },
   "code_paths": [
     "infra/local",

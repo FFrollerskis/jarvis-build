@@ -4,12 +4,12 @@
     "mode": "report"
   },
   "plans": [
-    { "plan": "HF1", "domain": "autonomy", "version": "v4.0", "status": "ACKNOWLEDGED_NOT_ADOPTED", "decision_ref": "docs/remediation/ADR-001-dokumenthierarki.md" },
-    { "plan": "HF2", "domain": "evolution", "version": "v1.2", "status": "NOT_ADOPTED", "decision_ref": null },
-    { "plan": "HF3", "domain": "multi-tenant-trust", "version": "v1.3", "status": "NOT_ADOPTED", "decision_ref": null },
-    { "plan": "HF4", "domain": "expertise", "version": "v1.2", "status": "NOT_ADOPTED", "decision_ref": null },
-    { "plan": "HF5", "domain": "continuity", "version": "v1.1", "status": "NOT_ADOPTED", "decision_ref": null },
-    { "plan": "HF6", "domain": "continuous-intelligence", "version": "v1.2", "status": "NOT_ADOPTED", "decision_ref": null }
+    { "plan": "HF1", "domain": "autonomy", "version": "v4.0", "status": "ACTIVE", "decision_ref": "D-523" },
+    { "plan": "HF2", "domain": "evolution", "version": "v1.2", "status": "ACTIVE", "decision_ref": "D-523" },
+    { "plan": "HF3", "domain": "multi-tenant-trust", "version": "v1.3", "status": "ACTIVE", "decision_ref": "D-523" },
+    { "plan": "HF4", "domain": "expertise", "version": "v1.2", "status": "ACTIVE", "decision_ref": "D-523" },
+    { "plan": "HF5", "domain": "continuity", "version": "v1.1", "status": "ACTIVE", "decision_ref": "D-523" },
+    { "plan": "HF6", "domain": "continuous-intelligence", "version": "v1.2", "status": "ACTIVE", "decision_ref": "D-523" }
   ],
   "coverage": {
     "workspace_roots": ["apps", "modules", "packages"],
