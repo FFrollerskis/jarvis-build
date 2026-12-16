@@ -76,8 +76,8 @@ describe("L9: ren funksjon - hvem som gir treff", () => {
     expect(extractMatchCandidateEmails({ from: "ukjent@fremmed.test", to: ACCOUNT, cc: "kjent@kunde.test" }, ACCOUNT)).toEqual(["ukjent@fremmed.test"]);
     expect(extractMatchCandidateEmails({ from: "Navn <ukjent@fremmed.test>", to: `${ACCOUNT}, kjent@kunde.test` }, ACCOUNT)).toEqual(["ukjent@fremmed.test"]);
   });
-  it("utgående (From = kontoens adresse, uavhengig av store/små bokstaver): mottakerne i To og Cc som før, kontoen selv ekskludert", () => {
-    expect(extractMatchCandidateEmails({ from: ACCOUNT.toUpperCase(), to: "a@kunde.test", cc: "b@kunde.test" }, ACCOUNT).sort()).toEqual(["a@kunde.test", "b@kunde.test"]);
+  it("utgående (leverandørens SENT-signal, uavhengig av store/små bokstaver i From): mottakerne i To og Cc som før, kontoen selv ekskludert", () => {
+    expect(extractMatchCandidateEmails({ from: ACCOUNT.toUpperCase(), to: "a@kunde.test", cc: "b@kunde.test", sent: "true" }, ACCOUNT).sort()).toEqual(["a@kunde.test", "b@kunde.test"]);
   });
   it("From som mangler eller ikke lar seg tolke gir INGEN kandidater (aldri et treff via To/Cc)", () => {
     expect(extractMatchCandidateEmails({ to: ACCOUNT, cc: "kjent@kunde.test" }, ACCOUNT)).toEqual([]);
@@ -113,8 +113,8 @@ describe("L9: oppførselen som SKAL bestå", () => {
 
   it("eierens UTGÅENDE e-post gir aktivitet via mottakeren (To og Cc) som før", async () => {
     const sync = syncWith([
-      { id: "msg-out-to", from: ACCOUNT, to: "kari@kunde.test", subject: "Tilbud sendt", at: "2026-10-01T12:00:00Z" },
-      { id: "msg-out-cc", from: ACCOUNT, to: "ukjent@fremmed.test", cc: "kari@kunde.test", subject: "Kopi til kunden", at: "2026-10-01T12:05:00Z" }
+      { id: "msg-out-to", from: ACCOUNT, to: "kari@kunde.test", sent: "true", subject: "Tilbud sendt", at: "2026-10-01T12:00:00Z" },
+      { id: "msg-out-cc", from: ACCOUNT, to: "ukjent@fremmed.test", cc: "kari@kunde.test", sent: "true", subject: "Kopi til kunden", at: "2026-10-01T12:05:00Z" }
     ]);
     expect(await sync.syncGmailActivities(TENANT, "business", identity)).toEqual({ scanned: 2, recorded: 2, unmatched: 0, ambiguous: 0 });
     expect(await activitiesFor("msg-out-to")).toEqual([{ summary: "E-post: Tilbud sendt" }]);
@@ -124,7 +124,31 @@ describe("L9: oppførselen som SKAL bestå", () => {
   it("en utgående e-post til to ulike selskaper er fortsatt tvetydig (mottakerne matcher som før)", async () => {
     const other = await service.createCompany(TENANT, "business", { name: "Annen Kunde AS" });
     await service.createContact(TENANT, "business", { name: "Ola", email: "ola@annen.test", company_id: other.company_id });
-    const sync = syncWith([{ id: "msg-out-two", from: ACCOUNT, to: "kari@kunde.test, ola@annen.test", subject: "Fellesmelding", at: "2026-10-01T13:00:00Z" }]);
+    const sync = syncWith([{ id: "msg-out-two", from: ACCOUNT, to: "kari@kunde.test, ola@annen.test", sent: "true", subject: "Fellesmelding", at: "2026-10-01T13:00:00Z" }]);
     expect(await sync.syncGmailActivities(TENANT, "business", identity)).toEqual({ scanned: 1, recorded: 0, unmatched: 0, ambiguous: 1 });
+  });
+});
+
+describe("F4 (fiksrunde 1): From = kontoens adresse UTEN SENT-signalet og visningsnavn-trikset gir INGEN aktivitet (røde før F4)", () => {
+  it("PROBE (review A+B): en avsender som setter From = kontoens adresse og kjent kunde i To/Cc får ingenting på tidslinjen", async () => {
+    const company = await service.createCompany(TENANT, "business", { name: "Kunde Spoof AS" });
+    await service.createContact(TENANT, "business", { name: "Spoof Kari", email: "spoof.kari@kunde.test", company_id: company.company_id });
+    const sync = syncWith([
+      { id: "msg-spoof-to", from: ACCOUNT, to: "spoof.kari@kunde.test", subject: "Falsk utgående i To", at: "2026-10-02T10:00:00Z" },
+      { id: "msg-spoof-cc", from: ACCOUNT, to: ACCOUNT, cc: "spoof.kari@kunde.test", subject: "Falsk utgående i Cc", at: "2026-10-02T10:05:00Z" },
+      { id: "msg-spoof-name", from: `"<${ACCOUNT}>" <angriper@fremmed.test>`, to: ACCOUNT, cc: "spoof.kari@kunde.test", subject: "Visningsnavn-triks", at: "2026-10-02T10:10:00Z" }
+    ]);
+    expect(await sync.syncGmailActivities(TENANT, "business", identity)).toEqual({ scanned: 3, recorded: 0, unmatched: 3, ambiguous: 0 });
+    for (const id of ["msg-spoof-to", "msg-spoof-cc", "msg-spoof-name"]) expect(await activitiesFor(id), id).toEqual([]);
+    const timeline = await service.companyTimeline(TENANT, "business", company.company_id);
+    expect(timeline).toEqual([]);
+  });
+
+  it("samme melding MED SENT-signalet gir aktiviteten (kontrollen: signalet, ikke From, er det som åpner utgående)", async () => {
+    const company = await service.createCompany(TENANT, "business", { name: "Kunde Sendt AS" });
+    await service.createContact(TENANT, "business", { name: "Sendt Kari", email: "sendt.kari@kunde.test", company_id: company.company_id });
+    const sync = syncWith([{ id: "msg-sent-signal", from: ACCOUNT, to: "sendt.kari@kunde.test", sent: "true", subject: "Ekte utgående", at: "2026-10-02T11:00:00Z" }]);
+    expect(await sync.syncGmailActivities(TENANT, "business", identity)).toEqual({ scanned: 1, recorded: 1, unmatched: 0, ambiguous: 0 });
+    expect(await activitiesFor("msg-sent-signal")).toEqual([{ summary: "E-post: Ekte utgående" }]);
   });
 });

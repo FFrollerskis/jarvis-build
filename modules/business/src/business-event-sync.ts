@@ -66,6 +66,8 @@ interface GmailMessage {
   cc?: string;
   subject?: string;
   at?: string;
+  /** `"true"` når leverandøren har merket meldingen som sendt fra kontoen (Gmail-etiketten SENT, satt av transporten). Fraværende/annen verdi = innkommende. */
+  sent?: string;
 }
 
 interface CalendarEvent {
@@ -84,9 +86,55 @@ interface CalendarEvent {
  */
 export function extractEmailAddress(header: string | undefined | null): string | null {
   if (!header) return null;
-  const angleMatch = header.match(/<([^<>]+)>/);
-  const candidate = (angleMatch?.[1] ?? header).trim();
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate) ? candidate.toLowerCase() : null;
+  // WP-SECFIX1 fiksrunde 1 (F4): STRENG og fail-closed. Kontrolltegn (linjeskift, NUL, bidi, nullbredde) gir null.
+  if (/\p{C}/u.test(header)) return null;
+  const trimmed = header.trim();
+  // Anførte visningsnavn fjernes FØR noe annet: en adresse inne i et anført visningsnavn er visningsnavn, ikke avsenderen (`"<konto>" <angriper>`). Uavsluttet anførsel gir null.
+  const withoutQuoted = trimmed.replace(/"(?:[^"\\]|\\.)*"/g, "");
+  if (withoutQuoted.includes('"')) return null;
+  // Flere adresser (komma/semikolon utenfor anførsel) er ikke en enkelt avsender.
+  if (/[,;]/.test(withoutQuoted)) return null;
+  let candidate: string;
+  if (/[<>]/.test(withoutQuoted)) {
+    // Nøyaktig én vinkelparentes-gruppe, forankret i slutten; teksten foran er et uanført visningsnavn som ikke kan inneholde en adresse.
+    const m = withoutQuoted.match(/^([^<>]*)<([^<>]+)>\s*$/);
+    if (m === null || (m[1] ?? "").includes("@")) return null;
+    candidate = (m[2] ?? "").trim();
+  } else {
+    // Bart adressefelt: hele headeren (uten anførte deler) er adressen; en anført rest uten vinkelparentes er ikke en tolkbar adresse.
+    if (withoutQuoted.trim() !== trimmed) return null;
+    candidate = trimmed;
+  }
+  return EMAIL_ADDRESS_SHAPE.test(candidate) ? candidate.toLowerCase() : null;
+}
+
+/** Ren adresseform: nøyaktig én `@`, ingen mellomrom/anførselstegn/parenteser/vinkler/kolon/backslash, og et punktum i domenedelen (ikke først eller sist). */
+const EMAIL_ADDRESS_SHAPE = /^[^\s@<>",;:()[\]\\]+@[^\s@<>",;:()[\]\\.]+(?:\.[^\s@<>",;:()[\]\\.]+)+$/;
+
+/**
+ * Deler et adressefelt (To/Cc) i enkeltadresser: kun komma UTENFOR anførsel og vinkelparenteser deler. Tomme deler droppes. En anført visningsnavn-komma (`"Etternavn, Fornavn" <a@b>`) deler ikke.
+ */
+export function splitAddressList(header: string | undefined | null): string[] {
+  if (!header) return [];
+  const parts: string[] = [];
+  let current = "";
+  let inQuote = false;
+  let inAngle = false;
+  for (let i = 0; i < header.length; i++) {
+    const ch = header[i] as string;
+    if (inQuote) {
+      current += ch;
+      if (ch === "\\" && i + 1 < header.length) { current += header[i + 1] as string; i++; } else if (ch === '"') inQuote = false;
+      continue;
+    }
+    if (ch === '"') { inQuote = true; current += ch; continue; }
+    if (ch === "<") inAngle = true;
+    else if (ch === ">") inAngle = false;
+    if (ch === "," && !inAngle) { parts.push(current); current = ""; continue; }
+    current += ch;
+  }
+  parts.push(current);
+  return parts.map((p) => p.trim()).filter((p) => p.length > 0);
 }
 
 /**
@@ -102,7 +150,7 @@ export function extractCounterpartEmails(
   const addresses = new Set<string>();
   for (const header of [message.from, message.to, message.cc]) {
     if (!header) continue;
-    for (const part of header.split(",")) {
+    for (const part of splitAddressList(header)) {
       const email = extractEmailAddress(part);
       if (email && email !== account) addresses.add(email);
     }
@@ -112,19 +160,25 @@ export function extractCounterpartEmails(
 
 /**
  * WP-SECFIX1 (F3-1, L9): hvem kan gi et KONTAKT-TREFF for en e-post som havner på kundens tidslinje (`business_activities.summary` = emnet, lagret uten rensing)?
- * - INN (From er ikke konto-eierens egen adresse): KUN avsenderen (From). To/Cc kan settes av enhver avsender, så en ukjent avsender med en kjent kontakt i Cc fikk tidligere emnet sitt på kundens tidslinje.
- * - UT (From er konto-eierens egen adresse): mottakerne (To/Cc) som før - eieren har selv valgt dem.
- * - From som mangler eller ikke lar seg tolke gir INGEN kandidater (aldri et treff via To/Cc).
+ * - UT: KUN når leverandøren selv merker meldingen som sendt fra kontoen (`sent === "true"`, avledet av Gmail-etiketten SENT i transporten): mottakerne (To/Cc) som før - eieren har selv valgt dem.
+ *   «Utgående» avgjøres ALDRI av at From er lik kontoens adresse: From er en uautentisert header som enhver avsender kan sette.
+ * - INN (alt annet, også From = kontoens adresse UTEN SENT-signalet): KUN avsenderen (From), og From = kontoen uten signalet gir INGEN treff (fail-closed: behandles som en innkommende melding fra en ukjent avsender).
+ *   To/Cc kan settes av enhver avsender, så en ukjent avsender med en kjent kontakt i Cc fikk tidligere emnet sitt på kundens tidslinje.
+ * - From som mangler eller ikke lar seg tolke (flere adresser, kontrolltegn, ukjent form) gir INGEN kandidater.
+ * RESTRISIKO (dokumentert i runbooken): From er fortsatt IKKE autentisert for innkommende e-post (ingen SPF/DKIM/DMARC brukes); en forfalsket From = en kjent kontakt gir treff. Lesingen av tidslinjen er `untrusted`.
+ * ANTAKELSE `NOT VERIFIED` (dokumentasjonsverter er sperret i byggemiljøet): Gmail setter etiketten SENT på meldinger kontoen selv har sendt og på ingen innkommende melding. Er antakelsen gal, er feilmodusen tapt funksjon
+ * (utgående e-post føres ikke på tidslinjen), aldri svekket sikkerhet.
  */
 export function extractMatchCandidateEmails(
-  message: { from?: string; to?: string; cc?: string },
+  message: { from?: string; to?: string; cc?: string; sent?: string },
   accountEmail: string
 ): string[] {
   const account = accountEmail.trim().toLowerCase();
   const sender = extractEmailAddress(message.from);
   if (sender === null) return [];
-  if (sender !== account) return [sender];
-  return extractCounterpartEmails(message, accountEmail);
+  if (message.sent === "true") return extractCounterpartEmails({ to: message.to, cc: message.cc }, accountEmail).filter((email) => email !== sender);
+  if (sender === account) return [];
+  return [sender];
 }
 
 /**

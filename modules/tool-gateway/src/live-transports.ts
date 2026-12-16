@@ -433,7 +433,7 @@ export class GmailTransport implements ToolTransport {
       const m = await guardedFetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodePathSegment(id, "message_id")}?format=full`, { headers: auth });
       if (!m.ok) { skipped++; continue; }
       const msg = (await m.json()) as {
-        id: string; threadId: string; internalDate?: string;
+        id: string; threadId: string; internalDate?: string; labelIds?: string[];
         payload?: {
           headers?: Array<{ name: string; value: string }>;
           mimeType?: string; body?: { data?: string };
@@ -447,6 +447,9 @@ export class GmailTransport implements ToolTransport {
       messages.push({
         id: msg.id, thread: msg.threadId, from: h("From"), to: h("To"), cc: h("Cc"), subject: h("Subject"),
         at: msg.internalDate ? new Date(Number(msg.internalDate)).toISOString() : h("Date"),
+        // SECFIX1 fiksrunde 1 (F4): «sendt fra kontoen» avgjøres av leverandørens etikett (SENT), aldri av From-headeren (uautentisert). Antakelsen om etikettens semantikk er `NOT VERIFIED` (dokumentasjonsverter sperret i byggemiljøet);
+        // er den gal, er feilmodusen at utgående e-post ikke føres på tidslinjen (tapt funksjon), aldri svekket sikkerhet.
+        sent: String(msg.labelIds?.includes("SENT") ?? false),
         body_text: bodyText,
         attachments: attachments as unknown as JsonValue,
         account: this.accountEmail
