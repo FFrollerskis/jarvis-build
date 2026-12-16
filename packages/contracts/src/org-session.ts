@@ -328,8 +328,11 @@ export const CLIENT_GRANT_DENIAL_REASONS = ["grant_malformed", "grant_not_found"
 export const ClientGrantDenialReasonSchema = z.enum(CLIENT_GRANT_DENIAL_REASONS);
 export type ClientGrantDenialReason = z.infer<typeof ClientGrantDenialReasonSchema>;
 
-/** Interne grunner som klienten aldri får se (org-sesjon fra MC-3 og enhetens tillit fra MC-4a): alle blir `reauthorization_required`. */
-export const INTERNAL_GRANT_DENIAL_REASONS: readonly string[] = Object.freeze([...ORG_SESSION_GRANT_DENIAL_REASONS, ...DEVICE_TRUST_DENIAL_REASONS]);
+/** WP-MC4b: Company Lock-grunnene `verify` kan gi med `JARVIS_MC_COMPANY_LOCK=enforce`. Interne som de over (klienten får `reauthorization_required`). */
+export const COMPANY_LOCK_GRANT_DENIAL_REASONS = ["grant_company_locked", "grant_company_step_up"] as const;
+
+/** Interne grunner som klienten aldri får se (org-sesjon fra MC-3, enhetens tillit fra MC-4a og Company Lock fra MC-4b): alle blir `reauthorization_required`. */
+export const INTERNAL_GRANT_DENIAL_REASONS: readonly string[] = Object.freeze([...ORG_SESSION_GRANT_DENIAL_REASONS, ...DEVICE_TRUST_DENIAL_REASONS, ...COMPANY_LOCK_GRANT_DENIAL_REASONS]);
 
 export function clientSafeGrantReason(reason: string): string {
   return INTERNAL_GRANT_DENIAL_REASONS.includes(reason) ? REAUTHORIZATION_REQUIRED : reason;
@@ -349,7 +352,9 @@ export const ORG_SWITCH_DENIAL_CODES = [
   "target_device_not_enrolled",
   "target_authorization_failed",
   "source_grant_expired",
-  "policy_version_unavailable"
+  "policy_version_unavailable",
+  /** WP-MC4b (kun `JARVIS_MC_COMPANY_LOCK=enforce`): måltenantens tier låser eller nekter switchen (åpen recovery, begrenset enhet, for gammel sesjon). Klienten får `switch_denied`; et krav om ferskt step-up er det eksisterende `step_up_required`. */
+  "company_locked"
 ] as const;
 export type OrgSwitchDenialCode = (typeof ORG_SWITCH_DENIAL_CODES)[number];
 

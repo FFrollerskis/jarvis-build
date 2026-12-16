@@ -111,7 +111,13 @@ export const SessionGrantDenialReasonSchema = z.enum([
   "device_trust_limited",
   "device_trust_revoked",
   "device_posture_missing",
-  "device_posture_stale"
+  "device_posture_stale",
+  /**
+   * WP-MC4b (kun med `JARVIS_MC_COMPANY_LOCK=enforce`): organisasjonens sikkerhetsnivå (`security_tier`) låser sesjonen (inaktivitet, total alder, åpen recovery, begrenset enhet) eller krever ferskt step-up (gammelt bevis, svak styrke, risikosignal).
+   * BEGGE ER INTERNE: klienten får `reauthorization_required` (`clientSafeGrantReason`), aldri hvorfor. En låst sesjon låses kun opp av et nytt enhetsbevis (step-up som i dag).
+   */
+  "grant_company_locked",
+  "grant_company_step_up"
 ]);
 export type SessionGrantDenialReason = z.infer<typeof SessionGrantDenialReasonSchema>;
 
