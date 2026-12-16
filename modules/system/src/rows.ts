@@ -6,6 +6,22 @@ export type Row = Record<string, unknown>;
 
 const TABLE = /^[a-z][a-z0-9_]{0,62}$/;
 
+/** Kolonnen en tabell leses i rekkefølge etter (innsettingsrekkefølge); ukjente tabeller leses uten rekkefølge. */
+const ORDER_COLUMN: Readonly<Record<string, string>> = { audit_events: "audit_id", cost_events: "cost_id", messages: "created_at" };
+
+export interface IsolationReport {
+  /** Tabeller med `tenant_id`-kolonne og RLS PÅ som ble kontrollert som runtime-rollen. */
+  readonly checked: readonly string[];
+  /** Kontrollerte tabeller der minst én av tenantene har rader (admin-visning): bevis for at kontrollen ikke er tom. */
+  readonly populated: readonly string[];
+  /** Brudd: «<tabell>: sett som <tenant> kom rader fra <annen tenant>». Tom liste = isolasjonen holder. */
+  readonly violations: readonly string[];
+  /** Tabeller med `tenant_id` men uten RLS (dokumenterte globale tabeller): ikke vurdert her. */
+  readonly withoutRls: readonly string[];
+  /** RLS-tabeller runtime-rollen ikke har lesetilgang til (kan ikke lekke): ikke vurdert her. */
+  readonly noAccess: readonly string[];
+}
+
 /** Les-hjelpere mot databasen. Admin ser alt (flyten velger tenant); `visibleTo` leser som runtime-rollen under RLS for én tenant. */
 export class Rows {
   readonly #db: SystemDb;
@@ -24,8 +40,64 @@ export class Rows {
       params.push(where.value);
       sql += ` AND ${where.column} = $2`;
     }
+    const order = ORDER_COLUMN[table];
+    if (order !== undefined) sql += ` ORDER BY ${order}`;
     const res = await this.#db.adminPool.query(sql, params);
     return res.rows as Row[];
+  }
+
+  messages(tenantId: string): Promise<Row[]> {
+    return this.of("messages", tenantId);
+  }
+
+  /**
+   * Tenant-probe (A ser aldri B): for HVER tabell med `tenant_id` og RLS PÅ leses alle rader som runtime-rollen (NOSUPERUSER, NOBYPASSRLS) med RLS-konteksten satt til
+   * hver av tenantene; en rad fra en annen tenant er et brudd. Admin-tellingen viser hvilke tabeller som faktisk har data, så en tom kontroll ikke ser grønn ut.
+   */
+  async isolationReport(tenantIds: readonly string[]): Promise<IsolationReport> {
+    const tables = await this.#db.adminPool.query(
+      `SELECT c.relname AS table_name, c.relrowsecurity AS rls
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         JOIN information_schema.columns col ON col.table_schema = n.nspname AND col.table_name = c.relname AND col.column_name = 'tenant_id'
+        WHERE n.nspname = 'public' AND c.relkind = 'r'
+        ORDER BY c.relname`
+    );
+    const checked: string[] = [];
+    const populated: string[] = [];
+    const violations: string[] = [];
+    const withoutRls: string[] = [];
+    const noAccess: string[] = [];
+    for (const row of tables.rows as Array<{ table_name: string; rls: boolean }>) {
+      if (!row.rls) {
+        withoutRls.push(row.table_name);
+        continue;
+      }
+      const count = await this.#db.adminPool.query(`SELECT count(*)::int AS n FROM ${row.table_name} WHERE tenant_id = ANY($1)`, [tenantIds]);
+      let tableChecked = true;
+      for (const tenantId of tenantIds) {
+        let visible: Row[];
+        try {
+          visible = await this.visibleTo(tenantId, row.table_name);
+        } catch (error) {
+          // Runtime-rollen har ingen lesetilgang til tabellen (kun skrive-/tjenestetabeller): ingenting å lese, ingenting å lekke.
+          if ((error as { code?: string }).code === "42501") {
+            tableChecked = false;
+            break;
+          }
+          throw error;
+        }
+        const foreign = visible.filter((r) => r["tenant_id"] !== null && r["tenant_id"] !== tenantId);
+        if (foreign.length > 0) violations.push(`${row.table_name}: sett som ${tenantId} kom ${foreign.length} rader fra ${[...new Set(foreign.map((r) => String(r["tenant_id"])))].join(",")}`);
+      }
+      if (!tableChecked) {
+        noAccess.push(row.table_name);
+        continue;
+      }
+      checked.push(row.table_name);
+      if ((count.rows[0] as { n: number }).n > 0) populated.push(row.table_name);
+    }
+    return { checked, populated, violations, withoutRls, noAccess };
   }
 
   audit(tenantId: string, where?: { column: string; value: unknown }): Promise<Row[]> {

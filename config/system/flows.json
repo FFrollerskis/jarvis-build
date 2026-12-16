@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "flows": [
     { "id": "CH-01", "title": "Enroll enhet, challenge, authorize, /chat «status», rask bane uten modell, svar + trace/audit", "priority": "P1", "profile": "baseline", "flagsOn": [], "fakes": [], "classD": false, "negative": true, "tenantProbe": true, "status": "tested" },
-    { "id": "CH-02", "title": "/chat fritekst, modell-HTTP, svar lagret, cost_events + trace; budsjettgrensen nekter", "priority": "P1", "profile": "baseline", "flagsOn": ["JARVIS_GEMMA_LOCAL_URL", "JARVIS_COST_HARD_LIMIT_ORE"], "fakes": ["M"], "classD": false, "negative": true, "tenantProbe": true, "status": "tested" },
+    { "id": "CH-02", "title": "/chat fritekst, modell-HTTP, svar lagret, cost_events + trace; budsjettgrensen nekter", "priority": "P1", "profile": "baseline", "flagsOn": ["JARVIS_GEMMA_LOCAL_URL"], "fakes": ["M"], "classD": false, "negative": true, "tenantProbe": true, "status": "tested" },
     { "id": "CH-03", "title": "Modellen ber om lese-verktøy, policy, transport-fake, resultat merket untrusted, svar", "priority": "P1", "profile": "baseline", "flagsOn": [], "fakes": ["M", "GM"], "classD": false, "negative": true, "tenantProbe": true, "status": "planned" },
     { "id": "CH-04", "title": "SSE-streaming, avbrudd/avbryt, delvis svar lagret", "priority": "P2", "profile": "baseline", "flagsOn": [], "fakes": ["M"], "classD": false, "negative": true, "tenantProbe": true, "status": "planned" },
     { "id": "CH-05", "title": "Failover: første kandidat gir 500, neste svarer med «Reservemodell brukt»", "priority": "P2", "profile": "baseline", "flagsOn": ["JARVIS_CHAT_CANDIDATES"], "fakes": ["M"], "classD": false, "negative": true, "tenantProbe": true, "status": "planned" },

@@ -83,14 +83,40 @@ export class OwnerDevice {
     return device;
   }
 
+  /** En enhet serveren aldri har sett (ingen billett, ingen registrering): negativ probe mot challenge/authorize. */
+  static unenrolled(input: { baseUrl: string; tenant: TenantSeed; deviceId: string }): OwnerDevice {
+    return new OwnerDevice(input.baseUrl, input.tenant, input.deviceId, generateDeviceKey());
+  }
+
+  /** Samme enhets-id og tenant som en innrullert enhet, men med en annen privatnøkkel: en etterligner som ikke kan signere utfordringen. */
+  static impostorOf(real: OwnerDevice): OwnerDevice {
+    return new OwnerDevice(real.baseUrl, real.tenant, real.deviceId, generateDeviceKey());
+  }
+
   get grantToken(): string | undefined {
     return this.#grant;
   }
 
   /** `/devices/challenge` -> signert utfordring -> `/session/authorize` (kanonisk vei). */
   async authorize(): Promise<string> {
-    this.#grant = await mintGrant(this.baseUrl, { device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: this.tenant.memorySpaceId, channel: "api" }, this.key);
+    // `memory_space` er rommets art («personal»), ikke rad-id-en: tenantens personlige rom slås opp server-side fra tenant + art.
+    this.#grant = await mintGrant(this.baseUrl, { device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: "personal", channel: "api" }, this.key);
     return this.#grant;
+  }
+
+  /**
+   * Negativ probe: samme enhet (samme nøkkel) ber om en grant for en ANNEN tenant/person. Svaret er avslaget (status + tekst), aldri et unntak;
+   * lykkes det mot all forventning, returneres grantet slik at testen kan feile med det.
+   */
+  async tryAuthorizeAs(other: TenantSeed): Promise<{ ok: true; grant: string } | { ok: false; status: number; text: string }> {
+    try {
+      const grant = await mintGrant(this.baseUrl, { device_id: this.deviceId, person_id: other.personId, tenant_id: other.tenantId, memory_space: "personal", channel: "api" }, this.key);
+      return { ok: true, grant };
+    } catch (error) {
+      const match = /^mintGrant_(?:challenge_)?failed:(\d+):([\s\S]*)$/.exec((error as Error).message);
+      if (match === null) throw error;
+      return { ok: false, status: Number(match[1]), text: match[2] ?? "" };
+    }
   }
 
   async get(path: string, headers: Record<string, string> = {}): Promise<HttpResult> {

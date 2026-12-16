@@ -24,20 +24,32 @@ export interface ModelCall {
   readonly host: string | null;
   readonly model: string;
   readonly stream: boolean;
+  /** Forespørselen ber om strukturert svar (`response_format`): i dag kun minneuttrekket. Disse bruker egne steg og egen standard, så en chat-tur aldri spiser et uttrekkssteg. */
+  readonly structured: boolean;
   readonly messages: readonly { readonly role: string; readonly content: unknown }[];
   readonly maxTokens: number | undefined;
 }
 
 const DEFAULT_STEP: ModelStep = { kind: "reply", text: "sys-fake-model-reply" };
+/** Minneuttrekket (strukturert svar) får en tom kandidatliste som standard: gyldig JSON, ingen nye minner, ingen «invalid_response» i loggen. */
+const DEFAULT_STRUCTURED_STEP: ModelStep = { kind: "reply", text: JSON.stringify({ candidates: [] }) };
 
 export class ModelFake {
   readonly calls: ModelCall[] = [];
   #queue: ModelStep[] = [];
   #default: ModelStep = DEFAULT_STEP;
+  #structuredQueue: ModelStep[] = [];
+  #structuredDefault: ModelStep = DEFAULT_STRUCTURED_STEP;
 
-  /** Legger steg i køen; hvert kall bruker neste steg, og når køen er tom brukes standardsvaret. */
+  /** Legger steg i køen for vanlige (ustrukturerte) kall; hvert kall bruker neste steg, og når køen er tom brukes standardsvaret. */
   script(...steps: readonly ModelStep[]): this {
     this.#queue.push(...steps);
+    return this;
+  }
+
+  /** Som `script`, men for kall som ber om strukturert svar (minneuttrekk). */
+  scriptStructured(...steps: readonly ModelStep[]): this {
+    this.#structuredQueue.push(...steps);
     return this;
   }
 
@@ -46,18 +58,30 @@ export class ModelFake {
     return this;
   }
 
+  setStructuredDefault(step: ModelStep): this {
+    this.#structuredDefault = step;
+    return this;
+  }
+
   reset(): void {
     this.calls.length = 0;
     this.#queue = [];
     this.#default = DEFAULT_STEP;
+    this.#structuredQueue = [];
+    this.#structuredDefault = DEFAULT_STRUCTURED_STEP;
   }
 
   get callCount(): number {
     return this.calls.length;
   }
 
-  next(): ModelStep {
-    return this.#queue.shift() ?? this.#default;
+  /** Kall som IKKE ber om strukturert svar (chat-turene): det flytene teller som «modellen ble brukt til samtale». */
+  get chatCalls(): readonly ModelCall[] {
+    return this.calls.filter((call) => !call.structured);
+  }
+
+  next(structured = false): ModelStep {
+    return structured ? (this.#structuredQueue.shift() ?? this.#structuredDefault) : (this.#queue.shift() ?? this.#default);
   }
 }
 
@@ -125,7 +149,7 @@ export function registerModel(world: FakeWorld): ModelFake {
     pathPrefixes: [MODEL_PATH_PREFIX],
     handle(request) {
       if (request.method !== "POST" || !request.path.endsWith("/v1/chat/completions")) return undefined;
-      const body = request.json as { model?: unknown; messages?: unknown; stream?: unknown; max_tokens?: unknown } | undefined;
+      const body = request.json as { model?: unknown; messages?: unknown; stream?: unknown; max_tokens?: unknown; response_format?: unknown } | undefined;
       if (body === undefined || typeof body.model !== "string" || !Array.isArray(body.messages)) {
         return { status: 400, body: JSON.stringify({ error: { message: "sys_fake_model_bad_request", type: "invalid_request_error" } }) };
       }
@@ -136,11 +160,12 @@ export function registerModel(world: FakeWorld): ModelFake {
         host: request.originalHost,
         model: body.model,
         stream: body.stream === true,
+        structured: typeof body.response_format === "object" && body.response_format !== null,
         messages: (body.messages as { role?: unknown; content?: unknown }[]).map((m) => ({ role: String(m.role), content: m.content })),
         maxTokens: typeof body.max_tokens === "number" ? body.max_tokens : undefined
       };
       fake.calls.push(call);
-      return respond(request, call, fake.next());
+      return respond(request, call, fake.next(call.structured));
     }
   };
   world.addVendor(vendor);
