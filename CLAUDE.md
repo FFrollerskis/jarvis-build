@@ -31,7 +31,7 @@ i `docs/input/` fra før). De er adoptert som governing plansett 2026-12-16 (D-5
 D-beslutningene og «Ufravikelige regler» 1-12, over de øvrige docs; konflikter etter HF6 §24.2 og
 [docs/PROGRAM_CONFLICTS.md](docs/PROGRAM_CONFLICTS.md) (ingen stille vinner). Regel 1-12 og ADR-001 §2.1 er UENDRET:
 erstatning av en regel krever fortsatt eierens NAVNGITTE D-beslutning (Q-86 pkt 2). Planenes tekst ligger fortsatt
-utenfor repoet (offentlig/privat-spørsmålet, Q-97).
+utenfor repoet (offentlig/privat-spørsmålet, Q-97 og Q-115 pkt 2).
 
 Beslutningslogg: [docs/DECISIONS_AND_ASSUMPTIONS.md](docs/DECISIONS_AND_ASSUMPTIONS.md) (D-xx = beslutninger, K-xx = kritikkfunn, A-xx = antakelser).
 Åpne spørsmål: [docs/OPEN_QUESTIONS.md](docs/OPEN_QUESTIONS.md) (Q-xx). Nye beslutninger logges alltid der med ID.

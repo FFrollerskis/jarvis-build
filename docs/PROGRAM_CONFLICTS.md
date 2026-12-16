@@ -16,13 +16,13 @@ HF6 §24.2 krever at to regler fra ulike planer som fortsatt kolliderer, føres 
 
 Nivå 1 og 2 i [ADR-001 addendum 1 §7.3](remediation/ADR-001-dokumenthierarki.md) (D-beslutninger og «Ufravikelige regler» 1-12) og ADR-001 §2.1 (strengeste sikkerhetsregel vinner til eieren navngir regelen som viker) gjelder FØR trinnene under og setter ingen plan over seg. Trinnene avgjør bare motstrid mellom planene:
 
-1. Lov, plattformvilkår, kontrakt og tredjeparts rettigheter setter yttergrensen; ingen plan kan oppheve den.
-2. Den mest spesifikke kanoniske domeneeieren (§24.1) går foran en generell formulering i en annen plan.
-3. HF3 går foran for juridisk tenant, kryss-organisasjon, secrets, root og recovery, leverandørens datagrense og konstitusjonell sikkerhet.
-4. HF2 går foran for selvendring, evaluering, release, aktivering av evner og tilbakerulling, og for regler som hindrer at evolusjon utvider sin egen autoritet.
-5. HF1 går foran for eierens autonomi og utførelsesbehandling når handlingen ligger innenfor legitim authority og ikke treffer en mer spesifikk HF3- eller HF2-grense.
-6. HF4, HF5 og HF6 går bare foran i sine egne data- og arbeidsflytdomener og kan ikke gi autoritet til seg selv eller hverandre.
-7. Kolliderer to regler fortsatt: en rad i dette registeret med scope, eier, versjoner, kontrakter og midlertidig degradert oppførsel. Ingen stille vinner.
+1. Det som kommer utenfra (lov, plattformvilkår, kontrakter og tredjeparters rettigheter) er en ytre grense som ingen intern plan kan flytte.
+2. Ved motstrid mellom to planer avgjør den kanoniske eieren av domenet (§24.1): en spesifikk eierregel slår en allmenn omtale i en annen plan.
+3. HF3 avgjør juridisk tenant, kryss-organisasjon, secrets, root og recovery, hva en leverandør får se (datagrensen) og konstitusjonell sikkerhet.
+4. HF2 avgjør selvendring, evaluering, release, aktivering av evner og tilbakerulling, og alt som hindrer at evolusjon gir seg selv mer myndighet.
+5. HF1 avgjør eierens autonomi og behandlingen av utførelse, så lenge handlingen er dekket av legitim myndighet og ingen strengere grense i HF3 eller HF2 gjelder.
+6. HF4, HF5 og HF6 avgjør bare i sine egne data- og arbeidsflytdomener; ingen av dem kan gi myndighet til seg selv eller til hverandre.
+7. Kolliderer to regler likevel, føres en rad i dette registeret med scope, eier, versjoner, kontrakter og en midlertidig, nedgradert oppførsel. Ingen stille vinner.
 
 **Kanonisk eier** i hver rad er domeneeieren etter §24.1: HF1 for produktmål, eierautonomi og UA-fasene; UA/Core under HF1 for runtime, kontekstbygger, verktøy- og connector-transport og observabilitetsgrunnlag; HF3 for juridisk tenant, medlemskap, authority, leverandørens datagrense og sikkerhetsplanet; HF2 for selvforbedring, evaluering, release, selvhelbredelse, Capability Registry og styring og gjenoppretting; HF4 for Empire-UX og gjenbrukbar ekspertintelligens; HF5 for kontinuitet, forpliktelser og påminnelser, samtale- og CRM-integrasjon, kontrollsenter og virkning og arbeidsflate; HF6 for erfaringslæring, øving, lært evidens og benchmark.
 

@@ -7,7 +7,7 @@
 | Fase | Remediering del 1 av 10 (`remediation/01-containment-baseline`) |
 | Funn | JARVIS-058 (styring), JARVIS-059 (påstander vs. kode), JARVIS-100 (dokumentdrift); kryssversjonskonflikter X-01…X-05, X-09, X-21 i auditen |
 | Beslutningslogg | D-363 i [DECISIONS_AND_ASSUMPTIONS.md](../DECISIONS_AND_ASSUMPTIONS.md) |
-| Åpent spørsmål | Q-43 i [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md) (`MISSING_GOVERNING_INPUT`: HF6 / Continuous Intelligence v1.2) |
+| Åpent spørsmål | Q-43 i [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md) (`MISSING_GOVERNING_INPUT`: HF6 / Continuous Intelligence v1.2). **Oppdatert 2026-12-16:** besvart av D-523; se addendum 1 (§7.4, `GOVERNING_INPUT_HELD_EXTERNALLY`) |
 
 ## 1. Kontekst
 
@@ -111,7 +111,7 @@ Konsekvenser:
 
 ## 7. Addendum 1 (2026-12-16): HF1-HF6 adoptert som governing plansett (D-523)
 
-Dette er addendumet §3 lover («når filen leveres, skrives et addendum som registrerer versjon, forgjenger og hva den erstatter»). Det er et TILLEGG: teksten i §1-§6 er uendret bortsett fra to pekerlinjer (én tilføyd i §2.2-raden for v4.0 og én i innledningen til §3). §2.1, §2.3 og §2.4 er urørt, og §2.2 har ellers ingen endring.
+Dette er addendumet §3 lover («når filen leveres, skrives et addendum som registrerer versjon, forgjenger og hva den erstatter»). Det er et TILLEGG: teksten i §1-§6 er uendret bortsett fra tre pekerlinjer (én i raden «Åpent spørsmål» i toppteksten, én tilføyd i §2.2-raden for v4.0 og én i innledningen til §3). §2.1, §2.3 og §2.4 er urørt, og §2.2 har ellers ingen endring.
 
 | Felt | Verdi |
 |---|---|
@@ -176,13 +176,13 @@ Ordet gjelder HF2 til HF6. HF1 v4.0 ligger fra før som en konvertert tekst i `d
 
 Mellom planene løses en konflikt i denne rekkefølgen (§24.1 gir domeneeierne; teksten er parafrasert, ikke sitert):
 
-1. Ekstern lov, plattformvilkår, kontrakt og tredjeparts rettigheter setter yttergrensen; ingen plan kan oppheve den.
-2. Den mest spesifikke kanoniske domeneeieren (§24.1) går foran en generell formulering i en annen plan.
-3. HF3 går foran for juridisk tenant, kryss-organisasjon, secrets, root og recovery, leverandørens datagrense og konstitusjonell sikkerhet.
-4. HF2 går foran for selvendring, evaluering og release, aktivering av evner, tilbakerulling og regler som hindrer at evolusjon utvider sin egen autoritet.
-5. HF1 går foran for eierens autonomi og utførelsesbehandling når handlingen allerede ligger innenfor legitim authority og ikke treffer en mer spesifikk HF3- eller HF2-grense.
-6. HF4, HF5 og HF6 går bare foran i sine egne data- og arbeidsflytdomener og kan aldri gi autoritet til seg selv eller hverandre.
-7. Kolliderer to regler fortsatt, opprettes en `PROGRAM_CONFLICT` med scope, eier, berørte versjoner og kontrakter og midlertidig degradert oppførsel. Ingen stille vinner.
+1. Lov, plattformvilkår, kontrakter og tredjeparters rettigheter utenfra er en ytre grense som ingen intern plan kan flytte.
+2. Ved motstrid mellom to planer avgjør den kanoniske eieren av domenet (§24.1): en spesifikk eierregel går foran en allmenn omtale i en annen plan.
+3. HF3 avgjør juridisk tenant, kryss-organisasjon, secrets, root og recovery, leverandørens datagrense og konstitusjonell sikkerhet.
+4. HF2 avgjør selvendring, evaluering og release, aktivering av evner, tilbakerulling og regler som hindrer at evolusjon utvider sin egen myndighet.
+5. HF1 avgjør eierens autonomi og behandlingen av utførelse, så lenge handlingen er dekket av legitim myndighet og ingen strengere grense i HF3 eller HF2 gjelder.
+6. HF4, HF5 og HF6 avgjør bare i sine egne data- og arbeidsflytdomener, og ingen av dem kan gi myndighet til seg selv eller til hverandre.
+7. Kolliderer to regler likevel, opprettes en `PROGRAM_CONFLICT` med scope, eier, berørte versjoner og kontrakter og midlertidig nedgradert oppførsel. Ingen stille vinner.
 
 Trinnene gjelder KONFLIKTER MELLOM PLANENE. De gjør ingen plan til vinner over nivå 1 og 2 eller over §2.1. Trinn 3 (HF3-forrang) og trinn 5 (HF1-forrang for eierautonomi) er kandidater til å la en regel vike (Q-86 pkt 2): slike konflikter står som `OPEN_OWNER` i registeret med trygg standard, ikke som avgjort (Q-114).
 
@@ -194,7 +194,7 @@ Registeret er [PROGRAM_CONFLICTS.md](../PROGRAM_CONFLICTS.md). En konflikt som i
 * ADR-001 §2.1 (strengeste sikkerhetsregel vinner), §2.3 (interimsreglene) og §2.4 (ordforrådet; §7.4 legger til ett ord).
 * D-41, D-64, D-120, D-150, D-192, D-397, D-406, D-496 og D-497 (vilkår og `HARD_EXTERNAL_BLOCKER`), og D-497 pkt 5: en `PROGRAM_CONFLICT` bygges med trygg standard og logges.
 * `docs/CANONICAL_SPEC.md` og de øvrige arkitekturdokumentene: innholdet er urørt (§5 gjelder videre for CANONICAL_SPEC). Programindeksen (`config/program/`, D-498) er ikke erklært som `CANONICAL_SPEC` (D-PROG-03).
-* `guard.mode` er `report`; å slå på `enforce` er et eget, senere steg (Q-115).
+* `guard.mode` er `report`; å slå på `enforce` er et eget, senere steg som lead avgjør (D-497; Q-115 pkt 1).
 * Q-86 pkt 2 er ÅPEN: ingen regel er navngitt for erstatning.
 * Byggeordren (D-496: bygg alt; D-406: planene én og én som skrevet) er uendret; adopsjonen styrer bare hva som gjelder ved konflikt.
 
@@ -203,4 +203,4 @@ Registeret er [PROGRAM_CONFLICTS.md](../PROGRAM_CONFLICTS.md). En konflikt som i
 * Tekstkontroll: planteksten (HF2 til HF6) ligger ikke i repoet (§7.4; JARVIS-173).
 * Håndhevelse: `enforce` er ikke slått på og indeksen er ikke ført (JARVIS-125 og JARVIS-148); ingen programport er `PASS` (alle 17 er `OPEN`).
 * Kandidater til regelerstatning er åpne i Q-114 og Q-86 pkt 2.
-* Alt er docs og config: ingenting er kjørt på NAS, og ingen kode er endret.
+* Alt er docs og config, pluss én rettet testtittel (`packages/contracts/test/program-index-fix1-rules.test.ts`; ingen kjøretidskode er endret): ingenting er kjørt på NAS.
