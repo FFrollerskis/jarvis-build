@@ -66,3 +66,43 @@ describe("Drive (M2): supportsAllDrives er IKKE utfaset og det er INGEN motstrid
     expect(read(TRANSPORTS)).toContain("function allDrives(");
   });
 });
+
+const CONTACTS = "modules/comms/src/contacts.ts";
+const COMMS_ADAPTER = "modules/comms/src/class-c-adapter.ts";
+
+describe("People (L4/L5): `unstructuredName` er IKKE output-only; begrensningen i navnevisningen er Jarvis' valg (ikke Googles); create sender kun ÉTT navn", () => {
+  it("konstanten for output-only navnefelt har KUN de to feltene Google merker «Output only» (displayName, displayNameLastFirst), og unstructuredName står i en egen konstant", () => {
+    const text = read(CONTACTS);
+    const outputOnly = /const NAME_OUTPUT_ONLY = \[([^\]]*)\]/.exec(text);
+    expect(outputOnly, "NAME_OUTPUT_ONLY finnes").not.toBeNull();
+    expect([...outputOnly![1]!.matchAll(/"([A-Za-z]+)"/g)].map((x) => x[1])).toEqual(["displayName", "displayNameLastFirst"]);
+    const freeForm = /const NAME_FREE_FORM = \[([^\]]*)\]/.exec(text);
+    expect(freeForm, "NAME_FREE_FORM finnes").not.toBeNull();
+    expect([...freeForm![1]!.matchAll(/"([A-Za-z]+)"/g)].map((x) => x[1])).toEqual(["unstructuredName"]);
+  });
+
+  it("kommentaren sier at unstructuredName IKKE er output-only (kilde og lesedato), og ingen linje kaller den output-only uten negasjon", () => {
+    const text = read(CONTACTS);
+    expect(text).toMatch(/`unstructuredName` er IKKE output-only/);
+    expect(text).toContain("https://developers.google.com/people/api/rest/v1/people");
+    expect(text).toContain("2026-12-16");
+    text.split("\n").forEach((line, index) => {
+      if (/unstructuredName/.test(line) && /output[- ]only/i.test(line)) expect(line, `${CONTACTS}:${index + 1}`).toMatch(/IKKE output-only|ikke output-only/);
+    });
+  });
+
+  it("navnevisningen: begrensningen er Jarvis' `viewOf` (ikke Googles `Name`), og valgfri visning av given_name/family_name er markert DEFERRED, i både contacts.ts og kontaktadapteren", () => {
+    for (const file of [CONTACTS, COMMS_ADAPTER]) {
+      const text = read(file);
+      expect(text, file).toMatch(/Jarvis'? `?viewOf`?|begrensning i Jarvis/);
+      expect(text, file).toMatch(/DEFERRED/);
+      expect(text, file).not.toMatch(/Google (viser|gir) (kun|bare) (det )?beregnede visningsnavn/i);
+    }
+  });
+
+  it("create sender kun ett navn: singleton-regelen (flere verdier i names gir 400) er dokumentert ved personBody, og update er uendret med forbeholdet NOT VERIFIED", () => {
+    const text = read(CONTACTS);
+    expect(text).toMatch(/singleton[^\n]*(biographies|names)/i);
+    expect(text).toMatch(/NOT VERIFIED[^\n]*(flere navn|mer enn ett navn)/);
+  });
+});
