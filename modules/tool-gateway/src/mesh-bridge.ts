@@ -411,7 +411,7 @@ export function describeTaintNote(reasons: ReadonlyArray<string>): { taint_note:
   const sources = new Set<string>();
   for (const reason of reasons) {
     if (reason.startsWith("untrusted_output:")) {
-      const tool = reason.slice("untrusted_output:".length);
+      const tool = reason.replace(/^untrusted_output:/, "");
       if (TOOL_ID_SHAPE.test(tool)) sources.add(tool);
     } else if (reason === "untrusted_input:voice") sources.add("taletranskripsjon");
   }

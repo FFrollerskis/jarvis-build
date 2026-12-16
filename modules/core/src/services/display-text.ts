@@ -91,8 +91,30 @@ function strictRound(input: string): string {
   return neutralizeEntities(stripped).replace(MARK_RUN, "$1").replace(LEADING_MARK, "$1").replace(/\s+/g, " ").trim();
 }
 
+/**
+ * WP-SECFIX1 fiksrunde 1 (F11): på et kort skal redigeringen aldri skjule EFFEKTEN (hvor handlingen går, og hva som står rundt hemmeligheten).
+ *  - En nettadresse der skanneren finner en hemmelighet beholder skjema og vert og får resten byttet mot `/REDACTED` (påloggingsdelen før `@` er borte): `https://<vert>/REDACTED`.
+ *  - Et PEM-hode for en privat nøkkel UTEN slutt redigerer hodet og de påfølgende rene base64-linjene, ikke resten av feltet (skanneren redigerer ellers alt til slutten av inndata). Et komplett blokk (med slutt) redigeres som helhet av skanneren.
+ */
+const URL_TOKEN = /[a-z][a-z0-9+.-]{1,20}:\/\/[^\s"'<>`]+/gi;
+const URL_SCHEME_HOST = /^([a-z][a-z0-9+.-]*):\/\/(?:[^/?#@]*@)?([^/?#]+)/i;
+function keepUrlHosts(text: string): string {
+  return text.replace(URL_TOKEN, (token) => {
+    if (scanForSecrets(token).findings.length === 0) return token;
+    const match = URL_SCHEME_HOST.exec(token);
+    return match ? `${match[1]}://${match[2]}/REDACTED` : token;
+  });
+}
+// Linjeskift er allerede blitt til mellomrom når dette kjøres (`visibleOnly`), så nøkkellinjene skilles av blanke.
+const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:\s+[A-Za-z0-9+/=]{16,}(?=\s|$))*/g;
+const PEM_END = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
+function neutralizeUnterminatedPem(text: string): string {
+  return text.replace(PEM_BEGIN, (match, offset: number) => (PEM_END.test(text.slice(offset + match.length)) ? match : "REDACTED"));
+}
+const redactForCard = (text: string): string => redact(neutralizeUnterminatedPem(keepUrlHosts(text)));
+
 function parameterRound(input: string): string {
-  return neutralizeEntities(redact(visibleOnly(input, false)).replace(LINK_MARKUP, " ")).replace(/\s+/g, " ").trim();
+  return neutralizeEntities(redactForCard(visibleOnly(input, false)).replace(LINK_MARKUP, " ")).replace(/\s+/g, " ").trim();
 }
 
 function toFixpoint(raw: string, max: number, round: (text: string) => string): string {
