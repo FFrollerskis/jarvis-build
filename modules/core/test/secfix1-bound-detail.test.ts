@@ -131,3 +131,38 @@ describe("summarizeCall: det lagrede sammendraget (dashbordet) skjuler aldri et 
     expect(summary).toMatchObject({ tool: "slack.notify", recipient: "#ops", target: null, amount: null, taint_reasons: ["owner_action_tier"], display: "Beløp 100 kr" });
   });
 });
+
+describe("F15: hull som reviewerne fant med mutanter", () => {
+  const detailOf = (parameters: Record<string, JsonValue>): string => {
+    const res = describeBoundCall(parameters);
+    if (!res.ok) throw new Error(`avvist: ${res.reason}`);
+    return res.detail;
+  };
+
+  it("null vises som teksten null (aldri som en tom verdi)", () => {
+    expect(detailOf({ note: null })).toBe("note: null");
+    expect(detailOf({ obj: { inner: null } })).toBe("obj: {inner: null}");
+  });
+
+  it("et nøstet objekt viser ALLE nøklene, sortert", () => {
+    expect(detailOf({ obj: { c: 3, a: 1, d: 4, b: 2 } })).toBe("obj: {a: 1, b: 2, c: 3, d: 4}");
+  });
+
+  it("en lang nøkkel kuttes til 80 tegn, både øverst og nøstet (nøkkelen kan ikke fylle kortet)", () => {
+    const longKey = "k".repeat(300);
+    const top = detailOf({ [longKey]: "v" });
+    expect(top.length).toBeLessThan(120);
+    expect(top).not.toContain("k".repeat(100));
+    const nested = detailOf({ outer: { [longKey]: "v" } });
+    expect(nested.length).toBeLessThan(140);
+    expect(nested).not.toContain("k".repeat(100));
+  });
+
+  it("en liste som er lengre enn 3000 tegn vises i sin helhet (ingen stille avkorting), så lenge totalen er innenfor taket", () => {
+    const items = Array.from({ length: 45 }, (_, i) => `punkt-${String(i).padStart(2, "0")}-${"x".repeat(60)}`);
+    const text = detailOf({ items });
+    expect(text.length).toBeGreaterThan(3000);
+    expect(text.length).toBeLessThanOrEqual(BOUND_DETAIL_MAX_CHARS);
+    for (const item of items) expect(text).toContain(item);
+  });
+});

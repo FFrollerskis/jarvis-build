@@ -118,6 +118,24 @@ describe("L3 b: mottakeren må allerede stå på saken", () => {
     expect(m.sent).toHaveLength(1);
   }, 60_000);
 
+  it("F15: mottakeren sammenlignes uten hensyn til store/små bokstaver fra begge sider, og den TRIMMEDE adressen er den som sendes", async () => {
+    const m = mailbox();
+    const t = build(m.transport);
+    const ticket = await ticketWithContact(t, "kunde.liten@example.test");
+    const res = await t.emailService.reply(TENANT, "business", identity, ticket.ticket_id, input("  Kunde.Liten@Example.TEST  ", uniq("k")));
+    expect(res.sent).toBe(true);
+    expect(m.sent).toEqual([expect.objectContaining({ to: "Kunde.Liten@Example.TEST" })]);
+  }, 60_000);
+
+  it("F15: en kontaktadresse lagret i uegnet form (flere adresser) gir ALDRI treff, selv om mottakeren er identisk med den", async () => {
+    const m = mailbox();
+    const t = build(m.transport);
+    const multi = `${CUSTOMER}, tredje@example.test`;
+    const ticket = await ticketWithContact(t, multi);
+    await expect(t.emailService.reply(TENANT, "business", identity, ticket.ticket_id, input(multi, uniq("k")))).rejects.toThrow("support_reply_recipient_not_on_ticket");
+    expect(m.sent).toEqual([]);
+  }, 60_000);
+
   it("motparten i kildetråden (avsenderen som ble registrert ved innlesing) er tillatt - også uten kontakt", async () => {
     const m = mailbox([{ id: "m-1", thread: "th-1", from: "Ukjent <ukjent@example.test>", to: INBOX, subject: "Hjelp" }]);
     const t = build(m.transport);

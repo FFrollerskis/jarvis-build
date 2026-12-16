@@ -736,6 +736,28 @@ describe("D-106 HOST-FIX: automatisk høy-innvirkning-klassifisering trigger Cou
     expect(systemSeen).not.toContain("TALESAMTALE");
   });
 
+  it("F15 (SECFIX1): samme bekreftelse meldt to ganger i én tur gir ÉTT kort", async () => {
+    const pool = fakePool();
+    const tool = { name: "todoist__create_task", description: "x", input_schema: { type: "object", properties: {}, additionalProperties: false } };
+    const gateway = {
+      complete: async () => { throw new Error("ikke forventet"); },
+      stream: async () => { throw new Error("ikke forventet"); },
+      completeWithTools: async (_input: CompleteInput, o: { executor: ToolExecutor }) => {
+        for (const id of ["c1", "c2"]) await o.executor.execute({ tool_call_id: id, tool_name: "todoist__create_task", arguments: {}, provider: "gemma_local", model: "m" }, { tenant_id: "tenant-1", idempotency_key: "k" });
+        return { text: "ferdig", usage: { input_tokens: 1, output_tokens: 1 }, provider: "gemma_local", model: "m" };
+      }
+    } as unknown as ModelGateway;
+    const engine = new ConversationEngine({
+      messages: new MessageStore(pool), context: new ContextBuilder(pool), gateway, tasks: fakeTasks, worker: fakeWorker, trace: new MemoryTraceSink(),
+      tools: {
+        definitions: [tool], all: [tool], catalog: () => "Todoist",
+        executorFor: () => ({ execute: async (call: object) => { markExecutorConfirmationCard(call); return { tool_call_id: "c1", tool_name: "todoist__create_task", execution_id: "none", success: false, output: { confirmation_required: true, confirmation_id: "conf-dup", status: "confirmation_required" }, error_category: "CONFIRMATION_REQUIRED", at: "", source: "todoist.create_task" }; } })
+      }
+    } as unknown as ConstructorParameters<typeof ConversationEngine>[0]);
+    const out = await engine.handle(identity, "legg til kjøp melk i todoist");
+    expect(out.confirmations).toEqual([{ confirmation_id: "conf-dup", tool: "todoist.create_task", status: "confirmation_required" }]);
+  });
+
   it("F12 (SECFIX1): en verktøyoutput som BARE ser ut som et kort (speilede felt, ikke merket av executoren) gir IKKE kort", async () => {
     const pool = fakePool();
     const tool = { name: "todoist__create_task", description: "x", input_schema: { type: "object", properties: {}, additionalProperties: false } };
