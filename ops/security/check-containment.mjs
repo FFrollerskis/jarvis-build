@@ -239,6 +239,11 @@ export const SYSTEM_PRELOAD_FILE = "modules/system/src/preload/sys-preload.mjs";
  * references on purpose). Exact paths only: a new file that names the harness anywhere else on the surface is a violation.
  */
 export const HARNESS_AWARE_FILES = [SYSTEM_PRELOAD_FILE, "ops/security/check-containment.mjs", "ops/security/test/check-containment.test.mjs"];
+/**
+ * Root/program configuration that MAY name the harness package by path (lint override, vitest include/exclude of its tests, the program-index
+ * component for the harness) without wiring it into anything. Exact paths; these files are still checked for a NODE_OPTIONS preload.
+ */
+export const HARNESS_CONFIG_FILES = ["eslint.config.mjs", "vitest.config.ts", "vitest.system.config.ts", "config/program/components/sys.flows.json"];
 /** The harness is named by its preload, its package, its directory, or a relative sibling path from another package (`../../system/src/...`). */
 const HARNESS_REFERENCE = /sys-preload|@jarvis\/system|modules\/system(?![\w-])|(?<![\w.-])(?:\.\.\/)+system\/(?:src|test)\//;
 /**
@@ -274,7 +279,7 @@ export function checkSystemHarness(files) {
   for (const [label, raw] of Object.entries(files)) {
     if (HARNESS_AWARE_FILES.includes(label)) continue;
     const text = joinContinuations(label, raw);
-    if (HARNESS_REFERENCE.test(text)) {
+    if (!HARNESS_CONFIG_FILES.includes(label) && HARNESS_REFERENCE.test(text)) {
       violations.push(`${label}: references the SYS1a system harness/preload (test-only - it must never be wired into compose, Dockerfiles, start scripts or production sources)`);
     }
     if (NODE_PRELOAD_FLAG.test(text)) {
@@ -289,56 +294,40 @@ export function checkSystemHarness(files) {
   return violations;
 }
 
-const SURFACE_SKIP_DIRS = new Set(["node_modules", "dist", ".next", ".turbo", ".git"]);
+/** Build output and caches only: nothing hand-written lives here. */
+const SURFACE_SKIP_DIRS = new Set(["node_modules", "dist", ".next", ".turbo", ".git", ".pnpm-store", "coverage"]);
+/**
+ * The whole exempt list (repo-relative directory prefixes): the documentation (it describes the harness by name), the harness package itself, and
+ * nested worktree checkouts (a second copy of the repo, not part of this tree). Everything else is scanned: a new directory, root file or file type
+ * is on the surface from the day it is added, with no list to remember to extend.
+ */
+const SURFACE_EXEMPT_PREFIXES = ["docs/", "modules/system/", ".claude/worktrees/"];
+/** Binary assets and lockfiles: no text a start command or preload flag can hide in. */
 const BINARY_FILE = /\.(?:png|jpe?g|gif|ico|webp|woff2?|ttf|otf|eot|pdf|zip|gz|tgz|tar|bin|wasm|mp3|mp4|wav)$/i;
 const LOCKFILE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/;
-/** Sources in any module flavour: ts, tsx, mts, cts, js, jsx, mjs, cjs. */
-const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
-/** Scripts and configuration that can start or wire a process: shell, PowerShell, YAML/JSON, units, Dockerfiles, Makefiles, crontabs. */
-const START_FILE = /\.(?:sh|bash|zsh|ps1|ya?ml|json|env|service|timer|conf|toml)$|(?:^|\/)(?:Dockerfile[^/]*|[^/]*\.Dockerfile|Makefile|crontab[^/]*)$/;
-/** Files at the repository root that can start or wire a process (compose, Dockerfiles, package.json, Makefile, `.env.example`). */
-const ROOT_FILE = /^(?:package\.json|docker-compose[^/]*\.ya?ml|compose[^/]*\.ya?ml|Dockerfile[^/]*|[^/]*\.Dockerfile|Makefile|\.env\.example)$/;
 
 const isTextFile = (rel) => !BINARY_FILE.test(rel) && !LOCKFILE.test(rel);
-const isCodeOrStartFile = (rel) => SOURCE_FILE.test(rel) || START_FILE.test(rel);
 
-function collectFiles(repoRoot, out, dir, accept) {
-  if (!existsSync(join(repoRoot, dir))) return;
-  for (const entry of readdirSync(join(repoRoot, dir), { withFileTypes: true })) {
+function collectFiles(repoRoot, out, dir) {
+  const abs = dir === "" ? repoRoot : join(repoRoot, dir);
+  for (const entry of readdirSync(abs, { withFileTypes: true })) {
     if (SURFACE_SKIP_DIRS.has(entry.name)) continue;
-    const rel = `${dir}/${entry.name}`;
-    if (entry.isDirectory()) collectFiles(repoRoot, out, rel, accept);
-    else if (entry.isFile() && accept(rel)) out[rel] = readFileSync(join(repoRoot, rel), "utf8");
+    const rel = dir === "" ? entry.name : `${dir}/${entry.name}`;
+    if (SURFACE_EXEMPT_PREFIXES.some((prefix) => `${rel}/`.startsWith(prefix))) continue;
+    if (entry.isDirectory()) collectFiles(repoRoot, out, rel);
+    else if (entry.isFile() && isTextFile(rel)) out[rel] = readFileSync(join(repoRoot, rel), "utf8");
   }
 }
 
 /**
- * The production surface the harness must never be wired into (label -> text): per package (`apps/*, packages/*, modules/*` except `modules/system`)
- * the sources under `src/`, everything under `scripts/` and `bin/`, and `package.json`; all of `infra/`; the code and start files under `ops/` and
- * `.github/`; everything under a root `scripts/`; and the root compose/Dockerfile/package.json/Makefile/.env.example files. The preload file itself is
+ * The production surface the harness must never be wired into (label -> text): EVERY text file in the tree except the short exempt list above
+ * (`docs/`, `modules/system/`, nested worktrees, build output, binaries, lockfiles). That covers per-package Dockerfiles and root files, `.npmrc`,
+ * `.devcontainer/`, `.husky/`, `docker/`, `deploy/`, `tools/`, `config/`, and the md/py/toml/ini files under `ops/`. The preload file itself is
  * read separately so the rule can require its header.
  */
 export function harnessSurface(repoRoot) {
   const out = {};
-  for (const group of ["apps", "packages", "modules"]) {
-    if (!existsSync(join(repoRoot, group))) continue;
-    for (const pkg of readdirSync(join(repoRoot, group), { withFileTypes: true })) {
-      if (!pkg.isDirectory() || (group === "modules" && pkg.name === "system")) continue;
-      const pkgDir = `${group}/${pkg.name}`;
-      collectFiles(repoRoot, out, `${pkgDir}/src`, (rel) => SOURCE_FILE.test(rel));
-      collectFiles(repoRoot, out, `${pkgDir}/scripts`, isTextFile);
-      collectFiles(repoRoot, out, `${pkgDir}/bin`, isTextFile);
-      const manifest = `${pkgDir}/package.json`;
-      if (existsSync(join(repoRoot, manifest))) out[manifest] = readFileSync(join(repoRoot, manifest), "utf8");
-    }
-  }
-  collectFiles(repoRoot, out, "infra", isTextFile);
-  collectFiles(repoRoot, out, "ops", isCodeOrStartFile);
-  collectFiles(repoRoot, out, ".github", isCodeOrStartFile);
-  collectFiles(repoRoot, out, "scripts", isTextFile);
-  for (const entry of readdirSync(repoRoot, { withFileTypes: true })) {
-    if (entry.isFile() && ROOT_FILE.test(entry.name)) out[entry.name] = readFileSync(join(repoRoot, entry.name), "utf8");
-  }
+  collectFiles(repoRoot, out, "");
   if (existsSync(join(repoRoot, SYSTEM_PRELOAD_FILE))) out[SYSTEM_PRELOAD_FILE] = readFileSync(join(repoRoot, SYSTEM_PRELOAD_FILE), "utf8");
   return out;
 }

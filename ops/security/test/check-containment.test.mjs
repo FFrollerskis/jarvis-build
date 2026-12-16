@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   HARNESS_AWARE_FILES,
+  HARNESS_CONFIG_FILES,
   SYSTEM_PRELOAD_FILE,
   checkCompose,
   checkDockerfile,
@@ -254,7 +255,29 @@ describe("SYS1a: hver flate i produksjonen skannes (plantet referanse per flate)
     "scripts/start.sh": `#!/bin/sh\nnode --import ${REF} main.ts\n`,
     "docker-compose.override.yml": `services:\n  api:\n    command: node --import ./${REF} main.ts\n`,
     "Dockerfile": `FROM node:22\nCOPY modules/system /app\n`,
-    "Makefile": `start:\n\tnode --import ${REF} main.ts\n`
+    "Makefile": `start:\n\tnode --import ${REF} main.ts\n`,
+    // F4: flaten er hele treet; hver av disse falt utenfor den gamle per-mappe-listen.
+    "apps/api/Dockerfile": `FROM node:22\nENV NODE_OPTIONS="--import ./${REF}"\n`,
+    "apps/voice-gateway/Dockerfile": `CMD ["node","--import","./${REF}","x"]\n`,
+    "apps/web/next.config.mjs": `import "../../${REF}";\n`,
+    "apps/api/entry.mjs": 'import "../../modules/system/src/index.ts";\n',
+    "packages/x/index.ts": 'import "../../modules/system/src/index.ts";\n',
+    "modules/foo/tsup.config.ts": 'import "../system/src/preload/sys-preload.mjs";\n',
+    ".npmrc": `node-options=--import ./${REF}\n`,
+    ".devcontainer/devcontainer.json": `{"containerEnv":{"X":"${REF}"}}\n`,
+    ".husky/pre-push": `node ${REF}\n`,
+    "docker/api.Dockerfile": `COPY ${REF} /app\n`,
+    "deploy/run.sh": `node --import ./${REF} x\n`,
+    "tools/run.mjs": 'import "../modules/system/src/index.ts";\n',
+    "config/run.json": `{"preload":"${REF}"}\n`,
+    "ops/run.md": `node --import ${REF}\n`,
+    "ops/run.py": `os.system("node --import ${REF} x")\n`,
+    "ops/nas/start.toml": `[service]\nexec = "node --import ${REF} main.ts"\n`,
+    "newtop/anything.txt": `run ${REF}\n`,
+    "apps/api/src/notes.md": `se ${REF}\n`,
+    "modules/x/test/a.test.ts": 'import { System } from "@jarvis/system";\n',
+    "docs-not/readme.md": `se ${REF}\n`,
+    "modules/system-extra/src/a.ts": `import "${REF}";\n`
   };
 
   for (const [rel, text] of Object.entries(SURFACES)) {
@@ -268,16 +291,16 @@ describe("SYS1a: hver flate i produksjonen skannes (plantet referanse per flate)
     });
   }
 
-  it("flater som ikke er produksjon eller ikke er kode skannes ikke: harnessen selv, node_modules, dokumentasjon, markdown og pakketester", () => {
+  it("den korte unntakslisten: harnessen selv, node_modules, docs/, nøstede worktrees, byggeutdata, binærfiler og låsfiler", () => {
     const planted = {
       "modules/system/src/index.ts": 'export const x = "@jarvis/system";\n',
       "modules/system/scripts/run.sh": `node --import ${REF}\n`,
       "modules/x/node_modules/y/src/z.ts": 'import "@jarvis/system";\n',
-      "apps/api/src/notes.md": `se ${REF}\n`,
-      "ops/nas/README.md": `se ${REF}\n`,
-      "ops/nas/notes.draft": `se ${REF}\n`,
       "docs/runbooks/SYSTEM_FLOWS.md": `se ${REF}\n`,
-      "modules/x/test/a.test.ts": 'import { System } from "@jarvis/system";\n',
+      "docs/deep/er/ned/x.yml": `se ${REF}\n`,
+      ".claude/worktrees/other/apps/api/src/a.ts": `import "${REF}";\n`,
+      "apps/api/dist/main.js": `import "${REF}";\n`,
+      "apps/web/.next/server.js": `import "${REF}";\n`,
       "infra/local/logo.png": `binary ${REF}`,
       "infra/job-runner/package-lock.json": `{ "x": "${REF}" }\n`,
       "infra/job-runner/node_modules/x/index.js": `export const p = "${REF}";\n`,
@@ -294,6 +317,16 @@ describe("SYS1a: hver flate i produksjonen skannes (plantet referanse per flate)
     expect(HARNESS_AWARE_FILES).toEqual([SYSTEM_PRELOAD_FILE, "ops/security/check-containment.mjs", "ops/security/test/check-containment.test.mjs"]);
   });
 
+  it("konfigurasjonsfilene som får nevne harnessen er en eksakt liste, og de får likevel ikke laste en preload", () => {
+    expect(HARNESS_CONFIG_FILES).toEqual(["eslint.config.mjs", "vitest.config.ts", "vitest.system.config.ts", "config/program/components/sys.flows.json"]);
+    const named = Object.fromEntries(HARNESS_CONFIG_FILES.map((rel) => [rel, `exclude: ["modules/system/test/flows/**"]\n`]));
+    expect(violationsFor(named)).toEqual([]);
+    const preload = violationsFor({ "vitest.config.ts": "NODE_OPTIONS=--import ./x.mjs\n" });
+    expect(preload.length).toBeGreaterThan(0);
+    const sibling = violationsFor({ "vitest.other.config.ts": `exclude: ["modules/system/test/flows/**"]\n`, "config/program/components/other.json": `{"p":"modules/system"}\n` });
+    expect(sibling.map((v) => v.split(":")[0]).sort()).toEqual(["config/program/components/other.json", "vitest.other.config.ts"]);
+  });
+
   it("den ekte produksjonsflaten er stor og inneholder en representant for hver flate (en flate som faller ut feiler her)", () => {
     const keys = Object.keys(harnessSurface(ROOT));
     expect(keys.length).toBeGreaterThan(1000);
@@ -307,6 +340,10 @@ describe("SYS1a: hver flate i produksjonen skannes (plantet referanse per flate)
       "ops/security/check-containment.mjs",
       "ops/nas/test",
       ".github/workflows/ci.yml",
+      "config/program",
+      "eslint.config.mjs",
+      "tsconfig.base.json",
+      "ops/claude-worker/README.md",
       "apps/api/package.json",
       "apps/api/src/main.ts",
       "apps/api/scripts",
