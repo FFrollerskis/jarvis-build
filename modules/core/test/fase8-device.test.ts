@@ -20,7 +20,7 @@ let appPool: pg.Pool;
 let devices: DeviceService;
 
 const identity: IdentityContext = {
-  person_id: "person-tobias", tenant_id: "tenant-a", memory_space_id: "personal",
+  person_id: "person-owner", tenant_id: "tenant-a", memory_space_id: "personal",
   session_id: "sess-f8", device_id: "dev-pc", channel: "web", auth_strength: "active"
 };
 
@@ -52,10 +52,10 @@ beforeAll(async () => {
   await adminPool.query("CREATE ROLE jarvis_test LOGIN PASSWORD 'pw2'");
   await adminPool.query("GRANT jarvis_app TO jarvis_test");
   await adminPool.query(`
-    INSERT INTO tenants (tenant_id, name, kind) VALUES ('tenant-a','Tobias','person'), ('tenant-b','B','business');
-    INSERT INTO people (person_id, display_name) VALUES ('person-tobias','Tobias');
-    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-tobias','tenant-a'), ('person-tobias','tenant-b');
-    INSERT INTO devices (device_id, tenant_id, person_id, kind) VALUES ('dev-pc','tenant-a','person-tobias','pc');
+    INSERT INTO tenants (tenant_id, name, kind) VALUES ('tenant-a','Eier','person'), ('tenant-b','B','business');
+    INSERT INTO people (person_id, display_name) VALUES ('person-owner','Eier');
+    INSERT INTO person_tenants (person_id, tenant_id) VALUES ('person-owner','tenant-a'), ('person-owner','tenant-b');
+    INSERT INTO devices (device_id, tenant_id, person_id, kind) VALUES ('dev-pc','tenant-a','person-owner','pc');
   `);
   appPool = createPool({ host: "127.0.0.1", port: PORT, database: "jarvis_test", user: "jarvis_test", password: "pw2" });
   devices = new DeviceService(appPool);
@@ -118,8 +118,8 @@ describe("Enhetsidentitet: registrering + DB-basert godkjenningsverifisering", (
 describe("Kanalkontinuitet + push-adapter", () => {
   it("mobil-kanalen gjenopptar samme sesjon som web", async () => {
     const sessions = new SessionService(appPool);
-    const web = await sessions.resumeOrCreate({ tenant_id: "tenant-a", person_id: "person-tobias", device_id: "dev-pc" }, "web");
-    const mobile = await sessions.resumeOrCreate({ tenant_id: "tenant-a", person_id: "person-tobias", device_id: "watch-owner" }, "mobile");
+    const web = await sessions.resumeOrCreate({ tenant_id: "tenant-a", person_id: "person-owner", device_id: "dev-pc" }, "web");
+    const mobile = await sessions.resumeOrCreate({ tenant_id: "tenant-a", person_id: "person-owner", device_id: "watch-owner" }, "mobile");
     expect(mobile.session_id).toBe(web.session_id);
     expect(mobile.resumed).toBe(true);
   });
