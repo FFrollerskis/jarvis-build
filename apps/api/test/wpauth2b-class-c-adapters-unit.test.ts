@@ -959,6 +959,15 @@ describe("comms.edit_message (kun eksistens og leverandørens bekreftelse kan ob
     expect((await exec("comms.edit_message", P, { check_message_target: [target(), timeout] }, SENT)).reason).toBe("postcondition_unverified:readback_failed");
   });
 
+  it("B-M15 (fiksrunde 2): i `observe` med meldingen borte BÅDE før og etter og leverandøren som melder «sendt» er verdiktet aldri `verified` (forventningen `message.exists` er det som feller det, siden diffen før/etter er tom); utfallet endres likevel aldri", async () => {
+    const r = await exec("comms.edit_message", P, { check_message_target: [gone, gone] }, SENT, "observe");
+    expect(r.block).toBeNull();
+    expect(r.reason).toBeNull();
+    expect(r.audit["mode"]).toBe("observe");
+    expect(r.audit["verdict"]).not.toBe("verified");
+    expect(r.audit["would_block"]).toEqual(expect.arrayContaining(["preflight:preflight_invalid:message_not_found"]));
+  });
+
   it("preflight: meldingen må finnes (message_not_found), ulesbar mål blokkerer; et policyavslag er KUN en advarsel (trakten er autoriteten)", async () => {
     expect((await exec("comms.edit_message", P, { check_message_target: [gone] }, SENT)).block).toBe("class_c_preflight_invalid:message_not_found");
     expect((await exec("comms.edit_message", P, { check_message_target: [timeout] }, SENT)).block).toBe("class_c_preflight_failed:target:timeout");
@@ -1123,6 +1132,17 @@ describe("github.comment_on_issue (teksten kan aldri leses tilbake, kun avtrykk)
     const forRepo = (url: string) => exec("github.comment_on_issue", { ...P, repo: "owner/kite" }, { get_issue_comment: [comment({ html_url: url })] }, { external_id: "9001", data: { id: "9001", html_url: url } });
     expect((await forRepo(`https://github.com/owner/${KELVIN}ite/issues/7#issuecomment-9001`)).audit["after"].context.html_url).toBeNull();
     expect((await forRepo("https://github.com/owner/kite/issues/7#issuecomment-9001")).audit["after"].context.html_url).toBe("https://github.com/owner/kite/issues/7#issuecomment-9001");
+  });
+
+  it("A-LOW-2 (fiksrunde 2): en vert som bare LIGNER github.com (punktum byttet ut med et annet tegn) godtas ikke: `html_url` utelates fra bevis og rollback-notat (kontroll: den ekte verten tas med)", async () => {
+    const run = (url: string) => exec("github.comment_on_issue", P, { get_issue_comment: [comment({ html_url: url })] }, { external_id: "9001", data: { id: "9001", html_url: url } });
+    for (const lookalike of ["https://githubXcom/owner/repo/issues/7#issuecomment-9001", "https://github-com/owner/repo/issues/7#issuecomment-9001", "https://github_com/owner/repo/pull/7#issuecomment-9001", "https://github/com/owner/repo/issues/7#issuecomment-9001"]) {
+      const r = await run(lookalike);
+      expect(r.audit["after"].context.html_url, lookalike).toBeNull();
+      expect(JSON.stringify(r.audit), lookalike).not.toContain(lookalike.slice(8, 18));
+      expect(r.audit["rollback"], lookalike).toMatchObject({ complete: true });
+    }
+    expect((await run(OWN)).audit["after"].context.html_url).toBe(OWN);
   });
 
   it("F-4: rollback-notatet tar med lenken bare når hele notatet fortsatt er under sladdegrensen (200 tegn); ellers utelates lenken og anvisningen står uavkortet (planen er komplett), og en lenke over 200 tegn utelates også fra beviset i stedet for å bli avkortet", async () => {
@@ -1460,10 +1480,10 @@ describe("drive.untrash og rollback for drive.trash", () => {
 
 /**
  * A-M3 (fiksrunde 1): `memory_space` er scope-feltet gatewayen binder til identiteten. Adapterne skal lese tilbake i SAMME minneplass som mutasjonen skriver i (ellers kan «bekreftet» bety en annen plass), og et rollback-trinn skal
- * kalle samme handling i samme plass. Fem familier har hver sin `readParams` (statusmaskin-fabrikken, forretningspipelinen, åpne løkker, vekst-eksperiment, drift-eskalering); mønsteret er «B-M2 B05» i `wpauth2a-fix1-adapter.test.ts`
- * (der mot den ekte tjenesten for én familie), her for alle fem uten database. Utelatt felt gir uendret standard (ingen `memory_space` i noen lesing eller noe trinn: tjenesten velger plassen selv).
+ * kalle samme handling i samme plass. Seks familier har hver sin `readParams` (statusmaskin-fabrikken, leads, forretningspipelinen, åpne løkker, vekst-eksperiment, drift-eskalering); mønsteret er «B-M2 B05» i `wpauth2a-fix1-adapter.test.ts`
+ * (der mot den ekte tjenesten for én familie), her for alle seks uten database. Utelatt felt gir uendret standard (ingen `memory_space` i noen lesing eller noe trinn: tjenesten velger plassen selv).
  */
-describe("A-M3: `memory_space` følger med til lesingene (før og etter) og rollback-trinnene i alle fem adapterfamiliene", () => {
+describe("A-M3: `memory_space` følger med til lesingene (før og etter) og rollback-trinnene i alle seks adapterfamiliene", () => {
   const SPACE = "personal";
   const task = (over: Record<string, JsonValue> = {}): Resp => ({ data: { task_id: "task-1", status: "open", closed_at: null, escalation_level: 0, escalated_at: null, escalated_to_person_id: null, ...over } });
   const item = (over: Record<string, JsonValue> = {}): Resp => ({ data: { item_id: "item-1", status: "new", closed_at: null, ...over } });
@@ -1477,6 +1497,8 @@ describe("A-M3: `memory_space` følger med til lesingene (før og etter) og roll
     { family: "statusmaskin-fabrikken", key: "operations.set_status", params: { tenant_id: T, task_id: "task-1", status: "in_progress" }, script: { get_task: [task(), task({ status: "in_progress" })] }, rollback: "compensating_action" },
     { family: "statusmaskin-fabrikken", key: "product.set_status", params: { tenant_id: T, item_id: "item-1", status: "in_progress" }, script: { get_item: [item({ status: "planned" }), item({ status: "in_progress" })] }, rollback: "compensating_action" },
     { family: "statusmaskin-fabrikken", key: "contract.set_status", params: { tenant_id: T, contract_id: "contract-1", status: "review" }, script: { get_contract: [contract(), contract({ status: "review" })] }, rollback: "compensating_action" },
+    // A-LOW-1 (fiksrunde 2): lead-adapteren har sin egen `readParams` (class-c-adapter.ts) og var uten plasstest (mutant S05)
+    { family: "leads", key: "business.update_lead_status", params: { tenant_id: T, lead_id: "lead-1", status: "converted" }, script: { inspect_lead: [lead(), lead({ status: "converted", closed_at: AT })] }, rollback: "compensating_action" },
     { family: "forretningspipelinen", key: "business.close_lead", params: { tenant_id: T, lead_id: "lead-1", outcome: "converted" }, script: { inspect_lead: [lead(), lead({ status: "converted", closed_at: AT })] }, rollback: "compensating_action" },
     { family: "forretningspipelinen", key: "business.close_opportunity", params: { tenant_id: T, opportunity_id: "opp-1", outcome: "won" }, script: { inspect_opportunity: [opp(), opp({ stage: "won", closed_at: AT })] }, rollback: "compensating_action" },
     { family: "forretningspipelinen", key: "business.update_opportunity_stage", params: { tenant_id: T, opportunity_id: "opp-1", stage: "proposal" }, script: { inspect_opportunity: [opp(), opp({ stage: "proposal" })] }, rollback: "compensating_action" },
@@ -1505,8 +1527,8 @@ describe("A-M3: `memory_space` følger med til lesingene (før og etter) og roll
     });
   }
 
-  it("tabellen dekker alle fem `readParams`-familiene (en ny familie med egen `readParams` må legges til her)", () => {
-    expect(new Set(CASES.map((c) => c.family))).toEqual(new Set(["statusmaskin-fabrikken", "forretningspipelinen", "åpne løkker", "vekst-eksperiment", "drift-eskalering"]));
+  it("tabellen dekker alle seks `readParams`-familiene (en ny familie med egen `readParams` må legges til her)", () => {
+    expect(new Set(CASES.map((c) => c.family))).toEqual(new Set(["statusmaskin-fabrikken", "leads", "forretningspipelinen", "åpne løkker", "vekst-eksperiment", "drift-eskalering"]));
   });
 });
 
