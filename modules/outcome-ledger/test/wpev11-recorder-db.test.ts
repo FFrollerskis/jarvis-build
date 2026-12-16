@@ -1,0 +1,374 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { OUTCOME_REJECT_REASONS, type OutcomeRejectReason, type OutcomeWriteResult } from "@jarvis/contracts";
+import { OutcomeRecorder } from "../src/writer.ts";
+import { adminCount, seedTenants, startLedgerDb, type LedgerDb } from "./support/db.ts";
+import { PERSON_A, PERSON_B, TENANT_A, TENANT_B, TIMES, actionInput, ctx, decisionInput, experimentInput, observationInput } from "./support/fixtures.ts";
+
+/**
+ * WP-EV11 punkt 3 (skriveporten) mot ekte Postgres: positiv kontroll, idempotens (gjentakelse, konflikt, løp), avvisning av hemmeligheter, tillatte kilder, ikke-lærbare rom, forelder-/designsjekk, utledet kausal tillit,
+ * revisjon i samme transaksjon og at avslag aldri skriver noe.
+ */
+
+let db: LedgerDb;
+let recorder: OutcomeRecorder;
+let n = 0;
+const k = (prefix: string): string => `${prefix}-${(n += 1)}`;
+
+const must = <T>(result: OutcomeWriteResult<T>): { replayed: boolean; record: T } => {
+  if (!result.ok) throw new Error(`forventet ok, fikk ${result.reason}`);
+  return result;
+};
+const reason = <T>(result: OutcomeWriteResult<T>): OutcomeRejectReason => {
+  if (result.ok) throw new Error("forventet avslag, fikk ok");
+  return result.reason;
+};
+
+/** Et token-formet testverdi, satt sammen ved kjøring (aldri en bokstavelig i kildefilen). */
+const tokenLike = (): string => ["gh", "p", "_"].join("") + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx".slice(0, 36);
+
+const total = async (): Promise<number> => (await adminCount(db.adminPool, "outcome_ledger_experiments")) + (await adminCount(db.adminPool, "outcome_ledger_decisions")) + (await adminCount(db.adminPool, "outcome_ledger_actions")) + (await adminCount(db.adminPool, "outcome_ledger_observations"));
+
+async function auditRows(type: string, tenant = TENANT_A): Promise<Array<{ decision: string | null; reason: string | null; action: string | null; task_id: string | null; person_id: string; payload: Record<string, unknown>; capability_class: string | null }>> {
+  const r = await db.adminPool.query("SELECT decision, reason, action, task_id, person_id, payload, capability_class FROM audit_events WHERE tenant_id = $1 AND type = $2 ORDER BY audit_id", [tenant, type]);
+  return r.rows;
+}
+
+/** Eksperiment (lukket, forhåndsregistrert av projektoren) + beslutning for behandlingsarmen. */
+async function closedChain(space: "business" | "project" = "business", tenant = TENANT_A) {
+  const c = ctx({ memory_space_id: space, tenant_id: tenant, person_id: tenant === TENANT_A ? PERSON_A : PERSON_B });
+  const experiment = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp"), registered_at: TIMES.registered, status: "closed" }))).record;
+  const decision = must(await recorder.recordDecision(c, decisionInput(experiment.id, "variant_b", { idempotency_key: k("dec") }))).record;
+  return { c, experiment, decision };
+}
+
+beforeAll(async () => {
+  db = await startLedgerDb("ev11-recorder");
+  await seedTenants(db.adminPool, [{ tenant_id: TENANT_A, person_id: PERSON_A }, { tenant_id: TENANT_B, person_id: PERSON_B }]);
+  recorder = new OutcomeRecorder(db.appPool);
+}, 180_000);
+
+afterAll(async () => {
+  await db?.stop();
+});
+
+describe("positiv kontroll: beslutning -> handling -> observasjon", () => {
+  it("skriver hele kjeden med merking, DB-stemplet recorded_at, deterministiske id-er og utledet tillit", async () => {
+    const { c, experiment, decision } = await closedChain();
+    expect(experiment.id).toMatch(/^oex_[0-9a-f]{32}$/);
+    expect(decision.id).toMatch(/^odc_[0-9a-f]{32}$/);
+    expect(experiment).toMatchObject({ tenant_id: TENANT_A, memory_space_id: "business", actor_person_id: PERSON_A, source: "growth_experiment_projector", task_id: "task-ev11-1", session_id: "session-ev11-1", status: "closed", registered_at: "2026-03-01T12:00:00.000000Z" });
+    expect(Date.parse(experiment.recorded_at)).toBeGreaterThan(Date.parse("2026-12-01T00:00:00.000Z"));
+    const action = must(await recorder.recordAction(c, actionInput(decision.id, { idempotency_key: k("act") }))).record;
+    expect(action).toMatchObject({ decision_id: decision.id, action_ref: { kind: "tool_execution", id: "exec-1" }, status: "executed" });
+    const observation = must(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs") }))).record;
+    expect(observation.id).toMatch(/^oob_[0-9a-f]{32}$/);
+    expect(observation.causal_confidence).toBe("high");
+    expect(observation.treatment).toEqual({ n: 1000, value: 120 });
+    expect(observation.control).toEqual({ n: 1000, value: 90 });
+    expect(observation).toMatchObject({ method: "ab_test", source_trust: "deterministic", experiment_id: experiment.id, arm_key: "variant_b", actor_person_id: PERSON_A });
+  });
+
+  it("ID-ene er en ren funksjon av (tenant, rom, nøkkel): samme nøkkel i et annet rom gir en annen id og kolliderer ikke", async () => {
+    const key = k("same-key");
+    const a = must(await recorder.registerExperiment(ctx({ memory_space_id: "business" }), experimentInput({ idempotency_key: key }))).record;
+    const b = must(await recorder.registerExperiment(ctx({ memory_space_id: "project" }), experimentInput({ idempotency_key: key }))).record;
+    expect(a.id).not.toBe(b.id);
+    expect(a.memory_space_id).toBe("business");
+    expect(b.memory_space_id).toBe("project");
+    const again = must(await recorder.registerExperiment(ctx({ memory_space_id: "business" }), experimentInput({ idempotency_key: key })));
+    expect(again.replayed).toBe(true);
+    expect(again.record.id).toBe(a.id);
+  });
+
+  it("revisjonen skrives i SAMME transaksjon: type, capability_class A, task_id, kun faste felt", async () => {
+    const before = (await auditRows("outcome_ledger.recorded")).length;
+    const { decision } = await closedChain();
+    const rows = await auditRows("outcome_ledger.recorded");
+    expect(rows.length).toBe(before + 2);
+    const last = rows[rows.length - 1];
+    expect(last).toMatchObject({ decision: "allowed", action: "record_decision", capability_class: "A", task_id: "task-ev11-1", person_id: PERSON_A });
+    expect(last?.payload).toMatchObject({ kind: "decision", id: decision.id, memory_space_id: "business", source: "growth_experiment_projector" });
+    expect(JSON.stringify(last?.payload)).not.toMatch(/campaign-1/);
+  });
+});
+
+describe("idempotens", () => {
+  it("gjentakelse (samme nøkkel og samme innhold) gir raden og ingen ny rad eller revisjon, for alle fire slag", async () => {
+    const { c, experiment, decision } = await closedChain();
+    const actionKey = k("act");
+    const obsKey = k("obs");
+    const firstAction = must(await recorder.recordAction(c, actionInput(decision.id, { idempotency_key: actionKey })));
+    const firstObs = must(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: obsKey })));
+    const rowsBefore = await total();
+    const auditBefore = (await auditRows("outcome_ledger.recorded")).length;
+    expect(must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: experiment.idempotency_key, registered_at: TIMES.registered, status: "closed" }))).replayed).toBe(true);
+    expect(must(await recorder.recordDecision(c, decisionInput(experiment.id, "variant_b", { idempotency_key: decision.idempotency_key }))).record.id).toBe(decision.id);
+    const replayAction = must(await recorder.recordAction(c, actionInput(decision.id, { idempotency_key: actionKey })));
+    const replayObs = must(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: obsKey })));
+    expect(replayAction.replayed).toBe(true);
+    expect(replayObs.replayed).toBe(true);
+    expect(replayAction.record).toEqual(firstAction.record);
+    expect(replayObs.record).toEqual(firstObs.record);
+    expect(await total()).toBe(rowsBefore);
+    expect((await auditRows("outcome_ledger.recorded")).length).toBe(auditBefore);
+  });
+
+  it("samme nøkkel med annet innhold gir idempotency_conflict (aldri en stille overskriving) for alle fire slag", async () => {
+    const { c, experiment, decision } = await closedChain();
+    const actionKey = k("act");
+    const obsKey = k("obs");
+    must(await recorder.recordAction(c, actionInput(decision.id, { idempotency_key: actionKey })));
+    must(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: obsKey })));
+    expect(reason(await recorder.registerExperiment(c, experimentInput({ idempotency_key: experiment.idempotency_key, registered_at: TIMES.registered, status: "closed", min_sample_per_arm: 7 })))).toBe("idempotency_conflict");
+    expect(reason(await recorder.recordDecision(c, decisionInput(experiment.id, "variant_b", { idempotency_key: decision.idempotency_key, expected_window_days: 9 })))).toBe("idempotency_conflict");
+    expect(reason(await recorder.recordAction(c, actionInput(decision.id, { idempotency_key: actionKey, status: "failed" })))).toBe("idempotency_conflict");
+    expect(reason(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: obsKey, treatment: { n: 1000, value: 121 } })))).toBe("idempotency_conflict");
+  });
+
+  it("samtidige like skrivinger gir nøyaktig én rad og alle får ok (ett løp mellom to like er en gjentakelse)", async () => {
+    const key = k("race-same");
+    const input = experimentInput({ idempotency_key: key });
+    const results = await Promise.all(Array.from({ length: 8 }, () => recorder.registerExperiment(ctx(), input)));
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(results.filter((r) => r.ok && !r.replayed).length).toBe(1);
+    expect(await adminCount(db.adminPool, "outcome_ledger_experiments", "idempotency_key = $1", [key])).toBe(1);
+    expect(new Set(results.map((r) => (r.ok ? r.record.id : "x"))).size).toBe(1);
+  });
+
+  it("samtidige ULIKE skrivinger med samme nøkkel: én vinner, resten får idempotency_conflict, én rad", async () => {
+    const key = k("race-diff");
+    const results = await Promise.all(Array.from({ length: 6 }, (_, i) => recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: key, min_sample_per_arm: 100 + i }))));
+    expect(results.filter((r) => r.ok).length).toBe(1);
+    expect(results.filter((r) => !r.ok && r.reason === "idempotency_conflict").length).toBe(5);
+    expect(await adminCount(db.adminPool, "outcome_ledger_experiments", "idempotency_key = $1", [key])).toBe(1);
+  });
+});
+
+describe("hemmeligheter avvises, aldri redigeres", () => {
+  it("et token-formet felt i hver kallerbestemt tekst gir secret_detected og ingen rad", async () => {
+    const token = tokenLike();
+    const { c, experiment, decision } = await closedChain();
+    const before = await total();
+    const attempts: Array<[string, Promise<OutcomeWriteResult<unknown>>]> = [
+      ["subject_id", recorder.recordDecision(c, decisionInput(undefined, undefined, { idempotency_key: k("dec"), subject_id: token }))],
+      ["action_ref.id", recorder.recordAction(c, actionInput(decision.id, { idempotency_key: k("act"), action_ref: { kind: "tool_execution", id: token } }))],
+      ["measurement_source_id", recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), measurement_source_id: token }))],
+      ["verifier_ref", recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), verifier_ref: token }))],
+      ["idempotency_key", recorder.registerExperiment(c, experimentInput({ idempotency_key: token }))],
+      ["context.task_id", recorder.registerExperiment(ctx({ task_id: token }), experimentInput({ idempotency_key: k("exp") }))],
+      ["context.person_id", recorder.registerExperiment(ctx({ person_id: token }), experimentInput({ idempotency_key: k("exp") }))]
+    ];
+    for (const [label, attempt] of attempts) expect({ label, reason: reason(await attempt) }).toEqual({ label, reason: "secret_detected" });
+    expect(await total()).toBe(before);
+  });
+
+  it("avslaget revideres uten verdien: person/task med token-form erstattes av en fast kode, aldri lagret", async () => {
+    const token = tokenLike();
+    const before = (await auditRows("outcome_ledger.write_denied")).length;
+    await recorder.registerExperiment(ctx({ person_id: token, task_id: token, session_id: token }), experimentInput({ idempotency_key: k("exp") }));
+    const rows = await auditRows("outcome_ledger.write_denied");
+    expect(rows.length).toBe(before + 1);
+    const last = rows[rows.length - 1];
+    expect(last).toMatchObject({ decision: "denied", reason: "secret_detected", person_id: "redacted", task_id: "redacted" });
+    expect(JSON.stringify(rows)).not.toContain(token);
+  });
+});
+
+describe("kilder, rom og form", () => {
+  it("en ukjent kilde og en ukjent målekilde (source_trust) gir source_not_allowed; eierbekreftet er tillatt", async () => {
+    const before = await total();
+    expect(reason(await recorder.registerExperiment(ctx({ source: "model_gateway" as never }), experimentInput({ idempotency_key: k("exp") })))).toBe("source_not_allowed");
+    expect(reason(await recorder.registerExperiment(ctx({ source: "growth-experiment-projector" as never }), experimentInput({ idempotency_key: k("exp") })))).toBe("source_not_allowed");
+    const { c, experiment, decision } = await closedChain();
+    expect(reason(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), source_trust: "model_verified" as never })))).toBe("source_not_allowed");
+    expect(reason(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), source_trust: "llm_judged" as never })))).toBe("source_not_allowed");
+    expect(await total()).toBe(before + 2);
+    const owner = must(await recorder.registerExperiment(ctx({ source: "owner_confirmed_entry" }), experimentInput({ idempotency_key: k("exp") }))).record;
+    expect(owner.source).toBe("owner_confirmed_entry");
+  });
+
+  it("health og guest er aldri lærbare: space_not_learnable, ingen rad, avslaget revideres", async () => {
+    const before = await total();
+    const denied = (await auditRows("outcome_ledger.write_denied")).length;
+    for (const space of ["health", "guest"] as const) {
+      expect(reason(await recorder.registerExperiment(ctx({ memory_space_id: space }), experimentInput({ idempotency_key: k("exp") })))).toBe("space_not_learnable");
+      expect(reason(await recorder.recordDecision(ctx({ memory_space_id: space }), decisionInput(undefined, undefined, { idempotency_key: k("dec") })))).toBe("space_not_learnable");
+    }
+    expect(await total()).toBe(before);
+    const rows = await auditRows("outcome_ledger.write_denied");
+    expect(rows.length).toBe(denied + 4);
+    expect(rows[rows.length - 1]?.payload).toMatchObject({ memory_space_id: "not_learnable", error_code: "space_not_learnable" });
+  });
+
+  it("alle fem lærbare rom kan skrives", async () => {
+    for (const space of ["personal", "business", "project", "home", "shared"] as const) {
+      const r = must(await recorder.registerExperiment(ctx({ memory_space_id: space }), experimentInput({ idempotency_key: k("exp") })));
+      expect(r.record.memory_space_id).toBe(space);
+    }
+  });
+
+  it("ukjente felt, fritekst, manglende felt og et forsøk på å oppgi kausal tillit gir invalid_input", async () => {
+    const { c, experiment, decision } = await closedChain();
+    const before = await total();
+    expect(reason(await recorder.registerExperiment(c, { ...experimentInput({ idempotency_key: k("exp") }), notes: "fritekst" } as never))).toBe("invalid_input");
+    expect(reason(await recorder.recordDecision(c, { ...decisionInput(undefined, undefined, { idempotency_key: k("dec") }), reasoning: "fordi" } as never))).toBe("invalid_input");
+    expect(reason(await recorder.recordDecision(c, decisionInput(undefined, undefined, { idempotency_key: k("dec"), strategy_key: "Fri tekst med mellomrom" })))).toBe("invalid_input");
+    expect(reason(await recorder.recordObservation(c, { ...observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs") }), causal_confidence: "high" } as never))).toBe("invalid_input");
+    expect(reason(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), treatment: { n: 10, value: 11 } })))).toBe("invalid_input");
+    expect(reason(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), treatment: { n: 10, value: Number.NaN } })))).toBe("invalid_input");
+    expect(reason(await recorder.recordObservation(c, observationInput(decision.id, undefined, undefined, { idempotency_key: k("obs"), method: "ab_test" })))).toBe("invalid_input");
+    expect(reason(await recorder.registerExperiment(c, null as never))).toBe("invalid_input");
+    expect(await total()).toBe(before);
+  });
+
+  it("en uttrygg kontekst (ugyldig tenant/person eller ukjent felt) gir invalid_input uten revisjon", async () => {
+    const before = (await auditRows("outcome_ledger.write_denied")).length;
+    expect(reason(await recorder.registerExperiment({ ...ctx(), extra: "x" } as never, experimentInput({ idempotency_key: k("exp") })))).toBe("invalid_input");
+    expect(reason(await recorder.registerExperiment(ctx({ tenant_id: "a b" }), experimentInput({ idempotency_key: k("exp") })))).toBe("invalid_input");
+    expect(reason(await recorder.registerExperiment(ctx({ person_id: "" }), experimentInput({ idempotency_key: k("exp") })))).toBe("invalid_input");
+    expect(reason(await recorder.registerExperiment(undefined as never, experimentInput({ idempotency_key: k("exp") })))).toBe("invalid_input");
+    expect((await auditRows("outcome_ledger.write_denied")).length).toBe(before);
+  });
+
+  it("avslagene er alltid en lukket årsak og bærer aldri databasetekst", async () => {
+    const results = [
+      await recorder.registerExperiment(ctx({ memory_space_id: "health" }), experimentInput({ idempotency_key: k("exp") })),
+      await recorder.recordAction(ctx(), actionInput("odc_00000000000000000000000000000000", { idempotency_key: k("act") })),
+      await recorder.advanceExperimentStatus(ctx(), { experiment_id: "oex_00000000000000000000000000000000", status: "running" })
+    ];
+    for (const r of results) {
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect((OUTCOME_REJECT_REASONS as readonly string[]).includes(r.reason)).toBe(true);
+        expect(Object.keys(r).sort()).toEqual(["ok", "reason"]);
+      }
+    }
+  });
+});
+
+describe("forelder- og designsjekk", () => {
+  it("ukjent forelder gir parent_not_found, og en forelder i en annen tenant eller et annet rom finnes ikke", async () => {
+    const { c, experiment, decision } = await closedChain();
+    expect(reason(await recorder.recordDecision(c, decisionInput("oex_00000000000000000000000000000000", "variant_b", { idempotency_key: k("dec") })))).toBe("parent_not_found");
+    expect(reason(await recorder.recordAction(c, actionInput("odc_00000000000000000000000000000000", { idempotency_key: k("act") })))).toBe("parent_not_found");
+    expect(reason(await recorder.recordObservation(c, observationInput("odc_00000000000000000000000000000000", experiment.id, "variant_b", { idempotency_key: k("obs") })))).toBe("parent_not_found");
+    // annen tenant: forelderen ligger i A, skrivingen kommer fra B
+    const other = ctx({ tenant_id: TENANT_B, person_id: PERSON_B });
+    expect(reason(await recorder.recordAction(other, actionInput(decision.id, { idempotency_key: k("act") })))).toBe("parent_not_found");
+    expect(reason(await recorder.recordDecision(other, decisionInput(experiment.id, "variant_b", { idempotency_key: k("dec") })))).toBe("parent_not_found");
+    // annet rom i samme tenant
+    const project = ctx({ memory_space_id: "project" });
+    expect(reason(await recorder.recordAction(project, actionInput(decision.id, { idempotency_key: k("act") })))).toBe("parent_not_found");
+    expect(reason(await recorder.recordObservation(project, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs") })))).toBe("parent_not_found");
+  });
+
+  it("beslutningens arm må finnes i eksperimentet; observasjonen må bære beslutningens eksperiment og arm og en BEHANDLINGSarm", async () => {
+    const { c, experiment, decision } = await closedChain();
+    expect(reason(await recorder.recordDecision(c, decisionInput(experiment.id, "ukjent_arm", { idempotency_key: k("dec") })))).toBe("design_invalid");
+    // observasjon uten eksperiment mot en beslutning som har et
+    expect(reason(await recorder.recordObservation(c, observationInput(decision.id, undefined, undefined, { idempotency_key: k("obs"), method: "none" })))).toBe("design_invalid");
+    // annen arm enn beslutningens
+    const two = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp"), treatment_arm_keys: ["variant_b", "variant_c"], registered_at: TIMES.registered, status: "closed" }))).record;
+    const dec2 = must(await recorder.recordDecision(c, decisionInput(two.id, "variant_b", { idempotency_key: k("dec") }))).record;
+    expect(reason(await recorder.recordObservation(c, observationInput(dec2.id, two.id, "variant_c", { idempotency_key: k("obs") })))).toBe("design_invalid");
+    // en observasjon av KONTROLLARMEN er ikke en behandlingsobservasjon
+    const decControl = must(await recorder.recordDecision(c, decisionInput(two.id, "control", { idempotency_key: k("dec") }))).record;
+    expect(reason(await recorder.recordObservation(c, observationInput(decControl.id, two.id, "control", { idempotency_key: k("obs") })))).toBe("design_invalid");
+    // metoden må være eksperimentets
+    expect(reason(await recorder.recordObservation(c, observationInput(dec2.id, two.id, "variant_b", { idempotency_key: k("obs"), method: "holdout" })))).toBe("design_invalid");
+  });
+
+  it("supersedes må peke på en observasjon i SAMME beslutning", async () => {
+    const { c, experiment, decision } = await closedChain();
+    const first = must(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs") }))).record;
+    const second = must(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), supersedes: first.id, treatment: { n: 1000, value: 121 } }))).record;
+    expect(second.supersedes).toBe(first.id);
+    // en annen beslutning kan ikke erstatte denne observasjonen
+    const other = await closedChain();
+    expect(reason(await recorder.recordObservation(other.c, observationInput(other.decision.id, other.experiment.id, "variant_b", { idempotency_key: k("obs"), supersedes: first.id })))).toBe("parent_not_found");
+    expect(reason(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), supersedes: "oob_00000000000000000000000000000000" })))).toBe("parent_not_found");
+  });
+
+  it("registered_at kan bare oppgis av vekst-projektoren, og aldri i fremtiden", async () => {
+    const owner = ctx({ source: "owner_confirmed_entry" });
+    expect(reason(await recorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp"), registered_at: TIMES.registered })))).toBe("invalid_input");
+    const projector = must(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), registered_at: TIMES.registered }))).record;
+    expect(projector.registered_at).toBe("2026-03-01T12:00:00.000000Z");
+    expect(reason(await recorder.registerExperiment(ctx(), experimentInput({ idempotency_key: k("exp"), registered_at: "2999-01-01T00:00:00.000Z" })))).toBe("design_invalid");
+    const dbClock = must(await recorder.registerExperiment(owner, experimentInput({ idempotency_key: k("exp") }))).record;
+    expect(Date.parse(dbClock.registered_at)).toBeLessThanOrEqual(Date.parse(dbClock.recorded_at));
+    expect(Date.parse(dbClock.registered_at)).toBeGreaterThan(Date.parse("2026-12-01T00:00:00.000Z"));
+  });
+
+  it("en beslutning kan ikke være datert mer enn fem minutter frem i tid", async () => {
+    expect(reason(await recorder.recordDecision(ctx(), decisionInput(undefined, undefined, { idempotency_key: k("dec"), decided_at: "2999-01-01T00:00:00.000Z" })))).toBe("design_invalid");
+    must(await recorder.recordDecision(ctx(), decisionInput(undefined, undefined, { idempotency_key: k("dec") })));
+  });
+});
+
+describe("kausal tillit utledes av skriveren", () => {
+  const confidenceOf = async (over: Parameters<typeof observationInput>[3]): Promise<string> => {
+    const { c, experiment, decision } = await closedChain();
+    return must(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), ...over }))).record.causal_confidence;
+  };
+
+  it("deterministisk, lukket, forhåndsregistrert, nok utvalg = high; konfundere = medium; eierbekreftet/degradert/lite utvalg = low", async () => {
+    expect(await confidenceOf({})).toBe("high");
+    expect(await confidenceOf({ confounders: ["seasonality"] })).toBe("medium");
+    expect(await confidenceOf({ source_trust: "owner_confirmed", verifier_kind: "owner" })).toBe("low");
+    expect(await confidenceOf({ data_quality: "degraded" })).toBe("low");
+    expect(await confidenceOf({ treatment: { n: 50, value: 10 }, control: { n: 50, value: 5 } })).toBe("low");
+  });
+
+  it("uten kontrollert metode er tilliten aldri over low (none uten eksperiment; control_period)", async () => {
+    const { c } = await closedChain();
+    const dec = must(await recorder.recordDecision(c, decisionInput(undefined, undefined, { idempotency_key: k("dec") }))).record;
+    const none = must(await recorder.recordObservation(c, observationInput(dec.id, undefined, undefined, { idempotency_key: k("obs"), method: "none" }))).record;
+    expect(none.causal_confidence).toBe("none");
+    const cp = must(await recorder.recordObservation(c, observationInput(dec.id, undefined, undefined, { idempotency_key: k("obs"), method: "control_period" }))).record;
+    expect(cp.causal_confidence).toBe("low");
+  });
+
+  it("et ikke-forhåndsregistrert eksperiment (registrert etter vindusstart) gir low", async () => {
+    const c = ctx({ source: "owner_confirmed_entry" });
+    const late = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp"), window_start: "2026-03-02T00:00:00.000Z", window_end: "2026-03-09T00:00:00.000Z", status: "closed" }))).record;
+    const dec = must(await recorder.recordDecision(c, decisionInput(late.id, "variant_b", { idempotency_key: k("dec") }))).record;
+    const obs = must(await recorder.recordObservation(c, observationInput(dec.id, late.id, "variant_b", { idempotency_key: k("obs") }))).record;
+    expect(obs.causal_confidence).toBe("low");
+  });
+});
+
+describe("eksperimentets status går bare fremover", () => {
+  it("registered -> running -> closed; tilbake, til samme, og closed -> aborted avvises; gjentakelse er ok", async () => {
+    const c = ctx();
+    const e = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp") }))).record;
+    expect(e.status_changed_at).toBeNull();
+    const running = must(await recorder.advanceExperimentStatus(c, { experiment_id: e.id, status: "running" }));
+    expect(running).toMatchObject({ replayed: false });
+    expect(running.record.status).toBe("running");
+    expect(running.record.status_changed_at).not.toBeNull();
+    expect(must(await recorder.advanceExperimentStatus(c, { experiment_id: e.id, status: "running" })).replayed).toBe(true);
+    expect(reason(await recorder.advanceExperimentStatus(c, { experiment_id: e.id, status: "registered" }))).toBe("status_transition_invalid");
+    expect(must(await recorder.advanceExperimentStatus(c, { experiment_id: e.id, status: "closed" })).record.status).toBe("closed");
+    expect(reason(await recorder.advanceExperimentStatus(c, { experiment_id: e.id, status: "aborted" }))).toBe("status_transition_invalid");
+    expect(reason(await recorder.advanceExperimentStatus(c, { experiment_id: e.id, status: "running" }))).toBe("status_transition_invalid");
+  });
+
+  it("registered -> aborted er tillatt; en ukjent eller fremmed eksperiment-id gir parent_not_found", async () => {
+    const c = ctx();
+    const e = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp") }))).record;
+    expect(must(await recorder.advanceExperimentStatus(c, { experiment_id: e.id, status: "aborted" })).record.status).toBe("aborted");
+    expect(reason(await recorder.advanceExperimentStatus(ctx({ tenant_id: TENANT_B, person_id: PERSON_B }), { experiment_id: e.id, status: "running" }))).toBe("parent_not_found");
+    expect(reason(await recorder.advanceExperimentStatus(ctx({ memory_space_id: "project" }), { experiment_id: e.id, status: "running" }))).toBe("parent_not_found");
+  });
+
+  it("revisjonen bærer fra- og til-status og ingenting annet", async () => {
+    const c = ctx();
+    const e = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp") }))).record;
+    await recorder.advanceExperimentStatus(c, { experiment_id: e.id, status: "running" });
+    const rows = await auditRows("outcome_ledger.recorded");
+    const last = rows[rows.length - 1];
+    expect(last?.action).toBe("advance_experiment_status");
+    expect(last?.payload).toMatchObject({ kind: "experiment", id: e.id, from_status: "registered", status: "running" });
+  });
+});

@@ -1,0 +1,339 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import {
+  CI_OUTCOME_STATES,
+  OUTCOME_CAUSAL_METHODS,
+  OUTCOME_CLAIMS,
+  OUTCOME_DATA_QUALITIES,
+  OUTCOME_EXPERIMENT_STATUSES,
+  OUTCOME_METRIC_KINDS,
+  OUTCOME_SOURCE_TRUST,
+  OUTCOME_Z_95,
+  type OutcomeArmSummary,
+  type OutcomeDirection
+} from "@jarvis/contracts";
+import { assignArm, classifyClaim, deriveCausalConfidence, estimateEffect, validateDesign, type ClaimExperimentFacts, type ClaimInput, type ClaimObservationFacts, type DesignInput } from "../src/causality.ts";
+
+/**
+ * WP-EV11 punkt 4 (PCF-6-10): påstandsvakten. UTTØMMENDE oppramsing over vokabularene (ingen kombinasjon uten ab_test/holdout gir `improved`; `improved` krever ALLE vilkår), grensetester (n = min-1, intervall som berører 0, registrert etter
+ * vindusstart, degradert kvalitet), determinisme og estimatoren mot en uavhengig utregning.
+ */
+
+const WINDOW_START = "2026-03-02T00:00:00.000Z";
+const WINDOW_END = "2026-03-09T00:00:00.000Z";
+const REGISTERED_BEFORE = "2026-03-01T12:00:00.000Z";
+const MIN = 100;
+
+const experiment = (over: Partial<ClaimExperimentFacts> = {}): ClaimExperimentFacts => ({ method: "ab_test", min_sample_per_arm: MIN, registered_at: REGISTERED_BEFORE, window_start: WINDOW_START, status: "closed", expected_direction: "increase", ...over });
+const observation = (over: Partial<ClaimObservationFacts> = {}): ClaimObservationFacts => ({
+  method: "ab_test",
+  metric_kind: "proportion",
+  treatment: { n: 1000, value: 120 },
+  control: { n: 1000, value: 90 },
+  window_start: WINDOW_START,
+  source_trust: "deterministic",
+  data_quality: "ok",
+  outcome_state: "SUCCESS",
+  confounders: [],
+  ...over
+});
+const input = (o: Partial<ClaimObservationFacts> = {}, e: Partial<ClaimExperimentFacts> | null = {}, superseded = false): ClaimInput => ({ observation: observation(o), experiment: e === null ? null : experiment(e), superseded });
+
+describe("positiv kontroll og de fem påstandene", () => {
+  it("et forhåndsregistrert, lukket A/B-eksperiment med deterministiske tall og nok utvalg gir improved", () => {
+    const a = classifyClaim(input());
+    expect(a.claim).toBe("improved");
+    expect(a.reason).toBe("controlled_effect");
+    expect(a.controlled).toBe(true);
+    expect(a.causal_confidence).toBe("high");
+    expect(a.effect?.diff).toBeCloseTo(0.03, 12);
+    expect((a.effect?.ci_low ?? 0) > 0).toBe(true);
+  });
+
+  it("holdout gir også improved", () => {
+    expect(classifyClaim(input({ method: "holdout" }, { method: "holdout" })).claim).toBe("improved");
+  });
+
+  it("intervallet i feil retning gir worsened; et intervall som inneholder 0 gir no_detectable_change", () => {
+    expect(classifyClaim(input({ treatment: { n: 1000, value: 60 }, control: { n: 1000, value: 90 } })).claim).toBe("worsened");
+    expect(classifyClaim(input({ treatment: { n: 1000, value: 100 }, control: { n: 1000, value: 90 } })).claim).toBe("no_detectable_change");
+  });
+
+  it("forventet retning 'decrease' snur forbedret og forverret", () => {
+    const dec = (treatment: number): ClaimInput => input({ treatment: { n: 1000, value: treatment }, control: { n: 1000, value: 90 } }, { expected_direction: "decrease" });
+    expect(classifyClaim(dec(60)).claim).toBe("improved");
+    expect(classifyClaim(dec(120)).claim).toBe("worsened");
+    expect(classifyClaim(dec(95)).claim).toBe("no_detectable_change");
+  });
+
+  it("gjennomsnitt (n/snitt/standardavvik) støttes", () => {
+    const mean = (t: number): ClaimInput => input({ metric_kind: "mean", treatment: { n: 400, value: t, spread: 5 }, control: { n: 400, value: 20, spread: 5 } });
+    expect(classifyClaim(mean(22)).claim).toBe("improved");
+    expect(classifyClaim(mean(18)).claim).toBe("worsened");
+    expect(classifyClaim(mean(20.1)).claim).toBe("no_detectable_change");
+  });
+});
+
+describe("grensetester", () => {
+  it("n = min - 1 i en av armene gir insufficient_evidence (aldri improved); n = min er nok", () => {
+    for (const arm of ["treatment", "control"] as const) {
+      const small = classifyClaim(input({ [arm]: { n: MIN - 1, value: arm === "treatment" ? 12 : 9 } }));
+      expect(small.claim).toBe("insufficient_evidence");
+      expect(small.reason).toBe("sample_too_small");
+    }
+    const exact = classifyClaim(input({ treatment: { n: MIN, value: 40 }, control: { n: MIN, value: 10 } }));
+    expect(exact.claim).toBe("improved");
+  });
+
+  it("intervall som berører 0 nøyaktig er IKKE utelukket; en hårsbredd over er det", () => {
+    // mean, n = 2 i begge armer, sd = 1 og kontrollsnitt 0: se = sqrt(1/2 + 1/2) = 1 nøyaktig, og diff = z gir en nedre grense som er nøyaktig 0 (ingen avrundingsstøy).
+    const at = (diff: number): ClaimInput => input({ metric_kind: "mean", treatment: { n: 2, value: diff, spread: 1 }, control: { n: 2, value: 0, spread: 1 } }, { min_sample_per_arm: 2 });
+    const touching = classifyClaim(at(OUTCOME_Z_95));
+    expect(touching.effect?.ci_low).toBe(0);
+    expect(touching.claim).toBe("no_detectable_change");
+    expect(touching.reason).toBe("interval_includes_zero");
+    expect(classifyClaim(at(OUTCOME_Z_95 + 1e-9)).claim).toBe("improved");
+    const touchingHigh = classifyClaim(at(-OUTCOME_Z_95));
+    expect(touchingHigh.effect?.ci_high).toBe(0);
+    expect(touchingHigh.claim).toBe("no_detectable_change");
+    expect(classifyClaim(at(-(OUTCOME_Z_95 + 1e-9))).claim).toBe("worsened");
+  });
+
+  it("registrert etter (eller nøyaktig ved) vindusstart gir aldri improved, bare observed_after", () => {
+    for (const registered_at of ["2026-03-02T00:00:00.000Z", "2026-03-02T00:00:01.000Z", "2026-03-05T00:00:00.000Z"]) {
+      const a = classifyClaim(input({}, { registered_at }));
+      expect(a.claim).toBe("observed_after");
+      expect(a.reason).toBe("not_preregistered");
+      expect(a.causal_confidence).toBe("low");
+    }
+    expect(classifyClaim(input({}, { registered_at: "2026-03-01T23:59:59.999Z" })).claim).toBe("improved");
+  });
+
+  it("observasjonens EGET vindu kan ikke starte før registreringen heller (det tidligste av de to teller)", () => {
+    expect(classifyClaim(input({ window_start: "2026-03-01T00:00:00.000Z" })).claim).toBe("observed_after");
+  });
+
+  it("degradert og ukjent datakvalitet gir insufficient_evidence", () => {
+    for (const data_quality of ["degraded", "unknown"] as const) {
+      const a = classifyClaim(input({ data_quality }));
+      expect(a.claim).toBe("insufficient_evidence");
+      expect(a.reason).toBe("data_quality");
+    }
+  });
+
+  it("eierbekreftet kilde gir aldri mer enn observed_after", () => {
+    const a = classifyClaim(input({ source_trust: "owner_confirmed" }));
+    expect(a.claim).toBe("observed_after");
+    expect(a.reason).toBe("source_not_deterministic");
+    expect(a.causal_confidence).toBe("low");
+  });
+
+  it("et eksperiment som ikke er lukket (registrert, løpende) eller er avbrutt gir aldri en påstand om effekt", () => {
+    for (const status of ["registered", "running"] as const) expect(classifyClaim(input({}, { status })).reason).toBe("experiment_not_closed");
+    const aborted = classifyClaim(input({}, { status: "aborted" }));
+    expect(aborted.claim).toBe("insufficient_evidence");
+    expect(aborted.reason).toBe("experiment_aborted");
+  });
+
+  it("erstattet observasjon, ukjent/avbrutt utfall, tomt utvalg, forholdstall og manglende kontroll gir insufficient_evidence", () => {
+    expect(classifyClaim(input({}, {}, true)).reason).toBe("superseded");
+    expect(classifyClaim(input({ outcome_state: "UNKNOWN" })).reason).toBe("outcome_unusable");
+    expect(classifyClaim(input({ outcome_state: "ABORTED" })).reason).toBe("outcome_unusable");
+    expect(classifyClaim(input({ treatment: { n: 0, value: 0 } })).reason).toBe("no_numbers");
+    expect(classifyClaim(input({ metric_kind: "ratio_of_sums", treatment: { n: 1000, value: 0.5 }, control: { n: 1000, value: 0.4 } })).reason).toBe("metric_unsupported");
+    expect(classifyClaim(input({ control: undefined })).reason).toBe("control_missing");
+    expect(classifyClaim(input({}, null)).reason).toBe("control_missing");
+    expect(classifyClaim(input({ method: "holdout" }, { method: "ab_test" })).reason).toBe("control_missing");
+  });
+
+  it("FAILED/PARTIAL/SUCCESS er verifikatorens merkelapp: påstanden følger tallene, ikke merkelappen", () => {
+    expect(classifyClaim(input({ outcome_state: "FAILED" })).claim).toBe("improved");
+    expect(classifyClaim(input({ outcome_state: "PARTIAL", treatment: { n: 1000, value: 60 } })).claim).toBe("worsened");
+  });
+
+  it("konfundere senker tilliten fra high til medium, men ikke påstanden", () => {
+    const a = classifyClaim(input({ confounders: ["seasonality"] }));
+    expect(a.claim).toBe("improved");
+    expect(a.causal_confidence).toBe("medium");
+  });
+});
+
+describe("uttømmende oppramsing over vokabularene", () => {
+  const statuses = OUTCOME_EXPERIMENT_STATUSES;
+  const directions: OutcomeDirection[] = ["increase", "decrease"];
+  const armPairs: { label: string; treatment: OutcomeArmSummary; control: OutcomeArmSummary | undefined; expect: "up" | "down" | "flat" | "small" | "none" }[] = [
+    { label: "opp", treatment: { n: 1000, value: 150 }, control: { n: 1000, value: 90 }, expect: "up" },
+    { label: "ned", treatment: { n: 1000, value: 50 }, control: { n: 1000, value: 90 }, expect: "down" },
+    { label: "flat", treatment: { n: 1000, value: 92 }, control: { n: 1000, value: 90 }, expect: "flat" },
+    { label: "lite utvalg", treatment: { n: 99, value: 50 }, control: { n: 1000, value: 90 }, expect: "small" },
+    { label: "ingen kontroll", treatment: { n: 1000, value: 150 }, control: undefined, expect: "none" }
+  ];
+  const regs = [REGISTERED_BEFORE, "2026-03-03T00:00:00.000Z"];
+
+  it("INGEN kombinasjon gir improved uten at ALLE vilkår holder; none/control_period gir aldri mer enn observed_after", () => {
+    let combos = 0;
+    let improved = 0;
+    let worsened = 0;
+    const violations: string[] = [];
+    for (const method of OUTCOME_CAUSAL_METHODS) for (const metric_kind of OUTCOME_METRIC_KINDS) for (const source_trust of OUTCOME_SOURCE_TRUST) for (const data_quality of OUTCOME_DATA_QUALITIES) for (const outcome_state of CI_OUTCOME_STATES)
+      for (const status of statuses) for (const registered_at of regs) for (const pair of armPairs) for (const expected_direction of directions) for (const superseded of [false, true]) for (const expMethod of OUTCOME_CAUSAL_METHODS) {
+        if (expMethod === "none") continue;
+        const kind = metric_kind;
+        // standardavvik 10 gjør at «flat» (9,2 mot 9,0) også er flat for gjennomsnitt: z * 10 * sqrt(2/1000) ≈ 0,88 > 0,2.
+        const treatment = kind === "mean" ? { ...pair.treatment, value: pair.treatment.value / 10, spread: 10 } : pair.treatment;
+        const control = pair.control === undefined ? undefined : kind === "mean" ? { ...pair.control, value: pair.control.value / 10, spread: 10 } : pair.control;
+        const i: ClaimInput = { observation: { method, metric_kind: kind, treatment, control, window_start: WINDOW_START, source_trust, data_quality, outcome_state, confounders: [] }, experiment: experiment({ method: expMethod, status, registered_at, expected_direction }), superseded };
+        const a = classifyClaim(i);
+        combos += 1;
+        const label = `${method}/${expMethod}/${metric_kind}/${source_trust}/${data_quality}/${outcome_state}/${status}/${registered_at}/${pair.label}/${expected_direction}/${superseded}`;
+        const check = (ok: boolean, what: string): void => { if (!ok) violations.push(`${what}: ${label}`); };
+        if (a.claim === "improved") {
+          improved += 1;
+          check(method === "ab_test" || method === "holdout", "improved uten kontrollert metode");
+          check(expMethod === method, "improved med annen designmetode");
+          check(registered_at === REGISTERED_BEFORE, "improved uten forhåndsregistrering");
+          check(status === "closed", "improved på et eksperiment som ikke er lukket");
+          check(source_trust === "deterministic", "improved uten deterministisk kilde");
+          check(data_quality === "ok", "improved med dårlig datakvalitet");
+          check(metric_kind !== "ratio_of_sums", "improved på forholdstall");
+          check(!superseded, "improved på en erstattet observasjon");
+          check(outcome_state !== "UNKNOWN" && outcome_state !== "ABORTED", "improved på ubrukelig utfall");
+          check(pair.expect === "up" || pair.expect === "down", "improved uten et tydelig intervall");
+          check(a.effect !== null && a.controlled && (a.causal_confidence === "medium" || a.causal_confidence === "high"), "improved uten effekt/kontrollert evidens/tillit");
+          const e = a.effect;
+          check(e !== null && (expected_direction === "increase" ? e.ci_low > 0 : e.ci_high < 0), "improved med intervall i feil retning");
+        }
+        if (a.claim === "worsened") {
+          worsened += 1;
+          check(method === "ab_test" || method === "holdout", "worsened uten kontrollert metode");
+        }
+        if (method === "none" || method === "control_period") {
+          check(a.claim === "observed_after" || a.claim === "insufficient_evidence", "ukontrollert metode ga mer enn observed_after");
+          check(a.causal_confidence === "none" || a.causal_confidence === "low", "ukontrollert metode ga tillit over low");
+          check(!a.controlled, "ukontrollert metode ga kontrollert evidens");
+        }
+        check((OUTCOME_CLAIMS as readonly string[]).includes(a.claim), "påstand utenfor vokabularet");
+        check(deriveCausalConfidence(i) === a.causal_confidence, "tillit ulik mellom deriveCausalConfidence og classifyClaim");
+      }
+    expect(violations.slice(0, 5)).toEqual([]);
+    expect(combos).toBeGreaterThan(100_000);
+    expect(improved).toBeGreaterThan(0);
+    expect(worsened).toBeGreaterThan(0);
+  });
+
+  it("uten eksperiment (null) er ingen metode nok til improved eller worsened", () => {
+    for (const method of OUTCOME_CAUSAL_METHODS) {
+      const a = classifyClaim({ observation: observation({ method }), experiment: null, superseded: false });
+      expect(["improved", "worsened", "no_detectable_change"]).not.toContain(a.claim);
+    }
+  });
+});
+
+describe("determinisme", () => {
+  it("samme input gir samme byte-for-byte svar, og funksjonen endrer ikke inputen", () => {
+    const i = input({ confounders: ["budget_change", "seasonality"] });
+    const frozen = JSON.stringify(i);
+    const first = JSON.stringify(classifyClaim(i));
+    for (let k = 0; k < 50; k += 1) expect(JSON.stringify(classifyClaim(i))).toBe(first);
+    expect(JSON.stringify(i)).toBe(frozen);
+    const copy = JSON.parse(frozen) as ClaimInput;
+    expect(JSON.stringify(classifyClaim(copy))).toBe(first);
+  });
+
+  it("kildefilene bruker ingen klokke, tilfeldighet eller I/O", () => {
+    for (const file of ["causality.ts", "experience.ts"]) {
+      const text = readFileSync(fileURLToPath(new URL(`../src/${file}`, import.meta.url)), "utf8");
+      expect(text, file).not.toMatch(/Math\.random|Date\.now|new Date\(|performance\.now|process\.|fetch\(|setTimeout|from "pg"|node:fs|node:net|node:http|node:child_process/);
+    }
+  });
+});
+
+describe("estimateEffect mot en uavhengig utregning", () => {
+  it("andel: diff og Wald-intervall for differansen", () => {
+    const r = estimateEffect({ kind: "proportion", treatment: { n: 500, value: 75 }, control: { n: 400, value: 40 } });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const p1 = 75 / 500;
+    const p2 = 40 / 400;
+    const se = Math.sqrt((p1 * (1 - p1)) / 500 + (p2 * (1 - p2)) / 400);
+    expect(r.effect.diff).toBeCloseTo(p1 - p2, 14);
+    expect(r.effect.ci_low).toBeCloseTo(p1 - p2 - 1.959963984540054 * se, 14);
+    expect(r.effect.ci_high).toBeCloseTo(p1 - p2 + 1.959963984540054 * se, 14);
+    expect(r.effect.level).toBe(0.95);
+  });
+
+  it("snitt: seDiff = sqrt(sd1^2/n1 + sd2^2/n2)", () => {
+    const r = estimateEffect({ kind: "mean", treatment: { n: 50, value: 12, spread: 3 }, control: { n: 60, value: 10, spread: 4 } });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const se = Math.sqrt(9 / 50 + 16 / 60);
+    expect(r.effect.diff).toBe(2);
+    expect(r.effect.ci_low).toBeCloseTo(2 - 1.959963984540054 * se, 14);
+  });
+
+  it("forholdstall av summer støttes ikke; manglende kontroll, tomt utvalg og n < 2 for snitt gir no_numbers", () => {
+    expect(estimateEffect({ kind: "ratio_of_sums", treatment: { n: 10, value: 1 }, control: { n: 10, value: 1 } })).toEqual({ ok: false, reason: "metric_unsupported" });
+    expect(estimateEffect({ kind: "proportion", treatment: { n: 10, value: 1 }, control: undefined })).toEqual({ ok: false, reason: "no_numbers" });
+    expect(estimateEffect({ kind: "proportion", treatment: { n: 0, value: 0 }, control: { n: 10, value: 1 } })).toEqual({ ok: false, reason: "no_numbers" });
+    expect(estimateEffect({ kind: "mean", treatment: { n: 1, value: 1, spread: 1 }, control: { n: 10, value: 1, spread: 1 } })).toEqual({ ok: false, reason: "no_numbers" });
+    expect(estimateEffect({ kind: "mean", treatment: { n: 10, value: 1 }, control: { n: 10, value: 1, spread: 1 } })).toEqual({ ok: false, reason: "no_numbers" });
+    expect(estimateEffect({ kind: "proportion", treatment: { n: 10, value: 11 }, control: { n: 10, value: 1 } })).toEqual({ ok: false, reason: "no_numbers" });
+  });
+
+  it("identiske andeler 0 og 0 gir et degenerert intervall som aldri utelukker 0", () => {
+    const r = estimateEffect({ kind: "proportion", treatment: { n: 500, value: 0 }, control: { n: 500, value: 0 } });
+    expect(r.ok && r.effect.ci_low === 0 && r.effect.ci_high === 0).toBe(true);
+  });
+});
+
+describe("validateDesign og assignArm", () => {
+  const design: DesignInput = { experiment_id: `oex_${"a".repeat(32)}`, method: "ab_test", control_arm_key: "control", treatment_arm_keys: ["variant_b", "variant_c"], control_share_bp: 3000, min_sample_per_arm: 100, window_start: WINDOW_START, window_end: WINDOW_END, registered_at: REGISTERED_BEFORE };
+
+  it("gyldig og forhåndsregistrert; etterregistrert er gyldig men ikke forhåndsregistrert", () => {
+    expect(validateDesign(design)).toEqual({ ok: true, problems: [], preregistered: true });
+    expect(validateDesign({ ...design, registered_at: "2026-03-02T00:00:00.000Z" }).preregistered).toBe(false);
+    expect(validateDesign({ ...design, registered_at: "2026-03-02T00:00:00.000Z" }).ok).toBe(true);
+  });
+
+  it("hvert strukturelt problem oppdages", () => {
+    expect(validateDesign({ ...design, treatment_arm_keys: [] }).problems).toContain("no_treatment_arm");
+    expect(validateDesign({ ...design, treatment_arm_keys: ["a_1", "a_1"] }).problems).toContain("arms_duplicate");
+    expect(validateDesign({ ...design, treatment_arm_keys: ["control"] }).problems).toContain("control_is_treatment");
+    expect(validateDesign({ ...design, window_end: WINDOW_START }).problems).toContain("window_not_forward");
+    expect(validateDesign({ ...design, control_share_bp: 0 }).problems).toContain("share_out_of_range");
+    expect(validateDesign({ ...design, control_share_bp: 10_000 }).problems).toContain("share_out_of_range");
+    expect(validateDesign({ ...design, min_sample_per_arm: 0 }).problems).toContain("min_sample_invalid");
+    expect(validateDesign({ ...design, registered_at: "ikke-en-tid" }).problems).toContain("time_invalid");
+    expect(validateDesign({ ...design, method: "holdout", control_share_bp: 5001 }).problems).toContain("holdout_share_too_large");
+    expect(validateDesign({ ...design, method: "holdout", control_share_bp: 5000 }).ok).toBe(true);
+    expect(validateDesign({ ...design, registered_at: "ikke-en-tid" }).preregistered).toBe(false);
+  });
+
+  it("tilordningen er deterministisk og bare gir armer fra designet", () => {
+    const arms = new Set([design.control_arm_key, ...design.treatment_arm_keys]);
+    for (let u = 0; u < 500; u += 1) {
+      const a = assignArm(design, `unit-${u}`);
+      expect(arms.has(a)).toBe(true);
+      expect(assignArm(design, `unit-${u}`)).toBe(a);
+    }
+  });
+
+  it("fordelingen følger kontrollandelen og deler resten likt på behandlingsarmene", () => {
+    const counts: Record<string, number> = { control: 0, variant_b: 0, variant_c: 0 };
+    const N = 30_000;
+    for (let u = 0; u < N; u += 1) counts[assignArm(design, `unit-${u}`)] = (counts[assignArm(design, `unit-${u}`)] ?? 0) + 1;
+    expect(Math.abs((counts["control"] as number) / N - 0.3)).toBeLessThan(0.015);
+    expect(Math.abs((counts["variant_b"] as number) / N - 0.35)).toBeLessThan(0.015);
+    expect(Math.abs((counts["variant_c"] as number) / N - 0.35)).toBeLessThan(0.015);
+  });
+
+  it("et annet eksperiment gir en annen tilordning for noen enheter; ytterkantene (1 og 9999 bp) gir alltid gyldige armer", () => {
+    const other = { ...design, experiment_id: `oex_${"b".repeat(32)}` };
+    let differs = 0;
+    for (let u = 0; u < 200; u += 1) if (assignArm(design, `unit-${u}`) !== assignArm(other, `unit-${u}`)) differs += 1;
+    expect(differs).toBeGreaterThan(20);
+    for (const share of [1, 9999]) for (let u = 0; u < 200; u += 1) expect(["control", "variant_b", "variant_c"]).toContain(assignArm({ ...design, control_share_bp: share }, `u-${u}`));
+    expect(() => assignArm({ ...design, treatment_arm_keys: [] }, "x")).toThrow();
+  });
+});

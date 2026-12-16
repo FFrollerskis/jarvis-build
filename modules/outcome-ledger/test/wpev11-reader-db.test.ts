@@ -1,0 +1,293 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { OutcomeDecisionRecord, OutcomeExperimentRecord, OutcomeObservationInput, OutcomeObservationRecord, OutcomeReadScope, OutcomeWriteContext, OutcomeWriteResult } from "@jarvis/contracts";
+import { OutcomeLedgerError, OBSERVATION_SCAN_CAP, PgOutcomeLedgerReader } from "../src/index.ts";
+import { OutcomeRecorder } from "../src/writer.ts";
+import { adminCount, seedTenants, startLedgerDb, type LedgerDb } from "./support/db.ts";
+import { PERSON_A, PERSON_B, TENANT_A, TENANT_B, TIMES, actionInput, ctx, decisionInput, experimentInput, observationInput } from "./support/fixtures.ts";
+
+/**
+ * WP-EV11 punkt 3 og 5 (leseporten og erfaringsmotoren) mot ekte Postgres: beslutningstre, markørlesing (monoton, uten dobbelt- og tapte rader), strategihistorikk, tellinger, påstanden utledet ved lesing (aldri lagret),
+ * ETT (tenant, rom) per kall, og at en annen tenant eller et annet rom aldri ser radene.
+ */
+
+let db: LedgerDb;
+let recorder: OutcomeRecorder;
+let reader: PgOutcomeLedgerReader;
+let n = 0;
+const k = (prefix: string): string => `${prefix}-${(n += 1)}`;
+
+const must = <T>(result: OutcomeWriteResult<T>): T => {
+  if (!result.ok) throw new Error(`forventet ok, fikk ${result.reason}`);
+  return result.record;
+};
+
+const scopeA = (space: OutcomeReadScope["memory_space_id"] = "business"): OutcomeReadScope => ({ tenant_id: TENANT_A, memory_space_id: space });
+const scopeB = (space: OutcomeReadScope["memory_space_id"] = "business"): OutcomeReadScope => ({ tenant_id: TENANT_B, memory_space_id: space });
+
+interface ChainOptions {
+  readonly strategy?: string;
+  readonly treatment?: { n: number; value: number };
+  readonly control?: { n: number; value: number };
+  readonly experimentStatus?: "registered" | "running" | "closed" | "aborted";
+  readonly outcome_state?: OutcomeObservationInput["outcome_state"];
+  readonly source_trust?: OutcomeObservationInput["source_trust"];
+  readonly confounders?: OutcomeObservationInput["confounders"];
+  readonly context?: OutcomeWriteContext;
+  readonly decisionOver?: Parameters<typeof decisionInput>[2];
+}
+
+/** Eksperiment + beslutning + observasjon (standard: 120/1000 mot 90/1000, lukket, forhåndsregistrert = improved). */
+async function chain(o: ChainOptions = {}): Promise<{ experiment: OutcomeExperimentRecord; decision: OutcomeDecisionRecord; observation: OutcomeObservationRecord; c: OutcomeWriteContext }> {
+  const c = o.context ?? ctx();
+  const experiment = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("exp"), registered_at: TIMES.registered, status: o.experimentStatus ?? "closed" })));
+  const decision = must(await recorder.recordDecision(c, decisionInput(experiment.id, "variant_b", { idempotency_key: k("dec"), strategy_key: o.strategy ?? "creative", ...(o.decisionOver ?? {}) })));
+  const observation = must(
+    await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", {
+      idempotency_key: k("obs"),
+      treatment: o.treatment ?? { n: 1000, value: 120 },
+      control: o.control ?? { n: 1000, value: 90 },
+      ...(o.outcome_state !== undefined ? { outcome_state: o.outcome_state } : {}),
+      ...(o.source_trust !== undefined ? { source_trust: o.source_trust, verifier_kind: o.source_trust === "owner_confirmed" ? "owner" : "rule" } : {}),
+      ...(o.confounders !== undefined ? { confounders: o.confounders } : {})
+    }))
+  );
+  return { experiment, decision, observation, c };
+}
+
+const WORSE = { treatment: { n: 1000, value: 60 }, control: { n: 1000, value: 90 } } as const;
+
+beforeAll(async () => {
+  db = await startLedgerDb("ev11-reader");
+  await seedTenants(db.adminPool, [{ tenant_id: TENANT_A, person_id: PERSON_A }, { tenant_id: TENANT_B, person_id: PERSON_B }]);
+  recorder = new OutcomeRecorder(db.appPool);
+  reader = new PgOutcomeLedgerReader(db.appPool);
+}, 180_000);
+
+afterAll(async () => {
+  await db?.stop();
+});
+
+describe("beslutningstreet", () => {
+  it("gir beslutning, eksperiment, handlinger og observasjoner med utledet påstand", async () => {
+    const { c, experiment, decision, observation } = await chain();
+    const action = must(await recorder.recordAction(c, actionInput(decision.id, { idempotency_key: k("act") })));
+    const tree = await reader.decisionTree(scopeA(), decision.id);
+    expect(tree).not.toBeNull();
+    expect(tree?.decision).toEqual(decision);
+    expect(tree?.experiment).toEqual(experiment);
+    expect(tree?.actions).toEqual([action]);
+    expect(tree?.observations).toHaveLength(1);
+    const first = tree?.observations[0];
+    expect(first?.record).toEqual(observation);
+    expect(first?.assessment).toMatchObject({ claim: "improved", reason: "controlled_effect", causal_confidence: "high", controlled: true });
+    expect(first?.assessment.effect?.diff).toBeCloseTo(0.03, 12);
+    expect(first?.assessment.effect?.level).toBe(0.95);
+  });
+
+  it("påstanden lagres ALDRI: den følger designets tilstand ved lesing (løpende eksperiment -> ikke avgjort; lukket -> improved), mens lagret tillit er et øyeblikksbilde", async () => {
+    const { c, experiment, decision, observation } = await chain({ experimentStatus: "running" });
+    expect(observation.causal_confidence).toBe("medium");
+    const before = await reader.decisionTree(scopeA(), decision.id);
+    expect(before?.observations[0]?.assessment).toMatchObject({ claim: "insufficient_evidence", reason: "experiment_not_closed", controlled: true });
+    must(await recorder.advanceExperimentStatus(c, { experiment_id: experiment.id, status: "closed" }));
+    const after = await reader.decisionTree(scopeA(), decision.id);
+    expect(after?.observations[0]?.assessment).toMatchObject({ claim: "improved", causal_confidence: "high" });
+    expect(after?.observations[0]?.record.causal_confidence).toBe("medium");
+    // ingen kolonne i databasen bærer påstanden
+    const columns = await db.adminPool.query<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_name LIKE 'outcome_ledger_%'");
+    expect(columns.rows.map((r) => r.column_name).filter((name) => /claim|improved|worsened|verdict/.test(name))).toEqual([]);
+  });
+
+  it("en erstattet observasjon gir aldri en påstand, og den nye gjelder", async () => {
+    const { c, decision, experiment, observation } = await chain();
+    const corrected = must(await recorder.recordObservation(c, observationInput(decision.id, experiment.id, "variant_b", { idempotency_key: k("obs"), supersedes: observation.id, treatment: { n: 1000, value: 60 } })));
+    const tree = await reader.decisionTree(scopeA(), decision.id);
+    const byId = new Map(tree?.observations.map((o) => [o.record.id, o.assessment]));
+    expect(byId.get(observation.id)).toMatchObject({ claim: "insufficient_evidence", reason: "superseded" });
+    expect(byId.get(corrected.id)).toMatchObject({ claim: "worsened" });
+  });
+
+  it("ukjent id gir null, og en annen tenant eller et annet rom finner den ikke (kryss-tenant- og kryss-rom-probe)", async () => {
+    const { decision } = await chain();
+    expect(await reader.decisionTree(scopeA(), "odc_00000000000000000000000000000000")).toBeNull();
+    expect(await reader.decisionTree(scopeB(), decision.id)).toBeNull();
+    expect(await reader.decisionTree(scopeA("project"), decision.id)).toBeNull();
+    expect(await reader.decisionTree(scopeA("business"), decision.id)).not.toBeNull();
+  });
+});
+
+describe("markørlesing", () => {
+  it("sidene er monotone, uten dobbeltlesing og uten tapte rader, over alle fire tabeller", async () => {
+    const scope = scopeA("home");
+    const c = ctx({ memory_space_id: "home" });
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const e = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("cur-exp"), registered_at: TIMES.registered, status: "closed" })));
+      const d = must(await recorder.recordDecision(c, decisionInput(e.id, "variant_b", { idempotency_key: k("cur-dec") })));
+      const a = must(await recorder.recordAction(c, actionInput(d.id, { idempotency_key: k("cur-act") })));
+      const o = must(await recorder.recordObservation(c, observationInput(d.id, e.id, "variant_b", { idempotency_key: k("cur-obs") })));
+      ids.push(e.id, d.id, a.id, o.id);
+    }
+    const seen: string[] = [];
+    let cursor: { recorded_at: string; id: string } | null = null;
+    let previous = "";
+    for (let page = 0; page < 20; page += 1) {
+      const result = await reader.listByCursor(scope, cursor, 5);
+      expect(result.rows.length).toBeLessThanOrEqual(5);
+      for (const row of result.rows) {
+        const key = `${row.record.recorded_at}|${row.record.id}`;
+        expect(key > previous, `monoton: ${key} etter ${previous}`).toBe(true);
+        previous = key;
+        seen.push(row.record.id);
+        if (row.table === "outcome_ledger_observations") expect(row.assessment.claim).toBe("improved");
+      }
+      if (result.rows.length === 0) {
+        expect(result.next).toBeNull();
+        break;
+      }
+      cursor = result.next;
+      expect(cursor).not.toBeNull();
+    }
+    expect(new Set(seen).size).toBe(seen.length);
+    expect([...seen].sort()).toEqual([...ids].sort());
+  });
+
+  it("rader i ulike tabeller kommer i innsettingsrekkefølge, og et tomt rom gir tom side uten neste", async () => {
+    const page = await reader.listByCursor(scopeA("shared"), null, 10);
+    expect(page.rows).toEqual([]);
+    expect(page.next).toBeNull();
+    const c = ctx({ memory_space_id: "shared" });
+    const e = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("ord-exp"), status: "closed", registered_at: TIMES.registered })));
+    const d = must(await recorder.recordDecision(c, decisionInput(e.id, "variant_b", { idempotency_key: k("ord-dec") })));
+    const a = must(await recorder.recordAction(c, actionInput(d.id, { idempotency_key: k("ord-act") })));
+    const result = await reader.listByCursor(scopeA("shared"), null, 10);
+    expect(result.rows.map((r) => r.table)).toEqual(["outcome_ledger_experiments", "outcome_ledger_decisions", "outcome_ledger_actions"]);
+    expect(result.rows.map((r) => r.record.id)).toEqual([e.id, d.id, a.id]);
+  });
+
+  it("en annen tenant eller et annet rom ser ingenting; ugyldig grense og ugyldig markør avvises", async () => {
+    await chain();
+    expect((await reader.listByCursor(scopeB(), null, 50)).rows).toEqual([]);
+    expect((await reader.listByCursor(scopeB("project"), null, 50)).rows).toEqual([]);
+    for (const limit of [0, -1, 501, 1.5, Number.NaN]) {
+      await expect(reader.listByCursor(scopeA(), null, limit)).rejects.toMatchObject({ reason: "invalid_input" });
+    }
+    await expect(reader.listByCursor(scopeA(), { recorded_at: "ikke en tid", id: "x" }, 10)).rejects.toMatchObject({ reason: "invalid_input" });
+    await expect(reader.listByCursor(scopeA(), { recorded_at: "2026-03-01T00:00:00.000Z", id: "x", extra: 1 } as never, 10)).rejects.toMatchObject({ reason: "invalid_input" });
+  });
+});
+
+describe("ETT (tenant, rom) per kall", () => {
+  it("health og guest gir space_not_learnable; en liste av rom, ukjente felt og ugyldig tenant gir invalid_input", async () => {
+    for (const space of ["health", "guest"]) {
+      const bad = { tenant_id: TENANT_A, memory_space_id: space } as never;
+      await expect(reader.decisionTree(bad, "odc_00000000000000000000000000000000")).rejects.toMatchObject({ reason: "space_not_learnable" });
+      await expect(reader.listByCursor(bad, null, 10)).rejects.toMatchObject({ reason: "space_not_learnable" });
+      await expect(reader.counts(bad)).rejects.toMatchObject({ reason: "space_not_learnable" });
+      await expect(reader.trackRecord(bad, { domain: "ads", decision_kind: "ad_variant_test", strategy_key: "creative" })).rejects.toMatchObject({ reason: "space_not_learnable" });
+    }
+    for (const bad of [{ tenant_id: TENANT_A, memory_space_id: ["business", "project"] }, { tenant_id: TENANT_A, memory_space_id: "business", extra: true }, { tenant_id: "a b", memory_space_id: "business" }, null, "business"]) {
+      await expect(reader.counts(bad as never)).rejects.toBeInstanceOf(OutcomeLedgerError);
+      await expect(reader.counts(bad as never)).rejects.toMatchObject({ reason: "invalid_input" });
+    }
+  });
+});
+
+describe("strategihistorikk og erfaringsmotor (rådgivende)", () => {
+  const key = (strategy: string) => ({ domain: "ads" as const, decision_kind: "ad_variant_test", strategy_key: strategy });
+
+  it("tre kontrollerte improved gir review_candidate; to gir hold; et enkelt dårligere utfall gir lower, aldri høyere", async () => {
+    for (let i = 0; i < 3; i += 1) await chain({ strategy: "hist_good" });
+    for (let i = 0; i < 2; i += 1) await chain({ strategy: "hist_two" });
+    for (let i = 0; i < 4; i += 1) await chain({ strategy: "hist_bad" });
+    await chain({ strategy: "hist_bad", ...WORSE });
+    const good = await reader.trackRecord(scopeA(), key("hist_good"));
+    expect(good).toMatchObject({ observations: 3, controlled_improved: 3, negative_observed: 0, trust_signal: "review_candidate" });
+    expect(good.claims).toEqual({ improved: 3, worsened: 0, no_detectable_change: 0, observed_after: 0, insufficient_evidence: 0 });
+    expect((await reader.trackRecord(scopeA(), key("hist_two"))).trust_signal).toBe("hold");
+    const bad = await reader.trackRecord(scopeA(), key("hist_bad"));
+    expect(bad).toMatchObject({ observations: 5, controlled_improved: 4, negative_observed: 1, trust_signal: "lower" });
+    expect(Object.keys(bad).sort()).toEqual(["claims", "controlled_improved", "key", "negative_observed", "observations", "trust_signal"]);
+  });
+
+  it("uten kontrollert evidens kan historikken aldri bli review_candidate (eierbekreftet, ikke forhåndsregistrert, kontrollperiode)", async () => {
+    for (let i = 0; i < 5; i += 1) await chain({ strategy: "hist_owner", source_trust: "owner_confirmed" });
+    const owner = await reader.trackRecord(scopeA(), key("hist_owner"));
+    expect(owner).toMatchObject({ observations: 5, controlled_improved: 0, negative_observed: 0, trust_signal: "hold" });
+    expect(owner.claims.observed_after).toBe(5);
+    const c = ctx();
+    for (let i = 0; i < 4; i += 1) {
+      const d = must(await recorder.recordDecision(c, decisionInput(undefined, undefined, { idempotency_key: k("cp-dec"), strategy_key: "hist_before_after" })));
+      must(await recorder.recordObservation(c, observationInput(d.id, undefined, undefined, { idempotency_key: k("cp-obs"), method: "control_period" })));
+    }
+    const beforeAfter = await reader.trackRecord(scopeA(), key("hist_before_after"));
+    expect(beforeAfter).toMatchObject({ observations: 4, controlled_improved: 0, trust_signal: "hold" });
+    expect(beforeAfter.claims.observed_after).toBe(4);
+    for (let i = 0; i < 4; i += 1) {
+      const d = must(await recorder.recordDecision(c, decisionInput(undefined, undefined, { idempotency_key: k("none-dec"), strategy_key: "hist_none" })));
+      must(await recorder.recordObservation(c, observationInput(d.id, undefined, undefined, { idempotency_key: k("none-obs"), method: "none" })));
+    }
+    expect((await reader.trackRecord(scopeA(), key("hist_none"))).trust_signal).toBe("hold");
+  });
+
+  it("verifikatoren sa FAILED: lower, selv om tallene ser bra ut; en erstattet forverring teller ikke lenger", async () => {
+    await chain({ strategy: "hist_failed", outcome_state: "FAILED" });
+    expect(await reader.trackRecord(scopeA(), key("hist_failed"))).toMatchObject({ negative_observed: 1, trust_signal: "lower" });
+    const worse = await chain({ strategy: "hist_fixed", ...WORSE });
+    expect((await reader.trackRecord(scopeA(), key("hist_fixed"))).trust_signal).toBe("lower");
+    must(await recorder.recordObservation(worse.c, observationInput(worse.decision.id, worse.experiment.id, "variant_b", { idempotency_key: k("obs"), supersedes: worse.observation.id })));
+    const after = await reader.trackRecord(scopeA(), key("hist_fixed"));
+    expect(after).toMatchObject({ observations: 1, negative_observed: 0, controlled_improved: 1, trust_signal: "hold" });
+  });
+
+  it("historikken er per (tenant, rom): en annen tenant eller et annet rom har en tom historikk", async () => {
+    await chain({ strategy: "hist_scoped" });
+    expect((await reader.trackRecord(scopeA(), key("hist_scoped"))).observations).toBe(1);
+    expect((await reader.trackRecord(scopeB(), key("hist_scoped"))).observations).toBe(0);
+    expect((await reader.trackRecord(scopeA("project"), key("hist_scoped"))).observations).toBe(0);
+    expect((await reader.trackRecord(scopeA(), key("hist_unknown_strategy"))).trust_signal).toBe("hold");
+    await expect(reader.trackRecord(scopeA(), { domain: "ads", decision_kind: "Bad Kind", strategy_key: "x" } as never)).rejects.toMatchObject({ reason: "invalid_input" });
+  });
+});
+
+describe("tellinger til rapporten (kun tall)", () => {
+  it("gir antall per status, per domene og metode med påstander, og siste registrering; et tomt rom gir nuller og null", async () => {
+    const empty = await reader.counts(scopeB("personal"));
+    expect(empty).toEqual({ experiments_by_status: { registered: 0, running: 0, closed: 0, aborted: 0 }, decisions: 0, actions: 0, observations: 0, claims_by_domain_method: [], last_registered_at: null, truncated: false });
+    const c = ctx({ tenant_id: TENANT_B, person_id: PERSON_B, memory_space_id: "personal" });
+    await chain({ context: c });
+    await chain({ context: c, ...WORSE });
+    await chain({ context: c, experimentStatus: "running" });
+    const e = must(await recorder.registerExperiment(c, experimentInput({ idempotency_key: k("cnt-reg"), status: "registered" })));
+    must(await recorder.advanceExperimentStatus(c, { experiment_id: e.id, status: "aborted" }));
+    const counts = await reader.counts(scopeB("personal"));
+    expect(counts.experiments_by_status).toEqual({ registered: 0, running: 1, closed: 2, aborted: 1 });
+    expect(counts.decisions).toBe(3);
+    expect(counts.observations).toBe(3);
+    expect(counts.claims_by_domain_method).toEqual([{ domain: "ads", method: "ab_test", claims: { improved: 1, worsened: 1, no_detectable_change: 0, observed_after: 0, insufficient_evidence: 1 } }]);
+    expect(counts.last_registered_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(counts.truncated).toBe(false);
+    // tenant A sine tall har ikke lekket inn, og kun tall (ingen rader) er returnert
+    expect(JSON.stringify(counts)).not.toMatch(/odc_|oex_|oob_|campaign/);
+  });
+
+  it("påstandstellingen avkortes ved taket med truncated: true (aldri en stille avkorting)", async () => {
+    const c = ctx({ tenant_id: TENANT_B, person_id: PERSON_B, memory_space_id: "project" });
+    const { decision, experiment } = await chain({ context: c });
+    const extra = OBSERVATION_SCAN_CAP + 5;
+    await db.adminPool.query(
+      `INSERT INTO outcome_ledger_observations (id, tenant_id, memory_space_id, actor_person_id, source, task_id, session_id, idempotency_key, content_digest, decision_id, experiment_id, arm_key, metric_key, metric_kind,
+          treatment_n, treatment_value, control_n, control_value, window_start, window_end, measurement_source_kind, measurement_source_id, source_trust, verifier_kind, outcome_state, data_quality, confounders, method, causal_confidence)
+       SELECT 'oob_' || lpad(to_hex(g + 900000), 32, '0'), $1, 'project', $2, 'growth_experiment_projector', 'task-bulk', 'session-bulk', 'bulk-' || g, repeat('b', 64), $3, $4, 'variant_b', 'ctr', 'proportion',
+          1000, 120, 1000, 90, '2026-03-02T00:00:00Z', '2026-03-09T00:00:00Z', 'growth_experiment_outcome', 'bulk-' || g, 'deterministic', 'rule', 'SUCCESS', 'ok', '{}', 'ab_test', 'high'
+         FROM generate_series(1, $5) AS g`,
+      [TENANT_B, PERSON_B, decision.id, experiment.id, extra]
+    );
+    expect(await adminCount(db.adminPool, "outcome_ledger_observations", "tenant_id = $1 AND memory_space_id = 'project'", [TENANT_B])).toBe(extra + 1);
+    const counts = await reader.counts(scopeB("project"));
+    expect(counts.truncated).toBe(true);
+    expect(counts.observations).toBe(extra + 1);
+    const total = counts.claims_by_domain_method.reduce((sum, g) => sum + Object.values(g.claims).reduce((a, b) => a + b, 0), 0);
+    expect(total).toBe(OBSERVATION_SCAN_CAP);
+  });
+});
