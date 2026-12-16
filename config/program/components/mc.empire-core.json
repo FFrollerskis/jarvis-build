@@ -1,0 +1,62 @@
+{
+  "schema_version": "1.0.0",
+  "component_id": "mc.empire-core",
+  "title": "Empire-kjernen (MCE0)",
+  "summary": "Rent bibliotek for Empire-navigasjon: tier-gulvalgebra, EmpireGrant-kontrakt og -verifikasjon, epoketeller, replay-vern og aggregat-cache-regler. Ingen DB, ingen nøkkelhåndtering og ingen kjøretidskobling.",
+  "kind": "module",
+  "canonical_owner": {
+    "plan": "HF4",
+    "subsystem": "Empire MCE0",
+    "d_refs": [
+      "D-491"
+    ]
+  },
+  "runtime_state": "built_unwired",
+  "verification": "NOT_VERIFIED",
+  "last_verified": null,
+  "evidence_ref": null,
+  "contract": {
+    "version": "0.1.0",
+    "schema_version": null,
+    "files": [
+      "modules/empire/src/index.ts"
+    ],
+    "fingerprint": "sha256:1f745523a8518710338721d1a72c1114d557e1c12e419530f650854b1eebda13",
+    "changed_at": "2026-12-16T06:19:59.293Z"
+  },
+  "code_paths": [
+    "modules/empire"
+  ],
+  "state_store": {
+    "tables": [],
+    "planned_tables": [],
+    "runtime_tables": [],
+    "migrations": [],
+    "services": [],
+    "files": []
+  },
+  "events_out": [],
+  "events_in": [],
+  "dependencies": [
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    }
+  ],
+  "risk": {
+    "data_sensitivity": "PRIVATE",
+    "memory_spaces": [],
+    "max_action_class": "none",
+    "authority_domain": "policy"
+  },
+  "owner": {
+    "role": "owner",
+    "escalation": "eier (se runbook)",
+    "runbook": "docs/runbooks/WPMCE0_EMPIRE_CORE.md"
+  },
+  "pending_work": [],
+  "notes": [
+    "Registrert av WP-ADOPT1b fordi katalogen modules/empire manglet en eier (dir_uncovered). Planfamilien er satt etter pakkens egen beskrivelse (HF4 Empire); lead kan flytte komponenten til en annen familie uten å røre koden."
+  ]
+}

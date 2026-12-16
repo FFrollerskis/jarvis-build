@@ -32,7 +32,9 @@
   "state_store": {
     "tables": [
       "artifacts",
-      "tasks"
+      "tasks",
+      "worker_measurements",
+      "worker_registry"
     ],
     "planned_tables": [],
     "runtime_tables": [],
@@ -45,7 +47,8 @@
       "064_definer_least_privilege.sql",
       "076_task_delivery.sql",
       "083_task_claim_poison_guard.sql",
-      "084_task_claim_guard_safe_cap.sql"
+      "084_task_claim_guard_safe_cap.sql",
+      "300_worker_registry.sql"
     ],
     "services": [],
     "files": []

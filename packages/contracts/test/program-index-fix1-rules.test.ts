@@ -174,10 +174,14 @@ describe("M5 (D7): ACTIVE krever en beslutning i loggen (D-nnn), ikke et vilkår
     expect(ids(w)).toEqual(["decision_ref_missing:manifest:HF1:D-998"]);
   });
 
-  // ADOPT1 (D-523, 2026-12-16): tittelen sa «i dag ingen»; de seks planene står nå som ACTIVE med decision_ref D-523. Testen er uendret (den itererer ACTIVE-planene), bare tittelen er rettet.
-  it("det virkelige repoet: hver ACTIVE-plan i manifestet har en D-nnn som finnes som rad i beslutningsloggen (etter D-523: alle seks planene)", () => {
+  // ADOPT1 (D-523, 2026-12-16): tittelen sa «i dag ingen»; de seks planene står nå som ACTIVE med decision_ref D-523.
+  // ADOPT1b: tittelen lover «alle seks planene», så testen KREVER nå seks (før itererte den bare det som tilfeldigvis var ACTIVE, og passerte også med null eller fem).
+  it("det virkelige repoet: alle seks planene (HF1-HF6) er ACTIVE, og hver har en D-nnn som finnes som rad i beslutningsloggen", () => {
     const reader = makeFileReader(ROOT);
-    const active = realManifest().plans.filter((p) => p.status === "ACTIVE");
+    const plans = realManifest().plans;
+    expect(plans.map((p) => p.plan)).toEqual(["HF1", "HF2", "HF3", "HF4", "HF5", "HF6"]);
+    const active = plans.filter((p) => p.status === "ACTIVE");
+    expect(active).toHaveLength(6);
     for (const p of active) {
       expect(p.decision_ref, p.plan).toMatch(/^D-\d{1,4}$/);
       expect(reader.decision_exists(p.decision_ref as string), p.plan).toBe(true);

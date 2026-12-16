@@ -590,10 +590,25 @@ export interface SituationEngineOptions {
    * (fail-closed; ingen skjult standard som slipper alt gjennom). Kjøringstid-vakten bruker alltid den `ToolGateway`-en som faktisk skal utføre handlingen (`autoActPending`/`actOn` får den som argument).
    */
   definitionLookup?: AutonomyDefinitionLookup;
+  /**
+   * WP-H3 (WPH2 N6): revisjon av et tilbakekall i SAMME transaksjon som `DELETE ... RETURNING *` (atomisk: kaster den, rulles slettingen tilbake; raden viser nøyaktig det som ble slettet, også en binding som kom til etter
+   * at et før-bilde ble lest). Settes i drift KUN med `JARVIS_CONTROL_AUTONOMY_REVOKE=on`; UTELATT (flagget AV) = tilbakekallet er uendret fra main.
+   */
+  autonomyClearAudit?: AutonomyClearAuditHook;
 }
+
+/** WP-H3 (N6): hva revisjonskroken får: kallerens (betrodde) identitet, domenet/rommet og HELE radene som ble slettet. Skrives med den GITTE klienten (samme transaksjon som slettingen). */
+export interface AutonomyClearAuditEntry {
+  identity: IdentityContext;
+  domain: string;
+  memory_space: MemorySpace;
+  removed: SituationAutonomyPolicy[];
+}
+export type AutonomyClearAuditHook = (client: pg.PoolClient, entry: AutonomyClearAuditEntry) => Promise<void>;
 
 export class SituationEngine {
   private readonly definitionLookup: AutonomyDefinitionLookup | undefined;
+  private readonly autonomyClearAudit: AutonomyClearAuditHook | undefined;
 
   constructor(
     private readonly pool: pg.Pool,
@@ -603,6 +618,7 @@ export class SituationEngine {
     options: SituationEngineOptions = {}
   ) {
     this.definitionLookup = options.definitionLookup;
+    this.autonomyClearAudit = options.autonomyClearAudit;
   }
 
   // ---------------------------------------------------------------------
@@ -1701,16 +1717,23 @@ export class SituationEngine {
    *    (Før hadde domenet én rad, så dette er den samme virkningen som på main.)
    *  - MED `scope` (`rule` eller `category`) fjernes akkurat den ene regel-/kategoribindingen; den brede og de øvrige smale står urørt.
    */
-  async clearAutonomyPolicyScopes(tenantId: string, memorySpace: MemorySpace, domain: string, actorPersonId: string | undefined, scope?: AutonomyScopeInput): Promise<string[]> {
+  async clearAutonomyPolicyScopes(tenantId: string, memorySpace: MemorySpace, domain: string, actorPersonId: string | undefined, scope?: AutonomyScopeInput, identity?: IdentityContext): Promise<string[]> {
     this.assertAutonomyAuthority(actorPersonId);
     const scopeKey = scopeKeyFor(domain, scope);
     const domainWide = scopeKey === DOMAIN_WIDE_SCOPE;
     return withDomainAdvisoryLocks(this.pool, [domain], () =>
       withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+        // WP-H3 (N6): `RETURNING *` gir de HELE radene som faktisk ble slettet (til revisjonen), ikke bare skopnøklene.
         const { rows } = domainWide
-          ? await client.query(`DELETE FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 RETURNING scope_key`, [tenantId, memorySpace, domain])
-          : await client.query(`DELETE FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 AND scope_key = $4 RETURNING scope_key`, [tenantId, memorySpace, domain, scopeKey]);
-        return (rows as Array<{ scope_key: string }>).map((r) => r.scope_key).sort();
+          ? await client.query(`DELETE FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 RETURNING *`, [tenantId, memorySpace, domain])
+          : await client.query(`DELETE FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 AND scope_key = $4 RETURNING *`, [tenantId, memorySpace, domain, scopeKey]);
+        const removed = rows as SituationAutonomyPolicy[];
+        if (this.autonomyClearAudit !== undefined && removed.length > 0) {
+          // Fail-closed: en konfigurert revisjonskrok uten betrodd identitet, eller en som kaster, ruller HELE slettingen tilbake (samme transaksjon).
+          if (identity === undefined) throw new Error("autonomy_clear_audit_identity_missing");
+          await this.autonomyClearAudit(client, { identity, domain, memory_space: memorySpace, removed });
+        }
+        return removed.map((r) => r.scope_key).sort();
       })
     );
   }

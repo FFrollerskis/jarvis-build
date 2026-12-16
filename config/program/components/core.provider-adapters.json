@@ -33,7 +33,13 @@
   },
   "events_out": [],
   "events_in": [],
-  "dependencies": [],
+  "dependencies": [
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    }
+  ],
   "risk": {
     "data_sensitivity": "SECRET_RESTRICTED",
     "memory_spaces": [

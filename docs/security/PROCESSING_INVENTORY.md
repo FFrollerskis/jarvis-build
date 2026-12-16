@@ -28,8 +28,9 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Formål:** Samtalehistorikk, langtidsminne, kunnskapsgrafen og vektorer
 - **Memory space/tenant:** personal/business/project/home/shared (health isolert; guest) (alle tabeller tenant-skopet med FORCE RLS unntatt dokumenterte globale: `scheduler_state`, `capabilities`, `evolution_change_ledger`, `self_modification_requests`, `github_rate_limit_state`, `telegram_poll_state`)
 - **Datakategori:** Fritekst fra eieren, avledede fakta, embeddings (kan inneholde særlige kategorier)
-- **Retensjon:** messages: ingen automatisk sletting ennå (prune-funksjonen i 073 rører ikke samtaler). Minne: bitemporalt (`valid_to`), versjoner beholdes; sletting/eksport via `docs/DATA_ERASURE.md` (erasure-inngang ikke koblet i produksjon, JARVIS-060).
+- **Retensjon:** messages: ingen automatisk sletting ennå (prune-funksjonen i 073 rører ikke samtaler). Minne: bitemporalt (`valid_to`), versjoner beholdes; sletting/eksport via `docs/DATA_ERASURE.md` (erasure-inngang ikke koblet i produksjon, JARVIS-060; unntak: eierruten under, kun med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`).
 - **Eksterne mottakere:** LLM-leverandører ser utdrag per tur etter sensitivitetsregelen (se behandlere); embeddings lokalt (bge-m3 via Ollama) når konfigurert
+- **Merknad (WP-H3, JARVIS-060; ingen ny tabell, DORMANT bak `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`, `NOT VERIFIED`):** eierruten `POST /owner/memory-data` eksporterer minnet som strukturert JSON (versjonert kontrakt, proveniens per rad, ærlig liste over det som IKKE er med), viser en slettplan (tørrkjøring: hva som slettes, hva som beholdes og hvorfor, avledet data) og utfører sletting KUN etter en typet bekreftelse mot en fersk plan (digest) med eier, signert enhet (step-up), idempotens-nøkkel og revisjon (`memory_data.*` i `audit_events`: intensjon før, utfall etter). Eksporten leses i minnet og returneres til eieren (ingen fil, ingen disk, ingen ekstern mottaker), går gjennom hemmelighetsskanneren, og helse-området krever eksplisitt `include_health`. Ruten er aldri et modellverktøy. Kjent gap sagt rett ut: person-omfanget i `ErasureService` dekker ikke `memory_episodes`, vektortabellen, sammendrag, profiler, entitetsgrafen, beslutninger, forpliktelser og frister (kun minneområde- og tenant-omfang gjør det); slettplanen viser det som «beholdes». Se `docs/runbooks/WPH3_MEMORY_CENTER.md`.
 - **Tabeller:** `artifacts`, `brief_seen`, `commitments`, `deadlines`, `decisions`, `embeddings`, `entities`, `events`, `memory_episodes`, `memory_item_entities`, `memory_items`, `memory_links`, `memory_profiles`, `memory_sources`, `memory_spaces`, `memory_vectors`, `memory_versions`, `messages`, `relations`, `summaries`
 
 ### Kunnskapslag (dokumenter, entitetsgraf, påstandsverifisering)
@@ -172,6 +173,16 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Eksterne mottakere:** Ingen.
 - **Merknad (WP-DX1a):** nye kolonner på `events`: `envelope_version`, `trace_id`, `span_id`, `parent_span_id`, `observed_at`, `payload_schema_version`, `actor_ref`, `payload_ref`, `causal_parent_event_id`, `memory_space_id`, `component_id`, `content_digest`, `seq`, `tx_id` (alle NULL for eldre rader bortsett fra `seq`/`tx_id`, som databasen fyller). Se runbooken docs/runbooks/WPDX1_EVENT_ENVELOPE_OUTBOX.md.
 - **Tabeller:** `event_consumer_cursors`
+
+### Worker-register og målinger for permanent-ukjente (WP-H3, migrasjon 300; DORMANT bak `JARVIS_WORKER_REGISTRY=on`, `NOT VERIFIED`)
+
+- **Formål:** Ett felles register over prosessene (api og worker): ett hjerteslag per prosess og eier-tenant (rolle, bygg-/commit-merke, kontraktsversjon, kapabiliteter (tom liste), sist sett, status) og en liten måletabell (hjerteslag-bøtter per 5 minutter og prosess-tellere per time). Gir kontrollsentrene (Drift, Agenter, Sikkerhet) målt helse per rolle, tilgjengelighet i prosent, ledig diskplass og tellerne for hemmelighetsskanneren og skyskjermen i stedet for «IKKE målt» (Q-64 pkt 8). Se `docs/runbooks/WPH3_MEMORY_CENTER.md`.
+- **Memory space/tenant:** tenant-skopet (ORG_OWNED) med FORCE RLS (ett policy per tabell med USING og WITH CHECK mot `jarvis.tenant_id`); `jarvis_app` har SELECT, INSERT, UPDATE og DELETE (registeret rydder egne gamle rader). Hjerteslagene skrives per eier-tenant i hver sin RLS-transaksjon (prosess-tellerne er prosess-globale og skrives kun til den første eier-tenanten i sortert rekkefølge); sentrene leser kun identitetens egen tenant.
+- **Datakategori:** Ren driftstilstand, ingen persondata og ingen fritekst i koden; DATABASEN håndhever formatet for hvert fritt felt: prosess-id (`worker-<hex>`/`api-<hex>`), rolle, bygg-merke (små bokstaver og tall, høyst 40 tegn), intervall, tidsstempler, antall, kapabilitetskoder (høyst 20 koder på 1-40 tegn av `a-z0-9_.-`) og diskmålinger (etikett og tall; stien lagres aldri). `build`, `capabilities` og `detail` har hver sin CHECK (`worker_registry_build_ck`, `worker_registry_capabilities_ck`, `worker_registry_detail_ck`); `detail` har en LUKKET form (kun `disk` med høyst 8 målinger {label, free_bytes, total_bytes, measured_at, error}, formatbundne verdier, høyst 1280 byte). Hjerteslagene er SELVRAPPORTERT: enhver runtime-prosess i tenanten kan skrive et gyldig hjerteslag, så registeret er en intern oversikt og ikke et bevis.
+- **Retensjon:** Registeret rydder selv: rader for prosesser som ikke er sett på 7 døgn og målinger eldre enn 8 døgn slettes (første hjerteslag og så hvert 120.). Taket og oppryddingen er app-opprydding og ikke en databaseregel: databasen begrenser ikke antall rader. Tabellene er IKKE dekket av noen erasure-plan (OPERATIONAL-gjeld i `d395-erasure-coverage.test.ts`); de inneholder ingen personopplysninger.
+- **Eksterne mottakere:** Ingen (ingen ekstern sondering eller tjeneste; hjerteslagene går kun til egen database).
+- **DPIA-trigger (§3):** ingen treffes (ingen særlige kategorier, ingen innhold, ingen automatisert beslutning); ingen DPIA-endring nødvendig.
+- **Tabeller:** `worker_measurements`, `worker_registry`
 
 ### Register for lærte evner: skills, versjoner og overgangslogg (WP-EV18, migrasjon 284; DORMANT, ingen importør i apps/*)
 
@@ -406,7 +417,7 @@ En ny funksjon/kilde som treffer minst én trigger MÅ ha (eller oppdatere) tilh
 
 ## 4. Åpne punkter (ikke løst av dette dokumentet)
 1. Eier/jurist må gjennomgå og godkjenne DPIA-ene og vilkårene for skyleverandørene (Q-32) - ingen av dem er flippet til VERIFISERT.
-2. Erasure-inngangen (`ErasureService`) er ikke koblet i produksjon (JARVIS-060); sletting på tvers av alle tabeller er ikke bevist.
+2. Erasure-inngangen (`ErasureService`) er ikke koblet i produksjon uten flagget `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on` (WP-H3, JARVIS-060: eierruten er bygget og testet hermetisk, NOT VERIFIED på NAS); sletting på tvers av alle tabeller er ikke bevist, og person-omfanget dekker ikke alle minnetabeller (se merknaden under «Samtaler og minne»).
 3. `messages`, `tasks`, `cost_events` og webhook-tabeller har ingen automatisk sletting ennå (kun indeks/oppbevaringsgrunnlag).
 4. Dokumentet er skrevet ut fra kode og eksisterende DPIA-er; det er ikke kontrollert mot faktisk drift på NAS.
 

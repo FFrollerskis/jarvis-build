@@ -39,7 +39,8 @@
     "runtime_tables": [],
     "migrations": [
       "059_governance.sql",
-      "102_governance_provenance.sql"
+      "102_governance_provenance.sql",
+      "301_governance_provenance_immutable.sql"
     ],
     "services": [],
     "files": []

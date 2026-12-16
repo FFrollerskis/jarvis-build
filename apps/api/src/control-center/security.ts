@@ -1,4 +1,5 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
+import type { WorkerCounterKind, WorkerRegistryReader } from "@jarvis/core";
 import {
   controlAction, controlItem, controlSection, unknownControlSection,
   type ControlAction, type ControlCenterBuildContext, type ControlCenterDefinition, type ControlCenterParts, type ControlItem, type ControlSection, type ControlStatus,
@@ -12,6 +13,7 @@ import {
   DAY_MS, NOT_FINANCE_AUDIT_SQL, bySeverityThenLabel, countsNo, globalRows, mergeBy, relativeNo, riskOf, safeCategory, settle, tenantRead, toInt, toIso,
   type ControlCenterPool, type Settled
 } from "./shared.ts";
+import { readWorkerOverview, workerCounterItem } from "./workers.ts";
 
 /**
  * WP-H2 (UA-11 Admin Control Center, masterplan v4.0 kap. 21) - SECURITY CENTER: revisjon, credential-hendelser, mistenkelig innhold/eksfiltrering, gjenoppretting og golden-suite (selvtest av forsvaret).
@@ -26,6 +28,9 @@ import {
  *    Resultatet vises med to digester; det holdes kun i prosessens minne (nullstilles ved omstart).
  *
  * Alle gjenopprettingshandlinger bor i Autoritet-senteret (samme eksisterende ruter, step-up og revisjon) - dette senteret viser kun TILSTANDEN og har ingen egne knapper utover selvtesten.
+ *
+ * WP-H3 (Q-64 pkt 8): med `workerRegistry` (KUN når `JARVIS_WORKER_REGISTRY=on`; migrasjon 300) telles fjerninger utført av hemmelighetsskanneren og treff holdt tilbake av skyskjermen fra prosess-tellerne registeret lagrer (siste døgn, fra
+ * målingen begynte; metode og «siden» står i teksten). Uten registeret, eller uten et eneste hjerteslag, står de som `IKKE målt` (en null uten måling er ikke «0»). Radar-karantene er fortsatt ikke målt herfra.
  */
 
 const AUDIT_WINDOW_MS = 7 * DAY_MS;
@@ -169,6 +174,8 @@ export interface SecurityCenterDeps {
   financeGuard?: boolean;
   /** Golden-suite-kjøreren. Utelatt = knappen er AV (`JARVIS_CONTROL_GOLDEN_SUITE`): senteret viser da kun at selvtesten ikke er tilgjengelig herfra. */
   goldenSuite?: GoldenSuiteControl;
+  /** WP-H3: worker-registeret (kun lesing; tellerne for skanner og skyskjerm). Utelatt (`JARVIS_WORKER_REGISTRY` AV) = senteret er identisk med main. */
+  workerRegistry?: WorkerRegistryReader;
 }
 
 const digestNo = (d: string): string => `${d.slice(0, 12)}…`;
@@ -191,7 +198,7 @@ export function createSecurityCenter(deps: SecurityCenterDeps): ControlCenterDef
       // Filteret er en TILLATELSESLISTE (fiks-runde 2, FIX-A: `isKnownNonFinanceConnectorId`/`isKnownNonFinanceCredentialRef` - kun EKSAKT kjente ikke-finanskoblinger/-referanser i registeret slipper gjennom; ukjent, også uten ordstamme som
       // `bankid`/`sparebank1`, = finans) og settes FØR listene brukes, så både navnene og tellingene bygges på resten.
       const strict = restrict && deps.financeGuard === true;
-      const [aggR, triggerR, killR, controlsR, financeR, pausesR] = await Promise.all([
+      const [aggR, triggerR, killR, controlsR, financeR, pausesR, workerR] = await Promise.all([
         settle(() => readSecurityAggregates(deps.pool, tenantId, nowMs, { restrictFinance: restrict })),
         settle(() => readAuditTrigger(deps.pool)),
         settle(() => deps.killSwitch.currentStateDurable()),
@@ -206,8 +213,11 @@ export function createSecurityCenter(deps: SecurityCenterDeps): ControlCenterDef
         settle(async () => {
           const pauses = await readDomainPauses(deps.pool);
           return strict ? pauses.filter((p) => !isFinanceDerivedSituationDomain(p.domain)) : pauses;
-        })
+        }),
+        // WP-H3: kun med registeret koblet inn (ellers `null`: ingen lesing og uendrede elementer).
+        deps.workerRegistry ? settle(() => readWorkerOverview(deps.workerRegistry!, tenantId, nowMs)) : Promise.resolve(null)
       ]);
+      const workers = workerR !== null && workerR.ok ? workerR.value : null;
 
       const sections: ControlSection[] = [];
       const actions: ControlAction[] = [];
@@ -321,19 +331,31 @@ export function createSecurityCenter(deps: SecurityCenterDeps): ControlCenterDef
             detail_no: `${m.n} hendelser; siste ${rel(m.last_at)}. Ubetrodd innhold går via karantene og blir aldri autoritativt minne uten din godkjenning.`, facts: { type: m.type, count: m.n, last_at: m.last_at }
           }));
         }
-        for (const [id, label, why] of [
-          ["secret_scan", "Hemmeligheter fjernet av skanneren", "antall fjernede hemmeligheter lagres ikke (kun fjerningen selv skjer)"],
-          ["cloud_screen", "Treff holdt tilbake av skyskjermen", "antallet holdt tilbake logges ikke i databasen"],
-          ["radar_quarantine", "Radar-karantene (EV-3)", "tellerne er prosesslokale og står i evolusjonsrapporten"]
-        ] as const) {
-          items.push(controlItem({ id, label, status: "UNKNOWN", detail_no: `IKKE målt herfra: ${why}.`, facts: { measured: false } }));
+        const defenses: ReadonlyArray<{ id: string; label: string; why: string; kind: WorkerCounterKind | null; what: string }> = [
+          { id: "secret_scan", label: "Hemmeligheter fjernet av skanneren", why: "antall fjernede hemmeligheter lagres ikke (kun fjerningen selv skjer)", kind: "secret_scan_redactions", what: "fjerninger utført av hemmelighetsskanneren (samme tekst kan skannes i flere lag, så det er antall fjerninger, ikke unike hemmeligheter)" },
+          { id: "cloud_screen", label: "Treff holdt tilbake av skyskjermen", why: "antallet holdt tilbake logges ikke i databasen", kind: "cloud_screen_withheld", what: "treff holdt tilbake av skyskjermen" },
+          { id: "radar_quarantine", label: "Radar-karantene (EV-3)", why: "tellerne er prosesslokale og står i evolusjonsrapporten", kind: null, what: "" }
+        ];
+        for (const d of defenses) {
+          if (workers !== null && d.kind !== null) {
+            // WP-H3: MÅLT fra worker-registerets prosess-tellere (metode og «siden» i teksten).
+            items.push(workerCounterItem({ id: d.id, label: d.label, kind: d.kind, overview: workers, nowMs, what: d.what }));
+          } else if (workerR !== null && !workerR.ok && d.kind !== null) {
+            items.push(controlItem({ id: d.id, label: d.label, status: "UNKNOWN", detail_no: `IKKE målt: worker-registeret (tellerne) kunne ikke leses${failed(workerR)}.`, facts: { measured: false } }));
+          } else {
+            items.push(controlItem({ id: d.id, label: d.label, status: "UNKNOWN", detail_no: `IKKE målt herfra: ${d.why}.`, facts: { measured: false } }));
+          }
         }
         items.sort(bySeverityThenLabel);
         const taintTotal = v.tainted_confirmations.reduce((a, c) => a + c.n, 0);
         sections.push(controlSection({
           id: "suspicious", title_no: "Mistenkelig innhold og eksfiltrering", observed_at: nowIso, items,
-          source: "action_confirmations (taint_reasons) + audit_events (memory.quarantined_conflict, memory.rejected) - kun antall og tilstand; innholdet leses aldri. Skanner-, skyskjerm- og radartellere er ikke lagret (ikke målt)",
-          summary_no: `${taintTotal} utgående handlinger stoppet av injeksjonsvernet siste 30 døgn. Tre forsvar kan ikke telles herfra (ikke målt). ${countsNo(items)}.`
+          source: workers !== null
+            ? "action_confirmations (taint_reasons) + audit_events (memory.quarantined_conflict, memory.rejected) - kun antall og tilstand; innholdet leses aldri + worker_registry (skanner- og skyskjermtellere; radartellere er ikke lagret)"
+            : "action_confirmations (taint_reasons) + audit_events (memory.quarantined_conflict, memory.rejected) - kun antall og tilstand; innholdet leses aldri. Skanner-, skyskjerm- og radartellere er ikke lagret (ikke målt)",
+          summary_no: workers !== null
+            ? `${taintTotal} utgående handlinger stoppet av injeksjonsvernet siste 30 døgn. Skanner og skyskjerm telles fra worker-registeret (siste døgn, fra målingen begynte); radar-karantene er fortsatt ikke målt herfra. ${countsNo(items)}.`
+            : `${taintTotal} utgående handlinger stoppet av injeksjonsvernet siste 30 døgn. Tre forsvar kan ikke telles herfra (ikke målt). ${countsNo(items)}.`
         }));
       } else {
         sections.push(unknownControlSection("suspicious", "Mistenkelig innhold og eksfiltrering", "action_confirmations + audit_events", `kunne ikke leses${failed(aggR)}`));

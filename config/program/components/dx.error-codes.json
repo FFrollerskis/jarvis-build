@@ -14,13 +14,13 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.3.0",
+    "version": "0.4.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/error-codes.ts"
     ],
-    "fingerprint": "sha256:539dc71cd8e6b48749f8441d400930a261fd66e44f3074355e2c24d3f6fea269",
-    "changed_at": "2026-12-09T13:28:28.741Z"
+    "fingerprint": "sha256:c2a3b8b7d99a43e74399bfbe1812e9eccf5d836e6b3139f38070082d4e663fe8",
+    "changed_at": "2026-12-16T06:19:59.128Z"
   },
   "code_paths": [
     "packages/contracts/src/error-codes.ts"

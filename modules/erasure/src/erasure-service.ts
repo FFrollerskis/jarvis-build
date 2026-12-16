@@ -7,6 +7,7 @@ import {
   clipRedacted,
   completeErasureRequest,
   failErasureRequest,
+  fillMissingErasureActor,
   findErasureRequest,
   insertPendingErasureRequest,
   recordErasureFingerprints
@@ -30,12 +31,43 @@ export interface ErasureResult {
   error?: string;
 }
 
+/** Fast feilkode (lagres i `erasure_requests.error` og returneres som `error`) når det som FAKTISK ble slettet avviker fra tellingene kalleren bekreftet (`expectedCounts`). Aldri fri tekst. */
+export const ERASURE_PLAN_CHANGED = "plan_changed";
+
+/** Første tabell (alfabetisk) der tellingene er ulike; en tabell som mangler på den ene siden regnes som 0. `undefined` = like. Ren funksjon. */
+export function firstCountMismatch(
+  expected: Readonly<Record<string, number>>,
+  actual: Readonly<Record<string, number>>
+): { table: string; expected: number; actual: number } | undefined {
+  for (const table of [...new Set([...Object.keys(expected), ...Object.keys(actual)])].sort()) {
+    const e = expected[table] ?? 0;
+    const a = actual[table] ?? 0;
+    if (e !== a) return { table, expected: e, actual: a };
+  }
+  return undefined;
+}
+
+/** Kastes INNE i slette-transaksjonen (etter slettingen, før COMMIT) når tellingene avviker fra det som ble bekreftet: transaksjonen rulles tilbake, ingenting er slettet. Kun tabellnavn og tall, aldri innhold. */
+class ErasurePlanChangedError extends Error {
+  constructor(readonly mismatch: { table: string; expected: number; actual: number }) {
+    super(ERASURE_PLAN_CHANGED);
+    this.name = "ErasurePlanChangedError";
+  }
+}
+
 export interface ExecuteErasureParams {
   scope: ErasureScope;
   requestId: string;
   identity: IdentityContext;
   /** Kreves for klasse D med mindre kalleren er owner i SOVEREIGN-modus (samme regel som alle andre D-handlinger). */
   approval?: unknown;
+  /**
+   * WP-H3 fiksrunde 1 (review A-M2/B-2, D2b): ANTALL rader per tabell kalleren har sett og bekreftet (en tidligere `previewErasure`). Sammenlignes med de EKSAKTE slette-antallene ETTER slettingen og FØR COMMIT: avviker en tabell
+   * (inkl. en tabell som mangler på den ene siden = 0), rulles hele transaksjonen tilbake (ingenting slettes), kvitteringen settes til `failed` med den faste koden `plan_changed` (`ERASURE_PLAN_CHANGED`), og resultatet er
+   * `status: "failed", error: "plan_changed"`. Utelatt = ingen kontroll (uendret oppførsel for alle andre kallere).
+   * HVA SOM ER BUNDET: omfang + antall per tabell. HVA SOM IKKE ER BUNDET (PARTIAL, bevisst): hvilke rader. Settes én rad inn og én annen fjernes mellom forhåndsvisning og sletting i samme omfang (samme antall), oppdages det ikke.
+   */
+  expectedCounts?: Readonly<Record<string, number>>;
 }
 
 export interface VerifyErasureParams {
@@ -126,6 +158,10 @@ export class ErasureService {
           personId: identity.person_id,
           deviceId: identity.device_id
         });
+      } else if (existing.status === "failed") {
+        // WP-H3 fiksrunde 2 (delta-review A-F2): et nytt forsøk på en `failed` kvittering (samme nøkkel) skriver ikke en ny rad, så en kvittering som ble skrevet uten aktør ville stå FULLFØRT uten aktør. Manglende aktør fylles
+        // (per kolonne, `COALESCE`) i samme transaksjon som `completeErasureRequest`; en aktør som allerede står der overskrives aldri. Rulles tilbake sammen med resten hvis forsøket feiler.
+        await fillMissingErasureActor(client, requestId, { personId: identity.person_id, deviceId: identity.device_id });
       }
 
       // D-358: lar KUN memory_versions sin append-only-trigger slippe gjennom
@@ -133,6 +169,11 @@ export class ErasureService {
       // rett FØR selve slettingen, ALDRI for "count"/preview-grenen over.
       await setErasureInProgress(client);
       const plan = await planScope(client, "delete", scope);
+      if (params.expectedCounts !== undefined) {
+        // D2b: det som faktisk ble slettet må være NØYAKTIG det kalleren bekreftet - ellers ROLLBACK (catch under), før noe er committet.
+        const mismatch = firstCountMismatch(params.expectedCounts, plan.recordCounts);
+        if (mismatch !== undefined) throw new ErasurePlanChangedError(mismatch);
+      }
       await recordErasureFingerprints(
         client,
         scope.tenant_id,
@@ -155,7 +196,12 @@ export class ErasureService {
           error: rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
         }));
       });
-      const message = clipRedacted((err as Error).message, 200); // skann FØRST, kutt etterpå: lagres i erasure_requests.error og returneres (fiks-runde 1, review B L2)
+      const planChanged = err instanceof ErasurePlanChangedError ? err : undefined;
+      if (planChanged !== undefined) {
+        console.error(JSON.stringify({ msg: "erasure_plan_changed", request_id: requestId, tenant_id: scope.tenant_id, scope_type: scope.type, ...planChanged.mismatch }));
+      }
+      // Fast kode (aldri fri tekst) for en endret plan; ellers: skann FØRST, kutt etterpå - lagres i erasure_requests.error og returneres (fiks-runde 1, review B L2)
+      const message = planChanged !== undefined ? ERASURE_PLAN_CHANGED : clipRedacted((err as Error).message, 200);
       // D-220: hvis DENNE persisteringen selv feiler, skal kalleren FORTSATT få et
       // ærlig {status:"failed"} i minnet (uendret av denne fiksen) - MEN `erasure_
       // requests` får da INGEN rad i det hele tatt for denne forespørselen (den
@@ -163,7 +209,8 @@ export class ErasureService {
       // transaksjon som selve sletteforsøket og ble rullet tilbake MED den) - en
       // GDPR-sletteforespørsel uten NOE spor i revisjonsloggen. Samme
       // "isolasjon beholdes, feilen gjøres OBSERVERBAR"-mønster som D-218/D-219.
-      await failErasureRequest(this.pool, scope.tenant_id, requestId, scope.type, scopeSummary(scope), message).catch((persistErr) => {
+      // WP-H3 fiksrunde 2 (delta-review A-F2): aktøren følger med, så en `failed` kvittering aldri mangler hvem som ba om slettingen (en eksisterende aktør bevares av `COALESCE` i ledgeren).
+      await failErasureRequest(this.pool, scope.tenant_id, requestId, scope.type, scopeSummary(scope), message, { personId: identity.person_id, deviceId: identity.device_id }).catch((persistErr) => {
         console.error(JSON.stringify({
           msg: "erasure_request_fail_status_persist_failed",
           request_id: requestId,
