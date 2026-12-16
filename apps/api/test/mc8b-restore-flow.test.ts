@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
+import { MemorySpaceSchema, serializeMemorySpaces, type IdentityContext, type MemorySpace } from "@jarvis/contracts";
 import { withTenantTransaction, writeAudit } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { DeterministicEntityExtractor, KnowledgeEntityIndexer, KnowledgeSyncService, type KnowledgeListResult, type KnowledgeRecord, type KnowledgeSource } from "@jarvis/knowledge";
@@ -25,7 +26,7 @@ import { seedTenant, startVisionDb, type VisionDb } from "../../../modules/visio
  *  2. `runBackup` lager et ekte, age-kryptert sett (globals + én dump per database + manifest med radtall). `runRestoreVerify` gjenoppretter det i en TOM, separat klynge og sammenligner
  *     tabeller og radtall - og kjører så isolasjonsbeviset (`post-restore-isolation.sql`) som runtime-rollen mot den gjenopprettede databasen.
  *  3. Beviset er ikke tomt: antallet skjulte rader stemmer med en UAVHENGIG telling som superuser, og samme dom/tellere gis på kilden og på den gjenopprettede databasen.
- *  4. MUTANTER: hvert av 24 brudd (RLS av/ikke tvunget, BYPASSRLS på gruppe- og innloggingsrolle, `USING (true)`, bred policy, droppet policy, TRUNCATE, eier = runtime, visning, forelder med superuser,
+ *  4. MUTANTER: hvert av 25 brudd (RLS av/ikke tvunget, BYPASSRLS på gruppe- og innloggingsrolle, `USING (true)` (også på en minne-lignende tabell, der rom-porten står igjen), bred policy, droppet policy, TRUNCATE, eier = runtime, visning, forelder med superuser,
  *     NULL-bar tenant_id, droppet FK, ukjent tabell, skrivbar GLOBAL, PLATFORM-tilgang utover unntaket, USER_OWNED-lekkasje, RLS av på person_tenants, utvidet WITH CHECK, UPDATE uten WITH CHECK,
  *     omdøpt tenant_id, people-lekkasje uten RLS på person_tenants, og en fiendtlig `public.iso_v` som ville svelget funnene hvis search_path lot `public` gå foran) gjøres på den gjenopprettede
  *     databasen og MÅ gi `ok: false` med riktig regel; tilbakestilling gir ren dom igjen. I tillegg: oppdelte (riktige) policyer gir ren dom, `own_rows_visible` stemmer med en uavhengig telling, og et
@@ -201,6 +202,17 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
     { name: "BYPASSRLS på innloggingsrollen", apply: [`ALTER ROLE ${LOGIN} BYPASSRLS`], revert: [`ALTER ROLE ${LOGIN} NOBYPASSRLS`], rules: ["cross_tenant_read", "runtime_role_unsafe"], exact: true, detail: [{ rule: "runtime_role_unsafe", table: null, detail: new RegExp(`^${LOGIN}:BYPASSRLS$`) }] },
     { name: "BYPASSRLS på appens gruppe-rolle", apply: ["ALTER ROLE jarvis_app BYPASSRLS"], revert: ["ALTER ROLE jarvis_app NOBYPASSRLS"], rules: ["cross_tenant_read", "runtime_role_unsafe"], exact: true, detail: [{ rule: "runtime_role_unsafe", table: null, detail: /^jarvis_app:BYPASSRLS$/ }] },
     { name: "policy USING (true) på audit_events", apply: ["CREATE POLICY mc8b_leak ON audit_events FOR SELECT USING (true)"], revert: ["DROP POLICY mc8b_leak ON audit_events"], rules: ["cross_tenant_read", "policy_scope", "policy_true"], exact: true, detail: [{ rule: "policy_true", table: "audit_events", detail: /^mc8b_leak:using$/ }] },
+    {
+      name: "policy USING (true) på memory_items (en minne-lignende tabell: tenant-porten borte, rom-porten står igjen; atferdsbeviset må åpne rommene for å se lekkasjen)",
+      apply: ["CREATE POLICY mc8b_leak_space ON memory_items FOR SELECT USING (true)"],
+      revert: ["DROP POLICY mc8b_leak_space ON memory_items"],
+      rules: ["cross_tenant_read", "policy_scope", "policy_true"],
+      exact: true,
+      detail: [
+        { rule: "cross_tenant_read", table: "memory_items", detail: /^jarvis_app:real_1=[1-9]\d* real_2=[1-9]\d* unknown_tenant=[1-9]\d* empty_context=[1-9]\d*$/ },
+        { rule: "policy_true", table: "memory_items", detail: /^mc8b_leak_space:using$/ }
+      ]
+    },
     { name: "bred policy (tenant OR true)", apply: ["CREATE POLICY mc8b_wide ON audit_events FOR SELECT USING (tenant_id = current_setting('jarvis.tenant_id', true) OR true)"], revert: ["DROP POLICY mc8b_wide ON audit_events"], rules: ["cross_tenant_read", "policy_scope"], exact: true },
     {
       name: "tenant-policyen droppet",
@@ -336,13 +348,13 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
     }
   });
 
-  it("own_rows_visible stemmer NØYAKTIG med en uavhengig telling av det runtime-rollene ser (rom-innstillingen settes som appen gjør, ellers skjules egne rader i memory-lignende tabeller)", async () => {
+  it("own_rows_visible stemmer NØYAKTIG med en uavhengig telling av det runtime-rollene ser, med rom-listen satt som appen selv setter den (romNAVN, ikke memory_spaces.memory_space_id)", async () => {
     const iso = isolationOf(report1, "jarvis_test");
     const present = new Set(((await scratchPool.query("SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'tenant_id'")).rows as Array<{ table_name: string }>).map((r) => r.table_name));
     const orgTables = loadIsolationClasses().classes.ORG_OWNED.filter((t) => present.has(t));
-    const spaces = ((await scratchPool.query("SELECT memory_space_id FROM memory_spaces ORDER BY memory_space_id")).rows as Array<{ memory_space_id: string }>).map((r) => r.memory_space_id).join(",");
-    expect(spaces.length).toBeGreaterThan(0);
+    const spaces = serializeMemorySpaces(MemorySpaceSchema.options);
     let own = 0;
+    let ownMemory = 0;
     const client = await scratchPool.connect();
     try {
       for (const role of ["jarvis_app", LOGIN]) {
@@ -350,7 +362,11 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
           await client.query("BEGIN");
           await client.query(`SET LOCAL ROLE ${role}`);
           await client.query("SELECT set_config('jarvis.tenant_id', $1, true), set_config('jarvis.memory_spaces', $2, true)", [tenant, spaces]);
-          for (const table of orgTables) own += ((await client.query(`SELECT count(*)::int AS n FROM public."${table}" WHERE tenant_id = $1`, [tenant])).rows[0] as { n: number }).n;
+          for (const table of orgTables) {
+            const n = ((await client.query(`SELECT count(*)::int AS n FROM public."${table}" WHERE tenant_id = $1`, [tenant])).rows[0] as { n: number }).n;
+            own += n;
+            if (table === "memory_items") ownMemory += n;
+          }
           await client.query("ROLLBACK");
         }
       }
@@ -358,7 +374,23 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
       client.release();
     }
     expect(own).toBeGreaterThan(0);
+    // ikke vakuøst: de minne-lignende tabellene (RESTRICTIVE rom-policy) er med i tellingen. Med en rom-liste som ikke åpner noe (f.eks. memory_spaces.memory_space_id) ville de vært 0 her OG i skriptet, og likheten under gjelder da en tom mengde.
+    const memoryRows = (await scratchPool.query("SELECT count(*) FILTER (WHERE tenant_id = $1)::int AS a, count(*) FILTER (WHERE tenant_id = $2)::int AS b FROM memory_items", [A, B])).rows[0] as { a: number; b: number };
+    expect(memoryRows.a).toBeGreaterThanOrEqual(SPACES.length);
+    expect(memoryRows.b).toBeGreaterThanOrEqual(SPACES.length);
+    expect(ownMemory).toBe((memoryRows.a + memoryRows.b) * 2); // hver av de to rollene ser alle egne rader (superuser-fasit), i hvert rom
     expect((iso.counts as Record<string, number>)["own_rows_visible"]).toBe(own);
+  });
+
+  it("romlisten i skriptet er nøyaktig de sju romnavnene (MemorySpaceSchema = CHECK-en på memory_items.space i den gjenopprettede databasen): en avvikende liste feller", async () => {
+    const sql = await readFile(fileURLToPath(new URL("../../../ops/backup/lib/post-restore-isolation.sql", import.meta.url)), "utf8");
+    const declared = /v_spaces\s+text\s*:=\s*'([^']*)'/.exec(sql);
+    expect(declared, "skriptet må sette v_spaces til en bokstavlig liste").not.toBeNull();
+    const listed = (declared?.[1] ?? "").split(",").sort();
+    expect(listed).toEqual([...MemorySpaceSchema.options].sort());
+    const check = (await scratchPool.query("SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'public.memory_items'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%space%'")).rows as Array<{ def: string }>;
+    expect(check).toHaveLength(1);
+    expect([...(check[0]?.def ?? "").matchAll(/'([a-z]+)'/g)].map((m) => m[1]).sort()).toEqual(listed);
   });
 
   it("et skript der en setning feiler stopper (ON_ERROR_STOP): exit ≠ 0 gir feilen fra psql, ikke «ingen rapport» etter at resten av skriptet kjørte", async () => {

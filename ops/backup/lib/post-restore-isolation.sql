@@ -18,7 +18,7 @@
 -- baseline-unntak (`exceptions`) kan brukes uendret av kalleren. Eneste regel som ikke finnes i MC8a-linten: `cross_tenant_read` (ATFERD, ikke struktur).
 --
 -- To lag, bevisst: (1) STRUKTUR - katalogen er slik MC8a krever (RLS tvunget, policyer, roller, rettigheter); (2) ATFERD - som runtime-rollen (`SET LOCAL ROLE`) med
--- ekte tenant-kontekster, en tenant som ikke finnes og en tom kontekst ser den ALDRI en rad merket med en annen tenant (alle minne-rom åpnet, slik at kun tenant-
+-- ekte tenant-kontekster, en tenant som ikke finnes og en tom kontekst ser den ALDRI en rad merket med en annen tenant (alle sju minne-romNAVN åpnet, slik at kun tenant-
 -- porten er igjen). Atferdslaget er ikke tomt: rapporten teller radene som faktisk ble skjult og radene runtime-rollen faktisk så.
 --
 -- Avgrensning (ærlig): skrive-isolasjon (WITH CHECK) bevises kun strukturelt (`policy_with_check_missing`/`policy_scope`); USER_OWNED-tabeller bevises kun atferdsmessig
@@ -194,7 +194,10 @@ CREATE TEMP TABLE iso_counts (k text PRIMARY KEY, v bigint NOT NULL) ON COMMIT D
 DO $iso$
 DECLARE
   v_real    text[] := ARRAY[]::text[];
-  v_spaces  text   := '';
+  -- ALLE sju romNAVN (`MemorySpace` i @jarvis/contracts = CHECK-en på rom-kolonnen i hver tabell). Rom-policyene sammenligner rom-KOLONNEN (`space`/`memory_space_id`, som bærer navnet) med denne
+  -- listen; `memory_spaces.memory_space_id` er en uavhengig id og er IKKE navnet (en liste av id-er åpnet ingenting og gjorde atferdsbeviset blindt for alle minne-lignende tabeller).
+  -- Listen er skrevet inn her; flyt 2 (`mc8b-restore-flow.test.ts`) feller hvis den avviker fra `MemorySpaceSchema`.
+  v_spaces  text   := 'business,guest,health,home,personal,project,shared';
   v_labels  text[];
   v_tids    text[];
   v_tbls    text[];
@@ -222,9 +225,6 @@ DECLARE
 BEGIN
   IF to_regclass('public.tenants') IS NOT NULL THEN
     EXECUTE 'SELECT coalesce(array_agg(tenant_id ORDER BY tenant_id), ARRAY[]::text[]) FROM (SELECT tenant_id FROM public.tenants ORDER BY tenant_id LIMIT 2) s' INTO v_real;
-  END IF;
-  IF to_regclass('public.memory_spaces') IS NOT NULL THEN
-    EXECUTE 'SELECT coalesce(string_agg(memory_space_id, '','' ORDER BY memory_space_id), '''') FROM public.memory_spaces' INTO v_spaces;
   END IF;
   v_labels := ARRAY[]::text[];
   v_tids := ARRAY[]::text[];
