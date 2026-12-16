@@ -316,7 +316,7 @@ describe("B: dokumentet følger koden", () => {
     expect(doc).toContain(`siste ${MEMORY_DATA_WINDOW_DAYS} døgn`);
   });
 
-  it("avgrensningene er sagt eksplisitt som PARTIAL/DEFERRED, og påstandene stemmer med koden (fiksrunde 1: B-I-3, B-I-4, A-I6, JX6-10, D3)", () => {
+  it("avgrensningene er sagt eksplisitt som PARTIAL/DEFERRED, og påstandene stemmer med koden (fiksrunde 1: B-I-2, B-I-3, B-I-4, B-I-5, A-I6, JX6-10, D3)", () => {
     const notWired = section(/^## Det som IKKE er koblet/m);
     const bullet = (start: string): string => {
       const line = notWired.split("\n").find((l) => l.startsWith(`- **${start}`));
@@ -353,6 +353,21 @@ describe("B: dokumentet følger koden", () => {
     expect(worker).toContain("`probe_timeout`");
     expect(read(".env.example")).toContain("UV_THREADPOOL_SIZE");
     expect(read("apps/api/src/worker-registry-wiring.ts")).toContain("inFlight");
+    // (5) eksportens grenser og manglende spørringstimeout (B-I-2, B-I-5, A-I6): PARTIAL, og påstandene følger koden (en endring i koden uten at runbooken følger med feller dette)
+    const limits = bullet("Eksportens grenser");
+    expect(limits).toContain("PARTIAL");
+    for (const id of ["`memory_links`", "`erasure_tombstones`", "`memory_items.content`", "`statement_timeout`", "`export_in_progress`", "`erase_in_progress`"]) expect(limits, id).toContain(id);
+    expect(mentionsNumber(limits, MEMORY_EXPORT_MAX_FIELD_CHARS)).toBe(true);
+    expect(mentionsNumber(limits, MEMORY_EXPORT_MAX_TOTAL_CHARS)).toBe(true);
+    const exporter = read("modules/memory/src/export-json.ts");
+    // lenken tas med når EN ende er eget minne (den andre endens id kan følge med), og slettekvitteringene leses tenant-bredt utenfor person-omfanget
+    expect(exporter).toContain("from_item_id IN (${OWN_ITEMS}) OR to_item_id IN (${OWN_ITEMS})");
+    expect(exporter).toMatch(/personId === null \? TOMBSTONE_SECTION\.where\.all/);
+    // tak + 1 leses før feltene kuttes i appen, og ingen del av eksport-/slettebanen setter en spørringstimeout
+    expect(exporter).toContain("cap + 1");
+    for (const f of ["modules/memory/src/export-json.ts", "apps/api/src/memory-data.ts", "apps/api/src/memory-data-routes.ts", "modules/erasure/src/erasure-service.ts", "modules/erasure/src/memory-data-plan.ts"]) {
+      expect(read(f), `${f} setter en spørringstimeout: oppdater runbooken (punktet «Eksportens grenser»)`).not.toMatch(/statement_timeout|query_timeout/);
+    }
   });
 });
 
