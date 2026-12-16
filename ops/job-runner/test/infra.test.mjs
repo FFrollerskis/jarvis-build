@@ -146,10 +146,38 @@ describe("A: systemd-enhetene - herding og minste-privilegium", () => {
     expect(runnerText).toMatch(/root-eid/);
   });
 
+  it("N2: vaktfil-timeren kjører `setup-network.sh --check` som oneshot med bevart kjøretidskatalog, tryggere standardfiler og en ærlig NOT VERIFIED-merknad", () => {
+    const checkText = readSync("infra/job-runner/jarvis-job-network-check.service");
+    const timerText = readSync("infra/job-runner/jarvis-job-network-check.timer");
+    const check = parseUnit(checkText);
+    const timer = parseUnit(timerText);
+    expect(one(check, "Service", "Type")).toBe("oneshot");
+    expect(one(check, "Service", "ExecStart")).toBe("/opt/jarvis-job-runner/infra/job-runner/setup-network.sh --check");
+    expect(values(check, "Service", "Environment")).toEqual(["JARVIS_JOB_RUNNER_CONFIG=/etc/jarvis/job-runner.json"]);
+    // vaktkatalogen må overleve mellom kjøringene (ellers fjerner systemd filen), være root-eid og ikke skrivbar for andre
+    expect(one(check, "Service", "RuntimeDirectory")).toBe("jarvis-network-guard");
+    expect(one(check, "Service", "RuntimeDirectoryPreserve")).toBe("yes");
+    expect(one(check, "Service", "RuntimeDirectoryMode")).toBe("0755");
+    expect(one(check, "Service", "UMask")).toBe("0022");
+    expect(values(check, "Service", "User")).toEqual([]); // root: docker + iptables
+    expect(one(check, "Service", "NoNewPrivileges")).toBe("yes");
+    expect(checkText).toMatch(/NOT VERIFIED/);
+    expect(checkText).not.toMatch(/EnvironmentFile|docker\.sock/);
+    // runneren leser nøyaktig den katalogen/filen som standard
+    expect(checkText).toContain("/run/jarvis-network-guard/job-network.ok");
+    expect(one(timer, "Timer", "Unit")).toBe("jarvis-job-network-check.service");
+    expect(one(timer, "Timer", "OnBootSec")).toBeTruthy();
+    const interval = /^(\d+)(s|min)$/.exec(one(timer, "Timer", "OnUnitActiveSec") ?? "");
+    expect(interval, "OnUnitActiveSec").not.toBeNull();
+    const intervalS = Number(interval[1]) * (interval[2] === "min" ? 60 : 1);
+    expect(intervalS).toBeLessThanOrEqual(300); // godt under standard maksalder (600 s)
+    expect(values(timer, "Install", "WantedBy")).toEqual(["timers.target"]);
+  });
+
   it("systemd-analyze verify (kun hvis tilgjengelig): ingen syntaksfeil i enhetene", () => {
     const probe = spawnSync("systemd-analyze", ["--version"], { encoding: "utf8" });
     if (probe.error || probe.status !== 0) return; // ikke tilgjengelig her; eieren kjører install-host.sh + systemctl daemon-reload på verten
-    for (const unit of ["jarvis-job-runner.service", "jarvis-egress-proxy.service"]) {
+    for (const unit of ["jarvis-job-runner.service", "jarvis-egress-proxy.service", "jarvis-job-network-check.service", "jarvis-job-network-check.timer"]) {
       const r = spawnSync("systemd-analyze", ["verify", "--man=no", join(INFRA, unit)], { encoding: "utf8" });
       // verify klager på at /opt/-stier og brukere ikke finnes her; kun egentlige syntaksfeil teller
       expect(`${r.stdout}${r.stderr}`).not.toMatch(/Unknown (key|section)|Invalid|Failed to parse|Missing '='/i);
@@ -250,7 +278,7 @@ describe("C: compose-overriden gir worker KUN socket-katalogen og tokenfilen", (
     expect(source).not.toBeNull();
     expect(dirname(example.runner.socket_path)).toBe(source[1]);
     expect(example.runner.socket_path).toBe(`${source[1]}/runner.sock`);
-    expect(validateConfig({ ...example, runner: { ...example.runner, socket_path: undefined, image: `sha256:${"a".repeat(64)}` } }, { require: ["runner"] }).runner.socketPath)
+    expect(validateConfig({ ...example, runner: { ...example.runner, socket_path: undefined, image: `sha256:${"a".repeat(64)}`, min_docker_version: "1.2.3" } }, { require: ["runner"] }).runner.socketPath)
       .toBe(example.runner.socket_path); // runnerens standard = eksempelets verdi
     expect(code).toContain(`JARVIS_JOB_RUNNER_SOCKET: "${source[2]}/runner.sock"`);
     expect(example.runner.token_file).toBe("/etc/jarvis/job-runner.token");
@@ -323,7 +351,13 @@ describe("D: eksempelkonfigen", () => {
     const example = JSON.parse(await read("infra/job-runner/job-runner.example.json"));
     expect(example.runner.image).toBe(`sha256:${"0".repeat(64)}`);
     expect(() => validateConfig(example, { require: ["runner", "egress_proxy"] })).toThrow(/placeholder_not_replaced/);
-    const replaced = { ...example, runner: { ...example.runner, image: `sha256:${"a".repeat(64)}` } };
+    // N4: min_docker_version står som plassholder (0.0.0) og avvises også: eieren må velge en verdi (NOT VERIFIED hvilken) eller fjerne nøkkelen (da advarer runneren ved oppstart).
+    expect(example.runner.min_docker_version).toBe("0.0.0");
+    const imageOnly = { ...example, runner: { ...example.runner, image: `sha256:${"a".repeat(64)}` } };
+    expect(() => validateConfig(imageOnly, { require: ["runner", "egress_proxy"] })).toThrow(/min_docker_version:placeholder_not_replaced/);
+    const runnerWithoutMin = Object.fromEntries(Object.entries(imageOnly.runner).filter(([key]) => key !== "min_docker_version"));
+    expect(validateConfig({ ...imageOnly, runner: runnerWithoutMin }, { require: ["runner", "egress_proxy"] }).runner.minDockerVersion).toBeUndefined();
+    const replaced = { ...example, runner: { ...example.runner, image: `sha256:${"a".repeat(64)}`, min_docker_version: "1.2.3" } };
     const parsed = validateConfig(replaced, { require: ["runner", "egress_proxy"] });
     expect(parsed.runner.policy).toMatchObject({ user: "10001:10001", memory: "1g", pull: "never" });
     expect(parsed.runner.maxConcurrentJobs).toBe(2);
@@ -352,7 +386,7 @@ describe("D: eksempelkonfigen", () => {
 // Skript som kjøres for ekte mot falske verktøy
 // ---------------------------------------------------------------------------------------------------------------------------------------
 
-const NEEDED = ["sh", "bash", "dirname", "cat", "grep", "sed", "awk", "cut", "head", "tail", "tr", "env", "date", "mktemp", "rm", "install", "find", "chmod", "chown", "stat", "mkdir", "cp", "ls", "uname", "sleep", "sort", "wc"];
+const NEEDED = ["sh", "bash", "dirname", "cat", "grep", "sed", "awk", "cut", "head", "tail", "tr", "env", "date", "mktemp", "rm", "install", "find", "chmod", "chown", "stat", "mkdir", "cp", "ls", "uname", "sleep", "sort", "wc", "mv"];
 let toolbox = "";
 beforeAll(async () => {
   // En PATH som bare har systemverktøyene scriptene trenger + node (symlinket) - UTEN docker/iptables/git, slik at «mangler verktøy» kan testes.
@@ -387,7 +421,8 @@ async function writeConfig(root, overrides = {}) {
   const example = JSON.parse(await read("infra/job-runner/job-runner.example.json"));
   const config = {
     ...example,
-    runner: { ...example.runner, ...(overrides.runner ?? {}) },
+    // N2: vaktfilen skal ALDRI havne i den ekte /run i en test: standard er en katalog under testverdenen (scriptet oppretter den).
+    runner: { ...example.runner, network_guard_file: join(root, "guard", "job-network.ok"), ...(overrides.runner ?? {}) },
     egress_proxy: { ...example.egress_proxy, ...(overrides.egress_proxy ?? {}) }
   };
   const path = join(root, "job-runner.json");
@@ -421,6 +456,101 @@ describe("E: setup-network.sh (kjørt for ekte mot falsk docker/iptables)", () =
     expect(state.input).toEqual(["-A INPUT -i br-jarvis-jobs -j JARVIS-JOBS-IN"]);
     // kontroll av at verifiseringen mot «iptables -S» ser det samme som restore laget (modellen er konsistent)
     expect(state.chains["JARVIS-JOBS-IN"][0]).toBe("-A JARVIS-JOBS-IN -d 172.30.77.1/32 -p tcp -m tcp --dport 3128 -j ACCEPT");
+  });
+
+  describe("N2 (L-2b): vaktfilen skrives KUN når alt holder, og fjernes ellers", () => {
+    const GUARD_LINE = /^jarvis-job-network-guard v1 ([0-9]+) jarvis-jobs\n$/;
+    const guardPath = (w) => join(w.root, "guard", "job-network.ok");
+    const guardText = (w) => readFile(guardPath(w), "utf8");
+    const SEED_NET = { name: "jarvis-jobs", id: "12".repeat(32), internal: true, driver: "bridge", subnet: "172.30.77.0/24", gateway: "172.30.77.1", icc: "false", bridge: "br-jarvis-jobs" };
+
+    it("første kjøring og --check skriver en tidsstemplet fil (modus 0644, ingen rester); filen er IKKE skrevet før noe er verifisert", async () => {
+      const w = await makeWorld();
+      const config = await writeConfig(w.root);
+      expect(existsSync(guardPath(w))).toBe(false);
+      const before = Math.floor(Date.now() / 1000);
+      const r = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config });
+      expect(r.status, r.stderr + r.stdout).toBe(0);
+      const text = await guardText(w);
+      const m = GUARD_LINE.exec(text);
+      expect(m, text).not.toBeNull();
+      expect(Number(m[1])).toBeGreaterThanOrEqual(before);
+      expect(Number(m[1])).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 1);
+      expect((await stat(guardPath(w))).mode & 0o777).toBe(0o644);
+      expect(await readdir(join(w.root, "guard"))).toEqual(["job-network.ok"]);
+      await writeFile(guardPath(w), "gammel\n");
+      const check = w.run(SCRIPT, ["--check"], { JARVIS_JOB_RUNNER_CONFIG: config });
+      expect(check.status, check.stderr + check.stdout).toBe(0);
+      expect(GUARD_LINE.test(await guardText(w))).toBe(true);
+      expect((await w.calls()).filter((c) => c.startsWith("docker network create")).length).toBe(1); // --check endret ikke nettverket
+    });
+
+    it("--check som feiler (hopp borte, nettverk ikke internt, enable_icc=true): exit 1, en eksisterende fil FJERNES og ingen ny skrives", async () => {
+      for (const patch of [{ internal: false }, { icc: "true" }, { icc: "" }]) {
+        const w = await makeWorld();
+        const config = await writeConfig(w.root);
+        expect(w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config }).status).toBe(0);
+        expect(existsSync(guardPath(w))).toBe(true);
+        await writeFile(join(w.state, "network.json"), JSON.stringify({ ...SEED_NET, ...patch }));
+        const check = w.run(SCRIPT, ["--check"], { JARVIS_JOB_RUNNER_CONFIG: config });
+        expect(check.status, JSON.stringify(patch)).toBe(1);
+        expect(existsSync(guardPath(w)), JSON.stringify(patch)).toBe(false);
+      }
+      const w = await makeWorld();
+      const config = await writeConfig(w.root);
+      expect(w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config }).status).toBe(0);
+      const state = await w.iptables();
+      state.input = []; // brannmuren ble tømt (reload/flush)
+      await writeFile(join(w.state, "iptables.json"), JSON.stringify(state));
+      expect(w.run(SCRIPT, ["--check"], { JARVIS_JOB_RUNNER_CONFIG: config }).status).toBe(1);
+      expect(existsSync(guardPath(w))).toBe(false);
+      expect(w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config }).status).toBe(0); // reparert: fersk fil igjen
+      expect(existsSync(guardPath(w))).toBe(true);
+    });
+
+    it("feiler det FØR noe er skrevet (nettverket finnes ikke i --check): ingen fil blir opprettet", async () => {
+      const w = await makeWorld();
+      const config = await writeConfig(w.root);
+      const r = w.run(SCRIPT, ["--check"], { JARVIS_JOB_RUNNER_CONFIG: config });
+      expect(r.status).toBe(1);
+      expect(existsSync(guardPath(w))).toBe(false);
+    });
+
+    it("vaktkatalogen skrivbar for andre eller en symlenke: filen skrives IKKE og scriptet feiler", async () => {
+      const w = await makeWorld();
+      const config = await writeConfig(w.root);
+      await mkdir(join(w.root, "guard"), { mode: 0o755 });
+      await chmod(join(w.root, "guard"), 0o777);
+      const r = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("vaktfilen skrives IKKE");
+      expect(existsSync(guardPath(w))).toBe(false);
+      const w2 = await makeWorld();
+      const config2 = await writeConfig(w2.root);
+      await mkdir(join(w2.root, "elsewhere"), { mode: 0o755 });
+      await symlink(join(w2.root, "elsewhere"), join(w2.root, "guard"));
+      const r2 = w2.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config2 });
+      expect(r2.status).toBe(1);
+      expect(existsSync(join(w2.root, "elsewhere", "job-network.ok"))).toBe(false);
+    });
+
+    it("ugyldig network_guard_file (relativ, med mellomrom eller ..) avvises FØR noe røres (exit 2)", async () => {
+      for (const bad of ["relative/guard.ok", "/tmp/a b/guard.ok", "/tmp/../etc/guard.ok", "/tmp/guard/"]) {
+        const w = await makeWorld();
+        const config = await writeConfig(w.root, { runner: { network_guard_file: bad } });
+        const r = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config });
+        expect(r.status, bad).toBe(2);
+        expect((await w.calls()).some((c) => c.startsWith("docker network create")), bad).toBe(false);
+      }
+    });
+
+    it("standardplasseringen er den runneren leser (samme standard i config.mjs og setup-network.sh), og den ligger under en egen kjøretidskatalog", async () => {
+      const sh = await read("infra/job-runner/setup-network.sh");
+      const example = JSON.parse(await read("infra/job-runner/job-runner.example.json"));
+      const { networkGuardFile } = validateConfig({ ...example, runner: { ...example.runner, image: `sha256:${"a".repeat(64)}`, min_docker_version: "1.2.3" } }, { require: ["runner"] }).runner;
+      expect(networkGuardFile).toBe("/run/jarvis-network-guard/job-network.ok");
+      expect(sh).toContain(`"${networkGuardFile}"`);
+    });
   });
 
   describe("IPv6 (B-L3): ip6tables-kjeden avviser alt fra jobbnettverkets bridge mot verten", () => {
@@ -744,7 +874,7 @@ describe("G: install-host.sh --stage (ekte kjøring i en midlertidig prefiks-kat
     expect(existsSync(join(code, "ops/job-runner/test"))).toBe(false);
     const all = (await readdir(join(code, "ops/job-runner"), { recursive: true })).map(String);
     expect(all.filter((f) => /\.test\.mjs$|acceptance|fake-|harness/.test(f))).toEqual([]);
-    for (const unit of ["jarvis-job-runner.service", "jarvis-egress-proxy.service"]) {
+    for (const unit of ["jarvis-job-runner.service", "jarvis-egress-proxy.service", "jarvis-job-network-check.service", "jarvis-job-network-check.timer"]) {
       expect(await readFile(join(target, "etc/systemd/system", unit), "utf8")).toBe(await readFile(join(INFRA, unit), "utf8"));
     }
     expect(existsSync(join(target, "etc/jarvis/job-runner.example.json"))).toBe(true);

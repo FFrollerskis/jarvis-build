@@ -598,6 +598,64 @@ describe("G: oppstartssjekker og docker-feil (fail-closed)", () => {
     await expect(h.createJob()).resolves.toMatchObject({ job_id: expect.any(String) });
   });
 
+  describe("N4 (I-1): min_docker_version håndheves ved oppstart (fail-closed, som git), ellers en tydelig advarsel", () => {
+    // Alle versjonstall under er SYNTETISKE testverdier; ingen påstand om hva en ekte Docker-utgave har eller trenger (NOT VERIFIED).
+    const startWith = async (/** @type {string | undefined} */ min, /** @type {string} */ actual) => {
+      const h = await harness({
+        autoStart: false,
+        ...(min !== undefined ? { runner: { min_docker_version: min } } : {}),
+        beforeStart: ({ fake }) => { fake.state.dockerVersion = actual; }
+      });
+      return { h, started: h.service.start() };
+    };
+
+    it("satt og oppfylt (lik eller høyere, også med tosifret delnummer): tjenesten starter, uten advarsel", async () => {
+      for (const [min, actual] of [["1.2.3", "1.2.3"], ["1.2", "1.2.0"], ["1.2.3", "1.10.0"], ["1.2.3", "2.0.0"], ["1.2.3", "1.2.4-rc.1"], ["1.9", "1.10.1"]]) {
+        const { h, started } = await startWith(min, actual);
+        await expect(started, `${min} vs ${actual}`).resolves.toBeUndefined();
+        expect(h.logLines.join("\n"), `${min} vs ${actual}`).not.toContain("docker_min_version_not_enforced");
+        expect(h.logLines.join("\n")).toContain("runner_started");
+      }
+    });
+
+    it("satt og ikke oppfylt: docker_too_old, tjenesten lytter ikke", async () => {
+      for (const [min, actual] of [["1.2.3", "1.2.2"], ["1.2.3", "1.1.9"], ["1.2.3", "0.9.9"], ["1.10.0", "1.9.9"], ["2.0", "1.99.99"]]) {
+        const { h, started } = await startWith(min, actual);
+        await expect(started, `${min} vs ${actual}`).rejects.toMatchObject({ code: "docker_too_old", status: 500 });
+        expect(h.service.server?.listening ?? false).toBe(false);
+      }
+    });
+
+    it("satt men daemonens versjon kan ikke leses: docker_version_unparseable (fail-closed)", async () => {
+      for (const actual of ["dev-build", "", "v1.2.3", "..."]) {
+        const { started } = await startWith("1.2.3", actual);
+        await expect(started, JSON.stringify(actual)).rejects.toMatchObject({ code: "docker_version_unparseable" });
+      }
+    });
+
+    it("ikke satt: starter, men logger en tydelig advarsel (docker_min_version_not_enforced) - også når versjonen ikke kan leses", async () => {
+      for (const actual of ["1.2.3", "dev-build"]) {
+        const { h, started } = await startWith(undefined, actual);
+        await expect(started).resolves.toBeUndefined();
+        const warn = h.logLines.find((l) => l.includes("docker_min_version_not_enforced"));
+        expect(warn, actual).toBeDefined();
+        expect(warn).toContain("warn");
+      }
+    });
+
+    it("konfig: ugyldige formater og plassholderen 0.0.0 avvises; gyldige godtas", async () => {
+      for (const bad of ["27", "27.", "v27.3", "27.3.1.2", "27.3-beta", "", " 27.3", "27.3 ", "1000.1", 27, null, "0.0.0", "0.0"]) {
+        await expect(createHarness({ autoStart: false, runner: { min_docker_version: bad } }), JSON.stringify(bad)).rejects.toThrow(/min_docker_version/);
+      }
+      for (const good of ["1.2", "1.2.3", "27.3.1", "999.999.999"]) {
+        const h = await harness({ autoStart: false, runner: { min_docker_version: good } });
+        expect(h.config.minDockerVersion).toBe(good);
+      }
+      const unset = await harness({ autoStart: false });
+      expect(unset.config.minDockerVersion).toBeUndefined();
+    });
+  });
+
   it("docker utilgjengelig ved oppstart: tjenesten starter ikke", async () => {
     const h = await harness({ autoStart: false, beforeStart: ({ fake }) => { fake.state.daemonDown = true; } });
     await expect(h.service.start()).rejects.toMatchObject({ code: "docker_unavailable" });

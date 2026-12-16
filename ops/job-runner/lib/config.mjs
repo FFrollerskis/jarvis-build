@@ -97,8 +97,17 @@ function parseRunner(raw) {
     "socket_path", "socket_group", "token_file", "base_dir", "docker_bin", "docker_host", "git_bin", "image", "network",
     "egress_proxy_url", "user", "memory", "cpus", "pids_limit", "tmpfs_size", "max_concurrent_jobs", "max_job_lifetime_s",
     "default_exec_timeout_ms", "max_exec_timeout_ms", "max_output_bytes", "max_body_bytes", "allowed_repos", "git_credentials",
-    "branch_prefix", "clone_depth", "clone_timeout_ms", "publish", "git_identity", "sweep_interval_s", "env_allow", "git_memory_limit_mb", "prlimit_bin"
+    "branch_prefix", "clone_depth", "clone_timeout_ms", "publish", "git_identity", "sweep_interval_s", "env_allow", "git_memory_limit_mb", "prlimit_bin",
+    "network_guard_file", "network_guard_max_age_s", "min_docker_version"
   ], "runner");
+
+  // SECFIX11 N4: valgfri nedre grense for Docker-daemonens versjon, håndheves ved oppstart (fail-closed). Eieren velger verdien ut fra Dockers egen
+  // dokumentasjon/sikkerhetsmeldinger; koden inneholder ingen versjonsfakta (NOT VERIFIED). Plassholderen 0.0.0 fra eksempelkonfigen avvises, som image-plassholderen.
+  const minDockerRaw = r["min_docker_version"];
+  if (minDockerRaw !== undefined) {
+    if (typeof minDockerRaw !== "string" || !/^[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?$/.test(minDockerRaw)) throw new ConfigError("config_invalid", "runner.min_docker_version:major.minor[.patch]");
+    if (/^0\.0(?:\.0)?$/.test(minDockerRaw)) throw new ConfigError("config_invalid", "runner.min_docker_version:placeholder_not_replaced");
+  }
 
   const socketGroup = r["socket_group"];
   if (socketGroup !== undefined && !(typeof socketGroup === "string" && (GROUP_NAME.test(socketGroup) || /^[0-9]{1,9}$/.test(socketGroup)))) {
@@ -236,7 +245,11 @@ function parseRunner(raw) {
       timeoutMs: intField(publishRaw, "timeout_ms", "runner.publish", 10_000, 1_800_000, 180_000)
     }),
     gitIdentity: Object.freeze({ name: identityName, email: identityEmail }),
-    sweepIntervalS: intField(r, "sweep_interval_s", "runner", 1, 600, 15)
+    sweepIntervalS: intField(r, "sweep_interval_s", "runner", 1, 600, 15),
+    // SECFIX11 N2: vaktfilen for jobbnettverket. Ingen av disse kan slå kravet AV: filen kreves alltid, bare plassering og maksalder velges.
+    networkGuardFile: absPathField(r, "network_guard_file", "runner", "/run/jarvis-network-guard/job-network.ok"),
+    networkGuardMaxAgeS: intField(r, "network_guard_max_age_s", "runner", 60, 3_600, 600),
+    ...(minDockerRaw !== undefined ? { minDockerVersion: /** @type {string} */ (minDockerRaw) } : {})
   });
 }
 

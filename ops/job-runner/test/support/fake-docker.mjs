@@ -58,6 +58,8 @@ export function createFakeDocker(options = {}) {
     order: /** @type {string[]} */ ([]),
     /** SECFIX11 N2: `enable_icc`-valget på nettverket slik `docker network inspect` viser det (standard `false`, som setup-network.sh oppretter det). */
     networkIcc: "false",
+    /** SECFIX11 N4: det `docker version --format {{.Server.Version}}` svarer (syntetisk verdi; ikke en påstand om noen ekte utgave). */
+    dockerVersion: "27.3.1",
     failStart: false,
     /** `docker rm` feiler (daemon henger) */
     failRemove: false,
@@ -76,7 +78,7 @@ export function createFakeDocker(options = {}) {
     const [command, ...rest] = args;
     switch (command) {
       case "version":
-        return result(0, "27.3.1\n");
+        return result(0, `${state.dockerVersion}\n`);
       case "network": {
         if (rest[0] !== "inspect") return result(1, "", "unsupported");
         const name = rest[rest.length - 1];

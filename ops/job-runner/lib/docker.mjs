@@ -30,6 +30,12 @@ export function createDockerExec(options) {
 
 const CONTAINER_NAME = /^jarvis-job-[a-f0-9-]{36}$/;
 
+/** `27.3.1` / `27.3` / `27.3.1-rc.1` -> [27, 3, 1] (manglende patch = 0); alt annet -> null. @param {string} text @returns {number[] | null} */
+function parseVersionPrefix(text) {
+  const m = /^([0-9]{1,3})\.([0-9]{1,3})(?:\.([0-9]{1,3}))?(?![0-9.])/.exec(text.trim());
+  return m === null ? null : [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)];
+}
+
 /** Tynn, typet fasade over `docker` for akkurat de kallene runneren trenger - ingenting annet kan utføres. */
 export class DockerClient {
   /** @param {{ exec: DockerExec, registry: import("./log.mjs").SecretRegistry, scrub?: ReadonlyArray<readonly [string, string]> }} options */
@@ -50,6 +56,24 @@ export class DockerClient {
     const r = await this.exec(["version", "--format", "{{.Server.Version}}"], { timeoutMs: 15_000 });
     if (r.status !== 0 || r.spawnError !== undefined) throw new RunnerError("docker_unavailable", 503, this.detail(r));
     return r.stdout.toString("utf8").trim();
+  }
+
+  /**
+   * SECFIX11 N4 (I-1): håndhever `runner.min_docker_version` mot daemonens faktiske versjon. Fail-closed: en versjon som ikke kan tolkes
+   * nektes når en grense er satt. Kun `major.minor[.patch]`-prefikset leses (`1.2.4-rc.1` -> 1.2.4); koden kjenner ingen «riktige» versjoner.
+   * @param {string} actual det `version()` ga
+   * @param {string} minimum `major.minor[.patch]` fra konfigen
+   */
+  assertMinVersion(actual, minimum) {
+    const have = parseVersionPrefix(actual);
+    if (have === null) throw new RunnerError("docker_version_unparseable", 500);
+    const need = /** @type {number[]} */ (parseVersionPrefix(minimum));
+    for (let i = 0; i < 3; i += 1) {
+      if (have[i] !== need[i]) {
+        if (/** @type {number} */ (have[i]) < /** @type {number} */ (need[i])) throw new RunnerError("docker_too_old", 500, `need>=${minimum}`);
+        return;
+      }
+    }
   }
 
   /**
