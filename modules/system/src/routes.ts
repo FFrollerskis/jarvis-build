@@ -28,7 +28,7 @@ export const PREFIX_MODULES: Readonly<Record<string, string>> = {
 };
 
 /** Filene som eksporterer stikonstantene server.ts bruker i `url.pathname === NAVN`. */
-const CONSTANT_MODULES: readonly string[] = ["org-session-routes.ts", "oidc-routes.ts"];
+const CONSTANT_MODULES: readonly string[] = ["org-session-routes.ts", "oidc-routes.ts", "recovery-routes.ts"];
 
 export type ModuleReader = (file: string) => string;
 

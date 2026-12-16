@@ -14,6 +14,7 @@ const SERVER = `
   if (req.method === "GET" && url.pathname === "/live") {}
   if (deps.chat && req.method === "POST" && url.pathname === "/chat") {}
   if (deps.org && ((req.method === "POST" && url.pathname === SWITCH_PATH) || (req.method === "GET" && url.pathname === "/orgs"))) {}
+  if (deps.recovery && req.method === "POST" && (url.pathname === RECOVERY_REQUEST_PATH || url.pathname === RECOVERY_CONFIRM_PATH)) {}
   const single = url.pathname === "/control/center";
   if (url.pathname.startsWith("/vision/")) {}
   if (url.pathname.startsWith("/auth/oidc/") || url.pathname === LINKS_PATH) {}
@@ -25,6 +26,7 @@ const SERVER = `
 
 const MODULES: Record<string, string> = {
   "org-session-routes.ts": 'export const SWITCH_PATH = "/session/switch-org";\n',
+  "recovery-routes.ts": 'export const RECOVERY_REQUEST_PATH = "/recovery/request";\nexport const RECOVERY_CONFIRM_PATH = "/recovery/confirm";\n',
   "oidc-routes.ts": 'export const LINKS_PATH = "/auth/oidc/links";\nconst x = path === LINKS_PATH && req.method === "POST";\n',
   "vision-routes.ts": 'if (path === "/vision/frames" && req.method === "GET") {}\n'
 };
@@ -43,6 +45,8 @@ describe("extractRouteLiterals", () => {
         "POST /chat",
         "POST /session/switch-org",
         "GET /orgs",
+        "POST /recovery/request",
+        "POST /recovery/confirm",
         "POST /auth/oidc/links",
         "GET /vision/frames",
         "POST /webhooks/aa",
