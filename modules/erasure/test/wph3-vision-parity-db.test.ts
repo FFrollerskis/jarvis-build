@@ -28,9 +28,10 @@ import { jpegBytes } from "../../vision/test/support/images.ts";
 /**
  * WP-H3 fiksrunde 2 (delta-review B-M1 = A-F3): forhåndsvisning == kvittering == faktisk tap for HELE vision-avtrykket, også når bilder er koblet til hendelser.
  *
- * Bakgrunn: en AFTER DELETE-trigger på `vision_event_observations` (134: `vision_observation_release_snapshot`) sletter et bilde når SISTE hendelse som peker på det forsvinner. Planen sletter hendelsene FØR bildene,
+ * Bakgrunn: en AFTER DELETE-trigger på `vision_event_observations` (134: `vision_observation_release_snapshot`) sletter et bilde når SISTE hendelse som peker på det forsvinner. Planen slettet hendelsene FØR bildene,
  * så den eksplisitte `DELETE FROM vision_snapshots` fant bare bilder UTEN hendelse og ga færre rader enn tellemodus (`count(*)`): `firstCountMismatch` i `executeErasure` ga en falsk `plan_changed` (og dermed 409 fra
- * `MemoryDataService` hver gang) for ETHVERT omfang med et hendelseskoblet bilde - en fersk plan hadde de samme tallene, så et nytt forsøk kunne aldri lykkes. Fiksen teller bildene FØR hendelsene slettes (slettemodus).
+ * `MemoryDataService` hver gang) for ETHVERT omfang med et hendelseskoblet bilde - en fersk plan hadde de samme tallene, så et nytt forsøk kunne aldri lykkes. Fiksen (reviewer A sin): bildene slettes FØR hendelsene.
+ * FK-en `snapshot_ref` ... ON DELETE SET NULL (snapshot_ref) er da en ren oppdatering av hendelsesradene, bilde-triggeren en no-op, og delete-tellingen er den samme som tellemodus uten noen spesialtelling.
  *
  * Verden i hver test: personen (eierens identitet) har to hendelseskoblede bilder + ett bilde UTEN hendelse i `home`, og ett koblet + ett uten hendelse i `personal`; en annen person har ett koblet + ett uten hendelse i `home`.
  * Hvert tilfelle sjekkes mot TRE uavhengige mål: forhåndsvisningen (tellemodus), kvitteringen (slettemodus) og det faktiske tapet (radtall før/etter og gravsteinene BEFORE DELETE-triggeren skriver for hvert slettet bilde, uansett
@@ -94,7 +95,7 @@ async function twin(tag: Tag, person: string, space: "home" | "personal", label:
   return { camera, observation_ids: outcome.observation_ids, snapshot_id: outcome.snapshot_id as string };
 }
 
-/** Et bilde UTEN hendelse (`pending`, foreldreløst): den eneste typen bilde den eksplisitte slettingen i planen selv fjerner når hendelsene allerede er borte. */
+/** Et bilde UTEN hendelse (`pending`, foreldreløst): finnes ved siden av de hendelseskoblede bildene, så en regresjon som bare teller/sletter én av typene ikke kan skjule seg. */
 async function orphan(tag: Tag, person: string, space: "home" | "personal", camera: VisionCamera): Promise<string> {
   const id = `snap-orphan-${randomUUID()}`;
   await admin.query(
@@ -205,7 +206,7 @@ describe("verdenen er slik testene forutsetter (ellers beviser ingen av dem noe)
     expect(await vectors(w.obs.subjectHome)).toBe(2);
     expect(await vectors(w.obs.subjectPersonal)).toBe(1);
     expect(await vectors(w.obs.otherHome)).toBe(1);
-    // hver hendelse peker på et bilde, og hvert koblet bilde deles av to hendelser (siste hendelse som forsvinner tar bildet)
+    // hver hendelse peker på et bilde, og hvert koblet bilde deles av to hendelser (sletter man bildet først, nullstiller FK-en `snapshot_ref` begge)
     const linked = Number((await admin.query(`SELECT count(DISTINCT snapshot_ref) AS n FROM vision_event_observations WHERE tenant_id = $1 AND snapshot_ref IS NOT NULL`, [w.tenant])).rows[0].n);
     expect(linked).toBe(4);
   }, 120_000);
@@ -230,7 +231,7 @@ describe("forhåndsvisning == kvittering == faktisk tap (ErasureService med bekr
 
     // 1) forhåndsvisning == kvittering, for ALLE tabeller i planen (ikke bare bildene)
     expect(firstCountMismatch(preview.affected, result.record_counts)).toBeUndefined();
-    // 2) kvittering == faktisk tap (radtall og gravsteiner) - bildene er der triggeren tar de koblede
+    // 2) kvittering == faktisk tap (radtall og gravsteiner): ett bilde, én gravstein, uansett om det var koblet til en hendelse
     const homeAfter = await counts(w.tenant, { space: "home" });
     expect(homeAfter).toEqual(ZERO);
     for (const table of VISION_TABLES) expect(homeBefore[table] - homeAfter[table], table).toBe(result.record_counts[table] ?? 0);
@@ -421,6 +422,29 @@ describe("grafen (samme feilklasse som B-M1): ingen sletting som tellemodus ikke
     )).rows as Array<{ tgname: string }>;
     expect(rows.map((r) => r.tgname)).toEqual(["vision_observations_release_snapshot", "vision_observations_release_vector"]);
   });
+
+  it("`vision_event_observations` har ingen UPDATE-trigger: FK-ens SET NULL-oppdatering av `snapshot_ref` (bildene slettes først) kan ikke stoppes av en BEFORE UPDATE-/RAISE-trigger", async () => {
+    const rows = (await admin.query(
+      `SELECT t.tgname FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgrelid = 'public.vision_event_observations'::regclass AND (t.tgtype & 16) = 16 ORDER BY t.tgname`
+    )).rows as Array<{ tgname: string }>;
+    expect(rows.map((r) => r.tgname)).toEqual([]);
+    // og FK-en er fortsatt «SET NULL (snapshot_ref)» (confdeltype 'n' med KUN snapshot_ref i kolonnelisten): ellers ville sletting av bilder først enten kaskadere eller feile
+    const fk = (await admin.query(
+      `SELECT c.confdeltype AS action, c.confdelsetcols AS setcols FROM pg_constraint c WHERE c.conname = 'vision_event_observations_snapshot_fkey' AND c.conrelid = 'public.vision_event_observations'::regclass`
+    )).rows as Array<{ action: string; setcols: number[] | null }>;
+    expect(fk).toHaveLength(1);
+    expect(fk[0]?.action).toBe("n");
+    expect(fk[0]?.setcols).toHaveLength(1);
+  });
+
+  it("bildene slettes FØR hendelsene i ALLE omfang (hver gang planen sletter begge): da er FK-en SET NULL en ren oppdatering og bilde-triggeren en no-op", async () => {
+    for (const [name, scope] of scopes) {
+      const order = (await deleteOrder(scope)).filter((table) => table === "vision_snapshots" || table === "vision_event_observations");
+      expect(order.length, `${name}: planen sletter både bilder og hendelser`).toBeGreaterThanOrEqual(2);
+      expect(order.length % 2, `${name}: like mange sletting av hver`).toBe(0);
+      for (let i = 0; i < order.length; i += 2) expect(order.slice(i, i + 2), `${name}: par ${i / 2}`).toEqual(["vision_snapshots", "vision_event_observations"]);
+    }
+  }, 120_000);
 
   it("ingen kaskade-barn (FK ... ON DELETE CASCADE) slettes ETTER sin forelder i planen: ellers ville den eksplisitte slettingen telle færre rader enn tellemodus", async () => {
     const fk = (await admin.query(`SELECT c.conrelid::regclass::text AS child, c.confrelid::regclass::text AS parent FROM pg_constraint c WHERE c.contype = 'f' AND c.confdeltype = 'c'`)).rows as Array<{ child: string; parent: string }>;
