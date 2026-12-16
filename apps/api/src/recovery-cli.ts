@@ -200,7 +200,7 @@ export async function runRecoveryCli(argv: readonly string[], rawCtx: RecoveryCl
         // Dry-run skriver ut navnet verdien skal legges under (hos hemmelighetsleverandøren, FØR --confirm): registreringen krever at verdien er leselig.
         const key = await resolveContactKey();
         if (key === null || key === "invalid") {
-          io.err(key === null ? "AVVIST: no_free_contact_slot (alle ti plassene er i bruk av ventende eller aktive kontakter)" : "AVVIST: secret_key_not_derived (navnet er ikke avledet av (tenant, person))");
+          io.err(key === null ? "AVVIST: no_free_contact_slot (alle ti plassene er i bruk av ventende eller aktive kontakter, eller av en kontakt som er fjernet siste 24 timer)" : "AVVIST: secret_key_not_derived (navnet er ikke avledet av (tenant, person))");
           return EXIT_DENIED;
         }
         io.out(`Kontaktnavn: ${key}. Legg verdien (telefonnummer eller chat-id) hos hemmelighetsleverandøren under DETTE navnet (aldri i .env eller repoet), og kjør så kommandoen på nytt med --confirm ${tenant ?? "<tenant-id>"}.`);

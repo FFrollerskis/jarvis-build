@@ -178,6 +178,26 @@ describe("C: kommandoene kaller riktig tjeneste med riktige verdier", () => {
     expect(change.out.join("\n")).toContain("BYTTE");
   });
 
+  it("(fiks-runde 3, D8) avvisningene i tørrkjøringen (uten --confirm) er pinnet ordrett: når alle ti plassene er opptatt sier teksten at også en kontakt FJERNET siste 24 timer opptar en plass, og et navn som ikke er avledet har sin egen tekst; ingen tjeneste kalles og ingenting skrives til stdout", async () => {
+    const keys = recoveryContactSecretKeys(TENANT, "p1");
+    const full = harness({}, keys);
+    expect(await runRecoveryCli(["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "telegram"], full.ctx)).toBe(3);
+    expect(full.err).toEqual(["AVVIST: no_free_contact_slot (alle ti plassene er i bruk av ventende eller aktive kontakter, eller av en kontakt som er fjernet siste 24 timer)"]);
+    expect(full.out).toEqual([]);
+    expect(callsOf(full.calls, "register")).toEqual([]);
+    const foreign = harness();
+    expect(await runRecoveryCli(["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "telegram", "--secret-key", recoveryContactSecretKey(TENANT, "p2")], foreign.ctx)).toBe(3);
+    expect(foreign.err).toEqual(["AVVIST: secret_key_not_derived (navnet er ikke avledet av (tenant, person))"]);
+    expect(foreign.out).toEqual([]);
+    expect(callsOf(foreign.calls, "register")).toEqual([]);
+    // en ledig plass (nr. 10 av ti) gir navnet og tørrkjøringslinjen, og ingen avvisningstekst
+    const free = harness({}, keys.slice(0, RECOVERY_CONTACT_KEY_SLOTS - 1));
+    expect(await runRecoveryCli(["contact-add", "--tenant", TENANT, "--person", "p1", "--kind", "telegram"], free.ctx)).toBe(0);
+    expect(free.err).toEqual([]);
+    expect(free.out.join("\n")).toContain(`Kontaktnavn: ${keys[RECOVERY_CONTACT_KEY_SLOTS - 1]}.`);
+    expect(free.out.join("\n")).toContain("DRY-RUN: contact-add");
+  });
+
   it("contact-cancel-change (A-M2 a): den gamle kontaktens avbruddskode avbryter et bytte; en avvisning er alltid `not_found` (ingen orakel)", async () => {
     const h = harness();
     expect(await runRecoveryCli(["contact-cancel-change", "--tenant", TENANT, "--contact", CONTACT, "--code", CANCEL_CODE, "--confirm", TENANT], h.ctx)).toBe(0);
