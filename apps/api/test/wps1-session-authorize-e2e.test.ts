@@ -219,7 +219,7 @@ describe("C: innrulling over HTTP - billetten bærer typen, klienten kan ikke ve
     expect((await authorize(h, "x-notype", "voice")).status).toBe(200);
   });
 
-  it("smuglet type i forespørselen gir 400 malformed_request (strict), og en Watch kan ikke re-nøkle iPhonen via device_proof i enforce (403), men i observe tillates det (revidert)", async () => {
+  it("smuglet type i forespørselen gir 400 malformed_request (strict), og en Watch kan ikke re-nøkle iPhonen via device_proof i enforce (403; i observe nektes det også, se neste test)", async () => {
     const h = harness.enforce;
     const key = generateKeyPairSync("ed25519");
     const smuggled = await postJson(h, "/devices/register", { tenant_id: TENANT, person_id: PERSON, device: { device_id: "x-smug", device_kind: "iphone", public_key_pem: pem(key) }, enrollment: { kind: "enrollment_ticket", ticket: "t" } });
@@ -237,7 +237,7 @@ describe("C: innrulling over HTTP - billetten bærer typen, klienten kan ikke ve
     expect((await adminPool.query("SELECT public_key_pem FROM devices WHERE device_id = 'x-iphone'")).rows[0].public_key_pem.trim()).toBe(pem(keys.get("x-iphone") as ReturnType<typeof generateKeyPairSync>).trim());
   });
 
-  it("A-L2 (fiks-runde 1) over HTTP: en Watch kan ikke re-nøkle en nøkkelløs seed-rad (C6), og en `legacy_label`-nettleser kan ikke re-nøkle en VERIFISERT iPhone (C8): enforce gir 403, observe tillater og reviderer", async () => {
+  it("A-L2 (fiks-runde 1) over HTTP: en Watch kan ikke re-nøkle en nøkkelløs seed-rad (C6), og en `legacy_label`-nettleser kan ikke re-nøkle en VERIFISERT iPhone (C8): enforce gir 403, observe gir også 403 (WP-SECFIX2, eierens billett kreves) og reviderer; billetten virker", async () => {
     const proof = async (hh: Harness, authorizing: string, enrolled: ReturnType<typeof generateKeyPairSync>) => {
       const { challenge } = (await postJson(hh, "/devices/challenge", { device_id: authorizing, purpose: "enroll" })).body as { challenge: string };
       const k = keys.get(authorizing) as ReturnType<typeof generateKeyPairSync>;
@@ -264,11 +264,20 @@ describe("C: innrulling over HTTP - billetten bærer typen, klienten kan ikke ve
     expect(await register(enforce, "x-phone-verified", attackerKey, await proof(enforce, "x-legacyweb", attackerKey))).toEqual(forbidden);
     expect(await keyOf("x-phone-verified")).toBe(phoneKey);
 
-    // observe (= main-atferd): begge tillates, og revisjonen sier hvilken regel enforce ville nektet etter
+    // observe (standard): WP-SECFIX2 (F10-1) nekter også (en annen eksisterende rad krever eierens billett), og revisjonen sier hvilken regel enforce ville nektet etter
     const observe = harness.observe;
-    expect((await register(observe, "x-seed-core", attackerKey, await proof(observe, "x-watch", attackerKey))).status).toBe(200);
-    expect((await register(observe, "x-phone-verified", attackerKey, await proof(observe, "x-legacyweb", attackerKey))).status).toBe(200);
+    const ticketRequired = { status: 403, body: { ok: false, reason: "enrollment_ticket_required" } };
+    expect(await register(observe, "x-seed-core", attackerKey, await proof(observe, "x-watch", attackerKey))).toEqual(ticketRequired);
+    expect(await register(observe, "x-phone-verified", attackerKey, await proof(observe, "x-legacyweb", attackerKey))).toEqual(ticketRequired);
+    expect(await keyOf("x-seed-core")).toBeNull();
+    expect(await keyOf("x-phone-verified")).toBe(phoneKey);
     expect((await wouldDeny("x-seed-core"))[0]).toMatchObject({ mode: "observe", rule: "authorizer_without_step_up_channel", authorizing_device_kind: "watch", target_device_kind: "service" });
     expect((await wouldDeny("x-phone-verified"))[0]).toMatchObject({ mode: "observe", rule: "authorizer_source_unverified", authorizing_device_kind_source: "legacy_label", target_device_kind: "iphone" });
+
+    // eierens billett for nettopp den raden er veien (og den eneste): da tas den nøkkelløse seed-raden i bruk
+    const seedKey = generateKeyPairSync("ed25519");
+    const t = await createEnrollmentTicket(adminPool, { tenant_id: TENANT, person_id: PERSON, device_id: "x-seed-core", device_kind: "service" });
+    expect(await register(observe, "x-seed-core", seedKey, { kind: "enrollment_ticket", ticket: t.ticket })).toEqual({ status: 200, body: { ok: true, registered: "x-seed-core", rotated: false, revoked_grants: 0 } });
+    expect(await keyOf("x-seed-core")).toBe(pem(seedKey).trim());
   });
 });

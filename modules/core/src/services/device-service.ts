@@ -124,6 +124,8 @@ export interface EnrollmentTargetRow {
   /** Den eldre fritekst-etiketten (`devices.kind`), uendret. */
   label: string;
   has_key: boolean;
+  /** WP-SECFIX2 (F10-4): avtrykket (`fingerprintPem`) av nøkkelen raden har NÅ, `null` for en nøkkelløs rad. Kun til revisjon (aldri nøkkelmaterialet). */
+  key_fingerprint: string | null;
   revoked: boolean;
   device_kind: DeviceKind;
   device_kind_source: DeviceKindSource;
@@ -427,7 +429,12 @@ export class DeviceService {
       [principal.device_id, principal.tenant_id, principal.person_id]
     );
     const row = result.rows[0] as { kind: string; public_key_pem: string | null; revoked_at: Date | null; device_kind: DeviceKind; device_kind_source: DeviceKindSource } | undefined;
-    return row ? { label: row.kind, has_key: Boolean(row.public_key_pem), revoked: row.revoked_at !== null, device_kind: row.device_kind, device_kind_source: row.device_kind_source } : null;
+    return row
+      ? {
+        label: row.kind, has_key: Boolean(row.public_key_pem), key_fingerprint: row.public_key_pem ? fingerprintPem(row.public_key_pem) : null,
+        revoked: row.revoked_at !== null, device_kind: row.device_kind, device_kind_source: row.device_kind_source
+      }
+      : null;
   }
 
   /**
@@ -452,14 +459,27 @@ export class DeviceService {
 
   /**
    * Fiks-runde 1 (A-L3): antall AKTIVE enheter i tenanten med en step-up-type som kun er utledet av en gammel, klient-oppgitt etikett (`device_kind_source = 'legacy_label'`). Vises i `stepup_binding` i `/infra/status`
-   * (kun for eieren), og runbooken krever 0 (eller en eksplisitt akseptert liste) FØR `enforce`. Predikatet er `isUnreviewedStepUpDevice` i kontraktene (typelisten kommer derfra, aldri en kopi her); en databasetest
+   * (kun for eieren), og runbooken krever 0 (eller en eksplisitt akseptert liste) FØR `enforce`. WP-SECFIX2: tellingen omfatter også step-up-rader hvis siste innrullering var en annen enhets `device_proof` (se kroppen). Predikatet for `legacy_label`-delen er `isUnreviewedStepUpDevice` i kontraktene (typelisten kommer derfra, aldri en kopi her); en databasetest
    * låser at SQL-en og funksjonen gir samme svar for alle kombinasjoner av type, kilde og tilbakekalling. Tenant-RLS gjelder (`withTenantTransaction`).
    */
   async countUnreviewedStepUpDevices(tenantId: string): Promise<number> {
+    // WP-SECFIX2 (F10-1 ledd e): en aktiv step-up-rad telles også når den SISTE innrullingen (`device.enrolled`) av raden var et `device_proof` som IKKE kom fra raden selv (`authorizing_device_id` mangler eller er en annen enhet). Slik
+    // skrev koden før WP-SECFIX2 (i `observe`) en rad som var re-nøklet - eller en nøkkelløs seed-rad som var tatt i bruk - av en annen enhets signatur, uten at kilden sa `legacy_label`. En senere billett-innrullering (eierens
+    // handling) eller en egen rotasjon blir den siste hendelsen og rydder raden. `DISTINCT ON` leser tenantens `device.enrolled`-hendelser ÉN gang (ingen korrelert delspørring pr enhet).
     const result = await withTenantTransaction(this.pool, tenantId, (client) =>
       client.query(
-        `SELECT (count(*))::int AS n FROM devices
-          WHERE tenant_id = $1 AND revoked_at IS NULL AND device_kind_source = 'legacy_label' AND device_kind = ANY($2::text[])`,
+        `WITH latest_enrollment AS (
+           SELECT DISTINCT ON (device_id) device_id, payload FROM audit_events
+            WHERE tenant_id = $1 AND type = 'device.enrolled' AND device_id IS NOT NULL
+            ORDER BY device_id, audit_id DESC
+         )
+         SELECT (count(*))::int AS n FROM devices d
+           LEFT JOIN latest_enrollment le ON le.device_id = d.device_id
+          WHERE d.tenant_id = $1 AND d.revoked_at IS NULL AND d.device_kind = ANY($2::text[])
+            AND (
+              d.device_kind_source = 'legacy_label'
+              OR (le.payload->>'enrollment_method' = 'device_proof' AND COALESCE(le.payload->>'authorizing_device_id', '') <> d.device_id)
+            )`,
         [tenantId, [...STEP_UP_DEVICE_KINDS]]
       )
     );

@@ -23,7 +23,7 @@ import { writeAudit } from "./audit-writer.ts";
 import type { ChannelBindingMode } from "./device-authority.ts";
 import { trustCheck, writeTrustObservation, type DeviceTrustGate } from "./device-trust-gate.ts";
 import {
-  InvalidDeviceIdError, RevokedDeviceKeyError, UnsupportedDeviceKeyError, assertEd25519PublicKeyPem, type DeviceService
+  InvalidDeviceIdError, RevokedDeviceKeyError, UnsupportedDeviceKeyError, assertEd25519PublicKeyPem, fingerprintPem, type DeviceService
 } from "./device-service.ts";
 import { USABLE_MEMBERSHIP_SQL } from "./identity-service.ts";
 import type { SessionGrantService } from "./session-grant-service.ts";
@@ -57,6 +57,8 @@ import type { SessionGrantService } from "./session-grant-service.ts";
  *      (`device_kind_source` = `enrollment_ticket`/`trusted_provisioning`, ikke `legacy_label`/`unclassified`: ellers kunne en enhet plantet via hullet før WP-S1, med en klient-oppgitt etikett som ga den en
  *      step-up-type, overta eierens verifiserte iPhone). Re-nøkling av seg selv er alltid tillatt. I `observe` (standard) tillates det og revideres som `device.enrollment_would_deny`; i `enforce` nektes det
  *      (`authorizing_device_kind_not_allowed`); nyttelasten sier hvilken regel (`rule`) og kildene.
+ *   4. WP-SECFIX2 (F10-1, regel E1, ALLE moduser): `device_proof` kan kun rotere den autoriserende enhetens EGEN nøkkel eller opprette en NY enhet. Å bytte nøkkel på en ANNEN eksisterende rad (også en nøkkelløs seed-rad) krever eierens
+ *      billett for den raden (`enrollment_ticket_required`), uansett modus: R-B alene (kun `enforce`) lot en kompromittert enhet overta eierens enhet i `observe`. Da skrives `device.enrollment_would_deny` (R-B) sammen med avslaget.
  */
 
 /**
@@ -133,7 +135,13 @@ interface EnrollmentTrustDenial {
 
 /** Kastes for avslag som først kan avgjøres inne i transaksjonen - tvinger ROLLBACK. */
 class EnrollmentDenial extends Error {
-  constructor(readonly reason: DeviceEnrollmentDenialReason, readonly audit?: Record<string, unknown>, readonly trust?: EnrollmentTrustDenial) {
+  constructor(
+    readonly reason: DeviceEnrollmentDenialReason,
+    readonly audit?: Record<string, unknown>,
+    readonly trust?: EnrollmentTrustDenial,
+    /** WP-SECFIX2: i `observe` ville regel R-B også ha nektet (den håndheves først i `enforce`); revideres som `device.enrollment_would_deny` sammen med avslaget. */
+    readonly would_deny?: Record<string, unknown>
+  ) {
     super(`enrollment_denied: ${reason}`);
     this.name = "EnrollmentDenial";
   }
@@ -390,6 +398,22 @@ export class DeviceEnrollmentService {
           wouldDeny = fact;
         }
 
+        // WP-SECFIX2 (F10-1, E1), I ALLE MODUSER: én signatur fra en enhet kan kun rotere enhetens EGEN nøkkel eller opprette en NY enhet. Å bytte nøkkel på en ANNEN eksisterende rad (med nøkkel, eller en nøkkelløs seed-rad som
+        // `dev-web`) krever eierens billett for nettopp den raden: billettveien er uendret og er den eneste veien. Uten denne regelen kunne en kompromittert lavtillits-enhet i `observe` (standard) overta eierens enhet, siden regel
+        // R-B bare håndheves i `enforce`. Avslaget kommer FØR typen vurderes og FØR noe skrives; raden og alle grants står urørt (transaksjonen rulles tilbake).
+        if (request.enrollment.kind === "device_proof" && target !== null && request.enrollment.authorizing_device_id !== request.device.device_id) {
+          throw new EnrollmentDenial("enrollment_ticket_required", {
+            rule: "device_proof_other_existing_row",
+            mode: bindingMode,
+            authorizing_device_id: request.enrollment.authorizing_device_id,
+            authorizing_device_kind: displayKindLabel(authorizingKind),
+            target_device_kind: displayKindLabel(target.device_kind),
+            target_had_key: target.has_key,
+            previous_key_fingerprint: target.key_fingerprint,
+            attempted_key_fingerprint: fingerprintPem(request.device.public_key_pem)
+          }, undefined, wouldDeny ?? undefined);
+        }
+
         // A-M1 (fiks-runde 1): den påståtte etiketten (ubetrodd tekst) sammenlignes FØRST ETTER regel R-B, så et avslått forsøk aldri koster arbeid over den. Selve avbildningen er lineær og etiketten er begrenset til 256
         // tegn i kontrakten, men rekkefølgen er en bevisst andre forsvarslinje: radlåsene er holdt hele tiden her, og et avslag skal slippe dem så fort som mulig.
         const claimedMatches = claimed === undefined ? null : deviceKindFromLegacyLabel(claimed).device_kind === decided.device_kind;
@@ -425,9 +449,6 @@ export class DeviceEnrollmentService {
         );
 
         const subject = { tenant_id: request.tenant_id, person_id: request.person_id, device_id: request.device.device_id };
-        if (wouldDeny !== null) {
-          await writeAudit(client, subject, { type: "device.enrollment_would_deny", decision: "ALLOW", reason: "authorizing_device_kind_not_allowed", payload: wouldDeny });
-        }
         await writeAudit(
           client,
           subject,
@@ -438,6 +459,10 @@ export class DeviceEnrollmentService {
               // Hvilken autoritet som ble brukt er selve poenget å kunne revidere.
               // ALDRI billetten/hashen selv, og aldri nøkkelmaterialet.
               enrollment_method: request.enrollment.kind,
+              // WP-SECFIX2 (F10-4): hvem som gikk god (`null` = eierens billett, ingen autoriserende enhet), og avtrykkene (SHA-256 av PEM-teksten, aldri nøkkelmaterialet) av nøkkelen raden hadde (`null` = ny eller nøkkelløs rad) og nøkkelen den har nå.
+              authorizing_device_id: request.enrollment.kind === "device_proof" ? request.enrollment.authorizing_device_id : null,
+              previous_key_fingerprint: target?.key_fingerprint ?? null,
+              new_key_fingerprint: fingerprintPem(request.device.public_key_pem),
               rotated,
               revoked_grants: revoked,
               // WP-S1: hva serveren bestemte (og hvem som bestemte det), hva som ble endret, og hva klienten PÅSTO (kun revisjon).
@@ -458,7 +483,7 @@ export class DeviceEnrollmentService {
         // Transaksjonen er rullet tilbake: ingen billett konsumert, ingen
         // nøkkel skrevet, ingen grant rørt. Avslaget revideres i sin EGEN
         // transaksjon nettopp fordi ingenting annet overlevde.
-        await this.auditDenial(request, err.reason, err.audit, err.trust);
+        await this.auditDenial(request, err.reason, err.audit, err.trust, err.would_deny);
         return { ok: false, reason: err.reason };
       }
       throw err;
@@ -470,7 +495,9 @@ export class DeviceEnrollmentService {
    * et avvist forsøk, og en feilende audit-skriving skal ikke gjøre et avslag
    * om til en 500 (som ville lekket at tenanten ikke finnes).
    */
-  private async auditDenial(request: DeviceEnrollmentRequest, reason: DeviceEnrollmentDenialReason, payload?: Record<string, unknown>, trust?: EnrollmentTrustDenial): Promise<void> {
+  private async auditDenial(
+    request: DeviceEnrollmentRequest, reason: DeviceEnrollmentDenialReason, payload?: Record<string, unknown>, trust?: EnrollmentTrustDenial, wouldDeny?: Record<string, unknown>
+  ): Promise<void> {
     try {
       await withTenantTransaction(this.deps.pool, request.tenant_id, async (client) => {
         await writeAudit(
@@ -478,6 +505,14 @@ export class DeviceEnrollmentService {
           { tenant_id: request.tenant_id, person_id: request.person_id, device_id: request.device.device_id },
           { type: "device.enrollment_denied", decision: "DENY", reason, ...(payload !== undefined ? { payload } : {}) }
         );
+        // WP-SECFIX2: i `observe` ville regel R-B (WP-S1) også ha nektet dette forsøket i `enforce`; raden beholdes (eieren gjennomgår dem før `enforce`), nå skrevet sammen med avslaget (forsøket kan ikke lenger lykkes i `observe`).
+        if (wouldDeny !== undefined) {
+          await writeAudit(
+            client,
+            { tenant_id: request.tenant_id, person_id: request.person_id, device_id: request.device.device_id },
+            { type: "device.enrollment_would_deny", decision: "ALLOW", reason: "authorizing_device_kind_not_allowed", payload: wouldDeny }
+          );
+        }
         // B-H1: en nektelse på grunn av den autoriserende enhetens TILLIT er også en `device.trust_denied` (MC-13a-kroken for en nedgradert/tilbakekalt enhet som prøver å bruke seg), på den autoriserende enheten.
         if (trust !== undefined && payload !== undefined) {
           await writeAudit(

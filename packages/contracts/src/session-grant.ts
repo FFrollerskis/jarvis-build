@@ -152,7 +152,12 @@ export const DeviceEnrollmentDenialReasonSchema = z.enum([
    * WP-S1 (JARVIS-111): en enhet med lavere tillit (typen har ingen step-up-kanal) kan ikke vitne for å re-nøkle en ANNEN enhet som har en step-up-kanal; da ville en kompromittert Watch/stemme-enhet kunne overta en
    * iPhone/Mac/nettleser-enhet og dermed omgå kanalbindingen. Kun i modus `enforce` (i `observe` tillates det og revideres som «ville nektet»).
    */
-  "authorizing_device_kind_not_allowed"
+  "authorizing_device_kind_not_allowed",
+  /**
+   * WP-SECFIX2 (F10-1): en signatur fra en enhet kan kun rotere enhetens EGEN nøkkel eller opprette en NY enhet. Å bytte nøkkel på en ANNEN eksisterende enhetsrad (også en nøkkelløs seed-rad) krever eierens engangsbillett
+   * (`enrollment_ticket`) for den raden, i ALLE moduser (ikke bare `enforce`).
+   */
+  "enrollment_ticket_required"
 ]);
 export type DeviceEnrollmentDenialReason = z.infer<typeof DeviceEnrollmentDenialReasonSchema>;
 
