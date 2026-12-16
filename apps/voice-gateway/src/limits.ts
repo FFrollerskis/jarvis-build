@@ -214,7 +214,8 @@ export function peerKey(req: Pick<IncomingMessage, "socket" | "headers">, truste
       return normalizeIp(last);
     }
   }
-  return peer ?? "unknown";
+  // Også socket-adressen normaliseres (dual-stack gir `::ffff:a.b.c.d` for IPv4-klienter): samme adresse = samme nøkkel.
+  return peer === undefined ? "unknown" : normalizeIp(peer);
 }
 
 const NO_TRUSTED_PROXIES: ReadonlySet<string> = new Set<string>();

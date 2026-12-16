@@ -99,6 +99,9 @@ describe("SECFIX10: ekte main.ts-prosess", () => {
     expect(await attempt(url)).toEqual({ outcome: "open" });
     // Origin-verdien logges aldri (ubetrodd tekst); kun en kode.
     expect(r.lines.some((l) => l.includes("voice_origin_rejected"))).toBe(true);
+    // Fiksrunde 1 (F5): 403-loggen peker eieren til variabelen som maa settes (fast tekst, aldri verdien fra foerespoerselen).
+    const rejected = JSON.parse(r.lines.find((l) => l.includes("voice_origin_rejected")) as string) as Record<string, unknown>;
+    expect(rejected).toEqual({ msg: "voice_origin_rejected", hint: "JARVIS_VOICE_ALLOWED_ORIGINS" });
     expect(r.lines.some((l) => l.includes("evil.example"))).toBe(false);
   }, 40_000);
 
@@ -111,6 +114,40 @@ describe("SECFIX10: ekte main.ts-prosess", () => {
     expect(await attempt(url, { Origin: "https://jarvis.example.test" })).toEqual({ outcome: "rejected", status: 403 });
     expect(await attempt(url, { Origin: "http://127.0.0.1:3010" })).toEqual({ outcome: "open" });
   }, 40_000);
+
+  it("JARVIS_VOICE_TRUSTED_PROXIES er koblet: to oppkoblinger med ulik X-Forwarded-For faar ULIKE peer-noekler (ekte main.ts)", async () => {
+    // Per-peer-taket er 4. Seks tilkoblinger fra loopback: uten betrodd proxy deler alle noekkelen 127.0.0.1 (taket treffer, 1013);
+    // med 127.0.0.1 betrodd faar hver sin noekkel fra headeren og alle seks slipper inn. Samme header = samme noekkel.
+    const holdOpen = (url: string, headers: Record<string, string>): Promise<{ closed: () => number | undefined; close: () => void }> =>
+      new Promise((resolve, reject) => {
+        let closedCode: number | undefined;
+        const ws = new WebSocket(url, { headers });
+        ws.on("error", reject);
+        ws.on("close", (code) => {
+          closedCode = code;
+        });
+        ws.once("open", () => resolve({ closed: () => closedCode, close: () => ws.close() }));
+      });
+    const run = async (env: Record<string, string>, xffFor: (i: number) => string): Promise<number> => {
+      const port = await freePort();
+      const r = startMain(port, env);
+      await waitForLine(r, /jarvis-voice-gateway listening/);
+      const clients: Array<Awaited<ReturnType<typeof holdOpen>>> = [];
+      for (let i = 0; i < 6; i += 1) {
+        clients.push(await holdOpen(`ws://127.0.0.1:${port}`, { "X-Forwarded-For": xffFor(i) }));
+      }
+      await sleep(600);
+      const refused = clients.filter((c) => c.closed() === 1013).length;
+      for (const c of clients) c.close();
+      return refused;
+    };
+    // Ulik header per tilkobling, betrodd proxy: ingen avvist.
+    expect(await run({ JARVIS_VOICE_TRUSTED_PROXIES: "127.0.0.1" }, (i) => `198.51.100.${10 + i}`)).toBe(0);
+    // Samme header (ogsaa i to skrivemaater av samme adresse): taket treffer.
+    expect(await run({ JARVIS_VOICE_TRUSTED_PROXIES: "127.0.0.1" }, (i) => (i % 2 === 0 ? "198.51.100.10" : "::ffff:198.51.100.10"))).toBe(2);
+    // Ingen betrodd proxy: headeren er uten virkning, alle deler 127.0.0.1.
+    expect(await run({ JARVIS_VOICE_TRUSTED_PROXIES: "" }, (i) => `198.51.100.${10 + i}`)).toBe(2);
+  }, 90_000);
 
   it("JARVIS_VOICE_ECHO_WINDOW_MS=0 slaar ekko-vernet av og vises i oppstartslinjen", async () => {
     const port = await freePort();

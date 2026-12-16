@@ -458,7 +458,8 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
         done(true);
         return;
       }
-      console.error(JSON.stringify({ msg: "voice_origin_rejected" }));
+      // Fast hint (aldri verdien fra forespørselen: Origin er ubetrodd tekst og logges ikke).
+      console.error(JSON.stringify({ msg: "voice_origin_rejected", hint: "JARVIS_VOICE_ALLOWED_ORIGINS" }));
       done(false, 403, "Forbidden");
     }
   });
