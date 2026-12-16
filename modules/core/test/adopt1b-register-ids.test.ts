@@ -249,13 +249,16 @@ describe("idvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => {
   it("OWNER_ACTIONS (M3): et besvart E-punkt føres uten å redigere vakten (BESVART (D-nnn), raden og E-id-en blir stående, «n totalt» teller bare de som venter)", () => {
     const d = need(registerRows(env.docs.decisions, "D").pop(), "en D-rad").id;
     const ids = eIdsIn(env);
-    const n = need(ids.find((e) => e >= 3 && e <= 8) ?? ids[0], "en E-id");
+    // Selvtesten skal holde også når eieren HAR svart på et punkt i de virkelige dokumentene (da står en BESVART-rad allerede der): velg et punkt som fortsatt venter.
+    const answeredNow = new Set(eRowsIn(env).filter((x) => /\bBESVART\b/.test(x.row.cells.join(" | "))).map((x) => x.n));
+    const waiting = ids.filter((e) => !answeredNow.has(e));
+    const n = need(waiting.find((e) => e >= 3 && e <= 8) ?? waiting[0], "en E-id som venter");
     // Grønt: besvart og ført riktig, i alle de tolererte skrivemåtene.
     for (const mark of [`BESVART (${d})`, `BESVART ${d}`, `(BESVART ${d})`, `BESVART av eieren (${d})`]) {
       expect(ownerActionProblems(shiftTotal(markE(env, n, mark), -1)), mark).toEqual([]);
     }
     // Det besvarte punktet trenger ikke stå i listen «venter» (men de andre må), og står det ikke der, er det ikke et funn.
-    const list = (omit: number[]): string => `- **EIER-punkter som venter** (§9.3; ${ids.length - omit.length} totalt): ${ids.filter((e) => !omit.includes(e)).map((e) => `E${e} x`).join("; ")}.\n\n### Hvor står hva\n`;
+    const list = (omit: number[]): string => `- **EIER-punkter som venter** (§9.3; ${waiting.length - omit.length} totalt): ${waiting.filter((e) => !omit.includes(e)).map((e) => `E${e} x`).join("; ")}.\n\n### Hvor står hva\n`;
     const relevant = (p: string[]): string[] => p.filter((x) => /totalt|står ikke i listen|BESVART|finnes ikke i noen EIER-tabell/.test(x));
     expect(relevant(ownerActionProblems(withDoc(markE(env, n, `BESVART (${d})`), "status", list([n])))), "besvart og tatt ut av listen").toEqual([]);
     expect(mentions(ownerActionProblems(withDoc(env, "status", list([n]))), `PROJECT_STATUS: E${n} står ikke i listen over EIER-punkter som venter`), "ikke besvart, men tatt ut av listen").toBe(true);
@@ -265,7 +268,7 @@ describe("idvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => {
     const noRow = ownerActionProblems(shiftTotal(markE(env, n, "BESVART (D-99999)"), -1));
     expect(mentions(noRow, `E${n} er BESVART (D-99999), men D-99999 finnes ikke som rad i DECISIONS_AND_ASSUMPTIONS.md`)).toBe(true);
     const stillCounted = ownerActionProblems(markE(env, n, `BESVART (${d})`));
-    expect(mentions(stillCounted, `har ${ids.length - 1} ventende E-id-er (${ids.length} E-id-er, men E${n} er BESVART og venter ikke)`)).toBe(true);
+    expect(stillCounted.some((m) => new RegExp(`har ${waiting.length - 1} ventende E-id-er \\(${ids.length} E-id-er, men (?:E\\d+, )*E${n}(?:, E\\d+)* er BESVART og venter ikke\\)`).test(m))).toBe(true);
     expect(mentions(stillCounted, "«n totalt» er antall distinkte E-id-er i EIER-tabellene som ikke er BESVART")).toBe(true);
     expect(mentions(stillCounted, "Behold raden (E-id-ene er sammenhengende) og skriv «BESVART (D-nnn)»")).toBe(true);
   });
