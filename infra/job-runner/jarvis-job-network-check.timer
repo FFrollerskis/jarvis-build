@@ -1,5 +1,7 @@
 # SECFIX11 N2 (L-2b): kjører jarvis-job-network-check.service jevnlig. Runnerens standardgrense for vaktfilens alder er 10 minutter
-# (runner.network_guard_max_age_s, 60..3600), så intervallet under holder filen fersk med god margin.
+# (runner.network_guard_max_age_s, 360..3600), så intervallet under holder filen fersk med god margin.
+# SECFIX11-fix1 F5.3: gulvet 360 s er TRE ganger OnUnitActiveSec under (ops/job-runner/lib/config.mjs, NETWORK_GUARD_CHECK_INTERVAL_S = 120). Endres
+# intervallet, må konstanten endres samtidig: infra.test.mjs leser denne filen og feiler hvis de to ikke stemmer overens.
 # Installeres til /etc/systemd/system/ av infra/job-runner/install-host.sh. Aktiveres av eieren: `systemctl enable --now jarvis-job-network-check.timer`.
 [Unit]
 Description=Jarvis jobbnettverk: periodisk verifikasjon (SECFIX11)

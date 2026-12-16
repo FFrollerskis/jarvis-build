@@ -25,6 +25,8 @@ case "${1:-}" in
 esac
 
 CONFIG="${JARVIS_JOB_RUNNER_CONFIG:-/etc/jarvis/job-runner.json}"
+# Standardplasseringen av vaktfilen (SECFIX11 N2): den runneren leser når runner.network_guard_file ikke er satt (samme standard i ops/job-runner/lib/config.mjs).
+DEFAULT_GUARD_FILE="/run/jarvis-network-guard/job-network.ok"
 CHAIN="JARVIS-JOBS-IN"
 BRIDGE_NAME="br-jarvis-jobs"
 FAILED=0
@@ -45,11 +47,21 @@ PARSED="$("$NODE_BIN" -e '
   if (!r || !p) { console.error("config mangler runner- eller egress_proxy-seksjon"); process.exit(1); }
   const cidr = (p.allowed_client_cidrs || [])[0];
   if (!r.network || !p.listen_host || !cidr) { console.error("config mangler runner.network, egress_proxy.listen_host eller allowed_client_cidrs"); process.exit(1); }
-  console.log([r.network, p.listen_host, p.listen_port || 3128, cidr, r.network_guard_file || "/run/jarvis-network-guard/job-network.ok"].join(" "));
-' "$CONFIG")" || { echo "kunne ikke lese policy fra $CONFIG" >&2; exit 2; }
-read -r NETWORK GATEWAY PORT SUBNET GUARD_FILE <<<"$PARSED"
-[[ "$GUARD_FILE" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || { echo "ugyldig network_guard_file: $GUARD_FILE" >&2; exit 2; }
-case "$GUARD_FILE" in */|*/../*|*/./*|*/..|*/.) echo "ugyldig network_guard_file: $GUARD_FILE" >&2; exit 2 ;; esac
+  // SECFIX11-fix1 F5: vaktfilens sti tolkes som i config.mjs (manglende eller null = standarden; alt annet må være en tekststreng) og skrives på en EGEN linje
+  // uten trimming, så mellomrom/tabulator i stien ikke forsvinner stille. Et linjeskift i stien ville blitt avkortet av `read`: det nektes her.
+  const g = r.network_guard_file === undefined || r.network_guard_file === null ? process.argv[2] : r.network_guard_file;
+  if (typeof g !== "string" || g.includes("\n")) { console.error("runner.network_guard_file må være en tekststreng på én linje"); process.exit(1); }
+  console.log([r.network, p.listen_host, p.listen_port || 3128, cidr].join(" "));
+  console.log(g);
+' "$CONFIG" "$DEFAULT_GUARD_FILE")" || { echo "kunne ikke lese policy fra $CONFIG" >&2; exit 2; }
+{ read -r NETWORK GATEWAY PORT SUBNET; IFS= read -r GUARD_FILE || true; } <<<"$PARSED"
+# SECFIX11-fix1 F5 (A-L7): NØYAKTIG samme regel som `networkGuardPathProblem` i ops/job-runner/lib/config.mjs (en tabelltest kjører begge mot samme stier): absolutt, kun
+# tegnene A-Za-z0-9._/-, 1-200 tegn etter første «/», ingen «//», ingen «..», ingen «.»-komponent, ingen avsluttende «/».
+guard_path_valid() {
+  [[ "$1" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || return 1
+  case "$1" in */|*//*|*..*|*/./*|*/.) return 1 ;; esac
+}
+guard_path_valid "$GUARD_FILE" || { echo "ugyldig network_guard_file: $GUARD_FILE" >&2; exit 2; }
 [[ "$NETWORK" =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ ]] || { echo "ugyldig nettverksnavn: $NETWORK" >&2; exit 2; }
 case "$NETWORK" in host|bridge|none|default) echo "nettverket må være et dedikert jobbnettverk, ikke $NETWORK" >&2; exit 2 ;; esac
 [[ "$GATEWAY" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "ugyldig gateway/listen_host: $GATEWAY" >&2; exit 2; }

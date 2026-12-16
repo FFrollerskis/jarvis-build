@@ -48,12 +48,13 @@ describe("N2 (L-2b): jobb nektes uten fersk, tillitsverdig vaktfil", () => {
   });
 
   it("for gammel (eldre enn network_guard_max_age_s): nektes; akkurat innenfor grensen: godtatt", async () => {
-    const h = await harness({ runner: { network_guard_max_age_s: 120 } });
-    await h.writeGuard({ epochS: nowS() - 600 });
+    // 400 s: over gulvet (3 x timerintervallet = 360 s, F5.3), under standarden (600 s)
+    const h = await harness({ runner: { network_guard_max_age_s: 400 } });
+    await h.writeGuard({ epochS: nowS() - 900 });
     await expectRefused(h, "too_old");
-    await h.writeGuard({ epochS: nowS() - 100 });
+    await h.writeGuard({ epochS: nowS() - 380 });
     await expect(h.createJob()).resolves.toMatchObject({ job_id: expect.any(String) });
-    await h.writeGuard({ epochS: nowS() - 140 });
+    await h.writeGuard({ epochS: nowS() - 420 });
     await expectRefused(h, "too_old");
   });
 
@@ -161,7 +162,7 @@ describe("N2 (L-2b): jobb nektes uten fersk, tillitsverdig vaktfil", () => {
     const h2 = await harness({ runner: { network_guard_file: undefined } });
     expect(h2.config.networkGuardFile).toBe("/run/jarvis-network-guard/job-network.ok");
     expect(h.config.networkGuardMaxAgeS).toBe(600);
-    for (const bad of [59, 3601, 1.5, "600"]) {
+    for (const bad of [59, 120, 359, 3601, 1.5, "600"]) {
       await expect(createHarness({ runner: { network_guard_max_age_s: bad } }), String(bad)).rejects.toThrow();
     }
     await expect(createHarness({ runner: { network_guard_file: "relative/guard.ok" } })).rejects.toThrow();

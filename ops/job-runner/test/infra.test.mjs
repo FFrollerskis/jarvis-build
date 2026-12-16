@@ -3,9 +3,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkDockerfile } from "../../security/check-containment.mjs";
-import { validateConfig } from "../lib/config.mjs";
+import { NETWORK_GUARD_CHECK_INTERVAL_S, NETWORK_GUARD_MAX_AGE_FLOOR_S, validateConfig } from "../lib/config.mjs";
+import { NON_STRING_GUARD_VALUES, guardPathCases } from "./support/guard-path-cases.mjs";
+import { snapshotRealGuardDir } from "./support/run-guard.mjs";
 import { makeTempDir } from "./support/tmp.mjs";
 
 /**
@@ -171,6 +173,10 @@ describe("A: systemd-enhetene - herding og minste-privilegium", () => {
     expect(interval, "OnUnitActiveSec").not.toBeNull();
     const intervalS = Number(interval[1]) * (interval[2] === "min" ? 60 : 1);
     expect(intervalS).toBeLessThanOrEqual(300); // godt under standard maksalder (600 s)
+    // SECFIX11-fix1 F5.3 (A-L8): intervallet koden regner med ER det timeren har, og gulvet for network_guard_max_age_s er tre av dem (en endring i én av dem uten den andre feiler her)
+    expect(intervalS).toBe(NETWORK_GUARD_CHECK_INTERVAL_S);
+    expect(NETWORK_GUARD_MAX_AGE_FLOOR_S).toBe(3 * intervalS);
+    expect(timerText).toContain(`${NETWORK_GUARD_MAX_AGE_FLOOR_S}..3600`);
     expect(values(timer, "Install", "WantedBy")).toEqual(["timers.target"]);
   });
 
@@ -388,6 +394,18 @@ describe("D: eksempelkonfigen", () => {
 
 const NEEDED = ["sh", "bash", "dirname", "cat", "grep", "sed", "awk", "cut", "head", "tail", "tr", "env", "date", "mktemp", "rm", "install", "find", "chmod", "chown", "stat", "mkdir", "cp", "ls", "uname", "sleep", "sort", "wc", "mv"];
 let toolbox = "";
+/**
+ * SECFIX11-fix1: nettet under alle testverdener. Ingen test i denne filen skal røre den EKTE vaktkatalogen `/run/jarvis-network-guard` (verdenene bruker stier under
+ * os.tmpdir()); hvis den likevel er endret når filen er ferdig, feiler suiten her (se support/run-guard.mjs for hva som sammenlignes).
+ */
+/** @type {Awaited<ReturnType<typeof snapshotRealGuardDir>>} */
+let realGuardBefore;
+beforeAll(async () => {
+  realGuardBefore = await snapshotRealGuardDir();
+});
+afterAll(async () => {
+  expect(await snapshotRealGuardDir(), "ingen test skal skrive til eller fjerne noe fra den ekte /run/jarvis-network-guard").toEqual(realGuardBefore);
+});
 beforeAll(async () => {
   // En PATH som bare har systemverktøyene scriptene trenger + node (symlinket) - UTEN docker/iptables/git, slik at «mangler verktøy» kan testes.
   toolbox = await makeTempDir("wpc1-toolbox-");
@@ -544,12 +562,53 @@ describe("E: setup-network.sh (kjørt for ekte mot falsk docker/iptables)", () =
       }
     });
 
+    it("F5.2 (A-L7): config.mjs og setup-network.sh har SAMME regel for network_guard_file (én tabell kjørt mot begge, verdikt for verdikt, uten at noe røres)", async () => {
+      const w = await makeWorld();
+      const example = JSON.parse(await read("infra/job-runner/job-runner.example.json"));
+      /** @param {unknown} value */
+      const configVerdict = (value) => {
+        const runner = { ...example.runner, image: `sha256:${"a".repeat(64)}`, min_docker_version: "1.2.3" };
+        if (value !== undefined) runner.network_guard_file = value;
+        try {
+          validateConfig({ ...example, runner }, { require: ["runner"] });
+          return "gyldig";
+        } catch {
+          return "ugyldig";
+        }
+      };
+      // Scriptet får et med vilje ugyldig nettverksnavn: et GYLDIG vaktfil-valg stopper først der («ugyldig nettverksnavn», exit 2, ingenting røres); et ugyldig stopper på stien.
+      /** @param {unknown} value */
+      const scriptVerdict = async (value) => {
+        const config = await writeConfig(w.root, { runner: { network: "A;rm", network_guard_file: value } });
+        const r = w.run(SCRIPT, [], { JARVIS_JOB_RUNNER_CONFIG: config });
+        expect(r.status, `${JSON.stringify(value)}: ${r.stderr}`).toBe(2);
+        // en verdi som ikke er tekst skal nektes med den tydelige meldingen, ikke ved en tilfeldig TypeError/utskrift som tilfeldigvis også ender som «ugyldig»
+        if (value !== undefined && value !== null && typeof value !== "string") expect(r.stderr, JSON.stringify(value)).toContain("tekststreng");
+        return r.stderr.includes("ugyldig nettverksnavn") ? "gyldig" : "ugyldig";
+      };
+      const rows = [
+        ...guardPathCases(w.root).map((c) => ({ value: c.path, expected: c.reason === undefined ? "gyldig" : "ugyldig", note: c.note })),
+        ...NON_STRING_GUARD_VALUES.map((value) => ({ value, expected: "ugyldig", note: "ikke en tekststreng" })),
+        { value: undefined, expected: "gyldig", note: "utelatt: standardplasseringen" },
+        { value: null, expected: "gyldig", note: "null: standardplasseringen" }
+      ];
+      for (const row of rows) {
+        const label = `${row.note}: ${JSON.stringify(row.value)}`;
+        expect({ label, config: configVerdict(row.value), script: await scriptVerdict(row.value) }).toEqual({ label, config: row.expected, script: row.expected });
+      }
+      expect(existsSync(join(w.root, "guard")), "ingenting ble opprettet").toBe(false);
+      expect((await w.calls()).filter((c) => c.startsWith("docker network create") || c.startsWith("iptables-restore")), "ingenting ble rørt").toEqual([]);
+    }, 120_000);
+
     it("standardplasseringen er den runneren leser (samme standard i config.mjs og setup-network.sh), og den ligger under en egen kjøretidskatalog", async () => {
       const sh = await read("infra/job-runner/setup-network.sh");
       const example = JSON.parse(await read("infra/job-runner/job-runner.example.json"));
       const { networkGuardFile } = validateConfig({ ...example, runner: { ...example.runner, image: `sha256:${"a".repeat(64)}`, min_docker_version: "1.2.3" } }, { require: ["runner"] }).runner;
       expect(networkGuardFile).toBe("/run/jarvis-network-guard/job-network.ok");
       expect(sh).toContain(`"${networkGuardFile}"`);
+      // SECFIX11-fix1 F5/F4: standarden står på ÉN plass i scriptet (`DEFAULT_GUARD_FILE`), som både `node`-parseren og opprydding ved avbrudd bruker, og ikke som en egen kopi av strengen
+      expect(sh.split(networkGuardFile).length - 1, "antall forekomster av standardstien i setup-network.sh").toBe(1);
+      expect(sh).toContain(`DEFAULT_GUARD_FILE="${networkGuardFile}"`);
     });
   });
 

@@ -33,6 +33,38 @@ const DEFAULT_DENY_PATHS = [".github/", ".gitmodules", ".gitattributes", ".lfsco
 /** Eneste env-navn en jobb får som standard: Anthropic-nøkkelen worker leverer til Claude Code. Alt annet må vertsadmin åpne eksplisitt (`runner.env_allow`). */
 const DEFAULT_ENV_ALLOW = ["ANTHROPIC_API_KEY"];
 
+/** Standardplasseringen av vaktfilen (SECFIX11 N2). Samme standard står i `infra/job-runner/setup-network.sh` (`DEFAULT_GUARD_FILE`); `infra.test.mjs` låser dem sammen. */
+const DEFAULT_NETWORK_GUARD_FILE = "/run/jarvis-network-guard/job-network.ok";
+/**
+ * SECFIX11-fix1 F5.3 (A-L8): sekunder mellom hver kjøring av vaktfil-sjekken. MÅ være lik `OnUnitActiveSec` i `infra/job-runner/jarvis-job-network-check.timer`:
+ * `infra.test.mjs` leser enheten og krever likhet, så en endring i bare én av dem feiler testene (tallet er aldri gjettet).
+ */
+export const NETWORK_GUARD_CHECK_INTERVAL_S = 120;
+/**
+ * Gulvet for `runner.network_guard_max_age_s`: tre timerintervaller. En vaktfil som er yngre enn ett intervall er alltid fersk; at EN kjøring uteblir eller
+ * går tregt (docker som henger til `TimeoutStartSec`, timerjitter) skal ikke i seg selv gjøre en frisk fil utgått, så grensen må tåle minst to tapte kjøringer
+ * i tillegg til den siste. Under dette ville jobber nektes (`job_network_guard_stale`) uten at noe er galt med brannmuren.
+ */
+export const NETWORK_GUARD_MAX_AGE_FLOOR_S = 3 * NETWORK_GUARD_CHECK_INTERVAL_S;
+/** Taket: en høyere verdi forlenger vinduet der en tømt brannmur ikke merkes (runbook, kapittel 10). */
+export const NETWORK_GUARD_MAX_AGE_CEILING_S = 3_600;
+export const NETWORK_GUARD_MAX_AGE_DEFAULT_S = 600;
+
+const GUARD_FILE_PATH = /^\/[A-Za-z0-9._/-]{1,200}$/;
+/**
+ * SECFIX11-fix1 F5.2 (A-L7): regelen for `runner.network_guard_file`. NØYAKTIG den samme som `guard_path_valid` i `infra/job-runner/setup-network.sh` (to implementasjoner
+ * av én tekst; `infra.test.mjs` kjører begge mot samme tabell, `test/support/guard-path-cases.mjs`): absolutt sti, kun tegnene `A-Za-z0-9._/-`, 1-200 tegn
+ * etter første «/», ingen «//», ingen «..», ingen «.»-komponent og ingen avsluttende «/».
+ * @param {unknown} value
+ * @returns {"absolute_safe_path" | "trailing_slash" | "not_normalized" | undefined} årsaken til at stien nektes, eller `undefined` når den er gyldig
+ */
+export function networkGuardPathProblem(value) {
+  if (typeof value !== "string" || !GUARD_FILE_PATH.test(value)) return "absolute_safe_path";
+  if (value.endsWith("/")) return "trailing_slash";
+  if (value.includes("//") || value.includes("..") || /\/\.(?:\/|$)/.test(value)) return "not_normalized";
+  return undefined;
+}
+
 /** @param {unknown} value @param {string} path */
 function plainObject(value, path) {
   if (value === null || typeof value !== "object" || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) {
@@ -74,6 +106,14 @@ function absPathField(obj, key, path, def) {
   return value;
 }
 
+/** `runner.network_guard_file` (SECFIX11-fix1 F5.2): egen regel, se `networkGuardPathProblem`. `null`/utelatt gir standarden, som i setup-network.sh. @param {Record<string, unknown>} obj @param {string} key @param {string} path */
+function guardFileField(obj, key, path) {
+  const value = obj[key] ?? DEFAULT_NETWORK_GUARD_FILE;
+  const problem = networkGuardPathProblem(value);
+  if (problem !== undefined) throw new ConfigError("config_invalid", `${path}.${key}:${problem}`);
+  return /** @type {string} */ (value);
+}
+
 /** @param {Record<string, unknown>} obj @param {string} key @param {string} path @param {readonly string[]} def @param {RegExp} pattern @param {number} max */
 function stringList(obj, key, path, def, pattern, max) {
   const value = obj[key] ?? def;
@@ -106,6 +146,9 @@ function parseRunner(raw) {
   const minDockerRaw = r["min_docker_version"];
   if (minDockerRaw !== undefined) {
     if (typeof minDockerRaw !== "string" || !/^[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?$/.test(minDockerRaw)) throw new ConfigError("config_invalid", "runner.min_docker_version:major.minor[.patch]");
+    // SECFIX11-fix1 F5.1 (A-L6): en komponent med ledende null (`00.0.0`, `0.00.0`, `01.2.3`) tolkes som tallet uten null av sammenligningen (00.0.0 = 0.0.0 = ingen nedre grense) og slapp
+    // forbi plassholdersjekken under: nektes først, med egen årsak. Deretter er `0.0`/`0.0.0` de eneste null-versjonene som er igjen.
+    if (/(?:^|\.)0[0-9]/.test(minDockerRaw)) throw new ConfigError("config_invalid", "runner.min_docker_version:leading_zero");
     if (/^0\.0(?:\.0)?$/.test(minDockerRaw)) throw new ConfigError("config_invalid", "runner.min_docker_version:placeholder_not_replaced");
   }
 
@@ -247,8 +290,8 @@ function parseRunner(raw) {
     gitIdentity: Object.freeze({ name: identityName, email: identityEmail }),
     sweepIntervalS: intField(r, "sweep_interval_s", "runner", 1, 600, 15),
     // SECFIX11 N2: vaktfilen for jobbnettverket. Ingen av disse kan slå kravet AV: filen kreves alltid, bare plassering og maksalder velges.
-    networkGuardFile: absPathField(r, "network_guard_file", "runner", "/run/jarvis-network-guard/job-network.ok"),
-    networkGuardMaxAgeS: intField(r, "network_guard_max_age_s", "runner", 60, 3_600, 600),
+    networkGuardFile: guardFileField(r, "network_guard_file", "runner"),
+    networkGuardMaxAgeS: intField(r, "network_guard_max_age_s", "runner", NETWORK_GUARD_MAX_AGE_FLOOR_S, NETWORK_GUARD_MAX_AGE_CEILING_S, NETWORK_GUARD_MAX_AGE_DEFAULT_S),
     ...(minDockerRaw !== undefined ? { minDockerVersion: /** @type {string} */ (minDockerRaw) } : {})
   });
 }
