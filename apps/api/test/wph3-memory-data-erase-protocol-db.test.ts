@@ -19,7 +19,7 @@ import { memoryWorld, seedMemoryWorld, type MemoryWorld } from "./support/wph3-m
 let db: H0Db;
 const OWNER = "person-ep-owner";
 const OTHER = "person-ep-other";
-const NAMES = ["pvp", "pvs", "pvb", "pvh", "pvt", "fother", "fsame", "pend", "real", "toctou", "less", "swap", "empty", "direct", "sem", "sem2", "unlock"] as const;
+const NAMES = ["pvp", "pvi", "pvs", "pvb", "pvh", "pvt", "fother", "fsame", "pend", "real", "toctou", "less", "swap", "empty", "direct", "sem", "sem2", "unlock"] as const;
 type WorldName = (typeof NAMES)[number];
 const W = Object.fromEntries(NAMES.map((n) => [n, memoryWorld(`tenant-ep-${n}`, OWNER, OTHER)])) as Record<WorldName, MemoryWorld>;
 const BY = memoryWorld("tenant-ep-bystander", "person-ep-foreign", "person-ep-foreign2");
@@ -102,6 +102,11 @@ beforeAll(async () => {
   for (const person of [BY.owner, BY.other]) await a.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, 'member')", [person, BY.tenant]);
   for (const n of NAMES) if (n !== "empty") await seedMemoryWorld(a, W[n]);
   await seedMemoryWorld(a, BY);
+  // Fiksrunde 2 (delta-review B-L2 / A-F5a): seeden har KUN en UTGÅENDE lenke (eierens minne -> den andres). Verdenen «pvi» får i tillegg en INNKOMMENDE lenke (den andres minne -> eierens), så en plan som bare ser fra-siden (`from_item_id`) feiler.
+  await a.query(
+    `INSERT INTO memory_links (tenant_id, space, from_item_id, to_item_id, kind, score, created_by) VALUES ($1, 'personal', $2, $3, 'similar', 0.5, 'test')`,
+    [W.pvi.tenant, W.pvi.ids.items.otherPerson, W.pvi.ids.items.personal]
+  );
   await seedLoops(W.pvb.tenant);
   await seedLoops(W.pvt.tenant);
   // «empty»: de registrerte rommene, men ingen data
@@ -175,6 +180,23 @@ describe("plan = utførelse: det planen teller er NØYAKTIG det som slettes og s
     expect(ok(r.res).record_counts["memory_links"]).toBe(1);
     expect(r.lost["memory_items"]).toBeGreaterThan(0);
     expect(await countOf("memory_items", W.pvp.tenant, `AND owner_person_id = '${OTHER}'`)).toBe(1);
+  });
+
+  it("person: en INNKOMMENDE lenke (den andres minne -> eierens minne) står i planen, slettes og står i kvitteringen på lik linje med den utgående (B-L2): plan = utførelse = kvittering, og den andres minne er urørt", async () => {
+    const w = W.pvi;
+    // verdenen har to lenker mellom de samme to minnene, en i hver retning (seeden: utgående; testen: innkommende)
+    const directions = (await db.adminPool.query("SELECT from_item_id, to_item_id, kind FROM memory_links WHERE tenant_id = $1 ORDER BY kind", [w.tenant])).rows;
+    expect(directions).toEqual([
+      { from_item_id: w.ids.items.personal, to_item_id: w.ids.items.otherPerson, kind: "related" },
+      { from_item_id: w.ids.items.otherPerson, to_item_id: w.ids.items.personal, kind: "similar" }
+    ]);
+    const r = await planVsExec("pvi", w, { kind: "person" });
+    expectConsistent(r);
+    expect(r.plan.deleted.find((d) => d.table === "memory_links")).toMatchObject({ count: 2, class: "derived" });
+    expect(r.lost["memory_links"]).toBe(2);
+    expect(ok(r.res).record_counts["memory_links"]).toBe(2);
+    expect(await countOf("memory_links", w.tenant)).toBe(0);
+    expect(await countOf("memory_items", w.tenant, `AND owner_person_id = '${OTHER}'`)).toBe(1);
   });
 
   it("minneområde personal og health: planen = utførelse", async () => {
