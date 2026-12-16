@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import {
   MEMORY_EXPORT_CONTRACT_VERSION, MEMORY_EXPORT_HARD_MAX_ROWS, MEMORY_EXPORT_KIND, MEMORY_EXPORT_MAX_FIELD_CHARS, MEMORY_EXPORT_MAX_TOTAL_CHARS, MemoryJsonExporter, sessionIdFromSource,
-  type MemoryExport
+  type MemoryExport, type MemoryExportScope
 } from "@jarvis/memory";
 import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
 import { memoryWorld, seedMemoryWorld } from "./support/wph3-memory-world.ts";
@@ -390,7 +390,7 @@ describe("tak: grensen er `>` - et budsjett lik summen av radene passer, ett teg
   });
 });
 
-describe("deterministisk rekkefølge: kontraktens ORDER BY gjelder uansett fysisk rekkefølge (fiksrunde 1, review A-X01)", () => {
+describe("deterministisk rekkefølge: kontraktens ORDER BY gjelder uansett fysisk rekkefølge i ALLE seksjoner (fiksrunde 1, review A-X01; fiksrunde 2, review A-O01..O07)", () => {
   const E = { tenant: "tenant-mx-e", owner: "person-mx-e" };
   const T = (n: number): string => `2026-0${n}-01T00:00:00Z`;
   let e: MemoryExport;
@@ -399,7 +399,8 @@ describe("deterministisk rekkefølge: kontraktens ORDER BY gjelder uansett fysis
   beforeAll(async () => {
     await seedTenants(db.adminPool, [{ tenant_id: E.tenant, person_id: E.owner }]);
     const q = (text: string, params: unknown[]): Promise<unknown> => db.adminPool.query(text, params);
-    await q("INSERT INTO memory_sources (source_id, tenant_id, kind, ref, trust_level) VALUES ('src-mxe-1', $1, 'tool', 'ref-mxe', 'internal')", [E.tenant]);
+    // `created_at` settes uttrykkelig på alle kildene (sorteringen av `sources` skal ikke avhenge av klokka i testmaskinen).
+    await q("INSERT INTO memory_sources (source_id, tenant_id, kind, ref, trust_level, created_at) VALUES ('src-mxe-1', $1, 'tool', 'ref-mxe', 'internal', $2)", [E.tenant, T(4)]);
     // Innsettingsrekkefølgen (= fysisk rekkefølge uten ORDER BY) er bevisst forskjellig fra BÅDE sorteringen og id-rekkefølgen, og to rader har SAMME tidsstempel (tie-break på id).
     for (const [id, subject, at] of [["mi-mxe-a", "A", T(3)], ["mi-mxe-d", "D", T(2)], ["mi-mxe-c", "C", T(1)], ["mi-mxe-b", "B", T(1)]] as const) {
       await q(
@@ -426,6 +427,55 @@ describe("deterministisk rekkefølge: kontraktens ORDER BY gjelder uansett fysis
     for (const [id, at] of [["dl-mxe-a", T(2)], ["dl-mxe-b", T(1)]] as const) {
       await q("INSERT INTO deadlines (deadline_id, tenant_id, space, title, due_at) VALUES ($1, $2, 'personal', 'frist', $3)", [id, E.tenant, at]);
     }
+
+    // --- Fiksrunde 2 (delta-review A: O01-O07 overlevde, «alle seksjoner» stemte ikke): resten av seksjonene med SAMME prinsipp - innsettingsrekkefølgen er omvendt av sorteringen, og minst to rader har likt FØRSTE sorteringsnøkkel.
+    // memory_versions: `version_id` er en identitet i innsettingsrekkefølge. changed_at T3, T1, T1, T2 -> forventet versjon 2, 3 (tie på T1: lavest version_id først), 4, 1.
+    for (const [version, at] of [[1, T(3)], [2, T(1)], [3, T(1)], [4, T(2)]] as const) {
+      await q(
+        `INSERT INTO memory_versions (memory_item_id, tenant_id, space, version, subject, content, valid_from, valid_to, change_kind, changed_at)
+         VALUES ('mi-mxe-a', $1, 'personal', $2, 'A', $3, $4, $4, 'superseded', $4)`, [E.tenant, version, `gammel ${version}`, at]
+      );
+    }
+    // memory_links: fem lenker; fire har samme created_at (T1) og skiller seg på art (b>a), til-side (b>a mot b>c) og fra-side (b>c mot c>a), så ALLE fire sorteringsnøklene teller; den femte (T2) har lavest id-er men skal komme sist.
+    for (const [from, to, kind, at] of [["c", "a", "related", T(1)], ["b", "c", "related", T(1)], ["b", "a", "similar", T(1)], ["a", "b", "related", T(2)], ["b", "a", "related", T(1)]] as const) {
+      await q(
+        "INSERT INTO memory_links (tenant_id, space, from_item_id, to_item_id, kind, score, created_by, created_at) VALUES ($1, 'personal', $2, $3, $4, 0.5, 'test', $5)",
+        [E.tenant, `mi-mxe-${from}`, `mi-mxe-${to}`, kind, at]
+      );
+    }
+    // memory_item_entities: (minne, entitet) satt inn b/1, a/3, c/1, a/2 -> forventet a/2, a/3, b/1, c/1.
+    for (const [item, ent] of [["b", 1], ["a", 3], ["c", 1], ["a", 2]] as const) {
+      await q("INSERT INTO memory_item_entities (memory_item_id, entity_id, tenant_id, space) VALUES ($1, $2, $3, 'personal')", [`mi-mxe-${item}`, `ent-mxe-${ent}`, E.tenant]);
+    }
+    // Flere kilder som radene peker på. created_at: src-4 og src-3 (like, T1), src-2 (T2) og src-1 (T4, satt over): forventet 3, 4, 2, 1 - ulikt id-rekkefølgen (1, 2, 3, 4) og innsettingsrekkefølgen.
+    for (const [n, at] of [[4, T(1)], [3, T(1)], [2, T(2)]] as const) {
+      await q("INSERT INTO memory_sources (source_id, tenant_id, kind, ref, trust_level, created_at) VALUES ($1, $2, 'tool', $3, 'internal', $4)", [`src-mxe-${n}`, E.tenant, `ref-mxe-${n}`, at]);
+    }
+    // relations: id 2, 3, 1 -> forventet 1, 2, 3; relasjonene peker på kildene over (det er slik kildene kommer med i eksporten).
+    for (const [n, from, to, source] of [[2, 1, 2, "src-mxe-3"], [3, 2, 3, "src-mxe-4"], [1, 3, 1, "src-mxe-2"]] as const) {
+      await q(
+        "INSERT INTO relations (relation_id, tenant_id, space, from_entity, to_entity, kind, source_id) VALUES ($1, $2, 'personal', $3, $4, 'kjenner', $5)", [`rel-mxe-${n}`, E.tenant, `ent-mxe-${from}`, `ent-mxe-${to}`, source]
+      );
+    }
+    // summaries: b (T2), c (T1), a (T1) -> forventet a, c, b (created_at, så id). `scope_key` er satt MOTSATT av id-rekkefølgen, så heller ikke den unike indeksen (tenant, område, art, nøkkel) gir id-rekkefølgen ved likt tidsstempel.
+    for (const [id, key, at] of [["sum-mxe-b", "2026-01-02", T(2)], ["sum-mxe-c", "2026-01-01", T(1)], ["sum-mxe-a", "2026-01-03", T(1)]] as const) {
+      await q("INSERT INTO summaries (summary_id, tenant_id, space, scope, scope_key, content, created_at) VALUES ($1, $2, 'personal', 'daily', $3, 'dag', $4)", [id, E.tenant, key, at]);
+    }
+    // memory_profiles: ÉN rad per område (primærnøkkel tenant + område), så sorteringen innen et område er triviell; på tvers av områdene følger radene områdenes rekkefølge i omfanget (personal, business, ..., shared). Satt inn shared, business, personal.
+    for (const space of ["shared", "business", "personal"] as const) {
+      await q("INSERT INTO memory_profiles (tenant_id, space, content) VALUES ($1, $2, $3)", [E.tenant, space, `profil ${space}`]);
+    }
+    // sletteminner (erasure_requests): b (T2), c (T1), a (T1) -> forventet a, c, b (started_at, så request_id).
+    for (const [id, at] of [["req-mxe-b", T(2)], ["req-mxe-c", T(1)], ["req-mxe-a", T(1)]] as const) {
+      await q(
+        `INSERT INTO erasure_requests (request_id, tenant_id, scope_type, scope_summary, status, record_counts, actor_person_id, started_at, completed_at)
+         VALUES ($1, $2, 'person', $3::jsonb, 'completed', '{}'::jsonb, $4, $5, $5)`, [id, E.tenant, JSON.stringify({ type: "person", tenant_id: E.tenant, person_id: E.owner }), E.owner, at]
+      );
+    }
+    // fingeravtrykk (telt per kilde): notion/inst-b, gmail/inst-z, gmail/inst-a -> forventet gmail/inst-a, gmail/inst-z, notion/inst-b (kildetype, så instans).
+    for (const [n, type, instance] of [[1, "notion", "inst-b"], [2, "gmail", "inst-z"], [3, "gmail", "inst-a"]] as const) {
+      await q("INSERT INTO erasure_fingerprints (fingerprint, tenant_id, source_type, source_instance_id, erasure_request_id) VALUES ($1, $2, $3, $4, 'req-mxe-a')", [`fp-mxe-${n}`, E.tenant, type, instance]);
+    }
     e = await exporter().export(idOf(E), { type: "tenant" });
   }, 60_000);
 
@@ -444,9 +494,219 @@ describe("deterministisk rekkefølge: kontraktens ORDER BY gjelder uansett fysis
     expect(order("commitments", "commitment_id")).toEqual(["com-mxe-z", "com-mxe-y", "com-mxe-x"]);
   });
 
+  // --- Fiksrunde 2: de resterende seksjonene (A: O01-O07). Sammen med testene over er det nå ALLE 15 seksjonene i tenant-omfanget.
+  const link = (r: Record<string, unknown>): string => `${String(r["from_item_id"]).replace("mi-mxe-", "")}>${String(r["to_item_id"]).replace("mi-mxe-", "")}:${String(r["kind"])}`;
+  const rowsOf = (section: string): Array<Record<string, unknown>> => e.sections[section]?.rows ?? [];
+
+  it("memory_versions: changed_at, så version_id ved likt tidsstempel", () => {
+    expect(order("memory_versions", "version")).toEqual(["2", "3", "4", "1"]);
+  });
+
+  it("memory_links: created_at, så fra-side, til-side og art - hver av de fire nøklene avgjør en plassering", () => {
+    expect(rowsOf("memory_links").map(link)).toEqual(["b>a:related", "b>a:similar", "b>c:related", "c>a:related", "a>b:related"]);
+  });
+
+  it("memory_item_entities: minne, så entitet", () => {
+    expect(rowsOf("memory_item_entities").map((r) => `${String(r["memory_item_id"]).replace("mi-mxe-", "")}/${String(r["entity_id"]).replace("ent-mxe-", "")}`)).toEqual(["a/2", "a/3", "b/1", "c/1"]);
+  });
+
+  it("relations: relation_id; summaries: created_at og så summary_id", () => {
+    expect(order("relations", "relation_id")).toEqual(["rel-mxe-1", "rel-mxe-2", "rel-mxe-3"]);
+    expect(order("summaries", "summary_id")).toEqual(["sum-mxe-a", "sum-mxe-c", "sum-mxe-b"]);
+  });
+
+  it("memory_profiles: én rad per område, i områdenes rekkefølge i omfanget (ikke innsettingsrekkefølgen shared, business, personal)", () => {
+    expect(e.scope.memory_spaces).toEqual(["personal", "business", "project", "home", "guest", "shared"]);
+    expect(order("memory_profiles", "space")).toEqual(["personal", "business", "shared"]);
+  });
+
+  it("sources: created_at og så source_id - verken id-rekkefølgen (1, 2, 3, 4) eller innsettingsrekkefølgen", () => {
+    expect(order("sources", "source_id")).toEqual(["src-mxe-3", "src-mxe-4", "src-mxe-2", "src-mxe-1"]);
+  });
+
+  it("erasure_tombstones: started_at og så request_id; erasure_fingerprint_counts: kildetype og så instans", () => {
+    expect(order("erasure_tombstones", "request_id")).toEqual(["req-mxe-a", "req-mxe-c", "req-mxe-b"]);
+    expect(rowsOf("erasure_fingerprint_counts").map((r) => `${String(r["source_type"])}/${String(r["source_instance_id"])}`)).toEqual(["gmail/inst-a", "gmail/inst-z", "notion/inst-b"]);
+  });
+
+  it("alle 15 seksjoner er dekket av en rekkefølgetest og har minst to rader (ingen seksjon er stille utelatt fra dette beviset)", () => {
+    expect(Object.keys(e.sections)).toEqual([
+      "memory_items", "memory_versions", "memory_episodes", "memory_links", "memory_item_entities", "entities", "relations", "summaries", "memory_profiles", "decisions", "commitments", "deadlines", "sources", "erasure_tombstones",
+      "erasure_fingerprint_counts"
+    ]);
+    for (const [name, section] of Object.entries(e.sections)) expect(section.count, name).toBeGreaterThanOrEqual(2);
+    expect(e.totals.truncated_sections).toEqual([]);
+  });
+
   it("samme data to ganger gir samme rekkefølge (ingen avhengighet av tilfeldig plan)", async () => {
     const again = await exporter().export(idOf(E), { type: "tenant" });
     for (const [name, section] of Object.entries(e.sections)) expect(again.sections[name]?.rows, name).toEqual(section.rows);
+  });
+});
+
+/** Seksjonene i eksporten i kontraktens rekkefølge (tenant-omfang). */
+const ALL_SECTIONS = [
+  "memory_items", "memory_versions", "memory_episodes", "memory_links", "memory_item_entities", "entities", "relations", "summaries", "memory_profiles", "decisions", "commitments", "deadlines", "sources", "erasure_tombstones",
+  "erasure_fingerprint_counts"
+] as const;
+type SectionName = (typeof ALL_SECTIONS)[number];
+
+/** Nøkkelen som identifiserer en rad i hver seksjon (til å sammenligne HVILKE rader som kom med, uavhengig av merkelapper og tidsstempler). */
+const ROW_KEYS: Record<SectionName, (r: Record<string, unknown>) => string> = {
+  memory_items: (r) => String(r["memory_item_id"]),
+  memory_versions: (r) => `${String(r["memory_item_id"])}#${String(r["version"])}`,
+  memory_episodes: (r) => String(r["episode_id"]),
+  memory_links: (r) => `${String(r["from_item_id"])}>${String(r["to_item_id"])}:${String(r["kind"])}`,
+  memory_item_entities: (r) => `${String(r["memory_item_id"])}+${String(r["entity_id"])}`,
+  entities: (r) => String(r["entity_id"]),
+  relations: (r) => String(r["relation_id"]),
+  summaries: (r) => String(r["summary_id"]),
+  memory_profiles: (r) => String(r["space"]),
+  decisions: (r) => String(r["decision_id"]),
+  commitments: (r) => String(r["commitment_id"]),
+  deadlines: (r) => String(r["deadline_id"]),
+  sources: (r) => String(r["source_id"]),
+  erasure_tombstones: (r) => String(r["request_id"]),
+  erasure_fingerprint_counts: (r) => `${String(r["source_type"])}/${String(r["source_instance_id"])}`
+};
+
+type CapRoom = "personal" | "business" | "project";
+/** En liten verden med nøyaktig TRE rader i hver seksjon; rad i (1..3) bor i `rooms[i - 1]`. Sorteringsnøklene vokser med i, men radene settes inn i OMVENDT rekkefølge (3, 2, 1). */
+interface CapWorld { tenant: string; owner: string; tag: string; rooms: readonly [CapRoom, CapRoom, CapRoom] }
+
+async function seedCapWorld(admin: pg.Pool, w: CapWorld): Promise<void> {
+  const { tenant: t, owner, tag } = w;
+  await seedTenants(admin, [{ tenant_id: t, person_id: owner }]);
+  const at = (i: number): string => `2026-0${i}-01T00:00:00Z`;
+  const room = (i: number): CapRoom => w.rooms[i - 1] as CapRoom;
+  const src = (i: number): string => `src-${tag}-${i}`;
+  const next = (i: number): number => (i % 3) + 1;
+  const each = async (text: string, params: (i: number) => unknown[]): Promise<void> => { for (const i of [3, 2, 1]) await admin.query(text, params(i)); };
+
+  await each("INSERT INTO memory_sources (source_id, tenant_id, kind, ref, trust_level, created_at) VALUES ($1, $2, 'tool', $3, 'internal', $4)", (i) => [src(i), t, `ref-${tag}-${i}`, at(i)]);
+  await each(
+    `INSERT INTO memory_items (memory_item_id, tenant_id, space, owner_person_id, type, subject, content, source_id, observed_at, valid_from, trust_level, created_at)
+     VALUES ($1, $2, $3, $4, 'semantic', $5, $6, $7, now(), now(), 'trusted', $8)`, (i) => [`mi-${tag}-${i}`, t, room(i), owner, `Sak ${i}`, `innhold ${i}`, src(i), at(i)]
+  );
+  await each(
+    `INSERT INTO memory_versions (memory_item_id, tenant_id, space, version, subject, content, valid_from, valid_to, change_kind, changed_at)
+     VALUES ($1, $2, $3, 1, $4, $5, $6, $6, 'superseded', $6)`, (i) => [`mi-${tag}-${i}`, t, room(i), `Sak ${i}`, `gammel ${i}`, at(i)]
+  );
+  await each(
+    `INSERT INTO memory_episodes (episode_id, tenant_id, space, owner_person_id, session_id, channel, role, content, content_hash, trust_level, observed_at)
+     VALUES ($1, $2, $3, $4, $5, 'web', 'user', $6, $7, 'trusted', $8)`, (i) => [`ep-${tag}-${i}`, t, room(i), owner, `sess-${tag}`, `ytring ${i}`, `hash-${tag}-${i}`, at(i)]
+  );
+  await each("INSERT INTO entities (entity_id, tenant_id, space, kind, name, canonical_key) VALUES ($1, $2, $3, 'person', $4, $5)", (i) => [`ent-${tag}-${i}`, t, room(i), `Entitet ${i}`, `person:${tag}-${i}`]);
+  await each("INSERT INTO memory_item_entities (memory_item_id, entity_id, tenant_id, space) VALUES ($1, $2, $3, $4)", (i) => [`mi-${tag}-${i}`, `ent-${tag}-${i}`, t, room(i)]);
+  await each(
+    "INSERT INTO memory_links (tenant_id, space, from_item_id, to_item_id, kind, score, created_by, created_at) VALUES ($1, $2, $3, $4, 'related', 0.5, 'test', $5)", (i) => [t, room(i), `mi-${tag}-${i}`, `mi-${tag}-${next(i)}`, at(i)]
+  );
+  await each(
+    "INSERT INTO relations (relation_id, tenant_id, space, from_entity, to_entity, kind, source_id) VALUES ($1, $2, $3, $4, $5, 'kjenner', $6)", (i) => [`rel-${tag}-${i}`, t, room(i), `ent-${tag}-${i}`, `ent-${tag}-${next(i)}`, src(i)]
+  );
+  await each("INSERT INTO summaries (summary_id, tenant_id, space, scope, scope_key, content, created_at) VALUES ($1, $2, $3, 'daily', $4, $5, $6)", (i) => [`sum-${tag}-${i}`, t, room(i), `2026-01-0${i}`, `dag ${i}`, at(i)]);
+  // memory_profiles har primærnøkkel (tenant, område): én rad per DISTINKT område (verden med tre rom i ett område har altså bare én profil).
+  for (const space of [...new Set(w.rooms)].reverse()) await admin.query("INSERT INTO memory_profiles (tenant_id, space, content) VALUES ($1, $2, $3)", [t, space, `profil ${space}`]);
+  // Beslutningene peker på kildene i OMVENDT rekkefølge (4 - i), så de første radene i ulike seksjoner peker på ulike kilder (kilde-seksjonen vokser raskere enn radtaket).
+  await each("INSERT INTO decisions (decision_id, tenant_id, space, content, decided_at, source_id) VALUES ($1, $2, $3, $4, $5, $6)", (i) => [`dec-${tag}-${i}`, t, room(i), `valg ${i}`, at(i), src(4 - i)]);
+  await each("INSERT INTO commitments (commitment_id, tenant_id, space, content, due_at, source_id) VALUES ($1, $2, $3, $4, $5, $6)", (i) => [`com-${tag}-${i}`, t, room(i), `avtale ${i}`, at(i), src(i)]);
+  await each("INSERT INTO deadlines (deadline_id, tenant_id, space, title, due_at) VALUES ($1, $2, $3, $4, $5)", (i) => [`dl-${tag}-${i}`, t, room(i), `frist ${i}`, at(i)]);
+  await each(
+    `INSERT INTO erasure_requests (request_id, tenant_id, scope_type, scope_summary, status, record_counts, actor_person_id, started_at, completed_at)
+     VALUES ($1, $2, 'person', $3::jsonb, 'completed', '{}'::jsonb, $4, $5, $5)`, (i) => [`req-${tag}-${i}`, t, JSON.stringify({ type: "person", tenant_id: t, person_id: owner }), owner, at(i)]
+  );
+  const groups: Record<number, readonly [string, string]> = { 1: ["gmail", "inst-b"], 2: ["gmail", "inst-c"], 3: ["notion", "inst-a"] };
+  await each(
+    "INSERT INTO erasure_fingerprints (fingerprint, tenant_id, source_type, source_instance_id, erasure_request_id) VALUES ($1, $2, $3, $4, $5)",
+    (i) => [`fp-${tag}-${i}`, t, (groups[i] as readonly [string, string])[0], (groups[i] as readonly [string, string])[1], `req-${tag}-1`]
+  );
+}
+
+describe("tak: grensen i HVER seksjon, med ett rom og flere rom (fiksrunde 2: B-L1, A-X02, A-X09)", () => {
+  const G: CapWorld = { tenant: "tenant-mx-g", owner: "person-mx-g", tag: "mxg", rooms: ["personal", "personal", "personal"] };
+  const H: CapWorld = { tenant: "tenant-mx-h", owner: "person-mx-h", tag: "mxh", rooms: ["personal", "business", "project"] };
+
+  beforeAll(async () => {
+    await seedCapWorld(db.adminPool, G);
+    await seedCapWorld(db.adminPool, H);
+  }, 120_000);
+
+  /** Radene som tilhører omfanget, regnet fra VERDENEN (aldri fra eksporten): romseksjonene har én rad per rad i omfanget, sletteminner og fingeravtrykk er tenant-brede (tre hver). `sources` avhenger av hvilke rader som kom med. */
+  const expectedRows = (w: CapWorld, scope: MemoryExportScope): Partial<Record<SectionName, number>> => {
+    const inScope = [1, 2, 3].filter((i) => scope.type !== "memory_space" || w.rooms[i - 1] === scope.space);
+    const n = inScope.length;
+    const common = { memory_items: n, memory_versions: n, memory_episodes: n, memory_links: n, memory_item_entities: n, entities: n, erasure_tombstones: 3 };
+    if (scope.type === "person") return common;
+    return { ...common, relations: n, summaries: n, memory_profiles: new Set(inScope.map((i) => w.rooms[i - 1])).size, decisions: n, commitments: n, deadlines: n, erasure_fingerprint_counts: 3 };
+  };
+  /** De distinkte kildene radene i eksporten peker på (sortert på id, som her er lik (created_at, source_id)-rekkefølgen). */
+  const sourceIdsOf = (e: MemoryExport): string[] => {
+    const out = new Set<string>();
+    for (const s of ["memory_items", "decisions", "commitments", "relations"]) for (const r of e.sections[s]?.rows ?? []) if (typeof r["source_id"] === "string") out.add(r["source_id"]);
+    return [...out].sort();
+  };
+
+  const CASES: Array<{ label: string; world: CapWorld; scope: MemoryExportScope; sources: number }> = [
+    { label: "ETT rom: tre rader i personal, omfang minneområde personal", world: G, scope: { type: "memory_space", space: "personal" }, sources: 3 },
+    { label: "ETT rom i tenant-omfang: tre rader i personal, de fem andre områdene er tomme", world: G, scope: { type: "tenant" }, sources: 3 },
+    { label: "person-omfang: tre rader som identiteten eier (strukturene uten personkolonne er ikke med)", world: G, scope: { type: "person" }, sources: 3 },
+    { label: "FLERE rom: én rad i hvert av personal, business og project (tenant-omfang)", world: H, scope: { type: "tenant" }, sources: 3 },
+    { label: "ett av flere rom: omfang minneområde business (én rad per romseksjon, men tre sletteminner og tre fingeravtrykk)", world: H, scope: { type: "memory_space", space: "business" }, sources: 1 }
+  ];
+
+  for (const c of CASES) {
+    describe(c.label, () => {
+      const identity = idOf(c.world);
+      const want = expectedRows(c.world, c.scope);
+      let full: MemoryExport;
+      beforeAll(async () => { full = await exporter().export(identity, c.scope); });
+
+      it("uten tak (standard 2000) kommer ALLE radene med og ingenting er avkortet - bevis for at verdenen er seedet (ingen tom, bestått test)", () => {
+        const n: Partial<Record<SectionName, number>> = { ...want, sources: c.sources };
+        expect(Object.keys(full.sections)).toEqual(ALL_SECTIONS.filter((s) => n[s] !== undefined));
+        for (const s of ALL_SECTIONS) if (n[s] !== undefined) expect(full.sections[s], s).toMatchObject({ count: n[s], truncated: false });
+        expect(sourceIdsOf(full)).toHaveLength(c.sources);
+        expect(full.totals.truncated_sections).toEqual([]);
+      });
+
+      for (const k of [1, 2, 3, 4]) {
+        it(`tak ${k}: hver seksjon har min(rader, ${k}) rader og står som truncated nøyaktig når radene er FLERE enn taket - og radene som kom med er de første i sorteringen`, async () => {
+          const e = await exporter().export(identity, c.scope, { maxRowsPerSection: k });
+          expect(e.limits.max_rows_per_section).toBe(k);
+          const union = sourceIdsOf(e);
+          const n: Partial<Record<SectionName, number>> = { ...want, sources: union.length };
+          const present = ALL_SECTIONS.filter((s) => n[s] !== undefined);
+          expect(Object.keys(e.sections)).toEqual(present);
+          let rows = 0;
+          for (const s of present) {
+            const have = n[s] ?? 0;
+            expect(e.sections[s]?.count, `${s}: count`).toBe(Math.min(have, k));
+            expect(e.sections[s]?.rows, `${s}: rader`).toHaveLength(Math.min(have, k));
+            expect(e.sections[s]?.truncated, `${s}: truncated`).toBe(have > k);
+            rows += Math.min(have, k);
+            if (s !== "sources") expect(e.sections[s]?.rows.map(ROW_KEYS[s]), `${s}: hvilke rader`).toEqual(full.sections[s]?.rows.slice(0, k).map(ROW_KEYS[s]));
+          }
+          expect(e.sections["sources"]?.rows.map(ROW_KEYS.sources), "sources: hvilke rader").toEqual(union.slice(0, k));
+          expect(e.totals.truncated_sections).toEqual(present.filter((s) => (n[s] ?? 0) > k));
+          expect(e.totals.rows).toBe(rows);
+        });
+      }
+    });
+  }
+
+  it("de navngitte tilfellene (literale forventninger): tak 2 over tre rader i ETT rom gir to rader og truncated i alle seksjoner med tre rader - også sletteminnene og fingeravtrykkene", async () => {
+    const e = await exporter().export(idOf(G), { type: "memory_space", space: "personal" }, { maxRowsPerSection: 2 });
+    expect(e.sections["memory_items"]).toMatchObject({ count: 2, truncated: true });
+    expect(e.sections["erasure_tombstones"]).toMatchObject({ count: 2, truncated: true });
+    expect(e.sections["erasure_fingerprint_counts"]).toMatchObject({ count: 2, truncated: true });
+    expect(e.sections["memory_profiles"]).toMatchObject({ count: 1, truncated: false });
+    expect(e.totals.truncated_sections).toEqual([
+      "memory_items", "memory_versions", "memory_episodes", "memory_links", "memory_item_entities", "entities", "relations", "summaries", "decisions", "commitments", "deadlines", "sources", "erasure_tombstones", "erasure_fingerprint_counts"
+    ]);
+    // tak 3 = nøyaktig radantallet: ingenting kuttes, og ingenting meldes som kuttet
+    const exact = await exporter().export(idOf(G), { type: "memory_space", space: "personal" }, { maxRowsPerSection: 3 });
+    expect(exact.totals.truncated_sections).toEqual([]);
+    expect(exact.sections["erasure_tombstones"]).toMatchObject({ count: 3, truncated: false });
   });
 });
 
