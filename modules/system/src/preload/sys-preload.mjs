@@ -29,6 +29,9 @@ import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import { basename, resolve as resolvePath, sep } from "node:path";
 import wt from "node:worker_threads";
+import inspector from "node:inspector";
+import inspectorPromises from "node:inspector/promises";
+import { connectTarget, isLoopbackHost, isUnspecifiedHost, planDgramBind, snapshotConnectArgs, snapshotOptions } from "./classify.mjs";
 
 const GUARD = Symbol.for("jarvis.sys.preload");
 if (!globalThis[GUARD]) {
@@ -111,20 +114,7 @@ function install() {
     return line;
   }
 
-  function isLoopbackHost(hostRaw) {
-    if (hostRaw === undefined || hostRaw === null || hostRaw === "") return true; // node: connect without a host means localhost
-    const h = String(hostRaw).toLowerCase().replace(/^\[|\]$/g, "");
-    if (h === "localhost" || h === "localhost.localdomain" || h === "ip6-localhost") return true;
-    if (h === "::1" || h === "0:0:0:0:0:0:0:1" || h === "::" || h === "0.0.0.0") return true;
-    if (h.startsWith("::ffff:")) return isLoopbackHost(h.slice(7));
-    return /^127(\.\d{1,3}){3}$/.test(h);
-  }
-
-  function isUnspecifiedHost(hostRaw) {
-    if (hostRaw === undefined || hostRaw === null || hostRaw === "") return true;
-    const h = String(hostRaw).toLowerCase().replace(/^\[|\]$/g, "");
-    return h === "::" || h === "::0" || h === "0:0:0:0:0:0:0:0" || h === "0.0.0.0";
-  }
+  // Host classification (`isLoopbackHost`, `isUnspecifiedHost`, `snapshotConnectArgs`, `connectTarget`, `planDgramBind`) lives in ./classify.mjs.
 
   function blockedError(host, port, via) {
     const err = new Error(`sys_egress_blocked:${via}:${host}${port === undefined ? "" : `:${port}`}`);
@@ -185,19 +175,11 @@ function install() {
     return real === UNIX_ROOT || real.startsWith(UNIX_ROOT + sep);
   }
 
-  function connectTarget(args) {
-    let a = args[0];
-    if (Array.isArray(a)) a = a[0]; // node passes its own normalised [options, cb] tuple internally
-    if (a !== null && typeof a === "object") {
-      if (a.path) return { ipc: true, path: a.path };
-      return { ipc: false, host: a.host ?? "localhost", port: a.port, customLookup: typeof a.lookup === "function" };
-    }
-    if (typeof a === "string" && Number.isNaN(Number(a))) return { ipc: true, path: a }; // pipe/unix socket name
-    return { ipc: false, host: typeof args[1] === "string" ? args[1] : "localhost", port: a, customLookup: false };
-  }
-
   const realConnect = net.Socket.prototype.connect;
-  net.Socket.prototype.connect = function sysConnect(...args) {
+  net.Socket.prototype.connect = function sysConnect(...rawArgs) {
+    // ONE snapshot of the arguments: what is judged below is exactly what node gets (a getter or toString that answers differently the second time
+    // cannot turn a judged-loopback connect into an external one).
+    const args = snapshotConnectArgs(rawArgs);
     const target = connectTarget(args);
     if (target.ipc) {
       if (unixAllowed(target.path)) return realConnect.apply(this, args);
@@ -227,7 +209,7 @@ function install() {
     const cb = typeof args[args.length - 1] === "function" ? args[args.length - 1] : undefined;
     let options;
     if (first !== null && typeof first === "object") {
-      options = first;
+      options = snapshotOptions(first, ["host", "port", "path"]); // one read of every getter: what is judged is what node gets
     } else if (typeof first === "string" && Number.isNaN(Number(first))) {
       return realListen.apply(this, args); // unix socket path: not a network interface
     } else if (typeof first === "function") {
@@ -250,6 +232,14 @@ function install() {
     }
     return realListen.call(this, options, ...(cb ? [cb] : []));
   };
+  // A listening debugger (`inspector.open(port, host)`) is a remote-execution port: refused outright, whatever the host (a local debugger session
+  // through `inspector.Session` needs no listening socket). `node:inspector/promises` carries its own copy of `open`.
+  for (const mod of [inspector, inspectorPromises]) {
+    if (typeof mod.open !== "function") continue;
+    mod.open = function sysInspectorOpen(port, host) {
+      throw deny("inspector", host === undefined || host === null ? "127.0.0.1" : String(host), typeof port === "number" ? port : undefined);
+    };
+  }
   HOOKS.push("listen");
 
   // ---- 2c. dns ----------------------------------------------------------------------------------------------------------------------
@@ -378,6 +368,19 @@ function install() {
     }
     return realDgramConnect.call(this, port, address, callback);
   };
+  // `bind` is a listen: an unbound `send`/`connect` binds with `bind({ port: 0, exclusive: true }, null)` through this same method, so every UDP socket
+  // that can receive is judged here. No/unspecified address -> loopback (as `net.Server#listen`), an explicit external address -> blocked.
+  const realDgramBind = dgram.Socket.prototype.bind;
+  dgram.Socket.prototype.bind = function sysDgramBind(...args) {
+    const plan = planDgramBind(this.type, args);
+    if (plan.action === "deny") {
+      const err = deny("dgram", plan.host, plan.port, { note: "bind" });
+      process.nextTick(() => this.emit("error", err));
+      return this;
+    }
+    if (plan.action === "rewrite") emit({ type: "listen_rewritten", via: "dgram", host: plan.from, ...(plan.port === undefined ? {} : { port: plan.port }), to: plan.to });
+    return realDgramBind.apply(this, plan.args);
+  };
   HOOKS.push("dgram");
 
   // ---- 2e. processes, worker threads and native bindings ---------------------------------------------------------------------------
@@ -402,6 +405,12 @@ function install() {
     cp[name] = function sysSyncSpawn(command, ...rest) {
       if (!spawnAllowed(command)) throw deny("spawn", name === "execSync" ? describeCommand("sh", ["sh", "-c", String(command)]) : describeCommand(command, Array.isArray(rest[0]) ? rest[0] : []));
       return real.call(this, command, ...rest);
+    };
+  }
+  // `process.execve` replaces the running process image (this preload included) with a fresh node/any binary: the same as starting a process.
+  if (typeof process.execve === "function") {
+    process.execve = function sysExecve(file, args) {
+      throw deny("spawn", describeCommand(file, args), undefined, { note: "execve" });
     };
   }
   HOOKS.push("spawn");
@@ -525,6 +534,21 @@ function install() {
         server.listen({ port: 0, host: "192.0.2.250" });
       });
     }, (e) => rejected(e, "ESYSEGRESS"));
+    // 192.0.2.250 is not a local address: a hook that failed to block would fail on its own (EADDRNOTAVAIL), never open anything.
+    result.inspector = await probeVector(() => inspector.open(0, "192.0.2.250"), (e) => rejected(e, "ESYSEGRESS"));
+    result.dgram_bind = await probeVector(() => new Promise((_resolve, reject) => {
+      const socket = dgram.createSocket("udp4");
+      socket.once("error", (error) => {
+        socket.close();
+        reject(error);
+      });
+      socket.once("listening", () => {
+        socket.close();
+        _resolve(undefined);
+      });
+      socket.bind(0, "192.0.2.250");
+    }), (e) => rejected(e, "ESYSEGRESS"));
+    if (typeof process.execve === "function") result.execve = await probeVector(() => process.execve("sys-preload-selftest-cmd", ["sys-preload-selftest-cmd"], {}), (e) => rejected(e, "ESYSEGRESS"));
     return result;
   }
 

@@ -76,7 +76,11 @@ async function runDirect(options: { script: string; args?: readonly string[]; im
   return { output, messages, egress };
 }
 
-const SELFTEST_VECTORS = ["net", "fetch", "dns", "dns_callback", "dns_resolve", "dgram", "spawn", "unix", "binding", "worker", "listen"] as const;
+// `execve` finnes først fra node 22.15: selvtesten har kun den vektoren der funksjonen finnes (og ikke en vakuøs «sann» uten den).
+const SELFTEST_VECTORS: readonly string[] = [
+  "net", "fetch", "dns", "dns_callback", "dns_resolve", "dgram", "dgram_bind", "spawn", "unix", "binding", "worker", "listen", "inspector",
+  ...(typeof process.execve === "function" ? ["execve"] : [])
+];
 
 describe("preload: leverandørruting, selvtest, kanaler og håndtrykk", () => {
   it("kjente leverandørverter med fake (modell, Telegram) omdirigeres til FakeWorld med opprinnelig vert bevart, og teller ikke som egress", async () => {
@@ -130,7 +134,7 @@ describe("preload: leverandørruting, selvtest, kanaler og håndtrykk", () => {
     const events = p.collectEgress();
     expect(world.unexpectedEgress().some((e) => e.detail.includes("sys-preload-selftest") || e.detail.includes("192.0.2.250"))).toBe(false);
     const probes = events.filter((e) => e.type === "egress_blocked" && e.probe === true);
-    for (const via of ["net", "fetch", "dns", "dgram", "spawn", "unix", "binding", "worker", "listen"]) expect(probes.some((e) => e.via === via), `selvtesten loggførte ingen ${via}-probe`).toBe(true);
+    for (const via of ["net", "fetch", "dns", "dgram", "spawn", "unix", "binding", "worker", "listen", "inspector"]) expect(probes.some((e) => e.via === via), `selvtesten loggførte ingen ${via}-probe`).toBe(true);
     expect(probes.filter((e) => e.via === "dns").length, "dns: promises-oppslag, callback-oppslag og resolve4").toBeGreaterThanOrEqual(3);
     expect(events.filter((e) => e.type === "egress_blocked" && e.probe !== true)).toEqual([]);
     await p.stop();

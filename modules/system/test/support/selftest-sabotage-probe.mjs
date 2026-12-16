@@ -4,6 +4,7 @@
 import cp from "node:child_process";
 import dgram from "node:dgram";
 import dns from "node:dns";
+import inspector from "node:inspector";
 import net from "node:net";
 import wt from "node:worker_threads";
 
@@ -75,6 +76,22 @@ const SABOTAGE = {
   },
   listen() {
     net.Server.prototype.listen = function sabotagedListen() {
+      process.nextTick(() => this.emit("error", generic("EADDRNOTAVAIL")));
+      return this;
+    };
+  },
+  execve() {
+    process.execve = () => {
+      throw generic("ENOENT");
+    };
+  },
+  inspector() {
+    inspector.open = () => {
+      throw generic("ERR_INSPECTOR_ALREADY_ACTIVATED");
+    };
+  },
+  dgram_bind() {
+    dgram.Socket.prototype.bind = function sabotagedBind() {
       process.nextTick(() => this.emit("error", generic("EADDRNOTAVAIL")));
       return this;
     };

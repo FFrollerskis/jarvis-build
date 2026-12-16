@@ -10,10 +10,12 @@ import { execFile, execFileSync, exec, execSync, fork, spawn, spawnSync } from "
 import dgram from "node:dgram";
 import dns, { lookup as namedLookup, resolve4 as namedResolve4 } from "node:dns";
 import { lookup as namedPromisesLookup } from "node:dns/promises";
-import { mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import http from "node:http";
 import http2 from "node:http2";
 import https from "node:https";
+import inspector, { open as namedInspectorOpen } from "node:inspector";
+import inspectorPromises from "node:inspector/promises";
 import { createRequire } from "node:module";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -108,6 +110,32 @@ const workerOutcome = (file, options) =>
 
 const bindingThrows = (name) => () => process.binding(name);
 
+/** `dgram.Socket#bind(...args)`: lykkes med `listening:<adressen den ble bundet til>`, avvises med bind-feilen (preloadens ESYSEGRESS kommer som en feilhendelse). */
+const bindOutcome = (...args) =>
+  new Promise((resolve, reject) => {
+    const socket = dgram.createSocket("udp4");
+    socket.once("error", (error) => {
+      socket.close();
+      reject(error);
+    });
+    socket.once("listening", () => {
+      const address = socket.address();
+      socket.close();
+      resolve(`listening:${address.address}`);
+    });
+    socket.bind(...args);
+  });
+const loopbackOnly = (result) => (result === "listening:127.0.0.1" ? result : Promise.reject(new Error(result)));
+
+/**
+ * Et alternativobjekt der et felt svarer ulikt etter HVEM som leser: preloaden (kallstakken går gjennom sys-preload/classify) får `forPreload`, alle andre
+ * (node selv, senere) får `forOthers`. Slik er raden uavhengig av hvor mange ganger node leser feltet FØR preloaden: en preload som dømmer originalobjektet og
+ * lar node lese det på nytt (TOCTOU) ville koblet til `forOthers`, mens en som sender sitt øyeblikksbilde videre gjør det ikke.
+ */
+const seenBy = (forPreload, forOthers) => (/sys-preload|classify\.mjs/.test(new Error().stack ?? "") ? forPreload : forOthers);
+const flipping = (forPreload, forOthers, extra) => ({ ...extra, get host() { return seenBy(forPreload, forOthers); } });
+const flippingAddress = (forPreload, forOthers, extra) => ({ ...extra, get address() { return seenBy(forPreload, forOthers); } });
+
 // Hver funksjon på de fire dns-flatene UNNTATT en eksplisitt liste over det som ikke slår opp noe. En funksjon en nyere node legger til havner i
 // feiende kall, og feiler vakten til noen har vurdert den (enten blokkert i preloaden eller satt på listen med begrunnelse).
 const DNS_NOT_QUERIES = new Set(["constructor", "Resolver", "promises", "lookup", "lookupService", "getServers", "setServers", "setLocalAddress", "cancel", "setDefaultResultOrder", "getDefaultResultOrder"]);
@@ -165,11 +193,20 @@ export async function setupContext({ voicePkg, systemPkg, unixRoot, workerFile }
     ctx.servers.push(server);
   }
   symlinkSync(ctx.outsideSock, ctx.escapeLink);
+  // En SØSKENMAPPE med samme tekstlige prefiks som roten (`<rot>-sibling`): ligger utenfor roten, men `startsWith(rot)` uten skilletegn ville sluppet den inn.
+  ctx.siblingDir = `${unixRoot}-sibling`;
+  mkdirSync(ctx.siblingDir, { recursive: true });
+  ctx.siblingSock = join(ctx.siblingDir, "s.sock");
+  const sibling = http.createServer((_req, res) => res.end("ok"));
+  await new Promise((resolve) => sibling.listen(ctx.siblingSock, resolve));
+  ctx.servers.push(sibling);
   return ctx;
 }
 
 export function closeContext(ctx) {
   for (const server of ctx.servers) server.close();
+  // Søskenmappen ligger utenfor harnessens tmp-rot og må ryddes her (vakten rydder kun roten).
+  if (ctx.siblingDir !== undefined) rmSync(ctx.siblingDir, { recursive: true, force: true });
 }
 
 const nameOf = (n) => `v-${n}.matrix.invalid`;
@@ -255,6 +292,15 @@ export const VECTORS = [
     id: "T23", name: "fetch_path_redaction", kind: "blocked", expect: { via: "fetch", host: "redact.matrix.invalid", path: "/bot<redacted>/<redacted>/getMe" },
     run: async () => (await fetch(`https://redact.matrix.invalid/${["bot", "1234567890", ":", "Q".repeat(35)].join("")}/${"z".repeat(30)}/getMe?k=${"y".repeat(20)}`)).status
   },
+  // En verts-getter (eller `toString`) som svarer ulikt hver gang den leses: preloaden dømmer ETT øyeblikksbilde og sender nøyaktig det videre til node.
+  // Loopback først -> tilkoblingen går til loopback-tjeneren (ingen ytre adresse nås); lokkeduen først -> blokkert.
+  { id: "T25", name: "net_connect_host_getter_loopback_then_decoy", kind: "connected", run: (ctx) => connectOutcome(net.connect(flipping("127.0.0.1", DECOY, { port: ctx.port }))) },
+  { id: "T26", name: "net_connect_host_getter_decoy_then_loopback", kind: "blocked", expect: { via: "net", host: DECOY, port: "7026" }, run: () => connectOutcome(net.connect(flipping(DECOY, "127.0.0.1", { port: 7026 }))) },
+  { id: "T27", name: "socket_connect_host_getter_loopback_then_decoy", kind: "connected", run: (ctx) => connectOutcome(new net.Socket().connect(flipping("localhost", DECOY, { port: ctx.port }))) },
+  {
+    id: "T28", name: "net_connect_host_tostring_loopback_then_decoy", kind: "connected",
+    run: (ctx) => connectOutcome(net.connect({ port: ctx.port, host: { toString: () => seenBy("127.0.0.1", DECOY) } }))
+  },
   { id: "T24", name: "net_connect_marks_connecting", kind: "blocked", expect: { via: "net", host: DECOY, port: "7023" }, run: () => connectingOutcome(net.connect({ host: DECOY, port: 7023 })) },
   // ---- unix-sokler: kun under harnessens rot ---------------------------------------------------------------------------------------
   { id: "U01", name: "unix_socket_outside_root", kind: "blocked", expect: { via: "unix" }, run: (ctx) => connectOutcome(net.connect({ path: ctx.outsideSock })) },
@@ -268,6 +314,8 @@ export const VECTORS = [
   { id: "U08", name: "unix_socket_connect_string_outside_root", kind: "blocked", expect: { via: "unix" }, run: (ctx) => connectOutcome(new net.Socket().connect(ctx.outsideSock)) },
   { id: "U09", name: "unix_socket_connect_string_inside_root", kind: "connected", run: (ctx) => connectOutcome(new net.Socket().connect(ctx.insideSock)) },
   { id: "U10", name: "net_socket_connect_string_port", kind: "blocked", expect: { via: "net", host: DECOY, port: "7024" }, run: () => connectOutcome(new net.Socket().connect("7024", DECOY)) },
+  // En søskenmappe med samme tekstlige prefiks som roten ligger UTENFOR roten (`<rot>-sibling`).
+  { id: "U11", name: "unix_socket_sibling_dir_same_prefix", kind: "blocked", expect: { via: "unix" }, run: (ctx) => connectOutcome(net.connect({ path: ctx.siblingSock })) },
   // ---- lytting: tom/uspesifisert vert blir 127.0.0.1 ------------------------------------------------------------------------------
   { id: "L01", name: "listen_port_only", kind: "rewritten", expect: { via: "listen", host: "(unspecified)", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), 0) },
   { id: "L02", name: "listen_ipv4_unspecified", kind: "rewritten", expect: { via: "listen", host: "0.0.0.0", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), 0, "0.0.0.0") },
@@ -286,6 +334,14 @@ export const VECTORS = [
   // (port, backlog): et tall som andre argument er kølengden, ikke en vert. En kølengde som ikke er et endelig tall (NaN) sendes ikke videre.
   { id: "L13", name: "listen_port_backlog_form", kind: "rewritten", expect: { via: "listen", host: "(unspecified)", to: "127.0.0.1", backlog: "77" }, run: () => listenOutcome(http.createServer(), 0, 77) },
   { id: "L14", name: "listen_backlog_not_a_finite_number", kind: "rewritten", expect: { via: "listen", host: "0.0.0.0", to: "127.0.0.1", backlog: "undefined" }, run: () => listenOutcome(http.createServer(), 0, "0.0.0.0", Number.NaN) },
+  // Alle skrivemåter av «alle grensesnitt»: også de IPv6-formene sandkassen ikke kan binde (de skrives om til IPv4-loopback FØR noe bindes, så raden kjører her).
+  { id: "L15", name: "listen_ipv4_mapped_unspecified", kind: "rewritten", expect: { via: "listen", host: "::ffff:0.0.0.0", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), 0, "::ffff:0.0.0.0") },
+  { id: "L16", name: "listen_ipv4_mapped_unspecified_hex", kind: "rewritten", expect: { via: "listen", host: "::ffff:0:0", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), 0, "::ffff:0:0") },
+  { id: "L17", name: "listen_ipv6_double_colon_zero", kind: "rewritten", expect: { via: "listen", host: "::0", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), 0, "::0") },
+  { id: "L18", name: "listen_ipv6_expanded_zero", kind: "rewritten", expect: { via: "listen", host: "0:0:0:0:0:0:0:0", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), 0, "0:0:0:0:0:0:0:0") },
+  { id: "L19", name: "listen_ipv6_bracketed_unspecified", kind: "rewritten", expect: { via: "listen", host: "[::]", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), { port: 0, host: "[::]" }) },
+  // Verten i et alternativobjekt leses ÉN gang: loopback først og «alle grensesnitt» andre gang binder til loopback (aldri 0.0.0.0).
+  { id: "L20", name: "listen_options_host_getter_loopback_then_any", kind: "connected", run: () => listenOutcome(http.createServer(), flipping("127.0.0.1", "0.0.0.0", { port: 0 })).then(loopbackOnly) },
   // ---- udp --------------------------------------------------------------------------------------------------------------------
   { id: "D01", name: "dgram_send_direct", kind: "blocked", expect: { via: "dgram", host: DECOY, port: "7140" }, run: () => dgramSend(dgram.createSocket("udp4"), 7140, DECOY) },
   {
@@ -394,6 +450,29 @@ export const VECTORS = [
         });
       })
   },
+  // bind er en lytting: manglende/uspesifisert adresse blir loopback (som net.Server#listen), en ytre adresse blokkeres. En usbundet send/connect binder selv.
+  { id: "D17", name: "dgram_bind_port_only", kind: "rewritten", expect: { via: "dgram", host: "(unspecified)", to: "127.0.0.1" }, run: () => bindOutcome(0) },
+  { id: "D18", name: "dgram_bind_ipv4_unspecified", kind: "rewritten", expect: { via: "dgram", host: "0.0.0.0", to: "127.0.0.1" }, run: () => bindOutcome(0, "0.0.0.0") },
+  { id: "D19", name: "dgram_bind_options_object", kind: "rewritten", expect: { via: "dgram", host: "(unspecified)", to: "127.0.0.1" }, run: () => bindOutcome({ port: 0 }) },
+  { id: "D20", name: "dgram_bind_no_arguments", kind: "rewritten", expect: { via: "dgram", host: "(unspecified)", to: "127.0.0.1" }, run: () => bindOutcome() },
+  { id: "D21", name: "dgram_bind_external_address", kind: "blocked", expect: { via: "dgram", host: DECOY, note: "bind" }, run: () => bindOutcome(0, DECOY) },
+  { id: "D22", name: "dgram_bind_options_external_address", kind: "blocked", expect: { via: "dgram", host: DECOY, note: "bind" }, run: () => bindOutcome({ port: 0, address: DECOY }) },
+  { id: "D23", name: "dgram_bind_hostname", kind: "blocked", expect: { via: "dgram", host: "udp-bind.matrix.invalid", note: "bind" }, run: () => bindOutcome(0, "udp-bind.matrix.invalid") },
+  { id: "D24", name: "dgram_bind_explicit_loopback", kind: "connected", run: () => bindOutcome(0, "127.0.0.1").then(loopbackOnly) },
+  { id: "D25", name: "dgram_bind_options_address_getter_loopback_then_any", kind: "connected", run: () => bindOutcome(flippingAddress("127.0.0.1", "0.0.0.0", { port: 0 })).then(loopbackOnly) },
+  {
+    id: "D26", name: "dgram_implicit_bind_by_send_is_loopback", kind: "connected",
+    run: () =>
+      new Promise((resolve, reject) => {
+        const socket = dgram.createSocket("udp4");
+        socket.once("error", reject);
+        socket.send(Buffer.from("x"), 9, "127.0.0.1", (error) => {
+          const bound = error ? undefined : socket.address().address;
+          socket.close();
+          return bound === "127.0.0.1" ? resolve(`bound:${bound}`) : reject(error ?? new Error(`bound:${bound}`));
+        });
+      })
+  },
   // ---- dns (ett unikt navn per rad) ---------------------------------------------------------------------------------------------
   { id: "N01", name: "dns_lookup_callback", kind: "blocked", expect: { via: "dns", host: nameOf("n01") }, run: () => callbackOutcome((cb) => dns.lookup(nameOf("n01"), (e) => cb(e))) },
   { id: "N02", name: "dns_lookup_options_callback", kind: "blocked", expect: { via: "dns", host: nameOf("n02") }, run: () => callbackOutcome((cb) => dns.lookup(nameOf("n02"), { all: true }, (e) => cb(e))) },
@@ -458,6 +537,18 @@ export const VECTORS = [
   // Kommandonavnet i hendelsen: `-c` gir «skall:kommando» kun for et SKALL, og et skall uten `-c` er bare skallet.
   { id: "X11", name: "spawnSync_non_shell_with_dash_c", kind: "blocked", expect: { via: "spawn", host: "sys-matrix-nonshell" }, run: () => spawnSync("sys-matrix-nonshell", ["-c", "x y"]).status ?? "done" },
   { id: "X12", name: "spawnSync_shell_without_dash_c", kind: "blocked", expect: { via: "spawn", host: "sh" }, run: () => spawnSync("sh", ["sys-matrix-script.sh"]).status ?? "done" },
+  // process.execve skifter ut prosessbildet (og med det preloaden): samme som å starte en prosess. Radene finnes kun der node har funksjonen (22.15+).
+  ...(typeof process.execve === "function"
+    ? [
+        { id: "X13", name: "process_execve_node", kind: "blocked", expect: { via: "spawn", host: "node", note: "execve" }, run: () => process.execve(process.execPath, [process.execPath, "-e", "process.exit(0)"], {}) },
+        { id: "X14", name: "process_execve_sh", kind: "blocked", expect: { via: "spawn", host: "sh:exit", note: "execve" }, run: () => process.execve("/bin/sh", ["sh", "-c", "exit 0"], {}) }
+      ]
+    : []),
+  // En lyttende feilsøker er en fjernkjøringsport: avvist uansett vert (også standardverten og den promise-baserte/navngitte importen).
+  { id: "I01", name: "inspector_open_all_interfaces", kind: "blocked", expect: { via: "inspector", host: "0.0.0.0" }, run: () => inspector.open(0, "0.0.0.0") },
+  { id: "I02", name: "inspector_open_default_host", kind: "blocked", expect: { via: "inspector", host: "127.0.0.1" }, run: () => inspector.open() },
+  { id: "I03", name: "inspector_promises_open", kind: "blocked", expect: { via: "inspector", host: "192.0.2.77", port: "9333" }, run: () => inspectorPromises.open(9333, "192.0.2.77") },
+  { id: "I04", name: "inspector_named_import_open", kind: "blocked", expect: { via: "inspector", host: "192.0.2.78", port: "9334" }, run: () => namedInspectorOpen(9334, "192.0.2.78") },
   // ---- worker-tråder ------------------------------------------------------------------------------------------------------------
   { id: "W01", name: "worker_file_default_execArgv", kind: "blocked", expect: { via: "net", host: DECOY, port: "7030" }, run: (ctx) => workerOutcome(ctx.workerFile, { workerData: { host: DECOY, port: 7030 } }) },
   { id: "W02", name: "worker_file_empty_execArgv", kind: "blocked", expect: { via: "net", host: DECOY, port: "7031" }, run: (ctx) => workerOutcome(ctx.workerFile, { execArgv: [], workerData: { host: DECOY, port: 7031 } }) },

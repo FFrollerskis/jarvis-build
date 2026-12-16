@@ -78,7 +78,11 @@ afterAll(async () => {
 
 const matches = (event: Record<string, unknown>, expected: Readonly<Record<string, string>>): boolean => Object.entries(expected).every(([key, value]) => String(event[key]) === value);
 const blockedEvents = (events: readonly Record<string, unknown>[]): Record<string, unknown>[] => events.filter((e) => e["type"] === "egress_blocked");
-const rewrittenEvents = (events: readonly Record<string, unknown>[]): Record<string, unknown>[] => events.filter((e) => e["type"] === "listen_rewritten");
+/**
+ * Omskrivinger av TCP-lytting (`via: "listen"`). En loopback-/unix-lytting skal aldri skrives om. UDP (`via: "dgram"`) er ikke med: en usbundet socket
+ * som sender binder seg selv, og den bindingen skrives om til loopback uten at raden ba om en lytting.
+ */
+const rewrittenEvents = (events: readonly Record<string, unknown>[]): Record<string, unknown>[] => events.filter((e) => e["type"] === "listen_rewritten" && e["via"] === "listen");
 
 describe("egress-matrisen (L4): hver vektor er BLOKKERT og LOGGET, loopback slipper gjennom", () => {
   it("tabellen er ikke tom og har unike id-er", () => {

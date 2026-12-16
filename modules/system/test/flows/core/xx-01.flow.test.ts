@@ -124,7 +124,10 @@ async function lastIdleAt(system: System, proc: ManagedProcess): Promise<number 
 }
 
 /** Selvtestens nøkler (hver vektor har en probe som kjører INNE i prosessen) og hvilken `via` hver av dem skriver i loggen. */
-const SELFTEST_KEYS = ["binding", "dgram", "dns", "dns_callback", "dns_resolve", "fetch", "listen", "net", "spawn", "unix", "worker"];
+const SELFTEST_KEYS = [
+  "binding", "dgram", "dgram_bind", "dns", "dns_callback", "dns_resolve", "fetch", "inspector", "listen", "net", "spawn", "unix", "worker",
+  ...(typeof process.execve === "function" ? ["execve"] : [])
+].sort();
 
 describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
   let system: System;
