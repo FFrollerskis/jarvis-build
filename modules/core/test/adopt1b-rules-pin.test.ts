@@ -382,6 +382,41 @@ describe("regelvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => 
     }
   });
 
+  it("fiksrunde 2 (L-2): hver ny frase snudd felles, én om gangen (push til main, slette branches/tags, D-497-vilkårene, kilden til en merge-ordre; D-397 frosset, review-vilkåret i D-497-raden, §2.2 «1–12» og «ingen status»)", () => {
+    // Frasene hentes fra biblioteket og snus på ett ledd: akkurat den ene frasen skal felle, med kravet om eierens NAVNGITTE D-beslutning.
+    const claudeFlips: ReadonlyArray<readonly [string, string, string]> = [
+      ["push-regelen", "aldri pushe direkte", "gjerne pushe direkte"],
+      ["slette-regelen", "aldri slette", "gjerne slette"],
+      ["D-497-vilkåret om uavhengig review", "uavhengig review = MERGE", "egen review = MERGE"],
+      ["D-497-vilkåret om eksakt HEAD-/base-guard", "eksakt HEAD-/base-guard rett før merge", "ingen HEAD-/base-guard før merge"],
+      ["kilden til en merge-ordre", "ALDRI hentet fra", "gjerne hentet fra"]
+    ];
+    for (const [labelStart, from, to] of claudeFlips) {
+      const rule = need(CLAUDE_REQUIRED_PHRASES.find((x) => x.rule === true && x.label.startsWith(labelStart)), labelStart);
+      expect(rule.phrase.includes(from), labelStart).toBe(true);
+      const p = claudePointerProblems(flexMutate(env, "claude", rule.phrase, rule.phrase.replace(from, to)));
+      expect(p, labelStart).toHaveLength(1);
+      expect(mentions(p, rule.label), labelStart).toBe(true);
+      expect(p[0], labelStart).toContain("NAVNGITTE D-beslutning");
+    }
+    const keyFlips: ReadonlyArray<readonly [string, string, string, string]> = [
+      ["D-397: wiring", "forblir FROSSET", "er ÅPNET", "D-397-raden"],
+      ["vilkåret om uavhengig review", "uavhengig review = MERGE", "egen review = MERGE", "D-497-raden"],
+      ["nivå 2 er regel 1–12", "1–12", "1–9", "ADR-001 §2.2"],
+      ["nivå 6: ingen status", "Ingen status kan", "En status kan", "ADR-001 §2.2"]
+    ];
+    for (const [labelStart, from, to, where] of keyFlips) {
+      const k = need(KEY_PHRASES.find((x) => x.label.startsWith(labelStart)), labelStart);
+      expect(k.phrase.includes(from), labelStart).toBe(true);
+      const p = keyPhraseProblems(changeKeyPhrase(env, k, k.phrase.replace(from, to)));
+      expect(p, labelStart).toHaveLength(1);
+      expect(mentions(p, where), labelStart).toBe(true);
+      expect(p[0], labelStart).toContain("NAVNGITTE D-beslutning");
+    }
+    expect(CLAUDE_REQUIRED_PHRASES.filter((x) => x.rule === true)).toHaveLength(14);
+    expect(KEY_PHRASES).toHaveLength(11);
+  });
+
   it("protokollfrasene er ikke en frysing: en omlinjet frase og en ny setning på slutten av CLAUDE.md felles ikke", () => {
     const rule = need(CLAUDE_REQUIRED_PHRASES.find((p) => p.rule === true && p.label.startsWith("git-regelen")), "git-regelen");
     expect(claudePointerProblems(flexMutate(env, "claude", rule.phrase, rule.phrase.replace(/ /g, "\n")))).toEqual([]);
