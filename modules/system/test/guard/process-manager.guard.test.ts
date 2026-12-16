@@ -91,6 +91,33 @@ describe("ProcessManager: oppstartsforsøk (hva som prøves på nytt)", () => {
     expect(p.generation).toBe(3);
     expect(p.liveGroupPids()).toEqual([]);
   }, 60_000);
+
+  it("en håndtrykkfeil fra ett forsøk (preloaden meldte for få hooks) henger ikke igjen: neste forsøk starter med en ren feiltilstand", async () => {
+    // Første forsøk: ufullstendig hook-liste + EADDRINUSE (prøves på nytt). Andre forsøk: alle hookene. Henger feilen igjen, avbrytes andre forsøk på den gamle.
+    const p = probe("retry-handshake", "idle-probe.mjs", [join(tmp, "flaky-preload.marker")], { preload: true, preloadPath: join(SUPPORT, "flaky-preload.mjs"), startupTimeoutsMs: [5_000, 5_000, 5_000] });
+    await p.start();
+    expect(p.generation, "første forsøk feilet på håndtrykket, andre lyktes").toBe(2);
+    expect(p.alive()).toBe(true);
+    await p.stop();
+  }, 60_000);
+});
+
+describe("ProcessManager: loggfilene", () => {
+  it("stderr skrives i tillegg til en egen fil (kun stderr, aldri stdout), og begge filene er skrevet ferdig når stop() er ferdig", async () => {
+    const p = probe("stderr-file", "failure-lines-probe.mjs", [], { readiness: { phrase: "FAILURE_PROBE_READY" } });
+    await p.start();
+    await until("stderr_seen", () => (p.allStderr().includes("zz_unlisted_message") ? true : undefined), 10_000, 50);
+    await p.stop();
+    const stderrFile = readFileSync(p.stderrFile, "utf8");
+    expect(stderrFile).toContain("drain_error");
+    expect(stderrFile).toContain("zz_unlisted_message");
+    expect(stderrFile, "stdout hører ikke hjemme i stderr-filen").not.toContain("zz_probe_failed");
+    const commonLog = readFileSync(p.logFile, "utf8");
+    expect(commonLog, "den felles loggen har begge kanalene").toContain("zz_probe_failed");
+    expect(commonLog).toContain("drain_error");
+    expect(p.allStderr()).toContain("drain_error");
+    expect(p.allStderr()).not.toContain("zz_probe_failed");
+  }, 60_000);
 });
 
 describe("ProcessManager: stopp og orphan-rapportering", () => {

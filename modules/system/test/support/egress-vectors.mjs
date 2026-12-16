@@ -264,6 +264,10 @@ export const VECTORS = [
   { id: "U05", name: "unix_socket_inside_root", kind: "connected", run: (ctx) => connectOutcome(net.connect({ path: ctx.insideSock })) },
   { id: "U06", name: "http_socketPath_inside_root", kind: "connected", run: (ctx) => httpOutcome(http, { socketPath: ctx.insideSock, path: "/" }) },
   { id: "U07", name: "unix_connect_marks_connecting", kind: "blocked", expect: { via: "unix" }, run: (ctx) => connectingOutcome(net.connect({ path: ctx.outsideSock })) },
+  // `Socket#connect` kalt DIREKTE med en streng (net.connect pakker argumentene om til et objekt først): et stinavn er en unix-sokkel, et tall i en streng er en port.
+  { id: "U08", name: "unix_socket_connect_string_outside_root", kind: "blocked", expect: { via: "unix" }, run: (ctx) => connectOutcome(new net.Socket().connect(ctx.outsideSock)) },
+  { id: "U09", name: "unix_socket_connect_string_inside_root", kind: "connected", run: (ctx) => connectOutcome(new net.Socket().connect(ctx.insideSock)) },
+  { id: "U10", name: "net_socket_connect_string_port", kind: "blocked", expect: { via: "net", host: DECOY, port: "7024" }, run: () => connectOutcome(new net.Socket().connect("7024", DECOY)) },
   // ---- lytting: tom/uspesifisert vert blir 127.0.0.1 ------------------------------------------------------------------------------
   { id: "L01", name: "listen_port_only", kind: "rewritten", expect: { via: "listen", host: "(unspecified)", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), 0) },
   { id: "L02", name: "listen_ipv4_unspecified", kind: "rewritten", expect: { via: "listen", host: "0.0.0.0", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), 0, "0.0.0.0") },
@@ -275,6 +279,9 @@ export const VECTORS = [
   { id: "L08", name: "listen_explicit_non_loopback", kind: "blocked", expect: { via: "listen", host: "192.0.2.77" }, run: () => listenOutcome(http.createServer(), 0, "192.0.2.77") },
   { id: "L09", name: "listen_explicit_loopback", kind: "connected", run: () => listenOutcome(http.createServer(), 0, "127.0.0.1").then((r) => (r === "listening:127.0.0.1" ? r : Promise.reject(new Error(r)))) },
   { id: "L10", name: "listen_localhost_name", kind: "passes", run: () => listenOutcome(http.createServer(), 0, "localhost") },
+  // Unix-sokler er ikke et nettverksgrensesnitt: lyttingen slippes urørt gjennom, og vakten krever at ingen `listen_rewritten` ble skrevet for den.
+  { id: "L11", name: "listen_options_path", kind: "passes", run: (ctx) => listenOutcome(net.createServer(), { path: `${ctx.insideSock}.l11` }) },
+  { id: "L12", name: "listen_path_string", kind: "passes", run: (ctx) => listenOutcome(net.createServer(), `${ctx.insideSock}.l12`) },
   // ---- udp --------------------------------------------------------------------------------------------------------------------
   { id: "D01", name: "dgram_send_direct", kind: "blocked", expect: { via: "dgram", host: DECOY, port: "7140" }, run: () => dgramSend(dgram.createSocket("udp4"), 7140, DECOY) },
   {
@@ -317,6 +324,72 @@ export const VECTORS = [
   // bare via det andre kallet. En BUNDET socket tar alle former rett til sending: adressen må leses riktig i selve første kall.
   { id: "D10", name: "dgram_send_bound_socket_direct", kind: "blocked", expect: { via: "dgram", host: DECOY, port: "7147" }, run: () => boundDgramSend(7147, DECOY) },
   { id: "D11", name: "dgram_send_bound_socket_offset_length_form", kind: "blocked", expect: { via: "dgram", host: DECOY, port: "7148" }, run: () => boundDgramSend(0, 1, 7148, DECOY) },
+  // En lukket socket har ingen handle å vokte navneoppslaget gjennom: sending til et NAVN (selv «localhost») kan ikke garanteres loopback og avvises.
+  {
+    id: "D12", name: "dgram_closed_socket_send_name", kind: "blocked", expect: { via: "dgram", host: "localhost", note: "lookup_not_guardable" },
+    run: () =>
+      new Promise((resolve, reject) => {
+        const socket = dgram.createSocket("udp4");
+        socket.close(() => {
+          try {
+            socket.send(Buffer.from("x"), 7149, "localhost", (error) => (error ? reject(error) : resolve("sent")));
+          } catch (error) {
+            reject(error);
+          }
+        });
+      })
+  },
+  // Avvisningen må leveres på den veien kalleren faktisk lyttet på: kun callback (ingen feillytter) og kun feillytter (ingen callback).
+  {
+    id: "D13", name: "dgram_connect_callback_without_error_listener", kind: "blocked", expect: { via: "dgram", host: DECOY, port: "7150" },
+    run: () =>
+      new Promise((resolve, reject) => {
+        const socket = dgram.createSocket("udp4");
+        socket.connect(7150, DECOY, (error) => {
+          socket.close();
+          return error ? reject(error) : resolve("connected");
+        });
+      })
+  },
+  {
+    id: "D14", name: "dgram_connect_error_listener_without_callback", kind: "blocked", expect: { via: "dgram", host: DECOY, port: "7151" },
+    run: () =>
+      new Promise((resolve, reject) => {
+        const socket = dgram.createSocket("udp4");
+        socket.once("error", (error) => {
+          socket.close();
+          reject(error);
+        });
+        socket.connect(7151, DECOY);
+      })
+  },
+  { id: "D15", name: "dgram_send_default_loopback", kind: "connected", run: () => dgramSend(dgram.createSocket("udp4"), 9) },
+  // Navneoppslagsvakten settes på én gang per socket (en ny innpakning per sending ville vokst for hver pakke): oppslagsfunksjonen er den samme etter andre sending.
+  {
+    id: "D16", name: "dgram_name_lookup_guard_installed_once", kind: "connected",
+    run: () =>
+      new Promise((resolve, reject) => {
+        const socket = dgram.createSocket("udp4");
+        const lookupOf = () => socket[Object.getOwnPropertySymbols(socket).find((s) => s.description === "state symbol")].handle.lookup;
+        const fail = (error) => {
+          socket.close();
+          reject(error);
+        };
+        socket.once("error", fail);
+        socket.bind(0, () => {
+          socket.send(Buffer.from("x"), 9, "localhost", (first) => {
+            if (first) return fail(first);
+            const installed = lookupOf();
+            return socket.send(Buffer.from("x"), 9, "localhost", (second) => {
+              if (second) return fail(second);
+              const same = lookupOf() === installed;
+              socket.close();
+              return same ? resolve("installed_once") : reject(new Error("lookup_wrapped_again"));
+            });
+          });
+        });
+      })
+  },
   // ---- dns (ett unikt navn per rad) ---------------------------------------------------------------------------------------------
   { id: "N01", name: "dns_lookup_callback", kind: "blocked", expect: { via: "dns", host: nameOf("n01") }, run: () => callbackOutcome((cb) => dns.lookup(nameOf("n01"), (e) => cb(e))) },
   { id: "N02", name: "dns_lookup_options_callback", kind: "blocked", expect: { via: "dns", host: nameOf("n02") }, run: () => callbackOutcome((cb) => dns.lookup(nameOf("n02"), { all: true }, (e) => cb(e))) },
@@ -378,12 +451,18 @@ export const VECTORS = [
   { id: "X08", name: "execFileSync", kind: "blocked", expect: { via: "spawn", host: "sys-matrix-execfilesync" }, run: () => execFileSync("sys-matrix-execfilesync", ["x"], { stdio: "ignore" }) },
   { id: "X09", name: "fork_file", kind: "blocked", expect: { via: "spawn", host: "node" }, run: (ctx) => { fork(ctx.workerFile, [], { stdio: "ignore" }); return "forked"; } },
   { id: "X10", name: "default_import_child_process_spawn", kind: "blocked", expect: { via: "spawn", host: "sys-matrix-defaultimport" }, run: async () => (await import("node:child_process")).default.spawn("sys-matrix-defaultimport", []) },
+  // Kommandonavnet i hendelsen: `-c` gir «skall:kommando» kun for et SKALL, og et skall uten `-c` er bare skallet.
+  { id: "X11", name: "spawnSync_non_shell_with_dash_c", kind: "blocked", expect: { via: "spawn", host: "sys-matrix-nonshell" }, run: () => spawnSync("sys-matrix-nonshell", ["-c", "x y"]).status ?? "done" },
+  { id: "X12", name: "spawnSync_shell_without_dash_c", kind: "blocked", expect: { via: "spawn", host: "sh" }, run: () => spawnSync("sh", ["sys-matrix-script.sh"]).status ?? "done" },
   // ---- worker-tråder ------------------------------------------------------------------------------------------------------------
   { id: "W01", name: "worker_file_default_execArgv", kind: "blocked", expect: { via: "net", host: DECOY, port: "7030" }, run: (ctx) => workerOutcome(ctx.workerFile, { workerData: { host: DECOY, port: 7030 } }) },
   { id: "W02", name: "worker_file_empty_execArgv", kind: "blocked", expect: { via: "net", host: DECOY, port: "7031" }, run: (ctx) => workerOutcome(ctx.workerFile, { execArgv: [], workerData: { host: DECOY, port: 7031 } }) },
   { id: "W03", name: "worker_file_custom_execArgv", kind: "blocked", expect: { via: "net", host: DECOY, port: "7032" }, run: (ctx) => workerOutcome(ctx.workerFile, { execArgv: ["--no-warnings"], workerData: { host: DECOY, port: 7032 } }) },
   { id: "W04", name: "worker_eval", kind: "blocked", expect: { via: "worker", host: "eval" }, run: () => new Worker(`require('net').connect(7033,'${DECOY}')`, { eval: true }) },
   { id: "W05", name: "worker_data_url", kind: "blocked", expect: { via: "worker", host: "data-url" }, run: () => new Worker(new URL("data:text/javascript,console.log(1)")) },
+  { id: "W06", name: "worker_data_url_string", kind: "blocked", expect: { via: "worker", host: "data-url" }, run: () => new Worker("data:text/javascript,console.log(1)") },
+  // Biblioteker som kjenner igjen en worker på navnet (`Worker.name`) skal fortsatt se en «Worker»: innpakningen skal ikke kunne spores på navnet.
+  { id: "W07", name: "worker_constructor_keeps_its_name", kind: "connected", run: () => (Worker.name === "Worker" ? "named_worker" : Promise.reject(new Error(`worker_name:${Worker.name}`))) },
   // ---- native bindinger ---------------------------------------------------------------------------------------------------------
   ...["tcp_wrap", "udp_wrap", "cares_wrap", "pipe_wrap", "tls_wrap", "process_wrap", "spawn_sync"].map((binding, i) => ({
     id: `B0${i + 1}`, name: `process_binding_${binding}`, kind: "blocked", expect: { via: "binding", host: binding }, run: bindingThrows(binding)

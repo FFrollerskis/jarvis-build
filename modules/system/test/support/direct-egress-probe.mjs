@@ -3,6 +3,7 @@
 //   double      to preload-installasjoner i samme prosess må gi nøyaktig ÉN hendelse per blokkert kall
 //   vendor      en leverandørvert i rutetabellen uten FakeWorld-url må likevel blokkeres (ikke feile på «Invalid URL»)
 //   one_fetch   ett blokkert fetch (til kanalbeviset: kun loggfil, eller kun IPC)
+//   unix_noroot en unix-sokkel som ligger åpent i en mappe vi eier, men preloaden har ingen `unix`-rot: ingen unix-sokler er tillatt (argv[3] = sokkelsti)
 const mode = process.argv[2] ?? "one_fetch";
 const results = {};
 
@@ -32,6 +33,27 @@ if (mode === "vendor") {
     spawn("sys-allow-other", []);
     return "spawned";
   });
+} else if (mode === "unix_noroot") {
+  const net = await import("node:net");
+  const path = process.argv[3];
+  const server = net.createServer();
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(path, resolve);
+  });
+  await attempt(
+    "unix_without_root",
+    () =>
+      new Promise((resolve, reject) => {
+        const socket = net.connect({ path });
+        socket.once("connect", () => {
+          socket.destroy();
+          resolve("connected");
+        });
+        socket.once("error", reject);
+      })
+  );
+  server.close();
 } else if (mode === "double") {
   await attempt("double", async () => (await fetch("https://double.matrix.invalid/x")).status);
 } else {

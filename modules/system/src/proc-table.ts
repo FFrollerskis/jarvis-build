@@ -60,10 +60,12 @@ export function parseProcStat(text: string): ProcEntry | undefined {
   const open = text.indexOf("(");
   const close = text.lastIndexOf(")");
   if (open < 0 || close < open) return undefined;
-  const pid = Number(text.slice(0, open).trim());
+  // Pid-feltet er kun sifre: en tom eller ikke-numerisk start (`Number("")` er 0) er en korrupt linje, ikke prosess 0.
+  const pidText = text.slice(0, open).trim();
   const rest = text.slice(close + 1).trim().split(/\s+/);
   // rest[0] = felt 3 (state), rest[1] = ppid, rest[2] = pgrp, rest[19] = felt 22 (starttime)
-  if (!Number.isInteger(pid) || rest.length < 20) return undefined;
+  if (!/^\d+$/.test(pidText) || rest.length < 20) return undefined;
+  const pid = Number(pidText);
   const state = rest[0] as string;
   const ppid = Number(rest[1]);
   const pgrp = Number(rest[2]);
@@ -179,6 +181,19 @@ export function describeRow(row: TcpRow): string {
   return `${row.family === 4 ? row.address : `[v6:${row.address}]`}:${String(row.port)} state=${row.state}`;
 }
 
+/** Parser teksten i `/proc/net/tcp` (family 4) eller `/proc/net/tcp6` (family 6): første linje er overskriften; rader med for få kolonner eller uten adresse:port hoppes over. */
+export function parseTcpTable(text: string, family: 4 | 6): TcpRow[] {
+  const rows: TcpRow[] = [];
+  for (const line of text.split("\n").slice(1)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 10) continue;
+    const [addrHex, portHex] = (cols[1] as string).split(":");
+    if (addrHex === undefined || portHex === undefined) continue;
+    rows.push({ family, address: decodeAddress(addrHex, family), port: parseInt(portHex, 16), state: (cols[3] as string).toUpperCase(), inode: cols[9] as string });
+  }
+  return rows;
+}
+
 export function tcpTable(): TcpRow[] {
   const rows: TcpRow[] = [];
   for (const [file, family] of [["/proc/net/tcp", 4], ["/proc/net/tcp6", 6]] as const) {
@@ -188,13 +203,7 @@ export function tcpTable(): TcpRow[] {
     } catch {
       continue;
     }
-    for (const line of text.split("\n").slice(1)) {
-      const cols = line.trim().split(/\s+/);
-      if (cols.length < 10) continue;
-      const [addrHex, portHex] = (cols[1] as string).split(":");
-      if (addrHex === undefined || portHex === undefined) continue;
-      rows.push({ family, address: decodeAddress(addrHex, family), port: parseInt(portHex, 16), state: (cols[3] as string).toUpperCase(), inode: cols[9] as string });
-    }
+    rows.push(...parseTcpTable(text, family));
   }
   return rows;
 }

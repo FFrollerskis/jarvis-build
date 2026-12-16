@@ -78,6 +78,7 @@ afterAll(async () => {
 
 const matches = (event: Record<string, unknown>, expected: Readonly<Record<string, string>>): boolean => Object.entries(expected).every(([key, value]) => String(event[key]) === value);
 const blockedEvents = (events: readonly Record<string, unknown>[]): Record<string, unknown>[] => events.filter((e) => e["type"] === "egress_blocked");
+const rewrittenEvents = (events: readonly Record<string, unknown>[]): Record<string, unknown>[] => events.filter((e) => e["type"] === "listen_rewritten");
 
 describe("egress-matrisen (L4): hver vektor er BLOKKERT og LOGGET, loopback slipper gjennom", () => {
   it("tabellen er ikke tom og har unike id-er", () => {
@@ -109,9 +110,12 @@ describe("egress-matrisen (L4): hver vektor er BLOKKERT og LOGGET, loopback slip
     } else if (v.kind === "connected") {
       expect(r.outcome, detail).toBe("succeeded");
       expect(blockedEvents(r.events), detail).toEqual([]);
+      // En lytting som slippes gjennom (loopback, unix-sokkel) er ikke omskrevet: ingen `listen_rewritten` for den.
+      expect(rewrittenEvents(r.events), detail).toEqual([]);
     } else if (v.kind === "passes") {
       expect(r.outcome, detail).not.toBe("blocked");
       expect(blockedEvents(r.events), detail).toEqual([]);
+      expect(rewrittenEvents(r.events), detail).toEqual([]);
     } else if (v.kind === "rewritten") {
       expect(r.outcome, detail).toBe("succeeded");
       expect(r.detail, detail).toBe("listening:127.0.0.1");

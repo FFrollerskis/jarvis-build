@@ -107,6 +107,14 @@ describe("preload: leverandørruting, selvtest, kanaler og håndtrykk", () => {
     expect(run.egress.some((e) => e["type"] === "fetch_routed")).toBe(false);
   }, 60_000);
 
+  it("uten `unix`-rot er ingen unix-sokkel tillatt, heller ikke en som ligger åpent i en mappe prosessen selv eier", async () => {
+    const logFile = join(tmp, "direct-unix-noroot.egress.jsonl");
+    const run = await runDirect({ script: "direct-egress-probe.mjs", args: ["unix_noroot", join(tmp, "noroot.sock")], imports: [{ name: "noroot", log: logFile }], ipc: false, logFile });
+    const results = JSON.parse((/PROBE_RESULT (\{.*\})/.exec(run.output) as RegExpExecArray)[1] as string) as Record<string, { ok: boolean; code?: string }>;
+    expect(results["unix_without_root"], run.output).toEqual({ ok: false, code: "ESYSEGRESS" });
+    expect(run.egress.filter((e) => e["type"] === "egress_blocked" && e["via"] === "unix")).toHaveLength(1);
+  }, 60_000);
+
   it("beviser INNE I prosessen at ALLE blokkeringer er aktive (selvtest over IPC), og at et langt intervall huskes og kan utløses", async () => {
     const p = probe("idle", "idle-probe.mjs");
     await p.start();
