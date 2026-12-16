@@ -1,8 +1,8 @@
 # WP-PGA: programindeksen (PG1), programportene og ORL (PG3) og feilkode-registeret (DX0)
 
 **Status:** BUILT_UNWIRED. Ingen kjøretidskode importerer programmodulen (testen `program-index-repo.test.ts` vokter det), ingen migrasjon, ingen nye pakker, ingen endringer under `.github/`.
-Vakten står i modus **report** (funn skrives ut, men feiler ikke bygget). Å slå på håndhevelse er én verdi (§5). HF6 §24 er **ikke adoptert** som styrende (ADR-001, Q-43): indeksen er et
-nytt, separat dokument og endrer ikke `docs/CANONICAL_SPEC.md`. Alt er `NOT VERIFIED` mot NAS og live; ingen port eller nivå står som PASS.
+Vakten står i modus **report** (funn skrives ut, men feiler ikke bygget). Å slå på håndhevelse er én verdi (§5). HF6 §24 var **ikke adoptert** som styrende da denne runbooken ble skrevet (ADR-001, Q-43): indeksen er et
+nytt, separat dokument og endrer ikke `docs/CANONICAL_SPEC.md`. **Oppdatert 2026-12-16 (WP-ADOPT1, D-523):** eieren har navngitt adopsjonen av HF1-HF6 som governing plansett (ADR-001 addendum 1, D-523), uten regelerstatning; konfliktregisteret er [PROGRAM_CONFLICTS.md](../PROGRAM_CONFLICTS.md). Adopsjonen setter ikke `guard.mode` til `enforce` (§11 punkt 1) og gjør ingenting `VERIFIED`. Alt er `NOT VERIFIED` mot NAS og live; ingen port eller nivå står som PASS.
 
 **Fiks-runde 1 (review-funn M1-M6 og L1-L8):** låsen ved registrering (§6), strengere krav til evidens (§6), live kontraktstaleness (§6), SQL-leseren i tekstrekkefølge med dynamisk DDL og kvitteringskrav (§4, §9),
 frosne minimumsregler og flertallsmønstre i manifestet (§5), feilkodenes gjentakbarhet (§7). Byggerens egne beslutningsforslag heter `PGA-D-01..` (planens `D-PROG-01..11` er et annet navnerom).
@@ -170,8 +170,8 @@ node --experimental-transform-types packages/contracts/scripts/program-index.ts 
 
 ## 11. Eierhandlinger og forslag (ikke utført her)
 
-1. Beslutte når `guard.mode` skal bli `enforce`, og legge `report` inn som CI-steg.
-2. Forslag til tillegg i `docs/remediation/ADR-001-dokumenthierarki.md` og en D-tekst: programindeksen som eget, ikke-styrende dokument inntil HF6 §24 er adoptert.
+1. Beslutte når `guard.mode` skal bli `enforce`, og legge `report` inn som CI-steg. **Oppdatert 2026-12-16 (WP-ADOPT1, D-523):** tidspunktet for `enforce` er leads å avgjøre (D-497; Q-115 pkt 1), ikke et eierspørsmål; modus er fortsatt `report`, og CI-steget er fortsatt ikke lagt inn (`.github/` er beskyttet). ADOPT1 målte 37 funn på `main` `81b36cda`, og `enforce`-kjøringen av repotesten er rød på `main` (baseline-ratchet-testen i `program-index-repo.test.ts` og feilkode-driften for `constitution_min_version_invalid` i `error-codes.test.ts`). Anbefaling: først når indeksen er ført og begge testene er grønne i `enforce`.
+2. Forslag til tillegg i `docs/remediation/ADR-001-dokumenthierarki.md` og en D-tekst: programindeksen som eget, ikke-styrende dokument inntil HF6 §24 er adoptert. **Besvart 2026-12-16 (WP-ADOPT1, D-523):** forslaget er foreldet. Eieren har navngitt adopsjonen (ADR-001 addendum 1, D-523), og de seks plansettene står som `ACTIVE` i manifestet; programindeksen er fortsatt `BUILT_UNWIRED` i `report`, og HF1-HF6-teksten ligger fortsatt utenfor repoet (Q-115 pkt 2, JARVIS-173).
 3. Forslag (ikke utført): legg `config/program/` til i selvmodifikasjonens forbudte stier, slik at selvendring ikke kan skrive til indeksen.
 4. Avklare de tre «commitment»-tabellene (§9) før den planlagte forpliktelseskomponenten bygges.
 5. Forslag (ikke utført, `.gitignore` er en delt fil): legg `config/program/.*.lock` i `.gitignore`, så en låsfil etter en drept registrering aldri kan havne i en commit.

@@ -23,10 +23,16 @@ Vent på Tobias sin eksplisitte godkjenning av fase 1 før du skriver applikasjo
    [DEPLOYMENT_STRATEGY](docs/DEPLOYMENT_STRATEGY.md)
 3. [docs/input/01_Jarvis_Masterplan_v2.1.md](docs/input/01_Jarvis_Masterplan_v2.1.md) – kildedokument (masterplan v2.1)
 
+> **Gjeldende rekkefølge** står i [ADR-001 addendum 1](docs/remediation/ADR-001-dokumenthierarki.md) (§7, D-523); listen over er foreldet og beholdes som historikk.
+
 De seks masterplanene HF1-HF6 er mottatt som input 2026-11-26 (HF6 §24 = programkonstitusjon), men ligger IKKE i repoet:
 repoet er offentlig lesbart og planene er merket «Privat», så de oppbevares utenfor repoet (v2.1 og v4.0 ligger som tekst
-i `docs/input/` fra før). De er ikke adoptert: adopsjon som governing plansett og eventuell erstatning av ADR-001-regler
-krever eierens NAVNGITTE D-beslutning (Q-86), ellers gjelder ADR-001 §2.1 uendret.
+i `docs/input/` fra før). De er adoptert som governing plansett 2026-12-16 (D-523, ADR-001 addendum 1): rangert under
+D-beslutningene og «Ufravikelige regler» 1-12, over de øvrige docs; konflikter etter HF6 §24.2 og
+[docs/PROGRAM_CONFLICTS.md](docs/PROGRAM_CONFLICTS.md) (ingen stille vinner). Regel 1-12 og ADR-001 §2.1 er UENDRET:
+den strengeste sikkerhetsregelen vinner fortsatt, også mot en plan, og erstatning av en regel krever fortsatt eierens
+NAVNGITTE D-beslutning (Q-86 pkt 2). Planenes tekst ligger fortsatt
+utenfor repoet (offentlig/privat-spørsmålet, Q-97 og Q-115 pkt 2).
 
 Beslutningslogg: [docs/DECISIONS_AND_ASSUMPTIONS.md](docs/DECISIONS_AND_ASSUMPTIONS.md) (D-xx = beslutninger, K-xx = kritikkfunn, A-xx = antakelser).
 Åpne spørsmål: [docs/OPEN_QUESTIONS.md](docs/OPEN_QUESTIONS.md) (Q-xx). Nye beslutninger logges alltid der med ID.
