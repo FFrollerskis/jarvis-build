@@ -43,13 +43,23 @@ Alle følger AUTH2a-formen: ren `validate` (uten I/O), preflight-lesing med klas
 
 **Identitet og isolasjon:** alle domenehandlingene bruker det interne credential-navnet `JARVIS_BUSINESS_INTERNAL_TOKEN` og tar `tenant_id` (og valgfri `memory_space`) som parametere; adapterne viderefører nøyaktig de samme feltene til lesingen som til mutasjonen (bevist med en annen tenant i flytestene: raden til en annen tenant er «ikke funnet» og blokkerer).
 
-## 3. Øvrige utsatte handlinger (under arbeid)
+## 3. Del 2: D-41-kapabilitet (tre nye `covered`: `vercel.upsert_env`, `github.comment_on_issue`, `drive.untrash`)
 
-Denne seksjonen fylles ut når del 2 til 4 er ferdig vurdert (se `docs/runbooks/WPAUTH2B_CLASS_C_ADAPTERS.md` i senere commits).
+| Handling | Lesing før og etter | Forventet diff | Rollback-plan | Kan ikke observeres |
+|---|---|---|---|---|
+| `vercel.upsert_env` | `vercel.list_env` (klasse A, finnes fra før) før og etter | nøkkelen finnes og dekker de ønskede målene; antall og avtrykk av ALLE andre nøkler er uendret (navn lagres ikke i bevis) | manuell (forrige verdi kan ikke leses; ingen slett-handling: DEFERRED) | **verdien** (`unobservable: value`, `coverage.complete=false`) |
+| `github.comment_on_issue` | ingen før-lesing (ingen lesehandling for ett issue); etter: NY `github.get_issue_comment` (klasse A) på returnert id | kommentaren finnes, har returnert id og tilhører riktig issue/PR | manuell med id og lenke (slett-handling: DEFERRED; sletting er destruktiv) | **teksten** (kun avtrykk i `context.body_matches_request`) |
+| `drive.untrash` | NY handling (utvidelsesverktøy): `drive.get_metadata` før og etter | `trashed` er usann; navn og foreldre uendret; ikke-slettet mål er en idempotent no-op (`not_trashed`) | `drive.trash` (ferdig kall) | - |
+
+Rollback for `drive.trash` er dermed et ferdig kall mot `drive.untrash` (var manuell i AUTH2a). Utvidelsesverktøyene (`github.get_issue_comment`, `drive.untrash`) står i `modules/tool-gateway/src/class-c-extension-tools.ts` og registreres KUN når `JARVIS_CLASS_C_PIPELINE` er `observe` eller `enforce` (se §7).
+
+## 4. Del 3: `internal_registration` og den nye statusen `internal_audited`
+
+Se `apps/api/test/wpauth2b-internal-audit-guard.test.ts`: seks handlinger står som `internal_audited` (AST-bevist revisjon i samme transaksjon); ti står igjen som `deferred` med målt årsak (kartleggingen er selv vaktet).
 
 ## 7. Flagg og utrulling
 
-`JARVIS_CLASS_C_PIPELINE=off|observe|enforce` (som i AUTH2a, §11 i [WPAUTH2A_CLASS_C.md](WPAUTH2A_CLASS_C.md)). Oppstartsloggen `class_c_pipeline` lister nå **25** adapternøkler i stedet for åtte. Utrulling: deploy som vanlig (AV), test-/sandbox-ressurser først (testrepo, testmappe, test-lead, testoppgave), `observe` i minst en uke og les `class_c` med spørringene i AUTH2a §6, deretter `enforce`. Alle eierhandlinger på NAS er `NOT VERIFIED` (ikke kjørt her). Nødutgang: fjern flagget og restart api og worker; ingen migrasjon må rulles tilbake (AUTH2b har ingen migrasjoner).
+`JARVIS_CLASS_C_PIPELINE=off|observe|enforce` (som i AUTH2a, §11 i [WPAUTH2A_CLASS_C.md](WPAUTH2A_CLASS_C.md)). Oppstartsloggen `class_c_pipeline` lister nå **28** adapternøkler i stedet for åtte. Utrulling: deploy som vanlig (AV), test-/sandbox-ressurser først (testrepo, testmappe, test-lead, testoppgave), `observe` i minst en uke og les `class_c` med spørringene i AUTH2a §6, deretter `enforce`. Alle eierhandlinger på NAS er `NOT VERIFIED` (ikke kjørt her). Nødutgang: fjern flagget og restart api og worker; ingen migrasjon må rulles tilbake (AUTH2b har ingen migrasjoner).
 
 ## 10. Tester
 
