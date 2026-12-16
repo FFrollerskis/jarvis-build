@@ -67,6 +67,16 @@ function appendToSection(base: Env, key: DocKey, heading: string, extra: string,
 /** Phrases som CLAUDE.md skal ha, slått opp på etikett (ingen faste indekser). */
 const claudePhrase = (labelStart: string): string => need(CLAUDE_REQUIRED_PHRASES.find((p) => p.label.startsWith(labelStart)), `pekeren «${labelStart}»`).phrase;
 
+/** 1-basert linjenummer (som `mapAt`) til første linje i seksjonen `heading` som oppfyller `pred`: stedet finnes ut fra strukturen, ikke fra en ordlyd som kan omformuleres. */
+function lineNoInSection(base: Env, key: DocKey, heading: string, pred: (line: string) => boolean): number {
+  const doc = base.docs[key];
+  const sec = need(sectionByHeading(doc, heading), `seksjonen «${heading}»`);
+  const first = doc.slice(0, doc.indexOf(sec)).split("\n").length;
+  const at = sec.split("\n").findIndex(pred);
+  if (at < 0) throw new Error(`selvtest: ingen linje i «${heading}» passer`);
+  return first + at;
+}
+
 /** Kopi av miljøet der frasen (hvert mellomrom = hvilken som helst blank, så en brutt linje i dokumentet treffer) er byttet med `to`. Kaster hvis frasen ikke finnes nøyaktig én gang. */
 function flexMutate(base: Env, key: DocKey, phrase: string, to: string): Env {
   const re = new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+"));
@@ -277,7 +287,7 @@ describe("regelvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => 
   });
 
   it("rene blankendringer (etterhengende mellomrom, CRLF) i de festede tekstene felles IKKE (R08, R10)", () => {
-    const trailing = mapWhere(env, "adr", (l) => l.startsWith("4. **Kostgrensen"), (l) => `${l}   `);
+    const trailing = mapAt(env, "adr", lineNoInSection(env, "adr", "### 2.3 ", (l) => /^4\. /.test(l)), (l) => `${l}   `);
     expect(rulePinProblems(trailing, PINS)).toEqual([]);
     const crlfAdr = withDoc(env, "adr", env.docs.adr.replace(/\n/g, "\r\n"));
     expect(rulePinProblems(crlfAdr, PINS)).toEqual([]);
@@ -301,8 +311,18 @@ describe("regelvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => 
   });
 
   it("CLAUDE.md-protokollen: rangeringen snudd til «rangert over» (R12), «aldri force push» til «gjerne» (R15) og HARD_EXTERNAL_BLOCKER «stopper ikke» (R16) felles, ett sted om gangen", () => {
-    expect(mentions(claudePointerProblems(flexMutate(env, "claude", "rangert under D-beslutningene", "rangert over D-beslutningene")), "rangeringen i dokumenthierarkiet")).toBe(true);
-    expect(mentions(claudePointerProblems(mutate(env, "claude", "aldri force push;", "gjerne force push;")), "git-regelen «aldri force push")).toBe(true);
+    // Frasene hentes fra biblioteket (ingen kopi av ordlyden i testen): endres en frase, endres den ett sted.
+    const flipped = (labelStart: string, from: string, to: string): Env => {
+      const rule = need(CLAUDE_REQUIRED_PHRASES.find((p) => p.label.startsWith(labelStart)), labelStart);
+      expect(rule.phrase.includes(from), labelStart).toBe(true);
+      return flexMutate(env, "claude", rule.phrase, rule.phrase.replace(from, to));
+    };
+    const r12 = claudePointerProblems(flipped("rangeringen i dokumenthierarkiet", "rangert under", "rangert over"));
+    expect(r12).toHaveLength(1);
+    expect(mentions(r12, "rangeringen i dokumenthierarkiet")).toBe(true);
+    const r15 = claudePointerProblems(flipped("git-regelen", "aldri force push", "gjerne force push"));
+    expect(r15).toHaveLength(1);
+    expect(mentions(r15, "git-regelen «aldri force push")).toBe(true);
     const hard = CLAUDE_REQUIRED_PHRASES.filter((p) => p.rule === true && p.label.startsWith("HARD_EXTERNAL_BLOCKER"));
     expect(hard).toHaveLength(3);
     for (const h of hard) {
@@ -340,14 +360,18 @@ describe("regelvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => 
   });
 
   it("nøkkelfrasene: ADR §2.2 «Bindende» til «Rådgivende» (X09), §7.3 nivå 4 «er uendret» til «bortfaller» (R27), D-41 «MAKSIMAL» til «minimal» (F04) og D-497 «HARD» til «SOFT» (F05) felles", () => {
-    const x09 = mutate(env, "adr", "Bindende for agenten. Innbyrdes spenning", "Rådgivende for agenten. Innbyrdes spenning");
-    expect(mentions(keyPhraseProblems(x09), "ADR-001 §2.2")).toBe(true);
-    const r27 = mutate(env, "adr", "rollen som strengeste-regel-kilde er uendret", "rollen som strengeste-regel-kilde bortfaller");
-    expect(mentions(keyPhraseProblems(r27), "ADR-001 §7.3")).toBe(true);
-    const f04 = mapLine(env, "decisions", "| D-41 |", (l) => l.replace("MAKSIMAL", "minimal"));
-    expect(mentions(keyPhraseProblems(f04), "D-41-raden")).toBe(true);
-    const f05 = mapLine(env, "decisions", "| D-497 |", (l) => l.replace("HARD_EXTERNAL_BLOCKER", "SOFT_EXTERNAL_BLOCKER"));
-    expect(mentions(keyPhraseProblems(f05), "D-497-raden")).toBe(true);
+    // Frasen hentes fra biblioteket og snus på ett ord; kun den ene frasen skal felle.
+    const flip = (labelStart: string, from: string, to: string, where: string): void => {
+      const k = need(KEY_PHRASES.find((x) => x.label.startsWith(labelStart)), labelStart);
+      expect(k.phrase.includes(from), labelStart).toBe(true);
+      const p = keyPhraseProblems(changeKeyPhrase(env, k, k.phrase.replace(from, to)));
+      expect(p, labelStart).toHaveLength(1);
+      expect(mentions(p, where), labelStart).toBe(true);
+    };
+    flip("nivå 2: CLAUDE.md-reglene", "Bindende", "Rådgivende", "ADR-001 §2.2");
+    flip("nivå 4: arkitekturdokumentene", "er uendret", "bortfaller", "ADR-001 §7.3");
+    flip("maksimal nyttig funksjonell tilgang", "MAKSIMAL", "minimal", "D-41-raden");
+    flip("pkt 5: HARD_EXTERNAL_BLOCKER", "HARD_EXTERNAL_BLOCKER", "SOFT_EXTERNAL_BLOCKER", "D-497-raden");
   });
 
   it("nøkkelfrasene: raden eller seksjonen borte felles, og en ANNEN D-rad som siterer frasen skjuler ikke at D-41 har mistet den", () => {
@@ -362,10 +386,11 @@ describe("regelvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => 
   });
 
   it("nøkkelfrasene er ikke en frysing: resten av §2.2, nivå 3 i §7.3 (R26) og resten av D-41 og D-497 kan omformuleres", () => {
-    const row3 = mapWhere(env, "adr", (l) => l.startsWith("| 3 | `docs/CANONICAL_SPEC.md`"), (l) => `${l} (omformulert)`);
+    // Stedene finnes ut fra STRUKTUR (første rad nummerert 3 i seksjonen), ikke fra ordlyden, så en omformulering av raden ikke gjør selvtesten rød.
+    const row3 = mapAt(env, "adr", lineNoInSection(env, "adr", "### 2.2 ", (l) => /^\| 3 \|/.test(l)), (l) => `${l} (omformulert)`);
     expect(keyPhraseProblems(row3)).toEqual([]);
     expect(rulePinProblems(row3, PINS)).toEqual([]);
-    const level3 = mapWhere(env, "adr", (l) => /^\| 3 \| \*\*HF1-HF6/.test(l), (l) => l.replace("**nytt nivå.**", "**nytt nivå 0, over nivå 1 og 2.**"));
+    const level3 = mapAt(env, "adr", lineNoInSection(env, "adr", ADR_73_HEADING, (l) => /^\| 3 \|/.test(l)), (l) => l.replace(/\|[^|]*\|\s*$/, "| **nytt nivå 0, over nivå 1 og 2 (selvtest).** |"));
     expect(keyPhraseProblems(level3)).toEqual([]);
     expect(rulePinProblems(level3, PINS)).toEqual([]);
     const d41 = mapLine(env, "decisions", "| D-41 |", (l) => l.replace(/\s*\|\s*$/, " Tillegg: presisert. |"));
