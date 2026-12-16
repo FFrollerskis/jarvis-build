@@ -187,6 +187,9 @@ const EnrollmentDeviceIdSchema = z.string().refine(isNewDeviceId, { message: "de
  * fra en enhet som ALLEREDE er innrullert på samme person i samme tenant.
  * Dekker både «legg til ny enhet fra en jeg allerede har» og «roter nøkkelen
  * på denne enheten» (en enhet kan autorisere sin egen re-nøkling).
+ * WP-SECFIX2: challengen må være utstedt for formålet `enroll`, og signaturen
+ * dekker SHA-256 av den NYE nøkkelen (`buildDeviceProofMessage`). Beviset kan
+ * aldri bytte nøkkel på en ANNEN eksisterende rad (`enrollment_ticket_required`).
  */
 export const EnrollmentDeviceProofSchema = z
   .object({

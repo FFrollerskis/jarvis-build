@@ -124,7 +124,7 @@ beforeAll(async () => {
   // `kind = 'desktop-agent'` dekker local-agent-kontrakten (masterplan del 2).
   await devices.registerDeviceTrusted(seedIdentity,{ device_id: "phone-tobias", kind: "mobile", public_key_pem: pem(phoneKeys) });
   await devices.registerDeviceTrusted(seedIdentity,{ device_id: "watch-tobias", kind: "watch", public_key_pem: pem(watchKeys) });
-  await devices.registerDeviceTrusted(seedIdentity,{ device_id: "mac-tobias", kind: "desktop-agent", public_key_pem: pem(macKeys) });
+  await devices.registerDeviceTrusted(seedIdentity,{ device_id: "mac-owner", kind: "desktop-agent", public_key_pem: pem(macKeys) });
 }, 240_000);
 
 afterAll(async () => {
@@ -175,13 +175,13 @@ describe("ChannelSessionAuthority: samme betrodde autoritet som D-123, generalis
     // enhet, og autoriseres via `ChannelSessionAuthority` med
     // `channel = "desktop"`. Ingen egen server-side primitiv kreves utover
     // dette - se D-64-vurderingen i sluttrapporten.
-    const challenge = devices.issueChallenge("mac-tobias", "session");
+    const challenge = devices.issueChallenge("mac-owner", "session");
     const signature = signDeviceProof(macKeys.privateKey, { purpose: "session", challenge });
 
     const result = await authority.authorize("desktop", {
       person_id: "person-tobias",
       tenant_id: "tenant-a",
-      device_id: "mac-tobias",
+      device_id: "mac-owner",
       memory_space: "personal",
       device_proof: { challenge, signature }
     });
@@ -189,12 +189,12 @@ describe("ChannelSessionAuthority: samme betrodde autoritet som D-123, generalis
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.identity.channel).toBe("desktop");
-    expect(result.identity.device_id).toBe("mac-tobias");
+    expect(result.identity.device_id).toBe("mac-owner");
     expect(result.identity.auth_strength).toBe("signed");
     expect(result.session.session_id).toMatch(/^sess-/);
 
     // Enheten som faktisk ble bevist er registrert som 'desktop-agent'.
-    const row = await adminPool.query("SELECT kind FROM devices WHERE device_id = 'mac-tobias'");
+    const row = await adminPool.query("SELECT kind FROM devices WHERE device_id = 'mac-owner'");
     expect((row.rows[0] as { kind: string }).kind).toBe("desktop-agent");
   });
 

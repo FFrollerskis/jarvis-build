@@ -66,9 +66,9 @@ export interface ChannelSessionAuthorityDeps extends DeviceAuthorityDeps {
 
 /** Nøyaktig de to feltene `DeviceService`s eksisterende challenge-/respons-flyt bruker. */
 export interface ChannelDeviceProof {
-  /** Engangs-nonce utstedt av serveren via `DeviceService.issueChallenge()`. */
+  /** Engangs-nonce utstedt av serveren via `DeviceService.issueChallenge(deviceId, "session")`. */
   challenge: string;
-  /** Base64-signatur over nonce-en, laget med enhetens private nøkkel. */
+  /** Base64-signatur over den domeneskilte meldingen for formålet `session` (ikke den rå nonce-en), laget med enhetens private nøkkel. */
   signature: string;
 }
 

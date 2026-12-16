@@ -31,7 +31,7 @@ function approval(
   const { parameters = { door: "front" }, ...rest } = overrides;
   return signApproval(key, {
     tool_id: "ha", action: "unlock_front_door", tenant_id: identity.tenant_id, person_id: identity.person_id,
-    approver_person_id: identity.person_id, nonce: `nonce-${randomUUID()}`, approving_device_id: "watch-tobias",
+    approver_person_id: identity.person_id, nonce: `nonce-${randomUUID()}`, approving_device_id: "watch-owner",
     parameters, ...rest
   });
 }
@@ -70,7 +70,7 @@ afterAll(async () => {
 describe("Enhetsidentitet: registrering + DB-basert godkjenningsverifisering", () => {
   it("registrert Watch-nøkkel verifiserer klasse D via PgDeviceRegistry; uregistrert enhet DENY", async () => {
     await devices.registerDeviceTrusted(identity, {
-      device_id: "watch-tobias", kind: "watch",
+      device_id: "watch-owner", kind: "watch",
       public_key_pem: watchKeys.publicKey.export({ type: "spki", format: "pem" }).toString()
     });
     const registry = new PgDeviceRegistry(appPool, "tenant-a");
@@ -94,24 +94,24 @@ describe("Enhetsidentitet: registrering + DB-basert godkjenningsverifisering", (
 
   it("enhetsnøkler er tenant-isolerte (RLS): tenant-b ser ikke tenant-a sin Watch", async () => {
     const registryB = new PgDeviceRegistry(appPool, "tenant-b");
-    expect(await registryB.approverFor("watch-tobias", "tenant-b")).toBeUndefined();
-    expect(await registryB.approverFor("watch-tobias", "tenant-a")).toBeDefined();
+    expect(await registryB.approverFor("watch-owner", "tenant-b")).toBeUndefined();
+    expect(await registryB.approverFor("watch-owner", "tenant-a")).toBeDefined();
   });
 
   it("challenge-respons: gyldig signatur bevises; replay og feil nøkkel avvises", async () => {
     const binding = { purpose: "session" } as const;
-    const challenge = devices.issueChallenge("watch-tobias", "session");
+    const challenge = devices.issueChallenge("watch-owner", "session");
     const signature = signDeviceProof(watchKeys.privateKey, { purpose: "session", challenge });
     // D-131b: `verifyChallenge()` returnerer nå fingerprinten av nøkkelen som
     // FAKTISK verifiserte (ikke lenger en bar boolean) - se device-service.ts.
-    const proven = await devices.verifyChallenge("tenant-a", "watch-tobias", challenge, signature, binding);
+    const proven = await devices.verifyChallenge("tenant-a", "watch-owner", challenge, signature, binding);
     expect(proven).not.toBeNull();
     expect(proven).toMatch(/^[0-9a-f]{64}$/);
     // engangs: samme challenge igjen => null
-    expect(await devices.verifyChallenge("tenant-a", "watch-tobias", challenge, signature, binding)).toBeNull();
-    const challenge2 = devices.issueChallenge("watch-tobias", "session");
+    expect(await devices.verifyChallenge("tenant-a", "watch-owner", challenge, signature, binding)).toBeNull();
+    const challenge2 = devices.issueChallenge("watch-owner", "session");
     const badSig = signDeviceProof(rogueKeys.privateKey, { purpose: "session", challenge: challenge2 });
-    expect(await devices.verifyChallenge("tenant-a", "watch-tobias", challenge2, badSig, binding)).toBeNull();
+    expect(await devices.verifyChallenge("tenant-a", "watch-owner", challenge2, badSig, binding)).toBeNull();
   });
 });
 
@@ -119,14 +119,14 @@ describe("Kanalkontinuitet + push-adapter", () => {
   it("mobil-kanalen gjenopptar samme sesjon som web", async () => {
     const sessions = new SessionService(appPool);
     const web = await sessions.resumeOrCreate({ tenant_id: "tenant-a", person_id: "person-tobias", device_id: "dev-pc" }, "web");
-    const mobile = await sessions.resumeOrCreate({ tenant_id: "tenant-a", person_id: "person-tobias", device_id: "watch-tobias" }, "mobile");
+    const mobile = await sessions.resumeOrCreate({ tenant_id: "tenant-a", person_id: "person-tobias", device_id: "watch-owner" }, "mobile");
     expect(mobile.session_id).toBe(web.session_id);
     expect(mobile.resumed).toBe(true);
   });
 
   it("push-adapter: fake leverer; APNs-skall feiler ærlig som uverifisert", async () => {
     const push = new FakePushAdapter();
-    await push.send("watch-tobias", "Jobb ferdig", "task-123 fullført");
+    await push.send("watch-owner", "Jobb ferdig", "task-123 fullført");
     expect(push.sent).toHaveLength(1);
     const { ApnsPushAdapter } = await import("@jarvis/core");
     await expect(new ApnsPushAdapter().send()).rejects.toThrow("apns_unverified");

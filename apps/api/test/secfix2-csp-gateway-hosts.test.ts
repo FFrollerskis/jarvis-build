@@ -16,13 +16,13 @@ import { hostnameFromHostHeader, normalizeGatewayHostname, parseVoiceGatewayHost
  */
 describe("hostnameFromHostHeader: kun et strengt gyldig vertsnavn slipper inn", () => {
   it.each([
-    ["10.0.0.11:3010", "10.0.0.11"],
+    ["192.0.2.11:3010", "192.0.2.11"],
     ["localhost:3010", "localhost"],
     ["LOCALHOST", "localhost"],
     ["pc.sf2.example", "pc.sf2.example"],
     ["pc.sf2.example:443", "pc.sf2.example"],
     ["[::1]:3010", "[::1]"],
-    ["[fd7a:115c:a1e0::1]", "[fd7a:115c:a1e0::1]"]
+    ["[2001:db8::1]", "[2001:db8::1]"]
   ])("%s -> %s", (header, expected) => {
     expect(hostnameFromHostHeader(header)).toBe(expected);
   });
@@ -88,7 +88,7 @@ describe("parseVoiceGatewayHosts: eksakte verter, aldri jokertegn", () => {
 
   it("normalizeGatewayHostname godtar kun DNS-navn, IPv4 og IPv6-literal", () => {
     expect(normalizeGatewayHostname(" Nas.Example ")).toBe("nas.example");
-    expect(normalizeGatewayHostname("10.0.0.11")).toBe("10.0.0.11");
+    expect(normalizeGatewayHostname("192.0.2.11")).toBe("192.0.2.11");
     expect(normalizeGatewayHostname("*")).toBeNull();
     expect(normalizeGatewayHostname("a:b")).toBeNull();
   });
@@ -96,12 +96,12 @@ describe("parseVoiceGatewayHosts: eksakte verter, aldri jokertegn", () => {
 
 describe("voiceGatewayConnectSources", () => {
   it("sidens egen vert på 3020 (ws og wss), uten port fra Host-headeren", () => {
-    expect(voiceGatewayConnectSources("10.0.0.11:3010")).toEqual(["ws://10.0.0.11:3020", "wss://10.0.0.11:3020"]);
+    expect(voiceGatewayConnectSources("192.0.2.11:3010")).toEqual(["ws://192.0.2.11:3020", "wss://192.0.2.11:3020"]);
   });
 
   it("konfigurerte verter kommer i tillegg, uten duplikater, og en ugyldig Host-header åpner ingenting", () => {
-    expect(voiceGatewayConnectSources("10.0.0.11:3010", ["voice.example:3020", "10.0.0.11:3020"])).toEqual([
-      "ws://10.0.0.11:3020", "wss://10.0.0.11:3020", "ws://voice.example:3020", "wss://voice.example:3020"
+    expect(voiceGatewayConnectSources("192.0.2.11:3010", ["voice.example:3020", "192.0.2.11:3020"])).toEqual([
+      "ws://192.0.2.11:3020", "wss://192.0.2.11:3020", "ws://voice.example:3020", "wss://voice.example:3020"
     ]);
     expect(voiceGatewayConnectSources("evil;x", [])).toEqual([]);
     expect(voiceGatewayConnectSources(undefined, ["voice.example"])).toEqual(["ws://voice.example:3020", "wss://voice.example:3020"]);
@@ -118,8 +118,8 @@ describe("staticPageHeaders: connect-src bærer kun eksakte kilder", () => {
   });
 
   it("aldri et jokertegn i hele policyen, uansett hvilke (gyldige) kilder som gis", () => {
-    const csp = staticPageHeaders("N", voiceGatewayConnectSources("10.0.0.11:3010", ["voice.example:4020"]))["content-security-policy"] as string;
-    expect(csp).toContain("connect-src 'self' ws://10.0.0.11:3020 wss://10.0.0.11:3020 ws://voice.example:4020 wss://voice.example:4020;");
+    const csp = staticPageHeaders("N", voiceGatewayConnectSources("192.0.2.11:3010", ["voice.example:4020"]))["content-security-policy"] as string;
+    expect(csp).toContain("connect-src 'self' ws://192.0.2.11:3020 wss://192.0.2.11:3020 ws://voice.example:4020 wss://voice.example:4020;");
     expect(csp).not.toMatch(/\*/);
   });
 
@@ -157,9 +157,9 @@ describe("ekte server: CSP følger Host-headeren og eierens konfigurerte verter"
   });
 
   it.each(["/voice", "/dashboard", "/chat", "/control", "/"])("%s: sidens egen vert + den konfigurerte verten, og ingenting annet", async (path) => {
-    const res = await get(path, "10.0.0.11:3010");
+    const res = await get(path, "192.0.2.11:3010");
     expect(res.status).toBe(200);
-    expect(res.csp).toContain("connect-src 'self' ws://10.0.0.11:3020 wss://10.0.0.11:3020 ws://voice.other.example:3020 wss://voice.other.example:3020;");
+    expect(res.csp).toContain("connect-src 'self' ws://192.0.2.11:3020 wss://192.0.2.11:3020 ws://voice.other.example:3020 wss://voice.other.example:3020;");
     expect(res.csp).not.toMatch(/\*/);
   });
 
@@ -171,7 +171,7 @@ describe("ekte server: CSP følger Host-headeren og eierens konfigurerte verter"
 
   it("de delte skriptene er satt inn med nonce, i riktig rekkefølge, og stedfortrederen er borte (voice, dashboard, chat, control)", async () => {
     for (const path of ["/voice", "/dashboard", "/chat", "/control"]) {
-      const res = await get(path, "10.0.0.11:3010");
+      const res = await get(path, "192.0.2.11:3010");
       const nonce = /script-src 'nonce-([^']+)'/.exec(res.csp)?.[1] as string;
       expect(res.body, path).not.toContain("<!--JARVIS_DEVICE_KEY_SCRIPT-->");
       expect(res.body, path).not.toMatch(/<script>/);
@@ -187,7 +187,7 @@ describe("ekte server: CSP følger Host-headeren og eierens konfigurerte verter"
   });
 
   it("skallet (command.html) har ikke nøkkelskriptene: det leser aldri nøkkelen", async () => {
-    const res = await get("/", "10.0.0.11:3010");
+    const res = await get("/", "192.0.2.11:3010");
     expect(res.body).not.toContain("JarvisDeviceKey");
     expect(res.body).not.toContain("JarvisDeviceProof");
   });

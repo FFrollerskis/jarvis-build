@@ -11,7 +11,8 @@ import type { DeviceService } from "./device-service.ts";
  * rekkefølgen Q-32 selv pekte ut, og alt den «vet» er hva de svarer:
  *
  *   1. `DeviceService.verifyChallenge()` - ekte proof-of-possession
- *      (Ed25519-signatur over en engangs-nonce mot den REGISTRERTE
+ *      (Ed25519-signatur over den domeneskilte meldingen for formålet
+ *      `voice_session` med en engangs-nonce, mot den REGISTRERTE
  *      `devices.public_key_pem`). Primitiven fantes allerede (fase 8), men var
  *      kun brukt til klasse-D-godkjenninger. D-68 sin lærdom ordrett: en
  *      eksisterende, legitim primitiv brukt UTENFOR sin tillitsgrense er
