@@ -134,6 +134,8 @@ export class FakeDrive {
   trashOnMove = false;
   /** Filer får aldri revisjons-ID (Google-egne dokumenttyper). */
   noRevisions = false;
+  /** `files.create` svarer OK, men oppretter en vanlig fil i stedet for en mappe (en leverandør som ikke oppfyller kallet; WP-AUTH2b). */
+  ignoreFolderType = false;
 
   constructor() {
     this.put({ id: FAKE_DRIVE_ROOT_ID, name: "Min disk", mimeType: "application/vnd.google-apps.folder", parents: [] });
@@ -213,6 +215,15 @@ export class FakeDrive {
       const meta = JSON.parse(metaJson) as { name?: string; mimeType?: string; parents?: string[] };
       const file = this.put({ id: `new-${this.seq += 1}`, name: meta.name ?? "uten navn", mimeType: meta.mimeType ?? "text/plain", parents: (meta.parents ?? [FAKE_DRIVE_ROOT_ID]).map((p) => this.canonical(p)) });
       return json(200, { id: file.id, name: file.name, mimeType: file.mimeType, headRevisionId: file.headRevisionId });
+    }
+    if (url.pathname === "/drive/v3/files" && method === "POST") {
+      // WP-AUTH2b: `drive.create_folder` (metadata-only `files.create` with a JSON body; no upload).
+      const meta = (init.body !== undefined && init.body !== null && init.body !== "" ? JSON.parse(String(init.body)) : {}) as { name?: string; mimeType?: string; parents?: string[] };
+      const file = this.put({
+        id: `new-${this.seq += 1}`, name: meta.name ?? "uten navn", mimeType: this.ignoreFolderType ? "text/plain" : meta.mimeType ?? "application/vnd.google-apps.folder",
+        parents: (meta.parents ?? [FAKE_DRIVE_ROOT_ID]).map((p) => this.canonical(p))
+      });
+      return json(200, { id: file.id, name: file.name, mimeType: file.mimeType, parents: file.parents });
     }
     return json(404, { error: `fake_drive_unhandled ${method} ${url.pathname}` });
   }
