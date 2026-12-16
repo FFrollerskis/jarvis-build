@@ -101,6 +101,16 @@ export function mutate(env: Env, key: DocKey, from: string, to: string): Env {
   return { ...env, docs: { ...env.docs, [key]: text.slice(0, first) + to + text.slice(first + from.length) } };
 }
 
+/** Selvtest-hjelper: kopi av miljøet der den ENE linjen som begynner med `prefix` er endret av `fn`. Kaster hvis ikke nøyaktig én linje begynner med prefikset. */
+export function mapLine(env: Env, key: DocKey, prefix: string, fn: (line: string) => string): Env {
+  const lines = env.docs[key].split("\n");
+  const hits = lines.map((l, i) => ({ l, i })).filter((x) => x.l.startsWith(prefix));
+  if (hits.length !== 1) throw new Error(`selvtest: ${hits.length} linjer begynner med «${prefix.slice(0, 40)}» i ${PATHS[key]} (skal være nøyaktig én)`);
+  const out = lines.slice();
+  out[hits[0]!.i] = fn(hits[0]!.l);
+  return { ...env, docs: { ...env.docs, [key]: out.join("\n") } };
+}
+
 /** Kopi av miljøet der hele dokumentet er byttet (selvtester som bygger dokumentet programmatisk). */
 export function withDoc(env: Env, key: DocKey, text: string): Env {
   return { ...env, docs: { ...env.docs, [key]: text } };
