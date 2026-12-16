@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { RetrievalGuard } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { MemorySpace } from "@jarvis/contracts";
 import type { VisionEmbeddingService } from "./embeddings.ts";
@@ -53,6 +54,8 @@ export interface LastSeenOptions {
   inventory?: VisionInventoryService;
   now?: () => Date;
   halfLifeHours?: number;
+  /** WP-MC8b: utelatt = standardvakten (konsoll + revisjonsrad) på samme pool. */
+  guard?: RetrievalGuard;
 }
 
 function toSighting(row: Record<string, unknown>, match: "exact" | "semantic", similarity: number | null): LastSeenSighting {
@@ -74,11 +77,13 @@ function toSighting(row: Record<string, unknown>, match: "exact" | "semantic", s
 export class VisionLastSeenService {
   private readonly now: () => Date;
   private readonly halfLifeHours: number;
+  private readonly guard: RetrievalGuard;
 
   constructor(
     private readonly pool: pg.Pool,
     private readonly options: LastSeenOptions = {}
   ) {
+    this.guard = options.guard ?? RetrievalGuard.forPool(pool);
     this.now = options.now ?? (() => new Date());
     this.halfLifeHours = options.halfLifeHours ?? options.inventory?.halfLifeHours ?? DEFAULT_INVENTORY_HALF_LIFE_HOURS;
   }
@@ -86,14 +91,16 @@ export class VisionLastSeenService {
   private async exactSightings(tenantId: string, memorySpace: MemorySpace, personId: string, label: string, limit: number): Promise<LastSeenSighting[]> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(
-        `SELECT o.observation_id, o.object_label, o.room_id, r.name AS room_name, o.observed_at, o.confidence, (o.snapshot_ref IS NOT NULL) AS has_snapshot, o.source_type, o.source_instance_id
+        `SELECT o.observation_id, o.tenant_id, o.memory_space_id, o.person_id, o.object_label, o.room_id, r.name AS room_name, o.observed_at, o.confidence, (o.snapshot_ref IS NOT NULL) AS has_snapshot, o.source_type, o.source_instance_id
            FROM vision_event_observations o
            LEFT JOIN vision_rooms r ON r.tenant_id = o.tenant_id AND r.memory_space_id = o.memory_space_id AND r.person_id = o.person_id AND r.room_id = o.room_id
           WHERE o.tenant_id = $1 AND o.person_id = $2 AND o.event_type = 'object_detected' AND o.object_label = $3
           ORDER BY o.observed_at DESC, o.recorded_at DESC LIMIT $4`,
         [tenantId, personId, label, limit]
       );
-      return (rows as Array<Record<string, unknown>>).map((row) => toSighting(row, "exact", null));
+      // WP-MC8b (DA2): kun rader som tilhører forespurt tenant/rom/person går videre (rommet håndheves ellers bare av RLS).
+      const own = this.guard.admit(rows as Array<Record<string, unknown>>, { entry: "vision:VisionLastSeenService.whereLastSeen", tenantId, spaces: [memorySpace], person: personId });
+      return own.map((row) => toSighting(row, "exact", null));
     });
   }
 
