@@ -1,0 +1,256 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  ISOLATION_SQL_PATH,
+  IsolationConfigError,
+  MAX_REPORTED_VIOLATIONS,
+  REPORT_MARKER,
+  buildIsolationPreamble,
+  isJarvisDatabase,
+  loadIsolationClasses,
+  parseIsolationReport,
+  runPostRestoreIsolation
+} from "../lib/post-restore-isolation.mjs";
+import { cleanupTempDirs, fakeScratchRunner, tempDir } from "./helpers.mjs";
+
+/**
+ * WP-MC8b DA6: isolasjonsbeviset etter restore, uten Postgres. Her bevises limet (klassifiseringen, forhåndsinnstillingene, tolkingen av rapporten, fail-closed ved alt som
+ * ikke er en lesbar OK-rapport) og at SQL-skriptet ikke KAN skrive. Selve katalog- og atferdssjekkene mot en ekte gjenopprettet database (positiv + mutanter + hele flyten
+ * sikkerhetskopi -> restore -> bevis) ligger i apps/api/test/mc8b-restore-flow.test.ts.
+ */
+afterAll(() => cleanupTempDirs());
+
+/** En falsk psql som svarer med en fast tekst (stdout) og exit-kode, uansett hva som mates inn. */
+function cannedRunner(stdout, exit = 0) {
+  return {
+    mode: "direct",
+    endpoint: "127.0.0.1:1",
+    command: () => ({
+      file: process.execPath,
+      args: ["-e", "process.stdin.resume(); process.stdin.on('end', () => { process.stdout.write(process.env.CANNED); process.exit(Number(process.env.EXIT)); });"],
+      env: { ...process.env, CANNED: stdout, EXIT: String(exit) }
+    })
+  };
+}
+const report = (over = {}) => ({ version: 1, runtime_role: "jarvis_app", classes: "manifest", roles_checked: ["jarvis_app"], tables_present: 216, violations_total: 0, by_rule: {}, violations: [], counts: { probes: 12, foreign_rows_hidden: 3 }, ...over });
+const countByRule = (violations) => violations.reduce((acc, v) => ({ ...acc, [v.rule]: (acc[v.rule] ?? 0) + 1 }), {});
+const line = (r) => `JARVIS_RESTORE_ISOLATION_REPORT ${JSON.stringify(r)}\n`;
+const withViolations = (violations, extra = {}) => report({ violations, violations_total: violations.length, by_rule: countByRule(violations), ...extra });
+
+describe("klassifiseringen (MC8a-manifest + annotasjoner)", () => {
+  it("dekker alle klassene, har ingen tabell med to klasser og tar med alle 27 baseline-unntakene", () => {
+    const cfg = loadIsolationClasses();
+    expect(cfg.classes.USER_OWNED).toEqual(["people"]);
+    expect(cfg.classes.GLOBAL).toEqual(["capabilities", "schema_migrations"]);
+    expect(cfg.classes.ORG_OWNED.length).toBeGreaterThanOrEqual(173);
+    expect(cfg.classes.ORG_OWNED).toContain("tenants");
+    expect(cfg.classes.PLATFORM).toContain("scheduler_state");
+    const all = Object.values(cfg.classes).flat();
+    expect(new Set(all).size).toBe(all.length);
+    expect(cfg.tables).toBe(all.length);
+    expect(cfg.exceptions.size).toBe(27);
+    expect(cfg.exceptions.has("tenant_fk_missing|audit_events|")).toBe(true);
+    expect(cfg.exceptions.has("policy_true|people|people_via_membership:check")).toBe(true);
+    expect(cfg.parentAllowlist).toEqual([]);
+  });
+
+  it("nyere tabeller klassifiseres av `-- jarvis-class:` (ikke bare av manifestet)", () => {
+    const cfg = loadIsolationClasses();
+    expect(cfg.classes.ORG_OWNED).toContain("business_units"); // 160_org_profile_membership_v2.sql
+    expect(cfg.classes.ORG_OWNED).toContain("device_posture_evidence"); // 163_device_trust.sql
+  });
+
+  it("mangler manifestet, migrasjonsmappen eller klassen - eller har en tabell to klasser: IsolationConfigError (feil lukket)", () => {
+    const dir = tempDir("mc8b-iso-");
+    const migrations = join(dir, "migrations");
+    mkdirSync(migrations);
+    const manifest = (classes) => JSON.stringify({ classes: { ORG_OWNED: [], USER_OWNED: [], PLATFORM: [], GLOBAL: [], ...classes }, exceptions: [] });
+    writeFileSync(join(dir, "ok.json"), manifest({ ORG_OWNED: ["a"] }));
+    writeFileSync(join(migrations, "001_x.sql"), "CREATE TABLE b (tenant_id text);\n-- jarvis-class: b ORG_OWNED\n");
+    expect(loadIsolationClasses({ manifestPath: join(dir, "ok.json"), migrationsDir: migrations }).classes.ORG_OWNED).toEqual(["a", "b"]);
+
+    expect(() => loadIsolationClasses({ manifestPath: join(dir, "finnes-ikke.json"), migrationsDir: migrations })).toThrow(IsolationConfigError);
+    writeFileSync(join(dir, "kaputt.json"), "{ not json");
+    expect(() => loadIsolationClasses({ manifestPath: join(dir, "kaputt.json"), migrationsDir: migrations })).toThrow(IsolationConfigError);
+    writeFileSync(join(dir, "noclass.json"), JSON.stringify({ classes: { ORG_OWNED: [] } }));
+    expect(() => loadIsolationClasses({ manifestPath: join(dir, "noclass.json"), migrationsDir: migrations })).toThrow(IsolationConfigError);
+    expect(() => loadIsolationClasses({ manifestPath: join(dir, "ok.json"), migrationsDir: join(dir, "finnes-ikke") })).toThrow(IsolationConfigError);
+    const empty = join(dir, "tom");
+    mkdirSync(empty);
+    expect(() => loadIsolationClasses({ manifestPath: join(dir, "ok.json"), migrationsDir: empty })).toThrow(IsolationConfigError);
+
+    writeFileSync(join(migrations, "002_y.sql"), "-- jarvis-class: a PLATFORM\n"); // a er ORG_OWNED i manifestet
+    expect(() => loadIsolationClasses({ manifestPath: join(dir, "ok.json"), migrationsDir: migrations })).toThrow(/to klasser/);
+  });
+
+  it("et ugyldig tabellnavn i klassifiseringen når aldri SQL-et (kun `[a-z_][a-z0-9_]*`)", () => {
+    const base = { ORG_OWNED: [], USER_OWNED: [], PLATFORM: [], GLOBAL: [] };
+    for (const evil of ["x'; DROP TABLE tenants; --", "Tenants", "a b", "", "a.b", "x".repeat(70)]) {
+      expect(() => buildIsolationPreamble({ classes: { ...base, ORG_OWNED: [evil] } }), evil).toThrow(IsolationConfigError);
+    }
+    expect(() => buildIsolationPreamble({ classes: base, runtimeRole: "jarvis_app'; --" })).toThrow(IsolationConfigError);
+    expect(() => buildIsolationPreamble({ classes: base, parentAllowlist: ["pg_x'"] })).toThrow(IsolationConfigError);
+    const ok = buildIsolationPreamble({ classes: { ...base, ORG_OWNED: ["a", "b"], GLOBAL: ["g"] }, runtimeRole: "jarvis_app", parentAllowlist: ["r"] });
+    expect(ok).toContain("SET jarvis_restore.org_owned = 'a,b';");
+    expect(ok).toContain("SET jarvis_restore.global = 'g';");
+    expect(ok).toContain("SET jarvis_restore.parent_allowlist = 'r';");
+    expect(ok).toContain("SET jarvis_restore.runtime_role = 'jarvis_app';");
+  });
+});
+
+describe("SQL-skriptet kan ikke skrive", () => {
+  const sql = readFileSync(ISOLATION_SQL_PATH, "utf8");
+  const code = sql.split("\n").filter((l) => !/^\s*--/.test(l)).join("\n"); // uten fullinjekommentarer
+
+  it("ligger i én transaksjon som alltid rulles tilbake (aldri COMMIT)", () => {
+    expect(code).toMatch(/^\s*BEGIN;/);
+    expect(code.trimEnd()).toMatch(/ROLLBACK;$/);
+    const noOnCommit = code.replace(/ON COMMIT DROP/g, ""); // `ON COMMIT DROP` på temp-tabellene er ikke en commit
+    expect(noOnCommit).not.toMatch(/\bCOMMIT\b/i); // verken på toppnivå eller inni DO-blokken (ville avsluttet transaksjonen)
+    expect(noOnCommit.replace(/DO \$iso\$[\s\S]*?\$iso\$;/, "")).not.toMatch(/(^|;)\s*END\s*;/i); // `END;` på toppnivå er en commit; inni DO-blokken avslutter det en PL/pgSQL-blokk
+    expect(code).not.toMatch(/\bSAVEPOINT\b|\bPREPARE\s+TRANSACTION\b|\bSET\s+SESSION\b|\bRESET\s+ALL\b/i);
+  });
+
+  it("endrer kun egne temp-tabeller: INSERT kun i iso_*, ingen UPDATE/DELETE/TRUNCATE/DROP/ALTER/GRANT/REVOKE, CREATE kun TEMP TABLE", () => {
+    for (const m of code.matchAll(/\bINSERT\s+INTO\s+([A-Za-z0-9_.]+)/gi)) expect(m[1], `INSERT INTO ${m[1]}`).toMatch(/^iso_/);
+    for (const m of code.matchAll(/\bCREATE\s+(\w+(?:\s+\w+)?)/gi)) expect(m[1].toUpperCase(), `CREATE ${m[1]}`).toMatch(/^TEMP TABLE/);
+    const bare = code.replace(/ON COMMIT DROP/g, "").replace(/'(?:[^']|'')*'/g, "''"); // uten strenger (`'DELETE'` er en tekst, ikke en setning)
+    for (const verb of ["UPDATE", "DELETE", "TRUNCATE", "DROP", "ALTER", "GRANT", "REVOKE", "COPY", "VACUUM", "REINDEX", "COMMENT"]) {
+      expect(bare, verb).not.toMatch(new RegExp(`(^|[;\\s(])${verb}\\s`, "m"));
+    }
+    // dynamisk SQL (EXECUTE) er kun SELECT og `SET LOCAL ROLE`
+    const dynamic = [...code.matchAll(/EXECUTE\s+(?:format\()?\s*'([^']*)'/gi)];
+    expect(dynamic.length).toBeGreaterThanOrEqual(5);
+    for (const m of dynamic) expect(m[1], m[1]).toMatch(/^(SELECT\b|SET LOCAL ROLE %I)/);
+  });
+
+  it("alle regelnavn som skriptet bruker finnes i MC8a-linten, eller er den ene MC8b-regelen (en skrivefeil kunne aldri matchet et baseline-unntak)", () => {
+    const rules = new Set([...code.matchAll(/(?:SELECT|VALUES)\s+'([a-z_]+)'\s*,/g)].map((m) => m[1]).concat([...code.matchAll(/'rule',\s*'([a-z_]+)'/g)].map((m) => m[1])));
+    expect(rules.size).toBeGreaterThanOrEqual(18);
+    const mc8b = new Set(["cross_tenant_read"]);
+    const lint = readFileSync(join(fileURLToPath(new URL(".", import.meta.url)), "..", "..", "..", "modules", "core", "src", "testing", "schema-classes", "rules.ts"), "utf8");
+    for (const rule of rules) {
+      if (mc8b.has(rule)) continue;
+      expect(lint, `regel ${rule} finnes ikke i MC8a-linten`).toContain(`R("${rule}",`);
+    }
+  });
+});
+
+describe("tolkingen av rapporten (fail-closed)", () => {
+  it("nøyaktig én rapportlinje med riktig form gir et objekt; alt annet gir null", () => {
+    expect(parseIsolationReport(line(report()))).toMatchObject({ version: 1 });
+    expect(parseIsolationReport(`støy før\n${line(report())}støy etter\n`)).toMatchObject({ version: 1 });
+    expect(parseIsolationReport("")).toBeNull();
+    expect(parseIsolationReport("bare støy\n")).toBeNull();
+    expect(parseIsolationReport(line(report()) + line(report()))).toBeNull(); // to rapporter: tvetydig
+    expect(parseIsolationReport(`${REPORT_MARKER}{ikke json}\n`)).toBeNull();
+    expect(parseIsolationReport(line({ ...report(), version: 2 }))).toBeNull();
+    expect(parseIsolationReport(line({ ...report(), violations: "ingen" }))).toBeNull();
+    expect(parseIsolationReport(line({ ...report(), counts: null }))).toBeNull();
+    expect(parseIsolationReport(line({ ...report(), violations_total: "0" }))).toBeNull();
+    expect(parseIsolationReport(line({ ...report(), violations: [{ rule: 3, detail: "" }], violations_total: 1, by_rule: { x: 1 } }))).toBeNull();
+    expect(parseIsolationReport(line({ ...report(), by_rule: undefined }))).toBeNull(); // uten telling per regel
+    expect(parseIsolationReport(line({ ...report(), violations_total: 2, by_rule: { a: 1 } }))).toBeNull(); // tellingene henger ikke sammen
+    expect(parseIsolationReport(line({ ...report(), violations_total: 1, by_rule: { a: -1, b: 2 } }))).toBeNull();
+    expect(parseIsolationReport(line({ ...report(), violations_total: 1, by_rule: { a: 1.5 } }))).toBeNull();
+  });
+});
+
+describe("runPostRestoreIsolation", () => {
+  it("en psql som ikke svarer med en rapport er ALDRI ok (stille suksess er umulig)", async () => {
+    const scratch = fakeScratchRunner(); // `psql -f -` ender med exit 0 og TOM stdout
+    const res = await runPostRestoreIsolation(scratch.runner, "restore_verify_jarvis_20261201t000000z");
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/ingen lesbar rapport/);
+    const [call] = scratch.calls();
+    expect(call.tool).toBe("psql");
+    expect(call.database).toBe("restore_verify_jarvis_20261201t000000z");
+    // preamble + hele skriptet ble mates inn på stdin
+    expect(call.stdin).toContain("SET jarvis_restore.org_owned = '");
+    expect(call.stdin).toContain("SET jarvis_restore.runtime_role = 'jarvis_app';");
+    expect(call.stdin).toContain("CREATE TEMP TABLE iso_v");
+    expect(call.stdin.trimEnd()).toMatch(/ROLLBACK;$/);
+  });
+
+  it("psql som feiler (exit ≠ 0), ugyldig rapport og et oppsett som ikke kan leses gir ok: false med forklaring", async () => {
+    const failing = fakeScratchRunner({ fail: true });
+    expect(await runPostRestoreIsolation(failing.runner, "d")).toMatchObject({ ok: false, error: expect.stringMatching(/isolasjonsskriptet feilet/) });
+    expect(await runPostRestoreIsolation(cannedRunner("ERROR: x\n", 3), "d")).toMatchObject({ ok: false, error: expect.stringMatching(/isolasjonsskriptet feilet/) });
+    expect(await runPostRestoreIsolation(cannedRunner(`${REPORT_MARKER}{}\n`), "d")).toMatchObject({ ok: false, error: expect.stringMatching(/ingen lesbar rapport/) });
+    expect(await runPostRestoreIsolation(cannedRunner(line(report())), "d", { load: { manifestPath: "/finnes/ikke.json" } })).toMatchObject({ ok: false, error: expect.stringMatching(/kunne ikke settes opp/) });
+    expect(await runPostRestoreIsolation(cannedRunner(line(report())), "d", { sqlPath: "/finnes/ikke.sql" })).toMatchObject({ ok: false, error: expect.stringMatching(/kunne ikke settes opp/) });
+  });
+
+  it("en ren rapport er ok og bærer tellerne videre (uten radinnhold)", async () => {
+    const res = await runPostRestoreIsolation(cannedRunner(line(report({ roles_checked: ["jarvis_app", "jarvis_x_app"] }))), "d");
+    expect(res).toMatchObject({ ok: true, violations: [], violations_total: 0, known_exceptions: 0, runtime_role: "jarvis_app", roles_checked: ["jarvis_app", "jarvis_x_app"], tables_present: 216 });
+    expect(res.counts).toEqual({ probes: 12, foreign_rows_hidden: 3 });
+  });
+
+  it("baseline-unntakene fra manifestet er kjente og fører ikke til brudd - men kun EKSAKT (regel, tabell, detalj)", async () => {
+    const known = [
+      { rule: "tenant_fk_missing", table: "audit_events", detail: "" },
+      { rule: "policy_true", table: "people", detail: "people_via_membership:check" },
+      { rule: "platform_app_access", table: "scheduler_state", detail: "SELECT,INSERT,UPDATE" }
+    ];
+    const ok = await runPostRestoreIsolation(cannedRunner(line(withViolations(known))), "d");
+    expect(ok).toMatchObject({ ok: true, known_exceptions: 3, violations: [], violations_total: 0 });
+    for (const near of [
+      { rule: "policy_true", table: "people", detail: "people_via_membership:using" }, // samme tabell og regel, annen side av policyen
+      { rule: "tenant_fk_missing", table: "memory_items", detail: "" }, // samme regel, annen tabell
+      { rule: "platform_app_access", table: "scheduler_state", detail: "SELECT,INSERT,UPDATE,DELETE" } // bredere tilgang enn unntaket
+    ]) {
+      const res = await runPostRestoreIsolation(cannedRunner(line(withViolations([...known, near]))), "d");
+      expect(res, JSON.stringify(near)).toMatchObject({ ok: false, known_exceptions: 3, violations_total: 1, violations: [near] });
+    }
+  });
+
+  it("et ukjent brudd gir ok: false, vises med regel/tabell/detalj og er renset for tegn utenfor ASCII og for lange tekster", async () => {
+    const res = await runPostRestoreIsolation(
+      cannedRunner(line(withViolations([{ rule: "cross_tenant_read", table: "audit_events", detail: `jarvis_app:real_1=3\u0007\n${"x".repeat(500)}` }]))),
+      "d"
+    );
+    expect(res.ok).toBe(false);
+    expect(res.violations).toHaveLength(1);
+    expect(res.violations[0]).toMatchObject({ rule: "cross_tenant_read", table: "audit_events" });
+    expect(res.violations[0].detail.length).toBeLessThanOrEqual(120);
+    expect(res.violations[0].detail).toMatch(/^jarvis_app:real_1=3\?\?x+$/);
+  });
+
+  it("en kuttet liste (skriptet viser kun de første per regel) kan ikke skjule ukjente brudd: funn som ikke er listet regnes som ukjente", async () => {
+    const cut = await runPostRestoreIsolation(cannedRunner(line(report({ violations: [], violations_total: 7, by_rule: { rls_not_forced: 7 } }))), "d");
+    expect(cut).toMatchObject({ ok: false, violations_total: 7, by_rule: { rls_not_forced: 7 }, violations: [] });
+    // 3 av 8 listet, og de 3 er kjente unntak: de 5 som ikke er listet er likevel ukjente
+    const known = [{ rule: "platform_app_access", table: "scheduler_state", detail: "SELECT,INSERT,UPDATE" }];
+    const partial = await runPostRestoreIsolation(cannedRunner(line(report({ violations: known, violations_total: 6, by_rule: { platform_app_access: 6 } }))), "d");
+    expect(partial).toMatchObject({ ok: false, violations_total: 5, known_exceptions: 1, by_rule: { platform_app_access: 5 } });
+  });
+
+  it("rapporten viser et utvalg (maks 5 per regel, maks 50), og en flom av én regel skjuler aldri en annen regel", async () => {
+    const flood = Array.from({ length: 60 }, (_, i) => ({ rule: "owner_is_runtime", table: `t${String(i).padStart(2, "0")}`, detail: "jarvis_x_app" }));
+    const single = { rule: "runtime_role_unsafe", table: null, detail: "parent:postgres:SUPERUSER" };
+    const res = await runPostRestoreIsolation(cannedRunner(line(withViolations([...flood, single]))), "d");
+    expect(res).toMatchObject({ ok: false, violations_total: 61, by_rule: { owner_is_runtime: 60, runtime_role_unsafe: 1 } });
+    expect(res.violations.filter((v) => v.rule === "owner_is_runtime")).toHaveLength(5);
+    expect(res.violations).toContainEqual(single);
+    // mange regler: utvalget har et tak
+    const rules = Array.from({ length: 14 }, (_, r) => Array.from({ length: 6 }, (_, i) => ({ rule: `regel_${String(r).padStart(2, "0")}`, table: `t${i}`, detail: "" }))).flat();
+    const wide = await runPostRestoreIsolation(cannedRunner(line(withViolations(rules))), "d");
+    expect(wide).toMatchObject({ ok: false, violations_total: 84 });
+    expect(Object.keys(wide.by_rule)).toHaveLength(14);
+    expect(wide.violations).toHaveLength(MAX_REPORTED_VIOLATIONS);
+  });
+});
+
+describe("hvilken database som får beviset", () => {
+  it("kun Jarvis-databasen: manifestet må forvente både schema_migrations og tenants (avgjøres av manifestet, ikke av det gjenopprettede)", () => {
+    const entry = (...tables) => ({ tables: tables.map((table) => ({ table, rows: 1 })) });
+    expect(isJarvisDatabase(entry("public.schema_migrations", "public.tenants", "public.people"))).toBe(true);
+    expect(isJarvisDatabase(entry("public.tenants"))).toBe(false); // slik en fake-manifest ser ut
+    expect(isJarvisDatabase(entry("public.schema_migrations"))).toBe(false);
+    expect(isJarvisDatabase(entry())).toBe(false);
+    expect(isJarvisDatabase(undefined)).toBe(false);
+  });
+});

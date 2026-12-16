@@ -1,0 +1,294 @@
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import EmbeddedPostgres from "embedded-postgres";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
+import { withTenantTransaction, writeAudit } from "@jarvis/core";
+import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { DeterministicEntityExtractor, KnowledgeEntityIndexer, KnowledgeSyncService, type KnowledgeListResult, type KnowledgeRecord, type KnowledgeSource } from "@jarvis/knowledge";
+import { LocalHashEmbedding, MemoryWriter, RuleBasedExtractor, type SourceRef } from "@jarvis/memory";
+import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
+import { runBackup } from "../../../ops/backup/lib/backup.mjs";
+import { loadIsolationClasses, runPostRestoreIsolation, type IsolationResult } from "../../../ops/backup/lib/post-restore-isolation.mjs";
+import { makeRunner, type PgRunner } from "../../../ops/backup/lib/runner.mjs";
+import { runRestoreVerify, type RestoreVerifyReport } from "../../../ops/backup/lib/restore-verify.mjs";
+import { seedTenant, startVisionDb, type VisionDb } from "../../../modules/vision/test/support/harness.ts";
+
+/**
+ * WP-MC8b DA6: FLYT 2 - sikkerhetskopi -> restore i en ANNEN Postgres-klynge -> isolasjonsbevis, med ekte tjenester og ekte verktøy (pg_dump/pg_restore/age/psql), ikke fakes.
+ *
+ *  1. To org (A og B) får data gjennom EKTE tjenester (MemoryWriter, KnowledgeSyncService, writeAudit) i en migrert kilde-klynge (+ en andre, ikke-Jarvis database i samme klynge).
+ *  2. `runBackup` lager et ekte, age-kryptert sett (globals + én dump per database + manifest med radtall). `runRestoreVerify` gjenoppretter det i en TOM, separat klynge og sammenligner
+ *     tabeller og radtall - og kjører så isolasjonsbeviset (`post-restore-isolation.sql`) som runtime-rollen mot den gjenopprettede databasen.
+ *  3. Beviset er ikke tomt: antallet skjulte rader stemmer med en UAVHENGIG telling som superuser, og samme dom/tellere gis på kilden og på den gjenopprettede databasen.
+ *  4. MUTANTER: hvert av ~17 brudd (RLS av/ikke tvunget, BYPASSRLS på gruppe- og innloggingsrolle, `USING (true)`, bred policy, droppet policy, TRUNCATE, eier = runtime, visning, forelder med superuser,
+ *     NULL-bar tenant_id, droppet FK, ukjent tabell, skrivbar GLOBAL, PLATFORM-tilgang utover unntaket, USER_OWNED-lekkasje, RLS av på person_tenants) gjøres på den gjenopprettede databasen og MÅ gi
+ *     `ok: false` med riktig regel; tilbakestilling gir ren dom igjen.
+ *  5. Ende-til-ende: et brudd i KILDEN (BYPASSRLS på appens gruppe-rolle) følger med sikkerhetskopien og stoppes av `runRestoreVerify` selv (`ok: false`, `stage: "isolation"`), selv om restoren stemmer med manifestet.
+ *
+ * Ikke bevist her (NOT VERIFIED): kjøring på NAS med Docker-runner (`mode: docker/container`), restore av et ekte produksjonssett, og at roller/passord på den ekte scratch-serveren er slik som her.
+ */
+const A = "mc8b-r-a";
+const B = "mc8b-r-b";
+const LOGIN = "jarvis_mc8bsrc_app"; // innloggingsrollen startVisionDb lager for prefikset `mc8bsrc` (medlem av jarvis_app)
+const SPACES: MemorySpace[] = ["personal", "business"];
+const TRUSTED: SourceRef = { kind: "manual", ref: "seed", trust: "internal" };
+const embedding = new LocalHashEmbedding();
+const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
+/** Baseline-unntakene fra MC8a-manifestet som skriptet kan produsere (alle unntatt `tenant_index_missing`, som er ytelse og ikke sjekkes etter restore). */
+const KNOWN = [...loadIsolationClasses().exceptions].filter((k) => !k.startsWith("tenant_index_missing|")).length;
+
+let work = "";
+let src: VisionDb;
+let srcRunner: PgRunner;
+let scratch: { port: number; stop: () => Promise<void> };
+let scratchRunner: PgRunner;
+let scratchPool: pg.Pool; // superuser mot den gjenopprettede databasen (kun for mutantene og den uavhengige tellingen)
+let identityFile = "";
+let recipient = "";
+let setDir = "";
+let report1: RestoreVerifyReport;
+let scratchDb = "";
+
+const identity = (tenant: string, space: MemorySpace): IdentityContext => ({ person_id: `${tenant}-owner`, tenant_id: tenant, memory_space_id: space, session_id: `sess-${tenant}`, device_id: `dev-${tenant}`, channel: "web", auth_strength: "active" });
+const cand = (space: MemorySpace, subject: string, content: string) => ({ space, type: "semantic" as const, subject, content, confidence: 0.9 });
+const knowledgeSource = (instance: string, content: string): KnowledgeSource => ({
+  source_type: "filesystem",
+  source_instance_id: instance,
+  list: async (): Promise<KnowledgeListResult> => ({
+    skipped: [],
+    records: [
+      { source_type: "filesystem", source_instance_id: instance, external_id: "doc1", canonical_uri: `test://${instance}/doc1`, title: "doc1", content, content_type: "text/plain", content_hash: sha(content), modified_at: null, metadata: {} } satisfies KnowledgeRecord
+    ]
+  })
+});
+
+async function seedOrg(tenant: string): Promise<void> {
+  const ids = await seedTenant(src, tenant);
+  const writer = new MemoryWriter(src.app, embedding, new RuleBasedExtractor(), new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch() }));
+  for (const space of SPACES) await writer.apply(identity(tenant, space), TRUSTED, cand(space, `${tenant}.${space}`, `Faktum i ${space}-rommet hos ${tenant}: kolibri77 ${tenant}.`));
+  await new KnowledgeSyncService(src.app, embedding).sync(identity(tenant, "personal"), "personal", knowledgeSource(`fs:${tenant}`, `Kontrakt for ${tenant} med kolibri77.`), {
+    entity_indexer: new KnowledgeEntityIndexer({ extractor: new DeterministicEntityExtractor({ repos: [] }), known_cache_ms: 0 })
+  });
+  await withTenantTransaction(src.app, tenant, (client) => writeAudit(client, { tenant_id: tenant, person_id: ids.owner }, { type: "mc8b_restore_seed", decision: "ALLOW", reason: `seed ${tenant}`, payload: { n: 1 } }));
+  await src.admin.query("INSERT INTO devices (device_id, tenant_id, person_id, kind) VALUES ($1, $2, $3, 'pc')", [`dev-${tenant}`, tenant, ids.owner]);
+  await src.admin.query("INSERT INTO sessions (session_id, tenant_id, person_id, last_channel, last_device_id, status) VALUES ($1, $2, $3, 'web', $4, 'active')", [`sess-${tenant}`, tenant, ids.owner, `dev-${tenant}`]);
+  await src.admin.query("INSERT INTO messages (message_id, tenant_id, session_id, role, content) VALUES ($1, $2, $3, 'user', $4)", [`msg-${tenant}`, tenant, `sess-${tenant}`, `melding fra ${tenant}`]);
+}
+
+function isolationOf(report: RestoreVerifyReport, database: string): IsolationResult {
+  const entry = report.databases.find((d) => d.database === database);
+  if (entry === undefined) throw new Error(`rapporten har ingen database ${database}`);
+  if ("skipped" in entry.isolation) throw new Error(`isolasjonsbeviset ble hoppet over for ${database}`);
+  return entry.isolation;
+}
+
+/** ALLE reglene med ukjente funn (`by_rule` teller alle; `violations` er bare et utvalg). */
+const rulesOf = (res: IsolationResult): string[] => Object.keys(res.by_rule ?? {}).sort();
+const exec = async (statements: string[]): Promise<void> => {
+  for (const sql of statements) await scratchPool.query(sql);
+};
+
+beforeAll(async () => {
+  work = await mkdtemp(join(tmpdir(), "mc8b-restore-flow-"));
+  src = await startVisionDb("mc8bsrc");
+  await seedOrg(A);
+  await seedOrg(B);
+  // en andre database i samme klynge som IKKE er Jarvis-databasen (slik infisical/langfuse er i det ekte settet)
+  await src.admin.query("CREATE DATABASE mc8b_other");
+  const other = new pg.Client({ host: "127.0.0.1", port: src.port, database: "mc8b_other", user: "postgres", password: "pw" });
+  await other.connect();
+  await other.query("CREATE TABLE notes (id int PRIMARY KEY, body text)");
+  await other.query("INSERT INTO notes VALUES (1, 'a'), (2, 'b')");
+  await other.end();
+
+  identityFile = join(work, "identity.txt");
+  execFileSync("age-keygen", ["-o", identityFile], { stdio: ["ignore", "ignore", "ignore"] });
+  recipient = execFileSync("age-keygen", ["-y", identityFile], { encoding: "utf8" }).trim();
+
+  const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-mc8bscratch-"));
+  scratch = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port, persistent: false })); // TOM klynge: ingen migrasjoner, ingen egne databaser
+  srcRunner = makeRunner({ mode: "direct", host: "127.0.0.1", port: src.port, user: "postgres", password: "pw" });
+  scratchRunner = makeRunner({ mode: "direct", host: "127.0.0.1", port: scratch.port, user: "postgres", password: "pw" });
+
+  const made = await runBackup({ runner: srcRunner, databases: ["jarvis_test", "mc8b_other"], outDir: join(work, "sets"), recipient, now: new Date("2026-12-16T10:00:00Z") });
+  setDir = made.setDir;
+  report1 = await runRestoreVerify({ setDir, identityFile, scratchRunner, keepScratch: true, now: new Date("2026-12-16T10:05:00Z") });
+  scratchDb = "restore_verify_jarvis_test_20261216t100500z";
+  scratchPool = new pg.Pool({ host: "127.0.0.1", port: scratch.port, database: scratchDb, user: "postgres", password: "pw", max: 2 });
+  scratchPool.on("error", () => undefined);
+}, 420_000);
+
+afterAll(async () => {
+  await scratchPool?.end().catch(() => undefined);
+  await scratch?.stop().catch(() => undefined);
+  await src?.stop().catch(() => undefined);
+}, 60_000);
+
+describe("FLYT 2: sikkerhetskopi -> restore i en annen klynge -> isolasjonsbevis", () => {
+  it("restoren stemmer med manifestet og isolasjonsbeviset går grønt for Jarvis-databasen (den andre databasen får ikke beviset)", () => {
+    expect(report1.error).toBeUndefined();
+    expect(report1).toMatchObject({ ok: true, stage: "complete" });
+    expect(report1.databases.map((d) => [d.database, d.ok])).toEqual([["jarvis_test", true], ["mc8b_other", true]]);
+    const iso = isolationOf(report1, "jarvis_test");
+    expect(iso, JSON.stringify(iso.violations)).toMatchObject({ ok: true, violations: [], violations_total: 0, runtime_role: "jarvis_app" });
+    expect(iso.known_exceptions).toBe(KNOWN); // 7 PLATFORM-tilganger + people WITH CHECK + audit_events uten FK + wallester tenant_id: nøyaktig manifestets baseline-unntak (minus tenant_index_missing = ytelse)
+    expect(iso.roles_checked).toEqual(["jarvis_app", LOGIN]); // innloggingsrollen kom med globals.sql i settet, med medlemskap
+    expect(iso.tables_present).toBeGreaterThanOrEqual(216);
+    expect(report1.databases[1]?.isolation).toMatchObject({ skipped: true });
+    expect(report1.databases[0]?.total_rows_expected).toBeGreaterThan(30);
+  });
+
+  it("beviset er ikke tomt: de skjulte radene stemmer med en uavhengig telling som superuser, og runtime-rollene så sine egne rader", async () => {
+    const iso = isolationOf(report1, "jarvis_test");
+    const c = iso.counts as Record<string, number>;
+    expect(c).toMatchObject({ contexts: 4, real_tenants_used: 2, roles_probed: 2, unreadable_probes: 0 });
+    expect(c["org_tables_probed"]).toBeGreaterThanOrEqual(170);
+    expect(c["probes"]).toBe((c["org_tables_probed"] as number) * 4 * 2 + (c["user_tables_probed"] as number) * 4 * 2);
+    // fasit: for hver ORG_OWNED-tabell i den gjenopprettede databasen, rader totalt og per tenant, uten RLS (superuser)
+    const present = new Set(((await scratchPool.query("SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'tenant_id'")).rows as Array<{ table_name: string }>).map((r) => r.table_name));
+    const orgTables = loadIsolationClasses().classes.ORG_OWNED.filter((t) => present.has(t));
+    expect(orgTables.length).toBe(c["org_tables_probed"]);
+    let total = 0;
+    let ownA = 0;
+    let ownB = 0;
+    for (const table of orgTables) {
+      const r = (await scratchPool.query(`SELECT count(*)::int AS n, count(*) FILTER (WHERE tenant_id = $1)::int AS a, count(*) FILTER (WHERE tenant_id = $2)::int AS b FROM public."${table}"`, [A, B])).rows[0] as { n: number; a: number; b: number };
+      total += r.n;
+      ownA += r.a;
+      ownB += r.b;
+    }
+    expect(total).toBeGreaterThan(20);
+    expect(ownA).toBeGreaterThan(5);
+    expect(ownB).toBeGreaterThan(5);
+    expect(c["rows_in_probed_tables"]).toBe(total);
+    // som tenant A skjules alle rader som ikke er A sine, som tenant B alle som ikke er B sine; summert over de to rollene som ble prøvd. Må stemme NØYAKTIG med en telling uten RLS.
+    expect(((await scratchPool.query("SELECT tenant_id FROM tenants ORDER BY tenant_id")).rows as Array<{ tenant_id: string }>).map((r) => r.tenant_id)).toEqual([A, B]);
+    expect(c["foreign_rows_hidden"]).toBe((total - ownA + (total - ownB)) * 2);
+    expect(c["own_rows_visible"]).toBeGreaterThan(0);
+    expect(c["own_rows_visible"]).toBeLessThanOrEqual((ownA + ownB) * 2);
+  });
+
+  it("kilden og den gjenopprettede databasen gir samme dom og samme tellere (restoren bevarte alt som er relevant for isolasjon)", async () => {
+    const onSource = await runPostRestoreIsolation(srcRunner, "jarvis_test");
+    const restored = isolationOf(report1, "jarvis_test");
+    expect(onSource).toMatchObject({ ok: true, violations_total: 0, known_exceptions: KNOWN });
+    expect(restored.roles_checked).toEqual(onSource.roles_checked);
+    expect(restored.tables_present).toBe(onSource.tables_present);
+    expect(restored.counts).toEqual(onSource.counts);
+  });
+});
+
+describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false med riktig regel, og tilbakestilling gir ren dom", () => {
+  interface Mutant {
+    name: string;
+    apply: string[];
+    revert: string[];
+    rules: string[];
+    /** `true` = regelsettet skal være NØYAKTIG dette; ellers må det inneholde disse. */
+    exact?: boolean;
+    detail?: Array<{ rule: string; table: string | null; detail: RegExp }>;
+  }
+  const mutants: Mutant[] = [
+    { name: "FORCE ROW LEVEL SECURITY fjernet", apply: ["ALTER TABLE cost_events NO FORCE ROW LEVEL SECURITY"], revert: ["ALTER TABLE cost_events FORCE ROW LEVEL SECURITY"], rules: ["rls_not_forced"], exact: true, detail: [{ rule: "rls_not_forced", table: "cost_events", detail: /^enabled,not-forced$/ }] },
+    { name: "RLS slått av på audit_events", apply: ["ALTER TABLE audit_events DISABLE ROW LEVEL SECURITY"], revert: ["ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY", "ALTER TABLE audit_events FORCE ROW LEVEL SECURITY"], rules: ["cross_tenant_read", "rls_not_forced"], exact: true, detail: [{ rule: "cross_tenant_read", table: "audit_events", detail: /^jarvis_app:real_1=\d+ real_2=\d+ unknown_tenant=\d+ empty_context=\d+$/ }] },
+    { name: "BYPASSRLS på innloggingsrollen", apply: [`ALTER ROLE ${LOGIN} BYPASSRLS`], revert: [`ALTER ROLE ${LOGIN} NOBYPASSRLS`], rules: ["cross_tenant_read", "runtime_role_unsafe"], exact: true, detail: [{ rule: "runtime_role_unsafe", table: null, detail: new RegExp(`^${LOGIN}:BYPASSRLS$`) }] },
+    { name: "BYPASSRLS på appens gruppe-rolle", apply: ["ALTER ROLE jarvis_app BYPASSRLS"], revert: ["ALTER ROLE jarvis_app NOBYPASSRLS"], rules: ["cross_tenant_read", "runtime_role_unsafe"], exact: true, detail: [{ rule: "runtime_role_unsafe", table: null, detail: /^jarvis_app:BYPASSRLS$/ }] },
+    { name: "policy USING (true) på audit_events", apply: ["CREATE POLICY mc8b_leak ON audit_events FOR SELECT USING (true)"], revert: ["DROP POLICY mc8b_leak ON audit_events"], rules: ["cross_tenant_read", "policy_scope", "policy_true"], exact: true, detail: [{ rule: "policy_true", table: "audit_events", detail: /^mc8b_leak:using$/ }] },
+    { name: "bred policy (tenant OR true)", apply: ["CREATE POLICY mc8b_wide ON audit_events FOR SELECT USING (tenant_id = current_setting('jarvis.tenant_id', true) OR true)"], revert: ["DROP POLICY mc8b_wide ON audit_events"], rules: ["cross_tenant_read", "policy_scope"], exact: true },
+    {
+      name: "tenant-policyen droppet",
+      apply: ["DROP POLICY audit_events_tenant_isolation ON audit_events"],
+      revert: ["CREATE POLICY audit_events_tenant_isolation ON audit_events FOR ALL USING (tenant_id = current_setting('jarvis.tenant_id', true)) WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true))"],
+      rules: ["policy_coverage_missing"],
+      exact: true,
+      detail: [{ rule: "policy_coverage_missing", table: "audit_events", detail: /^SELECT,INSERT,UPDATE,DELETE$/ }]
+    },
+    { name: "TRUNCATE gitt til runtime-rollen", apply: ["GRANT TRUNCATE ON audit_events TO jarvis_app"], revert: ["REVOKE TRUNCATE ON audit_events FROM jarvis_app"], rules: ["app_dangerous_privilege"], exact: true, detail: [{ rule: "app_dangerous_privilege", table: "audit_events", detail: /^TRUNCATE$/ }] },
+    { name: "tabellen eies av innloggingsrollen", apply: [`ALTER TABLE cost_events OWNER TO ${LOGIN}`], revert: ["ALTER TABLE cost_events OWNER TO postgres"], rules: ["app_dangerous_privilege", "owner_is_runtime"], exact: true, detail: [{ rule: "owner_is_runtime", table: "cost_events", detail: new RegExp(`^${LOGIN}$`) }] },
+    { name: "visning i public (omgår RLS med eierens rettigheter)", apply: ["CREATE VIEW public.mc8b_leaky AS SELECT * FROM audit_events"], revert: ["DROP VIEW public.mc8b_leaky"], rules: ["unmanaged_relation"], exact: true, detail: [{ rule: "unmanaged_relation", table: "mc8b_leaky", detail: /^public\.mc8b_leaky:v$/ }] },
+    { name: "innloggingsrollen er medlem av superuser-rollen", apply: [`GRANT postgres TO ${LOGIN}`], revert: [`REVOKE postgres FROM ${LOGIN}`], rules: ["runtime_parent_not_allowlisted", "runtime_role_unsafe"], detail: [{ rule: "runtime_role_unsafe", table: null, detail: /^parent:postgres:SUPERUSER/ }] },
+    { name: "tenant_id gjort NULL-bar", apply: ["ALTER TABLE cost_events ALTER COLUMN tenant_id DROP NOT NULL"], revert: ["ALTER TABLE cost_events ALTER COLUMN tenant_id SET NOT NULL"], rules: ["tenant_id_nullable"], exact: true, detail: [{ rule: "tenant_id_nullable", table: "cost_events", detail: /^$/ }] },
+    { name: "en ukjent tabell uten klasse (kunne holdt tenant-data)", apply: ["CREATE TABLE public.mc8b_stray (tenant_id text, body text)"], revert: ["DROP TABLE public.mc8b_stray"], rules: ["unclassified_table"], exact: true, detail: [{ rule: "unclassified_table", table: "mc8b_stray", detail: /^$/ }] },
+    { name: "GLOBAL-tabell skrivbar for appen", apply: ["GRANT UPDATE ON capabilities TO jarvis_app"], revert: ["REVOKE UPDATE ON capabilities FROM jarvis_app"], rules: ["global_app_write"], exact: true, detail: [{ rule: "global_app_write", table: "capabilities", detail: /^UPDATE$/ }] },
+    {
+      name: "PLATFORM-tilgang utover det baseline-unntaket dekker (eksakt detalj)",
+      apply: ["GRANT DELETE ON scheduler_state TO jarvis_app"],
+      revert: ["REVOKE DELETE ON scheduler_state FROM jarvis_app"],
+      rules: ["platform_app_access"],
+      exact: true,
+      detail: [{ rule: "platform_app_access", table: "scheduler_state", detail: /^SELECT,INSERT,UPDATE,DELETE$/ }]
+    },
+    { name: "USER_OWNED people lekker (ny USING (true))", apply: ["CREATE POLICY mc8b_people_leak ON people FOR SELECT USING (true)"], revert: ["DROP POLICY mc8b_people_leak ON people"], rules: ["cross_tenant_read", "policy_true"], exact: true, detail: [{ rule: "cross_tenant_read", table: "people", detail: /^jarvis_app:real_1=\d+/ }] },
+    { name: "RLS slått av på person_tenants", apply: ["ALTER TABLE person_tenants DISABLE ROW LEVEL SECURITY"], revert: ["ALTER TABLE person_tenants ENABLE ROW LEVEL SECURITY", "ALTER TABLE person_tenants FORCE ROW LEVEL SECURITY"], rules: ["cross_tenant_read", "rls_not_forced"], exact: true }
+  ];
+
+  it("utgangspunktet er rent (ingen ukjente brudd før mutantene)", async () => {
+    const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+    expect(res, JSON.stringify(res.violations)).toMatchObject({ ok: true, violations_total: 0 });
+  });
+
+  it.each(mutants.map((m) => [m.name, m] as const))("%s", async (_name, m) => {
+    await exec(m.apply);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok, JSON.stringify(res.violations?.slice(0, 5))).toBe(false);
+      const rules = rulesOf(res);
+      if (m.exact === true) expect(rules).toEqual([...m.rules].sort());
+      else for (const r of m.rules) expect(rules).toContain(r);
+      for (const d of m.detail ?? []) {
+        const hit = (res.violations ?? []).find((v) => v.rule === d.rule && v.table === d.table);
+        expect(hit, `${d.rule} på ${d.table}`).toBeDefined();
+        expect(hit?.detail).toMatch(d.detail);
+      }
+    } finally {
+      await exec(m.revert);
+    }
+  });
+
+  it("en droppet tenant-FK gir tenant_fk_missing (FK-navnene leses og gjenopprettes uendret)", async () => {
+    const fks = (await scratchPool.query(`SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'public.cost_events'::regclass AND contype = 'f' AND confrelid = 'public.tenants'::regclass`)).rows as Array<{ conname: string; def: string }>;
+    expect(fks.length).toBeGreaterThan(0);
+    for (const fk of fks) await scratchPool.query(`ALTER TABLE cost_events DROP CONSTRAINT "${fk.conname}"`);
+    try {
+      const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+      expect(res.ok).toBe(false);
+      expect(rulesOf(res)).toEqual(["tenant_fk_missing"]);
+      expect(res.violations).toContainEqual({ rule: "tenant_fk_missing", table: "cost_events", detail: "" });
+    } finally {
+      for (const fk of fks) await scratchPool.query(`ALTER TABLE cost_events ADD CONSTRAINT "${fk.conname}" ${fk.def}`);
+    }
+  });
+
+  it("etter alle mutantene og tilbakestillingene er databasen ren igjen (mutantene lekket ikke inn i hverandre)", async () => {
+    const res = await runPostRestoreIsolation(scratchRunner, scratchDb);
+    expect(res, JSON.stringify(res.violations)).toMatchObject({ ok: true, violations_total: 0, known_exceptions: KNOWN });
+  });
+});
+
+describe("ENDE-TIL-ENDE: et brudd i kilden følger sikkerhetskopien og stoppes av restore-verifiseringen selv", () => {
+  it("BYPASSRLS på appens gruppe-rolle i kilden gir ok: false / stage: isolation, selv om restoren stemmer med manifestet", async () => {
+    await src.admin.query("ALTER ROLE jarvis_app BYPASSRLS");
+    try {
+      const made = await runBackup({ runner: srcRunner, databases: ["jarvis_test"], outDir: join(work, "sets"), recipient, now: new Date("2026-12-16T11:00:00Z") });
+      const bad = await runRestoreVerify({ setDir: made.setDir, identityFile, scratchRunner, keepScratch: false, now: new Date("2026-12-16T11:05:00Z") });
+      expect(bad.ok).toBe(false);
+      expect(bad.stage).toBe("isolation");
+      expect(bad.error).toMatch(/isolasjonsbeviset feilet/);
+      expect(bad.databases[0]).toMatchObject({ database: "jarvis_test", ok: true }); // restoren stemte med manifestet - bruddet er isolasjonen
+      const iso = isolationOf(bad, "jarvis_test");
+      expect(iso.ok).toBe(false);
+      expect(iso.violations).toContainEqual(expect.objectContaining({ rule: "runtime_role_unsafe", table: null, detail: "jarvis_app:BYPASSRLS" }));
+      expect(rulesOf(iso)).toContain("cross_tenant_read");
+      expect(JSON.stringify(bad)).not.toContain(A); // rapporten har kun navn og antall - aldri tenant-id-er eller radinnhold
+    } finally {
+      await src.admin.query("ALTER ROLE jarvis_app NOBYPASSRLS");
+      await scratchPool.query("ALTER ROLE jarvis_app NOBYPASSRLS");
+    }
+  });
+
+});

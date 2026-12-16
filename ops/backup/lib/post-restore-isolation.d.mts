@@ -1,0 +1,47 @@
+import type { PgRunner } from "./runner.mjs";
+
+export declare class IsolationConfigError extends Error {}
+export declare const SCHEMA_MANIFEST_PATH: string;
+export declare const MIGRATIONS_DIR: string;
+export declare const ISOLATION_SQL_PATH: string;
+export declare const REPORT_MARKER: string;
+export declare const JARVIS_MARKER_TABLES: string[];
+export declare const MAX_REPORTED_VIOLATIONS: number;
+
+export interface IsolationClasses {
+  classes: Record<"ORG_OWNED" | "USER_OWNED" | "PLATFORM" | "GLOBAL", string[]>;
+  /** Baseline-unntak fra MC8a-manifestet som `regel|tabell|detalj`. */
+  exceptions: Set<string>;
+  parentAllowlist: string[];
+  tables: number;
+}
+export interface IsolationViolation {
+  rule: string;
+  table: string | null;
+  detail: string;
+}
+export interface IsolationResult {
+  ok: boolean;
+  /** Kun når beviset ikke kunne settes opp, kjøres eller leses. */
+  error?: string;
+  runtime_role?: string;
+  roles_checked?: string[];
+  tables_present?: number;
+  /** Et UTVALG (maks 5 per regel, maks `MAX_REPORTED_VIOLATIONS`) av funnene utenfor baseline-unntakene. */
+  violations?: IsolationViolation[];
+  /** Antall funn utenfor baseline-unntakene (alle, ikke bare utvalget), totalt og per regel. */
+  violations_total?: number;
+  by_rule?: Record<string, number>;
+  known_exceptions?: number;
+  counts?: Record<string, number>;
+}
+
+export declare function isJarvisDatabase(entry: { tables?: Array<{ table: string }> } | undefined): boolean;
+export declare function loadIsolationClasses(opts?: { manifestPath?: string; migrationsDir?: string }): IsolationClasses;
+export declare function buildIsolationPreamble(opts: { classes: IsolationClasses["classes"]; runtimeRole?: string; parentAllowlist?: string[] }): string;
+export declare function parseIsolationReport(stdout: string): Record<string, unknown> | null;
+export declare function runPostRestoreIsolation(
+  scratchRunner: PgRunner,
+  database: string,
+  opts?: { runtimeRole?: string; config?: IsolationClasses; sqlPath?: string; load?: { manifestPath?: string; migrationsDir?: string } }
+): Promise<IsolationResult>;
