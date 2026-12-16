@@ -76,6 +76,42 @@ const READ_KEY_RECORD = `(async () => {
 
 const STORAGE_STATE = `(() => ({ deviceId: localStorage.getItem("jarvis.deviceid"), legacy: localStorage.getItem("jarvis.devicekey"), keys: Object.keys(localStorage).sort() }))()`;
 
+/**
+ * Innlogging og step-up fra selve siden, med den lagrede (ikke-eksporterbare) nøkkelen: et `web`-grant (enhetssignert) skal passere step-up-porten på en eier-rute, mens et `voice`-grant fra SAMME enhet skal nektes av den.
+ * Ruten `/owner-controls/connector-credentials` med handlingen `set_connector_credential` krever step-up (porten kjører FØR verktøyet), så et avslag fra porten er `step_up_required`; et grant som passerer porten får et annet
+ * svar fra verktøyet (parametrene er bevisst tomme, så ingenting utføres).
+ */
+const STEP_UP_PROBE = `(async () => {
+  const owner = JSON.parse(document.querySelector('meta[name="jarvis-owner"]').content);
+  const id = localStorage.getItem("jarvis.deviceid");
+  const key = await JarvisDeviceKey.loadOrCreate();
+  const post = async (path, body) => { const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => ({})) }; };
+  const identity = { person_id: owner.person_id, tenant_id: owner.tenant_id, device_id: id, memory_space: "personal" };
+  const web = await post("/session/authorize", { ...identity, channel: "web", device_proof: await JarvisDeviceKey.signChallenge(key.privateKey, id, "session") });
+  const voice = await post("/voice/session/authorize", { ...identity, device_proof: await JarvisDeviceKey.signChallenge(key.privateKey, id, "voice_session") });
+  const probe = (grant) => post("/owner-controls/connector-credentials", { grant_token: grant.body.grant.grant_token, action: "set_connector_credential", parameters: {} });
+  const webStep = await probe(web);
+  const voiceStep = await probe(voice);
+  return {
+    web: { authorize: web.status, strength: web.body.grant.auth_strength, channel: web.body.grant.channel, step: webStep.status, error: webStep.body.error },
+    voice: { authorize: voice.status, strength: voice.body.grant.auth_strength, step: voiceStep.status, error: voiceStep.body.error, reason: voiceStep.body.reason }
+  };
+})()`;
+
+interface StepUpProbeResult {
+  web: { authorize: number; strength: string; channel: string; step: number; error: string | undefined };
+  voice: { authorize: number; strength: string; step: number; error: string | undefined; reason: string | undefined };
+}
+/** Nettleserens grants: `web` er enhetssignert og passerer step-up; `voice` er også signert, men kanalen (som taleautoriseringen setter på serversiden og ikke ekkoer i svaret) kan aldri oppfylle step-up: avslaget navngir kanalen. */
+function expectStepUpWorks(result: StepUpProbeResult): void {
+  expect(result.web).toMatchObject({ authorize: 200, strength: "signed", channel: "web" });
+  // Step-up-porten slipper web-grantet gjennom til verktøyporten (som avslår de tomme parameterne med `tool_denied`); porten selv svarer aldri `step_up_required` til en signert web-kanal.
+  expect([undefined, "tool_denied"], "web-grantet passerer step-up-porten").toContain(result.web.error);
+  expect(result.web.step).not.toBe(404);
+  expect(result.voice).toMatchObject({ authorize: 200, strength: "signed", step: 403, error: "step_up_required" });
+  expect(result.voice.reason).toContain("channel_voice_not_allowed");
+}
+
 /** Lager en eldre nøkkel PRESIST slik forrige sideversjon gjorde: eksporterbar Ed25519, JWK i localStorage `jarvis.devicekey`, enhets-id i `jarvis.deviceid`. Returnerer den offentlige nøkkelen som PEM. */
 const seedLegacyKey = (deviceId: string): string => `(async () => {
   const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
@@ -322,6 +358,10 @@ describe.skipIf(!hasChromium && !requireBrowser)("EKTE Chromium: enhetsnøkkelen
       expect(voice).toMatchObject({ status: 200, ok: true, grant: "string", crossStatus: 403, rawStatus: 403, rawReason: "device_proof_invalid" });
     });
 
+    it("innlogging + step-up: web-grantet fra siden (enhetssignert, ikke-eksporterbar nøkkel) passerer step-up-porten på en eier-rute, mens tale-grantet fra SAMME enhet nektes av den", async () => {
+      expectStepUpWorks(await page.evaluate<StepUpProbeResult>(STEP_UP_PROBE));
+    });
+
     it("CSP i en ekte nettleser: tilkobling til en vilkårlig vert (fetch og WebSocket) og til feil port blokkeres; sidens egen vert og den konfigurerte verten på 3020 slippes gjennom", async () => {
       const outcome = await page.evaluate<{ results: Record<string, string>; fetchOther: string; fetchSelf: number; violations: Array<{ directive: string; blocked: string }> }>(`(async () => {
         const results = {};
@@ -380,6 +420,8 @@ describe.skipIf(!hasChromium && !requireBrowser)("EKTE Chromium: enhetsnøkkelen
         const enrolled = await world2.admin.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND device_id = $2 AND type IN ('device.enrolled', 'device.enrollment_denied')", [world2.tenant, deviceId]);
         expect(enrolled.rows[0].n).toBe(0);
         expect(await page.evaluate<unknown[]>(`window.__cspViolations`)).toEqual([]);
+        // Den flyttede nøkkelen oppfyller step-up som før (samme offentlige nøkkel, ingen ny innrullering).
+        expectStepUpWorks(await page.evaluate<StepUpProbeResult>(STEP_UP_PROBE));
 
         // Omlasting: samme (nå beskyttede) nøkkel logger inn igjen; ingenting å flytte.
         const again = authorizedOk(page);
