@@ -22,6 +22,8 @@ import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.
 import { startUptimeHeartbeat } from "./heartbeat-sender.ts";
 import { PgWorkerRegistry } from "@jarvis/core";
 import { installWorkerRegistryDrain, newApiWorkerId, startWorkerRegistry, workerRegistryConfigOrExit } from "./worker-registry-wiring.ts";
+import { MemoryDataService } from "./memory-data.ts";
+import { ErasureService } from "@jarvis/erasure";
 import {
   ChannelSessionAuthority,
   ContextBuilder,
@@ -88,6 +90,7 @@ import {
   runMemoryResensitizeSweepForAllTenants,
   resensitizeModeFromEnv,
   type ResensitizeSweepSummary,
+  MemoryJsonExporter,
   MemoryRetriever,
   MemoryWriter,
   SummaryService,
@@ -891,6 +894,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const goldenSuiteRunner = flagOn(process.env, CONTROL_FEATURE_FLAGS.goldenSuite) ? createGoldenSuiteRunner({ surface: () => modelToolSurface }) : undefined;
   // WP-H3: ÉN registerinstans for hjerteslagene (skriving) og kontrollsentrene (lesing); `undefined` med flagget AV.
   const workerRegistry = workerRegistryConfig === null ? undefined : new PgWorkerRegistry(pool);
+  // WP-H3 (JARVIS-060): eierens eksport, slettplan og bekreftet sletting (`POST /owner/memory-data`) - KUN med JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on (eksakt). AV: `undefined` = ingen tjeneste, ingen rute (404) og uendrede kontrollsentre (identisk med main).
+  const memoryData = flagOn(process.env, CONTROL_FEATURE_FLAGS.memoryErasure)
+    ? { service: new MemoryDataService({ pool, exporter: new MemoryJsonExporter(pool), erasure: new ErasureService(pool, policy, memoryEmbedding) }) }
+    : undefined;
   const processStartedAt = new Date(Date.now() - Math.round(process.uptime() * 1000));
   // WP-G3b (D-485): Syn-kortet i Personvern-senteret leser kjøretidens helsebilde gjennom en LAT funksjon (kjøretiden bygges lenger ned, som ExecutiveService over). Kilden gis KUN med JARVIS_VISION_ENABLED=on;
   // uten den er senteret byte-identisk med main. Kjøretiden fylles i `visionControlRef` rett etter at den er bygget; før det (eller om den mangler) gir kortet ærlig «utilgjengelig», aldri en kastet feil ut av senteret.
@@ -919,7 +926,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // WP-N1b fiks-runde 1 (FIX-1): Sikkerhet-senteret holder finanskoblinger/-credentials ute for en skymodell KUN med begrenset-vakten på (flagg AV: nøkkelen settes ikke = H2-oppførselen som på main).
     ...(restrictedContextGuard.enabled ? { financeGuard: true as const } : {}),
     // WP-H3: Drift-, Agent- og Sikkerhet-senteret leser worker-registeret KUN med flagget PÅ (AV: nøkkelen settes ikke = main).
-    ...(workerRegistry ? { workerRegistry } : {})
+    ...(workerRegistry ? { workerRegistry } : {}),
+    // WP-H3: Minne- og Personvern-senteret viser eksport/slett-ruten og måler bruken KUN når den er koblet inn (AV: nøkkelen settes ikke = main).
+    ...(memoryData ? { memoryDataRoute: true as const } : {})
   });
   // WP-D3 (UA-4 Growth, D-459): skrivehandlinger mot annonse-/analyseplattformene + eksperimentregisteret. ALT er AV som standard: uten `JARVIS_GROWTH_WRITE_PLATFORMS` registreres INGEN skriveverktøy, og uten
   // `JARVIS_GROWTH_EXPERIMENTS=on` ingen eksperimentverktøy - verktøylister, utvalg og rate-grenser er da identiske med main, og `deps.growthWrites` (rutene) finnes ikke (404). Skriving krever dessuten
@@ -1711,6 +1720,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(situationSignals.api !== null ? { situationSignals: situationSignals.api } : {}),
     // WP-T1 K5 (JARVIS-103): eierens ledger-kø og -avgjørelse (`/tool-ledger/queue|resolve`) finnes KUN med JARVIS_TOOL_LEDGER_RECONCILE=on (ellers 404, identisk med main). Eier-porten er `ownerGate` over (bygget én gang); serveren gir den videre til rutene.
     ...(toolLedgerConfig.enabled ? { toolLedger: { pool, gateway: toolGateway } } : {}),
+    // WP-H3 (JARVIS-060): eierens eksport/slettplan/sletting (`POST /owner/memory-data`) finnes KUN med JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on (ellers 404, identisk med main). Eier-porten er `ownerGate` over; serveren gir den videre til ruten.
+    ...(memoryData ? { memoryData } : {}),
     // WP-D2 (UA-3 «churn/product usage»): produktbruk-webhooken er AV som standard - ruten finnes først når eieren har satt JARVIS_PRODUCT_USAGE_TENANT_ID (en bedrifts-tenant;
     // tjenesten avviser alt annet). Hemmeligheten leses ved HVERT kall via den delte kjeden (Infisical-primær, .env-fallback), slik at rotasjon gjelder umiddelbart; er den
     // borte eller kortere enn 32 tegn svarer ruten 503 (fail closed).

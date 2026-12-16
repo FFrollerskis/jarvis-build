@@ -137,6 +137,11 @@ export interface ControlCenterWiring {
    * Sikkerhet-senteret byte-identiske med main (de gamle «IKKE målt»-elementene står urørt).
    */
   workerRegistry?: WorkerRegistryReader;
+  /**
+   * WP-H3 (JARVIS-060): `true` KUN når `POST /owner/memory-data` faktisk er koblet inn i denne prosessen (`main.ts` bygger tjenesten kun med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`), og `registerControlCenters` sjekker flagget en gang til
+   * (samme mønster som `workerRegistry`): Minne- og Personvern-senteret viser da at inngangen finnes og leser hva som er MÅLT i revisjonssporet. Utelatt = begge sentrene er byte-identiske med main.
+   */
+  memoryDataRoute?: true;
 }
 
 /** Lat oppslag av klassen til en registrert executive-handling: `undefined` når verktøyet ikke (ennå/lenger) er registrert i gatewayen - aldri en gjettet klasse. Kaster aldri. */
@@ -167,6 +172,8 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
   const claudeBudget = claudeBudgetFromEnv(wiring.env);
   // WP-H3: registeret når sentrene KUN med flagget eksakt `on` OG en lesekilde (ellers `{}`: ingen ny nøkkel i avhengighetene = main).
   const workerRegistry = flagOn(wiring.env, WORKER_REGISTRY_FLAG) && wiring.workerRegistry !== undefined ? { workerRegistry: wiring.workerRegistry } : {};
+  // WP-H3: samme dobbeltsjekk for eksport/slett-ruten (flagget eksakt `on` OG ruten faktisk koblet): ellers `{}` = ingen ny nøkkel i avhengighetene til Minne/Personvern = main.
+  const memoryDataRoute = flagOn(wiring.env, CONTROL_FEATURE_FLAGS.memoryErasure) && wiring.memoryDataRoute === true ? { memoryDataRoute: true as const } : {};
   if (wiring.toolGateway && wiring.ownerControls) {
     registry.register(createIntegrationCenter({
       pool: wiring.pool, toolGateway: wiring.toolGateway, ownerControls: wiring.ownerControls,
@@ -195,7 +202,7 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
   }
   // WP-H1: Finans, Minne og Agenter - hver bak sitt flagg (AV som standard), kun lesing av eksisterende tabeller. Uten verktøyregisteret (risikoklasse for knappene) registreres ikke Finans/Agenter.
   if (flagOn(wiring.env, CONTROL_CENTER_FLAGS.finance) && wiring.toolGateway) registry.register(createFinanceCenter({ pool: wiring.pool, toolGateway: wiring.toolGateway }));
-  if (flagOn(wiring.env, CONTROL_CENTER_FLAGS.memory)) registry.register(createMemoryCenter({ pool: wiring.pool, env: wiring.env }));
+  if (flagOn(wiring.env, CONTROL_CENTER_FLAGS.memory)) registry.register(createMemoryCenter({ pool: wiring.pool, env: wiring.env, ...memoryDataRoute }));
   if (flagOn(wiring.env, CONTROL_CENTER_FLAGS.agent) && wiring.toolGateway) registry.register(createAgentCenter({ pool: wiring.pool, toolGateway: wiring.toolGateway, ...workerRegistry }));
   // WP-H2: Drift, Verdi, Personvern og Sikkerhet - hver bak sitt flagg (AV som standard), kun lesing av eksisterende kilder. Et senter uten sine avhengigheter registreres IKKE (ærlig «ikke koblet inn»).
   if (flagOn(wiring.env, CONTROL_CENTER_FLAGS.operations) && wiring.infraStatus) {
@@ -212,7 +219,8 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
     registry.register(createPrivacyCenter({
       pool: wiring.pool, env: wiring.env,
       // WP-G3b (D-485): Syn-kortet finnes KUN når kilden er gitt OG hovedbryteren `JARVIS_VISION_ENABLED` er eksakt `on` (samme tolkning som resten av UA-9: `visionFlagsFromEnv`).
-      ...(wiring.vision !== undefined && visionFlagsFromEnv(wiring.env as NodeJS.ProcessEnv).enabled ? { vision: wiring.vision } : {})
+      ...(wiring.vision !== undefined && visionFlagsFromEnv(wiring.env as NodeJS.ProcessEnv).enabled ? { vision: wiring.vision } : {}),
+      ...memoryDataRoute
     }));
   }
   if (flagOn(wiring.env, CONTROL_CENTER_FLAGS.security) && wiring.toolGateway && wiring.ownerControls && wiring.killSwitch) {

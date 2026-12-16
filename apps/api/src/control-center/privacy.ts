@@ -9,6 +9,7 @@ import {
   type ControlCenterBuildContext, type ControlCenterDefinition, type ControlCenterParts, type ControlItem, type ControlSection, type ControlStatus
 } from "@jarvis/executive";
 import { jobState, readJobs } from "./integration.ts";
+import { MEMORY_DATA_PATH } from "../memory-data.ts";
 import { readErasure, type ErasureRead } from "./memory.ts";
 import { buildVisionSection, type PrivacyVisionSource } from "./privacy-vision.ts";
 import {
@@ -32,6 +33,7 @@ import {
  *
  * ÆRLIGHET: DPIA-status er det dokumentet ERKLÆRER («UTKAST», «ikke godkjent») - ikke en juridisk vurdering. Alle skyleverandører står som IKKE VERIFISERT i dokumentet, og det telles her. Slette-inngangen
  * (`ErasureService`) er ikke koblet i produksjon (JARVIS-060), og om slettinger er gjenanvendt etter en restore (`reapplyErasuresAfterRestore`) måles ikke - begge står rett ut.
+ * WP-H3: med `deps.memoryDataRoute` (kun med JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on, se `registerControlCenters`) er slette-inngangen koblet som eierrute (`POST /owner/memory-data`) og elementet sier det; alt annet er uendret.
  */
 
 export const INVENTORY_MAX_BYTES = 512 * 1024;
@@ -446,6 +448,8 @@ export interface PrivacyCenterDeps {
   docReader?: DocReader;
   /** WP-G3b (D-485): Syn-kortet. Utelatt (standard, og alltid med JARVIS_VISION_ENABLED av) = ingen seksjon og en rapport byte-identisk med main. */
   vision?: PrivacyVisionSource;
+  /** WP-H3: `true` KUN når eksport/slett-ruten er koblet inn (satt av `registerControlCenters` med flagget `on`). Utelatt = elementet «Slette-inngang» er byte-identisk med main. */
+  memoryDataRoute?: true;
 }
 
 const DEFAULT_REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -675,10 +679,16 @@ export function createPrivacyCenter(deps: PrivacyCenterDeps): ControlCenterDefin
             id: "restore_reapply", label: "Gjenanvendelse av slettinger etter restore", status: "UNKNOWN",
             detail_no: "IKKE målt: om reapplyErasuresAfterRestore er kjørt etter siste restore registreres ikke noe sted. Etter en restore må slettinger gjenanvendes før systemet regnes som klart.", facts: { measured: false }
           }),
-          controlItem({
-            id: "entry_point", label: "Slette-inngang (ErasureService)", status: "WARN",
-            detail_no: "Sletting på forespørsel er ikke tilgjengelig som app-rute (JARVIS-060, DEFERRED): bevisene over kommer fra sletteforespørsler som er kjørt utenfor appen.", facts: { wired: false }
-          })
+          deps.memoryDataRoute === true
+            ? controlItem({
+              id: "entry_point", label: "Slette-inngang (ErasureService)", status: "OK",
+              detail_no: `Sletting på forespørsel er koblet inn som eierrute (${MEMORY_DATA_PATH}, JARVIS-060): kun eieren med signert enhet, og selve slettingen krever en typet bekreftelse mot en fersk slettplan. Koblet og testet hermetisk - IKKE verifisert i drift.`,
+              facts: { wired: true, route: MEMORY_DATA_PATH, verified_in_operation: false }
+            })
+            : controlItem({
+              id: "entry_point", label: "Slette-inngang (ErasureService)", status: "WARN",
+              detail_no: "Sletting på forespørsel er ikke tilgjengelig som app-rute (JARVIS-060, DEFERRED): bevisene over kommer fra sletteforespørsler som er kjørt utenfor appen.", facts: { wired: false }
+            })
         ];
         items.sort(bySeverityThenLabel);
         sections.push(controlSection({

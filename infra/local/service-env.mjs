@@ -499,6 +499,8 @@ export const SERVICE_ENV = {
     // hjerteslag-intervall (ms) og diskmålinger (`etikett=/sti,...`; kun etiketten lagres). Bygg-/commit-feltet i registeret leses fra den EKSISTERENDE `JARVIS_BUILD_SHA` (ingen ny bygg-variabel; worker får den også, se worker-listen).
     // Både api og worker (samme verdier; API/worker-parity). Vakt: `wph3-worker-registry-env.test.ts`.
     "JARVIS_WORKER_REGISTRY", "JARVIS_WORKER_REGISTRY_INTERVAL_MS", "JARVIS_DISK_PROBE_PATHS",
+    // WP-H3 (JARVIS-060): eierens eksport av minne, slettplan og bekreftet sletting (`POST /owner/memory-data`). AV som standard; kun eksakt «on»; api-only; ingen hemmeligheter. Vakt: `wph3-memory-data-env.test.ts`.
+    "JARVIS_CONTROL_CENTER_MEMORY_ERASURE",
     // WP-G2 (D-464, UA-8 Personal Twin): kritiske hjem-/bilhandlinger, familie/delte rom, helse-inntak, Apple CalDAV/CardDAV, personlig økonomi-lesing og kontekstmotor. ALLE AV som standard (kun eksakt «on»; tom/manglende
     // liste = ingenting tillatt), api-only (worker/bakgrunn er read-only). Ikke-hemmelig konfigurasjon (eierens EGNE entitets-/kjøretøy-id-er, settle-tid, konto-referanser) + vault-referanser (alarmkode, iCloud-bruker og
     // app-spesifikt passord - verdiene leses via `SecretProvider`, aldri her). Uten disse linjene når en verdi i `.env` aldri containeren og flaggene ville vært stille virkningsløse (vakt: `wpg2-flags-wiring.test.ts`).

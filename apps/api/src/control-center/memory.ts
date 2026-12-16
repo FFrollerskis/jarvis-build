@@ -3,6 +3,7 @@ import {
   controlItem, controlSection, unknownControlSection,
   type ControlCenterBuildContext, type ControlCenterDefinition, type ControlCenterParts, type ControlItem, type ControlSection, type ControlStatus
 } from "@jarvis/executive";
+import { MEMORY_DATA_AUDIT_TYPES, MEMORY_DATA_PATH } from "../memory-data.ts";
 import { jobState, readJobs, type JobRow } from "./integration.ts";
 import {
   DAY_MS, HOUR_MS, NON_HEALTH_SPACES, bySeverityThenLabel, countsNo, mergeBy, relativeNo, safeCategory, settle, tenantRead, tenantSpaceRead, toInt, toIso,
@@ -22,6 +23,8 @@ import {
  *
  * DEFERRED (ikke stille utelatt): handlinger fra panelet. Godkjenn/avvis av karantene-forslag bruker dashbordets eksisterende minneforslag-rute; sletting (ErasureService) og eksport (MemoryExporter)
  * har ingen app-rute ennå (JARVIS-060) og ingen sporbar eksportlogg - eksport er derfor `ikke målt`.
+ * WP-H3: med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on` finnes eier-ruten `POST /owner/memory-data` (eksport, slettplan, bekreftet sletting; `memory-data.ts`). Da viser Sletting og eksport-seksjonen at inngangen er koblet inn og
+ * MÅLER eksport og sletting via ruten fra revisjonssporet (`audit_events` `memory_data.*`, kun tellere og tidspunkt, siste 30 døgn); eksport via backupplanen er fortsatt ikke målt. Uten flagget er senteret uendret (main).
  */
 
 /** Daglige minnejobber (`DailyScheduler`): oppbevaring, re-embedding, sensitivitetsvask og profil. */
@@ -185,6 +188,35 @@ export async function readErasure(pool: ControlCenterPool, tenantId: string, now
   });
 }
 
+/** WP-H3: vinduet (døgn) for målingen av eksport/sletting via appen. */
+export const MEMORY_DATA_WINDOW_DAYS = 30;
+
+export interface MemoryDataActivityRead {
+  window_days: number;
+  exported: { n: number; last_at: string | null };
+  erase_requested: { n: number; last_at: string | null };
+  erase_completed: { n: number; last_at: string | null };
+  erase_failed: { n: number; last_at: string | null };
+}
+
+/** Kun tellere og tidspunkt for `memory_data.*`-radene (revisjonssporet skriver aldri innhold for dem). Leses KUN med eksport/slett-ruten koblet inn. */
+export async function readMemoryDataActivity(pool: ControlCenterPool, tenantId: string, nowMs: number): Promise<MemoryDataActivityRead> {
+  const since = new Date(nowMs - MEMORY_DATA_WINDOW_DAYS * DAY_MS);
+  return tenantRead(pool, tenantId, async (query) => {
+    const rows = await query(
+      `SELECT type, (count(*))::int AS n, max(at) AS last_at FROM audit_events WHERE tenant_id = $1 AND at >= $2 AND type = ANY($3::text[]) GROUP BY type ORDER BY type`,
+      [tenantId, since, Object.values(MEMORY_DATA_AUDIT_TYPES)]
+    );
+    const byType = new Map(rows.map((r) => [safeCategory(r["type"]), { n: toInt(r["n"]), last_at: toIso(r["last_at"]) }] as const));
+    const pick = (type: string): { n: number; last_at: string | null } => byType.get(type) ?? { n: 0, last_at: null };
+    return {
+      window_days: MEMORY_DATA_WINDOW_DAYS,
+      exported: pick(MEMORY_DATA_AUDIT_TYPES.exported), erase_requested: pick(MEMORY_DATA_AUDIT_TYPES.eraseRequested),
+      erase_completed: pick(MEMORY_DATA_AUDIT_TYPES.eraseCompleted), erase_failed: pick(MEMORY_DATA_AUDIT_TYPES.eraseFailed)
+    };
+  });
+}
+
 export interface JournalKindRead {
   kind: string;
   total: number;
@@ -221,10 +253,51 @@ export async function readGovernanceJournal(pool: ControlCenterPool, tenantId: s
 // Senteret
 // ---------------------------------------------------------------------------------------------------------------------
 
+/** WP-H3: elementene for eksport/slett-ruten. `activity === null` kan ikke skje med ruten koblet inn, men leses som «ikke målt» (aldri «i orden»). */
+function memoryDataItems(activity: Settled<MemoryDataActivityRead> | null, nowMs: number): ControlItem[] {
+  const rel = (iso: string | null | undefined): string => relativeNo(iso, nowMs);
+  const items: ControlItem[] = [
+    controlItem({
+      id: "data_route", label: `Eksport og sletting fra appen (${MEMORY_DATA_PATH})`, status: "OK",
+      detail_no: "Koblet inn i denne prosessen: kun eieren med signert enhet; sletting krever i tillegg en typet bekreftelse mot en fersk slettplan (digest). Koblet og testet hermetisk - IKKE verifisert i drift.",
+      facts: { wired: true, route: MEMORY_DATA_PATH, verified_in_operation: false }
+    })
+  ];
+  if (activity === null || !activity.ok) {
+    const category = activity !== null && !activity.ok ? ` (${activity.category})` : "";
+    items.push(
+      controlItem({ id: "export_activity", label: "Eksport via appen", status: "UNKNOWN", detail_no: `IKKE målt: revisjonssporet kunne ikke leses${category}.`, facts: { measured: false } }),
+      controlItem({ id: "erase_activity", label: "Sletting via appen", status: "UNKNOWN", detail_no: `IKKE målt: revisjonssporet kunne ikke leses${category}.`, facts: { measured: false } })
+    );
+    return items;
+  }
+  const a = activity.value;
+  items.push(controlItem({
+    id: "export_activity", label: `Eksport via appen (siste ${a.window_days} døgn)`, status: "OK", observed_at: a.exported.last_at,
+    detail_no: a.exported.n === 0
+      ? `Ingen eksport via appen siste ${a.window_days} døgn (målt fra revisjonssporet). Eksport via backupplanen er IKKE målt.`
+      : `${a.exported.n} eksporter via appen siste ${a.window_days} døgn, siste ${rel(a.exported.last_at)} (målt fra revisjonssporet; kun tellere). Eksport via backupplanen er IKKE målt.`,
+    facts: { measured: true, source: "audit_events", window_days: a.window_days, exports: a.exported.n, last_at: a.exported.last_at }
+  }));
+  const open = Math.max(0, a.erase_requested.n - a.erase_completed.n - a.erase_failed.n);
+  const eraseStatus: ControlStatus = a.erase_failed.n > 0 ? "FAIL" : open > 0 ? "WARN" : "OK";
+  const lastErase = [a.erase_requested.last_at, a.erase_completed.last_at, a.erase_failed.last_at].filter((x): x is string => x !== null).sort().pop() ?? null;
+  items.push(controlItem({
+    id: "erase_activity", label: `Sletting via appen (siste ${a.window_days} døgn)`, status: eraseStatus, observed_at: lastErase,
+    detail_no: a.erase_requested.n === 0
+      ? `Ingen sletting via appen siste ${a.window_days} døgn (målt fra revisjonssporet).`
+      : `${a.erase_requested.n} forespurt, ${a.erase_completed.n} fullført, ${a.erase_failed.n} feilet siste ${a.window_days} døgn${open > 0 ? `; ${open} uten registrert utfall - sletting er IKKE bevist fullført (se kvitteringene over)` : ""}.`,
+    facts: { measured: true, source: "audit_events", window_days: a.window_days, requested: a.erase_requested.n, completed: a.erase_completed.n, failed: a.erase_failed.n, without_outcome: open, last_at: lastErase }
+  }));
+  return items;
+}
+
 export interface MemoryCenterDeps {
   pool: ControlCenterPool;
   /** Miljøet (kun `JARVIS_GOVERNANCE_PROVENANCE` leses - om journalen skriver proveniens). */
   env: Readonly<Record<string, string | undefined>>;
+  /** WP-H3: `true` KUN når eksport/slett-ruten er koblet inn (satt av `registerControlCenters` med flagget `on`). Utelatt = seksjonen er byte-identisk med main. */
+  memoryDataRoute?: true;
 }
 
 export function createMemoryCenter(deps: MemoryCenterDeps): ControlCenterDefinition {
@@ -239,7 +312,7 @@ export function createMemoryCenter(deps: MemoryCenterDeps): ControlCenterDefinit
       const rel = (iso: string | null | undefined): string => relativeNo(iso, nowMs);
       const failed = (r: Settled<unknown>): string => (r.ok ? "" : ` (${r.category})`);
 
-      const [sourcesR, itemsR, provR, conflictsR, erasureR, journalR, jobsR] = await Promise.all([
+      const [sourcesR, itemsR, provR, conflictsR, erasureR, journalR, jobsR, dataActivityR] = await Promise.all([
         settle(() => readMemorySources(deps.pool, tenantId)),
         settle(() => readMemoryItems(deps.pool, tenantId)),
         settle(() => readMemoryProvenance(deps.pool, tenantId)),
@@ -247,7 +320,9 @@ export function createMemoryCenter(deps: MemoryCenterDeps): ControlCenterDefinit
         settle(() => readErasure(deps.pool, tenantId, nowMs)),
         settle(() => readGovernanceJournal(deps.pool, tenantId)),
         // `scheduler_state` er global (ingen tenant-RLS): kun jobbnavn og tidspunkt leses, aldri tenantdata.
-        settle(() => readJobs(deps.pool, MEMORY_JOBS))
+        settle(() => readJobs(deps.pool, MEMORY_JOBS)),
+        // WP-H3: KUN med eksport/slett-ruten koblet inn (ellers `null`: ingen ekstra lesing, seksjonen uendret fra main).
+        deps.memoryDataRoute === true ? settle(() => readMemoryDataActivity(deps.pool, tenantId, nowMs)) : Promise.resolve(null)
       ]);
 
       const sections: ControlSection[] = [];
@@ -460,11 +535,18 @@ export function createMemoryCenter(deps: MemoryCenterDeps): ControlCenterDefinit
           id: "erasure_fingerprints", label: "Slettebevis (fingeravtrykk)", status: "OK",
           detail_no: `${v.fingerprints} fingeravtrykk er lagret så slettet innhold ikke kommer tilbake ved neste synk.`, facts: { fingerprints: v.fingerprints }
         }));
+        // WP-H3: eksport/slett-ruten er koblet inn - vis det, og MÅL bruken fra revisjonssporet (aldri «OK» uten kilde).
+        const dataRoute = deps.memoryDataRoute === true;
+        if (dataRoute) items.push(...memoryDataItems(dataActivityR, nowMs));
         items.sort(bySeverityThenLabel);
         sections.push(controlSection({
           id: "erasure", title_no: "Sletting og eksport", observed_at: nowIso, items,
-          source: "erasure_requests + erasure_fingerprints (tenant-RLS; omfang og antall, aldri innhold)",
-          summary_no: `${v.by_status.reduce((a, g) => a + g.n, 0)} sletteforespørsler (${v.failed} feilet, ${v.pending_stale} står fast). Slette- og eksporthandlinger finnes ikke som app-rute ennå (DEFERRED, JARVIS-060); eksport er IKKE målt (ingen eksportlogg - MemoryExporter kjøres av backupplanen).`
+          source: dataRoute
+            ? "erasure_requests + erasure_fingerprints + audit_events (memory_data.*) (tenant-RLS; omfang, antall og tidspunkt, aldri innhold)"
+            : "erasure_requests + erasure_fingerprints (tenant-RLS; omfang og antall, aldri innhold)",
+          summary_no: dataRoute
+            ? `${v.by_status.reduce((a, g) => a + g.n, 0)} sletteforespørsler (${v.failed} feilet, ${v.pending_stale} står fast). Eksport, slettplan og sletting er koblet inn som eierrute (${MEMORY_DATA_PATH}, JARVIS-060); bruk via ruten er MÅLT fra revisjonssporet (siste ${MEMORY_DATA_WINDOW_DAYS} døgn), eksport via backupplanen er IKKE målt.`
+            : `${v.by_status.reduce((a, g) => a + g.n, 0)} sletteforespørsler (${v.failed} feilet, ${v.pending_stale} står fast). Slette- og eksporthandlinger finnes ikke som app-rute ennå (DEFERRED, JARVIS-060); eksport er IKKE målt (ingen eksportlogg - MemoryExporter kjøres av backupplanen).`
         }));
       } else {
         sections.push(unknownControlSection("erasure", "Sletting og eksport", "erasure_requests + erasure_fingerprints (tenant-RLS)", `kunne ikke leses${failed(erasureR)}`));

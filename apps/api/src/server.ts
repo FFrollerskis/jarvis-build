@@ -34,6 +34,7 @@ import {
 import type { ConversationEngine } from "./conversation.ts";
 import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts";
 import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-routes.ts";
+import { handleMemoryDataRoute, type MemoryDataApiDeps } from "./memory-data-routes.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
 import { handleSituationSignalRoute, type SituationSignalApiDeps } from "./situation-signal-routes.ts";
 import { OIDC_LINKS_PATH, OIDC_STRICT_PATHS, handleOidcRoute, type OidcApiDeps } from "./oidc-routes.ts";
@@ -193,6 +194,11 @@ export interface ApiDeps {
    * DORMANT: uten verdien finnes ingen av rutene (404, identisk med main); `main.ts` setter den KUN med `JARVIS_TOOL_LEDGER_RECONCILE=on`. Aldri et modellverktøy.
    */
   toolLedger?: ToolLedgerApiDeps;
+  /**
+   * WP-H3 (JARVIS-060): eierens eksport av minne, slettplan og bekreftet sletting (`POST /owner/memory-data`, se `memory-data-routes.ts`). DORMANT: uten verdien finnes ikke ruten (404, identisk med main);
+   * `main.ts` setter den KUN med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`. Aldri et modellverktøy.
+   */
+  memoryData?: MemoryDataApiDeps;
   /**
    * WP-D2 (UA-3 «churn/product usage»): innkommende webhook for produktbruk-hendelser fra eierens egne produkter (`POST /webhooks/product-usage`). DORMANT: uten verdien
    * svarer ruten 404; `main.ts` setter den KUN når `JARVIS_PRODUCT_USAGE_TENANT_ID` er satt. Det finnes ingen identitet å oppløse her: autentiseringen ER HMAC-signaturen
@@ -1442,6 +1448,18 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
       requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
       json: (status, body) => json(res, status, body),
+      requestId: () => requestIdOf(res)
+    });
+    if (handled) return;
+  }
+
+  // WP-H3 (JARVIS-060): `POST /owner/memory-data` finnes KUN når `deps.memoryData` er satt (JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up/bekreftelse (memory-data-routes.ts).
+  if (deps.memoryData && req.method === "POST") {
+    const handled = await handleMemoryDataRoute(req, url.pathname, deps.memoryData, {
+      authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
+      requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      stepUp: (identity, action) => stepUpDenial(identity, action),
+      json: (status, body, headers) => json(res, status, body, headers),
       requestId: () => requestIdOf(res)
     });
     if (handled) return;
