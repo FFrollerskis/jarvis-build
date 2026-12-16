@@ -1056,3 +1056,53 @@ describe("drive.untrash og rollback for drive.trash", () => {
     expect((await exec("drive.trash", P, { get_metadata: [live(), live()] }, M)).reason).toBe("postcondition_mismatch");
   });
 });
+
+/**
+ * A-M3 (fiksrunde 1): `memory_space` er scope-feltet gatewayen binder til identiteten. Adapterne skal lese tilbake i SAMME minneplass som mutasjonen skriver i (ellers kan «bekreftet» bety en annen plass), og et rollback-trinn skal
+ * kalle samme handling i samme plass. Fem familier har hver sin `readParams` (statusmaskin-fabrikken, forretningspipelinen, åpne løkker, vekst-eksperiment, drift-eskalering); mønsteret er «B-M2 B05» i `wpauth2a-fix1-adapter.test.ts`
+ * (der mot den ekte tjenesten for én familie), her for alle fem uten database. Utelatt felt gir uendret standard (ingen `memory_space` i noen lesing eller noe trinn: tjenesten velger plassen selv).
+ */
+describe("A-M3: `memory_space` følger med til lesingene (før og etter) og rollback-trinnene i alle fem adapterfamiliene", () => {
+  const SPACE = "personal";
+  const task = (over: Record<string, JsonValue> = {}): Resp => ({ data: { task_id: "task-1", status: "open", closed_at: null, escalation_level: 0, escalated_at: null, escalated_to_person_id: null, ...over } });
+  const item = (over: Record<string, JsonValue> = {}): Resp => ({ data: { item_id: "item-1", status: "new", closed_at: null, ...over } });
+  const contract = (over: Record<string, JsonValue> = {}): Resp => ({ data: { contract_id: "contract-1", status: "draft", ...over } });
+  const loop = (over: Record<string, JsonValue> = {}): Resp => ({ data: { open_loop_id: "loop-1", loop_type: "stalled_opportunity", status: "open", due_at: null, resolution_outcome: null, resolution_reason: null, ...over } });
+  const exp = (over: Record<string, JsonValue> = {}): Resp => ({ data: { experiment_id: "exp-1", status: "draft", result_summary: null, started_at: null, ended_at: null, ...over } });
+  interface Case { family: string; key: string; params: Record<string, JsonValue>; script: Script; rollback: "compensating_action" | "manual" }
+  const CASES: Case[] = [
+    { family: "statusmaskin-fabrikken", key: "operations.set_status", params: { tenant_id: T, task_id: "task-1", status: "in_progress" }, script: { get_task: [task(), task({ status: "in_progress" })] }, rollback: "compensating_action" },
+    { family: "statusmaskin-fabrikken", key: "product.set_status", params: { tenant_id: T, item_id: "item-1", status: "in_progress" }, script: { get_item: [item({ status: "planned" }), item({ status: "in_progress" })] }, rollback: "compensating_action" },
+    { family: "statusmaskin-fabrikken", key: "contract.set_status", params: { tenant_id: T, contract_id: "contract-1", status: "review" }, script: { get_contract: [contract(), contract({ status: "review" })] }, rollback: "compensating_action" },
+    { family: "forretningspipelinen", key: "business.close_lead", params: { tenant_id: T, lead_id: "lead-1", outcome: "converted" }, script: { inspect_lead: [lead(), lead({ status: "converted", closed_at: AT })] }, rollback: "compensating_action" },
+    { family: "forretningspipelinen", key: "business.close_opportunity", params: { tenant_id: T, opportunity_id: "opp-1", outcome: "won" }, script: { inspect_opportunity: [opp(), opp({ stage: "won", closed_at: AT })] }, rollback: "compensating_action" },
+    { family: "forretningspipelinen", key: "business.update_opportunity_stage", params: { tenant_id: T, opportunity_id: "opp-1", stage: "proposal" }, script: { inspect_opportunity: [opp(), opp({ stage: "proposal" })] }, rollback: "compensating_action" },
+    { family: "åpne løkker", key: "business.defer_open_loop", params: { tenant_id: T, open_loop_id: "loop-1", due_at: "2030-05-01T10:00:00Z" }, script: { read_open_loop: [loop({ due_at: "2030-01-01T00:00:00.000Z" }), loop({ due_at: "2030-05-01T10:00:00.000Z" })] }, rollback: "compensating_action" },
+    { family: "åpne løkker", key: "business.resolve_open_loop", params: { tenant_id: T, open_loop_id: "loop-1", resolution_reason: "r", outcome: "acted" }, script: { read_open_loop: [loop(), loop({ status: "resolved", resolution_outcome: "acted", resolution_reason: "r" })] }, rollback: "manual" },
+    { family: "vekst-eksperiment", key: "growth.set_experiment_status", params: { tenant_id: T, experiment_id: "exp-1", status: "abandoned" }, script: { get_experiment: [exp(), exp({ status: "abandoned", ended_at: AT })] }, rollback: "compensating_action" },
+    { family: "drift-eskalering", key: "operations.escalate_task", params: { tenant_id: T, task_id: "task-1" }, script: { get_task: [task(), task({ escalation_level: 1, escalated_at: AT })] }, rollback: "manual" }
+  ];
+
+  for (const c of CASES) {
+    it(`${c.family}: ${c.key} bærer plassen i begge lesingene og i rollback-trinnene, og utelatt felt gir uendret standard`, async () => {
+      const withSpace = await exec(c.key, { ...c.params, memory_space: SPACE }, c.script, NOTHING);
+      expect(withSpace, "med plass").toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
+      expect(withSpace.calls, "én lesing før og én etter").toHaveLength(2);
+      for (const call of withSpace.calls) expect(call.parameters).toMatchObject({ tenant_id: T, memory_space: SPACE });
+      const rollback = withSpace.audit["rollback"] as { kind: string; steps: Array<{ parameters: Record<string, JsonValue> }> };
+      expect(rollback.kind).toBe(c.rollback);
+      expect(rollback.steps, "kompenserende handling har nøyaktig ett trinn, manuell ingen").toHaveLength(c.rollback === "compensating_action" ? 1 : 0);
+      for (const step of rollback.steps) expect(step.parameters).toMatchObject({ tenant_id: T, memory_space: SPACE });
+
+      const without = await exec(c.key, c.params, c.script, NOTHING);
+      expect(without, "uten plass").toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
+      expect(without.calls).toHaveLength(2);
+      for (const call of without.calls) expect(Object.keys(call.parameters), "ingen memory_space i lesingen").not.toContain("memory_space");
+      for (const step of (without.audit["rollback"] as { steps: Array<{ parameters: Record<string, JsonValue> }> }).steps) expect(Object.keys(step.parameters), "ingen memory_space i trinnet").not.toContain("memory_space");
+    });
+  }
+
+  it("tabellen dekker alle fem `readParams`-familiene (en ny familie med egen `readParams` må legges til her)", () => {
+    expect(new Set(CASES.map((c) => c.family))).toEqual(new Set(["statusmaskin-fabrikken", "forretningspipelinen", "åpne løkker", "vekst-eksperiment", "drift-eskalering"]));
+  });
+});
