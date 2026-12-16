@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ALLOWED_GLOBAL_CODES, CACHE_REGISTER_PATH, ORG_STATUSES, TENANT_WORDS, checkCacheRegister, loadCacheRegister, type CacheRegister } from "./support/mc8b-cache-register.ts";
 import { productionSourceRoots, scanCacheStores, scanCacheStoresInSource, type CacheStore } from "./support/mc8b-cache-scan.ts";
-import { ROOT } from "./support/mc8b-retrieval-scan.ts";
+import { ROOT, sourceFilesUnder } from "./support/mc8b-retrieval-scan.ts";
 
 /**
  * WP-MC8b (DA4): VAKT FOR CACHE-REGISTERET (`config/security/cache-register.json`). Faller når en NY prosess-/modullokal lagring (Map/WeakMap/Set/WeakSet/`{}`/`*Cache`-klasse som muteres) dukker opp i produksjonskoden
@@ -36,6 +36,31 @@ function withMutatedStores(file: string, mutate: (text: string) => string): Cach
   return [...stores.filter((s) => s.file !== file), ...scanCacheStoresInSource(file, mutate(source(file)))];
 }
 const hasProblem = (problems: string[], rule: string, needle: string): boolean => problems.some((p) => p.startsWith(`${rule}:`) && p.includes(needle));
+
+describe("enkelt-plass-minner i lukninger (fiksrunde 1, F9, A-INFO-4)", () => {
+  const rows = (register as unknown as { closure_single_slot?: { file: string; pattern: string; status: string; reason: string }[] }).closure_single_slot ?? [];
+
+  it("hver rad har begrunnelse og beviset finnes i kilden; skanneren ser dem ikke, derfor egen liste", () => {
+    expect(rows.length).toBeGreaterThanOrEqual(4);
+    for (const row of rows) {
+      expect(row.status).toBe("INSTANCE_BOUND");
+      expect(row.reason.length, row.file).toBeGreaterThan(40);
+      expect(new RegExp(row.pattern).test(source(row.file)), `${row.file}: ${row.pattern}`).toBe(true);
+    }
+  });
+
+  it("et nytt `let cached: { at: number; ... }`-minne i apps/api/src uten rad her feller (snubletråd)", () => {
+    const found: string[] = [];
+    for (const root of ["apps/api/src"]) {
+      for (const file of sourceFilesUnder(root)) {
+        const text = source(file);
+        for (const m of text.matchAll(/let \w*[cC]ache\w*: \{ at: number;[^}]*\} \| undefined/g)) found.push(`${file}: ${m[0]}`);
+      }
+    }
+    const covered = (hit: string): boolean => rows.some((r) => hit.startsWith(`${r.file}:`) && new RegExp(r.pattern).test(hit));
+    expect(found.filter((hit) => !covered(hit)), "nye enkelt-plass-minner uten rad i closure_single_slot").toEqual([]);
+  });
+});
 
 describe("cache-registeret er konsistent med kilden", () => {
   it("ingen brudd mellom register og skannet kilde (dekning, nøkler, bevis, tester)", () => {

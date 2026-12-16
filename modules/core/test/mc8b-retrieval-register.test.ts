@@ -14,13 +14,15 @@ import { ENTRY_LITERAL, ROOT, scanFile, type ScanResult } from "./support/mc8b-r
 const PINNED = {
   /** Øvre grense for antall PARTIAL-rader (RLS + eksplisitt SQL, uten validering før retur). */
   // 11 ved levering; 12 etter flettingen av main: WP-H3 la til eksporten `memory:MemoryJsonExporter` (eksplisitt tenant-filter, ikke validert før retur), ført ærlig som PARTIAL.
-  partialCeiling: 12,
+  // 14 etter fiksrunde 1 (F9): utvidet skanning (apps/api/src, modules/erasure/src) fant to RLS-only lesinger til: ChatJobs.list/get/sweepDeliveries og evolution-source memorySection. Ført ærlig som PARTIAL.
+  partialCeiling: 14,
   /** Nedre grense for antall WIRED-rader (validering før retur koblet inn). */
   wiredFloor: 32,
   /** Øvre grense for antall hvitelistede symboler (lesinger som ikke er retrieval). */
-  allowlistSymbolCeiling: 61,
+  // 149 etter fiksrunde 1 (F9): 12 skrivestier (RETURNING) i eksisterende røtter + 76 symboler i apps/api/src og modules/erasure/src (drift, aggregater, operatør-CLI, oppstartskobling).
+  allowlistSymbolCeiling: 149,
   /** Skanneomfanget kan bare vokse: disse rotene/filene må alltid være med. */
-  scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src"],
+  scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src", "apps/api/src", "modules/erasure/src"],
   scanFiles: ["modules/core/src/services/context-builder.ts", "modules/core/src/services/message-store.ts", "apps/api/src/control-center/memory.ts"]
 };
 
@@ -201,6 +203,31 @@ describe("SELVTEST: skanneren ser lesinger i malstrenger med innsatte uttrykk og
 
   it("uten SELECT ... FROM er det ingen lesing (malstreng uten SELECT, og SELECT uten FROM)", () => {
     expect(symbolsOf("export class D { f(id: string) { return `UPDATE t SET a = ${id}`; } g() { return `SELECT ${1}`; } }")).toEqual([]);
+  });
+});
+
+describe("SELVTEST (fiksrunde 1, F9): skanneren ser små bokstaver, sammenslått tekst, TABLE og RETURNING", () => {
+  const symbolsOf = (text: string): string[] => scanFile("synthetic/example.ts", text).selects.map((s) => s.symbol).sort();
+
+  it("små bokstaver (select ... from) er en lesing (A-LOW-1/B-L1)", () => {
+    expect(symbolsOf("export class A { f(c: Q) { return c.query(\"select a from t\"); } }")).toEqual(["A.f"]);
+  });
+
+  it("SQL delt over `+`-konkatenering og over [..].join er en lesing (A-LOW-2)", () => {
+    expect(symbolsOf("export class B { f(c: Q) { return c.query(\"SELECT a \" + \"FROM t\"); } }")).toEqual(["B.f"]);
+    expect(symbolsOf("export class C { f(c: Q) { return c.query([\"SELECT a\", \"FROM t\"].join(\" \")); } }")).toEqual(["C.f"]);
+    expect(symbolsOf("export class D { f(c: Q, x: string) { return c.query(`SELECT a ` + `FROM ${x}`); } }")).toEqual(["D.f"]);
+  });
+
+  it("TABLE x er en lesing; CREATE/ALTER/DROP TABLE er det ikke", () => {
+    expect(symbolsOf("export class E { f(c: Q) { return c.query(\"TABLE memory_items\"); } }")).toEqual(["E.f"]);
+    expect(symbolsOf("export class F { f(c: Q) { return c.query(\"CREATE TABLE t (a int)\"); } g(c: Q) { return c.query(\"DROP TABLE t\"); } }")).toEqual([]);
+  });
+
+  it("UPDATE/DELETE ... RETURNING av innhold er en lesing; RETURNING id er det ikke", () => {
+    expect(symbolsOf("export class G { f(c: Q) { return c.query(\"UPDATE t SET a = 1 RETURNING *\"); } }")).toEqual(["G.f"]);
+    expect(symbolsOf("export class H { f(c: Q) { return c.query(\"DELETE FROM t WHERE a = 1 RETURNING content\"); } }")).toEqual(["H.f"]);
+    expect(symbolsOf("export class I { f(c: Q) { return c.query(\"UPDATE t SET a = 1 RETURNING id\"); } }")).toEqual([]);
   });
 });
 

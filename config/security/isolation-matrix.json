@@ -379,7 +379,14 @@
       "wiring": "NOT_BUILT som applikasjonslag: databasens RLS og romspolicy (db_escape) er eneste lag; RetrievalGuard er bare koblet i modulene som står i retrieval-registeret.",
       "proof": "Ingen på applikasjonslaget: lesestiene i modulene utenfor retrieval-registeret har ikke en før-retur-validator. Databaselaget er bevist av db_escape.",
       "tests": [],
+      "registers": ["config/security/retrieval-register.json"],
+      "retrieval": {
+        "entry_id_prefixes": ["app:chat-jobs.", "app:evolution-source."],
+        "scan_paths": ["apps/api/src", "modules/erasure/src"]
+      },
       "gaps": [
+        { "ref": "app:chat-jobs.read", "text": "ChatJobs.list/get/sweepDeliveries (apps/api) leser oppgavens maal og resultat under tenant-RLS med eksplisitt filter, men raden valideres ikke før retur (funnet av den utvidede skanningen, fiksrunde 1).", "followup": "Koble RetrievalGuard (tenant_id/person_id) på ChatJobs.list/get." },
+        { "ref": "app:evolution-source.memory", "text": "evolution-source memorySection leser memory_items.content under tenant-RLS til evolusjonsgrunnlaget uten validering før retur.", "followup": "Koble RetrievalGuard eller reduser til tellere." },
         { "text": "Domenemodulene utenfor minne, kunnskap, vision, samtalegraf og kontekst (blant annet forretning, økonomi, vekst, kontrakter, support og hendelser) leser bare under RLS og romspolicy; ingen andre lag, og lesestiene er ikke kartlagt modul for modul her.", "followup": "Kartlegg lesestiene og koble RetrievalGuard der innholdet kan nå en modell eller en annen org (egen arbeidspakke)." }
       ],
       "limits": [

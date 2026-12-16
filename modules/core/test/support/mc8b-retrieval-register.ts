@@ -37,7 +37,7 @@ export interface Register {
 }
 
 export const REGISTER_PATH = "config/security/retrieval-register.json";
-export const ALLOWED_REASON_CODES = ["WRITE_PATH", "SWEEP_MAINTENANCE", "SCHEMA_PROBE", "CONFIG_SCALAR", "INGESTION_INTERNAL", "AUTHZ_OR_WRITE_PATH"] as const;
+export const ALLOWED_REASON_CODES = ["WRITE_PATH", "SWEEP_MAINTENANCE", "SCHEMA_PROBE", "CONFIG_SCALAR", "INGESTION_INTERNAL", "AUTHZ_OR_WRITE_PATH", "AGGREGATE_OR_OPERATIONAL"] as const;
 
 export function loadRegister(): Register {
   return JSON.parse(readFileSync(join(ROOT, REGISTER_PATH), "utf8")) as Register;

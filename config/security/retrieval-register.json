@@ -8,7 +8,9 @@
       "modules/knowledge/src",
       "modules/vision/src",
       "modules/conversation-graph/src",
-      "modules/context/src"
+      "modules/context/src",
+      "apps/api/src",
+      "modules/erasure/src"
     ],
     "files": [
       "modules/core/src/services/context-builder.ts",
@@ -428,6 +430,30 @@
       "tests": []
     },
     {
+      "id": "app:chat-jobs.read",
+      "kind": "owner-ui",
+      "file": "apps/api/src/chat-jobs.ts",
+      "symbols": ["ChatJobs.list", "ChatJobs.get", "ChatJobs.sweepDeliveries"],
+      "guard_entries": [],
+      "scope": ["tenant", "person"],
+      "status": "PARTIAL",
+      "reason": "RLS_ONLY: chat-jobber (maal/resultat) leses under tenant-RLS med eksplisitt eier-/tenantfilter i SQL; radene valideres ikke foer retur. Oppdaget av utvidet skanning (fiksrunde 1, F9).",
+      "followup": "Koble RetrievalGuard (tenant_id/person_id i SELECT) paa ChatJobs.list/get.",
+      "tests": []
+    },
+    {
+      "id": "app:evolution-source.memory",
+      "kind": "owner-ui",
+      "file": "apps/api/src/evolution-source.ts",
+      "symbols": ["memorySection"],
+      "guard_entries": [],
+      "scope": ["tenant"],
+      "status": "PARTIAL",
+      "reason": "RLS_ONLY: memorySection leser memory_items.content under tenant-RLS for evolusjonsgrunnlaget; ingen validering foer retur. Oppdaget av utvidet skanning (fiksrunde 1, F9).",
+      "followup": "Koble RetrievalGuard (tenant_id i SELECT) eller redusere til tellere.",
+      "tests": []
+    },
+    {
       "id": "tool:memory.search",
       "kind": "tool",
       "file": "modules/tool-gateway/src/memory-transport.ts",
@@ -639,6 +665,264 @@
       "reason_code": "WRITE_PATH",
       "justification": "markRestricted oppdaterer en melding (restricted-flagg) etter oppslag; returnerer ingen rad.",
       "symbols": ["MessageStore.markRestricted"]
+    },
+    {
+      "file": "modules/memory/src/memory-writer.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "promoteFromQuarantine oppdaterer en karantenert rad til autoritativt minne under eksplisitt tenant-filter og returnerer raden som ble skrevet (UPDATE ... RETURNING); ingen soke-/lesesti.",
+      "symbols": ["MemoryWriter.promoteFromQuarantine"]
+    },
+    {
+      "file": "modules/vision/src/cameras.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "registerCamera setter inn en kamerarad og returnerer den (INSERT ... RETURNING) under tenant-RLS; konfigurasjon, ikke bildeinnhold.",
+      "symbols": ["VisionCameraService.registerCamera"]
+    },
+    {
+      "file": "modules/vision/src/service.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "upsertRetention og createRoom skriver konfigurasjon (oppbevaring, rom) og returnerer raden som ble skrevet (RETURNING); ingen lesing av lagret innhold.",
+      "symbols": ["VisionService.upsertRetention", "VisionService.createRoom"]
+    },
+    {
+      "file": "modules/conversation-graph/src/service.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "revokeLinksBySource oppdaterer koblinger (revokert) og returnerer de berorte radene (UPDATE ... RETURNING) under tenant-filter; skrivesti.",
+      "symbols": ["ConversationGraphService.revokeLinksBySource"]
+    },
+    {
+      "file": "modules/context/src/family/service.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "Skrivestier i familiemodulen (trekk tilbake/avslaa invitasjon, sett datatenant, opprett liste/hendelse, avkryss, avlys) returnerer raden som ble skrevet (RETURNING) under eksplisitt tenant-filter.",
+      "symbols": ["FamilyService.revokeInvitation", "FamilyService.declineInvitation", "FamilyService.setDataTenant", "FamilyService.createList", "FamilyService.setItemDone", "FamilyService.createEvent", "FamilyService.cancelEvent"]
+    },
+    {
+      "file": "apps/api/src/authority-v2-wiring.ts",
+      "reason_code": "SCHEMA_PROBE",
+      "justification": "SCHEMA_PROBES er LIMIT 0-/katalogprober ved oppstart som sjekker at tabeller finnes; returnerer ingen rader.",
+      "symbols": ["SCHEMA_PROBES"]
+    },
+    {
+      "file": "apps/api/src/mc-security-events.ts",
+      "reason_code": "SCHEMA_PROBE",
+      "justification": "assertSecurityEventSchema er en katalogprobe (pg_tables/kolonner) ved oppstart; ingen innhold.",
+      "symbols": ["assertSecurityEventSchema"]
+    },
+    {
+      "file": "apps/api/src/platform-vault-wiring.ts",
+      "reason_code": "SCHEMA_PROBE",
+      "justification": "assertTenantRuntimeIsolatedFromPlatform er en katalog-/rettighetsprobe ved oppstart; ingen innhold.",
+      "symbols": ["assertTenantRuntimeIsolatedFromPlatform"]
+    },
+    {
+      "file": "apps/api/src/org-admin-cli.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Operator-CLI (kjoert av plattformoperatoeren, ikke av en tenant-kaller) leser organisasjon/medlem for aa autorisere og vise status; returnerer ikke lagret innhold til en kontekst.",
+      "symbols": ["readOrg", "readMember", "status"]
+    },
+    {
+      "file": "apps/api/src/device-trust-cli.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Operator-CLI for enhetstillit: status/setState leser og skriver tilstandsrader for aa vise eller endre tillit; ikke minne-/dokumentinnhold.",
+      "symbols": ["status", "setState"]
+    },
+    {
+      "file": "apps/api/src/authority-policy-cli.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Operator-CLI: relationOf slaar opp en autorisasjonsrelasjon; ingen lagret innhold.",
+      "symbols": ["relationOf"]
+    },
+    {
+      "file": "apps/api/src/recovery-cli.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Operator-CLI for gjenoppretting; leser/skriver gjenopprettingstilstand, ikke lagret innhold til en kaller.",
+      "symbols": ["runRecoveryCli"]
+    },
+    {
+      "file": "apps/api/src/company-lock-wiring.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Oppstartskobling som leser konfigurasjon/laastilstand for selskapslaas; ingen lagret innhold.",
+      "symbols": ["startCompanyLock"]
+    },
+    {
+      "file": "apps/api/src/connections-wiring.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Oppstartskobling for tilkoblinger; leser tilkoblingskonfigurasjon, ikke lagret innhold.",
+      "symbols": ["startConnections"]
+    },
+    {
+      "file": "apps/api/src/device-trust-wiring.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Oppstartskobling for enhetstillit; konfigurasjon/tilstand, ikke innhold.",
+      "symbols": ["startDeviceTrust"]
+    },
+    {
+      "file": "apps/api/src/org-sessions-wiring.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Oppstartskobling for organisasjonssesjoner; sesjonstilstand, ikke lagret innhold.",
+      "symbols": ["startOrgSessions"]
+    },
+    {
+      "file": "apps/api/src/recovery-wiring.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Oppstartskobling for gjenoppretting; tilstand, ikke lagret innhold.",
+      "symbols": ["startRecovery"]
+    },
+    {
+      "file": "apps/api/src/vault-v2-wiring.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "Oppstartskobling for hvelvet; leser metadata/tilstand, ikke hemmeligheter eller innhold til en kontekst.",
+      "symbols": ["startVaultV2"]
+    },
+    {
+      "file": "apps/api/src/ai-mesh-source.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "readUsage leser aggregert bruk (tellere/kostnad) for driftsvisning; ingen minne-, dokument- eller samtaleinnhold.",
+      "symbols": ["readUsage"]
+    },
+    {
+      "file": "apps/api/src/claude-budget-surfaces.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Budsjett-/bruksaggregater og varslingsnoekler (tellere, beloep); ingen lagret innhold.",
+      "symbols": ["readClaudeUsage", "readClaudeDecisionCounts", "ClaudeBudgetAlerter.sentKeys"]
+    },
+    {
+      "file": "apps/api/src/chat-jobs.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "isRestrictedOrigin og activeCount returnerer et flagg/en teller for en jobb; ikke innhold.",
+      "symbols": ["ChatJobs.isRestrictedOrigin", "ChatJobs.activeCount"]
+    },
+    {
+      "file": "apps/api/src/control-center/agent.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter-aggregater over artefakter (tellinger per art/total); aldri innhold.",
+      "symbols": ["ARTIFACT_TOTALS_SQL", "ARTIFACT_KINDS_SQL", "readAgentAggregates"]
+    },
+    {
+      "file": "apps/api/src/control-center/agents.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: aktive oppgaver (id/status/tidspunkt) og tellere; ikke oppgavens maal/resultat.",
+      "symbols": ["readActiveTasks", "readTaskCounts"]
+    },
+    {
+      "file": "apps/api/src/control-center/ai.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: rutings-/kostnadsaggregater per formaal; ingen prompt- eller svarinnhold.",
+      "symbols": ["readRoutingUsage", "readLastRoutePerPurpose", "readDelegationCost"]
+    },
+    {
+      "file": "apps/api/src/control-center/authority.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: autoritets-/enhets-/pausetilstand og ventende bekreftelser (metadata og tellere); ikke lagret innhold.",
+      "symbols": ["readDevices", "readAutonomy", "readDomainPauses", "readFinanceKillSwitch", "readPendingConfirmations"]
+    },
+    {
+      "file": "apps/api/src/control-center/evolution.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: evolusjonsregister og eierbeslutninger (styringsmetadata); ikke minneinnhold.",
+      "symbols": ["readLedger", "readOwnerDecisions"]
+    },
+    {
+      "file": "apps/api/src/control-center/finance.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: okonomiaggregater og -metadata (intensjoner, forbruk, avvik, leverandoerer, avstemming); ikke minne-/dokumentinnhold.",
+      "symbols": ["readIntents", "readSpend", "readAnomalies", "readVendorsAccounts", "readReconciliation"]
+    },
+    {
+      "file": "apps/api/src/control-center/integration.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: verktoy-/leverandoerkall og jobbstatus (tellere, status); ikke nyttelast.",
+      "symbols": ["readToolAudit", "readProviderCalls", "readJobs", "readMaintenance"]
+    },
+    {
+      "file": "apps/api/src/control-center/operations.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: driftsbok, jobber og kapasitet (tellere/storrelser); ingen innhold.",
+      "symbols": ["readRunbooks", "readAllJobs", "readDatabaseCapacity", "readQueueCapacity"]
+    },
+    {
+      "file": "apps/api/src/control-center/privacy-vision.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: oppbevaringsregler for vision (konfigurasjon); ikke bilder.",
+      "symbols": ["readVisionRetention"]
+    },
+    {
+      "file": "apps/api/src/control-center/privacy.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: antall rader per levende tabell og oppbevaringsetterslep (tellere); ikke innhold.",
+      "symbols": ["readLiveTables", "readRetentionBacklog"]
+    },
+    {
+      "file": "apps/api/src/control-center/security.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Kontrollsenter: sikkerhetsaggregater og revisjonstrigger-status (tellere/metadata).",
+      "symbols": ["readSecurityAggregates", "readAuditTrigger"]
+    },
+    {
+      "file": "apps/api/src/evolution-decisions.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Evolusjonsregisterets siste rad og forrige beslutning (styringsmetadata); ikke minneinnhold.",
+      "symbols": ["LATEST_LEDGER_ROW", "PREVIOUS_DECISION"]
+    },
+    {
+      "file": "apps/api/src/evolution-source.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Evolusjonskildens seksjoner for hendelser, forslag, kostnad og vedlikehold gir tellere og styringsmetadata; memorySection er egen PARTIAL-rad.",
+      "symbols": ["openIncidentCount", "proposalsSection", "costSection", "maintenanceSection"]
+    },
+    {
+      "file": "apps/api/src/follow-up-push.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "readPushLedgerRows leser push-regnskap (tidspunkt/antall) for oppfoelging; ikke innhold.",
+      "symbols": ["readPushLedgerRows"]
+    },
+    {
+      "file": "apps/api/src/infra-status-source.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Infrastatus (tilstand og tellere); ikke innhold.",
+      "symbols": ["createInfraStatusSource"]
+    },
+    {
+      "file": "apps/api/src/run-rate.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Driftsrate og vedlikehold uten finans: tellere/beloep; ikke innhold.",
+      "symbols": ["RunRateService.report", "RunRateService.maintenanceWithoutFinance"]
+    },
+    {
+      "file": "apps/api/src/self-model-readers.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Selvmodellens lesere gir tellere/styringsstatus, ikke lagret innhold.",
+      "symbols": ["buildSelfModelReaders"]
+    },
+    {
+      "file": "apps/api/src/slo-source.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "SLO-/datakvalitetstellere; ingen innhold.",
+      "symbols": ["createSloSource", "createDataQualityCounts"]
+    },
+    {
+      "file": "apps/api/src/value-source.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "VALUE_PROBES er telle-/verdiprober (aggregater); ikke innhold.",
+      "symbols": ["VALUE_PROBES"]
+    },
+    {
+      "file": "modules/erasure/src/context.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "tenantSpaces returnerer rom-id-er for sletteplanen; ikke innhold.",
+      "symbols": ["tenantSpaces"]
+    },
+    {
+      "file": "modules/erasure/src/erasure-service.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "verifyErasure teller gjenvaerende rader per tabell og returnerer tellere/id-er; aldri innhold.",
+      "symbols": ["ErasureService.verifyErasure"]
+    },
+    {
+      "file": "modules/erasure/src/plan.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "Slettplanleggeren leser id-er/noekler (identiteter, dokumentavledede rader, kilder, person) for aa planlegge sletting; resultatet er id-lister, ikke innhold til en kaller.",
+      "symbols": ["run", "gatherKnowledgeIdentities", "planDocumentDerivedRows", "planKnowledgeSource", "planPerson"]
     }
   ]
 }

@@ -7,13 +7,28 @@ import ts from "typescript";
  * WP-MC8b (DA2): AST-skanner bak retrieval-vakten. Leser kildefiler med TypeScript-kompilatoren (ikke regex over tekst), slik at en kommentar eller en variabel ikke gir falske treff, og finner
  *  - hvert SYMBOL (klassemetode, funksjon, SQL-konstant) hvis strengliteraler inneholder en lesing (`SELECT ... FROM`), uansett synlighet (en privat hjelper kan ikke skjule en ny lesing), og
  *  - hver RETRIEVAL-INNGANG skrevet som bokstavstreng (`modul:Klasse.metode`, valgfritt `#ledd`), slik koblingen til vakten står i kilden.
- * Skanneren er ren (ingen skriving, ingen nettverk). Begrensning: SQL bygget av tekst som ikke står som en bokstavelig streng i kilden (f.eks. tegnkoder) leses ikke; det er en snubletråd for en utilsiktet ny lesing, ikke et sandkassebevis.
+ * Skanneren er ren (ingen skriving, ingen nettverk). Den er case-insensitiv, slår sammen `+`-konkatenering og `[...].join()` av bokstavelige deler, og tar `TABLE x` og `UPDATE/DELETE/INSERT ... RETURNING <innhold>`.
+ * Gjenstående begrensninger (fiksrunde 1, F9): SQL bygget av tekst som ikke står som bokstavelig streng i kilden (tegnkoder, tekst fra variabler/filer/miljø, funksjonskall som returnerer SQL) leses ikke; `WITH ... DELETE ... RETURNING` i flere ledd
+ * og kolonner med andre navn enn de kjente innholdskolonnene i RETURNING leses ikke; modules/comms/src er IKKE skannet (DEFERRED, 29 symboler uten register). Det er en snubletråd for en utilsiktet ny lesing, ikke et sandkassebevis.
  */
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 
 /** Navneformen på en retrieval-inngang: `modul:Klasse.metode` eller `modul:fil.funksjon`, valgfritt `#ledd` for en delspørring. */
 export const ENTRY_LITERAL = /^(memory|knowledge|vision|conversation-graph|core|context):[A-Za-z][A-Za-z0-9_-]*\.[A-Za-z][A-Za-z0-9_]*(#[A-Za-z0-9_]+)?$/;
-const SELECT_SQL = /\bSELECT\b[\s\S]{0,6000}?\bFROM\b/;
+/** Case-insensitiv (fiksrunde 1, F9, A-LOW-1/B-L1): `select ... from` i små bokstaver er like mye en lesing som `SELECT ... FROM`. */
+const SELECT_SQL = /\bSELECT\b[\s\S]{0,6000}?\bFROM\b/i;
+/** `TABLE <navn>` som selvstendig setning er en lesing av hele tabellen (`SELECT * FROM`). `CREATE/ALTER/DROP TABLE` har noe foran og treffer ikke. */
+const TABLE_READ = /(?:^|[;(])\s*TABLE\s+"?[a-z_][\w.]*"?\s*(?:;|\)|$)/i;
+/** `UPDATE/DELETE/INSERT ... RETURNING <innhold>`: en skriving som GIR TILBAKE rader (`*` eller en innholdskolonne) er også en lesing. `RETURNING <id>` alene er det ikke. */
+const RETURNING_READ = /\b(?:UPDATE|DELETE\s+FROM|INSERT\s+INTO)\b[\s\S]{0,6000}?\bRETURNING\b\s+([^;)`]*)/i;
+const CONTENT_COLUMNS = /(^|[\s,.(])(?:\*|content|body|text|summary|subject|title|payload|transcript|excerpt|snippet|description|notes?|data|value|raw|embedding|blob)(?=$|[\s,)])/i;
+
+/** Er teksten (etter sammenslåing av streng-deler) en lesing av rader? */
+export function isReadSql(text: string): boolean {
+  if (SELECT_SQL.test(text) || TABLE_READ.test(text)) return true;
+  const returning = RETURNING_READ.exec(text);
+  return returning !== null && CONTENT_COLUMNS.test(returning[1] ?? "");
+}
 
 export interface SelectSymbol {
   file: string;
@@ -67,10 +82,52 @@ export function scanFile(rel: string, text?: string): ScanResult {
   const lineOf = (node: ts.Node): number => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
   const record = (container: string, node: ts.Node, literal: string): void => {
     if (ENTRY_LITERAL.test(literal)) literals.push({ file: rel, literal, line: lineOf(node) });
-    if (SELECT_SQL.test(literal) && !selects.has(container)) selects.set(container, { file: rel, symbol: container, line: lineOf(node) });
+    if (isReadSql(literal) && !selects.has(container)) selects.set(container, { file: rel, symbol: container, line: lineOf(node) });
+  };
+
+  /**
+   * SAMMENSLÅING (F9, B-L1): SQL satt sammen av flere strenger leses som EN tekst: `"SELECT a " + "FROM t"` og `["SELECT a", "FROM t"].join(" ")`. Ikke-bokstavelige ledd erstattes av et mellomrom
+   * (en variabel i midten bryter ikke sammenhengen mellom `SELECT` og `FROM`). Hvert bokstavelig ledd registreres fortsatt for seg i tillegg (guard-literalene).
+   */
+  const literalText = (n: ts.Node): string | undefined => {
+    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) return n.text;
+    if (ts.isTemplateExpression(n)) return [n.head.text, ...n.templateSpans.map((span) => span.literal.text)].join(" ");
+    return undefined;
+  };
+  const mergedConcat = (n: ts.BinaryExpression): string | undefined => {
+    const parts: string[] = [];
+    let seen = false;
+    const flatten = (x: ts.Expression): void => {
+      if (ts.isBinaryExpression(x) && x.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+        flatten(x.left);
+        flatten(x.right);
+      } else if (ts.isParenthesizedExpression(x)) flatten(x.expression);
+      else {
+        const text = literalText(x);
+        if (text === undefined) parts.push(" ");
+        else {
+          parts.push(text);
+          seen = true;
+        }
+      }
+    };
+    flatten(n);
+    return seen ? parts.join("") : undefined;
+  };
+  const mergedJoin = (n: ts.CallExpression): string | undefined => {
+    if (!ts.isPropertyAccessExpression(n.expression) || n.expression.name.text !== "join" || !ts.isArrayLiteralExpression(n.expression.expression)) return undefined;
+    const parts = n.expression.expression.elements.map((el) => literalText(el) ?? " ");
+    return n.expression.expression.elements.some((el) => literalText(el) !== undefined) ? parts.join(" ") : undefined;
   };
 
   const visit = (node: ts.Node, container: string, klass: string | undefined): void => {
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const merged = mergedConcat(node);
+      if (merged !== undefined) record(container, node, merged);
+    } else if (ts.isCallExpression(node)) {
+      const merged = mergedJoin(node);
+      if (merged !== undefined) record(container, node, merged);
+    }
     if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
       const name = node.name?.text ?? "<anonym>";
       node.members.forEach((member) => visit(member, container, name));
