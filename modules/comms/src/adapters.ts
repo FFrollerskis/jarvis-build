@@ -132,7 +132,8 @@ export function xmlEscape(text: string): string {
  * Slack Web API (verifisert mot Slacks metodereferanser via søk 2026-11; dokumentasjonskontrollen 2026-12-16 leste referansesidene direkte): `chat.postMessage`/`chat.update`/`chat.delete` -> `chat:write`; `reactions.add` -> `reactions:write` (channel, name, timestamp påkrevd);
  * `conversations.history`/`replies` -> `channels:history`/`groups:history`/`im:history`/`mpim:history`. Slack svarer ofte HTTP 200 med `{ok:false,error}` - `ok` sjekkes ALLTID. Lenkeforhåndsvisning er slått av for nye meldinger
  * (Slack henter ellers URL-er i teksten selv): `unfurl_links`/`unfurl_media` finnes KUN på `chat.postMessage`. `chat.update` har `parse` (standard `client`, og en uoppgitt verdi OVERSKRIVER meldingens opprinnelige), så en redigering
- * sender `parse: "none"` (som sendingens standard: ingen automatisk lenking av kanaler, brukere og lenker).
+ * sender `parse: "none"` (konservativ: ingen automatisk parsing; kanaler, brukere og lenker lenkes ikke på nytt). Det er IKKE «sendingens standard»: sendingen sender ikke `parse`, og `chat.postMessage` lenker URL-er som standard
+ * og fjerner lenkingen med `none` (https://docs.slack.dev/reference/methods/chat.postMessage/, lest 2026-12-16), så en redigering kan miste auto-lenker originalen hadde. Effekten mot en ekte Slack er `NOT VERIFIED`.
  */
 export class SlackAdapter implements ChannelAdapter {
   readonly provider = "slack" as const;

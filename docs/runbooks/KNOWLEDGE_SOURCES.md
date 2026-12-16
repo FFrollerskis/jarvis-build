@@ -52,7 +52,7 @@ Sensitivitet: stikkordsklassifiseringen merker hemmeligheter, helse og økonomi 
 
 | kind | Påkrevd | Valgfritt |
 |---|---|---|
-| `drive` | `folder_id` ELLER `whole_drive: true` (bevisst valg, aldri standard) | `sheets` (`first` = første ark via Drive-eksport, `all` = ett dokument per ark via Sheets-API), `max_sheet_rows`, `max_sheet_columns`, `max_sheets_per_file` |
+| `drive` | `folder_id` ELLER `whole_drive: true` (bevisst valg, aldri standard; Min disk og det som er delt med deg, ikke innholdet i delte stasjoner: rot-listing av delte stasjoner er `DEFERRED`, og at en `folder_id` inne i en delt stasjon listes fullstendig er `NOT VERIFIED`) | `sheets` (`first` = første ark via Drive-eksport, `all` = ett dokument per ark via Sheets-API), `max_sheet_rows`, `max_sheet_columns`, `max_sheets_per_file` |
 | `obsidian` | `path` | `max_files`, `max_file_bytes`, `max_depth` |
 | `filesystem` | `path` | `extensions` (delmengde av tekstendelsene), `max_files`, `max_file_bytes`, `max_depth` |
 | `meeting_transcript` | `path` | `formats` (`txt|vtt|srt|json`), `max_files`, `max_file_bytes`, `max_depth` |
