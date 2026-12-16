@@ -10,6 +10,9 @@ import ts from "typescript";
  * Skanneren er ren (ingen skriving, ingen nettverk). Den er case-insensitiv, slår sammen `+`-konkatenering og `[...].join()` av bokstavelige deler, og tar `TABLE x` og `UPDATE/DELETE/INSERT ... RETURNING <innhold>`.
  * Gjenstående begrensninger (fiksrunde 1, F9): SQL bygget av tekst som ikke står som bokstavelig streng i kilden (tegnkoder, tekst fra variabler/filer/miljø, funksjonskall som returnerer SQL) leses ikke; `WITH ... DELETE ... RETURNING` i flere ledd
  * og kolonner med andre navn enn de kjente innholdskolonnene i RETURNING leses ikke; modules/comms/src er IKKE skannet (DEFERRED, 29 symboler uten register). Det er en snubletråd for en utilsiktet ny lesing, ikke et sandkassebevis.
+ * Fiksrunde 2 (F7): `COPY <tabell> TO ...` (tabellformen) leses nå. Fortsatt IKKE sett: en lesing der teksten ikke har `SELECT ... FROM`, `TABLE <navn>`, `COPY <tabell> TO` eller `RETURNING <innhold>` (f.eks. et rent funksjonskall), og psql-metakommandoer.
+ * Skanneomfanget er `register.scan.roots`/`scan.files`; IKKE skannet (DEFERRED, tall fra fiksrunde 2: symboler med lesing): modules/comms/src (29), modules/tasks/src (5), modules/finance/src (120) og resten av modules/core/src/services
+ * (124 totalt, inkludert de to registrerte filene), i tillegg til moduler som ikke står i registeret.
  */
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 
@@ -22,10 +25,16 @@ const TABLE_READ = /(?:^|[;(])\s*TABLE\s+"?[a-z_][\w.]*"?\s*(?:;|\)|$)/i;
 /** `UPDATE/DELETE/INSERT ... RETURNING <innhold>`: en skriving som GIR TILBAKE rader (`*` eller en innholdskolonne) er også en lesing. `RETURNING <id>` alene er det ikke. */
 const RETURNING_READ = /\b(?:UPDATE|DELETE\s+FROM|INSERT\s+INTO)\b[\s\S]{0,6000}?\bRETURNING\b\s+([^;)`]*)/i;
 const CONTENT_COLUMNS = /(^|[\s,.(])(?:\*|content|body|text|summary|subject|title|payload|transcript|excerpt|snippet|description|notes?|data|value|raw|embedding|blob)(?=$|[\s,)])/i;
+/**
+ * `COPY <tabell> [(kolonner)] TO STDOUT | PROGRAM | '<fil>'` (fiksrunde 2, F7): tabellformen av COPY leser hele tabellen. Spørringsformen `COPY (SELECT ... FROM ...) TO` har SELECT ... FROM og treffes allerede; `COPY ... FROM` er en
+ * innlasting og er ikke en lesing. Formen kreves HEL (navn, valgfri kolonneliste, `TO` og ett av målene), slik at vanlig tekst som «copy settings to the clipboard» ikke treffer. Et innsatt tabellnavn i en malstreng
+ * (`COPY ${t} TO STDOUT`) har bare linjeskiftet mellom delene igjen (delene settes sammen med `\n`), og godtas derfor som navn.
+ */
+const COPY_READ = /(?:^|[;(\s])COPY(?:\s+"?[a-z_]\w*"?(?:\s*\.\s*"?[a-z_]\w*"?)?|[ \t]*\n\s*)\s*(?:\([^)]*\)\s*)?TO\s+(?:STDOUT\b|PROGRAM\b|')/i;
 
 /** Er teksten (etter sammenslåing av streng-deler) en lesing av rader? */
 export function isReadSql(text: string): boolean {
-  if (SELECT_SQL.test(text) || TABLE_READ.test(text)) return true;
+  if (SELECT_SQL.test(text) || TABLE_READ.test(text) || COPY_READ.test(text)) return true;
   const returning = RETURNING_READ.exec(text);
   return returning !== null && CONTENT_COLUMNS.test(returning[1] ?? "");
 }

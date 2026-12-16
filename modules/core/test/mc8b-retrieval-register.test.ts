@@ -231,6 +231,44 @@ describe("SELVTEST (fiksrunde 1, F9): skanneren ser små bokstaver, sammenslått
   });
 });
 
+describe("SELVTEST (fiksrunde 2, F7): skanneren ser COPY <tabell> TO (tabellformen), men ikke vanlig tekst", () => {
+  const symbolsOf = (text: string): string[] => scanFile("synthetic/example.ts", text).selects.map((s) => s.symbol).sort();
+  const asClass = (sql: string): string => `export class A { f(c: Q) { return c.query(${JSON.stringify(sql)}); } }`;
+
+  it.each([
+    "COPY memory_items TO STDOUT",
+    "copy memory_items to stdout",
+    "COPY public.memory_items TO STDOUT WITH (FORMAT csv)",
+    "COPY \"public\".\"memory_items\" TO STDOUT",
+    "COPY memory_items (content, subject) TO PROGRAM 'cat'",
+    "COPY memory_items TO '/tmp/out.csv'",
+    "COPY\n  memory_items\n  TO STDOUT",
+    "BEGIN; COPY memory_items TO STDOUT; COMMIT",
+    "BEGIN;COPY memory_items TO STDOUT;COMMIT"
+  ])("%j er en lesing av hele tabellen", (sql) => {
+    expect(symbolsOf(asClass(sql))).toEqual(["A.f"]);
+  });
+
+  it("med innsatt tabellnavn i en malstreng er det også en lesing (samme som `SELECT * FROM ${tabell}`)", () => {
+    expect(symbolsOf("export class B { f(c: Q, t: string) { return c.query(`COPY ${t} TO STDOUT`); } }")).toEqual(["B.f"]);
+    expect(symbolsOf("export class C { f(c: Q, t: string) { return c.query(`COPY ${t} (content) TO PROGRAM 'cat'`); } }")).toEqual(["C.f"]);
+  });
+
+  it.each([
+    "COPY memory_items FROM STDIN",
+    "COPY memory_items FROM '/tmp/in.csv'",
+    "Copy the file to the server",
+    "copy settings to the clipboard",
+    "Failed to copy to 'target'",
+    "copy to stdout is not supported",
+    "scopy memory_items to stdout",
+    "copyright to 'everyone'",
+    "UPDATE t SET copy_count = 1"
+  ])("%j er IKKE en lesing (innlasting eller vanlig tekst)", (text) => {
+    expect(symbolsOf(asClass(text))).toEqual([]);
+  });
+});
+
 describe("inngangsnavnet: formen er stram nok til å utelate signaltyper og andre koloner-strenger", () => {
   it.each(["vision:opening_detected", "health:resting_heart_rate_deviation", "knowledge:health", "memory:search", "vision:VisionService"])("%s er IKKE et inngangsnavn", (value) => {
     expect(ENTRY_LITERAL.test(value)).toBe(false);
