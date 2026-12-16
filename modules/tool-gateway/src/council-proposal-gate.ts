@@ -110,6 +110,20 @@ export function describeBoundParameters(parameters: Record<string, JsonValue>): 
   return `${BOUND_SUMMARY_PREFIX}\n${bound.detail}`;
 }
 
+/**
+ * WP-SECFIX1 fiksrunde 2 (F2): taket for de RÅE argumentene, målt FØR noe annet leser dem tegn for tegn. Samme tak som modellsiden bruker (`MAX_PROPOSAL_ARGUMENT_CHARS`) og som kortets forhåndsvisning (`CARD_PREVIEW_MAX_CHARS`):
+ * mer kan aldri vises i sin helhet. Porten er den betrodde grensen og stoler ikke på at modellsiden har satt taket.
+ */
+const COUNCIL_ARGUMENTS_MAX_CHARS = CARD_PREVIEW_MAX_CHARS;
+/** Lengden (UTF-16-enheter) av de serialiserte argumentene, eller `null` når de ikke lar seg serialisere. */
+function serializedLength(value: unknown): number | null {
+  try {
+    return JSON.stringify(value)?.length ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Farlige nøkler (prototype-forurensning) forkastes også her - porten er den betrodde grensen og stoler ikke på at utkastet allerede er sjekket. */
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 function hasForbiddenKey(value: unknown, depth = 0): boolean {
@@ -180,6 +194,10 @@ export class CouncilProposalGate {
     if (entry.risk !== proposal.safety.risk || entry.effect !== proposal.safety.effect) return deny("safety_class_mismatch");
 
     if (hasForbiddenKey(proposal.action.arguments)) return deny("invalid_parameters", "forbidden_key");
+    // F2: størrelsen FØR tegnsjekken. Et for stort forslag leses aldri tegn for tegn og gir aldri et kast (som samtalemotoren ellers ville rapportert som `confirmation_unavailable`); porten avviser med sin vanlige `too_long_for_card`.
+    const argumentChars = serializedLength(proposal.action.arguments);
+    if (argumentChars === null) return deny("invalid_parameters", "not_serializable");
+    if (argumentChars > COUNCIL_ARGUMENTS_MAX_CHARS) return deny("invalid_parameters", "too_long_for_card");
     // M4: usynlige/styrende tegn (bidi-overstyring, nullbredde, tag-tegn, kontrolltegn) i et argument gjør at det eieren leser ikke er det som utføres. Avvises i stedet for å vises «renset».
     const characterProblem = findCardCharacterProblem(proposal.action.arguments);
     if (characterProblem !== null) return deny("invalid_parameters", characterProblem);

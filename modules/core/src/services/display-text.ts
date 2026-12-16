@@ -222,7 +222,8 @@ function stringIsVisible(text: string, noJoiner: boolean): boolean {
     }
     kept.push(code);
   }
-  const rest = String.fromCodePoint(...kept);
+  // Aldri `String.fromCodePoint(...kept)`: spredning gir `RangeError` når strengen har ca. 125 000 kodepunkter eller mer (fiksrunde 2, F2). Vakten svarer riktig uansett størrelse.
+  const rest = kept.map((code) => String.fromCodePoint(code)).join("");
   return !(HIDDEN.test(rest) || hasExtraInvisible(rest) || UNASSIGNED.test(rest) || MARK_RUN_TOO_LONG.test(rest));
 }
 
