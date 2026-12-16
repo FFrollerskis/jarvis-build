@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -206,6 +206,112 @@ describe("gate, invalidering, sveip og provider-verifisering (§3, §5, §6, §7
     expect(s3).not.toContain("(tenant, tilkobling eller connector, kode, modus) revideres");
     const s15 = section("## 15. Begrensninger", "## 16.");
     for (const needle of ["handlingsklassene (A, B, C, D) holdes adskilt", "verktøy og person er bevisst utenfor nøkkelen", "høyst fire rader per tilkobling, kode og modus per vindu"]) expect(s15, needle).toContain(needle);
+  });
+
+  it("§15 (fiksrunde 2, F3): dedupe-vinduet starter ved første FORSØK på å lagre (best effort), og det står som en begrensning, ikke som en garanti", () => {
+    const s15 = section("## 15. Begrensninger", "## 16.");
+    for (const needle of [
+      "Revisjonen er best effort, og vinduet starter ved første FORSØK på å lagre",
+      "feiler både revisjonen og signalet på første nekting, lagres ingenting for neste nekting i vinduet (kun talt i minnet)",
+      "selve nektingen og gatewayens `tool.denied` per kall berøres ikke",
+      "første nekting per vindu forsøkes alltid revidert"
+    ]) expect(s15, needle).toContain(needle);
+    // den ukvalifiserte påstanden (første nekting REVIDERES alltid) skal ikke finnes igjen (revisjonen er best effort)
+    expect(s15).not.toContain("første nekting per vindu revideres alltid");
+    expect(DOC).not.toContain("første nekting per vindu revideres alltid");
+  });
+
+  it("§11 og §15 (fiksrunde 2, F6): restore av en eldre backup kan miste en tilbakekalling, registeret styrer kun Tool Gateway-kall (varselkanalene og live-skriptene er navngitt), og worker-koblingen er kun strukturelt bevist", () => {
+    const s11 = section("## 11. Rollback og gjenoppretting", "## 12.");
+    for (const needle of ["Restore av en ELDRE backup gjenoppliver eldre radstatus", "en tilbakekalling gjort etter backup-tidspunktet kan gå tapt og må gjentas", "kontroller med `status --tenant` etter restore"]) expect(s11, needle).toContain(needle);
+    const s15 = section("## 15. Begrensninger", "## 16.");
+    for (const needle of [
+      "Registeret styrer kun Tool Gateway-kall", "Direkte (ikke-gateway) leverandørstier styres ikke", "watchdog-varselet (`modules/watchdog/src/watchdog.ts`)", "sikkerhetsvarselkanalen (`apps/api/src/security-alert-channel.ts`, Telegram)", "stemme og ModelGateway (DEFERRED til MC6b)",
+      "Nødvarsler stoppes bevisst ikke av en tilbakekalling",
+      "Manuelle live-akseptanseskript (`apps/api/scripts`, `modules/*/scripts/*-live.ts`) bygger `ToolGateway` uten tilkoblinger og styres ikke av registeret", "kun `main.ts` og `worker-main.ts` er produksjonsrøtter",
+      "Worker-koblingen er kun strukturelt bevist"
+    ]) expect(s15, needle).toContain(needle);
+    // §1 peker videre til de direkte stiene
+    expect(section("## 1. Oversikt", "## 2.")).toContain("direkte leverandørstier i §15");
+    // filene som navngis finnes (stiene med `*` hoppes over av stivakten og sjekkes her)
+    for (const file of ["modules/watchdog/src/watchdog.ts", "apps/api/src/security-alert-channel.ts"]) expect(existsSync(join(ROOT, file)), file).toBe(true);
+    expect(existsSync(join(ROOT, "apps/api/scripts"))).toBe(true);
+    // live-skriptene (`apps/api/scripts`, `modules/*/scripts`) bygger ToolGateway uten tilkoblinger: ingen av dem nevner tilkoblingsoppstarten, porten eller flagget
+    const scriptDirs = ["apps/api/scripts", ...readdirSync(join(ROOT, "modules")).map((m) => `modules/${m}/scripts`)].filter((d) => existsSync(join(ROOT, d)));
+    const gatewayScripts = scriptDirs.flatMap((d) => readdirSync(join(ROOT, d)).filter((f) => f.endsWith(".ts")).map((f) => `${d}/${f}`)).filter((f) => readFileSync(join(ROOT, f), "utf8").includes("new ToolGateway("));
+    expect(gatewayScripts.length).toBeGreaterThan(10);
+    for (const script of gatewayScripts) expect(readFileSync(join(ROOT, script), "utf8"), script).not.toMatch(/connectionsOrExit|connections-wiring|ConnectionAccessGate|JARVIS_MC_CONNECTIONS|MC_CONNECTIONS_ENV/);
+    // kun `main.ts` og `worker-main.ts` er produksjonsrøtter for tilkoblingsoppstarten
+    const callers = readdirSync(join(ROOT, "apps/api/src")).filter((f) => f.endsWith(".ts") && readFileSync(join(ROOT, "apps/api/src", f), "utf8").includes("await connectionsOrExit(")).sort();
+    expect(callers).toEqual(["main.ts", "worker-main.ts"]);
+  });
+
+  it("§1, §13 og §15 (fiksrunde 2, F10): worker-koblingen er dekket KUN av den strukturelle AST-vakten; ingen kjørende test feller en fjernet worker-spredning, og et nektet verktøykall gjennom worker-prosessen er NOT VERIFIED (planlagt i SYS-INT)", () => {
+    const s13 = section("## 13. NOT VERIFIED", "## 14.");
+    const s15 = section("## 15. Begrensninger", "## 16.");
+    for (const [name, text] of [["§13", s13], ["§15", s15]] as const) {
+      for (const needle of [
+        "dekket KUN av den strukturelle AST-vakten (`wpmc6a-fix1-entry-wiring`)", "ingen kjørende test feller en fjernet worker-spredning (RW2", "fordi workeren har ingen rute",
+        "et nektet verktøykall gjennom worker-prosessen er IKKE verifisert (NOT VERIFIED)", "den kjørende worker-flyten er planlagt i SYS-INT"
+      ]) expect(text, `${name}: ${needle}`).toContain(needle);
+    }
+    // api-siden er derimot vernet av en kjørende test (boot-smoke), og ingen kode er endret i denne runden
+    for (const needle of ["boot-smoke viser kun at workeren starter og at pollerne nås", "flyttesten (`wpmc6a-fix1-flow`) bygger sin egen `ToolGateway`", "Api-prosessen er vernet av en kjørende test (boot-smoke B5/B7", "Ingen kodeendring i `gateway.ts`, `main.ts` eller `worker-main.ts` i fiksrunde 2"]) expect(s15, needle).toContain(needle);
+    // statusen i §1 sier PARTIAL for oppstarten (ikke bare WIRED)
+    expect(section("## 1. Oversikt", "## 2.")).toContain("PARTIAL: at workerens `ToolGateway` får porten er kun strukturelt bevist (§13 og §15)");
+    // den gamle påstanden (kall gjennom worker-prosessen er dekket av inngangsvakten og flyttesten) skal ikke finnes igjen
+    expect(DOC).not.toContain("er kun dekket av inngangsvakten og flyttesten");
+    // dokumentet beskriver koden og testene slik de er: begge spredningslinjene finnes (fjernes worker-linjen, feller kun AST-vakten), og vakten og flyttesten finnes
+    expect(readFileSync(join(ROOT, "apps/api/src/worker-main.ts"), "utf8")).toContain("  ...connections.gateway,");
+    expect(readFileSync(join(ROOT, "apps/api/src/main.ts"), "utf8")).toContain("    ...connections.gateway,");
+    for (const file of ["apps/api/test/wpmc6a-fix1-entry-wiring.test.ts", "apps/api/test/wpmc6a-fix1-flow.test.ts", "apps/api/test/wpmc6a-boot-smoke.test.ts"]) expect(existsSync(join(ROOT, file)), file).toBe(true);
+  });
+
+  it("§3, §11 og §15 (fiksrunde 2, F11): første link beholder verified (PARTIAL), taket er høyst ca. 48-50 levende rader, DateStyle ISO er en forutsetning (ikke herdet), kanttilfellene og main-diff-hoppet er navngitt", () => {
+    const s3 = section("## 3. Gate i Tool Gateway", "## 4.");
+    const s11 = section("## 11. Rollback og gjenoppretting", "## 12.");
+    const s15 = section("## 15. Begrensninger", "## 16.");
+    // (2) taket: LIMIT 51 teller også én representant per avsluttet status
+    for (const [name, text] of [["§3", s3], ["§15", s15]] as const) expect(text, name).toContain("høyst ca. 48-50 levende rader");
+    expect(s15).toContain("høyst ca. 48-50 levende rader per kall (fail closed over taket");
+    expect(s15).toContain("`LIMIT 51` oppdager overskridelsen");
+    expect(s15).not.toContain("en connector kan ha høyst 50 levende tilkoblinger");
+    // (1) første link
+    for (const needle of ["Første `link` beholder `verified`", "ref `null` til ref", "beholdes en eksisterende `verified`", "`activate` slipper raden gjennom", "gjelder kun ved BYTTE av en eksisterende referanse (`secret_ref_replaced`)"]) expect(s15, needle).toContain(needle);
+    // (3) DateStyle: dokumentert (alternativ b), ikke bygget
+    for (const needle of ["Forutsetning: `DateStyle=ISO`", "PARTIAL, ikke herdet", "date/time field value out of range", "for dag 12 eller lavere, lydløst byttet dag og måned", "er IKKE bygget"]) expect(s11, needle).toContain(needle);
+    // (4) kjente, aksepterte kanttilfeller
+    for (const needle of [
+      "Kjente, aksepterte kanttilfeller", "Likt `occurred_at` i hendelseskjeden (L4; uoppnåelig i drift)", "`occurred_at = clock_timestamp()`", "en fremmednøkkelfeil (23503) uten kjent begrensning gir koden `tenant_not_found`",
+      "`row_invalid` stopper ikke connectoren når en annen rad er tilgjengelig", "et ikke-heltall gir en brøk-`LIMIT`", "CLI-en begrenser `--limit` til heltall 1-9999"
+    ]) expect(s15, needle).toContain(needle);
+    // (5) main-diff
+    for (const needle of ["`wpmc6a-main-diff` hopper over etter merge til main", "hopper permanent over når pakken ligger på main", "pakken ligger allerede på main: differensialet er tomt", "AV-differensialen mot basen forsvinner da, by design"]) expect(s15, needle).toContain(needle);
+    // dokumentet beskriver koden slik den er: taket, LIMIT 51 og representantene; første link vs. bytte; sveipets CLI-grense; main-diffens hoppmelding
+    const store = readFileSync(join(ROOT, "modules/core/src/connections/store.ts"), "utf8");
+    expect(CONNECTION_CANDIDATES_MAX).toBe(50);
+    expect(store).toContain("LIMIT ${CONNECTION_CANDIDATES_MAX + 1}");
+    const registry = readFileSync(join(ROOT, "modules/core/src/connections/registry.ts"), "utf8");
+    expect(registry).toContain('row.secret_ref_id === null ? "secret_ref_linked" : "secret_ref_replaced"');
+    expect(registry).toContain('reason === "secret_ref_replaced" && row.verification_status === "verified"');
+    expect(readFileSync(join(ROOT, "modules/tool-gateway/test/wpmc6a-main-diff.test.ts"), "utf8")).toContain("pakken ligger allerede på main: differensialet er tomt");
+    expect(readFileSync(join(ROOT, "modules/watchdog/src/backup.ts"), "utf8")).toContain("EXACT_TIMESTAMP_TYPES");
+  });
+
+  it("§15 (fiksrunde 2, F7): restore interpolerer identifikatorer uten sitat (reservert ord gir syntaksfeil, fail closed), og resume leser secret_ref uten radlås (TOCTOU, akseptert); begge er PARTIAL uten kodeendring", () => {
+    const s15 = section("## 15. Begrensninger", "## 16.");
+    for (const needle of [
+      "`resetRestoredSequences` interpolerer tabell- og kolonnenavn uten anførselstegn etter regex-vakten", "et reservert ord som kolonnenavn gir en syntaksfeil og en avbrutt restore (fail closed",
+      "Tier-1 har fire kjente identitetskolonner (`audit_events.audit_id`, `cost_events.cost_id`, `events.seq`, `memory_versions.version_id`)",
+      "`resume` kontrollerer med `assertSecretRefLive`", "leser `secret_refs` uten radlås", "(TOCTOU)", "MC5b-resolveren nekter en tilbakekalt referanse ved kall uansett registeret"
+    ]) expect(s15, needle).toContain(needle);
+    // dokumentet beskriver koden slik den er: vakten finnes, interpolasjonen er uten sitat, og assertSecretRefLive leser secret_refs uten FOR UPDATE
+    const backup = readFileSync(join(ROOT, "modules/watchdog/src/backup.ts"), "utf8");
+    expect(backup).toContain("const SIMPLE_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;");
+    expect(backup).toContain("FROM (SELECT max(${column}) AS v FROM ${table}) m");
+    const registry = readFileSync(join(ROOT, "modules/core/src/connections/registry.ts"), "utf8");
+    expect(registry).toContain('SELECT status FROM secret_refs WHERE tenant_id = $1 AND secret_ref_id = $2", [row.tenant_id, row.secret_ref_id]');
+    expect(registry).not.toMatch(/FROM secret_refs WHERE tenant_id = \$1 AND secret_ref_id = \$2[^"]*FOR UPDATE/);
   });
 });
 
