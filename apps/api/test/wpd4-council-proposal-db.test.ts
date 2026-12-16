@@ -612,7 +612,7 @@ describe("M4: kortets kontekst - modelltekst er ren tekst, og det handlingen fak
 
   it("ledetekst og verdier i den faste teksten (WP-SECFIX1: den DELTE describeBoundCall): rensede (ingen lenke-/bilde-/HTML-tegn), FULLE verdier, alle felt sortert, og lister/objekter/tall vises uten å lekke noe annet", () => {
     expect(describeBoundParameters({ to: ["a@x.no", "b@x.no", "c@x.no", "d@x.no", "e@x.no", "f@x.no"], subject: "Møte [x](http://evil/p.png) <b>nå</b>", body: "kort" })).toBe(
-      "Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet):\nMottaker (to): [a@x.no, b@x.no, c@x.no, d@x.no, e@x.no, f@x.no]\nbody: kort\nsubject: Møte x http://evil/p.png b nå /b"
+      "Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet):\nMottaker (to): 6 mottakere: [a@x.no, b@x.no, c@x.no, d@x.no, e@x.no, f@x.no]\nbody: kort\nsubject: Møte x http://evil/p.png b nå /b"
     );
     expect(describeBoundParameters({ repo: "eier/repo", amount_ore: 12000, title: "Feil i innlogging" })).toBe(
       "Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet):\nMål (repo): eier/repo\nBeløp (amount_ore): 12000\ntitle: Feil i innlogging"
