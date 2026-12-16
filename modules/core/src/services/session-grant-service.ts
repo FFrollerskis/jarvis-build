@@ -24,6 +24,7 @@ import {
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
 import { fingerprintPem } from "./device-service.ts";
+import type { CompanyLockService } from "./company-lock-service.ts";
 import { TrustAuditDedupe, checkTrustOnIssue, postureEvidenceAggSql, trustCheck, writeTrustObservation, type DeviceTrustGate } from "./device-trust-gate.ts";
 
 /**
@@ -218,6 +219,12 @@ export interface SessionGrantServiceOptions {
    * NØYAKTIG de gamle setningene (ingen ekstra lesing, ingen ny SQL). `main.ts` gir `deviceTrustRuntime.grants` (tom uten flagget).
    */
   deviceTrust?: DeviceTrustGate | undefined;
+  /**
+   * WP-MC4b (HF3 MC-4 del b, flagget `JARVIS_MC_COMPANY_LOCK`, krever `orgSessions`): Company Lock. `issueOn` vurderer en NY org-sesjon (hendelse `open`) og `verify` inaktivitets-, alders- og risikolåsen (hendelse `resume`/`request`) mot organisasjonens `security_tier`;
+   * `enforce` nekter (`verify`: `grant_company_locked`/`grant_company_step_up`, klienten får `reauthorization_required`; `issueOn` kaster `CompanyLockIssueDenied`), `observe` skriver kun `company_lock.would_deny`. UTEN tjeneste (flagget AV) kjører utstedelsen og `verify` med NØYAKTIG de
+   * gamle setningene (ingen ekstra lesing, ingen skriving). `main.ts` gir `companyLockRuntime.grants` (tom uten flagget).
+   */
+  companyLock?: CompanyLockService | undefined;
 }
 
 export class SessionGrantService {
@@ -270,6 +277,10 @@ export class SessionGrantService {
       throw new OrgSessionIssueDenied("unknown_membership", detail, { detail });
     }
     const policyVersion = await this.policyVersionForIssue(input.tenant_id);
+    // WP-MC4b (kun med `companyLock`; et avledet grant fra org-switch vurderes av `switchOrg`, ikke her): en NY org-sesjon (hendelse `open`) mot organisasjonens tier, FØR noe skrives.
+    if (this.options.companyLock !== undefined && input.origin !== "org_switch") {
+      await this.options.companyLock.checkOpenOn(client, { tenant_id: input.tenant_id, person_id: input.person_id, device_id: input.device_id, session_id: input.session_id, auth_strength: input.auth_strength, channel: input.channel }, nowMs);
+    }
 
     // 256 bits entropi. Tokenet vises kun her og i svaret til klienten.
     const token = `grt_${randomBytes(32).toString("base64url")}`;
@@ -548,6 +559,14 @@ export class SessionGrantService {
         }
         const policy = evaluatePolicyVersionBinding(boundPolicy, current);
         if (!policy.ok) return deny(policy.reason, current === undefined ? "policy_source_missing" : current === "unavailable" ? "policy_source_unavailable" : "policy_version_mismatch");
+      }
+      // WP-MC4b (kun med `companyLock`): Company Lock er den SISTE porten (medlemskap, organisasjon og policyversjon avgjør først). `enforce` nekter og rører ikke «sist brukt» (en låst sesjon forblir låst); `observe` reviderer og slipper gjennom.
+      const lock = this.options.companyLock;
+      if (lock !== undefined) {
+        const outcome = await lock.checkVerifyOn(client, {
+          grant_id: grantId, tenant_id: tenantId, person_id: row.person_id, device_id: row.device_id, session_id: row.session_id, auth_strength: row.auth_strength, channel: row.channel, expires_at_ms: expiresAtMs
+        }, nowMs);
+        if (!outcome.allowed) return deny(outcome.reason, outcome.detail);
       }
       return {
         ok: true,

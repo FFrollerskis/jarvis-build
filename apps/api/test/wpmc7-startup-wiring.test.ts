@@ -37,11 +37,13 @@ const AUTHORITY: AuthorityConfig = { owner_person_id: OWNER, owner_tenants: [A] 
 describe("A: kildevakter", () => {
   it("main.ts: ÉN oppstart, etter device trust og FØR SessionGrantService; grants-valget spres inn sist; policy/klasse D-valget spres inn; MC-4a-tilliten kobles på registeret; flagget leses aldri rått", () => {
     // eierlisten gis som `tenants: ownerTenants` (ikke `owner_tenants: ownerTenants`): kildevakten wpd2 teller de to bokstavelige i policy-autoritet og credentialBinding
-    expect(count(MAIN, /const authorityV2 = await authorityV2ForProcess\(pool, \{ owner_person_id: owner\.owner_person_id, tenants: ownerTenants, deviceTrust \}\);/g)).toBe(1);
+    // WP-MC4b la til `...companyLock.secondDevice(deviceTrust.service?.policy)` (tomt objekt uten `JARVIS_MC_COMPANY_LOCK=enforce`) sist i den samme argumentlisten.
+    expect(count(MAIN, /const authorityV2 = await authorityV2ForProcess\(pool, \{ owner_person_id: owner\.owner_person_id, tenants: ownerTenants, deviceTrust, \.\.\.companyLock\.secondDevice\(deviceTrust\.service\?\.policy\) \}\);/g)).toBe(1);
     expect(count(MAIN, /owner_tenants:\s*ownerTenants\b/g)).toBe(2);
     expect(MAIN.indexOf("const deviceTrust = await deviceTrustOrExit(pool, process.env);")).toBeLessThan(MAIN.indexOf("const authorityV2 = await authorityV2ForProcess("));
     expect(MAIN.indexOf("const authorityV2 = await authorityV2ForProcess(")).toBeLessThan(MAIN.indexOf("new SessionGrantService("));
-    expect(count(MAIN, /\.\.\.deviceTrust\.grants, \.\.\.authorityV2\.grants \}\)/g)).toBe(1);
+    // WP-MC4b: `...companyLock.grants` (tomt uten `JARVIS_MC_COMPANY_LOCK`) er sist i grants-listen, etter authority v2.
+    expect(count(MAIN, /\.\.\.deviceTrust\.grants, \.\.\.authorityV2\.grants, \.\.\.companyLock\.grants \}\)/g)).toBe(1);
     expect(count(MAIN, /\.\.\.authorityV2\.policy,/g)).toBe(1);
     expect(count(MAIN, /classDPipeline: \{ enforce: true, \.\.\.authorityV2\.classD \}/g)).toBe(1);
     expect(count(MAIN, /authorityV2\.applyToDevices\(deviceRegistry\);/g)).toBe(1);

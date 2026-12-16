@@ -364,7 +364,9 @@ describe("I: klientsikre avslag", () => {
     expect(SessionGrantDenialReasonSchema.options.slice(0, 6)).toEqual(["grant_malformed", "grant_not_found", "grant_expired", "grant_revoked", "device_authority_revoked", "channel_not_allowed_for_device_kind"]);
     // WP-MC4a: fire nye interne grunner (device trust) kommer additivt ETTER de tre fra MC-3 (9 -> 13); en test i wpmc4a-device-trust holder dem like `DEVICE_TRUST_DENIAL_REASONS`.
     expect(SessionGrantDenialReasonSchema.options.slice(6, 9)).toEqual(["grant_membership_changed", "grant_org_not_active", "grant_policy_version_changed"]);
-    expect(SessionGrantDenialReasonSchema.options).toHaveLength(13);
+    // WP-MC4b: to nye interne grunner (Company Lock) kommer additivt ETTER device-trust-grunnene (13 -> 15); en test i wpmc4b-company-lock holder dem like `COMPANY_LOCK_GRANT_DENIAL_REASONS`.
+    expect(SessionGrantDenialReasonSchema.options.slice(13)).toEqual(["grant_company_locked", "grant_company_step_up"]);
+    expect(SessionGrantDenialReasonSchema.options).toHaveLength(15);
   });
 
   it("klienten får aldri hvorfor: alle tre nye grunnene blir `reauthorization_required`; alle eldre er uendret", () => {
@@ -389,7 +391,9 @@ describe("I: klientsikre avslag", () => {
       target_device_not_enrolled: "switch_denied",
       target_authorization_failed: "switch_denied",
       source_grant_expired: "switch_denied",
-      policy_version_unavailable: "switch_denied"
+      policy_version_unavailable: "switch_denied",
+      // HF3 MC-4 del b: Company Lock nekter et org-bytte (additiv, kun med JARVIS_MC_COMPANY_LOCK=enforce); klienten får den samme nøytrale koden (ingen orakel).
+      company_locked: "switch_denied"
     };
     expect([...ORG_SWITCH_DENIAL_CODES].sort()).toEqual(Object.keys(expected).sort());
     for (const code of ORG_SWITCH_DENIAL_CODES) expect(clientSafeSwitchCode(code), code).toBe(expected[code]);

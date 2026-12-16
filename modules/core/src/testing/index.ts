@@ -13,4 +13,7 @@ export * from "./embedded-postgres.ts";
 export * from "./schema-classes/index.ts";
 // WP-MC4a (HF3 MC-4 del a): testsink for device trust-signaler (ingen database).
 export * from "./device-trust-sink.ts";
+// WP-MC4b (HF3 MC-4 del b): testmottakere for Company Lock- og recovery-signaler (ingen database).
+export * from "./company-lock-sinks.ts";
+export * from "./recovery-fakes.ts";
 // WP-MC5b (HF3 MC-5 del b): testimplementasjonene av portene i vault v2 (registerleser, revisjon, signaler, maskinidentitet, hvelv) ligger i `modules/core/test/support/vault-v2-fakes.ts`, IKKE her (d396/A-M2a: de leverer verdier og tokens uten bevis).
