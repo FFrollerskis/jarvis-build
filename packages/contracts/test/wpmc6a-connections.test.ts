@@ -336,6 +336,21 @@ describe("tilgangsbeslutningen (K4): sannhetstabell", () => {
     expect(decideConnectionAccess(input([susp], { invalid_rows: 1 }))).toEqual({ kind: "deny", code: "connection_suspended", connection_id: susp.row.connection_id });
   });
 
+  it("en rad med UKJENT status er utilgjengelig (row_invalid, aldri tilgjengelig; B10): alene nekter den for alle klasser, og en tilgjengelig rad ved siden av tillater (en ukjent rad stopper ikke alene: PARTIAL, runbook §15)", () => {
+    const unknown = c({ status: "paused" as ConnectionStatus, connection_id: "conn_" + "k".repeat(26) });
+    for (const cls of ["A", "B", "C", "D"] as const) {
+      expect(decideConnectionAccess(input([unknown], { action_class: cls })), cls).toEqual({ kind: "deny", code: "row_invalid", connection_id: unknown.row.connection_id });
+    }
+    // ukjent er ikke det samme som ventende: en ventende rad tillater ren lesing (A), en ukjent rad tillater aldri
+    const pending = c({ status: "pending", connection_id: "conn_" + "k".repeat(26) });
+    expect(decideConnectionAccess(input([pending], { action_class: "A" }))).toEqual({ kind: "allow", connection_ids: [pending.row.connection_id] });
+    const active = c({ status: "active", connection_id: "conn_" + "a".repeat(26) });
+    expect(decideConnectionAccess(input([unknown, active]))).toEqual({ kind: "allow", connection_ids: [active.row.connection_id] });
+    // en ukjent rad kommer aldri med i allow-listen (`connection_ids` har kun de tilgjengelige radene, sortert)
+    const degraded = c({ status: "degraded", connection_id: "conn_" + "b".repeat(26) });
+    expect(decideConnectionAccess(input([degraded, unknown, active]))).toEqual({ kind: "allow", connection_ids: [active.row.connection_id, degraded.row.connection_id] });
+  });
+
   it("en delegert rad styrer KUN kallene til sin egen person (en annen persons kall treffer den ikke: legacy)", () => {
     const delegated = c({ mode: "delegated_user", delegated_person_id: "p-emp", data_class: "PRIVATE", connector_id: "gmail", status: "suspended" }, { member_usable: true, org_lifecycle_state: "active" });
     expect(decideConnectionAccess(input([delegated], { person_id: "p-other" }))).toEqual({ kind: "legacy" });

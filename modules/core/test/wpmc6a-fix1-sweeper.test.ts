@@ -214,3 +214,41 @@ describe("C: omganger, uleselige rader og grenser", () => {
     expect(queries.filter((q) => /FROM service_connections c/.test(q))).toHaveLength(1);
   });
 });
+
+/**
+ * Et `Date` hvis FØRSTE `getTime()` er ugyldig (NaN) og som deretter er en vanlig dato. Sveipet leser klokken i rekkefølgen: rotasjonsmålingen per rad (`rotationOf`, i leseomgangen) og SÅ planen (`planConnectionSweep`). Rotasjonsmålingen får altså et `now` den ikke kan lese
+ * (`rotation_now_invalid`), mens planen ser en gyldig klokke: den eneste måten `rotationOf`s feilgren kan nås uten å gjøre hele sveipet ugyldig (en ugyldig klokke gjennom hele kjøringen får `planConnectionSweep` til å kaste for alle rader som ikke stoppes tidligere).
+ */
+class FirstReadInvalidDate extends Date {
+  reads = 0;
+  override getTime(): number {
+    this.reads += 1;
+    return this.reads === 1 ? Number.NaN : super.getTime();
+  }
+}
+
+describe("C: en rotasjonsmåling som ikke lar seg lese er `stale` (degraded), aldri `ok` (B113 / A-SW-10)", () => {
+  it("rotasjonsmålingen kaster (ugyldig klokke): raden får rotation_overdue (en MÅLING: degraded tillater fortsatt kall), og en ny kjøring med gyldig måling gir tilbake active", async () => {
+    const t = await freshTenant();
+    const row = await kit.active({ tenant_id: t, connector_id: "slack" });
+    const clock = new FirstReadInvalidDate();
+    const sweeper = new ConnectionSweeper(kit.db.admin, kit.registry, kit.providers, { now: () => clock, onInvalid: (r) => void invalid.push(r) });
+    const out = await sweeper.sweepTenant(t);
+    expect(clock.reads, "klokken ble lest av både målingen og planen").toBeGreaterThanOrEqual(2);
+    expect(outcomeOf(out)).toEqual({ ...ZERO, scanned: 1, degraded: 1 });
+    expect((await kit.registry.get(t, row.connection_id))!.status).toBe("degraded");
+    const degradeEvents = (await kit.registry.events(t, row.connection_id)).filter((e) => e.event_type === "degraded");
+    expect(degradeEvents.map((e) => e.reason_code)).toEqual(["rotation_overdue"]);
+    // måling, aldri sperre: med en gyldig måling er det ingen grunn lenger, og sveipet går tilbake til active
+    expect(outcomeOf(await sweeperFor().sweepTenant(t))).toEqual({ ...ZERO, scanned: 1, recovered: 1 });
+    expect((await kit.registry.get(t, row.connection_id))!.status).toBe("active");
+  });
+
+  it("kontrollen: en lesbar klokke gir en frisk rad ingen handling (så degraderingen over skyldes kun den uleselige målingen)", async () => {
+    const t = await freshTenant();
+    const row = await kit.active({ tenant_id: t, connector_id: "slack" });
+    const sweeper = new ConnectionSweeper(kit.db.admin, kit.registry, kit.providers, { now: () => new Date(), onInvalid: (r) => void invalid.push(r) });
+    expect(outcomeOf(await sweeper.sweepTenant(t))).toEqual({ ...ZERO, scanned: 1 });
+    expect((await kit.registry.get(t, row.connection_id))!.status).toBe("active");
+  });
+});

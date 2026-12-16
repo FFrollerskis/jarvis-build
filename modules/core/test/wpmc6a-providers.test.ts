@@ -118,6 +118,37 @@ describe("B: tilstandsmaskinen", () => {
     expect(await code(kit.providers.pass(A, legal.verification_id, ACTOR, "doc:1", new Date(kit.clock.getTime() + 10 * 365 * 86_400_000)))).toBe("OK");
   });
 
+  it("verdi-grensen er EKSAKT 32 tegn (B97): en løper på 31 bokstaver/sifre er en referanse, 32 og 33 er verdi-lignende, for evidens, aktør og korrelasjon; tegn som deler løpen gjør lengre referanser lovlige", async () => {
+    const run = (n: number): string => "a1".repeat(Math.ceil(n / 2)).slice(0, n);
+    expect([run(31).length, run(32).length, run(33).length]).toEqual([31, 32, 33]);
+    // evidens: 32 og 33 nektes før noe skrives; 31 godtas
+    const ev = await seeded();
+    await kit.providers.start(A, ev.legal.verification_id, ACTOR, null);
+    expect(await code(kit.providers.pass(A, ev.legal.verification_id, ACTOR, run(32), null))).toBe("input_invalid:evidence_ref_invalid");
+    expect(await code(kit.providers.pass(A, ev.legal.verification_id, ACTOR, run(33), null))).toBe("input_invalid:evidence_ref_invalid");
+    expect((await kit.providers.get(A, ev.legal.verification_id))!.status).toBe("pending");
+    expect(await code(kit.providers.pass(A, ev.legal.verification_id, ACTOR, run(31), null))).toBe("OK");
+    expect((await kit.providers.get(A, ev.legal.verification_id))!).toMatchObject({ status: "passed", evidence_ref: run(31) });
+    // tegn som deler løpen: 16 + ":" + 16 (33 tegn) og to løper på 31 skilt av "." er referanser, ikke verdier
+    for (const ref of [`${run(16)}:${run(16)}`, `${run(31)}.${run(31)}`]) {
+      const split = await seeded();
+      await kit.providers.start(A, split.technical.verification_id, ACTOR, null);
+      expect(await code(kit.providers.pass(A, split.technical.verification_id, ACTOR, ref, null)), ref).toBe("OK");
+    }
+    // aktør (etter «person:»): 31 godtas, 32 og 33 nektes
+    const actorRow = await seeded();
+    expect(await code(kit.providers.start(A, actorRow.legal.verification_id, `person:${run(32)}`, null))).toBe("actor_invalid");
+    expect(await code(kit.providers.start(A, actorRow.legal.verification_id, `person:${run(33)}`, null))).toBe("actor_invalid");
+    expect((await kit.providers.get(A, actorRow.legal.verification_id))!.status).toBe("not_started");
+    expect(await code(kit.providers.start(A, actorRow.legal.verification_id, `person:${run(31)}`, null))).toBe("OK");
+    // korrelasjon: 31 godtas, 32 og 33 nektes
+    const corrRow = await seeded();
+    expect(await code(kit.providers.start(A, corrRow.legal.verification_id, ACTOR, null, run(32)))).toBe("correlation_invalid");
+    expect(await code(kit.providers.start(A, corrRow.legal.verification_id, ACTOR, null, run(33)))).toBe("correlation_invalid");
+    expect((await kit.providers.get(A, corrRow.legal.verification_id))!.status).toBe("not_started");
+    expect(await code(kit.providers.start(A, corrRow.legal.verification_id, ACTOR, null, run(31)))).toBe("OK");
+  });
+
   it("fristen valideres mot tjenestens EGEN klokke (ikke databasens): nøyaktig klokken er ugyldig, ett millisekund frem er gyldig, og taket er 10 x 366 dager frem fra klokken (inklusiv)", async () => {
     const year = 366 * 86_400_000;
     const ahead = new Date(Date.now() + 5 * year);
