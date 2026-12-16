@@ -1,6 +1,7 @@
 {
   "schema": "jarvis.isolation-matrix/1",
   "wp": "WP-MC8b",
+  "runbook": "docs/runbooks/WPMC8B_ISOLATION_PROOF.md",
   "description": "Maskinlesbar isolasjonsmatrise (HF3 MC-8 del b): én rad per ISOLASJONSFLATE, altså et sted der data fra én organisasjon kunne havnet hos en annen. Hver flate har status, bevis, tester og kjente hull. PROVEN_HERMETIC betyr bevist i hermetiske tester (embedded Postgres, ingen ekte leverandør, ingen NAS) og er IKKE verifisert i drift: det som krever et ekte miljø står i not_verified. PARTIAL betyr at deler av flaten ikke er koblet eller bevist (se gaps). NOT_BUILT betyr at flaten ikke finnes. Vakttesten modules/core/test/mc8b-isolation-matrix.test.ts feller en manglende testfil, en retrieval-inngang, cache eller retrieval-tabell uten kobling til en flate, og en status som ikke stemmer med registrene.",
   "statuses": ["PROVEN_HERMETIC", "PARTIAL", "NOT_BUILT"],
   "surfaces": [

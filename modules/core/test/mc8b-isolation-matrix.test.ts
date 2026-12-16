@@ -8,6 +8,7 @@ import {
   LOG_BASELINE_PATH,
   MATRIX_PATH,
   REQUIRED_SURFACES,
+  RUNBOOK_PATH,
   checkMatrix,
   liveTablesReferenced,
   loadMatrix,
@@ -109,6 +110,11 @@ describe("isolasjonsmatrisen er konsistent med registre, tester og tabellklasser
     expect(problemsOf(matrix)).toEqual([]);
   });
 
+  it("runbooken finnes, matrisen peker på den, og den nevner hver flate i backticks (en ny flate uten omtale i runbooken feller)", () => {
+    expect(matrix.runbook).toBe(RUNBOOK_PATH);
+    expect(problemsOf(matrix, live, true)).toEqual([]);
+  });
+
   it("flatene er nøyaktig de påkrevde, og hver flate bærer sin pinnede status", () => {
     expect(matrix.surfaces.map((s) => s.id).sort()).toEqual([...REQUIRED_SURFACES].sort());
     expect(Object.keys(PINNED).sort()).toEqual([...REQUIRED_SURFACES].sort());
@@ -189,6 +195,16 @@ describe("selvtester: vakten feller hver av disse endringene (kontrollen over vi
       expectProblem(problemsOf(mutated((m) => (surfaceOf(m, "logs").proof = "kort"))), "X1", "proof mangler");
       expectProblem(problemsOf(mutated((m) => (surfaceOf(m, "logs").gaps[0]!.text = "kort"))), "X1", "hull mangler tekst");
       expectProblem(problemsOf(mutated((m) => m.statuses.push("VERIFIED"))), "X1", "statuses må være");
+    });
+
+    it("runbooken: en flate som ikke er nevnt i backticks, en runbook som mangler og en matrise som peker et annet sted feller (og uten runbook-sjekken er det ingen runbook-funn)", () => {
+      const runbook = live.fileText(RUNBOOK_PATH) as string;
+      expect(runbook).toContain("`db_escape`");
+      const withRunbook = (text: string | undefined): MatrixInputs => ({ ...live, fileText: (rel) => (rel === RUNBOOK_PATH ? text : live.fileText(rel)) });
+      expectProblem(problemsOf(matrix, withRunbook(runbook.replaceAll("`db_escape`", "db_escape")), true), "X1", "nevner ikke flaten `db_escape`");
+      expectProblem(problemsOf(matrix, withRunbook(undefined), true), "X1", `runbooken ${RUNBOOK_PATH} finnes ikke`);
+      expectProblem(problemsOf(mutated((m) => (m.runbook = "docs/runbooks/ANNET.md")), live, true), "X1", `må peke på ${RUNBOOK_PATH}`);
+      expect(problemsOf(matrix, withRunbook(undefined), false).filter((p) => p.includes("runbook"))).toEqual([]);
     });
   });
 
