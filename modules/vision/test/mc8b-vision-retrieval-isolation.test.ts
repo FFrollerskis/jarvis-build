@@ -18,6 +18,7 @@ import { VisionSnapshotService, snapshotKeyBelongsToTenant } from "../src/snapsh
 import { LocalFsStorageAdapter } from "../src/storage.ts";
 import type { VisionEventType } from "../src/types.ts";
 import { detectionsJson, makeJpeg, ScriptedGateway, seedTenant, startVisionDb, type VisionDb } from "./support/harness.ts";
+import { superuserPool, violationRowCount, waitForViolationRows } from "../../core/test/support/mc8b-default-wiring.ts";
 
 /**
  * WP-MC8b DA2 + DA3 (vision): negativ org A/B-test for kamera-/rom-/hendelses-/inventar-/«sist sett»-/vektor-/bilde-retrieval, bevis for validering FØR retur, og gjennomgang av
@@ -246,6 +247,87 @@ describe("ÆRLIG RLS: org A ser aldri org B (begge retninger)", () => {
       expect(await cameras.listCameras(tenant, "home", owner), JSON.stringify(tenant)).toEqual([]);
       expect(await inventory.list(tenant, "home", owner), JSON.stringify(tenant)).toEqual([]);
       expect(await snapshots.read(tenant, "home", owner, w(A).snapshotId), JSON.stringify(tenant)).toBeNull();
+    }
+  });
+});
+
+describe("STANDARDKOBLING (F1): vision-tjenestene bygget UTEN guard-valg på en superuser-pool skriver selv revisjonsraden", () => {
+  const plain = (): pg.Pool => superuserPool(db.port, "jarvis_test", "postgres", "pw");
+
+  it.each(DIRECTIONS)("%s -> %s: VisionService(pool) uten options fjerner home-rommene fra et personal-spørsmål og skriver nøyaktig én revisjonsrad i FORESPURT tenants strøm", async (from, to) => {
+    const pool = plain();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const svc = new VisionService(pool); // ingen `guard`
+      const me = w(from);
+      const before = await violationRowCount(db.admin, from);
+      const beforeForeign = await violationRowCount(db.admin, to);
+      expect((await svc.listRooms(from, "personal", me.owner)).map((r) => r.room_id)).toEqual([me.roomPersonal]);
+      const rows = await waitForViolationRows(db.admin, from, before);
+      expect(rows.length).toBe(1);
+      expect(rows[0]?.decision).toBe("DENY");
+      expect(String(rows[0]?.payload["entry"])).toBe("vision:VisionService.listRooms");
+      expect(await violationRowCount(db.admin, to)).toBe(beforeForeign);
+      const everything = JSON.stringify(rows) + errors.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(everything).not.toContain(me.roomHome);
+      expect(everything).not.toContain(UNIQUE[to] as string);
+    } finally {
+      errors.mockRestore();
+      await pool.end();
+    }
+  });
+
+  it.each(DIRECTIONS)("%s -> %s: VisionSnapshotService(pool, storage, vision) uten options gir null for et bilde i et annet rom og skriver nøyaktig én revisjonsrad per kall", async (from, to) => {
+    const pool = plain();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const svc = new VisionSnapshotService(pool, storage, new VisionService(pool)); // ingen `guard`
+      const me = w(from);
+      const before = await violationRowCount(db.admin, from);
+      const beforeForeign = await violationRowCount(db.admin, to);
+      expect(await svc.getMetadata(from, "personal", me.owner, me.snapshotId)).toBeNull();
+      const rows = await waitForViolationRows(db.admin, from, before);
+      expect(rows.length).toBe(1);
+      expect(rows[0]?.decision).toBe("DENY");
+      expect(String(rows[0]?.payload["entry"])).toMatch(/^vision:VisionSnapshotService\./);
+      expect(await violationRowCount(db.admin, to)).toBe(beforeForeign);
+      const everything = JSON.stringify(rows) + errors.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(everything).not.toContain(me.snapshotId);
+    } finally {
+      errors.mockRestore();
+      await pool.end();
+    }
+  });
+
+  it.each(DIRECTIONS)("%s -> %s: kamera-, inventar-, vektor- og «sist sett»-tjenestene uten options skriver hver sin revisjonsrad i FORESPURT tenants strøm", async (from, to) => {
+    const pool = plain();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const cameras = new VisionCameraService(pool);
+      const inventory = new VisionInventoryService(pool, { now: () => clock });
+      const embeddings = new VisionEmbeddingService(pool, new LocalHashEmbedding());
+      const lastSeen = new VisionLastSeenService(pool, { inventory, embeddings, now: () => clock });
+      const me = w(from);
+      const before = await violationRowCount(db.admin, from);
+      const beforeForeign = await violationRowCount(db.admin, to);
+      expect((await cameras.listCameras(from, "personal", me.owner)).map((c) => c.camera_id)).toEqual([me.camPersonal.camera_id]);
+      expect(JSON.stringify(await inventory.list(from, "personal", me.owner))).not.toContain(UNIQUE[from] as string);
+      const matches = await embeddings.searchObjects(from, "personal", me.owner, embeddings.descriptorFor({ event_type: "object_detected", object_label: SHARED, room_name: "Kontoret" }), { limit: 50 });
+      expect(JSON.stringify(matches)).not.toContain(UNIQUE[from] as string);
+      expect((await lastSeen.whereLastSeen(from, "personal", me.owner, UNIQUE[from] as string)).found).toBe(false);
+      const rows = await waitForViolationRows(db.admin, from, before, 4);
+      const entries = new Set(rows.map((r) => String(r.payload["entry"])));
+      for (const prefix of ["vision:VisionCameraService.", "vision:VisionInventoryService.", "vision:VisionEmbeddingService.", "vision:VisionLastSeenService."]) {
+        expect([...entries].some((e) => e.startsWith(prefix)), `${prefix} i ${[...entries].join(",")}`).toBe(true);
+      }
+      for (const row of rows) expect(row.decision).toBe("DENY");
+      expect(await violationRowCount(db.admin, to)).toBe(beforeForeign);
+      const everything = JSON.stringify(rows) + errors.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(everything).not.toContain(UNIQUE[to] as string);
+      expect(everything).not.toContain(me.roomHome);
+    } finally {
+      errors.mockRestore();
+      await pool.end();
     }
   });
 });

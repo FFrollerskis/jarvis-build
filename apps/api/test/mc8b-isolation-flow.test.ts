@@ -18,6 +18,7 @@ import {
   type CapturedEventSpec, type IngestContext, type VisionCamera
 } from "@jarvis/vision";
 import { detectionsJson, makeJpeg, ScriptedGateway, seedTenant, startVisionDb, type VisionDb } from "../../../modules/vision/test/support/harness.ts";
+import { waitForViolationRows } from "../../../modules/core/test/support/mc8b-default-wiring.ts";
 
 /**
  * WP-MC8b DA2, FLYT 1: ENDE-TIL-ENDE-bevis for isolasjon i retrieval med EKTE tjenester mot embedded Postgres.
@@ -86,6 +87,8 @@ const secrets: SecretProvider = { name: "test", async get() { return "secret"; }
 const pools: pg.Pool[] = [];
 let honest: Stack;
 let broken: Stack;
+/** Standardkoblingen (F1): SAMME superuser-forhold som `broken`, men tjenestene bygges UTEN `guard`-valg, slik `main.ts`/`worker-main.ts` bygger dem. */
+let defaulted: Stack;
 
 const ownerOf = (tenant: string): string => `${tenant}-owner`;
 const world = (tenant: string): World => worlds[tenant] as World;
@@ -95,16 +98,21 @@ function identity(tenant: string, space: MemorySpace = "personal"): IdentityCont
   return { person_id: ownerOf(tenant), tenant_id: tenant, memory_space_id: space, session_id: `sess-${tenant}`, device_id: `dev-${tenant}`, channel: "web", auth_strength: "active" };
 }
 
-function buildStack(pool: pg.Pool, guard: RetrievalGuard): Stack {
-  const memory = new MemoryRetriever(pool, embedding, { guard });
-  const knowledge = new KnowledgeRetriever(pool, embedding, { guard });
-  const graph = new ConversationGraphService(pool, { guard });
-  const vision = new VisionService(pool, { guard });
-  const cameras = new VisionCameraService(pool, { guard });
-  const inventory = new VisionInventoryService(pool, { guard, now: () => clock });
-  const embeddings = new VisionEmbeddingService(pool, embedding, { guard });
-  const lastSeen = new VisionLastSeenService(pool, { guard, embeddings, inventory, now: () => clock });
-  const snapshots = new VisionSnapshotService(pool, new LocalFsStorageAdapter(storageRoot), vision, { guard });
+/**
+ * `guard` utelatt = STANDARDKOBLINGEN (F1): ingen av tjenestene får et `guard`-valg, slik `main.ts`/`worker-main.ts` bygger dem; hver tjeneste lager selv `RetrievalGuard.forPool(pool)`.
+ * Stack.guard er da en uavhengig, ubrukt vakt (kun for å tilfredsstille typen): standardstacken måles via revisjonsradene i databasen, aldri via `guard.violations`.
+ */
+function buildStack(pool: pg.Pool, guard?: RetrievalGuard): Stack {
+  const o = guard === undefined ? {} : { guard };
+  const memory = new MemoryRetriever(pool, embedding, o);
+  const knowledge = new KnowledgeRetriever(pool, embedding, o);
+  const graph = new ConversationGraphService(pool, o);
+  const vision = new VisionService(pool, o);
+  const cameras = new VisionCameraService(pool, o);
+  const inventory = new VisionInventoryService(pool, { ...o, now: () => clock });
+  const embeddings = new VisionEmbeddingService(pool, embedding, o);
+  const lastSeen = new VisionLastSeenService(pool, { ...o, embeddings, inventory, now: () => clock });
+  const snapshots = new VisionSnapshotService(pool, new LocalFsStorageAdapter(storageRoot), vision, o);
   // Gatewayen selv (policy, revisjon, idempotens) står ALLTID på den ærlige poolen: det er tjenestene bak verktøyene som testes mot ødelagt RLS.
   const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch() });
   const gateway = new ToolGateway(db.app, policy, secrets);
@@ -112,7 +120,7 @@ function buildStack(pool: pg.Pool, guard: RetrievalGuard): Stack {
     { conversation_graph: new ConversationGraphTransport(graph) },
     { additionalTools: [...memoryToolDefinitions(new MemorySearchTransport(memory)), ...knowledgeToolDefinitions(new KnowledgeSearchTransport(knowledge))] }
   )) gateway.register(tool);
-  return { pool, guard, memory, knowledge, graph, context: new ContextBuilder(pool, { guard }), vision, cameras, inventory, embeddings, lastSeen, snapshots, gateway };
+  return { pool, guard: guard ?? new RetrievalGuard(), memory, knowledge, graph, context: new ContextBuilder(pool, o), vision, cameras, inventory, embeddings, lastSeen, snapshots, gateway };
 }
 
 /** SIMULERT FEIL: en poolet forbindelse som beholder FEIL tenant-kontekst (`set_config('jarvis.tenant_id', ...)` får et annet tenant-navn enn kalleren ba om). Alt annet er den ærlige poolen. */
@@ -256,6 +264,10 @@ beforeAll(async () => {
   superPool.on("error", () => undefined);
   pools.push(superPool);
   broken = buildStack(superPool, RetrievalGuard.forPool(superPool));
+  const defaultPool = new pg.Pool({ host: "127.0.0.1", port: db.port, database: "jarvis_test", user: "postgres", password: "pw" });
+  defaultPool.on("error", () => undefined);
+  pools.push(defaultPool);
+  defaulted = buildStack(defaultPool);
 }, 300_000);
 
 afterAll(async () => {
@@ -468,6 +480,45 @@ describe("FLYT 1b: ØDELAGT RLS (simulert med superuser-pool) - vakten holder B 
       expect(entries).toContain("core:ContextBuilder.build#open_tasks");
       expect(entries.some((e) => e.startsWith("vision:VisionService.getRecentEvents")), entries.join(",")).toBe(true);
       expect(textOf(await violationRows(from)) + errors.mock.calls.map((c) => String(c[0])).join("\n")).not.toContain(TOKEN[to] as string);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});
+
+describe("FLYT 1e: STANDARDKOBLINGEN - tjenestene bygget UTEN injisert vakt (som main.ts/worker-main.ts) på ødelagt RLS", () => {
+  it.each(DIRECTIONS)("%s -> %s: verktøy gjennom ToolGateway, kontekstbygger og vision gir kun egne rader, og vakten de selv bygger skriver revisjonsrader i FORESPURT tenants strøm", async (from, to) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const me = world(from);
+      const before = await db.admin.query("SELECT count(*)::int AS n FROM audit_events WHERE type = 'retrieval_isolation_violation' AND tenant_id = $1", [from]);
+      const beforeForeign = await db.admin.query("SELECT count(*)::int AS n FROM audit_events WHERE type = 'retrieval_isolation_violation' AND tenant_id = $1", [to]);
+      const memory = (await callTool(defaulted, from, "memory", "search", { query: MARK, limit: 20 })) as Array<{ memory_item_id: string }>;
+      const knowledge = (await callTool(defaulted, from, "knowledge", "search", { query: MARK })) as { results: Array<{ document_id: string }> };
+      const built = await defaulted.context.build(identity(from));
+      const events = await defaulted.vision.getRecentEvents(from, "home", me.owner);
+      expect(memory.length).toBeGreaterThan(0);
+      for (const item of memory) expect(me.memory.has(item.memory_item_id), item.memory_item_id).toBe(true);
+      for (const hit of knowledge.results) expect(me.knowledge.has(hit.document_id), hit.document_id).toBe(true);
+      for (const task of built.open_tasks) expect(me.tasks.has(task.task_id), task.task_id).toBe(true);
+      for (const e of events) expect(me.observations.has(e.observation_id), e.observation_id).toBe(true);
+      expect(textOf([memory, knowledge, built, events])).not.toContain(TOKEN[to] as string);
+      const rows = await waitForViolationRows(db.admin, from, (before.rows[0] as { n: number }).n, 4);
+      const entries = rows.map((r) => String(r.payload["entry"]));
+      expect(entries.some((e) => e.startsWith("memory:MemoryRetriever.")), entries.join(",")).toBe(true);
+      expect(entries.some((e) => e.startsWith("knowledge:KnowledgeRetriever.")), entries.join(",")).toBe(true);
+      expect(entries).toContain("core:ContextBuilder.build#open_tasks");
+      expect(entries.some((e) => e.startsWith("vision:VisionService.getRecentEvents")), entries.join(",")).toBe(true);
+      for (const row of rows) {
+        expect(row.decision).toBe("DENY");
+        expect(row.reason).toBe("rows_dropped_before_return");
+      }
+      const after = await db.admin.query("SELECT count(*)::int AS n FROM audit_events WHERE type = 'retrieval_isolation_violation' AND tenant_id = $1", [to]);
+      expect((after.rows[0] as { n: number }).n).toBe((beforeForeign.rows[0] as { n: number }).n); // aldri i den fremmede tenantens strøm
+      const everything = textOf(rows) + errors.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(everything).not.toContain(TOKEN[to] as string);
+      expect(everything).not.toContain(`"${to}"`);
+      expect(everything).toContain("retrieval_isolation_violation");
     } finally {
       errors.mockRestore();
     }

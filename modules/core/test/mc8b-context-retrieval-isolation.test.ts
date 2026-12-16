@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import { ContextBuilder, MessageStore, RetrievalGuard, runMigrations, type RetrievalViolation, type RetrievalViolationSink } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { superuserPool, violationRowCount, waitForViolationRows } from "./support/mc8b-default-wiring.ts";
 
 /**
  * WP-MC8b DA2 (context): `MessageStore.history` og `ContextBuilder.build` (sesjonshistorikk + åpne oppgaver) er de to spørringene i samtalekonteksten som KUN lener seg på RLS (sesjons-id uten
@@ -144,6 +145,31 @@ describe("ØDELAGT RLS (simulert): superuser-pool omgår RLS, men validering FØ
       expect(everything).not.toContain(SECRET_WORD[to] as string);
       expect(everything).not.toContain(`"${to}"`);
       expect(everything).toContain("retrieval_isolation_violation");
+    } finally {
+      errors.mockRestore();
+      await pool.end();
+    }
+  });
+});
+
+describe("STANDARDKOBLING (F1): ContextBuilder bygget UTEN guard-valg på en superuser-pool skriver selv revisjonsraden", () => {
+  it.each(DIRECTIONS)("%s -> %s: ContextBuilder(pool) uten options fjerner den andres oppgaver og skriver nøyaktig én revisjonsrad i FORESPURT tenants strøm", async (from, to) => {
+    const pool = superuserPool(port, "jarvis_test", "postgres", "test-superuser-pw");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const b = new ContextBuilder(pool); // ingen `guard`: slik main.ts bygger den
+      const before = await violationRowCount(admin, from);
+      const beforeForeign = await violationRowCount(admin, to);
+      const ctx = await b.build(identity(from));
+      expect(ctx.open_tasks.map((t) => t.task_id).sort()).toEqual([`task-${from}-0`, `task-${from}-1`]);
+      const rows = await waitForViolationRows(admin, from, before);
+      expect(rows.length).toBe(1);
+      expect(rows[0]?.decision).toBe("DENY");
+      expect(String(rows[0]?.payload["entry"])).toBe("core:ContextBuilder.build#open_tasks");
+      expect(await violationRowCount(admin, to)).toBe(beforeForeign);
+      const everything = JSON.stringify(rows) + errors.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(everything).not.toContain(SECRET_WORD[to] as string);
+      expect(everything).not.toContain(`"${to}"`);
     } finally {
       errors.mockRestore();
       await pool.end();

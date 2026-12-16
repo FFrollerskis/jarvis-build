@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { BusinessService } from "@jarvis/business";
 import { RetrievalGuard, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { superuserPool, violationRowCount, waitForViolationRows } from "../../core/test/support/mc8b-default-wiring.ts";
 import { ConversationGraphService } from "../src/service.ts";
 
 /**
@@ -169,6 +170,44 @@ describe("ÆRLIG RLS: org A ser aldri org B (begge retninger)", () => {
       expect(await graph.resolveIdentityByChannel(tenant, SPACE, "email", SHARED_EMAIL), JSON.stringify(tenant)).toBeNull();
       expect(await graph.listChannelLinks(tenant, SPACE, me.identityId), JSON.stringify(tenant)).toEqual([]);
       expect(await graph.crossChannelAttention(tenant, SPACE, NOW), JSON.stringify(tenant)).toEqual([]);
+    }
+  });
+});
+
+describe("STANDARDKOBLING (F1): tjenesten bygget UTEN guard-valg på en superuser-pool skriver selv revisjonsraden", () => {
+  it.each(DIRECTIONS)("%s -> %s: ConversationGraphService(pool) uten options fjerner den fremmede identiteten og skriver nøyaktig én revisjonsrad i FORESPURT tenants strøm", async (from, to) => {
+    const identifier = `gift-default-${from}@example.test`;
+    const planter = await admin.connect();
+    try {
+      await planter.query("BEGIN");
+      await planter.query("SET LOCAL session_replication_role = replica"); // FK-laget svikter bevisst (se kryss-tenant-peker-testen)
+      await planter.query(
+        `INSERT INTO conversation_channel_links (link_id, tenant_id, memory_space_id, identity_id, channel, channel_identifier, confidence, match_method, status)
+         VALUES ($1, $2, $3, $4, 'email', $5, 1, 'manual', 'active')`,
+        [`link-default-${from}`, from, SPACE, seedOf(to).identityId, identifier]
+      );
+      await planter.query("COMMIT");
+    } finally {
+      planter.release();
+    }
+    const pool = superuserPool(port, "jarvis_test", "postgres", "test-superuser-pw");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const svc = new ConversationGraphService(pool); // ingen `guard`: slik main.ts bygger den
+      const before = await violationRowCount(admin, from);
+      const beforeForeign = await violationRowCount(admin, to);
+      expect(await svc.resolveIdentityByChannel(from, SPACE, "email", identifier)).toBeNull();
+      const rows = await waitForViolationRows(admin, from, before);
+      expect(rows.length).toBe(1);
+      expect(rows[0]?.decision).toBe("DENY");
+      expect(String(rows[0]?.payload["entry"])).toBe("conversation-graph:ConversationGraphService.resolveIdentityByChannel");
+      expect(await violationRowCount(admin, to)).toBe(beforeForeign);
+      const everything = JSON.stringify(rows) + errors.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(everything).not.toContain(seedOf(to).identityId);
+      expect(everything).not.toContain(MARK[to] as string);
+    } finally {
+      errors.mockRestore();
+      await pool.end();
     }
   });
 });

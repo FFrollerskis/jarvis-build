@@ -9,6 +9,7 @@ import { RetrievalGuard, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { LocalHashEmbedding, MemoryRetriever, MemoryWriter, RuleBasedExtractor, SummaryService, type SourceRef } from "@jarvis/memory";
+import { superuserPool, violationRowCount, waitForViolationRows } from "../../core/test/support/mc8b-default-wiring.ts";
 
 /**
  * WP-MC8b DA2 (memory): negativ org A/B-test for minne-retrieval + bevis for validering FØR retur.
@@ -199,6 +200,35 @@ describe("ÆRLIG RLS: org A ser aldri org B (begge retninger)", () => {
     await retriever.search(identity(A), { spaces: ["personal"], query: TOKEN[B] as string });
     const after = await admin.query("SELECT memory_item_id, access_count, last_accessed_at FROM memory_items WHERE tenant_id = $1 ORDER BY memory_item_id", [B]);
     expect(after.rows).toEqual(before.rows);
+  });
+});
+
+describe("STANDARDKOBLING (F1): tjenesten bygget UTEN guard-valg på en superuser-pool skriver selv revisjonsraden", () => {
+  it.each(DIRECTIONS)("%s -> %s: MemoryRetriever(pool, embeddings) uten options droppes den fremmede raden og revisjonsraden havner i FORESPURT tenants strøm", async (from, to) => {
+    const pool = superuserPool(port, "jarvis_test", "postgres", "test-superuser-pw");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const retr = new MemoryRetriever(pool, embeddings); // ingen `guard`: slik main.ts/worker-main.ts bygger den
+      const before = await violationRowCount(admin, from);
+      const beforeForeign = await violationRowCount(admin, to);
+      const results = await retr.search(identity(from), { spaces: ["personal", "business"], query: MARK, limit: 50 });
+      expect(results.length).toBeGreaterThan(0);
+      for (const r of results) expect(owned[from]?.has(r.memory_item_id), r.memory_item_id).toBe(true);
+      expect(textOf(results)).not.toContain(TOKEN[to] as string);
+      const rows = await waitForViolationRows(admin, from, before);
+      expect(rows.length).toBeGreaterThanOrEqual(1);
+      for (const row of rows) {
+        expect(row.decision).toBe("DENY");
+        expect(String(row.payload["entry"])).toMatch(/^memory:MemoryRetriever\./);
+      }
+      expect(await violationRowCount(admin, to)).toBe(beforeForeign); // aldri i den fremmede tenantens strøm
+      const everything = JSON.stringify(rows) + errors.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(everything).not.toContain(TOKEN[to] as string);
+      expect(everything).not.toContain(`"${to}"`);
+    } finally {
+      errors.mockRestore();
+      await pool.end();
+    }
   });
 });
 

@@ -9,6 +9,7 @@ import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import { RetrievalGuard, createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { LocalHashEmbedding } from "@jarvis/memory";
+import { superuserPool, violationRowCount, waitForViolationRows } from "../../core/test/support/mc8b-default-wiring.ts";
 import { DeterministicEntityExtractor } from "../src/entity-extractor.ts";
 import { KnowledgeEntityIndexer } from "../src/entity-indexer.ts";
 import { KnowledgeRetriever } from "../src/retriever.ts";
@@ -250,6 +251,35 @@ describe("ÆRLIG RLS: org A ser aldri org B (begge retninger)", () => {
       expect(await retriever.search(identity(tenant), { spaces: ["personal"], query: MARK, limit: 50 }), JSON.stringify(tenant)).toEqual([]);
       expect(await retriever.searchHits(identity(tenant), { spaces: ["personal"], query: MARK, mentions: SHARED_EMAIL, limit: 10 }), JSON.stringify(tenant)).toEqual([]);
       expect(await retriever.searchHits(identity(tenant), { spaces: ["personal"], query: MARK, limit: 10 }), JSON.stringify(tenant)).toEqual([]);
+    }
+  });
+});
+
+describe("STANDARDKOBLING (F1): tjenesten bygget UTEN guard-valg på en superuser-pool skriver selv revisjonsraden", () => {
+  it.each(DIRECTIONS)("%s -> %s: KnowledgeRetriever(pool, embedding) uten options droppes den fremmede raden og revisjonsraden havner i FORESPURT tenants strøm", async (from, to) => {
+    const pool = superuserPool(port, "jarvis_test", "postgres", "test-superuser-pw");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const retr = new KnowledgeRetriever(pool, embedding); // ingen `guard`: slik main.ts bygger den
+      const before = await violationRowCount(admin, from);
+      const beforeForeign = await violationRowCount(admin, to);
+      const results = await retr.search(identity(from), { spaces: ["personal"], query: MARK, limit: 50 });
+      expect(results.length).toBeGreaterThan(0);
+      for (const r of results) expect(owned[from]?.has(r.knowledge_document_id), r.knowledge_document_id).toBe(true);
+      expect(textOfSearch(results)).not.toContain(TOKEN[to] as string);
+      const rows = await waitForViolationRows(admin, from, before);
+      expect(rows.length).toBeGreaterThanOrEqual(1);
+      for (const row of rows) {
+        expect(row.decision).toBe("DENY");
+        expect(String(row.payload["entry"])).toMatch(/^knowledge:/);
+      }
+      expect(await violationRowCount(admin, to)).toBe(beforeForeign);
+      const everything = JSON.stringify(rows) + errors.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(everything).not.toContain(TOKEN[to] as string);
+      expect(everything).not.toContain(`"${to}"`);
+    } finally {
+      errors.mockRestore();
+      await pool.end();
     }
   });
 });
