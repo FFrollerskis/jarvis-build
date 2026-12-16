@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadEnv, mutate, withDoc, type Env } from "./fixtures/adopt1b-doc-lib.ts";
+import { loadEnv, mapLine, mutate, withDoc, type Env } from "./fixtures/adopt1b-doc-lib.ts";
 import { PLAN_IDS, adrAdoptedPlans, editionsDigest, manifestProblems } from "./fixtures/adopt1b-manifest-lib.ts";
 
 /**
@@ -93,7 +93,7 @@ describe("manifestvakt: selvtest (en vakt som aldri feller noe er vakuøs)", () 
   });
 
   it("D-523-raden med et annet navn (decision_ref peker ikke på adopsjonen) felles", () => {
-    const renamed = mutate(env, "decisions", "**ADOPSJON AV HF1-HF6 SOM GOVERNING PLANSETT", "**EN ANNEN BESLUTNING SOM GOVERNING PLANSETT");
+    const renamed = mapLine(env, "decisions", "| D-523 |", (l) => l.replace("ADOPSJON AV HF1-HF6", "EN ANNEN BESLUTNING"));
     expect(mentions(manifestProblems(renamed, PINNED_EDITIONS), "heter ikke lenger «ADOPSJON AV HF1-HF6")).toBe(true);
   });
 

@@ -17,12 +17,15 @@ export interface RulePins {
   readonly claudeUnchanged: string;
   /** Eierens ordrette svar i ADR-001 §7.1 (blokksitatet), blank-sammenslått. */
   readonly adr71Quote: string;
+  /** ADR-001 §7.3: nivå 1 og 2 «uendret» og presisering (a) og (b) («en plan svekker aldri en D-beslutning eller regel 1-12»; «§2.1 gjelder uendret»), blank-sammenslått. */
+  readonly adr73: string;
   /** Hvert «uendret»-punkt i ADR-001 §7.6 (etikett → hash av blank-sammenslått punkt). Etiketten er bare for lesbarhet. */
   readonly adr76: Readonly<Record<string, string>>;
 }
 
 export const CLAUDE_RULES_HEADING = "## Ufravikelige regler";
 export const ADR_21_HEADING = "### 2.1 ";
+export const ADR_73_HEADING = "### 7.3 ";
 export const ADR_76_HEADING = "### 7.6 ";
 export const ADR_71_HEADING = "### 7.1 ";
 
@@ -34,6 +37,23 @@ export function claudeRulesBlock(claude: string): string | null {
 export function adr21Block(adr: string): string | null {
   const s = sectionByHeading(adr, ADR_21_HEADING);
   return s === null ? null : normalizeBlock(s);
+}
+
+/**
+ * ADR-001 §7.3, det nivåplasseringen IKKE endrer: tabellradene for nivå 1 og 2 («uendret») og presisering (a) og (b) i avsnittet «Tre presiseringer» (en plan overstyrer ingen D-beslutning og ingen av
+ * «Ufravikelige regler» 1-12; §2.1 gjelder uendret også mot en plan). Resten av §7.3 (nivå 3 til 7 og presisering (c)) er leads tolkning av plasseringen, som eieren kan innskrenke, og er IKKE pinnet.
+ * Returnerer null hvis radene eller avsnittet mangler (da er løftet borte).
+ */
+export function adr73Block(adr: string): string | null {
+  const s = sectionByHeading(adr, ADR_73_HEADING);
+  if (s === null) return null;
+  const lines = s.split("\n");
+  const rows = lines.filter((l) => /^\|\s*[12]\s*\|/.test(l)).map(collapseWhitespace);
+  const para = lines.find((l) => l.startsWith("Tre presiseringer:"));
+  if (rows.length !== 2 || para === undefined) return null;
+  const cut = para.indexOf("(c)");
+  if (cut < 0) return null;
+  return [...rows, collapseWhitespace(para.slice(0, cut))].join("\n");
 }
 
 /** Alle punkter i ADR-001 §7.6, blank-sammenslått; null hvis seksjonen mangler. */
@@ -61,7 +81,14 @@ export function adr71Quote(adr: string): string | null {
 }
 
 /** Faktiske hasher akkurat nå (for den som SKAL oppdatere pinnene sammen med en D-beslutning). */
-export function currentPins(env: Env): { claudeRules: string | null; adr21: string | null; claudeUnchanged: string | null; adr71Quote: string | null; adr76: string[] | null } {
+export function currentPins(env: Env): {
+  claudeRules: string | null;
+  adr21: string | null;
+  claudeUnchanged: string | null;
+  adr71Quote: string | null;
+  adr73: string | null;
+  adr76: string[] | null;
+} {
   const h = (s: string | null): string | null => (s === null ? null : sha256Hex(s));
   const items = adr76Items(env.docs.adr);
   return {
@@ -69,6 +96,7 @@ export function currentPins(env: Env): { claudeRules: string | null; adr21: stri
     adr21: h(adr21Block(env.docs.adr)),
     claudeUnchanged: h(claudeUnchangedSentence(env.docs.claude)),
     adr71Quote: h(adr71Quote(env.docs.adr)),
+    adr73: h(adr73Block(env.docs.adr)),
     adr76: items === null ? null : items.map((i) => sha256Hex(i))
   };
 }
@@ -89,6 +117,7 @@ export function rulePinProblems(env: Env, pins: RulePins): string[] {
   add(pinMismatch("ADR-001 §2.1 (strengeste sikkerhetsregel vinner)", adr21Block(env.docs.adr), pins.adr21));
   add(pinMismatch("CLAUDE.md-setningen «Regel 1-12 og ADR-001 §2.1 er UENDRET: … (Q-86 pkt 2).»", claudeUnchangedSentence(env.docs.claude), pins.claudeUnchanged));
   add(pinMismatch("Eierens ordrette svar i ADR-001 §7.1 (blokksitatet)", adr71Quote(env.docs.adr), pins.adr71Quote));
+  add(pinMismatch("ADR-001 §7.3: nivå 1 og 2 «uendret» og presisering (a) og (b) (en plan overstyrer ingen D-beslutning og ingen av «Ufravikelige regler» 1-12; §2.1 gjelder uendret)", adr73Block(env.docs.adr), pins.adr73));
   const items = adr76Items(env.docs.adr);
   if (items === null) {
     out.push(`ADR-001 §7.6 «Eksplisitt IKKE endret» finnes ikke lenger. ${RULE_PIN_HINT}`);

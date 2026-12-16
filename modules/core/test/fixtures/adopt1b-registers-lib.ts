@@ -1,4 +1,4 @@
-import { EVIDENCE_RE, collapseWhitespace, pointList, pointSegments, registerRows, rowOf, sectionByHeading, splitCells, stripMarks, tableRows, type Env, type TableRow } from "./adopt1b-doc-lib.ts";
+import { EVIDENCE_RE, PATHS, collapseWhitespace, pointList, pointSegments, registerRows, rowOf, sectionByHeading, splitCells, stripMarks, tableRows, type Env, type TableRow } from "./adopt1b-doc-lib.ts";
 
 /**
  * WP-ADOPT1b, vakt 4 (id-er, tellere, `VERIFIED` og eierpunkter): de delte registrene (D-, Q- og JARVIS-id-er, OWNER_ACTIONS, lukkingsmatrisen) og tellerne i PROJECT_STATUS er menneskeskrevne og kan drive fra
@@ -110,7 +110,7 @@ export function idProblems(env: Env): string[] {
   return out;
 }
 
-const HEADING_WORDS: Readonly<Record<string, number>> = { To: 2, Tre: 3, Fire: 4, Fem: 5, Seks: 6, Syv: 7, Åtte: 8, Ni: 9, Ti: 10 };
+export const HEADING_WORDS: Readonly<Record<string, number>> = { To: 2, Tre: 3, Fire: 4, Fem: 5, Seks: 6, Syv: 7, Åtte: 8, Ni: 9, Ti: 10 };
 
 /** OWNER_ACTIONS: N-, L- og E-id-er, overskriftenes «Seks EIER-punkter» = tabellens rader, «22 totalt» i PROJECT_STATUS, og «§n: Nx til Ny». */
 export function ownerActionProblems(env: Env): string[] {
@@ -210,6 +210,24 @@ export function matrixProblems(env: Env): string[] {
   return out;
 }
 
+/** Dokumentene der HVER tabellrad skal ha like mange celler som overskriftsraden (de er skrevet rad for rad og leses av eieren og av vaktene). */
+export const SHAPED_TABLE_DOCS = ["matrix", "owner", "conflicts"] as const;
+
+/**
+ * Tabellform (ADOPT1 M18): en rad med færre eller flere celler enn overskriften (en celle som mangler, eller en `|` som ikke er skrevet `\|`) flytter alle kolonnene til høyre for seg, så «Bygget»-cellen
+ * ender under «Gjenstår» uten at noen test ser det. Lest GFM-rått: en `|` inne i en kodespan deler også cellen. Funnregisteret og beslutningsloggen har eldre rader med annen form og er ikke med.
+ */
+export function tableShapeProblems(env: Env): string[] {
+  const out: string[] = [];
+  for (const key of SHAPED_TABLE_DOCS) {
+    for (const r of tableRows(env.docs[key])) {
+      if (r.cells.length === r.header.length) continue;
+      out.push(`${PATHS[key]}:${r.line}: tabellraden «${(r.cells[0] ?? "").slice(0, 40)}» har ${r.cells.length} celler, men overskriftsraden har ${r.header.length}: en celle mangler (eller en «|» i teksten er ikke skrevet «\\|»), og alle kolonnene til høyre for den havner under feil overskrift.`);
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // (c) VERIFIED
 // ---------------------------------------------------------------------------------------------------------------------
@@ -288,6 +306,8 @@ export function verifiedProblems(env: Env): string[] {
 // ---------------------------------------------------------------------------------------------------------------------
 
 export const OWNER_POINT_ROWS: readonly string[] = ["Q-114", "Q-115", "Q-117", "Q-118"];
+/** Fra og med Q-114 (D-497-merkingen) skal en Q-rad med `[eier]`- eller `[lead-avgjort (D-497)]`-punkter stå i listen over; en ny slik rad som ikke gjør det ville aldri blitt sjekket. Eldre rader har andre merker og er ikke med. */
+export const OWNER_POINT_ROWS_FROM = 114;
 
 /** Rader i OWNER_ACTIONS med en N- eller E-id (første celle `N12`/`E2`, eller kolonnen «Id» i EIER-tabellene). */
 function ownerRowId(r: TableRow): string | null {
@@ -326,6 +346,11 @@ export function statedOwnerPoints(statusCell: string, all: readonly number[]): n
 export function ownerPointProblems(env: Env): string[] {
   const out: string[] = [];
   const cited = citedOwnerPoints(env.docs.owner);
+  // Dekning: en ny Q-rad med D-497-merker som ikke er med i listen ville aldri blitt sjekket (eierpunktene hennes kunne mangle i OWNER_ACTIONS uten at noe feller).
+  for (const r of registerRows(env.docs.questions, "Q")) {
+    if (r.num < OWNER_POINT_ROWS_FROM || OWNER_POINT_ROWS.includes(r.id)) continue;
+    if ([...pointSegments(r.text).values()].some((s) => /^eier\b/.test(s.tag) || /^lead-avgjort \(D-497\)$/.test(s.tag))) out.push(`${r.id}: raden har [eier]- eller [lead-avgjort (D-497)]-punkter, men er ikke med i OWNER_POINT_ROWS (${OWNER_POINT_ROWS.join(", ")}); utvid listen i adopt1b-registers-lib.ts, ellers sjekkes ikke at eierpunktene står i OWNER_ACTIONS.`);
+  }
   for (const qid of OWNER_POINT_ROWS) {
     const row = rowOf(env.docs.questions, qid);
     if (row === null) {

@@ -111,9 +111,63 @@ export function mapLine(env: Env, key: DocKey, prefix: string, fn: (line: string
   return { ...env, docs: { ...env.docs, [key]: out.join("\n") } };
 }
 
+/** Verdien, eller en tydelig feil: en selvtest finner stedet sitt ut fra struktur, og registeret har ikke lenger et slikt sted (selvtesten må da tilpasses bevisst, ikke slettes stille). */
+export function need<T>(v: T | undefined | null, what: string): T {
+  if (v === undefined || v === null) throw new Error(`selvtest: dokumentet har ikke ${what}; selvtesten må tilpasses bevisst`);
+  return v;
+}
+
 /** Kopi av miljøet der hele dokumentet er byttet (selvtester som bygger dokumentet programmatisk). */
 export function withDoc(env: Env, key: DocKey, text: string): Env {
   return { ...env, docs: { ...env.docs, [key]: text } };
+}
+
+/**
+ * Selvtest-hjelper for VOLATILE tekster (tellere, statuslinjer, antall rader): kopi av miljøet der den ENE linjen som oppfyller `pred` er byttet med `fn(linje)` (som kan gi flere linjer).
+ * Selvtesten finner stedet ut fra strukturen i stedet for å pinne en setning, slik at en vanlig oppdatering av registeret (nytt tall, ny rad) ikke gjør selvtesten rød. Kaster hvis ikke nøyaktig én linje passer.
+ */
+export function mapWhere(env: Env, key: DocKey, pred: (line: string) => boolean, fn: (line: string) => string): Env {
+  const lines = env.docs[key].split("\n");
+  const hits = lines.map((l, i) => ({ l, i })).filter((x) => pred(x.l));
+  if (hits.length !== 1) throw new Error(`selvtest: ${hits.length} linjer passer i ${PATHS[key]} (skal være nøyaktig én)`);
+  return replaceLine(env, key, lines, hits[0]!.i, fn);
+}
+
+/** Selvtest-hjelper: kopi av miljøet der linje nr. `lineNo` (1-basert, som i `tableRows`, `registerRows` og `parseConflicts`) er endret av `fn`. */
+export function mapAt(env: Env, key: DocKey, lineNo: number, fn: (line: string) => string): Env {
+  const lines = env.docs[key].split("\n");
+  if (!Number.isInteger(lineNo) || lineNo < 1 || lineNo > lines.length) throw new Error(`selvtest: linje ${lineNo} finnes ikke i ${PATHS[key]}`);
+  return replaceLine(env, key, lines, lineNo - 1, fn);
+}
+
+function replaceLine(env: Env, key: DocKey, lines: string[], index: number, fn: (line: string) => string): Env {
+  const out = lines.slice();
+  out[index] = fn(lines[index]!);
+  if (out[index] === lines[index]) throw new Error(`selvtest: endringen ga ingen forskjell i ${PATHS[key]} (linje ${index + 1}); en selvtest som ikke endret noe er vakuøs`);
+  return { ...env, docs: { ...env.docs, [key]: out.join("\n") } };
+}
+
+/**
+ * Selvtest-hjelper for VOLATILE tekster: kopi av miljøet der det ENE treffet av `re` er byttet med `fn(treff)`. Kaster hvis regexen ikke treffer nøyaktig én gang.
+ * Brukes der stedet kan beskrives av struktur (et tall i en tellerlinje, en overskrift med antall) men ikke av en fast setning.
+ */
+export function editMatch(env: Env, key: DocKey, re: RegExp, fn: (m: RegExpMatchArray) => string): Env {
+  const text = env.docs[key];
+  const all = [...text.matchAll(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`))];
+  if (all.length !== 1) throw new Error(`selvtest: ${all.length} treff for ${String(re)} i ${PATHS[key]} (skal være nøyaktig ett)`);
+  const m = all[0]!;
+  const at = m.index ?? 0;
+  const to = fn(m);
+  if (to === m[0]) throw new Error(`selvtest: endringen ga ingen forskjell i ${PATHS[key]}; en selvtest som ikke endret noe er vakuøs`);
+  return { ...env, docs: { ...env.docs, [key]: text.slice(0, at) + to + text.slice(at + m[0].length) } };
+}
+
+/**
+ * Selvtest-hjelper: kopi av miljøet der teksten er lagt FØRST i dokumentet. Vaktene som leser tellerlinjer («siste D-…», «N totalt», «Q-n er reservert») bruker første treff, så en linje som legges først
+ * overstyrer den virkelige uten at selvtesten må kjenne den virkelige ordlyden.
+ */
+export function prepend(env: Env, key: DocKey, text: string): Env {
+  return { ...env, docs: { ...env.docs, [key]: `${text}\n\n${env.docs[key]}` } };
 }
 
 /** Samme som `mutate`, men bytter ALLE forekomster (minst én må finnes). */

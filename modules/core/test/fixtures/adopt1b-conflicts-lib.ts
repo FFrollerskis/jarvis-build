@@ -251,7 +251,7 @@ export function conflictProblems(env: Env): string[] {
   };
   const checkText = (where: string, text: string, compField: boolean): void => {
     for (const m of text.matchAll(/(?<![\w-])D-(\d{1,4})(?![\w-])/g)) if (!dIds.has(`D-${m[1]}`)) missing(where, `D-${m[1]} finnes ikke som rad i DECISIONS_AND_ASSUMPTIONS.md`);
-    for (const m of text.matchAll(/(?<![\w-])Q-(\d{1,3})(?![\w-])/g)) if (!qIds.has(`Q-${m[1]}`)) missing(where, `Q-${m[1]} finnes ikke som rad i OPEN_QUESTIONS.md (og Q-116 er reservert og ubrukt)`);
+    for (const m of text.matchAll(/(?<![\w-])Q-(\d{1,3})(?![\w-])/g)) if (!qIds.has(`Q-${m[1]}`)) missing(where, `Q-${m[1]} finnes ikke som rad i OPEN_QUESTIONS.md (et reservert, ubrukt Q-nummer er ikke en rad)`);
     for (const m of text.matchAll(/(?<![\w-])JARVIS-(\d{3})(?![\w-])/g)) if (!jIds.has(`JARVIS-${m[1]}`)) missing(where, `JARVIS-${m[1]} finnes ikke i funnregisteret`);
     for (const m of text.matchAll(/PCF-[1-6]-\d{2}/g)) if (!rowIds.has(m[0])) missing(where, `${m[0]} finnes ikke som rad i registeret`);
     for (const m of text.matchAll(/(?<![\w-])Q-(\d{1,3}) pkt (\d{1,2})(?![\d])/g)) {

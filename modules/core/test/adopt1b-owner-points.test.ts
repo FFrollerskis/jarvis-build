@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { loadEnv, mapLine, mutate, mutateAll, type Env } from "./fixtures/adopt1b-doc-lib.ts";
-import { OWNER_POINT_ROWS, citedOwnerPoints, enforceReferenceProblems, ownerPointProblems, statedOwnerPoints } from "./fixtures/adopt1b-registers-lib.ts";
+import { loadEnv, mapLine, need, pointSegments, registerRows, rowOf, withDoc, type Env } from "./fixtures/adopt1b-doc-lib.ts";
+import { OWNER_POINT_ROWS, OWNER_POINT_ROWS_FROM, citedOwnerPoints, enforceReferenceProblems, ownerPointProblems, statedOwnerPoints } from "./fixtures/adopt1b-registers-lib.ts";
 
 /**
  * WP-ADOPT1b (DOCW7 F13 og F15): eieren ser bare OWNER_ACTIONS. Et punkt i Q-114, Q-115, Q-117 eller Q-118 som er merket `[eier]` (eierens eget valg), men ikke står i en OWNER_ACTIONS-rad med N- eller E-id,
  * blir aldri sett; og en Q-rad der merkene (`[eier]` mot `[lead-avgjort (D-497)]`) og statuscellen («Eierens: pkt …») sier to ulike ting er et eierpunkt som tilsynelatende er flyttet uten at noen valgte det.
  * Vakten er mekanisk: merkene mot statuscellen, hvert `[eier]`-punkt mot en OWNER_ACTIONS-rad som siterer «Q-nnn pkt n» (Q-114: mot en PCF-rad i PROGRAM_CONFLICTS), og runbook-kryssreferansen til Q-115 pkt 1.
+ * En ny Q-rad (fra Q-114) med slike merker som ikke står i listen over rader (OWNER_POINT_ROWS) felles også, så en ny eierrad ikke kan slippe unna vakten.
+ * Selvtestene finner punktene ut fra STRUKTUR (første `[eier]`-punkt i hver rad, første punkt som ikke siteres), aldri ut fra et fast punktnummer: eieren svarer på punkter og lead flytter merker i registeret, og en vanlig oppdatering
+ * skal ikke gjøre selvtestene røde.
  */
 const env = loadEnv();
 const runbook = env.read("docs/runbooks/WPPGA_PROGRAM_INDEX.md") ?? "";
@@ -23,25 +26,29 @@ function retag(base: Env, qid: string, point: number, to: string): Env {
   });
 }
 
-/** Kopi av miljøet der raden `qid` er endret med en erstatning som MÅ endre noe. */
-function editRow(base: Env, qid: string, from: string, to: string): Env {
-  return mapLine(base, "questions", `| ${qid} |`, (line) => {
-    if (!line.includes(from)) throw new Error(`selvtest: «${from.slice(0, 50)}» finnes ikke i ${qid}`);
-    return line.replace(from, to);
-  });
-}
+const pointsOf = (qid: string): Array<[number, { tag: string; text: string }]> => [...pointSegments(need(rowOf(env.docs.questions, qid), `raden ${qid}`))];
+const ownerTagged = (qid: string) => pointsOf(qid).filter(([, s]) => /^eier\b/.test(s.tag));
+const leadTagged = (qid: string) => pointsOf(qid).filter(([, s]) => s.tag === "lead-avgjort (D-497)");
+const cited = citedOwnerPoints(env.docs.owner);
+const lastRow = OWNER_POINT_ROWS[OWNER_POINT_ROWS.length - 1]!;
 
 describe("eierpunkt-vakt: [eier]-punktene er synlige for eieren (WP-ADOPT1b)", () => {
   it("de virkelige radene: merkene stemmer med statuscellen, og hvert [eier]-punkt står i OWNER_ACTIONS (Q-114: i PROGRAM_CONFLICTS)", () => {
     expect(ownerPointProblems(env)).toEqual([]);
   });
 
-  it("vakten ser de kjente siteringene (den er ikke vakuøs): Q-115 pkt 2, Q-117 pkt 7 og 8, Q-118 pkt 1, 4, 5, 13 og 16", () => {
-    const cited = citedOwnerPoints(env.docs.owner);
-    expect(cited.get("Q-115")?.has(2)).toBe(true);
-    for (const n of [7, 8]) expect(cited.get("Q-117")?.has(n)).toBe(true);
-    for (const n of [1, 4, 5, 13, 16]) expect(cited.get("Q-118")?.has(n)).toBe(true);
+  it("vakten ser siteringene (den er ikke vakuøs): OWNER_ACTIONS siterer punkter, og listen over rader er de fire D-497-radene", () => {
+    expect([...cited.values()].reduce((n, set) => n + set.size, 0)).toBeGreaterThan(0);
+    let owner = 0;
+    for (const qid of OWNER_POINT_ROWS.filter((q) => q !== "Q-114")) {
+      for (const [k] of ownerTagged(qid)) {
+        owner += 1;
+        expect(cited.get(qid)?.has(k), `${qid} pkt ${k}`).toBe(true);
+      }
+    }
+    expect(owner).toBeGreaterThan(0);
     expect([...OWNER_POINT_ROWS]).toEqual(["Q-114", "Q-115", "Q-117", "Q-118"]);
+    expect(OWNER_POINT_ROWS_FROM).toBe(114);
   });
 
   it("runbooken sier at tidspunktet for `enforce` avgjøres i Q-115 pkt 1, og Q-115 pkt 1 handler om `enforce`", () => {
@@ -61,33 +68,62 @@ describe("eierpunkt-vakt: statuscellen forstås (enhetstester)", () => {
 });
 
 describe("eierpunkt-vakt: selvtest (en vakt som aldri feller noe er vakuøs)", () => {
-  it("[eier] byttet til [lead-avgjort (D-497)] uten at statuscellen følger med (Q-117 pkt 7, Q-118 pkt 13, Q-115 pkt 2) felles", () => {
-    for (const [qid, point] of [["Q-117", 7], ["Q-118", 13], ["Q-115", 2]] as const) {
-      const p = ownerPointProblems(retag(env, qid, point, "lead-avgjort (D-497)"));
-      expect(mentions(p, `${qid}: statuscellen sier at eierens punkter er`)).toBe(true);
+  it("[eier] byttet til [lead-avgjort (D-497)] uten at statuscellen følger med felles (første eierpunkt i hver rad)", () => {
+    let tested = 0;
+    for (const qid of OWNER_POINT_ROWS) {
+      const first = ownerTagged(qid)[0];
+      if (first === undefined) continue;
+      tested += 1;
+      expect(mentions(ownerPointProblems(retag(env, qid, first[0], "lead-avgjort (D-497)")), `${qid}: statuscellen sier at eierens punkter er`), `${qid} pkt ${first[0]}`).toBe(true);
     }
+    expect(tested).toBeGreaterThan(0);
   });
 
-  it("[lead-avgjort (D-497)] byttet til [eier] (et punkt som tilsynelatende er flyttet til eieren) felles to ganger: statuscelle og OWNER_ACTIONS", () => {
-    // (Q-115 pkt 1 siteres allerede som lead-avgjort i OWNER_ACTIONS N30; derfor pkt 3 her.)
-    for (const [qid, point] of [["Q-117", 1], ["Q-118", 2], ["Q-115", 3]] as const) {
-      const p = ownerPointProblems(retag(env, qid, point, "eier"));
-      expect(mentions(p, `${qid}: statuscellen sier at eierens punkter er`)).toBe(true);
-      expect(mentions(p, `${qid} pkt ${point} er et eierpunkt ([eier]), men står ikke i OWNER_ACTIONS`)).toBe(true);
+  it("[lead-avgjort (D-497)] byttet til [eier] (et punkt som tilsynelatende er flyttet til eieren) felles: statuscellen alltid, OWNER_ACTIONS når punktet ikke siteres der", () => {
+    let uncited = 0;
+    let alreadyCited = 0;
+    for (const qid of OWNER_POINT_ROWS) {
+      for (const [k] of leadTagged(qid)) {
+        const p = ownerPointProblems(retag(env, qid, k, "eier"));
+        expect(mentions(p, `${qid}: statuscellen sier at eierens punkter er`), `${qid} pkt ${k}`).toBe(true);
+        if (cited.get(qid)?.has(k) ?? false) alreadyCited += 1;
+        else {
+          uncited += 1;
+          expect(mentions(p, `${qid} pkt ${k} er et eierpunkt ([eier]), men står ikke i OWNER_ACTIONS`), `${qid} pkt ${k}`).toBe(true);
+        }
+      }
     }
-    // statuscellen alene felles også når punktet tilfeldigvis siteres i OWNER_ACTIONS
-    expect(mentions(ownerPointProblems(retag(env, "Q-115", 1, "eier")), "Q-115: statuscellen sier at eierens punkter er")).toBe(true);
+    expect(uncited).toBeGreaterThan(0);
+    expect(alreadyCited + uncited).toBeGreaterThan(0);
   });
 
   it("et ukjent merke (verken eier eller lead-avgjort (D-497)) felles", () => {
-    expect(mentions(ownerPointProblems(retag(env, "Q-118", 3, "kanskje")), "Q-118 pkt 3: merket «[kanskje]»")).toBe(true);
+    const [k] = need(pointsOf(lastRow)[0], `et punkt i ${lastRow}`);
+    expect(mentions(ownerPointProblems(retag(env, lastRow, k, "kanskje")), `${lastRow} pkt ${k}: merket «[kanskje]»`)).toBe(true);
   });
 
-  it("et [eier]-punkt som ikke lenger siteres i OWNER_ACTIONS felles (Q-118 pkt 5, Q-117 pkt 8, Q-115 pkt 2)", () => {
-    expect(mentions(ownerPointProblems(mutate(env, "owner", "Q-118 pkt 5", "Q-118 pkt 6")), "Q-118 pkt 5 er et eierpunkt ([eier]), men står ikke i OWNER_ACTIONS")).toBe(true);
-    // «Q-117 pkt 7 og 8» står i E-raden; N52 siterer pkt 7 for seg, så bare pkt 8 mangler etter endringen
-    expect(mentions(ownerPointProblems(mutateAll(env, "owner", "Q-117 pkt 7 og 8", "Q-117 pkt 9")), "Q-117 pkt 8 er et eierpunkt ([eier]), men står ikke i OWNER_ACTIONS")).toBe(true);
-    expect(mentions(ownerPointProblems(mutateAll(env, "owner", "Q-115 pkt 2", "Q-115 pkt 9")), "Q-115 pkt 2 er et eierpunkt ([eier]), men står ikke i OWNER_ACTIONS")).toBe(true);
+  it("et [eier]-punkt som ikke lenger siteres i OWNER_ACTIONS felles (alle siteringer av raden fjernet), og presisjonen per punkt (syntetisk rad)", () => {
+    let tested = 0;
+    for (const qid of OWNER_POINT_ROWS.filter((q) => q !== "Q-114")) {
+      const pts = ownerTagged(qid);
+      if (pts.length === 0) continue;
+      tested += 1;
+      const gone = withDoc(env, "owner", env.docs.owner.split(`${qid} pkt `).join(`${qid} sak `));
+      expect(gone.docs.owner).not.toBe(env.docs.owner);
+      const p = ownerPointProblems(gone);
+      for (const [k] of pts) expect(mentions(p, `${qid} pkt ${k} er et eierpunkt ([eier]), men står ikke i OWNER_ACTIONS`), `${qid} pkt ${k}`).toBe(true);
+    }
+    expect(tested).toBeGreaterThan(0);
+    // Presisjon: bare punktet som ikke siteres felles (punkt 1 siteres, punkt 2 ikke, punkt 3 er lead-avgjort).
+    const synthetic = withDoc(
+      withDoc(env, "questions", "| Q-118 | Syntetisk (1) [eier] a (2) [eier] b (3) [lead-avgjort (D-497)] c | Åpen. Eierens: pkt 1 og 2. |"),
+      "owner",
+      "| # | Punkt |\n|---|---|\n| N1 | Ta Q-118 pkt 1 |\n"
+    );
+    const p = ownerPointProblems(synthetic);
+    expect(mentions(p, "Q-118 pkt 2 er et eierpunkt ([eier]), men står ikke i OWNER_ACTIONS")).toBe(true);
+    expect(mentions(p, "Q-118 pkt 1 er et eierpunkt")).toBe(false);
+    expect(mentions(p, "Q-118 pkt 3")).toBe(false);
   });
 
   it("en sitering teller bare i en rad med N- eller E-id (eieren ser bare de radene): enhetstester av siteringsleseren", () => {
@@ -99,18 +135,36 @@ describe("eierpunkt-vakt: selvtest (en vakt som aldri feller noe er vakuøs)", (
   });
 
   it("Q-114: et eierpunkt uten PCF-rad, og en statuscelle som ikke sier hvilke punkter som er eierens, felles", () => {
-    expect(mentions(ownerPointProblems(mutate(env, "questions", "(`PCF-6-12`): HF6 beskriver", "(`PCX-6-12`): HF6 beskriver")), "Q-114 pkt 4: eierpunktet peker ikke på en PCF-rad")).toBe(true);
-    expect(mentions(ownerPointProblems(editRow(env, "Q-114", "Alle punkter er eierens", "Noen punkter er eierens")), "Q-114: statuscellen sier ikke hvilke punkter som er eierens")).toBe(true);
+    const [k, seg] = need(ownerTagged("Q-114")[0], "et [eier]-punkt i Q-114");
+    const broken = mapLine(env, "questions", "| Q-114 |", (l) => l.replace(seg.text, () => seg.text.replace(/PCF-/g, "PCX-")));
+    expect(mentions(ownerPointProblems(broken), `Q-114 pkt ${k}: eierpunktet peker ikke på en PCF-rad`)).toBe(true);
+    const noStatus = mapLine(env, "questions", "| Q-114 |", (l) => {
+      const parts = l.split("|");
+      parts[parts.length - 2] = " Åpen. ";
+      return parts.join("|");
+    });
+    expect(mentions(ownerPointProblems(noStatus), "Q-114: statuscellen sier ikke hvilke punkter som er eierens")).toBe(true);
   });
 
   it("punktene i en rad som ikke er nummerert 1 til n (hull), og en rad uten merkede punkter, felles", () => {
-    expect(mentions(ownerPointProblems(editRow(env, "Q-117", "(2) [lead-avgjort (D-497)]", "(12) [lead-avgjort (D-497)]")), "Q-117: punktene er nummerert")).toBe(true);
-    const unmarked = editRow(editRow(editRow(env, "Q-115", "(1) [lead-avgjort (D-497)]", "(1)"), "Q-115", "(2) [eier]", "(2)"), "Q-115", "(3) [lead-avgjort (D-497)]", "(3)");
-    expect(mentions(ownerPointProblems(unmarked), "Q-115: ingen punkter med merke")).toBe(true);
+    const qid = need(OWNER_POINT_ROWS.find((q) => pointsOf(q).length >= 3), "en Q-rad med minst tre punkter");
+    const gap = mapLine(env, "questions", `| ${qid} |`, (l) => l.replace(/\(2\) \[/, "(12) ["));
+    expect(mentions(ownerPointProblems(gap), `${qid}: punktene er nummerert`)).toBe(true);
+    const unmarked = mapLine(env, "questions", `| ${qid} |`, (l) => l.replace(/\((\d{1,2})\) \[[^\]]+\]/g, "($1)"));
+    expect(mentions(ownerPointProblems(unmarked), `${qid}: ingen punkter med merke`)).toBe(true);
   });
 
   it("en Q-rad som mangler helt felles", () => {
-    expect(mentions(ownerPointProblems(mutate(env, "questions", "| Q-118 |", "| Q-199 |")), "Q-118 finnes ikke som rad i OPEN_QUESTIONS.md")).toBe(true);
+    const gone = mapLine(env, "questions", `| ${lastRow} |`, (l) => l.replace(lastRow, "Q-9999"));
+    expect(mentions(ownerPointProblems(gone), `${lastRow} finnes ikke som rad i OPEN_QUESTIONS.md`)).toBe(true);
+  });
+
+  it("en ny Q-rad (fra Q-114) med eierpunkter som ikke står i listen over rader felles, og en rad uten D-497-merker gjør det ikke", () => {
+    const fresh = `Q-${Math.max(...registerRows(env.docs.questions, "Q").map((r) => r.num)) + 1}`;
+    const withOwnerPoints = withDoc(env, "questions", `${env.docs.questions}\n| ${fresh} | Nytt spørsmål (1) [eier] Velg noe. | Åpen. Eierens: pkt 1. |\n`);
+    expect(mentions(ownerPointProblems(withOwnerPoints), `${fresh}: raden har [eier]- eller [lead-avgjort (D-497)]-punkter, men er ikke med i OWNER_POINT_ROWS`)).toBe(true);
+    const plain = withDoc(env, "questions", `${env.docs.questions}\n| ${fresh} | Nytt spørsmål uten merkede punkter. | Åpen. |\n`);
+    expect(ownerPointProblems(plain)).toEqual([]);
   });
 
   it("runbook-kryssreferansen: «Q-115 pkt 1» byttet med «Q-86 pkt 1», uten «enforce», og Q-115 pkt 1 som ikke handler om enforce, felles", () => {
@@ -119,7 +173,9 @@ describe("eierpunkt-vakt: selvtest (en vakt som aldri feller noe er vakuøs)", (
     expect(mentions(enforceReferenceProblems(env, swapped), "PGA-runbooken sier ikke lenger at tidspunktet for `enforce`")).toBe(true);
     const noEnforce = runbook.split("enforce").join("håndheving");
     expect(mentions(enforceReferenceProblems(env, noEnforce), "PGA-runbooken sier ikke lenger")).toBe(true);
-    const q = editRow(env, "Q-115", "**Når settes `guard.mode` til `enforce`?**", "**Når settes `guard.mode` til noe annet?**");
+    const p1 = need(pointsOf("Q-115").find(([k]) => k === 1), "punkt 1 i Q-115")[1];
+    const head = p1.text.slice(0, 120);
+    const q = mapLine(env, "questions", "| Q-115 |", (l) => l.replace(head, () => head.replace(/enforce/g, "håndheving")));
     expect(mentions(enforceReferenceProblems(q, runbook), "Q-115 pkt 1 handler ikke lenger om `enforce`")).toBe(true);
   });
 });

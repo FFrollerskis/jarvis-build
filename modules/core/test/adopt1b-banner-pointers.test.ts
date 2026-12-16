@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PATHS, allMarkdown, loadEnv, mutate, withDoc } from "./fixtures/adopt1b-doc-lib.ts";
+import { PATHS, allMarkdown, loadEnv, mapLine, mapWhere, mutate, withDoc } from "./fixtures/adopt1b-doc-lib.ts";
 import { BANNER_DOCS, BANNER_SENTENCE, bannerProblems } from "./fixtures/adopt1b-rules-lib.ts";
 
 /**
@@ -19,8 +19,10 @@ describe("bannerpeker-vakt: hierarkiet etter adopsjonen står i de seks dokument
   it("vakten ser de seks dokumentene og alle markdown-filene (den er ikke vakuøs)", () => {
     expect([...BANNER_DOCS]).toEqual(["canonical", "security", "integrations", "deployment", "voice", "memory"]);
     expect(files.length).toBeGreaterThan(40);
-    const old = files.filter((f) => f.text.includes("Ved motstrid gjelder [CANONICAL_SPEC.md]")).map((f) => f.rel).sort();
-    expect(old).toEqual(["docs/DEPLOYMENT_STRATEGY.md", "docs/INTEGRATIONS.md", "docs/MEMORY_ARCHITECTURE.md", "docs/SECURITY_MODEL.md", "docs/VOICE_ARCHITECTURE.md"]);
+    const seen = new Set(files.map((f) => f.rel));
+    for (const key of BANNER_DOCS) expect(seen.has(PATHS[key]), PATHS[key]).toBe(true);
+    // Hvilke filer som fortsatt har den gamle formuleringen er ikke festet (de kan rettes bort); vakten tåler både flere og færre, så lenge hver slik linje har pekeren.
+    for (const f of files) for (const line of f.text.split("\n")) if (line.includes("Ved motstrid gjelder [CANONICAL_SPEC.md]")) expect(line.includes(BANNER_SENTENCE), f.rel).toBe(true);
   });
 
   it("setningen peker på ADR-001 addendum 1 §7.3, D-523 og §2.1, som finnes", () => {
@@ -76,8 +78,8 @@ describe("bannerpeker-vakt: selvtest (en vakt som aldri feller noe er vakuøs)",
   });
 
   it("ADR-001 uten §7.3 eller §2.1, og en beslutningslogg uten D-523, felles (pekerne peker ingen steder)", () => {
-    expect(mentions(bannerProblems(mutate(env, "adr", "### 7.3 Hva erstattes", "### 7.9 Hva erstattes"), files), "ADR-001 har ikke lenger §7.3")).toBe(true);
-    expect(mentions(bannerProblems(mutate(env, "adr", "### 2.1 Grunnregel", "### 2.9 Grunnregel"), files), "ADR-001 har ikke lenger §2.1")).toBe(true);
-    expect(mentions(bannerProblems(mutate(env, "decisions", "| D-523 |", "| D-999 |"), files), "D-523, som bannerpekerne henviser til, finnes ikke som rad")).toBe(true);
+    expect(mentions(bannerProblems(mapWhere(env, "adr", (l) => l.startsWith("### 7.3 "), (l) => l.replace("### 7.3 ", "### 7.9 ")), files), "ADR-001 har ikke lenger §7.3")).toBe(true);
+    expect(mentions(bannerProblems(mapWhere(env, "adr", (l) => l.startsWith("### 2.1 "), (l) => l.replace("### 2.1 ", "### 2.9 ")), files), "ADR-001 har ikke lenger §2.1")).toBe(true);
+    expect(mentions(bannerProblems(mapLine(env, "decisions", "| D-523 |", (l) => l.replace("| D-523 |", "| D-999 |")), files), "D-523, som bannerpekerne henviser til, finnes ikke som rad")).toBe(true);
   });
 });
