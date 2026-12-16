@@ -1936,7 +1936,7 @@
     const sources = new Set();
     for (const r of Array.isArray(reasons) ? reasons : []) {
       const s = String(r);
-      if (s.startsWith("untrusted_output:") && /^[a-z0-9_]{1,40}\.[a-z0-9_]{1,80}$/.test(s.slice(17))) sources.add(s.slice(17));
+      if (s.startsWith("untrusted_output:") && /^[a-z0-9_-]{1,40}\.[a-z0-9_]{1,80}$/.test(s.slice(17))) sources.add(s.slice(17));
       else if (s === "untrusted_input:voice") sources.add("taletranskripsjon");
     }
     return sources.size === 0 ? "" : "Bygger på ubetrodd innhold fra " + [...sources].sort().join(", ");

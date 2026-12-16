@@ -404,7 +404,7 @@ export interface MeshToolGuards {
  * WP-SECFIX1 (F3-4, L10): taint-grunnen eieren ser på kortet. Kildene er KUN verktøy-id-ene som taintet turen (`untrusted_output:<tool_id>.<action>`, satt av executoren fra definisjonens tillitsmerke) og tale (`untrusted_input:voice`):
  * aldri rå ekstern tekst, og aldri en verdi som ikke har formen til en verktøy-id (en uventet grunn utelates i stedet for å gjengis). Sortert og uten duplikater. Ingen kilder = ingen merknad (`null`).
  */
-const TOOL_ID_SHAPE = /^[a-z0-9_]{1,40}\.[a-z0-9_]{1,80}$/;
+const TOOL_ID_SHAPE = /^[a-z0-9_-]{1,40}\.[a-z0-9_]{1,80}$/;
 export function describeTaintNote(reasons: ReadonlyArray<string>): { taint_note: string; untrusted_sources: string[] } | null {
   const sources = new Set<string>();
   for (const reason of reasons) {
