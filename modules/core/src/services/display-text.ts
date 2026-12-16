@@ -94,16 +94,32 @@ function strictRound(input: string): string {
 /**
  * WP-SECFIX1 fiksrunde 1 (F11): på et kort skal redigeringen aldri skjule EFFEKTEN (hvor handlingen går, og hva som står rundt hemmeligheten).
  *  - En nettadresse der skanneren finner en hemmelighet beholder skjema og vert og får resten byttet mot `/REDACTED` (påloggingsdelen før `@` er borte): `https://<vert>/REDACTED`.
+ *    WP-SECFIX1 fiksrunde 2 (F1): verten som vises er den en klient FAKTISK bruker (`new URL(...)`: småbokstaver, IDN som punycode, port bare når den ikke er standard), aldri en vert utledet av tekstmønster. Er adressen ikke entydig
+ *    (kan tolkes ulikt av ulike klienter, kan ikke parses, eller har ingen vert) vises HELE adressen som `REDACTED`: tvil = ingenting vises.
  *  - Et PEM-hode for en privat nøkkel UTEN slutt redigerer hodet og de påfølgende rene base64-linjene, ikke resten av feltet (skanneren redigerer ellers alt til slutten av inndata). Et komplett blokk (med slutt) redigeres som helhet av skanneren.
  */
 const URL_TOKEN = /[a-z][a-z0-9+.-]{1,20}:\/\/[^\s"'<>`]+/gi;
-const URL_SCHEME_HOST = /^([a-z][a-z0-9+.-]*):\/\/(?:[^/?#@]*@)?([^/?#]+)/i;
+/** Omvendt skråstrek, mellomrom og kontroll-/formattegn gjør en adresse uentydig. De to siste har `visibleOnly` alt fjernet før denne koden kjører; sjekken står likevel her så funksjonen er trygg uten den forutsetningen. */
+const UNCLEAR_URL_CHARS = /[\\\s\p{C}]/u;
+/**
+ * Verten kortet viser for en adresse som inneholder en hemmelighet, eller `null` når adressen ikke er entydig. Entydig = ingen tegn fra `UNCLEAR_URL_CHARS`, høyst ÉN `@` før første `/` etter skjemaet (påloggingsdelen er aldri med i visningen),
+ * `new URL` aksepterer adressen, og verten er ikke tom.
+ */
+function urlHostForCard(token: string): string | null {
+  if (UNCLEAR_URL_CHARS.test(token)) return null;
+  const authorityStart = token.indexOf("://") + 3;
+  const firstSlash = token.indexOf("/", authorityStart);
+  const authorityArea = firstSlash === -1 ? token.slice(authorityStart) : token.slice(authorityStart, firstSlash);
+  if (authorityArea.split("@").length > 2) return null;
+  try {
+    const url = new URL(token);
+    return url.host === "" ? null : `${url.protocol}//${url.host}/REDACTED`;
+  } catch {
+    return null;
+  }
+}
 function keepUrlHosts(text: string): string {
-  return text.replace(URL_TOKEN, (token) => {
-    if (scanForSecrets(token).findings.length === 0) return token;
-    const match = URL_SCHEME_HOST.exec(token);
-    return match ? `${match[1]}://${match[2]}/REDACTED` : token;
-  });
+  return text.replace(URL_TOKEN, (token) => (scanForSecrets(token).findings.length === 0 ? token : (urlHostForCard(token) ?? "REDACTED")));
 }
 // Linjeskift er allerede blitt til mellomrom når dette kjøres (`visibleOnly`), så nøkkellinjene skilles av blanke.
 const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:\s+[A-Za-z0-9+/=]{16,}(?=\s|$))*/g;
