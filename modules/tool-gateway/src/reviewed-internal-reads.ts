@@ -8,10 +8,14 @@ import { EXTERNAL_TEXT_FIELDS, type ExternalTextField } from "./external-text-fi
  *     (a) `returned_by` i `EXTERNAL_TEXT_FIELDS` (da MÅ den være `untrusted`: `externalTextViolations`), eller
  *     (b) `REVIEWED_INTERNAL_READS` under, med én kort grunn og status `reviewed` (lest: hva SELECT-es/returneres) eller `unreviewed_pending` (ikke lest ennå; navnerommet står i verktøy-id-en).
  *
- * En ny intern lesing uten oppføring = rød test (`apps/api/test/secfix1-internal-read-coverage.test.ts`). Antall `unreviewed_pending` er PINNET i testen og kan bare gå ned (ratchet).
+ * En ny intern lesing uten oppføring = rød test (`apps/api/test/secfix1-internal-read-coverage.test.ts`). NAVNENE på `unreviewed_pending` er PINNET i testen og kan bare krympe (ratchet; et antall alene lot en lesing byttes stille mot en annen).
  * `reviewed` betyr at transport/tjeneste er lest og at ingen kolonne i svaret fylles automatisk fra ekstern tekst (e-post, kalender, leverandør, transkript, nett). Tekst som KUN skrives av eierhandlinger eller
  * bekreftede skrivinger er eier-/modellskrevet (andrehånds-risiko = proveniens over tid, egen pakke SECFIX5), ikke ekstern ingress. Finner du en kilde som likevel fyller feltet utenfra: ommerk lesingen `untrusted` og
  * registrer feltet i `external-text-fields.ts`, aldri bare endre grunnen her.
+ *
+ * Fiksrunde 2 (F5): vakten er PER VERKTØY, ikke per felt. En lesing som er gjennomgått (`reviewed`) er det for hele svaret, slik det så ut da den ble lest; legges en ny kolonne med ekstern tekst til i en lesing som allerede står her,
+ * sier ingen test fra. Den som endrer et svar skal derfor lese grunnen her på nytt. Dekningen sjekker i tillegg at HVER rettighet på HVER flate har en definisjon i registeret den kjøres mot (`grant_without_definition`):
+ * en testharness som mangler et registrert verktøy ville ellers skjult en lesing for hele kontrollen.
  */
 export type ReviewedReadStatus = "reviewed" | "unreviewed_pending";
 
@@ -31,7 +35,9 @@ export type InternalReadCoverageProblem =
   | "stale_missing_definition"
   | "stale_not_a_read"
   | "stale_now_untrusted"
-  | "stale_not_on_model_surface";
+  | "stale_not_on_model_surface"
+  /** Fiksrunde 2 (F5): en rettighet (på en HVILKEN SOM HELST flate) for et verktøy som ikke finnes i definisjonene kontrollen kjøres mot - en blindsone i harnessen, ikke en lesing kontrollen kan vurdere. */
+  | "grant_without_definition";
 
 export interface InternalReadCoverageViolation {
   readonly tool: string;
@@ -75,6 +81,17 @@ export function internalReadCoverageViolations(
     if (externallyReturned.has(key)) continue; // dekket av regelen i `externalTextViolations` (må være `untrusted`)
     if (!seen.has(key)) out.push({ tool: key, problem: "unregistered_internal_read" });
   }
+
+  // Fiksrunde 2 (F5): hver rettighet på hver flate (også skrivinger, bakgrunn og kodeagent) MÅ ha en definisjon her. Uten den kan kontrollen aldri vurdere verktøyet (en harness som mangler det gir en blindsone). Én melding per verktøy, uansett antall flater.
+  const reportedGhost = new Set<string>();
+  for (const list of Object.values(grants)) {
+    for (const g of list) {
+      const key = `${g.tool_id}.${g.action}`;
+      if (byKey.has(key) || reportedGhost.has(key)) continue;
+      reportedGhost.add(key);
+      out.push({ tool: key, problem: "grant_without_definition" });
+    }
+  }
   return out;
 }
 
@@ -89,6 +106,13 @@ const pending = (tool: string, reason: string): ReviewedInternalRead => ({ tool,
 /** Felles grunner (samme lesefunn gjelder flere verktøy i samme navnerom). */
 const NUMBERS_ONLY = "kun id, status, tall og datoer (ingen fritekstkolonne i svaret)";
 const OWNER_TEXT = "navn/tittel/tekst skrives kun av eierhandlinger (transportens create_/update_-handlinger bak bekreftelse); ingen automatisk ekstern ingress funnet (grep over INSERT-kallere)";
+/**
+ * Fiksrunde 2 (F5): `operations.*` står som `reviewed` UNDER ET VILKÅR. Synken fra Todoist inn i `operations_tasks` (`OperationsService.createTask()` med `source_type: "todoist"`) er ikke bygget (D-329 «gjenstår», se `TodoistTransport` i
+ * `live-transports.ts`). Når den bygges, skriver en leverandør tekst inn i oppgavene: da flippes lesingene til `untrusted` og feltet registreres i `external-text-fields.ts` - samme endring som bygger synken, aldri senere.
+ */
+const OPERATIONS_TEXT = `${OWNER_TEXT}; VILKÅR: Todoist-synk inn i operations_tasks er ikke bygget (D-329 gjenstår) - når den bygges, flippes lesingen til untrusted og feltet registreres i external-text-fields.ts`;
+/** Fiksrunde 2 (F5): identitetslesingene viser motpartens adresse; den er den ene kolonnen en ekstern part styrer. Vurdert som lav risiko (ikke fri tekst), ikke utelukket. */
+const CHANNEL_ADDRESS_TEXT = "kanalidentifikatoren er motpartens adresse: e-post har ikke mellomrom og nøyaktig én @, men lokaldelen velges av avsenderen og har ingen lengdegrense; øvrige kanaler har lukkede former (nummer, id-er); lav risiko vurdert, ikke utelukket";
 const CENTER = "aggregater (tall og tilstandsord) per kontrollsenter; beskrivelsen forbyr titler og innhold, eier-kun med signert enhetsøkt";
 const FINANCE_PROVIDER_IDS = "id-er, tilstand, beløp i øre og tidspunkter; leverandørfeil lagres som korte, trygge koder (provider-response/webhook-guard), aldri rå leverandørtekst";
 
@@ -108,13 +132,13 @@ export const REVIEWED_INTERNAL_READS: readonly ReviewedInternalRead[] = [
   ...["cancellable_now", "due_obligations", "get_contract", "get_current_version", "list_by_company", "list_contracts", "list_events", "list_obligations", "list_versions", "overdue_obligations", "search_contracts", "upcoming_renewals", "upcoming_termination_deadlines"]
     .map((a) => reviewed(`contract.${a}`, `kontrakttittel/motpart/vilkår/forpliktelser: ${OWNER_TEXT}`)),
   // --- conversation_graph ---
-  reviewed("conversation_graph.list_channel_links", "kanalidentifikator (e-postadresse), tillit og lenker; visningsnavn settes bare av eierhandlinger (sync setter ikke navn)"),
-  reviewed("conversation_graph.read_identity", "identitet med lenker og tillit; visningsnavn settes bare av eierhandlinger"),
+  reviewed("conversation_graph.list_channel_links", `kanalidentifikator, tillit og lenker; ${CHANNEL_ADDRESS_TEXT}; visningsnavn settes bare av eierhandlinger (sync setter ikke navn)`),
+  reviewed("conversation_graph.read_identity", `identitet med lenker og tillit; ${CHANNEL_ADDRESS_TEXT}; visningsnavn settes bare av eierhandlinger`),
   reviewed("conversation_graph.resolve_effective_identity", "identitets-id og oppløsningsstatus"),
   reviewed("conversation_graph.resolve_identity", "identitets-id og oppløsningsstatus"),
   // --- executive (statuslesinger over Jarvis' egen tilstand) ---
-  reviewed("executive.get_ai_mesh_status", "modell-/leverandørstatus og bruk (tall); holdes tilbake for sky når finansvakten er på"),
-  reviewed("executive.get_capability_status", "verktøynavn, konfigurasjonsstatus (kun tilstedeværelse) og helse; finans formes for sky"),
+  // Fiksrunde 2 (F5): `get_capability_status`, `get_connector_status`, `get_infra_status` og `get_self_diagnosis` står IKKE her: de er `untrusted` og står i `external-text-fields.ts` (kuttet leverandørfeil i helsedetaljen, hendelsestitler og produsentfeil, jobbfeil).
+  reviewed("executive.get_ai_mesh_status", "modell-/leverandørstatus og bruk (tall); siste feil er adapterens egen kode (`<leverandør>_<feiltype>`; nettverks- og strømfeil gjengir systemets feilmelding), redigert og kuttet, ikke leverandørens svartekst; holdes tilbake for sky når finansvakten er på"),
   reviewed("executive.get_control_center", `oversikt over senter-id-er og tilstand: ${CENTER}`),
   reviewed("executive.get_control_surface_status", "pause-/nødbryter-/frysestatus; begrunnelser er eierskrevne (formes for sky)"),
   reviewed("executive.get_delegation_board", "autonomi-domener, frosne koblinger og tilbakekalte legitimasjoner: eiereide valg, ikke ekstern tekst"),
@@ -123,9 +147,6 @@ export const REVIEWED_INTERNAL_READS: readonly ReviewedInternalRead[] = [
   reviewed("executive.get_value_report", "verdimålinger (tall)"),
   ...["get_finance_center", "get_memory_center", "get_agent_center", "get_operations_center", "get_value_center", "get_privacy_center", "get_security_center", "get_evolution_center"]
     .map((a) => reviewed(`executive.${a}`, CENTER)),
-  pending("executive.get_connector_status", "executive: tilkoblingenes feildetaljer er ikke lest linje for linje (kan bære leverandørfeiltekst)"),
-  pending("executive.get_infra_status", "executive: hendelsestitler med repo/gren og jobbnavn er ikke lest til bunns (se runbook, hendelsestittel fra drifts-broen)"),
-  pending("executive.get_self_diagnosis", "executive: observasjonenes fritekst kommer fra lesere i apps/api og er ikke lest linje for linje"),
   // --- finance* ---
   ...["get_procurement_item", "get_recurring_commitment", "list_procurement_items", "list_recurring_commitments"]
     .map((a) => reviewed(`finance_spend.${a}`, `beskrivelse/leverandørnavn: ${OWNER_TEXT}`)),
@@ -156,7 +177,7 @@ export const REVIEWED_INTERNAL_READS: readonly ReviewedInternalRead[] = [
   pending("memory.search", "memory: minneuttrekk er proveniens over tid og hører til SECFIX5 (betinget på at aktivt minne er rent); bevisst utenfor denne pakken"),
   // --- operations, product, run_rate ---
   ...["get_runbook", "get_task", "get_vendor", "list_by_vendor", "list_runbooks", "list_task_events", "list_tasks", "list_vendors", "search_tasks"]
-    .map((a) => reviewed(`operations.${a}`, `leverandører, oppgaver og runbooks: ${OWNER_TEXT}`)),
+    .map((a) => reviewed(`operations.${a}`, `leverandører, oppgaver og runbooks: ${OPERATIONS_TEXT}`)),
   ...["get_item", "list_by_company", "list_events", "list_items", "search_items"]
     .map((a) => reviewed(`product.${a}`, `produktelementer og hendelser: ${OWNER_TEXT}`)),
   reviewed("run_rate.get_cost_overview", "kostnad per leverandør/modell/formål (tall og interne kategorinavn)"),

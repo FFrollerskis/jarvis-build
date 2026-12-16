@@ -408,13 +408,19 @@ export function executiveToolDefinitions(transport: ExecutiveTransport, options:
       "get_delegation_board",
       "Les delegation board: hvilke situasjonsdomener Jarvis har delegert autonom handlingsrett for (situations.list_autonomy_policies), frosne connectorer/tilbakekalte credentials (owner_controls.get_control_state) og finans-nødbryteren (finance.get_kill_switch) - K2, ren komposisjon, INGEN egen tabell (D-64)"
     ),
+    // Fiksrunde 2 (F5): `get_capability_status`, `get_self_diagnosis`, `get_infra_status` og `get_connector_status` er `untrusted`: svaret gjengir kuttede leverandørfeil (helsedetaljen), jobbenes siste feilmelding, hendelsestitler og produsentfeil
+    // (felt registrert i `external-text-fields.ts`). Beskrivelsene er uendret (de er pinnet av baseline-fixturen `wph2-main-executive-tools-baseline.json`).
     read(
       "get_capability_status",
-      "Sjekk EKTE, oppdatert selv-bevissthet: hvilke verktøy er faktisk tilgjengelige i DENNE samtalen (chat_accessible_tools, samme kilde chat-verktøykjeden selv bruker), hvilken modell/leverandør som FAKTISK genererer denne turen (serving_model, D-317) og siste kjente helsetilstand per tilkoblet system (connector_health) - bruk DETTE fremfor å gjette på egne evner eller hvilken modell du er (D-209/D-317)"
+      "Sjekk EKTE, oppdatert selv-bevissthet: hvilke verktøy er faktisk tilgjengelige i DENNE samtalen (chat_accessible_tools, samme kilde chat-verktøykjeden selv bruker), hvilken modell/leverandør som FAKTISK genererer denne turen (serving_model, D-317) og siste kjente helsetilstand per tilkoblet system (connector_health) - bruk DETTE fremfor å gjette på egne evner eller hvilken modell du er (D-209/D-317)",
+      {},
+      "untrusted"
     ),
     read(
       "get_self_diagnosis",
-      "Svar på «hva er galt med deg akkurat nå?» fra EKTE, kildebelagte målinger (database, modellleverandører, eier-kontroller, tilkoblinger, jobber, verktøyfeil siste time, prosess, konstitusjon, endringsregister, backup, watchdog, bygg) - hvert funn har kilde og tidspunkt; ukjent vises som UKJENT (aldri som frisk) - pluss en liste over det Jeg vet at jeg ikke kan. Bruk dette i stedet for å gjette."
+      "Svar på «hva er galt med deg akkurat nå?» fra EKTE, kildebelagte målinger (database, modellleverandører, eier-kontroller, tilkoblinger, jobber, verktøyfeil siste time, prosess, konstitusjon, endringsregister, backup, watchdog, bygg) - hvert funn har kilde og tidspunkt; ukjent vises som UKJENT (aldri som frisk) - pluss en liste over det Jeg vet at jeg ikke kan. Bruk dette i stedet for å gjette.",
+      {},
+      "untrusted"
     ),
     read(
       "get_slo_report",
@@ -455,14 +461,19 @@ export function executiveToolDefinitions(transport: ExecutiveTransport, options:
     {
       ...read(
         "get_infra_status",
-        "Svar på «hva er status på driften?»/«er noe nede?»/«har vi åpne hendelser?»/«hvordan går det med skyen?» fra EKTE data: åpne hendelser (fase åpen/anerkjent/avbøtende, alvorlighet, hvor mye som er bekreftet vs. observert vs. påstått, siste endring), de tilkoblede skymålene (Cloudflare, Vercel, Google Cloud, Docker, Langfuse, Infisical, Postgres) med helse og siste journalførte endring, og om hendelsesprodusentene selv kjører. Ingen hemmeligheter eller hendelsestekst. Sier ifra når automatisk oppdagelse er AV (da betyr «ingen hendelser» kun «ingen registrert manuelt»). Ukjent vises som ukjent. Gjengi summary_no. Kun eieren får svar, og kun fra en signert enhetsøkt (nettleser/app) - aldri over tale eller Telegram."
+        "Svar på «hva er status på driften?»/«er noe nede?»/«har vi åpne hendelser?»/«hvordan går det med skyen?» fra EKTE data: åpne hendelser (fase åpen/anerkjent/avbøtende, alvorlighet, hvor mye som er bekreftet vs. observert vs. påstått, siste endring), de tilkoblede skymålene (Cloudflare, Vercel, Google Cloud, Docker, Langfuse, Infisical, Postgres) med helse og siste journalførte endring, og om hendelsesprodusentene selv kjører. Ingen hemmeligheter eller hendelsestekst. Sier ifra når automatisk oppdagelse er AV (da betyr «ingen hendelser» kun «ingen registrert manuelt»). Ukjent vises som ukjent. Gjengi summary_no. Kun eieren får svar, og kun fra en signert enhetsøkt (nettleser/app) - aldri over tale eller Telegram.",
+        {},
+        // Fiksrunde 2 (F5): `untrusted`. Hendelsestitlene er maler, men malene setter inn verdier fra kildene (repo, gren, Sentry-kode), og produsentenes siste feil kan gjengi leverandørens feilkode. Beskrivelsen over er pinnet av baseline-fixturen og er uendret.
+        "untrusted"
       ),
       // Gjennomgang av PR #324 (M3/L4): eier OG signert økt FØR noe leses (samme port som kontrollsentrene) - avslaget er en vanlig `tool.denied`-revisjonsrad. Gjelder alle veier (`/infra/overview`, chat).
       parameterAuthorizer: (_parameters, identity) => transport.authorizeInfraStatus(identity)
     },
     read(
       "get_connector_status",
-      "Les eierens integrasjons-oversikt: hver kjente connector (GitHub/Kalender/Gmail/Drive/Telegram/Vercel/modell-leverandører/finans), er den konfigurert (credential-presence, ALDRI selve verdien) og siste kjente tilkoblingshelse - D-211"
+      "Les eierens integrasjons-oversikt: hver kjente connector (GitHub/Kalender/Gmail/Drive/Telegram/Vercel/modell-leverandører/finans), er den konfigurert (credential-presence, ALDRI selve verdien) og siste kjente tilkoblingshelse - D-211",
+      {},
+      "untrusted" // Fiksrunde 2 (F5): helsedetaljen er den siste leverandørfeilen (kuttet til 60 tegn og redigert); samme data som `get_capability_status` returnerer i `connector_health`
     ),
     control("pause_domain", "Pause ETT situasjonsdomene umiddelbart (gjennomslag til situations.pause_domain)", { domain: z.string(), reason: z.string() }, "resume_domain"),
     control("resume_domain", "Opphev pause for ETT situasjonsdomene (gjennomslag til situations.unpause_domain)", { domain: z.string() }, "pause_domain"),

@@ -30,6 +30,12 @@ nådde modellen uten at turen ble merket ubetrodd). Ingen feature-flagg: endring
 og `list_authorizations`; `googleads.list_campaigns`; `metaads.list_campaigns`; `executive.get_attention_queue` og
 `get_attention_item`; `situations.get_queue`. `memory.search` er IKKE endret her (SECFIX5).
 
+### F5 (fiksrunde 2): status- og diagnoselesinger som i tillegg er `untrusted`
+
+`executive.get_infra_status`, `get_connector_status`, `get_capability_status` og `get_self_diagnosis`. De gjengir kuttede og redigerte leverandørfeil (tilkoblingenes helsedetalj), jobbenes siste feilmelding, produsentenes siste feil og hendelsestitler
+som er maler med verdier fra kilden. Risikoen per felt er lav (feilkoder og validerte tokens, ikke fri tekst), men feltene fylles automatisk utenfra. Helsedetaljen vises av to lesinger (`get_connector_status` og `get_capability_status`), og de merkes derfor likt.
+Feltene står i `external-text-fields.ts`. Etter en slik lesing krever en handling i samme tur et kort med taint-merknad (som etter en kundelesing).
+
 ## 2. Hva eieren merker
 
 1. **Bekreftelseskortet er lengre og konkret.** Det viser mottaker/mål/beløp først og deretter alle øvrige parametere med verdier. Lange verdier er brettet med lengden angitt og en «Vis hele»-knapp.
@@ -58,6 +64,10 @@ og `list_authorizations`; `googleads.list_campaigns`; `metaads.list_campaigns`; 
 ### Fiksrunde 2
 
 - **F4 (e-postadresse, tapt funksjon, ikke svekket sikkerhet):** adressetolkingen avviser fortsatt alt den ikke er sikker på, så disse formene gir INGEN kontaktkobling: en uanført `@` i visningsnavnet; en RFC 5322-kommentar etter adressen (`kari@kunde.test (Kari)`); et uanført komma eller semikolon i visningsnavnet (`Nordmann, Kari <kari@kunde.test>`, feltet regnes som flere adresser); en anført lokaldel (`"kari"@kunde.test`); en adresse uten domene med punktum (uten toppdomene) eller med domene-literal; og ethvert annet kontroll- eller formattegn i headeren. Brettede headere (linjeskift + mellomrom/tab, RFC 5322-avfolding) avfoldes nå før kontrolltegn-sjekken, så en vanlig lang header ikke lenger gir tapt kobling. Om leverandøren faktisk leverer brettede verdier er `NOT VERIFIED`.
+- **F5 (dekningsvakten er per verktøy, ikke per felt):** en lesing som står som gjennomgått (`reviewed`) er det for hele svaret slik det så ut da den ble lest. Legges en kolonne med ekstern tekst til i et svar som allerede er gjennomgått, sier ingen test fra; den som endrer et svar må lese grunnen i `reviewed-internal-reads.ts` på nytt. Restlisten som ikke er gjennomgått er pinnet med NAVN (nå bare `memory.search`, egen pakke SECFIX5). Vakten melder også en rettighet på hvilken som helst flate som mangler definisjon i registeret den kjøres mot.
+- **F5 (`operations.*` er gjennomgått under et vilkår):** synken fra Todoist inn i `operations_tasks` er ikke bygget. Når den bygges, må lesingene flippes til `untrusted` og feltet registreres i samme endring.
+- **F5 (identitetslesingene):** `conversation_graph.read_identity` og `list_channel_links` viser motpartens adresse. Lokaldelen velges av avsenderen og har ingen lengdegrense (e-post har ikke mellomrom). Vurdert som lav risiko, ikke utelukket.
+- **F5 (verktøybeskrivelsen er uendret):** beskrivelsen av `get_infra_status` sier fortsatt «Ingen hemmeligheter eller hendelsestekst». Den er pinnet av baseline-fixturen (`description_sha`), så ordlyden er urørt i denne runden selv om svaret nå er `untrusted`. Å rette ordlyden krever regenerering av fixturen etter dens egen dokumentasjon (`DEFERRED`).
 
 ## 3. Verifisering
 

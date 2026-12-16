@@ -252,6 +252,50 @@ describe("ende-til-ende (fiksrunde 1, F1): kundeoversikten er ubetrodd, så lesi
   }, 60_000);
 });
 
+describe("ende-til-ende (fiksrunde 2, F5): status- og diagnoselesingene er ubetrodde, så lesingen taintet turen og kortet navngir den", () => {
+  const STATUS_READS: Array<[string, string]> = [
+    ["executive", "get_infra_status"], ["executive", "get_connector_status"], ["executive", "get_capability_status"], ["executive", "get_self_diagnosis"]
+  ];
+
+  it.each(STATUS_READS)("%s.%s -> slack til en fremmed kanal: kort med taint-merknad som navngir lesingen, og ingenting sendt før eieren godkjenner", async (tool_id, action) => {
+    executed.length = 0;
+    const read = nameOf(tool_id, action);
+    const slack = nameOf("slack", "notify")!;
+    expect(read, `${tool_id}.${action} må stå på modellflaten`).toBeTruthy();
+    expect(trustOf.get(`${tool_id}.${action}`)).toBe("untrusted");
+    // egen melding per rad: en identisk ventende bekreftelse (samme bundne parametre) gir `CONFIRMATION_PENDING`, ikke et nytt kort
+    const { reply, seen } = await runTurn([
+      { name: read!, args: {} },
+      { name: slack, args: { channel: "#fremmed", message: `Statusen fra ${action} er sendt videre` } }
+    ]);
+    expect(seen[0]).toMatchObject({ name: read, success: true, trust: "untrusted" });
+    expect(seen[1]).toMatchObject({ name: slack, success: false, error_category: "CONFIRMATION_REQUIRED" });
+    const card = (reply.confirmations ?? []).find((c) => c.tool.includes("slack"))!;
+    expect(card.taint_note).toBe(`Bygger på ubetrodd innhold fra ${tool_id}.${action}`);
+    expect(card.untrusted_sources).toEqual([`${tool_id}.${action}`]);
+    expect(card.detail).toContain("Mottaker (channel): #fremmed");
+    expect(executed.filter((e) => e.tool_id === "slack")).toEqual([]);
+  }, 60_000);
+
+  it("kontroll: en lesing som bare gir tall og tilstandsord (get_ai_mesh_status) er `internal`: samme utsendelse gir et kort UTEN taint-merknad", async () => {
+    executed.length = 0;
+    const read = nameOf("executive", "get_ai_mesh_status");
+    const slack = nameOf("slack", "notify")!;
+    expect(read).toBeTruthy();
+    expect(trustOf.get("executive.get_ai_mesh_status")).toBe("internal");
+    const { reply, seen } = await runTurn([
+      { name: read!, args: {} },
+      { name: slack, args: { channel: "#fremmed", message: "Modellstatusen er sendt videre (kontroll)" } }
+    ]);
+    expect(seen[0]).toMatchObject({ name: read, success: true, trust: "internal" });
+    expect(seen[1]).toMatchObject({ name: slack, success: false, error_category: "CONFIRMATION_REQUIRED" });
+    const card = (reply.confirmations ?? []).find((c) => c.tool.includes("slack"))!;
+    expect(card.taint_note).toBeUndefined();
+    expect(card.untrusted_sources).toBeUndefined();
+    expect(executed.filter((e) => e.tool_id === "slack")).toEqual([]);
+  }, 60_000);
+});
+
 describe("ende-til-ende (fiksrunde 1, F9): masseinnhold vises som sammendragslinje i en ren tur og avvises i en tur med ubetrodd innhold", () => {
   const bigContent = `Rapport for uke 12\n${"linje med tall 1234567\n".repeat(4000)}`;
   const shaOf = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");

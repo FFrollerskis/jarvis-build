@@ -11,8 +11,11 @@ import { secfix1ProductionDefinitions } from "./support/secfix1-definitions.ts";
 const defs = secfix1ProductionDefinitions();
 const byKey = new Map(defs.map((d) => [`${d.tool_id}.${d.action}`, d]));
 
-/** RATCHET: antall lesinger som ikke er gjennomgått ennå. Kan bare gå ned (senk tallet når en lesing er gjennomgått); å øke det krever en eksplisitt begrunnelse i PR-en. */
-const PENDING_UNREVIEWED_PINNED = 4;
+/**
+ * RATCHET (fiksrunde 2, F5): de lesingene som ikke er gjennomgått ennå, pinnet MED NAVN (sortert). Et ANTALL alene lot en ugjennomgått lesing byttes mot en annen uten at noe sa fra (én ut, én inn).
+ * Listen kan bare krympe: å fjerne et navn krever at lesingen er gjennomgått (`reviewed`) eller ommerket `untrusted`; å legge til et navn krever en eksplisitt begrunnelse i PR-en.
+ */
+const PENDING_UNREVIEWED_PINNED_NAMES: readonly string[] = ["memory.search"];
 
 describe("F2: dekningskontroll over interne lesinger på modellflatene", () => {
   it("produksjon: ingen intern klasse A-lesing på en flate mangler oppføring (rød før registeret ble fylt)", () => {
@@ -96,9 +99,52 @@ describe("F2: dekningskontroll over interne lesinger på modellflatene", () => {
     }
   });
 
-  it("RATCHET: antall `unreviewed_pending` er pinnet og kan bare gå ned", () => {
-    const pending = unreviewedPendingReads();
-    expect(pending.length, pending.map((p) => p.tool).join(", ")).toBe(PENDING_UNREVIEWED_PINNED);
+  it("RATCHET: de ugjennomgåtte lesingene er pinnet MED NAVN (sortert) og kan bare krympe", () => {
+    const names = unreviewedPendingReads().map((p) => p.tool).sort();
+    expect(names).toEqual([...PENDING_UNREVIEWED_PINNED_NAMES].sort());
+  });
+
+  it("RATCHET: å bytte én ugjennomgått lesing mot en annen (samme antall) feller pinnen - et antall alene ville ikke sett det", () => {
+    const swapped = REVIEWED_INTERNAL_READS.map((r) =>
+      r.tool === "memory.search" ? { ...r, status: "reviewed" as const } : r.tool === "business.read_metrics" ? { ...r, status: "unreviewed_pending" as const } : r
+    );
+    const swappedNames = unreviewedPendingReads(swapped).map((p) => p.tool).sort();
+    expect(swappedNames).toHaveLength(PENDING_UNREVIEWED_PINNED_NAMES.length);
+    expect(swappedNames).not.toEqual([...PENDING_UNREVIEWED_PINNED_NAMES].sort());
+  });
+
+  it("statuslesingene som kan gjengi eksterne feiltekster (driftsstatus, tilkoblingsstatus, kapabilitetsstatus, selvdiagnose) står IKKE som gjennomgått intern lesing - de er `untrusted` og i registeret", () => {
+    const keys = ["executive.get_infra_status", "executive.get_connector_status", "executive.get_capability_status", "executive.get_self_diagnosis"];
+    const listed = new Set(REVIEWED_INTERNAL_READS.map((r) => r.tool));
+    const returnedBy = new Set(EXTERNAL_TEXT_FIELDS.flatMap((f) => f.returned_by));
+    for (const key of keys) {
+      expect(listed.has(key), `${key} skal ikke stå i REVIEWED_INTERNAL_READS`).toBe(false);
+      expect(returnedBy.has(key), `${key} skal stå i EXTERNAL_TEXT_FIELDS`).toBe(true);
+      expect(byKey.get(key)?.output_trust, key).toBe("untrusted");
+    }
+  });
+
+  it("operations-lesingene står som `reviewed` UNDER ET VILKÅR: grunnen navngir når de må flippes til `untrusted` (Todoist-synk inn i operations_tasks) og at feltet da registreres", () => {
+    const rows = REVIEWED_INTERNAL_READS.filter((r) => r.tool.startsWith("operations."));
+    expect(rows.map((r) => r.tool).sort()).toEqual(
+      ["get_runbook", "get_task", "get_vendor", "list_by_vendor", "list_runbooks", "list_task_events", "list_tasks", "list_vendors", "search_tasks"].map((a) => `operations.${a}`)
+    );
+    for (const r of rows) {
+      expect(r.status, r.tool).toBe("reviewed");
+      expect(r.reason, r.tool).toContain("Todoist");
+      expect(r.reason, r.tool).toContain("operations_tasks");
+      expect(r.reason, r.tool).toContain("untrusted");
+      expect(r.reason, r.tool).toContain("external-text-fields.ts");
+    }
+  });
+
+  it("identitetslesingene som viser motpartens adresse har en grunn som sier hva som er vurdert: lokaldelen velges av avsenderen og har ingen lengdegrense", () => {
+    for (const tool of ["conversation_graph.list_channel_links", "conversation_graph.read_identity"]) {
+      const entry = REVIEWED_INTERNAL_READS.find((r) => r.tool === tool);
+      expect(entry?.status, tool).toBe("reviewed");
+      expect(entry?.reason, tool).toContain("lokaldel");
+      expect(entry?.reason, tool).toContain("lengdegrense");
+    }
   });
 
   it("memory.search er bevisst utenfor (egen pakke) og står som `unreviewed_pending` med den grunnen", () => {
@@ -106,5 +152,48 @@ describe("F2: dekningskontroll over interne lesinger på modellflatene", () => {
     expect(entry?.status).toBe("unreviewed_pending");
     expect(entry?.reason).toContain("SECFIX5");
     expect(byKey.get("memory.search")?.output_trust).toBe("internal");
+  });
+});
+
+describe("fiksrunde 2 (F5): en rettighet uten definisjon feller - harnessen kan ikke skjule en lesing (blindsone)", () => {
+  const ghost = { tool_id: "business", action: "finnes_ikke_i_registeret" };
+
+  it("produksjon: hver rettighet på HVER flate (ikke bare chat) har en definisjon i harnessen, og vakten melder ingen `grant_without_definition`", () => {
+    const surfaces = Object.keys(SURFACE_TOOL_GRANTS);
+    expect(surfaces.length).toBeGreaterThanOrEqual(5);
+    for (const [surface, list] of Object.entries(SURFACE_TOOL_GRANTS)) {
+      for (const g of list) expect(byKey.has(`${g.tool_id}.${g.action}`), `${surface}: ${g.tool_id}.${g.action}`).toBe(true);
+    }
+    expect(internalReadCoverageViolations(defs, SURFACE_TOOL_GRANTS).filter((v) => v.problem === "grant_without_definition")).toEqual([]);
+  });
+
+  it("tampered rettigheter: en rettighet for et verktøy uten definisjon gir ÉTT brudd, også når den står på flere flater", () => {
+    const grants = { ...SURFACE_TOOL_GRANTS, voice: [...SURFACE_TOOL_GRANTS.voice, ghost], telegram: [...SURFACE_TOOL_GRANTS.telegram, ghost], coding: [ghost] };
+    expect(internalReadCoverageViolations(defs, grants)).toEqual([{ tool: "business.finnes_ikke_i_registeret", problem: "grant_without_definition" }]);
+  });
+
+  it("også en rettighet på en flate som ikke er chat (bakgrunn, kodeagent) og en skrive-rettighet uten definisjon feller", () => {
+    const writeGhost = { tool_id: "slack", action: "ny_skriving_uten_definisjon" };
+    const onlyBackground = { ...SURFACE_TOOL_GRANTS, background: [...SURFACE_TOOL_GRANTS.background, ghost, writeGhost] };
+    expect(internalReadCoverageViolations(defs, onlyBackground)).toEqual([
+      { tool: "business.finnes_ikke_i_registeret", problem: "grant_without_definition" },
+      { tool: "slack.ny_skriving_uten_definisjon", problem: "grant_without_definition" }
+    ]);
+  });
+
+  it("en harness som mangler en registrert lesing (blindsone) gir brudd: lesingen står på flatene, men har ingen definisjon", () => {
+    const blind = defs.filter((d) => !(d.tool_id === "business" && d.action === "read_metrics"));
+    const problems = internalReadCoverageViolations(blind, SURFACE_TOOL_GRANTS);
+    expect(problems).toContainEqual({ tool: "business.read_metrics", problem: "grant_without_definition" });
+    expect(problems).toContainEqual({ tool: "business.read_metrics", problem: "stale_missing_definition" });
+  });
+
+  it("en rettighet MED definisjon gir ikke dette bruddet (ingen falsk positiv for lesinger, skrivinger eller untrusted lesinger)", () => {
+    const fine = [
+      { tool_id: "business", action: "ny_skriving", capability_class: "B", output_trust: "internal" },
+      { tool_id: "business", action: "ny_untrusted", capability_class: "A", output_trust: "untrusted" }
+    ];
+    const grants = { web_chat: [...SURFACE_TOOL_GRANTS.web_chat, { tool_id: "business", action: "ny_skriving" }, { tool_id: "business", action: "ny_untrusted" }] };
+    expect(internalReadCoverageViolations([...defs, ...fine], grants).filter((v) => v.problem === "grant_without_definition")).toEqual([]);
   });
 });

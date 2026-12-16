@@ -104,5 +104,26 @@ export const EXTERNAL_TEXT_FIELDS: readonly ExternalTextField[] = [
     field: "googleads.campaign_name / metaads.campaign_name",
     origin: "kampanjenavn hentet direkte fra annonseplattformen (ren leverandør-speiling)",
     returned_by: ["googleads.list_campaigns", "metaads.list_campaigns"]
+  },
+  // --- fiksrunde 2 (F5): status- og diagnoselesinger som viser feiltekster og titler produsert av systemer utenfor Jarvis. Risikoen per felt er LAV (kuttede, redigerte feilkoder og validerte tokens, ikke fri tekst), men feltene fylles automatisk utenfra ---
+  {
+    field: "incidents.title",
+    origin: "hendelsestittel bygget av produsentens mal (`modules/incidents/src/producers/*`); malen setter inn verdier fra kilden: repo og gren (feilet utrulling; grenen er avgrenset til konfigurerte grener), Sentry-prosjekt og -kode (validert slug, høyst 40 tegn) og tilkoblings-, jobb-, tjenestemåls- og sjekknavn (Jarvis-eide). Manuelle titler er eierens egne",
+    returned_by: ["executive.get_infra_status"]
+  },
+  {
+    field: "incident_producer_runs.last_error",
+    origin: "produsentens siste feil: `<feilnavn>:<melding>` fra unntaket, redigert og kuttet til 200 tegn (`producers/runner.ts`); meldingen kan gjengi leverandørens feilkode eller en token fra kilden",
+    returned_by: ["executive.get_infra_status"]
+  },
+  {
+    field: "scheduler_state.last_error",
+    origin: "jobbens siste feilmelding (unntakstekst, lagret redigert og kuttet; vist med høyst 120 tegn i `scheduler-health.ts`); kan gjengi leverandørens feilkode eller en token fra kilden jobben leste",
+    returned_by: ["executive.get_self_diagnosis"]
+  },
+  {
+    field: "tool_gateway.health.detail",
+    origin: "siste leverandørfeil per verktøy, redigert og kuttet til 60 tegn, i gatewayens helsekart i minnet (ingen tabell; `ToolGateway.setHealth`); kan gjengi leverandørens feilkode eller en token fra kilden (filtype, id)",
+    returned_by: ["executive.get_connector_status", "executive.get_capability_status"]
   }
 ];

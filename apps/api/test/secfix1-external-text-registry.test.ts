@@ -95,10 +95,29 @@ describe("L8: registeret over ekstern fritekst - ingen `internal` lesing returne
     expect(externalTextViolations(asWrite)).toContainEqual({ field: "support_tickets.subject", tool: "support.list_tickets", problem: "not_a_read" });
   });
 
-  it("kontroll: kontrollsenter-lesingene som gir tall er fortsatt `internal` (ingen bred ommerking), og kun de to attention-lesingene i executive er `untrusted`", () => {
+  it("fiksrunde 2 (F5): status- og diagnoselesingene som kan gjengi eksterne feiltekster er `untrusted`, og feltene de returnerer er registrert", () => {
+    const returnedBy = (field: string): readonly string[] => EXTERNAL_TEXT_FIELDS.find((f) => f.field === field)?.returned_by ?? [];
+    // driftsstatusen gjengir hendelsestitler (maler som setter inn eksterne navn) og produsentenes siste feilmelding
+    expect(returnedBy("incidents.title")).toEqual(["executive.get_infra_status"]);
+    expect(returnedBy("incident_producer_runs.last_error")).toEqual(["executive.get_infra_status"]);
+    // selvdiagnosen gjengir jobbenes siste feilmelding (`scheduled_jobs`-observasjonen)
+    expect(returnedBy("scheduler_state.last_error")).toEqual(["executive.get_self_diagnosis"]);
+    // tilkoblingenes helsedetalj (kuttet leverandørfeil) vises av BEGGE lesingene: samme data, samme tillit
+    expect([...returnedBy("tool_gateway.health.detail")].sort()).toEqual(["executive.get_capability_status", "executive.get_connector_status"]);
+    for (const key of ["executive.get_infra_status", "executive.get_connector_status", "executive.get_capability_status", "executive.get_self_diagnosis"]) {
+      expect(byKey.get(key)?.capability_class, key).toBe("A");
+      expect(byKey.get(key)?.output_trust, key).toBe("untrusted");
+    }
+    // kontroll: lesingene som gir tall og tilstandsord er uendret `internal` (ingen bred ommerking av executive)
+    for (const key of ["executive.get_ai_mesh_status", "executive.get_slo_report", "executive.get_value_report", "executive.get_evolution_report", "executive.get_control_surface_status", "executive.get_delegation_board", "executive.get_pause_state"]) {
+      expect(byKey.get(key)?.output_trust, key).toBe("internal");
+    }
+  });
+
+  it("kontroll: kontrollsenter-lesingene som gir tall er fortsatt `internal` (ingen bred ommerking), og kun attention-lesingene og de fire status-/diagnoselesingene (F5) i executive er `untrusted`", () => {
     const executiveReads = defs.filter((d) => d.tool_id === "executive" && d.capability_class === "A");
     const untrusted = executiveReads.filter((d) => d.output_trust === "untrusted").map((d) => d.action).sort();
-    expect(untrusted).toEqual(["get_attention_item", "get_attention_queue"]);
+    expect(untrusted).toEqual(["get_attention_item", "get_attention_queue", "get_capability_status", "get_connector_status", "get_infra_status", "get_self_diagnosis"]);
     expect(byKey.get("executive.get_control_center")?.output_trust).toBe("internal");
     const situationUntrusted = defs.filter((d) => d.tool_id === "situations" && d.output_trust === "untrusted").map((d) => d.action);
     expect(situationUntrusted).toEqual(["get_queue"]);
