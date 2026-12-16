@@ -283,3 +283,8 @@ da2faa50d5c9bff33113ddb466f79e55ff2a6a22:modules/core/test/support/mc13a-fixture
 #  - modules/tool-gateway/test/wpmc4b-prompt-content.test.ts (commit 88f27097, linje 34): en konstant kalt «SECRET_NOTE» med en ren norsk testtekst («personlig notat som aldri skal vises») som beviser at prompt-innholdet aldri gjengir et fritt notat.
 # Konstanten er omdopt i senere commit (kun den siste tilstanden er ren), men gitleaks skanner hele historikken og den opprinnelige commiten er en del av grenens publiserte historikk (aldri force push).
 88f270979691be833d1ce7e30e2b58afd2f9be06:modules/tool-gateway/test/wpmc4b-prompt-content.test.ts:generic-api-key:34
+
+# WP-MC6a: en VERIFISERT falsk positiv i en testfikstur (regelen generic-api-key). Verifisert manuelt: ingen nokkel, token eller passord her.
+#  - apps/api/test/wpmc6a-evolution-connection-status.test.ts (commit 2f7f0ff8, linje 117): en konstant kalt «SECRETISH» med en syntetisk markørtekst («hemmelig-melding-…») som beviser at en kildefeil aldri gjengir meldingsteksten i tilkoblingsstatusen.
+# Markøren bygges ved kjøring i senere commit (704176e6; kun den siste tilstanden har ingen bokstav), men gitleaks skanner hele historikken og den opprinnelige commiten er en del av grenens publiserte historikk (aldri force push).
+2f7f0ff8091cb233172a99f87bd883dec639e5fa:apps/api/test/wpmc6a-evolution-connection-status.test.ts:generic-api-key:117

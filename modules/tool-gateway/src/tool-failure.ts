@@ -154,6 +154,9 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
         message: `Tobias har fryst ${svc} i eierkontrollene. Si det, og at han kan oppheve frysingen i dashbordet om han vil. Ikke prøv igjen.`,
         retry: "never", fix_location: "owner_controls"
       };
+    // WP-MC6a (K4): org-scopet frys/revoke mot tilkoblingsregisteret. ÉN klientsikker kode: modellen får veiledning om hva eieren kan gjøre, ikke årsaken bak (status, delegasjon og verifisering ser like ut utenfra).
+    case "connection_unavailable":
+      return { message: `Tilkoblingen til ${svc} er ikke tilgjengelig for denne organisasjonen akkurat nå. Si det kort til eieren; ikke prøv igjen.`, retry: "never", fix_location: "owner_message" };
     case "rate_limited":
       return { message: `${svc} har nådd kallgrensen for dette minuttet. Svar med det du har og si at det kan prøves igjen om litt.`, retry: "later" };
     case "invalid_parameters":
