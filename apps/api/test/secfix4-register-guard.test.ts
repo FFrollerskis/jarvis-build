@@ -275,8 +275,8 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
   // Boolean-påstander (ikke toMatch på hele filen): en rød test skal ikke skrive ut kildekode.
   const has = (src: string, re: RegExp): boolean => re.test(src);
 
-  it("main.ts gir ApiDeps en emergencyBrake med den DELTE durable bryteren (samme killSwitch som gatewayen)", () => {
-    expect(has(code("apps/api/src/main.ts"), /emergencyBrake\s*:\s*\{\s*killSwitch\s*[,}]/), "main.ts: emergencyBrake: { killSwitch, ... } i ApiDeps (selve instansen, ikke en stand-in)").toBe(true);
+  it("main.ts gir ApiDeps en emergencyBrake med den DELTE durable bryteren (samme killSwitch som gatewayen) OG runtime-poolen (uten poolen skrives ingen revisjonsrad for et avvist kall)", () => {
+    expect(has(code("apps/api/src/main.ts"), /emergencyBrake\s*:\s*\{\s*killSwitch\s*,\s*pool\s*[,}]/), "main.ts: emergencyBrake: { killSwitch, pool } i ApiDeps (selve instansen, ikke en stand-in)").toBe(true);
   });
 
   it("main.ts gir kommunikasjonskjøretiden den DELTE bryteren (uten den har svar-sveipet ingen bremse å lese og hopper alltid over)", () => {
@@ -292,7 +292,11 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     const jobs = REGISTER.jobs.filter((j) => j.class === "effect" && j.file === "apps/api/src/main.ts").map((j) => j.job);
     expect(jobs.length).toBe(10);
     // Første argument er NØYAKTIG den delte bryteren (ikke `undefined` eller en lokal stand-in som ville gjort omslutningen til en null-operasjon eller en alltid-hopp)
-    for (const job of jobs) expect(has(main, new RegExp(`underBrake\\(\\s*killSwitch\\s*,\\s*"${job}"`)), `main.ts: underBrake(killSwitch, "${job}", ...)`).toBe(true);
+    for (const job of jobs.filter((j) => j !== "executive-drain")) expect(has(main, new RegExp(`underBrake\\(\\s*killSwitch\\s*,\\s*"${job}"`)), `main.ts: underBrake(killSwitch, "${job}", ...)`).toBe(true);
+    // F8: executive-drain-tikket er trukket ut i `executiveDrainTick` (kill-switch-brake.ts), DET ENE stedet underBrake kalles for den jobben (demperen og feilhåndteringen er testet direkte); main.ts må gi tikket den DELTE bryteren og bruke det som intervallfunksjon.
+    expect(jobs, "executive-drain er en effekt-jobb i main.ts").toContain("executive-drain");
+    expect(has(main, /setInterval\(\s*executiveDrainTick\(\s*killSwitch\s*,/), "main.ts: setInterval(executiveDrainTick(killSwitch, ...), 2_000)").toBe(true);
+    expect(has(code("apps/api/src/kill-switch-brake.ts"), /underBrake\(\s*brake\s*,\s*EXECUTIVE_DRAIN_JOB\s*,\s*drain\s*,\s*\{\s*logEveryMs\s*:\s*EXECUTIVE_DRAIN_LOG_EVERY_MS\s*\}\s*\)\s*\.catch\(\s*onError\s*\)/), "kill-switch-brake.ts: executiveDrainTick pakker drain i underBrake med demperen og fanger feil").toBe(true);
     expect(has(code("apps/api/src/comms-wiring.ts"), /underBrake\(\s*input\.killSwitch\s*,\s*"comms-reply-sweep"/), "comms-wiring.ts: underBrake(input.killSwitch, comms-reply-sweep)").toBe(true);
   });
 

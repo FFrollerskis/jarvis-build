@@ -185,7 +185,7 @@ import { claudeBudgetBriefSource } from "./claude-budget-surfaces.ts";
 import { createOwnerControlsService } from "./provider-pause.ts";
 import { createPersonalWiring } from "./personal-wiring.ts";
 import { createApiServer, makeReadiness, type ApiDeps } from "./server.ts";
-import { skippedUnlessRan, underBrake } from "./kill-switch-brake.ts";
+import { executiveDrainTick, skippedUnlessRan, underBrake } from "./kill-switch-brake.ts";
 
 const port = envPort("JARVIS_API_PORT", 3010);
 
@@ -1794,9 +1794,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // "executive"-oppgavekø (ConversationEngine sin `tasks.create()`-vei) UTEN
   // noe varsel - samme leksjon som D-180 allerede fastslo for
   // `Watchdog.tick()`, aldri anvendt på DENNE identiske mekanismen.
-  // WP-SECFIX4: med nødbremsen på hopper draineren over (køen står, `sweep_skipped_kill_switch` logges høyst hvert 15. minutt) og tar igjen når bremsen slippes.
+  // WP-SECFIX4: med nødbremsen på hopper denne prosessens drener over (`sweep_skipped_kill_switch` logges høyst hvert 15. minutt) og tar igjen når bremsen slippes; worker-containeren er IKKE bremset (`SECFIX4b`). Tikket bor i kill-switch-brake.ts (`executiveDrainTick`).
   if (apiDrainsExecutive) setInterval(
-    () => void underBrake(killSwitch, "executive-drain", () => worker.drain(), { logEveryMs: 900_000 }).catch((err) => console.error(JSON.stringify({ msg: "drain_error", error: (err as Error).message }))),
+    executiveDrainTick(killSwitch, () => worker.drain(), (err) => console.error(JSON.stringify({ msg: "drain_error", error: (err as Error).message }))),
     2_000
   ).unref();
 

@@ -304,3 +304,17 @@ export const SKIPPED_BY_BRAKE = Object.freeze({ skipped: "kill_switch" as const 
 export function skippedUnlessRan(ran: boolean): typeof SKIPPED_BY_BRAKE | undefined {
   return ran ? undefined : SKIPPED_BY_BRAKE;
 }
+
+/** api-prosessens egen executive-drain (`setInterval` i `main.ts`, hvert 2. sekund): jobbnavnet i registeret og demperen for hopp-loggen (høyst én linje per 15 minutter i stedet for én hvert 2. sekund). */
+export const EXECUTIVE_DRAIN_JOB = "executive-drain";
+export const EXECUTIVE_DRAIN_LOG_EVERY_MS = 900_000;
+
+/**
+ * Tikket (`setInterval`-funksjonen) for api-prosessens executive-drain: `underBrake` rundt `drain` med den demte hopp-loggen. En feil fra `drain` (eller fra selve bremsen) gis til `onError` i stedet for å bli en uhåndtert avvisning som kan
+ * velte prosessen. Trukket ut av `main.ts` slik at demperen og feilhåndteringen kan testes direkte med falsk klokke. Gjelder KUN api-prosessen: worker-containeren har sin egen drenering (utenfor omfang, `SECFIX4b`).
+ */
+export function executiveDrainTick(brake: BrakeReader | undefined, drain: () => Promise<unknown>, onError: (err: unknown) => void): () => void {
+  return () => {
+    void underBrake(brake, EXECUTIVE_DRAIN_JOB, drain, { logEveryMs: EXECUTIVE_DRAIN_LOG_EVERY_MS }).catch(onError);
+  };
+}

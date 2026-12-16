@@ -3,7 +3,7 @@ import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  ROUTE_CLASSES, SKIPPED_BY_BRAKE, brakeExpandingAction, brakeRegister, classNeedsBrake, decideBrake, parseBrakeRegister, readBrakeState, registerBrakeRoute, routeBrake, skippedUnlessRan, underBrake, withBrakeMarker,
+  EXECUTIVE_DRAIN_JOB, EXECUTIVE_DRAIN_LOG_EVERY_MS, ROUTE_CLASSES, SKIPPED_BY_BRAKE, brakeExpandingAction, brakeRegister, classNeedsBrake, decideBrake, executiveDrainTick, parseBrakeRegister, readBrakeState, registerBrakeRoute, routeBrake, skippedUnlessRan, underBrake, withBrakeMarker,
   type BrakeReader, type BrakeState, type RouteClass
 } from "../src/kill-switch-brake.ts";
 
@@ -265,6 +265,22 @@ describe("SECFIX4 routeBrake: per forespørsel, aldri en prosess-cache", () => {
     const res = fakeRes(null);
     registerBrakeRoute(res, "POST", "/vision/capture/request");
     expect((await routeBrake({ killSwitch: reader("on") }, res))?.body.request_id).toBe("unknown");
+  });
+
+  it("F8: avslaget logger NØYAKTIG én linje effect_route_refused_kill_switch (rute, årsak, request_id) fra den EKTE routeBrake; en gjennomslipp, en markør og en stopp-rute logger ingenting (runbook §6 forventer linjen)", async () => {
+    const refusedLogs = (): Array<Record<string, unknown>> => logSpy.mock.calls
+      .map((c: unknown[]) => { try { return JSON.parse(String(c[0])) as Record<string, unknown>; } catch { return {}; } })
+      .filter((l: Record<string, unknown>) => l["msg"] === "effect_route_refused_kill_switch");
+    await attempt("POST", "/vision/capture/request", { killSwitch: reader("on") }, IDENTITY);
+    expect(refusedLogs()).toEqual([{ msg: "effect_route_refused_kill_switch", route: "POST /vision/capture/request", reason: "kill_switch_active", request_id: "req-1" }]);
+    await attempt("POST", "/vision/capture/request", { killSwitch: reader("throws") }, IDENTITY);
+    expect(refusedLogs()).toHaveLength(2);
+    expect(refusedLogs()[1]).toEqual({ msg: "effect_route_refused_kill_switch", route: "POST /vision/capture/request", reason: "kill_switch_unreadable", request_id: "req-1" });
+    await attempt("POST", "/vision/capture/request", { killSwitch: reader("off") });
+    await attempt("POST", "/vision/cameras/register", { killSwitch: reader("on") }, IDENTITY, asOwner);
+    await attempt("POST", "/vision/cameras/remove", { killSwitch: reader("on") });
+    expect(refusedLogs(), "ingen logglinje uten avslag").toHaveLength(2);
+    expect(JSON.stringify(refusedLogs()), "loggen bærer ingen identitet").not.toMatch(/p-1|t-1|s-1|d-1/);
   });
 
   it("nektelsen revideres (tool.denied, DENY, reason, action = metode + sti) i aktørens tenant når pool og identitet finnes; en revisjonsfeil endrer ALDRI avgjørelsen", async () => {
@@ -560,5 +576,103 @@ describe("SECFIX4 underBrake: planlagte kjøringer", () => {
     await call(); // nøyaktig ett vindu etter siste logglinje: logges
     expect(lines()).toBe(3);
     expect(ran).toBe(1);
+  });
+});
+
+describe("SECFIX4 F8: executive-drain-tikket (api-prosessens egen drenering): demperen og feilhåndteringen testes direkte, med falsk klokke", () => {
+  let logSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined); });
+  afterEach(() => { logSpy.mockRestore(); vi.useRealTimers(); });
+  const skipLines = (): Array<Record<string, unknown>> => logSpy.mock.calls
+    .map((c: unknown[]) => { try { return JSON.parse(String(c[0])) as Record<string, unknown>; } catch { return {}; } })
+    .filter((l: Record<string, unknown>) => l["msg"] === "sweep_skipped_kill_switch" && l["job"] === EXECUTIVE_DRAIN_JOB);
+  /** `setInterval`-tikket er fire-and-forget: la hele løftekjeden (bremselesing, `run`, `catch`) bli ferdig. */
+  const flush = async (): Promise<void> => { for (let i = 0; i < 100; i += 1) await Promise.resolve(); };
+
+  it("navn og vindu: jobben heter som i registeret (effect), og hopp-loggen demmes til høyst én linje per 15 minutter", () => {
+    expect(EXECUTIVE_DRAIN_JOB).toBe("executive-drain");
+    expect(brakeRegister().jobs.get(EXECUTIVE_DRAIN_JOB)).toBe("effect");
+    expect(EXECUTIVE_DRAIN_LOG_EVERY_MS).toBe(900_000);
+  });
+
+  it("med bremsen PÅ gir 450 tikk à 2 sekunder (15 minutter) ÉN logglinje og ingen drenering; neste tikk etter vinduet logger igjen (ingen linje hvert 2. sekund)", async () => {
+    vi.useFakeTimers();
+    const T0 = Date.parse("2026-01-01T00:00:00Z");
+    vi.setSystemTime(T0);
+    let active = false;
+    let drained = 0;
+    const errors: unknown[] = [];
+    const tick = executiveDrainTick({ isActiveDurable: async () => active }, async () => { drained += 1; }, (err) => errors.push(err));
+    tick(); // AV: dreneringen kjører (og nullstiller demperen fra en tidligere test)
+    await flush();
+    expect(drained).toBe(1);
+    expect(skipLines()).toEqual([]);
+
+    active = true;
+    for (let i = 1; i <= 450; i += 1) {
+      vi.setSystemTime(T0 + i * 2_000);
+      tick();
+      await flush();
+    }
+    expect(drained, "bremsen PÅ: ingen drenering").toBe(1);
+    expect(skipLines(), "450 tikk innenfor ett vindu gir ÉN linje").toEqual([{ msg: "sweep_skipped_kill_switch", job: "executive-drain", reason: "kill_switch_active" }]);
+
+    vi.setSystemTime(T0 + 2_000 + EXECUTIVE_DRAIN_LOG_EVERY_MS - 1);
+    tick();
+    await flush();
+    expect(skipLines(), "ett millisekund før vinduet er over: fortsatt dempet").toHaveLength(1);
+    vi.setSystemTime(T0 + 2_000 + EXECUTIVE_DRAIN_LOG_EVERY_MS);
+    tick();
+    await flush();
+    expect(skipLines(), "nøyaktig ett vindu etter første linje: ny linje").toHaveLength(2);
+    expect(errors).toEqual([]);
+  });
+
+  it("bremsen AV: hvert tikk dreneres; en ulesbar bryter hopper over (fail closed) uten feil; en NY pause rett etter en drenering logges umiddelbart (demperen nullstilles)", async () => {
+    vi.useFakeTimers();
+    const T0 = Date.parse("2026-02-01T00:00:00Z");
+    vi.setSystemTime(T0);
+    let mode: "off" | "on" | "throws" = "off";
+    let drained = 0;
+    const errors: unknown[] = [];
+    const killSwitch: BrakeReader = { isActiveDurable: async () => { if (mode === "throws") throw new Error("pg down"); return mode === "on"; } };
+    const tick = executiveDrainTick(killSwitch, async () => { drained += 1; }, (err) => errors.push(err));
+    for (let i = 0; i < 3; i += 1) { vi.setSystemTime(T0 + i * 2_000); tick(); await flush(); }
+    expect(drained).toBe(3);
+    mode = "throws";
+    vi.setSystemTime(T0 + 6_000);
+    tick();
+    await flush();
+    expect(drained).toBe(3);
+    expect(skipLines().map((l) => l["reason"])).toEqual(["kill_switch_unreadable"]);
+    mode = "off";
+    vi.setSystemTime(T0 + 8_000);
+    tick();
+    await flush();
+    expect(drained).toBe(4);
+    mode = "on";
+    vi.setSystemTime(T0 + 10_000);
+    tick();
+    await flush();
+    expect(skipLines().map((l) => l["reason"]), "ny pause innenfor 15 minutter fra forrige linje: logges likevel").toEqual(["kill_switch_unreadable", "kill_switch_active"]);
+    expect(errors).toEqual([]);
+  });
+
+  it("en feil fra dreneringen gis til feilbehandleren og blir ALDRI en uhåndtert avvisning (et intervall må ikke velte prosessen); tikket kaster ikke og returnerer ingenting", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const errors: unknown[] = [];
+      const boom = new Error("drain feilet");
+      const tick = executiveDrainTick({ isActiveDurable: async () => false }, async () => { throw boom; }, (err) => errors.push(err));
+      expect(tick()).toBeUndefined();
+      await new Promise<void>((done) => setImmediate(done));
+      await new Promise<void>((done) => setImmediate(done));
+      expect(errors, "feilen nådde feilbehandleren").toEqual([boom]);
+      expect(unhandled, "ingen uhåndtert avvisning").toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 });

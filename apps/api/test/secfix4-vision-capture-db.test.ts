@@ -16,7 +16,7 @@ import { createApiServer, type ApiDeps } from "../src/server.ts";
 /**
  * WP-SECFIX4 (R-HIGH): nødbremsen på rutenivå for `/vision/capture/*` mot en EKTE Postgres (app-rolle, RLS) og en EKTE, durabel `KillSwitch` (leser `owner_control_state` ved hver forespørsel, akkurat som
  * PolicyGateway). Bremsen slås på/av ved å skrive/slette raden som admin (= en annen prosess/eierruten), aldri via en prosess-lokal speiling. Rød-først: mot koden FØR fiksen svarer
- * `/vision/capture/request` 200 og skriver en rad mens bremsen er PÅ; etter fiksen avvises ruten (503 `effect_blocked`) FØR noe skrives eller køes, og enhetens hentepunkt/opplasting er frosset.
+ * `/vision/capture/request` 200 og skriver en rad mens bremsen er PÅ; etter fiksen avvises ruten (503 `effect_blocked`) FØR noe skrives eller køes, og enhetens hentepunkt/opplasting er stengt.
  */
 let db: VisionDb;
 let T: Awaited<ReturnType<typeof seedTenant>>;
@@ -200,7 +200,7 @@ describe("SECFIX4 B: bremsen PÅ - effekt-rutene avvises FØR noe skrives eller 
     expect(((await db.admin.query(`SELECT state FROM vision_capture_requests WHERE request_id = $1`, [request.request_id])).rows[0] as { state: string }).state).toBe("pending");
   });
 
-  it("køen er frosset, ikke tapt: etter at bremsen slås AV leveres det samme oppdraget, og opplastingen går gjennom (ny forespørsel virker også)", async () => {
+  it("oppdraget er holdt tilbake, ikke tapt: etter at bremsen slås AV leveres det samme oppdraget, og opplastingen går gjennom (ny forespørsel virker også)", async () => {
     const requested = await call("/vision/capture/request", "owner-signed", { camera_id: mainCamera, idempotency_key: "sfx4-release-0001", ttl_seconds: 300 });
     const request = requested.body["data"] as { request_id: string };
     await setBrake(true);

@@ -56,18 +56,29 @@ const GRANTS: Record<string, Record<string, string>> = {
   "member-phone": { person_id: "p-member", tenant_id: "t-1", channel: "mobile", auth_strength: "signed", session_id: "s-4", memory_space: "home", device_id: "dev-member" }
 };
 
-function depsWith(brake: "wired" | "absent", auditPoolThrows = false, withOwnerGate = true): ApiDeps {
+interface DepsOptions {
+  /** Revisjonslagringen er nede (pool.connect kaster). */
+  auditPoolThrows?: boolean;
+  /** Uten eier-port i ApiDeps (feilkobling). */
+  withoutOwnerGate?: boolean;
+  /** En registrerende falsk pool for revisjonsskrivingen (F8): uten den har bremsen ingen pool. */
+  auditPool?: unknown;
+  /** Overstyrer de lokale rategrensene (F8: tom enhetsgrense). */
+  rateLimits?: Record<string, number>;
+}
+
+function depsWith(brake: "wired" | "absent", opts: DepsOptions = {}): ApiDeps {
   const reader = { isActiveDurable: async (): Promise<boolean> => { state.reads += 1; if (state.mode === "throws") throw new Error("durable_store_down"); return state.mode === "on"; } };
+  const pool = opts.auditPoolThrows === true ? { connect: async () => { throw new Error("audit_store_down"); } } : opts.auditPool;
   return {
     grants: { verify: async (token: string) => (GRANTS[token] !== undefined ? { ok: true, grant: GRANTS[token] } : { ok: false, reason: "grant_invalid" }) },
     identity: { resolveIdentity: async (i: Record<string, string>) => ({ ok: true, identity: { ...i, memory_space_id: i["memory_space"] } }) },
     owner: { tenant_id: "t-1", person_id: "p-owner" },
-    ...(withOwnerGate ? { ownerGate: (identity: { person_id: string; tenant_id: string }) => identity.person_id === "p-owner" && identity.tenant_id === "t-1" } : {}),
+    ...(opts.withoutOwnerGate !== true ? { ownerGate: (identity: { person_id: string; tenant_id: string }) => identity.person_id === "p-owner" && identity.tenant_id === "t-1" } : {}),
+    ...(opts.rateLimits !== undefined ? { rateLimits: opts.rateLimits } : {}),
     enableDevRoutes: true,
     worker: { drain: async () => { counters.drain += 1; return 3; } },
-    ...(brake === "wired"
-      ? { emergencyBrake: { killSwitch: reader, ...(auditPoolThrows ? { pool: { connect: async () => { throw new Error("audit_store_down"); } } } : {}) } }
-      : {}),
+    ...(brake === "wired" ? { emergencyBrake: { killSwitch: reader, ...(pool !== undefined ? { pool } : {}) } } : {}),
     vision: {
       cameras: {
         listCameras: async () => { counters.listCameras += 1; return []; },
@@ -107,28 +118,40 @@ async function listen(deps: ApiDeps): Promise<string> {
   closers.push(() => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
+/** F8: en registrerende falsk pool: hver spørring revisjonsskrivingen gjør havner her (ingen database; samme form som i brake-unit-testen). */
+const auditQueries: Array<{ sql: string; params: unknown[] | undefined }> = [];
+const recordingAuditPool = {
+  connect: async () => ({ query: async (sql: string, params?: unknown[]) => { auditQueries.push({ sql, params }); return { rows: [], rowCount: 0 }; }, release: () => undefined })
+};
+
 let wired = "";
 let wiredBrokenAudit = "";
 let absent = "";
 let noGate = "";
+let emptyDeviceLimit = "";
+let withAuditPool = "";
 
 beforeAll(async () => {
   wired = await listen(depsWith("wired"));
-  wiredBrokenAudit = await listen(depsWith("wired", true));
+  wiredBrokenAudit = await listen(depsWith("wired", { auditPoolThrows: true }));
   absent = await listen(depsWith("absent"));
-  noGate = await listen(depsWith("wired", false, false));
+  noGate = await listen(depsWith("wired", { withoutOwnerGate: true }));
+  emptyDeviceLimit = await listen(depsWith("wired", { rateLimits: { perDevicePerMinute: 0 } }));
+  withAuditPool = await listen(depsWith("wired", { auditPool: recordingAuditPool }));
 });
 afterAll(async () => { for (const c of closers) await c(); });
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- testens svar-JSON er bevisst løst typet
 type Json = any;
-async function hit(base: string, routeKey: string, probe: Probe, mode: Mode, bodyOver: Record<string, unknown> = {}): Promise<{ status: number; body: Json }> {
+/** `query` (f.eks. `?x=1`) legges rett etter stien: rutingen og bremsen skal bruke den normaliserte stien. */
+async function hit(base: string, routeKey: string, probe: Probe, mode: Mode, bodyOver: Record<string, unknown> = {}, query = ""): Promise<{ status: number; body: Json }> {
   state.mode = mode;
   resetCounters();
   const path = routeKey.replace(/^POST /, "");
-  const res = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...(probe.token !== null ? { grant_token: probe.token } : {}), ...probe.body, ...bodyOver }) });
+  const res = await fetch(`${base}${path}${query}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...(probe.token !== null ? { grant_token: probe.token } : {}), ...probe.body, ...bodyOver }) });
   return { status: res.status, body: (await res.json().catch(() => ({}))) as Json };
 }
+const settle = (ms = 60): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
 describe("SECFIX4: registeret og probene er i takt", () => {
   it("hver rute i klassen effect har en probe (og omvendt) - en ny effekt-rute uten probe feller testen", () => {
@@ -274,5 +297,78 @@ describe("SECFIX4 F7: kill_switch-markøren er kun for eieren (samme eier-port s
       expect(((await normal.json()) as Json).error, token).toBe("owner_required");
       expect(counters.requestCapture, token).toBe(0);
     }
+  });
+});
+
+describe("SECFIX4 F8: forespørselsstien, rekkefølgen og revisjonen (testhullene overlevende mutanter pekte på)", () => {
+  const post = async (base: string, path: string, body: Record<string, unknown>): Promise<{ status: number; body: Json }> => {
+    const res = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_token: "owner", ...body }) });
+    return { status: res.status, body: (await res.json().catch(() => ({}))) as Json };
+  };
+
+  it("hver effekt-rute, også med spørrestreng, avvises med ÉTT svar (503 effect_blocked uten bivirkning) og uten route_unhandled_error (ingen dobbel skriving etter avslaget)", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      for (const routeKey of Object.keys(PROBES)) {
+        const probe = PROBES[routeKey] as Probe;
+        for (const query of ["", "?x=1", "?x=1&y=2"]) {
+          const res = await hit(wired, routeKey, probe, "on", {}, query);
+          expect(res.status, `${routeKey}${query}`).toBe(503);
+          expect(res.body, `${routeKey}${query}`).toMatchObject({ error: "effect_blocked", reason: "kill_switch_active" });
+          expect(Object.keys(res.body).sort(), `${routeKey}${query}`).toEqual(["error", "reason", "request_id"]);
+          expect(probe.effect(), `${routeKey}${query}: ingen bivirkning`).toBe(0);
+        }
+      }
+      await settle();
+      const doubleWrites = errSpy.mock.calls.filter((c: unknown[]) => String(c[0]).includes("route_unhandled_error"));
+      expect(doubleWrites, "et avslag skal ikke etterfølges av en ny skriving til samme svar").toEqual([]);
+    } finally { errSpy.mockRestore(); }
+  });
+
+  it("en spørrestreng gjør aldri en stopp-, konfig- eller lese-rute til en avvist rute (utestengingsrisiko): bremsen PÅ eller ulesbar gir 200, kun konfig-ruten leser bremsen og bærer markøren", async () => {
+    for (const mode of ["on", "throws"] as const) {
+      state.mode = mode;
+      state.reads = 0;
+      const config = await post(wired, "/vision/cameras/update?x=1", { camera_id: "cam-1", cooldown_seconds: 60 });
+      expect(config, `${mode} config`).toEqual({ status: 200, body: { ok: true, data: { camera_id: "cam-1", cooldown_seconds: 60 }, kill_switch: mode === "on" ? "active" : "unreadable" } });
+      const removed = await post(wired, "/vision/cameras/remove?x=1&y=2", { camera_id: "cam-1", confirm: true, confirm_camera_id: "cam-1" });
+      expect(removed, `${mode} stop`).toEqual({ status: 200, body: { ok: true, data: { removed: true, camera_id: "cam-1" } } });
+      const listed = await post(wired, "/vision/cameras/list?x=1", {});
+      expect(listed.status, `${mode} read`).toBe(200);
+      expect(Object.keys(listed.body), `${mode} read`).not.toContain("kill_switch");
+      expect(state.reads, `${mode}: kun konfig-ruten leste bremsen`).toBe(1);
+    }
+  });
+
+  it("rekkefølgen er pinnet: den lokale enhetsgrensen kommer FØR bremsen - en tom enhetsgrense gir 429 rate_limited (ikke 503), og bremsen blir ikke engang lest", async () => {
+    state.mode = "on";
+    state.reads = 0;
+    resetCounters();
+    const effect = await post(emptyDeviceLimit, "/vision/capture/request", { camera_id: "cam-1", idempotency_key: "k-secfix4-f8-01", ttl_seconds: 120 });
+    const config = await post(emptyDeviceLimit, "/vision/cameras/update", { camera_id: "cam-1", cooldown_seconds: 60 });
+    expect(effect.status, JSON.stringify(effect.body)).toBe(429);
+    expect(effect.body).toMatchObject({ error: "rate_limited" });
+    expect(config.status, JSON.stringify(config.body)).toBe(429);
+    expect(Object.keys(config.body), "heller ikke et 429-svar bærer bremsemarkøren").not.toContain("kill_switch");
+    expect(state.reads, "bremsen leses først ETTER at enhetsgrensen har sluppet forespørselen gjennom").toBe(0);
+    expect(counters.requestCapture + counters.updateCamera).toBe(0);
+  });
+
+  it("emergencyBrake MED pool skriver en DENY-revisjonsrad (tool.denied, api_route, handling = metode + sti, i aktørens tenant); UTEN pool ingen revisjon og ingen feil - avslaget er det samme", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      auditQueries.length = 0;
+      const probe = PROBES["POST /vision/capture/request"] as Probe;
+      const withPool = await hit(withAuditPool, "POST /vision/capture/request", probe, "on");
+      expect(withPool.status).toBe(503);
+      const audit = auditQueries.find((q) => /INSERT INTO audit_events/.test(q.sql));
+      expect(audit, "revisjonsraden skrives når bremsen har en pool").toBeDefined();
+      expect(audit?.params).toEqual(expect.arrayContaining(["t-1", "p-owner", "tool.denied", "DENY", "kill_switch_active", "api_route", "POST /vision/capture/request"]));
+      expect(auditQueries.some((q) => /set_config\('jarvis\.tenant_id'/.test(q.sql) && (q.params ?? [])[0] === "t-1"), "i aktørens egen tenant").toBe(true);
+      const withoutPool = await hit(wired, "POST /vision/capture/request", probe, "on");
+      expect(withoutPool.status).toBe(503);
+      expect(withoutPool.body).toEqual({ error: "effect_blocked", reason: "kill_switch_active", request_id: expect.any(String) });
+      expect(errSpy, "uten pool er det ingen revisjon å feile").not.toHaveBeenCalled();
+    } finally { errSpy.mockRestore(); }
   });
 });
