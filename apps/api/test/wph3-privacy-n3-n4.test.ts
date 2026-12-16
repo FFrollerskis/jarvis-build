@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import { ControlCenterRegistry, type ControlCenterReport } from "@jarvis/executive";
-import { DPIA_MAX_DOCS_PER_ROW, DPIA_MAX_ROWS, DocReader, createPrivacyCenter, parseProcessingInventory } from "../src/control-center/privacy.ts";
+import { DOC_MAX_CONCURRENT, DPIA_MAX_DOCS_PER_ROW, DPIA_MAX_ROWS, DocReader, createPrivacyCenter, parseProcessingInventory } from "../src/control-center/privacy.ts";
 
 /**
  * WP-H3 (WPH2 N3 + N4): Personvern-senteret og dokumentleseren.
@@ -96,6 +96,8 @@ describe("N4: tak på rader og stier, og en global grense for samtidige lesinger
     const many = Array.from({ length: 40 }, (_, n) => `\`docs/x/${n % 12}.md\``).join(" ");
     const parsed = parseProcessingInventory([...HEAD, `| Lokasjon | e | k | ${many} | UTKAST |`, `| Biometri | e | k | \`docs/y.md\` | GODKJENT |`, ...TAIL].join("\n"));
     expect(parsed.dpia[0]?.docs.length).toBeLessThanOrEqual(DPIA_MAX_DOCS_PER_ROW);
+    expect(DPIA_MAX_DOCS_PER_ROW).toBe(10); // tallet runbooken oppgir; raden har 12 unike stier og kappes til 10
+    expect(parsed.dpia[0]?.docs).toHaveLength(10);
     expect(new Set(parsed.dpia[0]?.docs).size).toBe(parsed.dpia[0]?.docs.length);
     expect(parsed.dpia_total).toBe(2);
     expect(parsed.dpia_truncated).toBe(false);
@@ -125,6 +127,16 @@ describe("N4: tak på rader og stier, og en global grense for samtidige lesinger
     const results = await Promise.all(paths.map((p) => reader.exists("/rot", p)));
     expect(results).toEqual(paths.map(() => true));
     expect(peak).toBe(2);
+  });
+
+  it("uten et eksplisitt valg er den globale grensen DOC_MAX_CONCURRENT (3): aldri flere samtidige filsystemoperasjoner enn det", async () => {
+    let active = 0;
+    let peak = 0;
+    const reader = new DocReader({ existsOnce: async () => { active += 1; peak = Math.max(peak, active); await new Promise((r) => setTimeout(r, 15)); active -= 1; return true; } });
+    const paths = Array.from({ length: 12 }, (_, n) => `docs/q/${n}.md`);
+    expect(await Promise.all(paths.map((p) => reader.exists("/rot", p)))).toEqual(paths.map(() => true));
+    expect(DOC_MAX_CONCURRENT).toBe(3);
+    expect(peak).toBe(3);
   });
 
   it("global grense mot en hengt mount: når alle plassene holdes av hengte operasjoner, gir en NY fil `null` etter fristen uten å røre filsystemet (ingen ny fastsittende tråd)", async () => {

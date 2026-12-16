@@ -13,6 +13,7 @@ import {
 import { SERVICE_ENV } from "../../../infra/local/service-env.mjs";
 import { CONTROL_CENTER_FLAGS, CONTROL_FEATURE_FLAGS } from "../src/control-center/shared.ts";
 import { MEMORY_DATA_WINDOW_DAYS } from "../src/control-center/memory.ts";
+import { DOC_MAX_CONCURRENT, DPIA_MAX_DOCS_PER_ROW, DPIA_MAX_ROWS } from "../src/control-center/privacy.ts";
 import { AVAILABILITY_FAIL_PERCENT, AVAILABILITY_WARN_PERCENT, DISK_FREE_FAIL_PERCENT, DISK_FREE_WARN_PERCENT } from "../src/control-center/workers.ts";
 import { MEMORY_DATA_AUDIT_TYPES, MEMORY_DATA_PATH, MEMORY_DATA_SCOPE_KINDS, MEMORY_DATA_TOOL_ID } from "../src/memory-data.ts";
 import { DISK_PROBE_EVERY_MS, DISK_PROBE_TIMEOUT_MS, WORKER_REGISTRY_ENV, WORKER_REGISTRY_FLAG } from "../src/worker-registry-wiring.ts";
@@ -265,6 +266,15 @@ describe("B: dokumentet følger koden", () => {
     expect(para).toContain("`person_scope_memory_gaps`");
     expect(doc).toContain("dekker ikke ni minnetabeller");
     expect(entry?.scopes).toEqual(["person"]);
+  });
+
+  it("N4-takene (DPIA-rader, dokumenter per rad, samtidige lesinger) og N6-avkortingen er kodens tall", () => {
+    expect([DPIA_MAX_ROWS, DPIA_MAX_DOCS_PER_ROW, DOC_MAX_CONCURRENT]).toEqual([50, 10, 3]);
+    expect(doc).toContain(`høyst ${DPIA_MAX_ROWS} rader og ${DPIA_MAX_DOCS_PER_ROW} dokumenter per rad, høyst ${DOC_MAX_CONCURRENT} samtidige lesinger`);
+    expect(doc).toContain("`dpia:truncated`");
+    expect(doc).toContain("`[avkortet: N elementer til]`");
+    expect(read("apps/api/src/autonomy-audit.ts")).toContain("[avkortet: ${value.length - MAX_ENTRIES} elementer til]");
+    expect(read("apps/api/src/autonomy-audit.ts")).toContain("const MAX_ENTRIES = 50;");
   });
 
   it("worker-registerets tall i runbooken er kodens (intervall, bøtte, frister, tilgjengelighet, disk, tellere, roller)", () => {

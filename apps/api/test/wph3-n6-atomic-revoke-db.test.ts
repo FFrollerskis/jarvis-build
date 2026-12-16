@@ -103,6 +103,14 @@ describe("a) atomisk: `autonomy_binding.revoked` skrives i samme transaksjon som
     expect(await policyDomains()).toContain("rollback:*");
   });
 
+  it("fail-closed: en konfigurert revisjonskrok uten betrodd identitet gir `autonomy_clear_audit_identity_missing`, og bindingene står (ingen sletting uten revisjon)", async () => {
+    const engine = engineWith({ autonomyClearAudit: autonomyClearAuditInTx });
+    await bind(engine, "uten-identitet");
+    await expect(engine.clearAutonomyPolicyScopes(TENANT, "personal", "uten-identitet", OWNER)).rejects.toThrow("autonomy_clear_audit_identity_missing");
+    expect(await policyDomains()).toContain("uten-identitet:*");
+    expect((await auditRows()).some((x) => x.type === "autonomy_binding.revoked" && JSON.stringify(x.payload).includes("uten-identitet"))).toBe(false);
+  });
+
   it("en tilbakekalling som ikke fjerner noe skriver ingen `revoked`-rad (forsøket står i `revoke_requested`)", async () => {
     const engine = engineWith({ autonomyClearAudit: autonomyClearAuditInTx });
     const g = wire(engine, createAutonomyAudit(db.appPool));

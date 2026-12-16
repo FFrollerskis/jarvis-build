@@ -153,7 +153,7 @@ describe("katalogen over det som beholdes", () => {
     expect(byId.get("deletion_ledger")?.reason_no).toMatch(/kvittering/);
     // person-omfanget er smalere enn minneområde-omfanget, og planen sier det med navn på tabellene (aldri stille utelatt)
     const gaps = byId.get("person_scope_memory_gaps");
-    expect(gaps?.tables).toEqual(expect.arrayContaining(["memory_episodes", "memory_vectors"]));
+    expect([...(gaps?.tables ?? [])].sort()).toEqual(["commitments", "deadlines", "decisions", "entities", "memory_episodes", "memory_profiles", "memory_vectors", "relations", "summaries"]);
     expect(gaps?.reason_no).toMatch(/IKKE/);
     expect(gaps?.reason_no).toMatch(/minneområde- eller tenant-omfanget/);
   });

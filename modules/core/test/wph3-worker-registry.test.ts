@@ -156,6 +156,13 @@ describe("tilgjengelighet i prosent (hjerteslag-bøtter)", () => {
     expect(r).toMatchObject({ ok_buckets: 2, total_buckets: 2, percent: 100 });
   });
 
+  it("den løpende (ufullstendige) og en framtidig bøtte dekker aldri et hull i en fullført bøtte: 1 av 2 = 50,0, ikke 100", () => {
+    const withCurrent = computeAvailability({ role: "api", bucketStartsMs: [cur, cur - 2 * B], firstBucketMs: cur - 2 * B, nowMs: T0 });
+    expect(withCurrent).toMatchObject({ ok_buckets: 1, total_buckets: 2, percent: 50 });
+    const withFuture = computeAvailability({ role: "api", bucketStartsMs: [cur + B, cur - 2 * B], firstBucketMs: cur - 2 * B, nowMs: T0 });
+    expect(withFuture).toMatchObject({ ok_buckets: 1, total_buckets: 2, percent: 50 });
+  });
+
   it("prosenten avrundes til én desimal (1 av 3 = 33,3)", () => {
     const r = computeAvailability({ role: "api", bucketStartsMs: [cur - 3 * B], firstBucketMs: cur - 3 * B, nowMs: T0 });
     expect(r.percent).toBe(33.3);

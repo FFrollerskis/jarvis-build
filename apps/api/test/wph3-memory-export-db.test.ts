@@ -267,6 +267,28 @@ describe("hemmeligheter og innholdsvern", () => {
     expect(await exporter().export(idOf(B), { type: "tenant" }).then((x) => x.totals.redacted_values)).toBeGreaterThanOrEqual(2);
   });
 
+  it("sesjons-merkelappen kommer fra en RÅ kildereferanse og går også gjennom hemmelighetsskanneren (skann først, kutt etterpå)", async () => {
+    const src = "src-mx-tagsecret";
+    const item = "mi-mx-tagsecret";
+    await db.adminPool.query("INSERT INTO memory_sources (source_id, tenant_id, kind, ref, trust_level) VALUES ($1, $2, 'conversation', $3, 'trusted')", [src, A.tenant, `sess-${A.secrets.token}`]);
+    await db.adminPool.query(
+      `INSERT INTO memory_items (memory_item_id, tenant_id, space, owner_person_id, type, subject, content, source_id, observed_at, valid_from, trust_level, sensitivity, keywords)
+       VALUES ($1, $2, 'personal', $3, 'semantic', 'Merkelapp', 'Ufarlig tekst', $4, now(), now(), 'trusted', 'normal', '{}')`, [item, A.tenant, A.owner, src]
+    );
+    try {
+      const e = await exporter().export(idOf(A), { type: "tenant" });
+      const row = (e.sections["memory_items"]?.rows ?? []).find((r) => r["memory_item_id"] === item) as { tags: { session_id: string | null } } | undefined;
+      expect(row, "raden med den hemmelighetslignende kildereferansen").toBeDefined();
+      expect(row?.tags.session_id).toContain("sess-");
+      expect(row?.tags.session_id).not.toContain(A.secrets.token);
+      expect(row?.tags.session_id).toContain("[REDACTED");
+      expect(JSON.stringify(e)).not.toContain(A.secrets.token);
+    } finally {
+      await db.adminPool.query("DELETE FROM memory_items WHERE memory_item_id = $1", [item]);
+      await db.adminPool.query("DELETE FROM memory_sources WHERE source_id = $1", [src]);
+    }
+  });
+
   it("hvert tekstfelt kuttes til taket med en synlig markør (aldri stille), og antallet kuttede felt telles", async () => {
     const e = await exporter().export(idOf(A), { type: "tenant" });
     const long = (e.sections["memory_items"]?.rows ?? []).find((r) => r["memory_item_id"] === A.ids.items.long) as { content: string };
