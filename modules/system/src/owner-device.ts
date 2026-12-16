@@ -1,5 +1,6 @@
-import { sign } from "node:crypto";
+import { sign, type KeyObject } from "node:crypto";
 import { generateDeviceKey, mintGrant, type TestDeviceKey } from "../../../apps/api/test/support/grant-client.ts";
+import type { SecretSink } from "./log-scanner.ts";
 import type { SystemDb, TenantSeed } from "./system-db.ts";
 
 export interface HttpResult {
@@ -55,25 +56,39 @@ export function parseSse(text: string): SseEvent[] {
  * En ekte eier-enhet: eget Ed25519-nøkkelpar, innrullert via den ekte veien (CLI-billett + `/devices/register`), og `/session/authorize`
  * med signert utfordring (grant-klienten fra apps/api/test/support). Ingen identitetsfelt sendes noen gang i en kontrollrute: kun grant.
  */
+/** Base64-kroppen til en privatnøkkel (PEM uten overskrifter og linjeskift): den delen som ville stått i en logg hvis nøkkelen lekket. */
+function pemBody(key: KeyObject): string {
+  return key.export({ type: "pkcs8", format: "pem" }).toString().split("\n").filter((line) => line !== "" && !line.startsWith("-----")).join("");
+}
+
 export class OwnerDevice {
   readonly baseUrl: string;
   readonly tenant: TenantSeed;
   readonly deviceId: string;
   readonly key: TestDeviceKey;
+  readonly #secrets: SecretSink | undefined;
   #grant: string | undefined;
+  #grantCount = 0;
 
-  private constructor(baseUrl: string, tenant: TenantSeed, deviceId: string, key: TestDeviceKey) {
+  private constructor(baseUrl: string, tenant: TenantSeed, deviceId: string, key: TestDeviceKey, secrets?: SecretSink) {
     this.baseUrl = baseUrl;
     this.tenant = tenant;
     this.deviceId = deviceId;
     this.key = key;
+    this.#secrets = secrets;
   }
 
-  /** Billett fra den ekte CLI-en, registrering mot den kjørende api-prosessen. */
+  /** En grant er en bærer-hemmelighet: den skal aldri stå i en prosesslogg, så hver utstedte grant meldes som kanari (kun verdien i minnet). */
+  #noteGrant(grant: unknown): void {
+    if (typeof grant === "string") this.#secrets?.addCanary(`grant:${this.deviceId}:${(this.#grantCount += 1)}`, grant);
+  }
+
+  /** Billett fra den ekte CLI-en, registrering mot den kjørende api-prosessen. Enhetsnøkkelen og grantene meldes som kanarier (billetten gjør databasen selv). */
   static async enroll(input: { baseUrl: string; db: SystemDb; tenant: TenantSeed; deviceId: string }): Promise<OwnerDevice> {
     const key = generateDeviceKey();
+    input.db.secrets.addCanary(`device_key:${input.deviceId}`, pemBody(key.privateKey));
     const ticket = await input.db.issueEnrollmentTicket({ tenantId: input.tenant.tenantId, personId: input.tenant.personId, deviceId: input.deviceId, kind: "api_client" });
-    const device = new OwnerDevice(input.baseUrl, input.tenant, input.deviceId, key);
+    const device = new OwnerDevice(input.baseUrl, input.tenant, input.deviceId, key, input.db.secrets);
     const res = await device.post("/devices/register", {
       tenant_id: input.tenant.tenantId,
       person_id: input.tenant.personId,
@@ -91,7 +106,7 @@ export class OwnerDevice {
 
   /** Samme enhets-id og tenant som en innrullert enhet, men med en annen privatnøkkel: en etterligner som ikke kan signere utfordringen. */
   static impostorOf(real: OwnerDevice): OwnerDevice {
-    return new OwnerDevice(real.baseUrl, real.tenant, real.deviceId, generateDeviceKey());
+    return new OwnerDevice(real.baseUrl, real.tenant, real.deviceId, generateDeviceKey(), real.#secrets);
   }
 
   get grantToken(): string | undefined {
@@ -102,6 +117,7 @@ export class OwnerDevice {
   async authorize(): Promise<string> {
     // `memory_space` er rommets art («personal»), ikke rad-id-en: tenantens personlige rom slås opp server-side fra tenant + art.
     this.#grant = await mintGrant(this.baseUrl, { device_id: this.deviceId, person_id: this.tenant.personId, tenant_id: this.tenant.tenantId, memory_space: "personal", channel: "api" }, this.key);
+    this.#noteGrant(this.#grant);
     return this.#grant;
   }
 
@@ -112,6 +128,7 @@ export class OwnerDevice {
   async tryAuthorizeAs(other: TenantSeed): Promise<{ ok: true; grant: string } | { ok: false; status: number; text: string }> {
     try {
       const grant = await mintGrant(this.baseUrl, { device_id: this.deviceId, person_id: other.personId, tenant_id: other.tenantId, memory_space: "personal", channel: "api" }, this.key);
+      this.#noteGrant(grant);
       return { ok: true, grant };
     } catch (error) {
       const match = /^mintGrant_(?:challenge_)?failed:(\d+):([\s\S]*)$/.exec((error as Error).message);
@@ -138,6 +155,7 @@ export class OwnerDevice {
       device_proof: { challenge, signature }
     };
     const first = await this.post("/session/authorize", request);
+    this.#noteGrant(((first.body as { grant?: { grant_token?: unknown } } | undefined)?.grant ?? {}).grant_token);
     const second = await this.post("/session/authorize", request);
     return { first, second };
   }

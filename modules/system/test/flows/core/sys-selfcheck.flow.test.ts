@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect } from "vitest";
-import { System, defineSelfCheck, type ApiHandle, type ManagedProcess, type TenantSeed } from "../../../src/index.ts";
+import { OwnerDevice, System, cmdlineOf, defineSelfCheck, readProc, until, type ApiHandle, type ManagedProcess, type TenantSeed } from "../../../src/index.ts";
+import { NODE_FLAGS } from "../../../src/paths.ts";
 
 /**
  * Harnessens selvkontroll: sluttkontrollen (`startupFailures`, `assertClean`, `scanLogs`) og kryss-tenant-rapporten (`isolationReport`) er limet alle
@@ -47,9 +49,42 @@ describe(`${flow.id} sluttkontrollen og isolasjonsrapporten feiler på ekte posi
     expect(report.violations).toEqual([]);
     expect(report.checked.length).toBeGreaterThanOrEqual(100);
     for (const table of ["memory_spaces", "person_tenants", "tenants"]) expect(report.populated, `${table} har rader for begge tenantene`).toContain(table);
+    // `proven` er de tabellene der begge tenantene ser egne rader (kontrollen er ikke tom); `blind` er resten av de kontrollerte (tomme eller usynlige for proben).
+    // De er disjunkte, gir til sammen `checked`, og ingen bevist tabell er tom.
+    for (const table of ["memory_spaces", "person_tenants", "tenants"]) expect(report.proven, `${table} er bevist i begge retninger`).toContain(table);
+    expect(report.proven.filter((table) => report.blind.includes(table))).toEqual([]);
+    expect([...report.proven, ...report.blind].sort()).toEqual([...report.checked].sort());
+    expect(report.proven.filter((table) => !report.populated.includes(table))).toEqual([]);
+    // `populated` er ikke «alt»: de fleste tabellene er tomme i en uberørt kjøring, og det er nettopp det `blind` sier ærlig.
+    expect(report.populated.length).toBeLessThan(report.checked.length);
+    // Med én tenant finnes det ingenting å lekke mellom: ingenting er bevist.
+    const single = await system.rows.isolationReport([owner.tenantId]);
+    expect(single.proven).toEqual([]);
+    expect(single.blind).toEqual(single.checked);
     expect(await system.scanLogs()).toEqual([]);
     expect(await system.startupFailures()).toEqual([]);
     await system.assertClean();
+  });
+
+  flow.negative("hemmelighetene harnessen selv lager (databasepassord, billett, enhetsnøkkel, grant) er kanarier: en annen logg feller dem, CLI-ens egen (billetten) gjør det ikke, og de ekte loggene er rene", async () => {
+    // FØR noen av stegene under forgifter loggene med vilje (et av dem registrerer en kanari som ER i api-loggen).
+    const canaryRules = (source: string, text: string): string[] => system.scanner.scanText(source, text).map((finding) => finding.rule).filter((rule) => rule.startsWith("canary:"));
+    expect(system.scanner.canaryNames()).toContain("db_runtime_password");
+    expect(canaryRules("/x/logs/api.log", `lekket ${system.db.runtimePassword}`)).toEqual(["canary:db_runtime_password"]);
+
+    const ticket = await system.db.issueEnrollmentTicket({ tenantId: owner.tenantId, personId: owner.personId, deviceId: "dev-selfcheck-ticket", kind: "api_client" });
+    expect(canaryRules("/x/logs/api.log", `lekket ${ticket}`)).toEqual(["canary:enrollment_ticket:dev-selfcheck-ticket"]);
+    expect(canaryRules("/x/logs/enroll-ticket-99.log", `vist for eieren ${ticket}`), "CLI-en som viser billetten er det eneste unntaket").toEqual([]);
+
+    const device = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant: owner, deviceId: "dev-selfcheck" });
+    const keyBody = device.key.privateKey.export({ type: "pkcs8", format: "pem" }).toString().split("\n").filter((line) => line !== "" && !line.startsWith("-----")).join("");
+    expect(keyBody.length).toBeGreaterThan(40);
+    expect(canaryRules("/x/logs/worker.log", `lekket ${keyBody}`)).toEqual(["canary:device_key:dev-selfcheck"]);
+    const grant = await device.authorize();
+    expect(canaryRules("/x/logs/api.log", `lekket ${grant}`)).toEqual(["canary:grant:dev-selfcheck:1"]);
+
+    // De ekte loggene (api, worker og CLI-ene som viste billettene) har ingen av dem.
+    expect(await system.scanLogs()).toEqual([]);
   });
 
   flow.negative("startupFailures finner feillinjer i en EKTE prosesslogg, uansett kanal og navn, og en tillatelse virker kun etter regel", async () => {
@@ -111,8 +146,71 @@ describe(`${flow.id} sluttkontrollen og isolasjonsrapporten feiler på ekte posi
       expect(broken.violations.some((violation) => violation.startsWith(`memory_spaces: sett som ${owner.tenantId} kom`) && violation.endsWith(`fra ${tenantB.tenantId}`))).toBe(true);
       expect(broken.violations.some((violation) => violation.startsWith(`memory_spaces: sett som ${tenantB.tenantId} kom`) && violation.endsWith(`fra ${owner.tenantId}`))).toBe(true);
       expect(broken.violations.every((violation) => violation.startsWith("memory_spaces:")), "kun den brutte tabellen er et brudd").toBe(true);
+      // En tabell med brudd er aldri bevist (blind), selv om begge tenantene har rader der; den ellers like fulle tabellen `tenants` er det fortsatt.
+      expect(broken.proven).not.toContain("memory_spaces");
+      expect(broken.blind).toContain("memory_spaces");
+      expect(broken.proven).toContain("tenants");
+      // Positiv kontroll for «blind»: eieren har meldt inn en enhet og en billett i et tidligere steg, tenant B har ingen. Tabellene har rader (kontrollen er
+      // ikke tom), men kun for den ene tenanten, så isolasjonen er ikke bevist i begge retninger.
+      for (const table of ["devices", "device_enrollment_tickets"]) {
+        expect(broken.populated, `${table} har rader (eierens enhet og billett)`).toContain(table);
+        expect(broken.proven, `${table} har rader for kun én tenant`).not.toContain(table);
+        expect(broken.blind).toContain(table);
+      }
     } finally {
       await system.db.adminPool.query("DROP POLICY zz_selfcheck_open ON memory_spaces");
+    }
+  });
+
+  flow.negative("hard avslutning: SIGTERM mot en testløper midt i en kjøring (ekte Postgres + api) etterlater ingen api-gruppe, ingen Postgres, ingen datamappe og ingen tmp-mappe", async () => {
+    interface Ready {
+      readonly tmp: string;
+      readonly pgDir: string;
+      readonly postmaster: number;
+      readonly api: number;
+    }
+    const alive = (pid: number): boolean => {
+      const entry = readProc(pid);
+      return entry !== undefined && entry.state !== "Z";
+    };
+    const driver = spawn(process.execPath, [...NODE_FLAGS, join(SUPPORT, "system-driver.ts")], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    driver.stdout?.on("data", (d: Buffer) => (out += d.toString("utf8")));
+    driver.stderr?.on("data", (d: Buffer) => (err += d.toString("utf8")));
+    const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done) => driver.once("exit", (code, signal) => done({ code, signal })));
+    let ready: Ready | undefined;
+    try {
+      // initdb og migreringen skriver også til stdout: klarmeldingen er den ene linjen som er JSON med `ready`.
+      const readyLine = (): Ready | undefined => {
+        const line = out.split("\n").find((candidate) => candidate.startsWith('{"ready":true'));
+        return line === undefined ? undefined : (JSON.parse(line) as Ready);
+      };
+      ready = await until("system_driver_ready", readyLine, 240_000, 200).catch((error: Error) => {
+        throw new Error(`${error.message}\n${err.slice(-1500)}`);
+      });
+      expect(existsSync(ready.tmp), "tmp finnes mens kjøringen pågår").toBe(true);
+      expect(existsSync(ready.pgDir), "datamappen finnes mens kjøringen pågår").toBe(true);
+      expect(alive(ready.api) && alive(ready.postmaster), "api og postmaster lever mens kjøringen pågår").toBe(true);
+      expect(cmdlineOf(ready.postmaster)?.includes(ready.pgDir), "postmasteren kjører mot nettopp denne datamappen").toBe(true);
+      driver.kill("SIGTERM");
+      expect(await exit, `driveren avsluttet ikke selv: ${err.slice(-500)}`).toEqual({ code: 143, signal: null });
+      const target = ready;
+      await until("everything_gone", () => (!alive(target.api) && !alive(target.postmaster) && !existsSync(target.pgDir) && !existsSync(target.tmp) ? true : undefined), 30_000, 100);
+    } finally {
+      driver.kill("SIGKILL");
+      if (ready !== undefined) {
+        // Rydding kun hvis testen feilet over: nummeret må fortsatt være våre prosesser (api-inngangen eller postgres mot denne datamappen).
+        for (const pid of [ready.api, ready.postmaster]) {
+          const args = cmdlineOf(pid);
+          if (args === undefined || !args.some((arg) => arg === ready?.pgDir || arg.endsWith("main.ts"))) continue;
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // allerede borte
+          }
+        }
+      }
     }
   });
 });

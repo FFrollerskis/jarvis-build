@@ -53,21 +53,43 @@ function allowed(line: string, rules: readonly StderrAllow[]): boolean {
   return rules.some((rule) => rule.msg === parsed["msg"] && Object.entries(rule.match ?? {}).every(([key, value]) => parsed[key] === value));
 }
 
-export class LogScanner {
-  readonly #canaries = new Map<string, string>();
+export interface CanaryOptions {
+  /**
+   * Kilder (loggfilstier) kanarien ikke letes i: den ene prosessen som LEGITIMT skriver verdien (CLI-en som viser en engangsbillett for eieren).
+   * Alle andre logger er fortsatt dekket.
+   */
+  readonly except?: (source: string) => boolean;
+}
 
-  /** Registrerer en test-hemmelighet (komponert i kjøretid): står den noensinne i en logg, er det et funn. Verdien lagres kun i minnet. */
-  addCanary(name: string, value: string): this {
-    if (value.length >= 8) this.#canaries.set(name, value);
+/** Det en hemmelighets-eier trenger for å melde fra om en test-hemmelighet: `LogScanner` er standardimplementasjonen. */
+export interface SecretSink {
+  addCanary(name: string, value: string, options?: CanaryOptions): unknown;
+}
+
+export class LogScanner implements SecretSink {
+  readonly #canaries = new Map<string, { readonly value: string; readonly except: ((source: string) => boolean) | undefined }>();
+
+  /**
+   * Registrerer en test-hemmelighet (komponert i kjøretid): står den noensinne i en logg, er det et funn. Verdien lagres kun i minnet. Den som lager en
+   * hemmelighet (databasepassord, innrulleringsbillett, enhetsnøkkel, grant) melder den selv fra her, i samme øyeblikk den lages.
+   */
+  addCanary(name: string, value: string, options: CanaryOptions = {}): this {
+    if (value.length >= 8) this.#canaries.set(name, { value, except: options.except });
     return this;
+  }
+
+  /** Navnene (aldri verdiene) på de registrerte kanariene: vaktene og flytene beviser at de riktige hemmelighetene er dekket. */
+  canaryNames(): string[] {
+    return [...this.#canaries.keys()];
   }
 
   scanText(source: string, text: string): LogFinding[] {
     const findings: LogFinding[] = [];
     const { counts } = evidence.redact(text);
     for (const [rule, count] of Object.entries(counts)) findings.push({ source, rule, count });
-    for (const [name, value] of this.#canaries) {
-      if (text.includes(value)) findings.push({ source, rule: `canary:${name}`, count: text.split(value).length - 1 });
+    for (const [name, canary] of this.#canaries) {
+      if (canary.except?.(source) === true) continue;
+      if (text.includes(canary.value)) findings.push({ source, rule: `canary:${name}`, count: text.split(canary.value).length - 1 });
     }
     return findings;
   }

@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { API_SRC_DIR, NODE_FLAGS, PRELOAD_PATH } from "./paths.ts";
 import { assertEnvAllowed, type ServiceName } from "./profile.ts";
+import { ownedGroupAlive, registerGroup, signalOwnedGroup, type GroupRef } from "./proc-table.ts";
 import { sleep, until } from "./util.ts";
 import type { FakeWorld } from "./world/fake-world.ts";
 import type { EgressEvent } from "./world/vendor.ts";
@@ -14,6 +15,19 @@ const HANDSHAKE_TIMEOUT_MS = 20_000;
 const STOP_TERM_WAIT_MS = 8_000;
 const STOP_KILL_WAIT_MS = 5_000;
 const MEMORY_LOG_CAP = 4 * 1024 * 1024;
+
+/**
+ * Hvordan harnessen leser og signalerer en prosessgruppe den har startet. Standarden (`REAL_GROUP_OPS`) sjekker pid-eierskap mot kjernen, så et
+ * gjenbrukt pid-nummer aldri signaleres. Kun vaktene sender en annen (en gruppe som later som den ikke dør, for å bevise at `stop()` melder det).
+ */
+export interface GroupOps {
+  /** true så lenge gruppen VI startet lever. */
+  alive(ref: GroupRef): boolean;
+  /** Signalerer gruppen kun hvis den fortsatt er vår; true når signalet ble sendt. */
+  signal(ref: GroupRef, signal: NodeJS.Signals): boolean;
+}
+
+export const REAL_GROUP_OPS: GroupOps = { alive: ownedGroupAlive, signal: signalOwnedGroup };
 
 /**
  * Hooks preloaden MÅ melde i håndtrykket (`SYS_PRELOAD_ACTIVE.hooks`). Mangler én, avbrytes oppstarten: en delvis installert preload (en node-
@@ -48,6 +62,10 @@ export interface ProcessSpec {
    * hele tatt, og det er det flytene (api, worker, CLI-er) alltid får: de ekte inngangene kan aldri startes med en tillatelse.
    */
   readonly spawnAllow?: readonly string[];
+  /** Kun vaktene: erstatter pid-eierskapssjekken (se `GroupOps`). */
+  readonly groupOps?: GroupOps;
+  /** Kun vaktene: kortere frister i `stop()` (SIGTERM-venting, SIGKILL-venting) så en gruppe som ikke dør kan prøves uten å vente 13 s. */
+  readonly stopWaitsMs?: { readonly term: number; readonly kill: number };
 }
 
 export interface ExitInfo {
@@ -78,7 +96,9 @@ export class ManagedProcess {
   #stderrStream: WriteStream | undefined;
   #exit: ExitInfo | undefined;
   #exitPromise: Promise<ExitInfo> | undefined;
-  #pids: number[] = [];
+  /** En prosessgruppe per generasjon, registrert (pid + starttid) i samme øyeblikk prosessen ble startet: eierskapet til et pid-nummer bevises mot kjernen. */
+  readonly #groups: GroupRef[] = [];
+  readonly #ops: GroupOps;
   #active = false;
   #handshakeError: string | undefined;
   #waiters: Waiter[] = [];
@@ -91,6 +111,7 @@ export class ManagedProcess {
     assertEnvAllowed(spec.env, spec.service);
     if (spec.spawnAllow !== undefined && spec.spawnAllow.length > 0 && spec.entryPath === undefined) throw new Error(`spawn_allow_only_for_guard_probes:${spec.name}`);
     this.spec = spec;
+    this.#ops = spec.groupOps ?? REAL_GROUP_OPS;
     this.#world = world;
     this.#logDir = logDir;
     this.logFile = join(logDir, `${spec.name}.log`);
@@ -102,9 +123,24 @@ export class ManagedProcess {
     return this.#child?.pid;
   }
 
-  /** Alle pid-er (en per generasjon) denne prosessen har hatt: brukes av orphan-vakten. */
+  /** Alle pid-er (en per generasjon) denne prosessen har hatt. */
   get allPids(): readonly number[] {
-    return this.#pids;
+    return this.#groups.map((group) => group.pid);
+  }
+
+  /** Prosessgruppene (pid + registrert starttid, en per generasjon). Kun lesing; vaktene bruker den til å bevise pid-eierskapet. */
+  groups(): readonly GroupRef[] {
+    return this.#groups;
+  }
+
+  /** Leder-pid-ene til gruppene (alle generasjoner) som fortsatt lever OG er våre: grunnlaget for orphan-vakten. */
+  liveGroupPids(): readonly number[] {
+    return this.#groups.filter((group) => this.#ops.alive(group)).map((group) => group.pid);
+  }
+
+  /** Synkron nødstopp av alle generasjoners grupper (SIGKILL), kun mens de fortsatt er våre. Brukes av exit-/signalkroken. */
+  killGroupsSync(): void {
+    for (const group of this.#groups) this.#ops.signal(group, "SIGKILL");
   }
 
   /** Siste generasjons samlede utdata (stdout + stderr i ankomstrekkefølge). */
@@ -174,7 +210,8 @@ export class ManagedProcess {
     const argv = [...NODE_FLAGS, ...(preload ? ["--import", loader.href] : []), entry, ...(this.spec.args ?? [])];
     const child = spawn(process.execPath, argv, { env: { ...this.spec.env }, cwd: this.spec.cwd, detached: true, stdio: ["ignore", "pipe", "pipe", "ipc"] });
     this.#child = child;
-    if (child.pid !== undefined) this.#pids.push(child.pid);
+    // Gruppen registreres (pid + starttid) FØR noe annet skjer: fra nå av er (pid, starttid) beviset på at et signal treffer VÅR gruppe.
+    if (child.pid !== undefined) this.#groups.push(registerGroup(child.pid));
     this.#logStream = createWriteStream(this.logFile, { flags: "a" });
     this.#logStream.write(`--- start ${proc} pid=${child.pid} ---\n`);
     this.#stderrStream = createWriteStream(this.stderrFile, { flags: "a" });
@@ -345,30 +382,28 @@ export class ManagedProcess {
     }
   }
 
-  /** Avslutter HELE prosessgruppen: SIGTERM, vent, SIGKILL, vent. Kaster hvis noe i gruppen fortsatt lever. */
+  /**
+   * Avslutter HELE prosessgruppen: SIGTERM, vent, SIGKILL, vent. Kaster hvis noe i gruppen fortsatt lever. Signalene går kun til en gruppe som
+   * fortsatt er vår (pid + starttid mot registreringen): et pid-nummer en fremmed prosess har overtatt etter at vår døde, røres aldri.
+   */
   async stop(): Promise<void> {
     const child = this.#child;
-    if (child === undefined || child.pid === undefined) return;
-    const pid = child.pid;
-    const signalGroup = (signal: NodeJS.Signals): void => {
-      try {
-        process.kill(-pid, signal);
-      } catch {
-        // ESRCH: gruppen er allerede borte
-      }
-    };
-    signalGroup("SIGTERM");
+    const ref = this.#groups.at(-1);
+    if (child === undefined || child.pid === undefined || ref === undefined) return;
+    const pid = ref.pid;
+    const waits = this.spec.stopWaitsMs ?? { term: STOP_TERM_WAIT_MS, kill: STOP_KILL_WAIT_MS };
     const gone = async (ms: number): Promise<boolean> => {
       try {
-        await until("group_gone", () => (groupAlive(pid) ? undefined : true), ms, 50);
+        await until("group_gone", () => (this.#ops.alive(ref) ? undefined : true), ms, 50);
         return true;
       } catch {
         return false;
       }
     };
-    if (!(await gone(STOP_TERM_WAIT_MS))) {
-      signalGroup("SIGKILL");
-      if (!(await gone(STOP_KILL_WAIT_MS))) throw new Error(`orphan_process_group_alive:${this.spec.name}:${pid}`);
+    this.#ops.signal(ref, "SIGTERM");
+    if (!(await gone(waits.term))) {
+      this.#ops.signal(ref, "SIGKILL");
+      if (!(await gone(waits.kill))) throw new Error(`orphan_process_group_alive:${this.spec.name}:${pid}`);
     }
     if (this.#exitPromise !== undefined) await Promise.race([this.#exitPromise, sleep(2_000)]);
     this.collectEgress();
@@ -385,18 +420,59 @@ export class ManagedProcess {
   }
 }
 
-/** true så lenge noe i prosessgruppen (leder-pid = gruppe-id) lever. */
-export function groupAlive(pid: number): boolean {
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+const LIVE_MANAGERS = new Set<ProcessManager>();
+const HARD_EXIT_CLEANUPS = new Set<() => void>();
+let hooksInstalled = false;
+
+/**
+ * Nødopprydding når testløperen avsluttes uten sin vanlige opprydding (en feil som slipper forbi `afterAll`, Ctrl+C, `timeout`/SIGTERM): alle
+ * app-prosessgrupper drepes, deretter kjøres de registrerte oppryddingene (Postgres, tmp-mapper). Kroken sitter på `process.once("exit")`, og
+ * Node sender `exit` høyst én gang per prosess, så den kjøres høyst én gang uten eget flagg (oppryddingene er dessuten idempotente). SIGKILL av
+ * selve testløperen kan ingen krok fange: da står kun preloadens IPC-vakt igjen (api/worker dør selv), og Postgres + tmp-mapper ligger igjen.
+ */
+function runHardExit(): void {
+  for (const manager of LIVE_MANAGERS) {
+    try {
+      manager.killAllSync();
+    } catch {
+      // nødopprydding: én feil stopper ikke de andre
+    }
+  }
+  for (const cleanup of [...HARD_EXIT_CLEANUPS]) {
+    try {
+      cleanup();
+    } catch {
+      // som over
+    }
   }
 }
 
-const LIVE_MANAGERS = new Set<ProcessManager>();
-let exitHookInstalled = false;
+function installHooks(): void {
+  if (hooksInstalled) return;
+  hooksInstalled = true;
+  process.once("exit", runHardExit);
+  // Node avslutter ved et signal uten å kjøre exit-kroken: SIGINT (Ctrl+C) og SIGTERM (timeout, kill) gjør derfor et vanlig `process.exit` med de vanlige
+  // kodene (128 + signalnummer), og exit-kroken ovenfor rydder.
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+    try {
+      process.once(signal, () => process.exit(code));
+    } catch {
+      // en arbeidertråd kan ikke lytte på signaler: exit-kroken står igjen
+    }
+  }
+}
+
+/**
+ * Registrerer en synkron nødopprydding som kjøres når testløperen avsluttes uten vanlig opprydding (se `runHardExit`). Returnerer funksjonen som
+ * tar den bort igjen når den vanlige oppryddingen er gjort.
+ */
+export function onHardExit(cleanup: () => void): () => void {
+  installHooks();
+  HARD_EXIT_CLEANUPS.add(cleanup);
+  return () => {
+    HARD_EXIT_CLEANUPS.delete(cleanup);
+  };
+}
 
 /** Eier alle prosesser en test starter: stopper dem samlet og beviser at ingen lever igjen. */
 export class ProcessManager {
@@ -408,13 +484,7 @@ export class ProcessManager {
     this.#world = world;
     this.#logDir = logDir;
     LIVE_MANAGERS.add(this);
-    if (!exitHookInstalled) {
-      exitHookInstalled = true;
-      // Siste skanse hvis testløperen dør uten afterAll: drep alle gjenværende grupper synkront (preloadens disconnect-vakt er andre skanse).
-      process.once("exit", () => {
-        for (const manager of LIVE_MANAGERS) manager.killAllSync();
-      });
-    }
+    installHooks();
   }
 
   get logDir(): string {
@@ -458,21 +528,14 @@ export class ProcessManager {
     this.assertNoOrphans();
   }
 
-  /** Ingen pid (leder eller gruppe) fra noen generasjon lever. */
+  /** Ingen gruppe (leder eller medlem) fra noen generasjon lever, og et gjenbrukt pid-nummer en fremmed prosess eier telles ikke. */
   assertNoOrphans(): void {
-    const alive = this.list().flatMap((p) => p.allPids.filter((pid) => groupAlive(pid)).map((pid) => `${p.spec.name}:${pid}`));
+    const alive = this.list().flatMap((p) => p.liveGroupPids().map((pid) => `${p.spec.name}:${pid}`));
     if (alive.length > 0) throw new Error(`orphan_processes:${alive.join(",")}`);
   }
 
+  /** SIGKILL til alle generasjoners grupper som fortsatt er våre (synkront: brukes av exit-/signalkroken). */
   killAllSync(): void {
-    for (const managed of this.#processes.values()) {
-      for (const pid of managed.allPids) {
-        try {
-          process.kill(-pid, "SIGKILL");
-        } catch {
-          // allerede borte
-        }
-      }
-    }
+    for (const managed of this.#processes.values()) managed.killGroupsSync();
   }
 }

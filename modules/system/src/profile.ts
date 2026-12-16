@@ -81,16 +81,29 @@ export function loadProfile(name: string): Profile {
   return parseProfile(name, readFileSync(file, "utf8"), file);
 }
 
-export function allowedKeys(service: ServiceName): ReadonlySet<string> {
-  return new Set<string>([...SERVICE_ENV[service], ...INFRA_KEYS]);
+/**
+ * Kontrakten en env valideres mot. Standarden er produksjonens egen (`PRODUCTION_ENV_RULES`, fra service-env.mjs). Kun vaktene sender en annen:
+ * den siste sjekken i `buildServiceEnv` er dybdeforsvar (med produksjonens data stopper de tidligere sjekkene alt først), og den kan bare
+ * bevises ved å gi den data der en forbudt nøkkel står i tjenestens tillatte liste.
+ */
+export interface EnvRules {
+  readonly serviceEnv: Readonly<Record<ServiceName, readonly string[]>>;
+  readonly neverInRuntime: readonly string[];
+  readonly testOnly: readonly string[];
+}
+
+export const PRODUCTION_ENV_RULES: EnvRules = { serviceEnv: SERVICE_ENV, neverInRuntime: NEVER_IN_RUNTIME, testOnly: TEST_ONLY_ENV };
+
+export function allowedKeys(service: ServiceName, rules: EnvRules = PRODUCTION_ENV_RULES): ReadonlySet<string> {
+  return new Set<string>([...rules.serviceEnv[service], ...INFRA_KEYS]);
 }
 
 /** Ingen nøkkel utenfor det tjenesten får i produksjon; aldri vault-/admin-hemmeligheter i api/worker; aldri test-only-nøkler. Kaster med NØKKELNAVN (aldri verdi). */
-export function assertEnvAllowed(env: Readonly<Record<string, string>>, service: ServiceName): void {
-  const allowed = allowedKeys(service);
+export function assertEnvAllowed(env: Readonly<Record<string, string>>, service: ServiceName, rules: EnvRules = PRODUCTION_ENV_RULES): void {
+  const allowed = allowedKeys(service, rules);
   for (const key of Object.keys(env)) {
-    if (TEST_ONLY_ENV.includes(key)) throw new Error(`env_test_only_key:${service}:${key}`);
-    if ((service === "api" || service === "worker") && NEVER_IN_RUNTIME.includes(key)) throw new Error(`env_never_in_runtime:${service}:${key}`);
+    if (rules.testOnly.includes(key)) throw new Error(`env_test_only_key:${service}:${key}`);
+    if ((service === "api" || service === "worker") && rules.neverInRuntime.includes(key)) throw new Error(`env_never_in_runtime:${service}:${key}`);
     if (!allowed.has(key)) throw new Error(`env_key_not_in_service_env:${service}:${key}`);
   }
 }
@@ -102,12 +115,15 @@ export interface EnvSpec {
   infra: Readonly<Record<string, string>>;
   /** Per-kjøring (db-bruker/-passord, port, sporfil, flyt-flagg): kun nøkler i `SERVICE_ENV[service]`; overstyrer profilen. */
   serviceEnv?: Readonly<Record<string, string>>;
+  /** Kun vaktene (se `EnvRules`). */
+  rules?: EnvRules;
 }
 
 /** Eneste vei til en prosess-env: ingen arv fra testprosessen, kun profil + infra + per-kjøring, alt validert mot `SERVICE_ENV[service]`. */
 export function buildServiceEnv(spec: EnvSpec): Record<string, string> {
   const env: Record<string, string> = {};
-  const allowed = allowedKeys(spec.service);
+  const rules = spec.rules ?? PRODUCTION_ENV_RULES;
+  const allowed = allowedKeys(spec.service, rules);
   for (const [key, value] of Object.entries(spec.infra)) {
     if (!INFRA_KEYS.includes(key)) throw new Error(`env_infra_key_invalid:${key}`);
     env[key] = value;
@@ -124,6 +140,6 @@ export function buildServiceEnv(spec: EnvSpec): Record<string, string> {
     if (!allowed.has(key) || INFRA_KEYS.includes(key)) throw new Error(`flag_key_not_in_service_env:${spec.service}:${key}`);
     env[key] = value;
   }
-  assertEnvAllowed(env, spec.service);
+  assertEnvAllowed(env, spec.service, rules);
   return env;
 }

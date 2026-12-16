@@ -1,9 +1,10 @@
+import { rmSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertCleanState } from "./clean.ts";
 import { LogScanner, type LogFinding, type StderrAllow } from "./log-scanner.ts";
-import { ManagedProcess, ProcessManager } from "./process-manager.ts";
+import { ManagedProcess, ProcessManager, onHardExit } from "./process-manager.ts";
 import { buildServiceEnv, loadProfile, type Profile } from "./profile.ts";
 import { Rows } from "./rows.ts";
 import { SystemDb } from "./system-db.ts";
@@ -57,12 +58,14 @@ export class System {
   readonly procs: ProcessManager;
   readonly db: SystemDb;
   readonly rows: Rows;
-  readonly scanner = new LogScanner();
+  /** Kjente test-hemmeligheter (kanarier) og hemmelighetsmønstre: den som lager en hemmelighet (databasen, OwnerDevice) melder den hit selv. */
+  readonly scanner: LogScanner;
   readonly timings: Record<string, number> = {};
   readonly #stderrAllow: StderrAllow[];
+  readonly #unhook: () => void;
   #stopped = false;
 
-  private constructor(tmp: string, profile: Profile, world: FakeWorld, vendors: WorldVendors, procs: ProcessManager, db: SystemDb) {
+  private constructor(tmp: string, profile: Profile, world: FakeWorld, vendors: WorldVendors, procs: ProcessManager, db: SystemDb, scanner: LogScanner, unhook: () => void) {
     this.tmp = tmp;
     this.profile = profile;
     this.world = world;
@@ -70,7 +73,8 @@ export class System {
     this.procs = procs;
     this.db = db;
     this.rows = new Rows(db);
-    this.scanner.addCanary("db_runtime_password", db.runtimePassword);
+    this.scanner = scanner;
+    this.#unhook = unhook;
     this.#stderrAllow = [...(PROFILE_STDERR_ALLOW[profile.name] ?? [])];
   }
 
@@ -97,16 +101,22 @@ export class System {
     const world = await FakeWorld.start();
     const vendors = registerAllVendors(world);
     const procs = new ProcessManager(world, join(tmp, "logs"));
+    const scanner = new LogScanner();
+    // Nødopprydding av tmp hvis testløperen avsluttes uten `stop()` (se `onHardExit`): samme regel som `stop()` (SYS_KEEP_TMP=1 beholder mappen).
+    const unhook = onHardExit(() => {
+      if (process.env["SYS_KEEP_TMP"] !== "1") rmSync(tmp, { recursive: true, force: true });
+    });
     let db: SystemDb;
     try {
-      db = await SystemDb.start({ world, procs, profile, tmp });
+      db = await SystemDb.start({ world, procs, profile, tmp, secrets: scanner });
     } catch (error) {
       await procs.stopAll().catch(() => undefined);
       await world.stop().catch(() => undefined);
       await rm(tmp, { recursive: true, force: true });
+      unhook();
       throw error;
     }
-    const system = new System(tmp, profile, world, vendors, procs, db);
+    const system = new System(tmp, profile, world, vendors, procs, db, scanner, unhook);
     system.timings["db_ready_ms"] = Date.now() - started;
     return system;
   }
@@ -183,6 +193,7 @@ export class System {
     await this.world.stop().catch((e: Error) => errors.push(e.message));
     await this.db.stop().catch((e: Error) => errors.push(e.message));
     if (process.env["SYS_KEEP_TMP"] !== "1") await rm(this.tmp, { recursive: true, force: true }).catch((e: Error) => errors.push(e.message));
+    if (errors.length === 0) this.#unhook();
     if (errors.length > 0) throw new Error(`system_stop_feilet:\n${errors.join("\n")}`);
   }
 }

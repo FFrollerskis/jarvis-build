@@ -1,0 +1,287 @@
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { NODE_FLAGS } from "../../src/paths.ts";
+import { cmdlineOf, readProc } from "../../src/proc-table.ts";
+import { ProcessManager, type ManagedProcess, type ProcessSpec } from "../../src/process-manager.ts";
+import { TEST_ONLY_ENV, type ServiceName } from "../../src/profile.ts";
+import { sleep, until } from "../../src/util.ts";
+import { FakeWorld } from "../../src/world/fake-world.ts";
+
+/**
+ * Prosess-sikkerhetsnettet i harnessen prøvd isolert, med ekte prosesser: oppstartsforsøkene (hva som prøves på nytt og hva som ikke gjør det), stopp
+ * (SIGTERM, eskalering, en gruppe som ikke dør), orphan-rapporteringen, pid-eierskapet (en fremmed prosess med samme nummer røres aldri) og
+ * nødoppryddingen når testløperen avsluttes uten sin vanlige opprydding (exit, SIGINT, SIGTERM). Uten disse kunne nettet råtne uten at en flyt merket det:
+ * en flyt er like grønn når en prosess blir stående igjen.
+ */
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SUPPORT = resolve(HERE, "..", "support");
+const IDLE = { phrase: "IDLE_PROBE_READY" } as const;
+
+let tmp: string;
+let world: FakeWorld;
+let procs: ProcessManager;
+const env = (): Record<string, string> => ({ PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: tmp });
+
+beforeAll(async () => {
+  tmp = await mkdtemp(join(tmpdir(), "jarvis-sys-guard-pm-"));
+  world = await FakeWorld.start();
+  procs = new ProcessManager(world, join(tmp, "logs"));
+}, 60_000);
+
+afterAll(async () => {
+  await procs?.stopAll().catch(() => undefined);
+  await world?.stop().catch(() => undefined);
+  await rm(tmp, { recursive: true, force: true });
+}, 60_000);
+
+const pidAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** En prosess UTEN preload (ingen håndtrykk å vente på): kun harnessens egen start-/stopplogikk er under prøve. */
+function spec(name: string, script: string, args: string[] = [], extra: Partial<ProcessSpec> = {}, service: ServiceName = "api"): ProcessSpec {
+  return { name, service, entry: script, entryPath: join(SUPPORT, script), args, env: env(), cwd: tmp, preload: false, ...extra };
+}
+
+function probe(name: string, script: string, args: string[] = [], extra: Partial<ProcessSpec> = {}, manager: ProcessManager = procs): ManagedProcess {
+  return manager.create(spec(name, script, args, extra));
+}
+
+describe("ProcessManager: env-kontrakten håndheves allerede ved opprettelsen", () => {
+  const attempt = (service: ServiceName, extra: Record<string, string>) => () =>
+    procs.create({ ...spec(`bad-${service}-${Object.keys(extra)[0] ?? "x"}`, "idle-probe.mjs", [], {}, service), env: { ...env(), ...extra } });
+
+  it("avviser et navn tjenesten ikke får i produksjon, en vault-/admin-hemmelighet i worker og en test-only-nøkkel, og registrerer ingenting", () => {
+    expect(attempt("api", { SYS_NOT_A_REAL_KEY: "1" })).toThrow(/env_key_not_in_service_env:api:SYS_NOT_A_REAL_KEY/);
+    expect(attempt("worker", { JARVIS_DB_ADMIN_PASSWORD: "x" })).toThrow(/env_never_in_runtime:worker:JARVIS_DB_ADMIN_PASSWORD/);
+    expect(attempt("api", { [TEST_ONLY_ENV[0] as string]: "x" })).toThrow(/env_test_only_key:api:/);
+    expect(procs.list().filter((p) => p.spec.name.startsWith("bad-"))).toEqual([]);
+  });
+});
+
+describe("ProcessManager: oppstartsforsøk (hva som prøves på nytt)", () => {
+  it("en oppstart som feiler for godt (prosessen avslutter selv før den er klar) prøves ÉN gang, ikke tre", async () => {
+    const p = probe("retry-exit", "exit-probe.mjs", [], { readiness: { phrase: "denne-frasen-skrives-aldri" } });
+    const error = await p.start().then(() => undefined, (e: Error) => e);
+    expect(error?.message).toMatch(/prosess_start_feilet:retry-exit[\s\S]*forsøk 1: prosessen avsluttet/);
+    expect(error?.message).not.toMatch(/forsøk 2/);
+    expect(p.generation, "en feil som ikke er tidsfrist/port skal ikke prøves på nytt").toBe(1);
+  }, 60_000);
+
+  it("en port som er tatt (EADDRINUSE) prøves på nytt, tre forsøk totalt, og feilmeldingen har alle forsøkene", async () => {
+    const p = probe("retry-port", "exit-probe.mjs", ["--eaddrinuse"], { readiness: { phrase: "denne-frasen-skrives-aldri" } });
+    await expect(p.start()).rejects.toThrow(/forsøk 1:[\s\S]*forsøk 2:[\s\S]*forsøk 3:/);
+    expect(p.generation).toBe(3);
+  }, 60_000);
+
+  it("en tidsfrist prøves på nytt, tre forsøk totalt, og ingen prosess blir stående", async () => {
+    const p = probe("retry-timeout", "idle-probe.mjs", [], { readiness: { phrase: "denne-frasen-skrives-aldri" }, startupTimeoutsMs: [300, 300, 300] });
+    await expect(p.start()).rejects.toThrow(/forsøk 1: timeout:[\s\S]*forsøk 2: timeout:[\s\S]*forsøk 3: timeout:/);
+    expect(p.generation).toBe(3);
+    expect(p.liveGroupPids()).toEqual([]);
+  }, 60_000);
+});
+
+describe("ProcessManager: stopp og orphan-rapportering", () => {
+  it("assertNoOrphans melder en levende gruppe med navn og pid, og er stille når alt er stoppet", async () => {
+    const p = probe("orphan-check", "idle-probe.mjs", [], { readiness: IDLE });
+    await p.start();
+    expect(() => procs.assertNoOrphans()).toThrow(new RegExp(`orphan_processes:.*orphan-check:${String(p.pid)}`));
+    await p.stop();
+    expect(() => procs.assertNoOrphans()).not.toThrow();
+  }, 60_000);
+
+  it("killAllSync dreper hele gruppen (også barnebarnet) synkront og uten å vente på noe", async () => {
+    const p = probe("kill-all", "idle-probe.mjs", ["--grandchild"], { readiness: { phrase: "GRANDCHILD_PID" } });
+    await p.start();
+    const grandchild = Number(/GRANDCHILD_PID (\d+)/.exec(p.output())?.[1]);
+    expect(pidAlive(grandchild)).toBe(true);
+    procs.killAllSync();
+    expect((await p.waitForExit(5_000)).signal).toBe("SIGKILL");
+    await until("grandchild_gone", () => (pidAlive(grandchild) ? undefined : true), 5_000, 50);
+    expect(p.liveGroupPids()).toEqual([]);
+    await p.stop();
+  }, 60_000);
+
+  it("stop() sender SIGTERM først (en prosess som lystrer dør av den) og eskalerer til SIGKILL mot en som ignorerer den", async () => {
+    const polite = probe("polite", "idle-probe.mjs", [], { readiness: IDLE });
+    await polite.start();
+    await polite.stop();
+    expect(polite.exitInfo()?.signal).toBe("SIGTERM");
+    const stubborn = probe("stubborn", "term-ignoring-probe.mjs", [], { readiness: { phrase: "TERM_PROBE_READY" }, stopWaitsMs: { term: 400, kill: 5_000 } });
+    await stubborn.start();
+    await stubborn.stop();
+    expect(stubborn.exitInfo()?.signal).toBe("SIGKILL");
+    expect(stubborn.allOutput()).toContain("TERM_IGNORED");
+  }, 60_000);
+
+  it("stop() melder en gruppe som ikke dør (orphan_process_group_alive med navn og pid) i stedet for å late som den er borte", async () => {
+    // Egen manager: den "udødelige" gruppen skal ikke felle stopAll() i afterAll. Gruppen dreper vi selv til slutt (den er testens egen).
+    const local = new ProcessManager(world, join(tmp, "logs-undying"));
+    const p = probe("undying", "idle-probe.mjs", [], { readiness: IDLE, groupOps: { alive: () => true, signal: () => true }, stopWaitsMs: { term: 150, kill: 150 } }, local);
+    await p.start();
+    const pid = p.pid as number;
+    try {
+      await expect(p.stop()).rejects.toThrow(new RegExp(`orphan_process_group_alive:undying:${String(pid)}`));
+    } finally {
+      process.kill(-pid, "SIGKILL");
+      await p.waitForExit(5_000);
+    }
+  }, 60_000);
+});
+
+describe("ProcessManager: pid-eierskap (en fremmed prosess med samme nummer røres aldri)", () => {
+  it("registrerer (pid, starttid) for hver generasjon i samme øyeblikk prosessen startes, og starttiden er kjernens egen", async () => {
+    const p = probe("identity", "idle-probe.mjs", [], { readiness: IDLE });
+    await p.start();
+    const first = p.groups()[0];
+    expect(first?.pid).toBe(p.pid);
+    expect(first?.start).toMatch(/^\d+$/);
+    expect(first?.start).toBe(readProc(p.pid as number)?.start);
+    await p.restart();
+    expect(p.groups()).toHaveLength(2);
+    expect(p.groups()[1]?.pid).toBe(p.pid);
+    expect(p.groups()[1]?.pid).not.toBe(first?.pid);
+    expect(p.groups()[1]?.start).toBe(readProc(p.pid as number)?.start);
+    const second = p.pid as number;
+    await p.stop();
+    expect(pidAlive(second), "stop() skal ta den siste generasjonens gruppe, ikke en eldre").toBe(false);
+    expect(p.liveGroupPids()).toEqual([]);
+  }, 60_000);
+
+  it("stop(), killAllSync og assertNoOrphans rører ikke en prosess med samme pid-nummer men en annen starttid (pid-gjenbruk), og regner den ikke som levende", async () => {
+    const local = new ProcessManager(world, join(tmp, "logs-reuse"));
+    const p = probe("reused", "idle-probe.mjs", [], { readiness: IDLE }, local);
+    await p.start();
+    const pid = p.pid as number;
+    const ref = p.groups()[0] as { pid: number; start: string | undefined };
+    const trueStart = ref.start;
+    // Registreringen får en annen starttid enn den som lever på nummeret nå: slik ser det ut når vår prosess er død og nummeret er gitt til en annen.
+    ref.start = "1";
+    try {
+      expect(p.liveGroupPids(), "en fremmed prosess regnes ikke som vår levende gruppe").toEqual([]);
+      expect(() => local.assertNoOrphans()).not.toThrow();
+      local.killAllSync();
+      await sleep(300);
+      expect(pidAlive(pid), "killAllSync traff en prosess som ikke er vår").toBe(true);
+      await p.stop();
+      expect(pidAlive(pid), "stop() traff en prosess som ikke er vår").toBe(true);
+    } finally {
+      ref.start = trueStart;
+      await p.stop();
+    }
+    expect(pidAlive(pid)).toBe(false);
+  }, 60_000);
+
+  it("en gruppe uten leder (lederen er borte) men med et levende medlem er fortsatt vår: orphan-vakten ser den og stop() tar den", async () => {
+    const p = probe("leaderless", "group-member-probe.mjs", [], { readiness: { phrase: "MEMBER_PID" } });
+    await p.start();
+    const member = Number(/MEMBER_PID (\d+)/.exec(p.output())?.[1]);
+    const leader = p.pid as number;
+    await p.waitForExit(10_000);
+    expect(readProc(leader), "lederen er høstet og borte").toBeUndefined();
+    expect(pidAlive(member), "medlemmet lever videre uten leder").toBe(true);
+    expect(p.liveGroupPids()).toEqual([leader]);
+    expect(() => procs.assertNoOrphans()).toThrow(new RegExp(`leaderless:${String(leader)}`));
+    await p.stop();
+    // Medlemmet er drept, men kan være en zombie noen millisekunder til init har høstet det (en zombie er ikke levende): vent med tak.
+    await until("member_gone", () => (readProc(member) === undefined || readProc(member)?.state === "Z" ? true : undefined), 10_000, 50);
+    expect(p.liveGroupPids()).toEqual([]);
+  }, 60_000);
+});
+
+describe("nødopprydding: testløperen avsluttes uten sin vanlige opprydding", () => {
+  interface DriverRun {
+    readonly dir: string;
+    readonly child: number;
+    readonly grandchild: number;
+    readonly exit: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+    readonly signal: (name: NodeJS.Signals) => void;
+    readonly kill: () => void;
+  }
+
+  /** Starter driveren (egen prosess med en ekte gruppe) og venter til gruppen er oppe. */
+  async function startDriver(mode: "exit" | "wait" | "stopall"): Promise<DriverRun> {
+    const dir = await mkdtemp(join(tmp, "driver-"));
+    const driver = spawn(process.execPath, [...NODE_FLAGS, join(SUPPORT, "pm-driver.ts"), mode, dir], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    driver.stdout?.on("data", (d: Buffer) => (out += d.toString("utf8")));
+    driver.stderr?.on("data", (d: Buffer) => (err += d.toString("utf8")));
+    const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done) => driver.once("exit", (code, signal) => done({ code, signal })));
+    const readyLine = (): { child: number; grandchild: number } | undefined => {
+      const line = out.split("\n").find((candidate) => candidate.startsWith('{"ready":true'));
+      return line === undefined ? undefined : (JSON.parse(line) as { child: number; grandchild: number });
+    };
+    const ready = await until("driver_ready", readyLine, 30_000, 50).catch((error: Error) => {
+      driver.kill("SIGKILL");
+      throw new Error(`${error.message}\n${err}`);
+    });
+    return { dir, child: ready.child, grandchild: ready.grandchild, exit, signal: (name) => driver.kill(name), kill: () => driver.kill("SIGKILL") };
+  }
+
+  /** Testens egne prosesser (aldri andres): rydd hvis driveren ikke gjorde det, så en rød test ikke etterlater noe. Kun nummer som fortsatt er probe-prosessene. */
+  function sweep(run: DriverRun): void {
+    for (const pid of [run.child, run.grandchild]) {
+      const args = cmdlineOf(pid);
+      if (args === undefined || !args.some((arg) => arg.endsWith("idle-probe.mjs") || arg === "-e")) continue;
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // allerede borte
+      }
+    }
+    run.kill();
+  }
+
+  const gone = (run: DriverRun) => until("group_gone", () => (!pidAlive(run.child) && !pidAlive(run.grandchild) ? true : undefined), 10_000, 50);
+  const cleanups = (run: DriverRun): number => (existsSync(join(run.dir, "cleanup-ran")) ? readFileSync(join(run.dir, "cleanup-ran"), "utf8").length : 0);
+
+  it("process.exit uten stopp: exit-kroken dreper hele gruppen (barn og barnebarn) og kjører nødoppryddingen", async () => {
+    const run = await startDriver("exit");
+    try {
+      expect(pidAlive(run.child)).toBe(true);
+      expect(pidAlive(run.grandchild)).toBe(true);
+      expect((await run.exit).code).toBe(0);
+      await gone(run);
+      expect(cleanups(run), "nødoppryddingen kjørte ikke nøyaktig én gang").toBe(1);
+    } finally {
+      sweep(run);
+    }
+  }, 60_000);
+
+  it.each([["SIGTERM", 143], ["SIGINT", 130]] as const)("%s: gruppen drepes, nødoppryddingen kjører nøyaktig én gang og prosessen avslutter selv med kode %i (ikke drept av signalet)", async (name, code) => {
+    const run = await startDriver("wait");
+    try {
+      run.signal(name);
+      const exit = await run.exit;
+      expect(exit, `avsluttet ikke selv: ${JSON.stringify(exit)}`).toEqual({ code, signal: null });
+      await gone(run);
+      expect(cleanups(run), "nødoppryddingen kjørte ikke nøyaktig én gang (signal-håndtereren og exit-kroken skal ikke begge kjøre den)").toBe(1);
+    } finally {
+      sweep(run);
+    }
+  }, 60_000);
+
+  it("den vanlige stoppen (stopAll + unhook) utløser ingen nødopprydding, og alt er borte", async () => {
+    const run = await startDriver("stopall");
+    try {
+      expect((await run.exit).code).toBe(0);
+      await gone(run);
+      expect(cleanups(run), "nødoppryddingen skal tas bort av unhook").toBe(0);
+    } finally {
+      sweep(run);
+    }
+  }, 60_000);
+});

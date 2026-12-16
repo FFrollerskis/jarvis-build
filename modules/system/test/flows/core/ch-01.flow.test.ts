@@ -204,11 +204,13 @@ describe(`${flow.id} enroll, authorize og /chat «status» (rask bane)`, () => {
 
     // Samme kontroll over ALLE tabeller med tenant_id og RLS (ikke bare chat-tabellene).
     const report = await system.rows.isolationReport([owner.tenantId, tenantB.tenantId]);
-    console.log(`CH-01 isolasjon: ${report.checked.length} RLS-tabeller kontrollert, ${report.populated.length} med data, ${report.withoutRls.length} uten RLS, ${report.noAccess.length} uten lesetilgang`);
+    console.log(`CH-01 isolasjon: ${report.checked.length} RLS-tabeller kontrollert, ${report.populated.length} med data, ${report.proven.length} bevist (begge tenantene ser egne rader), ${report.blind.length} blinde, ${report.withoutRls.length} uten RLS, ${report.noAccess.length} uten lesetilgang`);
     expect(report.violations).toEqual([]);
+    // Bare tabeller der BEGGE tenantene har egne rader er bevist; flyten påstår å isolere chat-tabellene, så de MÅ stå i `proven`.
     for (const table of ["audit_events", "messages"]) {
       expect(report.checked).toContain(table);
       expect(report.populated).toContain(table);
+      expect(report.proven, `${table} er bevist i begge retninger`).toContain(table);
     }
     expect(report.checked.length).toBeGreaterThanOrEqual(100);
   });

@@ -19,7 +19,28 @@ async function costRows(system: System, tenantId: string, purpose: string): Prom
   return (await system.rows.cost(tenantId)).filter((r) => r["purpose"] === purpose);
 }
 
-/** Minneuttrekket kjører fire-and-forget etter svaret: vent til antall modellkall har vært stabilt en stund, så tellingen ikke skifter under en sjekk. */
+/**
+ * Minneuttrekket for en nektet melding er også et modellkall (formål EXTRACT) og nektes av samme budsjettvakt. Api-ets fire-and-forget-løkke logger det som
+ * feillinjen `conversation_memory_ingest_failed`; `error` er budsjettvaktens egen melding. Venter (med tak) til linjen med `needle` finnes og gir den.
+ */
+async function ingestDenied(system: System, needle: RegExp): Promise<string[]> {
+  return until("memory_ingest_denied_by_budget", async () => {
+    const lines = (await system.startupFailures()).filter((line) => line.includes('"conversation_memory_ingest_failed"') && needle.test(line));
+    return lines.length > 0 ? lines : undefined;
+  }, 10_000, 250);
+}
+
+/** `error`-feltet i en logglinje fra `startupFailures()` (formen er `<prosess>: {json}`). */
+function errorOf(line: string | undefined): string {
+  if (line === undefined) throw new Error("ingen_logglinje");
+  return String((JSON.parse(line.slice(line.indexOf("{"))) as { error?: unknown }).error);
+}
+
+/**
+ * Minneuttrekket kjører fire-and-forget etter svaret: vent til antall modellkall har vært stabilt i 1,5 s (poll hvert 100 ms, tak 20 s), så tellingen ikke skifter
+ * under en sjekk. Også det stille vinduet for negative påstander («ingen modellkall etter en nektet forespørsel»): det utelukker kall innenfor vinduet, men kan
+ * aldri bevise at et kall ikke kommer senere (runbook §7, «Kjente hull (tid)»). Der en positiv hendelse finnes, venter flyten på den først.
+ */
 async function settled(system: System): Promise<number> {
   let last = -1;
   let stableSince = Date.now();
@@ -48,7 +69,10 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
 
   beforeAll(async () => {
     system = await System.create({ label: "ch02" });
-    api = await system.startApi({ flags: { JARVIS_GEMMA_LOCAL_URL: `${system.world.url}/model/gemma-local` } });
+    // Prioritetsgrinden (chat først) er AV: med standard 4 s stillhet parkeres minneuttrekket bak hver chat-tur (opptil 90 s) og slippes først når det har vært
+    // stille, så antall modellkall ville avhengt av tid, og en nektet melding fikk sin feillinje først mange sekunder senere (eller aldri før flyten sluttet).
+    // Uten grinden kommer uttrekket rett etter svaret, og de stille vinduene under ser alle kall en melding fører med seg. Grinden selv er ikke bevist her.
+    api = await system.startApi({ flags: { JARVIS_GEMMA_LOCAL_URL: `${system.world.url}/model/gemma-local`, JARVIS_BACKGROUND_YIELD_MAX_MS: "0" } });
     owner = system.db.owner;
     deviceA = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant: owner, deviceId: DEVICE_A });
     await deviceA.authorize();
@@ -143,8 +167,8 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     expect(none.status).toBe(401);
     const forged = await deviceA.chat("hei", { grant: "ikke-et-grant" });
     expect(forged.status).toBe(403);
-    await sleep(500);
-    expect(system.vendors.model.callCount).toBe(calls);
+    // Stille vindu (ikke en fast søvn): modellkallene har vært uendret i hele vinduet etter at begge forespørslene er avvist; kostnad og meldinger leses etterpå.
+    expect(await settled(system)).toBe(calls);
     expect((await system.rows.cost(owner.tenantId)).length).toBe(costs);
     expect((await system.rows.messages(owner.tenantId)).length).toBe(messages);
   });
@@ -159,9 +183,18 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     expect(body.routed).toBe("blocked");
     expect(body.reply).toMatch(/budsjett/i);
     expect(body.reply).toContain("3000 kr");
-    await sleep(500);
-    expect(system.vendors.model.callCount).toBe(callsBefore);
+    // Positivt anker først (sporet om at forespørselen ble avgjort som budsjettblokkert), deretter det stille vinduet: ingen modellkall i hele vinduet etter det.
     const blocked = await until("trace_budget_hard_blocked", () => readTrace(api.traceFile).find((r) => r["kind"] === "budget" && r["name"] === "budget_hard_blocked"), 10_000, 100);
+    expect(await settled(system)).toBe(callsBefore);
+    // Minneuttrekket for den nektede meldingen nektes også (ingen modellkall over), og feillinjen api-et logger for det vises FØR den tillates: en tillatelse skal
+    // aldri skjule en tom detektor, og den gjelder kun nøyaktig denne feilteksten. Senere nektede meldinger fra A (samme tekst) dekkes av den samme regelen.
+    const denied = await ingestDenied(system, /hardgrense/);
+    expect(denied).toHaveLength(1);
+    system.allowStderr({
+      msg: "conversation_memory_ingest_failed",
+      match: { error: errorOf(denied[0]) },
+      reason: "minneuttrekket (EXTRACT) for en melding fra en tenant over hardgrensen nektes av budsjettvakten, og fire-and-forget-løkken logger nektelsen"
+    });
     expect(blocked).toMatchObject({ tenant_id: owner.tenantId, session_id: sessionA });
     expect((blocked["metadata"] as { spent_ore: number }).spent_ore).toBeGreaterThanOrEqual(HARD_LIMIT_ORE);
     // Nektet kall bokfører ingen modellkostnad: kun den sådde raden er ny.
@@ -198,6 +231,14 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     expect(body.reply).toContain("2500 kr");
     expect(body.reply).toMatch(/krever aktiv godkjenning/);
     expect(await settled(system)).toBe(callsBefore);
+    // Samme som ved hardgrensen: uttrekket nektes (godkjenningsnivået stopper også bakgrunnskall), linjen vises før tillatelsen.
+    const denied = await ingestDenied(system, /godkjenning/);
+    expect(denied).toHaveLength(1);
+    system.allowStderr({
+      msg: "conversation_memory_ingest_failed",
+      match: { error: errorOf(denied[0]) },
+      reason: "minneuttrekket (EXTRACT) for en melding fra en tenant på godkjenningsnivået nektes av budsjettvakten, og fire-and-forget-løkken logger nektelsen"
+    });
     const blocked = await until("trace_budget_needs_approval", () => readTrace(api.traceFile).find((r) => r["kind"] === "budget" && r["tenant_id"] === tenant.tenantId), 10_000, 100);
     expect(blocked).toMatchObject({ name: "budget_needs_approval", metadata: { spent_ore: APPROVAL_TEST_ORE } });
   });
@@ -229,7 +270,11 @@ describe(`${flow.id} fritekst via modell-HTTP, kostnad og budsjettgrense`, () =>
     expect((await system.rows.visibleTo(tenantB.tenantId, "messages")).every((m) => m["session_id"] === sessionB)).toBe(true);
     const report = await system.rows.isolationReport([owner.tenantId, tenantB.tenantId]);
     expect(report.violations).toEqual([]);
-    for (const table of ["audit_events", "messages", "cost_events"]) expect(report.populated).toContain(table);
+    // Flyten påstår å isolere disse tre tabellene: begge tenantene har egne rader i dem og ser kun sine egne (`proven`, ikke bare `populated`).
+    for (const table of ["audit_events", "messages", "cost_events"]) {
+      expect(report.populated).toContain(table);
+      expect(report.proven, `${table} er bevist i begge retninger`).toContain(table);
+    }
     // A er fortsatt blokkert av egen grense (B sitt kall endret ingenting for A).
     const stillBlocked = await deviceA.chat("hei igjen");
     expect(stillBlocked.body).toMatchObject({ routed: "blocked" });

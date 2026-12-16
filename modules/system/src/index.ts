@@ -1,13 +1,13 @@
 export { System, type ApiHandle, type StartOptions, type SystemOptions } from "./harness.ts";
 export { assertCleanState, type CleanState } from "./clean.ts";
 export { SystemDb, type TenantSeed } from "./system-db.ts";
-export { ManagedProcess, ProcessManager, REQUIRED_PRELOAD_HOOKS, STARTUP_TIMEOUTS_MS, groupAlive, type ProcessSpec } from "./process-manager.ts";
+export { ManagedProcess, ProcessManager, REAL_GROUP_OPS, REQUIRED_PRELOAD_HOOKS, STARTUP_TIMEOUTS_MS, onHardExit, type GroupOps, type ProcessSpec } from "./process-manager.ts";
 export {
-  describeRow, isLoopbackRow, listenersOf, liveGroupMembers, ownedGroupAlive, parseProcStat, procAvailable, readProc, registerGroup, scanProcs, signalOwnedGroup, socketInodesOf, tcpSocketsOf, tcpTable,
-  type GroupRef, type ProcEntry, type TcpRow
+  cmdlineOf, describeRow, isLoopbackRow, killPostmasterOf, listenersOf, liveGroupMembers, ownedGroupAlive, parseProcStat, procAvailable, readProc, registerGroup, scanProcs, signalOwnedGroup, socketInodesOf,
+  tcpSocketsOf, tcpTable, type GroupRef, type ProcEntry, type TcpRow
 } from "./proc-table.ts";
 export {
-  FIXED_ENV, INFRA_KEYS, NEVER_IN_RUNTIME, SERVICE_ENV, TEST_ONLY_ENV, allowedKeys, assertEnvAllowed, buildServiceEnv, loadProfile, parseProfile, type Profile, type ServiceName
+  FIXED_ENV, INFRA_KEYS, NEVER_IN_RUNTIME, PRODUCTION_ENV_RULES, SERVICE_ENV, TEST_ONLY_ENV, allowedKeys, assertEnvAllowed, buildServiceEnv, loadProfile, parseProfile, type EnvRules, type Profile, type ServiceName
 } from "./profile.ts";
 export { FakeWorld } from "./world/fake-world.ts";
 export { NON_EGRESS_HOSTS, VENDOR_HOSTS } from "./world/hosts.ts";

@@ -2,7 +2,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PROFILES_DIR } from "../../src/paths.ts";
-import { FIXED_ENV, INFRA_KEYS, NEVER_IN_RUNTIME, SERVICE_ENV, TEST_ONLY_ENV, assertEnvAllowed, buildServiceEnv, loadProfile, parseProfile, type ServiceName } from "../../src/profile.ts";
+import {
+  FIXED_ENV, INFRA_KEYS, NEVER_IN_RUNTIME, SERVICE_ENV, TEST_ONLY_ENV, assertEnvAllowed, buildServiceEnv, loadProfile, parseProfile, type EnvRules, type ServiceName
+} from "../../src/profile.ts";
 
 const SERVICES: readonly ServiceName[] = ["api", "worker", "migrate"];
 const SECRET_KEY = /(PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE|CREDENTIAL|SIGNING)/i;
@@ -109,5 +111,67 @@ describe("buildServiceEnv: den eneste veien til en prosess-env", () => {
       expect(env[key], `${key} skal ikke settes uten en fake som svarer for verten`).toBeUndefined();
     }
     expect(() => buildServiceEnv({ service: "api", infra: baseInfra, serviceEnv: { INFISICAL_URL: "http://x" } })).toThrow(/not_in_service_env/);
+  });
+});
+
+describe("buildServiceEnv og loadProfile: grensene som holder profiler og flagg innenfor kontrakten", () => {
+  /** Et navn bare denne tjenesten får (ingen av de to andre): beviser at en seksjon kun gjelder sin egen tjeneste. */
+  const exclusiveKey = (service: ServiceName): string => {
+    const others = SERVICES.filter((s) => s !== service);
+    const key = SERVICE_ENV[service].find((name) => others.every((other) => !SERVICE_ENV[other].includes(name)));
+    if (key === undefined) throw new Error(`ingen eksklusiv nøkkel for ${service}: oppdater vakten`);
+    return key;
+  };
+
+  it("en profil kan ikke overstyre infra-nøklene (PATH, HOME, db-vert/-port/-navn), verken i [all] eller i tjenestens egen seksjon", () => {
+    for (const key of INFRA_KEYS) {
+      for (const section of ["all", "api"]) {
+        const profile = parseProfile("x", `[${section}]\n${key}=/evil`);
+        expect(() => buildServiceEnv({ service: "api", profile, infra: baseInfra }), `${key} i [${section}]`).toThrow(new RegExp(`profile_key_not_in_service_env:x:api:${key}`));
+      }
+    }
+  });
+
+  it("flyt-flagg kan ikke overstyre infra-nøklene heller", () => {
+    for (const key of INFRA_KEYS) {
+      expect(() => buildServiceEnv({ service: "worker", infra: baseInfra, serviceEnv: { [key]: "/evil" } }), key).toThrow(new RegExp(`flag_key_not_in_service_env:worker:${key}`));
+    }
+  });
+
+  it("en seksjon gjelder kun sin egen tjeneste: [api], [worker] og [migrate] lekker aldri inn i en annen tjenestes env", () => {
+    const keys = Object.fromEntries(SERVICES.map((service) => [service, exclusiveKey(service)])) as Record<ServiceName, string>;
+    const profile = parseProfile("x", ["[all]", "JARVIS_ENV=dev", ...SERVICES.flatMap((service) => [`[${service}]`, `${keys[service]}=${service}`])].join("\n"));
+    for (const service of SERVICES) {
+      const env = buildServiceEnv({ service, profile, infra: baseInfra });
+      expect(env[keys[service]], `${service} fikk ikke sin egen seksjon`).toBe(service);
+      expect(env["JARVIS_ENV"], `[all] gjelder alle tjenester`).toBe("dev");
+      for (const other of SERVICES.filter((s) => s !== service)) expect(env[keys[other]], `${service} fikk nøkkelen til [${other}]`).toBeUndefined();
+    }
+  });
+
+  it("profilnavn er smale (liten bokstav først, kun a-z, 0-9 og bindestrek, maks 31 tegn): ingen sti kan snike seg inn", () => {
+    for (const name of ["../baseline", "Baseline", "base line", "-base", "1base", "base/x", "base.env", "", "a".repeat(32), "base_x"]) {
+      expect(() => loadProfile(name), JSON.stringify(name)).toThrow(/profile_name_invalid/);
+    }
+    for (const name of ["a", "zz-not-there", `a${"b".repeat(30)}`]) expect(() => loadProfile(name), name).toThrow(/profile_missing/);
+  });
+
+  it("siste sjekk på den ferdige env-en (dybdeforsvar): en forbudt nøkkel stoppes selv om kontrakten for tjenesten tillater den", () => {
+    const forbidden = "JARVIS_DB_ADMIN_USER";
+    const testOnly = TEST_ONLY_ENV[0] as string;
+    expect(NEVER_IN_RUNTIME, "forutsetning: admin-brukeren er forbudt i api/worker").toContain(forbidden);
+    const loose: EnvRules = {
+      serviceEnv: { api: [...SERVICE_ENV.api, forbidden, testOnly], worker: [...SERVICE_ENV.worker, forbidden, testOnly], migrate: [...SERVICE_ENV.migrate, testOnly] },
+      neverInRuntime: NEVER_IN_RUNTIME,
+      testOnly: TEST_ONLY_ENV
+    };
+    const build = (service: ServiceName, key: string) => () => buildServiceEnv({ service, infra: baseInfra, serviceEnv: { [key]: "x" }, rules: loose });
+    expect(build("api", forbidden)).toThrow(new RegExp(`env_never_in_runtime:api:${forbidden}`));
+    expect(build("worker", forbidden)).toThrow(new RegExp(`env_never_in_runtime:worker:${forbidden}`));
+    expect(build("api", testOnly)).toThrow(new RegExp(`env_test_only_key:api:${testOnly}`));
+    expect(build("migrate", testOnly)).toThrow(new RegExp(`env_test_only_key:migrate:${testOnly}`));
+    // migrate er den ene tjenesten som SKAL få admin-/plattformnavnene (kontrakten sier det): kun test-only er forbudt der.
+    expect(SERVICE_ENV.migrate).toContain(forbidden);
+    expect(() => buildServiceEnv({ service: "migrate", infra: baseInfra, serviceEnv: { [forbidden]: "x" } })).not.toThrow();
   });
 });

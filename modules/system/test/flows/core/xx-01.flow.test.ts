@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 import {
   API_SRC_DIR, INFRA_KEYS, NEVER_IN_RUNTIME, REQUIRED_PRELOAD_HOOKS, SERVICE_ENV, System, TEST_ONLY_ENV, allowedKeys, defineFlow, describeRow, extractRouteLiterals, isLoopbackRow,
-  listenersOf, liveGroupMembers, probeRoute, procAvailable, readApiSources, routeKey, sleep, sweepLiterals, tcpSocketsOf, until,
+  listenersOf, liveGroupMembers, probeRoute, procAvailable, readApiSources, routeKey, sweepLiterals, tcpSocketsOf, until,
   type ApiHandle, type ManagedProcess, type ServiceName
 } from "../../../src/index.ts";
 
@@ -98,6 +98,20 @@ function leaderPid(proc: ManagedProcess): number {
   const pid = proc.allPids.at(-1);
   if (pid === undefined) throw new Error(`ingen pid for ${proc.spec.name}`);
   return pid;
+}
+
+/**
+ * Siste gang en av prosessens egne databaseforbindelser gikk tilbake til ledig tilstand (epoch-ms), målt i Postgres: sokkel-inoder fra /proc -> lokal port ->
+ * `pg_stat_activity.client_port`. Worker-ens drain-løkke (hvert 2. sekund) spør databasen hver runde, så hver runde setter en NY verdi: to nye verdier er to nye runder.
+ */
+async function lastIdleAt(system: System, proc: ManagedProcess): Promise<number | undefined> {
+  const ports = tcpSocketsOf(leaderPid(proc)).map((row) => row.port);
+  if (ports.length === 0) return undefined;
+  const res = await system.db.adminPool.query(
+    "SELECT max(extract(epoch FROM state_change) * 1000)::float8 AS idle_ms FROM pg_stat_activity WHERE datname = $1 AND state = 'idle' AND client_port = ANY($2::int[])",
+    [system.db.database, ports]
+  );
+  return (res.rows[0] as { idle_ms: number | null }).idle_ms ?? undefined;
 }
 
 /** Selvtestens nøkler (hver vektor har en probe som kjører INNE i prosessen) og hvilken `via` hver av dem skriver i loggen. */
@@ -357,7 +371,15 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
   });
 
   flow.step("prosessene lever videre, ingen uventet utgående trafikk og ingen hemmeligheter i logg", async () => {
-    await sleep(2_000);
+    // Positivt livstegn i stedet for en fast ventetid: worker-ens drain-løkke rører databasen hver runde (2 s). Vent til to NYE runder er sett FØR sluttsjekkene
+    // leses; da har en sen feil (drain_error, uventet utgående kall) hatt to runder på seg til å vise seg. Står løkken stille, feiler steget på tidsfristen.
+    const startedAt = (await lastIdleAt(system, worker)) ?? 0;
+    const rounds = new Set<number>();
+    await until("worker_drain_rounds", async () => {
+      const at = await lastIdleAt(system, worker);
+      if (at !== undefined && at > startedAt) rounds.add(at);
+      return rounds.size >= 2 ? true : undefined;
+    }, 20_000, 250);
     expect(api.proc.alive()).toBe(true);
     expect(worker.alive()).toBe(true);
     // Prosessgrupper målt i kjernen (/proc/*/stat) rett før stopp: kun lederen lever i hver gruppe, ingen barn og ingen barnebarn (prosessstart er

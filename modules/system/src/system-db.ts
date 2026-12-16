@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,9 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { withTenantTransaction } from "@jarvis/core";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
-import { ManagedProcess, type ProcessManager } from "./process-manager.ts";
+import type { SecretSink } from "./log-scanner.ts";
+import { killPostmasterOf } from "./proc-table.ts";
+import { ManagedProcess, onHardExit, type ProcessManager } from "./process-manager.ts";
 import { buildServiceEnv, type Profile } from "./profile.ts";
 import type { FakeWorld } from "./world/fake-world.ts";
 
@@ -28,6 +30,8 @@ export interface SystemDbDeps {
   readonly profile: Profile;
   /** Rotmappe for denne kjøringen (cwd/HOME til CLI-prosessene ligger under den). */
   readonly tmp: string;
+  /** Hvor hemmelighetene databasen lager (runtime-passord, engangsbilletter) meldes som kanarier, i samme øyeblikk de lages. */
+  readonly secrets: SecretSink;
 }
 
 /**
@@ -52,24 +56,43 @@ export class SystemDb {
   readonly #stopPg: () => Promise<void>;
   readonly #deps: SystemDbDeps;
   readonly #dataDir: string;
+  /** Tar nødoppryddingen (se `start`) bort igjen når den vanlige stoppen er gjort. */
+  readonly #unhook: () => void;
 
-  private constructor(deps: SystemDbDeps, port: number, stopPg: () => Promise<void>, dataDir: string) {
+  private constructor(deps: SystemDbDeps, port: number, stopPg: () => Promise<void>, dataDir: string, unhook: () => void) {
     this.#deps = deps;
     this.port = port;
     this.#stopPg = stopPg;
     this.#dataDir = dataDir;
+    this.#unhook = unhook;
     this.adminPool = new pg.Pool({ host: this.host, port, database: this.database, user: this.adminUser, password: this.adminPassword, max: 4 });
     this.adminPool.on("error", () => undefined);
+    // Den som lager en hemmelighet melder den fra: runtime-passordet skal aldri stå i noen prosesslogg.
+    deps.secrets.addCanary("db_runtime_password", this.runtimePassword);
   }
 
   /** Starter Postgres, oppretter databasen og kjører den ekte migreringen (inkl. eier-seed og runtime-rolle). */
   static async start(deps: SystemDbDeps): Promise<SystemDb> {
     const dataDir = await mkdtemp(join(tmpdir(), "jarvis-sys-pg-"));
-    const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dataDir, user: SUPERUSER, password: SUPERUSER_PASSWORD, port, persistent: false }));
+    // Nødopprydding hvis testløperen avsluttes uten sin vanlige stopp (Ctrl+C, timeout/SIGTERM, krasj): postmasteren (kun hvis den fortsatt kjører mot
+    // NETTOPP denne mappen) og datamappen. Registreres FØR oppstarten så en avbrutt oppstart også ryddes.
+    const unhook = onHardExit(() => {
+      killPostmasterOf(dataDir);
+      // Postmasteren og barna kan fortsatt skrive noen millisekunder etter SIGQUIT: sletting prøves på nytt med økende ventetid.
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
+    let leased: Awaited<ReturnType<typeof startLeasedEmbeddedPostgres<EmbeddedPostgres>>>;
+    try {
+      leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dataDir, user: SUPERUSER, password: SUPERUSER_PASSWORD, port, persistent: false }));
+    } catch (error) {
+      unhook();
+      await rm(dataDir, { recursive: true, force: true });
+      throw error;
+    }
     const db = new SystemDb(deps, leased.port, async () => {
       await leased.stop();
       await rm(dataDir, { recursive: true, force: true });
-    }, dataDir);
+    }, dataDir, unhook);
     try {
       await leased.postgres.createDatabase(db.database);
       await db.migrate();
@@ -82,6 +105,11 @@ export class SystemDb {
 
   get dataDir(): string {
     return this.#dataDir;
+  }
+
+  /** Hvor hemmeligheter denne kjøringen lager meldes som kanarier (`OwnerDevice` bruker den for enhetsnøkler og grants). */
+  get secrets(): SecretSink {
+    return this.#deps.secrets;
   }
 
   /**
@@ -177,7 +205,10 @@ export class SystemDb {
     const output = await this.#runCli("enroll-ticket-main.ts", ["--kind", input.kind, "--tenant", input.tenantId, "--person", input.personId, "--device", input.deviceId, "--ttl-minutes", "15"], this.owner);
     const match = /billett[^\n]*\n\s*\n\s+([A-Za-z0-9_-]{32,})\s*\n/.exec(output);
     if (!match) throw new Error("enroll_ticket_not_found_in_output");
-    return match[1] as string;
+    const ticket = match[1] as string;
+    // Billetten står legitimt i EN logg (CLI-en som viser den for eieren). Står den i en annen (api, worker, andre CLI-er), er det en lekkasje.
+    this.#deps.secrets.addCanary(`enrollment_ticket:${input.deviceId}`, ticket, { except: (source) => /[\\/]enroll-ticket-\d+\.log$/.test(source) });
+    return ticket;
   }
 
   /** Runtime-rollens egen pool (samme rolle api/worker bruker: RLS gjelder). */
@@ -198,5 +229,6 @@ export class SystemDb {
     await this.#runtimePool?.end().catch(() => undefined);
     await this.adminPool.end().catch(() => undefined);
     await this.#stopPg();
+    this.#unhook();
   }
 }

@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { groupAlive, ProcessManager, type ManagedProcess } from "../../src/process-manager.ts";
+import { ProcessManager, type ManagedProcess } from "../../src/process-manager.ts";
 import { NODE_FLAGS, PRELOAD_PATH } from "../../src/paths.ts";
+import { readProc } from "../../src/proc-table.ts";
+import { until } from "../../src/util.ts";
 import { FakeWorld } from "../../src/world/fake-world.ts";
 import { registerAllVendors, type WorldVendors } from "../../src/world/vendors/index.ts";
 
@@ -201,7 +203,7 @@ describe("ProcessManager: start, frister og opprydding", () => {
     await expect(p.start()).rejects.toThrow(/prosess_start_feilet[\s\S]*timeout:/);
     expect(Date.now() - started).toBeLessThan(20_000);
     expect(p.alive()).toBe(false);
-    for (const pid of p.allPids) expect(groupAlive(pid), `pid ${pid} lever fortsatt`).toBe(false);
+    expect(p.liveGroupPids(), "en gruppe lever fortsatt").toEqual([]);
   }, 60_000);
 
   it("stop() dreper hele prosessgruppen, også barnebarn, og assertNoOrphans bekrefter det", async () => {
@@ -212,8 +214,11 @@ describe("ProcessManager: start, frister og opprydding", () => {
     expect(grandchild).toBeGreaterThan(0);
     expect(pidAlive(grandchild)).toBe(true);
     await p.stop();
-    expect(pidAlive(grandchild), "barnebarnet overlevde stop()").toBe(false);
-    for (const pid of p.allPids) expect(groupAlive(pid)).toBe(false);
+    // Barnebarnet er drept, men er en zombie til init har høstet det (stop() regner en zombie som borte): vent med tak i stedet for å gjette på init.
+    await until("grandchild_gone", () => (readProc(grandchild) === undefined || readProc(grandchild)?.state === "Z" ? true : undefined), 10_000, 50).catch(() => {
+      throw new Error("barnebarnet overlevde stop()");
+    });
+    expect(p.liveGroupPids()).toEqual([]);
     expect(() => procs.assertNoOrphans()).not.toThrow();
   }, 60_000);
 

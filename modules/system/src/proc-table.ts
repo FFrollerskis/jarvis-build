@@ -1,10 +1,45 @@
 import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { join } from "node:path";
 
 /**
  * Linux-/proc-lesere brukt av harnessen og flytene: prosesstabellen (hvem som lever i en prosessgruppe), pid-eierskap (pid-gjenbruk) og
  * lyttende/tilkoblede sokler per prosess. Alt leses fra kjernen, aldri fra det prosessene selv melder. Uten /proc (ikke-Linux) faller
  * eierskapssjekken tilbake til signal 0, og flyttestene som trenger tabellene hopper ikke over noe stille: de feiler med `proc_unavailable`.
  */
+
+/** Argumentene en prosess ble startet med (`/proc/<pid>/cmdline`), eller undefined når prosessen ikke finnes (eller /proc mangler). */
+export function cmdlineOf(pid: number): string[] | undefined {
+  try {
+    return readFileSync(`/proc/${String(pid)}/cmdline`, "utf8").split("\0").filter((arg) => arg !== "");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Synkron nødstopp av en Postgres harnessen eier: leser `postmaster.pid` i datamappen, sjekker at prosessen faktisk kjører mot NETTOPP denne
+ * mappen (et gjenbrukt pid-nummer til en fremmed prosess røres aldri) og sender SIGQUIT (umiddelbar nedstengning: postmasteren tar med barna).
+ * Brukes kun når testløperen avsluttes uten sin vanlige opprydding (signal eller krasj); normal stopp går via `SystemDb.stop()`.
+ */
+export function killPostmasterOf(dataDir: string): "signalled" | "not_running" | "not_ours" {
+  let first: string;
+  try {
+    first = readFileSync(join(dataDir, "postmaster.pid"), "utf8").split("\n")[0] ?? "";
+  } catch {
+    return "not_running";
+  }
+  const pid = Number(first.trim());
+  if (!Number.isInteger(pid) || pid <= 1) return "not_running";
+  const args = cmdlineOf(pid);
+  if (args === undefined) return "not_running";
+  if (!args.some((arg) => arg === dataDir || arg === `-D${dataDir}`)) return "not_ours";
+  try {
+    process.kill(pid, "SIGQUIT");
+    return "signalled";
+  } catch {
+    return "not_running";
+  }
+}
 
 export interface ProcEntry {
   readonly pid: number;

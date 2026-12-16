@@ -14,6 +14,16 @@ export interface IsolationReport {
   readonly checked: readonly string[];
   /** Kontrollerte tabeller der minst én av tenantene har rader (admin-visning): bevis for at kontrollen ikke er tom. */
   readonly populated: readonly string[];
+  /**
+   * Kontrollerte tabeller der HVER tenant ser minst én egen rad som runtime-rollen og ingen fremmede (og tabellen har ingen brudd): isolasjonen er da bevist
+   * i begge retninger med ekte data på alle sider. Kun disse tabellene er bevist; en flyt som påstår å isolere en tabell må skrive rader for alle tenantene i den.
+   */
+  readonly proven: readonly string[];
+  /**
+   * Kontrollerte tabeller som IKKE er bevist: tom for minst én tenant, rader runtime-rollen ikke ser (f.eks. en RESTRICTIVE minnerom-policy), færre enn to
+   * tenanter, eller et brudd. Kontrollen er blind der. `proven` og `blind` er disjunkte og gir til sammen `checked`.
+   */
+  readonly blind: readonly string[];
   /** Brudd: «<tabell>: sett som <tenant> kom rader fra <annen tenant>». Tom liste = isolasjonen holder. */
   readonly violations: readonly string[];
   /** Tabeller med `tenant_id` men uten RLS (dokumenterte globale tabeller): ikke vurdert her. */
@@ -65,6 +75,8 @@ export class Rows {
     );
     const checked: string[] = [];
     const populated: string[] = [];
+    const proven: string[] = [];
+    const blind: string[] = [];
     const violations: string[] = [];
     const withoutRls: string[] = [];
     const noAccess: string[] = [];
@@ -75,6 +87,8 @@ export class Rows {
       }
       const count = await this.#db.adminPool.query(`SELECT count(*)::int AS n FROM ${row.table_name} WHERE tenant_id = ANY($1)`, [tenantIds]);
       let tableChecked = true;
+      let everyTenantSeesOwn = tenantIds.length >= 2;
+      let tableViolations = 0;
       for (const tenantId of tenantIds) {
         let visible: Row[];
         try {
@@ -88,7 +102,11 @@ export class Rows {
           throw error;
         }
         const foreign = visible.filter((r) => r["tenant_id"] !== null && r["tenant_id"] !== tenantId);
-        if (foreign.length > 0) violations.push(`${row.table_name}: sett som ${tenantId} kom ${foreign.length} rader fra ${[...new Set(foreign.map((r) => String(r["tenant_id"])))].join(",")}`);
+        if (foreign.length > 0) {
+          tableViolations += 1;
+          violations.push(`${row.table_name}: sett som ${tenantId} kom ${foreign.length} rader fra ${[...new Set(foreign.map((r) => String(r["tenant_id"])))].join(",")}`);
+        }
+        if (!visible.some((r) => r["tenant_id"] === tenantId)) everyTenantSeesOwn = false;
       }
       if (!tableChecked) {
         noAccess.push(row.table_name);
@@ -96,8 +114,10 @@ export class Rows {
       }
       checked.push(row.table_name);
       if ((count.rows[0] as { n: number }).n > 0) populated.push(row.table_name);
+      if (everyTenantSeesOwn && tableViolations === 0) proven.push(row.table_name);
+      else blind.push(row.table_name);
     }
-    return { checked, populated, violations, withoutRls, noAccess };
+    return { checked, populated, proven, blind, violations, withoutRls, noAccess };
   }
 
   audit(tenantId: string, where?: { column: string; value: unknown }): Promise<Row[]> {

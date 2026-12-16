@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { parseSse } from "../../src/owner-device.ts";
 import { FakeWorld } from "../../src/world/fake-world.ts";
+import { routesFor } from "../../src/world/hosts.ts";
 import { registerAllVendors, type WorldVendors } from "../../src/world/vendors/index.ts";
 
 let world: FakeWorld;
@@ -132,6 +133,28 @@ describe("FakeWorld: uventet trafikk teller", () => {
     expect(routes["api.openai.com"]).toBe("model");
     expect(routes["api.telegram.org"]).toBe("telegram");
     expect(Object.keys(routes).sort()).toEqual([...world.vendors().flatMap((v) => v.hosts)].sort());
+  });
+});
+
+describe("FakeWorld: registeret nekter dobbeltregistrering", () => {
+  const vendor = (id: string, hosts: string[]) => ({ id, hosts, pathPrefixes: [], handle: () => undefined });
+
+  it("routesFor kaster world_host_claimed_twice når to leverandører (eller en leverandør med dubletter) eier samme vert", () => {
+    expect(routesFor([vendor("a", ["x.invalid"]), vendor("b", ["y.invalid"])])).toEqual({ "x.invalid": "a", "y.invalid": "b" });
+    expect(() => routesFor([vendor("a", ["same.invalid"]), vendor("b", ["other.invalid", "same.invalid"])])).toThrow(/world_host_claimed_twice:same\.invalid/);
+    expect(() => routesFor([vendor("a", ["dup.invalid", "dup.invalid"])])).toThrow(/world_host_claimed_twice:dup\.invalid/);
+  });
+
+  it("FakeWorld.routes() og addVendor avviser dobbeltregistrering (samme id, samme vert)", async () => {
+    const fresh = await FakeWorld.start();
+    try {
+      fresh.addVendor(vendor("a", ["same.invalid"]));
+      expect(() => fresh.addVendor(vendor("a", ["annen.invalid"]))).toThrow(/world_vendor_registered_twice:a/);
+      fresh.addVendor(vendor("b", ["same.invalid"]));
+      expect(() => fresh.routes()).toThrow(/world_host_claimed_twice:same\.invalid/);
+    } finally {
+      await fresh.stop();
+    }
   });
 });
 

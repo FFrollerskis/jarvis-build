@@ -70,6 +70,16 @@ describe("LogScanner", () => {
     expect(scanner.scanText("x", "abc abc abc")).toEqual([]);
   });
 
+  it("en kanari kan unnta ÉN kilde (CLI-en som legitimt viser en engangsbillett): alle andre kilder er fortsatt dekket, og navnene (aldri verdiene) kan leses", () => {
+    const ticket = ["billett", "y".repeat(10), "7".repeat(6)].join("-");
+    const scanner = new LogScanner().addCanary("enrollment_ticket:d1", ticket, { except: (source) => /enroll-ticket-\d+\.log$/.test(source) });
+    expect(scanner.scanText("/x/logs/enroll-ticket-3.log", `billetten vises her: ${ticket}`)).toEqual([]);
+    expect(scanner.scanText("/x/logs/api.log", `lekket: ${ticket}`)).toEqual([{ source: "/x/logs/api.log", rule: "canary:enrollment_ticket:d1", count: 1 }]);
+    expect(scanner.scanText("/x/logs/enroll-ticket-3-annet.log", `lekket: ${ticket}`).map((f) => f.rule)).toEqual(["canary:enrollment_ticket:d1"]);
+    expect(scanner.canaryNames()).toEqual(["enrollment_ticket:d1"]);
+    expect(JSON.stringify(scanner.canaryNames())).not.toContain(ticket);
+  });
+
   it("ren loggtekst gir ingen funn", () => {
     expect(new LogScanner().scanText("api.log", '{"level":"info","msg":"jarvis-api listening","port":4010,"db":true}')).toEqual([]);
   });
@@ -85,10 +95,12 @@ describe("LogScanner", () => {
       '{"level":"error","msg":"startup_failed"}',
       "UnhandledPromiseRejection: x",
       "Uncaught TypeError: y",
+      "ToolManifestViolationError: manifestet og kjøretidens verktøy er ikke like",
       '{"level":"warn","msg":"failed_over_but_fine"}'
     ].join("\n");
     const lines = new LogScanner().failureLines(text);
-    expect(lines).toHaveLength(4);
+    expect(lines).toHaveLength(5);
+    expect(lines.some((line) => line.startsWith("ToolManifestViolationError")), "en verktøymanifest-feil er en feillinje").toBe(true);
     expect(lines.join("\n")).not.toContain("jarvis-api listening");
     expect(lines.join("\n")).not.toContain("failed_over_but_fine");
   });
