@@ -61,9 +61,9 @@ const SO_KEYS = ["schema_version", "note_no", "functions", "jx_bases", "global_t
 const FN_KEYS = ["id", "label_no", "plan_ref", "owner_component", "owner_gap", "proposed_owner"];
 const PROHIBITION_KEYS = ["id", "label_no", "plan_ref", "table_regex", "blocked_example", "allowed_example"];
 const SHAPE_KEYS = ["forbidden_kinds", "forbid_compose_services", "action_class_needs_activation_gates"];
-/** Pinnet: de tretten «ett av hvert»-funksjonene (planens åtte i G-02 pluss EV-1, EV-15, EX/EV og hendelsestransport; minne og kunnskap er to eiere i repoet). */
+/** Pinnet: de fjorten «ett av hvert»-funksjonene (planens åtte i G-02 pluss EV-1, EV-15, EX/EV, hendelsestransport og utfallslageret EV-11, PCF-2-04; minne og kunnskap er to eiere i repoet). */
 export const PINNED_FUNCTIONS = [
-  "policy_authority", "connections", "tenant_model", "memory", "knowledge", "situation_engine", "voice_gateway", "comms_hub", "admin_control_center", "self_model", "goal_hierarchy", "expert_regime", "event_transport"
+  "policy_authority", "connections", "tenant_model", "memory", "knowledge", "situation_engine", "voice_gateway", "comms_hub", "admin_control_center", "self_model", "goal_hierarchy", "expert_regime", "event_transport", "outcome_evidence"
 ] as const;
 export const PINNED_PROHIBITIONS = ["NTB-01", "NTB-02", "NTB-03", "NTB-04", "NTB-05"] as const;
 

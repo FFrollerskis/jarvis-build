@@ -1,0 +1,97 @@
+{
+  "schema_version": "1.0.0",
+  "component_id": "ev.outcome-ledger",
+  "title": "Utfalls- og evidenslager",
+  "summary": "Eneste lager for utfall: eksperimentdesign, beslutning, handling og observasjon per memory space, med kausalitets- og påstandsvakt, rådgivende erfaringshistorikk, personvernarv, eksport, oppbevaring og sletting via erasure. Evidens, aldri myndighet. Bygd, ikke koblet.",
+  "kind": "module",
+  "canonical_owner": {
+    "plan": "HF2",
+    "subsystem": "EV-11",
+    "d_refs": []
+  },
+  "runtime_state": "built_unwired",
+  "verification": "NOT_VERIFIED",
+  "last_verified": null,
+  "evidence_ref": null,
+  "contract": {
+    "version": "0.1.0",
+    "schema_version": "1.0.0",
+    "files": [
+      "modules/outcome-ledger/src/index.ts",
+      "packages/contracts/src/outcome-ledger.ts"
+    ],
+    "fingerprint": "sha256:fce00f83f96c8578da4abed8aa07c5bc33c6caa6a2b55911486dce342f77e0af",
+    "changed_at": "2026-12-16T20:31:02.443Z"
+  },
+  "code_paths": [
+    "modules/outcome-ledger"
+  ],
+  "state_store": {
+    "tables": [
+      "outcome_ledger_actions",
+      "outcome_ledger_decisions",
+      "outcome_ledger_experiments",
+      "outcome_ledger_observations"
+    ],
+    "planned_tables": [],
+    "runtime_tables": [],
+    "migrations": [
+      "285_outcome_ledger.sql"
+    ],
+    "services": [],
+    "files": []
+  },
+  "events_out": [],
+  "events_in": [],
+  "dependencies": [
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.erasure",
+      "min": "0.1.0",
+      "max": "0.x"
+    }
+  ],
+  "risk": {
+    "data_sensitivity": "PRIVATE",
+    "memory_spaces": [
+      "business",
+      "home",
+      "personal",
+      "project",
+      "shared"
+    ],
+    "max_action_class": "none",
+    "authority_domain": "learning"
+  },
+  "owner": {
+    "role": "owner",
+    "escalation": "eier",
+    "runbook": "docs/runbooks/WPEV11_OUTCOME_LEDGER.md"
+  },
+  "pending_work": [
+    {
+      "wp": "WP-CI1b",
+      "note": "Erfaringsregisteret (ci.experience-ledger) projiserer utfallsevidens via leseporten OutcomeLedgerReader og eier ingen egen utfallstabell; projektoren er ikke bygd.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-EV11b",
+      "note": "Produsenter for salg, koding, modeller, stemme og personlige rom, og historikk som input til leseporten (EV2/EV15): venter på UA-3/4/7 og EV12/EV13. Ingenting av dette er bygd her.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "Lageret er JARVIS_CANONICAL (D-64): ingen leverandør. Vekstregisteret er en KILDE som en produsent projiserer fra, aldri stedet utfallene bor.",
+    "Lageret er evidens, aldri myndighet: utfall kan senke tillit, aldri heve den automatisk, og ingen rad gir en rettighet, et budsjett eller et autonominivå.",
+    "Tverr-rom er deny-all; health og guest er aldri lærbare. Sletting skjer via core.erasure (rom-, tenant- og person-scope) og oppbevaringsjobben."
+  ]
+}

@@ -173,7 +173,9 @@ describe("hvem importerer lageret", () => {
  */
 const TABLE_NAME_MENTIONS: Readonly<Record<string, string>> = {
   "packages/contracts/src/outcome-ledger.ts": "kontraktens ordforråd: eksportens `kind` og revisjonstypene bærer navnet (kontrakten eier navnene, ingen SQL)",
-  "packages/contracts/test/outcome-ledger.test.ts": "kontraktstestene låser ordforrådet (eksportens kind) og avviser ukjente felt"
+  "packages/contracts/test/outcome-ledger.test.ts": "kontraktstestene låser ordforrådet (eksportens kind) og avviser ukjente felt",
+  "modules/erasure/src/plan.ts": "sletteplanen (Q-20) navngir de fire tabellene: sletting av rom, tenant og person er den ENESTE andre sletteveien (egen sti, barn før foreldre), og erasure kan aldri importere pakken",
+  "modules/erasure/test/wpev11-outcome-ledger-erasure-db.test.ts": "erasure-testen seeder og teller radene med egne SQL-hjelpere mot tabellene (erasure kan aldri importere pakken, så testen kan ikke låne pakkens testhjelpere)"
 };
 /** Produksjonskode (`src`) der beregnet dynamisk lasting (`import(x)`, `require(x)`, `createRequire`) aldri er tillatt, fil -> begrunnelse. TOM. */
 const DYNAMIC_LOAD_EXCEPTIONS: Readonly<Record<string, string>> = {};
