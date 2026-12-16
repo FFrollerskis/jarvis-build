@@ -27,11 +27,13 @@ const CONFIG: WorkerRegistryConfig = { intervalMs: 30_000, diskTargets: [{ label
 interface Calls {
   beats: Array<{ tenant: string; beat: WorkerBeat }>;
   counters: Array<{ tenant: string; role: string; deltas: readonly WorkerCounterDelta[] }>;
+  /** ALLE forsøk på å skrive tellere, også de som feilet (D7: aldri mer enn ett per slag, og aldri til en annen tenant enn den primære). */
+  counterAttempts: string[];
   prunes: string[];
 }
 
 function fakeRegistry(opts: { failBeat?: (tenant: string, n: number) => boolean; failCounters?: boolean; hang?: boolean } = {}): { port: WorkerRegistryPort; calls: Calls; release: () => void } {
-  const calls: Calls = { beats: [], counters: [], prunes: [] };
+  const calls: Calls = { beats: [], counters: [], counterAttempts: [], prunes: [] };
   const perTenantBeats = new Map<string, number>();
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => {
@@ -47,6 +49,7 @@ function fakeRegistry(opts: { failBeat?: (tenant: string, n: number) => boolean;
       return { beats: n };
     },
     async addCounters(tenant, role, deltas) {
+      calls.counterAttempts.push(tenant);
       if (opts.failCounters) throw new Error("teller feilet");
       calls.counters.push({ tenant, role, deltas: deltas.map((d) => ({ ...d })) });
     },
@@ -451,7 +454,7 @@ describe("hjerteslag-løkken (injisert klokke, tidtakere og register)", () => {
 });
 
 describe("tellerne flushes sammen med hjerteslaget", () => {
-  it("skannerens fjerninger og skyskjermens tilbakeholdelser telles og skrives per tenant med rollen; ingen innhold", async () => {
+  it("skannerens fjerninger og skyskjermens tilbakeholdelser telles og skrives til ÉN tenant (tellerne er prosess-globale, D7) med rollen; ingen innhold", async () => {
     const reg = fakeRegistry();
     const t = fakeTimers();
     const handle = startWorkerRegistry(base({ registry: reg.port, role: "api", workerId: "api-0001aaaa", tenants: ["t-a", "t-b"], timers: t.timers }));
@@ -460,19 +463,70 @@ describe("tellerne flushes sammen med hjerteslaget", () => {
     const secret = tok.github();
     scanForSecrets(`bruk ${secret} og ${tok.github(2)}`);
     scanForSecrets("ingenting her");
-    await cloudScreenedExecutor({ execute: async () => ({ tool_call_id: "c", tool_name: "search_my_memory", execution_id: "e", success: true, source: "memory.search", at: "2026-10-08T12:00:00.000Z",
-      output: [{ memory_item_id: "a", kind: "item", subject: "s", content: "c", type: "semantic", space: "personal", sensitivity: "special" }] }) as ToolResultMessage } as never)
-      .execute({ tool_call_id: "c", tool_name: "search_my_memory", arguments: {}, provider: "anthropic", model: "m" } as ToolCallRequest, { tenant_id: "t", idempotency_key: "k" } as never);
+    await withholdOneSpecialItem();
     expect(await handle.beatNow()).toBe(true);
+    // D7: summen skrives ÉN gang (ikke én gang per eier-tenant): ellers ville hver tenant vist samme tall og summen blitt N ganger for stor
     expect(reg.calls.counters).toEqual([
-      { tenant: "t-a", role: "api", deltas: [{ kind: "secret_scan_redactions", count: 2 }, { kind: "cloud_screen_withheld", count: 1 }] },
-      { tenant: "t-b", role: "api", deltas: [{ kind: "secret_scan_redactions", count: 2 }, { kind: "cloud_screen_withheld", count: 1 }] }
+      { tenant: "t-a", role: "api", deltas: [{ kind: "secret_scan_redactions", count: 2 }, { kind: "cloud_screen_withheld", count: 1 }] }
     ]);
     expect(JSON.stringify(reg.calls.counters)).not.toContain(secret);
     // neste slag har ingenting nytt å flushe
     reg.calls.counters.length = 0;
     expect(await handle.beatNow()).toBe(true);
     expect(reg.calls.counters).toEqual([]);
+  });
+
+  it("D7: primær-tenanten er den FØRSTE I SORTERT rekkefølge (ikke den første i lista og ikke den siste), duplikater gir ett enkelt skriveforsøk, og hjerteslagene går fortsatt til alle i oppgitt rekkefølge", async () => {
+    const reg = fakeRegistry();
+    const t = fakeTimers();
+    const handle = startWorkerRegistry(base({ registry: reg.port, role: "api", workerId: "api-0001aaaa", tenants: ["t-c", "t-a", "t-b", "t-a"], timers: t.timers }));
+    for (let i = 0; i < 5; i += 1) await settle(); // fire hjerteslag på rad (hvert med et prune-kall ved første slag) trenger flere mikrooppgaver enn én settle
+    expect(reg.calls.beats.map((b) => b.tenant)).toEqual(["t-c", "t-a", "t-b", "t-a"]);
+    reg.calls.counterAttempts.length = 0;
+    reg.calls.counters.length = 0;
+    scanForSecrets(`bruk ${tok.github()}`);
+    expect(await handle.beatNow()).toBe(true);
+    expect(reg.calls.counterAttempts).toEqual(["t-a"]);
+    expect(reg.calls.counters).toEqual([{ tenant: "t-a", role: "api", deltas: [{ kind: "secret_scan_redactions", count: 1 }] }]);
+    // en tenant-liste med bare én tenant fungerer som før
+    const solo = fakeRegistry();
+    const soloTimers = fakeTimers();
+    const soloHandle = startWorkerRegistry(base({ registry: solo.port, role: "api", workerId: "api-0002aaaa", tenants: ["t-z"], timers: soloTimers.timers }));
+    await settle();
+    scanForSecrets(`bruk ${tok.github()}`);
+    expect(await soloHandle.beatNow()).toBe(true);
+    expect(solo.calls.counters).toEqual([{ tenant: "t-z", role: "api", deltas: [{ kind: "secret_scan_redactions", count: 1 }] }]);
+  });
+
+  it("D7: mislykkes hjerteslaget for primær-tenanten, skrives tellerne IKKE til en annen tenant; de legges tilbake og går til primær-tenanten ved neste vellykkede slag", async () => {
+    let failPrimary = false;
+    const reg = fakeRegistry({ failBeat: (tenant) => failPrimary && tenant === "t-a" });
+    const counters = new WorkerCounters();
+    const t = fakeTimers();
+    const handle = startWorkerRegistry(base({ registry: reg.port, role: "api", workerId: "api-0001aaaa", tenants: ["t-b", "t-a"], counters, timers: t.timers }));
+    await settle();
+    reg.calls.counterAttempts.length = 0;
+    counters.add("secret_scan_redactions", 4);
+    failPrimary = true;
+    expect(await handle.beatNow()).toBe(false);
+    expect(reg.calls.counterAttempts).toEqual([]); // ikke til t-b: tellerne er ikke «flyttet» til en annen tenant
+    failPrimary = false;
+    expect(await handle.beatNow()).toBe(true);
+    expect(reg.calls.counters).toEqual([{ tenant: "t-a", role: "api", deltas: [{ kind: "secret_scan_redactions", count: 4 }] }]);
+    expect(counters.drain()).toEqual([]);
+  });
+
+  it("D7: mislykkes selve teller-skrivingen til primær-tenanten, legges tellerne tilbake (ingen tap) og det gjøres kun ett forsøk per slag - aldri et reserveforsøk mot en annen tenant", async () => {
+    const reg = fakeRegistry({ failCounters: true });
+    const counters = new WorkerCounters();
+    const t = fakeTimers();
+    const handle = startWorkerRegistry(base({ registry: reg.port, tenants: ["t-b", "t-a"], counters, timers: t.timers }));
+    await settle();
+    reg.calls.counterAttempts.length = 0;
+    counters.add("cloud_screen_withheld", 2);
+    expect(await handle.beatNow()).toBe(false);
+    expect(reg.calls.counterAttempts).toEqual(["t-a"]);
+    expect(counters.drain()).toEqual([{ kind: "cloud_screen_withheld", count: 2 }]);
   });
 
   it("mislykket flush legger tellingen tilbake (ingen tap), og neste slag sender den", async () => {

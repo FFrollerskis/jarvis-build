@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  WORKER_DISK_MAX_AGE_MS, type DiskReading, type WorkerAvailability, type WorkerHealth, type WorkerRegistryOverview, type WorkerRegistryRow, type WorkerRoleSummary
+  WORKER_DISK_MAX_AGE_MS, WORKER_MEASUREMENT_RETENTION_MS, deadlinesForInterval, type DiskReading, type WorkerAvailability, type WorkerCounterTotal, type WorkerHealth, type WorkerRegistryOverview, type WorkerRegistryRow, type WorkerRoleSummary
 } from "@jarvis/core";
 import {
-  AVAILABILITY_FAIL_PERCENT, AVAILABILITY_WARN_PERCENT, DISK_FREE_FAIL_PERCENT, DISK_FREE_WARN_PERCENT, availabilityItems, diskItems
+  AVAILABILITY_FAIL_PERCENT, AVAILABILITY_WARN_PERCENT, DISK_FREE_FAIL_PERCENT, DISK_FREE_WARN_PERCENT, availabilityItems, diskItems, roleHeartbeatItem, workerCounterItem, workerHealthNo
 } from "../src/control-center/workers.ts";
 
 /**
@@ -99,5 +99,46 @@ describe("ledig disk: terskelene (advarsel under 15 % ledig, feil under 5 %) og 
     expect(items[0]?.status).toBe("UNKNOWN");
     expect(items[0]?.facts).toMatchObject({ measured: false, error: "probe_timeout" });
     expect(JSON.stringify(items)).not.toContain("/");
+  });
+});
+
+describe("tekstene sier det som faktisk gjelder (fiksrunde 1: D7, D8, D10a)", () => {
+  it("D10a: «borte» oppgir 120 hjerteslag-intervaller (utledet av den faktiske fristen), aldri «over en time» - fristen er prosessens eget intervall x 120, så den er 4 min ved 2 s og 1 time først ved 30 s", () => {
+    const factor = deadlinesForInterval(30_000).gone_after_ms / 30_000;
+    expect(factor).toBe(120);
+    expect(deadlinesForInterval(2_000).gone_after_ms).toBe(4 * 60_000);
+    expect(workerHealthNo("gone")).toBe(`BORTE (ingen hjerteslag på over ${factor} intervaller)`);
+    expect(workerHealthNo("gone")).not.toContain("en time");
+    // ...og i det ferdige elementet for en prosess med 2 s intervall som ikke har slått på fem minutter (borte etter 4 min)
+    const row: WorkerRegistryRow = {
+      tenant_id: "tenant-items", worker_id: "api-items1", role: "api", build: "test", contract_version: 1, capabilities: [], status: "running", interval_ms: 2_000,
+      started_at: iso(NOW - 3_600_000), last_seen_at: iso(NOW - 5 * 60_000), beats: 100, disk: []
+    };
+    const summary: WorkerRoleSummary = { role: "api", health: "gone", freshest: row, age_ms: 5 * 60_000, instances: { ...ZERO, gone: 1 }, lingering: [] };
+    const item = roleHeartbeatItem(summary, NOW, { id: "role:api", label: "Hjerteslag: api", roleName: "api" });
+    expect(item.status).toBe("FAIL");
+    expect(item.detail_no).toContain("BORTE (ingen hjerteslag på over 120 intervaller)");
+    expect(item.detail_no).not.toContain("over en time");
+  });
+
+  it("D8: tilgjengelighetens «målt siden» sier at det er den eldste BEHOLDTE målingen, og hvor lenge målinger beholdes (utledet av opprydningsfristen)", () => {
+    expect(WORKER_MEASUREMENT_RETENTION_MS).toBe(8 * 86_400_000);
+    const item = availabilityItems(overviewWith({ availability: [availability(99.5)] }), NOW).find((i) => i.id === "availability:api");
+    expect(item?.detail_no).toContain("eldste beholdte måling; målinger eldre enn 8 døgn ryddes");
+    expect(item?.detail_no).not.toContain("…"); // teksten er ikke klippet (taket er 400 tegn)
+  });
+
+  it("D7: tellerelementet sier at tallet er prosess-globalt og vist i primær-eiertenanten, og at andre eier-tenanter viser 0; fakta har omfanget; teksten er ikke klippet selv med den lengste beskrivelsen", () => {
+    const counter: WorkerCounterTotal = { kind: "secret_scan_redactions", total: 1_234_567, since: iso(NOW - 12 * 86_400_000), reason: "measured", by_role: { api: 1_000_000, worker: 234_567 } };
+    const overview: WorkerRegistryOverview = { ...overviewWith(), counters: [counter] };
+    // den lengste beskrivelsen Sikkerhet-senteret bruker (hemmelighetsskanneren): ordlyden er kopiert hit så en utvidelse der fanges av klippegrensen
+    const what = "fjerninger utført av hemmelighetsskanneren (samme tekst kan skannes i flere lag, så det er antall fjerninger, ikke unike hemmeligheter)";
+    const item = workerCounterItem({ id: "secret_scan", label: "Hemmeligheter fjernet av skanneren", kind: "secret_scan_redactions", overview, nowMs: NOW, what });
+    expect(item.status).toBe("OK");
+    expect(item.facts).toMatchObject({ measured: true, total: 1_234_567, scope: "process_global_primary_owner_tenant", method: "process_counter_flushed_by_heartbeat" });
+    expect(item.detail_no).toContain("prosess-global, vist i primær-eiertenanten (andre eier-tenanter viser 0)");
+    expect(item.detail_no).toContain("en krasj mister de siste sekundene");
+    expect(item.detail_no).not.toContain("…");
+    expect((item.detail_no ?? "").length).toBeLessThanOrEqual(400);
   });
 });

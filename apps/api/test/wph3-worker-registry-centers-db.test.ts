@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
-import { PgWorkerRegistry, type DiskReading, type WorkerRegistryReader } from "@jarvis/core";
+import { PgWorkerRegistry, WorkerCounters, type DiskReading, type WorkerRegistryReader } from "@jarvis/core";
 import { ControlCenterRegistry, composeInfraStatus, type ControlCenterReport, type InfraStatusReport } from "@jarvis/executive";
 import { KillSwitch, OwnerControls } from "@jarvis/policy";
 import type { BackupStatusRead } from "../src/backup-status.ts";
@@ -8,6 +8,7 @@ import { createAgentCenter } from "../src/control-center/agent.ts";
 import { createOperationsCenter } from "../src/control-center/operations.ts";
 import { registerControlCenters } from "../src/control-center/register.ts";
 import { createSecurityCenter } from "../src/control-center/security.ts";
+import { startWorkerRegistry } from "../src/worker-registry-wiring.ts";
 import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
 
 /**
@@ -15,6 +16,7 @@ import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
  *  - Drift viser «Workere (hjerteslag)» (helse per rolle fra alder mot intervall, eldre instans som informasjon), tilgjengelighet MÅLT fra hjerteslag-bøtter (eller IKKE målt: for ny / ingen hjerteslag) og diskmålinger (etikett og tall);
  *  - Agenter viser worker-rollens hjerteslag, og «bevis på at en worker lever» godtar et ferskt hjerteslag; Sikkerhet viser skanner-/skyskjerm-tellerne MÅLT (metode og «siden») eller IKKE målt (en null uten måling er ikke «0»);
  *  - tenant-isolasjon: A ser aldri B sine prosesser eller tellere;
+ *  - tellerne er prosess-globale (fiksrunde 1, D7): med to eier-tenanter skrives de til ÉN (den første sortert), summen i sentrene er delta (ikke 2x delta), og den andre viser 0 uten kryss-tenant-lekkasje;
  *  - UTEN registeret (avhengigheten utelatt, eller flagget ikke eksakt `on`) er elementene og ordlyden de gamle «IKKE målt»-ene (flagg AV = main);
  *  - et uleselig register gir UKJENT (kun feilkategori, aldri meldingen) og velter ikke senteret; senterne skriver ingenting.
  */
@@ -22,12 +24,17 @@ let db: H0Db;
 const TENANT_A = "tenant-w3-a";
 const TENANT_B = "tenant-w3-b";
 const TENANT_C = "tenant-w3-c";
+// D7: to eier-tenanter for ÉN prosess (tellerne er prosess-globale). Sortert er D først, så D er primær-tenanten selv om E står først i lista.
+const TENANT_D = "tenant-w3-d";
+const TENANT_E = "tenant-w3-e";
 const at = (h: number, m: number, s = 0): Date => new Date(Date.UTC(2026, 11, 16, h, m, s));
 const NOW = at(12, 7, 30);
 const idFor = (tenant: string): IdentityContext => ({ person_id: `person-${tenant}`, tenant_id: tenant, memory_space_id: "personal", session_id: "s", device_id: "d", channel: "web", auth_strength: "signed" });
 const idA = idFor(TENANT_A);
 const idB = idFor(TENANT_B);
 const idC = idFor(TENANT_C);
+const idD = idFor(TENANT_D);
+const idE = idFor(TENANT_E);
 const GB = 1_000_000_000;
 
 let clock = NOW;
@@ -54,7 +61,7 @@ const tableCounts = async (): Promise<number[]> => (await Promise.all(["worker_r
 
 beforeAll(async () => {
   db = await startH0Db("wph3c");
-  await seedTenants(db.adminPool, [TENANT_A, TENANT_B, TENANT_C].map((t) => ({ tenant_id: t, person_id: `person-${t}` })));
+  await seedTenants(db.adminPool, [TENANT_A, TENANT_B, TENANT_C, TENANT_D, TENANT_E].map((t) => ({ tenant_id: t, person_id: `person-${t}` })));
   registry = new PgWorkerRegistry(db.appPool, { now: () => clock });
   const authority = { owner_person_id: idA.person_id };
   killSwitch = new KillSwitch(db.appPool, authority);
@@ -296,5 +303,51 @@ describe("sentrene skriver ingenting", () => {
     for (const id of [idA, idB, idC]) await Promise.all([operations(id, registry), agent(id, registry), security(id, registry)]);
     expect(await tableCounts()).toEqual(before);
     expect(before[0]).toBe(5); // A: tre prosesser (to api-instanser og én worker), B: to, C: ingen
+  });
+});
+
+describe("tellerne er prosess-globale: med to eier-tenanter skrives de til ÉN, og summen er delta (fiksrunde 1, D7)", () => {
+  // Skal stå SIST i filen: testen skriver rader for D og E og forstyrrer ellers radtellingen i «sentrene skriver ingenting».
+  it("én prosess (api) med eier-tenantene [E, D]: 5 skanner-fjerninger og 3 skyskjerm-tilbakeholdelser havner KUN i D (første sortert); begge tenantene får hjerteslag; D viser delta, E viser 0, summen er delta - ikke 2x", async () => {
+    clock = at(12, 5);
+    const counters = new WorkerCounters();
+    counters.add("secret_scan_redactions", 5);
+    counters.add("cloud_screen_withheld", 3);
+    const handle = startWorkerRegistry({
+      registry, role: "api", workerId: "api-ffff0006", tenants: [TENANT_E, TENANT_D], config: { intervalMs: 30_000, diskTargets: [], build: "abc1234" },
+      now: () => clock, startedAt: at(12, 4), counters, observeCounters: false, log: () => undefined, stopTimeoutMs: 20_000,
+      timers: { setInterval: () => ({ unref: () => undefined }), clearInterval: () => undefined }
+    });
+    expect(await handle.stop()).toBe(true); // venter ut det første slaget (som flusher tellerne) og sender det siste (`stopping`)
+    const stored = (await db.adminPool.query(
+      `SELECT tenant_id, kind, role, value::int AS value FROM worker_measurements WHERE tenant_id = ANY($1::text[]) AND kind <> 'beat' ORDER BY tenant_id, kind`, [[TENANT_D, TENANT_E]]
+    )).rows;
+    expect(stored).toEqual([
+      { tenant_id: TENANT_D, kind: "cloud_screen_withheld", role: "api", value: 3 },
+      { tenant_id: TENANT_D, kind: "secret_scan_redactions", role: "api", value: 5 }
+    ]);
+    const beaten = (await db.adminPool.query(`SELECT tenant_id FROM worker_registry WHERE tenant_id = ANY($1::text[]) AND worker_id = 'api-ffff0006' ORDER BY tenant_id`, [[TENANT_D, TENANT_E]])).rows;
+    expect(beaten).toEqual([{ tenant_id: TENANT_D }, { tenant_id: TENANT_E }]); // hjerteslaget går fortsatt til BEGGE eier-tenantene
+
+    const d = await security(idD, registry);
+    const e = await security(idE, registry);
+    const scanD = item(d, "suspicious", "secret_scan");
+    const scanE = item(e, "suspicious", "secret_scan");
+    expect(scanD).toMatchObject({ status: "OK", facts: { measured: true, total: 5, by_role_api: 5, scope: "process_global_primary_owner_tenant" } });
+    expect(scanE).toMatchObject({ status: "OK", facts: { measured: true, total: 0, scope: "process_global_primary_owner_tenant" } });
+    expect(item(d, "suspicious", "cloud_screen")).toMatchObject({ facts: { measured: true, total: 3 } });
+    expect(item(e, "suspicious", "cloud_screen")).toMatchObject({ facts: { measured: true, total: 0 } });
+    // summen over eier-tenantene er delta (5), ikke 2x delta (10)
+    expect(Number(scanD.facts?.["total"]) + Number(scanE.facts?.["total"])).toBe(5);
+    // elementteksten sier det, uavkortet (detalj-teksten klippes ved 400 tegn): prosess-global og vist i primær-eiertenanten
+    for (const text of [scanD.detail_no ?? "", scanE.detail_no ?? "", item(d, "suspicious", "cloud_screen").detail_no ?? ""]) {
+      expect(text).toContain("prosess-global, vist i primær-eiertenanten (andre eier-tenanter viser 0)");
+      expect(text).toContain("en krasj mister de siste sekundene");
+      expect(text).not.toContain("…");
+      expect(text.length).toBeLessThanOrEqual(400);
+    }
+    // ingen kryss-tenant-lekkasje: E sin rapport inneholder ikke D sine tall
+    expect(JSON.stringify(e)).not.toContain("\"total\":5");
+    expect(JSON.stringify(e)).not.toContain("\"total\":3");
   });
 });

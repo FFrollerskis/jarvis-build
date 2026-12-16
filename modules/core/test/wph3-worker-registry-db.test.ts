@@ -369,6 +369,75 @@ describe("F: opprydding med injisert klokke", () => {
   });
 });
 
+describe("H: vinduet i `read()` har SAMME justering som reglene (fiksrunde 1: D8, A-L4 / A09 / A15 / A16)", () => {
+  // «nå» er IKKE justert (12:32:17): 24 t tilbake er 12:32:17 i går, altså midt i time-bøtten 12:00 og i 5-minutters-bøtten 12:30.
+  const NOW = Date.UTC(2026, 11, 16, 12, 32, 17);
+  const Y = (h: number, m: number): number => Date.UTC(2026, 11, 15, h, m, 0); // i går
+  const TD = (h: number, m: number): number => Date.UTC(2026, 11, 16, h, m, 0); // i dag
+  const iso = (ms: number): string => new Date(ms).toISOString();
+  const tenant = async (id: string): Promise<void> => {
+    await admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'person') ON CONFLICT DO NOTHING`, [id]);
+  };
+  const seedMeasurement = async (tenantId: string, kind: string, role: string, bucket: number, value: number): Promise<void> => {
+    await admin.query(`INSERT INTO worker_measurements (tenant_id, kind, role, bucket_start, value) VALUES ($1, $2, $3, $4, $5)`, [tenantId, kind, role, new Date(bucket), value]);
+  };
+
+  it("counter-window: en time-bøtte som delvis overlapper de siste 24 t tas MED av SQL (ikke bare i `since`); bøtten før vinduet gjør det ikke; summen og «siden» stemmer overens", async () => {
+    await tenant("t-h3-win");
+    clock = NOW - 30 * 3_600_000;
+    await registry().beat("t-h3-win", beat({ worker_id: "api-win00001", role: "api" }));
+    clock = NOW;
+    await registry().beat("t-h3-win", beat({ worker_id: "api-win00001", role: "api" }));
+    await seedMeasurement("t-h3-win", "secret_scan_redactions", "api", Y(11, 0), 100); // slutter 12:00 i går: helt utenfor vinduet
+    await seedMeasurement("t-h3-win", "secret_scan_redactions", "api", Y(12, 0), 7); // 12:00-13:00 i går: overlapper vinduet (starter 12:32:17)
+    await seedMeasurement("t-h3-win", "secret_scan_redactions", "api", Y(13, 0), 3);
+    const raw = await registry().read("t-h3-win", NOW);
+    expect(raw.counter_rows.map((r) => [iso(r.bucket_start_ms), r.value])).toEqual([[iso(Y(12, 0)), 7], [iso(Y(13, 0)), 3]]);
+    const counter = deriveWorkerOverview(raw, NOW, []).counters.find((c) => c.kind === "secret_scan_redactions");
+    expect(counter).toMatchObject({ total: 10, by_role: { api: 10 }, reason: "measured" });
+    expect(counter?.since).toBe(iso(Y(12, 0))); // det SENESTE av «24 t tilbake rundet ned til hel time» (12:00) og første måling (30 t før nå): «siden» påstår ikke mer enn SQL hentet
+  });
+
+  it("A16: `now` som ikke ligger på en bøtte-grense - hjerteslag-bøtten 12:30 i går er MED (vinduet starter i bøtten som inneholder «nå minus 24 t»), 12:25 er ikke, og den løpende bøtten teller aldri som fullført", async () => {
+    await tenant("t-h3-win2");
+    for (const bucket of [Y(12, 25), Y(12, 30), Y(12, 35), TD(12, 25), TD(12, 30)]) await seedMeasurement("t-h3-win2", "beat", "api", bucket, 1);
+    const raw = await registry().read("t-h3-win2", NOW);
+    expect(raw.beat_buckets.map((b) => iso(b.bucket_start_ms))).toEqual([iso(Y(12, 30)), iso(Y(12, 35)), iso(TD(12, 25)), iso(TD(12, 30))]);
+    expect(raw.first_beat_ms).toEqual({ api: Y(12, 25) }); // eldste BEHOLDTE bøtte (ikke begrenset til vinduet)
+    const availability = deriveWorkerOverview(raw, NOW, []).availability.find((a) => a.role === "api");
+    // fullførte bøtter: 12:30 i går ... 12:25 i dag = 288 stk; tre har slag (12:30 og 12:35 i går, 12:25 i dag); 12:30 i dag er den løpende
+    expect(availability).toMatchObject({ reason: "measured", total_buckets: 288, ok_buckets: 3, window_ms: 24 * 3_600_000 });
+  });
+
+  it("A15: mer enn 60 prosess-rader - de 60 NYESTE returneres (`last_seen_at` synkende, så `worker_id` stigende), også når likt tidspunkt ligger akkurat på kuttet", async () => {
+    await tenant("t-h3-many");
+    const seed = async (id: string, minutesAgo: number): Promise<void> => {
+      await admin.query(
+        `INSERT INTO worker_registry (tenant_id, worker_id, role, status, interval_ms, started_at, last_seen_at) VALUES ('t-h3-many', $1, 'worker', 'running', 30000, $2, $2)`, [id, new Date(NOW - minutesAgo * 60_000)]
+      );
+    };
+    const pad = (n: number): string => String(n).padStart(2, "0");
+    for (let i = 0; i <= 57; i += 1) await seed(`w-ord-${pad(i)}`, i);
+    for (const id of ["w-tie-c", "w-tie-a", "w-tie-b"]) await seed(id, 58); // tre rader med SAMME tidspunkt: to av dem er med innenfor de 60, den siste av dem faller utenfor
+    for (let i = 59; i <= 69; i += 1) await seed(`w-ord-${pad(i)}`, i);
+    const raw = await registry().read("t-h3-many", NOW);
+    expect(raw.rows).toHaveLength(60);
+    expect(raw.rows.map((r) => r.worker_id)).toEqual([...Array.from({ length: 58 }, (_, i) => `w-ord-${pad(i)}`), "w-tie-a", "w-tie-b"]);
+  });
+
+  it("«siden» er den eldste BEHOLDTE hjerteslag-målingen: etter opprydding (8 døgn) flytter den seg fram, og første hjerteslag noensinne kan ligge tidligere", async () => {
+    await tenant("t-h3-keep");
+    await seedMeasurement("t-h3-keep", "beat", "api", NOW - 9 * 86_400_000, 1); // eldre enn 8 døgn: ryddes
+    await seedMeasurement("t-h3-keep", "beat", "api", TD(11, 0), 1);
+    expect((await registry().read("t-h3-keep", NOW)).first_beat_ms).toEqual({ api: NOW - 9 * 86_400_000 });
+    clock = NOW;
+    await registry().prune("t-h3-keep");
+    const after = await registry().read("t-h3-keep", NOW);
+    expect(after.first_beat_ms).toEqual({ api: TD(11, 0) });
+    expect(deriveWorkerOverview(after, NOW, []).measured_since).toBe(iso(TD(11, 0)));
+  });
+});
+
 describe("G: diskmålingene lagres kun som lukket form", () => {
   it("en diskmåling med feilkode lagres uten tall; detail har kun `disk`", async () => {
     clock = T0;

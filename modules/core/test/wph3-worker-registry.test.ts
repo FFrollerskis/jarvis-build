@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   WORKER_BEAT_BUCKET_MS, WORKER_BUILD_PATTERN, WORKER_CAPABILITY_PATTERN, WORKER_COUNTER_BUCKET_MS, WORKER_DISK_LABEL_PATTERN, WORKER_DISK_TIME_PATTERN, WORKER_MAX_CAPABILITIES, WORKER_MAX_DISK_READINGS, WORKER_MEASUREMENT_WINDOW_MS,
   WorkerCounters, WorkerRegistryInputError,
-  assertDeadlines, computeAvailability, deadlinesForInterval, deriveWorkerHealth, deriveWorkerOverview, sanitizeDiskReadings, setSecretScanObserver,
+  assertDeadlines, computeAvailability, deadlinesForInterval, deriveWorkerHealth, deriveWorkerOverview, measurementWindowStartMs, sanitizeDiskReadings, setSecretScanObserver,
   scanForSecrets, scanStructuredForSecrets, sumWorkerCounter, summarizeWorkerRoles, validateWorkerBeat,
   type DiskReading, type WorkerBeat, type WorkerRegistryRaw, type WorkerRegistryRow
 } from "../src/index.ts";
@@ -168,6 +168,48 @@ describe("tilgjengelighet i prosent (hjerteslag-bøtter)", () => {
   it("prosenten avrundes til én desimal (1 av 3 = 33,3)", () => {
     const r = computeAvailability({ role: "api", bucketStartsMs: [cur - 3 * B], firstBucketMs: cur - 3 * B, nowMs: T0 });
     expect(r.percent).toBe(33.3);
+  });
+
+  it("D8/A09: grensene med ujustert `now` - vinduet starter i bøtten som inneholder «nå minus 24 t» (en bøtte nøyaktig PÅ starten telles, én før telles ikke), og den løpende bøtten er aldri med", () => {
+    const now = T0 + 32 * 60_000 + 17_000; // 12:32:17 - midt i en 5-minutters bøtte, og et annet sted i timen enn 5-minutters-grensen (time- og 5-minutters-justering gir ulike starter)
+    const current = Math.floor(now / B) * B; // 12:30 (den løpende bøtten)
+    const start = current - 288 * B; // 12:30 i går: bøtten som inneholder «nå minus 24 t» (12:32:17 i går); time-justering ville gitt 12:00 og 294 bøtter
+    const r = computeAvailability({
+      role: "api", nowMs: now, firstBucketMs: start - 10 * B,
+      bucketStartsMs: [start - B, start, start + B, current - B, current, current + B] // én før vinduet, to første i vinduet, siste fullførte, den løpende og en framtidig
+    });
+    expect(r).toMatchObject({ reason: "measured", total_buckets: 288, ok_buckets: 3, window_ms: 288 * B });
+    expect(r.percent).toBe(1);
+  });
+});
+
+describe("D8: vinduets start rundes NED til en hel bøtte, med samme funksjon i SQL-lesingen og i reglene", () => {
+  const HOUR = WORKER_COUNTER_BUCKET_MS;
+  const DAY = WORKER_MEASUREMENT_WINDOW_MS;
+  const now = Date.UTC(2026, 11, 16, 12, 32, 17);
+
+  it("nå minus vinduet, rundet ned: time-bøtter gir 12:00 i går, 5-minutters-bøtter gir 12:30 i går; et justert `nå` rykker ikke en bøtte", () => {
+    expect(iso(measurementWindowStartMs(now, DAY, HOUR))).toBe("2026-12-15T12:00:00.000Z");
+    expect(iso(measurementWindowStartMs(now, DAY, WORKER_BEAT_BUCKET_MS))).toBe("2026-12-15T12:30:00.000Z");
+    expect(iso(measurementWindowStartMs(Date.UTC(2026, 11, 16, 12, 0, 0), DAY, HOUR))).toBe("2026-12-15T12:00:00.000Z");
+    expect(iso(measurementWindowStartMs(Date.UTC(2026, 11, 16, 11, 59, 59, 999), DAY, HOUR))).toBe("2026-12-15T11:00:00.000Z");
+    expect(measurementWindowStartMs(now, 0, HOUR)).toBe(Date.UTC(2026, 11, 16, 12, 0, 0));
+  });
+
+  it("A09: tellerne regnes i hele timer - en time-bøtte som delvis overlapper vinduet telles (akkurat PÅ vinduets start), bøtten før telles ikke, og «siden» er vinduets start (aldri 5-minutters-justert)", () => {
+    const start = measurementWindowStartMs(now, DAY, HOUR); // 12:00 i går
+    const rows = [
+      { kind: "secret_scan_redactions", role: "api", bucketStartMs: start - HOUR, value: 100 }, // en time FØR vinduets start: utenfor
+      { kind: "secret_scan_redactions", role: "api", bucketStartMs: start, value: 7 }, // akkurat på starten: med (grensen er `<`, ikke `<=`)
+      { kind: "secret_scan_redactions", role: "worker", bucketStartMs: start + HOUR, value: 3 },
+      { kind: "cloud_screen_withheld", role: "api", bucketStartMs: start, value: 50 } // en annen art
+    ];
+    const counted = sumWorkerCounter({ kind: "secret_scan_redactions", firstBeatMs: start - 40 * HOUR, nowMs: now, rows });
+    expect(counted).toMatchObject({ total: 10, by_role: { api: 7, worker: 3 }, since: iso(start), reason: "measured" });
+    // «siden» er det SENESTE av vinduets start og første måling: en yngre måling gir «siden» = første måling, uten å endre summen av raden i vinduet
+    const young = sumWorkerCounter({ kind: "secret_scan_redactions", firstBeatMs: start + 5 * 60_000, nowMs: now, rows });
+    expect(young.since).toBe(iso(start + 5 * 60_000));
+    expect(young.total).toBe(10);
   });
 });
 

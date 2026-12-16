@@ -13,6 +13,7 @@ import { setCloudScreenObserver } from "./cloud-tool-screen.ts";
  *
  * AV: ingenting skjer - ingen timer, ingen databaseskriving, ingen observatør, ingen ny loggline (prosessen er identisk med main). PÅ: prosessen skriver et hjerteslag per eier-tenant hvert intervall (standard 30 s),
  * måler ledig diskplass for de oppgitte stiene (hvert 5. minutt, aldri stien i databasen, kun en etikett) og flusher prosess-tellerne (skannerens fjerninger, skyskjermens tilbakeholdelser) sammen med hjerteslaget.
+ * Tellerne er prosess-globale og skrives til ÉN eier-tenant (den første i sortert rekkefølge), ikke til alle.
  * Ingenting her kan velte prosessen: alle feil fanges og telles, og tidtakerne er `unref`. `heartbeat-sender.ts` / `watchdog-heartbeat.ts` (den eksterne dead-man's switchen) er UBERØRT: dette er en annen ting (registeret
  * er en intern oversikt per prosess, ikke et varsel utenfra).
  */
@@ -178,7 +179,10 @@ export interface StartWorkerRegistryOptions {
   /** `api` eller `worker` (HF5 JX1b kan legge til flere). */
   role: string;
   workerId: string;
-  /** Eier-tenantene (`ownerTenants`): hjerteslag og tellere skrives per tenant, hver i sin egen RLS-transaksjon. */
+  /**
+   * Eier-tenantene (`ownerTenants`): hjerteslaget skrives per tenant, hver i sin egen RLS-transaksjon. Tellerne er derimot PROSESS-GLOBALE (observatørene ser all skanning og skjerming i prosessen, uavhengig av tenant) og skrives
+   * kun til ÉN tenant, den første i sortert rekkefølge (D7: aldri kopiert til alle, ellers ble summen N ganger for stor og hver tenant viste samme tall).
+   */
   tenants: readonly string[];
   config: WorkerRegistryConfig;
   /** Første slag er `running` (registeret startes når sammensetningen er ferdig); `starting` finnes for en tidligere start. */
@@ -212,7 +216,8 @@ const errorCode = (err: unknown): string => {
 
 /** Starter hjerteslagene. Første slag sendes straks (uten å vente). Alle feil fanges; prosessen kan ikke velte av registeret. */
 export function startWorkerRegistry(options: StartWorkerRegistryOptions): WorkerRegistryHandle {
-  if (options.tenants.length === 0) throw new WorkerRegistryConfigError(["tenants_empty"]);
+  const counterTenant = [...options.tenants].sort()[0];
+  if (counterTenant === undefined) throw new WorkerRegistryConfigError(["tenants_empty"]);
   const now = options.now ?? (() => new Date());
   const timers = options.timers ?? realTimers;
   const counters = options.counters ?? new WorkerCounters();
@@ -244,7 +249,9 @@ export function startWorkerRegistry(options: StartWorkerRegistryOptions): Worker
       }
       const deltas = counters.drain();
       let allOk = true;
+      // Tellerne er prosess-globale: de skrives til ÉN tenant (`counterTenant`), én gang per slag - aldri kopiert til alle eier-tenantene. Lykkes ikke den ene skrivingen, legges de tilbake (`restore`) og prøves igjen neste slag.
       let countersOk = deltas.length === 0;
+      let countersTried = false;
       for (const tenant of options.tenants) {
         try {
           const { beats } = await options.registry.beat(tenant, {
@@ -258,7 +265,8 @@ export function startWorkerRegistry(options: StartWorkerRegistryOptions): Worker
           if (consecutiveFailures === 1 || consecutiveFailures % 20 === 0) log({ msg: "worker_registry_beat_failed", role: options.role, consecutive_failures: consecutiveFailures, error: errorCode(err) });
           continue;
         }
-        if (deltas.length > 0) {
+        if (deltas.length > 0 && tenant === counterTenant && !countersTried) {
+          countersTried = true;
           try {
             await options.registry.addCounters(tenant, options.role, deltas);
             countersOk = true;
@@ -267,7 +275,7 @@ export function startWorkerRegistry(options: StartWorkerRegistryOptions): Worker
           }
         }
       }
-      // Ingen tenant tok imot tellerne: legg dem tilbake, så de ikke går tapt (neste slag prøver igjen).
+      // Tellerne ble ikke skrevet (tenanten sitt hjerteslag eller selve skrivingen feilet): legg dem tilbake, så de ikke går tapt (neste slag prøver igjen).
       if (!countersOk) counters.restore(deltas);
       if (allOk) consecutiveFailures = 0;
       return allOk;

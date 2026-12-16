@@ -10,6 +10,9 @@ import { withTenantTransaction } from "../db/pool.ts";
  *  - tilgjengelighet i prosent: andelen FULLFØRTE 5-minutters bøtter (siden registeret begynte å måle for rollen, høyst 24 t) med minst ett hjerteslag. Oppløsningen er 5 minutter (et opphold kortere enn en bøtte kan gå upåaktet hen),
  *    og det er et PROSESS-hjerteslag til databasen, ikke en ekstern sondering utenfra. Før første fullførte bøtte finnes ingen verdi (`IKKE MÅLT`), aldri 100 %.
  *  - tellere (skanner/skyskjerm): additive per time, flushet av hjerteslaget; en krasj mister de siste sekundene. Teller kun i prosessene som kjører registeret (flagget), og kun fra målingen begynte.
+ *    Tellerne er PROSESS-GLOBALE (observatørene ser all skanning i prosessen, ikke per tenant): de skrives til ÉN eier-tenant (den første i sortert rekkefølge), og en annen eier-tenant viser 0 uten at det betyr «ingenting talt».
+ *  - «målt siden» = det SENESTE av «24 t tilbake, rundet ned til hel bøtte» og den eldste BEHOLDTE hjerteslag-målingen (målinger eldre enn 8 døgn ryddes, så første hjerteslag kan ligge tidligere). Vinduet rundes ned til samme bøtte
+ *    i SQL-lesingen og i reglene (`measurementWindowStartMs`): en bøtte som delvis overlapper vinduet tas med begge steder, og «siden» påstår aldri mer enn det som faktisk ble hentet.
  */
 
 /** Rad-/kontraktsformen (økes kun når formen endres; JX1b kan øke den når kapabiliteter fylles). */
@@ -234,6 +237,15 @@ export function summarizeWorkerRoles(rows: readonly WorkerRegistryRow[], nowMs: 
   return out;
 }
 
+/**
+ * Starten på måle-vinduet: «nå minus vinduet», rundet NED til en hel bøtte (hjerteslag: 5 min, tellere: 1 time). ÉN funksjon brukt av både SQL-lesingen (`PgWorkerRegistry.read`) og reglene (`computeAvailability`, `sumWorkerCounter`),
+ * slik at «målt siden» aldri påstår mer enn det SQL faktisk hentet, og en bøtte som delvis overlapper vinduet verken forsvinner i spørringen eller telles i reglene (fiksrunde 1, D8: lesingen brukte før 5 minutter for begge,
+ * mens tellerne ble regnet i hele timer).
+ */
+export function measurementWindowStartMs(nowMs: number, windowMs: number, bucketMs: number): number {
+  return Math.floor((nowMs - windowMs) / bucketMs) * bucketMs;
+}
+
 export interface WorkerAvailability {
   role: string;
   /** Prosent med én desimal, eller null når den ikke kan måles ennå. */
@@ -242,14 +254,14 @@ export interface WorkerAvailability {
   total_buckets: number;
   /** Faktisk målt vindu i ms (<= 24 t; kortere når registeret er nytt). */
   window_ms: number;
-  /** Når målingen for rollen begynte (første hjerteslag), eller null. */
+  /** Starten på rollens eldste BEHOLDTE hjerteslag-bøtte (= første hjerteslag så lenge det ikke er ryddet bort etter 8 døgn), eller null. */
   since: string | null;
   reason: "measured" | "no_data" | "too_short";
 }
 
 /**
  * Tilgjengelighet i prosent fra hjerteslag-bøtter. Kun FULLFØRTE bøtter teller (den løpende er ufullstendig). Vinduet begynner ved det seneste av «24 t siden» og «rollens første hjerteslag» (før det er det ikke målt - aldri en straff).
- * `firstBucketMs` = starten på rollens første bøtte noensinne (eller null). Gir `no_data`/`too_short` (aldri 100 %) når det ikke finnes minst én fullført bøtte.
+ * `firstBucketMs` = starten på rollens eldste BEHOLDTE bøtte (eller null; bøtter eldre enn 8 døgn er ryddet bort). Gir `no_data`/`too_short` (aldri 100 %) når det ikke finnes minst én fullført bøtte.
  */
 export function computeAvailability(input: { role: string; bucketStartsMs: readonly number[]; firstBucketMs: number | null; nowMs: number; windowMs?: number; bucketMs?: number }): WorkerAvailability {
   const bucketMs = input.bucketMs ?? WORKER_BEAT_BUCKET_MS;
@@ -257,7 +269,7 @@ export function computeAvailability(input: { role: string; bucketStartsMs: reado
   if (input.firstBucketMs === null || !Number.isFinite(input.nowMs)) return { role: input.role, percent: null, ok_buckets: 0, total_buckets: 0, window_ms: 0, since: null, reason: "no_data" };
   const currentBucket = Math.floor(input.nowMs / bucketMs) * bucketMs;
   const first = Math.floor(input.firstBucketMs / bucketMs) * bucketMs;
-  const start = Math.max(Math.floor((input.nowMs - windowMs) / bucketMs) * bucketMs, first);
+  const start = Math.max(measurementWindowStartMs(input.nowMs, windowMs, bucketMs), first);
   const total = Math.max(0, Math.round((currentBucket - start) / bucketMs));
   const since = new Date(input.firstBucketMs).toISOString();
   if (total < 1) return { role: input.role, percent: null, ok_buckets: 0, total_buckets: 0, window_ms: 0, since, reason: "too_short" };
@@ -274,7 +286,7 @@ export interface WorkerCounterTotal {
   kind: WorkerCounterKind;
   /** Sum siste vindu (alle roller). */
   total: number;
-  /** Fra når målingen gjelder (første hjerteslag for tenanten), eller null = ikke målt. */
+  /** Fra når målingen gjelder: det SENESTE av vinduets start (rundet ned til hel time) og tenantens eldste beholdte hjerteslag-måling, eller null = ikke målt. */
   since: string | null;
   reason: "measured" | "no_data";
   by_role: Record<string, number>;
@@ -283,7 +295,7 @@ export interface WorkerCounterTotal {
 /** Summerer en teller over vinduet. `firstBeatMs === null` (ingen hjerteslag noensinne) = `no_data` (en null uten måling er IKKE «0»). */
 export function sumWorkerCounter(input: { kind: WorkerCounterKind; rows: ReadonlyArray<{ kind: string; role: string; bucketStartMs: number; value: number }>; firstBeatMs: number | null; nowMs: number; windowMs?: number }): WorkerCounterTotal {
   if (input.firstBeatMs === null) return { kind: input.kind, total: 0, since: null, reason: "no_data", by_role: {} };
-  const windowStart = Math.floor((input.nowMs - (input.windowMs ?? WORKER_MEASUREMENT_WINDOW_MS)) / WORKER_COUNTER_BUCKET_MS) * WORKER_COUNTER_BUCKET_MS;
+  const windowStart = measurementWindowStartMs(input.nowMs, input.windowMs ?? WORKER_MEASUREMENT_WINDOW_MS, WORKER_COUNTER_BUCKET_MS);
   const by_role: Record<string, number> = {};
   let total = 0;
   for (const r of input.rows) {
@@ -335,7 +347,7 @@ export interface WorkerRegistryRaw {
   rows: WorkerRegistryRow[];
   /** Hjerteslag-bøtter siste vindu per rolle (starttidspunkt i ms). */
   beat_buckets: Array<{ role: string; bucket_start_ms: number }>;
-  /** Første hjerteslag-bøtte noensinne per rolle (ms). */
+  /** Eldste BEHOLDTE hjerteslag-bøtte per rolle (ms): bøtter eldre enn 8 døgn er ryddet bort, så første hjerteslag kan ligge tidligere. */
   first_beat_ms: Record<string, number>;
   counter_rows: Array<{ kind: string; role: string; bucket_start_ms: number; value: number }>;
 }
@@ -348,7 +360,7 @@ export interface WorkerRegistryOverview {
   roles: WorkerRoleSummary[];
   availability: WorkerAvailability[];
   counters: WorkerCounterTotal[];
-  /** Første hjerteslag for tenanten (grunnlaget for «målt siden»), eller null. */
+  /** Tenantens eldste BEHOLDTE hjerteslag-måling (grunnlaget for «målt siden»; første hjerteslag kan ligge tidligere når gamle bøtter er ryddet), eller null. */
   measured_since: string | null;
   rows: WorkerRegistryRow[];
 }
@@ -443,7 +455,9 @@ export class PgWorkerRegistry implements WorkerRegistryPort, WorkerRegistryReade
   }
 
   async read(tenantId: string, nowMs: number): Promise<WorkerRegistryRaw> {
-    const windowStart = new Date(Math.floor((nowMs - WORKER_MEASUREMENT_WINDOW_MS) / WORKER_BEAT_BUCKET_MS) * WORKER_BEAT_BUCKET_MS);
+    // Hver type måling får vinduet justert etter SIN bøtte (hjerteslag: 5 min, tellere: 1 time) - samme funksjon som reglene bruker (D8).
+    const windowStart = new Date(measurementWindowStartMs(nowMs, WORKER_MEASUREMENT_WINDOW_MS, WORKER_BEAT_BUCKET_MS));
+    const counterWindowStart = new Date(measurementWindowStartMs(nowMs, WORKER_MEASUREMENT_WINDOW_MS, WORKER_COUNTER_BUCKET_MS));
     return withTenantTransaction(this.pool, tenantId, async (client) => {
       const rows = (await client.query(
         `SELECT tenant_id, worker_id, role, build, contract_version, capabilities, status, interval_ms, started_at, last_seen_at, beats, detail
@@ -457,7 +471,7 @@ export class PgWorkerRegistry implements WorkerRegistryPort, WorkerRegistryReade
       )).rows as Array<{ role: string; first: Date }>;
       const counters = (await client.query(
         `SELECT kind, role, bucket_start, value FROM worker_measurements WHERE tenant_id = $1 AND kind = ANY($2::text[]) AND bucket_start >= $3 ORDER BY bucket_start LIMIT ${MAX_BUCKET_ROWS_READ}`,
-        [tenantId, [...WORKER_COUNTER_KINDS], windowStart]
+        [tenantId, [...WORKER_COUNTER_KINDS], counterWindowStart]
       )).rows as Array<{ kind: string; role: string; bucket_start: Date; value: string | number }>;
       return {
         rows: rows.map(rowFromDb),

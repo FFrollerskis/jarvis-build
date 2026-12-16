@@ -1,6 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import {
-  WORKER_COUNTER_BUCKET_MS, WORKER_DISK_MAX_AGE_MS, WORKER_EXPECTED_ROLES, WORKER_MEASUREMENT_WINDOW_MS, deriveWorkerOverview,
+  WORKER_COUNTER_BUCKET_MS, WORKER_DISK_MAX_AGE_MS, WORKER_EXPECTED_ROLES, WORKER_MEASUREMENT_RETENTION_MS, WORKER_MEASUREMENT_WINDOW_MS, deadlinesForInterval, deriveWorkerOverview,
   type DiskReading, type WorkerAvailability, type WorkerCounterKind, type WorkerHealth, type WorkerRegistryOverview, type WorkerRegistryReader, type WorkerRoleSummary
 } from "@jarvis/core";
 import { controlItem, controlSection, type ControlItem, type ControlSection, type ControlStatus } from "@jarvis/executive";
@@ -14,7 +14,8 @@ import { countsNo, relativeNo, safeCategory, safeRef } from "./shared.ts";
  *  - helse = alder på siste hjerteslag mot prosessens EGET intervall (avledet ved lesing, aldri lagret); en forventet rolle uten hjerteslag er «ikke sett» (advarsel);
  *  - tilgjengelighet = andelen fullførte 5-minuttersbøtter med minst ett hjerteslag - et PROSESS-hjerteslag til databasen, ikke en ekstern sondering utenfra;
  *  - ledig disk = det prosessen selv målte for de oppgitte stiene (etikett og tall, aldri sti), med målingens alder; en gammel måling er en advarsel;
- *  - tellere = prosess-tellere flushet av hjerteslaget, fra målingen begynte (et tall uten måling er ikke 0).
+ *  - tellere = prosess-tellere flushet av hjerteslaget, fra målingen begynte (et tall uten måling er ikke 0). De er PROSESS-GLOBALE og skrives til én eier-tenant (den første i sortert rekkefølge): elementet sier det, og en annen eier-tenant viser 0;
+ *  - «målt siden» = det seneste av vinduets start (rundet ned til hel bøtte, samme justering som SQL-lesingen) og den eldste BEHOLDTE hjerteslag-målingen (målinger eldre enn 8 døgn ryddes): teksten sier det.
  */
 
 /** Tilgjengelighet i prosent: under dette er en advarsel / en feil. */
@@ -27,8 +28,10 @@ export const DISK_FREE_FAIL_PERCENT = 5;
 const MAX_LINGERING_PER_ROLE = 3;
 
 const HEALTH_STATUS: Readonly<Record<WorkerHealth | "missing", ControlStatus>> = { ok: "OK", degraded: "WARN", stale: "FAIL", gone: "FAIL", stopped: "WARN", missing: "WARN" };
+/** Antall hjerteslag-intervaller uten slag før en prosess er «borte», utledet av den FAKTISKE fristen (`deadlinesForInterval`: prosessens EGET intervall x dette tallet). Teksten oppgir derfor intervaller og aldri en klokketid: fristen er 4 min ved 2 s-intervall og 1 time ved 30 s. */
+const GONE_AFTER_INTERVALS = deadlinesForInterval(1).gone_after_ms;
 const HEALTH_NO: Readonly<Record<WorkerHealth | "missing", string>> = {
-  ok: "i orden (nylig hjerteslag)", degraded: "DEGRADERT (hjerteslag mangler)", stale: "STALE (ingen hjerteslag på en stund)", gone: "BORTE (ingen hjerteslag på over en time)",
+  ok: "i orden (nylig hjerteslag)", degraded: "DEGRADERT (hjerteslag mangler)", stale: "STALE (ingen hjerteslag på en stund)", gone: `BORTE (ingen hjerteslag på over ${GONE_AFTER_INTERVALS} intervaller)`,
   stopped: "STOPPET (ryddig avslutning, ingen nyere instans)", missing: "IKKE SETT (ingen hjerteslag registrert)"
 };
 
@@ -135,7 +138,7 @@ export function availabilityItems(overview: WorkerRegistryOverview, nowMs: numbe
     }
     return controlItem({
       ...base, status: availabilityStatus(a.percent), observed_at: a.since,
-      detail_no: `${percentNo(a.percent)} %: ${a.ok_buckets} av ${a.total_buckets} fullførte 5-minuttersbøtter siste ${windowNo(a.window_ms)} hadde minst ett hjerteslag (målt siden ${relativeNo(a.since, nowMs)}). Prosess-hjerteslag til databasen, ikke en ekstern sondering; opphold kortere enn 5 minutter oppdages ikke. Advarsel under ${AVAILABILITY_WARN_PERCENT} %, feil under ${AVAILABILITY_FAIL_PERCENT} %.`,
+      detail_no: `${percentNo(a.percent)} %: ${a.ok_buckets} av ${a.total_buckets} fullførte 5-minuttersbøtter siste ${windowNo(a.window_ms)} hadde minst ett hjerteslag (målt siden ${relativeNo(a.since, nowMs)} = eldste beholdte måling; målinger eldre enn ${Math.round(WORKER_MEASUREMENT_RETENTION_MS / 86_400_000)} døgn ryddes). Prosess-hjerteslag til databasen, ikke en ekstern sondering; opphold kortere enn 5 minutter oppdages ikke. Advarsel under ${AVAILABILITY_WARN_PERCENT} %, feil under ${AVAILABILITY_FAIL_PERCENT} %.`,
       facts: { role: roleName, measured: true, percent: a.percent, ok_buckets: a.ok_buckets, total_buckets: a.total_buckets, window_ms: a.window_ms, since: a.since, method: "heartbeat_buckets_5min" }
     });
   });
@@ -214,9 +217,9 @@ export function workerCounterItem(args: { id: string; label: string; kind: Worke
   const byRole = Object.entries(c.by_role).sort(([a], [b]) => a.localeCompare(b)).slice(0, 8);
   return controlItem({
     id: args.id, label: args.label, status: "OK", observed_at: c.since,
-    detail_no: `${c.total} ${args.what} siste ${windowNo(WORKER_MEASUREMENT_WINDOW_MS)} (målt siden ${relativeNo(c.since, args.nowMs)}); talt i prosessene som kjører worker-registeret og flushet av hjerteslaget (per time). Prosesslokal teller: en krasj mister de siste sekundene, og det finnes ingen tall fra før målingen begynte.`,
+    detail_no: `${c.total} ${args.what} siste ${windowNo(WORKER_MEASUREMENT_WINDOW_MS)} (målt siden ${relativeNo(c.since, args.nowMs)}); prosess-global, vist i primær-eiertenanten (andre eier-tenanter viser 0). Talt i prosessene som kjører registeret, flushet av hjerteslaget per time; en krasj mister de siste sekundene; ingen tall før målingen.`,
     facts: {
-      measured: true, kind: args.kind, total: c.total, since: c.since, bucket_ms: WORKER_COUNTER_BUCKET_MS, window_ms: WORKER_MEASUREMENT_WINDOW_MS, method: "process_counter_flushed_by_heartbeat",
+      measured: true, kind: args.kind, total: c.total, since: c.since, bucket_ms: WORKER_COUNTER_BUCKET_MS, window_ms: WORKER_MEASUREMENT_WINDOW_MS, method: "process_counter_flushed_by_heartbeat", scope: "process_global_primary_owner_tenant",
       ...Object.fromEntries(byRole.map(([role, value]) => [`by_role_${safeCategory(role) === "annet" ? "ukjent" : role}`, value]))
     }
   });
