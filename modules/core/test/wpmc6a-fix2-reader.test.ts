@@ -170,7 +170,7 @@ const describeDecision = (d: ConnectionAccessDecision): string => (d.kind === "d
 describe("C: tilfeldig differensialtest med fast frø (leser + decideFromRegistryRead mot decideConnectionAccess over HELE radsettet)", () => {
   it("150 tilfeldige registre x 4 personer x 5 connector-sett x klasse A/B: leseren og full-sett-orakelet gir SAMME avgjørelse (art, kode og allow-id-er); scenarioet fra reviewen er dekket mange ganger", async () => {
     const REGISTRIES = 150;
-    const rand = rng(20261216);
+    const rand = rng(0x1352960); // fast frø (heksadesimal): samme registre og sammenligninger i hver kjøring
     const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)] as T;
     const CONNECTORS = ["slack", "gmail", "google_calendar", "google_drive"] as const;
     const SETS: ReadonlyArray<readonly string[]> = [["slack"], ["gmail"], ["google_calendar"], ["google_calendar", "google_drive"], ["gmail", "slack"]];
