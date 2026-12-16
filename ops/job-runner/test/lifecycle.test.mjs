@@ -672,7 +672,7 @@ describe("G: oppstartssjekker og docker-feil (fail-closed)", () => {
     });
 
     it("satt men daemonens versjon kan ikke leses: docker_version_unparseable (fail-closed)", async () => {
-      for (const actual of ["dev-build", "", "v1.2.3", "...", "1.2.3.4", "1.2.3.", "1.2..3", "1", "1.2.1234"]) {
+      for (const actual of ["dev-build", "", "v1.2.3", "...", "1.2.3.4", "1.2.3.", "1.2..3", "1", "1.2.1234", "1234.0.0", "1.1234.0"]) {
         const { started } = await startWith("1.2.3", actual);
         await expect(started, JSON.stringify(actual)).rejects.toMatchObject({ code: "docker_version_unparseable" });
       }

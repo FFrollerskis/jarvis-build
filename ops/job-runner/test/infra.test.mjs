@@ -176,6 +176,12 @@ describe("A: systemd-enhetene - herding og minste-privilegium", () => {
     expect(interval, "OnUnitActiveSec").not.toBeNull();
     const intervalS = Number(interval[1]) * (interval[2] === "min" ? 60 : 1);
     expect(intervalS).toBeLessThanOrEqual(300); // godt under standard maksalder (600 s)
+    // SECFIX11-fix2 F6 (K07): en hengende sjekk avbrytes (SIGTERM, trap fjerner vaktfilen) før neste tikk: 0 < TimeoutStartSec <= intervallet. `0` og `infinity` betyr INGEN frist og avvises.
+    const startLimit = /^(\d+)(s|min)?$/.exec(one(check, "Service", "TimeoutStartSec") ?? "");
+    expect(startLimit, "TimeoutStartSec").not.toBeNull();
+    const startLimitS = Number(startLimit[1]) * (startLimit[2] === "min" ? 60 : 1);
+    expect(startLimitS).toBeGreaterThan(0);
+    expect(startLimitS).toBeLessThanOrEqual(intervalS);
     // SECFIX11-fix1 F5.3 (A-L8): intervallet koden regner med ER det timeren har, og gulvet for network_guard_max_age_s er tre av dem (en endring i én av dem uten den andre feiler her)
     expect(intervalS).toBe(NETWORK_GUARD_CHECK_INTERVAL_S);
     expect(NETWORK_GUARD_MAX_AGE_FLOOR_S).toBe(3 * intervalS);
