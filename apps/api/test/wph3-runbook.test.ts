@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   WORKER_BEAT_BUCKET_MS, WORKER_COUNTER_KINDS, WORKER_DEFAULT_INTERVAL_MS, WORKER_DISK_MAX_AGE_MS, WORKER_EXPECTED_ROLES, WORKER_INTERVAL_BOUNDS, deadlinesForInterval, scanForSecrets
 } from "@jarvis/core";
+import { ORG_LIFECYCLE_FACTS } from "@jarvis/contracts";
 import { ERASURE_PLAN_CONTRACT_VERSION, ERASURE_PLAN_KIND, ERASURE_RETAINED } from "@jarvis/erasure";
 import {
   MEMORY_EXPORT_CONTRACT_VERSION, MEMORY_EXPORT_DEFAULT_MAX_ROWS, MEMORY_EXPORT_HARD_MAX_ROWS, MEMORY_EXPORT_KIND, MEMORY_EXPORT_MAX_FIELD_CHARS, MEMORY_EXPORT_MAX_TOTAL_CHARS
@@ -313,6 +314,45 @@ describe("B: dokumentet følger koden", () => {
     // vinduet for eksport-/slettemålingen er kodens (30 døgn) og står slik i runbooken
     expect(MEMORY_DATA_WINDOW_DAYS).toBe(30);
     expect(doc).toContain(`siste ${MEMORY_DATA_WINDOW_DAYS} døgn`);
+  });
+
+  it("avgrensningene er sagt eksplisitt som PARTIAL/DEFERRED, og påstandene stemmer med koden (fiksrunde 1: B-I-3, B-I-4, A-I6, JX6-10, D3)", () => {
+    const notWired = section(/^## Det som IKKE er koblet/m);
+    const bullet = (start: string): string => {
+      const line = notWired.split("\n").find((l) => l.startsWith(`- **${start}`));
+      expect(line, `punktet «${start}» mangler`).toBeDefined();
+      return line as string;
+    };
+    // (1) det slettingen IKKE fjerner: hver navngitt tabell står også i katalogen over det som beholdes (dokumentet lover ikke mer enn koden)
+    const kept = bullet("Det slettingen IKKE fjerner");
+    expect(kept).toContain("PARTIAL");
+    expect(kept).toContain("DEFERRED");
+    const retained = new Set(ERASURE_RETAINED.flatMap((r) => r.tables));
+    for (const t of ["audit_events", "events", "approvals", "action_confirmations", "cost_events", "policy_decisions", "people", "tenants", "devices"]) {
+      expect(kept, t).toContain(`\`${t}\``);
+      expect(retained.has(t), `katalogen beholder ${t}`).toBe(true);
+    }
+    // (2) tenant-sletting er ikke gated av organisasjonens livssyklus eller legal hold: sletteruten leser ingen av delene, og legal hold er kun en attestert faktaverdi
+    const gate = bullet("Tenant-sletting er ikke gated");
+    expect(gate).toContain("DEFERRED");
+    expect(gate).toContain("legal_hold_clear");
+    expect(ORG_LIFECYCLE_FACTS as readonly string[]).toContain("legal_hold_clear");
+    expect(gate).toContain("orgWriteGate");
+    expect(read("modules/tool-gateway/src/gateway.ts")).toContain("orgWriteGate");
+    for (const f of ["memory-data.ts", "memory-data-routes.ts"]) expect(read(`apps/api/src/${f}`), f).not.toMatch(/lifecycle|legal_hold/i);
+    // (3) JX6-10: PARTIAL, og selvmodellen leser ikke registeret (kobles det senere, feller dette til runbooken er oppdatert)
+    const jx = bullet("JX6-10");
+    expect(jx).toContain("PARTIAL");
+    expect(jx).toContain("self_state_refresh");
+    expect(read("modules/executive/src/self-model/diagnosis.ts")).not.toMatch(/worker[-_]?registry/i);
+    expect(read("config/program/components/ev.self-model.json")).toContain("JX6-10");
+    // (4) nettverksmonterte stier kan henge (D3): runbooken, .env.example og koden sier det samme
+    const worker = section(/^## Worker-register \(migrasjon 300\)/m);
+    expect(worker).toContain("Nettverksmonterte stier kan henge");
+    expect(worker).toContain("UV_THREADPOOL_SIZE");
+    expect(worker).toContain("`probe_timeout`");
+    expect(read(".env.example")).toContain("UV_THREADPOOL_SIZE");
+    expect(read("apps/api/src/worker-registry-wiring.ts")).toContain("inFlight");
   });
 });
 

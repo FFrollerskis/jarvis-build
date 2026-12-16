@@ -12,7 +12,7 @@ const ALPHABET = "Zx3Qk9Lm2Vb7Nc4Rt8Wy1Hd5Fs6Jg0PaTnXeUiOqAzCvBhEjIkMlSw";
 const tok = {
   github: (seed = 0): string => ["gh", "p_"].join("") + Array.from({ length: 36 }, (_, i) => ALPHABET[(i * 7 + seed * 13) % ALPHABET.length]).join("")
 };
-// En falsk tilkoblingsstreng med passord (kanari for «feilmeldingen lekker aldri ut i loggen») bygges også SAMMENSATT ved kjøring: kilden har aldri en ferdig `skjema://bruker:passord@vert/db`-form (offentlig repo).
+// En falsk tilkoblingsstreng med passord (kanari for «feilmeldingen lekker aldri ut i loggen») bygges også SAMMENSATT ved kjøring: kilden har aldri en ferdig tilkoblingsstreng med bruker, passord og vert i URL-form (delene settes sammen først under; offentlig repo).
 const CANARY_PASSWORD = ["hem", "melig"].join("");
 const CANARY_SCHEME = ["post", "gres"].join("");
 const CANARY_URL = `${CANARY_SCHEME}://${["bru", "ker"].join("")}:${CANARY_PASSWORD}@${["ve", "rt"].join("")}/db`;
