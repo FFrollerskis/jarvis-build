@@ -73,6 +73,7 @@ export type ObjectClaimErrorCode =
   | "binding_missing"
   | "operation_invalid"
   | "max_bytes_invalid"
+  | "now_invalid"
   | "signature_invalid"
   | "claim_expired"
   | "claim_not_yet_valid"
@@ -121,6 +122,9 @@ function assertShape(claim: unknown, policy: ObjectKeyPolicy): asserts claim is 
   if (typeof c["task_id"] !== "string" || !ID_PATTERN.test(c["task_id"]) || typeof c["session_id"] !== "string" || !ID_PATTERN.test(c["session_id"])) throw new ObjectClaimError("binding_missing");
   if (c["max_bytes"] !== undefined && (!Number.isSafeInteger(c["max_bytes"]) || (c["max_bytes"] as number) < 1 || (c["max_bytes"] as number) > OBJECT_CLAIM_MAX_BYTES_CEILING)) throw new ObjectClaimError("max_bytes_invalid");
   if (c["max_bytes"] !== undefined && c["operation"] !== "write") throw new ObjectClaimError("max_bytes_invalid");
+  // Fiksrunde 1 (F7, reviewer B-M4): et SKRIVEkrav uten tak ville latt en skriving av hvilken som helst størrelse passere. `max_bytes` er påkrevd for `write`, positivt og under
+  // `OBJECT_CLAIM_MAX_BYTES_CEILING` (sjekket over).
+  if (c["operation"] === "write" && c["max_bytes"] === undefined) throw new ObjectClaimError("max_bytes_invalid");
   try {
     // Prefikset må være kanonisk og tilhøre AKKURAT orgen/dataklassen kravet sier: et krav kan ikke «låne» en annen orgs prefiks.
     const key = `${c["object_prefix"]}/_`;
@@ -135,6 +139,7 @@ function assertShape(claim: unknown, policy: ObjectKeyPolicy): asserts claim is 
 
 /** Utsteder et signert krav. Avviser TTL ≤ 0, TTL over taket, manglende task/session-binding og ugyldig org/prefiks FØR noe signeres. */
 export async function issueObjectClaim(signer: ObjectClaimSigner, policy: ObjectKeyPolicy, request: ObjectClaimRequest, nowMs: number): Promise<SignedObjectClaim> {
+  if (!Number.isSafeInteger(nowMs)) throw new ObjectClaimError("now_invalid");
   if (!Number.isSafeInteger(request.ttl_ms) || request.ttl_ms <= 0) throw new ObjectClaimError("ttl_invalid");
   if (request.ttl_ms > OBJECT_CLAIM_MAX_TTL_MS) throw new ObjectClaimError("ttl_exceeds_maximum");
   let prefix: string;
@@ -157,11 +162,16 @@ export async function issueObjectClaim(signer: ObjectClaimSigner, policy: Object
     ...(request.max_bytes === undefined ? {} : { max_bytes: request.max_bytes })
   };
   assertShape(claim, policy);
-  return { claim, signature: await signer.sign(canonicalClaimPayload(claim)) };
+  const signature = await signer.sign(canonicalClaimPayload(claim));
+  // En signer som svarer med noe annet enn en ikke-tom streng har IKKE signert: ingen utstedelse (ellers ville et krav uten signatur ligget ute som om det var gyldig).
+  if (typeof signature !== "string" || signature.length === 0) throw new ObjectClaimError("signature_invalid");
+  return { claim, signature };
 }
 
 /** Verifiserer et krav mot en konkret tilgang. Kaster `ObjectClaimError` med en kode; returnerer kravet når alt stemmer. Feiler lukket på alt uklart. */
 export async function verifyObjectClaim(signer: ObjectClaimSigner, policy: ObjectKeyPolicy, signed: SignedObjectClaim, check: ObjectAccessCheck, nowMs: number): Promise<ObjectAccessClaim> {
+  // Fiksrunde 1 (F7, B-M4): `nowMs` MÅ være et sikkert heltall. NaN/undefined gjorde begge tidssammenligningene usanne, så et krav utløp aldri (fail-open).
+  if (!Number.isSafeInteger(nowMs)) throw new ObjectClaimError("now_invalid");
   if (signed === null || typeof signed !== "object" || typeof signed.signature !== "string" || signed.signature.length === 0) throw new ObjectClaimError("claim_malformed");
   const claim = signed.claim;
   assertShape(claim, policy);

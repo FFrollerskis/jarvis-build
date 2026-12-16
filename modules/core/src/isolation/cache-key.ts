@@ -15,7 +15,7 @@
 export const CACHE_KEY_VERSION = "v1";
 
 export class CacheKeyError extends Error {
-  readonly code: "org_id_required" | "data_class_required" | "policy_version_required" | "env_required" | "key_required";
+  readonly code: "org_id_required" | "data_class_required" | "policy_version_required" | "env_required" | "key_required" | "ttl_invalid" | "max_entries_invalid";
   constructor(code: CacheKeyError["code"]) {
     super(`cache_key_invalid:${code}`);
     this.name = "CacheKeyError";
@@ -79,6 +79,10 @@ export class TenantScopedCache<V> {
   private readonly now: () => number;
 
   constructor(options: TenantScopedCacheOptions = {}) {
+    // Fiksrunde 1 (F7, B-I2): en TTL som ikke er et endelig tall > 0 (NaN, negativ, 0, Infinity) ga oppføringer som aldri utløp eller utløp med en gang uten at noen merket det.
+    // Utelatt = ingen utløp (bevisst); alt annet må være gyldig, ellers kastes det ved konstruksjon.
+    if (options.ttlMs !== undefined && !(typeof options.ttlMs === "number" && Number.isFinite(options.ttlMs) && options.ttlMs > 0)) throw new CacheKeyError("ttl_invalid");
+    if (options.maxEntries !== undefined && !(Number.isSafeInteger(options.maxEntries) && options.maxEntries >= 1)) throw new CacheKeyError("max_entries_invalid");
     this.ttlMs = options.ttlMs;
     this.maxEntries = options.maxEntries;
     this.now = options.now ?? Date.now;

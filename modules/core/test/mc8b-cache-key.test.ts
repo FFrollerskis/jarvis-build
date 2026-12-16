@@ -158,4 +158,23 @@ describe("TenantScopedCache: org A får aldri org B sin verdi", () => {
     expect(() => cache.get(withPart({ org_id: "" }))).toThrow(CacheKeyError);
     expect(() => cache.set(withPart({ env: "" }), "z")).toThrow(CacheKeyError);
   });
+
+  it("F7 (B-I2): en TTL som ikke er et endelig tall > 0 kaster ved konstruksjon (NaN/negativ/0/Infinity ga før oppføringer som aldri utløp)", () => {
+    for (const bad of [Number.NaN, -1, 0, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, "60000" as unknown as number]) {
+      expect(() => new TenantScopedCache<string>({ ttlMs: bad }), String(bad)).toThrow(CacheKeyError);
+    }
+    expect(() => new TenantScopedCache<string>({ ttlMs: Number.NaN })).toThrow(/ttl_invalid/);
+    // utelatt TTL = bevisst ingen utløp; gyldig TTL fungerer som før
+    expect(() => new TenantScopedCache<string>()).not.toThrow();
+    let now = 0;
+    const cache = new TenantScopedCache<string>({ ttlMs: 1, now: () => now });
+    put(cache, base, "v");
+    now = 1;
+    expect(cache.get(base)).toBeUndefined();
+  });
+
+  it("F7: maxEntries må være et positivt heltall (0/negativ/NaN/brøk avvises)", () => {
+    for (const bad of [0, -1, Number.NaN, 1.5, Number.POSITIVE_INFINITY]) expect(() => new TenantScopedCache<string>({ maxEntries: bad }), String(bad)).toThrow(/max_entries_invalid/);
+    expect(() => new TenantScopedCache<string>({ maxEntries: 1 })).not.toThrow();
+  });
 });

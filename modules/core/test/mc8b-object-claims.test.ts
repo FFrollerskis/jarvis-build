@@ -216,3 +216,35 @@ describe("verifisering: forfalskning og feil signatur feiler lukket", () => {
     expect(await codeOf(() => verify(signer, signed))).toBe("no_error"); // kontroll: det uforfalskede kravet godtas
   });
 });
+
+describe("fiksrunde 1 (F7, reviewer B-M4/L3/L4/I2): fail-closed på tid, skrivetak og tom signatur", () => {
+  it("P1: nowMs som ikke er et sikkert heltall (NaN, undefined, Infinity, streng) avvises i verifisering OG utstedelse - et krav utløper aldri av at klokken er ugyldig", async () => {
+    const signer = new TestClaimSigner();
+    const signed = await issue(signer);
+    for (const bad of [Number.NaN, undefined as unknown as number, Number.POSITIVE_INFINITY, "1800000000000" as unknown as number, 1.5]) {
+      expect(await codeOf(() => verifyObjectClaim(signer, policy, signed, CHECK, bad)), String(bad)).toBe("now_invalid");
+      expect(await codeOf(() => issueObjectClaim(signer, policy, REQUEST, bad)), String(bad)).toBe("now_invalid");
+    }
+    expect(await codeOf(() => verifyObjectClaim(signer, policy, signed, CHECK, NOW + 1_000))).toBe("no_error"); // kontroll
+    expect(await codeOf(() => verifyObjectClaim(signer, policy, signed, CHECK, NOW + 365 * 86_400_000))).toBe("claim_expired"); // utløp virker fortsatt
+  });
+
+  it("P2: et skrivekrav UTEN max_bytes utstedes ikke og godtas ikke ved verifisering (ingen ubegrenset skriving)", async () => {
+    const signer = new TestClaimSigner();
+    expect(await codeOf(() => issue(signer, { operation: "write" }))).toBe("max_bytes_invalid");
+    // et krav som likevel er signert uten tak (utstedt av en annen/eldre utsteder) avvises av verifisereren
+    const bare: ObjectAccessClaim = { version: 1, org_id: "org-a", data_class: "vision_snapshot", object_prefix: "org/org-a/vision_snapshot/snap/2026", operation: "write", issued_at_ms: NOW, expires_at_ms: NOW + 60_000, task_id: "task-1", session_id: "sess-1" };
+    const signed: SignedObjectClaim = { claim: bare, signature: signer.sign(canonicalClaimPayload(bare)) };
+    expect(await codeOf(() => verify(signer, signed, { operation: "write", bytes: 4_000_000_000_000 }))).toBe("max_bytes_invalid");
+    const capped = await issue(signer, { operation: "write", max_bytes: 10 });
+    expect(await codeOf(() => verify(signer, capped, { operation: "write", bytes: 10 }))).toBe("no_error");
+    expect(await codeOf(() => verify(signer, capped, { operation: "write", bytes: 11 }))).toBe("bytes_exceed_claim");
+  });
+
+  it("P3: en signer som svarer med tom streng (eller noe som ikke er en streng) har ikke signert: ingen utstedelse", async () => {
+    for (const sign of [() => "", () => undefined as unknown as string, () => Promise.resolve("")]) {
+      const signer: ObjectClaimSigner = { sign, verify: () => true };
+      expect(await codeOf(() => issueObjectClaim(signer, policy, REQUEST, NOW))).toBe("signature_invalid");
+    }
+  });
+});
