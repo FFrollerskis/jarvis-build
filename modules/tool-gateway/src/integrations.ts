@@ -1074,15 +1074,17 @@ export function firstWaveTools(
       tool_id: "growth", action: "get_campaign", description: "Les én kampanje",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), campaign_id: z.string() }),
       capability_class: "A", scopes: ["growth.read"], reversible: true, rollback_procedure: "ingen (lesing)",
+      // SECFIX1 fiksrunde 1 (F3): kampanjenavnet fylles av leverandør-synk (`sync_campaigns`) og er ekstern tekst (se `external-text-fields.ts`).
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("growth")
+      output_trust: "untrusted", transport: transport("growth")
     },
     {
       tool_id: "growth", action: "list_campaigns", description: "List kampanjer etter status",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), status: z.string().optional() }),
       capability_class: "A", scopes: ["growth.read"], reversible: true, rollback_procedure: "ingen (lesing)",
+      // SECFIX1 fiksrunde 1 (F3): kampanjenavn fra leverandør-synk (ekstern tekst).
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("growth")
+      output_trust: "untrusted", transport: transport("growth")
     },
     {
       tool_id: "growth", action: "search_campaigns", description: "Deterministisk filter-/fritekstsøk i kampanjer (kanal/status/eier/navn)",
@@ -1091,15 +1093,17 @@ export function firstWaveTools(
         owner_person_id: z.string().optional(), name_contains: z.string().optional(), limit: z.number().optional()
       }),
       capability_class: "A", scopes: ["growth.read"], reversible: true, rollback_procedure: "ingen (lesing)",
+      // SECFIX1 fiksrunde 1 (F3): kampanjenavn fra leverandør-synk (ekstern tekst).
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("growth")
+      output_trust: "untrusted", transport: transport("growth")
     },
     {
       tool_id: "growth", action: "list_by_company", description: "Hvilke kampanjer har generert leads/opportunities for selskap X? - via attribusjon, ikke en direkte kampanje-selskap-kobling",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), company_id: z.string() }),
       capability_class: "A", scopes: ["growth.read"], reversible: true, rollback_procedure: "ingen (lesing)",
+      // SECFIX1 fiksrunde 1 (F3): kampanjenavn fra leverandør-synk (ekstern tekst).
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("growth")
+      output_trust: "untrusted", transport: transport("growth")
     },
     {
       // Deterministisk lifecycle-overgang (state-machine.ts) - klasse C: en
@@ -1148,8 +1152,9 @@ export function firstWaveTools(
       tool_id: "growth", action: "campaign_performance", description: "Deterministisk kampanje-funnel (leads/møter/opportunities/won/CAC/ROAS) knyttet til ekte CRM-data (business_activities.activity_type='meeting'/business_opportunities.value_ore/stage='won')",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), campaign_id: z.string() }),
       capability_class: "A", scopes: ["growth.read"], reversible: true, rollback_procedure: "ingen (lesing)",
+      // SECFIX1 fiksrunde 1 (F3): svaret bærer kampanjen med navn fra leverandør-synk (ekstern tekst).
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("growth")
+      output_trust: "untrusted", transport: transport("growth")
     },
     {
       // Deterministisk, EKSPLISITT kobling av kaller - ALDRI AI-utledet
@@ -1214,8 +1219,9 @@ export function firstWaveTools(
       tool_id: "growth", action: "list_events", description: "List hele hendelseshistorikken for én kampanje (vekst-tidslinje, ikke audit_events)",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), campaign_id: z.string() }),
       capability_class: "A", scopes: ["growth.read"], reversible: true, rollback_procedure: "ingen (lesing)",
+      // SECFIX1 fiksrunde 1 (F3): hendelsenes sammendrag gjengir kampanjenavnet fra leverandør-synk (ekstern tekst).
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("growth")
+      output_trust: "untrusted", transport: transport("growth")
     },
     // D-82: deterministisk UTM-/klikk-ID-basert auto-attribusjon (lukker
     // Q-29 punkt 6). Lagt til på SLUTTEN av samme grunn som resten av
@@ -1283,8 +1289,9 @@ export function firstWaveTools(
       tool_id: "growth", action: "list_action_recommendations", description: "List deterministiske kampanje-handlingsanbefalinger (generert av anomali-deteksjon), valgfritt filtrert på kampanje/status",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), campaign_id: z.string().optional(), status: z.string().optional() }),
       capability_class: "A", scopes: ["growth.read"], reversible: true, rollback_procedure: "ingen (lesing)",
+      // SECFIX1 fiksrunde 1 (F3): begrunnelsen er bygd av kampanjenavnet fra leverandør-synk (ekstern tekst).
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("growth")
+      output_trust: "untrusted", transport: transport("growth")
     },
     {
       tool_id: "growth", action: "resolve_action_recommendation",

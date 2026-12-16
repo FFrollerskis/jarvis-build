@@ -12,7 +12,7 @@ const defs = secfix1ProductionDefinitions();
 const byKey = new Map(defs.map((d) => [`${d.tool_id}.${d.action}`, d]));
 
 /** RATCHET: antall lesinger som ikke er gjennomgått ennå. Kan bare gå ned (senk tallet når en lesing er gjennomgått); å øke det krever en eksplisitt begrunnelse i PR-en. */
-const PENDING_UNREVIEWED_PINNED = 11;
+const PENDING_UNREVIEWED_PINNED = 4;
 
 describe("F2: dekningskontroll over interne lesinger på modellflatene", () => {
   it("produksjon: ingen intern klasse A-lesing på en flate mangler oppføring (rød før registeret ble fylt)", () => {

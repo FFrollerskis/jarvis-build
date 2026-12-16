@@ -143,9 +143,7 @@ export const REVIEWED_INTERNAL_READS: readonly ReviewedInternalRead[] = [
   reviewed("finance_wallester.get_card", "kortmetadata (maskert nummer, tilstand, grenser); kortnavn settes av eier"),
   reviewed("finance_wallester.list_cards", "kortmetadata (maskert nummer, tilstand, grenser); kortnavn settes av eier"),
   reviewed("finance_wallester.get_spend_policy", `utgiftsregler: ${NUMBERS_ONLY}`),
-  // --- growth: kampanjenavnet fylles av leverandør-synk (ommerkes i F3); resten er lest ---
-  ...["campaign_performance", "get_campaign", "list_by_company", "list_campaigns", "search_campaigns", "list_events", "list_action_recommendations"]
-    .map((a) => pending(`growth.${a}`, "growth: kampanjenavnet fylles fra leverandør-synk (sync_campaigns) og vises i svaret; ommerkes untrusted i F3")),
+  // --- growth: lesingene som viser leverandørsynkede kampanjenavn er `untrusted` (`external-text-fields.ts`); resten er lest ---
   reviewed("growth.get_experiment", `eksperimentnavn/hypotese: ${OWNER_TEXT}`),
   reviewed("growth.list_experiments", `eksperimentnavn/hypotese: ${OWNER_TEXT}`),
   reviewed("growth.list_attributions", "tilskrivinger: entitets-id-er, type og tidspunkter"),

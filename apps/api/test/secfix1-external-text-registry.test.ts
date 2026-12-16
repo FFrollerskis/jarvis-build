@@ -66,6 +66,18 @@ describe("L8: registeret over ekstern fritekst - ingen `internal` lesing returne
     }
   });
 
+  it("fiksrunde 1 (F3): vekst-lesingene som viser leverandørsynkede kampanjenavn er `untrusted` og feltene er registrert", () => {
+    const campaignReads = ["growth.list_campaigns", "growth.get_campaign", "growth.search_campaigns", "growth.list_by_company", "growth.campaign_performance"];
+    const name = EXTERNAL_TEXT_FIELDS.find((f) => f.field === "marketing_campaigns.name");
+    expect(name?.returned_by).toEqual(expect.arrayContaining(campaignReads));
+    // samme navn gjengis i hendelsesloggens sammendrag og i anbefalingenes begrunnelse (bygd av navnet)
+    expect(EXTERNAL_TEXT_FIELDS.find((f) => f.field === "marketing_campaign_events.summary")?.returned_by).toContain("growth.list_events");
+    expect(EXTERNAL_TEXT_FIELDS.find((f) => f.field === "marketing_campaign_action_recommendations.rationale")?.returned_by).toContain("growth.list_action_recommendations");
+    for (const key of [...campaignReads, "growth.list_events", "growth.list_action_recommendations"]) expect(byKey.get(key)?.output_trust, key).toBe("untrusted");
+    // kontroll: lesinger uten kampanjenavn er uendret `internal`
+    for (const key of ["growth.list_spend_events", "growth.list_execution_commands", "growth.resolve_campaign_from_tracking"]) expect(byKey.get(key)?.output_trust, key).toBe("internal");
+  });
+
   it("memory.search er BEVISST ikke i registeret (F3-2/SECFIX5) og er uendret", () => {
     const tools = new Set(EXTERNAL_TEXT_FIELDS.flatMap((f) => f.returned_by));
     expect(tools.has("memory.search")).toBe(false);

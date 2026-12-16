@@ -86,6 +86,21 @@ export const EXTERNAL_TEXT_FIELDS: readonly ExternalTextField[] = [
     returned_by: ["finance_wallester.list_card_transactions", "finance_wallester.list_authorizations"]
   },
   {
+    field: "marketing_campaigns.name",
+    origin: "kampanjenavn importert fra annonseplattformen av leverandør-synken (`sync_campaigns` upserter navnet fra Google Ads/Meta Ads)",
+    returned_by: ["growth.list_campaigns", "growth.get_campaign", "growth.search_campaigns", "growth.list_by_company", "growth.campaign_performance"]
+  },
+  {
+    field: "marketing_campaign_events.summary",
+    origin: "hendelsessammendrag som gjengir kampanjenavnet (`Kampanje synkronisert fra leverandør: <navn>`)",
+    returned_by: ["growth.list_events"]
+  },
+  {
+    field: "marketing_campaign_action_recommendations.rationale",
+    origin: "anbefalingens begrunnelse er bygd av kampanjenavnet i anomali-deteksjonen",
+    returned_by: ["growth.list_action_recommendations"]
+  },
+  {
     field: "googleads.campaign_name / metaads.campaign_name",
     origin: "kampanjenavn hentet direkte fra annonseplattformen (ren leverandør-speiling)",
     returned_by: ["googleads.list_campaigns", "metaads.list_campaigns"]
