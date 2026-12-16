@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.16.0",
+    "version": "0.17.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/approval-v2.ts",
@@ -23,29 +23,34 @@
       "packages/contracts/src/canonical.ts",
       "packages/contracts/src/capability.ts",
       "packages/contracts/src/company-lock.ts",
+      "packages/contracts/src/device-kind.ts",
       "packages/contracts/src/device-trust.ts",
       "packages/contracts/src/env.ts",
       "packages/contracts/src/git-credential.ts",
       "packages/contracts/src/github-repo.ts",
+      "packages/contracts/src/identity-provider.ts",
       "packages/contracts/src/identity.ts",
       "packages/contracts/src/index.ts",
       "packages/contracts/src/job.ts",
       "packages/contracts/src/mobility.ts",
       "packages/contracts/src/model.ts",
       "packages/contracts/src/org-session.ts",
+      "packages/contracts/src/organization.ts",
       "packages/contracts/src/owner-config.ts",
       "packages/contracts/src/recovery-approval.ts",
       "packages/contracts/src/recovery.ts",
+      "packages/contracts/src/request-digest.ts",
       "packages/contracts/src/second-device.ts",
       "packages/contracts/src/session-grant.ts",
       "packages/contracts/src/speech.ts",
+      "packages/contracts/src/stepup-binding.ts",
       "packages/contracts/src/succession.ts",
       "packages/contracts/src/sweep-failures.ts",
       "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:d4b346d870f9b08e6df440d44968a1dfc8072204e68eb396fc1d38a5b5b232c7",
-    "changed_at": "2026-12-11T00:34:55.232Z"
+    "fingerprint": "sha256:a7d04cd05d1957911630eb7cbc0c696a3d2ffbe5d4ecef69796548b9386fead9",
+    "changed_at": "2026-12-16T06:19:59.128Z"
   },
   "code_paths": [
     "packages/contracts"

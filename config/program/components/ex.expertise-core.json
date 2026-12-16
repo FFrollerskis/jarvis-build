@@ -1,0 +1,67 @@
+{
+  "schema_version": "1.0.0",
+  "component_id": "ex.expertise-core",
+  "title": "Ekspertisebibliotek (EX-0)",
+  "summary": "Rent bibliotek for kuraterte, versjonerte og rettighetsmerkede ekspertpakker: pakkeskjema, taint- og rettighetsalgebra, publiserings- og eval-porter, ruter, freshness og recall. Ingen DB, ingen modellkall og ingen kjøretidskobling.",
+  "kind": "module",
+  "canonical_owner": {
+    "plan": "HF4",
+    "subsystem": "Ekspertise EX-0",
+    "d_refs": [
+      "D-505"
+    ]
+  },
+  "runtime_state": "built_unwired",
+  "verification": "NOT_VERIFIED",
+  "last_verified": null,
+  "evidence_ref": null,
+  "contract": {
+    "version": "0.1.0",
+    "schema_version": null,
+    "files": [
+      "modules/expertise/src/index.ts"
+    ],
+    "fingerprint": "sha256:202bef01adec074b0760ba1576783f5a53cc7da210163fe8c9695ea267916eb2",
+    "changed_at": "2026-12-16T06:19:59.293Z"
+  },
+  "code_paths": [
+    "modules/expertise"
+  ],
+  "state_store": {
+    "tables": [],
+    "planned_tables": [],
+    "runtime_tables": [],
+    "migrations": [],
+    "services": [],
+    "files": []
+  },
+  "events_out": [],
+  "events_in": [],
+  "dependencies": [
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ev.self-modification",
+      "min": "0.1.0",
+      "max": "0.x"
+    }
+  ],
+  "risk": {
+    "data_sensitivity": "PRIVATE",
+    "memory_spaces": [],
+    "max_action_class": "none",
+    "authority_domain": "knowledge"
+  },
+  "owner": {
+    "role": "owner",
+    "escalation": "eier (se runbook)",
+    "runbook": "docs/runbooks/WPEX0AC_EXPERTISE_CORE.md"
+  },
+  "pending_work": [],
+  "notes": [
+    "Registrert av WP-ADOPT1b fordi katalogen modules/expertise manglet en eier (dir_uncovered). De planlagte ex.expert-registry og ex.router er uendret: de er DB-registeret og kjøretidsruteren som senere bygger på dette biblioteket."
+  ]
+}

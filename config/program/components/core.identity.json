@@ -74,11 +74,15 @@
   "state_store": {
     "tables": [
       "approval_prompt_events",
+      "business_units",
       "device_enrollment_tickets",
       "device_posture_evidence",
       "device_trust_events",
       "devices",
+      "identity_provider_links",
       "memory_spaces",
+      "oidc_login_attempts",
+      "org_lifecycle_events",
       "org_lock_policies",
       "organizations",
       "people",
@@ -112,10 +116,15 @@
       "064_definer_least_privilege.sql",
       "073_operational_retention.sql",
       "074_erasure_session_grants_cascade.sql",
+      "149_device_kind_channel_binding.sql",
+      "160_org_profile_membership_v2.sql",
+      "161_org_profile_backfill.sql",
       "162_session_grant_org_binding.sql",
       "163_device_trust.sql",
       "167_recovery_succession.sql",
-      "168_company_lock_prompt_ledger.sql"
+      "168_company_lock_prompt_ledger.sql",
+      "170_identity_provider_links.sql",
+      "171_oidc_login_attempts.sql"
     ],
     "services": [],
     "files": []
