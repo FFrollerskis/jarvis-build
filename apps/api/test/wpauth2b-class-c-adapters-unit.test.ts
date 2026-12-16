@@ -977,9 +977,10 @@ describe("comms.edit_message (kun eksistens og leverandørens bekreftelse kan ob
   });
 
   it("F-6 (dokumentert gap, ikke bevist): dekningsraden beholder forbeholdet NOT VERIFIED om Slack-trådsvar og historikk-scopes til lesingen er verifisert mot leverandøren i sandkasse", () => {
-    // Transporten (`messageExists` -> conversations.history) er bevisst uendret fordi Slacks egen referanse ikke var nåbar (D-41: aldri gjett). Forbeholdet skal ikke kunne forsvinne stille.
+    // Fiksrunde 3 (M3): `messageExists` faller tilbake til `conversations.replies` når history ikke treffer, men om history utelater trådsvar er fortsatt `NOT VERIFIED`. Forbeholdet skal ikke kunne forsvinne stille.
     const reason = CLASS_C_COVERAGE["comms.edit_message"]?.reason ?? "";
-    expect(reason).toContain("NOT VERIFIED (F-6)");
+    expect(reason).toContain("NOT VERIFIED (F-6");
+    expect(reason).toContain("conversations.replies");
     expect(reason).toContain("TRÅD");
     expect(reason).toContain("message_not_found");
     expect(reason).toContain("chat:write");
