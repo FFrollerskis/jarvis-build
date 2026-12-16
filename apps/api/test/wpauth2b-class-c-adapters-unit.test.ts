@@ -443,8 +443,8 @@ describe("growth.set_experiment_status / conclude_experiment", () => {
     expect((await exec("growth.set_experiment_status", { ...P, result_summary: SECRETISH }, { get_experiment: [exp(), exp({ status: "running", result_summary: null })] }, NOTHING)).reason).toBe("postcondition_mismatch");
   });
 
-  const report = (status: string, outcomes: JsonValue[] = [], variants: JsonValue[] = [{ variant_id: "var-1" }, { variant_id: "var-2" }]): Resp => ({
-    data: { experiment: { experiment_id: "exp-1", status, hypothesis: SECRETISH }, plan: null, variants, evaluation: null, evaluation_digest: "d", recent_outcomes: outcomes }
+  const report = (status: string, outcomes: JsonValue[] = [], variants: JsonValue[] = [{ variant_id: "var-1" }, { variant_id: "var-2" }], plan: JsonValue = { primary_metric: "ctr", metric_direction: "higher" }): Resp => ({
+    data: { experiment: { experiment_id: "exp-1", status, hypothesis: SECRETISH }, plan, variants, evaluation: null, evaluation_digest: "d", recent_outcomes: outcomes }
   });
   const C = { experiment_id: "exp-1", decided_by: "owner", verdict: "winner", winner_variant_id: "var-1", rationale: SECRETISH };
   const outcome = (over: Record<string, JsonValue> = {}): JsonValue => ({ outcome_id: "out-1", verdict: "winner", winner_variant_id: "var-1", decided_by: "owner", rationale: SECRETISH, ...over });
@@ -483,6 +483,10 @@ describe("growth.set_experiment_status / conclude_experiment", () => {
     expect((await exec("growth.conclude_experiment", C, { get_experiment_report: [report("concluded")] }, M)).block).toBe("class_c_preflight_invalid:experiment_closed:concluded");
     expect((await exec("growth.conclude_experiment", C, { get_experiment_report: [report("abandoned")] }, M)).block).toBe("class_c_preflight_invalid:experiment_closed:abandoned");
     expect((await exec("growth.conclude_experiment", { ...C, winner_variant_id: "var-9" }, { get_experiment_report: [report("running")] }, M)).block).toBe("class_c_preflight_invalid:winner_not_in_experiment");
+    // uten plan feiler registeret alltid (`experiment_plan_missing`, også for `abandoned`): blokkeres før reservasjon
+    const noPlan = report("running", [], [{ variant_id: "var-1" }, { variant_id: "var-2" }], null);
+    expect((await exec("growth.conclude_experiment", C, { get_experiment_report: [noPlan] }, M)).block).toBe("class_c_preflight_invalid:experiment_plan_missing");
+    expect((await exec("growth.conclude_experiment", { experiment_id: "exp-1", decided_by: "owner", verdict: "abandoned" }, { get_experiment_report: [noPlan] }, M)).block).toBe("class_c_preflight_invalid:experiment_plan_missing");
   });
 
   it("conclude: dommene gir riktig sluttstatus (abandoned→abandoned, inconclusive→uendret, regelavgjort uten dom→tjenestens egen status) og regelavgjort vinner er tolerert", async () => {

@@ -107,13 +107,14 @@ export const growthSetExperimentStatusAdapter: ClassCAdapter = {
 const VERDICTS = ["winner", "no_winner", "inconclusive", "abandoned"] as const;
 const CLOSED = new Set(["concluded", "abandoned"]);
 
-function reportOf(reads: ClassCReads): { experiment: Obj; variants: Obj[]; outcomes: Obj[] } | null {
+function reportOf(reads: ClassCReads): { experiment: Obj; plan: Obj | null; variants: Obj[]; outcomes: Obj[] } | null {
   const result = reads["report"];
   if (result === undefined || !result.ok || !isObj(result.data)) return null;
   const experiment = result.data["experiment"];
   if (!isObj(experiment)) return null;
+  const plan = result.data["plan"];
   const list = (value: JsonValue | undefined): Obj[] => (Array.isArray(value) ? value.filter(isObj) : []);
-  return { experiment, variants: list(result.data["variants"]), outcomes: list(result.data["recent_outcomes"]) };
+  return { experiment, plan: isObj(plan) ? plan : null, variants: list(result.data["variants"]), outcomes: list(result.data["recent_outcomes"]) };
 }
 
 const concludeRead = (p: Record<string, JsonValue>) => [{ id: "report", action: "get_experiment_report", parameters: { experiment_id: p["experiment_id"] ?? null } }];
@@ -151,6 +152,8 @@ export const growthConcludeExperimentAdapter: ClassCAdapter = {
       const status = report.experiment["status"];
       if (typeof status !== "string") return { block: "unknown_current_status" };
       if (CLOSED.has(status)) return { block: `experiment_closed:${status}` };
+      // Registeret evaluerer ALLTID mot planen før et utfall registreres (også `abandoned`): uten plan feiler tjenesten med `experiment_plan_missing`, så kallet blokkeres her i stedet for å feile etter reservasjon.
+      if (report.plan === null) return { block: "experiment_plan_missing" };
       if (typeof p["winner_variant_id"] === "string" && !report.variants.some((v) => v["variant_id"] === p["winner_variant_id"])) return { block: "winner_not_in_experiment" };
       return { block: null };
     },
