@@ -112,17 +112,47 @@ export const statfsProbe: DiskProbe = async (path) => {
   return { free_bytes: Number(s.bavail) * Number(s.bsize), total_bytes: Number(s.blocks) * Number(s.bsize) };
 };
 
-/** Måler alle målene med en frist per mål; en feil eller en frist gir en lukket feilkode (aldri meldingen, aldri stien). Kaster aldri. */
-export async function probeDisks(targets: readonly DiskProbeTarget[], probe: DiskProbe, measuredAt: Date, timeoutMs = DISK_PROBE_TIMEOUT_MS): Promise<DiskReading[]> {
+/** Målinger som er STARTET og ennå ikke har avgjort seg (verken oppfylt eller avvist), per sti. Eies av ett register (se `startWorkerRegistry`), slik at den overlever mellom målerundene. */
+export type DiskProbeInFlight = Map<string, Promise<DiskProbeResult>>;
+type DiskProbeResult = Awaited<ReturnType<DiskProbe>>;
+
+/**
+ * Måler alle målene med en frist per mål; en feil eller en frist gir en lukket feilkode (aldri meldingen, aldri stien). Kaster aldri.
+ *
+ * WP-H3 fiksrunde 1 (review A-M3/B-3, D3): fristen avbryter IKKE selve målingen (`statfs` kan ikke avbrytes). På en nettverksmontert sti (NAS/NFS/SMB) som ikke svarer, kan en `statfs` henge i minutter eller timer - og hver ny
+ * runde ville startet en NY hengende `statfs` i libuv-trådpoolen (4 tråder som standard, delt med filsystem, DNS og kryptering) til hele poolen sto fast og prosessen sluttet å svare. Derfor holdes de pågående målingene per sti i
+ * `inFlight`: så lenge FORRIGE måling av en sti ikke har avgjort seg, startes INGEN ny `statfs` for den (avlesningen er `probe_timeout`), og en ny måling startes først når den forrige er avgjort. Stier er uavhengige av hverandre.
+ * To etiketter på SAMME sti i samme runde deler én måling. Dette begrenser bruken til høyst ÉN hengende `statfs` per sti; det fjerner ikke risikoen for selve den hengende tråden (se runbooken: nettverksmonterte stier kan henge, og
+ * `UV_THREADPOOL_SIZE` er en lettelse, ikke en løsning).
+ */
+export async function probeDisks(
+  targets: readonly DiskProbeTarget[],
+  probe: DiskProbe,
+  measuredAt: Date,
+  timeoutMs = DISK_PROBE_TIMEOUT_MS,
+  inFlight: DiskProbeInFlight = new Map()
+): Promise<DiskReading[]> {
   const stamp = measuredAt.toISOString();
+  // Stiene med en måling fra en TIDLIGERE runde som ikke har avgjort seg ennå (tatt FØR denne runden starter noe nytt).
+  const hanging = new Set(inFlight.keys());
   return Promise.all(targets.map(async (target): Promise<DiskReading> => {
+    if (hanging.has(target.path)) return { label: target.label, free_bytes: null, total_bytes: null, measured_at: stamp, error: "probe_timeout" };
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      let started = inFlight.get(target.path);
+      if (started === undefined) {
+        // `Promise.resolve().then(...)`: også en probe som kaster synkront blir en avvisning (probe_failed), ikke en unntaksfeil her.
+        const own: Promise<DiskProbeResult> = Promise.resolve().then(() => probe(target.path));
+        started = own;
+        inFlight.set(target.path, own);
+        const settled = (): void => { if (inFlight.get(target.path) === own) inFlight.delete(target.path); };
+        own.then(settled, settled);
+      }
       const timeout = new Promise<"timeout">((resolve) => {
         timer = setTimeout(() => resolve("timeout"), timeoutMs);
         timer.unref?.();
       });
-      const result = await Promise.race([probe(target.path), timeout]);
+      const result = await Promise.race([started, timeout]);
       if (result === "timeout") return { label: target.label, free_bytes: null, total_bytes: null, measured_at: stamp, error: "probe_timeout" };
       if (!Number.isFinite(result.free_bytes) || !Number.isFinite(result.total_bytes) || result.free_bytes < 0 || result.total_bytes < 0 || result.free_bytes > result.total_bytes) {
         return { label: target.label, free_bytes: null, total_bytes: null, measured_at: stamp, error: "probe_failed" };
@@ -194,6 +224,8 @@ export function startWorkerRegistry(options: StartWorkerRegistryOptions): Worker
   let consecutiveFailures = 0;
   let disk: DiskReading[] = [];
   let lastDiskAt = Number.NEGATIVE_INFINITY;
+  /** Pågående diskmålinger per sti (D3): en måling som henger blokkerer ikke nye runder, og en ny `statfs` startes ikke for en sti før den forrige har avgjort seg. */
+  const probesInFlight: DiskProbeInFlight = new Map();
 
   const observe = options.observeCounters !== false;
   if (observe) {
@@ -206,7 +238,7 @@ export function startWorkerRegistry(options: StartWorkerRegistryOptions): Worker
       const at = now();
       if (at.getTime() - lastDiskAt >= DISK_PROBE_EVERY_MS) {
         lastDiskAt = at.getTime();
-        disk = await probeDisks(options.config.diskTargets, probe, at);
+        disk = await probeDisks(options.config.diskTargets, probe, at, DISK_PROBE_TIMEOUT_MS, probesInFlight);
       }
       const deltas = counters.drain();
       let allOk = true;

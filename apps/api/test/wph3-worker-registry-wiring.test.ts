@@ -3,8 +3,8 @@ import { WORKER_PRUNE_EVERY_BEATS, WorkerCounters, installPolicyAuditDrain, scan
 import type { ToolCallRequest, ToolResultMessage } from "@jarvis/provider-adapters";
 import { cloudScreenedExecutor, setCloudScreenObserver } from "../src/cloud-tool-screen.ts";
 import {
-  DISK_PROBE_EVERY_MS, WORKER_EXPECTED_ROLES, WORKER_REGISTRY_DRAIN_DEADLINE_MS, WORKER_REGISTRY_ENV, WORKER_REGISTRY_FLAG, WorkerRegistryConfigError, installWorkerRegistryDrain, parseDiskTargets, probeDisks,
-  startWorkerRegistry, workerRegistryConfigFromEnv, workerRegistryConfigOrExit, type DiskProbe, type StartWorkerRegistryOptions, type WorkerRegistryConfig, type WorkerRegistryTimers
+  DISK_PROBE_EVERY_MS, DISK_PROBE_TIMEOUT_MS, WORKER_EXPECTED_ROLES, WORKER_REGISTRY_DRAIN_DEADLINE_MS, WORKER_REGISTRY_ENV, WORKER_REGISTRY_FLAG, WorkerRegistryConfigError, installWorkerRegistryDrain, parseDiskTargets, probeDisks,
+  startWorkerRegistry, workerRegistryConfigFromEnv, workerRegistryConfigOrExit, type DiskProbe, type DiskProbeInFlight, type StartWorkerRegistryOptions, type WorkerRegistryConfig, type WorkerRegistryTimers
 } from "../src/worker-registry-wiring.ts";
 
 // Hemmelighetslignende fikstur bygges SAMMENSATT ved kjøring (aldri en ferdig nøkkelform i kilden): samme prinsipp som modules/core/test/support/secret-fixtures.ts.
@@ -12,6 +12,11 @@ const ALPHABET = "Zx3Qk9Lm2Vb7Nc4Rt8Wy1Hd5Fs6Jg0PaTnXeUiOqAzCvBhEjIkMlSw";
 const tok = {
   github: (seed = 0): string => ["gh", "p_"].join("") + Array.from({ length: 36 }, (_, i) => ALPHABET[(i * 7 + seed * 13) % ALPHABET.length]).join("")
 };
+// En falsk tilkoblingsstreng med passord (kanari for «feilmeldingen lekker aldri ut i loggen») bygges også SAMMENSATT ved kjøring: kilden har aldri en ferdig `skjema://bruker:passord@vert/db`-form (offentlig repo).
+const CANARY_PASSWORD = ["hem", "melig"].join("");
+const CANARY_SCHEME = ["post", "gres"].join("");
+const CANARY_URL = `${CANARY_SCHEME}://${["bru", "ker"].join("")}:${CANARY_PASSWORD}@${["ve", "rt"].join("")}/db`;
+const CANARY_PATTERN = new RegExp(`${CANARY_PASSWORD}|${CANARY_SCHEME}:`);
 
 /**
  * WP-H3: koblingen mellom registeret og prosessene. Ingen database og ingen sanntidsklokke: klokke, tidtakere, disk-probe og registerporten er injisert. Flagget AV gir null konfig (ingenting startes).
@@ -38,7 +43,7 @@ function fakeRegistry(opts: { failBeat?: (tenant: string, n: number) => boolean;
       if (opts.hang) await gate;
       const n = (perTenantBeats.get(tenant) ?? 0) + 1;
       perTenantBeats.set(tenant, n);
-      if (opts.failBeat?.(tenant, n)) throw Object.assign(new Error("db nede: postgres://bruker:hemmelig@vert/db"), { code: "ECONNREFUSED" });
+      if (opts.failBeat?.(tenant, n)) throw Object.assign(new Error(`db nede: ${CANARY_URL}`), { code: "ECONNREFUSED" });
       return { beats: n };
     },
     async addCounters(tenant, role, deltas) {
@@ -69,6 +74,13 @@ function fakeTimers(): { timers: WorkerRegistryTimers; tick: () => void; cleared
 const settle = async (): Promise<void> => {
   for (let i = 0; i < 20; i += 1) await Promise.resolve();
 };
+
+/** Én skyskjerm-tilbakeholdelse (et minnetreff med sensitivitet `special` holdes tilbake): utløser skyskjermens observatør nøyaktig én gang (kun antall, aldri innhold). */
+async function withholdOneSpecialItem(): Promise<void> {
+  await cloudScreenedExecutor({ execute: async () => ({ tool_call_id: "c", tool_name: "search_my_memory", execution_id: "e", success: true, source: "memory.search", at: "2026-10-08T12:00:00.000Z",
+    output: [{ memory_item_id: "a", kind: "item", subject: "s", content: "c", type: "semantic", space: "personal", sensitivity: "special" }] }) as ToolResultMessage } as never)
+    .execute({ tool_call_id: "c", tool_name: "search_my_memory", arguments: {}, provider: "anthropic", model: "m" } as ToolCallRequest, { tenant_id: "t", idempotency_key: "k" } as never);
+}
 
 let clockMs = T0;
 const base = (over: Partial<StartWorkerRegistryOptions> & Pick<StartWorkerRegistryOptions, "registry">): StartWorkerRegistryOptions => ({
@@ -131,6 +143,28 @@ describe("konfigurasjon: AV som standard, strengt PÅ, fail closed ved ugyldig v
     expect(parseDiskTargets(Array.from({ length: 8 }, (_, i) => `d${i}=/p${i}`).join(","))).toHaveLength(8);
   });
 
+  it("grensene for sti og etikett er EKSAKTE (A-V09/V10): en sti på 200 tegn og en etikett på 24 tegn er gyldige, 201 og 25 avvises med KUN kodene (aldri verdiene); en sti med nulltegn avvises", () => {
+    const path200 = `/${"p".repeat(199)}`;
+    const label24 = `a${"b".repeat(23)}`;
+    expect(parseDiskTargets(`${label24}=${path200}`)).toEqual([{ label: label24, path: path200 }]);
+    const problemsOf = (raw: string): { problems: readonly string[]; message: string } => {
+      try {
+        parseDiskTargets(raw);
+      } catch (err) {
+        expect(err).toBeInstanceOf(WorkerRegistryConfigError);
+        return { problems: (err as WorkerRegistryConfigError).problems, message: (err as Error).message };
+      }
+      throw new Error(`forventet en konfigurasjonsfeil for ${raw.length} tegn`);
+    };
+    const longPath = problemsOf(`root=${path200}p`);
+    expect(longPath.problems).toEqual(["disk_path"]);
+    expect(longPath.message).not.toContain("ppppp");
+    const longLabel = problemsOf(`${label24}b=/x`);
+    expect(longLabel.problems).toEqual(["disk_label"]);
+    expect(longLabel.message).not.toContain("bbbbb");
+    expect(problemsOf(`root=/a${String.fromCharCode(0)}b`).problems).toEqual(["disk_path"]);
+  });
+
   it("OrExit: AV gir null uten å stoppe; ugyldig PÅ stopper prosessen (exit 1) og logger kun koden", () => {
     const exits: number[] = [];
     const proc = { exit: (code: number): never => { exits.push(code); throw new Error("exit"); } };
@@ -172,6 +206,131 @@ describe("diskmåling: lukket form, aldri sti eller feilmelding", () => {
       { label: "slow", free_bytes: null, total_bytes: null, measured_at: at.toISOString(), error: "probe_timeout" }
     ]);
     expect(JSON.stringify(out)).not.toMatch(/ENOENT|\/bad|\/weird|\/slow/);
+  });
+});
+
+describe("diskmåling: en HENGENDE måling startes aldri på nytt før den forrige har avgjort seg (A-M3/B-3, D3)", () => {
+  const at = new Date(T0);
+  const nas = { label: "nas", path: "/mnt/nas" };
+  const stampAt = (ms: number): string => new Date(T0 + ms).toISOString();
+  const timedOut = (ms: number, label = "nas"): { label: string; free_bytes: null; total_bytes: null; measured_at: string; error: "probe_timeout" } => ({ label, free_bytes: null, total_bytes: null, measured_at: stampAt(ms), error: "probe_timeout" });
+  /** En probe som aldri svarer av seg selv: testen avgjør hvert kall. `calls` = hvert FAKTISK probe-kall (= hver `statfs` i produksjon). */
+  function controlled(): { probe: DiskProbe; calls: string[]; pending: Array<{ resolve: (v: { free_bytes: number; total_bytes: number }) => void; reject: (e: unknown) => void }> } {
+    const calls: string[] = [];
+    const pending: Array<{ resolve: (v: { free_bytes: number; total_bytes: number }) => void; reject: (e: unknown) => void }> = [];
+    const probe: DiskProbe = (path) => new Promise((resolve, reject) => {
+      calls.push(path);
+      pending.push({ resolve, reject });
+    });
+    return { probe, calls, pending };
+  }
+
+  it("seks runder mot en hengende sti = ÉN måling (ett probe-kall); alle avlesningene er `probe_timeout`, og målingen står som pågående mellom rundene", async () => {
+    const inFlight: DiskProbeInFlight = new Map();
+    const c = controlled();
+    for (let round = 0; round < 6; round += 1) {
+      const out = await probeDisks([nas], c.probe, new Date(T0 + round * DISK_PROBE_EVERY_MS), 5, inFlight);
+      expect(out, `runde ${round}`).toEqual([timedOut(round * DISK_PROBE_EVERY_MS)]);
+    }
+    expect(c.calls).toEqual(["/mnt/nas"]);
+    expect([...inFlight.keys()]).toEqual(["/mnt/nas"]);
+  });
+
+  it("når den hengende målingen ENDELIG svarer frigjøres stien: neste runde starter en NY måling og gir en ekte avlesning (den gamle verdien gis aldri ut under en ny tid)", async () => {
+    const inFlight: DiskProbeInFlight = new Map();
+    const c = controlled();
+    await probeDisks([nas], c.probe, at, 5, inFlight);
+    await probeDisks([nas], c.probe, at, 5, inFlight);
+    expect(c.calls).toHaveLength(1);
+    c.pending[0]?.resolve({ free_bytes: 40, total_bytes: 100 });
+    await settle();
+    expect(inFlight.size).toBe(0);
+    let fresh = 0;
+    const out = await probeDisks([nas], async () => { fresh += 1; return { free_bytes: 30, total_bytes: 100 }; }, at, 5, inFlight);
+    expect(fresh).toBe(1);
+    expect(out).toEqual([{ label: "nas", free_bytes: 30, total_bytes: 100, measured_at: at.toISOString() }]);
+    expect(inFlight.size).toBe(0);
+  });
+
+  it("det samme når den hengende målingen til slutt AVVISES: ingen ubehandlet avvisning, stien frigjøres, og verken feilmelding eller sti lekker ut i avlesningene", async () => {
+    const inFlight: DiskProbeInFlight = new Map();
+    const c = controlled();
+    const first = await probeDisks([nas], c.probe, at, 5, inFlight);
+    c.pending[0]?.reject(new Error("EIO: /mnt/nas svarer ikke"));
+    await settle();
+    expect(inFlight.size).toBe(0);
+    let fresh = 0;
+    const out = await probeDisks([nas], async () => { fresh += 1; return { free_bytes: 10, total_bytes: 100 }; }, at, 5, inFlight);
+    expect(fresh).toBe(1);
+    expect(out).toEqual([{ label: "nas", free_bytes: 10, total_bytes: 100, measured_at: at.toISOString() }]);
+    expect(JSON.stringify([first, out])).not.toMatch(/EIO|svarer ikke|\/mnt/);
+  });
+
+  it("stiene er UAVHENGIGE: en hengende sti hindrer ikke at de andre måles i hver runde (og stien selv måles bare én gang)", async () => {
+    const inFlight: DiskProbeInFlight = new Map();
+    const calls: string[] = [];
+    const probe: DiskProbe = (path) => {
+      calls.push(path);
+      return path === "/mnt/nas" ? new Promise(() => undefined) : Promise.resolve({ free_bytes: 25, total_bytes: 100 });
+    };
+    for (let round = 0; round < 3; round += 1) {
+      const out = await probeDisks([nas, { label: "root", path: "/" }], probe, new Date(T0 + round * 1_000), 5, inFlight);
+      expect(out.map((r) => [r.label, r.error ?? "ok"]), `runde ${round}`).toEqual([["nas", "probe_timeout"], ["root", "ok"]]);
+    }
+    expect(calls.filter((p) => p === "/mnt/nas")).toHaveLength(1);
+    expect(calls.filter((p) => p === "/")).toHaveLength(3);
+  });
+
+  it("to etiketter på SAMME sti i samme runde deler én måling (ikke to `statfs` mot samme monteringspunkt)", async () => {
+    let n = 0;
+    const out = await probeDisks([{ label: "a", path: "/x" }, { label: "b", path: "/x" }], async () => { n += 1; return { free_bytes: 5, total_bytes: 10 }; }, at, 50, new Map());
+    expect(n).toBe(1);
+    expect(out.map((r) => [r.label, r.free_bytes, r.total_bytes])).toEqual([["a", 5, 10], ["b", 5, 10]]);
+  });
+
+  it("en måling som avgjør seg MIDT i en senere runde gir likevel `probe_timeout` for den runden: stien var hengende da runden startet (ingen gammel måling gis ut under en ny tid, og runden venter ikke)", async () => {
+    const inFlight: DiskProbeInFlight = new Map();
+    const c = controlled();
+    await probeDisks([nas], c.probe, at, 5, inFlight);
+    const later = probeDisks([nas], c.probe, new Date(T0 + DISK_PROBE_EVERY_MS), 60_000, inFlight);
+    c.pending[0]?.resolve({ free_bytes: 40, total_bytes: 100 });
+    expect(await later).toEqual([timedOut(DISK_PROBE_EVERY_MS)]);
+    expect(c.calls).toHaveLength(1);
+  });
+
+  it("i REGISTERET: en hengende `statfs` gjennom fem 5-minuttersrunder er ÉN måling; hjerteslaget viser `probe_timeout` hver gang, slagene hoper seg ikke opp - og når målingen er avgjort måles det på nytt i neste runde", async () => {
+    vi.useFakeTimers();
+    try {
+      const reg = fakeRegistry();
+      const t = fakeTimers();
+      const c = controlled();
+      startWorkerRegistry(base({ registry: reg.port, timers: t.timers, probe: c.probe }));
+      await vi.advanceTimersByTimeAsync(DISK_PROBE_TIMEOUT_MS); // første slag: målingen henger og gir opp ved fristen
+      expect(reg.calls.beats).toHaveLength(1);
+      for (let i = 1; i <= 4; i += 1) {
+        clockMs = T0 + i * DISK_PROBE_EVERY_MS;
+        t.tick();
+        await vi.advanceTimersByTimeAsync(5); // senere runder gir `probe_timeout` UMIDDELBART (ingen ny frist å vente på)
+      }
+      expect(reg.calls.beats).toHaveLength(5);
+      expect(c.calls).toEqual(["/"]);
+      for (const [i, b] of reg.calls.beats.entries()) {
+        expect(b.beat.disk, `slag ${i}`).toEqual([{ label: "root", free_bytes: null, total_bytes: null, measured_at: stampAt(i * DISK_PROBE_EVERY_MS), error: "probe_timeout" }]);
+      }
+      // den hengende målingen svarer til slutt: neste 5-minuttersrunde starter en NY måling og viser den
+      c.pending[0]?.resolve({ free_bytes: 30, total_bytes: 100 });
+      await vi.advanceTimersByTimeAsync(0);
+      clockMs = T0 + 5 * DISK_PROBE_EVERY_MS;
+      t.tick();
+      await vi.advanceTimersByTimeAsync(5);
+      expect(c.calls).toEqual(["/", "/"]);
+      c.pending[1]?.resolve({ free_bytes: 20, total_bytes: 100 });
+      await vi.advanceTimersByTimeAsync(5);
+      expect(reg.calls.beats).toHaveLength(6);
+      expect(reg.calls.beats[5]?.beat.disk).toEqual([{ label: "root", free_bytes: 20, total_bytes: 100, measured_at: stampAt(5 * DISK_PROBE_EVERY_MS) }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -254,7 +413,7 @@ describe("hjerteslag-løkken (injisert klokke, tidtakere og register)", () => {
     const failures = logs.filter((l) => l["msg"] === "worker_registry_beat_failed");
     expect(failures.map((l) => l["consecutive_failures"])).toEqual([1, 20]);
     expect(failures[0]).toMatchObject({ role: "worker", error: "ECONNREFUSED" });
-    expect(JSON.stringify(logs)).not.toMatch(/hemmelig|postgres:/);
+    expect(JSON.stringify(logs)).not.toMatch(CANARY_PATTERN);
     failing = false;
     expect(await handle.beatNow()).toBe(true);
     failing = true;
@@ -346,6 +505,39 @@ describe("ryddig stopp", () => {
     await settle();
     expect(await handle.stop()).toBe(false);
     reg.release();
+  });
+
+  it("A-V13: standardfristen for stop er 2000 ms (verken kortere eller lengre): en hengende database gir false ved fristen, ikke før", async () => {
+    vi.useFakeTimers();
+    try {
+      const reg = fakeRegistry({ hang: true });
+      const t = fakeTimers();
+      const handle = startWorkerRegistry(base({ registry: reg.port, timers: t.timers }));
+      await vi.advanceTimersByTimeAsync(0);
+      let result: boolean | undefined;
+      void handle.stop().then((v) => { result = v; });
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toBe(false);
+      reg.release();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("A-V05: stop fjerner OGSÅ skyskjermens observatør (ikke bare skannerens): en tilbakeholdelse etter stopp telles ikke", async () => {
+    const reg = fakeRegistry();
+    const counters = new WorkerCounters();
+    const t = fakeTimers();
+    const handle = startWorkerRegistry(base({ registry: reg.port, counters, timers: t.timers }));
+    await settle();
+    await withholdOneSpecialItem();
+    expect(counters.drain()).toEqual([{ kind: "cloud_screen_withheld", count: 1 }]); // observatøren er koblet mens registeret kjører
+    expect(await handle.stop()).toBe(true);
+    await withholdOneSpecialItem();
+    scanForSecrets(`x ${tok.github()}`);
+    expect(counters.drain()).toEqual([]); // etter stopp: hverken skyskjerm- eller skannertellinger
   });
 
   it("markRunning setter running etter en tidlig start (starting)", async () => {
