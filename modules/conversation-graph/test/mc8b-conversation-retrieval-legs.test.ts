@@ -82,7 +82,7 @@ const entry = (name: string): string => `conversation-graph:ConversationGraphSer
 describe("identitetsoppslag: fremmed rad, rad i feil space og rad uten tenant fjernes FØR retur", () => {
   const CASES: Array<{ name: string; match: RegExp; call: (s: ConversationGraphService) => Promise<unknown> }> = [
     { name: "resolveIdentityByChannel", match: BY_CHANNEL, call: (s) => s.resolveIdentityByChannel(A, SPACE, "email", "x@example.test") },
-    { name: "resolveIdentityByPhone", match: BY_PHONE, call: (s) => s.resolveIdentityByPhone(A, SPACE, "+4790000001") },
+    { name: "resolveIdentityByPhone", match: BY_PHONE, call: (s) => s.resolveIdentityByPhone(A, SPACE, "+4711111101") },
     { name: "readIdentity", match: IDENTITY_BY_ID, call: (s) => s.readIdentity(A, SPACE, "i-own") }
   ];
   it.each(CASES)("$name", async ({ name, match, call }) => {

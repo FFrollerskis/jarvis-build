@@ -26,8 +26,8 @@ const A = "tenant-kn-a";
 const B = "tenant-kn-b";
 const MARK = "kolibri42";
 const TOKEN: Record<string, string> = { [A]: "ALFAUNIK", [B]: "BETAUNIK" };
-const SHARED_EMAIL = "delt@acme.no";
-const OWN_EMAIL: Record<string, string> = { [A]: "alfa@unik-a.no", [B]: "beta@unik-b.no" };
+const SHARED_EMAIL = "delt@example.test";
+const OWN_EMAIL: Record<string, string> = { [A]: "alfa@a.example.test", [B]: "beta@b.example.test" };
 const ENTITY_BODY: Record<string, string> = { [A]: `Kontakt ${SHARED_EMAIL} og ${OWN_EMAIL[A]}.`, [B]: `Kontakt ${SHARED_EMAIL} og ${OWN_EMAIL[B]}.` };
 
 let stop: (() => Promise<void>) | undefined;
@@ -69,7 +69,7 @@ const indexer = () => new KnowledgeEntityIndexer({ extractor: new DeterministicE
 
 async function seedTenant(tenant: string, extraMatches: number): Promise<void> {
   const tok = TOKEN[tenant] as string;
-  const personal: Doc[] = [{ ext: "kontrakt", content: `Kontrakt ${MARK} ${tok} med oppsigelsestid for ${tenant}. ${ENTITY_BODY[tenant]} Se https://www.acme.no/avtale.` }];
+  const personal: Doc[] = [{ ext: "kontrakt", content: `Kontrakt ${MARK} ${tok} med oppsigelsestid for ${tenant}. ${ENTITY_BODY[tenant]} Se https://www.example.test/avtale.` }];
   for (let i = 0; i < extraMatches; i += 1) personal.push({ ext: `ekstra${i}`, content: `Ekstra ${MARK} ${MARK} ${MARK} dokument ${i} ${tok} hos ${tenant}. ${ENTITY_BODY[tenant]}` });
   exactText[tenant] = (personal[0] as Doc).content;
   await sync.sync(identity(tenant, "personal"), "personal", source("filesystem", `fs:${tenant}`, personal), { entity_indexer: indexer() });

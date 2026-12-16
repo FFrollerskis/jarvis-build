@@ -152,7 +152,7 @@ describe("searchHits(): hvert ledd er koblet til valideringen", () => {
       return undefined;
     });
     const retr = new KnowledgeRetriever(pool, embedding, { guard });
-    expect(await retr.searchHits(identity(), { spaces: ["personal"], query: QUERY, mentions: "delt@acme.no" })).toEqual([]);
+    expect(await retr.searchHits(identity(), { spaces: ["personal"], query: QUERY, mentions: "delt@example.test" })).toEqual([]);
     await guard.drain();
     expect(reports.map((r) => r.entry)).toContain("knowledge:entity-graph.documentsMentioning");
     expect(calls.some((c) => ALLOWED.test(c.sql))).toBe(false); // ingen oppslag på den fremmede id-en
@@ -170,7 +170,7 @@ describe("searchHits(): hvert ledd er koblet til valideringen", () => {
       })
     );
     const retr = new KnowledgeRetriever(pool, embedding, { guard });
-    const hits = await retr.searchHits(identity(), { spaces: ["personal"], query: QUERY, mentions: "delt@acme.no", limit: 5 });
+    const hits = await retr.searchHits(identity(), { spaces: ["personal"], query: QUERY, mentions: "delt@example.test", limit: 5 });
     await guard.drain();
     expect(idsOf(hits)).toEqual(["own-1"]);
     const fts = calls.find((c) => FTS_HITS.test(c.sql));
