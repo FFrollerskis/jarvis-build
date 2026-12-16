@@ -72,7 +72,7 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
     doc: "docs/DATA_ERASURE.md §2 (Observability), §10"
   },
   {
-    id: "backups", tables: ["pg_dump-sikkerhetskopier"],
+    id: "backups", tables: ["databasens sikkerhetskopier"],
     reason_no: "En sikkerhetskopi tatt FØR slettingen inneholder fortsatt innholdet. Gjenanvendelse av slettinger etter restore dekker kun kunnskapsdokumenter; for minne og samtaler må slettingen kjøres på nytt etter en restore. Ikke målt at dette er gjort.",
     doc: "docs/DATA_ERASURE.md §8"
   },
