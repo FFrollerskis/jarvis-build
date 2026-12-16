@@ -103,7 +103,6 @@ afterAll(async () => {
   await stop?.();
 }, 120_000);
 
-const other = (t: string): string => (t === A ? B : A);
 const DIRECTIONS: Array<[string, string]> = [[A, B], [B, A]];
 const textOf = (results: Array<{ content: string; subject: string }>): string => results.map((r) => `${r.subject} ${r.content}`).join("\n");
 
