@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { WORKER_PRUNE_EVERY_BEATS, WorkerCounters, scanForSecrets, setSecretScanObserver, type WorkerBeat, type WorkerCounterDelta, type WorkerRegistryPort } from "@jarvis/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { WORKER_PRUNE_EVERY_BEATS, WorkerCounters, installPolicyAuditDrain, scanForSecrets, setSecretScanObserver, type WorkerBeat, type WorkerCounterDelta, type WorkerRegistryPort } from "@jarvis/core";
 import type { ToolCallRequest, ToolResultMessage } from "@jarvis/provider-adapters";
 import { cloudScreenedExecutor, setCloudScreenObserver } from "../src/cloud-tool-screen.ts";
 import {
-  DISK_PROBE_EVERY_MS, WORKER_EXPECTED_ROLES, WORKER_REGISTRY_ENV, WORKER_REGISTRY_FLAG, WorkerRegistryConfigError, installWorkerRegistryDrain, parseDiskTargets, probeDisks,
+  DISK_PROBE_EVERY_MS, WORKER_EXPECTED_ROLES, WORKER_REGISTRY_DRAIN_DEADLINE_MS, WORKER_REGISTRY_ENV, WORKER_REGISTRY_FLAG, WorkerRegistryConfigError, installWorkerRegistryDrain, parseDiskTargets, probeDisks,
   startWorkerRegistry, workerRegistryConfigFromEnv, workerRegistryConfigOrExit, type DiskProbe, type StartWorkerRegistryOptions, type WorkerRegistryConfig, type WorkerRegistryTimers
 } from "../src/worker-registry-wiring.ts";
 
@@ -411,6 +411,42 @@ describe("signalhåndtering (SIGTERM/SIGINT) følger policy-journalens mønster"
     remove();
     expect(f.listeners.size).toBe(0);
     expect(stops).toBe(0);
+  });
+
+  it("A-M1: en stopp som henger gir opp ved fristen (standard 3 s, egen frist kan oppgis) - signalet sendes alltid på nytt, aldri en hengende nedstenging", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeProc();
+      installWorkerRegistryDrain({ stop: () => new Promise<boolean>(() => undefined) }, { proc: f.proc });
+      f.fire("SIGTERM");
+      await vi.advanceTimersByTimeAsync(WORKER_REGISTRY_DRAIN_DEADLINE_MS - 1);
+      expect(f.kills).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.kills).toEqual([[4242, "SIGTERM"]]);
+      expect(WORKER_REGISTRY_DRAIN_DEADLINE_MS).toBe(3_000);
+      const g = fakeProc();
+      installWorkerRegistryDrain({ stop: () => new Promise<boolean>(() => undefined) }, { proc: g.proc, deadlineMs: 500 });
+      g.fire("SIGINT");
+      await vi.advanceTimersByTimeAsync(499);
+      expect(g.kills).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(g.kills).toEqual([[4242, "SIGINT"]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("A-M1: sammen med policy-journalen på SAMME prosess venter signalet på begge (ingen av dem dreper den andre), og lytterne er ÉN per signal", async () => {
+    const f = fakeProc();
+    const events: string[] = [];
+    installPolicyAuditDrain({ drain: async () => { await new Promise((r) => setTimeout(r, 120)); events.push("audit"); return { remaining: 0 }; }, close: () => { events.push("close"); } }, { proc: f.proc });
+    installWorkerRegistryDrain({ stop: async () => { events.push("registry"); return true; } }, { proc: f.proc });
+    expect([...f.listeners.keys()].sort()).toEqual(["SIGINT", "SIGTERM"]);
+    f.fire("SIGTERM");
+    await new Promise((r) => setTimeout(r, 40));
+    expect(f.kills).toEqual([]); // registeret er ferdig, journalen ikke: ingen kill ennå
+    await vi.waitFor(() => expect(f.kills).toEqual([[4242, "SIGTERM"]]));
+    expect(events).toEqual(["registry", "audit", "close"]);
   });
 });
 

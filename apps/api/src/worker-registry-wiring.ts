@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { statfs } from "node:fs/promises";
 import { envInt } from "@jarvis/contracts";
 import {
-  WORKER_DEFAULT_INTERVAL_MS, WORKER_EXPECTED_ROLES, WORKER_INTERVAL_BOUNDS, WORKER_PRUNE_EVERY_BEATS, WORKER_REGISTRY_CONTRACT_VERSION, WorkerCounters, setSecretScanObserver,
-  type DiskReading, type WorkerRegistryPort, type WorkerSelfStatus
+  WORKER_DEFAULT_INTERVAL_MS, WORKER_EXPECTED_ROLES, WORKER_INTERVAL_BOUNDS, WORKER_PRUNE_EVERY_BEATS, WORKER_REGISTRY_CONTRACT_VERSION, WorkerCounters, registerSignalDrain, setSecretScanObserver,
+  type DiskReading, type SignalDrainProc, type WorkerRegistryPort, type WorkerSelfStatus
 } from "@jarvis/core";
 import { setCloudScreenObserver } from "./cloud-tool-screen.ts";
 
@@ -293,38 +293,23 @@ export function startWorkerRegistry(options: StartWorkerRegistryOptions): Worker
   };
 }
 
+/** Frist for registerets stopp i koordinatoren: `stop()` er selv avgrenset til `stopTimeoutMs` (standard 2 s); dette er sikkerhetsnettet utenfor. Under dockers standard stopp-frist (10 s) med god margin. */
+export const WORKER_REGISTRY_DRAIN_DEADLINE_MS = 3_000;
+
 /**
- * Ryddig stopp ved SIGTERM/SIGINT (docker stop): ett siste slag med status `stopping` FØR prosessen avsluttes (kort frist), og signalet sendes på nytt etterpå slik at standard avslutning (og exit-status) er uendret - samme mønster
- * som `installPolicyAuditDrain`. Best effort: en annen avslutningshåndterer kan avslutte prosessen først, og da vises instansen som `stale` og senere `gone` i stedet for `stopped`. Returnerer en funksjon som fjerner lytterne (tester).
+ * Ryddig stopp ved SIGTERM/SIGINT (docker stop): ett siste slag med status `stopping` FØR prosessen avsluttes (kort frist), og signalet sendes på nytt etterpå slik at standard avslutning (og exit-status) er uendret.
+ * Best effort: en annen avslutningshåndterer kan avslutte prosessen først, og da vises instansen som `stale` og senere `gone` i stedet for `stopped`. Returnerer en funksjon som melder deltakeren av igjen (tester).
+ *
+ * WP-H3 fiksrunde 1 (review A-M1): deltaker i den DELTE nedstengingskoordinatoren (`signal-drain.ts` i `@jarvis/core`), samme som `installPolicyAuditDrain`. Tidligere hadde hver installatør sine egne lyttere og sendte signalet på nytt
+ * da DEN ENE var ferdig, så den raskeste draineren (journalen eller registeret) drepte prosessen mens den andre fortsatt skrev. Nå venter koordinatoren på ALLE (hver med sin egen frist) og sender signalet på nytt NØYAKTIG én gang.
  */
 export function installWorkerRegistryDrain(
   handle: Pick<WorkerRegistryHandle, "stop">,
-  options: { proc?: Pick<NodeJS.Process, "once" | "off" | "kill" | "pid"> & { exit?: (code?: number) => unknown } } = {}
+  options: { proc?: SignalDrainProc; deadlineMs?: number } = {}
 ): () => void {
-  const proc = options.proc ?? process;
-  const signals: NodeJS.Signals[] = ["SIGTERM", "SIGINT"];
-  const handlers = new Map<NodeJS.Signals, () => void>();
-  const remove = (): void => {
-    for (const [signal, handler] of handlers) proc.off(signal, handler);
-    handlers.clear();
-  };
-  for (const signal of signals) {
-    const handler = (): void => {
-      remove();
-      void handle.stop().catch(() => false).finally(() => {
-        try {
-          proc.kill(proc.pid, signal);
-        } catch {
-          try {
-            proc.exit?.(signal === "SIGINT" ? 130 : 143);
-          } catch {
-            /* ingenting mer å gjøre */
-          }
-        }
-      });
-    };
-    handlers.set(signal, handler);
-    proc.once(signal, handler);
-  }
-  return remove;
+  return registerSignalDrain({
+    name: "worker_registry",
+    drain: () => handle.stop(),
+    deadlineMs: options.deadlineMs ?? WORKER_REGISTRY_DRAIN_DEADLINE_MS
+  }, options.proc !== undefined ? { proc: options.proc } : {});
 }
