@@ -40,7 +40,8 @@ describe("F4(1): extractEmailAddress", () => {
     for (const cp of [0x00, 0x09, 0x0a, 0x0d, 0x7f, 0x200b, 0x202e, 0x2066]) {
       const ch = String.fromCodePoint(cp);
       expect(extractEmailAddress(`a${ch}@kunde.test`), cp.toString(16)).toBeNull();
-      expect(extractEmailAddress(`Kari${ch} <a@kunde.test>`), cp.toString(16)).toBeNull();
+      // Fiksrunde 2 (F4): LF + mellomrom er en RFC 5322-avfolding (dekket av secfix1-fix2-email-folding.test.ts). Uten mellomrom etter er LF fortsatt et kontrolltegn.
+      expect(extractEmailAddress(`Kari${ch}${cp === 0x0a ? "" : " "}<a@kunde.test>`), cp.toString(16)).toBeNull();
     }
   });
 

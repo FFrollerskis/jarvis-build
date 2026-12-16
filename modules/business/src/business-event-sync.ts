@@ -87,8 +87,10 @@ interface CalendarEvent {
 export function extractEmailAddress(header: string | undefined | null): string | null {
   if (!header) return null;
   // WP-SECFIX1 fiksrunde 1 (F4): STRENG og fail-closed. Kontrolltegn (linjeskift, NUL, bidi, nullbredde) gir null.
-  if (/\p{C}/u.test(header)) return null;
-  const trimmed = header.trim();
+  // Fiksrunde 2 (F4): en brettet header (RFC 5322-avfolding: linjeskift + mellomrom/tab) avfoldes til ETT mellomrom FØR kontrolltegn-sjekken. Et linjeskift uten mellomrom/tab etter, en frittstående CR og en tab uten linjeskift foran er ikke et brett og gir fortsatt null.
+  const unfolded = header.replace(/\r?\n[ \t]+/g, " ");
+  if (/\p{C}/u.test(unfolded)) return null;
+  const trimmed = unfolded.trim();
   // Anførte visningsnavn fjernes FØR noe annet: en adresse inne i et anført visningsnavn er visningsnavn, ikke avsenderen (`"<konto>" <angriper>`). Uavsluttet anførsel gir null.
   const withoutQuoted = trimmed.replace(/"(?:[^"\\]|\\.)*"/g, "");
   if (withoutQuoted.includes('"')) return null;

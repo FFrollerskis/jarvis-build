@@ -42,7 +42,9 @@ og `list_authorizations`; `googleads.list_campaigns`; `metaads.list_campaigns`; 
 8. **Store filer/regneark kan vises som sammendrag.** Bare på en ren tur (ingen ubetrodd lesing) og bare for et fast, lite sett innholdsfelt (Drive/Dropbox-innhold, Sheets-verdier) vises lengde, sha256 og de første 500 tegnene, med «RESTEN VISES IKKE PÅ KORTET». På en ubetrodd tur avvises store parametre som før.
 9. **Mottakerlister er alltid fullt synlige.** Lister i mottaker/mål/beløp-felt får antall foran og brettes aldri.
 
-## 5. Kjente begrensninger og restrisiko (fiksrunde 1)
+## 5. Kjente begrensninger og restrisiko
+
+### Fiksrunde 1
 
 - **Korrigering:** tidligere tekst hevdet at vakten fanget nye lesinger. Det gjorde den IKKE før denne runden; F1-F3 la de manglende lesingene til, og F2 innførte en dekningsregister-test (`reviewed-internal-reads.ts`) med en ratchet for det som står igjen ugjennomgått.
 - **Taint gjelder bare inneværende tur.** Proveniens over tid (at en senere tur bygger på tidligere ubetrodd innhold) er en egen pakke.
@@ -52,6 +54,10 @@ og `list_authorizations`; `googleads.list_campaigns`; `metaads.list_campaigns`; 
 - **F12:** kortformen godtas bare når den er merket av utføreren i samme prosess.
 - **Nøstingsvakten** (`secfix1-nested-class-d-guard`) er en regex-skanner med kjente grenser (A-I3); den erstatter ikke manifest-invarianten.
 - **Standardkonto-adressen** i `email-ingress.ts` og `business-event-sync.ts` er uendret (eksisterende forhold, utenfor denne runden).
+
+### Fiksrunde 2
+
+- **F4 (e-postadresse, tapt funksjon, ikke svekket sikkerhet):** adressetolkingen avviser fortsatt alt den ikke er sikker på, så disse formene gir INGEN kontaktkobling: en uanført `@` i visningsnavnet; en RFC 5322-kommentar etter adressen (`kari@kunde.test (Kari)`); et uanført komma eller semikolon i visningsnavnet (`Nordmann, Kari <kari@kunde.test>`, feltet regnes som flere adresser); en anført lokaldel (`"kari"@kunde.test`); en adresse uten domene med punktum (uten toppdomene) eller med domene-literal; og ethvert annet kontroll- eller formattegn i headeren. Brettede headere (linjeskift + mellomrom/tab, RFC 5322-avfolding) avfoldes nå før kontrolltegn-sjekken, så en vanlig lang header ikke lenger gir tapt kobling. Om leverandøren faktisk leverer brettede verdier er `NOT VERIFIED`.
 
 ## 3. Verifisering
 
