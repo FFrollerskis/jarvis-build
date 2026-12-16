@@ -92,11 +92,14 @@ export function allMarkdown(root: string = ROOT): Array<{ rel: string; text: str
   return out;
 }
 
+/** Tillegg til meldingen når et ordrett anker i en selvtest ikke finnes: ankeret er festet tekst som er endret med en D-beslutning, og da bytter man ankeret sammen med pinnen. */
+const ANCHOR_HINT = "Er den festede teksten endret med en D-beslutning, bytt ankeret i selvtesten sammen med pinnen (runbook WPADOPT1B_DOC_GUARDS §3, ledd 4).";
+
 /** Selvtest-hjelper: kopi av miljøet der `from` (må finnes NØYAKTIG én gang) er byttet med `to`. Kaster hvis `from` ikke finnes: en selvtest som ikke endret noe er vakuøs. */
 export function mutate(env: Env, key: DocKey, from: string, to: string): Env {
   const text = env.docs[key];
   const first = text.indexOf(from);
-  if (first < 0) throw new Error(`selvtest: «${from.slice(0, 60)}» finnes ikke i ${PATHS[key]}`);
+  if (first < 0) throw new Error(`selvtest: «${from.slice(0, 60)}» finnes ikke i ${PATHS[key]}. ${ANCHOR_HINT}`);
   if (text.indexOf(from, first + 1) >= 0) throw new Error(`selvtest: «${from.slice(0, 60)}» finnes mer enn én gang i ${PATHS[key]}`);
   return { ...env, docs: { ...env.docs, [key]: text.slice(0, first) + to + text.slice(first + from.length) } };
 }
@@ -173,7 +176,7 @@ export function prepend(env: Env, key: DocKey, text: string): Env {
 /** Samme som `mutate`, men bytter ALLE forekomster (minst én må finnes). */
 export function mutateAll(env: Env, key: DocKey, from: string, to: string): Env {
   const text = env.docs[key];
-  if (!text.includes(from)) throw new Error(`selvtest: «${from.slice(0, 60)}» finnes ikke i ${PATHS[key]}`);
+  if (!text.includes(from)) throw new Error(`selvtest: «${from.slice(0, 60)}» finnes ikke i ${PATHS[key]}. ${ANCHOR_HINT}`);
   return { ...env, docs: { ...env.docs, [key]: text.split(from).join(to) } };
 }
 
