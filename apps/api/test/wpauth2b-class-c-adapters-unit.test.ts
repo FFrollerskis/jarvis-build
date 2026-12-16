@@ -912,13 +912,75 @@ describe("vercel.upsert_env (verdien kan aldri leses tilbake)", () => {
     expect(JSON.stringify(r.audit["rollback"])).toContain("DEFERRED");
   });
 
+  const LATER = "2027-02-01T00:00:00.000Z";
+
   it("nøkkelen fantes fra før: advarsel `key_exists`, forrige verdi kan ikke leses (rollback-merknaden sier det), og en tidligere `updated_at` på de andre nøklene teller ikke som endring", async () => {
     const before = list(...OTHERS, envRow("SYNTHETIC_KEY", ["production"]));
-    const after = list(envRow("OTHER_ONE", ["production"], { updated_at: "2027-01-01T00:00:00.000Z" }), envRow("OTHER_TWO"), envRow("SYNTHETIC_KEY"));
+    const after = list(envRow("OTHER_ONE", ["production"], { updated_at: "2027-01-01T00:00:00.000Z" }), envRow("OTHER_TWO"), envRow("SYNTHETIC_KEY", ALL_TARGETS, { updated_at: LATER }));
     const r = await exec("vercel.upsert_env", P, { list_env: [before, after] }, NOTHING);
     expect(r).toMatchObject({ reason: null, audit: { verdict: "verified" } });
     expect(r.audit["preflight"].warnings).toEqual(["key_exists"]);
     expect(JSON.stringify(r.audit["rollback"])).toContain("kan ikke leses");
+  });
+
+  it("F3 lagringstype (B-F3 + A-I1): en verdi som ikke ble bedt `plain` (standard) kan ikke stå igjen som `plain`; `sensitive: false` skal være `plain`; en ukjent type påstås aldri", async () => {
+    const run = (params: Record<string, JsonValue>, type: string | null) => exec("vercel.upsert_env", params, { list_env: [list(...OTHERS), list(...OTHERS, envRow("SYNTHETIC_KEY", ALL_TARGETS, { type }))] }, NOTHING);
+    for (const type of ["encrypted", "sensitive", "secret"]) expect((await run(P, type)).audit["verdict"], type).toBe("verified");
+    const plain = await run(P, "plain");
+    expect(plain.reason).toBe("postcondition_mismatch");
+    expect(plain.audit["violations"]).toEqual([{ path: "key.type_class", rule: "expected_equals", expected: "protected", actual: "plain" }]);
+    expect(plain.audit["after"].state.key.type_class).toBe("plain");
+    expect((await run({ ...P, sensitive: true }, "plain")).reason).toBe("postcondition_mismatch");
+    for (const type of ["future_type", null]) expect((await run(P, type)).reason, `ukjent type ${String(type)}`).toBe("postcondition_mismatch"); // aldri en stille suksess
+    expect((await run({ ...P, sensitive: false }, "plain")).audit["verdict"]).toBe("verified");
+    const wrong = await run({ ...P, sensitive: false }, "encrypted");
+    expect(wrong.reason).toBe("postcondition_mismatch");
+    expect(wrong.audit["violations"]).toEqual([{ path: "key.type_class", rule: "expected_equals", expected: "plain", actual: "protected" }]);
+    expect((await run(P, "encrypted")).audit["after"].state.key.type_class).toBe("protected");
+  });
+
+  it("F3 duplikater (A-I1): to oppføringer for samme nøkkel og mål der én er `plain` gir `plain` (verste tilfelle vinner); en `plain` oppføring for et mål som IKKE ble bedt teller ikke", async () => {
+    const sub = { ...P, target: ["production", "preview"] };
+    const run = (...rows: JsonValue[]) => exec("vercel.upsert_env", sub, { list_env: [list(...OTHERS), list(...OTHERS, ...rows)] }, NOTHING);
+    const twin = await run(envRow("SYNTHETIC_KEY", ["production", "preview"]), envRow("SYNTHETIC_KEY", ["production"], { type: "plain" }));
+    expect(twin.reason).toBe("postcondition_mismatch");
+    expect(twin.audit["violations"].map((v: { path: string }) => v.path)).toEqual(["key.type_class"]);
+    expect(twin.audit["after"].context.entries_for_key).toBe(2);
+    const unrelated = await run(envRow("SYNTHETIC_KEY", ["production", "preview"]), envRow("SYNTHETIC_KEY", ["development"], { type: "plain" }));
+    expect(unrelated.audit["verdict"]).toBe("verified");
+    expect(unrelated.audit["after"].state.key.type_class).toBe("protected");
+    // flere klasser samtidig: `plain` slår `unknown` (verste tilfelle), og en oppføring som kun DELVIS overlapper de ønskede målene gjelder også
+    const mixed = await run(envRow("SYNTHETIC_KEY", ["production", "preview"], { type: "future_type" }), envRow("SYNTHETIC_KEY", ["production", "development"], { type: "plain" }));
+    expect(mixed.audit["after"].state.key.type_class).toBe("plain");
+    // uten oppføring for de ønskede målene er klassen `none` (og `key.present`/`covers_requested` feller det)
+    expect((await run(envRow("SYNTHETIC_KEY", ["development"]))).audit["after"].state.key.type_class).toBe("none");
+  });
+
+  it("F3 effekt på en eksisterende nøkkel (B-F3b + A-I1): uendret endringstidspunkt = ikke bevist (no-op), flyttet = verifisert, manglende tidspunkt FØR = unverified; en ny nøkkel trenger ikke tidspunktet", async () => {
+    const existing = (over: Record<string, JsonValue> = {}) => list(...OTHERS, envRow("SYNTHETIC_KEY", ALL_TARGETS, over));
+    const run = (before: Resp, after: Resp, params: Record<string, JsonValue> = P) => exec("vercel.upsert_env", params, { list_env: [before, after] }, NOTHING);
+    const moved = await run(existing(), existing({ updated_at: LATER }));
+    expect(moved).toMatchObject({ reason: null, audit: { verdict: "verified", violations: [] } });
+    expect(moved.audit["before"].state.key.updated_at).toBe(AT);
+    expect(moved.audit["after"].state.key.updated_at).toBe(LATER);
+    const noop = await run(existing(), existing());
+    expect(noop.reason).toBe("postcondition_mismatch");
+    expect(noop.audit["violations"]).toEqual([{ path: "key.updated_at", rule: "expected_changed", actual: AT }]);
+    // en endring av en ANNEN oppføring for samme nøkkel flytter «seneste tidspunkt» (merge-/delmengdetilfellet): det er også en bevist skriving
+    const onlyOne = await run(list(...OTHERS, envRow("SYNTHETIC_KEY", ["production"])), list(...OTHERS, envRow("SYNTHETIC_KEY", ["production"]), envRow("SYNTHETIC_KEY", ["preview", "development"], { updated_at: LATER })));
+    expect(onlyOne.audit["verdict"]).toBe("verified");
+    // tidspunktet mangler FØR (nøkkelen finnes): effekten kan ikke observeres -> unverified, aldri en stille suksess
+    const blind = await run(existing({ updated_at: null }), existing({ updated_at: LATER }));
+    expect(blind).toMatchObject({ reason: "postcondition_unverified:class_c_unobservable", audit: { verdict: "unverified" } });
+    expect(blind.audit["violations"]).toEqual([{ path: "key.updated_at", rule: "unobservable", expected: "updated_at_missing" }]);
+    expect(blind.audit["coverage"]).toMatchObject({ complete: false });
+    expect(blind.audit["coverage"].unobservable).toEqual(expect.arrayContaining(["value", "key.updated_at"]));
+    // en NY nøkkel: tidspunktet går fra ingen til et tidspunkt (tolerert), og verdiktet hviler på `key.present`
+    const created = await run(list(...OTHERS), existing());
+    expect(created.audit["verdict"]).toBe("verified");
+    expect(created.audit["before"].state.key).toMatchObject({ present: false, type_class: "none", updated_at: null });
+    // også et manglende tidspunkt ETTER på en ny nøkkel er greit (leverandøren oppgir det kanskje ikke)
+    expect((await run(list(...OTHERS), existing({ updated_at: null }))).audit["verdict"]).toBe("verified");
   });
 
   it("delmengde av mål: kun de ønskede målene må være dekket; en nøkkel som også har andre mål (flettet) er tolerert, men mangler et ønsket mål er det mismatch", async () => {

@@ -413,8 +413,8 @@ describe("vercel.upsert_env (AUTH2b) mot den ekte VercelTransport", () => {
     expect(block).toMatchObject({
       mode: "enforce", adapter: "vercel.upsert_env", verdict: "verified", violations: [], unobservable: ["value"], coverage: { complete: false, unobservable: ["value"] },
       preflight: { outcome: "passed", warnings: [], reads: [{ id: "env", ok: true }] },
-      before: { state: { key: { present: false, targets: [], covers_requested: false }, others: { count: 2 } } },
-      after: { state: { key: { present: true, targets: ["development", "preview", "production"], covers_requested: true }, others: { count: 2 } } },
+      before: { state: { key: { present: false, targets: [], covers_requested: false, type_class: "none", updated_at: null }, others: { count: 2 } } },
+      after: { state: { key: { present: true, targets: ["development", "preview", "production"], covers_requested: true, type_class: "protected" }, others: { count: 2 } } },
       rollback: { kind: "manual", steps: [] }
     });
     expect(block["before"].state.others.digest).toEqual(block["after"].state.others.digest);
@@ -456,6 +456,31 @@ describe("vercel.upsert_env (AUTH2b) mot den ekte VercelTransport", () => {
     const w = await mark();
     expect(await r.run("vercel", "upsert_env", U)).toEqual({ ok: false, reason: "postcondition_mismatch" });
     expect(((await lastClassC(w))["violations"] as Array<{ path: string }>).map((v) => v.path)).toEqual(["key.covers_requested"]);
+  });
+
+  it("F3 (B-F3): leverandøren lagrer `plain` selv om en beskyttet type ble bedt (en hemmelighet ville stått lesbar): mismatch på key.type_class, aldri verified; med `sensitive: false` er `plain` nettopp det som ble bedt", async () => {
+    vercel.storeAsPlain = true;
+    const r = rig("enforce");
+    const w = await mark();
+    const key = "auth2b-vercel-plain";
+    expect(await r.run("vercel", "upsert_env", U, key)).toEqual({ ok: false, reason: "postcondition_mismatch" });
+    expect(await ledger(key)).toMatchObject({ status: "unverified", postcondition_reason: "postcondition_mismatch" });
+    expect(await lastClassC(w)).toMatchObject({ verdict: "mismatch", violations: [{ path: "key.type_class", rule: "expected_equals", expected: "protected", actual: "plain" }], after: { state: { key: { type_class: "plain" } } } });
+    expect(vercel.envs.find((e) => e.key === "NEW_KEY")).toMatchObject({ type: "plain" });
+    expect(await r.run("vercel", "upsert_env", { ...U, key: "NEW_PLAIN_KEY", sensitive: false })).toMatchObject({ ok: true });
+  });
+
+  it("F3 (B-F3b + A-I1): upsert på en EKSISTERENDE nøkkel der leverandøren ikke flytter endringstidspunktet (en vellykket no-op) er ikke bevist: mismatch på key.updated_at; flyttes det, er det verified", async () => {
+    vercel.keepUpdatedAt = true;
+    const r = rig("enforce");
+    const w = await mark();
+    const existing = { project: "prj_synthetic", key: "OTHER_ONE", value: VALUE, target: ["production"] };
+    expect(await r.run("vercel", "upsert_env", existing)).toEqual({ ok: false, reason: "postcondition_mismatch" });
+    expect(await lastClassC(w)).toMatchObject({ verdict: "mismatch", violations: [{ path: "key.updated_at", rule: "expected_changed" }] });
+    vercel.keepUpdatedAt = false;
+    const w2 = await mark();
+    expect(await r.run("vercel", "upsert_env", existing)).toMatchObject({ ok: true });
+    expect(await lastClassC(w2)).toMatchObject({ verdict: "verified", violations: [], preflight: { warnings: ["key_exists"] } });
   });
 
   it("ukjent prosjekt: listen gir 404 FØR noe skrives (ingen POST, ingen ledger-rad); mål utenfor settet avvises av verktøyets skjema uten noen forespørsel", async () => {

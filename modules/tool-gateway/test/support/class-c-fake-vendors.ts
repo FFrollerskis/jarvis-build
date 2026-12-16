@@ -282,6 +282,10 @@ export class FakeVercel {
   dropOtherOnUpsert: string | null = null;
   /** upsert lagrer kun det første målet av de ønskede (en leverandør som ikke dekker alle mål). */
   keepFirstTargetOnly = false;
+  /** upsert lagrer `plain` selv om en beskyttet type ble bedt (en leverandør som ikke beskytter verdien): en hemmelighet ville stått lesbar. */
+  storeAsPlain = false;
+  /** upsert på en EKSISTERENDE nøkkel flytter ikke `updatedAt` (en leverandør som ikke bumper tidsstempelet ved en uendret/ignorert skriving). */
+  keepUpdatedAt = false;
   /** Første lesing ETTER en vellykket skriving gir denne statusen (forsinket replikering), deretter går alt som normalt. */
   failFirstReadAfterWrite: number | null = null;
   /** ALLE lesinger etter en vellykket skriving gir denne statusen (leverandøren nekter lesing etter skriving). */
@@ -334,13 +338,14 @@ export class FakeVercel {
       this.wrote = true;
       const body = JSON.parse(String(init.body)) as { key: string; value: string; type: string; target: string[] };
       const target = this.keepFirstTargetOnly ? body.target.slice(0, 1) : body.target;
+      const type = this.storeAsPlain ? "plain" : body.type;
       let created: FakeEnvVar;
       if (this.ignoreUpsert) {
-        created = { id: `env-${(this.seq += 1)}`, key: body.key, value: body.value, type: body.type, target, updatedAt: this.stamp() };
+        created = { id: `env-${(this.seq += 1)}`, key: body.key, value: body.value, type, target, updatedAt: this.stamp() };
       } else {
         const existing = this.envs.find((e) => e.key === body.key);
-        if (existing !== undefined) Object.assign(existing, { value: body.value, type: body.type, target, updatedAt: this.stamp() });
-        created = existing ?? this.add(body.key, target, body.value, body.type);
+        if (existing !== undefined) Object.assign(existing, { value: body.value, type, target, ...(this.keepUpdatedAt ? {} : { updatedAt: this.stamp() }) });
+        created = existing ?? this.add(body.key, target, body.value, type);
       }
       if (this.dropOtherOnUpsert !== null) {
         const index = this.envs.findIndex((e) => e.key === this.dropOtherOnUpsert);
