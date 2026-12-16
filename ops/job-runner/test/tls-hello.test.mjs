@@ -164,6 +164,24 @@ describe("ClientHello-innholdet", () => {
   it("session-id lengre enn 32, odde/tomme chiffer-lister og tom komprimeringsliste avvises", () => {
     expect(reason(toRecords(clientHelloMessage({ extensions: [sniExtension("a.example")], sessionIdLength: 33 })))).toBe("hello_malformed");
     expect(ok(toRecords(clientHelloMessage({ extensions: [sniExtension("a.example")], sessionIdLength: 0 })))).toBe("a.example");
+    const sni = [sniExtension("a.example")];
+    for (const cipherSuitesRaw of [Buffer.alloc(0), Buffer.alloc(3, 1), Buffer.alloc(1, 1)]) {
+      expect(reason(toRecords(clientHelloMessage({ extensions: sni, cipherSuitesRaw }))), `chiffer ${cipherSuitesRaw.length}`).toBe("hello_malformed");
+    }
+    expect(ok(toRecords(clientHelloMessage({ extensions: sni, cipherSuitesRaw: Buffer.alloc(6, 1) })))).toBe("a.example");
+    expect(reason(toRecords(clientHelloMessage({ extensions: sni, compressionRaw: Buffer.alloc(0) })))).toBe("hello_malformed");
+    expect(ok(toRecords(clientHelloMessage({ extensions: sni, compressionRaw: Buffer.alloc(2) })))).toBe("a.example");
+  });
+
+  it("avvisning FØR hele hilsenen er mottatt: feil handshake-type eller for stor erklært lengde i en uferdig/ferdig første record (ingen venting på fristen)", () => {
+    // første record er uferdig (erklærer 2000 byte nyttelast, bare 6 sendt), handshake-type 2 (ServerHello)
+    expect(reason(Buffer.from([0x16, 0x03, 0x01, 0x07, 0xd0, 0x02, 0x00, 0x01, 0x00, 1, 2]))).toBe("not_client_hello");
+    // første record er KOMPLETT (60 byte), men handshake-lengden (5000) rommer aldri innenfor taket (4096)
+    const complete = Buffer.concat([Buffer.from([0x01, 0x00, 0x13, 0x88]), Buffer.alloc(56, 1)]);
+    expect(reason(toRecords(complete), { maxBytes: 4096 })).toBe("client_hello_too_large");
+    // og uferdig første record med for stor handshake-lengde
+    expect(reason(Buffer.from([0x16, 0x03, 0x01, 0x07, 0xd0, 0x01, 0x00, 0x13, 0x88, 1, 2]), { maxBytes: 4096 })).toBe("client_hello_too_large");
+    expect(reason(Buffer.from([0x16, 0x03, 0x01, 0x07, 0xd0, 0x01, 0x00, 0x00, 0x05, 1, 2]))).toBe("hello_malformed");
   });
 
   it("utvidelsesblokk som er kortere/lengre enn lengdefeltet, utvidelse som går forbi blokken, og halehaler avvises", () => {

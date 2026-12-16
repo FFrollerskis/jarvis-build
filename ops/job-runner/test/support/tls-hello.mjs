@@ -42,14 +42,15 @@ export function commonExtensions() {
 
 /**
  * ClientHello som HANDSHAKE-MELDING (type 1 + lengde + innhold), uten record-lag.
- * @param {{ extensions?: Buffer[], omitExtensionsBlock?: boolean, sessionIdLength?: number, trailing?: Buffer, handshakeType?: number }} [o]
+ * @param {{ extensions?: Buffer[], omitExtensionsBlock?: boolean, sessionIdLength?: number, trailing?: Buffer, handshakeType?: number, cipherSuitesRaw?: Buffer, compressionRaw?: Buffer }} [o]
  */
 export function clientHelloMessage(o = {}) {
   const sessionId = Buffer.alloc(o.sessionIdLength ?? 32, 0x5a);
-  const ciphers = Buffer.concat([u16(4), u16(0x1301), u16(0x1302)]);
+  const ciphers = o.cipherSuitesRaw !== undefined ? Buffer.concat([u16(o.cipherSuitesRaw.length), o.cipherSuitesRaw]) : Buffer.concat([u16(4), u16(0x1301), u16(0x1302)]);
+  const compression = o.compressionRaw !== undefined ? Buffer.concat([u8(o.compressionRaw.length), o.compressionRaw]) : Buffer.concat([u8(1), u8(0)]);
   const extBytes = Buffer.concat(o.extensions ?? []);
   const body = Buffer.concat([
-    u16(0x0303), Buffer.alloc(32, 0x11), u8(sessionId.length), sessionId, ciphers, u8(1), u8(0),
+    u16(0x0303), Buffer.alloc(32, 0x11), u8(sessionId.length), sessionId, ciphers, compression,
     ...(o.omitExtensionsBlock ? [] : [u16(extBytes.length), extBytes]),
     ...(o.trailing ? [o.trailing] : [])
   ]);

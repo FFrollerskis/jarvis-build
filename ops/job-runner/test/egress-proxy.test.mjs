@@ -658,6 +658,20 @@ describe("J: SNI-binding (SECFIX11 N1/L-1) - tunnelen bindes til CONNECT-navnet;
     expect(received().length).toBe(0);
   });
 
+  it("en avvisning river BEGGE sider: den oppstrøms soklen som allerede er åpnet blir lukket (ingen halvåpen tunnel), og plassen frigis", async () => {
+    const upstreams = [];
+    await startProxy({ helloTimeoutMs: 300, connect: () => { const u = net.connect(echoPort, "127.0.0.1"); upstreams.push(u); return u; } });
+    const bad = await tunnelSend("api.anthropic.com:443", [clientHello({ sni: "angriper.example" })], { waitMs: 100 });
+    expect(bad.closed).toBe(true);
+    const slow = await tunnelSend("api.anthropic.com:443", [], { waitMs: 800 });
+    expect(slow.closed).toBe(true);
+    expect(upstreams).toHaveLength(2);
+    await sleep(100);
+    expect(upstreams.every((u) => u.destroyed)).toBe(true);
+    expect(proxy.active).toBe(0);
+    expect(proxy.perClient.size).toBe(0);
+  });
+
   it("hendelsene inneholder fortsatt kun event/host/port/reason/client (ingen SNI-tekst, ingen byte)", async () => {
     await startProxy({ helloTimeoutMs: 400 });
     await tunnelSend("api.anthropic.com:443", [clientHello({ sni: "hemmelig-angriper.example" })], { waitMs: 100 });
