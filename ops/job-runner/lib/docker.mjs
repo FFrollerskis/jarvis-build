@@ -29,10 +29,16 @@ export function createDockerExec(options) {
 
 const CONTAINER_NAME = /^jarvis-job-[a-f0-9-]{36}$/;
 
-/** `27.3.1` / `27.3` / `27.3.1-rc.1` -> [27, 3, 1] (manglende patch = 0); alt annet -> null. @param {string} text @returns {number[] | null} */
-function parseVersionPrefix(text) {
-  const m = /^([0-9]{1,3})\.([0-9]{1,3})(?:\.([0-9]{1,3}))?(?![0-9.])/.exec(text.trim());
-  return m === null ? null : [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)];
+/**
+ * `X.Y.Z` / `X.Y` (f.eks. `1.2.3`, `1.2`) -> trippelen [major, minor, patch] (manglende patch = 0); alt annet -> null.
+ * SECFIX11-fix1 F7: `marked` er sann når det står NOE bak versjonstallet etter trim (`1.2.3-rc.1`, `1.2.3+build`, `1.2.3~rc1`, `1.2.3 x`), ikke bare tallene.
+ * Koden kjenner ingen «riktige» versjoner; formatene over er nøytrale eksempler, ikke påstander om hva Docker melder.
+ * @param {string} text @returns {{ triple: number[], marked: boolean } | null}
+ */
+function parseVersion(text) {
+  const trimmed = text.trim();
+  const m = /^([0-9]{1,3})\.([0-9]{1,3})(?:\.([0-9]{1,3}))?(?![0-9.])/.exec(trimmed);
+  return m === null ? null : { triple: [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)], marked: trimmed.length > m[0].length };
 }
 
 /** Tynn, typet fasade over `docker` for akkurat de kallene runneren trenger - ingenting annet kan utføres. */
@@ -59,20 +65,24 @@ export class DockerClient {
 
   /**
    * SECFIX11 N4 (I-1): håndhever `runner.min_docker_version` mot daemonens faktiske versjon. Fail-closed: en versjon som ikke kan tolkes
-   * nektes når en grense er satt. Kun `major.minor[.patch]`-prefikset leses (`1.2.4-rc.1` -> 1.2.4); koden kjenner ingen «riktige» versjoner.
+   * nektes når en grense er satt. Tallene `major.minor[.patch]` avgjør (`1.2.4-rc.1` er høyere enn minimum `1.2.3`); koden kjenner ingen «riktige» versjoner.
+   * SECFIX11-fix1 F7: er trippelen LIK minimum og noe står bak tallet (prerelease/build: `-rc.1`, `+build`, `~rc1`, ` x`), teller versjonen som LAVERE enn selve
+   * utgaven (en forhåndsversjon kan mangle det utgaven fikk): `docker_too_old` med suffiks-hint. Et høyere tall slipper gjennom også med markering.
+   * Minimumsverdien fra konfigen har aldri markering (`config.mjs` avviser det), så kun den faktiske versjonen kan være markert.
    * @param {string} actual det `version()` ga
    * @param {string} minimum `major.minor[.patch]` fra konfigen
    */
   assertMinVersion(actual, minimum) {
-    const have = parseVersionPrefix(actual);
+    const have = parseVersion(actual);
     if (have === null) throw new RunnerError("docker_version_unparseable", 500);
-    const need = /** @type {number[]} */ (parseVersionPrefix(minimum));
+    const need = /** @type {{ triple: number[] }} */ (parseVersion(minimum)).triple;
     for (let i = 0; i < 3; i += 1) {
-      if (have[i] !== need[i]) {
-        if (/** @type {number} */ (have[i]) < /** @type {number} */ (need[i])) throw new RunnerError("docker_too_old", 500, `need>=${minimum}`);
+      if (have.triple[i] !== need[i]) {
+        if (/** @type {number} */ (have.triple[i]) < /** @type {number} */ (need[i])) throw new RunnerError("docker_too_old", 500, `need>=${minimum}`);
         return;
       }
     }
+    if (have.marked) throw new RunnerError("docker_too_old", 500, `need>=${minimum} prerelease_or_build_suffix`);
   }
 
   /**

@@ -626,6 +626,51 @@ describe("G: oppstartssjekker og docker-feil (fail-closed)", () => {
       }
     });
 
+    it("SECFIX11-fix1 F7 (A INFO): en markering bak versjonstallet (prerelease/build) teller som LAVERE enn selve utgaven - docker_too_old med suffiks-hint; et høyere tall slipper gjennom", async () => {
+      // `1.2.3-rc.1` er en forhåndsversjon AV 1.2.3 og kan mangle det utgaven fikk: fail-closed, uansett hvilket tegn markeringen starter med.
+      for (const [min, actual] of [["1.2.3", "1.2.3-rc.1"], ["1.2.3", "1.2.3+dfsg1"], ["1.2.3", "1.2.3~rc1"], ["1.2.3", "1.2.3 (build x)"], ["1.2", "1.2.0-rc.1"], ["1.2", "1.2-rc.1"]]) {
+        const { h, started } = await startWith(min, actual);
+        await expect(started, `${min} vs ${actual}`).rejects.toMatchObject({ code: "docker_too_old", status: 500, detail: `need>=${min} prerelease_or_build_suffix` });
+        expect(h.service.server?.listening ?? false, `${min} vs ${actual}`).toBe(false);
+      }
+      // Et høyere tall er nok, med eller uten markering.
+      for (const [min, actual] of [["1.2.3", "1.2.4-rc.1"], ["1.2.3", "1.3.0+dfsg1"], ["1.2.3", "2.0.0~rc1"], ["1.9", "1.10-rc1"]]) {
+        const { started } = await startWith(min, actual);
+        await expect(started, `${min} vs ${actual}`).resolves.toBeUndefined();
+      }
+      // En LAVERE trippel er for gammel uansett markering, og suffiks-hintet står ikke der (tallet avgjorde).
+      for (const [min, actual] of [["1.2.3", "1.2.2-rc.1"], ["1.2.3", "1.1.9+dfsg1"], ["1.10.0", "1.9.9~rc1"]]) {
+        const { started } = await startWith(min, actual);
+        await expect(started, `${min} vs ${actual}`).rejects.toMatchObject({ code: "docker_too_old", status: 500, detail: `need>=${min}` });
+      }
+    });
+
+    it("SECFIX11-fix1 F7: assertMinVersion direkte - tallene avgjør; ved lik trippel er en markering «for gammel»; blanke rundt tallet er ingen markering", () => {
+      const docker = new DockerClient({ exec: async () => { throw new Error("ikke brukt"); }, registry: new SecretRegistry() });
+      const verdict = (/** @type {string} */ min, /** @type {string} */ actual) => {
+        try {
+          docker.assertMinVersion(actual, min);
+          return "ok";
+        } catch (e) {
+          const err = /** @type {import("../lib/errors.mjs").RunnerError} */ (e);
+          return err.detail === undefined ? err.code : `${err.code}:${err.detail}`;
+        }
+      };
+      const suffix = (/** @type {string} */ min) => `docker_too_old:need>=${min} prerelease_or_build_suffix`;
+      for (const [min, actual, expected] of [
+        ["1.2.3", "1.2.3", "ok"], ["1.2", "1.2", "ok"], ["1.2", "1.2.0", "ok"], ["1.2.0", "1.2", "ok"], ["1.2.3", "  1.2.3\n", "ok"], ["1.2.3", "1.2.3\t", "ok"],
+        ["1.2.3", "1.2.4-rc.1", "ok"], ["1.2.3", "1.3.0+dfsg1", "ok"], ["1.2.3", "2.0.0~rc1", "ok"], ["1.2.3", "1.2.4 x", "ok"], ["1.9", "1.10.1+git", "ok"],
+        ["1.2.3", "1.2.3-rc.1", suffix("1.2.3")], ["1.2.3", "1.2.3+dfsg1", suffix("1.2.3")], ["1.2.3", "1.2.3~rc1", suffix("1.2.3")], ["1.2.3", "1.2.3 x", suffix("1.2.3")],
+        ["1.2.3", "1.2.3-", suffix("1.2.3")], ["1.2.3", "1.2.3+", suffix("1.2.3")], ["1.2", "1.2.0-rc.1", suffix("1.2")], ["1.2", "1.2-rc1", suffix("1.2")],
+        ["1.2", "1.2+dfsg", suffix("1.2")], ["1.2.0", "1.2-rc1", suffix("1.2.0")],
+        ["1.2.3", "1.2.2", "docker_too_old:need>=1.2.3"], ["1.2.3", "1.2.2-rc.1", "docker_too_old:need>=1.2.3"], ["1.2.3", "1.1.9+dfsg1", "docker_too_old:need>=1.2.3"],
+        ["1.10.0", "1.9.99~rc", "docker_too_old:need>=1.10.0"],
+        ["1.2.3", "v1.2.3", "docker_version_unparseable"], ["1.2.3", "1.2.3.4", "docker_version_unparseable"], ["1.2.3", "", "docker_version_unparseable"], ["1.2.3", " ", "docker_version_unparseable"]
+      ]) {
+        expect(verdict(min, actual), `${JSON.stringify(min)} vs ${JSON.stringify(actual)}`).toBe(expected);
+      }
+    });
+
     it("satt men daemonens versjon kan ikke leses: docker_version_unparseable (fail-closed)", async () => {
       for (const actual of ["dev-build", "", "v1.2.3", "...", "1.2.3.4", "1.2.3.", "1.2..3", "1", "1.2.1234"]) {
         const { started } = await startWith("1.2.3", actual);
