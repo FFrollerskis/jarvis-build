@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { correlationFields, type IdentityContext, type JsonValue, type MemorySpace, type RunCorrelation } from "@jarvis/contracts";
 import type { ToolGateway } from "@jarvis/tool-gateway";
-import { extractCounterpartEmails, extractEmailAddress, type BusinessService } from "@jarvis/business";
+import { extractEmailAddress, extractMatchCandidateEmails, splitAddressList, type BusinessService } from "@jarvis/business";
 import type { SupportService } from "./service.ts";
 import type { EntityResolutionState, SupportTicket, SupportTicketEvent } from "./types.ts";
 
@@ -32,6 +32,8 @@ interface GmailMessage {
   cc?: string;
   subject?: string;
   at?: string;
+  /** `"true"` når leverandøren har merket meldingen som sendt fra kontoen (SENT-etiketten, satt av transporten); ellers innkommende. */
+  sent?: string;
 }
 
 /**
@@ -129,7 +131,7 @@ export class SupportEmailService {
     if (this.supportInboxEmails.length === 0) return false;
     const addresses = [message.to, message.cc]
       .filter((h): h is string => Boolean(h))
-      .flatMap((h) => h.split(","))
+      .flatMap((h) => splitAddressList(h))
       .map(extractEmailAddress)
       .filter((a): a is string => a !== null);
     return addresses.some((a) => this.supportInboxEmails.includes(a));
@@ -164,12 +166,14 @@ export class SupportEmailService {
         stats.ignored_not_support++;
         continue;
       }
-      const counterparts = extractCounterpartEmails(message, this.accountEmail);
+      // WP-SECFIX1 fiksrunde 1 (F5): SAMME regel som kontakt-treffene på tidslinjen: innkommende gir kun avsenderen (From) som kandidat, To/Cc gir kun treff for en utgående e-post (leverandørens SENT-signal). En ukjent avsender
+      // med en kjent kunde i Cc setter dermed ikke `ticket.contact_id` (da ville kundens e-post regnes som «på saken» for svar).
+      const counterparts = extractMatchCandidateEmails(message, this.accountEmail);
       const resolution = await this.resolveEntity(tenantId, memorySpace, counterparts);
       if (resolution.state === "ambiguous") stats.ambiguous++;
       if (resolution.state === "unmatched") stats.unmatched++;
       const fromAddress = extractEmailAddress(message.from);
-      const isFromCustomer = fromAddress !== null && fromAddress !== this.accountEmail.trim().toLowerCase();
+      const isFromCustomer = message.sent !== "true" && fromAddress !== null && fromAddress !== this.accountEmail.trim().toLowerCase();
       await this.support.ingestMessage(tenantId, memorySpace, {
         channel: "email", source_type: "gmail", source_instance_id: this.accountEmail,
         source_thread_id: message.thread, source_message_id: message.id,
