@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  HARNESS_AWARE_FILES,
   SYSTEM_PRELOAD_FILE,
   checkCompose,
   checkDockerfile,
@@ -12,6 +13,8 @@ import {
   checkScratchImageMatchesCompose,
   checkSystemHarness,
   extractCall,
+  harnessSurface,
+  joinContinuations,
   publishedPorts,
   parseComposeServices,
   runChecks
@@ -189,6 +192,179 @@ describe("SYS1a: systemharnessen og preloaden er kun testmiljø", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+/**
+ * Hele produksjonsflaten (fixture-tre med plantet referanse per flate). Hver flate har en test som feiler hvis flaten slutter å skannes;
+ * forrige versjon testet bare ferdig tekst og ett `apps/web/src`-tilfelle, så en flate kunne falle ut av `runChecks` uten at noen test så det.
+ */
+describe("SYS1a: hver flate i produksjonen skannes (plantet referanse per flate)", () => {
+  const header = "// SYS1a: test-only preload (never wired into compose, Dockerfiles or any start script)\n";
+  const REF = "modules/system/src/preload/sys-preload.mjs";
+
+  /** Bygger et tre med preloaden + `files`, og kjører kun harness-sjekken (flaten + reglene) mot det. */
+  function violationsFor(files) {
+    const root = mkdtempSync(join(tmpdir(), "containment-surface-"));
+    try {
+      const put = (rel, text) => {
+        mkdirSync(dirname(join(root, rel)), { recursive: true });
+        writeFileSync(join(root, rel), text);
+      };
+      put(SYSTEM_PRELOAD_FILE, header);
+      for (const [rel, text] of Object.entries(files)) put(rel, text);
+      return checkSystemHarness(harnessSurface(root));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  const SURFACES = {
+    "infra/local/docker-compose.yml": `services:\n  api:\n    command: node --import ./${REF} main.ts\n`,
+    "infra/local/docker-compose.override.yml": `services:\n  api:\n    command: node --import ./${REF} main.ts\n`,
+    "infra/nas/compose.yml": `services:\n  api:\n    environment:\n      NODE_OPTIONS: "--import=./${REF}"\n`,
+    "infra/local/api.Dockerfile": `FROM node:22\nCOPY modules/system /app/modules/system\n`,
+    "infra/local/Dockerfile.job": `FROM node:22\nCMD ["node", "--import", "${REF}", "x.ts"]\n`,
+    "infra/local/service-env.mjs": `export const PRELOAD = "${REF}";\n`,
+    "infra/backup/jarvis-backup.service": `[Service]\nExecStart=/usr/bin/node --import ${REF} x.mjs\n`,
+    "package.json": `{ "scripts": { "start": "node --import ./${REF} x.ts" } }\n`,
+    "apps/api/package.json": `{ "dependencies": { "@jarvis/system": "workspace:*" } }\n`,
+    "packages/y/package.json": `{ "scripts": { "start": "node --import ./${REF} x.ts" } }\n`,
+    "modules/x/package.json": `{ "dependencies": { "@jarvis/system": "workspace:*" } }\n`,
+    "modules/x/src/a.ts": 'import "@jarvis/system";\n',
+    "packages/y/src/b.ts": `const p = "${REF}";\n`,
+    "apps/web/src/c.tsx": 'import { System } from "@jarvis/system";\n',
+    "apps/web/src/d.mts": 'import "@jarvis/system";\n',
+    "apps/web/src/e.jsx": 'import "@jarvis/system";\n',
+    "apps/web/src/f.cts": 'require("@jarvis/system");\n',
+    "modules/x/src/g.ts": 'import "../../system/src/index.ts";\n',
+    "ops/nas/start-api.sh": `#!/bin/sh\nnode --import ${REF} apps/api/src/main.ts\n`,
+    "ops/nas/run.mjs": `export const p = "${REF}";\n`,
+    "ops/nas/start.ps1": `node --import ${REF} main.ts\n`,
+    "ops/nas/compose.yml": `services:\n  api:\n    command: node --import ${REF} main.ts\n`,
+    ".github/workflows/deploy.yml": `jobs:\n  deploy:\n    steps:\n      - run: node --import ${REF} main.ts\n`,
+    "apps/api/scripts/start.mjs": `export const p = "${REF}";\n`,
+    "modules/x/scripts/run-host-run.ts": `export const p = "${REF}";\n`,
+    "modules/x/bin/start.sh": `#!/bin/sh\nnode --import ${REF} main.ts\n`,
+    "scripts/start.sh": `#!/bin/sh\nnode --import ${REF} main.ts\n`,
+    "docker-compose.override.yml": `services:\n  api:\n    command: node --import ./${REF} main.ts\n`,
+    "Dockerfile": `FROM node:22\nCOPY modules/system /app\n`,
+    "Makefile": `start:\n\tnode --import ${REF} main.ts\n`
+  };
+
+  for (const [rel, text] of Object.entries(SURFACES)) {
+    it(`en referanse i ${rel} avvises, med riktig fil som etikett`, () => {
+      const violations = violationsFor({ [rel]: text });
+      expect(violations.length, rel).toBeGreaterThan(0);
+      expect(
+        violations.every((v) => v.startsWith(`${rel}:`)),
+        `${rel}: ${violations.join(" | ")}`
+      ).toBe(true);
+    });
+  }
+
+  it("flater som ikke er produksjon eller ikke er kode skannes ikke: harnessen selv, node_modules, dokumentasjon, markdown og pakketester", () => {
+    const planted = {
+      "modules/system/src/index.ts": 'export const x = "@jarvis/system";\n',
+      "modules/system/scripts/run.sh": `node --import ${REF}\n`,
+      "modules/x/node_modules/y/src/z.ts": 'import "@jarvis/system";\n',
+      "apps/api/src/notes.md": `se ${REF}\n`,
+      "ops/nas/README.md": `se ${REF}\n`,
+      "ops/nas/notes.draft": `se ${REF}\n`,
+      "docs/runbooks/SYSTEM_FLOWS.md": `se ${REF}\n`,
+      "modules/x/test/a.test.ts": 'import { System } from "@jarvis/system";\n',
+      "infra/local/logo.png": `binary ${REF}`,
+      "infra/job-runner/package-lock.json": `{ "x": "${REF}" }\n`,
+      "infra/job-runner/node_modules/x/index.js": `export const p = "${REF}";\n`,
+      "ops/foo/node_modules/y.mjs": `export const p = "${REF}";\n`,
+      "apps/api/scripts/node_modules/z.mjs": `export const p = "${REF}";\n`
+    };
+    expect(violationsFor(planted)).toEqual([]);
+  });
+
+  it("bare de to filene som definerer og prøver regelen kan nevne harnessen; en søsterfil i samme mappe avvises", () => {
+    expect(violationsFor({ "ops/security/check-containment.mjs": `const x = "${REF}";\n`, "ops/security/test/check-containment.test.mjs": `const x = "${REF}";\n` })).toEqual([]);
+    const sibling = violationsFor({ "ops/security/other.mjs": `const x = "${REF}";\n`, "ops/security/test/other.test.mjs": `const x = "${REF}";\n` });
+    expect(sibling.map((v) => v.split(":")[0]).sort()).toEqual(["ops/security/other.mjs", "ops/security/test/other.test.mjs"]);
+    expect(HARNESS_AWARE_FILES).toEqual([SYSTEM_PRELOAD_FILE, "ops/security/check-containment.mjs", "ops/security/test/check-containment.test.mjs"]);
+  });
+
+  it("den ekte produksjonsflaten er stor og inneholder en representant for hver flate (en flate som faller ut feiler her)", () => {
+    const keys = Object.keys(harnessSurface(ROOT));
+    expect(keys.length).toBeGreaterThan(1000);
+    for (const wanted of [
+      "package.json",
+      "infra/local/docker-compose.yml",
+      "infra/local/service-env.mjs",
+      "infra/local/api.Dockerfile",
+      "infra/local/profiles/baseline.env",
+      "infra/job-runner/build-job-image.sh",
+      "ops/security/check-containment.mjs",
+      "ops/nas/test",
+      ".github/workflows/ci.yml",
+      "apps/api/package.json",
+      "apps/api/src/main.ts",
+      "apps/api/scripts",
+      "modules/core/package.json",
+      "modules/core/src",
+      "modules/core/scripts",
+      "packages/contracts/package.json",
+      "packages/contracts/src",
+      "packages/contracts/scripts"
+    ]) {
+      expect(keys.some((k) => k === wanted || k.startsWith(`${wanted}/`)), `${wanted} mangler på flaten`).toBe(true);
+    }
+    expect(keys.some((k) => k.startsWith("modules/system/") && k !== SYSTEM_PRELOAD_FILE)).toBe(false);
+    expect(keys).toContain(SYSTEM_PRELOAD_FILE);
+  });
+});
+
+describe("SYS1a: fortsettelseslinjer og alle preload-flagg i NODE_OPTIONS", () => {
+  const header = "// SYS1a: test-only preload (never wired into compose, Dockerfiles or any start script)\n";
+  const clean = { [SYSTEM_PRELOAD_FILE]: header };
+
+  const EVADERS = {
+    "brettet YAML (>-)": ["infra/local/docker-compose.yml", "services:\n  api:\n    environment:\n      NODE_OPTIONS: >-\n        --max-old-space-size=2048\n        --import ./x.mjs\n"],
+    "brettet YAML (siterte linjer)": ["infra/local/docker-compose.yml", 'services:\n  api:\n    environment:\n      NODE_OPTIONS: "--max-old-space-size=2048\n        --require=./x.cjs"\n'],
+    "Dockerfile med \\-fortsettelse": ["infra/local/api.Dockerfile", "FROM node:22\nENV NODE_OPTIONS=--max-old-space-size=2048 \\\n    --import=./x.mjs\n"],
+    "shell med \\-fortsettelse": ["ops/nas/start.sh", "NODE_OPTIONS=--max-old-space-size=2048 \\\n  --require ./x.cjs node app.js\n"],
+    "-r etter et annet flagg": ["infra/local/docker-compose.yml", '    environment:\n      NODE_OPTIONS: "--max-old-space-size=2048 -r ./x.cjs"\n'],
+    "-r først": ["ops/nas/start.sh", 'NODE_OPTIONS="-r ./x.cjs" node app.js\n'],
+    "--loader": ["infra/local/docker-compose.yml", '    environment:\n      NODE_OPTIONS: "--loader ./x.mjs"\n'],
+    "--experimental-loader": ["infra/local/docker-compose.yml", '    environment:\n      NODE_OPTIONS: "--experimental-loader=./x.mjs"\n'],
+    "listeform": ["infra/local/docker-compose.yml", "    environment:\n      - NODE_OPTIONS=--import=./x.mjs\n"],
+    "--import først": ["infra/local/api.Dockerfile", 'ENV NODE_OPTIONS "--import ./x.mjs --max-old-space-size=2048"\n']
+  };
+  for (const [name, [label, text]] of Object.entries(EVADERS)) {
+    it(`avviser en preload via NODE_OPTIONS: ${name}`, () => {
+      const violations = checkSystemHarness({ ...clean, [label]: text });
+      expect(violations.join("\n"), name).toContain(`${label}: loads a node preload via NODE_OPTIONS`);
+    });
+  }
+
+  const BENIGN = {
+    "kun minnegrense": ["infra/local/docker-compose.yml", '    environment:\n      NODE_OPTIONS: "--max-old-space-size=2048"\n'],
+    "-r etter et skall-skille hører ikke til NODE_OPTIONS": ["ops/nas/start.sh", "NODE_OPTIONS=--max-old-space-size=2048 && rm -r /tmp/x\n"],
+    "et CLI-flagg som starter med --require-": ["ops/nas/start.sh", "NODE_OPTIONS=--max-old-space-size=2048 node deploy.mjs --require-quiescence\n"],
+    "en annen nøkkel etter en brettet verdi slås ikke sammen med den": ["infra/local/docker-compose.yml", "    environment:\n      NODE_OPTIONS: >-\n        --max-old-space-size=2048\n      OTHER: \"--import x\"\n"],
+    "et listepunkt etter NODE_OPTIONS slås ikke sammen med den": ["infra/local/docker-compose.yml", "    environment:\n      - NODE_OPTIONS=--max-old-space-size=2048\n      - FLAG=--import\n"],
+    "NODE_OPTIONS i en kommentar uten flagg": ["ops/nas/start.sh", "# NODE_OPTIONS settes ikke her\nnode app.js --import-map x\n"],
+    "et flagg som bare ender på -r": ["ops/nas/start.sh", "NODE_OPTIONS=--max-old-space-size=2048 node --dry-r app.js\n"],
+    "en annen mappe som heter system": ["modules/core/src/x.ts", 'import "../../systems/src/index.ts";\nimport "../../../apps/foo/system/src/a.ts";\n']
+  };
+  for (const [name, [label, text]] of Object.entries(BENIGN)) {
+    it(`godtar: ${name}`, () => {
+      expect(checkSystemHarness({ ...clean, [label]: text })).toEqual([]);
+    });
+  }
+
+  it("joinContinuations slår sammen \\-fortsettelser overalt og brettede verdier kun i YAML (nøkler, listepunkter og kommentarer slås ikke sammen)", () => {
+    expect(joinContinuations("a.sh", "a \\\n  b\nc")).toBe("a  b\nc");
+    expect(joinContinuations("a.yml", "k: >-\n  a\n  b\nnext: 1")).toBe("k: >- a b\nnext: 1");
+    expect(joinContinuations("a.yml", "l:\n  - x\n  - y")).toBe("l:\n  - x\n  - y");
+    expect(joinContinuations("a.yml", "k: v\n  # kommentar")).toBe("k: v\n  # kommentar");
+    expect(joinContinuations("a.yml", 'k: "a\n  b"\nj: 1')).toBe('k: "a b"\nj: 1');
+    expect(joinContinuations("a.ts", "k: >-\n  a\n  b")).toBe("k: >-\n  a\n  b");
   });
 });
 

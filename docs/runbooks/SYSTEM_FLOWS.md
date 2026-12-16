@@ -164,4 +164,15 @@ Rutetabellen (`test/fixtures/baseline-routes.json`, 82 ruter) har tre lag, og in
    usynlig (og ufarlig) før en flyt slår modulens flagg på. Den ser ikke stier med parameter i teksten (`/x/${id}`), stier bygget av biter, regex-ruter,
    andre metoder enn GET/POST, og flagg-AV-ruter bak et flagg et senere flagg-PÅ-oppsett slår på (de må ha sin egen sweep i flyten som slår flagget på).
 
+### Kjente hull (containment)
+
+`pnpm check:containment` (`ops/security/check-containment.mjs`, med test i `ops/security/test/`) feiler hvis harnessen eller preloaden nevnes (`sys-preload`,
+`@jarvis/system`, `modules/system`, relative `../../system/src/...`) eller en preload lastes via `NODE_OPTIONS` (`--import`, `--require`, `-r`, `--loader`,
+`--experimental-loader`) på produksjonsflaten. Flaten er: per pakke `src/` (alle ts/tsx/mts/cts/js/jsx/mjs/cjs), `scripts/`, `bin/` og `package.json`;
+hele `infra/`; kode og startfiler under `ops/` og `.github/`; en eventuell rot-`scripts/`; og rotens compose-, Dockerfile-, `Makefile`-, `package.json`- og
+`.env.example`-filer. Linjefortsettelser (`\`-linjeskift, brettet YAML) slås sammen før matching. Hver flate har en test med plantet referanse.
+Unntakene er eksakte filer: preloaden selv, selve vakten og testen dens (`HARNESS_AWARE_FILES`). Ikke skannet: dokumentasjon og markdown, pakkenes
+`test/`-mapper (testene er der harnessen brukes), `apps/web/*.html`, `apps/mobile`, og referanser bygget av biter (`"@jarvis/" + "system"`) eller
+dynamiske importer. En annen preload enn harnessens (`node --import ./annen.mjs` i en CMD) fanges kun når den står i en `NODE_OPTIONS`-verdi.
+
 **Status:** grønn her betyr `CODE_FIXED`/hermetisk testet. `VERIFIED` krever en kjøring på NAS med ekte oppsett.
