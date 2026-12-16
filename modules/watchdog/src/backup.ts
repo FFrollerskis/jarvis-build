@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type pg from "pg";
+import pg from "pg";
 import { computeErasureFingerprint } from "@jarvis/core";
 
 /**
@@ -37,6 +37,17 @@ const TIER1_TABLES = [
 const SIMPLE_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 
 /**
+ * WP-MC6a fiksrunde 1 (A-M1, restore -> `revoke`): node-pg gjør `timestamptz`/`timestamp` om til `Date` (millisekunder), så en backup via `Date` mistet mikrosekundene. Rader skrevet i SAMME transaksjon (hendelser med `clock_timestamp()` mikrosekunder fra hverandre,
+ * f.eks. `verification_failed` + `degraded`) fikk dermed LIK tid etter en restore, og databasevaktene velger «siste hendelse» med `ORDER BY occurred_at DESC, event_id DESC` der `event_id` er tilfeldig: en `revoke` kunne etter en restore nektes tilfeldig
+ * (`service_connection_event_chain_broken`). Backupen leser derfor tidsstempler som RÅ tekst (full presisjon, også `infinity`), og restore skriver teksten tilbake uendret (Postgres tolker den mot kolonnetypen). Alle andre typer er uendret (node-pgs standardparsere).
+ */
+const TIMESTAMP_TYPE_OIDS: ReadonlySet<number> = new Set([1114, 1184]);
+const EXACT_TIMESTAMP_TYPES = {
+  getTypeParser: ((oid: number, format?: "text" | "binary") =>
+    TIMESTAMP_TYPE_OIDS.has(oid) && format !== "binary" ? (value: string): string => value : pg.types.getTypeParser(oid, format as "text")) as typeof pg.types.getTypeParser
+};
+
+/**
  * WP-MC6a fiksrunde 1 (A-M1): `INSERT ... OVERRIDING SYSTEM VALUE` skriver de gjenopprettede identitetsverdiene (f.eks. `audit_events.audit_id`) uten å røre sekvensen, så sekvensen står på 1 etter en restore og den NESTE vanlige INSERT-en (revisjonsraden til en
  * `revoke`) kolliderer med en gjenopprettet rad (`audit_events_pkey`). Etter lasting settes derfor hver sekvens som hører til en gjenopprettet identitets-/serial-kolonne til den STØRSTE verdien i kolonnen (en tom tabell: neste verdi er 1).
  * Kjøres i samme transaksjon, KUN for tabeller som faktisk ble gjenopprettet, og etter at alle rader er lastet (en feil før dette rører ingen sekvens: `setval` rulles ikke tilbake). Kolonnenavnene kommer fra katalogen, aldri fra dataene.
@@ -66,7 +77,7 @@ export class BackupService {
     await mkdir(targetDir, { recursive: true });
     let rows = 0;
     for (const table of TIER1_TABLES) {
-      const result = await this.adminPool.query(`SELECT * FROM ${table}`);
+      const result = await this.adminPool.query({ text: `SELECT * FROM ${table}`, types: EXACT_TIMESTAMP_TYPES });
       rows += result.rows.length;
       await writeFile(join(targetDir, `${table}.ndjson`),
         result.rows.map((r) => JSON.stringify(r)).join("\n"), "utf8");

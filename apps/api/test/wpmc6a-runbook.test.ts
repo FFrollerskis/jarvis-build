@@ -280,6 +280,10 @@ describe("CLI (§9) og oppstart (§10) er last mot koden", () => {
     expect(s11).toContain("`provider_verifications_tenant_id_provider_kind_key`");
     expect(providers).toContain("provider_verifications_tenant_id_provider_kind_key");
     for (const needle of ["`resetRestoredSequences`", "`modules/watchdog/src/backup.ts`", "OVERRIDING SYSTEM VALUE", "`audit_events_pkey`", "STØRSTE verdien", "NOT VERIFIED"]) expect(s11, needle).toContain(needle);
+    // tidsstempler med full presisjon: dokumentet navngir konstanten, og den finnes og brukes i backupen
+    expect(backup).toContain("const EXACT_TIMESTAMP_TYPES");
+    expect(backup).toMatch(/query\(\{ text: `SELECT \* FROM \$\{table\}`, types: EXACT_TIMESTAMP_TYPES \}\)/);
+    for (const needle of ["`EXACT_TIMESTAMP_TYPES`", "mikrosekund", "`service_connection_event_chain_broken`", "rå tekst"]) expect(s11, needle).toContain(needle);
   });
 });
 
