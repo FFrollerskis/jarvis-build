@@ -124,6 +124,7 @@ const ledger = async (key: string): Promise<{ status: string; postcondition_reas
 
 const newLead = async (tenant = TENANT): Promise<string> => ((await pipeline.createLead(tenant, "business", { title: `Lead ${(counter += 1)} ${SECRETISH}` }, { actor_person_id: OWNER })).entity as unknown as { lead_id: string }).lead_id;
 const newOpportunity = async (): Promise<string> => ((await pipeline.createOpportunity(TENANT, "business", { title: `Mulighet ${(counter += 1)} ${SECRETISH}`, value_ore: 1000, stage: "proposal" }, { actor_person_id: OWNER })).entity as unknown as { opportunity_id: string }).opportunity_id;
+const newOpportunityWithoutValue = async (): Promise<string> => ((await pipeline.createOpportunity(TENANT, "business", { title: `Mulighet uten verdi ${(counter += 1)} ${SECRETISH}`, stage: "proposal" }, { actor_person_id: OWNER })).entity as unknown as { opportunity_id: string }).opportunity_id;
 const newTask = async (): Promise<string> => (await ops.createTask(TENANT, "business", { title: `Oppgave ${(counter += 1)} ${SECRETISH}` })).task_id;
 const newItem = async (): Promise<string> => (await products.createItem(TENANT, "business", { title: `Punkt ${(counter += 1)} ${SECRETISH}` })).item_id;
 const newContract = async (): Promise<string> => (await agreements.createContract(TENANT, "business", { title: `Kontrakt ${(counter += 1)} ${SECRETISH}` })).contract_id;
@@ -220,6 +221,22 @@ describe("B: enforce, forretning (business.close_lead / delete_lead / close_oppo
       verdict: "verified", before: { state: { stage: "proposal", closed: false, value_ore: 1000 } }, after: { state: { stage: "won", closed: true, value_ore: 2500 } },
       rollback: { kind: "compensating_action", steps: [{ action: "update_opportunity_stage", parameters: { tenant_id: TENANT, opportunity_id: id, stage: "proposal", value_ore: 1000 } }] }
     });
+  });
+
+  it("F-2: close_opportunity på en mulighet UTEN verdi: rollback-planen har to trinn og begge er registrerte verktøy i det ekte registeret; utført gjennom samme gateway er både stadiet og «ingen verdi» gjenopprettet", async () => {
+    const r = rig("enforce");
+    const id = await newOpportunityWithoutValue();
+    const w = await mark();
+    expect(await r.run("business", "close_opportunity", { opportunity_id: id, outcome: "won", final_value_ore: 2500 })).toMatchObject({ ok: true });
+    const block = await lastBlock(w);
+    expect(block).toMatchObject({
+      verdict: "verified", before: { state: { stage: "proposal", closed: false, value_ore: null } }, after: { state: { stage: "won", closed: true, value_ore: 2500 } },
+      rollback: { kind: "compensating_action", complete: true, registered: [true, true] }
+    });
+    const steps = block["rollback"].steps as Array<{ tool_id: string; action: string; parameters: Record<string, JsonValue> }>;
+    expect(steps.map((s) => `${s.tool_id}.${s.action}`)).toEqual(["business.update_opportunity_stage", "business.update_opportunity"]);
+    for (const step of steps) expect((await r.run(step.tool_id, step.action, step.parameters)).ok, step.action).toBe(true);
+    expect(await row("SELECT stage, value_ore, closed_at FROM business_opportunities WHERE opportunity_id = $1", id)).toMatchObject({ stage: "proposal", value_ore: null, closed_at: null });
   });
 
   it("resolve_open_loop: bekreftet; en allerede løst løkke blokkeres (tjenesten ville gitt et stille null); løkken er en ekte rad som `read_open_loop` leser", async () => {

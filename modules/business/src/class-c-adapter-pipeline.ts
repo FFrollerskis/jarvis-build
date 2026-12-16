@@ -4,15 +4,16 @@
  * (allerede handlingens `preflight_action`; saneret snapshot uten fritekst) og de SAMME konstantene som tjenesten (`LEAD_TERMINAL`, `OPPORTUNITY_TERMINAL`, ...). Ingen kopi av reglene kan drifte.
  *
  *   - lukk (`close_*`): terminal status/stadium, lukketidspunkt satt og lukkegrunn etter tjenestens regel (oppgitt grunn gir grunn; uten grunn nullstilles den KUN når utfallet endres); `final_value_ore` gir ny verdi.
- *     Rollback: gjenåpne via `update_lead_status`/`update_opportunity_stage` til forrige verdi (lukkegrunnen er fritekst og lagres aldri i bevis: den ligger i `business_change_log`).
- *   - flytt stadium (`update_opportunity_stage`): stadiet, `closed` følger tjenestens terminalregel, lukkegrunnen nullstilles når en terminal opportunity åpnes igjen, og valgfri verdi.
+ *     Rollback: gjenåpne via `update_lead_status`/`update_opportunity_stage` til forrige verdi (lukkegrunnen er fritekst og lagres aldri i bevis: den ligger i `business_change_log`). Hadde muligheten ingen verdi før kallet satte en,
+ *     er trinn 2 `update_opportunity` med `value_ore: null` (fiksrunde 1, F-2: `update_opportunity` tillater null, mens stadie-/lukkehandlingene kun kan sette en verdi).
+ *   - flytt stadium (`update_opportunity_stage`): stadiet, `closed` følger tjenestens terminalregel, lukkegrunnen nullstilles når en terminal opportunity åpnes igjen, og valgfri verdi (samme trinn 2 ved rollback uten tidligere verdi).
  *   - slett (`delete_*`): «borte» uttrykkes UTEN endring av adapter-grensesnittet: `inspect_*` gir `data: null` for en rad som ikke finnes (`{ok: true, data: null}`), etter-snapshotet setter roten til `null` og forventningen er
  *     `absent`; de gamle blad-stiene under roten er dekket av rot-forventningen. I tillegg kreves tjenestens egen bekreftelse (`deleted: true` for riktig id). Sletting er permanent: rollback er MANUELL
  *     (full før-tilstand ligger i `business_change_log.before_state`, `change_id` står i notatet); det finnes ingen kompenserende handling som kan gjenskape fritekst som ikke er lagret her.
  * Innholdet (tittel, neste handling, lukkegrunn) er aldri i bevis: kun avtrykk (`title_sha256_12`) og flagg (`has_close_reason`).
  */
 import type { JsonValue } from "@jarvis/contracts";
-import type { ClassCAdapter, ClassCExpectation, ClassCRead, ClassCReads } from "@jarvis/tool-gateway";
+import type { ClassCAdapter, ClassCExpectation, ClassCRead, ClassCReads, ClassCRollbackStep } from "@jarvis/tool-gateway";
 import { LEAD_CLOSE_OUTCOMES, LEAD_STATUSES, LEAD_TERMINAL, OPPORTUNITY_CLOSE_OUTCOMES, OPPORTUNITY_STAGES, OPPORTUNITY_TERMINAL } from "./pipeline-service.ts";
 
 type Obj = Record<string, JsonValue>;
@@ -85,6 +86,12 @@ function oreInvalid(p: Record<string, JsonValue>, field: string): string | null 
 
 const hasReason = (p: Record<string, JsonValue>): boolean => p["reason"] !== undefined && p["reason"] !== null;
 const hasOre = (p: Record<string, JsonValue>, field: string): boolean => p[field] !== undefined && p[field] !== null;
+
+/**
+ * F-2: rollback-trinn som fjerner en verdi som ikke fantes før kallet. `business.update_opportunity` tillater `value_ore: null` (verktøyskjemaet: `z.number().int().min(0).nullable().optional()`, tjenestens patch er `nullable`),
+ * mens `update_opportunity_stage`/`close_opportunity` kun kan SETTE en verdi. Trinnet kjøres etter gjenåpningen (trinn 1).
+ */
+const clearValueStep = (p: Record<string, JsonValue>): ClassCRollbackStep => ({ tool_id: "business", action: "update_opportunity", parameters: { ...readParams("opportunity", p), value_ore: null } });
 
 /** Felles før-del for adaptere som endrer en eksisterende rad. */
 function existingEntityParts(kind: Kind) {
@@ -159,12 +166,17 @@ function closeAdapter(key: "business.close_lead" | "business.close_opportunity",
       if (sameState) return { kind: "manual", steps: [], note: "Raden var allerede lukket; grunn/verdi ble overskrevet. Forrige tekst er fritekst som ikke lagres i bevis: hent den fra business_change_log (before_state)." };
       if (typeof was !== "string" || !spec.known.includes(was)) return { kind: "manual", steps: [], note: "Forrige status var ukjent; se endringsloggen (business_change_log)." };
       const previousOre = before.state["value_ore"];
-      const restoreOre = kind === "opportunity" && hasOre(p, "final_value_ore") && typeof previousOre === "number" && previousOre !== p["final_value_ore"];
-      const valueNote = kind === "opportunity" && hasOre(p, "final_value_ore") && !restoreOre ? " Forrige verdi var ikke satt eller uendret; en nullstilling av verdien finnes ikke som handling (se business_change_log)." : "";
+      const setsValue = kind === "opportunity" && hasOre(p, "final_value_ore");
+      const restoreOre = setsValue && typeof previousOre === "number" && previousOre !== p["final_value_ore"];
+      // F-2: hadde muligheten ingen verdi før lukkingen, fjerner trinn 2 den verdien kallet satte (`update_opportunity` tillater `value_ore: null`); et tidligere notat sa feilaktig at en nullstilling ikke finnes.
+      const clearOre = setsValue && previousOre === null;
       return {
         kind: "compensating_action",
-        steps: [{ tool_id: "business", action: update, parameters: { ...readParams(kind, p), [updateField]: was, ...(restoreOre ? { value_ore: previousOre } : {}) } }],
-        note: `Gjenåpne/sett tilbake til forrige ${updateField} (lukketidspunkt og lukkegrunn følger tjenestens regler; forrige grunn ligger i business_change_log).${valueNote}`
+        steps: [
+          { tool_id: "business", action: update, parameters: { ...readParams(kind, p), [updateField]: was, ...(restoreOre ? { value_ore: previousOre } : {}) } },
+          ...(clearOre ? [clearValueStep(p)] : [])
+        ],
+        note: `Sett tilbake til forrige ${updateField}; lukketidspunkt og lukkegrunn følger tjenestens regler (forrige grunn: business_change_log).${clearOre ? " Trinn 2 fjerner verdien lukkingen satte (value_ore: null)." : ""}`
       };
     }
   };
@@ -211,10 +223,15 @@ export const businessUpdateOpportunityStageAdapter: ClassCAdapter = (() => {
       if (stageSame && !oreChanged) return { kind: "none", steps: [], note: "Muligheten hadde allerede det ønskede stadiet og verdien; ingenting ble endret." };
       if (typeof was !== "string" || !(OPPORTUNITY_STAGES as readonly string[]).includes(was)) return { kind: "manual", steps: [], note: "Forrige stadium var ukjent; se endringsloggen (business_change_log)." };
       const restoreOre = oreChanged && typeof previousOre === "number";
+      // F-2 (samme trinn som `close_opportunity`): uten tidligere verdi fjerner trinn 2 verdien kallet satte; `update_opportunity_stage` selv kan ikke nullstille en verdi.
+      const clearOre = oreChanged && previousOre === null;
       return {
         kind: "compensating_action",
-        steps: [{ tool_id: "business", action: "update_opportunity_stage", parameters: { ...readParams(kind, p), stage: was, ...(restoreOre ? { value_ore: previousOre } : {}) } }],
-        note: oreChanged && !restoreOre ? "Sett muligheten tilbake til forrige stadium. Forrige verdi var ikke satt og kan ikke nullstilles via denne handlingen (se business_change_log)." : "Sett muligheten tilbake til forrige stadium (og verdi); lukketidspunkt og lukkegrunn følger tjenestens regler."
+        steps: [
+          { tool_id: "business", action: "update_opportunity_stage", parameters: { ...readParams(kind, p), stage: was, ...(restoreOre ? { value_ore: previousOre } : {}) } },
+          ...(clearOre ? [clearValueStep(p)] : [])
+        ],
+        note: clearOre ? "Sett muligheten tilbake til forrige stadium; trinn 2 fjerner verdien kallet satte (value_ore: null)." : "Sett muligheten tilbake til forrige stadium (og verdi); lukketidspunkt og lukkegrunn følger tjenestens regler."
       };
     }
   };

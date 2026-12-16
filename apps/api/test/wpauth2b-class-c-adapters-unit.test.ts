@@ -158,6 +158,38 @@ describe("business.close_lead / close_opportunity", () => {
     const r = await exec("business.close_opportunity", Q, { inspect_opportunity: [opp({ stage: "proposal", value_ore: "100000" }), opp({ stage: "won", closed_at: AT, value_ore: "250000" })] }, NOTHING);
     expect(r.audit["verdict"]).toBe("verified");
   });
+
+  it("F-2: hadde muligheten ingen verdi og kallet satte en, har rollback et trinn 2 som fjerner den (`update_opportunity` med `value_ore: null`); planen er ferdig, og notatet påstår ikke lenger at en nullstilling ikke finnes", async () => {
+    const Q = { tenant_id: T, opportunity_id: "opp-1", outcome: "won", final_value_ore: 250000 };
+    const r = await exec("business.close_opportunity", Q, { inspect_opportunity: [opp({ stage: "negotiation", value_ore: null }), opp({ stage: "won", closed_at: AT, value_ore: 250000 })] }, NOTHING);
+    expect(r.audit["verdict"]).toBe("verified");
+    const rollback = r.audit["rollback"] as { kind: string; complete: boolean; registered: boolean[]; steps: unknown[]; note: string };
+    expect(rollback).toMatchObject({ kind: "compensating_action", complete: true, registered: [true, true] });
+    expect(rollback.steps).toEqual([
+      { tool_id: "business", action: "update_opportunity_stage", parameters: { tenant_id: T, opportunity_id: "opp-1", stage: "negotiation" } },
+      { tool_id: "business", action: "update_opportunity", parameters: { tenant_id: T, opportunity_id: "opp-1", value_ore: null } }
+    ]);
+    expect(rollback.note).toContain("Trinn 2");
+    expect(rollback.note).not.toMatch(/finnes ikke/);
+    // plassen følger med også i trinn 2 (A-M3)
+    const inSpace = await exec("business.close_opportunity", { ...Q, memory_space: "personal" }, { inspect_opportunity: [opp({ stage: "negotiation", value_ore: null }), opp({ stage: "won", closed_at: AT, value_ore: 250000 })] }, NOTHING);
+    for (const step of (inSpace.audit["rollback"] as { steps: Array<{ parameters: Record<string, JsonValue> }> }).steps) expect(step.parameters).toMatchObject({ tenant_id: T, memory_space: "personal" });
+  });
+
+  it("F-2: trinn 2 kommer BARE når kallet satte en verdi på en mulighet uten verdi: uten `final_value_ore`, med lik verdi, med en tidligere verdi (gjenopprettes i trinn 1) og for lead er planen ett trinn", async () => {
+    const stepsOf = async (params: Record<string, JsonValue>, before: Resp, after: Resp, key = "business.close_opportunity"): Promise<Array<{ action: string; parameters: Record<string, JsonValue> }>> =>
+      ((await exec(key, params, { inspect_opportunity: [before, after] }, NOTHING)).audit["rollback"] as { steps: Array<{ action: string; parameters: Record<string, JsonValue> }> }).steps;
+    const base = { tenant_id: T, opportunity_id: "opp-1", outcome: "won" };
+    expect(await stepsOf(base, opp({ stage: "proposal", value_ore: null }), opp({ stage: "won", closed_at: AT, value_ore: null })), "uten ny verdi").toHaveLength(1);
+    expect(await stepsOf({ ...base, final_value_ore: 5 }, opp({ stage: "proposal", value_ore: 5 }), opp({ stage: "won", closed_at: AT, value_ore: 5 })), "lik verdi").toHaveLength(1);
+    const restored = await stepsOf({ ...base, final_value_ore: 5 }, opp({ stage: "proposal", value_ore: 9 }), opp({ stage: "won", closed_at: AT, value_ore: 5 }));
+    expect(restored.map((s) => s.action), "tidligere verdi gjenopprettes i trinn 1").toEqual(["update_opportunity_stage"]);
+    expect(restored[0]!.parameters).toMatchObject({ stage: "proposal", value_ore: 9 });
+    // den nullbare verdien er 0 (ikke «ingen verdi»): å sette 0 på en mulighet uten verdi er også et satt felt som må fjernes
+    expect(await stepsOf({ ...base, final_value_ore: 0 }, opp({ stage: "proposal", value_ore: null }), opp({ stage: "won", closed_at: AT, value_ore: 0 })), "final_value_ore 0 på en mulighet uten verdi").toHaveLength(2);
+    const closedLead = await exec("business.close_lead", { tenant_id: T, lead_id: "lead-1", outcome: "converted" }, { inspect_lead: [lead(), lead({ status: "converted", closed_at: AT })] }, NOTHING);
+    expect((closedLead.audit["rollback"] as { steps: unknown[] }).steps).toHaveLength(1);
+  });
 });
 
 describe("business.update_opportunity_stage", () => {
@@ -187,6 +219,21 @@ describe("business.update_opportunity_stage", () => {
     const same = await exec("business.update_opportunity_stage", P, { inspect_opportunity: [opp({ stage: "proposal" }), opp({ stage: "proposal" })] }, NOTHING);
     expect(same.audit["rollback"]).toMatchObject({ kind: "none" });
     expect(same.audit["preflight"]).toMatchObject({ warnings: ["stage_unchanged"] });
+  });
+
+  it("F-2: en verdi satt på en mulighet uten verdi gir rollback et trinn 2 (`update_opportunity` med `value_ore: null`) siden stadie-handlingen selv ikke kan nullstille; uten ny verdi er planen ett trinn", async () => {
+    const r = await exec("business.update_opportunity_stage", { ...P, value_ore: 900 }, { inspect_opportunity: [opp({ value_ore: null }), opp({ stage: "proposal", value_ore: 900 })] }, NOTHING);
+    const rollback = r.audit["rollback"] as { kind: string; complete: boolean; registered: boolean[]; steps: unknown[]; note: string };
+    expect(rollback).toMatchObject({ kind: "compensating_action", complete: true, registered: [true, true] });
+    expect(rollback.steps).toEqual([
+      { tool_id: "business", action: "update_opportunity_stage", parameters: { tenant_id: T, opportunity_id: "opp-1", stage: "new" } },
+      { tool_id: "business", action: "update_opportunity", parameters: { tenant_id: T, opportunity_id: "opp-1", value_ore: null } }
+    ]);
+    expect(rollback.note).not.toMatch(/kan ikke nullstilles/);
+    const noValue = await exec("business.update_opportunity_stage", P, { inspect_opportunity: [opp({ value_ore: null }), opp({ stage: "proposal", value_ore: null })] }, NOTHING);
+    expect((noValue.audit["rollback"] as { steps: unknown[] }).steps).toHaveLength(1);
+    const restored = await exec("business.update_opportunity_stage", { ...P, value_ore: 900 }, { inspect_opportunity: [opp({ value_ore: 100 }), opp({ stage: "proposal", value_ore: 900 })] }, NOTHING);
+    expect((restored.audit["rollback"] as { steps: unknown[] }).steps, "tidligere verdi gjenopprettes i trinn 1").toHaveLength(1);
   });
 });
 
