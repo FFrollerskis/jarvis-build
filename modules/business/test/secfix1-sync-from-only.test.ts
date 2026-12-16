@@ -12,7 +12,7 @@ import { FakeTransport, ToolGateway, firstWaveTools } from "@jarvis/tool-gateway
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { BusinessService } from "../src/service.ts";
 import { OpenLoopService } from "../src/open-loop-service.ts";
-import { BusinessEventSyncService, extractMatchCandidateEmails } from "../src/business-event-sync.ts";
+import { BusinessEventSyncService, extractCalendarCandidateEmails, extractMatchCandidateEmails } from "../src/business-event-sync.ts";
 
 /**
  * WP-SECFIX1 (F3-1, L9): KUN avsenderen (From) gir et kontakt-treff for INNKOMMENDE e-post. To/Cc kan settes av enhver avsender - en ukjent avsender med en kjent kontakt i Cc fikk tidligere emnet sitt på kundens tidslinje
@@ -150,5 +150,50 @@ describe("F4 (fiksrunde 1): From = kontoens adresse UTEN SENT-signalet og visnin
     const sync = syncWith([{ id: "msg-sent-signal", from: ACCOUNT, to: "sendt.kari@kunde.test", sent: "true", subject: "Ekte utgående", at: "2026-10-02T11:00:00Z" }]);
     expect(await sync.syncGmailActivities(TENANT, "business", identity)).toEqual({ scanned: 1, recorded: 1, unmatched: 0, ambiguous: 0 });
     expect(await activitiesFor("msg-sent-signal")).toEqual([{ summary: "E-post: Ekte utgående" }]);
+  });
+});
+
+function calendarSyncWith(events: Array<Record<string, JsonValue>>): BusinessEventSyncService {
+  const gateway = new ToolGateway(appPool, new PolicyGateway({
+    devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch(),
+    authority: { owner_person_id: "person-eier", owner_tenants: [TENANT] }
+  }), { name: "test-static", get: async () => "dummy-credential" });
+  for (const tool of firstWaveTools({ email: new FakeTransport(() => ({ data: { messages: [] } })), calendar: new FakeTransport(() => ({ data: { events } })) })) gateway.register(tool);
+  return new BusinessEventSyncService(gateway, service, openLoops, ACCOUNT);
+}
+
+describe("F6 (fiksrunde 1): kalender - kun arrangøren gir treff når arrangøren ikke er kontoen", () => {
+  it("ren funksjon: fremmed arrangør gir kun arrangøren; arrangør = kontoen gir deltakerne; manglende eller uleselig arrangør gir ingenting", () => {
+    expect(extractCalendarCandidateEmails({ organizer: "fremmed@fremmed.test", attendees: ["kunde@kunde.test", ACCOUNT] }, ACCOUNT)).toEqual(["fremmed@fremmed.test"]);
+    expect(extractCalendarCandidateEmails({ organizer: ACCOUNT, attendees: ["kunde@kunde.test", "Annen <annen@kunde.test>", ACCOUNT, "kunde@kunde.test"] }, ACCOUNT)).toEqual(["kunde@kunde.test", "annen@kunde.test"]);
+    expect(extractCalendarCandidateEmails({ organizer: "KONTO@Eksempel.test", attendees: ["kunde@kunde.test"] }, ACCOUNT)).toEqual(["kunde@kunde.test"]);
+    expect(extractCalendarCandidateEmails({ attendees: ["kunde@kunde.test"] }, ACCOUNT)).toEqual([]);
+    expect(extractCalendarCandidateEmails({ organizer: "a@fremmed.test, b@fremmed.test", attendees: ["kunde@kunde.test"] }, ACCOUNT)).toEqual([]);
+    expect(extractCalendarCandidateEmails({ organizer: ACCOUNT, attendees: ["a@kunde.test, b@kunde.test", "ikke-en-adresse"] }, ACCOUNT)).toEqual([]);
+  });
+
+  it("PROBE (review B): en fremmed arrangør som inviterer en kjent kontakt gir INGEN aktivitet på kundens tidslinje", async () => {
+    const company = await service.createCompany(TENANT, "business", { name: "Kunde Kalender AS" });
+    await service.createContact(TENANT, "business", { name: "Kal Kari", email: "kal.kari@kunde.test", company_id: company.company_id });
+    const sync = calendarSyncWith([{ id: "evt-fremmed", title: "Tittel fra fremmed", start: "2026-10-03T09:00:00Z", organizer: "fremmed@fremmed.test", attendees: ["kal.kari@kunde.test", ACCOUNT] }]);
+    expect(await sync.syncCalendarActivities(TENANT, "business", identity)).toEqual({ scanned: 1, recorded: 0, unmatched: 1, ambiguous: 0 });
+    expect(await service.companyTimeline(TENANT, "business", company.company_id)).toEqual([]);
+  });
+
+  it("eierens eget møte (arrangør = kontoen) gir aktivitet via deltakeren, og en kjent kontakt som arrangør gir aktivitet via arrangøren", async () => {
+    const company = await service.createCompany(TENANT, "business", { name: "Kunde Møte AS" });
+    await service.createContact(TENANT, "business", { name: "Møte Kari", email: "mote.kari@kunde.test", company_id: company.company_id });
+    const sync = calendarSyncWith([
+      { id: "evt-eier", title: "Eierens møte", start: "2026-10-03T10:00:00Z", organizer: ACCOUNT, attendees: ["mote.kari@kunde.test", ACCOUNT] },
+      { id: "evt-kontakt", title: "Kundens møte", start: "2026-10-03T11:00:00Z", organizer: "mote.kari@kunde.test", attendees: [ACCOUNT] }
+    ]);
+    expect(await sync.syncCalendarActivities(TENANT, "business", identity)).toEqual({ scanned: 2, recorded: 2, unmatched: 0, ambiguous: 0 });
+  });
+
+  it("uten arrangør gir ingen treff (fail-closed), selv med en kjent deltaker", async () => {
+    const company = await service.createCompany(TENANT, "business", { name: "Kunde Uten Arrangør AS" });
+    await service.createContact(TENANT, "business", { name: "Uten Kari", email: "uten.kari@kunde.test", company_id: company.company_id });
+    const sync = calendarSyncWith([{ id: "evt-uten", title: "Uten arrangør", start: "2026-10-03T12:00:00Z", attendees: ["uten.kari@kunde.test", ACCOUNT] }]);
+    expect(await sync.syncCalendarActivities(TENANT, "business", identity)).toEqual({ scanned: 1, recorded: 0, unmatched: 1, ambiguous: 0 });
   });
 });

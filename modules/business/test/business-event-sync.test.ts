@@ -240,7 +240,7 @@ describe("G: Calendar-lenking - deltaker-e-post matcher kontakt, html_link bruke
       data: {
         events: [{
           id: "evt-1", title: "Kundemøte", start: "2026-08-18T09:00:00Z",
-          html_link: "https://calendar.google.com/event?eid=abc", attendees: ["per@mote.no", ACCOUNT]
+          html_link: "https://calendar.google.com/event?eid=abc", organizer: ACCOUNT, attendees: ["per@mote.no", ACCOUNT]
         }]
       }
     }));
@@ -374,7 +374,7 @@ describe("O: HOST FIX #1 (D-58, run_id 7c5a5289) - Gmail-feil blokkerer ALDRI Ca
     await service.createContact(TENANT_A, "business", { name: "Isolasjon Kontakt", email: "isolasjon-gmail-feil@syntetisk.no", company_id: company.company_id });
     const failingEmail = new FakeTransport(undefined, "credential_unavailable");
     const workingCalendar = new FakeTransport(() => ({
-      data: { events: [{ id: "evt-isolasjon-1", title: "Isolasjonsmøte", start: new Date().toISOString(), html_link: "https://calendar.google.com/event?eid=isolasjon", attendees: ["isolasjon-gmail-feil@syntetisk.no", ACCOUNT] }] }
+      data: { events: [{ id: "evt-isolasjon-1", title: "Isolasjonsmøte", start: new Date().toISOString(), html_link: "https://calendar.google.com/event?eid=isolasjon", organizer: ACCOUNT, attendees: ["isolasjon-gmail-feil@syntetisk.no", ACCOUNT] }] }
     }));
     const localGateway = new ToolGateway(appPool, new PolicyGateway({
       devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch(),

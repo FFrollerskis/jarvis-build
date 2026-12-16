@@ -182,6 +182,30 @@ export function extractMatchCandidateEmails(
 }
 
 /**
+ * WP-SECFIX1 fiksrunde 1 (F6): hvem kan gi et KONTAKT-TREFF for et kalendermøte (`business_activities.summary` = møtetittelen, lagret uten rensing)?
+ * Kalenderinvitasjoner kan sendes av hvem som helst, og deltakerlisten settes av arrangøren. Samme prinsipp som for e-post:
+ * - Arrangøren er en annen enn kontoen: KUN arrangøren gir treff (en fremmed arrangør kan ikke legge en kjent kontakt til som deltaker og dermed få tittelen sin på kundens tidslinje).
+ * - Arrangøren er kontoen selv: deltakerne gir treff (eieren har selv invitert dem).
+ * - Arrangør som mangler eller ikke lar seg tolke som EN adresse gir INGEN kandidater (fail-closed).
+ * RESTRISIKO (dokumentert i runbooken): arrangørfeltet er leverandørdata og er ikke verifisert her.
+ */
+export function extractCalendarCandidateEmails(
+  event: { organizer?: string; attendees?: string[] },
+  accountEmail: string
+): string[] {
+  const account = accountEmail.trim().toLowerCase();
+  const organizer = extractEmailAddress(event.organizer);
+  if (organizer === null) return [];
+  if (organizer !== account) return [organizer];
+  const attendees: string[] = [];
+  for (const raw of event.attendees ?? []) {
+    const address = extractEmailAddress(raw);
+    if (address !== null && address !== account && !attendees.includes(address)) attendees.push(address);
+  }
+  return attendees;
+}
+
+/**
  * Bounded, kort feilklasse for `syncTenant()` sin per-provider `error`-felt
  * (§9/§17 i HOST FIX #1-ordren) - ALDRI credential/token/authorization-
  * header-innhold. `err.message` her kommer UTELUKKENDE fra
@@ -264,10 +288,7 @@ export class BusinessEventSyncService {
     for (const event of events) {
       stats.scanned++;
       if (!event.id) continue;
-      const counterparts = [
-        ...(event.attendees ?? []),
-        ...(event.organizer ? [event.organizer] : [])
-      ].filter((email) => email.trim().toLowerCase() !== this.accountEmail.trim().toLowerCase());
+      const counterparts = extractCalendarCandidateEmails(event, this.accountEmail);
       const matched = await this.resolveUniqueContact(tenantId, memorySpace, counterparts);
       if (matched === "ambiguous") { stats.ambiguous++; continue; }
       if (!matched) { stats.unmatched++; continue; }
