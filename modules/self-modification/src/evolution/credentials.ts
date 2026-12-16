@@ -164,3 +164,62 @@ export function applyMeasuredAge(state: CredentialState, age: MeasuredCredential
   const expires = measured === null ? own : own === null ? measured : Date.parse(own) <= Date.parse(measured) ? own : measured;
   return { state: { ...state, expires_at: expires }, soon_hours: age.soon_hours };
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// WP-MC6a (K7, CN5, HF3 §8.1 pkt. 7): TILKOBLINGSSTATUS per organisasjon fra SAMME register (additivt - `assessCredential` og `applyMeasuredAge` er uendret)
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+/**
+ * EV-17 vedlikeholder SAMME register som Connections Center bruker (`service_connections`, migrasjon 175): INGEN egen rotator og ingen rotasjonsutførelse bygges her. Der en tilkobling er REGISTRERT for organisasjonen finnes en målt tilstand: verifisering utløpt eller mislykket,
+ * `degraded` (rotasjon/tilbakekalt ref, en måling) eller tilbakekalt uten erstatning. Denne delen er rene typer og funksjoner (ingen database, ingen verdi): kilden (`ConnectionStatusSource`) implementeres over registeret i `@jarvis/core`, og `applyConnectionStatus` oversetter en måling til
+ * tilstanden `assessCredential` forstår (`revoked`, `last_refresh_ok`, `expires_at`). En tilkobling UTEN registrert rad (eller uten måling) får INGEN endring: `applyConnectionStatus` gir da det UENDREDE tilstandsobjektet (identitet; differensialet i testene), og teksten i EV-17-seksjonen er byte-lik før denne pakken.
+ * Hva dette IKKE måler: leverandørens egen tilstand (kun registerets verifiserings- og statusfelt), tilkoblinger i andre organisasjoner enn kontekstens, og en bevisst suspendert tilkobling (eierens eget valg er ikke en feil).
+ */
+export const CONNECTION_STATE_MEASURES = ["revoked_without_replacement", "verification_expired", "verification_failed", "degraded"] as const;
+export type ConnectionStateMeasure = (typeof CONNECTION_STATE_MEASURES)[number];
+
+/** Hva kilden spør om: en tilkobling (`ref` = `CredentialState.ref`) og connector-id-en en registrert rad kan treffes på. Aldri en verdi. */
+export interface CredentialConnectionSubject {
+  readonly ref: string;
+  readonly connector_id: string;
+}
+
+export interface MeasuredConnectionStatus {
+  /** = `CredentialState.ref`. */
+  readonly ref: string;
+  readonly measure: ConnectionStateMeasure;
+  /** Antall registrerte tilkoblinger (ikke avviklet) bak målingen. */
+  readonly connections: number;
+}
+
+export interface ConnectionStatusSource {
+  /** Måler de tilkoblingene som HAR registrerte rader og en måling. Tilkoblinger uten rad (eller uten måling) står IKKE i svaret (da er EV-17 uendret for dem). Kaster = ikke målt (kallesiden sier det, aldri en fabrikkert status). */
+  measure(query: { readonly tenant_id: string; readonly subjects: readonly CredentialConnectionSubject[]; readonly now: Date }): Promise<ReadonlyMap<string, MeasuredConnectionStatus>>;
+}
+
+/** Formsjekk av det en kilde svarer (M2 «kjent ≠ ok»: en kilde som svarer feil form gir aldri en fabrikkert status). */
+export function isMeasuredConnectionStatus(value: unknown): value is MeasuredConnectionStatus {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  if (typeof v["ref"] !== "string" || v["ref"].length < 1 || v["ref"].length > 120) return false;
+  if (!(CONNECTION_STATE_MEASURES as readonly unknown[]).includes(v["measure"])) return false;
+  return typeof v["connections"] === "number" && Number.isInteger(v["connections"]) && v["connections"] >= 1 && v["connections"] <= 100_000;
+}
+
+/**
+ * Oversetter en måling til tilstanden `assessCredential` forstår. Uten måling (eller med en måling med feil form eller for en annen ref) er resultatet DET UENDREDE tilstandsobjektet (samme referanse): ingen endring i EV-17s avgjørelse for tilkoblinger uten rad.
+ * `revoked_without_replacement` -> `revoked`; `verification_expired` -> `expires_at` ett millisekund FØR `now` (utløpt; en kortere egen frist beholdes); `verification_failed` og `degraded` -> `last_refresh_ok: false` (en mislykket kontroll). En `revoked: true` som allerede finnes
+ * beholdes (aldri svekket).
+ */
+export function applyConnectionStatus(state: CredentialState, status: MeasuredConnectionStatus | undefined, now: Date): CredentialState {
+  if (status === undefined || !isMeasuredConnectionStatus(status) || status.ref !== state.ref) return state;
+  switch (status.measure) {
+    case "revoked_without_replacement": return { ...state, revoked: true };
+    case "verification_expired": {
+      const expired = new Date(now.getTime() - 1).toISOString();
+      const own = state.expires_at;
+      return { ...state, expires_at: own === null || Date.parse(own) > Date.parse(expired) ? expired : own };
+    }
+    case "verification_failed":
+    case "degraded": return { ...state, last_refresh_ok: false };
+  }
+}

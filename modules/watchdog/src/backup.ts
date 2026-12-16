@@ -1,6 +1,7 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type pg from "pg";
+import pgRuntime from "pg";
 import { computeErasureFingerprint } from "@jarvis/core";
 
 /**
@@ -22,7 +23,10 @@ const TIER1_TABLES = [
   // uten policy nektes, men historikken er bevis). `device_trust_events` (MC-4a) er IKKE med her: det er et åpent gap i MC-4a, ikke MC-7s.
   // WP-MC5b (HF3 MC-5 del b, migrasjon 174): `secret_refs` (tenantens register over PEKERE til hvelvet; aldri en verdi) og `secret_ref_events` (append-only historikk) følger med. Uten dem mistet en restore hvilke refs som er registrert og deres rotasjonsbaseline
   // (`last_rotated_at`); `secret_refs` står før hendelsene (fremmednøkkel). Verdiene ligger i hvelvet og er et eget backup-ansvar (Infisical-DB + nøkkeldepot).
+  // WP-MC6a (HF3 MC-6 del a, migrasjon 175/176): tilkoblingsregisteret (`service_connections`: peker til secret_ref og delegert person, aldri en verdi) med append-only historikk, og provider-verifiseringene (`provider_verifications`) med historikk følger med. Uten dem mistet en restore hvilke tilkoblinger
+  // organisasjonen har og deres status/verifisering (en restore uten registeret er stille «uregistrert» = den eldre stien). `service_connections` står etter `secret_refs` og `person_tenants` (fremmednøkler) og før sine hendelser. Verdiene ligger i hvelvet.
   "tenants", "authority_policies", "people", "person_tenants", "organizations", "org_lifecycle_events", "business_units", "secret_refs", "secret_ref_events", "projects", "sites", "rooms",
+  "service_connections", "service_connection_events", "provider_verifications", "provider_verification_events",
   "devices", "memory_spaces", "sessions", "messages", "events", "tasks", "capabilities",
   "approvals", "audit_events", "cost_events", "memory_sources", "memory_items",
   "memory_versions", "entities", "relations", "memory_item_entities", "summaries",
@@ -33,10 +37,68 @@ const TIER1_TABLES = [
   "org_lock_policies", "recovery_contacts", "succession_tenants", "succession_custodians"
 ];
 
+/** Navn fra katalogen/den faste tabelllisten: kun enkle identifikatorer interpoleres i SQL (aldri data fra backupfilene). */
+const SIMPLE_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
+
+/**
+ * WP-MC6a fiksrunde 1 (A-M1, restore -> `revoke`): node-pg gjør `timestamptz`/`timestamp` om til `Date` (millisekunder), så en backup via `Date` mistet mikrosekundene. Rader skrevet i SAMME transaksjon (hendelser med `clock_timestamp()` mikrosekunder fra hverandre,
+ * f.eks. `verification_failed` + `degraded`) fikk dermed LIK tid etter en restore, og databasevaktene velger «siste hendelse» med `ORDER BY occurred_at DESC, event_id DESC` der `event_id` er tilfeldig: en `revoke` kunne etter en restore nektes tilfeldig
+ * (`service_connection_event_chain_broken`). Backupen leser derfor tidsstempler som RÅ tekst (full presisjon, også `infinity`), og restore skriver teksten tilbake uendret (Postgres tolker den mot kolonnetypen). Alle andre typer er uendret (node-pgs standardparsere).
+ */
+const TIMESTAMP_TYPE_OIDS: ReadonlySet<number> = new Set([1114, 1184]);
+const EXACT_TIMESTAMP_TYPES = {
+  getTypeParser: ((oid: number, format?: "text" | "binary") =>
+    TIMESTAMP_TYPE_OIDS.has(oid) && format !== "binary" ? (value: string): string => value : pgRuntime.types.getTypeParser(oid, format as "text")) as typeof pgRuntime.types.getTypeParser
+};
+
+const EXACT_POOLS = new WeakSet<object>();
+/**
+ * Samme pool, men en ren tekst-spørring (uten verdier) leses med `EXACT_TIMESTAMP_TYPES`; alt annet går uendret til den underliggende poolen. Brukes av `backup` som delegerer til en tjeneste på denne poolen: differensialvakten mot main (`wpmc6a-main-diff`)
+ * tillater kun tilføyde linjer i eksisterende kildefiler, så løkken under er uendret og får eksakte tidsstempler ved at poolen den leser fra er byttet, ikke ved at spørringslinjen er endret.
+ */
+function withExactTimestamps(pool: pg.Pool): pg.Pool {
+  const wrapped = new Proxy(pool, {
+    get(target, prop) {
+      if (prop === "query") {
+        return (...args: unknown[]): unknown =>
+          typeof args[0] === "string" && args.length === 1 ? target.query({ text: args[0], types: EXACT_TIMESTAMP_TYPES }) : (target as unknown as { query: (...a: unknown[]) => unknown }).query(...args);
+      }
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    }
+  });
+  EXACT_POOLS.add(wrapped);
+  return wrapped;
+}
+
+/**
+ * WP-MC6a fiksrunde 1 (A-M1): `INSERT ... OVERRIDING SYSTEM VALUE` skriver de gjenopprettede identitetsverdiene (f.eks. `audit_events.audit_id`) uten å røre sekvensen, så sekvensen står på 1 etter en restore og den NESTE vanlige INSERT-en (revisjonsraden til en
+ * `revoke`) kolliderer med en gjenopprettet rad (`audit_events_pkey`). Etter lasting settes derfor hver sekvens som hører til en gjenopprettet identitets-/serial-kolonne til den STØRSTE verdien i kolonnen (en tom tabell: neste verdi er 1).
+ * Kjøres i samme transaksjon, KUN for tabeller som faktisk ble gjenopprettet, og etter at alle rader er lastet (en feil før dette rører ingen sekvens: `setval` rulles ikke tilbake). Kolonnenavnene kommer fra katalogen, aldri fra dataene.
+ */
+export async function resetRestoredSequences(client: pg.PoolClient, restoredTables: readonly string[]): Promise<void> {
+  if (restoredTables.length === 0) return;
+  const owned = await client.query(
+    `SELECT table_name, column_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = ANY($1::text[]) AND (is_identity = 'YES' OR column_default LIKE 'nextval(%')
+      ORDER BY table_name, column_name`,
+    [restoredTables]
+  );
+  for (const { table_name: table, column_name: column } of owned.rows as Array<{ table_name: string; column_name: string }>) {
+    if (!SIMPLE_IDENTIFIER.test(table) || !SIMPLE_IDENTIFIER.test(column)) throw new Error("backup_restore_identifier_invalid");
+    await client.query(
+      `SELECT setval(pg_get_serial_sequence($1, $2), GREATEST(COALESCE(m.v, 1), 1), m.v IS NOT NULL) FROM (SELECT max(${column}) AS v FROM ${table}) m`,
+      [`public.${table}`, column]
+    );
+  }
+}
+
 export class BackupService {
   constructor(private readonly adminPool: pg.Pool) {}
 
   async backup(targetDir: string): Promise<{ tables: number; rows: number; duration_ms: number }> {
+    // A-M1: les tidsstempler med full presisjon (se `EXACT_TIMESTAMP_TYPES`): samme løkke, men på en pool som gir rå tekst for `timestamp`/`timestamptz`.
+    if (!EXACT_POOLS.has(this.adminPool)) return new BackupService(withExactTimestamps(this.adminPool)).backup(targetDir);
     const started = performance.now();
     await mkdir(targetDir, { recursive: true });
     let rows = 0;
@@ -84,6 +146,7 @@ export class BackupService {
           rows += 1;
         }
       }
+      await resetRestoredSequences(client, TIER1_TABLES.filter((table) => files.includes(`${table}.ndjson`)));
       await client.query("COMMIT");
     } catch (err) {
       await client.query("ROLLBACK");
