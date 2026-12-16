@@ -790,7 +790,9 @@
     }
     const active = job.status === "created" || job.status === "running" || job.status === "paused";
     card.dataset.status = job.status;
-    card.innerHTML = '<span class="dot"></span><b>Bakgrunnsjobb</b> ' + escapeHtml(job.title) + ' <span class="st">· ' + (JOB_STATUS_NO[job.status] || job.status) + (active ? " …" : "") + "</span>";
+    // WP-SECFIX2 (W1): kun egne oppføringer i kartet gir en norsk etikett; en ukjent status vises som kodet ren tekst, aldri som rå verdi i HTML.
+    const statusLabel = Object.hasOwn(JOB_STATUS_NO, job.status) ? JOB_STATUS_NO[job.status] : String(job.status);
+    card.innerHTML = '<span class="dot"></span><b>Bakgrunnsjobb</b> ' + escapeHtml(job.title) + ' <span class="st">· ' + escapeHtml(statusLabel) + (active ? " …" : "") + "</span>";
     if (!active && !jobsShown[job.task_id]) {
       markJobShown(job.task_id);
       const text = job.status === "completed" ? (job.result_text || "(jobben ga ingen tekst)")

@@ -850,7 +850,7 @@
    * overlayet lukkes uten svar.
    */
   function openConfirmModal(action) {
-    const meta = ACTION_META[action] || { label: action, class: "C", desc: action, rollback: "ukjent" };
+    const meta = Object.hasOwn(ACTION_META, action) ? ACTION_META[action] : { label: action, class: "C", desc: action, rollback: "ukjent" };
     confirmTitle.textContent = meta.label;
     confirmClass.textContent = "klasse " + meta.class;
     confirmClass.className = "confirm-class class-" + meta.class.toLowerCase();
@@ -1176,8 +1176,10 @@
   }
 
   function connectorIconHtml(c) {
-    const bg = CONNECTOR_BRAND_COLORS[c.id] || connectorFallbackColor(c.id);
-    const glyph = CONNECTOR_BRAND_ICONS[c.id];
+    // WP-SECFIX2 (W1): kun EGNE oppføringer i de to tabellene gir merkefarge/-ikon (en id som `constructor` eller `__proto__` ville ellers gitt
+    // funksjonstekst som HTML). Alt annet faller tilbake til et fargekodet monogram; ikonene er faste, håndskrevne SVG-er (tillatelsesliste).
+    const bg = Object.hasOwn(CONNECTOR_BRAND_COLORS, c.id) ? CONNECTOR_BRAND_COLORS[c.id] : connectorFallbackColor(c.id);
+    const glyph = Object.hasOwn(CONNECTOR_BRAND_ICONS, c.id) ? CONNECTOR_BRAND_ICONS[c.id] : "";
     const inner = glyph || "<span>" + escapeHtml(connectorMonogram(c.display_name || c.id)) + "</span>";
     return '<div class="connector-icon" data-bg="' + escapeHtml(bg) + '" aria-hidden="true">' + inner + "</div>";
   }
@@ -1659,9 +1661,11 @@
       ).join("");
       const keyResults = (Array.isArray(g.key_results) ? g.key_results : []).map((kr) => {
         const krId = escapeHtml(kr.key_result_id);
+        // WP-SECFIX2 (W1): også tallfeltet kodes (både i teksten og i `value="…"`); et ikke-tall blir «NaN», aldri markup.
+        const progress = escapeHtml(String(Number(kr.progress_percent)));
         return '<div class="cred-row">' +
-          '<label title="' + krId + '">' + escapeHtml(kr.title) + " (" + kr.progress_percent + "%)</label>" +
-          '<input type="number" min="0" max="100" value="' + kr.progress_percent +
+          '<label title="' + krId + '">' + escapeHtml(kr.title) + " (" + progress + "%)</label>" +
+          '<input type="number" min="0" max="100" value="' + progress +
             '" data-kr-progress-input data-kr-id="' + krId + '">' +
           '<button data-save-kr-progress data-kr-id="' + krId + '">Oppdater fremdrift</button>' +
           "</div>";
