@@ -11,6 +11,7 @@ import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { ALL_CONTROL_CENTER_IDS } from "@jarvis/executive";
 import { CONTROL_CENTER_FLAGS, CONTROL_FEATURE_FLAGS } from "../src/control-center/shared.ts";
+import { memoryDataLedgerId } from "../src/memory-data.ts";
 import { generateDeviceKey, mintGrant, type TestDeviceKey } from "./support/grant-client.ts";
 import { memoryWorld, seedMemoryWorld } from "./support/wph3-memory-world.ts";
 
@@ -21,11 +22,13 @@ import { memoryWorld, seedMemoryWorld } from "./support/wph3-memory-world.ts";
  *
  * Flytene (fra EKTE inngang gjennom autorisasjon, persistens og revisjon til kontrollsenter-visningen):
  *  F1  hjerteslag fra begge prosessene når Drift-senteret (målt helse, bygg-id, «IKKE målt» for tilgjengelighet uten fullstendige bøtter);
- *  F2  eksport: eier -> JSON (struktur, proveniens, ingen hemmeligheter) -> revisjon -> Minne-senteret MÅLER eksporten, og skannerens fjerninger i api-prosessen når Sikkerhet-senteret via worker-registeret;
+ *  F2  eksport: eier -> JSON (struktur, proveniens, ingen hemmeligheter) -> revisjon -> Minne-senteret MÅLER eksporten, og skannerens fjerninger i api-prosessen når Sikkerhet-senteret via worker-registeret
+ *      (med to eier-tenanter skrives den prosess-globale telleren til ÉN tenant: total = delta, ikke 2x);
  *  F3  slettplan -> avvist uten typet bekreftelse -> bekreftet sletting -> gjentakelse (replay) -> kvittering og revisjon -> Minne- og Personvern-senteret;
  *  F4  FEIL identitet/tenant nektes (annen person, annen tenants person, eier i en tenant som ikke er eierens, talekanal uten step-up, ingen grant, identitetsfelt) og NOE ENDRES (verken data eller revisjon av sletting);
- *  F5  kill switch via den EKTE eierruten stopper slettingen (policy_denied), og samme nøkkel virker når bryteren er av;
- *  F6  worker-livssyklus: kontrollert stopp (stopped), ny instans (ok), hard drap (degradert i Drift-senteret);
+ *  F5  kill switch via den EKTE eierruten stopper slettingen (policy_denied), og samme nøkkel virker når bryteren er av; en EKTE feil midt i slettingen gir `failed` (ingenting slettet), samme nøkkel + annet omfang er 409,
+ *      og samme nøkkel + samme omfang gir en NY utførelse med riktig kvittering (D2);
+ *  F6  worker-livssyklus: kontrollert stopp (stopped), ny instans (ok), hard drap (degradert i Drift-senteret); api-prosessen med policy-journal (db) og register PÅ venter på BEGGE nedstengingene ved SIGTERM (D1, mutant W03);
  *  F7  FLAGG AV (ikke eksakt `on`): ruten finnes ikke (404, identisk med en ukjent sti), Minne- og Personvern-senteret er uten H3-elementene, og ALLE andre sentre har samme seksjoner og elementer som med flagget PÅ;
  *  F8  ingen hemmelighet, innhold eller grant i noen av prosessenes logger;
  *  F9  grensende H2-flyt med H3-flaggene på (N6): Autoritet-senterets EGEN «Tilbakekall autonomi»-knapp -> `/executive/mutate` -> sletting og revisjon i samme transaksjon -> senteret uten bindingen; feil person/kanal nektes og bindingene står.
@@ -186,6 +189,12 @@ async function until<T>(what: string, probe: () => Promise<T | undefined | false
   }
   throw new Error(`timeout: ${what}${last instanceof Error ? ` (${last.message})` : ""}`);
 }
+/** Venter høyst `timeoutMs` på at prosessen er borte (uten selv å sende noe signal). `true` = borte. */
+async function goneWithin(proc: Proc, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (!proc.exited && Date.now() < deadline) await sleep(50);
+  return proc.exited;
+}
 const scalar = async (sql: string, params: unknown[] = []): Promise<number> => Number((await admin.query(sql, params)).rows[0]?.n ?? 0);
 const items = (tenant: string, extra = ""): Promise<number> => scalar(`SELECT count(*) AS n FROM memory_items WHERE tenant_id = $1 ${extra}`, [tenant]);
 const memoryAudits = async (tenant: string): Promise<Array<{ type: string; person_id: string; action: string; capability_class: string; decision: string }>> =>
@@ -328,6 +337,57 @@ describe("F2: eksport - fra ruten, gjennom eier-port og step-up, til revisjon og
     expect(fact["by_role_api"]).toBeGreaterThanOrEqual(2);
     expect(fact["method"]).toBe("process_counter_flushed_by_heartbeat");
   }, 60_000);
+
+  it("TO eier-tenanter (`JARVIS_OWNER_EXTRA_TENANTS`): hjerteslaget skrives for begge, men skannerens teller er prosess-global og skrives til ÉN tenant (den første, sortert): total = det eksporten fjernet (ikke 2x), ingenting hos den andre eier-tenanten eller en fremmed tenant, og Sikkerhet-senteret viser det samme (fiksrunde 1, D7/A-L3)", async () => {
+    const [primary, secondary] = [OT, NT].sort() as [string, string];
+    const asOwnerIn: Record<string, Subject> = { [OT]: S.owner, [NT]: S.ownerNonOwn };
+    const counters = async (): Promise<Record<string, number>> => Object.fromEntries(
+      ((await admin.query("SELECT tenant_id, sum(value)::float8 AS n FROM worker_measurements WHERE kind = 'secret_scan_redactions' AND role = 'api' GROUP BY tenant_id")).rows as Array<{ tenant_id: string; n: number }>).map((r) => [r.tenant_id, Number(r.n)])
+    );
+    const total = (c: Record<string, number>): number => Object.values(c).reduce((a, n) => a + n, 0);
+    const known = new Set(((await admin.query("SELECT DISTINCT worker_id FROM worker_registry")).rows as Array<{ worker_id: string }>).map((r) => r.worker_id));
+    const two = await start("api-two", "main.ts", { ...FLAGS_ON, JARVIS_OWNER_EXTRA_TENANTS: NT }, "jarvis-api listening", await freePort());
+    const beats = await until("hjerteslag fra api-two for BEGGE eier-tenanter", async () => {
+      const rows = ((await admin.query("SELECT worker_id, tenant_id, status FROM worker_registry WHERE role = 'api'")).rows as Array<{ worker_id: string; tenant_id: string; status: string }>).filter((r) => !known.has(r.worker_id));
+      return rows.length === 2 ? rows : undefined;
+    });
+    expect(new Set(beats.map((r) => r.worker_id)).size).toBe(1);
+    expect(beats.map((r) => r.tenant_id).sort()).toEqual([OT, NT].sort());
+    for (const r of beats) expect(r.status).toBe("running");
+    expect(await scalar("SELECT count(*) AS n FROM worker_registry WHERE tenant_id = $1", [FT])).toBe(0);
+    await sleep(2_500); // en hel runde hjerteslag: alt som ble talt under oppstarten er flushet før utgangspunktet tas
+    const before = await counters();
+    const exported = await post(two, "/owner/memory-data", { action: "export", scope: "tenant" });
+    expect(exported.status).toBe(200);
+    const removed = Number(exported.body["data"].totals.redacted_values);
+    expect(removed).toBeGreaterThanOrEqual(2);
+    await until("tellerne er flushet av hjerteslaget", async () => (((await counters())[primary] ?? 0) - (before[primary] ?? 0) >= 2 ? true : undefined), 25_000, 500);
+    await sleep(2_500); // to hjerteslag til: en kopi til den andre tenanten (den gamle feilen) ville ha kommet nå
+    const after = await counters();
+    const delta = (tenant: string): number => (after[tenant] ?? 0) - (before[tenant] ?? 0);
+    expect(delta(primary), "telleren i primær-eiertenanten = det eksporten fjernet").toBe(removed);
+    expect(delta(secondary), "ingen kopi til den andre eier-tenanten").toBe(0);
+    expect(delta(FT), "ingenting hos en fremmed tenant").toBe(0);
+    expect(Object.keys(after).every((t) => t === OT || t === NT), "kun eier-tenantene har tellerrader").toBe(true);
+    expect(total(after) - total(before), "total = det som ble talt (ikke 2x)").toBe(delta(primary));
+    // Sikkerhet-senteret (EKTE rute, eier i hver sin tenant) sier det samme: api-two sitt tall står i primær-eiertenanten, og den andre eier-tenanten viser kun det den hadde fra før (hos oss: fra den første api-prosessen, som har
+    // den tenanten som sin primære) - ikke en eneste telling fra api-two
+    const shown = async (tenant: string): Promise<NonNullable<Item["facts"]>> => {
+      const facts = itemOf(await center(two, "security", asOwnerIn[tenant] as Subject), "suspicious", "secret_scan")?.facts;
+      expect(facts, `secret_scan i ${tenant}`).toBeDefined();
+      return facts as NonNullable<Item["facts"]>;
+    };
+    const inPrimary = await shown(primary);
+    const inSecondary = await shown(secondary);
+    for (const facts of [inPrimary, inSecondary]) expect(facts).toMatchObject({ measured: true, scope: "process_global_primary_owner_tenant" });
+    expect(Number(inPrimary["by_role_api"] ?? 0)).toBe(after[primary] ?? 0);
+    expect(Number(inSecondary["by_role_api"] ?? 0)).toBe(before[secondary] ?? 0);
+    // en kontrollert stopp setter «stopping» for hver eier-tenant (ikke bare den første)
+    await two.stop("SIGTERM");
+    const stopped = (await admin.query("SELECT tenant_id, status FROM worker_registry WHERE worker_id = $1", [beats[0]?.worker_id])).rows as Array<{ tenant_id: string; status: string }>;
+    expect(stopped.map((r) => r.tenant_id).sort()).toEqual([OT, NT].sort());
+    for (const r of stopped) expect(r.status, r.tenant_id).toBe("stopping");
+  }, 240_000);
 });
 
 describe("F3: slettplan, typet bekreftelse og bekreftet sletting (minneområdet «business»)", () => {
@@ -421,7 +481,7 @@ describe("F4: feil identitet og feil tenant nektes - og ingenting endres", () =>
   });
 });
 
-describe("F5: kill switch via den EKTE eierruten stopper slettingen (klasse D i Policy Gateway)", () => {
+describe("F5: nektet og feilet sletting via den EKTE eierruten (kill switch = policy_denied; en ekte feil midt i slettingen = failed -> retry med samme nøkkel)", () => {
   it("aktivert kill switch: sletting nektes 403 policy_denied og ingenting slettes; når bryteren er av virker SAMME nøkkel", async () => {
     const plan = (await post(api, "/owner/memory-data", { action: "erasure_plan", scope: "memory_space", space: "project" })).body["data"];
     const body = { action: "erase", scope: "memory_space", space: "project", idempotency_key: KEY("k"), confirm: true, confirm_plan_digest: plan.plan_digest };
@@ -449,6 +509,80 @@ describe("F5: kill switch via den EKTE eierruten stopper slettingen (klasse D i 
     // ikke ingen feil noen gang; det løste forsøket står som `failed_resolved`, så tallet er fortsatt synlig i faktaene)
     expect(itemOf(memory, "erasure", "erase_activity")).toMatchObject({ status: "OK", facts: { measured: true, requested: 3, completed: 2, failed: 0, failed_resolved: 1, without_outcome: 0 } });
   });
+
+  it("en EKTE feil midt i slettingen (databasen avviser radsletting): 500 `erasure_failed`, `failed`-kvittering og INGENTING slettet - samme nøkkel for et ANNET omfang er 409, og samme nøkkel + samme omfang etter at feilen er borte gir en NY utførelse med riktig kvittering (feiltekst nullstilt), så en lagret replay (fiksrunde 1, D2: A-M2, A-L1, B-1, B-2)", async () => {
+    const SPACE = "health";
+    const key = KEY("retry");
+    const ledger = memoryDataLedgerId(OT, key);
+    const planDigest = async (space: string): Promise<string> => (await post(api, "/owner/memory-data", { action: "erasure_plan", scope: "memory_space", space })).body["data"].plan_digest as string;
+    const erase = (space: string, digest?: string): Promise<Resp> =>
+      post(api, "/owner/memory-data", { action: "erase", scope: "memory_space", space, idempotency_key: key, ...(digest !== undefined ? { confirm: true, confirm_plan_digest: digest } : {}) });
+    const receipt = async (): Promise<{ status: string; error: string | null; scope_summary: Record<string, unknown>; record_counts: Record<string, number>; completed_at: string | null } | undefined> =>
+      (await admin.query("SELECT status, error, scope_summary, record_counts, completed_at FROM erasure_requests WHERE tenant_id = $1 AND request_id = $2", [OT, ledger])).rows[0];
+    const trail = async (): Promise<string[]> =>
+      ((await admin.query("SELECT type FROM audit_events WHERE tenant_id = $1 AND type LIKE 'memory_data.erase%' AND payload ->> 'ledger_id' = $2 ORDER BY audit_id", [OT, ledger])).rows as Array<{ type: string }>).map((r) => r.type);
+    const activity = async (): Promise<NonNullable<Item["facts"]>> => (itemOf(await center(api, "memory"), "erasure", "erase_activity")?.facts ?? {}) as NonNullable<Item["facts"]>;
+    const digest = await planDigest(SPACE);
+    const homeDigest = await planDigest("home");
+    const healthBefore = await items(OT, `AND space = '${SPACE}'`);
+    const personalBefore = await items(OT, "AND space = 'personal'");
+    expect(healthBefore).toBe(1);
+    const activityBefore = await activity();
+    // Feilen er EKTE: en databasetrigger som avviser radslettingen (unntaksteksten bærer en hemmelighet, som aldri skal ut i kvittering, revisjon eller logg). Den fjernes igjen i `finally`.
+    await admin.query("CREATE TABLE flow_fail_flag (tenant_id text PRIMARY KEY)");
+    await admin.query(
+      `CREATE FUNCTION flow_boom() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$ BEGIN
+         IF EXISTS (SELECT 1 FROM flow_fail_flag WHERE tenant_id = OLD.tenant_id) THEN RAISE EXCEPTION 'intern feil med nokkel %', '${OWN_WORLD.secrets.token}'; END IF; RETURN OLD; END $fn$`
+    );
+    await admin.query("CREATE TRIGGER flow_boom BEFORE DELETE ON memory_items FOR EACH ROW EXECUTE FUNCTION flow_boom()");
+    await admin.query("INSERT INTO flow_fail_flag (tenant_id) VALUES ($1)", [OT]);
+    try {
+      // 1) selve feilen: 500, `failed`-kvittering med en redigert feiltekst, ingenting slettet, revisjon requested + failed
+      const failed = await erase(SPACE, digest);
+      expect(failed.status).toBe(500);
+      expect(failed.body).toMatchObject({ error: "erasure_failed" });
+      expect(JSON.stringify(failed.body)).not.toContain(OWN_WORLD.secrets.token);
+      expect(await items(OT, `AND space = '${SPACE}'`)).toBe(healthBefore);
+      const failedReceipt = await receipt();
+      expect(failedReceipt).toMatchObject({ status: "failed", scope_summary: { type: "memory_space", tenant_id: OT, memory_space_id: SPACE } });
+      expect(failedReceipt?.error ?? "").not.toBe("");
+      expect(failedReceipt?.error ?? "").not.toContain(OWN_WORLD.secrets.token);
+      expect(await trail()).toEqual(["memory_data.erase_requested", "memory_data.erase_failed"]);
+      // 2) samme nøkkel, ANNET omfang (også etter en feilet kvittering): 409, ingenting utføres, kvitteringen står urørt og ingen ny intensjon revideres
+      const other = await erase("home", homeDigest);
+      expect(other.status).toBe(409);
+      expect(other.body).toMatchObject({ error: "idempotency_key_scope_mismatch" });
+      expect(await receipt()).toEqual(failedReceipt);
+      expect(await trail()).toEqual(["memory_data.erase_requested", "memory_data.erase_failed"]);
+      expect(await items(OT, `AND space = '${SPACE}'`)).toBe(healthBefore);
+      // 3) feilen er borte: SAMME nøkkel + SAMME omfang = en NY utførelse (ikke et svar på den gamle feilen) med riktig kvittering
+      await admin.query("DELETE FROM flow_fail_flag WHERE tenant_id = $1", [OT]);
+      const retried = await erase(SPACE, digest);
+      expect(retried.status).toBe(200);
+      expect(retried.body["data"]).toMatchObject({ status: "completed", idempotent_replay: false, plan_digest: digest, rows_deleted: 1, scope: { type: "memory_space", tenant_id: OT, memory_space: SPACE } });
+      expect(retried.body["data"].record_counts).toMatchObject({ memory_items: 1 });
+      expect(await items(OT, `AND space = '${SPACE}'`)).toBe(0);
+      expect(await items(OT, "AND space = 'personal'")).toBe(personalBefore);
+      const done = await receipt();
+      expect(done).toMatchObject({ status: "completed", error: null, record_counts: { memory_items: 1 } });
+      expect(done?.completed_at).not.toBeNull();
+      expect(await trail()).toEqual(["memory_data.erase_requested", "memory_data.erase_failed", "memory_data.erase_requested", "memory_data.erase_completed"]);
+      // 4) og en gjentakelse etter den fullførte utførelsen gir den lagrede kvitteringen uten ny sletting eller ny revisjon
+      const replay = await erase(SPACE);
+      expect(replay.status).toBe(200);
+      expect(replay.body["data"]).toMatchObject({ status: "completed", idempotent_replay: true, rows_deleted: 1 });
+      expect(await trail()).toHaveLength(4);
+      expect(await receipt()).toEqual(done);
+    } finally {
+      await admin.query("DROP TRIGGER IF EXISTS flow_boom ON memory_items");
+      await admin.query("DROP FUNCTION IF EXISTS flow_boom()");
+      await admin.query("DROP TABLE IF EXISTS flow_fail_flag");
+    }
+    // Minne-senteret måler den samme historien fra revisjonssporet: to forespørsler, én fullført, den feilede er LØST (ikke en åpen feil)
+    const activityAfter = await activity();
+    const grew = (name: string): number => Number(activityAfter[name]) - Number(activityBefore[name]);
+    expect({ requested: grew("requested"), completed: grew("completed"), failed: Number(activityAfter["failed"]), failed_resolved: grew("failed_resolved"), without_outcome: Number(activityAfter["without_outcome"]) }).toEqual({ requested: 2, completed: 1, failed: 0, failed_resolved: 1, without_outcome: 0 });
+  }, 120_000);
 });
 
 describe("F9: N6 (grensende H2-flyt med H3-flaggene på): Autoritet-senterets egen knapp tilbakekaller en autonomi-binding atomisk med revisjonen", () => {
@@ -506,7 +640,7 @@ describe("F9: N6 (grensende H2-flyt med H3-flaggene på): Autoritet-senterets eg
   });
 });
 
-describe("F6: worker-livssyklus i Drift-senteret (kontrollert stopp, ny instans, hard drap)", () => {
+describe("F6: worker-livssyklus i Drift-senteret (kontrollert stopp, ny instans, hard drap) og api-prosessens samlede nedstenging (register + policy-journal)", () => {
   it("kontrollert stopp (SIGTERM): raden står som «stopping» og senteret viser rollen som stoppet (ikke som i orden)", async () => {
     await worker1.stop("SIGTERM");
     const row = await until("worker-rad med stopping", async () => (await registry()).find((r) => r.role === "worker" && r.status === "stopping"));
@@ -533,6 +667,55 @@ describe("F6: worker-livssyklus i Drift-senteret (kontrollert stopp, ny instans,
     expect(f.status).not.toBe("OK");
     expect(itemOf(await center(api, "operations"), "worker_heartbeats", "role:api")?.facts?.["health"]).toBe("ok");
   }, 150_000);
+
+  it("api-prosessen med policy-journal (`db`) OG register PÅ: SIGTERM venter på BEGGE nedstengingene - registerraden står som «stopping», hele journalkøen er skrevet selv om databasen holdt den igjen, og prosessen avslutter først etterpå med SIGTERM-status (fiksrunde 1, D1/A-M1; mutant W03)", async () => {
+    const known = new Set((await registry()).map((r) => r.worker_id));
+    const sinkApi = await start("api-sink", "main.ts", { ...FLAGS_ON, JARVIS_POLICY_AUDIT_SINK: "db" }, "jarvis-api listening", await freePort());
+    expect(sinkApi.log).toContain("policy_audit_sink_enabled");
+    const mine = await until("hjerteslag fra api-sink", async () => (await registry()).find((r) => r.role === "api" && !known.has(r.worker_id) && r.beats >= 2));
+    // Hver lesing av et kontrollsenter går gjennom verktøyporten og dermed Policy Gateway (`executive.get_control_center`): én policy-avgjørelse per kall, og kun DENNE prosessen har journalen på.
+    const decisions = (): Promise<number> => scalar("SELECT count(*) AS n FROM policy_decisions WHERE tenant_id = $1 AND tool_id = 'executive' AND action = 'get_control_center'", [OT]);
+    const readOnce = async (): Promise<void> => { await center(sinkApi, "operations"); };
+    // forutsetning: journalen virker i denne prosessen (en lesing gir en varig policy-avgjørelse innen et halvt sekund + flush)
+    await readOnce();
+    try {
+      await until("første policy-avgjørelse er skrevet til policy_decisions", async () => ((await decisions()) >= 1 ? true : undefined), 15_000, 250);
+    } catch (err) {
+      const seen = (await admin.query("SELECT tenant_id, tool_id, action, decision, capability_class, count(*)::int AS n FROM policy_decisions GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2, 3")).rows;
+      throw new Error(`${(err as Error).message}; policy_decisions=${JSON.stringify(seen)}; logg=${sinkApi.log.slice(-800)}`);
+    }
+    await sleep(1_200); // alt som lå i køen etter oppvarmingen er skrevet før utgangspunktet tas
+    const base = await decisions();
+    const locker = await admin.connect();
+    let locked = false;
+    let sentAt = 0;
+    try {
+      // Databasen holder journalen igjen: ingen skriving til `policy_decisions` får gå gjennom før låsen slippes (selve lesingene svarer likevel: journalen blokkerer aldri en avgjørelse)
+      await locker.query("BEGIN");
+      await locker.query("LOCK TABLE policy_decisions IN ACCESS EXCLUSIVE MODE");
+      locked = true;
+      for (let i = 0; i < 3; i += 1) await readOnce();
+      await until("journalens INSERT står og venter på låsen", async () => (await scalar("SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ~ '^\\s*INSERT INTO policy_decisions'")) >= 1 ? true : undefined, 15_000, 100);
+      sentAt = Date.now();
+      sinkApi.child.kill("SIGTERM");
+      // registeret er raskt ferdig («stopping») - men prosessen skal LEVE videre så lenge journalen ikke er ferdig (den gamle feilen: den raskeste draineren sendte signalet på nytt og drepte prosessen)
+      const stopping = await until("registerraden står som stopping", async () => (await registry()).find((r) => r.worker_id === mine.worker_id && r.status === "stopping"), 2_000, 100);
+      expect(stopping.role).toBe("api");
+      await sleep(600);
+      expect(sinkApi.exited, "prosessen lever mens journalkøen er holdt igjen").toBe(false);
+      expect(Date.now() - sentAt, "låsen slippes innenfor journalens egen frist (3 s)").toBeLessThan(2_400);
+      await locker.query("COMMIT");
+      locked = false;
+    } finally {
+      if (locked) await locker.query("ROLLBACK").catch(() => undefined);
+      locker.release();
+    }
+    expect(await goneWithin(sinkApi, 8_000), "prosessen avslutter etter at journalen er skrevet").toBe(true);
+    expect(sinkApi.child.signalCode).toBe("SIGTERM");
+    expect(sinkApi.log).not.toContain("policy_audit_drain_kill_failed");
+    expect(await decisions(), "alle tre avgjørelsene som ble holdt igjen av låsen er skrevet").toBeGreaterThanOrEqual(base + 3);
+    expect((await registry()).find((r) => r.worker_id === mine.worker_id)).toMatchObject({ role: "api", status: "stopping" });
+  }, 240_000);
 });
 
 describe("F7: flagg AV (ikke eksakt `on`) - ruten finnes ikke og alt annet er som før", () => {
