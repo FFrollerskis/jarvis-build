@@ -260,4 +260,10 @@ describe("E: kapittel 15 (kortlevd git-token fra worker) stemmer med koden", () 
     expect(read("modules/tasks/src/job-container-spec.mjs")).toContain("HOST_RUNNER_FORBIDDEN_ENV");
     expect(section).toContain("NOT VERIFIED");
   });
+
+  it("SECFIX11-fix2 F5: kapittel 16 punkt 9 sier ærlig hva redigeringen IKKE fanger (synlig whitespace limes ikke sammen) og at rensingen av stor agentstyrt stderr kan blokkere event-loopen", () => {
+    const point = runbook.slice(runbook.indexOf("9. **Logg og feil"), runbook.indexOf("10. **Repoet kjører agentens kode i CI"));
+    expect(point.length).toBeGreaterThan(1500);
+    for (const phrase of ["PARTIAL", "fjernes FØR whitespace-trinnet", "SYNLIG whitespace", "limes IKKE sammen", "(inkludert U+FEFF) limer sammen", "event-loop", "opptil `max_bundle_bytes`"]) expect(point, phrase).toContain(phrase);
+  });
 });
