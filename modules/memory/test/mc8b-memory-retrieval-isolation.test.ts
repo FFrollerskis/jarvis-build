@@ -272,10 +272,15 @@ describe("ØDELAGT RLS (simulert): superuser-pool omgår RLS, men validering FØ
       expect(guard.violations).toBeGreaterThan(0);
       const after = await admin.query("SELECT memory_item_id, access_count FROM memory_items WHERE tenant_id = $1 ORDER BY memory_item_id", [to]);
       expect(after.rows).toEqual(before.rows);
-      const audit = await admin.query("SELECT tenant_id, decision, reason, payload FROM audit_events WHERE type = 'retrieval_isolation_violation' AND tenant_id = $1 ORDER BY audit_id DESC", [from]);
+      const audit = await admin.query("SELECT tenant_id, person_id, decision, reason, payload FROM audit_events WHERE type = 'retrieval_isolation_violation' AND tenant_id = $1 ORDER BY audit_id DESC", [from]);
       expect(audit.rows.length).toBeGreaterThan(auditBefore.n);
-      const row = audit.rows[0] as { tenant_id: string; decision: string; reason: string; payload: Record<string, unknown> };
+      const row = audit.rows[0] as { tenant_id: string; person_id: string; decision: string; reason: string; payload: Record<string, unknown> };
       expect(row.decision).toBe("DENY");
+      // F11 (B-L6, G19): revisjonsraden bærer den FORESPURTE personen (aldri en verdi fra den fremmede raden).
+      expect(row.person_id).toBe(`person-${from}`);
+      // F11 (B-L6, G14): nyttelasten er en oppsummering; ingen rå `violations`-liste med radreferanser.
+      expect(Object.keys(row.payload)).not.toContain("violations");
+      expect(JSON.stringify(row.payload)).not.toContain(to);
       expect(row.payload["entry"]).toBe("memory:MemoryRetriever.search");
       expect(Number(row.payload["count"])).toBeGreaterThan(0);
       const everything = JSON.stringify(audit.rows) + errors.mock.calls.map((c) => String(c[0])).join("\n");
@@ -284,6 +289,23 @@ describe("ØDELAGT RLS (simulert): superuser-pool omgår RLS, men validering FØ
       expect(everything).toContain("retrieval_isolation_violation");
     } finally {
       errors.mockRestore();
+      await pool.end();
+    }
+  });
+
+  it("F11: fremmede rader (høyere rangert) fortrenger ikke egne rader innenfor `limit`: fjernes FØR avgrensningen, ikke i sluttkontrollen", async () => {
+    const { retr, guard, pool } = await bypassRetriever();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      // A har tre personlige treff; B har seks med høyere treffvekt. Med limit = 3 må ALLE tre egne rader komme tilbake.
+      const results = await retr.search(identity(A, "personal"), { spaces: ["personal"], query: MARK, limit: 3 });
+      await guard.drain();
+      expect(guard.violations).toBeGreaterThan(0); // de fremmede radene var faktisk i kandidatsettet
+      const own = results.filter((r) => owned[A]?.has(r.memory_item_id));
+      expect(own.length).toBe(results.length);
+      expect(results.length).toBe(3);
+    } finally {
+      vi.restoreAllMocks();
       await pool.end();
     }
   });

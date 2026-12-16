@@ -208,3 +208,48 @@ describe("RetrievalGuard: rapportering som fail-closed og best-effort", () => {
     expect(String(errors.mock.calls[0]?.[0])).toContain("retrieval_isolation_violation");
   });
 });
+
+describe("revisjonssinken (F11: enhetsnivå, uten database)", () => {
+  /** Falsk pool som fanger SQL og parametere; ingen database. */
+  function fakePool(): { pool: never; inserts: unknown[][] } {
+    const inserts: unknown[][] = [];
+    const client = {
+      query: async (sql: string, params?: unknown[]): Promise<{ rows: never[] }> => {
+        if (/INSERT INTO audit_events/.test(sql)) inserts.push(params ?? []);
+        return { rows: [] };
+      },
+      release: (): void => undefined
+    };
+    return { pool: { connect: async () => client } as never, inserts };
+  }
+  // Parameterrekkefølgen i writeAudit: 1 tenant, 2 person, 5 type, 6 decision, 7 reason, 11 payload (JSON).
+  const P = { tenant: 0, person: 1, type: 4, decision: 5, reason: 6, payload: 10 };
+
+  it("g11/G14/G19: raden er DENY, bærer den FORESPURTE personen og en oppsummering uten rå violations-liste", async () => {
+    const { pool, inserts } = fakePool();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const guard = RetrievalGuard.forPool(pool);
+    expect(guard.admit([row(B), row(A)], scope({ actorPersonId: "person-asker", taskId: "t-1" }))).toEqual([row(A)]);
+    await guard.drain();
+    expect(inserts.length).toBe(1);
+    const p = inserts[0] as unknown[];
+    expect(p[P.tenant]).toBe(A);
+    expect(p[P.person]).toBe("person-asker");
+    expect(p[P.type]).toBe("retrieval_isolation_violation");
+    expect(p[P.decision]).toBe("DENY");
+    expect(p[P.reason]).toBe("rows_dropped_before_return");
+    const payload = JSON.parse(String(p[P.payload])) as Record<string, unknown>;
+    expect(payload["entry"]).toBe("test:Entry.read");
+    expect(Object.keys(payload)).not.toContain("violations");
+    expect(JSON.stringify(payload)).not.toContain(B);
+  });
+
+  it("uten oppgitt person skrives raden som `system`", async () => {
+    const { pool, inserts } = fakePool();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const guard = RetrievalGuard.forPool(pool);
+    guard.admit([row(B)], scope());
+    await guard.drain();
+    expect((inserts[0] as unknown[])[P.person]).toBe("system");
+  });
+});
