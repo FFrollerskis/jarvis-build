@@ -69,7 +69,7 @@ Ingen hemmeligheter. G1 til G3 er PÅ som standard (de er sikkerhetsherding; «A
 ## 5. NAS-verifisering (NOT VERIFIED; eierens trinn)
 1. Oppdater og start `voice`-tjenesten på nytt. Åpne talesiden på den adressen du vanligvis bruker.
 2. Kobler talesiden til som før? Hvis du bruker et navn og får tilkoblingsfeil: sett `JARVIS_VOICE_ALLOWED_ORIGINS` til sidens opprinnelse og start `voice` på nytt. Bekreft deretter at det virker.
-3. Prøv en fremmed opprinnelse fra en terminal: `curl -i -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGVzdC1ub25jZS0xMjM0NQ==" -H "Origin: https://fremmed.example" http://127.0.0.1:3020/` skal gi `403 Forbidden`.
+3. Prøv en fremmed opprinnelse fra en terminal: `curl -i -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: $(openssl rand -base64 16)" -H "Origin: https://fremmed.example" http://127.0.0.1:3020/` skal gi `403 Forbidden`.
 4. Ekko: be Jarvis lese opp noe langt (f.eks. dagens kalender) med høyttaler og mikrofon nær hverandre, uten ekkodemping. Verifiser i loggen at `voice_turn_dropped_echo` forekommer ved ekko og at det ikke blir en ny tur. Si deretter noe annet midt i opplesningen: opplesningen skal avbrytes og din tale bli en tur (barge-in).
 5. Browser Gateway: `docker compose ps` skal vise `healthy`; gjentatte `GET /health` innen 5 s skal ikke gi flere nettleserkontekster (se loggen).
 6. Per-peer: bak Docker-bridge og Tailscale Serve, mål hva `peerKey` faktisk blir (alle ser like ut?) og avgjør om `JARVIS_VOICE_TRUSTED_PROXIES` skal settes til proxyens adresse.

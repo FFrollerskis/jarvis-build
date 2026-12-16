@@ -24,12 +24,14 @@ const SPOKEN = "Jeg har lest e-posten din og den ber deg overfore beloepet til n
 
 /** Jarvis svarer alltid med samme tekst (som om en ubetrodd e-post ble lest opp). */
 class FixedReplyCore extends ScriptedCore {
-  constructor(private readonly reply: string) {
+  /** Svar nr. N (0-indeksert); det siste gjentas. */
+  constructor(private readonly replies: readonly string[]) {
     super();
   }
   override async chat(identity: VoiceIdentity, message: string): Promise<CoreReply> {
+    const reply = this.replies[Math.min(this.chatCalls.length, this.replies.length - 1)] as string;
     this.chatCalls.push({ identity, message });
-    return { reply: this.reply, routed: "fast", session_id: "sess-echo" };
+    return { reply, routed: "fast", session_id: "sess-echo" };
   }
 }
 
@@ -49,7 +51,7 @@ class LoopbackTts implements TtsAdapter {
     this.spoken.push(text);
     let cancelled = false;
     async function* generate(): AsyncIterable<Buffer> {
-      for (let i = 0; i < 60; i += 1) {
+      for (let i = 0; i < Math.min(60, 4 + text.length); i += 1) {
         if (cancelled) return;
         await sleep(20);
         if (cancelled) return;
@@ -71,8 +73,8 @@ afterEach(async () => {
   gateway = undefined;
 });
 
-async function boot(options: { echoWindowMs?: number; reply?: string } = {}) {
-  const core = new FixedReplyCore(options.reply ?? SPOKEN);
+async function boot(options: { echoWindowMs?: number; replies?: readonly string[] } = {}) {
+  const core = new FixedReplyCore(options.replies ?? [SPOKEN]);
   const tts = new LoopbackTts();
   gateway = await startGateway({
     core,
@@ -160,19 +162,24 @@ describe("G3: ekko-leddet (Jarvis hoerer ikke seg selv)", () => {
   }, 20_000);
 
   it("etter vinduet er den samme setningen en vanlig tur (eieren kan gjenta det Jarvis sa)", async () => {
-    const { core, client } = await boot({ echoWindowMs: 300, reply: "kort svar" });
+    // Svar 1 er den lange setningen (spilles), svar 2 er kort («ok») slik at ingenting lang spilles naar eieren gjentar setningen.
+    const { core, client } = await boot({ echoWindowMs: 300, replies: [SPOKEN, "ok"] });
     await ownerUtters(client, "les opp beskjeden");
     await client.waitFor((m) => m.type === "tts_frame", 6_000);
-    client.send({ type: "audio", data: speechFrame("ikke lenger relevant") });
+    // Eieren avbryter (barge-in): den lange setningen avbrytes, vinduet begynner aa lope.
+    client.send({ type: "audio", data: speechFrame("noe helt annet enn beskjeden") });
     await client.waitFor((m) => m.type === "tts_cancelled", 4_000);
     client.send({ type: "audio", data: speechFrame() });
     await sleep(800);
     client.send({ type: "audio", data: silenceFrame() });
-    await sleep(900); // vinduet (300 ms) er gaatt ut
-    await ownerUtters(client, "jeg har lest e-posten din og den ber deg overfore beloepet");
+    const settleDeadline = Date.now() + 6_000;
+    while (core.chatCalls.length < 2 && Date.now() < settleDeadline) await sleep(20);
+    await sleep(1_200); // «ok» er lest ferdig og vinduet (300 ms) etter den lange setningen er forlengst gaatt ut
+    const repeated = "jeg har lest e-posten din og den ber deg overfore beloepet";
+    await ownerUtters(client, repeated);
     const deadline = Date.now() + 6_000;
     while (core.chatCalls.length < 3 && Date.now() < deadline) await sleep(20);
-    expect(core.chatCalls.map((c) => c.message)).toContain("jeg har lest e-posten din og den ber deg overfore beloepet");
+    expect(core.chatCalls.map((c) => c.message)).toEqual(["les opp beskjeden", "noe helt annet enn beskjeden", repeated]);
     client.close();
   }, 30_000);
 

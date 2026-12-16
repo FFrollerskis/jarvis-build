@@ -56,7 +56,7 @@ interface ContextSlot {
   expired: boolean;
 }
 
-/** Race mot en frist. Et senere avslag fra `work` svelges (ingen uhåndtert rejection); tidtakeren ryddes alltid. */
+/** Race mot en frist. `Promise.race` abonnerer på `work`, så et senere avslag er allerede håndtert (ingen uhåndtert rejection); tidtakeren ryddes alltid. */
 async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -69,7 +69,6 @@ async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
     ]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
-    work.catch(() => undefined);
   }
 }
 
