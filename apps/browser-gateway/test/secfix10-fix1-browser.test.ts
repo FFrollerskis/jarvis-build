@@ -14,7 +14,7 @@ interface FakeCtx {
   url: string;
 }
 
-function fakeFactory(options: { closeThrowsSync?: boolean; hangBlank?: boolean } = {}) {
+function fakeFactory(options: { closeThrowsSync?: boolean; hangBlank?: boolean; slowBlank?: boolean } = {}) {
   const browsers: Array<{ closeCalls: number; contexts: FakeCtx[] }> = [];
   const launch = async () => {
     const state = { closeCalls: 0, contexts: [] as FakeCtx[] };
@@ -31,6 +31,7 @@ function fakeFactory(options: { closeThrowsSync?: boolean; hangBlank?: boolean }
             return {
               async goto(url: string) {
                 ctx.url = url;
+                if (options.slowBlank === true && url === "about:blank") await sleep(250);
                 return { headers: () => ({}) };
               },
               url: () => ctx.url,
@@ -154,6 +155,18 @@ describe("F4.2: resirkulering etter utloept lukkefrist", () => {
     expect(factory.browsers[0]?.closeCalls).toBe(1);
     await expect(engine.navigate("https://example.com/")).resolves.toEqual({ url: "https://example.com/", title: "t" });
     expect(factory.browsers).toHaveLength(2);
+  });
+
+  it("en helsesjekk som er i gang drepes heller ikke av resirkulering: lukkingen venter til den er ferdig", async () => {
+    const factory = fakeFactory({ slowBlank: true });
+    const engine = engineFor(factory);
+    const health = engine.healthCheck();
+    await sleep(50);
+    await engine.navigate("https://hangclose.example.com/");
+    expect(factory.browsers[0]?.closeCalls).toBe(0);
+    await expect(health).resolves.toBe(true);
+    await sleep(20);
+    expect(factory.browsers[0]?.closeCalls).toBe(1);
   });
 
   it("close() paa motoren lukker den gjeldende nettleseren og glemmer den", async () => {

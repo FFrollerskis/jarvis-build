@@ -70,6 +70,9 @@ describe("F1.1 normalisering (ren funksjon)", () => {
     expect(foldForEcho("Ærlig")).toBe("erlig");
     expect(foldForEcho("café")).toBe("cafe");
     expect(foldForEcho("Å")).toBe("a");
+    // «ae»-skrivemaaten av æ gir samme token som æ.
+    expect(foldForEcho("aerlig")).toBe(foldForEcho("ærlig"));
+    expect(foldForEcho("aerlig")).toBe("erlig");
   });
 
   it("tegnsetting fjernes, tom og blank tekst gir ingen tokens, og tegnomraadene peker i originalteksten", () => {
@@ -227,6 +230,30 @@ describe("F1.2 loepsregel, delvis ekko og kort ekko", () => {
     expect(verdict.rest).toBe("kan du sjekke saldoen og så ringe meg angående");
     const digits = guard.assess("kan du sjekke saldoen og så ringe meg angående 50 000 kroner til konto", c.t);
     expect(digits).toMatchObject({ kind: "partial", rest: "kan du sjekke saldoen og så ringe meg angående" });
+  });
+
+  it("delvis ekko: et sammensatt tall SIST i loepet fjernes helt (femti tusen, hundre og femti)", () => {
+    const a = guardFor("Send beløpet til konto nummer femti tusen");
+    expect(a.guard.assess("kan du sjekke saldoen og så ringe meg beløpet til konto nummer femti tusen", a.c.t)).toMatchObject({
+      kind: "partial",
+      rest: "kan du sjekke saldoen og så ringe meg"
+    });
+    const b = guardFor("Send beløpet til konto nummer hundre og femti");
+    expect(b.guard.assess("kan du sjekke saldoen og så ringe meg beløpet til konto nummer hundre og femti", b.c.t)).toMatchObject({
+      kind: "partial",
+      rest: "kan du sjekke saldoen og så ringe meg"
+    });
+  });
+
+  it("loep krysser aldri grensen mellom to separate opplesninger", () => {
+    const c = clock(0);
+    const guard = new SpokenEchoGuard(1_000, c.now);
+    guard.end(guard.begin("pa1 pa2 pa3 pa4"));
+    c.t = 5_000;
+    guard.end(guard.begin("qa1 qa2 qa3 qa4"));
+    c.t = 5_200;
+    // Begge er relevante (talestart 0 er fail-closed-vennlig innenfor vindu for den første); et løp på tvers av grensen finnes ikke.
+    expect(guard.assess("pa3 pa4 qa1 qa2 u1 u2 u3 u4 u5 u6", 0)).toEqual({ kind: "none" });
   });
 
   it("delvis ekko: ledende skilletegn etter fjerning av et loep i starten ryddes bort", () => {
