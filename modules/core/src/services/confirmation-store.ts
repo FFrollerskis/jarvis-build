@@ -4,7 +4,7 @@ import { canonicalStringify, type ApprovalPromptDenialCode, type IdentityContext
 import { withTenantTransaction } from "../db/pool.ts";
 import { scanForSecrets } from "./secret-scan.ts";
 import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
-import { describeBoundCall, orderedParameterKeys } from "./bound-call-detail.ts";
+import { describeBoundCall, orderedParameterKeys, turnIsClean } from "./bound-call-detail.ts";
 import { writeAudit } from "./audit-writer.ts";
 import type { PromptGuardPort } from "./approval-prompt-ledger.ts";
 
@@ -64,7 +64,12 @@ export function bindingHash(fingerprint: string, expiresAtIso: string, nonce: st
  */
 export const CARD_PREVIEW_MAX_CHARS = 1000;
 
-export function summarizeCall(call: CanonicalCall, taintReasons: string[], display?: string): JsonValue {
+export interface SummarizeOptions {
+  /** F9: tillat sammendragslinje for registrerte masseinnholdsfelt. Gjelder bare når grunnene ikke inneholder ubetrodd innhold (dobbeltsjekket her, ikke bare hos kalleren). Standard AV. */
+  allowBulkDigest?: boolean;
+}
+
+export function summarizeCall(call: CanonicalCall, taintReasons: string[], display?: string, options: SummarizeOptions = {}): JsonValue {
   // Forhåndsvisning for eieren: hemmeligheter fjernet. Selve godkjenningen er hashen, ikke denne teksten.
   // WP-SECFIX1 (F1-1, L2): nøklene står i den FASTE rekkefølgen kortet ellers bruker (mottaker, mål, beløp, så resten alfabetisk), aldri modellens innsettingsrekkefølge, så et langt felt aldri skjuler et effektbærende felt bak seg.
   // Blir forhåndsvisningen kuttet, SIER sammendraget det (`parameters_preview_truncated`, `omitted_keys`, `parameters_chars`), og `detail` bærer hele den bundne teksten (fra `describeBoundCall`) når den kan vises i sin helhet.
@@ -79,7 +84,7 @@ export function summarizeCall(call: CanonicalCall, taintReasons: string[], displ
       if (used > CARD_PREVIEW_MAX_CHARS) omittedKeys.push(entry.key);
     }
   }
-  const bound = describeBoundCall(call.parameters);
+  const bound = describeBoundCall(call.parameters, { allowBulkDigest: options.allowBulkDigest === true && turnIsClean(taintReasons), tool_id: call.tool_id, action: call.action });
   return {
     tool: `${call.tool_id}.${call.action}`,
     recipient: pick(call.parameters, CARD_RECIPIENT_KEYS),
@@ -161,7 +166,7 @@ export class ConfirmationStore {
    * Kalles av executoren FØR en tainted handling. Ingen godkjent bekreftelse -> opprett/gjenbruk en PENDING og avvis. En godkjent og
    * IKKE utløpt bekreftelse som matcher full binding forbrukes atomisk (engangs) og slipper handlingen gjennom.
    */
-  async checkAndConsume(call: CanonicalCall, who: ConfirmationSubject, taintReasons: string[]): Promise<ConfirmationCheck> {
+  async checkAndConsume(call: CanonicalCall, who: ConfirmationSubject, taintReasons: string[], options: SummarizeOptions = {}): Promise<ConfirmationCheck> {
     const fingerprint = callFingerprint(call, who);
     const now = this.now();
     return withTenantTransaction(this.pool, who.tenant_id, async (client) => {
@@ -214,7 +219,7 @@ export class ConfirmationStore {
       const expires = new Date(now.getTime() + CONFIRMATION_TTL_MS);
       // D-382: selve kallet (scope-bundne parametre fra trusted lag) lagres slik at eierens godkjenning kan UTFØRE det i
       // deterministisk kode (`approveAndTake`). Bindingen over kanonisk kall + utløp + nonce verifiseres på nytt før utførelse.
-      const summary = guard === undefined ? summarizeCall(call, taintReasons) : { ...(summarizeCall(call, taintReasons) as Record<string, JsonValue>), approval: { ...guard.viewOf(call, who) } };
+      const summary = guard === undefined ? summarizeCall(call, taintReasons, undefined, options) : { ...(summarizeCall(call, taintReasons, undefined, options) as Record<string, JsonValue>), approval: { ...guard.viewOf(call, who) } };
       await client.query(
         `INSERT INTO action_confirmations
            (confirmation_id, tenant_id, person_id, device_id, session_id, tool_id, action, call_fingerprint, binding_hash, nonce, summary, taint_reasons, expires_at, parameters)

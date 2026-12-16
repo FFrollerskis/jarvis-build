@@ -3,7 +3,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import { isUnknownOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
 import { ownerStatesMemory } from "./owner-stated-memory.ts";
 import type { JobContract, JsonValue } from "@jarvis/contracts";
-import { describeBoundCall } from "@jarvis/core";
+import { bulkContentKeys, describeBoundCall, turnIsClean } from "@jarvis/core";
 import { SURFACE_TOOL_GRANTS, requiresConfirmationWhenTainted, scopeFieldsOf, type ToolManifest } from "./tool-manifest.ts";
 import type { TurnContext } from "./turn-context.ts";
 import { CHAT_ACT_TIER_KEYS } from "./chat-act-tier.ts";
@@ -388,7 +388,9 @@ export interface ConfirmationGate {
   checkAndConsume(
     call: { tool_id: string; action: string; parameters: Record<string, JsonValue> },
     who: { tenant_id: string; person_id: string; device_id?: string | null; session_id?: string | null },
-    taintReasons: string[]
+    taintReasons: string[],
+    /** F9: la kortet vise masseinnhold som sammendragslinje. Settes bare av agentveien i en REN tur. */
+    options?: { allowBulkDigest?: boolean }
   ): Promise<{ ok: true; confirmation_id: string } | { ok: false; reason: string; confirmation_id?: string }>;
 }
 
@@ -545,10 +547,17 @@ export class MeshToolExecutor {
         const reasons = [...(turn?.taint?.reasons ?? []), ...(isAct ? ["owner_action_tier"] : []), ...(turn?.restricted === true ? [RESTRICTED_TURN_REASON] : [])];
         // WP-SECFIX1 (F1-1, L1/L2): det eieren godkjenner bygges HER, av trusted kode, fra de BUNDNE parameterne (samme `describeBoundCall` som rådets forslagsvei og det lagrede kortet). Kan settet ikke vises i sin helhet (for stort) eller inneholder
         // det usynlige tegn, avvises kallet med en egen kode FØR en bekreftelse opprettes - aldri en kuttet eller «renset» visning. Sjekken står foran porten, så et avvist sett heller ikke kan forbruke en eksisterende bekreftelse.
-        const bound = describeBoundCall(parameters as Record<string, JsonValue>);
-        if (!bound.ok) return this.failure(call, bound.reason === "hidden_characters" ? "CONFIRMATION_HIDDEN_CHARACTERS" : bound.reason === "too_complex_for_card" ? "CONFIRMATION_TOO_COMPLEX_FOR_CARD" : "CONFIRMATION_TOO_LARGE_FOR_CARD", at, failCtx);
+        // WP-SECFIX1 (F9): masseinnhold (filinnhold, regnearkverdier) kan vises som sammendragslinje KUN i en REN tur. I en tur med ubetrodd innhold er det strenge kortet det eneste som finnes.
+        const cleanTurn = turn?.taint?.tainted !== true && turnIsClean(reasons);
+        const bound = describeBoundCall(parameters as Record<string, JsonValue>, { allowBulkDigest: cleanTurn, tool_id: mapped.tool_id, action: mapped.action });
+        if (!bound.ok) {
+          if (bound.reason === "hidden_characters") return this.failure(call, "CONFIRMATION_HIDDEN_CHARACTERS", at, failCtx);
+          if (bound.reason === "too_complex_for_card") return this.failure(call, "CONFIRMATION_TOO_COMPLEX_FOR_CARD", at, failCtx);
+          const blockedByTaint = !cleanTurn && bulkContentKeys(mapped.tool_id, mapped.action).some((k) => k in (parameters as Record<string, unknown>));
+          return this.failure(call, "CONFIRMATION_TOO_LARGE_FOR_CARD", at, blockedByTaint ? { ...failCtx, bulk_blocked_by_taint: true } : failCtx);
+        }
         const check = gate
-          ? await gate.checkAndConsume({ tool_id: mapped.tool_id, action: mapped.action, parameters: parameters as Record<string, JsonValue> }, identity, reasons)
+          ? await gate.checkAndConsume({ tool_id: mapped.tool_id, action: mapped.action, parameters: parameters as Record<string, JsonValue> }, identity, reasons, { allowBulkDigest: cleanTurn })
           : ({ ok: false, reason: "confirmation_unavailable" } as { ok: false; reason: string; confirmation_id?: string });
         if (!check.ok) {
           // WP-MC4b (anti-MFA-fatigue, kun med flagget `JARVIS_MC_COMPANY_LOCK=enforce`): prompt-vakten nektet et NYTT prompt, så INGEN bekreftelse er opprettet. Meldingen sier det som det er (ikke «lagt til bekreftelse»), og modellen skal ikke prøve igjen nå.

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { domainToASCII } from "node:url";
 import type { JsonValue } from "@jarvis/contracts";
 import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
@@ -20,7 +21,7 @@ export const BOUND_DETAIL_FOLD_CHARS = 200;
 export type BoundDetailDenial = "too_large_for_card" | "hidden_characters" | "too_complex_for_card";
 
 export type BoundDetailResult =
-  | { ok: true; detail: string; chars: number }
+  | { ok: true; detail: string; chars: number; /** Nøklene som vises som sammendragslinje (F9); utelatt for et fullt kort. */ bulk_digest_keys?: string[] }
   | { ok: false; reason: BoundDetailDenial };
 
 type Group = 0 | 1 | 2 | 3;
@@ -109,8 +110,70 @@ function unusualCharacterNote(value: JsonValue | undefined): string {
   return note;
 }
 
-/** Se filhodet. Ren funksjon uten I/O. */
-export function describeBoundCall(parameters: Record<string, JsonValue>): BoundDetailResult {
+/**
+ * WP-SECFIX1 fiksrunde 1 (F9): MASSEINNHOLD. Et lite, eksplisitt register over (verktøy, felt) der selve poenget er å flytte en stor mengde innhold (filinnhold, regnearkverdier), ikke å si noe til en mottaker. Et slikt felt over
+ * normalgrensen vises som ÉN linje med lengde, sha256 av de bundne bytene og de første 500 tegnene, og kortet sier uttrykkelig at resten ikke vises. KUN når turen er ren (ingen ubetrodd innhold) og kalleren slår det på
+ * (`allowBulkDigest`, standard AV): rådets forslagsvei og `requestPending` forblir strenge. Meldings- og tekstfelt (body, text, message, subject, html, comment, description, title) og alle mottaker-, mål- og beløpsnøkler kan ALDRI stå
+ * her (håndheves ved innlasting og av en test): en lang melding avvises alltid.
+ */
+export const BULK_CONTENT_FIELDS: ReadonlyArray<{ readonly tool_id: string; readonly action: string; readonly key: string }> = [
+  { tool_id: "drive", action: "create_file", key: "content" },
+  { tool_id: "drive", action: "update_content", key: "content" },
+  { tool_id: "dropbox", action: "upload_file", key: "content" },
+  { tool_id: "google_sheets", action: "update_range", key: "values" }
+];
+export const BULK_FORBIDDEN_KEYS: readonly string[] = ["body", "text", "message", "subject", "html", "comment", "description", "title", ...CARD_RECIPIENT_KEYS, ...CARD_TARGET_KEYS, ...CARD_AMOUNT_KEYS];
+for (const field of BULK_CONTENT_FIELDS) {
+  if (BULK_FORBIDDEN_KEYS.includes(field.key)) throw new Error(`bulk_register_forbidden_key:${field.tool_id}.${field.action}.${field.key}`);
+}
+/** Et registrert felt under dette (i tegn) vises som vanlig tekst; over det kan det bli en sammendragslinje. */
+export const BULK_DIGEST_MIN_CHARS = 1000;
+export const BULK_DIGEST_PREVIEW_CHARS = 500;
+
+export interface DescribeBoundCallOptions {
+  /** Tillat sammendragslinje for registrerte masseinnholdsfelt (krever `tool_id` og `action`). Standard AV. Skal bare slås på for agentveien i en REN tur. */
+  allowBulkDigest?: boolean;
+  tool_id?: string;
+  action?: string;
+}
+
+/** Nøklene som er registrert som masseinnhold for dette verktøyet. */
+export function bulkContentKeys(toolId: string, action: string): string[] {
+  return BULK_CONTENT_FIELDS.filter((f) => f.tool_id === toolId && f.action === action).map((f) => f.key);
+}
+
+/** Sant når grunnene ikke inneholder ubetrodd innhold (`untrusted_output:...`, `untrusted_input:...`): bare da kan et masseinnholdsfelt få en sammendragslinje. */
+export function turnIsClean(reasons: ReadonlyArray<string>): boolean {
+  return !reasons.some((r) => r.startsWith("untrusted_"));
+}
+
+function bulkText(value: JsonValue | undefined): string {
+  return typeof value === "string" ? value : JSON.stringify(value ?? null);
+}
+
+function codePointCount(text: string): number {
+  let n = 0;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    // ett kodepunkt per høyt surrogat sammen med det lave som følger
+    if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length && text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff) i += 1;
+    n += 1;
+  }
+  return n;
+}
+
+function digestLine(key: string, value: JsonValue | undefined): { line: string; preview: string } {
+  const text = bulkText(value);
+  const bytes = createHash("sha256").update(text, "utf8").digest("hex");
+  const preview = Array.from(text.slice(0, BULK_DIGEST_PREVIEW_CHARS * 2)).slice(0, BULK_DIGEST_PREVIEW_CHARS).join("");
+  const shown = sanitizeParameterValue(preview, BULK_DIGEST_PREVIEW_CHARS);
+  return {
+    line: `Innhold (${sanitizeParameterValue(key, 80)}): ${codePointCount(text)} tegn, sha256 ${bytes}. Første ${BULK_DIGEST_PREVIEW_CHARS} tegn: «${shown}». RESTEN VISES IKKE PÅ KORTET.`,
+    preview
+  };
+}
+
+function normalDetail(parameters: Record<string, JsonValue>): BoundDetailResult {
   let serialized: string;
   try {
     serialized = JSON.stringify(parameters);
@@ -131,4 +194,39 @@ export function describeBoundCall(parameters: Record<string, JsonValue>): BoundD
   const detail = lines.length > 0 ? lines.join("\n") : "(ingen parametere)";
   if (detail.length > BOUND_DETAIL_MAX_CHARS) return { ok: false, reason: "too_large_for_card" };
   return { ok: true, detail, chars: detail.length };
+}
+
+/**
+ * Se filhodet. Ren funksjon uten I/O. Uten `allowBulkDigest` (standard) er resultatet NØYAKTIG det strenge kortet. Med den, og bare når det strenge kortet ikke lar seg vise og verktøyet har registrerte masseinnholdsfelt over
+ * `BULK_DIGEST_MIN_CHARS`, erstattes disse feltene av sammendragslinjer; alle andre felt går gjennom de samme strenge kontrollene som før, og forhåndsvisningen av masseinnholdet kontrolleres for usynlige tegn.
+ */
+export function describeBoundCall(parameters: Record<string, JsonValue>, options: DescribeBoundCallOptions = {}): BoundDetailResult {
+  const strict = normalDetail(parameters);
+  if (strict.ok || options.allowBulkDigest !== true || options.tool_id === undefined || options.action === undefined) return strict;
+  const registered = bulkContentKeys(options.tool_id, options.action).filter((key) => key in parameters && codePointCount(bulkText(parameters[key])) > BULK_DIGEST_MIN_CHARS);
+  if (registered.length === 0) return strict;
+  const rest: Record<string, JsonValue> = {};
+  for (const key of Object.keys(parameters)) if (!registered.includes(key)) rest[key] = parameters[key]!;
+  const restResult = normalDetail(rest);
+  if (!restResult.ok) return restResult;
+  const digests = new Map<string, { line: string; preview: string }>();
+  for (const key of registered) {
+    const built = digestLine(key, parameters[key]);
+    const problem = findCardCharacterProblem({ [key]: built.preview });
+    if (problem !== null) return { ok: false, reason: problem };
+    digests.set(key, built);
+  }
+  const lines: string[] = [];
+  for (const key of orderedParameterKeys(parameters)) {
+    const built = digests.get(key);
+    if (built !== undefined) { lines.push(built.line); continue; }
+    const shownKey = sanitizeParameterValue(key, 80);
+    const group = groupOf(key);
+    const label = GROUP_LABEL[group];
+    const note = group === 3 ? "" : unusualCharacterNote(parameters[key]);
+    lines.push(`${label !== "" ? `${label} (${shownKey})` : shownKey}: ${valueText(parameters[key])}${note}`);
+  }
+  const detail = lines.join("\n");
+  if (detail.length > BOUND_DETAIL_MAX_CHARS) return { ok: false, reason: "too_large_for_card" };
+  return { ok: true, detail, chars: detail.length, bulk_digest_keys: registered };
 }

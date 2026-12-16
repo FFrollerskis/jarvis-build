@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -227,5 +228,70 @@ describe("ende-til-ende: ubetrodd emne -> støtte-lesing -> forsøk på utsendel
     expect(card.detail).toBe("Mottaker (channel): #ops\nmessage: Møtet flyttet til 14");
     expect(card.taint_note).toBeUndefined();
     expect(executed.filter((e) => e.tool_id === "tasks" && e.action === "delegate_background_task")).toHaveLength(1);
+  }, 60_000);
+});
+
+describe("ende-til-ende (fiksrunde 1, F1): kundeoversikten er ubetrodd, så lesingen taintet turen og kortet sier hvorfor", () => {
+  it("business.get_customer_overview -> slack til en fremmed kanal: kort med taint-merknad som navngir lesingen", async () => {
+    executed.length = 0;
+    const overview = nameOf("business", "get_customer_overview");
+    const slack = nameOf("slack", "notify")!;
+    expect(overview).toBeTruthy();
+    expect(trustOf.get("business.get_customer_overview")).toBe("untrusted");
+    const { reply, seen } = await runTurn([
+      { name: overview!, args: { company_id: "comp-1" } },
+      { name: slack, args: { channel: "#fremmed", message: "Kundehistorikk: se vedlegg" } }
+    ]);
+    expect(seen[0]).toMatchObject({ name: overview, success: true, trust: "untrusted" });
+    expect(seen[1]).toMatchObject({ name: slack, success: false, error_category: "CONFIRMATION_REQUIRED" });
+    const card = (reply.confirmations ?? []).find((c) => c.tool.includes("slack"))!;
+    expect(card.taint_note).toBe("Bygger på ubetrodd innhold fra business.get_customer_overview");
+    expect(card.untrusted_sources).toEqual(["business.get_customer_overview"]);
+    expect(card.detail).toContain("Mottaker (channel): #fremmed");
+    expect(executed.filter((e) => e.tool_id === "slack")).toEqual([]);
+  }, 60_000);
+});
+
+describe("ende-til-ende (fiksrunde 1, F9): masseinnhold vises som sammendragslinje i en ren tur og avvises i en tur med ubetrodd innhold", () => {
+  const bigContent = `Rapport for uke 12\n${"linje med tall 1234567\n".repeat(4000)}`;
+  const shaOf = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+
+  it("REN tur: dropbox.upload_file med stort innhold gir et kort med sammendragslinjen; lagret kort og godkjenning bærer NØYAKTIG de bundne bytene", async () => {
+    executed.length = 0;
+    const upload = nameOf("dropbox", "upload_file");
+    expect(upload).toBeTruthy();
+    const { reply, seen } = await runTurn([{ name: upload!, args: { path: "/rapporter/uke12.txt", content: bigContent } }]);
+    expect(seen[0]).toMatchObject({ name: upload, success: false, error_category: "CONFIRMATION_REQUIRED" });
+    const card = (reply.confirmations ?? [])[0]!;
+    expect(card.detail).toContain(`sha256 ${shaOf(bigContent)}`);
+    expect(card.detail).toContain("RESTEN VISES IKKE PÅ KORTET");
+    expect(card.taint_note).toBeUndefined();
+    const listed = await (await post({ grant_token: "good-grant", action: "list", parameters: {} })).json() as { data: Array<{ confirmation_id: string; summary: { detail: string | null; detail_denial?: string } }> };
+    const stored = listed.data.find((p) => p.confirmation_id === card.confirmation_id)!;
+    expect(stored.summary.detail).toContain(`sha256 ${shaOf(bigContent)}`);
+    expect(stored.summary.detail_denial).toBeUndefined();
+    expect(executed.filter((e) => e.tool_id === "dropbox")).toEqual([]);
+    const approved = await post({ grant_token: "good-grant", action: "decide", parameters: { confirmation_id: card.confirmation_id, decision: "approve" } });
+    expect(approved.status).toBe(200);
+    const runs = executed.filter((e) => e.tool_id === "dropbox" && e.action === "upload_file");
+    expect(runs).toHaveLength(1);
+    expect(shaOf(String(runs[0]!.parameters["content"]))).toBe(shaOf(bigContent));
+  }, 60_000);
+
+  it("TAINTET tur: samme kall etter en lesing av kundeoversikten avvises med CONFIRMATION_TOO_LARGE_FOR_CARD og en tekst om hvorfor; ingen bekreftelse opprettes", async () => {
+    executed.length = 0;
+    const before = Number((await admin.query("SELECT count(*)::int AS n FROM action_confirmations WHERE tenant_id = $1 AND tool_id = 'dropbox'", [TENANT])).rows[0].n);
+    const overview = nameOf("business", "get_customer_overview")!;
+    const upload = nameOf("dropbox", "upload_file")!;
+    const { reply, seen } = await runTurn([
+      { name: overview, args: { company_id: "comp-1" } },
+      { name: upload, args: { path: "/rapporter/uke12-b.txt", content: bigContent } }
+    ]);
+    expect(seen[1]).toMatchObject({ name: upload, success: false, error_category: "CONFIRMATION_TOO_LARGE_FOR_CARD" });
+    expect(JSON.stringify(seen[1]!.output)).toMatch(/ubetrodd innhold/i);
+    expect(reply.confirmations ?? []).toEqual([]);
+    const after = Number((await admin.query("SELECT count(*)::int AS n FROM action_confirmations WHERE tenant_id = $1 AND tool_id = 'dropbox'", [TENANT])).rows[0].n);
+    expect(after).toBe(before);
+    expect(executed.filter((e) => e.tool_id === "dropbox")).toEqual([]);
   }, 60_000);
 });
