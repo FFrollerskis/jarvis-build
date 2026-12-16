@@ -25,6 +25,8 @@
       "packages/contracts/src/company-lock.ts",
       "packages/contracts/src/connections.ts",
       "packages/contracts/src/device-kind.ts",
+      "packages/contracts/src/device-proof-message.js",
+      "packages/contracts/src/device-proof.ts",
       "packages/contracts/src/device-trust.ts",
       "packages/contracts/src/env.ts",
       "packages/contracts/src/git-credential.ts",
@@ -50,8 +52,8 @@
       "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:a17716e3a6d08eb3ad693e30917457f30649657eb110f854777a5c17faacdc15",
-    "changed_at": "2026-12-16T09:51:01.817Z"
+    "fingerprint": "sha256:0082ff7a858d07919ed42087ddc7a3138573da04088bc1eba8ccbd061498e114",
+    "changed_at": "2026-12-16T22:30:31.061Z"
   },
   "code_paths": [
     "packages/contracts"
