@@ -1607,6 +1607,12 @@ describe("drive.trash / drive.untrash: kapabiliteter og explicitlyTrashed (fiksr
     const own = await exec("drive.trash", P, { get_metadata: [FILE({ explicitlyTrashed: false }), FILE({ trashed: true, explicitlyTrashed: true })] }, M);
     expect(own.audit["before"].context).toMatchObject({ explicitly_trashed: false });
     expect(own.audit["after"].context).toMatchObject({ explicitly_trashed: true });
+    // diagnostikken legger til NØYAKTIG ett felt (explicitly_trashed) til de fire som alle eksisterende-mål-adaptere har (jf. rename over): ingen kapabilitetsverdier eller andre rå leverandørfelt i beviset
+    const contextKeys = ["explicitly_trashed", "head_revision_id", "id", "mime_type", "modified_time"];
+    expect(Object.keys(own.audit["before"].context).sort()).toEqual(contextKeys);
+    expect(Object.keys(own.audit["after"].context).sort()).toEqual(contextKeys);
+    expect(Object.keys(viaParent.audit["before"].context).sort()).toEqual(contextKeys);
+    expect(Object.keys(viaParent.audit["after"].context).sort()).toEqual(contextKeys);
     for (const odd of ["true", 1, null, [true]] as JsonValue[]) {
       const r = await exec("drive.trash", P, { get_metadata: [FILE({ explicitlyTrashed: odd }), FILE({ trashed: true })] }, M);
       expect(r.audit["before"].context, JSON.stringify(odd)).toMatchObject({ explicitly_trashed: null });

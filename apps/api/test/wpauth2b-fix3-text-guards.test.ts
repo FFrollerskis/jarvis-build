@@ -45,6 +45,15 @@ describe("Vercel (M1/L1/L2): «Vercel returnerer aldri verdier» er FEIL - trans
     expect(read(INTEGRATIONS)).toContain("GET /v10/projects/{id}/env");
     expect(read(RUNBOOK)).toContain("GET /v10/projects/{idOrName}/env");
   });
+
+  it("verktøybeskrivelsen for upsert_env (det modellen ser) oppgir riktig lagringstype: standard Secret (`type: sensitive`, write-only), `sensitive: false` gir lesbar `plain`, og `encrypted` nevnes ikke", () => {
+    const line = read(INTEGRATIONS).split("\n").find((candidate) => candidate.includes('action: "upsert_env"'));
+    expect(line, "linjen med upsert_env finnes").toBeDefined();
+    expect(line).toContain("`type: sensitive`");
+    expect(line).toContain("write-only");
+    expect(line).toContain("`sensitive: false` lagrer en lesbar `plain` Config-verdi");
+    expect(line).not.toMatch(/encrypted/);
+  });
 });
 
 describe("Drive (M2): supportsAllDrives er IKKE utfaset og det er INGEN motstrid mellom guiden og referansen (kun supportsTeamDrives er utfaset)", () => {

@@ -87,7 +87,11 @@ describe("M3: messageExists faller tilbake til conversations.replies når histor
     ["messages er ikke en liste", () => jsonRes({ ok: true, messages: "x" })],
     ["ts er et tall, ikke en streng", () => jsonRes({ ok: true, messages: [{ ts: 1731840000.0002 }] })],
     ["meldinger uten ts", () => jsonRes({ ok: true, messages: [{}, null, "x", { ts: null }] })],
-    ["annen melding (annen ts)", () => jsonRes({ ok: true, messages: [{ ts: "1731840000.000299" }] })]
+    ["annen melding (annen ts)", () => jsonRes({ ok: true, messages: [{ ts: "1731840000.000299" }] })],
+    // kroppen har målet, men svaret er ikke et bevis (kun `ok: true` er det): aldri true på et svar som ikke sier ok
+    ["ok mangler, men kroppen har målet", () => jsonRes({ messages: [{ ts: REPLY }] })],
+    ["ok er en streng, ikke den boolske true, og kroppen har målet", () => jsonRes({ ok: "true", messages: [{ ts: REPLY }] })],
+    ["ok: false selv om kroppen har målet", () => jsonRes({ ok: false, error: "thread_not_found", messages: [{ ts: REPLY }] })]
   ])("feil fra replies (%s): false, aldri et unntak og aldri true", async (_name, replies) => {
     route(() => jsonRes({ ok: true, messages: [{ ts: PARENT }] }), replies);
     expect(await new SlackAdapter().messageExists(target(), "t")).toBe(false);
@@ -163,7 +167,8 @@ describe("L3: chat.update har parse og ikke unfurl_links/unfurl_media (de finnes
 
   it("kommentaren i adapteren sier at unfurl-flaggene gjelder chat.postMessage og at chat.update har parse", () => {
     const text = readFileSync(join(fileURLToPath(new URL("../../../", import.meta.url)), "modules/comms/src/adapters.ts"), "utf8");
-    expect(text).toMatch(/`unfurl_links`\/`unfurl_media`[^\n]*`chat\.postMessage`/);
+    expect(text).toMatch(/`unfurl_links`\/`unfurl_media` finnes KUN på `chat\.postMessage`/);
+    expect(text).not.toMatch(/`unfurl_links`\/`unfurl_media`[^\n]*`chat\.update`[^\n]*(finnes|gjelder|støtter)/);
     expect(text).toMatch(/`chat\.update`[^\n]*`parse`/);
     expect(text).not.toMatch(/Lenke-\/mediaforhåndsvisning er slått av\s*\n\s*\* \(Slack henter ellers URL-er i teksten selv\)\./);
   });

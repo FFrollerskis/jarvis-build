@@ -65,15 +65,18 @@ describe("vercel.list_env: GET /v10 og de tre dokumenterte svarformene (M1/L2)",
     expect((await list()).envs.every((e) => e["visibility"] === null)).toBe(true);
   });
 
-  it("target kan være en liste, en enkelt streng eller mangle (egendefinerte miljøer): normaliseres til en liste; tidspunkt som ikke er et tall gir null", async () => {
+  it("target kan være en liste, en enkelt streng eller mangle (egendefinerte miljøer): normaliseres til en liste; tidspunkt som ikke er et tall, ikke er positivt eller ikke er en gyldig dato gir null", async () => {
     vercel.rawListBody = [
       { id: "a", key: "A", type: "plain", value: "", target: "production", updatedAt: 1_700_000_000_000, securityIssues: [] },
       { id: "b", key: "B", type: "plain", value: "", updatedAt: "ikke-et-tall", securityIssues: [] },
-      { id: "c", key: "C", type: "plain", value: "", target: ["preview", "development"], updatedAt: 1e300, securityIssues: [] }
+      { id: "c", key: "C", type: "plain", value: "", target: ["preview", "development"], updatedAt: 1e300, securityIssues: [] },
+      // 0 og negative tall er ikke et brukbart endringstidspunkt (ellers ville «1970-01-01» stå som bevis for når nøkkelen sist ble skrevet)
+      { id: "d", key: "D", type: "plain", value: "", updatedAt: 0, securityIssues: [] },
+      { id: "e", key: "E", type: "plain", value: "", updatedAt: -5, securityIssues: [] }
     ];
     const out = await list();
     expect(out.envs.map((e) => [e["key"], e["target"], e["updated_at"]])).toEqual([
-      ["A", ["production"], "2023-11-14T22:13:20.000Z"], ["B", [], null], ["C", ["preview", "development"], null]
+      ["A", ["production"], "2023-11-14T22:13:20.000Z"], ["B", [], null], ["C", ["preview", "development"], null], ["D", [], null], ["E", [], null]
     ]);
   });
 

@@ -72,6 +72,8 @@ describe("L7: get_metadata ber om explicitlyTrashed og capabilities(canTrash,can
     expect(await metadata("f1")).toMatchObject(nulls);
     answer({ explicitlyTrashed: { a: 1 }, capabilities: [true, false] });
     expect(await metadata("f1")).toMatchObject(nulls);
+    answer({ explicitlyTrashed: null, capabilities: null }); // JSON null er et eget tilfelle (typeof null er «object»): ukjent, aldri et unntak
+    expect(await metadata("f1")).toMatchObject(nulls);
     answer({});
     expect(await metadata("f1")).toMatchObject(nulls);
     answer({ capabilities: {} });
