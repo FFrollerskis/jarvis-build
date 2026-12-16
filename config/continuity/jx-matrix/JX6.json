@@ -204,15 +204,17 @@
       "id": "JX6-10",
       "label_no": "Etter en endring i worker, connector eller enhet er selvtilstanden à jour innen ett minutt",
       "plan_ref": "JX-6",
-      "status": "NOT_BUILT",
+      "status": "PARTIAL",
       "owner_component": "ev.self-model",
       "owner_gap": null,
       "evidence": [
-        "modules/executive/src/self-model/diagnosis.ts"
+        "modules/executive/src/self-model/diagnosis.ts",
+        "modules/core/src/services/worker-registry.ts",
+        "apps/api/src/control-center/workers.ts",
+        "apps/api/test/wph3-worker-registry-centers-db.test.ts"
       ],
       "absence_terms": [
-        "self_state_refresh",
-        "worker_registry"
+        "self_state_refresh"
       ],
       "wp": "WP-JX1b",
       "gates": [],

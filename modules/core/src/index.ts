@@ -48,6 +48,10 @@ export * from "./vault-v2/index.ts";
 export * from "./connections/index.ts";
 export * from "./services/erasure-ledger.ts";
 export * from "./services/operational-retention.ts";
+// WP-H3 (HF1-rest, migrasjon 300): ÉN felles worker-register + måletabell for permanent-ukjente (DORMANT bak JARVIS_WORKER_REGISTRY=on).
+export * from "./services/worker-registry.ts";
+// WP-H3 fiksrunde 1 (A-M1): ÉN delt SIGTERM/SIGINT-koordinator for policy-journalen og worker-registeret (de drepte hverandre).
+export * from "./services/signal-drain.ts";
 export * from "./services/policy-audit-sink.ts";
 export * from "./services/tenant-catalog.ts";
 export * from "./services/business-tenant-provisioning.ts";

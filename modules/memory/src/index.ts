@@ -7,6 +7,7 @@ export * from "./memory-writer.ts";
 export * from "./retriever.ts";
 export * from "./summaries.ts";
 export * from "./export.ts";
+export * from "./export-json.ts";
 export * from "./retention-sweep.ts";
 export * from "./reembed-sweep.ts";
 export * from "./resensitize-sweep.ts";

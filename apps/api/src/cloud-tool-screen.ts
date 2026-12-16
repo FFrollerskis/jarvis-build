@@ -135,6 +135,18 @@ export function screenToolResultForCloud(out: ToolResultMessage, toolName?: stri
 }
 
 /**
+ * WP-H3 (Q-64 pkt 8): en valgfri, prosess-lokal observatør for skyskjermens tilbakeholdelser (kun verktøykilden og ANTALL, aldri innhold). Brukes av worker-registeret til å telle dem. Ikke satt = ingenting skjer (identisk med før).
+ * Observatøren kan aldri påvirke skjermingen: den kalles i try/catch, og et unntak svelges.
+ */
+export type CloudScreenObserver = (info: { tool: string; withheld: number }) => void;
+let cloudScreenObserver: CloudScreenObserver | undefined;
+
+/** Setter (eller fjerner med `undefined`) den ene prosess-observatøren. */
+export function setCloudScreenObserver(observer: CloudScreenObserver | undefined): void {
+  cloudScreenObserver = observer;
+}
+
+/**
  * Pakker en executor slik at hvert resultat skjermes før modellen ser det. `onWithheld` kalles kun når noe ble holdt tilbake (aldri med innhold).
  * `appliesTo` (valgfri) begrenser skjermingen til kall der svaret faktisk går til en skymodell: chatten (#228) bruker `servedByCloudModel`, slik at den lokale modellen - som har lov til å se alt - ikke mister minnetreff.
  */
@@ -148,7 +160,16 @@ export function cloudScreenedExecutor(
       const out = await inner.execute(call, ctx);
       if (appliesTo !== undefined && !appliesTo(call)) return out;
       const screened = screenToolResultForCloud(out, call.tool_name);
-      if (screened.withheld > 0) onWithheld?.({ tool: out.source ?? call.tool_name, withheld: screened.withheld });
+      if (screened.withheld > 0) {
+        if (cloudScreenObserver !== undefined) {
+          try {
+            cloudScreenObserver({ tool: out.source ?? call.tool_name, withheld: screened.withheld });
+          } catch {
+            // telling skal aldri kunne påvirke skjermingen
+          }
+        }
+        onWithheld?.({ tool: out.source ?? call.tool_name, withheld: screened.withheld });
+      }
       return screened.result;
     }
   };

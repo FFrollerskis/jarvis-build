@@ -4,6 +4,7 @@ import { envInt } from "@jarvis/contracts";
 import type { PolicyAuditEvent } from "@jarvis/policy";
 import { withTenantTransaction } from "../db/pool.ts";
 import { scanForSecrets } from "./secret-scan.ts";
+import { registerSignalDrain, type SignalDrainProc } from "./signal-drain.ts";
 
 /**
  * WP-K (D-471, JARVIS-053): VARIG, DB-BASERT revisjons-sink for `PolicyGateway`. Skriver hver avgjørelse til `policy_decisions` (migrasjon 108): append-only, tenant-skopet (RLS), kun metadata.
@@ -528,40 +529,29 @@ export function createPolicyAuditSinkFromEnv(
   return new PgPolicyAuditSink({ pool, maxQueue: config.maxQueue, ...options });
 }
 
+/** Ekstra tid utover `drain(timeoutMs)` før koordinatoren gir opp å vente (drain er selv avgrenset til `timeoutMs`; dette er kun et sikkerhetsnett mot en hengende sink). */
+const AUDIT_DRAIN_DEADLINE_SLACK_MS = 1_000;
+
 /**
  * Skriv ut køen ved SIGTERM/SIGINT (docker stop) FØR prosessen avsluttes: fristen er kort (standard 3 s), og signalet sendes på nytt etterpå slik at standard avslutning (og exit-status) er uendret.
- * Returnerer en funksjon som fjerner lytterne (tester).
+ * Returnerer en funksjon som melder deltakeren av igjen (tester).
+ *
+ * WP-H3 fiksrunde 1 (review A-M1): lytterne eies nå av den DELTE koordinatoren (`signal-drain.ts`). Tidligere hadde hver installatør sine egne lyttere og sendte signalet på nytt da DEN ENE var ferdig, så den raskeste draineren
+ * (journalen eller worker-registeret) drepte prosessen mens den andre fortsatt skrev. Nå venter koordinatoren på ALLE deltakere (hver med sin egen frist), kjører `close()` etterpå og sender signalet på nytt NØYAKTIG én gang.
+ * Review L5 gjelder uendret: ingenting kan kaste ut av løftekjeden, og en `kill` som kaster gir en logglinje og direkte avslutning med standard signal-exitkode (128 + signalnummer) i stedet for et ignorert SIGTERM.
  */
 export function installPolicyAuditDrain(
   sink: Pick<PgPolicyAuditSink, "drain" | "close">,
-  options: { timeoutMs?: number; proc?: Pick<NodeJS.Process, "once" | "off" | "kill" | "pid"> & { exit?: (code?: number) => unknown } } = {}
+  options: { timeoutMs?: number; proc?: SignalDrainProc } = {}
 ): () => void {
-  const proc = options.proc ?? process;
   const timeoutMs = options.timeoutMs ?? 3_000;
-  const signals: NodeJS.Signals[] = ["SIGTERM", "SIGINT"];
-  const handlers = new Map<NodeJS.Signals, () => void>();
-  const remove = (): void => { for (const [signal, handler] of handlers) proc.off(signal, handler); handlers.clear(); };
-  for (const signal of signals) {
-    const handler = (): void => {
-      remove();
-      void sink.drain(timeoutMs).catch(() => ({ remaining: -1 })).finally(() => {
-        // Review L5: INGENTING her kan kaste ut av løftekjeden (en ubehandlet avvisning ved nedstenging), og et mislykket `kill` skal ikke gjøre at prosessen ignorerer SIGTERM for alltid - lytteren er allerede fjernet,
-        // så standardhandlingen er borte. Da logges det og prosessen avsluttes direkte med standard signal-exitkode (128 + signalnummer).
-        try {
-          sink.close();
-        } catch { /* close() er best-effort */ }
-        try {
-          proc.kill(proc.pid, signal); // standard avslutning (uendret exit-status) nå som køen er forsøkt skrevet
-        } catch (err) {
-          console.error(JSON.stringify({ msg: "policy_audit_drain_kill_failed", signal, error: safeLabel(err) }));
-          try { proc.exit?.(signal === "SIGINT" ? 130 : 143); } catch { /* ingenting mer å gjøre */ }
-        }
-      });
-    };
-    handlers.set(signal, handler);
-    proc.once(signal, handler);
-  }
-  return remove;
+  return registerSignalDrain({
+    name: "policy_audit",
+    drain: () => sink.drain(timeoutMs),
+    deadlineMs: timeoutMs + AUDIT_DRAIN_DEADLINE_SLACK_MS,
+    finish: () => sink.close(),
+    onKillFailed: (signal, err) => console.error(JSON.stringify({ msg: "policy_audit_drain_kill_failed", signal, error: safeLabel(err) }))
+  }, options.proc !== undefined ? { proc: options.proc } : {});
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------ oppbevaring

@@ -19,8 +19,8 @@
     "files": [
       "modules/erasure/src/index.ts"
     ],
-    "fingerprint": "sha256:134bb2c76624fd56cda51075624d018a781ebde6ebd6e44d43338bafa042ec74",
-    "changed_at": "2026-11-26T19:45:00.000Z"
+    "fingerprint": "sha256:98ca076cf451e0e914bef412ac40a249de4e04f0b6afa117e20469f086b96cd3",
+    "changed_at": "2026-12-16T09:28:25.938Z"
   },
   "code_paths": [
     "modules/core/src/services/erasure-ledger.ts",
