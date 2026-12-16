@@ -53,6 +53,9 @@ importers:
       '@jarvis/core':
         specifier: workspace:*
         version: link:../../modules/core
+      '@jarvis/erasure':
+        specifier: workspace:*
+        version: link:../../modules/erasure
       '@jarvis/executive':
         specifier: workspace:*
         version: link:../../modules/executive

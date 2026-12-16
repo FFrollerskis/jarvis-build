@@ -1,4 +1,5 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
+import type { WorkerRegistryReader } from "@jarvis/core";
 import {
   controlItem, controlSection, unknownControlSection,
   type ControlAction, type ControlCenterBuildContext, type ControlCenterDefinition, type ControlCenterParts, type ControlItem, type ControlSection, type ControlStatus
@@ -6,6 +7,7 @@ import {
 import type { ToolGateway } from "@jarvis/tool-gateway";
 import { QUEUED_STALE_MS, activeTaskRows, profileNo, readActiveTasks } from "./agents.ts";
 import { DAY_MS, HOUR_MS, bySeverityThenLabel, countsNo, mergeBy, relativeNo, safeCategory, settle, tenantRead, toInt, toIso, type ControlCenterPool, type Settled } from "./shared.ts";
+import { readWorkerOverview, roleHeartbeatItem, roleSummary } from "./workers.ts";
 
 /**
  * WP-H1 (UA-11 Admin Control Center, masterplan v4.0 kap. 21) - AGENT CENTER: workere, jobber, leaser, artefakter, forsøk på nytt, avbrytelser og nettverksomfang - og dekningen av ALLE kjørende
@@ -21,6 +23,9 @@ import { DAY_MS, HOUR_MS, bySeverityThenLabel, countsNo, mergeBy, relativeNo, sa
  * ÆRLIGHET OM WORKERE: det finnes INGEN worker-hjerteslag. En worker er «bevist i live» kun av en nylig claim (siste 24 t) eller en kjørende jobb med fornyet lease; uten aktivitet er worker-helse
  * `ikke målt` (en ledig worker kan ikke skilles fra en stoppet). Jobb-runneren på verten (WP-C1) kalles ikke herfra: dens tilstand utledes kun av kodejobbenes utfall (`host_job_runner_error:`-feil).
  * DEFERRED: faktisk nettverksisolasjon (container/egress-proxy) måles av `ops/job-runner/acceptance.sh` på verten, ikke herfra.
+ *
+ * WP-H3: ordlyden over gjelder uten worker-registeret. Med `workerRegistry` (KUN når `JARVIS_WORKER_REGISTRY=on`; migrasjon 300) finnes et hjerteslag per prosess: elementet `worker_heartbeat` viser worker-rollens avledede helse, og
+ * «bevis på at en worker lever» godtar også et ferskt hjerteslag (en ledig worker kan da skilles fra en stoppet). Uten registeret er senteret byte-identisk med main.
  */
 
 /** Maks antall aktive jobber som vises som rader (resten telles og sies ifra om). */
@@ -148,7 +153,12 @@ export interface AgentCenterDeps {
   pool: ControlCenterPool;
   /** Risikoklassen til avbryt-handlingen leses fra verktøydefinisjonen (aldri en kopi). */
   toolGateway: Pick<ToolGateway, "get">;
+  /** WP-H3: worker-registeret (kun lesing). Utelatt (`JARVIS_WORKER_REGISTRY` AV) = senteret er identisk med main. */
+  workerRegistry?: WorkerRegistryReader;
 }
+
+/** Rollen Agent-senteret leser hjerteslaget til (jobb-workeren; api-prosessen vises i Drift-senteret). */
+export const AGENT_WORKER_ROLE = "worker";
 
 export function createAgentCenter(deps: AgentCenterDeps): ControlCenterDefinition {
   return {
@@ -162,9 +172,11 @@ export function createAgentCenter(deps: AgentCenterDeps): ControlCenterDefinitio
       const rel = (iso: string | null | undefined): string => relativeNo(iso, nowMs);
       const failed = (r: Settled<unknown>): string => (r.ok ? "" : ` (${r.category})`);
 
-      const [aggR, rowsR] = await Promise.all([
+      const [aggR, rowsR, workerR] = await Promise.all([
         settle(() => readAgentAggregates(deps.pool, tenantId, nowMs)),
-        settle(() => readActiveTasks(deps.pool, tenantId, AGENT_CENTER_MAX_ACTIVE_ROWS))
+        settle(() => readActiveTasks(deps.pool, tenantId, AGENT_CENTER_MAX_ACTIVE_ROWS)),
+        // WP-H3: kun med registeret koblet inn (ellers `null`: ingen lesing og uendrede elementer).
+        deps.workerRegistry ? settle(() => readWorkerOverview(deps.workerRegistry!, tenantId, nowMs)) : Promise.resolve(null)
       ]);
 
       const sections: ControlSection[] = [];
@@ -192,19 +204,50 @@ export function createAgentCenter(deps: AgentCenterDeps): ControlCenterDefinitio
         }
         const evidenceAge = v.last_claim_any_at ? nowMs - Date.parse(v.last_claim_any_at) : null;
         const alive = evidenceAge !== null && evidenceAge <= WORKER_EVIDENCE_WINDOW_MS;
-        items.push(controlItem({
-          id: "worker_evidence", label: "Bevis på at en worker lever", status: alive ? "OK" : "UNKNOWN", observed_at: v.last_claim_any_at,
-          detail_no: alive
-            ? `En jobb ble sist hentet av en worker ${rel(v.last_claim_any_at)}.`
-            : v.last_claim_any_at
-              ? `Siste claim var ${rel(v.last_claim_any_at)} - uten nylig aktivitet kan en ledig worker ikke skilles fra en stoppet (det finnes ikke worker-hjerteslag), så worker-helse er IKKE målt.`
-              : "Ingen jobb er noen gang hentet av en worker - worker-helse er IKKE målt (det finnes ikke worker-hjerteslag).",
-          facts: { last_claim_at: v.last_claim_any_at, window_hours: WORKER_EVIDENCE_WINDOW_MS / HOUR_MS }
-        }));
+        if (workerR === null) {
+          items.push(controlItem({
+            id: "worker_evidence", label: "Bevis på at en worker lever", status: alive ? "OK" : "UNKNOWN", observed_at: v.last_claim_any_at,
+            detail_no: alive
+              ? `En jobb ble sist hentet av en worker ${rel(v.last_claim_any_at)}.`
+              : v.last_claim_any_at
+                ? `Siste claim var ${rel(v.last_claim_any_at)} - uten nylig aktivitet kan en ledig worker ikke skilles fra en stoppet (det finnes ikke worker-hjerteslag), så worker-helse er IKKE målt.`
+                : "Ingen jobb er noen gang hentet av en worker - worker-helse er IKKE målt (det finnes ikke worker-hjerteslag).",
+            facts: { last_claim_at: v.last_claim_any_at, window_hours: WORKER_EVIDENCE_WINDOW_MS / HOUR_MS }
+          }));
+        } else if (!workerR.ok) {
+          // WP-H3: registeret er koblet inn, men kunne ikke leses: hjerteslaget er ukjent (aldri «i orden»); claim-beviset gjelder som før.
+          items.push(controlItem({
+            id: "worker_heartbeat", label: "Worker-hjerteslag", status: "UNKNOWN",
+            detail_no: `IKKE målt: worker-registeret (hjerteslag) kunne ikke leses${failed(workerR)}.`, facts: { measured: false }
+          }));
+          items.push(controlItem({
+            id: "worker_evidence", label: "Bevis på at en worker lever", status: alive ? "OK" : "UNKNOWN", observed_at: v.last_claim_any_at,
+            detail_no: alive
+              ? `En jobb ble sist hentet av en worker ${rel(v.last_claim_any_at)}.`
+              : `${v.last_claim_any_at ? `Siste claim var ${rel(v.last_claim_any_at)}` : "Ingen jobb er noen gang hentet av en worker"} og hjerteslaget kunne ikke leses - worker-helse er IKKE målt.`,
+            facts: { last_claim_at: v.last_claim_any_at, window_hours: WORKER_EVIDENCE_WINDOW_MS / HOUR_MS }
+          }));
+        } else {
+          // WP-H3: med hjerteslag kan en ledig worker skilles fra en stoppet. Hjerteslag-elementet viser den avledede helsen; claim-beviset gjelder fortsatt (og et ferskt hjerteslag er også et bevis).
+          const heartbeat = roleSummary(workerR.value, AGENT_WORKER_ROLE);
+          items.push(roleHeartbeatItem(heartbeat, nowMs, { id: "worker_heartbeat", label: "Worker-hjerteslag", roleName: AGENT_WORKER_ROLE }));
+          const heartbeatOk = heartbeat.health === "ok";
+          items.push(controlItem({
+            id: "worker_evidence", label: "Bevis på at en worker lever", status: alive || heartbeatOk ? "OK" : "UNKNOWN", observed_at: v.last_claim_any_at,
+            detail_no: alive
+              ? `En jobb ble sist hentet av en worker ${rel(v.last_claim_any_at)}.`
+              : heartbeatOk
+                ? `${v.last_claim_any_at ? `Siste claim var ${rel(v.last_claim_any_at)}` : "Ingen jobb er hentet siste døgn"}, men worker-prosessen sender hjerteslag: den lever og er ledig.`
+                : `${v.last_claim_any_at ? `Siste claim var ${rel(v.last_claim_any_at)}` : "Ingen jobb er noen gang hentet av en worker"} og worker-hjerteslaget er ikke i orden (se «Worker-hjerteslag») - ingen ferske bevis på at en worker lever.`,
+            facts: { last_claim_at: v.last_claim_any_at, window_hours: WORKER_EVIDENCE_WINDOW_MS / HOUR_MS, heartbeat_health: heartbeat.health }
+          }));
+        }
         items.sort(bySeverityThenLabel);
         sections.push(controlSection({
           id: "workers", title_no: "Workere og kø", observed_at: nowIso, items,
-          source: "tasks (status, worker_id, claimed_at, lease_expires_at, not_before; tenant-RLS) - det finnes ingen worker-hjerteslag, liv bevises kun av aktivitet",
+          source: workerR === null
+            ? "tasks (status, worker_id, claimed_at, lease_expires_at, not_before; tenant-RLS) - det finnes ingen worker-hjerteslag, liv bevises kun av aktivitet"
+            : "tasks (status, worker_id, claimed_at, lease_expires_at, not_before; tenant-RLS) + worker_registry (hjerteslag per prosess; migrasjon 300)",
           summary_no: `${v.running} kjørende, ${v.queue.queued} i kø, ${v.queue.paused} pauset; ${v.workers.length} worker(e) har kjørende jobber. ${countsNo(items)}.`
         }));
       } else {

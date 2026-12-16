@@ -164,6 +164,12 @@ export interface ExecutiveServiceOptions {
   holder?: { service?: ExecutiveService };
 }
 
+/** WP-H3 (N6): et tidsstempel fra databasen (Date) eller en streng som ISO 8601; en verdi som ikke lar seg tolke beholdes som tekst. */
+function isoTimestamp(value: unknown): string {
+  const date = value instanceof Date ? value : new Date(String(value));
+  return Number.isNaN(date.getTime()) ? String(value) : date.toISOString();
+}
+
 export class ExecutiveService {
   constructor(
     private readonly gateway: ToolGateway,
@@ -269,7 +275,8 @@ export class ExecutiveService {
     const image = (r: Record<string, unknown>) => ({
       domain, tool_id: String(r["tool_id"] ?? ""), action: String(r["action"] ?? ""), enabled: r["enabled"] === true,
       parameters: (r["parameters"] ?? null) as JsonValue, actor_person_id: r["actor_person_id"] === undefined || r["actor_person_id"] === null ? null : String(r["actor_person_id"]),
-      updated_at: r["updated_at"] === undefined || r["updated_at"] === null ? null : String(r["updated_at"])
+      // WP-H3 (N6): ISO 8601 (databasens Date), aldri `Date.toString()`
+      updated_at: r["updated_at"] === undefined || r["updated_at"] === null ? null : isoTimestamp(r["updated_at"])
     });
     const scopeOf = (r: Record<string, unknown>): string => (typeof r["scope_key"] === "string" ? r["scope_key"] : "*");
     const broad = domainRows.find((r) => scopeOf(r) === "*");

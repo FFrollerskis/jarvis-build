@@ -14,6 +14,8 @@ import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.t
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { poolPing, startWatchdogHeartbeat } from "./watchdog-heartbeat.ts";
+import { PgWorkerRegistry } from "@jarvis/core";
+import { installWorkerRegistryDrain, startWorkerRegistry, workerRegistryConfigOrExit } from "./worker-registry-wiring.ts";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { enforceLocalModelEndpoints, localModelNoRedirect } from "./local-model-endpoints.ts";
 import { assertRuntimeCredentialsConfigured, assertRuntimeRoleSafe, configFromEnv, ConfirmationStore, createPolicyAuditSinkFromEnv, createPool, installPolicyAuditDrain, PgApprovalStore, PgDeviceRegistry } from "@jarvis/core";
@@ -95,6 +97,8 @@ try {
 const owner = ownerConfigOrExit();
 // WP-D2 (Q-44/Q-48 C): samme dormante eier-tenant-liste som api (standard `[JARVIS_TENANT_ID]`).
 const ownerTenants = ownerTenantsOrExit(owner);
+// WP-H3 (HF1-rest): samme konfigurasjon som api (API/worker-parity) - worker-registeret er AV uten JARVIS_WORKER_REGISTRY=on (eksakt; `null`: ingen timer, ingen skriving, ingen observatør = identisk med main). PÅ med en ugyldig verdi stopper oppstarten (kun problemkodene i meldingen).
+const workerRegistryConfig = workerRegistryConfigOrExit(process.env);
 process.env["JARVIS_PROCESS"] ??= "worker"; // D-394 (JARVIS-054): audit-rader merkes med hvilken prosess som skrev dem
 const pool = createPool(configFromEnv());
 try {
@@ -900,6 +904,11 @@ console.log(JSON.stringify({
   kinds: configuredKnowledgeSources.map((source) => source.kind)
 }));
 
+// WP-H3: worker-prosessens hjerteslag (rolle worker, samme worker_id som `tasks.worker_id`) til worker-registeret - KUN med JARVIS_WORKER_REGISTRY=on. Starter når sammensetningen er ferdig, kan ikke velte prosessen (alle feil fanges), og et siste slag
+// med status stopping sendes ved SIGTERM/SIGINT. Uavhengig av vakthundens eksterne dead-man's switch over (`startWatchdogHeartbeat`, uendret).
+if (workerRegistryConfig !== null) {
+  installWorkerRegistryDrain(startWorkerRegistry({ registry: new PgWorkerRegistry(pool), role: "worker", workerId: worker.workerId, tenants: ownerTenants, config: workerRegistryConfig }));
+}
 console.log(JSON.stringify({ msg: "jarvis-worker started", worker_id: worker.workerId, sandbox: runner.name }));
 setInterval(
   () =>

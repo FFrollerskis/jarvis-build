@@ -134,7 +134,7 @@ export class SituationsTransport implements ToolTransport {
           ...(typeof parameters["rule"] === "string" ? { rule: parameters["rule"] } : {}),
           ...(typeof parameters["category"] === "string" ? { category: parameters["category"] } : {})
         };
-        const removedScopes = await this.engine.clearAutonomyPolicyScopes(tenantId, memorySpace, requireString(parameters, "domain"), actor, scope);
+        const removedScopes = await this.engine.clearAutonomyPolicyScopes(tenantId, memorySpace, requireString(parameters, "domain"), actor, scope, identity);
         return { data: { removed: removedScopes.length > 0, removed_scopes: removedScopes } };
       }
       case "release_stuck_act_claim": {

@@ -1,4 +1,4 @@
-import { mergeSecretSpans, scanForSecrets, scanSecretSpans, type SecretFinding, type SecretSpan } from "./secret-scan.ts";
+import { mergeSecretSpans, notifySecretScanRedactions, scanForSecrets, scanSecretSpans, type SecretFinding, type SecretSpan } from "./secret-scan.ts";
 import { classifyKey, isAuthCredential, isBenignSecretValue } from "./secret-scan-keys.ts";
 
 /**
@@ -73,6 +73,7 @@ function scanSiblings(texts: readonly string[], state: State): string[] {
   });
   if (spans.length === 0) return [...texts];
   const merged = mergeSecretSpans(spans);
+  notifySecretScanRedactions(merged.length); // WP-H3: denne veien går ikke via `applySecretSpans`; ingen observatør = ingenting
   const ranges: Array<Array<{ start: number; end: number; kind: string }>> = texts.map(() => []);
   let part = 0;
   for (const s of merged) {
@@ -240,5 +241,6 @@ export function scanStructuredForSecrets(value: unknown): StructuredScanResult {
     out = LIMIT;
     bump(state, "structure_limit");
   }
+  notifySecretScanRedactions(state.counts.get("named_secret") ?? 0); // WP-H3: verdier under hemmelige nøkkelnavn er også fjerninger utført av skanneren (ingen observatør = ingenting)
   return { value: out, findings: [...state.counts.entries()].map(([kind, count]) => ({ kind, count })) };
 }
