@@ -140,8 +140,8 @@ describe("succession-status (rå SQL mot ekte skjema)", () => {
 describe("contact-add: valg av plass (fiks-runde 2, B-L2 og CLI03; rå SQL mot ekte skjema)", () => {
   const CONTACT_PATH = "/recovery/contacts";
   let seq = 0;
-  /** En kontakt under plass `slot` for personen i en gitt tilstand (innsatt som admin; databasevaktene gjelder). `removedHoursAgo` flytter fjerningstidspunktet bakover (vakten er av kun mens det gjøres). */
-  async function seed(person: string, slot: number, state: "pending_test" | "active" | "pending_change" | "removed", opts: { activate?: boolean; supersedes?: string; removedHoursAgo?: number } = {}): Promise<string> {
+  /** En kontakt under plass `slot` for personen i en gitt tilstand (innsatt som admin; databasevaktene gjelder). `removedHoursAgo` og `removedSecondsAgo` flytter fjerningstidspunktet bakover (vakten er av kun mens det gjøres; sekunder gir presise grenser rundt de 24 timene). */
+  async function seed(person: string, slot: number, state: "pending_test" | "active" | "pending_change" | "removed", opts: { activate?: boolean; supersedes?: string; removedHoursAgo?: number; removedSecondsAgo?: number } = {}): Promise<string> {
     seq += 1;
     const id = `rcn-${String(seq).padStart(8, "0")}-0000-4000-8000-000000000000`;
     const key = recoveryContactSecretKey(T_C, person, slot);
@@ -156,12 +156,13 @@ describe("contact-add: valg av plass (fiks-runde 2, B-L2 og CLI03; rå SQL mot e
     if (state === "active" || opts.activate === true) await admin.query("UPDATE recovery_contacts SET state = 'active', test_confirmed_at = now() WHERE tenant_id = $1 AND contact_id = $2", [T_C, id]);
     if (state === "removed") {
       await admin.query("UPDATE recovery_contacts SET state = 'removed' WHERE tenant_id = $1 AND contact_id = $2", [T_C, id]);
-      if (opts.removedHoursAgo !== undefined) {
+      const removedSecondsAgo = opts.removedSecondsAgo ?? (opts.removedHoursAgo === undefined ? undefined : opts.removedHoursAgo * 3600);
+      if (removedSecondsAgo !== undefined) {
         const client = await admin.connect();
         try {
           await client.query("BEGIN");
           await client.query("ALTER TABLE recovery_contacts DISABLE TRIGGER recovery_contacts_guard");
-          await client.query("UPDATE recovery_contacts SET removed_at = clock_timestamp() - make_interval(hours => $3::int) WHERE tenant_id = $1 AND contact_id = $2", [T_C, id, opts.removedHoursAgo]);
+          await client.query("UPDATE recovery_contacts SET removed_at = clock_timestamp() - make_interval(secs => $3::int) WHERE tenant_id = $1 AND contact_id = $2", [T_C, id, removedSecondsAgo]);
           await client.query("ALTER TABLE recovery_contacts ENABLE TRIGGER recovery_contacts_guard");
           await client.query("COMMIT");
         } catch (err) {
@@ -204,6 +205,19 @@ describe("contact-add: valg av plass (fiks-runde 2, B-L2 og CLI03; rå SQL mot e
     expect(await chosenSlot("person-slot-old")).toBe(0);
     await seed("person-slot-never", 0, "removed");
     expect(await chosenSlot("person-slot-never")).toBe(0);
+  });
+
+  it("(fiks-runde 3, N30) grensen er NØYAKTIG 24 timer: en aktiv kontakt fjernet for 23 timer og 59 minutter siden opptar fortsatt plassen sin, og én fjernet for 24 timer og 1 minutt siden gjør det ikke (de eksisterende testene prøver bare 0 og 25 timer)", async () => {
+    await seed("person-slot-edge-in", 0, "removed", { activate: true, removedSecondsAgo: 24 * 3600 - 60 });
+    expect(await chosenSlot("person-slot-edge-in")).toBe(1);
+    await seed("person-slot-edge-out", 0, "removed", { activate: true, removedSecondsAgo: 24 * 3600 + 60 });
+    expect(await chosenSlot("person-slot-edge-out")).toBe(0);
+  });
+
+  it("(fiks-runde 3, N30) grensen gjelder per plass for samme person: plass 0 fjernet for 23 timer og 59 minutter siden er opptatt, plass 1 fjernet for 24 timer og 1 minutt siden er fri (den gamle fjerningen settes inn først fordi databasevakten avviser en ny kontakt mens en nylig fjernet finnes)", async () => {
+    await seed("person-slot-mix", 1, "removed", { activate: true, removedSecondsAgo: 24 * 3600 + 60 });
+    await seed("person-slot-mix", 0, "removed", { activate: true, removedSecondsAgo: 24 * 3600 - 60 });
+    expect(await chosenSlot("person-slot-mix")).toBe(1);
   });
 
   it("dry-run skriver ingenting: ingen kontaktrad opprettes av å velge en plass", async () => {
