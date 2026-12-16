@@ -457,6 +457,7 @@ describe("dokumentet følger koden", () => {
     // ledger-linjen DV6-FIKS3 (15) lister de nye DEFERRED/PARTIAL-punktene, og §14 nevner de nye testene
     const proposals = section(15);
     for (const t of ["- **DV6-FIKS3 (fiks-runde 3, delta-reviewene A2 og B2; KUN tester, dokumentasjon og én CLI-tekst, ingen annen produksjonskode):**", "(a) de 13 overlevende mutantene er drept av permanente tester", "**Nye `DEFERRED`/`PARTIAL`-punkter (alle i 12):**", "(i) `subject_is_owner`", "(ii) IdP-adapterens fem HARDE forutsetninger", "(iii) slutten av levetiden ved fullføring (`PARTIAL`", "(iv) migrasjon 168", "(v) en mettet ikke-tellende kategori", "(vi) tenant-taket kan fylles med GYLDIGE subjekter (`PARTIAL`, LOW", "(vii) varslene om bekreftelse og avbrudd er best effort", "(viii) høyst 20 org-eiere varsles per start"]) expect(proposals, t).toContain(t);
+    expect(proposals).toContain(`en varig sperre krever ca. ${perDay} gyldige id-er i døgnet, autentisert start og operatør er upåvirket`);
     expect(proposals.indexOf("**DV6-FIKS2 ")).toBeGreaterThan(-1);
     expect(proposals.indexOf("**DV6-FIKS3 ")).toBeGreaterThan(proposals.indexOf("**DV6-FIKS2 "));
     expect(proposals.indexOf("**LG7**")).toBeGreaterThan(proposals.indexOf("**DV6-FIKS3 "));
