@@ -276,6 +276,9 @@ export class VisionSnapshotService {
       if (batch.length === 0) break;
       for (const tombstone of batch) {
         try {
+          // WP-MC8b fiksrunde 1 (F8, reviewer B-M5): `StorageAdapter` har én felles rot og kjenner ikke tenanter. En gravstein (rad) hvis nøkkel peker inn i en ANNEN tenants prefiks (manipulert rad,
+          // feil gjenoppretting) ville slettet den andres bytes. Eierskapet sjekkes FØR `delete`; ved avvik hoppes det over og gravsteinen merkes som feilet (egen kode, resten av batchen fortsetter).
+          if (!snapshotKeyBelongsToTenant(tombstone.storage_key, tenantId)) throw Object.assign(new Error("foreign_storage_key"), { code: "FOREIGN_STORAGE_KEY" });
           await this.storage.delete(tombstone.storage_key);
           await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
             await client.query(`DELETE FROM vision_snapshot_tombstones WHERE tenant_id = $1 AND tombstone_id = $2`, [tenantId, tombstone.tombstone_ref]);
@@ -284,7 +287,8 @@ export class VisionSnapshotService {
         } catch (err) {
           failed += 1;
           const code = storageErrorCode(err);
-          console.error(JSON.stringify({ msg: "vision_tombstone_delete_failed", code }));
+          // kun kode og gravstein-id (aldri nøkkelen eller tenant-id-en): en fremmed nøkkel kan altså spores til raden uten å lekke hva den pekte på
+          console.error(JSON.stringify({ msg: "vision_tombstone_delete_failed", code, tombstone_id: tombstone.tombstone_ref }));
           await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
             await client.query(
               `UPDATE vision_snapshot_tombstones SET attempts = attempts + 1, last_attempt_at = now(), last_error = $3 WHERE tenant_id = $1 AND tombstone_id = $2`,

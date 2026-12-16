@@ -162,7 +162,7 @@ describe("B-L8: vedlikeholdsfeil og stuck gravsteiner synes (kastes, full-kjøri
   it("en gravstein som ikke lar seg slette: lett kjøring kaster FØRST når den er «stuck» (5 forsøk), full kjøring returnerer feilen, status() har tallene - alt er grønt igjen når lagringen er reparert", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const root = await mkdtemp(join(tmpdir(), "jarvis-vision-g3rt-b8-"));
-    const key = "snapshots/stuck/b8-dir";
+    const key = VisionSnapshotService.storageKeyFor(T1.tenant, "b8-dir");
     // En katalog på nøkkelens sti kan ikke slettes med unlink (EISDIR): en deterministisk «ulesbar gravstein». Tre forsøk er allerede gjort.
     await mkdir(join(root, key), { recursive: true });
     await db.admin.query(`INSERT INTO vision_snapshot_tombstones (tenant_id, memory_space_id, storage_backend, storage_key, attempts) VALUES ($1, 'home', 'local_fs', $2, 3)`, [T1.tenant, key]);
@@ -253,12 +253,13 @@ describe("review delta B LOW-D4: lett vedlikehold overlapper aldri seg selv, og 
     }
     await first; // den første kjøringen fullfører normalt når låsen slippes
     // Vakten er sluppet etter suksess: en ny tikk rydder en gravstein for et objekt som ikke finnes (idempotent sletting).
-    await db.admin.query(`INSERT INTO vision_snapshot_tombstones (tenant_id, memory_space_id, storage_backend, storage_key) VALUES ($1, 'home', 'local_fs', 'snapshots/overlap/after-success')`, [T1.tenant]);
+    const afterSuccessKey = VisionSnapshotService.storageKeyFor(T1.tenant, "after-success");
+    await db.admin.query(`INSERT INTO vision_snapshot_tombstones (tenant_id, memory_space_id, storage_backend, storage_key) VALUES ($1, 'home', 'local_fs', $2)`, [T1.tenant, afterSuccessKey]);
     await runtime.lightMaintenance();
-    expect(await scalar(`SELECT count(*)::int AS n FROM vision_snapshot_tombstones WHERE storage_key = 'snapshots/overlap/after-success'`)).toBe(0);
+    expect(await scalar(`SELECT count(*)::int AS n FROM vision_snapshot_tombstones WHERE storage_key = $1`, [afterSuccessKey])).toBe(0);
     // ... og etter en FEIL: en gravstein som er «stuck» (EISDIR) får lett kjøring til å kaste - og neste tikk kjører likevel (kaster igjen i stedet for å bli hoppet over).
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const key = "snapshots/overlap/stuck-dir";
+    const key = VisionSnapshotService.storageKeyFor(T1.tenant, "stuck-dir");
     await mkdir(join(root, key), { recursive: true });
     await db.admin.query(`INSERT INTO vision_snapshot_tombstones (tenant_id, memory_space_id, storage_backend, storage_key, attempts) VALUES ($1, 'home', 'local_fs', $2, 4)`, [T1.tenant, key]);
     await expect(runtime.lightMaintenance()).rejects.toThrow("vision_maintenance_failed:1");
