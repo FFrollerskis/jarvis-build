@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect } from "vitest";
@@ -61,6 +61,15 @@ function liveEnvKeys(proc: ManagedProcess): string[] {
   const file = `/proc/${String(pid)}/environ`;
   if (pid === undefined || !existsSync(file)) return Object.keys(proc.spec.env);
   return readFileSync(file, "utf8").split("\0").filter((kv) => kv !== "").map((kv) => kv.slice(0, kv.indexOf("=")));
+}
+
+/** Prosessens FAKTISKE verdi for én miljønøkkel (Linux: /proc), ellers det harnessen ga den. */
+function liveEnvValue(proc: ManagedProcess, key: string): string | undefined {
+  const pid = proc.allPids.at(-1);
+  const file = `/proc/${String(pid)}/environ`;
+  if (pid === undefined || !existsSync(file)) return proc.spec.env[key];
+  const entry = readFileSync(file, "utf8").split("\0").find((kv) => kv.startsWith(`${key}=`));
+  return entry === undefined ? undefined : entry.slice(key.length + 1);
 }
 
 function liveCommandLine(proc: ManagedProcess): string[] | undefined {
@@ -158,6 +167,12 @@ describe(`${flow.id} baseline-paritet (ekte api + worker)`, () => {
       const allowed = allowedKeys(service);
       expect(keys.filter((key) => !allowed.has(key))).toEqual([]);
       expect(keys.every((key) => SERVICE_ENV[service].includes(key) || INFRA_KEYS.includes(key))).toBe(true);
+      // PATH er en TOM mappe eid av harnessen (ingen binær fra verten, ingen curl/docker/git/shell å starte; ingen flyt trenger en), og HOME er harnessens
+      // egen: aldri forelderens. Verdiene leses fra den levende prosessen, ikke fra det harnessen mente å gi den.
+      const harnessBin = join(system.tmp, "bin");
+      expect(liveEnvValue(proc, "PATH"), `${service}: PATH`).toBe(harnessBin);
+      expect(readdirSync(harnessBin), `${service}: ${harnessBin} skal være tom`).toEqual([]);
+      expect(liveEnvValue(proc, "HOME"), `${service}: HOME`).toBe(join(system.tmp, "home"));
     }
     expect(system.profile.name).toBe("baseline");
   });
