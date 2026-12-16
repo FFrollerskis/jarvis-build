@@ -3,12 +3,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  CONNECTION_AUDIT_TYPES, CONNECTION_CLIENT_DENIAL_REASON, CONNECTION_DENIAL_CODES, CONNECTION_EVENT_REASONS, CONNECTION_EVENT_TYPES, CONNECTION_SIGNAL_KINDS, CONNECTION_STATUSES, CONNECTION_TRANSITIONS, MC_CONNECTIONS_ENV, PROVIDER_GATED_FUNCTIONS,
-  PROVIDER_VERIFICATION_RERUN_REASONS, PROVIDER_VERIFICATION_STATUSES, connectionsConfigProblems
+  CONNECTION_AUDIT_TYPES, CONNECTION_CLIENT_DENIAL_REASON, CONNECTION_DENIAL_CODES, CONNECTION_EVENT_REASONS, CONNECTION_EVENT_TYPES, CONNECTION_SIGNAL_KINDS, CONNECTION_STATUSES, CONNECTION_STOPPING_DENIAL_CODES, CONNECTION_TRANSITIONS, MC_CONNECTIONS_ENV,
+  PROVIDER_GATED_FUNCTIONS, PROVIDER_VERIFICATION_RERUN_REASONS, PROVIDER_VERIFICATION_STATUSES, connectionsConfigProblems
 } from "@jarvis/contracts";
 import {
-  CONNECTION_CANDIDATES_MAX, ConnectionInvalidationPoller, ConnectionInvalidator, DEFAULT_CONNECTION_GATE_TIMEOUT_MS, DEFAULT_INVALIDATION_SINK_TIMEOUT_MS, DEFAULT_SWEEP_LIMIT, EV17_CONNECTION_MAX_ROWS, MAX_POLL_PAGES_PER_TENANT,
-  POLL_FAILURE_LAG_CAP_MS, scanForSecrets
+  CONNECTION_CANDIDATES_MAX, ConnectionInvalidationPoller, ConnectionInvalidator, DEFAULT_CONNECTION_GATE_DEDUPE_MAX_KEYS, DEFAULT_CONNECTION_GATE_DEDUPE_WINDOW_MS, DEFAULT_CONNECTION_GATE_TIMEOUT_MS, DEFAULT_INVALIDATION_SINK_TIMEOUT_MS,
+  DEFAULT_SWEEP_BATCH_SIZE, DEFAULT_SWEEP_LIMIT, EV17_CONNECTION_MAX_ROWS, MAX_POLL_PAGES_PER_TENANT, POLL_FAILURE_LAG_CAP_MS, scanForSecrets
 } from "@jarvis/core";
 import { ACTOR, ConnectionsKit } from "../../../modules/core/test/support/connections-db.ts";
 import { testCatalog } from "../../../modules/core/test/support/connections-fakes.ts";
@@ -145,11 +145,19 @@ describe("gate, invalidering, sveip og provider-verifisering (§3, §5, §6, §7
     expect(s5).toContain("`invalidation_partial`");
   });
 
-  it("§6 og §8: sveiptaket (200), EV-17-taket (2000), sveipets aktor og de tre malingene er i dokumentet", () => {
-    expect(DEFAULT_SWEEP_LIMIT).toBe(200);
+  it("§6 og §8: sveiptaket (5000 totalt, omganger på 200; --limit 1-9999), EV-17-taket (2000), sveipets aktor og de tre malingene er i dokumentet", () => {
+    // fiksrunde 1 (A-L3): taket er det TOTALE antallet per tenant (var 200 uten markør), lest i omganger på 200 over en nøkkelmarkør
+    expect(DEFAULT_SWEEP_LIMIT).toBe(5_000);
+    expect(DEFAULT_SWEEP_BATCH_SIZE).toBe(200);
+    expect(() => parseConnectionsCliArgs(["sweep", "--tenant", "t", "--limit", "9999"])).not.toThrow();
+    expect(() => parseConnectionsCliArgs(["sweep", "--tenant", "t", "--limit", "10000"])).toThrow();
+    expect(() => parseConnectionsCliArgs(["sweep", "--tenant", "t", "--limit", "0"])).toThrow();
     expect(EV17_CONNECTION_MAX_ROWS).toBe(2000);
     const s6 = section("## 6. Sveipet", "## 7.");
-    for (const needle of ["standard 200 tilkoblinger per tenant", "TAK NÅDD", "`system:connection_sweep`", "`connection.swept`", "STRAMMER KUN INN"]) expect(s6, needle).toContain(needle);
+    for (const needle of [
+      "standard tak 5000 levende tilkoblinger per tenant, `DEFAULT_SWEEP_LIMIT`", "lest i omganger på 200, `DEFAULT_SWEEP_BATCH_SIZE`", "`connection_id > siste`", "`--limit` 1-9999 er det TOTALE taket per tenant", "TAK NÅDD", "`system:connection_sweep`", "`connection.swept`", "STRAMMER KUN INN"
+    ]) expect(s6, needle).toContain(needle);
+    expect(s6).not.toContain("standard 200 tilkoblinger per tenant");
     const s8 = section("## 8. EV-17-koblingen", "## 9.");
     for (const needle of ["`revoked_without_replacement`", "`verification_expired`", "`verification_failed`", "`degraded`", "høyst 2000 rader (`EV17_CONNECTION_MAX_ROWS`", "BYTE-FOR-BYTE", "ingen egen rotator"]) expect(s8, needle).toContain(needle);
   });
@@ -160,6 +168,33 @@ describe("gate, invalidering, sveip og provider-verifisering (§3, §5, §6, §7
     for (const fn of PROVIDER_GATED_FUNCTIONS) expect(s7, fn).toContain(`\`${fn}\``);
     for (const reason of PROVIDER_VERIFICATION_RERUN_REASONS) expect(s7, reason).toContain(`\`${reason}\``);
     expect(s7).toContain("BUILT_UNWIRED");
+  });
+
+  it("§3 (fiksrunde 1): deny-wins, startsjekk mot re-sjekk (D5), dedupe-konstantene og at den ukvalifiserte påstanden ikke finnes i dokumentet eller i gateway.ts", () => {
+    expect([...CONNECTION_STOPPING_DENIAL_CODES]).toEqual(["connection_revoked", "connection_suspended"]);
+    expect(DEFAULT_CONNECTION_GATE_DEDUPE_WINDOW_MS).toBe(60_000);
+    expect(DEFAULT_CONNECTION_GATE_DEDUPE_MAX_KEYS).toBe(2_048);
+    const s3 = section("## 3. Gate i Tool Gateway", "## 4.");
+    for (const needle of [
+      "DENY-WINS per connector", "`connection_revoked`/`connection_suspended`", "`resume`", "`retire`", "`findByCredentialRef`/`sref_`", "DEFERRED til MC6b/MC9", "hver `retire` avdekker den neste", "kun startsjekken", "ETTER godkjenningens `decision.commit`", "FAIL-SAFE",
+      "`recheck_connection_unavailable`", "standard 60 s", "`DEFAULT_CONNECTION_GATE_DEDUPE_WINDOW_MS`", "2048 nøkler", "`DEFAULT_CONNECTION_GATE_DEDUPE_MAX_KEYS`", "`suppressed_count`", "`tool.denied`", "PARTIAL"
+    ]) expect(s3, needle).toContain(needle);
+    // påstanden «en nektet tilkobling leser aldri en hemmelighet og brenner aldri en godkjenning» gjelder KUN startsjekken (review B, F3): den ukvalifiserte formen skal ikke finnes igjen
+    const gateway = readFileSync(join(ROOT, "modules/tool-gateway/src/gateway.ts"), "utf8");
+    for (const text of [DOC, gateway]) expect(text).not.toMatch(/en nektet tilkobling\s+(?:leser aldri en hemmelighet og brenner aldri en godkjenning|verken leser en hemmelighet eller brenner en godkjenning)/);
+    for (const needle of ["ALLEREDE VED START (startsjekken)", "ligger ETTER hemmelighetsoppløsningen og ETTER `decision.commit`", "FAIL-SAFE"]) expect(gateway, needle).toContain(needle);
+  });
+
+  it("§1, §13 og §15 (fiksrunde 1): AI-egress er DEFERRED til MC6b (gaten sperrer kun Tool Gateway-kall), seeding er BUILT_UNWIRED, og de åpne PARTIAL/DEFERRED-punktene er navngitt", () => {
+    const s1 = section("## 1. Oversikt", "## 2.");
+    for (const needle of ["AI-egress via ModelGateway", "DEFERRED til MC6b", "sperrer kun Tool Gateway-kall", "BUILT_UNWIRED"]) expect(s1, needle).toContain(needle);
+    const s13 = section("## 13. NOT VERIFIED", "## 14.");
+    for (const needle of ["AI-egress via ModelGateway: DEFERRED til MC6b", "sperrer kun Tool Gateway-kall", "`seedForOrganization` er BUILT_UNWIRED", "NOT VERIFIED", "boot smoke", "`apps/api/test/wpmc6a-fix1-flow.test.ts`", "Ikke bevist (PARTIAL)"]) expect(s13, needle).toContain(needle);
+    const s15 = section("## 15. Begrensninger", "## 16.");
+    for (const needle of [
+      "Deny-wins er per connector og omfang", "DEFERRED til MC6b/MC9", "Dedupe av portens revisjon", "Seeding og `blocks`", "Sveipet og organisasjonen", "`valueLike`", "`terminalSafe`", "Poller-vinduet (A-L8", "ca. 120 s", "Sletting (A-L5", "`IDENTITY_SCAFFOLD`",
+      "(A-L7", "(A-I2)", "(A-I8)", "A-L6"
+    ]) expect(s15, needle).toContain(needle);
   });
 });
 
@@ -212,6 +247,39 @@ describe("CLI (§9) og oppstart (§10) er last mot koden", () => {
     for (const service of Object.keys(SERVICE_ENV).filter((s) => !["api", "worker", "migrate"].includes(s))) expect(SERVICE_ENV[service], service).not.toContain(MC_CONNECTIONS_ENV);
     const envExample = readFileSync(join(ROOT, ".env.example"), "utf8");
     expect(envExample).toContain(MC_CONNECTIONS_ENV);
+  });
+
+  it("§9 (fiksrunde 1): forhåndsvisningens faste tekster (MERK, EFFEKT, ADVARSEL) og reserven for nødbremsen står både i CLI-en og i runbooken", () => {
+    const cli = readFileSync(join(ROOT, "apps/api/src/connections-cli.ts"), "utf8");
+    const s9 = section("## 9. CLI-er", "## 10.");
+    for (const text of ["MERK:", "EFFEKT (deny-wins)", "ADVARSEL:", "FALLBACK"]) {
+      expect(cli, text).toContain(text);
+      expect(s9, text).toContain(text);
+    }
+    // kommandolinjen reserven skriver per tilkobling (kun id-er og faste koder) er den samme som dokumentert
+    expect(cli).toContain("--tenant ${scope.tenant} --connection ${id} --reason ${scope.reason} --confirm ${id}");
+    for (const needle of ["<suspend|revoke> --tenant <tenant> --connection <id> --reason <årsak> --confirm <id>", "UTFØRES ikke når dry-run selv feiler", "høyst 200 linjer", "ingen ny semantikk i `--confirm`"]) expect(s9, needle).toContain(needle);
+  });
+
+  it("§11 (fiksrunde 1, A-M1): sekvensgjenopprettingen og unikhetsreglene dokumentet navngir finnes i koden og i migrasjonene", () => {
+    const s11 = section("## 11. Rollback og gjenoppretting", "## 12.");
+    const backup = readFileSync(join(ROOT, "modules/watchdog/src/backup.ts"), "utf8");
+    expect(backup).toContain("export async function resetRestoredSequences(");
+    expect(backup).toMatch(/await resetRestoredSequences\(client, TIER1_TABLES\.filter/);
+    const registry = readFileSync(join(ROOT, "modules/core/src/connections/registry.ts"), "utf8");
+    const providers = readFileSync(join(ROOT, "modules/core/src/connections/providers.ts"), "utf8");
+    for (const [code, source] of [["connection_registry_db_error:23505", registry], ["provider_verification_db_error:23505", providers]] as const) {
+      expect(s11, code).toContain(code);
+      expect(source, code).toContain(code);
+    }
+    for (const name of ["service_connections_live_label_uq", "service_connections_live_delegated_uq"]) {
+      expect(s11, name).toContain(`\`${name}\``);
+      expect(MIGRATIONS, name).toContain(name);
+      expect(registry, name).toContain(name);
+    }
+    expect(s11).toContain("`provider_verifications_tenant_id_provider_kind_key`");
+    expect(providers).toContain("provider_verifications_tenant_id_provider_kind_key");
+    for (const needle of ["`resetRestoredSequences`", "`modules/watchdog/src/backup.ts`", "OVERRIDING SYSTEM VALUE", "`audit_events_pkey`", "STØRSTE verdien", "NOT VERIFIED"]) expect(s11, needle).toContain(needle);
   });
 });
 

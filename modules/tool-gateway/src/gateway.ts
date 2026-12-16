@@ -700,9 +700,11 @@ export interface ToolGatewayOptions {
   orgSecrets?: OrgCredentialResolver;
   /**
    * WP-MC6a (HF3 MC-6 del a; KUN med JARVIS_MC_CONNECTIONS=observe|enforce): ORG-SCOPET frys/revoke. Porten spør tilkoblingsregisteret om kallet treffer en REGISTRERT tilkobling (tenant, prosessens miljø, connector) og om den er tilgjengelig. Plassert ETTER eier-bindingen,
-   * `credential_ref_resolver`, den GLOBALE frysen og tilbakekallingen (`isFrozenDurable`/`isRevokedDurable`, uendret og sjekket først: ingen vei der en org-revoke omgår den globale, og omvendt) og FØR hemmelighetsoppløsningen og godkjenningens nonce (en nektet tilkobling
-   * leser aldri en hemmelighet og brenner aldri en godkjenning). Sjekkes PÅ NYTT rett før leverandørkallet for klasse C/D med pipeline. Uregistrert = den eldre stien UENDRET; `deny` = den ene klientkoden `connection_unavailable` (ingen orakel for hvorfor); `observe` endrer aldri
-   * atferden. Sikkerhetsbryterne og selvgjenopprettingen er unntatt som for `orgWriteGate`. Utelatt (flagg AV) = ingen ekstra kode og ingen ny spørring: identisk med main.
+   * `credential_ref_resolver`, den GLOBALE frysen og tilbakekallingen (`isFrozenDurable`/`isRevokedDurable`, uendret og sjekket først: ingen vei der en org-revoke omgår den globale, og omvendt) og FØR hemmelighetsoppløsningen og godkjenningens nonce: et kall som
+   * nektes ALLEREDE VED START (startsjekken) leser aldri en hemmelighet og brenner aldri en godkjenning. Sjekkes PÅ NYTT rett før leverandørkallet for klasse C/D med pipeline, og DEN re-sjekken ligger ETTER hemmelighetsoppløsningen og ETTER `decision.commit`
+   * (godkjenningens nonce): en nekting der frigir ledger-reservasjonen og leverandøren kalles aldri, men hemmeligheten er da lest (kun i minnet) og godkjenningen er brukt (FAIL-SAFE: aldri et leverandørkall, aldri en gjenbrukt godkjenning). Uregistrert = den eldre
+   * stien UENDRET; `deny` = den ene klientkoden `connection_unavailable` (ingen orakel for hvorfor); `observe` endrer aldri atferden. Sikkerhetsbryterne og selvgjenopprettingen er unntatt som for `orgWriteGate`. Utelatt (flagg AV) = ingen ekstra kode og ingen ny
+   * spørring: identisk med main.
    */
   connections?: ConnectionGate;
   /** WP-T1 (K3/K4): modus for forespørselsavtrykk og nøkkelkrav. Utelatt = leses fra `JARVIS_TOOL_REQUEST_DIGEST` ved hvert kall (standard `off` = identisk med main). Tester kan sette den eksplisitt. */
@@ -1169,8 +1171,8 @@ export class ToolGateway {
     if (!isCredentialRevocationSelfRecovery && (await this.controls?.isRevokedDurable(credentialRef))) {
       return deny("credential_revoked");
     }
-    // WP-MC6a (K4): org-scopet frys/revoke mot tilkoblingsregisteret. NØYAKTIG her: etter den globale frysen/tilbakekallingen over (som alltid slår først) og FØR hemmelighetsoppløsningen under og godkjenningens nonce lenger ned (en nektet tilkobling
-    // verken leser en hemmelighet eller brenner en godkjenning). Uten porten (flagg AV) kjører ingenting herfra.
+    // WP-MC6a (K4): org-scopet frys/revoke mot tilkoblingsregisteret. NØYAKTIG her: etter den globale frysen/tilbakekallingen over (som alltid slår først) og FØR hemmelighetsoppløsningen under og godkjenningens nonce lenger ned (et kall som nektes HER, i
+    // startsjekken, verken leser en hemmelighet eller brenner en godkjenning; re-sjekken for klasse C/D lenger ned ligger etter begge). Uten porten (flagg AV) kjører ingenting herfra.
     if (this.options?.connections !== undefined && !exemptFromAbortGuard) {
       const connectionDenied = await connectionDenial(this.options.connections, {
         identity: request.identity, tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class, credential_ref: credentialRef,
@@ -1505,6 +1507,7 @@ export class ToolGateway {
       }
     }
     // WP-MC6a (K4): tilkoblingsregisteret kontrolleres PÅ NYTT rett før leverandørkallet for samme kall som over (klasse D-kjeden og klasse C-pipelinen tar tid; en tilbakekalling skal gjelde helt frem til kallet). Feiler det, frigis reservasjonen uten leverandørkall.
+    // MERK (FAIL-SAFE, ikke «ingen bivirkning»): denne sjekken ligger ETTER hemmelighetsoppløsningen og ETTER `decision.commit`, så hemmeligheten er lest (kun i minnet) og godkjenningen er brukt; ingen leverandørkall gjøres og godkjenningen kan ikke gjenbrukes.
     if (this.options?.connections !== undefined && !exemptFromAbortGuard && (classCRun !== null || (classDGoverned && ledgerKey !== undefined))) {
       const connectionDenied = await connectionDenial(this.options.connections, {
         identity: request.identity, tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class, credential_ref: credentialRef,
