@@ -39,6 +39,19 @@ describe("DA6 drift: ops/backup leser samme klassifisering som MC8a", () => {
     expect([...(declared?.[1] ?? "").matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort()).toEqual([...TRUSTED_ROLES].sort());
   });
 
+  it("signaturformene (F8): MC8a leser `p.oid::regprocedure::text` (standard search_path), skriptet `oidvectortypes` under `pg_catalog, pg_temp`; baseline-signaturene er skrevet i den formen begge gir for innebygde typer", () => {
+    const catalog = readFileSync(fileURLToPath(new URL("../src/testing/schema-classes/catalog.ts", import.meta.url)), "utf8");
+    expect(catalog, "MC8a har skiftet måte å utlede signaturen på: sammenlign formene på nytt (flyt 2, F8)").toContain("p.oid::regprocedure::text AS signature");
+    const sql = readFileSync(ISOLATION_SQL_PATH, "utf8");
+    expect(sql, "skriptet har skiftet måte å utlede signaturen på: sammenlign formene på nytt (flyt 2, F8)").toContain("replace(oidvectortypes(p.proargtypes), ', ', ',')");
+    expect(sql).toMatch(/^SET LOCAL search_path TO pg_catalog, pg_temp;$/m);
+    const baseline = mine.definerAllowlist ?? []; // typen er valgfri (MINI-konfiger i flyt 2 har ingen); loadIsolationClasses setter den alltid, og tomt gir rødt under
+    expect(baseline.length).toBeGreaterThanOrEqual(6);
+    // samme form som validatoren i post-restore-isolation.mjs krever: små bokstaver, ingen mellomrom (multiord-typer) og ingen punktum (skjemakvalifiserte brukertyper)
+    for (const signature of baseline) expect(signature, signature).toMatch(/^[a-z_][a-z0-9_]*\([a-z0-9_[\],]*\)$/);
+    expect(baseline).toEqual(manifest.definer_allowlist.map((e) => e.signature).sort());
+  });
+
   it("alle regler et unntak finnes for er regler SQL-skriptet faktisk produserer, eller `tenant_index_missing` (ytelse, ikke isolasjon: bevisst ikke sjekket etter restore)", () => {
     const produced = new Set(["platform_app_access", "policy_true", "tenant_fk_missing", "tenant_id_nullable"]);
     for (const e of manifest.exceptions) {

@@ -26,7 +26,7 @@ import { seedTenant, startVisionDb, type VisionDb } from "../../../modules/visio
  *  2. `runBackup` lager et ekte, age-kryptert sett (globals + én dump per database + manifest med radtall). `runRestoreVerify` gjenoppretter det i en TOM, separat klynge og sammenligner
  *     tabeller og radtall - og kjører så isolasjonsbeviset (`post-restore-isolation.sql`) som runtime-rollen mot den gjenopprettede databasen.
  *  3. Beviset er ikke tomt: antallet skjulte rader stemmer med en UAVHENGIG telling som superuser, og samme dom/tellere gis på kilden og på den gjenopprettede databasen.
- *  4. MUTANTER: hvert av 25 brudd (RLS av/ikke tvunget, BYPASSRLS på gruppe- og innloggingsrolle, `USING (true)` (også på en minne-lignende tabell, der rom-porten står igjen), bred policy, droppet policy, TRUNCATE, eier = runtime, visning, forelder med superuser,
+ *  4. MUTANTER: hvert brudd i denne listen (RLS av/ikke tvunget, BYPASSRLS på gruppe- og innloggingsrolle, `USING (true)` (også på en minne-lignende tabell, der rom-porten står igjen), bred policy, droppet policy, TRUNCATE, eier = runtime, visning, forelder med superuser,
  *     NULL-bar tenant_id, droppet FK, ukjent tabell, skrivbar GLOBAL, PLATFORM-tilgang utover unntaket, USER_OWNED-lekkasje, RLS av på person_tenants, utvidet WITH CHECK, UPDATE uten WITH CHECK,
  *     omdøpt tenant_id, people-lekkasje uten RLS på person_tenants, og en fiendtlig `public.iso_v` som ville svelget funnene hvis search_path lot `public` gå foran) gjøres på den gjenopprettede
  *     databasen og MÅ gi `ok: false` med riktig regel; tilbakestilling gir ren dom igjen. I tillegg: oppdelte (riktige) policyer gir ren dom, `own_rows_visible` stemmer med en uavhengig telling, og et
@@ -407,7 +407,7 @@ describe("MUTANTER på den gjenopprettede databasen: hvert brudd gir ok: false m
   });
 });
 
-describe("FIENDTLIGE SETT (fiksrunde 1: F3 til F6, fiksrunde 2: F6 a til d): hver ny kontroll feller sitt sett, og feiler hvis kontrollen fjernes", () => {
+describe("FIENDTLIGE SETT (fiksrunde 1: F3 til F6, fiksrunde 2: F6 a til d og F8 signaturformene): hver ny kontroll feller sitt sett, og feiler hvis kontrollen fjernes", () => {
   // `tables` er kun metadata i IsolationClasses (kjøreren leser den ikke); 0 holder minimalkonfigen typekorrekt.
   const MINI = { classes: { ORG_OWNED: ["tenants"], USER_OWNED: [], PLATFORM: [], GLOBAL: [] }, exceptions: new Set<string>(), parentAllowlist: [] as string[], tables: 0 };
   const clean = async (): Promise<IsolationResult> => {
@@ -880,6 +880,72 @@ describe("FIENDTLIGE SETT (fiksrunde 1: F3 til F6, fiksrunde 2: F6 a til d): hve
       expect((res.counts as Record<string, number>)["rollback_canary"]).toBe(0); // INSERT-en ble svelget: tellingen er det som faktisk ble lest, ikke en konstant
     } finally {
       await exec(["DROP EVENT TRIGGER mc8b_evt_canary", "DROP FUNCTION public.mc8b_evt_canary()"]);
+    }
+    await clean();
+  });
+
+  // ---- F8: signaturformene (delta-review LOW-6) ----
+  /**
+   * De to formene for en DEFINER-funksjons signatur: skriptets (`oidvectortypes` med `, ` -> `,`, kjørt under `SET LOCAL search_path TO pg_catalog, pg_temp`, slik skriptet selv gjør) og MC8a sin
+   * (`p.oid::regprocedure::text` under standard search_path). Samme uttrykk som i `post-restore-isolation.sql` og `catalog.ts`; drift-testen låser at kildene fortsatt har disse uttrykkene.
+   */
+  async function definerSignatures(): Promise<{ script: string[]; mc8a: string[] }> {
+    const client = await scratchPool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL search_path TO pg_catalog, pg_temp");
+      const script = (await client.query("SELECT p.proname::text || '(' || replace(oidvectortypes(p.proargtypes), ', ', ',') || ')' AS sig FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.prosecdef AND n.nspname = 'public'")).rows as Array<{ sig: string }>;
+      await client.query("ROLLBACK");
+      const mc8a = (await client.query("SELECT p.oid::regprocedure::text AS sig FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.prosecdef AND n.nspname = 'public'")).rows as Array<{ sig: string }>;
+      return { script: script.map((r) => r.sig).sort(), mc8a: mc8a.map((r) => r.sig).sort() };
+    } finally {
+      client.release();
+    }
+  }
+  const pick = (list: string[], name: string): string => {
+    const found = list.find((sig) => sig.startsWith(`${name}(`));
+    if (found === undefined) throw new Error(`signaturen ${name}(...) finnes ikke i listen`);
+    return found;
+  };
+
+  it("F8: skriptets signaturform og MC8a sin regprocedure-form gir SAMME tekst for hver SECURITY DEFINER-funksjon i den gjenopprettede databasen, og hver baseline-signatur finnes i begge", async () => {
+    const { script, mc8a } = await definerSignatures();
+    const baseline = loadIsolationClasses().definerAllowlist ?? []; // valgfri i typen, alltid satt av loadIsolationClasses: tom feller under
+    expect(baseline.length).toBeGreaterThanOrEqual(6);
+    expect(script).toEqual(mc8a); // ingen brukerdefinerte argumenttyper blant DEFINER-funksjonene i dag: formene er identiske
+    expect(mc8a).toEqual([...baseline].sort()); // MC8a: default deny, så settet av DEFINER-funksjoner i `public` ER baselinen (ingen flere, ingen færre)
+    for (const signature of baseline) expect(script, signature).toContain(signature);
+  });
+
+  it("F8 PINNET OG KJENT: multiord-typer (`character varying`, `timestamp with time zone`) gir lik tekst i begge former; en brukerdefinert argumenttype er `public.<type>` i skriptet og `<type>` hos MC8a, så den kan ikke stå på en felles baseline (DEFERRED)", async () => {
+    await exec([
+      "CREATE TYPE public.mc8b_enum AS ENUM ('a', 'b')",
+      "CREATE FUNCTION public.mc8b_sig_b(character varying, timestamp with time zone, double precision, integer[]) RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$ SELECT 1 $f$",
+      "CREATE FUNCTION public.mc8b_sig_u(character varying, public.mc8b_enum) RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$ SELECT 1 $f$"
+    ]);
+    try {
+      const { script, mc8a } = await definerSignatures();
+      // innebygde typer, også de med mellomrom i navnet: lik tekst
+      expect(pick(script, "mc8b_sig_b")).toBe("mc8b_sig_b(character varying,timestamp with time zone,double precision,integer[])");
+      expect(pick(mc8a, "mc8b_sig_b")).toBe(pick(script, "mc8b_sig_b"));
+      // en brukerdefinert type: skjemakvalifisert når search_path er pg_catalog, pg_temp (skriptet), ukvalifisert når public er med (MC8a)
+      expect(pick(script, "mc8b_sig_u")).toBe("mc8b_sig_u(character varying,public.mc8b_enum)");
+      expect(pick(mc8a, "mc8b_sig_u")).toBe("mc8b_sig_u(character varying,mc8b_enum)");
+
+      // skriptets form på baselinen: funksjonene er på baseline (egen sikker search_path), ingen funn
+      const base = loadIsolationClasses().definerAllowlist ?? [];
+      expect(base.length).toBeGreaterThanOrEqual(6);
+      const asScript = await runWithSettings({ definer_allowlist: [...base, pick(script, "mc8b_sig_b"), pick(script, "mc8b_sig_u")].join(";") });
+      expect(asScript, JSON.stringify(asScript.violations ?? asScript.error)).toMatchObject({ ok: true, violations_total: 0 });
+
+      // MC8a sin form på baselinen: multiord-funksjonen er fortsatt på baseline, men den med en brukerdefinert type er det IKKE (formene er ulike): kjent og pinnet, ikke et skjult hull
+      const asMc8a = await runWithSettings({ definer_allowlist: [...base, pick(mc8a, "mc8b_sig_b"), pick(mc8a, "mc8b_sig_u")].join(";") });
+      expect(asMc8a.ok).toBe(false);
+      expect(rulesOf(asMc8a)).toEqual(["definer_function"]);
+      expect(asMc8a.violations_total).toBe(1);
+      expect(asMc8a.violations).toContainEqual({ rule: "definer_function", table: null, detail: "public.mc8b_sig_u(character varying,public.mc8b_enum):postgres" });
+    } finally {
+      await exec(["DROP FUNCTION public.mc8b_sig_b(character varying, timestamp with time zone, double precision, integer[])", "DROP FUNCTION public.mc8b_sig_u(character varying, public.mc8b_enum)", "DROP TYPE public.mc8b_enum"]);
     }
     await clean();
   });

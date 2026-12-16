@@ -197,6 +197,32 @@ describe("fiksrunde 1 (F3 til F6): oppsett, rekkefølge og avbrudd", () => {
     expect(() => loadIsolationClasses({ manifestPath: join(dir, "bad.json"), migrationsDir: migrations })).toThrow(IsolationConfigError);
   });
 
+  it("F8 PINNET OG KJENT: signaturformen er smal med vilje: mellomrom (multiord-typer som `character varying`), punktum (skjemakvalifiserte brukertyper) og store bokstaver avvises (fail-closed), også fra et manifest; kun innebygde enkeltordstyper slipper gjennom", () => {
+    // Dokumentert begrensning (runbook §12c): en DEFINER-funksjon med en brukerdefinert eller multiord-argumenttype kan ikke stå på den felles baselinen. MC8a (`regprocedure`) og skriptet (`oidvectortypes`) skriver slike
+    // typer ulikt, og validatoren nekter heller enn å la en baseline-oppføring stille slutte å treffe. Å lempe på dette krever en egen, begrunnet endring av både skriptet og denne testen.
+    const base = { ORG_OWNED: [], USER_OWNED: [], PLATFORM: [], GLOBAL: [] };
+    for (const wide of ["fn(character varying)", "fn(timestamp with time zone)", "fn(double precision)", "fn(public.my_type)", "fn(text,public.my_type)", "fn(text, integer)"]) {
+      expect(() => buildIsolationPreamble({ classes: base, definerAllowlist: [wide] }), wide).toThrow(IsolationConfigError);
+      expect(() => buildIsolationPreamble({ classes: base, definerAllowlist: [wide] }), wide).toThrow(/ugyldig signatur/);
+    }
+    // Store bokstaver i typenavnet: Postgres skriver innebygde typer med små bokstaver (og siterer andre navn), så en slik oppføring ville aldri truffet en funksjon.
+    for (const upper of ["fn(Text)", "fn(text,INTEGER)"]) {
+      expect(() => buildIsolationPreamble({ classes: base, definerAllowlist: [upper] }), upper).toThrow(/ugyldig signatur/);
+    }
+    const narrow = ["fn()", "fn(text)", "fn(text,integer,text[])", "fn(bigint,uuid)"];
+    expect(buildIsolationPreamble({ classes: base, definerAllowlist: narrow })).toContain(`SET jarvis_restore.definer_allowlist = '${narrow.join(";")}';`);
+    const dir = tempDir("mc8b-iso-sigform-");
+    const migrations = join(dir, "migrations");
+    mkdirSync(migrations);
+    writeFileSync(join(migrations, "001_x.sql"), "-- jarvis-class: b ORG_OWNED\n");
+    ["fn(character varying)", "fn(public.my_type)"].forEach((wide, index) => {
+      const manifestPath = join(dir, `wide${index}.json`);
+      writeFileSync(manifestPath, JSON.stringify({ classes: base, exceptions: [], definer_allowlist: [{ signature: wide, reason: "r" }] }));
+      expect(() => loadIsolationClasses({ manifestPath, migrationsDir: migrations }), wide).toThrow(IsolationConfigError);
+      expect(() => loadIsolationClasses({ manifestPath, migrationsDir: migrations }), wide).toThrow(/ugyldig signatur/);
+    });
+  });
+
   it("hendelsestrigger-sjekken står FØR første temp-objekt (og før alt som leser), og avbryter med en stage", () => {
     const firstTemp = code.search(/CREATE\s+TEMP\s+TABLE/i);
     const check = code.search(/pg_event_trigger/i);
