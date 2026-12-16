@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
 import { ConversationGraphService } from "@jarvis/conversation-graph";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, OwnerControls, PolicyGateway } from "@jarvis/policy";
-import { ToolGateway, createClassCPipeline, type ClassCMode, type SecretProvider, type ToolResult } from "@jarvis/tool-gateway";
+import { ToolGateway, classCKeyedFingerprint, classCTextFingerprint, createClassCPipeline, type ClassCMode, type SecretProvider, type ToolResult } from "@jarvis/tool-gateway";
 import { CommsStore, CommsTransport, GoogleContacts, OutboundFunnel, commsClassCAdapters, commsToolDefinitions, parseCommsConfig } from "../src/index.ts";
 import { OWNER, TENANT_A, scriptedAdapter, startCommsDb, type CommsDb, testContentHasher } from "./support/harness.ts";
 
@@ -123,6 +124,8 @@ const block = async (w: number): Promise<Record<string, any>> => { // eslint-dis
   return (rows.filter((r) => r.payload["class_c"] !== undefined).at(-1)?.payload["class_c"] ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 };
 const ledger = async (k: string): Promise<{ status: string } | undefined> => (await db.admin.query("SELECT status FROM tool_executions WHERE idempotency_key = $1", [k])).rows[0] as never;
+/** Det USALTEDE avtrykket (SHA-256, første 12 hex) en angriper kan regne ut for en kandidat. */
+const sha12 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex").slice(0, 12);
 
 const EMAIL = "kontakt.auth2b@example.test";
 const PHONE = "+12025550123"; // reservert fiktivt område (NANP 555-01xx): kan aldri tilhøre en ekte person
@@ -149,6 +152,13 @@ describe("comms.contacts_create og comms.contacts_update mot den ekte transporte
     });
     const text = JSON.stringify(b);
     for (const pii of [EMAIL, PHONE, NAME, ORG]) expect(text, pii).not.toContain(pii);
+    // B-F2: kun NØKLEDE avtrykk (samme prosess = samme nøkkel); ingen `sha256_12`/`length`, og ikke det usaltede SHA-256-avtrykket en angriper kan regne ut
+    expect(text).not.toContain("sha256_12");
+    expect(b["after"].state.contact).toMatchObject({
+      emails: classCKeyedFingerprint.set("contact_emails", [EMAIL]), phones: classCKeyedFingerprint.set("contact_phones", [PHONE]),
+      organization: classCKeyedFingerprint.value("contact_organization", ORG), name: classCKeyedFingerprint.value("contact_name", `${NAME} Auth2b`)
+    });
+    for (const pii of [EMAIL, PHONE, `${NAME} Auth2b`, ORG]) expect(text, pii).not.toContain(sha12(pii));
     // replay: ingen nye kall og ingen ny kontakt
     const before = calls.length;
     expect(await run(gw, "contacts_create", CREATE, idem)).toMatchObject({ ok: true, deduplicated: true });
@@ -209,6 +219,14 @@ async function tablesContaining(needle: string): Promise<string[]> {
 }
 const PII_NEEDLES = [EMAIL, PHONE, NAME, ORG, "Annetnavn", "kontakt.auth2b", "Auth2b"];
 const JOURNALS = ["audit_events", "tool_executions", "policy_decisions"];
+/** Alle 12-hex-«ord» (de 12 første tegnene i et SHA-256-avtrykk) i teksten til alle rader i revisjon, ledger og policyjournal. */
+async function twelveHexWordsInJournals(): Promise<Set<string>> {
+  const words = new Set<string>();
+  for (const table of JOURNALS) {
+    for (const row of (await db.admin.query(`SELECT x::text AS t FROM "${table}" x`)).rows as Array<{ t: string }>) for (const m of row.t.matchAll(/(?<![0-9a-f])[0-9a-f]{12}(?![0-9a-f])/g)) words.add(m[0]);
+  }
+  return words;
+}
 
 describe("fiksrunde 1: comms.contacts_update (B-F1 navn, e-post, telefon) og ingen personopplysninger i journalene", () => {
   const stateOf = (resource: string): Record<string, any> => people.get(resource)!; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -279,6 +297,19 @@ describe("fiksrunde 1: comms.contacts_update (B-F1 navn, e-post, telefon) og ing
       const hits = await tablesContaining(needle);
       for (const journal of JOURNALS) expect(hits.some((h) => h.startsWith(`${journal}(`)), `${needle} står i ${journal}`).toBe(false);
     }
+  }, 120_000);
+
+  it("B-F2: en angriper med lesetilgang til revisjon/ledger/policyjournal som hasher HELE kandidatrommet (alle 10 000 numre i området, og de kjente verdiene) finner INGEN av avtrykkene i radene", async () => {
+    const candidates = [EMAIL, PHONE, `${NAME} Auth2b`, NAME, "Auth2b", ORG, "Annetnavn", "ny.adresse.auth2b@example.test", "+12025550124"];
+    for (let i = 0; i < 10_000; i += 1) candidates.push(`+1202555${String(i).padStart(4, "0")}`);
+    const attack = new Set(candidates.flatMap((c) => [sha12(c), classCTextFingerprint(c).sha256_12, sha12(JSON.stringify([c]))]));
+    expect(attack.has(sha12(PHONE)), "kontroll: angrepet finner et usaltet avtrykk av telefonnummeret").toBe(true);
+    const words = await twelveHexWordsInJournals();
+    expect(words.size, "journalene har 12-hex-ord (nøklede avtrykk, digest-prefiks osv.)").toBeGreaterThan(0);
+    expect([...words].filter((w) => attack.has(w))).toEqual([]);
+    // og de nøklede avtrykkene vi forventer finnes faktisk i revisjonen (angrepet ser på riktig sted)
+    const audit = (await db.admin.query("SELECT payload::text AS t FROM audit_events WHERE tenant_id = $1", [TENANT_A])).rows.map((r) => (r as { t: string }).t).join("\n");
+    expect(audit).toContain(classCKeyedFingerprint.set("contact_emails", [EMAIL]).hmac_12);
   }, 120_000);
 });
 

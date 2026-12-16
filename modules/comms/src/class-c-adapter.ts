@@ -2,8 +2,9 @@
  * WP-AUTH2b: klasse C-adaptere for kommunikasjonsmodulen (egen policy, journal og credential-binding, så adapterne bor her og bruker KUN lesehandlinger som allerede finnes i `comms`-verktøyet): `comms.contacts_create`,
  * `comms.contacts_update` (Google Contacts, `JARVIS_COMMS_CONTACTS=on`) og `comms.edit_message` (Slack/Discord, `JARVIS_COMMS_OUTBOUND=on`). Alt er DORMANT bak `JARVIS_CLASS_C_PIPELINE` og NOT VERIFIED mot ekte leverandører.
  *
- * PERSONVERN: kontaktdata (navn, e-post, telefon, organisasjon) og meldingstekst er personopplysninger/fritekst, og revisjonsraden kan ikke slettes: bevis er KUN avtrykk (`{sha256_12, length}` over normaliserte, sorterte verdier),
- * flagg og tellinger - aldri selve verdiene. Sammenligningen skjer mellom avtrykk. Rollback for endringer er derfor en MANUELL prosedyre (forrige verdier lagres ikke).
+ * PERSONVERN: kontaktdata (navn, e-post, telefon, organisasjon) og meldingstekst er personopplysninger/fritekst, og revisjonsraden kan ikke slettes: bevis er KUN NØKLEDE avtrykk (`{hmac_12}`: HMAC-SHA-256 med en tilfeldig nøkkel per prosess,
+ * over normaliserte, sorterte, duplikatfrie verdier; se `class-c-fingerprint.ts` i tool-gateway), flagg og tellinger - aldri selve verdiene, og ikke et usaltet avtrykk (B-F2: et telefonnummer eller en e-postadresse kan ellers finnes igjen
+ * ved å hashe alle kandidater). Sammenligningen skjer mellom avtrykk innen ÉN kjøring (samme prosess, samme nøkkel). Rollback for endringer er derfor en MANUELL prosedyre (forrige verdier lagres ikke).
  *
  *   - `contacts_create`: ingen eksisterende mål å lese. Etterpå (`contacts_get` på ressursnavnet transporten returnerte) finnes kontakten, ressursnavnet stemmer, og hvert oppgitt felt har det oppgitte avtrykket (navn: kun at et visningsnavn
  *     finnes - Google beregner visningsformen, så den oppgitte verdien kan ikke forutsies; før opprettelsen fantes ingenting, så et visningsnavn er likevel ikke vakuumt). Ikke funnet rett etter skriving er UKJENT (`unverified`), aldri `mismatch` (forsinket lesing). Rollback: slett kontakten (`comms.contacts_delete`, ressursnavnet fra resultatet).
@@ -14,15 +15,17 @@
  *     tilbake (leverandørlesing av innhold er kun for Discord og bak et eget flagg): `message_text` står i `unobservable` (`coverage.complete: false`), aldri påstått.
  */
 import type { JsonValue } from "@jarvis/contracts";
-import { classCTextFingerprint, type ClassCAdapter, type ClassCExpectation, type ClassCReads } from "@jarvis/tool-gateway";
+import { classCKeyedFingerprint, type ClassCAdapter, type ClassCExpectation, type ClassCReads } from "@jarvis/tool-gateway";
 import { ContactsCreateSchema, ContactsUpdateSchema } from "./contacts.ts";
 import { EditParamsSchema } from "./funnel.ts";
 
 type Obj = Record<string, JsonValue>;
 const isObj = (value: unknown): value is Obj => value !== null && typeof value === "object" && !Array.isArray(value);
-const fp = (text: string): Obj => classCTextFingerprint(text) as unknown as Obj;
-/** Avtrykk av en verdiliste: normalisert (småbokstaver er allerede gjort av skjemaet/visningen), sortert og uavhengig av rekkefølge. */
-const listFp = (values: readonly string[]): Obj => fp([...values].sort().join("\n"));
+/** B-F2: ALLE personopplysninger går gjennom det NØKLEDE avtrykket (aldri `textFingerprint`/SHA-256 av råverdien). Én fast etikett per felt (domeneseparasjon; vakttesten krever en streng-literal); lister er SETT (sortert, duplikatfrie: også A-L3 for e-post/telefon som skjemaet kan gi dobbelt). */
+const nameFp = (text: string): Obj => classCKeyedFingerprint.value("contact_name", text) as unknown as Obj;
+const organizationFp = (text: string): Obj => classCKeyedFingerprint.value("contact_organization", text) as unknown as Obj;
+const emailsFp = (values: readonly string[]): Obj => classCKeyedFingerprint.set("contact_emails", values) as unknown as Obj;
+const phonesFp = (values: readonly string[]): Obj => classCKeyedFingerprint.set("contact_phones", values) as unknown as Obj;
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
 
 interface ContactFields { given_name?: string | undefined; family_name?: string | undefined; organization?: string | undefined; emails?: string[] | undefined; phones?: string[] | undefined }
@@ -42,10 +45,10 @@ function contactState(contact: Obj, include: { names: boolean; emails: boolean; 
   return {
     exists: true,
     resource_name: typeof contact["resource_name"] === "string" ? contact["resource_name"] : null,
-    ...(include.names ? { name: typeof contact["display_name"] === "string" && contact["display_name"] !== "" ? fp(contact["display_name"]) : null } : {}),
-    ...(include.emails ? { emails: listFp(strings(contact["emails"])) } : {}),
-    ...(include.phones ? { phones: listFp(strings(contact["phones"])) } : {}),
-    ...(include.organization ? { organization: typeof contact["organization"] === "string" ? fp(contact["organization"]) : null } : {})
+    ...(include.names ? { name: typeof contact["display_name"] === "string" && contact["display_name"] !== "" ? nameFp(contact["display_name"]) : null } : {}),
+    ...(include.emails ? { emails: emailsFp(strings(contact["emails"])) } : {}),
+    ...(include.phones ? { phones: phonesFp(strings(contact["phones"])) } : {}),
+    ...(include.organization ? { organization: typeof contact["organization"] === "string" ? organizationFp(contact["organization"]) : null } : {})
   };
 }
 
@@ -82,9 +85,9 @@ export const commsContactsCreateAdapter: ClassCAdapter = {
       { path: "contact.exists", op: "equals", value: true },
       { path: "contact.resource_name", op: "equals", value: mutation.external_id },
       ...(touchesName(f) ? [{ path: "contact.name", op: "present" } as ClassCExpectation] : []),
-      ...(f.emails !== undefined ? [{ path: "contact.emails", op: "equals", value: listFp(f.emails) } as ClassCExpectation] : []),
-      ...(f.phones !== undefined ? [{ path: "contact.phones", op: "equals", value: listFp(f.phones) } as ClassCExpectation] : []),
-      ...(f.organization !== undefined ? [{ path: "contact.organization", op: "equals", value: fp(f.organization) } as ClassCExpectation] : [])
+      ...(f.emails !== undefined ? [{ path: "contact.emails", op: "equals", value: emailsFp(f.emails) } as ClassCExpectation] : []),
+      ...(f.phones !== undefined ? [{ path: "contact.phones", op: "equals", value: phonesFp(f.phones) } as ClassCExpectation] : []),
+      ...(f.organization !== undefined ? [{ path: "contact.organization", op: "equals", value: organizationFp(f.organization) } as ClassCExpectation] : [])
     ];
   },
 
@@ -137,9 +140,9 @@ export const commsContactsUpdateAdapter: ClassCAdapter = {
       // B-F1: en endring av for-/etternavn kan IKKE observeres. `contacts_get` viser kun Googles BEREGNEDE visningsnavn (ikke for-/etternavn), og et allerede satt visningsnavn finnes uansett («present» ble derfor sant også når leverandøren
       // ignorerte endringen). Ærlig svar: navnet står `unobservable` (`coverage.complete=false`, verdikt aldri `verified`); de øvrige feltene bevises som før, og et brudd der gir fortsatt `mismatch`.
       touchesName(f) ? { path: "contact.name", op: "unobservable", reason: "provider_computed_display_name" } : rest("contact.name"),
-      f.emails !== undefined ? { path: "contact.emails", op: "equals", value: listFp(f.emails) } : rest("contact.emails"),
-      f.phones !== undefined ? { path: "contact.phones", op: "equals", value: listFp(f.phones) } : rest("contact.phones"),
-      f.organization !== undefined ? { path: "contact.organization", op: "equals", value: fp(f.organization) } : rest("contact.organization")
+      f.emails !== undefined ? { path: "contact.emails", op: "equals", value: emailsFp(f.emails) } : rest("contact.emails"),
+      f.phones !== undefined ? { path: "contact.phones", op: "equals", value: phonesFp(f.phones) } : rest("contact.phones"),
+      f.organization !== undefined ? { path: "contact.organization", op: "equals", value: organizationFp(f.organization) } : rest("contact.organization")
     ];
   },
 

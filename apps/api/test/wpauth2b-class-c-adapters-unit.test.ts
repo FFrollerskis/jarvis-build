@@ -6,7 +6,8 @@ import { commsClassCAdapters } from "@jarvis/comms";
 import { growthClassCAdapters } from "@jarvis/growth";
 import { operationsClassCAdapters } from "@jarvis/operations";
 import { productClassCAdapters } from "@jarvis/product";
-import { classCTextFingerprint, createClassCPipeline, defaultClassCAdapters, type ClassCAdapter, type ClassCMutation, type ClassCReadFn } from "@jarvis/tool-gateway";
+import { createHash } from "node:crypto";
+import { classCKeyedFingerprint, classCTextFingerprint, createClassCPipeline, defaultClassCAdapters, type ClassCAdapter, type ClassCMutation, type ClassCReadFn } from "@jarvis/tool-gateway";
 
 /**
  * WP-AUTH2b del 1: de 17 nye adapterne UTEN database og uten nettverk, mot skriptede lesinger i den formen de EKSISTERENDE lesehandlingene faktisk returnerer (formene er verifisert mot de ekte tjenestene i
@@ -61,6 +62,8 @@ const NOTHING: ClassCMutation = { external_id: null, data: null };
 const AT = "2026-01-01T00:00:00.000Z";
 const SECRETISH = "FRITEKST-som-aldri-skal-i-bevis";
 const fp = (text: string) => classCTextFingerprint(text);
+/** Det USALTEDE avtrykket (SHA-256, første 12 hex) en angriper kan regne ut for enhver kandidat: skal ALDRI stå i bevis for personopplysninger (B-F2). */
+const unsaltedSha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex").slice(0, 12);
 
 const lead = (over: Record<string, JsonValue> = {}): Resp => ({ data: { lead_id: "lead-1", status: "new", closed_at: null, has_close_reason: false, title_sha256_12: "0123456789ab", ...over } });
 const opp = (over: Record<string, JsonValue> = {}): Resp => ({ data: { opportunity_id: "opp-1", stage: "new", closed_at: null, has_close_reason: false, value_ore: null, title_sha256_12: "0123456789ab", ...over } });
@@ -558,7 +561,10 @@ describe("comms.contacts_create / contacts_update (kun avtrykk av personopplysni
     expect(text).not.toContain(EMAIL);
     expect(text).not.toContain("Syntetisk");
     expect(text).not.toContain("example.test");
-    expect(r.audit["after"].state.contact.emails).toEqual(fp(EMAIL));
+    // B-F2: avtrykket er NØKLET (samme prosess = samme nøkkel, så testen kan regne det ut), og er ikke det usalte SHA-256-avtrykket av e-posten
+    expect(r.audit["after"].state.contact.emails).toEqual(classCKeyedFingerprint.set("contact_emails", [EMAIL]));
+    expect(r.audit["after"].state.contact.emails).not.toEqual(fp(EMAIL));
+    expect(text).not.toContain(unsaltedSha256(EMAIL));
   });
 
   it("create: feil e-post, feil ressursnavn og manglende organisasjon er brudd; ikke funnet / ulesbar rett etter skriving er unverified, aldri mismatch", async () => {
@@ -672,6 +678,54 @@ describe("comms.contacts_create / contacts_update (kun avtrykk av personopplysni
     expect(noEtag.audit["verdict"]).toBe("verified");
     const good = await exec("comms.contacts_update", P, { contacts_get: [contactRow(), contactRow({ etag: "etag-2", organization: "Ny Org AS" })] }, UPD);
     expect(good.audit["preflight"].warnings).toEqual([]);
+  });
+
+  // ---- fiksrunde 1 (B-F2 = A-M2): personopplysninger kun som NØKLET avtrykk; (A-L3): duplikater i e-post/telefon ----
+  it("B-F2: telefon, e-post, navn og organisasjon står kun som nøklet avtrykk `{hmac_12}` (ingen `sha256_12`, ingen `length`), og INGEN av dem er det usaltede SHA-256-avtrykket en angriper kan regne ut", async () => {
+    const PHONE = "+12025550123";
+    const ORG = "Syntetisk Firma AS";
+    const row = contactRow({ phones: [PHONE], organization: ORG });
+    const P = { given_name: "Syntetisk", family_name: "Person", emails: [EMAIL], phones: [PHONE], organization: ORG };
+    const r = await exec("comms.contacts_create", P, { contacts_get: [row] }, { external_id: "people/c100", data: null });
+    expect(r.audit["verdict"]).toBe("verified");
+    const contact = r.audit["after"].state.contact;
+    expect(contact.emails).toEqual(classCKeyedFingerprint.set("contact_emails", [EMAIL]));
+    expect(contact.phones).toEqual(classCKeyedFingerprint.set("contact_phones", [PHONE]));
+    expect(contact.organization).toEqual(classCKeyedFingerprint.value("contact_organization", ORG));
+    expect(contact.name).toEqual(classCKeyedFingerprint.value("contact_name", "Syntetisk Person"));
+    for (const field of ["name", "emails", "phones", "organization"]) {
+      expect(Object.keys(contact[field]), field).toEqual(["hmac_12"]);
+      expect(contact[field].hmac_12, field).toMatch(/^[0-9a-f]{12}$/);
+    }
+    const text = JSON.stringify(r.audit);
+    expect(text).not.toContain("sha256_12");
+    expect(text).not.toContain("\"length\"");
+    // det usaltede avtrykket av enhver av verdiene (med og uten lengde-/liste-koding) står ingen steder i hele revisjonsblokken
+    for (const value of [EMAIL, PHONE, ORG, "Syntetisk Person", [EMAIL].sort().join("\n"), [PHONE].sort().join("\n")]) expect(text, value).not.toContain(unsaltedSha256(value));
+    const expected = JSON.stringify(r.audit["expected"]);
+    for (const value of [EMAIL, PHONE, ORG]) expect(expected, value).not.toContain(unsaltedSha256(value));
+  });
+
+  it("B-F2: samme prosess gir samme avtrykk for samme verdi (to kjøringer), uavhengig av rekkefølge og store/små bokstaver i e-post; en annen verdi og et annet felt gir et annet avtrykk", async () => {
+    const a = await exec("comms.contacts_create", { emails: [EMAIL, "annen.person@example.test"] }, { contacts_get: [contactRow({ emails: ["annen.person@example.test", EMAIL] })] }, { external_id: "people/c100", data: null });
+    const b = await exec("comms.contacts_create", { emails: ["ANNEN.PERSON@example.test", EMAIL] }, { contacts_get: [contactRow({ emails: [EMAIL, "annen.person@example.test"] })] }, { external_id: "people/c100", data: null });
+    expect(a.audit["verdict"]).toBe("verified");
+    expect(b.audit["verdict"]).toBe("verified");
+    expect(a.audit["after"].state.contact.emails).toEqual(b.audit["after"].state.contact.emails);
+    expect(a.audit["after"].state.contact.emails).toEqual(classCKeyedFingerprint.set("contact_emails", [EMAIL, "annen.person@example.test"]));
+    const other = await exec("comms.contacts_create", { emails: [EMAIL] }, { contacts_get: [contactRow()] }, { external_id: "people/c100", data: null });
+    expect(other.audit["after"].state.contact.emails).not.toEqual(a.audit["after"].state.contact.emails);
+    // samme tekst i to ulike felt gir ulike avtrykk (domeneseparasjon): e-posten som «organisasjon» ser ikke ut som e-posten som «e-post»
+    expect(classCKeyedFingerprint.value("contact_organization", EMAIL)).not.toEqual(classCKeyedFingerprint.value("contact_name", EMAIL));
+    expect(classCKeyedFingerprint.set("contact_emails", [EMAIL])).not.toEqual(classCKeyedFingerprint.set("contact_phones", [EMAIL]));
+  });
+
+  it("A-L3: duplikater i oppgitt e-post/telefon (skjemaet gjør store til små bokstaver, så `A@x` og `a@x` blir like) gir ikke falsk `mismatch`: avtrykket er av SETTET, og kontaktvisningen er allerede duplikatfri", async () => {
+    const dupEmails = ["Syntetisk.Person@example.test", EMAIL];
+    const create = await exec("comms.contacts_create", { emails: dupEmails }, { contacts_get: [contactRow({ emails: [EMAIL] })] }, { external_id: "people/c100", data: null });
+    expect(create).toMatchObject({ reason: null, audit: { verdict: "verified" } });
+    const update = await exec("comms.contacts_update", { resource_name: "people/c100", etag: "etag-1", emails: dupEmails, phones: ["+12025550124", "+1 202 555 0124"] }, { contacts_get: [contactRow(), contactRow({ etag: "etag-2", emails: [EMAIL], phones: ["+12025550124"] })] }, UPD);
+    expect(update).toMatchObject({ reason: null, audit: { verdict: "verified" } });
   });
 });
 
