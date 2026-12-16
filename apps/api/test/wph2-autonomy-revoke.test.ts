@@ -130,7 +130,12 @@ describe("L1: revisjonsraden redigeres (hemmeligheter) og er ikke et lager", () 
     for (let i = 0; i < 12; i += 1) deep = { ned: deep };
     expect(JSON.stringify(redactAuditValue(deep))).toContain("avkortet");
     expect(redactAuditValue([1, true, null, undefined, () => 1])).toEqual([1, true, null, null, null]);
-    expect((redactAuditValue(Array.from({ length: 80 }, (_, i) => i)) as unknown[]).length).toBe(50);
+    // WP-H3 N6: kappingen er ikke lenger stille. De 50 første beholdes, og en siste markør sier hvor mange som falt bort
+    // (before-bildet skal ikke se komplett ut når det er avkortet).
+    const capped = redactAuditValue(Array.from({ length: 80 }, (_, i) => i)) as unknown[];
+    expect(capped.length).toBe(51);
+    expect(capped.slice(0, 50)).toEqual(Array.from({ length: 50 }, (_, i) => i));
+    expect(capped[50]).toBe("[avkortet: 30 elementer til]");
   });
 
   it("et for stort parameterobjekt i før-bildet erstattes av en størrelsesmerknad (resten av før-bildet er uendret)", () => {

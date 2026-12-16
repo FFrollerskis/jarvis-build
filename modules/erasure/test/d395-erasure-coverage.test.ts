@@ -7,13 +7,15 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
-import { ErasureService } from "../src/index.ts";
+import { ERASURE_RETAINED, ErasureService } from "../src/index.ts";
 
 /**
  * D-395 (JARVIS-030): erasure-planene dekket 87 av 128 tabeller, og `session_grants` blokkerte sletting av enhver sesjon med et grant.
  *  A. Sesjon med grant kan slettes (FK-kaskade) - uten at runtime-rollen får DELETE på session_grants.
  *  B. Dekningsvakt: hver tabell med `tenant_id` står i planen ELLER i en eksplisitt, begrunnet BASELINE. Baselinen kan bare krympe: en NY tabell uten
  *     registrering feiler, og en baseline-tabell som blir dekket må fjernes fra listen.
+ *  C. (WP-H3 fiksrunde 1, review A-L2) «Beholdes»-katalogen (`ERASURE_RETAINED`) dekker HELE baselinen: hver baseline-tabell står ved navn i katalogen, er bevist kaskade-slettet (CASCADED, kontrollert mot databasen), eller
+ *     hører til den ene, navngitte «ikke uttømmende»-gruppen for append-only bevistabeller.
  */
 const PLAN_SRC = fileURLToPath(new URL("../src/plan.ts", import.meta.url));
 let stopEmbeddedPostgres: (() => Promise<void>) | undefined;
@@ -169,6 +171,9 @@ const BASELINE_REASON: Record<string, string> = {
   // WP-E1 (JARVIS-068, migrasjon 096): varig overgangshistorikk. ON DELETE CASCADE fra incidents (komposittnøkkel) fjerner den når hendelsen slettes; en BEFORE DELETE-vakt
   // avviser direkte sletting så lenge hendelsen finnes (append-only), så erasure går via hendelsen - aldri ved å skrive om historikken.
   incident_transitions: "CASCADED",
+  // WP-H3 fiksrunde 1 (review A-L2): tidligere feilmerket OPERATIONAL. `incident_repair_tasks.incident_id` har `ON DELETE CASCADE` mot `incidents`, og planen sletter `incidents`: lenkeraden (to id-er, intet eget innhold) forsvinner med hendelsen.
+  // Beviset er DB-sjekken i blokk C (CASCADED = nøyaktig tabellene FK-kaskaden fjerner fra planlagte tabeller), ikke dette navnet.
+  incident_repair_tasks: "CASCADED",
   // CRM_CORE: Business Graph-kjernen (companies/leads/opportunities/...) - PRE-EKSISTERENDE gap fra UA-3 P0 (se plan.ts-kommentar, D-66)
   business_activities: "CRM_CORE",
   business_companies: "CRM_CORE",
@@ -179,7 +184,6 @@ const BASELINE_REASON: Record<string, string> = {
   // OPERATIONAL: oppgave-/infra-/hendelsestilstand uten egen person-/space-nøkkel ennå
   deployments: "OPERATIONAL",
   incident_producer_runs: "OPERATIONAL",
-  incident_repair_tasks: "OPERATIONAL",
   infra_executions: "OPERATIONAL",
   infra_recovery_actions: "OPERATIONAL",
   memory_sources: "OPERATIONAL",
@@ -197,6 +201,11 @@ const BASELINE_REASON: Record<string, string> = {
   // BEVISST ikke i erasure-planen: å slette en markør ville fått konsumenten til å spille av hele historikken på nytt, og `jarvis_app` har ingen DELETE-grant. `events` (nye kolonner `actor_ref`/`person_id` i klartekst) er allerede
   // APPEND_ONLY_EVIDENCE over: pseudonymisering ved sletting er en åpen eierbeslutning sammen med `audit_events`.
   event_consumer_cursors: "OPERATIONAL",
+  // WP-H3 (HF1-rest, migrasjon 300): worker-registeret (ett hjerteslag per prosess og eier-tenant) og måletabellen (hjerteslag-bøtter og prosess-tellere) er ren DRIFTSTILSTAND: prosess-id (`worker-<hex>`/`api-<hex>`), rolle, bygg-merke, intervall, tidsstempler,
+  // antall og diskmålinger (etikett og tall, aldri sti) - ingen person-, bilde- eller innholdsdata og ingen fritekst (formatsjekker i migrasjonen). Registeret rydder selv radene (7 og 8 døgn). PRESIS: tabellene er IKKE dekket av noen erasure-plan og slettes IKKE
+  // av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`) - dette er en oppføring i GJELDSREGISTERET, ikke en løsning; de er tomme til en prosess startes med JARVIS_WORKER_REGISTRY=on (DORMANT).
+  worker_measurements: "OPERATIONAL",
+  worker_registry: "OPERATIONAL",
   tasks: "OPERATIONAL",
 };
 
@@ -215,5 +224,104 @@ describe("B: dekningsvakt", () => {
     const baseline = Object.keys(BASELINE_REASON);
     expect(uncovered.filter((t) => !baseline.includes(t)), "NYE tabeller uten erasure-registrering - registrer dem i plan.ts (eller baseline med begrunnelse)").toEqual([]);
     expect(baseline.filter((t) => !uncovered.includes(t)), "baseline-tabeller som nå ER dekket - fjern dem fra BASELINE_REASON").toEqual([]);
+  });
+});
+
+/**
+ * WP-H3 fiksrunde 1 (review A-L2): sletteplanens «beholdes»-katalog (`ERASURE_RETAINED`) skulle ikke etterlate baseline-tabeller uten omtale (43 manglet, 22 uten noen omtale). Filhodet i `memory-data-plan.ts` lover «aldri stille utelatt»;
+ * denne blokken GJØR det til en håndhevet egenskap: en NY baseline-tabell (f.eks. fra en annen pakke) feiler til den er nevnt, bevist kaskade-slettet eller hører til den navngitte, eksplisitt «ikke uttømmende» append-only-gruppen.
+ * De fem gruppene under har HVER tabell med sin egen korte begrunnelse (navnet står i teksten).
+ */
+const NEW_RETAINED_GROUPS = ["identity_links_and_devices", "secret_pointers_and_recovery", "infra_and_deploy_journal", "owner_policies_and_markers", "short_lived_operational_state"] as const;
+
+describe("C: beholdes-katalogen dekker hele baselinen - ingenting er stille utelatt", () => {
+  const namedInRetained = (): Set<string> => new Set(ERASURE_RETAINED.flatMap((r) => r.tables));
+  const tablesOf = (category: string): string[] => Object.entries(BASELINE_REASON).filter(([, c]) => c === category).map(([t]) => t).sort();
+
+  /**
+   * Tabellene planen faktisk sletter fra (slettekallene `run(client, mode, "<tabell>", ...)` i plan.ts) og tabellene en FK-kaskade fjerner fra dem (`ON DELETE CASCADE`, transitivt, lest fra `pg_constraint`).
+   * Blokk B sin «dekket» er for vid til dette (den teller også omtale i kommentarer, f.eks. `tenants`), så kaskaden regnes fra de faktiske slettekallene.
+   */
+  async function plannedAndCascade(): Promise<{ planned: Set<string>; cascadeOnly: string[] }> {
+    const plan = await readFile(PLAN_SRC, "utf8");
+    const planned = new Set([...plan.matchAll(/run\(client, mode, "([a-z_0-9]+)"/g)].map((m) => m[1] as string));
+    // uten disse ville vakten stille blitt tom hvis plan.ts fikk en annen kallestil
+    expect(planned.size, "slettekallene i plan.ts ble ikke funnet - oppdater mønsteret i blokk C").toBeGreaterThan(100);
+    for (const known of ["memory_items", "sessions", "incidents", "incident_diagnoses"]) expect(planned.has(known), `${known} skal være et slettekall i plan.ts`).toBe(true);
+    const { rows } = await adminPool.query(
+      `SELECT c.conrelid::regclass::text AS child, c.confrelid::regclass::text AS parent
+         FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace AND n.nspname = 'public'
+        WHERE c.contype = 'f' AND c.confdeltype = 'c'`
+    );
+    const clean = (s: string): string => s.replace(/^public\./, "").replace(/"/g, "");
+    const edges = (rows as { child: string; parent: string }[]).map((r) => ({ child: clean(r.child), parent: clean(r.parent) }));
+    const deleted = new Set(planned);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const e of edges) {
+        if (deleted.has(e.parent) && !deleted.has(e.child)) {
+          deleted.add(e.child);
+          grew = true;
+        }
+      }
+    }
+    return { planned, cascadeOnly: [...deleted].filter((t) => !planned.has(t)).sort() };
+  }
+
+  it("hver baseline-tabell har en plass: ved navn i katalogen (identitet, drift, CRM), kaskade-slettet (CASCADED) eller i den navngitte «ikke uttømmende»-gruppen (append-only bevis)", () => {
+    const named = namedInRetained();
+    const unplaced = Object.entries(BASELINE_REASON).filter(([t, c]) => c !== "APPEND_ONLY_EVIDENCE" && c !== "CASCADED" && !named.has(t)).map(([t, c]) => `${t} (${c})`);
+    expect(unplaced, "baseline-tabeller som verken står i ERASURE_RETAINED, er kaskade-slettet eller hører til append-only-gruppen - legg dem til med en kort, sann begrunnelse").toEqual([]);
+  });
+
+  it("append-only bevis: den navngitte «ikke uttømmende»-gruppen finnes og peker på baselinen, og runtime-rollen har ikke DELETE på noen av bevistabellene (kontrollert mot databasen)", async () => {
+    const group = ERASURE_RETAINED.find((r) => r.id === "append_only_evidence");
+    expect(group, "gruppen append_only_evidence mangler").toBeDefined();
+    expect(group?.reason_no).toMatch(/ikke uttømmende/);
+    expect(group?.doc).toContain("APPEND_ONLY_EVIDENCE");
+    const appendOnly = tablesOf("APPEND_ONLY_EVIDENCE");
+    for (const t of group?.tables ?? []) expect(appendOnly, `${t} står i append_only_evidence men er ikke APPEND_ONLY_EVIDENCE i baselinen`).toContain(t);
+    const { rows } = await adminPool.query(
+      "SELECT t.name AS table_name FROM unnest($1::text[]) AS t(name) WHERE has_table_privilege('jarvis_app', format('public.%I', t.name), 'DELETE') ORDER BY 1",
+      [appendOnly]
+    );
+    expect((rows as { table_name: string }[]).map((r) => r.table_name), "append-only bevistabeller der runtime-rollen har DELETE (de er da ikke lenger append-only)").toEqual([]);
+  });
+
+  it("CASCADED i baselinen er NØYAKTIG tabellene FK-kaskaden fjerner fra planlagte tabeller (kontrollert mot databasen), og ingen av dem står som beholdt", async () => {
+    const { cascadeOnly } = await plannedAndCascade();
+    expect(cascadeOnly, "kaskade-slettede tabeller må være merket CASCADED i baselinen (ellers står de feilaktig som beholdt/operasjonelle), og CASCADED-merkede må faktisk kaskade-slettes").toEqual(tablesOf("CASCADED"));
+    const named = namedInRetained();
+    expect(cascadeOnly.filter((t) => named.has(t)), "kaskade-slettede tabeller som står som beholdt i katalogen").toEqual([]);
+  });
+
+  it("oppføringer som gjelder ALLE omfang nevner ingen tabell planen sletter fra eller kaskaden fjerner", async () => {
+    const { planned, cascadeOnly } = await plannedAndCascade();
+    const wrong: string[] = [];
+    for (const r of ERASURE_RETAINED.filter((x) => x.scopes === undefined)) {
+      for (const t of r.tables) if (planned.has(t) || cascadeOnly.includes(t)) wrong.push(`${r.id}: ${t}`);
+    }
+    expect(wrong, "tabeller katalogen sier beholdes i alle omfang, men som planen sletter eller kaskaden fjerner").toEqual([]);
+  });
+
+  it("de fem nye gruppene: hver tabell er en ekte baseline-tabell, har sin egen begrunnelse (navnet står i teksten som eget ord), og gruppene gjelder alle omfang", async () => {
+    const { rows } = await adminPool.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'");
+    const real = new Set((rows as { table_name: string }[]).map((r) => r.table_name));
+    let total = 0;
+    for (const id of NEW_RETAINED_GROUPS) {
+      const entry = ERASURE_RETAINED.find((r) => r.id === id);
+      expect(entry, `gruppen ${id} mangler`).toBeDefined();
+      expect(entry?.scopes, `${id} gjelder alle omfang`).toBeUndefined();
+      for (const t of entry?.tables ?? []) {
+        total += 1;
+        expect(real.has(t), `${id}: ${t} er ikke en tabell`).toBe(true);
+        expect(BASELINE_REASON[t], `${id}: ${t} står ikke i baselinen`).toBeDefined();
+        expect(BASELINE_REASON[t], `${id}: ${t} er kaskade-slettet og kan ikke stå som beholdt`).not.toBe("CASCADED");
+        expect(new RegExp(`(?:^|[^a-z_0-9])${t}(?:[^a-z_0-9]|$)`).test(entry?.reason_no ?? ""), `${id}: ${t} mangler egen begrunnelse i teksten`).toBe(true);
+      }
+    }
+    // 21 tabeller manglet da H3 la til gruppene (den 22. er kaskade-slettet) + 2 fra WP-MC6a (`service_connections`, `provider_verifications`: tilkoblingsregisteret kom på `main` etter at H3 ble reviewet, og
+    // d395-baselinen krever at de står i katalogen; de står under `secret_pointers_and_recovery`). Tallet er pinnet slik at en tabell som legges til eller forsvinner uten en bevisst føring feller testen.
+    expect(total, "de fem gruppene dekker de 23 tabellene som tidligere manglet (21 fra H3 + 2 fra MC6a; den 24. er kaskade-slettet)").toBe(23);
   });
 });

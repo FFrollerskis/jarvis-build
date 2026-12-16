@@ -19,8 +19,8 @@
     "files": [
       "modules/core/src/index.ts"
     ],
-    "fingerprint": "sha256:686dd953a61074165bded9d0ff93474a01c8956bd9cdb0edc220571aecc257a1",
-    "changed_at": "2026-12-16T05:39:05.008Z"
+    "fingerprint": "sha256:cfd83a53e446655543b5e7983ab823316c0ffc8371f795ad9fea066e38973791",
+    "changed_at": "2026-12-16T09:42:55.668Z"
   },
   "code_paths": [
     "infra/local",
@@ -36,7 +36,8 @@
       "005_rls.sql",
       "078_tenant_scope_fk_identity.sql",
       "079_tenant_scope_fk_money.sql",
-      "080_tenant_scope_fk_rest.sql"
+      "080_tenant_scope_fk_rest.sql",
+      "290_trigger_function_search_path.sql"
     ],
     "services": [
       "db-bootstrap",

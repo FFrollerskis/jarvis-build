@@ -215,11 +215,15 @@ export const CONTROL_CENTER_FLAGS = {
  * WP-B3 (D-475, EV-23): en tredje, samme regler:
  *  - `evolutionApproval`: eierens avgjørelse om et endringsforslag (godkjenn/avvis/utsett) fra Evolusjon-senteret (`executive.record_evolution_decision`). Eier + signert enhet + step-up, klasse C. KUN en registrering i
  *    revisjonssporet - ingen virkning (selvendring er frosset, D-397). Krever i tillegg at Evolusjon-senteret er slått på og koblet inn (`JARVIS_CONTROL_CENTER_EVOLUTION`).
+ * WP-H3 (JARVIS-060): en fjerde, samme regler:
+ *  - `memoryErasure`: eierens eksport av minne, slettplan og bekreftet sletting (`POST /owner/memory-data`, `memory-data-routes.ts`). Eier + signert enhet + typet bekreftelse, klasse D håndheves av `ErasureService`/Policy Gateway.
+ *    Ruten er IKKE en kontrollsenter-knapp og ikke et modellverktøy; Minne- og Personvern-senteret viser kun at den er koblet inn og hva som er målt fra revisjonssporet. AV = ingen rute (404) og senterne er uendret.
  */
 export const CONTROL_FEATURE_FLAGS = {
   goldenSuite: "JARVIS_CONTROL_GOLDEN_SUITE",
   autonomyRevoke: "JARVIS_CONTROL_AUTONOMY_REVOKE",
-  evolutionApproval: "JARVIS_CONTROL_EVOLUTION_APPROVAL"
+  evolutionApproval: "JARVIS_CONTROL_EVOLUTION_APPROVAL",
+  memoryErasure: "JARVIS_CONTROL_CENTER_MEMORY_ERASURE"
 } as const;
 
 /**
