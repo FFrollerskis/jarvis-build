@@ -320,6 +320,8 @@ describe("C: beholdes-katalogen dekker hele baselinen - ingenting er stille utel
         expect(new RegExp(`(?:^|[^a-z_0-9])${t}(?:[^a-z_0-9]|$)`).test(entry?.reason_no ?? ""), `${id}: ${t} mangler egen begrunnelse i teksten`).toBe(true);
       }
     }
-    expect(total, "de fem gruppene dekker de 21 tabellene som tidligere manglet (den 22. er kaskade-slettet)").toBe(21);
+    // 21 tabeller manglet da H3 la til gruppene (den 22. er kaskade-slettet) + 2 fra WP-MC6a (`service_connections`, `provider_verifications`: tilkoblingsregisteret kom på `main` etter at H3 ble reviewet, og
+    // d395-baselinen krever at de står i katalogen; de står under `secret_pointers_and_recovery`). Tallet er pinnet slik at en tabell som legges til eller forsvinner uten en bevisst føring feller testen.
+    expect(total, "de fem gruppene dekker de 23 tabellene som tidligere manglet (21 fra H3 + 2 fra MC6a; den 24. er kaskade-slettet)").toBe(23);
   });
 });
