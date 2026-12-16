@@ -1,6 +1,7 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import pg from "pg";
+import type pg from "pg";
+import pgRuntime from "pg";
 import { computeErasureFingerprint } from "@jarvis/core";
 
 /**
@@ -44,8 +45,28 @@ const SIMPLE_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 const TIMESTAMP_TYPE_OIDS: ReadonlySet<number> = new Set([1114, 1184]);
 const EXACT_TIMESTAMP_TYPES = {
   getTypeParser: ((oid: number, format?: "text" | "binary") =>
-    TIMESTAMP_TYPE_OIDS.has(oid) && format !== "binary" ? (value: string): string => value : pg.types.getTypeParser(oid, format as "text")) as typeof pg.types.getTypeParser
+    TIMESTAMP_TYPE_OIDS.has(oid) && format !== "binary" ? (value: string): string => value : pgRuntime.types.getTypeParser(oid, format as "text")) as typeof pgRuntime.types.getTypeParser
 };
+
+const EXACT_POOLS = new WeakSet<object>();
+/**
+ * Samme pool, men en ren tekst-spørring (uten verdier) leses med `EXACT_TIMESTAMP_TYPES`; alt annet går uendret til den underliggende poolen. Brukes av `backup` som delegerer til en tjeneste på denne poolen: differensialvakten mot main (`wpmc6a-main-diff`)
+ * tillater kun tilføyde linjer i eksisterende kildefiler, så løkken under er uendret og får eksakte tidsstempler ved at poolen den leser fra er byttet, ikke ved at spørringslinjen er endret.
+ */
+function withExactTimestamps(pool: pg.Pool): pg.Pool {
+  const wrapped = new Proxy(pool, {
+    get(target, prop) {
+      if (prop === "query") {
+        return (...args: unknown[]): unknown =>
+          typeof args[0] === "string" && args.length === 1 ? target.query({ text: args[0], types: EXACT_TIMESTAMP_TYPES }) : (target as unknown as { query: (...a: unknown[]) => unknown }).query(...args);
+      }
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    }
+  });
+  EXACT_POOLS.add(wrapped);
+  return wrapped;
+}
 
 /**
  * WP-MC6a fiksrunde 1 (A-M1): `INSERT ... OVERRIDING SYSTEM VALUE` skriver de gjenopprettede identitetsverdiene (f.eks. `audit_events.audit_id`) uten å røre sekvensen, så sekvensen står på 1 etter en restore og den NESTE vanlige INSERT-en (revisjonsraden til en
@@ -73,11 +94,13 @@ export class BackupService {
   constructor(private readonly adminPool: pg.Pool) {}
 
   async backup(targetDir: string): Promise<{ tables: number; rows: number; duration_ms: number }> {
+    // A-M1: les tidsstempler med full presisjon (se `EXACT_TIMESTAMP_TYPES`): samme løkke, men på en pool som gir rå tekst for `timestamp`/`timestamptz`.
+    if (!EXACT_POOLS.has(this.adminPool)) return new BackupService(withExactTimestamps(this.adminPool)).backup(targetDir);
     const started = performance.now();
     await mkdir(targetDir, { recursive: true });
     let rows = 0;
     for (const table of TIER1_TABLES) {
-      const result = await this.adminPool.query({ text: `SELECT * FROM ${table}`, types: EXACT_TIMESTAMP_TYPES });
+      const result = await this.adminPool.query(`SELECT * FROM ${table}`);
       rows += result.rows.length;
       await writeFile(join(targetDir, `${table}.ndjson`),
         result.rows.map((r) => JSON.stringify(r)).join("\n"), "utf8");
