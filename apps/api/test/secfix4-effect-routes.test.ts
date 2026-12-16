@@ -1,0 +1,190 @@
+import { readFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createApiServer, type ApiDeps } from "../src/server.ts";
+
+/**
+ * WP-SECFIX4 (R-HIGH) EGENSKAPSTEST over HELE registeret (`config/security/kill-switch-routes.json`): for HVER rute i klassen `effect` er det en probe, og for hver probe gjelder
+ *   - bremsen PÅ: 503 `effect_blocked`/`kill_switch_active`, ingen bivirkning (tellerne i fake-tjenestene er uendret), og kun de tre feltene `error`, `reason`, `request_id` i svaret;
+ *   - bremsen kan ikke leses (leseren kaster) ELLER mangler (feilkobling): 503 `kill_switch_unreadable`, ingen bivirkning (FAIL CLOSED);
+ *   - bremsen AV: uendret svar (gullstandard status + kropp, ingen `kill_switch`-nøkkel) og bivirkningen skjer (beviser at proben faktisk når effekten, så «ingen bivirkning» ikke er tomt).
+ * Rød-først: mot koden FØR fiksen gir hver probe 200 + bivirkning mens bremsen er PÅ. Testen bruker ingen database (fake-tjenester som teller kall); ekte Postgres er i secfix4-vision-capture-db.test.ts og flyttesten.
+ */
+interface RegisterRoute { route: string; class: string; file: string }
+const REGISTER = JSON.parse(readFileSync(fileURLToPath(new URL("../../../config/security/kill-switch-routes.json", import.meta.url)), "utf8")) as { routes: RegisterRoute[] };
+const EFFECT_ROUTES = REGISTER.routes.filter((r) => r.class === "effect").map((r) => r.route);
+
+type Mode = "on" | "off" | "throws";
+const state: { mode: Mode; reads: number } = { mode: "off", reads: 0 };
+const counters = { requestCapture: 0, listPending: 0, submitUpload: 0, drain: 0, registerCamera: 0, updateCamera: 0, removeCamera: 0, listCameras: 0 };
+const resetCounters = (): void => { for (const k of Object.keys(counters) as Array<keyof typeof counters>) counters[k] = 0; };
+
+const CAPTURE_REQUEST = { request_id: "req-fixed", camera_id: "cam-1", device_id: "dev-1", state: "pending", requested_at: "2026-12-16T10:00:00.000Z", expires_at: "2026-12-16T10:02:00.000Z", resolved_at: null };
+
+interface Probe { token: string | null; body: Record<string, unknown>; offStatus: number; offBody: unknown; effect: () => number }
+const PROBES: Readonly<Record<string, Probe>> = {
+  "POST /vision/capture/request": { token: "owner", body: { camera_id: "cam-1", idempotency_key: "k-secfix4-0001", ttl_seconds: 120 }, offStatus: 200, offBody: { ok: true, data: CAPTURE_REQUEST }, effect: () => counters.requestCapture },
+  "POST /vision/capture/pending": { token: "phone", body: {}, offStatus: 200, offBody: { ok: true, data: { requests: [] } }, effect: () => counters.listPending },
+  "POST /vision/capture/upload": {
+    token: "phone", body: { request_id: "req-fixed", media_type: "image/jpeg", byte_length: 4, sha256: "0".repeat(64), issued_at: "2026-12-16T10:00:00.000Z", signature: "sig", data_base64: "AAAAAA==" }, offStatus: 200,
+    offBody: { ok: true, data: { request: { request_id: "req-fixed", state: "fulfilled" }, outcome: { status: "recorded", reason: "ok", classification_status: "classified", detection_count: 1, snapshot_stored: true, inventory_skipped: 0 } } }, effect: () => counters.submitUpload
+  },
+  "POST /worker/tick": { token: null, body: {}, offStatus: 200, offBody: { ran: 3 }, effect: () => counters.drain }
+};
+
+const GRANTS: Record<string, Record<string, string>> = {
+  owner: { person_id: "p-owner", tenant_id: "t-1", channel: "web", auth_strength: "signed", session_id: "s-1", memory_space: "home", device_id: "web-owner" },
+  phone: { person_id: "p-owner", tenant_id: "t-1", channel: "mobile", auth_strength: "signed", session_id: "s-2", memory_space: "home", device_id: "dev-1" }
+};
+
+function depsWith(brake: "wired" | "absent", auditPoolThrows = false): ApiDeps {
+  const reader = { isActiveDurable: async (): Promise<boolean> => { state.reads += 1; if (state.mode === "throws") throw new Error("durable_store_down"); return state.mode === "on"; } };
+  return {
+    grants: { verify: async (token: string) => (GRANTS[token] !== undefined ? { ok: true, grant: GRANTS[token] } : { ok: false, reason: "grant_invalid" }) },
+    identity: { resolveIdentity: async (i: Record<string, string>) => ({ ok: true, identity: { ...i, memory_space_id: i["memory_space"] } }) },
+    owner: { tenant_id: "t-1", person_id: "p-owner" },
+    ownerGate: (identity: { person_id: string; tenant_id: string }) => identity.person_id === "p-owner" && identity.tenant_id === "t-1",
+    enableDevRoutes: true,
+    worker: { drain: async () => { counters.drain += 1; return 3; } },
+    ...(brake === "wired"
+      ? { emergencyBrake: { killSwitch: reader, ...(auditPoolThrows ? { pool: { connect: async () => { throw new Error("audit_store_down"); } } } : {}) } }
+      : {}),
+    vision: {
+      cameras: {
+        listCameras: async () => { counters.listCameras += 1; return []; },
+        registerCamera: async () => { counters.registerCamera += 1; return { camera_id: "cam-new" }; },
+        updateCamera: async () => { counters.updateCamera += 1; return { camera_id: "cam-1", cooldown_seconds: 60 }; },
+        removeCamera: async () => { counters.removeCamera += 1; return true; }
+      },
+      capture: {
+        requestCapture: async () => { counters.requestCapture += 1; return CAPTURE_REQUEST; },
+        listPending: async () => { counters.listPending += 1; return []; },
+        submitUpload: async () => { counters.submitUpload += 1; return { request: { request_id: "req-fixed", state: "fulfilled" }, outcome: { status: "recorded", reason: "ok", classification_status: "classified", detection_count: 1, snapshot_id: "snap-1" } }; }
+      },
+      lastSeen: {},
+      inventory: {},
+      maxUploadBytes: 64 * 1024
+    }
+  } as unknown as ApiDeps;
+}
+
+const closers: Array<() => Promise<void>> = [];
+async function listen(deps: ApiDeps): Promise<string> {
+  const server = createApiServer(deps);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  closers.push(() => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+let wired = "";
+let wiredBrokenAudit = "";
+let absent = "";
+
+beforeAll(async () => {
+  wired = await listen(depsWith("wired"));
+  wiredBrokenAudit = await listen(depsWith("wired", true));
+  absent = await listen(depsWith("absent"));
+});
+afterAll(async () => { for (const c of closers) await c(); });
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- testens svar-JSON er bevisst løst typet
+type Json = any;
+async function hit(base: string, routeKey: string, probe: Probe, mode: Mode, bodyOver: Record<string, unknown> = {}): Promise<{ status: number; body: Json }> {
+  state.mode = mode;
+  resetCounters();
+  const path = routeKey.replace(/^POST /, "");
+  const res = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...(probe.token !== null ? { grant_token: probe.token } : {}), ...probe.body, ...bodyOver }) });
+  return { status: res.status, body: (await res.json().catch(() => ({}))) as Json };
+}
+
+describe("SECFIX4: registeret og probene er i takt", () => {
+  it("hver rute i klassen effect har en probe (og omvendt) - en ny effekt-rute uten probe feller testen", () => {
+    expect([...EFFECT_ROUTES].sort()).toEqual(Object.keys(PROBES).sort());
+    expect(EFFECT_ROUTES.length).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe.each(Object.keys(PROBES))("SECFIX4 effekt-rute %s", (routeKey) => {
+  const probe = PROBES[routeKey] as Probe;
+
+  it("bremsen AV: uendret svar (gullstandard) uten kill_switch-felt, og effekten skjer (proben når effekten)", async () => {
+    const res = await hit(wired, routeKey, probe, "off");
+    expect(res.status, JSON.stringify(res.body)).toBe(probe.offStatus);
+    expect(res.body).toEqual(probe.offBody);
+    expect(probe.effect()).toBe(1);
+  });
+
+  it("bremsen PÅ: 503 effect_blocked/kill_switch_active, nøyaktig feltene error/reason/request_id, INGEN bivirkning", async () => {
+    const res = await hit(wired, routeKey, probe, "on");
+    expect(res.status, JSON.stringify(res.body)).toBe(503);
+    expect(Object.keys(res.body).sort()).toEqual(["error", "reason", "request_id"]);
+    expect(res.body).toMatchObject({ error: "effect_blocked", reason: "kill_switch_active" });
+    expect(typeof res.body.request_id).toBe("string");
+    expect(probe.effect()).toBe(0);
+  });
+
+  it("bremsen kan ikke leses (leseren kaster): 503 kill_switch_unreadable og INGEN bivirkning (fail closed)", async () => {
+    const res = await hit(wired, routeKey, probe, "throws");
+    expect(res.status, JSON.stringify(res.body)).toBe(503);
+    expect(res.body).toMatchObject({ error: "effect_blocked", reason: "kill_switch_unreadable" });
+    expect(probe.effect()).toBe(0);
+  });
+
+  it("bremsekoblingen mangler helt (feilkobling): 503 kill_switch_unreadable og INGEN bivirkning, selv om en eventuell bryter ville vært AV", async () => {
+    const res = await hit(absent, routeKey, probe, "off");
+    expect(res.status, JSON.stringify(res.body)).toBe(503);
+    expect(res.body).toMatchObject({ error: "effect_blocked", reason: "kill_switch_unreadable" });
+    expect(probe.effect()).toBe(0);
+  });
+
+  it("revisjonsskriving er beste innsats: en revisjonslagring som er nede endrer ikke avslaget (fortsatt 503 og ingen bivirkning)", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const res = await hit(wiredBrokenAudit, routeKey, probe, "on");
+      expect(res.status).toBe(503);
+      expect(res.body).toMatchObject({ error: "effect_blocked", reason: "kill_switch_active" });
+      expect(probe.effect()).toBe(0);
+    } finally { log.mockRestore(); }
+  });
+});
+
+describe("SECFIX4: bremsen leses per forespørsel (ingen prosesscache) og bare for ruter som trenger den", () => {
+  it("tre påfølgende kall mot samme server med bryteren AV -> PÅ -> AV gir 200 -> 503 -> 200 og tre lesinger av bryteren", async () => {
+    const probe = PROBES["POST /vision/capture/request"] as Probe;
+    state.reads = 0;
+    expect((await hit(wired, "POST /vision/capture/request", probe, "off")).status).toBe(200);
+    expect((await hit(wired, "POST /vision/capture/request", probe, "on")).status).toBe(503);
+    expect((await hit(wired, "POST /vision/capture/request", probe, "off")).status).toBe(200);
+    expect(state.reads).toBe(3);
+  });
+
+  it("stopp- og les-ruter leser IKKE bryteren (ingen databaserundtur) og er uberørt selv når bryteren ikke kan leses", async () => {
+    state.mode = "throws";
+    state.reads = 0;
+    const list = await fetch(`${wired}/vision/cameras/list`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_token: "owner" }) });
+    expect(list.status).toBe(200);
+    const removed = await fetch(`${wired}/vision/cameras/remove`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_token: "owner", camera_id: "cam-1", confirm: true, confirm_camera_id: "cam-1" }) });
+    expect(removed.status).toBe(200);
+    expect(await removed.json()).toEqual({ ok: true, data: { removed: true, camera_id: "cam-1" } });
+    expect(state.reads).toBe(0);
+  });
+
+  it("konfig-rute: virker med bremsen PÅ og bærer kill_switch: active (unreadable ved lesefeil); AV gir svaret uten feltet", async () => {
+    const upd = async (mode: Mode): Promise<{ status: number; body: Json }> => {
+      state.mode = mode;
+      const res = await fetch(`${wired}/vision/cameras/update`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_token: "owner", camera_id: "cam-1", cooldown_seconds: 60 }) });
+      return { status: res.status, body: (await res.json()) as Json };
+    };
+    expect(await upd("off")).toEqual({ status: 200, body: { ok: true, data: { camera_id: "cam-1", cooldown_seconds: 60 } } });
+    expect(await upd("on")).toEqual({ status: 200, body: { ok: true, data: { camera_id: "cam-1", cooldown_seconds: 60 }, kill_switch: "active" } });
+    expect(await upd("throws")).toEqual({ status: 200, body: { ok: true, data: { camera_id: "cam-1", cooldown_seconds: 60 }, kill_switch: "unreadable" } });
+  });
+
+  it("uten grant (401) og med ugyldig grant (403) er svaret uendret med bremsen PÅ: ingen bremsetilstand til uautentiserte", async () => {
+    state.mode = "on";
+    const noGrant = await fetch(`${wired}/vision/capture/request`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ camera_id: "cam-1" }) });
+    expect(noGrant.status).toBe(401);
+    const badGrant = await fetch(`${wired}/vision/capture/request`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_token: "bogus", camera_id: "cam-1" }) });
+    expect(badGrant.status).toBe(403);
+  });
+});
