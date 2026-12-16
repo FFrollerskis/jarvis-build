@@ -421,25 +421,25 @@ Alt under er bygget og MERGET til `main` av lead under den stående fullmakten (
 
 ### 15.3 Eierens rest samlet i sju økter (lead 2026-12-16; D-530 til D-541)
 
-Etter gjennomgangen står 38 handlinger igjen som bare du kan gjøre (NAS, credential, penger, jus, fysisk handling eller en navngitt beslutning). De er gruppert etter HVOR du må sitte, ikke etter pakke, så hver økt kan gjøres i ett strekk. Rekkefølgen er anbefalt, ikke bindende, med tre unntak: handling 4 kommer etter handling 1 og 5; økt 4 kommer tidligst en uke etter økt 3 (`observe` før `enforce`); og innen hver pakke gjelder rekkefølgen i pakkens runbook. Radene i §8 til §14 (N1 til N52 og E1 til E22) gjelder uendret; tabellen under er en LESEREKKEFØLGE for dem, ikke nye krav.
+Etter gjennomgangen står 38 handlinger igjen som bare du kan gjøre (NAS, credential, penger, jus, fysisk handling eller en navngitt beslutning). De er gruppert etter HVOR du må sitte, ikke etter pakke, så hver økt kan gjøres i ett strekk. Rekkefølgen er anbefalt, ikke bindende, med tre unntak: handling 4 kommer etter handling 1 og 5; økt 4 kommer tidligst en uke etter økt 3 (`observe` før `enforce`); og innen hver pakke gjelder rekkefølgen i pakkens runbook. Radene i §8 til §14 (N1 til N52 og E1 til E22) gjelder uendret; tabellen under er en LESEREKKEFØLGE for dem, ikke nye krav. Tidene i øktoverskriftene er leads anslag, ikke målt.
 
 | Nr. | Økt | Handling | Punkter og rader |
 |---|---|---|---|
-| 1 | Økt 1: GitHub-innstillinger (ca. 45 min) | Gjør repoet privat (anbefalt), eller godkjenn sletting av de to grenene med interne arbeidsnotater | Q-115 pkt 2, Q-86 pkt 4, Q-97 pkt 1 og Q-104 pkt 1; E2 |
+| 1 | Økt 1: GitHub-innstillinger (ca. 45 min; leads anslag) | Gjør repoet privat (anbefalt), eller godkjenn sletting av de to grenene med interne arbeidsnotater | Q-115 pkt 2, Q-86 pkt 4, Q-97 pkt 1 og Q-104 pkt 1; E2 |
 | 2 | Økt 1 | Slå på Actions og grenbeskyttelse på `main`, og legg programindeksens `report` inn som CI-steg | Q-77 pkt 3, Q-90 pkt 5 og Q-92 pkt 9; N12 |
 | 3 | Økt 1 | Slå av Issues, arkiver den gamle issue-løkken og avklar arkitektens skrivetilgang | Q-77 pkt 2 |
 | 4 | Økt 1 | Aktiver CODEOWNERS (etter signeringen i økt 2 og etter at repoet er privat) | Q-105 pkt 2; E11 |
-| 5 | Økt 2: signering og maskinverifisering (frakoblet, ca. 1 t) | Signer konstitusjon versjon 1 etter å ha lest signeringsrunbooken | Q-105 pkt 1; E1; N22 og N40 |
+| 5 | Økt 2: signering og maskinverifisering (frakoblet, ca. 1 t; leads anslag) | Signer konstitusjon versjon 1 etter å ha lest signeringsrunbooken | Q-105 pkt 1; E1; N22 og N40 |
 | 6 | Økt 2 | Verifiser signerings-CLI-en og CODEOWNERS på dine egne maskiner | Q-105 pkt 5 og Q-94 pkt 10 |
 | 7 | Økt 2 | Velg signeringsvei, forsegling og seeding for kapabilitetsregisteret (først når EV18c bestilles) | Q-113 pkt 3; E17 |
-| 8 | Økt 3: NAS A (SSH, ca. 2 t) | Bekreft at migrasjon 078 til 081 er anvendt og at api og worker starter | Q-44 |
+| 8 | Økt 3: NAS A (SSH, ca. 2 t; leads anslag) | Bekreft at migrasjon 078 til 081 er anvendt og at api og worker starter | Q-44 |
 | 9 | Økt 3 | Sett miljøvariablene i NAS-ens `.env`, også forretnings-e-posten (D-534) | Q-47 (c), Q-45 (e), Q-89 pkt 2, Q-63 pkt 1, Q-64 pkt 7 og Q-69 pkt 3; E4 |
 | 10 | Økt 3 | Kjør verifiseringstrinnene for en ekte kjede | Q-104 pkt 4, Q-87 pkt 8, Q-83 pkt 6 og Q-82 pkt 2; E8 |
 | 11 | Økt 3 | Les av vertsfaktaene som pakkene trenger | Q-88 pkt 2 og 4, Q-79 pkt 14, Q-45 (a), Q-102 pkt 2 og Q-85 pkt 2 |
 | 12 | Økt 4: NAS B (tidligst en uke etter økt 3) | Sett `enforce` per flagg etter en uke i `observe` | Q-117 pkt 7, Q-91 pkt 1, Q-98 pkt 2, Q-93 pkt 1, Q-112 pkt 3, Q-110 pkt 12 og Q-106 pkt 3; E15, E16 og E19; N23, N24, N33, N41, N44, N47, N50 og N53 |
 | 13 | Økt 4 | Klassifiser eldre enheter og kjør bakfyllet | Q-110 pkt 8; N44 |
 | 14 | Økt 4 | Kjør gjenopprettingsøvelsen og velg RPO og RTO | Q-99 pkt 9, Q-92 pkt 9, Q-62, Q-107 pkt 4 og Q-103 pkt 1; E13; N42 |
-| 15 | Økt 5: kontoer, credentials og rotasjon (2 til 3 t) | Opprett atskilte miljøer og identiteter i hemmelighetslageret | Q-103 pkt 8, Q-117 pkt 8 og Q-46 pkt 2; E19; N50 |
+| 15 | Økt 5: kontoer, credentials og rotasjon (2 til 3 t; leads anslag) | Opprett atskilte miljøer og identiteter i hemmelighetslageret | Q-103 pkt 8, Q-117 pkt 8 og Q-46 pkt 2; E19; N50 |
 | 16 | Økt 5 | Opprett GitHub App, sett `JARVIS_GITHUB_REPO` og lag et sandbox-repo | Q-45 (b), Q-77 pkt 4 og 5 |
 | 17 | Økt 5 | Legg pepperen for utgående kommunikasjon i vaulten | Q-78 pkt 2; N13 |
 | 18 | Økt 5 | Sett opp ekstern monitor og heartbeat | Q-89 pkt 8; N26 |
