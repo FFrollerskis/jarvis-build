@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { VisionService } from "../src/service.ts";
-import { VisionSnapshotService } from "../src/snapshots.ts";
+import { VisionSnapshotService, snapshotKeyBelongsToTenant } from "../src/snapshots.ts";
 import { LocalFsStorageAdapter, type StorageAdapter } from "../src/storage.ts";
 import { seedTenant, startVisionDb, type VisionDb } from "./support/harness.ts";
 
@@ -125,5 +125,28 @@ describe("F8: reapTombstones sletter aldri en annen tenants objekt", () => {
     expect(result).toMatchObject({ deleted: 1, failed: 0 });
     expect(await storage.exists(key)).toBe(false);
     expect(await rowOf(id)).toBeUndefined();
+  });
+});
+
+/**
+ * Fiksrunde 2 (F9, reviewer LOW-8): eierskapssjekken som funksjon, i denne filen (de samme påstandene står også i mc8b-vision-retrieval-isolation.test.ts, men en mutant av sjekken må kunne felles av reaper-testen alene).
+ */
+describe("F9 (fiksrunde 2): eierskapssjekken direkte (R03, R05)", () => {
+  const own = VisionSnapshotService.storageKeyFor(A, "own-direct-1");
+
+  it("tom tenant eier aldri noe, heller ikke nøkkelen som er bygget for den TOMME tenanten (R05)", () => {
+    const emptyTenantKey = VisionSnapshotService.storageKeyFor("", "some-id");
+    expect(emptyTenantKey).toMatch(/^snapshots\/[0-9a-f]{16}\/some-id$/); // kontroll: en ekte, velformet nøkkel (prefikset er hash av den tomme strengen)
+    expect(snapshotKeyBelongsToTenant(emptyTenantKey, "")).toBe(false);
+    expect(snapshotKeyBelongsToTenant(own, "")).toBe(false);
+    expect(snapshotKeyBelongsToTenant(own, A)).toBe(true); // kontroll: sjekken er ikke bare «alltid nei»
+  });
+
+  it("et prefiks som ligger et annet sted enn først i nøkkelen gir aldri eierskap, uansett hva som står foran (R03; `includes` i stedet for `startsWith` er en ekvivalent mutant, se runbooken)", () => {
+    for (const lead of ["x/", "x", "/", "snapshots/", "a/b/", `snapshots/${"0".repeat(16)}/`, `${own}/`]) {
+      expect(snapshotKeyBelongsToTenant(`${lead}${own}`, A), lead).toBe(false);
+    }
+    expect(snapshotKeyBelongsToTenant(`${own}/${own}`, A)).toBe(false); // begynner riktig, men resten er ikke ett segment
+    expect(snapshotKeyBelongsToTenant(own, A)).toBe(true);
   });
 });

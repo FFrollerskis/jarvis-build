@@ -117,6 +117,21 @@ describe("validateRetrievedRows: memory space", () => {
     expect(violations[0]).toMatchObject({ index: 0, reason: "space_not_authorized", space: "health" });
   });
 
+  it("en rad med ETT gyldig og ETT manglende/tomt romfelt er space_missing (aldri space_not_authorized, aldri et unntak): alle formene avvises (fiksrunde 2, F9: G04)", () => {
+    const rows = [
+      row(A, { memory_space_id: "personal", space: "" }),
+      row(A, { memory_space_id: "", space: "personal" }),
+      row(A, { memory_space_id: "personal", space: null }),
+      row(A, { memory_space_id: 7, space: "personal" })
+    ];
+    const { admitted, violations } = validateRetrievedRows(rows, scope({ spaces: ["personal"] }));
+    expect(admitted).toEqual([]);
+    expect(violations.map((v) => [v.index, v.reason])).toEqual([[0, "space_missing"], [1, "space_missing"], [2, "space_missing"], [3, "space_missing"]]);
+    // kontroll: samme rommet i begge feltene slippes gjennom, og et felt som mangler helt (undefined) er ikke «manglende romfelt»
+    const fine = [row(A, { memory_space_id: "personal", space: "personal" }), row(A, { space: "personal" })];
+    expect(validateRetrievedRows(fine, scope({ spaces: ["personal"] })).admitted).toEqual(fine);
+  });
+
   it("tenant sjekkes FØR space: en fremmed rad i et autorisert space er fortsatt tenant_mismatch", () => {
     const { violations } = validateRetrievedRows([row(B, { memory_space_id: "personal" })], scope({ spaces: ["personal"] }));
     expect(violations[0]?.reason).toBe("tenant_mismatch");

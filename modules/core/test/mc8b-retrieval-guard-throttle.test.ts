@@ -50,6 +50,28 @@ describe("samling per kall", () => {
     expect(seen[0]?.violations).toHaveLength(12);
   });
 
+  it("ett kall holder høyst maxViolationsPerCall (1000) enkeltovertredelser i rapporten, også over flere ledd; `violations` teller alle (fiksrunde 2, F9: G20)", async () => {
+    const { sink, seen } = collect();
+    const guard = new RetrievalGuard({ sink });
+    const cap = RETRIEVAL_REPORT_DEFAULTS.maxViolationsPerCall;
+    expect(cap).toBe(1_000);
+    expect(guard.admit(foreign(cap + 500), scope())).toEqual([]);
+    expect(guard.admit(foreign(10), scope({ entry: "test:Entry.read#leg" }))).toEqual([]);
+    guard.flushCalls();
+    await guard.drain();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.violations).toHaveLength(cap);
+    expect(guard.violations).toBe(cap + 510);
+    // rett under taket tas alt med (taket er et tak, ikke en avkorting av små kall)
+    const small = collect();
+    const guard2 = new RetrievalGuard({ sink: small.sink });
+    guard2.admit(foreign(cap - 1), scope());
+    guard2.admit(foreign(1), scope());
+    guard2.flushCalls();
+    await guard2.drain();
+    expect(small.seen[0]?.violations).toHaveLength(cap);
+  });
+
   it("ulike organisasjoner og ulike innganger samles ikke (hver får sin rapport)", async () => {
     const { sink, seen } = collect();
     const guard = new RetrievalGuard({ sink });
@@ -113,6 +135,32 @@ describe("samling per kall", () => {
     await guard.drain();
     expect(seen).toHaveLength(0);
     expect(guard.violations).toBe(0);
+  });
+
+  it("alle timere vakten oppretter (kallets samletimer, vinduets timer og overløpsvinduets timer) er unref'et: en prosess som har sett et brudd kan avslutte uten å vente (fiksrunde 2, F9: G23, G24)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined); // overløpslinjen under
+    /** Timerne `fn` oppretter (kun de, i rekkefølge): fanget fra `setTimeout` uten å endre den. */
+    const timersOf = (fn: () => void): Array<{ hasRef(): boolean }> => {
+      const spy = vi.spyOn(globalThis, "setTimeout");
+      const before = spy.mock.results.length;
+      try {
+        fn();
+        return spy.mock.results.slice(before).map((r) => r.value as { hasRef(): boolean });
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const { sink } = collect();
+    const guard = new RetrievalGuard({ sink, maxWindows: 1 });
+    const first = timersOf(() => void guard.admit(foreign(), scope()));
+    expect(first.length).toBeGreaterThanOrEqual(2); // vinduets timer og kallets samletimer
+    for (const timer of first) expect(timer.hasRef(), "samle-/vindustimer").toBe(false);
+    // en annen organisasjon når taket på vinduer (1): overløpet åpner overløpsvinduet, som har sin egen timer
+    const second = timersOf(() => void guard.admit(own(), scope({ tenantId: B })));
+    expect(second.length).toBeGreaterThanOrEqual(1);
+    for (const timer of second) expect(timer.hasRef(), "overløpsvinduets timer").toBe(false);
+    expect(guard.overflowed).toBe(1);
+    await guard.drain();
   });
 });
 
@@ -184,6 +232,26 @@ describe("rate-grense per (organisasjon, inngang) per vindu", () => {
     await guard.drain();
   });
 
+  it("grensen mellom to vinduer er EKSAKT windowMs: ett millisekund før er det samme vindu, på grensen er det et nytt (fiksrunde 2, F9: G09)", async () => {
+    let now = 7_000_000;
+    const { sink, seen } = collect();
+    const guard = new RetrievalGuard({ sink, now: () => now, maxFullReportsPerWindow: 1 });
+    const fulls = (): number => seen.filter((s) => s.meta?.kind === "full").length;
+    const summaries = (): number => seen.filter((s) => s.meta?.kind === "summary").length;
+    guard.admit(foreign(), scope());
+    guard.flushCalls(); // vindu 1: budsjettet på én full rapport er brukt
+    now += RETRIEVAL_REPORT_DEFAULTS.windowMs - 1;
+    guard.admit(foreign(), scope());
+    guard.flushCalls(); // fortsatt vindu 1: holdt tilbake, ingen oppsummering ennå
+    expect([fulls(), summaries()]).toEqual([1, 0]);
+    now += 1; // nøyaktig windowMs etter vinduets start
+    guard.admit(foreign(), scope());
+    guard.flushCalls(); // vindu 2: oppsummering for vindu 1 og en ny full rapport (budsjettet er nytt)
+    expect([fulls(), summaries()]).toEqual([2, 1]);
+    expect(seen.find((s) => s.meta?.kind === "summary")?.meta?.suppressed_reports).toBe(1);
+    await guard.drain();
+  });
+
   it("to sesjoner i samme organisasjon og inngang samles IKKE til én rapport (M2)", async () => {
     const { sink, seen } = collect();
     const guard = new RetrievalGuard({ sink });
@@ -193,6 +261,26 @@ describe("rate-grense per (organisasjon, inngang) per vindu", () => {
     await guard.drain();
     expect(seen.filter((s) => s.meta?.kind === "full")).toHaveLength(2);
     expect(new Set(seen.map((s) => s.scope.sessionId))).toEqual(new Set(["sess-1", "sess-2"]));
+  });
+
+  it("to oppgaver i samme sesjon, organisasjon og inngang samles IKKE til én rapport: hver rapport bærer sin egen oppgave-id (fiksrunde 2, F9: G07)", async () => {
+    const { sink, seen } = collect();
+    const guard = new RetrievalGuard({ sink });
+    guard.admit(foreign(), scope({ sessionId: "sess-1", taskId: "task-1" }));
+    guard.admit(foreign(2), scope({ sessionId: "sess-1", taskId: "task-2" }));
+    guard.flushCalls();
+    await guard.drain();
+    const fulls = seen.filter((s) => s.meta?.kind === "full");
+    expect(fulls).toHaveLength(2);
+    expect(fulls.map((s) => [s.scope.taskId, s.violations.length]).sort()).toEqual([["task-1", 1], ["task-2", 2]]);
+    // kontroll: samme sesjon OG samme oppgave samles fortsatt til én rapport
+    const again = collect();
+    const second = new RetrievalGuard({ sink: again.sink });
+    second.admit(foreign(), scope({ sessionId: "sess-1", taskId: "task-1" }));
+    second.admit(foreign(), scope({ sessionId: "sess-1", taskId: "task-1", entry: "test:Entry.read#leg" }));
+    await second.drain();
+    expect(again.seen).toHaveLength(1);
+    expect(again.seen[0]?.violations).toHaveLength(2);
   });
 
   it("oppsummeringen føres også av seg selv når vinduet utløper (uten at noen kaller drain)", async () => {
