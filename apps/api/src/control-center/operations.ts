@@ -1,4 +1,5 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
+import type { WorkerRegistryReader } from "@jarvis/core";
 import {
   controlItem, controlSection, unknownControlSection,
   type ControlCenterBuildContext, type ControlCenterDefinition, type ControlCenterParts, type ControlItem, type ControlSection, type ControlStatus, type InfraStatusReport
@@ -9,6 +10,7 @@ import {
   DAY_MS, NON_HEALTH_SPACES, bySeverityThenLabel, countsNo, globalRows, isFinanceJobName, relativeNo, safeCategory, settle, tenantRead, tenantSpaceRead, toInt, toIso,
   type ControlCenterPool, type Settled
 } from "./shared.ts";
+import { availabilityItems, diskItems, readWorkerOverview, workerHeartbeatSection } from "./workers.ts";
 
 /**
  * WP-H2 (UA-11 Admin Control Center, masterplan v4.0 kap. 21) - OPERATIONS CENTER: helse, hendelser, runbooks, backup, restore-øvelser, oppetid og kapasitet.
@@ -23,6 +25,9 @@ import {
  * ÆRLIGHET: det som ikke kan måles står som `ikke målt` og er aldri «i orden». Spesielt: det finnes INGEN ekstern oppetidsovervåking (oppetid-prosent er ikke målt - kun prosess-/databasestart), API-containeren
  * kan ikke se vertens diskplass (ikke målt), og vakthunden kjører i worker-prosessen uten delt lagring (dens egne sjekker måles ikke herfra - kun via hendelsesprodusenten «watchdog»).
  * DEFERRED: handlinger (kjør backup, restart tjeneste, rydd artefakter) finnes kun som V5-forslag (`host_runbook`) som utføres på verten - ingen knapper her.
+ *
+ * WP-H3 (Q-64 pkt 8): med `workerRegistry` (KUN når `JARVIS_WORKER_REGISTRY=on`; worker-registeret, migrasjon 300) kommer seksjonen «Workere (hjerteslag)», tilgjengelighet i prosent per rolle (MÅLT fra hjerteslag-bøtter,
+ * `IKKE målt` før første fullførte bøtte) og ledig diskplass slik prosessene selv målte den (etikett og tall, aldri sti; en måling som mangler/feilet står som `IKKE målt`). Uten registeret er senteret byte-identisk med main.
  */
 
 /** Et åpent hendelse som har stått så lenge uten å bli løst er en advarsel i seg selv. */
@@ -143,6 +148,8 @@ export interface OperationsCenterDeps {
   processStartedAt?: () => Date;
   /** Taket for samtidige bakgrunnsjobber (samme som AI-/Agent-sentrene). Uten det er kø-kapasiteten kun et antall. */
   maxActiveJobs?: number;
+  /** WP-H3: worker-registeret (kun lesing). Utelatt (`JARVIS_WORKER_REGISTRY` AV) = senteret er identisk med main. */
+  workerRegistry?: WorkerRegistryReader;
 }
 
 export function createOperationsCenter(deps: OperationsCenterDeps): ControlCenterDefinition {
@@ -157,14 +164,17 @@ export function createOperationsCenter(deps: OperationsCenterDeps): ControlCente
       const rel = (iso: string | null | undefined): string => relativeNo(iso, nowMs);
       const failed = (r: Settled<unknown>): string => (r.ok ? "" : ` (${r.category})`);
 
-      const [infraR, backupR, runbooksR, jobsR, dbR, queueR] = await Promise.all([
+      const [infraR, backupR, runbooksR, jobsR, dbR, queueR, workerR] = await Promise.all([
         settle(() => deps.infraStatus(tenantId)),
         deps.backupStatus ? settle(() => deps.backupStatus!()) : Promise.resolve(null),
         settle(() => readRunbooks(deps.pool, tenantId)),
         settle(() => readAllJobs(deps.pool)),
         settle(() => readDatabaseCapacity(deps.pool)),
-        settle(() => readQueueCapacity(deps.pool, tenantId, nowMs))
+        settle(() => readQueueCapacity(deps.pool, tenantId, nowMs)),
+        // WP-H3: kun med registeret koblet inn (ellers `null`: ingen lesing, ingen ny seksjon, uendrede elementer).
+        deps.workerRegistry ? settle(() => readWorkerOverview(deps.workerRegistry!, tenantId, nowMs)) : Promise.resolve(null)
       ]);
+      const workers = workerR !== null && workerR.ok ? workerR.value : null;
 
       const sections: ControlSection[] = [];
 
@@ -275,6 +285,15 @@ export function createOperationsCenter(deps: OperationsCenterDeps): ControlCente
         }));
       } else {
         sections.push(unknownControlSection("producers", "Hendelsesprodusenter og vakthund", "ExecutiveService.getInfraStatus → producers", `kunne ikke leses${failed(infraR)}`));
+      }
+
+      // -------------------------------------------------------------------------------------------------------------------------------------------
+      // 3b. WP-H3: workere (hjerteslag) - KUN med worker-registeret koblet inn
+      // -------------------------------------------------------------------------------------------------------------------------------------------
+      if (workerR !== null) {
+        sections.push(workers !== null
+          ? workerHeartbeatSection(workers, nowMs, nowIso)
+          : unknownControlSection("worker_heartbeats", "Workere (hjerteslag)", "worker_registry (migrasjon 300; tenant-RLS)", `kunne ikke leses${failed(workerR)}`));
       }
 
       // -------------------------------------------------------------------------------------------------------------------------------------------
@@ -424,16 +443,27 @@ export function createOperationsCenter(deps: OperationsCenterDeps): ControlCente
         } else {
           items.push(controlItem({ id: "database", label: "Databasen (Postgres)", status: "UNKNOWN", detail_no: `Starttidspunktet kunne ikke leses${failed(dbR)}.`, facts: { measured: false } }));
         }
-        items.push(controlItem({
-          id: "availability", label: "Tilgjengelighet over tid (prosent)", status: "UNKNOWN",
-          detail_no: "IKKE målt: ingen ekstern oppetidsovervåking er koblet inn. Kun prosess- og databasestart vises; en ekstern heartbeat (se Backup) varsler kun om stillhet fra backup-skriptet.",
-          facts: { measured: false }
-        }));
+        if (workers !== null) {
+          // WP-H3: tilgjengelighet per rolle MÅLT fra hjerteslag-bøtter (eller `IKKE målt` per rolle) - aldri 100 % uten fullførte bøtter.
+          items.push(...availabilityItems(workers, nowMs));
+        } else {
+          items.push(controlItem({
+            id: "availability", label: "Tilgjengelighet over tid (prosent)", status: "UNKNOWN",
+            detail_no: workerR === null
+              ? "IKKE målt: ingen ekstern oppetidsovervåking er koblet inn. Kun prosess- og databasestart vises; en ekstern heartbeat (se Backup) varsler kun om stillhet fra backup-skriptet."
+              : `IKKE målt: worker-registeret (hjerteslag) kunne ikke leses${failed(workerR)}, og ingen ekstern oppetidsovervåking er koblet inn. Kun prosess- og databasestart vises.`,
+            facts: { measured: false }
+          }));
+        }
         items.sort(bySeverityThenLabel);
         sections.push(controlSection({
           id: "uptime", title_no: "Oppetid", observed_at: nowIso, items,
-          source: "prosessens starttidspunkt (injisert) + pg_postmaster_start_time() (systemkatalogen)",
-          summary_no: `Oppetid-prosent er ikke målt (ingen ekstern overvåking). ${countsNo(items)}.`
+          source: workers !== null
+            ? "prosessens starttidspunkt (injisert) + pg_postmaster_start_time() (systemkatalogen) + worker_registry (hjerteslag-bøtter per rolle; migrasjon 300)"
+            : "prosessens starttidspunkt (injisert) + pg_postmaster_start_time() (systemkatalogen)",
+          summary_no: workers !== null
+            ? `Tilgjengelighet er målt fra prosess-hjerteslag (ikke ekstern overvåking) der det finnes data; roller uten måling står som ikke målt. ${countsNo(items)}.`
+            : `Oppetid-prosent er ikke målt (ingen ekstern overvåking). ${countsNo(items)}.`
         }));
       }
 
@@ -475,15 +505,25 @@ export function createOperationsCenter(deps: OperationsCenterDeps): ControlCente
             detail_no: `Siste sett er ${bytesNo(snapshot.backup.size_bytes)}; ${snapshot.backup.sets_on_disk} sett ligger på backup-disken.`, facts: { last_set_bytes: snapshot.backup.size_bytes, sets_on_disk: snapshot.backup.sets_on_disk }
           }));
         }
-        items.push(controlItem({
-          id: "disk_free", label: "Ledig diskplass (NAS)", status: "UNKNOWN",
-          detail_no: "IKKE målt: API-containeren har ikke tilgang til vertens volumer. Kontroller diskplassen på NAS-en (backup-disken og database-volumet) selv.", facts: { measured: false }
-        }));
+        // WP-H3: diskmålingene prosessene selv sendte (etikett og tall, aldri sti). Ingen måling (registeret AV, tomt eller uleselig) = det gamle `IKKE målt`-elementet, uendret.
+        const disks = workers !== null ? diskItems(workers, nowMs) : [];
+        if (disks.length > 0) {
+          items.push(...disks);
+        } else {
+          items.push(controlItem({
+            id: "disk_free", label: "Ledig diskplass (NAS)", status: "UNKNOWN",
+            detail_no: "IKKE målt: API-containeren har ikke tilgang til vertens volumer. Kontroller diskplassen på NAS-en (backup-disken og database-volumet) selv.", facts: { measured: false }
+          }));
+        }
         items.sort(bySeverityThenLabel);
         sections.push(controlSection({
           id: "capacity", title_no: "Kapasitet", observed_at: nowIso, items,
-          source: "pg_database_size / pg_stat_activity / max_connections (systemkatalogen) + tasks (tenant-RLS) + backup-status.json. Diskplass på verten er ikke målbar herfra",
-          summary_no: `${countsNo(items)}. Ledig diskplass på NAS-en er ikke målt.`
+          source: disks.length > 0
+            ? "pg_database_size / pg_stat_activity / max_connections (systemkatalogen) + tasks (tenant-RLS) + backup-status.json + worker_registry (diskmåling per prosess, statfs på oppgitte stier)"
+            : "pg_database_size / pg_stat_activity / max_connections (systemkatalogen) + tasks (tenant-RLS) + backup-status.json. Diskplass på verten er ikke målbar herfra",
+          summary_no: disks.length > 0
+            ? `${countsNo(items)}. Ledig diskplass er målt av prosessene for de oppgitte stiene (etikettene sier hva; ikke nødvendigvis NAS-volumene).`
+            : `${countsNo(items)}. Ledig diskplass på NAS-en er ikke målt.`
         }));
       }
 

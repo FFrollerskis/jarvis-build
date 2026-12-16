@@ -657,10 +657,42 @@ export function mergeSecretSpans(spans: readonly SecretSpan[]): SecretSpan[] {
   return merged;
 }
 
+/**
+ * WP-H3 (Q-64 pkt 8): en valgfri, prosess-lokal observatør som kalles med ANTALL fjernede forekomster hver gang en tekst faktisk ble redigert (aldri med innhold). Brukes av worker-registeret til å telle skannerens fjerninger. Ikke satt = ingenting
+ * skjer (identisk med før). Observatøren kan aldri påvirke skanningen: et unntak svelges, og den kalles etter at resultatet er bestemt.
+ */
+export type SecretScanObserver = (info: { redactions: number }) => void;
+let secretScanObserver: SecretScanObserver | undefined;
+
+/** Setter (eller fjerner med `undefined`) den ene prosess-observatøren. */
+export function setSecretScanObserver(observer: SecretScanObserver | undefined): void {
+  secretScanObserver = observer;
+}
+
+/**
+ * WP-H3: samme observatør, kalt av den STRUKTURERTE skanneren (`secret-scan-structured.ts`) for fjerninger den utfører uten å gå via `applySecretSpans` (sammenslåtte søsken-spenn og verdier under hemmelige nøkkelnavn) - uten dette ville
+ * telleren bare sett enkeltstrenger og gått glipp av revisjons-, outbox- og eksportveiene. Ingen observatør satt = ingenting skjer; observatøren kan aldri påvirke skanningen.
+ */
+export function notifySecretScanRedactions(redactions: number): void {
+  if (secretScanObserver === undefined || !Number.isInteger(redactions) || redactions <= 0) return;
+  try {
+    secretScanObserver({ redactions });
+  } catch {
+    /* telling skal aldri kunne påvirke redigeringen */
+  }
+}
+
 /** Bytter hvert (sammenslått) spenn i `input` med `[REDACTED:<type>]` og teller funn per type (i prioritetsrekkefølge). */
 export function applySecretSpans(input: string, spans: readonly SecretSpan[]): SecretScanResult {
   const merged = mergeSecretSpans(spans);
   if (merged.length === 0) return { text: input, findings: [] };
+  if (secretScanObserver !== undefined) {
+    try {
+      secretScanObserver({ redactions: merged.length });
+    } catch {
+      /* telling skal aldri kunne påvirke redigeringen */
+    }
+  }
   const parts: string[] = [];
   const counts = new Map<string, { count: number; order: number }>();
   let last = 0;

@@ -23,6 +23,10 @@ import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
 import { startUptimeHeartbeat } from "./heartbeat-sender.ts";
+import { PgWorkerRegistry } from "@jarvis/core";
+import { installWorkerRegistryDrain, newApiWorkerId, startWorkerRegistry, workerRegistryConfigOrExit } from "./worker-registry-wiring.ts";
+import { MemoryDataService } from "./memory-data.ts";
+import { ErasureService } from "@jarvis/erasure";
 import {
   ChannelSessionAuthority,
   ContextBuilder,
@@ -89,6 +93,7 @@ import {
   runMemoryResensitizeSweepForAllTenants,
   resensitizeModeFromEnv,
   type ResensitizeSweepSummary,
+  MemoryJsonExporter,
   MemoryRetriever,
   MemoryWriter,
   SummaryService,
@@ -172,7 +177,7 @@ import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { RunRateService, RunRateTransport, runRateToolDefinitions } from "./run-rate.ts";
 import { createControlCenterRegistry, ownerPredicate, registerControlCenters } from "./control-center/register.ts";
 import { CONTROL_FEATURE_FLAGS, controlCentersWithTools, flagOn } from "./control-center/shared.ts";
-import { createAutonomyAudit } from "./autonomy-audit.ts";
+import { autonomyClearAuditInTx, createAutonomyAudit } from "./autonomy-audit.ts";
 import { createGoldenSuiteRunner } from "./golden-suite-runner.ts";
 import { FINANCE_EXECUTION_LOCK, createDeliverySaver, financeLockServedLocally, parseRestrictedContextGuard, withholdsRestrictedJobFromCloud } from "./restricted-context-guard.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
@@ -196,6 +201,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const owner = ownerConfigOrExit();
   // WP-D2 (Q-44/Q-48 C): standard `[JARVIS_TENANT_ID]`; `JARVIS_OWNER_EXTRA_TENANTS` er en dormant, eier-satt utvidelse (kun eierens person-id; aldri `system`/delegat/andre personer - men planlagte jobber som kjører som eieren, f.eks. brief og situasjonssveip, er suverene der som i primær-tenanten, PR #326 F1).
   const ownerTenants = ownerTenantsOrExit(owner);
+  // WP-H3 (HF1-rest, Q-64 pkt 8): worker-registeret (hjerteslag per prosess, migrasjon 300) - KUN med JARVIS_WORKER_REGISTRY=on (eksakt). AV: `null`, ingen tabell leses eller skrives, ingen timer, ingen observatør og ingen ny loggline (identisk med main).
+  // PÅ med en ugyldig verdi (intervall, disk-sti, bygg-id) stopper oppstarten (fail closed; kun problemkodene i meldingen).
+  const workerRegistryConfig = workerRegistryConfigOrExit(process.env);
   // WP-E1 (UA-5, JARVIS-068): incident-produsentene (AV som standard) - parses tidlig, fordi driftsstatus-verktøyet (`executive.get_infra_status`) og produsent-løkka begge leser den.
   const incidentProducerConfig = parseIncidentProducerConfig(process.env);
   process.env["JARVIS_PROCESS"] ??= "api"; // D-394 (JARVIS-054): audit-rader merkes med hvilken prosess som skrev dem
@@ -783,7 +791,11 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const situationDomainPauses = new DomainPauseRegistry(pool, { owner_person_id: ownerIdentity.person_id });
   await situationDomainPauses.restore();
   // WP-G4b K1 (D-484): bindbarhet til autonom ACT er en egenskap på verktøydefinisjonen (default-deny). Bind-tid-vakten slår opp i SAMME register som utfører handlingen (`toolGateway.get`); kjøringstid-vakten bruker gatewayen den får.
-  const situationEngine = new SituationEngine(pool, situationDomainPauses, { owner_person_id: ownerIdentity.person_id }, { definitionLookup: (toolId, action) => toolGateway.get(toolId, action) });
+  // WP-H3 (N6): tilbakekallets revisjonsrad skrives i SAMME transaksjon som slettingen - kun med JARVIS_CONTROL_AUTONOMY_REVOKE=on (flagget AV = motoren er uendret fra main).
+  const situationEngine = new SituationEngine(pool, situationDomainPauses, { owner_person_id: ownerIdentity.person_id }, {
+    definitionLookup: (toolId, action) => toolGateway.get(toolId, action),
+    ...(flagOn(process.env, CONTROL_FEATURE_FLAGS.autonomyRevoke) ? { autonomyClearAudit: autonomyClearAuditInTx } : {})
+  });
   // Task #118 ("Charlie"-minne-verifisering): hevet ut hit (FØR register-
   // løkken) slik at DEN SAMME instansen kan registreres som
   // `memory.search`-verktøyet i `additionalTools` under OG gjenbrukes av
@@ -899,6 +911,12 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     return executiveRef.service;
   };
   const goldenSuiteRunner = flagOn(process.env, CONTROL_FEATURE_FLAGS.goldenSuite) ? createGoldenSuiteRunner({ surface: () => modelToolSurface }) : undefined;
+  // WP-H3: ÉN registerinstans for hjerteslagene (skriving) og kontrollsentrene (lesing); `undefined` med flagget AV.
+  const workerRegistry = workerRegistryConfig === null ? undefined : new PgWorkerRegistry(pool);
+  // WP-H3 (JARVIS-060): eierens eksport, slettplan og bekreftet sletting (`POST /owner/memory-data`) - KUN med JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on (eksakt). AV: `undefined` = ingen tjeneste, ingen rute (404) og uendrede kontrollsentre (identisk med main).
+  const memoryData = flagOn(process.env, CONTROL_FEATURE_FLAGS.memoryErasure)
+    ? { service: new MemoryDataService({ pool, exporter: new MemoryJsonExporter(pool), erasure: new ErasureService(pool, policy, memoryEmbedding) }) }
+    : undefined;
   const processStartedAt = new Date(Date.now() - Math.round(process.uptime() * 1000));
   // WP-G3b (D-485): Syn-kortet i Personvern-senteret leser kjøretidens helsebilde gjennom en LAT funksjon (kjøretiden bygges lenger ned, som ExecutiveService over). Kilden gis KUN med JARVIS_VISION_ENABLED=on;
   // uten den er senteret byte-identisk med main. Kjøretiden fylles i `visionControlRef` rett etter at den er bygget; før det (eller om den mangler) gir kortet ærlig «utilgjengelig», aldri en kastet feil ut av senteret.
@@ -925,7 +943,11 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         }
       : {}),
     // WP-N1b fiks-runde 1 (FIX-1): Sikkerhet-senteret holder finanskoblinger/-credentials ute for en skymodell KUN med begrenset-vakten på (flagg AV: nøkkelen settes ikke = H2-oppførselen som på main).
-    ...(restrictedContextGuard.enabled ? { financeGuard: true as const } : {})
+    ...(restrictedContextGuard.enabled ? { financeGuard: true as const } : {}),
+    // WP-H3: Drift-, Agent- og Sikkerhet-senteret leser worker-registeret KUN med flagget PÅ (AV: nøkkelen settes ikke = main).
+    ...(workerRegistry ? { workerRegistry } : {}),
+    // WP-H3: Minne- og Personvern-senteret viser eksport/slett-ruten og måler bruken KUN når den er koblet inn (AV: nøkkelen settes ikke = main).
+    ...(memoryData ? { memoryDataRoute: true as const } : {})
   });
   // WP-D3 (UA-4 Growth, D-459): skrivehandlinger mot annonse-/analyseplattformene + eksperimentregisteret. ALT er AV som standard: uten `JARVIS_GROWTH_WRITE_PLATFORMS` registreres INGEN skriveverktøy, og uten
   // `JARVIS_GROWTH_EXPERIMENTS=on` ingen eksperimentverktøy - verktøylister, utvalg og rate-grenser er da identiske med main, og `deps.growthWrites` (rutene) finnes ikke (404). Skriving krever dessuten
@@ -1720,6 +1742,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(situationSignals.api !== null ? { situationSignals: situationSignals.api } : {}),
     // WP-T1 K5 (JARVIS-103): eierens ledger-kø og -avgjørelse (`/tool-ledger/queue|resolve`) finnes KUN med JARVIS_TOOL_LEDGER_RECONCILE=on (ellers 404, identisk med main). Eier-porten er `ownerGate` over (bygget én gang); serveren gir den videre til rutene.
     ...(toolLedgerConfig.enabled ? { toolLedger: { pool, gateway: toolGateway } } : {}),
+    // WP-H3 (JARVIS-060): eierens eksport/slettplan/sletting (`POST /owner/memory-data`) finnes KUN med JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on (ellers 404, identisk med main). Eier-porten er `ownerGate` over; serveren gir den videre til ruten.
+    ...(memoryData ? { memoryData } : {}),
     // WP-D2 (UA-3 «churn/product usage»): produktbruk-webhooken er AV som standard - ruten finnes først når eieren har satt JARVIS_PRODUCT_USAGE_TENANT_ID (en bedrifts-tenant;
     // tjenesten avviser alt annet). Hemmeligheten leses ved HVERT kall via den delte kjeden (Infisical-primær, .env-fallback), slik at rotasjon gjelder umiddelbart; er den
     // borte eller kortere enn 32 tegn svarer ruten 503 (fail closed).
@@ -2241,6 +2265,11 @@ porter: se docs/RUNTIME_GATES.md`;
   // WP-C2 (OPS-RUNTIME): ekstern oppetids-heartbeat (dead man's switch). AV uten JARVIS_UPTIME_HEARTBEAT_URL; pinger KUN mens en lokal selvsjekk
   // (databasen + api-prosessen svarer på /health) består - stillhet er alarmen hos eierens monitor. Kun status, aldri innhold; kan ikke velte API-et.
   startUptimeHeartbeat({ port });
+  // WP-H3: api-prosessens hjerteslag (rolle api) til worker-registeret - KUN med JARVIS_WORKER_REGISTRY=on. Starter her (sammensetningen er ferdig), kan ikke velte prosessen (alle feil fanges), og et siste slag med status stopping sendes ved SIGTERM/SIGINT.
+  // Uavhengig av oppetids-heartbeaten over (den eksterne dead-man's switchen er uendret): registeret er en intern oversikt per prosess.
+  if (workerRegistryConfig !== null && workerRegistry !== undefined) {
+    installWorkerRegistryDrain(startWorkerRegistry({ registry: workerRegistry, role: "api", workerId: newApiWorkerId(), tenants: ownerTenants, config: workerRegistryConfig }));
+  }
   return deps;
 }
 
