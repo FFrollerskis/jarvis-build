@@ -73,3 +73,79 @@ describe("SECFIX4 runbook og register er enige", () => {
     expect(read("infra/local/api.Dockerfile")).toContain("COPY config ./config");
   });
 });
+
+/**
+ * ORDLYDSVAKT (fiksrunde 1, F3): bremsen gjelder api-prosessen. Worker-containeren (`worker-main.ts`) er standard-dreneren av oppgavekøen og er IKKE bremset i denne pakken. Teksten i registeret og runbooken skal aldri gi inntrykk
+ * av at «køen er frosset» generelt, og de jobbene der klassen alene kan villede skal ha forklaringen sin. Ren filanalyse.
+ */
+interface RegisterText {
+  routes: Array<{ route: string; why?: string; enforced_by?: string }>;
+  jobs: Array<{ job: string; why?: string; enforced_by?: string }>;
+  deferred: Array<{ item: string; status: string; why: string }>;
+}
+describe("SECFIX4 ordlyd om omfanget: api-prosessen er bremset, worker-containeren er IKKE bremset", () => {
+  const TEXT = read("config/security/kill-switch-routes.json");
+  const REG = JSON.parse(TEXT) as RegisterText;
+  const job = (name: string) => REG.jobs.find((j) => j.job === name);
+  const route = (name: string) => REG.routes.find((r) => r.route === `POST ${name}`);
+  const row = (needle: string): string => RUNBOOK.split("\n").find((line) => line.startsWith("|") && line.includes(needle)) ?? "";
+
+  it("verken registeret eller runbooken sier at oppgavekøen «står frosset» eller at jobbkøer fryses", () => {
+    for (const [name, text] of [["registeret", TEXT], ["runbooken", RUNBOOK]] as const) {
+      expect(text.match(/st[åa]r frosset|skal st[åa] frosset|fryser jobbk|k[øo]en er frosset|oppgavek[øo](en)? fryses/gi) ?? [], `${name}: villedende frysepåstand`).toEqual([]);
+    }
+  });
+
+  it("deferred-oppføringen for worker-containeren sier rett ut at den IKKE er bremset, hva som ikke er verifisert, og peker på SECFIX4b", () => {
+    const entry = REG.deferred.find((d) => d.item.includes("worker-main.ts"));
+    expect(entry?.status).toBe("DEFERRED");
+    for (const phrase of [
+      "STANDARD-dreneren", "D-433", "IKKE bremset", "tømmer køen hvert 2. sekund uten bremse", "Verktøykall nektes av Policy Gateway",
+      "modellkall og sandkassearbeid for allerede køede oppgaver er IKKE verifisert stoppet", "NOT VERIFIED", "costExplosionCheck", "SECFIX4b"
+    ]) expect(entry?.why ?? "", phrase).toContain(phrase);
+  });
+
+  it("registerraden for executive-drain og /worker/tick sier at hoppet gjelder api-prosessen ALENE", () => {
+    expect(job("executive-drain")?.why ?? "").toContain("KUN api-prosessen");
+    expect(job("executive-drain")?.why ?? "").toContain("IKKE bremset");
+    expect(route("/worker/tick")?.why ?? "").toContain("KUN denne api-ruten");
+    expect(route("/worker/tick")?.why ?? "").toContain("ikke bremset");
+  });
+
+  it("runbooken sier det samme i §1 (avsnitt og tabellrad), §2 og §7 (DEFERRED med risikoen i klartekst og NOT VERIFIED for nødstoppen)", () => {
+    const s1 = section("## 1. Hva var hullet, og hva er bygget");
+    expect(s1).toContain("Omfanget er api-prosessen");
+    expect(s1).toContain("tømmer køen hvert 2. sekund");
+    expect(s1).toContain("IKKE bremset i denne pakken");
+    expect(row("Worker-containeren (")).toMatch(/DEFERRED.*SECFIX4b/);
+    expect(section("## 2. Klassene")).toContain("Alt i tabellen gjelder api-prosessen");
+    const s7 = section("## 7. Kjente hull og tvil");
+    const worker = s7.split("\n").find((line) => line.includes("`apps/api/src/worker-main.ts`")) ?? "";
+    for (const phrase of ["**DEFERRED**", "SECFIX4b", "STANDARD-dreneren", "uten bremse", "Verktøykall nektes av Policy Gateway", "IKKE verifisert stoppet"]) expect(worker, phrase).toContain(phrase);
+    const cost = s7.split("\n").find((line) => line.includes("costExplosionCheck")) ?? "";
+    expect(cost).toContain("**NOT VERIFIED**");
+  });
+
+  it("jobbene der klassen alene kan villede har forklaringen i registeret OG i runbooken (chat-levering, visjonsvedlikehold, Telegram-poller og /chat som PARTIAL, budsjettvarsel kun i worker)", () => {
+    const delivery = job("chat-job-delivery-sweep")?.why ?? "";
+    for (const phrase of ["Telegram", "telegram.notify", "FØR varselet sendes", "går tapt"]) expect(delivery, phrase).toContain(phrase);
+    const maintenance = job("vision-maintenance-sweep")?.why ?? "";
+    for (const phrase of ["embeddings.backfillMissing", "local-hash-v1", "MÅ kjøre"]) expect(maintenance, phrase).toContain(phrase);
+    expect(job("telegram-command-poller")?.enforced_by ?? "").toContain("PARTIAL");
+    expect(route("/chat")?.enforced_by ?? "").toContain("PARTIAL");
+    expect(job("claude-budget-alerts")?.why ?? "").toContain("Startes kun av worker-main.ts");
+    expect(job("claude-budget-alerts")?.why ?? "").toContain("IKKE av api-prosessen");
+    const s4 = section("## 4. Planlagte kjøringer i api-prosessen");
+    for (const phrase of ["`vision-maintenance-sweep` (`stop`)", "`chat-job-delivery-sweep` (`config`)", "`telegram-command-poller` (`guarded`)", "`claude-budget-alerts` (`exempt`)", "KUN av `worker-main.ts`"]) expect(s4, phrase).toContain(phrase);
+    expect(row("`/chat` og `telegram-command-poller`: selve modellkallet")).toContain("**PARTIAL**");
+  });
+
+  it("retensjonsjobbene (de åtte stop-jobbene) står som et BEVISST valg i §4, med at eieren kan reversere det", () => {
+    const s4 = section("## 4. Planlagte kjøringer i api-prosessen");
+    expect(s4).toContain("Bevisst valg: retensjonsjobbene kjører under bremsen");
+    expect(s4).toContain("De åtte `stop`-jobbene");
+    expect(s4).toContain("ikke en utadrettet effekt");
+    expect(s4).toContain("Eieren kan reversere valget");
+    expect(REGISTER.jobs.filter((j) => j.class === "stop")).toHaveLength(8);
+  });
+});

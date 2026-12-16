@@ -8,12 +8,16 @@ ingen produksjonskjøring, ingen ekte leverandørkall og ingen ekte enhet er bru
 Policy Gateway nekter alt (unntatt selvgjenoppretting) mens den durable kill switchen er på (`SECURITY_MODEL.md` §8) - men bare for kall som GÅR gjennom `ToolGateway`/`policy.authorize`. Skrive-ruter og planlagte kjøringer som går rett til et domene
 så aldri bremsen. Dette arbeidet gir dem den SAMME bremsen (samme durable kilde, `owner_control_state`, lest per forespørsel/kjøring, aldri en cache).
 
+**Omfanget er api-prosessen.** Worker-containeren (`apps/api/src/worker-main.ts`) er en egen prosess og STANDARD-dreneren av den utførende oppgavekøen (D-433): den tømmer køen hvert 2. sekund og er **IKKE bremset i denne pakken** (**DEFERRED**, oppfølging `SECFIX4b`, se §7).
+Verktøykall fra oppgavene nektes av Policy Gateway, men modellkall og sandkassearbeid for oppgaver som allerede ligger i køen er IKKE verifisert stoppet. Ingen del av denne siden skal leses som at worker-containerens oppgavekø er stanset; det som stanses er api-prosessens egen drenering (`executive-drain` og dev-ruten `/worker/tick`).
+
 | Del | Kapabilitet | Status | Merknad |
 |---|---|---|---|
 | Register | `config/security/kill-switch-routes.json`: HVER skrive-rute (POST/PUT/PATCH/DELETE) og HVER planlagt kjøring i api-prosessen med nøyaktig én klasse | WIRED | 134 ruter, 46 jobber; leses og valideres ved oppstart (ugyldig/manglende fil stopper oppstarten: `kill_switch_register_invalid`) |
 | Rutebrems | `effect`-ruter avvises med 503 FØR noe skrives eller køes; `config`-ruter virker og bærer `kill_switch` i svaret; `stop`-ruter virker alltid | WIRED | `apps/api/src/kill-switch-brake.ts`, krokene i `apps/api/src/server.ts` (`resolveFromGrant` og dev-ruten `/worker/tick`) |
 | Fail closed | bryteren kan ikke leses (feil, ugyldig svar) eller er ikke koblet inn: `effect` nektes (`kill_switch_unreadable`), planlagte `effect`-kjøringer hoppes over | WIRED | tvil er alltid `effect`; en skrive-rute som mangler i registeret behandles som `effect` |
-| Planlagte kjøringer | `effect`-kjøringene hoppes over med logglinjen `sweep_skipped_kill_switch` | WIRED | `underBrake` i `apps/api/src/main.ts` og `apps/api/src/comms-wiring.ts` (svar-sveipet) |
+| Planlagte kjøringer i api-prosessen | `effect`-kjøringene hoppes over med logglinjen `sweep_skipped_kill_switch` | WIRED | `underBrake` i `apps/api/src/main.ts` og `apps/api/src/comms-wiring.ts` (svar-sveipet) |
+| Worker-containeren (`worker-main.ts`) | drain-løkke, vakthund, kostnadsvarsler | **DEFERRED** (`SECFIX4b`) | IKKE bremset her: køen tømmes hvert 2. sekund uten bremse; verktøykall nektes av Policy Gateway, resten er IKKE verifisert stoppet (§7) |
 | Vakt | vakttest feller en skrive-rute eller en jobb som mangler i registeret, og feller en `effect`-jobb uten `underBrake` | WIRED (CI-port) | `apps/api/test/secfix4-register-guard.test.ts` (NAIV kildeskanning: fanger en uaktsom endring, ikke en bevisst omgåelse) |
 | Flater | `kill_switch`-feltet i `config`-svar er et HINT slik at en flate kan kreve typet bekreftelse | **NOT_BUILT** (flaten) | ingen flate leser feltet ennå; se §7 |
 
@@ -29,6 +33,8 @@ så aldri bremsen. Dette arbeidet gir dem den SAMME bremsen (samme durable kilde
 | `inbound` | leverandørsignert innkommende hendelse (webhook), passivt inntak | svaret endres aldri av bremsen | - |
 | `exempt` | MÅ virke under bremsen for at eieren ikke skal bli utestengt eller overvåkingen slukkes; `why` er obligatorisk | uberørt | kjører som før |
 
+Alt i tabellen gjelder api-prosessen. «Hoppes over» betyr at api-prosessens egen kjøring ikke utføres; det sier ingenting om worker-containeren (§1, §7).
+
 Svaret ved avvisning er bevisst klientsikkert: kun `error`, `reason` og `request_id` (aldri intern tilstand). En avvist forespørsel revideres best-effort (`tool.denied`/`DENY`, `tool_id` `api_route`, handling `<METODE> <sti>`); en
 revisjonsfeil endrer ALDRI avgjørelsen. Avvisningen skjer ETTER autentisering (ingen bremsetilstand lekker til uautentiserte) og FØR noen domeneoperasjon, så validering, lagring og køing aldri rekker å kjøre.
 
@@ -43,9 +49,9 @@ Registeret er fasit (`config/security/kill-switch-routes.json`, `why` per rute).
 | Rute | Hvorfor `effect` | Mens bremsen er PÅ |
 |---|---|---|
 | `/vision/capture/request` | åpner et opptaksoppdrag (rad i `vision_capture_requests`) som en enhet henter og utfører | 503 `effect_blocked`; ingen rad skrives, ingen oppdrag finnes for enheten |
-| `/vision/capture/pending` | enhetens hentepunkt for opptaksoppdrag | 503; ingen oppdrag leveres til enheten (køen er frosset) |
+| `/vision/capture/pending` | enhetens hentepunkt for opptaksoppdrag | 503; ingen oppdrag leveres til enheten (opptakskøen i databasen står urørt og leveres når bremsen er av) |
 | `/vision/capture/upload` | lagrer bildet og sender det til modellen (klassifisering) | 503; ingenting lagres, ingen modellkall |
-| `/worker/tick` | KUN dev (`enableDevRoutes`): kjører køen én runde uten grant | 503; køen røres ikke (rutesjekken kjører uten grant) |
+| `/worker/tick` | KUN dev (`enableDevRoutes`): kjører køen én runde uten grant | 503; køen kjøres ikke fra denne ruten (rutesjekken kjører uten grant). Gjelder bare denne ruten, ikke worker-containeren (§7) |
 | `/personal/family/bootstrap` | oppretter eierens familiekrets: utvider tilgang eller eksponering | 503; ingen medlemsrad |
 | `/personal/family/invite` | oppretter en invitasjon til kretsen | 503; ingen invitasjon |
 | `/personal/family/invitation/accept` | aksepterer en invitasjon og blir medlem | 503; invitasjonen blir stående ventende, ingen medlemsrad |
@@ -116,6 +122,13 @@ En `effect`-kjøring går via `underBrake(killSwitch, "<jobb>", ...)`: bremsen l
 | `exempt` (5) | `uptime-heartbeat`, `worker-registry-heartbeat`, `recovery-sweep`, `security-events-outbox`, `claude-budget-alerts` (stillhet er alarmen, så de må fortsette) |
 | `read` (1) | `device-registry-refresh` |
 
+**Bevisst valg: retensjonsjobbene kjører under bremsen.** De åtte `stop`-jobbene (retensjon og vedlikehold) fortsetter med bremsen på. Å slette utløpte data er ikke en utadrettet effekt (ingenting sendes, ingenting kjøpes, ingen tredjepart berøres), og sletting reduserer risiko. Eieren kan reversere valget for en enkelt jobb (flytte den til `effect`); det er et eget valg, ikke gjort her.
+Jobber der klassen alene kan villede, med det som faktisk skjer:
+- `vision-maintenance-sweep` (`stop`): den fulle kjøringen kan i tillegg kalle `embeddings.backfillMissing` mot det lokale/private embedding-endepunktet (ingen nettverkskall for den lokale hash-modellen `local-hash-v1`). Klassen er `stop` fordi retensjonen MÅ kjøre.
+- `chat-job-delivery-sweep` (`config`): leverer meldingen i samtalen og varsler også eierens Telegram via gatewayen (`telegram.notify`, nektes av Policy Gateway med bremsen på). Leveringen merkes som utført FØR varselet sendes, så et nektet varsel går tapt og sendes ikke på nytt (meldingen i samtalen er lagret).
+- `telegram-command-poller` (`guarded`): kommandoene går via samtalemotoren; alle verktøykall nektes med bremsen på, men selve modellkallet er IKKE bremset (**PARTIAL**, samme som `/chat`, §7).
+- `claude-budget-alerts` (`exempt`): startes KUN av `worker-main.ts` (worker-containeren), ikke av api-prosessen. Den står her for fullstendighet og er ikke bremset i denne pakken.
+
 **Kjent begrensning (bevisst):** en daglig sveip som hoppes over fullfører dagen (`scheduler_state.completed_at` settes, `last_error` er tom) og tas IKKE igjen etter at bremsen er slått av før neste planlagte dag.
 `executive-drain` og `comms-reply-sweep` tar derimot igjen ved neste tikk (køen og de idempotente oppfølgingene ligger der fortsatt).
 Den samme konvensjonen gjelder `sweep_skipped_owner_pause`; å legge til en gjentakelse ved frigjøring er et eget valg for eieren (§8).
@@ -147,8 +160,11 @@ Disse trinnene er IKKE kjørt av noen. De bruker kun eierens vanlige kontroll og
 
 | Hull | Status | Merknad |
 |---|---|---|
-| `apps/api/src/worker-main.ts` (egen prosess: drain-løkke, vakthund, kostnadsvarsler) | **DEFERRED** | utenfor denne pakken (api-rutene og api-prosessens kjøringer); forslag til egen pakke i rapporten |
-| `/chat` selve modellkallet | **PARTIAL** | alle VERKTØYKALL går gjennom gatewayen og nektes; samtalen er med vilje ikke bremset (eieren må kunne snakke med Jarvis for å slå bremsen av) |
+| `apps/api/src/worker-main.ts` (worker-containeren: drain-løkke hvert 2. sekund, vakthund, kostnadsvarsler) | **DEFERRED** (`SECFIX4b`) | utenfor denne pakken (api-rutene og api-prosessens kjøringer). Worker-containeren er STANDARD-dreneren av oppgavekøen (D-433) og er IKKE bremset: den tømmer køen hvert 2. sekund uten bremse. Verktøykall nektes av Policy Gateway, men modellkall og sandkassearbeid for allerede køede oppgaver er IKKE verifisert stoppet |
+| hva nødstoppen i worker-containeren (`costExplosionCheck`, slår den durable bryteren på) faktisk stanser | **NOT VERIFIED** | ikke undersøkt ende til ende; antas ikke. Hører til `SECFIX4b` |
+| `/chat` og `telegram-command-poller`: selve modellkallet | **PARTIAL** | alle VERKTØYKALL går gjennom gatewayen og nektes; modellkallet i samtalen er IKKE bremset, med vilje (eieren må kunne snakke med Jarvis for å slå bremsen av) |
+| `chat-job-delivery-sweep`: Telegram-varselet | **PARTIAL** | varselet går via gatewayen og nektes med bremsen på; leveringen er merket som utført før varselet sendes, så et nektet varsel går tapt (meldingen i samtalen er lagret) |
+| retensjonsjobbene (`stop`) kjører under bremsen | bevisst valg | sletting av utløpte data er ikke en utadrettet effekt; eieren kan beslutte annet per jobb (§4) |
 | webhook-utløste leverandørhentinger (`inbound`) | **PARTIAL** | selve mottaket er passivt og endres aldri; en henting som en webhook måtte utløse er ikke kartlagt i denne pakken |
 | `evolution-radar-sweep` og `memory-reembed-boot-kick` | **PARTIAL (bevis)** | `underBrake` er koblet og låst av vakttest + enhetstest; flyttesten viser hopp-loggen for de syv daglige jobbene og `executive-drain`, ikke for disse to (radaren krever konfigurerte kilder, oppstartskicket en ikke-lokal embedding-modell) |
 | innrullering av ny enhet (`exempt`) | **TVIL, eierens beslutning** | den utvider hvilke enheter som kan få en sesjon, men en eier som har mistet enheten må kunne komme inn igjen mens bremsen er på; står som `exempt` med `why` til eieren har bestemt |
@@ -174,5 +190,5 @@ Et ønske om at en hoppet daglig sveip skal tas igjen etter frigjøring er en se
 | `apps/api/test/secfix4-family-brake-db.test.ts` | ekte Postgres, ekte `FamilyService` og ekte `KillSwitch`: de seks familieutvidende rutene skriver ingen rad med bremsen på; tilbaketrekking og lesing virker | samme mønster (DB) |
 | `apps/api/test/secfix4-multiplexed-brake.test.ts` | de to rutene med flere handlinger på én sti: bare `link`/`provision` avvises; `preview`/`revoke`/`list` virker; fail closed uten kobling eller ved lesefeil | samme mønster |
 | `apps/api/test/secfix4-reply-sweep-brake.test.ts` | svar-sveipet lager ingen oppfølging med bremsen på | samme mønster |
-| `apps/api/test/secfix4-flow-composition.test.ts` | den EKTE `main.ts` som prosess: eieren slår bremsen på via den ekte ruten; opptak avvises; køen er frosset; daglige effektjobber og `executive-drain` hopper over med logg; frigjøring tar igjen | samme mønster (DB, tar ca. 2-3 minutter) |
+| `apps/api/test/secfix4-flow-composition.test.ts` | den EKTE `main.ts` som prosess: eieren slår bremsen på via den ekte ruten; opptak avvises; api-prosessens drenering hopper over; daglige effektjobber og `executive-drain` hopper over med logg; frigjøring tar igjen | samme mønster (DB, tar ca. 2-3 minutter) |
 | `apps/api/test/secfix4-runbook-sync.test.ts` | denne siden og registeret er enige om hver rute og jobb | samme mønster |
