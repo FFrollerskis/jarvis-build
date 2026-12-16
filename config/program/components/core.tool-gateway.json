@@ -140,11 +140,8 @@
     },
     {
       "wp": "WP-T1",
-      "note": "Idempotens-digest og ledger-avstemming i gatewayen; migrasjon 153-154 er tildelt.",
-      "reserved_migrations": [
-        "153",
-        "154"
-      ]
+      "note": "Forespørsels-digest og ledger-avstemming i gatewayen (D-489): migrasjon 153-154 er brukt; flaggene JARVIS_TOOL_REQUEST_DIGEST og JARVIS_TOOL_LEDGER_RECONCILE er AV (DORMANT), alt NOT VERIFIED på NAS og mot ekte kallere.",
+      "reserved_migrations": []
     }
   ],
   "notes": [

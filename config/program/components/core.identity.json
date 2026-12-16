@@ -169,9 +169,8 @@
     },
     {
       "wp": "WP-S1",
-      "note": "Server-side kanalbinding for step-up (JARVIS-111) er under bygging; migrasjon 149 er tildelt og 150-152 er reservert.",
+      "note": "Kanalbinding for step-up (JARVIS-111, D-499): migrasjon 149 er brukt og flagget JARVIS_STEPUP_CHANNEL_BINDING står i observe (WIRED); enforce er DORMANT og eierens handling, alt NOT VERIFIED på NAS. Migrasjon 150-152 er fortsatt reservert og ikke brukt.",
       "reserved_migrations": [
-        "149",
         "150",
         "151",
         "152"
