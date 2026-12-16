@@ -24,8 +24,8 @@
       "modules/core/src/services/operational-retention.ts",
       "modules/core/src/services/policy-audit-sink.ts"
     ],
-    "fingerprint": "sha256:1c998f70559eb061cf0c844e772176b1eed3edbe2232ea7c3bb8b65283c36818",
-    "changed_at": "2026-12-10T20:50:09.191Z"
+    "fingerprint": "sha256:df48793551e63c14d076d9d1430126d3471d3e3005fb2ea3be60a18596409ec7",
+    "changed_at": "2026-12-16T09:28:25.938Z"
   },
   "code_paths": [
     "modules/core/src/services/approval-store.ts",
