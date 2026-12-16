@@ -513,7 +513,8 @@ export function firstWaveTools(
       capability_class: "A", scopes: ["business.read"], reversible: true,
       rollback_procedure: "ingen (lesing)", idempotent_external: true,
       timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("business")
+      // WP-SECFIX1 (F3-1, L7): `business_activities.summary` er rått e-postemne/kalendertittel fra synken (lagret uten rensing).
+      output_trust: "untrusted", transport: transport("business")
     },
     {
       tool_id: "business", action: "create_followup", description: "Opprett en oppfoelging/TODO knyttet til kunde/selskap/deal (idempotent naar idempotency_key oppgis)",
@@ -566,7 +567,8 @@ export function firstWaveTools(
       capability_class: "A", scopes: ["business.read"], reversible: true,
       rollback_procedure: "ingen (lesing)", idempotent_external: true,
       timeout_ms: 10_000, rate_limit_per_minute: 30, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("business")
+      // WP-SECFIX1 (F3-1, L7): `business_open_loops.reason` bygges av støttesakens emne (`Ticket "<emne>" ...`) - avsenderens tekst.
+      output_trust: "untrusted", transport: transport("business")
     },
     {
       tool_id: "business", action: "read_open_loop", description: "Les ett open loop med full begrunnelse/kilde-referanse",
@@ -574,7 +576,8 @@ export function firstWaveTools(
       capability_class: "A", scopes: ["business.read"], reversible: true,
       rollback_procedure: "ingen (lesing)", idempotent_external: true,
       timeout_ms: 10_000, rate_limit_per_minute: 30, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("business")
+      // WP-SECFIX1 (F3-1, L7): se list_open_loops.
+      output_trust: "untrusted", transport: transport("business")
     },
     {
       tool_id: "business", action: "get_attention_queue", description: "Les prioritert oppmerksomhets-kø (critical/overdue/due_soon/informational) over aapne open loops",
@@ -582,7 +585,8 @@ export function firstWaveTools(
       capability_class: "A", scopes: ["business.read"], reversible: true,
       rollback_procedure: "ingen (lesing)", idempotent_external: true,
       timeout_ms: 10_000, rate_limit_per_minute: 30, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("business")
+      // WP-SECFIX1 (F3-1, L7): se list_open_loops.
+      output_trust: "untrusted", transport: transport("business")
     },
     {
       tool_id: "business", action: "get_business_brief", description: "Generer daglig eller ukentlig business-brief (period: 'daily'|'weekly')",
@@ -590,7 +594,8 @@ export function firstWaveTools(
       capability_class: "A", scopes: ["business.read"], reversible: true,
       rollback_procedure: "ingen (lesing)", idempotent_external: true,
       timeout_ms: 15_000, rate_limit_per_minute: 20, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("business")
+      // WP-SECFIX1 (F3-1, L7): briefen gjengir open-loop-begrunnelser (`business-brief.ts`) - se list_open_loops.
+      output_trust: "untrusted", transport: transport("business")
     },
     {
       tool_id: "business", action: "resolve_open_loop", description: "Marker et open loop som loest (manuell resolusjon). Oppgi outcome: 'acted' = du handlet paa den, 'dismissed' = irrelevant/avvist - uten outcome blir lukkingen umerket og kan ikke brukes til kalibrering av treffsikkerhet",
@@ -733,14 +738,16 @@ export function firstWaveTools(
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), ticket_id: z.string() }),
       capability_class: "A", scopes: ["support.read"], reversible: true, rollback_procedure: "ingen (lesing)",
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("support")
+      // WP-SECFIX1 (F1-4, L4): emnet er avsenderens egen tekst (e-postemne fra `ingest_message`) - lesingen taintar turen.
+      output_trust: "untrusted", transport: transport("support")
     },
     {
       tool_id: "support", action: "list_tickets", description: "List support-tickets etter status",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), status: z.string().optional() }),
       capability_class: "A", scopes: ["support.read"], reversible: true, rollback_procedure: "ingen (lesing)",
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("support")
+      // WP-SECFIX1 (F1-4, L4): se get_ticket.
+      output_trust: "untrusted", transport: transport("support")
     },
     {
       tool_id: "support", action: "search_tickets", description: "Deterministisk filter-/fritekstsøk i support-tickets (ticket-nummer/selskap/kontakt/status/prioritet/ansvarlig/emne)",
@@ -751,7 +758,8 @@ export function firstWaveTools(
       }),
       capability_class: "A", scopes: ["support.read"], reversible: true, rollback_procedure: "ingen (lesing)",
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("support")
+      // WP-SECFIX1 (F1-4, L4): se get_ticket.
+      output_trust: "untrusted", transport: transport("support")
     },
     {
       tool_id: "support", action: "update_ticket", description: "Oppdater status og/eller prioritet på en ticket i ett kall",
@@ -798,7 +806,8 @@ export function firstWaveTools(
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), ticket_id: z.string() }),
       capability_class: "A", scopes: ["support.read"], reversible: true, rollback_procedure: "ingen (lesing)",
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("support")
+      // WP-SECFIX1 (F1-4, L4): se get_ticket (hendelsene bærer `summary` fra kundemeldinger).
+      output_trust: "untrusted", transport: transport("support")
     },
     {
       // §16/§20 i byggeordren: kunde-synlig utgående kommunikasjon - klasse C.
@@ -1358,7 +1367,8 @@ export function firstWaveTools(
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), customer_id: z.string().optional() }),
       capability_class: "A", scopes: ["googleads.read"], reversible: true, rollback_procedure: "ingen (lesing)",
       idempotent_external: true, timeout_ms: 20_000, rate_limit_per_minute: 20, credential_ref: "JARVIS_GOOGLE_ADS_REFRESH_TOKEN",
-      output_trust: "internal", transport: transport("googleads")
+      // WP-SECFIX1 (F3-1, L7): kampanjenavn er leverandørtekst («ren leverandør-speiling»); skrivefamiliens lesinger er allerede `untrusted`.
+      output_trust: "untrusted", transport: transport("googleads")
     },
     {
       tool_id: "googleads", action: "sync_campaigns", description: "Synk kampanjeliste fra Google Ads inn i Growth Core (idempotent upsert via external_campaign_id, ingen ny domenemodell)",
@@ -1401,7 +1411,8 @@ export function firstWaveTools(
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), ad_account_id: z.string().optional() }),
       capability_class: "A", scopes: ["metaads.read"], reversible: true, rollback_procedure: "ingen (lesing)",
       idempotent_external: true, timeout_ms: 20_000, rate_limit_per_minute: 20, credential_ref: "JARVIS_META_ADS_ACCESS_TOKEN",
-      output_trust: "internal", transport: transport("metaads")
+      // WP-SECFIX1 (F3-1, L7): se googleads.list_campaigns.
+      output_trust: "untrusted", transport: transport("metaads")
     },
     {
       tool_id: "metaads", action: "sync_campaigns", description: "Synk kampanjeliste fra Meta Ads inn i Growth Core (idempotent upsert via external_campaign_id, ingen ny domenemodell)",
@@ -2568,7 +2579,8 @@ export function firstWaveTools(
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), bank_account_id: z.string().optional(), reconciliation_state: z.enum(["unmatched", "matched", "ambiguous"]).optional(), limit: z.number().optional() }),
       capability_class: "A", scopes: ["finance.read"], reversible: true, rollback_procedure: "ingen (ren lesing)",
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("finance_neonomics")
+      // WP-SECFIX1 (F3-1, L7): `counterparty_name`/`reference_text` er fritekst fra den som overfører et beløp (dashbordruten merker de samme feltene ubetrodd).
+      output_trust: "untrusted", transport: transport("finance_neonomics")
     },
     {
       tool_id: "finance_neonomics", action: "reconcile_bank_transactions", description: "Kjør deterministisk bankavstemming nå (regel 1 provider-referanse, regel 2 eksakt-én-kandidat beløp+dato-vindu - tvetydige forblir uløste)",
@@ -2713,14 +2725,16 @@ export function firstWaveTools(
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), card_id: z.string().optional(), limit: z.number().optional() }),
       capability_class: "A", scopes: ["finance.read"], reversible: true, rollback_procedure: "ingen (ren lesing)",
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("finance_wallester")
+      // WP-SECFIX1 (F3-1, L7): `merchant_name` (brukerstedets tekst) returneres (SELECT * i `card-service.ts` listAuthorizations) - fritekst fra tredjepart.
+      output_trust: "untrusted", transport: transport("finance_wallester")
     },
     {
       tool_id: "finance_wallester", action: "list_card_transactions", description: "List/filtrer kanoniske korttransaksjoner (kort/avstemmingstilstand)",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), card_id: z.string().optional(), reconciliation_state: z.enum(["unmatched", "matched", "ambiguous"]).optional(), limit: z.number().optional() }),
       capability_class: "A", scopes: ["finance.read"], reversible: true, rollback_procedure: "ingen (ren lesing)",
       idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("finance_wallester")
+      // WP-SECFIX1 (F3-1, L7): `merchant_name` returneres (SELECT * i `card-service.ts` listCardTransactions) - se list_authorizations.
+      output_trust: "untrusted", transport: transport("finance_wallester")
     },
     {
       tool_id: "finance_wallester", action: "reconcile_card_transactions", description: "Kjør deterministisk kortspend-avstemming nå (regel 1 formålsbundet forpliktelse, regel 2 eksakt-én-kandidat beløp - tvetydige forblir uløste)",
@@ -2811,7 +2825,8 @@ export function firstWaveTools(
       capability_class: "A", scopes: ["conversation_graph.read"], reversible: true,
       rollback_procedure: "ingen (lesing)", idempotent_external: true,
       timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("conversation_graph")
+      // WP-SECFIX1 (F3-1, L7): `title`/`reason`/`next_action` fra oppfølginger og åpne løkker (støttesakens emne m.m.) er ekstern fritekst.
+      output_trust: "untrusted", transport: transport("conversation_graph")
     },
     {
       tool_id: "conversation_graph", action: "read_identity_timeline", description: "Les komplett, kilde-forankret aktivitetstidslinje for en identitet på tvers av kanaler (gjenbruker business_activities uendret). tenant/space kommer fra den tiltrodde kalleridentiteten, ALDRI fra parametre",
@@ -2819,7 +2834,8 @@ export function firstWaveTools(
       capability_class: "A", scopes: ["conversation_graph.read"], reversible: true,
       rollback_procedure: "ingen (lesing)", idempotent_external: true,
       timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("conversation_graph")
+      // WP-SECFIX1 (F3-1, L7): `business_activities.summary` er rått e-postemne/kalendertittel fra synken.
+      output_trust: "untrusted", transport: transport("conversation_graph")
     },
     // UA-7 slice 2 (D-121): akseptansekriterium 1 FULLT UT ("open commitments
     // AND NEXT ACTIONS visible ACROSS CHANNELS"). Begge er rene lese-oppslag,
@@ -2835,7 +2851,8 @@ export function firstWaveTools(
       capability_class: "A", scopes: ["conversation_graph.read"], reversible: true,
       rollback_procedure: "ingen (lesing)", idempotent_external: true,
       timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("conversation_graph")
+      // WP-SECFIX1 (F3-1, L7): se read_cross_channel_commitments.
+      output_trust: "untrusted", transport: transport("conversation_graph")
     },
     {
       tool_id: "conversation_graph", action: "read_cross_channel_attention", description: "Les tenant-bred 'hva er åpent på tvers av kanaler nå?' - alle åpne forpliktelser/neste handlinger sortert på forfall, hver merket med kanal-nåbarhet aggregert over ALLE aktive Conversation Graph-identiteter for kontakten (identities[] gir eksakt hvilken identitet som eier hvilken kanal - aldri én vilkårlig valgt identitet). Forpliktelser som INGEN kanal når rapporteres eksplisitt (channel_reachable=false), aldri stille utelatt. tenant/space kommer fra den tiltrodde kalleridentiteten, ALDRI fra parametre",
@@ -2843,7 +2860,8 @@ export function firstWaveTools(
       capability_class: "A", scopes: ["conversation_graph.read"], reversible: true,
       rollback_procedure: "ingen (lesing)", idempotent_external: true,
       timeout_ms: 15_000, rate_limit_per_minute: 30, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
-      output_trust: "internal", transport: transport("conversation_graph")
+      // WP-SECFIX1 (F3-1, L7): se read_cross_channel_commitments.
+      output_trust: "untrusted", transport: transport("conversation_graph")
     },
     // UA-3 Native Jarvis Product Core (D-128): provider-nøytralt
     // `product.*`-namespace - JARVIS_CANONICAL, ZERO ekstern produkt-

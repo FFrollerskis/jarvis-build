@@ -379,10 +379,11 @@ export function executiveToolDefinitions(transport: ExecutiveTransport, options:
     timeout_ms: 10_000,
     rate_limit_per_minute: 30
   };
-  const read = (action: string, description: string, extra: z.ZodRawShape = {}): ToolDefinition => ({
+  // WP-SECFIX1 (F3-1, L7): `trust` er `untrusted` for lesinger som returnerer ekstern fritekst (`reason`/`explanation` bygget av støttesakens emne via åpne løkker); kontrollsentrene gir tall og er `internal`.
+  const read = (action: string, description: string, extra: z.ZodRawShape = {}, trust: "internal" | "untrusted" = "internal"): ToolDefinition => ({
     tool_id: "executive", action, description, input_schema: record(extra),
     capability_class: "A", scopes: ["executive.read"], reversible: true,
-    rollback_procedure: "ingen (lesing)", idempotent_external: true, ...common
+    rollback_procedure: "ingen (lesing)", idempotent_external: true, ...common, output_trust: trust
   });
   const control = (action: string, description: string, extra: z.ZodRawShape, rollback: string): ToolDefinition => ({
     tool_id: "executive", action, description, input_schema: record(extra),
@@ -396,8 +397,8 @@ export function executiveToolDefinitions(transport: ExecutiveTransport, options:
     rollback_procedure: rollback, idempotent_external: true, ...common
   });
   return [
-    read("get_attention_queue", "Les eierens rangerte attention-kø (åpne, attention-verdige situasjoner, forklart og prioritert)", { domain: z.string().optional() }),
-    read("get_attention_item", "Les full detalj/begrunnelse for ETT attention-item, inkl. kilde-situasjonen", { situation_id: z.string() }),
+    read("get_attention_queue", "Les eierens rangerte attention-kø (åpne, attention-verdige situasjoner, forklart og prioritert)", { domain: z.string().optional() }, "untrusted"),
+    read("get_attention_item", "Les full detalj/begrunnelse for ETT attention-item, inkl. kilde-situasjonen", { situation_id: z.string() }, "untrusted"),
     read("get_pause_state", "Les hvilke situasjonsdomener som er pauset akkurat nå (gjennomslag til situations.get_pause_state)"),
     read(
       "get_control_surface_status",
