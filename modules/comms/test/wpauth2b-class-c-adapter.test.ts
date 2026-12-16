@@ -125,7 +125,7 @@ const block = async (w: number): Promise<Record<string, any>> => { // eslint-dis
 const ledger = async (k: string): Promise<{ status: string } | undefined> => (await db.admin.query("SELECT status FROM tool_executions WHERE idempotency_key = $1", [k])).rows[0] as never;
 
 const EMAIL = "kontakt.auth2b@example.test";
-const PHONE = "+4790000077";
+const PHONE = "+12025550123"; // reservert fiktivt område (NANP 555-01xx): kan aldri tilhøre en ekte person
 const NAME = "Testperson";
 const ORG = "Syntetisk Firma AS";
 const CREATE = { given_name: NAME, family_name: "Auth2b", emails: [EMAIL], phones: [PHONE], organization: ORG };

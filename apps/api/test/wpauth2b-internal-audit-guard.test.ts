@@ -42,12 +42,13 @@ describe("A: AST-beviset feller det det skal felle (og godtar det det skal godta
     }
   });
 
-  it("feller: hjelper som ikke bruker sin egen klient, en annen funksjon enn writeAudit, og en transaksjonsfunksjon som ikke er en inline funksjon", () => {
+  it("feller: hjelper som ikke bruker sin egen klient, en annen funksjon enn writeAudit, en transaksjonsfunksjon som ikke er en inline funksjon, og en funksjon som ikke er en transaksjonshjelper", () => {
     const helperIgnoresClient = klass(`private async audit(client: unknown, t: string) { await writeAudit(this.pool, { tenant_id: t }, { type: "x" }); }
       async m(t: string) { return withMemoryTransaction(this.pool, t, ["s"], async (c) => { await this.audit(c, t); return 1; }); }`);
     const wrongCallee = klass(`async m(t: string) { return withMemoryTransaction(this.pool, t, ["s"], async (client) => { await somethingElse(client, {}, {}); return 1; }); }`);
     const handlerByName = klass(`async m(t: string) { const handler = async (client: unknown) => { await writeAudit(client, {}, {}); return 1; }; return withMemoryTransaction(this.pool, t, ["s"], handler); }`);
-    for (const [name, source] of Object.entries({ helperIgnoresClient, wrongCallee, handlerByName })) {
+    const notAWrapper = klass(`async m(t: string) { return somethingElse(this.pool, t, async (client: unknown) => { await writeAudit(client, {}, {}); return 1; }); }`); // riktig form, men funksjonen er ingen transaksjonshjelper
+    for (const [name, source] of Object.entries({ helperIgnoresClient, wrongCallee, handlerByName, notAWrapper })) {
       expect(proveAuditInSameTransaction(source, TARGET), name).toMatchObject({ ok: false, code: "no_audit_in_transaction" });
     }
   });

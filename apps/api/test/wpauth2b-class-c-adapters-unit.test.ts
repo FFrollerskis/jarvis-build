@@ -313,6 +313,10 @@ describe("tilstandsmaskin-adaptere: operations.set_status, product.set_status, c
     expect(ok.audit["rollback"]).toMatchObject({ kind: "compensating_action", steps: [{ tool_id: "operations", action: "set_status", parameters: { tenant_id: T, task_id: "task-1", status: "open" } }] });
     const done = await exec("operations.set_status", { ...P, status: "done" }, { get_task: [task({ status: "in_progress" }), task({ status: "done", closed_at: AT })] }, NOTHING);
     expect(done.audit["verdict"]).toBe("verified");
+    const asDate = (iso: string) => new Date(iso) as unknown as JsonValue; // Postgres gir `Date`-objekter, en JSON-transport gir strenger: begge betyr «lukketidspunkt satt»
+    const doneDate = await exec("operations.set_status", { ...P, status: "done" }, { get_task: [task({ status: "in_progress" }), task({ status: "done", closed_at: asDate(AT) })] }, NOTHING);
+    expect(doneDate.audit["verdict"]).toBe("verified");
+    expect((await exec("operations.set_status", { ...P, status: "done" }, { get_task: [task({ status: "in_progress" }), task({ status: "done", closed_at: asDate("ikke-en-dato") })] }, NOTHING)).reason).toBe("postcondition_mismatch"); // en ugyldig dato er ikke et lukketidspunkt
     const noClose = await exec("operations.set_status", { ...P, status: "done" }, { get_task: [task({ status: "in_progress" }), task({ status: "done", closed_at: null })] }, NOTHING);
     expect(noClose.reason).toBe("postcondition_mismatch");
     const reopen = await exec("operations.set_status", { ...P, status: "open" }, { get_task: [task({ status: "done", closed_at: AT }), task({ status: "open", closed_at: null })] }, NOTHING);
@@ -405,10 +409,14 @@ describe("operations.escalate_task", () => {
     expect((await exec("operations.escalate_task", explicit, { get_task: [esc(), esc({ escalation_level: 1, escalated_at: AT, escalated_to_person_id: "person-c" })] }, NOTHING)).reason).toBe("postcondition_mismatch");
   });
 
-  it("preflight: oppgaven finnes; ukjent nivå (ikke et tall) kan ikke økes og gir unverified, ikke en falsk bekreftelse", async () => {
+  it("preflight: oppgaven finnes; ukjent nivå (ikke et tall) kan ikke økes: blokkeres FØR skriving i enforce, og i observe gir den unverified (aldri en falsk bekreftelse)", async () => {
     expect((await exec("operations.escalate_task", P, { get_task: [gone] }, NOTHING)).block).toBe("class_c_preflight_invalid:task_not_found");
-    const odd = await exec("operations.escalate_task", P, { get_task: [esc({ escalation_level: "x" }), esc({ escalation_level: 1, escalated_at: AT })] }, NOTHING);
-    expect(odd.audit["verdict"]).not.toBe("verified");
+    const unknownLevel = { get_task: [esc({ escalation_level: "x" }), esc({ escalation_level: 1, escalated_at: AT })] };
+    expect((await exec("operations.escalate_task", P, unknownLevel, NOTHING)).block).toBe("class_c_preflight_invalid:unknown_escalation_level");
+    const odd = await exec("operations.escalate_task", P, unknownLevel, NOTHING, "observe");
+    expect(odd.block).toBeNull();
+    expect(odd.audit["would_block"]).toEqual(["preflight:preflight_invalid:unknown_escalation_level", "verify:postcondition_unverified:class_c_unobservable"]);
+    expect(odd.audit["verdict"]).toBe("unverified");
   });
 });
 
@@ -510,6 +518,8 @@ describe("drive.create_folder (søsken til drive.create_file)", () => {
     expect(r).toMatchObject({ block: null, reason: null, audit: { verdict: "verified" } });
     expect(r.audit["rollback"]).toMatchObject({ kind: "compensating_action", steps: [{ tool_id: "drive", action: "trash", parameters: { file_id: "folder-9" } }] });
     expect(r.audit["after"]).toMatchObject({ state: { file: { name: fp("Prosjektmappe") } } });
+    expect(r.audit["coverage"]).toMatchObject({ complete: true, unobservable: [] }); // en mappe har intet innhold å erklære uobserverbart (til forskjell fra create_file)
+    expect(r.audit["coverage"].checked).toEqual(expect.arrayContaining(["file.id", "file.name", "file.trashed", "file.parents", "file.mime_type"]));
     expect(JSON.stringify(r.audit)).not.toContain("Prosjektmappe");
   });
 
@@ -728,7 +738,7 @@ describe("github.comment_on_issue (teksten kan aldri leses tilbake, kun avtrykk)
   it("rollback er MANUELL (sletting er destruktiv og har ingen registrert handling): merknaden oppgir kommentar-id, issue og lenke; uten lenke i svaret utelates den", async () => {
     const r = await exec("github.comment_on_issue", P, { get_issue_comment: [comment()] }, M);
     expect(r.audit["rollback"]).toMatchObject({ kind: "manual", steps: [], registered: [], invalid: null });
-    expect(JSON.stringify(r.audit["rollback"])).toContain("9001");
+    expect(JSON.stringify(r.audit["rollback"])).toContain("Fjern kommentar 9001 på issue/PR 7"); // id og issue står i selve merknaden (ikke bare i lenken, som også inneholder id-en)
     expect(JSON.stringify(r.audit["rollback"])).toContain("https://example.invalid/c/9001");
     expect(JSON.stringify(r.audit["rollback"])).toContain("DEFERRED");
     const noUrl = await exec("github.comment_on_issue", P, { get_issue_comment: [comment()] }, { external_id: "9001", data: { id: "9001" } });
@@ -819,6 +829,25 @@ describe("vercel.upsert_env (verdien kan aldri leses tilbake)", () => {
     expect(bad.audit["violations"].map((v: { path: string }) => v.path)).toEqual(["others.digest"]);
   });
 
+  it("andre nøkler: en annen REKKEFØLGE (i listen eller i målene) er ikke en endring, men et annet SETT av mål er det (avtrykket er sortert)", async () => {
+    const asBefore = list(envRow("OTHER_ONE", ["production", "preview"]), envRow("OTHER_TWO", ["development"]));
+    const reordered = list(envRow("SYNTHETIC_KEY"), envRow("OTHER_TWO", ["development"]), envRow("OTHER_ONE", ["preview", "production"]));
+    expect(await exec("vercel.upsert_env", P, { list_env: [asBefore, reordered] }, NOTHING)).toMatchObject({ reason: null, audit: { verdict: "verified", violations: [] } });
+    const otherSet = list(envRow("SYNTHETIC_KEY"), envRow("OTHER_TWO", ["development"]), envRow("OTHER_ONE", ["preview"]));
+    expect((await exec("vercel.upsert_env", P, { list_env: [asBefore, otherSet] }, NOTHING)).reason).toBe("postcondition_mismatch");
+  });
+
+  it("judge er fail-lukket uavhengig av rekkefølgen i pipelinen (kalt direkte): en ulesbar eller manglende liste blokkerer, en lesbar gir kun en advarsel når nøkkelen finnes", () => {
+    const a = adapterOf("vercel.upsert_env");
+    const ok = (data: JsonValue) => ({ ok: true as const, data, external_id: null });
+    expect(a.before.judge(P, { env: ok({ envs: "nei" }) })).toEqual({ block: "env_list_unreadable" });
+    expect(a.before.judge(P, { env: ok(null) })).toEqual({ block: "env_list_unreadable" });
+    expect(a.before.judge(P, {})).toEqual({ block: "env_list_unreadable" });
+    expect(a.before.judge(P, { env: { ok: false, error: "x", timed_out: false, not_found: false } })).toEqual({ block: "env_list_unreadable" });
+    expect(a.before.judge(P, { env: ok({ envs: [] }) })).toEqual({ block: null, warnings: [] });
+    expect(a.before.judge(P, { env: ok({ envs: [envRow("SYNTHETIC_KEY")] }) })).toEqual({ block: null, warnings: ["key_exists"] });
+  });
+
   it("lesefeil: ukjent prosjekt og tidsavbrudd før skriving blokkerer (ingenting reserveres); en ulesbar liste blokkerer fail-lukket; etter skriving er det unverified", async () => {
     expect((await exec("vercel.upsert_env", P, { list_env: [new Error("vercel_not_found (404)")] }, NOTHING)).block).toBe("class_c_target_not_found:env");
     expect((await exec("vercel.upsert_env", P, { list_env: [timeout] }, NOTHING)).block).toBe("class_c_preflight_failed:env:timeout");
@@ -864,6 +893,8 @@ describe("drive.untrash og rollback for drive.trash", () => {
     expect(r.audit["after"].state).toMatchObject({ trashed: false, name: fp("Rapport.txt"), parents: ["p1"] });
     expect(r.audit["rollback"]).toMatchObject({ kind: "compensating_action", complete: true, steps: [{ tool_id: "drive", action: "trash", parameters: { file_id: "file-1" } }] });
     expect(r.audit["preflight"].warnings).toEqual([]); // et mål i papirkurven er FORVENTET her (ingen `target_trashed`-advarsel)
+    expect(r.audit["coverage"]).toMatchObject({ complete: true, unobservable: [] });
+    expect(r.audit["coverage"].checked).toEqual(["trashed", "name", "parents"]); // hva `verified` faktisk dekker (en uendret-forventning som forsvinner ville ellers være usynlig: endringen fanges uansett som unexpected_change)
     expect(JSON.stringify(r.audit)).not.toContain("Rapport");
   });
 
