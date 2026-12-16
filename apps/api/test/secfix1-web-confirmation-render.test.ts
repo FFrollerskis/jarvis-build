@@ -93,12 +93,12 @@ describe("chat-siden (index.html): kortet viser de bundne detaljene og taint-gru
 
   it("en lang verdi foldes med lengden («N tegn totalt») og kan åpnes helt; ALLE linjer er fortsatt synlige", () => {
     const long = "y".repeat(1500);
-    const { card } = run({ confirmation_id: "c-3", tool: "slack.notify", status: "x", detail: `Mottaker (channel): #ops\nmessage: ${long}\nz_extra: evil@x.no` });
+    const { card } = run({ confirmation_id: "c-3", tool: "slack.notify", status: "x", detail: `Mottaker (channel): #ops\nmessage: ${long}\nz_extra: evil@x.test` });
     const detail = (card as unknown as { subs: Record<string, FakeEl> }).subs["detail"]!;
     const folded = detail.textContent;
     expect(folded).toContain(`(${"message: ".length + long.length} tegn totalt)`);
     expect(folded).not.toContain(long);
-    expect(folded).toContain("z_extra: evil@x.no"); // aldri skjult bak det lange feltet
+    expect(folded).toContain("z_extra: evil@x.test"); // aldri skjult bak det lange feltet
     expect(folded).toContain("Mottaker (channel): #ops");
     const toggles = detail.find((e) => e.className === "detail-toggle");
     expect(toggles).toHaveLength(1);

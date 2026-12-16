@@ -111,7 +111,7 @@ describe("F9: sammendragslinjen", () => {
 
   it("et felt som IKKE er registrert for verktøyet får aldri sammendrag (en lang melding avvises alltid)", () => {
     expect(describeBoundCall({ channel: "#ops", message: "x".repeat(6000) }, on("slack", "notify"))).toEqual({ ok: false, reason: "too_large_for_card" });
-    expect(describeBoundCall({ to: "a@b.no", body: "x".repeat(6000) }, on("email", "send"))).toEqual({ ok: false, reason: "too_large_for_card" });
+    expect(describeBoundCall({ to: "a@b.test", body: "x".repeat(6000) }, on("email", "send"))).toEqual({ ok: false, reason: "too_large_for_card" });
     // samme nøkkel `content` på et verktøy der den ikke er registrert
     expect(describeBoundCall({ path: "/p", content: "x".repeat(6000) }, on("slack", "notify"))).toEqual({ ok: false, reason: "too_large_for_card" });
     // registrert verktøy, men et ANNET stort felt
@@ -121,7 +121,7 @@ describe("F9: sammendragslinjen", () => {
   it("de øvrige feltene er like strenge: usynlige tegn i et annet felt og uvanlige tegn i mottaker gir fortsatt avvisning/merknad", () => {
     const bad = String.fromCodePoint(0x202e);
     expect(describeBoundCall({ path: `/p${bad}`, content }, on("dropbox", "upload_file"))).toEqual({ ok: false, reason: "hidden_characters" });
-    const withNote = detailOf(describeBoundCall({ path: "/p", to: `a@${String.fromCodePoint(0x430)}.com`, content }, on("dropbox", "upload_file")));
+    const withNote = detailOf(describeBoundCall({ path: "/p", to: `a@${String.fromCodePoint(0x430)}.test`, content }, on("dropbox", "upload_file")));
     expect(withNote).toContain("[OBS: uvanlige tegn");
   });
 

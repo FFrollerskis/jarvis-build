@@ -112,13 +112,13 @@ afterEach(() => {
 async function replyToFreshTicket(gateway: ToolGateway, idemSuffix: string) {
   const support = new SupportService(appPool);
   // WP-SECFIX1 (L3 b): mottakeren må stå på saken - saken får en kontakt med mottakerens adresse.
-  const contact = await new BusinessService(appPool).createContact(TENANT, "business", { name: "Kunde", email: `kunde-${idemSuffix}@example.no` });
+  const contact = await new BusinessService(appPool).createContact(TENANT, "business", { name: "Kunde", email: `kunde-${idemSuffix}@example.test` });
   const ticket = await support.createTicket(TENANT, "business", { subject: `Cred wiring ${idemSuffix}`, contact_id: contact.contact_id });
   return gateway.execute({
     identity, tool_id: "support", action: "reply",
     parameters: {
       tenant_id: TENANT, memory_space: "business", ticket_id: ticket.ticket_id,
-      to: `kunde-${idemSuffix}@example.no`, subject: "Re: Cred wiring", body: "Svar",
+      to: `kunde-${idemSuffix}@example.test`, subject: "Re: Cred wiring", body: "Svar",
       idempotency_key: `reply-cred-wiring-${idemSuffix}`
     }
   });

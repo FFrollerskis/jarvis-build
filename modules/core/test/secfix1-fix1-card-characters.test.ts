@@ -22,8 +22,8 @@ describe("F8: usynlige og nesten usynlige tegn avvises i alle felt", () => {
   ];
   for (const [name, ch] of invisible) {
     it(`${name}: avvist i verdi og i nøkkel`, () => {
-      expect(show({ to: "a@b.com", body: `x${ch}y` })).toBe("DENIED:hidden_characters");
-      expect(show({ to: `a${ch}@b.com` })).toBe("DENIED:hidden_characters");
+      expect(show({ to: "a@b.test", body: `x${ch}y` })).toBe("DENIED:hidden_characters");
+      expect(show({ to: `a${ch}@b.test` })).toBe("DENIED:hidden_characters");
       expect(show({ [`k${ch}`]: "x" })).toBe("DENIED:hidden_characters");
     });
   }
@@ -36,7 +36,7 @@ describe("F8: usynlige og nesten usynlige tegn avvises i alle felt", () => {
   });
 
   it("ikke-tilordnede kodepunkter (Cn) avvises, ikke strippes", () => {
-    expect(show({ to: `a${cp(0x378)}@b.com` })).toBe("DENIED:hidden_characters");
+    expect(show({ to: `a${cp(0x378)}@b.test` })).toBe("DENIED:hidden_characters");
     expect(show({ body: `a${cp(0x378)}b` })).toBe("DENIED:hidden_characters");
     expect(show({ body: `a${cp(0xfffe)}b` })).toBe("DENIED:hidden_characters");
   });
@@ -44,7 +44,7 @@ describe("F8: usynlige og nesten usynlige tegn avvises i alle felt", () => {
   it("mer enn tre kombinerende tegn på rad avvises; tre er greit; aksenter og norske tegn er greit", () => {
     expect(show({ body: `a${cp(0x300).repeat(4)}b` })).toBe("DENIED:hidden_characters");
     expect(show({ body: `a${cp(0x300).repeat(1500)}b` })).toBe("DENIED:hidden_characters");
-    expect(show({ to: `a@b.com${cp(0x338).repeat(30)}` })).toBe("DENIED:hidden_characters");
+    expect(show({ to: `a@b.test${cp(0x338).repeat(30)}` })).toBe("DENIED:hidden_characters");
     expect(show({ body: `a${cp(0x300).repeat(3)}b` })).toContain("body:");
     expect(show({ body: "Ærlig Åse på Ødegård, café" })).toContain("Ærlig Åse");
   });
@@ -102,54 +102,54 @@ describe("F8: dybde- og nodegrensene har sin egen kode (ikke `hidden_characters`
 
 describe("F10: lister i mottaker-, mål- og beløpsfelt viser antallet FØRST", () => {
   it("51 mottakere: «51 mottakere: [...]» på linjen, og 1 gir entall", () => {
-    const many = Array.from({ length: 51 }, (_, i) => `u${i}@kunde.no`);
+    const many = Array.from({ length: 51 }, (_, i) => `u${i}@kunde.test`);
     const line = show({ to: many }).split("\n")[0]!;
-    expect(line.startsWith("Mottaker (to): 51 mottakere: [u0@kunde.no, ")).toBe(true);
-    expect(line.endsWith("u50@kunde.no]")).toBe(true);
-    expect(show({ to: ["a@kunde.no"] })).toBe("Mottaker (to): 1 mottaker: [a@kunde.no]");
+    expect(line.startsWith("Mottaker (to): 51 mottakere: [u0@kunde.test, ")).toBe(true);
+    expect(line.endsWith("u50@kunde.test]")).toBe(true);
+    expect(show({ to: ["a@kunde.test"] })).toBe("Mottaker (to): 1 mottaker: [a@kunde.test]");
   });
 
   it("mål og beløp har egne ord; en ikke-liste får ingen telling; andre felt får aldri telling", () => {
     expect(show({ repo: ["a/b", "c/d"] })).toBe("Mål (repo): 2 mål: [a/b, c/d]");
     expect(show({ amount: [1, 2, 3] })).toBe("Beløp (amount): 3 beløp: [1, 2, 3]");
-    expect(show({ to: "a@kunde.no" })).toBe("Mottaker (to): a@kunde.no");
+    expect(show({ to: "a@kunde.test" })).toBe("Mottaker (to): a@kunde.test");
     expect(show({ tags: ["a", "b"] })).toBe("tags: [a, b]");
   });
 });
 
 describe("F8: uvanlige tegn i mottaker, mål og beløp gir en fast merknad på SAMME linje", () => {
   it("kyrillisk «а» i en e-postadresse: merknad med kodepunktet og domenet i punycode-form", () => {
-    const lookalike = `a@${cp(0x430)}pple.com`;
+    const lookalike = `a@${cp(0x430)}pple.test`;
     const detail = show({ to: lookalike });
     const line = detail.split("\n")[0]!;
     expect(line).toContain("Mottaker (to): ");
     expect(line).toContain("[OBS: uvanlige tegn (1): U+0430]");
-    expect(line).toContain("xn--pple-43d.com");
+    expect(line).toContain("xn--pple-43d.test");
   });
 
-  it("rene ASCII- og æøåÆØÅ-verdier får ingen merknad (heller ikke ved norske domener, der punycode likevel vises)", () => {
-    expect(show({ to: "kari@kunde.no" })).toBe("Mottaker (to): kari@kunde.no");
-    expect(show({ to: "Åse Ødegård <ase@kunde.no>" })).not.toContain("OBS");
-    const no = show({ to: "ola@bjørn.no" });
+  it("rene ASCII- og æøåÆØÅ-verdier får ingen merknad (heller ikke ved domener med æøå, der punycode likevel vises)", () => {
+    expect(show({ to: "kari@kunde.test" })).toBe("Mottaker (to): kari@kunde.test");
+    expect(show({ to: "Åse Ødegård <ase@kunde.test>" })).not.toContain("OBS");
+    const no = show({ to: "ola@bjørn.test" });
     expect(no).not.toContain("OBS");
-    expect(no).toContain("xn--bjrn-hra.no");
+    expect(no).toContain("xn--bjrn-hra.test");
   });
 
   it("gjelder mål- og beløpsnøkler også, og hver verdi i en liste", () => {
     expect(show({ repo: `eier/rep${cp(0x43e)}` })).toContain("[OBS: uvanlige tegn (1): U+043E]");
     expect(show({ amount: `1${cp(0xff10, 0xff10)}` })).toContain("[OBS: uvanlige tegn (1): U+FF10]");
-    expect(show({ to: ["ok@kunde.no", `x@${cp(0x435)}x.com`] })).toContain("[OBS: uvanlige tegn (1): U+0435]");
+    expect(show({ to: ["ok@kunde.test", `x@${cp(0x435)}x.test`] })).toContain("[OBS: uvanlige tegn (1): U+0435]");
   });
 
   it("URL-er: domenet vises i punycode-form", () => {
-    const detail = show({ url: `https://${cp(0x430)}pple.com/sti` });
+    const detail = show({ url: `https://${cp(0x430)}pple.test/sti` });
     expect(detail).toContain("[OBS: uvanlige tegn (1): U+0430]");
-    expect(detail).toContain("xn--pple-43d.com");
+    expect(detail).toContain("xn--pple-43d.test");
   });
 
   it("høyst 8 tegn vises, resten telles", () => {
     const many = Array.from({ length: 12 }, (_, i) => cp(0x430 + i)).join("");
-    const line = show({ to: `${many}@kunde.no` }).split("\n")[0]!;
+    const line = show({ to: `${many}@kunde.test` }).split("\n")[0]!;
     expect(line).toContain("[OBS: uvanlige tegn (12): ");
     expect(line).toContain("U+0430");
     expect(line).toContain("U+0437");
@@ -162,7 +162,7 @@ describe("F8: uvanlige tegn i mottaker, mål og beløp gir en fast merknad på S
   });
 
   it("merknaden står på samme linje som verdien, ikke på en egen linje", () => {
-    const lines = show({ to: `a@${cp(0x430)}.com`, body: "x" }).split("\n");
+    const lines = show({ to: `a@${cp(0x430)}.test`, body: "x" }).split("\n");
     expect(lines).toHaveLength(2);
     expect(lines[0]).toMatch(/^Mottaker \(to\): .*\[OBS: /);
   });

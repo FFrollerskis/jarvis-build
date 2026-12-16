@@ -96,7 +96,7 @@ function countingEmail(behaviour: (call: number) => { external_id?: string; data
 async function reply(gateway: ToolGateway, ticketId: string, key: string, outerKey?: string, as: { identity?: IdentityContext; approval?: SignedApproval } = {}): Promise<ToolResult> {
   return gateway.execute({
     identity: as.identity ?? identity, tool_id: "support", action: "reply",
-    parameters: { tenant_id: TENANT, memory_space: "business", ticket_id: ticketId, to: "kunde@example.no", subject: "Re: LOW 6", body: "Svar", idempotency_key: key },
+    parameters: { tenant_id: TENANT, memory_space: "business", ticket_id: ticketId, to: "kunde@example.test", subject: "Re: LOW 6", body: "Svar", idempotency_key: key },
     ...(outerKey !== undefined ? { idempotency_key: outerKey } : {}),
     ...(as.approval !== undefined ? { approval: as.approval } : {})
   });
@@ -110,7 +110,7 @@ async function newTicket(support: SupportService): Promise<string> {
     channel: "email", source_type: "gmail", source_instance_id: "acct-low6", source_thread_id: `thread-low6-${threadSeq}`, source_message_id: `msg-low6-${threadSeq}`,
     subject: `LOW 6 sak ${threadSeq}`, summary: "Kunde skriver", is_from_customer: true, entity_resolution: "unmatched",
     // WP-SECFIX1 (L3 b): mottakeren må stå på saken - avsenderen fra kildetråden registreres som motpart.
-    counterpart_email: "kunde@example.no"
+    counterpart_email: "kunde@example.test"
   });
   return result.ticket.ticket_id;
 }
@@ -255,7 +255,7 @@ describe("re-review LOW 6 (tester som manglet i deltaen): delegat + godkjenning 
   /** Godkjenning for NETTOPP det nøstede `email.send`-kallet `reply()` sender (kun to/subject/body er bundet - ikke idempotensnøkkelen). */
   const approval = (): SignedApproval => signApproval(keys.privateKey, {
     tool_id: "email", action: "send", tenant_id: TENANT, person_id: DELEGATE, approver_person_id: OWNER,
-    parameters: { to: "kunde@example.no", subject: "Re: LOW 6", body: "Svar" }, nonce: `nonce-${randomUUID()}`, approving_device_id: DEVICE
+    parameters: { to: "kunde@example.test", subject: "Re: LOW 6", body: "Svar" }, nonce: `nonce-${randomUUID()}`, approving_device_id: DEVICE
   });
   const delegateBuild = (email: ToolTransport) => {
     const devices = new InMemoryDeviceRegistry();

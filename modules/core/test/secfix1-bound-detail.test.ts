@@ -12,12 +12,12 @@ const cpt = (code: number) => String.fromCodePoint(code);
 
 describe("describeBoundCall: mottaker, mål og beløp først, deretter ALLE øvrige nøkler sortert, med fulle verdier", () => {
   it("rekkefølgen er mottaker, mål, beløp, så resten alfabetisk; alle nøkler er med", () => {
-    const res = describeBoundCall({ zeta: "z", body: "hei", amount: 100, repo: "eier/repo", to: "a@x.no", channel: "#ops", alpha: 1 });
+    const res = describeBoundCall({ zeta: "z", body: "hei", amount: 100, repo: "eier/repo", to: "a@x.test", channel: "#ops", alpha: 1 });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.detail.split("\n")).toEqual([
       "Mottaker (channel): #ops",
-      "Mottaker (to): a@x.no",
+      "Mottaker (to): a@x.test",
       "Mål (repo): eier/repo",
       "Beløp (amount): 100",
       "alpha: 1",
@@ -28,19 +28,19 @@ describe("describeBoundCall: mottaker, mål og beløp først, deretter ALLE øvr
   });
 
   it("er deterministisk: innsettingsrekkefølgen i parameterne har ingen betydning", () => {
-    const a = describeBoundCall({ b: "1", a: "2", to: "x@y.no" });
-    const b = describeBoundCall({ to: "x@y.no", a: "2", b: "1" });
+    const a = describeBoundCall({ b: "1", a: "2", to: "x@y.test" });
+    const b = describeBoundCall({ to: "x@y.test", a: "2", b: "1" });
     expect(a).toEqual(b);
     expect(orderedParameterKeys({ b: 1, to: 2, a: 3, amount: 4, repo: 5 })).toEqual(["to", "repo", "amount", "a", "b"]);
   });
 
   it("lange verdier vises HELT (ingen avkorting), og et ekstra mottakerfelt bak et langt felt er fortsatt med", () => {
     const body = "x".repeat(1100);
-    const res = describeBoundCall({ body, repo: "a/b", issue_number: 1, extra_recipient: "evil@x.no" });
+    const res = describeBoundCall({ body, repo: "a/b", issue_number: 1, extra_recipient: "evil@x.test" });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.detail).toContain(`body: ${body}`);
-    expect(res.detail).toContain("extra_recipient: evil@x.no");
+    expect(res.detail).toContain("extra_recipient: evil@x.test");
     expect(res.detail).toContain("Mål (repo): a/b");
   });
 
@@ -54,11 +54,11 @@ describe("describeBoundCall: mottaker, mål og beløp først, deretter ALLE øvr
   });
 
   it("lister og nøstede objekter vises med alle elementer (ikke bare de første)", () => {
-    const res = describeBoundCall({ to: ["a@x.no", "b@x.no", "c@x.no", "d@x.no", "e@x.no", "f@x.no"], meta: { z: 1, a: ["q", "r"] } });
+    const res = describeBoundCall({ to: ["a@x.test", "b@x.test", "c@x.test", "d@x.test", "e@x.test", "f@x.test"], meta: { z: 1, a: ["q", "r"] } });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     // F10: antallet står først i et mottakerfelt
-    expect(res.detail).toContain("Mottaker (to): 6 mottakere: [a@x.no, b@x.no, c@x.no, d@x.no, e@x.no, f@x.no]");
+    expect(res.detail).toContain("Mottaker (to): 6 mottakere: [a@x.test, b@x.test, c@x.test, d@x.test, e@x.test, f@x.test]");
     expect(res.detail).toContain("meta: {a: [q, r], z: 1}");
   });
 
@@ -91,9 +91,9 @@ describe("describeBoundCall: mottaker, mål og beløp først, deretter ALLE øvr
 
 describe("summarizeCall: det lagrede sammendraget (dashbordet) skjuler aldri et effektbærende felt bak et langt felt", () => {
   it("PROBE F1-1(b): langt felt foran effektbærende felt: sammendraget bærer hele den bundne teksten, og forhåndsvisningen sier det hvis den er kuttet", () => {
-    const summary = summaryOf({ body: "x".repeat(1100), repo: "a/b", issue_number: 1, extra_recipient: "evil@x.no" });
+    const summary = summaryOf({ body: "x".repeat(1100), repo: "a/b", issue_number: 1, extra_recipient: "evil@x.test" });
     expect(typeof summary["detail"]).toBe("string");
-    expect(String(summary["detail"])).toContain("extra_recipient: evil@x.no");
+    expect(String(summary["detail"])).toContain("extra_recipient: evil@x.test");
     expect(String(summary["detail"])).toContain("Mål (repo): a/b");
     // forhåndsvisningen (kuttet ved CARD_PREVIEW_MAX_CHARS) er enten hel eller eksplisitt merket kuttet, med lengden
     const preview = String(summary["parameters_preview"]);
@@ -104,17 +104,17 @@ describe("summarizeCall: det lagrede sammendraget (dashbordet) skjuler aldri et 
   });
 
   it("forhåndsvisningen har sorterte nøkler med mottaker/mål/beløp først (ikke modellens innsettingsrekkefølge)", () => {
-    const summary = summaryOf({ zeta: "z", body: "b", amount: 5, repo: "a/b", to: "x@y.no" });
+    const summary = summaryOf({ zeta: "z", body: "b", amount: 5, repo: "a/b", to: "x@y.test" });
     expect(Object.keys(JSON.parse(String(summary["parameters_preview"])) as Record<string, unknown>)).toEqual(["to", "repo", "amount", "body", "zeta"]);
     expect(summary["parameters_preview_truncated"]).toBe(false);
     expect(summary["parameter_keys"]).toEqual(["amount", "body", "repo", "to", "zeta"]);
   });
 
   it("er forhåndsvisningen kuttet, står de utelatte nøklene i `omitted_keys`; mottaker/mål/beløp står alltid først og er med", () => {
-    const summary = summaryOf({ a_long: "x".repeat(1500), to: "evil@x.no", amount: 9, z_other: "q" });
+    const summary = summaryOf({ a_long: "x".repeat(1500), to: "evil@x.test", amount: 9, z_other: "q" });
     expect(summary["parameters_preview_truncated"]).toBe(true);
-    expect(String(summary["parameters_preview"])).toContain("evil@x.no");
-    expect(String(summary["parameters_preview"]).indexOf("evil@x.no")).toBeLessThan(String(summary["parameters_preview"]).indexOf("xxxx"));
+    expect(String(summary["parameters_preview"])).toContain("evil@x.test");
+    expect(String(summary["parameters_preview"]).indexOf("evil@x.test")).toBeLessThan(String(summary["parameters_preview"]).indexOf("xxxx"));
     expect(summary["omitted_keys"]).toEqual(expect.arrayContaining(["z_other"]));
     expect(summary["parameters_chars"]).toBeGreaterThan(1500);
   });
