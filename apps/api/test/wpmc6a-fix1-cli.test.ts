@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ConnectionAccessGate, PgConnectionAuditSink, PgConnectionReader } from "@jarvis/core";
 import { ACTOR, ConnectionsKit } from "../../../modules/core/test/support/connections-db.ts";
-import { testCatalog } from "../../../modules/core/test/support/connections-fakes.ts";
+import { RecordingConnectionSignalSink, testCatalog } from "../../../modules/core/test/support/connections-fakes.ts";
 import { runConnectionsCli, type ConnectionsCliContext } from "../src/connections-cli.ts";
 
 /**
@@ -248,6 +249,81 @@ describe("delegerte rader for personer (fiksrunde 2, F4; delta B LOW-3): forhån
     for (const m of made.slice(10)) expect(line).not.toContain(m.id);
     expect(plan.out).not.toMatch(/sref_|JARVIS_/);
   }, 240_000);
+});
+
+/** Porten som i drift (ekte leser og ekte revisjonssink som runtime-rollen) mot samme database som forhåndsvisningen; uten dedupe så hvert kall avgjøres og revideres for seg. E-postverktøyet treffer connectoren gmail (som delegerte og organisasjonseide rader i testene under). */
+async function gateOutcome(tenant: string, person: string, cls: "A" | "B"): Promise<"NEKTET" | "tillatt"> {
+  const gate = new ConnectionAccessGate({
+    mode: "enforce", environment: "prod", catalog: testCatalog(), reader: new PgConnectionReader(kit.db.app), audit: new PgConnectionAuditSink(kit.db.app), signals: new RecordingConnectionSignalSink(), dedupeWindowMs: 0
+  });
+  const out = await gate.evaluate({ tenant_id: tenant, person_id: person, tool_id: "email", action: "send", action_class: cls, credential_ref: "JARVIS_EMAIL_TOKEN" });
+  return out.kind === "deny" ? "NEKTET" : "tillatt";
+}
+/** Utfallet forhåndsvisningen skriver for en klasse («NEKTET» eller «tillatt»; «?» når linjen mangler). */
+const previewedOutcome = (out: string, when: "now" | "after", cls: "A" | "B"): string =>
+  new RegExp(`tilgang ${when === "now" ? "akkurat nå" : "etter endringen"}, klasse ${cls} \\([a-z]+\\): (NEKTET|tillatt)`).exec(out)?.[1] ?? "?";
+const siblingsLine = (out: string, connector: string): string => out.split("\n").find((l) => l.startsWith(`  andre rader for ${connector} i omfanget`)) ?? "";
+
+describe("forhåndsvisningen av delegerte rader er lik porten (fiksrunde 2, F9; delta A L07/L08/L02)", () => {
+  it("L07: show og plan (revoke) av en DELEGERT rad avgjøres for personen raden tilhører og er lik porten for den personen, før og etter tilbakekallingen", async () => {
+    const t = await freshTenant();
+    const { person, row } = await delegatedFor(t);
+    const shownBefore = await cli(["show", "--tenant", t, "--connection", row.connection_id]);
+    for (const cls of ["A", "B"] as const) {
+      expect(await gateOutcome(t, person, cls), `porten ${cls} før`).toBe("tillatt");
+      expect(previewedOutcome(shownBefore.out, "now", cls), shownBefore.out).toBe("tillatt");
+    }
+    const plan = await cli(["revoke", "--tenant", t, "--connection", row.connection_id, "--reason", "leak"]);
+    expect(plan.code, plan.err).toBe(0);
+    for (const cls of ["A", "B"] as const) expect(previewedOutcome(plan.out, "after", cls), plan.out).toBe("NEKTET");
+    await kit.registry.revoke(t, row.connection_id, "leak", ACTOR);
+    const shownAfter = await cli(["show", "--tenant", t, "--connection", row.connection_id]);
+    for (const cls of ["A", "B"] as const) {
+      expect(await gateOutcome(t, person, cls), `porten ${cls} etter`).toBe("NEKTET");
+      expect(previewedOutcome(shownAfter.out, "now", cls), shownAfter.out).toBe("NEKTET");
+    }
+  });
+
+  it("L08: forhåndsvisningen av en organisasjonsrad og av en delegert rad ser ikke andre personers tilbakekalte delegerte rader i utfallet eller søskenlisten (porten leser dem ikke for andre); organisasjonsraden lister dem kun på linjen for delegerte rader", async () => {
+    const t = await freshTenant();
+    const org = await kit.active({ tenant_id: t, connector_id: "gmail" });
+    const q = await delegatedFor(t);
+    const p = await delegatedFor(t);
+    await kit.registry.revoke(t, q.row.connection_id, "leak", ACTOR);
+    for (const [label, id, person] of [["org", org.connection_id, "p-someone-else"], ["delegert P", p.row.connection_id, p.person]] as const) {
+      const shown = await cli(["show", "--tenant", t, "--connection", id]);
+      expect(siblingsLine(shown.out, "gmail"), `${label}: Qs tilbakekalte rad er ikke et søsken\n${shown.out}`).not.toContain(q.row.connection_id);
+      if (label === "org") expect(delegatedLine(shown.out), shown.out).toContain(`${q.row.connection_id} (revoked, person ${q.person})`);
+      else expect(shown.out, "en delegert rad lister ingen andre personers rader").not.toContain(q.row.connection_id);
+      for (const cls of ["A", "B"] as const) {
+        expect(await gateOutcome(t, person, cls), `${label}: porten ${cls}`).toBe("tillatt");
+        expect(previewedOutcome(shown.out, "now", cls), `${label}: show ${cls}\n${shown.out}`).toBe("tillatt");
+      }
+      const plan = await cli(["suspend", "--tenant", t, "--connection", id, "--reason", "owner_decision"]);
+      expect(plan.code, plan.err).toBe(0);
+      for (const cls of ["A", "B"] as const) expect(previewedOutcome(plan.out, "after", cls), `${label}: plan ${cls}\n${plan.out}`).toBe("NEKTET");
+    }
+    // Qs egen rad stopper Q (deny-wins), mens P og organisasjonen er upåvirket
+    for (const cls of ["A", "B"] as const) expect(await gateOutcome(t, q.person, cls), `porten for Q ${cls}`).toBe("NEKTET");
+    // retire-planen for Qs rad: etter avviklingen er porten for Q åpen igjen (organisasjonsraden er aktiv)
+    const planRetire = await cli(["retire", "--tenant", t, "--connection", q.row.connection_id, "--reason", "owner_decision"]);
+    expect(planRetire.code, planRetire.err).toBe(0);
+    for (const cls of ["A", "B"] as const) expect(previewedOutcome(planRetire.out, "after", cls), planRetire.out).toBe("tillatt");
+  });
+
+  it("L02: en AVVIKLET søsken-rad står i søskenlisten, men er ikke «berørt» av en tilbakekalling (endestasjon): EFFEKT sier «ingen andre rader finnes nå»", async () => {
+    const t = await freshTenant();
+    const live = await kit.active({ tenant_id: t });
+    const old = await kit.active({ tenant_id: t });
+    await kit.registry.retire(t, old.connection_id, "owner_decision", ACTOR);
+    const plan = await cli(["revoke", "--tenant", t, "--connection", live.connection_id, "--reason", "leak"]);
+    expect(plan.code, plan.err).toBe(0);
+    expect(siblingsLine(plan.out, "slack")).toContain(`(1): ${old.connection_id} (retired)`);
+    const effect = plan.out.split("\n").find((l) => l.startsWith("  EFFEKT")) as string;
+    expect(effect).toContain("ingen andre rader finnes nå");
+    expect(effect).not.toContain(old.connection_id);
+    expect(effect).not.toContain("er berørt");
+  });
 });
 
 describe("register og link: ADVARSEL ved overlapp (aldri en blokkering)", () => {

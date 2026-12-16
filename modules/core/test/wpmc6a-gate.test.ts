@@ -1,6 +1,6 @@
 import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
-import type { ConnectionActionClass, ConnectionRow, ConnectionStatus } from "@jarvis/contracts";
+import type { ConnectionActionClass, ConnectionCandidate, ConnectionRow, ConnectionStatus } from "@jarvis/contracts";
 import { ConnectionAccessGate, ConnectionGateConfigError, type ConnectionGateOutcome, type ConnectionGateRequest } from "../src/index.ts";
 import { FakeConnectionReader, MemoryConnectionAuditSink, RecordingConnectionSignalSink, connectionRow, providerRow, testCatalog } from "./support/connections-fakes.ts";
 
@@ -334,6 +334,39 @@ describe("F: feil, tidsavbrudd og ugyldige rader", () => {
       expect(Date.now() - started).toBeLessThan(2000);
       expect(out, mode).toEqual(mode === "enforce" ? DENY : { kind: "legacy" });
       expect(r.audit.entries[0]!.entry.reason).toBe("gate_unavailable");
+    }
+  });
+
+  it("provider-oppslaget (den ANDRE lesingen) som henger har SAMME tidsgrense: enforce nekter, observe er legacy, for begge radtyper som utløser lesingen (fiksrunde 2, F9, delta A G14)", async () => {
+    const shapes: Array<{ name: string; candidate: ConnectionCandidate; call: Partial<ConnectionGateRequest> }> = [
+      {
+        name: "ai_provider med persondata",
+        candidate: { row: connectionRow({ mode: "ai_provider", connector_id: "openai", secret_ref_id: null, data_class: "PRIVATE" }), facts: null },
+        call: { tool_id: "openai_images", credential_ref: "OPENAI_API_KEY" }
+      },
+      {
+        name: "delegated_user med persondata",
+        candidate: {
+          row: connectionRow({ mode: "delegated_user", connector_id: "gmail", delegated_person_id: PERSON, data_class: "PRIVATE", status: "active" }),
+          facts: { member_usable: true, org_lifecycle_state: "active", member_status: "active" }
+        },
+        call: { tool_id: "email", credential_ref: "JARVIS_EMAIL_TOKEN" }
+      }
+    ];
+    for (const shape of shapes) {
+      for (const mode of ["enforce", "observe"] as const) {
+        const r = rig(mode, { timeoutMs: 40 });
+        r.reader.put(shape.candidate);
+        r.reader.hangProviders = true;
+        const started = Date.now();
+        const out = await r.gate.evaluate(req(shape.call));
+        expect(Date.now() - started, `${shape.name} ${mode}`).toBeLessThan(2000);
+        expect(out, `${shape.name} ${mode}`).toEqual(mode === "enforce" ? DENY : { kind: "legacy" });
+        // beviset på at det var den andre lesingen som hang (ikke kandidatlesingen): den første ble utført og den andre forsøkt nøyaktig én gang
+        expect(r.reader.candidateQueries, `${shape.name} ${mode}`).toHaveLength(1);
+        expect(r.reader.providerQueries, `${shape.name} ${mode}`).toHaveLength(1);
+        expect(r.audit.entries[0]!.entry.reason, `${shape.name} ${mode}`).toBe("gate_unavailable");
+      }
     }
   });
 

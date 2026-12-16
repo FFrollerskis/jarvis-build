@@ -51,6 +51,7 @@ export class FakeConnectionReader implements ConnectionReader {
   failCandidates = false;
   failProviders = false;
   hangCandidates = false;
+  hangProviders = false;
 
   put(...rows: Array<ConnectionRow | ConnectionCandidate>): void {
     this.candidatesResult = { candidates: rows.map((r) => ("row" in r ? r : { row: r, facts: null })), invalid: this.candidatesResult.invalid };
@@ -63,6 +64,7 @@ export class FakeConnectionReader implements ConnectionReader {
   }
   providerRows(query: { tenant_id: string; providers: readonly string[] }): Promise<readonly ProviderVerificationRow[]> {
     this.providerQueries.push(query);
+    if (this.hangProviders) return new Promise<readonly ProviderVerificationRow[]>(() => undefined);
     if (this.failProviders) return Promise.reject(new Error("registry_down"));
     return Promise.resolve(this.providerResult);
   }
