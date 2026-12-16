@@ -8,7 +8,9 @@ import ts from "typescript";
  * Reglene (hver bryter gir en streng i `violations`):
  * - alle tester registreres med `flow.step/negative/tenantProbe(navn, funksjon)` som en ren setning direkte i `describe`-kroppen; ingen `it`/`test`;
  * - sluttkontrollen (`await system.assertClean()` og `expect(await system.startupFailures()).toEqual([])`) står som en setning direkte i kroppen til
- *   en flyttest (ikke i en betingelse, løkke, try eller en lukking som aldri kalles) uten et `return` eller `throw` foran;
+ *   flytens SISTE `flow.*`-kall i kildeorden (ikke i en betingelse, løkke, try eller en lukking som aldri kalles; selvkontrollen har den i det første
+ *   steget, før den forgifter systemet med vilje), uten `return`/`throw` på toppnivå foran og uten et `return` hvor som helst foran i kroppen
+ *   (et betinget `return` kan hoppe over den);
  * - `afterAll` stopper systemet og kaller `flow.assertObligations()`; ingen `skip/only/todo`; ingen `process.env`; nøyaktig én defineFlow/defineSelfCheck.
  */
 
@@ -79,11 +81,19 @@ function isStartupFailuresExpectation(expr: ts.Expression): boolean {
   return isAwaitedSystemCall(expectCall.arguments[0], "startupFailures");
 }
 
+/** Setningen har et `return` som forlater den omkringliggende testfunksjonen (et return inne i en nøstet funksjon forlater bare den og teller ikke). */
+function containsOwnReturn(node: ts.Node): boolean {
+  if (ts.isReturnStatement(node)) return true;
+  if (ts.isFunctionLike(node)) return false;
+  return ts.forEachChild(node, (child) => (containsOwnReturn(child) ? true : undefined)) === true;
+}
+
 export function analyzeFlowFile(text: string, fileName = "x.flow.test.ts"): FlowFileFacts {
   const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const violations: string[] = [];
   const calls: FlowCallFact[] = [];
-  const flowCallbacks: Array<ts.ArrowFunction | ts.FunctionExpression> = [];
+  /** Alle `flow.*`-kall i kildeorden (også de uten gyldig funksjon, så «siste kall» aldri hopper over et ugyldig). */
+  const flowCalls: Array<{ fn: ts.ArrowFunction | ts.FunctionExpression | undefined }> = [];
   const defineIds: string[] = [];
   let selfCheckCalls = 0;
   let usesStartApi = false;
@@ -131,10 +141,8 @@ export function analyzeFlowFile(text: string, fileName = "x.flow.test.ts"): Flow
           const nameIsText = nameArg !== undefined && (ts.isStringLiteralLike(nameArg) || ts.isTemplateExpression(nameArg));
           if (!nameIsText) violations.push(`flow_call_name_not_string:${method}:${line}`);
           if (!isFunction(fnArg)) violations.push(`flow_call_needs_function:${method}:${line}`);
-          else {
-            flowCallbacks.push(fnArg);
-            if (ts.isBlock(fnArg.body) && fnArg.body.statements.length === 0) violations.push(`flow_callback_empty:${method}:${line}`);
-          }
+          else if (ts.isBlock(fnArg.body) && fnArg.body.statements.length === 0) violations.push(`flow_callback_empty:${method}:${line}`);
+          flowCalls.push({ fn: isFunction(fnArg) ? fnArg : undefined });
           calls.push({ method, name: nameArg !== undefined && ts.isStringLiteralLike(nameArg) ? nameArg.text : "(beregnet)", line });
         }
       }
@@ -156,18 +164,28 @@ export function analyzeFlowFile(text: string, fileName = "x.flow.test.ts"): Flow
   };
   visit(source);
 
-  // Sluttkontrollen: direkte setninger i en flyttest-kropp, uten return/throw foran.
+  // Sluttkontrollen: direkte setninger i kroppen til flytens SISTE `flow.*`-kall i kildeorden (selvkontrollen: det FØRSTE, den rene kontrollen før den
+  // forgifter systemet med vilje), uten return/throw foran. Et steg midt i filen kontrollerer ikke effektene av stegene etter seg.
   let assertClean = false;
   let startupFailures = false;
-  for (const fn of flowCallbacks) {
-    if (!ts.isBlock(fn.body)) continue;
+  const selfcheckFile = selfCheckCalls === 1 && defineIds.length === 0;
+  const checkCall = selfcheckFile ? flowCalls[0] : flowCalls.at(-1);
+  const checkFn = checkCall?.fn;
+  if (checkFn !== undefined && ts.isBlock(checkFn.body)) {
     let ended = false;
-    for (const statement of fn.body.statements) {
+    const statements = checkFn.body.statements;
+    statements.forEach((statement, index) => {
       if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) ended = true;
-      if (!ts.isExpressionStatement(statement) || ended) continue;
+      if (!ts.isExpressionStatement(statement) || ended) return;
       if (isAwaitedSystemCall(statement.expression, "assertClean")) assertClean = true;
       if (isStartupFailuresExpectation(statement.expression)) startupFailures = true;
-    }
+      // Et betinget (eller nøstet) return foran sluttkontrollen kan hoppe over den uten at den står i en betingelse selv.
+      if (isAwaitedSystemCall(statement.expression, "assertClean") || isStartupFailuresExpectation(statement.expression)) {
+        for (const earlier of statements.slice(0, index)) {
+          if (containsOwnReturn(earlier)) violations.push(`return_before_final_check:${lineOf(source, earlier)}`);
+        }
+      }
+    });
   }
   if (!assertClean) violations.push("missing_assert_clean_statement");
   if (!startupFailures) violations.push("missing_startup_failures_statement");

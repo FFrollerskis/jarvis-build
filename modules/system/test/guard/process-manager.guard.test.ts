@@ -102,6 +102,76 @@ describe("ProcessManager: oppstartsforsøk (hva som prøves på nytt)", () => {
   }, 60_000);
 });
 
+describe("ProcessManager: avslutninger harnessen ikke ba om (stille død)", () => {
+  const kill = (p: ManagedProcess, signal: NodeJS.Signals): void => process.kill(p.pid as number, signal);
+
+  it("en tjeneste som drepes utenfra telles (med generasjon, kode og signal); stop() etterpå legger ikke til noe", async () => {
+    const p = probe("ux-kill", "idle-probe.mjs", [], { readiness: IDLE });
+    await p.start();
+    expect(p.unexpectedExits()).toEqual([]);
+    kill(p, "SIGKILL");
+    await p.waitForExit(10_000);
+    expect(p.unexpectedExits()).toEqual([{ generation: 1, code: null, signal: "SIGKILL" }]);
+    await p.stop();
+    expect(p.unexpectedExits()).toHaveLength(1);
+  }, 60_000);
+
+  it("stop() og restart() er harnessens egne avslutninger og telles aldri, uansett hvilken generasjon", async () => {
+    const p = probe("ux-stop", "idle-probe.mjs", [], { readiness: IDLE });
+    await p.start();
+    await p.restart();
+    await p.stop();
+    expect(p.generation).toBe(2);
+    expect(p.exitInfo()?.signal).toBe("SIGTERM");
+    expect(p.unexpectedExits()).toEqual([]);
+  }, 60_000);
+
+  it("en død i første generasjon overlever en restart, og en ny død i andre generasjon kommer i tillegg", async () => {
+    const p = probe("ux-restart", "idle-probe.mjs", [], { readiness: IDLE });
+    await p.start();
+    kill(p, "SIGTERM");
+    await p.waitForExit(10_000);
+    await p.restart();
+    expect(p.alive()).toBe(true);
+    expect(p.unexpectedExits().map((exit) => exit.generation)).toEqual([1]);
+    kill(p, "SIGKILL");
+    await p.waitForExit(10_000);
+    expect(p.unexpectedExits().map((exit) => `${exit.generation}:${exit.signal}`)).toEqual(["1:SIGTERM", "2:SIGKILL"]);
+    await p.stop();
+  }, 60_000);
+
+  it("en oppstart som feiler (prosessen dør før den er klar) er en oppstartsfeil som start() kaster, ikke en stille død", async () => {
+    const p = probe("ux-start-fail", "exit-probe.mjs", [], { readiness: { phrase: "denne-frasen-skrives-aldri" } });
+    await expect(p.start()).rejects.toThrow(/prosess_start_feilet:ux-start-fail/);
+    expect(p.unexpectedExits()).toEqual([]);
+  }, 60_000);
+
+  it("en engangskjøring (uten readiness) som avslutter med kode 0 er ferdig; kode ulik 0 telles", async () => {
+    const ok = probe("ux-oneshot-ok", "oneshot-probe.mjs");
+    await ok.start();
+    await ok.waitForExit(10_000);
+    expect(ok.unexpectedExits()).toEqual([]);
+    const bad = probe("ux-oneshot-fail", "oneshot-probe.mjs", ["--fail"]);
+    await bad.start();
+    await bad.waitForExit(10_000);
+    expect(bad.unexpectedExits()).toEqual([{ generation: 1, code: 5, signal: null }]);
+    // Selv en engangskjøring som stoppes først (CLI-løperen kaller stop() etter exit) er uendret.
+    await ok.stop();
+    await bad.stop();
+    expect(ok.unexpectedExits()).toEqual([]);
+    expect(bad.unexpectedExits()).toHaveLength(1);
+  }, 60_000);
+
+  it("en tjeneste som avslutter selv med kode 0 etter oppstart er også en stille død (en tjeneste skal aldri avslutte av seg selv)", async () => {
+    const p = probe("ux-service-zero", "oneshot-probe.mjs", ["--serve"], { readiness: { phrase: "ONESHOT_SERVING" } });
+    await p.start();
+    expect(p.unexpectedExits()).toEqual([]);
+    await p.waitForExit(10_000);
+    expect(p.unexpectedExits()).toEqual([{ generation: 1, code: 0, signal: null }]);
+    await p.stop();
+  }, 60_000);
+});
+
 describe("ProcessManager: loggfilene", () => {
   it("stderr skrives i tillegg til en egen fil (kun stderr, aldri stdout), og begge filene er skrevet ferdig når stop() er ferdig", async () => {
     const p = probe("stderr-file", "failure-lines-probe.mjs", [], { readiness: { phrase: "FAILURE_PROBE_READY" } });

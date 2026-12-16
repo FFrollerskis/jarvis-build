@@ -62,9 +62,41 @@ describe("riktig bygget flytfil", () => {
   });
 
   it("selvkontrollen (defineSelfCheck) kjennes igjen som egen type", () => {
-    const facts = analyzeFlowFile(swap('defineFlow("ZZ-77")', "defineSelfCheck()")(GOOD));
+    // Selvkontrollen har sluttkontrollen i det første steget (den rene kontrollen), se «sluttkontrollens plass» under.
+    const final = "expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();";
+    const selfcheck = swap(final, "expect(2).toBe(2);")(swap('defineFlow("ZZ-77")', "defineSelfCheck()")(GOOD));
+    const facts = analyzeFlowFile(swap('flow.step("a", async () => {\n    expect(1).toBe(1);\n  });', `flow.step("a", async () => {\n    ${final}\n  });`)(selfcheck));
     expect(facts.violations).toEqual([]);
     expect(facts.kind).toBe("selfcheck");
+  });
+});
+
+describe("sluttkontrollens plass: det siste steget (selvkontrollen: det første)", () => {
+  const FINAL = "expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();";
+
+  it("et return i en nøstet funksjon foran sluttkontrollen forlater ikke testen og er greit", () => {
+    const text = swap(FINAL, `const doble = (n: number): number => {\n      return n * 2;\n    };\n    expect(doble(2)).toBe(4);\n    ${FINAL}`)(GOOD);
+    expect(analyzeFlowFile(text).violations).toEqual([]);
+  });
+
+  it("et return ETTER sluttkontrollen er greit", () => {
+    expect(analyzeFlowFile(swap(FINAL, `${FINAL}\n    return;`)(GOOD)).violations).toEqual([]);
+  });
+
+  it("et steg registrert etter det som har sluttkontrollen gjør at kontrollen ikke lenger står sist", () => {
+    const text = swap("  flow.step(\"slutt\"", '  flow.step("etter", async () => {\n    expect(3).toBe(3);\n  });\n\n  flow.step("slutt"')(GOOD);
+    expect(analyzeFlowFile(text).violations, "«etter» står før «slutt» i kildeorden: fortsatt grønn").toEqual([]);
+    const after = GOOD.replace(/\n\}\);\n$/, '\n\n  flow.step("etter", async () => {\n    expect(3).toBe(3);\n  });\n});\n');
+    expect(after).not.toBe(GOOD);
+    expect(analyzeFlowFile(after).violations).toEqual(expect.arrayContaining(["missing_assert_clean_statement", "missing_startup_failures_statement"]));
+  });
+
+  it("selvkontrollen krever sluttkontrollen i det FØRSTE steget (den rene kontrollen), ikke i det siste (som kjøres etter at systemet er forgiftet)", () => {
+    const selfcheck = swap('defineFlow("ZZ-77")', "defineSelfCheck()")(GOOD);
+    // GOOD har sluttkontrollen i siste steg: for selvkontrollen er det feil sted.
+    expect(analyzeFlowFile(selfcheck).violations).toEqual(expect.arrayContaining(["missing_assert_clean_statement"]));
+    const firstStep = swap('flow.step("a", async () => {\n    expect(1).toBe(1);\n  });', `flow.step("a", async () => {\n    ${FINAL}\n  });`)(swap(FINAL, "expect(2).toBe(2);")(selfcheck));
+    expect(analyzeFlowFile(firstStep).violations).toEqual([]);
   });
 });
 
@@ -79,7 +111,25 @@ describe("hver regel feller en bevisst brutt fil", () => {
     ["describe.only", swap('describe("ZZ-77 syntetisk", () => {', 'describe.only("ZZ-77 syntetisk", () => {'), /stray_test_call|banned_member:only/],
     ["Q06b: assertClean inne i en lukking som aldri kalles", swap("await system.assertClean();", "const aldriKalt = async (): Promise<void> => {\n      await system.assertClean();\n    };\n    void aldriKalt;"), /missing_assert_clean_statement/],
     ["assertClean bak en betingelse som aldri er sann", swap("await system.assertClean();", "if (Date.now() < 0) {\n      await system.assertClean();\n    }"), /missing_assert_clean_statement/],
-    ["assertClean etter et return", swap("expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();", "return;\n    await system.assertClean();"), /missing_assert_clean_statement/],
+    [
+      "FIRST_ONLY: begge setningene står kun i første steg, flere steg kommer etter",
+      (text) =>
+        swap('flow.step("a", async () => {\n    expect(1).toBe(1);\n  });', 'flow.step("a", async () => {\n    expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();\n  });')(
+          swap("flow.step(\"slutt\", async () => {\n    expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();", 'flow.step("slutt", async () => {\n    expect(2).toBe(2);')(text)
+        ),
+      /missing_assert_clean_statement/
+    ],
+    [
+      "FIRST_ONLY: bare startupFailures står i det siste steget, assertClean kun tidligere",
+      (text) =>
+        swap('flow.negative("b", async () => {\n    expect(1).toBe(1);\n  });', 'flow.negative("b", async () => {\n    await system.assertClean();\n  });')(
+          swap("flow.step(\"slutt\", async () => {\n    expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();", 'flow.step("slutt", async () => {\n    expect(await system.startupFailures()).toEqual([]);')(text)
+        ),
+      /missing_assert_clean_statement/
+    ],
+    ["COND_RETURN: et betinget return rett før sluttkontrollen", swap("expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();", "if (Date.now() < 0) return;\n    expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();"), /return_before_final_check/],
+    ["COND_RETURN: et return dypt i en løkke foran sluttkontrollen", swap("expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();", "for (const x of [1]) {\n      if (x > 5) {\n        return;\n      }\n    }\n    expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();"), /return_before_final_check/],
+    ["assertClean etter et return",swap("expect(await system.startupFailures()).toEqual([]);\n    await system.assertClean();", "return;\n    await system.assertClean();"), /missing_assert_clean_statement/],
     ["assertClean bare i en kommentar", swap("await system.assertClean();", "// await system.assertClean();"), /missing_assert_clean_statement/],
     ["assertClean bare i en streng", swap("await system.assertClean();", 'const tekst = "await system.assertClean();";\n    expect(tekst).toBeTruthy();'), /missing_assert_clean_statement/],
     ["assertClean uten await", swap("await system.assertClean();", "system.assertClean();"), /missing_assert_clean_statement/],

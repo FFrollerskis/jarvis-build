@@ -62,6 +62,7 @@ export class System {
   readonly scanner: LogScanner;
   readonly timings: Record<string, number> = {};
   readonly #stderrAllow: StderrAllow[];
+  readonly #allowedExits = new Set<string>();
   readonly #unhook: () => void;
   #stopped = false;
 
@@ -176,7 +177,21 @@ export class System {
    */
   async startupFailures(): Promise<string[]> {
     for (const p of this.procs.list()) await p.flush();
-    return this.procs.list().flatMap((p) => this.scanner.failures({ all: p.allOutput(), stderr: p.allStderr() }, this.#stderrAllow).map((line) => `${p.spec.name}: ${line}`));
+    return this.procs.list().flatMap((p) => [
+      ...this.scanner.failures({ all: p.allOutput(), stderr: p.allStderr() }, this.#stderrAllow).map((line) => `${p.spec.name}: ${line}`),
+      // En prosess som døde uten at harnessen stoppet den (OOM, krasj uten logglinje, drap utenfra) etterlater ingen feillinje: dødsfallet selv er funnet.
+      ...(this.#allowedExits.has(p.spec.name) ? [] : p.unexpectedExits().map((exit) => `${p.spec.name}: process_exited_unexpectedly code=${exit.code} signal=${exit.signal}`))
+    ]);
+  }
+
+  /**
+   * En flyt som MED VILJE dreper en prosess (for eksempel en worker som SIGKILLes for å vise at systemet tåler det) tillater dødsfallet her, med
+   * årsak. Gjelder navngitt prosess (alle generasjoner) fra nå og ut kjøringen; ukjent navn kaster, så en skrivefeil aldri blir en stille tillatelse.
+   */
+  allowProcessExit(name: string, reason: string): void {
+    this.procs.get(name);
+    if (reason.trim().length < 12) throw new Error(`process_exit_allow_needs_reason:${name}`);
+    this.#allowedExits.add(name);
   }
 
   /** Flytens sluttkontroll (L4): ingen uventet utgående trafikk, ingen hemmeligheter i prosessloggene. Kaster med detaljer. */

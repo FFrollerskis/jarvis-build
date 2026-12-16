@@ -96,6 +96,12 @@ export class ManagedProcess {
   #stderrStream: WriteStream | undefined;
   #exit: ExitInfo | undefined;
   #exitPromise: Promise<ExitInfo> | undefined;
+  /** Satt først i `stop()`: en avslutning etter dette er harnessens egen, aldri en stille død. Nullstilles ved hver (re)start. */
+  #stopRequested = false;
+  /** Sann fra en generasjons oppstart er ferdig til `stop()` eller exit: en død under oppstart er en oppstartsfeil (kastes av `start()`), ikke en stille død. */
+  #serving = false;
+  /** Kumulativt over alle generasjoner: avslutninger som ikke kom fra `stop()` (en prosess som dør av seg selv, OOM, et drap utenfra). */
+  readonly #unexpectedExits: Array<ExitInfo & { readonly generation: number }> = [];
   /** En prosessgruppe per generasjon, registrert (pid + starttid) i samme øyeblikk prosessen ble startet: eierskapet til et pid-nummer bevises mot kjernen. */
   readonly #groups: GroupRef[] = [];
   readonly #ops: GroupOps;
@@ -170,6 +176,15 @@ export class ManagedProcess {
     return this.#exit;
   }
 
+  /**
+   * Avslutninger (alle generasjoner) av en prosess som var ferdig startet og IKKE ble stoppet av `stop()`. En tjeneste (med `readiness`) skal aldri
+   * avslutte av seg selv; en engangs-CLI (uten `readiness`) er ferdig når den avslutter med kode 0, og det regnes ikke her. Grunnlaget for
+   * `System.startupFailures()` («process_exited_unexpectedly»).
+   */
+  unexpectedExits(): ReadonlyArray<ExitInfo & { readonly generation: number }> {
+    return [...this.#unexpectedExits];
+  }
+
   /** Starter prosessen (med handshake og readiness). Kaster med loggtail hvis den ikke kommer opp innen forsøkene. */
   async start(): Promise<void> {
     const timeouts = this.spec.startupTimeoutsMs ?? STARTUP_TIMEOUTS_MS;
@@ -193,6 +208,8 @@ export class ManagedProcess {
     mkdirSync(this.#logDir, { recursive: true });
     this.generation += 1;
     this.#exit = undefined;
+    this.#stopRequested = false;
+    this.#serving = false;
     this.#active = false;
     this.#handshakeError = undefined;
     this.#log = "";
@@ -229,9 +246,13 @@ export class ManagedProcess {
     child.stdout?.on("data", onData(false));
     child.stderr?.on("data", onData(true));
     child.on("message", (message) => this.#onMessage(message as Record<string, unknown>));
+    const generation = this.generation;
     this.#exitPromise = new Promise<ExitInfo>((resolve) => {
       child.once("exit", (code, signal) => {
         this.#exit = { code, signal };
+        const finishedOneShot = this.spec.readiness === undefined && code === 0 && signal === null;
+        if (this.#serving && !this.#stopRequested && !finishedOneShot) this.#unexpectedExits.push({ code, signal, generation });
+        this.#serving = false;
         this.#logStream?.write(`--- exit code=${code} signal=${signal} ---\n`);
         resolve(this.#exit);
       });
@@ -258,7 +279,10 @@ export class ManagedProcess {
         throw new Error(`sys_preload_not_active:${this.spec.name}:${(error as Error).message}\n${this.tail(1500)}`);
       }
     }
-    if (this.spec.readiness === undefined) return;
+    if (this.spec.readiness === undefined) {
+      this.#markServing(generation);
+      return;
+    }
     const { phrase, http } = this.spec.readiness;
     await until(
       `log_phrase:${phrase}`,
@@ -287,6 +311,17 @@ export class ManagedProcess {
         );
       }
     }
+    this.#markServing(generation);
+  }
+
+  /** Oppstarten er ferdig: fra nå er en avslutning uten `stop()` en stille død. Døde prosessen i vinduet rett før dette, telles det også. */
+  #markServing(generation: number): void {
+    const exit = this.#exit;
+    if (exit === undefined) {
+      this.#serving = true;
+      return;
+    }
+    if (this.spec.readiness !== undefined || exit.code !== 0 || exit.signal !== null) this.#unexpectedExits.push({ ...exit, generation });
   }
 
   #onMessage(message: Record<string, unknown>): void {
@@ -387,6 +422,8 @@ export class ManagedProcess {
    * fortsatt er vår (pid + starttid mot registreringen): et pid-nummer en fremmed prosess har overtatt etter at vår døde, røres aldri.
    */
   async stop(): Promise<void> {
+    // FØR noe signal: en avslutning fra nå av er harnessens egen og skal ikke meldes som en stille død (se `unexpectedExits`).
+    this.#stopRequested = true;
     const child = this.#child;
     const ref = this.#groups.at(-1);
     if (child === undefined || child.pid === undefined || ref === undefined) return;

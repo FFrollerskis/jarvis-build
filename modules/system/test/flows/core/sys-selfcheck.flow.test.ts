@@ -185,6 +185,46 @@ describe(`${flow.id} sluttkontrollen og isolasjonsrapporten feiler på ekte posi
     }
   });
 
+  flow.negative("en prosess som dør stille (SIGKILL av en ekte worker midt i flyten, SIGTERM utenfra, død før restart) gir en funnet feil, men aldri en prosess harnessen selv stoppet", async () => {
+    const exits = async (name: string): Promise<string[]> => (await system.startupFailures()).filter((line) => line.startsWith(`${name}: process_exited_unexpectedly`));
+    // 1. Den ekte worker-prosessen: ren mens den lever, og en stille SIGKILL-død er IKKE en feillinje i noen logg (kun `exitInfo`), men skal feile sluttkontrollen.
+    const worker = await system.startWorker();
+    expect(await exits("worker"), "en levende worker er ren").toEqual([]);
+    expect(worker.exitInfo()).toBeUndefined();
+    process.kill(worker.pid as number, "SIGKILL");
+    expect(await worker.waitForExit(15_000)).toEqual({ code: null, signal: "SIGKILL" });
+    expect(await exits("worker")).toEqual(["worker: process_exited_unexpectedly code=null signal=SIGKILL"]);
+    expect((await system.startupFailures()).filter((line) => line.startsWith("worker: ") && !line.includes("process_exited_unexpectedly")), "ingen logglinje forklarer døden").toEqual([]);
+    // 2. Tillatelsen krever en årsak og en kjent prosess, og gjelder kun den navngitte prosessen.
+    const victimA = await spawnProbe("victim-a", "idle-probe.mjs", "IDLE_PROBE_READY");
+    const victimB = await spawnProbe("victim-b", "idle-probe.mjs", "IDLE_PROBE_READY");
+    process.kill(victimA.pid as number, "SIGTERM");
+    process.kill(victimB.pid as number, "SIGKILL");
+    await Promise.all([victimA.waitForExit(15_000), victimB.waitForExit(15_000)]);
+    expect((await exits("victim-a"))[0]).toMatch(/^victim-a: process_exited_unexpectedly code=.* signal=SIGTERM$/);
+    expect(await exits("victim-b")).toEqual(["victim-b: process_exited_unexpectedly code=null signal=SIGKILL"]);
+    expect(() => system.allowProcessExit("worker", "kort")).toThrow(/process_exit_allow_needs_reason/);
+    expect(() => system.allowProcessExit("worker", " ".repeat(30))).toThrow(/process_exit_allow_needs_reason/);
+    expect(() => system.allowProcessExit("finnes-ikke", "en lang nok begrunnelse for en ukjent prosess")).toThrow(/process_unknown:finnes-ikke/);
+    system.allowProcessExit("worker", "selvkontrollen dreper workeren med vilje for å vise at dødsfallet ble funnet");
+    expect(await exits("worker"), "tillatt per navn").toEqual([]);
+    expect(await exits("victim-a"), "en annen prosess er ikke tillatt").toHaveLength(1);
+    // 3. Død først, restart etterpå: dødsfallet i første generasjon forsvinner ikke fordi prosessen kom opp igjen.
+    await victimB.restart();
+    expect(victimB.alive()).toBe(true);
+    expect(await exits("victim-b"), "første generasjons død er fortsatt funnet").toEqual(["victim-b: process_exited_unexpectedly code=null signal=SIGKILL"]);
+    // 4. Det harnessen selv stopper (stop(), også etter restart) er aldri en stille død.
+    const polite = await spawnProbe("polite", "idle-probe.mjs", "IDLE_PROBE_READY");
+    await polite.stop();
+    expect(polite.exitInfo()?.signal).toBe("SIGTERM");
+    await victimB.stop();
+    expect(await exits("polite")).toEqual([]);
+    expect(await exits("victim-b"), "stop() av andre generasjon legger ikke til noe").toHaveLength(1);
+    expect(await exits("api"), "api-en lever og er urørt").toEqual([]);
+    // En engangs-CLI som avsluttet med kode 0 (enroll/migrate) er ferdig, ikke død.
+    expect((await system.startupFailures()).filter((line) => /^(migrate|enroll)-/.test(line))).toEqual([]);
+  });
+
   flow.negative("hard avslutning: SIGTERM mot en testløper midt i en kjøring (ekte Postgres + api) etterlater ingen api-gruppe, ingen Postgres, ingen datamappe og ingen tmp-mappe", async () => {
     interface Ready {
       readonly tmp: string;
