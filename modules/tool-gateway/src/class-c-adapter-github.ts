@@ -19,7 +19,7 @@
 import type { JsonValue } from "@jarvis/contracts";
 import { textFingerprint, type ClassCAdapter, type ClassCExpectation, type ClassCReads, type ClassCSnapshot } from "./class-c-pipeline.ts";
 import { resolveGithubRepo } from "./live-transports.ts";
-import { assertGithubRepoSlug } from "./url-safety.ts";
+import { GITHUB_NUMERIC_ID_PATTERN, assertGithubRepoSlug } from "./url-safety.ts";
 
 type Obj = Record<string, JsonValue>;
 
@@ -201,14 +201,17 @@ export const githubCreatePrAdapter: ClassCAdapter = {
   }
 };
 
-/** Kommentar-ID-en leverandøren returnerer: en positiv heltallsstreng (GitHub-id-er er tall). Alt annet kan ikke brukes som readback-mål. */
-const COMMENT_ID_PATTERN = /^[0-9]{1,20}$/;
-/** Issue-/PR-nummer slik transporten sender det inn i URL-en (`/issues/{nummer}/comments`): kun siffer, ellers ville stien blitt en annen. */
-const ISSUE_NUMBER_PATTERN = /^[0-9]{1,10}$/;
+/** Kommentar-ID-en leverandøren returnerer: en positiv heltallsstreng (GitHub-id-er er tall; samme mønster som verktøyskjemaet og transporten). Alt annet kan ikke brukes som readback-mål. */
+const COMMENT_ID_PATTERN = GITHUB_NUMERIC_ID_PATTERN;
+/**
+ * Issue-/PR-nummer slik transporten sender det inn i URL-en (`/issues/{nummer}/comments`): et positivt heltall uten ledende null, ellers ville stien blitt en annen eller GitHub svare med et annet nummer enn det som ble bedt
+ * (F6 = B-F6 + A-I1: «007» og «0» ga en falsk uoverensstemmelse mot GitHubs `7`/ugyldig id; de avvises nå FØR noe skrives).
+ */
+const ISSUE_NUMBER_PATTERN = /^[1-9][0-9]{0,9}$/;
 
 /**
  * WP-AUTH2b (D-41): `github.comment_on_issue` (klasse C, IKKE idempotent hos leverandøren: hvert kall gir en ny kommentar; replay-vernet er pipelinens egen ledger-reservasjon, ikke GitHub).
- *   - mål-/kapabilitetsbevis: gyldig `eier/repo` (ingen standard-repo: `comment_on_issue` krever eksplisitt repo, som transporten), issue-/PR-nummer kun siffer, ikke-tom tekst. Ingen preflight-lesing finnes (ingen lesehandling for ett issue): et ukjent issue gir en 404 fra selve POST-en.
+ *   - mål-/kapabilitetsbevis: gyldig `eier/repo` (ingen standard-repo: `comment_on_issue` krever eksplisitt repo, som transporten), issue-/PR-nummer et positivt heltall uten ledende null (`^[1-9][0-9]{0,9}$`), ikke-tom tekst. Ingen preflight-lesing finnes (ingen lesehandling for ett issue): et ukjent issue gir en 404 fra selve POST-en.
  *   - etterkontroll: den NYE lesehandlingen `github.get_issue_comment` (klasse A, `class-c-extension-tools.ts`) på kommentar-ID-en transporten returnerte: kommentaren finnes, har den returnerte id-en og tilhører det ønskede issue-/PR-nummeret.
  *   - TEKSTEN: aldri tilbake-lest i klartekst (innhold lagres ikke i bevis). Lesehandlingen gir kun avtrykk `{sha256_12, length}`; om det stemmer med den oppgitte teksten står i `context.body_matches_request` (BEVIS, ikke en forventning):
  *     om GitHub normaliserer linjeskift eller blanke er IKKE verifisert, og en falsk uoverensstemmelse ville blokkert en vellykket kommentar i `enforce`. Derfor `unobservable: ["body"]` (`coverage.complete: false`; verdiktet `verified` betyr «kommentaren finnes på riktig issue», aldri «teksten er riktig»).

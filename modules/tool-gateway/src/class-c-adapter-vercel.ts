@@ -3,7 +3,7 @@
  * (`envs[]`: `id`, `key`, `type`, `target[]`, `updated_at`). Ingen ny leverandørantakelse utover de som D-388 allerede bygger på (endepunktene `GET /v9/projects/{id}/env` og `POST /v10/projects/{id}/env?upsert=true`).
  *
  * `vercel.upsert_env` (klasse C, idempotent hos leverandøren: `upsert=true`):
- *   - mål-/kapabilitetsbevis: prosjekt og nøkkel uten blanke/kontrolltegn, `value` er en streng, `target` (om oppgitt) er en ikke-tom delmengde av production/preview/development, `sensitive` (om oppgitt) er en boolsk;
+ *   - mål-/kapabilitetsbevis: prosjekt og nøkkel kun `A-Z a-z 0-9 _ . -` (aldri `.`/`..`: F6), `value` er en streng, `target` (om oppgitt) er en ikke-tom delmengde av production/preview/development, `sensitive` (om oppgitt) er en boolsk;
  *   - preflight: miljøvariabellisten for prosjektet kan leses (et ukjent prosjekt gir `target_not_found`/lesefeil fra lesingen); at nøkkelen finnes fra før er kun en advarsel (`key_exists`: upsert overskriver);
  *   - etterkontroll: samme liste leses på nytt. Nøkkelen finnes, og dens samlede mål dekker de ønskede målene (`key.covers_requested`); ALLE ANDRE nøkler er uendret (antall og et avtrykk over sorterte `nøkkel|type|mål`-linjer:
  *     navnene på andre nøkler lagres ikke i bevis, kun avtrykket). Målmengden til selve nøkkelen er `tolerated`: leverandørens upsert-semantikk for en nøkkel med flere mål er ikke verifisert (flettes eller erstattes), og det
@@ -30,14 +30,12 @@ function asObject(value: JsonValue | null | undefined): Obj | null {
   return value !== null && value !== undefined && typeof value === "object" && !Array.isArray(value) ? (value as Obj) : null;
 }
 
-/** Ikke-tom streng uten blanke og kontrolltegn, begrenset lengde. */
-function isPlainToken(value: unknown, max: number): value is string {
-  if (typeof value !== "string" || value.length === 0 || value.length > max) return false;
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 32 || code === 127) return false;
-  }
-  return true;
+/** Vercel-prosjekt (id eller navn) og miljøvariabelnavn: kun `A-Z a-z 0-9 _ . -` (aldri skråstrek, prosent, spørsmålstegn, blanke, kontroll- eller DEL-tegn, bidi-/fullbreddetegn). */
+const SAFE_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
+
+/** F6 (B-F6 + A-I4): lukket tegnsett, begrenset lengde og aldri et dot-segment (`.`/`..`), som ville endret stien `/projects/{id}/env`. Transporten URL-koder i tillegg (dybdeforsvar). */
+function isSafeName(value: unknown, max: number): value is string {
+  return typeof value === "string" && value.length <= max && value !== "." && value !== ".." && SAFE_NAME_PATTERN.test(value);
 }
 
 interface EnvEntry {
@@ -127,8 +125,8 @@ export const vercelUpsertEnvAdapter: ClassCAdapter = {
   tolerated: ["key.targets", "key.updated_at"],
 
   validate(p) {
-    if (!isPlainToken(p["project"], 200)) return "project_invalid";
-    if (!isPlainToken(p["key"], 128)) return "key_invalid";
+    if (!isSafeName(p["project"], 200)) return "project_invalid";
+    if (!isSafeName(p["key"], 128)) return "key_invalid";
     if (typeof p["value"] !== "string") return "value_missing";
     if (p["target"] !== undefined && (!Array.isArray(p["target"]) || p["target"].length === 0 || !p["target"].every((t) => typeof t === "string" && VERCEL_TARGETS.includes(t)))) return "target_invalid";
     if (p["sensitive"] !== undefined && typeof p["sensitive"] !== "boolean") return "sensitive_invalid";

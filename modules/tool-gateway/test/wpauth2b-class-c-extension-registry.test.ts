@@ -104,6 +104,15 @@ describe("utvidelsesverktøyene: definisjonene", () => {
     expect(def.input_schema.safeParse({ repo: "owner/repo", comment_id: "9001", ekstra: 1 }).success).toBe(false); // strict
   });
 
+  it("F6: kommentar-id i skjemaet er en ren sifferstreng (1-20 tegn); en id som kan endre stien avvises allerede av skjemaet", () => {
+    const def = find("github.get_issue_comment");
+    for (const comment_id of ["1", "9001", "1".repeat(20)]) expect(def.input_schema.safeParse({ repo: "owner/repo", comment_id }).success, comment_id).toBe(true);
+    for (const comment_id of ["", "..", ".", "/", "../9001", "9001/..", "%2f", "%2F", "1%2f2", "9001?x=1", "9001#f", " 9001", "9001 ", "abc", "-1", "1.5", "1".repeat(21)]) {
+      expect(def.input_schema.safeParse({ repo: "owner/repo", comment_id }).success, JSON.stringify(comment_id)).toBe(false);
+    }
+    expect(def.input_schema.safeParse({ repo: "owner/repo", comment_id: 9001 }).success).toBe(false); // et tall er ikke en streng
+  });
+
   it("drive.untrash: klasse C, samme credential, scope, tidsavbrudd og preflight-lesing som drive.trash (speilbildet)", () => {
     const def = find("drive.untrash");
     const trash = find("drive.trash");

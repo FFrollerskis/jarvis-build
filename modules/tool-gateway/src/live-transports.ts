@@ -6,6 +6,7 @@ import {
   assertSingleEmailAddress,
   UnsafeOutboundParameterError,
   encodePathSegment,
+  GITHUB_NUMERIC_ID_PATTERN,
   guardedFetch,
   isRetrySafeStatus
 } from "./url-safety.ts";
@@ -1858,7 +1859,9 @@ export class GithubTransport implements ToolTransport {
         // WP-AUTH2b (readback for `comment_on_issue`): `GET /repos/{eier}/{repo}/issues/comments/{id}` gir id, `issue_url` (slutter på `/issues/{nummer}`), `html_url` og `body`. Teksten returneres ALDRI (innhold leses aldri tilbake til bevis);
         // kun avtrykk `{sha256_12, length}`. Kun registrert med klasse C-pipelinen på (`class-c-extension-tools.ts`).
         const commentId = ghRequireString(parameters, "comment_id");
-        const response = await githubFetch(`${base}/issues/comments/${encodeURIComponent(commentId)}`, { headers });
+        // F6 (B-F6 + A-I3): en GitHub-kommentar-id er et positivt heltall. En annen verdi (`..`, `/`, `%2f`, `1?x=1`) avvises FØR noen forespørsel (verktøyskjemaet og adapteren sjekker samme mønster: dybdeforsvar), og selve segmentet kodes uansett.
+        if (!GITHUB_NUMERIC_ID_PATTERN.test(commentId)) throw new Error("github_invalid_parameter:comment_id");
+        const response = await githubFetch(`${base}/issues/comments/${encodePathSegment(commentId, "comment_id")}`, { headers });
         const c = (await response.json()) as { id: number; issue_url?: string | null; html_url?: string | null; body?: string | null };
         const issueMatch = typeof c.issue_url === "string" ? /\/issues\/(\d+)$/.exec(c.issue_url) : null;
         const text = typeof c.body === "string" ? c.body : "";

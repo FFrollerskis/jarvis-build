@@ -798,6 +798,9 @@ describe("github.comment_on_issue (teksten kan aldri leses tilbake, kun avtrykk)
     expect(a.validate({ issue_number: "7", body: "x" })).toBe("repo_invalid"); // mangler repo: en kommentar får aldri standardrepo
     for (const issue_number of ["", "abc", "-1", "7/../8", "7?x", "12345678901"] as const) expect(a.validate({ ...P, issue_number }), `issue_number=${issue_number}`).toBe("issue_number_invalid");
     expect(a.validate({ ...P, issue_number: 7 })).toBe("issue_number_invalid"); // et tall er ikke en streng
+    // F6 (A-I1): et positivt heltall uten ledende null (GitHub svarer med `7`, ikke `07`: «007» ga en falsk uoverensstemmelse, «0» er ingen issue); 10 sifre er grensen
+    for (const issue_number of ["0", "00", "07", "007", "0123"] as const) expect(a.validate({ ...P, issue_number }), `issue_number=${issue_number}`).toBe("issue_number_invalid");
+    for (const issue_number of ["1", "7", "10", "9999999999"] as const) expect(a.validate({ ...P, issue_number }), `issue_number=${issue_number}`).toBeNull();
     for (const body of ["", "   ", "\n\t"]) expect(a.validate({ ...P, body }), JSON.stringify(body)).toBe("body_missing");
     expect(a.validate({ repo: P.repo, issue_number: P.issue_number })).toBe("body_missing");
   });
@@ -848,7 +851,7 @@ describe("github.comment_on_issue (teksten kan aldri leses tilbake, kun avtrykk)
   });
 
   it("uten brukbar kommentar-id (mangler eller ikke ren sifferstreng) leses ingenting: unverified `class_c_no_readback`, og rollback er manuell med en tydelig merknad", async () => {
-    for (const external_id of [null, "", "abc", "9001/../1", "9001?x=1", "1".repeat(21)]) {
+    for (const external_id of [null, "", "abc", "9001/../1", "9001?x=1", "1".repeat(21), "..", "/", "%2f", "%2F", "1%2f2", "9001#f", " 9001"]) {
       const r = await exec("github.comment_on_issue", P, { get_issue_comment: [comment()] }, { external_id, data: null });
       expect(r.reason, `external_id=${String(external_id)}`).toBe("postcondition_unverified:class_c_no_readback");
       expect(r.calls, "ingen lesing når id-en ikke er trygg å bruke i en URL").toEqual([]);
@@ -894,6 +897,27 @@ describe("vercel.upsert_env (verdien kan aldri leses tilbake)", () => {
     expect(a.validate({ project: P.project, key: P.key })).toBe("value_missing");
     for (const target of [[], ["staging"], ["production", "staging"], "production", [1], null] as const) expect(a.validate({ ...P, target: target as JsonValue }), JSON.stringify(target)).toBe("target_invalid");
     for (const sensitive of ["yes", 1, null] as const) expect(a.validate({ ...P, sensitive }), `sensitive=${String(sensitive)}`).toBe("sensitive_invalid");
+  });
+
+  it("F6 inndataforsvar (B-F6 + A-I4 + RA02/M10): prosjekt og nøkkel er et lukket tegnsett `A-Z a-z 0-9 _ . -`; dot-segment, skråstrek, prosent, spørsmålstegn, firkant, DEL, bidi-, fullbredde- og andre ikke-ASCII-tegn avvises", () => {
+    const a = adapterOf("vercel.upsert_env");
+    const at = (code: number): string => String.fromCharCode(code); // bygget ved kjøring (ingen skjulte tegn i kilden)
+    const hostile = [
+      ".", "..", "../x", "x/..", "a/b", "a\\b", "1?x=1", "1#f", "%2e%2e", "a%2fb", "%", "a:b", "a@b", "a,b", "a;b", "a*b", "a=b", "a+b", "a$b", "a'b", "a\"b",
+      `K${at(127)}`, `${at(127)}`, `a${at(0)}b`, `a${at(31)}`, `a${at(0xa0)}b`, `a${at(0x200b)}b`, `${at(0x202e)}KEY`, `${at(0xff21)}BC`, `caf${at(0xe9)}`, `a${at(0x2028)}b`
+    ];
+    for (const value of hostile) {
+      expect(a.validate({ ...P, project: value }), `project=${JSON.stringify(value)}`).toBe("project_invalid");
+      expect(a.validate({ ...P, key: value }), `key=${JSON.stringify(value)}`).toBe("key_invalid");
+    }
+    for (const value of ["prj_abc123", "my-app", "my.app", "a_b-c.d", "A", "NEXT_PUBLIC_X", "x.y.z", "..a", "a..", "-a", "_", "0"]) {
+      expect(a.validate({ ...P, project: value }), `project=${value}`).toBeNull();
+      expect(a.validate({ ...P, key: value }), `key=${value}`).toBeNull();
+    }
+    expect(a.validate({ ...P, project: "p".repeat(200) })).toBeNull();
+    expect(a.validate({ ...P, project: "p".repeat(201) })).toBe("project_invalid");
+    expect(a.validate({ ...P, key: "k".repeat(128) })).toBeNull();
+    expect(a.validate({ ...P, key: "k".repeat(129) })).toBe("key_invalid");
   });
 
   it("ny nøkkel: verifisert når nøkkelen finnes med alle mål og ingen annen nøkkel er rørt; verdien og navnene på andre nøkler står ALDRI i bevis; coverage.complete=false", async () => {

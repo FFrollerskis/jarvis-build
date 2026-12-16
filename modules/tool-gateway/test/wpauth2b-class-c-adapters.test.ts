@@ -307,6 +307,18 @@ describe("github.comment_on_issue + github.get_issue_comment (AUTH2b) mot den ek
     expect(classCTextFingerprint(odd)).toEqual(fpOf(odd));
   });
 
+  it("F6 (B-F6 + A-I3, M07/RI02): transporten avviser en kommentar-id som ikke er et positivt heltall FØR noen forespørsel (`..`, `/`, `%2f`, `1?x=1`, `1#f`, blank), og en gyldig id går mot nøyaktig én sti", async () => {
+    const transport = new GithubTransport();
+    for (const comment_id of ["", "..", ".", "/", "../9001", "9001/..", "%2f", "%2F", "%2e%2e", "1%2f2", "9001?x=1", "9001#f", " 9001", "9001 ", "abc", "-1", "1.5", "1".repeat(21)]) {
+      await expect(transport.invoke("get_issue_comment", { repo: "owner/repo", comment_id }, SECRET), JSON.stringify(comment_id)).rejects.toThrow(/^github_(invalid|missing)_parameter:comment_id$/);
+    }
+    expect(github.requests, "ingen forespørsel for en avvist id").toEqual([]);
+    const created = await transport.invoke("comment_on_issue", C, SECRET);
+    expect(created.external_id).toBe("9001");
+    expect(await transport.invoke("get_issue_comment", { repo: "owner/repo", comment_id: "9001" }, SECRET)).toMatchObject({ external_id: "9001" });
+    expect(github.requests).toEqual(["POST /issues/7/comments", "GET /issues/comments/9001"]);
+  });
+
   it("GitHub normaliserer teksten (CRLF til LF, trimmer): verdiktet er fortsatt verified, men body_matches_request=false (BEVIS, ikke en forventning som kan blokkere en vellykket kommentar)", async () => {
     github.normalizeBody = true;
     const r = rig("enforce");
