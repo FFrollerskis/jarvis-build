@@ -2,8 +2,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   BIGRAM_COVER_MIN,
   DEFAULT_ECHO_WINDOW_MS,
-  MAX_REMEMBERED_CHUNKS,
+  MAX_HEARD_TOKENS,
+  MAX_REMEMBERED_TOKENS,
   MIN_ECHO_TOKENS,
+  RUN_COVER_MIN,
+  RUN_MIN_TOKENS,
+  SHORT_ECHO_MAX_TOKENS,
   SpokenEchoGuard,
   TOKEN_COVER_MIN,
   echoCover,
@@ -217,7 +221,8 @@ describe("G3: SpokenEchoGuard (ren logikk)", () => {
     const decomposed = `A${String.fromCodePoint(0x30a)}pen`;
     const composed = `${String.fromCodePoint(0xc5)}pen`;
     expect(tokenizeForEcho(decomposed)).toEqual(tokenizeForEcho(composed));
-    expect(tokenizeForEcho(decomposed)).toEqual([`${String.fromCodePoint(0xe5)}pen`]);
+    // Fiksrunde 1: æøå foldes til ASCII, så «åpen» blir «apen».
+    expect(tokenizeForEcho(decomposed)).toEqual(["apen"]);
   });
 
   it("ett feil ord av sju (ordtreff 0,857, ordpar 0,833) er fortsatt ekko; to feil av sju er det ikke", () => {
@@ -236,7 +241,7 @@ describe("G3: SpokenEchoGuard (ren logikk)", () => {
   });
 
   it("tokenisering: store/smaa bokstaver, tegnsetting og aeoeaa", () => {
-    expect(tokenizeForEcho("Hei, Å  verden! E-posten: 3x")).toEqual(["hei", "å", "verden", "e", "posten", "3x"]);
+    expect(tokenizeForEcho("Hei, Å  verden! E-posten: 3x")).toEqual(["hei", "a", "verden", "e", "posten", "3x"]);
     expect(tokenizeForEcho("   ")).toEqual([]);
   });
 
@@ -245,16 +250,20 @@ describe("G3: SpokenEchoGuard (ren logikk)", () => {
     expect(TOKEN_COVER_MIN).toBe(0.85);
     expect(BIGRAM_COVER_MIN).toBe(0.6);
     expect(DEFAULT_ECHO_WINDOW_MS).toBe(10_000);
-    expect(MAX_REMEMBERED_CHUNKS).toBe(32);
+    expect(MAX_REMEMBERED_TOKENS).toBe(4_000);
+    expect(RUN_MIN_TOKENS).toBe(4);
+    expect(RUN_COVER_MIN).toBe(0.6);
+    expect(SHORT_ECHO_MAX_TOKENS).toBe(6);
+    expect(MAX_HEARD_TOKENS).toBe(1_000);
   });
 
   it("echoCover: full dekning, ingen dekning og tom input", () => {
-    const spoken = [tokenizeForEcho("en to tre fire fem")];
-    expect(echoCover(tokenizeForEcho("en to tre"), spoken)).toEqual({ tokenCover: 1, bigramCover: 1 });
-    expect(echoCover(tokenizeForEcho("seks sju aatte"), spoken)).toEqual({ tokenCover: 0, bigramCover: 0 });
+    const spoken = [tokenizeForEcho("bil hus sko bok ost")];
+    expect(echoCover(tokenizeForEcho("bil hus sko"), spoken)).toEqual({ tokenCover: 1, bigramCover: 1 });
+    expect(echoCover(tokenizeForEcho("ulv hare rev"), spoken)).toEqual({ tokenCover: 0, bigramCover: 0 });
     expect(echoCover([], spoken)).toEqual({ tokenCover: 0, bigramCover: 0 });
     // Samme ord i feil rekkefoelge: alle ord dekket, men ingen ordpar.
-    expect(echoCover(tokenizeForEcho("fem fire tre"), spoken)).toEqual({ tokenCover: 1, bigramCover: 0 });
+    expect(echoCover(tokenizeForEcho("ost bok sko"), spoken)).toEqual({ tokenCover: 1, bigramCover: 0 });
   });
 
   it("gjenkjenner ekko som mangler noen ord (STT-stoey) og avviser en annen setning", () => {
@@ -283,10 +292,17 @@ describe("G3: SpokenEchoGuard (ren logikk)", () => {
     expect(guard.isEcho("alfa beta gamma delta")).toBe(true);
   });
 
-  it("eier som gjentar mesteparten med egne ord stoppes ikke (ordterskel 0,85)", () => {
+  it("eier som bare deler halve setningen med opplesningen stoppes ikke (ordterskel 0,85, kort ekko og lop under 60 %)", () => {
     const guard = new SpokenEchoGuard(10_000, clock().now);
     guard.begin("Skal jeg sende e-posten til Per?");
-    expect(guard.isEcho("send e-posten til Per")).toBe(false);
+    expect(guard.isEcho("sett opp en avtale om e-posten")).toBe(false);
+  });
+
+  it("fiksrunde 1 (bevisst endring): eier som gjentar nesten ordrett (tre av fem ord i et lop paa fire) regnes som ekko", () => {
+    // Tidligere regel slapp dette gjennom (ordtreff 0,80); loepsregelen forkaster det. Dokumentert avveining: eieren maa omformulere.
+    const guard = new SpokenEchoGuard(10_000, clock().now);
+    guard.begin("Skal jeg sende e-posten til Per?");
+    expect(guard.isEcho("send e-posten til Per")).toBe(true);
   });
 
   it("vinduet: aktiv bit teller, ferdig bit teller til vinduet er over, deretter ikke", () => {
@@ -294,12 +310,12 @@ describe("G3: SpokenEchoGuard (ren logikk)", () => {
     const guard = new SpokenEchoGuard(1_000, c.now);
     const handle = guard.begin(SPOKEN);
     c.t += 60_000; // mens biten spilles teller den uansett hvor lenge det varer
-    expect(guard.isEcho(SPOKEN)).toBe(true);
+    expect(guard.isEcho(SPOKEN, c.t)).toBe(true);
     guard.end(handle);
     c.t += 1_000;
-    expect(guard.isEcho(SPOKEN)).toBe(true);
+    expect(guard.isEcho(SPOKEN, c.t)).toBe(true);
     c.t += 1;
-    expect(guard.isEcho(SPOKEN)).toBe(false);
+    expect(guard.isEcho(SPOKEN, c.t)).toBe(false);
   });
 
   it("end er idempotent: andre kall flytter ikke vinduet", () => {
@@ -310,7 +326,7 @@ describe("G3: SpokenEchoGuard (ren logikk)", () => {
     c.t += 900;
     guard.end(handle);
     c.t += 200;
-    expect(guard.isEcho(SPOKEN)).toBe(false);
+    expect(guard.isEcho(SPOKEN, c.t)).toBe(false);
   });
 
   it("flere biter: en transkripsjon som dekker flere biter regnes som ekko", () => {
@@ -333,13 +349,20 @@ describe("G3: SpokenEchoGuard (ren logikk)", () => {
     expect(new SpokenEchoGuard(10_000, clock().now).isEcho(SPOKEN)).toBe(false);
   });
 
-  it("minnet er begrenset: de eldste bitene glemmes over taket", () => {
-    const guard = new SpokenEchoGuard(10_000, clock().now);
+  it("minnet er begrenset i tokens: de eldste bitene glemmes over taket, de nyeste beholdes", () => {
+    const evictions: Array<{ chunks: number; tokens: number }> = [];
+    const guard = new SpokenEchoGuard(10_000, clock().now, { onEvict: (info) => evictions.push(info) });
     guard.begin("unik forste setning som skal glemmes");
-    for (let i = 0; i < MAX_REMEMBERED_CHUNKS; i += 1) {
-      guard.begin(`fyllbit nummer ${i} har helt andre ord`);
+    const perChunk = 100;
+    const chunkCount = Math.ceil(MAX_REMEMBERED_TOKENS / perChunk) + 5;
+    for (let i = 0; i < chunkCount; i += 1) {
+      guard.begin(`fyllbit${i} ` + Array.from({ length: perChunk - 1 }, (_, k) => `w${i}x${k}`).join(" "));
     }
     expect(guard.isEcho("unik forste setning som skal glemmes")).toBe(false);
-    expect(guard.isEcho(`fyllbit nummer ${MAX_REMEMBERED_CHUNKS - 1} har helt andre ord`)).toBe(true);
+    const lastWords = Array.from({ length: 20 }, (_, k) => `w${chunkCount - 1}x${k}`).join(" ");
+    expect(guard.isEcho(lastWords)).toBe(true);
+    expect(guard.stats.evictedChunks).toBeGreaterThan(0);
+    expect(evictions.length).toBeGreaterThan(0);
+    expect(evictions.every((e) => e.chunks > 0 && e.tokens > 0)).toBe(true);
   });
 });
