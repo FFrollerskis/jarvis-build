@@ -327,6 +327,129 @@ describe("tak: aldri en stille avkorting", () => {
   });
 });
 
+/** Summen av radenes JSON-lengde i alle seksjoner (det samme målet som budsjettet bruker for seksjoner uten merkelapper). */
+const usedChars = (e: MemoryExport): number => Object.values(e.sections).reduce((a, s) => a + s.rows.reduce((b, r) => b + JSON.stringify(r).length, 0), 0);
+
+describe("tak: standardbudsjettet er 8 000 000 tegn (fiksrunde 1, review A-X07)", () => {
+  const D = { tenant: "tenant-mx-d", owner: "person-mx-d" };
+  const ROWS = 420;
+  let e: MemoryExport;
+
+  beforeAll(async () => {
+    await seedTenants(db.adminPool, [{ tenant_id: D.tenant, person_id: D.owner }]);
+    await db.adminPool.query("INSERT INTO memory_sources (source_id, tenant_id, kind, ref, trust_level) VALUES ('src-mxd-1', $1, 'tool', 'ref-mxd', 'internal')", [D.tenant]);
+    // 420 minner à 21 000 tegn (over feltgrensen på 20 000, så hvert felt kuttes): ca. 21 300 tegn per rad inkl. merkelappreserven, dvs. taket nås rundt rad 375 - langt under radtaket (2000) og under tallet vi satte inn.
+    await db.adminPool.query(
+      `INSERT INTO memory_items (memory_item_id, tenant_id, space, owner_person_id, type, subject, content, source_id, observed_at, valid_from, trust_level)
+       SELECT 'mi-mxd-' || lpad(i::text, 4, '0'), $1, 'personal', $2, 'semantic', 'Rad ' || i, repeat('lang ', 4200), 'src-mxd-1', now(), now(), 'trusted' FROM generate_series(1, $3::int) AS i`,
+      [D.tenant, D.owner, ROWS]
+    );
+    e = await exporter().export(idOf(D), { type: "tenant" });
+  }, 120_000);
+
+  it("grensen er nøyaktig 8 000 000 tegn (bokstavelig: en endret konstant feller testen, selv om resten av testene bruker konstanten)", () => {
+    expect(MEMORY_EXPORT_MAX_TOTAL_CHARS).toBe(8_000_000);
+    expect(e.limits.max_total_chars).toBe(8_000_000);
+  });
+
+  it("en eksport som overstiger budsjettet kuttes SYNLIG nær taket (aldri over, aldri langt under, aldri stille)", () => {
+    const items = e.sections["memory_items"];
+    expect(items?.truncated).toBe(true);
+    expect(e.totals.truncated_sections).toContain("memory_items");
+    expect(items?.count).toBeGreaterThan(300);
+    expect(items?.count).toBeLessThan(ROWS);
+    const used = usedChars(e);
+    expect(used).toBeLessThanOrEqual(8_000_000);
+    expect(used).toBeGreaterThanOrEqual(7_000_000);
+    expect(e.limits.max_rows_per_section).toBe(2_000);
+  });
+});
+
+describe("tak: grensen er `>` - et budsjett lik summen av radene passer, ett tegn mindre kutter siste rad (fiksrunde 1)", () => {
+  const F = { tenant: "tenant-mx-f", owner: "person-mx-f" };
+
+  beforeAll(async () => {
+    await seedTenants(db.adminPool, [{ tenant_id: F.tenant, person_id: F.owner }]);
+    for (const n of [1, 2, 3]) {
+      await db.adminPool.query("INSERT INTO entities (entity_id, tenant_id, space, kind, name, canonical_key) VALUES ($1, $2, 'personal', 'person', $3, $4)", [`ent-mxf-${n}`, F.tenant, `${n}-${"navn ".repeat(80)}`, `person:mxf-${n}`]);
+    }
+  }, 60_000);
+
+  it("eksakt budsjett: alle tre radene med; ett tegn mindre: kun to, og seksjonen står som truncated", async () => {
+    const full = await exporter().export(idOf(F), { type: "tenant" });
+    expect(full.sections["entities"]?.count).toBe(3);
+    const used = usedChars(full);
+    expect(used).toBeGreaterThanOrEqual(1_000); // under 1000 klemmes budsjettet opp, og grensen kan ikke testes
+    const exact = await exporter().export(idOf(F), { type: "tenant" }, { maxTotalChars: used });
+    expect(exact.limits.max_total_chars).toBe(used);
+    expect(exact.totals.truncated_sections).toEqual([]);
+    expect(exact.sections["entities"]?.count).toBe(3);
+    const tight = await exporter().export(idOf(F), { type: "tenant" }, { maxTotalChars: used - 1 });
+    expect(tight.totals.truncated_sections).toEqual(["entities"]);
+    expect(tight.sections["entities"]).toMatchObject({ count: 2, truncated: true });
+  });
+});
+
+describe("deterministisk rekkefølge: kontraktens ORDER BY gjelder uansett fysisk rekkefølge (fiksrunde 1, review A-X01)", () => {
+  const E = { tenant: "tenant-mx-e", owner: "person-mx-e" };
+  const T = (n: number): string => `2026-0${n}-01T00:00:00Z`;
+  let e: MemoryExport;
+  const order = (section: string, key: string): string[] => (e.sections[section]?.rows ?? []).map((r) => String(r[key]));
+
+  beforeAll(async () => {
+    await seedTenants(db.adminPool, [{ tenant_id: E.tenant, person_id: E.owner }]);
+    const q = (text: string, params: unknown[]): Promise<unknown> => db.adminPool.query(text, params);
+    await q("INSERT INTO memory_sources (source_id, tenant_id, kind, ref, trust_level) VALUES ('src-mxe-1', $1, 'tool', 'ref-mxe', 'internal')", [E.tenant]);
+    // Innsettingsrekkefølgen (= fysisk rekkefølge uten ORDER BY) er bevisst forskjellig fra BÅDE sorteringen og id-rekkefølgen, og to rader har SAMME tidsstempel (tie-break på id).
+    for (const [id, subject, at] of [["mi-mxe-a", "A", T(3)], ["mi-mxe-d", "D", T(2)], ["mi-mxe-c", "C", T(1)], ["mi-mxe-b", "B", T(1)]] as const) {
+      await q(
+        `INSERT INTO memory_items (memory_item_id, tenant_id, space, owner_person_id, type, subject, content, source_id, observed_at, valid_from, trust_level, created_at)
+         VALUES ($1, $2, 'personal', $3, 'semantic', $4, 'innhold', 'src-mxe-1', now(), now(), 'trusted', $5)`, [id, E.tenant, E.owner, subject, at]
+      );
+    }
+    for (const [id, at] of [["ep-mxe-a", T(2)], ["ep-mxe-b", T(1)]] as const) {
+      await q(
+        `INSERT INTO memory_episodes (episode_id, tenant_id, space, owner_person_id, session_id, channel, role, content, content_hash, trust_level, observed_at)
+         VALUES ($1, $2, 'personal', $3, 'sess-mxe-1', 'web', 'user', 'tekst', $4, 'trusted', $5)`, [id, E.tenant, E.owner, `hash-${id}`, at]
+      );
+    }
+    // Entitetene settes inn 3, 2, 1 med kanoniske nøkler i samme (omvendte) rekkefølge, så verken fysisk rekkefølge eller en indeks på nøkkelen gir id-rekkefølgen.
+    for (const [n, key] of [[3, "a"], [2, "b"], [1, "c"]] as const) {
+      await q("INSERT INTO entities (entity_id, tenant_id, space, kind, name, canonical_key) VALUES ($1, $2, 'personal', 'person', $3, $4)", [`ent-mxe-${n}`, E.tenant, `Entitet ${n}`, `person:mxe-${key}`]);
+    }
+    for (const [id, at] of [["dec-mxe-a", T(3)], ["dec-mxe-d", T(2)], ["dec-mxe-c", T(1)], ["dec-mxe-b", T(1)]] as const) {
+      await q("INSERT INTO decisions (decision_id, tenant_id, space, content, decided_at, source_id) VALUES ($1, $2, 'personal', 'valg', $3, 'src-mxe-1')", [id, E.tenant, at]);
+    }
+    for (const [id, at] of [["com-mxe-x", null], ["com-mxe-y", T(2)], ["com-mxe-z", T(1)]] as const) {
+      await q("INSERT INTO commitments (commitment_id, tenant_id, space, content, due_at, source_id) VALUES ($1, $2, 'personal', 'avtale', $3, 'src-mxe-1')", [id, E.tenant, at]);
+    }
+    for (const [id, at] of [["dl-mxe-a", T(2)], ["dl-mxe-b", T(1)]] as const) {
+      await q("INSERT INTO deadlines (deadline_id, tenant_id, space, title, due_at) VALUES ($1, $2, 'personal', 'frist', $3)", [id, E.tenant, at]);
+    }
+    e = await exporter().export(idOf(E), { type: "tenant" });
+  }, 60_000);
+
+  it("memory_items: først created_at, så memory_item_id ved likt tidsstempel", () => {
+    expect(order("memory_items", "memory_item_id")).toEqual(["mi-mxe-b", "mi-mxe-c", "mi-mxe-d", "mi-mxe-a"]);
+  });
+
+  it("memory_episodes: observed_at; entities: entity_id; decisions: decided_at og så id; deadlines: due_at", () => {
+    expect(order("memory_episodes", "episode_id")).toEqual(["ep-mxe-b", "ep-mxe-a"]);
+    expect(order("entities", "entity_id")).toEqual(["ent-mxe-1", "ent-mxe-2", "ent-mxe-3"]);
+    expect(order("decisions", "decision_id")).toEqual(["dec-mxe-b", "dec-mxe-c", "dec-mxe-d", "dec-mxe-a"]);
+    expect(order("deadlines", "deadline_id")).toEqual(["dl-mxe-b", "dl-mxe-a"]);
+  });
+
+  it("commitments: forfall stigende, og en forpliktelse uten forfall kommer sist", () => {
+    expect(order("commitments", "commitment_id")).toEqual(["com-mxe-z", "com-mxe-y", "com-mxe-x"]);
+  });
+
+  it("samme data to ganger gir samme rekkefølge (ingen avhengighet av tilfeldig plan)", async () => {
+    const again = await exporter().export(idOf(E), { type: "tenant" });
+    for (const [name, section] of Object.entries(e.sections)) expect(again.sections[name]?.rows, name).toEqual(section.rows);
+  });
+});
+
 describe("ren lesing", () => {
   it("hver transaksjon er READ ONLY, ingen skrivende setning kjøres, og databasen er uendret etterpå", async () => {
     const before = await rowCounts();

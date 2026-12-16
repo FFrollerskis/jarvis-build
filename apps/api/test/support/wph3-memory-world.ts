@@ -67,8 +67,8 @@ export async function seedMemoryWorld(admin: pg.Pool, world: MemoryWorld): Promi
     [`ep-${tag}-1`, `ep-${tag}-2`, t, owner, other, `sess-${tag}-ep1`, `h1-${tag}`, `sess-${tag}-ep2`, `h2-${tag}`]
   );
   await admin.query(
-    `INSERT INTO entities (entity_id, tenant_id, space, kind, name, canonical_key) VALUES ($1, $3, 'personal', 'person', 'Kari', $4), ($2, $3, 'personal', 'person', 'Ola', $5)`,
-    [`ent-${tag}-1`, `ent-${tag}-2`, t, `person:kari-${tag}`, `person:ola-${tag}`]
+    `INSERT INTO entities (entity_id, tenant_id, space, kind, name, canonical_key) VALUES ($1, $3, 'personal', 'person', 'Testperson A', $4), ($2, $3, 'personal', 'person', 'Testperson B', $5)`,
+    [`ent-${tag}-1`, `ent-${tag}-2`, t, `person:testperson-a-${tag}`, `person:testperson-b-${tag}`]
   );
   await admin.query(
     `INSERT INTO memory_item_entities (memory_item_id, entity_id, tenant_id, space) VALUES ($1, $2, $4, 'personal'), ($3, $5, $4, 'personal')`,

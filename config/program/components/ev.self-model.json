@@ -74,5 +74,7 @@
       "reserved_migrations": []
     }
   ],
-  "notes": []
+  "notes": [
+    "JX6-10 (selvtilstand à jour innen ett minutt) er PARTIAL, ikke oppfylt: worker-registeret (tabellen worker_registry, bak JARVIS_WORKER_REGISTRY) og lesingen i kontrollsentrene finnes, men selvmodellen (diagnosis.ts) leser ikke registeret, self_state_refresh finnes ikke, og registeret dekker kun prosessene api og worker, ikke connectorer eller enheter. Ingen måling viser «innen ett minutt»."
+  ]
 }

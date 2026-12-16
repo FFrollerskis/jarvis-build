@@ -7,7 +7,7 @@ import { withMemoryTransaction } from "./spaces.ts";
 /**
  * WP-H3 (JARVIS-060): STRUKTURERT eksport av minnet som JSON i minnet (ingen fil, ingen disk) - til eierens egen rute `POST /owner/memory-data` (action `export`). Skiller seg fra `MemoryExporter` (Markdown til en
  * målmappe for backupplanen): denne har en stabil, versjonert kontrakt (`contract_version`), tar med proveniens og merkelapper (person, tenant, minneområde, kilde, sesjon) per rad, sletteminner (tombstones) og en
- * ærlig liste over hva som IKKE er med. Den skriver ALDRI noe (hver lesing kjører som `READ ONLY`), og den importerer verken `node:fs` eller `node:child_process` (låst av en kildevakt i `wph3-memory-data-db.test.ts`).
+ * ærlig liste over hva som IKKE er med. Den skriver ALDRI noe (hver lesing kjører som `READ ONLY`), og den importerer verken `node:fs` eller `node:child_process` (låst av en kildevakt i `wph3-memory-export-db.test.ts`).
  *
  * INNHOLDSVERN: alt eksporten returnerer er det minnet allerede lagrer (emne, innhold, nøkkelord, kildereferanse, verbatim eierytringer) - ingenting hentes fra andre lagre. Hver rad går gjennom hemmelighetsskanneren
  * (`scanStructuredForSecrets`, skann FØRST, kutt etterpå) før den legges i svaret; funn telles (`totals.redacted_values`), verdier lagres/vises aldri. Embeddings/vektorer eksporteres ikke (avledet, modellavhengig).
