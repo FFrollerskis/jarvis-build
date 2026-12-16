@@ -27,7 +27,7 @@ import {
 import { ProviderError, type StreamEvent, type ToolDefinition } from "@jarvis/provider-adapters";
 import { DEFAULT_PERSONALITY_CONFIG, type PersonalityConfig } from "@jarvis/self-modification";
 import type { TaskService, InProcessWorker } from "@jarvis/tasks";
-import { createTurnContext, surfaceForChannel, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
+import { createTurnContext, isExecutorConfirmationCard, surfaceForChannel, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
 import { randomUUID } from "node:crypto";
 import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { LOCAL_FALLBACK_ERROR_KINDS, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, reserveModelNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
@@ -699,7 +699,8 @@ export class ConversationEngine {
           const out = await inner.execute(call, ctx);
           const o = out.output as { confirmation_required?: boolean; confirmation_id?: string | null; status?: string; detail?: unknown; taint_note?: unknown; untrusted_sources?: unknown } | null;
           let shown: typeof out = out;
-          if (o && o.confirmation_required === true && typeof o.confirmation_id === "string") {
+          // WP-SECFIX1 (F12): et kort er bare ekte når SELVE executoren merket kallet (`markExecutorConfirmationCard`). En verktøyoutput som bare ser ut som et kort (speilede felt fra en leverandør) gir ikke kort.
+          if (o && o.confirmation_required === true && typeof o.confirmation_id === "string" && isExecutorConfirmationCard(call)) {
             if (!confirmations.some((c) => c.confirmation_id === o.confirmation_id)) {
               // WP-SECFIX1 (L1, L10): `detail` og taint-grunnen kommer fra executorens trusted lag (bygd av de bundne parameterne og turens taint) - aldri fra modelltekst. De går til klienten med kortet.
               const sources = Array.isArray(o.untrusted_sources) ? o.untrusted_sources.filter((s): s is string => typeof s === "string") : [];

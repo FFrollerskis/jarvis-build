@@ -406,6 +406,15 @@ export interface MeshToolGuards {
  * WP-SECFIX1 (F3-4, L10): taint-grunnen eieren ser på kortet. Kildene er KUN verktøy-id-ene som taintet turen (`untrusted_output:<tool_id>.<action>`, satt av executoren fra definisjonens tillitsmerke) og tale (`untrusted_input:voice`):
  * aldri rå ekstern tekst, og aldri en verdi som ikke har formen til en verktøy-id (en uventet grunn utelates i stedet for å gjengis). Sortert og uten duplikater. Ingen kilder = ingen merknad (`null`).
  */
+/**
+ * WP-SECFIX1 fiksrunde 1 (F12): et bekreftelseskort er bare ekte når SELVE EXECUTOREN laget det. Kallene executoren har laget kort for huskes her (identitet, ikke innhold): en verktøyoutput kan speile feltene `confirmation_required` og
+ * `confirmation_id` uten å kunne sette dette merket, så samtalemotoren viser aldri et kort fra en output som bare ser ut som et.
+ */
+const EXECUTOR_CARD_CALLS = new WeakSet<object>();
+export function markExecutorConfirmationCard(call: object): void { EXECUTOR_CARD_CALLS.add(call); }
+export function isExecutorConfirmationCard(call: object): boolean { return EXECUTOR_CARD_CALLS.has(call); }
+
+// Taint-grunnen (F3-4): beskrivelsen står i kommentaren over F12-blokken. Formen til en verktøy-id (bindestrek tillatt i tjenestenavnet, F7) må være lik kopien i dashbordet.
 const TOOL_ID_SHAPE = /^[a-z0-9_-]{1,40}\.[a-z0-9_]{1,80}$/;
 export function describeTaintNote(reasons: ReadonlyArray<string>): { taint_note: string; untrusted_sources: string[] } | null {
   const sources = new Set<string>();
@@ -562,6 +571,7 @@ export class MeshToolExecutor {
         if (!check.ok) {
           // WP-MC4b (anti-MFA-fatigue, kun med flagget `JARVIS_MC_COMPANY_LOCK=enforce`): prompt-vakten nektet et NYTT prompt, så INGEN bekreftelse er opprettet. Meldingen sier det som det er (ikke «lagt til bekreftelse»), og modellen skal ikke prøve igjen nå.
           const promptBlocked = check.reason === "approval_prompt_rate_limited" || check.reason === "approval_prompt_suppressed";
+          if (!promptBlocked) markExecutorConfirmationCard(call);
           return {
             tool_call_id: call.tool_call_id, tool_name: call.tool_name, execution_id: "none",
             success: false,
