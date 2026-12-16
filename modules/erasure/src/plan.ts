@@ -454,8 +454,13 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // hendelse), inventaret (peker på rom), kameraene (bilder kaskaderer) og til slutt rommene. BEFORE DELETE-triggeren på `vision_snapshots` skriver en gravstein per slettet bilde, så
   // bildeobjektet også slettes (reaperen i modules/vision/src/snapshots.ts) - `vision_snapshot_tombstones` er BEVISST IKKE med her (arbeidskø uten personopplysninger, se d395-baselinen).
   add(result, "vision_capture_requests", await run(client, mode, "vision_capture_requests", "tenant_id = $1 AND memory_space_id = $2", tv));
+  // WP-H3 fiksrunde 2 (delta-review B-M1/A-F3): AFTER DELETE-triggeren `vision_observation_release_snapshot` (134) sletter et bilde når SISTE hendelse som peker på det forsvinner, så den eksplisitte slettingen under finner bare bilder UTEN hendelse
+  // (pending/foreldreløse) og ville gitt færre rader enn tellemodus: `firstCountMismatch` i `executeErasure` ga da en falsk `plan_changed` for ethvert omfang med et hendelseskoblet bilde. I slettemodus telles bildene derfor FØR hendelsene slettes, og
+  // dét tallet rapporteres (selve slettingen kjøres likevel eksplisitt under). Bildene triggeren tar har alltid samme (tenant, space, person) som hendelsen (sammensatt FK), så de ligger alle innenfor samme predikat. Se wph3-vision-parity-db.test.ts.
+  const snapshotsBefore = mode === "delete" ? await run(client, "count", "vision_snapshots", "tenant_id = $1 AND memory_space_id = $2", tv) : 0;
   add(result, "vision_event_observations", await run(client, mode, "vision_event_observations", "tenant_id = $1 AND memory_space_id = $2", tv));
-  add(result, "vision_snapshots", await run(client, mode, "vision_snapshots", "tenant_id = $1 AND memory_space_id = $2", tv));
+  const snapshotsRest = await run(client, mode, "vision_snapshots", "tenant_id = $1 AND memory_space_id = $2", tv);
+  add(result, "vision_snapshots", mode === "delete" ? snapshotsBefore : snapshotsRest);
   add(result, "vision_inventory_items", await run(client, mode, "vision_inventory_items", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "vision_cameras", await run(client, mode, "vision_cameras", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "vision_rooms", await run(client, mode, "vision_rooms", "tenant_id = $1 AND memory_space_id = $2", tv));
@@ -701,8 +706,11 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     // `location_retention_policies`/`health_retention_policies` over).
     // WP-G3 (D-465): samme rekkefølge som space-scope over (opptaksforespørsler, hendelser [trigger: bilde + vektor], gjenværende bilder, inventar, kameraer, rom).
     add(result, "vision_capture_requests", await run(client, mode, "vision_capture_requests", "tenant_id = $1 AND person_id = $2", ownedValues));
+    // Samme tellerregel som i space-scope over (fiksrunde 2, B-M1/A-F3): bildene telles FØR hendelsene slettes, siden triggeren tar de hendelseskoblede bildene; den eksplisitte slettingen under tar resten.
+    const snapshotsBefore = mode === "delete" ? await run(client, "count", "vision_snapshots", "tenant_id = $1 AND person_id = $2", ownedValues) : 0;
     add(result, "vision_event_observations", await run(client, mode, "vision_event_observations", "tenant_id = $1 AND person_id = $2", ownedValues));
-    add(result, "vision_snapshots", await run(client, mode, "vision_snapshots", "tenant_id = $1 AND person_id = $2", ownedValues));
+    const snapshotsRest = await run(client, mode, "vision_snapshots", "tenant_id = $1 AND person_id = $2", ownedValues);
+    add(result, "vision_snapshots", mode === "delete" ? snapshotsBefore : snapshotsRest);
     add(result, "vision_inventory_items", await run(client, mode, "vision_inventory_items", "tenant_id = $1 AND person_id = $2", ownedValues));
     add(result, "vision_cameras", await run(client, mode, "vision_cameras", "tenant_id = $1 AND person_id = $2", ownedValues));
     add(result, "vision_rooms", await run(client, mode, "vision_rooms", "tenant_id = $1 AND person_id = $2", ownedValues));
