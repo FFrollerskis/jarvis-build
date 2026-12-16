@@ -8,8 +8,12 @@
 -- `jarvis_app` (oppstartsvakten `guardTenantRuntimeFromPlatform` og skjemalinten feller det), og GLOBAL er skrivebeskyttet for runtime. Derfor skrives en rad per eier-tenant (`ownerTenants`, normalt en), under samme RLS-regler som
 -- alt annet runtime skriver. Sentrene leser kun identitetens egen tenant. Avviket fra briefen er dokumentert i runbooken (docs/runbooks/WPH3_MEMORY_CENTER.md).
 --
--- PERSONVERN: ingen persondata og ingen fritekst. worker_id er en prosess-id (`worker-<hex>`/`api-<hex>`), build et kort bygg-/commit-merke, status og rolle er lukkede formater, `detail` er et begrenset JSON-objekt (maks 4 KB;
--- kun diskmålinger med etikett og tall). Tabellene er driftstilstand og dekkes derfor ikke av erasure-planene (OPERATIONAL i d395-dekningsvakten); radene ryddes av registeret selv (7/8 dager).
+-- PERSONVERN: ingen persondata og ingen fritekst - og det er DATABASEN som håndhever det for hvert fritt felt (fiksrunde 1, review B-7): worker_id er en prosess-id (`worker-<hex>`/`api-<hex>`), build et kort
+-- bygg-/commit-merke (små bokstaver og tall, høyst 40 tegn: ingen plass til en token-lignende verdi med store bokstaver eller understrek), `capabilities` høyst 20 korte koder (`^[a-z0-9_.-]{1,40}$`), status og rolle er
+-- lukkede formater, og `detail` har en LUKKET form: kun nøkkelen `disk` med høyst 8 målinger {label, free_bytes, total_bytes, measured_at, error}, der hver streng er formatbundet (etikett, ISO-tidspunkt, en av to
+-- feilkoder) og tallene er heltall mellom 0 og 2^53-1 (eller null når målingen feilet); samlet høyst 1280 byte (åtte målinger med feilkode og 24-tegns etiketter er 1202 byte, MÅLT, og 512 byte rommer bare tre; et heltall kan dessuten skrives med desimalnuller, `5.000...`, så det er taket som begrenser det). Formatene deles med koden
+-- (`WORKER_BUILD_PATTERN`/`WORKER_CAPABILITY_PATTERN`; en test sammenligner kilden). Det databasen IKKE håndhever: antall rader (tak og opprydding er app-oppryddingen, 7/8 dager) og at hjerteslagene er sanne (de er
+-- SELVRAPPORTERT; enhver runtime-prosess i tenanten kan skrive et gyldig hjerteslag). Tabellene er driftstilstand og dekkes derfor ikke av erasure-planene (OPERATIONAL i d395-dekningsvakten).
 --
 -- Forover-only (migratoren har ingen ned-migrasjoner). Tabellene er tomme til en prosess starter med JARVIS_WORKER_REGISTRY=on (DORMANT/AV som standard); en tilbakerulling av koden lar dem stå urørt.
 
@@ -33,17 +37,47 @@ CREATE TABLE worker_registry (
   PRIMARY KEY (tenant_id, worker_id),
   CONSTRAINT worker_registry_worker_id_ck CHECK (worker_id ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$'),
   CONSTRAINT worker_registry_role_ck CHECK (role ~ '^[a-z][a-z0-9_-]{0,31}$'),
-  CONSTRAINT worker_registry_build_ck CHECK (build ~ '^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,63}$'),
+  -- Samme format som `WORKER_BUILD_PATTERN` (koden) og oppstartsvalideringen av `JARVIS_BUILD_SHA`.
+  CONSTRAINT worker_registry_build_ck CHECK (build ~ '^[a-z0-9][a-z0-9.+-]{0,39}$'),
   CONSTRAINT worker_registry_contract_ck CHECK (contract_version >= 1),
+  -- Høyst 20 elementer, hvert en streng på 1-40 tegn av `a-z0-9_.-` (samme format som `WORKER_CAPABILITY_PATTERN`).
+  -- `.type()` pakker ikke ut lister, så en indre liste/et objekt/et tall felles FØR mønsteret prøves (et filter i lax-modus pakker ellers ut en indre liste og slipper den gjennom).
   CONSTRAINT worker_registry_capabilities_ck CHECK (
-    jsonb_typeof(capabilities) = 'array'
-    AND jsonb_array_length(capabilities) <= 32
-    AND NOT jsonb_path_exists(capabilities, '$[*] ? (@.type() != "string")')
+    CASE WHEN jsonb_typeof(capabilities) = 'array' THEN
+      jsonb_array_length(capabilities) <= 20
+      AND NOT jsonb_path_exists(capabilities, '$[*].type() ? (@ != "string")')
+      AND NOT jsonb_path_exists(capabilities, '$[*] ? (!(@ like_regex "^[a-z0-9_.-]{1,40}$"))')
+    ELSE false END
   ),
   CONSTRAINT worker_registry_status_ck CHECK (status IN ('starting', 'running', 'stopping')),
   CONSTRAINT worker_registry_interval_ck CHECK (interval_ms BETWEEN 1000 AND 120000),
   CONSTRAINT worker_registry_beats_ck CHECK (beats >= 1),
-  CONSTRAINT worker_registry_detail_ck CHECK (jsonb_typeof(detail) = 'object' AND octet_length(detail::text) <= 4096)
+  -- Lukket form (det koden faktisk skriver): `{}` eller `{"disk": [<høyst 8 målinger>]}`; hver måling har kun nøklene label/free_bytes/total_bytes/measured_at/error med formatbundne verdier. Ingen annen nøkkel, ingen fritekst.
+  -- Hvert felt prøves først med `.type()` (pakker ikke ut lister: en indre liste som `[[...]]` eller `free_bytes: [1]` felles her), deretter verdien (mønster/område). `.keyvalue()` brukes kun inni et filter
+  -- (`exists(...)`), der en feil på et ikke-objekt blir «ukjent» og ikke et unntak: en ugyldig rad felles derfor alltid av selve CHECK-en (23514), aldri av en feil midt i uttrykket.
+  CONSTRAINT worker_registry_detail_ck CHECK (
+    jsonb_typeof(detail) = 'object'
+    AND octet_length(detail::text) <= 1280
+    AND NOT jsonb_path_exists(detail, '$ ? (exists(@.keyvalue() ? (@.key != "disk")))')
+    AND CASE
+      WHEN (detail -> 'disk') IS NULL THEN true
+      WHEN jsonb_typeof(detail -> 'disk') <> 'array' THEN false
+      ELSE
+        jsonb_array_length(detail -> 'disk') <= 8
+        AND NOT jsonb_path_exists(detail, '$.disk[*].type() ? (@ != "object")')
+        AND NOT jsonb_path_exists(detail, '$.disk[*] ? (exists(@.keyvalue() ? (@.key != "label" && @.key != "free_bytes" && @.key != "total_bytes" && @.key != "measured_at" && @.key != "error")))')
+        AND NOT jsonb_path_exists(detail, '$.disk[*].label.type() ? (@ != "string")')
+        AND NOT jsonb_path_exists(detail, '$.disk[*].label ? (!(@ like_regex "^[a-z][a-z0-9_-]{0,23}$"))')
+        AND NOT jsonb_path_exists(detail, '$.disk[*].measured_at.type() ? (@ != "string")')
+        AND NOT jsonb_path_exists(detail, '$.disk[*].measured_at ? (!(@ like_regex "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$"))')
+        AND NOT jsonb_path_exists(detail, '$.disk[*].error.type() ? (@ != "string")')
+        AND NOT jsonb_path_exists(detail, '$.disk[*].error ? (@ != "probe_failed" && @ != "probe_timeout")')
+        AND NOT jsonb_path_exists(detail, '$.disk[*].free_bytes.type() ? (@ != "number" && @ != "null")')
+        AND NOT jsonb_path_exists(detail, '$.disk[*].free_bytes ? (@.type() == "number" && (@ < 0 || @ > 9007199254740991 || @.floor() != @))')
+        AND NOT jsonb_path_exists(detail, '$.disk[*].total_bytes.type() ? (@ != "number" && @ != "null")')
+        AND NOT jsonb_path_exists(detail, '$.disk[*].total_bytes ? (@.type() == "number" && (@ < 0 || @ > 9007199254740991 || @.floor() != @))')
+    END
+  )
 );
 
 ALTER TABLE worker_registry ENABLE ROW LEVEL SECURITY;

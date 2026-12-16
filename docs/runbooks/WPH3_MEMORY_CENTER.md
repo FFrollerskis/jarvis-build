@@ -39,7 +39,7 @@
 | `JARVIS_WORKER_REGISTRY=on` | api OG worker (sett samme verdi begge steder) | slår på hjerteslagene og visningen i sentrene. Alt annet (også `true`, `1`, `ON`) er AV = identisk med main: ingen timer, ingen skriving, ingen observatør, ingen ny loggline, uendrede sentre |
 | `JARVIS_WORKER_REGISTRY_INTERVAL_MS` | api og worker | hjerteslag-intervall, 1000..120000 ms, standard 30000. Utenfor intervallet eller ikke et heltall = oppstarten stopper (kun koden `interval_ms` i meldingen) |
 | `JARVIS_DISK_PROBE_PATHS` | api og worker | diskmålinger som `etikett=/absolutt/sti,etikett2=/sti2` (maks 8; etikett `a-z0-9_-`, maks 24 tegn). Usatt = `root=/` (rotfilsystemet i containeren). **Kun etiketten og tallene lagres, aldri stien.** En ugyldig verdi stopper oppstarten (`disk_label`/`disk_path`/`disk_targets_max`) |
-| `JARVIS_BUILD_SHA` (finnes fra før) | api og worker | bygg-/commit-feltet i registeret (formatsjekket, maks 64 tegn); usatt = `unknown`. Ingen ny bygg-variabel er innført |
+| `JARVIS_BUILD_SHA` (finnes fra før) | api og worker | bygg-/commit-feltet i registeret: små bokstaver og tall pluss `.`, `+` og `-`, 1-40 tegn (`^[a-z0-9][a-z0-9.+-]{0,39}$`, det samme i koden og i `worker_registry_build_ck`); usatt = `unknown`. Er flagget PÅ og verdien i et annet format (store bokstaver, understrek, mellomrom, over 40 tegn) stopper oppstarten (`build_id`) i stedet for at hvert hjerteslag feiler. Formatet er IKKE et hemmelighetsfilter: verdien er operatørens egen konfigurasjon, og den vises i sentrene. Ingen ny bygg-variabel er innført |
 | `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on` | KUN api | slår på eierruten `POST /owner/memory-data` (eksport, slettplan, bekreftet sletting). Alt annet (også `true`, `1`, `ON`) er AV = ruten finnes ikke (404, identisk med en ukjent sti) og Minne- og Personvern-senteret er uendret. Uavhengig av `JARVIS_CONTROL_CENTER_MEMORY`/`JARVIS_CONTROL_CENTER_PRIVACY`: ruten virker uten sentrene, men sentrene viser status og måling først når begge er på |
 
 De fire første står i `SERVICE_ENV.api` og `SERVICE_ENV.worker`, og `JARVIS_CONTROL_CENTER_MEMORY_ERASURE` kun i `SERVICE_ENV.api` (`infra/local/service-env.mjs`), alle også i de genererte compose-blokkene (`node ops/security/generate-compose-env.mjs --write`); vakter: `apps/api/test/wph3-worker-registry-env.test.ts` og `apps/api/test/wph3-memory-data-env.test.ts`.
@@ -47,7 +47,7 @@ Flaggene krever **restart av api (og worker for registeret)**. Et ugyldig oppset
 
 ## Worker-register (migrasjon 300)
 **Hva:** hver prosess (rolle `api` og `worker`) skriver ett hjerteslag per intervall til `worker_registry` (én rad per prosess og eier-tenant): worker-id (samme id som `tasks.worker_id` for workeren), rolle, bygg, kontraktsversjon (1),
-kapabiliteter (tom liste; HF5 JX1b utvider), status (`starting`/`running`/`stopping`), intervall, startet, sist sett og antall slag. `worker_measurements` har hjerteslag-bøtter (5 minutter) og tellere (per time).
+kapabiliteter (tom liste; HF5 JX1b utvider; høyst 20 koder på 1-40 tegn av `a-z0-9_.-`), status (`starting`/`running`/`stopping`), intervall, startet, sist sett og antall slag. `worker_measurements` har hjerteslag-bøtter (5 minutter) og tellere (per time).
 Registeret er bygget for å utvides: rollen er et formatsjekket navn, ikke en enum. `heartbeat-sender.ts` og `watchdog-heartbeat.ts` (den EKSTERNE dead-man's switchen) er **uberørt** - registeret er en intern oversikt, ikke et varsel utenfra.
 
 **Helse (avledet ved lesing, lagres aldri):** alder på siste hjerteslag mot prosessens EGET intervall: `ok` til 3 intervaller (90 s ved 30 s), `degradert` til 10 (5 min), `stale` til 120 (1 time), deretter `borte`; `stopped` = siste slag var en ryddig avslutning.
@@ -71,7 +71,12 @@ En tenant uten et eneste hjerteslag har **ingen telling** (IKKE målt - en null 
 - **Sikkerhet:** `secret_scan` og `cloud_screen` er MÅLT (metode og «siden» i teksten); `radar_quarantine` er fortsatt IKKE målt.
 - Med flagget AV er alle tre sentrene **byte-identiske med main** (bevist av `apps/api/test/wph3-worker-registry-centers-db.test.ts`).
 
-**Autorisasjon og isolasjon:** registeret skrives av prosessene selv (ingen rute, ingen eier-handling). Hver skriving og lesing er én transaksjon under tenantens RLS; sentrene leser kun identitetens egen tenant (eier-porten er uendret). Ingen persondata, ingen fritekst (formatsjekker), ingen stier.
+**Autorisasjon og isolasjon:** registeret skrives av prosessene selv (ingen rute, ingen eier-handling). Hver skriving og lesing er én transaksjon under tenantens RLS; sentrene leser kun identitetens egen tenant (eier-porten er uendret). Ingen persondata og ingen stier.
+
+**Det databasen selv håndhever (fiksrunde 1, B-7):** hvert fritt felt har en CHECK med samme format som koden (en test sammenligner kilden): `build` (`worker_registry_build_ck`, se `JARVIS_BUILD_SHA`), `capabilities` (`worker_registry_capabilities_ck`: en liste på høyst 20 koder, hver 1-40 tegn av `a-z0-9_.-`)
+og `detail` (`worker_registry_detail_ck`: LUKKET form `{}` eller `{"disk": [...]}` med høyst 8 målinger {`label`, `free_bytes`, `total_bytes`, `measured_at`, `error`}, formatbundne verdier, heltall mellom 0 og 2^53-1, høyst 1280 byte).
+Taket på 1280 byte er målt, ikke gjettet: åtte feilmålinger med 24-tegns etiketter er 1202 byte (512 byte rommer bare tre målinger, mindre enn de åtte koden tillater), og et heltall kan skrives med desimalnuller, så størrelsestaket er det som begrenser det.
+**Det databasen IKKE håndhever:** (1) at hjerteslagene er sanne: de er **SELVRAPPORTERT**, og enhver runtime-prosess i tenanten kan skrive et gyldig hjerteslag (en tillitsgrense: registeret er en intern oversikt, ikke et bevis); (2) antall rader: taket og oppryddingen (7/8 døgn) er app-opprydding (`PARTIAL`), databasen godtar flere rader enn koden ville skrevet.
 
 ### Hvorfor ORG_OWNED og ikke en «tenant-uavhengig plattformtabell» (avvik fra briefen - PROGRAM_CONFLICT-kandidat)
 Briefen kalte registeret en tenant-uavhengig plattformtabell. Det lar seg ikke gjøre for en tabell **runtime skriver til**: PLATFORM-tabeller er utilgjengelige for `jarvis_app` (oppstartsvakten `guardTenantRuntimeFromPlatform` og skjemalinten feller det), og GLOBAL er skrivebeskyttet for runtime.

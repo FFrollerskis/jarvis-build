@@ -9,6 +9,7 @@ import {
   type DiskReading, type WorkerBeat
 } from "../src/index.ts";
 import { startLeasedEmbeddedPostgres } from "../src/testing/index.ts";
+import { tok } from "./support/secret-fixtures.ts";
 
 /**
  * WP-H3 (migrasjon 300): worker-registeret mot ekte Postgres som den NOSUPERUSER/NOBYPASSRLS runtime-rollen. Bevist: skjema og RLS (FORCE), tenant-isolasjon i lesing/skriving, idempotent oppdatering av slag,
@@ -35,7 +36,8 @@ beforeAll(async () => {
   await admin.query("CREATE ROLE jarvis_h3_registry LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS");
   await admin.query("GRANT jarvis_app TO jarvis_h3_registry");
   app = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_h3_registry", password: "pw2" });
-  await admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('t-h3-a', 'A', 'person'), ('t-h3-b', 'B', 'person')`);
+  // t-h3-chk: egen tenant for formattestene (godkjente rader blir stående og forstyrrer ikke radtellingen i de andre testene)
+  await admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('t-h3-a', 'A', 'person'), ('t-h3-b', 'B', 'person'), ('t-h3-chk', 'K', 'person')`);
 }, 240_000);
 
 afterAll(async () => {
@@ -111,13 +113,117 @@ describe("A: skjema og rettigheter (som runtime-rollen)", () => {
   });
 });
 
+type Attempt = { ok: true } | { ok: false; code: string; constraint: string };
+let attemptSeq = 0;
+/**
+ * Ett INSERT som runtime-rollen i egen tenant (`t-h3-chk`). Svaret er enten «godtatt» eller SQLSTATE og navnet på CHECK-en som felte raden. `capabilities` og `detail` er RÅ JSON-tekst, så tall som `5.0`, `1e300` og
+ * `9007199254740992` kan skrives nøyaktig. En feil som IKKE er et CHECK-brudd (f.eks. ugyldig JSON) gir en annen kode og feller testen.
+ */
+async function attempt(over: { build?: string; capabilities?: string; detail?: string }): Promise<Attempt> {
+  attemptSeq += 1;
+  try {
+    await asTenant("t-h3-chk", (c) => c.query(
+      `INSERT INTO worker_registry (tenant_id, worker_id, role, build, capabilities, status, interval_ms, started_at, last_seen_at, detail)
+       VALUES ('t-h3-chk', $1, 'worker', $2, $3::jsonb, 'running', 30000, now(), now(), $4::jsonb)`,
+      [`w-chk-${attemptSeq}`, over.build ?? "unknown", over.capabilities ?? "[]", over.detail ?? "{}"]
+    ));
+    return { ok: true };
+  } catch (err) {
+    const e = err as { code?: string; constraint?: string };
+    return { ok: false, code: String(e.code), constraint: String(e.constraint) };
+  }
+}
+const REJECTED = (constraint: string): Attempt => ({ ok: false, code: "23514", constraint });
+const J = JSON.stringify;
+
+describe("A2: formatene DATABASEN selv håndhever for de fire frie feltene (fiksrunde 1: B-7, D6)", () => {
+  it("build: kun et kort bygg-/commit-merke i små bokstaver og tall; token-lignende verdi, store bokstaver, understrek, mellomrom, linjeskift og for lange verdier nektes", async () => {
+    const bad = [tok.github(), "Abc1234", "abc_1234", "a b", "a\nb", "abc1234\n", "a".repeat(41), "a@b", "/home/x", "-abc", ".abc", "", String.fromCodePoint(0xff41, 0xff42, 0xff43)];
+    for (const build of bad) expect(await attempt({ build }), J(build)).toEqual(REJECTED("worker_registry_build_ck"));
+    for (const build of ["unknown", "abc1234", "a".repeat(40), "1.2.3+build-5", "9"]) expect(await attempt({ build }), build).toEqual({ ok: true });
+  });
+
+  it("capabilities: høyst 20 koder på 1-40 tegn av a-z0-9_.-; fritekst, e-postlignende, stier, lister, objekter, tall og indre lister nektes", async () => {
+    const bad = [
+      J(["has space"]), J(["UPPER"]), J(["a:b"]), J(["a@b"]), J(["/etc/passwd"]), J([""]), J(["tasks.claim\n"]), J(["a".repeat(41)]), J(["a".repeat(100_000)]), J(Array.from({ length: 21 }, (_, i) => `cap${i}`)),
+      "[1]", '[{"a":1}]', '["ok",null]', "[true]",
+      // en indre liste pakkes IKKE ut (et filter i jsonpath lax-modus ville pakket den ut og sluppet `["ok"]` gjennom)
+      '[["ok"]]', "[[]]", '[[["ok"]]]',
+      "{}", '{"a":"b"}', '"x"', "null", "5"
+    ];
+    for (const capabilities of bad) expect(await attempt({ capabilities }), capabilities.slice(0, 60)).toEqual(REJECTED("worker_registry_capabilities_ck"));
+    const good = ["[]", J(["tasks.claim", "vision.snapshots", "a_b-c.d9"]), J(["a".repeat(40)]), J(Array.from({ length: 20 }, (_, i) => `cap${i}`))];
+    for (const capabilities of good) expect(await attempt({ capabilities }), capabilities.slice(0, 60)).toEqual({ ok: true });
+  });
+
+  const reading = (over: Record<string, unknown>): string => J({ disk: [{ label: "root", free_bytes: 5, total_bytes: 10, measured_at: "2026-12-16T12:00:00.000Z", ...over }] });
+  const raw = (fields: string): string => `{"disk":[{${fields}}]}`;
+
+  it("detail: lukket form - kun `disk` med høyst 8 målinger {label, free_bytes, total_bytes, measured_at, error}; fritekst, ukjente nøkler og feil typer nektes (alltid av CHECK-en, aldri av en feil midt i uttrykket)", async () => {
+    const shape: Array<[string, string]> = [
+      ["ukjent nøkkel på toppnivå", '{"note":"fritekst"}'], ["sti som nøkkel", '{"path":"/home/x"}'], ["disk pluss ekstra nøkkel", '{"disk":[],"x":1}'], ["store bokstaver i nøkkelen", '{"DISK":[]}'],
+      ["disk er null", '{"disk":null}'], ["disk er et objekt", '{"disk":{"label":"a"}}'], ["disk er en streng", '{"disk":"x"}'],
+      ["detail er en liste", "[]"], ["detail er et tall", "5"], ["detail er en streng", '"x"'], ["detail er null", "null"], ["detail er en liste med objektet", '[{"disk":[]}]'],
+      ["måling er en streng", '{"disk":["x"]}'], ["måling er et tall", '{"disk":[1]}'], ["måling er null", '{"disk":[null]}'], ["måling er en tom liste", '{"disk":[[]]}'],
+      ["måling er en indre liste (ville sluppet gjennom i lax-modus)", '{"disk":[[{"label":"a"}]]}'], ["indre liste etter et objekt", '{"disk":[{"label":"a"},[{"label":"b"}]]}'],
+      ["9 målinger", J({ disk: Array.from({ length: 9 }, () => ({ label: "a" })) })],
+      ["ukjent nøkkel i måling (sti)", raw('"label":"a","path":"/mnt"')], ["ukjent nøkkel i måling (null)", raw('"label":"a","extra":null')]
+    ];
+    const labels: Array<[string, unknown]> = [
+      ["label null", null], ["label liste", ["a"]], ["label objekt", { a: "b" }], ["label tall", 5], ["store bokstaver", "A"], ["sti", "/mnt/x"], ["25 tegn", "a".repeat(25)], ["linjeskift", "a\n"], ["starter med siffer", "1a"],
+      ["fullbredde", String.fromCodePoint(0xff41)], ["tom", ""]
+    ];
+    const times: Array<[string, unknown]> = [
+      ["kun dato", "2026-12-16"], ["uten millisekunder", "2026-12-16T12:00:00Z"], ["fritekst", "ikke et tidspunkt"], ["liste", ["2026-12-16T12:00:00.000Z"]], ["tall", 20261216], ["etterfølgende tegn", "2026-12-16T12:00:00.000Zx"],
+      ["linjeskift", "2026-12-16T12:00:00.000Z\n"], ["innledende mellomrom", " 2026-12-16T12:00:00.000Z"], ["null", null], ["femsifret år", "+12345-12-16T12:00:00.000Z"]
+    ];
+    const errors: Array<[string, unknown]> = [
+      ["fri feiltekst", "EIO: /mnt/x"], ["liste", ["probe_failed"]], ["null", null], ["tall", 5], ["store bokstaver", "PROBE_FAILED"], ["linjeskift", "probe_failed\n"], ["tom", ""]
+    ];
+    const cases: Array<[string, string]> = [...shape];
+    for (const [why, v] of labels) cases.push([`etikett: ${why}`, reading({ label: v })]);
+    for (const [why, v] of times) cases.push([`measured_at: ${why}`, reading({ measured_at: v })]);
+    for (const [why, v] of errors) cases.push([`error: ${why}`, reading({ error: v })]);
+    // tallene skrives som rå JSON (1e300, 9007199254740992 og 1.5 har ingen nøyaktig JS-skrivemåte som tekst)
+    const numbers: Array<[string, string]> = [
+      ["1.5", "1.5"], ["2^53", "9007199254740992"], ["2^53 - 0.5", "9007199254740991.5"], ["negativ", "-1"], ["-0.5", "-0.5"], ["true", "true"], ["streng", '"5"'], ["objekt", '{"x":1}'], ["liste", "[1]"], ["indre liste", "[[1]]"], ["tom liste", "[]"], ["1e300", "1e300"]
+    ];
+    for (const field of ["free_bytes", "total_bytes"]) for (const [why, v] of numbers) cases.push([`${field}: ${why}`, raw(`"label":"a","${field}":${v}`)]);
+    for (const [why, detail] of cases) expect(await attempt({ detail }), why).toEqual(REJECTED("worker_registry_detail_ck"));
+
+    const good: Array<[string, string]> = [
+      ["tom", "{}"], ["ingen målinger", '{"disk":[]}'], ["en vanlig måling", reading({})], ["bare etikett", raw('"label":"a"')], ["heltall skrevet som 5.0", raw('"label":"a","free_bytes":5.0,"total_bytes":10.0')],
+      ["2^53-1", raw('"label":"a","free_bytes":0,"total_bytes":9007199254740991')], ["1e2 er heltallet 100", raw('"label":"a","free_bytes":1e2')], ["-0.0 er 0", raw('"label":"a","free_bytes":-0.0')],
+      ["24 tegn i etiketten", reading({ label: "a".repeat(24) })], ["bindestrek og understrek i etiketten", reading({ label: "a-b_c9" })],
+      ["8 målinger", J({ disk: Array.from({ length: 8 }, (_, i) => ({ label: `d${i}`, free_bytes: 1, total_bytes: 2, measured_at: "2026-12-16T12:00:00.000Z" })) })],
+      ["feilkode probe_failed med null-tall", reading({ error: "probe_failed", free_bytes: null, total_bytes: null })], ["feilkode probe_timeout", reading({ error: "probe_timeout", free_bytes: null, total_bytes: null })]
+    ];
+    for (const [why, detail] of good) expect(await attempt({ detail }), why).toEqual({ ok: true });
+  });
+
+  it("detail: høyst 1280 byte - åtte feilmålinger i verste tilfelle (1202 byte, MÅLT) går inn, og et heltall med desimalnuller kan ikke blåse opp raden (grensen er eksakt 1280, ikke 1279 og ikke 1281)", async () => {
+    const size = async (detail: string): Promise<number> => Number(((await admin.query("SELECT octet_length($1::jsonb::text) AS n", [detail])).rows[0] as { n: number }).n);
+    const worst = J({ disk: Array.from({ length: 8 }, (_, i) => ({ label: `abcdefghijklmnopqrstuvw${i}`, free_bytes: null, total_bytes: null, measured_at: "2026-12-16T12:00:00.000Z", error: "probe_timeout" })) });
+    expect(await size(worst)).toBe(1202);
+    expect(await attempt({ detail: worst })).toEqual({ ok: true });
+    // `5.000...` er heltallet 5 (formen tillater det), men størrelsen er det eneste som begrenser antall nuller: nøyaktig 1280 byte godtas, 1281 nektes
+    const padded = (zeros: number): string => `{"disk":[{"label":"a","free_bytes":5.${"0".repeat(zeros)}}]}`;
+    const atLimit = 1280 - (await size(padded(1))) + 1;
+    expect(await size(padded(atLimit))).toBe(1280);
+    expect(await size(padded(atLimit + 1))).toBe(1281);
+    expect(await attempt({ detail: padded(atLimit) })).toEqual({ ok: true });
+    expect(await attempt({ detail: padded(atLimit + 1) })).toEqual(REJECTED("worker_registry_detail_ck"));
+    expect(await attempt({ detail: padded(5_000) })).toEqual(REJECTED("worker_registry_detail_ck"));
+  });
+});
+
 describe("B: slag (beat) er idempotente oppdateringer av én rad per prosess", () => {
   it("første slag setter raden; neste slag øker teller og flytter last_seen/status/intervall, men rolle, bygg og start står fast", async () => {
     clock = T0;
     const first = await registry().beat("t-h3-a", beat({ build: "abc1234", capabilities: ["tasks.claim"] }));
     expect(first).toEqual({ beats: 1 });
     clock = T0 + 30_000;
-    const second = await registry().beat("t-h3-a", beat({ role: "api", build: "zzz9999", status: "stopping", interval_ms: 45_000, started_at: new Date(T0), capabilities: ["tasks.claim", "vision:snapshots"] }));
+    const second = await registry().beat("t-h3-a", beat({ role: "api", build: "zzz9999", status: "stopping", interval_ms: 45_000, started_at: new Date(T0), capabilities: ["tasks.claim", "vision.snapshots"] }));
     expect(second).toEqual({ beats: 2 });
     const { rows } = await asTenant("t-h3-a", (c) => c.query(`SELECT * FROM worker_registry WHERE worker_id = 'worker-aaaa0001'`));
     expect(rows).toHaveLength(1);
@@ -129,7 +235,7 @@ describe("B: slag (beat) er idempotente oppdateringer av én rad per prosess", (
     expect(r["interval_ms"]).toBe(45_000);
     expect(Number(r["beats"])).toBe(2);
     expect(new Date(r["last_seen_at"] as Date).getTime()).toBe(T0 + 30_000);
-    expect(r["capabilities"]).toEqual(["tasks.claim", "vision:snapshots"]);
+    expect(r["capabilities"]).toEqual(["tasks.claim", "vision.snapshots"]);
   });
 
   it("hvert slag teller i 5-minutters bøtten for den REGISTRERTE rollen (første slag), også når et senere slag oppgir en annen", async () => {

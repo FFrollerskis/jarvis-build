@@ -110,6 +110,8 @@ describe("konfigurasjon: AV som standard, strengt PÅ, fail closed ved ugyldig v
     const cfg = workerRegistryConfigFromEnv({ [WORKER_REGISTRY_FLAG]: "on", [WORKER_REGISTRY_ENV.intervalMs]: "1000", [WORKER_REGISTRY_ENV.diskPaths]: "root=/,backup=/backups", [WORKER_REGISTRY_ENV.build]: "abc1234" });
     expect(cfg).toEqual({ intervalMs: 1_000, diskTargets: [{ label: "root", path: "/" }, { label: "backup", path: "/backups" }], build: "abc1234" });
     expect(workerRegistryConfigFromEnv({ [WORKER_REGISTRY_FLAG]: "on", [WORKER_REGISTRY_ENV.intervalMs]: "120000" })?.intervalMs).toBe(120_000);
+    // en full git-sha (40 tegn) og versjonsformen er gyldige bygg-id-er
+    for (const build of ["a".repeat(40), "1.2.3+build-5"]) expect(workerRegistryConfigFromEnv({ [WORKER_REGISTRY_FLAG]: "on", [WORKER_REGISTRY_ENV.build]: build })?.build, build).toBe(build);
   });
 
   it("PÅ med ugyldig intervall, disk-sti eller bygg-id kaster med KUN problemkodene (aldri verdiene)", () => {
@@ -122,7 +124,11 @@ describe("konfigurasjon: AV som standard, strengt PÅ, fail closed ved ugyldig v
       [{ [WORKER_REGISTRY_ENV.diskPaths]: "/uten-etikett" }, "disk_label"],
       [{ [WORKER_REGISTRY_ENV.diskPaths]: "Root=/" }, "disk_label"],
       [{ [WORKER_REGISTRY_ENV.diskPaths]: "a=/,a=/b" }, "disk_label"],
-      [{ [WORKER_REGISTRY_ENV.build]: "has space SECRETVALUE" }, "build_id"]
+      [{ [WORKER_REGISTRY_ENV.build]: "has space SECRETVALUE" }, "build_id"],
+      // D6: samme format som `worker_registry_build_ck` (små bokstaver og tall pluss . + -, 1-40 tegn): store bokstaver, understrek og for lange verdier stopper oppstarten i stedet for å felle hvert hjerteslag
+      [{ [WORKER_REGISTRY_ENV.build]: "Abc1234" }, "build_id"],
+      [{ [WORKER_REGISTRY_ENV.build]: "abc_1234" }, "build_id"],
+      [{ [WORKER_REGISTRY_ENV.build]: "a".repeat(41) }, "build_id"]
     ];
     for (const [env, code] of attempts) {
       let caught: unknown;
@@ -206,6 +212,15 @@ describe("diskmåling: lukket form, aldri sti eller feilmelding", () => {
       { label: "slow", free_bytes: null, total_bytes: null, measured_at: at.toISOString(), error: "probe_timeout" }
     ]);
     expect(JSON.stringify(out)).not.toMatch(/ENOENT|\/bad|\/weird|\/slow/);
+  });
+
+  it("D6: en størrelse over 2^53-1 er en mislykket måling (samme grense som `worker_registry_detail_ck`: ellers feller en urealistisk verdi hele hjerteslaget i databasen), og 2^53-1 selv er gyldig", async () => {
+    const targets = [{ label: "huge", path: "/huge" }, { label: "edge", path: "/edge" }];
+    const probe: DiskProbe = async (path) => (path === "/huge" ? { free_bytes: 0, total_bytes: Number.MAX_SAFE_INTEGER + 2 } : { free_bytes: 0, total_bytes: Number.MAX_SAFE_INTEGER });
+    expect(await probeDisks(targets, probe, at, 5)).toEqual([
+      { label: "huge", free_bytes: null, total_bytes: null, measured_at: at.toISOString(), error: "probe_failed" },
+      { label: "edge", free_bytes: 0, total_bytes: Number.MAX_SAFE_INTEGER, measured_at: at.toISOString() }
+    ]);
   });
 });
 

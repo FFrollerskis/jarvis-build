@@ -14,8 +14,9 @@
 --
 -- WP-SHADOW1: triggerfunksjonen bærer fast `search_path` i sin egen definisjon (pg_temp sist) og er SECURITY INVOKER.
 -- Forover-only; rollback = `DROP TRIGGER <tabell>_prov_immutable ON <tabell>` + `DROP FUNCTION governance_provenance_columns_immutable()` (ingen data berøres).
+-- IDEMPOTENT (fiksrunde 1, A-I4): `CREATE OR REPLACE FUNCTION` og `DROP TRIGGER IF EXISTS` rett før hver `CREATE TRIGGER`, så en gjentatt kjøring (feilsøking, gjenopprettet skjema) hverken feiler eller etterlater to triggere.
 
-CREATE FUNCTION governance_provenance_columns_immutable() RETURNS trigger
+CREATE OR REPLACE FUNCTION governance_provenance_columns_immutable() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp
 AS $$
@@ -38,6 +39,7 @@ DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['decision_log', 'scenarios', 'risks', 'goals', 'goal_key_results'] LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS %I ON %I', t || '_prov_immutable', t);
     EXECUTE format(
       'CREATE TRIGGER %I BEFORE UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION governance_provenance_columns_immutable(%L, %L, %L, %L, %L)',
       t || '_prov_immutable', t, 'prov_channel', 'prov_session_id', 'prov_task_id', 'prov_origin', 'prov_recorded_at');

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { statfs } from "node:fs/promises";
 import { envInt } from "@jarvis/contracts";
 import {
-  WORKER_DEFAULT_INTERVAL_MS, WORKER_EXPECTED_ROLES, WORKER_INTERVAL_BOUNDS, WORKER_PRUNE_EVERY_BEATS, WORKER_REGISTRY_CONTRACT_VERSION, WorkerCounters, registerSignalDrain, setSecretScanObserver,
+  WORKER_BUILD_PATTERN, WORKER_DEFAULT_INTERVAL_MS, WORKER_DISK_LABEL_PATTERN, WORKER_EXPECTED_ROLES, WORKER_INTERVAL_BOUNDS, WORKER_MAX_DISK_READINGS, WORKER_PRUNE_EVERY_BEATS, WORKER_REGISTRY_CONTRACT_VERSION, WorkerCounters, registerSignalDrain, setSecretScanObserver,
   type DiskReading, type SignalDrainProc, type WorkerRegistryPort, type WorkerSelfStatus
 } from "@jarvis/core";
 import { setCloudScreenObserver } from "./cloud-tool-screen.ts";
@@ -23,9 +23,11 @@ export { WORKER_EXPECTED_ROLES };
 /** Hvor ofte disken måles (uavhengig av hjerteslaget), og hvor lenge en måling får vare før den regnes som tidsavbrudd. */
 export const DISK_PROBE_EVERY_MS = 300_000;
 export const DISK_PROBE_TIMEOUT_MS = 2_000;
-const MAX_DISK_TARGETS = 8;
-const DISK_LABEL = /^[a-z][a-z0-9_-]{0,23}$/;
-const BUILD_ID = /^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,63}$/;
+/** Like mange stier som registeret tar imot målinger (`worker_registry_detail_ck` og `sanitizeDiskReadings`): flere ville felle hvert hjerteslag. */
+const MAX_DISK_TARGETS = WORKER_MAX_DISK_READINGS;
+const DISK_LABEL = WORKER_DISK_LABEL_PATTERN;
+/** Bygg-id for `JARVIS_BUILD_SHA`: nøyaktig formatet registeret (`worker_registry_build_ck` og `validateWorkerBeat`) tar imot, så oppstarten stopper i stedet for at hvert hjerteslag feiler (se `WORKER_BUILD_PATTERN`). */
+const BUILD_ID = WORKER_BUILD_PATTERN;
 
 export interface DiskProbeTarget {
   label: string;
@@ -154,7 +156,7 @@ export async function probeDisks(
       });
       const result = await Promise.race([started, timeout]);
       if (result === "timeout") return { label: target.label, free_bytes: null, total_bytes: null, measured_at: stamp, error: "probe_timeout" };
-      if (!Number.isFinite(result.free_bytes) || !Number.isFinite(result.total_bytes) || result.free_bytes < 0 || result.total_bytes < 0 || result.free_bytes > result.total_bytes) {
+      if (!Number.isFinite(result.free_bytes) || !Number.isFinite(result.total_bytes) || result.free_bytes < 0 || result.total_bytes < 0 || result.free_bytes > result.total_bytes || result.total_bytes > Number.MAX_SAFE_INTEGER) {
         return { label: target.label, free_bytes: null, total_bytes: null, measured_at: stamp, error: "probe_failed" };
       }
       return { label: target.label, free_bytes: Math.round(result.free_bytes), total_bytes: Math.round(result.total_bytes), measured_at: stamp };

@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  WORKER_BEAT_BUCKET_MS, WORKER_COUNTER_BUCKET_MS, WORKER_MEASUREMENT_WINDOW_MS, WorkerCounters, WorkerRegistryInputError,
+  WORKER_BEAT_BUCKET_MS, WORKER_BUILD_PATTERN, WORKER_CAPABILITY_PATTERN, WORKER_COUNTER_BUCKET_MS, WORKER_DISK_LABEL_PATTERN, WORKER_DISK_TIME_PATTERN, WORKER_MAX_CAPABILITIES, WORKER_MAX_DISK_READINGS, WORKER_MEASUREMENT_WINDOW_MS,
+  WorkerCounters, WorkerRegistryInputError,
   assertDeadlines, computeAvailability, deadlinesForInterval, deriveWorkerHealth, deriveWorkerOverview, sanitizeDiskReadings, setSecretScanObserver,
   scanForSecrets, scanStructuredForSecrets, sumWorkerCounter, summarizeWorkerRoles, validateWorkerBeat,
   type DiskReading, type WorkerBeat, type WorkerRegistryRaw, type WorkerRegistryRow
@@ -243,12 +245,29 @@ describe("inndata valideres før skriving (rene feil, aldri databasens CHECK-bru
     bad({ role: "Worker" }, "role");
     bad({ role: "1api" }, "role");
     bad({ build: "has space" }, "build");
+    bad({ build: "x".repeat(41) }, "build");
     bad({ build: "x".repeat(65) }, "build");
+    // B-7 (D6): bygg-id er et kort merke i små bokstaver og tall - en token-lignende verdi (store bokstaver, understrek) og e-post-/sti-former passerer ikke
+    bad({ build: tok.github() }, "build");
+    bad({ build: "Abc1234" }, "build");
+    bad({ build: "abc_1234" }, "build");
+    bad({ build: "a@b" }, "build");
+    bad({ build: "/home/x" }, "build");
+    bad({ build: "abc1234\n" }, "build");
+    bad({ build: "-abc" }, "build");
     bad({ contract_version: 0 }, "contract_version");
     bad({ contract_version: 1.5 }, "contract_version");
     bad({ capabilities: ["Ok"] }, "capabilities");
     bad({ capabilities: ["a", "a"] }, "capabilities");
-    bad({ capabilities: Array.from({ length: 33 }, (_, i) => `c${i}`) }, "capabilities");
+    bad({ capabilities: Array.from({ length: WORKER_MAX_CAPABILITIES + 1 }, (_, i) => `c${i}`) }, "capabilities");
+    // B-7 (D6): hver kapabilitet er en kort kode (1-40 tegn av a-z0-9_.-), aldri fritekst
+    bad({ capabilities: ["vision:snapshots"] }, "capabilities");
+    bad({ capabilities: ["has space"] }, "capabilities");
+    bad({ capabilities: ["a@b"] }, "capabilities");
+    bad({ capabilities: ["/home/x"] }, "capabilities");
+    bad({ capabilities: [""] }, "capabilities");
+    bad({ capabilities: ["a".repeat(41)] }, "capabilities");
+    bad({ capabilities: ["tasks.claim\n"] }, "capabilities");
     bad({ status: "dead" as unknown as WorkerBeat["status"] }, "status");
     bad({ interval_ms: 999 }, "interval_ms");
     bad({ interval_ms: 120_001 }, "interval_ms");
@@ -259,7 +278,34 @@ describe("inndata valideres før skriving (rene feil, aldri databasens CHECK-bru
   it("grensene for intervallet (1 s og 120 s) er gyldige, og kapabiliteter i riktig format beholdes (JX1b utvider)", () => {
     expect(validateWorkerBeat({ ...base, interval_ms: 1_000 }).interval_ms).toBe(1_000);
     expect(validateWorkerBeat({ ...base, interval_ms: 120_000 }).interval_ms).toBe(120_000);
-    expect(validateWorkerBeat({ ...base, capabilities: ["tasks.claim", "vision:snapshots"] }).capabilities).toEqual(["tasks.claim", "vision:snapshots"]);
+    expect(validateWorkerBeat({ ...base, capabilities: ["tasks.claim", "vision.snapshots"] }).capabilities).toEqual(["tasks.claim", "vision.snapshots"]);
+  });
+
+  it("eksakte grenser (D6): 20 kapabiliteter og 40 tegn per kapabilitet er gyldige; bygg-id på 40 tegn og versjonsformen er gyldige", () => {
+    const twenty = Array.from({ length: WORKER_MAX_CAPABILITIES }, (_, i) => `c${i}`);
+    expect(WORKER_MAX_CAPABILITIES).toBe(20);
+    expect(validateWorkerBeat({ ...base, capabilities: twenty }).capabilities).toEqual(twenty);
+    expect(validateWorkerBeat({ ...base, capabilities: ["a".repeat(40)] }).capabilities).toEqual(["a".repeat(40)]);
+    expect(validateWorkerBeat({ ...base, capabilities: ["a.b_c-d9"] }).capabilities).toEqual(["a.b_c-d9"]);
+    for (const build of ["x".repeat(40), "1.2.3+build-5", "abc1234", "unknown", "9"]) expect(validateWorkerBeat({ ...base, build }).build, build).toBe(build);
+  });
+
+  it("formatene i koden og CHECK-vaktene i migrasjon 300 er de SAMME (ingen glidning mellom oppstartsvalideringen, `validateWorkerBeat` og databasen)", () => {
+    const sql = readFileSync(new URL("../src/db/migrations/300_worker_registry.sql", import.meta.url), "utf8");
+    // jsonpath-strengene skriver `[.]` der TypeScript skriver `\.`: samme mønster, to skrivemåter
+    const inSql = (re: RegExp): string => re.source.replaceAll("\\.", "[.]");
+    expect(sql).toContain(`CONSTRAINT worker_registry_build_ck CHECK (build ~ '${WORKER_BUILD_PATTERN.source}')`);
+    expect(sql).toContain(`"${WORKER_CAPABILITY_PATTERN.source}"`);
+    expect(sql).toContain(`jsonb_array_length(capabilities) <= ${WORKER_MAX_CAPABILITIES}`);
+    // disk-feltene i `detail`: etikett, ISO-tid, feilkoder, antall målinger og størrelsesgrensen er de samme som `sanitizeDiskReadings` godtar
+    expect(sql).toContain(`"${inSql(WORKER_DISK_LABEL_PATTERN)}"`);
+    expect(sql).toContain(`"${inSql(WORKER_DISK_TIME_PATTERN)}"`);
+    expect(sql).toContain('(@ != "probe_failed" && @ != "probe_timeout")');
+    expect(sql).toContain(`jsonb_array_length(detail -> 'disk') <= ${WORKER_MAX_DISK_READINGS}`);
+    expect(sql).toContain("octet_length(detail::text) <= 1280");
+    expect(sql).toContain(`@ > ${Number.MAX_SAFE_INTEGER}`);
+    // nøklene i en måling er de samme som `DiskReading` har (ingen sti, ingen fritekst)
+    expect(sql).toContain('@.key != "label" && @.key != "free_bytes" && @.key != "total_bytes" && @.key != "measured_at" && @.key != "error"');
   });
 
   it("diskmålinger: lukket form (etikett, tall, ISO-tid eller en lukket feilkode); aldri sti, aldri fri tekst", () => {
@@ -272,6 +318,11 @@ describe("inndata valideres før skriving (rene feil, aldri databasens CHECK-bru
     expect(() => sanitizeDiskReadings([{ ...ok, free_bytes: -1 }])).toThrow(/disk.bytes/);
     expect(() => sanitizeDiskReadings([{ ...ok, total_bytes: Number.POSITIVE_INFINITY }])).toThrow(/disk.bytes/);
     expect(() => sanitizeDiskReadings([{ ...ok, measured_at: "nei" }])).toThrow(/disk.measured_at/);
+    // D6: størrelsene er høyst 2^53-1 og tidspunktet har et firesifret år (samme grenser som `worker_registry_detail_ck`, så en ekstrem verdi gir en ren inndatafeil og ikke et CHECK-brudd som feller hele slaget)
+    expect(sanitizeDiskReadings([{ ...ok, free_bytes: 0, total_bytes: Number.MAX_SAFE_INTEGER }])).toEqual([{ ...ok, free_bytes: 0, total_bytes: Number.MAX_SAFE_INTEGER }]);
+    expect(() => sanitizeDiskReadings([{ ...ok, free_bytes: 0, total_bytes: Number.MAX_SAFE_INTEGER + 2 }])).toThrow(/disk.bytes/);
+    expect(() => sanitizeDiskReadings([{ ...ok, measured_at: "+275760-09-13T00:00:00.000Z" }])).toThrow(/disk.measured_at/);
+    expect(sanitizeDiskReadings([{ ...ok, measured_at: "9999-12-31T23:59:59.999Z" }])[0]?.measured_at).toBe("9999-12-31T23:59:59.999Z");
     expect(() => sanitizeDiskReadings([{ label: "root", free_bytes: null, total_bytes: null, measured_at: iso(T0), error: "boom: /secret/path" as unknown as "probe_failed" }])).toThrow(/disk.error/);
     expect(() => sanitizeDiskReadings(Array.from({ length: 9 }, (_, i) => ({ ...ok, label: `d${i}` })))).toThrow(/disk/);
     expect(sanitizeDiskReadings(undefined)).toEqual([]);

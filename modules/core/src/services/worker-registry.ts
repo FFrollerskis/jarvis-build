@@ -42,12 +42,25 @@ export type WorkerHealth = "ok" | "degraded" | "stale" | "gone" | "stopped";
 
 const WORKER_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
 const ROLE = /^[a-z][a-z0-9_-]{0,31}$/;
-const BUILD = /^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,63}$/;
-const CAPABILITY = /^[a-z][a-z0-9_.:-]{0,63}$/;
-const DISK_LABEL = /^[a-z][a-z0-9_-]{0,23}$/;
+/**
+ * Formatene registeret tar imot. De SAMME formatene håndheves av CHECK-vaktene i migrasjon 300 (`worker_registry_build_ck`, `worker_registry_capabilities_ck`) - en test sammenligner kilden, så koden og databasen ikke glir fra hverandre.
+ * `build` er et kort bygg-/commit-merke i små bokstaver og tall (høyst 40 tegn): det gir ikke plass til en token-lignende verdi (store bokstaver, understrek) og lagres og vises i kontrollsentrene. Det er IKKE et hemmelighetsfilter:
+ * en verdi i riktig format er en operatørvalgt konfigurasjon (`JARVIS_BUILD_SHA`).
+ */
+export const WORKER_BUILD_PATTERN = /^[a-z0-9][a-z0-9.+-]{0,39}$/;
+export const WORKER_CAPABILITY_PATTERN = /^[a-z0-9_.-]{1,40}$/;
+export const WORKER_MAX_CAPABILITIES = 20;
+const BUILD = WORKER_BUILD_PATTERN;
+const CAPABILITY = WORKER_CAPABILITY_PATTERN;
+/** Formatene i `detail.disk` (de SAMME står i `worker_registry_detail_ck`, migrasjon 300; en test sammenligner kilden): etikett, ISO-tid med millisekunder og året i fire sifre, og høyst 8 målinger. */
+export const WORKER_DISK_LABEL_PATTERN = /^[a-z][a-z0-9_-]{0,23}$/;
+export const WORKER_DISK_TIME_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/;
+export const WORKER_MAX_DISK_READINGS = 8;
+const DISK_LABEL = WORKER_DISK_LABEL_PATTERN;
+const ISO_MILLIS = WORKER_DISK_TIME_PATTERN;
 const STATUSES: ReadonlySet<string> = new Set(["starting", "running", "stopping"]);
 const DISK_ERRORS: ReadonlySet<string> = new Set(["probe_failed", "probe_timeout"]);
-const MAX_DISK_READINGS = 8;
+const MAX_DISK_READINGS = WORKER_MAX_DISK_READINGS;
 const MAX_ROWS_READ = 60;
 const MAX_BUCKET_ROWS_READ = 3_000;
 
@@ -101,7 +114,8 @@ export class WorkerRegistryInputError extends Error {
   }
 }
 
-const isFiniteNonNegative = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
+/** Størrelser er ikke-negative og høyst 2^53-1 (samme øvre grense som `worker_registry_detail_ck`: en usannsynlig stor verdi gir en ren inndatafeil her i stedet for et CHECK-brudd som feller hele hjerteslaget). */
+const isFiniteNonNegative = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER;
 
 /** Validerer og normaliserer diskmålingene (lukket form; avkortet til MAX_DISK_READINGS). Ugyldig = `WorkerRegistryInputError`. */
 export function sanitizeDiskReadings(readings: readonly DiskReading[] | undefined): DiskReading[] {
@@ -111,7 +125,8 @@ export function sanitizeDiskReadings(readings: readonly DiskReading[] | undefine
   return readings.map((r) => {
     if (typeof r?.label !== "string" || !DISK_LABEL.test(r.label) || seen.has(r.label)) throw new WorkerRegistryInputError("disk.label");
     seen.add(r.label);
-    if (typeof r.measured_at !== "string" || Number.isNaN(Date.parse(r.measured_at))) throw new WorkerRegistryInputError("disk.measured_at");
+    // Normalisert ISO-tid med fire sifre i året (samme form som `worker_registry_detail_ck` krever; `toISOString` gir `+275760-...` utenfor 0000-9999).
+    if (typeof r.measured_at !== "string" || Number.isNaN(Date.parse(r.measured_at)) || !ISO_MILLIS.test(new Date(r.measured_at).toISOString())) throw new WorkerRegistryInputError("disk.measured_at");
     if (r.error !== undefined) {
       if (!DISK_ERRORS.has(r.error)) throw new WorkerRegistryInputError("disk.error");
       return { label: r.label, free_bytes: null, total_bytes: null, measured_at: new Date(r.measured_at).toISOString(), error: r.error };
@@ -129,7 +144,7 @@ export function validateWorkerBeat(beat: WorkerBeat): Required<Omit<WorkerBeat, 
   const contractVersion = beat.contract_version ?? WORKER_REGISTRY_CONTRACT_VERSION;
   if (!Number.isInteger(contractVersion) || contractVersion < 1) throw new WorkerRegistryInputError("contract_version");
   const capabilities = [...(beat.capabilities ?? [])];
-  if (capabilities.length > 32 || capabilities.some((c) => typeof c !== "string" || !CAPABILITY.test(c)) || new Set(capabilities).size !== capabilities.length) throw new WorkerRegistryInputError("capabilities");
+  if (capabilities.length > WORKER_MAX_CAPABILITIES || capabilities.some((c) => typeof c !== "string" || !CAPABILITY.test(c)) || new Set(capabilities).size !== capabilities.length) throw new WorkerRegistryInputError("capabilities");
   if (!STATUSES.has(beat.status)) throw new WorkerRegistryInputError("status");
   if (!Number.isInteger(beat.interval_ms) || beat.interval_ms < WORKER_INTERVAL_BOUNDS.min || beat.interval_ms > WORKER_INTERVAL_BOUNDS.max) throw new WorkerRegistryInputError("interval_ms");
   if (!(beat.started_at instanceof Date) || Number.isNaN(beat.started_at.getTime())) throw new WorkerRegistryInputError("started_at");

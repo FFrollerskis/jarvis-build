@@ -1,6 +1,7 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -113,5 +114,26 @@ describe("proveniens-kolonnene kan ikke endres etter opprettelse (alle fem tabel
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ prosecdef: false });
     expect((rows[0] as { proconfig: string[] }).proconfig).toContain("search_path=pg_catalog, public, pg_temp");
+  });
+
+  it("migrasjon 301 er idempotent (A-I4): en ny kjøring feiler ikke, etterlater nøyaktig ÉN trigger per tabell og samme vakt (funksjonen er fortsatt uten SECURITY DEFINER og med fast search_path)", async () => {
+    const sql = await readFile(fileURLToPath(new URL("../../core/src/db/migrations/301_governance_provenance_immutable.sql", import.meta.url)), "utf8");
+    const triggers = async (): Promise<Array<{ rel: string; n: number }>> => (await adminPool.query(
+      `SELECT c.relname AS rel, count(*)::int AS n FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE t.tgname LIKE '%\\_prov\\_immutable' AND NOT t.tgisinternal GROUP BY c.relname ORDER BY c.relname`
+    )).rows as Array<{ rel: string; n: number }>;
+    const expected = ["decision_log", "goal_key_results", "goals", "risks", "scenarios"].map((rel) => ({ rel, n: 1 }));
+    expect(await triggers()).toEqual(expected);
+    await adminPool.query(sql); // andre gang
+    await adminPool.query(sql); // og tredje
+    expect(await triggers()).toEqual(expected);
+    const fn = await adminPool.query("SELECT prosecdef, proconfig FROM pg_proc WHERE proname = 'governance_provenance_columns_immutable'");
+    expect(fn.rows).toHaveLength(1);
+    expect(fn.rows[0]).toMatchObject({ prosecdef: false });
+    expect((fn.rows[0] as { proconfig: string[] }).proconfig).toContain("search_path=pg_catalog, public, pg_temp");
+    // vakten virker fortsatt etter ny kjøring
+    const id = (await service.createRisk(TENANT, "business", { title: "T", description: "D", severity: "low", probability: "low" }, "person-creator", PROV)).risk_id;
+    const res = await asApp("UPDATE risks SET prov_origin = 'model' WHERE tenant_id = $1 AND risk_id = $2", [TENANT, id]);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.code).toBe("23514");
   });
 });
