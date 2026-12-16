@@ -3,6 +3,7 @@ import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import type { MemoryWriter } from "@jarvis/memory";
 import { authorizeDockerTarget, type DockerMutationAction } from "./docker-target-policy.ts";
 import { authorizeGceTarget, type GceMutationAction } from "./gce-target-policy.ts";
+import { classCExtensionTools, classCExtensionsEnabled } from "./class-c-extension-tools.ts";
 import type { ToolDefinition, ToolTransport } from "./gateway.ts";
 import { withheldFromCloudTransport } from "./finance-withheld.ts";
 import { applyIdempotencyDecisions } from "./idempotency-requirements.ts";
@@ -107,6 +108,11 @@ export function firstWaveTools(
      * separat registreringsløkke. Ren tilføyelse på slutten av listen.
      */
     additionalTools?: readonly ToolDefinition[];
+    /**
+     * WP-AUTH2b: registrer de nye klasse C-verktøyene (`class-c-extension-tools.ts`: lesehandlinger for readback og `drive.untrash`). Utelatt = følger `JARVIS_CLASS_C_PIPELINE`
+     * (på for `observe`/`enforce`, AV ellers: registeret er da identisk med main). Kun tester og universbyggere setter den eksplisitt.
+     */
+    classCExtensions?: boolean;
   } = {}
 ): ToolDefinition[] {
   const transport = (key: string) => transports[key] ?? new UnconfiguredHttpTransport(key);
@@ -4383,6 +4389,8 @@ export function firstWaveTools(
       timeout_ms: 10_000, rate_limit_per_minute: 10, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
       output_trust: "internal", transport: transport("business")
     },
+    // WP-AUTH2b: DORMANT-sett (kun med klasse C-pipelinen på); på SLUTTEN, før additionalTools, så posisjonelle tester og flagg-AV-baselinene er uberørt.
+    ...((config.classCExtensions ?? classCExtensionsEnabled()) ? classCExtensionTools(transport) : []),
     ...(config.additionalTools ?? [])
   ]);
 }

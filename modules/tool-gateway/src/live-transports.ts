@@ -737,6 +737,9 @@ export class GoogleDriveTransport implements ToolTransport {
         return this.move(parameters, auth);
       case "trash":
         return this.setTrashed(parameters, auth, true);
+      case "untrash":
+        // WP-AUTH2b (D-41): motsatt verdi av `trash` mot SAMME endepunkt (`files.update` med `trashed: false`); handlingen er kun registrert med klasse C-pipelinen på (`class-c-extension-tools.ts`).
+        return this.setTrashed(parameters, auth, false);
       case "delete_permanent":
         return this.deletePermanent(parameters, auth);
       case "create_permission":
@@ -1847,6 +1850,23 @@ export class GithubTransport implements ToolTransport {
               started_at: j.started_at ?? "", completed_at: j.completed_at ?? "",
               steps: (j.steps ?? []).map((s) => ({ name: s.name, status: s.status, conclusion: s.conclusion ?? "", number: s.number })) as unknown as JsonValue
             })) as unknown as JsonValue
+          }
+        };
+      }
+
+      case "get_issue_comment": {
+        // WP-AUTH2b (readback for `comment_on_issue`): `GET /repos/{eier}/{repo}/issues/comments/{id}` gir id, `issue_url` (slutter på `/issues/{nummer}`), `html_url` og `body`. Teksten returneres ALDRI (innhold leses aldri tilbake til bevis);
+        // kun avtrykk `{sha256_12, length}`. Kun registrert med klasse C-pipelinen på (`class-c-extension-tools.ts`).
+        const commentId = ghRequireString(parameters, "comment_id");
+        const response = await githubFetch(`${base}/issues/comments/${encodeURIComponent(commentId)}`, { headers });
+        const c = (await response.json()) as { id: number; issue_url?: string | null; html_url?: string | null; body?: string | null };
+        const issueMatch = typeof c.issue_url === "string" ? /\/issues\/(\d+)$/.exec(c.issue_url) : null;
+        const text = typeof c.body === "string" ? c.body : "";
+        return {
+          external_id: String(c.id),
+          data: {
+            id: String(c.id), issue_number: issueMatch?.[1] ?? null, html_url: c.html_url ?? null,
+            body_fingerprint: { sha256_12: createHash("sha256").update(text, "utf8").digest("hex").slice(0, 12), length: text.length }
           }
         };
       }

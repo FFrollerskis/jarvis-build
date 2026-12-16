@@ -8,7 +8,7 @@
  *     Har filen ingen `headRevisionId` (Google-egne dokumenttyper), KAN innholdsendringen ikke observeres: verdiktet er da `unverified`, aldri `verified`. Rollback: gjenopprett forrige revisjon fra Drive-historikken (manuelt).
  *   - `drive.rename`: etterpå er navnet det ønskede, mens papirkurv og foreldre er uendret. Rollback: MANUELL (se under: forrige navn lagres ikke i klartekst).
  *   - `drive.move`: målmappen finnes og er en mappe; etterpå er `parents` nøyaktig målmappen (transporten fjerner alle gamle foreldre), navn og papirkurv uendret. Rollback: flytt tilbake (kun når det var én forelder).
- *   - `drive.trash`: etterpå er `trashed` sann, navn og foreldre uendret. Rollback: gjenopprett fra papirkurven (ingen registrert Jarvis-handling for det: DEFERRED/PARTIAL, `drive.untrash` mangler; manuell prosedyre).
+ *   - `drive.trash`: etterpå er `trashed` sann, navn og foreldre uendret. Rollback (WP-AUTH2b): `drive.untrash` (ferdig kall; handlingen er registrert når klasse C-pipelinen er på, `class-c-extension-tools.ts`). `drive.untrash` har egen adapter (nederst).
  * `modifiedTime` og `headRevisionId` ligger i `context` (bevis) og sammenlignes ikke, bortsett fra revisjonen i `update_content`. Innhold (selve bytene) leses aldri tilbake: det står i `unobservable`.
  *
  * ALIAS (B-M1): Drive godtar aliaset `root` der en mappe-id godtas, men `files.get` svarer med den KANONISKE rot-id-en. Forventningene bruker derfor den kanoniske id-en fra preflight-lesingen av målmappen
@@ -86,6 +86,8 @@ function existingTargetAdapter(
     expect(p: Record<string, JsonValue>, before: ClassCSnapshot, mutation: { external_id: string | null; data: JsonValue | null }): ClassCExpectation[];
     rollback: ClassCAdapter["rollback"];
     unobservable?: readonly string[];
+    /** WP-AUTH2b: sann for handlinger der målet SKAL ligge i papirkurven fra før (`untrash`): da er advarselen `target_trashed` misvisende og utelates. */
+    expectTrashed?: boolean;
   }
 ): ClassCAdapter {
   const snapshot = (reads: ClassCReads): ClassCSnapshot => {
@@ -103,7 +105,7 @@ function existingTargetAdapter(
         const meta = metaOf(reads, "file");
         if (meta === null) return { block: "metadata_unreadable" };
         if (staleRevision(p, meta)) return { block: "stale_revision" };
-        const warnings = meta.trashed ? ["target_trashed"] : [];
+        const warnings = meta.trashed && parts.expectTrashed !== true ? ["target_trashed"] : [];
         const extra = parts.judge?.(p, reads, meta) ?? { block: null };
         return { block: extra.block, warnings: [...warnings, ...(extra.warnings ?? [])] };
       },
@@ -167,9 +169,9 @@ export const driveTrashAdapter: ClassCAdapter = existingTargetAdapter("drive.tra
   judge: (_p, _reads, target) => ({ block: null, warnings: target.trashed ? ["already_trashed"] : [] }),
   state: (m) => ({ trashed: m.trashed, name: fingerprintOf(m.name), parents: m.parents }),
   expect: () => [{ path: "trashed", op: "equals", value: true }, { path: "name", op: "unchanged" }, { path: "parents", op: "unchanged" }],
-  rollback(_p, _m, before) {
+  rollback(p, _m, before) {
     if (before.state["trashed"] === true) return { kind: "none", steps: [], note: "Filen lå allerede i papirkurven; ingenting ble endret." };
-    return { kind: "manual", steps: [], note: "Gjenopprett filen fra papirkurven i Drive (trashed=false); Jarvis har ingen handling for det ennå (drive.untrash er DEFERRED, se runbook)." };
+    return { kind: "compensating_action", steps: [{ tool_id: "drive", action: "untrash", parameters: { file_id: p["file_id"] ?? null } }], note: "Gjenopprett filen fra papirkurven med drive.untrash (trashed=false)." };
   }
 });
 
@@ -257,7 +259,7 @@ export const driveCreateFileAdapter: ClassCAdapter = {
 /**
  * WP-AUTH2b: `drive.create_folder` er samme form som `drive.create_file` (forelder leses kun når den er oppgitt og skal være en mappe; etterpå finnes mappen med riktig navn, ikke i papirkurven og kun i den mappen), men resultatet MÅ være en
  * mappe (`mimeType` = Drives mappetype) og det finnes ikke noe innhold å erklære som uobserverbart. Valideringen og før-delen er `create_file`s egne (samme objekt: ingen kopi som kan drifte); `create_file` er uendret.
- * Rollback: legg den opprettede mappen i papirkurven (innholdet følger med; `drive.untrash` mangler, se runbook).
+ * Rollback: legg den opprettede mappen i papirkurven (innholdet følger med; kan gjenopprettes med `drive.untrash`).
  */
 export const driveCreateFolderAdapter: ClassCAdapter = {
   key: "drive.create_folder",
@@ -286,4 +288,21 @@ export const driveCreateFolderAdapter: ClassCAdapter = {
   }
 };
 
-export const driveClassCAdapters = (): ClassCAdapter[] => [driveCreateFileAdapter, driveCreateFolderAdapter, driveUpdateContentAdapter, driveRenameAdapter, driveMoveAdapter, driveTrashAdapter];
+/**
+ * WP-AUTH2b (D-41): `drive.untrash` (ny handling, registrert når klasse C-pipelinen er på) gjenoppretter en fil/mappe fra papirkurven (`trashed: false`). Samme lesehandling og samme målbevis som `trash`, men målet SKAL ligge i
+ * papirkurven fra før (ligger det ikke der, er kallet en idempotent no-op: advarsel `not_trashed`, rollback `none`). Etterpå: `trashed` er usann, navn og foreldre uendret. Rollback: `drive.trash` (ferdig kall).
+ * IKKE VERIFISERT mot ekte Drive: at foreldrene er uendret etter gjenoppretting når en forelder selv ligger i papirkurven (Drive kan da la filen stå uten gyldig forelder); en slik avvikende virkning gir `unexpected_change` (aldri skjult).
+ */
+export const driveUntrashAdapter: ClassCAdapter = existingTargetAdapter("drive.untrash", {
+  expectTrashed: true,
+  validate: (p) => (!safeId(p["file_id"]) ? "file_id_invalid" : null),
+  judge: (_p, _reads, target) => ({ block: null, warnings: target.trashed ? [] : ["not_trashed"] }),
+  state: (m) => ({ trashed: m.trashed, name: fingerprintOf(m.name), parents: m.parents }),
+  expect: () => [{ path: "trashed", op: "equals", value: false }, { path: "name", op: "unchanged" }, { path: "parents", op: "unchanged" }],
+  rollback(p, _m, before) {
+    if (before.state["trashed"] === false) return { kind: "none", steps: [], note: "Filen lå ikke i papirkurven; ingenting ble endret." };
+    return { kind: "compensating_action", steps: [{ tool_id: "drive", action: "trash", parameters: { file_id: p["file_id"] ?? null } }], note: "Legg filen tilbake i papirkurven med drive.trash." };
+  }
+});
+
+export const driveClassCAdapters = (): ClassCAdapter[] => [driveCreateFileAdapter, driveCreateFolderAdapter, driveUpdateContentAdapter, driveRenameAdapter, driveMoveAdapter, driveTrashAdapter, driveUntrashAdapter];

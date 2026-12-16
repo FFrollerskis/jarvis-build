@@ -11,6 +11,10 @@
  *   - rollback: lukk PR-en med `github.update_pr` (kun når den ble opprettet nå; et idempotent treff endret ingenting).
  * Tittelen lagres IKKE som fritekst i append-only bevis (B-L5): `{sha256_12, length}` i `state`; sammenligningen er mellom avtrykkene (samme tekst gir samme avtrykk).
  * `body` leses ikke tilbake av noen eksisterende lese-handling og står derfor i `unobservable`.
+ *
+ * WP-AUTH2b: `github.comment_on_issue` (nederst) bruker i tillegg den nye lesehandlingen `github.get_issue_comment` (`class-c-extension-tools.ts`).
+ * PARTIELT (kjent): `create_pr`s lesing av åpne PR-er (`list_pull_requests`, `per_page=50`, uten head/base-filter) ser kun første side; en eksisterende PR utover side 1 gir derfor ikke advarselen `open_pr_exists`/`existing_open_pr`.
+ * Det er kun opplysninger (advarsel/kontekst): verken blokk, forventning eller verdikt avhenger av det (etterkontrollen leser PR-en på det RETURNERTE nummeret). Å legge til et serverside head/base-filter er en endring i transporten (egen vurdering, se runbooken).
  */
 import type { JsonValue } from "@jarvis/contracts";
 import { textFingerprint, type ClassCAdapter, type ClassCExpectation, type ClassCReads, type ClassCSnapshot } from "./class-c-pipeline.ts";
@@ -193,6 +197,75 @@ export const githubCreatePrAdapter: ClassCAdapter = {
       kind: "compensating_action",
       steps: [{ tool_id: "github", action: "update_pr", parameters: { repo: repoOf(p) ?? null, pr_number: mutation.external_id, state: "closed" } }],
       note: "Lukk den opprettede PR-en (en lukket PR kan gjenåpnes)."
+    };
+  }
+};
+
+/** Kommentar-ID-en leverandøren returnerer: en positiv heltallsstreng (GitHub-id-er er tall). Alt annet kan ikke brukes som readback-mål. */
+const COMMENT_ID_PATTERN = /^[0-9]{1,20}$/;
+/** Issue-/PR-nummer slik transporten sender det inn i URL-en (`/issues/{nummer}/comments`): kun siffer, ellers ville stien blitt en annen. */
+const ISSUE_NUMBER_PATTERN = /^[0-9]{1,10}$/;
+
+/**
+ * WP-AUTH2b (D-41): `github.comment_on_issue` (klasse C, IKKE idempotent hos leverandøren: hvert kall gir en ny kommentar; replay-vernet er pipelinens egen ledger-reservasjon, ikke GitHub).
+ *   - mål-/kapabilitetsbevis: gyldig `eier/repo` (ingen standard-repo: `comment_on_issue` krever eksplisitt repo, som transporten), issue-/PR-nummer kun siffer, ikke-tom tekst. Ingen preflight-lesing finnes (ingen lesehandling for ett issue): et ukjent issue gir en 404 fra selve POST-en.
+ *   - etterkontroll: den NYE lesehandlingen `github.get_issue_comment` (klasse A, `class-c-extension-tools.ts`) på kommentar-ID-en transporten returnerte: kommentaren finnes, har den returnerte id-en og tilhører det ønskede issue-/PR-nummeret.
+ *   - TEKSTEN: aldri tilbake-lest i klartekst (innhold lagres ikke i bevis). Lesehandlingen gir kun avtrykk `{sha256_12, length}`; om det stemmer med den oppgitte teksten står i `context.body_matches_request` (BEVIS, ikke en forventning):
+ *     om GitHub normaliserer linjeskift eller blanke er IKKE verifisert, og en falsk uoverensstemmelse ville blokkert en vellykket kommentar i `enforce`. Derfor `unobservable: ["body"]` (`coverage.complete: false`; verdiktet `verified` betyr «kommentaren finnes på riktig issue», aldri «teksten er riktig»).
+ *   - rollback: MANUELL (kommentaren fjernes i GitHub; en slett-handling er ikke registrert: DEFERRED, sletting er destruktiv og ville vært klasse D). Planen oppgir id og lenke.
+ * IKKE VERIFISERT mot ekte GitHub (kun mot fake-leverandør etter dokumentert form): at `GET /repos/{eier}/{repo}/issues/comments/{id}` er lesbar med samme fine-grained-tillatelse som POST-en (forventet «Issues» eller «Pull requests»: les).
+ */
+export const githubCommentOnIssueAdapter: ClassCAdapter = {
+  key: "github.comment_on_issue",
+  unobservable: ["body"],
+
+  validate(p) {
+    if (repoOf(p) === null) return "repo_invalid";
+    if (typeof p["issue_number"] !== "string" || !ISSUE_NUMBER_PATTERN.test(p["issue_number"])) return "issue_number_invalid";
+    if (typeof p["body"] !== "string" || p["body"].trim() === "") return "body_missing";
+    return null;
+  },
+
+  before: {
+    reads: () => [],
+    judge: () => ({ block: null }),
+    snapshot: () => ({ state: { comment: null }, context: {} })
+  },
+
+  after: {
+    reads(p, mutation) {
+      if (mutation.external_id === null || !COMMENT_ID_PATTERN.test(mutation.external_id)) return null;
+      return [{ id: "comment", action: "get_issue_comment", parameters: { repo: repoOf(p) ?? null, comment_id: mutation.external_id } }];
+    },
+    snapshot(p, _mutation, reads): ClassCSnapshot {
+      const comment = asObject(dataOf(reads, "comment"));
+      if (comment === null || typeof comment["id"] !== "string") throw new Error("class_c_github_comment_unreadable");
+      const wanted = typeof p["body"] === "string" ? (textFingerprint(p["body"]) as unknown as Obj) : null;
+      return {
+        state: { comment: { exists: true, id: comment["id"], issue_number: typeof comment["issue_number"] === "string" ? comment["issue_number"] : null } },
+        context: {
+          html_url: typeof comment["html_url"] === "string" ? comment["html_url"] : null,
+          body_fingerprint: asObject(comment["body_fingerprint"]),
+          body_matches_request: wanted !== null && JSON.stringify(asObject(comment["body_fingerprint"])) === JSON.stringify(wanted)
+        }
+      };
+    }
+  },
+
+  expect(p, mutation) {
+    return [
+      { path: "comment.exists", op: "equals", value: true },
+      { path: "comment.id", op: "equals", value: mutation.external_id },
+      { path: "comment.issue_number", op: "equals", value: String(p["issue_number"]) }
+    ];
+  },
+
+  rollback(p, mutation) {
+    const url = typeof asObject(mutation.data)?.["html_url"] === "string" ? String(asObject(mutation.data)?.["html_url"]) : null;
+    return {
+      kind: "manual",
+      steps: [],
+      note: `Fjern kommentar ${mutation.external_id ?? "(ukjent id)"} på issue/PR ${String(p["issue_number"])} i GitHub${url !== null ? ` (${url})` : ""}; Jarvis har ingen slett-handling for kommentarer (DEFERRED).`
     };
   }
 };
