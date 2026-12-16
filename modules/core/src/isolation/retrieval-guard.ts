@@ -155,8 +155,12 @@ export const RETRIEVAL_REPORT_DEFAULTS = {
   maxPending: 64,
   /** Tak på antall enkeltovertredelser som holdes for ett kall (resten er telt i `violations`-telleren, ikke i rapporten). */
   maxViolationsPerCall: 1_000,
-  /** Tak på samtidige rate-vinduer (organisasjon x inngang); utløpte vinduer ryddes først. */
+  /** HARDT tak på samtidige rate-vinduer (organisasjon x inngang). Er taket nådd, ryddes utløpte vinduer (høyst én gang per `evictIntervalMs`); finnes det fortsatt ingen plass, telles bruddet som overløp og hoppes over. */
   maxWindows: 1_024,
+  /** Tak på samtidige samlede kall (F4). Nye (sesjon, oppgave)-nøkler over taket samles i ÉN delt overløpsbøtte per (organisasjon, inngang) uten sesjon/oppgave; den absolutte grensen er 2 x taket, over den droppes nye brudd (telt som overløp). */
+  maxBuckets: 1_024,
+  /** Opprydding av utløpte rate-vinduer kjøres aldri oftere enn dette (ms) når taket på vinduer er nådd, og aldri i den varme banen ellers (hvert vindu har sin egen timer). */
+  evictIntervalMs: 1_000,
   /** Frist (ms) for nedstengingsdrainen (F3 b): lenger enn en normal revisjonsskriving, og kortere enn `docker stop` sin standardfrist (10 s) med god margin for de andre deltakerne. */
   shutdownDeadlineMs: 2_500
 } as const;
@@ -245,6 +249,10 @@ export interface RetrievalGuardOptions {
   maxPending?: number;
   /** Klokke (ms) for vinduene; tester setter den. Standard `Date.now`. */
   now?: () => number;
+  /** Tak på samtidige samlede kall (F4); se `RETRIEVAL_REPORT_DEFAULTS.maxBuckets`. */
+  maxBuckets?: number;
+  /** Hardt tak på samtidige rate-vinduer (F4); se `RETRIEVAL_REPORT_DEFAULTS.maxWindows`. */
+  maxWindows?: number;
   /**
    * F3 (a): skriv den FØRSTE konsolllinjen per (organisasjon, inngang) og vindu SYNKRONT i `admit`, så en prosess som avsluttes rett etter bruddet likevel har et spor. Standard `true` uten egen sink
    * (konsollsinken), ellers `false` (en egen sink eier sin egen utskrift). `forPool` setter `true`: konsollen skrives synkront, revisjonsraden forblir samlet og asynkron.
@@ -284,12 +292,16 @@ interface ReportWindow {
 
 const NUL = String.fromCharCode(0);
 
+/** Hvorfor en rapport ikke ble startet (F4): taket på utestående rapporter, på samtidige samlinger eller på samtidige rate-vinduer. Alltid en kode, aldri innhold. */
+type OverflowCode = "pending_cap_reached" | "bucket_cap_reached" | "window_cap_reached";
+
 /**
  * Tjenestenes inngang: `admit(rows, scope)` returnerer KUN de beviselig tilhørende radene og rapporterer resten. Rapporteringen er best-effort og strupet (F2):
  *  1. SAMLING PER KALL: brudd fra leddene i ett kall (samme organisasjon, inngang uten `#ledd`, sesjon og oppgave) holdes til kallet er stille (`coalesceMs`) eller `flushCalls()`/`drain()`, og sendes som ÉN rapport.
  *  2. RATE-GRENSE: per (organisasjon, inngang) per vindu føres de første `maxFullReportsPerWindow` rapportene fullt ut (det FØRSTE bruddet i et vindu alltid); resten telles og føres som ÉN oppsummering
  *     når vinduet utløper (eller ved `drain()`), uten enkeltrader.
- *  3. TAK: høyst `maxPending` utestående rapporter; overløp telles (`overflowed`) og logges som en kode. Ingenting av dette endrer svaret eller blokkerer en lesing.
+ *  3. TAK (hard grense på minne og opprydding, F4): høyst `maxPending` utestående rapporter, `maxBuckets` samlede kall (nye nøkler over taket samles i én delt overløpsbøtte per (organisasjon, inngang) uten sesjon/oppgave;
+ *     2 x taket er den absolutte grensen) og `maxWindows` rate-vinduer (et nytt vindu over taket hoppes over). Overløp telles (`overflowed`) og logges som en kode. Ingenting av dette endrer svaret eller blokkerer en lesing.
  *  4. INGEN RAPPORT GÅR TAPT VED AVSLUTNING (F3): (a) den FØRSTE konsolllinjen per (organisasjon, inngang) og vindu skrives synkront i `admit` (kun id-er og koder; revisjonsraden forblir samlet og asynkron),
  *     og (b) en vakt fra `forPool` melder seg (LAZY ved det første bruddet, ÉN gang per prosess) på den felles nedstengingsdrainen (`registerSignalDrain`), så ventende revisjonsrader og oppsummeringer skrives ved SIGTERM/SIGINT.
  *     `process.exit` uten signal gir ingen drain: da er den synkrone linjen sporet (revisjonsraden er best-effort).
@@ -305,12 +317,15 @@ export class RetrievalGuard {
   private readonly maxFull: number;
   private readonly windowMs: number;
   private readonly maxPending: number;
+  private readonly maxBuckets: number;
+  private readonly maxWindows: number;
   private readonly now: () => number;
   private readonly firstLine: boolean;
   private readonly shutdownProc: SignalDrainProc | undefined;
   private violationTotal = 0;
   private overflowTotal = 0;
-  private overflowLogged = false;
+  private overflowLogged: Record<OverflowCode, boolean> = { pending_cap_reached: false, bucket_cap_reached: false, window_cap_reached: false };
+  private lastEvictAt = Number.NEGATIVE_INFINITY;
   private shutdownTried = false;
   private leaveShutdown: (() => void) | undefined;
 
@@ -321,6 +336,8 @@ export class RetrievalGuard {
     this.maxFull = options.maxFullReportsPerWindow ?? RETRIEVAL_REPORT_DEFAULTS.maxFullReportsPerWindow;
     this.windowMs = options.windowMs ?? RETRIEVAL_REPORT_DEFAULTS.windowMs;
     this.maxPending = options.maxPending ?? RETRIEVAL_REPORT_DEFAULTS.maxPending;
+    this.maxBuckets = options.maxBuckets ?? RETRIEVAL_REPORT_DEFAULTS.maxBuckets;
+    this.maxWindows = options.maxWindows ?? RETRIEVAL_REPORT_DEFAULTS.maxWindows;
     this.now = options.now ?? Date.now;
     this.firstLine = options.syncConsoleLine ?? options.sink === undefined;
     this.shutdownProc = options.shutdownProc;
@@ -355,7 +372,7 @@ export class RetrievalGuard {
     return this.violationTotal;
   }
 
-  /** Antall rapporter som ikke ble startet fordi taket på utestående rapporter var nådd. */
+  /** Antall rapporter/kall som ikke ble startet fordi et tak var nådd (utestående rapporter, samlinger eller rate-vinduer). Radene er fjernet uansett; kun rapporteringen er hoppet over. */
   get overflowed(): number {
     return this.overflowTotal;
   }
@@ -395,20 +412,40 @@ export class RetrievalGuard {
       this.windows.delete(key);
     }
     while (this.pending.size > 0) await Promise.allSettled([...this.pending]);
-    this.overflowLogged = false;
+    this.overflowLogged = { pending_cap_reached: false, bucket_cap_reached: false, window_cap_reached: false };
   }
 
   private collect(scope: RetrievalScope, violations: readonly RetrievalViolation[]): void {
-    const tenantKey = [scope.tenantId, baseEntry(scope.entry), scope.sessionId ?? "", scope.taskId ?? ""].join(NUL);
+    let tenantKey = [scope.tenantId, baseEntry(scope.entry), scope.sessionId ?? "", scope.taskId ?? ""].join(NUL);
     const at = this.now();
     let bucket = this.buckets.get(tenantKey);
-    const startsCall = bucket === undefined;
+    let opened: ReportWindow | undefined;
     if (bucket === undefined) {
-      bucket = { scope, violations: [], firstAt: at, timer: undefined, reserved: false, syncCount: 0 };
-      this.buckets.set(tenantKey, bucket);
+      let held = scope;
+      if (this.buckets.size >= this.maxBuckets) {
+        // F4: taket på samtidige samlinger er nådd. En ny (sesjon, oppgave)-nøkkel samles i ÉN delt overløpsbøtte per (organisasjon, inngang) uten sesjon, oppgave og aktør (ingen feil sesjon påføres, ingen brudd tapes).
+        // Er også overløpsbøttene fylt (2 x taket), droppes bruddet: det telles som overløp, og lesingen er uendret.
+        tenantKey = [scope.tenantId, baseEntry(scope.entry), "", ""].join(NUL);
+        held = { entry: scope.entry, tenantId: scope.tenantId };
+        bucket = this.buckets.get(tenantKey);
+        if (bucket === undefined && this.buckets.size >= 2 * this.maxBuckets) {
+          this.noteOverflow("bucket_cap_reached");
+          return;
+        }
+      }
+      if (bucket === undefined) {
+        // Kallet hører til vinduet det startet i (rate-grensen og den første linjen telles der). Er taket på vinduer nådd og ingen er utløpt, hoppes rapporteringen over.
+        opened = this.windowFor(held, at);
+        if (opened === undefined) {
+          this.noteOverflow("window_cap_reached");
+          return;
+        }
+        bucket = { scope: held, violations: [], firstAt: at, timer: undefined, reserved: false, syncCount: 0 };
+        this.buckets.set(tenantKey, bucket);
+      }
     }
     for (const v of violations) if (bucket.violations.length < RETRIEVAL_REPORT_DEFAULTS.maxViolationsPerCall) bucket.violations.push(v);
-    if (startsCall) this.writeFirstLine(bucket, at);
+    if (opened !== undefined) this.writeFirstLine(bucket, opened);
     if (bucket.timer !== undefined) clearTimeout(bucket.timer);
     // coalesceMs <= 0: ingen samling (hvert kall rapporteres med en gang); brukes av tester som vil se hvert ledd for seg.
     if (this.coalesceMs <= 0) {
@@ -424,9 +461,8 @@ export class RetrievalGuard {
    * F3 (a): den FØRSTE konsolllinjen per (organisasjon, inngang) og vindu, skrevet synkront når et kall starter (kun id-er og koder, aldri radinnhold). Bruker én av budsjettplassene i vinduet
    * (rapporten som senere sendes tar ikke en til) og endrer aldri svaret: en feil i utskriften svelges, og rapporten sendes som før (da med sin egen linje).
    */
-  private writeFirstLine(bucket: CallBucket, at: number): void {
+  private writeFirstLine(bucket: CallBucket, w: ReportWindow): void {
     if (!this.firstLine) return;
-    const w = this.windowFor(bucket.scope, at);
     if (w.lineWritten || w.full >= this.maxFull) return;
     try {
       consoleViolationSink.report(bucket.scope, bucket.violations, { kind: "full" });
@@ -439,8 +475,11 @@ export class RetrievalGuard {
     bucket.syncCount = bucket.violations.length;
   }
 
-  /** Vinduet for (organisasjon, inngang) i `at`: det som løper, eller et nytt (et utløpt vindu avsluttes først og får sin oppsummering). */
-  private windowFor(scope: RetrievalScope, at: number): ReportWindow {
+  /**
+   * Vinduet for (organisasjon, inngang) i `at`: det som løper, eller et nytt (et utløpt vindu avsluttes først og får sin oppsummering). HARDT tak (F4): er `maxWindows` nådd, ryddes utløpte vinduer (høyst én gang per
+   * `evictIntervalMs`, aldri ellers i den varme banen), og finnes det fortsatt ingen plass, returneres `undefined` (kallet telles som overløp og hoppes over, lesingen er uendret).
+   */
+  private windowFor(scope: RetrievalScope, at: number): ReportWindow | undefined {
     const tenantWindowKey = [scope.tenantId, baseEntry(scope.entry)].join(NUL);
     let w = this.windows.get(tenantWindowKey);
     if (w !== undefined && at - w.start >= this.windowMs) {
@@ -448,7 +487,13 @@ export class RetrievalGuard {
       w = undefined;
     }
     if (w === undefined) {
-      if (this.windows.size >= RETRIEVAL_REPORT_DEFAULTS.maxWindows) this.evictExpiredWindows(at);
+      if (this.windows.size >= this.maxWindows) {
+        if (at - this.lastEvictAt >= RETRIEVAL_REPORT_DEFAULTS.evictIntervalMs) {
+          this.lastEvictAt = at;
+          this.evictExpiredWindows(at);
+        }
+        if (this.windows.size >= this.maxWindows) return undefined;
+      }
       const created: ReportWindow = { start: at, full: 0, suppressedReports: 0, suppressedViolations: 0, reasons: {}, scope, timer: undefined, lineWritten: false };
       created.timer = setTimeout(() => {
         if (this.windows.get(tenantWindowKey) === created) this.endWindow(tenantWindowKey, created);
@@ -471,6 +516,10 @@ export class RetrievalGuard {
       return;
     }
     const w = this.windowFor(bucket.scope, this.now());
+    if (w === undefined) {
+      this.noteOverflow("window_cap_reached"); // vinduet gikk ut mens kallet ble samlet og taket er fullt: rapporten hoppes over (bruddet er telt, raden er fjernet)
+      return;
+    }
     if (w.full < this.maxFull) {
       w.full += 1;
       this.dispatch(bucket.scope, bucket.violations, { kind: "full" });
@@ -504,13 +553,17 @@ export class RetrievalGuard {
     this.dispatch(w.scope, [], meta);
   }
 
+  /** Teller en rapport som ikke ble startet (aldri et innhold) og logger KODEN første gang per kode (til `drain()`); en logglinje per overløpt kall ville selv vært en flom. */
+  private noteOverflow(code: OverflowCode): void {
+    this.overflowTotal += 1;
+    if (this.overflowLogged[code]) return;
+    this.overflowLogged[code] = true;
+    console.error(JSON.stringify({ msg: "retrieval_violation_report_overflow", code, ...(code === "pending_cap_reached" ? { max_pending: this.maxPending } : {}) }));
+  }
+
   private dispatch(scope: RetrievalScope, violations: readonly RetrievalViolation[], meta: RetrievalReportMeta): void {
     if (this.pending.size >= this.maxPending) {
-      this.overflowTotal += 1;
-      if (!this.overflowLogged) {
-        this.overflowLogged = true;
-        console.error(JSON.stringify({ msg: "retrieval_violation_report_overflow", code: "pending_cap_reached", max_pending: this.maxPending }));
-      }
+      this.noteOverflow("pending_cap_reached");
       return;
     }
     let run: Promise<void>;
