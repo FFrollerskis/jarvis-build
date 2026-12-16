@@ -119,7 +119,7 @@ Ingenting er bygget, og ingen kode, tabell eller policy åpner i dag for deling 
 - **Cache:** 5 `DEFERRED` rader; skanneren ser ikke lukningsfangede lagringer eller enkeltplass-minner (§4).
 - **Logger:** 84 rå `console.*`-kall (DX2); PII i transportfeiltekst er ikke redigert av SEC2; hendelsesflaten er `DORMANT` (§5). Konsollskanneren ser ikke lokale logger-variabler, `process.stderr.write` eller loggbiblioteker.
 - **Tabellskanneren i matrisen** ser ikke `FROM ${tabell}` (§7). Vakten validerer kun feltene raden bærer (`tenant_id`, `memory_space_id`/`space`, `person_id`): en spørring som ikke henter dem må legge dem til (ellers feiler den lukket).
-- **Restore:** NAS-kjøring `NOT VERIFIED` (§9); skriveisolasjon (`WITH CHECK`) bevises kun strukturelt, `USER_OWNED` kun atferdsmessig via `person_tenants`.
+- **Restore:** NAS-kjøring `NOT VERIFIED` (§9); skriveisolasjon (`WITH CHECK`) bevises kun strukturelt, `USER_OWNED` kun atferdsmessig via `person_tenants`. **Atferdslaget er data-drevet:** det kan bare vise en lekkasje i en tabell som HAR rader (fixturen i flyt 2 gir egne rader i omtrent 12 av 203 ORG-tabeller; målt utenfor testsuiten med samme seeding: rollen så alle 36 egne rader, ingen tabell var blind). De øvrige tabellene dekkes av strukturreglene og av MC8a sin DB-matrise (hver ORG-tabell atferdsbevist med fabrikker), ikke av dette steget. På NAS-en er det produksjonsdata: les `counts.own_rows_visible` og `foreign_rows_hidden` (§9).
 - **Flagg-avhengige flater** (`secret_resolution`, `org_session_tampering`, `policy_rules`) er bevist hermetisk men `DORMANT` til flaggene (`JARVIS_MC_VAULT_V2`, `JARVIS_MC_CONNECTIONS`, `JARVIS_MC_ORG_SESSIONS`, `JARVIS_MC_AUTHORITY_V2`) slås på av eieren.
 
 ## 11. Mutanter (kodemutanter av vaktene selv)
