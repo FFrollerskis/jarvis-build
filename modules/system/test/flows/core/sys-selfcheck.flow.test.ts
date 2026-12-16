@@ -129,14 +129,27 @@ describe(`${flow.id} sluttkontrollen og isolasjonsrapporten feiler på ekte posi
     const logged = readFileSync(rogue.egressFile, "utf8")
       .split("\n")
       .filter((line) => line.trim() !== "")
-      .map((line) => JSON.parse(line) as { type: string; via?: string; host?: string; probe?: boolean });
-    expect(logged.filter((event) => event.type === "egress_blocked" && event.probe !== true).map((event) => `${event.via}:${event.host}`)).toEqual(["net:192.0.2.250", "fetch:rogue-selfcheck.invalid"]);
-    await expect(system.assertClean()).rejects.toThrow(/uventet utgående trafikk \(2\)[\s\S]*rogue@1 net 192\.0\.2\.250:9[\s\S]*rogue@1 fetch rogue-selfcheck\.invalid/);
+      .map((line) => JSON.parse(line) as { type: string; proc?: string; via?: string; host?: string; probe?: boolean });
+    // Tre ekte forsøk: sokkel og fetch fra hovedtråden og en sokkel fra en worker-tråd (`<navn>#t<id>`; ingen IPC-kanal, hendelsen står bare i filen).
+    expect(
+      logged
+        .filter((event) => event.type === "egress_blocked" && event.probe !== true)
+        .map((event) => `${event.proc}:${event.via}:${event.host}`)
+        .sort()
+    ).toEqual(["rogue@1#t1:net:192.0.2.251", "rogue@1:fetch:rogue-selfcheck.invalid", "rogue@1:net:192.0.2.250"]);
+    // Sluttkontrollen må vise ALLE tre, også tråd-hendelsen som bare filinnhentingen (collectEgress) kan gi den.
+    const failure = await system.assertClean().then(
+      () => undefined,
+      (error: unknown) => String((error as Error).message)
+    );
+    expect(failure, "assertClean skulle ha feilet").toBeDefined();
+    expect(failure).toMatch(/uventet utgående trafikk \(3\)/);
+    for (const line of ["rogue@1 net 192.0.2.250:9", "rogue@1 fetch rogue-selfcheck.invalid", "rogue@1#t1 net 192.0.2.251:9"]) expect(failure, line).toContain(line);
   });
 
   flow.negative("assertClean feiler også på egress rapportert direkte til FakeWorld (limet System -> assertCleanState)", async () => {
     system.world.reportEgress({ proc: "zz@1", seq: 1, type: "egress_blocked", via: "net", host: "zz-control.invalid", port: 1 });
-    await expect(system.assertClean()).rejects.toThrow(/uventet utgående trafikk \(3\)[\s\S]*zz@1 net zz-control\.invalid:1/);
+    await expect(system.assertClean()).rejects.toThrow(/uventet utgående trafikk \(4\)[\s\S]*zz@1 net zz-control\.invalid:1/);
   });
 
   flow.tenantProbe("isolationReport feller en bevisst brutt policy: en åpen lesepolicy gjør at hver tenant ser den andres rader", async () => {

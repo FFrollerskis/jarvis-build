@@ -112,6 +112,9 @@ describe("preload: leverandørruting, selvtest, kanaler og håndtrykk", () => {
     await p.start();
     const self = await p.selfTest();
     expect(self, JSON.stringify(self)).toEqual({ ok: true, result: Object.fromEntries(SELFTEST_VECTORS.map((v) => [v, true])) });
+    // `registered: 1`: intervallet som probe-skriptet rydder med en gang (clearInterval) står ikke i registeret. Terskelen filtrerer: et intervall
+    // på 60 s utløses ikke av en forespørsel som bare vil ha de på minst 120 s.
+    expect(await p.fireIntervals(120_000)).toEqual({ fired: 0, errors: 0, registered: 1 });
     const fired = await p.fireIntervals(30_000);
     expect(fired).toEqual({ fired: 1, errors: 0, registered: 1 });
     await p.waitForLog("INTERVAL_FIRED", 5_000);
@@ -137,18 +140,66 @@ describe("preload: leverandørruting, selvtest, kanaler og håndtrykk", () => {
     await p.stop();
   }, 60_000);
 
+  // Selvtesten må også avsløre en vektor som verken avvises eller feiler: den lykkes stille eller svarer aldri. Uten dette teller et vellykket (ublokkert)
+  // kall eller et tidsavbrudd som «blokkert», og selvtesten er vakuøs for de vektorene.
+  it.each([
+    { sabotage: "binding_open", vector: "binding", what: "lykkes stille" },
+    { sabotage: "fetch_open", vector: "fetch", what: "lykkes stille" },
+    { sabotage: "dns_hang", vector: "dns", what: "svarer aldri" }
+  ])("selvtesten avslører at «$vector» ikke er blokkert når den $what (sabotert i prosessen)", async ({ sabotage, vector }) => {
+    const p = probe(`open-${sabotage}`, "selftest-sabotage-probe.mjs", [], { readiness: { phrase: "SABOTAGE_PROBE_READY" } });
+    await p.start();
+    await p.request("PROBE_BREAK", "PROBE_BREAK_RESULT", { vector: sabotage }, 5_000);
+    const self = await p.selfTest(20_000);
+    expect(self.ok, JSON.stringify(self)).toBe(false);
+    for (const v of SELFTEST_VECTORS) expect(self.result[v], `${v} etter ${sabotage}: ${JSON.stringify(self)}`).toBe(v !== vector);
+    await p.stop();
+  }, 60_000);
+
+  it("et ekte utgående forsøk ETTER selvtesten er egress og ikke probe: probe-flagget henger ikke igjen og skjuler ingenting", async () => {
+    // Egen FakeWorld og egen ProcessManager: det ekte forsøket skal ikke havne i den delte verdenens uventede egress.
+    const localWorld = await FakeWorld.start();
+    const local = new ProcessManager(localWorld, join(tmp, "logs-after-selftest"));
+    try {
+      const p = local.create({ name: "after-selftest", service: "api", entry: "idle-probe.mjs", entryPath: join(SUPPORT, "idle-probe.mjs"), env: env(), cwd: tmp });
+      await p.start();
+      expect((await p.selfTest()).ok).toBe(true);
+      await p.request("PROBE_EGRESS", "PROBE_EGRESS_RESULT", {}, 10_000);
+      const real = p.collectEgress().filter((e) => e.type === "egress_blocked" && e.host === "after-selftest.matrix.invalid");
+      expect(real).toHaveLength(1);
+      expect(real[0]?.probe, "merket som probe").toBeUndefined();
+      expect(localWorld.unexpectedEgress().filter((e) => e.detail.includes("after-selftest.matrix.invalid"))).toHaveLength(1);
+      await p.stop();
+    } finally {
+      await local.stopAll().catch(() => undefined);
+      await localWorld.stop().catch(() => undefined);
+    }
+  }, 60_000);
+
   it("forberedt tidsflytt: Date flyttes kun etter IPC-kommando, ikke ved oppstart", async () => {
     const p = probe("clock", "idle-probe.mjs");
     await p.start();
-    const ask = async (): Promise<number> => {
+    // `now` = Date.now(), `ctor` = new Date(): begge avviket fra den ekte klokken.
+    const ask = async (): Promise<{ now: number; ctor: number }> => {
       const r = await p.request("PROBE_NOW", "PROBE_NOW_RESULT", {}, 5_000);
-      return Number(r["now"]) - Number(r["real"]);
+      return { now: Number(r["now"]) - Number(r["real"]), ctor: Number(r["ctor"]) - Number(r["real"]) };
     };
-    expect(Math.abs(await ask())).toBeLessThan(2_000);
+    const near = (delta: number, expected: number): void => {
+      expect(delta).toBeGreaterThan(expected - 2_000);
+      expect(delta).toBeLessThan(expected + 2_000);
+    };
+    const before = await ask();
+    near(before.now, 0);
+    near(before.ctor, 0);
     expect(await p.shiftTime(3_600_000)).toBe(3_600_000);
     const shifted = await ask();
-    expect(shifted).toBeGreaterThan(3_600_000 - 2_000);
-    expect(shifted).toBeLessThan(3_600_000 + 2_000);
+    near(shifted.now, 3_600_000);
+    near(shifted.ctor, 3_600_000);
+    // Flyttene legges sammen: en ny flytting på 1 s kommer OVENPÅ den første, den erstatter den ikke.
+    expect(await p.shiftTime(1_000)).toBe(3_601_000);
+    const again = await ask();
+    near(again.now, 3_601_000);
+    near(again.ctor, 3_601_000);
     await p.stop();
   }, 60_000);
 

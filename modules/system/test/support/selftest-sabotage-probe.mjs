@@ -78,6 +78,16 @@ const SABOTAGE = {
       process.nextTick(() => this.emit("error", generic("EADDRNOTAVAIL")));
       return this;
     };
+  },
+  // «Åpne» varianter: vektoren avvises ikke og feiler ikke heller (den lykkes stille eller svarer aldri). Selvtesten må melde den som ikke blokkert.
+  binding_open() {
+    process.binding = () => ({});
+  },
+  fetch_open() {
+    globalThis.fetch = () => Promise.resolve(new Response(null, { status: 204 }));
+  },
+  dns_hang() {
+    dns.promises.lookup = () => new Promise(() => undefined);
   }
 };
 

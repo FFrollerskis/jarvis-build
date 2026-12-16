@@ -120,6 +120,8 @@ describe("pid-eierskap: signaler kun en gruppe som fortsatt er vår", () => {
     expect(pidAlive(member)).toBe(true);
     expect(liveGroupMembers(leader.pid as number).map((entry) => entry.pid)).toEqual([member]);
     expect(ownedGroupAlive(ref)).toBe(true);
+    // Uten registrert starttid (ingen /proc-bevis) gjelder signal 0 mot HELE gruppen: et medlem holder gruppen i live selv om lederen er borte.
+    expect(ownedGroupAlive({ pid: leader.pid as number, start: undefined })).toBe(true);
     expect(signalOwnedGroup(ref, "SIGKILL")).toBe(true);
     await gone(member);
     await until("not_alive", () => (ownedGroupAlive(ref) ? undefined : true), 10_000, 25);

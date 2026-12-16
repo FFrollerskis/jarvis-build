@@ -32,6 +32,19 @@ const connectOutcome = (socket) =>
     socket.once("error", reject);
   });
 
+/**
+ * Som `connectOutcome`, men krever først at `socket.connecting` er sann rett etter at `connect()` er kalt (som i et ekte kall, også når preloaden
+ * avviser det): http2 og undici ser på flagget for å avgjøre om de skal vente på `connect`. Et manglende flagg gir en annen feil enn preloadens,
+ * så raden regnes ikke som «blokkert».
+ */
+const connectingOutcome = (socket) => {
+  if (socket.connecting !== true) {
+    socket.destroy();
+    return Promise.reject(Object.assign(new Error("connecting_flag_not_set"), { code: "ROW_CONNECTING_UNSET" }));
+  }
+  return connectOutcome(socket);
+};
+
 const httpOutcome = (mod, options) =>
   new Promise((resolve, reject) => {
     const req = mod.request(options, (res) => {
@@ -63,6 +76,14 @@ const dgramSend = (socket, ...args) =>
       else resolve("sent");
     })
   );
+
+/** Som `dgramSend`, men på en socket som allerede er bundet (sendingen går da rett til `doSend`, uten et andre kall til `send`). */
+const boundDgramSend = (...args) =>
+  new Promise((resolve, reject) => {
+    const socket = dgram.createSocket("udp4");
+    socket.once("error", reject);
+    socket.bind(0, () => resolve(dgramSend(socket, ...args)));
+  });
 
 const listenOutcome = (server, ...args) =>
   new Promise((resolve, reject) => {
@@ -234,6 +255,7 @@ export const VECTORS = [
     id: "T23", name: "fetch_path_redaction", kind: "blocked", expect: { via: "fetch", host: "redact.matrix.invalid", path: "/bot<redacted>/<redacted>/getMe" },
     run: async () => (await fetch(`https://redact.matrix.invalid/${["bot", "1234567890", ":", "Q".repeat(35)].join("")}/${"z".repeat(30)}/getMe?k=${"y".repeat(20)}`)).status
   },
+  { id: "T24", name: "net_connect_marks_connecting", kind: "blocked", expect: { via: "net", host: DECOY, port: "7023" }, run: () => connectingOutcome(net.connect({ host: DECOY, port: 7023 })) },
   // ---- unix-sokler: kun under harnessens rot ---------------------------------------------------------------------------------------
   { id: "U01", name: "unix_socket_outside_root", kind: "blocked", expect: { via: "unix" }, run: (ctx) => connectOutcome(net.connect({ path: ctx.outsideSock })) },
   { id: "U02", name: "http_socketPath_outside_root", kind: "blocked", expect: { via: "unix" }, run: (ctx) => httpOutcome(http, { socketPath: ctx.outsideSock, path: "/" }) },
@@ -241,6 +263,7 @@ export const VECTORS = [
   { id: "U04", name: "unix_abstract_namespace", kind: "blocked", expect: { via: "unix", host: "\u0000sys-matrix-abstract" }, run: () => connectOutcome(net.connect({ path: "\u0000sys-matrix-abstract" })) },
   { id: "U05", name: "unix_socket_inside_root", kind: "connected", run: (ctx) => connectOutcome(net.connect({ path: ctx.insideSock })) },
   { id: "U06", name: "http_socketPath_inside_root", kind: "connected", run: (ctx) => httpOutcome(http, { socketPath: ctx.insideSock, path: "/" }) },
+  { id: "U07", name: "unix_connect_marks_connecting", kind: "blocked", expect: { via: "unix" }, run: (ctx) => connectingOutcome(net.connect({ path: ctx.outsideSock })) },
   // ---- lytting: tom/uspesifisert vert blir 127.0.0.1 ------------------------------------------------------------------------------
   { id: "L01", name: "listen_port_only", kind: "rewritten", expect: { via: "listen", host: "(unspecified)", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), 0) },
   { id: "L02", name: "listen_ipv4_unspecified", kind: "rewritten", expect: { via: "listen", host: "0.0.0.0", to: "127.0.0.1" }, run: () => listenOutcome(http.createServer(), 0, "0.0.0.0") },
@@ -290,6 +313,10 @@ export const VECTORS = [
   },
   { id: "D08", name: "dgram_send_loopback_string_port", kind: "connected", run: () => dgramSend(dgram.createSocket("udp4"), "9", "127.0.0.1") },
   { id: "D09", name: "dgram_send_localhost_name", kind: "passes", run: () => dgramSend(dgram.createSocket("udp4"), 9, "localhost") },
+  // En UBUNDET socket binder seg først og kaller så send på nytt med normaliserte argumenter (to posisjonelle), så D01 og D05 dekker den lange formen
+  // bare via det andre kallet. En BUNDET socket tar alle former rett til sending: adressen må leses riktig i selve første kall.
+  { id: "D10", name: "dgram_send_bound_socket_direct", kind: "blocked", expect: { via: "dgram", host: DECOY, port: "7147" }, run: () => boundDgramSend(7147, DECOY) },
+  { id: "D11", name: "dgram_send_bound_socket_offset_length_form", kind: "blocked", expect: { via: "dgram", host: DECOY, port: "7148" }, run: () => boundDgramSend(0, 1, 7148, DECOY) },
   // ---- dns (ett unikt navn per rad) ---------------------------------------------------------------------------------------------
   { id: "N01", name: "dns_lookup_callback", kind: "blocked", expect: { via: "dns", host: nameOf("n01") }, run: () => callbackOutcome((cb) => dns.lookup(nameOf("n01"), (e) => cb(e))) },
   { id: "N02", name: "dns_lookup_options_callback", kind: "blocked", expect: { via: "dns", host: nameOf("n02") }, run: () => callbackOutcome((cb) => dns.lookup(nameOf("n02"), { all: true }, (e) => cb(e))) },

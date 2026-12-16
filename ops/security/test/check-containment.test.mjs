@@ -151,6 +151,11 @@ describe("SYS1a: systemharnessen og preloaden er kun testmiljø", () => {
     expect(checkSystemHarness(clean)).toEqual([]);
   });
 
+  it("en søstermodul hvis navn starter som harnessen (modules/system-health, modules/systemd) er ikke harnessen", () => {
+    const sibling = { ...clean, "packages/foo/src/a.ts": 'const a = "modules/system-health/src/x.ts";\nconst b = "modules/systemd/src/y.ts";\n' };
+    expect(checkSystemHarness(sibling)).toEqual([]);
+  });
+
   it("avviser at compose, Dockerfiler, startskript eller produksjonskilder refererer harnessen eller preloaden", () => {
     for (const [label, text] of [
       ["infra/local/api.Dockerfile", 'CMD ["node", "--import", "modules/system/src/preload/sys-preload.mjs", "apps/api/src/main.ts"]\n'],
