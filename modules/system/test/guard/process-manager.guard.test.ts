@@ -231,6 +231,15 @@ describe("ProcessManager: avslutninger harnessen ikke ba om (stille død)", () =
 
   it("en engangskjøring som dør rett etter håndtrykket (før oppstarten er ferdig) telles ved kode ulik 0, men ikke ved kode 0", async () => {
     const early = (name: string, code: string): ManagedProcess => probe(name, "idle-probe.mjs", [code], { preload: true, preloadPath: join(SUPPORT, "exit-after-handshake-preload.mjs"), handshakeTimeoutMs: 10_000 });
+    // Hvilken av de to veiene som teller dødsfallet (exit-hendelsen eller `markServing`) avhenger av om exit rekker fram før håndtrykk-pollen (25 ms):
+    // utfallet er det samme, men `markServing`-veien nås bare noen ganger, så scenarioet gjentas til begge er sett med høy sannsynlighet.
+    for (let round = 0; round < 8; round += 1) {
+      const again = early(`ux-early-5-${round}`, "5");
+      await again.start();
+      await again.waitForExit(10_000);
+      expect(again.unexpectedExits()).toEqual([{ generation: 1, code: 5, signal: null }]);
+      await again.stop();
+    }
     const bad = early("ux-early-5", "5");
     await bad.start();
     await bad.waitForExit(10_000);
